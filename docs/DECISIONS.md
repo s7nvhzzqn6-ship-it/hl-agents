@@ -140,9 +140,21 @@ v1 不做 STT/TTS；Surface 接口保留，未来语音作为独立入口接入�
 
 ### Q1 · 实现语言
 
-候选：TypeScript / Python。判据：MCP SDK 成熟度、常驻进程与调度、打包分发、生态。
+候选：TypeScript / Python。
 
-**当前阻塞 P0。**
+**分布现状（定性）**：
+
+- AI 项目总量上 Python 仍占多数：模型训练、数据处理、研究型 demo、以及多数 Python 优先的 agent 框架。
+- Agent Harness / CLI / MCP 工具链一侧，TypeScript 的占比与增速更高：官方 MCP SDK 先发、MCP server 以 TS 实现居多、终端与 IDE 类 agent 产品多为 TS。
+- Rust / Go 多用于运行时与基础设施，不用于 agent 业务逻辑。
+
+公开的具体百分比（如某 13 周统计的 TS 24% / Python 48%）来源单一、口径不明，只作方向参考，不作为选型依据。
+
+**判据**：MCP SDK 成熟度、常驻进程与调度、CLI 分发、类型契约表达力、后续 UI 复用、本地嵌入模型支持。
+
+**倾向**：TypeScript。本项目是 harness + CLI + daemon + 大量接口契约，TS 的收益最直接；若 P4 的本地嵌入模型不想引入 sidecar，再评估 Python。
+
+**状态**：待确认，仍阻塞 P0。
 
 ### Q2 · 首个模型供应商
 
