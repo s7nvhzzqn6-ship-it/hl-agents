@@ -1,0 +1,501 @@
+import { createReadStream } from "node:fs";
+import { readFile, stat } from "node:fs/promises";
+import http from "node:http";
+import os from "node:os";
+import path from "node:path";
+import { fileURLToPath } from "node:url";
+import type { Provider } from "@hl/ai";
+import type { AppConfig } from "@hl/harness";
+import { Auth } from "./auth.ts";
+import { HttpError, SessionManager } from "./manager.ts";
+import type { ApiErrorBody, ServerEvent } from "./protocol.ts";
+import { HostLock, SessionStore } from "./store.ts";
+
+const BOT_ID = "main";
+const BOT_ALIAS = "bot:main";
+const DEFAULT_PORT = 8787;
+
+export interface WebServerOptions {
+  config: AppConfig;
+  provider: Provider;
+  allowBash?: boolean;
+  dataDir?: string;
+  port?: number;
+  host?: string;
+  publicUrl?: string;
+  staticDir?: string;
+  logger?: (event: Record<string, unknown>) => void;
+}
+
+export interface RunningWebServer {
+  port: number;
+  url: string;
+  bootstrapUrl: string;
+  close: () => Promise<void>;
+}
+
+export async function startWebServer(options: WebServerOptions): Promise<RunningWebServer> {
+  const dataDir = options.dataDir ?? path.join(os.homedir(), ".hl", "web");
+  const host = options.host ?? "127.0.0.1";
+  const auth = new Auth({
+    dataDir,
+    publicUrl: options.publicUrl,
+    secure: options.publicUrl?.startsWith("https://") ?? false,
+  });
+  await auth.init();
+  const store = new SessionStore(dataDir);
+  const lock = new HostLock(dataDir);
+  await lock.acquire();
+
+  let manager: SessionManager;
+  try {
+    manager = new SessionManager({
+      config: options.config,
+      provider: options.provider,
+      allowBash: options.allowBash ?? true,
+      store,
+      epoch: "epoch-" + Date.now(),
+      logger: options.logger,
+    });
+    await manager.init();
+  } catch (error) {
+    await lock.release();
+    throw error;
+  }
+
+  const staticDir =
+    options.staticDir ??
+    path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../../../apps/web/dist");
+
+  const server = http.createServer((req, res) => {
+    void handleRequest(req, res, { auth, manager, staticDir, publicUrl: options.publicUrl });
+  });
+
+  const port = options.port ?? DEFAULT_PORT;
+  await new Promise<void>((resolve, reject) => {
+    const onError = (error: Error): void => reject(error);
+    server.once("error", onError);
+    server.listen(port, host, () => {
+      server.off("error", onError);
+      resolve();
+    });
+  }).catch(async (error) => {
+    await lock.release();
+    throw error;
+  });
+
+  const address = server.address();
+  const actualPort = typeof address === "object" && address ? address.port : port;
+  const url = "http://" + host + ":" + actualPort;
+
+  return {
+    port: actualPort,
+    url,
+    bootstrapUrl: auth.bootstrapUrl(actualPort),
+    close: async () => {
+      await manager.close();
+      await new Promise<void>((resolve) => {
+        server.close(() => resolve());
+        server.closeAllConnections();
+      });
+      await lock.release();
+    },
+  };
+}
+
+interface HandlerContext {
+  auth: Auth;
+  manager: SessionManager;
+  staticDir: string;
+  publicUrl?: string;
+}
+
+async function handleRequest(
+  req: http.IncomingMessage,
+  res: http.ServerResponse,
+  ctx: HandlerContext,
+): Promise<void> {
+  res.setHeader("X-Content-Type-Options", "nosniff");
+  res.setHeader("Referrer-Policy", "no-referrer");
+  res.setHeader("X-Frame-Options", "DENY");
+
+  if (!ctx.auth.hostAllowed(req.headers.host)) {
+    sendError(res, new HttpError(403, "FORBIDDEN", "host not allowed"));
+    return;
+  }
+
+  const url = new URL(req.url ?? "/", "http://" + (req.headers.host ?? "localhost"));
+  const pathname = url.pathname;
+
+  if (pathname === "/api/health") {
+    sendJson(res, 200, { ok: true });
+    return;
+  }
+
+  if (pathname === "/auth") {
+    if (req.method !== "GET") {
+      sendError(res, new HttpError(405, "METHOD_NOT_ALLOWED", "method not allowed"));
+      return;
+    }
+    if (!ctx.auth.verifyBootstrap(url.searchParams.get("token"))) {
+      res.writeHead(401, { "Content-Type": "text/plain; charset=utf-8", "Cache-Control": "no-store" });
+      res.end("invalid or expired bootstrap link\n");
+      return;
+    }
+    res.writeHead(302, {
+      "Set-Cookie": ctx.auth.cookieHeader(),
+      Location: "/",
+      "Cache-Control": "no-store",
+    });
+    res.end();
+    return;
+  }
+
+  if (!pathname.startsWith("/api/")) {
+    await serveStatic(req, res, pathname, ctx.staticDir);
+    return;
+  }
+
+  if (pathname === "/api/auth/logout") {
+    if (req.method !== "POST") {
+      sendError(res, new HttpError(405, "METHOD_NOT_ALLOWED", "method not allowed"));
+      return;
+    }
+    res.writeHead(204, { "Set-Cookie": ctx.auth.logoutCookie(), "Cache-Control": "no-store" });
+    res.end();
+    return;
+  }
+
+  if (!ctx.auth.isAuthorized(req.headers.cookie)) {
+    sendError(res, new HttpError(401, "AUTH_REQUIRED", "authentication required"));
+    return;
+  }
+
+  if (req.method && !["GET", "HEAD", "OPTIONS"].includes(req.method)) {
+    if (!ctx.auth.originAllowed(req.headers.origin)) {
+      sendError(res, new HttpError(403, "FORBIDDEN", "origin not allowed"));
+      return;
+    }
+  }
+
+  try {
+    await routeApi(req, res, url, ctx);
+  } catch (error) {
+    sendError(res, error);
+  }
+}
+
+async function routeApi(
+  req: http.IncomingMessage,
+  res: http.ServerResponse,
+  url: URL,
+  ctx: HandlerContext,
+): Promise<void> {
+  const method = req.method ?? "GET";
+  const segments = url.pathname.split("/").filter(Boolean);
+
+  if (method === "GET" && url.pathname === "/api/meta") {
+    sendJson(res, 200, ctx.manager.meta());
+    return;
+  }
+  if (method === "GET" && url.pathname === "/api/host") {
+    sendJson(res, 200, {
+      id: "local",
+      name: os.hostname(),
+      version: "0.0.0",
+      os: process.platform,
+      publicUrl: ctx.publicUrl,
+    });
+    return;
+  }
+  if (method === "GET" && url.pathname === "/api/bots") {
+    sendJson(res, 200, [ctx.manager.botSummary()]);
+    return;
+  }
+
+  if (segments[1] === "bots" && segments[2]) {
+    const botId = decodeURIComponent(segments[2]);
+    if (botId !== BOT_ID && botId !== BOT_ALIAS) {
+      throw new HttpError(404, "BOT_NOT_FOUND", "bot not found");
+    }
+    if (method === "GET" && segments.length === 3) {
+      sendJson(res, 200, ctx.manager.botDetail());
+      return;
+    }
+    if (segments[3] === "sessions") {
+      if (method === "GET") {
+        sendJson(res, 200, await ctx.manager.listSessions(BOT_ID));
+        return;
+      }
+      if (method === "POST") {
+        const body = await readJson(req);
+        const title = typeof body.title === "string" ? body.title : "New chat";
+        sendJson(res, 201, await ctx.manager.createSession(title));
+        return;
+      }
+    }
+  }
+
+  if (url.pathname === "/api/sessions") {
+    if (method === "GET") {
+      sendJson(res, 200, await ctx.manager.listSessions(BOT_ID));
+      return;
+    }
+    if (method === "POST") {
+      const body = await readJson(req);
+      const title = typeof body.title === "string" ? body.title : "New chat";
+      sendJson(res, 201, await ctx.manager.createSession(title));
+      return;
+    }
+  }
+
+  if (segments[1] === "sessions" && segments[2]) {
+    const sessionId = decodeURIComponent(segments[2]);
+    if (segments.length === 3) {
+      if (method === "GET") {
+        const limit = Number(url.searchParams.get("limit") ?? "50");
+        const before = url.searchParams.get("before") ?? undefined;
+        sendJson(
+          res,
+          200,
+          await ctx.manager.snapshot(
+            sessionId,
+            Number.isFinite(limit) ? limit : 50,
+            before,
+          ),
+        );
+        return;
+      }
+      if (method === "PATCH") {
+        const body = await readJson(req);
+        if (typeof body.title !== "string") {
+          throw new HttpError(422, "INVALID_INPUT", "title is required");
+        }
+        sendJson(res, 200, await ctx.manager.rename(sessionId, body.title));
+        return;
+      }
+      if (method === "DELETE") {
+        await ctx.manager.delete(sessionId);
+        res.writeHead(204);
+        res.end();
+        return;
+      }
+    }
+
+    if (segments[3] === "turns" && method === "POST") {
+      const body = await readJson(req);
+      const input = typeof body.input === "string" ? body.input : "";
+      const clientTurnId =
+        typeof body.clientTurnId === "string" ? body.clientTurnId : "";
+      const result = await ctx.manager.startTurn(sessionId, input, clientTurnId);
+      sendJson(res, 202, result);
+      return;
+    }
+
+    if (segments[3] === "cancel" && method === "POST") {
+      const turnId = await ctx.manager.cancel(sessionId);
+      sendJson(res, 200, { turnId });
+      return;
+    }
+
+    if (segments[3] === "tools" && segments[4] && method === "GET") {
+      const content = await ctx.manager.toolOutput(sessionId, decodeURIComponent(segments[4]));
+      if (content === null) throw new HttpError(404, "NOT_FOUND", "tool output not found");
+      res.writeHead(200, {
+        "Content-Type": "text/plain; charset=utf-8",
+        "Cache-Control": "no-store",
+      });
+      res.end(content);
+      return;
+    }
+
+    if (segments[3] === "events" && method === "GET") {
+      await subscribeSse(req, res, sessionId, url, ctx.manager);
+      return;
+    }
+  }
+
+  throw new HttpError(404, "NOT_FOUND", "not found");
+}
+
+async function subscribeSse(
+  req: http.IncomingMessage,
+  res: http.ServerResponse,
+  sessionId: string,
+  url: URL,
+  manager: SessionManager,
+): Promise<void> {
+  const afterRaw = url.searchParams.get("after");
+  const after = afterRaw === null ? undefined : Number(afterRaw);
+  const pending: ServerEvent[] = [];
+  let ready = false;
+
+  const write = (event: ServerEvent): void => {
+    if (!ready) {
+      pending.push(event);
+      return;
+    }
+    if (res.writableEnded) return;
+    const seq = "seq" in event ? event.seq : undefined;
+    if (seq !== undefined) res.write("id: " + seq + "\n");
+    res.write("event: " + event.type + "\ndata: " + JSON.stringify(event) + "\n\n");
+  };
+
+  // 先确认 session 存在再写 SSE 头，避免 404 时已经发出 200
+  const unsubscribe = await manager.subscribe(sessionId, after, write);
+  res.writeHead(200, {
+    "Content-Type": "text/event-stream; charset=utf-8",
+    "Cache-Control": "no-cache, no-transform",
+    Connection: "keep-alive",
+    "X-Accel-Buffering": "no",
+  });
+  res.write(": connected\n\n");
+  ready = true;
+  for (const event of pending) write(event);
+  pending.length = 0;
+
+  const heartbeat = setInterval(() => {
+    if (!res.writableEnded) res.write(": ping\n\n");
+  }, 15_000);
+  heartbeat.unref?.();
+
+  const cleanup = (): void => {
+    clearInterval(heartbeat);
+    unsubscribe();
+  };
+  req.on("close", cleanup);
+  res.on("close", cleanup);
+}
+
+async function readJson(req: http.IncomingMessage): Promise<Record<string, unknown>> {
+  const chunks: Buffer[] = [];
+  let size = 0;
+  for await (const chunk of req) {
+    const buffer = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk);
+    size += buffer.length;
+    if (size > 1_024_000) throw new HttpError(413, "INVALID_INPUT", "request body too large");
+    chunks.push(buffer);
+  }
+  if (chunks.length === 0) return {};
+  const text = Buffer.concat(chunks).toString("utf8");
+  try {
+    const parsed: unknown = JSON.parse(text);
+    if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
+      throw new HttpError(422, "INVALID_INPUT", "body must be a JSON object");
+    }
+    return parsed as Record<string, unknown>;
+  } catch (error) {
+    if (error instanceof HttpError) throw error;
+    throw new HttpError(422, "INVALID_INPUT", "invalid JSON body");
+  }
+}
+
+function sendJson(res: http.ServerResponse, status: number, body: unknown): void {
+  const payload = JSON.stringify(body);
+  res.writeHead(status, {
+    "Content-Type": "application/json; charset=utf-8",
+    "Cache-Control": "no-store",
+  });
+  res.end(payload);
+}
+
+function sendError(res: http.ServerResponse, error: unknown): void {
+  const httpError =
+    error instanceof HttpError ? error : new HttpError(500, "INTERNAL", "internal error");
+  const body: ApiErrorBody = {
+    error: {
+      code: httpError.code,
+      message: httpError.message,
+      ...(httpError.retryable === undefined ? {} : { retryable: httpError.retryable }),
+    },
+  };
+  sendJson(res, httpError.status, body);
+}
+
+async function serveStatic(
+  req: http.IncomingMessage,
+  res: http.ServerResponse,
+  pathname: string,
+  staticDir: string,
+): Promise<void> {
+  if (req.method !== "GET" && req.method !== "HEAD") {
+    sendError(res, new HttpError(405, "METHOD_NOT_ALLOWED", "method not allowed"));
+    return;
+  }
+  let decoded: string;
+  try {
+    decoded = decodeURIComponent(pathname);
+  } catch {
+    sendError(res, new HttpError(400, "INVALID_INPUT", "invalid path"));
+    return;
+  }
+  const relative = decoded.replace(/^\/+/, "");
+  const target = path.resolve(staticDir, relative || "index.html");
+  if (!target.startsWith(staticDir + path.sep) && target !== path.join(staticDir, "index.html")) {
+    sendError(res, new HttpError(403, "FORBIDDEN", "path outside static root"));
+    return;
+  }
+  try {
+    const info = await stat(target);
+    if (!info.isFile()) throw new Error("not a file");
+    await sendFile(req, res, target);
+    return;
+  } catch {
+    // fall through to SPA fallback
+  }
+  try {
+    await sendFile(req, res, path.join(staticDir, "index.html"));
+  } catch {
+    res.writeHead(404, { "Content-Type": "text/plain; charset=utf-8" });
+    res.end("hl-web UI is not built. Run pnpm web:build or use the Vite dev server.\n");
+  }
+}
+
+async function sendFile(
+  req: http.IncomingMessage,
+  res: http.ServerResponse,
+  file: string,
+): Promise<void> {
+  const info = await stat(file);
+  const contentType = mimeType(file);
+  res.writeHead(200, {
+    "Content-Type": contentType,
+    "Content-Length": info.size,
+    "Cache-Control": file.endsWith("index.html") ? "no-store" : "public, max-age=31536000, immutable",
+    "Content-Security-Policy":
+      "default-src 'self'; img-src 'self' data:; style-src 'self' 'unsafe-inline'; script-src 'self'; connect-src 'self'",
+  });
+  if (req.method === "HEAD") {
+    res.end();
+    return;
+  }
+  createReadStream(file).pipe(res);
+}
+
+function mimeType(file: string): string {
+  const ext = path.extname(file).toLowerCase();
+  switch (ext) {
+    case ".html":
+      return "text/html; charset=utf-8";
+    case ".js":
+    case ".mjs":
+      return "text/javascript; charset=utf-8";
+    case ".css":
+      return "text/css; charset=utf-8";
+    case ".json":
+      return "application/json; charset=utf-8";
+    case ".svg":
+      return "image/svg+xml";
+    case ".png":
+      return "image/png";
+    case ".jpg":
+    case ".jpeg":
+      return "image/jpeg";
+    case ".webmanifest":
+      return "application/manifest+json";
+    case ".woff2":
+      return "font/woff2";
+    default:
+      return "application/octet-stream";
+  }
+}

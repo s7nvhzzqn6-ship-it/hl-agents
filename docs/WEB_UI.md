@@ -1,6 +1,6 @@
 # Web 与桌面客户端计划
 
-> 状态：**W0 设计草案（Bot 中心版）**。优先级：**Web → 桌面**；手机先用响应式 Web/PWA；原生 App 暂缓（D48 / D49）。
+> 状态：**W1 已实现（Web 纵切，Bot 中心）**。优先级：**Web → 桌面**；手机先用响应式 Web/PWA；原生 App 暂缓（D48 / D49）。实现状态见 §17。
 > 界面基线：**Bot 常驻，任务流过它们**；导航以 Bots / Spaces / Work 组织，Session 属于 Bot。参考 [GROK_BOT.md](GROK_BOT.md) 与 [BOTS.md](BOTS.md)。
 > 关联：[ARCHITECTURE.md](ARCHITECTURE.md) §11、[INTERFACES.md](INTERFACES.md) §16、[DECISIONS.md](DECISIONS.md) D47–D52 / Q8。
 
@@ -308,7 +308,7 @@ type ServerEvent =
 - **host 级事件**（W2a）：`/api/events` 发 `{ type: "bot.changed" | "session.changed" | "turn.changed" | "inbox.changed" | "work.changed", id, action, running? }`；客户端据此刷新 Bot/会话/Inbox/看板，不传 transcript。
 - 每 15s 心跳注释；每会话订阅者上限（如 8），慢消费者用有界队列，溢出则断开让其重连。
 - `POST /turns` 幂等：同一会话内 `clientTurnId` 重复时返回已有 `turnId`，不再启动新 Run（interrupted/aborted 例外见 §7.1）。
-- `activeTurn` 只保留截断摘要（thinking/text/tool output 如 8KB），完整内容以已落盘的 transcript 为准。
+- `activeTurn` 返回当前文本、thinking 与工具预览（受单会话上限约束）；完整工具输出仍以 `tool-output/` 的 `contentRef` 为准，避免重连后重复拼接。
 
 ### 7.3 错误与版本
 
@@ -605,8 +605,8 @@ W1 不做：多 Bot 列表/Inbox/Board/Spaces/Activity、Bot 创建与配置、p
 
 ## 16. 开放问题与文档待办
 
-- `docs/MODULES.md` 仍写四个包；W1 前补 `@hl/web` / `@hl/client` 的职责与依赖。
-- `docs/INTERFACES.md` 还没有 Web Surface/API 合约；W1 前补一节（认证、SSE、错误码、版本）。
+- `docs/MODULES.md` 已补 `@hl/web` / `@hl/client` 与 `apps/*`。
+- `docs/INTERFACES.md` 已补 §16.2 Web Surface（认证、SSE、错误码、版本）。
 - D48 正文仍写手机 Capacitor；建议标记 superseded 或直接改正文，避免与 D49/D50/D51/D52 冲突。
 - 默认 Bot 的身份来源：W1 用配置/默认值，还是先写 `~/.hl/bots/main/bot.yaml`？W2a 迁 BotRegistry 时不能丢历史会话。
 - 可见回复的 org.reply 与 delivery 何时接入？W4 之前 provisional 的 UI 文案要让用户知道不是最终送达。
@@ -614,3 +614,32 @@ W1 不做：多 Bot 列表/Inbox/Board/Spaces/Activity、Bot 创建与配置、p
 - W2a 的 BotRegistry、W4 的 WorkItem/Mailbox/SharedSpace/Approval 都是后端前置；UI 不能先用假数据堆出来。
 - TUI 尚无持久化，Web 历史独立；需要确认“终端聊到一半，网页接着聊”是否要支持，若要则统一 Session/Store。
 - `@hl/client` 从 `@hl/web/protocol` 取类型：必须保证 protocol 入口零 Node 依赖；Radix 内联样式与严格 CSP 的 nonce/unsafe-inline 选择仍属 P2。
+
+## 17. W1 实现状态（2026-11-26）
+
+已落地：
+
+| 层 | 位置 | 说明 |
+|---|---|---|
+| Core | `packages/agent-core/src/runtime/index.ts` | `snapshotMessages()` / `restoreMessages()`；恢复时保留当前 system prompt |
+| Harness | `packages/harness/src/app/index.ts` | `surface: "cli" \| "web"`；Web 使用中性 system prompt |
+| Web | `packages/web` | `hl-web`、cookie 认证、Host/Origin 校验、默认 main Bot、Session/Turn、clientTurnId、SSE 环缓冲、epoch、JSON store、tool 输出、host.lock |
+| Client | `packages/client` | fetch-SSE、API、Bots 导航、Bot Chat、流式 markdown、工具卡、乐观发送/重试、停止、未认证引导、logout |
+| App | `apps/web` | Vite + React + Tailwind；`/auth` 与 `/api` 代理；生产构建到 `dist` |
+| 测试 | `tests/e2e/web.test.ts` | 认证/一次性 code/HttpOnly、流式 turn、幂等、tool 输出、流式中 activeTurn、重启 interrupted 与新 id 重试、SSE 404、关闭时 aborted 落盘 |
+| UI 冒烟 | `scripts/ui-smoke.mjs` | Playwright + FakeProvider：流式渲染、XSS 样例、手机视口无横向溢出 |
+
+W1 验收对应：
+
+- 浏览器完成真实 Turn：Playwright UI 冒烟（FakeProvider）通过。
+- 流式中刷新看到部分输出：`GET /api/sessions/:id` 返回 `activeTurn`（含 text/thinking/tool 状态与预览）。
+- 重启后历史在、interrupted 标记正确：启动时把 running 标为 interrupted，保留部分输出，需换新 clientTurnId。
+- 双击不重复跑 / 网络失败同 id 重试：服务端幂等；客户端 pending 期间禁用发送。
+- 无 cookie 引导页与 logout：`/auth-required` UI + `/api/auth/logout`。
+- usage 只算一次：以 `turn.end.usage` 与快照 `turn.usage` 为准。
+
+尚未实现（按计划排期）：
+
+- W1 之外：多 Bot 列表/切换、Inbox、Board、Spaces、Activity、Artifacts、Approvals、Routines。
+- pairing/设备管理（W5）；Electron 桌面（W3）；PWA/service worker（W2b）。
+- 全局预算（W2a）；虚拟列表与命令面板（W2a）。

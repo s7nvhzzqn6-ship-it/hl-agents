@@ -8,6 +8,7 @@ export interface HarnessOptions {
   config: AppConfig;
   provider: Provider;
   allowBash: boolean;
+  surface?: "cli" | "web";
   logger?: (event: Record<string, unknown>) => void;
 }
 
@@ -25,7 +26,9 @@ export function createHarness(options: HarnessOptions): Harness {
   registry.register(createBashTool({ allowed: options.allowBash }));
 
   const systemPrompt = [
-    "You are hl, a personal assistant harness running in a terminal.",
+    options.surface === "web"
+      ? "You are hl, a personal assistant harness running on the user's machine."
+      : "You are hl, a personal assistant harness running in a terminal.",
     `Workspace: ${options.config.workspace}`,
     "Use the available tools to inspect and change files.",
     "read before edit; edit requires a unique old_string.",

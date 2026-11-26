@@ -4,7 +4,7 @@
 
 ## 现状
 
-**Phase 0 · M0 已跑通。** 技术栈 TypeScript（Node 22+），首个模型 DeepSeek。`hl` 可启动，能通过 read / write / edit / bash 完成文件任务；终端是全屏自绘界面：会话滚动区、滚轮/键盘回看、点击折叠行、Claude Code 风格输入框、流式 markdown、语法高亮与状态行；25 个测试（含 CLI 端到端、TUI 渲染、视口与输入布局）通过。
+**Phase 0 · M0 已跑通；Web W1 纵切已跑通。** 技术栈 TypeScript（Node 22+），首个模型 DeepSeek。`hl` 可启动，能通过 read / write / edit / bash 完成文件任务；终端是全屏自绘界面：会话滚动区、滚轮/键盘回看、点击折叠行、Claude Code 风格输入框、流式 markdown、语法高亮与状态行。Web 端提供 `hl-web`：HttpOnly cookie 认证、Bot 会话、流式 SSE、工具卡与刷新恢复。34 个测试通过（CLI / TUI / Web HTTP）。
 
 ## 全局使用（像 pi 一样）
 
@@ -44,6 +44,22 @@ pnpm hl
 ~~~
 
 bash 默认开启；需要关闭时用 `hl --no-bash`。工作区由配置里的 `workspace` 决定，工具只能在这个目录内读写。
+
+## Web 界面（W1）
+
+~~~bash
+pnpm web                     # 监听 127.0.0.1:8787
+pnpm web:ui                  # 另开终端：Vite 5173，代理 /api 与 /auth
+pnpm web -- --public-url https://<host>   # 手机/远程可达地址
+pnpm web:build               # 构建到 apps/web/dist，由 hl-web 直接服务
+~~~
+
+- 启动后终端会打印一次性 bootstrap URL；浏览器打开一次即设置 HttpOnly cookie，之后只认 cookie。
+- 开发模式先跑 `pnpm web`，再跑 `pnpm web:ui`，打开 `http://localhost:5173`。
+- 数据目录 `~/.hl/web`（0700/0600）：会话 JSON、tool 输出与 `host.lock`；同一目录只允许一个 host。
+- W1 只有默认 `main` Bot；会话属于 Bot，聊天区显示 streaming / provisional delivered。
+- 非 loopback 必须经 HTTPS 反向代理（Caddy / Nginx / Tailscale Serve）；`/auth` 在 SPA 回退之前注册。
+- UI 冒烟：`pnpm exec playwright install chromium` 后运行 `pnpm web:smoke`（FakeProvider，截图在 `/tmp/hl-web-*.png`）；无显示器时可用 `HL_CHROME_PATH` 指向已有 Chromium。
 
 ## 终端界面
 

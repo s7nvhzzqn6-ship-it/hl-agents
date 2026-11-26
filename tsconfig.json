@@ -14,8 +14,14 @@
       "@hl/ai": ["./packages/ai/src/index.ts"],
       "@hl/agent-core": ["./packages/agent-core/src/index.ts"],
       "@hl/harness": ["./packages/harness/src/index.ts"],
-      "@hl/tui": ["./packages/tui/src/index.ts"]
+      "@hl/tui": ["./packages/tui/src/index.ts"],
+      "@hl/web": ["./packages/web/src/index.ts"],
+      "@hl/web/protocol": ["./packages/web/src/protocol.ts"],
+      "@hl/client": ["./packages/client/src/index.ts"],
+      "@hl/client/core": ["./packages/client/src/core/index.ts"],
+      "@hl/client/ui": ["./packages/client/src/ui/index.ts"]
     }
   },
-  "include": ["packages/*/src/**/*.ts", "tests/**/*.ts"]
+  "include": ["packages/*/src/**/*.ts", "tests/**/*.ts"],
+  "exclude": ["packages/client/src/ui/**"]
 }

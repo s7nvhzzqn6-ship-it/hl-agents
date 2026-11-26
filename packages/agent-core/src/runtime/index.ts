@@ -74,6 +74,25 @@ export class AgentRuntime {
     return this.messages;
   }
 
+  snapshotMessages(): Message[] {
+    return this.messages.map((message) => ({
+      ...message,
+      toolCalls: message.toolCalls?.map((call) => ({ ...call })),
+    }));
+  }
+
+  /** 用持久化消息恢复上下文；system prompt 始终以当前实例为准，避免重复 */
+  restoreMessages(messages: readonly Message[]): void {
+    const system = this.messages[0];
+    const restored = messages
+      .filter((message) => message.role !== "system")
+      .map((message) => ({
+        ...message,
+        toolCalls: message.toolCalls?.map((call) => ({ ...call })),
+      }));
+    this.messages = system ? [system, ...restored] : restored;
+  }
+
   async *run(input: string, signal: AbortSignal): AsyncIterable<RunEvent> {
     const turnId = `cli-${randomUUID()}`;
     const runId = `cli-${randomUUID()}`;

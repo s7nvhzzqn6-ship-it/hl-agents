@@ -619,6 +619,37 @@ interface TerminalInfo {
 - 主界面滚轮、PgUp/PgDn、Shift+↑↓、Ctrl+Home/End、点击命中与 resize 均由 `Screen` 处理。鼠标上报默认开启以支持滚轮，原生拖选走 Shift+拖选；需要完全释放鼠标时用 `/mouse off`。
 - 非 TTY（管道输入）不启动 `Screen`，由 harness 一次性输出。
 
+### 16.2 Web Surface
+
+`@hl/web` 只通过 `startWebServer` 启动 host；客户端只依赖 `@hl/web/protocol` 的纯类型。
+
+~~~ts
+interface WebServerOptions {
+  config: AppConfig
+  provider: Provider
+  allowBash?: boolean
+  dataDir?: string      // 默认 ~/.hl/web
+  port?: number         // 默认 8787
+  host?: string         // 默认 127.0.0.1
+  publicUrl?: string    // 手机/远程可达地址
+  staticDir?: string
+  logger?: Logger
+}
+
+type ServerEvent =
+  | { type: "session"; session: SessionMeta; activeTurn: TurnView | null; lastSeq: number; epoch: string }
+  | { type: "turn.start"; turnId: string; clientTurnId: string; userContent: string; ts: number; seq: number }
+  | { type: "run"; turnId: string; event: RunEvent; seq: number }
+  | { type: "turn.end"; turnId: string; status: TurnStatus; usage?: Usage; errorCode?: string; seq: number }
+~~~
+
+- **认证**：`GET /auth?token=<一次性 code>` 设置 HttpOnly + SameSite=Strict cookie（非 loopback 加 Secure）；写请求校验 Origin；Host 白名单防 DNS rebinding。
+- **会话**：Session 带 `botId`；每 Session 一个 runtime；同一 Bot 同时只允许一个 Turn（409 `TURN_BUSY`）；`clientTurnId` 幂等，interrupted/aborted/retryable error 需换新 id。
+- **SSE**：每会话 `seq` 递增；`session` 快照带 `epoch / activeTurn / lastSeq`；断线按 `GET /api/sessions/:id` + `?after=seq` 重连。
+- **错误**：统一 `{ error: { code, message, retryable? } }`；`/api/meta` 返回 `apiVersion`；会话文件带 `schemaVersion`。
+- **静态资源**：`/auth` 与 `/api` 在 SPA 回退之前；其余路径回退 `index.html`；CSP `default-src 'self'`。
+- **持久化**：`~/.hl/web`（0700/0600），tool 输出按 `bot/session/call` 单独存放；`host.lock` 限制单 host。
+
 ## 17. SharedSpace
 
 ~~~ts
