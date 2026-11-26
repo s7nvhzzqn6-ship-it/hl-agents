@@ -1,8 +1,8 @@
 # Web 与桌面客户端计划
 
 > 状态：**W1 已实现（Web 纵切，Bot 中心）**。优先级：**Web → 桌面**；手机先用响应式 Web/PWA；原生 App 暂缓（D48 / D49）。实现状态见 §17。
-> 界面基线：**Bot 常驻，任务流过它们**；导航以 Bots / Spaces / Work 组织，Session 属于 Bot。参考 [GROK_BOT.md](GROK_BOT.md) 与 [BOTS.md](BOTS.md)。
-> 关联：[ARCHITECTURE.md](ARCHITECTURE.md) §11、[INTERFACES.md](INTERFACES.md) §16、[DECISIONS.md](DECISIONS.md) D47–D52 / Q8。
+> 界面基线：**Bot 常驻，只有一个持续对话线程，没有会话列表**；交流日志完整落盘，上下文自动压缩保持简洁。导航以 Bots / Spaces / Work 组织。参考 [GROK_BOT.md](GROK_BOT.md) 与 [BOTS.md](BOTS.md)。
+> 关联：[ARCHITECTURE.md](ARCHITECTURE.md) §11、[INTERFACES.md](INTERFACES.md) §16、[DECISIONS.md](DECISIONS.md) D47–D53 / Q8。
 
 ## 0. 本次修订摘要
 
@@ -57,7 +57,7 @@
 
 | 编号 | 设计点 | 本版结论 |
 |---|---|---|
-| B1 | Bot 是入口 | 导航以 Bots 为主，Session 属于 Bot；UI 不是 session-first |
+| B1 | Bot 是入口 | 导航以 Bots 为主，每个 Bot 只有一条持续对话；UI 不是会话列表 |
 | B2 | Bot 列表与状态 | 主/子 Bot 树；active/paused/retired + sleeping/running/waiting；unread、currentActivity、budget |
 | B3 | Bot 工作台 | Bot Home + Chat / Work / Inbox / Artifacts / Routines；右侧上下文栏 |
 | B4 | Inbox / Board / Spaces | 用户收件箱、WorkItem 看板、共享空间资源；共享空间不是群聊 |
@@ -65,6 +65,16 @@
 | B6 | Bot 间消息 | ASSIGN / RESULT 等结构化线程，只读 Trace；不提供自由群聊 |
 | B7 | Grok Bot 取舍 | 借持久 Bot、工作台、常规任务、共享空间、审批；不借云电脑、超长 Turn、自由群聊 |
 | B8 | 分期 | W1 默认 main Bot；W2a 多 Bot；W4 完整组织视图 |
+
+### 0.4 对话模型修订（无会话 / 日志即事实）
+
+| 编号 | 问题 | 本版结论 |
+|---|---|---|
+| C1 | Session 语义与原始设计冲突 | **删除会话概念**：W1 API/UI/存储全部改为每 Bot 一条 conversation，没有 session 列表、id 或 CRUD |
+| C2 | 上下文会遗忘 | 增加滚动摘要：超过预算时把最早整轮压成摘要（`summary`），保留最近 35% 原文；runtime 把摘要拼进 system prompt |
+| C3 | 交流需要长期留存 | 每个 Bot 追加 `log.jsonl`（turn.start / turn.end 含完整回复、thinking、工具引用）；历史线程仍存 `conversation.json` 供 UI 读取 |
+| C4 | 每个 Bot 应管理自己的目录 | Bot 有独立 `workspace`，存 `settings.json`；设置页可改（绝对路径、必须已存在、运行中禁止切换）；多个 Bot 可指向同一目录 |
+| C5 | 设置入口缺失 | 左下角提供「模型与设置」：模型、工作台目录、provider、步数/工具上限、API 版本、上下文策略、logout |
 
 ## 1. 平台矩阵
 
@@ -88,11 +98,14 @@
 
 核心原则：
 
-- **Bot 是一等公民**：Bot 常驻，Session 属于 Bot；导航以 Bots 组织，不按单会话组织。
+- **没有会话概念**：每个 Bot 只有一条持续对话线程；UI 不提供新建/切换/重命名会话。
+- **日志完整保存**：所有交流以 append-only 日志记录（`bots/<botId>/log.jsonl`），后续统计、回放、检索都从日志取。
+- **上下文保持简洁**：模型上下文只装滚动摘要 + 最近若干轮；旧轮次压缩成摘要，不直接丢弃历史。
+- **Bot 是一等公民**：Bot 常驻，导航以 Bots 组织；每个 Bot 有自己的工作台目录，多个 Bot 可以共享同一目录。
 - **用户与 main Bot 对话**：sub Bot 主要在 Work / Activity / Trace 中 inspect，不默认提供自由群聊。
 - **共享空间不是群聊**：Spaces 是文件、产物、记忆与看板的资源集合。
 - **可见回复要送达**：用户看到的回复必须有 delivery 状态；W1 用 provisional，W4 接 org.reply。
-- **Host 拥有状态与能力**：BotRegistry、workspace、provider key、工具执行、会话、调度、Inbox、WorkItem 都在 host；客户端只做展示与输入。
+- **Host 拥有状态与能力**：BotRegistry、workspace、provider key、工具执行、持续对话、调度、Inbox、WorkItem 都在 host；客户端只做展示与输入。
 - **macOS 桌面可同时是 host 和客户端**；Windows 桌面 v1 只做客户端，不启动本地 host。
 - **手机不本地跑 harness**：手机浏览器只连接 host。
 - **一套 Web UI**：React 组件、样式、状态与协议在 Web / Windows / macOS 复用；手机先用响应式布局。
@@ -172,7 +185,7 @@
 ```text
 packages/
   web/                 # @hl/web：Node 服务端 + protocol 导出 + bin/hl-web
-    src/server/        # app / auth / sessions / store / sse / static
+    src/server/        # app / auth / manager / store / sse / static
     src/protocol/      # DTO、SSE 信封、错误码（纯类型 + 校验）
     bin/hl-web.mjs
   client/              # @hl/client：Web 与桌面共用
@@ -190,32 +203,34 @@ apps/
 - 桌面壳在 macOS 可启动内嵌 `startServer()`；Windows 只加载 host 提供的 UI 并连接已配置 host。桌面不单独构建一份 client UI，避免与 host 版本漂移；Windows 首次使用的本地 Host 连接页是壳内的静态页。
 - 桌面内嵌 host 使用**稳定可配端口**（默认 8787，冲突时提示改配置），避免每次启动换端口导致手机/书签地址失效。
 
-## 6. Bot、会话与运行时
+## 6. Bot、对话与运行时
 
 | 概念 | 说明 |
 |---|---|
 | Bot | 常驻实体：id/name/kind/role/status/trust/workbench/inbox/scheduler/memory/spaces/budget |
-| Session | 属于某个 Bot；id、bot_id、surface、标题、消息快照、transcript、activeTurn |
+| Conversation | 属于 Bot 的唯一持续对话线程：`conversation.json`（summary + messages + turns + clientTurns）+ 追加式 `log.jsonl` |
 | Turn | 用户一次提交到入口 Bot；可包含多个 Run/WorkItem，可能跨 Bot |
 | Run | 某个 Bot 的一次 `AgentRuntime.run`；对应一个 WorkItem |
 | WorkItem | 组织工作项；状态、验收、预算、产物，流向 Board |
 
 - **W1 使用默认 main Bot（bot:main）**：profile 来自配置/默认值；W2a 接 BotRegistry，W4 接 WorkItem / Mailbox / SharedSpace / Approval。
-- `BotSummary`：`{ id, name, alias?, kind: main|sub, parentId?, roleId, purpose?, status: active|paused|retired, runtime: sleeping|running|waiting_input|error, unread, currentActivity?, budgetUsage, lastActiveAt }`；`currentActivity` 在 W2a 表示当前 Turn/Session，W4 起可表示 WorkItem。
+- `BotSummary`：`{ id, name, alias?, kind: main|sub, parentId?, roleId, purpose?, status: active|paused|retired, runtime: sleeping|running|waiting_input|error, unread, currentActivity?, budgetUsage, lastActiveAt }`；`currentActivity` 在 W2a 表示当前 Turn，W4 起可表示 WorkItem。
 - `DeliveryStatus`：`streaming | provisional | pending | delivered | retrying | failed`；W1 只有 streaming/provisional，W4 接真实送达。
-- **Bot 常驻、Session 属于 Bot**：一个 Bot 可有多个 Session，但同一时刻只允许一个活跃 Turn；其余消息排队。暂停时调度冻结、Inbox 继续收。
+- **Bot 常驻、每 Bot 一条 Conversation**：同一 Bot 同一时刻只允许一个活跃 Turn（409 `TURN_BUSY`）；没有会话列表/新建/切换/重命名/删除。
 - **用户与 main Bot 对话**；sub Bot 默认只在 Work / Activity / Trace 中 inspect，不提供自由群聊。
 - **Turn 可跨 Bot**：W1 只有入口 Bot 的 Run；W4 起入口 Bot 委派给 sub 后，用户聊天区只显示入口 Bot 的可见回复；跨 Bot 消息与 WorkItem 进 Activity/Trace/Board。
 - **可见回复送达**：目标状态由 org.reply 产生；W1 用 provisional（turn.end 视为送达），W4 接真实送达/重驱。
-- **每个 Session 一个 `AgentRuntime`**；provider 与 ToolRegistry 共享（工具无会话状态）。
-- 当前 `createHarness` 返回单个 runtime（`packages/harness/src/app/index.ts:20`）；拆出 `HarnessFactory`：共享 provider/registry，按会话创建 runtime，并支持传入初始 messages。
+- **每个 Bot 一组 `AgentRuntime`**（按 workspace 维度共享）；provider 与 ToolRegistry 共享（工具无会话状态）。
+- 当前 `createHarness` 返回单个 runtime（`packages/harness/src/app/index.ts:20`）；拆出 `HarnessFactory`：共享 provider/registry，按 Bot/workspace 创建 runtime，并支持传入初始 messages。
 - **消息恢复**：`AgentRuntime` 已有 `getMessages()`（`packages/agent-core/src/runtime/index.ts:73`），增加只增不改的 `snapshotMessages()` / `restoreMessages(messages)`；恢复时替换非 system 消息，避免 system prompt 重复。
 - **系统提示词**：当前写死 running in a terminal（`packages/harness/src/app/index.ts:28`）；Web 建 runtime 时传入 surface（`cli` / `web`）或改用中性描述。
+- **上下文自动压缩**：超过 `maxContextChars` 约 70% 时，把最早的整轮经 provider 摘要进 `record.summary`（保留最近 35% 原文）；runtime 通过 `setContextSummary()` 把摘要拼进 system prompt。历史不丢——完整回复都在 `log.jsonl`。
+- **工作台目录**：每个 Bot 有自己的 `workspace`（存 `settings.json`），可在设置页修改（绝对路径、必须已存在、运行中禁止切换）；多个 Bot 可指向同一目录，切换后按 workspace 重建 runtime。
 - **Turn ID**：服务端为每个 Turn 分配 `turnId`；可选让 core 接受 `{ turnId, runId }`，避免日志里仍是 `cli-...`。不阻塞 W1。
-- 同会话同时只允许一个 Turn（409）；不同会话可并行，全局默认最多 2 个运行（可配）。第 3 个并发请求 W1 直接 429 + `Retry-After`，不排队。
-- **成本配额**：W1 记录每 Turn 与每日 token 用量并显示；W2a 增加 `web.dailyTokenBudget` 与 `web.perSessionTokenBudget`，超限返回 429 `BUDGET_EXCEEDED`，UI 显示剩余额度。
+- 同 Bot 同时只允许一个 Turn（409）；不同 Bot 可并行，全局默认最多 2 个运行（可配）。第 3 个并发请求 W1 直接 429 + `Retry-After`，不排队。
+- **成本配额**：W1 记录每 Turn 与每日 token 用量并显示；W2a 增加 `web.dailyTokenBudget`，超限返回 429 `BUDGET_EXCEEDED`，UI 显示剩余额度。
 - 取消是显式操作；关闭页面/锁屏不自动取消。
-- **进行中的 Turn**：每会话维护 `activeTurn` 与事件环形缓冲（如 2000 条），SSE 断线可按 `lastSeq` 续传；快照保留当前文本与工具卡。
+- **进行中的 Turn**：每 Bot 维护 `activeTurn` 与事件环形缓冲（如 2000 条），SSE 断线可按 `lastSeq` 续传；快照保留当前文本与工具卡。
 
 ## 7. 协议
 
@@ -232,19 +247,14 @@ apps/
 | GET | `/api/host` | host id / 名称 / 版本 / host OS |
 | GET | `/api/bots` | Bot 列表：id/name/kind/parent/role/status/runtime/unread/currentActivity/budget（W1 默认 Bot；W2a 多 Bot） |
 | GET | `/api/bots/:id` | Bot profile/status/workbench/inbox 摘要/budget/config 快照 |
-| GET | `/api/bots/:id/sessions` | 该 Bot 的会话列表 |
-| POST | `/api/bots/:id/sessions` | 在该 Bot 下新建会话 |
-| GET | `/api/sessions` | 当前用户可见的会话列表（含 botId） |
-| POST | `/api/sessions` | 新建会话 |
-| GET | `/api/sessions/:id?limit=50&before=<turnId>` | `{ session, turns, activeTurn, lastSeq, epoch, hasMore, nextBefore }`；默认最近 50 Turn（消息快照只留服务端） |
-| PATCH | `/api/sessions/:id` | 重命名 |
-| DELETE | `/api/sessions/:id` | 删除（运行中先取消） |
-| POST | `/api/sessions/:id/turns` | `{ input, clientTurnId }`，202 + `{ turnId }`；同会话或同 Bot 的其它会话忙都返回 409 `TURN_BUSY`；全局并发满 429；重复 id 且 Turn running/done 返回原 turnId；interrupted/aborted 返回 409 `TURN_INTERRUPTED` + `retryable: true`；error 返回 409 `TURN_FAILED`，`retryable` 取原始 error 事件的值 |
-| POST | `/api/sessions/:id/cancel` | 取消当前 Turn |
-| GET | `/api/sessions/:id/tools/:callId` | 按需返回完整工具输出（text/plain，受认证与大小上限保护） |
-| GET | `/api/sessions/:id/export?format=json` | 导出 session JSON（含 transcript 预览与 tool 引用；可选打包完整输出） |
-| GET | `/api/sessions/:id/events?after=<seq>` | SSE 实时事件；带 after 时从环形缓冲补发 |
-| GET | `/api/events` | W2a host 级 SSE：`bot.changed` / `session.changed` / `turn.changed` / `inbox.changed` / `work.changed` |
+| GET | `/api/settings` | 当前设置视图：模型/provider/workspace/步数与工具上限/上下文策略（auto-summary） |
+| PATCH | `/api/settings` | `{ model?, workspace? }`；workspace 非法 422、Turn 运行中 409；成功后按 workspace 重建 runtime |
+| GET | `/api/bots/:id/conversation` | `{ conversation, activeTurn, lastSeq, epoch }`：唯一持续对话线程的完整快照 |
+| POST | `/api/bots/:id/turns` | `{ input, clientTurnId }`，202 + `{ turnId }`；Bot 忙返回 409 `TURN_BUSY`；全局并发满 429；重复 id 且 Turn running/done 返回原 turnId；interrupted/aborted 返回 409 `TURN_INTERRUPTED` + `retryable: true`；error 返回 409 `TURN_FAILED`，`retryable` 取原始 error 事件的值 |
+| POST | `/api/bots/:id/cancel` | 取消当前 Turn |
+| GET | `/api/bots/:id/tools/:callId` | 按需返回完整工具输出（text/plain，受认证与大小上限保护） |
+| GET | `/api/bots/:id/events?after=<seq>` | SSE 实时事件；带 after 时从环形缓冲补发 |
+| GET | `/api/events` | W2a host 级 SSE：`bot.changed` / `turn.changed` / `inbox.changed` / `work.changed` |
 
 > pairing / devices（`/api/pair`、`/api/devices`）**W5 再加**；W1/W2 只有 host cookie（手机 Web 也用 cookie）。
 
@@ -285,30 +295,30 @@ type ActiveTurn = {
   }>
 }
 
-type SessionMeta = {
-  id: string
+type ConversationMeta = {
   botId: string
-  title: string
-  surface: "web"
-  // status / usage / timestamps 由服务端补齐
+  status: "idle" | "running"
+  createdAt: number
+  updatedAt: number
+  usage: Usage
 }
 
 type ServerEvent =
-  | { type: "session"; session: SessionMeta; activeTurn: ActiveTurn | null; lastSeq: number; epoch: string }
+  | { type: "conversation"; conversation: ConversationMeta; activeTurn: ActiveTurn | null; lastSeq: number; epoch: string }
   | { type: "turn.start"; turnId: string; clientTurnId: string; ts: number; seq: number }
   | { type: "run"; turnId: string; event: RunEvent; seq: number }
   | { type: "turn.end"; turnId: string; status: "done" | "error" | "aborted"; usage?: Usage; seq: number }
 ```
 
-- SSE `id:` 使用每会话递增 `seq`；所有事件（含 turn.start/end）都带 seq，客户端据此去重。
-- 连接建立先发 `session` 快照事件（含 `lastSeq`、`epoch` 与 `activeTurn`）。
-- 断线重连：优先 `GET /api/sessions/:id` 取快照（含 activeTurn），再带 `after=lastSeq` 打开 SSE；环形缓冲不足时回退到快照，不要求逐 token 补发。
-- **epoch**：host 每次启动生成新的 session epoch；客户端发现 epoch 变化时丢弃本地 lastSeq/activeTurn，按快照整段替换。
+- SSE `id:` 使用每 Bot 递增 `seq`；所有事件（含 turn.start/end）都带 seq，客户端据此去重。
+- 连接建立先发 `conversation` 快照事件（含 `lastSeq`、`epoch` 与 `activeTurn`）。
+- 断线重连：优先 `GET /api/bots/:id/conversation` 取快照（含 activeTurn），再带 `after=lastSeq` 打开 SSE；环形缓冲不足时回退到快照，不要求逐 token 补发。
+- **epoch**：host 每次启动生成新的 epoch；客户端发现 epoch 变化时丢弃本地 lastSeq/activeTurn，按快照整段替换。
 - **usage 唯一来源**：只累加 `turn.end.usage`；忽略 `run` 中 `done` 事件的 usage。同一 turnId 的 `error` 事件与 `turn.end` 只显示一张错误卡。
-- **host 级事件**（W2a）：`/api/events` 发 `{ type: "bot.changed" | "session.changed" | "turn.changed" | "inbox.changed" | "work.changed", id, action, running? }`；客户端据此刷新 Bot/会话/Inbox/看板，不传 transcript。
-- 每 15s 心跳注释；每会话订阅者上限（如 8），慢消费者用有界队列，溢出则断开让其重连。
-- `POST /turns` 幂等：同一会话内 `clientTurnId` 重复时返回已有 `turnId`，不再启动新 Run（interrupted/aborted 例外见 §7.1）。
-- `activeTurn` 返回当前文本、thinking 与工具预览（受单会话上限约束）；完整工具输出仍以 `tool-output/` 的 `contentRef` 为准，避免重连后重复拼接。
+- **host 级事件**（W2a）：`/api/events` 发 `{ type: "bot.changed" | "turn.changed" | "inbox.changed" | "work.changed", id, action, running? }`；客户端据此刷新 Bot/Inbox/看板，不传 transcript。
+- 每 15s 心跳注释；每 Bot 订阅者上限（如 8），慢消费者用有界队列，溢出则断开让其重连。
+- `POST /turns` 幂等：同一 Bot 内 `clientTurnId` 重复时返回已有 `turnId`，不再启动新 Run（interrupted/aborted 例外见 §7.1）。
+- `activeTurn` 返回当前文本、thinking 与工具预览；完整工具输出仍以 `tool-output/` 的 `contentRef` 为准，避免重连后重复拼接。
 
 ### 7.3 错误与版本
 
@@ -323,9 +333,9 @@ type ApiError = {
 ~~~
 
 - 所有 JSON 错误统一用 `ApiError`；HTTP 状态用 400 / 401 / 403 / 404 / 409 / 422 / 429 / 500。
-- 主要错误码：`AUTH_REQUIRED`、`FORBIDDEN`、`SESSION_NOT_FOUND`、`TURN_BUSY`、`TURN_INTERRUPTED`、`TURN_FAILED`、`INVALID_INPUT`、`BUDGET_EXCEEDED`、`RATE_LIMITED`、`INTERNAL`。
+- 主要错误码：`AUTH_REQUIRED`、`FORBIDDEN`、`BOT_NOT_FOUND`、`TURN_BUSY`、`TURN_INTERRUPTED`、`TURN_FAILED`、`INVALID_INPUT`、`WORKSPACE_INVALID`、`BUDGET_EXCEEDED`、`RATE_LIMITED`、`INTERNAL`。
 - `/api/meta` 返回 `apiVersion`；客户端校验 major，破坏性变更提升 major；PWA 缓存旧 UI 时至少能提示刷新。
-- 会话文件带 `schemaVersion`；迁移时先读版本，再升级或拒绝。
+- `conversation.json` 与 `settings.json` 带 `schemaVersion`；迁移时先读版本，再升级或拒绝。
 
 ## 8. 持久化
 
@@ -333,29 +343,33 @@ type ApiError = {
 
 ```text
 ~/.hl/web/
-├── host.lock              # 单 host 写锁
+├── host.lock              # 单 host 写锁（PID/heartbeat）
 ├── admin-token            # 0600，首次启动生成
 ├── usage.json             # 每日/每 Bot token 用量（配额）
-├── tool-output/
-│   └── <botId>/<sessionId>/<callId>.txt   # 完整工具输出；transcript 只存预览
-└── sessions/
-    ├── index.json
-    └── <botId>/<id>.json  # { schemaVersion, meta, epoch, messages, turns, activeTurn? }
+└── bots/
+    └── <botId>/
+        ├── settings.json  # { schemaVersion, model, workspace }
+        ├── conversation.json  # { schemaVersion, summary, messages, turns, clientTurns }
+        ├── log.jsonl      # append-only 交流日志：turn.start / turn.end（完整回复、thinking、工具引用）
+        └── tool-output/
+            └── <callId>.txt   # 完整工具输出；transcript 只存预览
 ```
 
 - Bot 定义来自 harness 的 `~/.hl/bots/<id>/bot.yaml` / BotRegistry（W2a）；W1 使用默认 main Bot，不复制 bot 配置到 web 目录。
+- `workspace` 指向 Bot 管理的本地目录（绝对路径、必须已存在）；多个 Bot 可指向同一目录。
 - Inbox、WorkItem、SharedSpace、Approval 归 harness Store/Mailbox/Workspace（W4）；web 只读 API，不另存一份。
 - `usage.json` 按日期 + bot_id 累计；W4 的 Bot 预算直接沿用该统计。
+- **日志即事实**：`log.jsonl` 是 append-only 的完整交流记录；回放、检索、导出、统计都从日志取，`conversation.json` 只服务 UI 与运行时上下文。
 
-- 目录 0700、文件 0600；temp + rename 原子写；`index.json` 与 `usage.json` 共用串行写队列，避免并发 Turn 互相覆盖。
-- **写时机**：Turn 开始立即落 user message + `turn.start` + `clientTurnId → turnId` 映射；流式期间每 200ms 或每个 tool result 增量落 transcript；Turn 结束落 messages 快照与 `turn.end`。
-- **epoch**：host 每次启动生成新 epoch 并写入 session meta；seq 可重置。客户端发现 epoch 变化时丢弃本地 lastSeq/activeTurn，按快照整段替换。
+- 目录 0700、文件 0600；temp + rename 原子写；`conversation.json` 与 `usage.json` 共用串行写队列，避免并发 Turn 互相覆盖。
+- **写时机**：Turn 开始立即落 user message + `turn.start` 日志 + `clientTurnId → turnId` 映射；流式期间每 200ms 或每个 tool result 增量落 transcript；Turn 结束落 messages 快照、`turn.end` 日志与完整回复。
+- **epoch**：host 每次启动生成新 epoch；seq 可重置。客户端发现 epoch 变化时丢弃本地 lastSeq/activeTurn，按快照整段替换。
 - 崩溃恢复：启动时把 `running` 的 Turn 标为 `interrupted`，保留已产生的输出，不自动重发；下一条用户消息前可插入一条 interrupted 标记。
 - `usage.json` 按本地日期累计 token；W1 记录并在 TurnFooter 显示，W2a 据此强制预算；跨天/重启读回；写入失败不阻断主流程但记录日志。
-- transcript 的 tool 结果只存预览（如 8KB）+ `contentRef`；完整输出落 `tool-output/`，工具卡展开时按需取，避免分页仍返回几 MB。
-- 单会话超过上限（如 20MB / 500 Turn）提示导出/清理；W2a 提供 `/export` 与 UI 下载，清理时同时删除 `tool-output/` 对应目录；不静默截断模型上下文。
+- transcript 的 tool 结果只存预览（如 8KB）+ `contentRef`；完整输出落 `tool-output/<callId>.txt`，工具卡展开时按需取，避免分页仍返回几 MB。
+- 压缩触发：Turn 结束时检查 `conversation.json` 体量，超过 `maxContextChars` 约 70% 即把最早整轮摘要进 `summary`；摘要失败不影响 Turn 落盘，下次再试。
 - `host.lock` 记录 PID、hostname、startedAt 与 heartbeat；超过阈值（如 2 分钟无心跳）视为 stale，允许接管；正常退出删除。桌面与 `hl-web` 共用数据目录时拒绝第二个 active host。
-- 启动时若 `index.json` 缺失/损坏，扫描 `sessions/**/*.json` 重建；损坏的单个 session 移入 `.bad/` 并跳过，不阻塞其他会话。
+- W1 存量数据自动迁移：旧 `sessions/` 布局在启动时迁移为 per-Bot conversation（`migrateLegacy`），迁移失败的单个文件移入 `.bad/` 并跳过，不阻塞其他 Bot。
 - M2 的 SQLite Store 落地后迁入，文件格式保留为导出格式。
 
 ## 9. 连接、认证与远程访问
@@ -435,7 +449,7 @@ Bot workspace
 └─ Context     # status · current Turn/WorkItem（W4） · budget · recent artifacts · unread
 ```
 
-- 路由：`/bots`、`/bots/:botId/chat`、`/bots/:botId/chat/:sessionId`、`/inbox`、`/board`、`/spaces/:id`、`/activity/:correlationId`、`/artifacts`、`/settings`。
+- 路由：`/bots`、`/bots/:botId/chat`、`/inbox`、`/board`、`/spaces/:id`、`/activity/:correlationId`、`/artifacts`、`/settings`。
 - **W1**：Bots + Chat（默认 main Bot）；Inbox / Board / Spaces / Activity 先不展示，避免空壳。
 - **W2a**：多 Bot 列表/切换、Bot Home、用户 Inbox。
 - **W4**：Board、Spaces、Activity/Trace、Artifacts、Routines、Approvals、Bot 创建/配置。
@@ -453,8 +467,7 @@ Bot workspace
 
 ### 10.3 Bot Chat 与送达
 
-- Session 属于 Bot：会话列表/下拉在 Bot 内；新建、重命名、导出、删除。
-- Composer 的目标是当前 Bot；不提供 @all / 群聊；sub Bot 不在聊天列表。
+- 每个 Bot 只有一条持续对话线程；Composer 的目标是当前 Bot；不提供 @all / 群聊；sub Bot 不在聊天列表。
 - 消息显示：用户消息、Bot 的可见回复（`deliveryStatus`）、thinking/工具进度、工具卡、产物、WorkItem 链接、Trace 链接。
 - `deliveryStatus` 取值：streaming / provisional / pending / delivered / retrying / failed。
   - W1 只有 streaming / provisional：turn.end 视为 provisional delivered；UI 明确显示“直接流式，未走 org.reply”。
@@ -494,7 +507,7 @@ Bot workspace
 
 ### 10.8 Bot Home / Artifacts / Routines / Budget / Approvals
 
-- Bot Home（W2a）：profile、status、最近会话、当前 Turn、unread；W4 再加 WorkItem、最近产物、routines、预算、config 快照。
+- Bot Home（W2a）：profile、status、对话状态、当前 Turn、unread；W4 再加 WorkItem、最近产物、routines、预算、config 快照。
 - Artifacts（W4）：按 Bot/Space/Task 列表，版本、provenance、预览/下载；markdown/code 优先。
 - Routines（W4）：下次运行、暂停/恢复、最近 JobRun；routine 只在 Bot 自己的调度域。
 - Budget（W4）：per-Bot tokens/tool calls/wall clock/concurrency；全局 Governor 上限；接近/超限提示。
@@ -508,8 +521,8 @@ Bot workspace
 - 发送时立即插入本地 user message（`sending`）；网络错误/5xx 用同一个 `clientTurnId` 重试；`TURN_INTERRUPTED` 或 retryable 的 `TURN_FAILED` 才换新 id。
 - Turn 状态机：`sending → running → done | interrupted | failed | aborted`；cancel 请求期间 `stopping`，失败回 `running`；断线保持 `running` 并标 `reconnecting`，恢复后用 snapshot 校准。
 - 刷新/重连：先比对 `epoch`；相同按 `activeTurn + lastSeq` 接上，不同则清空本地状态按快照重建。
-- 多标签页：W1 focus 重拉会话；W2a 用 `/api/events` 同步 Bot/会话/Inbox/Board。
-- 自动跟随底部；上滚暂停并显示「回到底部」；长会话 W2a 虚拟列表 + `limit/before` 分页。
+- 多标签页：W1 focus 重拉对话快照；W2a 用 `/api/events` 同步 Bot/Inbox/Board。
+- 自动跟随底部；上滚暂停并显示「回到底部」；长对话 W2a 虚拟列表 + 分页加载历史。
 
 ### 10.10 交互与可访问性
 
@@ -530,7 +543,7 @@ Bot workspace
 - **数据流**：首次使用/设置页明确说明 prompt、工具参数与结果会发给配置的模型供应商；本机 host 只保证执行在本机，不保证模型本地。日志仍脱敏。
 - **Secrets**：`/api/meta` 只返回模型名；日志不记录 token、完整 prompt、文件内容，只记长度/哈希/耗时；访问日志对 bootstrap query 脱敏。
 - **输入限制**：请求体 1MB、单条输入 32k 字符、SSE 订阅者上限、认证失败限流。
-- **路径**：首版不提供文件读写 API；会话/设备 id 只接受生成格式。
+- **路径**：首版不提供文件读写 API；bot id / turn id 只接受生成格式。
 - **Electron**：`contextIsolation: true`、`nodeIntegration: false`、`sandbox: true`；host UI 不注入 preload 桥；cookie 走 Electron session；`setWindowOpenHandler` 把外链交给系统浏览器，`will-navigate` 拦截非 host 导航。
 - **远程**：非 loopback 必须 HTTPS；不做默认的 `--insecure` 开关。
 
@@ -539,9 +552,9 @@ Bot workspace
 | 阶段 | 内容 | 验收 |
 |---|---|---|
 | W0 | 本文、D47–D52、P0/P1、R1–R12、S1–S13、B1–B8 修订 | 架构、协议、里程碑确认；不写实现代码 |
-| W1 | Bot 中心 Web MVP：默认 main Bot、Bots 导航 + Bot Chat；host cookie 认证、未认证引导/logout、Bot 内会话 CRUD、流式、工具卡片/预览、停止、进行中刷新、持久化、clientTurnId、乐观发送/失败重发、状态机、usage、数据流说明、FakeProvider E2E | 打开默认 Bot 可聊天；Session 带 bot_id；流式中刷新能看到部分输出；重启后历史在且 interrupted 正确；网络失败用同 id 重试不重复执行；interrupted 后用新 id 重试成功；无 cookie 有引导页且 logout 可用；401/409/429 正确；XSS 样例按文本显示；TurnFooter 用量只算一次 |
-| W2a | Bot 列表与 Web UX：多 Bot 列表/状态/切换、Bot Home（profile/status/最近会话/当前 Turn）、用户 Inbox（回复/问题/失败）；命令面板、diff、工具抽屉/按需全文、usage/错误重试、预算、虚拟列表、分页、断线重连、多标签页同步、导出 | 可从 Bots 切换 main Bot；sleeping/running/paused 状态正确；Inbox 能看回复/问题/失败；工具全文按需加载；超预算提示；导出可用 |
-| W2b | 手机 Web：响应式/PWA、publicUrl/HTTPS、service worker 缓存策略、iOS SSE 回退 | 手机经 publicUrl/HTTPS 可聊天、切会话、刷新恢复；旧 iOS 有降级 |
+| W1 | Bot 中心 Web MVP：默认 main Bot、Bots 导航 + Bot Chat（单持续对话线程）；host cookie 认证、未认证引导/logout、设置页（模型/workspace）、流式、工具卡片/预览、停止、进行中刷新、持久化（conversation.json + log.jsonl）、滚动摘要压缩、clientTurnId、乐观发送/失败重发、状态机、usage、数据流说明、FakeProvider E2E | 打开默认 Bot 可聊天，无会话列表；每 Bot 一条 conversation；流式中刷新能看到部分输出；重启后历史在且 interrupted 正确；网络失败用同 id 重试不重复执行；interrupted 后用新 id 重试成功；无 cookie 有引导页且 logout 可用；401/409/429 正确；XSS 样例按文本显示；TurnFooter 用量只算一次；日志落盘可回放 |
+| W2a | Bot 列表与 Web UX：多 Bot 列表/状态/切换、Bot Home（profile/status/对话状态/当前 Turn）、用户 Inbox（回复/问题/失败）；命令面板、diff、工具抽屉/按需全文、usage/错误重试、预算、虚拟列表、断线重连、多标签页同步、日志检索/导出 | 可从 Bots 切换 main Bot；sleeping/running/paused 状态正确；Inbox 能看回复/问题/失败；工具全文按需加载；超预算提示；日志检索/导出可用 |
+| W2b | 手机 Web：响应式/PWA、publicUrl/HTTPS、service worker 缓存策略、iOS SSE 回退 | 手机经 publicUrl/HTTPS 可聊天、刷新恢复；旧 iOS 有降级 |
 | W3a | Desktop core：Windows 客户端（连 WSL/远程 host）+ macOS 客户端/可选内嵌 host；构建产物、稳定端口、窗口/托盘、单实例 | Windows 能连 WSL host 完成 Turn；macOS 可本机启动 host；窗口/托盘正常 |
 | W3b | Desktop distribution：macOS notarization、Windows 签名、macOS/Windows CI runner、electron-builder + updater feed、崩溃上报（opt-in） | 签名/公证安装包可运行；测试更新 feed 可升级；崩溃报告可控 |
 | W4 | 组织视图：Board（WorkItem）、Spaces、Activity/Trace、Artifacts、Routines、Approvals、Budget、Bot 创建/配置；审批弹层、diff 预览、远程访问硬化 | 能从 Board/Trace 追一条任务；Spaces 资源与成员正确；审批/预算/配置可用且受策略约束；手机经 HTTPS 可用 |
@@ -555,9 +568,9 @@ Bot workspace
 
 - 单元（Node/Vitest）：协议校验、SSE 解析、事件 reducer、store、cookie 认证、Host header、clientTurnId 去重/网络重试同 id/interrupted 换 id、turn seq 去重、usage 单次计数、epoch 重置、全局 429、预算、ApiError/apiVersion/schemaVersion、snapshot/restore、host.lock stale/重建 index/并发 usage。
 - Bot/组织单元：BotSummary/status 推导、bot_id 隔离、delivery 状态机、Inbox item、WorkItem 状态机、Space 权限、Trace 分组、Approval 决议。
-- 多标签页：两个浏览器上下文共享 cookie，一个建/删会话后另一个刷新或收到 host 级事件。
+- 多标签页：两个浏览器上下文共享 cookie，一侧刷新后另一侧 focus 或收到 host 级事件后同步对话状态。
 - 组件（Testing Library）：BotList、BotHome、BotChat、DeliveryBadge、Inbox、Board、Space、Trace、Approval、ToolCard（预览/按需全文）、Composer、Palette、Host 连接页、AuthRequired、状态机。
-- Web E2E（Playwright）：bootstrap 登录 → 默认 Bot Chat → 发消息 → 流式 → 工具 → 流式中刷新/重连 → 停止 → 双击去重 → 网络失败同 id 重试 → 重启恢复 → 会话分页 → 导出 → logout → 无 cookie 引导页。
+- Web E2E（Playwright）：bootstrap 登录 → 默认 Bot Chat → 发消息 → 流式 → 工具 → 流式中刷新/重连 → 停止 → 双击去重 → 网络失败同 id 重试 → 重启恢复 → 压缩摘要 → workspace 切换 → log.jsonl 断言 → logout → 无 cookie 引导页。
 - Bot/组织 E2E（W2a/W4）：切换 main Bot；Bot 状态 sleeping/running/paused；Inbox 回复/问题/失败；Board 状态流转；Space 成员/资源；Trace 关联；Approval 决议。
 - Desktop（Playwright Electron）：Windows 客户端连 WSL host；macOS 内嵌 host；窗口/托盘/单实例；W3b 签名/公证安装包冒烟、测试 updater feed、崩溃上报 opt-in；host UI 无 token bridge；外链走系统浏览器。
 - 手机浏览器：经 publicUrl/HTTPS 的 Playwright 移动视口 + 真机浏览器冒烟；底部 Bots/Inbox/Work 导航；PWA 安装与离线壳；service worker 更新；iOS 16.4+ fetch SSE 与旧版回退。
@@ -573,7 +586,7 @@ Bot workspace
 | token 被 XSS 读取 | W1 用 HttpOnly cookie；markdown 禁原始 HTML/危险 URL；CSP；桌面 preload |
 | 本地服务被 DNS rebinding | Host header 白名单 + loopback + Origin；远程必须 HTTPS |
 | Turn 进行中断线/刷新 | activeTurn + lastSeq + 环形缓冲；关键事件增量落盘 |
-| 双击/重试重复执行 | clientTurnId 幂等；同会话单 active turn |
+| 双击/重试重复执行 | clientTurnId 幂等；同 Bot 单 active turn |
 | Electron 打包不能跑 TS | 服务端构建产物；桌面启动 dist/server；CI 打包冒烟 |
 | 存储竞争/崩溃丢历史 | host.lock（PID/心跳/stale）；turn 开始先落 user message；重启标 interrupted；index 可扫描重建 |
 | 慢 SSE 客户端拖垮 host | 有界队列；溢出断开重连；订阅者上限 |
@@ -581,8 +594,7 @@ Bot workspace
 | PWA 缓存旧 UI / iOS SSE 兼容 | service worker 只缓存版本化 shell；API/auth network-only；iOS 16.4+ fetch SSE，旧版回退 EventSource/轮询 |
 | 与 TUI 行为漂移/历史不共享 | 共享 RunEvent 语义；TUI 尚无持久化，Web 历史独立，跨端续聊单独立项 |
 | 流式渲染卡顿 | delta 合并、块级 memo、虚拟列表 |
-| 会话文件泄密 | 0700/0600、不存 key、日志脱敏、导出显式 |
-| W2a/W4 依赖 BotRegistry / Store | W1 只做默认 main Bot；W2a 前完成 BotRegistry 读取；W4 前完成 WorkItem/Mailbox/SharedSpace/Approval |
+| 对话文件泄密 | 0700/0600、不存 key、日志脱敏、导出显式 || W2a/W4 依赖 BotRegistry / Store | W1 只做默认 main Bot；W2a 前完成 BotRegistry 读取；W4 前完成 WorkItem/Mailbox/SharedSpace/Approval |
 | 可见回复未真正送达 | W1 明确 provisional；W4 接 org.reply + 送达确认/重驱，UI 不把内部文本当最终回复 |
 | Bot 间消息变成自由群聊 | 不做群聊；只做结构化线程/Activity，消息类型受 edge 矩阵约束 |
 | sub Bot 被直接当聊天对象 | 用户只与 main Bot 对话；sub 默认只 inspect；如需直接对话单独立项 |
@@ -595,8 +607,8 @@ Bot workspace
 下一步（W1）按顺序：
 
 1. `@hl/agent-core`：`snapshotMessages()` / `restoreMessages()`；system prompt 支持 surface；必要时让 `run` 接受 turn/run id。
-2. `@hl/web`：`hl-web` 启动、cookie 认证、默认 main Bot profile、bot-scoped 会话、activeTurn/环形缓冲、增量持久化、host.lock、clientTurnId。
-3. `@hl/client` + `apps/web`：Bots 导航 + Bot Chat（默认 Bot）、流式、工具卡、会话列表、进行中刷新恢复。
+2. `@hl/web`：`hl-web` 启动、cookie 认证、默认 main Bot profile、每 Bot 单 conversation（含滚动摘要）、log.jsonl、activeTurn/环形缓冲、增量持久化、host.lock、clientTurnId、设置（模型/workspace）。
+3. `@hl/client` + `apps/web`：Bots 导航 + Bot Chat（默认 Bot）、流式、工具卡、持续对话线程、设置入口（左下角）、进行中刷新恢复。
 4. Playwright + FakeProvider 跑通 W1 验收，再接真实 DeepSeek 手工冒烟。
 
 W1 不做：多 Bot 列表/Inbox/Board/Spaces/Activity、Bot 创建与配置、pairing/设备管理、Electron 壳、Windows 原生 host、原生手机、命令面板、diff、审批、组织视图。
@@ -608,33 +620,38 @@ W1 不做：多 Bot 列表/Inbox/Board/Spaces/Activity、Bot 创建与配置、p
 - `docs/MODULES.md` 已补 `@hl/web` / `@hl/client` 与 `apps/*`。
 - `docs/INTERFACES.md` 已补 §16.2 Web Surface（认证、SSE、错误码、版本）。
 - D48 正文仍写手机 Capacitor；建议标记 superseded 或直接改正文，避免与 D49/D50/D51/D52 冲突。
-- 默认 Bot 的身份来源：W1 用配置/默认值，还是先写 `~/.hl/bots/main/bot.yaml`？W2a 迁 BotRegistry 时不能丢历史会话。
+- 默认 Bot 的身份来源：W1 用配置/默认值，还是先写 `~/.hl/bots/main/bot.yaml`？W2a 迁 BotRegistry 时不能丢历史对话。
 - 可见回复的 org.reply 与 delivery 何时接入？W4 之前 provisional 的 UI 文案要让用户知道不是最终送达。
 - sub Bot 是否允许用户直接聊天？当前按 BOTS 口径只与 main 对话，sub 只 inspect；需要产品确认。
 - W2a 的 BotRegistry、W4 的 WorkItem/Mailbox/SharedSpace/Approval 都是后端前置；UI 不能先用假数据堆出来。
-- TUI 尚无持久化，Web 历史独立；需要确认“终端聊到一半，网页接着聊”是否要支持，若要则统一 Session/Store。
+- TUI 尚无持久化，Web 历史独立（conversation.json + log.jsonl）；需要确认“终端聊到一半，网页接着聊”是否要支持，若要则让 TUI 复用同一存储模型。
 - `@hl/client` 从 `@hl/web/protocol` 取类型：必须保证 protocol 入口零 Node 依赖；Radix 内联样式与严格 CSP 的 nonce/unsafe-inline 选择仍属 P2。
 
 ## 17. W1 实现状态（2026-11-26）
+
+> 本轮已完成「无会话」改造（§0.4 C1–C5）：每 Bot 单持续对话 + 滚动摘要 + `log.jsonl` + 设置页（模型/workspace）。
 
 已落地：
 
 | 层 | 位置 | 说明 |
 |---|---|---|
-| Core | `packages/agent-core/src/runtime/index.ts` | `snapshotMessages()` / `restoreMessages()`；恢复时保留当前 system prompt |
+| Core | `packages/agent-core/src/runtime/index.ts` | `snapshotMessages()` / `restoreMessages()`（恢复保留 system prompt）、`setModel()`、`setContextSummary()` |
 | Harness | `packages/harness/src/app/index.ts` | `surface: "cli" \| "web"`；Web 使用中性 system prompt |
-| Web | `packages/web` | `hl-web`、cookie 认证、Host/Origin 校验、默认 main Bot、Session/Turn、clientTurnId、SSE 环缓冲、epoch、JSON store、tool 输出、host.lock |
-| Client | `packages/client` | fetch-SSE、API、Bots 导航、Bot Chat、流式 markdown、工具卡、乐观发送/重试、停止、未认证引导、logout |
-| App | `apps/web` | Vite + React + Tailwind；`/auth` 与 `/api` 代理；生产构建到 `dist` |
-| 测试 | `tests/e2e/web.test.ts` | 认证/一次性 code/HttpOnly、流式 turn、幂等、tool 输出、流式中 activeTurn、重启 interrupted 与新 id 重试、SSE 404、关闭时 aborted 落盘 |
-| UI 冒烟 | `scripts/ui-smoke.mjs` | Playwright + FakeProvider：流式渲染、XSS 样例、手机视口无横向溢出 |
+| Web | `packages/web` | `hl-web`、cookie 认证、Host/Origin 校验、默认 main Bot、单 conversation（summary/messages/turns/clientTurns）、滚动摘要压缩（`compact.ts`）、`log.jsonl` 追加日志、tool 输出落盘、clientTurnId 幂等、SSE 环缓冲、epoch、host.lock、设置（模型/workspace，`settings.ts`）、旧 sessions 布局迁移 |
+| Client | `packages/client` | fetch-SSE、conversation API、Grok 风格 UI：Bots 导航、持续对话线程卡、流式 markdown（含代码高亮）、工具卡、乐观发送/重试、停止、回到底部、复制、左下角设置弹窗（模型/workspace/logout）、未认证引导 |
+| App | `apps/web` | Vite + React + Tailwind；Grok 风格样式系统（渐变背景/orb/composer/status pill）；`/auth` 与 `/api` 代理；生产构建到 `dist` |
+| 测试 | `tests/e2e/web.test.ts` | 认证/一次性 code/HttpOnly、持续对话流式 turn、幂等、tool 输出、流式中 activeTurn、重启 interrupted 与新 id 重试、log.jsonl 断言、压缩摘要（`record.summary`）、workspace 切换与重启持久化、SSE 404、关闭时 aborted 落盘 |
+| UI 冒烟 | `scripts/ui-smoke.mjs` | Playwright + FakeProvider：流式渲染、XSS 样例、手机视口无横向溢出、未认证页文案 |
 
 W1 验收对应：
 
 - 浏览器完成真实 Turn：Playwright UI 冒烟（FakeProvider）通过。
-- 流式中刷新看到部分输出：`GET /api/sessions/:id` 返回 `activeTurn`（含 text/thinking/tool 状态与预览）。
+- 流式中刷新看到部分输出：`GET /api/bots/:id/conversation` 返回 `activeTurn`（含 text/thinking/tool 状态与预览）。
 - 重启后历史在、interrupted 标记正确：启动时把 running 标为 interrupted，保留部分输出，需换新 clientTurnId。
 - 双击不重复跑 / 网络失败同 id 重试：服务端幂等；客户端 pending 期间禁用发送。
+- 上下文自动压缩：超过预算时最早整轮被摘要进 `record.summary`，最近原文保留；完整历史都在 `log.jsonl`。
+- 每个 Bot 可管理目录：设置页可改 workspace（绝对路径、必须已存在、运行中禁止切换），多个 Bot 可指向同一目录。
+- 交流日志完整落盘：每次 Turn 写 `turn.start` / `turn.end`（完整回复、thinking、工具引用）到 `log.jsonl`。
 - 无 cookie 引导页与 logout：`/auth-required` UI + `/api/auth/logout`。
 - usage 只算一次：以 `turn.end.usage` 与快照 `turn.usage` 为准。
 
@@ -642,4 +659,4 @@ W1 验收对应：
 
 - W1 之外：多 Bot 列表/切换、Inbox、Board、Spaces、Activity、Artifacts、Approvals、Routines。
 - pairing/设备管理（W5）；Electron 桌面（W3）；PWA/service worker（W2b）。
-- 全局预算（W2a）；虚拟列表与命令面板（W2a）。
+- 全局预算（W2a）；虚拟列表、日志检索/导出 UI 与命令面板（W2a）。

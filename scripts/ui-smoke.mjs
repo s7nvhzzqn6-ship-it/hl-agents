@@ -70,7 +70,7 @@ try {
 
   const anon = await browser.newPage({ viewport: { width: 390, height: 844 } });
   await anon.goto(server.url + "/", { waitUntil: "domcontentloaded" });
-  await anon.getByText("需要先打开 bootstrap URL").waitFor({ timeout: 10_000 });
+  await anon.getByText("需要先完成本机认证").waitFor({ timeout: 10_000 });
   await anon.close();
 
   await page.setViewportSize({ width: 390, height: 844 });

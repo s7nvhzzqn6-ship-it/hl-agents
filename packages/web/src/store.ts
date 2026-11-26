@@ -1,15 +1,31 @@
 import { randomUUID } from "node:crypto";
-import { mkdir, open, readFile, readdir, rename, rm, stat, unlink, writeFile } from "node:fs/promises";
+import {
+  appendFile,
+  copyFile,
+  mkdir,
+  readFile,
+  readdir,
+  rename,
+  stat,
+  unlink,
+  writeFile,
+} from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
-import type { Message } from "@hl/ai";
-import type { SessionMeta, TurnView } from "./protocol.ts";
+import type { Message, Usage } from "@hl/ai";
+import type { ConversationStatus, TurnView } from "./protocol.ts";
 
-export interface SessionRecord {
+export interface ConversationRecord {
   schemaVersion: 1;
-  epoch: string;
-  meta: SessionMeta;
+  botId: string;
+  createdAt: string;
+  updatedAt: string;
+  status: ConversationStatus;
+  usage: Usage;
+  /** 旧轮次的滚动摘要；模型只看摘要 + 最近原文 */
+  summary?: string;
   messages: Message[];
+  /** 完整交流日志（UI 读取；同时追加到 log.jsonl） */
   turns: TurnView[];
   clientTurns: Record<
     string,
@@ -17,11 +33,21 @@ export interface SessionRecord {
   >;
 }
 
+export type ConversationLogEntry =
+  | {
+      type: "turn.start";
+      at: number;
+      turnId: string;
+      clientTurnId: string;
+      user: TurnView["user"];
+    }
+  | { type: "turn.end"; at: number; turn: TurnView };
+
 const SAFE_ID = /^[A-Za-z0-9._:-]+$/;
 
 function assertSafe(value: string, label: string): void {
   if (!SAFE_ID.test(value) || value === "." || value === "..") {
-    throw new Error(`invalid ${label}: ${value}`);
+    throw new Error("invalid " + label + ": " + value);
   }
 }
 
@@ -31,116 +57,160 @@ async function ensureDir(dir: string): Promise<void> {
 
 async function atomicWrite(file: string, content: string): Promise<void> {
   await ensureDir(path.dirname(file));
-  const temp = `${file}.${process.pid}.${randomUUID()}.tmp`;
+  const temp = file + "." + process.pid + "." + randomUUID() + ".tmp";
   await writeFile(temp, content, { mode: 0o600 });
   await rename(temp, file);
 }
 
-export class SessionStore {
+/**
+ * 每个 Bot 只有一份 conversation.json，没有 session 目录/多会话。
+ * 交流日志另有 append-only 的 log.jsonl，后续统计与回放都以日志为准。
+ */
+export class ConversationStore {
   readonly root: string;
 
   constructor(root: string) {
     this.root = root;
   }
 
-  private sessionPath(botId: string, id: string): string {
+  private botDir(botId: string): string {
     assertSafe(botId, "bot id");
-    assertSafe(id, "session id");
-    return path.join(this.root, "sessions", botId, `${id}.json`);
+    return path.join(this.root, "bots", botId);
   }
 
-  private toolPath(botId: string, sessionId: string, callId: string): string {
-    assertSafe(botId, "bot id");
-    assertSafe(sessionId, "session id");
-    assertSafe(callId, "call id");
-    return path.join(this.root, "tool-output", botId, sessionId, `${callId}.txt`);
+  private conversationPath(botId: string): string {
+    return path.join(this.botDir(botId), "conversation.json");
   }
 
-  async read(id: string): Promise<SessionRecord | null> {
-    assertSafe(id, "session id");
-    const sessionsRoot = path.join(this.root, "sessions");
-    let bots: string[];
+  private logPath(botId: string): string {
+    return path.join(this.botDir(botId), "log.jsonl");
+  }
+
+  private toolDir(botId: string): string {
+    return path.join(this.botDir(botId), "tool-output");
+  }
+
+  async read(botId: string): Promise<ConversationRecord | null> {
+    const file = this.conversationPath(botId);
     try {
-      bots = await readdir(sessionsRoot);
+      const parsed = JSON.parse(await readFile(file, "utf8")) as ConversationRecord;
+      if (parsed.schemaVersion === 1 && parsed.botId === botId) return parsed;
     } catch {
-      return null;
+      // fall through to legacy migration
     }
-    for (const botId of bots) {
-      const file = path.join(sessionsRoot, botId, `${id}.json`);
-      try {
-        const raw = await readFile(file, "utf8");
-        const parsed = JSON.parse(raw) as SessionRecord;
-        if (parsed.schemaVersion !== 1 || parsed.meta?.id !== id) continue;
-        return parsed;
-      } catch {
-        // try next bot directory
+    return await this.migrateLegacy(botId);
+  }
+
+  async save(record: ConversationRecord): Promise<void> {
+    await atomicWrite(this.conversationPath(record.botId), JSON.stringify(record, null, 2));
+  }
+
+  async appendLog(botId: string, entry: ConversationLogEntry): Promise<void> {
+    await ensureDir(this.botDir(botId));
+    await appendFile(this.logPath(botId), JSON.stringify(entry) + "\n", { mode: 0o600 });
+  }
+
+  async writeToolOutput(botId: string, callId: string, content: string): Promise<void> {
+    assertSafe(callId, "call id");
+    await atomicWrite(path.join(this.toolDir(botId), callId + ".txt"), content);
+  }
+
+  async readToolOutput(botId: string, callId: string): Promise<string | null> {
+    assertSafe(callId, "call id");
+    try {
+      return await readFile(path.join(this.toolDir(botId), callId + ".txt"), "utf8");
+    } catch {
+      // legacy fallback: tool-output/<botId>/<oldSessionId>/<callId>.txt
+    }
+    const legacyRoot = path.join(this.root, "tool-output", botId);
+    try {
+      const dirs = await readdir(legacyRoot);
+      for (const dir of dirs) {
+        try {
+          return await readFile(path.join(legacyRoot, dir, callId + ".txt"), "utf8");
+        } catch {
+          // try next legacy session
+        }
       }
+    } catch {
+      // no legacy outputs
     }
     return null;
   }
 
-  async list(botId?: string): Promise<SessionMeta[]> {
-    const sessionsRoot = path.join(this.root, "sessions");
-    let bots: string[];
+  /** 把 W1 早期 sessions/<bot>/<id>.json 迁移到单一 conversation.json */
+  private async migrateLegacy(botId: string): Promise<ConversationRecord | null> {
+    const legacyRoot = path.join(this.root, "sessions", botId);
+    let files: string[];
     try {
-      bots = botId ? [botId] : await readdir(sessionsRoot);
-    } catch {
-      return [];
-    }
-    const metas: SessionMeta[] = [];
-    for (const bot of bots) {
-      const dir = path.join(sessionsRoot, bot);
-      let files: string[];
-      try {
-        files = await readdir(dir);
-      } catch {
-        continue;
-      }
-      for (const file of files) {
-        if (!file.endsWith(".json")) continue;
-        try {
-          const parsed = JSON.parse(await readFile(path.join(dir, file), "utf8")) as SessionRecord;
-          if (parsed.schemaVersion === 1 && parsed.meta) metas.push(parsed.meta);
-        } catch {
-          // ignore corrupt session
-        }
-      }
-    }
-    return metas.sort((a, b) => b.updatedAt.localeCompare(a.updatedAt));
-  }
-
-  async save(record: SessionRecord): Promise<void> {
-    const file = this.sessionPath(record.meta.botId, record.meta.id);
-    await atomicWrite(file, JSON.stringify(record, null, 2));
-  }
-
-  async delete(record: SessionRecord): Promise<void> {
-    const file = this.sessionPath(record.meta.botId, record.meta.id);
-    await rm(file, { force: true });
-    await rm(path.join(this.root, "tool-output", record.meta.botId, record.meta.id), {
-      recursive: true,
-      force: true,
-    });
-  }
-
-  async writeToolOutput(
-    botId: string,
-    sessionId: string,
-    callId: string,
-    content: string,
-  ): Promise<void> {
-    await atomicWrite(this.toolPath(botId, sessionId, callId), content);
-  }
-
-  async readToolOutput(
-    botId: string,
-    sessionId: string,
-    callId: string,
-  ): Promise<string | null> {
-    try {
-      return await readFile(this.toolPath(botId, sessionId, callId), "utf8");
+      files = (await readdir(legacyRoot)).filter((file) => file.endsWith(".json"));
     } catch {
       return null;
+    }
+
+    const records: Array<Record<string, any>> = [];
+    for (const file of files) {
+      try {
+        const parsed = JSON.parse(await readFile(path.join(legacyRoot, file), "utf8")) as Record<
+          string,
+          any
+        >;
+        if (parsed?.schemaVersion === 1 && parsed?.meta?.botId === botId) records.push(parsed);
+      } catch {
+        // skip corrupt legacy session
+      }
+    }
+    if (records.length === 0) return null;
+    records.sort((a, b) =>
+      String(b.meta?.updatedAt ?? "").localeCompare(String(a.meta?.updatedAt ?? "")),
+    );
+    const legacy = records[0];
+    if (!legacy) return null;
+
+    const meta = legacy.meta as {
+      id?: string;
+      createdAt?: string;
+      updatedAt?: string;
+      status?: string;
+      usage?: Usage;
+    };
+    const status: ConversationStatus =
+      meta.status === "running" || meta.status === "interrupted" || meta.status === "failed"
+        ? meta.status
+        : "idle";
+    const record: ConversationRecord = {
+      schemaVersion: 1,
+      botId,
+      createdAt: meta.createdAt ?? new Date().toISOString(),
+      updatedAt: meta.updatedAt ?? new Date().toISOString(),
+      status,
+      usage: meta.usage ?? { inputTokens: 0, outputTokens: 0 },
+      summary: typeof legacy.summary === "string" ? legacy.summary : undefined,
+      messages: Array.isArray(legacy.messages) ? legacy.messages : [],
+      turns: Array.isArray(legacy.turns) ? legacy.turns : [],
+      clientTurns: legacy.clientTurns ?? {},
+    };
+    await this.copyLegacyTools(botId, meta.id);
+    await this.save(record);
+    return record;
+  }
+
+  private async copyLegacyTools(botId: string, legacySessionId: string | undefined): Promise<void> {
+    if (!legacySessionId) return;
+    const source = path.join(this.root, "tool-output", botId, legacySessionId);
+    let files: string[];
+    try {
+      files = await readdir(source);
+    } catch {
+      return;
+    }
+    await ensureDir(this.toolDir(botId));
+    for (const file of files) {
+      try {
+        await copyFile(path.join(source, file), path.join(this.toolDir(botId), file));
+      } catch {
+        // best-effort migration
+      }
     }
   }
 }
@@ -162,7 +232,7 @@ export class HostLock {
       const raw = await readFile(this.file, "utf8");
       const lock = JSON.parse(raw) as { pid?: number; heartbeat?: number };
       if (lock.pid && isAlive(lock.pid) && Date.now() - (lock.heartbeat ?? 0) < 120_000) {
-        throw new Error(`another hl-web host is running (pid ${lock.pid})`);
+        throw new Error("another hl-web host is running (pid " + lock.pid + ")");
       }
     } catch (error) {
       if (error instanceof Error && error.message.startsWith("another hl-web")) throw error;
@@ -188,7 +258,12 @@ export class HostLock {
   private async writeLock(): Promise<void> {
     await atomicWrite(
       this.file,
-      JSON.stringify({ pid: process.pid, hostname: os.hostname(), startedAt: Date.now(), heartbeat: Date.now() }),
+      JSON.stringify({
+        pid: process.pid,
+        hostname: os.hostname(),
+        startedAt: Date.now(),
+        heartbeat: Date.now(),
+      }),
     );
   }
 }

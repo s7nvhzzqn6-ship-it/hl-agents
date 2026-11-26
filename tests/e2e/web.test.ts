@@ -1,38 +1,14 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
-import type { Provider, ProviderEvent } from "@hl/ai";
+import type { CompletionRequest, Provider, ProviderEvent } from "@hl/ai";
 import { startWebServer } from "@hl/web";
 import type { RunningWebServer, ServerEvent } from "@hl/web";
 import { FakeProvider } from "../fixtures/fake-provider.ts";
 
-class SlowProvider implements Provider {
-  readonly id = "slow";
-  private readonly delayMs: number;
-
-  constructor(delayMs = 300) {
-    this.delayMs = delayMs;
-  }
-
-  async *complete(request: { signal?: AbortSignal }): AsyncIterable<ProviderEvent> {
-    yield { type: "text", delta: "partial answer" };
-    await new Promise<void>((resolve, reject) => {
-      const timer = setTimeout(resolve, this.delayMs);
-      request.signal?.addEventListener(
-        "abort",
-        () => {
-          clearTimeout(timer);
-          reject(new Error("aborted"));
-        },
-        { once: true },
-      );
-    });
-    yield { type: "usage", usage: { inputTokens: 3, outputTokens: 2 } };
-    yield { type: "done", stopReason: "end" };
-  }
-}
+const BOT = "/api/bots/main";
 
 function config(workspace: string) {
   return {
@@ -42,6 +18,7 @@ function config(workspace: string) {
     workspace,
     maxSteps: 4,
     maxToolCalls: 4,
+    maxContextChars: 200_000,
     configPath: null,
   };
 }
@@ -50,9 +27,10 @@ async function start(
   workspace: string,
   dataDir: string,
   provider: Provider,
+  overrides: Partial<ReturnType<typeof config>> = {},
 ): Promise<RunningWebServer> {
   return await startWebServer({
-    config: config(workspace),
+    config: { ...config(workspace), ...overrides },
     provider,
     allowBash: false,
     dataDir,
@@ -68,10 +46,38 @@ async function authCookie(server: RunningWebServer): Promise<string> {
   return cookie.split(";")[0] ?? "";
 }
 
-async function collectUntilTurnEnd(
-  url: string,
-  cookie: string,
-): Promise<ServerEvent[]> {
+async function conversation(server: RunningWebServer, headers: Record<string, string>) {
+  const response = await fetch(server.url + BOT + "/conversation", { headers });
+  assert.equal(response.status, 200);
+  return (await response.json()) as {
+    conversation: { botId: string; status: string };
+    turns: Array<{
+      status: string;
+      retryable?: boolean;
+      assistant?: { content: string; deliveryStatus: string };
+      usage?: { inputTokens: number };
+      tools: Array<{ state: string; preview?: string }>;
+    }>;
+    activeTurn: { assistant?: { content: string } } | null;
+    lastSeq: number;
+  };
+}
+
+async function waitForTurns(
+  server: RunningWebServer,
+  headers: Record<string, string>,
+  count: number,
+) {
+  for (let attempt = 0; attempt < 120; attempt += 1) {
+    const snap = await conversation(server, headers);
+    const last = snap.turns[snap.turns.length - 1];
+    if (snap.turns.length >= count && last && last.status !== "running") return snap;
+    await new Promise((resolve) => setTimeout(resolve, 50));
+  }
+  throw new Error("turn did not finish");
+}
+
+async function collectUntilTurnEnd(url: string, cookie: string): Promise<ServerEvent[]> {
   const controller = new AbortController();
   const response = await fetch(url, {
     headers: { Cookie: cookie, Accept: "text/event-stream" },
@@ -112,7 +118,53 @@ async function collectUntilTurnEnd(
   return events;
 }
 
-test("web: auth, streaming turn, idempotency and persistence", async () => {
+class SlowProvider implements Provider {
+  readonly id = "slow";
+  private readonly delayMs: number;
+
+  constructor(delayMs = 300) {
+    this.delayMs = delayMs;
+  }
+
+  async *complete(request: CompletionRequest): AsyncIterable<ProviderEvent> {
+    yield { type: "text", delta: "partial answer" };
+    await new Promise<void>((resolve, reject) => {
+      const timer = setTimeout(resolve, this.delayMs);
+      request.signal?.addEventListener(
+        "abort",
+        () => {
+          clearTimeout(timer);
+          reject(new Error("aborted"));
+        },
+        { once: true },
+      );
+    });
+    yield { type: "usage", usage: { inputTokens: 3, outputTokens: 2 } };
+    yield { type: "done", stopReason: "end" };
+  }
+}
+
+class CompactProvider implements Provider {
+  readonly id = "compact";
+  private readonly turns: ProviderEvent[][];
+
+  constructor(turns: ProviderEvent[][]) {
+    this.turns = turns.map((turn) => [...turn]);
+  }
+
+  async *complete(request: CompletionRequest): AsyncIterable<ProviderEvent> {
+    if (request.messages[0]?.content.includes("long-term summary")) {
+      yield { type: "text", delta: "compacted summary" };
+      yield { type: "done", stopReason: "end" };
+      return;
+    }
+    const turn = this.turns.shift();
+    if (!turn) throw new Error("CompactProvider: no scripted turn left");
+    for (const event of turn) yield event;
+  }
+}
+
+test("web: auth, continuous conversation, streaming and persistence", async () => {
   const workspace = await mkdtemp(path.join(os.tmpdir(), "hl-web-ws-"));
   const dataDir = path.join(workspace, "web");
   let server: RunningWebServer | null = null;
@@ -130,16 +182,10 @@ test("web: auth, streaming turn, idempotency and persistence", async () => {
 
     const cookie = await authCookie(server);
     const headers = { "Content-Type": "application/json", Cookie: cookie };
-    const created = await fetch(server.url + "/api/sessions", {
-      method: "POST",
-      headers,
-      body: JSON.stringify({ title: "Smoke" }),
-    });
-    assert.equal(created.status, 201);
-    const session = (await created.json()) as { id: string };
-    assert.ok(session.id);
+    const initial = await conversation(server, headers);
+    assert.equal(initial.conversation.botId, "main");
 
-    const turn = await fetch(server.url + "/api/sessions/" + session.id + "/turns", {
+    const turn = await fetch(server.url + BOT + "/turns", {
       method: "POST",
       headers,
       body: JSON.stringify({ input: "hi", clientTurnId: "ct-1" }),
@@ -149,7 +195,7 @@ test("web: auth, streaming turn, idempotency and persistence", async () => {
     assert.ok(turnResult.turnId);
 
     const events = await collectUntilTurnEnd(
-      server.url + "/api/sessions/" + session.id + "/events?after=0",
+      server.url + BOT + "/events?after=0",
       cookie,
     );
     assert.ok(events.some((event) => event.type === "run" && event.event.type === "text"));
@@ -157,22 +203,22 @@ test("web: auth, streaming turn, idempotency and persistence", async () => {
     assert.ok(end && end.type === "turn.end" && end.status === "done");
     assert.deepEqual(end.usage, { inputTokens: 10, outputTokens: 5 });
 
-    const snapshotResponse = await fetch(server.url + "/api/sessions/" + session.id, { headers });
-    const snapshot = (await snapshotResponse.json()) as {
-      turns: Array<{
-        status: string;
-        assistant?: { content: string; deliveryStatus: string };
-        usage?: { inputTokens: number };
-      }>;
-      activeTurn: unknown;
-    };
+    const snapshot = await conversation(server, headers);
     assert.equal(snapshot.turns[0]?.status, "done");
     assert.equal(snapshot.turns[0]?.assistant?.content, "hello from fake");
     assert.equal(snapshot.turns[0]?.assistant?.deliveryStatus, "provisional");
     assert.equal(snapshot.turns[0]?.usage?.inputTokens, 10);
     assert.equal(snapshot.activeTurn, null);
 
-    const again = await fetch(server.url + "/api/sessions/" + session.id + "/turns", {
+    const log = (await readFile(path.join(dataDir, "bots", "main", "log.jsonl"), "utf8"))
+      .trim()
+      .split("\n")
+      .map((line) => JSON.parse(line) as { type: string; turn?: { status: string }; user?: { content: string } });
+    assert.equal(log[0]?.type, "turn.start");
+    assert.equal(log[0]?.user?.content, "hi");
+    assert.equal(log.some((entry) => entry.type === "turn.end" && entry.turn?.status === "done"), true);
+
+    const again = await fetch(server.url + BOT + "/turns", {
       method: "POST",
       headers,
       body: JSON.stringify({ input: "hi", clientTurnId: "ct-1" }),
@@ -186,17 +232,15 @@ test("web: auth, streaming turn, idempotency and persistence", async () => {
     server = null;
 
     server = await start(workspace, dataDir, new FakeProvider([]));
-    const restored = await fetch(server.url + "/api/sessions/" + session.id, { headers });
-    assert.equal(restored.status, 200);
-    const restoredBody = (await restored.json()) as { turns: Array<{ status: string }> };
-    assert.equal(restoredBody.turns[0]?.status, "done");
+    const restored = await conversation(server, headers);
+    assert.equal(restored.turns[0]?.status, "done");
   } finally {
     await server?.close().catch(() => undefined);
     await rm(workspace, { recursive: true, force: true });
   }
 });
 
-test("web: tool call result is stored and exposed", async () => {
+test("web: tool result is stored and exposed", async () => {
   const workspace = await mkdtemp(path.join(os.tmpdir(), "hl-web-tool-"));
   const dataDir = path.join(workspace, "web");
   let server: RunningWebServer | null = null;
@@ -224,33 +268,17 @@ test("web: tool call result is stored and exposed", async () => {
     server = await start(workspace, dataDir, provider);
     const cookie = await authCookie(server);
     const headers = { "Content-Type": "application/json", Cookie: cookie };
-    const created = await fetch(server.url + "/api/sessions", {
-      method: "POST",
-      headers,
-      body: JSON.stringify({ title: "Tool" }),
-    });
-    const session = (await created.json()) as { id: string };
-    await fetch(server.url + "/api/sessions/" + session.id + "/turns", {
+    await fetch(server.url + BOT + "/turns", {
       method: "POST",
       headers,
       body: JSON.stringify({ input: "read note", clientTurnId: "ct-tool" }),
     });
-    await collectUntilTurnEnd(
-      server.url + "/api/sessions/" + session.id + "/events?after=0",
-      cookie,
-    );
-    const snapshot = (await (
-      await fetch(server.url + "/api/sessions/" + session.id, { headers })
-    ).json()) as {
-      turns: Array<{ tools: Array<{ state: string; preview?: string }> }>;
-    };
+    await collectUntilTurnEnd(server.url + BOT + "/events?after=0", cookie);
+    const snapshot = await conversation(server, headers);
     assert.equal(snapshot.turns[0]?.tools[0]?.state, "done");
     assert.match(snapshot.turns[0]?.tools[0]?.preview ?? "", /hello tool/);
 
-    const output = await fetch(
-      server.url + "/api/sessions/" + session.id + "/tools/call_read",
-      { headers },
-    );
+    const output = await fetch(server.url + BOT + "/tools/call_read", { headers });
     assert.equal(output.status, 200);
     assert.match(await output.text(), /hello tool/);
   } finally {
@@ -287,13 +315,7 @@ test("web: active turn is visible while streaming", async () => {
     server = await start(workspace, dataDir, new SlowProvider(400));
     const cookie = await authCookie(server);
     const headers = { "Content-Type": "application/json", Cookie: cookie };
-    const created = await fetch(server.url + "/api/sessions", {
-      method: "POST",
-      headers,
-      body: JSON.stringify({ title: "Active" }),
-    });
-    const session = (await created.json()) as { id: string };
-    await fetch(server.url + "/api/sessions/" + session.id + "/turns", {
+    await fetch(server.url + BOT + "/turns", {
       method: "POST",
       headers,
       body: JSON.stringify({ input: "long task", clientTurnId: "ct-active" }),
@@ -302,21 +324,12 @@ test("web: active turn is visible while streaming", async () => {
     let activeContent = "";
     for (let attempt = 0; attempt < 40; attempt += 1) {
       await new Promise((resolve) => setTimeout(resolve, 50));
-      const snap = (await (
-        await fetch(server.url + "/api/sessions/" + session.id, { headers })
-      ).json()) as {
-        activeTurn: { assistant?: { content: string } } | null;
-      };
+      const snap = await conversation(server, headers);
       activeContent = snap.activeTurn?.assistant?.content ?? "";
       if (activeContent.includes("partial")) break;
     }
     assert.match(activeContent, /partial answer/);
-
-    const final = await collectUntilTurnEnd(
-      server.url + "/api/sessions/" + session.id + "/events?after=0",
-      cookie,
-    );
-    assert.ok(final.some((event) => event.type === "turn.end"));
+    await collectUntilTurnEnd(server.url + BOT + "/events?after=0", cookie);
   } finally {
     await server?.close().catch(() => undefined);
     await rm(workspace, { recursive: true, force: true });
@@ -328,23 +341,24 @@ test("web: interrupted turn is recovered and requires a new clientTurnId", async
   const dataDir = path.join(workspace, "web");
   let server: RunningWebServer | null = null;
   try {
-    server = await start(workspace, dataDir, new FakeProvider([]));
+    server = await start(
+      workspace,
+      dataDir,
+      new FakeProvider([
+        [{ type: "text", delta: "before crash" }, { type: "done", stopReason: "end" }],
+      ]),
+    );
     const cookie = await authCookie(server);
     const headers = { "Content-Type": "application/json", Cookie: cookie };
-    const created = await fetch(server.url + "/api/sessions", {
-      method: "POST",
-      headers,
-      body: JSON.stringify({ title: "Interrupted" }),
-    });
-    const session = (await created.json()) as { id: string };
+    await conversation(server, headers);
     await server.close();
     server = null;
 
-    const file = path.join(dataDir, "sessions", "main", session.id + ".json");
+    const file = path.join(dataDir, "bots", "main", "conversation.json");
     const record = JSON.parse(await readFile(file, "utf8")) as Record<string, any>;
     const now = Date.now();
-    record.meta.status = "running";
-    record.meta.updatedAt = new Date(now).toISOString();
+    record.status = "running";
+    record.updatedAt = new Date(now).toISOString();
     record.turns = [
       {
         id: "turn-dead",
@@ -374,18 +388,13 @@ test("web: interrupted turn is recovered and requires a new clientTurnId", async
         [{ type: "text", delta: "fresh run" }, { type: "done", stopReason: "end" }],
       ]),
     );
-    const recovered = (await (
-      await fetch(server.url + "/api/sessions/" + session.id, { headers })
-    ).json()) as {
-      turns: Array<{ status: string; retryable?: boolean; assistant?: { content: string } }>;
-      activeTurn: unknown;
-    };
+    const recovered = await conversation(server, headers);
     assert.equal(recovered.turns[0]?.status, "interrupted");
     assert.equal(recovered.turns[0]?.retryable, true);
     assert.equal(recovered.turns[0]?.assistant?.content, "partial text");
     assert.equal(recovered.activeTurn, null);
 
-    const stale = await fetch(server.url + "/api/sessions/" + session.id + "/turns", {
+    const stale = await fetch(server.url + BOT + "/turns", {
       method: "POST",
       headers,
       body: JSON.stringify({ input: "retry", clientTurnId: "ct-dead" }),
@@ -395,37 +404,34 @@ test("web: interrupted turn is recovered and requires a new clientTurnId", async
     assert.equal(staleBody.error.code, "TURN_INTERRUPTED");
     assert.equal(staleBody.error.retryable, true);
 
-    const fresh = await fetch(server.url + "/api/sessions/" + session.id + "/turns", {
+    const fresh = await fetch(server.url + BOT + "/turns", {
       method: "POST",
       headers,
       body: JSON.stringify({ input: "retry", clientTurnId: "ct-fresh" }),
     });
     assert.equal(fresh.status, 202);
-    const events = await collectUntilTurnEnd(
-      server.url + "/api/sessions/" + session.id + "/events?after=0",
-      cookie,
-    );
-    assert.ok(events.some((event) => event.type === "turn.end" && event.status === "done"));
+    const done = await waitForTurns(server, headers, 2);
+    assert.equal(done.turns[1]?.assistant?.content, "fresh run");
   } finally {
     await server?.close().catch(() => undefined);
     await rm(workspace, { recursive: true, force: true });
   }
 });
 
-test("web: unknown session SSE returns JSON 404 before headers", async () => {
+test("web: unknown bot SSE returns JSON 404 before headers", async () => {
   const workspace = await mkdtemp(path.join(os.tmpdir(), "hl-web-sse404-"));
   const dataDir = path.join(workspace, "web");
   let server: RunningWebServer | null = null;
   try {
     server = await start(workspace, dataDir, new FakeProvider([]));
     const cookie = await authCookie(server);
-    const response = await fetch(server.url + "/api/sessions/sess-missing/events", {
+    const response = await fetch(server.url + "/api/bots/nope/events", {
       headers: { Cookie: cookie, Accept: "text/event-stream" },
     });
     assert.equal(response.status, 404);
     assert.match(response.headers.get("content-type") ?? "", /application\/json/);
     const body = (await response.json()) as { error: { code: string } };
-    assert.equal(body.error.code, "SESSION_NOT_FOUND");
+    assert.equal(body.error.code, "BOT_NOT_FOUND");
   } finally {
     await server?.close().catch(() => undefined);
     await rm(workspace, { recursive: true, force: true });
@@ -440,13 +446,8 @@ test("web: close aborts the running turn and persists it", async () => {
     server = await start(workspace, dataDir, new SlowProvider(5000));
     const cookie = await authCookie(server);
     const headers = { "Content-Type": "application/json", Cookie: cookie };
-    const created = await fetch(server.url + "/api/sessions", {
-      method: "POST",
-      headers,
-      body: JSON.stringify({ title: "Close" }),
-    });
-    const session = (await created.json()) as { id: string };
-    await fetch(server.url + "/api/sessions/" + session.id + "/turns", {
+    await conversation(server, headers);
+    await fetch(server.url + BOT + "/turns", {
       method: "POST",
       headers,
       body: JSON.stringify({ input: "slow", clientTurnId: "ct-close" }),
@@ -456,50 +457,160 @@ test("web: close aborts the running turn and persists it", async () => {
     server = null;
 
     const record = JSON.parse(
-      await readFile(path.join(dataDir, "sessions", "main", session.id + ".json"), "utf8"),
-    ) as { meta: { status: string }; turns: Array<{ status: string }> };
+      await readFile(
+        path.join(dataDir, "bots", "main", "conversation.json"),
+        "utf8",
+      ),
+    ) as { status: string; turns: Array<{ status: string }> };
     assert.equal(record.turns[0]?.status, "aborted");
-    assert.equal(record.meta.status, "interrupted");
+    assert.equal(record.status, "interrupted");
   } finally {
     await server?.close().catch(() => undefined);
     await rm(workspace, { recursive: true, force: true });
   }
 });
 
-test("web: deleting a running session does not resurrect it", async () => {
-  const workspace = await mkdtemp(path.join(os.tmpdir(), "hl-web-del-"));
+test("web: model and workspace settings update and survive restart", async () => {
+  const workspace = await mkdtemp(path.join(os.tmpdir(), "hl-web-settings-"));
+  const altWorkspace = path.join(workspace, "alt");
+  await mkdir(altWorkspace, { recursive: true });
   const dataDir = path.join(workspace, "web");
   let server: RunningWebServer | null = null;
   try {
-    server = await start(workspace, dataDir, new SlowProvider(5000));
+    await writeFile(path.join(altWorkspace, "only-in-alt.txt"), "alt content\n");
+    server = await start(
+      workspace,
+      dataDir,
+      new FakeProvider([
+        [
+          {
+            type: "tool_call",
+            call: {
+              id: "call_alt",
+              name: "read",
+              arguments: JSON.stringify({ path: "only-in-alt.txt" }),
+            },
+          },
+          { type: "done", stopReason: "tool_use" },
+        ],
+        [
+          { type: "text", delta: "read alt ok" },
+          { type: "done", stopReason: "end" },
+        ],
+      ]),
+    );
     const cookie = await authCookie(server);
     const headers = { "Content-Type": "application/json", Cookie: cookie };
-    const created = await fetch(server.url + "/api/sessions", {
+    const initial = (await (await fetch(server.url + "/api/settings", { headers })).json()) as {
+      model: string;
+      provider: string;
+      context: string;
+      workspace: string;
+    };
+    assert.equal(initial.model, "fake");
+    assert.equal(initial.provider, "fake");
+    assert.equal(initial.context, "auto-summary");
+    assert.equal(initial.workspace, workspace);
+
+    const updated = await fetch(server.url + "/api/settings", {
+      method: "PATCH",
+      headers,
+      body: JSON.stringify({ model: "fake-next", workspace: altWorkspace }),
+    });
+    assert.equal(updated.status, 200);
+    const updatedBody = (await updated.json()) as { model: string; workspace: string };
+    assert.equal(updatedBody.model, "fake-next");
+    assert.equal(updatedBody.workspace, altWorkspace);
+    const botDetail = (await (
+      await fetch(server.url + "/api/bots/main", { headers })
+    ).json()) as { workspace: string; model: string };
+    assert.equal(botDetail.workspace, altWorkspace);
+    assert.equal(botDetail.model, "fake-next");
+
+    const turn = await fetch(server.url + BOT + "/turns", {
       method: "POST",
       headers,
-      body: JSON.stringify({ title: "Delete" }),
+      body: JSON.stringify({ input: "read only-in-alt.txt", clientTurnId: "ct-workspace" }),
     });
-    const session = (await created.json()) as { id: string };
-    await fetch(server.url + "/api/sessions/" + session.id + "/turns", {
-      method: "POST",
+    assert.equal(turn.status, 202);
+    const snap = await waitForTurns(server, headers, 1);
+    assert.equal(snap.turns[0]?.assistant?.content, "read alt ok");
+    const meta = (await (await fetch(server.url + "/api/meta", { headers })).json()) as {
+      model: string;
+    };
+    assert.equal(meta.model, "fake-next");
+
+    const invalid = await fetch(server.url + "/api/settings", {
+      method: "PATCH",
       headers,
-      body: JSON.stringify({ input: "slow", clientTurnId: "ct-del" }),
+      body: JSON.stringify({ model: " " }),
     });
-    await new Promise((resolve) => setTimeout(resolve, 100));
-    const deleted = await fetch(server.url + "/api/sessions/" + session.id, {
-      method: "DELETE",
+    assert.equal(invalid.status, 422);
+
+    const invalidWorkspace = await fetch(server.url + "/api/settings", {
+      method: "PATCH",
       headers,
+      body: JSON.stringify({ workspace: path.join(workspace, "missing") }),
     });
-    assert.equal(deleted.status, 204);
-    await new Promise((resolve) => setTimeout(resolve, 300));
-    await assert.rejects(
-      readFile(path.join(dataDir, "sessions", "main", session.id + ".json")),
-      /ENOENT/,
+    assert.equal(invalidWorkspace.status, 422);
+
+    await server.close();
+    server = null;
+    server = await start(workspace, dataDir, new FakeProvider([]));
+    const restored = (await (await fetch(server.url + "/api/settings", { headers })).json()) as {
+      model: string;
+      workspace: string;
+    };
+    assert.equal(restored.model, "fake-next");
+    assert.equal(restored.workspace, altWorkspace);
+  } finally {
+    await server?.close().catch(() => undefined);
+    await rm(workspace, { recursive: true, force: true });
+  }
+});
+
+test("web: long conversation is compacted into a summary", async () => {
+  const workspace = await mkdtemp(path.join(os.tmpdir(), "hl-web-compact-"));
+  const dataDir = path.join(workspace, "web");
+  let server: RunningWebServer | null = null;
+  try {
+    const turn = (): ProviderEvent[] => [
+      { type: "text", delta: "A".repeat(600) },
+      { type: "usage", usage: { inputTokens: 100, outputTokens: 100 } },
+      { type: "done", stopReason: "end" },
+    ];
+    const provider = new CompactProvider([turn(), turn(), turn(), turn(), turn()]);
+    server = await start(workspace, dataDir, provider, { maxContextChars: 1000 });
+    const cookie = await authCookie(server);
+    const headers = { "Content-Type": "application/json", Cookie: cookie };
+    await conversation(server, headers);
+
+    for (let index = 1; index <= 5; index += 1) {
+      const response = await fetch(server.url + BOT + "/turns", {
+        method: "POST",
+        headers,
+        body: JSON.stringify({ input: "turn " + index, clientTurnId: "ct-" + index }),
+      });
+      assert.equal(response.status, 202);
+      await waitForTurns(server, headers, index);
+    }
+
+    const record = JSON.parse(
+      await readFile(
+        path.join(dataDir, "bots", "main", "conversation.json"),
+        "utf8",
+      ),
+    ) as {
+      summary?: string;
+      messages: Array<{ role: string; content: string }>;
+    };
+    assert.equal(record.summary, "compacted summary");
+    assert.ok(record.messages.length <= 7, "old turns should be removed");
+    assert.equal(record.messages[0]?.role, "system");
+    assert.equal(
+      record.messages.some((message) => message.content === "turn 1"),
+      false,
     );
-    const list = (await (
-      await fetch(server.url + "/api/sessions", { headers })
-    ).json()) as Array<{ id: string }>;
-    assert.equal(list.some((item) => item.id === session.id), false);
   } finally {
     await server?.close().catch(() => undefined);
     await rm(workspace, { recursive: true, force: true });

@@ -7,9 +7,10 @@ import { fileURLToPath } from "node:url";
 import type { Provider } from "@hl/ai";
 import type { AppConfig } from "@hl/harness";
 import { Auth } from "./auth.ts";
-import { HttpError, SessionManager } from "./manager.ts";
+import { BotManager, HttpError } from "./manager.ts";
 import type { ApiErrorBody, ServerEvent } from "./protocol.ts";
-import { HostLock, SessionStore } from "./store.ts";
+import { SettingsStore } from "./settings.ts";
+import { ConversationStore, HostLock } from "./store.ts";
 
 const BOT_ID = "main";
 const BOT_ALIAS = "bot:main";
@@ -43,17 +44,19 @@ export async function startWebServer(options: WebServerOptions): Promise<Running
     secure: options.publicUrl?.startsWith("https://") ?? false,
   });
   await auth.init();
-  const store = new SessionStore(dataDir);
+  const store = new ConversationStore(dataDir);
+  const settings = new SettingsStore(dataDir);
   const lock = new HostLock(dataDir);
   await lock.acquire();
 
-  let manager: SessionManager;
+  let manager: BotManager;
   try {
-    manager = new SessionManager({
+    manager = new BotManager({
       config: options.config,
       provider: options.provider,
       allowBash: options.allowBash ?? true,
       store,
+      settings,
       epoch: "epoch-" + Date.now(),
       logger: options.logger,
     });
@@ -105,7 +108,7 @@ export async function startWebServer(options: WebServerOptions): Promise<Running
 
 interface HandlerContext {
   auth: Auth;
-  manager: SessionManager;
+  manager: BotManager;
   staticDir: string;
   publicUrl?: string;
 }
@@ -213,93 +216,58 @@ async function routeApi(
     return;
   }
 
-  if (segments[1] === "bots" && segments[2]) {
-    const botId = decodeURIComponent(segments[2]);
-    if (botId !== BOT_ID && botId !== BOT_ALIAS) {
-      throw new HttpError(404, "BOT_NOT_FOUND", "bot not found");
+  if (url.pathname === "/api/settings") {
+    if (method === "GET") {
+      sendJson(res, 200, ctx.manager.settingsView());
+      return;
     }
+    if (method === "PATCH") {
+      const body = await readJson(req);
+      sendJson(
+        res,
+        200,
+        await ctx.manager.updateSettings({ model: body.model, workspace: body.workspace }),
+      );
+      return;
+    }
+    throw new HttpError(405, "METHOD_NOT_ALLOWED", "method not allowed");
+  }
+
+  if (segments[1] === "bots" && segments[2]) {
+    const botId = resolveBotId(decodeURIComponent(segments[2]));
     if (method === "GET" && segments.length === 3) {
       sendJson(res, 200, ctx.manager.botDetail());
       return;
     }
-    if (segments[3] === "sessions") {
-      if (method === "GET") {
-        sendJson(res, 200, await ctx.manager.listSessions(BOT_ID));
-        return;
-      }
-      if (method === "POST") {
-        const body = await readJson(req);
-        const title = typeof body.title === "string" ? body.title : "New chat";
-        sendJson(res, 201, await ctx.manager.createSession(title));
-        return;
-      }
-    }
-  }
 
-  if (url.pathname === "/api/sessions") {
-    if (method === "GET") {
-      sendJson(res, 200, await ctx.manager.listSessions(BOT_ID));
+    if (segments[3] === "conversation" && method === "GET") {
+      const limit = Number(url.searchParams.get("limit") ?? "50");
+      const before = url.searchParams.get("before") ?? undefined;
+      sendJson(
+        res,
+        200,
+        await ctx.manager.snapshot(botId, Number.isFinite(limit) ? limit : 50, before),
+      );
       return;
-    }
-    if (method === "POST") {
-      const body = await readJson(req);
-      const title = typeof body.title === "string" ? body.title : "New chat";
-      sendJson(res, 201, await ctx.manager.createSession(title));
-      return;
-    }
-  }
-
-  if (segments[1] === "sessions" && segments[2]) {
-    const sessionId = decodeURIComponent(segments[2]);
-    if (segments.length === 3) {
-      if (method === "GET") {
-        const limit = Number(url.searchParams.get("limit") ?? "50");
-        const before = url.searchParams.get("before") ?? undefined;
-        sendJson(
-          res,
-          200,
-          await ctx.manager.snapshot(
-            sessionId,
-            Number.isFinite(limit) ? limit : 50,
-            before,
-          ),
-        );
-        return;
-      }
-      if (method === "PATCH") {
-        const body = await readJson(req);
-        if (typeof body.title !== "string") {
-          throw new HttpError(422, "INVALID_INPUT", "title is required");
-        }
-        sendJson(res, 200, await ctx.manager.rename(sessionId, body.title));
-        return;
-      }
-      if (method === "DELETE") {
-        await ctx.manager.delete(sessionId);
-        res.writeHead(204);
-        res.end();
-        return;
-      }
     }
 
     if (segments[3] === "turns" && method === "POST") {
       const body = await readJson(req);
       const input = typeof body.input === "string" ? body.input : "";
-      const clientTurnId =
-        typeof body.clientTurnId === "string" ? body.clientTurnId : "";
-      const result = await ctx.manager.startTurn(sessionId, input, clientTurnId);
+      const clientTurnId = typeof body.clientTurnId === "string" ? body.clientTurnId : "";
+      const result = await ctx.manager.startTurn(botId, input, clientTurnId);
       sendJson(res, 202, result);
       return;
     }
 
     if (segments[3] === "cancel" && method === "POST") {
-      const turnId = await ctx.manager.cancel(sessionId);
+      const turnId = await ctx.manager.cancel(botId);
       sendJson(res, 200, { turnId });
       return;
     }
 
     if (segments[3] === "tools" && segments[4] && method === "GET") {
-      const content = await ctx.manager.toolOutput(sessionId, decodeURIComponent(segments[4]));
+      const content = await ctx.manager.toolOutput(botId, decodeURIComponent(segments[4]));
       if (content === null) throw new HttpError(404, "NOT_FOUND", "tool output not found");
       res.writeHead(200, {
         "Content-Type": "text/plain; charset=utf-8",
@@ -310,7 +278,7 @@ async function routeApi(
     }
 
     if (segments[3] === "events" && method === "GET") {
-      await subscribeSse(req, res, sessionId, url, ctx.manager);
+      await subscribeSse(req, res, botId, url, ctx.manager);
       return;
     }
   }
@@ -318,12 +286,17 @@ async function routeApi(
   throw new HttpError(404, "NOT_FOUND", "not found");
 }
 
+function resolveBotId(raw: string): string {
+  if (raw === BOT_ID || raw === BOT_ALIAS) return BOT_ID;
+  throw new HttpError(404, "BOT_NOT_FOUND", "bot not found");
+}
+
 async function subscribeSse(
   req: http.IncomingMessage,
   res: http.ServerResponse,
-  sessionId: string,
+  botId: string,
   url: URL,
-  manager: SessionManager,
+  manager: BotManager,
 ): Promise<void> {
   const afterRaw = url.searchParams.get("after");
   const after = afterRaw === null ? undefined : Number(afterRaw);
@@ -342,7 +315,7 @@ async function subscribeSse(
   };
 
   // 先确认 session 存在再写 SSE 头，避免 404 时已经发出 200
-  const unsubscribe = await manager.subscribe(sessionId, after, write);
+  const unsubscribe = await manager.subscribe(botId, after, write);
   res.writeHead(200, {
     "Content-Type": "text/event-stream; charset=utf-8",
     "Cache-Control": "no-cache, no-transform",

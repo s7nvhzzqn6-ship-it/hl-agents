@@ -39,7 +39,7 @@ const MAX_CONTEXT_BYTES = 64 * 1024;
 
 export class AgentRuntime {
   private readonly provider: Provider;
-  private readonly model: string;
+  private model: string;
   private readonly tools: ToolRegistry;
   private readonly systemPrompt: string;
   private readonly workspace: string;
@@ -50,6 +50,7 @@ export class AgentRuntime {
   private readonly maxTokens: number | undefined;
   private readonly logger: ((event: Record<string, unknown>) => void) | undefined;
   private messages: Message[];
+  private contextSummary = "";
 
   constructor(options: RuntimeOptions) {
     this.provider = options.provider;
@@ -68,6 +69,17 @@ export class AgentRuntime {
 
   reset(): void {
     this.messages = [{ role: "system", content: this.systemPrompt }];
+    this.contextSummary = "";
+  }
+
+  setModel(model: string): void {
+    const next = model.trim();
+    if (next) this.model = next;
+  }
+
+  /** 压缩后的历史摘要，拼进当前 system prompt，不额外占用一条 message */
+  setContextSummary(summary: string | undefined): void {
+    this.contextSummary = summary?.trim() ?? "";
   }
 
   getMessages(): readonly Message[] {
@@ -123,7 +135,7 @@ export class AgentRuntime {
         try {
           const request = {
             model: this.model,
-            messages: this.messages,
+            messages: this.requestMessages(),
             tools: this.tools.schemas(),
             temperature: this.temperature,
             maxTokens: this.maxTokens,
@@ -211,6 +223,17 @@ export class AgentRuntime {
         content: `ERROR ${code}: ${message}`,
       });
     }
+  }
+
+  private requestMessages(): Message[] {
+    if (!this.contextSummary) return this.messages;
+    const [system, ...rest] = this.messages;
+    const content = system
+      ? system.content +
+        "\n\nConversation summary so far (compacted from earlier turns):\n" +
+        this.contextSummary
+      : "Conversation summary so far (compacted from earlier turns):\n" + this.contextSummary;
+    return [{ role: "system", content }, ...rest];
   }
 
   private trimHistory(): void {

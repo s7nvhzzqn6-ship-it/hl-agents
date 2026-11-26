@@ -6,8 +6,8 @@ export interface StreamHandlers {
   onError?: (error: unknown) => void;
 }
 
-export function openSessionStream(
-  sessionId: string,
+export function openConversationStream(
+  botId: string,
   after: number | undefined,
   handlers: StreamHandlers,
 ): () => void {
@@ -15,7 +15,7 @@ export function openSessionStream(
   const run = async (): Promise<void> => {
     const query = after === undefined ? "" : "?after=" + after;
     const response = await fetch(
-      "/api/sessions/" + encodeURIComponent(sessionId) + "/events" + query,
+      "/api/bots/" + encodeURIComponent(botId) + "/events" + query,
       {
         signal: controller.signal,
         credentials: "same-origin",

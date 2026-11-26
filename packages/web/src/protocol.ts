@@ -11,6 +11,7 @@ export type DeliveryStatus =
 
 export type BotRuntime = "sleeping" | "running" | "waiting_input" | "error";
 export type BotStatus = "active" | "paused" | "retired";
+export type ConversationStatus = "idle" | "running" | "interrupted" | "failed";
 
 export interface CurrentActivity {
   kind: "turn";
@@ -78,25 +79,32 @@ export interface TurnView {
   tools: ToolView[];
 }
 
-export interface SessionMeta {
-  id: string;
+/** Bot 的唯一持续线程；没有会话 id，也不存在多会话 */
+export interface ConversationMeta {
   botId: string;
-  title: string;
-  surface: "web";
-  status: "idle" | "running" | "interrupted" | "failed";
+  status: ConversationStatus;
   createdAt: string;
   updatedAt: string;
   usage: Usage;
 }
 
-export interface SessionSnapshot {
-  session: SessionMeta;
+export interface ConversationSnapshot {
+  conversation: ConversationMeta;
   turns: TurnView[];
   activeTurn: TurnView | null;
   lastSeq: number;
   epoch: string;
   hasMore: boolean;
   nextBefore?: string;
+}
+
+export interface SettingsView {
+  model: string;
+  provider: string;
+  workspace: string;
+  maxSteps: number;
+  maxToolCalls: number;
+  context: "auto-summary";
 }
 
 export interface WebMeta {
@@ -114,8 +122,8 @@ export interface WebMeta {
 
 export type ServerEvent =
   | {
-      type: "session";
-      session: SessionMeta;
+      type: "conversation";
+      conversation: ConversationMeta;
       activeTurn: TurnView | null;
       lastSeq: number;
       epoch: string;
