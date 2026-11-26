@@ -31,6 +31,41 @@ can_delegate: bool
 max_depth: int
 ~~~
 
+### AgentInstance（常驻代理实例）
+
+AgentRole 是模板，AgentInstance 是运行中的实体。
+
+~~~yaml
+AgentInstance:
+  id, name
+  role_id
+  status: idle | busy | paused | retired
+  workbench: path                 # 该代理的专属目录（草稿、笔记）
+  inbox: mailbox address
+  routines: [scheduler id]        # 挂在该代理上的例行任务
+  memory_scope: role:<id>
+  created_at, last_active_at
+~~~
+
+不变量：
+
+1. 一个常驻实例同一时间只处理一个 WorkItem。
+2. 同一角色可以有多个实例，共享角色记忆，但工作台隔离。
+3. 实例退休后保留工作台与记忆，收件箱不再投递。
+
+### Workspace（共享工作区）
+
+~~~yaml
+Workspace:
+  root: path
+  shared/             # 所有代理可读，写入受权限约束
+  agents/<name>/      # 各代理工作台，默认仅本人可写
+  tasks/<task_id>/    # 任务产物，按 artifact 规则管理
+  locks/              # 文件锁与冲突记录
+~~~
+
+不变量：跨代理写同一路径必须持锁；锁有 TTL，超时自动释放并记录冲突。
+
 ### Session / Turn / Run / Step
 
 四层执行粒度：

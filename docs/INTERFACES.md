@@ -147,6 +147,36 @@ type RunEvent =
   | { type: "run.end"; status: RunStatus; usage: Usage }
 ~~~
 
+### 6.1 AgentRegistry（常驻实例）
+
+~~~ts
+interface AgentRegistry {
+  define(role: AgentRole): Promise<void>
+  spawn(roleId: string, opts?: { name?: string }): Promise<AgentInstance>
+  get(id: string): Promise<AgentInstance>
+  list(filter?: { status?: AgentStatus }): Promise<AgentInstance[]>
+  retire(id: string): Promise<void>          // 保留工作台与记忆
+}
+~~~
+
+### 6.2 Workspace
+
+~~~ts
+interface Workspace {
+  root: string
+  read(path: string, opts: { as: AgentId }): Promise<Uint8Array>
+  write(path: string, bytes: Uint8Array,
+        opts: { as: AgentId; mode: "exclusive" | "append" }): Promise<void>
+  lock(path: string, holder: AgentId, ttlMs: number): Promise<LockHandle>
+  unlock(handle: LockHandle): Promise<void>
+  conflicts(since: Date): Promise<ConflictRecord[]>
+}
+~~~
+
+### 6.3 用户可见输出
+
+Run 的最终回复必须通过 org.reply 提交并记录 ack。超过 5 分钟未确认，触发一次隐藏重驱；连续 3 次仍未确认，标记 max_redrives 并向用户显式报错。普通文本只用于过程展示，不视为送达。
+
 ## 7. Task Board
 
 ~~~ts

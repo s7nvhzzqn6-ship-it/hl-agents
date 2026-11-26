@@ -31,12 +31,13 @@
 |---|---|
 | [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) | 系统全景、两类循环、模块边界、运行时形态、安全与可观测性 |
 | [docs/ORGANIZATION.md](docs/ORGANIZATION.md) | 角色目录、委派契约、消息协议、任务状态机、治理与反模式 |
+| [docs/GROK_BOT.md](docs/GROK_BOT.md) | 参考 Grok Bot 的取舍：持久代理、共享工作区、送达确认 |
 | [docs/DOMAIN.md](docs/DOMAIN.md) | 实体定义与四层时间语义（inbox / scheduled / due / remind） |
 | [docs/INTERFACES.md](docs/INTERFACES.md) | Provider / Tool / Agent / TaskBoard / Mailbox / MCP / Scheduler / Memory / Policy |
 | [docs/ROADMAP.md](docs/ROADMAP.md) | P0–P5 分阶段落地与验收标准 |
 | [docs/DECISIONS.md](docs/DECISIONS.md) | 已定决策、依据与待定问题 |
 
-建议阅读顺序：ARCHITECTURE → ORGANIZATION → DOMAIN → INTERFACES。
+建议阅读顺序：ARCHITECTURE → ORGANIZATION → GROK_BOT → DOMAIN → INTERFACES。
 
 ## 目录
 

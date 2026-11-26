@@ -12,6 +12,7 @@
 - Runtime 循环：流式输出、工具调用、步数上限、单 Run 预算
 - CLI 单次问答（hl ask）
 - JSONL 事件日志
+- 用户回复工具（org.reply）与送达确认（未确认时有限重驱）
 
 **验收**：hl ask "看下 README 前 20 行并总结" 能完整跑完，日志可回放每一步。
 
@@ -28,6 +29,8 @@
 - Governor：深度、扇出、预算、超时、循环检测
 - 主代理工具：org.delegate / org.await / org.revise / org.cancel / org.list
 - 首批两个职能角色：检索员、文件与代码
+- 常驻代理实例：名字、工作台、收件箱、可挂例行任务
+- 共享工作区与文件锁
 
 **验收**：给出"调研 X 并整理成一份 markdown"，主代理拆成检索与整理两个 WorkItem，执行后产物落 artifact，主代理按验收标准检查并汇总；hl trace 能看到完整委派树。
 
@@ -55,6 +58,7 @@
 - MCP Manager（stdio + streamable HTTP）、工具发现与缓存
 - 工具可见性策略（白名单 + 懒加载 + 检索）
 - Policy / Approval：风险矩阵、参数级白名单、审批交互、审计
+- 审批分类器三态（off / shadow / enforce），shadow 用于调参
 - 接入 2–3 个真实服务（日历、笔记、IM）
 
 **验收**：一句"把明天 10 点的会挪到 11 点，并通知参会人"能完成；写操作经过审批，审计日志可查到参数哈希与结果。

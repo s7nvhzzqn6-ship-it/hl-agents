@@ -106,6 +106,7 @@ hl-agents 是一个个人助手 Harness —— 让助手跑起来的那层底座
 | 组织 | Task Board | WorkItem 状态机、依赖、指派、重试 | 不做语义判断 |
 | 组织 | Mailbox | 结构化消息投递、唤醒、幂等、超时 | 不传大对象（走 artifact） |
 | 组织 | Artifact Store | 任务产物、版本、可见范围、清理 | 不解释内容 |
+| 组织 | Workspace & Lock | 共享工作区、按代理工作台、文件锁与冲突记录 | 不解释文件内容 |
 | 组织 | Governor | 深度 / 扇出 / 预算 / 超时 / 循环检测 / 降级 | 不决定业务优先级 |
 | 核心 | Agent Runtime | 单实例循环：装配、调用、调度、终止 | 不知道组织拓扑 |
 | 核心 | Context Assembler | 按预算装配上下文与工具可见性 | 不做业务判断 |
@@ -190,6 +191,10 @@ on work_item.assigned(brief):
 
 工具可见性：可见工具超过 30 个时不全量注入 schema，改由 tool_search 元工具按需加载。
 
+**前缀稳定**：system 与历史前缀在一次 Run 内保持不变，易变内容（当前时间、新消息、工具结果）只追加在末尾，以便复用推理侧 KV cache。
+
+**摘要双阈值**：上下文用量达到 80% 启动后台摘要，达到 90% 写回摘要并保留尾部原文；摘要失败不阻塞本轮。
+
 ## 10. 工具调用语义
 
 - **风险等级**：read / write / destructive。read 默认放行；write 交互式可配置放行，无人值守默认需白名单；destructive 永远需要确认。
@@ -211,7 +216,7 @@ on work_item.assigned(brief):
 
 ## 12. 状态与持久化
 
-- **Store（SQLite，WAL）**：task / reminder / work_item / message / artifact_meta / agent_role / run / memory / approval / mcp_server
+- **Store（SQLite，WAL）**：task / reminder / work_item / message / artifact_meta / agent_role / agent_instance / file_lock / run / memory / approval / mcp_server
 - **EventLog（JSONL，按天轮转）**：turn.start / plan / assign / run.start / provider.delta / tool.call / tool.result / approval / message / run.end / turn.end
 - **Workspace**：用户文件与任务产物，工具直接读写（受路径策略约束）
 - **规则**：EventLog 是事实，Store 是投影；P3 起保证可通过回放重建关键状态。
