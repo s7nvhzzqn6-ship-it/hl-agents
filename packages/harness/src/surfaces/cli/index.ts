@@ -1,5 +1,3 @@
-import { createInterface } from "node:readline/promises";
-import { stdin as input, stdout as output } from "node:process";
 import { DeepSeekProvider } from "@hl/ai";
 import { startTerminal } from "@hl/tui";
 import type { RunEvent } from "@hl/agent-core";
@@ -21,7 +19,7 @@ export async function main(argv: string[] = process.argv.slice(2)): Promise<void
 
   const config = await loadConfig({ path: options.configPath });
   await ensureWorkspace(config);
-  const allowBash = options.allowBash || (await confirmBashIfInteractive());
+  const allowBash = options.allowBash;
 
   const provider = new DeepSeekProvider({
     apiKey: config.apiKey,
@@ -55,10 +53,11 @@ export async function main(argv: string[] = process.argv.slice(2)): Promise<void
 }
 
 function parseArgs(argv: string[]): CliOptions {
-  const options: CliOptions = { allowBash: false, help: false };
+  const options: CliOptions = { allowBash: true, help: false };
   for (let index = 0; index < argv.length; index += 1) {
     const arg = argv[index];
     if (arg === "--allow-bash") options.allowBash = true;
+    else if (arg === "--no-bash") options.allowBash = false;
     else if (arg === "--help" || arg === "-h") options.help = true;
     else if (arg === "--config") {
       options.configPath = argv[index + 1];
@@ -68,17 +67,6 @@ function parseArgs(argv: string[]): CliOptions {
     }
   }
   return options;
-}
-
-async function confirmBashIfInteractive(): Promise<boolean> {
-  if (!process.stdin.isTTY) return false;
-  const rl = createInterface({ input, output });
-  try {
-    const answer = await rl.question("Enable bash tool for this session? [y/N] ");
-    return /^y(es)?$/i.test(answer.trim());
-  } finally {
-    rl.close();
-  }
 }
 
 async function runOnce(
@@ -115,7 +103,8 @@ function printHelp(): void {
       "",
       "Usage: hl [options]",
       "",
-      "  --allow-bash    enable the bash tool without prompting",
+      "  --no-bash       disable the bash tool (enabled by default)",
+      "  --allow-bash    kept for compatibility; bash is on by default",
       "  --config PATH   use a specific config file",
       "  -h, --help      show this help",
       "",

@@ -25,7 +25,7 @@
 - 交互终端 hl（REPL）
 - 结构化日志（stderr）
 - FakeProvider + 4 个工具契约测试
-- bash 首次确认；非 TTY 需 --allow-bash
+- bash 默认开启；--no-bash 可关闭
 
 **验收**：hl 启动；说"在 notes/ 下写一个 hello.md"，模型调 write，文件落盘并回复；再说"读回来"能调 read；FakeProvider 测试全绿；工具调用日志可读。
 

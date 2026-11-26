@@ -43,7 +43,7 @@ export DEEPSEEK_API_KEY=sk-...
 pnpm hl
 ~~~
 
-默认关闭 bash，启动时会询问；也可以直接 `hl --allow-bash`。工作区由配置里的 `workspace` 决定，工具只能在这个目录内读写。
+bash 默认开启；需要关闭时用 `hl --no-bash`。工作区由配置里的 `workspace` 决定，工具只能在这个目录内读写。
 
 ## 架构主张
 

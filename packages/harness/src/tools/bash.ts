@@ -22,7 +22,7 @@ export function createBashTool(options: { allowed: boolean; defaultTimeoutMs?: n
     },
     async run(raw, ctx): Promise<ToolResult> {
       if (!options.allowed) {
-        return fail("PERMISSION", "bash is disabled; restart hl with --allow-bash");
+        return fail("PERMISSION", "bash is disabled; remove --no-bash to enable it");
       }
       try {
         const input = asObject(raw);

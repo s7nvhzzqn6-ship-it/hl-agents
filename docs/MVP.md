@@ -44,7 +44,7 @@
 | read | 读文件 | 仅 workspace；realpath；offset/limit 按行；单次 64KB |
 | write | 写文件 | 仅 workspace；realpath；自动建目录；原子覆盖写；单次 1MB |
 | edit | 精确替换 | 仅 workspace；唯一匹配；原子替换；文件 ≤1MB |
-| bash | 执行命令 | HOME=cwd=workspace；30s；捕获 1MB，只回 64KB；--noprofile --norc；首次确认；非 0 退出 → ok=false + exitCode |
+| bash | 执行命令 | HOME=cwd=workspace；30s；捕获 1MB，只回 64KB；--noprofile --norc；默认开启；--no-bash 关闭；非 0 退出 → ok=false + exitCode |
 
 工具结果进上下文前统一截断到 64KB；bash 捕获 1MB 但不全量进上下文。
 
@@ -58,7 +58,7 @@
 4. 模型回复路径与摘要
 5. hl> 读回来给我看 → 模型调 read
 
-**验收**：FakeProvider 离线测试全绿；没有 key 时给出可读错误；write/edit 越出 workspace 被拒；bash 有超时与输出上限，首次确认、非 TTY 需 --allow-bash；非法 tool args 返回结构化错误给模型；每次工具调用有 name / duration / ok 日志；真实 key 手工跑通写文件与读回。
+**验收**：FakeProvider 离线测试全绿；没有 key 时给出可读错误；write/edit 越出 workspace 被拒；bash 有超时与输出上限，默认开启、--no-bash 可关闭；非法 tool args 返回结构化错误给模型；每次工具调用有 name / duration / ok 日志；真实 key 手工跑通写文件与读回。
 
 **安全边界**：MVP 是本地可信模式，write/edit/bash 不逐步审批，但必须满足：
 
@@ -70,7 +70,7 @@
 - bash 用 --noprofile --norc，HOME 与 cwd 指向 workspace，清空 API key 等敏感环境变量
 - bash 不是沙箱：仍可访问绝对路径与网络，只允许在一次性 workspace 使用
 - bash 超时杀整个进程组，避免子进程残留
-- 首次调用 bash 需确认；非 TTY 必须显式 --allow-bash
+- bash 默认开启；需要关闭时用 --no-bash
 - M0 不阻断网络；只允许在一次性 workspace 运行，不放生产凭据
 
 审批在后续版本补。

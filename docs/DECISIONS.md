@@ -295,7 +295,7 @@ Bot 各有私有环境；协作通过共享空间（文件、产物、记忆、�
 M0–M2 的 write / edit / bash 不逐步审批；用 workspace 边界、bash 超时、输出上限与全量日志替代。后续引入 Policy 后恢复审批。
 
 - **原因**：先验证"模型自主调工具完成任务"的主链路；审批系统会显著拖慢首个 MVP。
-- **约束**：key 优先环境变量；bash 用 --noprofile --norc，HOME=workspace，清空敏感环境变量；首次确认，非 TTY 需 --allow-bash。
+- **约束**：key 优先环境变量；bash 用 --noprofile --norc，HOME=workspace，清空敏感环境变量；bash 默认开启，--no-bash 可关闭。
 - **风险**：bash 不是沙箱，仍可访问绝对路径与网络；只允许在一次性 workspace 运行，不接生产环境、不暴露公网。
 
 ### D44 · 主 Bot 可创建子 Bot，每个 Bot 独立配置文件
