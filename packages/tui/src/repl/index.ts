@@ -430,7 +430,7 @@ function helpText(): string {
   lines.push(
       "  " +
       ui.dim(
-        "Ctrl+O 开关最新预览；默认点击可用，滚轮会关闭点击；Ctrl+T 或 /mouse 切换；Shift+拖选复制",
+        "Ctrl+O 开关最新预览；默认点击可用；滚轮滚动会自动切换，1.5 秒后恢复点击；Shift+滚轮保持点击；Shift+拖选复制",
       ),
   );
   lines.push("");

@@ -38,6 +38,7 @@ export class InputBox {
   private panelKey = "";
   private panelFooterRow = -1;
   private mouseOn = false;
+  private wheelTimer: NodeJS.Timeout | null = null;
 
   constructor(options: InputBoxOptions) {
     this.options = options;
@@ -71,9 +72,12 @@ export class InputBox {
   }
 
   setMouse(enabled: boolean): void {
+    if (this.wheelTimer) {
+      clearTimeout(this.wheelTimer);
+      this.wheelTimer = null;
+    }
     this.mouseOn = enabled;
     process.stdout.write(enabled ? "\x1b[?1000h\x1b[?1006h" : "\x1b[?1006l\x1b[?1000l");
-    if (this.active) this.render();
   }
 
   isMouseEnabled(): boolean {
@@ -90,6 +94,10 @@ export class InputBox {
   }
 
   dispose(): void {
+    if (this.wheelTimer) {
+      clearTimeout(this.wheelTimer);
+      this.wheelTimer = null;
+    }
     if (this.active) this.clear();
     this.active = false;
     this.mouseOn = false;
@@ -151,16 +159,7 @@ export class InputBox {
           if (this.mouseOn) {
             this.mouseOn = false;
             process.stdout.write("\x1b[?1006l\x1b[?1000l");
-            if (this.active) {
-              this.notice = "滚轮已恢复；点击已关闭（Ctrl+T 或 /mouse on 恢复）";
-              this.render();
-              setTimeout(() => {
-                if (this.notice.startsWith("滚轮已恢复")) {
-                  this.notice = "";
-                  if (this.active) this.render();
-                }
-              }, 2000).unref?.();
-            }
+            this.scheduleMouseRestore();
           }
         } else if (button === 0 && mouse[4] === "M" && this.mouseOn) {
           this.handleMouse(x, y);
@@ -237,10 +236,6 @@ export class InputBox {
     }
     if (code === 15) {
       this.ctrlO();
-      return 1;
-    }
-    if (code === 20) {
-      this.toggleMouse();
       return 1;
     }
     if (code === 1) {
@@ -417,21 +412,15 @@ export class InputBox {
     }, 1500).unref?.();
   }
 
-  private toggleMouse(): void {
-    if (!this.active) return;
-    const next = !this.mouseOn;
-    this.mouseOn = next;
-    process.stdout.write(next ? "\x1b[?1000h\x1b[?1006h" : "\x1b[?1006l\x1b[?1000l");
-    this.notice = next
-      ? "鼠标点击已开启（滚轮会关闭点击）"
-      : "鼠标点击已关闭；滚轮与拖选正常";
-    this.render();
-    setTimeout(() => {
-      if (this.notice.startsWith("鼠标点击已")) {
-        this.notice = "";
-        if (this.active) this.render();
-      }
-    }, 1500).unref?.();
+  private scheduleMouseRestore(): void {
+    if (this.wheelTimer) clearTimeout(this.wheelTimer);
+    this.wheelTimer = setTimeout(() => {
+      this.wheelTimer = null;
+      if (this.mouseOn) return;
+      this.mouseOn = true;
+      process.stdout.write("\x1b[?1000h\x1b[?1006h");
+    }, 1500);
+    this.wheelTimer.unref?.();
   }
 
   private ctrlO(): void {
@@ -644,7 +633,7 @@ export class InputBox {
     const hint =
       this.notice ||
       this.completionHint ||
-      `? / 命令 · Tab 补全 · Ctrl+O 预览 · Ctrl+T 鼠标${this.mouseOn ? "开" : "关"}`;
+      "? / 命令 · Tab 补全 · Ctrl+O 预览 · 滚轮自动切换";
     const hintLine = "  " + ui.dim(truncateVisible(hint, Math.max(10, columns - 4)));
 
     cursorRow += panelBlock.length;
