@@ -8,7 +8,6 @@ import type {
   ConversationSnapshot,
   ServerEvent,
   SettingsView,
-  ToolView,
   TurnView,
   WebMeta,
 } from "@hl/web/protocol";
@@ -35,7 +34,6 @@ import {
   StopIcon,
   TerminalIcon,
   TrashIcon,
-  WrenchIcon,
   XIcon,
 } from "./icons.tsx";
 
@@ -1805,15 +1803,11 @@ function TurnBlock({
                 <i />
                 <i />
               </span>
-              <span className="pulse-soft">正在思考</span>
-            </div>
-          ) : null}
-
-          {turn.tools.length > 0 ? (
-            <div className="mt-3 space-y-2.5">
-              {turn.tools.map((tool) => (
-                <ToolCard key={tool.callId} tool={tool} botId={botId} />
-              ))}
+              <span className="pulse-soft">
+                {turn.tools.some((tool) => tool.state === "running")
+                  ? "正在执行任务…"
+                  : "正在思考"}
+              </span>
             </div>
           ) : null}
 
@@ -1834,6 +1828,7 @@ function TurnBlock({
                 {formatTokens(turn.usage.inputTokens)} in / {formatTokens(turn.usage.outputTokens)} out
               </span>
             ) : null}
+            {turn.tools.length > 0 ? <span>{turn.tools.length} 次工具调用</span> : null}
             {turn.endedAt ? <span>{((turn.endedAt - turn.startedAt) / 1000).toFixed(1)}s</span> : null}
             {active && onStop ? (
               <button
@@ -1848,116 +1843,6 @@ function TurnBlock({
         </div>
       </div>
     </article>
-  );
-}
-
-const TOOL_LABELS: Record<string, string> = {
-  bash: "执行命令",
-  read: "读取文件",
-  write: "写入文件",
-  edit: "编辑文件",
-};
-
-function ToolCard({ tool, botId }: { tool: ToolView; botId: string }) {
-  const isBash = tool.name === "bash";
-  const isFile = tool.name === "read" || tool.name === "write" || tool.name === "edit";
-  const label = TOOL_LABELS[tool.name] ?? tool.name;
-  const icon = isBash ? (
-    <TerminalIcon size={12} />
-  ) : isFile ? (
-    <FileTextIcon size={12} />
-  ) : (
-    <WrenchIcon size={12} />
-  );
-  const failed = tool.state === "error";
-  return (
-    <div
-      className={
-        "overflow-hidden rounded-xl border transition " +
-        (failed
-          ? "border-rose-400/20 bg-rose-500/[0.04] hover:border-rose-400/35"
-          : "border-white/[0.06] bg-white/[0.02] hover:border-white/[0.12]")
-      }
-    >
-      {/* 标题行：图标 + 动作名 + 状态 */}
-      <div className="group/tool flex items-center gap-2 px-2.5 py-1.5">
-        <span className="flex h-6 w-6 shrink-0 items-center justify-center rounded-md bg-white/[0.04] text-zinc-500">
-          {icon}
-        </span>
-        <span className="shrink-0 text-[10.5px] font-medium text-zinc-300">{label}</span>
-        {tool.state === "running" ? (
-          <span className="flex items-center gap-1 text-[9px] text-cyan-300/80">
-            <span className="h-1.5 w-1.5 animate-pulse rounded-full bg-cyan-400" />
-            运行中
-          </span>
-        ) : failed ? (
-          <span className="flex items-center gap-1 text-[9px] text-rose-300/90">
-            <span className="h-1.5 w-1.5 rounded-full bg-rose-400" />
-            {tool.errorCode ?? "失败"}
-          </span>
-        ) : (
-          <span className="flex items-center gap-1 text-[9px] text-zinc-600">
-            <span className="h-1.5 w-1.5 rounded-full bg-emerald-400/80" />
-            完成
-          </span>
-        )}
-        {tool.preview ? (
-          <button
-            type="button"
-            onClick={() =>
-              window.open(
-                "/api/bots/" +
-                  encodeURIComponent(botId) +
-                  "/tools/" +
-                  encodeURIComponent(tool.callId),
-                "_blank",
-                "noopener",
-              )
-            }
-            className="ml-auto flex h-5 w-5 shrink-0 items-center justify-center rounded text-zinc-600 opacity-0 transition hover:bg-white/[0.06] hover:text-zinc-300 group-hover/tool:opacity-100"
-            aria-label="查看完整输出"
-            title="查看完整输出"
-          >
-            <ArrowUpRightIcon size={11} />
-          </button>
-        ) : null}
-      </div>
-
-      {/* 主体：命令按代码块渲染；文件工具显示路径 */}
-      {tool.summary ? (
-        isBash ? (
-          <div className="border-t border-white/[0.05] bg-black/25 px-3 py-2">
-            <pre className="thin-scroll max-h-40 overflow-y-auto whitespace-pre-wrap break-words font-mono text-[11px] leading-5 text-zinc-300">
-              <span className="select-none text-cyan-400/70">$ </span>
-              {tool.summary}
-            </pre>
-          </div>
-        ) : (
-          <div className="border-t border-white/[0.05] bg-black/25 px-3 py-1.5">
-            <span className="break-all font-mono text-[10.5px] text-zinc-400">{tool.summary}</span>
-          </div>
-        )
-      ) : null}
-
-      {/* 输出预览 */}
-      {tool.preview ? (
-        <div className={tool.summary ? "border-t border-white/[0.05]" : ""}>
-          <pre
-            className={
-              "thin-scroll max-h-48 overflow-y-auto whitespace-pre-wrap break-words px-3 py-2 font-mono text-[10.5px] leading-5 " +
-              (failed ? "bg-rose-500/[0.05] text-rose-200/80" : "bg-black/15 text-zinc-400")
-            }
-          >
-            {tool.preview}
-          </pre>
-        </div>
-      ) : null}
-      {!tool.preview && tool.state === "done" ? (
-        <div className="border-t border-white/[0.05] bg-black/15 px-3 py-1.5 text-[10px] text-zinc-600">
-          （无输出）
-        </div>
-      ) : null}
-    </div>
   );
 }
 
