@@ -160,6 +160,26 @@ Node 22 LTS+、ESM、strict 模式（含 noUncheckedIndexedAccess、exactOptiona
 - **注意**：deepseek-chat 与 deepseek-reasoner 已于 2026-07-24 弃用，不得作为默认模型名；模型清单以官方文档为准。
 - **影响**：Q2 关闭；P0 用 DeepSeek 真实适配，测试仍用 FakeProvider。
 
+### D25 · 双模式调度，一套 Reminder
+
+提醒不做两套系统。用 authority（external / local）与 notify_via（external / local / both）两个维度表达，预设为 delegated / local / hybrid / both 四种模式。
+
+- **原因**：外部日历与本地调度各有不可替代的场景；拆成两套会导致重复提醒、状态不一致。
+- **代价**：需要外部绑定、健康检查与对账。
+
+### D26 · 外部权威时以对账为准
+
+authority=external 时本地只做镜像与对账，不单方面改时间；外部删除不静默重建，先询问。
+
+- **原因**：双写冲突是多端日程最典型的脏数据来源。
+- **范围**：delegated / hybrid / both 三种模式。
+
+### D27 · 通知归属单一
+
+一条提醒只有一个主通知方；hybrid 的本地只在外部不健康时补发；both 才允许并行且需二次确认；同 dedupe_key 10 分钟内只投递一次。
+
+- **原因**：重复提醒比漏提醒更伤信任；宁可显式开启双通知，也不要默认重复。
+
 ## 待定
 
 > Q1、Q2 已定，见 D22、D23、D24。以下为剩余问题。

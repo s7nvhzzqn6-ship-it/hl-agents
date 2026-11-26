@@ -303,6 +303,59 @@ interface TriggerSpec {
 - 重启后对过期项只补一次，并标注 late。
 - 无人值守 Turn 的授权面来自预先配置的白名单，不继承上一次的临时批准。
 
+### 11.1 ScheduleService（双模式）
+
+~~~ts
+interface ScheduleService {
+  create(input: ScheduleInput): Promise<Reminder>
+  update(id: string, patch: Partial<ScheduleInput>, actor: Actor): Promise<Reminder>
+  cancel(id: string, reason: string): Promise<void>
+  list(filter?: { mode?: Mode; from?: Date; to?: Date }): Promise<Reminder[]>
+  reconcile(now: Date): Promise<ReconcileReport>
+  health(): Promise<{ degraded: BindingRef[] }>
+}
+
+interface ScheduleInput {
+  message: string
+  fireAt?: Date
+  rrule?: string
+  leadTimeMin?: number
+  mode: "delegated" | "local" | "hybrid" | "both"
+  action: "notify" | "prompt"
+  channel?: Channel[]
+  attendees?: string[]
+  externalSystem?: string
+  idempotencyKey: string
+}
+~~~
+
+### 11.2 ScheduleBackend（外部日历）
+
+~~~ts
+interface ScheduleBackend {
+  id: string
+  capabilities: {
+    create: boolean; update: boolean; cancel: boolean; list: boolean
+    recurrence: boolean; attendees: boolean; nativeNotify: boolean
+  }
+  create(input: ScheduleInput): Promise<ExternalRef>
+  update(ref: ExternalRef, patch: object): Promise<void>
+  cancel(ref: ExternalRef): Promise<void>
+  list(range: { from: Date; to: Date }): Promise<ExternalEvent[]>
+}
+~~~
+
+### 11.3 Notifier
+
+~~~ts
+interface Notifier {
+  send(msg: { title: string; body: string; dedupeKey: string }, channels: Channel[]):
+    Promise<{ ok: boolean; channel: Channel; error?: string }[]>
+}
+~~~
+
+通知投递不经过模型：action=notify 的提醒由 Notifier 直接发送，零 token。
+
 ## 12. Memory
 
 ~~~ts

@@ -47,11 +47,13 @@
 - SQLite Store：task / reminder / session / turn / run
 - 自然语言时间解析 + 回显确认
 - Scheduler（一次性 + cron）+ daemon
+- ScheduleService：local 模式、通知归属、对账骨架
+- Reminder 增加 mode / authority / sync_state
 - 通知通道：桌面/终端 + 1 个 IM webhook
 - 晨间规划、晚间收尾（草稿需确认）
 - 日程管家角色接入
 
-**验收**：hl todo add "周五前交报销" 正确落库；周五 09:00 daemon 唤醒并推送；进程重启后过期提醒只补发一次；顺延只改 scheduled_at，不动 due_at。
+**验收**：hl todo add "周五前交报销" 正确落库；周五 09:00 daemon 唤醒并推送；进程重启后过期提醒只补发一次；顺延只改 scheduled_at，不动 due_at；同一提醒不重复投递。
 
 **不做**：外部日历同步（P3 接 MCP）。
 
@@ -64,9 +66,10 @@
 - Policy / Approval：风险矩阵、参数级白名单、审批交互、审计
 - 审批分类器三态（off / shadow / enforce），shadow 用于调参
 - 接入 2–3 个真实服务（日历、笔记、IM）
+- 飞书日历 MCP 接入，启用 delegated 与 hybrid 模式
 - 多供应商接入（OpenAI / Anthropic / Ollama），复用同一契约
 
-**验收**：一句"把明天 10 点的会挪到 11 点，并通知参会人"能完成；写操作经过审批，审计日志可查到参数哈希与结果。
+**验收**：一句"把明天 10 点的会挪到 11 点，并通知参会人"能完成；写操作经过审批，审计日志可查到参数哈希与结果；托管模式下外部日历负责通知、本地不重复提醒，外部改期后一次对账内同步。
 
 **不做**：技能沉淀、向量记忆。
 

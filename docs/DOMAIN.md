@@ -174,7 +174,16 @@ Task:
 Reminder:
   id, task_id?, message
   fire_at | rrule               # 二者其一
+  lead_time_min: 10             # 提前多久提醒
+  mode: delegated | local | hybrid | both
+  authority: external | local   # 时间与存在性以谁为准
+  notify_via: external | local | both
+  external_ref?                 # 外部事件引用
+  sync_state: unbound | pending | synced | drifted | failed
+  fallback_to_local: true
+  action: notify | prompt       # 直接通知 或 唤醒 agent
   channel[]: desktop | im | email
+  dedupe_key
   status: pending | fired | snoozed | acked | cancelled
   last_fired_at?, snooze_until?
 ~~~
@@ -238,6 +247,8 @@ AuditEvent: { id, ts, actor: user | role:<id>, action, target, args_hash, result
 3. **提醒触发后必须进入终态**：fired → acked / snoozed，不允许停留在"已触发"。
 4. **删除 Task 级联取消其 Reminder。**
 5. **提醒不得早于当前时间创建**；过去时间按"立即提醒一次"处理并标注 late。
+6. **一条提醒只有一个主通知方**；只有 both 模式允许并行，且创建时二次确认。
+7. **外部权威时本地不得单方面改时间**；外部事件被删除则标记 cancelled，不静默重建。
 
 ## 3. 时区与重复
 

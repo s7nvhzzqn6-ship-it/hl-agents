@@ -30,6 +30,14 @@ providers:
       mid:    { model: deepseek-v4-flash, reasoning_effort: medium }
       cheap:  { model: deepseek-v4-flash, reasoning_effort: off }
 
+scheduling:                       # 详见 SCHEDULING.md
+  default_mode: local
+  meeting_mode: delegated
+  important_mode: hybrid
+  lead_time_min: 10
+  fallback_to_local: true
+  reconcile_interval_min: 15
+
 defaults:
   model:
     provider: deepseek
