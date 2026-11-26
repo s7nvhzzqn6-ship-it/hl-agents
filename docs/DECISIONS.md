@@ -300,10 +300,17 @@ M0–M2 的 write / edit / bash 不逐步审批；用 workspace 边界、bash �
 
 ### D44 · 主 Bot 可创建子 Bot，每个 Bot 独立配置文件
 
-只有 main Bot 能通过 org.bot.create 创建自己的 sub，创建出的 Bot 不能再创建（深度上限 2）；工具 / 技能 / 预算 / 信任不得超过创建者；创建 main 或新增 peer 必须用户确认。每个 Bot 的配置在 ~/.hl/bots/<id>/bot.yaml，`created_by` 由路由器注入。
+只有 main Bot 能通过 org.bot.create 创建自己的 sub，创建出的 Bot 不能再创建（深度上限 2）；工具 / 技能 / 预算 / 信任 / role / autonomy 不得超过创建者，sub 不得使用 principal；创建 main 或新增 peer 必须用户确认。每个 Bot 的配置在 ~/.hl/bots/<id>/bot.yaml，`created_by` 由路由器注入并由 BotRegistry 覆写。
 
 - **原因**：Bot 需要自己组队；配置隔离避免多个 Bot 共用一份文件互相覆盖。
 - **代价**：创建需要原子写、失败回滚、子 Bot 配额与审计。
+
+### D45 · 本地工具的安全边界
+
+workspace 不能是 /、$HOME；workspace 内的 .hl/config.yaml 若含 api_key 则拒绝启动；工具 deny-list 包含 .hl/config.yaml / .env / ~/.ssh；write / edit 原子写，不跟随 symlink。
+
+- **原因**：路径检查只能防越界，防不住 workspace 内的密钥；原子写避免崩溃损坏文件。
+- **影响**：启动时校验 workspace；M0 测试覆盖越界、密钥目录与原子替换。
 
 ## 待定
 

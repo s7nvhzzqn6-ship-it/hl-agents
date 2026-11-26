@@ -29,6 +29,7 @@ packages/
     tools/            # Tool 契约、内存注册表
     ports/            # ApprovalPort / ContextSource / EventSink
     events/
+  harness/bin/hl.mjs  # hl 入口
   harness/src/
     tools/            # time / task / reminder / fs / http / notify / memory / org
     mcp/              # 出站 client

@@ -41,12 +41,12 @@
 
 | 工具 | 作用 | 边界 |
 |---|---|---|
-| read | 读文件 | 仅 workspace；realpath 校验；offset/limit 按行；单次 200KB |
-| write | 写文件 | 仅 workspace；realpath 校验；自动建目录；覆盖写；单次 1MB |
-| edit | 精确替换 | 仅 workspace；必须唯一匹配，否则报错；文件 ≤1MB |
-| bash | 执行命令 | HOME=cwd=workspace；30s；1MB；--noprofile --norc；首次确认；非 0 退出 → ok=false + exitCode |
+| read | 读文件 | 仅 workspace；realpath；offset/limit 按行；单次 64KB |
+| write | 写文件 | 仅 workspace；realpath；自动建目录；原子覆盖写；单次 1MB |
+| edit | 精确替换 | 仅 workspace；唯一匹配；原子替换；文件 ≤1MB |
+| bash | 执行命令 | HOME=cwd=workspace；30s；捕获 1MB，只回 64KB；--noprofile --norc；首次确认；非 0 退出 → ok=false + exitCode |
 
-工具结果进上下文前统一截断到 64KB，超出部分标注 truncated。
+工具结果进上下文前统一截断到 64KB；bash 捕获 1MB 但不全量进上下文。
 
 工具错误码：INVALID_ARGS / NOT_FOUND / PATH_OUTSIDE_WORKSPACE / AMBIGUOUS_MATCH / TOO_LARGE / TIMEOUT / EXIT_NONZERO / PERMISSION。
 
@@ -63,7 +63,10 @@
 **安全边界**：MVP 是本地可信模式，write/edit/bash 不逐步审批，但必须满足：
 
 - key 优先 api_key_env；写进配置时 chmod 0600，且不得放在 workspace 内
+- 启动拒绝 workspace = /、$HOME；workspace 内的 .hl/config.yaml 若含 api_key 则拒绝启动
+- 工具 deny-list：.hl/config.yaml、.env、~/.ssh；配置里的 api_key 必须位于 workspace 之外
 - 所有路径先 realpath；workspace 内指向外部的 symlink 一律拒绝
+- write/edit 原子写（temp + rename），不跟随 symlink
 - bash 用 --noprofile --norc，HOME 与 cwd 指向 workspace，清空 API key 等敏感环境变量
 - bash 不是沙箱：仍可访问绝对路径与网络，只允许在一次性 workspace 使用
 - bash 超时杀整个进程组，避免子进程残留

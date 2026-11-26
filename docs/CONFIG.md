@@ -20,6 +20,8 @@ max_steps: 16
 
 - 项目配置优先于用户配置；key 优先读环境变量。写进配置时 chmod 0600，且不要放在 workspace 内。
 - workspace 相对当前工作目录（cwd）；项目配置不会改变 cwd。要固定项目根，用绝对路径或从根启动。
+- 启动校验：workspace 不能是 /、$HOME；workspace 内的 .hl/config.yaml 若含 api_key 则拒绝启动。
+- 工具 deny-list：.hl/config.yaml / .env / ~/.ssh；配置中的 api_key 必须位于 workspace 之外。
 - 完整多供应商配置用 `providers:`；M0 接受单 `provider:` 简写。
 - M0 不做角色可见性，read / write / edit / bash 四个工具全部可用。
 - 不要把带 key 的配置提交到仓库；.gitignore 已忽略 .hl/config.yaml。
@@ -146,7 +148,7 @@ spaces:                           # 共享空间：显式资源，不是共享�
 
 ### 2.1 每个 Bot 的配置文件
 
-每个 Bot 在 ~/.hl/bots/<id>/bot.yaml 有独立配置；目录由 BotRegistry 创建，主 Bot 通过 org.bot.create 生成。
+每个 Bot 在 ~/.hl/bots/<id>/bot.yaml 有独立配置；目录由 BotRegistry 创建，主 Bot 通过 org.bot.create 生成。created_by 由 BotRegistry 覆写，文件值不可信；sub 的 role / autonomy 不得高于创建者。
 
 ~~~yaml
 # ~/.hl/bots/chief/bot.yaml
@@ -222,7 +224,7 @@ Bot 覆盖只能收紧：
 4. budget 取各层最小值，只能收紧。
 5. **Bot 覆盖不得放宽角色授权**：工具与技能必须是被角色的子集，模型档位不得高于角色上限，违规直接拒绝写入。
 6. 每个 Run 的快照同时记录 bot_id、config_path 与 config_hash。
-7. **bot.yaml 不得设置 can_create_bots / max_children**：这两项只能来自角色或用户授权，出现即拒绝加载。
+7. **bot.yaml 不得设置 can_create_bots / max_children**：这两项只能来自角色或用户授权，出现即拒绝加载；role 与 autonomy 也不得高于创建者，sub 不得使用 principal。
 
 ## 4. 修改方式
 

@@ -92,7 +92,7 @@ Bot:
 5. 消息的 from_bot 由路由器填写，Bot 不能伪造。
 6. 所有 Bot（main / sub）运行时同构：都有独立循环、调度、工作台与记忆；kind 只表示组织关系。
 7. 每个 Bot 必须有 bot.yaml；创建时原子写入，失败回滚目录、注册记录与预算预留。
-8. 只有 kind=main 的 Bot 能创建 sub；sub 永远不能创建，创建出的 Bot 也不能再创建（深度上限 2）。新建 Bot 在工具、技能、预算、信任级别上不得超出创建者。
+8. 只有 kind=main 的 Bot 能创建 sub；sub 永远不能创建，创建出的 Bot 也不能再创建（深度上限 2）。新建 Bot 在工具、技能、预算、信任、role 与 autonomy 上均不得超出创建者；sub 不得使用 principal 角色。
 9. 创建另一个 main / 新增 peer 必须由用户确认，不能由 Bot 自行决定。
 10. can_create_bots 与 max_children 只能来自角色或用户授权；bot.yaml 中出现同名字段直接拒绝加载。
 
