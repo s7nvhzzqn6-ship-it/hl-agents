@@ -216,6 +216,7 @@ harness 只实现 MCP client，连接外部 server；不实现、也不对外暴
 
 - **原因**：最短路径验证主链路——模型决策、工具调用、文件落盘、回复；MCP、调度、组织全部后置。
 - **影响**：ROADMAP 是能力地图，[MVP.md](MVP.md) 是施工顺序。
+- **交付**：M0 自带 FakeProvider 与 4 个工具契约测试；真实 key 只用于手工冒烟。
 
 ### D33 · 四模块分包
 
@@ -267,12 +268,12 @@ WorkItem、Session、RunInput、Governor、Artifact 全部以 bot_id 归属；�
 - **原因**：多个 Bot 可以共享同一角色，按角色归属会导致预算、记忆、产物串台。
 - **代价**：所有实体多一个 bot_id，查询与迁移都要带上它。
 
-### D40 · 工具命名统一点号
+### D40 · 工具命名规则
 
-内部名用点号（time.now）；MCP 工具加 mcp.{server}.{tool} 前缀；只有一套名字。
+内置四件套用短名（read / write / edit / bash）；领域工具用点号（time.now / calendar.write / org.create_bot）；MCP 工具用 mcp.{server}.{tool}。
 
-- **原因**：MCP 只做出站后，不再需要导出名；单一命名避免白名单、日志、模型调用对不上。
-- **影响**：Tool 不再有 exportName；配置、审计、模型使用同一名字。
+- **原因**：四件套是高频基础工具，短名对模型更稳；领域工具需要命名空间避免冲突。MCP 只做出站，不需要导出名。
+- **影响**：Tool 无 exportName；配置、日志、审计、模型使用同一名字。
 
 ### D41 · 所有 Bot 运行时同构
 
@@ -293,7 +294,8 @@ Bot 各有私有环境；协作通过共享空间（文件、产物、记忆、�
 M0–M2 的 write / edit / bash 不逐步审批；用 workspace 边界、bash 超时、输出上限与全量日志替代。后续引入 Policy 后恢复审批。
 
 - **原因**：先验证"模型自主调工具完成任务"的主链路；审批系统会显著拖慢首个 MVP。
-- **风险**：只允许在专用 workspace 运行，不接生产环境、不暴露公网。
+- **约束**：key 优先环境变量；bash 用 --noprofile --norc，HOME=workspace，清空敏感环境变量；首次确认，非 TTY 需 --allow-bash。
+- **风险**：M0 不阻断网络，只允许在一次性 workspace 运行，不接生产环境、不暴露公网。
 
 ### D44 · 主 Bot 可创建子 Bot，每个 Bot 独立配置文件
 

@@ -196,7 +196,7 @@ on work_item.assigned(brief):
 - **结果**：统一 ToolResult（ok / content / meta / truncated / error_code）。进上下文的是裁剪后的 content，meta 只落日志。
 - **错误分类**：retryable（网络、限流）/ user_fixable（参数、权限）/ fatal（服务不存在）。
 - **并行**：同一 Step 内独立调用并行，上限 4；有数据依赖的调用由模型分步发起。
-- **命名**：内部名用点号（time.now）；MCP 工具加 mcp.{server}. 前缀；只有一套名字，配置、日志、审计、模型都用它。
+- **命名**：内置四件套用短名（read / write / edit / bash）；领域工具用点号（time.now / calendar.write）；MCP 工具加 mcp.{server}. 前缀；只有一套名字，配置、日志、审计、模型都用它。
 
 ## 11. 运行时形态
 

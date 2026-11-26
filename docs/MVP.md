@@ -31,15 +31,19 @@
 - harness/config：加载配置，key 支持 api_key 或 api_key_env
 - tui：readline 终端，流式输出与工具状态
 - 结构化日志写 stderr
+- FakeProvider：脚本化返回一次 write 调用与最终文本
+- 测试：4 个工具契约、runtime 工具回填、CLI 冒烟
 
 **工具边界**：
 
 | 工具 | 作用 | 边界 |
 |---|---|---|
-| read | 读文件 | 仅 workspace 内 |
-| write | 写文件 | 仅 workspace 内，自动建目录 |
-| edit | 精确替换 | 必须唯一匹配，否则报错 |
-| bash | 执行命令 | cwd=workspace，30s 超时，输出截断 |
+| read | 读文件 | 仅 workspace；单次 200KB，超出截断并提示 |
+| write | 写文件 | 仅 workspace；自动建目录；覆盖写；单次 1MB |
+| edit | 精确替换 | 必须唯一匹配，否则报错；文件 ≤1MB |
+| bash | 执行命令 | HOME=cwd=workspace；30s；1MB；--noprofile --norc；首次确认 |
+
+工具结果进上下文前统一截断到 64KB，超出部分标注 truncated。
 
 **演示**：
 
@@ -49,9 +53,16 @@
 4. 模型回复路径与摘要
 5. hl> 读回来给我看 → 模型调 read
 
-**验收**：没有 key 时给出可读错误；write/edit 越出 workspace 被拒；bash 有超时与输出上限；非法 tool args 返回结构化错误给模型；每次工具调用有 name / duration / ok 日志。
+**验收**：FakeProvider 离线测试全绿；没有 key 时给出可读错误；write/edit 越出 workspace 被拒；bash 有超时与输出上限，首次确认、非 TTY 需 --allow-bash；非法 tool args 返回结构化错误给模型；每次工具调用有 name / duration / ok 日志；真实 key 手工跑通写文件与读回。
 
-**安全边界**：MVP 是本地可信模式，write/edit/bash 不逐步审批；用 workspace 约束、bash 超时与全量日志换取可用性。审批在后续版本补。
+**安全边界**：MVP 是本地可信模式，write/edit/bash 不逐步审批，但必须满足：
+
+- key 优先 api_key_env；写进配置时 chmod 0600，且不得放在 workspace 内
+- bash 用 --noprofile --norc，HOME 与 cwd 指向 workspace，清空 API key 等敏感环境变量
+- 首次调用 bash 需确认；非 TTY 必须显式 --allow-bash
+- M0 不阻断网络；只允许在一次性 workspace 运行，不放生产凭据
+
+审批在后续版本补。
 
 **不做**：MCP、调度、提醒、组织、长期记忆、复杂 TUI。
 

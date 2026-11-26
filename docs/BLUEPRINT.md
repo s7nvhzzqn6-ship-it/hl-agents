@@ -123,12 +123,12 @@ core 不反向依赖 harness，靠端口倒置：
 | core | 循环、终止、预算、端口 | FakeProvider 按脚本返回 tool calls；Fake 端口 |
 | harness | 工具、MCP、调度、组织 | 假 MCP server、FakeClock、临时目录 |
 | tui | 渲染与交互 | Fake UiPort，快照测试 |
-| 跨包 | 端到端 | M0 CLI 冒烟；M1 起 MCP 场景；M2 起 EventLog 回放 |
+| 跨包 | 端到端 | M0 CLI 冒烟 + 4 工具契约；M1 起 MCP 场景；M2 起 EventLog 回放 |
 
 ## 8. 构建顺序
 
 ~~~text
-M0: ai/deepseek → core/tools + core/runtime → harness/config + harness/tools(read/write/edit/bash) → tui(repl) → harness/cli
+M0: ai/deepseek → core/tools + core/runtime → harness/config + harness/tools(read/write/edit/bash) → tui(repl) → harness/cli + FakeProvider/tests
 M1: harness/mcp(client) → core/tools(registry 扩展) → harness/cli
 M2: harness/state(session/eventlog) → harness/cli(resume/trace)
 M3: harness/state(sqlite) → harness/schedule → harness/surfaces/daemon

@@ -23,7 +23,7 @@
 |---|---|---|---|---|---|
 | 主 Bot principal | 澄清目标、拆解、派发、验收、汇总 | 任务板、委派、时间查询、记忆、通知 | org + session | 强 | 写日程/外发需确认 |
 | 日程管家 scheduler | 待办、日程、提醒、日/周规划 | task / reminder / calendar | role:scheduler | 中 | 读日历自由，写需确认 |
-| 检索员 researcher | 网页与文档检索、摘录、事实核对 | web / http / fs.read | role:research | 中/廉 | 只读 |
+| 检索员 researcher | 网页与文档检索、摘录、事实核对 | web / http / read | role:research | 中/廉 | 只读 |
 | 通信助理 messenger | 邮件与 IM 起草、发送、归档 | mail / im（MCP） | role:messenger | 中 | 发送需确认 |
 | 文件与代码 filer | 文件整理、脚本、批处理 | fs / shell | role:filer | 中 | 写限工作区，破坏性需确认 |
 | 审阅者 reviewer | 按验收标准检查结果、找错 | 只读 + 校验 | role:review | 强/中 | 只读 |

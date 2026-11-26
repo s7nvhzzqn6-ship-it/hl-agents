@@ -18,7 +18,7 @@ workspace: .
 max_steps: 16
 ~~~
 
-- 项目配置优先于用户配置；key 优先读环境变量。
+- 项目配置优先于用户配置；key 优先读环境变量。写进配置时 chmod 0600，且不要放在 workspace 内。
 - 完整多供应商配置用 `providers:`；M0 接受单 `provider:` 简写。
 - M0 不做角色可见性，read / write / edit / bash 四个工具全部可用。
 - 不要把带 key 的配置提交到仓库；.gitignore 已忽略 .hl/config.yaml。
@@ -88,7 +88,7 @@ defaults:
     temperature: 0.2
     max_tokens: 8192
   tools:
-    allow: ["time.now", "fs.read", "http.fetch"]
+    allow: ["time.now", "read", "http.fetch"]
     deny: []
     visibility: auto
   skills:
@@ -113,8 +113,8 @@ roles:
     extends: default
     model: { tier: mid, temperature: 0.1 }
     tools:
-      allow: ["web.*", "http.fetch", "fs.read"]
-      deny: ["fs.write"]
+      allow: ["web.*", "http.fetch", "read"]
+      deny: ["write"]
     skills: { allow: [deep-research, source-check] }
     autonomy: read_free
 
@@ -198,7 +198,7 @@ created_by: chief
 | model.temperature | 0.2 | 0.1 | 0.1 |
 | model.max_tokens | 8192 | 未写 | 8192（继承） |
 | tools.allow | 3 项 | 3 项 | 替换为角色的 3 项 |
-| tools.deny | 空 | fs.write | 叠加，fs.write 优先 |
+| tools.deny | 空 | write | 叠加，write 优先 |
 | budget.tokens | 40000 | 未写 | 40000 |
 
 Bot 覆盖只能收紧：

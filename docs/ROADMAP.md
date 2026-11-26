@@ -14,8 +14,10 @@
 - Runtime 循环：流式输出、工具回填、步数上限
 - 交互终端 hl（REPL）
 - 结构化日志（stderr）
+- FakeProvider + 4 个工具契约测试
+- bash 首次确认；非 TTY 需 --allow-bash
 
-**验收**：hl 启动；说"在 notes/ 下写一个 hello.md"，模型调 write，文件落盘并回复；再说"读回来"能调 read；工具调用日志可读。
+**验收**：hl 启动；说"在 notes/ 下写一个 hello.md"，模型调 write，文件落盘并回复；再说"读回来"能调 read；FakeProvider 测试全绿；工具调用日志可读。
 
 **不做**：组织层、调度、记忆、MCP、审批、会话持久化与回放。这一阶段只证明"模型自主调工具"的主链路。
 

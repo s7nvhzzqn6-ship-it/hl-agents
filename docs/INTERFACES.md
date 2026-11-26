@@ -90,7 +90,7 @@ type ContentBlock =
 
 ~~~ts
 interface Tool {
-  name: string                    // 内部规范名：fs.read / mcp.gcal.create_event / org.delegate
+  name: string                    // 内部规范名：read / mcp.gcal.create_event / org.delegate
   description: string
   inputSchema: JSONSchema
   risk: "read" | "write" | "destructive"
@@ -131,7 +131,7 @@ interface ToolRegistry {
 }
 ~~~
 
-- 命名空间：内置短名（fs.read），MCP 用 mcp.{server}.{tool}，组织工具用 org.*。
+- 命名规则：内置四件套用短名（read / write / edit / bash）；领域工具用点号（time.now / calendar.write）；MCP 用 mcp.{server}.{tool}；组织工具用 org.*。
 - 冲突：内置优先，MCP server 之间按注册顺序，冲突时要求显式改名。
 - 只有一套名字：内部名即唯一标识；MCP 工具加 mcp.{server}. 前缀。
 - 角色视角：visible 先按角色 allow/deny 过滤，再按预算决定是否全量注入或走检索。
