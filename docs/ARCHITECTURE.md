@@ -206,9 +206,11 @@ on work_item.assigned(brief):
 | 单次 | hl ask "..." | 一次 Turn，输出后退出 |
 | 交互 | hl | REPL，支持中途确认与打断 |
 | 常驻 | hl daemon | 调度器 + webhook 监听 + 通知，产生无人值守 Turn |
-| 服务 | hl serve（后置） | HTTP / WebSocket，供未来 UI 使用 |
+| 服务 | hl-web（首版）/ hl serve（合并后） | HTTP + SSE，供 Web UI 使用；见 [WEB_UI.md](WEB_UI.md) |
 
 四者共用同一个 Core；daemon 只是多了一个 Trigger 源。无人值守 Turn 的授权面必须显式配置，不能因为"上次允许过"就默认允许。
+
+Web 与 Windows/macOS 桌面客户端只做 Surface：通过 host 的 HTTP + SSE 接入；macOS 桌面可内嵌 host，Windows v1 只做客户端；手机先走响应式 Web/PWA。见 [WEB_UI.md](WEB_UI.md)。
 
 ## 12. 状态与持久化
 

@@ -327,6 +327,58 @@ workspace 不能是 /、$HOME；workspace 内的 .hl/config.yaml 若含 api_key 
 - **代价**：需要自己处理 ANSI、CJK 宽度与降级；高亮是词法级，不做语义分析；主界面不再进入终端 scrollback，退出后不保留本次会话历史；既有行在 resize 后按原宽度截断，不重新排版（新输出按新宽度换行）。
 - **影响**：tui/render 与 tui/components 成为 M0 交付的一部分；NO_COLOR / HL_ASCII 可降级。
 
+### D47 · Web UI 作为独立 Surface 包
+
+Web UI 作为 `@hl/web` 独立包实现：Node 服务端持有会话与 `AgentRuntime`，通过 HTTP + SSE 向浏览器推送 `RunEvent`；前端只做展示与输入。harness 不反向依赖 web，首版入口 `hl-web`，未来可与 daemon 合并为 `hl serve`。
+
+- **原因**：Q8 从“暂不需要”变为要做；Web 是新的输入/展示面，不应把 HTTP、React、鉴权与静态资源依赖塞进 harness 或 core；TUI 已验证 Surface 可以在 core 之外独立演进。
+- **代价**：多一个常驻入口与一套协议/鉴权；每会话 runtime、消息快照与持久化需要少量新增接口；浏览器端需要独立的 XSS/CSRF 防护。
+- **影响**：新增 packages/web；core 增加只读的 messages 快照/恢复接口；Q8 关闭。协议、里程碑与选型见 [WEB_UI.md](WEB_UI.md)。
+
+### D48 · 多端客户端技术栈
+
+> 状态：Web/Electron 技术栈仍有效；移动端 Capacitor 已由 D49 暂缓，Windows host 例外见 D50，界面形态见 D52。
+
+Web、Windows/macOS 桌面与 iOS/Android 客户端共用 React + TypeScript + Vite + Tailwind 的 UI 与 `@hl/client` core；桌面用 Electron 内嵌 `@hl/web` 服务与 harness，手机用 Capacitor 连接已配对 host；Web 是同一 SPA 的 PWA。服务端保持 Node + HTTP/SSE。
+
+- **原因**：目标覆盖 Web、桌面与手机；单 UI 代码库 + TS 全栈最大化复用。聊天/工具界面适合 DOM/WebView；Electron 可直接复用现有 Node harness，Tauri 还需 Rust 与 Node sidecar；Flutter/RN 会引入第二套生态或第二套 UI。
+- **代价**：Electron 包体/内存较大；Capacitor 的原生体验与后台推送有限；需要 host/配对/设备 token 与远程 HTTPS。
+- **影响**：新增 `@hl/client` 与 `apps/{web,desktop}`；手机端先用响应式 Web（原生壳暂缓，见 D49），不本地跑 harness。若出现 [WEB_UI.md](WEB_UI.md) §4.2 的触发条件，再评估 Tauri / React Native / Flutter。
+
+> 更新（2026-11-26）：移动端原生壳暂缓（D49）；Windows 桌面 v1 只做客户端（D50）；桌面/Web 其余不变。
+
+### D49 · 移动端先走响应式 Web，原生 App 暂缓
+
+Web 与桌面优先：桌面用 Electron，Web 用同一 React SPA；手机端先用响应式 Web / PWA，不做 Capacitor / Flutter 原生壳。原生 App 若重启，优先评估 Flutter（WorkBuddy 的移动端路线），Capacitor 仅作为快速包壳备选。
+
+- **原因**：当前投入集中在 Web 与桌面；手机端先用网页适配满足，避免在 UI 栈上过早分叉。
+- **代价**：手机 Web 在后台推送、离线、应用商店与原生能力上受限；清理浏览器数据/cookie 后需重新引导登录。
+- **影响**：D48 的 Capacitor 方案暂缓；不建 apps/mobile；W2b 交付响应式与 PWA，原生移动端不排期。
+
+### D50 · Windows 桌面 v1 只做客户端
+
+Windows 版 Electron 在 v1 只作为客户端，连接运行在 WSL2 / macOS / Linux 上的 host；不承诺 Windows 本地内嵌 host。macOS 桌面仍可内嵌 host。Windows 原生 host 需要 Git Bash/Node 打包或 PowerShell 工具适配，另行立项。
+
+- **原因**：现有 bash 工具依赖 `spawn("bash")`、detached 进程组与负 PID 结束（packages/harness/src/tools/bash.ts），Windows 原生环境不成立；v1 先用 WSL2/远程 host 满足 Windows 用户。
+- **代价**：Windows 用户需要 WSL2 或一台已运行的 host；桌面安装包不是完全自包含。
+- **影响**：W3a/W3b 验收拆成 Windows 客户端连 host、macOS 客户端/内嵌 host 两条；Windows 原生 host 进入后续里程碑。
+
+### D51 · Web UI W1 使用 HttpOnly cookie 认证
+
+Web/手机浏览器首版用一次性 bootstrap token 换取 HttpOnly + SameSite=Strict cookie；token 不写 localStorage、不进 URL（bootstrap 除外）。桌面由主进程注入会话；设备配对/token 延后到 W5（原生/远程客户端）。
+
+- **原因**：host 能执行 bash，token 被 XSS 读取的后果等于本机命令执行；cookie 对 JS 不可见，配合 CSP 与禁原始 HTML 降低风险。
+- **代价**：浏览器需要一次引导登录；清理 cookie 后需重新 bootstrap。
+- **影响**：W1/W2 不做 pairing/设备管理；W5 再为远程/原生客户端引入 device token 与吊销。
+
+### D52 · Web/桌面界面以 Bot 为中心
+
+Web 与桌面 UI 以 Bots 为主入口：Bot 常驻，Session 属于 Bot，Turn 可跨多个 Bot 的 Run/WorkItem；导航为 Bots / Spaces / Work（Inbox、Board、Activity），不提供自由群聊。参考 [GROK_BOT.md](GROK_BOT.md) 的持久 Bot、工作台、共享空间、routine、显式回复与审批；不照搬云电脑、超长 Turn、自由群聊。
+
+- **原因**：BOTS/GROK_BOT 已把 Bot 定义为持久实体；先做 session-first 的聊天 UI 会在多 Bot 阶段整体返工。
+- **代价**：W1 需要默认 main Bot 身份；W2a 依赖 BotRegistry；W4 依赖 WorkItem / Mailbox / SharedSpace / Approval。
+- **影响**：Session 带 `bot_id`；API 增加 bot-scoped 资源；W1 只跑默认 main Bot，但 IA 不再按单会话设计。
+
 ## 待定
 
 > Q1、Q2 已定，见 D22、D23、D24。以下为剩余问题。
@@ -353,7 +405,7 @@ v1 控制在 5 个常设角色以内；超过多少角色后需要引入组长�
 
 ### Q8 · 是否需要 Web UI
 
-暂定不需要；若需要，作为 Surface 增加，不进核心。
+已定：需要，覆盖 Web、Windows/macOS 与手机（手机先用响应式 Web）。独立 Surface 包见 D47，技术栈见 D48 / D49，界面形态见 D52，计划见 [WEB_UI.md](WEB_UI.md)。
 
 ### Q9 · 配置文件格式
 

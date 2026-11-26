@@ -148,6 +148,7 @@ bash 默认开启；需要关闭时用 `hl --no-bash`。工作区由配置里的
 | [docs/SCHEDULING.md](docs/SCHEDULING.md) | 双模式调度：外部日历托管 / 本地自管 / 兜底与对账 |
 | [docs/TIMER.md](docs/TIMER.md) | 本地调度引擎：时间轮、有界执行器、JobRun 日志与崩溃恢复 |
 | [docs/BLUEPRINT.md](docs/BLUEPRINT.md) | 工程蓝图：分层、目录、依赖规则、端到端走查、测试策略 |
+| [docs/WEB_UI.md](docs/WEB_UI.md) | Bot 中心 Web 与桌面计划：Bots / Inbox / Board / Spaces、React+Electron、HTTP/SSE、手机先响应式 Web/PWA |
 | [docs/DOMAIN.md](docs/DOMAIN.md) | 实体定义与四层时间语义（inbox / scheduled / due / remind） |
 | [docs/INTERFACES.md](docs/INTERFACES.md) | Provider / Tool / Agent / TaskBoard / Mailbox / MCP / Scheduler / Memory / Policy |
 | [docs/ROADMAP.md](docs/ROADMAP.md) | P0–P5 能力地图与验收标准 |

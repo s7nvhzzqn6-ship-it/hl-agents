@@ -222,5 +222,5 @@ dependency-cruiser 规则，CI 违规即失败：
 | 新外部系统 | 配一个 MCP server | 否 |
 | 新角色 | harness/config roles.<id> | 否 |
 | 新技能 | harness/skills/<name>/SKILL.md | 否 |
-| 新入口（语音、Web） | harness/surfaces 或新包实现 Surface | 否 |
+| 新入口（语音、Web、桌面、移动） | harness/surfaces 或新包实现 Surface | 否 |
 | 新审批规则 | harness/policy 配置 | 否 |
