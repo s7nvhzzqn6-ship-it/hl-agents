@@ -1,12 +1,15 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import {
-  foldScreenRow,
+  Conversation,
+  filterCommands,
   layoutInput,
   MarkdownStream,
+  paletteWindow,
   renderBanner,
   stripAnsi,
   tokenizeLine,
+  truncateAnsi,
   visibleWidth,
 } from "@hl/tui";
 
@@ -160,14 +163,78 @@ test("tui input layout: wraps CJK and tracks cursor", () => {
   assert.equal(middle.cursorOffset, 2);
 });
 
-test("tui input layout: newlines and fold row", () => {
+test("tui input layout: newlines", () => {
   const chars = ["a", "\n", "b"];
   const layout = layoutInput(chars, 3, 10);
   assert.deepEqual(layout.lines.map((line) => line.text), ["a", "b"]);
   assert.equal(layout.cursorLine, 1);
   assert.equal(layout.cursorOffset, 1);
+});
 
-  assert.equal(foldScreenRow(31, 15, 10), 27);
+test("tui viewport: scrolls, anchors while reading and hit tests rows", () => {
+  const conversation = new Conversation();
+  conversation.append(Array.from({ length: 100 }, (_, index) => `line ${index}`));
+
+  assert.equal(conversation.view(10).lines[0], "line 90");
+  conversation.scroll(-5, 10);
+  assert.equal(conversation.scrolled, 5);
+  assert.equal(conversation.view(10).lines[0], "line 85");
+
+  conversation.append(["new 1", "new 2", "new 3"]);
+  assert.equal(conversation.scrolled, 8);
+  assert.equal(conversation.view(10).lines[0], "line 85");
+
+  assert.equal(conversation.indexAt(0, 10), 85);
+  assert.equal(conversation.indexAt(9, 10), 94);
+
+  conversation.scroll(1, 10);
+  assert.equal(conversation.view(10).lines[0], "line 86");
+  conversation.scroll(999, 10);
+  assert.equal(conversation.scrolled, 0);
+  assert.equal(conversation.view(10).lines.at(-1), "new 3");
+});
+
+test("tui viewport: short content sits at the bottom, blank rows are not clickable", () => {
+  const conversation = new Conversation();
+  conversation.append(["a", "b"]);
+
+  assert.deepEqual(conversation.view(5).lines, ["a", "b"]);
+  assert.equal(conversation.indexAt(0, 5), null);
+  assert.equal(conversation.indexAt(2, 5), null);
+  assert.equal(conversation.indexAt(3, 5), 0);
+  assert.equal(conversation.indexAt(4, 5), 1);
+  assert.equal(conversation.indexAt(5, 5), null);
+});
+
+test("tui palette: filters slash commands and keeps a scrolling window", () => {
+  const commands = [
+    { name: "/help", description: "help" },
+    { name: "/model", description: "model" },
+    { name: "/mouse", description: "mouse" },
+    { name: "/exit", description: "exit" },
+  ];
+
+  assert.deepEqual(
+    filterCommands(commands, "/m").map((command) => command.name),
+    ["/model", "/mouse"],
+  );
+  assert.deepEqual(filterCommands(commands, "/"), commands);
+  assert.deepEqual(filterCommands(commands, "/expand "), []);
+  assert.deepEqual(filterCommands(commands, "hello"), []);
+
+  assert.deepEqual(paletteWindow(0, 10, 4), { start: 0, end: 4 });
+  assert.deepEqual(paletteWindow(5, 10, 4), { start: 3, end: 7 });
+  assert.deepEqual(paletteWindow(9, 10, 4), { start: 6, end: 10 });
+  assert.deepEqual(paletteWindow(0, 3, 8), { start: 0, end: 3 });
+  assert.deepEqual(paletteWindow(0, 0, 8), { start: 0, end: 0 });
+});
+
+test("tui theme: truncates ANSI text without splitting escape codes", () => {
+  const out = truncateAnsi("\x1b[38;5;45mabcdef\x1b[0m", 4);
+  assert.equal(stripAnsi(out), "abc…");
+  assert.equal(visibleWidth(out), 4);
+  assert.ok(out.includes("\x1b[0m"));
+  assert.equal(truncateAnsi("abc", 10), "abc");
 });
 
 test("tui markdown: foldAfter can be disabled for preview panels", () => {

@@ -1,45 +1,49 @@
-import { ruleChar, sym, terminalColumns, truncateVisible, ui, visibleWidth } from "../theme.ts";
+import type { ComposerFrame, Screen } from "../screen/index.ts";
+import { padVisible, ruleChar, sym, truncateVisible, ui, visibleWidth } from "../theme.ts";
 import { layoutInput } from "./layout.ts";
+import { filterCommands, paletteWindow } from "./palette.ts";
+import type { CommandSuggestion } from "./palette.ts";
 
 export interface PanelContent {
   lines: string[];
 }
 
 export interface InputBoxOptions {
-  completer: (line: string) => string[];
+  screen: Screen;
+  commands: readonly CommandSuggestion[];
   onExpand: () => PanelContent | null;
-  onMouse?: (x: number, y: number, liveTop: number) => PanelContent | null;
+  onClickRow?: (bufferRow: number) => PanelContent | null;
   onInterrupt: () => void;
-  onFreeze?: (lines: number) => void;
 }
 
 const MOUSE_PATTERN = /^\x1b\[<(\d+);(\d+);(\d+)([Mm])/;
-const DSR_PATTERN = /^\x1b\[(\d+);(\d+)R/;
 
+/**
+ * 输入区：只负责行编辑与按键解析，画面交给 Screen。
+ * Screen 每次渲染时通过 composerFrame() 取当前输入区内容；
+ * 提交时把冻结的输入区追加进会话缓冲。
+ */
 export class InputBox {
   private readonly options: InputBoxOptions;
+  private readonly screen: Screen;
   private chars: string[] = [];
   private cursor = 0;
   private active = false;
   private resolveLine: ((value: string | null) => void) | null = null;
   private pending = "";
-  private lastHeight = 0;
-  private cursorRow = 1;
-  private cursorCol = 5;
   private history: string[] = [];
   private historyIndex = -1;
   private draft = "";
-  private completionHint = "";
   private notice = "";
   private lastCtrlC = 0;
-  private screenCursorRow = -1;
-  private overlay: string[] | null = null;
-  private overlayOffset = 0;
-  private overlayMouseWasOn = false;
   private mouseOn = false;
+  private menuIndex = 0;
+  private menuDismissed = false;
 
   constructor(options: InputBoxOptions) {
     this.options = options;
+    this.screen = options.screen;
+    this.screen.setComposerSource(() => this.composerFrame());
     if (!process.stdin.isTTY) {
       throw new Error("InputBox requires a TTY");
     }
@@ -47,8 +51,7 @@ export class InputBox {
     process.stdin.resume();
     process.stdin.setEncoding("utf8");
     process.stdin.on("data", this.handleData);
-    process.stdout.on("resize", this.handleResize);
-    process.stdout.write("\x1b[?2004h");
+    process.stdout.write("\x1b[?2004h\x1b]0;hl\x07");
     this.setMouse(true);
   }
 
@@ -57,10 +60,9 @@ export class InputBox {
     this.cursor = 0;
     this.historyIndex = -1;
     this.draft = "";
-    this.completionHint = "";
     this.notice = "";
-    this.overlay = null;
-    this.overlayOffset = 0;
+    this.menuIndex = 0;
+    this.menuDismissed = false;
     this.active = true;
     this.render();
     return new Promise<string | null>((resolve) => {
@@ -68,33 +70,26 @@ export class InputBox {
     });
   }
 
+  composerFrame(): ComposerFrame | null {
+    if (!this.active) return null;
+    const built = this.buildLines(true, true);
+    return { lines: built.lines, cursorRow: built.cursorRow, cursorCol: built.cursorCol };
+  }
+
   setMouse(enabled: boolean): void {
     this.mouseOn = enabled;
     process.stdout.write(enabled ? "\x1b[?1000h\x1b[?1006h" : "\x1b[?1006l\x1b[?1000l");
-    process.stdout.write(`\x1b]0;hl — ${enabled ? "点击模式" : "滚轮模式"}\x07`);
   }
 
   isMouseEnabled(): boolean {
     return this.mouseOn;
   }
 
-  liveTopRow(): number {
-    if (!this.active || this.lastHeight === 0) return 0;
-    if (this.screenCursorRow >= 0) {
-      return Math.max(0, this.screenCursorRow - this.cursorRow);
-    }
-    const rows = process.stdout.rows ?? 24;
-    return Math.max(0, rows - this.lastHeight);
-  }
-
   dispose(): void {
-    if (this.overlay) this.closeOverlay();
-    if (this.active) this.clear();
     this.active = false;
     this.mouseOn = false;
-    process.stdout.write("\x1b[?25h\x1b[?1006l\x1b[?1000l\x1b[?2004l");
+    process.stdout.write("\x1b[?25h\x1b[?1006l\x1b[?1000l\x1b[?2004l\x1b]0;hl\x07");
     process.stdin.off("data", this.handleData);
-    process.stdout.off("resize", this.handleResize);
     try {
       process.stdin.setRawMode(false);
     } catch {
@@ -109,16 +104,6 @@ export class InputBox {
     this.drain();
   };
 
-  private readonly handleResize = (): void => {
-    if (!this.active) return;
-    if (this.overlay) {
-      this.renderOverlay();
-      return;
-    }
-    this.clear();
-    this.render();
-  };
-
   private drain(): void {
     for (;;) {
       if (!this.pending) return;
@@ -131,7 +116,7 @@ export class InputBox {
   private consume(): number {
     const buffer = this.pending;
 
-    if (this.overlay) return this.consumeOverlay(buffer);
+    if (this.screen.overlayActive()) return this.consumeOverlay(buffer);
 
     if (buffer.startsWith("\x1b[200~")) {
       const end = buffer.indexOf("\x1b[201~", 6);
@@ -141,31 +126,76 @@ export class InputBox {
     }
 
     if (buffer.startsWith("\x1b")) {
-      const dsr = DSR_PATTERN.exec(buffer);
-      if (dsr) {
-        this.screenCursorRow = Number(dsr[1]) - 1;
-        return dsr[0].length;
-      }
-
       const mouse = MOUSE_PATTERN.exec(buffer);
       if (mouse) {
         const button = Number(mouse[1]);
         const x = Number(mouse[2]);
         const y = Number(mouse[3]);
-        if (button === 64 || button === 65) {
-          // 主滚动区交给终端：鼠标模式开启时用 Shift+滚轮，或 /mouse off
+        if ((button & 0x40) !== 0 && (button & 3) <= 1) {
+          this.screen.scroll((button & 1) === 1 ? 3 : -3);
         } else if (button === 0 && mouse[4] === "M" && this.mouseOn) {
           this.handleMouse(x, y);
         }
         return mouse[0].length;
       }
 
+      if (buffer === "\x1b") {
+        if (this.menuItems().length > 0) {
+          this.menuDismissed = true;
+          this.render();
+        }
+        return 1;
+      }
+
+      if (buffer.startsWith("\x1b[5~")) {
+        this.screen.page(-1);
+        return 4;
+      }
+      if (buffer.startsWith("\x1b[6~")) {
+        this.screen.page(1);
+        return 4;
+      }
+      if (buffer.startsWith("\x1b[1;2A") || buffer.startsWith("\x1b[1;5A")) {
+        this.screen.scroll(-1);
+        return 6;
+      }
+      if (buffer.startsWith("\x1b[1;2B") || buffer.startsWith("\x1b[1;5B")) {
+        this.screen.scroll(1);
+        return 6;
+      }
+      if (buffer.startsWith("\x1b[1;5H")) {
+        this.screen.scrollToTop();
+        return 6;
+      }
+      if (buffer.startsWith("\x1b[1;5F")) {
+        this.screen.scrollToBottom();
+        return 6;
+      }
+
+      if (!this.active) {
+        if (buffer.startsWith("\x1b[A")) {
+          this.screen.scroll(-1);
+          return 3;
+        }
+        if (buffer.startsWith("\x1b[B")) {
+          this.screen.scroll(1);
+          return 3;
+        }
+        if (buffer.startsWith("\x1b[") && buffer.length < 16) {
+          if (/^\x1b\[[0-9;]*[A-Za-z~]$/.test(buffer)) return buffer.length;
+          return 0;
+        }
+        return 1;
+      }
+
       if (buffer.startsWith("\x1b[A")) {
-        this.moveHistory(-1);
+        if (this.menuItems().length > 0) this.moveMenu(-1);
+        else this.moveHistory(-1);
         return 3;
       }
       if (buffer.startsWith("\x1b[B")) {
-        this.moveHistory(1);
+        if (this.menuItems().length > 0) this.moveMenu(1);
+        else this.moveHistory(1);
         return 3;
       }
       if (buffer.startsWith("\x1b[C")) {
@@ -207,32 +237,30 @@ export class InputBox {
     }
 
     const code = buffer.charCodeAt(0);
-    if (code === 13 || code === 10) {
-      this.submit();
-      return 1;
-    }
-    if (code === 9) {
-      this.complete();
-      return 1;
-    }
-    if (code === 127 || code === 8) {
-      this.backspace();
-      return 1;
-    }
     if (code === 3) {
       this.ctrlC();
-      return 1;
-    }
-    if (code === 4) {
-      this.ctrlD();
       return 1;
     }
     if (code === 15) {
       this.ctrlO();
       return 1;
     }
-    if (code === 20) {
-      this.toggleMouse();
+    if (!this.active) return 1;
+
+    if (code === 13 || code === 10) {
+      this.submit();
+      return 1;
+    }
+    if (code === 9) {
+      this.applyMenu();
+      return 1;
+    }
+    if (code === 127 || code === 8) {
+      this.backspace();
+      return 1;
+    }
+    if (code === 4) {
+      this.ctrlD();
       return 1;
     }
     if (code === 1) {
@@ -247,12 +275,14 @@ export class InputBox {
     }
     if (code === 11) {
       this.chars = this.chars.slice(0, this.cursor);
+      this.resetMenu();
       this.render();
       return 1;
     }
     if (code === 21) {
       this.chars = this.chars.slice(this.cursor);
       this.cursor = 0;
+      this.resetMenu();
       this.render();
       return 1;
     }
@@ -261,11 +291,7 @@ export class InputBox {
       return 1;
     }
     if (code === 12) {
-      if (!this.active) return 1;
-      process.stdout.write("\x1b[2J\x1b[3J\x1b[H");
-      this.lastHeight = 0;
-      this.cursorRow = 0;
-      this.render();
+      this.screen.repaint();
       return 1;
     }
     if (code < 32) return 1;
@@ -278,13 +304,64 @@ export class InputBox {
     return 1;
   }
 
+  private consumeOverlay(buffer: string): number {
+    if (buffer.startsWith("\x1b[200~")) {
+      const end = buffer.indexOf("\x1b[201~", 6);
+      if (end === -1) return 0;
+      return end + 6;
+    }
+
+    if (buffer.startsWith("\x1b")) {
+      const mouse = MOUSE_PATTERN.exec(buffer);
+      if (mouse) {
+        const button = Number(mouse[1]);
+        if ((button & 0x40) !== 0 && (button & 3) <= 1) {
+          this.screen.overlayScroll((button & 1) === 1 ? 3 : -3);
+        } else if (button === 0 && mouse[4] === "M") {
+          this.screen.closeOverlay();
+        }
+        return mouse[0].length;
+      }
+
+      if (buffer === "\x1b") {
+        this.screen.closeOverlay();
+        return 1;
+      }
+      if (buffer.startsWith("\x1b[A")) {
+        this.screen.overlayScroll(-1);
+        return 3;
+      }
+      if (buffer.startsWith("\x1b[B")) {
+        this.screen.overlayScroll(1);
+        return 3;
+      }
+      if (buffer.startsWith("\x1b[5~")) {
+        this.screen.overlayPage(-1);
+        return 4;
+      }
+      if (buffer.startsWith("\x1b[6~")) {
+        this.screen.overlayPage(1);
+        return 4;
+      }
+      if (buffer.startsWith("\x1b[") && buffer.length < 16) return 0;
+      return 1;
+    }
+
+    const code = buffer.charCodeAt(0);
+    if (code === 3 || code === 15 || code === 13 || code === 10 || code === 113) {
+      this.screen.closeOverlay();
+      return 1;
+    }
+    return 1;
+  }
+
   private insertText(text: string): void {
     if (!this.active) return;
     const chars = Array.from(text.replace(/\r/g, ""));
     if (chars.length === 0) return;
     this.chars.splice(this.cursor, 0, ...chars);
     this.cursor += chars.length;
-    this.completionHint = "";
+    this.resetMenu();
     this.notice = "";
     this.render();
   }
@@ -293,13 +370,14 @@ export class InputBox {
     if (this.cursor === 0) return;
     this.chars.splice(this.cursor - 1, 1);
     this.cursor -= 1;
-    this.completionHint = "";
+    this.resetMenu();
     this.render();
   }
 
   private deleteAtCursor(): void {
     if (this.cursor >= this.chars.length) return;
     this.chars.splice(this.cursor, 1);
+    this.resetMenu();
     this.render();
   }
 
@@ -314,6 +392,7 @@ export class InputBox {
     while (start > 0 && !/\s/.test(this.chars[start - 1] ?? "")) start -= 1;
     this.chars.splice(start, this.cursor - start);
     this.cursor = start;
+    this.resetMenu();
     this.render();
   }
 
@@ -331,27 +410,51 @@ export class InputBox {
     const next = Math.max(0, Math.min(this.history.length, this.historyIndex + delta));
     this.setChars(next === this.history.length ? this.draft : this.history[next] ?? "");
     this.historyIndex = next;
+    this.resetMenu();
     this.render();
   }
 
-  private complete(): void {
-    const hits = this.options.completer(this.chars.join(""));
-    if (hits.length === 0) {
-      this.completionHint = "";
-      this.render();
-      return;
-    }
-    if (hits.length === 1) {
-      this.setChars(hits[0] ?? "");
-      this.completionHint = "";
-    } else {
-      this.completionHint = hits.join("  ");
-    }
+  private candidates(): CommandSuggestion[] {
+    return filterCommands(this.options.commands, this.chars.join(""));
+  }
+
+  private menuItems(): CommandSuggestion[] {
+    return this.menuDismissed ? [] : this.candidates();
+  }
+
+  private resetMenu(): void {
+    this.menuDismissed = false;
+    this.menuIndex = 0;
+  }
+
+  private moveMenu(delta: number): void {
+    const items = this.menuItems();
+    if (items.length === 0) return;
+    const index = Math.max(0, Math.min(this.menuIndex, items.length - 1));
+    this.menuIndex = (index + delta + items.length) % items.length;
     this.render();
+  }
+
+  private applyMenu(): boolean {
+    const items = this.candidates();
+    if (items.length === 0) return false;
+    const index = Math.max(0, Math.min(this.menuIndex, items.length - 1));
+    this.setChars(items[index]?.name ?? "");
+    this.menuDismissed = true;
+    this.menuIndex = 0;
+    this.render();
+    return true;
   }
 
   private submit(): void {
     if (!this.active) return;
+    const items = this.menuItems();
+    if (items.length > 0) {
+      const index = Math.max(0, Math.min(this.menuIndex, items.length - 1));
+      this.chars = Array.from(items[index]?.name ?? "");
+      this.cursor = this.chars.length;
+      this.menuDismissed = true;
+    }
     if (this.chars.length === 0) {
       this.render();
       return;
@@ -361,11 +464,12 @@ export class InputBox {
       this.history.push(value);
       if (this.history.length > 100) this.history.shift();
     }
+    const frozen = this.buildLines(false, false);
     this.active = false;
-    this.freeze();
+    this.screen.appendLines([...frozen.lines, ""]);
+    this.screen.scrollToBottom();
     const resolve = this.resolveLine;
     this.resolveLine = null;
-    this.completionHint = "";
     resolve?.(value);
   }
 
@@ -387,6 +491,7 @@ export class InputBox {
       this.chars = [];
       this.cursor = 0;
       this.notice = "";
+      this.resetMenu();
       this.render();
       return;
     }
@@ -406,15 +511,14 @@ export class InputBox {
     }, 1500).unref?.();
   }
 
-  private toggleMouse(): void {
-    if (!this.active) return;
-    this.setMouse(!this.mouseOn);
-  }
-
   private ctrlO(): void {
-    if (!this.active || this.overlay) return;
+    if (this.screen.overlayActive()) {
+      this.screen.closeOverlay();
+      return;
+    }
     const content = this.options.onExpand();
     if (!content || content.lines.length === 0) {
+      if (!this.active) return;
       this.notice = "没有可展开的内容";
       this.render();
       setTimeout(() => {
@@ -425,176 +529,27 @@ export class InputBox {
       }, 1200).unref?.();
       return;
     }
-    this.openOverlay(content);
+    this.screen.openOverlay(content.lines);
   }
 
-  private handleMouse(x: number, y: number): void {
-    if (!this.active || this.overlay) return;
-    const content = this.options.onMouse?.(x, y, this.liveTopRow()) ?? null;
-    if (!content || content.lines.length === 0) return;
-    this.openOverlay(content);
-  }
-
-  private openOverlay(content: PanelContent): void {
-    if (!this.active || this.overlay) return;
-    this.overlay = content.lines;
-    this.overlayOffset = 0;
-    this.overlayMouseWasOn = this.mouseOn;
-    if (!this.mouseOn) {
-      this.mouseOn = true;
-      process.stdout.write("\x1b[?1000h\x1b[?1006h");
-    }
-    process.stdout.write("\x1b[?1049h\x1b[H\x1b[2J\x1b[?25l");
-    this.renderOverlay();
-  }
-
-  private closeOverlay(): void {
-    if (!this.overlay) return;
-    this.overlay = null;
-    this.overlayOffset = 0;
-    process.stdout.write("\x1b[?25h\x1b[?1049l");
-    if (!this.overlayMouseWasOn) {
-      this.mouseOn = false;
-      process.stdout.write("\x1b[?1006l\x1b[?1000l");
-    }
-  }
-
-  private overlayPage(): number {
-    const rows = process.stdout.rows && process.stdout.rows >= 8 ? process.stdout.rows : 24;
-    return Math.max(3, rows - 3);
-  }
-
-  private scrollOverlay(delta: number): void {
-    if (!this.overlay) return;
-    const page = this.overlayPage();
-    const max = Math.max(0, this.overlay.length - 1 - page);
-    this.overlayOffset = Math.max(0, Math.min(this.overlayOffset + delta, max));
-    this.renderOverlay();
-  }
-
-  private renderOverlay(): void {
-    const lines = this.overlay;
-    if (!lines) return;
-    const rows = process.stdout.rows && process.stdout.rows >= 8 ? process.stdout.rows : 24;
-    const columns = terminalColumns();
-    const header = lines[0] ?? "";
-    const body = lines.slice(1);
-    const page = this.overlayPage();
-    const max = Math.max(0, body.length - page);
-    this.overlayOffset = Math.max(0, Math.min(this.overlayOffset, max));
-    const view = body.slice(this.overlayOffset, this.overlayOffset + page);
-
-    process.stdout.write("\x1b[H\x1b[2J");
-    process.stdout.write(header + "\n");
-    if (view.length > 0) process.stdout.write(view.join("\n"));
-    const hint = `  ${this.overlayOffset > 0 ? "↑ " : ""}${
-      this.overlayOffset + page < body.length ? "↓ " : ""
-    }滚轮/↑↓ 滚动 · q/点击 关闭`;
-    process.stdout.write(
-      `\x1b[${rows};1H\x1b[2K` + ui.dim(truncateVisible(hint, columns)),
-    );
-    process.stdout.write("\x1b[?25l");
-  }
-
-  private consumeOverlay(buffer: string): number {
-    if (buffer.startsWith("\x1b[200~")) {
-      const end = buffer.indexOf("\x1b[201~", 6);
-      if (end === -1) return 0;
-      return end + 6;
-    }
-
-    if (buffer.startsWith("\x1b")) {
-      const dsr = DSR_PATTERN.exec(buffer);
-      if (dsr) return dsr[0].length;
-
-      const mouse = MOUSE_PATTERN.exec(buffer);
-      if (mouse) {
-        const button = Number(mouse[1]);
-        if (button === 64) this.scrollOverlay(-3);
-        else if (button === 65) this.scrollOverlay(3);
-        else if (button === 0 && mouse[4] === "M") this.closeOverlay();
-        return mouse[0].length;
-      }
-
-      if (buffer === "\x1b") {
-        this.closeOverlay();
-        return 1;
-      }
-      if (buffer.startsWith("\x1b[A")) {
-        this.scrollOverlay(-1);
-        return 3;
-      }
-      if (buffer.startsWith("\x1b[B")) {
-        this.scrollOverlay(1);
-        return 3;
-      }
-      if (buffer.startsWith("\x1b[5~")) {
-        this.scrollOverlay(-this.overlayPage());
-        return 4;
-      }
-      if (buffer.startsWith("\x1b[6~")) {
-        this.scrollOverlay(this.overlayPage());
-        return 4;
-      }
-      if (buffer.startsWith("\x1b[") && buffer.length < 16) return 0;
-      return 1;
-    }
-
-    const code = buffer.charCodeAt(0);
-    if (code === 3 || code === 15 || code === 13 || code === 10 || code === 113) {
-      this.closeOverlay();
-      return 1;
-    }
-    return 1;
+  private handleMouse(_x: number, y: number): void {
+    if (!this.options.onClickRow) return;
+    const bufferRow = this.screen.bufferRowAt(y - 1);
+    if (bufferRow === null) return;
+    const content = this.options.onClickRow(bufferRow);
+    if (content && content.lines.length > 0) this.screen.openOverlay(content.lines);
   }
 
   private cancel(): void {
     this.active = false;
-    this.overlay = null;
-    this.clear();
-    process.stdout.write("\x1b[?25h");
+    this.render();
     const resolve = this.resolveLine;
     this.resolveLine = null;
     resolve?.(null);
   }
 
-  private clear(): void {
-    this.screenCursorRow = -1;
-    if (this.lastHeight === 0) return;
-    process.stdout.write("\x1b[?25l");
-    if (this.cursorRow > 0) process.stdout.write(`\x1b[${this.cursorRow}A`);
-    process.stdout.write("\x1b[1G");
-    for (let index = 0; index < this.lastHeight; index += 1) {
-      process.stdout.write("\x1b[2K");
-      if (index < this.lastHeight - 1) process.stdout.write("\n");
-    }
-    const back = this.lastHeight - 1;
-    if (back > 0) process.stdout.write(`\x1b[${back}A`);
-    process.stdout.write("\x1b[1G");
-    this.lastHeight = 0;
-  }
-
-  private freeze(): void {
-    const built = this.buildLines(false, false);
-    this.clear();
-    process.stdout.write(built.lines.join("\n") + "\n");
-    process.stdout.write("\x1b[?25h");
-    this.lastHeight = 0;
-    this.screenCursorRow = -1;
-    this.options.onFreeze?.(built.lines.length);
-  }
-
   private render(): void {
-    if (!this.active) return;
-    const built = this.buildLines(true);
-    this.clear();
-    process.stdout.write(built.lines.join("\n"));
-    this.lastHeight = built.lines.length;
-    this.cursorRow = built.cursorRow;
-    this.cursorCol = built.cursorCol;
-    const up = this.lastHeight - 1 - this.cursorRow;
-    if (up > 0) process.stdout.write(`\x1b[${up}A`);
-    process.stdout.write(`\x1b[${this.cursorCol}G\x1b[?25h\x1b[6n`);
+    this.screen.render();
   }
 
   private buildLines(showCursor: boolean, includeHint = true): {
@@ -602,11 +557,12 @@ export class InputBox {
     cursorRow: number;
     cursorCol: number;
   } {
-    const columns = terminalColumns();
-    const rows = process.stdout.rows && process.stdout.rows >= 8 ? process.stdout.rows : 24;
+    const columns = this.screen.width;
+    const rows = this.screen.height;
     const ruleWidth = Math.max(20, columns - 4);
     const layout = layoutInput(this.chars, this.cursor, Math.max(1, ruleWidth - 2));
-    const maxContent = Math.max(3, rows - 8);
+    const menu = showCursor ? this.paletteLines(columns, rows) : [];
+    const maxContent = Math.max(3, rows - 8 - menu.length);
 
     let start = 0;
     let visible = layout.lines;
@@ -628,7 +584,7 @@ export class InputBox {
     }
 
     const content: string[] = [];
-    let cursorRow = 1;
+    let cursorRow = menu.length + 1;
     let cursorCol = 5;
 
     const empty = this.chars.length === 0 && layout.lines.length === 1;
@@ -645,7 +601,7 @@ export class InputBox {
       content.push("  " + prefix + text);
 
       if (showCursor && index === layout.cursorLine - start) {
-        cursorRow = content.length;
+        cursorRow = menu.length + content.length;
         const before = line.text.slice(0, layout.cursorOffset);
         cursorCol = Math.min(columns, 5 + visibleWidth(before));
       }
@@ -659,14 +615,45 @@ export class InputBox {
     const bottomRule = topRule;
     const hint =
       this.notice ||
-      this.completionHint ||
-      "? / 命令 · Tab 补全 · Ctrl+O 预览 · Ctrl+T 切换滚轮/点击";
+      (menu.length > 0
+        ? "↑↓ 选择 · Tab 补全 · Enter 运行 · Esc 关闭"
+        : "PgUp/PgDn 回看 · Ctrl+O 预览 · Shift+拖选复制 · / 命令");
     const hintLine = "  " + ui.dim(truncateVisible(hint, Math.max(10, columns - 4)));
 
     return {
-      lines: [topRule, ...content, bottomRule, ...(includeHint ? [hintLine] : [])],
+      lines: [...menu, topRule, ...content, bottomRule, ...(includeHint ? [hintLine] : [])],
       cursorRow,
       cursorCol,
     };
+  }
+
+  private paletteLines(columns: number, rows: number): string[] {
+    const items = this.menuItems();
+    if (items.length === 0) return [];
+
+    const maxRows = Math.max(3, Math.min(11, rows - 10));
+    const index = Math.max(0, Math.min(this.menuIndex, items.length - 1));
+    const window = paletteWindow(index, items.length, maxRows);
+    const nameWidth = Math.min(
+      14,
+      Math.max(10, ...this.options.commands.map((command) => command.name.length)),
+    );
+    const width = Math.max(16, Math.min(columns - 4, 72));
+    const room = Math.max(4, width - nameWidth - 6);
+    const lines: string[] = [];
+
+    for (let itemIndex = window.start; itemIndex < window.end; itemIndex += 1) {
+      const item = items[itemIndex];
+      if (!item) continue;
+      const name = item.name.padEnd(nameWidth);
+      const description = truncateVisible(item.description, room);
+      if (itemIndex === index) {
+        const row = padVisible(truncateVisible(`  ${sym.pointer} ${name}  ${description}`, width), width);
+        lines.push(ui.select(row));
+      } else {
+        lines.push(`    ${ui.accent(name)}  ${ui.dim(description)}`);
+      }
+    }
+    return lines;
   }
 }

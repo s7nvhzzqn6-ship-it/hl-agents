@@ -3,9 +3,9 @@ import { renderBanner } from "../components/banner.ts";
 import { Spinner } from "../components/spinner.ts";
 import { InputBox } from "../input/box.ts";
 import type { PanelContent } from "../input/box.ts";
-import { foldScreenRow } from "../input/layout.ts";
 import { createHighlighter } from "../render/highlight.ts";
 import { MarkdownStream } from "../render/markdown.ts";
+import { Screen } from "../screen/index.ts";
 import { sym, terminalColumns, truncateVisible, ui } from "../theme.ts";
 import type { SessionUsage, TerminalInfo } from "../types.ts";
 
@@ -34,18 +34,24 @@ const DETAIL_STEPS = 3;
 const DETAIL_TOOLS = 5;
 const MAX_TRACE_LINES = 200;
 
-const COMMANDS = [
-  "/help",
-  "/tools",
-  "/model",
-  "/workspace",
-  "/cost",
-  "/reset",
-  "/clear",
-  "/expand",
-  "/raw",
-  "/mouse",
-  "/exit",
+interface CommandSpec {
+  name: string;
+  usage: string;
+  description: string;
+}
+
+const COMMANDS: CommandSpec[] = [
+  { name: "/help", usage: "/help", description: "显示命令列表（输入 / 也可以）" },
+  { name: "/tools", usage: "/tools", description: "列出当前可用工具" },
+  { name: "/model", usage: "/model", description: "查看当前模型" },
+  { name: "/workspace", usage: "/workspace", description: "查看工作区路径" },
+  { name: "/cost", usage: "/cost", description: "查看本次会话 token 用量" },
+  { name: "/expand", usage: "/expand [id]", description: "展开折叠内容（list 查看列表）" },
+  { name: "/raw", usage: "/raw [id|last]", description: "查看原始内容；last 为上一轮回复" },
+  { name: "/mouse", usage: "/mouse [on|off]", description: "鼠标/选择模式（滚轮、点击，或拖选复制）" },
+  { name: "/reset", usage: "/reset", description: "清空会话上下文" },
+  { name: "/clear", usage: "/clear", description: "清屏并重新显示横幅" },
+  { name: "/exit", usage: "/exit", description: "退出（也可 Ctrl+D）" },
 ];
 
 export async function startTerminal(options: TerminalOptions): Promise<void> {
@@ -55,14 +61,13 @@ export async function startTerminal(options: TerminalOptions): Promise<void> {
   let lastReply = "";
   let active: AbortController | null = null;
   let interrupted = false;
-  let scrollLines = 0;
   let nextExpandId = 1;
   const expandables: Expandable[] = [];
-  const foldLines = new Map<number, number>();
+  const foldRows = new Map<number, number>();
+  const screen = new Screen();
 
   const write = (text: string): void => {
-    process.stdout.write(text);
-    scrollLines += countLines(text);
+    screen.append(text);
   };
 
   const addExpandable = (item: Omit<Expandable, "id">): number => {
@@ -78,6 +83,10 @@ export async function startTerminal(options: TerminalOptions): Promise<void> {
     info,
     session,
     write,
+    clear: () => {
+      foldRows.clear();
+      screen.clear();
+    },
     reset: options.reset,
     expandables,
     addExpandable,
@@ -91,31 +100,27 @@ export async function startTerminal(options: TerminalOptions): Promise<void> {
     return item ? { lines: expandableLines(item, false) } : null;
   };
 
-  const handleMouse = (_x: number, y: number, liveTop: number): PanelContent | null => {
-    for (const [id, line] of foldLines) {
-      if (foldScreenRow(liveTop, scrollLines, line) !== y) continue;
-      const item = expandables.find((entry) => entry.id === id);
-      if (!item) continue;
-      return { lines: expandableLines(item, false) };
-    }
-    return null;
+  const handleClick = (bufferRow: number): PanelContent | null => {
+    const id = foldRows.get(bufferRow);
+    if (id === undefined) return null;
+    const item = expandables.find((entry) => entry.id === id);
+    return item ? { lines: expandableLines(item, false) } : null;
   };
 
   editor = new InputBox({
-    completer: completeCommands,
+    screen,
+    commands: COMMANDS,
     onExpand: expandLatest,
-    onMouse: handleMouse,
+    onClickRow: handleClick,
     onInterrupt: () => {
       if (active) {
         interrupted = true;
         active.abort();
       }
     },
-    onFreeze: (lines) => {
-      scrollLines += lines;
-    },
   });
 
+  screen.enter();
   write(renderBanner(info) + "\n");
 
   try {
@@ -132,11 +137,11 @@ export async function startTerminal(options: TerminalOptions): Promise<void> {
 
       interrupted = false;
       active = new AbortController();
-      const spinner = new Spinner();
+      const spinner = new Spinner((text) => screen.setStatus(text));
       const markdown = new MarkdownStream(
         (line) => {
           const hint = /… \+\d+ lines · \/expand (\d+)/.exec(line);
-          if (hint) foldLines.set(Number(hint[1]), scrollLines);
+          if (hint) foldRows.set(screen.lineCount(), Number(hint[1]));
           write("  " + line + "\n");
         },
         terminalColumns,
@@ -246,7 +251,7 @@ export async function startTerminal(options: TerminalOptions): Promise<void> {
                     hidden > 0
                       ? `  (+${hidden} line${hidden === 1 ? "" : "s"} · /expand ${id})`
                       : `  (/expand ${id})`;
-                  foldLines.set(id, scrollLines);
+                  foldRows.set(screen.lineCount(), id);
                 }
                 write(toolResultLine(event.result, hint, event.call) + "\n");
               }
@@ -279,7 +284,7 @@ export async function startTerminal(options: TerminalOptions): Promise<void> {
                   parts.push(`${collapsedTools} tool${collapsedTools === 1 ? "" : "s"}`);
                 }
                 write("\n");
-                foldLines.set(id, scrollLines);
+                foldRows.set(screen.lineCount(), id);
                 write("  " + ui.dim(`⋯ ${parts.join(" · ")} folded · /expand ${id}`) + "\n");
               }
 
@@ -320,6 +325,7 @@ export async function startTerminal(options: TerminalOptions): Promise<void> {
     }
   } finally {
     editor.dispose();
+    screen.dispose();
   }
 }
 
@@ -327,16 +333,13 @@ interface CommandContext {
   info: TerminalInfo;
   session: SessionUsage;
   write: (text: string) => void;
+  clear: () => void;
   reset: () => void;
   expandables: Expandable[];
   addExpandable: (item: Omit<Expandable, "id">) => number;
   lastReply: () => string;
   setMouse: (enabled: boolean) => void;
   mouseEnabled: () => boolean;
-}
-
-function countLines(text: string): number {
-  return (text.match(/\n/g) ?? []).length;
 }
 
 function handleCommand(
@@ -366,8 +369,8 @@ function handleCommand(
       ctx.write(
         "  " +
           (on
-            ? ui.warn("鼠标点击已开启；主界面滚动用 Shift+滚轮，或 /mouse off 切到纯滚轮")
-            : ui.dim("鼠标点击已关闭；滚轮与拖选恢复正常")) +
+            ? ui.dim("鼠标模式：滚轮滚动、点击展开、Shift+拖选复制")
+            : ui.dim("选择模式：可直接拖选复制；滚轮不可用，PgUp/PgDn 回看")) +
           "\n",
       );
       return "handled";
@@ -392,7 +395,7 @@ function handleCommand(
       ctx.write("  " + ui.dim("已清空会话上下文") + "\n");
       return "handled";
     case "/clear":
-      ctx.write("\x1b[2J\x1b[3J\x1b[H");
+      ctx.clear();
       ctx.write(renderBanner(ctx.info) + "\n");
       return "handled";
     default:
@@ -401,34 +404,17 @@ function handleCommand(
   }
 }
 
-function completeCommands(line: string): string[] {
-  if (!line.startsWith("/") || line.includes(" ")) return [];
-  return COMMANDS.filter((command) => command.startsWith(line.trim()));
-}
-
 function helpText(): string {
-  const rows: [string, string][] = [
-    ["/help", "显示命令列表（输入 / 也可以）"],
-    ["/tools", "列出当前可用工具"],
-    ["/model", "查看当前模型"],
-    ["/workspace", "查看工作区路径"],
-    ["/cost", "查看本次会话 token 用量"],
-    ["/expand [id]", "展开折叠内容（list 查看列表）"],
-    ["/raw [id|last]", "查看原始内容；last 为上一轮回复"],
-    ["/mouse [on|off]", "开关鼠标点击（默认开启；主界面滚动用 Shift+滚轮）"],
-    ["/reset", "清空会话上下文"],
-    ["/clear", "清屏并重新显示横幅"],
-    ["/exit", "退出（也可 Ctrl+D）"],
-  ];
   const lines = ["", "  " + ui.bold("commands")];
-  for (const [name, desc] of rows) {
-    lines.push(`  ${ui.accent(name.padEnd(14))} ${ui.dim(desc)}`);
+  for (const command of COMMANDS) {
+    lines.push(`  ${ui.accent(command.usage.padEnd(17))} ${ui.dim(command.description)}`);
   }
   lines.push("");
+  lines.push("  " + ui.dim("输入 / 打开命令面板：↑↓ 选择 · Tab 补全 · Enter 运行 · Esc 关闭"));
   lines.push(
-      "  " +
+    "  " +
       ui.dim(
-        "Ctrl+O 打开查看层；点击结果行也可打开；查看层滚轮滚动，q/点击关闭；主界面 Ctrl+T 切换滚轮/点击；Shift+拖选复制",
+        "主界面滚轮/PgUp/PgDn 回看，点击折叠行或 Ctrl+O 打开查看层；q/点击关闭；/mouse off 可释放鼠标拖选",
       ),
   );
   lines.push("");

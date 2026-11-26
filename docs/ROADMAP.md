@@ -22,7 +22,7 @@
 - 失败策略：401/403 fatal；429/5xx 重试 2 次；120s 超时
 - Tool 契约 + 4 个内置工具（read / write / edit / bash）
 - Runtime 循环：流式输出、工具回填、步数上限
-- 交互终端 hl（REPL）
+- 全屏自绘终端 hl（REPL）
 - 结构化日志落 ~/.hl/logs；--verbose 才写 stderr
 - FakeProvider + 4 个工具契约测试
 - bash 默认开启；--no-bash 可关闭

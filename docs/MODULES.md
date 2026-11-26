@@ -10,7 +10,7 @@
 | @hl/ai | 怎么跟模型服务商说话 | Provider 契约、消息与工具 schema、流式归一化、DeepSeek 适配、用量与错误映射 | 循环、工具执行、会话状态、配置加载 | 无 |
 | @hl/agent-core | Agent 循环怎么跑 | Step 循环、Tool 契约与注册表、上下文装配与裁剪、端口定义、Run 事件 | 具体工具、MCP、调度、组织、持久化、CLI | ai |
 | @hl/harness | 个人助手产品 | 内置工具、MCP 客户端、共享空间、调度与执行器、组织层、记忆、配置、会话持久化、事件日志、CLI / RPC / daemon | 模型协议细节、循环实现、终端渲染 | ai, agent-core, tui |
-| @hl/tui | 终端界面 | 自定义输入框（多行 / 历史 / 补全 / 鼠标）、Ctrl+O 全屏查看层、彩色 REPL、流式 markdown、语法高亮、长内容折叠、工具卡片、spinner、状态行、斜杠命令；后续差分渲染与审批对话 | 业务逻辑、直接读库、直接调模型 | agent-core（仅事件与端口类型） |
+| @hl/tui | 终端界面 | 全屏自绘滚动区（行缓冲 / 差分重绘 / 视口命中）、自定义输入框（多行 / 历史 / 命令面板 / 鼠标）、Ctrl+O 查看层、彩色 REPL、流式 markdown、语法高亮、长内容折叠、工具卡片、spinner、状态行、斜杠命令；后续审批对话 | 业务逻辑、直接读库、直接调模型 | agent-core（仅事件与端口类型） |
 
 ## 2. 依赖规则
 
@@ -52,10 +52,11 @@ packages/
     app/              # 组合根
   tui/src/
     repl/             # 命令、turn 渲染、中断
+    screen/           # alternate screen、会话行缓冲、视口与差分重绘
     render/           # 流式 markdown
     components/       # banner、spinner
-    theme.ts          # 颜色、符号、CJK 宽度
-    input/            # 输入框、行编辑、补全、查看层、鼠标与光标查询
+    theme.ts          # 颜色、符号、CJK 宽度、ANSI 安全截断
+    input/            # 输入框、行编辑、补全、鼠标与按键分发
 ~~~
 
 ## 4. 跨模块端口

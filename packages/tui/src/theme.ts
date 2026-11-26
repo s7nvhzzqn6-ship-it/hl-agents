@@ -30,6 +30,7 @@ export const ui = {
   op: (text: string) => paint("38;5;245", text),
   muted: (text: string) => paint("38;5;245", text),
   fence: (text: string) => paint("38;5;240", text),
+  select: (text: string) => paint("48;5;237", text),
 };
 
 const ASCII = process.env.HL_ASCII === "1";
@@ -49,6 +50,7 @@ export const sym = ASCII
       cancelled: "!",
       heading: "#",
       input: ">",
+      pointer: ">",
     }
   : {
       brand: "◆",
@@ -64,6 +66,7 @@ export const sym = ASCII
       cancelled: "⊘",
       heading: "▌",
       input: ">",
+      pointer: "❯",
     };
 
 export const ruleChar = ASCII ? "-" : "─";
@@ -98,6 +101,39 @@ export function visibleWidth(text: string): number {
     width += charWidth(char.codePointAt(0) ?? 0);
   }
   return width;
+}
+
+const ANSI_SEQUENCE = /^\x1b\[[0-9;]*m/;
+
+export function truncateAnsi(text: string, maxWidth: number): string {
+  if (maxWidth <= 0) return "";
+  if (visibleWidth(text) <= maxWidth) return text;
+  let out = "";
+  let width = 0;
+  let index = 0;
+  while (index < text.length) {
+    if (text.charCodeAt(index) === 27) {
+      const match = ANSI_SEQUENCE.exec(text.slice(index));
+      if (match) {
+        out += match[0];
+        index += match[0].length;
+        continue;
+      }
+    }
+    const codePoint = text.codePointAt(index) ?? 0;
+    const char = String.fromCodePoint(codePoint);
+    const charWidthValue = charWidth(codePoint);
+    if (width + charWidthValue > maxWidth - 1) break;
+    out += char;
+    width += charWidthValue;
+    index += char.length;
+  }
+  return out + "…\x1b[0m";
+}
+
+export function padVisible(text: string, maxWidth: number): string {
+  const gap = maxWidth - visibleWidth(text);
+  return gap > 0 ? text + " ".repeat(gap) : text;
 }
 
 export function truncateVisible(text: string, maxWidth: number): string {

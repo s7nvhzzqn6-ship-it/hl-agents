@@ -10,7 +10,7 @@
 | @hl/ai | 模型协议、流式归一化、供应商适配 | 无 |
 | @hl/agent-core | Step 循环、Tool 契约、上下文装配、端口 | ai |
 | @hl/harness | 产品组合：工具、MCP、调度、组织、记忆、状态、CLI | ai, agent-core, tui |
-| @hl/tui | 终端界面：彩色 REPL、markdown、工具卡片、状态行；后续差分渲染 | agent-core（仅事件与端口类型） |
+| @hl/tui | 终端界面：全屏自绘会话滚动区、差分重绘、彩色 REPL、markdown、工具卡片、状态行 | agent-core（仅事件与端口类型） |
 
 依赖只能自上而下，禁止反向与环。harness 是唯一组合根。
 
@@ -43,10 +43,11 @@ packages/
     app/              # 组合根
   tui/src/
     repl/             # 命令、turn 渲染、中断
+    screen/           # alternate screen、会话行缓冲、视口与差分重绘
     render/           # 流式 markdown
     components/       # banner、spinner
-    theme.ts          # 颜色、符号、CJK 宽度
-    input/            # 输入框、行编辑、补全、查看层、鼠标与光标查询
+    theme.ts          # 颜色、符号、CJK 宽度、ANSI 安全截断
+    input/            # 输入框、行编辑、命令面板、鼠标与按键分发
 tests/
   contract/           # 多实现一致性
   replay/             # EventLog 回放
@@ -74,8 +75,9 @@ tests/
 | harness/state | Store / EventLog / Audit | 事实源与日志 |
 | harness/surfaces | CLI / daemon / RPC | 只做 IO 与协议；REPL 由 tui 提供 |
 | harness/app | 组合根 | 唯一装配具体实现的位置 |
+| tui/screen | Screen / Conversation | alternate screen、行缓冲、视口、点击命中、状态行与查看层 | 不读库、不调模型 |
 | tui/repl | M0 的 REPL：命令、turn 渲染、中断 | 不读库、不调模型 |
-| tui/input | 输入框、行编辑、历史、补全、全屏查看层、鼠标与光标查询 | 不读库、不调模型 |
+| tui/input | 输入框、行编辑、历史、命令面板、鼠标与按键分发 | 不读库、不调模型 |
 | tui/render | 流式 markdown、语法高亮、折叠、宽度与 ANSI 处理 | 不读库、不调模型 |
 | tui/components | banner、spinner、状态行 | 不读库、不调模型 |
 | tui/theme | 颜色、符号、CJK 宽度；NO_COLOR / HL_ASCII 降级 | 不读库、不调模型 |
@@ -131,7 +133,7 @@ core 不反向依赖 harness，靠端口倒置：
 | ai | 流式、工具调用、错误映射 | 固定 fixture 回放，断言 ProviderEvent 序列 |
 | core | 循环、终止、预算、端口 | FakeProvider 按脚本返回 tool calls；Fake 端口 |
 | harness | 工具、MCP、调度、组织 | 假 MCP server、FakeClock、临时目录 |
-| tui | 渲染与交互 | Fake UiPort，快照测试 |
+| tui | 渲染与交互 | 视口单测 + Fake UiPort 快照 + PTY 冒烟 |
 | 跨包 | 端到端 | M0 CLI 冒烟 + 4 工具契约；M1 起 MCP 场景；M2 起 EventLog 回放 |
 
 ## 8. 构建顺序

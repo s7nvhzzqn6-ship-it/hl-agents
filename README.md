@@ -4,7 +4,7 @@
 
 ## 现状
 
-**Phase 0 · M0 已跑通。** 技术栈 TypeScript（Node 22+），首个模型 DeepSeek。`hl` 可启动，能通过 read / write / edit / bash 完成文件任务；终端支持 Claude Code 风格输入框、流式 markdown、语法高亮、长内容折叠与状态行；22 个测试（含 CLI 端到端、TUI 渲染、高亮与输入布局）通过。
+**Phase 0 · M0 已跑通。** 技术栈 TypeScript（Node 22+），首个模型 DeepSeek。`hl` 可启动，能通过 read / write / edit / bash 完成文件任务；终端是全屏自绘界面：会话滚动区、滚轮/键盘回看、点击折叠行、Claude Code 风格输入框、流式 markdown、语法高亮与状态行；25 个测试（含 CLI 端到端、TUI 渲染、视口与输入布局）通过。
 
 ## 全局使用（像 pi 一样）
 
@@ -57,21 +57,24 @@ bash 默认开启；需要关闭时用 `hl --no-bash`。工作区由配置里的
   tools      read · write · edit · bash
   config     ~/.hl/config.yaml
 
-  /help 查看命令 · Ctrl+C 中断 · Ctrl+D 退出
+  / 查看命令 · Tab 补全 · Ctrl+C 中断 · Ctrl+D 退出
 ~~~
 
 对话过程中的输出：
 
-- 输入区使用上下横线包围，`>` 提示符，支持多行、自动换行、历史（↑/↓）、Tab 补全
+- 输入区使用上下横线包围，`>` 提示符，支持多行、自动换行、历史（↑/↓）
+- 输入 `/` 弹出命令面板：↑/↓ 选择、Tab 补全、Enter 运行、Esc 关闭；继续输入按前缀过滤
 - 提交后输入框只留两条横线和内容，不保留快捷提示；助手回复不再打印 `◆ hl` 标题行
 - 等待模型时显示 spinner 与耗时；收到内容后立即切换为流式输出
 - markdown 实时渲染：标题、列表、任务框、行内代码、代码块
 - 代码块按语言高亮：TS/JS、Python、Bash、Go、Rust、SQL、JSON、YAML、CSS、HTML、diff
 - 超过 10 行的代码块、多行工具输出自动折叠
-- **点击工具结果行**打开全屏查看层：内容就地覆盖当前屏幕，不追加到最底部；关闭后回到原滚动位置
-- **Ctrl+O** 打开最新折叠的查看层；查看层内滚轮/↑↓ 滚动，`q` 或点击关闭
-- 主界面点击与普通滚轮不能同时启用；**Ctrl+T 在「滚轮模式 / 点击模式」间切换**（只改终端标题，不重绘），也可 `/mouse on|off`；点击模式下可用 Shift+滚轮滚动
-- `/expand` 把内容永久打印到滚动区，`/raw` 看原文；查看层只是临时阅读
+- 主界面是全屏自绘滚动区：滚轮、PgUp/PgDn、Shift+↑↓、Ctrl+Home/End 回看；上翻时新输出不抢视口，状态行显示 `↓ N lines below`，回到底部自动跟随
+- **点击工具结果行**打开应用内查看层：内容覆盖整个界面，不追加到滚动区；关闭后回到原视口
+- **Ctrl+O** 打开最新折叠的查看层；查看层内滚轮/↑↓/PgUp/PgDn 滚动，`q`、Esc 或点击关闭
+- 鼠标默认开启以支持滚轮与点击；原生拖选用 **Shift+拖选**；需要完全释放鼠标时用 `/mouse off`（滚轮停用，用 PgUp/PgDn 回看）
+- `/expand` 把内容打印到会话缓冲，`/raw` 看原文；查看层只是临时阅读
+- 界面运行在 alternate screen，`/exit` 或 Ctrl+D 退出后恢复启动前的终端画面
 - 工具调用是一行卡片：`⏺ write  notes/plan.md  1.2kB`，结果只显示一条有意义的摘要（`ls` 显示文件名、`write` 显示 ok）
 - 工具轨迹与回答之间自动空行，避免混在一起
 - 长循环自动折叠：超过 3 步或 5 次工具后，后续轨迹收成一行摘要，`/expand` 或 Ctrl+O 查看
@@ -87,7 +90,7 @@ bash 默认开启；需要关闭时用 `hl --no-bash`。工作区由配置里的
 | `/cost` | 本次会话 token 用量 |
 | `/expand [id]` | 展开折叠的代码或输出；`/expand list` 查看列表 |
 | `/raw [id|last]` | 查看原始内容，不做渲染；`last` 为上一轮回复 |
-| `/mouse [on|off]` | 开关鼠标点击；默认点击模式，Ctrl+T 切滚轮模式 |
+| `/mouse [on|off]` | 开关鼠标上报；选择模式可直接拖选复制 |
 | `/reset` | 清空会话上下文 |
 | `/clear` | 清屏并重绘横幅 |
 | `/exit` | 退出（也可 Ctrl+D） |
@@ -95,7 +98,7 @@ bash 默认开启；需要关闭时用 `hl --no-bash`。工作区由配置里的
 - 运行日志默认写入 `~/.hl/logs/hl-YYYY-MM-DD.jsonl`，不再污染终端
 - 需要把日志打到 stderr 时加 `--verbose`
 - 终端不支持颜色时自动降级；`NO_COLOR=1` 或 `HL_ASCII=1` 可强制纯文本
-- 默认点击模式；Ctrl+T 切到滚轮模式后普通滚轮可用，再按切回点击；查看层内滚轮直接滚动；Shift+拖选可复制
+- 默认鼠标模式：滚轮滚动、点击展开，Shift+拖选复制；`/mouse off` 释放鼠标后可直接拖选，PgUp/PgDn 回看
 
 ## 架构主张
 
@@ -120,7 +123,7 @@ bash 默认开启；需要关闭时用 `hl --no-bash`。工作区由配置里的
 | @hl/ai | 怎么跟各家模型服务商说话：协议、流式、工具 schema、用量 |
 | @hl/agent-core | Agent 循环怎么跑：模型调用 → 工具调用 → 结果回填 → 继续判断 |
 | @hl/harness | 组合出个人助手产品：内置工具、MCP、调度、组织、记忆、状态、CLI |
-| @hl/tui | 终端界面：彩色 REPL、流式 markdown、工具卡片、状态行；后续差分渲染 |
+| @hl/tui | 终端界面：全屏自绘滚动区、差分重绘、彩色 REPL、流式 markdown、工具卡片、状态行 |
 
 依赖单向：harness → core → ai；tui 只依赖 core 的事件与端口。详见 [MODULES.md](docs/MODULES.md)。
 
@@ -161,7 +164,7 @@ hl-agents/
 │   ├── ai/                 # Provider 契约与 DeepSeek 适配
 │   ├── agent-core/         # Agent 循环、工具契约、端口
 │   ├── harness/            # 配置、4 个工具、MCP、调度、组织、CLI
-│   └── tui/                # readline REPL（后续差分渲染）
+│   └── tui/                # 全屏自绘 REPL（行缓冲 + 差分重绘）
 ├── tests/                  # contract / replay / e2e / fixtures
 ├── docs/                   # 设计文档
 ├── package.json

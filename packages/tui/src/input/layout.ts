@@ -60,11 +60,3 @@ export function layoutInput(
   flush(chars.length);
   return { lines, cursorLine, cursorOffset };
 }
-
-export function foldScreenRow(
-  boxTopRow: number,
-  scrollLines: number,
-  foldLine: number,
-): number {
-  return boxTopRow - (scrollLines - foldLine) + 1;
-}

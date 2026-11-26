@@ -16,7 +16,7 @@
 | Provider / ProviderPlugin / Message / ToolSchema / Usage | @hl/ai |
 | Tool / ToolRegistry / AgentRuntime / RunEvent / ApprovalPort / ContextSource / EventSink | @hl/agent-core |
 | BotRegistry / MessageRouter / SharedSpaceStore / ScheduleService / TaskBoard / Mailbox / ArtifactStore / MemoryStore / McpManager | @hl/harness |
-| UiPort | @hl/tui |
+| UiPort / TerminalOptions / Screen / Conversation | @hl/tui |
 
 跨包只能引用公开导出，不得走相对路径直连内部文件。
 
@@ -593,6 +593,31 @@ interface UiPort {
 ~~~
 
 ApprovalPort 由 harness 的 Policy 实现；EventSink 由 EventLog 与 TUI 共同实现。
+
+### 16.1 TUI 终端入口
+
+harness 只通过 `startTerminal` 启动界面，不直接操作终端的行缓冲：
+
+~~~ts
+interface TerminalOptions {
+  run(input: string, signal: AbortSignal): AsyncIterable<RunEvent>
+  reset(): void
+  info: TerminalInfo
+}
+
+interface TerminalInfo {
+  model: string
+  workspace: string
+  bashEnabled: boolean
+  tools: { name: string; risk: string; description?: string }[]
+  configPath?: string | null
+}
+~~~
+
+- 界面运行在 alternate screen：`Screen` 持有会话行缓冲、视口 offset、状态行与查看层，按行差分重绘；输出不再写终端原生 scrollback。
+- `InputBox` 只解析按键与编辑文本；渲染时通过 `ComposerFrame`（整块输入区 + 光标行列）交给 `Screen`，提交时把冻结的输入区追加进会话缓冲。输入以 `/` 开头时，按传入的 commands 渲染命令面板（↑↓ 选择、Tab 补全、Enter 运行、Esc 关闭）。
+- 主界面滚轮、PgUp/PgDn、Shift+↑↓、Ctrl+Home/End、点击命中与 resize 均由 `Screen` 处理。鼠标上报默认开启以支持滚轮，原生拖选走 Shift+拖选；需要完全释放鼠标时用 `/mouse off`。
+- 非 TTY（管道输入）不启动 `Screen`，由 harness 一次性输出。
 
 ## 17. SharedSpace
 

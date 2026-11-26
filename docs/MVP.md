@@ -32,11 +32,11 @@
 - DeepSeek 失败策略：401/403 直接失败；429/5xx 由 core/runtime 重试 2 次；单次 120s 超时
 - harness/tools：read / write / edit / bash
 - harness/config：加载配置，key 支持 api_key 或 api_key_env
-- tui：自定义输入框（横线 / 多行 / 历史 / 补全）、彩色 REPL、启动横幅、流式 markdown、语法高亮、长内容折叠、长循环轨迹折叠、工具卡片、spinner、状态行
+- tui：全屏自绘会话滚动区（行缓冲 / 差分重绘 / 滚轮与点击 / resize）、自定义输入框（横线 / 多行 / 历史 / 命令面板）、彩色 REPL、启动横幅、流式 markdown、语法高亮、长内容折叠、长循环轨迹折叠、工具卡片、spinner、状态行
 - tui 命令：/help /tools /model /workspace /cost /expand /raw /mouse /reset /clear /exit；`/` 与 Tab 提示
 - 结构化日志写 ~/.hl/logs/hl-YYYY-MM-DD.jsonl；--verbose 才打到 stderr
 - FakeProvider：脚本化返回一次 write 调用与最终文本
-- 测试：4 个工具契约、runtime 工具回填、CLI 冒烟、TUI 渲染（markdown / 宽度 / banner）
+- 测试：4 个工具契约、runtime 工具回填、CLI 冒烟、TUI 渲染（markdown / 宽度 / 视口 / banner）
 
 **工具边界**：
 
