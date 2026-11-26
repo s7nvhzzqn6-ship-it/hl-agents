@@ -2,7 +2,6 @@ import { ruleChar, sym, terminalColumns, truncateVisible, ui, visibleWidth } fro
 import { layoutInput } from "./layout.ts";
 
 export interface PanelContent {
-  key: string;
   lines: string[];
 }
 
@@ -34,9 +33,9 @@ export class InputBox {
   private notice = "";
   private lastCtrlC = 0;
   private screenCursorRow = -1;
-  private panelLines: string[] = [];
-  private panelKey = "";
-  private panelFooterRow = -1;
+  private overlay: string[] | null = null;
+  private overlayOffset = 0;
+  private overlayMouseWasOn = false;
   private mouseOn = false;
 
   constructor(options: InputBoxOptions) {
@@ -60,9 +59,8 @@ export class InputBox {
     this.draft = "";
     this.completionHint = "";
     this.notice = "";
-    this.panelLines = [];
-    this.panelKey = "";
-    this.panelFooterRow = -1;
+    this.overlay = null;
+    this.overlayOffset = 0;
     this.active = true;
     this.render();
     return new Promise<string | null>((resolve) => {
@@ -89,6 +87,7 @@ export class InputBox {
   }
 
   dispose(): void {
+    if (this.overlay) this.closeOverlay();
     if (this.active) this.clear();
     this.active = false;
     this.mouseOn = false;
@@ -111,6 +110,10 @@ export class InputBox {
 
   private readonly handleResize = (): void => {
     if (!this.active) return;
+    if (this.overlay) {
+      this.renderOverlay();
+      return;
+    }
     this.clear();
     this.render();
   };
@@ -126,6 +129,8 @@ export class InputBox {
 
   private consume(): number {
     const buffer = this.pending;
+
+    if (this.overlay) return this.consumeOverlay(buffer);
 
     if (buffer.startsWith("\x1b[200~")) {
       const end = buffer.indexOf("\x1b[201~", 6);
@@ -147,10 +152,7 @@ export class InputBox {
         const x = Number(mouse[2]);
         const y = Number(mouse[3]);
         if (button === 64 || button === 65) {
-          if (this.mouseOn) {
-            this.mouseOn = false;
-            process.stdout.write("\x1b[?1006l\x1b[?1000l");
-          }
+          // 主滚动区交给终端：鼠标模式开启时用 Shift+滚轮，或 /mouse off
         } else if (button === 0 && mouse[4] === "M" && this.mouseOn) {
           this.handleMouse(x, y);
         }
@@ -259,7 +261,6 @@ export class InputBox {
     }
     if (code === 12) {
       if (!this.active) return 1;
-      this.panelLines = [];
       process.stdout.write("\x1b[2J\x1b[3J\x1b[H");
       this.lastHeight = 0;
       this.cursorRow = 0;
@@ -359,8 +360,6 @@ export class InputBox {
       this.history.push(value);
       if (this.history.length > 100) this.history.shift();
     }
-    this.panelLines = [];
-    this.panelKey = "";
     this.active = false;
     this.freeze();
     const resolve = this.resolveLine;
@@ -415,7 +414,7 @@ export class InputBox {
   }
 
   private ctrlO(): void {
-    if (!this.active) return;
+    if (!this.active || this.overlay) return;
     const content = this.options.onExpand();
     if (!content || content.lines.length === 0) {
       this.notice = "没有可展开的内容";
@@ -428,56 +427,132 @@ export class InputBox {
       }, 1200).unref?.();
       return;
     }
-    if (this.panelKey === content.key) {
-      this.closePanel();
-      return;
-    }
-    this.showPanel(content);
+    this.openOverlay(content);
   }
 
   private handleMouse(x: number, y: number): void {
-    if (!this.active) return;
-    const liveTop = this.liveTopRow();
-
-    if (
-      this.panelLines.length > 0 &&
-      this.panelFooterRow >= 0 &&
-      y - 1 === liveTop + this.panelFooterRow
-    ) {
-      this.closePanel();
-      return;
-    }
-
-    const content = this.options.onMouse?.(x, y, liveTop) ?? null;
+    if (!this.active || this.overlay) return;
+    const content = this.options.onMouse?.(x, y, this.liveTopRow()) ?? null;
     if (!content || content.lines.length === 0) return;
+    this.openOverlay(content);
+  }
 
-    if (this.panelKey === content.key) {
-      this.closePanel();
-      return;
+  private openOverlay(content: PanelContent): void {
+    if (!this.active || this.overlay) return;
+    this.overlay = content.lines;
+    this.overlayOffset = 0;
+    this.overlayMouseWasOn = this.mouseOn;
+    if (!this.mouseOn) {
+      this.mouseOn = true;
+      process.stdout.write("\x1b[?1000h\x1b[?1006h");
     }
-    this.showPanel(content);
+    process.stdout.write("\x1b[?1049h\x1b[H\x1b[2J\x1b[?25l");
+    this.renderOverlay();
   }
 
-  private showPanel(content: PanelContent): void {
-    this.panelLines = content.lines;
-    this.panelKey = content.key;
-    this.notice = "";
-    this.render();
+  private closeOverlay(): void {
+    if (!this.overlay) return;
+    this.overlay = null;
+    this.overlayOffset = 0;
+    process.stdout.write("\x1b[?25h\x1b[?1049l");
+    if (!this.overlayMouseWasOn) {
+      this.mouseOn = false;
+      process.stdout.write("\x1b[?1006l\x1b[?1000l");
+    }
   }
 
-  private closePanel(): void {
-    this.panelLines = [];
-    this.panelKey = "";
-    this.panelFooterRow = -1;
-    this.notice = "";
-    this.render();
+  private overlayPage(): number {
+    const rows = process.stdout.rows && process.stdout.rows >= 8 ? process.stdout.rows : 24;
+    return Math.max(3, rows - 3);
+  }
+
+  private scrollOverlay(delta: number): void {
+    if (!this.overlay) return;
+    const page = this.overlayPage();
+    const max = Math.max(0, this.overlay.length - 1 - page);
+    this.overlayOffset = Math.max(0, Math.min(this.overlayOffset + delta, max));
+    this.renderOverlay();
+  }
+
+  private renderOverlay(): void {
+    const lines = this.overlay;
+    if (!lines) return;
+    const rows = process.stdout.rows && process.stdout.rows >= 8 ? process.stdout.rows : 24;
+    const columns = terminalColumns();
+    const header = lines[0] ?? "";
+    const body = lines.slice(1);
+    const page = this.overlayPage();
+    const max = Math.max(0, body.length - page);
+    this.overlayOffset = Math.max(0, Math.min(this.overlayOffset, max));
+    const view = body.slice(this.overlayOffset, this.overlayOffset + page);
+
+    process.stdout.write("\x1b[H\x1b[2J");
+    process.stdout.write(header + "\n");
+    if (view.length > 0) process.stdout.write(view.join("\n"));
+    const hint = `  ${this.overlayOffset > 0 ? "↑ " : ""}${
+      this.overlayOffset + page < body.length ? "↓ " : ""
+    }滚轮/↑↓ 滚动 · q/点击 关闭`;
+    process.stdout.write(
+      `\x1b[${rows};1H\x1b[2K` + ui.dim(truncateVisible(hint, columns)),
+    );
+    process.stdout.write("\x1b[?25l");
+  }
+
+  private consumeOverlay(buffer: string): number {
+    if (buffer.startsWith("\x1b[200~")) {
+      const end = buffer.indexOf("\x1b[201~", 6);
+      if (end === -1) return 0;
+      return end + 6;
+    }
+
+    if (buffer.startsWith("\x1b")) {
+      const dsr = DSR_PATTERN.exec(buffer);
+      if (dsr) return dsr[0].length;
+
+      const mouse = MOUSE_PATTERN.exec(buffer);
+      if (mouse) {
+        const button = Number(mouse[1]);
+        if (button === 64) this.scrollOverlay(-3);
+        else if (button === 65) this.scrollOverlay(3);
+        else if (button === 0 && mouse[4] === "M") this.closeOverlay();
+        return mouse[0].length;
+      }
+
+      if (buffer === "\x1b") {
+        this.closeOverlay();
+        return 1;
+      }
+      if (buffer.startsWith("\x1b[A")) {
+        this.scrollOverlay(-1);
+        return 3;
+      }
+      if (buffer.startsWith("\x1b[B")) {
+        this.scrollOverlay(1);
+        return 3;
+      }
+      if (buffer.startsWith("\x1b[5~")) {
+        this.scrollOverlay(-this.overlayPage());
+        return 4;
+      }
+      if (buffer.startsWith("\x1b[6~")) {
+        this.scrollOverlay(this.overlayPage());
+        return 4;
+      }
+      if (buffer.startsWith("\x1b[") && buffer.length < 16) return 0;
+      return 1;
+    }
+
+    const code = buffer.charCodeAt(0);
+    if (code === 3 || code === 15 || code === 13 || code === 10 || code === 113) {
+      this.closeOverlay();
+      return 1;
+    }
+    return 1;
   }
 
   private cancel(): void {
     this.active = false;
-    this.panelLines = [];
-    this.panelKey = "";
-    this.panelFooterRow = -1;
+    this.overlay = null;
     this.clear();
     process.stdout.write("\x1b[?25h");
     const resolve = this.resolveLine;
@@ -582,61 +657,16 @@ export class InputBox {
       content.push("  " + ui.dim("…"));
     }
 
-    let panel = this.panelLines;
-    let hiddenPanel = 0;
-    if (panel.length > 0) {
-      const panelCap = Math.max(6, Math.min(20, Math.floor(rows * 0.5)));
-      const panelLimit = Math.max(0, Math.min(panelCap, rows - 7 - content.length));
-      if (panel.length > panelLimit) {
-        hiddenPanel = panel.length - panelLimit;
-        panel = panel.slice(0, panelLimit);
-      }
-    }
-
-    const panelId = /#(\d+)/.exec(this.panelLines[0] ?? "")?.[1];
-    this.panelFooterRow = -1;
-    const panelBlock: string[] = [];
-    panelBlock.push(...panel);
-    if (hiddenPanel > 0) {
-      panelBlock.push(
-        "  " +
-          ui.dim(
-            panelId
-              ? `… +${hiddenPanel} lines · /expand ${panelId} 查看全部`
-              : `… +${hiddenPanel} lines · /expand 查看全部`,
-          ),
-      );
-    }
-    if (panel.length > 0) {
-      this.panelFooterRow = panelBlock.length;
-      panelBlock.push(
-        "  " +
-          ui.dim(
-            this.mouseOn
-              ? `${sym.close} 点击这里收起 · Ctrl+O`
-              : "Ctrl+O 收起 · /mouse on 开启点击",
-          ),
-      );
-    }
-
     const topRule = "  " + ui.fence(ruleChar.repeat(ruleWidth));
     const bottomRule = topRule;
     const hint =
       this.notice ||
       this.completionHint ||
-      "? / 命令 · Tab 补全 · Ctrl+O 预览 · Ctrl+T 切换鼠标";
+      `? / 命令 · Tab 补全 · Ctrl+O 预览 · ${this.mouseOn ? "Shift+滚轮 滚动" : "滚轮滚动"}`;
     const hintLine = "  " + ui.dim(truncateVisible(hint, Math.max(10, columns - 4)));
 
-    cursorRow += panelBlock.length;
-
     return {
-      lines: [
-        ...panelBlock,
-        topRule,
-        ...content,
-        bottomRule,
-        ...(includeHint ? [hintLine] : []),
-      ],
+      lines: [topRule, ...content, bottomRule, ...(includeHint ? [hintLine] : [])],
       cursorRow,
       cursorCol,
     };

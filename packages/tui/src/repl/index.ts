@@ -88,9 +88,7 @@ export async function startTerminal(options: TerminalOptions): Promise<void> {
 
   const expandLatest = (): PanelContent | null => {
     const item = expandables[expandables.length - 1];
-    return item
-      ? { key: `expand:${item.id}`, lines: expandableLines(item, false) }
-      : null;
+    return item ? { lines: expandableLines(item, false) } : null;
   };
 
   const handleMouse = (_x: number, y: number, liveTop: number): PanelContent | null => {
@@ -98,7 +96,7 @@ export async function startTerminal(options: TerminalOptions): Promise<void> {
       if (foldScreenRow(liveTop, scrollLines, line) !== y) continue;
       const item = expandables.find((entry) => entry.id === id);
       if (!item) continue;
-      return { key: `expand:${item.id}`, lines: expandableLines(item, false) };
+      return { lines: expandableLines(item, false) };
     }
     return null;
   };
@@ -368,7 +366,7 @@ function handleCommand(
       ctx.write(
         "  " +
           (on
-            ? ui.warn("鼠标点击已开启；滚轮和拖选会被捕获，Shift+拖选可复制；滚轮会自动关闭点击")
+            ? ui.warn("鼠标点击已开启；主界面滚动用 Shift+滚轮，或 /mouse off 切到纯滚轮")
             : ui.dim("鼠标点击已关闭；滚轮与拖选恢复正常")) +
           "\n",
       );
@@ -417,7 +415,7 @@ function helpText(): string {
     ["/cost", "查看本次会话 token 用量"],
     ["/expand [id]", "展开折叠内容（list 查看列表）"],
     ["/raw [id|last]", "查看原始内容；last 为上一轮回复"],
-    ["/mouse [on|off]", "开关鼠标点击（默认开启；滚轮会关闭，Ctrl+T 恢复）"],
+    ["/mouse [on|off]", "开关鼠标点击（默认开启；主界面滚动用 Shift+滚轮）"],
     ["/reset", "清空会话上下文"],
     ["/clear", "清屏并重新显示横幅"],
     ["/exit", "退出（也可 Ctrl+D）"],
@@ -430,7 +428,7 @@ function helpText(): string {
   lines.push(
       "  " +
       ui.dim(
-        "Ctrl+O 开关最新预览；默认点击可用；滚轮会静默关闭点击，Ctrl+T 恢复；Shift+滚轮保持点击；Shift+拖选复制",
+        "Ctrl+O 打开最新查看层；点击结果行也可打开；查看层滚轮滚动，q/点击关闭；主界面 Shift+滚轮滚动；Shift+拖选复制",
       ),
   );
   lines.push("");
