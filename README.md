@@ -45,7 +45,7 @@
 |---|---|
 | [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) | 系统全景、两类循环、模块边界、运行时形态、安全与可观测性 |
 | [docs/MODULES.md](docs/MODULES.md) | 四个主模块：ai / agent-core / harness / tui 的职责、依赖与端口 |
-| [docs/BOTS.md](docs/BOTS.md) | Bot 联邦：多主拓扑、寻址、消息类型、调度归属与信任边界 |
+| [docs/BOTS.md](docs/BOTS.md) | Bot 联邦：多主拓扑、创建与配置隔离、寻址、消息、信任边界 |
 | [docs/ORGANIZATION.md](docs/ORGANIZATION.md) | 角色目录、委派契约、消息协议、任务状态机、治理与反模式 |
 | [docs/MCP.md](docs/MCP.md) | MCP 客户端：连接外部 server、工具发现、超时与安全 |
 | [docs/GROK_BOT.md](docs/GROK_BOT.md) | 参考 Grok Bot 的取舍：持久 Bot、共享工作区、送达确认 |
@@ -74,6 +74,6 @@ hl-agents/
 
 ## 下一步
 
-1. 按 [MVP.md](docs/MVP.md) 从 M0 开始：脚手架 + 3 个内置工具 + CLI 调用。
-2. M1 接外部 MCP server 与 ToolRegistry；M2 接 DeepSeek 跑通最小 agent。
+1. 按 [MVP.md](docs/MVP.md) 从 M0 开始：配置 DeepSeek key → hl 进终端 → 让它写一个文件 → 读回来。
+2. M1 接外部 MCP server；M2 补会话持久化与回放。
 3. 其余待定项（通知通道、日历源、向量检索等）见 [DECISIONS.md](docs/DECISIONS.md)。

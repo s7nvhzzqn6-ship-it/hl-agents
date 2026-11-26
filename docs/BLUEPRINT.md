@@ -60,7 +60,7 @@ tests/
 | core/context | Assembler | 预算、裁剪顺序、前缀稳定 |
 | core/tools | Tool / ToolRegistry | 命名空间、可见性、执行结果 |
 | core/ports | ApprovalPort / ContextSource / EventSink | 由 harness 实现 |
-| harness/tools | 内置工具 | time / task / reminder / fs / http / notify |
+| harness/tools | 内置工具 | read / write / edit / bash（M0）；time / task / reminder / fs / http / notify（后续） |
 | harness/mcp | McpManager | 出站 MCP 客户端 |
 | harness/spaces | SharedSpaceStore | 共享空间、成员与资源发布 |
 | harness/schedule | ScheduleService / TimerWheel / JobExecutor | 双模式、对账、时间轮 |
@@ -123,16 +123,16 @@ core 不反向依赖 harness，靠端口倒置：
 | core | 循环、终止、预算、端口 | FakeProvider 按脚本返回 tool calls；Fake 端口 |
 | harness | 工具、MCP、调度、组织 | 假 MCP server、FakeClock、临时目录 |
 | tui | 渲染与交互 | Fake UiPort，快照测试 |
-| 跨包 | 端到端 | M0 Inspector 冒烟；M2 起 CLI 场景；EventLog 回放 |
+| 跨包 | 端到端 | M0 CLI 冒烟；M1 起 MCP 场景；M2 起 EventLog 回放 |
 
 ## 8. 构建顺序
 
 ~~~text
-M0: core/tools（契约）→ harness/tools(time, reminder) → harness/surfaces/cli(tool)
-M1: harness/mcp(client) → core/tools(registry) → harness/surfaces/cli(tool)
-M2: ai/deepseek → core/runtime + core/context → harness/state/eventlog → harness/surfaces/cli(ask)
+M0: ai/deepseek → core/tools + core/runtime → harness/config + harness/tools(read/write/edit/bash) → tui(repl) → harness/cli
+M1: harness/mcp(client) → core/tools(registry 扩展) → harness/cli
+M2: harness/state(session/eventlog) → harness/cli(resume/trace)
 M3: harness/state(sqlite) → harness/schedule → harness/surfaces/daemon
-M4: harness/org/{board,mailbox,artifacts,governor,config} + harness/spaces → tui 最小版
+M4: harness/org/{bot-create,board,mailbox,artifacts,governor,config} + harness/spaces → tui 最小版
 M5: harness/memory → harness/integrations(外部 MCP) → harness/skills
 ~~~
 

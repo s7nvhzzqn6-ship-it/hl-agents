@@ -12,29 +12,48 @@
 
 | 里程碑 | 涉及模块 |
 |---|---|
-| M0 | harness（tools / cli）+ core（Tool 契约） |
-| M1 | harness（mcp client）+ core（ToolRegistry） |
-| M2 | ai + core + harness（cli / state） |
+| M0 | ai + core + harness（config / tools / cli）+ tui（REPL） |
+| M1 | harness（mcp client）+ core（ToolRegistry 扩展） |
+| M2 | harness（state / eventlog）+ core |
 | M3 | harness（schedule / state / surfaces） |
 | M4 | harness（org / spaces）+ tui（最小） |
 | M5 | harness（memory / integrations） |
 
-## M0 · 最小工具链
+## M0 · 最小可用 agent
 
-**目标**：不接模型、不接 MCP，先把工具契约和 CLI 跑通。
+**目标**：敲 hl 进终端，用 DeepSeek 对话；模型能自己调 read / write / edit / bash 完成任务。
 
-- package.json / pnpm-workspace.yaml / tsconfig / eslint / depcruise
-- core/tools：Tool、结果、错误码
-- harness/tools：time.now、reminder.create、reminder.list
-- 内存 ReminderRepository（接口与 SQLite 版一致）
-- harness/surfaces/cli：hl tool list / hl tool call
-- pino 日志写 stderr
+- 配置：~/.hl/config.yaml 或项目 .hl/config.yaml，含 DeepSeek model 与 key
+- ai/deepseek：OpenAI 兼容、流式、工具调用
+- core/tools：Tool 契约 + 最小 ToolRegistry
+- core/runtime：Step 循环、工具结果回填、最大步数
+- harness/tools：read / write / edit / bash
+- harness/config：加载配置，key 支持 api_key 或 api_key_env
+- tui：readline 终端，流式输出与工具状态
+- 结构化日志写 stderr
 
-**演示**：hl tool list 看到 3 个工具；hl tool call time.now；创建提醒后能 list 回来。
+**工具边界**：
 
-**验收**：工具调用有 request_id 与耗时日志；非法输入返回结构化错误而不是崩溃；同一 Tool 契约可被后续 MCP 工具复用。
+| 工具 | 作用 | 边界 |
+|---|---|---|
+| read | 读文件 | 仅 workspace 内 |
+| write | 写文件 | 仅 workspace 内，自动建目录 |
+| edit | 精确替换 | 必须唯一匹配，否则报错 |
+| bash | 执行命令 | cwd=workspace，30s 超时，输出截断 |
 
-**不做**：模型、agent 循环、MCP、组织层、SQLite、通知。
+**演示**：
+
+1. hl
+2. hl> 在 notes/ 下写一个 hello.md，内容是一句话总结今天
+3. 模型调 write，文件落盘
+4. 模型回复路径与摘要
+5. hl> 读回来给我看 → 模型调 read
+
+**验收**：没有 key 时给出可读错误；write/edit 越出 workspace 被拒；bash 有超时与输出上限；非法 tool args 返回结构化错误给模型；每次工具调用有 name / duration / ok 日志。
+
+**安全边界**：MVP 是本地可信模式，write/edit/bash 不逐步审批；用 workspace 约束、bash 超时与全量日志换取可用性。审批在后续版本补。
+
+**不做**：MCP、调度、提醒、组织、长期记忆、复杂 TUI。
 
 ## M1 · 工具桥
 
@@ -45,26 +64,26 @@
 - CLI：hl tool list / hl tool call
 - 工具结果截断与错误映射
 
-**演示**：hl tool call mcp.demo.time_now；接一个官方 filesystem server 并列出目录。
+**演示**：接一个官方 filesystem server；在 hl 里说"列出当前目录"，模型调用 mcp.filesystem.list_directory。
 
 **验收**：同一工具经 registry 与经 MCP 调用行为一致；超时与断连有明确错误码。
 
 **不做**：模型决策、审批、组织。
 
-## M2 · 最小 agent
+## M2 · 会话与可靠性
 
-**目标**：模型能调工具，跑通一次完整 Turn。
+**目标**：重启能继续，出错能定位，结果可回放。
 
-- ai/providers：DeepSeek（OpenAI 兼容 + 思考模式）
-- core/runtime：Step 循环、并行工具、步数上限
-- core/context：预算与裁剪
-- harness/state/eventlog：JSONL
-- CLI：hl ask
+- harness/state：Session / Turn / Run 持久化
+- EventLog JSONL：tool.call / tool.result / run.end
+- 会话恢复（hl --continue）与 /reset
+- 工具结果截断、超时、abort、重试
 - FakeProvider 与回放测试
+- token 用量与成本统计
 
-**演示**：hl ask "现在几点，顺便建一个 10 分钟后的提醒"。
+**演示**：hl 聊到一半退出，hl --continue 接上；hl trace 查看上一轮工具调用。
 
-**验收**：一次 Turn 内完成工具调用与回复；日志可回放；断网时错误可读。
+**验收**：EventLog 可回放；同一输入经 FakeProvider 两次结果一致；中断不留半条消息。
 
 **不做**：组织、调度、记忆、外部日历。
 
@@ -91,15 +110,16 @@
 
 - harness/org：BotRegistry（main / sub / peers）、MessageRouter、TaskBoard、Mailbox、ArtifactStore、Governor
 - harness/spaces：SharedSpace 成员、共享文件 / 产物 / 记忆
+- 主 Bot 通过 org.bot.create 创建子 Bot：生成 bot.yaml、独立 workspace 与预算
 - 每 Bot 独立调度命名空间与预算
 - 角色配置解析（技能/工具/模型）
 - principal + researcher 两个角色
 - org.delegate / await / revise / cancel
 - hl bot list / hl bot trace 查看拓扑与消息
 
-**演示**：建两个 main Bot（work / life），让 work 通过 REQUEST 请 life 查一条信息；life 派给子 Bot 执行并回复；两者通过共享空间交换一份文件。
+**演示**：建两个 main Bot（work / life）；让 work 通过 org.bot.create 创建一个子 Bot，再通过 REQUEST 请 life 查一条信息；子 Bot 执行并回复；两者通过共享空间交换一份文件。
 
-**验收**：peer 消息可回放；跨树 sub 通信默认被拒；hop 超限被拒；每 Bot 预算独立结算；非成员访问共享空间被拒。
+**验收**：peer 消息可回放；跨树 sub 通信默认被拒；hop 超限被拒；每 Bot 预算独立结算；非成员访问共享空间被拒；新建 Bot 有独立 bot.yaml、workspace 与预算，且不能越级授权。
 
 **不做**：长期记忆、外部日历、技能沉淀。
 

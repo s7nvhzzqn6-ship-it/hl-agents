@@ -37,6 +37,8 @@ memory_scopes: [org, role:<id>, session]
 autonomy: read_free | write_confirm | strict
 budget_default: { tokens, tool_calls, wall_clock_s }
 can_delegate: bool
+can_create_bots: bool          # 仅 main 角色默认可开
+max_children: int              # 默认 5
 max_depth: int
 ~~~
 
@@ -46,8 +48,8 @@ max_depth: int
 |---|---|---|
 | 内置预设 | 随程序发布 | 维护者 |
 | 用户默认 | ~/.hl/config.yaml 的 defaults | 用户 |
-| 角色覆盖 | roles.<id> | 用户 / Bot 提案 |
-| Bot 覆盖 | Bot.overrides | 用户 / Bot 提案 |
+| 角色模板 | ~/.hl/roles/<id>.yaml 或 roles.<id> | 用户 / Bot 提案 |
+| Bot 配置 | ~/.hl/bots/<id>/bot.yaml | 用户 / 创建它的主 Bot |
 
 - model 可以只写 tier，由 provider 的 tiers 映射解析为具体模型与 reasoning_effort（见 [PROVIDERS.md](PROVIDERS.md) 第 3 节）。
 - 每次 Run 固化 ResolvedAgentConfig 快照，Run 记录 config_hash；中途修改不影响进行中的 Run。
@@ -60,9 +62,11 @@ AgentRole 是模板，Bot 是运行中的持久实体。用户创建的每个 Bo
 
 ~~~yaml
 Bot:
-  id, name, alias?
+  id, name, alias?, purpose?
   kind: main | sub
   role_id
+  config_path: ~/.hl/bots/<id>/bot.yaml  # 该 Bot 的独立配置
+  created_by: user | bot:<id>
   parent_id?                   # sub 必填；main 为空
   peers: [bot id]              # main 之间的通信白名单
   trust: owner | trusted | known | external
@@ -87,6 +91,9 @@ Bot:
 4. Bot 退休后保留工作台与记忆，收件箱不再投递。
 5. 消息的 from_bot 由路由器填写，Bot 不能伪造。
 6. 所有 Bot（main / sub）运行时同构：都有独立循环、调度、工作台与记忆；kind 只表示组织关系。
+7. 每个 Bot 必须有 bot.yaml；创建时原子写入，失败回滚目录、注册记录与预算预留。
+8. 主 Bot 只能创建 sub；sub 默认不能创建 Bot。创建出的 Bot 在工具、技能、预算、信任级别上不得超出创建者。
+9. 创建另一个 main / peer 必须由用户确认，不能由 Bot 自行决定。
 
 ### Workspace（共享工作区）
 
@@ -139,7 +146,7 @@ Session: { id, bot_id, surface, title?, created_at, last_active_at }
 Turn:    { id, session_id, bot_id, trigger, mode: interactive | unattended,
            started_at, ended_at, stop_reason, usage }
 Run:     { id, turn_id, bot_id, role_id, work_item_id, status, budget, usage,
-           config_hash, started_at, ended_at }
+           config_path, config_hash, started_at, ended_at }
 Step:    { id, run_id, index, model, input_tokens, output_tokens, tool_call_ids[] }
 ~~~
 

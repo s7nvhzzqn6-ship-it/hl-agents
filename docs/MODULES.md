@@ -40,7 +40,7 @@ packages/
     ports/            # ApprovalPort / ContextSource / EventSink
     events/           # RunEvent
   harness/src/
-    tools/            # time / task / reminder / fs / http / notify / memory / org
+    tools/            # read / write / edit / bash（M0）；time / task / reminder / memory / org（后续）
     mcp/              # 出站 client
     spaces/           # 共享空间
     schedule/         # ScheduleService / wheel / executor / notifier

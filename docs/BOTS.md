@@ -5,7 +5,7 @@
 
 ## 1. Bot 是什么
 
-AgentRole 是模板，**Bot 是运行中的持久实体**。每个 Bot 拥有：
+AgentRole 是模板，**Bot 是运行中的持久实体**。每个 Bot 的配置落在 ~/.hl/bots/<id>/bot.yaml，独立于其他 Bot。每个 Bot 拥有：
 
 - 自己的 Step 循环与上下文（core/runtime 的一个实例）
 - 自己的调度命名空间与并发配额（Job.bot_id）
@@ -28,8 +28,8 @@ AgentRole 是模板，**Bot 是运行中的持久实体**。每个 Bot 拥有：
 ~~~
 
 - **没有全局根**：main Bot 之间是 peer 关系，不是一个主 Bot 管所有。
-- **sub 属于某个 main**：默认只与自己的 main 通信。
-- 用户可以直接和任意 main Bot 对话，各有独立会话与记忆。
+- **sub 属于某个 main**：默认只与自己的 main 通信；main 可以创建自己的 sub。
+- 用户可以直接和任意 main Bot 对话，各有独立会话、配置与记忆。
 
 允许的通信边：
 
@@ -123,10 +123,40 @@ peer 之间用 REQUEST，不用 ASSIGN：没有管辖权，就不能强派任务
 
 ## 9. 生命周期
 
-- 创建：绑定角色、名字、父 / peer、预算、记忆域。
-- 暂停 / 恢复：冻结调度，不丢消息。
-- 退休：停止调度；子 Bot 必须转移或一并退休；peer 关系清理。
-- 删除前必须处理未完成 WorkItem 与未读消息。
+### 9.1 创建
+
+两个入口：
+
+- **用户**：CLI 或直接写 bot.yaml，可创建 main 或 sub。
+- **主 Bot**：调用 org.bot.create，只能创建自己的 sub。
+
+创建流程：
+
+1. 提交 name、role、purpose、budget、spaces。
+2. Policy 检查：can_create_bots、max_children、总 Bot 数、工具 / 技能 / 预算 / 信任是否为创建者的子集、是否试图创建 main。
+3. 生成 id，原子写 ~/.hl/bots/<id>/bot.yaml。
+4. 创建 workspace，注册 scheduler_scope、inbox、memory_scope，预留预算。
+5. 记审计 bot.create；任一步失败则回滚目录、注册与预算预留。
+
+规则：
+
+1. sub 默认不能创建 Bot，避免链式繁殖。
+2. 创建 main 或 peer 必须由用户确认，Bot 不能自行决定。
+3. 创建出的 Bot 在工具、技能、预算、信任级别上不得超出创建者。
+4. spaces 只授予创建时显式列出的空间。
+5. 单个 main 最多 5 个子 Bot，总 Bot 数默认 20。
+
+### 9.2 暂停与恢复
+
+冻结调度，不丢消息；恢复后按 TTL 处理积压。
+
+### 9.3 退休
+
+停止调度；子 Bot 必须转移或一并退休；peer 关系清理；保留 bot.yaml 与工作台。
+
+### 9.4 删除
+
+删除前必须处理未完成 WorkItem 与未读消息；归档 bot.yaml、workspace 与 JobRun。
 
 ## 10. 反模式
 

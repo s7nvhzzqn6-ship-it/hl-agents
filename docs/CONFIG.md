@@ -3,16 +3,37 @@
 > 每个 Bot 独立配置技能、工具、模型。本文给出文件格式、默认值、合并规则与修改方式。
 > 模型与供应商见 [PROVIDERS.md](PROVIDERS.md)，实体定义见 [DOMAIN.md](DOMAIN.md)，组织规则见 [ORGANIZATION.md](ORGANIZATION.md) 2.2。
 
+## 0. 最小 MVP 配置
+
+M0 只解析这一段；roles / bots / spaces / scheduling 都是后续能力。
+
+~~~yaml
+# ~/.hl/config.yaml 或 <project>/.hl/config.yaml
+provider:
+  kind: deepseek
+  base_url: https://api.deepseek.com
+  model: deepseek-v4-flash
+  api_key: sk-...                  # 或 api_key_env: DEEPSEEK_API_KEY
+workspace: .
+max_steps: 16
+~~~
+
+- 项目配置优先于用户配置；key 优先读环境变量。
+- 完整多供应商配置用 `providers:`；M0 接受单 `provider:` 简写。
+- M0 不做角色可见性，read / write / edit / bash 四个工具全部可用。
+- 不要把带 key 的配置提交到仓库；.gitignore 已忽略 .hl/config.yaml。
+
 ## 1. 文件位置
 
 | 层 | 路径 | 说明 |
 |---|---|---|
 | 内置预设 | 随程序发布 | 不可直接编辑，升级时更新 |
 | 用户默认 | ~/.hl/config.yaml 的 defaults | 所有角色的兜底 |
-| 角色覆盖 | 同文件 roles.<id> | 按角色定制 |
-| Bot 覆盖 | 同文件 bots.<id> / CLI | 按 Bot 定制，只能收紧 |
+| 角色模板 | ~/.hl/roles/<id>.yaml 或全局 roles.<id> | 按角色定制 |
+| Bot 配置 | ~/.hl/bots/<id>/bot.yaml | 每个 Bot 自己的配置，只能收紧 |
+| 项目覆盖 | <project>/.hl/config.yaml | 覆盖全局默认 |
 
-工作区可按需增加 .hl/config.yaml，优先级高于用户全局配置。
+Bot 配置是 canonical：运行时以 bot.yaml 为准，合并后写入 config_hash。
 
 ## 2. 完整示例
 
@@ -23,12 +44,16 @@ providers:
   deepseek:
     kind: deepseek
     base_url: https://api.deepseek.com
-    api_key_env: DEEPSEEK_API_KEY
+    api_key_env: DEEPSEEK_API_KEY   # 推荐；也可直接写 api_key
+    # api_key: sk-...               # 本地方便用，注意不要提交
     models: [deepseek-v4-pro, deepseek-v4-flash]
     tiers:
       strong: { model: deepseek-v4-pro, reasoning_effort: high }
       mid:    { model: deepseek-v4-flash, reasoning_effort: medium }
       cheap:  { model: deepseek-v4-flash, reasoning_effort: off }
+
+workspace: .                      # 工具只能在这个目录内读写
+max_steps: 16
 
 scheduling:                       # 详见 SCHEDULING.md
   default_mode: local
@@ -79,6 +104,8 @@ roles:
       allow: ["org.*", "task.*", "memory.*", "time.now", "notify.send"]
     skills: { allow: [daily-plan, weekly-review] }
     can_delegate: true
+    can_create_bots: true
+    max_children: 5
     max_depth: 2
     autonomy: write_confirm
 
@@ -105,26 +132,6 @@ roles:
     model: { tier: cheap }
     budget: { tokens: 15000, tool_calls: 8, wall_clock_s: 180 }
 
-bots:                             # roles 是模板，bots 是实例
-  chief:
-    role: principal
-    kind: main
-    peers: [work]
-    spaces: [home, work]
-    model: { tier: strong }         # Bot 覆盖：不得高于角色上限
-  work:
-    role: principal
-    kind: main
-    peers: [chief]
-    spaces: [work]
-  life:
-    role: scheduler
-    kind: sub
-    parent: chief
-    spaces: [home]
-    tools: { allow: ["task.*", "reminder.*"] }   # 必须是角色的子集
-    budget: { tokens_per_day: 200000, max_concurrent_jobs: 2 }
-
 spaces:                           # 共享空间：显式资源，不是共享上下文
   home:
     owner: chief
@@ -134,9 +141,51 @@ spaces:                           # 共享空间：显式资源，不是共享�
     members: [chief]
 ~~~
 
+### 2.1 每个 Bot 的配置文件
+
+每个 Bot 在 ~/.hl/bots/<id>/bot.yaml 有独立配置；目录由 BotRegistry 创建，主 Bot 通过 org.bot.create 生成。
+
+~~~yaml
+# ~/.hl/bots/chief/bot.yaml
+id: chief
+name: 主助手
+purpose: 统筹个人事务
+kind: main
+role: principal
+peers: [work]
+spaces: [home, work]
+model: { tier: strong }
+created_by: user
+~~~
+
+~~~yaml
+# ~/.hl/bots/life/bot.yaml
+id: life
+name: 生活助手
+purpose: 日程与家庭事务
+kind: sub
+role: scheduler
+parent: chief
+spaces: [home]
+tools: { allow: ["task.*", "reminder.*"] }   # 必须是角色的子集
+budget: { tokens_per_day: 200000, max_concurrent_jobs: 2 }
+created_by: chief
+~~~
+
+目录布局：
+
+~~~text
+~/.hl/
+├── config.yaml                 # providers、defaults、spaces
+├── roles/<id>.yaml             # 角色模板（可选，也可写在 config.yaml）
+└── bots/<id>/
+    ├── bot.yaml                # 该 Bot 的配置
+    └── workspace/              # 私有工作台
+~~~
+
 ## 3. 合并规则
 
-合并顺序：**内置预设 → 用户默认 → 角色 → Bot**。
+合并顺序：**内置预设 → 用户默认 → 角色模板 → Bot 的 bot.yaml**。
 
 以 researcher 角色为例：
 
@@ -191,11 +240,13 @@ Bot 自己也能提，但只能提：
 }
 ~~~
 
-提案进入审批；批准后写入 Bot 或角色配置并记录理由。**Bot 不能给自己加工具、不能跨角色修改、不能提升模型档位上限。**
+提案进入审批；批准后写入 bot.yaml 或角色配置并记录理由。**Bot 不能给自己加工具、不能跨角色修改、不能提升模型档位上限。**
+
+主 Bot 通过 org.bot.create 创建子 Bot 时，BotRegistry 会生成新的 bot.yaml、workspace 与调度命名空间；创建失败必须回滚目录与注册记录。
 
 ## 5. 生效与回滚
 
-- 配置在 Run 开始时解析并固化快照（config_hash 写入 Run 记录）。
+- 配置在 Run 开始时解析并固化快照（config_path 与 config_hash 写入 Run 记录）。
 - 修改只影响下一次 Run，进行中的 Run 不变。
 - 每次修改生成版本，包含 diff、修改者、理由、时间，可回滚。
 - 校验失败（越权、未知工具、模型不在目录内、tier 未映射）直接拒绝写入，不静默降级。

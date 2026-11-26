@@ -4,22 +4,20 @@
 > 技术栈：Node 22+ / TypeScript strict / pnpm / vitest / tsup / zod。
 > 施工顺序按 [MVP.md](MVP.md) 的 M0–M5 纵切推进；模块划分见 [MODULES.md](MODULES.md)（ai / agent-core / harness / tui）。
 
-## P0 · 单体运行时（地基）
+## P0 · 最小可用 agent
 
-**目标**：一句话进、一句话出，工具能被调用。
+**目标**：敲 hl 进终端，模型能调 4 个工具完成文件任务。
 
-- 配置加载（模型、密钥、工作区、日志路径）
-- Provider 接口 + 插件注册表 + DeepSeek 实现（OpenAI 兼容，含思考模式）
-- Tool 接口 + 4 个内置工具（time.now / fs.read / fs.write / http.fetch）
-- Runtime 循环：流式输出、工具调用、步数上限、单 Run 预算
-- CLI 单次问答（hl ask）
-- JSONL 事件日志
-- 用户回复工具（org.reply）与送达确认（未确认时有限重驱）
-- FakeProvider / FakeClock 与 EventLog 回放测试骨架
+- 配置加载（DeepSeek model / key / workspace）
+- DeepSeek Provider（OpenAI 兼容 + 流式工具调用）
+- Tool 契约 + 4 个内置工具（read / write / edit / bash）
+- Runtime 循环：流式输出、工具回填、步数上限
+- 交互终端 hl（REPL）
+- 结构化日志（stderr）
 
-**验收**：hl ask "看下 README 前 20 行并总结" 能完整跑完，日志可回放每一步。
+**验收**：hl 启动；说"在 notes/ 下写一个 hello.md"，模型调 write，文件落盘并回复；再说"读回来"能调 read；工具调用日志可读。
 
-**不做**：组织层、调度、记忆、MCP、审批。这一阶段只证明循环是对的。
+**不做**：组织层、调度、记忆、MCP、审批、会话持久化与回放。这一阶段只证明"模型自主调工具"的主链路。
 
 ## P1 · 组织层
 
@@ -28,11 +26,12 @@
 - Org Registry：角色配置（prompt / 工具 / 模型 / 预算 / 自主级别）
 - Bot Registry：main / sub / peers、默认拒绝的通信策略
 - SharedSpace：成员、共享文件 / 产物 / 记忆
+- Bot 创建：org.bot.create、每 Bot bot.yaml 与 workspace
 - Task Board：WorkItem 状态机、依赖、指派、重试
 - Mailbox：结构化消息、幂等、唤醒、等待超时
 - Artifact Store：任务产物与引用
 - Governor：深度、扇出、预算、超时、循环检测
-- 主 Bot 工具：org.delegate / org.await / org.revise / org.cancel / org.list
+- 主 Bot 工具：org.create_bot / org.delegate / org.await / org.revise / org.cancel / org.list
 - 首批两个职能角色：检索员、文件与代码
 - 常驻 Bot 实例：名字、工作台、收件箱、可挂例行任务
 - 共享工作区与文件锁

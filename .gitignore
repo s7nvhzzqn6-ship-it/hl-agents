@@ -1,5 +1,7 @@
 # --- 密钥与环境 ---
 .env
+.hl/config.yaml
+.hl/config.yml
 .env.*
 !.env.example
 secrets/

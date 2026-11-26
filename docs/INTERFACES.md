@@ -183,19 +183,27 @@ type RunEvent =
 ### 6.1 BotRegistry（常驻实例）
 
 ~~~ts
+interface BotCreateRequest {
+  name: string; alias?: string; purpose?: string; roleId: string
+  kind: "main" | "sub"; parentId?: string; peers?: string[]
+  spaces?: string[]
+  budget?: Budget
+  createdBy: string                 // user 或 bot:<id>
+}
+
 interface BotRegistry {
   defineRole(role: AgentRole): Promise<void>
-  create(input: {
-    name: string; alias?: string; roleId: string
-    kind: "main" | "sub"; parentId?: string; peers?: string[]
-  }): Promise<Bot>
+  create(input: BotCreateRequest): Promise<Bot>   // 写 bot.yaml + workspace + 注册
   get(id: string): Promise<Bot>
   list(filter?: { kind?: "main" | "sub"; status?: BotStatus }): Promise<Bot[]>
+  reload(): Promise<void>                        // 扫描 ~/.hl/bots/*/bot.yaml
   pause(id: string): Promise<void>
   resume(id: string): Promise<void>
-  retire(id: string): Promise<void>          // 保留工作台与记忆
+  retire(id: string): Promise<void>              // 保留 bot.yaml、工作台与记忆
 }
 ~~~
+
+create 只负责落地；是否允许创建由 Policy 判定：调用者必须 can_create_bots，目标是调用者的 sub，且工具 / 预算 / 信任不越级。
 
 ### 6.2 Workspace
 

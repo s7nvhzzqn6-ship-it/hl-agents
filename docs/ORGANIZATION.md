@@ -76,6 +76,8 @@
 
 角色是**配置**，不是硬编码类：prompt + 技能 + 工具 + 模型 + 预算 + 自主级别 + 记忆域。新增角色不改代码。完整配置格式见 [CONFIG.md](CONFIG.md)。
 
+`principal` 默认可创建子 Bot（`can_create_bots: true`，`max_children: 5`）；其他角色默认不可。每个 Bot 的配置在 `~/.hl/bots/<id>/bot.yaml`，不与其他 Bot 共用。
+
 ## 3. 拓扑：多主 Bot 联邦
 
 组织不是单根树：可以有多个 main Bot，各自带子 Bot；main 之间是 peer。完整规则见 [BOTS.md](BOTS.md)。
@@ -214,6 +216,9 @@ created_at: ...
 | 跨 Bot 跳数 | 4 | 拒绝并回报来源 |
 | 单 Bot 并发 Job | 4 | 排队 |
 | 单 Turn 参与 Bot 数 | 8 | 拒绝新请求 |
+| 单 main 子 Bot 数 | 5 | 拒绝创建 |
+| Bot 总数 | 20 | 拒绝创建 |
+| 创建越级 | — | 拒绝并审计 |
 
 预算按 Bot 分配：每个 Bot 有独立额度，消耗同时计入树内祖先。跨 Bot 请求按 correlation 根记账，子调用计入祖先。任何 Bot 不得转授超出自身剩余的预算。
 

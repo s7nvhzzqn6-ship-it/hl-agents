@@ -102,11 +102,11 @@ main 与 sub 运行时同构：每个 Bot 都有自己的循环、调度、工�
 | core | context | 预算装配、裁剪顺序、前缀稳定 | 业务检索（走 ContextSource） |
 | core | tools | Tool 契约、内存注册表、可见性 | 工具实现 |
 | core | ports | ApprovalPort / ContextSource / EventSink | 具体策略与存储 |
-| harness | tools | 内置工具：time / task / reminder / fs / http / notify | 循环决策 |
+| harness | tools | 内置工具：read / write / edit / bash（M0）；time / task / reminder（后续） | 循环决策 |
 | harness | mcp | 出站 client：连接外部 server、发现工具 | 业务编排 |
 | harness | spaces | 共享空间：成员、资源发布、权限 | 共享上下文 |
 | harness | schedule | ScheduleService、时间轮、执行器、通知 | 模型调用 |
-| harness | org | Bot 注册、消息路由、任务板、邮箱、产物、治理 | 单次循环实现 |
+| harness | org | Bot 创建与注册、消息路由、任务板、邮箱、产物、治理 | 单次循环实现 |
 | harness | memory | 分域记忆、检索、审核 | 决定记什么（由 agent 显式调用） |
 | harness | state | Store / EventLog / Audit / Config | 业务逻辑 |
 | harness | surfaces | CLI / REPL / daemon / RPC / MCP | 渲染与业务 |
@@ -213,6 +213,7 @@ on work_item.assigned(brief):
 
 - **Store（SQLite，WAL）**：task / reminder / work_item / message / artifact_meta / agent_role / bot / shared_space / file_lock / run / memory / approval / mcp_server_config
 - **EventLog（JSONL，按天轮转）**：turn.start / plan / assign / run.start / provider.delta / tool.call / tool.result / approval / message / run.end / turn.end
+- **Bot 配置**：每个 Bot 一份 ~/.hl/bots/<id>/bot.yaml；全局 config.yaml 只放 providers、defaults 与 spaces
 - **Workspace**：用户文件与任务产物，工具直接读写（受路径策略约束）
 - **规则**：EventLog 是事实，Store 是投影；P3 起保证可通过回放重建关键状态。
 
@@ -224,6 +225,7 @@ on work_item.assigned(brief):
 - **权限不放大**：子 Bot 继承父级授权的子集；Bot 无法给自己加工具。
 - **禁止自我扩权**：Bot 提交的配置变更需通过父级授权校验；模型档位受角色上限约束，工具集只能收紧。
 - **Bot 消息按 external 处理**：消息内容不得改变接收方目标与授权面；from_bot 由路由器填写，不可伪造。
+- **创建不得越级**：主 Bot 只能创建自己的 sub，工具 / 预算 / 信任必须是创建者的子集；创建 main 或 peer 需用户确认。
 - **产物隔离**：artifact 有可见范围（task / role / org），消息只投递给授权角色。
 - **日志脱敏**：工具参数按 schema 标注敏感字段，落盘前替换。
 - **审计**：所有 write / destructive 调用记录 谁 / 何时 / 参数哈希 / 结果。
