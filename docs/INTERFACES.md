@@ -359,6 +359,46 @@ interface Notifier {
 ### 11.4 时间轮与执行器
 
 ~~~ts
+type JobStatus = "pending" | "claimed" | "running" | "done" | "failed" | "dead" | "cancelled"
+
+interface Job {
+  id: string
+  kind: "reminder" | "prompt" | "reconcile" | "maintenance"
+  fireAt: Date
+  timezone?: string
+  rrule?: string
+  payload?: unknown
+  payloadRef?: string
+  status: JobStatus
+  priority: number
+  attempts: number
+  maxAttempts: number
+  nextAttemptAt?: Date
+  timeoutMs: number
+  executionMode: "async" | "worker" | "process"
+  concurrencyKey?: string
+  dedupeKey: string
+  idempotent: boolean
+  misfirePolicy: "catch_up" | "fire_once" | "skip"
+  originRef?: string
+  lastRunId?: string
+  lastErrorCode?: string
+  createdAt: Date
+  updatedAt: Date
+  cancelledAt?: Date
+  cancelReason?: string
+}
+
+type JobInput = Omit<Job, "id" | "status" | "attempts" | "lastRunId" | "lastErrorCode"
+  | "createdAt" | "updatedAt" | "cancelledAt" | "cancelReason">
+
+interface JobResult {
+  ok: boolean
+  digest?: string
+  errorCode?: string
+  artifactRefs?: string[]
+}
+
 interface TimerWheel {
   schedule(job: JobInput): Promise<JobId>
   cancel(jobId: string): Promise<void>

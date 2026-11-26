@@ -77,12 +77,13 @@ cancelled 为终态
 JobRun:
   id, job_id, attempt
   scheduled_at, claimed_at, started_at, ended_at
-  status: success | failed | timeout | cancelled
+  status: running | success | failed | timeout | cancelled | interrupted
   lag_ms            # 实际触发 - 计划触发
   duration_ms
+  executor          # async / worker / process + 实例标识
   result_digest     # 结果摘要哈希
   error_code?, error_message?
-  artifact_refs[]
+  artifact_refs_json[]
 ~~~
 
 对应 EventLog 事件：

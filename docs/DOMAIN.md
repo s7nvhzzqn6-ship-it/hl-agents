@@ -190,34 +190,100 @@ Reminder:
 
 ### Job / JobRun（本地调度任务）
 
-Reminder 的到点执行由 Job 承载；JobRun 是每次执行的不可变记录。
+两个概念不要混：
 
-~~~yaml
-Job:
-  id, kind: reminder | prompt | reconcile | maintenance
-  fire_at, rrule?
-  payload_ref?                  # 大载荷走 artifact
-  status: pending | claimed | running | done | failed | dead | cancelled
-  attempts, max_attempts
-  timeout_ms
-  dedupe_key
-  idempotent: bool
-  created_at, updated_at
+- **Job**：一条待执行的本地任务，持久化在 SQLite，是事实源。回答"要做什么、什么时候做"。
+- **JobRun**：Job 的每一次执行尝试，只追加。回答"做过几次、结果如何"。
+- **时间轮只是内存索引**，丢了可以从 Job 表重建。
 
-JobRun:
-  id, job_id, attempt
-  scheduled_at, claimed_at, started_at, ended_at
-  status: success | failed | timeout | cancelled
-  lag_ms, duration_ms
-  result_digest?, error_code?, error_message?
-  artifact_refs[]
+拆两张表的原因：如果执行记录直接写在 Job 上，重试会覆盖上一次结果，延迟、失败原因、重试次数全部丢失，无法审计。
+
+#### Job 表
+
+| 字段 | 类型 | 空 | 默认 | 说明 |
+|---|---|---|---|---|
+| id | TEXT (ULID) | 否 | — | 主键 |
+| kind | TEXT | 否 | — | reminder / prompt / reconcile / maintenance |
+| fire_at | INTEGER (epoch ms, UTC) | 否 | — | 计划触发时间；rrule 场景为首个实例 |
+| timezone | TEXT (IANA) | 是 | NULL | rrule 展开用；有 rrule 时必填 |
+| rrule | TEXT | 是 | NULL | RFC 5545 子集；为空表示一次性 |
+| payload_json | TEXT | 是 | NULL | 小载荷（≤4KB），如通知文案 |
+| payload_ref | TEXT | 是 | NULL | 大载荷走 artifact:// |
+| status | TEXT | 否 | pending | 状态机见下 |
+| priority | INTEGER | 否 | 100 | 数值小优先；同一时刻并发时排序 |
+| attempts | INTEGER | 否 | 0 | 已尝试次数 |
+| max_attempts | INTEGER | 否 | 3 | 上限 |
+| next_attempt_at | INTEGER | 是 | NULL | 重试时间；NULL 表示非重试态 |
+| timeout_ms | INTEGER | 否 | 30000 | 单次执行超时 |
+| execution_mode | TEXT | 否 | async | async / worker / process |
+| concurrency_key | TEXT | 是 | NULL | 同 key 串行，例如同一日历账号 |
+| dedupe_key | TEXT | 否 | — | 去重键，通常 hash(source_id + fire_at) |
+| idempotent | INTEGER (0/1) | 否 | 1 | 决定 interrupted 后能否自动重试 |
+| misfire_policy | TEXT | 否 | fire_once | catch_up / fire_once / skip |
+| origin_ref | TEXT | 是 | NULL | 来源：reminder:<id> / turn:<id> |
+| last_run_id | TEXT | 是 | NULL | 最近一次 JobRun |
+| last_error_code | TEXT | 是 | NULL | 便于快速筛选 |
+| created_at | INTEGER | 否 | — | |
+| updated_at | INTEGER | 否 | — | |
+| cancelled_at | INTEGER | 是 | NULL | |
+| cancel_reason | TEXT | 是 | NULL | |
+
+**索引与约束**
+
+- PRIMARY KEY (id)
+- UNIQUE (dedupe_key, fire_at)：同一提醒同一时刻只允许一个 Job
+- INDEX (status, next_attempt_at)：恢复与重试扫描
+- INDEX (status, fire_at)：到期扫描
+- INDEX (concurrency_key, status)：串行执行
+- CHECK：rrule 非空时 timezone 必填
+- CHECK：attempts ≤ max_attempts
+- CHECK：payload_json 与 payload_ref 至少一个（maintenance 可都为空）
+- CHECK：status 命中枚举
+
+**状态机**
+
+~~~text
+pending → claimed → running → done
+                     ├→ failed  → pending（next_attempt_at）→ 重试
+                     ├→ timeout → pending（重试）
+                     └→ 超过 max_attempts → dead
+
+任意非终态 → cancelled
 ~~~
 
-不变量：
+#### JobRun 表
 
-1. 同一 Job 同一 fire_at 同时只允许一个活跃 Run。
-2. 非幂等 Job 在 interrupted 后不得自动重试，进 dead 等人工处理。
-3. JobRun 只追加，不修改。
+| 字段 | 类型 | 空 | 说明 |
+|---|---|---|---|
+| id | TEXT (ULID) | 否 | 主键 |
+| job_id | TEXT | 否 | 外键 → Job.id |
+| attempt | INTEGER | 否 | 第几次尝试，从 1 开始 |
+| scheduled_at | INTEGER | 否 | 计划时间快照 |
+| claimed_at | INTEGER | 否 | 被领取时间 |
+| started_at | INTEGER | 是 | 真正开始时间 |
+| ended_at | INTEGER | 是 | 结束时间 |
+| status | TEXT | 否 | running / success / failed / timeout / cancelled / interrupted |
+| lag_ms | INTEGER | 是 | started_at − scheduled_at，反映调度延迟 |
+| duration_ms | INTEGER | 是 | ended_at − started_at |
+| executor | TEXT | 是 | async / worker / process，附实例标识 |
+| result_digest | TEXT | 是 | 结果摘要哈希 |
+| error_code | TEXT | 是 | 结构化错误码 |
+| error_message | TEXT | 是 | 截断到 1KB |
+| artifact_refs_json | TEXT | 是 | 产物引用 JSON 数组 |
+| created_at | INTEGER | 否 | 写入时间 |
+
+**索引**
+
+- PRIMARY KEY (id)
+- UNIQUE (job_id, attempt)
+- INDEX (status, started_at)
+
+**不变量**
+
+1. JobRun 只追加；重试产生新行，不修改旧行。
+2. 同一 Job 同一 fire_at 同时最多一个 running。
+3. 非幂等 Job 遇到 interrupted 直接进 dead，不自动重试。
+4. Job 取消或删除不删除历史 JobRun，按 TTL 归档，保留审计。
 
 ### CalendarEvent / TimeBlock
 
