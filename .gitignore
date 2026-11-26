@@ -1,0 +1,48 @@
+# --- 密钥与环境 ---
+.env
+.env.*
+!.env.example
+secrets/
+*.pem
+*.key
+
+# --- 运行时数据 ---
+data/
+var/
+logs/
+*.log
+*.db
+*.db-shm
+*.db-wal
+*.sqlite
+
+# --- 操作系统 ---
+.DS_Store
+Thumbs.db
+desktop.ini
+
+# --- 编辑器 ---
+.vscode/
+.idea/
+*.swp
+*.swo
+
+# --- Node / TypeScript（栈未定，先占位）---
+node_modules/
+dist/
+build/
+coverage/
+*.tsbuildinfo
+
+# --- Python（栈未定，先占位）---
+__pycache__/
+*.py[cod]
+.venv/
+venv/
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+
+# --- 其他 ---
+tmp/
+.cache/

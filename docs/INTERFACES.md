@@ -1,0 +1,294 @@
+# 接口契约
+
+> 伪代码用 TS 风格描述形状，不绑定实现语言。约定优先于实现。
+
+## 0. 通用约定
+
+- 异步接口均接受 AbortSignal。
+- 错误不穿越模块边界，统一 Result：{ ok: true, value } | { ok: false, error: { code, message, retryable } }。
+- 时间一律 UTC 时间戳 + tz 字段；标识用 ULID。
+- 所有副作用调用必须携带幂等键。
+
+## 1. Provider
+
+~~~ts
+interface Provider {
+  id: string
+  capabilities: { streaming: boolean; toolUse: boolean; vision: boolean; maxContext: number }
+  complete(req: CompletionRequest, signal?: AbortSignal): AsyncIterable<ProviderEvent>
+}
+
+interface CompletionRequest {
+  system: string
+  messages: Message[]
+  tools: ToolSchema[]
+  toolChoice?: "auto" | "required" | "none"
+  temperature?: number
+  maxTokens: number
+  stop?: string[]
+}
+
+type ProviderEvent =
+  | { type: "text"; delta: string }
+  | { type: "thinking"; delta: string }
+  | { type: "tool_call"; id: string; name: string; args: unknown }
+  | { type: "usage"; inputTokens: number; outputTokens: number; cacheRead?: number }
+  | { type: "done"; stopReason: "end" | "tool_use" | "length" | "refusal" | "error" }
+~~~
+
+适配器职责：消息与 schema 转换、流式增量归一化、错误映射、用量统计。
+**不负责**：重试、预算、上下文裁剪（都在 Runtime）。
+
+## 2. 消息与内容块
+
+~~~ts
+type Message =
+  | { role: "user"; content: ContentBlock[] }
+  | { role: "assistant"; content: ContentBlock[] }
+  | { role: "tool"; toolCallId: string; content: ContentBlock[] }
+
+type ContentBlock =
+  | { type: "text"; text: string }
+  | { type: "image"; mime: string; data: base64 }
+  | { type: "artifact"; ref: string; summary: string }   // 大对象只放引用
+  | { type: "tool_use"; id: string; name: string; args: unknown }
+  | { type: "tool_result"; toolCallId: string; ok: boolean; content: string; meta?: object }
+~~~
+
+## 3. Tool
+
+~~~ts
+interface Tool {
+  name: string                    // fs.read / mcp.gcal.create_event / org.delegate
+  description: string
+  inputSchema: JSONSchema
+  risk: "read" | "write" | "destructive"
+  idempotent: boolean
+  timeoutMs?: number
+  outputLimitBytes?: number
+  execute(input, ctx: ToolContext): Promise<ToolResult>
+}
+
+interface ToolContext {
+  turnId, runId, workItemId?
+  workspace: string
+  secrets: SecretResolver          // 执行时按需取，不驻留
+  signal: AbortSignal
+  log: Logger
+  dryRun: boolean
+  budget: BudgetView
+}
+
+interface ToolResult {
+  ok: boolean
+  content: string                  // 进上下文的文本，已裁剪
+  meta?: object                    // 不进上下文，只落日志
+  truncated?: boolean
+  error?: { code: string; message: string; retryable: boolean }
+}
+~~~
+
+## 4. Tool Registry
+
+~~~ts
+interface ToolRegistry {
+  register(tool: Tool, source: "builtin" | "mcp" | "skill"): void
+  unregister(name: string): void
+  get(name: string): Tool | undefined
+  visible(ctx: AgentView): ToolSchema[]     // 按角色白名单 + 预算筛选
+  search(query: string, limit: number): ToolSchema[]
+}
+~~~
+
+- 命名空间：内置短名（fs.read），MCP 用 mcp.{server}.{tool}，组织工具用 org.*。
+- 冲突：内置优先，MCP server 之间按注册顺序，冲突时要求显式改名。
+- 角色视角：visible 先按角色 allow/deny 过滤，再按预算决定是否全量注入或走检索。
+
+## 5. MCP Manager
+
+~~~ts
+interface McpManager {
+  addServer(cfg: McpServerConfig): Promise<void>
+  removeServer(name: string): Promise<void>
+  listServers(): McpServerStatus[]      // connected | degraded | down + 工具数 + 最近错误
+  refresh(name?: string): Promise<void>
+  invoke(server: string, tool: string, args: unknown, ctx: ToolContext): Promise<ToolResult>
+}
+~~~
+
+- Transport：stdio 与 streamable HTTP。
+- 配置：command/args/env 或 url/headers、超时、工具白名单/黑名单、结果最大字节。
+- 懒连接：首次调用或首次列工具时启动；工具列表缓存，daemon 定时刷新（默认 10 分钟）。
+- 单次调用超时 30s，超时标记 degraded，但不断开整个 server。
+- 结果超限先截断并标注 truncated，由模型决定是否再取。
+
+## 6. Agent（单体运行时）
+
+~~~ts
+interface AgentRuntime {
+  run(input: RunInput, signal: AbortSignal): AsyncIterable<RunEvent>
+}
+
+interface RunInput {
+  role: AgentRole
+  brief: Brief                  // 有 WorkItem 时来自委派；主代理来自用户目标
+  contextRefs: ArtifactRef[]
+  tools: ToolSchema[]
+  budget: Budget
+  mode: "interactive" | "unattended"
+}
+
+type RunEvent =
+  | { type: "step.start"; step: number }
+  | { type: "text"; delta: string }
+  | { type: "tool.call"; name: string; argsHash: string }
+  | { type: "tool.result"; name: string; ok: boolean; bytes: number }
+  | { type: "approval.request"; callId: string; risk: RiskSummary }
+  | { type: "run.end"; status: RunStatus; usage: Usage }
+~~~
+
+## 7. Task Board
+
+~~~ts
+interface TaskBoard {
+  create(items: WorkItemInput[]): Promise<WorkItem[]>
+  assign(itemId: string, roleId: string, brief: Brief): Promise<void>
+  transition(itemId: string, from: WorkItemState, to: WorkItemState, meta?: object): Promise<void>
+  claim(roleId: string): Promise<WorkItem | null>
+  list(filter: { turnId?: string; state?: WorkItemState[]; assignee?: string }): Promise<WorkItem[]>
+  cancelTree(itemId: string, reason: string): Promise<void>
+}
+~~~
+
+状态转换必须带 from 做乐观并发控制；非法转换直接报错，不静默修正。
+
+## 8. Mailbox
+
+~~~ts
+interface Mailbox {
+  send(msg: NewMessage): Promise<string>
+  inbox(agentId: string, opts?: { unreadOnly?: boolean; limit?: number }): Promise<Message[]>
+  ack(msgId: string): Promise<void>
+  wait(agentId: string, filter: MessageFilter, timeoutMs: number): Promise<Message | null>
+}
+~~~
+
+- 至少一次投递 + idempotency_key 去重。
+- 代理休眠时由 Mailbox 唤醒；wait 超时返回 null，不抛异常。
+- 消息入队即持久化，进程重启不丢。
+
+## 9. Artifact Store
+
+~~~ts
+interface ArtifactStore {
+  put(meta: { taskId, name, mime, visibility, ownerRole }, bytes: Uint8Array): Promise<ArtifactRef>
+  get(ref: string): Promise<{ meta: ArtifactMeta; bytes: Uint8Array }>
+  list(taskId: string): Promise<ArtifactMeta[]>
+  gc(now: Date): Promise<{ removed: number; bytes: number }>
+}
+~~~
+
+## 10. Governor
+
+~~~ts
+interface Governor {
+  admit(req: { parent?: WorkItem; role: AgentRole; budget: Budget }): 
+    { ok: true; budget: Budget } | { ok: false; reason: string }
+  charge(runId: string, usage: Usage): void
+  remaining(turnId: string): Budget
+  health(): { activeRuns: number; queued: number; exhaustedTurns: string[] }
+}
+~~~
+
+## 11. Scheduler
+
+~~~ts
+interface Scheduler {
+  once(fireAt: Date, spec: TriggerSpec): Promise<string>
+  cron(expr: string, tz: string, spec: TriggerSpec): Promise<string>
+  cancel(id: string): Promise<void>
+  list(filter?: object): Promise<ScheduledItem[]>
+  claimDue(now: Date, limit: number): Promise<ScheduledItem[]>
+}
+
+interface TriggerSpec {
+  prompt: string
+  sessionPolicy: "resume" | "new" | "fixed:<id>"
+  mode: "unattended"
+  notify: Channel[]
+  maxSteps?: number
+}
+~~~
+
+- 持久化在 Store；daemon 用"领取 - 标记 - 执行"避免重复。
+- 重启后对过期项只补一次，并标注 late。
+- 无人值守 Turn 的授权面来自预先配置的白名单，不继承上一次的临时批准。
+
+## 12. Memory
+
+~~~ts
+interface MemoryStore {
+  remember(entry: NewMemoryEntry): Promise<string>
+  recall(query: string, opts: { scopes: Scope[]; kinds?: MemoryKind[]; limit: number }):
+    Promise<Scored<MemoryEntry>[]>
+  forget(id: string, reason: string): Promise<void>
+  revise(id: string, text: string, reason: string): Promise<string>   // 新版本，旧版标记 superseded
+  pendingReview(): Promise<MemoryCandidate[]>
+}
+~~~
+
+## 13. Policy & Approval
+
+~~~ts
+interface Policy {
+  decide(call: ToolCall, ctx: { mode: "interactive" | "unattended"; role: AgentRole }): Decision
+}
+
+type Decision =
+  | { kind: "allow" }
+  | { kind: "deny"; reason: string }
+  | { kind: "ask"; risk: RiskSummary; timeoutMs: number; onTimeout: "deny" }
+~~~
+
+默认矩阵：
+
+| 风险 | 交互式 | 无人值守 |
+|---|---|---|
+| read | allow | allow |
+| write | ask | 仅白名单 allow，其余 deny |
+| destructive | ask | deny |
+
+白名单粒度为"工具 + 参数模式"，不按 server 整体放行。
+
+## 14. Event Log
+
+~~~ts
+type Event =
+  | { type: "turn.start"; turnId; sessionId; trigger }
+  | { type: "plan.created"; turnId; items: { id; role; title }[] }
+  | { type: "work.assign"; turnId; itemId; role }
+  | { type: "work.state"; turnId; itemId; from; to }
+  | { type: "run.start"; turnId; runId; role }
+  | { type: "provider.delta"; runId; text }
+  | { type: "tool.call"; runId; callId; name; argsHash }
+  | { type: "tool.result"; runId; callId; ok; durationMs; bytes; errorCode? }
+  | { type: "approval"; runId; callId; decision; who }
+  | { type: "message"; correlationId; type; from; to }
+  | { type: "notify.sent"; turnId; channel; ok }
+  | { type: "run.end"; runId; status; usage }
+  | { type: "turn.end"; turnId; stopReason; usage }
+~~~
+
+只追加；按天轮转；敏感参数只存哈希。
+
+## 15. Surface
+
+~~~ts
+interface Surface {
+  id: string
+  run(trigger: Trigger): AsyncIterable<OutputEvent>
+  cancel(turnId: string): void
+}
+~~~
+
+Surface 只做 I/O 与确认交互，不含业务逻辑。
