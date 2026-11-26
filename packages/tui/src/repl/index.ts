@@ -417,7 +417,7 @@ function helpText(): string {
     ["/cost", "查看本次会话 token 用量"],
     ["/expand [id]", "展开折叠内容（list 查看列表）"],
     ["/raw [id|last]", "查看原始内容；last 为上一轮回复"],
-    ["/mouse [on|off]", "开关鼠标点击折叠（默认关闭，滚轮优先）"],
+    ["/mouse [on|off]", "开关鼠标点击（默认开启；滚轮会关闭点击）"],
     ["/reset", "清空会话上下文"],
     ["/clear", "清屏并重新显示横幅"],
     ["/exit", "退出（也可 Ctrl+D）"],
@@ -428,8 +428,10 @@ function helpText(): string {
   }
   lines.push("");
   lines.push(
-    "  " +
-      ui.dim("Ctrl+O 开关最新预览；/mouse on 后可点击折叠行或面板底部收起；Shift+拖选复制"),
+      "  " +
+      ui.dim(
+        "Ctrl+O 开关最新预览；默认点击可用，滚轮会关闭点击；Ctrl+T 或 /mouse 切换；Shift+拖选复制",
+      ),
   );
   lines.push("");
   return lines.join("\n");

@@ -49,6 +49,7 @@ export const sym = ASCII
       cancelled: "!",
       heading: "#",
       input: ">",
+      close: "x",
     }
   : {
       brand: "◆",
@@ -64,6 +65,7 @@ export const sym = ASCII
       cancelled: "⊘",
       heading: "▌",
       input: ">",
+      close: "✕",
     };
 
 export const ruleChar = ASCII ? "-" : "─";

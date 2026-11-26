@@ -50,6 +50,7 @@ export class InputBox {
     process.stdin.on("data", this.handleData);
     process.stdout.on("resize", this.handleResize);
     process.stdout.write("\x1b[?2004h");
+    this.setMouse(true);
   }
 
   readLine(): Promise<string | null> {
@@ -151,7 +152,7 @@ export class InputBox {
             this.mouseOn = false;
             process.stdout.write("\x1b[?1006l\x1b[?1000l");
             if (this.active) {
-              this.notice = "滚轮已恢复；鼠标点击已关闭（/mouse on 重新开启）";
+              this.notice = "滚轮已恢复；点击已关闭（Ctrl+T 或 /mouse on 恢复）";
               this.render();
               setTimeout(() => {
                 if (this.notice.startsWith("滚轮已恢复")) {
@@ -236,6 +237,10 @@ export class InputBox {
     }
     if (code === 15) {
       this.ctrlO();
+      return 1;
+    }
+    if (code === 20) {
+      this.toggleMouse();
       return 1;
     }
     if (code === 1) {
@@ -406,6 +411,23 @@ export class InputBox {
     this.render();
     setTimeout(() => {
       if (this.notice) {
+        this.notice = "";
+        if (this.active) this.render();
+      }
+    }, 1500).unref?.();
+  }
+
+  private toggleMouse(): void {
+    if (!this.active) return;
+    const next = !this.mouseOn;
+    this.mouseOn = next;
+    process.stdout.write(next ? "\x1b[?1000h\x1b[?1006h" : "\x1b[?1006l\x1b[?1000l");
+    this.notice = next
+      ? "鼠标点击已开启（滚轮会关闭点击）"
+      : "鼠标点击已关闭；滚轮与拖选正常";
+    this.render();
+    setTimeout(() => {
+      if (this.notice.startsWith("鼠标点击已")) {
         this.notice = "";
         if (this.active) this.render();
       }
@@ -611,7 +633,7 @@ export class InputBox {
         "  " +
           ui.dim(
             this.mouseOn
-              ? `${sym.fail} 点击这里收起 · Ctrl+O`
+              ? `${sym.close} 点击这里收起 · Ctrl+O`
               : "Ctrl+O 收起 · /mouse on 开启点击",
           ),
       );
@@ -622,7 +644,7 @@ export class InputBox {
     const hint =
       this.notice ||
       this.completionHint ||
-      `? / 命令 · Tab 补全 · Ctrl+O 预览 · ${this.mouseOn ? "/mouse 关闭点击" : "/mouse 开启点击"}`;
+      `? / 命令 · Tab 补全 · Ctrl+O 预览 · Ctrl+T 鼠标${this.mouseOn ? "开" : "关"}`;
     const hintLine = "  " + ui.dim(truncateVisible(hint, Math.max(10, columns - 4)));
 
     cursorRow += panelBlock.length;
