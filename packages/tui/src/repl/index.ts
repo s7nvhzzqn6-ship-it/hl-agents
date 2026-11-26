@@ -2,6 +2,7 @@ import type { RunEvent } from "@hl/agent-core";
 import { renderBanner } from "../components/banner.ts";
 import { Spinner } from "../components/spinner.ts";
 import { InputBox } from "../input/box.ts";
+import type { PanelContent } from "../input/box.ts";
 import { foldScreenRow } from "../input/layout.ts";
 import { createHighlighter } from "../render/highlight.ts";
 import { MarkdownStream } from "../render/markdown.ts";
@@ -85,17 +86,19 @@ export async function startTerminal(options: TerminalOptions): Promise<void> {
     mouseEnabled: () => editor.isMouseEnabled(),
   };
 
-  const expandLatest = (): string[] | null => {
+  const expandLatest = (): PanelContent | null => {
     const item = expandables[expandables.length - 1];
-    return item ? expandableLines(item, false) : null;
+    return item
+      ? { key: `expand:${item.id}`, lines: expandableLines(item, false) }
+      : null;
   };
 
-  const handleMouse = (_x: number, y: number, liveTop: number): string[] | null => {
+  const handleMouse = (_x: number, y: number, liveTop: number): PanelContent | null => {
     for (const [id, line] of foldLines) {
       if (foldScreenRow(liveTop, scrollLines, line) !== y) continue;
       const item = expandables.find((entry) => entry.id === id);
       if (!item) continue;
-      return expandableLines(item, false);
+      return { key: `expand:${item.id}`, lines: expandableLines(item, false) };
     }
     return null;
   };
@@ -148,7 +151,7 @@ export async function startTerminal(options: TerminalOptions): Promise<void> {
           }),
       );
       const startedAt = Date.now();
-      let headerPrinted = false;
+      let started = false;
       let steps = 0;
       let tools = 0;
       let replyText = "";
@@ -173,11 +176,10 @@ export async function startTerminal(options: TerminalOptions): Promise<void> {
         }
       };
 
-      const printHeader = (): void => {
-        if (headerPrinted) return;
-        headerPrinted = true;
-        spinner.stop();
-        write("\n  " + ui.brand(`${sym.brand} hl`) + ui.dim(` · ${info.model}`) + "\n");
+      const ensureStart = (): void => {
+        if (started) return;
+        started = true;
+        write("\n");
       };
 
       try {
@@ -190,11 +192,11 @@ export async function startTerminal(options: TerminalOptions): Promise<void> {
               break;
             case "text":
               spinner.stop();
+              ensureStart();
               if (needsBreak) {
                 write("\n");
                 needsBreak = false;
               }
-              printHeader();
               replyText += event.delta;
               markdown.write(event.delta);
               lastKind = "text";
@@ -203,7 +205,7 @@ export async function startTerminal(options: TerminalOptions): Promise<void> {
               break;
             case "tool_call": {
               spinner.stop();
-              printHeader();
+              ensureStart();
               markdown.flushLine();
               tools += 1;
               maybeCollapse();
@@ -255,7 +257,6 @@ export async function startTerminal(options: TerminalOptions): Promise<void> {
             case "done": {
               spinner.stop();
               markdown.end();
-              printHeader();
               if (event.usage) {
                 session.inputTokens += event.usage.inputTokens;
                 session.outputTokens += event.usage.outputTokens;
@@ -298,7 +299,6 @@ export async function startTerminal(options: TerminalOptions): Promise<void> {
                 const elapsed = ((Date.now() - startedAt) / 1000).toFixed(1);
                 write("\n" + ui.warn(`  ${sym.cancelled} 已中断 · ${elapsed}s`) + "\n");
               } else {
-                printHeader();
                 write("\n" + ui.err(`  ${sym.fail} ${event.message}`) + "\n");
                 const hint = errorHint(event.code);
                 if (hint) write(hint + "\n");
@@ -428,7 +428,8 @@ function helpText(): string {
   }
   lines.push("");
   lines.push(
-    "  " + ui.dim("Ctrl+O 开关预览面板；鼠标点击折叠需 /mouse on；Shift+拖选复制"),
+    "  " +
+      ui.dim("Ctrl+O 开关最新预览；/mouse on 后可点击折叠行或面板底部收起；Shift+拖选复制"),
   );
   lines.push("");
   return lines.join("\n");

@@ -1,10 +1,15 @@
 import { ruleChar, sym, terminalColumns, truncateVisible, ui, visibleWidth } from "../theme.ts";
 import { layoutInput } from "./layout.ts";
 
+export interface PanelContent {
+  key: string;
+  lines: string[];
+}
+
 export interface InputBoxOptions {
   completer: (line: string) => string[];
-  onExpand: () => string[] | null;
-  onMouse?: (x: number, y: number, liveTop: number) => string[] | null;
+  onExpand: () => PanelContent | null;
+  onMouse?: (x: number, y: number, liveTop: number) => PanelContent | null;
   onInterrupt: () => void;
   onFreeze?: (lines: number) => void;
 }
@@ -30,6 +35,8 @@ export class InputBox {
   private lastCtrlC = 0;
   private screenCursorRow = -1;
   private panelLines: string[] = [];
+  private panelKey = "";
+  private panelFooterRow = -1;
   private mouseOn = false;
 
   constructor(options: InputBoxOptions) {
@@ -53,6 +60,8 @@ export class InputBox {
     this.completionHint = "";
     this.notice = "";
     this.panelLines = [];
+    this.panelKey = "";
+    this.panelFooterRow = -1;
     this.active = true;
     this.render();
     return new Promise<string | null>((resolve) => {
@@ -357,6 +366,7 @@ export class InputBox {
       if (this.history.length > 100) this.history.shift();
     }
     this.panelLines = [];
+    this.panelKey = "";
     this.active = false;
     this.freeze();
     const resolve = this.resolveLine;
@@ -404,14 +414,8 @@ export class InputBox {
 
   private ctrlO(): void {
     if (!this.active) return;
-    if (this.panelLines.length > 0) {
-      this.panelLines = [];
-      this.notice = "";
-      this.render();
-      return;
-    }
-    const lines = this.options.onExpand();
-    if (!lines || lines.length === 0) {
+    const content = this.options.onExpand();
+    if (!content || content.lines.length === 0) {
       this.notice = "没有可展开的内容";
       this.render();
       setTimeout(() => {
@@ -422,25 +426,56 @@ export class InputBox {
       }, 1200).unref?.();
       return;
     }
-    this.panelLines = lines;
-    this.notice = "";
-    this.render();
+    if (this.panelKey === content.key) {
+      this.closePanel();
+      return;
+    }
+    this.showPanel(content);
   }
 
   private handleMouse(x: number, y: number): void {
     if (!this.active) return;
     const liveTop = this.liveTopRow();
-    const lines = this.options.onMouse?.(x, y, liveTop) ?? null;
-    if (lines && lines.length > 0) {
-      this.panelLines = lines;
-      this.notice = "";
-      this.render();
+
+    if (
+      this.panelLines.length > 0 &&
+      this.panelFooterRow >= 0 &&
+      y - 1 === liveTop + this.panelFooterRow
+    ) {
+      this.closePanel();
+      return;
     }
+
+    const content = this.options.onMouse?.(x, y, liveTop) ?? null;
+    if (!content || content.lines.length === 0) return;
+
+    if (this.panelKey === content.key) {
+      this.closePanel();
+      return;
+    }
+    this.showPanel(content);
+  }
+
+  private showPanel(content: PanelContent): void {
+    this.panelLines = content.lines;
+    this.panelKey = content.key;
+    this.notice = "";
+    this.render();
+  }
+
+  private closePanel(): void {
+    this.panelLines = [];
+    this.panelKey = "";
+    this.panelFooterRow = -1;
+    this.notice = "";
+    this.render();
   }
 
   private cancel(): void {
     this.active = false;
     this.panelLines = [];
+    this.panelKey = "";
+    this.panelFooterRow = -1;
     this.clear();
     process.stdout.write("\x1b[?25h");
     const resolve = this.resolveLine;
@@ -465,7 +500,7 @@ export class InputBox {
   }
 
   private freeze(): void {
-    const built = this.buildLines(false);
+    const built = this.buildLines(false, false);
     this.clear();
     process.stdout.write(built.lines.join("\n") + "\n");
     process.stdout.write("\x1b[?25h");
@@ -487,7 +522,7 @@ export class InputBox {
     process.stdout.write(`\x1b[${this.cursorCol}G\x1b[?25h\x1b[6n`);
   }
 
-  private buildLines(showCursor: boolean): {
+  private buildLines(showCursor: boolean, includeHint = true): {
     lines: string[];
     cursorRow: number;
     cursorCol: number;
@@ -557,6 +592,7 @@ export class InputBox {
     }
 
     const panelId = /#(\d+)/.exec(this.panelLines[0] ?? "")?.[1];
+    this.panelFooterRow = -1;
     const panelBlock: string[] = [];
     panelBlock.push(...panel);
     if (hiddenPanel > 0) {
@@ -570,11 +606,12 @@ export class InputBox {
       );
     }
     if (panel.length > 0) {
+      this.panelFooterRow = panelBlock.length;
       panelBlock.push(
         "  " +
           ui.dim(
             this.mouseOn
-              ? "Ctrl+O 收起 · 点击其他折叠行切换"
+              ? `${sym.fail} 点击这里收起 · Ctrl+O`
               : "Ctrl+O 收起 · /mouse on 开启点击",
           ),
       );
@@ -591,7 +628,13 @@ export class InputBox {
     cursorRow += panelBlock.length;
 
     return {
-      lines: [...panelBlock, topRule, ...content, bottomRule, hintLine],
+      lines: [
+        ...panelBlock,
+        topRule,
+        ...content,
+        bottomRule,
+        ...(includeHint ? [hintLine] : []),
+      ],
       cursorRow,
       cursorCol,
     };
