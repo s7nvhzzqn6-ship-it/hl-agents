@@ -19,6 +19,7 @@ max_steps: 16
 ~~~
 
 - 项目配置优先于用户配置；key 优先读环境变量。写进配置时 chmod 0600，且不要放在 workspace 内。
+- 全局运行把配置放 ~/.hl/config.yaml，不要写 workspace；不写时作用域就是当前目录。
 - workspace 相对当前工作目录（cwd）；项目配置不会改变 cwd。要固定项目根，用绝对路径或从根启动。
 - 启动校验：workspace 不能是 /、$HOME；workspace 内的 .hl/config.yaml 若含 api_key 则拒绝启动。
 - 工具 deny-list：.hl/config.yaml / .env / ~/.ssh；配置中的 api_key 必须位于 workspace 之外。

@@ -6,7 +6,34 @@
 
 **Phase 0 · M0 已跑通。** 技术栈 TypeScript（Node 22+），首个模型 DeepSeek。`hl` 可启动，能通过 read / write / edit / bash 完成文件任务；7 个测试（含 CLI 端到端）通过。
 
-## 快速开始
+## 全局使用（像 pi 一样）
+
+~~~bash
+./scripts/install-global.sh        # 链接 hl 到 /usr/local/bin
+mkdir -p ~/.hl
+cat > ~/.hl/config.yaml <<'EOF'
+provider:
+  kind: deepseek
+  base_url: https://api.deepseek.com
+  model: deepseek-v4-flash
+  api_key: sk-...
+max_steps: 16
+EOF
+chmod 600 ~/.hl/config.yaml
+~~~
+
+之后任意项目目录：
+
+~~~bash
+cd ~/projects/foo
+hl
+~~~
+
+- 全局配置不写 `workspace` 时，工具作用域就是当前目录；项目里的 `.hl/config.yaml` 会覆盖全局配置。
+- `hl` 拒绝在 `/` 或 `$HOME` 根目录启动，避免把整个家目录当工作区。
+- key 也可以改用 `api_key_env: DEEPSEEK_API_KEY`，再在 shell 里 export。
+
+## 仓库内运行
 
 ~~~bash
 pnpm install
