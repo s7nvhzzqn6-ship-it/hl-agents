@@ -1,1 +1,255 @@
-export {};
+import { randomUUID } from "node:crypto";
+import { setTimeout as delay } from "node:timers/promises";
+import { ProviderError } from "@hl/ai";
+import type {
+  Message,
+  Provider,
+  ProviderEvent,
+  StopReason,
+  ToolCall,
+  Usage,
+} from "@hl/ai";
+import type { ToolContext, ToolResult } from "../types.ts";
+import { ToolRegistry } from "../tools/index.ts";
+
+export type RunEvent =
+  | { type: "step"; index: number }
+  | { type: "text"; delta: string }
+  | { type: "thinking"; delta: string }
+  | { type: "tool_call"; call: ToolCall }
+  | { type: "tool_result"; call: ToolCall; result: ToolResult }
+  | { type: "done"; stopReason: StopReason; usage?: Usage }
+  | { type: "error"; message: string; code?: string; retryable?: boolean };
+
+export interface RuntimeOptions {
+  provider: Provider;
+  model: string;
+  tools: ToolRegistry;
+  systemPrompt: string;
+  workspace: string;
+  maxSteps?: number;
+  maxToolCalls?: number;
+  temperature?: number;
+  maxTokens?: number;
+  logger?: (event: Record<string, unknown>) => void;
+}
+
+const MAX_CONTEXT_BYTES = 64 * 1024;
+
+export class AgentRuntime {
+  private readonly provider: Provider;
+  private readonly model: string;
+  private readonly tools: ToolRegistry;
+  private readonly systemPrompt: string;
+  private readonly workspace: string;
+  private readonly maxSteps: number;
+  private readonly maxToolCalls: number;
+  private readonly temperature: number | undefined;
+  private readonly maxTokens: number | undefined;
+  private readonly logger: ((event: Record<string, unknown>) => void) | undefined;
+  private messages: Message[];
+
+  constructor(options: RuntimeOptions) {
+    this.provider = options.provider;
+    this.model = options.model;
+    this.tools = options.tools;
+    this.systemPrompt = options.systemPrompt;
+    this.workspace = options.workspace;
+    this.maxSteps = options.maxSteps ?? 16;
+    this.maxToolCalls = options.maxToolCalls ?? 32;
+    this.temperature = options.temperature;
+    this.maxTokens = options.maxTokens;
+    this.logger = options.logger;
+    this.messages = [{ role: "system", content: this.systemPrompt }];
+  }
+
+  reset(): void {
+    this.messages = [{ role: "system", content: this.systemPrompt }];
+  }
+
+  getMessages(): readonly Message[] {
+    return this.messages;
+  }
+
+  async *run(input: string, signal: AbortSignal): AsyncIterable<RunEvent> {
+    const turnId = `cli-${randomUUID()}`;
+    const runId = `cli-${randomUUID()}`;
+    this.messages.push({ role: "user", content: input });
+    let toolCalls = 0;
+    let lastUsage: Usage | undefined;
+
+    for (let step = 1; step <= this.maxSteps; step += 1) {
+      if (signal.aborted) {
+        yield { type: "error", message: "aborted", code: "ABORTED" };
+        return;
+      }
+      yield { type: "step", index: step };
+
+      let text = "";
+      const calls: ToolCall[] = [];
+      let finish: StopReason = "end";
+      let attempt = 0;
+      let sawOutput = false;
+
+      while (true) {
+        try {
+          const request = {
+            model: this.model,
+            messages: this.messages,
+            tools: this.tools.schemas(),
+            temperature: this.temperature,
+            maxTokens: this.maxTokens,
+            signal,
+          };
+
+          for await (const event of this.provider.complete(request)) {
+            if (event.type === "usage") {
+              lastUsage = event.usage;
+              continue;
+            }
+            if (event.type === "text" || event.type === "thinking") {
+              sawOutput = true;
+            }
+            if (event.type === "text") text += event.delta;
+            if (event.type === "tool_call") calls.push(event.call);
+            if (event.type === "done") finish = event.stopReason;
+            yield event;
+          }
+          break;
+        } catch (error) {
+          attempt += 1;
+          const retryable = error instanceof ProviderError ? error.retryable : false;
+          if (sawOutput || attempt >= 3 || signal.aborted || !retryable) {
+            yield {
+              type: "error",
+              message: error instanceof Error ? error.message : String(error),
+              code: "PROVIDER_ERROR",
+              retryable,
+            };
+            return;
+          }
+          this.logger?.({ event: "provider.retry", attempt, error: String(error) });
+          await delay(300 * 2 ** attempt);
+        }
+      }
+
+      if (calls.length === 0) {
+        this.messages.push({ role: "assistant", content: text });
+        yield { type: "done", stopReason: finish, usage: lastUsage };
+        return;
+      }
+
+      this.messages.push({ role: "assistant", content: text, toolCalls: calls });
+
+      for (const call of calls) {
+        if (signal.aborted) {
+          yield { type: "error", message: "aborted", code: "ABORTED" };
+          return;
+        }
+        if (toolCalls >= this.maxToolCalls) {
+          yield { type: "error", message: "tool call budget exceeded", code: "TOOL_BUDGET" };
+          return;
+        }
+        toolCalls += 1;
+
+        const result = await this.executeTool(call, { turnId, runId, signal });
+        this.messages.push({
+          role: "tool",
+          toolCallId: call.id,
+          content: formatToolMessage(result),
+        });
+        yield { type: "tool_result", call, result };
+      }
+    }
+
+    yield { type: "error", message: "max steps exceeded", code: "MAX_STEPS" };
+  }
+
+  private async executeTool(
+    call: ToolCall,
+    ids: { turnId: string; runId: string; signal: AbortSignal },
+  ): Promise<ToolResult> {
+    const tool = this.tools.get(call.name);
+    if (!tool) {
+      return {
+        ok: false,
+        content: `Unknown tool: ${call.name}`,
+        error: { code: "NOT_FOUND", message: "unknown tool", retryable: false },
+      };
+    }
+
+    let input: unknown;
+    try {
+      input = call.arguments.trim() ? JSON.parse(call.arguments) : {};
+    } catch {
+      return {
+        ok: false,
+        content: "Invalid JSON arguments",
+        error: { code: "INVALID_ARGS", message: "invalid JSON arguments", retryable: false },
+      };
+    }
+
+    const context: ToolContext = {
+      turnId: ids.turnId,
+      runId: ids.runId,
+      workspace: this.workspace,
+      signal: ids.signal,
+      log: (event) => this.logger?.(event),
+      budget: { maxSteps: this.maxSteps, maxToolCalls: this.maxToolCalls },
+      callId: call.id,
+    };
+
+    const started = Date.now();
+    this.logger?.({ event: "tool.call", name: call.name, callId: call.id });
+    try {
+      const result = await tool.run(input, context);
+      const clipped = clip(result.content);
+      const finalResult: ToolResult = {
+        ...result,
+        content: clipped.text,
+        truncated: result.truncated === true || clipped.truncated,
+      };
+      this.logger?.({
+        event: "tool.result",
+        name: call.name,
+        callId: call.id,
+        ok: finalResult.ok,
+        durationMs: Date.now() - started,
+        bytes: Buffer.byteLength(finalResult.content),
+      });
+      return finalResult;
+    } catch (error) {
+      const message = error instanceof Error ? error.message : String(error);
+      this.logger?.({
+        event: "tool.error",
+        name: call.name,
+        callId: call.id,
+        durationMs: Date.now() - started,
+        error: message,
+      });
+      return {
+        ok: false,
+        content: message,
+        error: { code: "INTERNAL", message: "tool failed", retryable: false },
+      };
+    }
+  }
+}
+
+function formatToolMessage(result: ToolResult): string {
+  if (result.ok) return result.content || "(no output)";
+  const code = result.error?.code ?? "TOOL_ERROR";
+  const message = result.error?.message ?? "tool failed";
+  return `ERROR ${code}: ${message}\n${result.content}`.trim();
+}
+
+function clip(content: string): { text: string; truncated: boolean } {
+  const bytes = Buffer.from(content, "utf8");
+  if (bytes.length <= MAX_CONTEXT_BYTES) {
+    return { text: content, truncated: false };
+  }
+  return {
+    text: `${bytes.subarray(0, MAX_CONTEXT_BYTES).toString("utf8")}\n[truncated]`,
+    truncated: true,
+  };
+}

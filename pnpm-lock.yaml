@@ -8,6 +8,18 @@ importers:
 
   .:
     devDependencies:
+      '@hl/agent-core':
+        specifier: workspace:*
+        version: link:packages/agent-core
+      '@hl/ai':
+        specifier: workspace:*
+        version: link:packages/ai
+      '@hl/harness':
+        specifier: workspace:*
+        version: link:packages/harness
+      '@hl/tui':
+        specifier: workspace:*
+        version: link:packages/tui
       '@types/node':
         specifier: ^26.6.11
         version: 26.6.11
@@ -34,6 +46,9 @@ importers:
       '@hl/tui':
         specifier: workspace:*
         version: link:../tui
+      yaml:
+        specifier: ^2.9.1
+        version: 2.9.1
 
   packages/tui:
     dependencies:
@@ -174,6 +189,11 @@ packages:
   undici-types@8.9.0:
     resolution: {integrity: sha512-KTDyRTYX8sWmKXAikPHHSyc63CRPETMctyjKFupcC6OBLXT3xsN0e9aF7m+mIXutFWpUXuedtowG7iLOzp0kQg==}
 
+  yaml@2.9.1:
+    resolution: {integrity: sha512-3NxN8+78OdzbT7C/WjGsyfPAtJaN3FNDsWxv7Y7mcDsT/oOmgW8BpyQQFFBnvZE3j9Y2Sdz1ULFLezL7Eb2yFw==}
+    engines: {node: '>= 14.6'}
+    hasBin: true
+
 snapshots:
 
   '@types/node@26.6.11':
@@ -264,3 +284,5 @@ snapshots:
       '@typescript/typescript-win32-x64': 7.0.2
 
   undici-types@8.9.0: {}
+
+  yaml@2.9.1: {}

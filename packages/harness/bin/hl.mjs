@@ -1,3 +1,7 @@
 #!/usr/bin/env node
-// M0 entry placeholder. Real wiring lands in src/surfaces/cli + src/app.
-console.log("hl: scaffold ready (M0 implementation next)");
+import { main } from "../src/surfaces/cli/index.ts";
+
+main().catch((error) => {
+  console.error(`hl: ${error instanceof Error ? error.message : String(error)}`);
+  process.exitCode = 1;
+});

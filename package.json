@@ -8,9 +8,14 @@
   },
   "scripts": {
     "hl": "node packages/harness/bin/hl.mjs",
-    "check": "tsc --noEmit"
+    "check": "tsc --noEmit",
+    "test": "node --test tests/e2e/m0.test.ts tests/e2e/cli.test.ts tests/contract/deepseek.test.ts"
   },
   "devDependencies": {
+    "@hl/agent-core": "workspace:*",
+    "@hl/ai": "workspace:*",
+    "@hl/harness": "workspace:*",
+    "@hl/tui": "workspace:*",
     "@types/node": "^26.6.11",
     "typescript": "^7.0.2"
   }

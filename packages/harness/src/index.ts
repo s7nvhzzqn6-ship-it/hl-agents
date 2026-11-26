@@ -1,1 +1,11 @@
-export {};
+export { loadConfig, ConfigError } from "./config/index.ts";
+export type { AppConfig } from "./config/index.ts";
+export { createHarness, ensureWorkspace } from "./app/index.ts";
+export type { Harness, HarnessOptions } from "./app/index.ts";
+export {
+  createBashTool,
+  createEditTool,
+  createReadTool,
+  createWriteTool,
+} from "./tools/index.ts";
+export { fail, InputError, PathFailure } from "./tools/index.ts";

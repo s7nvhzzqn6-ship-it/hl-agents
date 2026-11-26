@@ -4,7 +4,19 @@
 
 ## 现状
 
-**Phase 0 · M0 起步。** 技术栈 TypeScript（Node 22+），首个模型 DeepSeek。四个包的骨架已就位，`hl` 入口可运行（当前是占位输出）；下一步实现配置、DeepSeek 与 4 个工具。
+**Phase 0 · M0 已跑通。** 技术栈 TypeScript（Node 22+），首个模型 DeepSeek。`hl` 可启动，能通过 read / write / edit / bash 完成文件任务；7 个测试（含 CLI 端到端）通过。
+
+## 快速开始
+
+~~~bash
+pnpm install
+mkdir -p .hl
+cp config.example.yaml .hl/config.yaml
+export DEEPSEEK_API_KEY=sk-...
+pnpm hl
+~~~
+
+默认关闭 bash，启动时会询问；也可以直接 `hl --allow-bash`。工作区由配置里的 `workspace` 决定，工具只能在这个目录内读写。
 
 ## 架构主张
 
@@ -82,6 +94,6 @@ M0 入口：`pnpm hl` 或 `node packages/harness/bin/hl.mjs`；`pnpm link --glob
 
 ## 下一步
 
-1. 按 [MVP.md](docs/MVP.md) 从 M0 开始：配置 DeepSeek key → hl 进终端 → 让它写一个文件 → 读回来。
+1. 用真实 DeepSeek key 手工冒烟：hl → 写文件 → 读回 → bash。
 2. M1 接外部 MCP server；M2 补会话持久化与回放。
 3. 其余待定项（通知通道、日历源、向量检索等）见 [DECISIONS.md](docs/DECISIONS.md)。
