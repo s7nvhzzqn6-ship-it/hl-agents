@@ -48,6 +48,16 @@ scheduler:                        # 详见 TIMER.md
   worker_pool_size: 2
   catch_up_on_wake: true
 
+mcp:
+  serve:
+    transport: stdio
+    expose: [time_now, reminder_create, reminder_list]
+  servers:
+    demo:
+      command: node
+      args: ["./dist/surfaces/mcp/index.js"]
+      timeout_ms: 30000
+
 defaults:
   model:
     provider: deepseek

@@ -2,6 +2,7 @@
 
 > 每个阶段独立可用；验收标准先于实现确定。依赖关系见文末。
 > 技术栈：Node 22+ / TypeScript strict / pnpm / vitest / tsup / zod。
+> 施工顺序按 [MVP.md](MVP.md) 的 M0–M5 纵切推进；本文是能力地图，不是时间顺序。
 
 ## P0 · 单体运行时（地基）
 

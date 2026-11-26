@@ -142,6 +142,20 @@ interface McpManager {
 - 单次调用超时 30s，超时标记 degraded，但不断开整个 server。
 - 结果超限先截断并标注 truncated，由模型决定是否再取。
 
+### 5.1 MCP Server（入站）
+
+~~~ts
+interface McpServerSurface {
+  start(opts: { transport: "stdio" | "http"; port?: number }): Promise<void>
+  expose(tools: Tool[], opts?: { allow?: string[]; deny?: string[] }): void
+  stop(): Promise<void>
+}
+~~~
+
+- 导出的是同一份 Tool 定义，不另写一套语义。
+- stdio 模式下 stdout 只允许 JSON-RPC，日志必须走 stderr。
+- 默认只导出只读工具；写与 destructive 需显式 allowlist。
+
 ## 6. Agent（单体运行时）
 
 ~~~ts

@@ -1,7 +1,7 @@
 # 架构总览
 
 > 状态：Phase 0 设计稿。实现栈未定，本文与语言无关。
-> 相关：[ORGANIZATION.md](ORGANIZATION.md)（组织与通信）、[BLUEPRINT.md](BLUEPRINT.md)（工程蓝图）、[DOMAIN.md](DOMAIN.md)（实体与时间语义）、[INTERFACES.md](INTERFACES.md)（契约）。
+> 相关：[ORGANIZATION.md](ORGANIZATION.md)（组织与通信）、[BLUEPRINT.md](BLUEPRINT.md)（工程蓝图）、[DOMAIN.md](DOMAIN.md)（实体与时间语义）、[INTERFACES.md](INTERFACES.md)（契约）、[MCP.md](MCP.md)（双向 MCP）。
 
 ## 1. 定位
 
@@ -102,6 +102,7 @@ hl-agents 是一个个人助手 Harness —— 让助手跑起来的那层底座
 | 层 | 模块 | 职责 | 明确不负责 |
 |---|---|---|---|
 | 入口 | Surface（CLI / REPL / Daemon / Webhook / IM） | 接收输入、流式渲染、处理中断与确认 | 不拼上下文、不调模型、不执行工具 |
+| 入口 | MCP Server | 以 stdio / HTTP 暴露工具与会话，复用同一份 Tool 定义 | 不做业务编排 |
 | 入口 | Gateway | 事件归一化、会话解析、去重、并发回合排队 | 不理解业务语义 |
 | 组织 | Org Registry | 角色定义、汇报线、能力与工具清单、模型档位 | 不执行任务 |
 | 组织 | Config Resolver | 分层配置合并、授权校验、版本与回滚 | 不决定角色编制 |
@@ -219,6 +220,7 @@ on work_item.assigned(brief):
 | 单次 | hl ask "..." | 一次 Turn，输出后退出 |
 | 交互 | hl | REPL，支持中途确认与打断 |
 | 常驻 | hl daemon | 调度器 + webhook 监听 + 通知，产生无人值守 Turn |
+| MCP | hl mcp serve | 以 stdio / HTTP 暴露工具与会话，供其他 agent 调用 |
 | 服务 | hl serve（后置） | HTTP / WebSocket，供未来 UI 使用 |
 
 四者共用同一个 Core；daemon 只是多了一个 Trigger 源。无人值守 Turn 的授权面必须显式配置，不能因为"上次允许过"就默认允许。

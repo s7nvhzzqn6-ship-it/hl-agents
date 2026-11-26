@@ -32,6 +32,7 @@
 |---|---|
 | [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) | 系统全景、两类循环、模块边界、运行时形态、安全与可观测性 |
 | [docs/ORGANIZATION.md](docs/ORGANIZATION.md) | 角色目录、委派契约、消息协议、任务状态机、治理与反模式 |
+| [docs/MCP.md](docs/MCP.md) | 双向 MCP：入站 server、出站 client、工具映射与安全 |
 | [docs/GROK_BOT.md](docs/GROK_BOT.md) | 参考 Grok Bot 的取舍：持久代理、共享工作区、送达确认 |
 | [docs/CONFIG.md](docs/CONFIG.md) | 角色级技能 / 工具 / 模型配置：默认值、合并规则、修改与回滚 |
 | [docs/PROVIDERS.md](docs/PROVIDERS.md) | 供应商插件：注册机制、档位映射、DeepSeek 适配 |
@@ -40,10 +41,11 @@
 | [docs/BLUEPRINT.md](docs/BLUEPRINT.md) | 工程蓝图：分层、目录、依赖规则、端到端走查、测试策略 |
 | [docs/DOMAIN.md](docs/DOMAIN.md) | 实体定义与四层时间语义（inbox / scheduled / due / remind） |
 | [docs/INTERFACES.md](docs/INTERFACES.md) | Provider / Tool / Agent / TaskBoard / Mailbox / MCP / Scheduler / Memory / Policy |
-| [docs/ROADMAP.md](docs/ROADMAP.md) | P0–P5 分阶段落地与验收标准 |
+| [docs/ROADMAP.md](docs/ROADMAP.md) | P0–P5 能力地图与验收标准 |
+| [docs/MVP.md](docs/MVP.md) | M0–M5 纵切施工顺序：每轮可运行、可演示 |
 | [docs/DECISIONS.md](docs/DECISIONS.md) | 已定决策、依据与待定问题 |
 
-建议阅读顺序：ARCHITECTURE → ORGANIZATION → BLUEPRINT → DOMAIN → INTERFACES。
+建议阅读顺序：ARCHITECTURE → ORGANIZATION → MCP → MVP → BLUEPRINT → DOMAIN → INTERFACES。
 
 ## 目录
 
@@ -57,6 +59,6 @@ hl-agents/
 
 ## 下一步
 
-1. 按 [BLUEPRINT.md](docs/BLUEPRINT.md) 10.6 开始 P0：脚手架 → contracts → eventlog → DeepSeek 适配 → 工具注册表 → runtime → CLI。
-2. P0 跑通后再进 P1 组织层——先证明单个循环是对的，再让它复制成组织。
+1. 按 [MVP.md](docs/MVP.md) 从 M0 开始：脚手架 + 3 个工具 + stdio MCP server，用 Inspector 验证。
+2. M1 接出站 MCP 与 ToolRegistry；M2 接 DeepSeek 跑通最小 agent。
 3. 其余待定项（通知通道、日历源、向量检索等）见 [DECISIONS.md](docs/DECISIONS.md)。

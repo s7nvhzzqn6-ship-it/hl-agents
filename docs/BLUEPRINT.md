@@ -82,6 +82,7 @@ tests/
 | org/mailbox | Mailbox | 至少一次 + 幂等 |
 | org/governor | Governor | 上限强制、预算分摊 |
 | surfaces/* | Surface | 只做 IO 与确认交互 |
+| surfaces/mcp | McpServerSurface | 工具导出、stdio/HTTP、协议生命周期 |
 | app | 无（组装） | 装配依赖，不含业务逻辑 |
 
 ## 4. 依赖图
@@ -135,6 +136,7 @@ surfaces ──► org ──► core ──► capabilities ──► integrati
 ## 7. 构建顺序
 
 ~~~text
+M0: contracts/tool → tools(time, reminder) → surfaces/mcp → app/mcp-serve
 P0: contracts → state/eventlog → providers/openai-compat + deepseek → tool-registry → runtime → cli → app
 P1: org/{registry,board,mailbox,artifacts,governor,config} → skill-registry
 P2: state/store(全量) → scheduler → notify → daemon
@@ -144,6 +146,7 @@ P5: 技能编写/沉淀 → 链式触发 → 指标
 ~~~
 
 每一步都以"接口先冻结、实现后补"推进；契约变更需要同步更新 INTERFACES 与契约测试。
+完整的纵切与验收标准见 [MVP.md](MVP.md)。
 
 ## 8. 架构红线
 
@@ -205,7 +208,7 @@ src/
   capabilities/       tool-registry/ skill-registry/ memory/ scheduler/ executor/ policy/
   core/               runtime/ context/
   org/                registry/ board/ mailbox/ artifacts/ governor/ config/
-  surfaces/           cli/ repl/ daemon/ webhook/
+  surfaces/           cli/ repl/ daemon/ webhook/ mcp/
   app/                main.ts（唯一组合根）
 ~~~
 

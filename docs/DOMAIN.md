@@ -385,4 +385,4 @@ AuditEvent: { id, ts, actor: user | role:<id>, action, target, args_hash, result
 
 - 本地 id 用 ULID（可排序、无中心）。
 - 外部引用：external_ref = { system, id, url? }。
-- 产物引用：artifact://<task_id>/<name>。
+- 产物引用：artifact://{task_id}/{name}。
