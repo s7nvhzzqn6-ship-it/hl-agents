@@ -98,10 +98,23 @@ export interface ConversationSnapshot {
   nextBefore?: string;
 }
 
+/** 全局设置（左下角入口）：模型池 + 默认模型 + 基本信息 */
 export interface SettingsView {
+  models: string[];
   model: string;
   provider: string;
+  maxSteps: number;
+  maxToolCalls: number;
+  context: "auto-summary";
+}
+
+/** 每 Bot 设置（右键 Bot 卡片）：名字、工作目录、选用模型 */
+export interface BotSettingsView {
+  botId: string;
+  name: string;
   workspace: string;
+  model: string;
+  models: string[];
   maxSteps: number;
   maxToolCalls: number;
   context: "auto-summary";

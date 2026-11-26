@@ -5,6 +5,7 @@ import { createHarness } from "@hl/harness";
 import type { AppConfig } from "@hl/harness";
 import type {
   BotDetail,
+  BotSettingsView,
   BotSummary,
   ConversationMeta,
   ConversationSnapshot,
@@ -16,10 +17,14 @@ import type {
 } from "./protocol.ts";
 import { messagesChars, planCompaction, summarizeHistory } from "./compact.ts";
 import {
+  BotSettingsStore,
   normalizeModel,
+  normalizeModelList,
+  normalizeName,
   resolveWorkspace,
   SettingsStore,
-  type WebSettings,
+  type BotSettings,
+  type GlobalSettings,
 } from "./settings.ts";
 import { ConversationStore, type ConversationRecord } from "./store.ts";
 
@@ -54,6 +59,8 @@ interface ManagerOptions {
 
 interface ConversationState {
   record: ConversationRecord;
+  profile: BotSettings;
+  botSettings: BotSettingsStore;
   runtime: AgentRuntime;
   activeController: AbortController | null;
   activeTurnId: string | null;
@@ -78,8 +85,9 @@ export class BotManager {
   private readonly maxContextChars: number;
   private readonly compactAt: number;
   private readonly keepChars: number;
+  /** 全局模型池（左下角设置维护）；各 Bot 从池中选用 */
+  private models: string[];
   private model: string;
-  private workspace: string;
 
   constructor(options: ManagerOptions) {
     this.config = options.config;
@@ -89,8 +97,8 @@ export class BotManager {
     this.settings = options.settings;
     this.epoch = options.epoch;
     this.logger = options.logger;
+    this.models = [options.config.model];
     this.model = options.config.model;
-    this.workspace = options.config.workspace;
     this.maxContextChars = options.config.maxContextChars ?? 200_000;
     this.compactAt = Math.floor(this.maxContextChars * 0.7);
     this.keepChars = Math.floor(this.maxContextChars * 0.35);
@@ -104,16 +112,16 @@ export class BotManager {
   }
 
   async init(): Promise<void> {
-    const saved = await this.settings.load(this.config.model, this.config.workspace);
-    this.model = normalizeModel(saved.model, this.config.model);
-    this.workspace = saved.workspace;
+    const saved = await this.settings.load(this.config.model);
+    this.models = saved.models;
+    this.model = saved.model;
     this.metaHarness.runtime.setModel(this.model);
     await this.ensureState(DEFAULT_BOT_ID);
   }
 
-  private createRuntime(botId: string): AgentRuntime {
+  private createRuntime(botId: string, workspace: string, model: string): AgentRuntime {
     const harness = createHarness({
-      config: { ...this.config, workspace: this.workspace },
+      config: { ...this.config, workspace },
       provider: this.provider,
       allowBash: this.allowBash,
       surface: "web",
@@ -121,7 +129,7 @@ export class BotManager {
         ? (event) => this.logger?.({ ...event, botId })
         : undefined,
     });
-    harness.runtime.setModel(this.model);
+    harness.runtime.setModel(model);
     return harness.runtime;
   }
 
@@ -158,11 +166,19 @@ export class BotManager {
     }
     if (changed) await this.store.save(record);
 
-    const runtime = this.createRuntime(botId);
+    const botSettings = new BotSettingsStore(this.store.root, botId);
+    const profile = await botSettings.load({
+      name: "hl",
+      workspace: this.config.workspace,
+      model: this.model,
+    });
+    const runtime = this.createRuntime(botId, profile.workspace, profile.model);
     runtime.restoreMessages(record.messages);
     runtime.setContextSummary(record.summary);
     const state: ConversationState = {
       record,
+      profile,
+      botSettings,
       runtime,
       activeController: null,
       activeTurnId: null,
@@ -207,7 +223,7 @@ export class BotManager {
     const active = state?.record.turns.find((turn) => turn.status === "running");
     return {
       id: DEFAULT_BOT_ID,
-      name: "hl",
+      name: state?.profile.name ?? "hl",
       alias: "main",
       kind: "main",
       roleId: "principal",
@@ -223,10 +239,11 @@ export class BotManager {
   }
 
   botDetail(): BotDetail {
+    const state = this.states.get(DEFAULT_BOT_ID);
     return {
       ...this.botSummary(),
-      model: this.model,
-      workspace: this.workspace,
+      model: state?.profile.model ?? this.model,
+      workspace: state?.profile.workspace ?? this.config.workspace,
       configPath: this.config.configPath,
       trust: "owner",
       tools: this.metaHarness.registry.list().map((tool) => ({
@@ -255,32 +272,104 @@ export class BotManager {
     };
   }
 
+  /** 全局设置视图（左下角入口）：模型池 + 基本信息 */
   settingsView(): SettingsView {
     return {
+      models: this.models,
       model: this.model,
       provider: this.provider.id,
-      workspace: this.workspace,
       maxSteps: this.config.maxSteps,
       maxToolCalls: this.config.maxToolCalls,
       context: "auto-summary",
     };
   }
 
-  async updateSettings(input: { model?: unknown; workspace?: unknown }): Promise<SettingsView> {
+  /** 每 Bot 设置视图（右键 Bot 卡片） */
+  botSettingsView(botId: string): BotSettingsView {
+    const state = this.states.get(botId);
+    if (!state) throw new HttpError(404, "BOT_NOT_FOUND", "bot not found");
+    return {
+      botId,
+      name: state.profile.name,
+      workspace: state.profile.workspace,
+      model: state.profile.model,
+      models: this.models,
+      maxSteps: this.config.maxSteps,
+      maxToolCalls: this.config.maxToolCalls,
+      context: "auto-summary",
+    };
+  }
+
+  /** 全局设置：管理模型池与默认模型 */
+  async updateSettings(input: { models?: unknown; model?: unknown }): Promise<SettingsView> {
+    let nextModels = this.models;
     let nextModel = this.model;
+    if (input.models !== undefined) {
+      nextModels = normalizeModelList(input.models, this.models);
+    }
     if (input.model !== undefined) {
-      if (
-        typeof input.model !== "string" ||
-        !input.model.trim() ||
-        input.model.trim().length > 120
-      ) {
+      if (typeof input.model !== "string" || !input.model.trim() || input.model.trim().length > 120) {
         throw new HttpError(422, "INVALID_INPUT", "model must be a non-empty string");
       }
       nextModel = input.model.trim();
+      if (!nextModels.includes(nextModel)) nextModels = [nextModel, ...nextModels];
+    } else if (!nextModels.includes(nextModel)) {
+      nextModel = nextModels[0] ?? this.model;
     }
 
-    let nextWorkspace = this.workspace;
+    const modelChanged = nextModel !== this.model;
+    const previousModel = this.model;
+    this.models = nextModels;
+    this.model = nextModel;
+    this.metaHarness.runtime.setModel(this.model);
+    if (modelChanged) {
+      for (const state of this.states.values()) {
+        // 未单独配置模型的 Bot 跟随全局默认模型
+        if (state.profile.model !== previousModel) continue;
+        state.profile.model = nextModel;
+        state.runtime.setModel(nextModel);
+        await state.botSettings.save(state.profile).catch(() => undefined);
+      }
+    }
+
+    const settings: GlobalSettings = {
+      schemaVersion: 1,
+      models: this.models,
+      model: this.model,
+    };
+    await this.settings.save(settings);
+    return this.settingsView();
+  }
+
+  /** 每 Bot 设置：名字、工作目录、选用模型 */
+  async updateBotSettings(
+    botId: string,
+    input: { name?: unknown; workspace?: unknown; model?: unknown },
+  ): Promise<BotSettingsView> {
+    const state = await this.ensureState(botId);
+    const profile = { ...state.profile };
+
+    if (input.name !== undefined) {
+      if (typeof input.name !== "string" || !input.name.trim() || input.name.trim().length > 40) {
+        throw new HttpError(422, "INVALID_INPUT", "name must be a non-empty string");
+      }
+      profile.name = normalizeName(input.name, profile.name);
+    }
+
+    if (input.model !== undefined) {
+      if (typeof input.model !== "string" || !input.model.trim() || input.model.trim().length > 120) {
+        throw new HttpError(422, "INVALID_INPUT", "model must be a non-empty string");
+      }
+      const model = input.model.trim();
+      if (!this.models.includes(model)) {
+        throw new HttpError(422, "INVALID_INPUT", "model is not in the configured models");
+      }
+      profile.model = model;
+    }
+
+    let workspaceChanged = false;
     if (input.workspace !== undefined) {
+      let nextWorkspace: string;
       try {
         nextWorkspace = await resolveWorkspace(input.workspace);
       } catch (error) {
@@ -290,35 +379,38 @@ export class BotManager {
           error instanceof Error ? error.message : "invalid workspace",
         );
       }
-    }
-
-    const workspaceChanged = nextWorkspace !== this.workspace;
-    if (workspaceChanged && this.findActiveTurn()) {
-      throw new HttpError(409, "TURN_BUSY", "cannot change workspace while a turn is running");
-    }
-
-    this.model = nextModel;
-    this.workspace = nextWorkspace;
-    this.metaHarness.runtime.setModel(this.model);
-    for (const [botId, state] of this.states) {
-      if (workspaceChanged) {
-        const messages = state.record.messages;
-        const summary = state.record.summary;
-        state.runtime = this.createRuntime(botId);
-        state.runtime.restoreMessages(messages);
-        state.runtime.setContextSummary(summary);
-      } else {
-        state.runtime.setModel(this.model);
+      workspaceChanged = nextWorkspace !== profile.workspace;
+      if (workspaceChanged && state.record.turns.some((turn) => turn.status === "running")) {
+        throw new HttpError(409, "TURN_BUSY", "cannot change workspace while a turn is running");
       }
+      profile.workspace = nextWorkspace;
     }
 
-    const settings: WebSettings = {
-      schemaVersion: 1,
-      model: this.model,
-      workspace: this.workspace,
-    };
-    await this.settings.save(settings);
-    return this.settingsView();
+    const nameChanged = profile.name !== state.profile.name;
+    const modelChanged = profile.model !== state.profile.model;
+    state.profile = profile;
+    if (workspaceChanged) {
+      const messages = state.record.messages;
+      const summary = state.record.summary;
+      state.runtime = this.createRuntime(botId, profile.workspace, profile.model);
+      state.runtime.restoreMessages(messages);
+      state.runtime.setContextSummary(summary);
+    } else if (modelChanged) {
+      state.runtime.setModel(profile.model);
+    }
+    await state.botSettings.save(profile);
+
+    if (nameChanged) {
+      this.broadcast(state, (seq) => ({
+        type: "conversation",
+        conversation: this.metaOf(state),
+        activeTurn: state.record.turns.find((turn) => turn.status === "running") ?? null,
+        lastSeq: state.seq,
+        epoch: this.epoch,
+        seq,
+      }));
+    }
+    return this.botSettingsView(botId);
   }
 
   async snapshot(botId: string, limit = 50, before?: string): Promise<ConversationSnapshot> {

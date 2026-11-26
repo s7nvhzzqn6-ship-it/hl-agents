@@ -502,28 +502,68 @@ test("web: model and workspace settings update and survive restart", async () =>
     const cookie = await authCookie(server);
     const headers = { "Content-Type": "application/json", Cookie: cookie };
     const initial = (await (await fetch(server.url + "/api/settings", { headers })).json()) as {
+      models: string[];
       model: string;
       provider: string;
       context: string;
-      workspace: string;
     };
+    assert.deepEqual(initial.models, ["fake"]);
     assert.equal(initial.model, "fake");
     assert.equal(initial.provider, "fake");
     assert.equal(initial.context, "auto-summary");
-    assert.equal(initial.workspace, workspace);
 
+    // 全局设置：维护模型池与默认模型
     const updated = await fetch(server.url + "/api/settings", {
       method: "PATCH",
       headers,
-      body: JSON.stringify({ model: "fake-next", workspace: altWorkspace }),
+      body: JSON.stringify({ models: ["fake", "fake-next"] }),
     });
     assert.equal(updated.status, 200);
-    const updatedBody = (await updated.json()) as { model: string; workspace: string };
-    assert.equal(updatedBody.model, "fake-next");
-    assert.equal(updatedBody.workspace, altWorkspace);
+    const updatedBody = (await updated.json()) as { models: string[]; model: string };
+    assert.deepEqual(updatedBody.models, ["fake", "fake-next"]);
+    assert.equal(updatedBody.model, "fake");
+
+    // Bot 专属设置：名字、目录、从池中选模型
+    const botSettings = await fetch(server.url + BOT + "/settings", { headers });
+    assert.equal(botSettings.status, 200);
+    const botView = (await botSettings.json()) as {
+      name: string;
+      workspace: string;
+      model: string;
+      models: string[];
+    };
+    assert.equal(botView.name, "hl");
+    assert.equal(botView.workspace, workspace);
+    assert.equal(botView.model, "fake");
+    assert.deepEqual(botView.models, ["fake", "fake-next"]);
+
+    const botPatched = await fetch(server.url + BOT + "/settings", {
+      method: "PATCH",
+      headers,
+      body: JSON.stringify({ name: "小助手", workspace: altWorkspace, model: "fake-next" }),
+    });
+    assert.equal(botPatched.status, 200);
+    const botPatchedBody = (await botPatched.json()) as {
+      name: string;
+      workspace: string;
+      model: string;
+    };
+    assert.equal(botPatchedBody.name, "小助手");
+    assert.equal(botPatchedBody.workspace, altWorkspace);
+    assert.equal(botPatchedBody.model, "fake-next");
+
+    // 不在模型池里的模型会被拒绝
+    const badModel = await fetch(server.url + BOT + "/settings", {
+      method: "PATCH",
+      headers,
+      body: JSON.stringify({ model: "not-in-pool" }),
+    });
+    assert.equal(badModel.status, 422);
+
     const botDetail = (await (
       await fetch(server.url + "/api/bots/main", { headers })
-    ).json()) as { workspace: string; model: string };
+    ).json()) as { name: string; workspace: string; model: string };
+    assert.equal(botDetail.name, "小助手");
     assert.equal(botDetail.workspace, altWorkspace);
     assert.equal(botDetail.model, "fake-next");
 
@@ -538,7 +578,8 @@ test("web: model and workspace settings update and survive restart", async () =>
     const meta = (await (await fetch(server.url + "/api/meta", { headers })).json()) as {
       model: string;
     };
-    assert.equal(meta.model, "fake-next");
+    // 全局默认模型不变，Bot 用自己选的 fake-next 跑 Turn
+    assert.equal(meta.model, "fake");
 
     const invalid = await fetch(server.url + "/api/settings", {
       method: "PATCH",
@@ -547,7 +588,7 @@ test("web: model and workspace settings update and survive restart", async () =>
     });
     assert.equal(invalid.status, 422);
 
-    const invalidWorkspace = await fetch(server.url + "/api/settings", {
+    const invalidWorkspace = await fetch(server.url + BOT + "/settings", {
       method: "PATCH",
       headers,
       body: JSON.stringify({ workspace: path.join(workspace, "missing") }),
@@ -558,11 +599,17 @@ test("web: model and workspace settings update and survive restart", async () =>
     server = null;
     server = await start(workspace, dataDir, new FakeProvider([]));
     const restored = (await (await fetch(server.url + "/api/settings", { headers })).json()) as {
+      models: string[];
       model: string;
-      workspace: string;
     };
-    assert.equal(restored.model, "fake-next");
-    assert.equal(restored.workspace, altWorkspace);
+    assert.deepEqual(restored.models, ["fake", "fake-next"]);
+    assert.equal(restored.model, "fake");
+    const restoredBot = (await (
+      await fetch(server.url + BOT + "/settings", { headers })
+    ).json()) as { name: string; workspace: string; model: string };
+    assert.equal(restoredBot.name, "小助手");
+    assert.equal(restoredBot.workspace, altWorkspace);
+    assert.equal(restoredBot.model, "fake-next");
   } finally {
     await server?.close().catch(() => undefined);
     await rm(workspace, { recursive: true, force: true });

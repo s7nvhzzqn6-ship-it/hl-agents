@@ -3,6 +3,7 @@ import ReactMarkdown from "react-markdown";
 import rehypeHighlight from "rehype-highlight";
 import remarkGfm from "remark-gfm";
 import type {
+  BotSettingsView,
   BotSummary,
   ConversationSnapshot,
   ServerEvent,
@@ -25,11 +26,13 @@ import {
   LockIcon,
   LogOutIcon,
   MenuIcon,
-  MessageSquareIcon,
+  PanelLeftCloseIcon,
+  PanelLeftOpenIcon,
   SettingsIcon,
   SparkleIcon,
   StopIcon,
   TerminalIcon,
+  TrashIcon,
   WrenchIcon,
   XIcon,
 } from "./icons.tsx";
@@ -52,12 +55,9 @@ export function App() {
   const [connection, setConnection] = useState<Connection>("connecting");
   const [pinned, setPinned] = useState(true);
   const [drawerOpen, setDrawerOpen] = useState(false);
+  const [collapsed, setCollapsed] = useState(false);
   const [settingsOpen, setSettingsOpen] = useState(false);
-  const [settings, setSettings] = useState<SettingsView | null>(null);
-  const [modelDraft, setModelDraft] = useState("");
-  const [workspaceDraft, setWorkspaceDraft] = useState("");
-  const [savingSettings, setSavingSettings] = useState(false);
-  const [settingsError, setSettingsError] = useState<string | null>(null);
+  const [botSettingsId, setBotSettingsId] = useState<string | null>(null);
   const pendingRef = useRef<PendingSend | null>(null);
   const lastSeqRef = useRef(0);
   const epochRef = useRef("");
@@ -346,42 +346,32 @@ export function App() {
     }
   }
 
-  async function openSettings(): Promise<void> {
+  function openSettings(): void {
     setDrawerOpen(false);
     setSettingsOpen(true);
-    setSettingsError(null);
-    setModelDraft(meta?.model ?? "");
-    try {
-      const view = await api.settings();
-      setSettings(view);
-      setModelDraft(view.model);
-      setWorkspaceDraft(view.workspace);
-    } catch (caught) {
-      setSettingsError(caught instanceof Error ? caught.message : String(caught));
-    }
   }
 
-  async function saveSettings(patch: { model?: string; workspace?: string }): Promise<void> {
-    if (savingSettings) return;
-    setSavingSettings(true);
-    setSettingsError(null);
-    try {
-      const updated = await api.updateSettings(patch);
-      setSettings(updated);
-      setModelDraft(updated.model);
-      setWorkspaceDraft(updated.workspace);
-      setMeta((current) => (current ? { ...current, model: updated.model } : current));
-    } catch (caught) {
-      setSettingsError(caught instanceof Error ? caught.message : String(caught));
-    } finally {
-      setSavingSettings(false);
-    }
+  function openBotSettings(botId: string): void {
+    setDrawerOpen(false);
+    setBotSettingsId(botId);
   }
+
+  /** 设置保存后刷新 Bot 列表与 meta 中的默认模型 */
+  const refreshAfterSettings = useCallback(async () => {
+    try {
+      const [nextMeta, nextBots] = await Promise.all([api.meta(), api.bots()]);
+      setMeta(nextMeta);
+      setBots(nextBots);
+    } catch {
+      // 设置弹窗内已展示错误；这里静默刷新
+    }
+  }, []);
 
   async function logout(): Promise<void> {
     await api.logout().catch(() => undefined);
     setAuthRequired(true);
     setSettingsOpen(false);
+    setBotSettingsId(null);
   }
 
   if (authRequired) {
@@ -400,6 +390,8 @@ export function App() {
   }
 
   const bot = bots[0];
+  // 收缩仅作用于桌面侧栏；移动端抽屉打开时始终展开
+  const rail = collapsed && !drawerOpen;
   const turns = snapshot?.turns ?? [];
 
   return (
@@ -415,128 +407,152 @@ export function App() {
 
       <aside
         className={
-          "fixed inset-y-0 left-0 z-40 flex w-[286px] shrink-0 flex-col border-r border-white/[0.06] bg-[#0a0b0f]/95 backdrop-blur-2xl transition-transform duration-300 ease-out md:static md:z-auto md:translate-x-0 md:bg-[#0a0b0f]/70 " +
+          "fixed inset-y-0 left-0 z-40 flex w-[286px] shrink-0 flex-col border-r border-white/[0.06] bg-[#0a0b0f]/95 backdrop-blur-2xl transition-all duration-300 ease-out md:static md:z-auto md:translate-x-0 md:bg-[#0a0b0f]/70 " +
+          (rail ? "md:w-[60px]" : "md:w-[286px]") +
+          " " +
           (drawerOpen ? "translate-x-0 shadow-2xl" : "-translate-x-full")
         }
       >
-        <div className="flex items-center gap-3 px-4 pb-4 pt-5">
-          <div className="bot-orb flex h-9 w-9 items-center justify-center rounded-xl text-[11px] font-semibold">
-            hl
-          </div>
-          <div className="min-w-0 flex-1">
-            <div className="text-[13px] font-semibold tracking-tight">hl</div>
-            <div className="text-[10px] tracking-[0.16em] text-zinc-600">AGENT WORKSPACE</div>
-          </div>
+        <div className="flex items-center gap-2 px-3 pb-4 pt-5">
+          {!rail ? (
+            <span className="min-w-0 flex-1 truncate text-[10px] font-medium tracking-[0.18em] text-zinc-600">
+              BOTS
+            </span>
+          ) : null}
+          <button
+            type="button"
+            onClick={() => setCollapsed(!collapsed)}
+            className="hidden h-8 w-8 shrink-0 items-center justify-center rounded-lg text-zinc-500 hover:bg-white/[0.06] hover:text-zinc-200 md:flex"
+            aria-label={collapsed ? "展开侧栏" : "收起侧栏"}
+          >
+            {collapsed ? <PanelLeftOpenIcon size={16} /> : <PanelLeftCloseIcon size={16} />}
+          </button>
           <button
             type="button"
             onClick={() => setDrawerOpen(false)}
-            className="flex h-8 w-8 items-center justify-center rounded-lg text-zinc-500 hover:bg-white/[0.06] hover:text-zinc-200 md:hidden"
+            className="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg text-zinc-500 hover:bg-white/[0.06] hover:text-zinc-200 md:hidden"
             aria-label="关闭侧栏"
           >
             <XIcon size={16} />
           </button>
         </div>
 
-        <div className="px-3">
-          <div className="mb-2 flex items-center justify-between px-2">
-            <span className="text-[10px] font-medium tracking-[0.18em] text-zinc-600">BOTS</span>
-            <span className="rounded-full border border-white/[0.06] bg-white/[0.03] px-1.5 py-0.5 text-[9px] text-zinc-500">
-              {bots.length}
-            </span>
-          </div>
-          {bots.map((item) => (
-            <div
-              key={item.id}
-              aria-current={item.kind === "main" ? "true" : undefined}
-              className="relative overflow-hidden rounded-2xl border border-white/[0.08] bg-white/[0.035] p-3 shadow-[inset_0_1px_0_rgba(255,255,255,0.04)]"
-            >
-              <span className="absolute inset-y-4 left-0 w-px bg-gradient-to-b from-violet-400/80 via-cyan-300/60 to-transparent" />
-              <div className="flex items-center gap-2.5">
-                <div className="relative">
-                  <div className="bot-orb flex h-8 w-8 items-center justify-center rounded-full text-[10px] font-semibold">
-                    {initials(item.name)}
-                  </div>
-                  <span
-                    className={
-                      "absolute -bottom-0.5 -right-0.5 h-2.5 w-2.5 rounded-full ring-2 ring-[#0a0b0f] " +
-                      runtimeDot(item.runtime)
-                    }
-                  />
-                </div>
-                <div className="min-w-0 flex-1">
-                  <div className="flex items-center gap-1.5">
-                    <span className="truncate text-[13px] font-medium">{item.name}</span>
-                    <span className="rounded border border-white/[0.06] px-1 py-px text-[8px] uppercase tracking-wider text-zinc-600">
-                      {item.kind}
-                    </span>
-                  </div>
-                  <div className="truncate text-[10px] text-zinc-500">
-                    {statusLabel(item.runtime)} · {item.purpose ?? item.roleId}
-                  </div>
-                </div>
-              </div>
-              <div className="mt-3 flex items-center gap-2 text-[9px] text-zinc-600">
-                <span className="flex items-center gap-1">
-                  最近活跃 {formatRelativeTime(item.lastActiveAt)}
-                </span>
-                {item.unread > 0 ? (
-                  <span className="ml-auto rounded-full bg-cyan-400/10 px-1.5 py-0.5 text-cyan-300">
-                    {item.unread} 未读
-                  </span>
-                ) : null}
-              </div>
-            </div>
-          ))}
-        </div>
-
-        <div className="mt-5 flex min-h-0 flex-1 flex-col px-3">
-          <div className="mb-2 px-2 text-[10px] font-medium tracking-[0.18em] text-zinc-600">
-            THREAD
-          </div>
-          <div className="relative overflow-hidden rounded-2xl border border-white/[0.08] bg-white/[0.04] p-3">
-            <span className="absolute bottom-4 left-0 top-4 w-px bg-gradient-to-b from-cyan-300/70 to-transparent" />
-            <div className="flex items-start gap-2.5">
-              <span className="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg bg-white/[0.05] text-cyan-300/80">
-                <MessageSquareIcon size={15} />
+        <div className={"min-h-0 flex-1 overflow-y-auto " + (rail ? "px-2" : "px-3")}>
+          {!rail ? (
+            <div className="mb-2 flex items-center justify-between px-2">
+              <span className="text-[10px] font-medium tracking-[0.18em] text-zinc-600">
+                {bots.length} 个 Bot
               </span>
-              <div className="min-w-0 flex-1">
-                <div className="flex items-center gap-1.5">
-                  <span className="text-[12px] font-medium text-zinc-200">持续对话</span>
-                  <span className="h-1.5 w-1.5 rounded-full bg-emerald-400/80" />
+            </div>
+          ) : null}
+          {bots.map((item) =>
+            rail ? (
+              <button
+                key={item.id}
+                type="button"
+                title={item.name + " · " + statusLabel(item.runtime)}
+                onContextMenu={(event) => {
+                  event.preventDefault();
+                  openBotSettings(item.id);
+                }}
+                className="group relative mx-auto mb-2 flex h-9 w-9 items-center justify-center rounded-full"
+              >
+                <span className="bot-orb flex h-9 w-9 items-center justify-center rounded-full text-[10px] font-semibold">
+                  {initials(item.name)}
+                </span>
+                <span
+                  className={
+                    "absolute bottom-0 right-0 h-2.5 w-2.5 rounded-full ring-2 ring-[#0a0b0f] " +
+                    runtimeDot(item.runtime)
+                  }
+                />
+              </button>
+            ) : (
+              <div
+                key={item.id}
+                aria-current={item.kind === "main" ? "true" : undefined}
+                onContextMenu={(event) => {
+                  event.preventDefault();
+                  openBotSettings(item.id);
+                }}
+                className="group relative mb-2 overflow-hidden rounded-2xl border border-white/[0.08] bg-white/[0.035] p-3 shadow-[inset_0_1px_0_rgba(255,255,255,0.04)]"
+              >
+                <span className="absolute inset-y-4 left-0 w-px bg-gradient-to-b from-violet-400/80 via-cyan-300/60 to-transparent" />
+                <div className="flex items-center gap-2.5">
+                  <div className="relative shrink-0">
+                    <div className="bot-orb flex h-8 w-8 items-center justify-center rounded-full text-[10px] font-semibold">
+                      {initials(item.name)}
+                    </div>
+                    <span
+                      className={
+                        "absolute -bottom-0.5 -right-0.5 h-2.5 w-2.5 rounded-full ring-2 ring-[#0a0b0f] " +
+                        runtimeDot(item.runtime)
+                      }
+                    />
+                  </div>
+                  <div className="min-w-0 flex-1">
+                    <div className="flex items-center gap-1.5">
+                      <span className="truncate text-[13px] font-medium">{item.name}</span>
+                      <span className="rounded border border-white/[0.06] px-1 py-px text-[8px] uppercase tracking-wider text-zinc-600">
+                        {item.kind}
+                      </span>
+                    </div>
+                    <div className="truncate text-[10px] text-zinc-500">
+                      {statusLabel(item.runtime)} · {item.purpose ?? item.roleId}
+                    </div>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => openBotSettings(item.id)}
+                    className="flex h-6 w-6 shrink-0 items-center justify-center rounded-md text-zinc-600 opacity-0 transition hover:bg-white/[0.06] hover:text-zinc-300 group-hover:opacity-100"
+                    aria-label={"配置 " + item.name}
+                    title="Bot 配置（右键）"
+                  >
+                    <SettingsIcon size={12} />
+                  </button>
                 </div>
-                <p className="mt-1 text-[10px] leading-4 text-zinc-500">
-                  长期保留；上下文超限时自动摘要，不新建会话。
-                </p>
+                <div className="mt-3 flex items-center gap-2 text-[9px] text-zinc-600">
+                  <span className="flex items-center gap-1">
+                    最近活跃 {formatRelativeTime(item.lastActiveAt)}
+                  </span>
+                  {item.unread > 0 ? (
+                    <span className="ml-auto rounded-full bg-cyan-400/10 px-1.5 py-0.5 text-cyan-300">
+                      {item.unread} 未读
+                    </span>
+                  ) : null}
+                </div>
               </div>
-            </div>
-            <div className="mt-3 flex items-center justify-between rounded-lg border border-white/[0.05] bg-black/20 px-2 py-1.5 text-[9px] text-zinc-600">
-              <span>和 {bot.name} 的同一个线程</span>
-              <span>{turns.length} 轮</span>
-            </div>
-          </div>
-          <div className="mt-auto px-2 pb-1 pt-4 text-[9px] leading-4 text-zinc-600">
-            记忆由 Bot 自己维护；关闭页面不会中断这条线程。
-          </div>
+            ),
+          )}
         </div>
 
-        <div className="border-t border-white/[0.06] px-3 py-3">
-          <button
-            type="button"
-            onClick={() => void openSettings()}
-            className="flex w-full items-center gap-2.5 rounded-xl px-2 py-2 text-left transition hover:bg-white/[0.05]"
-          >
-            <span className="flex h-7 w-7 shrink-0 items-center justify-center rounded-lg border border-white/[0.06] bg-white/[0.03] text-zinc-500">
-              <SettingsIcon size={14} />
-            </span>
-            <span className="min-w-0 flex-1">
-              <span className="block truncate text-[11px] text-zinc-300">{meta.model}</span>
-              <span className="block text-[9px] text-zinc-600">模型与设置</span>
-            </span>
-            <span className="text-[9px] text-zinc-600">›</span>
-          </button>
-          <p className="mt-1 px-2 text-[9px] leading-4 text-zinc-600">
-            Prompt 与工具结果会发送给模型供应商
-          </p>
+        <div className="mt-auto border-t border-white/[0.06] px-3 py-3">
+          {rail ? (
+            <button
+              type="button"
+              onClick={openSettings}
+              className="mx-auto flex h-9 w-9 items-center justify-center rounded-xl border border-white/[0.06] bg-white/[0.03] text-zinc-400 transition hover:bg-white/[0.06] hover:text-zinc-200"
+              aria-label="全局设置"
+              title="全局设置"
+            >
+              <SettingsIcon size={15} />
+            </button>
+          ) : (
+            <button
+              type="button"
+              onClick={openSettings}
+              className="flex w-full items-center gap-2.5 rounded-xl px-2 py-2 text-left transition hover:bg-white/[0.05]"
+            >
+              <span className="flex h-7 w-7 shrink-0 items-center justify-center rounded-lg border border-white/[0.06] bg-white/[0.03] text-zinc-500">
+                <SettingsIcon size={14} />
+              </span>
+              <span className="min-w-0 flex-1">
+                <span className="block truncate text-[11px] text-zinc-300">{meta.model}</span>
+                <span className="block text-[9px] text-zinc-600">全局设置</span>
+              </span>
+              <span className="text-[9px] text-zinc-600">›</span>
+            </button>
+          )}
         </div>
       </aside>
 
@@ -580,14 +596,6 @@ export function App() {
               <span className={"h-1.5 w-1.5 rounded-full " + connectionDot(connection)} />
               {connectionLabel(connection)}
             </span>
-            <button
-              type="button"
-              onClick={() => void openSettings()}
-              className="flex h-8 w-8 items-center justify-center rounded-full border border-white/10 bg-white/[0.04] text-zinc-300 hover:bg-white/[0.08] md:hidden"
-              aria-label="设置"
-            >
-              <SettingsIcon size={15} />
-            </button>
           </div>
         </header>
 
@@ -718,51 +726,380 @@ export function App() {
       </main>
 
       {settingsOpen ? (
-        <SettingsDialog
-          view={settings}
+        <GlobalSettingsDialog
           meta={meta}
-          draft={modelDraft}
-          workspace={workspaceDraft}
-          saving={savingSettings}
-          error={settingsError}
-          onDraft={setModelDraft}
-          onWorkspace={setWorkspaceDraft}
-          onSaveModel={() => void saveSettings({ model: modelDraft })}
-          onSaveWorkspace={() => void saveSettings({ workspace: workspaceDraft })}
           onClose={() => setSettingsOpen(false)}
           onLogout={() => void logout()}
+          onChanged={() => void refreshAfterSettings()}
+        />
+      ) : null}
+      {botSettingsId ? (
+        <BotSettingsDialog
+          botId={botSettingsId}
+          onClose={() => setBotSettingsId(null)}
+          onSaved={() => void refreshAfterSettings()}
         />
       ) : null}
     </div>
   );
 }
 
-function SettingsDialog({
-  view,
+/** 全局设置（左下角入口）：模型池管理 + 基本信息 + 本机认证 */
+function GlobalSettingsDialog({
   meta,
-  draft,
-  workspace,
-  saving,
-  error,
-  onDraft,
-  onWorkspace,
-  onSaveModel,
-  onSaveWorkspace,
   onClose,
   onLogout,
+  onChanged,
 }: {
-  view: SettingsView | null;
   meta: WebMeta;
-  draft: string;
-  workspace: string;
-  saving: boolean;
-  error: string | null;
-  onDraft: (value: string) => void;
-  onWorkspace: (value: string) => void;
-  onSaveModel: () => void;
-  onSaveWorkspace: () => void;
   onClose: () => void;
   onLogout: () => void;
+  onChanged: () => void;
+}) {
+  const [view, setView] = useState<SettingsView | null>(null);
+  const [addDraft, setAddDraft] = useState("");
+  const [saving, setSaving] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+
+  useEffect(() => {
+    api
+      .settings()
+      .then(setView)
+      .catch((caught) => setError(caught instanceof Error ? caught.message : String(caught)));
+  }, []);
+
+  async function patch(input: { models?: string[]; model?: string }): Promise<void> {
+    if (saving) return;
+    setSaving(true);
+    setError(null);
+    try {
+      const updated = await api.updateSettings(input);
+      setView(updated);
+      onChanged();
+    } catch (caught) {
+      setError(caught instanceof Error ? caught.message : String(caught));
+    } finally {
+      setSaving(false);
+    }
+  }
+
+  return (
+    <DialogShell title="全局设置" subtitle="模型池、运行信息与本机认证" onClose={onClose}>
+      <div className="mt-5 space-y-4">
+        <section className="rounded-2xl border border-white/[0.06] bg-white/[0.025] p-3.5">
+          <div className="text-[10px] font-medium uppercase tracking-[0.14em] text-zinc-500">
+            模型池
+          </div>
+          <div className="mt-2 space-y-1.5">
+            {(view?.models ?? []).map((model) => {
+              const active = model === view?.model;
+              return (
+                <div
+                  key={model}
+                  className={
+                    "flex items-center gap-2 rounded-lg border px-2.5 py-1.5 transition " +
+                    (active
+                      ? "border-cyan-400/30 bg-cyan-400/[0.07]"
+                      : "border-white/[0.06] bg-black/20 hover:border-white/[0.14]")
+                  }
+                >
+                  <button
+                    type="button"
+                    onClick={() => (active ? undefined : void patch({ model }))}
+                    className="min-w-0 flex-1 truncate text-left font-mono text-[11.5px] text-zinc-200"
+                    title={active ? "当前模型" : "设为默认模型"}
+                  >
+                    {model}
+                  </button>
+                  {active ? (
+                    <span className="shrink-0 rounded-full border border-cyan-400/25 px-1.5 py-px text-[8px] text-cyan-300">
+                      默认
+                    </span>
+                  ) : null}
+                  <button
+                    type="button"
+                    onClick={() =>
+                      void patch({ models: (view?.models ?? []).filter((m) => m !== model) })
+                    }
+                    disabled={saving || (view?.models.length ?? 0) <= 1}
+                    className="flex h-6 w-6 shrink-0 items-center justify-center rounded-md text-zinc-600 transition hover:bg-rose-500/10 hover:text-rose-300 disabled:cursor-not-allowed disabled:opacity-30"
+                    aria-label={"移除模型 " + model}
+                  >
+                    <TrashIcon size={12} />
+                  </button>
+                </div>
+              );
+            })}
+          </div>
+          <div className="mt-3 flex gap-2">
+            <input
+              value={addDraft}
+              onChange={(event) => setAddDraft(event.target.value)}
+              onKeyDown={(event) => {
+                if (event.key === "Enter") {
+                  event.preventDefault();
+                  if (!addDraft.trim()) return;
+                  void patch({ models: [...(view?.models ?? []), addDraft.trim()] });
+                  setAddDraft("");
+                }
+              }}
+              spellCheck={false}
+              placeholder="添加模型，如 deepseek-chat"
+              className="h-9 min-w-0 flex-1 rounded-lg border border-white/[0.08] bg-black/25 px-3 font-mono text-[11.5px] text-zinc-200 placeholder:text-zinc-600 focus:border-cyan-400/30 focus:outline-none"
+            />
+            <button
+              type="button"
+              onClick={() => {
+                if (!addDraft.trim()) return;
+                void patch({ models: [...(view?.models ?? []), addDraft.trim()] });
+                setAddDraft("");
+              }}
+              disabled={saving || !addDraft.trim()}
+              className="h-9 shrink-0 rounded-lg border border-white/10 px-3 text-[11px] text-zinc-300 transition hover:bg-white/[0.06] disabled:cursor-not-allowed disabled:opacity-40"
+            >
+              添加
+            </button>
+          </div>
+          <p className="mt-2 text-[9px] leading-4 text-zinc-600">
+            供应商 {view?.provider ?? "deepseek"} · 点击模型设为默认，保存后对新 Turn 生效；各
+            Bot 可在 Bot 配置里从池中选用。
+          </p>
+        </section>
+
+        <section className="grid grid-cols-2 gap-2">
+          <InfoTile label="供应商" value={view?.provider ?? "deepseek"} />
+          <InfoTile label="上下文" value="自动摘要" />
+          <InfoTile label="每轮步数" value={view ? String(view.maxSteps) : "…"} />
+          <InfoTile label="工具上限" value={view ? String(view.maxToolCalls) : "…"} />
+          <InfoTile label="API" value={"v" + meta.apiVersion} />
+          <InfoTile label="Host" value={meta.host.name} />
+        </section>
+
+        <section className="rounded-2xl border border-white/[0.06] bg-white/[0.02] p-3.5">
+          <div className="flex items-center gap-2 text-[11px] text-zinc-300">
+            <SparkleIcon size={12} className="text-violet-300/70" />
+            持续对话与自动摘要
+          </div>
+          <p className="mt-1.5 text-[10px] leading-5 text-zinc-500">
+            每个 Bot 只有一条长期对话，不存在会话列表。完整交流日志会保存在
+            host；历史超过上下文预算时，最早轮次会被压缩成摘要，最近几轮保留原文。各
+            Bot 的名字、工作目录与模型在侧边栏右键 Bot 卡片配置。
+          </p>
+        </section>
+
+        {error ? (
+          <div className="rounded-xl border border-rose-400/15 bg-rose-500/[0.07] px-3 py-2 text-[10px] text-rose-200/90">
+            {error}
+          </div>
+        ) : null}
+
+        <section className="flex items-center justify-between rounded-2xl border border-white/[0.06] bg-white/[0.02] p-3.5">
+          <div>
+            <div className="text-[11px] text-zinc-300">本机认证</div>
+            <p className="mt-0.5 text-[9px] text-zinc-600">退出后需要重新打开 bootstrap URL</p>
+          </div>
+          <button
+            type="button"
+            onClick={onLogout}
+            className="flex items-center gap-1.5 rounded-lg border border-white/10 px-2.5 py-1.5 text-[10px] text-zinc-400 transition hover:border-rose-400/30 hover:text-rose-300"
+          >
+            <LogOutIcon size={12} />
+            退出
+          </button>
+        </section>
+      </div>
+    </DialogShell>
+  );
+}
+
+/** Bot 专属设置（右键 Bot 卡片）：名字、工作目录、选用模型 */
+function BotSettingsDialog({
+  botId,
+  onClose,
+  onSaved,
+}: {
+  botId: string;
+  onClose: () => void;
+  onSaved: () => void;
+}) {
+  const [view, setView] = useState<BotSettingsView | null>(null);
+  const [name, setName] = useState("");
+  const [workspace, setWorkspace] = useState("");
+  const [saving, setSaving] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+
+  useEffect(() => {
+    api
+      .botSettings(botId)
+      .then((loaded) => {
+        setView(loaded);
+        setName(loaded.name);
+        setWorkspace(loaded.workspace);
+      })
+      .catch((caught) => setError(caught instanceof Error ? caught.message : String(caught)));
+  }, [botId]);
+
+  async function patch(input: { name?: string; workspace?: string; model?: string }): Promise<void> {
+    if (saving) return;
+    setSaving(true);
+    setError(null);
+    try {
+      const updated = await api.updateBotSettings(botId, input);
+      setView(updated);
+      setName(updated.name);
+      setWorkspace(updated.workspace);
+      onSaved();
+    } catch (caught) {
+      setError(caught instanceof Error ? caught.message : String(caught));
+    } finally {
+      setSaving(false);
+    }
+  }
+
+  return (
+    <DialogShell title="Bot 配置" subtitle="这个名字 Bot 的专属设置" onClose={onClose}>
+      <div className="mt-5 space-y-4">
+        <section className="rounded-2xl border border-white/[0.06] bg-white/[0.025] p-3.5">
+          <label
+            htmlFor="bot-name-input"
+            className="text-[10px] font-medium uppercase tracking-[0.14em] text-zinc-500"
+          >
+            Bot 名字
+          </label>
+          <div className="mt-2 flex gap-2">
+            <input
+              id="bot-name-input"
+              value={name}
+              onChange={(event) => setName(event.target.value)}
+              onKeyDown={(event) => {
+                if (event.key === "Enter") {
+                  event.preventDefault();
+                  void patch({ name });
+                }
+              }}
+              spellCheck={false}
+              maxLength={40}
+              placeholder="hl"
+              className="h-9 min-w-0 flex-1 rounded-lg border border-white/[0.08] bg-black/25 px-3 text-[12px] text-zinc-200 placeholder:text-zinc-600 focus:border-cyan-400/30 focus:outline-none"
+            />
+            <button
+              type="button"
+              onClick={() => void patch({ name })}
+              disabled={saving || !name.trim()}
+              className="h-9 shrink-0 rounded-lg bg-white px-3 text-[11px] font-medium text-black transition hover:bg-zinc-200 disabled:cursor-not-allowed disabled:opacity-40"
+            >
+              {saving ? "保存中" : "保存"}
+            </button>
+          </div>
+          <p className="mt-2 text-[9px] leading-4 text-zinc-600">
+            显示在侧边栏与对话标题；最长 40 个字符。
+          </p>
+        </section>
+
+        <section className="rounded-2xl border border-white/[0.06] bg-white/[0.025] p-3.5">
+          <label
+            htmlFor="bot-workspace-input"
+            className="text-[10px] font-medium uppercase tracking-[0.14em] text-zinc-500"
+          >
+            工作台目录
+          </label>
+          <div className="mt-2 flex gap-2">
+            <div className="relative min-w-0 flex-1">
+              <FolderIcon
+                size={13}
+                className="pointer-events-none absolute left-3 top-1/2 -translate-y-1/2 text-zinc-600"
+              />
+              <input
+                id="bot-workspace-input"
+                value={workspace}
+                onChange={(event) => setWorkspace(event.target.value)}
+                onKeyDown={(event) => {
+                  if (event.key === "Enter") {
+                    event.preventDefault();
+                    void patch({ workspace });
+                  }
+                }}
+                spellCheck={false}
+                placeholder="/path/to/workspace"
+                className="h-9 w-full min-w-0 rounded-lg border border-white/[0.08] bg-black/25 pl-9 pr-3 font-mono text-[11px] text-zinc-200 placeholder:text-zinc-600 focus:border-cyan-400/30 focus:outline-none"
+              />
+            </div>
+            <button
+              type="button"
+              onClick={() => void patch({ workspace })}
+              disabled={saving || !workspace.trim()}
+              className="h-9 shrink-0 rounded-lg border border-white/10 px-3 text-[11px] text-zinc-300 transition hover:bg-white/[0.06] disabled:cursor-not-allowed disabled:opacity-40"
+            >
+              保存
+            </button>
+          </div>
+          <p className="mt-2 text-[9px] leading-4 text-zinc-600">
+            这个 Bot 管理的目录；多个 Bot 可指向同一目录。只接受已存在的绝对路径，运行中不可切换。
+          </p>
+        </section>
+
+        <section className="rounded-2xl border border-white/[0.06] bg-white/[0.025] p-3.5">
+          <div className="text-[10px] font-medium uppercase tracking-[0.14em] text-zinc-500">
+            模型（从全局模型池选用）
+          </div>
+          <div className="mt-2 space-y-1.5">
+            {(view?.models ?? []).map((model) => {
+              const active = model === view?.model;
+              return (
+                <button
+                  key={model}
+                  type="button"
+                  onClick={() => (active ? undefined : void patch({ model }))}
+                  className={
+                    "flex w-full items-center gap-2 rounded-lg border px-2.5 py-1.5 text-left transition " +
+                    (active
+                      ? "border-cyan-400/30 bg-cyan-400/[0.07]"
+                      : "border-white/[0.06] bg-black/20 hover:border-white/[0.14]")
+                  }
+                >
+                  <span className="min-w-0 flex-1 truncate font-mono text-[11.5px] text-zinc-200">
+                    {model}
+                  </span>
+                  {active ? <CheckIcon size={13} className="shrink-0 text-cyan-300" /> : null}
+                </button>
+              );
+            })}
+            {view && view.models.length === 0 ? (
+              <p className="text-[10px] text-zinc-600">模型池为空，先在全局设置里添加模型。</p>
+            ) : null}
+          </div>
+          <p className="mt-2 text-[9px] leading-4 text-zinc-600">
+            保存后对该 Bot 的新 Turn 生效；当前 Turn 继续用原模型。
+          </p>
+        </section>
+
+        <section className="grid grid-cols-2 gap-2">
+          <InfoTile label="Bot id" value={botId} mono />
+          <InfoTile label="上下文" value="自动摘要" />
+          <InfoTile label="每轮步数" value={view ? String(view.maxSteps) : "…"} />
+          <InfoTile label="工具上限" value={view ? String(view.maxToolCalls) : "…"} />
+        </section>
+
+        {error ? (
+          <div className="rounded-xl border border-rose-400/15 bg-rose-500/[0.07] px-3 py-2 text-[10px] text-rose-200/90">
+            {error}
+          </div>
+        ) : null}
+      </div>
+    </DialogShell>
+  );
+}
+
+function DialogShell({
+  title,
+  subtitle,
+  onClose,
+  children,
+}: {
+  title: string;
+  subtitle: string;
+  onClose: () => void;
+  children: React.ReactNode;
 }) {
   return (
     <div className="fixed inset-0 z-50 flex items-center justify-center px-4">
@@ -775,7 +1112,7 @@ function SettingsDialog({
       <div
         role="dialog"
         aria-modal="true"
-        aria-label="设置"
+        aria-label={title}
         className="relative max-h-[90dvh] w-full max-w-lg overflow-y-auto rounded-3xl border border-white/[0.08] bg-[#0c0e13] p-5 shadow-[0_40px_120px_-24px_rgba(0,0,0,0.9)]"
       >
         <div className="flex items-start gap-3">
@@ -783,8 +1120,8 @@ function SettingsDialog({
             <SettingsIcon size={17} />
           </span>
           <div className="min-w-0 flex-1">
-            <h2 className="text-[15px] font-semibold tracking-tight text-zinc-100">设置</h2>
-            <p className="mt-0.5 text-[10px] text-zinc-500">模型、运行信息与本机连接</p>
+            <h2 className="text-[15px] font-semibold tracking-tight text-zinc-100">{title}</h2>
+            <p className="mt-0.5 text-[10px] text-zinc-500">{subtitle}</p>
           </div>
           <button
             type="button"
@@ -795,125 +1132,7 @@ function SettingsDialog({
             <XIcon size={15} />
           </button>
         </div>
-
-        <div className="mt-5 space-y-4">
-          <section className="rounded-2xl border border-white/[0.06] bg-white/[0.025] p-3.5">
-            <label
-              htmlFor="model-input"
-              className="text-[10px] font-medium uppercase tracking-[0.14em] text-zinc-500"
-            >
-              模型
-            </label>
-            <div className="mt-2 flex gap-2">
-              <input
-                id="model-input"
-                value={draft}
-                onChange={(event) => onDraft(event.target.value)}
-                onKeyDown={(event) => {
-                  if (event.key === "Enter") {
-                    event.preventDefault();
-                    onSaveModel();
-                  }
-                }}
-                spellCheck={false}
-                placeholder={ meta.model }
-                className="h-9 min-w-0 flex-1 rounded-lg border border-white/[0.08] bg-black/25 px-3 font-mono text-[12px] text-zinc-200 placeholder:text-zinc-600 focus:border-cyan-400/30 focus:outline-none"
-              />
-              <button
-                type="button"
-                onClick={onSaveModel}
-                disabled={saving || !draft.trim()}
-                className="h-9 shrink-0 rounded-lg bg-white px-3 text-[11px] font-medium text-black transition hover:bg-zinc-200 disabled:cursor-not-allowed disabled:opacity-40"
-              >
-                {saving ? "保存中" : "保存"}
-              </button>
-            </div>
-            <p className="mt-2 text-[9px] leading-4 text-zinc-600">
-              供应商 {view?.provider ?? "deepseek"} · 保存后对新 Turn 生效
-            </p>
-          </section>
-
-          <section className="rounded-2xl border border-white/[0.06] bg-white/[0.025] p-3.5">
-            <label
-              htmlFor="workspace-input"
-              className="text-[10px] font-medium uppercase tracking-[0.14em] text-zinc-500"
-            >
-              工作台目录
-            </label>
-            <div className="mt-2 flex gap-2">
-              <div className="relative min-w-0 flex-1">
-                <FolderIcon
-                  size={13}
-                  className="pointer-events-none absolute left-3 top-1/2 -translate-y-1/2 text-zinc-600"
-                />
-                <input
-                  id="workspace-input"
-                  value={workspace}
-                  onChange={(event) => onWorkspace(event.target.value)}
-                  onKeyDown={(event) => {
-                    if (event.key === "Enter") {
-                      event.preventDefault();
-                      onSaveWorkspace();
-                    }
-                  }}
-                  spellCheck={false}
-                  placeholder="/path/to/workspace"
-                  className="h-9 w-full min-w-0 rounded-lg border border-white/[0.08] bg-black/25 pl-9 pr-3 font-mono text-[11px] text-zinc-200 placeholder:text-zinc-600 focus:border-cyan-400/30 focus:outline-none"
-                />
-              </div>
-              <button
-                type="button"
-                onClick={onSaveWorkspace}
-                disabled={saving || !workspace.trim()}
-                className="h-9 shrink-0 rounded-lg border border-white/10 px-3 text-[11px] text-zinc-300 transition hover:bg-white/[0.06] disabled:cursor-not-allowed disabled:opacity-40"
-              >
-                保存
-              </button>
-            </div>
-            <p className="mt-2 text-[9px] leading-4 text-zinc-600">
-              每个 Bot 可以有自己的目录，多个 Bot 也可以指向同一个目录；只接受已存在的绝对路径。
-            </p>
-          </section>
-
-          <section className="grid grid-cols-2 gap-2">
-            <InfoTile label="供应商" value={view?.provider ?? "deepseek"} />
-            <InfoTile label="上下文" value="自动摘要" />
-            <InfoTile label="每轮步数" value={view ? String(view.maxSteps) : "…"} />
-            <InfoTile label="工具上限" value={view ? String(view.maxToolCalls) : "…"} />
-            <InfoTile label="API" value={"v" + meta.apiVersion} />
-          </section>
-
-          <section className="rounded-2xl border border-white/[0.06] bg-white/[0.02] p-3.5">
-            <div className="flex items-center gap-2 text-[11px] text-zinc-300">
-              <SparkleIcon size={12} className="text-violet-300/70" />
-              持续对话与自动摘要
-            </div>
-            <p className="mt-1.5 text-[10px] leading-5 text-zinc-500">
-              每个 Bot 只有一条长期对话，不存在会话列表。完整交流日志会保存在 host；历史超过上下文预算时，最早轮次会被压缩成摘要，最近几轮保留原文。
-            </p>
-          </section>
-
-          {error ? (
-            <div className="rounded-xl border border-rose-400/15 bg-rose-500/[0.07] px-3 py-2 text-[10px] text-rose-200/90">
-              {error}
-            </div>
-          ) : null}
-
-          <section className="flex items-center justify-between rounded-2xl border border-white/[0.06] bg-white/[0.02] p-3.5">
-            <div>
-              <div className="text-[11px] text-zinc-300">本机认证</div>
-              <p className="mt-0.5 text-[9px] text-zinc-600">退出后需要重新打开 bootstrap URL</p>
-            </div>
-            <button
-              type="button"
-              onClick={onLogout}
-              className="flex items-center gap-1.5 rounded-lg border border-white/10 px-2.5 py-1.5 text-[10px] text-zinc-400 transition hover:border-rose-400/30 hover:text-rose-300"
-            >
-              <LogOutIcon size={12} />
-              退出
-            </button>
-          </section>
-        </div>
+        {children}
       </div>
     </div>
   );
@@ -1404,14 +1623,14 @@ function runtimeDot(runtime: string): string {
   if (runtime === "running") return "bg-cyan-400";
   if (runtime === "waiting_input") return "bg-amber-400";
   if (runtime === "error") return "bg-rose-400";
-  return "bg-zinc-500";
+  return "bg-emerald-400";
 }
 
 function statusLabel(runtime: string): string {
   if (runtime === "running") return "运行中";
   if (runtime === "waiting_input") return "等待输入";
   if (runtime === "error") return "异常";
-  return "休眠";
+  return "待命";
 }
 
 function statusPillClass(runtime: string): string {

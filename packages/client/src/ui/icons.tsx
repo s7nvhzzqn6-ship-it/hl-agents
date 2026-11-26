@@ -204,3 +204,21 @@ export function WrenchIcon(props: IconProps) {
     </Svg>
   );
 }
+
+export function PanelLeftCloseIcon(props: IconProps) {
+  return (
+    <Svg {...props}>
+      <rect x="3.5" y="4.5" width="17" height="15" rx="2.5" />
+      <path d="M9.5 4.5v15M14 10l2 2-2 2" />
+    </Svg>
+  );
+}
+
+export function PanelLeftOpenIcon(props: IconProps) {
+  return (
+    <Svg {...props}>
+      <rect x="3.5" y="4.5" width="17" height="15" rx="2.5" />
+      <path d="M9.5 4.5v15M8 10l-2 2 2 2" />
+    </Svg>
+  );
+}

@@ -225,7 +225,8 @@ apps/
 - **消息恢复**：`AgentRuntime` 已有 `getMessages()`（`packages/agent-core/src/runtime/index.ts:73`），增加只增不改的 `snapshotMessages()` / `restoreMessages(messages)`；恢复时替换非 system 消息，避免 system prompt 重复。
 - **系统提示词**：当前写死 running in a terminal（`packages/harness/src/app/index.ts:28`）；Web 建 runtime 时传入 surface（`cli` / `web`）或改用中性描述。
 - **上下文自动压缩**：超过 `maxContextChars` 约 70% 时，把最早的整轮经 provider 摘要进 `record.summary`（保留最近 35% 原文）；runtime 通过 `setContextSummary()` 把摘要拼进 system prompt。历史不丢——完整回复都在 `log.jsonl`。
-- **工作台目录**：每个 Bot 有自己的 `workspace`（存 `settings.json`），可在设置页修改（绝对路径、必须已存在、运行中禁止切换）；多个 Bot 可指向同一目录，切换后按 workspace 重建 runtime。
+- **工作台目录**：每个 Bot 有自己的 `workspace`（存 `bots/<id>/settings.json`），右键 Bot 卡片修改（绝对路径、必须已存在、运行中禁止切换）；多个 Bot 可指向同一目录，切换后按 workspace 重建 runtime。
+- **配置分层**：左下角入口是全局配置（模型池 `models` + 默认模型 + provider/API 信息）；每个 Bot 右键卡片有专属配置（名字、工作目录、从池中选用模型），未单独选模型的 Bot 跟随全局默认。
 - **Turn ID**：服务端为每个 Turn 分配 `turnId`；可选让 core 接受 `{ turnId, runId }`，避免日志里仍是 `cli-...`。不阻塞 W1。
 - 同 Bot 同时只允许一个 Turn（409）；不同 Bot 可并行，全局默认最多 2 个运行（可配）。第 3 个并发请求 W1 直接 429 + `Retry-After`，不排队。
 - **成本配额**：W1 记录每 Turn 与每日 token 用量并显示；W2a 增加 `web.dailyTokenBudget`，超限返回 429 `BUDGET_EXCEEDED`，UI 显示剩余额度。
@@ -247,8 +248,10 @@ apps/
 | GET | `/api/host` | host id / 名称 / 版本 / host OS |
 | GET | `/api/bots` | Bot 列表：id/name/kind/parent/role/status/runtime/unread/currentActivity/budget（W1 默认 Bot；W2a 多 Bot） |
 | GET | `/api/bots/:id` | Bot profile/status/workbench/inbox 摘要/budget/config 快照 |
-| GET | `/api/settings` | 当前设置视图：模型/provider/workspace/步数与工具上限/上下文策略（auto-summary） |
-| PATCH | `/api/settings` | `{ model?, workspace? }`；workspace 非法 422、Turn 运行中 409；成功后按 workspace 重建 runtime |
+| GET | `/api/settings` | 全局设置视图（左下角入口）：模型池 models、默认模型、provider、步数与工具上限、上下文策略（auto-summary） |
+| PATCH | `/api/settings` | `{ models?, model? }`；维护全局模型池与默认模型；无效输入 422 |
+| GET | `/api/bots/:id/settings` | Bot 专属设置视图（右键 Bot 卡片）：name、workspace、model（从池中选）、models、步数/工具上限 |
+| PATCH | `/api/bots/:id/settings` | `{ name?, workspace?, model? }`；name ≤40 字符；workspace 非法 422、该 Bot Turn 运行中 409；model 必须在全局池中；切换 workspace 后重建 runtime |
 | GET | `/api/bots/:id/conversation` | `{ conversation, activeTurn, lastSeq, epoch }`：唯一持续对话线程的完整快照 |
 | POST | `/api/bots/:id/turns` | `{ input, clientTurnId }`，202 + `{ turnId }`；Bot 忙返回 409 `TURN_BUSY`；全局并发满 429；重复 id 且 Turn running/done 返回原 turnId；interrupted/aborted 返回 409 `TURN_INTERRUPTED` + `retryable: true`；error 返回 409 `TURN_FAILED`，`retryable` 取原始 error 事件的值 |
 | POST | `/api/bots/:id/cancel` | 取消当前 Turn |
@@ -345,10 +348,11 @@ type ApiError = {
 ~/.hl/web/
 ├── host.lock              # 单 host 写锁（PID/heartbeat）
 ├── admin-token            # 0600，首次启动生成
+├── settings.json          # 全局配置：{ schemaVersion, models, model }
 ├── usage.json             # 每日/每 Bot token 用量（配额）
 └── bots/
     └── <botId>/
-        ├── settings.json  # { schemaVersion, model, workspace }
+        ├── settings.json      # Bot 专属配置：{ schemaVersion, name, workspace, model }
         ├── conversation.json  # { schemaVersion, summary, messages, turns, clientTurns }
         ├── log.jsonl      # append-only 交流日志：turn.start / turn.end（完整回复、thinking、工具引用）
         └── tool-output/
@@ -637,8 +641,8 @@ W1 不做：多 Bot 列表/Inbox/Board/Spaces/Activity、Bot 创建与配置、p
 |---|---|---|
 | Core | `packages/agent-core/src/runtime/index.ts` | `snapshotMessages()` / `restoreMessages()`（恢复保留 system prompt）、`setModel()`、`setContextSummary()` |
 | Harness | `packages/harness/src/app/index.ts` | `surface: "cli" \| "web"`；Web 使用中性 system prompt |
-| Web | `packages/web` | `hl-web`、cookie 认证、Host/Origin 校验、默认 main Bot、单 conversation（summary/messages/turns/clientTurns）、滚动摘要压缩（`compact.ts`）、`log.jsonl` 追加日志、tool 输出落盘、clientTurnId 幂等、SSE 环缓冲、epoch、host.lock、设置（模型/workspace，`settings.ts`）、旧 sessions 布局迁移 |
-| Client | `packages/client` | fetch-SSE、conversation API、Grok 风格 UI：Bots 导航、持续对话线程卡、流式 markdown（含代码高亮）、工具卡、乐观发送/重试、停止、回到底部、复制、左下角设置弹窗（模型/workspace/logout）、未认证引导 |
+| Web | `packages/web` | `hl-web`、cookie 认证、Host/Origin 校验、默认 main Bot、单 conversation（summary/messages/turns/clientTurns）、滚动摘要压缩（`compact.ts`）、`log.jsonl` 追加日志、tool 输出落盘、clientTurnId 幂等、SSE 环缓冲、epoch、host.lock、全局设置（模型池/默认模型）+ Bot 专属设置（name/workspace/model，`settings.ts`）、旧 sessions 布局迁移 |
+| Client | `packages/client` | fetch-SSE、conversation API、Grok 风格 UI：Bots 导航（支持收缩/展开，右键 Bot 卡片打开 Bot 配置）、左下角全局设置弹窗（模型池管理/基本信息/logout）、Bot 配置弹窗（名字/目录/模型）、流式 markdown（含代码高亮）、工具卡、乐观发送/重试、停止、回到底部、复制、未认证引导 |
 | App | `apps/web` | Vite + React + Tailwind；Grok 风格样式系统（渐变背景/orb/composer/status pill）；`/auth` 与 `/api` 代理；生产构建到 `dist` |
 | 测试 | `tests/e2e/web.test.ts` | 认证/一次性 code/HttpOnly、持续对话流式 turn、幂等、tool 输出、流式中 activeTurn、重启 interrupted 与新 id 重试、log.jsonl 断言、压缩摘要（`record.summary`）、workspace 切换与重启持久化、SSE 404、关闭时 aborted 落盘 |
 | UI 冒烟 | `scripts/ui-smoke.mjs` | Playwright + FakeProvider：流式渲染、XSS 样例、手机视口无横向溢出、未认证页文案 |

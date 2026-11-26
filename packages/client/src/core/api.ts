@@ -1,5 +1,6 @@
 import type {
   BotDetail,
+  BotSettingsView,
   BotSummary,
   ConversationSnapshot,
   SettingsView,
@@ -82,8 +83,18 @@ export const api = {
     return await response.text();
   },
   settings: (): Promise<SettingsView> => request<SettingsView>("/api/settings"),
-  updateSettings: (input: { model?: string; workspace?: string }): Promise<SettingsView> =>
+  updateSettings: (input: { models?: string[]; model?: string }): Promise<SettingsView> =>
     request<SettingsView>("/api/settings", {
+      method: "PATCH",
+      body: JSON.stringify(input),
+    }),
+  botSettings: (botId: string): Promise<BotSettingsView> =>
+    request<BotSettingsView>(botPath(botId) + "/settings"),
+  updateBotSettings: (
+    botId: string,
+    input: { name?: string; workspace?: string; model?: string },
+  ): Promise<BotSettingsView> =>
+    request<BotSettingsView>(botPath(botId) + "/settings", {
       method: "PATCH",
       body: JSON.stringify(input),
     }),

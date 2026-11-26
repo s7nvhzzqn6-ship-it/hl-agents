@@ -226,7 +226,7 @@ async function routeApi(
       sendJson(
         res,
         200,
-        await ctx.manager.updateSettings({ model: body.model, workspace: body.workspace }),
+        await ctx.manager.updateSettings({ models: body.models, model: body.model }),
       );
       return;
     }
@@ -238,6 +238,27 @@ async function routeApi(
     if (method === "GET" && segments.length === 3) {
       sendJson(res, 200, ctx.manager.botDetail());
       return;
+    }
+
+    if (segments[3] === "settings" && segments.length === 4) {
+      if (method === "GET") {
+        sendJson(res, 200, ctx.manager.botSettingsView(botId));
+        return;
+      }
+      if (method === "PATCH") {
+        const body = await readJson(req);
+        sendJson(
+          res,
+          200,
+          await ctx.manager.updateBotSettings(botId, {
+            name: body.name,
+            workspace: body.workspace,
+            model: body.model,
+          }),
+        );
+        return;
+      }
+      throw new HttpError(405, "METHOD_NOT_ALLOWED", "method not allowed");
     }
 
     if (segments[3] === "conversation" && method === "GET") {
