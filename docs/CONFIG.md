@@ -38,6 +38,16 @@ scheduling:                       # 详见 SCHEDULING.md
   fallback_to_local: true
   reconcile_interval_min: 15
 
+scheduler:                        # 详见 TIMER.md
+  tick_ms: 1000
+  wheel_slots: 3600
+  max_concurrency: 4
+  queue_limit: 1000
+  job_timeout_ms: 30000
+  max_attempts: 3
+  worker_pool_size: 2
+  catch_up_on_wake: true
+
 defaults:
   model:
     provider: deepseek

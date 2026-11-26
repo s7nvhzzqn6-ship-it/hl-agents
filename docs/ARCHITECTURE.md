@@ -115,7 +115,8 @@ hl-agents 是一个个人助手 Harness —— 让助手跑起来的那层底座
 | 核心 | Provider | 统一模型接口，屏蔽厂商差异 | 不持有会话状态 |
 | 能力 | Tool Registry | 工具注册、命名空间、 schema 导出、检索 | 不决定风险（工具自声明） |
 | 能力 | Skill Registry | 技能清单、菜单注入、按需加载 | 不执行技能本身 |
-| 能力 | Scheduler | 定时 / 一次性 / 事件触发的登记与唤醒 | 不执行业务动作，只产生 Trigger |
+| 能力 | Scheduler | 时间轮 + 远期堆、持久化 Job、领取与恢复 | 不执行业务动作，只产生 Trigger |
+| 能力 | Executor | 有界并发、超时、重试、async / worker / process 隔离 | 不决定调度策略 |
 | 能力 | ScheduleService | 双模式调度：权威源、通知归属、外部绑定、对账 | 不做时间解析（由 agent 完成） |
 | 能力 | Notifier | 桌面 / IM / 邮件的投递与回执 | 不决定是否通知 |
 | 能力 | Memory | 分域记忆的写入、检索、摘要、遗忘 | 不决定"该记什么" |

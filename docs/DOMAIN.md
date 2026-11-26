@@ -188,6 +188,37 @@ Reminder:
   last_fired_at?, snooze_until?
 ~~~
 
+### Job / JobRun（本地调度任务）
+
+Reminder 的到点执行由 Job 承载；JobRun 是每次执行的不可变记录。
+
+~~~yaml
+Job:
+  id, kind: reminder | prompt | reconcile | maintenance
+  fire_at, rrule?
+  payload_ref?                  # 大载荷走 artifact
+  status: pending | claimed | running | done | failed | dead | cancelled
+  attempts, max_attempts
+  timeout_ms
+  dedupe_key
+  idempotent: bool
+  created_at, updated_at
+
+JobRun:
+  id, job_id, attempt
+  scheduled_at, claimed_at, started_at, ended_at
+  status: success | failed | timeout | cancelled
+  lag_ms, duration_ms
+  result_digest?, error_code?, error_message?
+  artifact_refs[]
+~~~
+
+不变量：
+
+1. 同一 Job 同一 fire_at 同时只允许一个活跃 Run。
+2. 非幂等 Job 在 interrupted 后不得自动重试，进 dead 等人工处理。
+3. JobRun 只追加，不修改。
+
 ### CalendarEvent / TimeBlock
 
 外部日历为事实源，本地只做缓存与索引。

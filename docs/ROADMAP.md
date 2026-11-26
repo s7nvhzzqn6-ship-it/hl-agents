@@ -49,11 +49,14 @@
 - Scheduler（一次性 + cron）+ daemon
 - ScheduleService：local 模式、通知归属、对账骨架
 - Reminder 增加 mode / authority / sync_state
+- 时间轮 + 远期堆、Job 表与 JobRun 日志
+- 有界执行器：并发、超时、重试、worker 池
+- 崩溃恢复与时钟跳变处理
 - 通知通道：桌面/终端 + 1 个 IM webhook
 - 晨间规划、晚间收尾（草稿需确认）
 - 日程管家角色接入
 
-**验收**：hl todo add "周五前交报销" 正确落库；周五 09:00 daemon 唤醒并推送；进程重启后过期提醒只补发一次；顺延只改 scheduled_at，不动 due_at；同一提醒不重复投递。
+**验收**：hl todo add "周五前交报销" 正确落库；周五 09:00 daemon 唤醒并推送；进程重启后过期提醒只补发一次；顺延只改 scheduled_at，不动 due_at；同一提醒不重复投递；10 万定时器下触发延迟可控；崩溃重启后未完成任务可恢复且不重复通知。
 
 **不做**：外部日历同步（P3 接 MCP）。
 

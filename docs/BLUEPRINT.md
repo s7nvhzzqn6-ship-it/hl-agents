@@ -73,7 +73,8 @@ tests/
 | integrations/mcp | McpManager | 懒连接、缓存、超时、结果裁剪 |
 | capabilities/tool-registry | ToolRegistry | 命名空间、可见性、检索 |
 | capabilities/skill-registry | SkillRegistry | 菜单常驻、正文按需 |
-| capabilities/scheduler | Scheduler | 持久化定时项、领取-执行 |
+| capabilities/scheduler | Scheduler / TimerWheel | 时间轮 + 远期堆、持久化 Job、领取-恢复 |
+| capabilities/executor | JobExecutor | 有界并发、超时、重试、JobRun |
 | capabilities/policy | Policy | 风险矩阵、审批、三态分类器 |
 | core/runtime | AgentRuntime | 单实例 Step 循环 |
 | core/context | Assembler | 预算、裁剪顺序、前缀稳定 |
@@ -201,7 +202,7 @@ src/
   contracts/          index.ts + provider.ts / tool.ts / agent.ts / org.ts / event.ts
   state/              store/ eventlog/ audit/ config/
   integrations/       providers/ mcp/ tools/ notify/
-  capabilities/       tool-registry/ skill-registry/ memory/ scheduler/ policy/
+  capabilities/       tool-registry/ skill-registry/ memory/ scheduler/ executor/ policy/
   core/               runtime/ context/
   org/                registry/ board/ mailbox/ artifacts/ governor/ config/
   surfaces/           cli/ repl/ daemon/ webhook/

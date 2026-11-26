@@ -135,3 +135,5 @@ scheduling:
 1. P2：Reminder 模型、local 模式、Notifier、ScheduleService 接口与对账骨架。
 2. P3：接入飞书日历 MCP，启用 delegated 与 hybrid。
 3. 对账与幂等先于托管模式上线，否则会出现重复建会与幽灵提醒。
+
+本地引擎的实现（时间轮、执行器、JobRun 日志、崩溃恢复）见 [TIMER.md](TIMER.md)。

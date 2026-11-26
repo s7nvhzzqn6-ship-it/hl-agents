@@ -356,6 +356,31 @@ interface Notifier {
 
 通知投递不经过模型：action=notify 的提醒由 Notifier 直接发送，零 token。
 
+### 11.4 时间轮与执行器
+
+~~~ts
+interface TimerWheel {
+  schedule(job: JobInput): Promise<JobId>
+  cancel(jobId: string): Promise<void>
+  nextFireAt(): Date | null
+  size(): { wheel: number; heap: number }
+}
+
+interface JobExecutor {
+  submit(job: Job, ctx: ExecCtx): Promise<JobRun>
+  stats(): { running: number; queued: number; concurrency: number }
+}
+
+interface JobStore {
+  claimDue(now: Date, limit: number): Promise<Job[]>
+  markRunning(jobId: string, runId: string): Promise<void>
+  finish(runId: string, result: JobResult): Promise<void>
+  recoverInterrupted(): Promise<{ retried: number; dead: number }>
+}
+~~~
+
+轮子是内存索引，JobStore 是事实源；启动时从 Store 重建。
+
 ## 12. Memory
 
 ~~~ts
