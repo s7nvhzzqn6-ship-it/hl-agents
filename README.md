@@ -4,7 +4,7 @@
 
 ## 现状
 
-**Phase 0 · 设计阶段。** 技术栈已定为 TypeScript（Node 22+），首个模型为 DeepSeek；仓库当前只有架构文档，尚无代码。
+**Phase 0 · M0 起步。** 技术栈 TypeScript（Node 22+），首个模型 DeepSeek。四个包的骨架已就位，`hl` 入口可运行（当前是占位输出）；下一步实现配置、DeepSeek 与 4 个工具。
 
 ## 架构主张
 
@@ -66,11 +66,19 @@
 
 ~~~text
 hl-agents/
-├── docs/          设计文档（当前全部内容）
-└── README.md
+├── packages/
+│   ├── ai/                 # Provider 契约与 DeepSeek 适配
+│   ├── agent-core/         # Agent 循环、工具契约、端口
+│   ├── harness/            # 配置、4 个工具、MCP、调度、组织、CLI
+│   └── tui/                # readline REPL（后续差分渲染）
+├── tests/                  # contract / replay / e2e / fixtures
+├── docs/                   # 设计文档
+├── package.json
+├── pnpm-workspace.yaml
+└── tsconfig.json
 ~~~
 
-代码落地后按四个包组织：ai / agent-core / harness / tui，包内再分层。目录与模块对应关系见 [BLUEPRINT.md](docs/BLUEPRINT.md)。
+M0 入口：`pnpm hl` 或 `node packages/harness/bin/hl.mjs`；`pnpm link --global` 后可直接敲 `hl`。目录与模块对应关系见 [BLUEPRINT.md](docs/BLUEPRINT.md)。
 
 ## 下一步
 
