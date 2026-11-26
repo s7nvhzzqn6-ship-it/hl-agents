@@ -29,6 +29,10 @@ interface Expandable {
   lines: number;
 }
 
+const DETAIL_STEPS = 3;
+const DETAIL_TOOLS = 5;
+const MAX_TRACE_LINES = 200;
+
 const COMMANDS = [
   "/help",
   "/tools",
@@ -148,6 +152,26 @@ export async function startTerminal(options: TerminalOptions): Promise<void> {
       let steps = 0;
       let tools = 0;
       let replyText = "";
+      let needsBreak = false;
+      let lastKind: "none" | "text" | "tool" = "none";
+      let collapsed = false;
+      let collapsedTools = 0;
+      let traceOverflow = 0;
+      const collapsedCalls = new Set<string>();
+      const collapsedStepSet = new Set<number>();
+      const traceLines: string[] = [];
+
+      const pushTrace = (line: string): void => {
+        if (traceLines.length < MAX_TRACE_LINES) traceLines.push(line);
+        else traceOverflow += 1;
+      };
+
+      const maybeCollapse = (): void => {
+        if (collapsed) return;
+        if (steps > DETAIL_STEPS || tools >= DETAIL_TOOLS) {
+          collapsed = true;
+        }
+      };
 
       const printHeader = (): void => {
         if (headerPrinted) return;
@@ -161,31 +185,56 @@ export async function startTerminal(options: TerminalOptions): Promise<void> {
           switch (event.type) {
             case "step":
               steps = event.index;
-              spinner.start("thinking");
+              maybeCollapse();
+              spinner.start(collapsed ? `step ${event.index}` : "thinking");
               break;
             case "text":
               spinner.stop();
+              if (needsBreak) {
+                write("\n");
+                needsBreak = false;
+              }
               printHeader();
               replyText += event.delta;
               markdown.write(event.delta);
+              lastKind = "text";
               break;
             case "thinking":
               break;
-            case "tool_call":
+            case "tool_call": {
               spinner.stop();
               printHeader();
               markdown.flushLine();
               tools += 1;
-              write(toolCallLine(event.call) + "\n");
+              maybeCollapse();
+              if (collapsed) {
+                if (lastKind === "text") needsBreak = true;
+                lastKind = "tool";
+                collapsedTools += 1;
+                collapsedCalls.add(event.call.id);
+                collapsedStepSet.add(steps);
+                pushTrace(plainToolCall(event.call));
+              } else {
+                if (lastKind === "text") write("\n");
+                write(toolCallLine(event.call) + "\n");
+                needsBreak = true;
+                lastKind = "tool";
+              }
               spinner.start(`running ${event.call.name}`);
               break;
+            }
             case "tool_result": {
               spinner.stop();
+              if (!interrupted && collapsedCalls.has(event.call.id)) {
+                pushTrace(plainToolResult(event.result, event.call));
+                break;
+              }
               if (!interrupted) {
                 const content = event.result.content;
                 const lines = content.trimEnd().split("\n");
+                const long = content.trim().length > 80;
                 let hint = "";
-                if (lines.length > 1) {
+                if (event.call.name !== "write" && (lines.length > 1 || long)) {
                   const id = addExpandable({
                     kind: isMarkdownRead(event.call) ? "markdown" : "text",
                     title: `${event.call.name} · ${summarize(event.call)}`.trim(),
@@ -193,10 +242,13 @@ export async function startTerminal(options: TerminalOptions): Promise<void> {
                     lines: lines.length,
                   });
                   const hidden = lines.length - 1;
-                  hint = `  (+${hidden} line${hidden === 1 ? "" : "s"} · /expand ${id})`;
+                  hint =
+                    hidden > 0
+                      ? `  (+${hidden} line${hidden === 1 ? "" : "s"} · /expand ${id})`
+                      : `  (/expand ${id})`;
                   foldLines.set(id, scrollLines);
                 }
-                write(toolResultLine(event.result, hint) + "\n");
+                write(toolResultLine(event.result, hint, event.call) + "\n");
               }
               break;
             }
@@ -210,6 +262,28 @@ export async function startTerminal(options: TerminalOptions): Promise<void> {
               }
               if (replyText.trim()) lastReply = replyText;
               session.turns += 1;
+
+              if (traceLines.length > 0) {
+                if (traceOverflow > 0) traceLines.push(`… +${traceOverflow} lines`);
+                const id = addExpandable({
+                  kind: "text",
+                  title: "collapsed trace",
+                  content: traceLines.join("\n"),
+                  lines: traceLines.length,
+                });
+                const collapsedSteps = collapsedStepSet.size;
+                const parts: string[] = [];
+                if (collapsedSteps > 0) {
+                  parts.push(`${collapsedSteps} step${collapsedSteps === 1 ? "" : "s"}`);
+                }
+                if (collapsedTools > 0) {
+                  parts.push(`${collapsedTools} tool${collapsedTools === 1 ? "" : "s"}`);
+                }
+                write("\n");
+                foldLines.set(id, scrollLines);
+                write("  " + ui.dim(`⋯ ${parts.join(" · ")} folded · /expand ${id}`) + "\n");
+              }
+
               write(
                 "\n" +
                   footer(steps, tools, event.usage, Date.now() - startedAt, event.stopReason) +
@@ -377,22 +451,38 @@ function toolsText(info: TerminalInfo): string {
   return lines.join("\n");
 }
 
+function plainToolCall(call: ToolCallInfo): string {
+  const summary = summarize(call);
+  return `${sym.tool} ${call.name}${summary ? "  " + truncateVisible(summary, 120) : ""}`;
+}
+
+function plainToolResult(result: ToolResultInfo, call: ToolCallInfo): string {
+  if (result.ok) {
+    const text = call.name === "write" ? "ok" : previewText(result.content, call);
+    return `  ${sym.ok} ${truncateVisible(text || "ok", 120)}`;
+  }
+  const code = result.error?.code ?? "ERROR";
+  const detail = previewText(result.content, call);
+  return `  ${sym.fail} ${code}${detail ? " " + truncateVisible(detail, 120) : ""}`;
+}
+
 function toolCallLine(call: ToolCallInfo): string {
   const summary = summarize(call);
-  const room = Math.max(12, terminalColumns() - 20);
+  const room = Math.max(12, Math.min(terminalColumns() - 20, 72));
   const detail = summary ? "  " + ui.dim(truncateVisible(summary, room)) : "";
   return `  ${ui.tool(sym.tool)} ${ui.bold(call.name)}${detail}`;
 }
 
-function toolResultLine(result: ToolResultInfo, hint?: string): string {
-  const room = Math.max(12, terminalColumns() - (hint ? 48 : 20));
+function toolResultLine(result: ToolResultInfo, hint: string | undefined, call: ToolCallInfo): string {
+  const room = Math.max(12, terminalColumns() - (hint ? 46 : 24));
   const suffix = hint ? ui.dim(hint) : "";
   if (result.ok) {
-    return `    ${ui.ok(sym.ok)} ${ui.dim(truncateVisible(previewText(result.content), room))}${suffix}`;
+    const text = call.name === "write" ? "ok" : previewText(result.content, call);
+    return `    ${ui.ok(sym.ok)} ${ui.muted(truncateVisible(text || "ok", room))}${suffix}`;
   }
   const code = result.error?.code ?? "ERROR";
-  const detail = previewText(result.content);
-  return `    ${ui.err(sym.fail)} ${ui.err(code)}${detail ? " " + ui.dim(truncateVisible(detail, room)) : ""}${suffix}`;
+  const detail = previewText(result.content, call);
+  return `    ${ui.err(sym.fail)} ${ui.err(code)}${detail ? " " + ui.muted(truncateVisible(detail, room)) : ""}${suffix}`;
 }
 
 function summarize(call: ToolCallInfo): string {
@@ -421,8 +511,44 @@ function summarize(call: ToolCallInfo): string {
   return "";
 }
 
-function previewText(content: string): string {
-  return (content.trim().split("\n")[0] ?? "").trim();
+function previewText(content: string, call?: ToolCallInfo): string {
+  const lines = content
+    .trim()
+    .split("\n")
+    .map((line) => line.trim())
+    .filter(Boolean);
+  if (lines.length === 0) return "";
+  if (call?.name === "bash") {
+    const meaningful = lines.filter(
+      (line) =>
+        line !== "." &&
+        line !== ".." &&
+        !/\s\.\.?$/.test(line) &&
+        !/^total\s+\d+$/i.test(line),
+    );
+    const first = meaningful[0] ?? lines[0];
+    const command = bashCommand(call);
+    if (first && /(^|[;&|]\s*)ls(?:\s|$)/.test(command)) {
+      const parts = first.split(/\s+/);
+      return parts[parts.length - 1] ?? first;
+    }
+    return first;
+  }
+  return lines[0];
+}
+
+function bashCommand(call?: ToolCallInfo): string {
+  if (!call || call.name !== "bash") return "";
+  try {
+    const args: unknown = JSON.parse(call.arguments);
+    if (args && typeof args === "object" && !Array.isArray(args)) {
+      const command = (args as Record<string, unknown>).command;
+      return typeof command === "string" ? command : "";
+    }
+  } catch {
+    return "";
+  }
+  return "";
 }
 
 function isMarkdownRead(call: ToolCallInfo): boolean {
@@ -509,7 +635,7 @@ function expandableLines(item: Expandable, raw: boolean): string[] {
     "  " + ui.dim(`${raw ? "raw" : "expand"} #${item.id} · ${item.kind} · ${item.lines} lines`),
     "",
   ];
-  const room = Math.max(12, terminalColumns() - 6);
+  const room = Math.max(12, terminalColumns() - 8);
 
   if (raw || item.kind === "text") {
     for (const line of item.content.replace(/\n$/, "").split("\n")) {

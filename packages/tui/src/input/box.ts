@@ -548,7 +548,8 @@ export class InputBox {
     let panel = this.panelLines;
     let hiddenPanel = 0;
     if (panel.length > 0) {
-      const panelLimit = Math.max(0, rows - 7 - content.length);
+      const panelCap = Math.max(6, Math.min(20, Math.floor(rows * 0.5)));
+      const panelLimit = Math.max(0, Math.min(panelCap, rows - 7 - content.length));
       if (panel.length > panelLimit) {
         hiddenPanel = panel.length - panelLimit;
         panel = panel.slice(0, panelLimit);
@@ -584,7 +585,7 @@ export class InputBox {
     const hint =
       this.notice ||
       this.completionHint ||
-      `? / 查看命令 · Tab 补全 · Ctrl+O 预览折叠 · ${this.mouseOn ? "/mouse off 恢复滚轮" : "/mouse on 开启点击"}`;
+      `? / 命令 · Tab 补全 · Ctrl+O 预览 · ${this.mouseOn ? "/mouse 关闭点击" : "/mouse 开启点击"}`;
     const hintLine = "  " + ui.dim(truncateVisible(hint, Math.max(10, columns - 4)));
 
     cursorRow += panelBlock.length;
