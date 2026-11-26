@@ -529,6 +529,24 @@ export class BotManager {
     };
   }
 
+  /** 解析消息开头的 @提及：返回匹配的其他 Bot 定义；无匹配返回 null */
+  async resolveMention(botId: string, text: string): Promise<BotDefinition | null> {
+    const mention = /(?:^|\s)@([A-Za-z0-9._-]+)/.exec(text);
+    if (!mention) return null;
+    const token = mention[1].toLowerCase();
+    for (const state of this.states.values()) {
+      if (state.record.botId === botId) continue;
+      const definition = await this.registry.get(state.record.botId);
+      if (!definition || definition.status !== "active") continue;
+      const name = definition.name.toLowerCase();
+      const alias = definition.alias?.toLowerCase();
+      if (name === token || definition.id.toLowerCase() === token || alias === token) {
+        return definition;
+      }
+    }
+    return null;
+  }
+
   async startTurn(botId: string, input: string, clientTurnId: string): Promise<StartTurnResult> {
     const state = await this.ensureState(botId);
     const text = typeof input === "string" ? input.trim() : "";
@@ -1033,10 +1051,11 @@ function summarizeTool(name: string, args: string): string {
   try {
     const parsed = JSON.parse(args) as Record<string, unknown>;
     if (name === "bash" && typeof parsed.command === "string") {
-      return parsed.command.replace(/\s+/g, " ").slice(0, 120);
+      // 保留命令原始换行与完整内容（前端按代码块渲染）
+      return parsed.command.trim().slice(0, 800);
     }
     for (const key of ["path", "query", "url", "name"]) {
-      if (typeof parsed[key] === "string") return String(parsed[key]).slice(0, 120);
+      if (typeof parsed[key] === "string") return String(parsed[key]).slice(0, 300);
     }
   } catch {
     return args.slice(0, 120);
@@ -1046,5 +1065,5 @@ function summarizeTool(name: string, args: string): string {
 
 function preview(content: string): string {
   const lines = content.trim().split("\n");
-  return lines.slice(0, 6).join("\n").slice(0, 2000);
+  return lines.slice(0, 12).join("\n").slice(0, 4000);
 }

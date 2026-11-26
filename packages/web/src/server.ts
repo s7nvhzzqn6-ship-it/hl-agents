@@ -323,8 +323,14 @@ async function routeApi(
       const body = await readJson(req);
       const input = typeof body.input === "string" ? body.input : "";
       const clientTurnId = typeof body.clientTurnId === "string" ? body.clientTurnId : "";
-      const result = await ctx.manager.startTurn(botId, input, clientTurnId);
-      sendJson(res, 202, result);
+      // @提及其他 Bot：消息直接投给目标 Bot，回复经 Inbox 回传
+      const mentioned = await ctx.manager.resolveMention(botId, input);
+      const result = await ctx.manager.startTurn(
+        mentioned ? mentioned.id : botId,
+        input,
+        clientTurnId,
+      );
+      sendJson(res, 202, mentioned ? { ...result, deliveredTo: mentioned.id } : result);
       return;
     }
 

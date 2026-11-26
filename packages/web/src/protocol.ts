@@ -162,6 +162,8 @@ export type ServerEvent =
 export interface StartTurnResult {
   turnId: string;
   reused?: boolean;
+  /** 消息里 @ 了其他 Bot 时，实际接收消息的 Bot id */
+  deliveredTo?: string;
 }
 
 /** host 级事件（/api/events，W2a）：多标签页同步，不传 transcript */

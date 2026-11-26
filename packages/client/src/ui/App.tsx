@@ -54,6 +54,9 @@ export function App() {
   const [sending, setSending] = useState(false);
   const [stopping, setStopping] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [notice, setNotice] = useState<string | null>(null);
+  const [mention, setMention] = useState<{ query: string; start: number } | null>(null);
+  const [mentionIndex, setMentionIndex] = useState(0);
   const [authRequired, setAuthRequired] = useState(false);
   const [activeBotId, setActiveBotId] = useState<string>("main");
   const [creatingBot, setCreatingBot] = useState(false);
@@ -71,6 +74,7 @@ export function App() {
   const lastSeqRef = useRef(0);
   const epochRef = useRef("");
   const scrollRef = useRef<HTMLDivElement | null>(null);
+  const inputRef = useRef<HTMLTextAreaElement | null>(null);
   const botId = bots.some((entry) => entry.id === activeBotId)
     ? activeBotId
     : (bots[0]?.id ?? "main");
@@ -348,6 +352,12 @@ export function App() {
   }
 
   useEffect(() => {
+    if (!notice) return;
+    const timer = setTimeout(() => setNotice(null), 6000);
+    return () => clearTimeout(timer);
+  }, [notice]);
+
+  useEffect(() => {
     if (authRequired) return;
     const onFocus = (): void => {
       void api
@@ -364,7 +374,18 @@ export function App() {
     setSending(true);
     setError(null);
     try {
-      await api.startTurn(botId, pending.input, pending.clientTurnId);
+      const result = await api.startTurn(botId, pending.input, pending.clientTurnId);
+      if (result.deliveredTo && result.deliveredTo !== botId) {
+        // @ 了其他 Bot：消息已转发，不在当前对话展示；回复经收件箱回传
+        pendingRef.current = null;
+        setActive(null);
+        setSending(false);
+        const target = bots.find((entry) => entry.id === result.deliveredTo);
+        setNotice(
+          "已发送给 " + (target?.name ?? result.deliveredTo) + " · 它的回复会进收件箱",
+        );
+        void refreshBots();
+      }
     } catch (caught) {
       if (caught instanceof ApiError && caught.status === 401) {
         setAuthRequired(true);
@@ -400,8 +421,51 @@ export function App() {
     const pending: PendingSend = { clientTurnId, input: text };
     pendingRef.current = pending;
     setInput("");
-    setActive(pendingTurn(clientTurnId, text, botId));
+    setMention(null);
+    // @ 其他 Bot：消息转发，不在当前对话展示乐观 turn
+    if (!detectMentionTarget(text)) {
+      setActive(pendingTurn(clientTurnId, text, botId));
+    }
     await postTurn(pending);
+  }
+
+  /** 客户端预判 @ 提及的目标 Bot（服务端仍会再校验一次） */
+  function detectMentionTarget(text: string): BotSummary | null {
+    const match = /(?:^|\s)@([A-Za-z0-9._-]+)/.exec(text);
+    if (!match) return null;
+    const token = match[1].toLowerCase();
+    return (
+      bots.find(
+        (entry) =>
+          entry.id !== botId &&
+          (entry.id.toLowerCase() === token || entry.name.toLowerCase() === token),
+      ) ?? null
+    );
+  }
+
+  function onInputChange(value: string): void {
+    setInput(value);
+    const el = inputRef.current;
+    const cursor = el ? (el.selectionStart ?? value.length) : value.length;
+    const match = /(?:^|\s)@([A-Za-z0-9._-]*)$/.exec(value.slice(0, cursor));
+    if (match) {
+      setMention({
+        query: match[1].toLowerCase(),
+        start: match.index + match[0].length - 1 - match[1].length,
+      });
+      setMentionIndex(0);
+    } else {
+      setMention(null);
+    }
+  }
+
+  function applyMention(target: BotSummary): void {
+    if (!mention) return;
+    const before = input.slice(0, mention.start);
+    const after = input.slice(mention.start + 1 + mention.query.length);
+    setInput(before + "@" + target.id + " " + after);
+    setMention(null);
+    requestAnimationFrame(() => inputRef.current?.focus());
   }
 
   async function retry(): Promise<void> {
@@ -477,6 +541,18 @@ export function App() {
 
   const bot = bots[0];
   const unreadTotal = bots.reduce((sum, entry) => sum + entry.unread, 0);
+  const mainBotEntry = bots.find((entry) => entry.id === "main") ?? null;
+  const otherBots = bots.filter((entry) => entry.id !== "main");
+  const mentionCandidates = mention
+    ? bots
+        .filter(
+          (entry) =>
+            entry.id !== botId &&
+            (entry.name.toLowerCase().includes(mention.query) ||
+              entry.id.toLowerCase().includes(mention.query)),
+        )
+        .slice(0, 6)
+    : [];
   // 收缩仅作用于桌面侧栏；移动端抽屉打开时始终展开
   const rail = collapsed && !drawerOpen;
   const turns = snapshot?.turns ?? [];
@@ -525,6 +601,98 @@ export function App() {
         </div>
 
         <div className={"min-h-0 flex-1 overflow-y-auto " + (rail ? "px-2" : "px-3")}>
+          {/* 主 Bot 固定在侧栏最上方 */}
+          {mainBotEntry ? (
+            rail ? (
+              <button
+                type="button"
+                title={"主 Bot · " + mainBotEntry.name + " · " + statusLabel(mainBotEntry.runtime)}
+                onClick={() => switchBot(mainBotEntry.id)}
+                onContextMenu={(event) => {
+                  event.preventDefault();
+                  openBotSettings(mainBotEntry.id);
+                }}
+                className="relative mx-auto mb-1 flex h-10 w-10 items-center justify-center rounded-2xl border border-cyan-400/25 bg-cyan-400/[0.06]"
+              >
+                <span className="bot-orb flex h-8 w-8 items-center justify-center rounded-full text-[10px] font-semibold">
+                  {initials(mainBotEntry.name)}
+                </span>
+                <span
+                  className={
+                    "absolute -bottom-0.5 -right-0.5 h-2.5 w-2.5 rounded-full ring-2 ring-[#0a0b0f] " +
+                    runtimeDot(mainBotEntry.runtime)
+                  }
+                />
+              </button>
+            ) : (
+              <button
+                type="button"
+                onClick={() => switchBot(mainBotEntry.id)}
+                onContextMenu={(event) => {
+                  event.preventDefault();
+                  openBotSettings(mainBotEntry.id);
+                }}
+                className={
+                  "group relative mb-2 w-full overflow-hidden rounded-2xl border p-3 text-left shadow-[inset_0_1px_0_rgba(255,255,255,0.04)] transition " +
+                  (mainBotEntry.id === botId
+                    ? "border-cyan-400/25 bg-cyan-400/[0.06]"
+                    : "border-white/[0.08] bg-white/[0.035] hover:bg-white/[0.06]")
+                }
+              >
+                <span className="absolute inset-y-4 left-0 w-px bg-gradient-to-b from-cyan-300/80 via-cyan-300/40 to-transparent" />
+                <div className="flex items-center gap-2.5">
+                  <div className="relative shrink-0">
+                    <div className="bot-orb flex h-9 w-9 items-center justify-center rounded-full text-[11px] font-semibold">
+                      {initials(mainBotEntry.name)}
+                    </div>
+                    <span
+                      className={
+                        "absolute -bottom-0.5 -right-0.5 h-2.5 w-2.5 rounded-full ring-2 ring-[#0a0b0f] " +
+                        runtimeDot(mainBotEntry.runtime)
+                      }
+                    />
+                  </div>
+                  <div className="min-w-0 flex-1">
+                    <div className="flex items-center gap-1.5">
+                      <span className="truncate text-[13px] font-semibold">
+                        {mainBotEntry.name}
+                      </span>
+                      <span className="rounded-full border border-cyan-400/30 bg-cyan-400/[0.08] px-1.5 py-px text-[8px] text-cyan-300">
+                        主
+                      </span>
+                    </div>
+                    <div className="truncate text-[10px] text-zinc-500">
+                      {statusLabel(mainBotEntry.runtime)} · 和你的主对话
+                    </div>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={(event) => {
+                      event.stopPropagation();
+                      openBotSettings(mainBotEntry.id);
+                    }}
+                    className="flex h-6 w-6 shrink-0 items-center justify-center rounded-md text-zinc-600 opacity-0 transition hover:bg-white/[0.06] hover:text-zinc-300 group-hover:opacity-100"
+                    aria-label={"配置 " + mainBotEntry.name}
+                    title="Bot 配置（右键）"
+                  >
+                    <SettingsIcon size={12} />
+                  </button>
+                </div>
+                <div className="mt-2 flex items-center gap-2 text-[9px] text-zinc-600">
+                  {mainBotEntry.currentActivity ? (
+                    <span className="min-w-0 flex-1 truncate text-cyan-300/70">
+                      · {mainBotEntry.currentActivity.title}
+                    </span>
+                  ) : (
+                    <span className="min-w-0 flex-1 truncate">
+                      最近活跃 {formatRelativeTime(mainBotEntry.lastActiveAt)}
+                    </span>
+                  )}
+                </div>
+              </button>
+            )
+          ) : null}
+
           {rail ? (
             <button
               type="button"
@@ -563,7 +731,7 @@ export function App() {
           {!rail ? (
             <div className="mb-2 flex items-center justify-between px-2">
               <span className="text-[10px] font-medium tracking-[0.18em] text-zinc-600">
-                {bots.length} 个 Bot
+                其他 BOT · {otherBots.length}
               </span>
               <button
                 type="button"
@@ -619,7 +787,7 @@ export function App() {
               </button>
             </form>
           ) : null}
-          {bots.map((item) =>
+          {otherBots.map((item) =>
             rail ? (
               <button
                 key={item.id}
@@ -793,6 +961,22 @@ export function App() {
           </div>
         </header>
 
+        {notice ? (
+          <div className="px-3 pt-3 sm:px-6">
+            <div className="flex items-center gap-3 rounded-xl border border-cyan-400/20 bg-cyan-400/[0.06] px-3 py-2 text-[11px] text-cyan-200/90">
+              <InboxIcon size={13} className="shrink-0" />
+              <span className="min-w-0 flex-1">{notice}</span>
+              <button
+                type="button"
+                onClick={() => setNotice(null)}
+                className="shrink-0 rounded-md px-1.5 py-0.5 text-[10px] text-cyan-300/70 hover:bg-cyan-400/10"
+              >
+                知道了
+              </button>
+            </div>
+          </div>
+        ) : null}
+
         {error ? (
           <div className="px-3 pt-3 sm:px-6">
             <div className="flex items-center gap-3 rounded-xl border border-rose-400/15 bg-rose-500/[0.07] px-3 py-2 text-[11px] text-rose-200/90">
@@ -855,12 +1039,67 @@ export function App() {
 
         <div className="shrink-0 border-t border-white/[0.05] bg-[#07080a]/80 px-3 pb-[max(12px,env(safe-area-inset-bottom))] pt-3 backdrop-blur-xl sm:px-6">
           <div className="mx-auto w-full max-w-3xl">
-            <div className="composer-shell rounded-[22px] p-px">
+            <div className="composer-shell relative rounded-[22px] p-px">
+              {mention && mentionCandidates.length > 0 ? (
+                <div className="absolute bottom-full left-0 z-20 mb-2 w-72 overflow-hidden rounded-xl border border-white/[0.1] bg-[#101218] shadow-[0_20px_60px_-12px_rgba(0,0,0,0.9)]">
+                  <div className="border-b border-white/[0.06] px-3 py-1.5 text-[9px] tracking-[0.14em] text-zinc-600">
+                    发送给其他 BOT
+                  </div>
+                  {mentionCandidates.slice(0, 6).map((candidate, index) => (
+                    <button
+                      key={candidate.id}
+                      type="button"
+                      onClick={() => applyMention(candidate)}
+                      className={
+                        "flex w-full items-center gap-2.5 px-3 py-2 text-left transition " +
+                        (index === mentionIndex ? "bg-cyan-400/[0.08]" : "hover:bg-white/[0.04]")
+                      }
+                    >
+                      <span className="bot-orb flex h-6 w-6 shrink-0 items-center justify-center rounded-full text-[9px] font-semibold">
+                        {initials(candidate.name)}
+                      </span>
+                      <span className="min-w-0 flex-1">
+                        <span className="block truncate text-[11.5px] text-zinc-200">
+                          {candidate.name}
+                        </span>
+                        <span className="block truncate font-mono text-[9px] text-zinc-600">
+                          @{candidate.id}
+                        </span>
+                      </span>
+                    </button>
+                  ))}
+                </div>
+              ) : null}
               <div className="rounded-[21px] bg-[#0e1015]">
                 <textarea
+                  ref={inputRef}
                   value={input}
-                  onChange={(event) => setInput(event.target.value)}
+                  onChange={(event) => onInputChange(event.target.value)}
                   onKeyDown={(event) => {
+                    if (mention && mentionCandidates.length > 0) {
+                      if (event.key === "ArrowDown") {
+                        event.preventDefault();
+                        setMentionIndex((index) => (index + 1) % Math.min(mentionCandidates.length, 6));
+                        return;
+                      }
+                      if (event.key === "ArrowUp") {
+                        event.preventDefault();
+                        setMentionIndex((index) =>
+                          index === 0 ? Math.min(mentionCandidates.length, 6) - 1 : index - 1,
+                        );
+                        return;
+                      }
+                      if (event.key === "Enter" && !event.shiftKey) {
+                        event.preventDefault();
+                        applyMention(mentionCandidates[Math.min(mentionIndex, mentionCandidates.length - 1)]);
+                        return;
+                      }
+                      if (event.key === "Escape") {
+                        event.preventDefault();
+                        setMention(null);
+                        return;
+                      }
+                    }
                     if (
                       event.key === "Enter" &&
                       !event.shiftKey &&
@@ -1555,7 +1794,7 @@ function TurnBlock({
           ) : null}
 
           {turn.tools.length > 0 ? (
-            <div className="mt-3 space-y-1.5">
+            <div className="mt-3 space-y-2.5">
               {turn.tools.map((tool) => (
                 <ToolCard key={tool.callId} tool={tool} botId={botId} />
               ))}
@@ -1596,37 +1835,56 @@ function TurnBlock({
   );
 }
 
+const TOOL_LABELS: Record<string, string> = {
+  bash: "执行命令",
+  read: "读取文件",
+  write: "写入文件",
+  edit: "编辑文件",
+};
+
 function ToolCard({ tool, botId }: { tool: ToolView; botId: string }) {
-  const icon =
-    tool.name === "bash" ? (
-      <TerminalIcon size={12} />
-    ) : tool.name === "read" || tool.name === "write" || tool.name === "edit" ? (
-      <FileTextIcon size={12} />
-    ) : (
-      <WrenchIcon size={12} />
-    );
+  const isBash = tool.name === "bash";
+  const isFile = tool.name === "read" || tool.name === "write" || tool.name === "edit";
+  const label = TOOL_LABELS[tool.name] ?? tool.name;
+  const icon = isBash ? (
+    <TerminalIcon size={12} />
+  ) : isFile ? (
+    <FileTextIcon size={12} />
+  ) : (
+    <WrenchIcon size={12} />
+  );
+  const failed = tool.state === "error";
   return (
-    <div className="group/tool overflow-hidden rounded-xl border border-white/[0.06] bg-white/[0.02] transition hover:border-white/[0.12]">
-      <div className="flex items-center gap-2 px-2.5 py-2">
+    <div
+      className={
+        "overflow-hidden rounded-xl border transition " +
+        (failed
+          ? "border-rose-400/20 bg-rose-500/[0.04] hover:border-rose-400/35"
+          : "border-white/[0.06] bg-white/[0.02] hover:border-white/[0.12]")
+      }
+    >
+      {/* 标题行：图标 + 动作名 + 状态 */}
+      <div className="group/tool flex items-center gap-2 px-2.5 py-1.5">
         <span className="flex h-6 w-6 shrink-0 items-center justify-center rounded-md bg-white/[0.04] text-zinc-500">
           {icon}
         </span>
-        <span className="shrink-0 font-mono text-[10.5px] text-zinc-300">{tool.name}</span>
-        {tool.summary ? (
-          <span className="min-w-0 flex-1 truncate text-[10px] text-zinc-500">{tool.summary}</span>
+        <span className="shrink-0 text-[10.5px] font-medium text-zinc-300">{label}</span>
+        {tool.state === "running" ? (
+          <span className="flex items-center gap-1 text-[9px] text-cyan-300/80">
+            <span className="h-1.5 w-1.5 animate-pulse rounded-full bg-cyan-400" />
+            运行中
+          </span>
+        ) : failed ? (
+          <span className="flex items-center gap-1 text-[9px] text-rose-300/90">
+            <span className="h-1.5 w-1.5 rounded-full bg-rose-400" />
+            {tool.errorCode ?? "失败"}
+          </span>
         ) : (
-          <span className="flex-1" />
+          <span className="flex items-center gap-1 text-[9px] text-zinc-600">
+            <span className="h-1.5 w-1.5 rounded-full bg-emerald-400/80" />
+            完成
+          </span>
         )}
-        <span
-          className={
-            "h-1.5 w-1.5 shrink-0 rounded-full " +
-            (tool.state === "running"
-              ? "animate-pulse bg-cyan-400"
-              : tool.state === "done"
-                ? "bg-emerald-400/80"
-                : "bg-rose-400")
-          }
-        />
         {tool.preview ? (
           <button
             type="button"
@@ -1640,18 +1898,48 @@ function ToolCard({ tool, botId }: { tool: ToolView; botId: string }) {
                 "noopener",
               )
             }
-            className="flex h-5 w-5 shrink-0 items-center justify-center rounded text-zinc-600 opacity-0 transition hover:bg-white/[0.06] hover:text-zinc-300 group-hover/tool:opacity-100"
-            aria-label="打开完整输出"
-            title="打开完整输出"
+            className="ml-auto flex h-5 w-5 shrink-0 items-center justify-center rounded text-zinc-600 opacity-0 transition hover:bg-white/[0.06] hover:text-zinc-300 group-hover/tool:opacity-100"
+            aria-label="查看完整输出"
+            title="查看完整输出"
           >
             <ArrowUpRightIcon size={11} />
           </button>
         ) : null}
       </div>
+
+      {/* 主体：命令按代码块渲染；文件工具显示路径 */}
+      {tool.summary ? (
+        isBash ? (
+          <div className="border-t border-white/[0.05] bg-black/25 px-3 py-2">
+            <pre className="thin-scroll max-h-40 overflow-y-auto whitespace-pre-wrap break-words font-mono text-[11px] leading-5 text-zinc-300">
+              <span className="select-none text-cyan-400/70">$ </span>
+              {tool.summary}
+            </pre>
+          </div>
+        ) : (
+          <div className="border-t border-white/[0.05] bg-black/25 px-3 py-1.5">
+            <span className="break-all font-mono text-[10.5px] text-zinc-400">{tool.summary}</span>
+          </div>
+        )
+      ) : null}
+
+      {/* 输出预览 */}
       {tool.preview ? (
-        <pre className="thin-scroll max-h-32 overflow-y-auto whitespace-pre-wrap break-words border-t border-white/[0.05] bg-black/20 px-3 py-2 font-mono text-[10px] leading-5 text-zinc-500">
-          {tool.preview}
-        </pre>
+        <div className={tool.summary ? "border-t border-white/[0.05]" : ""}>
+          <pre
+            className={
+              "thin-scroll max-h-48 overflow-y-auto whitespace-pre-wrap break-words px-3 py-2 font-mono text-[10.5px] leading-5 " +
+              (failed ? "bg-rose-500/[0.05] text-rose-200/80" : "bg-black/15 text-zinc-400")
+            }
+          >
+            {tool.preview}
+          </pre>
+        </div>
+      ) : null}
+      {!tool.preview && tool.state === "done" ? (
+        <div className="border-t border-white/[0.05] bg-black/15 px-3 py-1.5 text-[10px] text-zinc-600">
+          （无输出）
+        </div>
       ) : null}
     </div>
   );

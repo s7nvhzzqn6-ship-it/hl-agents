@@ -848,3 +848,84 @@ test("web: user inbox records replies and failures with unread counts", async ()
     await rm(workspace, { recursive: true, force: true });
   }
 });
+
+test("web: @mention routes the message to the target bot", async () => {
+  const workspace = await mkdtemp(path.join(os.tmpdir(), "hl-web-mention-"));
+  const dataDir = path.join(workspace, "web");
+  let server: RunningWebServer | null = null;
+  try {
+    server = await start(
+      workspace,
+      dataDir,
+      new FakeProvider([
+        [
+          { type: "text", delta: "helper ack" },
+          { type: "done", stopReason: "end" },
+        ],
+        [
+          { type: "text", delta: "main ack" },
+          { type: "done", stopReason: "end" },
+        ],
+      ]),
+    );
+    const cookie = await authCookie(server);
+    const headers = { "Content-Type": "application/json", Cookie: cookie };
+
+    const created = await fetch(server.url + "/api/bots", {
+      method: "POST",
+      headers,
+      body: JSON.stringify({ name: "Helper" }),
+    });
+    assert.equal(created.status, 201);
+
+    // @Helper → 消息投给 Helper，不在 main 留下 turn
+    const routed = await fetch(server.url + BOT + "/turns", {
+      method: "POST",
+      headers,
+      body: JSON.stringify({
+        input: "@Helper 帮我查一下",
+        clientTurnId: "ct-mention-1",
+      }),
+    });
+    assert.equal(routed.status, 202);
+    const routedBody = (await routed.json()) as { deliveredTo?: string; turnId: string };
+    assert.equal(routedBody.deliveredTo, "helper");
+
+    for (let attempt = 0; attempt < 50; attempt += 1) {
+      const snap = (await (
+        await fetch(server.url + "/api/bots/helper/conversation", { headers })
+      ).json()) as { turns: Array<{ status: string; assistant?: { content: string } }> };
+      if (snap.turns.length > 0 && snap.turns[0]?.status === "done") {
+        assert.equal(snap.turns[0]?.assistant?.content, "helper ack");
+        break;
+      }
+      await new Promise((resolve) => setTimeout(resolve, 100));
+    }
+
+    const mainSnap = (await (
+      await fetch(server.url + "/api/bots/main/conversation", { headers })
+    ).json()) as { turns: unknown[] };
+    assert.equal(mainSnap.turns.length, 0);
+
+    // 不匹配的 @ 提及 → 留在当前 Bot
+    const unrouted = await fetch(server.url + BOT + "/turns", {
+      method: "POST",
+      headers,
+      body: JSON.stringify({
+        input: "@nobody 这个不转发",
+        clientTurnId: "ct-mention-2",
+      }),
+    });
+    assert.equal(unrouted.status, 202);
+    const unroutedBody = (await unrouted.json()) as { deliveredTo?: string };
+    assert.equal(unroutedBody.deliveredTo, undefined);
+    await waitForTurns(server, headers, 1);
+    const mainSnap2 = (await (
+      await fetch(server.url + "/api/bots/main/conversation", { headers })
+    ).json()) as { turns: Array<{ assistant?: { content: string } }> };
+    assert.equal(mainSnap2.turns[0]?.assistant?.content, "main ack");
+  } finally {
+    await server?.close().catch(() => undefined);
+    await rm(workspace, { recursive: true, force: true });
+  }
+});
