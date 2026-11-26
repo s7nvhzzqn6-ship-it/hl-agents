@@ -52,17 +52,24 @@ AgentRole 是模板，**Bot 是运行中的持久实体**。每个 Bot 拥有：
 
 | 类型 | 方向 | 语义 |
 |---|---|---|
-| REQUEST | 任意 | 请求对方做事，可拒绝 |
-| RESPONSE | 回复 | 对 REQUEST 的答复 |
+| REQUEST | peer | 请求对方做事，可拒绝 |
+| RESPONSE | peer | 对 REQUEST 的答复 |
+| DECLINE | 两者 | 拒绝 REQUEST 或 ASSIGN，并说明理由 |
 | ASSIGN | 父 → 子 | 派发 WorkItem，带验收与预算 |
 | RESULT | 子 → 父 | 交付结果 |
-| QUERY / ANSWER | 任意 | 只读询问 |
-| NOTIFY | 任意 | 单向通知，不要求回复 |
-| HANDOFF | 任意 | 移交会话或任务所有权 |
+| QUERY / ANSWER | peer | 只读询问与答复 |
+| NOTIFY | 两者 | 单向通知，不要求回复 |
+| HANDOFF | 两者 | 移交会话或任务所有权 |
 | PUBLISH | main → peers | 广播状态或事件 |
-| CANCEL | 任意 | 取消关联任务 |
+| CANCEL | 两者 | 取消关联任务 |
 
 peer 之间用 REQUEST，不用 ASSIGN：没有管辖权，就不能强派任务。ASSIGN 只存在于父子之间。
+
+**消息必须带 edge**，由矩阵校验：
+
+- parent 只允许：ASSIGN / ACCEPT / DECLINE / RESULT / REVISE / ESCALATE / QUESTION / PROGRESS
+- peer 只允许：REQUEST / RESPONSE / DECLINE / QUERY / ANSWER / PUBLISH
+- NOTIFY / HANDOFF / CANCEL：两种边都允许
 
 ## 5. 调度归属
 

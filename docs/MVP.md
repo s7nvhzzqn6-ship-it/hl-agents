@@ -23,9 +23,9 @@
 
 **目标**：不接模型，先让外部客户端能发现并调用你的工具。
 
-- package.json / tsconfig / eslint / depcruise
+- package.json / pnpm-workspace.yaml / tsconfig / eslint / depcruise
 - core/tools：Tool、结果、错误码
-- harness/tools：time_now、reminder_create、reminder_list
+- harness/tools：time.now、reminder.create、reminder.list（MCP 导出为 time_now / reminder_create / reminder_list）
 - 内存 ReminderRepository（接口与 SQLite 版一致）
 - harness/surfaces/mcp：stdio server
 - pino 日志写 stderr

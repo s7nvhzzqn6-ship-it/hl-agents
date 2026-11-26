@@ -1,6 +1,6 @@
 # 角色配置
 
-> 每个子智能体独立配置技能、工具、模型。本文给出文件格式、默认值、合并规则与修改方式。
+> 每个 Bot 独立配置技能、工具、模型。本文给出文件格式、默认值、合并规则与修改方式。
 > 模型与供应商见 [PROVIDERS.md](PROVIDERS.md)，实体定义见 [DOMAIN.md](DOMAIN.md)，组织规则见 [ORGANIZATION.md](ORGANIZATION.md) 2.2。
 
 ## 1. 文件位置
@@ -10,7 +10,7 @@
 | 内置预设 | 随程序发布 | 不可直接编辑，升级时更新 |
 | 用户默认 | ~/.hl/config.yaml 的 defaults | 所有角色的兜底 |
 | 角色覆盖 | 同文件 roles.<id> | 按角色定制 |
-| 实例覆盖 | 运行时 / CLI | 临时调整，重启可丢 |
+| Bot 覆盖 | 同文件 bots.<id> / CLI | 按 Bot 定制，只能收紧 |
 
 工作区可按需增加 .hl/config.yaml，优先级高于用户全局配置。
 
@@ -51,7 +51,7 @@ scheduler:                        # 详见 TIMER.md
 mcp:
   serve:
     transport: stdio
-    expose: [time_now, reminder_create, reminder_list]
+    expose: [time.now, reminder.create, reminder.list]   # 内部名；写工具必须显式列出
   servers:
     demo:
       command: node
@@ -112,6 +112,7 @@ bots:                             # roles 是模板，bots 是实例
     role: principal
     kind: main
     peers: [work]
+    model: { tier: strong }         # Bot 覆盖：不得高于角色上限
   work:
     role: principal
     kind: main
@@ -120,12 +121,15 @@ bots:                             # roles 是模板，bots 是实例
     role: scheduler
     kind: sub
     parent: chief
+    tools: { allow: ["task.*", "reminder.*"] }   # 必须是角色的子集
     budget: { tokens_per_day: 200000, max_concurrent_jobs: 2 }
 ~~~
 
 ## 3. 合并规则
 
-以 researcher 为例：
+合并顺序：**内置预设 → 用户默认 → 角色 → Bot**。
+
+以 researcher 角色为例：
 
 | 字段 | 用户默认 | 角色覆盖 | 结果 |
 |---|---|---|---|
@@ -139,24 +143,36 @@ bots:                             # roles 是模板，bots 是实例
 | tools.deny | 空 | fs.write | 叠加，fs.write 优先 |
 | budget.tokens | 40000 | 未写 | 40000 |
 
+Bot 覆盖只能收紧：
+
+| 字段 | 角色 | Bot 覆盖 | 结果 |
+|---|---|---|---|
+| model.tier | strong | mid | mid（允许降档） |
+| model.tier | mid | strong | 拒绝：不能超过角色上限 |
+| tools.allow | 5 项 | 2 项 | 取交集，只能减少 |
+| skills.allow | 3 项 | 4 项 | 拒绝写入：超出角色授权 |
+| budget.tokens | 40000 | 20000 | 20000（取小） |
+
 规则：
 
 1. model 逐字段继承；只写 tier 时，由 provider 的 tiers 映射解析出 name 与默认 reasoning_effort。
 2. tools.allow 子级替换；tools.deny 叠加且优先。
 3. skills 子级替换。
 4. budget 取各层最小值，只能收紧。
+5. **Bot 覆盖不得放宽角色授权**：工具与技能必须是被角色的子集，模型档位不得高于角色上限，违规直接拒绝写入。
+6. 每个 Run 的快照同时记录 bot_id 与 config_hash。
 
 ## 4. 修改方式
 
 ~~~bash
-hl agent show researcher                  # 查看合并后的最终配置
-hl agent set principal model.tier=mid     # 改单个字段
-hl agent diff researcher                  # 与上一层对比
-hl agent history researcher               # 变更记录
-hl agent rollback researcher 3            # 回滚到版本 3
+hl bot show chief                         # 查看合并后的最终配置
+hl bot set chief model.tier=mid           # 改单个字段
+hl bot diff chief                         # 与角色层对比
+hl bot history chief                      # 变更记录
+hl bot rollback chief 3                   # 回滚到版本 3
 ~~~
 
-代理自己也能提，但只能提：
+Bot 自己也能提，但只能提：
 
 ~~~json
 {
@@ -166,7 +182,7 @@ hl agent rollback researcher 3            # 回滚到版本 3
 }
 ~~~
 
-提案进入审批；批准后写入角色配置并记录理由。**代理不能给自己加工具、不能跨角色修改、不能提升模型档位上限。**
+提案进入审批；批准后写入 Bot 或角色配置并记录理由。**Bot 不能给自己加工具、不能跨角色修改、不能提升模型档位上限。**
 
 ## 5. 生效与回滚
 

@@ -27,8 +27,8 @@ Provider 必须声明 streaming / toolUse / vision / reasoning / maxContext。Ru
 
 | tier | 用途 | DeepSeek 映射 |
 |---|---|---|
-| strong | 主代理、审阅 | deepseek-v4-pro，reasoning_effort=high |
-| mid | 职能代理 | deepseek-v4-flash，reasoning_effort=medium |
+| strong | 主 Bot、审阅 | deepseek-v4-pro，reasoning_effort=high |
+| mid | 职能 Bot | deepseek-v4-flash，reasoning_effort=medium |
 | cheap | 临时工、抽取 | deepseek-v4-flash，reasoning_effort=off |
 
 解析后得到具体 model 与 reasoning_effort，写入 config_hash。角色也可以跳过 tier 直接写 model.name。
@@ -73,6 +73,6 @@ providers:
 
 ## 7. 多供应商共存
 
-- 不同角色可以指向不同 provider，例如主代理用 DeepSeek、检索员用本地 Ollama。
+- 不同角色可以指向不同 provider，例如主 Bot 用 DeepSeek、检索员用本地 Ollama。
 - 跨供应商 fallback 只在能力兼容时发生：toolUse 与 maxContext 必须满足当前请求。
 - 限流、预算、成本按 provider 独立统计。

@@ -46,8 +46,8 @@ max_depth: int
 |---|---|---|
 | 内置预设 | 随程序发布 | 维护者 |
 | 用户默认 | ~/.hl/config.yaml 的 defaults | 用户 |
-| 角色覆盖 | roles.<id> | 用户 / 代理提案 |
-| Bot 覆盖 | Bot.overrides | 用户 / 代理提案 |
+| 角色覆盖 | roles.<id> | 用户 / Bot 提案 |
+| Bot 覆盖 | Bot.overrides | 用户 / Bot 提案 |
 
 - model 可以只写 tier，由 provider 的 tiers 映射解析为具体模型与 reasoning_effort（见 [PROVIDERS.md](PROVIDERS.md) 第 3 节）。
 - 每次 Run 固化 ResolvedAgentConfig 快照，Run 记录 config_hash；中途修改不影响进行中的 Run。
@@ -71,7 +71,8 @@ Bot:
   inbox: mailbox address
   scheduler_scope: bot:<id>    # 独立调度命名空间
   routines: [job id]
-  memory_scope: role:<id>
+  memory_scope: bot:<id>       # 私有，可读写
+  shared_read: ["role:<id>", "org"]  # 角色与组织记忆只读
   budget: { tokens_per_day, max_concurrent_jobs, wall_clock_s }
   config_hash
   created_at, last_active_at
@@ -81,7 +82,7 @@ Bot:
 
 1. 一个 Bot 同一时刻只有一个活跃 Turn；其余消息与 Job 排队。
 2. main 的 parent_id 为空；sub 必须有 parent_id，且父必须是 main。
-3. 同一角色可以有多个 Bot，共享角色模板，但记忆与工作台隔离。
+3. 同一角色可以有多个 Bot，共享角色模板与只读角色记忆，但 Bot 私有记忆与工作台隔离。
 4. Bot 退休后保留工作台与记忆，收件箱不再投递。
 5. 消息的 from_bot 由路由器填写，Bot 不能伪造。
 
@@ -90,13 +91,13 @@ Bot:
 ~~~yaml
 Workspace:
   root: path
-  shared/             # 所有代理可读，写入受权限约束
-  agents/<name>/      # 各代理工作台，默认仅本人可写
+  shared/             # 所有 Bot 可读，写入受权限约束
+  agents/<name>/      # 各 Bot 工作台，默认仅本人可写
   tasks/<task_id>/    # 任务产物，按 artifact 规则管理
   locks/              # 文件锁与冲突记录
 ~~~
 
-不变量：跨代理写同一路径必须持锁；锁有 TTL，超时自动释放并记录冲突。
+不变量：跨 Bot 写同一路径必须持锁；锁有 TTL，超时自动释放并记录冲突。
 
 ### Session / Turn / Run / Step
 
@@ -104,11 +105,11 @@ Workspace:
 
 - **Session**：用户侧会话，跨多轮。
 - **Turn**：一次触发到最终回复，可能包含多个 Run。
-- **Run**：某个代理实例的一次执行，对应一个 WorkItem。
+- **Run**：某个 Bot 实例的一次执行，对应一个 WorkItem。
 - **Step**：Run 内的一次模型调用。
 
 ~~~yaml
-Session: { id, surface, title?, created_at, last_active_at }
+Session: { id, bot_id, surface, title?, created_at, last_active_at }
 Turn:    { id, session_id, bot_id, trigger, mode: interactive | unattended,
            started_at, ended_at, stop_reason, usage }
 Run:     { id, turn_id, bot_id, role_id, work_item_id, status, budget, usage,
@@ -120,9 +121,10 @@ Step:    { id, run_id, index, model, input_tokens, output_tokens, tool_call_ids[
 
 ~~~yaml
 WorkItem:
-  id, turn_id, parent_id?, correlation_id
+  id, turn_id, bot_id, parent_id?, correlation_id
   title, brief                       # brief 结构见 ORGANIZATION 第 4 节
-  assignee_role, assignee_run?
+  role_id?                           # 选人时的角色意图，执行归属看 bot_id
+  assignee_run?
   state: proposed | assigned | accepted | in_progress | waiting_input
        | blocked | done | verified | rejected | failed | cancelled
   acceptance[], constraints[], deadline?
@@ -148,6 +150,7 @@ Message:
   type: REQUEST | RESPONSE | ASSIGN | RESULT | QUERY | ANSWER
       | NOTIFY | HANDOFF | PUBLISH | CANCEL
       | ACCEPT | DECLINE | QUESTION | PROGRESS | REVISE | ESCALATE
+  edge: parent | peer
   payload
   artifact_refs[]
   hop, ttl
@@ -160,7 +163,7 @@ Message:
 ~~~yaml
 Artifact:
   id, task_id, name, mime, bytes, hash?
-  owner_role, visibility: task | role | org
+  owner_bot, visibility: bot | role | task | org
   version
   created_at, expires_at?
 ~~~
@@ -324,7 +327,7 @@ MemoryEntry:
   id
   kind: fact | preference | procedure | summary
   text
-  scope: org | role:<id> | session:<id> | task:<id>
+  scope: org | bot:<id> | role:<id> | session:<id> | task:<id>
   confidence: 0..1
   provenance: { session_id, turn_id, run_id?, quote? }
   supersedes?
@@ -386,13 +389,15 @@ AuditEvent: { id, ts, actor: user | role:<id>, action, target, args_hash, result
 | 域 | 内容 | 例 |
 |---|---|---|
 | org | 用户偏好、长期事实、跨角色约定 | "会议默认 30 分钟" |
-| role | 该角色的流程经验 | "日历写入前先查冲突" |
+| bot | 该 Bot 的私有经历与偏好，读写 | "我上次把报销单放在 D 盘" |
+| role | 该角色的流程经验，只读共享 | "日历写入前先查冲突" |
 | session | 当前会话的临时上下文 | "这次在讨论搬家" |
 | task | 单次任务的过程记录 | "已尝试过 A 方案" |
 
 - 写入路径：显式 remember 工具 / Run 结束后抽取候选 → 低置信度进审核队列。
 - 检索：FTS 全文 + 向量混合；按 scope 过滤；返回带出处。
 - 生命周期：摘要合并（同类事实取新）、过期（临时事实带 expires_at）、遗忘（软删 + 审计）。
+- **私有与共享**：bot 记忆可读写且不外泄；role / org 记忆只读引用，不能被某个 Bot 改写。
 - 反模式：不记录一次性会话状态；不把工具原始输出当记忆。
 
 ## 6. 标识与引用

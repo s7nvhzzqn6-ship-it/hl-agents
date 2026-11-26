@@ -47,7 +47,7 @@
 | [docs/BOTS.md](docs/BOTS.md) | Bot 联邦：多主拓扑、寻址、消息类型、调度归属与信任边界 |
 | [docs/ORGANIZATION.md](docs/ORGANIZATION.md) | 角色目录、委派契约、消息协议、任务状态机、治理与反模式 |
 | [docs/MCP.md](docs/MCP.md) | 双向 MCP：入站 server、出站 client、工具映射与安全 |
-| [docs/GROK_BOT.md](docs/GROK_BOT.md) | 参考 Grok Bot 的取舍：持久代理、共享工作区、送达确认 |
+| [docs/GROK_BOT.md](docs/GROK_BOT.md) | 参考 Grok Bot 的取舍：持久 Bot、共享工作区、送达确认 |
 | [docs/CONFIG.md](docs/CONFIG.md) | 角色级技能 / 工具 / 模型配置：默认值、合并规则、修改与回滚 |
 | [docs/PROVIDERS.md](docs/PROVIDERS.md) | 供应商插件：注册机制、档位映射、DeepSeek 适配 |
 | [docs/SCHEDULING.md](docs/SCHEDULING.md) | 双模式调度：外部日历托管 / 本地自管 / 兜底与对账 |

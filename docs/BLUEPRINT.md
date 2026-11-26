@@ -17,6 +17,7 @@
 ## 2. 包内目录
 
 ~~~text
+pnpm-workspace.yaml
 packages/
   ai/src/
     types/
@@ -96,20 +97,20 @@ core 不反向依赖 harness，靠端口倒置：
 | 步 | 执行者 | 动作 | 落盘 |
 |---|---|---|---|
 | 1 | harness/surfaces | CLI 输入归一化为 Trigger，建 Turn | turn.start |
-| 2 | core/runtime | 装配组织规则 + 目标 + 轻量工具；模型产出计划 | plan.created |
+| 2 | harness/app + core/runtime | 装配组织规则与目标；模型产出计划 | plan.created |
 | 3 | harness/org | 建 W1（改期）、W2（通知），W2 依赖 W1 | work.assign |
-| 4 | core/runtime | scheduler 角色调 mcp.gcal.list_events（read，自动放行） | tool.call / result |
+| 4 | core/runtime | scheduler Bot 调 mcp.gcal.list_events（read，自动放行） | tool.call / result |
 | 5 | harness/org + core | 提议 calendar.update（write）→ ApprovalPort 判定 ask | approval |
 | 6 | tui / CLI | 弹确认，展示参数与触发来源；用户同意 | approval 决议 |
 | 7 | harness/schedule | 执行改期，产出 event-diff.md | artifact + work.state=done |
-| 8 | core/runtime | 主代理对照验收标准 → verified | work.state=verified |
+| 8 | core/runtime | 主 Bot 对照验收标准 → verified | work.state=verified |
 | 9 | harness/org | 派发 W2；messenger 起草消息，发送同样走审批 | message / approval |
 | 10 | harness/surfaces | org.reply 汇总后由 TUI 或 CLI 展示 | turn.end |
 
 异常分支：
 
-- 用户拒绝 → W1 标记 blocked，主代理说明，不自动重试。
-- 工具超时 → 幂等重试一次；仍失败则 partial，主代理接管或上报。
+- 用户拒绝 → W1 标记 blocked，主 Bot 说明，不自动重试。
+- 工具超时 → 幂等重试一次；仍失败则 partial，主 Bot 接管或上报。
 - 进程在审批中退出 → 审批过期按拒绝；W1 保持 waiting_input，重启后可继续或取消。
 
 ## 7. 测试策略
@@ -161,12 +162,17 @@ M5: harness/memory → harness/integrations(外部 MCP) → harness/skills
 
 ### 10.2 根包与入口
 
+~~~yaml
+# pnpm-workspace.yaml
+packages:
+  - "packages/*"
+~~~
+
 ~~~json
 {
   "name": "hl-agents",
   "private": true,
   "type": "module",
-  "workspaces": ["packages/*"],
   "engines": { "node": ">=22" }
 }
 ~~~

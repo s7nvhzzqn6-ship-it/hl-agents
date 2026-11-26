@@ -15,14 +15,14 @@
 - 启动：hl mcp serve --stdio
 - 首版三个工具：
 
-| 工具 | 风险 | 幂等 | 说明 |
-|---|---|---|---|
-| time_now | read | 是 | 返回指定时区的当前时间 |
-| reminder_create | write | 是（按 dedupe_key） | 创建本地提醒，返回 id |
-| reminder_list | read | 是 | 按时间范围列出提醒 |
+| 内部名 | MCP 导出名 | 风险 | 幂等 | 说明 |
+|---|---|---|---|---|
+| time.now | time_now | read | 是 | 返回指定时区的当前时间 |
+| reminder.create | reminder_create | write | 是（按 dedupe_key） | 创建本地提醒，返回 id |
+| reminder.list | reminder_list | read | 是 | 按时间范围列出提醒 |
 
 - 存储：先用内存 Repository，接口与后续 SQLite 版一致，M3 直接替换实现。
-- 工具名用 snake_case，不加命名空间；命名空间由 server 名承担。
+- **内部名用点号，MCP 导出名把点换成下划线**；命名空间由 server 名承担。冲突必须显式 exportName，否则启动失败。
 
 ## 2. 协议要点
 
@@ -39,13 +39,14 @@
 MCP 工具与内部 Tool 是同一份定义，只是换了外壳：
 
 ~~~text
-Tool { name, description, inputSchema, risk, idempotent, execute }
+Tool { name, exportName?, description, inputSchema, risk, idempotent, execute }
         │
         ├── 注册到 ToolRegistry（agent 用）
         └── 导出为 MCP tool（外部客户端用）
 ~~~
 
 - 输入校验统一走 zod，再导出 JSON Schema，避免两套 schema 漂移。
+- 配置与注册表只认内部名；MCP 客户端只看到导出名。两者由同一 Tool 定义派生。
 - 超时、结果截断、错误码在导出层与 registry 层保持一致。
 - 同一个工具不允许在两处有不同语义。
 
@@ -61,8 +62,8 @@ Tool { name, description, inputSchema, risk, idempotent, execute }
 
 ## 5. 安全
 
-- stdio：信任边界等于调用方进程，默认只暴露只读工具；写工具需显式 allowlist。
-- HTTP：只绑 127.0.0.1，必须带 bearer token；不做公网监听。
+- stdio：信任边界等于调用方进程，**默认只暴露只读工具**；写工具必须出现在显式 expose 列表（M0 的 reminder.create 就是显式列出，不是默认放行）。
+- HTTP：只绑 127.0.0.1，必须带 bearer token，默认只读；写工具需要额外开启。
 - 输入：一律 zod 校验，拒绝未知字段与超长字符串。
 - 输出：不回显密钥；工具结果标记 trust=external，进入上下文后不得改变任务目标。
 - destructive 工具默认不导出。

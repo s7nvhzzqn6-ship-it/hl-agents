@@ -90,7 +90,8 @@ type ContentBlock =
 
 ~~~ts
 interface Tool {
-  name: string                    // fs.read / mcp.gcal.create_event / org.delegate
+  name: string                    // 内部规范名：fs.read / mcp.gcal.create_event / org.delegate
+  exportName?: string             // MCP 导出名；缺省把点号换成下划线
   description: string
   inputSchema: JSONSchema
   risk: "read" | "write" | "destructive"
@@ -133,6 +134,7 @@ interface ToolRegistry {
 
 - 命名空间：内置短名（fs.read），MCP 用 mcp.{server}.{tool}，组织工具用 org.*。
 - 冲突：内置优先，MCP server 之间按注册顺序，冲突时要求显式改名。
+- 内部名是唯一标识；MCP 导出名只在协议层使用，配置与审计不使用导出名。
 - 角色视角：visible 先按角色 allow/deny 过滤，再按预算决定是否全量注入或走检索。
 
 ## 5. MCP Manager
@@ -165,7 +167,8 @@ interface McpServerSurface {
 
 - 导出的是同一份 Tool 定义，不另写一套语义。
 - stdio 模式下 stdout 只允许 JSON-RPC，日志必须走 stderr。
-- 默认只导出只读工具；写与 destructive 需显式 allowlist。
+- 默认只导出只读工具；写与 destructive 必须出现在显式 expose 列表。stdio 本地允许写，HTTP 默认只读。
+- 导出名由内部名把点号换成下划线；冲突必须显式设置 exportName，否则启动失败。
 
 ## 6. Agent（单体运行时）
 
@@ -175,8 +178,9 @@ interface AgentRuntime {
 }
 
 interface RunInput {
+  botId: string
   role: AgentRole
-  brief: Brief                  // 有 WorkItem 时来自委派；主代理来自用户目标
+  brief: Brief                  // 有 WorkItem 时来自委派；主 Bot 来自用户目标
   contextRefs: ArtifactRef[]
   tools: ToolSchema[]
   budget: Budget
@@ -259,12 +263,20 @@ interface SkillRegistry {
 ## 7. Task Board
 
 ~~~ts
+interface WorkItemInput {
+  turnId: string
+  botId: string
+  roleId?: string
+  title: string
+  brief: Brief
+}
+
 interface TaskBoard {
   create(items: WorkItemInput[]): Promise<WorkItem[]>
-  assign(itemId: string, roleId: string, brief: Brief): Promise<void>
+  assign(itemId: string, botId: string, brief: Brief): Promise<void>
   transition(itemId: string, from: WorkItemState, to: WorkItemState, meta?: object): Promise<void>
-  claim(roleId: string): Promise<WorkItem | null>
-  list(filter: { turnId?: string; state?: WorkItemState[]; assignee?: string }): Promise<WorkItem[]>
+  claim(botId: string): Promise<WorkItem | null>
+  list(filter: { turnId?: string; state?: WorkItemState[]; botId?: string }): Promise<WorkItem[]>
   cancelTree(itemId: string, reason: string): Promise<void>
 }
 ~~~
@@ -281,6 +293,7 @@ interface MessageEnvelope {
   toBot: string
   replyTo?: string
   type: MessageType
+  edge: "parent" | "peer"
   payload: unknown
   artifactRefs?: string[]
   hop: number
@@ -297,14 +310,15 @@ interface Mailbox {
 ~~~
 
 - 至少一次投递 + idempotency_key 去重。
-- 代理休眠时由 Mailbox 唤醒；wait 超时返回 null，不抛异常。
+- Bot 休眠时由 Mailbox 唤醒；wait 超时返回 null，不抛异常。
 - 消息入队即持久化，进程重启不丢。
 
 ## 9. Artifact Store
 
 ~~~ts
 interface ArtifactStore {
-  put(meta: { taskId, name, mime, visibility, ownerRole }, bytes: Uint8Array): Promise<ArtifactRef>
+  put(meta: { taskId, name, mime, visibility: "bot" | "role" | "task" | "org", ownerBot },
+      bytes: Uint8Array): Promise<ArtifactRef>
   get(ref: string): Promise<{ meta: ArtifactMeta; bytes: Uint8Array }>
   list(taskId: string): Promise<ArtifactMeta[]>
   gc(now: Date): Promise<{ removed: number; bytes: number }>
@@ -315,10 +329,10 @@ interface ArtifactStore {
 
 ~~~ts
 interface Governor {
-  admit(req: { parent?: WorkItem; role: AgentRole; budget: Budget }): 
+  admit(req: { parent?: WorkItem; botId: string; role: AgentRole; budget: Budget }):
     { ok: true; budget: Budget } | { ok: false; reason: string }
-  charge(runId: string, usage: Usage): void
-  remaining(turnId: string): Budget
+  charge(botId: string, usage: Usage): void
+  remaining(botId: string): Budget
   health(): { activeRuns: number; queued: number; exhaustedTurns: string[] }
 }
 ~~~
