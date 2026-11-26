@@ -76,7 +76,7 @@
 
 角色是**配置**，不是硬编码类：prompt + 技能 + 工具 + 模型 + 预算 + 自主级别 + 记忆域。新增角色不改代码。完整配置格式见 [CONFIG.md](CONFIG.md)。
 
-`principal` 默认可创建子 Bot（`can_create_bots: true`，`max_children: 5`）；其他角色默认不可。每个 Bot 的配置在 `~/.hl/bots/<id>/bot.yaml`，不与其他 Bot 共用。
+`principal` 默认可创建子 Bot（`can_create_bots: true`，`max_children: 5`）；其他角色默认不可。只有 main Bot 能创建，sub 永远不能；创建深度上限 2。每个 Bot 的配置在 `~/.hl/bots/<id>/bot.yaml`，不与其他 Bot 共用。
 
 ## 3. 拓扑：多主 Bot 联邦
 
@@ -217,6 +217,7 @@ created_at: ...
 | 单 Bot 并发 Job | 4 | 排队 |
 | 单 Turn 参与 Bot 数 | 8 | 拒绝新请求 |
 | 单 main 子 Bot 数 | 5 | 拒绝创建 |
+| Bot 创建深度 | 2 | 拒绝创建 |
 | Bot 总数 | 20 | 拒绝创建 |
 | 创建越级 | — | 拒绝并审计 |
 

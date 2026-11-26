@@ -140,11 +140,13 @@ peer 之间用 REQUEST，不用 ASSIGN：没有管辖权，就不能强派任务
 
 规则：
 
-1. sub 默认不能创建 Bot，避免链式繁殖。
-2. 创建 main 或 peer 必须由用户确认，Bot 不能自行决定。
-3. 创建出的 Bot 在工具、技能、预算、信任级别上不得超出创建者。
-4. spaces 只授予创建时显式列出的空间。
-5. 单个 main 最多 5 个子 Bot，总 Bot 数默认 20。
+1. 只有 kind=main 的 Bot 可以创建；sub 永远不能创建。
+2. 创建出的 Bot 也不能再创建；创建深度硬上限 2。
+3. 创建 main 或新增 peer 必须由用户确认，Bot 不能自行决定。
+4. 创建出的 Bot 在工具、技能、预算、信任级别上不得超出创建者。
+5. spaces 只授予创建时显式列出的空间。
+6. 单个 main 最多 5 个子 Bot，总 Bot 数默认 20。
+7. created_by 由路由器 / Policy 注入；bot.yaml 不得写 can_create_bots / max_children。
 
 ### 9.2 暂停与恢复
 

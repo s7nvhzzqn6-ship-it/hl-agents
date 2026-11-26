@@ -101,7 +101,7 @@ interface Tool {
 }
 
 interface ToolContext {
-  turnId, runId, workItemId?
+  turnId, runId, workItemId?        // M0 的 CLI 生成 cli-<ulid>，不需要真实 Turn
   workspace: string
   secrets: SecretResolver          // 执行时按需取，不驻留
   signal: AbortSignal
@@ -118,6 +118,8 @@ interface ToolResult {
   error?: { code: string; message: string; retryable: boolean }
 }
 ~~~
+
+ToolResult.error.code 取值：INVALID_ARGS / NOT_FOUND / PATH_OUTSIDE_WORKSPACE / AMBIGUOUS_MATCH / TOO_LARGE / TIMEOUT / EXIT_NONZERO / PERMISSION。bash 的 meta 里带 exitCode。
 
 ## 4. Tool Registry
 
@@ -188,12 +190,15 @@ interface BotCreateRequest {
   kind: "main" | "sub"; parentId?: string; peers?: string[]
   spaces?: string[]
   budget?: Budget
-  createdBy: string                 // user 或 bot:<id>
 }
+
+type Caller =
+  | { kind: "user" }
+  | { kind: "bot"; botId: string; botKind: "main" | "sub" }
 
 interface BotRegistry {
   defineRole(role: AgentRole): Promise<void>
-  create(input: BotCreateRequest): Promise<Bot>   // 写 bot.yaml + workspace + 注册
+  create(input: BotCreateRequest, caller: Caller): Promise<Bot>   // 写 bot.yaml + workspace + 注册
   get(id: string): Promise<Bot>
   list(filter?: { kind?: "main" | "sub"; status?: BotStatus }): Promise<Bot[]>
   reload(): Promise<void>                        // 扫描 ~/.hl/bots/*/bot.yaml
@@ -203,7 +208,7 @@ interface BotRegistry {
 }
 ~~~
 
-create 只负责落地；是否允许创建由 Policy 判定：调用者必须 can_create_bots，目标是调用者的 sub，且工具 / 预算 / 信任不越级。
+create 只负责落地；是否允许创建由 Policy 判定：调用者必须 can_create_bots，目标是调用者的 sub，且工具 / 预算 / 信任不越级。caller 由路由器 / Policy 注入，不能来自模型参数；created_by 只是审计字段，不参与授权。
 
 ### 6.2 Workspace
 

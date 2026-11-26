@@ -35,6 +35,8 @@ max_steps: 16
 
 Bot 配置是 canonical：运行时以 bot.yaml 为准，合并后写入 config_hash。
 
+优先级：**bot.yaml > ~/.hl/roles/<id>.yaml > 全局 roles.<id> > defaults**。
+
 ## 2. 完整示例
 
 ~~~yaml
@@ -218,7 +220,8 @@ Bot 覆盖只能收紧：
 3. skills 子级替换。
 4. budget 取各层最小值，只能收紧。
 5. **Bot 覆盖不得放宽角色授权**：工具与技能必须是被角色的子集，模型档位不得高于角色上限，违规直接拒绝写入。
-6. 每个 Run 的快照同时记录 bot_id 与 config_hash。
+6. 每个 Run 的快照同时记录 bot_id、config_path 与 config_hash。
+7. **bot.yaml 不得设置 can_create_bots / max_children**：这两项只能来自角色或用户授权，出现即拒绝加载。
 
 ## 4. 修改方式
 

@@ -50,6 +50,7 @@ inbox / scheduled_at / due_at / reminder 分开建模。
 read 自由，write 需确认或白名单，destructive 永远确认；无人值守更严格。
 
 - **原因**：助手越自动，误操作代价越大；审计与回滚能力必须先于自治。
+- **例外**：M0–M2 的本地可信模式见 D43。
 
 ### D8 · 上下文预算制
 
@@ -270,7 +271,7 @@ WorkItem、Session、RunInput、Governor、Artifact 全部以 bot_id 归属；�
 
 ### D40 · 工具命名规则
 
-内置四件套用短名（read / write / edit / bash）；领域工具用点号（time.now / calendar.write / org.create_bot）；MCP 工具用 mcp.{server}.{tool}。
+内置四件套用短名（read / write / edit / bash）；领域工具用点号（time.now / calendar.write / org.bot.create）；MCP 工具用 mcp.{server}.{tool}。
 
 - **原因**：四件套是高频基础工具，短名对模型更稳；领域工具需要命名空间避免冲突。MCP 只做出站，不需要导出名。
 - **影响**：Tool 无 exportName；配置、日志、审计、模型使用同一名字。
@@ -295,11 +296,11 @@ M0–M2 的 write / edit / bash 不逐步审批；用 workspace 边界、bash �
 
 - **原因**：先验证"模型自主调工具完成任务"的主链路；审批系统会显著拖慢首个 MVP。
 - **约束**：key 优先环境变量；bash 用 --noprofile --norc，HOME=workspace，清空敏感环境变量；首次确认，非 TTY 需 --allow-bash。
-- **风险**：M0 不阻断网络，只允许在一次性 workspace 运行，不接生产环境、不暴露公网。
+- **风险**：bash 不是沙箱，仍可访问绝对路径与网络；只允许在一次性 workspace 运行，不接生产环境、不暴露公网。
 
 ### D44 · 主 Bot 可创建子 Bot，每个 Bot 独立配置文件
 
-主 Bot 通过 org.bot.create 创建自己的 sub；工具 / 技能 / 预算 / 信任不得超过创建者；创建 main 或 peer 必须用户确认。每个 Bot 的配置在 ~/.hl/bots/<id>/bot.yaml。
+只有 main Bot 能通过 org.bot.create 创建自己的 sub，创建出的 Bot 不能再创建（深度上限 2）；工具 / 技能 / 预算 / 信任不得超过创建者；创建 main 或新增 peer 必须用户确认。每个 Bot 的配置在 ~/.hl/bots/<id>/bot.yaml，`created_by` 由路由器注入。
 
 - **原因**：Bot 需要自己组队；配置隔离避免多个 Bot 共用一份文件互相覆盖。
 - **代价**：创建需要原子写、失败回滚、子 Bot 配额与审计。

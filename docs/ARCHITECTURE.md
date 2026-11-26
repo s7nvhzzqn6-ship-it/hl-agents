@@ -111,7 +111,7 @@ main 与 sub 运行时同构：每个 Bot 都有自己的循环、调度、工�
 | harness | state | Store / EventLog / Audit / Config | 业务逻辑 |
 | harness | surfaces | CLI / REPL / daemon / RPC / MCP | 渲染与业务 |
 | harness | app | 依赖注入、生命周期 | 业务逻辑 |
-| tui | render / input | 差分渲染、输入、审批对话 | 任何业务与存储 |
+| tui | render / input | M0 为 readline REPL；后续差分渲染、输入、审批对话 | 任何业务与存储 |
 
 ## 7. 两类循环
 
@@ -197,6 +197,7 @@ on work_item.assigned(brief):
 - **错误分类**：retryable（网络、限流）/ user_fixable（参数、权限）/ fatal（服务不存在）。
 - **并行**：同一 Step 内独立调用并行，上限 4；有数据依赖的调用由模型分步发起。
 - **命名**：内置四件套用短名（read / write / edit / bash）；领域工具用点号（time.now / calendar.write）；MCP 工具加 mcp.{server}. 前缀；只有一套名字，配置、日志、审计、模型都用它。
+- **MVP 例外**：M0–M2 取消逐步审批，边界与补偿见 D43。
 
 ## 11. 运行时形态
 

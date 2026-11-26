@@ -10,7 +10,7 @@
 | @hl/ai | 模型协议、流式归一化、供应商适配 | 无 |
 | @hl/agent-core | Step 循环、Tool 契约、上下文装配、端口 | ai |
 | @hl/harness | 产品组合：工具、MCP、调度、组织、记忆、状态、CLI | ai, agent-core, tui |
-| @hl/tui | 终端差分渲染与输入 | agent-core（仅事件与端口类型） |
+| @hl/tui | 终端界面：M0 先做 REPL，后续差分渲染与输入 | agent-core（仅事件与端口类型） |
 
 依赖只能自上而下，禁止反向与环。harness 是唯一组合根。
 
@@ -69,7 +69,7 @@ tests/
 | harness/state | Store / EventLog / Audit | 事实源与日志 |
 | harness/surfaces | CLI / REPL / daemon / RPC | 只做 IO 与协议 |
 | harness/app | 组合根 | 唯一装配具体实现的位置 |
-| tui/render | 差分渲染 | 不读库、不调模型 |
+| tui/render | REPL（M0）/ 差分渲染（后续） | 不读库、不调模型 |
 
 ## 4. 依赖图
 
@@ -132,7 +132,7 @@ M0: ai/deepseek → core/tools + core/runtime → harness/config + harness/tools
 M1: harness/mcp(client) → core/tools(registry 扩展) → harness/cli
 M2: harness/state(session/eventlog) → harness/cli(resume/trace)
 M3: harness/state(sqlite) → harness/schedule → harness/surfaces/daemon
-M4: harness/org/{bot-create,board,mailbox,artifacts,governor,config} + harness/spaces → tui 最小版
+M4: harness/org/{bot-create,board,mailbox,artifacts,governor,config} + harness/spaces → tui：Bot 列表与状态
 M5: harness/memory → harness/integrations(外部 MCP) → harness/skills
 ~~~
 

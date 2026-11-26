@@ -4,12 +4,22 @@
 > 技术栈：Node 22+ / TypeScript strict / pnpm / vitest / tsup / zod。
 > 施工顺序按 [MVP.md](MVP.md) 的 M0–M5 纵切推进；模块划分见 [MODULES.md](MODULES.md)（ai / agent-core / harness / tui）。
 
+| MVP | 对应能力 |
+|---|---|
+| M0 | P0 最小可用 agent |
+| M1 | P3 的 MCP 客户端 |
+| M2 | P0 的 EventLog / 会话 |
+| M3 | P2 时间 |
+| M4 | P1 组织 |
+| M5 | P4 记忆 + P5 技能 |
+
 ## P0 · 最小可用 agent
 
 **目标**：敲 hl 进终端，模型能调 4 个工具完成文件任务。
 
 - 配置加载（DeepSeek model / key / workspace）
 - DeepSeek Provider（OpenAI 兼容 + 流式工具调用）
+- 失败策略：401/403 fatal；429/5xx 重试 2 次；120s 超时
 - Tool 契约 + 4 个内置工具（read / write / edit / bash）
 - Runtime 循环：流式输出、工具回填、步数上限
 - 交互终端 hl（REPL）
@@ -33,7 +43,7 @@
 - Mailbox：结构化消息、幂等、唤醒、等待超时
 - Artifact Store：任务产物与引用
 - Governor：深度、扇出、预算、超时、循环检测
-- 主 Bot 工具：org.create_bot / org.delegate / org.await / org.revise / org.cancel / org.list
+- 主 Bot 工具：org.bot.create / org.delegate / org.await / org.revise / org.cancel / org.list
 - 首批两个职能角色：检索员、文件与代码
 - 常驻 Bot 实例：名字、工作台、收件箱、可挂例行任务
 - 共享工作区与文件锁
