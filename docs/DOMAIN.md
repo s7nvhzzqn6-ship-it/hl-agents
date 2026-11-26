@@ -47,34 +47,43 @@ max_depth: int
 | 内置预设 | 随程序发布 | 维护者 |
 | 用户默认 | ~/.hl/config.yaml 的 defaults | 用户 |
 | 角色覆盖 | roles.<id> | 用户 / 代理提案 |
-| 实例覆盖 | AgentInstance.overrides | 用户 / 代理提案 |
+| Bot 覆盖 | Bot.overrides | 用户 / 代理提案 |
 
 - model 可以只写 tier，由 provider 的 tiers 映射解析为具体模型与 reasoning_effort（见 [PROVIDERS.md](PROVIDERS.md) 第 3 节）。
 - 每次 Run 固化 ResolvedAgentConfig 快照，Run 记录 config_hash；中途修改不影响进行中的 Run。
 - 合并与校验规则见 [ORGANIZATION.md](ORGANIZATION.md) 2.2。
 - 所有改动进 config history，可回滚。
 
-### AgentInstance（常驻代理实例）
+### Bot（常驻实例）
 
-AgentRole 是模板，AgentInstance 是运行中的实体。
+AgentRole 是模板，Bot 是运行中的持久实体。用户创建的每个 Bot 都有自己的循环、调度、收件箱与记忆。
 
 ~~~yaml
-AgentInstance:
-  id, name
+Bot:
+  id, name, alias?
+  kind: main | sub
   role_id
-  status: idle | busy | paused | retired
-  workbench: path                 # 该代理的专属目录（草稿、笔记）
+  parent_id?                   # sub 必填；main 为空
+  peers: [bot id]              # main 之间的通信白名单
+  trust: owner | trusted | known | external
+  status: active | paused | retired
+  workbench: path
   inbox: mailbox address
-  routines: [scheduler id]        # 挂在该代理上的例行任务
+  scheduler_scope: bot:<id>    # 独立调度命名空间
+  routines: [job id]
   memory_scope: role:<id>
+  budget: { tokens_per_day, max_concurrent_jobs, wall_clock_s }
+  config_hash
   created_at, last_active_at
 ~~~
 
 不变量：
 
-1. 一个常驻实例同一时间只处理一个 WorkItem。
-2. 同一角色可以有多个实例，共享角色记忆，但工作台隔离。
-3. 实例退休后保留工作台与记忆，收件箱不再投递。
+1. 一个 Bot 同一时刻只有一个活跃 Turn；其余消息与 Job 排队。
+2. main 的 parent_id 为空；sub 必须有 parent_id，且父必须是 main。
+3. 同一角色可以有多个 Bot，共享角色模板，但记忆与工作台隔离。
+4. Bot 退休后保留工作台与记忆，收件箱不再投递。
+5. 消息的 from_bot 由路由器填写，Bot 不能伪造。
 
 ### Workspace（共享工作区）
 
@@ -100,9 +109,9 @@ Workspace:
 
 ~~~yaml
 Session: { id, surface, title?, created_at, last_active_at }
-Turn:    { id, session_id, trigger, mode: interactive | unattended,
+Turn:    { id, session_id, bot_id, trigger, mode: interactive | unattended,
            started_at, ended_at, stop_reason, usage }
-Run:     { id, turn_id, role_id, work_item_id, status, budget, usage,
+Run:     { id, turn_id, bot_id, role_id, work_item_id, status, budget, usage,
            config_hash, started_at, ended_at }
 Step:    { id, run_id, index, model, input_tokens, output_tokens, tool_call_ids[] }
 ~~~
@@ -133,11 +142,15 @@ WorkItem:
 
 ~~~yaml
 Message:
-  id, from, to, task_id, correlation_id
-  type: ASSIGN | ACCEPT | DECLINE | QUESTION | PROGRESS | RESULT
-      | REVISE | ESCALATE | CANCEL | NOTICE
+  id, thread_id, correlation_id
+  from_bot, to_bot
+  task_id?
+  type: REQUEST | RESPONSE | ASSIGN | RESULT | QUERY | ANSWER
+      | NOTIFY | HANDOFF | PUBLISH | CANCEL
+      | ACCEPT | DECLINE | QUESTION | PROGRESS | REVISE | ESCALATE
   payload
   artifact_refs[]
+  hop, ttl
   idempotency_key
   created_at, delivered_at?, acked_at?
 ~~~
@@ -204,6 +217,7 @@ Reminder:
 |---|---|---|---|---|
 | id | TEXT (ULID) | 否 | — | 主键 |
 | kind | TEXT | 否 | — | reminder / prompt / reconcile / maintenance |
+| bot_id | TEXT | 否 | — | 归属 Bot；调度按 bot_id 隔离 |
 | fire_at | INTEGER (epoch ms, UTC) | 否 | — | 计划触发时间；rrule 场景为首个实例 |
 | timezone | TEXT (IANA) | 是 | NULL | rrule 展开用；有 rrule 时必填 |
 | rrule | TEXT | 是 | NULL | RFC 5545 子集；为空表示一次性 |

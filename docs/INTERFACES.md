@@ -15,7 +15,7 @@
 |---|---|
 | Provider / ProviderPlugin / Message / ToolSchema / Usage | @hl/ai |
 | Tool / ToolRegistry / AgentRuntime / RunEvent / ApprovalPort / ContextSource / EventSink | @hl/agent-core |
-| ScheduleService / TaskBoard / Mailbox / ArtifactStore / MemoryStore / McpManager / McpServerSurface | @hl/harness |
+| BotRegistry / MessageRouter / ScheduleService / TaskBoard / Mailbox / ArtifactStore / MemoryStore / McpManager / McpServerSurface | @hl/harness |
 | UiPort | @hl/tui |
 
 跨包只能引用公开导出，不得走相对路径直连内部文件。
@@ -192,14 +192,19 @@ type RunEvent =
   | { type: "run.end"; status: RunStatus; usage: Usage }
 ~~~
 
-### 6.1 AgentRegistry（常驻实例）
+### 6.1 BotRegistry（常驻实例）
 
 ~~~ts
-interface AgentRegistry {
-  define(role: AgentRole): Promise<void>
-  spawn(roleId: string, opts?: { name?: string }): Promise<AgentInstance>
-  get(id: string): Promise<AgentInstance>
-  list(filter?: { status?: AgentStatus }): Promise<AgentInstance[]>
+interface BotRegistry {
+  defineRole(role: AgentRole): Promise<void>
+  create(input: {
+    name: string; alias?: string; roleId: string
+    kind: "main" | "sub"; parentId?: string; peers?: string[]
+  }): Promise<Bot>
+  get(id: string): Promise<Bot>
+  list(filter?: { kind?: "main" | "sub"; status?: BotStatus }): Promise<Bot[]>
+  pause(id: string): Promise<void>
+  resume(id: string): Promise<void>
   retire(id: string): Promise<void>          // 保留工作台与记忆
 }
 ~~~
@@ -269,8 +274,22 @@ interface TaskBoard {
 ## 8. Mailbox
 
 ~~~ts
+interface MessageEnvelope {
+  threadId: string
+  correlationId: string
+  fromBot: string            // 由路由器填写，发送方不可伪造
+  toBot: string
+  replyTo?: string
+  type: MessageType
+  payload: unknown
+  artifactRefs?: string[]
+  hop: number
+  ttl: number
+  idempotencyKey: string
+}
+
 interface Mailbox {
-  send(msg: NewMessage): Promise<string>
+  send(msg: MessageEnvelope): Promise<string>
   inbox(agentId: string, opts?: { unreadOnly?: boolean; limit?: number }): Promise<Message[]>
   ack(msgId: string): Promise<void>
   wait(agentId: string, filter: MessageFilter, timeoutMs: number): Promise<Message | null>
@@ -312,10 +331,11 @@ interface Scheduler {
   cron(expr: string, tz: string, spec: TriggerSpec): Promise<string>
   cancel(id: string): Promise<void>
   list(filter?: object): Promise<ScheduledItem[]>
-  claimDue(now: Date, limit: number): Promise<ScheduledItem[]>
+  claimDue(botId: string, now: Date, limit: number): Promise<ScheduledItem[]>
 }
 
 interface TriggerSpec {
+  botId: string
   prompt: string
   sessionPolicy: "resume" | "new" | "fixed:<id>"
   mode: "unattended"
@@ -437,7 +457,7 @@ interface JobExecutor {
 }
 
 interface JobStore {
-  claimDue(now: Date, limit: number): Promise<Job[]>
+  claimDue(botId: string, now: Date, limit: number): Promise<Job[]>
   markRunning(jobId: string, runId: string): Promise<void>
   finish(runId: string, result: JobResult): Promise<void>
   recoverInterrupted(): Promise<{ retried: number; dead: number }>

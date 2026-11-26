@@ -106,6 +106,21 @@ roles:
     extends: default
     model: { tier: cheap }
     budget: { tokens: 15000, tool_calls: 8, wall_clock_s: 180 }
+
+bots:                             # roles 是模板，bots 是实例
+  chief:
+    role: principal
+    kind: main
+    peers: [work]
+  work:
+    role: principal
+    kind: main
+    peers: [chief]
+  life:
+    role: scheduler
+    kind: sub
+    parent: chief
+    budget: { tokens_per_day: 200000, max_concurrent_jobs: 2 }
 ~~~
 
 ## 3. 合并规则

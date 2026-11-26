@@ -1,6 +1,6 @@
 # hl-agents
 
-个人助手 Harness —— 一个主智能体带着一组辅助智能体，把「杂事、时间、工具」跑成一个可审计、可定时、可干预的组织。
+个人助手 Harness —— 多个主 Bot 各自带着子 Bot，把「杂事、时间、工具」跑成一个可审计、可定时、可干预的联邦组织。
 
 ## 现状
 
@@ -12,8 +12,9 @@
 
 所以采用**组织式多智能体**：
 
-- **一个主智能体**对用户负责：澄清、拆解、分派、验收、汇总。
-- **多个辅助智能体**各管一摊：只拿自己需要的上下文，只带自己需要的工具。
+- **一个或多个主 Bot** 对用户负责：澄清、拆解、分派、验收、汇总；各自有独立入口、记忆与调度。
+- **每个主 Bot 带若干子 Bot**：各管一摊，只拿自己需要的上下文，只带自己需要的工具。
+- **Bot 之间通过消息通信**：main 之间是对等 peer，子 Bot 默认只和自己的 main 对话；不共享上下文。
 - 彼此靠**结构化消息 + 共享产物**协作，而不是共享一段不断膨胀的对话。
 - 组织规则是显式数据：角色、汇报线、验收标准、预算，全部可配置、可审计。
 - **每个角色自带技能、工具、模型配置**：有内置默认值，可按角色覆盖；改动下一次 Run 生效并留痕。
@@ -43,6 +44,7 @@
 |---|---|
 | [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) | 系统全景、两类循环、模块边界、运行时形态、安全与可观测性 |
 | [docs/MODULES.md](docs/MODULES.md) | 四个主模块：ai / agent-core / harness / tui 的职责、依赖与端口 |
+| [docs/BOTS.md](docs/BOTS.md) | Bot 联邦：多主拓扑、寻址、消息类型、调度归属与信任边界 |
 | [docs/ORGANIZATION.md](docs/ORGANIZATION.md) | 角色目录、委派契约、消息协议、任务状态机、治理与反模式 |
 | [docs/MCP.md](docs/MCP.md) | 双向 MCP：入站 server、出站 client、工具映射与安全 |
 | [docs/GROK_BOT.md](docs/GROK_BOT.md) | 参考 Grok Bot 的取舍：持久代理、共享工作区、送达确认 |
@@ -57,7 +59,7 @@
 | [docs/MVP.md](docs/MVP.md) | M0–M5 纵切施工顺序：每轮可运行、可演示 |
 | [docs/DECISIONS.md](docs/DECISIONS.md) | 已定决策、依据与待定问题 |
 
-建议阅读顺序：ARCHITECTURE → MODULES → ORGANIZATION → MCP → MVP → BLUEPRINT → DOMAIN → INTERFACES。
+建议阅读顺序：ARCHITECTURE → MODULES → BOTS → ORGANIZATION → MCP → MVP → BLUEPRINT → DOMAIN → INTERFACES。
 
 ## 目录
 

@@ -85,19 +85,20 @@
 
 **不做**：外部日历、托管模式、组织。
 
-## M4 · 组织
+## M4 · 多 Bot 组织
 
-**目标**：主代理能把任务分派给一个辅助代理并验收。
+**目标**：多个 main Bot 可以互相通信，main 也能派发给自己的子 Bot。
 
-- harness/org：TaskBoard、Mailbox、ArtifactStore、Governor
+- harness/org：BotRegistry（main / sub / peers）、MessageRouter、TaskBoard、Mailbox、ArtifactStore、Governor
+- 每 Bot 独立调度命名空间与预算
 - 角色配置解析（技能/工具/模型）
 - principal + researcher 两个角色
 - org.delegate / await / revise / cancel
-- hl trace 查看委派树
+- hl bot list / hl bot trace 查看拓扑与消息
 
-**演示**：hl ask "调研 X 并整理成 markdown"，主代理派给检索员，产物落 artifact，验收后汇总。
+**演示**：建两个 main Bot（work / life），让 work 通过 REQUEST 请 life 查一条信息；life 派给子 Bot 执行并回复。
 
-**验收**：委派树可回放；深度/扇出/预算超限被拒绝；越权配置被拒绝。
+**验收**：peer 消息可回放；跨树 sub 通信默认被拒；hop 超限被拒；每 Bot 预算独立结算。
 
 **不做**：长期记忆、外部日历、技能沉淀。
 

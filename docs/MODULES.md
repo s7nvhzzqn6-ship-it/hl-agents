@@ -43,7 +43,7 @@ packages/
     tools/            # time / task / reminder / fs / http / notify / memory / org
     mcp/              # client + server
     schedule/         # ScheduleService / wheel / executor / notifier
-    org/              # registry / board / mailbox / artifacts / governor / config
+    org/              # bot registry / router / board / mailbox / artifacts / governor / config
     memory/
     state/            # SQLite / EventLog / Audit
     config/

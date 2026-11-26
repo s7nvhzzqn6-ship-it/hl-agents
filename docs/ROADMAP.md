@@ -26,18 +26,19 @@
 **目标**：主代理能把任务分派出去，并对结果负责。
 
 - Org Registry：角色配置（prompt / 工具 / 模型 / 预算 / 自主级别）
+- Bot Registry：main / sub / peers、默认拒绝的通信策略
 - Task Board：WorkItem 状态机、依赖、指派、重试
 - Mailbox：结构化消息、幂等、唤醒、等待超时
 - Artifact Store：任务产物与引用
 - Governor：深度、扇出、预算、超时、循环检测
 - 主代理工具：org.delegate / org.await / org.revise / org.cancel / org.list
 - 首批两个职能角色：检索员、文件与代码
-- 常驻代理实例：名字、工作台、收件箱、可挂例行任务
+- 常驻 Bot 实例：名字、工作台、收件箱、可挂例行任务
 - 共享工作区与文件锁
 - 角色配置解析：内置默认 → 用户默认 → 角色 → 实例，快照与回滚
 - 技能注册表：菜单常驻、正文按需、按角色可见
 
-**验收**：给出"调研 X 并整理成一份 markdown"，主代理拆成检索与整理两个 WorkItem，执行后产物落 artifact，主代理按验收标准检查并汇总；hl trace 能看到完整委派树。
+**验收**：给出"调研 X 并整理成一份 markdown"，主代理拆成检索与整理两个 WorkItem，执行后产物落 artifact，主代理按验收标准检查并汇总；两个 main Bot 可经 peer 互发 REQUEST；sub 跨树通信默认被拒；hl trace 能看到完整委派树与消息链。
 
 **不做**：时间管理、MCP、长期记忆。
 
@@ -48,6 +49,7 @@
 - SQLite Store：task / reminder / session / turn / run
 - 自然语言时间解析 + 回显确认
 - Scheduler（一次性 + cron）+ daemon
+- 调度按 bot_id 隔离，每 Bot 独立并发与预算
 - ScheduleService：local 模式、通知归属、对账骨架
 - Reminder 增加 mode / authority / sync_state
 - 时间轮 + 远期堆、Job 表与 JobRun 日志

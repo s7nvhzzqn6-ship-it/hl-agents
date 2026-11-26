@@ -32,7 +32,7 @@ packages/
     tools/            # time / task / reminder / fs / http / notify / memory / org
     mcp/              # 入站 server、出站 client
     schedule/         # ScheduleService / timer wheel / executor / notifier
-    org/              # registry / board / mailbox / artifacts / governor / config
+    org/              # bot registry / router / board / mailbox / artifacts / governor / config
     memory/
     state/            # SQLite / EventLog / Audit
     config/
@@ -61,7 +61,7 @@ tests/
 | harness/tools | 内置工具 | time / task / reminder / fs / http / notify |
 | harness/mcp | McpManager / McpServerSurface | 双向 MCP |
 | harness/schedule | ScheduleService / TimerWheel / JobExecutor | 双模式、对账、时间轮 |
-| harness/org | TaskBoard / Mailbox / ArtifactStore / Governor | 主从组织 |
+| harness/org | BotRegistry / MessageRouter / TaskBoard / Mailbox / ArtifactStore / Governor | 多 Bot 联邦 |
 | harness/memory | MemoryStore | 分域、检索、审核 |
 | harness/state | Store / EventLog / Audit | 事实源与日志 |
 | harness/surfaces | CLI / REPL / daemon / RPC / MCP | 只做 IO 与协议 |

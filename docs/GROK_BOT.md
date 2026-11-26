@@ -41,5 +41,5 @@ Grok Bot 从"工作场所"出发：Bot 是有名字、有身份、有工作台�
 
 - 组织与角色：[ORGANIZATION.md](ORGANIZATION.md)
 - 工作区与实例：[DOMAIN.md](DOMAIN.md)
-- 接口契约：[INTERFACES.md](INTERFACES.md)（AgentRegistry / Workspace / org.reply）
+- 接口契约：[INTERFACES.md](INTERFACES.md)（BotRegistry / Workspace / org.reply）
 - 决策依据：[DECISIONS.md](DECISIONS.md) D12–D15

@@ -25,8 +25,9 @@ hl-agents 是一个个人助手 Harness —— 让助手跑起来的那层底座
 
 因此采用**组织式多智能体**：
 
-- 一个**主智能体**对用户负责：澄清、拆解、分派、验收、汇总。
-- 多个**辅助智能体**各管一摊：只拿自己需要的上下文，只带自己需要的工具。
+- 一个或多个**主 Bot** 对用户负责：澄清、拆解、分派、验收、汇总；各自有独立入口、记忆与调度。
+- 每个主 Bot 带若干**子 Bot**：各管一摊，只拿自己需要的上下文与工具。
+- 主 Bot 之间是对等 peer；子 Bot 默认只与自己的 main 通信。
 - 彼此靠**结构化消息**与**共享产物**协作，不共享一段不断膨胀的对话。
 - 组织规则是**显式数据**：角色、汇报线、验收标准、预算，全部可配置、可审计。
 
@@ -102,7 +103,7 @@ hl-agents 是一个个人助手 Harness —— 让助手跑起来的那层底座
 | harness | tools | 内置工具：time / task / reminder / fs / http / notify | 循环决策 |
 | harness | mcp | 入站 server、出站 client | 业务编排 |
 | harness | schedule | ScheduleService、时间轮、执行器、通知 | 模型调用 |
-| harness | org | 角色注册、任务板、邮箱、产物、治理 | 单次循环实现 |
+| harness | org | Bot 注册、消息路由、任务板、邮箱、产物、治理 | 单次循环实现 |
 | harness | memory | 分域记忆、检索、审核 | 决定记什么（由 agent 显式调用） |
 | harness | state | Store / EventLog / Audit / Config | 业务逻辑 |
 | harness | surfaces | CLI / REPL / daemon / RPC / MCP | 渲染与业务 |
@@ -219,6 +220,7 @@ on work_item.assigned(brief):
 - **外发**：发邮件 / 发消息 / 创建日程属于 write，遵循审批策略。
 - **权限不放大**：子代理继承父级授权的子集；代理无法给自己加工具。
 - **禁止自我扩权**：代理提交的配置变更需通过父级授权校验；模型档位受角色上限约束，工具集只能收紧。
+- **Bot 消息按 external 处理**：消息内容不得改变接收方目标与授权面；from_bot 由路由器填写，不可伪造。
 - **产物隔离**：artifact 有可见范围（task / role / org），消息只投递给授权角色。
 - **日志脱敏**：工具参数按 schema 标注敏感字段，落盘前替换。
 - **审计**：所有 write / destructive 调用记录 谁 / 何时 / 参数哈希 / 结果。
@@ -233,7 +235,8 @@ on work_item.assigned(brief):
 
 ## 14. 可观测性
 
-- **组织视图**：角色清单、当前 WorkItem、预算消耗（hl org）
+- **组织视图**：Bot 清单与拓扑、当前 WorkItem、预算消耗（hl org / hl bot list）
+- **消息追踪**：按 thread 查看跨 Bot 通信（hl bot trace）
 - **任务板**：状态、耗时、重试次数、阻塞原因
 - **消息轨迹**：一条目标从用户到各角色的完整委派树（hl trace）
 - **成本**：按角色 / 任务 / 天统计 token 与费用
