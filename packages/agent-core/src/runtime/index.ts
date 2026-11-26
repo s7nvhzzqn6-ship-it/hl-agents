@@ -79,7 +79,8 @@ export class AgentRuntime {
     const runId = `cli-${randomUUID()}`;
     this.messages.push({ role: "user", content: input });
     let toolCalls = 0;
-    let lastUsage: Usage | undefined;
+    let turnUsage: Usage = { inputTokens: 0, outputTokens: 0 };
+    let hasUsage = false;
 
     for (let step = 1; step <= this.maxSteps; step += 1) {
       if (signal.aborted) {
@@ -112,7 +113,15 @@ export class AgentRuntime {
 
           for await (const event of this.provider.complete(request)) {
             if (event.type === "usage") {
-              lastUsage = event.usage;
+              turnUsage = {
+                inputTokens: turnUsage.inputTokens + event.usage.inputTokens,
+                outputTokens: turnUsage.outputTokens + event.usage.outputTokens,
+              };
+              hasUsage = true;
+              continue;
+            }
+            if (event.type === "done") {
+              finish = event.stopReason;
               continue;
             }
             if (event.type === "text" || event.type === "thinking") {
@@ -120,7 +129,6 @@ export class AgentRuntime {
             }
             if (event.type === "text") text += event.delta;
             if (event.type === "tool_call") calls.push(event.call);
-            if (event.type === "done") finish = event.stopReason;
             yield event;
           }
           break;
@@ -143,7 +151,7 @@ export class AgentRuntime {
 
       if (calls.length === 0) {
         this.messages.push({ role: "assistant", content: text });
-        yield { type: "done", stopReason: finish, usage: lastUsage };
+        yield { type: "done", stopReason: finish, usage: hasUsage ? turnUsage : undefined };
         return;
       }
 

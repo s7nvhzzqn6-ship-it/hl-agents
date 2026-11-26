@@ -42,10 +42,12 @@ test("M0 e2e: model calls write, file lands, reply returns", async () => {
             arguments: JSON.stringify({ path: "notes/hello.md", content: "hello from m0\n" }),
           },
         },
+        { type: "usage", usage: { inputTokens: 10, outputTokens: 5 } },
         { type: "done", stopReason: "tool_use" },
       ],
       [
         { type: "text", delta: "written" },
+        { type: "usage", usage: { inputTokens: 3, outputTokens: 2 } },
         { type: "done", stopReason: "end" },
       ],
     ]);
@@ -72,7 +74,12 @@ test("M0 e2e: model calls write, file lands, reply returns", async () => {
     assert.equal(await readFile(path.join(workspace, "notes/hello.md"), "utf8"), "hello from m0\n");
     assert.ok(events.some((event) => event.type === "tool_result" && event.result.ok));
     assert.ok(events.some((event) => event.type === "text" && event.delta === "written"));
-    assert.ok(events.some((event) => event.type === "done"));
+    const doneEvents = events.filter((event) => event.type === "done");
+    assert.equal(doneEvents.length, 1);
+    assert.deepEqual(
+      doneEvents[0]?.type === "done" ? doneEvents[0].usage : undefined,
+      { inputTokens: 13, outputTokens: 7 },
+    );
 
     const read = registry.get("read");
     assert.ok(read);

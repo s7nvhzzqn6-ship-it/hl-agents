@@ -32,10 +32,11 @@
 - DeepSeek 失败策略：401/403 直接失败；429/5xx 由 core/runtime 重试 2 次；单次 120s 超时
 - harness/tools：read / write / edit / bash
 - harness/config：加载配置，key 支持 api_key 或 api_key_env
-- tui：readline 终端，流式输出与工具状态
-- 结构化日志写 stderr
+- tui：彩色 REPL、启动横幅、流式 markdown、工具卡片、spinner、状态行
+- tui 命令：/help /tools /model /workspace /cost /reset /clear /exit
+- 结构化日志写 ~/.hl/logs/hl-YYYY-MM-DD.jsonl；--verbose 才打到 stderr
 - FakeProvider：脚本化返回一次 write 调用与最终文本
-- 测试：4 个工具契约、runtime 工具回填、CLI 冒烟
+- 测试：4 个工具契约、runtime 工具回填、CLI 冒烟、TUI 渲染（markdown / 宽度 / banner）
 
 **工具边界**：
 
@@ -53,10 +54,10 @@
 **演示**：
 
 1. hl
-2. hl> 在 notes/ 下写一个 hello.md，内容是一句话总结今天
+2. 在提示符输入：在 notes/ 下写一个 hello.md，内容是一句话总结今天
 3. 模型调 write，文件落盘
 4. 模型回复路径与摘要
-5. hl> 读回来给我看 → 模型调 read
+5. 再输入：读回来给我看 → 模型调 read
 
 **验收**：FakeProvider 离线测试全绿；没有 key 时给出可读错误；write/edit 越出 workspace 被拒；bash 有超时与输出上限，默认开启、--no-bash 可关闭；非法 tool args 返回结构化错误给模型；每次工具调用有 name / duration / ok 日志；真实 key 手工跑通写文件与读回。
 

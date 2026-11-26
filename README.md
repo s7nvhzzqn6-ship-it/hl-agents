@@ -4,7 +4,7 @@
 
 ## 现状
 
-**Phase 0 · M0 已跑通。** 技术栈 TypeScript（Node 22+），首个模型 DeepSeek。`hl` 可启动，能通过 read / write / edit / bash 完成文件任务；7 个测试（含 CLI 端到端）通过。
+**Phase 0 · M0 已跑通。** 技术栈 TypeScript（Node 22+），首个模型 DeepSeek。`hl` 可启动，能通过 read / write / edit / bash 完成文件任务；终端支持流式 markdown、工具卡片与状态行；15 个测试（含 CLI 端到端与 TUI 渲染）通过。
 
 ## 全局使用（像 pi 一样）
 
@@ -45,6 +45,43 @@ pnpm hl
 
 bash 默认开启；需要关闭时用 `hl --no-bash`。工作区由配置里的 `workspace` 决定，工具只能在这个目录内读写。
 
+## 终端界面
+
+启动后先显示模型、工作区、工具与配置路径，然后进入对话：
+
+~~~text
+  ◆ hl — personal assistant harness
+
+  model      deepseek-v4-flash
+  workspace  ~/projects/foo
+  tools      read · write · edit · bash
+  config     ~/.hl/config.yaml
+
+  /help 查看命令 · Ctrl+C 中断 · Ctrl+D 退出
+~~~
+
+对话过程中的输出：
+
+- 等待模型时显示 spinner 与耗时；收到内容后立即切换为流式输出
+- markdown 实时渲染：标题、列表、任务框、行内代码、代码块
+- 工具调用是一行卡片：`⏺ write  notes/plan.md  1.2kB`，结果以 `✓` / `✗` 回报
+- 每轮结束显示状态行：步数、工具次数、token 用量、总耗时
+
+| 命令 | 作用 |
+|---|---|
+| `/help` | 命令列表 |
+| `/tools` | 当前可用工具 |
+| `/model` | 当前模型 |
+| `/workspace` | 当前工作区 |
+| `/cost` | 本次会话 token 用量 |
+| `/reset` | 清空会话上下文 |
+| `/clear` | 清屏并重绘横幅 |
+| `/exit` | 退出（也可 Ctrl+D） |
+
+- 运行日志默认写入 `~/.hl/logs/hl-YYYY-MM-DD.jsonl`，不再污染终端
+- 需要把日志打到 stderr 时加 `--verbose`
+- 终端不支持颜色时自动降级；`NO_COLOR=1` 或 `HL_ASCII=1` 可强制纯文本
+
 ## 架构主张
 
 单 agent 的瓶颈不是模型不够大，而是上下文污染、注意力摊薄、错误无人复核、长任务无法并行。
@@ -68,7 +105,7 @@ bash 默认开启；需要关闭时用 `hl --no-bash`。工作区由配置里的
 | @hl/ai | 怎么跟各家模型服务商说话：协议、流式、工具 schema、用量 |
 | @hl/agent-core | Agent 循环怎么跑：模型调用 → 工具调用 → 结果回填 → 继续判断 |
 | @hl/harness | 组合出个人助手产品：内置工具、MCP、调度、组织、记忆、状态、CLI |
-| @hl/tui | 终端差分渲染与输入，不含业务逻辑 |
+| @hl/tui | 终端界面：彩色 REPL、流式 markdown、工具卡片、状态行；后续差分渲染 |
 
 依赖单向：harness → core → ai；tui 只依赖 core 的事件与端口。详见 [MODULES.md](docs/MODULES.md)。
 

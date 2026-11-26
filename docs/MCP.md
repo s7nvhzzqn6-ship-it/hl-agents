@@ -62,7 +62,7 @@ mcp:
 ## 7. 可观测
 
 每次调用记录：server、tool、duration_ms、bytes、ok、error_code、request_id。
-日志写 stderr（pino），EventLog 记 mcp.connect / mcp.list / mcp.call / mcp.error / mcp.down。
+日志落 ~/.hl/logs（--verbose 时写 stderr），EventLog 记 mcp.connect / mcp.list / mcp.call / mcp.error / mcp.down。
 
 ## 8. 测试
 

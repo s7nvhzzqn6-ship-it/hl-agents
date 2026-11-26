@@ -312,6 +312,14 @@ workspace 不能是 /、$HOME；workspace 内的 .hl/config.yaml 若含 api_key 
 - **原因**：路径检查只能防越界，防不住 workspace 内的密钥；原子写避免崩溃损坏文件。
 - **影响**：启动时校验 workspace；M0 测试覆盖越界、密钥目录与原子替换。
 
+### D46 · TUI 零依赖 ANSI 渲染
+
+终端界面不引入 Ink / blessed 等重型依赖：自己实现主题、宽度计算、流式 markdown、spinner 与工具卡片。日志默认落 ~/.hl/logs，不再写 stderr。
+
+- **原因**：M0 是纯 Node + ESM，引入 React 系渲染或终端框架会显著增加依赖与启动成本；流式输出只需要行级控制，不需要整屏 diff。
+- **代价**：需要自己处理 ANSI、CJK 宽度与降级；复杂布局（多面板、全屏 diff）仍留给后续的差分渲染。
+- **影响**：tui/render 与 tui/components 成为 M0 交付的一部分；NO_COLOR / HL_ASCII 可降级。
+
 ## 待定
 
 > Q1、Q2 已定，见 D22、D23、D24。以下为剩余问题。

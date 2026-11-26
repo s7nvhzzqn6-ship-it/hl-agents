@@ -3,11 +3,14 @@ import { startTerminal } from "@hl/tui";
 import type { RunEvent } from "@hl/agent-core";
 import { ConfigError, loadConfig } from "../../config/index.ts";
 import { createHarness, ensureWorkspace } from "../../app/index.ts";
+import { createFileLogger, createStderrLogger } from "../../state/index.ts";
+import type { Logger } from "../../state/index.ts";
 
 interface CliOptions {
   allowBash: boolean;
   configPath?: string;
   help: boolean;
+  verbose: boolean;
 }
 
 export async function main(argv: string[] = process.argv.slice(2)): Promise<void> {
@@ -30,18 +33,16 @@ export async function main(argv: string[] = process.argv.slice(2)): Promise<void
     timeoutMs: config.timeoutMs,
   });
 
-  const logger = (event: Record<string, unknown>): void => {
-    process.stderr.write(`${JSON.stringify({ ts: new Date().toISOString(), ...event })}\n`);
-  };
+  const logger: Logger = options.verbose ? createStderrLogger() : createFileLogger();
 
-  const { runtime } = createHarness({
+  const { runtime, registry } = createHarness({
     config,
     provider,
     allowBash,
     logger,
   });
 
-  if (!process.stdin.isTTY) {
+  if (!process.stdin.isTTY || !process.stdout.isTTY) {
     await runOnce(runtime, config.workspace);
     return;
   }
@@ -49,15 +50,25 @@ export async function main(argv: string[] = process.argv.slice(2)): Promise<void
   await startTerminal({
     run: (userInput, signal) => runtime.run(userInput, signal),
     reset: () => runtime.reset(),
+    info: {
+      model: config.model,
+      workspace: config.workspace,
+      bashEnabled: allowBash,
+      tools: registry
+        .list()
+        .map((tool) => ({ name: tool.name, risk: tool.risk, description: tool.description })),
+      configPath: config.configPath,
+    },
   });
 }
 
 function parseArgs(argv: string[]): CliOptions {
-  const options: CliOptions = { allowBash: true, help: false };
+  const options: CliOptions = { allowBash: true, help: false, verbose: false };
   for (let index = 0; index < argv.length; index += 1) {
     const arg = argv[index];
     if (arg === "--allow-bash") options.allowBash = true;
     else if (arg === "--no-bash") options.allowBash = false;
+    else if (arg === "--verbose") options.verbose = true;
     else if (arg === "--help" || arg === "-h") options.help = true;
     else if (arg === "--config") {
       const next = argv[index + 1];
@@ -113,10 +124,12 @@ function printHelp(): void {
       "",
       "  --no-bash       disable the bash tool (enabled by default)",
       "  --allow-bash    kept for compatibility; bash is on by default",
+      "  --verbose       write JSON logs to stderr instead of ~/.hl/logs",
       "  --config PATH   use a specific config file",
       "  -h, --help      show this help",
       "",
       "Config: ./.hl/config.yaml or ~/.hl/config.yaml",
+      "Logs:   ~/.hl/logs/hl-YYYY-MM-DD.jsonl",
     ].join("\n") + "\n",
   );
 }
