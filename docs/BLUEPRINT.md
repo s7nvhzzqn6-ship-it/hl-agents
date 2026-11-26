@@ -31,13 +31,14 @@ packages/
     events/
   harness/src/
     tools/            # time / task / reminder / fs / http / notify / memory / org
-    mcp/              # 入站 server、出站 client
+    mcp/              # 出站 client
+    spaces/           # 共享空间
     schedule/         # ScheduleService / timer wheel / executor / notifier
     org/              # bot registry / router / board / mailbox / artifacts / governor / config
     memory/
     state/            # SQLite / EventLog / Audit
     config/
-    surfaces/         # cli / repl / daemon / rpc / mcp
+    surfaces/         # cli / repl / daemon / rpc
     app/              # 组合根
   tui/src/
     render/ input/ components/
@@ -60,12 +61,13 @@ tests/
 | core/tools | Tool / ToolRegistry | 命名空间、可见性、执行结果 |
 | core/ports | ApprovalPort / ContextSource / EventSink | 由 harness 实现 |
 | harness/tools | 内置工具 | time / task / reminder / fs / http / notify |
-| harness/mcp | McpManager / McpServerSurface | 双向 MCP |
+| harness/mcp | McpManager | 出站 MCP 客户端 |
+| harness/spaces | SharedSpaceStore | 共享空间、成员与资源发布 |
 | harness/schedule | ScheduleService / TimerWheel / JobExecutor | 双模式、对账、时间轮 |
 | harness/org | BotRegistry / MessageRouter / TaskBoard / Mailbox / ArtifactStore / Governor | 多 Bot 联邦 |
 | harness/memory | MemoryStore | 分域、检索、审核 |
 | harness/state | Store / EventLog / Audit | 事实源与日志 |
-| harness/surfaces | CLI / REPL / daemon / RPC / MCP | 只做 IO 与协议 |
+| harness/surfaces | CLI / REPL / daemon / RPC | 只做 IO 与协议 |
 | harness/app | 组合根 | 唯一装配具体实现的位置 |
 | tui/render | 差分渲染 | 不读库、不调模型 |
 
@@ -126,11 +128,11 @@ core 不反向依赖 harness，靠端口倒置：
 ## 8. 构建顺序
 
 ~~~text
-M0: core/tools（契约）→ harness/tools(time, reminder) → harness/mcp(server) → app/mcp-serve
+M0: core/tools（契约）→ harness/tools(time, reminder) → harness/surfaces/cli(tool)
 M1: harness/mcp(client) → core/tools(registry) → harness/surfaces/cli(tool)
 M2: ai/deepseek → core/runtime + core/context → harness/state/eventlog → harness/surfaces/cli(ask)
 M3: harness/state(sqlite) → harness/schedule → harness/surfaces/daemon
-M4: harness/org/{board,mailbox,artifacts,governor,config} → tui 最小版
+M4: harness/org/{board,mailbox,artifacts,governor,config} + harness/spaces → tui 最小版
 M5: harness/memory → harness/integrations(外部 MCP) → harness/skills
 ~~~
 

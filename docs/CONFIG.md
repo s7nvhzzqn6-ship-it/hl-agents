@@ -49,13 +49,11 @@ scheduler:                        # 详见 TIMER.md
   catch_up_on_wake: true
 
 mcp:
-  serve:
-    transport: stdio
-    expose: [time.now, reminder.create, reminder.list]   # 内部名；写工具必须显式列出
   servers:
-    demo:
-      command: node
-      args: ["./packages/harness/dist/surfaces/mcp/index.js"]
+    filesystem:
+      transport: stdio
+      command: npx
+      args: ["-y", "@modelcontextprotocol/server-filesystem", "/path"]
       timeout_ms: 30000
 
 defaults:
@@ -112,17 +110,28 @@ bots:                             # roles 是模板，bots 是实例
     role: principal
     kind: main
     peers: [work]
+    spaces: [home, work]
     model: { tier: strong }         # Bot 覆盖：不得高于角色上限
   work:
     role: principal
     kind: main
     peers: [chief]
+    spaces: [work]
   life:
     role: scheduler
     kind: sub
     parent: chief
+    spaces: [home]
     tools: { allow: ["task.*", "reminder.*"] }   # 必须是角色的子集
     budget: { tokens_per_day: 200000, max_concurrent_jobs: 2 }
+
+spaces:                           # 共享空间：显式资源，不是共享上下文
+  home:
+    owner: chief
+    members: [life]
+  work:
+    owner: work
+    members: [chief]
 ~~~
 
 ## 3. 合并规则

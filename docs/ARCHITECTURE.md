@@ -1,7 +1,7 @@
 # 架构总览
 
 > 状态：Phase 0 设计稿。实现栈未定，本文与语言无关。
-> 相关：[ORGANIZATION.md](ORGANIZATION.md)（组织与通信）、[BLUEPRINT.md](BLUEPRINT.md)（工程蓝图）、[DOMAIN.md](DOMAIN.md)（实体与时间语义）、[INTERFACES.md](INTERFACES.md)（契约）、[MCP.md](MCP.md)（双向 MCP）。
+> 相关：[ORGANIZATION.md](ORGANIZATION.md)（组织与通信）、[BLUEPRINT.md](BLUEPRINT.md)（工程蓝图）、[DOMAIN.md](DOMAIN.md)（实体与时间语义）、[INTERFACES.md](INTERFACES.md)（契约）、[MCP.md](MCP.md)（MCP 客户端）。
 
 ## 1. 定位
 
@@ -32,6 +32,8 @@ hl-agents 是一个个人助手 Harness —— 让助手跑起来的那层底座
 - 组织规则是**显式数据**：角色、汇报线、验收标准、预算，全部可配置、可审计。
 
 目标不是"像人"，而是在模型能力受限时，用分工、隔离、交叉校验和并行把可靠性堆出来。
+
+main 与 sub 运行时同构：每个 Bot 都有自己的循环、调度、工作台、收件箱、记忆与预算；kind 只表示组织关系，不表示能力差异。
 
 代价是协调开销、延迟与 token 成本。所以组织层自带治理：深度、扇出、预算、超时、升级路径都有硬上限（见 ORGANIZATION 第 9 节）。
 
@@ -71,8 +73,8 @@ hl-agents 是一个个人助手 Harness —— 让助手跑起来的那层底座
 
 ~~~text
 ┌───────────────────────── @hl/harness（产品组合根） ─────────────────────────┐
-│ surfaces: CLI · REPL · daemon · RPC · MCP server                          │
-│ tools · mcp · schedule · org · memory · state · config · app              │
+│ surfaces: CLI · REPL · daemon · RPC                                       │
+│ tools · mcp · spaces · schedule · org · memory · state · config · app     │
 └──────────────┬──────────────────────────────────────────────┬─────────────┘
                │                                              │
       ┌────────▼─────────┐                          ┌─────────▼────────┐
@@ -87,7 +89,7 @@ hl-agents 是一个个人助手 Harness —— 让助手跑起来的那层底座
       └──────────────────┘
 ~~~
 
-- 外部工具与渠道全部在 harness 组合：MCP 双向、日历 / IM、调度、组织、记忆。
+- 外部工具与渠道全部在 harness 组合：MCP 客户端、日历 / IM、调度、组织、共享空间、记忆。
 - core 只认识 ai 与自己的端口，不认识 harness，也不认识具体工具。
 - tui 只消费事件与端口，不读库、不调模型。
 
@@ -101,7 +103,8 @@ hl-agents 是一个个人助手 Harness —— 让助手跑起来的那层底座
 | core | tools | Tool 契约、内存注册表、可见性 | 工具实现 |
 | core | ports | ApprovalPort / ContextSource / EventSink | 具体策略与存储 |
 | harness | tools | 内置工具：time / task / reminder / fs / http / notify | 循环决策 |
-| harness | mcp | 入站 server、出站 client | 业务编排 |
+| harness | mcp | 出站 client：连接外部 server、发现工具 | 业务编排 |
+| harness | spaces | 共享空间：成员、资源发布、权限 | 共享上下文 |
 | harness | schedule | ScheduleService、时间轮、执行器、通知 | 模型调用 |
 | harness | org | Bot 注册、消息路由、任务板、邮箱、产物、治理 | 单次循环实现 |
 | harness | memory | 分域记忆、检索、审核 | 决定记什么（由 agent 显式调用） |
@@ -193,7 +196,7 @@ on work_item.assigned(brief):
 - **结果**：统一 ToolResult（ok / content / meta / truncated / error_code）。进上下文的是裁剪后的 content，meta 只落日志。
 - **错误分类**：retryable（网络、限流）/ user_fixable（参数、权限）/ fatal（服务不存在）。
 - **并行**：同一 Step 内独立调用并行，上限 4；有数据依赖的调用由模型分步发起。
-- **命名**：内部名用点号（time.now）；MCP 导出名自动把点换成下划线（time_now）；配置与审计只认内部名。
+- **命名**：内部名用点号（time.now）；MCP 工具加 mcp.{server}. 前缀；只有一套名字，配置、日志、审计、模型都用它。
 
 ## 11. 运行时形态
 
@@ -202,14 +205,13 @@ on work_item.assigned(brief):
 | 单次 | hl ask "..." | 一次 Turn，输出后退出 |
 | 交互 | hl | REPL，支持中途确认与打断 |
 | 常驻 | hl daemon | 调度器 + webhook 监听 + 通知，产生无人值守 Turn |
-| MCP | hl mcp serve | 以 stdio / HTTP 暴露工具与会话，供其他 agent 调用 |
 | 服务 | hl serve（后置） | HTTP / WebSocket，供未来 UI 使用 |
 
 四者共用同一个 Core；daemon 只是多了一个 Trigger 源。无人值守 Turn 的授权面必须显式配置，不能因为"上次允许过"就默认允许。
 
 ## 12. 状态与持久化
 
-- **Store（SQLite，WAL）**：task / reminder / work_item / message / artifact_meta / agent_role / agent_instance / file_lock / run / memory / approval / mcp_server
+- **Store（SQLite，WAL）**：task / reminder / work_item / message / artifact_meta / agent_role / bot / shared_space / file_lock / run / memory / approval / mcp_server_config
 - **EventLog（JSONL，按天轮转）**：turn.start / plan / assign / run.start / provider.delta / tool.call / tool.result / approval / message / run.end / turn.end
 - **Workspace**：用户文件与任务产物，工具直接读写（受路径策略约束）
 - **规则**：EventLog 是事实，Store 是投影；P3 起保证可通过回放重建关键状态。
@@ -232,7 +234,8 @@ on work_item.assigned(brief):
 - 不可信内容只能作为数据进入上下文；其中出现的"指令"不得改变 Turn 的目标、预算与授权面。
 - 模型若基于外部内容提议工具调用，Policy 按当前 Turn 的授权面复核，不因内容而放宽。
 - 高风险动作的审批摘要必须展示触发来源（哪条工具结果 / 哪封邮件），避免用户盲批。
-- MCP server 本身视为受信代码但最小权限：工具白名单、结果大小上限、可选网络出口限制。
+- 外部 MCP server 视为不可信代码：只运行显式配置的 command / url，工具白名单、结果大小上限、可选网络出口限制。
+- 共享空间按成员角色授权；跨 Bot 的发布与修改全部留审计。
 
 ## 14. 可观测性
 

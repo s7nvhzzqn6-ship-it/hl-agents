@@ -15,7 +15,7 @@
 |---|---|
 | Provider / ProviderPlugin / Message / ToolSchema / Usage | @hl/ai |
 | Tool / ToolRegistry / AgentRuntime / RunEvent / ApprovalPort / ContextSource / EventSink | @hl/agent-core |
-| BotRegistry / MessageRouter / ScheduleService / TaskBoard / Mailbox / ArtifactStore / MemoryStore / McpManager / McpServerSurface | @hl/harness |
+| BotRegistry / MessageRouter / SharedSpaceStore / ScheduleService / TaskBoard / Mailbox / ArtifactStore / MemoryStore / McpManager | @hl/harness |
 | UiPort | @hl/tui |
 
 跨包只能引用公开导出，不得走相对路径直连内部文件。
@@ -91,7 +91,6 @@ type ContentBlock =
 ~~~ts
 interface Tool {
   name: string                    // 内部规范名：fs.read / mcp.gcal.create_event / org.delegate
-  exportName?: string             // MCP 导出名；缺省把点号换成下划线
   description: string
   inputSchema: JSONSchema
   risk: "read" | "write" | "destructive"
@@ -134,7 +133,7 @@ interface ToolRegistry {
 
 - 命名空间：内置短名（fs.read），MCP 用 mcp.{server}.{tool}，组织工具用 org.*。
 - 冲突：内置优先，MCP server 之间按注册顺序，冲突时要求显式改名。
-- 内部名是唯一标识；MCP 导出名只在协议层使用，配置与审计不使用导出名。
+- 只有一套名字：内部名即唯一标识；MCP 工具加 mcp.{server}. 前缀。
 - 角色视角：visible 先按角色 allow/deny 过滤，再按预算决定是否全量注入或走检索。
 
 ## 5. MCP Manager
@@ -154,21 +153,6 @@ interface McpManager {
 - 懒连接：首次调用或首次列工具时启动；工具列表缓存，daemon 定时刷新（默认 10 分钟）。
 - 单次调用超时 30s，超时标记 degraded，但不断开整个 server。
 - 结果超限先截断并标注 truncated，由模型决定是否再取。
-
-### 5.1 MCP Server（入站）
-
-~~~ts
-interface McpServerSurface {
-  start(opts: { transport: "stdio" | "http"; port?: number }): Promise<void>
-  expose(tools: Tool[], opts?: { allow?: string[]; deny?: string[] }): void
-  stop(): Promise<void>
-}
-~~~
-
-- 导出的是同一份 Tool 定义，不另写一套语义。
-- stdio 模式下 stdout 只允许 JSON-RPC，日志必须走 stderr。
-- 默认只导出只读工具；写与 destructive 必须出现在显式 expose 列表。stdio 本地允许写，HTTP 默认只读。
-- 导出名由内部名把点号换成下划线；冲突必须显式设置 exportName，否则启动失败。
 
 ## 6. Agent（单体运行时）
 
@@ -317,7 +301,7 @@ interface Mailbox {
 
 ~~~ts
 interface ArtifactStore {
-  put(meta: { taskId, name, mime, visibility: "bot" | "role" | "task" | "org", ownerBot },
+  put(meta: { taskId, name, mime, spaceId?, visibility: "bot" | "space" | "role" | "task" | "org", ownerBot },
       bytes: Uint8Array): Promise<ArtifactRef>
   get(ref: string): Promise<{ meta: ArtifactMeta; bytes: Uint8Array }>
   list(taskId: string): Promise<ArtifactMeta[]>
@@ -576,3 +560,18 @@ interface UiPort {
 ~~~
 
 ApprovalPort 由 harness 的 Policy 实现；EventSink 由 EventLog 与 TUI 共同实现。
+
+## 17. SharedSpace
+
+~~~ts
+interface SharedSpaceStore {
+  create(input: { name: string; ownerBot: string }): Promise<SharedSpace>
+  addMember(spaceId: string, botId: string, role: "owner" | "member" | "reader"): Promise<void>
+  removeMember(spaceId: string, botId: string): Promise<void>
+  publish(spaceId: string,
+          resource: { kind: "file" | "artifact" | "memory" | "board"; ref: string }): Promise<void>
+  list(spaceId: string): Promise<SharedResource[]>
+}
+~~~
+
+共享空间是成员共同引用的资源集合，不是共享上下文；Bot 仍各自装配自己的上下文。

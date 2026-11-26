@@ -12,29 +12,29 @@
 
 | 里程碑 | 涉及模块 |
 |---|---|
-| M0 | harness（tools / mcp / surfaces）+ core（Tool 契约） |
+| M0 | harness（tools / cli）+ core（Tool 契约） |
 | M1 | harness（mcp client）+ core（ToolRegistry） |
 | M2 | ai + core + harness（cli / state） |
 | M3 | harness（schedule / state / surfaces） |
-| M4 | harness（org）+ tui（最小） |
+| M4 | harness（org / spaces）+ tui（最小） |
 | M5 | harness（memory / integrations） |
 
-## M0 · 最小 MCP 服务
+## M0 · 最小工具链
 
-**目标**：不接模型，先让外部客户端能发现并调用你的工具。
+**目标**：不接模型、不接 MCP，先把工具契约和 CLI 跑通。
 
 - package.json / pnpm-workspace.yaml / tsconfig / eslint / depcruise
 - core/tools：Tool、结果、错误码
-- harness/tools：time.now、reminder.create、reminder.list（MCP 导出为 time_now / reminder_create / reminder_list）
+- harness/tools：time.now、reminder.create、reminder.list
 - 内存 ReminderRepository（接口与 SQLite 版一致）
-- harness/surfaces/mcp：stdio server
+- harness/surfaces/cli：hl tool list / hl tool call
 - pino 日志写 stderr
 
-**演示**：hl mcp serve --stdio，用 MCP Inspector 连接，列出 3 个工具，创建并查询一条提醒。
+**演示**：hl tool list 看到 3 个工具；hl tool call time.now；创建提醒后能 list 回来。
 
-**验收**：stdout 只有 JSON-RPC；工具调用有 request_id 与耗时日志；非法输入返回 isError 而不是崩溃。
+**验收**：工具调用有 request_id 与耗时日志；非法输入返回结构化错误而不是崩溃；同一 Tool 契约可被后续 MCP 工具复用。
 
-**不做**：模型、agent 循环、组织层、外部 MCP、SQLite、通知。
+**不做**：模型、agent 循环、MCP、组织层、SQLite、通知。
 
 ## M1 · 工具桥
 
@@ -90,15 +90,16 @@
 **目标**：多个 main Bot 可以互相通信，main 也能派发给自己的子 Bot。
 
 - harness/org：BotRegistry（main / sub / peers）、MessageRouter、TaskBoard、Mailbox、ArtifactStore、Governor
+- harness/spaces：SharedSpace 成员、共享文件 / 产物 / 记忆
 - 每 Bot 独立调度命名空间与预算
 - 角色配置解析（技能/工具/模型）
 - principal + researcher 两个角色
 - org.delegate / await / revise / cancel
 - hl bot list / hl bot trace 查看拓扑与消息
 
-**演示**：建两个 main Bot（work / life），让 work 通过 REQUEST 请 life 查一条信息；life 派给子 Bot 执行并回复。
+**演示**：建两个 main Bot（work / life），让 work 通过 REQUEST 请 life 查一条信息；life 派给子 Bot 执行并回复；两者通过共享空间交换一份文件。
 
-**验收**：peer 消息可回放；跨树 sub 通信默认被拒；hop 超限被拒；每 Bot 预算独立结算。
+**验收**：peer 消息可回放；跨树 sub 通信默认被拒；hop 超限被拒；每 Bot 预算独立结算；非成员访问共享空间被拒。
 
 **不做**：长期记忆、外部日历、技能沉淀。
 

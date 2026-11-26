@@ -13,8 +13,9 @@
 所以采用**组织式多智能体**：
 
 - **一个或多个主 Bot** 对用户负责：澄清、拆解、分派、验收、汇总；各自有独立入口、记忆与调度。
-- **每个主 Bot 带若干子 Bot**：各管一摊，只拿自己需要的上下文，只带自己需要的工具。
+- **所有 Bot 运行时同构**：main 与 sub 都有自己的循环、工作台、收件箱与记忆；kind 只表示组织关系。
 - **Bot 之间通过消息通信**：main 之间是对等 peer，子 Bot 默认只和自己的 main 对话；不共享上下文。
+- **协作通过共享空间**：文件、产物、记忆、看板显式发布；共享空间不是共享上下文。
 - 彼此靠**结构化消息 + 共享产物**协作，而不是共享一段不断膨胀的对话。
 - 组织规则是显式数据：角色、汇报线、验收标准、预算，全部可配置、可审计。
 - **每个角色自带技能、工具、模型配置**：有内置默认值，可按角色覆盖；改动下一次 Run 生效并留痕。
@@ -46,7 +47,7 @@
 | [docs/MODULES.md](docs/MODULES.md) | 四个主模块：ai / agent-core / harness / tui 的职责、依赖与端口 |
 | [docs/BOTS.md](docs/BOTS.md) | Bot 联邦：多主拓扑、寻址、消息类型、调度归属与信任边界 |
 | [docs/ORGANIZATION.md](docs/ORGANIZATION.md) | 角色目录、委派契约、消息协议、任务状态机、治理与反模式 |
-| [docs/MCP.md](docs/MCP.md) | 双向 MCP：入站 server、出站 client、工具映射与安全 |
+| [docs/MCP.md](docs/MCP.md) | MCP 客户端：连接外部 server、工具发现、超时与安全 |
 | [docs/GROK_BOT.md](docs/GROK_BOT.md) | 参考 Grok Bot 的取舍：持久 Bot、共享工作区、送达确认 |
 | [docs/CONFIG.md](docs/CONFIG.md) | 角色级技能 / 工具 / 模型配置：默认值、合并规则、修改与回滚 |
 | [docs/PROVIDERS.md](docs/PROVIDERS.md) | 供应商插件：注册机制、档位映射、DeepSeek 适配 |
@@ -69,10 +70,10 @@ hl-agents/
 └── README.md
 ~~~
 
-代码落地后按「入口 / 组织 / 核心 / 能力 / 集成 / 状态」分层，目录与模块的对应关系见 ARCHITECTURE 第 6 节。
+代码落地后按四个包组织：ai / agent-core / harness / tui，包内再分层。目录与模块对应关系见 [BLUEPRINT.md](docs/BLUEPRINT.md)。
 
 ## 下一步
 
-1. 按 [MVP.md](docs/MVP.md) 从 M0 开始：脚手架 + 3 个工具 + stdio MCP server，用 Inspector 验证。
-2. M1 接出站 MCP 与 ToolRegistry；M2 接 DeepSeek 跑通最小 agent。
+1. 按 [MVP.md](docs/MVP.md) 从 M0 开始：脚手架 + 3 个内置工具 + CLI 调用。
+2. M1 接外部 MCP server 与 ToolRegistry；M2 接 DeepSeek 跑通最小 agent。
 3. 其余待定项（通知通道、日历源、向量检索等）见 [DECISIONS.md](docs/DECISIONS.md)。

@@ -73,6 +73,7 @@ Bot:
   routines: [job id]
   memory_scope: bot:<id>       # 私有，可读写
   shared_read: ["role:<id>", "org"]  # 角色与组织记忆只读
+  spaces: [space id]           # 加入的共享空间
   budget: { tokens_per_day, max_concurrent_jobs, wall_clock_s }
   config_hash
   created_at, last_active_at
@@ -85,19 +86,44 @@ Bot:
 3. 同一角色可以有多个 Bot，共享角色模板与只读角色记忆，但 Bot 私有记忆与工作台隔离。
 4. Bot 退休后保留工作台与记忆，收件箱不再投递。
 5. 消息的 from_bot 由路由器填写，Bot 不能伪造。
+6. 所有 Bot（main / sub）运行时同构：都有独立循环、调度、工作台与记忆；kind 只表示组织关系。
 
 ### Workspace（共享工作区）
 
 ~~~yaml
 Workspace:
   root: path
-  shared/             # 所有 Bot 可读，写入受权限约束
-  agents/<name>/      # 各 Bot 工作台，默认仅本人可写
+  spaces/<space_id>/  # 共享空间，按成员权限读写
+  agents/<bot_id>/    # 各 Bot 私有工作台，仅本人可写
   tasks/<task_id>/    # 任务产物，按 artifact 规则管理
   locks/              # 文件锁与冲突记录
 ~~~
 
 不变量：跨 Bot 写同一路径必须持锁；锁有 TTL，超时自动释放并记录冲突。
+
+### SharedSpace（共享空间）
+
+Bot 之间交换信息的显式容器。它不是共享上下文，而是成员共同引用的资源集合。
+
+~~~yaml
+SharedSpace:
+  id, name
+  owner_bot
+  members: [{ bot_id, role: owner | member | reader }]
+  resources:
+    files: spaces/<id>/
+    artifacts: [artifact id]
+    memory_scope: space:<id>
+    board: [work item id]
+  created_at, updated_at
+~~~
+
+不变量：
+
+1. reader 只读；member 可发布；owner 可管理成员。
+2. 删除成员不删除其已发布内容，需显式清理。
+3. 文件写入持锁并带版本号，冲突报错而不是覆盖。
+4. 空间内容变更留审计。
 
 ### Session / Turn / Run / Step
 
@@ -163,7 +189,7 @@ Message:
 ~~~yaml
 Artifact:
   id, task_id, name, mime, bytes, hash?
-  owner_bot, visibility: bot | role | task | org
+  owner_bot, space_id?, visibility: bot | space | role | task | org
   version
   created_at, expires_at?
 ~~~
@@ -327,7 +353,7 @@ MemoryEntry:
   id
   kind: fact | preference | procedure | summary
   text
-  scope: org | bot:<id> | role:<id> | session:<id> | task:<id>
+  scope: org | bot:<id> | space:<id> | role:<id> | session:<id> | task:<id>
   confidence: 0..1
   provenance: { session_id, turn_id, run_id?, quote? }
   supersedes?
@@ -390,6 +416,7 @@ AuditEvent: { id, ts, actor: user | role:<id>, action, target, args_hash, result
 |---|---|---|
 | org | 用户偏好、长期事实、跨角色约定 | "会议默认 30 分钟" |
 | bot | 该 Bot 的私有经历与偏好，读写 | "我上次把报销单放在 D 盘" |
+| space | 共享空间内的事实与约定 | "家庭旅行定在 10 月" |
 | role | 该角色的流程经验，只读共享 | "日历写入前先查冲突" |
 | session | 当前会话的临时上下文 | "这次在讨论搬家" |
 | task | 单次任务的过程记录 | "已尝试过 A 方案" |

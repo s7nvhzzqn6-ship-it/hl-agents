@@ -192,11 +192,12 @@ created_at: ...
 
 ## 8. 共享产物
 
-- 位置：workspace/tasks/{task_id}/，可选内容寻址。
-- 每个产物有 owner、可见范围（task / role / org）、版本、TTL。
+- 任务内产物放 workspace/tasks/{task_id}/；跨 Bot 长期共享放 SharedSpace。
+- 每个产物有 owner_bot、可见范围（bot / space / task / role / org）、版本、TTL。
 - 消息只带引用；产物清理按 TTL 与引用计数执行。
 - 产物是唯一的大对象通道：禁止把长文、大 JSON、二进制塞进消息或上下文。
 - 并发写：同一文件同时只允许一个写者，使用文件锁；锁超时自动释放并记录冲突。
+- 共享空间是显式资源集合，不是共享上下文；成员按 owner / member / reader 授权。
 
 ## 9. 治理（Governor）
 

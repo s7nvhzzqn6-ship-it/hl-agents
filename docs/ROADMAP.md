@@ -27,6 +27,7 @@
 
 - Org Registry：角色配置（prompt / 工具 / 模型 / 预算 / 自主级别）
 - Bot Registry：main / sub / peers、默认拒绝的通信策略
+- SharedSpace：成员、共享文件 / 产物 / 记忆
 - Task Board：WorkItem 状态机、依赖、指派、重试
 - Mailbox：结构化消息、幂等、唤醒、等待超时
 - Artifact Store：任务产物与引用
