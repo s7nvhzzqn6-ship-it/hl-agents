@@ -69,7 +69,7 @@ tests/
 | contracts | 全部接口 | 任何实现都不得在契约之外暴露类型 |
 | state/eventlog | EventLog.append / replay | 事实源；Store 是投影 |
 | state/config | ConfigResolver | 四层合并、版本、回滚 |
-| integrations/providers | Provider | 只做协议转换，不做重试与预算 |
+| integrations/providers | Provider / ProviderRegistry | 插件注册、协议转换；不做重试与预算 |
 | integrations/mcp | McpManager | 懒连接、缓存、超时、结果裁剪 |
 | capabilities/tool-registry | ToolRegistry | 命名空间、可见性、检索 |
 | capabilities/skill-registry | SkillRegistry | 菜单常驻、正文按需 |
@@ -134,7 +134,7 @@ surfaces ──► org ──► core ──► capabilities ──► integrati
 ## 7. 构建顺序
 
 ~~~text
-P0: contracts → state/eventlog → providers(1) → tool-registry → runtime → cli → app
+P0: contracts → state/eventlog → providers/openai-compat + deepseek → tool-registry → runtime → cli → app
 P1: org/{registry,board,mailbox,artifacts,governor,config} → skill-registry
 P2: state/store(全量) → scheduler → notify → daemon
 P3: mcp → policy → 真实服务接入
@@ -178,6 +178,7 @@ P5: 技能编写/沉淀 → 链式触发 → 指标
 | 构建 | tsup（esbuild） | 输出 ESM + d.ts；开发期 tsx 直跑 |
 | 边界校验 | zod | 配置、MCP 结果、模型 tool args；并导出 JSON Schema |
 | SQLite | better-sqlite3 | 同步 API 简单可靠，开 WAL；必要时可迁 node:sqlite |
+| 模型 SDK | openai | OpenAI 兼容基座，DeepSeek 直接复用；非标准字段由适配器透传 |
 | 日志 | pino | JSONL，字段直接对齐 EventLog |
 
 单体包，暂不做 monorepo；若未来拆包，contracts 先独立。
@@ -232,11 +233,11 @@ dependency-cruiser 规则，CI 违规即失败：
 package.json / tsconfig / eslint / depcruise
 → contracts（zod schema + 类型）
 → state/eventlog
-→ integrations/providers/<first>（等 Q2）
+→ integrations/providers/openai-compat + deepseek（D24）
 → capabilities/tool-registry + 4 个内置工具
 → core/runtime + core/context
 → surfaces/cli
 → app/main.ts
 ~~~
 
-首个 provider 依赖 Q2 决策；其余步骤可以先行，Provider 用 Fake 实现顶上。
+首个真实 provider 已定为 DeepSeek（D24）；契约测试仍用 FakeProvider，不依赖网络。

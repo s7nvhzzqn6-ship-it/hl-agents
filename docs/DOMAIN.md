@@ -49,6 +49,7 @@ max_depth: int
 | 角色覆盖 | roles.<id> | 用户 / 代理提案 |
 | 实例覆盖 | AgentInstance.overrides | 用户 / 代理提案 |
 
+- model 可以只写 tier，由 provider 的 tiers 映射解析为具体模型与 reasoning_effort（见 [PROVIDERS.md](PROVIDERS.md) 第 3 节）。
 - 每次 Run 固化 ResolvedAgentConfig 快照，Run 记录 config_hash；中途修改不影响进行中的 Run。
 - 合并与校验规则见 [ORGANIZATION.md](ORGANIZATION.md) 2.2。
 - 所有改动进 config history，可回滚。

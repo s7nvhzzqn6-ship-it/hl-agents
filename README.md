@@ -4,7 +4,7 @@
 
 ## 现状
 
-**Phase 0 · 设计阶段。** 技术栈已定为 TypeScript（Node 22+），仓库当前只有架构文档，尚无代码。
+**Phase 0 · 设计阶段。** 技术栈已定为 TypeScript（Node 22+），首个模型为 DeepSeek；仓库当前只有架构文档，尚无代码。
 
 ## 架构主张
 
@@ -34,6 +34,7 @@
 | [docs/ORGANIZATION.md](docs/ORGANIZATION.md) | 角色目录、委派契约、消息协议、任务状态机、治理与反模式 |
 | [docs/GROK_BOT.md](docs/GROK_BOT.md) | 参考 Grok Bot 的取舍：持久代理、共享工作区、送达确认 |
 | [docs/CONFIG.md](docs/CONFIG.md) | 角色级技能 / 工具 / 模型配置：默认值、合并规则、修改与回滚 |
+| [docs/PROVIDERS.md](docs/PROVIDERS.md) | 供应商插件：注册机制、档位映射、DeepSeek 适配 |
 | [docs/BLUEPRINT.md](docs/BLUEPRINT.md) | 工程蓝图：分层、目录、依赖规则、端到端走查、测试策略 |
 | [docs/DOMAIN.md](docs/DOMAIN.md) | 实体定义与四层时间语义（inbox / scheduled / due / remind） |
 | [docs/INTERFACES.md](docs/INTERFACES.md) | Provider / Tool / Agent / TaskBoard / Mailbox / MCP / Scheduler / Memory / Policy |
@@ -54,6 +55,6 @@ hl-agents/
 
 ## 下一步
 
-1. 在 [DECISIONS.md](docs/DECISIONS.md) 的待定问题中选定首个模型供应商（Q2）。
-2. 按 ROADMAP 的 P0 交付单体运行时：一个 Provider、一个工具注册表、一次 CLI 单轮问答、一份事件日志。
-3. P0 跑通后再进 P1 组织层——先证明单个循环是对的，再让它复制成组织。
+1. 按 [BLUEPRINT.md](docs/BLUEPRINT.md) 10.6 开始 P0：脚手架 → contracts → eventlog → DeepSeek 适配 → 工具注册表 → runtime → CLI。
+2. P0 跑通后再进 P1 组织层——先证明单个循环是对的，再让它复制成组织。
+3. 其余待定项（通知通道、日历源、向量检索等）见 [DECISIONS.md](docs/DECISIONS.md)。

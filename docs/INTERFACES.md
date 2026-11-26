@@ -14,7 +14,7 @@
 ~~~ts
 interface Provider {
   id: string
-  capabilities: { streaming: boolean; toolUse: boolean; vision: boolean; maxContext: number }
+  capabilities: { streaming: boolean; toolUse: boolean; vision: boolean; reasoning: boolean; maxContext: number }
   complete(req: CompletionRequest, signal?: AbortSignal): AsyncIterable<ProviderEvent>
 }
 
@@ -25,6 +25,7 @@ interface CompletionRequest {
   toolChoice?: "auto" | "required" | "none"
   temperature?: number
   maxTokens: number
+  reasoning?: { enabled: boolean; effort?: "low" | "medium" | "high" }
   stop?: string[]
 }
 
@@ -38,6 +39,24 @@ type ProviderEvent =
 
 适配器职责：消息与 schema 转换、流式增量归一化、错误映射、用量统计。
 **不负责**：重试、预算、上下文裁剪（都在 Runtime）。
+
+### 1.1 ProviderPlugin 与注册表
+
+~~~ts
+interface ProviderPlugin {
+  id: string
+  configSchema: ZodType
+  create(cfg: unknown, deps: ProviderDeps): Provider
+}
+
+interface ProviderRegistry {
+  register(plugin: ProviderPlugin): void
+  create(id: string, cfg: unknown): Provider
+  list(): { id: string; capabilities: ProviderCapabilities }[]
+}
+~~~
+
+v1 只支持编译期注册；配置里的 kind 必须命中已注册插件，未知 kind 启动即失败。
 
 ## 2. 消息与内容块
 

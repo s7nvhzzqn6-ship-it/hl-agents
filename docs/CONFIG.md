@@ -1,7 +1,7 @@
 # 角色配置
 
 > 每个子智能体独立配置技能、工具、模型。本文给出文件格式、默认值、合并规则与修改方式。
-> 模型定义见 [DOMAIN.md](DOMAIN.md)，组织规则见 [ORGANIZATION.md](ORGANIZATION.md) 2.2。
+> 模型与供应商见 [PROVIDERS.md](PROVIDERS.md)，实体定义见 [DOMAIN.md](DOMAIN.md)，组织规则见 [ORGANIZATION.md](ORGANIZATION.md) 2.2。
 
 ## 1. 文件位置
 
@@ -19,10 +19,21 @@
 ~~~yaml
 # ~/.hl/config.yaml
 
+providers:
+  deepseek:
+    kind: deepseek
+    base_url: https://api.deepseek.com
+    api_key_env: DEEPSEEK_API_KEY
+    models: [deepseek-v4-pro, deepseek-v4-flash]
+    tiers:
+      strong: { model: deepseek-v4-pro, reasoning_effort: high }
+      mid:    { model: deepseek-v4-flash, reasoning_effort: medium }
+      cheap:  { model: deepseek-v4-flash, reasoning_effort: off }
+
 defaults:
   model:
-    provider: openai
-    name: gpt-5
+    provider: deepseek
+    tier: mid
     temperature: 0.2
     max_tokens: 8192
   tools:
@@ -37,7 +48,7 @@ defaults:
 roles:
   principal:
     extends: default
-    model: { tier: strong }
+    model: { provider: deepseek, tier: strong, reasoning_effort: high }
     tools:
       allow: ["org.*", "task.*", "memory.*", "time.now", "notify.send"]
     skills: { allow: [daily-plan, weekly-review] }
@@ -47,7 +58,7 @@ roles:
 
   researcher:
     extends: default
-    model: { tier: cheap, temperature: 0.1 }
+    model: { tier: mid, temperature: 0.1 }
     tools:
       allow: ["web.*", "http.fetch", "fs.read"]
       deny: ["fs.write"]
@@ -62,6 +73,11 @@ roles:
       deny: ["calendar.write"]
     skills: { allow: [daily-plan, weekly-review, timezone-check] }
     autonomy: write_confirm
+
+  ephemeral:
+    extends: default
+    model: { tier: cheap }
+    budget: { tokens: 15000, tool_calls: 8, wall_clock_s: 180 }
 ~~~
 
 ## 3. 合并规则
@@ -70,7 +86,10 @@ roles:
 
 | 字段 | 用户默认 | 角色覆盖 | 结果 |
 |---|---|---|---|
-| model.name | gpt-5 | 未写 | gpt-5（继承） |
+| model.provider | deepseek | 未写 | deepseek（继承） |
+| model.tier | mid | mid | mid |
+| model.name | 由 tier 解析 | 未写 | deepseek-v4-flash |
+| model.reasoning_effort | 由 tier 解析为 medium | 未写 | medium |
 | model.temperature | 0.2 | 0.1 | 0.1 |
 | model.max_tokens | 8192 | 未写 | 8192（继承） |
 | tools.allow | 3 项 | 3 项 | 替换为角色的 3 项 |
@@ -79,7 +98,7 @@ roles:
 
 规则：
 
-1. model 逐字段继承。
+1. model 逐字段继承；只写 tier 时，由 provider 的 tiers 映射解析出 name 与默认 reasoning_effort。
 2. tools.allow 子级替换；tools.deny 叠加且优先。
 3. skills 子级替换。
 4. budget 取各层最小值，只能收紧。
@@ -87,11 +106,11 @@ roles:
 ## 4. 修改方式
 
 ~~~bash
-hl agent show researcher                 # 查看合并后的最终配置
-hl agent set researcher model.name=...   # 改单个字段
-hl agent diff researcher                 # 与上一层对比
-hl agent history researcher              # 变更记录
-hl agent rollback researcher 3           # 回滚到版本 3
+hl agent show researcher                  # 查看合并后的最终配置
+hl agent set principal model.tier=mid     # 改单个字段
+hl agent diff researcher                  # 与上一层对比
+hl agent history researcher               # 变更记录
+hl agent rollback researcher 3            # 回滚到版本 3
 ~~~
 
 代理自己也能提，但只能提：
@@ -111,4 +130,4 @@ hl agent rollback researcher 3           # 回滚到版本 3
 - 配置在 Run 开始时解析并固化快照（config_hash 写入 Run 记录）。
 - 修改只影响下一次 Run，进行中的 Run 不变。
 - 每次修改生成版本，包含 diff、修改者、理由、时间，可回滚。
-- 校验失败（越权、未知工具、模型不在目录内）直接拒绝写入，不静默降级。
+- 校验失败（越权、未知工具、模型不在目录内、tier 未映射）直接拒绝写入，不静默降级。

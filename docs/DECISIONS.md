@@ -144,13 +144,25 @@ Node 22 LTS+、ESM、strict 模式（含 noUncheckedIndexedAccess、exactOptiona
 - **例外**：若 P4 的本地嵌入模型必须用 Python 生态，以 sidecar 进程接入，不混写主工程。
 - **影响**：Q1 关闭；P0 按 BLUEPRINT 第 10 节的 TS 落地顺序执行。
 
+### D23 · 模型供应商插件化
+
+统一 ProviderPlugin 契约（id + zod 配置 + 工厂），v1 编译期注册，不做运行时动态加载第三方代码。
+
+- **原因**：供应商会持续变化，但动态加载未审查的代码是供应链风险。编译期注册已能满足"换模型不改核心"。
+- **代价**：接入新供应商需要重新构建；换取的是可审计与可控。
+- **演进**：若确需动态插件，采用显式 allowlist + 独立进程 + 权限声明，另立决策。
+
+### D24 · 首个供应商：DeepSeek
+
+走 OpenAI 兼容适配器，base_url 为 https://api.deepseek.com；tier 映射为 strong→deepseek-v4-pro、mid/cheap→deepseek-v4-flash。
+
+- **原因**：成本与中文能力合适；OpenAI 兼容显著降低首个适配器成本，同一基座后续可接 OpenAI / Ollama / vLLM。
+- **注意**：deepseek-chat 与 deepseek-reasoner 已于 2026-07-24 弃用，不得作为默认模型名；模型清单以官方文档为准。
+- **影响**：Q2 关闭；P0 用 DeepSeek 真实适配，测试仍用 FakeProvider。
+
 ## 待定
 
-> Q1（实现语言）已定，见 D22。以下为剩余问题。
-
-### Q2 · 首个模型供应商
-
-TypeScript 下各家官方 SDK 均可用；取决于成本与是否要求本地可跑。接口已抽象，切换成本可控。
+> Q1、Q2 已定，见 D22、D23、D24。以下为剩余问题。
 
 ### Q3 · 通知通道
 

@@ -8,7 +8,7 @@
 **目标**：一句话进、一句话出，工具能被调用。
 
 - 配置加载（模型、密钥、工作区、日志路径）
-- Provider 接口 + 1 个实现
+- Provider 接口 + 插件注册表 + DeepSeek 实现（OpenAI 兼容，含思考模式）
 - Tool 接口 + 4 个内置工具（time.now / fs.read / fs.write / http.fetch）
 - Runtime 循环：流式输出、工具调用、步数上限、单 Run 预算
 - CLI 单次问答（hl ask）
@@ -64,6 +64,7 @@
 - Policy / Approval：风险矩阵、参数级白名单、审批交互、审计
 - 审批分类器三态（off / shadow / enforce），shadow 用于调参
 - 接入 2–3 个真实服务（日历、笔记、IM）
+- 多供应商接入（OpenAI / Anthropic / Ollama），复用同一契约
 
 **验收**：一句"把明天 10 点的会挪到 11 点，并通知参会人"能完成；写操作经过审批，审计日志可查到参数哈希与结果。
 
