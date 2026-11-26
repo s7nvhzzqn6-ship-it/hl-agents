@@ -71,6 +71,7 @@ export class InputBox {
   setMouse(enabled: boolean): void {
     this.mouseOn = enabled;
     process.stdout.write(enabled ? "\x1b[?1000h\x1b[?1006h" : "\x1b[?1006l\x1b[?1000l");
+    process.stdout.write(`\x1b]0;hl — ${enabled ? "点击模式" : "滚轮模式"}\x07`);
   }
 
   isMouseEnabled(): boolean {
@@ -407,10 +408,7 @@ export class InputBox {
 
   private toggleMouse(): void {
     if (!this.active) return;
-    this.mouseOn = !this.mouseOn;
-    process.stdout.write(
-      this.mouseOn ? "\x1b[?1000h\x1b[?1006h" : "\x1b[?1006l\x1b[?1000l",
-    );
+    this.setMouse(!this.mouseOn);
   }
 
   private ctrlO(): void {
@@ -662,7 +660,7 @@ export class InputBox {
     const hint =
       this.notice ||
       this.completionHint ||
-      `? / 命令 · Tab 补全 · Ctrl+O 预览 · ${this.mouseOn ? "Shift+滚轮 滚动" : "滚轮滚动"}`;
+      "? / 命令 · Tab 补全 · Ctrl+O 预览 · Ctrl+T 切换滚轮/点击";
     const hintLine = "  " + ui.dim(truncateVisible(hint, Math.max(10, columns - 4)));
 
     return {

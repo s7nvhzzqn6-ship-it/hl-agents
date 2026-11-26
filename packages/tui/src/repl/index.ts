@@ -428,7 +428,7 @@ function helpText(): string {
   lines.push(
       "  " +
       ui.dim(
-        "Ctrl+O 打开最新查看层；点击结果行也可打开；查看层滚轮滚动，q/点击关闭；主界面 Shift+滚轮滚动；Shift+拖选复制",
+        "Ctrl+O 打开查看层；点击结果行也可打开；查看层滚轮滚动，q/点击关闭；主界面 Ctrl+T 切换滚轮/点击；Shift+拖选复制",
       ),
   );
   lines.push("");
