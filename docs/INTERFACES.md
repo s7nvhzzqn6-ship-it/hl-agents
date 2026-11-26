@@ -309,6 +309,22 @@ interface Mailbox {
 - 至少一次投递 + idempotency_key 去重。
 - Bot 休眠时由 Mailbox 唤醒；wait 超时返回 null，不抛异常。
 - 消息入队即持久化，进程重启不丢。
+- Mailbox.send 只接受 MessageRouter 注入 fromBot 后的信封，业务代码不直接调用。
+
+### 8.1 MessageRouter
+
+~~~ts
+interface MessageRouter {
+  route(input: {
+    threadId: string; correlationId: string; toBot: string; replyTo?: string
+    type: MessageType; edge: "parent" | "peer"; payload: unknown
+    artifactRefs?: string[]; ttl: number; idempotencyKey: string
+  }, caller: Caller): Promise<{ messageId: string; hop: number }>
+}
+~~~
+
+- Router 负责 edge / 类型矩阵校验、from_bot 注入、hop 递增；通过后交 Mailbox 投递。
+- Mailbox 只负责存储、唤醒、去重与 ack。
 
 ## 9. Artifact Store
 
@@ -564,6 +580,10 @@ interface EventSink {
   emit(event: RunEvent | ProductEvent): void
 }
 
+interface ToolRegistrar {
+  register(tool: Tool, source: "builtin" | "mcp" | "skill"): void
+}
+
 interface UiPort {
   show(event: ProductEvent): void
   requestApproval(req: ApprovalRequest): Promise<boolean>
@@ -578,13 +598,14 @@ ApprovalPort 由 harness 的 Policy 实现；EventSink 由 EventLog 与 TUI 共�
 
 ~~~ts
 interface SharedSpaceStore {
-  create(input: { name: string; ownerBot: string }): Promise<SharedSpace>
-  addMember(spaceId: string, botId: string, role: "owner" | "member" | "reader"): Promise<void>
-  removeMember(spaceId: string, botId: string): Promise<void>
+  create(input: { name: string; ownerBot: string }, actor: string): Promise<SharedSpace>
+  addMember(spaceId: string, botId: string, role: "owner" | "member" | "reader", actor: string): Promise<void>
+  removeMember(spaceId: string, botId: string, actor: string): Promise<void>
   publish(spaceId: string,
-          resource: { kind: "file" | "artifact" | "memory" | "board"; ref: string }): Promise<void>
-  list(spaceId: string): Promise<SharedResource[]>
+          resource: { kind: "file" | "artifact" | "memory" | "board"; ref: string },
+          actor: string): Promise<void>
+  list(spaceId: string, actor: string): Promise<SharedResource[]>
 }
 ~~~
 
-共享空间是成员共同引用的资源集合，不是共享上下文；Bot 仍各自装配自己的上下文。
+共享空间是成员共同引用的资源集合，不是共享上下文；Bot 仍各自装配自己的上下文。读写按 actor 校验：reader 只能 list，member 可 publish，owner 可管理成员。

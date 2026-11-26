@@ -38,9 +38,10 @@ packages/
     memory/
     state/            # SQLite / EventLog / Audit
     config/
-    surfaces/         # cli / repl / daemon / rpc
+    surfaces/         # cli / daemon / rpc
     app/              # 组合根
   tui/src/
+    repl/             # M0 的 readline 终端
     render/ input/ components/
 tests/
   contract/           # 多实现一致性
@@ -67,9 +68,10 @@ tests/
 | harness/org | BotRegistry / MessageRouter / TaskBoard / Mailbox / ArtifactStore / Governor | 多 Bot 联邦 |
 | harness/memory | MemoryStore | 分域、检索、审核 |
 | harness/state | Store / EventLog / Audit | 事实源与日志 |
-| harness/surfaces | CLI / REPL / daemon / RPC | 只做 IO 与协议 |
+| harness/surfaces | CLI / daemon / RPC | 只做 IO 与协议；REPL 由 tui 提供 |
 | harness/app | 组合根 | 唯一装配具体实现的位置 |
-| tui/render | REPL（M0）/ 差分渲染（后续） | 不读库、不调模型 |
+| tui/repl | M0 的 readline REPL | 不读库、不调模型 |
+| tui/render | 差分渲染（后续） | 不读库、不调模型 |
 
 ## 4. 依赖图
 
@@ -98,7 +100,7 @@ core 不反向依赖 harness，靠端口倒置：
 
 | 步 | 执行者 | 动作 | 落盘 |
 |---|---|---|---|
-| 1 | harness/surfaces | CLI 输入归一化为 Trigger，建 Turn | turn.start |
+| 1 | tui / harness/surfaces | REPL 或 CLI 输入归一化为 Trigger，建 Turn | turn.start |
 | 2 | harness/app + core/runtime | 装配组织规则与目标；模型产出计划 | plan.created |
 | 3 | harness/org | 建 W1（改期）、W2（通知），W2 依赖 W1 | work.assign |
 | 4 | core/runtime | scheduler Bot 调 mcp.gcal.list_events（read，自动放行） | tool.call / result |
@@ -128,7 +130,7 @@ core 不反向依赖 harness，靠端口倒置：
 ## 8. 构建顺序
 
 ~~~text
-M0: ai/deepseek → core/tools + core/runtime → harness/config + harness/tools(read/write/edit/bash) → tui(repl) → harness/cli + FakeProvider/tests
+M0: ai/deepseek → core/tools + core/runtime → harness/config + harness/tools(read/write/edit/bash) → tui(repl) → harness/surfaces/cli（参数解析与启动） + FakeProvider/tests
 M1: harness/mcp(client) → core/tools(registry 扩展) → harness/cli
 M2: harness/state(session/eventlog) → harness/cli(resume/trace)
 M3: harness/state(sqlite) → harness/schedule → harness/surfaces/daemon

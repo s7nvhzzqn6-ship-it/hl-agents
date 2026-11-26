@@ -48,9 +48,10 @@ packages/
     memory/
     state/            # SQLite / EventLog / Audit
     config/
-    surfaces/         # cli / repl / daemon / rpc / mcp
+    surfaces/         # cli / daemon / rpc
     app/              # 组合根
   tui/src/
+    repl/             # M0 的 readline 终端
     render/ input/ components/
 ~~~
 

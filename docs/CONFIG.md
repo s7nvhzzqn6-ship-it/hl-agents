@@ -19,6 +19,7 @@ max_steps: 16
 ~~~
 
 - 项目配置优先于用户配置；key 优先读环境变量。写进配置时 chmod 0600，且不要放在 workspace 内。
+- workspace 相对当前工作目录（cwd）；项目配置不会改变 cwd。要固定项目根，用绝对路径或从根启动。
 - 完整多供应商配置用 `providers:`；M0 接受单 `provider:` 简写。
 - M0 不做角色可见性，read / write / edit / bash 四个工具全部可用。
 - 不要把带 key 的配置提交到仓库；.gitignore 已忽略 .hl/config.yaml。

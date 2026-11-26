@@ -24,11 +24,12 @@
 **目标**：敲 hl 进终端，用 DeepSeek 对话；模型能自己调 read / write / edit / bash 完成任务。
 
 - 配置：~/.hl/config.yaml 或项目 .hl/config.yaml，含 DeepSeek model 与 key
+- 入口：packages/harness/bin/hl.mjs；pnpm link --global 后可直接敲 hl，开发期可 node packages/harness/bin/hl.mjs
 - ai/deepseek：OpenAI 兼容、流式、工具调用
 - core/tools：Tool 契约 + 最小 ToolRegistry
 - core/runtime：Step 循环、工具结果回填、最大步数
 - CLI 为每次输入生成合成 turnId / runId（cli-<ulid>），budget 默认 { maxSteps: 16, maxToolCalls: 32 }
-- DeepSeek 失败策略：401/403 直接失败；429/5xx 重试 2 次；单次 120s 超时
+- DeepSeek 失败策略：401/403 直接失败；429/5xx 由 core/runtime 重试 2 次；单次 120s 超时
 - harness/tools：read / write / edit / bash
 - harness/config：加载配置，key 支持 api_key 或 api_key_env
 - tui：readline 终端，流式输出与工具状态

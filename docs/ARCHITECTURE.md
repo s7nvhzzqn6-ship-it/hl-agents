@@ -109,7 +109,7 @@ main 与 sub 运行时同构：每个 Bot 都有自己的循环、调度、工�
 | harness | org | Bot 创建与注册、消息路由、任务板、邮箱、产物、治理 | 单次循环实现 |
 | harness | memory | 分域记忆、检索、审核 | 决定记什么（由 agent 显式调用） |
 | harness | state | Store / EventLog / Audit / Config | 业务逻辑 |
-| harness | surfaces | CLI / REPL / daemon / RPC / MCP | 渲染与业务 |
+| harness | surfaces | CLI / daemon / RPC | 渲染与业务；REPL 归 tui |
 | harness | app | 依赖注入、生命周期 | 业务逻辑 |
 | tui | render / input | M0 为 readline REPL；后续差分渲染、输入、审批对话 | 任何业务与存储 |
 
