@@ -18,11 +18,20 @@
 ~~~yaml
 id: principal | scheduler | researcher | messenger | filer | reviewer | ephemeral
 kind: principal | specialist | reviewer | ephemeral
+extends: default | <role id>        # 配置继承来源
 system_prompt_ref: string          # 指向版本化的 prompt 文件
-model: { provider, name, tier }
+skills:
+  allow: [skill name]              # 该角色可用的技能
+  auto_load: bool                  # 是否允许按触发条件自动加载
+model:
+  provider, name
+  tier: strong | mid | cheap
+  temperature, max_tokens
+  reasoning_effort?
+  fallback?: { provider, name }
 tools:
   allow: [tool pattern]
-  deny: [tool pattern]
+  deny: [tool pattern]             # 叠加且优先于 allow
   visibility: auto | all | search
 memory_scopes: [org, role:<id>, session]
 autonomy: read_free | write_confirm | strict
@@ -30,6 +39,19 @@ budget_default: { tokens, tool_calls, wall_clock_s }
 can_delegate: bool
 max_depth: int
 ~~~
+
+### 1.1 配置分层
+
+| 层 | 载体 | 谁改 |
+|---|---|---|
+| 内置预设 | 随程序发布 | 维护者 |
+| 用户默认 | ~/.hl/config.yaml 的 defaults | 用户 |
+| 角色覆盖 | roles.<id> | 用户 / 代理提案 |
+| 实例覆盖 | AgentInstance.overrides | 用户 / 代理提案 |
+
+- 每次 Run 固化 ResolvedAgentConfig 快照，Run 记录 config_hash；中途修改不影响进行中的 Run。
+- 合并与校验规则见 [ORGANIZATION.md](ORGANIZATION.md) 2.2。
+- 所有改动进 config history，可回滚。
 
 ### AgentInstance（常驻代理实例）
 
@@ -80,7 +102,7 @@ Session: { id, surface, title?, created_at, last_active_at }
 Turn:    { id, session_id, trigger, mode: interactive | unattended,
            started_at, ended_at, stop_reason, usage }
 Run:     { id, turn_id, role_id, work_item_id, status, budget, usage,
-           started_at, ended_at }
+           config_hash, started_at, ended_at }
 Step:    { id, run_id, index, model, input_tokens, output_tokens, tool_call_ids[] }
 ~~~
 

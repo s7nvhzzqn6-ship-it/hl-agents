@@ -16,6 +16,7 @@
 - **多个辅助智能体**各管一摊：只拿自己需要的上下文，只带自己需要的工具。
 - 彼此靠**结构化消息 + 共享产物**协作，而不是共享一段不断膨胀的对话。
 - 组织规则是显式数据：角色、汇报线、验收标准、预算，全部可配置、可审计。
+- **每个角色自带技能、工具、模型配置**：有内置默认值，可按角色覆盖；改动下一次 Run 生效并留痕。
 
 用结构换智能，同时用治理换可控：深度、扇出、预算、超时、审批全部有硬上限。
 
@@ -32,6 +33,7 @@
 | [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) | 系统全景、两类循环、模块边界、运行时形态、安全与可观测性 |
 | [docs/ORGANIZATION.md](docs/ORGANIZATION.md) | 角色目录、委派契约、消息协议、任务状态机、治理与反模式 |
 | [docs/GROK_BOT.md](docs/GROK_BOT.md) | 参考 Grok Bot 的取舍：持久代理、共享工作区、送达确认 |
+| [docs/CONFIG.md](docs/CONFIG.md) | 角色级技能 / 工具 / 模型配置：默认值、合并规则、修改与回滚 |
 | [docs/DOMAIN.md](docs/DOMAIN.md) | 实体定义与四层时间语义（inbox / scheduled / due / remind） |
 | [docs/INTERFACES.md](docs/INTERFACES.md) | Provider / Tool / Agent / TaskBoard / Mailbox / MCP / Scheduler / Memory / Policy |
 | [docs/ROADMAP.md](docs/ROADMAP.md) | P0–P5 分阶段落地与验收标准 |

@@ -1,0 +1,114 @@
+# 角色配置
+
+> 每个子智能体独立配置技能、工具、模型。本文给出文件格式、默认值、合并规则与修改方式。
+> 模型定义见 [DOMAIN.md](DOMAIN.md)，组织规则见 [ORGANIZATION.md](ORGANIZATION.md) 2.2。
+
+## 1. 文件位置
+
+| 层 | 路径 | 说明 |
+|---|---|---|
+| 内置预设 | 随程序发布 | 不可直接编辑，升级时更新 |
+| 用户默认 | ~/.hl/config.yaml 的 defaults | 所有角色的兜底 |
+| 角色覆盖 | 同文件 roles.<id> | 按角色定制 |
+| 实例覆盖 | 运行时 / CLI | 临时调整，重启可丢 |
+
+工作区可按需增加 .hl/config.yaml，优先级高于用户全局配置。
+
+## 2. 完整示例
+
+~~~yaml
+# ~/.hl/config.yaml
+
+defaults:
+  model:
+    provider: openai
+    name: gpt-5
+    temperature: 0.2
+    max_tokens: 8192
+  tools:
+    allow: ["time.now", "fs.read", "http.fetch"]
+    deny: []
+    visibility: auto
+  skills:
+    allow: []
+    auto_load: true
+  budget: { tokens: 40000, tool_calls: 20, wall_clock_s: 600 }
+
+roles:
+  principal:
+    extends: default
+    model: { tier: strong }
+    tools:
+      allow: ["org.*", "task.*", "memory.*", "time.now", "notify.send"]
+    skills: { allow: [daily-plan, weekly-review] }
+    can_delegate: true
+    max_depth: 2
+    autonomy: write_confirm
+
+  researcher:
+    extends: default
+    model: { tier: cheap, temperature: 0.1 }
+    tools:
+      allow: ["web.*", "http.fetch", "fs.read"]
+      deny: ["fs.write"]
+    skills: { allow: [deep-research, source-check] }
+    autonomy: read_free
+
+  scheduler:
+    extends: default
+    model: { tier: mid }
+    tools:
+      allow: ["task.*", "reminder.*", "calendar.read", "notify.send"]
+      deny: ["calendar.write"]
+    skills: { allow: [daily-plan, weekly-review, timezone-check] }
+    autonomy: write_confirm
+~~~
+
+## 3. 合并规则
+
+以 researcher 为例：
+
+| 字段 | 用户默认 | 角色覆盖 | 结果 |
+|---|---|---|---|
+| model.name | gpt-5 | 未写 | gpt-5（继承） |
+| model.temperature | 0.2 | 0.1 | 0.1 |
+| model.max_tokens | 8192 | 未写 | 8192（继承） |
+| tools.allow | 3 项 | 3 项 | 替换为角色的 3 项 |
+| tools.deny | 空 | fs.write | 叠加，fs.write 优先 |
+| budget.tokens | 40000 | 未写 | 40000 |
+
+规则：
+
+1. model 逐字段继承。
+2. tools.allow 子级替换；tools.deny 叠加且优先。
+3. skills 子级替换。
+4. budget 取各层最小值，只能收紧。
+
+## 4. 修改方式
+
+~~~bash
+hl agent show researcher                 # 查看合并后的最终配置
+hl agent set researcher model.name=...   # 改单个字段
+hl agent diff researcher                 # 与上一层对比
+hl agent history researcher              # 变更记录
+hl agent rollback researcher 3           # 回滚到版本 3
+~~~
+
+代理自己也能提，但只能提：
+
+~~~json
+{
+  "tool": "config.propose",
+  "patch": { "skills": { "allow": ["deep-research", "source-check", "pdf-extract"] } },
+  "reason": "本任务需要解析 PDF，当前技能集缺少 pdf-extract"
+}
+~~~
+
+提案进入审批；批准后写入角色配置并记录理由。**代理不能给自己加工具、不能跨角色修改、不能提升模型档位上限。**
+
+## 5. 生效与回滚
+
+- 配置在 Run 开始时解析并固化快照（config_hash 写入 Run 记录）。
+- 修改只影响下一次 Run，进行中的 Run 不变。
+- 每次修改生成版本，包含 diff、修改者、理由、时间，可回滚。
+- 校验失败（越权、未知工具、模型不在目录内）直接拒绝写入，不静默降级。

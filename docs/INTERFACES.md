@@ -177,6 +177,35 @@ interface Workspace {
 
 Run 的最终回复必须通过 org.reply 提交并记录 ack。超过 5 分钟未确认，触发一次隐藏重驱；连续 3 次仍未确认，标记 max_redrives 并向用户显式报错。普通文本只用于过程展示，不视为送达。
 
+### 6.4 ConfigResolver
+
+~~~ts
+interface ConfigResolver {
+  resolve(roleId: string, instanceId?: string):
+    Promise<{ config: ResolvedAgentConfig; hash: string }>
+  update(scope: { kind: "defaults" | "role" | "instance"; id?: string },
+         patch: DeepPartial<AgentConfig>, actor: Actor, reason: string): Promise<ConfigVersion>
+  history(roleId: string): Promise<ConfigVersion[]>
+  rollback(versionId: string, actor: Actor): Promise<void>
+  validate(candidate: AgentConfig, parent?: AgentConfig): ValidationResult
+}
+~~~
+
+validate 必须保证：结果工具集是父级授权的子集，模型档位不超过角色上限。
+
+### 6.5 SkillRegistry
+
+~~~ts
+interface SkillRegistry {
+  list(filter?: { role?: string }): Promise<SkillMeta[]>
+  menu(roleId: string): Promise<SkillMeta[]>          // 常驻上下文：name + when_to_use
+  load(name: string, ctx: ToolContext): Promise<SkillBody>
+  search(query: string, limit: number): Promise<SkillMeta[]>
+}
+~~~
+
+技能正文不常驻上下文；菜单项每条控制在 20 字以内，技能超过 50 个时只注入检索入口。
+
 ## 7. Task Board
 
 ~~~ts
