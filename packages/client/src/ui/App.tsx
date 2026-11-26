@@ -28,6 +28,7 @@ import {
   MenuIcon,
   PanelLeftCloseIcon,
   PanelLeftOpenIcon,
+  PlusIcon,
   SettingsIcon,
   SparkleIcon,
   StopIcon,
@@ -52,6 +53,9 @@ export function App() {
   const [stopping, setStopping] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [authRequired, setAuthRequired] = useState(false);
+  const [activeBotId, setActiveBotId] = useState<string>("main");
+  const [creatingBot, setCreatingBot] = useState(false);
+  const [newBotName, setNewBotName] = useState("");
   const [connection, setConnection] = useState<Connection>("connecting");
   const [pinned, setPinned] = useState(true);
   const [drawerOpen, setDrawerOpen] = useState(false);
@@ -62,7 +66,9 @@ export function App() {
   const lastSeqRef = useRef(0);
   const epochRef = useRef("");
   const scrollRef = useRef<HTMLDivElement | null>(null);
-  const botId = bots[0]?.id ?? "main";
+  const botId = bots.some((entry) => entry.id === activeBotId)
+    ? activeBotId
+    : (bots[0]?.id ?? "main");
 
   const applySnapshot = useCallback((snap: ConversationSnapshot) => {
     setSnapshot(snap);
@@ -187,7 +193,7 @@ export function App() {
           if (current && current.id === event.turnId) return current;
           return {
             id: event.turnId,
-            botId: "main",
+            botId,
             clientTurnId: event.clientTurnId,
             status: "running",
             startedAt: event.ts,
@@ -324,14 +330,14 @@ export function App() {
     const pending: PendingSend = { clientTurnId, input: text };
     pendingRef.current = pending;
     setInput("");
-    setActive(pendingTurn(clientTurnId, text));
+    setActive(pendingTurn(clientTurnId, text, botId));
     await postTurn(pending);
   }
 
   async function retry(): Promise<void> {
     const pending = pendingRef.current;
     if (!pending || !botId) return;
-    setActive(pendingTurn(pending.clientTurnId, pending.input));
+    setActive(pendingTurn(pending.clientTurnId, pending.input, botId));
     await postTurn(pending);
   }
 
@@ -351,9 +357,19 @@ export function App() {
     setSettingsOpen(true);
   }
 
-  function openBotSettings(botId: string): void {
+  function openBotSettings(botSettingsBotId: string): void {
     setDrawerOpen(false);
-    setBotSettingsId(botId);
+    setBotSettingsId(botSettingsBotId);
+  }
+
+  function switchBot(nextBotId: string): void {
+    if (nextBotId === botId) {
+      setDrawerOpen(false);
+      return;
+    }
+    // 换 Bot 即换对话：快照/序列/滚动状态全部重置（SSE effect 会自动重连）
+    setActiveBotId(nextBotId);
+    setDrawerOpen(false);
   }
 
   /** 设置保存后刷新 Bot 列表与 meta 中的默认模型 */
@@ -443,7 +459,59 @@ export function App() {
               <span className="text-[10px] font-medium tracking-[0.18em] text-zinc-600">
                 {bots.length} 个 Bot
               </span>
+              <button
+                type="button"
+                onClick={() => {
+                  setCreatingBot(true);
+                  setNewBotName("");
+                }}
+                className="flex h-6 w-6 items-center justify-center rounded-md border border-white/[0.06] bg-white/[0.03] text-zinc-500 transition hover:bg-white/[0.08] hover:text-zinc-200"
+                aria-label="新建 Bot"
+                title="新建 Bot"
+              >
+                <PlusIcon size={12} />
+              </button>
             </div>
+          ) : null}
+          {creatingBot && !rail ? (
+            <form
+              className="mb-2 flex gap-1.5"
+              onSubmit={(event) => {
+                event.preventDefault();
+                const name = newBotName.trim();
+                if (!name) return;
+                void api
+                  .createBot({ name })
+                  .then((created) => {
+                    setActiveBotId(created.id);
+                    setCreatingBot(false);
+                    return api.bots().then(setBots);
+                  })
+                  .catch((caught) =>
+                    setError(caught instanceof Error ? caught.message : String(caught)),
+                  );
+              }}
+            >
+              <input
+                autoFocus
+                value={newBotName}
+                onChange={(event) => setNewBotName(event.target.value)}
+                onKeyDown={(event) => {
+                  if (event.key === "Escape") setCreatingBot(false);
+                }}
+                maxLength={40}
+                placeholder="Bot 名字，回车创建"
+                className="h-8 min-w-0 flex-1 rounded-lg border border-white/[0.08] bg-black/25 px-2.5 text-[11px] text-zinc-200 placeholder:text-zinc-600 focus:border-cyan-400/30 focus:outline-none"
+              />
+              <button
+                type="submit"
+                disabled={!newBotName.trim()}
+                className="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg bg-white text-black transition hover:bg-zinc-200 disabled:cursor-not-allowed disabled:opacity-40"
+                aria-label="创建"
+              >
+                <PlusIcon size={13} />
+              </button>
+            </form>
           ) : null}
           {bots.map((item) =>
             rail ? (
@@ -451,13 +519,19 @@ export function App() {
                 key={item.id}
                 type="button"
                 title={item.name + " · " + statusLabel(item.runtime)}
+                onClick={() => switchBot(item.id)}
                 onContextMenu={(event) => {
                   event.preventDefault();
                   openBotSettings(item.id);
                 }}
                 className="group relative mx-auto mb-2 flex h-9 w-9 items-center justify-center rounded-full"
               >
-                <span className="bot-orb flex h-9 w-9 items-center justify-center rounded-full text-[10px] font-semibold">
+                <span
+                  className={
+                    "bot-orb flex h-9 w-9 items-center justify-center rounded-full text-[10px] font-semibold " +
+                    (item.id === botId ? "ring-2 ring-cyan-300/60" : "")
+                  }
+                >
                   {initials(item.name)}
                 </span>
                 <span
@@ -470,12 +544,23 @@ export function App() {
             ) : (
               <div
                 key={item.id}
-                aria-current={item.kind === "main" ? "true" : undefined}
+                role="button"
+                tabIndex={0}
+                onClick={() => switchBot(item.id)}
+                onKeyDown={(event) => {
+                  if (event.key === "Enter" || event.key === " ") switchBot(item.id);
+                }}
+                aria-current={item.id === botId ? "true" : undefined}
                 onContextMenu={(event) => {
                   event.preventDefault();
                   openBotSettings(item.id);
                 }}
-                className="group relative mb-2 overflow-hidden rounded-2xl border border-white/[0.08] bg-white/[0.035] p-3 shadow-[inset_0_1px_0_rgba(255,255,255,0.04)]"
+                className={
+                  "group relative mb-2 cursor-pointer overflow-hidden rounded-2xl border p-3 shadow-[inset_0_1px_0_rgba(255,255,255,0.04)] transition " +
+                  (item.id === botId
+                    ? "border-cyan-400/25 bg-cyan-400/[0.06]"
+                    : "border-white/[0.08] bg-white/[0.035] hover:bg-white/[0.06]")
+                }
               >
                 <span className="absolute inset-y-4 left-0 w-px bg-gradient-to-b from-violet-400/80 via-cyan-300/60 to-transparent" />
                 <div className="flex items-center gap-2.5">
@@ -503,7 +588,10 @@ export function App() {
                   </div>
                   <button
                     type="button"
-                    onClick={() => openBotSettings(item.id)}
+                    onClick={(event) => {
+                      event.stopPropagation();
+                      openBotSettings(item.id);
+                    }}
                     className="flex h-6 w-6 shrink-0 items-center justify-center rounded-md text-zinc-600 opacity-0 transition hover:bg-white/[0.06] hover:text-zinc-300 group-hover:opacity-100"
                     aria-label={"配置 " + item.name}
                     title="Bot 配置（右键）"
@@ -1543,11 +1631,11 @@ function applyRun(turn: TurnView, event: RunPayload): TurnView {
   return turn;
 }
 
-function pendingTurn(clientTurnId: string, input: string): TurnView {
+function pendingTurn(clientTurnId: string, input: string, botId: string): TurnView {
   const now = Date.now();
   return {
     id: "pending-" + clientTurnId,
-    botId: "main",
+    botId,
     clientTurnId,
     status: "running",
     startedAt: now,

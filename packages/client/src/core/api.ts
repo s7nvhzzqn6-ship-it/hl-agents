@@ -58,6 +58,11 @@ function botPath(botId: string): string {
 export const api = {
   meta: (): Promise<WebMeta> => request<WebMeta>("/api/meta"),
   bots: (): Promise<BotSummary[]> => request<BotSummary[]>("/api/bots"),
+  createBot: (input: { name: string; purpose?: string }): Promise<BotSummary> =>
+    request<BotSummary>("/api/bots", {
+      method: "POST",
+      body: JSON.stringify(input),
+    }),
   bot: (botId: string): Promise<BotDetail> => request<BotDetail>(botPath(botId)),
   conversation: (botId: string, limit = 50, before?: string): Promise<ConversationSnapshot> => {
     const query = "?limit=" + limit + (before ? "&before=" + encodeURIComponent(before) : "");

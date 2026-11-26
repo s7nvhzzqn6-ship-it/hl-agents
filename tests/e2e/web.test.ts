@@ -34,6 +34,7 @@ async function start(
     provider,
     allowBash: false,
     dataDir,
+    botsDir: path.join(dataDir, "bots-registry"),
     port: 0,
   });
 }
@@ -657,6 +658,110 @@ test("web: long conversation is compacted into a summary", async () => {
     assert.equal(
       record.messages.some((message) => message.content === "turn 1"),
       false,
+    );
+  } finally {
+    await server?.close().catch(() => undefined);
+    await rm(workspace, { recursive: true, force: true });
+  }
+});
+
+test("web: create a second bot and keep conversations isolated", async () => {
+  const workspace = await mkdtemp(path.join(os.tmpdir(), "hl-web-multibot-"));
+  const dataDir = path.join(workspace, "web");
+  let server: RunningWebServer | null = null;
+  try {
+    server = await start(
+      workspace,
+      dataDir,
+      new FakeProvider([
+        [
+          { type: "text", delta: "from-researcher" },
+          { type: "done", stopReason: "end" },
+        ],
+      ]),
+    );
+    const cookie = await authCookie(server);
+    const headers = { "Content-Type": "application/json", Cookie: cookie };
+
+    const initial = (await (await fetch(server.url + "/api/bots", { headers })).json()) as Array<{
+      id: string;
+      name: string;
+    }>;
+    assert.deepEqual(
+      initial.map((bot) => bot.id),
+      ["main"],
+    );
+
+    const invalid = await fetch(server.url + "/api/bots", {
+      method: "POST",
+      headers,
+      body: JSON.stringify({ name: " " }),
+    });
+    assert.equal(invalid.status, 422);
+
+    const created = await fetch(server.url + "/api/bots", {
+      method: "POST",
+      headers,
+      body: JSON.stringify({ name: "Researcher", purpose: "Deep research" }),
+    });
+    assert.equal(created.status, 201);
+    const createdBody = (await created.json()) as { id: string; name: string };
+    assert.equal(createdBody.id, "researcher");
+    assert.equal(createdBody.name, "Researcher");
+
+    const listed = (await (await fetch(server.url + "/api/bots", { headers })).json()) as Array<{
+      id: string;
+    }>;
+    assert.deepEqual(
+      listed.map((bot) => bot.id),
+      ["main", "researcher"],
+    );
+
+    const duplicated = await fetch(server.url + "/api/bots", {
+      method: "POST",
+      headers,
+      body: JSON.stringify({ name: "Researcher" }),
+    });
+    assert.equal(duplicated.status, 201);
+    const duplicatedBody = (await duplicated.json()) as { id: string };
+    assert.equal(duplicatedBody.id, "researcher-2");
+
+    // 与 researcher 对话；main 的对话保持为空
+    const turn = await fetch(server.url + "/api/bots/researcher/turns", {
+      method: "POST",
+      headers,
+      body: JSON.stringify({ input: "hello researcher", clientTurnId: "ct-r1" }),
+    });
+    assert.equal(turn.status, 202);
+
+    for (let attempt = 0; attempt < 50; attempt += 1) {
+      const snap = (await (
+        await fetch(server.url + "/api/bots/researcher/conversation", { headers })
+      ).json()) as {
+        turns: Array<{ status: string; assistant?: { content: string } }>;
+      };
+      if (snap.turns.length > 0 && snap.turns[0]?.status === "done") {
+        assert.equal(snap.turns[0]?.assistant?.content, "from-researcher");
+        break;
+      }
+      await new Promise((resolve) => setTimeout(resolve, 100));
+    }
+
+    const mainSnap = (await (
+      await fetch(server.url + "/api/bots/main/conversation", { headers })
+    ).json()) as { turns: unknown[] };
+    assert.equal(mainSnap.turns.length, 0);
+
+    // 重启后注册表里的 Bot 仍在
+    await server.close();
+    server = null;
+    server = await start(workspace, dataDir, new FakeProvider([]));
+    const restored = (await (await fetch(server.url + "/api/bots", { headers })).json()) as Array<{
+      id: string;
+    }>;
+    assert.deepEqual(
+      restored.map((bot) => bot.id).sort(),
+      ["main", "researcher", "researcher-2"],
     );
   } finally {
     await server?.close().catch(() => undefined);

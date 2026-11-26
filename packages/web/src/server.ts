@@ -7,13 +7,12 @@ import { fileURLToPath } from "node:url";
 import type { Provider } from "@hl/ai";
 import type { AppConfig } from "@hl/harness";
 import { Auth } from "./auth.ts";
+import { BotRegistry } from "./bots.ts";
 import { BotManager, HttpError } from "./manager.ts";
 import type { ApiErrorBody, ServerEvent } from "./protocol.ts";
 import { SettingsStore } from "./settings.ts";
 import { ConversationStore, HostLock } from "./store.ts";
 
-const BOT_ID = "main";
-const BOT_ALIAS = "bot:main";
 const DEFAULT_PORT = 8787;
 
 export interface WebServerOptions {
@@ -21,6 +20,8 @@ export interface WebServerOptions {
   provider: Provider;
   allowBash?: boolean;
   dataDir?: string;
+  // Bot 注册表目录（~/.hl/bots）；测试可覆盖
+  botsDir?: string;
   port?: number;
   host?: string;
   publicUrl?: string;
@@ -46,6 +47,9 @@ export async function startWebServer(options: WebServerOptions): Promise<Running
   await auth.init();
   const store = new ConversationStore(dataDir);
   const settings = new SettingsStore(dataDir);
+  const registry = new BotRegistry(
+    options.botsDir ?? path.join(os.homedir(), ".hl", "bots"),
+  );
   const lock = new HostLock(dataDir);
   await lock.acquire();
 
@@ -57,6 +61,7 @@ export async function startWebServer(options: WebServerOptions): Promise<Running
       allowBash: options.allowBash ?? true,
       store,
       settings,
+      registry,
       epoch: "epoch-" + Date.now(),
       logger: options.logger,
     });
@@ -211,9 +216,17 @@ async function routeApi(
     });
     return;
   }
-  if (method === "GET" && url.pathname === "/api/bots") {
-    sendJson(res, 200, [ctx.manager.botSummary()]);
-    return;
+  if (url.pathname === "/api/bots") {
+    if (method === "GET") {
+      sendJson(res, 200, ctx.manager.botSummaries());
+      return;
+    }
+    if (method === "POST") {
+      const body = await readJson(req);
+      sendJson(res, 201, await ctx.manager.createBot(body));
+      return;
+    }
+    throw new HttpError(405, "METHOD_NOT_ALLOWED", "method not allowed");
   }
 
   if (url.pathname === "/api/settings") {
@@ -236,7 +249,7 @@ async function routeApi(
   if (segments[1] === "bots" && segments[2]) {
     const botId = resolveBotId(decodeURIComponent(segments[2]));
     if (method === "GET" && segments.length === 3) {
-      sendJson(res, 200, ctx.manager.botDetail());
+      sendJson(res, 200, ctx.manager.botDetail(botId));
       return;
     }
 
@@ -308,8 +321,11 @@ async function routeApi(
 }
 
 function resolveBotId(raw: string): string {
-  if (raw === BOT_ID || raw === BOT_ALIAS) return BOT_ID;
-  throw new HttpError(404, "BOT_NOT_FOUND", "bot not found");
+  const botId = decodeURIComponent(raw);
+  if (!/^[A-Za-z0-9._:-]+$/.test(botId) || botId === "." || botId === "..") {
+    throw new HttpError(404, "BOT_NOT_FOUND", "bot not found");
+  }
+  return botId;
 }
 
 async function subscribeSse(
@@ -403,6 +419,9 @@ function sendError(res: http.ServerResponse, error: unknown): void {
       ...(httpError.retryable === undefined ? {} : { retryable: httpError.retryable }),
     },
   };
+  if (httpError.retryAfter !== undefined) {
+    res.setHeader("Retry-After", String(httpError.retryAfter));
+  }
   sendJson(res, httpError.status, body);
 }
 

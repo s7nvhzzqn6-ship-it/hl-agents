@@ -16,6 +16,7 @@ import type {
   WebMeta,
 } from "./protocol.ts";
 import { messagesChars, planCompaction, summarizeHistory } from "./compact.ts";
+import { BotRegistry, DEFAULT_BOT_ID, type BotDefinition } from "./bots.ts";
 import {
   BotSettingsStore,
   normalizeModel,
@@ -28,22 +29,31 @@ import {
 } from "./settings.ts";
 import { ConversationStore, type ConversationRecord } from "./store.ts";
 
-const DEFAULT_BOT_ID = "main";
 const MAX_RING = 2000;
 const MAX_INPUT = 32_000;
 const MAX_CLIENT_TURN_ID = 120;
+/** 全局并发 Turn 上限；超出直接 429，不排队 */
+const MAX_RUNNING_TURNS = 2;
 
 export class HttpError extends Error {
   readonly status: number;
   readonly code: string;
   readonly retryable?: boolean;
+  readonly retryAfter?: number;
 
-  constructor(status: number, code: string, message: string, retryable?: boolean) {
+  constructor(
+    status: number,
+    code: string,
+    message: string,
+    retryable?: boolean,
+    retryAfter?: number,
+  ) {
     super(message);
     this.name = "HttpError";
     this.status = status;
     this.code = code;
     this.retryable = retryable;
+    this.retryAfter = retryAfter;
   }
 }
 
@@ -53,6 +63,7 @@ interface ManagerOptions {
   allowBash: boolean;
   store: ConversationStore;
   settings: SettingsStore;
+  registry: BotRegistry;
   epoch: string;
   logger?: (event: Record<string, unknown>) => void;
 }
@@ -78,6 +89,7 @@ export class BotManager {
   private readonly allowBash: boolean;
   private readonly store: ConversationStore;
   private readonly settings: SettingsStore;
+  private readonly registry: BotRegistry;
   private readonly epoch: string;
   private readonly logger?: (event: Record<string, unknown>) => void;
   private readonly states = new Map<string, ConversationState>();
@@ -95,6 +107,7 @@ export class BotManager {
     this.allowBash = options.allowBash;
     this.store = options.store;
     this.settings = options.settings;
+    this.registry = options.registry;
     this.epoch = options.epoch;
     this.logger = options.logger;
     this.models = [options.config.model];
@@ -116,7 +129,10 @@ export class BotManager {
     this.models = saved.models;
     this.model = saved.model;
     this.metaHarness.runtime.setModel(this.model);
-    await this.ensureState(DEFAULT_BOT_ID);
+    const bots = await this.registry.list();
+    for (const bot of bots) {
+      await this.ensureState(bot.id);
+    }
   }
 
   private createRuntime(botId: string, workspace: string, model: string): AgentRuntime {
@@ -135,7 +151,8 @@ export class BotManager {
 
   /** 每个 Bot 只有一条持续线程；没有 session id，也没有多会话 */
   private async ensureState(botId: string): Promise<ConversationState> {
-    if (botId !== DEFAULT_BOT_ID) {
+    const definition = await this.registry.get(botId);
+    if (!definition || definition.status === "retired") {
       throw new HttpError(404, "BOT_NOT_FOUND", "bot not found");
     }
     const existing = this.states.get(botId);
@@ -168,7 +185,7 @@ export class BotManager {
 
     const botSettings = new BotSettingsStore(this.store.root, botId);
     const profile = await botSettings.load({
-      name: "hl",
+      name: definition.name,
       workspace: this.config.workspace,
       model: this.model,
     });
@@ -218,12 +235,75 @@ export class BotManager {
     };
   }
 
-  botSummary(): BotSummary {
-    const state = this.states.get(DEFAULT_BOT_ID);
-    const active = state?.record.turns.find((turn) => turn.status === "running");
+  /** W2a：创建 main Bot（sub 与角色编辑在 W4）；id 由名字生成并保证唯一 */
+  async createBot(input: {
+    name?: unknown;
+    alias?: unknown;
+    purpose?: unknown;
+  }): Promise<BotSummary> {
+    const name = typeof input.name === "string" ? input.name.trim() : "";
+    if (!name || name.length > 40) {
+      throw new HttpError(422, "INVALID_INPUT", "name must be 1..40 characters");
+    }
+    let base = name
+      .toLowerCase()
+      .replace(/[^a-z0-9._-]+/g, "-")
+      .replace(/^-+|-+$/g, "")
+      .slice(0, 32);
+    if (!base || !/^[a-z0-9]/.test(base)) base = "bot";
+    let id = base;
+    let n = 2;
+    while (await this.registry.get(id)) {
+      id = base + "-" + n;
+      n += 1;
+      if (n > 100) throw new HttpError(409, "INVALID_INPUT", "cannot derive unique bot id");
+    }
+    const bot = await this.registry.upsert({
+      id,
+      name,
+      alias: typeof input.alias === "string" && input.alias.trim() ? input.alias.trim() : undefined,
+      purpose:
+        typeof input.purpose === "string" && input.purpose.trim()
+          ? input.purpose.trim()
+          : undefined,
+    });
+    await this.ensureState(bot.id);
+    return this.botSummaries().find((entry) => entry.id === bot.id)!;
+  }
+
+  botSummaries(): BotSummary[] {
+    const summaries: BotSummary[] = [];
+    for (const state of this.states.values()) {
+      const active = state.record.turns.find((turn) => turn.status === "running");
+      summaries.push({
+        id: state.record.botId,
+        name: state.profile.name,
+        alias: "main",
+        kind: "main",
+        roleId: "principal",
+        purpose: "Personal assistant",
+        status: "active",
+        runtime: active ? "running" : "sleeping",
+        unread: 0,
+        currentActivity: active
+          ? { kind: "turn", id: active.id, title: active.user.content.slice(0, 80) }
+          : undefined,
+        lastActiveAt: state.record.updatedAt,
+      });
+    }
+    summaries.sort((a, b) =>
+      a.id === DEFAULT_BOT_ID ? -1 : b.id === DEFAULT_BOT_ID ? 1 : a.id.localeCompare(b.id),
+    );
+    return summaries;
+  }
+
+  botDetail(botId: string): BotDetail {
+    const state = this.states.get(botId);
+    if (!state) throw new HttpError(404, "BOT_NOT_FOUND", "bot not found");
+    const active = state.record.turns.find((turn) => turn.status === "running");
     return {
-      id: DEFAULT_BOT_ID,
-      name: state?.profile.name ?? "hl",
+      id: botId,
+      name: state.profile.name,
       alias: "main",
       kind: "main",
       roleId: "principal",
@@ -234,16 +314,9 @@ export class BotManager {
       currentActivity: active
         ? { kind: "turn", id: active.id, title: active.user.content.slice(0, 80) }
         : undefined,
-      lastActiveAt: state?.record.updatedAt ?? new Date().toISOString(),
-    };
-  }
-
-  botDetail(): BotDetail {
-    const state = this.states.get(DEFAULT_BOT_ID);
-    return {
-      ...this.botSummary(),
-      model: state?.profile.model ?? this.model,
-      workspace: state?.profile.workspace ?? this.config.workspace,
+      lastActiveAt: state.record.updatedAt,
+      model: state.profile.model,
+      workspace: state.profile.workspace,
       configPath: this.config.configPath,
       trust: "owner",
       tools: this.metaHarness.registry.list().map((tool) => ({
@@ -467,8 +540,11 @@ export class BotManager {
       );
     }
 
-    if (this.findActiveTurn()) {
+    if (state.record.turns.some((turn) => turn.status === "running")) {
       throw new HttpError(409, "TURN_BUSY", "bot is already running a turn");
+    }
+    if (this.countRunningTurns() >= MAX_RUNNING_TURNS) {
+      throw new HttpError(429, "RATE_LIMITED", "global turn concurrency limit reached", false, 5);
     }
 
     await this.maybeCompact(state);
@@ -628,12 +704,12 @@ export class BotManager {
     }
   }
 
-  private findActiveTurn(): TurnView | null {
+  private countRunningTurns(): number {
+    let count = 0;
     for (const state of this.states.values()) {
-      const turn = state.record.turns.find((entry) => entry.status === "running");
-      if (turn) return turn;
+      if (state.record.turns.some((entry) => entry.status === "running")) count += 1;
     }
-    return null;
+    return count;
   }
 
   private async runTurn(
