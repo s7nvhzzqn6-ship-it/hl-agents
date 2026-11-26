@@ -16,12 +16,10 @@ provider:
   kind: deepseek
   base_url: https://api.deepseek.com
   model: deepseek-v4-flash
-  api_key_env: DEEPSEEK_API_KEY
+  api_key: sk-...
 max_steps: 16
 EOF
 chmod 600 ~/.hl/config.yaml
-
-export DEEPSEEK_API_KEY=sk-...
 ~~~
 
 之后任意项目目录：
@@ -33,7 +31,7 @@ hl
 
 - 全局配置不写 `workspace` 时，工具作用域就是当前目录；项目里的 `.hl/config.yaml` 会覆盖全局配置。
 - `hl` 拒绝在 `/` 或 `$HOME` 根目录启动，避免把整个家目录当工作区。
-- 推荐用 `api_key_env`：key 只放环境变量，不落盘；需要在 shell 里 export。
+- key 放在 `~/.hl/config.yaml`（权限 600）；bash 默认可读该文件，所以只在可信目录使用。更看重隔离可改用 `api_key_env` 并在 shell export。
 
 ## 仓库内运行
 
