@@ -1,5 +1,5 @@
 import { existsSync } from "node:fs";
-import { lstat, mkdir, realpath, rename, rm, writeFile } from "node:fs/promises";
+import { chmod, lstat, mkdir, realpath, rename, rm, writeFile } from "node:fs/promises";
 import { randomUUID } from "node:crypto";
 import path from "node:path";
 
@@ -87,12 +87,17 @@ function assertInside(workspaceReal: string, target: string): void {
   }
 }
 
-export async function atomicWrite(absolute: string, content: string): Promise<void> {
+export async function atomicWrite(
+  absolute: string,
+  content: string,
+  mode?: number,
+): Promise<void> {
   const dir = path.dirname(absolute);
   await mkdir(dir, { recursive: true });
   const temp = path.join(dir, `.${path.basename(absolute)}.${randomUUID()}.tmp`);
   try {
-    await writeFile(temp, content, { encoding: "utf8", mode: 0o600 });
+    await writeFile(temp, content, { encoding: "utf8", mode: mode ?? 0o644 });
+    if (mode !== undefined) await chmod(temp, mode);
     await rename(temp, absolute);
   } finally {
     await rm(temp, { force: true });

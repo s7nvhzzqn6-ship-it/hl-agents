@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import { execFile as execFileCallback } from "node:child_process";
 import { promisify } from "node:util";
 import { fileURLToPath } from "node:url";
-import { mkdir, mkdtemp, readFile, rm, symlink, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, rm, stat, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import type { RunEvent, ToolContext } from "@hl/agent-core";
@@ -84,6 +84,54 @@ test("M0 e2e: model calls write, file lands, reply returns", async () => {
   }
 });
 
+test("M0 runtime: tool budget keeps history valid", async () => {
+  const workspace = await tempWorkspace();
+  try {
+    const provider = new FakeProvider([
+      [
+        {
+          type: "tool_call",
+          call: {
+            id: "call_budget",
+            name: "write",
+            arguments: JSON.stringify({ path: "never.txt", content: "x" }),
+          },
+        },
+        { type: "done", stopReason: "tool_use" },
+      ],
+    ]);
+    const { runtime } = createHarness({
+      config: {
+        apiKey: "fake",
+        baseUrl: "http://fake",
+        model: "fake",
+        workspace,
+        maxSteps: 4,
+        maxToolCalls: 0,
+        configPath: null,
+      },
+      provider,
+      allowBash: true,
+    });
+
+    for await (const _event of runtime.run("try a tool", new AbortController().signal)) {
+      // consume
+    }
+
+    const messages = runtime.getMessages();
+    const assistant = messages.find(
+      (message) => message.role === "assistant" && message.toolCalls?.length,
+    );
+    const tool = messages.find((message) => message.role === "tool");
+    assert.ok(assistant);
+    assert.ok(tool);
+    assert.equal(tool.toolCallId, "call_budget");
+    assert.match(tool.content, /TOOL_BUDGET/);
+  } finally {
+    await rm(workspace, { recursive: true, force: true });
+  }
+});
+
 test("M0 tools: edit, path guard, bash allow/deny and exit code", async () => {
   const workspace = await tempWorkspace();
   try {
@@ -117,6 +165,15 @@ test("M0 tools: edit, path guard, bash allow/deny and exit code", async () => {
     const readBack = await readTool.run({ path: "a.txt" }, context(workspace));
     assert.equal(readBack.ok, true);
     assert.equal(readBack.content, "hello m0");
+
+    const scriptPath = path.join(workspace, "script.sh");
+    await writeFile(scriptPath, "echo hi", { mode: 0o755 });
+    const scriptEdit = await editTool.run(
+      { path: "script.sh", old_string: "hi", new_string: "bye" },
+      context(workspace),
+    );
+    assert.equal(scriptEdit.ok, true);
+    assert.equal((await stat(scriptPath)).mode & 0o777, 0o755);
 
     const escaped = await readTool.run({ path: "../outside.txt" }, context(workspace));
     assert.equal(escaped.ok, false);
@@ -187,6 +244,46 @@ test("M0 config: loads YAML and rejects a key inside the workspace", async () =>
   } finally {
     await rm(root, { recursive: true, force: true });
   }
+});
+
+test("M0 config: project layer inherits global provider", async () => {
+  const root = await mkdtemp(path.join(tmpdir(), "hl-layers-"));
+  try {
+    const globalPath = path.join(root, "global.yaml");
+    const projectPath = path.join(root, "project.yaml");
+    await writeFile(
+      globalPath,
+      ["provider:", "  kind: deepseek", "  model: global-model", "  api_key: global-key", "max_steps: 8"].join("\n"),
+      "utf8",
+    );
+    await writeFile(
+      projectPath,
+      ["workspace: ./ws", "provider:", "  model: project-model", "max_steps: 12"].join("\n"),
+      "utf8",
+    );
+
+    const config = await loadConfig({ cwd: root, globalPath, projectPath });
+    assert.equal(config.model, "project-model");
+    assert.equal(config.apiKey, "global-key");
+    assert.equal(config.workspace, path.join(root, "ws"));
+    assert.equal(config.maxSteps, 12);
+  } finally {
+    await rm(root, { recursive: true, force: true });
+  }
+});
+
+test("M0 CLI: --config requires a value", async () => {
+  const repoRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../..");
+  const result = await execFile(
+    process.execPath,
+    [path.join(repoRoot, "packages/harness/bin/hl.mjs"), "--config"],
+    { cwd: repoRoot },
+  ).then(
+    () => ({ code: 0, stderr: "" }),
+    (error: any) => ({ code: error.code, stderr: String(error.stderr ?? "") }),
+  );
+  assert.equal(result.code, 1);
+  assert.match(result.stderr, /--config requires a path/);
 });
 
 test("M0 CLI: --help works", async () => {

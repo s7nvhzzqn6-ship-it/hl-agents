@@ -41,6 +41,7 @@ export function createHarness(options: HarnessOptions): Harness {
     workspace: options.config.workspace,
     maxSteps: options.config.maxSteps,
     maxToolCalls: options.config.maxToolCalls,
+    maxContextChars: options.config.maxContextChars,
     temperature: options.config.temperature,
     maxTokens: options.config.maxOutputTokens,
     logger: options.logger,

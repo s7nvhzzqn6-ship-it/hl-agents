@@ -47,7 +47,7 @@ export function createEditTool(): Tool {
         const updated = replaceAll
           ? content.split(oldString).join(newString)
           : content.replace(oldString, newString);
-        await atomicWrite(target.absolute, updated);
+        await atomicWrite(target.absolute, updated, info.mode & 0o777);
         const clipped = truncateUtf8(`replaced ${count} occurrence(s) in ${target.relative}`, 64 * 1024);
         return { ok: true, content: clipped.text, meta: { path: target.relative, count } };
       } catch (error) {

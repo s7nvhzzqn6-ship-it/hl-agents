@@ -60,7 +60,11 @@ function parseArgs(argv: string[]): CliOptions {
     else if (arg === "--no-bash") options.allowBash = false;
     else if (arg === "--help" || arg === "-h") options.help = true;
     else if (arg === "--config") {
-      options.configPath = argv[index + 1];
+      const next = argv[index + 1];
+      if (!next || next.startsWith("--")) {
+        throw new ConfigError("--config requires a path");
+      }
+      options.configPath = next;
       index += 1;
     } else {
       throw new ConfigError(`unknown argument: ${arg}`);
@@ -80,12 +84,16 @@ async function runOnce(
   const prompt = Buffer.concat(chunks).toString("utf8").trim();
   if (!prompt) {
     process.stderr.write("hl: empty input\n");
+    process.exitCode = 1;
     return;
   }
   const signal = new AbortController().signal;
+  let failed = false;
   for await (const event of runtime.run(prompt, signal)) {
+    if (event.type === "error") failed = true;
     renderOnce(event);
   }
+  if (failed) process.exitCode = 1;
   process.stderr.write(`hl: workspace ${workspace}\n`);
 }
 

@@ -1,3 +1,4 @@
+import { stat } from "node:fs/promises";
 import type { Tool, ToolResult } from "@hl/agent-core";
 import { asObject, fail, InputError, requiredString } from "./input.ts";
 import { atomicWrite, PathFailure, resolveWorkspacePath } from "./paths.ts";
@@ -29,7 +30,14 @@ export function createWriteTool(): Tool {
           return fail("TOO_LARGE", `content too large: ${bytes} bytes`);
         }
         const target = await resolveWorkspacePath(ctx.workspace, file, { forWrite: true });
-        await atomicWrite(target.absolute, content);
+        let mode: number | undefined;
+        try {
+          const info = await stat(target.absolute);
+          if (info.isFile()) mode = info.mode & 0o777;
+        } catch (error) {
+          if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
+        }
+        await atomicWrite(target.absolute, content, mode);
         return {
           ok: true,
           content: `wrote ${bytes} bytes to ${target.relative}`,

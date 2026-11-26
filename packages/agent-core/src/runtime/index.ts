@@ -29,6 +29,7 @@ export interface RuntimeOptions {
   workspace: string;
   maxSteps?: number;
   maxToolCalls?: number;
+  maxContextChars?: number;
   temperature?: number;
   maxTokens?: number;
   logger?: (event: Record<string, unknown>) => void;
@@ -44,6 +45,7 @@ export class AgentRuntime {
   private readonly workspace: string;
   private readonly maxSteps: number;
   private readonly maxToolCalls: number;
+  private readonly maxContextChars: number;
   private readonly temperature: number | undefined;
   private readonly maxTokens: number | undefined;
   private readonly logger: ((event: Record<string, unknown>) => void) | undefined;
@@ -57,6 +59,7 @@ export class AgentRuntime {
     this.workspace = options.workspace;
     this.maxSteps = options.maxSteps ?? 16;
     this.maxToolCalls = options.maxToolCalls ?? 32;
+    this.maxContextChars = options.maxContextChars ?? 200_000;
     this.temperature = options.temperature;
     this.maxTokens = options.maxTokens;
     this.logger = options.logger;
@@ -84,6 +87,7 @@ export class AgentRuntime {
         return;
       }
       yield { type: "step", index: step };
+      this.trimHistory();
 
       let text = "";
       const calls: ToolCall[] = [];
@@ -92,6 +96,10 @@ export class AgentRuntime {
       let sawOutput = false;
 
       while (true) {
+        text = "";
+        calls.length = 0;
+        finish = "end";
+        sawOutput = false;
         try {
           const request = {
             model: this.model,
@@ -141,12 +149,15 @@ export class AgentRuntime {
 
       this.messages.push({ role: "assistant", content: text, toolCalls: calls });
 
-      for (const call of calls) {
+      for (let index = 0; index < calls.length; index += 1) {
+        const call = calls[index];
         if (signal.aborted) {
+          this.fillPending(calls.slice(index), "ABORTED", "aborted");
           yield { type: "error", message: "aborted", code: "ABORTED" };
           return;
         }
         if (toolCalls >= this.maxToolCalls) {
+          this.fillPending(calls.slice(index), "TOOL_BUDGET", "tool call budget exceeded");
           yield { type: "error", message: "tool call budget exceeded", code: "TOOL_BUDGET" };
           return;
         }
@@ -163,6 +174,39 @@ export class AgentRuntime {
     }
 
     yield { type: "error", message: "max steps exceeded", code: "MAX_STEPS" };
+  }
+
+  private fillPending(calls: ToolCall[], code: string, message: string): void {
+    for (const call of calls) {
+      this.messages.push({
+        role: "tool",
+        toolCallId: call.id,
+        content: `ERROR ${code}: ${message}`,
+      });
+    }
+  }
+
+  private trimHistory(): void {
+    if (this.messages.length <= 1) return;
+    let total = this.messages.reduce((sum, message) => sum + messageSize(message), 0);
+    while (total > this.maxContextChars) {
+      const firstUser = this.messages.findIndex(
+        (message, index) => index > 0 && message.role === "user",
+      );
+      if (firstUser < 0) return;
+
+      let nextUser = -1;
+      for (let index = firstUser + 1; index < this.messages.length; index += 1) {
+        if (this.messages[index].role === "user") {
+          nextUser = index;
+          break;
+        }
+      }
+      if (nextUser < 0) return;
+
+      const removed = this.messages.splice(firstUser, nextUser - firstUser);
+      total -= removed.reduce((sum, message) => sum + messageSize(message), 0);
+    }
   }
 
   private async executeTool(
@@ -241,6 +285,14 @@ function formatToolMessage(result: ToolResult): string {
   const code = result.error?.code ?? "TOOL_ERROR";
   const message = result.error?.message ?? "tool failed";
   return `ERROR ${code}: ${message}\n${result.content}`.trim();
+}
+
+function messageSize(message: Message): number {
+  const calls = message.toolCalls?.reduce(
+    (sum, call) => sum + call.name.length + call.arguments.length,
+    0,
+  ) ?? 0;
+  return message.content.length + calls;
 }
 
 function clip(content: string): { text: string; truncated: boolean } {

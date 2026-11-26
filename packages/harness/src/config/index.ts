@@ -11,6 +11,7 @@ export interface AppConfig {
   workspace: string;
   maxSteps: number;
   maxToolCalls: number;
+  maxContextChars?: number;
   configPath: string | null;
   temperature?: number;
   maxOutputTokens?: number;
@@ -27,23 +28,60 @@ export class ConfigError extends Error {
 interface LoadOptions {
   path?: string;
   cwd?: string;
+  globalPath?: string;
+  projectPath?: string;
+}
+
+interface Layer {
+  raw: Record<string, unknown>;
+  path: string;
 }
 
 export async function loadConfig(options: LoadOptions = {}): Promise<AppConfig> {
   const cwd = options.cwd ?? process.cwd();
-  const configPath = findConfigPath(options.path, cwd);
+  const layers: Layer[] = [];
+  const explicit = options.path ?? process.env.HL_CONFIG;
+
+  if (explicit) {
+    const resolved = path.resolve(cwd, explicit);
+    if (!existsSync(resolved)) {
+      throw new ConfigError(`config file not found: ${resolved}`);
+    }
+    layers.push(await readLayer(resolved));
+  } else {
+    const globalPath =
+      options.globalPath ??
+      firstExisting([
+        path.join(os.homedir(), ".hl", "config.yaml"),
+        path.join(os.homedir(), ".hl", "config.yml"),
+      ]);
+    const projectPath =
+      options.projectPath ??
+      firstExisting([
+        path.join(cwd, ".hl", "config.yaml"),
+        path.join(cwd, ".hl", "config.yml"),
+      ]);
+
+    if (globalPath) layers.push(await readLayer(path.resolve(cwd, globalPath)));
+    if (projectPath) layers.push(await readLayer(path.resolve(cwd, projectPath)));
+  }
+
+  let raw: Record<string, unknown> = {};
+  for (const layer of layers) {
+    raw = mergeRaw(raw, layer.raw);
+  }
+
+  const configPath = layers.length > 0 ? layers[layers.length - 1].path : null;
   const configReal = configPath
     ? await realpath(configPath).catch(() => configPath)
     : null;
-  let raw: Record<string, unknown> = {};
 
-  if (configPath) {
-    const text = await readFile(configPath, "utf8");
-    const parsed: unknown = parse(text);
-    if (!isRecord(parsed)) {
-      throw new ConfigError(`config must be a mapping: ${configPath}`);
+  let keySourceReal: string | null = null;
+  for (const layer of layers) {
+    const layerProvider = pickProvider(layer.raw);
+    if (stringValue(layerProvider?.api_key)) {
+      keySourceReal = await realpath(layer.path).catch(() => layer.path);
     }
-    raw = parsed;
   }
 
   const provider = pickProvider(raw);
@@ -68,7 +106,7 @@ export async function loadConfig(options: LoadOptions = {}): Promise<AppConfig> 
   const workspace = await realpath(resolvedWorkspace).catch(() => resolvedWorkspace);
   guardWorkspace(workspace);
 
-  if (keyFromConfig && configReal && isInside(workspace, configReal)) {
+  if (keyFromConfig && keySourceReal && isInside(workspace, keySourceReal)) {
     throw new ConfigError(
       "provider.api_key must live outside the workspace; use api_key_env or move the config",
     );
@@ -89,6 +127,7 @@ export async function loadConfig(options: LoadOptions = {}): Promise<AppConfig> 
     workspace,
     maxSteps: numberValue(raw.max_steps) ?? 16,
     maxToolCalls: numberValue(raw.max_tool_calls) ?? 32,
+    maxContextChars: numberValue(raw.max_context_chars) ?? 200_000,
     configPath: configReal,
     temperature: numberValue(provider?.temperature),
     maxOutputTokens:
@@ -98,38 +137,53 @@ export async function loadConfig(options: LoadOptions = {}): Promise<AppConfig> 
   };
 }
 
-function findConfigPath(explicit: string | undefined, cwd: string): string | null {
-  const candidates = [
-    explicit,
-    process.env.HL_CONFIG,
-    path.join(cwd, ".hl", "config.yaml"),
-    path.join(cwd, ".hl", "config.yml"),
-    path.join(os.homedir(), ".hl", "config.yaml"),
-    path.join(os.homedir(), ".hl", "config.yml"),
-  ].filter((item): item is string => Boolean(item));
+async function readLayer(filePath: string): Promise<Layer> {
+  const text = await readFile(filePath, "utf8");
+  const parsed: unknown = parse(text);
+  if (!isRecord(parsed)) {
+    throw new ConfigError(`config must be a mapping: ${filePath}`);
+  }
+  return { raw: parsed, path: filePath };
+}
 
+function firstExisting(candidates: string[]): string | null {
   for (const candidate of candidates) {
-    const resolved = path.resolve(cwd, candidate);
-    if (existsSync(resolved)) return resolved;
+    if (existsSync(candidate)) return candidate;
   }
   return null;
 }
 
-function pickProvider(raw: Record<string, unknown>): Record<string, unknown> | undefined {
-  if (isRecord(raw.provider)) return raw.provider;
+function mergeRaw(
+  base: Record<string, unknown>,
+  override: Record<string, unknown>,
+): Record<string, unknown> {
+  const result: Record<string, unknown> = { ...base, ...override };
 
-  const providers = isRecord(raw.providers) ? raw.providers : undefined;
-  if (!providers) return undefined;
-  const defaults = isRecord(raw.defaults) ? raw.defaults : undefined;
-  const model = isRecord(defaults?.model) ? defaults.model : undefined;
-  const id = stringValue(model?.provider) ?? Object.keys(providers)[0];
-  if (!id) return undefined;
-  const selected = providers[id];
-  if (!isRecord(selected)) return undefined;
-  if (!selected.model && stringValue(model?.name)) {
-    return { ...selected, model: model?.name };
+  const baseProvider = isRecord(base.provider) ? base.provider : undefined;
+  const overrideProvider = isRecord(override.provider) ? override.provider : undefined;
+  if (baseProvider || overrideProvider) {
+    result.provider = { ...(baseProvider ?? {}), ...(overrideProvider ?? {}) };
   }
-  return selected;
+
+  const baseProviders = isRecord(base.providers) ? base.providers : undefined;
+  const overrideProviders = isRecord(override.providers) ? override.providers : undefined;
+  if (baseProviders || overrideProviders) {
+    result.providers = { ...(baseProviders ?? {}), ...(overrideProviders ?? {}) };
+  }
+
+  const baseDefaults = isRecord(base.defaults) ? base.defaults : undefined;
+  const overrideDefaults = isRecord(override.defaults) ? override.defaults : undefined;
+  if (baseDefaults || overrideDefaults) {
+    const merged = { ...(baseDefaults ?? {}), ...(overrideDefaults ?? {}) };
+    const baseModel = isRecord(baseDefaults?.model) ? baseDefaults.model : undefined;
+    const overrideModel = isRecord(overrideDefaults?.model) ? overrideDefaults.model : undefined;
+    if (baseModel || overrideModel) {
+      merged.model = { ...(baseModel ?? {}), ...(overrideModel ?? {}) };
+    }
+    result.defaults = merged;
+  }
+
+  return result;
 }
 
 function guardWorkspace(workspace: string): void {
@@ -153,4 +207,21 @@ function stringValue(value: unknown): string | undefined {
 
 function numberValue(value: unknown): number | undefined {
   return typeof value === "number" && Number.isFinite(value) ? value : undefined;
+}
+
+function pickProvider(raw: Record<string, unknown>): Record<string, unknown> | undefined {
+  if (isRecord(raw.provider)) return raw.provider;
+
+  const providers = isRecord(raw.providers) ? raw.providers : undefined;
+  if (!providers) return undefined;
+  const defaults = isRecord(raw.defaults) ? raw.defaults : undefined;
+  const model = isRecord(defaults?.model) ? defaults.model : undefined;
+  const id = stringValue(model?.provider) ?? Object.keys(providers)[0];
+  if (!id) return undefined;
+  const selected = providers[id];
+  if (!isRecord(selected)) return undefined;
+  if (!selected.model && stringValue(model?.name)) {
+    return { ...selected, model: model?.name };
+  }
+  return selected;
 }
