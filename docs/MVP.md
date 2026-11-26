@@ -10,15 +10,24 @@
 3. 契约先冻结，实现可以换；不允许为了快而绕开 contracts。
 4. 每轮结束更新文档与契约测试，不把债留到下一轮。
 
+| 里程碑 | 涉及模块 |
+|---|---|
+| M0 | harness（tools / mcp / surfaces）+ core（Tool 契约） |
+| M1 | harness（mcp client）+ core（ToolRegistry） |
+| M2 | ai + core + harness（cli / state） |
+| M3 | harness（schedule / state / surfaces） |
+| M4 | harness（org）+ tui（最小） |
+| M5 | harness（memory / integrations） |
+
 ## M0 · 最小 MCP 服务
 
 **目标**：不接模型，先让外部客户端能发现并调用你的工具。
 
 - package.json / tsconfig / eslint / depcruise
-- contracts：Tool、结果、错误码
-- 内置工具：time_now、reminder_create、reminder_list
+- core/tools：Tool、结果、错误码
+- harness/tools：time_now、reminder_create、reminder_list
 - 内存 ReminderRepository（接口与 SQLite 版一致）
-- surfaces/mcp：stdio server
+- harness/surfaces/mcp：stdio server
 - pino 日志写 stderr
 
 **演示**：hl mcp serve --stdio，用 MCP Inspector 连接，列出 3 个工具，创建并查询一条提醒。
@@ -31,8 +40,8 @@
 
 **目标**：harness 能作为客户端接 MCP server，工具进入统一注册表。
 
-- 出站 McpManager（stdio 优先）
-- ToolRegistry：命名空间、可见性、schema 导出
+- harness/mcp：出站 McpManager（stdio 优先）
+- core/tools：ToolRegistry 命名空间、可见性、schema 导出
 - CLI：hl tool list / hl tool call
 - 工具结果截断与错误映射
 
@@ -46,10 +55,10 @@
 
 **目标**：模型能调工具，跑通一次完整 Turn。
 
-- DeepSeek Provider（OpenAI 兼容 + 思考模式）
+- ai/providers：DeepSeek（OpenAI 兼容 + 思考模式）
 - core/runtime：Step 循环、并行工具、步数上限
 - core/context：预算与裁剪
-- state/eventlog：JSONL
+- harness/state/eventlog：JSONL
 - CLI：hl ask
 - FakeProvider 与回放测试
 
@@ -63,7 +72,7 @@
 
 **目标**：本地自管提醒真正可用。
 
-- SQLite：Job / JobRun / Reminder
+- harness/state：SQLite（Job / JobRun / Reminder）
 - 时间轮 + 远期堆
 - 有界执行器：并发、超时、重试、worker 池
 - Notifier：桌面/终端 + 1 个 IM webhook
@@ -80,7 +89,7 @@
 
 **目标**：主代理能把任务分派给一个辅助代理并验收。
 
-- TaskBoard、Mailbox、ArtifactStore、Governor
+- harness/org：TaskBoard、Mailbox、ArtifactStore、Governor
 - 角色配置解析（技能/工具/模型）
 - principal + researcher 两个角色
 - org.delegate / await / revise / cancel
@@ -98,7 +107,7 @@
 
 - 飞书日历 MCP 接入
 - ScheduleService：delegated / hybrid、对账、幂等
-- MemoryStore：分域、FTS + 向量、审核队列
+- harness/memory：分域、FTS + 向量、审核队列
 - 技能格式与按需加载
 
 **演示**：hl ask "把明天 10 点的会挪到 11 点并通知参会人"；外部日历负责通知，本地不重复提醒。

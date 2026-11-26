@@ -9,6 +9,17 @@
 - 时间一律 UTC 时间戳 + tz 字段；标识用 ULID。
 - 所有副作用调用必须携带幂等键。
 
+### 0.1 契约归属
+
+| 契约 | 所属包 |
+|---|---|
+| Provider / ProviderPlugin / Message / ToolSchema / Usage | @hl/ai |
+| Tool / ToolRegistry / AgentRuntime / RunEvent / ApprovalPort / ContextSource / EventSink | @hl/agent-core |
+| ScheduleService / TaskBoard / Mailbox / ArtifactStore / MemoryStore / McpManager / McpServerSurface | @hl/harness |
+| UiPort | @hl/tui |
+
+跨包只能引用公开导出，不得走相对路径直连内部文件。
+
 ## 1. Provider
 
 ~~~ts
@@ -503,3 +514,31 @@ interface Surface {
 ~~~
 
 Surface 只做 I/O 与确认交互，不含业务逻辑。
+
+## 16. 跨模块端口
+
+core 与 tui 不反向依赖 harness，通过端口倒置：
+
+~~~ts
+interface ApprovalPort {
+  decide(call: ToolCall, ctx: { mode: "interactive" | "unattended"; roleId: string }): Promise<Decision>
+}
+
+interface ContextSource {
+  recall(query: string, scopes: string[], limit: number): Promise<Scored<MemoryEntry>[]>
+  skills(roleId: string): Promise<SkillMeta[]>
+}
+
+interface EventSink {
+  emit(event: RunEvent | ProductEvent): void
+}
+
+interface UiPort {
+  show(event: ProductEvent): void
+  requestApproval(req: ApprovalRequest): Promise<boolean>
+  onInput(): AsyncIterable<string>
+  onCancel(turnId: string): void
+}
+~~~
+
+ApprovalPort 由 harness 的 Policy 实现；EventSink 由 EventLog 与 TUI 共同实现。

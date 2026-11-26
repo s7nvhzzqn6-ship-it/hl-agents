@@ -20,6 +20,17 @@
 
 用结构换智能，同时用治理换可控：深度、扇出、预算、超时、审批全部有硬上限。
 
+## 四个模块
+
+| 包 | 只负责 |
+|---|---|
+| @hl/ai | 怎么跟各家模型服务商说话：协议、流式、工具 schema、用量 |
+| @hl/agent-core | Agent 循环怎么跑：模型调用 → 工具调用 → 结果回填 → 继续判断 |
+| @hl/harness | 组合出个人助手产品：内置工具、MCP、调度、组织、记忆、状态、CLI |
+| @hl/tui | 终端差分渲染与输入，不含业务逻辑 |
+
+依赖单向：harness → core → ai；tui 只依赖 core 的事件与端口。详见 [MODULES.md](docs/MODULES.md)。
+
 ## 三个命题
 
 1. **杂事代办**：把「帮我约一下 / 查一下 / 改一下」变成可拆解、可执行、可回看的任务。
@@ -31,6 +42,7 @@
 | 文档 | 内容 |
 |---|---|
 | [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) | 系统全景、两类循环、模块边界、运行时形态、安全与可观测性 |
+| [docs/MODULES.md](docs/MODULES.md) | 四个主模块：ai / agent-core / harness / tui 的职责、依赖与端口 |
 | [docs/ORGANIZATION.md](docs/ORGANIZATION.md) | 角色目录、委派契约、消息协议、任务状态机、治理与反模式 |
 | [docs/MCP.md](docs/MCP.md) | 双向 MCP：入站 server、出站 client、工具映射与安全 |
 | [docs/GROK_BOT.md](docs/GROK_BOT.md) | 参考 Grok Bot 的取舍：持久代理、共享工作区、送达确认 |
@@ -45,7 +57,7 @@
 | [docs/MVP.md](docs/MVP.md) | M0–M5 纵切施工顺序：每轮可运行、可演示 |
 | [docs/DECISIONS.md](docs/DECISIONS.md) | 已定决策、依据与待定问题 |
 
-建议阅读顺序：ARCHITECTURE → ORGANIZATION → MCP → MVP → BLUEPRINT → DOMAIN → INTERFACES。
+建议阅读顺序：ARCHITECTURE → MODULES → ORGANIZATION → MCP → MVP → BLUEPRINT → DOMAIN → INTERFACES。
 
 ## 目录
 

@@ -55,7 +55,7 @@ mcp:
   servers:
     demo:
       command: node
-      args: ["./dist/surfaces/mcp/index.js"]
+      args: ["./packages/harness/dist/surfaces/mcp/index.js"]
       timeout_ms: 30000
 
 defaults:

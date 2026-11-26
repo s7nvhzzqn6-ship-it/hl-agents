@@ -69,65 +69,45 @@ hl-agents 是一个个人助手 Harness —— 让助手跑起来的那层底座
 ## 5. 全景
 
 ~~~text
-   Surfaces: CLI · REPL · Daemon · Webhook · IM
-                     │  Trigger
-                     ▼
-   Gateway: 归一化 · 会话解析 · 去重 · 并发排队
-                     │
-                     ▼
- ┌────────────────── 组织层 ──────────────────┐
- │ Org Registry   Task Board   Mailbox       │
- │ Artifact Store            Governor        │
- └──────┬───────────────────────────▲─────────┘
-        │ 派发 WorkItem              │ 回收结果
-        ▼                           │
- ┌───────────────────────────────────────────┐
- │        Agent Runtime（多实例，同构）        │
- │ Context Assembler → Provider → Dispatcher │
- │        ▲                          │        │
- │        └──── tool results ────────┘        │
- └──────┬───────────────────┬────────────────┘
-        │                   │
-  Tool Registry        MCP Manager
-        │                   │
-        └─────────┬─────────┘
-                  ▼
-   外部系统：日历 / 邮件 / 笔记 / IM / 文件 / 网页
-
-   Store(SQLite) · EventLog(JSONL) · Memory · Scheduler · Audit
+┌───────────────────────── @hl/harness（产品组合根） ─────────────────────────┐
+│ surfaces: CLI · REPL · daemon · RPC · MCP server                          │
+│ tools · mcp · schedule · org · memory · state · config · app              │
+└──────────────┬──────────────────────────────────────────────┬─────────────┘
+               │                                              │
+      ┌────────▼─────────┐                          ┌─────────▼────────┐
+      │ @hl/agent-core   │◄─────────────────────────│     @hl/tui      │
+      │ loop · context   │      事件与端口类型        │  render · input  │
+      │ tools · ports    │                          └──────────────────┘
+      └────────┬─────────┘
+               │
+      ┌────────▼─────────┐
+      │      @hl/ai      │
+      │    providers     │
+      └──────────────────┘
 ~~~
+
+- 外部工具与渠道全部在 harness 组合：MCP 双向、日历 / IM、调度、组织、记忆。
+- core 只认识 ai 与自己的端口，不认识 harness，也不认识具体工具。
+- tui 只消费事件与端口，不读库、不调模型。
 
 ## 6. 模块边界
 
-| 层 | 模块 | 职责 | 明确不负责 |
+| 包 | 子模块 | 职责 | 明确不负责 |
 |---|---|---|---|
-| 入口 | Surface（CLI / REPL / Daemon / Webhook / IM） | 接收输入、流式渲染、处理中断与确认 | 不拼上下文、不调模型、不执行工具 |
-| 入口 | MCP Server | 以 stdio / HTTP 暴露工具与会话，复用同一份 Tool 定义 | 不做业务编排 |
-| 入口 | Gateway | 事件归一化、会话解析、去重、并发回合排队 | 不理解业务语义 |
-| 组织 | Org Registry | 角色定义、汇报线、能力与工具清单、模型档位 | 不执行任务 |
-| 组织 | Config Resolver | 分层配置合并、授权校验、版本与回滚 | 不决定角色编制 |
-| 组织 | Task Board | WorkItem 状态机、依赖、指派、重试 | 不做语义判断 |
-| 组织 | Mailbox | 结构化消息投递、唤醒、幂等、超时 | 不传大对象（走 artifact） |
-| 组织 | Artifact Store | 任务产物、版本、可见范围、清理 | 不解释内容 |
-| 组织 | Workspace & Lock | 共享工作区、按代理工作台、文件锁与冲突记录 | 不解释文件内容 |
-| 组织 | Governor | 深度 / 扇出 / 预算 / 超时 / 循环检测 / 降级 | 不决定业务优先级 |
-| 核心 | Agent Runtime | 单实例循环：装配、调用、调度、终止 | 不知道组织拓扑 |
-| 核心 | Context Assembler | 按预算装配上下文与工具可见性 | 不做业务判断 |
-| 核心 | Provider | 统一模型接口，屏蔽厂商差异 | 不持有会话状态 |
-| 能力 | Tool Registry | 工具注册、命名空间、 schema 导出、检索 | 不决定风险（工具自声明） |
-| 能力 | Skill Registry | 技能清单、菜单注入、按需加载 | 不执行技能本身 |
-| 能力 | Scheduler | 时间轮 + 远期堆、持久化 Job、领取与恢复 | 不执行业务动作，只产生 Trigger |
-| 能力 | Executor | 有界并发、超时、重试、async / worker / process 隔离 | 不决定调度策略 |
-| 能力 | ScheduleService | 双模式调度：权威源、通知归属、外部绑定、对账 | 不做时间解析（由 agent 完成） |
-| 能力 | Notifier | 桌面 / IM / 邮件的投递与回执 | 不决定是否通知 |
-| 能力 | Memory | 分域记忆的写入、检索、摘要、遗忘 | 不决定"该记什么" |
-| 集成 | MCP Manager | 连接外部 MCP server、发现缓存、健康检查、结果裁剪 | 不做编排 |
-| 集成 | Builtin Tools | fs / shell / http / notify / time | — |
-| 治理 | Policy & Approval | 风险分级、审批流、权限不放大 | 不决定做什么 |
-| 状态 | Store | 业务实体持久化（SQLite） | 不含逻辑 |
-| 状态 | Event Log | 只追加的运行事件（JSONL），支撑回放与审计 | 不作为业务状态源 |
-| 状态 | Audit | 副作用调用的不可变记录 | — |
-| 装配 | App | 依赖注入、配置加载、生命周期 | 不含业务逻辑 |
+| ai | types / providers / registry | 模型协议、流式归一化、工具 schema、用量与错误映射 | 循环、工具执行、会话 |
+| core | runtime | Step 循环、并行工具、终止条件 | 具体工具、持久化 |
+| core | context | 预算装配、裁剪顺序、前缀稳定 | 业务检索（走 ContextSource） |
+| core | tools | Tool 契约、内存注册表、可见性 | 工具实现 |
+| core | ports | ApprovalPort / ContextSource / EventSink | 具体策略与存储 |
+| harness | tools | 内置工具：time / task / reminder / fs / http / notify | 循环决策 |
+| harness | mcp | 入站 server、出站 client | 业务编排 |
+| harness | schedule | ScheduleService、时间轮、执行器、通知 | 模型调用 |
+| harness | org | 角色注册、任务板、邮箱、产物、治理 | 单次循环实现 |
+| harness | memory | 分域记忆、检索、审核 | 决定记什么（由 agent 显式调用） |
+| harness | state | Store / EventLog / Audit / Config | 业务逻辑 |
+| harness | surfaces | CLI / REPL / daemon / RPC / MCP | 渲染与业务 |
+| harness | app | 依赖注入、生命周期 | 业务逻辑 |
+| tui | render / input | 差分渲染、输入、审批对话 | 任何业务与存储 |
 
 ## 7. 两类循环
 
