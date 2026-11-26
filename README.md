@@ -34,6 +34,7 @@
 | [docs/ORGANIZATION.md](docs/ORGANIZATION.md) | 角色目录、委派契约、消息协议、任务状态机、治理与反模式 |
 | [docs/GROK_BOT.md](docs/GROK_BOT.md) | 参考 Grok Bot 的取舍：持久代理、共享工作区、送达确认 |
 | [docs/CONFIG.md](docs/CONFIG.md) | 角色级技能 / 工具 / 模型配置：默认值、合并规则、修改与回滚 |
+| [docs/BLUEPRINT.md](docs/BLUEPRINT.md) | 工程蓝图：分层、目录、依赖规则、端到端走查、测试策略 |
 | [docs/DOMAIN.md](docs/DOMAIN.md) | 实体定义与四层时间语义（inbox / scheduled / due / remind） |
 | [docs/INTERFACES.md](docs/INTERFACES.md) | Provider / Tool / Agent / TaskBoard / Mailbox / MCP / Scheduler / Memory / Policy |
 | [docs/ROADMAP.md](docs/ROADMAP.md) | P0–P5 分阶段落地与验收标准 |

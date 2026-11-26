@@ -52,7 +52,8 @@ type ContentBlock =
   | { type: "image"; mime: string; data: base64 }
   | { type: "artifact"; ref: string; summary: string }   // 大对象只放引用
   | { type: "tool_use"; id: string; name: string; args: unknown }
-  | { type: "tool_result"; toolCallId: string; ok: boolean; content: string; meta?: object }
+  | { type: "tool_result"; toolCallId: string; ok: boolean; content: string;
+      meta?: object; trust: "system" | "user" | "external" }
 ~~~
 
 ## 3. Tool

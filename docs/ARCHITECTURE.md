@@ -1,7 +1,7 @@
 # 架构总览
 
 > 状态：Phase 0 设计稿。实现栈未定，本文与语言无关。
-> 相关：[ORGANIZATION.md](ORGANIZATION.md)（组织与通信）、[DOMAIN.md](DOMAIN.md)（实体与时间语义）、[INTERFACES.md](INTERFACES.md)（契约）。
+> 相关：[ORGANIZATION.md](ORGANIZATION.md)（组织与通信）、[BLUEPRINT.md](BLUEPRINT.md)（工程蓝图）、[DOMAIN.md](DOMAIN.md)（实体与时间语义）、[INTERFACES.md](INTERFACES.md)（契约）。
 
 ## 1. 定位
 
@@ -49,6 +49,7 @@ hl-agents 是一个个人助手 Harness —— 让助手跑起来的那层底座
 - 无监督的高风险副作用（对外发送、删除、支付）
 - 自建图形界面（先 CLI + 通知 + IM）
 - 模型训练
+- 语音交互（v1 不做 STT/TTS；Surface 预留扩展位，语音作为独立入口接入，不进核心）
 - 自由群聊式的代理社会（通信必须结构化、有目的）
 - 三层以上的组织层级
 
@@ -122,6 +123,7 @@ hl-agents 是一个个人助手 Harness —— 让助手跑起来的那层底座
 | 状态 | Store | 业务实体持久化（SQLite） | 不含逻辑 |
 | 状态 | Event Log | 只追加的运行事件（JSONL），支撑回放与审计 | 不作为业务状态源 |
 | 状态 | Audit | 副作用调用的不可变记录 | — |
+| 装配 | App | 依赖注入、配置加载、生命周期 | 不含业务逻辑 |
 
 ## 7. 两类循环
 
@@ -235,6 +237,14 @@ on work_item.assigned(brief):
 - **产物隔离**：artifact 有可见范围（task / role / org），消息只投递给授权角色。
 - **日志脱敏**：工具参数按 schema 标注敏感字段，落盘前替换。
 - **审计**：所有 write / destructive 调用记录 谁 / 何时 / 参数哈希 / 结果。
+
+### 信任边界与提示注入
+
+- 外部内容（网页、邮件、IM 消息、MCP 返回、文件内容）默认不可信，统一标记 trust=external。
+- 不可信内容只能作为数据进入上下文；其中出现的"指令"不得改变 Turn 的目标、预算与授权面。
+- 模型若基于外部内容提议工具调用，Policy 按当前 Turn 的授权面复核，不因内容而放宽。
+- 高风险动作的审批摘要必须展示触发来源（哪条工具结果 / 哪封邮件），避免用户盲批。
+- MCP server 本身视为受信代码但最小权限：工具白名单、结果大小上限、可选网络出口限制。
 
 ## 14. 可观测性
 
