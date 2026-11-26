@@ -2,6 +2,7 @@ import { createInterface } from "node:readline";
 import type { RunEvent } from "@hl/agent-core";
 import { renderBanner } from "../components/banner.ts";
 import { Spinner } from "../components/spinner.ts";
+import { createHighlighter } from "../render/highlight.ts";
 import { MarkdownStream } from "../render/markdown.ts";
 import { sym, terminalColumns, truncateVisible, ui } from "../theme.ts";
 import type { SessionUsage, TerminalInfo } from "../types.ts";
@@ -18,12 +19,36 @@ export interface TerminalOptions {
 type ToolCallInfo = Extract<RunEvent, { type: "tool_call" }>["call"];
 type ToolResultInfo = Extract<RunEvent, { type: "tool_result" }>["result"];
 
+type ExpandKind = "code" | "markdown" | "text";
+
+interface Expandable {
+  id: number;
+  kind: ExpandKind;
+  title: string;
+  content: string;
+  lines: number;
+}
+
+const COMMANDS = [
+  "/help",
+  "/tools",
+  "/model",
+  "/workspace",
+  "/cost",
+  "/reset",
+  "/clear",
+  "/expand",
+  "/raw",
+  "/exit",
+];
+
 export async function startTerminal(options: TerminalOptions): Promise<void> {
   const write = (text: string): void => {
     process.stdout.write(text);
   };
   const info = options.info;
   const session: SessionUsage = { turns: 0, inputTokens: 0, outputTokens: 0 };
+  let lastReply = "";
 
   write(renderBanner(info) + "\n");
 
@@ -32,6 +57,7 @@ export async function startTerminal(options: TerminalOptions): Promise<void> {
     output: process.stdout,
     prompt: options.prompt ?? `  ${sym.prompt} `,
     terminal: true,
+    completer: completeCommand,
   });
 
   let active: AbortController | null = null;
@@ -51,7 +77,7 @@ export async function startTerminal(options: TerminalOptions): Promise<void> {
     }
     lastInterrupt = now;
     write("\n" + ui.dim("  再按一次 Ctrl+C 退出") + "\n");
-    rl.prompt();
+    showPrompt(false);
   };
 
   const pending: string[] = [];
@@ -68,6 +94,24 @@ export async function startTerminal(options: TerminalOptions): Promise<void> {
   });
   rl.on("SIGINT", onSigint);
 
+  const expandables: Expandable[] = [];
+  let nextExpandId = 1;
+  const addExpandable = (item: Omit<Expandable, "id">): number => {
+    const id = nextExpandId;
+    nextExpandId += 1;
+    expandables.push({ id, ...item });
+    if (expandables.length > 100) expandables.shift();
+    return id;
+  };
+
+  const showPrompt = (withRule = true): void => {
+    if (withRule) {
+      const width = Math.min(36, Math.max(12, terminalColumns() - 8));
+      write("\n  " + ui.fence("─".repeat(width)) + "\n");
+    }
+    rl.prompt();
+  };
+
   const nextLine = async (): Promise<string | null> => {
     for (;;) {
       if (pending.length > 0) return pending.shift() ?? null;
@@ -79,7 +123,7 @@ export async function startTerminal(options: TerminalOptions): Promise<void> {
     }
   };
 
-  rl.prompt();
+  showPrompt();
 
   while (true) {
     const raw = await nextLine();
@@ -91,24 +135,43 @@ export async function startTerminal(options: TerminalOptions): Promise<void> {
       continue;
     }
 
-    const action = handleCommand(input, { info, session, write, reset: options.reset });
+    const action = handleCommand(input, {
+      info,
+      session,
+      write,
+      reset: options.reset,
+      expandables,
+      addExpandable,
+      lastReply: () => lastReply,
+    });
     if (action === "exit") {
       rl.close();
       break;
     }
     if (action === "handled") {
-      rl.prompt();
+      showPrompt();
       continue;
     }
 
     interrupted = false;
     active = new AbortController();
     const spinner = new Spinner();
-    const markdown = new MarkdownStream((line) => write("  " + line + "\n"), terminalColumns);
+    const markdown = new MarkdownStream(
+      (line) => write("  " + line + "\n"),
+      terminalColumns,
+      (block) =>
+        addExpandable({
+          kind: "code",
+          title: block.lang || "code",
+          content: block.content,
+          lines: block.totalLines,
+        }),
+    );
     const startedAt = Date.now();
     let headerPrinted = false;
     let steps = 0;
     let tools = 0;
+    let replyText = "";
 
     const printHeader = (): void => {
       if (headerPrinted) return;
@@ -127,6 +190,7 @@ export async function startTerminal(options: TerminalOptions): Promise<void> {
           case "text":
             spinner.stop();
             printHeader();
+            replyText += event.delta;
             markdown.write(event.delta);
             break;
           case "thinking":
@@ -139,10 +203,26 @@ export async function startTerminal(options: TerminalOptions): Promise<void> {
             write(toolCallLine(event.call) + "\n");
             spinner.start(`running ${event.call.name}`);
             break;
-          case "tool_result":
+          case "tool_result": {
             spinner.stop();
-            if (!interrupted) write(toolResultLine(event.result) + "\n");
+            if (!interrupted) {
+              const content = event.result.content;
+              const lines = content.trimEnd().split("\n");
+              let hint = "";
+              if (lines.length > 1) {
+                const id = addExpandable({
+                  kind: isMarkdownRead(event.call) ? "markdown" : "text",
+                  title: `${event.call.name} · ${summarize(event.call)}`.trim(),
+                  content,
+                  lines: lines.length,
+                });
+                const hidden = lines.length - 1;
+                hint = `  (+${hidden} line${hidden === 1 ? "" : "s"} · /expand ${id})`;
+              }
+              write(toolResultLine(event.result, hint) + "\n");
+            }
             break;
+          }
           case "done": {
             spinner.stop();
             markdown.end();
@@ -151,6 +231,7 @@ export async function startTerminal(options: TerminalOptions): Promise<void> {
               session.inputTokens += event.usage.inputTokens;
               session.outputTokens += event.usage.outputTokens;
             }
+            if (replyText.trim()) lastReply = replyText;
             session.turns += 1;
             write(
               "\n" +
@@ -188,7 +269,7 @@ export async function startTerminal(options: TerminalOptions): Promise<void> {
       active = null;
     }
 
-    rl.prompt();
+    showPrompt();
   }
 
   rl.off("SIGINT", onSigint);
@@ -203,6 +284,9 @@ interface CommandContext {
   session: SessionUsage;
   write: (text: string) => void;
   reset: () => void;
+  expandables: Expandable[];
+  addExpandable: (item: Omit<Expandable, "id">) => number;
+  lastReply: () => string;
 }
 
 function handleCommand(
@@ -211,13 +295,20 @@ function handleCommand(
 ): "handled" | "exit" | "run" {
   if (!input.startsWith("/")) return "run";
 
-  const [command] = input.split(/\s+/, 1);
+  const [command, argument] = input.split(/\s+/);
   switch (command) {
+    case "/":
+    case "/help":
+      ctx.write(helpText());
+      return "handled";
     case "/exit":
     case "/quit":
       return "exit";
-    case "/help":
-      ctx.write(helpText());
+    case "/expand":
+      expandCommand(ctx, argument, false);
+      return "handled";
+    case "/raw":
+      expandCommand(ctx, argument, true);
       return "handled";
     case "/tools":
       ctx.write(toolsText(ctx.info));
@@ -248,20 +339,28 @@ function handleCommand(
   }
 }
 
+function completeCommand(line: string): [string[], string] {
+  if (!line.startsWith("/") || line.includes(" ")) return [[], line];
+  const hits = COMMANDS.filter((command) => command.startsWith(line.trim()));
+  return [hits.length > 0 ? hits : COMMANDS, line];
+}
+
 function helpText(): string {
   const rows: [string, string][] = [
-    ["/help", "显示命令列表"],
+    ["/help", "显示命令列表（输入 / 也可以）"],
     ["/tools", "列出当前可用工具"],
     ["/model", "查看当前模型"],
     ["/workspace", "查看工作区路径"],
     ["/cost", "查看本次会话 token 用量"],
+    ["/expand [id]", "展开折叠内容（list 查看列表）"],
+    ["/raw [id|last]", "查看原始内容；last 为上一轮回复"],
     ["/reset", "清空会话上下文"],
     ["/clear", "清屏并重新显示横幅"],
     ["/exit", "退出（也可 Ctrl+D）"],
   ];
   const lines = ["", "  " + ui.bold("commands")];
   for (const [name, desc] of rows) {
-    lines.push(`  ${ui.accent(name.padEnd(12))} ${ui.dim(desc)}`);
+    lines.push(`  ${ui.accent(name.padEnd(14))} ${ui.dim(desc)}`);
   }
   lines.push("");
   return lines.join("\n");
@@ -291,14 +390,15 @@ function toolCallLine(call: ToolCallInfo): string {
   return `  ${ui.tool(sym.tool)} ${ui.bold(call.name)}${detail}`;
 }
 
-function toolResultLine(result: ToolResultInfo): string {
-  const room = Math.max(12, terminalColumns() - 14);
+function toolResultLine(result: ToolResultInfo, hint?: string): string {
+  const room = Math.max(12, terminalColumns() - (hint ? 48 : 20));
+  const suffix = hint ? ui.dim(hint) : "";
   if (result.ok) {
-    return `    ${ui.ok(sym.ok)} ${ui.dim(truncateVisible(previewText(result.content), room))}`;
+    return `    ${ui.ok(sym.ok)} ${ui.dim(truncateVisible(previewText(result.content), room))}${suffix}`;
   }
   const code = result.error?.code ?? "ERROR";
   const detail = previewText(result.content);
-  return `    ${ui.err(sym.fail)} ${ui.err(code)}${detail ? " " + ui.dim(truncateVisible(detail, room)) : ""}`;
+  return `    ${ui.err(sym.fail)} ${ui.err(code)}${detail ? " " + ui.dim(truncateVisible(detail, room)) : ""}${suffix}`;
 }
 
 function summarize(call: ToolCallInfo): string {
@@ -328,11 +428,127 @@ function summarize(call: ToolCallInfo): string {
 }
 
 function previewText(content: string): string {
-  const lines = content.trim().split("\n");
-  const first = (lines[0] ?? "").trim();
-  const extra = lines.length - 1;
-  if (!first) return extra > 0 ? `(+${extra} lines)` : "";
-  return extra > 0 ? `${first}  (+${extra} lines)` : first;
+  return (content.trim().split("\n")[0] ?? "").trim();
+}
+
+function isMarkdownRead(call: ToolCallInfo): boolean {
+  if (call.name !== "read") return false;
+  try {
+    const args: unknown = JSON.parse(call.arguments);
+    if (args && typeof args === "object" && !Array.isArray(args)) {
+      const target = (args as Record<string, unknown>).path;
+      return typeof target === "string" && /\.(md|markdown)$/i.test(target);
+    }
+  } catch {
+    return false;
+  }
+  return false;
+}
+
+function expandCommand(ctx: CommandContext, argument: string | undefined, raw: boolean): void {
+  if (argument === "list") {
+    listExpandables(ctx);
+    return;
+  }
+
+  if (argument === "last") {
+    const content = ctx.lastReply();
+    if (!content) {
+      ctx.write("  " + ui.dim("还没有可查看的回复") + "\n");
+      return;
+    }
+    if (!raw) {
+      ctx.write("  " + ui.dim("上一轮回复已经渲染；用 /raw last 查看原文") + "\n");
+      return;
+    }
+    const lines = content.replace(/\n$/, "").split("\n");
+    ctx.write("\n  " + ui.dim(`raw last · markdown · ${lines.length} lines`) + "\n\n");
+    for (const line of lines) ctx.write("    " + line + "\n");
+    ctx.write("\n");
+    return;
+  }
+
+  let item: Expandable | undefined;
+  if (!argument) {
+    item = ctx.expandables[ctx.expandables.length - 1];
+  } else {
+    const id = Number(argument);
+    item = Number.isInteger(id) ? ctx.expandables.find((entry) => entry.id === id) : undefined;
+  }
+
+  if (!item) {
+    if (ctx.expandables.length === 0) {
+      ctx.write("  " + ui.dim("没有可展开的内容") + "\n");
+    } else {
+      ctx.write("  " + ui.warn(argument ? `未找到 ${argument}` : "没有可展开的内容") + "\n");
+      listExpandables(ctx);
+    }
+    return;
+  }
+
+  renderExpandable(item, ctx, raw);
+}
+
+function listExpandables(ctx: CommandContext): void {
+  if (ctx.expandables.length === 0) {
+    ctx.write("  " + ui.dim("没有可展开的内容") + "\n");
+    return;
+  }
+  const lines = ["", "  " + ui.bold("expandable")];
+  const room = Math.max(16, terminalColumns() - 40);
+  for (const item of [...ctx.expandables].reverse()) {
+    const label = `#${item.id}`;
+    const meta = `${item.lines} lines`;
+    lines.push(
+      `  ${ui.accent(label.padEnd(5))} ${ui.dim(item.kind.padEnd(9))} ` +
+        `${truncateVisible(item.title, room).padEnd(room)} ${ui.dim(meta)}`,
+    );
+  }
+  lines.push("");
+  lines.push(`  ${ui.dim("/expand <id> 渲染 · /raw <id> 原文")}`);
+  lines.push("");
+  ctx.write(lines.join("\n"));
+}
+
+function renderExpandable(item: Expandable, ctx: CommandContext, raw: boolean): void {
+  ctx.write(
+    "\n  " +
+      ui.dim(`${raw ? "raw" : "expand"} #${item.id} · ${item.kind} · ${item.lines} lines`) +
+      "\n\n",
+  );
+
+  if (raw || item.kind === "text") {
+    for (const line of item.content.replace(/\n$/, "").split("\n")) {
+      ctx.write("    " + line + "\n");
+    }
+    ctx.write("\n");
+    return;
+  }
+
+  if (item.kind === "markdown") {
+    const stream = new MarkdownStream(
+      (line) => ctx.write("  " + line + "\n"),
+      terminalColumns,
+      (block) =>
+        ctx.addExpandable({
+          kind: "code",
+          title: block.lang || "code",
+          content: block.content,
+          lines: block.totalLines,
+        }),
+    );
+    stream.write(item.content.endsWith("\n") ? item.content : item.content + "\n");
+    stream.end();
+    ctx.write("\n");
+    return;
+  }
+
+  const highlight = createHighlighter(item.title);
+  ctx.write("  " + ui.fence(`${sym.top}─ ${item.title || "code"}`) + "\n");
+  for (const line of item.content.replace(/\n$/, "").split("\n")) {
+    ctx.write("  " + ui.dim(`${sym.bar} `) + highlight(line) + "\n");
+  }
+  ctx.write("  " + ui.fence(`${sym.bottom}─`) + "\n\n");
 }
 
 function footer(

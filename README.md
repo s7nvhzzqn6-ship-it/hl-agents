@@ -4,7 +4,7 @@
 
 ## 现状
 
-**Phase 0 · M0 已跑通。** 技术栈 TypeScript（Node 22+），首个模型 DeepSeek。`hl` 可启动，能通过 read / write / edit / bash 完成文件任务；终端支持流式 markdown、工具卡片与状态行；15 个测试（含 CLI 端到端与 TUI 渲染）通过。
+**Phase 0 · M0 已跑通。** 技术栈 TypeScript（Node 22+），首个模型 DeepSeek。`hl` 可启动，能通过 read / write / edit / bash 完成文件任务；终端支持流式 markdown、语法高亮、长内容折叠与状态行；19 个测试（含 CLI 端到端、TUI 渲染与高亮）通过。
 
 ## 全局使用（像 pi 一样）
 
@@ -64,8 +64,11 @@ bash 默认开启；需要关闭时用 `hl --no-bash`。工作区由配置里的
 
 - 等待模型时显示 spinner 与耗时；收到内容后立即切换为流式输出
 - markdown 实时渲染：标题、列表、任务框、行内代码、代码块
+- 代码块按语言高亮：TS/JS、Python、Bash、Go、Rust、SQL、JSON、YAML、CSS、HTML、diff
+- 超过 10 行的代码块、多行工具输出自动折叠；`/expand` 渲染展开，`/raw` 看原文
 - 工具调用是一行卡片：`⏺ write  notes/plan.md  1.2kB`，结果以 `✓` / `✗` 回报
 - 每轮结束显示状态行：步数、工具次数、token 用量、总耗时
+- 输出统一两空格缩进，输入区上方有分隔线，`/` 直接回车或 Tab 查看命令
 
 | 命令 | 作用 |
 |---|---|
@@ -74,6 +77,8 @@ bash 默认开启；需要关闭时用 `hl --no-bash`。工作区由配置里的
 | `/model` | 当前模型 |
 | `/workspace` | 当前工作区 |
 | `/cost` | 本次会话 token 用量 |
+| `/expand [id]` | 展开折叠的代码或输出；`/expand list` 查看列表 |
+| `/raw [id|last]` | 查看原始内容，不做渲染；`last` 为上一轮回复 |
 | `/reset` | 清空会话上下文 |
 | `/clear` | 清屏并重绘横幅 |
 | `/exit` | 退出（也可 Ctrl+D） |

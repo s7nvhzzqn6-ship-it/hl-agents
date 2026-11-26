@@ -1,4 +1,5 @@
 import { sym, truncateVisible, ui, visibleWidth } from "../theme.ts";
+import { createHighlighter } from "./highlight.ts";
 
 type Tone = "bold" | "dim" | "italic" | "code" | "accent" | "link";
 
@@ -138,21 +139,39 @@ function renderLine(spans: Span[]): string {
     .join("");
 }
 
+export interface FoldedBlock {
+  lang: string;
+  content: string;
+  hiddenLines: number;
+  totalLines: number;
+}
+
+export type FoldHandler = (block: FoldedBlock) => number | null;
+
 export class MarkdownStream {
   private buffer = "";
   private inFence = false;
   private lastBlank = false;
   private wroteAnything = false;
+  private codeLang = "";
+  private codeLines: string[] = [];
+  private codeShown = 0;
+  private codeHidden = 0;
+  private highlighter: ((line: string) => string) | null = null;
+  private readonly foldAfter = 10;
 
   private readonly emit: (line: string) => void;
   private readonly columns: () => number;
+  private readonly onFold: FoldHandler | undefined;
 
   constructor(
     emit: (line: string) => void,
     columns: () => number = () => process.stdout.columns ?? 80,
+    onFold?: FoldHandler,
   ) {
     this.emit = emit;
     this.columns = columns;
+    this.onFold = onFold;
   }
 
   write(delta: string): void {
@@ -175,30 +194,38 @@ export class MarkdownStream {
 
   end(): void {
     this.flushLine();
-    if (this.inFence) {
-      this.inFence = false;
-      this.emit(ui.fence(`${sym.bottom}─`));
-    }
+    this.closeFence();
   }
 
   private render(raw: string): void {
     const fence = /^\s*```\s*([\w+-]*)\s*$/.exec(raw);
     if (fence) {
       if (this.inFence) {
-        this.inFence = false;
-        this.emit(ui.fence(`${sym.bottom}─`));
+        this.closeFence();
       } else {
         this.inFence = true;
         this.lastBlank = false;
-        const lang = fence[1] ?? "";
-        this.emit(ui.fence(`${sym.top}─ ${lang || "code"}`));
+        this.codeLang = fence[1] ?? "";
+        this.codeLines = [];
+        this.codeShown = 0;
+        this.codeHidden = 0;
+        this.highlighter = createHighlighter(this.codeLang);
+        this.emit(ui.fence(`${sym.top}─ ${this.codeLang || "code"}`));
       }
       return;
     }
 
     if (this.inFence) {
       this.lastBlank = false;
-      this.emit(ui.dim(`${sym.bar} `) + ui.code(truncateVisible(raw, Math.max(4, this.columns() - 6))));
+      this.codeLines.push(raw);
+      if (this.codeShown < this.foldAfter) {
+        this.codeShown += 1;
+        const clipped = truncateVisible(raw, Math.max(4, this.columns() - 6));
+        const rendered = this.highlighter ? this.highlighter(clipped) : ui.code(clipped);
+        this.emit(ui.dim(`${sym.bar} `) + rendered);
+      } else {
+        this.codeHidden += 1;
+      }
       return;
     }
 
@@ -253,6 +280,32 @@ export class MarkdownStream {
     }
 
     this.wrap(inlineSpans(raw), "", undefined);
+  }
+
+  private closeFence(): void {
+    if (!this.inFence) return;
+    this.inFence = false;
+
+    if (this.codeHidden > 0) {
+      const id = this.onFold?.({
+        lang: this.codeLang,
+        content: this.codeLines.join("\n"),
+        hiddenLines: this.codeHidden,
+        totalLines: this.codeLines.length,
+      });
+      const hint =
+        id === null || id === undefined
+          ? `… +${this.codeHidden} lines`
+          : `… +${this.codeHidden} lines · /expand ${id}`;
+      this.emit(ui.fence(`${sym.bar} `) + ui.dim(hint));
+    }
+
+    this.emit(ui.fence(`${sym.bottom}─`));
+    this.codeLang = "";
+    this.codeLines = [];
+    this.codeShown = 0;
+    this.codeHidden = 0;
+    this.highlighter = null;
   }
 
   private wrap(spans: Span[], prefix: string, prefixTone?: (text: string) => string): void {

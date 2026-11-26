@@ -21,6 +21,13 @@ export const ui = {
   err: (text: string) => paint("38;5;203", text),
   tool: (text: string) => paint("38;5;147", text),
   code: (text: string) => paint("38;5;180", text),
+  kw: (text: string) => paint("38;5;204", text),
+  str: (text: string) => paint("38;5;114", text),
+  num: (text: string) => paint("38;5;180", text),
+  com: (text: string) => paint("38;5;242", text),
+  fn: (text: string) => paint("38;5;117", text),
+  type: (text: string) => paint("38;5;111", text),
+  op: (text: string) => paint("38;5;245", text),
   muted: (text: string) => paint("38;5;245", text),
   fence: (text: string) => paint("38;5;240", text),
 };

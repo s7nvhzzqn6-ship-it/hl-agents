@@ -33,6 +33,6 @@ export function renderBanner(info: TerminalInfo): string {
     lines.push(`  ${ui.dim(key.padEnd(9))}  ${truncateVisible(value, width)}`);
   }
   lines.push("");
-  lines.push(`  ${ui.dim("/help 查看命令 · Ctrl+C 中断 · Ctrl+D 退出")}`);
+  lines.push(`  ${ui.dim("/ 查看命令 · Tab 补全 · Ctrl+C 中断 · Ctrl+D 退出")}`);
   return lines.join("\n");
 }
