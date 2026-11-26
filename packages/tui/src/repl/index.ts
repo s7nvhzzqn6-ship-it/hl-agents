@@ -1,7 +1,8 @@
-import { createInterface } from "node:readline";
 import type { RunEvent } from "@hl/agent-core";
 import { renderBanner } from "../components/banner.ts";
 import { Spinner } from "../components/spinner.ts";
+import { InputBox } from "../input/box.ts";
+import { foldScreenRow } from "../input/layout.ts";
 import { createHighlighter } from "../render/highlight.ts";
 import { MarkdownStream } from "../render/markdown.ts";
 import { sym, terminalColumns, truncateVisible, ui } from "../theme.ts";
@@ -13,7 +14,6 @@ export interface TerminalOptions {
   run: (input: string, signal: AbortSignal) => AsyncIterable<RunEvent>;
   reset: () => void;
   info: TerminalInfo;
-  prompt?: string;
 }
 
 type ToolCallInfo = Extract<RunEvent, { type: "tool_call" }>["call"];
@@ -43,59 +43,22 @@ const COMMANDS = [
 ];
 
 export async function startTerminal(options: TerminalOptions): Promise<void> {
-  const write = (text: string): void => {
-    process.stdout.write(text);
-  };
   const info = options.info;
   const session: SessionUsage = { turns: 0, inputTokens: 0, outputTokens: 0 };
+
   let lastReply = "";
-
-  write(renderBanner(info) + "\n");
-
-  const rl = createInterface({
-    input: process.stdin,
-    output: process.stdout,
-    prompt: options.prompt ?? `  ${sym.prompt} `,
-    terminal: true,
-    completer: completeCommand,
-  });
-
   let active: AbortController | null = null;
-  let lastInterrupt = 0;
   let interrupted = false;
+  let scrollLines = 0;
+  let nextExpandId = 1;
+  const expandables: Expandable[] = [];
+  const foldLines = new Map<number, number>();
 
-  const onSigint = (): void => {
-    if (active) {
-      interrupted = true;
-      active.abort();
-      return;
-    }
-    const now = Date.now();
-    if (now - lastInterrupt < 1500) {
-      rl.close();
-      return;
-    }
-    lastInterrupt = now;
-    write("\n" + ui.dim("  再按一次 Ctrl+C 退出") + "\n");
-    showPrompt(false);
+  const write = (text: string): void => {
+    process.stdout.write(text);
+    scrollLines += countLines(text);
   };
 
-  const pending: string[] = [];
-  let closed = false;
-  let notify: (() => void) | null = null;
-
-  rl.on("line", (line) => {
-    pending.push(line);
-    notify?.();
-  });
-  rl.on("close", () => {
-    closed = true;
-    notify?.();
-  });
-  rl.on("SIGINT", onSigint);
-
-  const expandables: Expandable[] = [];
-  let nextExpandId = 1;
   const addExpandable = (item: Omit<Expandable, "id">): number => {
     const id = nextExpandId;
     nextExpandId += 1;
@@ -104,179 +67,190 @@ export async function startTerminal(options: TerminalOptions): Promise<void> {
     return id;
   };
 
-  const showPrompt = (withRule = true): void => {
-    if (withRule) {
-      const width = Math.min(36, Math.max(12, terminalColumns() - 8));
-      write("\n  " + ui.fence("─".repeat(width)) + "\n");
-    }
-    rl.prompt();
+  const ctx: CommandContext = {
+    info,
+    session,
+    write,
+    reset: options.reset,
+    expandables,
+    addExpandable,
+    lastReply: () => lastReply,
   };
 
-  const nextLine = async (): Promise<string | null> => {
-    for (;;) {
-      if (pending.length > 0) return pending.shift() ?? null;
-      if (closed) return null;
-      await new Promise<void>((resolve) => {
-        notify = resolve;
-      });
-      notify = null;
+  const expandLatest = (): void => {
+    const item = expandables[expandables.length - 1];
+    if (!item) {
+      write("  " + ui.dim("没有可展开的内容") + "\n");
+      return;
     }
+    renderExpandable(item, ctx, false);
   };
 
-  showPrompt();
-
-  while (true) {
-    const raw = await nextLine();
-    if (raw === null) break;
-
-    const input = raw.trim();
-    if (!input) {
-      rl.prompt();
-      continue;
+  let editor: InputBox;
+  const handleMouse = (_x: number, y: number, boxTop: number): boolean => {
+    for (const [id, line] of foldLines) {
+      if (foldScreenRow(boxTop, scrollLines, line) !== y) continue;
+      const item = expandables.find((entry) => entry.id === id);
+      if (!item) continue;
+      renderExpandable(item, ctx, false);
+      return true;
     }
+    return false;
+  };
 
-    const action = handleCommand(input, {
-      info,
-      session,
-      write,
-      reset: options.reset,
-      expandables,
-      addExpandable,
-      lastReply: () => lastReply,
-    });
-    if (action === "exit") {
-      rl.close();
-      break;
-    }
-    if (action === "handled") {
-      showPrompt();
-      continue;
-    }
+  editor = new InputBox({
+    completer: completeCommands,
+    onExpand: expandLatest,
+    onMouse: (x, y, boxTop) => handleMouse(x, y, boxTop),
+    onInterrupt: () => {
+      if (active) {
+        interrupted = true;
+        active.abort();
+      }
+    },
+    onFreeze: (lines) => {
+      scrollLines += lines;
+    },
+  });
 
-    interrupted = false;
-    active = new AbortController();
-    const spinner = new Spinner();
-    const markdown = new MarkdownStream(
-      (line) => write("  " + line + "\n"),
-      terminalColumns,
-      (block) =>
-        addExpandable({
-          kind: "code",
-          title: block.lang || "code",
-          content: block.content,
-          lines: block.totalLines,
-        }),
-    );
-    const startedAt = Date.now();
-    let headerPrinted = false;
-    let steps = 0;
-    let tools = 0;
-    let replyText = "";
+  write(renderBanner(info) + "\n");
 
-    const printHeader = (): void => {
-      if (headerPrinted) return;
-      headerPrinted = true;
-      spinner.stop();
-      write("\n  " + ui.brand(`${sym.brand} hl`) + ui.dim(` · ${info.model}`) + "\n");
-    };
+  try {
+    while (true) {
+      const raw = await editor.readLine();
+      if (raw === null) break;
 
-    try {
-      for await (const event of options.run(input, active.signal)) {
-        switch (event.type) {
-          case "step":
-            steps = event.index;
-            spinner.start("thinking");
-            break;
-          case "text":
-            spinner.stop();
-            printHeader();
-            replyText += event.delta;
-            markdown.write(event.delta);
-            break;
-          case "thinking":
-            break;
-          case "tool_call":
-            spinner.stop();
-            printHeader();
-            markdown.flushLine();
-            tools += 1;
-            write(toolCallLine(event.call) + "\n");
-            spinner.start(`running ${event.call.name}`);
-            break;
-          case "tool_result": {
-            spinner.stop();
-            if (!interrupted) {
-              const content = event.result.content;
-              const lines = content.trimEnd().split("\n");
-              let hint = "";
-              if (lines.length > 1) {
-                const id = addExpandable({
-                  kind: isMarkdownRead(event.call) ? "markdown" : "text",
-                  title: `${event.call.name} · ${summarize(event.call)}`.trim(),
-                  content,
-                  lines: lines.length,
-                });
-                const hidden = lines.length - 1;
-                hint = `  (+${hidden} line${hidden === 1 ? "" : "s"} · /expand ${id})`;
-              }
-              write(toolResultLine(event.result, hint) + "\n");
-            }
-            break;
-          }
-          case "done": {
-            spinner.stop();
-            markdown.end();
-            printHeader();
-            if (event.usage) {
-              session.inputTokens += event.usage.inputTokens;
-              session.outputTokens += event.usage.outputTokens;
-            }
-            if (replyText.trim()) lastReply = replyText;
-            session.turns += 1;
-            write(
-              "\n" +
-                footer(steps, tools, event.usage, Date.now() - startedAt, event.stopReason) +
-                "\n",
-            );
-            break;
-          }
-          case "error": {
-            spinner.stop();
-            markdown.end();
-            if (event.code === "ABORTED" || interrupted) {
-              const elapsed = ((Date.now() - startedAt) / 1000).toFixed(1);
-              write("\n" + ui.warn(`  ${sym.cancelled} 已中断 · ${elapsed}s`) + "\n");
-            } else {
+      const input = raw.trim();
+      if (!input) continue;
+
+      const action = handleCommand(input, ctx);
+      if (action === "exit") break;
+      if (action === "handled") continue;
+
+      interrupted = false;
+      active = new AbortController();
+      const spinner = new Spinner();
+      const markdown = new MarkdownStream(
+        (line) => {
+          const hint = /… \+\d+ lines · \/expand (\d+)/.exec(line);
+          if (hint) foldLines.set(Number(hint[1]), scrollLines);
+          write("  " + line + "\n");
+        },
+        terminalColumns,
+        (block) =>
+          addExpandable({
+            kind: "code",
+            title: block.lang || "code",
+            content: block.content,
+            lines: block.totalLines,
+          }),
+      );
+      const startedAt = Date.now();
+      let headerPrinted = false;
+      let steps = 0;
+      let tools = 0;
+      let replyText = "";
+
+      const printHeader = (): void => {
+        if (headerPrinted) return;
+        headerPrinted = true;
+        spinner.stop();
+        write("\n  " + ui.brand(`${sym.brand} hl`) + ui.dim(` · ${info.model}`) + "\n");
+      };
+
+      try {
+        for await (const event of options.run(input, active.signal)) {
+          switch (event.type) {
+            case "step":
+              steps = event.index;
+              spinner.start("thinking");
+              break;
+            case "text":
+              spinner.stop();
               printHeader();
-              write("\n" + ui.err(`  ${sym.fail} ${event.message}`) + "\n");
-              const hint = errorHint(event.code);
-              if (hint) write(hint + "\n");
+              replyText += event.delta;
+              markdown.write(event.delta);
+              break;
+            case "thinking":
+              break;
+            case "tool_call":
+              spinner.stop();
+              printHeader();
+              markdown.flushLine();
+              tools += 1;
+              write(toolCallLine(event.call) + "\n");
+              spinner.start(`running ${event.call.name}`);
+              break;
+            case "tool_result": {
+              spinner.stop();
+              if (!interrupted) {
+                const content = event.result.content;
+                const lines = content.trimEnd().split("\n");
+                let hint = "";
+                if (lines.length > 1) {
+                  const id = addExpandable({
+                    kind: isMarkdownRead(event.call) ? "markdown" : "text",
+                    title: `${event.call.name} · ${summarize(event.call)}`.trim(),
+                    content,
+                    lines: lines.length,
+                  });
+                  const hidden = lines.length - 1;
+                  hint = `  (+${hidden} line${hidden === 1 ? "" : "s"} · /expand ${id})`;
+                  foldLines.set(id, scrollLines);
+                }
+                write(toolResultLine(event.result, hint) + "\n");
+              }
+              break;
             }
-            break;
+            case "done": {
+              spinner.stop();
+              markdown.end();
+              printHeader();
+              if (event.usage) {
+                session.inputTokens += event.usage.inputTokens;
+                session.outputTokens += event.usage.outputTokens;
+              }
+              if (replyText.trim()) lastReply = replyText;
+              session.turns += 1;
+              write(
+                "\n" +
+                  footer(steps, tools, event.usage, Date.now() - startedAt, event.stopReason) +
+                  "\n",
+              );
+              break;
+            }
+            case "error": {
+              spinner.stop();
+              markdown.end();
+              if (event.code === "ABORTED" || interrupted) {
+                const elapsed = ((Date.now() - startedAt) / 1000).toFixed(1);
+                write("\n" + ui.warn(`  ${sym.cancelled} 已中断 · ${elapsed}s`) + "\n");
+              } else {
+                printHeader();
+                write("\n" + ui.err(`  ${sym.fail} ${event.message}`) + "\n");
+                const hint = errorHint(event.code);
+                if (hint) write(hint + "\n");
+              }
+              break;
+            }
           }
         }
+      } catch (error) {
+        spinner.stop();
+        markdown.end();
+        write(
+          "\n" +
+            ui.err(`  ${sym.fail} ${error instanceof Error ? error.message : String(error)}`) +
+            "\n",
+        );
+      } finally {
+        spinner.stop();
+        active = null;
       }
-    } catch (error) {
-      spinner.stop();
-      markdown.end();
-      write(
-        "\n" +
-          ui.err(`  ${sym.fail} ${error instanceof Error ? error.message : String(error)}`) +
-          "\n",
-      );
-    } finally {
-      spinner.stop();
-      active = null;
     }
-
-    showPrompt();
+  } finally {
+    editor.dispose();
   }
-
-  rl.off("SIGINT", onSigint);
-  rl.close();
-  write("\n");
-  process.stdin.pause();
-  (process.stdin as NodeJS.ReadStream & { unref?: () => void }).unref?.();
 }
 
 interface CommandContext {
@@ -287,6 +261,10 @@ interface CommandContext {
   expandables: Expandable[];
   addExpandable: (item: Omit<Expandable, "id">) => number;
   lastReply: () => string;
+}
+
+function countLines(text: string): number {
+  return (text.match(/\n/g) ?? []).length;
 }
 
 function handleCommand(
@@ -339,10 +317,9 @@ function handleCommand(
   }
 }
 
-function completeCommand(line: string): [string[], string] {
-  if (!line.startsWith("/") || line.includes(" ")) return [[], line];
-  const hits = COMMANDS.filter((command) => command.startsWith(line.trim()));
-  return [hits.length > 0 ? hits : COMMANDS, line];
+function completeCommands(line: string): string[] {
+  if (!line.startsWith("/") || line.includes(" ")) return [];
+  return COMMANDS.filter((command) => command.startsWith(line.trim()));
 }
 
 function helpText(): string {
@@ -362,6 +339,8 @@ function helpText(): string {
   for (const [name, desc] of rows) {
     lines.push(`  ${ui.accent(name.padEnd(14))} ${ui.dim(desc)}`);
   }
+  lines.push("");
+  lines.push("  " + ui.dim("折叠行可直接鼠标点击展开；Shift+拖选复制；Ctrl+O 展开最近一项"));
   lines.push("");
   return lines.join("\n");
 }

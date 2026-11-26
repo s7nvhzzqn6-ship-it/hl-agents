@@ -37,7 +37,6 @@ const ASCII = process.env.HL_ASCII === "1";
 export const sym = ASCII
   ? {
       brand: "*",
-      prompt: ">",
       tool: "o",
       ok: "+",
       fail: "x",
@@ -49,10 +48,10 @@ export const sym = ASCII
       unchecked: "[ ]",
       cancelled: "!",
       heading: "#",
+      input: ">",
     }
   : {
       brand: "◆",
-      prompt: "›",
       tool: "⏺",
       ok: "✓",
       fail: "✗",
@@ -64,7 +63,12 @@ export const sym = ASCII
       unchecked: "☐",
       cancelled: "⊘",
       heading: "▌",
+      input: "❯",
     };
+
+export const box = ASCII
+  ? { tl: "+", tr: "+", bl: "+", br: "+", h: "-", v: "|" }
+  : { tl: "╭", tr: "╮", bl: "╰", br: "╯", h: "─", v: "│" };
 
 export function stripAnsi(text: string): string {
   return text.replace(ANSI_PATTERN, "");

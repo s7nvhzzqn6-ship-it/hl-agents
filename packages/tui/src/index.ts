@@ -1,4 +1,7 @@
 export { startTerminal } from "./repl/index.ts";
+export { InputBox } from "./input/box.ts";
+export type { InputBoxOptions } from "./input/box.ts";
+export { foldScreenRow, layoutInput } from "./input/layout.ts";
 export type { SessionUsage, TerminalInfo, TerminalOptions, TerminalToolInfo } from "./repl/index.ts";
 export { MarkdownStream } from "./render/markdown.ts";
 export { createHighlighter, tokenizeLine } from "./render/highlight.ts";

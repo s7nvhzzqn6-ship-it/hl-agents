@@ -1,6 +1,14 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { MarkdownStream, renderBanner, stripAnsi, tokenizeLine, visibleWidth } from "@hl/tui";
+import {
+  foldScreenRow,
+  layoutInput,
+  MarkdownStream,
+  renderBanner,
+  stripAnsi,
+  tokenizeLine,
+  visibleWidth,
+} from "@hl/tui";
 
 function collect(width = 40) {
   const lines: string[] = [];
@@ -138,4 +146,26 @@ test("tui highlight: bash variables and rust lifetimes", () => {
   const rust = tokenizeLine("fn foo<'a>(x: &'a str) {}", "rust");
   assert.equal(rust.find((token) => token.text === "'a")?.kind, "type");
   assert.equal(rust.find((token) => token.text === "fn")?.kind, "kw");
+});
+
+test("tui input layout: wraps CJK and tracks cursor", () => {
+  const chars = ["你", "好", "a"];
+  const layout = layoutInput(chars, 3, 4);
+  assert.deepEqual(layout.lines.map((line) => line.text), ["你好", "a"]);
+  assert.equal(layout.cursorLine, 1);
+  assert.equal(layout.cursorOffset, 1);
+
+  const middle = layoutInput(chars, 2, 4);
+  assert.equal(middle.cursorLine, 0);
+  assert.equal(middle.cursorOffset, 2);
+});
+
+test("tui input layout: newlines and fold row", () => {
+  const chars = ["a", "\n", "b"];
+  const layout = layoutInput(chars, 3, 10);
+  assert.deepEqual(layout.lines.map((line) => line.text), ["a", "b"]);
+  assert.equal(layout.cursorLine, 1);
+  assert.equal(layout.cursorOffset, 1);
+
+  assert.equal(foldScreenRow(31, 15, 10), 27);
 });
