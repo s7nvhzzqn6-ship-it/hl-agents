@@ -169,3 +169,25 @@ test("tui input layout: newlines and fold row", () => {
 
   assert.equal(foldScreenRow(31, 15, 10), 27);
 });
+
+test("tui markdown: foldAfter can be disabled for preview panels", () => {
+  const lines: string[] = [];
+  let folded = false;
+  const stream = new MarkdownStream(
+    (line) => lines.push(line),
+    () => 80,
+    () => {
+      folded = true;
+      return 1;
+    },
+    Number.POSITIVE_INFINITY,
+  );
+
+  const code = Array.from({ length: 15 }, (_, index) => `const v${index} = ${index};`).join("\n");
+  stream.write("\`\`\`ts\n" + code + "\n\`\`\`\n");
+  stream.end();
+
+  assert.equal(folded, false);
+  assert.ok(lines.map(stripAnsi).some((line) => line.includes("const v14")));
+  assert.ok(!lines.some((line) => line.includes("/expand")));
+});

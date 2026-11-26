@@ -1,10 +1,10 @@
-import { box, sym, terminalColumns, truncateVisible, ui, visibleWidth } from "../theme.ts";
+import { ruleChar, sym, terminalColumns, truncateVisible, ui, visibleWidth } from "../theme.ts";
 import { layoutInput } from "./layout.ts";
 
 export interface InputBoxOptions {
   completer: (line: string) => string[];
-  onExpand: () => void;
-  onMouse?: (x: number, y: number, boxTop: number) => boolean;
+  onExpand: () => string[] | null;
+  onMouse?: (x: number, y: number, liveTop: number) => string[] | null;
   onInterrupt: () => void;
   onFreeze?: (lines: number) => void;
 }
@@ -21,7 +21,7 @@ export class InputBox {
   private pending = "";
   private lastHeight = 0;
   private cursorRow = 1;
-  private cursorCol = 7;
+  private cursorCol = 5;
   private history: string[] = [];
   private historyIndex = -1;
   private draft = "";
@@ -29,6 +29,8 @@ export class InputBox {
   private notice = "";
   private lastCtrlC = 0;
   private screenCursorRow = -1;
+  private panelLines: string[] = [];
+  private mouseOn = false;
 
   constructor(options: InputBoxOptions) {
     this.options = options;
@@ -40,7 +42,7 @@ export class InputBox {
     process.stdin.setEncoding("utf8");
     process.stdin.on("data", this.handleData);
     process.stdout.on("resize", this.handleResize);
-    process.stdout.write("\x1b[?2004h\x1b[?1000h\x1b[?1006h");
+    process.stdout.write("\x1b[?2004h");
   }
 
   readLine(): Promise<string | null> {
@@ -50,6 +52,7 @@ export class InputBox {
     this.draft = "";
     this.completionHint = "";
     this.notice = "";
+    this.panelLines = [];
     this.active = true;
     this.render();
     return new Promise<string | null>((resolve) => {
@@ -57,7 +60,17 @@ export class InputBox {
     });
   }
 
-  boxTopRow(): number {
+  setMouse(enabled: boolean): void {
+    this.mouseOn = enabled;
+    process.stdout.write(enabled ? "\x1b[?1000h\x1b[?1006h" : "\x1b[?1006l\x1b[?1000l");
+    if (this.active) this.render();
+  }
+
+  isMouseEnabled(): boolean {
+    return this.mouseOn;
+  }
+
+  liveTopRow(): number {
     if (!this.active || this.lastHeight === 0) return 0;
     if (this.screenCursorRow >= 0) {
       return Math.max(0, this.screenCursorRow - this.cursorRow);
@@ -69,6 +82,7 @@ export class InputBox {
   dispose(): void {
     if (this.active) this.clear();
     this.active = false;
+    this.mouseOn = false;
     process.stdout.write("\x1b[?25h\x1b[?1006l\x1b[?1000l\x1b[?2004l");
     process.stdin.off("data", this.handleData);
     process.stdout.off("resize", this.handleResize);
@@ -123,7 +137,24 @@ export class InputBox {
         const button = Number(mouse[1]);
         const x = Number(mouse[2]);
         const y = Number(mouse[3]);
-        if (button === 0 && mouse[4] === "M") this.handleMouse(x, y);
+        if (button === 64 || button === 65) {
+          if (this.mouseOn) {
+            this.mouseOn = false;
+            process.stdout.write("\x1b[?1006l\x1b[?1000l");
+            if (this.active) {
+              this.notice = "滚轮已恢复；鼠标点击已关闭（/mouse on 重新开启）";
+              this.render();
+              setTimeout(() => {
+                if (this.notice.startsWith("滚轮已恢复")) {
+                  this.notice = "";
+                  if (this.active) this.render();
+                }
+              }, 2000).unref?.();
+            }
+          }
+        } else if (button === 0 && mouse[4] === "M" && this.mouseOn) {
+          this.handleMouse(x, y);
+        }
         return mouse[0].length;
       }
 
@@ -225,6 +256,7 @@ export class InputBox {
     }
     if (code === 12) {
       if (!this.active) return 1;
+      this.panelLines = [];
       process.stdout.write("\x1b[2J\x1b[3J\x1b[H");
       this.lastHeight = 0;
       this.cursorRow = 0;
@@ -324,6 +356,7 @@ export class InputBox {
       this.history.push(value);
       if (this.history.length > 100) this.history.shift();
     }
+    this.panelLines = [];
     this.active = false;
     this.freeze();
     const resolve = this.resolveLine;
@@ -371,25 +404,43 @@ export class InputBox {
 
   private ctrlO(): void {
     if (!this.active) return;
-    this.runExternal(this.options.onExpand);
+    if (this.panelLines.length > 0) {
+      this.panelLines = [];
+      this.notice = "";
+      this.render();
+      return;
+    }
+    const lines = this.options.onExpand();
+    if (!lines || lines.length === 0) {
+      this.notice = "没有可展开的内容";
+      this.render();
+      setTimeout(() => {
+        if (this.notice === "没有可展开的内容") {
+          this.notice = "";
+          if (this.active) this.render();
+        }
+      }, 1200).unref?.();
+      return;
+    }
+    this.panelLines = lines;
+    this.notice = "";
+    this.render();
   }
 
   private handleMouse(x: number, y: number): void {
     if (!this.active) return;
-    const boxTop = this.boxTopRow();
-    this.clear();
-    this.options.onMouse?.(x, y, boxTop);
-    this.render();
-  }
-
-  private runExternal(action: () => void): void {
-    this.clear();
-    action();
-    this.render();
+    const liveTop = this.liveTopRow();
+    const lines = this.options.onMouse?.(x, y, liveTop) ?? null;
+    if (lines && lines.length > 0) {
+      this.panelLines = lines;
+      this.notice = "";
+      this.render();
+    }
   }
 
   private cancel(): void {
     this.active = false;
+    this.panelLines = [];
     this.clear();
     process.stdout.write("\x1b[?25h");
     const resolve = this.resolveLine;
@@ -443,10 +494,9 @@ export class InputBox {
   } {
     const columns = terminalColumns();
     const rows = process.stdout.rows && process.stdout.rows >= 8 ? process.stdout.rows : 24;
-    const boxWidth = Math.max(24, Math.min(columns - 4, 100));
-    const inner = boxWidth - 4;
-    const layout = layoutInput(this.chars, this.cursor, Math.max(1, inner - 2));
-    const maxContent = Math.max(3, rows - 6);
+    const ruleWidth = Math.max(20, columns - 4);
+    const layout = layoutInput(this.chars, this.cursor, Math.max(1, ruleWidth - 2));
+    const maxContent = Math.max(3, rows - 8);
 
     let start = 0;
     let visible = layout.lines;
@@ -468,52 +518,79 @@ export class InputBox {
     }
 
     const content: string[] = [];
-    let row = 1;
     let cursorRow = 1;
-    let cursorCol = 7;
+    let cursorCol = 5;
 
     const empty = this.chars.length === 0 && layout.lines.length === 1;
     const placeholder = ui.dim("输入消息，/ 查看命令");
 
     if (prefixEllipsis) {
-      content.push(
-        `  ${ui.fence(box.v)} ${ui.dim("…")}${" ".repeat(Math.max(0, inner - 1))} ${ui.fence(box.v)}`,
-      );
-      row += 1;
+      content.push("  " + ui.dim("…"));
     }
 
     visible.forEach((line, index) => {
       const first = start + index === 0;
       const prefix = first ? `${ui.brand(sym.input)} ` : "  ";
       const text = empty ? placeholder : line.text;
-      const width = visibleWidth(text);
-      const padding = " ".repeat(Math.max(0, inner - 2 - width));
-      content.push(`  ${ui.fence(box.v)} ${prefix}${text}${padding} ${ui.fence(box.v)}`);
+      content.push("  " + prefix + text);
 
       if (showCursor && index === layout.cursorLine - start) {
-        cursorRow = row;
+        cursorRow = content.length;
         const before = line.text.slice(0, layout.cursorOffset);
-        cursorCol = Math.min(columns, 7 + visibleWidth(before));
+        cursorCol = Math.min(columns, 5 + visibleWidth(before));
       }
-      row += 1;
     });
 
     if (suffixEllipsis) {
-      content.push(
-        `  ${ui.fence(box.v)} ${ui.dim("…")}${" ".repeat(Math.max(0, inner - 1))} ${ui.fence(box.v)}`,
+      content.push("  " + ui.dim("…"));
+    }
+
+    let panel = this.panelLines;
+    let hiddenPanel = 0;
+    if (panel.length > 0) {
+      const panelLimit = Math.max(0, rows - 7 - content.length);
+      if (panel.length > panelLimit) {
+        hiddenPanel = panel.length - panelLimit;
+        panel = panel.slice(0, panelLimit);
+      }
+    }
+
+    const panelId = /#(\d+)/.exec(this.panelLines[0] ?? "")?.[1];
+    const panelBlock: string[] = [];
+    panelBlock.push(...panel);
+    if (hiddenPanel > 0) {
+      panelBlock.push(
+        "  " +
+          ui.dim(
+            panelId
+              ? `… +${hiddenPanel} lines · /expand ${panelId} 查看全部`
+              : `… +${hiddenPanel} lines · /expand 查看全部`,
+          ),
+      );
+    }
+    if (panel.length > 0) {
+      panelBlock.push(
+        "  " +
+          ui.dim(
+            this.mouseOn
+              ? "Ctrl+O 收起 · 点击其他折叠行切换"
+              : "Ctrl+O 收起 · /mouse on 开启点击",
+          ),
       );
     }
 
-    const top = `  ${ui.fence(box.tl + box.h.repeat(boxWidth - 2) + box.tr)}`;
-    const bottom = `  ${ui.fence(box.bl + box.h.repeat(boxWidth - 2) + box.br)}`;
+    const topRule = "  " + ui.fence(ruleChar.repeat(ruleWidth));
+    const bottomRule = topRule;
     const hint =
       this.notice ||
       this.completionHint ||
-      "? / 查看命令 · Tab 补全 · Ctrl+O 展开 · Ctrl+C 中断";
+      `? / 查看命令 · Tab 补全 · Ctrl+O 预览折叠 · ${this.mouseOn ? "/mouse off 恢复滚轮" : "/mouse on 开启点击"}`;
     const hintLine = "  " + ui.dim(truncateVisible(hint, Math.max(10, columns - 4)));
 
+    cursorRow += panelBlock.length;
+
     return {
-      lines: [top, ...content, bottom, hintLine],
+      lines: [...panelBlock, topRule, ...content, bottomRule, hintLine],
       cursorRow,
       cursorCol,
     };

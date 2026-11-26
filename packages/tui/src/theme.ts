@@ -63,12 +63,10 @@ export const sym = ASCII
       unchecked: "☐",
       cancelled: "⊘",
       heading: "▌",
-      input: "❯",
+      input: ">",
     };
 
-export const box = ASCII
-  ? { tl: "+", tr: "+", bl: "+", br: "+", h: "-", v: "|" }
-  : { tl: "╭", tr: "╮", bl: "╰", br: "╯", h: "─", v: "│" };
+export const ruleChar = ASCII ? "-" : "─";
 
 export function stripAnsi(text: string): string {
   return text.replace(ANSI_PATTERN, "");

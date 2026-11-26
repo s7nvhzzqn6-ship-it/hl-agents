@@ -39,6 +39,7 @@ const COMMANDS = [
   "/clear",
   "/expand",
   "/raw",
+  "/mouse",
   "/exit",
 ];
 
@@ -67,6 +68,7 @@ export async function startTerminal(options: TerminalOptions): Promise<void> {
     return id;
   };
 
+  let editor: InputBox;
   const ctx: CommandContext = {
     info,
     session,
@@ -75,33 +77,29 @@ export async function startTerminal(options: TerminalOptions): Promise<void> {
     expandables,
     addExpandable,
     lastReply: () => lastReply,
+    setMouse: (enabled) => editor.setMouse(enabled),
+    mouseEnabled: () => editor.isMouseEnabled(),
   };
 
-  const expandLatest = (): void => {
+  const expandLatest = (): string[] | null => {
     const item = expandables[expandables.length - 1];
-    if (!item) {
-      write("  " + ui.dim("没有可展开的内容") + "\n");
-      return;
-    }
-    renderExpandable(item, ctx, false);
+    return item ? expandableLines(item, false) : null;
   };
 
-  let editor: InputBox;
-  const handleMouse = (_x: number, y: number, boxTop: number): boolean => {
+  const handleMouse = (_x: number, y: number, liveTop: number): string[] | null => {
     for (const [id, line] of foldLines) {
-      if (foldScreenRow(boxTop, scrollLines, line) !== y) continue;
+      if (foldScreenRow(liveTop, scrollLines, line) !== y) continue;
       const item = expandables.find((entry) => entry.id === id);
       if (!item) continue;
-      renderExpandable(item, ctx, false);
-      return true;
+      return expandableLines(item, false);
     }
-    return false;
+    return null;
   };
 
   editor = new InputBox({
     completer: completeCommands,
     onExpand: expandLatest,
-    onMouse: (x, y, boxTop) => handleMouse(x, y, boxTop),
+    onMouse: handleMouse,
     onInterrupt: () => {
       if (active) {
         interrupted = true;
@@ -261,6 +259,8 @@ interface CommandContext {
   expandables: Expandable[];
   addExpandable: (item: Omit<Expandable, "id">) => number;
   lastReply: () => string;
+  setMouse: (enabled: boolean) => void;
+  mouseEnabled: () => boolean;
 }
 
 function countLines(text: string): number {
@@ -288,6 +288,18 @@ function handleCommand(
     case "/raw":
       expandCommand(ctx, argument, true);
       return "handled";
+    case "/mouse": {
+      const on = argument === "on" ? true : argument === "off" ? false : !ctx.mouseEnabled();
+      ctx.setMouse(on);
+      ctx.write(
+        "  " +
+          (on
+            ? ui.warn("鼠标点击已开启；滚轮和拖选会被捕获，Shift+拖选可复制；滚轮会自动关闭点击")
+            : ui.dim("鼠标点击已关闭；滚轮与拖选恢复正常")) +
+          "\n",
+      );
+      return "handled";
+    }
     case "/tools":
       ctx.write(toolsText(ctx.info));
       return "handled";
@@ -331,6 +343,7 @@ function helpText(): string {
     ["/cost", "查看本次会话 token 用量"],
     ["/expand [id]", "展开折叠内容（list 查看列表）"],
     ["/raw [id|last]", "查看原始内容；last 为上一轮回复"],
+    ["/mouse [on|off]", "开关鼠标点击折叠（默认关闭，滚轮优先）"],
     ["/reset", "清空会话上下文"],
     ["/clear", "清屏并重新显示横幅"],
     ["/exit", "退出（也可 Ctrl+D）"],
@@ -340,7 +353,9 @@ function helpText(): string {
     lines.push(`  ${ui.accent(name.padEnd(14))} ${ui.dim(desc)}`);
   }
   lines.push("");
-  lines.push("  " + ui.dim("折叠行可直接鼠标点击展开；Shift+拖选复制；Ctrl+O 展开最近一项"));
+  lines.push(
+    "  " + ui.dim("Ctrl+O 开关预览面板；鼠标点击折叠需 /mouse on；Shift+拖选复制"),
+  );
   lines.push("");
   return lines.join("\n");
 }
@@ -489,45 +504,47 @@ function listExpandables(ctx: CommandContext): void {
   ctx.write(lines.join("\n"));
 }
 
-function renderExpandable(item: Expandable, ctx: CommandContext, raw: boolean): void {
-  ctx.write(
-    "\n  " +
-      ui.dim(`${raw ? "raw" : "expand"} #${item.id} · ${item.kind} · ${item.lines} lines`) +
-      "\n\n",
-  );
+function expandableLines(item: Expandable, raw: boolean): string[] {
+  const lines: string[] = [
+    "  " + ui.dim(`${raw ? "raw" : "expand"} #${item.id} · ${item.kind} · ${item.lines} lines`),
+    "",
+  ];
+  const room = Math.max(12, terminalColumns() - 6);
 
   if (raw || item.kind === "text") {
     for (const line of item.content.replace(/\n$/, "").split("\n")) {
-      ctx.write("    " + line + "\n");
+      lines.push("    " + truncateVisible(line, room));
     }
-    ctx.write("\n");
-    return;
+    return lines;
   }
 
   if (item.kind === "markdown") {
     const stream = new MarkdownStream(
-      (line) => ctx.write("  " + line + "\n"),
+      (line) => lines.push("  " + line),
       terminalColumns,
-      (block) =>
-        ctx.addExpandable({
-          kind: "code",
-          title: block.lang || "code",
-          content: block.content,
-          lines: block.totalLines,
-        }),
+      undefined,
+      Number.POSITIVE_INFINITY,
     );
     stream.write(item.content.endsWith("\n") ? item.content : item.content + "\n");
     stream.end();
-    ctx.write("\n");
-    return;
+    return lines;
   }
 
   const highlight = createHighlighter(item.title);
-  ctx.write("  " + ui.fence(`${sym.top}─ ${item.title || "code"}`) + "\n");
+  lines.push("  " + ui.fence(`${sym.top}─ ${item.title || "code"}`));
   for (const line of item.content.replace(/\n$/, "").split("\n")) {
-    ctx.write("  " + ui.dim(`${sym.bar} `) + highlight(line) + "\n");
+    lines.push("  " + ui.dim(`${sym.bar} `) + highlight(truncateVisible(line, room)));
   }
-  ctx.write("  " + ui.fence(`${sym.bottom}─`) + "\n\n");
+  lines.push("  " + ui.fence(`${sym.bottom}─`));
+  return lines;
+}
+
+function renderExpandable(item: Expandable, ctx: CommandContext, raw: boolean): void {
+  ctx.write("\n");
+  for (const line of expandableLines(item, raw)) {
+    ctx.write(line + "\n");
+  }
+  ctx.write("\n");
 }
 
 function footer(

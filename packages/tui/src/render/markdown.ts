@@ -158,7 +158,7 @@ export class MarkdownStream {
   private codeShown = 0;
   private codeHidden = 0;
   private highlighter: ((line: string) => string) | null = null;
-  private readonly foldAfter = 10;
+  private readonly foldAfter: number;
 
   private readonly emit: (line: string) => void;
   private readonly columns: () => number;
@@ -168,10 +168,12 @@ export class MarkdownStream {
     emit: (line: string) => void,
     columns: () => number = () => process.stdout.columns ?? 80,
     onFold?: FoldHandler,
+    foldAfter = 10,
   ) {
     this.emit = emit;
     this.columns = columns;
     this.onFold = onFold;
+    this.foldAfter = foldAfter;
   }
 
   write(delta: string): void {

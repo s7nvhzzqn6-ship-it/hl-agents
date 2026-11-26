@@ -318,7 +318,8 @@ workspace 不能是 /、$HOME；workspace 内的 .hl/config.yaml 若含 api_key 
 
 - **原因**：M0 是纯 Node + ESM，引入 React 系渲染或终端框架会显著增加依赖与启动成本；流式输出只需要行级控制，不需要整屏 diff。
 - **实现**：内置小型词法高亮器（TS/JS、Python、Bash、Go、Rust、SQL、JSON、YAML、CSS、HTML、diff），不引入 highlight.js；代码块超过 10 行、工具输出多行时折叠，/expand 渲染、/raw 原文。
-- **输入框**：自实现行编辑器与边框渲染，支持多行、历史、Tab 补全、Ctrl+O 与鼠标点击折叠；用 DSR 查询光标行定位可点击区域。鼠标跟踪会占用拖选，复制需 Shift+拖选。
+- **输入框**：自实现行编辑器与横线输入区，支持多行、历史、Tab 补全；Ctrl+O 在输入框上方开关预览面板，不写入滚动区，避免反复刷屏；用 DSR 查询光标行定位可点击的折叠行。
+- **鼠标**：默认不开启，保证滚轮滚动与拖选正常；`/mouse on` 才捕获点击，滚轮事件会立即关闭鼠标模式并提示；Shift+拖选始终可复制。
 - **代价**：需要自己处理 ANSI、CJK 宽度与降级；高亮是词法级，不做语义分析；复杂布局（多面板、全屏 diff）仍留给后续的差分渲染。
 - **影响**：tui/render 与 tui/components 成为 M0 交付的一部分；NO_COLOR / HL_ASCII 可降级。
 
