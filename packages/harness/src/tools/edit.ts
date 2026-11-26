@@ -5,7 +5,9 @@ import { atomicWrite, PathFailure, resolveWorkspacePath } from "./paths.ts";
 
 const MAX_EDIT_BYTES = 1024 * 1024;
 
-export function createEditTool(): Tool {
+export function createEditTool(
+  options: { extraRoots?: string[] } = {},
+): Tool {
   return {
     name: "edit",
     description: "Replace an exact string in a file inside the workspace. The old string must be unique unless replace_all is true.",
@@ -30,7 +32,10 @@ export function createEditTool(): Tool {
         const newString = requiredString(input, "new_string");
         if (!oldString) return fail("INVALID_ARGS", "old_string must not be empty");
         const replaceAll = optionalBoolean(input, "replace_all") ?? false;
-        const target = await resolveWorkspacePath(ctx.workspace, file, { forWrite: true });
+        const target = await resolveWorkspacePath(ctx.workspace, file, {
+          forWrite: true,
+          extraRoots: options.extraRoots,
+        });
 
         const info = await stat(target.absolute);
         if (info.size > MAX_EDIT_BYTES) {

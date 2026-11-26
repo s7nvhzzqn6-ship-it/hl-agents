@@ -10,7 +10,16 @@ export interface HarnessOptions {
   allowBash: boolean;
   surface?: "cli" | "web";
   logger?: (event: Record<string, unknown>) => void;
+  /** Bot 人格（SOUL.md 内容）；注入 system prompt */
+  persona?: string;
+  /** Bot 核心记忆（MEMORY.md 内容）+ 文件路径；Bot 通过文件工具自行维护 */
+  memory?: { content: string; path: string };
+  /** 宿主层注入的额外工具（如 web 的管理工具） */
+  extraTools?: import("@hl/agent-core").Tool[];
 }
+
+const MAX_PERSONA_CHARS = 8_000;
+const MAX_MEMORY_CHARS = 4_000;
 
 export interface Harness {
   runtime: AgentRuntime;
@@ -20,10 +29,17 @@ export interface Harness {
 
 export function createHarness(options: HarnessOptions): Harness {
   const registry = new ToolRegistry();
-  registry.register(createReadTool());
-  registry.register(createWriteTool());
-  registry.register(createEditTool());
+  // Bot 记忆目录显式授权为文件工具的额外可写根
+  const extraRoots = options.memory
+    ? [options.memory.path.slice(0, options.memory.path.lastIndexOf("/"))]
+    : [];
+  registry.register(createReadTool({ extraRoots }));
+  registry.register(createWriteTool({ extraRoots }));
+  registry.register(createEditTool({ extraRoots }));
   registry.register(createBashTool({ allowed: options.allowBash }));
+  for (const tool of options.extraTools ?? []) {
+    registry.register(tool);
+  }
 
   const systemPrompt = [
     options.surface === "web"
@@ -34,23 +50,41 @@ export function createHarness(options: HarnessOptions): Harness {
     "read before edit; edit requires a unique old_string.",
     "Keep replies concise. After tool results, continue until the task is complete.",
     "Never claim success without checking the result.",
-  ].join("\n");
+  ];
+  if (options.persona?.trim()) {
+    systemPrompt.push(
+      "",
+      "## 你的人格（SOUL.md）",
+      options.persona.trim().slice(0, MAX_PERSONA_CHARS),
+    );
+  }
+  if (options.memory?.content?.trim()) {
+    systemPrompt.push(
+      "",
+      "## 你的核心记忆（MEMORY.md）",
+      "下面是你长期记忆的当前内容。需要更新记忆时，直接编辑这个文件：" +
+        options.memory.path,
+      options.memory.content.trim().slice(0, MAX_MEMORY_CHARS),
+    );
+  }
 
   const runtime = new AgentRuntime({
     provider: options.provider,
     model: options.config.model,
     tools: registry,
-    systemPrompt,
+    systemPrompt: systemPrompt.join("\n"),
     workspace: options.config.workspace,
     maxSteps: options.config.maxSteps,
     maxToolCalls: options.config.maxToolCalls,
     maxContextChars: options.config.maxContextChars,
+    // 宿主层负责带摘要的压缩（web 的 maybeCompact）；TUI 保留静默裁剪
+    trimHistory: options.surface !== "web",
     temperature: options.config.temperature,
     maxTokens: options.config.maxOutputTokens,
     logger: options.logger,
   });
 
-  return { runtime, registry, systemPrompt };
+  return { runtime, registry, systemPrompt: systemPrompt.join("\n") };
 }
 
 export async function ensureWorkspace(config: AppConfig): Promise<void> {

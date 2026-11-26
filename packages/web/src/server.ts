@@ -8,6 +8,7 @@ import type { Provider } from "@hl/ai";
 import type { AppConfig } from "@hl/harness";
 import { Auth } from "./auth.ts";
 import { BotRegistry } from "./bots.ts";
+import { MemoryStore } from "./memory.ts";
 import { BotManager, HttpError } from "./manager.ts";
 import type { ApiErrorBody, HostEvent, ServerEvent } from "./protocol.ts";
 import { SettingsStore } from "./settings.ts";
@@ -51,6 +52,7 @@ export async function startWebServer(options: WebServerOptions): Promise<Running
   const registry = new BotRegistry(
     options.botsDir ?? path.join(os.homedir(), ".hl", "bots"),
   );
+  const memory = new MemoryStore(registry.root);
   const lock = new HostLock(dataDir);
   await lock.acquire();
 
@@ -63,6 +65,7 @@ export async function startWebServer(options: WebServerOptions): Promise<Running
       store,
       settings,
       registry,
+      memory,
       inbox,
       epoch: "epoch-" + Date.now(),
       logger: options.logger,
@@ -301,11 +304,29 @@ async function routeApi(
             name: body.name,
             workspace: body.workspace,
             model: body.model,
+            soul: body.soul,
           }),
         );
         return;
       }
       throw new HttpError(405, "METHOD_NOT_ALLOWED", "method not allowed");
+    }
+
+    if (segments[3] === "memory" && method === "GET") {
+      // /api/bots/:id/memory            → commit 列表
+      // /api/bots/:id/memory/commits/:hash → 单次 diff
+      if (segments[4] === "commits" && segments[5] && segments.length === 6) {
+        sendJson(res, 200, {
+          hash: segments[5],
+          diff: await ctx.manager.memoryShow(botId, decodeURIComponent(segments[5])),
+        });
+        return;
+      }
+      if (segments.length === 4) {
+        sendJson(res, 200, { commits: await ctx.manager.memoryLog(botId) });
+        return;
+      }
+      throw new HttpError(404, "NOT_FOUND", "not found");
     }
 
     if (segments[3] === "conversation" && method === "GET") {

@@ -30,6 +30,8 @@ export interface RuntimeOptions {
   maxSteps?: number;
   maxToolCalls?: number;
   maxContextChars?: number;
+  /** 超限时静默裁剪历史；宿主自己管理摘要压缩时应设为 false（默认 true） */
+  trimHistory?: boolean;
   temperature?: number;
   maxTokens?: number;
   logger?: (event: Record<string, unknown>) => void;
@@ -46,6 +48,7 @@ export class AgentRuntime {
   private readonly maxSteps: number;
   private readonly maxToolCalls: number;
   private readonly maxContextChars: number;
+  private readonly trimEnabled: boolean;
   private readonly temperature: number | undefined;
   private readonly maxTokens: number | undefined;
   private readonly logger: ((event: Record<string, unknown>) => void) | undefined;
@@ -61,6 +64,7 @@ export class AgentRuntime {
     this.maxSteps = options.maxSteps ?? 16;
     this.maxToolCalls = options.maxToolCalls ?? 32;
     this.maxContextChars = options.maxContextChars ?? 200_000;
+    this.trimEnabled = options.trimHistory ?? true;
     this.temperature = options.temperature;
     this.maxTokens = options.maxTokens;
     this.logger = options.logger;
@@ -119,7 +123,7 @@ export class AgentRuntime {
         return;
       }
       yield { type: "step", index: step };
-      this.trimHistory();
+      if (this.trimEnabled) this.trimHistory();
 
       let text = "";
       const calls: ToolCall[] = [];

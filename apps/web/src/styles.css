@@ -475,3 +475,31 @@ textarea {
     transition: none;
   }
 }
+
+/* 像素头像 */
+.bot-avatar {
+  image-rendering: pixelated;
+  border-radius: inherit;
+}
+
+.bot-avatar-working {
+  animation: avatar-working 1.6s ease-in-out infinite;
+}
+
+@keyframes avatar-working {
+  0%,
+  100% {
+    filter: saturate(1) brightness(1);
+    transform: scale(1);
+  }
+  50% {
+    filter: saturate(1.5) brightness(1.25);
+    transform: scale(1.08);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .bot-avatar-working {
+    animation: none;
+  }
+}

@@ -6,7 +6,9 @@ import { PathFailure, resolveWorkspacePath } from "./paths.ts";
 const MAX_FILE_BYTES = 10 * 1024 * 1024;
 const MAX_CONTENT_BYTES = 64 * 1024;
 
-export function createReadTool(): Tool {
+export function createReadTool(
+  options: { extraRoots?: string[] } = {},
+): Tool {
   return {
     name: "read",
     description: "Read a UTF-8 file inside the workspace. Use offset/limit to page through large files.",
@@ -28,7 +30,7 @@ export function createReadTool(): Tool {
       try {
         input = asObject(raw);
         const file = requiredString(input, "path");
-        target = await resolveWorkspacePath(ctx.workspace, file);
+        target = await resolveWorkspacePath(ctx.workspace, file, { extraRoots: options.extraRoots });
       } catch (error) {
         return failure(error);
       }

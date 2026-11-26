@@ -5,7 +5,9 @@ import { atomicWrite, PathFailure, resolveWorkspacePath } from "./paths.ts";
 
 const MAX_WRITE_BYTES = 1024 * 1024;
 
-export function createWriteTool(): Tool {
+export function createWriteTool(
+  options: { extraRoots?: string[] } = {},
+): Tool {
   return {
     name: "write",
     description: "Write a UTF-8 file inside the workspace. Creates parent directories and overwrites atomically.",
@@ -29,7 +31,10 @@ export function createWriteTool(): Tool {
         if (bytes > MAX_WRITE_BYTES) {
           return fail("TOO_LARGE", `content too large: ${bytes} bytes`);
         }
-        const target = await resolveWorkspacePath(ctx.workspace, file, { forWrite: true });
+        const target = await resolveWorkspacePath(ctx.workspace, file, {
+          forWrite: true,
+          extraRoots: options.extraRoots,
+        });
         let mode: number | undefined;
         try {
           const info = await stat(target.absolute);

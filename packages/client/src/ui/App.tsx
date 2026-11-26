@@ -12,7 +12,8 @@ import type {
   TurnView,
   WebMeta,
 } from "@hl/web/protocol";
-import { api, ApiError, openConversationStream, openHostStream } from "../core/index.ts";
+import { api, ApiError, openConversationStream, openHostStream, type MemoryCommit } from "../core/index.ts";
+import { BotAvatar } from "./bot-avatar.tsx";
 import {
   ArrowDownIcon,
   ArrowUpIcon,
@@ -566,8 +567,8 @@ export function App() {
                 }}
                 className="relative mx-auto mb-1 flex h-10 w-10 items-center justify-center rounded-2xl border border-cyan-400/25 bg-cyan-400/[0.06]"
               >
-                <span className="bot-orb flex h-8 w-8 items-center justify-center rounded-full text-[10px] font-semibold">
-                  {initials(mainBotEntry.name)}
+                <span className="flex h-8 w-8 items-center justify-center rounded-full">
+                  <BotAvatar name={mainBotEntry.name} size={32} working={mainBotEntry.runtime === "running"} />
                 </span>
                 <span
                   className={
@@ -594,9 +595,9 @@ export function App() {
                 <span className="absolute inset-y-4 left-0 w-px bg-gradient-to-b from-cyan-300/80 via-cyan-300/40 to-transparent" />
                 <div className="flex items-center gap-2.5">
                   <div className="relative shrink-0">
-                    <div className="bot-orb flex h-9 w-9 items-center justify-center rounded-full text-[11px] font-semibold">
-                      {initials(mainBotEntry.name)}
-                    </div>
+                    <div className="flex h-9 w-9 items-center justify-center rounded-full">
+                  <BotAvatar name={mainBotEntry.name} size={36} working={mainBotEntry.runtime === "running"} />
+                </div>
                     <span
                       className={
                         "absolute -bottom-0.5 -right-0.5 h-2.5 w-2.5 rounded-full ring-2 ring-[#0a0b0f] " +
@@ -719,11 +720,11 @@ export function App() {
               >
                 <span
                   className={
-                    "bot-orb flex h-9 w-9 items-center justify-center rounded-full text-[10px] font-semibold " +
+                    "flex h-9 w-9 items-center justify-center overflow-hidden rounded-full " +
                     (item.id === botId ? "ring-2 ring-cyan-300/60" : "")
                   }
                 >
-                  {initials(item.name)}
+                  <BotAvatar name={item.name} size={36} working={item.runtime === "running"} />
                 </span>
                 <span
                   className={
@@ -756,9 +757,9 @@ export function App() {
                 <span className="absolute inset-y-4 left-0 w-px bg-gradient-to-b from-violet-400/80 via-cyan-300/60 to-transparent" />
                 <div className="flex items-center gap-2.5">
                   <div className="relative shrink-0">
-                    <div className="bot-orb flex h-8 w-8 items-center justify-center rounded-full text-[10px] font-semibold">
-                      {initials(item.name)}
-                    </div>
+                    <div className="flex h-8 w-8 items-center justify-center rounded-full">
+                  <BotAvatar name={item.name} size={32} working={item.runtime === "running"} />
+                </div>
                     <span
                       className={
                         "absolute -bottom-0.5 -right-0.5 h-2.5 w-2.5 rounded-full ring-2 ring-[#0a0b0f] " +
@@ -842,9 +843,9 @@ export function App() {
           </button>
 
           <div className="relative shrink-0">
-            <div className="bot-orb flex h-9 w-9 items-center justify-center rounded-full text-[10px] font-semibold">
-              {initials(bot.name)}
-            </div>
+            <div className="flex h-9 w-9 items-center justify-center rounded-full">
+                  <BotAvatar name={bot.name} size={36} working={bot.runtime === "running"} />
+                </div>
             <span
               className={
                 "absolute -bottom-0.5 -right-0.5 h-2.5 w-2.5 rounded-full ring-2 ring-[#08090c] " +
@@ -990,9 +991,9 @@ export function App() {
                         (index === mentionIndex ? "bg-cyan-400/[0.08]" : "hover:bg-white/[0.04]")
                       }
                     >
-                      <span className="bot-orb flex h-6 w-6 shrink-0 items-center justify-center rounded-full text-[9px] font-semibold">
-                        {initials(candidate.name)}
-                      </span>
+                      <span className="flex h-6 w-6 shrink-0 items-center justify-center rounded-full">
+                  <BotAvatar name={candidate.name} size={24} working={candidate.runtime === "running"} />
+                </span>
                       <span className="min-w-0 flex-1">
                         <span className="block truncate text-[11.5px] text-zinc-200">
                           {candidate.name}
@@ -1293,8 +1294,13 @@ function BotSettingsDialog({
   const [view, setView] = useState<BotSettingsView | null>(null);
   const [name, setName] = useState("");
   const [workspace, setWorkspace] = useState("");
+  const [soul, setSoul] = useState("");
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [memoryOpen, setMemoryOpen] = useState(false);
+  const [commits, setCommits] = useState<MemoryCommit[]>([]);
+  const [commitsLoading, setCommitsLoading] = useState(false);
+  const [diff, setDiff] = useState<{ hash: string; diff: string } | null>(null);
 
   useEffect(() => {
     api
@@ -1303,11 +1309,37 @@ function BotSettingsDialog({
         setView(loaded);
         setName(loaded.name);
         setWorkspace(loaded.workspace);
+        setSoul(loaded.soul);
       })
       .catch((caught) => setError(caught instanceof Error ? caught.message : String(caught)));
   }, [botId]);
 
-  async function patch(input: { name?: string; workspace?: string; model?: string }): Promise<void> {
+  async function loadMemory(): Promise<void> {
+    setCommitsLoading(true);
+    try {
+      const result = await api.botMemoryCommits(botId);
+      setCommits(result.commits);
+    } catch (caught) {
+      setError(caught instanceof Error ? caught.message : String(caught));
+    } finally {
+      setCommitsLoading(false);
+    }
+  }
+
+  async function showDiff(hash: string): Promise<void> {
+    try {
+      setDiff(await api.botMemoryDiff(botId, hash));
+    } catch (caught) {
+      setError(caught instanceof Error ? caught.message : String(caught));
+    }
+  }
+
+  async function patch(input: {
+    name?: string;
+    workspace?: string;
+    model?: string;
+    soul?: string;
+  }): Promise<void> {
     if (saving) return;
     setSaving(true);
     setError(null);
@@ -1316,6 +1348,7 @@ function BotSettingsDialog({
       setView(updated);
       setName(updated.name);
       setWorkspace(updated.workspace);
+      setSoul(updated.soul);
       onSaved();
     } catch (caught) {
       setError(caught instanceof Error ? caught.message : String(caught));
@@ -1362,6 +1395,37 @@ function BotSettingsDialog({
           <p className="mt-2 text-[9px] leading-4 text-zinc-600">
             显示在侧边栏与对话标题；最长 40 个字符。
           </p>
+        </section>
+
+        <section className="rounded-2xl border border-white/[0.06] bg-white/[0.025] p-3.5">
+          <label
+            htmlFor="bot-soul-input"
+            className="text-[10px] font-medium uppercase tracking-[0.14em] text-zinc-500"
+          >
+            人格（SOUL.md）
+          </label>
+          <textarea
+            id="bot-soul-input"
+            value={soul}
+            onChange={(event) => setSoul(event.target.value)}
+            rows={6}
+            spellCheck={false}
+            placeholder={"# 名字\n角色与目标…\n\n## 表达\n- 先说结论"}
+            className="thin-scroll mt-2 max-h-64 w-full resize-y rounded-lg border border-white/[0.08] bg-black/25 px-3 py-2 font-mono text-[11px] leading-5 text-zinc-200 placeholder:text-zinc-600 focus:border-cyan-400/30 focus:outline-none"
+          />
+          <div className="mt-2 flex items-center gap-2">
+            <button
+              type="button"
+              onClick={() => void patch({ soul })}
+              disabled={saving || !soul.trim()}
+              className="h-8 rounded-lg bg-white px-3 text-[11px] font-medium text-black transition hover:bg-zinc-200 disabled:cursor-not-allowed disabled:opacity-40"
+            >
+              {saving ? "保存中" : "保存人格"}
+            </button>
+            <p className="min-w-0 flex-1 text-[9px] leading-4 text-zinc-600">
+              角色目标、表达方式、工作原则；保存后对新 Turn 生效。
+            </p>
+          </div>
         </section>
 
         <section className="rounded-2xl border border-white/[0.06] bg-white/[0.025] p-3.5">
@@ -1439,6 +1503,70 @@ function BotSettingsDialog({
           <p className="mt-2 text-[9px] leading-4 text-zinc-600">
             保存后对该 Bot 的新 Turn 生效；当前 Turn 继续用原模型。
           </p>
+        </section>
+
+        <section className="rounded-2xl border border-white/[0.06] bg-white/[0.025]">
+          <button
+            type="button"
+            onClick={() => {
+              const next = !memoryOpen;
+              setMemoryOpen(next);
+              if (next && commits.length === 0) void loadMemory();
+            }}
+            className="flex w-full items-center gap-2 px-3.5 py-2.5 text-left transition hover:bg-white/[0.03]"
+          >
+            <span className="min-w-0 flex-1 text-[11px] text-zinc-300">记忆历史</span>
+            <ChevronDownIcon
+              size={13}
+              className={"text-zinc-500 transition " + (memoryOpen ? "rotate-180" : "")}
+            />
+          </button>
+          {memoryOpen ? (
+            <div className="border-t border-white/[0.06] px-3.5 py-2.5">
+              {commitsLoading ? (
+                <p className="py-2 text-[10px] text-zinc-600">加载中…</p>
+              ) : commits.length === 0 ? (
+                <p className="py-2 text-[10px] text-zinc-600">
+                  还没有记忆提交。Bot 在对话中更新 MEMORY.md 后，每次 Turn 会自动留下一条记录。
+                </p>
+              ) : (
+                <div className="space-y-1">
+                  {commits.slice(0, 12).map((commit) => (
+                    <button
+                      key={commit.hash}
+                      type="button"
+                      onClick={() => {
+                        if (diff?.hash === commit.hash) {
+                          setDiff(null);
+                          return;
+                        }
+                        void showDiff(commit.hash);
+                      }}
+                      className={
+                        "flex w-full items-center gap-2 rounded-lg px-2 py-1.5 text-left transition hover:bg-white/[0.05] " +
+                        (diff?.hash === commit.hash ? "bg-cyan-400/[0.07]" : "")
+                      }
+                    >
+                      <span className="font-mono text-[9px] text-zinc-600">
+                        {commit.hash.slice(0, 7)}
+                      </span>
+                      <span className="min-w-0 flex-1 truncate text-[10.5px] text-zinc-300">
+                        {commit.subject}
+                      </span>
+                      <span className="shrink-0 text-[9px] text-zinc-600">
+                        {new Date(commit.date).toLocaleString()}
+                      </span>
+                    </button>
+                  ))}
+                </div>
+              )}
+              {diff ? (
+                <pre className="thin-scroll mt-2 max-h-52 overflow-y-auto whitespace-pre-wrap break-words rounded-lg border border-white/[0.06] bg-black/30 px-2.5 py-2 font-mono text-[10px] leading-5 text-zinc-400">
+                  {diff.diff}
+                </pre>
+              ) : null}
+            </div>
+          ) : null}
         </section>
 
         <section className="grid grid-cols-2 gap-2">
@@ -1571,9 +1699,9 @@ function TurnBlock({
       </div>
 
       <div className="flex items-start gap-3">
-        <div className="bot-orb mt-0.5 flex h-7 w-7 shrink-0 items-center justify-center rounded-full text-[9px] font-semibold">
-          {initials(replyName)}
-        </div>
+        <div className="mt-0.5 flex h-7 w-7 shrink-0 items-center justify-center rounded-full">
+                  <BotAvatar name={replyName} size={28} working={streaming} />
+                </div>
         <div className="min-w-0 flex-1">
           <div className="mb-1.5 flex min-h-4 items-center gap-1.5 text-[10px] text-zinc-600">
             <span className="font-medium text-zinc-400">{replyName}</span>
@@ -1832,9 +1960,9 @@ function EmptyState({ bot, onPrompt }: { bot: BotSummary; onPrompt: (text: strin
   return (
     <div className="flex flex-col items-center px-1 pb-8 pt-8 text-center sm:pt-16">
       <div className="orb-halo">
-        <div className="bot-orb flex h-16 w-16 items-center justify-center rounded-3xl text-lg font-semibold">
-          {initials(bot.name)}
-        </div>
+        <div className="flex h-16 w-16 items-center justify-center rounded-3xl text-lg">
+                  <BotAvatar name={ bot.name } size={ 64 } />
+                </div>
       </div>
       <h2 className="mt-7 text-[26px] font-semibold leading-tight tracking-[-0.035em] text-zinc-100 sm:text-[30px]">
         今天想让 {bot.name} 做什么？

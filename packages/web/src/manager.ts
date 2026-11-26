@@ -1,6 +1,6 @@
 import { randomUUID } from "node:crypto";
 import type { Message, Provider } from "@hl/ai";
-import type { AgentRuntime, RunEvent } from "@hl/agent-core";
+import type { AgentRuntime, RunEvent, Tool, ToolResult } from "@hl/agent-core";
 import { createHarness } from "@hl/harness";
 import type { AppConfig } from "@hl/harness";
 import type {
@@ -20,6 +20,7 @@ import type {
 } from "./protocol.ts";
 import { messagesChars, planCompaction, summarizeHistory } from "./compact.ts";
 import { BotRegistry, DEFAULT_BOT_ID, type BotDefinition } from "./bots.ts";
+import { MemoryStore } from "./memory.ts";
 import {
   BotSettingsStore,
   normalizeModel,
@@ -67,6 +68,7 @@ interface ManagerOptions {
   store: ConversationStore;
   settings: SettingsStore;
   registry: BotRegistry;
+  memory: MemoryStore;
   inbox: InboxStore;
   epoch: string;
   logger?: (event: Record<string, unknown>) => void;
@@ -94,6 +96,7 @@ export class BotManager {
   private readonly store: ConversationStore;
   private readonly settings: SettingsStore;
   private readonly registry: BotRegistry;
+  private readonly memory: MemoryStore;
   private readonly inbox: InboxStore;
   private readonly epoch: string;
   private readonly logger?: (event: Record<string, unknown>) => void;
@@ -102,6 +105,9 @@ export class BotManager {
   private readonly hostSubscribers = new Set<(event: HostEvent) => void>();
   /** 每 Bot 未读 Inbox 计数缓存（botSummaries 同步返回） */
   private readonly inboxUnread = new Map<string, number>();
+  /** SOUL/MEMORY 内容缓存（runtime 创建时注入 system prompt） */
+  private readonly soulCache = new Map<string, string>();
+  private readonly memoryCache = new Map<string, string>();
   /** 进行中的 @ 转发：目标 turnId → 发起方（turn 完成后回填发起方对话） */
   private readonly pendingForwards = new Map<
     string,
@@ -121,6 +127,7 @@ export class BotManager {
     this.store = options.store;
     this.settings = options.settings;
     this.registry = options.registry;
+    this.memory = options.memory;
     this.inbox = options.inbox;
     this.epoch = options.epoch;
     this.logger = options.logger;
@@ -167,9 +174,137 @@ export class BotManager {
       logger: this.logger
         ? (event) => this.logger?.({ ...event, botId })
         : undefined,
+      persona: this.soulCache.get(botId),
+      memory: this.memoryPrompt(botId),
+      extraTools: botId === DEFAULT_BOT_ID ? this.buildAdminTools() : undefined,
     });
     harness.runtime.setModel(model);
     return harness.runtime;
+  }
+
+  /** 人格与记忆随 Turn 前的 runtime 创建即时加载；配置 SOUL 后重建 runtime */
+  private async loadIdentity(botId: string): Promise<void> {
+    const definition = (await this.registry.get(botId)) ?? { name: "hl", id: botId };
+    const soul = await this.registry.readSoul(botId, definition);
+    this.soulCache.set(botId, soul);
+  }
+
+  private memoryPrompt(botId: string): { content: string; path: string } {
+    return {
+      content: this.memoryCache.get(botId) ?? "",
+      path: this.registry.memoryDir(botId) + "/MEMORY.md",
+    };
+  }
+
+  /** Turn 结束：Bot 可能改了记忆文件 → 刷新缓存 + git commit（一次 Turn 一个 commit） */
+  private async afterTurnMemory(state: ConversationState, turn: TurnView): Promise<void> {
+    const botId = state.record.botId;
+    await this.memory
+      .commit(botId, "turn: " + turn.user.content.split("\n")[0].slice(0, 120))
+      .catch(() => undefined);
+    this.memoryCache.set(botId, await this.registry.readMemory(botId));
+  }
+
+  /** 仅默认主 Bot 注入：对话式管理其他 Bot（W4 Approvals 落地后可挂审批） */
+  private buildAdminTools(): Tool[] {
+    const ok = (content: string): ToolResult => ({ ok: true, content });
+    const toolError = (error: unknown): ToolResult => ({
+      ok: false,
+      content: error instanceof Error ? error.message : String(error),
+      error: {
+        code: "ADMIN_ERROR",
+        message: error instanceof Error ? error.message : String(error),
+        retryable: false,
+      },
+    });
+    return [
+      {
+        name: "bot_list",
+        description: "List all bots with id, name, runtime status and current activity.",
+        risk: "read",
+        idempotent: true,
+        inputSchema: { type: "object", properties: {}, additionalProperties: false },
+        run: async () => {
+          try {
+            const bots = this.botSummaries().map((bot) => ({
+              id: bot.id,
+              name: bot.name,
+              kind: bot.kind,
+              status: bot.status,
+              runtime: bot.runtime,
+              currentActivity: bot.currentActivity?.title,
+            }));
+            return ok(JSON.stringify(bots, null, 2));
+          } catch (error) {
+            return toolError(error);
+          }
+        },
+      },
+      {
+        name: "bot_create",
+        description:
+          "Create a new main bot. Returns the created bot summary (id is derived from the name).",
+        risk: "write",
+        idempotent: false,
+        inputSchema: {
+          type: "object",
+          properties: {
+            name: { type: "string", description: "1..40 chars" },
+            purpose: { type: "string" },
+          },
+          required: ["name"],
+          additionalProperties: false,
+        },
+        run: async (raw) => {
+          try {
+            const input = raw as { name?: unknown; purpose?: unknown };
+            const bot = await this.createBot({ name: input.name, purpose: input.purpose });
+            return ok(JSON.stringify(bot, null, 2));
+          } catch (error) {
+            return toolError(error);
+          }
+        },
+      },
+      {
+        name: "bot_configure",
+        description:
+          "Update another bot's name, workspace directory (must already exist) or model (must be in the configured model pool).",
+        risk: "write",
+        idempotent: false,
+        inputSchema: {
+          type: "object",
+          properties: {
+            id: { type: "string", description: "target bot id" },
+            name: { type: "string" },
+            workspace: { type: "string" },
+            model: { type: "string" },
+          },
+          required: ["id"],
+          additionalProperties: false,
+        },
+        run: async (raw) => {
+          try {
+            const input = raw as {
+              id?: unknown;
+              name?: unknown;
+              workspace?: unknown;
+              model?: unknown;
+            };
+            if (typeof input.id !== "string" || !input.id.trim()) {
+              throw new Error("id is required");
+            }
+            const updated = await this.updateBotSettings(input.id, {
+              name: input.name,
+              workspace: input.workspace,
+              model: input.model,
+            });
+            return ok(JSON.stringify(updated, null, 2));
+          } catch (error) {
+            return toolError(error);
+          }
+        },
+      },
+    ];
   }
 
   /** 每个 Bot 只有一条持续线程；没有 session id，也没有多会话 */
@@ -212,6 +347,9 @@ export class BotManager {
       workspace: this.config.workspace,
       model: this.model,
     });
+    await this.loadIdentity(botId);
+    await this.memory.ensure(botId).catch(() => undefined);
+    this.memoryCache.set(botId, await this.registry.readMemory(botId));
     const runtime = this.createRuntime(botId, profile.workspace, profile.model);
     runtime.restoreMessages(record.messages);
     runtime.setContextSummary(record.summary);
@@ -395,6 +533,7 @@ export class BotManager {
       maxSteps: this.config.maxSteps,
       maxToolCalls: this.config.maxToolCalls,
       context: "auto-summary",
+      soul: this.soulCache.get(botId) ?? "",
     };
   }
 
@@ -439,13 +578,34 @@ export class BotManager {
     return this.settingsView();
   }
 
-  /** 每 Bot 设置：名字、工作目录、选用模型 */
+  /** 每 Bot 设置：名字、工作目录、选用模型、人格 */
   async updateBotSettings(
     botId: string,
-    input: { name?: unknown; workspace?: unknown; model?: unknown },
+    input: { name?: unknown; workspace?: unknown; model?: unknown; soul?: unknown },
   ): Promise<BotSettingsView> {
     const state = await this.ensureState(botId);
     const profile = { ...state.profile };
+    let soulChanged = false;
+
+    if (input.soul !== undefined) {
+      if (typeof input.soul !== "string") {
+        throw new HttpError(422, "INVALID_INPUT", "soul must be a string");
+      }
+      const definition = (await this.registry.get(botId)) ?? { name: profile.name, id: botId };
+      try {
+        await this.registry.writeSoul(botId, input.soul);
+      } catch (error) {
+        throw new HttpError(
+          422,
+          "INVALID_INPUT",
+          error instanceof Error ? error.message : "invalid soul",
+        );
+      }
+      await this.loadIdentity(botId);
+      // definition 可能已被 readSoul 生成
+      void definition;
+      soulChanged = true;
+    }
 
     if (input.name !== undefined) {
       if (typeof input.name !== "string" || !input.name.trim() || input.name.trim().length > 40) {
@@ -487,7 +647,7 @@ export class BotManager {
     const nameChanged = profile.name !== state.profile.name;
     const modelChanged = profile.model !== state.profile.model;
     state.profile = profile;
-    if (workspaceChanged) {
+    if (workspaceChanged || soulChanged) {
       const messages = state.record.messages;
       const summary = state.record.summary;
       state.runtime = this.createRuntime(botId, profile.workspace, profile.model);
@@ -852,6 +1012,18 @@ export class BotManager {
     return this.store.readToolOutput(state.record.botId, callId);
   }
 
+  /** Git Memory：commit 历史 */
+  async memoryLog(botId: string, limit?: number) {
+    await this.ensureState(botId);
+    return this.memory.log(botId, limit);
+  }
+
+  /** Git Memory：单次提交 diff */
+  async memoryShow(botId: string, hash: string): Promise<string> {
+    await this.ensureState(botId);
+    return this.memory.show(botId, hash);
+  }
+
   async close(): Promise<void> {
     const states = [...this.states.values()];
     const runs = states
@@ -1021,6 +1193,8 @@ export class BotManager {
           await this.appendTurnEnd(state, turn);
           await this.appendInboxTurnEnd(state, turn);
           await this.completeForward(turn);
+          // Bot 可能在本 Turn 中更新了记忆文件
+          await this.afterTurnMemory(state, turn);
           this.broadcastHost({
             type: "bot.changed",
             id: turn.botId,

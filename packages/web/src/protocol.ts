@@ -110,7 +110,7 @@ export interface SettingsView {
   context: "auto-summary";
 }
 
-/** 每 Bot 设置（右键 Bot 卡片）：名字、工作目录、选用模型 */
+/** 每 Bot 设置（右键 Bot 卡片）：名字、工作目录、选用模型、人格 */
 export interface BotSettingsView {
   botId: string;
   name: string;
@@ -120,6 +120,8 @@ export interface BotSettingsView {
   maxSteps: number;
   maxToolCalls: number;
   context: "auto-summary";
+  /** SOUL.md 人格内容 */
+  soul: string;
 }
 
 export interface WebMeta {

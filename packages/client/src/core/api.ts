@@ -56,6 +56,12 @@ function botPath(botId: string): string {
   return "/api/bots/" + encodeURIComponent(botId);
 }
 
+export interface MemoryCommit {
+  hash: string;
+  subject: string;
+  date: string;
+}
+
 export const api = {
   meta: (): Promise<WebMeta> => request<WebMeta>("/api/meta"),
   bots: (): Promise<BotSummary[]> => request<BotSummary[]>("/api/bots"),
@@ -98,12 +104,18 @@ export const api = {
     request<BotSettingsView>(botPath(botId) + "/settings"),
   updateBotSettings: (
     botId: string,
-    input: { name?: string; workspace?: string; model?: string },
+    input: { name?: string; workspace?: string; model?: string; soul?: string },
   ): Promise<BotSettingsView> =>
     request<BotSettingsView>(botPath(botId) + "/settings", {
       method: "PATCH",
       body: JSON.stringify(input),
     }),
+  botMemoryCommits: (botId: string): Promise<{ commits: MemoryCommit[] }> =>
+    request<{ commits: MemoryCommit[] }>(botPath(botId) + "/memory"),
+  botMemoryDiff: (botId: string, hash: string): Promise<{ hash: string; diff: string }> =>
+    request<{ hash: string; diff: string }>(
+      botPath(botId) + "/memory/commits/" + encodeURIComponent(hash),
+    ),
   inbox: (): Promise<InboxView> => request<InboxView>("/api/inbox"),
   markInboxRead: (input: { id?: string; botId?: string }): Promise<InboxView> =>
     request<InboxView>("/api/inbox/read", {

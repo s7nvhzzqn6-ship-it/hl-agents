@@ -1,6 +1,5 @@
 import { mkdir, readFile, readdir, writeFile } from "node:fs/promises";
 import path from "node:path";
-
 export interface BotDefinition {
   schemaVersion: 1;
   id: string;
@@ -18,6 +17,22 @@ export const DEFAULT_BOT_ID = "main";
 const SAFE_ID = /^[a-z0-9][a-z0-9._-]*$/i;
 const MAX_NAME = 40;
 const MAX_PURPOSE = 200;
+const MAX_SOUL_CHARS = 16_000;
+
+function defaultSoul(bot: { name: string; purpose?: string }): string {
+  return [
+    "# " + bot.name,
+    "",
+    bot.purpose ?? "Personal assistant",
+    "",
+    "## 表达",
+    "- 先说结论，再给出细节",
+    "- 不确定就直说不确定",
+    "",
+    "## 工作原则",
+    "- 动手前先确认目标；完成后报告结果与依据",
+  ].join("\n");
+}
 
 function assertSafeId(id: string): void {
   if (!SAFE_ID.test(id) || id.length > 64) {
@@ -63,6 +78,45 @@ export class BotRegistry {
   private botFile(id: string): string {
     assertSafeId(id);
     return path.join(this.root, id, "bot.json");
+  }
+
+  private botDir(id: string): string {
+    assertSafeId(id);
+    return path.join(this.root, id);
+  }
+
+  /** 人格文件；不存在时按定义生成默认模板 */
+  async readSoul(id: string, fallback: { name: string; purpose?: string }): Promise<string> {
+    try {
+      const content = await readFile(path.join(this.botDir(id), "SOUL.md"), "utf8");
+      if (content.trim()) return content;
+    } catch {
+      // 不存在则生成默认
+    }
+    const soul = defaultSoul(fallback);
+    await this.writeSoul(id, soul).catch(() => undefined);
+    return soul;
+  }
+
+  async writeSoul(id: string, content: string): Promise<void> {
+    if (!content.trim() || content.length > MAX_SOUL_CHARS) {
+      throw new Error("soul must be 1.." + MAX_SOUL_CHARS + " characters");
+    }
+    await mkdir(this.botDir(id), { recursive: true, mode: 0o700 });
+    await writeFile(path.join(this.botDir(id), "SOUL.md"), content, { mode: 0o600 });
+  }
+
+  /** 记忆目录（Git Memory 仓库根，含 MEMORY.md） */
+  memoryDir(id: string): string {
+    return path.join(this.botDir(id), "memory");
+  }
+
+  async readMemory(id: string): Promise<string> {
+    try {
+      return await readFile(path.join(this.memoryDir(id), "MEMORY.md"), "utf8");
+    } catch {
+      return "";
+    }
   }
 
   /** 读取全部 Bot 定义；目录为空时确保默认 main Bot 存在 */
@@ -135,6 +189,10 @@ export class BotRegistry {
       this.botFile(input.id),
       JSON.stringify(bot, null, 2) + "\n",
       { mode: 0o600 },
+    );
+    // 首次创建时生成默认人格
+    await this.readSoul(input.id, { name: bot.name, purpose: bot.purpose }).catch(
+      () => undefined,
     );
     return bot;
   }

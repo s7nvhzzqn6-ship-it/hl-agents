@@ -239,7 +239,7 @@ test("web: auth, continuous conversation, streaming and persistence", async () =
     assert.equal(restored.turns[0]?.status, "done");
   } finally {
     await server?.close().catch(() => undefined);
-    await rm(workspace, { recursive: true, force: true });
+    await rm(workspace, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 });
   }
 });
 
@@ -286,7 +286,7 @@ test("web: tool result is stored and exposed", async () => {
     assert.match(await output.text(), /hello tool/);
   } finally {
     await server?.close().catch(() => undefined);
-    await rm(workspace, { recursive: true, force: true });
+    await rm(workspace, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 });
   }
 });
 
@@ -306,7 +306,7 @@ test("web: bootstrap code is one-time and cookie is HttpOnly", async () => {
     assert.equal(second.status, 401);
   } finally {
     await server?.close().catch(() => undefined);
-    await rm(workspace, { recursive: true, force: true });
+    await rm(workspace, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 });
   }
 });
 
@@ -335,7 +335,7 @@ test("web: active turn is visible while streaming", async () => {
     await collectUntilTurnEnd(server.url + BOT + "/events?after=0", cookie);
   } finally {
     await server?.close().catch(() => undefined);
-    await rm(workspace, { recursive: true, force: true });
+    await rm(workspace, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 });
   }
 });
 
@@ -417,7 +417,7 @@ test("web: interrupted turn is recovered and requires a new clientTurnId", async
     assert.equal(done.turns[1]?.assistant?.content, "fresh run");
   } finally {
     await server?.close().catch(() => undefined);
-    await rm(workspace, { recursive: true, force: true });
+    await rm(workspace, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 });
   }
 });
 
@@ -437,7 +437,7 @@ test("web: unknown bot SSE returns JSON 404 before headers", async () => {
     assert.equal(body.error.code, "BOT_NOT_FOUND");
   } finally {
     await server?.close().catch(() => undefined);
-    await rm(workspace, { recursive: true, force: true });
+    await rm(workspace, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 });
   }
 });
 
@@ -469,7 +469,7 @@ test("web: close aborts the running turn and persists it", async () => {
     assert.equal(record.status, "interrupted");
   } finally {
     await server?.close().catch(() => undefined);
-    await rm(workspace, { recursive: true, force: true });
+    await rm(workspace, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 });
   }
 });
 
@@ -615,7 +615,7 @@ test("web: model and workspace settings update and survive restart", async () =>
     assert.equal(restoredBot.model, "fake-next");
   } finally {
     await server?.close().catch(() => undefined);
-    await rm(workspace, { recursive: true, force: true });
+    await rm(workspace, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 });
   }
 });
 
@@ -663,7 +663,7 @@ test("web: long conversation is compacted into a summary", async () => {
     );
   } finally {
     await server?.close().catch(() => undefined);
-    await rm(workspace, { recursive: true, force: true });
+    await rm(workspace, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 });
   }
 });
 
@@ -767,7 +767,7 @@ test("web: create a second bot and keep conversations isolated", async () => {
     );
   } finally {
     await server?.close().catch(() => undefined);
-    await rm(workspace, { recursive: true, force: true });
+    await rm(workspace, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 });
   }
 });
 
@@ -845,7 +845,7 @@ test("web: user inbox records replies and failures with unread counts", async ()
     assert.equal(marked.unreadTotal, 0);
   } finally {
     await server?.close().catch(() => undefined);
-    await rm(workspace, { recursive: true, force: true });
+    await rm(workspace, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 });
   }
 });
 
@@ -952,6 +952,121 @@ test("web: @mention routes the message to the target bot", async () => {
     assert.equal(mainSnap2.turns[1]?.forwardedTo, undefined);
   } finally {
     await server?.close().catch(() => undefined);
-    await rm(workspace, { recursive: true, force: true });
+    await rm(workspace, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 });
+  }
+});
+
+test("web: soul persona, git memory and main-bot admin tools", async () => {
+  const workspace = await mkdtemp(path.join(os.tmpdir(), "hl-web-tobs-"));
+  const dataDir = path.join(workspace, "web");
+  const memoryPath = path.join(dataDir, "bots-registry", "main", "memory", "MEMORY.md");
+  let server: RunningWebServer | null = null;
+  try {
+    server = await start(
+      workspace,
+      dataDir,
+      new FakeProvider([
+        [
+          {
+            type: "tool_call",
+            call: {
+              id: "call_mem",
+              name: "write",
+              arguments: JSON.stringify({
+                path: memoryPath,
+                content: "# 核心记忆\n\n- 用户喜欢简洁回复\n",
+              }),
+            },
+          },
+          { type: "done", stopReason: "tool_use" },
+        ],
+        [
+          { type: "text", delta: "记住了" },
+          { type: "done", stopReason: "end" },
+        ],
+        [
+          {
+            type: "tool_call",
+            call: {
+              id: "call_create",
+              name: "bot_create",
+              arguments: JSON.stringify({ name: "Writer", purpose: "writing bot" }),
+            },
+          },
+          { type: "done", stopReason: "tool_use" },
+        ],
+        [
+          { type: "text", delta: "created writer" },
+          { type: "done", stopReason: "end" },
+        ],
+      ]),
+    );
+    const cookie = await authCookie(server);
+    const headers = { "Content-Type": "application/json", Cookie: cookie };
+
+    // 默认人格模板已生成
+    const initial = (await (
+      await fetch(server.url + BOT + "/settings", { headers })
+    ).json()) as { soul: string };
+    assert.ok(initial.soul.includes("# hl"), "default soul should be generated");
+
+    // 编辑 SOUL
+    const patched = await fetch(server.url + BOT + "/settings", {
+      method: "PATCH",
+      headers,
+      body: JSON.stringify({ soul: "# hl\n新人格：简洁直接" }),
+    });
+    assert.equal(patched.status, 200);
+    const patchedBody = (await patched.json()) as { soul: string };
+    assert.equal(patchedBody.soul, "# hl\n新人格：简洁直接");
+
+    // Turn 中写 MEMORY.md → Turn 结束自动 git commit
+    const turn = await fetch(server.url + BOT + "/turns", {
+      method: "POST",
+      headers,
+      body: JSON.stringify({ input: "记住我喜欢简洁", clientTurnId: "ct-memory" }),
+    });
+    assert.equal(turn.status, 202);
+    await waitForTurns(server, headers, 1);
+
+    let commits: Array<{ hash: string; subject: string }> = [];
+    for (let attempt = 0; attempt < 50; attempt += 1) {
+      const memory = (await (
+        await fetch(server.url + BOT + "/memory", { headers })
+      ).json()) as { commits: Array<{ hash: string; subject: string }> };
+      if (memory.commits.length >= 2) {
+        commits = memory.commits;
+        break;
+      }
+      await new Promise((resolve) => setTimeout(resolve, 100));
+    }
+    assert.ok(commits.length >= 2, "memory repo should have initial + turn commits");
+    assert.ok(commits[0]?.subject.startsWith("turn:"), "latest commit is the turn commit");
+
+    const shown = (await (
+      await fetch(server.url + BOT + "/memory/commits/" + commits[0]!.hash, { headers })
+    ).json()) as { diff: string };
+    assert.ok(shown.diff.includes("MEMORY.md"), "diff shows the memory file");
+
+    // 主 Bot 通过 bot_create 工具创建新 Bot
+    const adminTurn = await fetch(server.url + BOT + "/turns", {
+      method: "POST",
+      headers,
+      body: JSON.stringify({ input: "帮我创建一个写作 bot", clientTurnId: "ct-admin" }),
+    });
+    assert.equal(adminTurn.status, 202);
+    await waitForTurns(server, headers, 2);
+
+    const bots = (await (await fetch(server.url + "/api/bots", { headers })).json()) as Array<{
+      id: string;
+      name: string;
+    }>;
+    assert.ok(
+      bots.some((bot) => bot.name === "Writer"),
+      "bot_create tool should create a bot",
+    );
+  } finally {
+    await server?.close().catch(() => undefined);
+    await rm(workspace, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 });
   }
 });

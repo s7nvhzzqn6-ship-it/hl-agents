@@ -18,13 +18,21 @@ const DENIED_PATHS = new Set([".hl/config.yaml", ".hl/config.yml"]);
 export async function resolveWorkspacePath(
   workspace: string,
   input: string,
-  options: { forWrite?: boolean } = {},
+  options: { forWrite?: boolean; extraRoots?: string[] } = {},
 ): Promise<{ absolute: string; relative: string }> {
   const workspaceReal = await realpath(workspace).catch(() => path.resolve(workspace));
   const absolute = path.resolve(workspaceReal, input);
   const relative = path.relative(workspaceReal, absolute);
 
   if (relative.startsWith("..") || path.isAbsolute(relative)) {
+    // 允许宿主层显式授权的额外根目录（如 Bot 记忆目录）
+    for (const root of options.extraRoots ?? []) {
+      const rootReal = await realpath(root).catch(() => path.resolve(root));
+      const rel = path.relative(rootReal, path.resolve(input));
+      if (!rel.startsWith("..") && !path.isAbsolute(rel)) {
+        return { absolute: path.resolve(input), relative: rel.split(path.sep).join("/") };
+      }
+    }
     throw new PathFailure("PATH_OUTSIDE_WORKSPACE", `path escapes workspace: ${input}`);
   }
 
