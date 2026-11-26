@@ -164,3 +164,79 @@ P5: 技能编写/沉淀 → 链式触发 → 指标
 | 新技能 | skills/<name>/SKILL.md | 否 |
 | 新入口（语音、Web） | 实现 Surface | 否 |
 | 新审批规则 | Policy 配置 | 否 |
+
+## 10. TypeScript 落地
+
+### 10.1 工具链
+
+| 项 | 选择 | 理由 |
+|---|---|---|
+| 运行时 | Node 22 LTS+，ESM | daemon 常驻、原生 fetch、AbortSignal |
+| 语言 | TypeScript strict | 额外开启 noUncheckedIndexedAccess、exactOptionalPropertyTypes |
+| 包管理 | pnpm | 锁文件入库，依赖可控 |
+| 测试 | vitest | 与 TS 同构，快照与 mock 够用 |
+| 构建 | tsup（esbuild） | 输出 ESM + d.ts；开发期 tsx 直跑 |
+| 边界校验 | zod | 配置、MCP 结果、模型 tool args；并导出 JSON Schema |
+| SQLite | better-sqlite3 | 同步 API 简单可靠，开 WAL；必要时可迁 node:sqlite |
+| 日志 | pino | JSONL，字段直接对齐 EventLog |
+
+单体包，暂不做 monorepo；若未来拆包，contracts 先独立。
+
+### 10.2 包与入口
+
+~~~json
+{
+  "name": "hl-agents",
+  "type": "module",
+  "bin": { "hl": "./dist/surfaces/cli/index.js" },
+  "engines": { "node": ">=22" }
+}
+~~~
+
+### 10.3 目录（TS 版）
+
+~~~text
+src/
+  contracts/          index.ts + provider.ts / tool.ts / agent.ts / org.ts / event.ts
+  state/              store/ eventlog/ audit/ config/
+  integrations/       providers/ mcp/ tools/ notify/
+  capabilities/       tool-registry/ skill-registry/ memory/ scheduler/ policy/
+  core/               runtime/ context/
+  org/                registry/ board/ mailbox/ artifacts/ governor/ config/
+  surfaces/           cli/ repl/ daemon/ webhook/
+  app/                main.ts（唯一组合根）
+~~~
+
+每个目录一个 index.ts 作为公开出口；子文件不跨目录直接引用。
+
+### 10.4 用工具强制依赖规则
+
+dependency-cruiser 规则，CI 违规即失败：
+
+- contracts 不得依赖 src 内其他目录
+- core 不得依赖 org、surfaces、app
+- capabilities 不得依赖 core、org、surfaces
+- integrations 不得依赖 core、org、capabilities
+- surfaces 只能依赖 contracts、org、app
+- 只有 app 可以依赖全部
+
+### 10.5 类型与运行时边界
+
+- 跨信任边界的数据（配置文件、MCP 返回、模型 tool args、HTTP 响应）必须先过 zod；禁止 as 断言。
+- 内部模块之间只信类型，不重复校验。
+- 对外只导出 contracts 中的接口，实现类型不出目录。
+
+### 10.6 P0 的 TS 落地顺序
+
+~~~text
+package.json / tsconfig / eslint / depcruise
+→ contracts（zod schema + 类型）
+→ state/eventlog
+→ integrations/providers/<first>（等 Q2）
+→ capabilities/tool-registry + 4 个内置工具
+→ core/runtime + core/context
+→ surfaces/cli
+→ app/main.ts
+~~~
+
+首个 provider 依赖 Q2 决策；其余步骤可以先行，Provider 用 Fake 实现顶上。

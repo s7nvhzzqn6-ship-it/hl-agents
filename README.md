@@ -4,7 +4,7 @@
 
 ## 现状
 
-**Phase 0 · 设计阶段。** 仓库当前只有架构文档，尚无代码；实现技术栈未定，设计保持语言无关。
+**Phase 0 · 设计阶段。** 技术栈已定为 TypeScript（Node 22+），仓库当前只有架构文档，尚无代码。
 
 ## 架构主张
 
@@ -40,7 +40,7 @@
 | [docs/ROADMAP.md](docs/ROADMAP.md) | P0–P5 分阶段落地与验收标准 |
 | [docs/DECISIONS.md](docs/DECISIONS.md) | 已定决策、依据与待定问题 |
 
-建议阅读顺序：ARCHITECTURE → ORGANIZATION → GROK_BOT → DOMAIN → INTERFACES。
+建议阅读顺序：ARCHITECTURE → ORGANIZATION → BLUEPRINT → DOMAIN → INTERFACES。
 
 ## 目录
 
@@ -54,6 +54,6 @@ hl-agents/
 
 ## 下一步
 
-1. 在 [DECISIONS.md](docs/DECISIONS.md) 的待定问题中选定实现语言与首个模型供应商（Q1、Q2）。
+1. 在 [DECISIONS.md](docs/DECISIONS.md) 的待定问题中选定首个模型供应商（Q2）。
 2. 按 ROADMAP 的 P0 交付单体运行时：一个 Provider、一个工具注册表、一次 CLI 单轮问答、一份事件日志。
 3. P0 跑通后再进 P1 组织层——先证明单个循环是对的，再让它复制成组织。

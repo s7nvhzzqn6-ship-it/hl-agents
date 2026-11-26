@@ -136,29 +136,21 @@ v1 不做 STT/TTS；Surface 接口保留，未来语音作为独立入口接入�
 
 - **原因**：当前不急于选语言，但模块边界与数据流必须先定，否则实现阶段会被语言习惯带偏。
 
+### D22 · 实现语言：TypeScript
+
+Node 22 LTS+、ESM、strict 模式（含 noUncheckedIndexedAccess、exactOptionalPropertyTypes）；pnpm 管依赖，vitest 测试，tsup 构建，zod 做边界校验。
+
+- **原因**：MCP 官方 SDK 与多数 server 以 TS 先发；CLI / daemon / JSON Schema / 类型契约正中 TS 强项；后续 UI 可直接复用。
+- **例外**：若 P4 的本地嵌入模型必须用 Python 生态，以 sidecar 进程接入，不混写主工程。
+- **影响**：Q1 关闭；P0 按 BLUEPRINT 第 10 节的 TS 落地顺序执行。
+
 ## 待定
 
-### Q1 · 实现语言
-
-候选：TypeScript / Python。
-
-**分布现状（定性）**：
-
-- AI 项目总量上 Python 仍占多数：模型训练、数据处理、研究型 demo、以及多数 Python 优先的 agent 框架。
-- Agent Harness / CLI / MCP 工具链一侧，TypeScript 的占比与增速更高：官方 MCP SDK 先发、MCP server 以 TS 实现居多、终端与 IDE 类 agent 产品多为 TS。
-- Rust / Go 多用于运行时与基础设施，不用于 agent 业务逻辑。
-
-公开的具体百分比（如某 13 周统计的 TS 24% / Python 48%）来源单一、口径不明，只作方向参考，不作为选型依据。
-
-**判据**：MCP SDK 成熟度、常驻进程与调度、CLI 分发、类型契约表达力、后续 UI 复用、本地嵌入模型支持。
-
-**倾向**：TypeScript。本项目是 harness + CLI + daemon + 大量接口契约，TS 的收益最直接；若 P4 的本地嵌入模型不想引入 sidecar，再评估 Python。
-
-**状态**：待确认，仍阻塞 P0。
+> Q1（实现语言）已定，见 D22。以下为剩余问题。
 
 ### Q2 · 首个模型供应商
 
-取决于 Q1 与成本。接口已抽象，切换成本可控。需确认是否要求本地可跑。
+TypeScript 下各家官方 SDK 均可用；取决于成本与是否要求本地可跑。接口已抽象，切换成本可控。
 
 ### Q3 · 通知通道
 

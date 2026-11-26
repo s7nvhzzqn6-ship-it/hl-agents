@@ -1,6 +1,7 @@
 # 路线图
 
 > 每个阶段独立可用；验收标准先于实现确定。依赖关系见文末。
+> 技术栈：Node 22+ / TypeScript strict / pnpm / vitest / tsup / zod。
 
 ## P0 · 单体运行时（地基）
 
