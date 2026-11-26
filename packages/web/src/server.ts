@@ -9,9 +9,9 @@ import type { AppConfig } from "@hl/harness";
 import { Auth } from "./auth.ts";
 import { BotRegistry } from "./bots.ts";
 import { BotManager, HttpError } from "./manager.ts";
-import type { ApiErrorBody, ServerEvent } from "./protocol.ts";
+import type { ApiErrorBody, HostEvent, ServerEvent } from "./protocol.ts";
 import { SettingsStore } from "./settings.ts";
-import { ConversationStore, HostLock } from "./store.ts";
+import { ConversationStore, HostLock, InboxStore } from "./store.ts";
 
 const DEFAULT_PORT = 8787;
 
@@ -47,6 +47,7 @@ export async function startWebServer(options: WebServerOptions): Promise<Running
   await auth.init();
   const store = new ConversationStore(dataDir);
   const settings = new SettingsStore(dataDir);
+  const inbox = new InboxStore(dataDir);
   const registry = new BotRegistry(
     options.botsDir ?? path.join(os.homedir(), ".hl", "bots"),
   );
@@ -62,6 +63,7 @@ export async function startWebServer(options: WebServerOptions): Promise<Running
       store,
       settings,
       registry,
+      inbox,
       epoch: "epoch-" + Date.now(),
       logger: options.logger,
     });
@@ -216,6 +218,38 @@ async function routeApi(
     });
     return;
   }
+  if (url.pathname === "/api/events") {
+    if (method === "GET") {
+      subscribeHostEvents(req, res, ctx.manager);
+      return;
+    }
+    throw new HttpError(405, "METHOD_NOT_ALLOWED", "method not allowed");
+  }
+
+  if (url.pathname === "/api/inbox") {
+    if (method === "GET") {
+      sendJson(res, 200, await ctx.manager.inboxView());
+      return;
+    }
+    throw new HttpError(405, "METHOD_NOT_ALLOWED", "method not allowed");
+  }
+
+  if (url.pathname === "/api/inbox/read") {
+    if (method === "POST") {
+      const body = await readJson(req);
+      sendJson(
+        res,
+        200,
+        await ctx.manager.markInboxRead(
+          typeof body.id === "string" ? body.id : undefined,
+          typeof body.botId === "string" ? body.botId : undefined,
+        ),
+      );
+      return;
+    }
+    throw new HttpError(405, "METHOD_NOT_ALLOWED", "method not allowed");
+  }
+
   if (url.pathname === "/api/bots") {
     if (method === "GET") {
       sendJson(res, 200, ctx.manager.botSummaries());
@@ -369,6 +403,45 @@ async function subscribeSse(
   }, 15_000);
   heartbeat.unref?.();
 
+  const cleanup = (): void => {
+    clearInterval(heartbeat);
+    unsubscribe();
+  };
+  req.on("close", cleanup);
+  res.on("close", cleanup);
+}
+
+/** host 级 SSE（W2a）：多标签页同步 Bot/Inbox 变化，不传 transcript */
+function subscribeHostEvents(
+  req: http.IncomingMessage,
+  res: http.ServerResponse,
+  manager: BotManager,
+): void {
+  const pending: HostEvent[] = [];
+  let ready = false;
+  const write = (event: HostEvent): void => {
+    if (!ready) {
+      pending.push(event);
+      return;
+    }
+    if (res.writableEnded) return;
+    res.write("event: " + event.type + "\ndata: " + JSON.stringify(event) + "\n\n");
+  };
+  const unsubscribe = manager.subscribeHostEvents(write);
+  res.writeHead(200, {
+    "Content-Type": "text/event-stream; charset=utf-8",
+    "Cache-Control": "no-cache, no-transform",
+    Connection: "keep-alive",
+    "X-Accel-Buffering": "no",
+  });
+  res.write(": connected\n\n");
+  ready = true;
+  for (const event of pending) write(event);
+  pending.length = 0;
+  const heartbeat = setInterval(() => {
+    if (!res.writableEnded) res.write(": ping\n\n");
+  }, 15_000);
+  heartbeat.unref?.();
   const cleanup = (): void => {
     clearInterval(heartbeat);
     unsubscribe();

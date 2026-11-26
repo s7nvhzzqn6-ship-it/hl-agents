@@ -9,6 +9,9 @@ import type {
   BotSummary,
   ConversationMeta,
   ConversationSnapshot,
+  HostEvent,
+  InboxEntryView,
+  InboxView,
   ServerEvent,
   SettingsView,
   StartTurnResult,
@@ -27,7 +30,7 @@ import {
   type BotSettings,
   type GlobalSettings,
 } from "./settings.ts";
-import { ConversationStore, type ConversationRecord } from "./store.ts";
+import { ConversationStore, InboxStore, type ConversationRecord } from "./store.ts";
 
 const MAX_RING = 2000;
 const MAX_INPUT = 32_000;
@@ -64,6 +67,7 @@ interface ManagerOptions {
   store: ConversationStore;
   settings: SettingsStore;
   registry: BotRegistry;
+  inbox: InboxStore;
   epoch: string;
   logger?: (event: Record<string, unknown>) => void;
 }
@@ -90,10 +94,14 @@ export class BotManager {
   private readonly store: ConversationStore;
   private readonly settings: SettingsStore;
   private readonly registry: BotRegistry;
+  private readonly inbox: InboxStore;
   private readonly epoch: string;
   private readonly logger?: (event: Record<string, unknown>) => void;
   private readonly states = new Map<string, ConversationState>();
   private readonly metaHarness: ReturnType<typeof createHarness>;
+  private readonly hostSubscribers = new Set<(event: HostEvent) => void>();
+  /** 每 Bot 未读 Inbox 计数缓存（botSummaries 同步返回） */
+  private readonly inboxUnread = new Map<string, number>();
   private readonly maxContextChars: number;
   private readonly compactAt: number;
   private readonly keepChars: number;
@@ -108,6 +116,7 @@ export class BotManager {
     this.store = options.store;
     this.settings = options.settings;
     this.registry = options.registry;
+    this.inbox = options.inbox;
     this.epoch = options.epoch;
     this.logger = options.logger;
     this.models = [options.config.model];
@@ -132,6 +141,15 @@ export class BotManager {
     const bots = await this.registry.list();
     for (const bot of bots) {
       await this.ensureState(bot.id);
+    }
+    await this.recomputeUnread();
+  }
+
+  private async recomputeUnread(): Promise<void> {
+    const view = await this.inboxView();
+    this.inboxUnread.clear();
+    for (const [botId, count] of Object.entries(view.unread)) {
+      this.inboxUnread.set(botId, count);
     }
   }
 
@@ -268,6 +286,7 @@ export class BotManager {
           : undefined,
     });
     await this.ensureState(bot.id);
+    this.broadcastHost({ type: "bot.changed", id: bot.id, action: "created" });
     return this.botSummaries().find((entry) => entry.id === bot.id)!;
   }
 
@@ -275,6 +294,7 @@ export class BotManager {
     const summaries: BotSummary[] = [];
     for (const state of this.states.values()) {
       const active = state.record.turns.find((turn) => turn.status === "running");
+      const unread = this.inboxUnread.get(state.record.botId) ?? 0;
       summaries.push({
         id: state.record.botId,
         name: state.profile.name,
@@ -284,7 +304,7 @@ export class BotManager {
         purpose: "Personal assistant",
         status: "active",
         runtime: active ? "running" : "sleeping",
-        unread: 0,
+        unread,
         currentActivity: active
           ? { kind: "turn", id: active.id, title: active.user.content.slice(0, 80) }
           : undefined,
@@ -310,7 +330,7 @@ export class BotManager {
       purpose: "Personal assistant",
       status: "active",
       runtime: active ? "running" : "sleeping",
-      unread: 0,
+      unread: this.inboxUnread.get(botId) ?? 0,
       currentActivity: active
         ? { kind: "turn", id: active.id, title: active.user.content.slice(0, 80) }
         : undefined,
@@ -607,6 +627,11 @@ export class BotManager {
     }));
 
     state.activeRun = this.runTurn(state, turn, text, baseMessages, controller);
+    this.broadcastHost({
+      type: "bot.changed",
+      id: botId,
+      action: "turn.started",
+    });
     return { turnId };
   }
 
@@ -704,6 +729,76 @@ export class BotManager {
     }
   }
 
+  private broadcastHost(event: HostEvent): void {
+    for (const subscriber of [...this.hostSubscribers]) {
+      try {
+        subscriber(event);
+      } catch {
+        this.hostSubscribers.delete(subscriber);
+      }
+    }
+  }
+
+  subscribeHostEvents(send: (event: HostEvent) => void): () => void {
+    this.hostSubscribers.add(send);
+    return () => {
+      this.hostSubscribers.delete(send);
+    };
+  }
+
+  async inboxView(): Promise<InboxView> {
+    const entries = await this.inbox.list();
+    const unread: Record<string, number> = {};
+    let unreadTotal = 0;
+    for (const entry of entries) {
+      if (entry.read) continue;
+      unread[entry.botId] = (unread[entry.botId] ?? 0) + 1;
+      unreadTotal += 1;
+    }
+    const views: InboxEntryView[] = entries.map((entry) => ({
+      ...entry,
+      botName: this.states.get(entry.botId)?.profile.name,
+    }));
+    return { entries: views, unread, unreadTotal };
+  }
+
+  async markInboxRead(id?: string, botId?: string): Promise<InboxView> {
+    if (id) {
+      await this.inbox.markRead(id);
+    } else {
+      await this.inbox.markAllRead(botId);
+    }
+    await this.recomputeUnread();
+    this.broadcastHost({ type: "inbox.changed", id: id ?? botId ?? "*", action: "read" });
+    return this.inboxView();
+  }
+
+  /** Turn 结束时写入用户 Inbox：完成 → 回复；失败/中断 → 失败送达 */
+  private async appendInboxTurnEnd(state: ConversationState, turn: TurnView): Promise<void> {
+    const botName = state.profile.name;
+    const isFailure = turn.status !== "done";
+    const title = isFailure
+      ? `${botName} 未能完成回复（${turn.errorCode ?? turn.status}）`
+      : `${botName}：${(turn.assistant?.content ?? "").trim().split("\n")[0].slice(0, 60) || "已回复"}`;
+    await this.inbox
+      .append({
+        id: "inbox-" + turn.id,
+        botId: turn.botId,
+        type: isFailure ? "failure" : "reply",
+        title,
+        turnId: turn.id,
+        createdAt: turn.endedAt ?? Date.now(),
+        read: false,
+      })
+      .catch(() => undefined);
+    this.inboxUnread.set(turn.botId, (this.inboxUnread.get(turn.botId) ?? 0) + 1);
+    this.broadcastHost({
+      type: "inbox.changed",
+      id: turn.botId,
+      action: "appended",
+    });
+  }
+
   private countRunningTurns(): number {
     let count = 0;
     for (const state of this.states.values()) {
@@ -746,6 +841,12 @@ export class BotManager {
           state.activeTurnId = null;
           await this.saveNow(state);
           await this.appendTurnEnd(state, turn);
+          await this.appendInboxTurnEnd(state, turn);
+          this.broadcastHost({
+            type: "bot.changed",
+            id: turn.botId,
+            action: "turn.ended",
+          });
           this.broadcast(state, (seq) => ({
             type: "turn.end",
             turnId: turn.id,
@@ -859,6 +960,12 @@ export class BotManager {
     state.activeTurnId = null;
     await this.saveNow(state);
     await this.appendTurnEnd(state, turn);
+    await this.appendInboxTurnEnd(state, turn);
+    this.broadcastHost({
+      type: "bot.changed",
+      id: turn.botId,
+      action: "turn.ended",
+    });
     this.broadcast(state, (seq) => ({
       type: "turn.end",
       turnId: turn.id,

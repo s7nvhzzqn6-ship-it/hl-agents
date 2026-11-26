@@ -10,6 +10,8 @@ import { FakeProvider } from "../fixtures/fake-provider.ts";
 
 const BOT = "/api/bots/main";
 
+
+
 function config(workspace: string) {
   return {
     apiKey: "fake",
@@ -763,6 +765,84 @@ test("web: create a second bot and keep conversations isolated", async () => {
       restored.map((bot) => bot.id).sort(),
       ["main", "researcher", "researcher-2"],
     );
+  } finally {
+    await server?.close().catch(() => undefined);
+    await rm(workspace, { recursive: true, force: true });
+  }
+});
+
+test("web: user inbox records replies and failures with unread counts", async () => {
+  const workspace = await mkdtemp(path.join(os.tmpdir(), "hl-web-inbox-"));
+  const dataDir = path.join(workspace, "web");
+  let server: RunningWebServer | null = null;
+  try {
+    server = await start(
+      workspace,
+      dataDir,
+      new FakeProvider([
+        [
+          { type: "text", delta: "inbox reply body" },
+          { type: "done", stopReason: "end" },
+        ],
+      ]),
+    );
+    const cookie = await authCookie(server);
+    const headers = { "Content-Type": "application/json", Cookie: cookie };
+
+    const send = async (clientTurnId: string): Promise<number> => {
+      const response = await fetch(server!.url + BOT + "/turns", {
+        method: "POST",
+        headers,
+        body: JSON.stringify({ input: "hello", clientTurnId }),
+      });
+      return response.status;
+    };
+
+    assert.equal(await send("ct-inbox-ok"), 202);
+    await waitForTurns(server, headers, 1);
+
+    // 第二个 turn：provider 无输出 → 失败送达
+    assert.equal(await send("ct-inbox-fail"), 202);
+    await waitForTurns(server, headers, 2);
+
+    // inbox 写入与 turn 落盘异步完成，轮询等待两条条目
+    let view: {
+      entries: Array<{ type: string; read: boolean; title: string; botId: string }>;
+      unreadTotal: number;
+    } | null = null;
+    for (let attempt = 0; attempt < 50; attempt += 1) {
+      const current = (await (await fetch(server.url + "/api/inbox", { headers })).json()) as {
+        entries: Array<{ type: string; read: boolean; title: string; botId: string }>;
+        unreadTotal: number;
+      };
+      if (current.unreadTotal >= 2) {
+        view = current;
+        break;
+      }
+      await new Promise((resolve) => setTimeout(resolve, 100));
+    }
+    assert.ok(view, "inbox should have two entries");
+    assert.equal(view!.unreadTotal, 2);
+    assert.deepEqual(
+      view!.entries.map((entry) => entry.type).sort(),
+      ["failure", "reply"],
+    );
+    assert.ok(view!.entries.some((entry) => entry.title.includes("inbox reply body")));
+
+    const bots = (await (await fetch(server.url + "/api/bots", { headers })).json()) as Array<{
+      id: string;
+      unread: number;
+    }>;
+    assert.equal(bots[0]?.unread, 2);
+
+    const marked = (await (
+      await fetch(server.url + "/api/inbox/read", {
+        method: "POST",
+        headers,
+        body: JSON.stringify({ botId: "main" }),
+      })
+    ).json()) as { unreadTotal: number };
+    assert.equal(marked.unreadTotal, 0);
   } finally {
     await server?.close().catch(() => undefined);
     await rm(workspace, { recursive: true, force: true });

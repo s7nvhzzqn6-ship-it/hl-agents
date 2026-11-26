@@ -1,3 +1,3 @@
 export { api, ApiError } from "./api.ts";
-export { openConversationStream } from "./sse.ts";
-export type { StreamHandlers } from "./sse.ts";
+export { openConversationStream, openHostStream } from "./sse.ts";
+export type { HostStreamHandlers, StreamHandlers } from "./sse.ts";

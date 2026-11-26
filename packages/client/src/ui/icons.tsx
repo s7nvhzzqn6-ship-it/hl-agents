@@ -214,6 +214,16 @@ export function PanelLeftCloseIcon(props: IconProps) {
   );
 }
 
+export function InboxIcon(props: IconProps) {
+  return (
+    <Svg {...props}>
+      <path d="M4 13V7.5L7 4h10l3 3.5V13" />
+      <path d="M4 13h4l1.5 2.5h5L16 13h4" />
+      <path d="M4 13v5.5h16V13" />
+    </Svg>
+  );
+}
+
 export function PanelLeftOpenIcon(props: IconProps) {
   return (
     <Svg {...props}>

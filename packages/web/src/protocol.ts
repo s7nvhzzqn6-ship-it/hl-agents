@@ -164,6 +164,29 @@ export interface StartTurnResult {
   reused?: boolean;
 }
 
+/** host 级事件（/api/events，W2a）：多标签页同步，不传 transcript */
+export type HostEvent =
+  | { type: "bot.changed"; id: string; action: "created" | "updated" | "turn.started" | "turn.ended" }
+  | { type: "inbox.changed"; id: string; action: "appended" | "read" }
+  | { type: "work.changed"; id: string; action: string };
+
+export interface InboxView {
+  entries: InboxEntryView[];
+  unread: Record<string, number>;
+  unreadTotal: number;
+}
+
+export interface InboxEntryView {
+  id: string;
+  botId: string;
+  botName?: string;
+  type: "reply" | "question" | "failure" | "notice";
+  title: string;
+  turnId?: string;
+  createdAt: number;
+  read: boolean;
+}
+
 export interface ApiErrorBody {
   error: {
     code: string;

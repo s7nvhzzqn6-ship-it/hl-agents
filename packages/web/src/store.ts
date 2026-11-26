@@ -43,6 +43,17 @@ export type ConversationLogEntry =
     }
   | { type: "turn.end"; at: number; turn: TurnView };
 
+/** 用户 Inbox 条目（W2a）：回复/问题/通知/失败送达 */
+export interface InboxEntry {
+  id: string;
+  botId: string;
+  type: "reply" | "question" | "failure" | "notice";
+  title: string;
+  turnId?: string;
+  createdAt: number;
+  read: boolean;
+}
+
 const SAFE_ID = /^[A-Za-z0-9._:-]+$/;
 
 function assertSafe(value: string, label: string): void {
@@ -212,6 +223,58 @@ export class ConversationStore {
         // best-effort migration
       }
     }
+  }
+}
+
+/** 用户 Inbox：host 级 inbox.json，串行写队列避免并发覆盖 */
+export class InboxStore {
+  private readonly file: string;
+  private chain: Promise<InboxEntry[]> = Promise.resolve([]);
+
+  constructor(root: string) {
+    this.file = path.join(root, "inbox.json");
+  }
+
+  private async load(): Promise<InboxEntry[]> {
+    try {
+      const parsed = JSON.parse(await readFile(this.file, "utf8")) as InboxEntry[];
+      return Array.isArray(parsed) ? parsed : [];
+    } catch {
+      return [];
+    }
+  }
+
+  private write(entries: InboxEntry[]): Promise<InboxEntry[]> {
+    this.chain = this.chain
+      .then(async () => {
+        await atomicWrite(this.file, JSON.stringify(entries, null, 2));
+        return entries;
+      })
+      .catch(() => this.load());
+    return this.chain;
+  }
+
+  async append(entry: InboxEntry): Promise<InboxEntry[]> {
+    const entries = await this.chain.then(() => this.load()).catch(() => [] as InboxEntry[]);
+    return this.write([entry, ...entries].slice(0, 500));
+  }
+
+  async list(): Promise<InboxEntry[]> {
+    return this.chain.then(() => this.load()).catch(() => [] as InboxEntry[]);
+  }
+
+  async markRead(id: string): Promise<InboxEntry[]> {
+    const entries = await this.chain.then(() => this.load()).catch(() => [] as InboxEntry[]);
+    return this.write(entries.map((entry) => (entry.id === id ? { ...entry, read: true } : entry)));
+  }
+
+  async markAllRead(botId?: string): Promise<InboxEntry[]> {
+    const entries = await this.chain.then(() => this.load()).catch(() => [] as InboxEntry[]);
+    return this.write(
+      entries.map((entry) =>
+        !botId || entry.botId === botId ? { ...entry, read: true } : entry,
+      ),
+    );
   }
 }
 

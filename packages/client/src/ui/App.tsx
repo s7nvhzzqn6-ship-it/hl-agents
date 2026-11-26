@@ -6,13 +6,14 @@ import type {
   BotSettingsView,
   BotSummary,
   ConversationSnapshot,
+  InboxView,
   ServerEvent,
   SettingsView,
   ToolView,
   TurnView,
   WebMeta,
 } from "@hl/web/protocol";
-import { api, ApiError, openConversationStream } from "../core/index.ts";
+import { api, ApiError, openConversationStream, openHostStream } from "../core/index.ts";
 import {
   ArrowDownIcon,
   ArrowUpIcon,
@@ -22,6 +23,7 @@ import {
   CopyIcon,
   FileTextIcon,
   FolderIcon,
+  InboxIcon,
   ListChecksIcon,
   LockIcon,
   LogOutIcon,
@@ -62,6 +64,9 @@ export function App() {
   const [collapsed, setCollapsed] = useState(false);
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [botSettingsId, setBotSettingsId] = useState<string | null>(null);
+  const [inboxOpen, setInboxOpen] = useState(false);
+  const [inbox, setInbox] = useState<InboxView | null>(null);
+  const [inboxFilter, setInboxFilter] = useState<"all" | "reply" | "failure">("all");
   const pendingRef = useRef<PendingSend | null>(null);
   const lastSeqRef = useRef(0);
   const epochRef = useRef("");
@@ -253,6 +258,71 @@ export function App() {
     node.scrollTop = node.scrollHeight;
   }, [pinned, active?.assistant?.content, snapshot?.turns.length, active?.tools.length]);
 
+  const refreshBots = useCallback(async () => {
+    try {
+      setBots(await api.bots());
+    } catch {
+      // 刷新失败静默，下次事件再试
+    }
+  }, []);
+
+  /** host 级事件：多标签页/多 Bot 同步（Bot 列表、Inbox 未读） */
+  useEffect(() => {
+    if (authRequired) return;
+    let cancelled = false;
+    let stop: (() => void) | null = null;
+    let timer: ReturnType<typeof setTimeout> | null = null;
+    function connect(): void {
+      stop?.();
+      stop = openHostStream({
+        onEvent: (event) => {
+          if (cancelled) return;
+          if (event.type === "bot.changed" || event.type === "inbox.changed") {
+            void refreshBots();
+          }
+          if (event.type === "inbox.changed") {
+            void api
+              .inbox()
+              .then((view) => {
+                if (!cancelled) setInbox(view);
+              })
+              .catch(() => undefined);
+          }
+        },
+        onError: () => {
+          if (cancelled) return;
+          if (timer) clearTimeout(timer);
+          timer = setTimeout(connect, 2000);
+        },
+      });
+    }
+    connect();
+    return () => {
+      cancelled = true;
+      stop?.();
+      if (timer) clearTimeout(timer);
+    };
+  }, [authRequired, refreshBots]);
+
+  async function openInbox(): Promise<void> {
+    setDrawerOpen(false);
+    setInboxOpen(true);
+    try {
+      setInbox(await api.inbox());
+    } catch (caught) {
+      setError(caught instanceof Error ? caught.message : String(caught));
+    }
+  }
+
+  async function markInbox(input: { id?: string; botId?: string }): Promise<void> {
+    try {
+      const view = await api.markInboxRead(input);
+      setInbox(view);
+    } catch (caught) {
+      setError(caught instanceof Error ? caught.message : String(caught));
+    }
+  }
+
   useEffect(() => {
     if (!drawerOpen) return;
     const onKey = (event: KeyboardEvent): void => {
@@ -406,6 +476,7 @@ export function App() {
   }
 
   const bot = bots[0];
+  const unreadTotal = bots.reduce((sum, entry) => sum + entry.unread, 0);
   // 收缩仅作用于桌面侧栏；移动端抽屉打开时始终展开
   const rail = collapsed && !drawerOpen;
   const turns = snapshot?.turns ?? [];
@@ -454,6 +525,41 @@ export function App() {
         </div>
 
         <div className={"min-h-0 flex-1 overflow-y-auto " + (rail ? "px-2" : "px-3")}>
+          {rail ? (
+            <button
+              type="button"
+              onClick={() => void openInbox()}
+              className="relative mx-auto mb-3 flex h-9 w-9 items-center justify-center rounded-xl border border-white/[0.06] bg-white/[0.03] text-zinc-400 transition hover:bg-white/[0.06] hover:text-zinc-200"
+              aria-label="收件箱"
+              title="收件箱"
+            >
+              <InboxIcon size={15} />
+              {unreadTotal > 0 ? (
+                <span className="absolute -right-1 -top-1 flex h-4 min-w-4 items-center justify-center rounded-full bg-cyan-400 px-1 text-[8px] font-semibold text-black">
+                  {unreadTotal > 9 ? "9+" : unreadTotal}
+                </span>
+              ) : null}
+            </button>
+          ) : (
+            <button
+              type="button"
+              onClick={() => void openInbox()}
+              className="mb-3 flex w-full items-center gap-2.5 rounded-xl border border-white/[0.06] bg-white/[0.02] px-2.5 py-2 text-left transition hover:bg-white/[0.05]"
+            >
+              <span className="flex h-7 w-7 shrink-0 items-center justify-center rounded-lg border border-white/[0.06] bg-white/[0.03] text-zinc-400">
+                <InboxIcon size={14} />
+              </span>
+              <span className="min-w-0 flex-1">
+                <span className="block text-[11px] text-zinc-300">收件箱</span>
+                <span className="block text-[9px] text-zinc-600">回复与失败送达</span>
+              </span>
+              {unreadTotal > 0 ? (
+                <span className="flex h-5 min-w-5 items-center justify-center rounded-full bg-cyan-400 px-1.5 text-[9px] font-semibold text-black">
+                  {unreadTotal > 9 ? "9+" : unreadTotal}
+                </span>
+              ) : null}
+            </button>
+          )}
           {!rail ? (
             <div className="mb-2 flex items-center justify-between px-2">
               <span className="text-[10px] font-medium tracking-[0.18em] text-zinc-600">
@@ -828,6 +934,20 @@ export function App() {
           onSaved={() => void refreshAfterSettings()}
         />
       ) : null}
+      {inboxOpen ? (
+        <InboxDialog
+          view={inbox}
+          filter={inboxFilter}
+          onFilter={setInboxFilter}
+          onMark={(id) => void markInbox({ id })}
+          onMarkAll={() => void markInbox({ botId: botId })}
+          onOpenBot={(entryBotId) => {
+            setInboxOpen(false);
+            switchBot(entryBotId);
+          }}
+          onClose={() => setInboxOpen(false)}
+        />
+      ) : null}
     </div>
   );
 }
@@ -1173,6 +1293,109 @@ function BotSettingsDialog({
             {error}
           </div>
         ) : null}
+      </div>
+    </DialogShell>
+  );
+}
+
+/** 用户 Inbox（W2a）：回复与失败送达；点击条目跳到对应 Bot */
+function InboxDialog({
+  view,
+  filter,
+  onFilter,
+  onMark,
+  onMarkAll,
+  onOpenBot,
+  onClose,
+}: {
+  view: InboxView | null;
+  filter: "all" | "reply" | "failure";
+  onFilter: (filter: "all" | "reply" | "failure") => void;
+  onMark: (id: string) => void;
+  onMarkAll: () => void;
+  onOpenBot: (botId: string) => void;
+  onClose: () => void;
+}) {
+  const entries = (view?.entries ?? []).filter((entry) =>
+    filter === "all" ? true : entry.type === filter,
+  );
+  return (
+    <DialogShell title="收件箱" subtitle="Bot 回复与失败送达" onClose={onClose}>
+      <div className="mt-5 space-y-3">
+        <div className="flex items-center gap-1.5">
+          {(
+            [
+              ["all", "全部"],
+              ["reply", "回复"],
+              ["failure", "失败"],
+            ] as const
+          ).map(([value, label]) => (
+            <button
+              key={value}
+              type="button"
+              onClick={() => onFilter(value)}
+              className={
+                "rounded-full border px-2.5 py-1 text-[10px] transition " +
+                (filter === value
+                  ? "border-cyan-400/30 bg-cyan-400/[0.08] text-cyan-300"
+                  : "border-white/[0.06] bg-white/[0.02] text-zinc-500 hover:text-zinc-300")
+              }
+            >
+              {label}
+            </button>
+          ))}
+          <button
+            type="button"
+            onClick={onMarkAll}
+            className="ml-auto rounded-lg border border-white/[0.06] px-2 py-1 text-[10px] text-zinc-500 transition hover:bg-white/[0.06] hover:text-zinc-300"
+          >
+            全部已读
+          </button>
+        </div>
+
+        <div className="space-y-1.5">
+          {entries.length === 0 ? (
+            <p className="rounded-xl border border-white/[0.06] bg-white/[0.02] px-3 py-6 text-center text-[11px] text-zinc-600">
+              暂无消息
+            </p>
+          ) : null}
+          {entries.map((entry) => (
+            <button
+              key={entry.id}
+              type="button"
+              onClick={() => {
+                if (!entry.read) onMark(entry.id);
+                onOpenBot(entry.botId);
+              }}
+              className={
+                "flex w-full items-start gap-2.5 rounded-xl border px-3 py-2.5 text-left transition " +
+                (entry.read
+                  ? "border-white/[0.06] bg-white/[0.02] hover:bg-white/[0.05]"
+                  : "border-cyan-400/20 bg-cyan-400/[0.05] hover:bg-cyan-400/[0.08]")
+              }
+            >
+              <span
+                className={
+                  "mt-1 h-1.5 w-1.5 shrink-0 rounded-full " +
+                  (entry.type === "failure"
+                    ? "bg-rose-400"
+                    : entry.read
+                      ? "bg-zinc-700"
+                      : "bg-cyan-300")
+                }
+              />
+              <span className="min-w-0 flex-1">
+                <span className="block truncate text-[11.5px] text-zinc-200">{entry.title}</span>
+                <span className="mt-0.5 block text-[9px] text-zinc-600">
+                  {entry.botName ?? entry.botId} ·{" "}
+                  {new Date(entry.createdAt).toLocaleString()} ·{" "}
+                  {entry.type === "failure" ? "失败送达" : "回复"}
+                </span>
+              </span>
+              <ArrowUpRightIcon size={12} className="mt-1 shrink-0 text-zinc-600" />
+            </button>
+          ))}
+        </div>
       </div>
     </DialogShell>
   );

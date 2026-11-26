@@ -3,6 +3,7 @@ import type {
   BotSettingsView,
   BotSummary,
   ConversationSnapshot,
+  InboxView,
   SettingsView,
   StartTurnResult,
   WebMeta,
@@ -101,6 +102,12 @@ export const api = {
   ): Promise<BotSettingsView> =>
     request<BotSettingsView>(botPath(botId) + "/settings", {
       method: "PATCH",
+      body: JSON.stringify(input),
+    }),
+  inbox: (): Promise<InboxView> => request<InboxView>("/api/inbox"),
+  markInboxRead: (input: { id?: string; botId?: string }): Promise<InboxView> =>
+    request<InboxView>("/api/inbox/read", {
+      method: "POST",
       body: JSON.stringify(input),
     }),
   logout: (): Promise<void> => request<void>("/api/auth/logout", { method: "POST" }),
