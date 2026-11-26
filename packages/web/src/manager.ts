@@ -102,6 +102,11 @@ export class BotManager {
   private readonly hostSubscribers = new Set<(event: HostEvent) => void>();
   /** 每 Bot 未读 Inbox 计数缓存（botSummaries 同步返回） */
   private readonly inboxUnread = new Map<string, number>();
+  /** 进行中的 @ 转发：目标 turnId → 发起方（turn 完成后回填发起方对话） */
+  private readonly pendingForwards = new Map<
+    string,
+    { fromBotId: string; fromTurnId: string }
+  >();
   private readonly maxContextChars: number;
   private readonly compactAt: number;
   private readonly keepChars: number;
@@ -529,9 +534,9 @@ export class BotManager {
     };
   }
 
-  /** 解析消息开头的 @提及：返回匹配的其他 Bot 定义；无匹配返回 null */
+  /** 解析消息里的 @提及：按名字/id/别名匹配其他 Bot；无匹配返回 null */
   async resolveMention(botId: string, text: string): Promise<BotDefinition | null> {
-    const mention = /(?:^|\s)@([A-Za-z0-9._-]+)/.exec(text);
+    const mention = /(?:^|\s)@([^\s@]+)/.exec(text);
     if (!mention) return null;
     const token = mention[1].toLowerCase();
     for (const state of this.states.values()) {
@@ -545,6 +550,161 @@ export class BotManager {
       }
     }
     return null;
+  }
+
+  /**
+   * @ 提及转发：消息在发起方对话里留一条影子 Turn（用户界面可见），
+   * 实际由目标 Bot 执行；目标完成后回复回填到影子 Turn。
+   */
+  async forwardTurn(
+    fromBotId: string,
+    targetId: string,
+    input: string,
+    clientTurnId: string,
+  ): Promise<StartTurnResult> {
+    const from = await this.ensureState(fromBotId);
+    const target = await this.ensureState(targetId);
+
+    const existing = from.record.clientTurns[clientTurnId];
+    if (existing) {
+      if (existing.status === "running" || existing.status === "done") {
+        return { turnId: existing.turnId, reused: true, deliveredTo: targetId };
+      }
+      if (existing.status === "failed") {
+        throw new HttpError(
+          409,
+          "TURN_FAILED",
+          "previous turn failed; retry with a new clientTurnId",
+          existing.retryable ?? false,
+        );
+      }
+      throw new HttpError(
+        409,
+        "TURN_INTERRUPTED",
+        "previous turn was interrupted; retry with a new clientTurnId",
+        true,
+      );
+    }
+    if (from.record.turns.some((turn) => turn.status === "running")) {
+      throw new HttpError(409, "TURN_BUSY", "bot is already running a turn");
+    }
+    if (target.record.turns.some((turn) => turn.status === "running")) {
+      throw new HttpError(409, "TURN_BUSY", "target bot is already running a turn");
+    }
+    if (this.countRunningTurns() >= MAX_RUNNING_TURNS) {
+      throw new HttpError(429, "RATE_LIMITED", "global turn concurrency limit reached", false, 5);
+    }
+    await this.maybeCompact(target);
+
+    const now = Date.now();
+    const turnId = "turn-" + randomUUID();
+    const shadow: TurnView = {
+      id: turnId,
+      botId: fromBotId,
+      clientTurnId,
+      status: "running",
+      startedAt: now,
+      forwardedTo: targetId,
+      user: {
+        id: "msg-" + randomUUID(),
+        role: "user",
+        content: input,
+        createdAt: now,
+      },
+      assistant: {
+        id: "msg-" + randomUUID(),
+        role: "assistant",
+        content: "",
+        deliveryStatus: "pending",
+        createdAt: now,
+      },
+      tools: [],
+    };
+    from.record.turns.push(shadow);
+    from.record.clientTurns[clientTurnId] = { turnId, status: "running" };
+    from.record.status = "running";
+    from.record.updatedAt = new Date().toISOString();
+    await this.store
+      .appendLog(fromBotId, {
+        type: "turn.start",
+        at: now,
+        turnId,
+        clientTurnId,
+        user: shadow.user,
+      })
+      .catch(() => undefined);
+    await this.saveNow(from);
+    this.broadcast(from, (seq) => ({
+      type: "turn.start",
+      turnId,
+      clientTurnId,
+      userContent: input,
+      ts: now,
+      seq,
+    }));
+    this.broadcastHost({ type: "bot.changed", id: fromBotId, action: "turn.started" });
+
+    try {
+      const started = await this.startTurn(targetId, input, clientTurnId);
+      this.pendingForwards.set(started.turnId, { fromBotId, fromTurnId: turnId });
+      return { turnId, deliveredTo: targetId };
+    } catch (error) {
+      shadow.status = "failed";
+      shadow.endedAt = Date.now();
+      shadow.errorCode = "FORWARD_FAILED";
+      if (shadow.assistant) shadow.assistant.deliveryStatus = "failed";
+      from.record.clientTurns[clientTurnId] = { turnId, status: "failed", retryable: false };
+      from.record.status = "failed";
+      from.record.updatedAt = new Date().toISOString();
+      await this.saveNow(from);
+      await this.appendTurnEnd(from, shadow);
+      this.broadcast(from, (seq) => ({
+        type: "turn.end",
+        turnId,
+        status: "failed",
+        errorCode: "FORWARD_FAILED",
+        seq,
+      }));
+      throw error;
+    }
+  }
+
+  /** 目标 Bot 的 Turn 终态后，把回复回填到发起方的影子 Turn */
+  private async completeForward(targetTurn: TurnView): Promise<void> {
+    const pending = this.pendingForwards.get(targetTurn.id);
+    if (!pending) return;
+    this.pendingForwards.delete(targetTurn.id);
+    const from = this.states.get(pending.fromBotId);
+    if (!from) return;
+    const shadow = from.record.turns.find((turn) => turn.id === pending.fromTurnId);
+    if (!shadow || shadow.status !== "running") return;
+    shadow.status = targetTurn.status;
+    shadow.endedAt = targetTurn.endedAt ?? Date.now();
+    if (shadow.assistant) {
+      shadow.assistant.content = targetTurn.assistant?.content ?? "";
+      shadow.assistant.deliveryStatus =
+        targetTurn.status === "done" ? "provisional" : "failed";
+    }
+    if (targetTurn.errorCode) shadow.errorCode = targetTurn.errorCode;
+    if (targetTurn.retryable !== undefined) shadow.retryable = targetTurn.retryable;
+    from.record.clientTurns[shadow.clientTurnId] = {
+      turnId: shadow.id,
+      status: shadow.status,
+      retryable: shadow.retryable,
+    };
+    from.record.status =
+      shadow.status === "done" ? "idle" : shadow.status === "aborted" ? "interrupted" : "failed";
+    from.record.updatedAt = new Date().toISOString();
+    await this.saveNow(from);
+    await this.appendTurnEnd(from, shadow);
+    this.broadcastHost({ type: "bot.changed", id: from.record.botId, action: "turn.ended" });
+    this.broadcast(from, (seq) => ({
+      type: "turn.end",
+      turnId: shadow.id,
+      status: shadow.status,
+      errorCode: shadow.errorCode,
+      seq,
+    }));
   }
 
   async startTurn(botId: string, input: string, clientTurnId: string): Promise<StartTurnResult> {
@@ -860,6 +1020,7 @@ export class BotManager {
           await this.saveNow(state);
           await this.appendTurnEnd(state, turn);
           await this.appendInboxTurnEnd(state, turn);
+          await this.completeForward(turn);
           this.broadcastHost({
             type: "bot.changed",
             id: turn.botId,
@@ -979,6 +1140,7 @@ export class BotManager {
     await this.saveNow(state);
     await this.appendTurnEnd(state, turn);
     await this.appendInboxTurnEnd(state, turn);
+    await this.completeForward(turn);
     this.broadcastHost({
       type: "bot.changed",
       id: turn.botId,

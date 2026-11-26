@@ -74,6 +74,8 @@ export interface TurnView {
   usage?: Usage;
   errorCode?: string;
   retryable?: boolean;
+  /** 该 Turn 由 @ 提及转发给其他 Bot 执行；值为目标 Bot id */
+  forwardedTo?: string;
   user: MessageView;
   assistant?: MessageView;
   tools: ToolView[];

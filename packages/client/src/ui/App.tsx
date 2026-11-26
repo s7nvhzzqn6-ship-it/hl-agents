@@ -6,7 +6,6 @@ import type {
   BotSettingsView,
   BotSummary,
   ConversationSnapshot,
-  InboxView,
   ServerEvent,
   SettingsView,
   ToolView,
@@ -23,7 +22,6 @@ import {
   CopyIcon,
   FileTextIcon,
   FolderIcon,
-  InboxIcon,
   ListChecksIcon,
   LockIcon,
   LogOutIcon,
@@ -67,9 +65,6 @@ export function App() {
   const [collapsed, setCollapsed] = useState(false);
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [botSettingsId, setBotSettingsId] = useState<string | null>(null);
-  const [inboxOpen, setInboxOpen] = useState(false);
-  const [inbox, setInbox] = useState<InboxView | null>(null);
-  const [inboxFilter, setInboxFilter] = useState<"all" | "reply" | "failure">("all");
   const pendingRef = useRef<PendingSend | null>(null);
   const lastSeqRef = useRef(0);
   const epochRef = useRef("");
@@ -270,7 +265,7 @@ export function App() {
     }
   }, []);
 
-  /** host 级事件：多标签页/多 Bot 同步（Bot 列表、Inbox 未读） */
+  /** host 级事件：多标签页/多 Bot 同步（Bot 列表刷新） */
   useEffect(() => {
     if (authRequired) return;
     let cancelled = false;
@@ -283,14 +278,6 @@ export function App() {
           if (cancelled) return;
           if (event.type === "bot.changed" || event.type === "inbox.changed") {
             void refreshBots();
-          }
-          if (event.type === "inbox.changed") {
-            void api
-              .inbox()
-              .then((view) => {
-                if (!cancelled) setInbox(view);
-              })
-              .catch(() => undefined);
           }
         },
         onError: () => {
@@ -307,25 +294,6 @@ export function App() {
       if (timer) clearTimeout(timer);
     };
   }, [authRequired, refreshBots]);
-
-  async function openInbox(): Promise<void> {
-    setDrawerOpen(false);
-    setInboxOpen(true);
-    try {
-      setInbox(await api.inbox());
-    } catch (caught) {
-      setError(caught instanceof Error ? caught.message : String(caught));
-    }
-  }
-
-  async function markInbox(input: { id?: string; botId?: string }): Promise<void> {
-    try {
-      const view = await api.markInboxRead(input);
-      setInbox(view);
-    } catch (caught) {
-      setError(caught instanceof Error ? caught.message : String(caught));
-    }
-  }
 
   useEffect(() => {
     if (!drawerOpen) return;
@@ -376,13 +344,10 @@ export function App() {
     try {
       const result = await api.startTurn(botId, pending.input, pending.clientTurnId);
       if (result.deliveredTo && result.deliveredTo !== botId) {
-        // @ 了其他 Bot：消息已转发，不在当前对话展示；回复经收件箱回传
-        pendingRef.current = null;
-        setActive(null);
-        setSending(false);
+        // @ 其他 Bot：影子 Turn 已在当前对话展示，回复完成后直接回填到这里
         const target = bots.find((entry) => entry.id === result.deliveredTo);
         setNotice(
-          "已发送给 " + (target?.name ?? result.deliveredTo) + " · 它的回复会进收件箱",
+          "已转发给 " + (target?.name ?? result.deliveredTo) + " · 它的回复会直接显示在这里",
         );
         void refreshBots();
       }
@@ -422,32 +387,15 @@ export function App() {
     pendingRef.current = pending;
     setInput("");
     setMention(null);
-    // @ 其他 Bot：消息转发，不在当前对话展示乐观 turn
-    if (!detectMentionTarget(text)) {
-      setActive(pendingTurn(clientTurnId, text, botId));
-    }
+    setActive(pendingTurn(clientTurnId, text, botId));
     await postTurn(pending);
-  }
-
-  /** 客户端预判 @ 提及的目标 Bot（服务端仍会再校验一次） */
-  function detectMentionTarget(text: string): BotSummary | null {
-    const match = /(?:^|\s)@([A-Za-z0-9._-]+)/.exec(text);
-    if (!match) return null;
-    const token = match[1].toLowerCase();
-    return (
-      bots.find(
-        (entry) =>
-          entry.id !== botId &&
-          (entry.id.toLowerCase() === token || entry.name.toLowerCase() === token),
-      ) ?? null
-    );
   }
 
   function onInputChange(value: string): void {
     setInput(value);
     const el = inputRef.current;
     const cursor = el ? (el.selectionStart ?? value.length) : value.length;
-    const match = /(?:^|\s)@([A-Za-z0-9._-]*)$/.exec(value.slice(0, cursor));
+    const match = /(?:^|\s)@([^\s@]*)$/.exec(value.slice(0, cursor));
     if (match) {
       setMention({
         query: match[1].toLowerCase(),
@@ -459,11 +407,16 @@ export function App() {
     }
   }
 
+  /** @ 记号优先用 Bot 名字（无空白时）；名字带空格退回 id */
+  function mentionToken(entry: BotSummary): string {
+    return /\s/.test(entry.name) ? entry.id : entry.name;
+  }
+
   function applyMention(target: BotSummary): void {
     if (!mention) return;
     const before = input.slice(0, mention.start);
     const after = input.slice(mention.start + 1 + mention.query.length);
-    setInput(before + "@" + target.id + " " + after);
+    setInput(before + "@" + mentionToken(target) + " " + after);
     setMention(null);
     requestAnimationFrame(() => inputRef.current?.focus());
   }
@@ -540,7 +493,6 @@ export function App() {
   }
 
   const bot = bots[0];
-  const unreadTotal = bots.reduce((sum, entry) => sum + entry.unread, 0);
   const mainBotEntry = bots.find((entry) => entry.id === "main") ?? null;
   const otherBots = bots.filter((entry) => entry.id !== "main");
   const mentionCandidates = mention
@@ -693,41 +645,6 @@ export function App() {
             )
           ) : null}
 
-          {rail ? (
-            <button
-              type="button"
-              onClick={() => void openInbox()}
-              className="relative mx-auto mb-3 flex h-9 w-9 items-center justify-center rounded-xl border border-white/[0.06] bg-white/[0.03] text-zinc-400 transition hover:bg-white/[0.06] hover:text-zinc-200"
-              aria-label="收件箱"
-              title="收件箱"
-            >
-              <InboxIcon size={15} />
-              {unreadTotal > 0 ? (
-                <span className="absolute -right-1 -top-1 flex h-4 min-w-4 items-center justify-center rounded-full bg-cyan-400 px-1 text-[8px] font-semibold text-black">
-                  {unreadTotal > 9 ? "9+" : unreadTotal}
-                </span>
-              ) : null}
-            </button>
-          ) : (
-            <button
-              type="button"
-              onClick={() => void openInbox()}
-              className="mb-3 flex w-full items-center gap-2.5 rounded-xl border border-white/[0.06] bg-white/[0.02] px-2.5 py-2 text-left transition hover:bg-white/[0.05]"
-            >
-              <span className="flex h-7 w-7 shrink-0 items-center justify-center rounded-lg border border-white/[0.06] bg-white/[0.03] text-zinc-400">
-                <InboxIcon size={14} />
-              </span>
-              <span className="min-w-0 flex-1">
-                <span className="block text-[11px] text-zinc-300">收件箱</span>
-                <span className="block text-[9px] text-zinc-600">回复与失败送达</span>
-              </span>
-              {unreadTotal > 0 ? (
-                <span className="flex h-5 min-w-5 items-center justify-center rounded-full bg-cyan-400 px-1.5 text-[9px] font-semibold text-black">
-                  {unreadTotal > 9 ? "9+" : unreadTotal}
-                </span>
-              ) : null}
-            </button>
-          )}
           {!rail ? (
             <div className="mb-2 flex items-center justify-between px-2">
               <span className="text-[10px] font-medium tracking-[0.18em] text-zinc-600">
@@ -877,11 +794,6 @@ export function App() {
                   <span className="flex items-center gap-1">
                     最近活跃 {formatRelativeTime(item.lastActiveAt)}
                   </span>
-                  {item.unread > 0 ? (
-                    <span className="ml-auto rounded-full bg-cyan-400/10 px-1.5 py-0.5 text-cyan-300">
-                      {item.unread} 未读
-                    </span>
-                  ) : null}
                 </div>
               </div>
             ),
@@ -964,7 +876,7 @@ export function App() {
         {notice ? (
           <div className="px-3 pt-3 sm:px-6">
             <div className="flex items-center gap-3 rounded-xl border border-cyan-400/20 bg-cyan-400/[0.06] px-3 py-2 text-[11px] text-cyan-200/90">
-              <InboxIcon size={13} className="shrink-0" />
+              <ArrowUpRightIcon size={13} className="shrink-0" />
               <span className="min-w-0 flex-1">{notice}</span>
               <button
                 type="button"
@@ -1017,10 +929,33 @@ export function App() {
                 <EmptyState bot={bot} onPrompt={(text) => setInput(text)} />
               ) : null}
               {turns.map((turn) => (
-                <TurnBlock key={turn.id} turn={turn} botId={botId} />
+                <TurnBlock
+                  key={turn.id}
+                  turn={turn}
+                  botId={botId}
+                  botName={bot.name}
+                  forwardedName={
+                    turn.forwardedTo
+                      ? (bots.find((entry) => entry.id === turn.forwardedTo)?.name ??
+                        turn.forwardedTo)
+                      : undefined
+                  }
+                />
               ))}
               {active ? (
-                <TurnBlock turn={active} botId={botId} active onStop={() => void stop()} />
+                <TurnBlock
+                  turn={active}
+                  botId={botId}
+                  botName={bot.name}
+                  forwardedName={
+                    active.forwardedTo
+                      ? (bots.find((entry) => entry.id === active.forwardedTo)?.name ??
+                        active.forwardedTo)
+                      : undefined
+                  }
+                  active
+                  onStop={() => void stop()}
+                />
               ) : null}
             </div>
           </div>
@@ -1063,7 +998,7 @@ export function App() {
                           {candidate.name}
                         </span>
                         <span className="block truncate font-mono text-[9px] text-zinc-600">
-                          @{candidate.id}
+                          @{mentionToken(candidate)}
                         </span>
                       </span>
                     </button>
@@ -1171,20 +1106,6 @@ export function App() {
           botId={botSettingsId}
           onClose={() => setBotSettingsId(null)}
           onSaved={() => void refreshAfterSettings()}
-        />
-      ) : null}
-      {inboxOpen ? (
-        <InboxDialog
-          view={inbox}
-          filter={inboxFilter}
-          onFilter={setInboxFilter}
-          onMark={(id) => void markInbox({ id })}
-          onMarkAll={() => void markInbox({ botId: botId })}
-          onOpenBot={(entryBotId) => {
-            setInboxOpen(false);
-            switchBot(entryBotId);
-          }}
-          onClose={() => setInboxOpen(false)}
         />
       ) : null}
     </div>
@@ -1537,109 +1458,6 @@ function BotSettingsDialog({
   );
 }
 
-/** 用户 Inbox（W2a）：回复与失败送达；点击条目跳到对应 Bot */
-function InboxDialog({
-  view,
-  filter,
-  onFilter,
-  onMark,
-  onMarkAll,
-  onOpenBot,
-  onClose,
-}: {
-  view: InboxView | null;
-  filter: "all" | "reply" | "failure";
-  onFilter: (filter: "all" | "reply" | "failure") => void;
-  onMark: (id: string) => void;
-  onMarkAll: () => void;
-  onOpenBot: (botId: string) => void;
-  onClose: () => void;
-}) {
-  const entries = (view?.entries ?? []).filter((entry) =>
-    filter === "all" ? true : entry.type === filter,
-  );
-  return (
-    <DialogShell title="收件箱" subtitle="Bot 回复与失败送达" onClose={onClose}>
-      <div className="mt-5 space-y-3">
-        <div className="flex items-center gap-1.5">
-          {(
-            [
-              ["all", "全部"],
-              ["reply", "回复"],
-              ["failure", "失败"],
-            ] as const
-          ).map(([value, label]) => (
-            <button
-              key={value}
-              type="button"
-              onClick={() => onFilter(value)}
-              className={
-                "rounded-full border px-2.5 py-1 text-[10px] transition " +
-                (filter === value
-                  ? "border-cyan-400/30 bg-cyan-400/[0.08] text-cyan-300"
-                  : "border-white/[0.06] bg-white/[0.02] text-zinc-500 hover:text-zinc-300")
-              }
-            >
-              {label}
-            </button>
-          ))}
-          <button
-            type="button"
-            onClick={onMarkAll}
-            className="ml-auto rounded-lg border border-white/[0.06] px-2 py-1 text-[10px] text-zinc-500 transition hover:bg-white/[0.06] hover:text-zinc-300"
-          >
-            全部已读
-          </button>
-        </div>
-
-        <div className="space-y-1.5">
-          {entries.length === 0 ? (
-            <p className="rounded-xl border border-white/[0.06] bg-white/[0.02] px-3 py-6 text-center text-[11px] text-zinc-600">
-              暂无消息
-            </p>
-          ) : null}
-          {entries.map((entry) => (
-            <button
-              key={entry.id}
-              type="button"
-              onClick={() => {
-                if (!entry.read) onMark(entry.id);
-                onOpenBot(entry.botId);
-              }}
-              className={
-                "flex w-full items-start gap-2.5 rounded-xl border px-3 py-2.5 text-left transition " +
-                (entry.read
-                  ? "border-white/[0.06] bg-white/[0.02] hover:bg-white/[0.05]"
-                  : "border-cyan-400/20 bg-cyan-400/[0.05] hover:bg-cyan-400/[0.08]")
-              }
-            >
-              <span
-                className={
-                  "mt-1 h-1.5 w-1.5 shrink-0 rounded-full " +
-                  (entry.type === "failure"
-                    ? "bg-rose-400"
-                    : entry.read
-                      ? "bg-zinc-700"
-                      : "bg-cyan-300")
-                }
-              />
-              <span className="min-w-0 flex-1">
-                <span className="block truncate text-[11.5px] text-zinc-200">{entry.title}</span>
-                <span className="mt-0.5 block text-[9px] text-zinc-600">
-                  {entry.botName ?? entry.botId} ·{" "}
-                  {new Date(entry.createdAt).toLocaleString()} ·{" "}
-                  {entry.type === "failure" ? "失败送达" : "回复"}
-                </span>
-              </span>
-              <ArrowUpRightIcon size={12} className="mt-1 shrink-0 text-zinc-600" />
-            </button>
-          ))}
-        </div>
-      </div>
-    </DialogShell>
-  );
-}
-
 function DialogShell({
   title,
   subtitle,
@@ -1722,32 +1540,46 @@ function InfoTile({
 function TurnBlock({
   turn,
   botId,
+  botName,
+  forwardedName,
   active = false,
   onStop,
 }: {
   turn: TurnView;
   botId: string;
+  botName?: string;
+  forwardedName?: string;
   active?: boolean;
   onStop?: () => void;
 }) {
   const assistant = turn.assistant;
   const failed = turn.status === "failed" || turn.status === "aborted" || turn.status === "interrupted";
   const streaming = active || turn.status === "running";
+  const name = botName ?? "hl";
+  const replyName = turn.forwardedTo ? (forwardedName ?? turn.forwardedTo) : name;
   return (
     <article className="fade-in group flex flex-col gap-5">
-      <div className="flex justify-end">
+      <div className="flex flex-col items-end gap-1">
         <div className="max-w-[85%] rounded-[20px] rounded-br-[7px] border border-white/[0.07] bg-white/[0.055] px-4 py-2.5 text-[14px] leading-6 text-zinc-100 shadow-[inset_0_1px_0_rgba(255,255,255,0.04)]">
           {turn.user.content}
         </div>
+        {turn.forwardedTo ? (
+          <span className="rounded-full border border-cyan-400/25 bg-cyan-400/[0.08] px-2 py-0.5 text-[9px] text-cyan-300">
+            转发给 {forwardedName ?? turn.forwardedTo}
+          </span>
+        ) : null}
       </div>
 
       <div className="flex items-start gap-3">
         <div className="bot-orb mt-0.5 flex h-7 w-7 shrink-0 items-center justify-center rounded-full text-[9px] font-semibold">
-          hl
+          {initials(replyName)}
         </div>
         <div className="min-w-0 flex-1">
           <div className="mb-1.5 flex min-h-4 items-center gap-1.5 text-[10px] text-zinc-600">
-            <span className="font-medium text-zinc-400">hl</span>
+            <span className="font-medium text-zinc-400">{replyName}</span>
+            {turn.forwardedTo ? (
+              <span className="text-cyan-300/70">· 来自 {replyName}</span>
+            ) : null}
             <span className="text-zinc-700">·</span>
             <span>{formatClock(turn.startedAt)}</span>
             {assistant?.content ? (

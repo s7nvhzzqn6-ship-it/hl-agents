@@ -878,7 +878,7 @@ test("web: @mention routes the message to the target bot", async () => {
     });
     assert.equal(created.status, 201);
 
-    // @Helper → 消息投给 Helper，不在 main 留下 turn
+    // @Helper → 影子 Turn 留在 main（界面可见），实际由 Helper 执行
     const routed = await fetch(server.url + BOT + "/turns", {
       method: "POST",
       headers,
@@ -902,12 +902,35 @@ test("web: @mention routes the message to the target bot", async () => {
       await new Promise((resolve) => setTimeout(resolve, 100));
     }
 
-    const mainSnap = (await (
-      await fetch(server.url + "/api/bots/main/conversation", { headers })
-    ).json()) as { turns: unknown[] };
-    assert.equal(mainSnap.turns.length, 0);
+    // Helper 完成后回复回填到 main 的影子 Turn
+    let shadow: {
+      turns: Array<{
+        status: string;
+        forwardedTo?: string;
+        assistant?: { content: string };
+      }>;
+    } | null = null;
+    for (let attempt = 0; attempt < 50; attempt += 1) {
+      const snap = (await (
+        await fetch(server.url + "/api/bots/main/conversation", { headers })
+      ).json()) as {
+        turns: Array<{
+          status: string;
+          forwardedTo?: string;
+          assistant?: { content: string };
+        }>;
+      };
+      const first = snap.turns[0];
+      if (first && first.status === "done" && first.forwardedTo === "helper") {
+        shadow = snap;
+        break;
+      }
+      await new Promise((resolve) => setTimeout(resolve, 100));
+    }
+    assert.ok(shadow, "shadow turn should be completed with helper reply");
+    assert.equal(shadow!.turns[0]?.assistant?.content, "helper ack");
 
-    // 不匹配的 @ 提及 → 留在当前 Bot
+    // 不匹配的 @ 提及 → 留在当前 Bot 正常执行
     const unrouted = await fetch(server.url + BOT + "/turns", {
       method: "POST",
       headers,
@@ -919,11 +942,14 @@ test("web: @mention routes the message to the target bot", async () => {
     assert.equal(unrouted.status, 202);
     const unroutedBody = (await unrouted.json()) as { deliveredTo?: string };
     assert.equal(unroutedBody.deliveredTo, undefined);
-    await waitForTurns(server, headers, 1);
+    await waitForTurns(server, headers, 2);
     const mainSnap2 = (await (
       await fetch(server.url + "/api/bots/main/conversation", { headers })
-    ).json()) as { turns: Array<{ assistant?: { content: string } }> };
-    assert.equal(mainSnap2.turns[0]?.assistant?.content, "main ack");
+    ).json()) as {
+      turns: Array<{ forwardedTo?: string; assistant?: { content: string } }>;
+    };
+    assert.equal(mainSnap2.turns[1]?.assistant?.content, "main ack");
+    assert.equal(mainSnap2.turns[1]?.forwardedTo, undefined);
   } finally {
     await server?.close().catch(() => undefined);
     await rm(workspace, { recursive: true, force: true });
