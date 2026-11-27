@@ -24,6 +24,8 @@ import type {
 } from "@hl/protocol";
 import { messagesChars, planCompaction, summarizeHistory } from "./compact.ts";
 import { SessionStateStore, formatSessionState, type SessionState } from "./session-state.ts";
+import { FactStore, type FactRecord } from "./facts.ts";
+import { extractFactProposals, hasRememberCue } from "./fact-extractor.ts";
 import { CHECKPOINT_RATIOS, updateSessionState } from "./session-writer.ts";
 import { BotRegistry, DEFAULT_BOT_ID, type BotDefinition } from "./bots.ts";
 import { MemoryStore } from "./memory.ts";
@@ -82,6 +84,7 @@ interface ManagerOptions {
   memory: MemoryStore;
   inbox: InboxStore;
   sessionState: SessionStateStore;
+  facts: FactStore;
   epoch: string;
   logger?: (event: Record<string, unknown>) => void;
 }
@@ -100,6 +103,7 @@ interface ConversationState {
   saveTimer: NodeJS.Timeout | null;
   saveChain: Promise<void>;
   sessionState: SessionState | null;
+  facts: FactRecord[];
 }
 
 export class BotManager {
@@ -112,6 +116,7 @@ export class BotManager {
   private readonly memory: MemoryStore;
   private readonly inbox: InboxStore;
   private readonly sessionState: SessionStateStore;
+  private readonly facts: FactStore;
   private readonly epoch: string;
   private readonly logger?: (event: Record<string, unknown>) => void;
   private readonly states = new Map<string, ConversationState>();
@@ -149,6 +154,7 @@ export class BotManager {
     this.memory = options.memory;
     this.inbox = options.inbox;
     this.sessionState = options.sessionState;
+    this.facts = options.facts;
     this.epoch = options.epoch;
     this.logger = options.logger;
     this.models = [
@@ -327,6 +333,54 @@ export class BotManager {
       )
       .catch(() => undefined);
     this.memoryCache.set(botId, await this.registry.readMemory(botId));
+  }
+
+  /**
+   * 用户明确要求记住时，提取为带证据的按键事实。
+   * 只有 user_explicit 进入长期库；助手自述、推测与一次闲聊都不会提升。
+   */
+  private async captureFacts(state: ConversationState, turn: TurnView): Promise<void> {
+    if (turn.forwardedTo) return;
+    const text = turn.user.content ?? "";
+    if (!hasRememberCue(text)) return;
+
+    const entry = this.modelEntry(state.profile.model);
+    try {
+      const active = await this.facts.active(state.record.botId);
+      const proposals = await extractFactProposals(
+        this.providerFor(entry),
+        entry.model,
+        { userText: text, activeFacts: active },
+        AbortSignal.timeout(30_000),
+      );
+      if (proposals.length === 0) return;
+
+      const observedAt = new Date(turn.user.createdAt).toISOString();
+      let changed = false;
+      for (const proposal of proposals) {
+        const result = await this.facts.record(state.record.botId, {
+          ...proposal,
+          source: "user_explicit",
+          evidenceIds: [turn.user.id],
+          observedAt,
+        });
+        if (!result.created) continue;
+        changed = true;
+        this.logger?.({
+          event: "web.fact.promoted",
+          botId: state.record.botId,
+          key: result.fact.key,
+          superseded: result.superseded.length,
+        });
+      }
+      if (changed) state.facts = await this.facts.active(state.record.botId);
+    } catch (error) {
+      this.logger?.({
+        event: "web.fact.error",
+        botId: state.record.botId,
+        error: error instanceof Error ? error.message : String(error),
+      });
+    }
   }
 
   /** Bot 间协作工具：把任务委派给另一个 Bot 并等待回复 */
@@ -647,6 +701,7 @@ export class BotManager {
     await this.memory.ensure(botId).catch(() => undefined);
     this.memoryCache.set(botId, await this.registry.readMemory(botId));
     const sessionState = await this.sessionState.read(botId).catch(() => null);
+    const facts = await this.facts.active(botId).catch(() => [] as FactRecord[]);
     const runtime = this.createRuntime(
       botId,
       profile.workspace,
@@ -672,6 +727,7 @@ export class BotManager {
       saveTimer: null,
       saveChain: Promise.resolve(),
       sessionState,
+      facts,
     };
     this.states.set(botId, state);
     return state;
@@ -1926,6 +1982,8 @@ export class BotManager {
           state.record.updatedAt = new Date().toISOString();
           state.record.clientTurns[turn.clientTurnId] = { turnId: turn.id, status: "done" };
           state.activeTurnId = null;
+          // 显式“记住”在本轮结束时立即带证据提升；无提示词时只做一次正则判断
+          await this.captureFacts(state, turn);
           await this.saveNow(state);
           await this.appendTurnEnd(state, turn);
           await this.appendInboxTurnEnd(state, turn);

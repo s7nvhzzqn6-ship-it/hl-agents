@@ -11,6 +11,11 @@ export class FakeProvider implements Provider {
   async *complete(request?: CompletionRequest): AsyncIterable<ProviderEvent> {
     // 跨 Bot 委托的结论浓缩调用：不消耗脚本 turn
     const system = request?.messages[0]?.role === "system" ? request.messages[0].content : "";
+    if (system.includes("fact proposals")) {
+      yield { type: "text", delta: '{"facts":[]}' };
+      yield { type: "done", stopReason: "end" };
+      return;
+    }
     if (system.includes("跨 Bot 委托")) {
       yield { type: "text", delta: "委托结论：已完成" };
       yield { type: "done", stopReason: "end" };

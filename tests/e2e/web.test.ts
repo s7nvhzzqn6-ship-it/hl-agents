@@ -1530,3 +1530,128 @@ test("web: rebuilt window keeps the current commitment (C1)", async () => {
   }
 });
 
+
+class RememberProvider implements Provider {
+  readonly id = "remember";
+  factCalls = 0;
+
+  async *complete(request: CompletionRequest): AsyncIterable<ProviderEvent> {
+    const system = request.messages[0]?.content ?? "";
+    if (system.includes("fact proposals")) {
+      this.factCalls += 1;
+      const prompt = request.messages.map((message) => message.content).join("\n");
+      const facts: Array<{ key: string; body: string; volatility: string }> = [];
+      if (prompt.includes("产品经理")) {
+        facts.push({ key: "user.job", body: "产品经理", volatility: "evolving" });
+      } else if (prompt.includes("做产品")) {
+        facts.push({ key: "user.job", body: "做产品", volatility: "evolving" });
+      }
+      if (prompt.includes("喜欢用中文")) {
+        facts.push({ key: "user.preferred_language", body: "中文", volatility: "persistent" });
+      }
+      yield { type: "text", delta: JSON.stringify({ facts }) };
+      yield { type: "done", stopReason: "end" };
+      return;
+    }
+    yield { type: "text", delta: "好的" };
+    yield { type: "done", stopReason: "end" };
+  }
+}
+
+test("web: explicit remember writes evidenced facts and revokes the same key", async () => {
+  const workspace = await mkdtemp(path.join(os.tmpdir(), "hl-web-facts-"));
+  const dataDir = path.join(workspace, "web");
+  let server: RunningWebServer | null = null;
+  try {
+    const provider = new RememberProvider();
+    server = await start(workspace, dataDir, provider);
+    const cookie = await authCookie(server);
+    const headers = { "Content-Type": "application/json", Cookie: cookie };
+    await conversation(server, headers);
+
+    for (const [index, input] of [
+      "记住：我现在做产品，喜欢用中文",
+      "记住：我升职做产品经理了",
+    ].entries()) {
+      const response = await fetch(server.url + BOT + "/turns", {
+        method: "POST",
+        headers,
+        body: JSON.stringify({ input, clientTurnId: "ct-fact-" + index }),
+      });
+      assert.equal(response.status, 202);
+      await waitForTurns(server, headers, index + 1);
+    }
+    assert.equal(provider.factCalls, 2);
+
+    const snap = await conversation(server, headers);
+    const file = path.join(
+      dataDir,
+      "bots-registry",
+      "main",
+      "memory",
+      "structured",
+      "facts.jsonl",
+    );
+    const lines = (await readFile(file, "utf8"))
+      .trim()
+      .split("\n")
+      .map((line) => JSON.parse(line) as {
+        id: string;
+        key: string;
+        body: string;
+        status: string;
+        source: string;
+        evidenceIds: string[];
+        supersedesId?: string;
+        volatility: string;
+      });
+    assert.equal(lines.length, 4, "audit log keeps the superseded version");
+    const records = [...new Map(lines.map((record) => [record.id, record])).values()];
+    assert.equal(records.length, 3);
+    const job = records.filter((record) => record.key === "user.job");
+    assert.equal(job.length, 2);
+    assert.equal(job[0]?.status, "superseded");
+    assert.equal(job[1]?.status, "active");
+    assert.equal(job[1]?.body, "产品经理");
+    assert.equal(job[1]?.supersedesId, job[0]?.id);
+    assert.equal(job[1]?.source, "user_explicit");
+    assert.equal(job[1]?.volatility, "evolving");
+    assert.deepEqual(job[1]?.evidenceIds, [snap.turns[1]?.user && (snap.turns[1].user as { id?: string }).id]);
+    const language = records.find((record) => record.key === "user.preferred_language");
+    assert.equal(language?.body, "中文");
+    assert.equal(language?.status, "active");
+  } finally {
+    await server?.close().catch(() => undefined);
+    await rm(workspace, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 });
+  }
+});
+
+test("web: ordinary chat does not create long-term facts (C5)", async () => {
+  const workspace = await mkdtemp(path.join(os.tmpdir(), "hl-web-nofact-"));
+  const dataDir = path.join(workspace, "web");
+  let server: RunningWebServer | null = null;
+  try {
+    const provider = new RememberProvider();
+    server = await start(workspace, dataDir, provider);
+    const cookie = await authCookie(server);
+    const headers = { "Content-Type": "application/json", Cookie: cookie };
+    await conversation(server, headers);
+
+    const response = await fetch(server.url + BOT + "/turns", {
+      method: "POST",
+      headers,
+      body: JSON.stringify({ input: "今天天气不错", clientTurnId: "ct-nofact" }),
+    });
+    assert.equal(response.status, 202);
+    await waitForTurns(server, headers, 1);
+    assert.equal(provider.factCalls, 0);
+    await assert.rejects(
+      readFile(path.join(dataDir, "bots-registry", "main", "memory", "structured", "facts.jsonl"), "utf8"),
+      /ENOENT/,
+    );
+  } finally {
+    await server?.close().catch(() => undefined);
+    await rm(workspace, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 });
+  }
+});
+

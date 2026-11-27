@@ -14,6 +14,7 @@ import type { ApiErrorBody, HostEvent, ServerEvent } from "@hl/protocol";
 import { SettingsStore } from "./settings.ts";
 import { ConversationStore, HostLock, InboxStore } from "./store.ts";
 import { SessionStateStore } from "./session-state.ts";
+import { FactStore } from "./facts.ts";
 
 const DEFAULT_PORT = 8787;
 
@@ -73,6 +74,7 @@ export async function startWebServer(options: WebServerOptions): Promise<Running
   );
   const memory = new MemoryStore(registry.root);
   const sessionState = new SessionStateStore(registry.root);
+  const facts = new FactStore(registry.root);
   const lock = new HostLock(dataDir);
   await lock.acquire();
 
@@ -88,6 +90,7 @@ export async function startWebServer(options: WebServerOptions): Promise<Running
       memory,
       inbox,
       sessionState,
+      facts,
       epoch: "epoch-" + Date.now(),
       logger: options.logger,
     });
