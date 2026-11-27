@@ -17,8 +17,9 @@ export function createHistorySearchTool(
   return {
     name: "history_search",
     description:
-      "Search this assistant's past conversation and episode timeline for earlier details, decisions, " +
-      "dates or commitments that are not in the current context. Returns timestamped snippets. " +
+      "Search COMPLETED past turns and the episode timeline for earlier details, decisions, dates or " +
+      "commitments that are not in the current context. The current conversation is already visible, " +
+      "so do not search for what the user just said. Returns timestamped snippets. " +
       "If it returns no matching history, say you do not know instead of guessing.",
     risk: "read",
     idempotent: true,
