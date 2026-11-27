@@ -189,6 +189,28 @@ created_by: chief
     └── workspace/              # 私有工作台
 ~~~
 
+### 2.2 实现现状（Web host）
+
+当前 Web host 的实际存储与上面的目标形态并行，尚未合并：
+
+~~~text
+~/.hl/bots/<id>/
+├── bot.json          # 身份定义（id/name/alias/kind/roleId/purpose/status）
+├── SOUL.md           # 人格（注入 system prompt）
+├── memory/           # Git Memory 仓库（MEMORY.md + 历史 commit）
+└── skills/           # 预留（当前未接入运行时）
+
+~/.hl/web/bots/<id>/settings.json   # 运行配置
+{
+  "name": "...", "workspace": "...", "model": "...",
+  "maxSteps": 16,          // 每轮步数（1–50）
+  "maxToolCalls": 32,      // 每轮工具调用上限（0–200）
+  "enabledTools": ["read", "write", "edit", "bash", "bot_delegate"]  // 省略=全部启用
+}
+~~~
+
+enabledTools 在创建 runtime 时过滤注册的工具；修改后重建 runtime，对新 Turn 生效。Skills / MCP 尚未接入，设置页对应分区标注为「未接入」。
+
 ## 3. 合并规则
 
 合并顺序：**内置预设 → 用户默认 → 角色模板 → Bot 的 bot.yaml**。

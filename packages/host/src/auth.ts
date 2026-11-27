@@ -9,6 +9,8 @@ export interface AuthOptions {
   dataDir: string;
   publicUrl?: string;
   secure?: boolean;
+  /** 额外允许的 Host（如局域网 IP，开启远程访问时传入） */
+  extraHosts?: string[];
 }
 
 export class Auth {
@@ -26,6 +28,9 @@ export class Auth {
     this.dataDir = options.dataDir;
     this.publicUrl = options.publicUrl?.replace(/\/$/, "");
     this.secure = options.secure ?? this.publicUrl?.startsWith("https://") ?? false;
+    for (const host of options.extraHosts ?? []) {
+      if (host) this.allowedHosts.add(host);
+    }
     if (this.publicUrl) {
       try {
         this.allowedHosts.add(new URL(this.publicUrl).hostname);
@@ -51,6 +56,14 @@ export class Auth {
     this.cookieValue = createHmac("sha256", this.adminToken).update("hl-web").digest("hex");
     this.code = randomBytes(16).toString("hex");
     this.codeExpiresAt = Date.now() + 10 * 60 * 1000;
+  }
+
+  /** 重新签发一次性配对码（用于手机扫码/打开配对链接） */
+  issuePairing(): { token: string; expiresAt: number } {
+    this.code = randomBytes(16).toString("hex");
+    this.codeExpiresAt = Date.now() + 10 * 60 * 1000;
+    this.codeUsed = false;
+    return { token: this.code, expiresAt: this.codeExpiresAt };
   }
 
   bootstrapUrl(port: number): string {

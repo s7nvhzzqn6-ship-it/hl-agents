@@ -16,6 +16,8 @@ export interface HarnessOptions {
   memory?: { content: string; path: string };
   /** 宿主层注入的额外工具（如 web 的管理工具） */
   extraTools?: import("@hl/agent-core").Tool[];
+  /** 仅注册这些工具名；undefined 表示全部 */
+  enabledTools?: string[];
 }
 
 const MAX_PERSONA_CHARS = 8_000;
@@ -29,16 +31,20 @@ export interface Harness {
 
 export function createHarness(options: HarnessOptions): Harness {
   const registry = new ToolRegistry();
+  const enabled = options.enabledTools ? new Set(options.enabledTools) : null;
+  const register = (tool: import("@hl/agent-core").Tool): void => {
+    if (!enabled || enabled.has(tool.name)) registry.register(tool);
+  };
   // Bot 记忆目录显式授权为文件工具的额外可写根
   const extraRoots = options.memory
     ? [options.memory.path.slice(0, options.memory.path.lastIndexOf("/"))]
     : [];
-  registry.register(createReadTool({ extraRoots }));
-  registry.register(createWriteTool({ extraRoots }));
-  registry.register(createEditTool({ extraRoots }));
-  registry.register(createBashTool({ allowed: options.allowBash }));
+  register(createReadTool({ extraRoots }));
+  register(createWriteTool({ extraRoots }));
+  register(createEditTool({ extraRoots }));
+  register(createBashTool({ allowed: options.allowBash }));
   for (const tool of options.extraTools ?? []) {
-    registry.register(tool);
+    register(tool);
   }
 
   const systemPrompt = [

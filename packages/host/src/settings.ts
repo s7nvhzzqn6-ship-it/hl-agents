@@ -20,10 +20,24 @@ export interface BotSettings {
   maxSteps: number;
   /** 单轮最多工具调用次数 */
   maxToolCalls: number;
+  /** 启用的工具名；undefined 表示全部启用 */
+  enabledTools?: string[];
 }
 
 export const MAX_STEPS_LIMIT = 50;
 export const MAX_TOOL_CALLS_LIMIT = 200;
+
+export function normalizeToolList(value: unknown): string[] | undefined {
+  if (!Array.isArray(value)) return undefined;
+  const out: string[] = [];
+  for (const item of value) {
+    if (typeof item !== "string") continue;
+    const name = item.trim();
+    if (!name || name.length > 80 || out.includes(name)) continue;
+    out.push(name);
+  }
+  return out;
+}
 
 export function normalizeLimit(
   value: unknown,
@@ -153,6 +167,7 @@ export class BotSettingsStore {
           0,
           MAX_TOOL_CALLS_LIMIT,
         ),
+        enabledTools: normalizeToolList(parsed.enabledTools) ?? fallback.enabledTools,
       };
     } catch {
       return { ...fallback, schemaVersion: 1 };

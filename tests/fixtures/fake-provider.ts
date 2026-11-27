@@ -1,4 +1,4 @@
-import type { Provider, ProviderEvent } from "@hl/ai";
+import type { CompletionRequest, Provider, ProviderEvent } from "@hl/ai";
 
 export class FakeProvider implements Provider {
   readonly id = "fake";
@@ -8,7 +8,14 @@ export class FakeProvider implements Provider {
     this.turns = turns.map((turn) => [...turn]);
   }
 
-  async *complete(): AsyncIterable<ProviderEvent> {
+  async *complete(request?: CompletionRequest): AsyncIterable<ProviderEvent> {
+    // 跨 Bot 委托的结论浓缩调用：不消耗脚本 turn
+    const system = request?.messages[0]?.role === "system" ? request.messages[0].content : "";
+    if (system.includes("跨 Bot 委托")) {
+      yield { type: "text", delta: "委托结论：已完成" };
+      yield { type: "done", stopReason: "end" };
+      return;
+    }
     const turn = this.turns.shift();
     if (!turn) throw new Error("FakeProvider: no scripted turn left");
     for (const event of turn) yield event;

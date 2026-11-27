@@ -196,3 +196,13 @@ M0 入口：`pnpm hl` 或 `node packages/harness/bin/hl.mjs`；`pnpm link --glob
 1. 用真实 DeepSeek key 手工冒烟：hl → 写文件 → 读回 → bash。
 2. M1 接外部 MCP server；M2 补会话持久化与回放。
 3. 其余待定项（通知通道、日历源、向量检索等）见 [DECISIONS.md](docs/DECISIONS.md)。
+
+## 远程访问（手机）
+
+~~~bash
+pnpm web:lan    # 监听 0.0.0.0，终端会打印局域网地址
+~~~
+
+打开「设置 → 远程连接」：会显示局域网地址、一次性配对链接和二维码（10 分钟有效）。
+手机与电脑连同一 Wi-Fi，扫码即完成登录；链接只能用一次，过期点「刷新二维码」。
+默认 pnpm web 仅监听 127.0.0.1，不会暴露到局域网。

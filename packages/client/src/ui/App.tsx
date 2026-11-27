@@ -1,11 +1,13 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import ReactMarkdown from "react-markdown";
+import QRCode from "qrcode";
 import rehypeHighlight from "rehype-highlight";
 import remarkGfm from "remark-gfm";
 import type {
   BotSettingsView,
   BotSummary,
   ConversationSnapshot,
+  RemoteInfo,
   ServerEvent,
   SettingsView,
   TurnView,
@@ -16,11 +18,12 @@ import { BotAvatar } from "./bot-avatar.tsx";
 import {
   ArrowDownIcon,
   ArrowUpIcon,
-  ArrowUpRightIcon,
+  ChatIcon,
   CheckIcon,
   ChevronDownIcon,
   CopyIcon,
   FolderIcon,
+  ListChecksIcon,
   LogOutIcon,
   MenuIcon,
   PanelLeftCloseIcon,
@@ -47,7 +50,6 @@ export function App() {
   const [sending, setSending] = useState(false);
   const [stopping, setStopping] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  const [notice, setNotice] = useState<string | null>(null);
   const [mention, setMention] = useState<{ query: string; start: number } | null>(null);
   const [mentionIndex, setMentionIndex] = useState(0);
   const [authRequired, setAuthRequired] = useState(false);
@@ -60,6 +62,16 @@ export function App() {
   const [collapsed, setCollapsed] = useState(false);
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [botSettingsId, setBotSettingsId] = useState<string | null>(null);
+  // 侧边对话面板（@ 委托 / 点击 Bot 头像）
+  const [dockOpen, setDockOpen] = useState(false);
+  const [panelBotId, setPanelBotId] = useState<string | null>(null);
+  const [panelSnapshot, setPanelSnapshot] = useState<ConversationSnapshot | null>(null);
+  const [panelActive, setPanelActive] = useState<TurnView | null>(null);
+  const [panelInput, setPanelInput] = useState("");
+  const [panelSending, setPanelSending] = useState(false);
+  const [panelStopping, setPanelStopping] = useState(false);
+  const panelSeqRef = useRef(0);
+  const panelScrollRef = useRef<HTMLDivElement | null>(null);
   const pendingRef = useRef<PendingSend | null>(null);
   const lastSeqRef = useRef(0);
   const epochRef = useRef("");
@@ -115,6 +127,7 @@ export function App() {
     let cancelled = false;
     let stop: (() => void) | null = null;
     let retryTimer: ReturnType<typeof setTimeout> | null = null;
+    let lastEventAt = Date.now();
 
     function scheduleResync(): void {
       if (cancelled) return;
@@ -131,9 +144,12 @@ export function App() {
       stop?.();
       stop = openConversationStream(botId, lastSeqRef.current, {
         onOpen: () => {
-          if (!cancelled) setConnection("open");
+          if (cancelled) return;
+          setConnection("open");
+          lastEventAt = Date.now();
         },
         onEvent: (event) => {
+          lastEventAt = Date.now();
           if (!cancelled) handleEvent(event);
         },
         onError: () => {
@@ -232,6 +248,22 @@ export function App() {
       }
     }
 
+    // 手机端切后台会挂起 SSE 且不报错：回到前台立即补拉并重连
+    const onVisible = (): void => {
+      if (document.visibilityState !== "visible") return;
+      lastEventAt = Date.now();
+      void resync();
+    };
+    document.addEventListener("visibilitychange", onVisible);
+    window.addEventListener("online", onVisible);
+    const watchdog = window.setInterval(() => {
+      if (cancelled || document.visibilityState !== "visible") return;
+      if (Date.now() - lastEventAt > 35_000) {
+        lastEventAt = Date.now();
+        void resync();
+      }
+    }, 10_000);
+
     setConnection("connecting");
     setSnapshot(null);
     setActive(null);
@@ -242,6 +274,9 @@ export function App() {
       cancelled = true;
       stop?.();
       if (retryTimer) clearTimeout(retryTimer);
+      window.clearInterval(watchdog);
+      document.removeEventListener("visibilitychange", onVisible);
+      window.removeEventListener("online", onVisible);
     };
   }, [botId, authRequired, applySnapshot, refreshSnapshot]);
 
@@ -290,6 +325,137 @@ export function App() {
     };
   }, [authRequired, refreshBots]);
 
+  /** 面板数据：拉快照 + 订阅目标 Bot 的事件（Turn 起止时刷新） */
+  async function refreshPanel(target: string): Promise<void> {
+    try {
+      const snap = await api.conversation(target);
+      setPanelSnapshot(snap);
+      setPanelActive(snap.activeTurn);
+      panelSeqRef.current = snap.lastSeq;
+    } catch {
+      // 面板刷新失败静默
+    }
+  }
+
+  useEffect(() => {
+    if (!panelBotId) {
+      setPanelSnapshot(null);
+      setPanelActive(null);
+      return;
+    }
+    let cancelled = false;
+    let stop: (() => void) | null = null;
+    const target = panelBotId;
+    setPanelSnapshot(null);
+    setPanelActive(null);
+    panelSeqRef.current = 0;
+    void (async () => {
+      try {
+        const snap = await api.conversation(target);
+        if (cancelled) return;
+        setPanelSnapshot(snap);
+        setPanelActive(snap.activeTurn);
+        panelSeqRef.current = snap.lastSeq;
+        stop = openConversationStream(target, snap.lastSeq, {
+          onEvent: (event) => {
+            if (cancelled) return;
+            // 面板只做「起止刷新」：Turn 开始/结束/会话变更时重新拉快照
+            if (
+              event.type === "turn.start" ||
+              event.type === "turn.end" ||
+              event.type === "conversation"
+            ) {
+              void refreshPanel(target);
+            }
+          },
+          onError: () => {
+            if (cancelled) return;
+            setTimeout(() => {
+              if (!cancelled) void refreshPanel(target);
+            }, 1500);
+          },
+        });
+      } catch (caught) {
+        if (!cancelled) {
+          setError(caught instanceof Error ? caught.message : String(caught));
+        }
+      }
+    })();
+    const onVisible = (): void => {
+      if (document.visibilityState === "visible") void refreshPanel(target);
+    };
+    document.addEventListener("visibilitychange", onVisible);
+    return () => {
+      cancelled = true;
+      stop?.();
+      document.removeEventListener("visibilitychange", onVisible);
+    };
+  }, [panelBotId]);
+
+  useEffect(() => {
+    const node = panelScrollRef.current;
+    if (!node) return;
+    node.scrollTop = node.scrollHeight;
+  }, [panelSnapshot?.turns.length, panelActive?.assistant?.content, panelActive?.tools.length]);
+
+  function openPanel(targetId: string): void {
+    if (targetId === botId) return;
+    setDockOpen(true);
+    setPanelBotId(targetId);
+    setDrawerOpen(false);
+  }
+
+  useEffect(() => {
+    if (panelBotId && panelBotId === botId) setPanelBotId(null);
+  }, [botId, panelBotId]);
+
+  useEffect(() => {
+    if (!panelBotId) return;
+    const onKey = (event: KeyboardEvent): void => {
+      if (event.key === "Escape") setPanelBotId(null);
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [panelBotId]);
+
+  function closePanel(): void {
+    setPanelBotId(null);
+  }
+
+  async function panelSend(): Promise<void> {
+    const targetId = panelBotId;
+    const text = panelInput.trim();
+    if (!targetId || !text || panelSending) return;
+    const target = bots.find((entry) => entry.id === targetId);
+    setPanelInput("");
+    setPanelSending(true);
+    try {
+      // 从当前 Bot 发起委托：走 @ 路由，主对话留下委托卡片
+      const mention = target ? (/\s/.test(target.name) ? target.id : target.name) : targetId;
+      await api.startTurn(botId, "@" + mention + " " + text, newClientTurnId());
+    } catch (caught) {
+      setPanelInput(text);
+      setError(caught instanceof Error ? caught.message : String(caught));
+    } finally {
+      setPanelSending(false);
+      void refreshPanel(targetId);
+      void refreshSnapshot();
+    }
+  }
+
+  async function panelStop(): Promise<void> {
+    if (!panelBotId || panelStopping) return;
+    setPanelStopping(true);
+    try {
+      await api.cancel(panelBotId);
+    } catch (caught) {
+      setError(caught instanceof Error ? caught.message : String(caught));
+    } finally {
+      setPanelStopping(false);
+      void refreshPanel(panelBotId);
+    }
+  }
+
   useEffect(() => {
     if (!drawerOpen) return;
     const onKey = (event: KeyboardEvent): void => {
@@ -314,11 +480,6 @@ export function App() {
     setPinned(true);
   }
 
-  useEffect(() => {
-    if (!notice) return;
-    const timer = setTimeout(() => setNotice(null), 6000);
-    return () => clearTimeout(timer);
-  }, [notice]);
 
   useEffect(() => {
     if (authRequired) return;
@@ -338,12 +499,14 @@ export function App() {
     setError(null);
     try {
       const result = await api.startTurn(botId, pending.input, pending.clientTurnId);
+      // 兜底：若 2.5s 内没收到任何 Turn 事件（SSE 掉线），主动重新拉快照
+      window.setTimeout(() => {
+        if (pendingRef.current?.clientTurnId === pending.clientTurnId) {
+          void refreshSnapshot();
+        }
+      }, 2500);
       if (result.deliveredTo && result.deliveredTo !== botId) {
-        // @ 其他 Bot：影子 Turn 已在当前对话展示，回复完成后直接回填到这里
-        const target = bots.find((entry) => entry.id === result.deliveredTo);
-        setNotice(
-          "已转发给 " + (target?.name ?? result.deliveredTo) + " · 它的回复会直接显示在这里",
-        );
+        // @ 其他 Bot：主对话留委托卡片，点卡片再打开侧边面板
         void refreshBots();
       }
     } catch (caught) {
@@ -449,6 +612,8 @@ export function App() {
       setDrawerOpen(false);
       return;
     }
+    setDockOpen(false);
+    setPanelBotId(null);
     // 换 Bot 即换对话：快照/序列/滚动状态全部重置（SSE effect 会自动重连）
     setActiveBotId(nextBotId);
     setDrawerOpen(false);
@@ -487,7 +652,7 @@ export function App() {
     return <BootScreen />;
   }
 
-  const bot = bots[0];
+  const bot = bots.find((entry) => entry.id === botId) ?? bots[0];
   const mainBotEntry = bots.find((entry) => entry.id === "main") ?? null;
   const otherBots = bots.filter((entry) => entry.id !== "main");
   const mentionCandidates = mention
@@ -506,10 +671,10 @@ export function App() {
 
   const emptyChat = turns.length === 0 && !active;
   const composerBlock = (
-            <div className="relative rounded-[28px] bg-[#2a2930] ring-1 ring-white/[0.08] transition focus-within:ring-white/[0.18]">
+            <div className="relative rounded-[28px] bg-white ring-1 ring-black/[0.09] transition focus-within:ring-black/[0.2]">
               {mention && mentionCandidates.length > 0 ? (
-                <div className="absolute bottom-full left-0 z-20 mb-2 w-72 overflow-hidden rounded-xl border border-white/[0.1] bg-[#35343b] shadow-[0_20px_60px_-12px_rgba(0,0,0,0.9)]">
-                  <div className="border-b border-white/[0.06] px-3 py-1.5 text-[11px] tracking-[0.14em] text-zinc-500">
+                <div className="absolute bottom-full left-0 z-20 mb-2 w-72 overflow-hidden rounded-xl border border-black/[0.1] bg-white shadow-[0_20px_60px_-12px_rgba(0,0,0,0.18)]">
+                  <div className="border-b border-black/[0.07] px-3 py-1.5 text-[11px] tracking-[0.14em] text-zinc-500">
                     发送给其他 BOT
                   </div>
                   {mentionCandidates.slice(0, 6).map((candidate, index) => (
@@ -519,14 +684,14 @@ export function App() {
                       onClick={() => applyMention(candidate)}
                       className={
                         "flex w-full items-center gap-2.5 px-3 py-2 text-left transition " +
-                        (index === mentionIndex ? "bg-white/[0.08]" : "hover:bg-white/[0.04]")
+                        (index === mentionIndex ? "bg-black/[0.07]" : "hover:bg-black/[0.04]")
                       }
                     >
                       <span className="flex h-6 w-6 shrink-0 items-center justify-center rounded-full">
                   <BotAvatar name={candidate.name} size={24} working={candidate.runtime === "running"} />
                 </span>
                       <span className="min-w-0 flex-1">
-                        <span className="block truncate text-[13px] text-zinc-200">
+                        <span className="block truncate text-[13px] text-zinc-800">
                           {candidate.name}
                         </span>
                         <span className="block truncate font-mono text-[11px] text-zinc-500">
@@ -578,10 +743,10 @@ export function App() {
                   }}
                   rows={1}
                   placeholder={"给 " + bot.name + " 发消息…"}
-                  className="thin-scroll max-h-48 min-h-[52px] w-full resize-none bg-transparent px-5 py-[15px] text-[16px] leading-7 text-zinc-100 placeholder:text-zinc-500 focus:outline-none"
+                  className="thin-scroll max-h-48 min-h-[52px] w-full resize-none bg-transparent px-5 py-[15px] text-[16px] leading-7 text-zinc-900 placeholder:text-zinc-400 focus:outline-none"
                 />
                 <div className="flex items-center gap-2 px-2.5 pb-2.5">
-                  <span className="hidden items-center gap-1 rounded-full bg-white/[0.035] px-2 py-1 text-[11px] text-zinc-500 sm:flex">
+                  <span className="hidden items-center gap-1 rounded-full bg-black/[0.03] px-2 py-1 text-[11px] text-zinc-500 sm:flex">
                     <SparkleIcon size={10} className="text-zinc-500" />
                     {meta.model}
                   </span>
@@ -594,7 +759,7 @@ export function App() {
                         type="button"
                         onClick={() => void stop()}
                         disabled={stopping}
-                        className="flex h-9 items-center gap-1.5 rounded-full border border-white/10 bg-white/[0.04] px-3 text-[12px] text-zinc-300 transition hover:bg-white/[0.08] disabled:opacity-50"
+                        className="flex h-9 items-center gap-1.5 rounded-full border border-black/10 bg-black/[0.04] px-3 text-[12px] text-zinc-700 transition hover:bg-black/[0.07] disabled:opacity-50"
                       >
                         <StopIcon size={10} className="text-rose-400" />
                         {stopping ? "停止中" : "停止"}
@@ -604,7 +769,7 @@ export function App() {
                         type="button"
                         onClick={() => void send()}
                         disabled={!input.trim() || sending}
-                        className="flex h-8 w-8 items-center justify-center rounded-full bg-white text-black transition hover:scale-[1.05] disabled:cursor-not-allowed disabled:opacity-30"
+                        className="flex h-9 w-9 items-center justify-center rounded-full bg-zinc-900 text-white transition hover:scale-[1.05] disabled:cursor-not-allowed disabled:opacity-30 sm:h-8 sm:w-8"
                         aria-label="发送"
                       >
                         <ArrowUpIcon size={16} />
@@ -617,19 +782,19 @@ export function App() {
   );
 
   return (
-    <div className="app-shell relative flex h-[100dvh] w-full overflow-hidden text-zinc-100">
+    <div className="app-shell relative flex h-[100dvh] w-full overflow-hidden text-zinc-900">
       {drawerOpen ? (
         <button
           type="button"
           aria-label="关闭侧栏"
           onClick={() => setDrawerOpen(false)}
-          className="fixed inset-0 z-30 bg-black/60 backdrop-blur-sm md:hidden"
+          className="fixed inset-0 z-30 bg-black/25 backdrop-blur-sm md:hidden"
         />
       ) : null}
 
       <aside
         className={
-          "fixed inset-y-0 left-0 z-40 flex w-[286px] shrink-0 flex-col border-r border-white/[0.06] bg-[#222126]/95 backdrop-blur-2xl transition-all duration-300 ease-out md:static md:z-auto md:translate-x-0 md:bg-[#222126]/70 " +
+          "fixed inset-y-0 left-0 z-40 flex w-[286px] shrink-0 flex-col border-r border-black/[0.07] bg-[#fcfcfc]/90 backdrop-blur-2xl transition-all duration-300 ease-out md:static md:z-auto md:translate-x-0 md:bg-[#fcfcfc]/70 " +
           (rail ? "md:w-[60px]" : "md:w-[286px]") +
           " " +
           (drawerOpen ? "translate-x-0 shadow-2xl" : "-translate-x-full")
@@ -644,7 +809,7 @@ export function App() {
           <button
             type="button"
             onClick={() => setCollapsed(!collapsed)}
-            className="hidden h-8 w-8 shrink-0 items-center justify-center rounded-lg text-zinc-500 hover:bg-white/[0.06] hover:text-zinc-200 md:flex"
+            className="hidden h-8 w-8 shrink-0 items-center justify-center rounded-lg text-zinc-500 hover:bg-black/[0.05] hover:text-zinc-800 md:flex"
             aria-label={collapsed ? "展开侧栏" : "收起侧栏"}
           >
             {collapsed ? <PanelLeftOpenIcon size={16} /> : <PanelLeftCloseIcon size={16} />}
@@ -652,7 +817,7 @@ export function App() {
           <button
             type="button"
             onClick={() => setDrawerOpen(false)}
-            className="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg text-zinc-500 hover:bg-white/[0.06] hover:text-zinc-200 md:hidden"
+            className="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg text-zinc-500 hover:bg-black/[0.05] hover:text-zinc-800 md:hidden"
             aria-label="关闭侧栏"
           >
             <XIcon size={16} />
@@ -671,14 +836,14 @@ export function App() {
                   event.preventDefault();
                   openBotSettings(mainBotEntry.id);
                 }}
-                className="relative mx-auto mb-1 flex h-10 w-10 items-center justify-center rounded-2xl border border-white/[0.14] bg-white/[0.06]"
+                className="relative mx-auto mb-1 flex h-10 w-10 items-center justify-center rounded-2xl border border-black/[0.14] bg-black/[0.05]"
               >
                 <span className="flex h-8 w-8 items-center justify-center rounded-full">
                   <BotAvatar name={mainBotEntry.name} size={32} working={mainBotEntry.runtime === "running"} />
                 </span>
                 <span
                   className={
-                    "absolute -bottom-0.5 -right-0.5 h-2.5 w-2.5 rounded-full ring-2 ring-[#222126] " +
+                    "absolute -bottom-0.5 -right-0.5 h-2.5 w-2.5 rounded-full ring-2 ring-[#fcfcfc] " +
                     runtimeDot(mainBotEntry.runtime)
                   }
                 />
@@ -693,7 +858,7 @@ export function App() {
                 }}
                 className={
                   "group relative mb-1 w-full rounded-xl px-2.5 py-2.5 text-left transition " +
-                  (mainBotEntry.id === botId ? "bg-white/[0.07]" : "hover:bg-white/[0.04]")
+                  (mainBotEntry.id === botId ? "bg-black/[0.06]" : "hover:bg-black/[0.04]")
                 }
               >
                 <div className="flex items-center gap-2.5">
@@ -703,7 +868,7 @@ export function App() {
                 </div>
                     <span
                       className={
-                        "absolute -bottom-0.5 -right-0.5 h-2.5 w-2.5 rounded-full ring-2 ring-[#222126] " +
+                        "absolute -bottom-0.5 -right-0.5 h-2.5 w-2.5 rounded-full ring-2 ring-[#fcfcfc] " +
                         runtimeDot(mainBotEntry.runtime)
                       }
                     />
@@ -713,7 +878,7 @@ export function App() {
                       <span className="truncate text-[14px] font-semibold">
                         {mainBotEntry.name}
                       </span>
-                      <span className="rounded-full bg-white/[0.1] px-1.5 py-px text-[10px] text-zinc-300">
+                      <span className="rounded-full bg-black/[0.08] px-1.5 py-px text-[10px] text-zinc-700">
                         主
                       </span>
                     </div>
@@ -727,7 +892,7 @@ export function App() {
                       event.stopPropagation();
                       openBotSettings(mainBotEntry.id);
                     }}
-                    className="flex h-6 w-6 shrink-0 items-center justify-center rounded-md text-zinc-500 opacity-0 transition hover:bg-white/[0.06] hover:text-zinc-300 group-hover:opacity-100"
+                    className="flex h-6 w-6 shrink-0 items-center justify-center rounded-md text-zinc-500 opacity-0 transition hover:bg-black/[0.05] hover:text-zinc-700 group-hover:opacity-100"
                     aria-label={"配置 " + mainBotEntry.name}
                     title="Bot 配置（右键）"
                   >
@@ -736,7 +901,7 @@ export function App() {
                 </div>
                 <div className="mt-2 flex items-center gap-2 text-[11px] text-zinc-500">
                   {mainBotEntry.currentActivity ? (
-                    <span className="min-w-0 flex-1 truncate text-zinc-400">
+                    <span className="min-w-0 flex-1 truncate text-zinc-600">
                       · {mainBotEntry.currentActivity.title}
                     </span>
                   ) : null}
@@ -756,7 +921,7 @@ export function App() {
                   setCreatingBot(true);
                   setNewBotName("");
                 }}
-                className="flex h-6 w-6 items-center justify-center rounded-md bg-white/[0.03] text-zinc-500 transition hover:bg-white/[0.08] hover:text-zinc-200"
+                className="flex h-6 w-6 items-center justify-center rounded-md bg-black/[0.03] text-zinc-500 transition hover:bg-black/[0.07] hover:text-zinc-800"
                 aria-label="新建 Bot"
                 title="新建 Bot"
               >
@@ -792,12 +957,12 @@ export function App() {
                 }}
                 maxLength={40}
                 placeholder="Bot 名字，回车创建"
-                className="h-8 min-w-0 flex-1 rounded-lg border border-white/[0.07] bg-black/25 px-2.5 text-[12px] text-zinc-200 placeholder:text-zinc-500 focus:border-white/[0.16] focus:outline-none"
+                className="h-8 min-w-0 flex-1 rounded-lg border border-black/[0.08] bg-white px-2.5 text-[12px] text-zinc-800 placeholder:text-zinc-400 focus:border-black/[0.16] focus:outline-none"
               />
               <button
                 type="submit"
                 disabled={!newBotName.trim()}
-                className="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg bg-white text-black transition hover:bg-zinc-200 disabled:cursor-not-allowed disabled:opacity-40"
+                className="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg bg-zinc-900 text-white transition hover:bg-zinc-700 disabled:cursor-not-allowed disabled:opacity-40"
                 aria-label="创建"
               >
                 <PlusIcon size={13} />
@@ -820,14 +985,14 @@ export function App() {
                 <span
                   className={
                     "flex h-9 w-9 items-center justify-center overflow-hidden rounded-full " +
-                    (item.id === botId ? "ring-2 ring-white/25" : "")
+                    (item.id === botId ? "ring-2 ring-black/25" : "")
                   }
                 >
                   <BotAvatar name={item.name} size={36} working={item.runtime === "running"} />
                 </span>
                 <span
                   className={
-                    "absolute bottom-0 right-0 h-2.5 w-2.5 rounded-full ring-2 ring-[#222126] " +
+                    "absolute bottom-0 right-0 h-2.5 w-2.5 rounded-full ring-2 ring-[#fcfcfc] " +
                     runtimeDot(item.runtime)
                   }
                 />
@@ -848,7 +1013,7 @@ export function App() {
                 }}
                 className={
                   "group relative mb-0.5 cursor-pointer rounded-xl px-2.5 py-2 text-left transition " +
-                  (item.id === botId ? "bg-white/[0.07]" : "hover:bg-white/[0.04]")
+                  (item.id === botId ? "bg-black/[0.06]" : "hover:bg-black/[0.04]")
                 }
               >
                 <div className="flex items-center gap-2.5">
@@ -858,7 +1023,7 @@ export function App() {
                 </div>
                     <span
                       className={
-                        "absolute -bottom-0.5 -right-0.5 h-2.5 w-2.5 rounded-full ring-2 ring-[#222126] " +
+                        "absolute -bottom-0.5 -right-0.5 h-2.5 w-2.5 rounded-full ring-2 ring-[#fcfcfc] " +
                         runtimeDot(item.runtime)
                       }
                     />
@@ -871,13 +1036,27 @@ export function App() {
                       {statusLabel(item.runtime)} · {item.purpose ?? item.roleId}
                     </div>
                   </div>
+                  {item.id !== botId ? (
+                    <button
+                      type="button"
+                      onClick={(event) => {
+                        event.stopPropagation();
+                        openPanel(item.id);
+                      }}
+                      className="flex h-6 w-6 shrink-0 items-center justify-center rounded-md text-zinc-500 opacity-0 transition hover:bg-black/[0.05] hover:text-zinc-700 group-hover:opacity-100"
+                      aria-label={"打开与 " + item.name + " 的侧边对话"}
+                      title="侧边对话"
+                    >
+                      <ChatIcon size={12} />
+                    </button>
+                  ) : null}
                   <button
                     type="button"
                     onClick={(event) => {
                       event.stopPropagation();
                       openBotSettings(item.id);
                     }}
-                    className="flex h-6 w-6 shrink-0 items-center justify-center rounded-md text-zinc-500 opacity-0 transition hover:bg-white/[0.06] hover:text-zinc-300 group-hover:opacity-100"
+                    className="flex h-6 w-6 shrink-0 items-center justify-center rounded-md text-zinc-500 opacity-0 transition hover:bg-black/[0.05] hover:text-zinc-700 group-hover:opacity-100"
                     aria-label={"配置 " + item.name}
                     title="Bot 配置（右键）"
                   >
@@ -889,12 +1068,12 @@ export function App() {
           )}
         </div>
 
-        <div className="mt-auto border-t border-white/[0.06] px-3 py-3">
+        <div className="mt-auto border-t border-black/[0.07] px-3 py-3">
           {rail ? (
             <button
               type="button"
               onClick={openSettings}
-              className="mx-auto flex h-9 w-9 items-center justify-center rounded-xl bg-white/[0.03] text-zinc-400 transition hover:bg-white/[0.06] hover:text-zinc-200"
+              className="mx-auto flex h-9 w-9 items-center justify-center rounded-xl bg-black/[0.03] text-zinc-600 transition hover:bg-black/[0.05] hover:text-zinc-800"
               aria-label="全局设置"
               title="全局设置"
             >
@@ -904,13 +1083,13 @@ export function App() {
             <button
               type="button"
               onClick={openSettings}
-              className="flex w-full items-center gap-2.5 rounded-xl px-2 py-2 text-left transition hover:bg-white/[0.05]"
+              className="flex w-full items-center gap-2.5 rounded-xl px-2 py-2 text-left transition hover:bg-black/[0.045]"
             >
-              <span className="flex h-7 w-7 shrink-0 items-center justify-center rounded-lg bg-white/[0.03] text-zinc-500">
+              <span className="flex h-7 w-7 shrink-0 items-center justify-center rounded-lg bg-black/[0.03] text-zinc-500">
                 <SettingsIcon size={14} />
               </span>
               <span className="min-w-0 flex-1">
-                <span className="block truncate text-[12px] text-zinc-300">全局设置</span>
+                <span className="block truncate text-[12px] text-zinc-700">全局设置</span>
                 <span className="block truncate text-[11px] text-zinc-500">{meta.model}</span>
               </span>
               <span className="text-[11px] text-zinc-500">›</span>
@@ -920,13 +1099,12 @@ export function App() {
       </aside>
 
       <main className="relative flex min-w-0 flex-1 flex-col">
-        <ConversationRail turns={turns} active={active} />
-        <header className="flex h-14 shrink-0 items-center border-b border-white/[0.05] px-3 sm:px-6">
+        <header className="flex h-14 shrink-0 items-center border-b border-black/[0.06] px-3 sm:px-6">
           <div className="mx-auto flex w-full max-w-3xl items-center gap-3">
           <button
             type="button"
             onClick={() => setDrawerOpen(true)}
-            className="flex h-8 w-8 items-center justify-center rounded-lg text-zinc-400 hover:bg-white/[0.06] hover:text-zinc-100 md:hidden"
+            className="flex h-8 w-8 items-center justify-center rounded-lg text-zinc-600 hover:bg-black/[0.05] hover:text-zinc-900 md:hidden"
             aria-label="打开侧栏"
           >
             <MenuIcon size={17} />
@@ -938,7 +1116,7 @@ export function App() {
                 </div>
             <span
               className={
-                "absolute -bottom-0.5 -right-0.5 h-2.5 w-2.5 rounded-full ring-2 ring-[#222126] " +
+                "absolute -bottom-0.5 -right-0.5 h-2.5 w-2.5 rounded-full ring-2 ring-[#fcfcfc] " +
                 runtimeDot(bot.runtime)
               }
             />
@@ -951,39 +1129,37 @@ export function App() {
                 {statusLabel(bot.runtime)}
               </span>
             </div>
-            <p className="truncate text-[13px] text-zinc-500">
+            <p className="hidden truncate text-[13px] text-zinc-500 sm:block">
               持续对话 · {bot.purpose ?? bot.roleId}
             </p>
           </div>
 
           <div className="ml-auto flex items-center gap-2">
-            <span className="hidden items-center gap-1.5 rounded-full bg-white/[0.035] px-2 py-1 text-[11px] text-zinc-500 sm:flex">
+            <span className="hidden items-center gap-1.5 rounded-full bg-black/[0.03] px-2 py-1 text-[11px] text-zinc-500 sm:flex">
               <span className={"h-1.5 w-1.5 rounded-full " + connectionDot(connection)} />
               {connectionLabel(connection)}
             </span>
+            <button
+              type="button"
+              onClick={() => setDockOpen((open) => !open)}
+              aria-label="Bot 面板"
+              title="Bot 面板"
+              className={
+                "flex h-8 w-8 items-center justify-center rounded-lg transition " +
+                (dockOpen
+                  ? "bg-black/[0.07] text-zinc-900"
+                  : "text-zinc-500 hover:bg-black/[0.05] hover:text-zinc-800")
+              }
+            >
+              <ListChecksIcon size={16} />
+            </button>
           </div>
           </div>
         </header>
 
-        {notice ? (
-          <div className="px-3 pt-3 sm:px-6">
-            <div className="flex items-center gap-3 rounded-xl border border-white/[0.07] bg-white/[0.06] px-3 py-2 text-[12px] text-zinc-200">
-              <ArrowUpRightIcon size={13} className="shrink-0" />
-              <span className="min-w-0 flex-1">{notice}</span>
-              <button
-                type="button"
-                onClick={() => setNotice(null)}
-                className="shrink-0 rounded-md px-1.5 py-0.5 text-[12px] text-zinc-400 hover:bg-white/[0.08]"
-              >
-                知道了
-              </button>
-            </div>
-          </div>
-        ) : null}
-
         {error ? (
           <div className="px-3 pt-3 sm:px-6">
-            <div className="flex items-center gap-3 rounded-xl border border-rose-400/15 bg-rose-500/[0.07] px-3 py-2 text-[12px] text-rose-200/90">
+            <div className="flex items-center gap-3 rounded-xl border border-rose-500/25 bg-rose-500/10 px-3 py-2 text-[12px] text-rose-700">
               <span className="h-1.5 w-1.5 shrink-0 rounded-full bg-rose-400" />
               <span className="min-w-0 flex-1 truncate">{error}</span>
               {pendingRef.current ? (
@@ -1016,7 +1192,7 @@ export function App() {
             }}
             className="chat-scroll h-full overflow-y-auto"
           >
-            <div className="mx-auto flex w-full max-w-3xl flex-col gap-7 px-4 pb-10 pt-8 sm:px-6">
+            <div className="mx-auto flex w-full max-w-3xl flex-col gap-6 px-4 pb-8 pt-6 sm:gap-7 sm:px-6 sm:pb-10 sm:pt-10">
               {turns.length === 0 && !active ? (
                 <EmptyState bot={bot} onPrompt={(text) => setInput(text)}>
                   {composerBlock}
@@ -1034,6 +1210,13 @@ export function App() {
                         turn.forwardedTo)
                       : undefined
                   }
+                  forwardedFromName={
+                    turn.forwardedBy
+                      ? (bots.find((entry) => entry.id === turn.forwardedBy)?.name ??
+                        turn.forwardedBy)
+                      : undefined
+                  }
+                  onOpenDelegation={openPanel}
                 />
               ))}
               {active ? (
@@ -1047,6 +1230,13 @@ export function App() {
                         active.forwardedTo)
                       : undefined
                   }
+                  forwardedFromName={
+                    active.forwardedBy
+                      ? (bots.find((entry) => entry.id === active.forwardedBy)?.name ??
+                        active.forwardedBy)
+                      : undefined
+                  }
+                  onOpenDelegation={openPanel}
                   active
                   onStop={() => void stop()}
                 />
@@ -1058,7 +1248,7 @@ export function App() {
             <button
               type="button"
               onClick={scrollToBottom}
-              className="absolute bottom-4 left-1/2 flex -translate-x-1/2 items-center gap-1.5 rounded-full border border-white/10 bg-[#35343b]/90 px-3 py-1.5 text-[12px] text-zinc-300 shadow-xl backdrop-blur transition hover:border-white/20 hover:text-white"
+              className="absolute bottom-4 left-1/2 flex -translate-x-1/2 items-center gap-1.5 rounded-full border border-black/10 bg-white/95 px-3 py-1.5 text-[12px] text-zinc-700 shadow-xl backdrop-blur transition hover:border-black/20 hover:text-black"
             >
               <ArrowDownIcon size={12} />
               回到底部
@@ -1072,6 +1262,25 @@ export function App() {
           </div>
         )}
       </main>
+
+      <BotDock
+        open={dockOpen}
+        bots={bots}
+        currentBotId={botId}
+        selectedBotId={panelBotId}
+        onSelect={openPanel}
+        onClose={closePanel}
+        onToggle={() => setDockOpen(false)}
+        currentTurns={turns}
+        currentActive={active}
+        targetTurns={panelSnapshot?.turns ?? []}
+        targetActive={panelActive}
+        input={panelInput}
+        onInput={setPanelInput}
+        sending={panelSending}
+        onSend={() => void panelSend()}
+        scrollRef={panelScrollRef}
+      />
 
       {settingsOpen ? (
         <GlobalSettingsDialog
@@ -1108,6 +1317,11 @@ function GlobalSettingsDialog({
   const [addDraft, setAddDraft] = useState("");
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [section, setSection] = useState<"models" | "remote" | "about">("models");
+  const [remote, setRemote] = useState<RemoteInfo | null>(null);
+  const [qr, setQr] = useState<string | null>(null);
+  const [remoteLoading, setRemoteLoading] = useState(false);
+  const [copied, setCopied] = useState<string | null>(null);
 
   useEffect(() => {
     api
@@ -1115,6 +1329,44 @@ function GlobalSettingsDialog({
       .then(setView)
       .catch((caught) => setError(caught instanceof Error ? caught.message : String(caught)));
   }, []);
+
+  async function loadRemote(): Promise<void> {
+    setRemoteLoading(true);
+    setError(null);
+    try {
+      const info = await api.remote();
+      setRemote(info);
+      if (info.pairingUrls[0]) {
+        const data = await QRCode.toDataURL(info.pairingUrls[0], {
+          margin: 1,
+          width: 220,
+          color: { dark: "#141414", light: "#ffffff" },
+        });
+        setQr(data);
+      } else {
+        setQr(null);
+      }
+    } catch (caught) {
+      setError(caught instanceof Error ? caught.message : String(caught));
+    } finally {
+      setRemoteLoading(false);
+    }
+  }
+
+  useEffect(() => {
+    if (section === "remote") void loadRemote();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [section]);
+
+  async function copy(text: string): Promise<void> {
+    try {
+      await navigator.clipboard.writeText(text);
+      setCopied(text);
+      setTimeout(() => setCopied(null), 1500);
+    } catch {
+      // 剪贴板不可用时忽略
+    }
+  }
 
   async function patch(input: { models?: string[]; model?: string }): Promise<void> {
     if (saving) return;
@@ -1131,135 +1383,290 @@ function GlobalSettingsDialog({
     }
   }
 
+  const navItems: Array<{ key: "models" | "remote" | "about"; label: string }> = [
+    { key: "models", label: "模型" },
+    { key: "remote", label: "远程连接" },
+    { key: "about", label: "关于" },
+  ];
+
+  const urlRow = (text: string): React.ReactNode => (
+    <div
+      key={text}
+      className="flex items-center gap-2 rounded-lg bg-white px-2.5 py-1.5 ring-1 ring-black/[0.07]"
+    >
+      <span className="min-w-0 flex-1 truncate font-mono text-[11px] text-zinc-700" title={text}>
+        {text}
+      </span>
+      <button
+        type="button"
+        onClick={() => void copy(text)}
+        className="shrink-0 rounded-md bg-black/[0.05] px-2 py-1 text-[11px] text-zinc-600 transition hover:bg-black/[0.09] hover:text-zinc-900"
+      >
+        {copied === text ? "已复制" : "复制"}
+      </button>
+    </div>
+  );
+
   return (
-    <DialogShell title="全局设置" subtitle="模型池、运行信息与本机认证" onClose={onClose}>
-      <div className="mt-5 space-y-4">
-        <section className="rounded-2xl bg-white/[0.04] p-3.5">
-          <div className="flex items-center justify-between">
-            <span className="text-[12px] font-medium uppercase tracking-[0.14em] text-zinc-500">
-              模型池
-            </span>
-            <span className="text-[11px] text-zinc-500">
-              {view?.models.length ?? 0} 个模型 · 默认 {view?.model ?? "…"}
-            </span>
-          </div>
-          <div className="mt-2 space-y-1.5">
-            {(view?.models ?? []).map((model) => {
-              const active = model === view?.model;
-              return (
-                <div
-                  key={model}
-                  className={
-                    "flex items-center gap-2 rounded-lg border px-2.5 py-1.5 transition " +
-                    (active
-                      ? "border-white/[0.16] bg-white/[0.07]"
-                      : "border-white/[0.06] bg-black/20 hover:border-white/[0.14]")
-                  }
-                >
+    <DialogShell
+      title="设置"
+      subtitle="模型、远程连接与运行信息"
+      onClose={onClose}
+      wide
+    >
+      <div className="grid gap-5 sm:grid-cols-[168px_minmax(0,1fr)]">
+        {/* 左侧导航 */}
+        <nav className="flex gap-1 overflow-x-auto sm:flex-col">
+          {navItems.map((item) => (
+            <button
+              key={item.key}
+              type="button"
+              onClick={() => setSection(item.key)}
+              className={
+                "shrink-0 rounded-lg px-3 py-2 text-left text-[13px] transition sm:w-full " +
+                (section === item.key
+                  ? "bg-black/[0.06] font-medium text-zinc-900"
+                  : "text-zinc-600 hover:bg-black/[0.03] hover:text-zinc-900")
+              }
+            >
+              {item.label}
+            </button>
+          ))}
+        </nav>
+
+        <div className="min-w-0 space-y-4">
+          {section === "models" ? (
+            <>
+              <section className="rounded-xl bg-black/[0.03] p-4">
+                <div className="flex items-center justify-between">
+                  <span className="text-[10px] font-medium uppercase tracking-[0.14em] text-zinc-500">
+                    模型池
+                  </span>
+                  <span className="text-[11px] text-zinc-500">
+                    {view?.models.length ?? 0} 个 · 默认 {view?.model ?? "…"}
+                  </span>
+                </div>
+                <div className="mt-2 space-y-1.5">
+                  {(view?.models ?? []).map((model) => {
+                    const active = model === view?.model;
+                    return (
+                      <div
+                        key={model}
+                        className={
+                          "flex items-center gap-2 rounded-lg px-2.5 py-1.5 transition " +
+                          (active ? "bg-white ring-1 ring-black/[0.09]" : "hover:bg-black/[0.04]")
+                        }
+                      >
+                        <button
+                          type="button"
+                          onClick={() => (active ? undefined : void patch({ model }))}
+                          className="min-w-0 flex-1 truncate text-left font-mono text-[13px] text-zinc-800"
+                          title={active ? "当前模型" : "设为默认模型"}
+                        >
+                          {model}
+                        </button>
+                        {active ? (
+                          <span className="shrink-0 rounded-full bg-black/[0.07] px-1.5 py-px text-[10px] text-zinc-700">
+                            默认
+                          </span>
+                        ) : null}
+                        <button
+                          type="button"
+                          onClick={() =>
+                            void patch({
+                              models: (view?.models ?? []).filter((m) => m !== model),
+                            })
+                          }
+                          disabled={saving || (view?.models.length ?? 0) <= 1}
+                          className="flex h-6 w-6 shrink-0 items-center justify-center rounded-md text-zinc-500 transition hover:bg-rose-500/10 hover:text-rose-600 disabled:cursor-not-allowed disabled:opacity-30"
+                          aria-label={"移除模型 " + model}
+                        >
+                          <TrashIcon size={12} />
+                        </button>
+                      </div>
+                    );
+                  })}
+                </div>
+                <div className="mt-3 flex gap-2">
+                  <input
+                    value={addDraft}
+                    onChange={(event) => setAddDraft(event.target.value)}
+                    onKeyDown={(event) => {
+                      if (event.key === "Enter") {
+                        event.preventDefault();
+                        if (!addDraft.trim()) return;
+                        void patch({ models: [...(view?.models ?? []), addDraft.trim()] });
+                        setAddDraft("");
+                      }
+                    }}
+                    spellCheck={false}
+                    placeholder="添加模型，如 deepseek-chat"
+                    className="h-9 min-w-0 flex-1 rounded-lg border border-black/[0.08] bg-white px-3 font-mono text-[13px] text-zinc-800 placeholder:text-zinc-400 focus:border-black/[0.16] focus:outline-none"
+                  />
                   <button
                     type="button"
-                    onClick={() => (active ? undefined : void patch({ model }))}
-                    className="min-w-0 flex-1 truncate text-left font-mono text-[13px] text-zinc-200"
-                    title={active ? "当前模型" : "设为默认模型"}
+                    onClick={() => {
+                      if (!addDraft.trim()) return;
+                      void patch({ models: [...(view?.models ?? []), addDraft.trim()] });
+                      setAddDraft("");
+                    }}
+                    disabled={saving || !addDraft.trim()}
+                    className="h-9 shrink-0 rounded-lg bg-zinc-900 px-3 text-[12px] text-white transition hover:bg-zinc-700 disabled:cursor-not-allowed disabled:opacity-40"
                   >
-                    {model}
-                  </button>
-                  {active ? (
-                    <span className="shrink-0 rounded-full bg-white/[0.1] px-1.5 py-px text-[10px] text-zinc-300">
-                      默认
-                    </span>
-                  ) : null}
-                  <button
-                    type="button"
-                    onClick={() =>
-                      void patch({ models: (view?.models ?? []).filter((m) => m !== model) })
-                    }
-                    disabled={saving || (view?.models.length ?? 0) <= 1}
-                    className="flex h-6 w-6 shrink-0 items-center justify-center rounded-md text-zinc-500 transition hover:bg-rose-500/10 hover:text-rose-300 disabled:cursor-not-allowed disabled:opacity-30"
-                    aria-label={"移除模型 " + model}
-                  >
-                    <TrashIcon size={12} />
+                    添加
                   </button>
                 </div>
-              );
-            })}
-          </div>
-          <div className="mt-3 flex gap-2">
-            <input
-              value={addDraft}
-              onChange={(event) => setAddDraft(event.target.value)}
-              onKeyDown={(event) => {
-                if (event.key === "Enter") {
-                  event.preventDefault();
-                  if (!addDraft.trim()) return;
-                  void patch({ models: [...(view?.models ?? []), addDraft.trim()] });
-                  setAddDraft("");
-                }
-              }}
-              spellCheck={false}
-              placeholder="添加模型，如 deepseek-chat"
-              className="h-9 min-w-0 flex-1 rounded-lg border border-white/[0.07] bg-black/25 px-3 font-mono text-[13px] text-zinc-200 placeholder:text-zinc-500 focus:border-white/[0.16] focus:outline-none"
-            />
-            <button
-              type="button"
-              onClick={() => {
-                if (!addDraft.trim()) return;
-                void patch({ models: [...(view?.models ?? []), addDraft.trim()] });
-                setAddDraft("");
-              }}
-              disabled={saving || !addDraft.trim()}
-              className="h-9 shrink-0 rounded-lg border border-white/10 px-3 text-[12px] text-zinc-300 transition hover:bg-white/[0.06] disabled:cursor-not-allowed disabled:opacity-40"
-            >
-              添加
-            </button>
-          </div>
-          <p className="mt-2 text-[11px] leading-4 text-zinc-500">
-            供应商 {view?.provider ?? "deepseek"} · 点击模型设为默认，保存后对新 Turn 生效；各
-            Bot 可在 Bot 配置里从池中选用。
-          </p>
-        </section>
+                <p className="mt-2 text-[11px] leading-4 text-zinc-500">
+                  供应商 {view?.provider ?? "deepseek"} · 点击模型设为默认；各 Bot 在 Bot 配置里按池选用。
+                </p>
+              </section>
+            </>
+          ) : null}
 
-        <section className="grid grid-cols-2 gap-2">
-          <InfoTile label="供应商" value={view?.provider ?? "deepseek"} />
-          <InfoTile label="上下文" value="自动摘要" />
-          <InfoTile label="每轮步数" value={view ? String(view.maxSteps) : "…"} />
-          <InfoTile label="工具上限" value={view ? String(view.maxToolCalls) : "…"} />
-          <InfoTile label="API" value={"v" + meta.apiVersion} />
-          <InfoTile label="Host" value={meta.host.name} />
-        </section>
+          {section === "remote" ? (
+            <div className="space-y-3">
+              {remoteLoading && !remote ? (
+                <p className="rounded-xl bg-black/[0.03] py-10 text-center text-[12px] text-zinc-500">
+                  正在检测网络状态…
+                </p>
+              ) : null}
 
-        <section className="rounded-2xl bg-white/[0.035] p-3.5">
-          <div className="flex items-center gap-2 text-[12px] text-zinc-300">
-            <SparkleIcon size={12} className="text-zinc-500" />
-            持续对话与自动摘要
-          </div>
-          <p className="mt-1.5 text-[12px] leading-5 text-zinc-500">
-            每个 Bot 只有一条长期对话，不存在会话列表。完整交流日志会保存在
-            host；历史超过上下文预算时，最早轮次会被压缩成摘要，最近几轮保留原文。各
-            Bot 的名字、工作目录与模型在侧边栏右键 Bot 卡片配置。
-          </p>
-        </section>
+              {remote && !remote.enabled ? (
+                <div className="rounded-xl border border-amber-500/30 bg-amber-400/10 p-4">
+                  <div className="flex items-start gap-2.5">
+                    <span className="mt-0.5 flex h-4 w-4 shrink-0 items-center justify-center rounded-full border border-amber-600/50 text-[10px] text-amber-700">
+                      !
+                    </span>
+                    <div className="min-w-0">
+                      <div className="text-[13px] font-medium text-amber-900">
+                        当前地址无法用于跨设备登录
+                      </div>
+                      <ol className="mt-1.5 list-decimal space-y-1 pl-4 text-[12px] leading-5 text-amber-900/80">
+                        <li>用 pnpm web --lan 重启服务，监听局域网地址</li>
+                        <li>手机与电脑连接同一个 Wi-Fi</li>
+                        <li>回到这里刷新二维码或复制链接</li>
+                      </ol>
+                    </div>
+                  </div>
+                </div>
+              ) : null}
 
-        {error ? (
-          <div className="rounded-xl border border-rose-400/15 bg-rose-500/[0.07] px-3 py-2 text-[12px] text-rose-200/90">
-            {error}
-          </div>
-        ) : null}
+              {remote && remote.enabled ? (
+                <>
+                  <div className="flex items-center justify-between gap-2">
+                    <div className="flex items-center gap-2 text-[12px] text-zinc-600">
+                      <span className="h-1.5 w-1.5 rounded-full bg-emerald-500" />
+                      已开启局域网访问 · 仅同一网络可用
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => void loadRemote()}
+                      className="h-8 rounded-lg border border-black/10 px-3 text-[12px] text-zinc-700 transition hover:bg-black/[0.04]"
+                    >
+                      刷新二维码
+                    </button>
+                  </div>
 
-        <section className="flex items-center justify-between rounded-2xl bg-white/[0.035] p-3.5">
-          <div>
-            <div className="text-[12px] text-zinc-300">本机认证</div>
-            <p className="mt-0.5 text-[11px] text-zinc-500">退出后需要重新打开 bootstrap URL</p>
-          </div>
-          <button
-            type="button"
-            onClick={onLogout}
-            className="flex items-center gap-1.5 rounded-lg border border-white/10 px-2.5 py-1.5 text-[12px] text-zinc-400 transition hover:border-rose-400/30 hover:text-rose-300"
-          >
-            <LogOutIcon size={12} />
-            退出
-          </button>
-        </section>
+                  <section className="rounded-xl bg-black/[0.03] p-4">
+                    <div className="text-[10px] font-medium uppercase tracking-[0.14em] text-zinc-500">
+                      扫码连接
+                    </div>
+                    <div className="mt-3 flex flex-col gap-4 sm:flex-row sm:items-start">
+                      {qr ? (
+                        <img
+                          src={qr}
+                          alt="配对二维码"
+                          className="h-[148px] w-[148px] shrink-0 rounded-xl bg-white p-2 ring-1 ring-black/10 sm:h-[168px] sm:w-[168px]"
+                        />
+                      ) : (
+                        <div className="h-[148px] w-[148px] shrink-0 animate-pulse rounded-xl bg-black/[0.05] sm:h-[168px] sm:w-[168px]" />
+                      )}
+                      <div className="min-w-0 flex-1">
+                        <p className="text-[12px] leading-5 text-zinc-600">
+                          手机扫码后自动完成一次性登录，链接 10 分钟内有效。
+                        </p>
+                        <p className="mt-1.5 text-[11px] leading-5 text-zinc-500">
+                          也可以直接在手机浏览器打开下面的「配对链接」。
+                        </p>
+                        {remote.expiresAt ? (
+                          <p className="mt-2 text-[11px] text-zinc-500">
+                            过期时间 {new Date(remote.expiresAt).toLocaleTimeString()}
+                          </p>
+                        ) : null}
+                      </div>
+                    </div>
+                  </section>
+
+                  <section className="rounded-xl bg-black/[0.03] p-4">
+                    <div className="text-[10px] font-medium uppercase tracking-[0.14em] text-zinc-500">
+                      访问地址
+                    </div>
+                    <div className="mt-2 space-y-1.5">{remote.urls.map((url) => urlRow(url))}</div>
+                    <div className="mt-3 text-[10px] font-medium uppercase tracking-[0.14em] text-zinc-500">
+                      配对链接（一次性）
+                    </div>
+                    <div className="mt-2 space-y-1.5">
+                      {remote.pairingUrls.map((url) => urlRow(url))}
+                    </div>
+                  </section>
+
+                  <section className="rounded-xl bg-black/[0.03] p-4">
+                    <div className="text-[10px] font-medium uppercase tracking-[0.14em] text-zinc-500">
+                      配对说明
+                    </div>
+                    <p className="mt-1.5 text-[12px] leading-5 text-zinc-600">
+                      链接只能用一次；如果已被使用或超过 10 分钟，点「刷新二维码」重新生成。手机端登录后保持 cookie，无需重复配对。
+                    </p>
+                  </section>
+                </>
+              ) : null}
+            </div>
+          ) : null}
+
+          {section === "about" ? (
+            <>
+              <section className="grid grid-cols-2 gap-2">
+                <InfoTile label="供应商" value={view?.provider ?? "deepseek"} />
+                <InfoTile label="上下文" value="自动摘要" />
+                <InfoTile label="每轮步数" value={view ? String(view.maxSteps) : "…"} />
+                <InfoTile label="工具上限" value={view ? String(view.maxToolCalls) : "…"} />
+                <InfoTile label="API" value={"v" + meta.apiVersion} />
+                <InfoTile label="Host" value={meta.host.name} />
+              </section>
+
+              <section className="rounded-xl bg-black/[0.03] p-4">
+                <div className="flex items-center gap-2 text-[12px] text-zinc-700">
+                  <SparkleIcon size={12} className="text-zinc-500" />
+                  持续对话与自动摘要
+                </div>
+                <p className="mt-1.5 text-[12px] leading-5 text-zinc-500">
+                  每个 Bot 只有一条长期对话，不存在会话列表。完整交流日志保存在 host；历史超过上下文预算时，最早轮次会被压缩成摘要。
+                </p>
+              </section>
+
+              <section className="flex items-center justify-between rounded-xl bg-black/[0.03] p-4">
+                <div>
+                  <div className="text-[12px] text-zinc-700">本机认证</div>
+                  <p className="mt-0.5 text-[11px] text-zinc-500">退出后需要重新打开 bootstrap URL</p>
+                </div>
+                <button
+                  type="button"
+                  onClick={onLogout}
+                  className="flex items-center gap-1.5 rounded-lg border border-black/10 px-2.5 py-1.5 text-[12px] text-zinc-600 transition hover:border-rose-400/30 hover:text-rose-600"
+                >
+                  <LogOutIcon size={12} />
+                  退出
+                </button>
+              </section>
+            </>
+          ) : null}
+
+          {error ? (
+            <div className="rounded-xl border border-rose-500/25 bg-rose-500/10 px-3 py-2 text-[12px] text-rose-700">
+              {error}
+            </div>
+          ) : null}
+        </div>
       </div>
     </DialogShell>
   );
@@ -1281,12 +1688,17 @@ function BotSettingsDialog({
   const [soul, setSoul] = useState("");
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  const [tab, setTab] = useState<"general" | "soul" | "memory">("general");
+  const [tab, setTab] = useState<"general" | "tools" | "soul" | "memory">("general");
+  const [loadError, setLoadError] = useState<string | null>(null);
+  const [toolQuery, setToolQuery] = useState("");
+  const [stepsDraft, setStepsDraft] = useState("16");
+  const [toolsDraft, setToolsDraft] = useState("32");
   const [commits, setCommits] = useState<MemoryCommit[]>([]);
   const [commitsLoading, setCommitsLoading] = useState(false);
   const [diff, setDiff] = useState<{ hash: string; diff: string } | null>(null);
 
-  useEffect(() => {
+  const loadSettings = useCallback(() => {
+    setLoadError(null);
     api
       .botSettings(botId)
       .then((loaded) => {
@@ -1295,8 +1707,54 @@ function BotSettingsDialog({
         setWorkspace(loaded.workspace);
         setSoul(loaded.soul);
       })
-      .catch((caught) => setError(caught instanceof Error ? caught.message : String(caught)));
+      .catch((caught) => {
+        setLoadError(caught instanceof Error ? caught.message : String(caught));
+      });
   }, [botId]);
+
+  useEffect(() => {
+    loadSettings();
+  }, [loadSettings]);
+
+  useEffect(() => {
+    if (!view) return;
+    setStepsDraft(String(view.maxSteps));
+    setToolsDraft(String(view.maxToolCalls));
+  }, [view?.maxSteps, view?.maxToolCalls]);
+
+  function commitLimit(field: "maxSteps" | "maxToolCalls", raw: string): void {
+    const min = field === "maxSteps" ? 1 : 0;
+    const max = field === "maxSteps" ? 50 : 200;
+    const parsed = Number.parseInt(raw, 10);
+    const value = Number.isFinite(parsed) ? Math.min(max, Math.max(min, parsed)) : min;
+    if (!view) return;
+    if (value === view[field]) {
+      if (field === "maxSteps") setStepsDraft(String(view.maxSteps));
+      else setToolsDraft(String(view.maxToolCalls));
+      return;
+    }
+    void patch({ [field]: value });
+  }
+
+  function insertSoulBlock(key: "role" | "voice" | "principle" | "boundary"): void {
+    setSoul((prev) => (prev.trimEnd() ? prev.trimEnd() + "\n\n" : "") + SOUL_BLOCKS[key] + "\n");
+  }
+
+  function setAllTools(enabled: boolean): void {
+    if (!view) return;
+    void patch({
+      enabledTools: enabled ? view.availableTools.map((tool) => tool.name) : [],
+    });
+  }
+
+  function toggleTool(name: string, enabled: boolean): void {
+    if (!view) return;
+    const current = view.enabledTools ?? view.availableTools.map((tool) => tool.name);
+    const next = enabled
+      ? Array.from(new Set([...current, name]))
+      : current.filter((entry) => entry !== name);
+    void patch({ enabledTools: next });
+  }
 
   useEffect(() => {
     if (tab === "memory" && commits.length === 0 && !commitsLoading) void loadMemory();
@@ -1330,6 +1788,7 @@ function BotSettingsDialog({
     soul?: string;
     maxSteps?: number;
     maxToolCalls?: number;
+    enabledTools?: string[];
   }): Promise<void> {
     if (saving) return;
     setSaving(true);
@@ -1355,134 +1814,91 @@ function BotSettingsDialog({
       onClose={onClose}
       tabs={[
         { key: "general", label: "基本" },
+        { key: "tools", label: "工具" },
         { key: "soul", label: "人格" },
         { key: "memory", label: "记忆历史" },
       ]}
       activeTab={tab}
       onTab={(key) => setTab(key as typeof tab)}
     >
+      {!view && loadError ? (
+        <div className="mb-4 flex items-center gap-3 rounded-xl border border-rose-500/25 bg-rose-500/10 px-3 py-2.5 text-[12px] text-rose-700">
+          <span className="min-w-0 flex-1">配置加载失败：{loadError}</span>
+          <button
+            type="button"
+            onClick={() => loadSettings()}
+            className="shrink-0 rounded-lg bg-rose-500/10 px-2.5 py-1 text-[12px] text-rose-700 hover:bg-rose-500/20"
+          >
+            重试
+          </button>
+        </div>
+      ) : null}
+      {!view && !loadError ? (
+        <p className="py-12 text-center text-[12px] text-zinc-500">正在加载配置…</p>
+      ) : null}
+
       {tab === "general" ? (
         <div className="space-y-4">
-          <section className="rounded-2xl bg-white/[0.04] p-3.5">
-            <label
-              htmlFor="bot-name-input"
-              className="text-[12px] font-medium uppercase tracking-[0.14em] text-zinc-500"
-            >
-              Bot 名字
-            </label>
-            <div className="mt-2 flex gap-2">
-              <input
-                id="bot-name-input"
-                value={name}
-                onChange={(event) => setName(event.target.value)}
-                onKeyDown={(event) => {
-                  if (event.key === "Enter") {
-                    event.preventDefault();
-                    void patch({ name });
-                  }
-                }}
-                spellCheck={false}
-                maxLength={40}
-                placeholder="hl"
-                className="h-9 min-w-0 flex-1 rounded-lg border border-white/[0.07] bg-black/25 px-3 text-[13px] text-zinc-200 placeholder:text-zinc-500 focus:border-white/[0.16] focus:outline-none"
-              />
-              <button
-                type="button"
-                onClick={() => void patch({ name })}
-                disabled={saving || !name.trim()}
-                className="h-9 shrink-0 rounded-lg bg-white px-3 text-[12px] font-medium text-black transition hover:bg-zinc-200 disabled:cursor-not-allowed disabled:opacity-40"
-              >
-                {saving ? "保存中" : "保存"}
-              </button>
-            </div>
-            <p className="mt-2 text-[11px] leading-4 text-zinc-500">
-              显示在侧边栏与对话标题；最长 40 个字符。
-            </p>
-          </section>
-
-          <section className="rounded-2xl bg-white/[0.04] p-3.5">
-            <div className="text-[12px] font-medium uppercase tracking-[0.14em] text-zinc-500">
-              模型（从全局模型池选用）
-            </div>
-            <div className="mt-2 grid grid-cols-1 gap-1.5 sm:grid-cols-2">
-              {(view?.models ?? []).map((model) => {
-                const active = model === view?.model;
-                return (
-                  <button
-                    key={model}
-                    type="button"
-                    onClick={() => (active ? undefined : void patch({ model }))}
-                    className={
-                      "flex items-center gap-2 rounded-lg border px-2.5 py-1.5 text-left transition " +
-                      (active
-                        ? "border-white/[0.16] bg-white/[0.07]"
-                        : "border-white/[0.06] bg-black/20 hover:border-white/[0.14]")
-                    }
-                  >
-                    <span className="min-w-0 flex-1 truncate font-mono text-[12px] text-zinc-200">
-                      {model}
-                    </span>
-                    {active ? <CheckIcon size={13} className="shrink-0 text-zinc-200" /> : null}
-                  </button>
-                );
-              })}
-              {view && view.models.length === 0 ? (
-                <p className="text-[13px] text-zinc-500">模型池为空，先在全局设置里添加模型。</p>
-              ) : null}
-            </div>
-            <p className="mt-2 text-[11px] leading-4 text-zinc-500">
-              保存后对该 Bot 的新 Turn 生效；当前 Turn 继续用原模型。
-            </p>
-          </section>
-
-          <section className="rounded-2xl bg-white/[0.04] p-3.5">
+          <section className="rounded-2xl bg-black/[0.04] p-4">
             <div className="text-[10px] font-medium uppercase tracking-[0.14em] text-zinc-500">
-              运行限制
+              身份
             </div>
-            <div className="mt-3 space-y-3">
-              <div className="flex items-center justify-between gap-3">
-                <div className="min-w-0">
-                  <div className="text-[13px] text-zinc-200">每轮步数</div>
-                  <div className="mt-0.5 text-[11px] leading-4 text-zinc-500">
-                    一次回复内最多模型/工具往返次数（1–50）
-                  </div>
+            <div className="mt-3 grid gap-3 sm:grid-cols-2">
+              <label className="block">
+                <span className="text-[12px] text-zinc-600">名字</span>
+                <div className="mt-1 flex gap-2">
+                  <input
+                    id="bot-name-input"
+                    value={name}
+                    onChange={(event) => setName(event.target.value)}
+                    onKeyDown={(event) => {
+                      if (event.key === "Enter") {
+                        event.preventDefault();
+                        void patch({ name });
+                      }
+                    }}
+                    spellCheck={false}
+                    maxLength={40}
+                    placeholder="hl"
+                    className="h-9 min-w-0 flex-1 rounded-lg border border-black/[0.08] bg-white px-3 text-[13px] text-zinc-900 placeholder:text-zinc-400 focus:border-black/[0.18] focus:outline-none"
+                  />
+                  <button
+                    type="button"
+                    onClick={() => void patch({ name })}
+                    disabled={saving || !name.trim()}
+                    className="h-9 shrink-0 rounded-lg bg-zinc-900 px-3 text-[12px] font-medium text-white transition hover:bg-zinc-700 disabled:cursor-not-allowed disabled:opacity-40"
+                  >
+                    保存
+                  </button>
                 </div>
-                <Stepper
-                  value={view?.maxSteps ?? 16}
-                  min={1}
-                  max={50}
+              </label>
+              <label className="block">
+                <span className="text-[12px] text-zinc-600">模型</span>
+                <select
+                  value={view?.model ?? ""}
                   disabled={saving || !view}
-                  onChange={(value) => void patch({ maxSteps: value })}
-                />
-              </div>
-              <div className="flex items-center justify-between gap-3">
-                <div className="min-w-0">
-                  <div className="text-[13px] text-zinc-200">工具调用上限</div>
-                  <div className="mt-0.5 text-[11px] leading-4 text-zinc-500">
-                    一次回复内最多工具调用次数（0–200）
-                  </div>
-                </div>
-                <Stepper
-                  value={view?.maxToolCalls ?? 32}
-                  min={0}
-                  max={200}
-                  disabled={saving || !view}
-                  onChange={(value) => void patch({ maxToolCalls: value })}
-                />
-              </div>
+                  onChange={(event) => void patch({ model: event.target.value })}
+                  className="mt-1 h-9 w-full rounded-lg border border-black/[0.08] bg-white px-2.5 text-[13px] text-zinc-900 focus:border-black/[0.18] focus:outline-none disabled:opacity-50"
+                >
+                  {(view?.models ?? []).map((model) => (
+                    <option key={model} value={model}>
+                      {model}
+                    </option>
+                  ))}
+                </select>
+              </label>
             </div>
-            <p className="mt-2.5 text-[11px] leading-4 text-zinc-500">
-              保存后对新 Turn 生效，当前 Turn 使用开始时的限制。
-            </p>
+            <div className="mt-3 flex items-center gap-2 rounded-lg bg-black/[0.03] px-3 py-2 text-[11px] text-zinc-500">
+              <span className="font-mono text-zinc-600">{botId}</span>
+              <span>·</span>
+              <span>上下文自动摘要</span>
+            </div>
           </section>
 
-          <section className="rounded-2xl bg-white/[0.04] p-3.5">
-            <label
-              htmlFor="bot-workspace-input"
-              className="text-[12px] font-medium uppercase tracking-[0.14em] text-zinc-500"
-            >
-              工作台目录
-            </label>
+          <section className="rounded-2xl bg-black/[0.04] p-4">
+            <div className="text-[10px] font-medium uppercase tracking-[0.14em] text-zinc-500">
+              工作区
+            </div>
             <div className="mt-2 flex gap-2">
               <div className="relative min-w-0 flex-1">
                 <FolderIcon
@@ -1501,137 +1917,396 @@ function BotSettingsDialog({
                   }}
                   spellCheck={false}
                   placeholder="/path/to/workspace"
-                  className="h-9 w-full min-w-0 rounded-lg border border-white/[0.07] bg-black/25 pl-9 pr-3 font-mono text-[12px] text-zinc-200 placeholder:text-zinc-500 focus:border-white/[0.16] focus:outline-none"
+                  className="h-9 w-full min-w-0 rounded-lg border border-black/[0.08] bg-white pl-9 pr-3 font-mono text-[12px] text-zinc-900 placeholder:text-zinc-400 focus:border-black/[0.18] focus:outline-none"
                 />
               </div>
               <button
                 type="button"
                 onClick={() => void patch({ workspace })}
                 disabled={saving || !workspace.trim()}
-                className="h-9 shrink-0 rounded-lg border border-white/10 px-3 text-[12px] text-zinc-300 transition hover:bg-white/[0.06] disabled:cursor-not-allowed disabled:opacity-40"
+                className="h-9 shrink-0 rounded-lg border border-black/10 px-3 text-[12px] text-zinc-700 transition hover:bg-black/[0.05] disabled:cursor-not-allowed disabled:opacity-40"
               >
                 保存
               </button>
             </div>
             <p className="mt-2 text-[11px] leading-4 text-zinc-500">
-              这个 Bot 管理的目录；多个 Bot 可指向同一目录。只接受已存在的绝对路径，运行中不可切换。
+              只接受已存在的绝对路径；多个 Bot 可指向同一目录，运行中不可切换。
             </p>
           </section>
 
-          <section className="grid grid-cols-2 gap-2">
-            <InfoTile label="Bot id" value={botId} mono />
-            <InfoTile label="上下文" value="自动摘要" />
+          <section className="rounded-2xl bg-black/[0.04] p-4">
+            <div className="flex items-center justify-between">
+              <span className="text-[10px] font-medium uppercase tracking-[0.14em] text-zinc-500">
+                运行限制
+              </span>
+              <span className="text-[11px] text-zinc-500">修改后对新 Turn 生效</span>
+            </div>
+            <div className="mt-3 grid grid-cols-2 gap-3">
+              <label className="block rounded-xl bg-black/[0.03] px-3 py-2.5">
+                <span className="text-[12px] text-zinc-600">每轮步数</span>
+                <div className="mt-1 flex items-baseline gap-2">
+                  <input
+                    type="number"
+                    min={1}
+                    max={50}
+                    value={stepsDraft}
+                    disabled={saving || !view}
+                    onChange={(event) => setStepsDraft(event.target.value)}
+                    onBlur={() => commitLimit("maxSteps", stepsDraft)}
+                    onKeyDown={(event) => {
+                      if (event.key === "Enter") (event.target as HTMLInputElement).blur();
+                    }}
+                    className="h-8 w-full min-w-0 border-0 bg-transparent p-0 font-mono text-[18px] text-zinc-900 focus:outline-none disabled:opacity-50"
+                  />
+                  <span className="shrink-0 text-[10px] text-zinc-500">1–50</span>
+                </div>
+              </label>
+              <label className="block rounded-xl bg-black/[0.03] px-3 py-2.5">
+                <span className="text-[12px] text-zinc-600">工具调用上限</span>
+                <div className="mt-1 flex items-baseline gap-2">
+                  <input
+                    type="number"
+                    min={0}
+                    max={200}
+                    value={toolsDraft}
+                    disabled={saving || !view}
+                    onChange={(event) => setToolsDraft(event.target.value)}
+                    onBlur={() => commitLimit("maxToolCalls", toolsDraft)}
+                    onKeyDown={(event) => {
+                      if (event.key === "Enter") (event.target as HTMLInputElement).blur();
+                    }}
+                    className="h-8 w-full min-w-0 border-0 bg-transparent p-0 font-mono text-[18px] text-zinc-900 focus:outline-none disabled:opacity-50"
+                  />
+                  <span className="shrink-0 text-[10px] text-zinc-500">0–200</span>
+                </div>
+              </label>
+            </div>
           </section>
+        </div>
+      ) : null}
+
+      {tab === "tools" ? (
+        <div className="space-y-3">
+          <div className="flex flex-wrap items-center gap-2">
+            <input
+              value={toolQuery}
+              onChange={(event) => setToolQuery(event.target.value)}
+              spellCheck={false}
+              placeholder="搜索工具名或说明…"
+              className="h-9 min-w-[180px] flex-1 rounded-lg border border-black/[0.08] bg-white px-3 text-[13px] text-zinc-900 placeholder:text-zinc-400 focus:border-black/[0.18] focus:outline-none"
+            />
+            <button
+              type="button"
+              onClick={() => setAllTools(true)}
+              disabled={saving || !view}
+              className="h-9 rounded-lg border border-black/10 px-3 text-[12px] text-zinc-700 transition hover:bg-black/[0.04] disabled:opacity-40"
+            >
+              全部开启
+            </button>
+            <button
+              type="button"
+              onClick={() => setAllTools(false)}
+              disabled={saving || !view}
+              className="h-9 rounded-lg border border-black/10 px-3 text-[12px] text-zinc-700 transition hover:bg-black/[0.04] disabled:opacity-40"
+            >
+              全部关闭
+            </button>
+          </div>
+
+          {(() => {
+            const all = view?.availableTools ?? [];
+            const enabledNames = new Set(view?.enabledTools ?? all.map((tool) => tool.name));
+            const enabledCount = all.filter((tool) => enabledNames.has(tool.name)).length;
+            const query = toolQuery.trim().toLowerCase();
+            const matches = (tool: { name: string; description: string }): boolean =>
+              !query ||
+              tool.name.toLowerCase().includes(query) ||
+              toolLabel(tool.name).includes(query) ||
+              toolDescription(tool.name, tool.description).includes(query);
+            const groups = [
+              {
+                title: "文件与命令",
+                tools: all.filter((tool) => !tool.name.startsWith("bot_")).filter(matches),
+              },
+              {
+                title: "协作与委派",
+                tools: all.filter((tool) => tool.name.startsWith("bot_")).filter(matches),
+              },
+            ];
+            return (
+              <>
+                <div className="flex items-center justify-between px-0.5 text-[11px] text-zinc-500">
+                  <span>
+                    已启用 {enabledCount} / {all.length}
+                  </span>
+                  <span>关闭后模型无法调用该工具</span>
+                </div>
+
+                {groups.map((group) => (
+                  <section key={group.title} className="overflow-hidden rounded-xl bg-black/[0.03]">
+                    <div className="flex items-center justify-between px-3.5 pb-1.5 pt-2.5">
+                      <span className="text-[10px] font-medium uppercase tracking-[0.14em] text-zinc-500">
+                        {group.title}
+                      </span>
+                      <span className="text-[10px] text-zinc-500">
+                        {group.tools.filter((tool) => enabledNames.has(tool.name)).length}/
+                        {group.tools.length}
+                      </span>
+                    </div>
+                    <div className="p-1.5 pt-0">
+                      {group.tools.length === 0 ? (
+                        <p className="px-2 py-2 text-[12px] text-zinc-500">无匹配工具</p>
+                      ) : null}
+                      {group.tools.map((tool) => (
+                        <div
+                          key={tool.name}
+                          className="flex h-9 items-center gap-3 rounded-lg px-2 transition hover:bg-black/[0.04]"
+                        >
+                          <span className="w-[104px] shrink-0 truncate text-[13px] text-zinc-900">
+                            {toolLabel(tool.name)}
+                          </span>
+                          <span className="hidden min-w-0 flex-1 truncate text-[11px] text-zinc-500 sm:block">
+                            {toolDescription(tool.name, tool.description)}
+                          </span>
+                          <Toggle
+                            checked={enabledNames.has(tool.name)}
+                            disabled={saving || !view}
+                            label={toolLabel(tool.name)}
+                            onChange={(next) => toggleTool(tool.name, next)}
+                          />
+                        </div>
+                      ))}
+                    </div>
+                  </section>
+                ))}
+
+                <div className="flex items-center justify-between rounded-xl bg-black/[0.03] px-3.5 py-2.5 text-[12px] text-zinc-500">
+                  <span>Skills</span>
+                  <span className="rounded-full bg-black/[0.05] px-2 py-0.5 text-[10px]">未接入</span>
+                </div>
+                <div className="flex items-center justify-between rounded-xl bg-black/[0.03] px-3.5 py-2.5 text-[12px] text-zinc-500">
+                  <span>MCP</span>
+                  <span className="rounded-full bg-black/[0.05] px-2 py-0.5 text-[10px]">未接入</span>
+                </div>
+              </>
+            );
+          })()}
         </div>
       ) : null}
 
       {tab === "soul" ? (
         <div className="space-y-3">
-          <section className="rounded-2xl bg-white/[0.04] p-3.5">
-            <div className="flex items-center justify-between">
-              <span className="text-[12px] font-medium uppercase tracking-[0.14em] text-zinc-500">
-                人格（SOUL.md）
-              </span>
-              <span className="text-[11px] text-zinc-500">Markdown · {soul.length} 字符</span>
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div className="min-w-0">
+              <div className="text-[13px] font-medium text-zinc-900">人格（SOUL.md）</div>
+              <div className="mt-0.5 text-[11px] text-zinc-500">
+                保存后注入 system prompt，对新 Turn 生效
+              </div>
             </div>
-            <textarea
-              id="bot-soul-input"
-              value={soul}
-              onChange={(event) => setSoul(event.target.value)}
-              rows={16}
-              spellCheck={false}
-              placeholder={"# 名字\n角色与目标…\n\n## 表达\n- 先说结论"}
-              className="thin-scroll mt-2 w-full resize-y rounded-lg border border-white/[0.07] bg-black/25 px-3 py-2.5 font-mono text-[13px] leading-6 text-zinc-200 placeholder:text-zinc-500 focus:border-white/[0.16] focus:outline-none"
-            />
-            <div className="mt-3 flex items-center gap-3">
+            <div className="flex items-center gap-2">
+              <span className="text-[11px] text-zinc-500">{soul.length} 字符</span>
+              {soul !== (view?.soul ?? "") ? (
+                <span className="rounded-full bg-amber-400/20 px-2 py-0.5 text-[10px] text-amber-800">
+                  未保存
+                </span>
+              ) : null}
               <button
                 type="button"
                 onClick={() => void patch({ soul })}
-                disabled={saving || !soul.trim()}
-                className="h-9 rounded-lg bg-white px-4 text-[12px] font-medium text-black transition hover:bg-zinc-200 disabled:cursor-not-allowed disabled:opacity-40"
+                disabled={saving || !soul.trim() || soul === (view?.soul ?? "")}
+                className="h-8 rounded-lg bg-zinc-900 px-3.5 text-[12px] font-medium text-white transition hover:bg-zinc-700 disabled:cursor-not-allowed disabled:opacity-40"
               >
-                {saving ? "保存中" : "保存人格"}
+                {saving ? "保存中" : "保存"}
               </button>
-              <p className="min-w-0 flex-1 text-[11px] leading-4 text-zinc-500">
-                角色目标、表达方式、工作原则；保存后对新 Turn 生效。
-              </p>
             </div>
-          </section>
+          </div>
+
+          <div className="grid gap-3 lg:grid-cols-[minmax(0,1fr)_208px]">
+            <div className="rounded-xl bg-black/[0.03] ring-1 ring-black/[0.06] transition focus-within:ring-black/[0.16]">
+              <textarea
+                id="bot-soul-input"
+                value={soul}
+                onChange={(event) => setSoul(event.target.value)}
+                rows={18}
+                spellCheck={false}
+                placeholder={"# 名字\n一句话说明你是谁…\n\n## 表达\n- 先说结论，再给细节\n\n## 工作原则\n- 动手前先确认目标"}
+                className="thin-scroll block min-h-[320px] w-full resize-y rounded-xl bg-transparent px-4 py-3 font-mono text-[12.5px] leading-6 text-zinc-900 placeholder:text-zinc-400 focus:outline-none"
+              />
+            </div>
+
+            <aside className="space-y-3">
+              <div className="rounded-xl bg-black/[0.03] p-3">
+                <div className="text-[10px] font-medium uppercase tracking-[0.14em] text-zinc-500">
+                  快速插入
+                </div>
+                <div className="mt-2 flex flex-col gap-1.5">
+                  {(
+                    [
+                      ["role", "角色定位"],
+                      ["voice", "表达风格"],
+                      ["principle", "工作原则"],
+                      ["boundary", "边界与禁止"],
+                    ] as const
+                  ).map(([key, label]) => (
+                    <button
+                      key={key}
+                      type="button"
+                      onClick={() => insertSoulBlock(key)}
+                      className="rounded-lg bg-white/70 px-2.5 py-1.5 text-left text-[12px] text-zinc-700 ring-1 ring-black/[0.06] transition hover:bg-white hover:text-zinc-900"
+                    >
+                      + {label}
+                    </button>
+                  ))}
+                </div>
+              </div>
+
+              <div className="rounded-xl bg-black/[0.03] p-3">
+                <div className="text-[10px] font-medium uppercase tracking-[0.14em] text-zinc-500">
+                  结构建议
+                </div>
+                <div className="mt-2 space-y-0.5 font-mono text-[10.5px] leading-5 text-zinc-500">
+                  <div># 名字</div>
+                  <div>一句话角色…</div>
+                  <div className="h-1" />
+                  <div>## 表达</div>
+                  <div>- 先说结论</div>
+                  <div className="h-1" />
+                  <div>## 工作原则</div>
+                  <div>- 确认目标再动手</div>
+                </div>
+              </div>
+            </aside>
+          </div>
         </div>
       ) : null}
 
       {tab === "memory" ? (
         <div className="space-y-3">
-          <section className="rounded-2xl bg-white/[0.04] p-3.5">
-            <div className="flex items-center justify-between">
-              <span className="text-[12px] text-zinc-300">记忆提交记录</span>
-              <button
-                type="button"
-                onClick={() => void loadMemory()}
-                className="rounded-lg bg-white/[0.03] px-2 py-1 text-[13px] text-zinc-500 transition hover:bg-white/[0.06] hover:text-zinc-300"
-              >
-                刷新
-              </button>
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div className="min-w-0">
+              <div className="text-[13px] font-medium text-zinc-900">记忆历史</div>
+              <div className="mt-0.5 text-[11px] text-zinc-500">
+                Turn 结束时若 MEMORY.md 有变更会自动提交 · 共 {commits.length} 次
+              </div>
             </div>
-            <p className="mt-1 text-[11px] leading-4 text-zinc-500">
-              Bot 在对话中更新 MEMORY.md 后，每个 Turn 结束会自动留下一次提交；点击查看当次差异。
+            <button
+              type="button"
+              onClick={() => void loadMemory()}
+              className="h-8 rounded-lg border border-black/10 px-3 text-[12px] text-zinc-700 transition hover:bg-black/[0.04]"
+            >
+              刷新
+            </button>
+          </div>
+
+          {commitsLoading ? (
+            <p className="rounded-xl bg-black/[0.03] py-10 text-center text-[12px] text-zinc-500">
+              正在加载提交记录…
             </p>
-            <div className="mt-3 space-y-1">
-              {commitsLoading ? (
-                <p className="py-3 text-center text-[13px] text-zinc-500">加载中…</p>
-              ) : commits.length === 0 ? (
-                <p className="rounded-xl bg-white/[0.035] px-3 py-6 text-center text-[13px] text-zinc-500">
-                  还没有记忆提交
-                </p>
-              ) : (
-                <div className="space-y-1">
-                  {commits.map((commit) => (
-                    <button
-                      key={commit.hash}
-                      type="button"
-                      onClick={() => {
-                        if (diff?.hash === commit.hash) {
-                          setDiff(null);
-                          return;
-                        }
-                        void showDiff(commit.hash);
-                      }}
-                      className={
-                        "flex w-full items-center gap-2 rounded-lg px-2 py-1.5 text-left transition hover:bg-white/[0.05] " +
-                        (diff?.hash === commit.hash ? "bg-white/[0.07]" : "")
-                      }
-                    >
-                      <span className="font-mono text-[11px] text-zinc-500">
-                        {commit.hash.slice(0, 7)}
-                      </span>
-                      <span className="min-w-0 flex-1 truncate text-[12px] text-zinc-300">
-                        {commit.subject}
-                      </span>
-                      <span className="shrink-0 text-[11px] text-zinc-500">
-                        {new Date(commit.date).toLocaleString()}
-                      </span>
-                    </button>
-                  ))}
-                </div>
-              )}
+          ) : commits.length === 0 ? (
+            <div className="rounded-xl bg-black/[0.03] px-4 py-10 text-center">
+              <p className="text-[13px] text-zinc-700">还没有记忆提交</p>
+              <p className="mt-1 text-[11px] leading-5 text-zinc-500">
+                Bot 在对话中更新 MEMORY.md 后，每个 Turn 会自动留下一条记录。
+              </p>
             </div>
-            {diff ? (
-              <pre className="thin-scroll mt-3 max-h-64 overflow-y-auto whitespace-pre-wrap break-words rounded-lg bg-white/[0.03] bg-black/30 px-3 py-2.5 font-mono text-[12px] leading-5 text-zinc-400">
-                {diff.diff}
-              </pre>
-            ) : null}
-          </section>
+          ) : (
+            <div className="grid gap-3 lg:grid-cols-[280px_minmax(0,1fr)]">
+              <section className="rounded-xl bg-black/[0.03] p-1.5">
+                <div className="thin-scroll max-h-[440px] space-y-0.5 overflow-y-auto">
+                  {commits.map((commit, index) => {
+                    const selected = diff?.hash === commit.hash;
+                    return (
+                      <button
+                        key={commit.hash}
+                        type="button"
+                        onClick={() => {
+                          if (selected) {
+                            setDiff(null);
+                            return;
+                          }
+                          void showDiff(commit.hash);
+                        }}
+                        className={
+                          "relative flex w-full items-start gap-2 rounded-lg px-2.5 py-2 text-left transition " +
+                          (selected ? "bg-white shadow-sm ring-1 ring-black/[0.06]" : "hover:bg-black/[0.04]")
+                        }
+                      >
+                        <span
+                          className={
+                            "mt-1.5 h-1.5 w-1.5 shrink-0 rounded-full " +
+                            (selected ? "bg-zinc-900" : "bg-black/25")
+                          }
+                        />
+                        <span className="min-w-0 flex-1">
+                          <span className="flex items-center gap-1.5">
+                            <span className="min-w-0 flex-1 truncate text-[12.5px] text-zinc-900">
+                              {commit.subject}
+                            </span>
+                            {index === 0 ? (
+                              <span className="shrink-0 rounded-full bg-black/[0.05] px-1.5 py-px text-[9px] text-zinc-500">
+                                最新
+                              </span>
+                            ) : null}
+                          </span>
+                          <span className="mt-0.5 flex items-center gap-1.5 font-mono text-[10.5px] text-zinc-500">
+                            <span>{commit.hash.slice(0, 7)}</span>
+                            <span>·</span>
+                            <span>{new Date(commit.date).toLocaleString()}</span>
+                          </span>
+                        </span>
+                      </button>
+                    );
+                  })}
+                </div>
+              </section>
+
+              <section className="flex min-h-[240px] flex-col overflow-hidden rounded-xl bg-black/[0.03]">
+                {diff ? (
+                  <>
+                    <div className="flex shrink-0 items-center gap-2 border-b border-black/[0.06] px-3 py-2">
+                      <span className="font-mono text-[11px] text-zinc-600">
+                        {diff.hash.slice(0, 7)}
+                      </span>
+                      <span className="text-[11px] text-zinc-500">
+                        {(() => {
+                          const commit = commits.find((entry) => entry.hash === diff.hash);
+                          return commit ? new Date(commit.date).toLocaleString() : "";
+                        })()}
+                      </span>
+                      <span className="ml-auto">
+                        <CopyButton text={diff.diff} />
+                      </span>
+                    </div>
+                    <pre className="thin-scroll max-h-[400px] flex-1 overflow-auto whitespace-pre-wrap break-words px-3 py-2.5 font-mono text-[11px] leading-5 text-zinc-600">
+                      {diff.diff}
+                    </pre>
+                  </>
+                ) : (
+                  <div className="flex flex-1 items-center justify-center px-4 text-center text-[12px] text-zinc-500">
+                    选择左侧一次提交，查看当次记忆变化
+                  </div>
+                )}
+              </section>
+            </div>
+          )}
         </div>
       ) : null}
 
       {error ? (
-        <div className="mt-4 rounded-xl border border-rose-400/15 bg-rose-500/[0.07] px-3 py-2 text-[12px] text-rose-200/90">
+        <div className="mt-4 rounded-xl border border-rose-500/25 bg-rose-500/10 px-3 py-2 text-[12px] text-rose-700">
           {error}
         </div>
       ) : null}
     </DialogShell>
   );
 }
+
+const SOUL_BLOCKS: Record<"role" | "voice" | "principle" | "boundary", string> = {
+  role: "## 角色\n- 你负责…",
+  voice: "## 表达\n- 先说结论，再给细节\n- 不确定就直说不确定",
+  principle: "## 工作原则\n- 动手前先确认目标\n- 完成后报告结果与依据",
+  boundary: "## 边界\n- 不执行未经确认的破坏性操作\n- 不编造事实",
+};
 
 function DialogShell({
   title,
@@ -1641,6 +2316,7 @@ function DialogShell({
   tabs,
   activeTab,
   onTab,
+  wide = false,
 }: {
   title: string;
   subtitle: string;
@@ -1649,6 +2325,7 @@ function DialogShell({
   tabs?: Array<{ key: string; label: string }>;
   activeTab?: string;
   onTab?: (key: string) => void;
+  wide?: boolean;
 }) {
   return (
     <div className="fixed inset-0 z-50 flex items-center justify-center px-4">
@@ -1656,45 +2333,48 @@ function DialogShell({
         type="button"
         aria-label="关闭设置"
         onClick={onClose}
-        className="absolute inset-0 bg-black/70 backdrop-blur-sm"
+        className="absolute inset-0 bg-black/30 backdrop-blur-sm"
       />
       <div
         role="dialog"
         aria-modal="true"
         aria-label={title}
-        className="relative flex max-h-[88dvh] w-full max-w-2xl flex-col overflow-hidden rounded-2xl border border-white/[0.07] bg-[#2b2a31] shadow-[0_40px_120px_-24px_rgba(0,0,0,0.9)]"
+        className={
+          "relative flex max-h-[88dvh] w-full flex-col overflow-hidden rounded-2xl border border-black/[0.08] bg-white shadow-[0_40px_120px_-24px_rgba(0,0,0,0.18)] " +
+          (wide ? "max-w-3xl" : "max-w-2xl")
+        }
       >
         {/* 固定头部：标题 + Tab + 关闭 */}
-        <div className="shrink-0 border-b border-white/[0.06] bg-[#2b2a31]/95 px-5 pb-3 pt-4">
+        <div className="shrink-0 border-b border-black/[0.07] bg-white/95 px-5 pb-3 pt-4">
           <div className="flex items-start gap-3">
-            <span className="flex h-9 w-9 items-center justify-center rounded-xl bg-white/[0.03] text-zinc-400">
+            <span className="flex h-9 w-9 items-center justify-center rounded-xl bg-black/[0.03] text-zinc-600">
               <SettingsIcon size={17} />
             </span>
             <div className="min-w-0 flex-1">
-              <h2 className="text-[20px] font-semibold tracking-tight text-zinc-100">{title}</h2>
+              <h2 className="text-[20px] font-semibold tracking-tight text-zinc-900">{title}</h2>
               <p className="mt-0.5 text-[13px] text-zinc-500">{subtitle}</p>
             </div>
             <button
               type="button"
               onClick={onClose}
-              className="flex h-8 w-8 items-center justify-center rounded-lg text-zinc-500 hover:bg-white/[0.06] hover:text-zinc-200"
+              className="flex h-8 w-8 items-center justify-center rounded-lg text-zinc-500 hover:bg-black/[0.05] hover:text-zinc-800"
               aria-label="关闭"
             >
               <XIcon size={15} />
             </button>
           </div>
           {tabs && tabs.length > 0 ? (
-            <div className="mt-3 flex gap-1">
+            <div className="mt-3 flex gap-1 overflow-x-auto pb-0.5">
               {tabs.map((tab) => (
                 <button
                   key={tab.key}
                   type="button"
                   onClick={() => onTab?.(tab.key)}
                   className={
-                    "rounded-lg px-3 py-1.5 text-[12px] font-medium transition " +
+                    "shrink-0 whitespace-nowrap rounded-lg px-3 py-1.5 text-[12px] font-medium transition " +
                     (activeTab === tab.key
-                      ? "bg-white/[0.08] text-zinc-100"
-                      : "text-zinc-500 hover:bg-white/[0.04] hover:text-zinc-300")
+                      ? "bg-black/[0.07] text-zinc-900"
+                      : "text-zinc-500 hover:bg-black/[0.04] hover:text-zinc-700")
                   }
                 >
                   {tab.label}
@@ -1704,50 +2384,75 @@ function DialogShell({
           ) : null}
         </div>
         {/* 内容区独立滚动 */}
-        <div className="thin-scroll min-h-0 flex-1 overflow-y-auto p-5">{children}</div>
+        <div className="thin-scroll min-h-0 flex-1 overflow-y-auto p-4 sm:p-5">{children}</div>
       </div>
     </div>
   );
 }
 
-function Stepper({
-  value,
-  min,
-  max,
+function Toggle({
+  checked,
   disabled,
+  label,
   onChange,
 }: {
-  value: number;
-  min: number;
-  max: number;
+  checked: boolean;
   disabled?: boolean;
-  onChange: (value: number) => void;
+  label: string;
+  onChange: (next: boolean) => void;
 }) {
-  const btn =
-    "flex h-7 w-7 items-center justify-center rounded-lg bg-white/[0.06] text-[14px] leading-none text-zinc-300 transition hover:bg-white/[0.1] disabled:cursor-not-allowed disabled:opacity-30";
   return (
-    <div className="flex shrink-0 items-center gap-1">
-      <button
-        type="button"
-        className={btn}
-        disabled={disabled || value <= min}
-        onClick={() => onChange(Math.max(min, value - 1))}
-        aria-label="减少"
-      >
-        −
-      </button>
-      <span className="w-9 text-center font-mono text-[13px] text-zinc-100">{value}</span>
-      <button
-        type="button"
-        className={btn}
-        disabled={disabled || value >= max}
-        onClick={() => onChange(Math.min(max, value + 1))}
-        aria-label="增加"
-      >
-        +
-      </button>
-    </div>
+    <button
+      type="button"
+      role="switch"
+      aria-checked={checked}
+      aria-label={label}
+      disabled={disabled}
+      onClick={() => onChange(!checked)}
+      className={
+        "relative h-5 w-9 shrink-0 rounded-full transition " +
+        (checked ? "bg-zinc-900" : "bg-black/[0.18]") +
+        (disabled ? " opacity-40" : "")
+      }
+    >
+      <span
+        className={
+          "absolute top-0.5 h-4 w-4 rounded-full bg-white shadow-sm transition-all " +
+          (checked ? "left-[18px]" : "left-0.5")
+        }
+      />
+    </button>
   );
+}
+
+const TOOL_LABELS_CLIENT: Record<string, string> = {
+  read: "读取文件",
+  write: "写入文件",
+  edit: "编辑文件",
+  bash: "执行命令",
+  bot_delegate: "委派其他 Bot",
+  bot_list: "列出 Bot",
+  bot_create: "创建 Bot",
+  bot_configure: "配置 Bot",
+};
+
+const TOOL_DESCRIPTIONS_CLIENT: Record<string, string> = {
+  read: "读取 workspace 内的文件",
+  write: "写入或覆盖文件",
+  edit: "按唯一 old_string 编辑文件",
+  bash: "在 workspace 内执行 shell 命令",
+  bot_list: "列出所有 Bot 及运行状态",
+  bot_create: "创建新的 Bot",
+  bot_configure: "修改 Bot 的名字 / 目录 / 模型",
+  bot_delegate: "把任务交给另一个 Bot 并等待回复",
+};
+
+function toolLabel(name: string): string {
+  return TOOL_LABELS_CLIENT[name] ?? name;
+}
+
+function toolDescription(name: string, fallback: string): string {
+  return TOOL_DESCRIPTIONS_CLIENT[name] ?? fallback;
 }
 
 function InfoTile({
@@ -1764,14 +2469,14 @@ function InfoTile({
   return (
     <div
       className={
-        "rounded-xl bg-white/[0.035] px-3 py-2 " +
+        "rounded-xl bg-black/[0.03] px-3 py-2 " +
         (wide ? "col-span-2" : "")
       }
     >
       <div className="text-[10px] uppercase tracking-[0.12em] text-zinc-500">{label}</div>
       <div
         className={
-          "mt-0.5 truncate text-[12px] text-zinc-400 " + (mono ? "font-mono" : "")
+          "mt-0.5 truncate text-[12px] text-zinc-600 " + (mono ? "font-mono" : "")
         }
         title={value}
       >
@@ -1781,33 +2486,266 @@ function InfoTile({
   );
 }
 
-/** Grok 式右侧对话时间轴：短刻度=用户消息，长刻度=较长回复，点击跳转 */
-function ConversationRail({ turns, active }: { turns: TurnView[]; active: TurnView | null }) {
-  if (turns.length === 0 && !active) return null;
-  const items = active ? [...turns, active] : turns;
-  const jump = (id: string): void => {
-    const node = document.getElementById("turn-" + id);
-    node?.scrollIntoView({ behavior: "smooth", block: "start" });
+/** 右上角 Bot 面板（悬浮列表）+ 详情浮层：显示该 Bot 与当前 Bot 的委托往来 */
+function BotDock({
+  open,
+  bots,
+  currentBotId,
+  selectedBotId,
+  onSelect,
+  onClose,
+  onToggle,
+  currentTurns,
+  currentActive,
+  targetTurns,
+  targetActive,
+  input,
+  onInput,
+  sending,
+  onSend,
+  scrollRef,
+}: {
+  open: boolean;
+  bots: BotSummary[];
+  currentBotId: string;
+  selectedBotId: string | null;
+  onSelect: (botId: string) => void;
+  onClose: () => void;
+  onToggle: () => void;
+  currentTurns: TurnView[];
+  currentActive: TurnView | null;
+  targetTurns: TurnView[];
+  targetActive: TurnView | null;
+  input: string;
+  onInput: (value: string) => void;
+  sending: boolean;
+  onSend: () => void;
+  scrollRef: React.RefObject<HTMLDivElement | null>;
+}) {
+  const allTurns =
+    currentActive && !currentTurns.some((turn) => turn.id === currentActive.id)
+      ? [...currentTurns, currentActive]
+      : currentTurns;
+  const outFor = (botId: string): TurnView[] =>
+    allTurns.filter((turn) => turn.forwardedTo === botId);
+  const inFor = (botId: string): TurnView[] =>
+    allTurns.filter((turn) => turn.forwardedBy === botId);
+  const countFor = (botId: string): number => outFor(botId).length + inFor(botId).length;
+  // 双向有过往来（我 @ 它，或它 @ 我）就列出
+  const others = bots.filter((bot) => bot.id !== currentBotId && countFor(bot.id) > 0);
+  const selected = others.find((bot) => bot.id === selectedBotId) ?? null;
+
+  type Exchange = { kind: "out" | "in"; turn: TurnView };
+  const exchanges: Exchange[] = selectedBotId
+    ? [
+        ...outFor(selectedBotId).map((turn) => ({ kind: "out" as const, turn })),
+        ...inFor(selectedBotId).map((turn) => ({ kind: "in" as const, turn })),
+      ].sort((a, b) => a.turn.startedAt - b.turn.startedAt)
+    : [];
+
+  const replyFor = (clientTurnId: string): TurnView | null => {
+    if (targetActive?.clientTurnId === clientTurnId) return targetActive;
+    return targetTurns.find((turn) => turn.clientTurnId === clientTurnId) ?? null;
   };
+
+  if (!open) return null;
+
   return (
-    <div className="pointer-events-none absolute right-3 top-1/2 z-10 hidden -translate-y-1/2 flex-col items-end gap-2 md:flex">
-      {items.slice(-40).map((turn) => {
-        const long = (turn.assistant?.content ?? "").length > 240;
-        return (
-          <button
-            key={turn.id}
-            type="button"
-            title={(turn.user.content || "").slice(0, 80)}
-            onClick={() => jump(turn.id)}
-            className={
-              "conversation-rail-tick pointer-events-auto " +
-              (turn.status === "running" ? "is-running " : "") +
-              (long ? "w-5" : "w-2.5")
-            }
-          />
-        );
-      })}
-    </div>
+    <>
+      {/* 点击空白处收起 */}
+      <button
+        type="button"
+        aria-label="收起 Bot 面板"
+        onClick={onToggle}
+        className="fixed inset-0 z-30 bg-black/[0.12] sm:bg-transparent"
+      />
+
+      {/* Bot 列表浮层（右上角下拉） */}
+      <div
+        className={
+          "fixed right-3 top-[68px] z-40 max-h-[70dvh] w-[calc(100vw-24px)] max-w-[340px] flex-col overflow-hidden rounded-2xl border border-black/[0.08] bg-white shadow-[0_24px_60px_-20px_rgba(0,0,0,0.3)] sm:right-6 sm:flex sm:w-[320px] " +
+          (selected ? "hidden" : "flex")
+        }
+      >
+        <div className="flex items-center justify-between border-b border-black/[0.06] px-3.5 py-2.5">
+          <span className="text-[11px] uppercase tracking-[0.12em] text-zinc-500">Bot 面板</span>
+          <span className="text-[11px] text-zinc-500">{others.length} 个 Bot</span>
+        </div>
+        <div className="thin-scroll min-h-0 flex-1 overflow-y-auto p-1.5">
+          {others.length === 0 ? (
+            <p className="px-3 py-6 text-center text-[12px] leading-5 text-zinc-500">
+              还没有委托记录。在主对话里 @ 某个 Bot，或从 Bot 卡片的「侧边对话」开始。
+            </p>
+          ) : null}
+          {others.map((bot) => {
+            const count = countFor(bot.id);
+            const active = bot.runtime === "running";
+            return (
+              <button
+                key={bot.id}
+                type="button"
+                onClick={() => onSelect(bot.id)}
+                className={
+                  "flex w-full items-center gap-2.5 rounded-xl px-2 py-2 text-left transition " +
+                  (selectedBotId === bot.id ? "bg-black/[0.06]" : "hover:bg-black/[0.04]")
+                }
+              >
+                <BotAvatar name={bot.name} size={28} working={active} />
+                <span className="min-w-0 flex-1">
+                  <span className="block truncate text-[13px] font-medium text-zinc-900">
+                    {bot.name}
+                  </span>
+                  <span className="block truncate text-[11px] text-zinc-500">
+                    {active ? "回复中…" : statusLabel(bot.runtime)}
+                    {count > 0 ? " · " + count + " 次往来" : ""}
+                  </span>
+                </span>
+                <ChevronDownIcon size={13} className="shrink-0 -rotate-90 text-zinc-400" />
+              </button>
+            );
+          })}
+        </div>
+      </div>
+
+      {/* 详情浮层（列表左侧） */}
+      {selected ? (
+        <div className="fixed inset-x-3 bottom-3 z-40 flex max-h-[72dvh] flex-col overflow-hidden rounded-2xl border border-black/[0.08] bg-white shadow-[0_30px_80px_-24px_rgba(0,0,0,0.35)] md:inset-x-auto md:bottom-auto md:right-[344px] md:top-[68px] md:h-[520px] md:w-[360px] md:max-h-[74dvh]">
+          <header className="flex shrink-0 items-center gap-2.5 border-b border-black/[0.06] px-4 py-3">
+            <BotAvatar name={selected.name} size={26} working={selected.runtime === "running"} />
+            <div className="min-w-0 flex-1">
+              <div className="truncate text-[13px] font-medium text-zinc-900">
+                {selected.name}
+              </div>
+              <div className="truncate text-[11px] text-zinc-500">与当前 Bot 的往来记录</div>
+            </div>
+            <button
+              type="button"
+              onClick={onClose}
+              className="flex h-7 w-7 items-center justify-center rounded-lg text-zinc-500 transition hover:bg-black/[0.05] hover:text-zinc-800"
+              aria-label="关闭"
+            >
+              <XIcon size={14} />
+            </button>
+          </header>
+
+          <div
+            ref={scrollRef}
+            className="thin-scroll min-h-0 flex-1 space-y-4 overflow-y-auto px-3.5 py-3.5"
+          >
+            {exchanges.length === 0 && !targetActive ? (
+              <div className="rounded-xl bg-black/[0.03] px-3.5 py-5 text-center text-[12px] leading-5 text-zinc-500">
+                还没有与 {selected.name} 的往来。在下面发消息，等同于在主对话里 @{selected.name}。
+              </div>
+            ) : null}
+            {exchanges.map(({ kind, turn }) => {
+              const failed =
+                turn.status === "failed" ||
+                turn.status === "aborted" ||
+                turn.status === "interrupted";
+              if (kind === "out") {
+                const reply = replyFor(turn.clientTurnId);
+                return (
+                  <div key={turn.id} className="space-y-2">
+                    <div className="flex justify-end">
+                      <div className="max-w-[88%] whitespace-pre-wrap rounded-2xl rounded-br-md bg-black/[0.06] px-3 py-2 text-[13px] leading-5 text-zinc-800">
+                        {turn.user.content}
+                      </div>
+                    </div>
+                    <div className="flex items-start gap-2">
+                      <BotAvatar name={selected.name} size={20} working={turn.status === "running"} />
+                      <div className="min-w-0 flex-1">
+                        <div className="mb-1 flex items-center gap-1.5 text-[10px] text-zinc-500">
+                          <span>{selected.name}</span>
+                          <span>·</span>
+                          <span>{formatClock(turn.startedAt)}</span>
+                          {turn.status === "running" ? (
+                            <span className="text-[#c2410c]">处理中</span>
+                          ) : null}
+                          {failed ? (
+                            <span className="text-rose-600">{turn.errorCode ?? "失败"}</span>
+                          ) : null}
+                        </div>
+                        <div className="thin-scroll max-h-56 overflow-y-auto whitespace-pre-wrap rounded-xl bg-black/[0.03] px-3 py-2 text-[13px] leading-5 text-zinc-800">
+                          {reply?.assistant?.content?.trim() ||
+                            turn.assistant?.content?.trim() ||
+                            (turn.status === "running" ? "正在处理…" : "（无回复）")}
+                        </div>
+                      </div>
+                    </div>
+                  </div>
+                );
+              }
+              return (
+                <div key={turn.id} className="space-y-2">
+                  <div className="flex items-start gap-2">
+                    <BotAvatar name={selected.name} size={20} />
+                    <div className="min-w-0 flex-1">
+                      <div className="mb-1 flex items-center gap-1.5 text-[10px] text-zinc-500">
+                        <span>{selected.name}</span>
+                        <span>·</span>
+                        <span>委托给我</span>
+                        <span>·</span>
+                        <span>{formatClock(turn.startedAt)}</span>
+                        {failed ? (
+                          <span className="text-rose-600">{turn.errorCode ?? "失败"}</span>
+                        ) : null}
+                      </div>
+                      <div className="whitespace-pre-wrap rounded-xl bg-black/[0.03] px-3 py-2 text-[13px] leading-5 text-zinc-800">
+                        {turn.user.content}
+                      </div>
+                    </div>
+                  </div>
+                  <div className="flex justify-end">
+                    <div className="thin-scroll max-h-56 max-w-[88%] overflow-y-auto whitespace-pre-wrap rounded-2xl rounded-br-md bg-black/[0.06] px-3 py-2 text-[13px] leading-5 text-zinc-800">
+                      {turn.assistant?.content?.trim() ||
+                        (turn.status === "running" ? "正在处理…" : "（无回复）")}
+                    </div>
+                  </div>
+                </div>
+              );
+            })}
+            {targetActive &&
+            !exchanges.some(
+              (entry) => entry.kind === "out" && entry.turn.clientTurnId === targetActive.clientTurnId,
+            ) ? (
+              <div className="flex items-center gap-2 text-[11px] text-zinc-500">
+                <BotAvatar name={selected.name} size={20} working />
+                正在处理新的委托…
+              </div>
+            ) : null}
+          </div>
+
+          <div className="shrink-0 border-t border-black/[0.06] px-3 pb-3 pt-2.5">
+            <div className="rounded-xl bg-black/[0.03] ring-1 ring-black/[0.06] transition focus-within:ring-black/[0.16]">
+              <textarea
+                value={input}
+                onChange={(event) => onInput(event.target.value)}
+                onKeyDown={(event) => {
+                  if (event.key === "Enter" && !event.shiftKey && !event.nativeEvent.isComposing) {
+                    event.preventDefault();
+                    onSend();
+                  }
+                }}
+                rows={1}
+                placeholder={"继续委托给 " + selected.name + "…"}
+                className="thin-scroll max-h-24 min-h-[40px] w-full resize-none bg-transparent px-3 py-[11px] text-[13px] leading-5 text-zinc-900 placeholder:text-zinc-400 focus:outline-none"
+              />
+              <div className="flex items-center justify-end px-2 pb-2">
+                <button
+                  type="button"
+                  onClick={onSend}
+                  disabled={!input.trim() || sending}
+                  className="flex h-8 w-8 items-center justify-center rounded-full bg-zinc-900 text-white transition hover:scale-105 disabled:cursor-not-allowed disabled:opacity-30 sm:h-7 sm:w-7"
+                  aria-label="发送"
+                >
+                  <ArrowUpIcon size={13} />
+                </button>
+              </div>
+            </div>
+          </div>
+        </div>
+      ) : null}
+    </>
   );
 }
 
@@ -1816,15 +2754,19 @@ function TurnBlock({
   botId,
   botName,
   forwardedName,
+  forwardedFromName,
   active = false,
   onStop,
+  onOpenDelegation,
 }: {
   turn: TurnView;
   botId: string;
   botName?: string;
   forwardedName?: string;
+  forwardedFromName?: string;
   active?: boolean;
   onStop?: () => void;
+  onOpenDelegation?: (botId: string) => void;
 }) {
   const assistant = turn.assistant;
   const failed = turn.status === "failed" || turn.status === "aborted" || turn.status === "interrupted";
@@ -1833,26 +2775,84 @@ function TurnBlock({
   const replyName = turn.forwardedTo ? (forwardedName ?? turn.forwardedTo) : name;
   return (
     <article id={"turn-" + turn.id} className="fade-in group flex flex-col gap-5">
-      <div className="flex flex-col items-end gap-1">
-        <div className="max-w-[85%] rounded-[24px] rounded-br-lg bg-white/[0.08] px-4 py-2.5 text-[16px] leading-7 text-zinc-50">
-          {turn.user.content}
+      {turn.forwardedBy ? (
+        <div className="flex items-start gap-3">
+          <div className="mt-0.5 flex h-7 w-7 shrink-0 items-center justify-center rounded-full">
+            <BotAvatar name={forwardedFromName ?? turn.forwardedBy} size={28} />
+          </div>
+          <div className="min-w-0 flex-1">
+            <div className="mb-1.5 flex items-center gap-1.5 text-[12px] text-zinc-500">
+              <span className="font-medium text-zinc-800">
+                {forwardedFromName ?? turn.forwardedBy}
+              </span>
+              <span>· 发起委托</span>
+              <span>·</span>
+              <span>{formatClock(turn.startedAt)}</span>
+            </div>
+            <div className="max-w-[85%] whitespace-pre-wrap rounded-2xl bg-black/[0.05] px-4 py-2.5 text-[15px] leading-7 text-zinc-900">
+              {turn.user.content}
+            </div>
+          </div>
         </div>
-        {turn.forwardedTo ? (
-          <span className="rounded-full border border-white/[0.14] bg-white/[0.08] px-2 py-0.5 text-[11px] text-zinc-200">
-            转发给 {forwardedName ?? turn.forwardedTo}
-          </span>
-        ) : null}
-      </div>
+      ) : (
+        <div className="flex flex-col items-end gap-1">
+          <div className="max-w-[85%] rounded-[24px] rounded-br-lg bg-black/[0.07] px-4 py-2.5 text-[16px] leading-7 text-zinc-900">
+            {turn.user.content}
+          </div>
+          {turn.forwardedTo ? (
+            <span className="rounded-full border border-black/[0.14] bg-black/[0.07] px-2 py-0.5 text-[11px] text-zinc-800">
+              转发给 {forwardedName ?? turn.forwardedTo}
+            </span>
+          ) : null}
+        </div>
+      )}
 
+      {turn.forwardedTo ? (
+        <div className="rounded-2xl border border-black/[0.08] bg-black/[0.025] px-4 py-3.5">
+          <div className="flex items-center gap-2.5">
+            <BotAvatar name={replyName} size={24} working={streaming} />
+            <div className="min-w-0 flex-1">
+              <div className="truncate text-[13px] text-zinc-500">
+                委托给 <span className="font-medium text-zinc-900">{replyName}</span>
+              </div>
+            </div>
+            <span
+              className={
+                "shrink-0 rounded-full px-2 py-0.5 text-[11px] " +
+                (failed
+                  ? "bg-rose-500/10 text-rose-600"
+                  : streaming
+                    ? "bg-[#ff6b35]/10 text-[#c2410c]"
+                    : "bg-black/[0.05] text-zinc-600")
+              }
+            >
+              {failed ? (turn.errorCode ?? "失败") : streaming ? "处理中" : "已完成"}
+            </span>
+          </div>
+          <p className="mt-3 line-clamp-3 whitespace-pre-wrap text-[15px] leading-6 text-zinc-800">
+            {assistant?.content?.trim() || (streaming ? "正在处理…" : "（暂无结论）")}
+          </p>
+          <div className="mt-3 flex items-center justify-between">
+            <span className="text-[11px] text-zinc-500">{formatClock(turn.startedAt)}</span>
+            <button
+              type="button"
+              onClick={() => onOpenDelegation?.(turn.forwardedTo as string)}
+              className="rounded-full bg-black/[0.05] px-3 py-1 text-[12px] text-zinc-700 transition hover:bg-black/[0.09] hover:text-zinc-900"
+            >
+              打开完整对话 →
+            </button>
+          </div>
+        </div>
+      ) : (
       <div className="flex items-start gap-3">
         <div className="mt-0.5 flex h-7 w-7 shrink-0 items-center justify-center rounded-full">
                   <BotAvatar name={replyName} size={28} working={streaming} />
                 </div>
         <div className="min-w-0 flex-1">
           <div className="mb-1.5 flex min-h-4 items-center gap-1.5 text-[13px] text-zinc-500">
-            <span className="font-medium text-zinc-200">{replyName}</span>
+            <span className="font-medium text-zinc-800">{replyName}</span>
             {turn.forwardedTo ? (
-              <span className="text-zinc-400">· 来自 {replyName}</span>
+              <span className="text-zinc-600">· 来自 {replyName}</span>
             ) : null}
             <span className="text-zinc-700">·</span>
             <span>{formatClock(turn.startedAt)}</span>
@@ -1862,20 +2862,20 @@ function TurnBlock({
           </div>
 
           {assistant?.thinking ? (
-            <details className="think-box mb-3 rounded-xl bg-white/[0.035]">
-              <summary className="flex cursor-pointer select-none items-center gap-2 px-3 py-2 text-[13px] text-zinc-500 transition hover:text-zinc-300">
+            <details className="think-box mb-3 rounded-xl bg-black/[0.03]">
+              <summary className="flex cursor-pointer select-none items-center gap-2 px-3 py-2 text-[13px] text-zinc-500 transition hover:text-zinc-700">
                 <SparkleIcon size={11} className="text-zinc-500" />
                 <span>思考过程</span>
                 <ChevronDownIcon size={11} className="think-chevron ml-auto" />
               </summary>
-              <pre className="thin-scroll max-h-64 overflow-y-auto whitespace-pre-wrap break-words border-t border-white/[0.05] px-3 py-2.5 font-mono text-[12px] leading-5 text-zinc-500">
+              <pre className="thin-scroll max-h-64 overflow-y-auto whitespace-pre-wrap break-words border-t border-black/[0.06] px-3 py-2.5 font-mono text-[12px] leading-5 text-zinc-500">
                 {assistant.thinking}
               </pre>
             </details>
           ) : null}
 
           {assistant?.content ? (
-            <div className="markdown text-[16px] leading-7 text-zinc-100">
+            <div className="markdown text-[16px] leading-7 text-zinc-900">
               <ReactMarkdown
                 remarkPlugins={[remarkGfm]}
                 rehypePlugins={[[rehypeHighlight, { detect: false, ignoreMissing: true }]]}
@@ -1904,14 +2904,8 @@ function TurnBlock({
           ) : null}
 
           <div className="mt-2.5 flex flex-wrap items-center gap-x-2 gap-y-1 text-[11px] text-zinc-500">
-            {assistant?.deliveryStatus ? (
-              <span className={"delivery-chip " + deliveryClass(assistant.deliveryStatus)}>
-                <span className="h-1 w-1 rounded-full bg-current" />
-                {deliveryLabel(assistant.deliveryStatus)}
-              </span>
-            ) : null}
             {turn.status !== "running" && turn.status !== "done" ? (
-              <span className={failed ? "text-rose-400/80" : "text-zinc-500"}>
+              <span className={failed ? "text-rose-600" : "text-zinc-500"}>
                 {failed ? turn.errorCode ?? turn.status : turn.status}
               </span>
             ) : null}
@@ -1919,7 +2913,7 @@ function TurnBlock({
               <button
                 type="button"
                 onClick={onStop}
-                className="ml-auto rounded-full border border-white/[0.07] px-2 py-0.5 text-[11px] text-zinc-500 transition hover:border-white/20 hover:text-zinc-200"
+                className="ml-auto rounded-full border border-black/[0.08] px-2 py-0.5 text-[11px] text-zinc-500 transition hover:border-black/20 hover:text-zinc-800"
               >
                 停止本轮
               </button>
@@ -1927,6 +2921,7 @@ function TurnBlock({
           </div>
         </div>
       </div>
+      )}
     </article>
   );
 }
@@ -1947,7 +2942,7 @@ function CopyButton({ text }: { text: string }) {
           })
           .catch(() => undefined);
       }}
-      className="ml-1 flex h-5 w-5 items-center justify-center rounded text-zinc-500 opacity-60 transition hover:bg-white/[0.05] hover:text-zinc-300 sm:opacity-0 sm:group-hover:opacity-100"
+      className="ml-1 flex h-5 w-5 items-center justify-center rounded text-zinc-500 opacity-60 transition hover:bg-black/[0.045] hover:text-zinc-700 sm:opacity-0 sm:group-hover:opacity-100"
       aria-label="复制回复"
       title="复制回复"
     >
@@ -1967,10 +2962,10 @@ function EmptyState({
 }) {
   const prompts = ["看看当前目录有什么", "总结一下这个项目", "帮我写一个待办清单"];
   return (
-    <div className="flex h-full flex-col items-center justify-center px-4 pb-24 pt-6 text-center">
+    <div className="flex h-full flex-col items-center justify-center px-4 pb-16 pt-4 text-center sm:pb-24 sm:pt-6">
       <div className="flex flex-col items-center">
         <BotAvatar name={bot.name} size={56} />
-        <h2 className="mt-6 text-[28px] font-semibold leading-tight tracking-[-0.02em] text-zinc-100 sm:text-[32px]">
+        <h2 className="mt-6 text-[28px] font-semibold leading-tight tracking-[-0.02em] text-zinc-900 sm:text-[32px]">
           有什么可以帮你？
         </h2>
         <p className="mt-2 text-[14px] text-zinc-500">
@@ -1986,7 +2981,7 @@ function EmptyState({
             key={prompt}
             type="button"
             onClick={() => onPrompt(prompt)}
-            className="rounded-full border border-white/[0.08] bg-white/[0.03] px-3.5 py-1.5 text-[13px] text-zinc-400 transition hover:border-white/[0.16] hover:bg-white/[0.06] hover:text-zinc-200"
+            className="rounded-full border border-black/[0.09] bg-black/[0.03] px-3.5 py-1.5 text-[13px] text-zinc-600 transition hover:border-black/[0.16] hover:bg-black/[0.05] hover:text-zinc-800"
           >
             {prompt}
           </button>
@@ -1998,16 +2993,16 @@ function EmptyState({
 
 function AuthRequired({ onRetry }: { onRetry: () => void }) {
   return (
-    <div className="app-shell relative flex min-h-[100dvh] items-center justify-center px-4 py-10 text-zinc-200">
+    <div className="app-shell relative flex min-h-[100dvh] items-center justify-center px-4 py-10 text-zinc-800">
       <div className="w-full max-w-md">
-        <div className="mx-auto flex h-14 w-14 items-center justify-center rounded-2xl bg-white/[0.06] text-base font-semibold text-zinc-200">
+        <div className="mx-auto flex h-14 w-14 items-center justify-center rounded-2xl bg-black/[0.05] text-base font-semibold text-zinc-800">
           hl
         </div>
-        <div className="mt-7 rounded-2xl border border-white/[0.07] bg-white/[0.03] p-6 shadow-[0_30px_80px_-20px_rgba(0,0,0,0.8)] backdrop-blur-xl">
+        <div className="mt-7 rounded-2xl border border-black/[0.08] bg-black/[0.03] p-6 shadow-[0_30px_80px_-20px_rgba(0,0,0,0.15)] backdrop-blur-xl">
           <div className="text-[11px] font-medium uppercase tracking-[0.22em] text-zinc-500">
             hl web
           </div>
-          <h1 className="mt-2 text-xl font-semibold tracking-tight text-zinc-100">
+          <h1 className="mt-2 text-xl font-semibold tracking-tight text-zinc-900">
             需要先完成本机认证
           </h1>
           <p className="mt-2.5 text-[13px] leading-6 text-zinc-500">
@@ -2017,7 +3012,7 @@ function AuthRequired({ onRetry }: { onRetry: () => void }) {
           <ol className="mt-5 space-y-2.5 text-[12px] leading-5 text-zinc-500">
             <li className="flex gap-2.5">
               <span className="step-badge">1</span>
-              在运行 <span className="font-mono text-zinc-300">hl-web</span> 的终端复制完整 URL
+              在运行 <span className="font-mono text-zinc-700">hl-web</span> 的终端复制完整 URL
             </li>
             <li className="flex gap-2.5">
               <span className="step-badge">2</span>
@@ -2027,7 +3022,7 @@ function AuthRequired({ onRetry }: { onRetry: () => void }) {
           <button
             type="button"
             onClick={onRetry}
-            className="mt-6 w-full rounded-xl bg-white py-2.5 text-[13px] font-medium text-black transition hover:bg-zinc-200"
+            className="mt-6 w-full rounded-xl bg-zinc-900 py-2.5 text-[13px] font-medium text-white transition hover:bg-zinc-700"
           >
             我已打开，重试
           </button>
@@ -2042,9 +3037,9 @@ function AuthRequired({ onRetry }: { onRetry: () => void }) {
 
 function BootScreen() {
   return (
-    <div className="app-shell flex h-[100dvh] items-center justify-center text-zinc-400">
+    <div className="app-shell flex h-[100dvh] items-center justify-center text-zinc-600">
       <div className="flex flex-col items-center gap-4">
-        <div className="flex h-12 w-12 animate-pulse items-center justify-center rounded-2xl bg-white/[0.04] text-xs font-semibold text-zinc-300">
+        <div className="flex h-12 w-12 animate-pulse items-center justify-center rounded-2xl bg-black/[0.04] text-xs font-semibold text-zinc-700">
           hl
         </div>
         <p className="text-[12px] tracking-[0.18em] text-zinc-500">正在连接 hl host…</p>
@@ -2179,10 +3174,10 @@ function statusLabel(runtime: string): string {
 }
 
 function statusPillClass(runtime: string): string {
-  if (runtime === "running") return "border-white/[0.07] bg-white/[0.08] text-zinc-200";
-  if (runtime === "waiting_input") return "border-amber-400/20 bg-amber-400/[0.08] text-amber-300";
-  if (runtime === "error") return "border-rose-400/20 bg-rose-400/[0.08] text-rose-300";
-  return "border-white/[0.07] bg-white/[0.03] text-zinc-500";
+  if (runtime === "running") return "border-black/[0.08] bg-black/[0.07] text-zinc-800";
+  if (runtime === "waiting_input") return "border-amber-500/30 bg-amber-400/[0.18] text-amber-700";
+  if (runtime === "error") return "border-rose-500/30 bg-rose-400/[0.08] text-rose-600";
+  return "border-black/[0.08] bg-black/[0.03] text-zinc-500";
 }
 
 function connectionDot(connection: Connection): string {
@@ -2197,21 +3192,4 @@ function connectionLabel(connection: Connection): string {
   return "连接中";
 }
 
-function deliveryLabel(status: string): string {
-  if (status === "streaming") return "流式中";
-  if (status === "provisional") return "暂定";
-  if (status === "pending") return "待送达";
-  if (status === "delivered") return "已送达";
-  if (status === "retrying") return "重试送达";
-  if (status === "failed") return "送达失败";
-  return status;
-}
 
-function deliveryClass(status: string): string {
-  if (status === "provisional" || status === "delivered") {
-    return "border-white/[0.1] bg-white/[0.05] text-zinc-300";
-  }
-  if (status === "failed") return "border-rose-400/15 bg-rose-400/[0.06] text-rose-300/90";
-  if (status === "retrying") return "border-amber-400/15 bg-amber-400/[0.06] text-amber-300/90";
-  return "border-white/[0.07] bg-white/[0.03] text-zinc-500";
-}

@@ -34,16 +34,34 @@ export interface RunningWebServer {
   port: number;
   url: string;
   bootstrapUrl: string;
+  /** 开启局域网监听时的手机可访问地址 */
+  lanUrls: string[];
   close: () => Promise<void>;
+}
+
+function lanAddresses(): string[] {
+  const out: string[] = [];
+  for (const list of Object.values(os.networkInterfaces())) {
+    for (const info of list ?? []) {
+      if (info.family === "IPv4" && !info.internal) out.push(info.address);
+    }
+  }
+  return out;
 }
 
 export async function startWebServer(options: WebServerOptions): Promise<RunningWebServer> {
   const dataDir = options.dataDir ?? path.join(os.homedir(), ".hl", "web");
   const host = options.host ?? "127.0.0.1";
+  const lanIps = host === "127.0.0.1" || host === "localhost" || host === "::1"
+    ? []
+    : host === "0.0.0.0" || host === "::"
+      ? lanAddresses()
+      : [host];
   const auth = new Auth({
     dataDir,
     publicUrl: options.publicUrl,
     secure: options.publicUrl?.startsWith("https://") ?? false,
+    extraHosts: lanIps,
   });
   await auth.init();
   const store = new ConversationStore(dataDir);
@@ -80,8 +98,20 @@ export async function startWebServer(options: WebServerOptions): Promise<Running
     options.staticDir ??
     path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../../../apps/web/dist");
 
+  let actualPort = options.port ?? DEFAULT_PORT;
+  const remoteInfo = (): { enabled: boolean; urls: string[] } => ({
+    enabled: lanIps.length > 0,
+    urls: lanIps.map((ip) => "http://" + ip + ":" + actualPort),
+  });
+
   const server = http.createServer((req, res) => {
-    void handleRequest(req, res, { auth, manager, staticDir, publicUrl: options.publicUrl });
+    void handleRequest(req, res, {
+      auth,
+      manager,
+      staticDir,
+      publicUrl: options.publicUrl,
+      remote: remoteInfo,
+    });
   });
 
   const port = options.port ?? DEFAULT_PORT;
@@ -98,13 +128,14 @@ export async function startWebServer(options: WebServerOptions): Promise<Running
   });
 
   const address = server.address();
-  const actualPort = typeof address === "object" && address ? address.port : port;
+  actualPort = typeof address === "object" && address ? address.port : port;
   const url = "http://" + host + ":" + actualPort;
 
   return {
     port: actualPort,
     url,
     bootstrapUrl: auth.bootstrapUrl(actualPort),
+    lanUrls: remoteInfo().urls,
     close: async () => {
       await manager.close();
       await new Promise<void>((resolve) => {
@@ -121,6 +152,7 @@ interface HandlerContext {
   manager: BotManager;
   staticDir: string;
   publicUrl?: string;
+  remote: () => { enabled: boolean; urls: string[] };
 }
 
 async function handleRequest(
@@ -253,6 +285,23 @@ async function routeApi(
     throw new HttpError(405, "METHOD_NOT_ALLOWED", "method not allowed");
   }
 
+  if (url.pathname === "/api/remote") {
+    if (method !== "GET") throw new HttpError(405, "METHOD_NOT_ALLOWED", "method not allowed");
+    const info = ctx.remote();
+    if (!info.enabled) {
+      sendJson(res, 200, { enabled: false, urls: [], pairingUrls: [], expiresAt: null });
+      return;
+    }
+    const pairing = ctx.auth.issuePairing();
+    sendJson(res, 200, {
+      enabled: true,
+      urls: info.urls,
+      pairingUrls: info.urls.map((base) => base + "/auth?token=" + pairing.token),
+      expiresAt: pairing.expiresAt,
+    });
+    return;
+  }
+
   if (url.pathname === "/api/bots") {
     if (method === "GET") {
       sendJson(res, 200, ctx.manager.botSummaries());
@@ -307,6 +356,7 @@ async function routeApi(
             soul: body.soul,
             maxSteps: body.maxSteps,
             maxToolCalls: body.maxToolCalls,
+            enabledTools: body.enabledTools,
           }),
         );
         return;
@@ -426,7 +476,8 @@ async function subscribeSse(
   pending.length = 0;
 
   const heartbeat = setInterval(() => {
-    if (!res.writableEnded) res.write(": ping\n\n");
+    // 用可解析事件而非注释：客户端据此判断连接是否仍活着
+    if (!res.writableEnded) res.write("event: ping\ndata: {}\n\n");
   }, 15_000);
   heartbeat.unref?.();
 

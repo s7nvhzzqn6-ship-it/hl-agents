@@ -113,6 +113,8 @@ export class BotManager {
     string,
     { fromBotId: string; fromTurnId: string }
   >();
+  /** 工具发起的 Bot 间委派边（防 A→B→A 死锁） */
+  private readonly activeDelegations = new Set<string>();
   private readonly maxContextChars: number;
   private readonly compactAt: number;
   private readonly keepChars: number;
@@ -171,6 +173,7 @@ export class BotManager {
     model: string,
     maxSteps: number,
     maxToolCalls: number,
+    enabledTools?: string[],
   ): AgentRuntime {
     const harness = createHarness({
       config: { ...this.config, workspace, maxSteps, maxToolCalls },
@@ -182,7 +185,11 @@ export class BotManager {
         : undefined,
       persona: this.soulCache.get(botId),
       memory: this.memoryPrompt(botId),
-      extraTools: botId === DEFAULT_BOT_ID ? this.buildAdminTools() : undefined,
+      extraTools: [
+        ...(botId === DEFAULT_BOT_ID ? this.buildAdminTools() : []),
+        ...this.buildBotTools(botId),
+      ],
+      enabledTools,
     });
     harness.runtime.setModel(model);
     return harness.runtime;
@@ -209,6 +216,169 @@ export class BotManager {
       .commit(botId, "turn: " + turn.user.content.split("\n")[0].slice(0, 120))
       .catch(() => undefined);
     this.memoryCache.set(botId, await this.registry.readMemory(botId));
+  }
+
+  /** Bot 间协作工具：把任务委派给另一个 Bot 并等待回复 */
+  private buildBotTools(botId: string): Tool[] {
+    return [
+      {
+        name: "bot_delegate",
+        description:
+          "Delegate a task to another bot and wait for its reply. The exchange is recorded on both sides " +
+          "and visible to the user in the Bot panel. Use when another bot is better suited for the task.",
+        risk: "write",
+        idempotent: false,
+        inputSchema: {
+          type: "object",
+          properties: {
+            to: { type: "string", description: "target bot name or id" },
+            task: { type: "string", description: "the task / message to send" },
+          },
+          required: ["to", "task"],
+          additionalProperties: false,
+        },
+        run: async (raw, ctx) => {
+          try {
+            const input = raw as { to?: unknown; task?: unknown };
+            if (typeof input.to !== "string" || !input.to.trim()) {
+              throw new Error("to is required");
+            }
+            if (typeof input.task !== "string" || !input.task.trim()) {
+              throw new Error("task is required");
+            }
+            const result = await this.delegateToBot(
+              botId,
+              input.to.trim(),
+              input.task.trim(),
+              ctx.signal,
+            );
+            return { ok: true, content: result };
+          } catch (error) {
+            const message = error instanceof Error ? error.message : String(error);
+            return {
+              ok: false,
+              content: message,
+              error: { code: "DELEGATE_FAILED", message, retryable: false },
+            };
+          }
+        },
+      },
+    ];
+  }
+
+  /** 找到可委派的目标 Bot（按名字/id/别名，排除自己） */
+  private async findDelegateTarget(fromBotId: string, raw: string): Promise<BotDefinition | null> {
+    const token = raw.replace(/^@/, "").trim().toLowerCase();
+    if (!token) return null;
+    for (const state of this.states.values()) {
+      if (state.record.botId === fromBotId) continue;
+      const definition = await this.registry.get(state.record.botId);
+      if (!definition || definition.status !== "active") continue;
+      if (
+        definition.name.toLowerCase() === token ||
+        definition.id.toLowerCase() === token ||
+        definition.alias?.toLowerCase() === token
+      ) {
+        return definition;
+      }
+    }
+    return null;
+  }
+
+  /** Bot→Bot 委派：启动目标 Turn、等待结束，并在来源侧留下一条委托记录 */
+  private async delegateToBot(
+    fromBotId: string,
+    toRaw: string,
+    task: string,
+    signal: AbortSignal,
+  ): Promise<string> {
+    const target = await this.findDelegateTarget(fromBotId, toRaw);
+    if (!target) throw new Error("target bot not found: " + toRaw);
+    const targetState = await this.ensureState(target.id);
+    if (targetState.record.turns.some((turn) => turn.status === "running")) {
+      throw new Error("target bot is busy: " + target.name);
+    }
+    const edge = fromBotId + "->" + target.id;
+    const reverse = target.id + "->" + fromBotId;
+    if (this.activeDelegations.has(reverse) || this.activeDelegations.has(edge)) {
+      throw new Error("delegation cycle detected between " + fromBotId + " and " + target.id);
+    }
+    this.activeDelegations.add(edge);
+
+    try {
+      const started = await this.startTurn(target.id, task, "tool-" + randomUUID(), {
+        forwardedBy: fromBotId,
+      });
+      const replyTurn = await this.waitForTurn(target.id, started.turnId, signal);
+      const reply = (replyTurn.assistant?.content ?? "").trim();
+
+      // 来源侧留一条已完成记录（面板/对话可见）
+      const from = this.states.get(fromBotId);
+      if (from) {
+        const now = Date.now();
+        const shadow: TurnView = {
+          id: "turn-" + randomUUID(),
+          botId: fromBotId,
+          clientTurnId: "delegate-" + randomUUID(),
+          status: replyTurn.status,
+          startedAt: now,
+          endedAt: Date.now(),
+          forwardedTo: target.id,
+          user: {
+            id: "msg-" + randomUUID(),
+            role: "user",
+            content: task,
+            createdAt: now,
+          },
+          assistant: {
+            id: "msg-" + randomUUID(),
+            role: "assistant",
+            content: reply || replyTurn.assistant?.content || "",
+            deliveryStatus: replyTurn.status === "done" ? "delivered" : "failed",
+            createdAt: Date.now(),
+          },
+          tools: [],
+        };
+        from.record.turns.push(shadow);
+        from.record.updatedAt = new Date().toISOString();
+        await this.saveNow(from);
+        this.broadcast(from, (seq) => ({
+          type: "conversation",
+          conversation: this.metaOf(from),
+          activeTurn: from.record.turns.find((turn) => turn.status === "running") ?? null,
+          lastSeq: from.seq,
+          epoch: this.epoch,
+          seq,
+        }));
+      }
+      return reply || "(target returned no text)";
+    } finally {
+      this.activeDelegations.delete(edge);
+    }
+  }
+
+  /** 等待目标 Turn 结束（轮询；超时或中止时尝试取消目标 Turn） */
+  private async waitForTurn(
+    botId: string,
+    turnId: string,
+    signal: AbortSignal,
+  ): Promise<TurnView> {
+    const timeoutAt = Date.now() + 180_000;
+    for (;;) {
+      if (signal.aborted) {
+        await this.cancel(botId).catch(() => undefined);
+        throw new Error("delegation aborted");
+      }
+      const state = await this.ensureState(botId);
+      const turn = state.record.turns.find((entry) => entry.id === turnId);
+      if (!turn) throw new Error("delegated turn disappeared");
+      if (turn.status !== "running") return turn;
+      if (Date.now() > timeoutAt) {
+        await this.cancel(botId).catch(() => undefined);
+        throw new Error("delegation timed out");
+      }
+      await new Promise((resolve) => setTimeout(resolve, 300));
+    }
   }
 
   /** 仅默认主 Bot 注入：对话式管理其他 Bot（W4 Approvals 落地后可挂审批） */
@@ -371,6 +541,7 @@ export class BotManager {
       profile.model,
       profile.maxSteps,
       profile.maxToolCalls,
+      profile.enabledTools,
     );
     runtime.restoreMessages(record.messages);
     runtime.setContextSummary(record.summary);
@@ -541,6 +712,23 @@ export class BotManager {
     };
   }
 
+  /** 该 Bot 可选的全部工具（含协作/管理工具） */
+  private availableToolsFor(botId: string): Array<{ name: string; risk: string; description: string }> {
+    const core = [
+      { name: "read", risk: "read", description: "读取文件" },
+      { name: "write", risk: "write", description: "写入文件" },
+      { name: "edit", risk: "write", description: "编辑文件（唯一 old_string）" },
+      ...(this.allowBash
+        ? [{ name: "bash", risk: "destructive", description: "在 workspace 内执行命令" }]
+        : []),
+    ];
+    const extra = [
+      ...(botId === DEFAULT_BOT_ID ? this.buildAdminTools() : []),
+      ...this.buildBotTools(botId),
+    ].map((tool) => ({ name: tool.name, risk: tool.risk, description: tool.description }));
+    return [...core, ...extra];
+  }
+
   /** 每 Bot 设置视图（右键 Bot 卡片） */
   botSettingsView(botId: string): BotSettingsView {
     const state = this.states.get(botId);
@@ -555,6 +743,8 @@ export class BotManager {
       maxToolCalls: state.profile.maxToolCalls,
       context: "auto-summary",
       soul: this.soulCache.get(botId) ?? "",
+      availableTools: this.availableToolsFor(botId),
+      enabledTools: state.profile.enabledTools ?? this.availableToolsFor(botId).map((t) => t.name),
     };
   }
 
@@ -609,6 +799,7 @@ export class BotManager {
       soul?: unknown;
       maxSteps?: unknown;
       maxToolCalls?: unknown;
+      enabledTools?: unknown;
     },
   ): Promise<BotSettingsView> {
     const state = await this.ensureState(botId);
@@ -683,6 +874,20 @@ export class BotManager {
       profile.maxToolCalls = input.maxToolCalls;
     }
 
+    let toolsChanged = false;
+    if (input.enabledTools !== undefined) {
+      if (!Array.isArray(input.enabledTools) || input.enabledTools.some((n) => typeof n !== "string")) {
+        throw new HttpError(422, "INVALID_INPUT", "enabledTools must be a string array");
+      }
+      const available = new Set(this.availableToolsFor(botId).map((tool) => tool.name));
+      const next = input.enabledTools.filter((name): name is string => available.has(name));
+      const current =
+        profile.enabledTools ?? this.availableToolsFor(botId).map((tool) => tool.name);
+      toolsChanged =
+        next.length !== current.length || next.some((name) => !current.includes(name));
+      profile.enabledTools = next;
+    }
+
     let workspaceChanged = false;
     if (input.workspace !== undefined) {
       let nextWorkspace: string;
@@ -705,7 +910,7 @@ export class BotManager {
     const nameChanged = profile.name !== state.profile.name;
     const modelChanged = profile.model !== state.profile.model;
     state.profile = profile;
-    if (workspaceChanged || soulChanged || limitsChanged) {
+    if (workspaceChanged || soulChanged || limitsChanged || toolsChanged) {
       const messages = state.record.messages;
       const summary = state.record.summary;
       state.runtime = this.createRuntime(
@@ -714,6 +919,7 @@ export class BotManager {
         profile.model,
         profile.maxSteps,
         profile.maxToolCalls,
+        profile.enabledTools,
       );
       state.runtime.restoreMessages(messages);
       state.runtime.setContextSummary(summary);
@@ -869,7 +1075,9 @@ export class BotManager {
     this.broadcastHost({ type: "bot.changed", id: fromBotId, action: "turn.started" });
 
     try {
-      const started = await this.startTurn(targetId, input, clientTurnId);
+      const started = await this.startTurn(targetId, input, clientTurnId, {
+        forwardedBy: fromBotId,
+      });
       this.pendingForwards.set(started.turnId, { fromBotId, fromTurnId: turnId });
       return { turnId, deliveredTo: targetId };
     } catch (error) {
@@ -905,9 +1113,12 @@ export class BotManager {
     shadow.status = targetTurn.status;
     shadow.endedAt = targetTurn.endedAt ?? Date.now();
     if (shadow.assistant) {
-      shadow.assistant.content = targetTurn.assistant?.content ?? "";
+      shadow.assistant.content =
+        targetTurn.status === "done"
+          ? await this.summarizeDelegation(from, shadow, targetTurn)
+          : (targetTurn.assistant?.content ?? "");
       shadow.assistant.deliveryStatus =
-        targetTurn.status === "done" ? "provisional" : "failed";
+        targetTurn.status === "done" ? "delivered" : "failed";
     }
     if (targetTurn.errorCode) shadow.errorCode = targetTurn.errorCode;
     if (targetTurn.retryable !== undefined) shadow.retryable = targetTurn.retryable;
@@ -931,7 +1142,64 @@ export class BotManager {
     }));
   }
 
-  async startTurn(botId: string, input: string, clientTurnId: string): Promise<StartTurnResult> {
+  /**
+   * 委托结果浓缩：用来源 Bot 的模型做一次隔离调用，只返回结论（2–3 句）。
+   * 不写入任何对话历史；失败或空结果时退回原文前几行。
+   */
+  private async summarizeDelegation(
+    from: ConversationState,
+    shadow: TurnView,
+    targetTurn: TurnView,
+  ): Promise<string> {
+    const result = (targetTurn.assistant?.content ?? "").trim();
+    const fallback =
+      result
+        .split("\n")
+        .map((line) => line.trim())
+        .filter(Boolean)
+        .slice(0, 3)
+        .join("\n")
+        .slice(0, 240) || "已完成";
+    if (!result) return fallback;
+    try {
+      let text = "";
+      for await (const event of this.provider.complete({
+        model: from.profile.model,
+        messages: [
+          {
+            role: "system",
+            content:
+              "你负责把一次跨 Bot 委托的结果浓缩成 2–3 句话，供用户在主对话中快速浏览。" +
+              "只给结论和关键数字，不要客套、不要列表、不要重复委托内容，最长 120 字，使用用户的语言。" +
+              "如果结果失败或无法判断，就直说没有拿到有效结果。",
+          },
+          {
+            role: "user",
+            content:
+              "委托内容：\n" +
+              shadow.user.content.slice(0, 2_000) +
+              "\n\n对方回复：\n" +
+              result.slice(0, 8_000),
+          },
+        ],
+        tools: [],
+        maxTokens: 300,
+      })) {
+        if (event.type === "text") text += event.delta;
+      }
+      const summary = text.trim();
+      return summary ? summary.slice(0, 600) : fallback;
+    } catch {
+      return fallback;
+    }
+  }
+
+  async startTurn(
+    botId: string,
+    input: string,
+    clientTurnId: string,
+    options: { forwardedBy?: string } = {},
+  ): Promise<StartTurnResult> {
     const state = await this.ensureState(botId);
     const text = typeof input === "string" ? input.trim() : "";
     if (!text || text.length > MAX_INPUT) {
@@ -978,6 +1246,7 @@ export class BotManager {
       botId,
       clientTurnId,
       status: "running",
+      forwardedBy: options.forwardedBy,
       startedAt: now,
       user: {
         id: "msg-" + randomUUID(),
@@ -1243,7 +1512,7 @@ export class BotManager {
           turn.status = "done";
           turn.endedAt = Date.now();
           turn.usage = usage;
-          if (turn.assistant) turn.assistant.deliveryStatus = "provisional";
+          if (turn.assistant) turn.assistant.deliveryStatus = "delivered";
           if (usage) {
             state.record.usage.inputTokens += usage.inputTokens;
             state.record.usage.outputTokens += usage.outputTokens;

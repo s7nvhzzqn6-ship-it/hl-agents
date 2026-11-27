@@ -19,6 +19,14 @@ const provider = new FakeProvider([
     { type: "usage", usage: { inputTokens: 4, outputTokens: 3 } },
     { type: "done", stopReason: "end" },
   ],
+  [
+    { type: "text", delta: "研究结论：竞品 A 领先" },
+    { type: "done", stopReason: "end" },
+  ],
+  [
+    { type: "text", delta: "我是主助手，负责统筹" },
+    { type: "done", stopReason: "end" },
+  ],
 ]);
 const server = await startWebServer({
   config: {
@@ -33,6 +41,7 @@ const server = await startWebServer({
   provider,
   allowBash: false,
   dataDir: path.join(workspace, "web"),
+  botsDir: path.join(workspace, "bots-registry"),
   port: 0,
 });
 const browser = await chromium.launch({
@@ -73,6 +82,65 @@ try {
   await anon.getByText("需要先完成本机认证").waitFor({ timeout: 10_000 });
   await anon.close();
 
+  // —— Bot 面板（委托往来）——
+  const created = await page.evaluate(async () => {
+    const res = await fetch("/api/bots", {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ name: "研究助手" }),
+    });
+    return res.json();
+  });
+  await page.evaluate(async () => {
+    // 一个没有往来的 Bot，用于验证列表过滤
+    await fetch("/api/bots", {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ name: "闲置助手" }),
+    });
+    await fetch("/api/bots/main/turns", {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ input: "@研究助手 调研一下竞品", clientTurnId: "ct-smoke-out" }),
+    });
+  });
+  await page.waitForFunction(() => document.body.innerText.includes("调研一下竞品"), undefined, {
+    timeout: 10_000,
+  });
+  // 等正向委托完成（主 Bot 生成结论）后再发反向，避免 TURN_BUSY
+  await page.waitForFunction(() => document.body.innerText.includes("委托结论：已完成"), undefined, {
+    timeout: 15_000,
+  });
+  // 反向：研究助手 @ 主 Bot，主 Bot 侧应出现 forwardedBy 记录
+  await page.evaluate(async (botId) => {
+    await fetch("/api/bots/" + botId + "/turns", {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ input: "@main 你是什么角色", clientTurnId: "ct-smoke-in" }),
+    });
+  }, created.id);
+  await page.waitForFunction(() => document.body.innerText.includes("我是主助手"), undefined, {
+    timeout: 15_000,
+  });
+  await page.waitForTimeout(400);
+
+  await page.locator('button[title="Bot 面板"]').click();
+  await page.waitForTimeout(400);
+  const panelList = await page.locator('div[class*="top-[68px]"] button').allInnerTexts();
+  const listJoined = panelList.join(" | ");
+  await page.locator('div[class*="top-[68px]"] button').filter({ hasText: "研究助手" }).first().click();
+  await page.waitForTimeout(600);
+  const detailText = await page.locator("div[class*='md:right-[344px]']").innerText().catch(() => "");
+  await page.screenshot({ path: "/tmp/hl-web-panel.png" });
+  const panel = {
+    hasTarget: listJoined.includes("研究助手"),
+    excludesIdle: !listJoined.includes("闲置助手"),
+    bidirectional: listJoined.includes("2 次往来"),
+    detailOpened: detailText.includes("与当前 Bot 的往来记录"),
+    showsSender: detailText.includes("委托给我"),
+    showsReply: detailText.includes("研究结论：竞品 A 领先"),
+  };
+
   await page.setViewportSize({ width: 390, height: 844 });
   await page.reload({ waitUntil: "domcontentloaded" });
   await page.locator("textarea").waitFor({ timeout: 10_000 });
@@ -83,8 +151,10 @@ try {
   await page.screenshot({ path: "/tmp/hl-web-mobile.png" });
 
   console.log("ui-safety", JSON.stringify({ ...safety, ...mobile }));
+  console.log("ui-panel", JSON.stringify(panel));
   console.log("ui-errors", JSON.stringify(errors));
-  if (errors.length > 0 || safety.xss !== 0 || safety.imgs !== 0 || safety.badLinks !== 0 || mobile.overflowX) {
+  const panelOk = panel.hasTarget && panel.excludesIdle && panel.bidirectional && panel.detailOpened && panel.showsSender && panel.showsReply;
+  if (errors.length > 0 || safety.xss !== 0 || safety.imgs !== 0 || safety.badLinks !== 0 || mobile.overflowX || !panelOk) {
     process.exitCode = 1;
   }
 } finally {

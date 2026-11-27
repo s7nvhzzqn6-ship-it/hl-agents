@@ -4,6 +4,7 @@ import type {
   BotSummary,
   ConversationSnapshot,
   InboxView,
+  RemoteInfo,
   SettingsView,
   StartTurnResult,
   WebMeta,
@@ -111,6 +112,7 @@ export const api = {
       soul?: string;
       maxSteps?: number;
       maxToolCalls?: number;
+      enabledTools?: string[];
     },
   ): Promise<BotSettingsView> =>
     request<BotSettingsView>(botPath(botId) + "/settings", {
@@ -124,6 +126,7 @@ export const api = {
       botPath(botId) + "/memory/commits/" + encodeURIComponent(hash),
     ),
   inbox: (): Promise<InboxView> => request<InboxView>("/api/inbox"),
+  remote: (): Promise<RemoteInfo> => request<RemoteInfo>("/api/remote"),
   markInboxRead: (input: { id?: string; botId?: string }): Promise<InboxView> =>
     request<InboxView>("/api/inbox/read", {
       method: "POST",

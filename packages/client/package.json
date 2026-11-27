@@ -19,14 +19,16 @@
     }
   },
   "dependencies": {
+    "@hl/protocol": "workspace:*",
+    "qrcode": "^1.5.4",
     "react": "^19.0.0",
     "react-dom": "^19.0.0",
     "react-markdown": "^10.0.0",
     "rehype-highlight": "^7.0.2",
-    "remark-gfm": "^4.0.0",
-    "@hl/protocol": "workspace:*"
+    "remark-gfm": "^4.0.0"
   },
   "devDependencies": {
+    "@types/qrcode": "^1.5.6",
     "@types/react": "^19.0.0",
     "@types/react-dom": "^19.0.0"
   }

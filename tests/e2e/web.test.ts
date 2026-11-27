@@ -210,7 +210,7 @@ test("web: auth, continuous conversation, streaming and persistence", async () =
     const snapshot = await conversation(server, headers);
     assert.equal(snapshot.turns[0]?.status, "done");
     assert.equal(snapshot.turns[0]?.assistant?.content, "hello from fake");
-    assert.equal(snapshot.turns[0]?.assistant?.deliveryStatus, "provisional");
+    assert.equal(snapshot.turns[0]?.assistant?.deliveryStatus, "delivered");
     assert.equal(snapshot.turns[0]?.usage?.inputTokens, 10);
     assert.equal(snapshot.activeTurn, null);
 
@@ -898,6 +898,11 @@ test("web: @mention routes the message to the target bot", async () => {
       ).json()) as { turns: Array<{ status: string; assistant?: { content: string } }> };
       if (snap.turns.length > 0 && snap.turns[0]?.status === "done") {
         assert.equal(snap.turns[0]?.assistant?.content, "helper ack");
+        // 目标侧记录来源 Bot，供「谁 @ 我」双向展示
+        assert.equal(
+          (snap.turns[0] as { forwardedBy?: string }).forwardedBy,
+          "main",
+        );
         break;
       }
       await new Promise((resolve) => setTimeout(resolve, 100));
@@ -928,8 +933,8 @@ test("web: @mention routes the message to the target bot", async () => {
       }
       await new Promise((resolve) => setTimeout(resolve, 100));
     }
-    assert.ok(shadow, "shadow turn should be completed with helper reply");
-    assert.equal(shadow!.turns[0]?.assistant?.content, "helper ack");
+    assert.ok(shadow, "shadow turn should be completed with a condensed summary");
+    assert.equal(shadow!.turns[0]?.assistant?.content, "委托结论：已完成");
 
     // 不匹配的 @ 提及 → 留在当前 Bot 正常执行
     const unrouted = await fetch(server.url + BOT + "/turns", {
@@ -1119,3 +1124,139 @@ test("web: per-bot turn limits are configurable", async () => {
     await rm(workspace, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 });
   }
 });
+
+test("web: bots can delegate tasks to each other with bot_delegate", async () => {
+  const workspace = await mkdtemp(path.join(os.tmpdir(), "hl-web-botdelegate-"));
+  const dataDir = path.join(workspace, "web");
+  let server: RunningWebServer | null = null;
+  try {
+    server = await start(
+      workspace,
+      dataDir,
+      new FakeProvider([
+        [
+          {
+            type: "tool_call",
+            call: {
+              id: "call_delegate",
+              name: "bot_delegate",
+              arguments: JSON.stringify({ to: "Helper", task: "看一下当前目录" }),
+            },
+          },
+          { type: "done", stopReason: "tool_use" },
+        ],
+        [
+          { type: "text", delta: "目录里只有 demo 文件" },
+          { type: "done", stopReason: "end" },
+        ],
+        [
+          { type: "text", delta: "委派结果：目录里只有 demo 文件" },
+          { type: "done", stopReason: "end" },
+        ],
+      ]),
+    );
+    const cookie = await authCookie(server);
+    const headers = { "Content-Type": "application/json", Cookie: cookie };
+
+    const created = await fetch(server.url + "/api/bots", {
+      method: "POST",
+      headers,
+      body: JSON.stringify({ name: "Helper" }),
+    });
+    assert.equal(created.status, 201);
+    const helper = (await created.json()) as { id: string };
+
+    const turn = await fetch(server.url + BOT + "/turns", {
+      method: "POST",
+      headers,
+      body: JSON.stringify({ input: "让 Helper 帮我看下目录", clientTurnId: "ct-delegate" }),
+    });
+    assert.equal(turn.status, 202);
+    await waitForTurns(server!, headers, 1);
+
+    // 目标侧：记录来源 Bot
+    const helperSnap = (await (
+      await fetch(server.url + "/api/bots/" + helper.id + "/conversation", { headers })
+    ).json()) as { turns: Array<{ forwardedBy?: string; assistant?: { content: string } }> };
+    assert.equal(helperSnap.turns[0]?.forwardedBy, "main");
+    assert.equal(helperSnap.turns[0]?.assistant?.content, "目录里只有 demo 文件");
+
+    // 来源侧：留一条委托记录（面板可见）
+    let shadow: { turns: Array<{ forwardedTo?: string; assistant?: { content: string } }> } | null =
+      null;
+    for (let attempt = 0; attempt < 50; attempt += 1) {
+      const snap = (await (await fetch(server.url + BOT + "/conversation", { headers })).json()) as {
+        turns: Array<{ forwardedTo?: string; assistant?: { content: string } }>;
+      };
+      if (snap.turns.some((entry) => entry.forwardedTo === helper.id)) {
+        shadow = snap;
+        break;
+      }
+      await new Promise((resolve) => setTimeout(resolve, 100));
+    }
+    assert.ok(shadow, "source should record a delegation turn");
+    const recorded = shadow!.turns.find((entry) => entry.forwardedTo === helper.id);
+    assert.ok(recorded?.assistant?.content?.includes("demo"));
+  } finally {
+    await server?.close().catch(() => undefined);
+    await rm(workspace, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 });
+  }
+});
+
+test("web: per-bot tool toggles restrict the runtime toolset", async () => {
+  const workspace = await mkdtemp(path.join(os.tmpdir(), "hl-web-tools-"));
+  const dataDir = path.join(workspace, "web");
+  let server: RunningWebServer | null = null;
+  try {
+    server = await start(
+      workspace,
+      dataDir,
+      new FakeProvider([
+        [
+          {
+            type: "tool_call",
+            call: { id: "call_write", name: "write", arguments: JSON.stringify({ path: "x.txt", content: "hi" }) },
+          },
+          { type: "done", stopReason: "tool_use" },
+        ],
+        [{ type: "text", delta: "done" }, { type: "done", stopReason: "end" }],
+      ]),
+    );
+    const cookie = await authCookie(server);
+    const headers = { "Content-Type": "application/json", Cookie: cookie };
+
+    const view = (await (await fetch(server.url + BOT + "/settings", { headers })).json()) as {
+      enabledTools: string[];
+      availableTools: Array<{ name: string }>;
+    };
+    assert.ok(view.availableTools.some((tool) => tool.name === "write"));
+
+    const patched = await fetch(server.url + BOT + "/settings", {
+      method: "PATCH",
+      headers,
+      body: JSON.stringify({ enabledTools: ["read"] }),
+    });
+    assert.equal(patched.status, 200);
+    const next = (await patched.json()) as { enabledTools: string[] };
+    assert.deepEqual(next.enabledTools, ["read"]);
+
+    const turn = await fetch(server.url + BOT + "/turns", {
+      method: "POST",
+      headers,
+      body: JSON.stringify({ input: "run ls", clientTurnId: "ct-tools" }),
+    });
+    assert.equal(turn.status, 202);
+    await waitForTurns(server!, headers, 1);
+
+    const snap = (await (await fetch(server.url + BOT + "/conversation", { headers })).json()) as {
+      turns: Array<{ tools: Array<{ name: string; state: string; errorCode?: string }> }>;
+    };
+    const tool = snap.turns[0]?.tools.find((entry) => entry.name === "write");
+    assert.ok(tool, "tool call should be recorded");
+    assert.equal(tool!.state, "error");
+  } finally {
+    await server?.close().catch(() => undefined);
+    await rm(workspace, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 });
+  }
+});
+

@@ -76,6 +76,8 @@ export interface TurnView {
   retryable?: boolean;
   /** 该 Turn 由 @ 提及转发给其他 Bot 执行；值为目标 Bot id */
   forwardedTo?: string;
+  /** 该 Turn 来自其他 Bot 的 @ 委托；值为来源 Bot id */
+  forwardedBy?: string;
   user: MessageView;
   assistant?: MessageView;
   tools: ToolView[];
@@ -122,6 +124,10 @@ export interface BotSettingsView {
   context: "auto-summary";
   /** SOUL.md 人格内容 */
   soul: string;
+  /** 该 Bot 可用的工具 */
+  availableTools: Array<{ name: string; risk: string; description: string }>;
+  /** 已启用工具名 */
+  enabledTools: string[];
 }
 
 export interface WebMeta {
@@ -175,6 +181,14 @@ export type HostEvent =
   | { type: "bot.changed"; id: string; action: "created" | "updated" | "turn.started" | "turn.ended" }
   | { type: "inbox.changed"; id: string; action: "appended" | "read" }
   | { type: "work.changed"; id: string; action: string };
+
+/** 远程访问信息（配对二维码/链接） */
+export interface RemoteInfo {
+  enabled: boolean;
+  urls: string[];
+  pairingUrls: string[];
+  expiresAt: number | null;
+}
 
 export interface InboxView {
   entries: InboxEntryView[];
