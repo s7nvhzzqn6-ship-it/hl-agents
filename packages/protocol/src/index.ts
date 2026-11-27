@@ -89,6 +89,10 @@ export interface TurnView {
   forwardedTo?: string;
   /** 该 Turn 来自其他 Bot 的 @ 委托；值为来源 Bot id */
   forwardedBy?: string;
+  /** 内部 Turn（专助手任务）；不写用户 Inbox、不出现在用户对话入口 */
+  internal?: boolean;
+  /** 该 Turn 执行的任务 id；仅专助手任务 Turn 有值 */
+  taskId?: string;
   user: MessageView;
   assistant?: MessageView;
   tools: ToolView[];

@@ -1,0 +1,348 @@
+import test from "node:test";
+import assert from "node:assert/strict";
+import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
+import os from "node:os";
+import path from "node:path";
+import type { CompletionRequest, Provider, ProviderEvent } from "@hl/ai";
+import { startWebServer } from "@hl/host";
+import type { RunningWebServer } from "@hl/host";
+import type { TaskView } from "@hl/protocol";
+
+function config(workspace: string) {
+  return {
+    apiKey: "fake",
+    baseUrl: "http://fake",
+    model: "fake",
+    workspace,
+    maxSteps: 6,
+    maxToolCalls: 6,
+    maxContextChars: 200_000,
+    configPath: null,
+  };
+}
+
+async function start(
+  workspace: string,
+  dataDir: string,
+  provider: Provider,
+): Promise<RunningWebServer> {
+  return await startWebServer({
+    config: config(workspace),
+    provider,
+    allowBash: false,
+    dataDir,
+    botsDir: path.join(dataDir, "bots-registry"),
+    port: 0,
+  });
+}
+
+async function authCookie(server: RunningWebServer): Promise<string> {
+  const response = await fetch(server.bootstrapUrl, { redirect: "manual" });
+  assert.equal(response.status, 302);
+  const cookie = response.headers.get("set-cookie");
+  assert.ok(cookie);
+  return cookie.split(";")[0] ?? "";
+}
+
+async function writeBot(
+  botsDir: string,
+  id: string,
+  definition: Record<string, unknown>,
+): Promise<void> {
+  const dir = path.join(botsDir, id);
+  await mkdir(dir, { recursive: true });
+  await writeFile(path.join(dir, "bot.json"), JSON.stringify(definition, null, 2), "utf8");
+}
+
+async function seedBots(botsDir: string): Promise<void> {
+  await writeBot(botsDir, "main", {
+    schemaVersion: 1,
+    id: "main",
+    name: "主助手",
+    kind: "main",
+    roleId: "principal",
+    status: "active",
+  });
+  await writeBot(botsDir, "health", {
+    schemaVersion: 1,
+    id: "health",
+    name: "健康助手",
+    kind: "sub",
+    parentId: "main",
+    roleId: "specialist",
+    purpose: "预约、体检与用药提醒",
+    status: "active",
+    specialist: {
+      domain: "health",
+      capabilities: ["预约挂号", "体检安排"],
+      tools: [],
+      memoryScope: {
+        readKeys: ["user.health"],
+        writeKeys: ["user.health"],
+        privateNotes: true,
+      },
+      mayWriteSharedFacts: false,
+      mayContactUser: false,
+      mayContactSpecialists: false,
+    },
+  });
+}
+
+function taskAssign(input: Record<string, unknown> = {}): ProviderEvent[] {
+  return [
+    {
+      type: "tool_call",
+      call: {
+        id: "call_assign",
+        name: "task_assign",
+        arguments: JSON.stringify({
+          assigneeId: "health",
+          domain: "health",
+          goal: "预约下周三上午的体检",
+          acceptance: ["预约成功", "时间与院区确认"],
+          materials: [
+            { kind: "text", label: "用户偏好", content: "工作日上午，A 院区" },
+          ],
+          constraints: ["不要改约其他时间"],
+          ...input,
+        }),
+      },
+    },
+    { type: "done", stopReason: "tool_use" },
+  ];
+}
+
+function extractTaskId(request: CompletionRequest): string {
+  for (const message of request.messages) {
+    if (typeof message.content !== "string") continue;
+    const match = /"taskId":\s*"(task-[^"]+)"/.exec(message.content);
+    if (match?.[1]) return match[1];
+  }
+  throw new Error("taskId not found in request");
+}
+
+class TaskProvider implements Provider {
+  readonly id = "task";
+  private readonly main: Array<(request: CompletionRequest) => ProviderEvent[]>;
+  private readonly specialist: Array<(request: CompletionRequest) => ProviderEvent[]>;
+
+  constructor(
+    main: Array<(request: CompletionRequest) => ProviderEvent[]>,
+    specialist: Array<(request: CompletionRequest) => ProviderEvent[]>,
+  ) {
+    this.main = [...main];
+    this.specialist = [...specialist];
+  }
+
+  async *complete(request: CompletionRequest): AsyncIterable<ProviderEvent> {
+    const system =
+      request.messages[0]?.role === "system" ? String(request.messages[0].content) : "";
+    if (system.includes("fact proposals")) {
+      yield { type: "text", delta: '{"facts":[]}' };
+      yield { type: "done", stopReason: "end" };
+      return;
+    }
+    const queue = system.includes("## 专助手职责") ? this.specialist : this.main;
+    const script = queue.shift();
+    if (!script) throw new Error("TaskProvider: no scripted turn left");
+    for (const event of script(request)) yield event;
+  }
+}
+
+async function waitForMainTurn(server: RunningWebServer, headers: Record<string, string>) {
+  for (let attempt = 0; attempt < 200; attempt += 1) {
+    const response = await fetch(server.url + "/api/bots/main/conversation", { headers });
+    assert.equal(response.status, 200);
+    const snapshot = (await response.json()) as {
+      turns: Array<{
+        status: string;
+        user: { content: string };
+        assistant?: { content: string };
+      }>;
+      activeTurn: unknown;
+    };
+    const last = snapshot.turns[snapshot.turns.length - 1];
+    if (snapshot.turns.length > 0 && last && last.status !== "running") {
+      return snapshot;
+    }
+    await new Promise((resolve) => setTimeout(resolve, 50));
+  }
+  throw new Error("main turn did not finish");
+}
+
+async function startTurn(
+  server: RunningWebServer,
+  headers: Record<string, string>,
+  input: string,
+  clientTurnId: string,
+): Promise<Response> {
+  return await fetch(server.url + "/api/bots/main/turns", {
+    method: "POST",
+    headers,
+    body: JSON.stringify({ input, clientTurnId }),
+  });
+}
+
+test("tasks: coordinator assigns, specialist reports and user sees one reply", async () => {
+  const workspace = await mkdtemp(path.join(os.tmpdir(), "hl-task-ws-"));
+  const dataDir = path.join(workspace, "web");
+  const botsDir = path.join(dataDir, "bots-registry");
+  let server: RunningWebServer | null = null;
+  try {
+    await seedBots(botsDir);
+    const provider = new TaskProvider(
+      [
+        () => taskAssign(),
+        () => [
+          { type: "text", delta: "已安排：下周三上午 A 院区，体检前一晚 22 点后禁食。" },
+          { type: "done", stopReason: "end" },
+        ],
+      ],
+      [
+        (request) => {
+          const taskId = extractTaskId(request);
+          return [
+            {
+              type: "tool_call",
+              call: {
+                id: "call_report",
+                name: "task_report",
+                arguments: JSON.stringify({
+                  taskId,
+                  status: "succeeded",
+                  summary: "已预约 A 院区周三上午 9 点",
+                  deliverables: [
+                    { kind: "text", label: "预约信息", content: "A 院区 周三 09:00" },
+                  ],
+                  caveats: ["体检前一晚 22 点后禁食"],
+                }),
+              },
+            },
+            { type: "done", stopReason: "tool_use" },
+          ];
+        },
+        () => [
+          { type: "text", delta: "任务已完成，预约凭证已提交。" },
+          { type: "done", stopReason: "end" },
+        ],
+      ],
+    );
+    server = await start(workspace, dataDir, provider);
+    const cookie = await authCookie(server);
+    const headers = { "Content-Type": "application/json", Cookie: cookie };
+
+    const response = await startTurn(server, headers, "帮我约下周三上午的体检", "ct-task-1");
+    assert.equal(response.status, 202);
+
+    const snapshot = await waitForMainTurn(server, headers);
+    assert.match(snapshot.turns[0]?.assistant?.content ?? "", /禁食/);
+
+    const tasksResponse = await fetch(server.url + "/api/tasks", { headers });
+    assert.equal(tasksResponse.status, 200);
+    const tasks = (await tasksResponse.json()) as TaskView[];
+    assert.equal(tasks.length, 1);
+    const task = tasks[0]!;
+    assert.equal(task.assigneeId, "health");
+    assert.equal(task.domain, "health");
+    assert.equal(task.status, "succeeded");
+    assert.equal(task.result?.summary, "已预约 A 院区周三上午 9 点");
+    assert.deepEqual(task.result?.caveats, ["体检前一晚 22 点后禁食"]);
+    assert.equal(task.attempts.length, 1);
+    assert.equal(task.attempts[0]?.status, "done");
+
+    const detail = (await (
+      await fetch(server.url + "/api/tasks/" + task.taskId, { headers })
+    ).json()) as TaskView;
+    assert.equal(detail.taskId, task.taskId);
+    assert.equal(detail.result?.summary, task.result?.summary);
+
+    // 专助手不出现在用户 Bot 列表，也不能被直接对话
+    const bots = (await (await fetch(server.url + "/api/bots", { headers })).json()) as Array<{
+      id: string;
+      kind: string;
+    }>;
+    assert.deepEqual(bots.map((bot) => bot.id), ["main"]);
+
+    const mainTools = (await (
+      await fetch(server.url + "/api/bots/main/settings", { headers })
+    ).json()) as { availableTools: Array<{ name: string }> };
+    assert.ok(mainTools.availableTools.some((tool) => tool.name === "task_assign"));
+    const healthTools = (await (
+      await fetch(server.url + "/api/bots/health/settings", { headers })
+    ).json()) as { availableTools: Array<{ name: string }> };
+    const healthNames = healthTools.availableTools.map((tool) => tool.name);
+    assert.ok(healthNames.includes("task_report"));
+    assert.ok(!healthNames.includes("bot_delegate"));
+
+    const direct = await fetch(server.url + "/api/bots/health/turns", {
+      method: "POST",
+      headers,
+      body: JSON.stringify({ input: "你好", clientTurnId: "ct-direct" }),
+    });
+    assert.equal(direct.status, 403);
+    const directBody = (await direct.json()) as { error?: { code?: string } };
+    assert.equal(directBody.error?.code, "BOT_NOT_USER_FACING");
+
+    // 专助手 Turn 是 internal；用户 Inbox 只有主助手的一条回复
+    const health = (await (
+      await fetch(server.url + "/api/bots/health/conversation", { headers })
+    ).json()) as { turns: Array<{ internal?: boolean; user: { content: string } }> };
+    assert.equal(health.turns.length, 1);
+    assert.equal(health.turns[0]?.internal, true);
+    assert.match(health.turns[0]?.user.content ?? "", /TaskBrief JSON/);
+
+    const inbox = (await (await fetch(server.url + "/api/inbox", { headers })).json()) as {
+      entries: Array<{ botId: string }>;
+    };
+    assert.equal(inbox.entries.length, 1);
+    assert.equal(inbox.entries[0]?.botId, "main");
+  } finally {
+    await server?.close().catch(() => undefined);
+    await rm(workspace, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 });
+  }
+});
+
+test("tasks: missing task_report is synthesized with a caveat", async () => {
+  const workspace = await mkdtemp(path.join(os.tmpdir(), "hl-task-ws-"));
+  const dataDir = path.join(workspace, "web");
+  const botsDir = path.join(dataDir, "bots-registry");
+  let server: RunningWebServer | null = null;
+  try {
+    await seedBots(botsDir);
+    const provider = new TaskProvider(
+      [
+        () => taskAssign({ goal: "整理体检注意事项" }),
+        () => [
+          { type: "text", delta: "已整理，稍后发你。" },
+          { type: "done", stopReason: "end" },
+        ],
+      ],
+      [
+        () => [
+          { type: "text", delta: "已整理体检注意事项。" },
+          { type: "done", stopReason: "end" },
+        ],
+      ],
+    );
+    server = await start(workspace, dataDir, provider);
+    const cookie = await authCookie(server);
+    const headers = { "Content-Type": "application/json", Cookie: cookie };
+
+    assert.equal((await startTurn(server, headers, "整理体检注意事项", "ct-task-2")).status, 202);
+    await waitForMainTurn(server, headers);
+
+    const tasks = (await (
+      await fetch(server.url + "/api/tasks", { headers })
+    ).json()) as TaskView[];
+    assert.equal(tasks.length, 1);
+    assert.equal(tasks[0]?.status, "succeeded");
+    assert.equal(tasks[0]?.result?.summary, "已整理体检注意事项。");
+    assert.ok(
+      tasks[0]?.result?.caveats.some((item) => item.includes("未按契约回报")),
+      "synthesized result should carry a caveat",
+    );
+  } finally {
+    await server?.close().catch(() => undefined);
+    await rm(workspace, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 });
+  }
+});

@@ -17,6 +17,7 @@ import { SessionStateStore } from "./session-state.ts";
 import { FactStore } from "./facts.ts";
 import { EpisodeStore } from "./episodes.ts";
 import { ConsolidationStore } from "./consolidation.ts";
+import { TaskStore } from "./tasks.ts";
 
 const DEFAULT_PORT = 8787;
 
@@ -79,6 +80,7 @@ export async function startWebServer(options: WebServerOptions): Promise<Running
   const facts = new FactStore(registry.root);
   const episodes = new EpisodeStore(registry.root);
   const consolidation = new ConsolidationStore(registry.root);
+  const tasks = new TaskStore(dataDir);
   const lock = new HostLock(dataDir);
   await lock.acquire();
 
@@ -97,6 +99,7 @@ export async function startWebServer(options: WebServerOptions): Promise<Running
       facts,
       episodes,
       consolidation,
+      tasks,
       epoch: "epoch-" + Date.now(),
       logger: options.logger,
     });
@@ -311,6 +314,27 @@ async function routeApi(
       pairingUrls: info.urls.map((base) => base + "/auth?token=" + pairing.token),
       expiresAt: pairing.expiresAt,
     });
+    return;
+  }
+
+  if (url.pathname === "/api/tasks") {
+    if (method !== "GET") throw new HttpError(405, "METHOD_NOT_ALLOWED", "method not allowed");
+    const limitRaw = Number(url.searchParams.get("limit") ?? "100");
+    sendJson(
+      res,
+      200,
+      await ctx.manager.taskViews({
+        status: url.searchParams.get("status") ?? undefined,
+        assigneeId: url.searchParams.get("assigneeId") ?? undefined,
+        limit: Number.isFinite(limitRaw) ? limitRaw : 100,
+      }),
+    );
+    return;
+  }
+
+  if (segments[1] === "tasks" && segments[2] && segments.length === 3) {
+    if (method !== "GET") throw new HttpError(405, "METHOD_NOT_ALLOWED", "method not allowed");
+    sendJson(res, 200, await ctx.manager.taskView(decodeURIComponent(segments[2])));
     return;
   }
 
