@@ -1,6 +1,7 @@
 import { randomUUID } from "node:crypto";
 import { appendFile, mkdir, readFile } from "node:fs/promises";
 import path from "node:path";
+import { assertNoSecret } from "./secrets.ts";
 
 /** 情景时间线：带时间戳的经历与状态变更，供时间推理与跨会话召回 */
 export interface EpisodeRecord {
@@ -74,6 +75,9 @@ export class EpisodeStore {
   private async appendUnlocked(botId: string, input: EpisodeInput): Promise<EpisodeRecord | null> {
     const body = clip(input.body, MAX_BODY_CHARS);
     if (!body) return null;
+    assertNoSecret(body, "episode body");
+    const topic = clip(input.topic ?? "", MAX_TOPIC_CHARS);
+    assertNoSecret(topic, "episode topic");
     const evidenceIds = normalizeEvidence(input.evidenceIds);
     if (evidenceIds.length === 0) return null;
 
@@ -84,7 +88,7 @@ export class EpisodeStore {
 
     const record: EpisodeRecord = {
       id: "ep-" + randomUUID(),
-      topic: clip(input.topic ?? "", MAX_TOPIC_CHARS),
+      topic,
       body,
       occurredAt: input.occurredAt,
       evidenceIds,

@@ -19,6 +19,7 @@ import { EpisodeStore } from "./episodes.ts";
 import { ConsolidationStore } from "./consolidation.ts";
 import { TaskStore } from "./tasks.ts";
 import { FactProposalStore } from "./fact-proposals.ts";
+import { CredentialVault } from "./vault.ts";
 
 const DEFAULT_PORT = 8787;
 
@@ -83,6 +84,7 @@ export async function startWebServer(options: WebServerOptions): Promise<Running
   const consolidation = new ConsolidationStore(registry.root);
   const tasks = new TaskStore(dataDir);
   const factProposals = new FactProposalStore(dataDir);
+  const vault = new CredentialVault(dataDir);
   const lock = new HostLock(dataDir);
   await lock.acquire();
 
@@ -103,6 +105,7 @@ export async function startWebServer(options: WebServerOptions): Promise<Running
       consolidation,
       tasks,
       factProposals,
+      vault,
       epoch: "epoch-" + Date.now(),
       logger: options.logger,
     });
@@ -317,6 +320,33 @@ async function routeApi(
       pairingUrls: info.urls.map((base) => base + "/auth?token=" + pairing.token),
       expiresAt: pairing.expiresAt,
     });
+    return;
+  }
+
+  if (url.pathname === "/api/vault") {
+    if (method === "POST") {
+      const body = await readJson(req);
+      sendJson(
+        res,
+        201,
+        await ctx.manager.vaultPut({
+          label: body.label,
+          secret: body.secret,
+          ownerBotId: body.ownerBotId,
+        }),
+      );
+      return;
+    }
+    if (method === "GET") {
+      sendJson(res, 200, await ctx.manager.vaultList());
+      return;
+    }
+    throw new HttpError(405, "METHOD_NOT_ALLOWED", "method not allowed");
+  }
+
+  if (segments[1] === "vault" && segments[2] && segments.length === 3) {
+    if (method !== "DELETE") throw new HttpError(405, "METHOD_NOT_ALLOWED", "method not allowed");
+    sendJson(res, 200, await ctx.manager.vaultRemove(decodeURIComponent(segments[2])));
     return;
   }
 

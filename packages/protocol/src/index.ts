@@ -296,6 +296,16 @@ export interface FactProposal {
   confidence: "high" | "medium" | "low";
 }
 
+/** 凭证保险库条目：只暴露引用与标签，永远不返回 secret 明文 */
+export interface VaultItemView {
+  id: string;
+  ref: string;
+  label: string;
+  ownerBotId?: string;
+  createdAt: string;
+  updatedAt: string;
+}
+
 export type FactProposalStatus = "pending" | "accepted" | "rejected";
 
 /** 待审核队列中的事实建议；接受后才会写入目标 Bot 的事实库 */

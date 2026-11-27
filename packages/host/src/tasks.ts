@@ -3,6 +3,7 @@ import { mkdir, readFile, readdir, rename, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { isValidFactKey } from "./facts.ts";
 import { keyInScope } from "./memory-scope.ts";
+import { assertNoSecret } from "./secrets.ts";
 import type {
   FactProposal,
   Material,
@@ -130,7 +131,7 @@ function text(value: unknown, label: string, max: number): string {
   if (trimmed.length > max) {
     fail("TASK_INVALID", label + " must be at most " + max + " characters");
   }
-  return trimmed;
+  return assertNoSecret(trimmed, label);
 }
 
 function optionalText(value: unknown, label: string, max: number): string | undefined {
@@ -141,7 +142,7 @@ function optionalText(value: unknown, label: string, max: number): string | unde
   if (trimmed.length > max) {
     fail("TASK_INVALID", label + " must be at most " + max + " characters");
   }
-  return trimmed;
+  return assertNoSecret(trimmed, label);
 }
 
 function textList(
@@ -165,7 +166,7 @@ function textList(
     if (item.length > maxItem) {
       fail("TASK_INVALID", label + " items must be at most " + maxItem + " characters");
     }
-    items.push(item);
+    items.push(assertNoSecret(item, label));
   }
   if (items.length > maxItems) {
     fail("TASK_INVALID", label + " must contain at most " + maxItems + " items");

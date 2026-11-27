@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, readdir, rm, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import type { CompletionRequest, Provider, ProviderEvent } from "@hl/ai";
@@ -958,6 +958,146 @@ test("tasks: specialist reads accepted shared facts within its scope", async () 
     assert.match(specialistSystem ?? "", /市医保/);
     assert.doesNotMatch(specialistSystem ?? "", /user\.calendar\.meeting/);
     assert.doesNotMatch(specialistSystem ?? "", /周三有周会/);
+  } finally {
+    await server?.close().catch(() => undefined);
+    await rm(workspace, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 });
+  }
+});
+
+test("tasks: specialist writes private notes but credentials are rejected", async () => {
+  const workspace = await mkdtemp(path.join(os.tmpdir(), "hl-task-ws-"));
+  const dataDir = path.join(workspace, "web");
+  const botsDir = path.join(dataDir, "bots-registry");
+  let server: RunningWebServer | null = null;
+  try {
+    await seedBots(botsDir);
+    const provider = new TaskProvider(
+      [
+        () => taskAssign({ goal: "整理就诊手顺" }),
+        () => [
+          { type: "text", delta: "已完成。" },
+          { type: "done", stopReason: "end" },
+        ],
+      ],
+      [
+        (request) => [
+          {
+            type: "tool_call",
+            call: {
+              id: "call_note_ok",
+              name: "note_write",
+              arguments: JSON.stringify({ name: "playbook.md", content: "先确认院区" }),
+            },
+          },
+          {
+            type: "tool_call",
+            call: {
+              id: "call_note_secret",
+              name: "note_write",
+              arguments: JSON.stringify({ name: "secret.md", content: "密码：hunter2" }),
+            },
+          },
+          {
+            type: "tool_call",
+            call: {
+              id: "call_note_report",
+              name: "task_report",
+              arguments: JSON.stringify({
+                taskId: extractTaskId(request),
+                status: "succeeded",
+                summary: "手顺已整理",
+              }),
+            },
+          },
+          { type: "done", stopReason: "tool_use" },
+        ],
+        () => [
+          { type: "text", delta: "手顺已整理。" },
+          { type: "done", stopReason: "end" },
+        ],
+      ],
+    );
+    server = await start(workspace, dataDir, provider);
+    const cookie = await authCookie(server);
+    const headers = { "Content-Type": "application/json", Cookie: cookie };
+
+    assert.equal((await startTurn(server, headers, "整理就诊手顺", "ct-note-1")).status, 202);
+    await waitForMainTurn(server, headers, 1);
+
+    assert.equal(
+      await readFile(path.join(botsDir, "health", "notes", "playbook.md"), "utf8"),
+      "先确认院区",
+    );
+    await assert.rejects(
+      () => readFile(path.join(botsDir, "health", "notes", "secret.md"), "utf8"),
+      /ENOENT/,
+      "secret note must not be written",
+    );
+
+    const healthTools = (await (
+      await fetch(server.url + "/api/bots/health/settings", { headers })
+    ).json()) as { availableTools: Array<{ name: string }> };
+    assert.ok(healthTools.availableTools.some((tool) => tool.name === "note_write"));
+    const mainTools = (await (
+      await fetch(server.url + "/api/bots/main/settings", { headers })
+    ).json()) as { availableTools: Array<{ name: string }> };
+    assert.equal(mainTools.availableTools.some((tool) => tool.name === "note_write"), false);
+  } finally {
+    await server?.close().catch(() => undefined);
+    await rm(workspace, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 });
+  }
+});
+
+test("vault: API stores references and never returns the secret", async () => {
+  const workspace = await mkdtemp(path.join(os.tmpdir(), "hl-task-ws-"));
+  const dataDir = path.join(workspace, "web");
+  let server: RunningWebServer | null = null;
+  try {
+    server = await start(workspace, dataDir, new TaskProvider([], []));
+    const cookie = await authCookie(server);
+    const headers = { "Content-Type": "application/json", Cookie: cookie };
+
+    const created = await fetch(server.url + "/api/vault", {
+      method: "POST",
+      headers,
+      body: JSON.stringify({
+        label: "医院账号",
+        secret: "hunter2",
+        ownerBotId: "health",
+      }),
+    });
+    assert.equal(created.status, 201);
+    const item = (await created.json()) as {
+      id: string;
+      ref: string;
+      label: string;
+      secret?: string;
+    };
+    assert.match(item.ref, /^vault:\/\//);
+    assert.equal(item.label, "医院账号");
+    assert.equal("secret" in item, false);
+
+    const listed = (await (
+      await fetch(server.url + "/api/vault", { headers })
+    ).json()) as { items: Array<{ ref: string }> };
+    assert.equal(listed.items.length, 1);
+    assert.equal(JSON.stringify(listed).includes("hunter2"), false);
+
+    const files = await readdir(path.join(dataDir, "vault", "items"));
+    for (const file of files) {
+      const raw = await readFile(path.join(dataDir, "vault", "items", file), "utf8");
+      assert.equal(raw.includes("hunter2"), false);
+    }
+
+    const removed = await fetch(server.url + "/api/vault/" + item.id, {
+      method: "DELETE",
+      headers,
+    });
+    assert.equal(removed.status, 200);
+    const empty = (await (
+      await fetch(server.url + "/api/vault", { headers })
+    ).json()) as { items: unknown[] };
+    assert.equal(empty.items.length, 0);
   } finally {
     await server?.close().catch(() => undefined);
     await rm(workspace, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 });

@@ -3,7 +3,7 @@
 一份可落地的个人助手编排方案：用户只面对一名主助手，主助手按完整任务简报把工作交给恰好一名专助手，专助手只向主助手回报，由主助手转告用户。方案对照 2023 至 2025 年多智能体论文，刻意避开自由群聊、交叉对话和角色塌陷。
 
 - 日期：2026-11-27，Asia/Shanghai
-- 状态：目标设计；Phase 0–2 已落地，Phase 3 的 `memoryScope` 与事实审核队列已落地；凭证保险库、私有笔记隔离与旧入口收敛仍待完成
+- 状态：目标设计；Phase 0–3 已落地（Phase 3 含 `memoryScope`、事实审核、共享事实、凭证保险库与私有笔记）；旧入口收敛在 Phase 5
 - 相关文档：[LONG_TERM_MEMORY.md](LONG_TERM_MEMORY.md)（记忆分层与召回）、[BOTS.md](BOTS.md)（Bot 生命周期）、[ORGANIZATION.md](ORGANIZATION.md)（角色与治理）、[INTERFACES.md](INTERFACES.md)（协议接口）
 
 > 本文是多智能体编排的权威目标方案。`BOTS.md`、`ORGANIZATION.md`、`ROADMAP.md` 中与本文冲突的旧描述以本文为准；多 main 联邦保留为内部能力，不作为默认产品形态。
@@ -487,7 +487,7 @@ interface TaskRecord {
 
 评测落位：C1（健康任务不误入日程助手）、C3（caveat 进入用户可见答复）、C4/C7（`needs_user` 续跑同一 taskId 并把选择交还用户）位于 `tests/e2e/tasks.test.ts`；C2/C8 的零直连与单一开口由 Phase 1 用例覆盖。
 
-### Phase 3 · 记忆与权限边界（`memoryScope` 与事实审核队列已落地 2026-11-27）
+### Phase 3 · 记忆与权限边界（已落地 2026-11-27）
 
 范围：
 
@@ -505,7 +505,13 @@ interface TaskRecord {
 
 事实审核队列：`factsToRemember` 过滤后写入 `<dataDir>/fact-proposals.jsonl`，按任务、提议者、key/value 幂等；`GET /api/fact-proposals` 查看待审，`POST /api/fact-proposals/:id/accept` 接受，`POST .../reject` 拒绝。接受默认写入主助手事实库；同键已有不同值时返回 `FACT_CONFLICT`，必须显式 `replace=true` 才覆盖，旧版保留为 superseded 审计。拒绝不写事实库。专助手任务注入时再合并主助手的共享事实，按 `memoryScope.readKeys` 过滤；同键时已审核的共享事实覆盖专助手私有事实。
 
-尚未完成：凭证保险库、专助手私有笔记目录隔离。C9 的读写越界与审核队列已有单测与 e2e 覆盖；C10 待在凭证层落地后补。
+凭证保险库：secret 以 AES-256-GCM 加密存放在 `<dataDir>/vault`，API 只返回 `vault://<id>` 引用与标签，没有读取明文的 HTTP 接口；`vault.resolve` 仅供未来工具在执行边界内使用。
+
+私有笔记：专助手通过 `note_write` / `note_read` / `note_list` 读写 `bots/<id>/notes`，主助手没有这些工具，文件工具也未授权该目录；笔记内容同样拒绝明文凭证。
+
+凭证边界：任务简报/结果、事实、情景、事实建议与私有笔记在写入前统一做 secret 检测（密码、验证码、卡号、API key、证件号等），命中即拒绝并提示改用 `vault://` 引用。C9/C10 均有单测与 e2e 覆盖。
+
+尚未完成：把 `vault://` 引用解析接入具体外部工具（当前只完成存储、引用与禁止明文落库）。
 
 ### Phase 4 · 专助手生命周期与 UI
 

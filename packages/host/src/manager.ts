@@ -28,6 +28,7 @@ import type {
   TaskStatus,
   TaskView,
   TurnView,
+  VaultItemView,
   WebMeta,
 } from "@hl/protocol";
 import { messagesChars, planCompaction, summarizeHistory } from "./compact.ts";
@@ -68,6 +69,9 @@ import {
 } from "./tasks.ts";
 import { filterFactsByScope, keyInScope, mergeSharedFacts } from "./memory-scope.ts";
 import { FactProposalStore, type FactProposalRecord } from "./fact-proposals.ts";
+import { PrivateNotesStore } from "./notes.ts";
+import { CredentialVault } from "./vault.ts";
+import { SecretDetectedError } from "./secrets.ts";
 
 const MAX_RING = 2000;
 const MAX_INPUT = 32_000;
@@ -116,6 +120,7 @@ interface ManagerOptions {
   consolidation: ConsolidationStore;
   tasks: TaskStore;
   factProposals: FactProposalStore;
+  vault: CredentialVault;
   epoch: string;
   logger?: (event: Record<string, unknown>) => void;
 }
@@ -158,6 +163,8 @@ export class BotManager {
   private readonly consolidation: ConsolidationStore;
   private readonly tasks: TaskStore;
   private readonly factProposals: FactProposalStore;
+  private readonly vault: CredentialVault;
+  private readonly notes: PrivateNotesStore;
   private readonly epoch: string;
   private readonly logger?: (event: Record<string, unknown>) => void;
   private readonly states = new Map<string, ConversationState>();
@@ -207,6 +214,8 @@ export class BotManager {
     this.consolidation = options.consolidation;
     this.tasks = options.tasks;
     this.factProposals = options.factProposals;
+    this.vault = options.vault;
+    this.notes = new PrivateNotesStore(this.registry.root);
     this.epoch = options.epoch;
     this.logger = options.logger;
     this.models = [
@@ -663,6 +672,7 @@ export class BotManager {
             : undefined;
         }),
         ...this.buildSpecialistTaskTools(botId),
+        ...this.buildNoteTools(botId),
       ];
     }
     const tools = this.buildBotTools(botId);
@@ -1231,6 +1241,79 @@ export class BotManager {
         },
       };
     }
+  }
+
+  /** 专助手私有笔记工具：只能读写自己的 notes 目录，拒绝明文凭证 */
+  private buildNoteTools(botId: string): Tool[] {
+    const ok = (content: string): ToolResult => ({ ok: true, content });
+    const toolError = (code: string, message: string): ToolResult => ({
+      ok: false,
+      content: message,
+      error: { code, message, retryable: false },
+    });
+    return [
+      {
+        name: "note_write",
+        description:
+          "Write a private note for this specialist only. Notes are isolated from the user and other bots; " +
+          "never store passwords, OTP codes, card numbers or other credentials.",
+        risk: "write",
+        idempotent: true,
+        inputSchema: {
+          type: "object",
+          properties: {
+            name: { type: "string", description: "file name, letters/digits/._-" },
+            content: { type: "string" },
+          },
+          required: ["name", "content"],
+          additionalProperties: false,
+        },
+        run: async (raw) => {
+          const input = raw as { name?: unknown; content?: unknown };
+          if (typeof input.name !== "string" || typeof input.content !== "string") {
+            return toolError("INVALID_ARGS", "name and content are required");
+          }
+          try {
+            const note = await this.notes.write(botId, input.name, input.content);
+            return ok(JSON.stringify(note));
+          } catch (error) {
+            return toolError(
+              error instanceof SecretDetectedError ? "SECRET_DETECTED" : "NOTE_WRITE_FAILED",
+              error instanceof Error ? error.message : String(error),
+            );
+          }
+        },
+      },
+      {
+        name: "note_read",
+        description: "Read one of this specialist's private notes by file name.",
+        risk: "read",
+        idempotent: true,
+        inputSchema: {
+          type: "object",
+          properties: { name: { type: "string" } },
+          required: ["name"],
+          additionalProperties: false,
+        },
+        run: async (raw) => {
+          const input = raw as { name?: unknown };
+          if (typeof input.name !== "string") {
+            return toolError("INVALID_ARGS", "name is required");
+          }
+          const content = await this.notes.read(botId, input.name);
+          if (content === null) return toolError("NOTE_NOT_FOUND", "note not found");
+          return ok(content);
+        },
+      },
+      {
+        name: "note_list",
+        description: "List this specialist's private notes.",
+        risk: "read",
+        idempotent: true,
+        inputSchema: { type: "object", properties: {}, additionalProperties: false },
+        run: async () => ok(JSON.stringify(await this.notes.list(botId), null, 2)),
+      },
+    ];
   }
 
   /** 专助手工具：只允许给当前 Turn 绑定的任务写入 TaskResult */
@@ -1841,6 +1924,7 @@ export class BotManager {
         ? [
             createHistorySearchTool(botId, this.store, this.episodes),
             ...this.buildSpecialistTaskTools(botId),
+            ...this.buildNoteTools(botId),
           ]
         : [
             ...(botId === DEFAULT_BOT_ID
@@ -2153,6 +2237,39 @@ export class BotManager {
     return this.botSettingsView(botId);
   }
 
+  async vaultPut(input: {
+    label?: unknown;
+    secret?: unknown;
+    ownerBotId?: unknown;
+  }): Promise<VaultItemView> {
+    try {
+      return await this.vault.put({
+        label: typeof input.label === "string" ? input.label : "",
+        secret: typeof input.secret === "string" ? input.secret : "",
+        ownerBotId:
+          typeof input.ownerBotId === "string" && input.ownerBotId.trim()
+            ? input.ownerBotId.trim()
+            : undefined,
+      });
+    } catch (error) {
+      throw new HttpError(
+        422,
+        "VAULT_INVALID",
+        error instanceof Error ? error.message : String(error),
+      );
+    }
+  }
+
+  async vaultList(): Promise<{ items: VaultItemView[] }> {
+    return { items: await this.vault.list() };
+  }
+
+  async vaultRemove(id: string): Promise<{ removed: true }> {
+    const removed = await this.vault.remove(id);
+    if (!removed) throw new HttpError(404, "VAULT_NOT_FOUND", "vault item not found");
+    return { removed: true };
+  }
+
   private proposalView(record: FactProposalRecord): FactProposalView {
     const view: FactProposalView = { ...record };
     delete (view as { schemaVersion?: number }).schemaVersion;
@@ -2208,14 +2325,22 @@ export class BotManager {
         "existing fact " + conflict.id + " has a different value; retry with replace=true",
       );
     }
-    const recorded = await this.facts.record(proposal.targetBotId, {
-      key: proposal.key,
-      body: proposal.value,
-      volatility: "persistent",
-      source: "inferred",
-      evidenceIds: [proposal.taskId, proposal.id],
-      observedAt: proposal.createdAt,
-    });
+    let recorded: Awaited<ReturnType<FactStore["record"]>>;
+    try {
+      recorded = await this.facts.record(proposal.targetBotId, {
+        key: proposal.key,
+        body: proposal.value,
+        volatility: "persistent",
+        source: "inferred",
+        evidenceIds: [proposal.taskId, proposal.id],
+        observedAt: proposal.createdAt,
+      });
+    } catch (error) {
+      if (error instanceof SecretDetectedError) {
+        throw new HttpError(422, "SECRET_DETECTED", error.message);
+      }
+      throw error;
+    }
     const updated = await this.factProposals.accept(id, {
       factId: recorded.fact.id,
       note:
@@ -3215,6 +3340,9 @@ export class BotManager {
       }
       this.broadcastHost({ type: "task.changed", id: taskId, action: "result" });
     } catch (error) {
+      if (error instanceof SecretDetectedError) {
+        await this.tasks.interrupt(taskId, "SECRET_DETECTED").catch(() => undefined);
+      }
       this.logger?.({
         event: "web.task.complete.error",
         botId: state.record.botId,

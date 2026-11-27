@@ -6,6 +6,7 @@ import type {
   FactProposalView,
 } from "@hl/protocol";
 import { isValidFactKey } from "./facts.ts";
+import { assertNoSecret } from "./secrets.ts";
 
 const SAFE_ID = /^[A-Za-z0-9._:-]+$/;
 const MAX_TEXT = 1_000;
@@ -92,8 +93,8 @@ export class FactProposalStore {
       proposerId: safeId(input.proposerId, "proposerId"),
       targetBotId: safeId(input.targetBotId, "targetBotId"),
       key: text(input.key, "key", MAX_KEY),
-      value: text(input.value, "value", MAX_TEXT),
-      evidence: text(input.evidence, "evidence", MAX_TEXT),
+      value: assertNoSecret(text(input.value, "value", MAX_TEXT), "value"),
+      evidence: assertNoSecret(text(input.evidence, "evidence", MAX_TEXT), "evidence"),
       confidence:
         input.confidence === "high" ||
         input.confidence === "medium" ||

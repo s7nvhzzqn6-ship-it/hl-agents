@@ -1,6 +1,7 @@
 import { randomUUID } from "node:crypto";
 import { appendFile, mkdir, readFile } from "node:fs/promises";
 import path from "node:path";
+import { assertNoSecret } from "./secrets.ts";
 
 export type MemoryStatus = "active" | "superseded";
 export type Volatility = "persistent" | "evolving";
@@ -222,6 +223,7 @@ export class FactStore {
     if (!isValidFactKey(key)) throw new Error("invalid fact key: " + key);
     const body = clip(input.body, MAX_BODY_CHARS);
     if (!body) throw new Error("fact body is empty");
+    assertNoSecret(body, "fact body");
     const evidenceIds = normalizeEvidence(input.evidenceIds);
     if (evidenceIds.length === 0) throw new Error("fact requires an evidence id");
 
