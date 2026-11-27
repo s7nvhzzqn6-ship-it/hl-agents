@@ -1313,7 +1313,7 @@ function GlobalSettingsDialog({
   const [view, setView] = useState<SettingsView | null>(null);
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  const [section, setSection] = useState<"models" | "general" | "remote" | "about">("models");
+  const [section, setSection] = useState<"models" | "general" | "remote" | "about">("general");
 
   // 模型编辑草稿
   const [editingName, setEditingName] = useState<string | null>(null);
@@ -1462,8 +1462,8 @@ function GlobalSettingsDialog({
   }
 
   const navItems: Array<{ key: "models" | "general" | "remote" | "about"; label: string }> = [
-    { key: "models", label: "模型" },
     { key: "general", label: "通用" },
+    { key: "models", label: "模型" },
     { key: "remote", label: "远程连接" },
     { key: "about", label: "关于" },
   ];
