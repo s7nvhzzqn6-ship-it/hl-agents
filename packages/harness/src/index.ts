@@ -6,10 +6,12 @@ export type { McpReconnectOptions, McpServerConfig, McpToolInfo, McpVaultRef } f
 export type { Harness, HarnessOptions } from "./app/index.ts";
 export {
   createBashTool,
+  createBrowserTool,
   createEditTool,
   createHttpTool,
   createReadTool,
   createWriteTool,
+  extractReadableText,
 } from "./tools/index.ts";
 export { fail, InputError, PathFailure } from "./tools/index.ts";
 export type {

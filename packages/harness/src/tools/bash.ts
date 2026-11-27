@@ -35,7 +35,7 @@ export interface VaultBinding {
 }
 
 export interface VaultRequestContext {
-  purpose: "bash" | "http" | "mcp";
+  purpose: "bash" | "http" | "browser" | "mcp";
   target: string;
 }
 

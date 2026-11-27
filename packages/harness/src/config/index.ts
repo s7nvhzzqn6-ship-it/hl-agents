@@ -6,10 +6,17 @@ import { parse } from "yaml";
 
 export interface McpServerConfig {
   name: string;
-  command: string;
-  args: string[];
+  /** stdio：本地子进程；http：Streamable HTTP 远端；缺省 stdio */
+  transport?: "stdio" | "http";
+  /** stdio 可执行命令 */
+  command?: string;
+  args?: string[];
   env?: Record<string, string>;
   cwd?: string;
+  /** http：MCP endpoint URL */
+  url?: string;
+  /** http：附加请求头；不要放明文密钥，密钥走 vault 引用 */
+  headers?: Record<string, string>;
   timeoutMs?: number;
   allowTools?: string[];
   denyTools?: string[];
@@ -165,11 +172,10 @@ function parseMcp(value: unknown): { servers: McpServerConfig[] } | undefined {
       throw new ConfigError("invalid mcp server name: " + name);
     }
     if (!isRecord(entry)) throw new ConfigError("mcp server must be a mapping: " + name);
-    if (stringValue(entry.transport) && stringValue(entry.transport) !== "stdio") {
-      throw new ConfigError("unsupported mcp transport for " + name + ": " + entry.transport);
+    const transport = stringValue(entry.transport) ?? "stdio";
+    if (transport !== "stdio" && transport !== "http") {
+      throw new ConfigError("unsupported mcp transport for " + name + ": " + transport);
     }
-    const command = stringValue(entry.command);
-    if (!command) throw new ConfigError("mcp server command is required: " + name);
     const args = Array.isArray(entry.args)
       ? entry.args.filter((item): item is string => typeof item === "string")
       : [];
@@ -180,6 +186,33 @@ function parseMcp(value: unknown): { servers: McpServerConfig[] } | undefined {
           ),
         )
       : undefined;
+    const headers = isRecord(entry.headers)
+      ? Object.fromEntries(
+          Object.entries(entry.headers).filter(
+            (pair): pair is [string, string] => typeof pair[1] === "string",
+          ),
+        )
+      : undefined;
+    const url = stringValue(entry.url);
+    if (transport === "stdio") {
+      if (!stringValue(entry.command)) {
+        throw new ConfigError("mcp server command is required: " + name);
+      }
+      if (url) throw new ConfigError("stdio mcp server must not set url: " + name);
+    } else {
+      if (!url) throw new ConfigError("http mcp server requires url: " + name);
+      try {
+        const parsed = new URL(url);
+        if (parsed.protocol !== "http:" && parsed.protocol !== "https:") {
+          throw new Error("protocol");
+        }
+      } catch {
+        throw new ConfigError("mcp server url must be a valid http(s) URL: " + name);
+      }
+      if (stringValue(entry.command)) {
+        throw new ConfigError("http mcp server must not set command: " + name);
+      }
+    }
     const allowTools = Array.isArray(entry.allow_tools)
       ? entry.allow_tools.filter((item): item is string => typeof item === "string")
       : undefined;
@@ -188,10 +221,14 @@ function parseMcp(value: unknown): { servers: McpServerConfig[] } | undefined {
       : undefined;
     servers.push({
       name,
-      command,
-      args,
+      transport,
+      ...(transport === "stdio"
+        ? { command: stringValue(entry.command)!, args }
+        : {}),
       ...(env ? { env } : {}),
       ...(stringValue(entry.cwd) ? { cwd: stringValue(entry.cwd)! } : {}),
+      ...(transport === "http" && url ? { url } : {}),
+      ...(headers ? { headers } : {}),
       ...(numberValue(entry.timeout_ms) ? { timeoutMs: numberValue(entry.timeout_ms)! } : {}),
       ...(allowTools ? { allowTools } : {}),
       ...(denyTools ? { denyTools } : {}),

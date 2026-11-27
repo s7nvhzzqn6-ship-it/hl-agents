@@ -4,7 +4,7 @@
 
 ## 现状
 
-**Phase 0 · M0 已跑通；Web W1 纵切已跑通；多智能体 Phase 0/1 已落地。** 技术栈 TypeScript（Node 22+），首个模型 DeepSeek。`hl` 可启动，能通过 read / write / edit / bash 完成文件任务；终端是全屏自绘界面：会话滚动区、滚轮/键盘回看、点击折叠行、Claude Code 风格输入框、流式 markdown、语法高亮与状态行。Web 端提供 `hl-web`：HttpOnly cookie 认证、Bot 会话、流式 SSE、工具卡与刷新恢复。主助手已可通过 `task_assign` / `task_report` 把任务交给专助手并把结果转告用户；`needs_user` 后可用 `task_resume` 续跑，未结案补充用 `task_followup`，换领域用 `task_switch` 并记录 `followUpOf`；任务记录落在 `~/.hl/web/tasks/`。专助手任务的事实注入与历史检索按 `memoryScope` 过滤，越界事实提案会被丢弃；`factsToRemember` 进入待审核队列，接受后写入主助手事实库，并在后续专助手任务中按 scope 合并读取（共享事实覆盖同键私有值），拒绝则不落库。凭证只以 `vault://` 引用进入任务与记忆，保险库密文落盘且 API 不返回明文；`bash`、`http_request` 与 MCP 工具支持 `vaultRefs`，在子进程环境变量或请求头中注入 secret，并按 Bot/任务权限校验、对输出与响应体脱敏；HTTP 默认阻断回环与私有地址。专助手私有笔记有独立目录与专用工具，写入前拒绝密码、验证码等 secret。128 个测试通过（CLI / TUI / Web HTTP，含附件全链路、模型切换与任务闭环）。
+**Phase 0 · M0 已跑通；Web W1 纵切已跑通；多智能体 Phase 0/1 已落地。** 技术栈 TypeScript（Node 22+），首个模型 DeepSeek。`hl` 可启动，能通过 read / write / edit / bash 完成文件任务；终端是全屏自绘界面：会话滚动区、滚轮/键盘回看、点击折叠行、Claude Code 风格输入框、流式 markdown、语法高亮与状态行。Web 端提供 `hl-web`：HttpOnly cookie 认证、Bot 会话、流式 SSE、工具卡与刷新恢复。主助手已可通过 `task_assign` / `task_report` 把任务交给专助手并把结果转告用户；`needs_user` 后可用 `task_resume` 续跑，未结案补充用 `task_followup`，换领域用 `task_switch` 并记录 `followUpOf`；任务记录落在 `~/.hl/web/tasks/`。专助手任务的事实注入与历史检索按 `memoryScope` 过滤，越界事实提案会被丢弃；`factsToRemember` 进入待审核队列，接受后写入主助手事实库，并在后续专助手任务中按 scope 合并读取（共享事实覆盖同键私有值），拒绝则不落库。凭证只以 `vault://` 引用进入任务与记忆，保险库密文落盘且 API 不返回明文；`bash`、`http_request`、`browser` 与 MCP 工具支持 `vaultRefs`，保险库条目可按目标域 allowlist 限权，在子进程环境变量或请求头中注入 secret，并按 Bot/任务权限校验、对输出与响应体脱敏；HTTP 默认阻断回环与私有地址。专助手私有笔记有独立目录与专用工具，写入前拒绝密码、验证码等 secret。140 个测试通过（CLI / TUI / Web HTTP，含附件全链路、模型切换与任务闭环）。
 
 ## 全局使用（像 pi 一样）
 

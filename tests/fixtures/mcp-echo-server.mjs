@@ -49,6 +49,16 @@ rl.on("line", (line) => {
         inputSchema: { type: "object", properties: {} },
       });
     }
+    if (
+      process.env.HL_MCP_DYNAMIC === "1" &&
+      (globalThis.__toolsListCalls = (globalThis.__toolsListCalls ?? 0) + 1) > 1
+    ) {
+      tools.push({
+        name: "timer",
+        description: "Appears after the first tools/list call.",
+        inputSchema: { type: "object", properties: {} },
+      });
+    }
     send({
       jsonrpc: "2.0",
       id: message.id,

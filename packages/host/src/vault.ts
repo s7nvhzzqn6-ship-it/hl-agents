@@ -5,6 +5,42 @@ import type { VaultItemView } from "@hl/protocol";
 import { assertNoSecret } from "./secrets.ts";
 
 const SAFE_ID = /^cred-[A-Za-z0-9-]+$/;
+const HOST_PATTERN = /^(\*\.)?[a-z0-9]([a-z0-9-]*[a-z0-9])?(\.[a-z0-9]([a-z0-9-]*[a-z0-9])?)+$/;
+const MAX_ALLOWED_HOSTS = 20;
+const MAX_HOST_LENGTH = 253;
+
+/** 归一化 allowlist：小写、去重、限制数量；非法条目直接拒绝 */
+export function normalizeAllowedHosts(value: unknown): string[] {
+  if (value === undefined || value === null) return [];
+  if (!Array.isArray(value)) throw new Error("allowedHosts must be an array");
+  if (value.length > MAX_ALLOWED_HOSTS) {
+    throw new Error("allowedHosts supports at most " + MAX_ALLOWED_HOSTS + " entries");
+  }
+  const hosts: string[] = [];
+  for (const raw of value) {
+    if (typeof raw !== "string") throw new Error("allowedHosts entries must be strings");
+    const host = raw.trim().toLowerCase();
+    if (!host || !HOST_PATTERN.test(host) || host.length > MAX_HOST_LENGTH) {
+      throw new Error("allowedHosts entry is not a hostname or *.suffix pattern: " + raw);
+    }
+    if (!hosts.includes(host)) hosts.push(host);
+  }
+  return hosts;
+}
+
+/** 目标主机是否命中 allowlist：精确相等或通配后缀 */
+export function hostAllowed(
+  host: string,
+  allowedHosts: readonly string[],
+): boolean {
+  if (allowedHosts.length === 0) return true;
+  const target = host.toLowerCase().replace(/^\[|\]$/g, "");
+  return allowedHosts.some((pattern) =>
+    pattern.startsWith("*.")
+      ? target.endsWith(pattern.slice(1)) && target.length > pattern.length
+      : target === pattern,
+  );
+}
 const MAX_LABEL = 200;
 const MAX_SECRET = 4_096;
 
@@ -30,6 +66,7 @@ export class CredentialVault {
     label: string;
     secret: string;
     ownerBotId?: string;
+    allowedHosts?: string[];
   }): Promise<VaultItemView> {
     const label = typeof input.label === "string" ? input.label.trim() : "";
     if (!label || label.length > MAX_LABEL) {
@@ -46,6 +83,7 @@ export class CredentialVault {
       typeof input.ownerBotId === "string" && input.ownerBotId.trim()
         ? input.ownerBotId.trim()
         : undefined;
+    const allowedHosts = normalizeAllowedHosts(input.allowedHosts);
     const id = "cred-" + randomUUID();
     const ref = "vault://" + id;
     const now = new Date().toISOString();
@@ -62,6 +100,7 @@ export class CredentialVault {
       ref,
       label,
       ...(ownerBotId ? { ownerBotId } : {}),
+      ...(allowedHosts.length ? { allowedHosts } : {}),
       createdAt: now,
       updatedAt: now,
       iv: iv.toString("base64"),
@@ -148,6 +187,7 @@ export class CredentialVault {
       ref: item.ref,
       label: item.label,
       ...(item.ownerBotId ? { ownerBotId: item.ownerBotId } : {}),
+      ...(item.allowedHosts?.length ? { allowedHosts: item.allowedHosts } : {}),
       createdAt: item.createdAt,
       updatedAt: item.updatedAt,
     };
@@ -163,7 +203,10 @@ export class CredentialVault {
       typeof item.tag === "string" &&
       typeof item.ciphertext === "string" &&
       typeof item.createdAt === "string" &&
-      typeof item.updatedAt === "string"
+      typeof item.updatedAt === "string" &&
+      (item.allowedHosts === undefined ||
+        (Array.isArray(item.allowedHosts) &&
+          item.allowedHosts.every((host) => HOST_PATTERN.test(host))))
     );
   }
 

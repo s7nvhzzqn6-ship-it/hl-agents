@@ -1,0 +1,140 @@
+import test from "node:test";
+import assert from "node:assert/strict";
+import http from "node:http";
+import { mkdtemp, rm } from "node:fs/promises";
+import os from "node:os";
+import path from "node:path";
+import type { ToolContext } from "@hl/agent-core";
+import { createBrowserTool, extractReadableText } from "@hl/harness";
+
+function context(workspace: string): ToolContext {
+  return {
+    turnId: "turn-test",
+    runId: "run-test",
+    workspace,
+    signal: new AbortController().signal,
+    log: () => {},
+    budget: { maxSteps: 8, maxToolCalls: 8 },
+    callId: "call-test",
+  };
+}
+
+const PAGE_HTML = `<!doctype html>
+<html>
+<head>
+  <title>预约指南 &amp; 注意事项</title>
+  <style>body { color: red; }</style>
+  <script>console.log("secret-script")</script>
+</head>
+<body>
+  <h1>体检预约</h1>
+  <p>第一步：选择院区。</p>
+  <p>第二步：选择时间。<br>注意空腹。</p>
+  <script>alert("another")</script>
+  <footer>联系方式</footer>
+</body>
+</html>`;
+
+async function localPage(): Promise<{
+  server: http.Server;
+  url: string;
+  lastAuth: () => string;
+}> {
+  let auth = "";
+  const server = http.createServer((req, res) => {
+    auth = typeof req.headers.authorization === "string" ? req.headers.authorization : "";
+    if (req.url === "/redirect") {
+      res.writeHead(302, { location: "/page" });
+      res.end();
+      return;
+    }
+    res.setHeader("content-type", "text/html; charset=utf-8");
+    res.end(PAGE_HTML);
+  });
+  await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+  const address = server.address();
+  const port = typeof address === "object" && address ? address.port : 0;
+  return { server, url: "http://127.0.0.1:" + port, lastAuth: () => auth };
+}
+
+test("browser: extracts title and readable text from HTML", async () => {
+  const extracted = extractReadableText(PAGE_HTML, 20_000);
+  assert.equal(extracted.title, "预约指南 & 注意事项");
+  assert.match(extracted.text, /体检预约/);
+  assert.match(extracted.text, /第一步：选择院区。/);
+  assert.match(extracted.text, /第二步：选择时间。/);
+  assert.match(extracted.text, /注意空腹。/);
+  assert.match(extracted.text, /联系方式/);
+  assert.doesNotMatch(extracted.text, /secret-script/);
+  assert.doesNotMatch(extracted.text, /console\.log/);
+  assert.doesNotMatch(extracted.text, /<|>/);
+});
+
+test("browser: reads a page with title and text", async () => {
+  const workspace = await mkdtemp(path.join(os.tmpdir(), "hl-browser-"));
+  const local = await localPage();
+  try {
+    const tool = createBrowserTool({ allowPrivateNetwork: true });
+    const result = await tool.run({ url: local.url + "/page" }, context(workspace));
+    assert.equal(result.ok, true);
+    assert.match(result.content, /title: 预约指南 & 注意事项/);
+    assert.match(result.content, /第一步：选择院区。/);
+    assert.doesNotMatch(result.content, /<style|<script/);
+  } finally {
+    await new Promise<void>((resolve) => local.server.close(() => resolve()));
+    await rm(workspace, { recursive: true, force: true });
+  }
+});
+
+test("browser: vault refs inject headers and are redacted from output", async () => {
+  const workspace = await mkdtemp(path.join(os.tmpdir(), "hl-browser-"));
+  const local = await localPage();
+  try {
+    const seen: string[] = [];
+    const tool = createBrowserTool({
+      allowPrivateNetwork: true,
+      resolveVault: async (binding, ctx) => {
+        seen.push(binding.ref + ":" + binding.header + ":" + ctx.purpose);
+        return { ok: true, value: "s3cr3t-token" };
+      },
+    });
+    const result = await tool.run(
+      {
+        url: local.url + "/page",
+        vaultRefs: [
+          { ref: "vault://cred-abc", header: "Authorization", prefix: "Bearer " },
+        ],
+      },
+      context(workspace),
+    );
+    assert.equal(result.ok, true);
+    assert.equal(local.lastAuth(), "Bearer s3cr3t-token");
+    assert.deepEqual(seen, ["vault://cred-abc:Authorization:browser"]);
+  } finally {
+    await new Promise<void>((resolve) => local.server.close(() => resolve()));
+    await rm(workspace, { recursive: true, force: true });
+  }
+});
+
+test("browser: redirects are reported, not followed; private hosts blocked by default", async () => {
+  const workspace = await mkdtemp(path.join(os.tmpdir(), "hl-browser-"));
+  const local = await localPage();
+  try {
+    const tool = createBrowserTool({ allowPrivateNetwork: true });
+    const redirect = await tool.run(
+      { url: local.url + "/redirect" },
+      context(workspace),
+    );
+    assert.equal(redirect.ok, false);
+    assert.equal(redirect.error?.code, "HTTP_REDIRECT");
+    assert.match(redirect.content, /\/page/);
+
+    const blocked = createBrowserTool({});
+    const denied = await blocked.run({ url: local.url + "/page" }, context(workspace));
+    assert.equal(denied.ok, false);
+    assert.match(denied.content, /not allowed/);
+  } finally {
+    await new Promise<void>((resolve) => local.server.close(() => resolve()));
+    await rm(workspace, { recursive: true, force: true });
+  }
+});

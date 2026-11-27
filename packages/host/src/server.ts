@@ -333,6 +333,7 @@ async function routeApi(
           label: body.label,
           secret: body.secret,
           ownerBotId: body.ownerBotId,
+          allowedHosts: body.allowedHosts,
         }),
       );
       return;

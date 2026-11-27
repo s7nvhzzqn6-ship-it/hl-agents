@@ -34,9 +34,13 @@ export interface McpManagerOptions {
     binding: VaultBinding,
     context: VaultRequestContext,
   ) => Promise<VaultResolveResult>;
-  /** server 进程意外退出后的自动重连策略 */
+  /** server 进程意外退出后的自动重连策略（仅 stdio） */
   reconnect?: Partial<McpReconnectOptions>;
+  /** 周期性 tools/list 刷新间隔；默认 10 分钟，0 关闭 */
+  refreshIntervalMs?: number;
 }
+
+const DEFAULT_REFRESH_MS = 10 * 60_000;
 
 class McpError extends Error {
   readonly code: string;
@@ -70,6 +74,61 @@ interface PendingRequest {
   timer: NodeJS.Timeout;
 }
 
+/** stdio 与 http 连接的公共接口；Manager 与工具包装只依赖这一层 */
+interface McpTransport {
+  readonly config: McpServerConfig;
+  /** 重连成功并拿到新工具列表后的回调；Manager 用它刷新缓存 */
+  onToolsChanged?: (tools: McpToolInfo[]) => void;
+  toolName(tool: string): string;
+  allowsTool(tool: string): boolean;
+  listTools(): Promise<McpToolInfo[]>;
+  callTimeout(): number;
+  callTool(
+    tool: string,
+    args: Record<string, unknown>,
+    timeoutMs: number,
+    signal: AbortSignal,
+  ): Promise<Record<string, unknown>>;
+  /** 连接当前是否可用；http 无状态恒为 true，stdio 看子进程 */
+  isConnected(): boolean;
+  close(): Promise<void>;
+}
+
+function allowlisted(config: McpServerConfig, tool: string): boolean {
+  if (config.denyTools?.includes(tool)) return false;
+  if (config.allowTools && !config.allowTools.includes(tool)) return false;
+  return true;
+}
+
+function parseToolInfos(
+  config: McpServerConfig,
+  result: Record<string, unknown>,
+): McpToolInfo[] {
+  const tools = result.tools;
+  if (!Array.isArray(tools)) return [];
+  const infos: McpToolInfo[] = [];
+  for (const raw of tools) {
+    if (!raw || typeof raw !== "object") continue;
+    const tool = raw as Record<string, unknown>;
+    const name = typeof tool.name === "string" ? tool.name : "";
+    if (!name || !allowlisted(config, name)) continue;
+    const annotations =
+      tool.annotations && typeof tool.annotations === "object"
+        ? (tool.annotations as Record<string, unknown>)
+        : undefined;
+    infos.push({
+      name,
+      description: typeof tool.description === "string" ? tool.description : undefined,
+      inputSchema:
+        tool.inputSchema && typeof tool.inputSchema === "object"
+          ? (tool.inputSchema as Record<string, unknown>)
+          : undefined,
+      destructive: annotations?.destructiveHint === true,
+    });
+  }
+  return infos;
+}
+
 export interface McpReconnectOptions {
   /** 首次重连等待；此后按 2^n 指数退避 */
   baseDelayMs: number;
@@ -98,7 +157,7 @@ class McpConnection {
   private connecting: Promise<void> | null = null;
   private reconnectTimer: NodeJS.Timeout | null = null;
   private reconnectAttempts = 0;
-  private readonly config: McpServerConfig;
+  readonly config: McpServerConfig;
   private readonly logger?: (event: Record<string, unknown>) => void;
   private readonly reconnect: McpReconnectOptions;
 
@@ -120,38 +179,16 @@ class McpConnection {
   }
 
   allowsTool(tool: string): boolean {
-    const allow = this.config.allowTools;
-    const deny = this.config.denyTools;
-    if (deny?.includes(tool)) return false;
-    if (allow && !allow.includes(tool)) return false;
-    return true;
+    return allowlisted(this.config, tool);
+  }
+
+  isConnected(): boolean {
+    return this.connected && this.child !== null;
   }
 
   async listTools(): Promise<McpToolInfo[]> {
     const result = await this.request("tools/list", {}, this.timeout());
-    const tools = result.tools;
-    if (!Array.isArray(tools)) return [];
-    const infos: McpToolInfo[] = [];
-    for (const raw of tools) {
-      if (!raw || typeof raw !== "object") continue;
-      const tool = raw as Record<string, unknown>;
-      const name = typeof tool.name === "string" ? tool.name : "";
-      if (!name || !this.allowsTool(name)) continue;
-      const annotations =
-        tool.annotations && typeof tool.annotations === "object"
-          ? (tool.annotations as Record<string, unknown>)
-          : undefined;
-      infos.push({
-        name,
-        description: typeof tool.description === "string" ? tool.description : undefined,
-        inputSchema:
-          tool.inputSchema && typeof tool.inputSchema === "object"
-            ? (tool.inputSchema as Record<string, unknown>)
-            : undefined,
-        destructive: annotations?.destructiveHint === true,
-      });
-    }
-    return infos;
+    return parseToolInfos(this.config, result);
   }
 
   callTimeout(): number {
@@ -236,7 +273,7 @@ class McpConnection {
     for (const [key, value] of Object.entries(this.config.env ?? {})) {
       env[key] = value;
     }
-    const child = spawn(this.config.command, this.config.args, {
+    const child = spawn(this.config.command!, this.config.args ?? [], {
       cwd: this.config.cwd,
       env,
       stdio: ["pipe", "pipe", "pipe"],
@@ -440,6 +477,242 @@ class McpConnection {
   }
 }
 
+/** Streamable HTTP 连接：JSON-RPC over POST，接受 JSON 或 SSE 响应，Mcp-Session-Id 保持会话 */
+class McpHttpConnection implements McpTransport {
+  onToolsChanged?: (tools: McpToolInfo[]) => void;
+  private sessionId: string | null = null;
+  private nextId = 1;
+  readonly config: McpServerConfig;
+  private readonly logger?: (event: Record<string, unknown>) => void;
+
+  constructor(
+    config: McpServerConfig,
+    logger?: (event: Record<string, unknown>) => void,
+  ) {
+    this.config = config;
+    this.logger = logger;
+  }
+
+  get url(): string {
+    return this.config.url!;
+  }
+
+  toolName(tool: string): string {
+    return `mcp.${this.config.name}.${tool}`;
+  }
+
+  allowsTool(tool: string): boolean {
+    return allowlisted(this.config, tool);
+  }
+
+  isConnected(): boolean {
+    return true;
+  }
+
+  callTimeout(): number {
+    return this.timeout();
+  }
+
+  async listTools(): Promise<McpToolInfo[]> {
+    const result = await this.request("tools/list", {}, this.timeout());
+    return parseToolInfos(this.config, result);
+  }
+
+  async callTool(
+    tool: string,
+    args: Record<string, unknown>,
+    timeoutMs: number,
+    signal: AbortSignal,
+  ): Promise<Record<string, unknown>> {
+    return this.request("tools/call", { name: tool, arguments: args }, timeoutMs, signal);
+  }
+
+  /** 按 MCP 规范 DELETE 结束会话；失败不阻塞退出 */
+  async close(): Promise<void> {
+    const session = this.sessionId;
+    this.sessionId = null;
+    if (!session) return;
+    try {
+      await fetch(this.url, {
+        method: "DELETE",
+        headers: { "mcp-session-id": session },
+        signal: AbortSignal.timeout(2_000),
+      });
+    } catch {
+      // 会话清理失败无碍；远端会自行过期
+    }
+  }
+
+  private timeout(): number {
+    const value = this.config.timeoutMs ?? DEFAULT_TIMEOUT_MS;
+    return Math.min(Math.max(Math.floor(value), 1_000), MAX_TIMEOUT_MS);
+  }
+
+  private async request(
+    method: string,
+    params: Record<string, unknown> | undefined,
+    timeoutMs: number,
+    signal?: AbortSignal,
+  ): Promise<Record<string, unknown>> {
+    // 无会话且不是 initialize 时先握手；404 会话失效时重握手一次
+    if (!this.sessionId && method !== "initialize") {
+      await this.handshake(timeoutMs, signal);
+    }
+    return this.rpc(method, params, timeoutMs, signal, true);
+  }
+
+  private async handshake(timeoutMs: number, signal?: AbortSignal): Promise<void> {
+    await this.rpc(
+      "initialize",
+      {
+        protocolVersion: PROTOCOL_VERSION,
+        capabilities: {},
+        clientInfo: { name: "hl", version: "0.0.0" },
+      },
+      timeoutMs,
+      signal,
+      false,
+    );
+    await this.notify("notifications/initialized", timeoutMs);
+    this.logger?.({ event: "web.mcp.http.session", server: this.config.name });
+  }
+
+  private async rpc(
+    method: string,
+    params: Record<string, unknown> | undefined,
+    timeoutMs: number,
+    signal: AbortSignal | undefined,
+    allowReinit: boolean,
+  ): Promise<Record<string, unknown>> {
+    const id = this.nextId++;
+    const message: JsonRpcRequest = {
+      jsonrpc: "2.0",
+      id,
+      method,
+      ...(params ? { params } : {}),
+    };
+    const response = await this.postRaw(message, timeoutMs, signal);
+    if (response.status === 404 && allowReinit) {
+      // 会话过期或服务端重启：清会话重新握手后重试一次
+      this.sessionId = null;
+      await this.handshake(timeoutMs, signal);
+      return this.rpc(method, params, timeoutMs, signal, false);
+    }
+    if (!response.ok) {
+      await response.text().catch(() => undefined);
+      throw new McpError("MCP_HTTP_STATUS", "mcp http status " + response.status);
+    }
+    const session = response.headers.get("mcp-session-id");
+    if (session) this.sessionId = session;
+    const contentType = response.headers.get("content-type") ?? "";
+    let payload: JsonRpcMessage;
+    if (contentType.includes("text/event-stream")) {
+      payload = await this.readSse(response, id, signal);
+    } else {
+      const text = await response.text();
+      try {
+        payload = JSON.parse(text) as JsonRpcMessage;
+      } catch {
+        throw new McpError("MCP_ERROR", "mcp http response is not JSON");
+      }
+    }
+    if (payload.error) {
+      throw new McpError("MCP_ERROR", payload.error.message || "mcp error");
+    }
+    return (payload.result ?? {}) as Record<string, unknown>;
+  }
+
+  private async notify(method: string, timeoutMs: number): Promise<void> {
+    try {
+      const response = await this.postRaw(
+        { jsonrpc: "2.0", method },
+        timeoutMs,
+        undefined,
+      );
+      await response.text().catch(() => undefined);
+    } catch {
+      // 通知尽力而为；后续请求失败会自然暴露连接问题
+    }
+  }
+
+  private async postRaw(
+    message: object,
+    timeoutMs: number,
+    signal: AbortSignal | undefined,
+  ): Promise<Response> {
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), timeoutMs);
+    const onAbort = (): void => controller.abort();
+    if (signal?.aborted) controller.abort();
+    else signal?.addEventListener("abort", onAbort, { once: true });
+    try {
+      return await fetch(this.url, {
+        method: "POST",
+        headers: {
+          "content-type": "application/json",
+          accept: "application/json, text/event-stream",
+          "mcp-protocol-version": PROTOCOL_VERSION,
+          ...(this.sessionId ? { "mcp-session-id": this.sessionId } : {}),
+          ...this.config.headers,
+        },
+        body: JSON.stringify(message),
+        redirect: "manual",
+        signal: controller.signal,
+      });
+    } catch (error) {
+      const aborted = signal?.aborted === true || controller.signal.aborted;
+      throw new McpError(
+        aborted ? "MCP_ABORTED" : "MCP_DOWN",
+        error instanceof Error ? error.message : String(error),
+      );
+    } finally {
+      clearTimeout(timer);
+      signal?.removeEventListener("abort", onAbort);
+    }
+  }
+
+  private async readSse(
+    response: Response,
+    id: number,
+    signal: AbortSignal | undefined,
+  ): Promise<JsonRpcMessage> {
+    const reader = response.body?.getReader();
+    if (!reader) throw new McpError("MCP_DOWN", "mcp sse response has no body");
+    const decoder = new TextDecoder();
+    let buffer = "";
+    try {
+      while (true) {
+        const { done, value } = await reader.read();
+        if (done) break;
+        buffer += decoder.decode(value, { stream: true });
+        let index: number;
+        while ((index = buffer.indexOf("\n")) >= 0) {
+          const line = buffer.slice(0, index).trim();
+          buffer = buffer.slice(index + 1);
+          if (!line.startsWith("data:")) continue;
+          const data = line.slice(5).trim();
+          if (!data || data === "[DONE]") continue;
+          try {
+            const message = JSON.parse(data) as JsonRpcMessage;
+            if (message.id === id) return message;
+          } catch {
+            // 非本请求的行，跳过
+          }
+        }
+      }
+    } catch (error) {
+      // 外部 signal 中止 → MCP_ABORTED；否则视为超时（postRaw 的定时器中止了流）
+      throw new McpError(
+        signal?.aborted ? "MCP_ABORTED" : "MCP_TIMEOUT",
+        error instanceof Error ? error.message : String(error),
+      );
+    } finally {
+      reader.releaseLock?.();
+    }
+    throw new McpError("MCP_DOWN", "mcp sse stream ended before a response");
+  }
+}
+
 function parseVaultRefs(raw: unknown): McpVaultRef[] {
   if (raw === undefined || raw === null) return [];
   if (!Array.isArray(raw)) throw new InputError("vaultRefs must be an array");
@@ -546,7 +819,7 @@ function formatContent(result: Record<string, unknown>): string {
 function createMcpTool(
   serverName: string,
   info: McpToolInfo,
-  connection: McpConnection,
+  connection: McpTransport,
   resolveVault: VaultResolver | undefined,
   logger?: (event: Record<string, unknown>) => void,
 ): Tool {
@@ -622,10 +895,12 @@ function createMcpTool(
 }
 
 export class McpManager {
-  private readonly connections = new Map<string, McpConnection>();
+  private readonly connections = new Map<string, McpTransport>();
   private readonly toolInfos = new Map<string, McpToolInfo[]>();
   private readonly configs: McpServerConfig[];
   private readonly options: McpManagerOptions;
+  private refreshTimer: NodeJS.Timeout | null = null;
+  private refreshChain: Promise<void> = Promise.resolve();
 
   constructor(configs: McpServerConfig[], options: McpManagerOptions = {}) {
     this.configs = configs;
@@ -636,11 +911,10 @@ export class McpManager {
   async init(): Promise<void> {
     for (const config of this.configs) {
       if (this.connections.has(config.name)) continue;
-      const connection = new McpConnection(
-        config,
-        this.options.logger,
-        this.options.reconnect,
-      );
+      const connection: McpTransport =
+        config.transport === "http"
+          ? new McpHttpConnection(config, this.options.logger)
+          : new McpConnection(config, this.options.logger, this.options.reconnect);
       connection.onToolsChanged = (tools) => {
         this.toolInfos.set(config.name, tools);
       };
@@ -651,6 +925,7 @@ export class McpManager {
         this.options.logger?.({
           event: "web.mcp.ready",
           server: config.name,
+          transport: config.transport,
           tools: tools.length,
         });
       } catch (error) {
@@ -661,6 +936,47 @@ export class McpManager {
         });
       }
     }
+    this.startRefreshTimer();
+  }
+
+  /**
+   * 周期性刷新工具列表：server 下线/上线、工具增删都会反映到注册表。
+   * stdio 只在子进程存活时刷新，避免定时器反复拉起已放弃重连的进程。
+   */
+  async refreshTools(): Promise<void> {
+    const run = this.refreshChain.then(async () => {
+      for (const [name, connection] of this.connections) {
+        if (connection.config.transport !== "http" && !connection.isConnected()) continue;
+        try {
+          const tools = await connection.listTools();
+          const previous = this.toolInfos.get(name);
+          if (JSON.stringify(previous) === JSON.stringify(tools)) continue;
+          this.toolInfos.set(name, tools);
+          this.options.logger?.({
+            event: "web.mcp.tools.refreshed",
+            server: name,
+            tools: tools.length,
+          });
+        } catch (error) {
+          this.options.logger?.({
+            event: "web.mcp.refresh.failed",
+            server: name,
+            error: error instanceof Error ? error.message : String(error),
+          });
+        }
+      }
+    });
+    this.refreshChain = run.catch(() => undefined);
+    return run;
+  }
+
+  private startRefreshTimer(): void {
+    const interval = this.options.refreshIntervalMs ?? DEFAULT_REFRESH_MS;
+    if (interval <= 0 || this.refreshTimer) return;
+    this.refreshTimer = setInterval(() => {
+      void this.refreshTools().catch(() => undefined);
+    }, interval);
+    this.refreshTimer.unref?.();
   }
 
   toolsFor(resolveVault?: VaultResolver): Tool[] {
@@ -693,6 +1009,10 @@ export class McpManager {
   }
 
   async close(): Promise<void> {
+    if (this.refreshTimer) {
+      clearInterval(this.refreshTimer);
+      this.refreshTimer = null;
+    }
     for (const connection of this.connections.values()) {
       await connection.close();
     }

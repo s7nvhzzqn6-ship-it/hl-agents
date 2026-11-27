@@ -70,7 +70,7 @@ import {
 import { filterFactsByScope, keyInScope, mergeSharedFacts } from "./memory-scope.ts";
 import { FactProposalStore, type FactProposalRecord } from "./fact-proposals.ts";
 import { PrivateNotesStore } from "./notes.ts";
-import { CredentialVault } from "./vault.ts";
+import { CredentialVault, hostAllowed } from "./vault.ts";
 import { SecretDetectedError } from "./secrets.ts";
 
 const MAX_RING = 2000;
@@ -408,7 +408,7 @@ export class BotManager {
   private async resolveVaultForBot(
     botId: string,
     binding: { ref: string; env?: string; header?: string },
-    context: { purpose: "bash" | "http" | "mcp"; target: string },
+    context: { purpose: "bash" | "http" | "browser" | "mcp"; target: string },
   ): Promise<{ ok: true; value: string } | { ok: false; code: string; message: string }> {
     const ref = binding.ref;
     const item = await this.vault.get(ref);
@@ -445,6 +445,39 @@ export class BotManager {
         };
       }
     }
+    // 目标域 allowlist：http/browser 按 URL host 校验；bash/mcp 拿不到可信目标，一律拒绝
+    let targetHost: string | undefined;
+    if (item.allowedHosts?.length) {
+      if (context.purpose === "http" || context.purpose === "browser") {
+        try {
+          targetHost = new URL(context.target).hostname;
+        } catch {
+          targetHost = undefined;
+        }
+        if (!targetHost || !hostAllowed(targetHost, item.allowedHosts)) {
+          return {
+            ok: false,
+            code: "VAULT_HOST_FORBIDDEN",
+            message:
+              "credential is restricted to " +
+              item.allowedHosts.join(", ") +
+              " and cannot be used against " +
+              (targetHost ?? context.target),
+          };
+        }
+      } else {
+        return {
+          ok: false,
+          code: "VAULT_HOST_FORBIDDEN",
+          message:
+            "credential is restricted to " +
+            item.allowedHosts.join(", ") +
+            " and cannot be used via " +
+            context.purpose +
+            " (no verifiable target host)",
+        };
+      }
+    }
     const value = await this.vault.resolve(item.ref);
     if (!value) {
       return { ok: false, code: "VAULT_DECRYPT_FAILED", message: "credential could not be read" };
@@ -454,6 +487,7 @@ export class BotManager {
       botId,
       ref: item.ref,
       purpose: context.purpose,
+      ...(targetHost ? { host: targetHost } : {}),
       ...(binding.env ? { env: binding.env } : {}),
       ...(binding.header ? { header: binding.header } : {}),
       ...(access ? { taskId: access.taskId } : {}),
@@ -1982,6 +2016,7 @@ export class BotManager {
       { name: "write", risk: "write", description: "写入文件" },
       { name: "edit", risk: "write", description: "编辑文件（唯一 old_string）" },
       { name: "http_request", risk: "write", description: "受控 HTTP 请求，支持 vaultRefs" },
+      { name: "browser", risk: "read", description: "读取网页标题与正文，支持 vaultRefs" },
       ...(this.allowBash
         ? [{ name: "bash", risk: "destructive", description: "在 workspace 内执行命令" }]
         : []),
@@ -2317,6 +2352,7 @@ export class BotManager {
     label?: unknown;
     secret?: unknown;
     ownerBotId?: unknown;
+    allowedHosts?: unknown;
   }): Promise<VaultItemView> {
     try {
       return await this.vault.put({
@@ -2326,6 +2362,9 @@ export class BotManager {
           typeof input.ownerBotId === "string" && input.ownerBotId.trim()
             ? input.ownerBotId.trim()
             : undefined,
+        allowedHosts: Array.isArray(input.allowedHosts)
+          ? input.allowedHosts.filter((host): host is string => typeof host === "string")
+          : undefined,
       });
     } catch (error) {
       throw new HttpError(

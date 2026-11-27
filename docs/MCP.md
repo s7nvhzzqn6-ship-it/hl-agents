@@ -23,6 +23,11 @@ mcp:
       command: npx
       args: ["-y", "@modelcontextprotocol/server-filesystem", "/path"]
       timeout_ms: 30000
+    remote:
+      transport: http
+      url: https://mcp.example.com/mcp
+      headers: { "X-Client": "hl" }
+      timeout_ms: 30000
 ~~~
 
 - 传输：stdio 与 Streamable HTTP。
@@ -32,7 +37,9 @@ mcp:
 
 - 懒连接：首次列工具或首次调用时启动。
 - 启动后调用 initialize → tools/list，缓存工具 schema。
-- server 崩溃：标记 down 并按指数退避后台重连（默认 500ms 起、上限 15s、最多 5 次；可用 `mcp.reconnect` 配置调整）；重连成功后重新 tools/list 并刷新缓存。期间工具调用返回明确错误。
+- server 崩溃（stdio）：标记 down 并按指数退避后台重连（默认 500ms 起、上限 15s、最多 5 次；可用 `mcp.reconnect` 配置调整）；重连成功后重新 tools/list 并刷新缓存。期间工具调用返回明确错误。
+- 周期刷新：默认每 10 分钟重新 tools/list，server 侧工具增删/上下线自动反映到注册表（可配 `refreshIntervalMs`，0 关闭）；stdio 只在子进程存活时刷新，避免反复拉起崩溃进程。
+- http 传输：POST JSON-RPC 到 endpoint，接受 JSON 或 SSE 响应；`Mcp-Session-Id` 保持会话，404 会话失效时自动重新握手并重试一次；close 时按规范 DELETE 会话。
 - 次数用尽后停止后台重连，但下一次工具调用仍会惰性尝试重连。
 - 主动 close 不触发重连，等待中的重连定时器会被取消。
 - daemon 退出时关闭所有连接，避免僵尸进程。

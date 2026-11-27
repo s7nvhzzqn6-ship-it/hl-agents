@@ -505,13 +505,13 @@ interface TaskRecord {
 
 事实审核队列：`factsToRemember` 过滤后写入 `<dataDir>/fact-proposals.jsonl`，按任务、提议者、key/value 幂等；`GET /api/fact-proposals` 查看待审，`POST /api/fact-proposals/:id/accept` 接受，`POST .../reject` 拒绝。接受默认写入主助手事实库；同键已有不同值时返回 `FACT_CONFLICT`，必须显式 `replace=true` 才覆盖，旧版保留为 superseded 审计。拒绝不写事实库。专助手任务注入时再合并主助手的共享事实，按 `memoryScope.readKeys` 过滤；同键时已审核的共享事实覆盖专助手私有事实。
 
-凭证保险库：secret 以 AES-256-GCM 加密存放在 `<dataDir>/vault`，API 只返回 `vault://<id>` 引用与标签，没有读取明文的 HTTP 接口。`bash` 支持 `vaultRefs: [{ ref, env }]`，`http_request` 支持 `vaultRefs: [{ ref, header, prefix? }]`，MCP 工具支持 `vaultRefs: [{ ref, arg, prefix? }]`（按 JSON 路径注入工具参数）：宿主校验凭证所有权与专助手当前任务 materials 中的引用后解密，只注入子进程环境变量或请求头；stdout/stderr 和 HTTP 响应体对 secret 及其 URL 编码/Base64 变体做 `[REDACTED]`；审计只记录 bot、ref、env/header、purpose 与 taskId，不记录密文或明文。主助手可使用无 owner 或自己拥有的凭证；专助手只能使用 owner 为自己且出现在当前任务 materials 中的引用。`http_request` 只允许 http/https，默认拒绝回环、私有地址与 metadata 主机，不自动跟随重定向。
+凭证保险库：secret 以 AES-256-GCM 加密存放在 `<dataDir>/vault`，API 只返回 `vault://<id>` 引用与标签，没有读取明文的 HTTP 接口。`bash` 支持 `vaultRefs: [{ ref, env }]`，`http_request` / `browser` 支持 `vaultRefs: [{ ref, header, prefix? }]`，MCP 工具支持 `vaultRefs: [{ ref, arg, prefix? }]`（按 JSON 路径注入工具参数）：宿主校验凭证所有权与专助手当前任务 materials 中的引用后解密，只注入子进程环境变量或请求头；stdout/stderr 和 HTTP 响应体对 secret 及其 URL 编码/Base64 变体做 `[REDACTED]`；审计只记录 bot、ref、env/header、purpose 与 taskId，不记录密文或明文。主助手可使用无 owner 或自己拥有的凭证；专助手只能使用 owner 为自己且出现在当前任务 materials 中的引用。`http_request` 只允许 http/https，默认拒绝回环、私有地址与 metadata 主机，不自动跟随重定向。
 
 私有笔记：专助手通过 `note_write` / `note_read` / `note_list` 读写 `bots/<id>/notes`，主助手没有这些工具，文件工具也未授权该目录；笔记内容同样拒绝明文凭证。
 
 凭证边界：任务简报/结果、事实、情景、事实建议与私有笔记在写入前统一做 secret 检测（密码、验证码、卡号、API key、证件号等），命中即拒绝并提示改用 `vault://` 引用。C9/C10 均有单测与 e2e 覆盖。
 
-尚未完成：把同样的 `vaultRefs` 绑定扩展到浏览器等外部工具，并增加目标域名 allowlist 与更细的执行审计；bash 本身仍可执行任意命令，凭证引用的最小权限仍需按工具类型收紧。
+凭证目标域 allowlist：保险库条目可设 `allowedHosts`（精确主机或 `*.后缀`）；`http_request` / `browser` 使用凭证时目标 host 必须命中 allowlist，`bash` / MCP 因拿不到可信目标主机，凭证一旦设定 allowlist 即不可使用（`VAULT_HOST_FORBIDDEN`）。审计记录 purpose 与目标 host。`browser` 抓取网页并抽取标题/正文，不自动跟随重定向，默认阻断私网。
 
 ### Phase 4 · 专助手生命周期与 UI
 

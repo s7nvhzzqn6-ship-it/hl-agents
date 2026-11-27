@@ -4,6 +4,7 @@ import type { Provider } from "@hl/ai";
 import type { AppConfig } from "../config/index.ts";
 import {
   createBashTool,
+  createBrowserTool,
   createEditTool,
   createHttpTool,
   createReadTool,
@@ -69,6 +70,12 @@ export function createHarness(options: HarnessOptions): Harness {
   );
   register(
     createHttpTool({
+      resolveVault: options.vaultResolver,
+      allowPrivateNetwork: options.allowHttpPrivate,
+    }),
+  );
+  register(
+    createBrowserTool({
       resolveVault: options.vaultResolver,
       allowPrivateNetwork: options.allowHttpPrivate,
     }),

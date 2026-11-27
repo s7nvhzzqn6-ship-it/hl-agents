@@ -302,6 +302,8 @@ export interface VaultItemView {
   ref: string;
   label: string;
   ownerBotId?: string;
+  /** 可用目标域 allowlist（精确主机或 *.后缀）；http/browser 之外的工具在设定后不可用 */
+  allowedHosts?: string[];
   createdAt: string;
   updatedAt: string;
 }

@@ -188,7 +188,7 @@ export function createHttpTool(options: {
   };
 }
 
-function parseHeaders(raw: unknown): Map<string, string> {
+export function parseHeaders(raw: unknown): Map<string, string> {
   const headers = new Map<string, string>();
   if (raw === undefined || raw === null) return headers;
   if (typeof raw !== "object" || Array.isArray(raw)) {
@@ -207,7 +207,7 @@ function parseHeaders(raw: unknown): Map<string, string> {
   return headers;
 }
 
-function parseVaultHeaders(raw: unknown): HttpVaultBinding[] {
+export function parseVaultHeaders(raw: unknown): HttpVaultBinding[] {
   if (raw === undefined || raw === null) return [];
   if (!Array.isArray(raw)) throw new InputError("vaultRefs must be an array");
   if (raw.length > MAX_VAULT_REFS) {
@@ -256,7 +256,7 @@ function hasHeader(headers: Map<string, string>, name: string): boolean {
   return false;
 }
 
-async function assertAllowedUrl(url: URL, allowPrivate: boolean): Promise<void> {
+export async function assertAllowedUrl(url: URL, allowPrivate: boolean): Promise<void> {
   if (url.protocol !== "http:" && url.protocol !== "https:") {
     throw new InputError("url must use http or https");
   }
@@ -319,7 +319,7 @@ function isPrivateIpv6(value: string): boolean {
   return false;
 }
 
-async function readBody(response: Response): Promise<{ text: string; truncated: boolean }> {
+export async function readBody(response: Response): Promise<{ text: string; truncated: boolean }> {
   if (!response.body) return { text: "", truncated: false };
   const reader = response.body.getReader();
   const chunks: Uint8Array[] = [];
