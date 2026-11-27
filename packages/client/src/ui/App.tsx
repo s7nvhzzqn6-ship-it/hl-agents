@@ -1882,33 +1882,6 @@ function GlobalSettingsDialog({
           {section === "about" ? (
             <>
               <section className="grid grid-cols-2 gap-2">
-                <InfoTile
-                  label="主机名称"
-                  value={view?.hostName ?? meta.host.name}
-                  onEdit={() => setSection("general")}
-                />
-                <InfoTile
-                  label="默认模型"
-                  value={view?.model ?? "…"}
-                  onEdit={() => setSection("general")}
-                />
-                <InfoTile
-                  label="默认每轮步数"
-                  value={view ? String(view.maxSteps) : "…"}
-                  onEdit={() => setSection("general")}
-                />
-                <InfoTile
-                  label="默认工具上限"
-                  value={view ? String(view.maxToolCalls) : "…"}
-                  onEdit={() => setSection("general")}
-                />
-                <InfoTile
-                  label="默认工作区"
-                  value={view?.defaultWorkspace ?? "…"}
-                  onEdit={() => setSection("general")}
-                  wide
-                  mono
-                />
                 <InfoTile label="供应商" value={view?.provider ?? "deepseek"} />
                 <InfoTile label="API 版本" value={"v" + meta.apiVersion} />
                 <InfoTile label="上下文" value="自动摘要" />
@@ -1925,7 +1898,7 @@ function GlobalSettingsDialog({
               </section>
 
               <p className="-mt-1 text-[11px] leading-4 text-zinc-500">
-                带「编辑」的项目可在「通用」页修改；供应商、API 版本与上下文为固定信息。
+                主机名称、默认模型、每轮步数、工具上限与工作区请在「通用」页修改。
               </p>
 
               <section className="flex items-center justify-between rounded-xl bg-black/[0.03] p-4">
@@ -2744,13 +2717,11 @@ function InfoTile({
   value,
   mono = false,
   wide = false,
-  onEdit,
 }: {
   label: string;
   value: string;
   mono?: boolean;
   wide?: boolean;
-  onEdit?: () => void;
 }) {
   return (
     <div
@@ -2759,18 +2730,7 @@ function InfoTile({
         (wide ? "col-span-2" : "")
       }
     >
-      <div className="flex items-center justify-between gap-1">
-        <span className="text-[10px] uppercase tracking-[0.12em] text-zinc-500">{label}</span>
-        {onEdit ? (
-          <button
-            type="button"
-            onClick={onEdit}
-            className="shrink-0 rounded px-1 py-px text-[10px] text-zinc-400 transition hover:bg-black/[0.05] hover:text-zinc-700"
-          >
-            编辑
-          </button>
-        ) : null}
-      </div>
+      <div className="text-[10px] uppercase tracking-[0.12em] text-zinc-500">{label}</div>
       <div
         className={
           "mt-0.5 truncate text-[12px] text-zinc-600 " + (mono ? "font-mono" : "")
