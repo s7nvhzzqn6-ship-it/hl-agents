@@ -2014,3 +2014,77 @@ test("web: pending consolidation survives a restart", async () => {
   }
 });
 
+
+test("web: memory API lists, edits and forgets facts", async () => {
+  const workspace = await mkdtemp(path.join(os.tmpdir(), "hl-web-memory-api-"));
+  const dataDir = path.join(workspace, "web");
+  const factsPath = path.join(dataDir, "bots-registry", "main", "memory", "structured", "facts.jsonl");
+  const memoryPath = path.join(dataDir, "bots-registry", "main", "memory", "MEMORY.md");
+  let server: RunningWebServer | null = null;
+  try {
+    server = await start(workspace, dataDir, new RememberProvider());
+    const cookie = await authCookie(server);
+    const headers = { "Content-Type": "application/json", Cookie: cookie };
+    await conversation(server, headers);
+
+    const turn = await fetch(server.url + BOT + "/turns", {
+      method: "POST",
+      headers,
+      body: JSON.stringify({ input: "记住：我现在做产品", clientTurnId: "ct-memory-api" }),
+    });
+    assert.equal(turn.status, 202);
+    await waitForTurns(server, headers, 1);
+    await waitForFile(factsPath, "fact", (text) => text.includes("做产品"));
+
+    const factsUrl = server.url + BOT + "/memory/facts";
+    const listed = (await (await fetch(factsUrl, { headers })).json()) as {
+      facts: Array<{ id: string; key: string; body: string; status: string }>;
+      pendingCount: number;
+    };
+    assert.equal(listed.pendingCount, 0);
+    const active = listed.facts.filter((fact) => fact.status === "active");
+    assert.equal(active.length, 1);
+    assert.equal(active[0]?.key, "user.job");
+
+    const edited = (await (
+      await fetch(factsUrl + "/" + active[0]!.id, {
+        method: "PATCH",
+        headers,
+        body: JSON.stringify({ body: "做产品经理" }),
+      })
+    ).json()) as {
+      facts: Array<{ id: string; body: string; status: string; supersedesId?: string }>;
+    };
+    const editedActive = edited.facts.filter((fact) => fact.status === "active");
+    assert.equal(editedActive.length, 1);
+    assert.equal(editedActive[0]?.body, "做产品经理");
+    assert.ok(editedActive[0]?.supersedesId);
+
+    const memoryAfterEdit = await readFile(memoryPath, "utf8");
+    assert.match(memoryAfterEdit, /做产品经理/);
+    assert.doesNotMatch(memoryAfterEdit, /- `user\.job` 做产品\n/);
+
+    const episodes = (await (
+      await fetch(server.url + BOT + "/memory/episodes?limit=10", { headers })
+    ).json()) as { episodes: Array<{ body: string }> };
+    assert.ok(episodes.episodes.some((episode) => episode.body.includes("做产品")));
+
+    const invalid = await fetch(factsUrl + "/" + editedActive[0]!.id, {
+      method: "PATCH",
+      headers,
+      body: JSON.stringify({ body: "  " }),
+    });
+    assert.equal(invalid.status, 422);
+
+    const forgotten = (await (
+      await fetch(factsUrl + "/" + editedActive[0]!.id, { method: "DELETE", headers })
+    ).json()) as { facts: Array<{ status: string }> };
+    assert.equal(forgotten.facts.filter((fact) => fact.status === "active").length, 0);
+    const memoryAfterForget = await readFile(memoryPath, "utf8");
+    assert.doesNotMatch(memoryAfterForget, /hl:facts:begin/);
+  } finally {
+    await server?.close().catch(() => undefined);
+    await rm(workspace, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 });
+  }
+});
+

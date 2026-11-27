@@ -1925,6 +1925,64 @@ export class BotManager {
   }
 
   /** Git Memory：commit 历史 */
+  /** 记忆面板：事实（含已撤销）+ 待整合数量 */
+  async memoryFacts(botId: string) {
+    await this.ensureState(botId);
+    const [facts, pending] = await Promise.all([
+      this.facts.list(botId),
+      this.consolidation.list(botId),
+    ]);
+    return { facts, pendingCount: pending.length };
+  }
+
+  /** 记忆面板：情景时间线（最新在前） */
+  async memoryEpisodes(botId: string, limit = 50) {
+    await this.ensureState(botId);
+    const episodes = await this.episodes.list(botId);
+    const size = Math.max(1, Math.min(Math.trunc(limit) || 50, 200));
+    return { episodes: episodes.slice().reverse().slice(0, size) };
+  }
+
+  /** 手动修改事实：同键写入新版本，旧条自动撤销 */
+  async updateFact(botId: string, factId: string, rawBody: unknown) {
+    const state = await this.ensureState(botId);
+    const body = typeof rawBody === "string" ? rawBody.trim() : "";
+    if (!body || body.length > 800) {
+      throw new HttpError(422, "INVALID_INPUT", "body must be 1..800 characters");
+    }
+    const facts = await this.facts.list(botId);
+    const fact = facts.find((entry) => entry.id === factId);
+    if (!fact) throw new HttpError(404, "FACT_NOT_FOUND", "fact not found");
+    if (fact.status !== "active") {
+      throw new HttpError(409, "FACT_SUPERSEDED", "fact is already superseded");
+    }
+    await this.facts.record(botId, {
+      key: fact.key,
+      body,
+      volatility: fact.volatility,
+      source: "user_explicit",
+      evidenceIds: [...fact.evidenceIds.slice(0, 5), "ui:edit"],
+      observedAt: new Date().toISOString(),
+    });
+    await this.refreshFactInjection(state);
+    return this.memoryFacts(botId);
+  }
+
+  /** 遗忘事实：旧条标 superseded 并写 validTo，不再注入 */
+  async forgetFact(botId: string, factId: string) {
+    const state = await this.ensureState(botId);
+    const retired = await this.facts.retire(botId, factId);
+    if (!retired) throw new HttpError(404, "FACT_NOT_FOUND", "active fact not found");
+    await this.refreshFactInjection(state);
+    return this.memoryFacts(botId);
+  }
+
+  private async refreshFactInjection(state: ConversationState): Promise<void> {
+    state.facts = await this.facts.active(state.record.botId);
+    state.runtime.setPersistentFacts(formatFactsForPrompt(state.facts));
+    await this.syncMemoryProjection(state);
+  }
+
   async memoryLog(botId: string, limit?: number) {
     await this.ensureState(botId);
     return this.memory.log(botId, limit);

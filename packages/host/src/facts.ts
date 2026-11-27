@@ -181,6 +181,29 @@ export class FactStore {
     return task;
   }
 
+  /** 遗忘一条生效事实：只追加 superseded 版本，不删除审计行 */
+  async retire(botId: string, id: string): Promise<FactRecord | null> {
+    const previous = this.chains.get(botId) ?? Promise.resolve();
+    const task = previous.then(async () => {
+      const current = await this.list(botId);
+      const fact = current.find((entry) => entry.id === id && entry.status === "active");
+      if (!fact) return null;
+      const now = new Date().toISOString();
+      const retired: FactRecord = {
+        ...fact,
+        status: "superseded",
+        validTo: now,
+        updatedAt: now,
+      };
+      const file = this.filePath(botId);
+      await mkdir(path.dirname(file), { recursive: true, mode: 0o700 });
+      await appendFile(file, JSON.stringify(retired) + "\n", { mode: 0o600 });
+      return retired;
+    });
+    this.chains.set(botId, task.catch(() => undefined));
+    return task;
+  }
+
   private async recordUnlocked(
     botId: string,
     input: FactInput,

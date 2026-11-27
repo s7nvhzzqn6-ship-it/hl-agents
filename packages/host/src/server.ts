@@ -408,17 +408,46 @@ async function routeApi(
       throw new HttpError(405, "METHOD_NOT_ALLOWED", "method not allowed");
     }
 
-    if (segments[3] === "memory" && method === "GET") {
-      // /api/bots/:id/memory            → commit 列表
-      // /api/bots/:id/memory/commits/:hash → 单次 diff
-      if (segments[4] === "commits" && segments[5] && segments.length === 6) {
+    if (segments[3] === "memory") {
+      // /api/bots/:id/memory/facts            → 事实列表 + 待整合数量
+      // /api/bots/:id/memory/facts/:id        → PATCH 修改 / DELETE 遗忘
+      // /api/bots/:id/memory/episodes         → 情景时间线
+      // /api/bots/:id/memory                  → MEMORY.md 提交列表
+      // /api/bots/:id/memory/commits/:hash    → 单次 diff
+      if (segments[4] === "facts") {
+        if (segments.length === 5 && method === "GET") {
+          sendJson(res, 200, await ctx.manager.memoryFacts(botId));
+          return;
+        }
+        if (segments[5] && segments.length === 6) {
+          const factId = decodeURIComponent(segments[5]);
+          if (method === "PATCH") {
+            const body = await readJson(req);
+            sendJson(res, 200, await ctx.manager.updateFact(botId, factId, body.body));
+            return;
+          }
+          if (method === "DELETE") {
+            sendJson(res, 200, await ctx.manager.forgetFact(botId, factId));
+            return;
+          }
+          throw new HttpError(405, "METHOD_NOT_ALLOWED", "method not allowed");
+        }
+        throw new HttpError(404, "NOT_FOUND", "not found");
+      }
+      if (segments[4] === "episodes" && segments.length === 5) {
+        if (method !== "GET") throw new HttpError(405, "METHOD_NOT_ALLOWED", "method not allowed");
+        const limit = Number(url.searchParams.get("limit") ?? "50");
+        sendJson(res, 200, await ctx.manager.memoryEpisodes(botId, Number.isFinite(limit) ? limit : 50));
+        return;
+      }
+      if (method === "GET" && segments[4] === "commits" && segments[5] && segments.length === 6) {
         sendJson(res, 200, {
           hash: segments[5],
           diff: await ctx.manager.memoryShow(botId, decodeURIComponent(segments[5])),
         });
         return;
       }
-      if (segments.length === 4) {
+      if (method === "GET" && segments.length === 4) {
         sendJson(res, 200, { commits: await ctx.manager.memoryLog(botId) });
         return;
       }

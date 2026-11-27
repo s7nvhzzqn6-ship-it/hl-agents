@@ -245,3 +245,40 @@ export interface AuthBootstrap {
   code: string;
   expiresAt: number;
 }
+
+/** 长期记忆：按键事实（当前状态，可撤销） */
+export interface FactView {
+  id: string;
+  key: string;
+  body: string;
+  status: "active" | "superseded";
+  supersedesId?: string;
+  volatility: "persistent" | "evolving";
+  source: "user_explicit" | "repeated" | "inferred";
+  evidenceIds: string[];
+  observedAt: string;
+  validFrom?: string;
+  validTo?: string;
+  createdAt: string;
+  updatedAt: string;
+}
+
+/** 长期记忆：带时间戳的情景事件 */
+export interface EpisodeView {
+  id: string;
+  topic: string;
+  body: string;
+  occurredAt: string;
+  evidenceIds: string[];
+  relatedKeys?: string[];
+  createdAt: string;
+}
+
+export interface MemoryFactsView {
+  facts: FactView[];
+  pendingCount: number;
+}
+
+export interface MemoryEpisodesView {
+  episodes: EpisodeView[];
+}
