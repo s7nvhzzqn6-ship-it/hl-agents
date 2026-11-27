@@ -14,7 +14,7 @@
     "web:smoke": "node scripts/ui-smoke.mjs",
     "check": "tsc --noEmit",
     "check:web": "tsc --noEmit -p packages/client/tsconfig.json && tsc --noEmit -p apps/web/tsconfig.json",
-    "test": "node --test tests/e2e/m0.test.ts tests/e2e/cli.test.ts tests/contract/deepseek.test.ts tests/contract/tui.test.ts tests/e2e/web.test.ts tests/e2e/attachments.test.ts",
+    "test": "node --test tests/unit/session-state.test.ts tests/e2e/m0.test.ts tests/e2e/cli.test.ts tests/contract/deepseek.test.ts tests/contract/tui.test.ts tests/e2e/web.test.ts tests/e2e/attachments.test.ts",
     "web:lan": "node packages/host/bin/hl-web.mjs --lan"
   },
   "devDependencies": {
