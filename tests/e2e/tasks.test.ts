@@ -4,7 +4,7 @@ import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import type { CompletionRequest, Provider, ProviderEvent } from "@hl/ai";
-import { startWebServer } from "@hl/host";
+import { FactStore, startWebServer } from "@hl/host";
 import type { RunningWebServer } from "@hl/host";
 import type { TaskView } from "@hl/protocol";
 
@@ -148,18 +148,22 @@ class TaskProvider implements Provider {
   readonly id = "task";
   private readonly main: Array<(request: CompletionRequest) => ProviderEvent[]>;
   private readonly specialist: Array<(request: CompletionRequest) => ProviderEvent[]>;
+  private readonly onSystem?: (system: string) => void;
 
   constructor(
     main: Array<(request: CompletionRequest) => ProviderEvent[]>,
     specialist: Array<(request: CompletionRequest) => ProviderEvent[]>,
+    options: { onSystem?: (system: string) => void } = {},
   ) {
     this.main = [...main];
     this.specialist = [...specialist];
+    this.onSystem = options.onSystem;
   }
 
   async *complete(request: CompletionRequest): AsyncIterable<ProviderEvent> {
     const system =
       request.messages[0]?.role === "system" ? String(request.messages[0].content) : "";
+    this.onSystem?.(system);
     if (system.includes("fact proposals")) {
       yield { type: "text", delta: '{"facts":[]}' };
       yield { type: "done", stopReason: "end" };
@@ -676,6 +680,105 @@ test("tasks: switching domain cancels the old task and records followUpOf", asyn
     assert.equal(nextTask?.status, "succeeded");
     assert.equal(nextTask?.brief.followUpOf, oldTaskId);
     assert.deepEqual(nextTask?.result?.caveats, ["周三 9 点与周会冲突"]);
+  } finally {
+    await server?.close().catch(() => undefined);
+    await rm(workspace, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 });
+  }
+});
+
+test("tasks: specialist reads only scoped facts and drops out-of-scope proposals", async () => {
+  const workspace = await mkdtemp(path.join(os.tmpdir(), "hl-task-ws-"));
+  const dataDir = path.join(workspace, "web");
+  const botsDir = path.join(dataDir, "bots-registry");
+  let server: RunningWebServer | null = null;
+  try {
+    await seedBots(botsDir);
+    const seed = new FactStore(botsDir);
+    await seed.record("health", {
+      key: "user.health.allergy",
+      body: "青霉素过敏",
+      source: "user_explicit",
+      evidenceIds: ["seed"],
+    });
+    await seed.record("health", {
+      key: "user.calendar.meeting",
+      body: "周三有周会",
+      source: "user_explicit",
+      evidenceIds: ["seed"],
+    });
+
+    const systems: string[] = [];
+    const provider = new TaskProvider(
+      [
+        () => taskAssign({ goal: "核对用药禁忌" }),
+        () => [
+          { type: "text", delta: "已完成核对。" },
+          { type: "done", stopReason: "end" },
+        ],
+      ],
+      [
+        (request) => [
+          {
+            type: "tool_call",
+            call: {
+              id: "call_scope_report",
+              name: "task_report",
+              arguments: JSON.stringify({
+                taskId: extractTaskId(request),
+                status: "succeeded",
+                summary: "已核对用药禁忌",
+                factsToRemember: [
+                  {
+                    key: "user.health.allergy",
+                    value: "青霉素过敏",
+                    evidence: "用户明确说过",
+                    confidence: "high",
+                  },
+                  {
+                    key: "user.calendar.meeting",
+                    value: "周三有周会",
+                    evidence: "越权尝试",
+                    confidence: "medium",
+                  },
+                ],
+              }),
+            },
+          },
+          { type: "done", stopReason: "tool_use" },
+        ],
+        () => [
+          { type: "text", delta: "核对完成。" },
+          { type: "done", stopReason: "end" },
+        ],
+      ],
+      { onSystem: (system) => systems.push(system) },
+    );
+    server = await start(workspace, dataDir, provider);
+    const cookie = await authCookie(server);
+    const headers = { "Content-Type": "application/json", Cookie: cookie };
+
+    assert.equal((await startTurn(server, headers, "核对用药禁忌", "ct-scope-1")).status, 202);
+    await waitForMainTurn(server, headers, 1);
+
+    const specialistSystem = systems.find((system) => system.includes("## 专助手职责"));
+    assert.ok(specialistSystem, "specialist system prompt should be captured");
+    assert.match(specialistSystem ?? "", /user\.health\.allergy/);
+    assert.match(specialistSystem ?? "", /青霉素过敏/);
+    assert.doesNotMatch(specialistSystem ?? "", /user\.calendar\.meeting/);
+    assert.doesNotMatch(specialistSystem ?? "", /周三有周会/);
+
+    const tasks = (await (
+      await fetch(server.url + "/api/tasks", { headers })
+    ).json()) as TaskView[];
+    assert.equal(tasks.length, 1);
+    assert.deepEqual(
+      tasks[0]?.result?.factsToRemember?.map((fact) => fact.key),
+      ["user.health.allergy"],
+    );
+    assert.ok(
+      tasks[0]?.result?.caveats.some((item) => item.includes("memoryScope.writeKeys")),
+      "out-of-scope fact should be dropped with a caveat",
+    );
   } finally {
     await server?.close().catch(() => undefined);
     await rm(workspace, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 });

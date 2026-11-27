@@ -1,6 +1,8 @@
 import { randomUUID } from "node:crypto";
 import { mkdir, readFile, readdir, rename, writeFile } from "node:fs/promises";
 import path from "node:path";
+import { isValidFactKey } from "./facts.ts";
+import { keyInScope } from "./memory-scope.ts";
 import type {
   FactProposal,
   Material,
@@ -259,8 +261,12 @@ function normalizeFact(raw: unknown, index: number): FactProposal {
   if (confidence !== "high" && confidence !== "medium" && confidence !== "low") {
     fail("TASK_INVALID", "factsToRemember[" + index + "].confidence is invalid");
   }
+  const key = safeId(fact.key, "factsToRemember[" + index + "].key");
+  if (!isValidFactKey(key)) {
+    fail("TASK_INVALID", "factsToRemember[" + index + "].key is not a valid fact key: " + key);
+  }
   return {
-    key: safeId(fact.key, "factsToRemember[" + index + "].key"),
+    key,
     value: text(fact.value, "factsToRemember[" + index + "].value", MAX_FACT_VALUE),
     evidence: text(fact.evidence, "factsToRemember[" + index + "].evidence", MAX_FACT_EVIDENCE),
     confidence,
@@ -575,6 +581,18 @@ export class TaskStore {
       const result = buildTaskResult(input);
       if (result.taskId !== record.brief.taskId) {
         fail("TASK_INVALID", "result.taskId does not match task");
+      }
+      if (result.factsToRemember?.length) {
+        const allowed = record.brief.memoryScope.writeKeys;
+        const kept = result.factsToRemember.filter((fact) => keyInScope(fact.key, allowed));
+        const dropped = result.factsToRemember.length - kept.length;
+        if (dropped > 0) {
+          result.caveats.push(
+            "有 " + dropped + " 条待记忆事实越出 memoryScope.writeKeys，已丢弃",
+          );
+        }
+        if (kept.length > 0) result.factsToRemember = kept;
+        else delete result.factsToRemember;
       }
       const now = new Date().toISOString();
       const attempt = [...record.attempts].reverse().find((entry) => entry.status === "running");

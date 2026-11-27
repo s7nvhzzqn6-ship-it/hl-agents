@@ -1,18 +1,26 @@
 import type { Tool } from "@hl/agent-core";
+import type { MemoryScope } from "@hl/protocol";
 import { searchHistory } from "./history.ts";
 import type { ConversationStore } from "./store.ts";
 import type { EpisodeStore } from "./episodes.ts";
 
 const MAX_OUTPUT_CHARS = 6_000;
 
+export interface HistoryAccess {
+  taskId?: string;
+  memoryScope?: MemoryScope;
+}
+
 /**
  * 历史检索工具：按关键词与时间窗口检索情景时间线和完整历史。
  * 检索不到时明确返回 no results，配合 system prompt 的拒答要求。
+ * access 在每次调用时求值：专助手任务期间只回本任务 Turn 与 scope 内情景。
  */
 export function createHistorySearchTool(
   botId: string,
   store: ConversationStore,
   episodes: EpisodeStore,
+  access?: () => HistoryAccess | undefined,
 ): Tool {
   return {
     name: "history_search",
@@ -44,12 +52,19 @@ export function createHistorySearchTool(
           error: { code: "INVALID_ARGS", message: "query is required", retryable: false },
         };
       }
-      const hits = await searchHistory(store, episodes, botId, {
-        query: query.slice(0, 500),
-        from: typeof input.from === "string" ? input.from : undefined,
-        to: typeof input.to === "string" ? input.to : undefined,
-        limit: typeof input.limit === "number" ? input.limit : undefined,
-      });
+      const filter = access?.();
+      const hits = await searchHistory(
+        store,
+        episodes,
+        botId,
+        {
+          query: query.slice(0, 500),
+          from: typeof input.from === "string" ? input.from : undefined,
+          to: typeof input.to === "string" ? input.to : undefined,
+          limit: typeof input.limit === "number" ? input.limit : undefined,
+        },
+        filter ? { taskId: filter.taskId, memoryScope: filter.memoryScope } : undefined,
+      );
       if (hits.length === 0) {
         return { ok: true, content: "No matching history." };
       }

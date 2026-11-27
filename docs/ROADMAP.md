@@ -35,7 +35,7 @@
 
 > 目标形态以 [MULTI_AGENT.md](MULTI_AGENT.md) 为准：单一主助手 + 专助手，专助手不直接面向用户、不互发消息，一件任务恰好一名专助手。下列多 main / peer 条目是过渡能力，后续按目标方案收敛。
 >
-> 落地状态（2026-11-27）：Phase 0、Phase 1、Phase 2 已落地——协议与 `TaskStore` 就位，主助手 `task_assign` / `task_resume` / `task_followup` / `task_switch`、专助手 `task_report`、内部 Turn、`followUpOf` 与 `/api/tasks` 已接通；C1/C3/C4/C7 评测进入 e2e。下一步为 Phase 3 记忆与权限边界。`WorkItem` 状态机不再是任务状态的对外契约。
+> 落地状态（2026-11-27）：Phase 0–2 已落地，Phase 3 的 `memoryScope` 强制执行已落地——事实注入与历史检索按读范围过滤，`factsToRemember` 按写范围过滤；凭证保险库与事实审核队列仍待完成。`WorkItem` 状态机不再是任务状态的对外契约。
 
 **目标**：主 Bot 能把任务分派出去，并对结果负责。
 

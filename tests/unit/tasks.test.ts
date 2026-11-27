@@ -313,6 +313,52 @@ test("task store: queueFollowUp allows open tasks and rejects terminal ones", as
   }
 });
 
+test("task result: factsToRemember is limited to memoryScope.writeKeys", async () => {
+  const { dir, store } = await tempStore();
+  try {
+    const created = await store.create(
+      briefInput({
+        memoryScope: {
+          readKeys: ["user.health"],
+          writeKeys: ["user.health"],
+          privateNotes: true,
+        },
+      }),
+    );
+    const id = created.brief.taskId;
+    await store.startAttempt(id, "turn-1");
+    const done = await store.finish(id, {
+      taskId: id,
+      status: "succeeded",
+      summary: "完成",
+      factsToRemember: [
+        {
+          key: "user.health.allergy",
+          value: "青霉素过敏",
+          evidence: "用户说过",
+          confidence: "high",
+        },
+        {
+          key: "user.calendar.meeting",
+          value: "周三有周会",
+          evidence: "用户说过",
+          confidence: "medium",
+        },
+      ],
+    });
+    assert.deepEqual(
+      done.result?.factsToRemember?.map((fact) => fact.key),
+      ["user.health.allergy"],
+    );
+    assert.ok(
+      done.result?.caveats.some((item) => item.includes("memoryScope.writeKeys")),
+      "dropped facts must be reported as a caveat",
+    );
+  } finally {
+    await rm(dir, { recursive: true, force: true });
+  }
+});
+
 test("task store: cancel closes an open task and blocks results", async () => {
   const { dir, store } = await tempStore();
   try {

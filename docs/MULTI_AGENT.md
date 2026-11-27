@@ -3,7 +3,7 @@
 一份可落地的个人助手编排方案：用户只面对一名主助手，主助手按完整任务简报把工作交给恰好一名专助手，专助手只向主助手回报，由主助手转告用户。方案对照 2023 至 2025 年多智能体论文，刻意避开自由群聊、交叉对话和角色塌陷。
 
 - 日期：2026-11-27，Asia/Shanghai
-- 状态：目标设计；Phase 0（契约与任务库）、Phase 1（主助手分派闭环）与 Phase 2（续跑、追问、领域切换与评测）已落地；旧入口收敛在 Phase 5
+- 状态：目标设计；Phase 0–2 已落地，Phase 3 的 `memoryScope` 强制执行已落地；事实审核、凭证保险库与旧入口收敛仍待完成
 - 相关文档：[LONG_TERM_MEMORY.md](LONG_TERM_MEMORY.md)（记忆分层与召回）、[BOTS.md](BOTS.md)（Bot 生命周期）、[ORGANIZATION.md](ORGANIZATION.md)（角色与治理）、[INTERFACES.md](INTERFACES.md)（协议接口）
 
 > 本文是多智能体编排的权威目标方案。`BOTS.md`、`ORGANIZATION.md`、`ROADMAP.md` 中与本文冲突的旧描述以本文为准；多 main 联邦保留为内部能力，不作为默认产品形态。
@@ -487,7 +487,7 @@ interface TaskRecord {
 
 评测落位：C1（健康任务不误入日程助手）、C3（caveat 进入用户可见答复）、C4/C7（`needs_user` 续跑同一 taskId 并把选择交还用户）位于 `tests/e2e/tasks.test.ts`；C2/C8 的零直连与单一开口由 Phase 1 用例覆盖。
 
-### Phase 3 · 记忆与权限边界
+### Phase 3 · 记忆与权限边界（`memoryScope` 已落地 2026-11-27）
 
 范围：
 
@@ -500,6 +500,10 @@ interface TaskRecord {
 
 - C9：专助手读写范围外的事实被拒；C10：凭证不出现在任何任务/记忆文件里。
 - 冲突事实保留双方说法与证据，不最后写入者获胜。
+
+已落地行为：专助手任务 Turn 的事实注入按 `memoryScope.readKeys` 过滤，`history_search` 的情景按 `relatedKeys` 过滤且会话只回本 `taskId`；任务 Turn 不进入用户事实/情景提取；`TaskResult.factsToRemember` 按 `memoryScope.writeKeys` 过滤，越界项丢弃并在 caveats 说明；专助手遗留整合条目写入事实前再校验一次写范围。
+
+尚未完成：`factsToRemember` 的待审核队列与接受/拒绝动作、凭证保险库、专助手私有笔记目录隔离。C9 的读写越界已有单测与 e2e 覆盖；C10 待在凭证层落地后补。
 
 ### Phase 4 · 专助手生命周期与 UI
 

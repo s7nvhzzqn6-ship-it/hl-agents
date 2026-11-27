@@ -20,6 +20,7 @@ import type {
   MemoryScope,
   ServerEvent,
   SettingsView,
+  SpecialistProfile,
   StartTurnResult,
   TaskBrief,
   TaskStatus,
@@ -63,6 +64,7 @@ import {
   type TaskRecord,
   type TaskResultInput,
 } from "./tasks.ts";
+import { filterFactsByScope, keyInScope } from "./memory-scope.ts";
 
 const MAX_RING = 2000;
 const MAX_INPUT = 32_000;
@@ -117,6 +119,7 @@ interface ManagerOptions {
 interface ConversationState {
   record: ConversationRecord;
   kind: "main" | "sub";
+  specialist?: SpecialistProfile;
   profile: BotSettings;
   botSettings: BotSettingsStore;
   runtime: AgentRuntime;
@@ -169,6 +172,11 @@ export class BotManager {
   private readonly activeDelegations = new Set<string>();
   /** 专助手 Bot → 当前任务 id；一个 Bot 同时只跑一个 Turn，task_report 只认这一条 */
   private readonly botTasks = new Map<string, string>();
+  /** 当前任务 Turn 的访问边界：事实注入与历史检索按此过滤 */
+  private readonly botTaskAccess = new Map<
+    string,
+    { taskId: string; memoryScope: MemoryScope }
+  >();
   private readonly maxContextChars: number;
   private readonly compactAt: number;
   private readonly keepChars: number;
@@ -331,7 +339,7 @@ export class BotManager {
       state.runtime.setSessionState(
         state.sessionState ? formatSessionState(state.sessionState) : undefined,
       );
-      state.runtime.setPersistentFacts(formatFactsForPrompt(state.facts));
+      state.runtime.setPersistentFacts(this.factsPromptFor(state));
     }
   }
 
@@ -371,6 +379,13 @@ export class BotManager {
     this.soulCache.set(botId, soul);
   }
 
+  /** 当前 Turn 可见的事实：任务期间按 memoryScope 过滤，主助手看全部 */
+  private factsPromptFor(state: ConversationState): string {
+    const access = this.botTaskAccess.get(state.record.botId);
+    const facts = access ? filterFactsByScope(state.facts, access.memoryScope) : state.facts;
+    return formatFactsForPrompt(facts);
+  }
+
   private memoryPrompt(botId: string): { content: string; path: string } {
     // 自动同步块只给人看；助手拿结构化事实注入，避免同一信息出现新旧两份
     return {
@@ -397,6 +412,8 @@ export class BotManager {
   /** 在线只落队列：回合事件 +（用户明确记住时）事实提取请求 */
   private async enqueueConsolidation(state: ConversationState, turn: TurnView): Promise<void> {
     if (turn.forwardedTo) return;
+    // 专助手任务 Turn 的原文不进入用户记忆提取；共享事实只能走 TaskResult.factsToRemember
+    if (turn.internal) return;
     const text = turn.user.content?.trim();
     if (!text) return;
     const botId = state.record.botId;
@@ -492,7 +509,7 @@ export class BotManager {
       if (done.length) await this.consolidation.remove(botId, done);
       if (factsChanged) {
         state.facts = await this.facts.active(botId);
-        state.runtime.setPersistentFacts(formatFactsForPrompt(state.facts));
+        state.runtime.setPersistentFacts(this.factsPromptFor(state));
         await this.syncMemoryProjection(state);
       }
       this.logger?.({ event: "web.consolidation.done", botId, processed: done.length });
@@ -517,6 +534,7 @@ export class BotManager {
   }
 
   private async applyTurnItem(state: ConversationState, item: ConsolidationItem): Promise<void> {
+    if (state.kind === "sub") return;
     const payload = item.payload as {
       userContent?: unknown;
       userMessageId?: unknown;
@@ -558,7 +576,17 @@ export class BotManager {
       signal,
     );
     let changed = false;
+    const writeKeys =
+      state.kind === "sub" ? state.specialist?.memoryScope.writeKeys ?? [] : null;
     for (const proposal of proposals) {
+      if (writeKeys && !keyInScope(proposal.key, writeKeys)) {
+        this.logger?.({
+          event: "web.fact.scope_dropped",
+          botId: state.record.botId,
+          key: proposal.key,
+        });
+        continue;
+      }
       const result = await this.facts.record(state.record.botId, {
         ...proposal,
         source: "user_explicit",
@@ -614,7 +642,12 @@ export class BotManager {
   private collaborationToolsFor(botId: string, kind: "main" | "sub"): Tool[] {
     if (kind === "sub") {
       return [
-        createHistorySearchTool(botId, this.store, this.episodes),
+        createHistorySearchTool(botId, this.store, this.episodes, () => {
+          const access = this.botTaskAccess.get(botId);
+          return access
+            ? { taskId: access.taskId, memoryScope: access.memoryScope }
+            : undefined;
+        }),
         ...this.buildSpecialistTaskTools(botId),
       ];
     }
@@ -1583,6 +1616,7 @@ export class BotManager {
     const state: ConversationState = {
       record,
       kind: definition.kind,
+      specialist: definition.specialist,
       profile,
       botSettings,
       runtime,
@@ -2087,7 +2121,7 @@ export class BotManager {
       state.runtime.setSessionState(
         state.sessionState ? formatSessionState(state.sessionState) : undefined,
       );
-      state.runtime.setPersistentFacts(formatFactsForPrompt(state.facts));
+      state.runtime.setPersistentFacts(this.factsPromptFor(state));
     }
     await state.botSettings.save(profile);
 
@@ -2560,9 +2594,11 @@ export class BotManager {
       );
     }
 
+    let taskScope: MemoryScope | undefined;
     if (options.taskId) {
       const task = await this.tasks.get(options.taskId);
       if (!task) throw new HttpError(404, "TASK_NOT_FOUND", "task not found");
+      taskScope = task.brief.memoryScope;
       if (task.brief.assigneeId !== botId) {
         throw new HttpError(409, "TASK_ASSIGNEE_MISMATCH", "task belongs to another specialist");
       }
@@ -2587,6 +2623,12 @@ export class BotManager {
     if (options.taskId) {
       await this.tasks.startAttempt(options.taskId, turnId);
       this.botTasks.set(botId, options.taskId);
+      this.botTaskAccess.set(botId, {
+        taskId: options.taskId,
+        memoryScope: taskScope ?? { readKeys: [], writeKeys: [], privateNotes: true },
+      });
+    } else {
+      this.botTaskAccess.delete(botId);
     }
     const turn: TurnView = {
       id: turnId,
@@ -2648,6 +2690,7 @@ export class BotManager {
       seq,
     }));
 
+    state.runtime.setPersistentFacts(this.factsPromptFor(state));
     state.activeRun = this.runTurn(
       state,
       turn,
@@ -2757,7 +2800,7 @@ export class BotManager {
 
   private async refreshFactInjection(state: ConversationState): Promise<void> {
     state.facts = await this.facts.active(state.record.botId);
-    state.runtime.setPersistentFacts(formatFactsForPrompt(state.facts));
+    state.runtime.setPersistentFacts(this.factsPromptFor(state));
     await this.syncMemoryProjection(state);
   }
 
@@ -2876,7 +2919,7 @@ export class BotManager {
       state.runtime.setSessionState(
         state.sessionState ? formatSessionState(state.sessionState) : undefined,
       );
-      state.runtime.setPersistentFacts(formatFactsForPrompt(state.facts));
+      state.runtime.setPersistentFacts(this.factsPromptFor(state));
       await this.saveNow(state);
       this.logger?.({
         event: "web.conversation.compacted",
@@ -3113,6 +3156,9 @@ export class BotManager {
       state.activeRun = null;
       if (turn.taskId && this.botTasks.get(turn.botId) === turn.taskId) {
         this.botTasks.delete(turn.botId);
+      }
+      if (turn.taskId && this.botTaskAccess.get(turn.botId)?.taskId === turn.taskId) {
+        this.botTaskAccess.delete(turn.botId);
       }
     }
   }
