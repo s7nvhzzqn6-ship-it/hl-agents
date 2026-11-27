@@ -6,7 +6,7 @@
 - 适用对象：多话题、可跨会话的个人助手
 - 非目标：无限模型窗口；编程 Agent 的任务树记忆；前期不做全局知识图谱
 - 日期：2026-11-27，Asia/Shanghai
-- 状态：目标设计；已按论文审查修订，预算与阈值待评测调参；当前实现仍是单摘要压缩 + `MEMORY.md`
+- 状态：第一步（工作窗口 / 会话状态 / 重建）已落地并回归 C1；预算与阈值仍待评测调参；第二步（按键事实与撤销）未开始
 - 相关文档：[MULTI_AGENT.md](MULTI_AGENT.md)（谁可以读写记忆）、[INTERFACES.md](INTERFACES.md)（Memory 接口）、[WEB_UI.md](WEB_UI.md)（Web 持久化）
 
 > 本文是长期记忆的权威目标方案。`ARCHITECTURE.md`、`INTERFACES.md`、`ROADMAP.md` 中与本文冲突的旧描述以本文为准；实现按文末「分阶段落地」推进。
@@ -34,8 +34,8 @@
 
 | 记忆层 | 当前实现 | 本文目标 |
 | --- | --- | --- |
-| 工作窗口 | `AgentRuntime.messages` + `ConversationRecord.messages`，`packages/host/src/compact.ts` 做滚动摘要 | 物理窗口按预算组装，重建时注入结构化状态与近期原话 |
-| 会话状态 | 无结构化状态，只有 `ConversationRecord.status` / `usage` / `turns` | `SessionState`：当前事务、约定、纠正、下一步 |
+| 工作窗口 | `AgentRuntime.messages` + `ConversationRecord.messages`，`packages/host/src/compact.ts` 做滚动摘要；`session-writer.ts` 在 20%/45%/70% 预算处写会话状态 | 物理窗口按预算组装，重建时注入结构化状态与近期原话 |
+| 会话状态 | `packages/host/src/session-state.ts` 与 `~/.hl/bots/<id>/memory/structured/session-state.json`；检查点由 Writer 更新，重建时注入 system prompt | `SessionState`：当前事务、约定、纠正、下一步 |
 | 按键事实 | 无；`MEMORY.md` 是自由文本，由 `packages/host/src/memory.ts` 做 git commit | 带 key、有效期、证据与撤销状态的 `FactRecord` |
 | 情景时间线 | 无；`TurnView.startedAt` 只是 UI 时间，不是可检索事件 | 带 `occurredAt` 与证据的 `EpisodeRecord` |
 | 完整历史底座 | `~/.hl/web/bots/<id>/conversation.json` + `log.jsonl`，工具输出另存 `tool-output/` | 原话只追加、不改写，供检索与审计；不每轮灌进提示 |
@@ -283,8 +283,8 @@ sequenceDiagram
 
 ## 分阶段落地
 
-1. **第一步：工作窗口、会话状态与重建**  
-   验收 C1。先证明同一条对话能跨多个物理窗口接上。
+1. **第一步：工作窗口、会话状态与重建**（已落地）  
+   验收 C1。先证明同一条对话能跨多个物理窗口接上。实现：`SessionState` + `SessionStateStore`、检查点 Writer（20%/45%/70%）、重建与每次请求注入；C1 已加入 `tests/e2e/web.test.ts`。
 2. **第二步：按键事实与撤销**  
    验收 C2、C3、C5。先做明确记住、证据指针和同一 key 撤销，再做跨会话提升。
 3. **第三步：情景时间线、历史检索与拒答**  
