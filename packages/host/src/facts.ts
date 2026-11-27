@@ -107,6 +107,16 @@ export function renderFactProjection(facts: readonly FactRecord[]): string {
   return lines.join("\n");
 }
 
+export function stripFactProjection(markdown: string): string {
+  const begin = markdown.indexOf(FACT_PROJECTION_BEGIN);
+  if (begin < 0) return markdown;
+  const end = markdown.indexOf(FACT_PROJECTION_END, begin);
+  if (end < 0) return markdown;
+  const before = markdown.slice(0, begin).replace(/\s+$/, "");
+  const after = markdown.slice(end + FACT_PROJECTION_END.length).replace(/^\s+/, "");
+  return [before, after].filter(Boolean).join("\n\n");
+}
+
 export function applyFactProjection(existing: string, facts: readonly FactRecord[]): string {
   const block = renderFactProjection(facts);
   const beginIndex = existing.indexOf(FACT_PROJECTION_BEGIN);

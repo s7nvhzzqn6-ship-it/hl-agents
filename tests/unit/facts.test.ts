@@ -9,6 +9,7 @@ import {
   applyFactProjection,
   formatFactsForPrompt,
   isValidFactKey,
+  stripFactProjection,
 } from "@hl/host";
 
 test("fact key: accepts namespaced lowercase keys", () => {
@@ -137,6 +138,11 @@ test("facts: prompt and MEMORY.md projection only include active facts", async (
     assert.ok(withBlock.includes("手写笔记：周五复盘。"));
     assert.ok(withBlock.includes(FACT_PROJECTION_BEGIN));
     assert.match(withBlock, /\`user\.job\` 做产品/);
+
+    const stripped = stripFactProjection(withBlock);
+    assert.doesNotMatch(stripped, /hl:facts/);
+    assert.doesNotMatch(stripped, /做产品/);
+    assert.match(stripped, /手写笔记：周五复盘。/);
 
     const replaced = applyFactProjection(
       withBlock,

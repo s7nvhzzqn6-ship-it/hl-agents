@@ -28,6 +28,7 @@ import {
   FactStore,
   applyFactProjection,
   formatFactsForPrompt,
+  stripFactProjection,
   type FactRecord,
 } from "./facts.ts";
 import { extractFactProposals, hasRememberCue } from "./fact-extractor.ts";
@@ -337,8 +338,9 @@ export class BotManager {
   }
 
   private memoryPrompt(botId: string): { content: string; path: string } {
+    // 自动同步块只给人看；助手拿结构化事实注入，避免同一信息出现新旧两份
     return {
-      content: this.memoryCache.get(botId) ?? "",
+      content: stripFactProjection(this.memoryCache.get(botId) ?? ""),
       path: this.registry.memoryDir(botId) + "/MEMORY.md",
     };
   }

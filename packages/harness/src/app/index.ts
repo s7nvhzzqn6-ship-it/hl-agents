@@ -82,7 +82,8 @@ export function createHarness(options: HarnessOptions): Harness {
     systemPrompt.push(
       "",
       "## 你的核心记忆（MEMORY.md）",
-      "下面是你长期记忆的当前内容。需要更新记忆时，直接编辑这个文件：" +
+      "下面是你长期记忆的当前内容。标记为自动同步的块由系统维护，不要手工编辑；" +
+        "用户明确说「记住」时，系统会自动写入长期事实。只在需要补充手写笔记时编辑这个文件：" +
         options.memory.path,
       options.memory.content.trim().slice(0, MAX_MEMORY_CHARS),
     );
