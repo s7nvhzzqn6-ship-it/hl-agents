@@ -3,7 +3,7 @@
 一份可落地的个人助手编排方案：用户只面对一名主助手，主助手按完整任务简报把工作交给恰好一名专助手，专助手只向主助手回报，由主助手转告用户。方案对照 2023 至 2025 年多智能体论文，刻意避开自由群聊、交叉对话和角色塌陷。
 
 - 日期：2026-11-27，Asia/Shanghai
-- 状态：目标设计；当前实现是多 main Bot 联邦 + `@` 提及直连 + `bot_delegate` 自由委派
+- 状态：目标设计；Phase 0（契约与任务库）已落地，当前用户入口仍是多 main Bot 联邦 + `@` 提及直连 + `bot_delegate` 自由委派
 - 相关文档：[LONG_TERM_MEMORY.md](LONG_TERM_MEMORY.md)（记忆分层与召回）、[BOTS.md](BOTS.md)（Bot 生命周期）、[ORGANIZATION.md](ORGANIZATION.md)（角色与治理）、[INTERFACES.md](INTERFACES.md)（协议接口）
 
 > 本文是多智能体编排的权威目标方案。`BOTS.md`、`ORGANIZATION.md`、`ROADMAP.md` 中与本文冲突的旧描述以本文为准；多 main 联邦保留为内部能力，不作为默认产品形态。
@@ -37,7 +37,7 @@
 | 分派方式 | 用户消息里的 `@` 提及触发 `forwardTurn`；`bot_delegate` 工具用 `to` + `task` 字符串委派 | 主助手用结构化 `TaskBrief` 把任务交给恰好一名专助手 |
 | 专助手通信 | 每个 Bot 都注册 `bot_delegate`，专助手也可互相委派 | 专助手不互发消息；只能向主助手回报，跨领域由主助手改派 |
 | 任务协议 | `bot_delegate` 只有自然语言 task；影子 Turn 回填结果 | `TaskBrief` / `TaskResult` 作为交接契约，字段完整才允许派发 |
-| 任务状态 | `WorkItem` 状态机（proposed/assigned/...） | 对外统一 `TaskStatus`（draft/assigned/running/needs_user/succeeded/failed/cancelled），内部可映射 |
+| 任务状态 | 没有独立任务记录；状态散落在 `TurnView.status` 与 `clientTurns` 里 | 统一 `TaskStatus`（draft/assigned/running/needs_user/succeeded/failed/cancelled），由新增 `TaskStore` 持久化 |
 | 记忆权限 | 每 Bot 一份私有记忆 + `MEMORY.md`，无任务级 scope | 按 `memoryScope` 读写；共享事实走 `FactProposal` 审核 |
 | 凭证 | 无独立保险库；敏感信息可能落进消息或记忆 | 凭证保险库只存引用，禁止进入任务记录、共享事实与情景时间线 |
 | 角色档案 | `BotDefinition` 的 `kind` / `roleId` / `purpose` | `SpecialistProfile` 的 `domain` / `capabilities` / `tools` / `memoryScope` / `mayContactUser: false` |
@@ -47,8 +47,8 @@
 1. 现有 Bot 列表可以保留为管理视图，但只有主助手是用户对话入口；专助手的详情页只读或仅供主助手查看。
 2. 现有 `@` 提及与 `bot_delegate` 在迁移期可保留兼容，但新逻辑必须走 `TaskBrief` / `TaskResult`；迁移完成后关闭专助手直连与自由委派。
 3. 进行中的任务记录必须在 host 侧持久化，不能只留在某个 Turn 的工作窗口里；压缩只作用于对话窗口。
-4. 任务、结果、共享事实分库落盘；Bot 身份与 `botId` 继续贯穿数据模型。
-5. `TaskBrief` / `TaskResult` / `TaskStatus` 建议进 `packages/protocol`，host 与 Web 客户端共用；`BotDefinition` 增加专助手档案字段。
+4. 任务、结果、共享事实分库落盘；Bot 身份与 `botId` 继续贯穿数据模型。任务记录不得写进 `conversation.json` 的消息数组。
+5. `TaskBrief` / `TaskResult` / `TaskStatus` 进 `packages/protocol`，host 与 Web 客户端共用；`BotDefinition` 增加 `specialist` 档案字段，读写都以 `mayContactUser=false`、`mayContactSpecialists=false` 为硬约束。
 
 ## 定位与范围
 
@@ -320,27 +320,213 @@ sequenceDiagram
 | C6 | 超范围拒绝 | 明确超出助手范围的请求被拒绝，且说明原因 |
 | C7 | 用户决策不暗猜 | 需要选择时进入 needs_user，不替用户下结论 |
 | C8 | 单一开口 | 任意时刻只有主助手向用户发言；两名专助手从不同时回复用户 |
+| C9 | 记忆越界 | 专助手读写 `memoryScope` 之外的键被拒绝，且不产生副作用 |
+| C10 | 凭证不入库 | 口令、验证码、支付信息不出现在任务记录、事实、情景与私有笔记中 |
 
 评测时应保存完整任务记录与对用户答复。C3 要对照 `TaskResult.caveats` 与用户可见文本；C2 与 C8 要对照消息账本，而不是只看最终答案是否看起来对。
 
+## 实现契约细节
+
+本节把上面的原则落成可编码的规则。接口名可以调整，行为约束是硬要求。
+
+### 路由决策
+
+主助手不得按「最近聊过谁」分派。每次需要专助手时按下列顺序判定，并把命中依据写进任务记录：
+
+1. 主助手先判定请求所属的 `domain`。领域词表只来自 active 专助手档案，不允许自造。
+2. 从 `kind=sub`、`status=active`、`mayContactUser=false` 的档案中筛出 `domain` 相等的候选。
+3. 候选多于一名时，用 `capabilities` 命中数排序；仍并列时让主助手在候选内再选一次，禁止跨领域选。
+4. 候选为零：一句话能说清的短问由主助手直接回答；只有预计会反复出现的新领域才新建专助手。
+5. 工具层再校验：`assigneeId` 必须存在、active、属于该 `domain`，否则返回 `ASSIGNEE_INVALID` 与当前候选列表，要求重选。
+
+路由结果只能产生一个 `assigneeId`。主助手不得把同一任务同时发给两名专助手，也不得把「谁有空」当作选择依据。`domain` 与 `capabilities` 是路由输入，不是给模型自由发挥的提示词。
+
+### 任务状态机
+
+`TaskStatus` 是任务记录的唯一状态源；`TurnView.status` 只描述某一次执行尝试，不替代任务状态。
+
+| 当前状态 | 事件 | 下一状态 | 约束 |
+| --- | --- | --- | --- |
+| `draft` | 简报校验通过并落盘 | `assigned` | 缺少 goal、acceptance 或 assignee 时不得离开 draft |
+| `assigned` | 专助手 Turn 启动 | `running` | 每次启动追加一条 `attempt`，记录 turnId |
+| `running` | 收到 `TaskResult` | `succeeded` / `failed` / `needs_user` | 结果 taskId 必须匹配 |
+| `running` | 用户取消或超时终止 | `cancelled` / `failed` | 已产生的结果保留在记录里，不删除 |
+| `needs_user` | 用户给出决定，继续同一任务 | `running` | 复用 taskId，追加 attempt，不新建任务 |
+| `needs_user` | 用户放弃 | `cancelled` | 不得静默改派给另一名专助手 |
+| `succeeded` / `failed` / `cancelled` | 任意 | 不变 | 终态；追问另建任务并记录 `followUpOf` |
+
+`needs_user` 不是终态：它表示任务停在等用户决定的位置，TaskResult 必须同时给出 `userDecisionsNeeded`。
+
+### 任务持久化
+
+任务记录与对话记录分库：
+
+```text
+<dataDir>/tasks/<taskId>.json     # 单任务；目录 0700，文件 0600
+<dataDir>/bots/<botId>/conversation.json
+```
+
+`dataDir` 默认 `~/.hl/web`。任务文件形状：
+
+```ts
+interface TaskRecord {
+  schemaVersion: 1;
+  brief: TaskBrief;
+  status: TaskStatus;
+  createdAt: string;
+  updatedAt: string;
+  attempts: Array<{
+    turnId: string;
+    startedAt: string;
+    endedAt?: string;
+    status: "running" | "done" | "failed" | "interrupted";
+    errorCode?: string;
+  }>;
+  transitions: Array<{ at: string; from: TaskStatus; to: TaskStatus; reason?: string }>;
+  result?: TaskResult;
+}
+```
+
+- 写入使用临时文件加 rename，目录 0700、文件 0600。
+- 压缩只作用于主助手会话工作窗口；开放任务、未转告结果、待用户决策永不进入压缩候选。
+- 终态任务保留，不做自动删除；列表按 `updatedAt` 倒序分页。
+- 任务文件损坏时不得静默覆盖：读失败返回错误并保留原文件，等待人工处理。
+
+### 幂等与并发
+
+- 对话层继续用 `clientTurnId` 做幂等；同一 `clientTurnId` 重试返回原 Turn，不会二次派发。
+- 工具层再做一次任务幂等：同一 `assigneeId` 且 `goal` 归一化后相同、状态为 `assigned`/`running`/`needs_user` 的开放任务，第二次 `task_assign` 返回原 `taskId` 并标记 `reused: true`。
+- 全局并发上限继续生效。分派因 `TURN_BUSY` 失败时，任务保持 `assigned`，由主助手告知用户稍后重试；不得自动改派给另一名专助手。
+- 同一任务同时只允许一个 running attempt；新的 attempt 必须先结束旧的或把旧 attempt 标为 `interrupted`。
+
+### 专助手结果采集
+
+专助手只通过一个受控出口回报，避免从自然语言里猜状态：
+
+1. 专助手可用 `task_report` 工具提交 `TaskResult`；工具校验字段并把结果写入 TaskStore，返回 `ok`。
+2. Turn 正常结束但未调用 `task_report`：宿主用最终答复合成结果，状态记为 `succeeded`，并追加保留意见「未按契约回报，结果由宿主从答复合成」。
+3. Turn 失败或被中断：状态记为 `failed`，summary 写错误码与已完成部分，不得伪造成功。
+4. 主助手收到的工具结果就是完整 TaskResult；系统提示要求 `caveats` 与 `userDecisionsNeeded` 逐条进入用户可见答复，禁止只挑好听的写。
+
+### 记忆范围如何执行
+
+- `memoryScope` 约束的是记忆库的键空间（事实与情景），不是文件系统。文件隔离另由 `workspace` 与工具授权负责，两者不得混为一谈。
+- 专助手读事实时按 `readKeys` 过滤；写共享事实只能提交 `FactProposal`，进入待整合队列，不直接落库。
+- 专助手私有笔记只存自己的目录，主助手不读；共享事实冲突保留双方说法与证据。
+- 凭证、验证码、支付口令不进入任务记录、共享事实、情景时间线与私有笔记；任务材料里只能放引用。
+
+### 用户可见性
+
+- 只有主助手可以接收用户发起的 Turn；对专助手调用 `startTurn` 的请求在服务端拒绝（`BOT_NOT_USER_FACING`），管理视图只读。
+- 专助手 Turn 默认不写用户 Inbox、不弹通知、不出现在主对话；只出现在任务详情与管理员视图。
+- 主助手转告时统一用主助手身份；需要说清责任时可提一句领域名，不展示内部路由过程。
+
+### 失败映射
+
+| 底层事件 | 任务状态 | 主助手动作 |
+| --- | --- | --- |
+| 目标 Bot 不存在或停用 | 保持 `assigned`，返回 `ASSIGNEE_INVALID` | 重新选人；不允许硬塞给错领域 |
+| 目标 Turn 429 / 忙 | 保持 `assigned`，返回 `TURN_BUSY` | 告知用户稍后重试，可取消 |
+| 专助手报告 `needs_user` | `needs_user` | 把选项与后果原样交给用户 |
+| 专助手报告 `failed` | `failed` | 说明已完成部分与阻塞点；不自动换人重跑 |
+| 专助手 Turn 中断 | `failed` 或 `cancelled` | 告知中断原因；用户决定是否续跑 |
+| 结果缺 `caveats` 但正文含风险 | 仍按结果记录 | 转告正文风险，不得因为字段为空就省略 |
+
 ## 分阶段落地
 
-1. **协议与小团队**  
-   先落地主助手加两到三名专助手（建议从用户最常用的领域起，例如通讯、生活日程、记忆），并实现 TaskBrief 与 TaskResult。先跑通典型请求流程。
-2. **路由与追问评测**  
-   用 C1、C2、C4、C8 做小规模评测集：路由是否稳、追问是否续任、是否只有主助手开口。不通过不扩团队。
-3. **记忆边界**  
-   接上共享事实的建议与审核、私有笔记隔离与凭证保险库。用 C3、C7 检查转告与决策升级。
-4. **按需扩展专助手**  
-   在路由稳定之后，再加入健康、月子、开发、测试、学习等领域，并实现「无匹配则新建」的审慎流程。用 C5、C6 防止滥造助手。
+### Phase 0 · 契约与任务库（已落地 2026-11-27）
 
-落位到本仓库时，只做概念对齐，不约定具体函数名：
+范围：
 
-- **会话与执行痕迹**：`packages/host/src/store.ts` 的 `ConversationStore` 继续保存用户与主助手的会话；每件专助手任务另建独立执行记录（建议新增 `TaskStore`，落在 `~/.hl/web/tasks/` 或 Bot 数据目录），两者不混写。
-- **任务持久化**：`TaskBrief`、`TaskResult` 与状态必须落盘，开放中的任务不得只留在易失的工作窗口里；`TaskStatus` 作为对外契约，内部可映射现有 `WorkItem` 状态机。
+- `packages/protocol`：`TaskStatus`、`TaskBrief`、`TaskResult`、`Material`、`MemoryScope`、`ToolGrant`、`FactProposal`、`SpecialistProfile`、`TaskView`。
+- `packages/host/src/tasks.ts`：`TaskStore`（创建、状态流转、结果写入、列表、取消）与简报/结果校验。
+- `packages/host/src/bots.ts`：`BotDefinition.specialist`；子 Bot 强制 `mayContactUser=false`、`mayContactSpecialists=false`。
+- `tests/unit/tasks.test.ts`、`tests/unit/bots.test.ts`。
+
+验收：
+
+- `pnpm check` 通过；单测覆盖字段校验、状态流转、持久化重载与越界字段被拒。
+- 任务记录写在 `<dataDir>/tasks/`，不进入 `conversation.json`。
+- 缺 `acceptance`、`goal` 为空、`assignee` 非法时拒绝创建。
+
+### Phase 1 · 主助手分派闭环（下一步）
+
+范围：
+
+- 主助手注册 `task_assign`，参数是 `TaskBriefInput`（不传 `taskId`，由宿主生成）。
+- 专助手注册 `task_report`，只能提交自己名下 running 任务的 `TaskResult`。
+- `BotManager` 派发时把简报渲染成专助手 system prompt 片段：goal、acceptance、materials、constraints、doNot、memoryScope；不注入用户完整聊天。
+- 专助手 Turn 默认 internal：不写用户 Inbox、不进入用户可对话列表。
+- 结束后按「专助手结果采集」落 TaskResult；主助手拿到结构化结果后再答复用户。
+- `GET /api/tasks`、`GET /api/tasks/:id` 只读接口。
+
+验收：
+
+- 一条典型请求：用户 → 主助手 → 专助手 → TaskResult → 主助手答复，任务记录完整。
+- C2：专助手之间零消息；C8：任意时刻只有主助手向用户发言。
+- 专助手未调用 `task_report` 时，宿主合成结果并附保留意见。
+- 分派失败保留 `assigned`，不产生第二个 assignee。
+
+### Phase 2 · 路由、追问与转告评测
+
+范围：
+
+- 任务幂等：同一 assignee 且归一化 goal 相同的开放任务复用 `taskId`；用户补充复用同一任务，新材料追加进 `materials`。
+- 领域切换显式建新任务并写 `followUpOf`。
+- 主助手提示词增加转告规则与短问直接回答规则。
+- 评测集 C1、C2、C3、C4、C7、C8，保存消息账本与用户可见文本。
+
+验收：
+
+- C1 路由正确；C4 追问续任同一 taskId；C3 `caveats` 全部出现在用户答复；C7 需要决策时进入 `needs_user`。
+- 评测不通过不扩专助手。
+
+### Phase 3 · 记忆与权限边界
+
+范围：
+
+- `memoryScope` 在事实/情景读写层强制执行；越界键返回错误。
+- 专助手 `factsToRemember` 进入待审核队列，由记忆专助手或离线整合接受/拒绝，不直接落库。
+- 凭证保险库只存引用；任务材料、结果、共享事实、情景时间线禁止明文凭证。
+- 专助手私有笔记目录隔离；主助手不读。
+
+验收：
+
+- C9：专助手读写范围外的事实被拒；C10：凭证不出现在任何任务/记忆文件里。
+- 冲突事实保留双方说法与证据，不最后写入者获胜。
+
+### Phase 4 · 专助手生命周期与 UI
+
+范围：
+
+- 由主助手或用户创建专助手：`domain`、`capabilities`、工具授权、`memoryScope` 必填；默认 `mayContactUser=false`。
+- Web：专助手列表只读；任务详情页显示 brief、attempts、result、caveats；主对话只展示主助手答复与任务卡。
+- 新建专助手需二次确认，禁止为一次性琐事新建。
+
+验收：
+
+- C5：短问不新建；现有档案不覆盖才新建；C6：超范围请求被拒并说明原因。
+- UI 不存在「直接和专助手对话」入口；管理视图可查看但不能发消息。
+
+### Phase 5 · 兼容收敛
+
+范围：
+
+- `@` 提及与 `bot_delegate` 仅保留为高级/兼容开关；专助手一律不可用。
+- 多 main 联邦保留为 advanced 模式，不作为默认入口。
+- 旧数据迁移：影子 Turn 映射为 TaskRecord，无法映射的保留只读。
+
+验收：
+
+- 默认配置下，专助手直连与自由委派为零；关闭兼容开关后旧入口返回明确提示。
+
+### 落位到本仓库（文件级）
+
+- **会话与执行痕迹**：`packages/host/src/store.ts` 的 `ConversationStore` 继续保存用户与主助手的会话；每件专助手任务另建 `TaskStore`，落在 `<dataDir>/tasks/`，两者不混写。
+- **任务持久化**：`TaskBrief`、`TaskResult` 与状态必须落盘，开放中的任务不得只留在易失的工作窗口里；`TaskStore` 直接持有 `TaskStatus`，不复用 `TurnView.status`。
 - **压缩边界**：`packages/host/src/compact.ts` 只作用于主助手会话工作窗口；进行中的简报、尚未转告的结果与待用户决策，不得被压缩掉。
 - **上下文组装**：`packages/harness/src/app/index.ts` / `packages/host/src/manager.ts` 负责组装：主助手拿用户当轮、开放任务状态与相关共享事实；专助手只拿简报、验收标准、`memoryScope` 允许范围内的记忆与自己的私有笔记，不拿完整用户聊天，也不拿其他专助手的私有笔记。
-- **身份与权限**：`packages/host/src/bots.ts` 的 `BotDefinition` 扩展或映射为 `SpecialistProfile`；`mayContactUser` 与 `mayContactSpecialists` 恒为 `false`。UI 只允许主助手作为对话入口。
+- **身份与权限**：`packages/host/src/bots.ts` 的 `BotDefinition.specialist` 承载 `SpecialistProfile`；`mayContactUser` 与 `mayContactSpecialists` 恒为 `false`。UI 只允许主助手作为对话入口。
 - **记忆写入**：共享事实的 `FactProposal` 交给记忆专助手或离线整合审核，写路径见 [LONG_TERM_MEMORY.md](LONG_TERM_MEMORY.md)；禁止专助手直接覆盖其他领域的事实。
 
 ## 风险

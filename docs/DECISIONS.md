@@ -401,7 +401,7 @@ Web 与桌面 UI 以 Bots 为主入口：Bot 常驻，Session 属于 Bot，Turn 
 主助手派活必须带 `TaskBrief`（goal、acceptance、materials、constraints、doNot、memoryScope 等），专助手回报必须带 `TaskResult`（status、summary、deliverables、caveats、factsToRemember、userDecisionsNeeded 等）。缺少必填字段不得派发；`caveats` 与 `userDecisionsNeeded` 在转告用户时必须保留。
 
 - **原因**：自然语言群聊容易丢约束、扣留保留意见、提前结束；结构化交接能降低串话与幻觉。
-- **影响**：`@` 提及与 `bot_delegate` 的字符串载荷迁移为结构化任务记录；任务状态对外统一为 `TaskStatus`，内部可映射现有 WorkItem 状态机。
+- **影响**：`@` 提及与 `bot_delegate` 的字符串载荷迁移为结构化任务记录；任务状态对外统一为 `TaskStatus`，由 `TaskStore` 持有一份状态，不复用 `TurnView.status`。Phase 0 已落地 `packages/host/src/tasks.ts` 与协议类型。
 
 ## 待定
 

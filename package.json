@@ -15,7 +15,7 @@
     "check": "tsc --noEmit",
     "check:web": "tsc --noEmit -p packages/client/tsconfig.json && tsc --noEmit -p apps/web/tsconfig.json",
     "eval:memory": "node scripts/memory-eval.mjs",
-    "test": "node --test tests/unit/session-state.test.ts tests/unit/facts.test.ts tests/unit/fact-extractor.test.ts tests/unit/episodes.test.ts tests/unit/history.test.ts tests/unit/consolidation.test.ts tests/unit/facts-retire.test.ts tests/unit/session-writer.test.ts tests/e2e/m0.test.ts tests/e2e/cli.test.ts tests/contract/deepseek.test.ts tests/contract/tui.test.ts tests/e2e/web.test.ts tests/e2e/attachments.test.ts",
+    "test": "node --test tests/unit/session-state.test.ts tests/unit/facts.test.ts tests/unit/fact-extractor.test.ts tests/unit/episodes.test.ts tests/unit/history.test.ts tests/unit/consolidation.test.ts tests/unit/facts-retire.test.ts tests/unit/session-writer.test.ts tests/unit/tasks.test.ts tests/unit/bots.test.ts tests/e2e/m0.test.ts tests/e2e/cli.test.ts tests/contract/deepseek.test.ts tests/contract/tui.test.ts tests/e2e/web.test.ts tests/e2e/attachments.test.ts",
     "web:lan": "node packages/host/bin/hl-web.mjs --lan"
   },
   "devDependencies": {

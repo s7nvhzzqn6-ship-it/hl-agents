@@ -34,6 +34,8 @@
 ## P1 · 组织层
 
 > 目标形态以 [MULTI_AGENT.md](MULTI_AGENT.md) 为准：单一主助手 + 专助手，专助手不直接面向用户、不互发消息，一件任务恰好一名专助手。下列多 main / peer 条目是过渡能力，后续按目标方案收敛。
+>
+> 落地状态（2026-11-27）：Phase 0 已落地——`TaskBrief` / `TaskResult` / `TaskStatus` 进协议，`TaskStore` 持久化任务；分派工具与运行时仍待 Phase 1。`WorkItem` 状态机不再是任务状态的对外契约。
 
 **目标**：主 Bot 能把任务分派出去，并对结果负责。
 

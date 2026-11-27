@@ -206,7 +206,8 @@ export interface StartTurnResult {
 export type HostEvent =
   | { type: "bot.changed"; id: string; action: "created" | "updated" | "turn.started" | "turn.ended" }
   | { type: "inbox.changed"; id: string; action: "appended" | "read" }
-  | { type: "work.changed"; id: string; action: string };
+  | { type: "work.changed"; id: string; action: string }
+  | { type: "task.changed"; id: string; action: "created" | "status" | "result" };
 
 /** 远程访问信息（配对二维码/链接） */
 export interface RemoteInfo {
@@ -244,6 +245,113 @@ export interface ApiErrorBody {
 export interface AuthBootstrap {
   code: string;
   expiresAt: number;
+}
+
+/** 主从任务：对外统一状态。needs_user 不是终态，可带用户决定继续同一任务 */
+export type TaskStatus =
+  | "draft"
+  | "assigned"
+  | "running"
+  | "needs_user"
+  | "succeeded"
+  | "failed"
+  | "cancelled";
+
+export type TaskPriority = "low" | "normal" | "high" | "urgent";
+
+export interface Material {
+  kind: "text" | "file" | "link" | "record_ref";
+  label: string;
+  content?: string;
+  ref?: string;
+}
+
+/** 专助手可读写的记忆键空间；不约束文件系统 */
+export interface MemoryScope {
+  readKeys: string[];
+  writeKeys: string[];
+  privateNotes: boolean;
+}
+
+export interface ToolGrant {
+  name: string;
+  purpose: string;
+  sideEffects: "none" | "read" | "write" | "external";
+}
+
+/** 共享事实建议：由专助手提出，经审核后才落库 */
+export interface FactProposal {
+  key: string;
+  value: string;
+  evidence: string;
+  confidence: "high" | "medium" | "low";
+}
+
+/** 主助手下发的完整任务简报；缺少必填字段不得派发 */
+export interface TaskBrief {
+  taskId: string;
+  assigneeId: string;
+  domain: string;
+  goal: string;
+  acceptance: string[];
+  materials: Material[];
+  constraints: string[];
+  doNot: string[];
+  deadline?: string;
+  priority?: TaskPriority;
+  memoryScope: MemoryScope;
+  /** 由哪件任务追问而来；领域切换时用于保留衔接 */
+  followUpOf?: string;
+  createdAt: string;
+}
+
+/** 专助手回报；caveats 与 userDecisionsNeeded 必须原样转告用户 */
+export interface TaskResult {
+  taskId: string;
+  status: "succeeded" | "failed" | "needs_user";
+  summary: string;
+  deliverables: Material[];
+  caveats: string[];
+  factsToRemember?: FactProposal[];
+  userDecisionsNeeded?: string[];
+  nextSuggested?: string;
+  completedAt: string;
+}
+
+/** 专助手档案；通信边界恒为禁止 */
+export interface SpecialistProfile {
+  domain: string;
+  capabilities: string[];
+  tools: ToolGrant[];
+  memoryScope: MemoryScope;
+  mayWriteSharedFacts: boolean;
+  mayContactUser: false;
+  mayContactSpecialists: false;
+}
+
+export interface TaskAttemptView {
+  turnId: string;
+  startedAt: string;
+  endedAt?: string;
+  status: "running" | "done" | "failed" | "interrupted";
+  errorCode?: string;
+}
+
+export interface TaskSummaryView {
+  taskId: string;
+  assigneeId: string;
+  domain: string;
+  goal: string;
+  status: TaskStatus;
+  priority: TaskPriority;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface TaskView extends TaskSummaryView {
+  brief: TaskBrief;
+  attempts: TaskAttemptView[];
+  result?: TaskResult;
 }
 
 /** 长期记忆：按键事实（当前状态，可撤销） */

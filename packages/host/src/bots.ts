@@ -1,5 +1,7 @@
 import { mkdir, readFile, readdir, writeFile } from "node:fs/promises";
 import path from "node:path";
+import type { MemoryScope, SpecialistProfile, ToolGrant } from "@hl/protocol";
+
 export interface BotDefinition {
   schemaVersion: 1;
   id: string;
@@ -10,6 +12,8 @@ export interface BotDefinition {
   roleId: string;
   purpose?: string;
   status: "active" | "paused" | "retired";
+  /** 专助手档案；仅 kind=sub 保存，通信边界恒为禁止 */
+  specialist?: SpecialistProfile;
 }
 
 export const DEFAULT_BOT_ID = "main";
@@ -18,6 +22,12 @@ const SAFE_ID = /^[a-z0-9][a-z0-9._-]*$/i;
 const MAX_NAME = 40;
 const MAX_PURPOSE = 200;
 const MAX_SOUL_CHARS = 16_000;
+const MAX_DOMAIN = 64;
+const MAX_CAPABILITIES = 50;
+const MAX_CAPABILITY = 100;
+const MAX_TOOLS = 50;
+const MAX_SCOPE_KEYS = 100;
+const SCOPE_KEY = /^[A-Za-z0-9][A-Za-z0-9._:-]*$/;
 
 function defaultSoul(bot: { name: string; purpose?: string }): string {
   return [
@@ -40,6 +50,83 @@ function assertSafeId(id: string): void {
   }
 }
 
+function normalizeStringList(value: unknown, maxItems: number, maxLength: number): string[] {
+  if (!Array.isArray(value)) return [];
+  const out: string[] = [];
+  for (const raw of value) {
+    if (typeof raw !== "string") continue;
+    const item = raw.trim();
+    if (!item || out.includes(item)) continue;
+    out.push(item.slice(0, maxLength));
+    if (out.length >= maxItems) break;
+  }
+  return out;
+}
+
+function normalizeToolGrants(value: unknown): ToolGrant[] {
+  if (!Array.isArray(value)) return [];
+  const out: ToolGrant[] = [];
+  for (const raw of value) {
+    if (!raw || typeof raw !== "object") continue;
+    const grant = raw as Partial<ToolGrant>;
+    if (typeof grant.name !== "string" || !grant.name.trim()) continue;
+    if (out.some((item) => item.name === grant.name!.trim())) continue;
+    const sideEffects =
+      grant.sideEffects === "none" ||
+      grant.sideEffects === "read" ||
+      grant.sideEffects === "write" ||
+      grant.sideEffects === "external"
+        ? grant.sideEffects
+        : "read";
+    out.push({
+      name: grant.name.trim().slice(0, 64),
+      purpose: typeof grant.purpose === "string" ? grant.purpose.trim().slice(0, 300) : "",
+      sideEffects,
+    });
+    if (out.length >= MAX_TOOLS) break;
+  }
+  return out;
+}
+
+function normalizeMemoryScope(raw: Partial<MemoryScope> | undefined): MemoryScope {
+  const keys = (value: unknown): string[] => {
+    if (!Array.isArray(value)) return [];
+    const out: string[] = [];
+    for (const item of value) {
+      if (typeof item !== "string") continue;
+      const key = item.trim();
+      if (!SCOPE_KEY.test(key) || key.length > 128 || out.includes(key)) continue;
+      out.push(key);
+      if (out.length >= MAX_SCOPE_KEYS) break;
+    }
+    return out;
+  };
+  const readKeys = keys(raw?.readKeys);
+  const writeKeys = keys(raw?.writeKeys).filter((key) => readKeys.includes(key));
+  return { readKeys, writeKeys, privateNotes: raw?.privateNotes !== false };
+}
+
+function normalizeSpecialist(
+  raw: unknown,
+  kind: "main" | "sub",
+): SpecialistProfile | undefined {
+  if (kind !== "sub") return undefined;
+  const input = (raw && typeof raw === "object" ? raw : {}) as Partial<SpecialistProfile>;
+  const domain =
+    typeof input.domain === "string" && input.domain.trim()
+      ? input.domain.trim().slice(0, MAX_DOMAIN)
+      : "general";
+  return {
+    domain,
+    capabilities: normalizeStringList(input.capabilities, MAX_CAPABILITIES, MAX_CAPABILITY),
+    tools: normalizeToolGrants(input.tools),
+    memoryScope: normalizeMemoryScope(input.memoryScope),
+    mayWriteSharedFacts: input.mayWriteSharedFacts === true,
+    mayContactUser: false,
+    mayContactSpecialists: false,
+  };
+}
+
 function normalizeDefinition(raw: unknown, id: string): BotDefinition | null {
   const bot = raw as Partial<BotDefinition> | undefined;
   if (!bot || typeof bot !== "object") return null;
@@ -60,6 +147,7 @@ function normalizeDefinition(raw: unknown, id: string): BotDefinition | null {
         ? bot.purpose.trim().slice(0, MAX_PURPOSE)
         : undefined,
     status,
+    specialist: normalizeSpecialist(bot.specialist, kind),
   };
 }
 
@@ -174,22 +262,28 @@ export class BotRegistry {
     name: string;
     alias?: string;
     purpose?: string;
+    kind?: "main" | "sub";
+    parentId?: string;
+    specialist?: Partial<SpecialistProfile>;
   }): Promise<BotDefinition> {
     assertSafeId(input.id);
     const existing = await this.get(input.id);
+    const kind = input.kind ?? existing?.kind ?? "main";
+    const purpose =
+      input.purpose?.trim().slice(0, MAX_PURPOSE) ??
+      existing?.purpose ??
+      "Personal assistant";
     const bot: BotDefinition = {
       schemaVersion: 1,
       id: input.id,
       name: input.name.trim().slice(0, MAX_NAME) || input.id,
       alias: input.alias?.slice(0, 64) ?? existing?.alias,
-      kind: existing?.kind ?? "main",
-      parentId: existing?.parentId,
+      kind,
+      parentId: kind === "sub" ? input.parentId ?? existing?.parentId : undefined,
       roleId: existing?.roleId ?? "principal",
-      purpose:
-        input.purpose?.trim().slice(0, MAX_PURPOSE) ??
-        existing?.purpose ??
-        "Personal assistant",
+      purpose,
       status: existing?.status ?? "active",
+      specialist: normalizeSpecialist(input.specialist ?? existing?.specialist, kind),
     };
     await mkdir(path.dirname(this.botFile(input.id)), { recursive: true, mode: 0o700 });
     await writeFile(
