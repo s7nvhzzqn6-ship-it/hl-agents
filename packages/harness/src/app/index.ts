@@ -5,6 +5,7 @@ import type { AppConfig } from "../config/index.ts";
 import {
   createBashTool,
   createEditTool,
+  createHttpTool,
   createReadTool,
   createWriteTool,
   type VaultResolver,
@@ -28,8 +29,10 @@ export interface HarnessOptions {
   historySearch?: boolean;
   /** 组织角色说明（主助手 / 专助手的职责边界）；注入 system prompt */
   rolePrompt?: string;
-  /** bash 的 vault:// 引用解析；由宿主按 Bot/任务权限决定是否放行 */
+  /** bash/http 的 vault:// 引用解析；由宿主按 Bot/任务权限决定是否放行 */
   vaultResolver?: VaultResolver;
+  /** 测试/内网部署时允许 http_request 访问回环与私有地址 */
+  allowHttpPrivate?: boolean;
   /** 宿主层注入的额外工具（如 web 的管理工具） */
   extraTools?: import("@hl/agent-core").Tool[];
   /** 仅注册这些工具名；undefined 表示全部 */
@@ -62,6 +65,12 @@ export function createHarness(options: HarnessOptions): Harness {
     createBashTool({
       allowed: options.allowBash,
       resolveVault: options.vaultResolver,
+    }),
+  );
+  register(
+    createHttpTool({
+      resolveVault: options.vaultResolver,
+      allowPrivateNetwork: options.allowHttpPrivate,
     }),
   );
   for (const tool of options.extraTools ?? []) {

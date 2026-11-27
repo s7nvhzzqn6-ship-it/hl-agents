@@ -379,8 +379,8 @@ export class BotManager {
       persona: this.soulCache.get(botId),
       memory: this.memoryPrompt(botId),
       rolePrompt: this.rolePromptFor(botId, kind),
-      vaultResolver: async (binding) =>
-        await this.resolveVaultForBot(botId, binding.ref, binding.env),
+      vaultResolver: async (binding, context) =>
+        await this.resolveVaultForBot(botId, binding, context),
       extraTools: this.collaborationToolsFor(botId, kind),
       enabledTools,
       historySearch: true,
@@ -399,9 +399,10 @@ export class BotManager {
   /** 工具执行边界：校验 Bot/任务权限后解密，明文只交给子进程 */
   private async resolveVaultForBot(
     botId: string,
-    ref: string,
-    env: string,
+    binding: { ref: string; env?: string; header?: string },
+    context: { purpose: "bash" | "http"; target: string },
   ): Promise<{ ok: true; value: string } | { ok: false; code: string; message: string }> {
+    const ref = binding.ref;
     const item = await this.vault.get(ref);
     if (!item) {
       return { ok: false, code: "VAULT_NOT_FOUND", message: "credential not found" };
@@ -444,7 +445,9 @@ export class BotManager {
       event: "web.vault.use",
       botId,
       ref: item.ref,
-      env,
+      purpose: context.purpose,
+      ...(binding.env ? { env: binding.env } : {}),
+      ...(binding.header ? { header: binding.header } : {}),
       ...(access ? { taskId: access.taskId } : {}),
     });
     return { ok: true, value };
@@ -1970,6 +1973,7 @@ export class BotManager {
       { name: "read", risk: "read", description: "读取文件" },
       { name: "write", risk: "write", description: "写入文件" },
       { name: "edit", risk: "write", description: "编辑文件（唯一 old_string）" },
+      { name: "http_request", risk: "write", description: "受控 HTTP 请求，支持 vaultRefs" },
       ...(this.allowBash
         ? [{ name: "bash", risk: "destructive", description: "在 workspace 内执行命令" }]
         : []),

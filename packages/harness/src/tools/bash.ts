@@ -1,6 +1,7 @@
 import { spawn } from "node:child_process";
 import type { Tool, ToolResult } from "@hl/agent-core";
 import { asObject, fail, InputError, optionalNumber, requiredString, truncateUtf8 } from "./input.ts";
+import { redactSecrets } from "./redact.ts";
 
 const MAX_CAPTURE_BYTES = 1024 * 1024;
 const MAX_CONTENT_BYTES = 64 * 1024;
@@ -27,7 +28,13 @@ const DENIED_ENV = new Set([
 
 export interface VaultBinding {
   ref: string;
-  env: string;
+  env?: string;
+  header?: string;
+}
+
+export interface VaultRequestContext {
+  purpose: "bash" | "http";
+  target: string;
 }
 
 export type VaultResolveResult =
@@ -36,7 +43,7 @@ export type VaultResolveResult =
 
 export type VaultResolver = (
   binding: VaultBinding,
-  context: { command: string },
+  context: VaultRequestContext,
 ) => Promise<VaultResolveResult>;
 
 export function createBashTool(options: {
@@ -90,8 +97,14 @@ export function createBashTool(options: {
             return fail("VAULT_UNAVAILABLE", "credential vault is not available in this runtime");
           }
           for (const binding of bindings) {
-            const resolved = await options.resolveVault(binding, { command });
+            const resolved = await options.resolveVault(binding, {
+              purpose: "bash",
+              target: command,
+            });
             if (!resolved.ok) return fail(resolved.code, resolved.message);
+            if (!binding.env) {
+              return fail("INVALID_ARGS", "vaultRefs[].env is required");
+            }
             if (!resolved.value) {
               return fail("VAULT_EMPTY", "vault item resolved to an empty secret");
             }
@@ -137,20 +150,6 @@ function parseVaultBindings(raw: unknown): VaultBinding[] {
     bindings.push({ ref: value.ref, env: value.env });
   }
   return bindings;
-}
-
-function redactSecrets(text: string, secrets: readonly string[]): string {
-  let out = text;
-  for (const secret of secrets) {
-    if (!secret) continue;
-    out = out.split(secret).join("[REDACTED]");
-    if (secret.length >= 4) {
-      for (const variant of [encodeURIComponent(secret), Buffer.from(secret).toString("base64")]) {
-        if (variant !== secret) out = out.split(variant).join("[REDACTED]");
-      }
-    }
-  }
-  return out;
 }
 
 async function runCommand(

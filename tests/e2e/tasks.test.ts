@@ -1279,6 +1279,78 @@ test("vault refs: main bot cannot use a credential owned by a specialist", async
   }
 });
 
+test("vault refs: HTTP tool denies a credential owned by a specialist", async () => {
+  const workspace = await mkdtemp(path.join(os.tmpdir(), "hl-task-ws-"));
+  const dataDir = path.join(workspace, "web");
+  const botsDir = path.join(dataDir, "bots-registry");
+  let server: RunningWebServer | null = null;
+  let vaultRef = "";
+  try {
+    await seedBots(botsDir);
+    const provider = new TaskProvider(
+      [
+        () => [
+          {
+            type: "tool_call",
+            call: {
+              id: "call_http_forbidden",
+              name: "http_request",
+              arguments: JSON.stringify({
+                url: "https://api.example.com/me",
+                vaultRefs: [
+                  {
+                    ref: vaultRef,
+                    header: "Authorization",
+                    prefix: "Bearer ",
+                  },
+                ],
+              }),
+            },
+          },
+          { type: "done", stopReason: "tool_use" },
+        ],
+        () => [
+          { type: "text", delta: "无法使用该凭证发起请求。" },
+          { type: "done", stopReason: "end" },
+        ],
+      ],
+      [],
+    );
+    server = await start(workspace, dataDir, provider);
+    const cookie = await authCookie(server);
+    const headers = { "Content-Type": "application/json", Cookie: cookie };
+
+    const created = await fetch(server.url + "/api/vault", {
+      method: "POST",
+      headers,
+      body: JSON.stringify({
+        label: "医院账号",
+        secret: "s3cr3t-token",
+        ownerBotId: "health",
+      }),
+    });
+    vaultRef = ((await created.json()) as { ref: string }).ref;
+
+    assert.equal((await startTurn(server, headers, "请求医院接口", "ct-http-vault")).status, 202);
+    await waitForMainTurn(server, headers, 1);
+
+    const main = (await (
+      await fetch(server.url + "/api/bots/main/conversation", { headers })
+    ).json()) as {
+      turns: Array<{
+        tools: Array<{ name: string; state: string; errorCode?: string; preview?: string }>;
+      }>;
+    };
+    const httpTool = main.turns[0]?.tools.find((tool) => tool.name === "http_request");
+    assert.equal(httpTool?.state, "error");
+    assert.equal(httpTool?.errorCode, "VAULT_FORBIDDEN");
+    assert.doesNotMatch(httpTool?.preview ?? "", /s3cr3t-token/);
+  } finally {
+    await server?.close().catch(() => undefined);
+    await rm(workspace, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 });
+  }
+});
+
 test("tasks: missing task_report is synthesized with a caveat", async () => {
   const workspace = await mkdtemp(path.join(os.tmpdir(), "hl-task-ws-"));
   const dataDir = path.join(workspace, "web");
