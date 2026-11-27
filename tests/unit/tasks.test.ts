@@ -251,6 +251,68 @@ test("task store: appendBrief only accepts needs_user tasks", async () => {
   }
 });
 
+test("task store: running follow-up is queued and surfaced in the result", async () => {
+  const { dir, store } = await tempStore();
+  try {
+    const created = await store.create(briefInput());
+    const id = created.brief.taskId;
+    await store.startAttempt(id, "turn-1");
+
+    const queued = await store.queueFollowUp(id, {
+      note: "补充：周三上午",
+      materials: [{ kind: "text", label: "补充", content: "A 院区有号" }],
+    });
+    assert.equal(queued.status, "running");
+    assert.equal(taskView(queued).followUpPending, true);
+    assert.ok(
+      queued.brief.materials.some(
+        (item) => item.label === "用户决定" && item.content === "补充：周三上午",
+      ),
+    );
+
+    const done = await store.finish(id, {
+      taskId: id,
+      status: "succeeded",
+      summary: "已完成",
+      caveats: ["原有保留"],
+    });
+    assert.equal(done.pendingFollowUp, undefined);
+    assert.equal(taskView(done).followUpPending, undefined);
+    assert.deepEqual(done.result?.caveats, [
+      "原有保留",
+      "执行中收到补充材料，本 attempt 未使用；材料已保留在简报中",
+    ]);
+  } finally {
+    await rm(dir, { recursive: true, force: true });
+  }
+});
+
+test("task store: queueFollowUp allows open tasks and rejects terminal ones", async () => {
+  const { dir, store } = await tempStore();
+  try {
+    const created = await store.create(briefInput());
+    const id = created.brief.taskId;
+    const assigned = await store.queueFollowUp(id, {
+      materials: [{ kind: "text", label: "补充", content: "补充材料" }],
+    });
+    assert.equal(assigned.status, "assigned");
+    assert.equal(taskView(assigned).followUpPending, undefined);
+
+    await store.startAttempt(id, "turn-1");
+    await store.finish(id, {
+      taskId: id,
+      status: "succeeded",
+      summary: "完成",
+    });
+    await assert.rejects(
+      () => store.queueFollowUp(id, { note: "太晚" }),
+      (error: unknown) => error instanceof TaskError && error.code === "TASK_INVALID_STATE",
+    );
+  } finally {
+    await rm(dir, { recursive: true, force: true });
+  }
+});
+
 test("task store: cancel closes an open task and blocks results", async () => {
   const { dir, store } = await tempStore();
   try {

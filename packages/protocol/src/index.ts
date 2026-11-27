@@ -355,6 +355,8 @@ export interface TaskSummaryView {
 export interface TaskView extends TaskSummaryView {
   brief: TaskBrief;
   attempts: TaskAttemptView[];
+  /** 执行中收到补充材料，尚未被任何 attempt 使用 */
+  followUpPending?: boolean;
   result?: TaskResult;
 }
 

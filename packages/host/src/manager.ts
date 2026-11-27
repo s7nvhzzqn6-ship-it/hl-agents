@@ -605,6 +605,7 @@ export class BotManager {
       "- 一件任务只交给一名专助手；分配前确认 domain 与 assigneeId 来自档案，不按聊天先后选人。",
       "- 同一目标已有开放任务时，task_assign 会返回原任务；不要重复派发或另起一名专助手。",
       "- 收到 needs_user 结果后，把 userDecisionsNeeded 原样问用户；用户答复后用 task_resume 续跑同一 taskId。",
+      "- 用户补充材料时：未结案用 task_followup；已结案后的追问用 task_assign 并传 followUpOf；明确换领域用 task_switch。",
       "- 收到 TaskResult 后向用户转告 summary、deliverables、caveats、userDecisionsNeeded；保留意见与待决项不得删改。",
       "- 专助手 failed 或 needs_user 时，说明已完成部分、缺什么、请用户决定什么；不自动换人重跑。",
     ].join("\n");
@@ -754,6 +755,7 @@ export class BotManager {
             deadline: { type: "string" },
             priority: { type: "string", enum: ["low", "normal", "high", "urgent"] },
             memoryScope: { type: "object" },
+            followUpOf: { type: "string", description: "previous task id for a closed-task follow-up" },
           },
           required: ["assigneeId", "domain", "goal", "acceptance"],
           additionalProperties: false,
@@ -765,6 +767,12 @@ export class BotManager {
           }
           if (typeof input.goal !== "string" || !input.goal.trim()) {
             return toolError("TASK_INVALID", "goal is required");
+          }
+          if (typeof input.followUpOf === "string" && input.followUpOf.trim()) {
+            const parent = await this.tasks.get(input.followUpOf.trim());
+            if (!parent) {
+              return toolError("TASK_NOT_FOUND", "followUpOf task not found: " + input.followUpOf);
+            }
           }
           const target = await this.findSpecialist(input.assigneeId);
           if (!target || !target.specialist) {
@@ -915,6 +923,201 @@ export class BotManager {
           }
           this.broadcastHost({ type: "task.changed", id: taskId, action: "status" });
           return await this.dispatchTask(target, updated, ctx.signal);
+        },
+      },
+      {
+        name: "task_followup",
+        description:
+          "Append new materials, constraints or a user note to an open task. " +
+          "If the task is running, the update is queued for the next attempt; " +
+          "if it is assigned or needs_user, the task is dispatched immediately.",
+        risk: "write",
+        idempotent: false,
+        inputSchema: {
+          type: "object",
+          properties: {
+            taskId: { type: "string" },
+            userNote: { type: "string" },
+            materials: { type: "array", items: { type: "object" } },
+            constraints: { type: "array", items: { type: "string" } },
+          },
+          required: ["taskId"],
+          additionalProperties: false,
+        },
+        run: async (raw, ctx) => {
+          const input = raw as {
+            taskId?: unknown;
+            userNote?: unknown;
+            materials?: unknown;
+            constraints?: unknown;
+          };
+          const taskId = typeof input.taskId === "string" ? input.taskId.trim() : "";
+          if (!taskId) return toolError("TASK_INVALID", "taskId is required");
+          const record = await this.tasks.get(taskId);
+          if (!record) return toolError("TASK_NOT_FOUND", "task not found: " + taskId);
+          if (
+            record.status === "succeeded" ||
+            record.status === "failed" ||
+            record.status === "cancelled"
+          ) {
+            return toolError(
+              "TASK_TERMINAL",
+              "task is already finished; use task_assign with followUpOf or task_switch",
+            );
+          }
+          const target = await this.findSpecialist(record.brief.assigneeId);
+          if (!target || !target.specialist) {
+            return toolError(
+              "ASSIGNEE_INVALID",
+              "assigned specialist is missing or inactive: " + record.brief.assigneeId,
+            );
+          }
+          const note = typeof input.userNote === "string" ? input.userNote.trim() : undefined;
+          const materials = Array.isArray(input.materials)
+            ? (input.materials as Material[])
+            : undefined;
+          const constraints = Array.isArray(input.constraints)
+            ? input.constraints.filter((item): item is string => typeof item === "string")
+            : undefined;
+          if (
+            !note &&
+            (!materials || materials.length === 0) &&
+            (!constraints || constraints.length === 0)
+          ) {
+            return toolError(
+              "TASK_INVALID",
+              "follow-up requires userNote, materials or constraints",
+            );
+          }
+          let updated: TaskRecord;
+          try {
+            updated = await this.tasks.queueFollowUp(taskId, {
+              note,
+              materials,
+              constraints,
+            });
+          } catch (error) {
+            return toolError(
+              error instanceof TaskError ? error.code : "TASK_INVALID",
+              error instanceof Error ? error.message : String(error),
+            );
+          }
+          this.broadcastHost({ type: "task.changed", id: taskId, action: "status" });
+          if (updated.status === "running") {
+            return ok(
+              JSON.stringify(
+                {
+                  queued: true,
+                  task: taskView(updated),
+                  message: "task is running; materials appended and queued for the next attempt",
+                },
+                null,
+                2,
+              ),
+            );
+          }
+          return await this.dispatchTask(target, updated, ctx.signal);
+        },
+      },
+      {
+        name: "task_switch",
+        description:
+          "Move an open task to another specialist or domain. Cancels the old task if still open, " +
+          "creates a new task with followUpOf set, and dispatches it.",
+        risk: "write",
+        idempotent: false,
+        inputSchema: {
+          type: "object",
+          properties: {
+            fromTaskId: { type: "string" },
+            assigneeId: { type: "string" },
+            domain: { type: "string" },
+            goal: { type: "string" },
+            acceptance: { type: "array", items: { type: "string" }, minItems: 1 },
+            materials: { type: "array", items: { type: "object" } },
+            constraints: { type: "array", items: { type: "string" } },
+            doNot: { type: "array", items: { type: "string" } },
+            deadline: { type: "string" },
+            priority: { type: "string", enum: ["low", "normal", "high", "urgent"] },
+          },
+          required: ["fromTaskId", "assigneeId", "domain", "goal", "acceptance"],
+          additionalProperties: false,
+        },
+        run: async (raw, ctx) => {
+          const input = raw as Partial<TaskBriefInput> & {
+            fromTaskId?: unknown;
+            assigneeId?: unknown;
+            goal?: unknown;
+          };
+          const fromTaskId =
+            typeof input.fromTaskId === "string" ? input.fromTaskId.trim() : "";
+          if (!fromTaskId) return toolError("TASK_INVALID", "fromTaskId is required");
+          const parent = await this.tasks.get(fromTaskId);
+          if (!parent) {
+            return toolError("TASK_NOT_FOUND", "task not found: " + fromTaskId);
+          }
+          if (typeof input.assigneeId !== "string" || !input.assigneeId.trim()) {
+            return toolError("TASK_INVALID", "assigneeId is required");
+          }
+          if (typeof input.goal !== "string" || !input.goal.trim()) {
+            return toolError("TASK_INVALID", "goal is required");
+          }
+          const target = await this.findSpecialist(input.assigneeId);
+          if (!target || !target.specialist) {
+            return toolError(
+              "ASSIGNEE_INVALID",
+              "unknown or inactive specialist: " + input.assigneeId,
+            );
+          }
+          const domain = typeof input.domain === "string" ? input.domain.trim() : "";
+          if (!domain || domain !== target.specialist.domain) {
+            return toolError(
+              "DOMAIN_MISMATCH",
+              "task domain must match specialist domain: " + target.specialist.domain,
+            );
+          }
+          let record: TaskRecord;
+          try {
+            record = await this.tasks.create({
+              ...(input as TaskBriefInput),
+              taskId: undefined,
+              assigneeId: target.id,
+              domain,
+              followUpOf: fromTaskId,
+              memoryScope: this.taskMemoryScope(target.specialist.memoryScope, input.memoryScope),
+            });
+          } catch (error) {
+            return toolError(
+              error instanceof TaskError ? error.code : "TASK_INVALID",
+              error instanceof Error ? error.message : String(error),
+            );
+          }
+          this.broadcastHost({ type: "task.changed", id: record.brief.taskId, action: "created" });
+
+          const parentOpen =
+            parent.status !== "succeeded" &&
+            parent.status !== "failed" &&
+            parent.status !== "cancelled";
+          if (parentOpen) {
+            try {
+              await this.tasks.cancel(fromTaskId, "switched to " + record.brief.taskId);
+              if (parent.status === "running") {
+                await this.cancel(parent.brief.assigneeId).catch(() => undefined);
+              }
+              this.broadcastHost({
+                type: "task.changed",
+                id: fromTaskId,
+                action: "status",
+              });
+            } catch (error) {
+              this.logger?.({
+                event: "web.task.switch.cancel-error",
+                taskId: fromTaskId,
+                error: error instanceof Error ? error.message : String(error),
+              });
+            }
+          }
+          return await this.dispatchTask(target, record, ctx.signal);
         },
       },
     ];

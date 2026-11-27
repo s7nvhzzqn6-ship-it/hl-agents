@@ -101,6 +101,8 @@ export interface TaskRecord {
     errorCode?: string;
   }>;
   transitions: Array<{ at: string; from: TaskStatus; to: TaskStatus; reason?: string }>;
+  /** 执行中收到的补充材料；下一次 attempt 或结果回报时消费 */
+  pendingFollowUp?: { at: string; note?: string };
   result?: TaskResult;
 }
 
@@ -344,6 +346,32 @@ export function buildTaskResult(input: TaskResultInput, now: Date = new Date()):
   };
 }
 
+/** 把用户决定、新材料与约束追加到简报；保留原任务身份 */
+function appendToBrief(record: TaskRecord, patch: TaskBriefPatch): void {
+  const noteAlreadyPresent =
+    patch.note !== undefined &&
+    record.brief.materials.some(
+      (item) => item.kind === "text" && item.label === "用户决定" && item.content === patch.note,
+    );
+  const noteMaterial: Material | undefined =
+    patch.note && !noteAlreadyPresent
+      ? { kind: "text", label: "用户决定", content: patch.note }
+      : undefined;
+  const materials = [
+    ...record.brief.materials,
+    ...(patch.materials ?? []),
+    ...(noteMaterial ? [noteMaterial] : []),
+  ];
+  const constraints = [...record.brief.constraints, ...(patch.constraints ?? [])];
+  const brief = buildTaskBrief({
+    ...record.brief,
+    materials,
+    constraints,
+  });
+  brief.createdAt = record.brief.createdAt;
+  record.brief = brief;
+}
+
 export function taskView(record: TaskRecord): TaskView {
   return {
     taskId: record.brief.taskId,
@@ -356,6 +384,7 @@ export function taskView(record: TaskRecord): TaskView {
     updatedAt: record.updatedAt,
     brief: record.brief,
     attempts: record.attempts,
+    ...(record.pendingFollowUp ? { followUpPending: true } : {}),
     ...(record.result ? { result: record.result } : {}),
   };
 }
@@ -486,6 +515,7 @@ export class TaskStore {
         fail("TASK_BUSY", "task already has a running attempt: " + taskId);
       }
       transition(record, "running", "attempt started");
+      delete record.pendingFollowUp;
       record.attempts.push({
         turnId: safeTurn,
         startedAt: new Date().toISOString(),
@@ -497,36 +527,38 @@ export class TaskStore {
     });
   }
 
-  /** needs_user 续跑：把用户决定与新materials追加到原简报，不改变 taskId */
+  /** needs_user 续跑：把用户决定与新材料追加到原简报，不改变 taskId */
   async appendBrief(taskId: string, patch: TaskBriefPatch): Promise<TaskRecord> {
     return this.enqueue(async () => {
       const record = await this.require(taskId);
       if (record.status !== "needs_user") {
         fail("TASK_INVALID_STATE", "only needs_user tasks can be resumed: " + record.status);
       }
-      const noteAlreadyPresent =
-        patch.note !== undefined &&
-        record.brief.materials.some(
-          (item) => item.kind === "text" && item.label === "用户决定" && item.content === patch.note,
-        );
-      const noteMaterial: Material | undefined =
-        patch.note && !noteAlreadyPresent
-          ? { kind: "text", label: "用户决定", content: patch.note }
-          : undefined;
-      const materials = [
-        ...record.brief.materials,
-        ...(patch.materials ?? []),
-        ...(noteMaterial ? [noteMaterial] : []),
-      ];
-      const constraints = [...record.brief.constraints, ...(patch.constraints ?? [])];
-      const brief = buildTaskBrief({
-        ...record.brief,
-        materials,
-        constraints,
-      });
-      // 续跑保留原任务身份，只更新内容
-      brief.createdAt = record.brief.createdAt;
-      record.brief = brief;
+      appendToBrief(record, patch);
+      record.updatedAt = new Date().toISOString();
+      await this.save(record);
+      return record;
+    });
+  }
+
+  /** 未结案任务收到补充：立即追加到简报；running 时标记排队，下次 attempt 使用 */
+  async queueFollowUp(taskId: string, patch: TaskBriefPatch): Promise<TaskRecord> {
+    return this.enqueue(async () => {
+      const record = await this.require(taskId);
+      if (
+        record.status !== "assigned" &&
+        record.status !== "running" &&
+        record.status !== "needs_user"
+      ) {
+        fail("TASK_INVALID_STATE", "task is already terminal: " + record.status);
+      }
+      appendToBrief(record, patch);
+      if (record.status === "running") {
+        record.pendingFollowUp = {
+          at: new Date().toISOString(),
+          ...(patch.note ? { note: patch.note } : {}),
+        };
+      }
       record.updatedAt = new Date().toISOString();
       await this.save(record);
       return record;
@@ -551,6 +583,10 @@ export class TaskStore {
         attempt.status = result.status === "failed" ? "failed" : "done";
         if (result.status === "failed") attempt.errorCode = "TASK_FAILED";
       }
+      if (record.pendingFollowUp) {
+        result.caveats.push("执行中收到补充材料，本 attempt 未使用；材料已保留在简报中");
+        delete record.pendingFollowUp;
+      }
       restatus(record, result.status, "result recorded");
       record.result = result;
       record.updatedAt = now;
@@ -573,6 +609,7 @@ export class TaskStore {
         attempt.errorCode = "TASK_CANCELLED";
       }
       restatus(record, "cancelled", reason ?? "cancelled");
+      delete record.pendingFollowUp;
       record.updatedAt = now;
       await this.save(record);
       return record;
@@ -594,6 +631,7 @@ export class TaskStore {
         attempt.errorCode = errorCode;
       }
       restatus(record, "failed", "attempt interrupted: " + errorCode);
+      delete record.pendingFollowUp;
       record.updatedAt = now;
       await this.save(record);
       return record;

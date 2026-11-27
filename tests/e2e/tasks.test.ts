@@ -86,6 +86,29 @@ async function seedBots(botsDir: string): Promise<void> {
       mayContactSpecialists: false,
     },
   });
+  await writeBot(botsDir, "calendar", {
+    schemaVersion: 1,
+    id: "calendar",
+    name: "日程助手",
+    kind: "sub",
+    parentId: "main",
+    roleId: "specialist",
+    purpose: "日程与会议安排",
+    status: "active",
+    specialist: {
+      domain: "calendar",
+      capabilities: ["日程安排", "会议冲突检查"],
+      tools: [],
+      memoryScope: {
+        readKeys: ["user.calendar"],
+        writeKeys: ["user.calendar"],
+        privateNotes: true,
+      },
+      mayWriteSharedFacts: false,
+      mayContactUser: false,
+      mayContactSpecialists: false,
+    },
+  });
 }
 
 function taskAssign(input: Record<string, unknown> = {}): ProviderEvent[] {
@@ -249,6 +272,11 @@ test("tasks: coordinator assigns, specialist reports and user sees one reply", a
     assert.equal(task.assigneeId, "health");
     assert.equal(task.domain, "health");
     assert.equal(task.status, "succeeded");
+    assert.equal(
+      tasks.some((item) => item.assigneeId === "calendar"),
+      false,
+      "health task must not be routed to the calendar specialist",
+    );
     assert.equal(task.result?.summary, "已预约 A 院区周三上午 9 点");
     assert.deepEqual(task.result?.caveats, ["体检前一晚 22 点后禁食"]);
     assert.equal(task.attempts.length, 1);
@@ -387,7 +415,12 @@ test("tasks: needs_user resumes the same task with a new attempt", async () => {
     const headers = { "Content-Type": "application/json", Cookie: cookie };
 
     assert.equal((await startTurn(server, headers, "帮我约下周三上午的体检", "ct-resume-1")).status, 202);
-    await waitForMainTurn(server, headers, 1);
+    const first = await waitForMainTurn(server, headers, 1);
+    assert.match(
+      first.turns[0]?.assistant?.content ?? "",
+      /A 院区还是 B 院区/,
+      "main must relay the decision to the user instead of guessing",
+    );
 
     const waiting = (await (
       await fetch(server.url + "/api/tasks", { headers })
@@ -418,6 +451,231 @@ test("tasks: needs_user resumes the same task with a new attempt", async () => {
       ),
       "user decision should be appended to the brief",
     );
+  } finally {
+    await server?.close().catch(() => undefined);
+    await rm(workspace, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 });
+  }
+});
+
+test("tasks: task_followup appends a note and resumes the same task", async () => {
+  const workspace = await mkdtemp(path.join(os.tmpdir(), "hl-task-ws-"));
+  const dataDir = path.join(workspace, "web");
+  const botsDir = path.join(dataDir, "bots-registry");
+  let server: RunningWebServer | null = null;
+  try {
+    await seedBots(botsDir);
+    const provider = new TaskProvider(
+      [
+        () => taskAssign({ goal: "安排体检时间" }),
+        () => [
+          { type: "text", delta: "需要你确认上午还是下午。" },
+          { type: "done", stopReason: "end" },
+        ],
+        (request) => [
+          {
+            type: "tool_call",
+            call: {
+              id: "call_followup",
+              name: "task_followup",
+              arguments: JSON.stringify({
+                taskId: extractTaskId(request),
+                userNote: "选上午",
+              }),
+            },
+          },
+          { type: "done", stopReason: "tool_use" },
+        ],
+        () => [
+          { type: "text", delta: "已按上午安排。" },
+          { type: "done", stopReason: "end" },
+        ],
+      ],
+      [
+        (request) => [
+          {
+            type: "tool_call",
+            call: {
+              id: "call_followup_wait",
+              name: "task_report",
+              arguments: JSON.stringify({
+                taskId: extractTaskId(request),
+                status: "needs_user",
+                summary: "需要用户确认时段",
+                userDecisionsNeeded: ["上午还是下午"],
+              }),
+            },
+          },
+          { type: "done", stopReason: "tool_use" },
+        ],
+        () => [
+          { type: "text", delta: "等待用户确认时段。" },
+          { type: "done", stopReason: "end" },
+        ],
+        (request) => [
+          {
+            type: "tool_call",
+            call: {
+              id: "call_followup_done",
+              name: "task_report",
+              arguments: JSON.stringify({
+                taskId: extractTaskId(request),
+                status: "succeeded",
+                summary: "已安排上午",
+              }),
+            },
+          },
+          { type: "done", stopReason: "tool_use" },
+        ],
+        () => [
+          { type: "text", delta: "已按上午完成安排。" },
+          { type: "done", stopReason: "end" },
+        ],
+      ],
+    );
+    server = await start(workspace, dataDir, provider);
+    const cookie = await authCookie(server);
+    const headers = { "Content-Type": "application/json", Cookie: cookie };
+
+    assert.equal((await startTurn(server, headers, "安排体检时间", "ct-followup-1")).status, 202);
+    await waitForMainTurn(server, headers, 1);
+    const first = (await (
+      await fetch(server.url + "/api/tasks", { headers })
+    ).json()) as TaskView[];
+    const taskId = first[0]!.taskId;
+    assert.equal(first[0]?.status, "needs_user");
+
+    assert.equal((await startTurn(server, headers, "选上午", "ct-followup-2")).status, 202);
+    await waitForMainTurn(server, headers, 2);
+    const resumed = (await (
+      await fetch(server.url + "/api/tasks/" + taskId, { headers })
+    ).json()) as TaskView;
+    assert.equal(resumed.status, "succeeded");
+    assert.equal(resumed.attempts.length, 2);
+    assert.ok(
+      resumed.brief.materials.some(
+        (item) => item.label === "用户决定" && item.content === "选上午",
+      ),
+    );
+  } finally {
+    await server?.close().catch(() => undefined);
+    await rm(workspace, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 });
+  }
+});
+
+test("tasks: switching domain cancels the old task and records followUpOf", async () => {
+  const workspace = await mkdtemp(path.join(os.tmpdir(), "hl-task-ws-"));
+  const dataDir = path.join(workspace, "web");
+  const botsDir = path.join(dataDir, "bots-registry");
+  let server: RunningWebServer | null = null;
+  try {
+    await seedBots(botsDir);
+    const provider = new TaskProvider(
+      [
+        () => taskAssign({ goal: "预约体检" }),
+        () => [
+          { type: "text", delta: "健康助手需要你选择体检院区。" },
+          { type: "done", stopReason: "end" },
+        ],
+        (request) => [
+          {
+            type: "tool_call",
+            call: {
+              id: "call_switch",
+              name: "task_switch",
+              arguments: JSON.stringify({
+                fromTaskId: extractTaskId(request),
+                assigneeId: "calendar",
+                domain: "calendar",
+                goal: "把体检安排进日程",
+                acceptance: ["日程已创建"],
+                materials: [
+                  { kind: "text", label: "用户说明", content: "改由日程助手处理" },
+                ],
+              }),
+            },
+          },
+          { type: "done", stopReason: "tool_use" },
+        ],
+        () => [
+          { type: "text", delta: "已交给日程助手，周三 9 点已有安排。" },
+          { type: "done", stopReason: "end" },
+        ],
+      ],
+      [
+        (request) => [
+          {
+            type: "tool_call",
+            call: {
+              id: "call_health_wait",
+              name: "task_report",
+              arguments: JSON.stringify({
+                taskId: extractTaskId(request),
+                status: "needs_user",
+                summary: "需要用户选择院区",
+                userDecisionsNeeded: ["选哪个院区"],
+              }),
+            },
+          },
+          { type: "done", stopReason: "tool_use" },
+        ],
+        () => [
+          { type: "text", delta: "等待用户选择院区。" },
+          { type: "done", stopReason: "end" },
+        ],
+        (request) => [
+          {
+            type: "tool_call",
+            call: {
+              id: "call_calendar_done",
+              name: "task_report",
+              arguments: JSON.stringify({
+                taskId: extractTaskId(request),
+                status: "succeeded",
+                summary: "日程已创建",
+                caveats: ["周三 9 点与周会冲突"],
+              }),
+            },
+          },
+          { type: "done", stopReason: "tool_use" },
+        ],
+        () => [
+          { type: "text", delta: "日程已创建，存在一次时间冲突。" },
+          { type: "done", stopReason: "end" },
+        ],
+      ],
+    );
+    server = await start(workspace, dataDir, provider);
+    const cookie = await authCookie(server);
+    const headers = { "Content-Type": "application/json", Cookie: cookie };
+
+    assert.equal((await startTurn(server, headers, "帮我预约体检", "ct-switch-1")).status, 202);
+    await waitForMainTurn(server, headers, 1);
+    const before = (await (
+      await fetch(server.url + "/api/tasks", { headers })
+    ).json()) as TaskView[];
+    assert.equal(before.length, 1);
+    assert.equal(before[0]?.status, "needs_user");
+    const oldTaskId = before[0]!.taskId;
+
+    assert.equal(
+      (await startTurn(server, headers, "这事改由日程助手安排", "ct-switch-2")).status,
+      202,
+    );
+    const snapshot = await waitForMainTurn(server, headers, 2);
+    assert.match(snapshot.turns[1]?.assistant?.content ?? "", /日程/);
+
+    const after = (await (
+      await fetch(server.url + "/api/tasks", { headers })
+    ).json()) as TaskView[];
+    assert.equal(after.length, 2);
+    const oldTask = after.find((item) => item.taskId === oldTaskId);
+    const nextTask = after.find((item) => item.taskId !== oldTaskId);
+    assert.equal(oldTask?.status, "cancelled");
+    assert.equal(nextTask?.assigneeId, "calendar");
+    assert.equal(nextTask?.domain, "calendar");
+    assert.equal(nextTask?.status, "succeeded");
+    assert.equal(nextTask?.brief.followUpOf, oldTaskId);
+    assert.deepEqual(nextTask?.result?.caveats, ["周三 9 点与周会冲突"]);
   } finally {
     await server?.close().catch(() => undefined);
     await rm(workspace, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 });
