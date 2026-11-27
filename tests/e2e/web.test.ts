@@ -1439,3 +1439,94 @@ test("web: session state is written at the first budget checkpoint", async () =>
   }
 });
 
+
+class RebuildProvider implements Provider {
+  readonly id = "rebuild";
+  rebuiltSystem = "";
+
+  async *complete(request: CompletionRequest): AsyncIterable<ProviderEvent> {
+    const system = request.messages[0]?.content ?? "";
+    if (system.includes("structured session state")) {
+      yield {
+        type: "text",
+        delta: JSON.stringify({
+          currentTopic: "准备周五评审",
+          openCommitments: [{ text: "周五前交评审稿", due: "2026-11-28" }],
+          constraints: [],
+          decisions: [],
+          pendingQuestions: [],
+          corrections: [],
+          nextAction: "整理评审稿",
+        }),
+      };
+      yield { type: "done", stopReason: "end" };
+      return;
+    }
+    if (system.includes("long-term summary")) {
+      yield { type: "text", delta: "compacted summary" };
+      yield { type: "done", stopReason: "end" };
+      return;
+    }
+    const lastUser = [...request.messages].reverse().find((message) => message.role === "user");
+    const input = lastUser?.content ?? "";
+    if (input.includes("接下来做什么")) {
+      this.rebuiltSystem = system;
+      const known = system.includes("周五前交评审稿");
+      yield { type: "text", delta: known ? "接着整理评审稿" : "没有相关记忆" };
+    } else {
+      yield { type: "text", delta: "A".repeat(600) };
+    }
+    yield { type: "usage", usage: { inputTokens: 10, outputTokens: 5 } };
+    yield { type: "done", stopReason: "end" };
+  }
+}
+
+test("web: rebuilt window keeps the current commitment (C1)", async () => {
+  const workspace = await mkdtemp(path.join(os.tmpdir(), "hl-web-rebuild-"));
+  const dataDir = path.join(workspace, "web");
+  let server: RunningWebServer | null = null;
+  try {
+    const provider = new RebuildProvider();
+    server = await start(workspace, dataDir, provider, { maxContextChars: 1000 });
+    const cookie = await authCookie(server);
+    const headers = { "Content-Type": "application/json", Cookie: cookie };
+    await conversation(server, headers);
+
+    const inputs = ["周五前要交评审稿，帮我记着", "另外把文档也看看", "接下来做什么"];
+    for (let index = 0; index < inputs.length; index += 1) {
+      const response = await fetch(server.url + BOT + "/turns", {
+        method: "POST",
+        headers,
+        body: JSON.stringify({ input: inputs[index], clientTurnId: "ct-rebuild-" + index }),
+      });
+      assert.equal(response.status, 202);
+      await waitForTurns(server, headers, index + 1);
+    }
+
+    const snap = await conversation(server, headers);
+    assert.equal(snap.turns[2]?.assistant?.content, "接着整理评审稿");
+    assert.match(provider.rebuiltSystem, /Current session state \(structured\)/);
+    assert.match(provider.rebuiltSystem, /周五前交评审稿/);
+    assert.match(provider.rebuiltSystem, /Conversation summary so far/);
+    assert.match(provider.rebuiltSystem, /compacted summary/);
+    assert.equal(provider.rebuiltSystem.includes("周五前要交评审稿，帮我记着"), false);
+
+    const record = JSON.parse(
+      await readFile(path.join(dataDir, "bots", "main", "conversation.json"), "utf8"),
+    ) as {
+      summary?: string;
+      messages: Array<{ role: string; content: string }>;
+      checkpoint?: { covered: number; fired: number[] };
+    };
+    assert.equal(record.summary, "compacted summary");
+    assert.equal(
+      record.messages.some((message) => message.content === "周五前要交评审稿，帮我记着"),
+      false,
+    );
+    assert.deepEqual(record.checkpoint, { covered: 0, fired: [] });
+  } finally {
+    await server?.close().catch(() => undefined);
+    await rm(workspace, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 });
+  }
+});
+

@@ -54,6 +54,8 @@ export class AgentRuntime {
   private readonly logger: ((event: Record<string, unknown>) => void) | undefined;
   private messages: Message[];
   private contextSummary = "";
+  /** 结构化会话状态（当前事务/约定/下一步）；由宿主写入，只注入请求不改历史 */
+  private contextState = "";
 
   constructor(options: RuntimeOptions) {
     this.provider = options.provider;
@@ -74,6 +76,7 @@ export class AgentRuntime {
   reset(): void {
     this.messages = [{ role: "system", content: this.systemPrompt }];
     this.contextSummary = "";
+    this.contextState = "";
   }
 
   setModel(model: string): void {
@@ -84,6 +87,11 @@ export class AgentRuntime {
   /** 压缩后的历史摘要，拼进当前 system prompt，不额外占用一条 message */
   setContextSummary(summary: string | undefined): void {
     this.contextSummary = summary?.trim() ?? "";
+  }
+
+  /** 结构化会话状态，拼进当前 system prompt；重建窗口后仍然生效 */
+  setSessionState(state: string | undefined): void {
+    this.contextState = state?.trim() ?? "";
   }
 
   getMessages(): readonly Message[] {
@@ -230,14 +238,19 @@ export class AgentRuntime {
   }
 
   private requestMessages(): Message[] {
-    if (!this.contextSummary) return this.messages;
+    if (!this.contextSummary && !this.contextState) return this.messages;
     const [system, ...rest] = this.messages;
-    const content = system
-      ? system.content +
-        "\n\nConversation summary so far (compacted from earlier turns):\n" +
-        this.contextSummary
-      : "Conversation summary so far (compacted from earlier turns):\n" + this.contextSummary;
-    return [{ role: "system", content }, ...rest];
+    const sections: string[] = [];
+    if (this.contextState) {
+      sections.push("Current session state (structured):\n" + this.contextState);
+    }
+    if (this.contextSummary) {
+      sections.push(
+        "Conversation summary so far (compacted from earlier turns):\n" + this.contextSummary,
+      );
+    }
+    const extra = sections.join("\n\n");
+    return [{ role: "system", content: system ? system.content + "\n\n" + extra : extra }, ...rest];
   }
 
   private trimHistory(): void {

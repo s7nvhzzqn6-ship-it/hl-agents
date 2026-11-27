@@ -14,6 +14,8 @@ export interface HarnessOptions {
   persona?: string;
   /** Bot 核心记忆（MEMORY.md 内容）+ 文件路径；Bot 通过文件工具自行维护 */
   memory?: { content: string; path: string };
+  /** 结构化会话状态投影（当前事务/约定/下一步）；每次请求随 system prompt 注入 */
+  sessionState?: string;
   /** 宿主层注入的额外工具（如 web 的管理工具） */
   extraTools?: import("@hl/agent-core").Tool[];
   /** 仅注册这些工具名；undefined 表示全部 */
@@ -75,6 +77,7 @@ export function createHarness(options: HarnessOptions): Harness {
   }
 
   const runtime = new AgentRuntime({
+    // sessionState 通过 setSessionState 注入：宿主可在检查点后热更新
     provider: options.provider,
     model: options.config.model,
     tools: registry,
@@ -89,6 +92,7 @@ export function createHarness(options: HarnessOptions): Harness {
     maxTokens: options.config.maxOutputTokens,
     logger: options.logger,
   });
+  runtime.setSessionState(options.sessionState);
 
   return { runtime, registry, systemPrompt: systemPrompt.join("\n") };
 }

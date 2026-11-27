@@ -23,7 +23,7 @@ import type {
   WebMeta,
 } from "@hl/protocol";
 import { messagesChars, planCompaction, summarizeHistory } from "./compact.ts";
-import { SessionStateStore, type SessionState } from "./session-state.ts";
+import { SessionStateStore, formatSessionState, type SessionState } from "./session-state.ts";
 import { CHECKPOINT_RATIOS, updateSessionState } from "./session-writer.ts";
 import { BotRegistry, DEFAULT_BOT_ID, type BotDefinition } from "./bots.ts";
 import { MemoryStore } from "./memory.ts";
@@ -265,6 +265,9 @@ export class BotManager {
       );
       state.runtime.restoreMessages(messages);
       state.runtime.setContextSummary(summary);
+      state.runtime.setSessionState(
+        state.sessionState ? formatSessionState(state.sessionState) : undefined,
+      );
     }
   }
 
@@ -654,6 +657,7 @@ export class BotManager {
     );
     runtime.restoreMessages(record.messages);
     runtime.setContextSummary(record.summary);
+    runtime.setSessionState(sessionState ? formatSessionState(sessionState) : undefined);
     const state: ConversationState = {
       record,
       profile,
@@ -1134,6 +1138,9 @@ export class BotManager {
       );
       state.runtime.restoreMessages(messages);
       state.runtime.setContextSummary(summary);
+      state.runtime.setSessionState(
+        state.sessionState ? formatSessionState(state.sessionState) : undefined,
+      );
     }
     await state.botSettings.save(profile);
 
@@ -1747,6 +1754,7 @@ export class BotManager {
         AbortSignal.timeout(60_000),
       );
       state.sessionState = next;
+      state.runtime.setSessionState(formatSessionState(next));
       await this.sessionState.write(state.record.botId, next);
       state.record.checkpoint = { covered: body.length, fired };
       this.scheduleSave(state);
@@ -1788,6 +1796,9 @@ export class BotManager {
       state.record.checkpoint = { covered: 0, fired: [] };
       state.runtime.restoreMessages(state.record.messages);
       state.runtime.setContextSummary(summary);
+      state.runtime.setSessionState(
+        state.sessionState ? formatSessionState(state.sessionState) : undefined,
+      );
       await this.saveNow(state);
       this.logger?.({
         event: "web.conversation.compacted",
