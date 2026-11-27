@@ -7,6 +7,21 @@ export function keyInScope(key: string, scopes: readonly string[]): boolean {
   return scopes.some((scope) => key === scope || key.startsWith(scope + "."));
 }
 
+/** 专助手注入：同键共享事实覆盖私有事实，避免旧私有值压过已审核值 */
+export function mergeSharedFacts(
+  privateFacts: readonly FactRecord[],
+  sharedFacts: readonly FactRecord[],
+): FactRecord[] {
+  const byKey = new Map<string, FactRecord>();
+  for (const fact of privateFacts) {
+    if (fact.status === "active") byKey.set(fact.key, fact);
+  }
+  for (const fact of sharedFacts) {
+    if (fact.status === "active") byKey.set(fact.key, fact);
+  }
+  return [...byKey.values()];
+}
+
 /** 专助手只看到 memoryScope.readKeys 内的生效事实；主助手没有 scope 时看全部 */
 export function filterFactsByScope(
   facts: readonly FactRecord[],

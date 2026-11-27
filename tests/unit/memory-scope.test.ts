@@ -4,6 +4,7 @@ import {
   filterEpisodesByScope,
   filterFactsByScope,
   keyInScope,
+  mergeSharedFacts,
   type EpisodeRecord,
   type FactRecord,
 } from "@hl/host";
@@ -42,6 +43,16 @@ test("memory scope: key matching is exact or namespace-prefixed", () => {
   assert.equal(keyInScope("user.healthy.habit", ["user.health"]), false);
   assert.equal(keyInScope("user.calendar.meeting", ["user.health"]), false);
   assert.equal(keyInScope("user.health", []), false);
+});
+
+test("memory scope: shared facts override private facts on the same key", () => {
+  const privateFacts = [fact("user.health.allergy", "青霉素过敏"), fact("user.health.insurance", "自费")];
+  const sharedFacts = [fact("user.health.allergy", "磺胺过敏"), fact("user.calendar.meeting", "周三有周会")];
+  const merged = mergeSharedFacts(privateFacts, sharedFacts);
+  const byKey = new Map(merged.map((item) => [item.key, item.body]));
+  assert.equal(byKey.get("user.health.allergy"), "磺胺过敏");
+  assert.equal(byKey.get("user.health.insurance"), "自费");
+  assert.equal(byKey.get("user.calendar.meeting"), "周三有周会");
 });
 
 test("memory scope: facts are filtered by readKeys", () => {

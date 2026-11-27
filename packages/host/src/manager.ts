@@ -66,7 +66,7 @@ import {
   type TaskRecord,
   type TaskResultInput,
 } from "./tasks.ts";
-import { filterFactsByScope, keyInScope } from "./memory-scope.ts";
+import { filterFactsByScope, keyInScope, mergeSharedFacts } from "./memory-scope.ts";
 import { FactProposalStore, type FactProposalRecord } from "./fact-proposals.ts";
 
 const MAX_RING = 2000;
@@ -387,9 +387,17 @@ export class BotManager {
 
   /** 当前 Turn 可见的事实：任务期间按 memoryScope 过滤，主助手看全部 */
   private factsPromptFor(state: ConversationState): string {
-    const access = this.botTaskAccess.get(state.record.botId);
-    const facts = access ? filterFactsByScope(state.facts, access.memoryScope) : state.facts;
-    return formatFactsForPrompt(facts);
+    if (state.kind === "sub") {
+      const access = this.botTaskAccess.get(state.record.botId);
+      if (!access) return "";
+      const own = filterFactsByScope(state.facts, access.memoryScope);
+      const sharedState = this.states.get(DEFAULT_BOT_ID);
+      const shared = sharedState
+        ? filterFactsByScope(sharedState.facts, access.memoryScope)
+        : [];
+      return formatFactsForPrompt(mergeSharedFacts(own, shared));
+    }
+    return formatFactsForPrompt(state.facts);
   }
 
   private memoryPrompt(botId: string): { content: string; path: string } {

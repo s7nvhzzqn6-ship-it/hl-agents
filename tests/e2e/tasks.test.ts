@@ -775,7 +775,9 @@ test("tasks: specialist reads only scoped facts and drops out-of-scope proposals
     const specialistSystem = systems.find((system) => system.includes("## 专助手职责"));
     assert.ok(specialistSystem, "specialist system prompt should be captured");
     assert.match(specialistSystem ?? "", /user\.health\.allergy/);
-    assert.match(specialistSystem ?? "", /青霉素过敏/);
+    // 主助手的共享事实覆盖同键私有值，仍只在 readKeys 范围内可见
+    assert.match(specialistSystem ?? "", /磺胺过敏/);
+    assert.doesNotMatch(specialistSystem ?? "", /青霉素过敏/);
     assert.doesNotMatch(specialistSystem ?? "", /user\.calendar\.meeting/);
     assert.doesNotMatch(specialistSystem ?? "", /周三有周会/);
 
@@ -868,6 +870,94 @@ test("tasks: specialist reads only scoped facts and drops out-of-scope proposals
     ).json()) as { proposals: unknown[]; pendingCount: number };
     assert.equal(afterReview.pendingCount, 0);
     assert.equal(afterReview.proposals.length, 0);
+  } finally {
+    await server?.close().catch(() => undefined);
+    await rm(workspace, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 });
+  }
+});
+
+test("tasks: specialist reads accepted shared facts within its scope", async () => {
+  const workspace = await mkdtemp(path.join(os.tmpdir(), "hl-task-ws-"));
+  const dataDir = path.join(workspace, "web");
+  const botsDir = path.join(dataDir, "bots-registry");
+  let server: RunningWebServer | null = null;
+  try {
+    await seedBots(botsDir);
+    const seed = new FactStore(botsDir);
+    await seed.record("health", {
+      key: "user.health.allergy",
+      body: "青霉素过敏",
+      source: "user_explicit",
+      evidenceIds: ["seed-health"],
+    });
+    await seed.record("main", {
+      key: "user.health.allergy",
+      body: "磺胺过敏",
+      source: "inferred",
+      evidenceIds: ["task-shared"],
+    });
+    await seed.record("main", {
+      key: "user.health.insurance",
+      body: "市医保",
+      source: "inferred",
+      evidenceIds: ["task-shared"],
+    });
+    await seed.record("main", {
+      key: "user.calendar.meeting",
+      body: "周三有周会",
+      source: "user_explicit",
+      evidenceIds: ["seed-main"],
+    });
+
+    const systems: string[] = [];
+    const provider = new TaskProvider(
+      [
+        () => taskAssign({ goal: "核对用药与医保" }),
+        () => [
+          { type: "text", delta: "已完成核对。" },
+          { type: "done", stopReason: "end" },
+        ],
+      ],
+      [
+        (request) => [
+          {
+            type: "tool_call",
+            call: {
+              id: "call_shared_report",
+              name: "task_report",
+              arguments: JSON.stringify({
+                taskId: extractTaskId(request),
+                status: "succeeded",
+                summary: "已核对用药与医保",
+              }),
+            },
+          },
+          { type: "done", stopReason: "tool_use" },
+        ],
+        () => [
+          { type: "text", delta: "核对完成。" },
+          { type: "done", stopReason: "end" },
+        ],
+      ],
+      { onSystem: (system) => systems.push(system) },
+    );
+    server = await start(workspace, dataDir, provider);
+    const cookie = await authCookie(server);
+    const headers = { "Content-Type": "application/json", Cookie: cookie };
+
+    assert.equal((await startTurn(server, headers, "核对用药与医保", "ct-shared-1")).status, 202);
+    await waitForMainTurn(server, headers, 1);
+
+    const specialistSystem = systems.find((system) => system.includes("## 专助手职责"));
+    assert.ok(specialistSystem, "specialist system prompt should be captured");
+    // 共享事实覆盖同键私有事实，且只注入 readKeys 范围内的键
+    assert.match(specialistSystem ?? "", /user\.health\.allergy/);
+    assert.match(specialistSystem ?? "", /磺胺过敏/);
+    assert.doesNotMatch(specialistSystem ?? "", /青霉素过敏/);
+    assert.match(specialistSystem ?? "", /user\.health\.insurance/);
+    assert.match(specialistSystem ?? "", /市医保/);
+    assert.doesNotMatch(specialistSystem ?? "", /user\.calendar\.meeting/);
+    assert.doesNotMatch(specialistSystem ?? "", /周三有周会/);
   } finally {
     await server?.close().catch(() => undefined);
     await rm(workspace, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 });

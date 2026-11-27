@@ -503,7 +503,7 @@ interface TaskRecord {
 
 已落地行为：专助手任务 Turn 的事实注入按 `memoryScope.readKeys` 过滤，`history_search` 的情景按 `relatedKeys` 过滤且会话只回本 `taskId`；任务 Turn 不进入用户事实/情景提取；`TaskResult.factsToRemember` 按 `memoryScope.writeKeys` 过滤，越界项丢弃并在 caveats 说明；专助手遗留整合条目写入事实前再校验一次写范围。
 
-事实审核队列：`factsToRemember` 过滤后写入 `<dataDir>/fact-proposals.jsonl`，按任务、提议者、key/value 幂等；`GET /api/fact-proposals` 查看待审，`POST /api/fact-proposals/:id/accept` 接受，`POST .../reject` 拒绝。接受默认写入主助手事实库；同键已有不同值时返回 `FACT_CONFLICT`，必须显式 `replace=true` 才覆盖，旧版保留为 superseded 审计。拒绝不写事实库。
+事实审核队列：`factsToRemember` 过滤后写入 `<dataDir>/fact-proposals.jsonl`，按任务、提议者、key/value 幂等；`GET /api/fact-proposals` 查看待审，`POST /api/fact-proposals/:id/accept` 接受，`POST .../reject` 拒绝。接受默认写入主助手事实库；同键已有不同值时返回 `FACT_CONFLICT`，必须显式 `replace=true` 才覆盖，旧版保留为 superseded 审计。拒绝不写事实库。专助手任务注入时再合并主助手的共享事实，按 `memoryScope.readKeys` 过滤；同键时已审核的共享事实覆盖专助手私有事实。
 
 尚未完成：凭证保险库、专助手私有笔记目录隔离。C9 的读写越界与审核队列已有单测与 e2e 覆盖；C10 待在凭证层落地后补。
 
