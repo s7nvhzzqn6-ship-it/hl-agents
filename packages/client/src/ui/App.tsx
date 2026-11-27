@@ -16,6 +16,7 @@ import type {
 } from "@hl/protocol";
 import { api, ApiError, openConversationStream, openHostStream, type MemoryCommit } from "../core/index.ts";
 import { BotAvatar } from "./bot-avatar.tsx";
+import { MemoryPanel } from "./memory-panel.tsx";
 import {
   ArrowDownIcon,
   ArrowUpIcon,
@@ -40,6 +41,7 @@ import {
 } from "./icons.tsx";
 
 type Connection = "connecting" | "open" | "reconnecting";
+type BotSettingsTab = "general" | "tools" | "soul" | "memory";
 
 type RunPayload = Extract<ServerEvent, { type: "run" }>["event"];
 type PendingSend = { clientTurnId: string; input: string; attachments: AttachmentView[] };
@@ -74,6 +76,7 @@ export function App() {
   const [collapsed, setCollapsed] = useState(false);
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [botSettingsId, setBotSettingsId] = useState<string | null>(null);
+  const [botSettingsTab, setBotSettingsTab] = useState<BotSettingsTab>("general");
   // 侧边对话面板（@ 委托 / 点击 Bot 头像）
   const [dockOpen, setDockOpen] = useState(false);
   const [panelBotId, setPanelBotId] = useState<string | null>(null);
@@ -738,8 +741,12 @@ export function App() {
     setSettingsOpen(true);
   }
 
-  function openBotSettings(botSettingsBotId: string): void {
+  function openBotSettings(
+    botSettingsBotId: string,
+    tab: BotSettingsTab = "general",
+  ): void {
     setDrawerOpen(false);
+    setBotSettingsTab(tab);
     setBotSettingsId(botSettingsBotId);
   }
 
@@ -1384,6 +1391,16 @@ export function App() {
             </span>
             <button
               type="button"
+              onClick={() => openBotSettings(botId, "memory")}
+              aria-label="长期记忆"
+              title="长期记忆"
+              className="flex h-8 items-center gap-1.5 rounded-lg px-2 text-zinc-500 transition hover:bg-black/[0.05] hover:text-zinc-800"
+            >
+              <SparkleIcon size={15} />
+              <span className="hidden text-[11px] sm:inline">记忆</span>
+            </button>
+            <button
+              type="button"
               onClick={() => setDockOpen((open) => !open)}
               aria-label="Bot 面板"
               title="Bot 面板"
@@ -1536,6 +1553,7 @@ export function App() {
       {botSettingsId ? (
         <BotSettingsDialog
           botId={botSettingsId}
+          initialTab={botSettingsTab}
           onClose={() => setBotSettingsId(null)}
           onSaved={() => void refreshAfterSettings()}
         />
@@ -2178,10 +2196,12 @@ function GlobalSettingsDialog({
 /** Bot 专属设置（右键 Bot 卡片）：名字、工作目录、选用模型 */
 function BotSettingsDialog({
   botId,
+  initialTab = "general",
   onClose,
   onSaved,
 }: {
   botId: string;
+  initialTab?: BotSettingsTab;
   onClose: () => void;
   onSaved: () => void;
 }) {
@@ -2191,7 +2211,7 @@ function BotSettingsDialog({
   const [soul, setSoul] = useState("");
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  const [tab, setTab] = useState<"general" | "tools" | "soul" | "memory">("general");
+  const [tab, setTab] = useState<BotSettingsTab>(initialTab);
   const [loadError, setLoadError] = useState<string | null>(null);
   const [toolQuery, setToolQuery] = useState("");
   const [stepsDraft, setStepsDraft] = useState("16");
@@ -2319,7 +2339,7 @@ function BotSettingsDialog({
         { key: "general", label: "基本" },
         { key: "tools", label: "工具" },
         { key: "soul", label: "人格" },
-        { key: "memory", label: "记忆历史" },
+        { key: "memory", label: "长期记忆" },
       ]}
       activeTab={tab}
       onTab={(key) => setTab(key as typeof tab)}
@@ -2684,12 +2704,14 @@ function BotSettingsDialog({
       ) : null}
 
       {tab === "memory" ? (
-        <div className="space-y-3">
+        <div className="space-y-4">
+          <MemoryPanel botId={botId} onError={setError} />
+          <div className="space-y-3 border-t border-black/[0.06] pt-4">
           <div className="flex flex-wrap items-center justify-between gap-2">
             <div className="min-w-0">
-              <div className="text-[13px] font-medium text-zinc-900">记忆历史</div>
+              <div className="text-[13px] font-medium text-zinc-900">MEMORY.md 提交历史</div>
               <div className="mt-0.5 text-[11px] text-zinc-500">
-                Turn 结束时若 MEMORY.md 有变更会自动提交 · 共 {commits.length} 次
+                手写记忆与自动投影的变更记录 · 共 {commits.length} 次
               </div>
             </div>
             <button
@@ -2792,6 +2814,7 @@ function BotSettingsDialog({
               </section>
             </div>
           )}
+          </div>
         </div>
       ) : null}
 

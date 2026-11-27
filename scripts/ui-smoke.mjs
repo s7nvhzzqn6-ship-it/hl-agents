@@ -66,6 +66,18 @@ try {
   );
   await page.screenshot({ path: "/tmp/hl-web-desktop.png" });
 
+  // —— 长期记忆：从主界面入口打开，确认事实与时间线面板可用 ——
+  await page.locator('button[title="长期记忆"]').click();
+  await page.getByText("生效事实").first().waitFor({ timeout: 10_000 });
+  const memory = {
+    stats: await page.getByText("待整合").first().isVisible(),
+    timeline: await page.getByText("情景时间线").first().isVisible(),
+    hint: await page.getByText("还没有长期事实").first().isVisible().catch(() => false),
+  };
+  await page.screenshot({ path: "/tmp/hl-web-memory.png" });
+  await page.getByRole("button", { name: "关闭", exact: true }).click();
+  await page.locator("textarea").waitFor({ timeout: 10_000 });
+
   // —— 附件上传：真实点击回形针，确认文件选择器、上传与图片预览 ——
   const chooserPromise = page.waitForEvent("filechooser", { timeout: 5_000 });
   await page.getByRole("button", { name: "添加附件" }).click();
@@ -170,10 +182,12 @@ try {
   console.log("ui-safety", JSON.stringify({ ...safety, ...mobile }));
   console.log("ui-panel", JSON.stringify(panel));
   console.log("ui-upload", JSON.stringify(upload));
+  console.log("ui-memory", JSON.stringify(memory));
   console.log("ui-errors", JSON.stringify(errors));
   const panelOk = panel.hasTarget && panel.excludesIdle && panel.bidirectional && panel.detailOpened && panel.showsSender && panel.showsReply;
   const uploadOk = upload.chip && upload.preview;
-  if (errors.length > 0 || safety.xss !== 0 || safety.imgs !== 0 || safety.badLinks !== 0 || mobile.overflowX || !panelOk || !uploadOk) {
+  const memoryOk = memory.stats && memory.timeline;
+  if (errors.length > 0 || safety.xss !== 0 || safety.imgs !== 0 || safety.badLinks !== 0 || mobile.overflowX || !panelOk || !uploadOk || !memoryOk) {
     process.exitCode = 1;
   }
 } finally {

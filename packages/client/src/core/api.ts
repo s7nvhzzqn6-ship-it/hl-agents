@@ -5,6 +5,8 @@ import type {
   BotSummary,
   ConversationSnapshot,
   InboxView,
+  MemoryEpisodesView,
+  MemoryFactsView,
   RemoteInfo,
   SettingsView,
   StartTurnResult,
@@ -160,6 +162,19 @@ export const api = {
     request<{ hash: string; diff: string }>(
       botPath(botId) + "/memory/commits/" + encodeURIComponent(hash),
     ),
+  botMemoryFacts: (botId: string): Promise<MemoryFactsView> =>
+    request<MemoryFactsView>(botPath(botId) + "/memory/facts"),
+  updateBotFact: (botId: string, factId: string, body: string): Promise<MemoryFactsView> =>
+    request<MemoryFactsView>(botPath(botId) + "/memory/facts/" + encodeURIComponent(factId), {
+      method: "PATCH",
+      body: JSON.stringify({ body }),
+    }),
+  forgetBotFact: (botId: string, factId: string): Promise<MemoryFactsView> =>
+    request<MemoryFactsView>(botPath(botId) + "/memory/facts/" + encodeURIComponent(factId), {
+      method: "DELETE",
+    }),
+  botMemoryEpisodes: (botId: string, limit = 50): Promise<MemoryEpisodesView> =>
+    request<MemoryEpisodesView>(botPath(botId) + "/memory/episodes?limit=" + limit),
   inbox: (): Promise<InboxView> => request<InboxView>("/api/inbox"),
   remote: (): Promise<RemoteInfo> => request<RemoteInfo>("/api/remote"),
   markInboxRead: (input: { id?: string; botId?: string }): Promise<InboxView> =>
