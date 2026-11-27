@@ -2,7 +2,13 @@ import { mkdir } from "node:fs/promises";
 import { AgentRuntime, ToolRegistry } from "@hl/agent-core";
 import type { Provider } from "@hl/ai";
 import type { AppConfig } from "../config/index.ts";
-import { createBashTool, createEditTool, createReadTool, createWriteTool } from "../tools/index.ts";
+import {
+  createBashTool,
+  createEditTool,
+  createReadTool,
+  createWriteTool,
+  type VaultResolver,
+} from "../tools/index.ts";
 
 export interface HarnessOptions {
   config: AppConfig;
@@ -22,6 +28,8 @@ export interface HarnessOptions {
   historySearch?: boolean;
   /** 组织角色说明（主助手 / 专助手的职责边界）；注入 system prompt */
   rolePrompt?: string;
+  /** bash 的 vault:// 引用解析；由宿主按 Bot/任务权限决定是否放行 */
+  vaultResolver?: VaultResolver;
   /** 宿主层注入的额外工具（如 web 的管理工具） */
   extraTools?: import("@hl/agent-core").Tool[];
   /** 仅注册这些工具名；undefined 表示全部 */
@@ -50,7 +58,12 @@ export function createHarness(options: HarnessOptions): Harness {
   register(createReadTool({ extraRoots }));
   register(createWriteTool({ extraRoots }));
   register(createEditTool({ extraRoots }));
-  register(createBashTool({ allowed: options.allowBash }));
+  register(
+    createBashTool({
+      allowed: options.allowBash,
+      resolveVault: options.vaultResolver,
+    }),
+  );
   for (const tool of options.extraTools ?? []) {
     register(tool);
   }

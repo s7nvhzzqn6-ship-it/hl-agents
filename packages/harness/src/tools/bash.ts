@@ -4,8 +4,46 @@ import { asObject, fail, InputError, optionalNumber, requiredString, truncateUtf
 
 const MAX_CAPTURE_BYTES = 1024 * 1024;
 const MAX_CONTENT_BYTES = 64 * 1024;
+const MAX_VAULT_REFS = 4;
+const ENV_NAME = /^[A-Z_][A-Z0-9_]{0,63}$/;
+const DENIED_ENV = new Set([
+  "PATH",
+  "HOME",
+  "PWD",
+  "SHELL",
+  "BASH_ENV",
+  "ENV",
+  "IFS",
+  "LD_PRELOAD",
+  "LD_LIBRARY_PATH",
+  "NODE_OPTIONS",
+  "PYTHONPATH",
+  "PERL5LIB",
+  "RUBYOPT",
+  "SSH_AUTH_SOCK",
+  "GIT_SSH_COMMAND",
+  "PROMPT_COMMAND",
+]);
 
-export function createBashTool(options: { allowed: boolean; defaultTimeoutMs?: number }): Tool {
+export interface VaultBinding {
+  ref: string;
+  env: string;
+}
+
+export type VaultResolveResult =
+  | { ok: true; value: string }
+  | { ok: false; code: string; message: string };
+
+export type VaultResolver = (
+  binding: VaultBinding,
+  context: { command: string },
+) => Promise<VaultResolveResult>;
+
+export function createBashTool(options: {
+  allowed: boolean;
+  defaultTimeoutMs?: number;
+  resolveVault?: VaultResolver;
+}): Tool {
   return {
     name: "bash",
     description: "Run a shell command inside the workspace. Use only when necessary.",
@@ -16,6 +54,21 @@ export function createBashTool(options: { allowed: boolean; defaultTimeoutMs?: n
       properties: {
         command: { type: "string" },
         timeout_ms: { type: "number" },
+        vaultRefs: {
+          type: "array",
+          description:
+            "Resolve credential references into environment variables for this command. " +
+            "The secret is injected only into the child process and scrubbed from output.",
+          items: {
+            type: "object",
+            properties: {
+              ref: { type: "string", description: "vault://<id>" },
+              env: { type: "string", description: "environment variable name" },
+            },
+            required: ["ref", "env"],
+            additionalProperties: false,
+          },
+        },
       },
       required: ["command"],
       additionalProperties: false,
@@ -29,7 +82,24 @@ export function createBashTool(options: { allowed: boolean; defaultTimeoutMs?: n
         const command = requiredString(input, "command");
         const requested = optionalNumber(input, "timeout_ms") ?? options.defaultTimeoutMs ?? 30_000;
         const timeoutMs = Math.min(Math.max(Math.floor(requested), 1_000), 120_000);
-        return await runCommand(command, timeoutMs, ctx.workspace, ctx.signal);
+        const bindings = parseVaultBindings(input.vaultRefs);
+        const extraEnv: Record<string, string> = {};
+        const secrets: string[] = [];
+        if (bindings.length > 0) {
+          if (!options.resolveVault) {
+            return fail("VAULT_UNAVAILABLE", "credential vault is not available in this runtime");
+          }
+          for (const binding of bindings) {
+            const resolved = await options.resolveVault(binding, { command });
+            if (!resolved.ok) return fail(resolved.code, resolved.message);
+            if (!resolved.value) {
+              return fail("VAULT_EMPTY", "vault item resolved to an empty secret");
+            }
+            extraEnv[binding.env] = resolved.value;
+            secrets.push(resolved.value);
+          }
+        }
+        return await runCommand(command, timeoutMs, ctx.workspace, ctx.signal, extraEnv, secrets);
       } catch (error) {
         if (error instanceof InputError) return fail("INVALID_ARGS", error.message);
         return fail("INTERNAL", error instanceof Error ? error.message : String(error));
@@ -38,16 +108,64 @@ export function createBashTool(options: { allowed: boolean; defaultTimeoutMs?: n
   };
 }
 
+function parseVaultBindings(raw: unknown): VaultBinding[] {
+  if (raw === undefined || raw === null) return [];
+  if (!Array.isArray(raw)) throw new InputError("vaultRefs must be an array");
+  if (raw.length > MAX_VAULT_REFS) {
+    throw new InputError("vaultRefs supports at most " + MAX_VAULT_REFS + " entries");
+  }
+  const bindings: VaultBinding[] = [];
+  const envs = new Set<string>();
+  for (const entry of raw) {
+    if (!entry || typeof entry !== "object" || Array.isArray(entry)) {
+      throw new InputError("vaultRefs entries must be objects");
+    }
+    const value = entry as { ref?: unknown; env?: unknown };
+    if (typeof value.ref !== "string" || !value.ref.startsWith("vault://")) {
+      throw new InputError("vaultRefs[].ref must be vault://<id>");
+    }
+    if (typeof value.env !== "string" || !ENV_NAME.test(value.env)) {
+      throw new InputError("vaultRefs[].env must be an uppercase env name");
+    }
+    if (DENIED_ENV.has(value.env) || value.env.startsWith("BASH_FUNC_")) {
+      throw new InputError("vaultRefs[].env is not allowed: " + value.env);
+    }
+    if (envs.has(value.env)) {
+      throw new InputError("duplicate vault env: " + value.env);
+    }
+    envs.add(value.env);
+    bindings.push({ ref: value.ref, env: value.env });
+  }
+  return bindings;
+}
+
+function redactSecrets(text: string, secrets: readonly string[]): string {
+  let out = text;
+  for (const secret of secrets) {
+    if (!secret) continue;
+    out = out.split(secret).join("[REDACTED]");
+    if (secret.length >= 4) {
+      for (const variant of [encodeURIComponent(secret), Buffer.from(secret).toString("base64")]) {
+        if (variant !== secret) out = out.split(variant).join("[REDACTED]");
+      }
+    }
+  }
+  return out;
+}
+
 async function runCommand(
   command: string,
   timeoutMs: number,
   workspace: string,
   signal: AbortSignal,
+  extraEnv: Record<string, string> = {},
+  secrets: readonly string[] = [],
 ): Promise<ToolResult> {
   const env: NodeJS.ProcessEnv = { ...process.env, HOME: workspace, PWD: workspace };
   for (const key of Object.keys(env)) {
     if (/(API_KEY|TOKEN|SECRET|PASSWORD|SSH_AUTH_SOCK)/i.test(key)) delete env[key];
   }
+  Object.assign(env, extraEnv);
 
   return await new Promise<ToolResult>((resolve) => {
     const child = spawn("bash", ["--noprofile", "--norc", "-c", command], {
@@ -113,7 +231,10 @@ async function runCommand(
     child.stderr?.on("data", (chunk: Buffer) => append(chunk, "err"));
     child.on("error", (error) => finish(fail("INTERNAL", error.message)));
     child.on("close", (code) => {
-      const output = [stdout.trimEnd(), stderr.trimEnd()].filter(Boolean).join("\n[stderr]\n");
+      const output = redactSecrets(
+        [stdout.trimEnd(), stderr.trimEnd()].filter(Boolean).join("\n[stderr]\n"),
+        secrets,
+      );
       if (timedOut) {
         finish(fail("TIMEOUT", `command timed out after ${timeoutMs}ms`));
         return;

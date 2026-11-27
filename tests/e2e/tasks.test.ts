@@ -25,11 +25,12 @@ async function start(
   workspace: string,
   dataDir: string,
   provider: Provider,
+  options: { allowBash?: boolean } = {},
 ): Promise<RunningWebServer> {
   return await startWebServer({
     config: config(workspace),
     provider,
-    allowBash: false,
+    allowBash: options.allowBash ?? false,
     dataDir,
     botsDir: path.join(dataDir, "bots-registry"),
     port: 0,
@@ -1098,6 +1099,180 @@ test("vault: API stores references and never returns the secret", async () => {
       await fetch(server.url + "/api/vault", { headers })
     ).json()) as { items: unknown[] };
     assert.equal(empty.items.length, 0);
+  } finally {
+    await server?.close().catch(() => undefined);
+    await rm(workspace, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 });
+  }
+});
+
+test("vault refs: tool resolves within task materials and redacts the secret", async () => {
+  const workspace = await mkdtemp(path.join(os.tmpdir(), "hl-task-ws-"));
+  const dataDir = path.join(workspace, "web");
+  const botsDir = path.join(dataDir, "bots-registry");
+  let server: RunningWebServer | null = null;
+  let vaultRef = "";
+  try {
+    await seedBots(botsDir);
+    const provider = new TaskProvider(
+      [
+        () =>
+          taskAssign({
+            goal: "使用医院账号完成登录",
+            materials: [
+              { kind: "record_ref", label: "医院账号", ref: vaultRef },
+            ],
+          }),
+        () => [
+          { type: "text", delta: "已完成登录。" },
+          { type: "done", stopReason: "end" },
+        ],
+      ],
+      [
+        (request) => [
+          {
+            type: "tool_call",
+            call: {
+              id: "call_vault_bash",
+              name: "bash",
+              arguments: JSON.stringify({
+                command: "printf '%s' \"$HL_TOKEN\"",
+                vaultRefs: [{ ref: vaultRef, env: "HL_TOKEN" }],
+              }),
+            },
+          },
+          {
+            type: "tool_call",
+            call: {
+              id: "call_vault_report",
+              name: "task_report",
+              arguments: JSON.stringify({
+                taskId: extractTaskId(request),
+                status: "succeeded",
+                summary: "已使用医院账号完成登录",
+              }),
+            },
+          },
+          { type: "done", stopReason: "tool_use" },
+        ],
+        () => [
+          { type: "text", delta: "登录完成。" },
+          { type: "done", stopReason: "end" },
+        ],
+      ],
+    );
+    server = await start(workspace, dataDir, provider, { allowBash: true });
+    const cookie = await authCookie(server);
+    const headers = { "Content-Type": "application/json", Cookie: cookie };
+
+    const created = await fetch(server.url + "/api/vault", {
+      method: "POST",
+      headers,
+      body: JSON.stringify({
+        label: "医院账号",
+        secret: "s3cr3t-token",
+        ownerBotId: "health",
+      }),
+    });
+    assert.equal(created.status, 201);
+    vaultRef = ((await created.json()) as { ref: string }).ref;
+
+    assert.equal((await startTurn(server, headers, "登录医院账号", "ct-vault-1")).status, 202);
+    await waitForMainTurn(server, headers, 1);
+
+    const tasks = (await (
+      await fetch(server.url + "/api/tasks", { headers })
+    ).json()) as TaskView[];
+    assert.equal(tasks.length, 1);
+    assert.equal(tasks[0]?.status, "succeeded");
+
+    const health = (await (
+      await fetch(server.url + "/api/bots/health/conversation", { headers })
+    ).json()) as {
+      turns: Array<{
+        tools: Array<{ name: string; state: string; preview?: string }>;
+      }>;
+    };
+    const bashTool = health.turns[0]?.tools.find((tool) => tool.name === "bash");
+    assert.ok(bashTool);
+    assert.match(bashTool.preview ?? "", /\[REDACTED\]/);
+    assert.doesNotMatch(bashTool.preview ?? "", /s3cr3t-token/);
+
+    const taskFile = await readFile(
+      path.join(dataDir, "tasks", tasks[0]!.taskId + ".json"),
+      "utf8",
+    );
+    assert.equal(taskFile.includes("s3cr3t-token"), false);
+    const healthLog = await readFile(
+      path.join(dataDir, "bots", "health", "conversation.json"),
+      "utf8",
+    );
+    assert.equal(healthLog.includes("s3cr3t-token"), false);
+  } finally {
+    await server?.close().catch(() => undefined);
+    await rm(workspace, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 });
+  }
+});
+
+test("vault refs: main bot cannot use a credential owned by a specialist", async () => {
+  const workspace = await mkdtemp(path.join(os.tmpdir(), "hl-task-ws-"));
+  const dataDir = path.join(workspace, "web");
+  const botsDir = path.join(dataDir, "bots-registry");
+  let server: RunningWebServer | null = null;
+  let vaultRef = "";
+  try {
+    await seedBots(botsDir);
+    const provider = new TaskProvider(
+      [
+        () => [
+          {
+            type: "tool_call",
+            call: {
+              id: "call_forbidden_bash",
+              name: "bash",
+              arguments: JSON.stringify({
+                command: "printf '%s' \"$HL_TOKEN\"",
+                vaultRefs: [{ ref: vaultRef, env: "HL_TOKEN" }],
+              }),
+            },
+          },
+          { type: "done", stopReason: "tool_use" },
+        ],
+        () => [
+          { type: "text", delta: "无法使用该凭证。" },
+          { type: "done", stopReason: "end" },
+        ],
+      ],
+      [],
+    );
+    server = await start(workspace, dataDir, provider, { allowBash: true });
+    const cookie = await authCookie(server);
+    const headers = { "Content-Type": "application/json", Cookie: cookie };
+
+    const created = await fetch(server.url + "/api/vault", {
+      method: "POST",
+      headers,
+      body: JSON.stringify({
+        label: "医院账号",
+        secret: "s3cr3t-token",
+        ownerBotId: "health",
+      }),
+    });
+    vaultRef = ((await created.json()) as { ref: string }).ref;
+
+    assert.equal((await startTurn(server, headers, "试着使用医院账号", "ct-vault-2")).status, 202);
+    await waitForMainTurn(server, headers, 1);
+
+    const main = (await (
+      await fetch(server.url + "/api/bots/main/conversation", { headers })
+    ).json()) as {
+      turns: Array<{
+        tools: Array<{ name: string; state: string; errorCode?: string; preview?: string }>;
+      }>;
+    };
+    const bashTool = main.turns[0]?.tools.find((tool) => tool.name === "bash");
+    assert.equal(bashTool?.state, "error");
+    assert.equal(bashTool?.errorCode, "VAULT_FORBIDDEN");
+    assert.doesNotMatch(bashTool?.preview ?? "", /s3cr3t-token/);
   } finally {
     await server?.close().catch(() => undefined);
     await rm(workspace, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 });

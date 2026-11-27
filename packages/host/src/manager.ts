@@ -379,6 +379,8 @@ export class BotManager {
       persona: this.soulCache.get(botId),
       memory: this.memoryPrompt(botId),
       rolePrompt: this.rolePromptFor(botId, kind),
+      vaultResolver: async (binding) =>
+        await this.resolveVaultForBot(botId, binding.ref, binding.env),
       extraTools: this.collaborationToolsFor(botId, kind),
       enabledTools,
       historySearch: true,
@@ -392,6 +394,60 @@ export class BotManager {
     const definition = (await this.registry.get(botId)) ?? { name: "hl", id: botId };
     const soul = await this.registry.readSoul(botId, definition);
     this.soulCache.set(botId, soul);
+  }
+
+  /** 工具执行边界：校验 Bot/任务权限后解密，明文只交给子进程 */
+  private async resolveVaultForBot(
+    botId: string,
+    ref: string,
+    env: string,
+  ): Promise<{ ok: true; value: string } | { ok: false; code: string; message: string }> {
+    const item = await this.vault.get(ref);
+    if (!item) {
+      return { ok: false, code: "VAULT_NOT_FOUND", message: "credential not found" };
+    }
+    if (item.ownerBotId && item.ownerBotId !== botId) {
+      return {
+        ok: false,
+        code: "VAULT_FORBIDDEN",
+        message: "credential is owned by another bot",
+      };
+    }
+    const access = this.botTaskAccess.get(botId);
+    const state = this.states.get(botId);
+    if (state?.kind === "sub") {
+      if (!access) {
+        return {
+          ok: false,
+          code: "VAULT_FORBIDDEN",
+          message: "credential use requires an active task",
+        };
+      }
+      const task = await this.tasks.get(access.taskId);
+      const granted =
+        task?.brief.materials.some(
+          (material) => material.ref === item.ref || material.ref === item.id,
+        ) ?? false;
+      if (!granted) {
+        return {
+          ok: false,
+          code: "VAULT_NOT_GRANTED",
+          message: "credential is not part of the current task materials",
+        };
+      }
+    }
+    const value = await this.vault.resolve(item.ref);
+    if (!value) {
+      return { ok: false, code: "VAULT_DECRYPT_FAILED", message: "credential could not be read" };
+    }
+    this.logger?.({
+      event: "web.vault.use",
+      botId,
+      ref: item.ref,
+      env,
+      ...(access ? { taskId: access.taskId } : {}),
+    });
+    return { ok: true, value };
   }
 
   /** 当前 Turn 可见的事实：任务期间按 memoryScope 过滤，主助手看全部 */

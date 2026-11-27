@@ -96,6 +96,17 @@ export class CredentialVault {
     return items;
   }
 
+  async get(refOrId: string): Promise<VaultItemView | null> {
+    const id = this.parseId(refOrId);
+    if (!id) return null;
+    try {
+      const item = JSON.parse(await readFile(this.file(id), "utf8")) as VaultItemFile;
+      return this.valid(item) ? this.view(item) : null;
+    } catch {
+      return null;
+    }
+  }
+
   /** 仅供宿主工具在执行边界内使用；不得通过 API 暴露 */
   async resolve(refOrId: string): Promise<string | null> {
     const id = this.parseId(refOrId);
