@@ -6,7 +6,7 @@
 - 适用对象：多话题、可跨会话的个人助手
 - 非目标：无限模型窗口；编程 Agent 的任务树记忆；前期不做全局知识图谱
 - 日期：2026-11-27，Asia/Shanghai
-- 状态：第一步（工作窗口 / 会话状态 / 重建）已落地并回归 C1；第二步已完成「显式记住 + 证据指针 + 同键撤销 + 事实注入」，回归 C2/C3/C5；跨会话重复提升与离线整合留到第四步
+- 状态：前三步已落地并回归 C1–C8；第三步包含情景时间线、`history_search` 历史检索与拒答规则；跨会话重复提升与离线整合留到第四步
 - 相关文档：[MULTI_AGENT.md](MULTI_AGENT.md)（谁可以读写记忆）、[INTERFACES.md](INTERFACES.md)（Memory 接口）、[WEB_UI.md](WEB_UI.md)（Web 持久化）
 
 > 本文是长期记忆的权威目标方案。`ARCHITECTURE.md`、`INTERFACES.md`、`ROADMAP.md` 中与本文冲突的旧描述以本文为准；实现按文末「分阶段落地」推进。
@@ -37,8 +37,8 @@
 | 工作窗口 | `AgentRuntime.messages` + `ConversationRecord.messages`，`packages/host/src/compact.ts` 做滚动摘要；`session-writer.ts` 在 20%/45%/70% 预算处写会话状态 | 物理窗口按预算组装，重建时注入结构化状态与近期原话 |
 | 会话状态 | `packages/host/src/session-state.ts` 与 `~/.hl/bots/<id>/memory/structured/session-state.json`；检查点由 Writer 更新，重建时注入 system prompt | `SessionState`：当前事务、约定、纠正、下一步 |
 | 按键事实 | `packages/host/src/facts.ts` 与 `~/.hl/bots/<id>/memory/structured/facts.jsonl`；仅显式「记住」提升，同键撤销并保留审计 | 带 key、有效期、证据与撤销状态的 `FactRecord` |
-| 情景时间线 | 无；`TurnView.startedAt` 只是 UI 时间，不是可检索事件 | 带 `occurredAt` 与证据的 `EpisodeRecord` |
-| 完整历史底座 | `~/.hl/web/bots/<id>/conversation.json` + `log.jsonl`，工具输出另存 `tool-output/` | 原话只追加、不改写，供检索与审计；不每轮灌进提示 |
+| 情景时间线 | `packages/host/src/episodes.ts` 与 `~/.hl/bots/<id>/memory/structured/episodes.jsonl`；每轮完成写入带 `occurredAt` 的事件 | 带 `occurredAt` 与证据的 `EpisodeRecord` |
+| 完整历史底座 | `~/.hl/web/bots/<id>/conversation.json` + `log.jsonl`（`ConversationStore.readLog`），工具输出另存 `tool-output/` | 原话只追加、不改写，供检索与审计；不每轮灌进提示 |
 | Writer / 离线整合 | `session-writer.ts` 在线写会话状态；`fact-extractor.ts` 在显式「记住」轮次提取事实；压缩仍由同一 provider 生成摘要 | Writer 在线写会话状态；提升、去重、按键撤销放离线 |
 
 落地约束：
@@ -266,6 +266,8 @@ sequenceDiagram
 
 注入总量必须给本轮推理留出余量。宁可少注入、保留检索工具，也不要把窗口塞满。小米公开博客里注入量约 65K token，那是面向编程代理较大窗口的参考值；个人助手应按自己的模型窗口按比例缩小，以评测为准再定。
 
+当前实现：第 2 项由 `session-state` 与 `facts` 注入承担；第 4–7 项仍是完整历史与摘要，尚未按用户原话单独切分；第 8 项由 `history_search` 工具提供，无结果时按系统提示拒答。
+
 ## 安全与边界
 
 - 密码、完整地址、证件号、卡号不进入普通记忆正文，只保留已另存的引用。
@@ -295,8 +297,8 @@ sequenceDiagram
    验收 C1。先证明同一条对话能跨多个物理窗口接上。实现：`SessionState` + `SessionStateStore`、检查点 Writer（20%/45%/70%）、重建与每次请求注入；C1 已加入 `tests/e2e/web.test.ts`。
 2. **第二步：按键事实与撤销**（已落地）  
    验收 C2、C3、C5。实现：`facts.jsonl`、显式「记住」提取、证据指针、同键撤销、生效事实注入与 `MEMORY.md` 投影；C2/C3/C5 已加入 `tests/e2e/web.test.ts`。跨会话重复提升留到第四步离线整合。
-3. **第三步：情景时间线、历史检索与拒答**  
-   验收 C4、C6、C7、C8。检索先用时间加关键词，并在找不到时明确拒答。
+3. **第三步：情景时间线、历史检索与拒答**（已落地）  
+   验收 C4、C6、C7、C8。实现：`EpisodeRecord` + `episodes.jsonl`、`history_search` 工具（时间 + 关键词，情景与完整历史合并去重）、系统提示中的检索与拒答规则；C4/C6/C7/C8 已加入测试。
 4. **第四步：离线整合与运行时对照**  
    把提升和冲突处理从在线 Writer 拆出，对照本仓库的 `ConversationStore`、`compact.ts` 与 `AgentRuntime` 装配路径，再按评测调检查点和注入预算。
 
@@ -315,10 +317,10 @@ sequenceDiagram
 
 | 本方案中的层 | 本仓库落点 | 落地时要改什么 |
 | --- | --- | --- |
-| 完整历史 | `packages/host/src/store.ts`（`ConversationStore`、`log.jsonl`、`tool-output/`） | 补检索索引与原文回查，不只保留当前窗口；历史不随摘要删除 |
+| 完整历史 | `packages/host/src/store.ts`（`ConversationStore`、`log.jsonl`、`readLog`、`tool-output/`） | 补检索索引与原文回查，不只保留当前窗口；历史不随摘要删除 |
 | 检查点与重建 | `packages/host/src/compact.ts`、`manager.ts` 的 `maybeCompact` | 用结构化 `SessionState` 补充或替代单一摘要；压到 20%/45%/70% 时提前写状态 |
 | 注入组装与预算 | `packages/harness/src/app/index.ts` 的 `createHarness` system prompt、`manager.ts` 的 `memoryPrompt`、`AgentRuntime.requestMessages` | 按注入顺序组装新窗口，给当轮取回留余量；结构化记忆与近期原话分开注入 |
-| 按键事实与情景时间线 | 按键事实已落在 `packages/host/src/facts.ts` 与 `~/.hl/bots/<id>/memory/structured/facts.jsonl`；情景时间线未开始 | 不要复用 `MEMORY.md` 的自由文本字段；同一 key 才撤销，旧条归档 |
+| 按键事实与情景时间线 | 按键事实在 `packages/host/src/facts.ts` 与 `facts.jsonl`；情景时间线在 `episodes.ts` 与 `episodes.jsonl`；检索在 `history.ts` / `history-tool.ts` | 不要复用 `MEMORY.md` 的自由文本字段；同一 key 才撤销，旧条归档 |
 | Writer | 新增 host 侧组件，复用当前 `Provider` | 在线只写 `SessionState`，不与主对话抢同一次调用；写入必须带证据 |
 | 离线整合 | host 的后台任务/调度器 | 提升、去重、冲突消解异步执行；不要放进当前回合 |
 | 记忆投影 | `packages/host/src/facts.ts` 的 `applyFactProjection`、`packages/host/src/memory.ts`、`~/.hl/bots/<id>/memory/MEMORY.md` | 只维护标记块，块外手写笔记保留；不再是唯一事实源 |
