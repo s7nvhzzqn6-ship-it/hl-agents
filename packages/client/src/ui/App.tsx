@@ -10,7 +10,7 @@ import type {
   SettingsView,
   TurnView,
   WebMeta,
-} from "@hl/web/protocol";
+} from "@hl/protocol";
 import { api, ApiError, openConversationStream, openHostStream, type MemoryCommit } from "../core/index.ts";
 import { BotAvatar } from "./bot-avatar.tsx";
 import {

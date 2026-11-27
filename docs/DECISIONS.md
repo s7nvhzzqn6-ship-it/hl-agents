@@ -329,17 +329,17 @@ workspace 不能是 /、$HOME；workspace 内的 .hl/config.yaml 若含 api_key 
 
 ### D47 · Web UI 作为独立 Surface 包
 
-Web UI 作为 `@hl/web` 独立包实现：Node 服务端持有会话与 `AgentRuntime`，通过 HTTP + SSE 向浏览器推送 `RunEvent`；前端只做展示与输入。harness 不反向依赖 web，首版入口 `hl-web`，未来可与 daemon 合并为 `hl serve`。
+Web UI 作为 `@hl/host` 独立包实现：Node 服务端持有会话与 `AgentRuntime`，通过 HTTP + SSE 向浏览器推送 `RunEvent`；前端只做展示与输入。harness 不反向依赖 web，首版入口 `hl-web`，未来可与 daemon 合并为 `hl serve`。
 
 - **原因**：Q8 从“暂不需要”变为要做；Web 是新的输入/展示面，不应把 HTTP、React、鉴权与静态资源依赖塞进 harness 或 core；TUI 已验证 Surface 可以在 core 之外独立演进。
 - **代价**：多一个常驻入口与一套协议/鉴权；每会话 runtime、消息快照与持久化需要少量新增接口；浏览器端需要独立的 XSS/CSRF 防护。
-- **影响**：新增 packages/web；core 增加只读的 messages 快照/恢复接口；Q8 关闭。协议、里程碑与选型见 [WEB_UI.md](WEB_UI.md)。
+- **影响**：新增 packages/host；core 增加只读的 messages 快照/恢复接口；Q8 关闭。协议、里程碑与选型见 [WEB_UI.md](WEB_UI.md)。
 
 ### D48 · 多端客户端技术栈
 
 > 状态：Web/Electron 技术栈仍有效；移动端 Capacitor 已由 D49 暂缓，Windows host 例外见 D50，界面形态见 D52。
 
-Web、Windows/macOS 桌面与 iOS/Android 客户端共用 React + TypeScript + Vite + Tailwind 的 UI 与 `@hl/client` core；桌面用 Electron 内嵌 `@hl/web` 服务与 harness，手机用 Capacitor 连接已配对 host；Web 是同一 SPA 的 PWA。服务端保持 Node + HTTP/SSE。
+Web、Windows/macOS 桌面与 iOS/Android 客户端共用 React + TypeScript + Vite + Tailwind 的 UI 与 `@hl/client` core；桌面用 Electron 内嵌 `@hl/host` 服务与 harness，手机用 Capacitor 连接已配对 host；Web 是同一 SPA 的 PWA。服务端保持 Node + HTTP/SSE。
 
 - **原因**：目标覆盖 Web、桌面与手机；单 UI 代码库 + TS 全栈最大化复用。聊天/工具界面适合 DOM/WebView；Electron 可直接复用现有 Node harness，Tauri 还需 Rust 与 Node sidecar；Flutter/RN 会引入第二套生态或第二套 UI。
 - **代价**：Electron 包体/内存较大；Capacitor 的原生体验与后台推送有限；需要 host/配对/设备 token 与远程 HTTPS。

@@ -13,7 +13,7 @@ import {
 import os from "node:os";
 import path from "node:path";
 import type { Message, Usage } from "@hl/ai";
-import type { ConversationStatus, TurnView } from "./protocol.ts";
+import type { ConversationStatus, TurnView } from "@hl/protocol";
 
 export interface ConversationRecord {
   schemaVersion: 1;

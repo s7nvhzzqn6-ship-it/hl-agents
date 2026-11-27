@@ -8,7 +8,7 @@
   },
   "scripts": {
     "hl": "node packages/harness/bin/hl.mjs",
-    "web": "node packages/web/bin/hl-web.mjs",
+    "web": "node packages/host/bin/hl-web.mjs",
     "web:ui": "pnpm --dir apps/web dev",
     "web:build": "pnpm --dir apps/web build",
     "web:smoke": "node scripts/ui-smoke.mjs",
@@ -21,9 +21,10 @@
     "@hl/ai": "workspace:*",
     "@hl/harness": "workspace:*",
     "@hl/tui": "workspace:*",
-    "@hl/web": "workspace:*",
     "@types/node": "^26.6.11",
     "playwright": "^1.65.1",
-    "typescript": "^7.0.2"
+    "typescript": "^7.0.2",
+    "@hl/host": "workspace:*",
+    "@hl/protocol": "workspace:*"
   }
 }

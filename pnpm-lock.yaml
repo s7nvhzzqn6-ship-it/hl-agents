@@ -17,12 +17,15 @@ importers:
       '@hl/harness':
         specifier: workspace:*
         version: link:packages/harness
+      '@hl/host':
+        specifier: workspace:*
+        version: link:packages/host
+      '@hl/protocol':
+        specifier: workspace:*
+        version: link:packages/protocol
       '@hl/tui':
         specifier: workspace:*
         version: link:packages/tui
-      '@hl/web':
-        specifier: workspace:*
-        version: link:packages/web
       '@types/node':
         specifier: ^26.6.11
         version: 26.6.11
@@ -77,9 +80,9 @@ importers:
 
   packages/client:
     dependencies:
-      '@hl/web':
+      '@hl/protocol':
         specifier: workspace:*
-        version: link:../web
+        version: link:../protocol
       react:
         specifier: ^19.0.0
         version: 19.3.1
@@ -118,13 +121,7 @@ importers:
         specifier: ^2.9.1
         version: 2.9.1
 
-  packages/tui:
-    dependencies:
-      '@hl/agent-core':
-        specifier: workspace:*
-        version: link:../agent-core
-
-  packages/web:
+  packages/host:
     dependencies:
       '@hl/agent-core':
         specifier: workspace:*
@@ -135,6 +132,17 @@ importers:
       '@hl/harness':
         specifier: workspace:*
         version: link:../harness
+      '@hl/protocol':
+        specifier: workspace:*
+        version: link:../protocol
+
+  packages/protocol: {}
+
+  packages/tui:
+    dependencies:
+      '@hl/agent-core':
+        specifier: workspace:*
+        version: link:../agent-core
 
 packages:
 

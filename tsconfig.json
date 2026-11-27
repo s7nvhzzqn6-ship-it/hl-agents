@@ -15,8 +15,8 @@
       "@hl/agent-core": ["./packages/agent-core/src/index.ts"],
       "@hl/harness": ["./packages/harness/src/index.ts"],
       "@hl/tui": ["./packages/tui/src/index.ts"],
-      "@hl/web": ["./packages/web/src/index.ts"],
-      "@hl/web/protocol": ["./packages/web/src/protocol.ts"],
+      "@hl/host": ["./packages/host/src/index.ts"],
+      "@hl/protocol": ["./packages/protocol/src/index.ts"],
       "@hl/client": ["./packages/client/src/index.ts"],
       "@hl/client/core": ["./packages/client/src/core/index.ts"],
       "@hl/client/ui": ["./packages/client/src/ui/index.ts"]

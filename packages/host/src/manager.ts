@@ -17,7 +17,7 @@ import type {
   StartTurnResult,
   TurnView,
   WebMeta,
-} from "./protocol.ts";
+} from "@hl/protocol";
 import { messagesChars, planCompaction, summarizeHistory } from "./compact.ts";
 import { BotRegistry, DEFAULT_BOT_ID, type BotDefinition } from "./bots.ts";
 import { MemoryStore } from "./memory.ts";

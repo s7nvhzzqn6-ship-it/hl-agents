@@ -1,4 +1,4 @@
-import type { HostEvent, ServerEvent } from "@hl/web/protocol";
+import type { HostEvent, ServerEvent } from "@hl/protocol";
 
 export interface StreamHandlers {
   onOpen?: () => void;

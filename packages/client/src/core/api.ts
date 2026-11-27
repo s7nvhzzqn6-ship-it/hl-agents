@@ -7,7 +7,7 @@ import type {
   SettingsView,
   StartTurnResult,
   WebMeta,
-} from "@hl/web/protocol";
+} from "@hl/protocol";
 
 export class ApiError extends Error {
   readonly status: number;

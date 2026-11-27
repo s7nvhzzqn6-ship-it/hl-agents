@@ -10,7 +10,7 @@ import { Auth } from "./auth.ts";
 import { BotRegistry } from "./bots.ts";
 import { MemoryStore } from "./memory.ts";
 import { BotManager, HttpError } from "./manager.ts";
-import type { ApiErrorBody, HostEvent, ServerEvent } from "./protocol.ts";
+import type { ApiErrorBody, HostEvent, ServerEvent } from "@hl/protocol";
 import { SettingsStore } from "./settings.ts";
 import { ConversationStore, HostLock, InboxStore } from "./store.ts";
 

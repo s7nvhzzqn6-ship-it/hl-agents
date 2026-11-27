@@ -2,7 +2,7 @@ import { mkdtemp, rm } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { chromium } from "playwright";
-import { startWebServer } from "@hl/web";
+import { startWebServer } from "@hl/host";
 import { FakeProvider } from "../tests/fixtures/fake-provider.ts";
 
 const workspace = await mkdtemp(path.join(os.tmpdir(), "hl-web-ui-"));

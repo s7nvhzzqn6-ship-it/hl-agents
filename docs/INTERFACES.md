@@ -621,7 +621,7 @@ interface TerminalInfo {
 
 ### 16.2 Web Surface
 
-`@hl/web` 只通过 `startWebServer` 启动 host；客户端只依赖 `@hl/web/protocol` 的纯类型。
+`@hl/host` 只通过 `startWebServer` 启动 host；客户端只依赖 `@hl/host/protocol` 的纯类型。
 
 ~~~ts
 interface WebServerOptions {

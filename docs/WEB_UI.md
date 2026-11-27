@@ -128,7 +128,7 @@
 
 ```text
               ┌──────────── Host: macOS / Linux / WSL2 (Node) ────────────┐
-              │ @hl/web: HTTP + SSE · BotRegistry · SessionManager · Store │
+              │ @hl/host: HTTP + SSE · BotRegistry · SessionManager · Store │
               │          Inbox · WorkItem · Spaces · Auth                 │
               │ @hl/harness → @hl/agent-core → @hl/ai                    │
               └──────────────────────▲────────────────────────────────────┘
@@ -184,7 +184,7 @@
 
 ```text
 packages/
-  web/                 # @hl/web：Node 服务端 + protocol 导出 + bin/hl-web
+  web/                 # @hl/host：Node 服务端 + protocol 导出 + bin/hl-web
     src/server/        # app / auth / manager / store / sse / static
     src/protocol/      # DTO、SSE 信封、错误码（纯类型 + 校验）
     bin/hl-web.mjs
@@ -198,8 +198,8 @@ apps/
 
 - `pnpm-workspace.yaml` 增加 `apps/*`；根 `check` 增加 Web/客户端的 tsconfig（DOM + JSX）。
 - 开发时 Vite 同时代理 `/auth` 与 `/api` 到 host；生产环境服务端把 `/auth` 注册在 SPA 静态回退之前，避免被 `index.html` 吃掉。
-- `hl-web` 开发期可用 Node 类型剥离直接跑；**macOS 桌面内嵌 host 时必须使用构建产物**：`@hl/web` 提供 `build:server`（tsc 或 esbuild）输出 `dist/server`，桌面壳启动构建后的 JS，不假设 Electron 的 Node 支持类型剥离。
-- 协议放 `@hl/web/protocol` 纯入口，客户端只允许 type/校验导入，禁止从服务端 root 导入。
+- `hl-web` 开发期可用 Node 类型剥离直接跑；**macOS 桌面内嵌 host 时必须使用构建产物**：`@hl/host` 提供 `build:server`（tsc 或 esbuild）输出 `dist/server`，桌面壳启动构建后的 JS，不假设 Electron 的 Node 支持类型剥离。
+- 协议放 `@hl/host/protocol` 纯入口，客户端只允许 type/校验导入，禁止从服务端 root 导入。
 - 桌面壳在 macOS 可启动内嵌 `startServer()`；Windows 只加载 host 提供的 UI 并连接已配置 host。桌面不单独构建一份 client UI，避免与 host 版本漂移；Windows 首次使用的本地 Host 连接页是壳内的静态页。
 - 桌面内嵌 host 使用**稳定可配端口**（默认 8787，冲突时提示改配置），避免每次启动换端口导致手机/书签地址失效。
 
@@ -611,7 +611,7 @@ Bot workspace
 下一步（W1）按顺序：
 
 1. `@hl/agent-core`：`snapshotMessages()` / `restoreMessages()`；system prompt 支持 surface；必要时让 `run` 接受 turn/run id。
-2. `@hl/web`：`hl-web` 启动、cookie 认证、默认 main Bot profile、每 Bot 单 conversation（含滚动摘要）、log.jsonl、activeTurn/环形缓冲、增量持久化、host.lock、clientTurnId、设置（模型/workspace）。
+2. `@hl/host`：`hl-web` 启动、cookie 认证、默认 main Bot profile、每 Bot 单 conversation（含滚动摘要）、log.jsonl、activeTurn/环形缓冲、增量持久化、host.lock、clientTurnId、设置（模型/workspace）。
 3. `@hl/client` + `apps/web`：Bots 导航 + Bot Chat（默认 Bot）、流式、工具卡、持续对话线程、设置入口（左下角）、进行中刷新恢复。
 4. Playwright + FakeProvider 跑通 W1 验收，再接真实 DeepSeek 手工冒烟。
 
@@ -621,7 +621,7 @@ W1 不做：多 Bot 列表/Inbox/Board/Spaces/Activity、Bot 创建与配置、p
 
 ## 16. 开放问题与文档待办
 
-- `docs/MODULES.md` 已补 `@hl/web` / `@hl/client` 与 `apps/*`。
+- `docs/MODULES.md` 已补 `@hl/host` / `@hl/client` 与 `apps/*`。
 - `docs/INTERFACES.md` 已补 §16.2 Web Surface（认证、SSE、错误码、版本）。
 - D48 正文仍写手机 Capacitor；建议标记 superseded 或直接改正文，避免与 D49/D50/D51/D52 冲突。
 - 默认 Bot 的身份来源：W1 用配置/默认值，还是先写 `~/.hl/bots/main/bot.yaml`？W2a 迁 BotRegistry 时不能丢历史对话。
@@ -629,7 +629,7 @@ W1 不做：多 Bot 列表/Inbox/Board/Spaces/Activity、Bot 创建与配置、p
 - sub Bot 是否允许用户直接聊天？当前按 BOTS 口径只与 main 对话，sub 只 inspect；需要产品确认。
 - W2a 的 BotRegistry、W4 的 WorkItem/Mailbox/SharedSpace/Approval 都是后端前置；UI 不能先用假数据堆出来。
 - TUI 尚无持久化，Web 历史独立（conversation.json + log.jsonl）；需要确认“终端聊到一半，网页接着聊”是否要支持，若要则让 TUI 复用同一存储模型。
-- `@hl/client` 从 `@hl/web/protocol` 取类型：必须保证 protocol 入口零 Node 依赖；Radix 内联样式与严格 CSP 的 nonce/unsafe-inline 选择仍属 P2。
+- `@hl/client` 从 `@hl/host/protocol` 取类型：必须保证 protocol 入口零 Node 依赖；Radix 内联样式与严格 CSP 的 nonce/unsafe-inline 选择仍属 P2。
 
 ## 17. W1 实现状态（2026-11-26）
 
@@ -641,7 +641,7 @@ W1 不做：多 Bot 列表/Inbox/Board/Spaces/Activity、Bot 创建与配置、p
 |---|---|---|
 | Core | `packages/agent-core/src/runtime/index.ts` | `snapshotMessages()` / `restoreMessages()`（恢复保留 system prompt）、`setModel()`、`setContextSummary()` |
 | Harness | `packages/harness/src/app/index.ts` | `surface: "cli" \| "web"`；Web 使用中性 system prompt |
-| Web | `packages/web` | `hl-web`、cookie 认证、Host/Origin 校验、默认 main Bot、单 conversation（summary/messages/turns/clientTurns）、滚动摘要压缩（`compact.ts`）、`log.jsonl` 追加日志、tool 输出落盘、clientTurnId 幂等、SSE 环缓冲、epoch、host.lock、全局设置（模型池/默认模型）+ Bot 专属设置（name/workspace/model，`settings.ts`）、旧 sessions 布局迁移 |
+| Web | `packages/host` | `hl-web`、cookie 认证、Host/Origin 校验、默认 main Bot、单 conversation（summary/messages/turns/clientTurns）、滚动摘要压缩（`compact.ts`）、`log.jsonl` 追加日志、tool 输出落盘、clientTurnId 幂等、SSE 环缓冲、epoch、host.lock、全局设置（模型池/默认模型）+ Bot 专属设置（name/workspace/model，`settings.ts`）、旧 sessions 布局迁移 |
 | Client | `packages/client` | fetch-SSE、conversation API、Grok 风格 UI：Bots 导航（支持收缩/展开，右键 Bot 卡片打开 Bot 配置）、左下角全局设置弹窗（模型池管理/基本信息/logout）、Bot 配置弹窗（名字/目录/模型）、流式 markdown（含代码高亮）、工具卡、乐观发送/重试、停止、回到底部、复制、未认证引导 |
 | App | `apps/web` | Vite + React + Tailwind；Grok 风格样式系统（渐变背景/orb/composer/status pill）；`/auth` 与 `/api` 代理；生产构建到 `dist` |
 | 测试 | `tests/e2e/web.test.ts` | 认证/一次性 code/HttpOnly、持续对话流式 turn、幂等、tool 输出、流式中 activeTurn、重启 interrupted 与新 id 重试、log.jsonl 断言、压缩摘要（`record.summary`）、workspace 切换与重启持久化、SSE 404、关闭时 aborted 落盘 |

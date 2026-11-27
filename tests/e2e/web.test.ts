@@ -4,8 +4,9 @@ import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import type { CompletionRequest, Provider, ProviderEvent } from "@hl/ai";
-import { startWebServer } from "@hl/web";
-import type { RunningWebServer, ServerEvent } from "@hl/web";
+import { startWebServer } from "@hl/host";
+import type { RunningWebServer } from "@hl/host";
+import type { ServerEvent } from "@hl/protocol";
 import { FakeProvider } from "../fixtures/fake-provider.ts";
 
 const BOT = "/api/bots/main";

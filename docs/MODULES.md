@@ -1,7 +1,7 @@
 # 模块表：4 个核心包 + Web Surface
 
 > 借鉴 pi 的分层：**ai 只管协议，core 只管循环，harness 组合产品，tui 只管渲染。**
-> 核心仍是 4 个包；Web/桌面作为独立 Surface 增加 `@hl/web` 与 `@hl/client`，不把 HTTP、React 或鉴权塞进 harness。
+> 核心仍是 4 个包；Web/桌面作为独立 Surface 增加 `@hl/host` 与 `@hl/client`，不把 HTTP、React 或鉴权塞进 harness。
 
 ## 1. 模块表
 
@@ -11,25 +11,25 @@
 | @hl/agent-core | Agent 循环怎么跑 | Step 循环、Tool 契约与注册表、上下文装配与裁剪、端口定义、Run 事件 | 具体工具、MCP、调度、组织、持久化、CLI | ai |
 | @hl/harness | 个人助手产品 | 内置工具、MCP 客户端、共享空间、调度与执行器、组织层、记忆、配置、会话持久化、事件日志、CLI / RPC / daemon | 模型协议细节、循环实现、终端渲染 | ai, agent-core, tui |
 | @hl/tui | 终端界面 | 全屏自绘滚动区（行缓冲 / 差分重绘 / 视口命中）、自定义输入框（多行 / 历史 / 命令面板 / 鼠标）、Ctrl+O 查看层、彩色 REPL、流式 markdown、语法高亮、长内容折叠、工具卡片、spinner、状态行、斜杠命令；后续审批对话 | 业务逻辑、直接读库、直接调模型 | agent-core（仅事件与端口类型） |
-| @hl/web | Web/桌面 host | HTTP + SSE、cookie 认证、Bot/Session 管理、运行中事件缓冲、JSON 会话持久化、静态资源；复用 harness 的 runtime | 模型协议、Agent 循环、终端渲染、前端组件 | ai, agent-core, harness |
+| @hl/host | Web/桌面 host | HTTP + SSE、cookie 认证、Bot/Session 管理、运行中事件缓冲、JSON 会话持久化、静态资源；复用 harness 的 runtime | 模型协议、Agent 循环、终端渲染、前端组件 | ai, agent-core, harness |
 | @hl/client | Web/桌面客户端 | fetch-SSE 传输、API 客户端、事件归并、React UI（Bots / Chat / 工具卡 / 会话列表 / 未认证引导） | 直接调用模型、执行工具、读写本机会话文件 | web（仅 protocol）、React |
 
 ## 2. 依赖规则
 
 ~~~text
-@hl/web ──► @hl/harness ──┬──► @hl/agent-core ──► @hl/ai
+@hl/host ──► @hl/harness ──┬──► @hl/agent-core ──► @hl/ai
                           └──► @hl/tui ──► @hl/agent-core
-@hl/client ──► @hl/web/protocol（仅类型）
+@hl/client ──► @hl/host/protocol（仅类型）
 
 apps/web ──► @hl/client/ui
-apps/desktop ──► @hl/web（macOS 内嵌）/ @hl/client（Windows 客户端）
+apps/desktop ──► @hl/host（macOS 内嵌）/ @hl/client（Windows 客户端）
 ~~~
 
 - ai 不依赖任何内部包。
 - core 只依赖 ai；不得依赖 harness 或 tui。
 - tui 只依赖 core 的事件与端口类型；不得依赖 harness。
 - harness 是核心组合根，可以依赖核心包；**不得反向依赖 web/client/apps**。
-- web 组合 harness 并暴露 HTTP/SSE；client 只允许从 `@hl/web/protocol` 导入类型与校验，不导入服务端入口。
+- web 组合 harness 并暴露 HTTP/SSE；client 只允许从 `@hl/host/protocol` 导入类型与校验，不导入服务端入口。
 - 禁止环依赖。
 
 ## 3. 包内结构
