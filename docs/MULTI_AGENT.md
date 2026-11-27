@@ -3,7 +3,7 @@
 一份可落地的个人助手编排方案：用户只面对一名主助手，主助手按完整任务简报把工作交给恰好一名专助手，专助手只向主助手回报，由主助手转告用户。方案对照 2023 至 2025 年多智能体论文，刻意避开自由群聊、交叉对话和角色塌陷。
 
 - 日期：2026-11-27，Asia/Shanghai
-- 状态：目标设计；Phase 0（契约与任务库）与 Phase 1（主助手分派闭环）已落地，当前用户入口仍是多 main Bot 联邦 + `@` 提及直连 + `bot_delegate` 自由委派，Phase 2 起逐步收敛
+- 状态：目标设计；Phase 0（契约与任务库）、Phase 1（主助手分派闭环）与 Phase 2 的 `needs_user` 续跑已落地；路由评测与旧入口收敛仍待完成
 - 相关文档：[LONG_TERM_MEMORY.md](LONG_TERM_MEMORY.md)（记忆分层与召回）、[BOTS.md](BOTS.md)（Bot 生命周期）、[ORGANIZATION.md](ORGANIZATION.md)（角色与治理）、[INTERFACES.md](INTERFACES.md)（协议接口）
 
 > 本文是多智能体编排的权威目标方案。`BOTS.md`、`ORGANIZATION.md`、`ROADMAP.md` 中与本文冲突的旧描述以本文为准；多 main 联邦保留为内部能力，不作为默认产品形态。
@@ -469,7 +469,7 @@ interface TaskRecord {
 
 已落地行为：`task_assign` 同步等待专助手 Turn 结束；`task_report` 只认当前 Bot 绑定的任务；主助手与专助手各注入角色提示；专助手不出现在 `/api/bots`，直接向专助手发起 Turn 返回 `BOT_NOT_USER_FACING`；`GET /api/tasks` 与 `GET /api/tasks/:id` 可读任务记录。
 
-### Phase 2 · 路由、追问与转告评测（下一步）
+### Phase 2 · 路由、追问与转告评测（`needs_user` 续跑已落地 2026-11-27）
 
 范围：
 
@@ -482,6 +482,10 @@ interface TaskRecord {
 
 - C1 路由正确；C4 追问续任同一 taskId；C3 `caveats` 全部出现在用户答复；C7 需要决策时进入 `needs_user`。
 - 评测不通过不扩专助手。
+
+已落地行为：`task_resume` 接受 `taskId` 与 `userDecision` / `materials` / `constraints`，把用户决定作为「用户决定」材料追加到原简报，保留 `taskId` 与 `createdAt`，以新的 attempt 续跑同一专助手；任务状态走 `needs_user → running → succeeded/failed/needs_user`。主助手提示词要求先转告 `userDecisionsNeeded`，用户答复后续跑而不是新建任务。
+
+尚未完成：运行中追问的排队与追加、领域切换时自动写 `followUpOf`、C1/C3/C4/C7 评测集。
 
 ### Phase 3 · 记忆与权限边界
 

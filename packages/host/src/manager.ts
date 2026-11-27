@@ -16,6 +16,7 @@ import type {
   HostEvent,
   InboxEntryView,
   InboxView,
+  Material,
   MemoryScope,
   ServerEvent,
   SettingsView,
@@ -603,6 +604,7 @@ export class BotManager {
       "- 需要领域工作、外部操作或材料时，先调用 task_specialists 查看专助手，再用 task_assign 下发完整简报。",
       "- 一件任务只交给一名专助手；分配前确认 domain 与 assigneeId 来自档案，不按聊天先后选人。",
       "- 同一目标已有开放任务时，task_assign 会返回原任务；不要重复派发或另起一名专助手。",
+      "- 收到 needs_user 结果后，把 userDecisionsNeeded 原样问用户；用户答复后用 task_resume 续跑同一 taskId。",
       "- 收到 TaskResult 后向用户转告 summary、deliverables、caveats、userDecisionsNeeded；保留意见与待决项不得删改。",
       "- 专助手 failed 或 needs_user 时，说明已完成部分、缺什么、请用户决定什么；不自动换人重跑。",
     ].join("\n");
@@ -684,10 +686,12 @@ export class BotManager {
     return null;
   }
 
-  private renderTaskPrompt(brief: TaskBrief): string {
+  private renderTaskPrompt(brief: TaskBrief, resumed = false): string {
     return [
       "## 主助手派发的任务",
-      "你正在执行一项由主助手分派的任务。只按下面的 TaskBrief 执行，不要等待用户补充。",
+      resumed
+        ? "这是同一任务的续跑。用户的新决定与补充材料已追加到 TaskBrief，按最新内容继续执行。"
+        : "你正在执行一项由主助手分派的任务。只按下面的 TaskBrief 执行，不要等待用户补充。",
       "",
       "TaskBrief JSON:",
       JSON.stringify(brief, null, 2),
@@ -789,7 +793,20 @@ export class BotManager {
           }
           const existing = await this.findOpenTask(target.id, input.goal);
           if (existing && existing.status !== "assigned") {
-            return ok(JSON.stringify({ reused: true, task: taskView(existing) }, null, 2));
+            return ok(
+              JSON.stringify(
+                {
+                  reused: true,
+                  task: taskView(existing),
+                  hint:
+                    existing.status === "needs_user"
+                      ? "waiting for the user; after the user decides, call task_resume with this taskId"
+                      : "this task is already in progress",
+                },
+                null,
+                2,
+              ),
+            );
           }
 
           let record: TaskRecord;
@@ -814,58 +831,156 @@ export class BotManager {
             this.broadcastHost({ type: "task.changed", id: record.brief.taskId, action: "created" });
           }
 
-          try {
-            const started = await this.startTurn(
-              target.id,
-              this.renderTaskPrompt(record.brief),
-              "task-" + record.brief.taskId + "-" + randomUUID(),
-              { taskId: record.brief.taskId, internal: true },
+          return await this.dispatchTask(target, record, ctx.signal);
+        },
+      },
+      {
+        name: "task_resume",
+        description:
+          "Resume a needs_user task with the user's decision and any new materials. " +
+          "Reuses the same taskId and starts a new attempt; do not create a new task for a follow-up.",
+        risk: "write",
+        idempotent: false,
+        inputSchema: {
+          type: "object",
+          properties: {
+            taskId: { type: "string" },
+            userDecision: { type: "string", description: "the user's choice or correction" },
+            materials: { type: "array", items: { type: "object" } },
+            constraints: { type: "array", items: { type: "string" } },
+          },
+          required: ["taskId"],
+          additionalProperties: false,
+        },
+        run: async (raw, ctx) => {
+          const input = raw as {
+            taskId?: unknown;
+            userDecision?: unknown;
+            materials?: unknown;
+            constraints?: unknown;
+          };
+          const taskId = typeof input.taskId === "string" ? input.taskId.trim() : "";
+          if (!taskId) return toolError("TASK_INVALID", "taskId is required");
+          const record = await this.tasks.get(taskId);
+          if (!record) return toolError("TASK_NOT_FOUND", "task not found: " + taskId);
+          if (record.status !== "needs_user") {
+            return toolError(
+              "TASK_NOT_WAITING",
+              "only needs_user tasks can be resumed: " + record.status,
             );
-            this.broadcastHost({
-              type: "task.changed",
-              id: record.brief.taskId,
-              action: "status",
-            });
-            const turn = await this.waitForTurn(target.id, started.turnId, ctx.signal);
-            const settled = await this.tasks.get(record.brief.taskId);
-            if (!settled) {
-              return toolError("TASK_NOT_FOUND", "task disappeared after dispatch");
-            }
-            const payload = JSON.stringify(
-              { task: taskView(settled), turnStatus: turn.status },
-              null,
-              2,
-            );
-            if (settled.status === "failed" || !settled.result) {
-              return {
-                ok: false,
-                content: payload,
-                error: {
-                  code: "TASK_FAILED",
-                  message: "specialist reported failure",
-                  retryable: false,
-                },
-              };
-            }
-            return ok(payload);
-          } catch (error) {
-            const settled = await this.tasks.get(record.brief.taskId).catch(() => null);
-            const message = error instanceof Error ? error.message : String(error);
-            return {
-              ok: false,
-              content: settled
-                ? JSON.stringify({ task: taskView(settled), error: message }, null, 2)
-                : message,
-              error: {
-                code: error instanceof HttpError ? error.code : "TASK_DISPATCH_FAILED",
-                message,
-                retryable: false,
-              },
-            };
           }
+          const target = await this.findSpecialist(record.brief.assigneeId);
+          if (!target || !target.specialist) {
+            return toolError(
+              "ASSIGNEE_INVALID",
+              "assigned specialist is missing or inactive: " + record.brief.assigneeId,
+            );
+          }
+          if (target.specialist.domain !== record.brief.domain) {
+            return toolError(
+              "DOMAIN_MISMATCH",
+              "specialist domain no longer matches the task: " + record.brief.domain,
+            );
+          }
+          const userDecision =
+            typeof input.userDecision === "string" ? input.userDecision.trim() : undefined;
+          const materials = Array.isArray(input.materials)
+            ? (input.materials as Material[])
+            : undefined;
+          const constraints = Array.isArray(input.constraints)
+            ? input.constraints.filter((item): item is string => typeof item === "string")
+            : undefined;
+          if (
+            !userDecision &&
+            (!materials || materials.length === 0) &&
+            (!constraints || constraints.length === 0)
+          ) {
+            return toolError(
+              "TASK_INVALID",
+              "resume requires userDecision, materials or constraints",
+            );
+          }
+          let updated: TaskRecord;
+          try {
+            updated = await this.tasks.appendBrief(taskId, {
+              note: userDecision,
+              materials,
+              constraints,
+            });
+          } catch (error) {
+            return toolError(
+              error instanceof TaskError ? error.code : "TASK_INVALID",
+              error instanceof Error ? error.message : String(error),
+            );
+          }
+          this.broadcastHost({ type: "task.changed", id: taskId, action: "status" });
+          return await this.dispatchTask(target, updated, ctx.signal);
         },
       },
     ];
+  }
+
+  /** 启动专助手 Turn 并等待任务落定；task_assign 与 task_resume 共用 */
+  private async dispatchTask(
+    target: BotDefinition,
+    record: TaskRecord,
+    signal: AbortSignal,
+  ): Promise<ToolResult> {
+    const ok = (content: string): ToolResult => ({ ok: true, content });
+    const toolError = (code: string, message: string): ToolResult => ({
+      ok: false,
+      content: message,
+      error: { code, message, retryable: false },
+    });
+    try {
+      const started = await this.startTurn(
+        target.id,
+        this.renderTaskPrompt(record.brief, record.attempts.length > 0),
+        "task-" + record.brief.taskId + "-" + randomUUID(),
+        { taskId: record.brief.taskId, internal: true },
+      );
+      this.broadcastHost({
+        type: "task.changed",
+        id: record.brief.taskId,
+        action: "status",
+      });
+      const turn = await this.waitForTurn(target.id, started.turnId, signal);
+      const settled = await this.tasks.get(record.brief.taskId);
+      if (!settled) {
+        return toolError("TASK_NOT_FOUND", "task disappeared after dispatch");
+      }
+      const payload = JSON.stringify(
+        { task: taskView(settled), turnStatus: turn.status },
+        null,
+        2,
+      );
+      if (settled.status === "failed" || !settled.result) {
+        return {
+          ok: false,
+          content: payload,
+          error: {
+            code: "TASK_FAILED",
+            message: "specialist reported failure",
+            retryable: false,
+          },
+        };
+      }
+      return ok(payload);
+    } catch (error) {
+      const settled = await this.tasks.get(record.brief.taskId).catch(() => null);
+      const message = error instanceof Error ? error.message : String(error);
+      return {
+        ok: false,
+        content: settled
+          ? JSON.stringify({ task: taskView(settled), error: message }, null, 2)
+          : message,
+        error: {
+          code: error instanceof HttpError ? error.code : "TASK_DISPATCH_FAILED",
+          message,
+          retryable: false,
+        },
+      };
+    }
   }
 
   /** 专助手工具：只允许给当前 Turn 绑定的任务写入 TaskResult */

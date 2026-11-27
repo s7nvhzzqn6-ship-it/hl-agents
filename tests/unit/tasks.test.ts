@@ -187,6 +187,70 @@ test("task store: needs_user can resume with the same task id", async () => {
   }
 });
 
+test("task store: appendBrief keeps task identity and appends the user's decision", async () => {
+  const { dir, store } = await tempStore();
+  try {
+    const created = await store.create(briefInput());
+    const id = created.brief.taskId;
+    await store.startAttempt(id, "turn-1");
+    await store.finish(id, {
+      taskId: id,
+      status: "needs_user",
+      summary: "两个院区都能约",
+      userDecisionsNeeded: ["选 A 院区还是 B 院区"],
+    });
+
+    const resumed = await store.appendBrief(id, {
+      note: "选 A 院区",
+      materials: [{ kind: "text", label: "补充", content: "周三上午" }],
+      constraints: ["不要改到下午"],
+    });
+    assert.equal(resumed.brief.taskId, id);
+    assert.equal(resumed.brief.createdAt, created.brief.createdAt);
+    assert.equal(resumed.status, "needs_user");
+    assert.deepEqual(resumed.brief.materials.at(-2), {
+      kind: "text",
+      label: "补充",
+      content: "周三上午",
+    });
+    assert.deepEqual(resumed.brief.materials.at(-1), {
+      kind: "text",
+      label: "用户决定",
+      content: "选 A 院区",
+    });
+    assert.ok(resumed.brief.constraints.includes("不要改到下午"));
+    assert.deepEqual(
+      resumed.brief.doNot,
+      created.brief.doNot,
+      "boundary rules should not duplicate on resume",
+    );
+
+    await store.startAttempt(id, "turn-2");
+    const done = await store.finish(id, {
+      taskId: id,
+      status: "succeeded",
+      summary: "已按 A 院区预约",
+    });
+    assert.equal(done.status, "succeeded");
+    assert.equal(done.attempts.length, 2);
+  } finally {
+    await rm(dir, { recursive: true, force: true });
+  }
+});
+
+test("task store: appendBrief only accepts needs_user tasks", async () => {
+  const { dir, store } = await tempStore();
+  try {
+    const created = await store.create(briefInput());
+    await assert.rejects(
+      () => store.appendBrief(created.brief.taskId, { note: "太早" }),
+      (error: unknown) => error instanceof TaskError && error.code === "TASK_INVALID_STATE",
+    );
+  } finally {
+    await rm(dir, { recursive: true, force: true });
+  }
+});
+
 test("task store: cancel closes an open task and blocks results", async () => {
   const { dir, store } = await tempStore();
   try {

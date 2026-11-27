@@ -68,6 +68,14 @@ export interface TaskBriefInput {
   followUpOf?: string;
 }
 
+/** 续跑时追加到原简报的内容；不改 goal 与 taskId */
+export interface TaskBriefPatch {
+  materials?: Material[];
+  constraints?: string[];
+  /** 用户决定，作为一条 text material 追加，label 固定为「用户决定」 */
+  note?: string;
+}
+
 export interface TaskResultInput {
   taskId: string;
   status: TaskResult["status"];
@@ -483,6 +491,42 @@ export class TaskStore {
         startedAt: new Date().toISOString(),
         status: "running",
       });
+      record.updatedAt = new Date().toISOString();
+      await this.save(record);
+      return record;
+    });
+  }
+
+  /** needs_user 续跑：把用户决定与新materials追加到原简报，不改变 taskId */
+  async appendBrief(taskId: string, patch: TaskBriefPatch): Promise<TaskRecord> {
+    return this.enqueue(async () => {
+      const record = await this.require(taskId);
+      if (record.status !== "needs_user") {
+        fail("TASK_INVALID_STATE", "only needs_user tasks can be resumed: " + record.status);
+      }
+      const noteAlreadyPresent =
+        patch.note !== undefined &&
+        record.brief.materials.some(
+          (item) => item.kind === "text" && item.label === "用户决定" && item.content === patch.note,
+        );
+      const noteMaterial: Material | undefined =
+        patch.note && !noteAlreadyPresent
+          ? { kind: "text", label: "用户决定", content: patch.note }
+          : undefined;
+      const materials = [
+        ...record.brief.materials,
+        ...(patch.materials ?? []),
+        ...(noteMaterial ? [noteMaterial] : []),
+      ];
+      const constraints = [...record.brief.constraints, ...(patch.constraints ?? [])];
+      const brief = buildTaskBrief({
+        ...record.brief,
+        materials,
+        constraints,
+      });
+      // 续跑保留原任务身份，只更新内容
+      brief.createdAt = record.brief.createdAt;
+      record.brief = brief;
       record.updatedAt = new Date().toISOString();
       await this.save(record);
       return record;

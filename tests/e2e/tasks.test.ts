@@ -149,7 +149,11 @@ class TaskProvider implements Provider {
   }
 }
 
-async function waitForMainTurn(server: RunningWebServer, headers: Record<string, string>) {
+async function waitForMainTurn(
+  server: RunningWebServer,
+  headers: Record<string, string>,
+  count = 1,
+) {
   for (let attempt = 0; attempt < 200; attempt += 1) {
     const response = await fetch(server.url + "/api/bots/main/conversation", { headers });
     assert.equal(response.status, 200);
@@ -162,7 +166,7 @@ async function waitForMainTurn(server: RunningWebServer, headers: Record<string,
       activeTurn: unknown;
     };
     const last = snapshot.turns[snapshot.turns.length - 1];
-    if (snapshot.turns.length > 0 && last && last.status !== "running") {
+    if (snapshot.turns.length >= count && last && last.status !== "running") {
       return snapshot;
     }
     await new Promise((resolve) => setTimeout(resolve, 50));
@@ -296,6 +300,124 @@ test("tasks: coordinator assigns, specialist reports and user sees one reply", a
     };
     assert.equal(inbox.entries.length, 1);
     assert.equal(inbox.entries[0]?.botId, "main");
+  } finally {
+    await server?.close().catch(() => undefined);
+    await rm(workspace, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 });
+  }
+});
+
+test("tasks: needs_user resumes the same task with a new attempt", async () => {
+  const workspace = await mkdtemp(path.join(os.tmpdir(), "hl-task-ws-"));
+  const dataDir = path.join(workspace, "web");
+  const botsDir = path.join(dataDir, "bots-registry");
+  let server: RunningWebServer | null = null;
+  try {
+    await seedBots(botsDir);
+    const provider = new TaskProvider(
+      [
+        () => taskAssign(),
+        () => [
+          { type: "text", delta: "需要你选择 A 院区还是 B 院区。" },
+          { type: "done", stopReason: "end" },
+        ],
+        (request) => [
+          {
+            type: "tool_call",
+            call: {
+              id: "call_resume",
+              name: "task_resume",
+              arguments: JSON.stringify({
+                taskId: extractTaskId(request),
+                userDecision: "选 A 院区",
+              }),
+            },
+          },
+          { type: "done", stopReason: "tool_use" },
+        ],
+        () => [
+          { type: "text", delta: "已按 A 院区预约。" },
+          { type: "done", stopReason: "end" },
+        ],
+      ],
+      [
+        (request) => [
+          {
+            type: "tool_call",
+            call: {
+              id: "call_wait",
+              name: "task_report",
+              arguments: JSON.stringify({
+                taskId: extractTaskId(request),
+                status: "needs_user",
+                summary: "两个院区都能约，需要用户选择",
+                userDecisionsNeeded: ["选 A 院区还是 B 院区"],
+              }),
+            },
+          },
+          { type: "done", stopReason: "tool_use" },
+        ],
+        () => [
+          { type: "text", delta: "等待用户选择院区。" },
+          { type: "done", stopReason: "end" },
+        ],
+        (request) => [
+          {
+            type: "tool_call",
+            call: {
+              id: "call_done",
+              name: "task_report",
+              arguments: JSON.stringify({
+                taskId: extractTaskId(request),
+                status: "succeeded",
+                summary: "已按用户选择预约 A 院区",
+                caveats: ["体检前一晚 22 点后禁食"],
+              }),
+            },
+          },
+          { type: "done", stopReason: "tool_use" },
+        ],
+        () => [
+          { type: "text", delta: "已按 A 院区完成预约。" },
+          { type: "done", stopReason: "end" },
+        ],
+      ],
+    );
+    server = await start(workspace, dataDir, provider);
+    const cookie = await authCookie(server);
+    const headers = { "Content-Type": "application/json", Cookie: cookie };
+
+    assert.equal((await startTurn(server, headers, "帮我约下周三上午的体检", "ct-resume-1")).status, 202);
+    await waitForMainTurn(server, headers, 1);
+
+    const waiting = (await (
+      await fetch(server.url + "/api/tasks", { headers })
+    ).json()) as TaskView[];
+    assert.equal(waiting.length, 1);
+    assert.equal(waiting[0]?.status, "needs_user");
+    assert.equal(waiting[0]?.result?.status, "needs_user");
+    assert.deepEqual(waiting[0]?.result?.userDecisionsNeeded, ["选 A 院区还是 B 院区"]);
+    const taskId = waiting[0]!.taskId;
+
+    assert.equal((await startTurn(server, headers, "选 A 院区，周三上午", "ct-resume-2")).status, 202);
+    const snapshot = await waitForMainTurn(server, headers, 2);
+    assert.match(snapshot.turns[1]?.assistant?.content ?? "", /A 院区/);
+
+    const resumed = (await (
+      await fetch(server.url + "/api/tasks/" + taskId, { headers })
+    ).json()) as TaskView;
+    assert.equal(resumed.taskId, taskId);
+    assert.equal(resumed.status, "succeeded");
+    assert.equal(resumed.attempts.length, 2);
+    assert.equal(resumed.attempts[0]?.status, "done");
+    assert.equal(resumed.attempts[1]?.status, "done");
+    assert.equal(resumed.result?.summary, "已按用户选择预约 A 院区");
+    assert.deepEqual(resumed.result?.caveats, ["体检前一晚 22 点后禁食"]);
+    assert.ok(
+      resumed.brief.materials.some(
+        (item) => item.label === "用户决定" && item.content === "选 A 院区",
+      ),
+      "user decision should be appended to the brief",
+    );
   } finally {
     await server?.close().catch(() => undefined);
     await rm(workspace, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 });

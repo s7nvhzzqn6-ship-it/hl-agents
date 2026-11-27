@@ -4,7 +4,7 @@
 
 ## 现状
 
-**Phase 0 · M0 已跑通；Web W1 纵切已跑通；多智能体 Phase 0/1 已落地。** 技术栈 TypeScript（Node 22+），首个模型 DeepSeek。`hl` 可启动，能通过 read / write / edit / bash 完成文件任务；终端是全屏自绘界面：会话滚动区、滚轮/键盘回看、点击折叠行、Claude Code 风格输入框、流式 markdown、语法高亮与状态行。Web 端提供 `hl-web`：HttpOnly cookie 认证、Bot 会话、流式 SSE、工具卡与刷新恢复。主助手已可通过 `task_assign` / `task_report` 把任务交给专助手并把结果转告用户，任务记录落在 `~/.hl/web/tasks/`。89 个测试通过（CLI / TUI / Web HTTP，含附件全链路、模型切换与任务闭环）。
+**Phase 0 · M0 已跑通；Web W1 纵切已跑通；多智能体 Phase 0/1 已落地。** 技术栈 TypeScript（Node 22+），首个模型 DeepSeek。`hl` 可启动，能通过 read / write / edit / bash 完成文件任务；终端是全屏自绘界面：会话滚动区、滚轮/键盘回看、点击折叠行、Claude Code 风格输入框、流式 markdown、语法高亮与状态行。Web 端提供 `hl-web`：HttpOnly cookie 认证、Bot 会话、流式 SSE、工具卡与刷新恢复。主助手已可通过 `task_assign` / `task_report` 把任务交给专助手并把结果转告用户，`needs_user` 后可用 `task_resume` 续跑同一任务；任务记录落在 `~/.hl/web/tasks/`。92 个测试通过（CLI / TUI / Web HTTP，含附件全链路、模型切换与任务闭环）。
 
 ## 全局使用（像 pi 一样）
 
