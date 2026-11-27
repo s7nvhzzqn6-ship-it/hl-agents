@@ -508,6 +508,15 @@ interface MemoryStore {
 }
 ~~~
 
+当前 Web 管理面（2026-11-27）：
+
+- 存储：`facts.jsonl` / `episodes.jsonl` / `pending.jsonl`，落在 `~/.hl/bots/<id>/memory/structured/`
+- `GET /api/bots/:id/memory/facts`：事实列表（含已撤销）+ 待整合数量
+- `PATCH /api/bots/:id/memory/facts/:factId`：同键写入新版本，旧条自动撤销
+- `DELETE /api/bots/:id/memory/facts/:factId`：遗忘，写 `validTo` 并保留审计
+- `GET /api/bots/:id/memory/episodes?limit=50`：情景时间线（最新在前）
+- `GET /api/bots/:id/memory`：`MEMORY.md` 提交历史；`/memory/commits/:hash`：单次 diff
+
 ## 13. Policy & Approval
 
 ~~~ts

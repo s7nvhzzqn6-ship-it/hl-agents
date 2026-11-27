@@ -226,6 +226,7 @@ apps/
 - **消息恢复**：`AgentRuntime` 已有 `getMessages()`（`packages/agent-core/src/runtime/index.ts:73`），增加只增不改的 `snapshotMessages()` / `restoreMessages(messages)`；恢复时替换非 system 消息，避免 system prompt 重复。
 - **系统提示词**：当前写死 running in a terminal（`packages/harness/src/app/index.ts:28`）；Web 建 runtime 时传入 surface（`cli` / `web`）或改用中性描述。
 - **上下文自动压缩**：超过 `maxContextChars` 约 70% 时，把最早的整轮经 provider 摘要进 `record.summary`（保留最近 35% 原文）；runtime 通过 `setContextSummary()` 把摘要拼进 system prompt。历史不丢——完整回复都在 `log.jsonl`。
+- **长期记忆面板**：聊天页头部「记忆」入口打开 Bot 配置的「长期记忆」页；可查看生效/已撤销事实、编辑与遗忘、回看情景时间线，并保留 `MEMORY.md` 提交历史。事实修改后立即刷新注入与投影。
 - **工作台目录**：每个 Bot 有自己的 `workspace`（存 `bots/<id>/settings.json`），右键 Bot 卡片修改（绝对路径、必须已存在、运行中禁止切换）；多个 Bot 可指向同一目录，切换后按 workspace 重建 runtime。
 - **配置分层**：左下角入口是全局配置（模型池 `models` + 默认模型 + provider/API 信息）；每个 Bot 右键卡片有专属配置（名字、工作目录、从池中选用模型），未单独选模型的 Bot 跟随全局默认。
 - **Turn ID**：服务端为每个 Turn 分配 `turnId`；可选让 core 接受 `{ turnId, runId }`，避免日志里仍是 `cli-...`。不阻塞 W1。
