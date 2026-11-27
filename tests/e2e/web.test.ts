@@ -76,7 +76,11 @@ async function waitForTurns(
   for (let attempt = 0; attempt < 120; attempt += 1) {
     const snap = await conversation(server, headers);
     const last = snap.turns[snap.turns.length - 1];
-    if (snap.turns.length >= count && last && last.status !== "running") return snap;
+    if (snap.turns.length >= count && last && last.status !== "running") {
+      // 内存里先标 done，落盘 saveNow 紧随其后；读文件的测试需要等它完成
+      await new Promise((resolve) => setTimeout(resolve, 25));
+      return snap;
+    }
     await new Promise((resolve) => setTimeout(resolve, 50));
   }
   throw new Error("turn did not finish");
@@ -1723,6 +1727,204 @@ test("web: facts survive restart, revoke old values and project to MEMORY.md (C2
     assert.match(memory, /手写笔记：周五复盘。/);
     assert.match(memory, /\`user\.job\` 产品经理/);
     assert.doesNotMatch(memory, /做产品/);
+  } finally {
+    await server?.close().catch(() => undefined);
+    await rm(workspace, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 });
+  }
+});
+
+
+class HistoryProvider implements Provider {
+  readonly id = "history";
+  historyCalls = 0;
+  answers: string[] = [];
+
+  async *complete(request: CompletionRequest): AsyncIterable<ProviderEvent> {
+    const system = request.messages[0]?.content ?? "";
+    if (system.includes("fact proposals")) {
+      yield { type: "text", delta: '{"facts":[]}' };
+      yield { type: "done", stopReason: "end" };
+      return;
+    }
+    if (system.includes("long-term summary")) {
+      yield { type: "text", delta: "compacted summary" };
+      yield { type: "done", stopReason: "end" };
+      return;
+    }
+    if (system.includes("structured session state")) {
+      yield {
+        type: "text",
+        delta: JSON.stringify({
+          currentTopic: "历史检索",
+          openCommitments: [],
+          constraints: [],
+          decisions: [],
+          pendingQuestions: [],
+          corrections: [],
+          nextAction: "",
+        }),
+      };
+      yield { type: "done", stopReason: "end" };
+      return;
+    }
+
+    const last = request.messages[request.messages.length - 1];
+    if (last?.role === "tool") {
+      const content = last.content;
+      let answer = "没有相关记录";
+      if (content.includes("No matching history")) answer = "我不知道";
+      else if (content.includes("ABC-42")) answer = "项目代号是 ABC-42";
+      else if (content.includes("100") && content.includes("120")) answer = "先 100 万，后来 120 万";
+      else if (content.includes("做方案") && content.includes("做原型")) answer = "先做方案";
+      this.answers.push(answer);
+      yield { type: "text", delta: answer };
+      yield { type: "done", stopReason: "end" };
+      return;
+    }
+
+    const lastUser =
+      [...request.messages].reverse().find((message) => message.role === "user")?.content ?? "";
+    let query = "";
+    if (lastUser.includes("代号") && /什么|？|\?/.test(lastUser)) query = "项目代号";
+    else if (lastUser.includes("护照")) query = "护照号";
+    else if (lastUser.includes("哪个高")) query = "预算";
+    else if (lastUser.includes("哪件事")) query = "做方案 做原型";
+    if (query) {
+      this.historyCalls += 1;
+      yield {
+        type: "tool_call",
+        call: {
+          id: "call-history-" + this.historyCalls,
+          name: "history_search",
+          arguments: JSON.stringify({ query }),
+        },
+      };
+      yield { type: "done", stopReason: "tool_use" };
+      return;
+    }
+
+    yield { type: "text", delta: "A".repeat(600) };
+    yield { type: "done", stopReason: "end" };
+  }
+}
+
+test("web: recalls details dropped by compaction and refuses unknown facts (C4/C7)", async () => {
+  const workspace = await mkdtemp(path.join(os.tmpdir(), "hl-web-history-"));
+  const dataDir = path.join(workspace, "web");
+  let server: RunningWebServer | null = null;
+  try {
+    const provider = new HistoryProvider();
+    server = await start(workspace, dataDir, provider, { maxContextChars: 1000 });
+    const cookie = await authCookie(server);
+    const headers = { "Content-Type": "application/json", Cookie: cookie };
+    await conversation(server, headers);
+
+    const inputs = ["项目代号是 ABC-42，先放这", "继续看看文档", "项目代号是什么"];
+    for (let index = 0; index < inputs.length; index += 1) {
+      const response = await fetch(server.url + BOT + "/turns", {
+        method: "POST",
+        headers,
+        body: JSON.stringify({ input: inputs[index], clientTurnId: "ct-hist-" + index }),
+      });
+      assert.equal(response.status, 202);
+      await waitForTurns(server, headers, index + 1);
+    }
+
+    let snap = await conversation(server, headers);
+    assert.equal(snap.turns[2]?.assistant?.content, "项目代号是 ABC-42");
+    assert.equal(provider.historyCalls, 1);
+
+    // 摘要与当前窗口都没有这条细节，检索必须回到完整历史
+    const record = JSON.parse(
+      await readFile(path.join(dataDir, "bots", "main", "conversation.json"), "utf8"),
+    ) as { summary?: string; messages: Array<{ role: string; content: string }> };
+    assert.equal(record.summary, "compacted summary");
+    assert.equal(
+      record.messages.some((message) => message.content === "项目代号是 ABC-42，先放这"),
+      false,
+    );
+
+    const unknown = await fetch(server.url + BOT + "/turns", {
+      method: "POST",
+      headers,
+      body: JSON.stringify({ input: "我上次说的护照号是多少", clientTurnId: "ct-hist-unknown" }),
+    });
+    assert.equal(unknown.status, 202);
+    await waitForTurns(server, headers, 4);
+    snap = await conversation(server, headers);
+    assert.equal(snap.turns[3]?.assistant?.content, "我不知道");
+    assert.equal(provider.historyCalls, 2);
+  } finally {
+    await server?.close().catch(() => undefined);
+    await rm(workspace, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 });
+  }
+});
+
+test("web: compares facts across a restart using the episode timeline (C6/C8)", async () => {
+  const workspace = await mkdtemp(path.join(os.tmpdir(), "hl-web-history2-"));
+  const dataDir = path.join(workspace, "web");
+  let server: RunningWebServer | null = null;
+  try {
+    let provider = new HistoryProvider();
+    server = await start(workspace, dataDir, provider);
+    let cookie = await authCookie(server);
+    let headers = { "Content-Type": "application/json", Cookie: cookie };
+    await conversation(server, headers);
+
+    let response = await fetch(server.url + BOT + "/turns", {
+      method: "POST",
+      headers,
+      body: JSON.stringify({ input: "预算先按 100 万算", clientTurnId: "ct-hist-a1" }),
+    });
+    assert.equal(response.status, 202);
+    await waitForTurns(server, headers, 1);
+    await server.close();
+    server = null;
+
+    provider = new HistoryProvider();
+    server = await start(workspace, dataDir, provider);
+    cookie = await authCookie(server);
+    headers = { "Content-Type": "application/json", Cookie: cookie };
+    await conversation(server, headers);
+
+    response = await fetch(server.url + BOT + "/turns", {
+      method: "POST",
+      headers,
+      body: JSON.stringify({ input: "预算改成 120 万", clientTurnId: "ct-hist-a2" }),
+    });
+    assert.equal(response.status, 202);
+    await waitForTurns(server, headers, 2);
+
+    response = await fetch(server.url + BOT + "/turns", {
+      method: "POST",
+      headers,
+      body: JSON.stringify({ input: "两次预算哪个高", clientTurnId: "ct-hist-a3" }),
+    });
+    assert.equal(response.status, 202);
+    await waitForTurns(server, headers, 3);
+    const snap = await conversation(server, headers);
+    assert.equal(snap.turns[2]?.assistant?.content, "先 100 万，后来 120 万");
+    assert.equal(provider.historyCalls, 1);
+
+    for (const [index, input] of ["第一件事先做方案", "后来改成做原型"].entries()) {
+      response = await fetch(server.url + BOT + "/turns", {
+        method: "POST",
+        headers,
+        body: JSON.stringify({ input, clientTurnId: "ct-hist-a" + (4 + index) }),
+      });
+      assert.equal(response.status, 202);
+      await waitForTurns(server, headers, 4 + index);
+    }
+
+    response = await fetch(server.url + BOT + "/turns", {
+      method: "POST",
+      headers,
+      body: JSON.stringify({ input: "先做方案还是做原型，哪件事在前", clientTurnId: "ct-hist-a6" }),
+    });
+    assert.equal(response.status, 202);
+    await waitForTurns(server, headers, 6);
+    const later = await conversation(server, headers);
+    assert.equal(later.turns[5]?.assistant?.content, "先做方案");
   } finally {
     await server?.close().catch(() => undefined);
     await rm(workspace, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 });

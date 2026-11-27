@@ -31,6 +31,8 @@ import {
   type FactRecord,
 } from "./facts.ts";
 import { extractFactProposals, hasRememberCue } from "./fact-extractor.ts";
+import { EpisodeStore } from "./episodes.ts";
+import { createHistorySearchTool } from "./history-tool.ts";
 import { CHECKPOINT_RATIOS, updateSessionState } from "./session-writer.ts";
 import { BotRegistry, DEFAULT_BOT_ID, type BotDefinition } from "./bots.ts";
 import { MemoryStore } from "./memory.ts";
@@ -90,6 +92,7 @@ interface ManagerOptions {
   inbox: InboxStore;
   sessionState: SessionStateStore;
   facts: FactStore;
+  episodes: EpisodeStore;
   epoch: string;
   logger?: (event: Record<string, unknown>) => void;
 }
@@ -122,6 +125,7 @@ export class BotManager {
   private readonly inbox: InboxStore;
   private readonly sessionState: SessionStateStore;
   private readonly facts: FactStore;
+  private readonly episodes: EpisodeStore;
   private readonly epoch: string;
   private readonly logger?: (event: Record<string, unknown>) => void;
   private readonly states = new Map<string, ConversationState>();
@@ -160,6 +164,7 @@ export class BotManager {
     this.inbox = options.inbox;
     this.sessionState = options.sessionState;
     this.facts = options.facts;
+    this.episodes = options.episodes;
     this.epoch = options.epoch;
     this.logger = options.logger;
     this.models = [
@@ -307,6 +312,7 @@ export class BotManager {
         ...this.buildBotTools(botId),
       ],
       enabledTools,
+      historySearch: true,
     });
     harness.runtime.setModel(entry.model);
     return harness.runtime;
@@ -339,6 +345,27 @@ export class BotManager {
       )
       .catch(() => undefined);
     this.memoryCache.set(botId, await this.registry.readMemory(botId));
+  }
+
+  /** 每轮完成落一条情景事件，带发生时间与证据；重复写入按证据去重 */
+  private async recordEpisode(state: ConversationState, turn: TurnView): Promise<void> {
+    if (turn.forwardedTo) return;
+    const text = turn.user.content?.trim();
+    if (!text) return;
+    try {
+      await this.episodes.append(state.record.botId, {
+        topic: state.sessionState?.currentTopic ?? "",
+        body: text,
+        occurredAt: new Date(turn.user.createdAt).toISOString(),
+        evidenceIds: [turn.user.id],
+      });
+    } catch (error) {
+      this.logger?.({
+        event: "web.episode.error",
+        botId: state.record.botId,
+        error: error instanceof Error ? error.message : String(error),
+      });
+    }
   }
 
   /**
@@ -448,6 +475,7 @@ export class BotManager {
           }
         },
       },
+      createHistorySearchTool(botId, this.store, this.episodes),
     ];
   }
 
@@ -2000,6 +2028,7 @@ export class BotManager {
           state.record.messages = state.runtime.snapshotMessages();
           // 显式“记住”在本轮结束时立即带证据提升；完成前保持 running，
           // 避免 UI 先看到 done 后紧接着开下一轮，与事实写入竞争。
+          await this.recordEpisode(state, turn);
           await this.captureFacts(state, turn);
           turn.status = "done";
           turn.endedAt = Date.now();

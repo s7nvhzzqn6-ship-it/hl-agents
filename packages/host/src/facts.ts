@@ -76,7 +76,8 @@ export function formatFactsForPrompt(
   const lines = ["Known long-term facts about the user (active only):"];
   let size = lines[0]!.length;
   for (const fact of active) {
-    const line = "- [" + fact.key + "] " + fact.body;
+    const since = (fact.validFrom ?? fact.observedAt).slice(0, 10);
+    const line = "- [" + fact.key + "] " + fact.body + (since ? " (since " + since + ")" : "");
     if (size + line.length + 1 > maxChars) break;
     lines.push(line);
     size += line.length + 1;

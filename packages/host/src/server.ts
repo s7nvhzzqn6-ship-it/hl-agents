@@ -15,6 +15,7 @@ import { SettingsStore } from "./settings.ts";
 import { ConversationStore, HostLock, InboxStore } from "./store.ts";
 import { SessionStateStore } from "./session-state.ts";
 import { FactStore } from "./facts.ts";
+import { EpisodeStore } from "./episodes.ts";
 
 const DEFAULT_PORT = 8787;
 
@@ -75,6 +76,7 @@ export async function startWebServer(options: WebServerOptions): Promise<Running
   const memory = new MemoryStore(registry.root);
   const sessionState = new SessionStateStore(registry.root);
   const facts = new FactStore(registry.root);
+  const episodes = new EpisodeStore(registry.root);
   const lock = new HostLock(dataDir);
   await lock.acquire();
 
@@ -91,6 +93,7 @@ export async function startWebServer(options: WebServerOptions): Promise<Running
       inbox,
       sessionState,
       facts,
+      episodes,
       epoch: "epoch-" + Date.now(),
       logger: options.logger,
     });

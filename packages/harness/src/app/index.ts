@@ -18,6 +18,8 @@ export interface HarnessOptions {
   sessionState?: string;
   /** 生效的长期按键事实投影；每次请求随 system prompt 注入 */
   facts?: string;
+  /** 是否注册了 history_search；启用时注入检索与拒答规则 */
+  historySearch?: boolean;
   /** 宿主层注入的额外工具（如 web 的管理工具） */
   extraTools?: import("@hl/agent-core").Tool[];
   /** 仅注册这些工具名；undefined 表示全部 */
@@ -61,6 +63,14 @@ export function createHarness(options: HarnessOptions): Harness {
     "Keep replies concise. After tool results, continue until the task is complete.",
     "Never claim success without checking the result.",
   ];
+  if (options.historySearch) {
+    systemPrompt.push(
+      "",
+      "## 历史检索",
+      "When the user asks about earlier conversations, decisions, dates or details that are not in the current context, call history_search before answering.",
+      "If history_search returns no results, say you do not know. Never invent an answer.",
+    );
+  }
   if (options.persona?.trim()) {
     systemPrompt.push(
       "",

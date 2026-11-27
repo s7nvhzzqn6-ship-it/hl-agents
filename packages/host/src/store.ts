@@ -123,6 +123,31 @@ export class ConversationStore {
     await appendFile(this.logPath(botId), JSON.stringify(entry) + "\n", { mode: 0o600 });
   }
 
+  /** 读取完整历史日志（只追加）；损坏行跳过，供历史检索与审计使用 */
+  async readLog(botId: string): Promise<ConversationLogEntry[]> {
+    let raw: string;
+    try {
+      raw = await readFile(this.logPath(botId), "utf8");
+    } catch {
+      return [];
+    }
+    const entries: ConversationLogEntry[] = [];
+    for (const line of raw.split("\n")) {
+      if (!line.trim()) continue;
+      try {
+        const parsed = JSON.parse(line) as unknown;
+        if (!parsed || typeof parsed !== "object") continue;
+        const type = (parsed as { type?: unknown }).type;
+        if (type === "turn.start" || type === "turn.end") {
+          entries.push(parsed as ConversationLogEntry);
+        }
+      } catch {
+        // skip corrupt line
+      }
+    }
+    return entries;
+  }
+
   async writeToolOutput(botId: string, callId: string, content: string): Promise<void> {
     assertSafe(callId, "call id");
     await atomicWrite(path.join(this.toolDir(botId), callId + ".txt"), content);
