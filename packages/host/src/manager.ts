@@ -23,6 +23,8 @@ import type {
   WebMeta,
 } from "@hl/protocol";
 import { messagesChars, planCompaction, summarizeHistory } from "./compact.ts";
+import { SessionStateStore, type SessionState } from "./session-state.ts";
+import { CHECKPOINT_RATIOS, updateSessionState } from "./session-writer.ts";
 import { BotRegistry, DEFAULT_BOT_ID, type BotDefinition } from "./bots.ts";
 import { MemoryStore } from "./memory.ts";
 import {
@@ -79,6 +81,7 @@ interface ManagerOptions {
   registry: BotRegistry;
   memory: MemoryStore;
   inbox: InboxStore;
+  sessionState: SessionStateStore;
   epoch: string;
   logger?: (event: Record<string, unknown>) => void;
 }
@@ -96,6 +99,7 @@ interface ConversationState {
   subscribers: Set<(event: ServerEvent) => void>;
   saveTimer: NodeJS.Timeout | null;
   saveChain: Promise<void>;
+  sessionState: SessionState | null;
 }
 
 export class BotManager {
@@ -107,6 +111,7 @@ export class BotManager {
   private readonly registry: BotRegistry;
   private readonly memory: MemoryStore;
   private readonly inbox: InboxStore;
+  private readonly sessionState: SessionStateStore;
   private readonly epoch: string;
   private readonly logger?: (event: Record<string, unknown>) => void;
   private readonly states = new Map<string, ConversationState>();
@@ -143,6 +148,7 @@ export class BotManager {
     this.registry = options.registry;
     this.memory = options.memory;
     this.inbox = options.inbox;
+    this.sessionState = options.sessionState;
     this.epoch = options.epoch;
     this.logger = options.logger;
     this.models = [
@@ -637,6 +643,7 @@ export class BotManager {
     await this.loadIdentity(botId);
     await this.memory.ensure(botId).catch(() => undefined);
     this.memoryCache.set(botId, await this.registry.readMemory(botId));
+    const sessionState = await this.sessionState.read(botId).catch(() => null);
     const runtime = this.createRuntime(
       botId,
       profile.workspace,
@@ -660,6 +667,7 @@ export class BotManager {
       subscribers: new Set(),
       saveTimer: null,
       saveChain: Promise.resolve(),
+      sessionState,
     };
     this.states.set(botId, state);
     return state;
@@ -1225,6 +1233,7 @@ export class BotManager {
     if (this.countRunningTurns() >= MAX_RUNNING_TURNS) {
       throw new HttpError(429, "RATE_LIMITED", "global turn concurrency limit reached", false, 5);
     }
+    await this.maybeCheckpoint(target);
     await this.maybeCompact(target);
 
     const now = Date.now();
@@ -1558,6 +1567,7 @@ export class BotManager {
       throw new HttpError(429, "RATE_LIMITED", "global turn concurrency limit reached", false, 5);
     }
 
+    await this.maybeCheckpoint(state);
     await this.maybeCompact(state);
 
     const now = Date.now();
@@ -1704,6 +1714,58 @@ export class BotManager {
     }
   }
 
+  /**
+   * 工作窗口预算到 20%/45%/70% 时，用 Writer 增量更新会话状态。
+   * 只写当前事务，不与主对话抢同一次调用；失败不推进游标，下轮重试。
+   */
+  private async maybeCheckpoint(state: ConversationState): Promise<void> {
+    const total = messagesChars(state.record.messages);
+    const ratio = total / Math.max(1, this.maxContextChars);
+    const cursor = state.record.checkpoint ?? { covered: 0, fired: [] };
+    const crossed = CHECKPOINT_RATIOS.filter(
+      (threshold) => ratio >= threshold && !cursor.fired.includes(threshold),
+    );
+    if (crossed.length === 0) return;
+
+    const body = state.record.messages.filter((message) => message.role !== "system");
+    const covered = Math.min(cursor.covered, body.length);
+    const fresh = body.slice(covered);
+    const fired = [...cursor.fired, ...crossed].sort((a, b) => a - b);
+    if (fresh.length === 0) {
+      state.record.checkpoint = { covered, fired };
+      this.scheduleSave(state);
+      return;
+    }
+
+    const entry = this.modelEntry(state.profile.model);
+    try {
+      const next = await updateSessionState(
+        this.providerFor(entry),
+        entry.model,
+        state.sessionState,
+        fresh,
+        AbortSignal.timeout(60_000),
+      );
+      state.sessionState = next;
+      await this.sessionState.write(state.record.botId, next);
+      state.record.checkpoint = { covered: body.length, fired };
+      this.scheduleSave(state);
+      this.logger?.({
+        event: "web.session_state.checkpoint",
+        botId: state.record.botId,
+        ratio,
+        covered: body.length,
+        fired,
+      });
+    } catch (error) {
+      this.logger?.({
+        event: "web.session_state.error",
+        botId: state.record.botId,
+        error: error instanceof Error ? error.message : String(error),
+      });
+    }
+  }
+
   /** 超预算时把最早的整轮压成摘要，保留最近 35% 的原文 */
   private async maybeCompact(state: ConversationState): Promise<void> {
     const before = messagesChars(state.record.messages);
@@ -1722,6 +1784,8 @@ export class BotManager {
       );
       state.record.summary = summary;
       state.record.messages = system ? [system, ...plan.tail] : [...plan.tail];
+      // 窗口换了，检查点游标从新窗口重新计数；会话状态本身保留
+      state.record.checkpoint = { covered: 0, fired: [] };
       state.runtime.restoreMessages(state.record.messages);
       state.runtime.setContextSummary(summary);
       await this.saveNow(state);

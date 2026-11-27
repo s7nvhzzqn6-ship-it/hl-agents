@@ -1352,3 +1352,90 @@ test("web: attachments upload into workspace and enter the model input", async (
   }
 });
 
+
+class CheckpointProvider implements Provider {
+  readonly id = "checkpoint";
+  private readonly turns: ProviderEvent[][];
+
+  constructor(turns: ProviderEvent[][]) {
+    this.turns = turns.map((turn) => [...turn]);
+  }
+
+  async *complete(request: CompletionRequest): AsyncIterable<ProviderEvent> {
+    const system = request.messages[0]?.content ?? "";
+    if (system.includes("structured session state")) {
+      yield {
+        type: "text",
+        delta: JSON.stringify({
+          currentTopic: "整理记忆方案",
+          openCommitments: [{ text: "周五前交评审稿" }],
+          constraints: [],
+          decisions: [],
+          pendingQuestions: [],
+          corrections: [],
+          nextAction: "补 C1 测试",
+        }),
+      };
+      yield { type: "done", stopReason: "end" };
+      return;
+    }
+    const turn = this.turns.shift();
+    if (!turn) throw new Error("CheckpointProvider: no scripted turn left");
+    for (const event of turn) yield event;
+  }
+}
+
+test("web: session state is written at the first budget checkpoint", async () => {
+  const workspace = await mkdtemp(path.join(os.tmpdir(), "hl-web-checkpoint-"));
+  const dataDir = path.join(workspace, "web");
+  let server: RunningWebServer | null = null;
+  try {
+    const turn = (): ProviderEvent[] => [
+      { type: "text", delta: "A".repeat(1200) },
+      { type: "done", stopReason: "end" },
+    ];
+    server = await start(workspace, dataDir, new CheckpointProvider([turn(), turn()]), {
+      maxContextChars: 4000,
+    });
+    const cookie = await authCookie(server);
+    const headers = { "Content-Type": "application/json", Cookie: cookie };
+    await conversation(server, headers);
+
+    for (let index = 1; index <= 2; index += 1) {
+      const response = await fetch(server.url + BOT + "/turns", {
+        method: "POST",
+        headers,
+        body: JSON.stringify({ input: "第 " + index + " 轮", clientTurnId: "ct-cp-" + index }),
+      });
+      assert.equal(response.status, 202);
+      await waitForTurns(server, headers, index);
+    }
+
+    const stateFile = path.join(
+      dataDir,
+      "bots-registry",
+      "main",
+      "memory",
+      "structured",
+      "session-state.json",
+    );
+    const state = JSON.parse(await readFile(stateFile, "utf8")) as {
+      currentTopic: string;
+      nextAction: string;
+      schemaVersion: number;
+    };
+    assert.equal(state.currentTopic, "整理记忆方案");
+    assert.equal(state.nextAction, "补 C1 测试");
+    assert.equal(state.schemaVersion, 1);
+
+    const record = JSON.parse(
+      await readFile(path.join(dataDir, "bots", "main", "conversation.json"), "utf8"),
+    ) as { checkpoint?: { covered: number; fired: number[] } };
+    assert.deepEqual(record.checkpoint?.fired, [0.2, 0.45]);
+    assert.equal(record.checkpoint?.covered, 2);
+  } finally {
+    await server?.close().catch(() => undefined);
+    await rm(workspace, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 });
+  }
+});
+

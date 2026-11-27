@@ -24,6 +24,8 @@ export interface ConversationRecord {
   usage: Usage;
   /** 旧轮次的滚动摘要；模型只看摘要 + 最近原文 */
   summary?: string;
+  /** 会话状态检查点：已覆盖的消息数（不含 system）与已触发的预算阈值 */
+  checkpoint?: { covered: number; fired: number[] };
   messages: Message[];
   /** 完整交流日志（UI 读取；同时追加到 log.jsonl） */
   turns: TurnView[];

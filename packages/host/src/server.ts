@@ -13,6 +13,7 @@ import { BotManager, HttpError, MAX_UPLOAD_BYTES } from "./manager.ts";
 import type { ApiErrorBody, HostEvent, ServerEvent } from "@hl/protocol";
 import { SettingsStore } from "./settings.ts";
 import { ConversationStore, HostLock, InboxStore } from "./store.ts";
+import { SessionStateStore } from "./session-state.ts";
 
 const DEFAULT_PORT = 8787;
 
@@ -71,6 +72,7 @@ export async function startWebServer(options: WebServerOptions): Promise<Running
     options.botsDir ?? path.join(os.homedir(), ".hl", "bots"),
   );
   const memory = new MemoryStore(registry.root);
+  const sessionState = new SessionStateStore(registry.root);
   const lock = new HostLock(dataDir);
   await lock.acquire();
 
@@ -85,6 +87,7 @@ export async function startWebServer(options: WebServerOptions): Promise<Running
       registry,
       memory,
       inbox,
+      sessionState,
       epoch: "epoch-" + Date.now(),
       logger: options.logger,
     });
