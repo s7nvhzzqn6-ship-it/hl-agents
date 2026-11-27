@@ -1071,3 +1071,51 @@ test("web: soul persona, git memory and main-bot admin tools", async () => {
     await rm(workspace, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 });
   }
 });
+
+test("web: per-bot turn limits are configurable", async () => {
+  const workspace = await mkdtemp(path.join(os.tmpdir(), "hl-web-limits-"));
+  const dataDir = path.join(workspace, "web");
+  let server: RunningWebServer | null = null;
+  try {
+    server = await start(workspace, dataDir, new FakeProvider([]));
+    const cookie = await authCookie(server);
+    const headers = { "Content-Type": "application/json", Cookie: cookie };
+
+    const initial = (await (await fetch(server.url + BOT + "/settings", { headers })).json()) as {
+      maxSteps: number;
+      maxToolCalls: number;
+    };
+    assert.ok(initial.maxSteps > 0, "default steps inherit global config");
+
+    const patched = await fetch(server.url + BOT + "/settings", {
+      method: "PATCH",
+      headers,
+      body: JSON.stringify({ maxSteps: 5, maxToolCalls: 7 }),
+    });
+    assert.equal(patched.status, 200);
+    const view = (await patched.json()) as { maxSteps: number; maxToolCalls: number };
+    assert.equal(view.maxSteps, 5);
+    assert.equal(view.maxToolCalls, 7);
+
+    // 持久化
+    const reloaded = (await (await fetch(server.url + BOT + "/settings", { headers })).json()) as {
+      maxSteps: number;
+      maxToolCalls: number;
+    };
+    assert.equal(reloaded.maxSteps, 5);
+    assert.equal(reloaded.maxToolCalls, 7);
+
+    // 越界拒绝
+    for (const body of [{ maxSteps: 0 }, { maxSteps: 51 }, { maxToolCalls: -1 }, { maxToolCalls: 201 }]) {
+      const bad = await fetch(server.url + BOT + "/settings", {
+        method: "PATCH",
+        headers,
+        body: JSON.stringify(body),
+      });
+      assert.equal(bad.status, 422, JSON.stringify(body));
+    }
+  } finally {
+    await server?.close().catch(() => undefined);
+    await rm(workspace, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 });
+  }
+});

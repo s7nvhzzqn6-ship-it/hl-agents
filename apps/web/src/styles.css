@@ -3,15 +3,15 @@
 
 :root {
   color-scheme: dark;
-  --bg: #131216;
-  --surface-1: #1a191e;
-  --surface-2: #232227;
-  --surface-3: #2e2d33;
+  --bg: #222126;
+  --surface-1: #2a2930;
+  --surface-2: #343339;
+  --surface-3: #3f3e46;
   --hairline: rgba(255, 255, 255, 0.08);
   --hairline-strong: rgba(255, 255, 255, 0.14);
   --text-1: #fcfcfc;
-  --text-2: #9e9e9e;
-  --text-3: #71717a;
+  --text-2: #b0b0b8;
+  --text-3: #83838c;
   --accent: #ff6b35;
   --link: #9db8ff;
 }
@@ -56,9 +56,9 @@ body {
   pointer-events: none;
   z-index: 0;
   background:
-    radial-gradient(1100px 420px at 50% -18%, rgba(255, 107, 53, 0.16), transparent 60%),
-    radial-gradient(720px 420px at -8% 108%, rgba(255, 107, 53, 0.09), transparent 60%),
-    radial-gradient(720px 420px at 108% 108%, rgba(255, 107, 53, 0.07), transparent 60%);
+    radial-gradient(1100px 420px at 50% -18%, rgba(255, 107, 53, 0.08), transparent 60%),
+    radial-gradient(720px 420px at -8% 108%, rgba(255, 107, 53, 0.05), transparent 60%),
+    radial-gradient(720px 420px at 108% 108%, rgba(255, 107, 53, 0.04), transparent 60%);
 }
 
 .status-pill {

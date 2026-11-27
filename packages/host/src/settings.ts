@@ -10,12 +10,31 @@ export interface GlobalSettings {
   model: string;
 }
 
-/** 每 Bot 配置（右键 Bot 卡片）：名字、工作目录、选用模型 */
+/** 每 Bot 配置（右键 Bot 卡片）：名字、工作目录、选用模型、运行限制 */
 export interface BotSettings {
   schemaVersion: 1;
   name: string;
   workspace: string;
   model: string;
+  /** 单轮最多模型/工具往返次数 */
+  maxSteps: number;
+  /** 单轮最多工具调用次数 */
+  maxToolCalls: number;
+}
+
+export const MAX_STEPS_LIMIT = 50;
+export const MAX_TOOL_CALLS_LIMIT = 200;
+
+export function normalizeLimit(
+  value: unknown,
+  fallback: number,
+  min: number,
+  max: number,
+): number {
+  if (typeof value !== "number" || !Number.isFinite(value)) return fallback;
+  const rounded = Math.floor(value);
+  if (rounded < min || rounded > max) return fallback;
+  return rounded;
 }
 
 export function normalizeModel(value: unknown, fallback: string): string {
@@ -118,7 +137,7 @@ export class BotSettingsStore {
     this.file = path.join(root, "bots", botId, "settings.json");
   }
 
-  async load(fallback: { name: string; workspace: string; model: string }): Promise<BotSettings> {
+  async load(fallback: BotSettings): Promise<BotSettings> {
     try {
       const raw = await readFile(this.file, "utf8");
       const parsed = JSON.parse(raw) as Partial<BotSettings>;
@@ -127,9 +146,16 @@ export class BotSettingsStore {
         name: normalizeName(parsed.name, fallback.name),
         workspace: await loadWorkspace(parsed.workspace, fallback.workspace),
         model: normalizeModel(parsed.model, fallback.model),
+        maxSteps: normalizeLimit(parsed.maxSteps, fallback.maxSteps, 1, MAX_STEPS_LIMIT),
+        maxToolCalls: normalizeLimit(
+          parsed.maxToolCalls,
+          fallback.maxToolCalls,
+          0,
+          MAX_TOOL_CALLS_LIMIT,
+        ),
       };
     } catch {
-      return { schemaVersion: 1, ...fallback };
+      return { ...fallback, schemaVersion: 1 };
     }
   }
 

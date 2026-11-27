@@ -165,9 +165,15 @@ export class BotManager {
     }
   }
 
-  private createRuntime(botId: string, workspace: string, model: string): AgentRuntime {
+  private createRuntime(
+    botId: string,
+    workspace: string,
+    model: string,
+    maxSteps: number,
+    maxToolCalls: number,
+  ): AgentRuntime {
     const harness = createHarness({
-      config: { ...this.config, workspace },
+      config: { ...this.config, workspace, maxSteps, maxToolCalls },
       provider: this.provider,
       allowBash: this.allowBash,
       surface: "web",
@@ -278,6 +284,8 @@ export class BotManager {
             name: { type: "string" },
             workspace: { type: "string" },
             model: { type: "string" },
+            maxSteps: { type: "number", description: "1..50" },
+            maxToolCalls: { type: "number", description: "0..200" },
           },
           required: ["id"],
           additionalProperties: false,
@@ -289,6 +297,8 @@ export class BotManager {
               name?: unknown;
               workspace?: unknown;
               model?: unknown;
+              maxSteps?: unknown;
+              maxToolCalls?: unknown;
             };
             if (typeof input.id !== "string" || !input.id.trim()) {
               throw new Error("id is required");
@@ -297,6 +307,8 @@ export class BotManager {
               name: input.name,
               workspace: input.workspace,
               model: input.model,
+              maxSteps: input.maxSteps,
+              maxToolCalls: input.maxToolCalls,
             });
             return ok(JSON.stringify(updated, null, 2));
           } catch (error) {
@@ -343,14 +355,23 @@ export class BotManager {
 
     const botSettings = new BotSettingsStore(this.store.root, botId);
     const profile = await botSettings.load({
+      schemaVersion: 1,
       name: definition.name,
       workspace: this.config.workspace,
       model: this.model,
+      maxSteps: this.config.maxSteps,
+      maxToolCalls: this.config.maxToolCalls,
     });
     await this.loadIdentity(botId);
     await this.memory.ensure(botId).catch(() => undefined);
     this.memoryCache.set(botId, await this.registry.readMemory(botId));
-    const runtime = this.createRuntime(botId, profile.workspace, profile.model);
+    const runtime = this.createRuntime(
+      botId,
+      profile.workspace,
+      profile.model,
+      profile.maxSteps,
+      profile.maxToolCalls,
+    );
     runtime.restoreMessages(record.messages);
     runtime.setContextSummary(record.summary);
     const state: ConversationState = {
@@ -530,8 +551,8 @@ export class BotManager {
       workspace: state.profile.workspace,
       model: state.profile.model,
       models: this.models,
-      maxSteps: this.config.maxSteps,
-      maxToolCalls: this.config.maxToolCalls,
+      maxSteps: state.profile.maxSteps,
+      maxToolCalls: state.profile.maxToolCalls,
       context: "auto-summary",
       soul: this.soulCache.get(botId) ?? "",
     };
@@ -581,7 +602,14 @@ export class BotManager {
   /** 每 Bot 设置：名字、工作目录、选用模型、人格 */
   async updateBotSettings(
     botId: string,
-    input: { name?: unknown; workspace?: unknown; model?: unknown; soul?: unknown },
+    input: {
+      name?: unknown;
+      workspace?: unknown;
+      model?: unknown;
+      soul?: unknown;
+      maxSteps?: unknown;
+      maxToolCalls?: unknown;
+    },
   ): Promise<BotSettingsView> {
     const state = await this.ensureState(botId);
     const profile = { ...state.profile };
@@ -625,6 +653,36 @@ export class BotManager {
       profile.model = model;
     }
 
+    let limitsChanged = false;
+    if (input.maxSteps !== undefined) {
+      if (
+        typeof input.maxSteps !== "number" ||
+        !Number.isInteger(input.maxSteps) ||
+        input.maxSteps < 1 ||
+        input.maxSteps > 50
+      ) {
+        throw new HttpError(422, "INVALID_INPUT", "maxSteps must be an integer between 1 and 50");
+      }
+      limitsChanged = limitsChanged || input.maxSteps !== profile.maxSteps;
+      profile.maxSteps = input.maxSteps;
+    }
+    if (input.maxToolCalls !== undefined) {
+      if (
+        typeof input.maxToolCalls !== "number" ||
+        !Number.isInteger(input.maxToolCalls) ||
+        input.maxToolCalls < 0 ||
+        input.maxToolCalls > 200
+      ) {
+        throw new HttpError(
+          422,
+          "INVALID_INPUT",
+          "maxToolCalls must be an integer between 0 and 200",
+        );
+      }
+      limitsChanged = limitsChanged || input.maxToolCalls !== profile.maxToolCalls;
+      profile.maxToolCalls = input.maxToolCalls;
+    }
+
     let workspaceChanged = false;
     if (input.workspace !== undefined) {
       let nextWorkspace: string;
@@ -647,10 +705,16 @@ export class BotManager {
     const nameChanged = profile.name !== state.profile.name;
     const modelChanged = profile.model !== state.profile.model;
     state.profile = profile;
-    if (workspaceChanged || soulChanged) {
+    if (workspaceChanged || soulChanged || limitsChanged) {
       const messages = state.record.messages;
       const summary = state.record.summary;
-      state.runtime = this.createRuntime(botId, profile.workspace, profile.model);
+      state.runtime = this.createRuntime(
+        botId,
+        profile.workspace,
+        profile.model,
+        profile.maxSteps,
+        profile.maxToolCalls,
+      );
       state.runtime.restoreMessages(messages);
       state.runtime.setContextSummary(summary);
     } else if (modelChanged) {

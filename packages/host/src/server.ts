@@ -305,6 +305,8 @@ async function routeApi(
             workspace: body.workspace,
             model: body.model,
             soul: body.soul,
+            maxSteps: body.maxSteps,
+            maxToolCalls: body.maxToolCalls,
           }),
         );
         return;

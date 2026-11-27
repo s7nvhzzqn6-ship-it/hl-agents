@@ -104,7 +104,14 @@ export const api = {
     request<BotSettingsView>(botPath(botId) + "/settings"),
   updateBotSettings: (
     botId: string,
-    input: { name?: string; workspace?: string; model?: string; soul?: string },
+    input: {
+      name?: string;
+      workspace?: string;
+      model?: string;
+      soul?: string;
+      maxSteps?: number;
+      maxToolCalls?: number;
+    },
   ): Promise<BotSettingsView> =>
     request<BotSettingsView>(botPath(botId) + "/settings", {
       method: "PATCH",

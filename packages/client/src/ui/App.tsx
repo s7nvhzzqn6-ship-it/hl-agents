@@ -506,9 +506,9 @@ export function App() {
 
   const emptyChat = turns.length === 0 && !active;
   const composerBlock = (
-            <div className="relative rounded-[28px] bg-[#1a191e] ring-1 ring-white/[0.08] transition focus-within:ring-white/[0.18]">
+            <div className="relative rounded-[28px] bg-[#2a2930] ring-1 ring-white/[0.08] transition focus-within:ring-white/[0.18]">
               {mention && mentionCandidates.length > 0 ? (
-                <div className="absolute bottom-full left-0 z-20 mb-2 w-72 overflow-hidden rounded-xl border border-white/[0.1] bg-[#242329] shadow-[0_20px_60px_-12px_rgba(0,0,0,0.9)]">
+                <div className="absolute bottom-full left-0 z-20 mb-2 w-72 overflow-hidden rounded-xl border border-white/[0.1] bg-[#35343b] shadow-[0_20px_60px_-12px_rgba(0,0,0,0.9)]">
                   <div className="border-b border-white/[0.06] px-3 py-1.5 text-[11px] tracking-[0.14em] text-zinc-500">
                     发送给其他 BOT
                   </div>
@@ -629,7 +629,7 @@ export function App() {
 
       <aside
         className={
-          "fixed inset-y-0 left-0 z-40 flex w-[286px] shrink-0 flex-col border-r border-white/[0.06] bg-[#131216]/95 backdrop-blur-2xl transition-all duration-300 ease-out md:static md:z-auto md:translate-x-0 md:bg-[#131216]/70 " +
+          "fixed inset-y-0 left-0 z-40 flex w-[286px] shrink-0 flex-col border-r border-white/[0.06] bg-[#222126]/95 backdrop-blur-2xl transition-all duration-300 ease-out md:static md:z-auto md:translate-x-0 md:bg-[#222126]/70 " +
           (rail ? "md:w-[60px]" : "md:w-[286px]") +
           " " +
           (drawerOpen ? "translate-x-0 shadow-2xl" : "-translate-x-full")
@@ -678,7 +678,7 @@ export function App() {
                 </span>
                 <span
                   className={
-                    "absolute -bottom-0.5 -right-0.5 h-2.5 w-2.5 rounded-full ring-2 ring-[#131216] " +
+                    "absolute -bottom-0.5 -right-0.5 h-2.5 w-2.5 rounded-full ring-2 ring-[#222126] " +
                     runtimeDot(mainBotEntry.runtime)
                   }
                 />
@@ -703,7 +703,7 @@ export function App() {
                 </div>
                     <span
                       className={
-                        "absolute -bottom-0.5 -right-0.5 h-2.5 w-2.5 rounded-full ring-2 ring-[#131216] " +
+                        "absolute -bottom-0.5 -right-0.5 h-2.5 w-2.5 rounded-full ring-2 ring-[#222126] " +
                         runtimeDot(mainBotEntry.runtime)
                       }
                     />
@@ -827,7 +827,7 @@ export function App() {
                 </span>
                 <span
                   className={
-                    "absolute bottom-0 right-0 h-2.5 w-2.5 rounded-full ring-2 ring-[#131216] " +
+                    "absolute bottom-0 right-0 h-2.5 w-2.5 rounded-full ring-2 ring-[#222126] " +
                     runtimeDot(item.runtime)
                   }
                 />
@@ -858,7 +858,7 @@ export function App() {
                 </div>
                     <span
                       className={
-                        "absolute -bottom-0.5 -right-0.5 h-2.5 w-2.5 rounded-full ring-2 ring-[#131216] " +
+                        "absolute -bottom-0.5 -right-0.5 h-2.5 w-2.5 rounded-full ring-2 ring-[#222126] " +
                         runtimeDot(item.runtime)
                       }
                     />
@@ -938,7 +938,7 @@ export function App() {
                 </div>
             <span
               className={
-                "absolute -bottom-0.5 -right-0.5 h-2.5 w-2.5 rounded-full ring-2 ring-[#131216] " +
+                "absolute -bottom-0.5 -right-0.5 h-2.5 w-2.5 rounded-full ring-2 ring-[#222126] " +
                 runtimeDot(bot.runtime)
               }
             />
@@ -1058,7 +1058,7 @@ export function App() {
             <button
               type="button"
               onClick={scrollToBottom}
-              className="absolute bottom-4 left-1/2 flex -translate-x-1/2 items-center gap-1.5 rounded-full border border-white/10 bg-[#242329]/90 px-3 py-1.5 text-[12px] text-zinc-300 shadow-xl backdrop-blur transition hover:border-white/20 hover:text-white"
+              className="absolute bottom-4 left-1/2 flex -translate-x-1/2 items-center gap-1.5 rounded-full border border-white/10 bg-[#35343b]/90 px-3 py-1.5 text-[12px] text-zinc-300 shadow-xl backdrop-blur transition hover:border-white/20 hover:text-white"
             >
               <ArrowDownIcon size={12} />
               回到底部
@@ -1328,6 +1328,8 @@ function BotSettingsDialog({
     workspace?: string;
     model?: string;
     soul?: string;
+    maxSteps?: number;
+    maxToolCalls?: number;
   }): Promise<void> {
     if (saving) return;
     setSaving(true);
@@ -1434,6 +1436,47 @@ function BotSettingsDialog({
           </section>
 
           <section className="rounded-2xl bg-white/[0.04] p-3.5">
+            <div className="text-[10px] font-medium uppercase tracking-[0.14em] text-zinc-500">
+              运行限制
+            </div>
+            <div className="mt-3 space-y-3">
+              <div className="flex items-center justify-between gap-3">
+                <div className="min-w-0">
+                  <div className="text-[13px] text-zinc-200">每轮步数</div>
+                  <div className="mt-0.5 text-[11px] leading-4 text-zinc-500">
+                    一次回复内最多模型/工具往返次数（1–50）
+                  </div>
+                </div>
+                <Stepper
+                  value={view?.maxSteps ?? 16}
+                  min={1}
+                  max={50}
+                  disabled={saving || !view}
+                  onChange={(value) => void patch({ maxSteps: value })}
+                />
+              </div>
+              <div className="flex items-center justify-between gap-3">
+                <div className="min-w-0">
+                  <div className="text-[13px] text-zinc-200">工具调用上限</div>
+                  <div className="mt-0.5 text-[11px] leading-4 text-zinc-500">
+                    一次回复内最多工具调用次数（0–200）
+                  </div>
+                </div>
+                <Stepper
+                  value={view?.maxToolCalls ?? 32}
+                  min={0}
+                  max={200}
+                  disabled={saving || !view}
+                  onChange={(value) => void patch({ maxToolCalls: value })}
+                />
+              </div>
+            </div>
+            <p className="mt-2.5 text-[11px] leading-4 text-zinc-500">
+              保存后对新 Turn 生效，当前 Turn 使用开始时的限制。
+            </p>
+          </section>
+
+          <section className="rounded-2xl bg-white/[0.04] p-3.5">
             <label
               htmlFor="bot-workspace-input"
               className="text-[12px] font-medium uppercase tracking-[0.14em] text-zinc-500"
@@ -1478,8 +1521,6 @@ function BotSettingsDialog({
           <section className="grid grid-cols-2 gap-2">
             <InfoTile label="Bot id" value={botId} mono />
             <InfoTile label="上下文" value="自动摘要" />
-            <InfoTile label="每轮步数" value={view ? String(view.maxSteps) : "…"} />
-            <InfoTile label="工具上限" value={view ? String(view.maxToolCalls) : "…"} />
           </section>
         </div>
       ) : null}
@@ -1621,10 +1662,10 @@ function DialogShell({
         role="dialog"
         aria-modal="true"
         aria-label={title}
-        className="relative flex max-h-[88dvh] w-full max-w-2xl flex-col overflow-hidden rounded-2xl border border-white/[0.07] bg-[#1b1a1f] shadow-[0_40px_120px_-24px_rgba(0,0,0,0.9)]"
+        className="relative flex max-h-[88dvh] w-full max-w-2xl flex-col overflow-hidden rounded-2xl border border-white/[0.07] bg-[#2b2a31] shadow-[0_40px_120px_-24px_rgba(0,0,0,0.9)]"
       >
         {/* 固定头部：标题 + Tab + 关闭 */}
-        <div className="shrink-0 border-b border-white/[0.06] bg-[#1b1a1f]/95 px-5 pb-3 pt-4">
+        <div className="shrink-0 border-b border-white/[0.06] bg-[#2b2a31]/95 px-5 pb-3 pt-4">
           <div className="flex items-start gap-3">
             <span className="flex h-9 w-9 items-center justify-center rounded-xl bg-white/[0.03] text-zinc-400">
               <SettingsIcon size={17} />
@@ -1665,6 +1706,46 @@ function DialogShell({
         {/* 内容区独立滚动 */}
         <div className="thin-scroll min-h-0 flex-1 overflow-y-auto p-5">{children}</div>
       </div>
+    </div>
+  );
+}
+
+function Stepper({
+  value,
+  min,
+  max,
+  disabled,
+  onChange,
+}: {
+  value: number;
+  min: number;
+  max: number;
+  disabled?: boolean;
+  onChange: (value: number) => void;
+}) {
+  const btn =
+    "flex h-7 w-7 items-center justify-center rounded-lg bg-white/[0.06] text-[14px] leading-none text-zinc-300 transition hover:bg-white/[0.1] disabled:cursor-not-allowed disabled:opacity-30";
+  return (
+    <div className="flex shrink-0 items-center gap-1">
+      <button
+        type="button"
+        className={btn}
+        disabled={disabled || value <= min}
+        onClick={() => onChange(Math.max(min, value - 1))}
+        aria-label="减少"
+      >
+        −
+      </button>
+      <span className="w-9 text-center font-mono text-[13px] text-zinc-100">{value}</span>
+      <button
+        type="button"
+        className={btn}
+        disabled={disabled || value >= max}
+        onClick={() => onChange(Math.min(max, value + 1))}
+        aria-label="增加"
+      >
+        +
+      </button>
     </div>
   );
 }
