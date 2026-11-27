@@ -706,6 +706,12 @@ test("tasks: specialist reads only scoped facts and drops out-of-scope proposals
       source: "user_explicit",
       evidenceIds: ["seed"],
     });
+    await seed.record("main", {
+      key: "user.health.allergy",
+      body: "磺胺过敏",
+      source: "user_explicit",
+      evidenceIds: ["seed"],
+    });
 
     const systems: string[] = [];
     const provider = new TaskProvider(
@@ -731,6 +737,12 @@ test("tasks: specialist reads only scoped facts and drops out-of-scope proposals
                   {
                     key: "user.health.allergy",
                     value: "青霉素过敏",
+                    evidence: "用户明确说过",
+                    confidence: "high",
+                  },
+                  {
+                    key: "user.health.blood_type",
+                    value: "A 型",
                     evidence: "用户明确说过",
                     confidence: "high",
                   },
@@ -773,12 +785,89 @@ test("tasks: specialist reads only scoped facts and drops out-of-scope proposals
     assert.equal(tasks.length, 1);
     assert.deepEqual(
       tasks[0]?.result?.factsToRemember?.map((fact) => fact.key),
-      ["user.health.allergy"],
+      ["user.health.allergy", "user.health.blood_type"],
     );
     assert.ok(
       tasks[0]?.result?.caveats.some((item) => item.includes("memoryScope.writeKeys")),
       "out-of-scope fact should be dropped with a caveat",
     );
+
+    const queuedResponse = await fetch(server.url + "/api/fact-proposals", { headers });
+    assert.equal(queuedResponse.status, 200);
+    const queued = (await queuedResponse.json()) as {
+      proposals: Array<{ id: string; key: string; status: string }>;
+      pendingCount: number;
+    };
+    assert.equal(queued.pendingCount, 2);
+    assert.equal(queued.proposals.length, 2);
+    assert.ok(queued.proposals.every((proposal) => proposal.status === "pending"));
+    const allergy = queued.proposals.find((proposal) => proposal.key === "user.health.allergy");
+    const blood = queued.proposals.find((proposal) => proposal.key === "user.health.blood_type");
+    assert.ok(allergy && blood);
+
+    // 与主助手已有事实冲突：默认拒绝覆盖，显式 replace 后才接受
+    const conflict = await fetch(
+      server.url + "/api/fact-proposals/" + allergy.id + "/accept",
+      {
+        method: "POST",
+        headers,
+        body: JSON.stringify({}),
+      },
+    );
+    assert.equal(conflict.status, 409);
+    assert.equal(
+      ((await conflict.json()) as { error?: { code?: string } }).error?.code,
+      "FACT_CONFLICT",
+    );
+
+    const accepted = await fetch(
+      server.url + "/api/fact-proposals/" + allergy.id + "/accept",
+      {
+        method: "POST",
+        headers,
+        body: JSON.stringify({ replace: true, note: "用户复核后采用新值" }),
+      },
+    );
+    assert.equal(accepted.status, 200);
+    const acceptedBody = (await accepted.json()) as {
+      status: string;
+      factId?: string;
+      reviewNote?: string;
+    };
+    assert.equal(acceptedBody.status, "accepted");
+    assert.ok(acceptedBody.factId);
+
+    const rejected = await fetch(
+      server.url + "/api/fact-proposals/" + blood.id + "/reject",
+      {
+        method: "POST",
+        headers,
+        body: JSON.stringify({ note: "证据不足" }),
+      },
+    );
+    assert.equal(rejected.status, 200);
+    assert.equal(((await rejected.json()) as { status: string }).status, "rejected");
+
+    const mainFacts = (await (
+      await fetch(server.url + "/api/bots/main/memory/facts", { headers })
+    ).json()) as { facts: Array<{ key: string; body: string; status: string }> };
+    const activeAllergy = mainFacts.facts.find(
+      (fact) => fact.key === "user.health.allergy" && fact.status === "active",
+    );
+    assert.equal(activeAllergy?.body, "青霉素过敏");
+    assert.equal(
+      mainFacts.facts.some(
+        (fact) => fact.key === "user.health.blood_type" && fact.status === "active",
+      ),
+      false,
+      "rejected proposal must not be written as a fact",
+    );
+
+    const afterReview = (await (
+      await fetch(server.url + "/api/fact-proposals?status=pending", { headers })
+    ).json()) as { proposals: unknown[]; pendingCount: number };
+    assert.equal(afterReview.pendingCount, 0);
+    assert.equal(afterReview.proposals.length, 0);
   } finally {
     await server?.close().catch(() => undefined);
     await rm(workspace, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 });

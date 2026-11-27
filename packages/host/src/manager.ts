@@ -13,6 +13,8 @@ import type {
   BotSummary,
   ConversationMeta,
   ConversationSnapshot,
+  FactProposalStatus,
+  FactProposalView,
   HostEvent,
   InboxEntryView,
   InboxView,
@@ -65,6 +67,7 @@ import {
   type TaskResultInput,
 } from "./tasks.ts";
 import { filterFactsByScope, keyInScope } from "./memory-scope.ts";
+import { FactProposalStore, type FactProposalRecord } from "./fact-proposals.ts";
 
 const MAX_RING = 2000;
 const MAX_INPUT = 32_000;
@@ -112,6 +115,7 @@ interface ManagerOptions {
   episodes: EpisodeStore;
   consolidation: ConsolidationStore;
   tasks: TaskStore;
+  factProposals: FactProposalStore;
   epoch: string;
   logger?: (event: Record<string, unknown>) => void;
 }
@@ -153,6 +157,7 @@ export class BotManager {
   private readonly episodes: EpisodeStore;
   private readonly consolidation: ConsolidationStore;
   private readonly tasks: TaskStore;
+  private readonly factProposals: FactProposalStore;
   private readonly epoch: string;
   private readonly logger?: (event: Record<string, unknown>) => void;
   private readonly states = new Map<string, ConversationState>();
@@ -201,6 +206,7 @@ export class BotManager {
     this.episodes = options.episodes;
     this.consolidation = options.consolidation;
     this.tasks = options.tasks;
+    this.factProposals = options.factProposals;
     this.epoch = options.epoch;
     this.logger = options.logger;
     this.models = [
@@ -1268,6 +1274,7 @@ export class BotManager {
               id: activeTaskId,
               action: "result",
             });
+            await this.enqueueTaskFactProposals(updated);
             return ok(JSON.stringify(taskView(updated), null, 2));
           } catch (error) {
             return toolError(
@@ -2136,6 +2143,119 @@ export class BotManager {
       }));
     }
     return this.botSettingsView(botId);
+  }
+
+  private proposalView(record: FactProposalRecord): FactProposalView {
+    const view: FactProposalView = { ...record };
+    delete (view as { schemaVersion?: number }).schemaVersion;
+    return view;
+  }
+
+  async factProposalList(
+    filter: { status?: string; taskId?: string; limit?: number } = {},
+  ): Promise<{ proposals: FactProposalView[]; pendingCount: number }> {
+    const status =
+      filter.status === "pending" ||
+      filter.status === "accepted" ||
+      filter.status === "rejected"
+        ? (filter.status as FactProposalStatus)
+        : undefined;
+    if (filter.status && !status) {
+      throw new HttpError(422, "INVALID_INPUT", "invalid proposal status: " + filter.status);
+    }
+    const records = await this.factProposals.list({
+      status,
+      taskId: filter.taskId,
+      limit: filter.limit,
+    });
+    return {
+      proposals: records.map((record) => this.proposalView(record)),
+      pendingCount: await this.factProposals.pendingCount(),
+    };
+  }
+
+  /** 接受事实建议：冲突默认拒绝，显式 replace 才覆盖并保留旧版审计 */
+  async acceptFactProposal(
+    id: string,
+    input: { replace?: boolean; note?: string } = {},
+  ): Promise<FactProposalView> {
+    const proposal = await this.factProposals.get(id);
+    if (!proposal) throw new HttpError(404, "FACT_PROPOSAL_NOT_FOUND", "proposal not found");
+    if (proposal.status !== "pending") {
+      throw new HttpError(
+        409,
+        "FACT_PROPOSAL_NOT_PENDING",
+        "proposal is already " + proposal.status,
+      );
+    }
+    const state = await this.ensureState(proposal.targetBotId);
+    const active = await this.facts.active(proposal.targetBotId);
+    const conflict = active.find(
+      (fact) => fact.key === proposal.key && fact.body !== proposal.value,
+    );
+    if (conflict && input.replace !== true) {
+      throw new HttpError(
+        409,
+        "FACT_CONFLICT",
+        "existing fact " + conflict.id + " has a different value; retry with replace=true",
+      );
+    }
+    const recorded = await this.facts.record(proposal.targetBotId, {
+      key: proposal.key,
+      body: proposal.value,
+      volatility: "persistent",
+      source: "inferred",
+      evidenceIds: [proposal.taskId, proposal.id],
+      observedAt: proposal.createdAt,
+    });
+    const updated = await this.factProposals.accept(id, {
+      factId: recorded.fact.id,
+      note:
+        conflict && input.replace === true
+          ? "replaced existing fact " + conflict.id
+          : input.note,
+    });
+    await this.refreshFactInjection(state).catch((error) => {
+      this.logger?.({
+        event: "web.fact_proposal.refresh_error",
+        proposalId: id,
+        error: error instanceof Error ? error.message : String(error),
+      });
+    });
+    this.broadcastHost({
+      type: "proposal.changed",
+      id,
+      action: "accepted",
+    });
+    this.logger?.({
+      event: "web.fact_proposal.accepted",
+      proposalId: id,
+      key: proposal.key,
+      targetBotId: proposal.targetBotId,
+      replaced: Boolean(conflict && input.replace === true),
+    });
+    return this.proposalView(updated);
+  }
+
+  async rejectFactProposal(id: string, note?: string): Promise<FactProposalView> {
+    try {
+      const updated = await this.factProposals.reject(id, note);
+      this.broadcastHost({
+        type: "proposal.changed",
+        id,
+        action: "rejected",
+      });
+      return this.proposalView(updated);
+    } catch (error) {
+      const message = error instanceof Error ? error.message : String(error);
+      if (message.startsWith("FACT_PROPOSAL_NOT_FOUND")) {
+        throw new HttpError(404, "FACT_PROPOSAL_NOT_FOUND", "proposal not found");
+      }
+      if (message.startsWith("FACT_PROPOSAL_NOT_PENDING")) {
+        throw new HttpError(409, "FACT_PROPOSAL_NOT_PENDING", message);
+      }
+      throw error;
+    }
   }
 
   async taskViews(
@@ -3014,6 +3134,44 @@ export class BotManager {
       if (state.record.turns.some((entry) => entry.status === "running")) count += 1;
     }
     return count;
+  }
+
+  /** 任务结果里的共享事实只入审核队列，不直接写入事实库 */
+  private async enqueueTaskFactProposals(record: TaskRecord): Promise<void> {
+    const facts = record.result?.factsToRemember;
+    if (!facts?.length) return;
+    for (const fact of facts) {
+      try {
+        const queued = await this.factProposals.enqueue({
+          taskId: record.brief.taskId,
+          proposerId: record.brief.assigneeId,
+          targetBotId: DEFAULT_BOT_ID,
+          key: fact.key,
+          value: fact.value,
+          evidence: fact.evidence,
+          confidence: fact.confidence,
+        });
+        if (!queued.created) continue;
+        this.broadcastHost({
+          type: "proposal.changed",
+          id: queued.record.id,
+          action: "created",
+        });
+        this.logger?.({
+          event: "web.fact_proposal.enqueued",
+          proposalId: queued.record.id,
+          taskId: record.brief.taskId,
+          key: fact.key,
+        });
+      } catch (error) {
+        this.logger?.({
+          event: "web.fact_proposal.enqueue_error",
+          taskId: record.brief.taskId,
+          key: fact.key,
+          error: error instanceof Error ? error.message : String(error),
+        });
+      }
+    }
   }
 
   /** 内部任务 Turn 收尾：task_report 未提交时由宿主合成结果，避免静默丢单 */

@@ -18,6 +18,7 @@ import { FactStore } from "./facts.ts";
 import { EpisodeStore } from "./episodes.ts";
 import { ConsolidationStore } from "./consolidation.ts";
 import { TaskStore } from "./tasks.ts";
+import { FactProposalStore } from "./fact-proposals.ts";
 
 const DEFAULT_PORT = 8787;
 
@@ -81,6 +82,7 @@ export async function startWebServer(options: WebServerOptions): Promise<Running
   const episodes = new EpisodeStore(registry.root);
   const consolidation = new ConsolidationStore(registry.root);
   const tasks = new TaskStore(dataDir);
+  const factProposals = new FactProposalStore(dataDir);
   const lock = new HostLock(dataDir);
   await lock.acquire();
 
@@ -100,6 +102,7 @@ export async function startWebServer(options: WebServerOptions): Promise<Running
       episodes,
       consolidation,
       tasks,
+      factProposals,
       epoch: "epoch-" + Date.now(),
       logger: options.logger,
     });
@@ -315,6 +318,58 @@ async function routeApi(
       expiresAt: pairing.expiresAt,
     });
     return;
+  }
+
+  if (url.pathname === "/api/fact-proposals") {
+    if (method !== "GET") throw new HttpError(405, "METHOD_NOT_ALLOWED", "method not allowed");
+    const limitRaw = Number(url.searchParams.get("limit") ?? "100");
+    sendJson(
+      res,
+      200,
+      await ctx.manager.factProposalList({
+        status: url.searchParams.get("status") ?? undefined,
+        taskId: url.searchParams.get("taskId") ?? undefined,
+        limit: Number.isFinite(limitRaw) ? limitRaw : 100,
+      }),
+    );
+    return;
+  }
+
+  if (segments[1] === "fact-proposals" && segments[2]) {
+    const id = decodeURIComponent(segments[2]);
+    if (segments[3] === "accept" && segments.length === 4) {
+      if (method !== "POST") throw new HttpError(405, "METHOD_NOT_ALLOWED", "method not allowed");
+      const body = await readJson(req);
+      sendJson(
+        res,
+        200,
+        await ctx.manager.acceptFactProposal(id, {
+          replace: body.replace === true,
+          note: typeof body.note === "string" ? body.note : undefined,
+        }),
+      );
+      return;
+    }
+    if (segments[3] === "reject" && segments.length === 4) {
+      if (method !== "POST") throw new HttpError(405, "METHOD_NOT_ALLOWED", "method not allowed");
+      const body = await readJson(req);
+      sendJson(
+        res,
+        200,
+        await ctx.manager.rejectFactProposal(
+          id,
+          typeof body.note === "string" ? body.note : undefined,
+        ),
+      );
+      return;
+    }
+    if (method === "GET" && segments.length === 3) {
+      const view = await ctx.manager.factProposalList({ limit: 500 });
+      const found = view.proposals.find((proposal) => proposal.id === id);
+      if (!found) throw new HttpError(404, "FACT_PROPOSAL_NOT_FOUND", "proposal not found");
+      sendJson(res, 200, found);
+      return;
+    }
   }
 
   if (url.pathname === "/api/tasks") {

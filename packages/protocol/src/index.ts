@@ -211,7 +211,12 @@ export type HostEvent =
   | { type: "bot.changed"; id: string; action: "created" | "updated" | "turn.started" | "turn.ended" }
   | { type: "inbox.changed"; id: string; action: "appended" | "read" }
   | { type: "work.changed"; id: string; action: string }
-  | { type: "task.changed"; id: string; action: "created" | "status" | "result" };
+  | { type: "task.changed"; id: string; action: "created" | "status" | "result" }
+  | {
+      type: "proposal.changed";
+      id: string;
+      action: "created" | "accepted" | "rejected";
+    };
 
 /** 远程访问信息（配对二维码/链接） */
 export interface RemoteInfo {
@@ -289,6 +294,26 @@ export interface FactProposal {
   value: string;
   evidence: string;
   confidence: "high" | "medium" | "low";
+}
+
+export type FactProposalStatus = "pending" | "accepted" | "rejected";
+
+/** 待审核队列中的事实建议；接受后才会写入目标 Bot 的事实库 */
+export interface FactProposalView {
+  id: string;
+  taskId: string;
+  proposerId: string;
+  targetBotId: string;
+  key: string;
+  value: string;
+  evidence: string;
+  confidence: "high" | "medium" | "low";
+  status: FactProposalStatus;
+  createdAt: string;
+  updatedAt: string;
+  reviewedAt?: string;
+  reviewNote?: string;
+  factId?: string;
 }
 
 /** 主助手下发的完整任务简报；缺少必填字段不得派发 */
