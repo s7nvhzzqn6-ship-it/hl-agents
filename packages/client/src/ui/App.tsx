@@ -23,7 +23,6 @@ import {
   FileTextIcon,
   FolderIcon,
   ListChecksIcon,
-  LockIcon,
   LogOutIcon,
   MenuIcon,
   PanelLeftCloseIcon,
@@ -521,7 +520,7 @@ export function App() {
 
       <aside
         className={
-          "fixed inset-y-0 left-0 z-40 flex w-[286px] shrink-0 flex-col border-r border-white/[0.06] bg-[#0a0b0f]/95 backdrop-blur-2xl transition-all duration-300 ease-out md:static md:z-auto md:translate-x-0 md:bg-[#0a0b0f]/70 " +
+          "fixed inset-y-0 left-0 z-40 flex w-[286px] shrink-0 flex-col border-r border-white/[0.06] bg-[#0a0a0b]/95 backdrop-blur-2xl transition-all duration-300 ease-out md:static md:z-auto md:translate-x-0 md:bg-[#0a0a0b]/70 " +
           (rail ? "md:w-[60px]" : "md:w-[286px]") +
           " " +
           (drawerOpen ? "translate-x-0 shadow-2xl" : "-translate-x-full")
@@ -529,7 +528,7 @@ export function App() {
       >
         <div className="flex items-center gap-2 px-3 pb-4 pt-5">
           {!rail ? (
-            <span className="min-w-0 flex-1 truncate text-[10px] font-medium tracking-[0.18em] text-zinc-600">
+            <span className="min-w-0 flex-1 truncate text-[12px] font-medium tracking-[0.18em] text-zinc-500">
               BOTS
             </span>
           ) : null}
@@ -563,14 +562,14 @@ export function App() {
                   event.preventDefault();
                   openBotSettings(mainBotEntry.id);
                 }}
-                className="relative mx-auto mb-1 flex h-10 w-10 items-center justify-center rounded-2xl border border-cyan-400/25 bg-cyan-400/[0.06]"
+                className="relative mx-auto mb-1 flex h-10 w-10 items-center justify-center rounded-2xl border border-white/[0.14] bg-white/[0.06]"
               >
                 <span className="flex h-8 w-8 items-center justify-center rounded-full">
                   <BotAvatar name={mainBotEntry.name} size={32} working={mainBotEntry.runtime === "running"} />
                 </span>
                 <span
                   className={
-                    "absolute -bottom-0.5 -right-0.5 h-2.5 w-2.5 rounded-full ring-2 ring-[#0a0b0f] " +
+                    "absolute -bottom-0.5 -right-0.5 h-2.5 w-2.5 rounded-full ring-2 ring-[#0a0a0b] " +
                     runtimeDot(mainBotEntry.runtime)
                   }
                 />
@@ -584,13 +583,10 @@ export function App() {
                   openBotSettings(mainBotEntry.id);
                 }}
                 className={
-                  "group relative mb-2 w-full overflow-hidden rounded-2xl border p-3 text-left shadow-[inset_0_1px_0_rgba(255,255,255,0.04)] transition " +
-                  (mainBotEntry.id === botId
-                    ? "border-cyan-400/25 bg-cyan-400/[0.06]"
-                    : "border-white/[0.08] bg-white/[0.035] hover:bg-white/[0.06]")
+                  "group relative mb-1 w-full rounded-xl px-2.5 py-2.5 text-left transition " +
+                  (mainBotEntry.id === botId ? "bg-white/[0.07]" : "hover:bg-white/[0.04]")
                 }
               >
-                <span className="absolute inset-y-4 left-0 w-px bg-gradient-to-b from-cyan-300/80 via-cyan-300/40 to-transparent" />
                 <div className="flex items-center gap-2.5">
                   <div className="relative shrink-0">
                     <div className="flex h-9 w-9 items-center justify-center rounded-full">
@@ -598,7 +594,7 @@ export function App() {
                 </div>
                     <span
                       className={
-                        "absolute -bottom-0.5 -right-0.5 h-2.5 w-2.5 rounded-full ring-2 ring-[#0a0b0f] " +
+                        "absolute -bottom-0.5 -right-0.5 h-2.5 w-2.5 rounded-full ring-2 ring-[#0a0a0b] " +
                         runtimeDot(mainBotEntry.runtime)
                       }
                     />
@@ -608,11 +604,11 @@ export function App() {
                       <span className="truncate text-[13px] font-semibold">
                         {mainBotEntry.name}
                       </span>
-                      <span className="rounded-full border border-cyan-400/30 bg-cyan-400/[0.08] px-1.5 py-px text-[8px] text-cyan-300">
+                      <span className="rounded-full bg-white/[0.1] px-1.5 py-px text-[10px] text-zinc-300">
                         主
                       </span>
                     </div>
-                    <div className="truncate text-[10px] text-zinc-500">
+                    <div className="truncate text-[12px] text-zinc-500">
                       {statusLabel(mainBotEntry.runtime)} · 和你的主对话
                     </div>
                   </div>
@@ -622,16 +618,16 @@ export function App() {
                       event.stopPropagation();
                       openBotSettings(mainBotEntry.id);
                     }}
-                    className="flex h-6 w-6 shrink-0 items-center justify-center rounded-md text-zinc-600 opacity-0 transition hover:bg-white/[0.06] hover:text-zinc-300 group-hover:opacity-100"
+                    className="flex h-6 w-6 shrink-0 items-center justify-center rounded-md text-zinc-500 opacity-0 transition hover:bg-white/[0.06] hover:text-zinc-300 group-hover:opacity-100"
                     aria-label={"配置 " + mainBotEntry.name}
                     title="Bot 配置（右键）"
                   >
                     <SettingsIcon size={12} />
                   </button>
                 </div>
-                <div className="mt-2 flex items-center gap-2 text-[9px] text-zinc-600">
+                <div className="mt-2 flex items-center gap-2 text-[11px] text-zinc-500">
                   {mainBotEntry.currentActivity ? (
-                    <span className="min-w-0 flex-1 truncate text-cyan-300/70">
+                    <span className="min-w-0 flex-1 truncate text-zinc-400">
                       · {mainBotEntry.currentActivity.title}
                     </span>
                   ) : (
@@ -646,7 +642,7 @@ export function App() {
 
           {!rail ? (
             <div className="mb-2 flex items-center justify-between px-2">
-              <span className="text-[10px] font-medium tracking-[0.18em] text-zinc-600">
+              <span className="text-[12px] font-medium tracking-[0.18em] text-zinc-500">
                 其他 BOT · {otherBots.length}
               </span>
               <button
@@ -655,7 +651,7 @@ export function App() {
                   setCreatingBot(true);
                   setNewBotName("");
                 }}
-                className="flex h-6 w-6 items-center justify-center rounded-md border border-white/[0.06] bg-white/[0.03] text-zinc-500 transition hover:bg-white/[0.08] hover:text-zinc-200"
+                className="flex h-6 w-6 items-center justify-center rounded-md bg-white/[0.03] text-zinc-500 transition hover:bg-white/[0.08] hover:text-zinc-200"
                 aria-label="新建 Bot"
                 title="新建 Bot"
               >
@@ -691,7 +687,7 @@ export function App() {
                 }}
                 maxLength={40}
                 placeholder="Bot 名字，回车创建"
-                className="h-8 min-w-0 flex-1 rounded-lg border border-white/[0.08] bg-black/25 px-2.5 text-[11px] text-zinc-200 placeholder:text-zinc-600 focus:border-cyan-400/30 focus:outline-none"
+                className="h-8 min-w-0 flex-1 rounded-lg border border-white/[0.07] bg-black/25 px-2.5 text-[12px] text-zinc-200 placeholder:text-zinc-500 focus:border-white/[0.16] focus:outline-none"
               />
               <button
                 type="submit"
@@ -719,14 +715,14 @@ export function App() {
                 <span
                   className={
                     "flex h-9 w-9 items-center justify-center overflow-hidden rounded-full " +
-                    (item.id === botId ? "ring-2 ring-cyan-300/60" : "")
+                    (item.id === botId ? "ring-2 ring-white/25" : "")
                   }
                 >
                   <BotAvatar name={item.name} size={36} working={item.runtime === "running"} />
                 </span>
                 <span
                   className={
-                    "absolute bottom-0 right-0 h-2.5 w-2.5 rounded-full ring-2 ring-[#0a0b0f] " +
+                    "absolute bottom-0 right-0 h-2.5 w-2.5 rounded-full ring-2 ring-[#0a0a0b] " +
                     runtimeDot(item.runtime)
                   }
                 />
@@ -746,13 +742,10 @@ export function App() {
                   openBotSettings(item.id);
                 }}
                 className={
-                  "group relative mb-2 cursor-pointer overflow-hidden rounded-2xl border p-3 shadow-[inset_0_1px_0_rgba(255,255,255,0.04)] transition " +
-                  (item.id === botId
-                    ? "border-cyan-400/25 bg-cyan-400/[0.06]"
-                    : "border-white/[0.08] bg-white/[0.035] hover:bg-white/[0.06]")
+                  "group relative mb-0.5 cursor-pointer rounded-xl px-2.5 py-2 text-left transition " +
+                  (item.id === botId ? "bg-white/[0.07]" : "hover:bg-white/[0.04]")
                 }
               >
-                <span className="absolute inset-y-4 left-0 w-px bg-gradient-to-b from-violet-400/80 via-cyan-300/60 to-transparent" />
                 <div className="flex items-center gap-2.5">
                   <div className="relative shrink-0">
                     <div className="flex h-8 w-8 items-center justify-center rounded-full">
@@ -760,7 +753,7 @@ export function App() {
                 </div>
                     <span
                       className={
-                        "absolute -bottom-0.5 -right-0.5 h-2.5 w-2.5 rounded-full ring-2 ring-[#0a0b0f] " +
+                        "absolute -bottom-0.5 -right-0.5 h-2.5 w-2.5 rounded-full ring-2 ring-[#0a0a0b] " +
                         runtimeDot(item.runtime)
                       }
                     />
@@ -768,11 +761,8 @@ export function App() {
                   <div className="min-w-0 flex-1">
                     <div className="flex items-center gap-1.5">
                       <span className="truncate text-[13px] font-medium">{item.name}</span>
-                      <span className="rounded border border-white/[0.06] px-1 py-px text-[8px] uppercase tracking-wider text-zinc-600">
-                        {item.kind}
-                      </span>
                     </div>
-                    <div className="truncate text-[10px] text-zinc-500">
+                    <div className="truncate text-[12px] text-zinc-500">
                       {statusLabel(item.runtime)} · {item.purpose ?? item.roleId}
                     </div>
                   </div>
@@ -782,17 +772,12 @@ export function App() {
                       event.stopPropagation();
                       openBotSettings(item.id);
                     }}
-                    className="flex h-6 w-6 shrink-0 items-center justify-center rounded-md text-zinc-600 opacity-0 transition hover:bg-white/[0.06] hover:text-zinc-300 group-hover:opacity-100"
+                    className="flex h-6 w-6 shrink-0 items-center justify-center rounded-md text-zinc-500 opacity-0 transition hover:bg-white/[0.06] hover:text-zinc-300 group-hover:opacity-100"
                     aria-label={"配置 " + item.name}
                     title="Bot 配置（右键）"
                   >
                     <SettingsIcon size={12} />
                   </button>
-                </div>
-                <div className="mt-3 flex items-center gap-2 text-[9px] text-zinc-600">
-                  <span className="flex items-center gap-1">
-                    最近活跃 {formatRelativeTime(item.lastActiveAt)}
-                  </span>
                 </div>
               </div>
             ),
@@ -804,7 +789,7 @@ export function App() {
             <button
               type="button"
               onClick={openSettings}
-              className="mx-auto flex h-9 w-9 items-center justify-center rounded-xl border border-white/[0.06] bg-white/[0.03] text-zinc-400 transition hover:bg-white/[0.06] hover:text-zinc-200"
+              className="mx-auto flex h-9 w-9 items-center justify-center rounded-xl bg-white/[0.03] text-zinc-400 transition hover:bg-white/[0.06] hover:text-zinc-200"
               aria-label="全局设置"
               title="全局设置"
             >
@@ -816,21 +801,22 @@ export function App() {
               onClick={openSettings}
               className="flex w-full items-center gap-2.5 rounded-xl px-2 py-2 text-left transition hover:bg-white/[0.05]"
             >
-              <span className="flex h-7 w-7 shrink-0 items-center justify-center rounded-lg border border-white/[0.06] bg-white/[0.03] text-zinc-500">
+              <span className="flex h-7 w-7 shrink-0 items-center justify-center rounded-lg bg-white/[0.03] text-zinc-500">
                 <SettingsIcon size={14} />
               </span>
               <span className="min-w-0 flex-1">
-                <span className="block truncate text-[11px] text-zinc-300">{meta.model}</span>
-                <span className="block text-[9px] text-zinc-600">全局设置</span>
+                <span className="block truncate text-[12px] text-zinc-300">全局设置</span>
+                <span className="block truncate text-[11px] text-zinc-500">{meta.model}</span>
               </span>
-              <span className="text-[9px] text-zinc-600">›</span>
+              <span className="text-[11px] text-zinc-500">›</span>
             </button>
           )}
         </div>
       </aside>
 
       <main className="relative flex min-w-0 flex-1 flex-col">
-        <header className="flex h-16 shrink-0 items-center gap-3 border-b border-white/[0.06] bg-[#08090c]/60 px-3 backdrop-blur-xl sm:px-6">
+        <header className="flex h-14 shrink-0 items-center border-b border-white/[0.05] px-3 sm:px-6">
+          <div className="mx-auto flex w-full max-w-3xl items-center gap-3">
           <button
             type="button"
             onClick={() => setDrawerOpen(true)}
@@ -846,7 +832,7 @@ export function App() {
                 </div>
             <span
               className={
-                "absolute -bottom-0.5 -right-0.5 h-2.5 w-2.5 rounded-full ring-2 ring-[#08090c] " +
+                "absolute -bottom-0.5 -right-0.5 h-2.5 w-2.5 rounded-full ring-2 ring-[#0a0a0b] " +
                 runtimeDot(bot.runtime)
               }
             />
@@ -854,33 +840,34 @@ export function App() {
 
           <div className="min-w-0">
             <div className="flex items-center gap-2">
-              <h1 className="truncate text-[14px] font-semibold tracking-tight">{bot.name}</h1>
+              <h1 className="truncate text-[15px] font-semibold tracking-tight">{bot.name}</h1>
               <span className={"status-pill " + statusPillClass(bot.runtime)}>
                 {statusLabel(bot.runtime)}
               </span>
             </div>
-            <p className="truncate text-[10px] text-zinc-500">
+            <p className="truncate text-[12px] text-zinc-500">
               持续对话 · {bot.purpose ?? bot.roleId}
             </p>
           </div>
 
           <div className="ml-auto flex items-center gap-2">
-            <span className="hidden items-center gap-1.5 rounded-full border border-white/[0.06] bg-white/[0.02] px-2 py-1 text-[9px] text-zinc-500 sm:flex">
+            <span className="hidden items-center gap-1.5 rounded-full bg-white/[0.035] px-2 py-1 text-[11px] text-zinc-500 sm:flex">
               <span className={"h-1.5 w-1.5 rounded-full " + connectionDot(connection)} />
               {connectionLabel(connection)}
             </span>
+          </div>
           </div>
         </header>
 
         {notice ? (
           <div className="px-3 pt-3 sm:px-6">
-            <div className="flex items-center gap-3 rounded-xl border border-cyan-400/20 bg-cyan-400/[0.06] px-3 py-2 text-[11px] text-cyan-200/90">
+            <div className="flex items-center gap-3 rounded-xl border border-white/[0.07] bg-white/[0.06] px-3 py-2 text-[12px] text-zinc-200">
               <ArrowUpRightIcon size={13} className="shrink-0" />
               <span className="min-w-0 flex-1">{notice}</span>
               <button
                 type="button"
                 onClick={() => setNotice(null)}
-                className="shrink-0 rounded-md px-1.5 py-0.5 text-[10px] text-cyan-300/70 hover:bg-cyan-400/10"
+                className="shrink-0 rounded-md px-1.5 py-0.5 text-[12px] text-zinc-400 hover:bg-white/[0.08]"
               >
                 知道了
               </button>
@@ -890,14 +877,14 @@ export function App() {
 
         {error ? (
           <div className="px-3 pt-3 sm:px-6">
-            <div className="flex items-center gap-3 rounded-xl border border-rose-400/15 bg-rose-500/[0.07] px-3 py-2 text-[11px] text-rose-200/90">
+            <div className="flex items-center gap-3 rounded-xl border border-rose-400/15 bg-rose-500/[0.07] px-3 py-2 text-[12px] text-rose-200/90">
               <span className="h-1.5 w-1.5 shrink-0 rounded-full bg-rose-400" />
               <span className="min-w-0 flex-1 truncate">{error}</span>
               {pendingRef.current ? (
                 <button
                   type="button"
                   onClick={() => void retry()}
-                  className="shrink-0 rounded-md border border-rose-300/20 px-2 py-1 text-[10px] hover:bg-rose-500/10"
+                  className="shrink-0 rounded-md border border-rose-300/20 px-2 py-1 text-[12px] hover:bg-rose-500/10"
                 >
                   重试发送
                 </button>
@@ -905,7 +892,7 @@ export function App() {
                 <button
                   type="button"
                   onClick={() => setError(null)}
-                  className="shrink-0 rounded-md border border-rose-300/20 px-2 py-1 text-[10px] hover:bg-rose-500/10"
+                  className="shrink-0 rounded-md border border-rose-300/20 px-2 py-1 text-[12px] hover:bg-rose-500/10"
                 >
                   关闭
                 </button>
@@ -963,7 +950,7 @@ export function App() {
             <button
               type="button"
               onClick={scrollToBottom}
-              className="absolute bottom-4 left-1/2 flex -translate-x-1/2 items-center gap-1.5 rounded-full border border-white/10 bg-[#14161c]/90 px-3 py-1.5 text-[10px] text-zinc-300 shadow-xl backdrop-blur transition hover:border-white/20 hover:text-white"
+              className="absolute bottom-4 left-1/2 flex -translate-x-1/2 items-center gap-1.5 rounded-full border border-white/10 bg-[#161618]/90 px-3 py-1.5 text-[12px] text-zinc-300 shadow-xl backdrop-blur transition hover:border-white/20 hover:text-white"
             >
               <ArrowDownIcon size={12} />
               回到底部
@@ -971,12 +958,12 @@ export function App() {
           ) : null}
         </div>
 
-        <div className="shrink-0 border-t border-white/[0.05] bg-[#07080a]/80 px-3 pb-[max(12px,env(safe-area-inset-bottom))] pt-3 backdrop-blur-xl sm:px-6">
+        <div className="shrink-0 border-t border-white/[0.05] bg-[#0a0a0b]/85 px-3 pb-[max(12px,env(safe-area-inset-bottom))] pt-3 backdrop-blur-xl sm:px-6">
           <div className="mx-auto w-full max-w-3xl">
-            <div className="composer-shell relative rounded-[22px] p-px">
+            <div className="relative rounded-2xl bg-[#101012] ring-1 ring-white/[0.07] transition focus-within:ring-white/[0.16]">
               {mention && mentionCandidates.length > 0 ? (
-                <div className="absolute bottom-full left-0 z-20 mb-2 w-72 overflow-hidden rounded-xl border border-white/[0.1] bg-[#101218] shadow-[0_20px_60px_-12px_rgba(0,0,0,0.9)]">
-                  <div className="border-b border-white/[0.06] px-3 py-1.5 text-[9px] tracking-[0.14em] text-zinc-600">
+                <div className="absolute bottom-full left-0 z-20 mb-2 w-72 overflow-hidden rounded-xl border border-white/[0.1] bg-[#161618] shadow-[0_20px_60px_-12px_rgba(0,0,0,0.9)]">
+                  <div className="border-b border-white/[0.06] px-3 py-1.5 text-[11px] tracking-[0.14em] text-zinc-500">
                     发送给其他 BOT
                   </div>
                   {mentionCandidates.slice(0, 6).map((candidate, index) => (
@@ -986,17 +973,17 @@ export function App() {
                       onClick={() => applyMention(candidate)}
                       className={
                         "flex w-full items-center gap-2.5 px-3 py-2 text-left transition " +
-                        (index === mentionIndex ? "bg-cyan-400/[0.08]" : "hover:bg-white/[0.04]")
+                        (index === mentionIndex ? "bg-white/[0.08]" : "hover:bg-white/[0.04]")
                       }
                     >
                       <span className="flex h-6 w-6 shrink-0 items-center justify-center rounded-full">
                   <BotAvatar name={candidate.name} size={24} working={candidate.runtime === "running"} />
                 </span>
                       <span className="min-w-0 flex-1">
-                        <span className="block truncate text-[11.5px] text-zinc-200">
+                        <span className="block truncate text-[13px] text-zinc-200">
                           {candidate.name}
                         </span>
-                        <span className="block truncate font-mono text-[9px] text-zinc-600">
+                        <span className="block truncate font-mono text-[11px] text-zinc-500">
                           @{mentionToken(candidate)}
                         </span>
                       </span>
@@ -1004,7 +991,7 @@ export function App() {
                   ))}
                 </div>
               ) : null}
-              <div className="rounded-[21px] bg-[#0e1015]">
+              <div className="rounded-2xl">
                 <textarea
                   ref={inputRef}
                   value={input}
@@ -1045,14 +1032,14 @@ export function App() {
                   }}
                   rows={2}
                   placeholder={"给 " + bot.name + " 发消息…"}
-                  className="max-h-48 min-h-[54px] w-full resize-none bg-transparent px-4 pt-3.5 text-[14px] leading-6 text-zinc-100 placeholder:text-zinc-600 focus:outline-none"
+                  className="max-h-48 min-h-[54px] w-full resize-none bg-transparent px-4 pt-3.5 text-[15px] leading-6 text-zinc-100 placeholder:text-zinc-500 focus:outline-none"
                 />
                 <div className="flex items-center gap-2 px-2.5 pb-2.5">
-                  <span className="hidden items-center gap-1 rounded-full border border-white/[0.06] bg-white/[0.02] px-2 py-1 text-[9px] text-zinc-500 sm:flex">
-                    <SparkleIcon size={10} className="text-violet-300/70" />
+                  <span className="hidden items-center gap-1 rounded-full bg-white/[0.035] px-2 py-1 text-[11px] text-zinc-500 sm:flex">
+                    <SparkleIcon size={10} className="text-zinc-500" />
                     {meta.model}
                   </span>
-                  <span className="hidden text-[9px] text-zinc-600 sm:inline">
+                  <span className="hidden text-[11px] text-zinc-500 sm:inline">
                     Enter 发送 · Shift+Enter 换行
                   </span>
                   <div className="ml-auto flex items-center gap-1.5">
@@ -1061,7 +1048,7 @@ export function App() {
                         type="button"
                         onClick={() => void stop()}
                         disabled={stopping}
-                        className="flex h-9 items-center gap-1.5 rounded-full border border-white/10 bg-white/[0.04] px-3 text-[11px] text-zinc-300 transition hover:bg-white/[0.08] disabled:opacity-50"
+                        className="flex h-9 items-center gap-1.5 rounded-full border border-white/10 bg-white/[0.04] px-3 text-[12px] text-zinc-300 transition hover:bg-white/[0.08] disabled:opacity-50"
                       >
                         <StopIcon size={10} className="text-rose-400" />
                         {stopping ? "停止中" : "停止"}
@@ -1080,13 +1067,6 @@ export function App() {
                   </div>
                 </div>
               </div>
-            </div>
-            <div className="mt-2 flex items-center justify-between px-1 text-[9px] text-zinc-600">
-              <span className="flex items-center gap-1">
-                <LockIcon size={10} />
-                数据仅发送给配置的模型供应商
-              </span>
-              <span>{meta.apiVersion ? "api v" + meta.apiVersion : ""}</span>
             </div>
           </div>
         </div>
@@ -1153,12 +1133,12 @@ function GlobalSettingsDialog({
   return (
     <DialogShell title="全局设置" subtitle="模型池、运行信息与本机认证" onClose={onClose}>
       <div className="mt-5 space-y-4">
-        <section className="rounded-2xl border border-white/[0.06] bg-white/[0.025] p-3.5">
+        <section className="rounded-2xl bg-white/[0.04] p-3.5">
           <div className="flex items-center justify-between">
-            <span className="text-[10px] font-medium uppercase tracking-[0.14em] text-zinc-500">
+            <span className="text-[12px] font-medium uppercase tracking-[0.14em] text-zinc-500">
               模型池
             </span>
-            <span className="text-[9px] text-zinc-600">
+            <span className="text-[11px] text-zinc-500">
               {view?.models.length ?? 0} 个模型 · 默认 {view?.model ?? "…"}
             </span>
           </div>
@@ -1171,20 +1151,20 @@ function GlobalSettingsDialog({
                   className={
                     "flex items-center gap-2 rounded-lg border px-2.5 py-1.5 transition " +
                     (active
-                      ? "border-cyan-400/30 bg-cyan-400/[0.07]"
+                      ? "border-white/[0.16] bg-white/[0.07]"
                       : "border-white/[0.06] bg-black/20 hover:border-white/[0.14]")
                   }
                 >
                   <button
                     type="button"
                     onClick={() => (active ? undefined : void patch({ model }))}
-                    className="min-w-0 flex-1 truncate text-left font-mono text-[11.5px] text-zinc-200"
+                    className="min-w-0 flex-1 truncate text-left font-mono text-[13px] text-zinc-200"
                     title={active ? "当前模型" : "设为默认模型"}
                   >
                     {model}
                   </button>
                   {active ? (
-                    <span className="shrink-0 rounded-full border border-cyan-400/25 px-1.5 py-px text-[8px] text-cyan-300">
+                    <span className="shrink-0 rounded-full bg-white/[0.1] px-1.5 py-px text-[10px] text-zinc-300">
                       默认
                     </span>
                   ) : null}
@@ -1194,7 +1174,7 @@ function GlobalSettingsDialog({
                       void patch({ models: (view?.models ?? []).filter((m) => m !== model) })
                     }
                     disabled={saving || (view?.models.length ?? 0) <= 1}
-                    className="flex h-6 w-6 shrink-0 items-center justify-center rounded-md text-zinc-600 transition hover:bg-rose-500/10 hover:text-rose-300 disabled:cursor-not-allowed disabled:opacity-30"
+                    className="flex h-6 w-6 shrink-0 items-center justify-center rounded-md text-zinc-500 transition hover:bg-rose-500/10 hover:text-rose-300 disabled:cursor-not-allowed disabled:opacity-30"
                     aria-label={"移除模型 " + model}
                   >
                     <TrashIcon size={12} />
@@ -1217,7 +1197,7 @@ function GlobalSettingsDialog({
               }}
               spellCheck={false}
               placeholder="添加模型，如 deepseek-chat"
-              className="h-9 min-w-0 flex-1 rounded-lg border border-white/[0.08] bg-black/25 px-3 font-mono text-[11.5px] text-zinc-200 placeholder:text-zinc-600 focus:border-cyan-400/30 focus:outline-none"
+              className="h-9 min-w-0 flex-1 rounded-lg border border-white/[0.07] bg-black/25 px-3 font-mono text-[13px] text-zinc-200 placeholder:text-zinc-500 focus:border-white/[0.16] focus:outline-none"
             />
             <button
               type="button"
@@ -1227,12 +1207,12 @@ function GlobalSettingsDialog({
                 setAddDraft("");
               }}
               disabled={saving || !addDraft.trim()}
-              className="h-9 shrink-0 rounded-lg border border-white/10 px-3 text-[11px] text-zinc-300 transition hover:bg-white/[0.06] disabled:cursor-not-allowed disabled:opacity-40"
+              className="h-9 shrink-0 rounded-lg border border-white/10 px-3 text-[12px] text-zinc-300 transition hover:bg-white/[0.06] disabled:cursor-not-allowed disabled:opacity-40"
             >
               添加
             </button>
           </div>
-          <p className="mt-2 text-[9px] leading-4 text-zinc-600">
+          <p className="mt-2 text-[11px] leading-4 text-zinc-500">
             供应商 {view?.provider ?? "deepseek"} · 点击模型设为默认，保存后对新 Turn 生效；各
             Bot 可在 Bot 配置里从池中选用。
           </p>
@@ -1247,12 +1227,12 @@ function GlobalSettingsDialog({
           <InfoTile label="Host" value={meta.host.name} />
         </section>
 
-        <section className="rounded-2xl border border-white/[0.06] bg-white/[0.02] p-3.5">
-          <div className="flex items-center gap-2 text-[11px] text-zinc-300">
-            <SparkleIcon size={12} className="text-violet-300/70" />
+        <section className="rounded-2xl bg-white/[0.035] p-3.5">
+          <div className="flex items-center gap-2 text-[12px] text-zinc-300">
+            <SparkleIcon size={12} className="text-zinc-500" />
             持续对话与自动摘要
           </div>
-          <p className="mt-1.5 text-[10px] leading-5 text-zinc-500">
+          <p className="mt-1.5 text-[12px] leading-5 text-zinc-500">
             每个 Bot 只有一条长期对话，不存在会话列表。完整交流日志会保存在
             host；历史超过上下文预算时，最早轮次会被压缩成摘要，最近几轮保留原文。各
             Bot 的名字、工作目录与模型在侧边栏右键 Bot 卡片配置。
@@ -1260,20 +1240,20 @@ function GlobalSettingsDialog({
         </section>
 
         {error ? (
-          <div className="rounded-xl border border-rose-400/15 bg-rose-500/[0.07] px-3 py-2 text-[10px] text-rose-200/90">
+          <div className="rounded-xl border border-rose-400/15 bg-rose-500/[0.07] px-3 py-2 text-[12px] text-rose-200/90">
             {error}
           </div>
         ) : null}
 
-        <section className="flex items-center justify-between rounded-2xl border border-white/[0.06] bg-white/[0.02] p-3.5">
+        <section className="flex items-center justify-between rounded-2xl bg-white/[0.035] p-3.5">
           <div>
-            <div className="text-[11px] text-zinc-300">本机认证</div>
-            <p className="mt-0.5 text-[9px] text-zinc-600">退出后需要重新打开 bootstrap URL</p>
+            <div className="text-[12px] text-zinc-300">本机认证</div>
+            <p className="mt-0.5 text-[11px] text-zinc-500">退出后需要重新打开 bootstrap URL</p>
           </div>
           <button
             type="button"
             onClick={onLogout}
-            className="flex items-center gap-1.5 rounded-lg border border-white/10 px-2.5 py-1.5 text-[10px] text-zinc-400 transition hover:border-rose-400/30 hover:text-rose-300"
+            className="flex items-center gap-1.5 rounded-lg border border-white/10 px-2.5 py-1.5 text-[12px] text-zinc-400 transition hover:border-rose-400/30 hover:text-rose-300"
           >
             <LogOutIcon size={12} />
             退出
@@ -1380,10 +1360,10 @@ function BotSettingsDialog({
     >
       {tab === "general" ? (
         <div className="space-y-4">
-          <section className="rounded-2xl border border-white/[0.06] bg-white/[0.025] p-3.5">
+          <section className="rounded-2xl bg-white/[0.04] p-3.5">
             <label
               htmlFor="bot-name-input"
-              className="text-[10px] font-medium uppercase tracking-[0.14em] text-zinc-500"
+              className="text-[12px] font-medium uppercase tracking-[0.14em] text-zinc-500"
             >
               Bot 名字
             </label>
@@ -1401,24 +1381,24 @@ function BotSettingsDialog({
                 spellCheck={false}
                 maxLength={40}
                 placeholder="hl"
-                className="h-9 min-w-0 flex-1 rounded-lg border border-white/[0.08] bg-black/25 px-3 text-[12px] text-zinc-200 placeholder:text-zinc-600 focus:border-cyan-400/30 focus:outline-none"
+                className="h-9 min-w-0 flex-1 rounded-lg border border-white/[0.07] bg-black/25 px-3 text-[13px] text-zinc-200 placeholder:text-zinc-500 focus:border-white/[0.16] focus:outline-none"
               />
               <button
                 type="button"
                 onClick={() => void patch({ name })}
                 disabled={saving || !name.trim()}
-                className="h-9 shrink-0 rounded-lg bg-white px-3 text-[11px] font-medium text-black transition hover:bg-zinc-200 disabled:cursor-not-allowed disabled:opacity-40"
+                className="h-9 shrink-0 rounded-lg bg-white px-3 text-[12px] font-medium text-black transition hover:bg-zinc-200 disabled:cursor-not-allowed disabled:opacity-40"
               >
                 {saving ? "保存中" : "保存"}
               </button>
             </div>
-            <p className="mt-2 text-[9px] leading-4 text-zinc-600">
+            <p className="mt-2 text-[11px] leading-4 text-zinc-500">
               显示在侧边栏与对话标题；最长 40 个字符。
             </p>
           </section>
 
-          <section className="rounded-2xl border border-white/[0.06] bg-white/[0.025] p-3.5">
-            <div className="text-[10px] font-medium uppercase tracking-[0.14em] text-zinc-500">
+          <section className="rounded-2xl bg-white/[0.04] p-3.5">
+            <div className="text-[12px] font-medium uppercase tracking-[0.14em] text-zinc-500">
               模型（从全局模型池选用）
             </div>
             <div className="mt-2 grid grid-cols-1 gap-1.5 sm:grid-cols-2">
@@ -1432,30 +1412,30 @@ function BotSettingsDialog({
                     className={
                       "flex items-center gap-2 rounded-lg border px-2.5 py-1.5 text-left transition " +
                       (active
-                        ? "border-cyan-400/30 bg-cyan-400/[0.07]"
+                        ? "border-white/[0.16] bg-white/[0.07]"
                         : "border-white/[0.06] bg-black/20 hover:border-white/[0.14]")
                     }
                   >
-                    <span className="min-w-0 flex-1 truncate font-mono text-[11px] text-zinc-200">
+                    <span className="min-w-0 flex-1 truncate font-mono text-[12px] text-zinc-200">
                       {model}
                     </span>
-                    {active ? <CheckIcon size={13} className="shrink-0 text-cyan-300" /> : null}
+                    {active ? <CheckIcon size={13} className="shrink-0 text-zinc-200" /> : null}
                   </button>
                 );
               })}
               {view && view.models.length === 0 ? (
-                <p className="text-[10px] text-zinc-600">模型池为空，先在全局设置里添加模型。</p>
+                <p className="text-[12px] text-zinc-500">模型池为空，先在全局设置里添加模型。</p>
               ) : null}
             </div>
-            <p className="mt-2 text-[9px] leading-4 text-zinc-600">
+            <p className="mt-2 text-[11px] leading-4 text-zinc-500">
               保存后对该 Bot 的新 Turn 生效；当前 Turn 继续用原模型。
             </p>
           </section>
 
-          <section className="rounded-2xl border border-white/[0.06] bg-white/[0.025] p-3.5">
+          <section className="rounded-2xl bg-white/[0.04] p-3.5">
             <label
               htmlFor="bot-workspace-input"
-              className="text-[10px] font-medium uppercase tracking-[0.14em] text-zinc-500"
+              className="text-[12px] font-medium uppercase tracking-[0.14em] text-zinc-500"
             >
               工作台目录
             </label>
@@ -1463,7 +1443,7 @@ function BotSettingsDialog({
               <div className="relative min-w-0 flex-1">
                 <FolderIcon
                   size={13}
-                  className="pointer-events-none absolute left-3 top-1/2 -translate-y-1/2 text-zinc-600"
+                  className="pointer-events-none absolute left-3 top-1/2 -translate-y-1/2 text-zinc-500"
                 />
                 <input
                   id="bot-workspace-input"
@@ -1477,19 +1457,19 @@ function BotSettingsDialog({
                   }}
                   spellCheck={false}
                   placeholder="/path/to/workspace"
-                  className="h-9 w-full min-w-0 rounded-lg border border-white/[0.08] bg-black/25 pl-9 pr-3 font-mono text-[11px] text-zinc-200 placeholder:text-zinc-600 focus:border-cyan-400/30 focus:outline-none"
+                  className="h-9 w-full min-w-0 rounded-lg border border-white/[0.07] bg-black/25 pl-9 pr-3 font-mono text-[12px] text-zinc-200 placeholder:text-zinc-500 focus:border-white/[0.16] focus:outline-none"
                 />
               </div>
               <button
                 type="button"
                 onClick={() => void patch({ workspace })}
                 disabled={saving || !workspace.trim()}
-                className="h-9 shrink-0 rounded-lg border border-white/10 px-3 text-[11px] text-zinc-300 transition hover:bg-white/[0.06] disabled:cursor-not-allowed disabled:opacity-40"
+                className="h-9 shrink-0 rounded-lg border border-white/10 px-3 text-[12px] text-zinc-300 transition hover:bg-white/[0.06] disabled:cursor-not-allowed disabled:opacity-40"
               >
                 保存
               </button>
             </div>
-            <p className="mt-2 text-[9px] leading-4 text-zinc-600">
+            <p className="mt-2 text-[11px] leading-4 text-zinc-500">
               这个 Bot 管理的目录；多个 Bot 可指向同一目录。只接受已存在的绝对路径，运行中不可切换。
             </p>
           </section>
@@ -1505,12 +1485,12 @@ function BotSettingsDialog({
 
       {tab === "soul" ? (
         <div className="space-y-3">
-          <section className="rounded-2xl border border-white/[0.06] bg-white/[0.025] p-3.5">
+          <section className="rounded-2xl bg-white/[0.04] p-3.5">
             <div className="flex items-center justify-between">
-              <span className="text-[10px] font-medium uppercase tracking-[0.14em] text-zinc-500">
+              <span className="text-[12px] font-medium uppercase tracking-[0.14em] text-zinc-500">
                 人格（SOUL.md）
               </span>
-              <span className="text-[9px] text-zinc-600">Markdown · {soul.length} 字符</span>
+              <span className="text-[11px] text-zinc-500">Markdown · {soul.length} 字符</span>
             </div>
             <textarea
               id="bot-soul-input"
@@ -1519,18 +1499,18 @@ function BotSettingsDialog({
               rows={16}
               spellCheck={false}
               placeholder={"# 名字\n角色与目标…\n\n## 表达\n- 先说结论"}
-              className="thin-scroll mt-2 w-full resize-y rounded-lg border border-white/[0.08] bg-black/25 px-3 py-2.5 font-mono text-[11.5px] leading-6 text-zinc-200 placeholder:text-zinc-600 focus:border-cyan-400/30 focus:outline-none"
+              className="thin-scroll mt-2 w-full resize-y rounded-lg border border-white/[0.07] bg-black/25 px-3 py-2.5 font-mono text-[13px] leading-6 text-zinc-200 placeholder:text-zinc-500 focus:border-white/[0.16] focus:outline-none"
             />
             <div className="mt-3 flex items-center gap-3">
               <button
                 type="button"
                 onClick={() => void patch({ soul })}
                 disabled={saving || !soul.trim()}
-                className="h-9 rounded-lg bg-white px-4 text-[11px] font-medium text-black transition hover:bg-zinc-200 disabled:cursor-not-allowed disabled:opacity-40"
+                className="h-9 rounded-lg bg-white px-4 text-[12px] font-medium text-black transition hover:bg-zinc-200 disabled:cursor-not-allowed disabled:opacity-40"
               >
                 {saving ? "保存中" : "保存人格"}
               </button>
-              <p className="min-w-0 flex-1 text-[9px] leading-4 text-zinc-600">
+              <p className="min-w-0 flex-1 text-[11px] leading-4 text-zinc-500">
                 角色目标、表达方式、工作原则；保存后对新 Turn 生效。
               </p>
             </div>
@@ -1540,25 +1520,25 @@ function BotSettingsDialog({
 
       {tab === "memory" ? (
         <div className="space-y-3">
-          <section className="rounded-2xl border border-white/[0.06] bg-white/[0.025] p-3.5">
+          <section className="rounded-2xl bg-white/[0.04] p-3.5">
             <div className="flex items-center justify-between">
-              <span className="text-[11px] text-zinc-300">记忆提交记录</span>
+              <span className="text-[12px] text-zinc-300">记忆提交记录</span>
               <button
                 type="button"
                 onClick={() => void loadMemory()}
-                className="rounded-lg border border-white/[0.06] px-2 py-1 text-[10px] text-zinc-500 transition hover:bg-white/[0.06] hover:text-zinc-300"
+                className="rounded-lg bg-white/[0.03] px-2 py-1 text-[12px] text-zinc-500 transition hover:bg-white/[0.06] hover:text-zinc-300"
               >
                 刷新
               </button>
             </div>
-            <p className="mt-1 text-[9px] leading-4 text-zinc-600">
+            <p className="mt-1 text-[11px] leading-4 text-zinc-500">
               Bot 在对话中更新 MEMORY.md 后，每个 Turn 结束会自动留下一次提交；点击查看当次差异。
             </p>
             <div className="mt-3 space-y-1">
               {commitsLoading ? (
-                <p className="py-3 text-center text-[10px] text-zinc-600">加载中…</p>
+                <p className="py-3 text-center text-[12px] text-zinc-500">加载中…</p>
               ) : commits.length === 0 ? (
-                <p className="rounded-xl border border-white/[0.06] bg-white/[0.02] px-3 py-6 text-center text-[11px] text-zinc-600">
+                <p className="rounded-xl bg-white/[0.035] px-3 py-6 text-center text-[12px] text-zinc-500">
                   还没有记忆提交
                 </p>
               ) : (
@@ -1576,16 +1556,16 @@ function BotSettingsDialog({
                       }}
                       className={
                         "flex w-full items-center gap-2 rounded-lg px-2 py-1.5 text-left transition hover:bg-white/[0.05] " +
-                        (diff?.hash === commit.hash ? "bg-cyan-400/[0.07]" : "")
+                        (diff?.hash === commit.hash ? "bg-white/[0.07]" : "")
                       }
                     >
-                      <span className="font-mono text-[9px] text-zinc-600">
+                      <span className="font-mono text-[11px] text-zinc-500">
                         {commit.hash.slice(0, 7)}
                       </span>
-                      <span className="min-w-0 flex-1 truncate text-[10.5px] text-zinc-300">
+                      <span className="min-w-0 flex-1 truncate text-[12px] text-zinc-300">
                         {commit.subject}
                       </span>
-                      <span className="shrink-0 text-[9px] text-zinc-600">
+                      <span className="shrink-0 text-[11px] text-zinc-500">
                         {new Date(commit.date).toLocaleString()}
                       </span>
                     </button>
@@ -1594,7 +1574,7 @@ function BotSettingsDialog({
               )}
             </div>
             {diff ? (
-              <pre className="thin-scroll mt-3 max-h-64 overflow-y-auto whitespace-pre-wrap break-words rounded-lg border border-white/[0.06] bg-black/30 px-3 py-2.5 font-mono text-[10px] leading-5 text-zinc-400">
+              <pre className="thin-scroll mt-3 max-h-64 overflow-y-auto whitespace-pre-wrap break-words rounded-lg bg-white/[0.03] bg-black/30 px-3 py-2.5 font-mono text-[12px] leading-5 text-zinc-400">
                 {diff.diff}
               </pre>
             ) : null}
@@ -1603,7 +1583,7 @@ function BotSettingsDialog({
       ) : null}
 
       {error ? (
-        <div className="mt-4 rounded-xl border border-rose-400/15 bg-rose-500/[0.07] px-3 py-2 text-[10px] text-rose-200/90">
+        <div className="mt-4 rounded-xl border border-rose-400/15 bg-rose-500/[0.07] px-3 py-2 text-[12px] text-rose-200/90">
           {error}
         </div>
       ) : null}
@@ -1640,17 +1620,17 @@ function DialogShell({
         role="dialog"
         aria-modal="true"
         aria-label={title}
-        className="relative flex max-h-[88dvh] w-full max-w-2xl flex-col overflow-hidden rounded-3xl border border-white/[0.08] bg-[#0c0e13] shadow-[0_40px_120px_-24px_rgba(0,0,0,0.9)]"
+        className="relative flex max-h-[88dvh] w-full max-w-2xl flex-col overflow-hidden rounded-2xl border border-white/[0.07] bg-[#121214] shadow-[0_40px_120px_-24px_rgba(0,0,0,0.9)]"
       >
         {/* 固定头部：标题 + Tab + 关闭 */}
-        <div className="shrink-0 border-b border-white/[0.06] bg-[#0c0e13]/95 px-5 pb-3 pt-4">
+        <div className="shrink-0 border-b border-white/[0.06] bg-[#121214]/95 px-5 pb-3 pt-4">
           <div className="flex items-start gap-3">
-            <span className="flex h-9 w-9 items-center justify-center rounded-xl border border-white/[0.06] bg-white/[0.03] text-zinc-400">
+            <span className="flex h-9 w-9 items-center justify-center rounded-xl bg-white/[0.03] text-zinc-400">
               <SettingsIcon size={17} />
             </span>
             <div className="min-w-0 flex-1">
-              <h2 className="text-[15px] font-semibold tracking-tight text-zinc-100">{title}</h2>
-              <p className="mt-0.5 text-[10px] text-zinc-500">{subtitle}</p>
+              <h2 className="text-[17px] font-semibold tracking-tight text-zinc-100">{title}</h2>
+              <p className="mt-0.5 text-[12px] text-zinc-500">{subtitle}</p>
             </div>
             <button
               type="button"
@@ -1669,7 +1649,7 @@ function DialogShell({
                   type="button"
                   onClick={() => onTab?.(tab.key)}
                   className={
-                    "rounded-lg px-3 py-1.5 text-[11px] font-medium transition " +
+                    "rounded-lg px-3 py-1.5 text-[12px] font-medium transition " +
                     (activeTab === tab.key
                       ? "bg-white/[0.08] text-zinc-100"
                       : "text-zinc-500 hover:bg-white/[0.04] hover:text-zinc-300")
@@ -1702,14 +1682,14 @@ function InfoTile({
   return (
     <div
       className={
-        "rounded-xl border border-white/[0.06] bg-white/[0.02] px-3 py-2 " +
+        "rounded-xl bg-white/[0.035] px-3 py-2 " +
         (wide ? "col-span-2" : "")
       }
     >
-      <div className="text-[8px] uppercase tracking-[0.12em] text-zinc-600">{label}</div>
+      <div className="text-[10px] uppercase tracking-[0.12em] text-zinc-500">{label}</div>
       <div
         className={
-          "mt-0.5 truncate text-[10.5px] text-zinc-400 " + (mono ? "font-mono" : "")
+          "mt-0.5 truncate text-[12px] text-zinc-400 " + (mono ? "font-mono" : "")
         }
         title={value}
       >
@@ -1742,11 +1722,11 @@ function TurnBlock({
   return (
     <article className="fade-in group flex flex-col gap-5">
       <div className="flex flex-col items-end gap-1">
-        <div className="max-w-[85%] rounded-[20px] rounded-br-[7px] border border-white/[0.07] bg-white/[0.055] px-4 py-2.5 text-[14px] leading-6 text-zinc-100 shadow-[inset_0_1px_0_rgba(255,255,255,0.04)]">
+        <div className="max-w-[85%] rounded-2xl rounded-br-md bg-white/[0.09] px-4 py-2.5 text-[15px] leading-6 text-zinc-50">
           {turn.user.content}
         </div>
         {turn.forwardedTo ? (
-          <span className="rounded-full border border-cyan-400/25 bg-cyan-400/[0.08] px-2 py-0.5 text-[9px] text-cyan-300">
+          <span className="rounded-full border border-white/[0.14] bg-white/[0.08] px-2 py-0.5 text-[11px] text-zinc-200">
             转发给 {forwardedName ?? turn.forwardedTo}
           </span>
         ) : null}
@@ -1757,10 +1737,10 @@ function TurnBlock({
                   <BotAvatar name={replyName} size={28} working={streaming} />
                 </div>
         <div className="min-w-0 flex-1">
-          <div className="mb-1.5 flex min-h-4 items-center gap-1.5 text-[10px] text-zinc-600">
-            <span className="font-medium text-zinc-400">{replyName}</span>
+          <div className="mb-1.5 flex min-h-4 items-center gap-1.5 text-[12px] text-zinc-500">
+            <span className="font-medium text-zinc-200">{replyName}</span>
             {turn.forwardedTo ? (
-              <span className="text-cyan-300/70">· 来自 {replyName}</span>
+              <span className="text-zinc-400">· 来自 {replyName}</span>
             ) : null}
             <span className="text-zinc-700">·</span>
             <span>{formatClock(turn.startedAt)}</span>
@@ -1770,20 +1750,20 @@ function TurnBlock({
           </div>
 
           {assistant?.thinking ? (
-            <details className="think-box mb-3 rounded-xl border border-white/[0.06] bg-white/[0.02]">
-              <summary className="flex cursor-pointer select-none items-center gap-2 px-3 py-2 text-[10px] text-zinc-500 transition hover:text-zinc-300">
-                <SparkleIcon size={11} className="text-violet-300/70" />
+            <details className="think-box mb-3 rounded-xl bg-white/[0.035]">
+              <summary className="flex cursor-pointer select-none items-center gap-2 px-3 py-2 text-[12px] text-zinc-500 transition hover:text-zinc-300">
+                <SparkleIcon size={11} className="text-zinc-500" />
                 <span>思考过程</span>
                 <ChevronDownIcon size={11} className="think-chevron ml-auto" />
               </summary>
-              <pre className="thin-scroll max-h-64 overflow-y-auto whitespace-pre-wrap break-words border-t border-white/[0.05] px-3 py-2.5 font-mono text-[10.5px] leading-5 text-zinc-500">
+              <pre className="thin-scroll max-h-64 overflow-y-auto whitespace-pre-wrap break-words border-t border-white/[0.05] px-3 py-2.5 font-mono text-[12px] leading-5 text-zinc-500">
                 {assistant.thinking}
               </pre>
             </details>
           ) : null}
 
           {assistant?.content ? (
-            <div className="markdown text-[14px] leading-7 text-zinc-200">
+            <div className="markdown text-[15px] leading-[26px] text-zinc-100">
               <ReactMarkdown
                 remarkPlugins={[remarkGfm]}
                 rehypePlugins={[[rehypeHighlight, { detect: false, ignoreMissing: true }]]}
@@ -1797,7 +1777,7 @@ function TurnBlock({
               </ReactMarkdown>
             </div>
           ) : streaming ? (
-            <div className="flex items-center gap-2 py-1 text-[11px] text-zinc-500">
+            <div className="flex items-center gap-2 py-1 text-[12px] text-zinc-500">
               <span className="typing-dots">
                 <i />
                 <i />
@@ -1811,7 +1791,7 @@ function TurnBlock({
             </div>
           ) : null}
 
-          <div className="mt-2.5 flex flex-wrap items-center gap-x-2 gap-y-1 text-[9px] text-zinc-600">
+          <div className="mt-2.5 flex flex-wrap items-center gap-x-2 gap-y-1 text-[11px] text-zinc-500">
             {assistant?.deliveryStatus ? (
               <span className={"delivery-chip " + deliveryClass(assistant.deliveryStatus)}>
                 <span className="h-1 w-1 rounded-full bg-current" />
@@ -1819,22 +1799,15 @@ function TurnBlock({
               </span>
             ) : null}
             {turn.status !== "running" && turn.status !== "done" ? (
-              <span className={failed ? "text-rose-400/80" : "text-zinc-600"}>
+              <span className={failed ? "text-rose-400/80" : "text-zinc-500"}>
                 {failed ? turn.errorCode ?? turn.status : turn.status}
               </span>
             ) : null}
-            {turn.usage ? (
-              <span>
-                {formatTokens(turn.usage.inputTokens)} in / {formatTokens(turn.usage.outputTokens)} out
-              </span>
-            ) : null}
-            {turn.tools.length > 0 ? <span>{turn.tools.length} 次工具调用</span> : null}
-            {turn.endedAt ? <span>{((turn.endedAt - turn.startedAt) / 1000).toFixed(1)}s</span> : null}
             {active && onStop ? (
               <button
                 type="button"
                 onClick={onStop}
-                className="ml-auto rounded-full border border-white/[0.08] px-2 py-0.5 text-[9px] text-zinc-500 transition hover:border-white/20 hover:text-zinc-200"
+                className="ml-auto rounded-full border border-white/[0.07] px-2 py-0.5 text-[11px] text-zinc-500 transition hover:border-white/20 hover:text-zinc-200"
               >
                 停止本轮
               </button>
@@ -1862,7 +1835,7 @@ function CopyButton({ text }: { text: string }) {
           })
           .catch(() => undefined);
       }}
-      className="ml-1 flex h-5 w-5 items-center justify-center rounded text-zinc-600 opacity-60 transition hover:bg-white/[0.05] hover:text-zinc-300 sm:opacity-0 sm:group-hover:opacity-100"
+      className="ml-1 flex h-5 w-5 items-center justify-center rounded text-zinc-500 opacity-60 transition hover:bg-white/[0.05] hover:text-zinc-300 sm:opacity-0 sm:group-hover:opacity-100"
       aria-label="复制回复"
       title="复制回复"
     >
@@ -1900,15 +1873,15 @@ function EmptyState({ bot, onPrompt }: { bot: BotSummary; onPrompt: (text: strin
   ];
   return (
     <div className="flex flex-col items-center px-1 pb-8 pt-8 text-center sm:pt-16">
-      <div className="orb-halo">
-        <div className="flex h-16 w-16 items-center justify-center rounded-3xl text-lg">
+      <div>
+        <div className="flex h-16 w-16 items-center justify-center rounded-2xl">
                   <BotAvatar name={ bot.name } size={ 64 } />
                 </div>
       </div>
-      <h2 className="mt-7 text-[26px] font-semibold leading-tight tracking-[-0.035em] text-zinc-100 sm:text-[30px]">
+      <h2 className="mt-7 text-[20px] font-semibold leading-tight tracking-[-0.035em] text-zinc-100 sm:text-[22px]">
         今天想让 {bot.name} 做什么？
       </h2>
-      <p className="mt-2.5 max-w-md text-[12.5px] leading-6 text-zinc-500">
+      <p className="mt-2.5 max-w-md text-[13px] leading-6 text-zinc-500">
         这是你和 {bot.name} 的持续对话。历史会自动压缩成摘要，不会因为上下文变长而从头开始。
       </p>
 
@@ -1918,23 +1891,19 @@ function EmptyState({ bot, onPrompt }: { bot: BotSummary; onPrompt: (text: strin
             key={item.title}
             type="button"
             onClick={() => onPrompt(item.prompt)}
-            className="group flex items-start gap-3 rounded-2xl border border-white/[0.07] bg-white/[0.025] p-3.5 text-left transition hover:-translate-y-0.5 hover:border-white/[0.16] hover:bg-white/[0.045]"
+            className="group flex items-start gap-3 rounded-2xl bg-white/[0.04] p-3.5 text-left transition hover:bg-white/[0.07]"
           >
-            <span className="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg bg-white/[0.04] text-zinc-500 transition group-hover:text-cyan-300">
+            <span className="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg bg-white/[0.04] text-zinc-500 transition group-hover:text-zinc-200">
               {item.icon}
             </span>
             <span className="min-w-0">
               <span className="block text-[12.5px] font-medium text-zinc-200">{item.title}</span>
-              <span className="mt-0.5 block text-[10.5px] text-zinc-500">{item.desc}</span>
+              <span className="mt-0.5 block text-[12px] text-zinc-500">{item.desc}</span>
             </span>
           </button>
         ))}
       </div>
 
-      <p className="mt-8 flex items-center gap-1.5 text-[10px] text-zinc-600">
-        <LockIcon size={11} />
-        prompt、工具参数与结果会发送给配置的模型供应商
-      </p>
     </div>
   );
 }
@@ -1943,23 +1912,21 @@ function AuthRequired({ onRetry }: { onRetry: () => void }) {
   return (
     <div className="app-shell relative flex min-h-[100dvh] items-center justify-center px-4 py-10 text-zinc-200">
       <div className="w-full max-w-md">
-        <div className="orb-halo mx-auto">
-          <div className="bot-orb flex h-14 w-14 items-center justify-center rounded-2xl text-base font-semibold">
-            hl
-          </div>
+        <div className="mx-auto flex h-14 w-14 items-center justify-center rounded-2xl bg-white/[0.06] text-base font-semibold text-zinc-200">
+          hl
         </div>
-        <div className="mt-7 rounded-3xl border border-white/[0.08] bg-white/[0.03] p-6 shadow-[0_30px_80px_-20px_rgba(0,0,0,0.8)] backdrop-blur-xl">
-          <div className="text-[9px] font-medium uppercase tracking-[0.22em] text-zinc-500">
+        <div className="mt-7 rounded-2xl border border-white/[0.07] bg-white/[0.03] p-6 shadow-[0_30px_80px_-20px_rgba(0,0,0,0.8)] backdrop-blur-xl">
+          <div className="text-[11px] font-medium uppercase tracking-[0.22em] text-zinc-500">
             hl web
           </div>
           <h1 className="mt-2 text-xl font-semibold tracking-tight text-zinc-100">
             需要先完成本机认证
           </h1>
-          <p className="mt-2.5 text-[12px] leading-6 text-zinc-500">
+          <p className="mt-2.5 text-[13px] leading-6 text-zinc-500">
             hl-web 可以执行本机命令，所以默认不开放匿名访问。用终端里打印的 bootstrap
             URL 打开一次即可。
           </p>
-          <ol className="mt-5 space-y-2.5 text-[11px] leading-5 text-zinc-500">
+          <ol className="mt-5 space-y-2.5 text-[12px] leading-5 text-zinc-500">
             <li className="flex gap-2.5">
               <span className="step-badge">1</span>
               在运行 <span className="font-mono text-zinc-300">hl-web</span> 的终端复制完整 URL
@@ -1976,7 +1943,7 @@ function AuthRequired({ onRetry }: { onRetry: () => void }) {
           >
             我已打开，重试
           </button>
-          <p className="mt-3 text-center text-[9px] text-zinc-600">
+          <p className="mt-3 text-center text-[11px] text-zinc-500">
             token 只能用一次，10 分钟内有效
           </p>
         </div>
@@ -1989,10 +1956,10 @@ function BootScreen() {
   return (
     <div className="app-shell flex h-[100dvh] items-center justify-center text-zinc-400">
       <div className="flex flex-col items-center gap-4">
-        <div className="bot-orb flex h-12 w-12 animate-pulse items-center justify-center rounded-2xl text-xs font-semibold">
+        <div className="flex h-12 w-12 animate-pulse items-center justify-center rounded-2xl bg-white/[0.04] text-xs font-semibold text-zinc-300">
           hl
         </div>
-        <p className="text-[10px] tracking-[0.18em] text-zinc-600">正在连接 hl host…</p>
+        <p className="text-[12px] tracking-[0.18em] text-zinc-500">正在连接 hl host…</p>
       </div>
     </div>
   );
@@ -2120,10 +2087,10 @@ function formatRelativeTime(value: string): string {
 }
 
 function runtimeDot(runtime: string): string {
-  if (runtime === "running") return "bg-cyan-400";
+  if (runtime === "running") return "animate-pulse bg-emerald-400";
   if (runtime === "waiting_input") return "bg-amber-400";
   if (runtime === "error") return "bg-rose-400";
-  return "bg-emerald-400";
+  return "bg-zinc-600";
 }
 
 function statusLabel(runtime: string): string {
@@ -2134,10 +2101,10 @@ function statusLabel(runtime: string): string {
 }
 
 function statusPillClass(runtime: string): string {
-  if (runtime === "running") return "border-cyan-400/20 bg-cyan-400/[0.08] text-cyan-300";
+  if (runtime === "running") return "border-white/[0.07] bg-white/[0.08] text-zinc-200";
   if (runtime === "waiting_input") return "border-amber-400/20 bg-amber-400/[0.08] text-amber-300";
   if (runtime === "error") return "border-rose-400/20 bg-rose-400/[0.08] text-rose-300";
-  return "border-white/[0.08] bg-white/[0.03] text-zinc-500";
+  return "border-white/[0.07] bg-white/[0.03] text-zinc-500";
 }
 
 function connectionDot(connection: Connection): string {
@@ -2154,7 +2121,7 @@ function connectionLabel(connection: Connection): string {
 
 function deliveryLabel(status: string): string {
   if (status === "streaming") return "流式中";
-  if (status === "provisional") return "provisional";
+  if (status === "provisional") return "暂定";
   if (status === "pending") return "待送达";
   if (status === "delivered") return "已送达";
   if (status === "retrying") return "重试送达";
@@ -2168,5 +2135,5 @@ function deliveryClass(status: string): string {
   }
   if (status === "failed") return "border-rose-400/15 bg-rose-400/[0.06] text-rose-300/90";
   if (status === "retrying") return "border-amber-400/15 bg-amber-400/[0.06] text-amber-300/90";
-  return "border-white/[0.08] bg-white/[0.03] text-zinc-500";
+  return "border-white/[0.07] bg-white/[0.03] text-zinc-500";
 }
