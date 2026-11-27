@@ -2,6 +2,7 @@
 
 > 状态：Phase 0 设计稿。实现栈未定，本文与语言无关。
 > 相关：[ORGANIZATION.md](ORGANIZATION.md)（组织与通信）、[BLUEPRINT.md](BLUEPRINT.md)（工程蓝图）、[DOMAIN.md](DOMAIN.md)（实体与时间语义）、[INTERFACES.md](INTERFACES.md)（契约）、[MCP.md](MCP.md)（MCP 客户端）。
+> **目标形态**：多智能体按 [MULTI_AGENT.md](MULTI_AGENT.md)（单一主助手 + 专助手，专助手不直接面向用户、不互发消息）；长期记忆按 [LONG_TERM_MEMORY.md](LONG_TERM_MEMORY.md)（四层记忆 + 完整历史底座）。与本文冲突处以这两份目标方案为准。
 
 ## 1. 定位
 

@@ -3,6 +3,7 @@
 > 状态：**W1 已实现（Web 纵切，Bot 中心）**。优先级：**Web → 桌面**；手机先用响应式 Web/PWA；原生 App 暂缓（D48 / D49）。实现状态见 §17。
 > 界面基线：**Bot 常驻，只有一个持续对话线程，没有会话列表**；交流日志完整落盘，上下文自动压缩保持简洁。导航以 Bots / Spaces / Work 组织。参考 [GROK_BOT.md](GROK_BOT.md) 与 [BOTS.md](BOTS.md)。
 > 关联：[ARCHITECTURE.md](ARCHITECTURE.md) §11、[INTERFACES.md](INTERFACES.md) §16、[DECISIONS.md](DECISIONS.md) D47–D53 / Q8。
+> **目标形态**：[MULTI_AGENT.md](MULTI_AGENT.md) 规定用户只面对单一主助手；现有 Bot 列表后续收敛为管理视图，专助手不提供用户直接对话入口。
 
 ## 0. 本次修订摘要
 
@@ -253,7 +254,9 @@ apps/
 | GET | `/api/bots/:id/settings` | Bot 专属设置视图（右键 Bot 卡片）：name、workspace、model（从池中选）、models、步数/工具上限 |
 | PATCH | `/api/bots/:id/settings` | `{ name?, workspace?, model? }`；name ≤40 字符；workspace 非法 422、该 Bot Turn 运行中 409；model 必须在全局池中；切换 workspace 后重建 runtime |
 | GET | `/api/bots/:id/conversation` | `{ conversation, activeTurn, lastSeq, epoch }`：唯一持续对话线程的完整快照 |
-| POST | `/api/bots/:id/turns` | `{ input, clientTurnId }`，202 + `{ turnId }`；Bot 忙返回 409 `TURN_BUSY`；全局并发满 429；重复 id 且 Turn running/done 返回原 turnId；interrupted/aborted 返回 409 `TURN_INTERRUPTED` + `retryable: true`；error 返回 409 `TURN_FAILED`，`retryable` 取原始 error 事件的值 |
+| POST | `/api/bots/:id/turns` | `{ input, clientTurnId, attachments? }`，202 + `{ turnId }`；附件为上传接口返回的 `AttachmentView[]`（路径必须位于该 Bot workspace 的 `.hl/uploads/` 下），Host 会把路径清单拼进模型输入；Bot 忙返回 409 `TURN_BUSY`；全局并发满 429；重复 id 且 Turn running/done 返回原 turnId；interrupted/aborted 返回 409 `TURN_INTERRUPTED` + `retryable: true`；error 返回 409 `TURN_FAILED`，`retryable` 取原始 error 事件的值 |
+| POST | `/api/bots/:id/uploads?name=<文件名>` | 原始二进制上传（Content-Type 即文件类型），单文件 ≤50 MB；落到 workspace 的 `.hl/uploads/<日期>/`，返回 `{ id, name, mime, size, path }` |
+| GET | `/api/bots/:id/uploads?path=<相对路径>` | 读取已上传附件（仅 `.hl/uploads/` 下 host 生成的文件名，用于聊天里回看图片/文件） |
 | POST | `/api/bots/:id/cancel` | 取消当前 Turn |
 | GET | `/api/bots/:id/tools/:callId` | 按需返回完整工具输出（text/plain，受认证与大小上限保护） |
 | GET | `/api/bots/:id/events?after=<seq>` | SSE 实时事件；带 after 时从环形缓冲补发 |

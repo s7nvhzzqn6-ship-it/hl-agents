@@ -38,6 +38,7 @@ inbox / scheduled_at / due_at / reminder 分开建模。
 - **代价**：协调开销、延迟、token 成本上升，因此必须配套治理硬上限（D10）。
 - **取代**：早期"单 agent 优先"的设想。
 - **扩展**：单一主 Bot 假设由 D36 扩展为多主 Bot 联邦；树内规则不变。
+- **默认形态修订**：D53 将产品默认收敛为单一主助手 + 专助手，多主联邦保留为内部/高级能力。
 
 ### D6 · 本地优先、单用户
 
@@ -246,6 +247,7 @@ core 定义 ApprovalPort / ContextSource / EventSink，harness 实现；tui 定�
 - **原因**：个人助手会按域拆分（工作 / 生活 / 研究），单主会成为瓶颈；多主可以独立演进与独立预算。
 - **代价**：通信治理、信任边界、共享资源竞争都比单根树复杂。
 - **扩展**：D5 的单根假设；树内委派规则继续适用。
+- **默认形态修订**：D53 将多主联邦降为内部/高级能力，默认产品只保留一个对用户开口的主助手。
 
 ### D37 · 通信图默认拒绝
 
@@ -379,6 +381,28 @@ Web 与桌面 UI 以 Bots 为主入口：Bot 常驻，Session 属于 Bot，Turn 
 - **代价**：W1 需要默认 main Bot 身份；W2a 依赖 BotRegistry；W4 依赖 WorkItem / Mailbox / SharedSpace / Approval。
 - **影响**：Session 带 `bot_id`；API 增加 bot-scoped 资源；W1 只跑默认 main Bot，但 IA 不再按单会话设计。
 
+### D53 · 目标形态收敛为单一主助手 + 专助手
+
+个人助手默认只设一个对用户开口的主助手；专助手按领域分工，主助手用完整简报把一件工作交给恰好一名专助手，专助手只向主助手回报。专助手不直接面向用户，不互相发消息。多 main Bot 联邦保留为内部/高级能力，不作为默认产品形态。
+
+- **原因**：自由群聊与多主直连会带来通信打乒、角色塌陷、责任分散；主从结构能保证一条可检验的交付链。
+- **与旧决策的关系**：修正 D5、D36 的默认产品形态，不删除多 main 的内部能力；D41 的运行时同构继续成立。
+- **影响**：`@` 提及与 `bot_delegate` 逐步迁移为 TaskBrief / TaskResult；UI 只在主助手开口；专助手配置 `mayContactUser=false`、`mayContactSpecialists=false`。详见 [MULTI_AGENT.md](MULTI_AGENT.md)。
+
+### D54 · 长期记忆采用四层记忆 + 完整历史底座
+
+长期记忆分为工作窗口、会话状态、按键事实、情景时间线四层，另加一层只追加的完整历史。按键事实按稳定 key 撤销，旧条归档可审计；情景事件带时间戳与证据；Writer 在线只写会话状态，提升、去重与冲突消解放到离线整合。
+
+- **原因**：单一递归摘要会衰减远处信息；旧事实若仍被召回，会污染纠正后的答案；时间推理与拒答需要结构化事实与原文检索。
+- **影响**：`MEMORY.md` 从唯一事实源降为人类可读投影；`conversation.json` / `log.jsonl` 补齐检索能力；新增 FactRecord / EpisodeRecord / SessionState 存储。详见 [LONG_TERM_MEMORY.md](LONG_TERM_MEMORY.md)。
+
+### D55 · 主从任务使用 TaskBrief / TaskResult 契约
+
+主助手派活必须带 `TaskBrief`（goal、acceptance、materials、constraints、doNot、memoryScope 等），专助手回报必须带 `TaskResult`（status、summary、deliverables、caveats、factsToRemember、userDecisionsNeeded 等）。缺少必填字段不得派发；`caveats` 与 `userDecisionsNeeded` 在转告用户时必须保留。
+
+- **原因**：自然语言群聊容易丢约束、扣留保留意见、提前结束；结构化交接能降低串话与幻觉。
+- **影响**：`@` 提及与 `bot_delegate` 的字符串载荷迁移为结构化任务记录；任务状态对外统一为 `TaskStatus`，内部可映射现有 WorkItem 状态机。
+
 ## 待定
 
 > Q1、Q2 已定，见 D22、D23、D24。以下为剩余问题。
@@ -393,7 +417,7 @@ Web 与桌面 UI 以 Bots 为主入口：Bot 常驻，Session 属于 Bot，Turn 
 
 ### Q5 · 向量检索方案
 
-本地嵌入模型 vs 云 API vs 纯 FTS 起步。倾向 P4 再定，先 FTS。
+本地嵌入模型 vs 云 API vs 纯 FTS 起步。目标方案已定顺序：先 FTS / 关键词 + 时间过滤，再评估向量混合；第一步不依赖向量。见 [LONG_TERM_MEMORY.md](LONG_TERM_MEMORY.md)。
 
 ### Q6 · 主 Bot 的规划方式
 
@@ -401,7 +425,7 @@ Web 与桌面 UI 以 Bots 为主入口：Bot 常驻，Session 属于 Bot，Turn 
 
 ### Q7 · 常设角色规模
 
-v1 控制在 5 个常设角色以内；超过多少角色后需要引入组长（depth 2）？需要真实使用数据。
+v1 控制在 5 个常设角色以内；目标方案建议先从 2–3 名专助手起，路由稳定后再扩展。超过多少角色后需要引入组长（depth 2）仍需真实使用数据。见 [MULTI_AGENT.md](MULTI_AGENT.md)。
 
 ### Q8 · 是否需要 Web UI
 

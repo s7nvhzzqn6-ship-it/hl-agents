@@ -2,6 +2,7 @@
 
 > 推进方式：**每条纵切都能跑、能演示、能回滚**，不做"只完成一半的层"。
 > 能力地图见 [ROADMAP.md](ROADMAP.md)；本文是实际施工顺序。
+> 多智能体与长期记忆的目标方案分别见 [MULTI_AGENT.md](MULTI_AGENT.md) 与 [LONG_TERM_MEMORY.md](LONG_TERM_MEMORY.md)；M4 / M5 的验收以目标方案为准。
 
 ## 原则
 

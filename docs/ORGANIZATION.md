@@ -1,6 +1,8 @@
 # 智能体组织
 
 > 本文定义多个主 Bot 与子 Bot 如何分工、如何通信、如何治理；多主联邦的完整规则见 [BOTS.md](BOTS.md)。架构背景见 [ARCHITECTURE.md](ARCHITECTURE.md)。
+>
+> **目标形态**：见 [MULTI_AGENT.md](MULTI_AGENT.md)。本文的多主联邦与自由 `bot_delegate` 是当前实现；后续收敛为单一主助手 + 专助手，角色目录仍适用，但专助手不得直接面向用户或互发消息。
 
 ## 1. 为什么是组织
 

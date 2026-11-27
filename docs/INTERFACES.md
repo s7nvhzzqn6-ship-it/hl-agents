@@ -495,6 +495,8 @@ interface JobStore {
 
 ## 12. Memory
 
+> 目标模型见 [LONG_TERM_MEMORY.md](LONG_TERM_MEMORY.md)：`MemoryStore` 保留为检索门面，内部拆成 SessionState / Fact / Episode / History 四类存储。`remember` 改为带证据的 `FactProposal` 审核，`revise` 按同一 key 撤销旧条而不是直接覆盖；完整历史只追加，`MEMORY.md` 降为人类可读投影。
+
 ~~~ts
 interface MemoryStore {
   remember(entry: NewMemoryEntry): Promise<string>
