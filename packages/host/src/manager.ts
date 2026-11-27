@@ -33,6 +33,7 @@ import {
 import { extractFactProposals, hasRememberCue } from "./fact-extractor.ts";
 import { EpisodeStore } from "./episodes.ts";
 import { createHistorySearchTool } from "./history-tool.ts";
+import { ConsolidationStore, type ConsolidationItem } from "./consolidation.ts";
 import { CHECKPOINT_RATIOS, updateSessionState } from "./session-writer.ts";
 import { BotRegistry, DEFAULT_BOT_ID, type BotDefinition } from "./bots.ts";
 import { MemoryStore } from "./memory.ts";
@@ -93,6 +94,7 @@ interface ManagerOptions {
   sessionState: SessionStateStore;
   facts: FactStore;
   episodes: EpisodeStore;
+  consolidation: ConsolidationStore;
   epoch: string;
   logger?: (event: Record<string, unknown>) => void;
 }
@@ -112,6 +114,10 @@ interface ConversationState {
   saveChain: Promise<void>;
   sessionState: SessionState | null;
   facts: FactRecord[];
+  consolidationTimer: NodeJS.Timeout | null;
+  consolidation: Promise<void> | null;
+  consolidationController: AbortController | null;
+  consolidationPending: boolean;
 }
 
 export class BotManager {
@@ -126,6 +132,7 @@ export class BotManager {
   private readonly sessionState: SessionStateStore;
   private readonly facts: FactStore;
   private readonly episodes: EpisodeStore;
+  private readonly consolidation: ConsolidationStore;
   private readonly epoch: string;
   private readonly logger?: (event: Record<string, unknown>) => void;
   private readonly states = new Map<string, ConversationState>();
@@ -165,6 +172,7 @@ export class BotManager {
     this.sessionState = options.sessionState;
     this.facts = options.facts;
     this.episodes = options.episodes;
+    this.consolidation = options.consolidation;
     this.epoch = options.epoch;
     this.logger = options.logger;
     this.models = [
@@ -208,6 +216,9 @@ export class BotManager {
     const bots = await this.registry.list();
     for (const bot of bots) {
       await this.ensureState(bot.id);
+    }
+    for (const state of this.states.values()) {
+      this.scheduleConsolidation(state);
     }
     await this.recomputeUnread();
   }
@@ -347,77 +358,187 @@ export class BotManager {
     this.memoryCache.set(botId, await this.registry.readMemory(botId));
   }
 
-  /** 每轮完成落一条情景事件，带发生时间与证据；重复写入按证据去重 */
-  private async recordEpisode(state: ConversationState, turn: TurnView): Promise<void> {
+  /** 在线只落队列：回合事件 +（用户明确记住时）事实提取请求 */
+  private async enqueueConsolidation(state: ConversationState, turn: TurnView): Promise<void> {
     if (turn.forwardedTo) return;
     const text = turn.user.content?.trim();
     if (!text) return;
+    const botId = state.record.botId;
+    const occurredAt = new Date(turn.user.createdAt).toISOString();
     try {
-      await this.episodes.append(state.record.botId, {
-        topic: state.sessionState?.currentTopic ?? "",
-        body: text,
-        occurredAt: new Date(turn.user.createdAt).toISOString(),
-        evidenceIds: [turn.user.id],
+      await this.consolidation.enqueue(botId, {
+        type: "turn",
+        payload: {
+          userContent: text,
+          userMessageId: turn.user.id,
+          occurredAt,
+          topic: state.sessionState?.currentTopic ?? "",
+        },
       });
+      if (hasRememberCue(text)) {
+        await this.consolidation.enqueue(botId, {
+          type: "remember",
+          payload: { userText: text, userMessageId: turn.user.id, observedAt: occurredAt },
+        });
+      }
     } catch (error) {
       this.logger?.({
-        event: "web.episode.error",
-        botId: state.record.botId,
+        event: "web.consolidation.enqueue_error",
+        botId,
         error: error instanceof Error ? error.message : String(error),
       });
     }
   }
 
+  /** 空闲时触发整合；有回合在跑时留到下一次 */
+  private scheduleConsolidation(state: ConversationState): void {
+    if (state.consolidation) {
+      state.consolidationPending = true;
+      return;
+    }
+    if (state.consolidationTimer) return;
+    state.consolidationTimer = setTimeout(() => {
+      state.consolidationTimer = null;
+      void this.consolidate(state.record.botId);
+    }, 250);
+    state.consolidationTimer.unref?.();
+  }
+
+  /** 新回合开始：让出资源给主对话，未处理条目留给下次空闲 */
+  private preemptConsolidation(state: ConversationState): void {
+    state.consolidationController?.abort();
+    if (state.consolidationTimer) {
+      clearTimeout(state.consolidationTimer);
+      state.consolidationTimer = null;
+    }
+  }
+
   /**
-   * 用户明确要求记住时，提取为带证据的按键事实。
-   * 只有 user_explicit 进入长期库；助手自述、推测与一次闲聊都不会提升。
+   * 离线整合：提升事实、落情景事件、按同键撤销。
+   * 只处理已完成回合；处理完的条目出队，失败条目丢弃并记录，避免毒条目循环。
    */
-  private async captureFacts(state: ConversationState, turn: TurnView): Promise<void> {
-    if (turn.forwardedTo) return;
-    const text = turn.user.content ?? "";
-    if (!hasRememberCue(text)) return;
+  private async consolidate(botId: string): Promise<void> {
+    const state = this.states.get(botId);
+    if (!state || state.consolidation) return;
+    if (state.record.turns.some((turn) => turn.status === "running")) {
+      this.scheduleConsolidation(state);
+      return;
+    }
+    const items = await this.consolidation.list(botId);
+    if (items.length === 0) return;
 
-    const entry = this.modelEntry(state.profile.model);
-    try {
-      const active = await this.facts.active(state.record.botId);
-      const proposals = await extractFactProposals(
-        this.providerFor(entry),
-        entry.model,
-        { userText: text, activeFacts: active },
-        AbortSignal.timeout(30_000),
-      );
-      if (proposals.length === 0) return;
-
-      const observedAt = new Date(turn.user.createdAt).toISOString();
-      let changed = false;
-      for (const proposal of proposals) {
-        const result = await this.facts.record(state.record.botId, {
-          ...proposal,
-          source: "user_explicit",
-          evidenceIds: [turn.user.id],
-          observedAt,
-        });
-        if (!result.created) continue;
-        changed = true;
-        this.logger?.({
-          event: "web.fact.promoted",
-          botId: state.record.botId,
-          key: result.fact.key,
-          superseded: result.superseded.length,
-        });
+    const controller = new AbortController();
+    state.consolidationController = controller;
+    const task = (async () => {
+      const done: string[] = [];
+      let factsChanged = false;
+      for (const item of items) {
+        if (controller.signal.aborted) break;
+        try {
+          if (item.type === "remember") {
+            factsChanged =
+              (await this.applyRememberItem(state, item, controller.signal)) || factsChanged;
+          } else {
+            await this.applyTurnItem(state, item);
+          }
+          done.push(item.id);
+        } catch (error) {
+          if (controller.signal.aborted) break;
+          this.logger?.({
+            event: "web.consolidation.item_error",
+            botId,
+            itemId: item.id,
+            error: error instanceof Error ? error.message : String(error),
+          });
+          done.push(item.id);
+        }
       }
-      if (changed) {
-        state.facts = await this.facts.active(state.record.botId);
+      if (done.length) await this.consolidation.remove(botId, done);
+      if (factsChanged) {
+        state.facts = await this.facts.active(botId);
         state.runtime.setPersistentFacts(formatFactsForPrompt(state.facts));
         await this.syncMemoryProjection(state);
       }
-    } catch (error) {
+      this.logger?.({ event: "web.consolidation.done", botId, processed: done.length });
+    })()
+      .catch((error) => {
+        this.logger?.({
+          event: "web.consolidation.error",
+          botId,
+          error: error instanceof Error ? error.message : String(error),
+        });
+      })
+      .finally(() => {
+        state.consolidation = null;
+        state.consolidationController = null;
+        if (state.consolidationPending) {
+          state.consolidationPending = false;
+          this.scheduleConsolidation(state);
+        }
+      });
+    state.consolidation = task;
+    await task;
+  }
+
+  private async applyTurnItem(state: ConversationState, item: ConsolidationItem): Promise<void> {
+    const payload = item.payload as {
+      userContent?: unknown;
+      userMessageId?: unknown;
+      occurredAt?: unknown;
+      topic?: unknown;
+    };
+    if (typeof payload.userContent !== "string" || !payload.userContent.trim()) return;
+    if (typeof payload.userMessageId !== "string" || typeof payload.occurredAt !== "string") {
+      return;
+    }
+    await this.episodes.append(state.record.botId, {
+      topic: typeof payload.topic === "string" ? payload.topic : "",
+      body: payload.userContent,
+      occurredAt: payload.occurredAt,
+      evidenceIds: [payload.userMessageId],
+    });
+  }
+
+  private async applyRememberItem(
+    state: ConversationState,
+    item: ConsolidationItem,
+    signal: AbortSignal,
+  ): Promise<boolean> {
+    const payload = item.payload as {
+      userText?: unknown;
+      userMessageId?: unknown;
+      observedAt?: unknown;
+    };
+    if (typeof payload.userText !== "string" || !payload.userText.trim()) return false;
+    if (typeof payload.userMessageId !== "string") return false;
+    if (typeof payload.observedAt !== "string") return false;
+
+    const entry = this.modelEntry(state.profile.model);
+    const active = await this.facts.active(state.record.botId);
+    const proposals = await extractFactProposals(
+      this.providerFor(entry),
+      entry.model,
+      { userText: payload.userText, activeFacts: active },
+      signal,
+    );
+    let changed = false;
+    for (const proposal of proposals) {
+      const result = await this.facts.record(state.record.botId, {
+        ...proposal,
+        source: "user_explicit",
+        evidenceIds: [payload.userMessageId],
+        observedAt: payload.observedAt,
+      });
+      if (!result.created) continue;
+      changed = true;
       this.logger?.({
-        event: "web.fact.error",
+        event: "web.fact.promoted",
         botId: state.record.botId,
-        error: error instanceof Error ? error.message : String(error),
+        key: result.fact.key,
+        superseded: result.superseded.length,
       });
     }
+    return changed;
   }
 
   /** 把生效事实投影到 MEMORY.md 的宿主块；块外的手写笔记原样保留 */
@@ -777,6 +898,10 @@ export class BotManager {
       saveChain: Promise.resolve(),
       sessionState,
       facts,
+      consolidationTimer: null,
+      consolidation: null,
+      consolidationController: null,
+      consolidationPending: false,
     };
     this.states.set(botId, state);
     return state;
@@ -1346,6 +1471,7 @@ export class BotManager {
     if (this.countRunningTurns() >= MAX_RUNNING_TURNS) {
       throw new HttpError(429, "RATE_LIMITED", "global turn concurrency limit reached", false, 5);
     }
+    this.preemptConsolidation(target);
     await this.maybeCheckpoint(target);
     await this.maybeCompact(target);
 
@@ -1680,6 +1806,7 @@ export class BotManager {
       throw new HttpError(429, "RATE_LIMITED", "global turn concurrency limit reached", false, 5);
     }
 
+    this.preemptConsolidation(state);
     await this.maybeCheckpoint(state);
     await this.maybeCompact(state);
 
@@ -1816,12 +1943,20 @@ export class BotManager {
       .filter((run): run is Promise<void> => run !== null);
     for (const state of states) {
       state.activeController?.abort();
+      state.consolidationController?.abort();
       if (state.saveTimer) {
         clearTimeout(state.saveTimer);
         state.saveTimer = null;
       }
+      if (state.consolidationTimer) {
+        clearTimeout(state.consolidationTimer);
+        state.consolidationTimer = null;
+      }
     }
-    await Promise.all(runs.map((run) => run.catch(() => undefined)));
+    const consolidations = states
+      .map((state) => state.consolidation)
+      .filter((task): task is Promise<void> => task !== null);
+    await Promise.all([...runs, ...consolidations].map((task) => task.catch(() => undefined)));
     for (const state of states) {
       await state.saveChain.catch(() => undefined);
     }
@@ -2026,10 +2161,8 @@ export class BotManager {
             state.record.usage.outputTokens += usage.outputTokens;
           }
           state.record.messages = state.runtime.snapshotMessages();
-          // 显式“记住”在本轮结束时立即带证据提升；完成前保持 running，
-          // 避免 UI 先看到 done 后紧接着开下一轮，与事实写入竞争。
-          await this.recordEpisode(state, turn);
-          await this.captureFacts(state, turn);
+          // 在线只落待整合队列；提升事实与情景写入交给空闲 Worker
+          await this.enqueueConsolidation(state, turn);
           turn.status = "done";
           turn.endedAt = Date.now();
           turn.usage = usage;
@@ -2038,6 +2171,7 @@ export class BotManager {
           state.record.clientTurns[turn.clientTurnId] = { turnId: turn.id, status: "done" };
           state.activeTurnId = null;
           await this.saveNow(state);
+          this.scheduleConsolidation(state);
           await this.appendTurnEnd(state, turn);
           await this.appendInboxTurnEnd(state, turn);
           await this.completeForward(turn);

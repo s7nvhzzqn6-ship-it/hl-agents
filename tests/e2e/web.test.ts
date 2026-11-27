@@ -86,6 +86,23 @@ async function waitForTurns(
   throw new Error("turn did not finish");
 }
 
+async function waitForFile(
+  file: string,
+  label: string,
+  predicate: (text: string) => boolean,
+): Promise<string> {
+  for (let attempt = 0; attempt < 150; attempt += 1) {
+    try {
+      const text = await readFile(file, "utf8");
+      if (predicate(text)) return text;
+    } catch {
+      // not written yet
+    }
+    await new Promise((resolve) => setTimeout(resolve, 20));
+  }
+  throw new Error(label + " was not written");
+}
+
 async function collectUntilTurnEnd(url: string, cookie: string): Promise<ServerEvent[]> {
   const controller = new AbortController();
   const response = await fetch(url, {
@@ -1587,8 +1604,6 @@ test("web: explicit remember writes evidenced facts and revokes the same key", a
       assert.equal(response.status, 202);
       await waitForTurns(server, headers, index + 1);
     }
-    assert.equal(provider.factCalls, 2);
-
     const snap = await conversation(server, headers);
     const file = path.join(
       dataDir,
@@ -1598,7 +1613,9 @@ test("web: explicit remember writes evidenced facts and revokes the same key", a
       "structured",
       "facts.jsonl",
     );
-    const lines = (await readFile(file, "utf8"))
+    const raw = await waitForFile(file, "facts", (text) => text.includes("产品经理"));
+    assert.equal(provider.factCalls, 2);
+    const lines = raw
       .trim()
       .split("\n")
       .map((line) => JSON.parse(line) as {
@@ -1650,6 +1667,11 @@ test("web: ordinary chat does not create long-term facts (C5)", async () => {
     });
     assert.equal(response.status, 202);
     await waitForTurns(server, headers, 1);
+    await waitForFile(
+      path.join(dataDir, "bots-registry", "main", "memory", "structured", "episodes.jsonl"),
+      "episode",
+      (text) => text.includes("今天天气不错"),
+    );
     assert.equal(provider.factCalls, 0);
     await assert.rejects(
       readFile(path.join(dataDir, "bots-registry", "main", "memory", "structured", "facts.jsonl"), "utf8"),
@@ -1666,6 +1688,15 @@ test("web: facts survive restart, revoke old values and project to MEMORY.md (C2
   const workspace = await mkdtemp(path.join(os.tmpdir(), "hl-web-fact-restart-"));
   const dataDir = path.join(workspace, "web");
   const memoryPath = path.join(dataDir, "bots-registry", "main", "memory", "MEMORY.md");
+  const factsPath = path.join(dataDir, "bots-registry", "main", "memory", "structured", "facts.jsonl");
+  const pendingPath = path.join(
+    dataDir,
+    "bots-registry",
+    "main",
+    "memory",
+    "structured",
+    "pending.jsonl",
+  );
   let server: RunningWebServer | null = null;
   try {
     const first = new RememberProvider();
@@ -1681,6 +1712,8 @@ test("web: facts survive restart, revoke old values and project to MEMORY.md (C2
     });
     assert.equal(response.status, 202);
     await waitForTurns(server, headers, 1);
+    await waitForFile(factsPath, "fact", (text) => text.includes("做产品"));
+    await waitForFile(pendingPath, "queue drained", (text) => text.trim() === "");
     await server.close();
     server = null;
 
@@ -1711,6 +1744,8 @@ test("web: facts survive restart, revoke old values and project to MEMORY.md (C2
     });
     assert.equal(response.status, 202);
     await waitForTurns(server, headers, 3);
+    await waitForFile(factsPath, "fact", (text) => text.includes("产品经理"));
+    await waitForFile(pendingPath, "queue drained", (text) => text.trim() === "");
     assert.equal(second.factCalls, 1);
 
     response = await fetch(server.url + BOT + "/turns", {
@@ -1925,6 +1960,54 @@ test("web: compares facts across a restart using the episode timeline (C6/C8)", 
     await waitForTurns(server, headers, 6);
     const later = await conversation(server, headers);
     assert.equal(later.turns[5]?.assistant?.content, "先做方案");
+  } finally {
+    await server?.close().catch(() => undefined);
+    await rm(workspace, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 });
+  }
+});
+
+
+test("web: pending consolidation survives a restart", async () => {
+  const workspace = await mkdtemp(path.join(os.tmpdir(), "hl-web-pending-"));
+  const dataDir = path.join(workspace, "web");
+  const factsPath = path.join(dataDir, "bots-registry", "main", "memory", "structured", "facts.jsonl");
+  const pendingPath = path.join(
+    dataDir,
+    "bots-registry",
+    "main",
+    "memory",
+    "structured",
+    "pending.jsonl",
+  );
+  let server: RunningWebServer | null = null;
+  try {
+    server = await start(workspace, dataDir, new RememberProvider());
+    let cookie = await authCookie(server);
+    let headers = { "Content-Type": "application/json", Cookie: cookie };
+    await conversation(server, headers);
+
+    const response = await fetch(server.url + BOT + "/turns", {
+      method: "POST",
+      headers,
+      body: JSON.stringify({ input: "记住：我现在做产品", clientTurnId: "ct-pending-1" }),
+    });
+    assert.equal(response.status, 202);
+    await waitForTurns(server, headers, 1);
+
+    // 空闲整合有 250ms 延迟，关闭前应还在队列里
+    const queued = await readFile(pendingPath, "utf8");
+    assert.ok(queued.trim().split("\n").length >= 2);
+    await server.close();
+    server = null;
+
+    const second = new RememberProvider();
+    server = await start(workspace, dataDir, second);
+    cookie = await authCookie(server);
+    headers = { "Content-Type": "application/json", Cookie: cookie };
+    await conversation(server, headers);
+
+    await waitForFile(factsPath, "fact", (text) => text.includes("做产品"));
+    await waitForFile(pendingPath, "queue drained", (text) => text.trim() === "");
   } finally {
     await server?.close().catch(() => undefined);
     await rm(workspace, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 });
