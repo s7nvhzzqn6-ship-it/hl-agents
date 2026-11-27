@@ -6,7 +6,7 @@
 - 适用对象：多话题、可跨会话的个人助手
 - 非目标：无限模型窗口；编程 Agent 的任务树记忆；前期不做全局知识图谱
 - 日期：2026-11-27，Asia/Shanghai
-- 状态：前三步已落地并回归 C1–C8；第三步包含情景时间线、`history_search` 历史检索与拒答规则；跨会话重复提升与离线整合留到第四步
+- 状态：四步均已落地并回归 C1–C8；事实提升、情景落盘与同键撤销已移到空闲离线 Worker；自动「重复提及提升」仍关闭，检查点比例与注入预算待接真实评测调参
 - 相关文档：[MULTI_AGENT.md](MULTI_AGENT.md)（谁可以读写记忆）、[INTERFACES.md](INTERFACES.md)（Memory 接口）、[WEB_UI.md](WEB_UI.md)（Web 持久化）
 
 > 本文是长期记忆的权威目标方案。`ARCHITECTURE.md`、`INTERFACES.md`、`ROADMAP.md` 中与本文冲突的旧描述以本文为准；实现按文末「分阶段落地」推进。
@@ -36,10 +36,10 @@
 | --- | --- | --- |
 | 工作窗口 | `AgentRuntime.messages` + `ConversationRecord.messages`，`packages/host/src/compact.ts` 做滚动摘要；`session-writer.ts` 在 20%/45%/70% 预算处写会话状态 | 物理窗口按预算组装，重建时注入结构化状态与近期原话 |
 | 会话状态 | `packages/host/src/session-state.ts` 与 `~/.hl/bots/<id>/memory/structured/session-state.json`；检查点由 Writer 更新，重建时注入 system prompt | `SessionState`：当前事务、约定、纠正、下一步 |
-| 按键事实 | `packages/host/src/facts.ts` 与 `~/.hl/bots/<id>/memory/structured/facts.jsonl`；仅显式「记住」提升，同键撤销并保留审计 | 带 key、有效期、证据与撤销状态的 `FactRecord` |
-| 情景时间线 | `packages/host/src/episodes.ts` 与 `~/.hl/bots/<id>/memory/structured/episodes.jsonl`；每轮完成写入带 `occurredAt` 的事件 | 带 `occurredAt` 与证据的 `EpisodeRecord` |
+| 按键事实 | `packages/host/src/facts.ts` 与 `~/.hl/bots/<id>/memory/structured/facts.jsonl`；显式「记住」先落 `pending.jsonl`，由离线 Worker 提升并同键撤销 | 带 key、有效期、证据与撤销状态的 `FactRecord` |
+| 情景时间线 | `packages/host/src/episodes.ts` 与 `episodes.jsonl`；回合事件先入队，由离线 Worker 落盘 | 带 `occurredAt` 与证据的 `EpisodeRecord` |
 | 完整历史底座 | `~/.hl/web/bots/<id>/conversation.json` + `log.jsonl`（`ConversationStore.readLog`），工具输出另存 `tool-output/` | 原话只追加、不改写，供检索与审计；不每轮灌进提示 |
-| Writer / 离线整合 | `session-writer.ts` 在线写会话状态；`fact-extractor.ts` 在显式「记住」轮次提取事实；压缩仍由同一 provider 生成摘要 | Writer 在线写会话状态；提升、去重、按键撤销放离线 |
+| Writer / 离线整合 | `session-writer.ts` 在线写会话状态；`consolidation.ts` + `manager.ts` 的 Worker 空闲处理 `pending.jsonl`（提取事实、落情景、同键撤销、投影）；压缩仍由同一 provider 生成摘要 | Writer 在线写会话状态；提升、去重、按键撤销放离线 |
 
 落地约束：
 
@@ -296,11 +296,11 @@ sequenceDiagram
 1. **第一步：工作窗口、会话状态与重建**（已落地）  
    验收 C1。先证明同一条对话能跨多个物理窗口接上。实现：`SessionState` + `SessionStateStore`、检查点 Writer（20%/45%/70%）、重建与每次请求注入；C1 已加入 `tests/e2e/web.test.ts`。
 2. **第二步：按键事实与撤销**（已落地）  
-   验收 C2、C3、C5。实现：`facts.jsonl`、显式「记住」提取、证据指针、同键撤销、生效事实注入与 `MEMORY.md` 投影；C2/C3/C5 已加入 `tests/e2e/web.test.ts`。跨会话重复提升留到第四步离线整合。
+   验收 C2、C3、C5。实现：`facts.jsonl`、显式「记住」提取、证据指针、同键撤销、生效事实注入与 `MEMORY.md` 投影；C2/C3/C5 已加入 `tests/e2e/web.test.ts`。跨会话重复提升未启用，避免无评测支撑的猜测写入；显式「记住」的离线提升见第四步。
 3. **第三步：情景时间线、历史检索与拒答**（已落地）  
    验收 C4、C6、C7、C8。实现：`EpisodeRecord` + `episodes.jsonl`、`history_search` 工具（时间 + 关键词，情景与完整历史合并去重）、系统提示中的检索与拒答规则；C4/C6/C7/C8 已加入测试。
-4. **第四步：离线整合与运行时对照**  
-   把提升和冲突处理从在线 Writer 拆出，对照本仓库的 `ConversationStore`、`compact.ts` 与 `AgentRuntime` 装配路径，再按评测调检查点和注入预算。
+4. **第四步：离线整合与运行时对照**（已落地）  
+   验收 C1–C8 全量回归。实现：`pending.jsonl` 持久队列、空闲 250ms 触发、启动补偿、回合开始抢占；在线回合只入队，事实提取/情景落盘/同键撤销由 Worker 完成，处理完的条目才出队。检查点比例与注入预算仍用默认值，真实模型上的 LongMemEval / LoCoMo 调参尚未进行；自动「重复提及提升」保持关闭，避免无评测支撑的猜测写入。
 
 不要四层一起铺开，也不要整份 fork MiMo Code，更不要一开始就上全局知识图谱。先把第一步做通，再往下加。
 
@@ -321,8 +321,8 @@ sequenceDiagram
 | 检查点与重建 | `packages/host/src/compact.ts`、`manager.ts` 的 `maybeCompact` | 用结构化 `SessionState` 补充或替代单一摘要；压到 20%/45%/70% 时提前写状态 |
 | 注入组装与预算 | `packages/harness/src/app/index.ts` 的 `createHarness` system prompt、`manager.ts` 的 `memoryPrompt`、`AgentRuntime.requestMessages` | 按注入顺序组装新窗口，给当轮取回留余量；结构化记忆与近期原话分开注入 |
 | 按键事实与情景时间线 | 按键事实在 `packages/host/src/facts.ts` 与 `facts.jsonl`；情景时间线在 `episodes.ts` 与 `episodes.jsonl`；检索在 `history.ts` / `history-tool.ts` | 不要复用 `MEMORY.md` 的自由文本字段；同一 key 才撤销，旧条归档 |
-| Writer | 新增 host 侧组件，复用当前 `Provider` | 在线只写 `SessionState`，不与主对话抢同一次调用；写入必须带证据 |
-| 离线整合 | host 的后台任务/调度器 | 提升、去重、冲突消解异步执行；不要放进当前回合 |
+| Writer | `packages/host/src/session-writer.ts`，复用当前 `Provider` | 在线只写 `SessionState`，不与主对话抢同一次调用；写入必须带证据 |
+| 离线整合 | `packages/host/src/consolidation.ts`（`pending.jsonl`）+ `manager.ts` 的 `consolidate` / `scheduleConsolidation` | 提升、去重、冲突消解异步执行；不要放进当前回合 |
 | 记忆投影 | `packages/host/src/facts.ts` 的 `applyFactProjection`、`packages/host/src/memory.ts`、`~/.hl/bots/<id>/memory/MEMORY.md` | 只维护标记块，块外手写笔记保留；不再是唯一事实源 |
 
 ## 风险与开放问题
