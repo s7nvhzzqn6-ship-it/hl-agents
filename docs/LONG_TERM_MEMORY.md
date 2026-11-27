@@ -6,7 +6,7 @@
 - 适用对象：多话题、可跨会话的个人助手
 - 非目标：无限模型窗口；编程 Agent 的任务树记忆；前期不做全局知识图谱
 - 日期：2026-11-27，Asia/Shanghai
-- 状态：第一步（工作窗口 / 会话状态 / 重建）已落地并回归 C1；预算与阈值仍待评测调参；第二步（按键事实与撤销）未开始
+- 状态：第一步（工作窗口 / 会话状态 / 重建）已落地并回归 C1；第二步已完成「显式记住 + 证据指针 + 同键撤销 + 事实注入」，回归 C2/C3/C5；跨会话重复提升与离线整合留到第四步
 - 相关文档：[MULTI_AGENT.md](MULTI_AGENT.md)（谁可以读写记忆）、[INTERFACES.md](INTERFACES.md)（Memory 接口）、[WEB_UI.md](WEB_UI.md)（Web 持久化）
 
 > 本文是长期记忆的权威目标方案。`ARCHITECTURE.md`、`INTERFACES.md`、`ROADMAP.md` 中与本文冲突的旧描述以本文为准；实现按文末「分阶段落地」推进。
@@ -36,10 +36,10 @@
 | --- | --- | --- |
 | 工作窗口 | `AgentRuntime.messages` + `ConversationRecord.messages`，`packages/host/src/compact.ts` 做滚动摘要；`session-writer.ts` 在 20%/45%/70% 预算处写会话状态 | 物理窗口按预算组装，重建时注入结构化状态与近期原话 |
 | 会话状态 | `packages/host/src/session-state.ts` 与 `~/.hl/bots/<id>/memory/structured/session-state.json`；检查点由 Writer 更新，重建时注入 system prompt | `SessionState`：当前事务、约定、纠正、下一步 |
-| 按键事实 | 无；`MEMORY.md` 是自由文本，由 `packages/host/src/memory.ts` 做 git commit | 带 key、有效期、证据与撤销状态的 `FactRecord` |
+| 按键事实 | `packages/host/src/facts.ts` 与 `~/.hl/bots/<id>/memory/structured/facts.jsonl`；仅显式「记住」提升，同键撤销并保留审计 | 带 key、有效期、证据与撤销状态的 `FactRecord` |
 | 情景时间线 | 无；`TurnView.startedAt` 只是 UI 时间，不是可检索事件 | 带 `occurredAt` 与证据的 `EpisodeRecord` |
 | 完整历史底座 | `~/.hl/web/bots/<id>/conversation.json` + `log.jsonl`，工具输出另存 `tool-output/` | 原话只追加、不改写，供检索与审计；不每轮灌进提示 |
-| Writer / 离线整合 | 无；`maybeCompact` 直接让同一 provider 生成摘要 | Writer 在线写会话状态；提升、去重、按键撤销放离线 |
+| Writer / 离线整合 | `session-writer.ts` 在线写会话状态；`fact-extractor.ts` 在显式「记住」轮次提取事实；压缩仍由同一 provider 生成摘要 | Writer 在线写会话状态；提升、去重、按键撤销放离线 |
 
 落地约束：
 
@@ -198,6 +198,14 @@ type HistoryEvent = {
 | `validFrom` / `validTo` | 该状态的有效期 | 撤销时给旧条写上 `validTo` |
 | `source` | 记忆来源 | `inferred` 默认不进长期库；助手自述不自动提升 |
 
+### key 命名与提升规则
+
+- key 为 2–4 段小写点分，每段 `[a-z][a-z0-9_]*`，总长 ≤ 80；中文内容放 `body`，不进 key。
+- 第一段限定命名空间：`user`（本人画像/偏好/规则）、`contact`（重要关系）、`project`（长期项目）、`tool`（工具偏好）。示例：`user.job`、`user.preferred_language`、`contact.sister.relation`、`project.hl.status`、`tool.editor`。
+- 只有同一 key 才撤销旧条；key 只能由用户明确「记住」或明确纠正产生，禁止从正文猜 key。
+- `volatility`：身份、关系、语言、时区用 `persistent`；工作、城市、状态、可变偏好用 `evolving`。
+- 当前只提升 `source=user_explicit`；跨会话重复出现的 `repeated` 提升与离线去重留到第四步。
+
 ## 运行时流程
 
 一段被检查点打过点、并以重建收尾的回合序列，称为一个 cycle。单个 cycle 受物理窗口限制，逻辑会话是 cycle 的链，没有数量上限。检查点 Writer 只负责将当前事务写进会话状态；较重的提升和冲突处理留给离线整合，避免和用户对话抢同一次调用。
@@ -285,8 +293,8 @@ sequenceDiagram
 
 1. **第一步：工作窗口、会话状态与重建**（已落地）  
    验收 C1。先证明同一条对话能跨多个物理窗口接上。实现：`SessionState` + `SessionStateStore`、检查点 Writer（20%/45%/70%）、重建与每次请求注入；C1 已加入 `tests/e2e/web.test.ts`。
-2. **第二步：按键事实与撤销**  
-   验收 C2、C3、C5。先做明确记住、证据指针和同一 key 撤销，再做跨会话提升。
+2. **第二步：按键事实与撤销**（已落地）  
+   验收 C2、C3、C5。实现：`facts.jsonl`、显式「记住」提取、证据指针、同键撤销、生效事实注入与 `MEMORY.md` 投影；C2/C3/C5 已加入 `tests/e2e/web.test.ts`。跨会话重复提升留到第四步离线整合。
 3. **第三步：情景时间线、历史检索与拒答**  
    验收 C4、C6、C7、C8。检索先用时间加关键词，并在找不到时明确拒答。
 4. **第四步：离线整合与运行时对照**  
@@ -310,10 +318,10 @@ sequenceDiagram
 | 完整历史 | `packages/host/src/store.ts`（`ConversationStore`、`log.jsonl`、`tool-output/`） | 补检索索引与原文回查，不只保留当前窗口；历史不随摘要删除 |
 | 检查点与重建 | `packages/host/src/compact.ts`、`manager.ts` 的 `maybeCompact` | 用结构化 `SessionState` 补充或替代单一摘要；压到 20%/45%/70% 时提前写状态 |
 | 注入组装与预算 | `packages/harness/src/app/index.ts` 的 `createHarness` system prompt、`manager.ts` 的 `memoryPrompt`、`AgentRuntime.requestMessages` | 按注入顺序组装新窗口，给当轮取回留余量；结构化记忆与近期原话分开注入 |
-| 按键事实与情景时间线 | 新增存储；建议落在 `~/.hl/bots/<id>/memory/structured/` | 不要复用 `MEMORY.md` 的自由文本字段；同一 key 才撤销，旧条归档 |
+| 按键事实与情景时间线 | 按键事实已落在 `packages/host/src/facts.ts` 与 `~/.hl/bots/<id>/memory/structured/facts.jsonl`；情景时间线未开始 | 不要复用 `MEMORY.md` 的自由文本字段；同一 key 才撤销，旧条归档 |
 | Writer | 新增 host 侧组件，复用当前 `Provider` | 在线只写 `SessionState`，不与主对话抢同一次调用；写入必须带证据 |
 | 离线整合 | host 的后台任务/调度器 | 提升、去重、冲突消解异步执行；不要放进当前回合 |
-| 记忆投影 | `packages/host/src/memory.ts`、`~/.hl/bots/<id>/memory/MEMORY.md` | 作为人类可读投影与手写笔记，不再是唯一事实源 |
+| 记忆投影 | `packages/host/src/facts.ts` 的 `applyFactProjection`、`packages/host/src/memory.ts`、`~/.hl/bots/<id>/memory/MEMORY.md` | 只维护标记块，块外手写笔记保留；不再是唯一事实源 |
 
 ## 风险与开放问题
 
