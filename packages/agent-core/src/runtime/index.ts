@@ -56,6 +56,8 @@ export class AgentRuntime {
   private contextSummary = "";
   /** 结构化会话状态（当前事务/约定/下一步）；由宿主写入，只注入请求不改历史 */
   private contextState = "";
+  /** 生效的长期按键事实（persistent 优先）；由宿主写入，只注入请求不改历史 */
+  private contextFacts = "";
 
   constructor(options: RuntimeOptions) {
     this.provider = options.provider;
@@ -77,6 +79,7 @@ export class AgentRuntime {
     this.messages = [{ role: "system", content: this.systemPrompt }];
     this.contextSummary = "";
     this.contextState = "";
+    this.contextFacts = "";
   }
 
   setModel(model: string): void {
@@ -92,6 +95,11 @@ export class AgentRuntime {
   /** 结构化会话状态，拼进当前 system prompt；重建窗口后仍然生效 */
   setSessionState(state: string | undefined): void {
     this.contextState = state?.trim() ?? "";
+  }
+
+  /** 生效的长期事实，拼进当前 system prompt；已撤销的事实不得传入 */
+  setPersistentFacts(facts: string | undefined): void {
+    this.contextFacts = facts?.trim() ?? "";
   }
 
   getMessages(): readonly Message[] {
@@ -238,9 +246,12 @@ export class AgentRuntime {
   }
 
   private requestMessages(): Message[] {
-    if (!this.contextSummary && !this.contextState) return this.messages;
+    if (!this.contextSummary && !this.contextState && !this.contextFacts) return this.messages;
     const [system, ...rest] = this.messages;
     const sections: string[] = [];
+    if (this.contextFacts) {
+      sections.push(this.contextFacts);
+    }
     if (this.contextState) {
       sections.push("Current session state (structured):\n" + this.contextState);
     }

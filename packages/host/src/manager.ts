@@ -24,7 +24,12 @@ import type {
 } from "@hl/protocol";
 import { messagesChars, planCompaction, summarizeHistory } from "./compact.ts";
 import { SessionStateStore, formatSessionState, type SessionState } from "./session-state.ts";
-import { FactStore, type FactRecord } from "./facts.ts";
+import {
+  FactStore,
+  applyFactProjection,
+  formatFactsForPrompt,
+  type FactRecord,
+} from "./facts.ts";
 import { extractFactProposals, hasRememberCue } from "./fact-extractor.ts";
 import { CHECKPOINT_RATIOS, updateSessionState } from "./session-writer.ts";
 import { BotRegistry, DEFAULT_BOT_ID, type BotDefinition } from "./bots.ts";
@@ -274,6 +279,7 @@ export class BotManager {
       state.runtime.setSessionState(
         state.sessionState ? formatSessionState(state.sessionState) : undefined,
       );
+      state.runtime.setPersistentFacts(formatFactsForPrompt(state.facts));
     }
   }
 
@@ -373,7 +379,11 @@ export class BotManager {
           superseded: result.superseded.length,
         });
       }
-      if (changed) state.facts = await this.facts.active(state.record.botId);
+      if (changed) {
+        state.facts = await this.facts.active(state.record.botId);
+        state.runtime.setPersistentFacts(formatFactsForPrompt(state.facts));
+        await this.syncMemoryProjection(state);
+      }
     } catch (error) {
       this.logger?.({
         event: "web.fact.error",
@@ -381,6 +391,16 @@ export class BotManager {
         error: error instanceof Error ? error.message : String(error),
       });
     }
+  }
+
+  /** 把生效事实投影到 MEMORY.md 的宿主块；块外的手写笔记原样保留 */
+  private async syncMemoryProjection(state: ConversationState): Promise<void> {
+    const botId = state.record.botId;
+    const current = await this.registry.readMemory(botId);
+    const next = applyFactProjection(current, state.facts);
+    if (next === current) return;
+    await this.registry.writeMemory(botId, next);
+    this.memoryCache.set(botId, next);
   }
 
   /** Bot 间协作工具：把任务委派给另一个 Bot 并等待回复 */
@@ -713,6 +733,7 @@ export class BotManager {
     runtime.restoreMessages(record.messages);
     runtime.setContextSummary(record.summary);
     runtime.setSessionState(sessionState ? formatSessionState(sessionState) : undefined);
+    runtime.setPersistentFacts(formatFactsForPrompt(facts));
     const state: ConversationState = {
       record,
       profile,
@@ -1197,6 +1218,7 @@ export class BotManager {
       state.runtime.setSessionState(
         state.sessionState ? formatSessionState(state.sessionState) : undefined,
       );
+      state.runtime.setPersistentFacts(formatFactsForPrompt(state.facts));
     }
     await state.botSettings.save(profile);
 
@@ -1855,6 +1877,7 @@ export class BotManager {
       state.runtime.setSessionState(
         state.sessionState ? formatSessionState(state.sessionState) : undefined,
       );
+      state.runtime.setPersistentFacts(formatFactsForPrompt(state.facts));
       await this.saveNow(state);
       this.logger?.({
         event: "web.conversation.compacted",
@@ -1969,21 +1992,22 @@ export class BotManager {
         if (event.type === "done") {
           terminal = true;
           const usage = event.usage;
-          turn.status = "done";
-          turn.endedAt = Date.now();
-          turn.usage = usage;
           if (turn.assistant) turn.assistant.deliveryStatus = "delivered";
           if (usage) {
             state.record.usage.inputTokens += usage.inputTokens;
             state.record.usage.outputTokens += usage.outputTokens;
           }
           state.record.messages = state.runtime.snapshotMessages();
+          // 显式“记住”在本轮结束时立即带证据提升；完成前保持 running，
+          // 避免 UI 先看到 done 后紧接着开下一轮，与事实写入竞争。
+          await this.captureFacts(state, turn);
+          turn.status = "done";
+          turn.endedAt = Date.now();
+          turn.usage = usage;
           state.record.status = "idle";
           state.record.updatedAt = new Date().toISOString();
           state.record.clientTurns[turn.clientTurnId] = { turnId: turn.id, status: "done" };
           state.activeTurnId = null;
-          // 显式“记住”在本轮结束时立即带证据提升；无提示词时只做一次正则判断
-          await this.captureFacts(state, turn);
           await this.saveNow(state);
           await this.appendTurnEnd(state, turn);
           await this.appendInboxTurnEnd(state, turn);

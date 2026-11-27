@@ -16,6 +16,8 @@ export interface HarnessOptions {
   memory?: { content: string; path: string };
   /** 结构化会话状态投影（当前事务/约定/下一步）；每次请求随 system prompt 注入 */
   sessionState?: string;
+  /** 生效的长期按键事实投影；每次请求随 system prompt 注入 */
+  facts?: string;
   /** 宿主层注入的额外工具（如 web 的管理工具） */
   extraTools?: import("@hl/agent-core").Tool[];
   /** 仅注册这些工具名；undefined 表示全部 */
@@ -93,6 +95,7 @@ export function createHarness(options: HarnessOptions): Harness {
     logger: options.logger,
   });
   runtime.setSessionState(options.sessionState);
+  runtime.setPersistentFacts(options.facts);
 
   return { runtime, registry, systemPrompt: systemPrompt.join("\n") };
 }

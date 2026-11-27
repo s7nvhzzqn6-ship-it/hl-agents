@@ -1534,6 +1534,7 @@ test("web: rebuilt window keeps the current commitment (C1)", async () => {
 class RememberProvider implements Provider {
   readonly id = "remember";
   factCalls = 0;
+  systems: string[] = [];
 
   async *complete(request: CompletionRequest): AsyncIterable<ProviderEvent> {
     const system = request.messages[0]?.content ?? "";
@@ -1553,6 +1554,7 @@ class RememberProvider implements Provider {
       yield { type: "done", stopReason: "end" };
       return;
     }
+    this.systems.push(system);
     yield { type: "text", delta: "好的" };
     yield { type: "done", stopReason: "end" };
   }
@@ -1649,6 +1651,78 @@ test("web: ordinary chat does not create long-term facts (C5)", async () => {
       readFile(path.join(dataDir, "bots-registry", "main", "memory", "structured", "facts.jsonl"), "utf8"),
       /ENOENT/,
     );
+  } finally {
+    await server?.close().catch(() => undefined);
+    await rm(workspace, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 });
+  }
+});
+
+
+test("web: facts survive restart, revoke old values and project to MEMORY.md (C2/C3)", async () => {
+  const workspace = await mkdtemp(path.join(os.tmpdir(), "hl-web-fact-restart-"));
+  const dataDir = path.join(workspace, "web");
+  const memoryPath = path.join(dataDir, "bots-registry", "main", "memory", "MEMORY.md");
+  let server: RunningWebServer | null = null;
+  try {
+    const first = new RememberProvider();
+    server = await start(workspace, dataDir, first);
+    let cookie = await authCookie(server);
+    let headers = { "Content-Type": "application/json", Cookie: cookie };
+    await conversation(server, headers);
+
+    let response = await fetch(server.url + BOT + "/turns", {
+      method: "POST",
+      headers,
+      body: JSON.stringify({ input: "记住：我现在做产品", clientTurnId: "ct-fact-r1" }),
+    });
+    assert.equal(response.status, 202);
+    await waitForTurns(server, headers, 1);
+    await server.close();
+    server = null;
+
+    // 手写笔记必须保留，投影只维护标记块
+    await writeFile(memoryPath, "# 核心记忆\n\n手写笔记：周五复盘。\n", "utf8");
+
+    const second = new RememberProvider();
+    server = await start(workspace, dataDir, second);
+    cookie = await authCookie(server);
+    headers = { "Content-Type": "application/json", Cookie: cookie };
+    await conversation(server, headers);
+
+    // 新进程：生效事实要随 system prompt 注入
+    response = await fetch(server.url + BOT + "/turns", {
+      method: "POST",
+      headers,
+      body: JSON.stringify({ input: "我现在做什么工作", clientTurnId: "ct-fact-r2" }),
+    });
+    assert.equal(response.status, 202);
+    await waitForTurns(server, headers, 2);
+    assert.match(second.systems[0] ?? "", /\[user\.job\] 做产品/);
+
+    // 同键纠正：旧条撤销，新条生效
+    response = await fetch(server.url + BOT + "/turns", {
+      method: "POST",
+      headers,
+      body: JSON.stringify({ input: "记住：我升职做产品经理了", clientTurnId: "ct-fact-r3" }),
+    });
+    assert.equal(response.status, 202);
+    await waitForTurns(server, headers, 3);
+    assert.equal(second.factCalls, 1);
+
+    response = await fetch(server.url + BOT + "/turns", {
+      method: "POST",
+      headers,
+      body: JSON.stringify({ input: "我现在做什么工作", clientTurnId: "ct-fact-r4" }),
+    });
+    assert.equal(response.status, 202);
+    await waitForTurns(server, headers, 4);
+    assert.match(second.systems[2] ?? "", /\[user\.job\] 产品经理/);
+    assert.doesNotMatch(second.systems[2] ?? "", /做产品/);
+
+    const memory = await readFile(memoryPath, "utf8");
+    assert.match(memory, /手写笔记：周五复盘。/);
+    assert.match(memory, /\`user\.job\` 产品经理/);
+    assert.doesNotMatch(memory, /做产品/);
   } finally {
     await server?.close().catch(() => undefined);
     await rm(workspace, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 });

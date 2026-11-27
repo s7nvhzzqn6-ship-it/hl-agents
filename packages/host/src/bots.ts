@@ -111,6 +111,13 @@ export class BotRegistry {
     return path.join(this.botDir(id), "memory");
   }
 
+  /** 写回 MEMORY.md（宿主维护事实投影时使用；手写内容由投影函数保留） */
+  async writeMemory(id: string, content: string): Promise<void> {
+    assertSafeId(id);
+    await mkdir(this.memoryDir(id), { recursive: true, mode: 0o700 });
+    await writeFile(path.join(this.memoryDir(id), "MEMORY.md"), content, { mode: 0o600 });
+  }
+
   async readMemory(id: string): Promise<string> {
     try {
       return await readFile(path.join(this.memoryDir(id), "MEMORY.md"), "utf8");
