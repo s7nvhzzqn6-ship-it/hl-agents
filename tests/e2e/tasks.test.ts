@@ -3,9 +3,11 @@ import assert from "node:assert/strict";
 import { mkdir, mkdtemp, readFile, readdir, rm, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
+import { fileURLToPath } from "node:url";
 import type { CompletionRequest, Provider, ProviderEvent } from "@hl/ai";
 import { FactStore, startWebServer } from "@hl/host";
 import type { RunningWebServer } from "@hl/host";
+import type { McpServerConfig } from "@hl/harness";
 import type { TaskView } from "@hl/protocol";
 
 function config(workspace: string) {
@@ -25,10 +27,13 @@ async function start(
   workspace: string,
   dataDir: string,
   provider: Provider,
-  options: { allowBash?: boolean } = {},
+  options: { allowBash?: boolean; mcpServers?: McpServerConfig[] } = {},
 ): Promise<RunningWebServer> {
   return await startWebServer({
-    config: config(workspace),
+    config: {
+      ...config(workspace),
+      ...(options.mcpServers ? { mcp: { servers: options.mcpServers } } : {}),
+    },
     provider,
     allowBash: options.allowBash ?? false,
     dataDir,
@@ -1345,6 +1350,96 @@ test("vault refs: HTTP tool denies a credential owned by a specialist", async ()
     assert.equal(httpTool?.state, "error");
     assert.equal(httpTool?.errorCode, "VAULT_FORBIDDEN");
     assert.doesNotMatch(httpTool?.preview ?? "", /s3cr3t-token/);
+  } finally {
+    await server?.close().catch(() => undefined);
+    await rm(workspace, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 });
+  }
+});
+
+test("mcp: main bot calls an MCP tool with vault refs", async () => {
+  const workspace = await mkdtemp(path.join(os.tmpdir(), "hl-task-ws-"));
+  const dataDir = path.join(workspace, "web");
+  const botsDir = path.join(dataDir, "bots-registry");
+  const fixture = path.join(
+    path.dirname(fileURLToPath(import.meta.url)),
+    "..",
+    "fixtures",
+    "mcp-echo-server.mjs",
+  );
+  let server: RunningWebServer | null = null;
+  let vaultRef = "";
+  try {
+    await seedBots(botsDir);
+    const provider = new TaskProvider(
+      [
+        () => [
+          {
+            type: "tool_call",
+            call: {
+              id: "call_mcp_echo",
+              name: "mcp.echo.echo",
+              arguments: JSON.stringify({
+                text: "hi",
+                vaultRefs: [{ ref: vaultRef, arg: "apiKey" }],
+              }),
+            },
+          },
+          { type: "done", stopReason: "tool_use" },
+        ],
+        () => [
+          { type: "text", delta: "MCP 调用完成。" },
+          { type: "done", stopReason: "end" },
+        ],
+      ],
+      [],
+    );
+    server = await start(workspace, dataDir, provider, {
+      mcpServers: [
+        {
+          name: "echo",
+          command: process.execPath,
+          args: [fixture],
+          timeoutMs: 5_000,
+        },
+      ],
+    });
+    const cookie = await authCookie(server);
+    const headers = { "Content-Type": "application/json", Cookie: cookie };
+
+    const created = await fetch(server.url + "/api/vault", {
+      method: "POST",
+      headers,
+      body: JSON.stringify({ label: "Echo 凭证", secret: "s3cr3t-token" }),
+    });
+    assert.equal(created.status, 201);
+    vaultRef = ((await created.json()) as { ref: string }).ref;
+
+    const settings = (await (
+      await fetch(server.url + "/api/bots/main/settings", { headers })
+    ).json()) as { availableTools: Array<{ name: string }> };
+    assert.ok(settings.availableTools.some((tool) => tool.name === "mcp.echo.echo"));
+
+    assert.equal((await startTurn(server, headers, "调用 echo 工具", "ct-mcp-1")).status, 202);
+    await waitForMainTurn(server, headers, 1);
+
+    const main = (await (
+      await fetch(server.url + "/api/bots/main/conversation", { headers })
+    ).json()) as {
+      turns: Array<{
+        tools: Array<{ name: string; state: string; preview?: string }>;
+      }>;
+    };
+    const mcpTool = main.turns[0]?.tools.find((tool) => tool.name === "mcp.echo.echo");
+    assert.equal(mcpTool?.state, "done");
+    assert.match(mcpTool?.preview ?? "", /\[REDACTED\]/);
+    assert.match(mcpTool?.preview ?? "", /"text":"hi"/);
+    assert.doesNotMatch(mcpTool?.preview ?? "", /s3cr3t-token/);
+
+    const mainLog = await readFile(
+      path.join(dataDir, "bots", "main", "conversation.json"),
+      "utf8",
+    );
+    assert.equal(mainLog.includes("s3cr3t-token"), false);
   } finally {
     await server?.close().catch(() => undefined);
     await rm(workspace, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 });

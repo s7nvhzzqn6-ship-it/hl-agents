@@ -1,6 +1,8 @@
 export { loadConfig, ConfigError } from "./config/index.ts";
 export type { AppConfig } from "./config/index.ts";
 export { createHarness, ensureWorkspace } from "./app/index.ts";
+export { McpManager } from "./mcp/index.ts";
+export type { McpServerConfig, McpToolInfo, McpVaultRef } from "./mcp/index.ts";
 export type { Harness, HarnessOptions } from "./app/index.ts";
 export {
   createBashTool,

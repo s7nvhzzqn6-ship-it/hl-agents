@@ -43,6 +43,15 @@ mcp:
 - 冲突：server 名重复直接拒绝启动；同一 server 内工具重名按后注册覆盖并告警。
 - **只有一套名字**：配置、日志、审计、模型看到的都是内部名，不存在第二套导出名。
 
+## 4.1 vaultRefs：凭证注入到工具参数
+
+- MCP 工具的 inputSchema 会附加一个可选的 `vaultRefs` 属性：
+  `[{ ref: "vault://<id>", arg: "credentials.token", prefix?: "Bearer " }]`。
+- 宿主在执行边界解析引用，按 `arg` 的点分路径把 secret 写进工具参数；server 收到的参数里没有 `vaultRefs`。
+- 权限与 bash/http 相同：凭证 `ownerBotId` 必须匹配当前 Bot；专助手还要求 ref 出现在当前任务 materials 中。
+- 工具返回结果对 secret 及其 URL 编码/Base64 变体做 `[REDACTED]`；审计只记录 bot、ref、arg、purpose 与 taskId。
+- `arg` 路径最多 4 层，禁止 `__proto__` 等原型键；路径不存在时会创建中间对象。
+
 ## 5. 调用与结果
 
 - 结果 content 块转成 ToolResult.content；超大结果先截断并标注 truncated。

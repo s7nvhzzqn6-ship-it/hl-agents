@@ -4,6 +4,17 @@ import os from "node:os";
 import path from "node:path";
 import { parse } from "yaml";
 
+export interface McpServerConfig {
+  name: string;
+  command: string;
+  args: string[];
+  env?: Record<string, string>;
+  cwd?: string;
+  timeoutMs?: number;
+  allowTools?: string[];
+  denyTools?: string[];
+}
+
 export interface AppConfig {
   apiKey: string;
   baseUrl: string;
@@ -16,6 +27,8 @@ export interface AppConfig {
   temperature?: number;
   maxOutputTokens?: number;
   timeoutMs?: number;
+  /** MCP client 配置；未配置时不连接任何 server */
+  mcp?: { servers: McpServerConfig[] };
 }
 
 export class ConfigError extends Error {
@@ -117,6 +130,8 @@ export async function loadConfig(options: LoadOptions = {}): Promise<AppConfig> 
     stringValue(defaultModel?.name) ??
     "deepseek-v4-flash";
 
+  const mcpConfig = parseMcp(raw.mcp);
+
   return {
     apiKey,
     baseUrl:
@@ -134,7 +149,55 @@ export async function loadConfig(options: LoadOptions = {}): Promise<AppConfig> 
       numberValue(provider?.max_tokens) ??
       numberValue(provider?.max_output_tokens),
     timeoutMs: numberValue(provider?.timeout_ms),
+    ...(mcpConfig ? { mcp: mcpConfig } : {}),
   };
+}
+
+function parseMcp(value: unknown): { servers: McpServerConfig[] } | undefined {
+  if (value === undefined || value === null) return undefined;
+  if (!isRecord(value)) throw new ConfigError("mcp must be a mapping");
+  const rawServers = value.servers;
+  if (rawServers === undefined || rawServers === null) return undefined;
+  if (!isRecord(rawServers)) throw new ConfigError("mcp.servers must be a mapping");
+  const servers: McpServerConfig[] = [];
+  for (const [name, entry] of Object.entries(rawServers)) {
+    if (!/^[a-z0-9][a-z0-9_-]{0,31}$/i.test(name)) {
+      throw new ConfigError("invalid mcp server name: " + name);
+    }
+    if (!isRecord(entry)) throw new ConfigError("mcp server must be a mapping: " + name);
+    if (stringValue(entry.transport) && stringValue(entry.transport) !== "stdio") {
+      throw new ConfigError("unsupported mcp transport for " + name + ": " + entry.transport);
+    }
+    const command = stringValue(entry.command);
+    if (!command) throw new ConfigError("mcp server command is required: " + name);
+    const args = Array.isArray(entry.args)
+      ? entry.args.filter((item): item is string => typeof item === "string")
+      : [];
+    const env = isRecord(entry.env)
+      ? Object.fromEntries(
+          Object.entries(entry.env).filter(
+            (pair): pair is [string, string] => typeof pair[1] === "string",
+          ),
+        )
+      : undefined;
+    const allowTools = Array.isArray(entry.allow_tools)
+      ? entry.allow_tools.filter((item): item is string => typeof item === "string")
+      : undefined;
+    const denyTools = Array.isArray(entry.deny_tools)
+      ? entry.deny_tools.filter((item): item is string => typeof item === "string")
+      : undefined;
+    servers.push({
+      name,
+      command,
+      args,
+      ...(env ? { env } : {}),
+      ...(stringValue(entry.cwd) ? { cwd: stringValue(entry.cwd)! } : {}),
+      ...(numberValue(entry.timeout_ms) ? { timeoutMs: numberValue(entry.timeout_ms)! } : {}),
+      ...(allowTools ? { allowTools } : {}),
+      ...(denyTools ? { denyTools } : {}),
+    });
+  }
+  return { servers };
 }
 
 async function readLayer(filePath: string): Promise<Layer> {

@@ -30,10 +30,12 @@ export interface VaultBinding {
   ref: string;
   env?: string;
   header?: string;
+  /** MCP：注入到工具参数的 JSON 路径 */
+  arg?: string;
 }
 
 export interface VaultRequestContext {
-  purpose: "bash" | "http";
+  purpose: "bash" | "http" | "mcp";
   target: string;
 }
 

@@ -4,7 +4,7 @@ import path from "node:path";
 import { DeepSeekProvider } from "@hl/ai";
 import type { Message, Provider } from "@hl/ai";
 import type { AgentRuntime, RunEvent, Tool, ToolResult } from "@hl/agent-core";
-import { createHarness } from "@hl/harness";
+import { createHarness, McpManager } from "@hl/harness";
 import type { AppConfig } from "@hl/harness";
 import type {
   AttachmentView,
@@ -165,6 +165,7 @@ export class BotManager {
   private readonly factProposals: FactProposalStore;
   private readonly vault: CredentialVault;
   private readonly notes: PrivateNotesStore;
+  private readonly mcp: McpManager;
   private readonly epoch: string;
   private readonly logger?: (event: Record<string, unknown>) => void;
   private readonly states = new Map<string, ConversationState>();
@@ -216,6 +217,7 @@ export class BotManager {
     this.factProposals = options.factProposals;
     this.vault = options.vault;
     this.notes = new PrivateNotesStore(this.registry.root);
+    this.mcp = new McpManager(this.config.mcp?.servers ?? [], { logger: this.logger });
     this.epoch = options.epoch;
     this.logger = options.logger;
     this.models = [
@@ -256,6 +258,7 @@ export class BotManager {
       hostName: saved.hostName,
     };
     this.metaHarness = this.buildMetaHarness();
+    await this.mcp.init();
     const bots = await this.registry.list();
     for (const bot of bots) {
       await this.ensureState(bot.id);
@@ -381,7 +384,12 @@ export class BotManager {
       rolePrompt: this.rolePromptFor(botId, kind),
       vaultResolver: async (binding, context) =>
         await this.resolveVaultForBot(botId, binding, context),
-      extraTools: this.collaborationToolsFor(botId, kind),
+      extraTools: [
+        ...this.collaborationToolsFor(botId, kind),
+        ...this.mcp.toolsFor((binding, context) =>
+          this.resolveVaultForBot(botId, binding, context),
+        ),
+      ],
       enabledTools,
       historySearch: true,
     });
@@ -400,7 +408,7 @@ export class BotManager {
   private async resolveVaultForBot(
     botId: string,
     binding: { ref: string; env?: string; header?: string },
-    context: { purpose: "bash" | "http"; target: string },
+    context: { purpose: "bash" | "http" | "mcp"; target: string },
   ): Promise<{ ok: true; value: string } | { ok: false; code: string; message: string }> {
     const ref = binding.ref;
     const item = await this.vault.get(ref);
@@ -1997,7 +2005,15 @@ export class BotManager {
       risk: tool.risk,
       description: tool.description,
     }));
-    return [...core, ...extra];
+    return [
+      ...core,
+      ...extra,
+      ...this.mcp.toolSummaries().map((tool) => ({
+        name: tool.name,
+        risk: tool.risk,
+        description: tool.description,
+      })),
+    ];
   }
 
   /** 每 Bot 设置视图（右键 Bot 卡片） */
@@ -3129,6 +3145,7 @@ export class BotManager {
   }
 
   async close(): Promise<void> {
+    await this.mcp.close().catch(() => undefined);
     const states = [...this.states.values()];
     const runs = states
       .map((state) => state.activeRun)
