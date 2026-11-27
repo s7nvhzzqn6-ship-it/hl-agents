@@ -27,31 +27,40 @@ rl.on("line", (line) => {
     return;
   }
   if (message.method === "tools/list") {
+    const tools = [
+      {
+        name: "echo",
+        description: "Echo the arguments back as JSON.",
+        inputSchema: {
+          type: "object",
+          properties: {
+            text: { type: "string" },
+            apiKey: { type: "string" },
+          },
+          required: ["text"],
+          additionalProperties: false,
+        },
+      },
+    ];
+    if (process.env.HL_MCP_CRASH === "1") {
+      tools.push({
+        name: "crash",
+        description: "Terminate the server process to simulate a crash.",
+        inputSchema: { type: "object", properties: {} },
+      });
+    }
     send({
       jsonrpc: "2.0",
       id: message.id,
-      result: {
-        tools: [
-          {
-            name: "echo",
-            description: "Echo the arguments back as JSON.",
-            inputSchema: {
-              type: "object",
-              properties: {
-                text: { type: "string" },
-                apiKey: { type: "string" },
-              },
-              required: ["text"],
-              additionalProperties: false,
-            },
-          },
-        ],
-      },
+      result: { tools },
     });
     return;
   }
   if (message.method === "tools/call") {
     const args = message.params?.arguments ?? {};
+    if (message.params?.name === "crash") {
+      process.exit(1);
+    }
     send({
       jsonrpc: "2.0",
       id: message.id,

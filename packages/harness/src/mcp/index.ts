@@ -34,6 +34,8 @@ export interface McpManagerOptions {
     binding: VaultBinding,
     context: VaultRequestContext,
   ) => Promise<VaultResolveResult>;
+  /** server 进程意外退出后的自动重连策略 */
+  reconnect?: Partial<McpReconnectOptions>;
 }
 
 class McpError extends Error {
@@ -68,6 +70,21 @@ interface PendingRequest {
   timer: NodeJS.Timeout;
 }
 
+export interface McpReconnectOptions {
+  /** 首次重连等待；此后按 2^n 指数退避 */
+  baseDelayMs: number;
+  /** 单次等待的上限 */
+  maxDelayMs: number;
+  /** 后台自动重连次数上限；用尽后仍可由下一次工具调用惰性触发重连 */
+  maxAttempts: number;
+}
+
+const DEFAULT_RECONNECT: McpReconnectOptions = {
+  baseDelayMs: 500,
+  maxDelayMs: 15_000,
+  maxAttempts: 5,
+};
+
 /** 一条 stdio MCP server 连接；请求按连接串行，避免并发交错 */
 class McpConnection {
   private child: ChildProcess | null = null;
@@ -75,15 +92,27 @@ class McpConnection {
   private nextId = 1;
   private chain: Promise<unknown> = Promise.resolve();
   private connected = false;
+  /** 用户主动 close；此后进程退出不再触发重连 */
+  private closed = false;
+  /** 进行中的连接建立；请求路径与后台重连共用，避免重复 spawn */
+  private connecting: Promise<void> | null = null;
+  private reconnectTimer: NodeJS.Timeout | null = null;
+  private reconnectAttempts = 0;
   private readonly config: McpServerConfig;
   private readonly logger?: (event: Record<string, unknown>) => void;
+  private readonly reconnect: McpReconnectOptions;
+
+  /** 重连成功并拿到新工具列表后的回调；Manager 用它刷新缓存 */
+  onToolsChanged?: (tools: McpToolInfo[]) => void;
 
   constructor(
     config: McpServerConfig,
     logger?: (event: Record<string, unknown>) => void,
+    reconnect: Partial<McpReconnectOptions> = {},
   ) {
     this.config = config;
     this.logger = logger;
+    this.reconnect = { ...DEFAULT_RECONNECT, ...reconnect };
   }
 
   toolName(tool: string): string {
@@ -145,13 +174,18 @@ class McpConnection {
   }
 
   async close(): Promise<void> {
+    this.closed = true;
+    if (this.reconnectTimer) {
+      clearTimeout(this.reconnectTimer);
+      this.reconnectTimer = null;
+    }
     const child = this.child;
     if (!child) return;
     this.child = null;
     this.connected = false;
     this.rejectPending(new McpError("MCP_DOWN", "mcp server closed"));
     await new Promise<void>((resolve) => {
-      if (!child.exitCode) {
+      if (child.exitCode === null && child.signalCode === null) {
         child.once("exit", resolve);
         child.kill("SIGTERM");
         setTimeout(() => {
@@ -174,11 +208,27 @@ class McpConnection {
   }
 
   private async ensureConnected(): Promise<void> {
+    if (this.closed) throw new McpError("MCP_DOWN", "mcp server closed");
     if (this.connected && this.child) return;
+    // 请求路径优先：取消等待中的后台重连，立即重试连接
+    if (this.reconnectTimer) {
+      clearTimeout(this.reconnectTimer);
+      this.reconnectTimer = null;
+    }
     await this.connect();
   }
 
-  private async connect(): Promise<void> {
+  /** 连接建立是幂等的：并发调用共享同一次尝试，避免重复 spawn */
+  private connect(): Promise<void> {
+    if (!this.connecting) {
+      this.connecting = this.doConnect().finally(() => {
+        this.connecting = null;
+      });
+    }
+    return this.connecting;
+  }
+
+  private async doConnect(): Promise<void> {
     const env: Record<string, string> = {};
     for (const key of ["PATH", "HOME", "LANG", "LC_ALL", "LC_CTYPE", "TZ", "TMPDIR"]) {
       if (process.env[key]) env[key] = process.env[key]!;
@@ -202,12 +252,16 @@ class McpConnection {
       // stderr 不进入模型上下文，避免注入；日志留待 verbose 模式
     });
     child.on("exit", () => {
+      const intentional = this.closed;
       this.connected = false;
       this.rejectPending(new McpError("MCP_DOWN", "mcp server exited"));
+      if (!intentional) this.scheduleReconnect("process exited");
     });
     child.on("error", (error) => {
+      const intentional = this.closed;
       this.connected = false;
       this.rejectPending(new McpError("MCP_DOWN", error.message));
+      if (!intentional) this.scheduleReconnect("process error");
     });
 
     try {
@@ -222,10 +276,70 @@ class McpConnection {
       );
       this.notify("notifications/initialized");
       this.connected = true;
+      this.reconnectAttempts = 0;
     } catch (error) {
+      // 初始化失败的子进程直接回收，交给重连逻辑重新 spawn
+      try {
+        child.kill("SIGKILL");
+      } catch {
+        // already gone
+      }
       this.rejectPending(new McpError("MCP_DOWN", "mcp server failed to initialize"));
       if (error instanceof McpError) throw error;
       throw new McpError("MCP_DOWN", error instanceof Error ? error.message : String(error));
+    }
+  }
+
+  /** 进程意外退出后按指数退避安排后台重连；次数用尽则放弃，等待惰性重连 */
+  private scheduleReconnect(reason: string): void {
+    if (this.closed || this.reconnectTimer) return;
+    const attempts = this.reconnectAttempts;
+    if (attempts >= this.reconnect.maxAttempts) {
+      this.logger?.({
+        event: "web.mcp.reconnect.gave_up",
+        server: this.config.name,
+        attempts,
+        reason,
+      });
+      return;
+    }
+    const delay = Math.min(
+      this.reconnect.baseDelayMs * 2 ** attempts,
+      this.reconnect.maxDelayMs,
+    );
+    this.reconnectAttempts = attempts + 1;
+    this.logger?.({
+      event: "web.mcp.reconnect.scheduled",
+      server: this.config.name,
+      attempt: this.reconnectAttempts,
+      delayMs: delay,
+      reason,
+    });
+    this.reconnectTimer = setTimeout(() => {
+      this.reconnectTimer = null;
+      void this.reconnectNow();
+    }, delay);
+    this.reconnectTimer.unref?.();
+  }
+
+  private async reconnectNow(): Promise<void> {
+    if (this.closed || this.connected) return;
+    try {
+      await this.connect();
+      const tools = await this.listTools();
+      this.onToolsChanged?.(tools);
+      this.logger?.({
+        event: "web.mcp.reconnected",
+        server: this.config.name,
+        tools: tools.length,
+      });
+    } catch (error) {
+      this.logger?.({
+        event: "web.mcp.reconnect.failed",
+        server: this.config.name,
+        error: error instanceof Error ? error.message : String(error),
+      });
+      this.scheduleReconnect("reconnect failed");
     }
   }
 
@@ -522,7 +636,14 @@ export class McpManager {
   async init(): Promise<void> {
     for (const config of this.configs) {
       if (this.connections.has(config.name)) continue;
-      const connection = new McpConnection(config, this.options.logger);
+      const connection = new McpConnection(
+        config,
+        this.options.logger,
+        this.options.reconnect,
+      );
+      connection.onToolsChanged = (tools) => {
+        this.toolInfos.set(config.name, tools);
+      };
       this.connections.set(config.name, connection);
       try {
         const tools = await connection.listTools();
