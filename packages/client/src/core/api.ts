@@ -96,7 +96,20 @@ export const api = {
     return await response.text();
   },
   settings: (): Promise<SettingsView> => request<SettingsView>("/api/settings"),
-  updateSettings: (input: { models?: string[]; model?: string }): Promise<SettingsView> =>
+  updateSettings: (input: {
+    models?: Array<{
+      name: string;
+      provider: "deepseek" | "openai";
+      model: string;
+      baseUrl: string;
+      apiKey?: string;
+    }>;
+    model?: string;
+    defaultMaxSteps?: number;
+    defaultMaxToolCalls?: number;
+    defaultWorkspace?: string;
+    hostName?: string;
+  }): Promise<SettingsView> =>
     request<SettingsView>("/api/settings", {
       method: "PATCH",
       body: JSON.stringify(input),

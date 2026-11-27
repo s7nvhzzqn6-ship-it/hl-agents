@@ -1088,10 +1088,7 @@ export function App() {
               <span className="flex h-7 w-7 shrink-0 items-center justify-center rounded-lg bg-black/[0.03] text-zinc-500">
                 <SettingsIcon size={14} />
               </span>
-              <span className="min-w-0 flex-1">
-                <span className="block truncate text-[12px] text-zinc-700">全局设置</span>
-                <span className="block truncate text-[11px] text-zinc-500">{meta.model}</span>
-              </span>
+              <span className="min-w-0 flex-1 truncate text-[13px] text-zinc-700">全局设置</span>
               <span className="text-[11px] text-zinc-500">›</span>
             </button>
           )}
@@ -1301,7 +1298,7 @@ export function App() {
   );
 }
 
-/** 全局设置（左下角入口）：模型池管理 + 基本信息 + 本机认证 */
+/** 全局设置（左下角入口）：多供应商模型 + 通用默认值 + 远程连接 + 运行信息 */
 function GlobalSettingsDialog({
   meta,
   onClose,
@@ -1314,21 +1311,60 @@ function GlobalSettingsDialog({
   onChanged: () => void;
 }) {
   const [view, setView] = useState<SettingsView | null>(null);
-  const [addDraft, setAddDraft] = useState("");
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  const [section, setSection] = useState<"models" | "remote" | "about">("models");
+  const [section, setSection] = useState<"models" | "general" | "remote" | "about">("models");
+
+  // 模型编辑草稿
+  const [editingName, setEditingName] = useState<string | null>(null);
+  const [mName, setMName] = useState("");
+  const [mProvider, setMProvider] = useState<"deepseek" | "openai">("deepseek");
+  const [mModel, setMModel] = useState("");
+  const [mBaseUrl, setMBaseUrl] = useState("https://api.deepseek.com");
+  const [mApiKey, setMApiKey] = useState("");
+
+  // 通用默认值草稿
+  const [gSteps, setGSteps] = useState("16");
+  const [gTools, setGTools] = useState("32");
+  const [gWorkspace, setGWorkspace] = useState("");
+  const [gHostName, setGHostName] = useState("hl");
+
+  // 远程
   const [remote, setRemote] = useState<RemoteInfo | null>(null);
   const [qr, setQr] = useState<string | null>(null);
   const [remoteLoading, setRemoteLoading] = useState(false);
   const [copied, setCopied] = useState<string | null>(null);
 
+  function applyView(next: SettingsView): void {
+    setView(next);
+    setGSteps(String(next.maxSteps));
+    setGTools(String(next.maxToolCalls));
+    setGWorkspace(next.defaultWorkspace);
+    setGHostName(next.hostName);
+  }
+
   useEffect(() => {
     api
       .settings()
-      .then(setView)
+      .then(applyView)
       .catch((caught) => setError(caught instanceof Error ? caught.message : String(caught)));
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
+
+  async function patch(input: Parameters<typeof api.updateSettings>[0]): Promise<void> {
+    if (saving) return;
+    setSaving(true);
+    setError(null);
+    try {
+      const updated = await api.updateSettings(input);
+      applyView(updated);
+      onChanged();
+    } catch (caught) {
+      setError(caught instanceof Error ? caught.message : String(caught));
+    } finally {
+      setSaving(false);
+    }
+  }
 
   async function loadRemote(): Promise<void> {
     setRemoteLoading(true);
@@ -1368,23 +1404,66 @@ function GlobalSettingsDialog({
     }
   }
 
-  async function patch(input: { models?: string[]; model?: string }): Promise<void> {
-    if (saving) return;
-    setSaving(true);
-    setError(null);
-    try {
-      const updated = await api.updateSettings(input);
-      setView(updated);
-      onChanged();
-    } catch (caught) {
-      setError(caught instanceof Error ? caught.message : String(caught));
-    } finally {
-      setSaving(false);
-    }
+  function resetModelForm(): void {
+    setEditingName(null);
+    setMName("");
+    setMProvider("deepseek");
+    setMModel("");
+    setMBaseUrl("https://api.deepseek.com");
+    setMApiKey("");
   }
 
-  const navItems: Array<{ key: "models" | "remote" | "about"; label: string }> = [
+  function beginEdit(entry: SettingsView["models"][number]): void {
+    setEditingName(entry.name);
+    setMName(entry.name);
+    setMProvider(entry.provider);
+    setMModel(entry.model);
+    setMBaseUrl(entry.baseUrl);
+    setMApiKey("");
+  }
+
+  async function saveModel(): Promise<void> {
+    if (!view) return;
+    const name = mName.trim();
+    const model = mModel.trim();
+    const baseUrl = mBaseUrl.trim();
+    if (!name || !model || !/^https?:\/\//.test(baseUrl)) {
+      setError("请填写模型名字、模型 ID 与合法接口地址（http/https）");
+      return;
+    }
+    const entry = {
+      name,
+      provider: mProvider,
+      model,
+      baseUrl,
+      ...(mApiKey.trim() ? { apiKey: mApiKey.trim() } : {}),
+    };
+    const nextModels = editingName
+      ? view.models.map((item) => (item.name === editingName ? entry : item))
+      : view.models.some((item) => item.name === name)
+        ? view.models.map((item) => (item.name === name ? entry : item))
+        : [...view.models, entry];
+    await patch({ models: nextModels });
+    resetModelForm();
+  }
+
+  async function removeModel(name: string): Promise<void> {
+    if (!view || view.models.length <= 1) return;
+    await patch({ models: view.models.filter((item) => item.name !== name) });
+  }
+
+  function saveGeneral(): void {
+    void patch({
+      defaultMaxSteps: Number.parseInt(gSteps, 10) || 16,
+      defaultMaxToolCalls: Number.parseInt(gTools, 10) || 32,
+      defaultWorkspace: gWorkspace.trim(),
+      hostName: gHostName.trim(),
+    });
+  }
+
+  const navItems: Array<{ key: "models" | "general" | "remote" | "about"; label: string }> = [
     { key: "models", label: "模型" },
+    { key: "general", label: "通用" },
     { key: "remote", label: "远程连接" },
     { key: "about", label: "关于" },
   ];
@@ -1410,12 +1489,11 @@ function GlobalSettingsDialog({
   return (
     <DialogShell
       title="设置"
-      subtitle="模型、远程连接与运行信息"
+      subtitle="模型、通用配置、远程连接与运行信息"
       onClose={onClose}
       wide
     >
       <div className="grid gap-5 sm:grid-cols-[168px_minmax(0,1fr)]">
-        {/* 左侧导航 */}
         <nav className="flex gap-1 overflow-x-auto sm:flex-col">
           {navItems.map((item) => (
             <button
@@ -1435,94 +1513,271 @@ function GlobalSettingsDialog({
         </nav>
 
         <div className="min-w-0 space-y-4">
+          {/* 模型：多供应商条目 */}
           {section === "models" ? (
             <>
-              <section className="rounded-xl bg-black/[0.03] p-4">
-                <div className="flex items-center justify-between">
-                  <span className="text-[10px] font-medium uppercase tracking-[0.14em] text-zinc-500">
-                    模型池
-                  </span>
-                  <span className="text-[11px] text-zinc-500">
-                    {view?.models.length ?? 0} 个 · 默认 {view?.model ?? "…"}
-                  </span>
-                </div>
-                <div className="mt-2 space-y-1.5">
-                  {(view?.models ?? []).map((model) => {
-                    const active = model === view?.model;
-                    return (
-                      <div
-                        key={model}
-                        className={
-                          "flex items-center gap-2 rounded-lg px-2.5 py-1.5 transition " +
-                          (active ? "bg-white ring-1 ring-black/[0.09]" : "hover:bg-black/[0.04]")
-                        }
-                      >
-                        <button
-                          type="button"
-                          onClick={() => (active ? undefined : void patch({ model }))}
-                          className="min-w-0 flex-1 truncate text-left font-mono text-[13px] text-zinc-800"
-                          title={active ? "当前模型" : "设为默认模型"}
-                        >
-                          {model}
-                        </button>
+              <div className="flex items-center justify-between">
+                <span className="text-[10px] font-medium uppercase tracking-[0.14em] text-zinc-500">
+                  模型
+                </span>
+                <span className="text-[11px] text-zinc-500">
+                  {view?.models.length ?? 0} 个 · 默认 {view?.model ?? "…"}
+                </span>
+              </div>
+
+              <div className="space-y-1.5">
+                {(view?.models ?? []).map((entry) => {
+                  const active = entry.name === view?.model;
+                  return (
+                    <div
+                      key={entry.name}
+                      className={
+                        "rounded-xl px-3 py-2.5 transition " +
+                        (active ? "bg-white ring-1 ring-black/[0.09]" : "bg-black/[0.02]")
+                      }
+                    >
+                      <div className="flex items-center gap-2">
+                        <span className="min-w-0 flex-1 truncate text-[13px] font-medium text-zinc-900">
+                          {entry.name}
+                        </span>
+                        <span className="shrink-0 rounded-full bg-black/[0.05] px-1.5 py-px text-[10px] text-zinc-500">
+                          {entry.provider === "openai" ? "OpenAI 兼容" : "DeepSeek"}
+                        </span>
                         {active ? (
-                          <span className="shrink-0 rounded-full bg-black/[0.07] px-1.5 py-px text-[10px] text-zinc-700">
+                          <span className="shrink-0 rounded-full bg-black/[0.08] px-1.5 py-px text-[10px] text-zinc-700">
                             默认
                           </span>
-                        ) : null}
+                        ) : (
+                          <button
+                            type="button"
+                            onClick={() => void patch({ model: entry.name })}
+                            disabled={saving}
+                            className="shrink-0 rounded-md px-1.5 py-0.5 text-[10px] text-zinc-500 transition hover:bg-black/[0.05] hover:text-zinc-800 disabled:opacity-40"
+                          >
+                            设为默认
+                          </button>
+                        )}
                         <button
                           type="button"
-                          onClick={() =>
-                            void patch({
-                              models: (view?.models ?? []).filter((m) => m !== model),
-                            })
-                          }
-                          disabled={saving || (view?.models.length ?? 0) <= 1}
-                          className="flex h-6 w-6 shrink-0 items-center justify-center rounded-md text-zinc-500 transition hover:bg-rose-500/10 hover:text-rose-600 disabled:cursor-not-allowed disabled:opacity-30"
-                          aria-label={"移除模型 " + model}
+                          onClick={() => beginEdit(entry)}
+                          className="shrink-0 rounded-md px-1.5 py-0.5 text-[10px] text-zinc-500 transition hover:bg-black/[0.05] hover:text-zinc-800"
                         >
-                          <TrashIcon size={12} />
+                          编辑
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => void removeModel(entry.name)}
+                          disabled={saving || (view?.models.length ?? 0) <= 1}
+                          className="flex h-5 w-5 shrink-0 items-center justify-center rounded-md text-zinc-400 transition hover:bg-rose-500/10 hover:text-rose-600 disabled:cursor-not-allowed disabled:opacity-30"
+                          aria-label={"删除模型 " + entry.name}
+                        >
+                          <TrashIcon size={11} />
                         </button>
                       </div>
-                    );
-                  })}
+                      <div className="mt-1 flex items-center gap-1.5 truncate font-mono text-[10.5px] text-zinc-500">
+                        <span className="truncate">{entry.model}</span>
+                        <span>·</span>
+                        <span className="truncate">{entry.baseUrl}</span>
+                        <span>·</span>
+                        <span>{entry.hasApiKey ? "密钥已配置" : "缺少密钥"}</span>
+                      </div>
+                    </div>
+                  );
+                })}
+              </div>
+
+              <section className="rounded-xl bg-black/[0.03] p-4">
+                <div className="text-[10px] font-medium uppercase tracking-[0.14em] text-zinc-500">
+                  {editingName ? "编辑模型：" + editingName : "添加模型"}
                 </div>
-                <div className="mt-3 flex gap-2">
-                  <input
-                    value={addDraft}
-                    onChange={(event) => setAddDraft(event.target.value)}
-                    onKeyDown={(event) => {
-                      if (event.key === "Enter") {
-                        event.preventDefault();
-                        if (!addDraft.trim()) return;
-                        void patch({ models: [...(view?.models ?? []), addDraft.trim()] });
-                        setAddDraft("");
-                      }
-                    }}
-                    spellCheck={false}
-                    placeholder="添加模型，如 deepseek-chat"
-                    className="h-9 min-w-0 flex-1 rounded-lg border border-black/[0.08] bg-white px-3 font-mono text-[13px] text-zinc-800 placeholder:text-zinc-400 focus:border-black/[0.16] focus:outline-none"
-                  />
+                <div className="mt-3 grid gap-2 sm:grid-cols-2">
+                  <label className="block">
+                    <span className="text-[11px] text-zinc-500">名字（Bot 选用时的标识）</span>
+                    <input
+                      value={mName}
+                      onChange={(event) => setMName(event.target.value)}
+                      spellCheck={false}
+                      placeholder="如 快速模型"
+                      className="mt-1 h-9 w-full rounded-lg border border-black/[0.08] bg-white px-2.5 text-[13px] text-zinc-900 placeholder:text-zinc-400 focus:border-black/[0.18] focus:outline-none"
+                    />
+                  </label>
+                  <label className="block">
+                    <span className="text-[11px] text-zinc-500">供应商</span>
+                    <select
+                      value={mProvider}
+                      onChange={(event) => {
+                        const provider = event.target.value === "openai" ? "openai" : "deepseek";
+                        setMProvider(provider);
+                        if (provider === "openai" && mBaseUrl === "https://api.deepseek.com") {
+                          setMBaseUrl("https://api.openai.com");
+                        }
+                        if (provider === "deepseek" && mBaseUrl === "https://api.openai.com") {
+                          setMBaseUrl("https://api.deepseek.com");
+                        }
+                      }}
+                      className="mt-1 h-9 w-full rounded-lg border border-black/[0.08] bg-white px-2.5 text-[13px] text-zinc-900 focus:border-black/[0.18] focus:outline-none"
+                    >
+                      <option value="deepseek">DeepSeek</option>
+                      <option value="openai">OpenAI 兼容</option>
+                    </select>
+                  </label>
+                  <label className="block">
+                    <span className="text-[11px] text-zinc-500">模型 ID</span>
+                    <input
+                      value={mModel}
+                      onChange={(event) => setMModel(event.target.value)}
+                      spellCheck={false}
+                      placeholder="deepseek-v4-flash"
+                      className="mt-1 h-9 w-full rounded-lg border border-black/[0.08] bg-white px-2.5 font-mono text-[13px] text-zinc-900 placeholder:text-zinc-400 focus:border-black/[0.18] focus:outline-none"
+                    />
+                  </label>
+                  <label className="block">
+                    <span className="text-[11px] text-zinc-500">接口地址</span>
+                    <input
+                      value={mBaseUrl}
+                      onChange={(event) => setMBaseUrl(event.target.value)}
+                      spellCheck={false}
+                      placeholder="https://api.deepseek.com"
+                      className="mt-1 h-9 w-full rounded-lg border border-black/[0.08] bg-white px-2.5 font-mono text-[13px] text-zinc-900 placeholder:text-zinc-400 focus:border-black/[0.18] focus:outline-none"
+                    />
+                  </label>
+                  <label className="block sm:col-span-2">
+                    <span className="text-[11px] text-zinc-500">
+                      API Key{editingName ? "（留空保持原密钥）" : ""}
+                    </span>
+                    <input
+                      value={mApiKey}
+                      onChange={(event) => setMApiKey(event.target.value)}
+                      type="password"
+                      spellCheck={false}
+                      placeholder="sk-…"
+                      className="mt-1 h-9 w-full rounded-lg border border-black/[0.08] bg-white px-2.5 font-mono text-[13px] text-zinc-900 placeholder:text-zinc-400 focus:border-black/[0.18] focus:outline-none"
+                    />
+                  </label>
+                </div>
+                <div className="mt-3 flex flex-wrap items-center gap-2">
                   <button
                     type="button"
-                    onClick={() => {
-                      if (!addDraft.trim()) return;
-                      void patch({ models: [...(view?.models ?? []), addDraft.trim()] });
-                      setAddDraft("");
-                    }}
-                    disabled={saving || !addDraft.trim()}
-                    className="h-9 shrink-0 rounded-lg bg-zinc-900 px-3 text-[12px] text-white transition hover:bg-zinc-700 disabled:cursor-not-allowed disabled:opacity-40"
+                    onClick={() => void saveModel()}
+                    disabled={saving}
+                    className="h-9 rounded-lg bg-zinc-900 px-3.5 text-[12px] font-medium text-white transition hover:bg-zinc-700 disabled:opacity-40"
                   >
-                    添加
+                    {editingName ? "保存修改" : "添加模型"}
                   </button>
+                  {editingName ? (
+                    <button
+                      type="button"
+                      onClick={resetModelForm}
+                      className="h-9 rounded-lg border border-black/10 px-3 text-[12px] text-zinc-700 transition hover:bg-black/[0.04]"
+                    >
+                      取消
+                    </button>
+                  ) : null}
+                  <p className="min-w-0 flex-1 text-[11px] leading-4 text-zinc-500">
+                    DeepSeek 条目留空 Key 时使用全局配置里的 key；OpenAI 兼容需填写自己的 Key。
+                  </p>
                 </div>
-                <p className="mt-2 text-[11px] leading-4 text-zinc-500">
-                  供应商 {view?.provider ?? "deepseek"} · 点击模型设为默认；各 Bot 在 Bot 配置里按池选用。
-                </p>
               </section>
             </>
           ) : null}
 
+          {/* 通用配置 */}
+          {section === "general" ? (
+            <>
+              <section className="rounded-xl bg-black/[0.03] p-4">
+                <div className="text-[10px] font-medium uppercase tracking-[0.14em] text-zinc-500">
+                  默认模型
+                </div>
+                <select
+                  value={view?.model ?? ""}
+                  onChange={(event) => void patch({ model: event.target.value })}
+                  disabled={saving || !view}
+                  className="mt-2 h-9 w-full rounded-lg border border-black/[0.08] bg-white px-2.5 text-[13px] text-zinc-900 focus:border-black/[0.18] focus:outline-none disabled:opacity-50"
+                >
+                  {(view?.models ?? []).map((entry) => (
+                    <option key={entry.name} value={entry.name}>
+                      {entry.name}
+                    </option>
+                  ))}
+                </select>
+                <p className="mt-1.5 text-[11px] leading-4 text-zinc-500">
+                  新 Bot 默认使用；已有 Bot 在各自配置里选择。
+                </p>
+              </section>
+
+              <section className="rounded-xl bg-black/[0.03] p-4">
+                <div className="text-[10px] font-medium uppercase tracking-[0.14em] text-zinc-500">
+                  运行默认值（新 Bot 继承）
+                </div>
+                <div className="mt-3 grid grid-cols-2 gap-3">
+                  <label className="block rounded-xl bg-white px-3 py-2.5 ring-1 ring-black/[0.07]">
+                    <span className="text-[11px] text-zinc-500">每轮步数</span>
+                    <input
+                      type="number"
+                      min={1}
+                      max={50}
+                      value={gSteps}
+                      onChange={(event) => setGSteps(event.target.value)}
+                      className="mt-1 h-8 w-full min-w-0 border-0 bg-transparent p-0 font-mono text-[18px] text-zinc-900 focus:outline-none"
+                    />
+                  </label>
+                  <label className="block rounded-xl bg-white px-3 py-2.5 ring-1 ring-black/[0.07]">
+                    <span className="text-[11px] text-zinc-500">工具调用上限</span>
+                    <input
+                      type="number"
+                      min={0}
+                      max={200}
+                      value={gTools}
+                      onChange={(event) => setGTools(event.target.value)}
+                      className="mt-1 h-8 w-full min-w-0 border-0 bg-transparent p-0 font-mono text-[18px] text-zinc-900 focus:outline-none"
+                    />
+                  </label>
+                </div>
+              </section>
+
+              <section className="rounded-xl bg-black/[0.03] p-4">
+                <div className="text-[10px] font-medium uppercase tracking-[0.14em] text-zinc-500">
+                  默认工作区
+                </div>
+                <input
+                  value={gWorkspace}
+                  onChange={(event) => setGWorkspace(event.target.value)}
+                  spellCheck={false}
+                  placeholder="/path/to/workspace"
+                  className="mt-2 h-9 w-full rounded-lg border border-black/[0.08] bg-white px-2.5 font-mono text-[12px] text-zinc-900 placeholder:text-zinc-400 focus:border-black/[0.18] focus:outline-none"
+                />
+                <p className="mt-1.5 text-[11px] leading-4 text-zinc-500">
+                  新 Bot 的初始目录，必须是已存在的绝对路径。
+                </p>
+              </section>
+
+              <section className="rounded-xl bg-black/[0.03] p-4">
+                <div className="text-[10px] font-medium uppercase tracking-[0.14em] text-zinc-500">
+                  主机名称
+                </div>
+                <input
+                  value={gHostName}
+                  onChange={(event) => setGHostName(event.target.value)}
+                  maxLength={40}
+                  className="mt-2 h-9 w-full rounded-lg border border-black/[0.08] bg-white px-2.5 text-[13px] text-zinc-900 focus:border-black/[0.18] focus:outline-none"
+                />
+                <p className="mt-1.5 text-[11px] leading-4 text-zinc-500">
+                  显示在「关于」与 API 元信息里。
+                </p>
+              </section>
+
+              <button
+                type="button"
+                onClick={saveGeneral}
+                disabled={saving || !view}
+                className="h-9 w-full rounded-lg bg-zinc-900 text-[12px] font-medium text-white transition hover:bg-zinc-700 disabled:opacity-40 sm:w-auto sm:px-4"
+              >
+                {saving ? "保存中" : "保存通用配置"}
+              </button>
+            </>
+          ) : null}
+
+          {/* 远程连接 */}
           {section === "remote" ? (
             <div className="space-y-3">
               {remoteLoading && !remote ? (
@@ -1623,16 +1878,61 @@ function GlobalSettingsDialog({
             </div>
           ) : null}
 
+          {/* 关于：运行信息（默认值在通用页编辑） */}
           {section === "about" ? (
             <>
               <section className="grid grid-cols-2 gap-2">
-                <InfoTile label="供应商" value={view?.provider ?? "deepseek"} />
+                <EditableInfoTile label="主机名称" value={gHostName} onChange={setGHostName} />
+                <EditableInfoTile
+                  label="默认模型"
+                  value={view?.model ?? ""}
+                  onChange={(value) => void patch({ model: value })}
+                  type="select"
+                  options={(view?.models ?? []).map((entry) => ({
+                    value: entry.name,
+                    label: entry.name,
+                  }))}
+                />
+                <EditableInfoTile
+                  label="默认每轮步数"
+                  value={gSteps}
+                  onChange={setGSteps}
+                  type="number"
+                />
+                <EditableInfoTile
+                  label="默认工具上限"
+                  value={gTools}
+                  onChange={setGTools}
+                  type="number"
+                />
+                <EditableInfoTile
+                  label="默认工作区"
+                  value={gWorkspace}
+                  onChange={setGWorkspace}
+                  placeholder="/path/to/workspace"
+                  mono
+                  wide
+                />
+                <div className="rounded-xl bg-black/[0.03] px-3 py-2">
+                  <div className="text-[10px] uppercase tracking-[0.12em] text-zinc-500">
+                    供应商
+                  </div>
+                  <div className="mt-0.5 truncate text-[12px] text-zinc-600">
+                    {view?.provider ?? "deepseek"}
+                  </div>
+                </div>
+                <InfoTile label="API 版本" value={"v" + meta.apiVersion} />
                 <InfoTile label="上下文" value="自动摘要" />
-                <InfoTile label="每轮步数" value={view ? String(view.maxSteps) : "…"} />
-                <InfoTile label="工具上限" value={view ? String(view.maxToolCalls) : "…"} />
-                <InfoTile label="API" value={"v" + meta.apiVersion} />
-                <InfoTile label="Host" value={meta.host.name} />
               </section>
+
+              <button
+                type="button"
+                onClick={saveGeneral}
+                disabled={saving || !view}
+                className="h-9 w-full rounded-lg bg-zinc-900 text-[12px] font-medium text-white transition hover:bg-zinc-700 disabled:opacity-40 sm:w-auto sm:px-4"
+              >
+                {saving ? "保存中" : "保存修改"}
+              </button>
 
               <section className="rounded-xl bg-black/[0.03] p-4">
                 <div className="flex items-center gap-2 text-[12px] text-zinc-700">
@@ -1643,6 +1943,10 @@ function GlobalSettingsDialog({
                   每个 Bot 只有一条长期对话，不存在会话列表。完整交流日志保存在 host；历史超过上下文预算时，最早轮次会被压缩成摘要。
                 </p>
               </section>
+
+              <p className="-mt-1 text-[11px] leading-4 text-zinc-500">
+                以上信息均可直接编辑，修改后点「保存修改」生效；API 版本与上下文为固定信息。
+              </p>
 
               <section className="flex items-center justify-between rounded-xl bg-black/[0.03] p-4">
                 <div>
@@ -2483,6 +2787,63 @@ function InfoTile({
         {value}
       </div>
     </div>
+  );
+}
+
+/** 关于页里可直接编辑的信息块 */
+function EditableInfoTile({
+  label,
+  value,
+  onChange,
+  type = "text",
+  placeholder,
+  mono = false,
+  wide = false,
+  options,
+}: {
+  label: string;
+  value: string;
+  onChange: (value: string) => void;
+  type?: "text" | "number" | "select";
+  placeholder?: string;
+  mono?: boolean;
+  wide?: boolean;
+  options?: Array<{ value: string; label: string }>;
+}) {
+  return (
+    <label
+      className={
+        "block rounded-xl bg-black/[0.03] px-3 py-2 focus-within:ring-1 focus-within:ring-black/15 " +
+        (wide ? "col-span-2" : "")
+      }
+    >
+      <span className="block text-[10px] uppercase tracking-[0.12em] text-zinc-500">{label}</span>
+      {type === "select" ? (
+        <select
+          value={value}
+          onChange={(event) => onChange(event.target.value)}
+          className="mt-0.5 h-7 w-full min-w-0 border-0 bg-transparent p-0 text-[12px] text-zinc-800 focus:outline-none"
+        >
+          {(options ?? []).map((option) => (
+            <option key={option.value} value={option.value}>
+              {option.label}
+            </option>
+          ))}
+        </select>
+      ) : (
+        <input
+          type={type === "number" ? "number" : "text"}
+          value={value}
+          onChange={(event) => onChange(event.target.value)}
+          placeholder={placeholder}
+          spellCheck={false}
+          className={
+            "mt-0.5 h-7 w-full min-w-0 border-0 bg-transparent p-0 text-[12px] text-zinc-800 focus:outline-none " +
+            (mono ? "font-mono" : "")
+          }
+        />
+      )}
+    </label>
   );
 }
 

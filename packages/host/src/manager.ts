@@ -1,4 +1,5 @@
 import { randomUUID } from "node:crypto";
+import { DeepSeekProvider } from "@hl/ai";
 import type { Message, Provider } from "@hl/ai";
 import type { AgentRuntime, RunEvent, Tool, ToolResult } from "@hl/agent-core";
 import { createHarness } from "@hl/harness";
@@ -24,13 +25,14 @@ import { MemoryStore } from "./memory.ts";
 import {
   BotSettingsStore,
   normalizeModel,
-  normalizeModelList,
+  normalizeModelEntries,
   normalizeName,
   resolveWorkspace,
   SettingsStore,
   type BotSettings,
   type GlobalSettings,
 } from "./settings.ts";
+import type { ModelEntry } from "./settings.ts";
 import { ConversationStore, InboxStore, type ConversationRecord } from "./store.ts";
 
 const MAX_RING = 2000;
@@ -101,7 +103,7 @@ export class BotManager {
   private readonly epoch: string;
   private readonly logger?: (event: Record<string, unknown>) => void;
   private readonly states = new Map<string, ConversationState>();
-  private readonly metaHarness: ReturnType<typeof createHarness>;
+  private metaHarness: ReturnType<typeof createHarness>;
   private readonly hostSubscribers = new Set<(event: HostEvent) => void>();
   /** 每 Bot 未读 Inbox 计数缓存（botSummaries 同步返回） */
   private readonly inboxUnread = new Map<string, number>();
@@ -118,9 +120,12 @@ export class BotManager {
   private readonly maxContextChars: number;
   private readonly compactAt: number;
   private readonly keepChars: number;
-  /** 全局模型池（左下角设置维护）；各 Bot 从池中选用 */
-  private models: string[];
+  /** 全局模型条目（多供应商）；各 Bot 按名字选用 */
+  private models: ModelEntry[];
   private model: string;
+  /** 通用默认值（新 Bot 继承） */
+  private defaults: { maxSteps: number; maxToolCalls: number; workspace: string; hostName: string };
+  private readonly providerCache = new Map<string, Provider>();
 
   constructor(options: ManagerOptions) {
     this.config = options.config;
@@ -133,25 +138,44 @@ export class BotManager {
     this.inbox = options.inbox;
     this.epoch = options.epoch;
     this.logger = options.logger;
-    this.models = [options.config.model];
+    this.models = [
+      {
+        name: options.config.model,
+        provider: "deepseek",
+        model: options.config.model,
+        baseUrl: options.config.baseUrl,
+      },
+    ];
     this.model = options.config.model;
+    this.defaults = {
+      maxSteps: options.config.maxSteps,
+      maxToolCalls: options.config.maxToolCalls,
+      workspace: options.config.workspace,
+      hostName: "hl",
+    };
     this.maxContextChars = options.config.maxContextChars ?? 200_000;
     this.compactAt = Math.floor(this.maxContextChars * 0.7);
     this.keepChars = Math.floor(this.maxContextChars * 0.35);
-    this.metaHarness = createHarness({
-      config: this.config,
-      provider: this.provider,
-      allowBash: this.allowBash,
-      surface: "web",
-      logger: this.logger,
-    });
+    this.metaHarness = this.buildMetaHarness();
   }
 
   async init(): Promise<void> {
-    const saved = await this.settings.load(this.config.model);
+    const saved = await this.settings.load({
+      model: this.config.model,
+      baseUrl: this.config.baseUrl,
+      maxSteps: this.config.maxSteps,
+      maxToolCalls: this.config.maxToolCalls,
+      workspace: this.config.workspace,
+    });
     this.models = saved.models;
     this.model = saved.model;
-    this.metaHarness.runtime.setModel(this.model);
+    this.defaults = {
+      maxSteps: saved.defaultMaxSteps,
+      maxToolCalls: saved.defaultMaxToolCalls,
+      workspace: saved.defaultWorkspace,
+      hostName: saved.hostName,
+    };
+    this.metaHarness = this.buildMetaHarness();
     const bots = await this.registry.list();
     for (const bot of bots) {
       await this.ensureState(bot.id);
@@ -167,6 +191,70 @@ export class BotManager {
     }
   }
 
+  private modelEntry(name: string): ModelEntry {
+    return (
+      this.models.find((entry) => entry.name === name) ??
+      this.models[0] ?? {
+        name: this.config.model,
+        provider: "deepseek" as const,
+        model: this.config.model,
+        baseUrl: this.config.baseUrl,
+      }
+    );
+  }
+
+  private providerFor(entry: ModelEntry): Provider {
+    // 使用默认接口地址且未单独配置密钥的条目，沿用启动时注入的 provider
+    // （保留调用方自定义实现与全局鉴权配置；模型由请求参数决定）
+    if (entry.baseUrl === this.config.baseUrl && !entry.apiKey) {
+      return this.provider;
+    }
+    const key = JSON.stringify(entry);
+    const cached = this.providerCache.get(key);
+    if (cached) return cached;
+    const provider = new DeepSeekProvider({
+      apiKey: entry.apiKey ?? this.config.apiKey,
+      baseUrl: entry.baseUrl,
+      model: entry.model,
+      temperature: this.config.temperature,
+      maxTokens: this.config.maxOutputTokens,
+      timeoutMs: this.config.timeoutMs,
+    });
+    this.providerCache.set(key, provider);
+    return provider;
+  }
+
+  private buildMetaHarness(): ReturnType<typeof createHarness> {
+    const entry = this.modelEntry(this.model);
+    return createHarness({
+      config: { ...this.config, model: entry.model },
+      provider: this.providerFor(entry),
+      allowBash: this.allowBash,
+      surface: "web",
+      logger: this.logger,
+    });
+  }
+
+  /** 模型条目变更后重建所有 Bot 的 runtime（保留消息与摘要） */
+  private rebuildAllRuntimes(): void {
+    this.providerCache.clear();
+    this.metaHarness = this.buildMetaHarness();
+    for (const state of this.states.values()) {
+      const messages = state.record.messages;
+      const summary = state.record.summary;
+      state.runtime = this.createRuntime(
+        state.record.botId,
+        state.profile.workspace,
+        state.profile.model,
+        state.profile.maxSteps,
+        state.profile.maxToolCalls,
+        state.profile.enabledTools,
+      );
+      state.runtime.restoreMessages(messages);
+      state.runtime.setContextSummary(summary);
+    }
+  }
+
   private createRuntime(
     botId: string,
     workspace: string,
@@ -175,9 +263,10 @@ export class BotManager {
     maxToolCalls: number,
     enabledTools?: string[],
   ): AgentRuntime {
+    const entry = this.modelEntry(model);
     const harness = createHarness({
-      config: { ...this.config, workspace, maxSteps, maxToolCalls },
-      provider: this.provider,
+      config: { ...this.config, model: entry.model, workspace, maxSteps, maxToolCalls },
+      provider: this.providerFor(entry),
       allowBash: this.allowBash,
       surface: "web",
       logger: this.logger
@@ -191,7 +280,7 @@ export class BotManager {
       ],
       enabledTools,
     });
-    harness.runtime.setModel(model);
+    harness.runtime.setModel(entry.model);
     return harness.runtime;
   }
 
@@ -527,10 +616,10 @@ export class BotManager {
     const profile = await botSettings.load({
       schemaVersion: 1,
       name: definition.name,
-      workspace: this.config.workspace,
+      workspace: this.defaults.workspace,
       model: this.model,
-      maxSteps: this.config.maxSteps,
-      maxToolCalls: this.config.maxToolCalls,
+      maxSteps: this.defaults.maxSteps,
+      maxToolCalls: this.defaults.maxToolCalls,
     });
     await this.loadIdentity(botId);
     await this.memory.ensure(botId).catch(() => undefined);
@@ -688,7 +777,7 @@ export class BotManager {
       model: this.model,
       host: {
         id: "local",
-        name: "hl",
+        name: this.defaults.hostName,
         version: "0.0.0",
         os: process.platform,
       },
@@ -700,14 +789,25 @@ export class BotManager {
     };
   }
 
-  /** 全局设置视图（左下角入口）：模型池 + 基本信息 */
+  /** 全局设置视图（左下角入口）：模型条目 + 通用默认值 */
   settingsView(): SettingsView {
+    const entry = this.modelEntry(this.model);
     return {
-      models: this.models,
+      models: this.models.map((model) => ({
+        name: model.name,
+        provider: model.provider,
+        model: model.model,
+        baseUrl: model.baseUrl,
+        hasApiKey: Boolean(
+          model.apiKey ?? (model.provider === "deepseek" ? this.config.apiKey : ""),
+        ),
+      })),
       model: this.model,
-      provider: this.provider.id,
-      maxSteps: this.config.maxSteps,
-      maxToolCalls: this.config.maxToolCalls,
+      provider: entry.provider,
+      maxSteps: this.defaults.maxSteps,
+      maxToolCalls: this.defaults.maxToolCalls,
+      defaultWorkspace: this.defaults.workspace,
+      hostName: this.defaults.hostName,
       context: "auto-summary",
     };
   }
@@ -738,7 +838,7 @@ export class BotManager {
       name: state.profile.name,
       workspace: state.profile.workspace,
       model: state.profile.model,
-      models: this.models,
+      models: this.models.map((entry) => entry.name),
       maxSteps: state.profile.maxSteps,
       maxToolCalls: state.profile.maxToolCalls,
       context: "auto-summary",
@@ -748,44 +848,126 @@ export class BotManager {
     };
   }
 
-  /** 全局设置：管理模型池与默认模型 */
-  async updateSettings(input: { models?: unknown; model?: unknown }): Promise<SettingsView> {
+  /** 全局设置：模型条目（多供应商）+ 默认模型 + 通用默认值 */
+  async updateSettings(input: {
+    models?: unknown;
+    model?: unknown;
+    defaultMaxSteps?: unknown;
+    defaultMaxToolCalls?: unknown;
+    defaultWorkspace?: unknown;
+    hostName?: unknown;
+  }): Promise<SettingsView> {
     let nextModels = this.models;
-    let nextModel = this.model;
     if (input.models !== undefined) {
-      nextModels = normalizeModelList(input.models, this.models);
-    }
-    if (input.model !== undefined) {
-      if (typeof input.model !== "string" || !input.model.trim() || input.model.trim().length > 120) {
-        throw new HttpError(422, "INVALID_INPUT", "model must be a non-empty string");
+      if (!Array.isArray(input.models)) {
+        throw new HttpError(422, "INVALID_INPUT", "models must be an array");
       }
-      nextModel = input.model.trim();
-      if (!nextModels.includes(nextModel)) nextModels = [nextModel, ...nextModels];
-    } else if (!nextModels.includes(nextModel)) {
-      nextModel = nextModels[0] ?? this.model;
+      // 编辑时未重新填写 apiKey 的条目，保留原 key
+      const merged = input.models.map((item) => {
+        if (!item || typeof item !== "object") return item;
+        const raw = item as Record<string, unknown>;
+        const name = typeof raw.name === "string" ? raw.name.trim() : "";
+        const existing = this.models.find((entry) => entry.name === name);
+        const apiKey =
+          typeof raw.apiKey === "string" && raw.apiKey.trim()
+            ? raw.apiKey.trim()
+            : existing?.apiKey;
+        return { ...raw, apiKey };
+      });
+      const normalized = normalizeModelEntries(merged, this.models, {
+        baseUrl: this.config.baseUrl,
+        model: this.config.model,
+      });
+      if (normalized.length === 0) {
+        throw new HttpError(422, "INVALID_INPUT", "at least one model is required");
+      }
+      nextModels = normalized;
     }
 
-    const modelChanged = nextModel !== this.model;
+    let nextModel = this.model;
+    if (input.model !== undefined) {
+      if (
+        typeof input.model !== "string" ||
+        !nextModels.some((entry) => entry.name === input.model)
+      ) {
+        throw new HttpError(422, "INVALID_INPUT", "unknown model");
+      }
+      nextModel = input.model;
+    } else if (!nextModels.some((entry) => entry.name === nextModel)) {
+      nextModel = nextModels[0]?.name ?? nextModel;
+    }
+
+    const nextDefaults = { ...this.defaults };
+    if (input.defaultMaxSteps !== undefined) {
+      if (
+        typeof input.defaultMaxSteps !== "number" ||
+        !Number.isInteger(input.defaultMaxSteps) ||
+        input.defaultMaxSteps < 1 ||
+        input.defaultMaxSteps > 50
+      ) {
+        throw new HttpError(422, "INVALID_INPUT", "defaultMaxSteps must be 1..50");
+      }
+      nextDefaults.maxSteps = input.defaultMaxSteps;
+    }
+    if (input.defaultMaxToolCalls !== undefined) {
+      if (
+        typeof input.defaultMaxToolCalls !== "number" ||
+        !Number.isInteger(input.defaultMaxToolCalls) ||
+        input.defaultMaxToolCalls < 0 ||
+        input.defaultMaxToolCalls > 200
+      ) {
+        throw new HttpError(422, "INVALID_INPUT", "defaultMaxToolCalls must be 0..200");
+      }
+      nextDefaults.maxToolCalls = input.defaultMaxToolCalls;
+    }
+    if (input.defaultWorkspace !== undefined) {
+      try {
+        nextDefaults.workspace = await resolveWorkspace(input.defaultWorkspace);
+      } catch (error) {
+        throw new HttpError(
+          422,
+          "INVALID_WORKSPACE",
+          error instanceof Error ? error.message : "invalid workspace",
+        );
+      }
+    }
+    if (input.hostName !== undefined) {
+      if (typeof input.hostName !== "string" || !input.hostName.trim() || input.hostName.trim().length > 40) {
+        throw new HttpError(422, "INVALID_INPUT", "hostName must be 1..40 chars");
+      }
+      nextDefaults.hostName = input.hostName.trim();
+    }
+
+    const modelsChanged = JSON.stringify(nextModels) !== JSON.stringify(this.models);
     const previousModel = this.model;
     this.models = nextModels;
     this.model = nextModel;
-    this.metaHarness.runtime.setModel(this.model);
-    if (modelChanged) {
-      for (const state of this.states.values()) {
-        // 未单独配置模型的 Bot 跟随全局默认模型
-        if (state.profile.model !== previousModel) continue;
-        state.profile.model = nextModel;
-        state.runtime.setModel(nextModel);
-        await state.botSettings.save(state.profile).catch(() => undefined);
-      }
+    this.defaults = nextDefaults;
+
+    if (modelsChanged) {
+      this.rebuildAllRuntimes();
+    } else {
+      this.metaHarness.runtime.setModel(this.modelEntry(this.model).model);
     }
 
-    const settings: GlobalSettings = {
-      schemaVersion: 1,
+    if (nextModel !== previousModel) {
+      for (const state of this.states.values()) {
+        if (state.profile.model !== previousModel) continue;
+        state.profile.model = nextModel;
+        await state.botSettings.save(state.profile).catch(() => undefined);
+      }
+      this.rebuildAllRuntimes();
+    }
+
+    await this.settings.save({
+      schemaVersion: 2,
       models: this.models,
       model: this.model,
-    };
-    await this.settings.save(settings);
+      defaultMaxSteps: this.defaults.maxSteps,
+      defaultMaxToolCalls: this.defaults.maxToolCalls,
+      defaultWorkspace: this.defaults.workspace,
+      hostName: this.defaults.hostName,
+    });
     return this.settingsView();
   }
 
@@ -838,7 +1020,7 @@ export class BotManager {
         throw new HttpError(422, "INVALID_INPUT", "model must be a non-empty string");
       }
       const model = input.model.trim();
-      if (!this.models.includes(model)) {
+      if (!this.models.some((entry) => entry.name === model)) {
         throw new HttpError(422, "INVALID_INPUT", "model is not in the configured models");
       }
       profile.model = model;
@@ -910,7 +1092,7 @@ export class BotManager {
     const nameChanged = profile.name !== state.profile.name;
     const modelChanged = profile.model !== state.profile.model;
     state.profile = profile;
-    if (workspaceChanged || soulChanged || limitsChanged || toolsChanged) {
+    if (workspaceChanged || soulChanged || limitsChanged || toolsChanged || modelChanged) {
       const messages = state.record.messages;
       const summary = state.record.summary;
       state.runtime = this.createRuntime(
@@ -923,8 +1105,6 @@ export class BotManager {
       );
       state.runtime.restoreMessages(messages);
       state.runtime.setContextSummary(summary);
-    } else if (modelChanged) {
-      state.runtime.setModel(profile.model);
     }
     await state.botSettings.save(profile);
 
@@ -1163,8 +1343,9 @@ export class BotManager {
     if (!result) return fallback;
     try {
       let text = "";
-      for await (const event of this.provider.complete({
-        model: from.profile.model,
+      const entry = this.modelEntry(from.profile.model);
+      for await (const event of this.providerFor(entry).complete({
+        model: entry.model,
         messages: [
           {
             role: "system",

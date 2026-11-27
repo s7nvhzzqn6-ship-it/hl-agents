@@ -506,25 +506,36 @@ test("web: model and workspace settings update and survive restart", async () =>
     const cookie = await authCookie(server);
     const headers = { "Content-Type": "application/json", Cookie: cookie };
     const initial = (await (await fetch(server.url + "/api/settings", { headers })).json()) as {
-      models: string[];
+      models: Array<{ name: string; provider: string; model: string; baseUrl: string; hasApiKey: boolean }>;
       model: string;
       provider: string;
       context: string;
     };
-    assert.deepEqual(initial.models, ["fake"]);
+    assert.deepEqual(
+      initial.models.map((entry) => entry.name),
+      ["fake"],
+    );
+    assert.equal(initial.models[0]?.model, "fake");
+    assert.equal(initial.models[0]?.provider, "deepseek");
     assert.equal(initial.model, "fake");
-    assert.equal(initial.provider, "fake");
+    assert.equal(initial.provider, "deepseek");
     assert.equal(initial.context, "auto-summary");
 
-    // 全局设置：维护模型池与默认模型
+    // 全局设置：维护模型池与默认模型（兼容旧的字符串数组格式）
     const updated = await fetch(server.url + "/api/settings", {
       method: "PATCH",
       headers,
       body: JSON.stringify({ models: ["fake", "fake-next"] }),
     });
     assert.equal(updated.status, 200);
-    const updatedBody = (await updated.json()) as { models: string[]; model: string };
-    assert.deepEqual(updatedBody.models, ["fake", "fake-next"]);
+    const updatedBody = (await updated.json()) as {
+      models: Array<{ name: string; model: string }>;
+      model: string;
+    };
+    assert.deepEqual(
+      updatedBody.models.map((entry) => entry.name),
+      ["fake", "fake-next"],
+    );
     assert.equal(updatedBody.model, "fake");
 
     // Bot 专属设置：名字、目录、从池中选模型
@@ -603,10 +614,13 @@ test("web: model and workspace settings update and survive restart", async () =>
     server = null;
     server = await start(workspace, dataDir, new FakeProvider([]));
     const restored = (await (await fetch(server.url + "/api/settings", { headers })).json()) as {
-      models: string[];
+      models: Array<{ name: string }>;
       model: string;
     };
-    assert.deepEqual(restored.models, ["fake", "fake-next"]);
+    assert.deepEqual(
+      restored.models.map((entry) => entry.name),
+      ["fake", "fake-next"],
+    );
     assert.equal(restored.model, "fake");
     const restoredBot = (await (
       await fetch(server.url + BOT + "/settings", { headers })

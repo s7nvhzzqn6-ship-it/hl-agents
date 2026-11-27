@@ -3,11 +3,29 @@ import { mkdir, readFile, rename, stat, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 
-/** 全局配置（左下角设置）：模型池 + 当前默认模型 */
-export interface GlobalSettings {
-  schemaVersion: 1;
-  models: string[];
+/** 模型条目：一个可调用的模型（支持多供应商） */
+export interface ModelEntry {
+  /** 唯一名字，Bot 通过它选用模型 */
+  name: string;
+  /** 供应商类型；deepseek 与 openai 都走 chat/completions 协议 */
+  provider: "deepseek" | "openai";
+  /** 实际模型 ID，如 deepseek-v4-flash / gpt-4.1 */
   model: string;
+  /** 接口地址，如 https://api.deepseek.com */
+  baseUrl: string;
+  /** 可选；为空时 deepseek 复用全局配置里的 key */
+  apiKey?: string;
+}
+
+/** 全局配置（左下角设置）：模型条目 + 默认模型 + 通用默认值 */
+export interface GlobalSettings {
+  schemaVersion: 2;
+  models: ModelEntry[];
+  model: string;
+  defaultMaxSteps: number;
+  defaultMaxToolCalls: number;
+  defaultWorkspace: string;
+  hostName: string;
 }
 
 /** 每 Bot 配置（右键 Bot 卡片）：名字、工作目录、选用模型、运行限制 */
@@ -123,25 +141,93 @@ export class SettingsStore {
     this.file = path.join(root, "settings.json");
   }
 
-  async load(fallbackModel: string): Promise<GlobalSettings> {
+  async load(fallback: {
+    model: string;
+    baseUrl: string;
+    maxSteps: number;
+    maxToolCalls: number;
+    workspace: string;
+  }): Promise<GlobalSettings> {
+    const base: GlobalSettings = {
+      schemaVersion: 2,
+      models: [
+        {
+          name: fallback.model,
+          provider: "deepseek",
+          model: fallback.model,
+          baseUrl: fallback.baseUrl,
+        },
+      ],
+      model: fallback.model,
+      defaultMaxSteps: fallback.maxSteps,
+      defaultMaxToolCalls: fallback.maxToolCalls,
+      defaultWorkspace: fallback.workspace,
+      hostName: "hl",
+    };
     try {
-      const raw = await readFile(this.file, "utf8");
-      const parsed = JSON.parse(raw) as Partial<GlobalSettings>;
-      const model = normalizeModel(parsed.model, fallbackModel);
-      const models = normalizeModelList(parsed.models, [model]);
+      const raw = JSON.parse(await readFile(this.file, "utf8")) as Record<string, unknown>;
+      const legacy = Array.isArray(raw.models);
+      let models: ModelEntry[];
+      if (legacy) {
+        models = normalizeModelEntries(raw.models, base.models, fallback);
+      } else {
+        models = normalizeModelEntries(raw.models, base.models, fallback);
+      }
+      const model = normalizeModel(raw.model, models[0]?.name ?? fallback.model);
+      const defaultMaxSteps = normalizeLimit(raw.defaultMaxSteps, fallback.maxSteps, 1, MAX_STEPS_LIMIT);
+      const defaultMaxToolCalls = normalizeLimit(
+        raw.defaultMaxToolCalls,
+        fallback.maxToolCalls,
+        0,
+        MAX_TOOL_CALLS_LIMIT,
+      );
+      const defaultWorkspace = await loadWorkspace(raw.defaultWorkspace, fallback.workspace);
       return {
-        schemaVersion: 1,
-        model,
-        models: models.includes(model) ? models : [model, ...models],
+        schemaVersion: 2,
+        models,
+        model: models.some((entry) => entry.name === model) ? model : (models[0]?.name ?? fallback.model),
+        defaultMaxSteps,
+        defaultMaxToolCalls,
+        defaultWorkspace,
+        hostName: normalizeName(raw.hostName, "hl"),
       };
     } catch {
-      return { schemaVersion: 1, models: [fallbackModel], model: fallbackModel };
+      return base;
     }
   }
 
   async save(settings: GlobalSettings): Promise<void> {
     await atomicWriteJson(this.file, settings);
   }
+}
+
+export function normalizeModelEntries(
+  value: unknown,
+  fallback: ModelEntry[],
+  defaults: { baseUrl: string; model: string },
+): ModelEntry[] {
+  if (!Array.isArray(value)) return fallback;
+  const out: ModelEntry[] = [];
+  for (const item of value) {
+    if (typeof item === "string") {
+      // v1 迁移：纯字符串模型名
+      const name = item.trim();
+      if (!name || name.length > 80 || out.some((entry) => entry.name === name)) continue;
+      out.push({ name, provider: "deepseek", model: name, baseUrl: defaults.baseUrl });
+      continue;
+    }
+    if (!item || typeof item !== "object") continue;
+    const raw = item as Record<string, unknown>;
+    const name = typeof raw.name === "string" ? raw.name.trim() : "";
+    const model = typeof raw.model === "string" ? raw.model.trim() : "";
+    const baseUrl = typeof raw.baseUrl === "string" ? raw.baseUrl.trim() : "";
+    const provider = raw.provider === "openai" ? "openai" : "deepseek";
+    if (!name || name.length > 80 || !model || model.length > 120 || !/^https?:\/\//.test(baseUrl)) continue;
+    if (out.some((entry) => entry.name === name)) continue;
+    const apiKey = typeof raw.apiKey === "string" && raw.apiKey.trim() ? raw.apiKey.trim() : undefined;
+    out.push({ name, provider, model, baseUrl, apiKey });
+  }
+  return out.length ? out : fallback;
 }
 
 export class BotSettingsStore {

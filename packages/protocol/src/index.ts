@@ -103,12 +103,26 @@ export interface ConversationSnapshot {
 }
 
 /** 全局设置（左下角入口）：模型池 + 默认模型 + 基本信息 */
-export interface SettingsView {
-  models: string[];
+export interface ModelEntryView {
+  name: string;
+  provider: "deepseek" | "openai";
   model: string;
+  baseUrl: string;
+  hasApiKey: boolean;
+}
+
+export interface SettingsView {
+  models: ModelEntryView[];
+  /** 默认模型名 */
+  model: string;
+  /** 默认模型供应商 */
   provider: string;
+  /** 新 Bot 默认每轮步数 */
   maxSteps: number;
+  /** 新 Bot 默认工具上限 */
   maxToolCalls: number;
+  defaultWorkspace: string;
+  hostName: string;
   context: "auto-summary";
 }
 

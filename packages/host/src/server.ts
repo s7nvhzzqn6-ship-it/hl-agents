@@ -325,7 +325,14 @@ async function routeApi(
       sendJson(
         res,
         200,
-        await ctx.manager.updateSettings({ models: body.models, model: body.model }),
+        await ctx.manager.updateSettings({
+            models: body.models,
+            model: body.model,
+            defaultMaxSteps: body.defaultMaxSteps,
+            defaultMaxToolCalls: body.defaultMaxToolCalls,
+            defaultWorkspace: body.defaultWorkspace,
+            hostName: body.hostName,
+          }),
       );
       return;
     }
