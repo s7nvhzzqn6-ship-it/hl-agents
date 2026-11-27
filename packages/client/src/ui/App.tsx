@@ -1882,57 +1882,37 @@ function GlobalSettingsDialog({
           {section === "about" ? (
             <>
               <section className="grid grid-cols-2 gap-2">
-                <EditableInfoTile label="主机名称" value={gHostName} onChange={setGHostName} />
-                <EditableInfoTile
+                <InfoTile
+                  label="主机名称"
+                  value={view?.hostName ?? meta.host.name}
+                  onEdit={() => setSection("general")}
+                />
+                <InfoTile
                   label="默认模型"
-                  value={view?.model ?? ""}
-                  onChange={(value) => void patch({ model: value })}
-                  type="select"
-                  options={(view?.models ?? []).map((entry) => ({
-                    value: entry.name,
-                    label: entry.name,
-                  }))}
+                  value={view?.model ?? "…"}
+                  onEdit={() => setSection("general")}
                 />
-                <EditableInfoTile
+                <InfoTile
                   label="默认每轮步数"
-                  value={gSteps}
-                  onChange={setGSteps}
-                  type="number"
+                  value={view ? String(view.maxSteps) : "…"}
+                  onEdit={() => setSection("general")}
                 />
-                <EditableInfoTile
+                <InfoTile
                   label="默认工具上限"
-                  value={gTools}
-                  onChange={setGTools}
-                  type="number"
+                  value={view ? String(view.maxToolCalls) : "…"}
+                  onEdit={() => setSection("general")}
                 />
-                <EditableInfoTile
+                <InfoTile
                   label="默认工作区"
-                  value={gWorkspace}
-                  onChange={setGWorkspace}
-                  placeholder="/path/to/workspace"
-                  mono
+                  value={view?.defaultWorkspace ?? "…"}
+                  onEdit={() => setSection("general")}
                   wide
+                  mono
                 />
-                <div className="rounded-xl bg-black/[0.03] px-3 py-2">
-                  <div className="text-[10px] uppercase tracking-[0.12em] text-zinc-500">
-                    供应商
-                  </div>
-                  <div className="mt-0.5 truncate text-[12px] text-zinc-600">
-                    {view?.provider ?? "deepseek"}
-                  </div>
-                </div>
+                <InfoTile label="供应商" value={view?.provider ?? "deepseek"} />
                 <InfoTile label="API 版本" value={"v" + meta.apiVersion} />
                 <InfoTile label="上下文" value="自动摘要" />
               </section>
-
-              <button
-                type="button"
-                onClick={saveGeneral}
-                disabled={saving || !view}
-                className="h-9 w-full rounded-lg bg-zinc-900 text-[12px] font-medium text-white transition hover:bg-zinc-700 disabled:opacity-40 sm:w-auto sm:px-4"
-              >
-                {saving ? "保存中" : "保存修改"}
-              </button>
 
               <section className="rounded-xl bg-black/[0.03] p-4">
                 <div className="flex items-center gap-2 text-[12px] text-zinc-700">
@@ -1945,7 +1925,7 @@ function GlobalSettingsDialog({
               </section>
 
               <p className="-mt-1 text-[11px] leading-4 text-zinc-500">
-                以上信息均可直接编辑，修改后点「保存修改」生效；API 版本与上下文为固定信息。
+                带「编辑」的项目可在「通用」页修改；供应商、API 版本与上下文为固定信息。
               </p>
 
               <section className="flex items-center justify-between rounded-xl bg-black/[0.03] p-4">
@@ -2764,11 +2744,13 @@ function InfoTile({
   value,
   mono = false,
   wide = false,
+  onEdit,
 }: {
   label: string;
   value: string;
   mono?: boolean;
   wide?: boolean;
+  onEdit?: () => void;
 }) {
   return (
     <div
@@ -2777,7 +2759,18 @@ function InfoTile({
         (wide ? "col-span-2" : "")
       }
     >
-      <div className="text-[10px] uppercase tracking-[0.12em] text-zinc-500">{label}</div>
+      <div className="flex items-center justify-between gap-1">
+        <span className="text-[10px] uppercase tracking-[0.12em] text-zinc-500">{label}</span>
+        {onEdit ? (
+          <button
+            type="button"
+            onClick={onEdit}
+            className="shrink-0 rounded px-1 py-px text-[10px] text-zinc-400 transition hover:bg-black/[0.05] hover:text-zinc-700"
+          >
+            编辑
+          </button>
+        ) : null}
+      </div>
       <div
         className={
           "mt-0.5 truncate text-[12px] text-zinc-600 " + (mono ? "font-mono" : "")
@@ -2787,63 +2780,6 @@ function InfoTile({
         {value}
       </div>
     </div>
-  );
-}
-
-/** 关于页里可直接编辑的信息块 */
-function EditableInfoTile({
-  label,
-  value,
-  onChange,
-  type = "text",
-  placeholder,
-  mono = false,
-  wide = false,
-  options,
-}: {
-  label: string;
-  value: string;
-  onChange: (value: string) => void;
-  type?: "text" | "number" | "select";
-  placeholder?: string;
-  mono?: boolean;
-  wide?: boolean;
-  options?: Array<{ value: string; label: string }>;
-}) {
-  return (
-    <label
-      className={
-        "block rounded-xl bg-black/[0.03] px-3 py-2 focus-within:ring-1 focus-within:ring-black/15 " +
-        (wide ? "col-span-2" : "")
-      }
-    >
-      <span className="block text-[10px] uppercase tracking-[0.12em] text-zinc-500">{label}</span>
-      {type === "select" ? (
-        <select
-          value={value}
-          onChange={(event) => onChange(event.target.value)}
-          className="mt-0.5 h-7 w-full min-w-0 border-0 bg-transparent p-0 text-[12px] text-zinc-800 focus:outline-none"
-        >
-          {(options ?? []).map((option) => (
-            <option key={option.value} value={option.value}>
-              {option.label}
-            </option>
-          ))}
-        </select>
-      ) : (
-        <input
-          type={type === "number" ? "number" : "text"}
-          value={value}
-          onChange={(event) => onChange(event.target.value)}
-          placeholder={placeholder}
-          spellCheck={false}
-          className={
-            "mt-0.5 h-7 w-full min-w-0 border-0 bg-transparent p-0 text-[12px] text-zinc-800 focus:outline-none " +
-            (mono ? "font-mono" : "")
-          }
-        />
-      )}
-    </label>
   );
 }
 
