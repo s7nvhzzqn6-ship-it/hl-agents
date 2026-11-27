@@ -1,6 +1,7 @@
 import type { Message, Provider } from "@hl/ai";
 import { normalizeSessionState, type SessionState } from "./session-state.ts";
 import { formatForSummary } from "./compact.ts";
+import { parseJsonObject } from "./json.ts";
 
 /** 工作窗口预算的检查点比例；压缩前先把当前事务写进会话状态 */
 export const CHECKPOINT_RATIOS = [0.2, 0.45, 0.7];
@@ -62,18 +63,4 @@ export async function updateSessionState(
   if (!next) throw new Error("session writer returned invalid state");
   next.updatedAt = new Date().toISOString();
   return next;
-}
-
-function parseJsonObject(text: string): unknown {
-  const trimmed = text.trim();
-  const fenced = /^```(?:json)?\s*([\s\S]*?)```$/i.exec(trimmed);
-  const body = fenced?.[1] ?? trimmed;
-  const start = body.indexOf("{");
-  const end = body.lastIndexOf("}");
-  if (start < 0 || end <= start) throw new Error("session writer returned no JSON object");
-  try {
-    return JSON.parse(body.slice(start, end + 1));
-  } catch {
-    throw new Error("session writer returned invalid JSON");
-  }
 }
