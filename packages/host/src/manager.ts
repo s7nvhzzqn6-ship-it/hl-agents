@@ -1,10 +1,13 @@
 import { randomUUID } from "node:crypto";
+import { mkdir, readFile, realpath, stat, writeFile } from "node:fs/promises";
+import path from "node:path";
 import { DeepSeekProvider } from "@hl/ai";
 import type { Message, Provider } from "@hl/ai";
 import type { AgentRuntime, RunEvent, Tool, ToolResult } from "@hl/agent-core";
 import { createHarness } from "@hl/harness";
 import type { AppConfig } from "@hl/harness";
 import type {
+  AttachmentView,
   BotDetail,
   BotSettingsView,
   BotSummary,
@@ -37,6 +40,10 @@ import { ConversationStore, InboxStore, type ConversationRecord } from "./store.
 
 const MAX_RING = 2000;
 const MAX_INPUT = 32_000;
+const MAX_ATTACHMENTS = 8;
+export const MAX_UPLOAD_BYTES = 50 * 1024 * 1024;
+/** 只接受 host 自己写入的上传路径，避免客户端指向任意 workspace 文件 */
+const UPLOAD_PATH = /^\.hl\/uploads\/\d{4}-\d{2}-\d{2}\/att-[A-Za-z0-9-]+(?:\.[A-Za-z0-9]{1,10})?$/;
 const MAX_CLIENT_TURN_ID = 120;
 /** 全局并发 Turn 上限；超出直接 429，不排队 */
 const MAX_RUNNING_TURNS = 2;
@@ -302,7 +309,13 @@ export class BotManager {
   private async afterTurnMemory(state: ConversationState, turn: TurnView): Promise<void> {
     const botId = state.record.botId;
     await this.memory
-      .commit(botId, "turn: " + turn.user.content.split("\n")[0].slice(0, 120))
+      .commit(
+        botId,
+        "turn: " +
+          (turn.user.content.split("\n")[0].trim() ||
+            turn.user.attachments?.[0]?.name ||
+            "附件").slice(0, 120),
+      )
       .catch(() => undefined);
     this.memoryCache.set(botId, await this.registry.readMemory(botId));
   }
@@ -730,7 +743,11 @@ export class BotManager {
         runtime: active ? "running" : "sleeping",
         unread,
         currentActivity: active
-          ? { kind: "turn", id: active.id, title: active.user.content.slice(0, 80) }
+          ? {
+              kind: "turn",
+              id: active.id,
+              title: active.user.content.slice(0, 80) || active.user.attachments?.[0]?.name,
+            }
           : undefined,
         lastActiveAt: state.record.updatedAt,
       });
@@ -756,7 +773,11 @@ export class BotManager {
       runtime: active ? "running" : "sleeping",
       unread: this.inboxUnread.get(botId) ?? 0,
       currentActivity: active
-        ? { kind: "turn", id: active.id, title: active.user.content.slice(0, 80) }
+        ? {
+            kind: "turn",
+            id: active.id,
+            title: active.user.content.slice(0, 80) || active.user.attachments?.[0]?.name,
+          }
         : undefined,
       lastActiveAt: state.record.updatedAt,
       model: state.profile.model,
@@ -1375,15 +1396,134 @@ export class BotManager {
     }
   }
 
+  /** 浏览器附件：写入 Bot workspace 的 .hl/uploads/<date>/，Agent 可用文件工具直接读 */
+  async saveUpload(
+    botId: string,
+    name: string,
+    mime: string,
+    data: Buffer,
+  ): Promise<AttachmentView> {
+    const state = await this.ensureState(botId);
+    if (data.length === 0 || data.length > MAX_UPLOAD_BYTES) {
+      throw new HttpError(413, "UPLOAD_TOO_LARGE", "attachment must be 1..50 MB");
+    }
+    const original =
+      path.basename(typeof name === "string" ? name : "file").slice(0, 120) || "file";
+    const ext = path.extname(original).toLowerCase();
+    const safeExt = /^\.[a-z0-9]{1,10}$/.test(ext) ? ext : "";
+    const day = new Date().toISOString().slice(0, 10);
+    const dir = path.join(state.profile.workspace, ".hl", "uploads", day);
+    await mkdir(dir, { recursive: true });
+    const workspaceReal = await realpath(state.profile.workspace).catch(() =>
+      path.resolve(state.profile.workspace),
+    );
+    const dirReal = await realpath(dir).catch(() => null);
+    if (!dirReal || !dirReal.startsWith(workspaceReal + path.sep)) {
+      throw new HttpError(422, "INVALID_WORKSPACE", "upload directory escapes workspace");
+    }
+    const id = "att-" + randomUUID();
+    await writeFile(path.join(dir, id + safeExt), data, { mode: 0o600 });
+    const normalizedMime =
+      typeof mime === "string" && /^[\w.+-]+\/[\w.+-]+$/.test(mime)
+        ? mime.slice(0, 120)
+        : "application/octet-stream";
+    return {
+      id,
+      name: original,
+      mime: normalizedMime,
+      size: data.length,
+      path: [".hl", "uploads", day, id + safeExt].join("/"),
+    };
+  }
+
+  /** 读取已上传附件（仅 .hl/uploads 下、host 生成的文件名） */
+  async readUpload(
+    botId: string,
+    relative: string,
+  ): Promise<{ data: Buffer; mime: string }> {
+    const state = await this.ensureState(botId);
+    const rel = typeof relative === "string" ? relative : "";
+    if (!UPLOAD_PATH.test(rel)) {
+      throw new HttpError(404, "NOT_FOUND", "attachment not found");
+    }
+    const file = path.resolve(state.profile.workspace, rel);
+    const workspaceReal = await realpath(state.profile.workspace).catch(() =>
+      path.resolve(state.profile.workspace),
+    );
+    const real = await realpath(file).catch(() => null);
+    if (!real || !real.startsWith(workspaceReal + path.sep)) {
+      throw new HttpError(404, "NOT_FOUND", "attachment not found");
+    }
+    const data = await readFile(real).catch(() => null);
+    if (!data) throw new HttpError(404, "NOT_FOUND", "attachment not found");
+    return { data, mime: mimeForPath(real) };
+  }
+
+  /** 校验客户端回传的附件：路径只能落在本 Bot workspace 的 .hl/uploads 下 */
+  private async normalizeAttachments(
+    botId: string,
+    raw: unknown,
+  ): Promise<AttachmentView[]> {
+    if (raw === undefined) return [];
+    if (!Array.isArray(raw)) {
+      throw new HttpError(422, "INVALID_INPUT", "attachments must be an array");
+    }
+    if (raw.length > MAX_ATTACHMENTS) {
+      throw new HttpError(422, "INVALID_INPUT", "too many attachments");
+    }
+    if (raw.length === 0) return [];
+    const state = await this.ensureState(botId);
+    const root = path.resolve(state.profile.workspace) + path.sep;
+    const out: AttachmentView[] = [];
+    for (const item of raw) {
+      if (!item || typeof item !== "object") {
+        throw new HttpError(422, "INVALID_ATTACHMENT", "invalid attachment");
+      }
+      const entry = item as Record<string, unknown>;
+      const rel = typeof entry.path === "string" ? entry.path : "";
+      if (!UPLOAD_PATH.test(rel)) {
+        throw new HttpError(422, "INVALID_ATTACHMENT", "invalid attachment path");
+      }
+      const absolute = path.resolve(state.profile.workspace, rel);
+      if (!absolute.startsWith(root)) {
+        throw new HttpError(422, "INVALID_ATTACHMENT", "invalid attachment path");
+      }
+      const info = await stat(absolute).catch(() => null);
+      if (!info?.isFile() || info.size > MAX_UPLOAD_BYTES) {
+        throw new HttpError(422, "INVALID_ATTACHMENT", "attachment not found");
+      }
+      const name =
+        typeof entry.name === "string" && entry.name.trim()
+          ? entry.name.trim().slice(0, 120)
+          : path.basename(rel);
+      const mime =
+        typeof entry.mime === "string" && /^[\w.+-]+\/[\w.+-]+$/.test(entry.mime)
+          ? entry.mime.slice(0, 120)
+          : "application/octet-stream";
+      out.push({
+        id:
+          typeof entry.id === "string" && /^[A-Za-z0-9._:-]{1,80}$/.test(entry.id)
+            ? entry.id
+            : path.basename(rel, path.extname(rel)),
+        name,
+        mime,
+        size: info.size,
+        path: rel,
+      });
+    }
+    return out;
+  }
+
   async startTurn(
     botId: string,
     input: string,
     clientTurnId: string,
-    options: { forwardedBy?: string } = {},
+    options: { forwardedBy?: string; attachments?: unknown } = {},
   ): Promise<StartTurnResult> {
     const state = await this.ensureState(botId);
     const text = typeof input === "string" ? input.trim() : "";
-    if (!text || text.length > MAX_INPUT) {
+    const attachments = await this.normalizeAttachments(botId, options.attachments);
+    if ((!text && attachments.length === 0) || text.length > MAX_INPUT) {
       throw new HttpError(422, "INVALID_INPUT", "input must be 1.." + MAX_INPUT + " characters");
     }
     if (!clientTurnId || clientTurnId.length > MAX_CLIENT_TURN_ID) {
@@ -1433,6 +1573,7 @@ export class BotManager {
         id: "msg-" + randomUUID(),
         role: "user",
         content: text,
+        attachments: attachments.length ? attachments : undefined,
         createdAt: now,
       },
       assistant: {
@@ -1474,11 +1615,18 @@ export class BotManager {
       turnId,
       clientTurnId,
       userContent: text,
+      userAttachments: attachments.length ? attachments : undefined,
       ts: now,
       seq,
     }));
 
-    state.activeRun = this.runTurn(state, turn, text, baseMessages, controller);
+    state.activeRun = this.runTurn(
+      state,
+      turn,
+      text + attachmentManifest(attachments),
+      baseMessages,
+      controller,
+    );
     this.broadcastHost({
       type: "bot.changed",
       id: botId,
@@ -1916,4 +2064,58 @@ function summarizeTool(name: string, args: string): string {
 function preview(content: string): string {
   const lines = content.trim().split("\n");
   return lines.slice(0, 12).join("\n").slice(0, 4000);
+}
+
+function formatBytes(size: number): string {
+  if (size < 1024) return size + " B";
+  if (size < 1024 * 1024) return (size / 1024).toFixed(1) + " KB";
+  return (size / (1024 * 1024)).toFixed(1) + " MB";
+}
+
+/** 附件以 manifest 形式进入模型输入；文件本身留在 workspace，由工具按需读取 */
+function attachmentManifest(attachments: AttachmentView[]): string {
+  if (attachments.length === 0) return "";
+  const lines = attachments.map(
+    (item, index) =>
+      `${index + 1}. ${item.name} (${item.mime}, ${formatBytes(item.size)}) → ${item.path}`,
+  );
+  return (
+    "\n\n[附件]\n" +
+    lines.join("\n") +
+    "\n请使用 read / bash 工具按相对 workspace 路径读取这些文件。"
+  );
+}
+
+function mimeForPath(file: string): string {
+  const ext = path.extname(file).toLowerCase();
+  switch (ext) {
+    case ".png":
+      return "image/png";
+    case ".jpg":
+    case ".jpeg":
+      return "image/jpeg";
+    case ".gif":
+      return "image/gif";
+    case ".webp":
+      return "image/webp";
+    case ".mp4":
+      return "video/mp4";
+    case ".webm":
+      return "video/webm";
+    case ".mov":
+      return "video/quicktime";
+    case ".m4v":
+      return "video/x-m4v";
+    case ".pdf":
+      return "application/pdf";
+    case ".txt":
+    case ".md":
+    case ".log":
+      return "text/plain; charset=utf-8";
+    case ".json":
+      return "application/json; charset=utf-8";
+    default:
+      // SVG/HTML 等可执行内容一律按二进制返回，避免被浏览器当作活动文档
+      return "application/octet-stream";
+  }
 }

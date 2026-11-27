@@ -4,7 +4,7 @@
 
 ## 现状
 
-**Phase 0 · M0 已跑通；Web W1 纵切已跑通。** 技术栈 TypeScript（Node 22+），首个模型 DeepSeek。`hl` 可启动，能通过 read / write / edit / bash 完成文件任务；终端是全屏自绘界面：会话滚动区、滚轮/键盘回看、点击折叠行、Claude Code 风格输入框、流式 markdown、语法高亮与状态行。Web 端提供 `hl-web`：HttpOnly cookie 认证、Bot 会话、流式 SSE、工具卡与刷新恢复。34 个测试通过（CLI / TUI / Web HTTP）。
+**Phase 0 · M0 已跑通；Web W1 纵切已跑通。** 技术栈 TypeScript（Node 22+），首个模型 DeepSeek。`hl` 可启动，能通过 read / write / edit / bash 完成文件任务；终端是全屏自绘界面：会话滚动区、滚轮/键盘回看、点击折叠行、Claude Code 风格输入框、流式 markdown、语法高亮与状态行。Web 端提供 `hl-web`：HttpOnly cookie 认证、Bot 会话、流式 SSE、工具卡与刷新恢复。44 个测试通过（CLI / TUI / Web HTTP，含附件全链路与模型切换）。
 
 ## 全局使用（像 pi 一样）
 
@@ -58,6 +58,7 @@ pnpm web:build               # 构建到 apps/web/dist，由 hl-web 直接服务
 - 开发模式先跑 `pnpm web`，再跑 `pnpm web:ui`，打开 `http://localhost:5173`。
 - 数据目录 `~/.hl/web`（0700/0600）：会话 JSON、tool 输出与 `host.lock`；同一目录只允许一个 host。
 - W1 只有默认 `main` Bot；会话属于 Bot，聊天区显示 streaming / provisional delivered。
+- 输入框可直接切换当前 Bot 的模型（下拉来自全局模型池），也可上传文件/图片（点击回形针、拖拽或粘贴）；附件存到该 Bot 工作区的 `.hl/uploads/<日期>/`，随消息把路径交给 Agent 读取，单文件上限 50 MB、每条最多 8 个。
 - 非 loopback 必须经 HTTPS 反向代理（Caddy / Nginx / Tailscale Serve）；`/auth` 在 SPA 回退之前注册。
 - UI 冒烟：`pnpm exec playwright install chromium` 后运行 `pnpm web:smoke`（FakeProvider，截图在 `/tmp/hl-web-*.png`）；无显示器时可用 `HL_CHROME_PATH` 指向已有 Chromium。
 
@@ -120,15 +121,18 @@ pnpm web:build               # 构建到 apps/web/dist，由 hl-web 直接服务
 
 单 agent 的瓶颈不是模型不够大，而是上下文污染、注意力摊薄、错误无人复核、长任务无法并行。
 
-所以采用**组织式多智能体**：
+所以采用**主从多智能体 + 分层记忆**：
 
-- **一个或多个主 Bot** 对用户负责：澄清、拆解、分派、验收、汇总；各自有独立入口、记忆与调度。
+- **一个主助手** 对用户负责：澄清、拆解、分派、验收、汇总；默认只有它一个对话入口。
+- **专助手按领域分工**：主助手用完整任务简报把工作交给恰好一名专助手；专助手只向主助手回报，不直接面向用户，也不互发消息。
 - **所有 Bot 运行时同构**：main 与 sub 都有自己的循环、工作台、收件箱与记忆；kind 只表示组织关系。
-- **Bot 之间通过消息通信**：main 之间是对等 peer，子 Bot 默认只和自己的 main 对话；不共享上下文。
-- **协作通过共享空间**：文件、产物、记忆、看板显式发布；共享空间不是共享上下文。
-- 彼此靠**结构化消息 + 共享产物**协作，而不是共享一段不断膨胀的对话。
+- **协作通过共享产物与记忆 scope**：文件、产物、看板显式发布；共享空间不是共享上下文。
+- 彼此靠**TaskBrief / TaskResult**协作，而不是共享一段不断膨胀的对话。
 - 组织规则是显式数据：角色、汇报线、验收标准、预算，全部可配置、可审计。
 - **每个角色自带技能、工具、模型配置**：有内置默认值，可按角色覆盖；改动下一次 Run 生效并留痕。
+- **长期记忆分层**：工作窗口、会话状态、按键事实、情景时间线，另加完整历史底座；按键事实可撤销，找不到证据时明确拒答。
+
+当前代码仍保留多 main Bot 与 `@` 直连作为过渡能力；目标形态与迁移顺序见 [docs/MULTI_AGENT.md](docs/MULTI_AGENT.md)，记忆方案见 [docs/LONG_TERM_MEMORY.md](docs/LONG_TERM_MEMORY.md)。
 
 用结构换智能，同时用治理换可控：深度、扇出、预算、超时、审批全部有硬上限。
 
@@ -157,6 +161,8 @@ pnpm web:build               # 构建到 apps/web/dist，由 hl-web 直接服务
 | [docs/MODULES.md](docs/MODULES.md) | 四个主模块：ai / agent-core / harness / tui 的职责、依赖与端口 |
 | [docs/BOTS.md](docs/BOTS.md) | Bot 联邦：多主拓扑、创建与配置隔离、寻址、消息、信任边界 |
 | [docs/ORGANIZATION.md](docs/ORGANIZATION.md) | 角色目录、委派契约、消息协议、任务状态机、治理与反模式 |
+| [docs/MULTI_AGENT.md](docs/MULTI_AGENT.md) | 目标形态：单一主助手 + 专助手；TaskBrief / TaskResult、分派与回报、失败升级 |
+| [docs/LONG_TERM_MEMORY.md](docs/LONG_TERM_MEMORY.md) | 目标形态：四层记忆 + 完整历史；会话状态、按键事实、情景时间线、离线整合与评测 |
 | [docs/MCP.md](docs/MCP.md) | MCP 客户端：连接外部 server、工具发现、超时与安全 |
 | [docs/GROK_BOT.md](docs/GROK_BOT.md) | 参考 Grok Bot 的取舍：持久 Bot、共享工作区、送达确认 |
 | [docs/CONFIG.md](docs/CONFIG.md) | 角色级技能 / 工具 / 模型配置：默认值、合并规则、修改与回滚 |
@@ -171,7 +177,7 @@ pnpm web:build               # 构建到 apps/web/dist，由 hl-web 直接服务
 | [docs/MVP.md](docs/MVP.md) | M0–M5 纵切施工顺序：每轮可运行、可演示 |
 | [docs/DECISIONS.md](docs/DECISIONS.md) | 已定决策、依据与待定问题 |
 
-建议阅读顺序：ARCHITECTURE → MODULES → BOTS → ORGANIZATION → MCP → MVP → BLUEPRINT → DOMAIN → INTERFACES。
+建议阅读顺序：ARCHITECTURE → MODULES → MULTI_AGENT → LONG_TERM_MEMORY → BOTS → ORGANIZATION → MCP → MVP → BLUEPRINT → DOMAIN → INTERFACES。
 
 ## 目录
 

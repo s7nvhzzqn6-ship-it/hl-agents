@@ -58,6 +58,7 @@ async function conversation(server: RunningWebServer, headers: Record<string, st
     turns: Array<{
       status: string;
       retryable?: boolean;
+      user: { content: string; attachments?: Array<{ name: string; path: string }> };
       assistant?: { content: string; deliveryStatus: string };
       usage?: { inputTokens: number };
       tools: Array<{ state: string; preview?: string }>;
@@ -1268,6 +1269,83 @@ test("web: per-bot tool toggles restrict the runtime toolset", async () => {
     const tool = snap.turns[0]?.tools.find((entry) => entry.name === "write");
     assert.ok(tool, "tool call should be recorded");
     assert.equal(tool!.state, "error");
+  } finally {
+    await server?.close().catch(() => undefined);
+    await rm(workspace, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 });
+  }
+});
+
+test("web: attachments upload into workspace and enter the model input", async () => {
+  const workspace = await mkdtemp(path.join(os.tmpdir(), "hl-web-attach-"));
+  const dataDir = path.join(workspace, "web");
+  let server: RunningWebServer | null = null;
+  try {
+    server = await start(
+      workspace,
+      dataDir,
+      new FakeProvider([[{ type: "text", delta: "got it" }, { type: "done", stopReason: "end" }]]),
+    );
+    const cookie = await authCookie(server);
+    const headers = { "Content-Type": "application/json", Cookie: cookie };
+    const upload = await fetch(server.url + BOT + "/uploads?name=hello.txt", {
+      method: "POST",
+      headers: { "Content-Type": "text/plain", Cookie: cookie },
+      body: "hello attachment\n",
+    });
+    assert.equal(upload.status, 201);
+    const attachment = (await upload.json()) as {
+      id: string;
+      name: string;
+      mime: string;
+      size: number;
+      path: string;
+    };
+    assert.equal(attachment.name, "hello.txt");
+    assert.equal(attachment.mime, "text/plain");
+    assert.equal(attachment.size, 17);
+    assert.match(attachment.path, /^\.hl\/uploads\/\d{4}-\d{2}-\d{2}\/att-[A-Za-z0-9-]+\.txt$/);
+    assert.equal(await readFile(path.join(workspace, attachment.path), "utf8"), "hello attachment\n");
+
+    const served = await fetch(
+      server.url + BOT + "/uploads?path=" + encodeURIComponent(attachment.path),
+      { headers },
+    );
+    assert.equal(served.status, 200);
+    assert.match(served.headers.get("content-type") ?? "", /text\/plain/);
+    assert.equal(await served.text(), "hello attachment\n");
+
+    const turn = await fetch(server.url + BOT + "/turns", {
+      method: "POST",
+      headers,
+      body: JSON.stringify({
+        input: "看看附件",
+        clientTurnId: "ct-attach",
+        attachments: [attachment],
+      }),
+    });
+    assert.equal(turn.status, 202);
+    const snap = await waitForTurns(server, headers, 1);
+    assert.equal(snap.turns[0]?.user.content, "看看附件");
+    assert.equal(snap.turns[0]?.user.attachments?.[0]?.name, "hello.txt");
+
+    const record = JSON.parse(
+      await readFile(path.join(dataDir, "bots", "main", "conversation.json"), "utf8"),
+    ) as { messages: Array<{ role: string; content: string }> };
+    const userMessage = record.messages.find((message) => message.role === "user");
+    assert.ok(userMessage);
+    assert.match(userMessage!.content, /\[附件\]/);
+    assert.ok(userMessage!.content.includes(attachment.path));
+
+    const invalid = await fetch(server.url + BOT + "/turns", {
+      method: "POST",
+      headers,
+      body: JSON.stringify({
+        input: "bad path",
+        clientTurnId: "ct-attach-bad",
+        attachments: [{ ...attachment, path: ".hl/config.yaml" }],
+      }),
+    });
+    assert.equal(invalid.status, 422);
   } finally {
     await server?.close().catch(() => undefined);
     await rm(workspace, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 });

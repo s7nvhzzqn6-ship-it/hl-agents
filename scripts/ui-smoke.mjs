@@ -66,6 +66,23 @@ try {
   );
   await page.screenshot({ path: "/tmp/hl-web-desktop.png" });
 
+  // —— 附件上传：真实点击回形针，确认文件选择器、上传与图片预览 ——
+  const chooserPromise = page.waitForEvent("filechooser", { timeout: 5_000 });
+  await page.getByRole("button", { name: "添加附件" }).click();
+  const chooser = await chooserPromise;
+  await chooser.setFiles({
+    name: "smoke.png",
+    mimeType: "image/png",
+    buffer: Buffer.from(
+      "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAusB9Y9Zl9sAAAAASUVORK5CYII=",
+      "base64",
+    ),
+  });
+  await page.locator('img[alt="smoke.png"]').waitFor({ state: "visible", timeout: 10_000 });
+  const upload = { chip: true, preview: true };
+  await page.getByRole("button", { name: "移除 smoke.png" }).click();
+  await page.screenshot({ path: "/tmp/hl-web-upload.png" });
+
   await page.locator("textarea").fill("xss");
   await page.locator("textarea").press("Enter");
   await page.waitForFunction(() => document.body.innerText.includes("safe"), undefined, {
@@ -152,9 +169,11 @@ try {
 
   console.log("ui-safety", JSON.stringify({ ...safety, ...mobile }));
   console.log("ui-panel", JSON.stringify(panel));
+  console.log("ui-upload", JSON.stringify(upload));
   console.log("ui-errors", JSON.stringify(errors));
   const panelOk = panel.hasTarget && panel.excludesIdle && panel.bidirectional && panel.detailOpened && panel.showsSender && panel.showsReply;
-  if (errors.length > 0 || safety.xss !== 0 || safety.imgs !== 0 || safety.badLinks !== 0 || mobile.overflowX || !panelOk) {
+  const uploadOk = upload.chip && upload.preview;
+  if (errors.length > 0 || safety.xss !== 0 || safety.imgs !== 0 || safety.badLinks !== 0 || mobile.overflowX || !panelOk || !uploadOk) {
     process.exitCode = 1;
   }
 } finally {

@@ -205,6 +205,23 @@ export function WrenchIcon(props: IconProps) {
   );
 }
 
+export function PaperclipIcon(props: IconProps) {
+  return (
+    <Svg {...props}>
+      <path d="M20 11.5 12.5 19a4.5 4.5 0 0 1-6.4-6.4L13.6 5a3 3 0 0 1 4.2 4.2l-7.5 7.6a1.5 1.5 0 0 1-2.1-2.2l7-7" />
+    </Svg>
+  );
+}
+
+export function FileIcon(props: IconProps) {
+  return (
+    <Svg {...props}>
+      <path d="M14 3.5H7a2 2 0 0 0-2 2v13a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2V8.5L14 3.5Z" />
+      <path d="M14 3.5v5h5" />
+    </Svg>
+  );
+}
+
 export function PanelLeftCloseIcon(props: IconProps) {
   return (
     <Svg {...props}>

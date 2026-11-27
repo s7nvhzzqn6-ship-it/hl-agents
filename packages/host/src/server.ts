@@ -9,7 +9,7 @@ import type { AppConfig } from "@hl/harness";
 import { Auth } from "./auth.ts";
 import { BotRegistry } from "./bots.ts";
 import { MemoryStore } from "./memory.ts";
-import { BotManager, HttpError } from "./manager.ts";
+import { BotManager, HttpError, MAX_UPLOAD_BYTES } from "./manager.ts";
 import type { ApiErrorBody, HostEvent, ServerEvent } from "@hl/protocol";
 import { SettingsStore } from "./settings.ts";
 import { ConversationStore, HostLock, InboxStore } from "./store.ts";
@@ -371,6 +371,31 @@ async function routeApi(
       throw new HttpError(405, "METHOD_NOT_ALLOWED", "method not allowed");
     }
 
+    if (segments[3] === "uploads" && segments.length === 4) {
+      if (method === "POST") {
+        const name = url.searchParams.get("name") ?? "file";
+        const rawMime = req.headers["content-type"];
+        const mime =
+          typeof rawMime === "string" && rawMime
+            ? (rawMime.split(";")[0]?.trim() ?? "application/octet-stream")
+            : "application/octet-stream";
+        const data = await readBody(req, MAX_UPLOAD_BYTES);
+        sendJson(res, 201, await ctx.manager.saveUpload(botId, name, mime, data));
+        return;
+      }
+      if (method === "GET") {
+        const file = await ctx.manager.readUpload(botId, url.searchParams.get("path") ?? "");
+        res.writeHead(200, {
+          "Content-Type": file.mime,
+          "Cache-Control": "private, max-age=31536000, immutable",
+          "Content-Disposition": "inline",
+        });
+        res.end(file.data);
+        return;
+      }
+      throw new HttpError(405, "METHOD_NOT_ALLOWED", "method not allowed");
+    }
+
     if (segments[3] === "memory" && method === "GET") {
       // /api/bots/:id/memory            → commit 列表
       // /api/bots/:id/memory/commits/:hash → 单次 diff
@@ -403,11 +428,19 @@ async function routeApi(
       const body = await readJson(req);
       const input = typeof body.input === "string" ? body.input : "";
       const clientTurnId = typeof body.clientTurnId === "string" ? body.clientTurnId : "";
+      const attachments = body.attachments;
+      if (attachments !== undefined && !Array.isArray(attachments)) {
+        throw new HttpError(422, "INVALID_INPUT", "attachments must be an array");
+      }
       // @提及其他 Bot：发起方对话留影子 Turn，目标 Bot 执行后回复回填
-      const mentioned = await ctx.manager.resolveMention(botId, input);
+      // 带附件时不转发：附件路径只对当前 Bot 的 workspace 有效
+      const mentioned =
+        attachments && attachments.length > 0
+          ? null
+          : await ctx.manager.resolveMention(botId, input);
       const result = mentioned
         ? await ctx.manager.forwardTurn(botId, mentioned.id, input, clientTurnId)
-        : await ctx.manager.startTurn(botId, input, clientTurnId);
+        : await ctx.manager.startTurn(botId, input, clientTurnId, { attachments });
       sendJson(res, 202, result);
       return;
     }
@@ -535,6 +568,20 @@ function subscribeHostEvents(
   res.on("close", cleanup);
 }
 
+async function readBody(req: http.IncomingMessage, limit: number): Promise<Buffer> {
+  const chunks: Buffer[] = [];
+  let size = 0;
+  for await (const chunk of req) {
+    const buffer = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk);
+    size += buffer.length;
+    if (size > limit) {
+      throw new HttpError(413, "UPLOAD_TOO_LARGE", "attachment exceeds " + Math.round(limit / (1024 * 1024)) + " MB");
+    }
+    chunks.push(buffer);
+  }
+  return Buffer.concat(chunks);
+}
+
 async function readJson(req: http.IncomingMessage): Promise<Record<string, unknown>> {
   const chunks: Buffer[] = [];
   let size = 0;
@@ -634,7 +681,7 @@ async function sendFile(
     "Content-Length": info.size,
     "Cache-Control": file.endsWith("index.html") ? "no-store" : "public, max-age=31536000, immutable",
     "Content-Security-Policy":
-      "default-src 'self'; img-src 'self' data:; style-src 'self' 'unsafe-inline'; script-src 'self'; connect-src 'self'",
+      "default-src 'self'; img-src 'self' data: blob:; style-src 'self' 'unsafe-inline'; script-src 'self'; connect-src 'self'",
   });
   if (req.method === "HEAD") {
     res.end();

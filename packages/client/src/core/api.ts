@@ -1,4 +1,5 @@
 import type {
+  AttachmentView,
   BotDetail,
   BotSettingsView,
   BotSummary,
@@ -24,6 +25,23 @@ export class ApiError extends Error {
   }
 }
 
+async function responseError(response: Response): Promise<ApiError> {
+  let code = "HTTP_" + response.status;
+  let message = response.statusText || "request failed";
+  let retryable = false;
+  try {
+    const body = (await response.json()) as {
+      error?: { code?: string; message?: string; retryable?: boolean };
+    };
+    code = body.error?.code ?? code;
+    message = body.error?.message ?? message;
+    retryable = body.error?.retryable ?? false;
+  } catch {
+    // keep status text
+  }
+  return new ApiError(response.status, code, message, retryable);
+}
+
 async function request<T>(path: string, init?: RequestInit): Promise<T> {
   const headers = new Headers(init?.headers);
   headers.set("Accept", "application/json");
@@ -33,22 +51,7 @@ async function request<T>(path: string, init?: RequestInit): Promise<T> {
     ...init,
     headers,
   });
-  if (!response.ok) {
-    let code = "HTTP_" + response.status;
-    let message = response.statusText || "request failed";
-    let retryable = false;
-    try {
-      const body = (await response.json()) as {
-        error?: { code?: string; message?: string; retryable?: boolean };
-      };
-      code = body.error?.code ?? code;
-      message = body.error?.message ?? message;
-      retryable = body.error?.retryable ?? false;
-    } catch {
-      // keep status text
-    }
-    throw new ApiError(response.status, code, message, retryable);
-  }
+  if (!response.ok) throw await responseError(response);
   if (response.status === 204) return undefined as T;
   return (await response.json()) as T;
 }
@@ -80,11 +83,30 @@ export const api = {
     botId: string,
     input: string,
     clientTurnId: string,
+    attachments?: AttachmentView[],
   ): Promise<StartTurnResult> =>
     request<StartTurnResult>(botPath(botId) + "/turns", {
       method: "POST",
-      body: JSON.stringify({ input, clientTurnId }),
+      body: JSON.stringify({ input, clientTurnId, attachments }),
     }),
+  upload: async (botId: string, file: File): Promise<AttachmentView> => {
+    const response = await fetch(
+      botPath(botId) + "/uploads?name=" + encodeURIComponent(file.name || "file"),
+      {
+        method: "POST",
+        credentials: "same-origin",
+        headers: {
+          Accept: "application/json",
+          "Content-Type": file.type || "application/octet-stream",
+        },
+        body: file,
+      },
+    );
+    if (!response.ok) throw await responseError(response);
+    return (await response.json()) as AttachmentView;
+  },
+  attachmentUrl: (botId: string, path: string): string =>
+    botPath(botId) + "/uploads?path=" + encodeURIComponent(path),
   cancel: (botId: string): Promise<{ turnId: string }> =>
     request<{ turnId: string }>(botPath(botId) + "/cancel", { method: "POST" }),
   toolOutput: async (botId: string, callId: string): Promise<string> => {

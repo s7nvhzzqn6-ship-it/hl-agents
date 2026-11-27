@@ -4,6 +4,7 @@ import QRCode from "qrcode";
 import rehypeHighlight from "rehype-highlight";
 import remarkGfm from "remark-gfm";
 import type {
+  AttachmentView,
   BotSettingsView,
   BotSummary,
   ConversationSnapshot,
@@ -26,6 +27,8 @@ import {
   ListChecksIcon,
   LogOutIcon,
   MenuIcon,
+  PaperclipIcon,
+  FileIcon,
   PanelLeftCloseIcon,
   PanelLeftOpenIcon,
   PlusIcon,
@@ -39,7 +42,10 @@ import {
 type Connection = "connecting" | "open" | "reconnecting";
 
 type RunPayload = Extract<ServerEvent, { type: "run" }>["event"];
-type PendingSend = { clientTurnId: string; input: string };
+type PendingSend = { clientTurnId: string; input: string; attachments: AttachmentView[] };
+type PendingAttachment = AttachmentView & { uploading?: boolean; previewUrl?: string };
+const MAX_ATTACHMENTS = 8;
+const MAX_ATTACHMENT_BYTES = 50 * 1024 * 1024;
 
 export function App() {
   const [meta, setMeta] = useState<WebMeta | null>(null);
@@ -47,6 +53,12 @@ export function App() {
   const [snapshot, setSnapshot] = useState<ConversationSnapshot | null>(null);
   const [active, setActive] = useState<TurnView | null>(null);
   const [input, setInput] = useState("");
+  const [attachments, setAttachments] = useState<PendingAttachment[]>([]);
+  const [dragging, setDragging] = useState(false);
+  const [modelMenuOpen, setModelMenuOpen] = useState(false);
+  const [modelOptions, setModelOptions] = useState<string[]>([]);
+  const [botModel, setBotModel] = useState("");
+  const [modelSaving, setModelSaving] = useState(false);
   const [sending, setSending] = useState(false);
   const [stopping, setStopping] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -77,6 +89,7 @@ export function App() {
   const epochRef = useRef("");
   const scrollRef = useRef<HTMLDivElement | null>(null);
   const inputRef = useRef<HTMLTextAreaElement | null>(null);
+  const fileInputRef = useRef<HTMLInputElement | null>(null);
   const botId = bots.some((entry) => entry.id === activeBotId)
     ? activeBotId
     : (bots[0]?.id ?? "main");
@@ -121,6 +134,32 @@ export function App() {
   useEffect(() => {
     void loadInitial();
   }, [loadInitial]);
+
+  // 输入框模型切换：跟随当前 Bot 的模型与全局模型池，设置弹窗关闭后同步
+  useEffect(() => {
+    if (authRequired) return;
+    let cancelled = false;
+    void api
+      .botSettings(botId)
+      .then((view) => {
+        if (cancelled) return;
+        setBotModel(view.model);
+        setModelOptions(view.models);
+      })
+      .catch(() => undefined);
+    return () => {
+      cancelled = true;
+    };
+  }, [authRequired, botId, settingsOpen, botSettingsId]);
+
+  useEffect(() => {
+    if (!modelMenuOpen) return;
+    const onKey = (event: KeyboardEvent): void => {
+      if (event.key === "Escape") setModelMenuOpen(false);
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [modelMenuOpen]);
 
   useEffect(() => {
     if (!botId || authRequired) return;
@@ -216,6 +255,7 @@ export function App() {
               id: "user-" + event.turnId,
               role: "user",
               content: event.userContent,
+              attachments: event.userAttachments,
               createdAt: event.ts,
             },
             assistant: {
@@ -498,7 +538,12 @@ export function App() {
     setSending(true);
     setError(null);
     try {
-      const result = await api.startTurn(botId, pending.input, pending.clientTurnId);
+      const result = await api.startTurn(
+        botId,
+        pending.input,
+        pending.clientTurnId,
+        pending.attachments,
+      );
       // 兜底：若 2.5s 内没收到任何 Turn 事件（SSE 掉线），主动重新拉快照
       window.setTimeout(() => {
         if (pendingRef.current?.clientTurnId === pending.clientTurnId) {
@@ -522,6 +567,7 @@ export function App() {
         setActive(null);
         setSending(false);
         setInput(pending.input);
+        restoreAttachments(pending);
         setError(caught.message);
         return;
       }
@@ -537,15 +583,103 @@ export function App() {
     }
   }
 
+  async function addFiles(files: File[]): Promise<void> {
+    if (!botId) return;
+    const selected = files.filter((file) => file.size > 0);
+    if (selected.length === 0) return;
+    const remaining = MAX_ATTACHMENTS - attachments.length;
+    if (remaining <= 0) {
+      setError("最多添加 " + MAX_ATTACHMENTS + " 个附件");
+      return;
+    }
+    for (const file of selected.slice(0, remaining)) {
+      if (file.size > MAX_ATTACHMENT_BYTES) {
+        setError(file.name + " 超过 50 MB，已跳过");
+        continue;
+      }
+      const localId = "local-" + Math.random().toString(36).slice(2);
+      const previewUrl = file.type.startsWith("image/")
+        ? URL.createObjectURL(file)
+        : undefined;
+      setAttachments((current) => [
+        ...current,
+        {
+          id: localId,
+          name: file.name || "file",
+          mime: file.type || "application/octet-stream",
+          size: file.size,
+          path: "",
+          uploading: true,
+          previewUrl,
+        },
+      ]);
+      try {
+        const uploaded = await api.upload(botId, file);
+        setAttachments((current) =>
+          current.map((item) =>
+            item.id === localId ? { ...uploaded, previewUrl } : item,
+          ),
+        );
+      } catch (caught) {
+        setAttachments((current) => current.filter((item) => item.id !== localId));
+        if (previewUrl) URL.revokeObjectURL(previewUrl);
+        if (caught instanceof ApiError && caught.status === 404) {
+          setError("上传接口不可用：服务端可能还是旧进程，请重启 hl-web 后重试");
+        } else {
+          setError(caught instanceof Error ? caught.message : String(caught));
+        }
+      }
+    }
+  }
+
+  function removeAttachment(id: string): void {
+    const target = attachments.find((item) => item.id === id);
+    if (target?.previewUrl) URL.revokeObjectURL(target.previewUrl);
+    setAttachments((current) => current.filter((item) => item.id !== id));
+  }
+
+  async function changeModel(name: string): Promise<void> {
+    setModelMenuOpen(false);
+    if (!botId || !name || name === botModel || modelSaving) return;
+    const previous = botModel;
+    setBotModel(name);
+    setModelSaving(true);
+    try {
+      const view = await api.updateBotSettings(botId, { model: name });
+      setBotModel(view.model);
+      setModelOptions(view.models);
+    } catch (caught) {
+      setBotModel(previous);
+      setError(caught instanceof Error ? caught.message : String(caught));
+    } finally {
+      setModelSaving(false);
+    }
+  }
+
+  function restoreAttachments(pending: PendingSend): void {
+    if (pending.attachments.length === 0) return;
+    setAttachments(pending.attachments.map((item) => ({ ...item })));
+  }
+
   async function send(): Promise<void> {
     const text = input.trim();
-    if (!text || !botId || active || sending) return;
+    const ready = attachments.filter((item) => !item.uploading && item.path);
+    if ((!text && ready.length === 0) || !botId || active || sending) return;
+    if (attachments.some((item) => item.uploading)) {
+      setError("附件还在上传中，请稍候");
+      return;
+    }
     const clientTurnId = newClientTurnId();
-    const pending: PendingSend = { clientTurnId, input: text };
+    const sent = ready.map(({ uploading: _uploading, previewUrl: _preview, ...item }) => item);
+    const pending: PendingSend = { clientTurnId, input: text, attachments: sent };
     pendingRef.current = pending;
     setInput("");
     setMention(null);
-    setActive(pendingTurn(clientTurnId, text, botId));
+    for (const item of attachments) {
+      if (item.previewUrl) URL.revokeObjectURL(item.previewUrl);
+    }
+    setAttachments([]);
+    setActive(pendingTurn(clientTurnId, text, botId, sent));
     await postTurn(pending);
   }
 
@@ -582,7 +716,9 @@ export function App() {
   async function retry(): Promise<void> {
     const pending = pendingRef.current;
     if (!pending || !botId) return;
-    setActive(pendingTurn(pending.clientTurnId, pending.input, botId));
+    setActive(
+      pendingTurn(pending.clientTurnId, pending.input, botId, pending.attachments),
+    );
     await postTurn(pending);
   }
 
@@ -614,6 +750,8 @@ export function App() {
     }
     setDockOpen(false);
     setPanelBotId(null);
+    setAttachments([]);
+    setModelMenuOpen(false);
     // 换 Bot 即换对话：快照/序列/滚动状态全部重置（SSE effect 会自动重连）
     setActiveBotId(nextBotId);
     setDrawerOpen(false);
@@ -671,7 +809,49 @@ export function App() {
 
   const emptyChat = turns.length === 0 && !active;
   const composerBlock = (
-            <div className="relative rounded-[28px] bg-white ring-1 ring-black/[0.09] transition focus-within:ring-black/[0.2]">
+            <div
+              className={
+                "relative rounded-[28px] bg-white ring-1 ring-black/[0.09] transition focus-within:ring-black/[0.2]" +
+                (dragging ? " ring-2 ring-zinc-400" : "")
+              }
+              onDragOver={(event) => {
+                event.preventDefault();
+                setDragging(true);
+              }}
+              onDragLeave={(event) => {
+                if (event.currentTarget.contains(event.relatedTarget as Node | null)) return;
+                setDragging(false);
+              }}
+              onDrop={(event) => {
+                event.preventDefault();
+                setDragging(false);
+                void addFiles(Array.from(event.dataTransfer.files));
+              }}
+            >
+              <input
+                ref={fileInputRef}
+                type="file"
+                multiple
+                className="sr-only"
+                onChange={(event) => {
+                  const files = Array.from(event.target.files ?? []);
+                  event.target.value = "";
+                  void addFiles(files);
+                }}
+              />
+              {attachments.length > 0 ? (
+                <div className="flex flex-wrap gap-1.5 px-3 pt-3">
+                  {attachments.map((attachment) => (
+                    <AttachmentChip
+                      key={attachment.id}
+                      botId={botId}
+                      attachment={attachment}
+                      pending={attachment.uploading}
+                      onRemove={() => removeAttachment(attachment.id)}
+                    />
+                  ))}
+                </div>
+              ) : null}
               {mention && mentionCandidates.length > 0 ? (
                 <div className="absolute bottom-full left-0 z-20 mb-2 w-72 overflow-hidden rounded-xl border border-black/[0.1] bg-white shadow-[0_20px_60px_-12px_rgba(0,0,0,0.18)]">
                   <div className="border-b border-black/[0.07] px-3 py-1.5 text-[11px] tracking-[0.14em] text-zinc-500">
@@ -707,6 +887,13 @@ export function App() {
                   ref={inputRef}
                   value={input}
                   onChange={(event) => onInputChange(event.target.value)}
+                  onPaste={(event) => {
+                    const files = Array.from(event.clipboardData.files);
+                    if (files.length > 0) {
+                      event.preventDefault();
+                      void addFiles(files);
+                    }
+                  }}
                   onKeyDown={(event) => {
                     if (mention && mentionCandidates.length > 0) {
                       if (event.key === "ArrowDown") {
@@ -745,11 +932,70 @@ export function App() {
                   placeholder={"给 " + bot.name + " 发消息…"}
                   className="thin-scroll max-h-48 min-h-[52px] w-full resize-none bg-transparent px-5 py-[15px] text-[16px] leading-7 text-zinc-900 placeholder:text-zinc-400 focus:outline-none"
                 />
-                <div className="flex items-center gap-2 px-2.5 pb-2.5">
-                  <span className="hidden items-center gap-1 rounded-full bg-black/[0.03] px-2 py-1 text-[11px] text-zinc-500 sm:flex">
-                    <SparkleIcon size={10} className="text-zinc-500" />
-                    {meta.model}
-                  </span>
+                <div className="relative flex items-center gap-1.5 px-2.5 pb-2.5">
+                  <button
+                    type="button"
+                    onClick={() => fileInputRef.current?.click()}
+                    className="flex h-8 w-8 shrink-0 items-center justify-center rounded-full text-zinc-500 transition hover:bg-black/[0.05] hover:text-zinc-800"
+                    aria-label="添加附件"
+                    title="添加文件或图片"
+                  >
+                    <PaperclipIcon size={16} />
+                  </button>
+                  <div className="relative">
+                    <button
+                      type="button"
+                      onClick={() => setModelMenuOpen((open) => !open)}
+                      disabled={modelSaving}
+                      className="flex max-w-[190px] items-center gap-1 rounded-full bg-black/[0.03] px-2 py-1 text-[11px] text-zinc-500 transition hover:bg-black/[0.06] disabled:opacity-50"
+                      aria-label="选择模型"
+                      title="选择模型"
+                    >
+                      <SparkleIcon size={10} className="shrink-0 text-zinc-500" />
+                      <span className="truncate">{botModel || meta.model}</span>
+                      <ChevronDownIcon size={9} className="shrink-0 opacity-70" />
+                    </button>
+                    {modelMenuOpen ? (
+                      <>
+                        <button
+                          type="button"
+                          aria-label="关闭模型选择"
+                          onClick={() => setModelMenuOpen(false)}
+                          className="fixed inset-0 z-20 cursor-default"
+                        />
+                        <div className="absolute bottom-full left-0 z-30 mb-2 w-64 overflow-hidden rounded-xl border border-black/[0.1] bg-white py-1 shadow-[0_20px_60px_-12px_rgba(0,0,0,0.18)]">
+                          <div className="px-3 py-1.5 text-[11px] tracking-[0.14em] text-zinc-500">
+                            选择模型
+                          </div>
+                          {modelOptions.length === 0 ? (
+                            <div className="px-3 py-2 text-[12px] text-zinc-500">
+                              模型池为空，请到设置里添加
+                            </div>
+                          ) : null}
+                          {modelOptions.map((name) => (
+                            <button
+                              key={name}
+                              type="button"
+                              onClick={() => void changeModel(name)}
+                              className={
+                                "flex w-full items-center gap-2 px-3 py-2 text-left transition hover:bg-black/[0.04] " +
+                                (name === (botModel || meta.model)
+                                  ? "text-zinc-900"
+                                  : "text-zinc-600")
+                              }
+                            >
+                              <span className="min-w-0 flex-1 truncate font-mono text-[12px]">
+                                {name}
+                              </span>
+                              {name === (botModel || meta.model) ? (
+                                <CheckIcon size={12} className="shrink-0 text-emerald-500" />
+                              ) : null}
+                            </button>
+                          ))}
+                        </div>
+                      </>
+                    ) : null}
+                  </div>
                   <span className="hidden text-[11px] text-zinc-500 sm:inline">
                     Enter 发送 · Shift+Enter 换行
                   </span>
@@ -768,7 +1014,7 @@ export function App() {
                       <button
                         type="button"
                         onClick={() => void send()}
-                        disabled={!input.trim() || sending}
+                        disabled={(!input.trim() && attachments.length === 0) || sending || attachments.some((item) => item.uploading)}
                         className="flex h-9 w-9 items-center justify-center rounded-full bg-zinc-900 text-white transition hover:scale-[1.05] disabled:cursor-not-allowed disabled:opacity-30 sm:h-8 sm:w-8"
                         aria-label="发送"
                       >
@@ -3052,10 +3298,19 @@ function TurnBlock({
           </div>
         </div>
       ) : (
-        <div className="flex flex-col items-end gap-1">
-          <div className="max-w-[85%] rounded-[24px] rounded-br-lg bg-black/[0.07] px-4 py-2.5 text-[16px] leading-7 text-zinc-900">
-            {turn.user.content}
-          </div>
+        <div className="flex flex-col items-end gap-1.5">
+          {turn.user.content ? (
+            <div className="max-w-[85%] rounded-[24px] rounded-br-lg bg-black/[0.07] px-4 py-2.5 text-[16px] leading-7 text-zinc-900">
+              {turn.user.content}
+            </div>
+          ) : null}
+          {turn.user.attachments && turn.user.attachments.length > 0 ? (
+            <div className="flex max-w-[85%] flex-wrap justify-end gap-1.5">
+              {turn.user.attachments.map((attachment) => (
+                <AttachmentChip key={attachment.id} botId={turn.botId} attachment={attachment} />
+              ))}
+            </div>
+          ) : null}
           {turn.forwardedTo ? (
             <span className="rounded-full border border-black/[0.14] bg-black/[0.07] px-2 py-0.5 text-[11px] text-zinc-800">
               转发给 {forwardedName ?? turn.forwardedTo}
@@ -3350,7 +3605,71 @@ function applyRun(turn: TurnView, event: RunPayload): TurnView {
   return turn;
 }
 
-function pendingTurn(clientTurnId: string, input: string, botId: string): TurnView {
+function formatBytes(size: number): string {
+  if (size < 1024) return size + " B";
+  if (size < 1024 * 1024) return (size / 1024).toFixed(1) + " KB";
+  return (size / (1024 * 1024)).toFixed(1) + " MB";
+}
+
+function AttachmentChip({
+  botId,
+  attachment,
+  pending = false,
+  onRemove,
+}: {
+  botId: string;
+  attachment: PendingAttachment;
+  pending?: boolean;
+  onRemove?: () => void;
+}) {
+  const isImage = attachment.mime.startsWith("image/");
+  const url =
+    attachment.previewUrl ??
+    (attachment.path ? api.attachmentUrl(botId, attachment.path) : undefined);
+  return (
+    <div className="flex max-w-[220px] items-center gap-2 rounded-xl border border-black/[0.08] bg-white p-1 pr-1.5 shadow-sm">
+      {isImage && url ? (
+        <img
+          src={url}
+          alt={attachment.name}
+          className="h-9 w-9 shrink-0 rounded-lg object-cover"
+        />
+      ) : (
+        <span className="flex h-9 w-9 shrink-0 items-center justify-center rounded-lg bg-black/[0.04] text-zinc-500">
+          <FileIcon size={16} />
+        </span>
+      )}
+      <span className="min-w-0 flex-1">
+        <span
+          className="block truncate text-[11px] leading-4 text-zinc-700"
+          title={attachment.name}
+        >
+          {attachment.name}
+        </span>
+        <span className="block text-[10px] leading-4 text-zinc-400">
+          {pending || attachment.uploading ? "上传中…" : formatBytes(attachment.size)}
+        </span>
+      </span>
+      {onRemove ? (
+        <button
+          type="button"
+          onClick={onRemove}
+          className="flex h-5 w-5 shrink-0 items-center justify-center rounded text-zinc-400 transition hover:bg-black/[0.05] hover:text-zinc-700"
+          aria-label={"移除 " + attachment.name}
+        >
+          <XIcon size={10} />
+        </button>
+      ) : null}
+    </div>
+  );
+}
+
+function pendingTurn(
+  clientTurnId: string,
+  input: string,
+  botId: string,
+  attachments: AttachmentView[] = [],
+): TurnView {
   const now = Date.now();
   return {
     id: "pending-" + clientTurnId,
@@ -3362,6 +3681,7 @@ function pendingTurn(clientTurnId: string, input: string, botId: string): TurnVi
       id: "pending-user-" + clientTurnId,
       role: "user",
       content: input,
+      attachments: attachments.length ? attachments : undefined,
       createdAt: now,
     },
     assistant: {

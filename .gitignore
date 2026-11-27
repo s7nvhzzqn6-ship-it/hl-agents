@@ -2,6 +2,7 @@
 .env
 .hl/config.yaml
 .hl/config.yml
+.hl/uploads/
 .env.*
 !.env.example
 secrets/

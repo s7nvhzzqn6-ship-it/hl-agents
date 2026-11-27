@@ -43,11 +43,22 @@ export interface BotDetail extends BotSummary {
   tools: Array<{ name: string; risk: string; description?: string }>;
 }
 
+export interface AttachmentView {
+  id: string;
+  /** 原始文件名（仅展示） */
+  name: string;
+  mime: string;
+  size: number;
+  /** workspace 相对路径，落在 .hl/uploads/ 下 */
+  path: string;
+}
+
 export interface MessageView {
   id: string;
   role: "user" | "assistant";
   content: string;
   thinking?: string;
+  attachments?: AttachmentView[];
   deliveryStatus?: DeliveryStatus;
   createdAt: number;
 }
@@ -170,6 +181,7 @@ export type ServerEvent =
       turnId: string;
       clientTurnId: string;
       userContent: string;
+      userAttachments?: AttachmentView[];
       ts: number;
       seq: number;
     }
