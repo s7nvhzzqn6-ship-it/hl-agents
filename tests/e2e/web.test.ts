@@ -1213,7 +1213,7 @@ test("web: bot_delegate returns immediately and delivers the result later", asyn
           return;
         }
         if (system.includes("跨 Bot 委托")) {
-          yield { type: "text", delta: "委托结论：已完成" };
+          yield { type: "text", delta: "目录里只有 demo 文件" };
           yield { type: "done", stopReason: "end" };
           return;
         }

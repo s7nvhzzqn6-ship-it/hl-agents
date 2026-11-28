@@ -3478,6 +3478,7 @@ function TurnBlock({
   onStop?: () => void;
   onOpenDelegation?: (botId: string) => void;
 }) {
+  const [detailsOpen, setDetailsOpen] = useState(false);
   const assistant = turn.assistant;
   const failed = turn.status === "failed" || turn.status === "aborted" || turn.status === "interrupted";
   const streaming = active || turn.status === "running";
@@ -3590,20 +3591,16 @@ function TurnBlock({
             {assistant?.content ? (
               <CopyButton text={assistant.content} />
             ) : null}
+            {assistant?.thinking || turn.tools.length > 0 ? (
+              <button
+                type="button"
+                onClick={() => setDetailsOpen(true)}
+                className="flex h-5 items-center rounded px-1.5 text-[11px] text-zinc-500 transition hover:bg-black/[0.045] hover:text-zinc-700"
+              >
+                执行详情
+              </button>
+            ) : null}
           </div>
-
-          {assistant?.thinking ? (
-            <details className="think-box mb-3 rounded-xl bg-black/[0.03]">
-              <summary className="flex cursor-pointer select-none items-center gap-2 px-3 py-2 text-[13px] text-zinc-500 transition hover:text-zinc-700">
-                <SparkleIcon size={11} className="text-zinc-500" />
-                <span>思考过程</span>
-                <ChevronDownIcon size={11} className="think-chevron ml-auto" />
-              </summary>
-              <pre className="thin-scroll max-h-64 overflow-y-auto whitespace-pre-wrap break-words border-t border-black/[0.06] px-3 py-2.5 font-mono text-[12px] leading-5 text-zinc-500">
-                {assistant.thinking}
-              </pre>
-            </details>
-          ) : null}
 
           {assistant?.content ? (
             <div className="markdown text-[16px] leading-7 text-zinc-900">
@@ -3653,7 +3650,151 @@ function TurnBlock({
         </div>
       </div>
       )}
+      {detailsOpen ? (
+        <TurnDetailsDialog turn={turn} onClose={() => setDetailsOpen(false)} />
+      ) : null}
     </article>
+  );
+}
+
+/** 执行详情：默认不展示；用户主动打开后才看思考、工具调用与完整输出 */
+function TurnDetailsDialog({
+  turn,
+  onClose,
+}: {
+  turn: TurnView;
+  onClose: () => void;
+}) {
+  const [outputs, setOutputs] = useState<Record<string, string>>({});
+  const [loading, setLoading] = useState<string | null>(null);
+  const [error, setError] = useState<string | null>(null);
+  const thinking = turn.assistant?.thinking?.trim() ?? "";
+
+  async function loadOutput(callId: string): Promise<void> {
+    if (outputs[callId] !== undefined || loading) return;
+    setLoading(callId);
+    setError(null);
+    try {
+      const text = await api.toolOutput(turn.botId, callId);
+      setOutputs((current) => ({ ...current, [callId]: text }));
+    } catch (caught) {
+      setError(caught instanceof Error ? caught.message : String(caught));
+    } finally {
+      setLoading(null);
+    }
+  }
+
+  return (
+    <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/25 p-4 backdrop-blur-sm">
+      <div className="flex max-h-[86vh] w-full max-w-2xl flex-col overflow-hidden rounded-2xl bg-white shadow-2xl">
+        <header className="flex shrink-0 items-center gap-3 border-b border-black/[0.07] px-5 py-3.5">
+          <div className="min-w-0 flex-1">
+            <h3 className="text-[15px] font-semibold">执行详情</h3>
+            <p className="text-[12px] text-zinc-500">
+              {formatClock(turn.startedAt)} · {turn.status} · 默认不展示，按需查看
+            </p>
+          </div>
+          <button
+            type="button"
+            onClick={onClose}
+            className="flex h-8 w-8 items-center justify-center rounded-lg text-zinc-500 hover:bg-black/[0.05]"
+            aria-label="关闭执行详情"
+          >
+            <XIcon size={14} />
+          </button>
+        </header>
+
+        <div className="thin-scroll min-h-0 flex-1 overflow-y-auto px-5 py-4">
+          {error ? (
+            <p className="mb-3 rounded-lg bg-rose-500/10 px-3 py-2 text-[12px] text-rose-700">
+              {error}
+            </p>
+          ) : null}
+          {thinking ? (
+            <section className="mb-4">
+              <h4 className="mb-1.5 text-[11px] uppercase tracking-[0.12em] text-zinc-500">
+                思考
+              </h4>
+              <pre className="thin-scroll max-h-64 overflow-y-auto whitespace-pre-wrap break-words rounded-xl bg-black/[0.03] px-3 py-2.5 font-mono text-[12px] leading-5 text-zinc-600">
+                {thinking}
+              </pre>
+            </section>
+          ) : null}
+
+          <section>
+            <h4 className="mb-1.5 text-[11px] uppercase tracking-[0.12em] text-zinc-500">
+              工具调用 · {turn.tools.length}
+            </h4>
+            {turn.tools.length === 0 ? (
+              <p className="text-[13px] text-zinc-500">本轮没有工具调用</p>
+            ) : (
+              <div className="flex flex-col gap-2">
+                {turn.tools.map((tool) => (
+                  <div
+                    key={tool.callId}
+                    className="rounded-xl border border-black/[0.07] px-3 py-2.5"
+                  >
+                    <div className="flex flex-wrap items-center gap-2 text-[12px]">
+                      <code className="rounded bg-black/[0.04] px-1.5 py-0.5 font-mono text-zinc-700">
+                        {tool.name}
+                      </code>
+                      <span
+                        className={
+                          "rounded-full px-2 py-0.5 text-[10px] " +
+                          (tool.state === "done"
+                            ? "bg-emerald-500/10 text-emerald-700"
+                            : tool.state === "running"
+                              ? "bg-amber-500/10 text-amber-700"
+                              : "bg-rose-500/10 text-rose-700")
+                        }
+                      >
+                        {tool.state}
+                      </span>
+                      {tool.errorCode ? (
+                        <span className="font-mono text-[11px] text-rose-600">
+                          {tool.errorCode}
+                        </span>
+                      ) : null}
+                      {tool.summary ? (
+                        <span className="min-w-0 flex-1 truncate text-[12px] text-zinc-500">
+                          {tool.summary}
+                        </span>
+                      ) : null}
+                    </div>
+                    {tool.preview ? (
+                      <pre className="thin-scroll mt-2 max-h-40 overflow-y-auto whitespace-pre-wrap break-words rounded-lg bg-black/[0.03] px-2.5 py-2 font-mono text-[11px] leading-5 text-zinc-600">
+                        {tool.preview}
+                      </pre>
+                    ) : null}
+                    {tool.state !== "running" ? (
+                      <div className="mt-2">
+                        {outputs[tool.callId] === undefined ? (
+                          <button
+                            type="button"
+                            onClick={() => void loadOutput(tool.callId)}
+                            disabled={loading === tool.callId}
+                            className="rounded-lg border border-black/[0.08] px-2.5 py-1 text-[11px] text-zinc-600 transition hover:bg-black/[0.04] disabled:opacity-50"
+                          >
+                            {loading === tool.callId ? "读取中…" : "查看完整输出"}
+                          </button>
+                        ) : (
+                          <pre className="thin-scroll max-h-80 overflow-y-auto whitespace-pre-wrap break-words rounded-lg bg-black/[0.03] px-2.5 py-2 font-mono text-[11px] leading-5 text-zinc-600">
+                            {outputs[tool.callId] || "（空输出）"}
+                          </pre>
+                        )}
+                      </div>
+                    ) : null}
+                  </div>
+                ))}
+              </div>
+            )}
+          </section>
+          <p className="mt-4 text-[11px] leading-5 text-zinc-400">
+            完整执行记录保存在本机的 conversation.json、log.jsonl 与工具输出目录，便于事后定位。
+          </p>
+        </div>
+      </div>
+    </div>
   );
 }
 

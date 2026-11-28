@@ -785,6 +785,7 @@ export class BotManager {
         "- 你只执行主助手通过 TaskBrief 派发的一件任务；不直接联系用户，不联络其他专助手。",
         "- 按 goal 与 acceptance 完成；缺材料、越权或需要用户决定时停止猜测，用 task_report 报 needs_user。",
         "- 完成后必须调用 task_report；summary、deliverables、caveats 要完整，保留意见不得省略。",
+        "- 回报以结论、交付物与保留意见为主；工具输出和过程细节留在执行记录，不要长篇复述。",
         "- 不要回复用户，也不要把结果发给其他 Bot；你的输出只作为任务结果回到主助手。",
       ].join("\n");
     }
@@ -797,6 +798,10 @@ export class BotManager {
       "- 对方完成后，结果会自动出现在当前对话里；期间继续处理用户的其他请求，可以同时挂多件委派。",
       "- 同一目标不要重复派发同样的任务；需要多个 Bot 时逐个委派，Bot 之间不能互相直连。",
       "- 对方失败或超时，向用户说明失败原因，并询问是否重试。",
+      "## 输出风格",
+      "- 默认只给结论、关键结果、风险与待决项；不要复述工具调用、命令输出、内部思考或逐步执行过程。",
+      "- 用户明确要求「详细步骤 / 过程 / 日志」时再展开；否则细节留在执行记录里，并提示可在「执行详情」查看。",
+      "- 转告委派结果时只给摘要与保留意见，不倾倒对方完整过程。",
     ].join("\n");
   }
 
@@ -1684,14 +1689,23 @@ export class BotManager {
     const done = targetTurn.status === "done";
     const reply = (targetTurn.assistant?.content ?? "").trim();
     const now = Date.now();
+    const summary = done
+      ? await this.summarizeDelegation(from, pending.task, targetTurn)
+      : reply
+          .split("\n")
+          .map((line) => line.trim())
+          .filter(Boolean)
+          .slice(0, 3)
+          .join("\n")
+          .slice(0, 400);
     const content = done
-      ? "【" + pending.targetName + " 完成委派】\n" + (reply || "（对方未返回文本）")
+      ? "【" + pending.targetName + " 完成委派】\n" + summary
       : "【" +
         pending.targetName +
         " 委派失败" +
         (targetTurn.errorCode ? "（" + targetTurn.errorCode + "）" : "") +
         "】" +
-        (reply ? "\n" + reply : "");
+        (summary ? "\n" + summary : "");
     const delegated: TurnView = {
       id: "turn-" + randomUUID(),
       botId: pending.fromBotId,
@@ -1731,7 +1745,7 @@ export class BotManager {
         " 完成「" +
         pending.task +
         "」：\n" +
-        (reply || targetTurn.errorCode || "无结果"),
+        (summary || targetTurn.errorCode || "无结果"),
     };
     from.runtime.appendContextMessage(note);
     from.record.messages.push(note);
@@ -2869,7 +2883,7 @@ export class BotManager {
     if (shadow.assistant) {
       shadow.assistant.content =
         targetTurn.status === "done"
-          ? await this.summarizeDelegation(from, shadow, targetTurn)
+          ? await this.summarizeDelegation(from, shadow.user.content, targetTurn)
           : (targetTurn.assistant?.content ?? "");
       shadow.assistant.deliveryStatus =
         targetTurn.status === "done" ? "delivered" : "failed";
@@ -2902,7 +2916,7 @@ export class BotManager {
    */
   private async summarizeDelegation(
     from: ConversationState,
-    shadow: TurnView,
+    task: string,
     targetTurn: TurnView,
   ): Promise<string> {
     const result = (targetTurn.assistant?.content ?? "").trim();
@@ -2932,7 +2946,7 @@ export class BotManager {
             role: "user",
             content:
               "委托内容：\n" +
-              shadow.user.content.slice(0, 2_000) +
+              task.slice(0, 2_000) +
               "\n\n对方回复：\n" +
               result.slice(0, 8_000),
           },
