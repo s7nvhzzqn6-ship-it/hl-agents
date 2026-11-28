@@ -7,7 +7,9 @@ import type {
   InboxView,
   KnowledgeCommitView,
   KnowledgeDocView,
+  KnowledgeFolderView,
   KnowledgeSearchResultView,
+  KnowledgeSuggestionView,
   KnowledgeView,
   MemoryEpisodesView,
   MemoryFactsView,
@@ -53,14 +55,32 @@ async function request<T>(path: string, init?: RequestInit): Promise<T> {
   const headers = new Headers(init?.headers);
   headers.set("Accept", "application/json");
   if (init?.body !== undefined) headers.set("Content-Type", "application/json");
-  const response = await fetch(path, {
-    credentials: "same-origin",
-    ...init,
-    headers,
-  });
-  if (!response.ok) throw await responseError(response);
-  if (response.status === 204) return undefined as T;
-  return (await response.json()) as T;
+  const method = (init?.method ?? "GET").toUpperCase();
+  // GET 遇到连接被回收/短暂断网时自动重试一次；写请求不重试，避免重复副作用。
+  const attempts = method === "GET" || method === "HEAD" ? 2 : 1;
+  for (let attempt = 0; ; attempt += 1) {
+    try {
+      const response = await fetch(path, {
+        credentials: "same-origin",
+        ...init,
+        headers,
+      });
+      if (!response.ok) throw await responseError(response);
+      if (response.status === 204) return undefined as T;
+      return (await response.json()) as T;
+    } catch (error) {
+      if (error instanceof ApiError) throw error;
+      if (attempt + 1 < attempts) {
+        await new Promise((resolve) => setTimeout(resolve, 300));
+        continue;
+      }
+      throw new ApiError(
+        0,
+        "NETWORK_FAILED",
+        "网络连接中断，请确认服务仍在运行，然后重试",
+      );
+    }
+  }
 }
 
 function botPath(botId: string): string {
@@ -138,6 +158,7 @@ export const api = {
     defaultMaxToolCalls?: number;
     defaultWorkspace?: string;
     hostName?: string;
+    uiFontSize?: "sm" | "md" | "lg";
   }): Promise<SettingsView> =>
     request<SettingsView>("/api/settings", {
       method: "PATCH",
@@ -162,6 +183,13 @@ export const api = {
     request<BotSettingsView>(botPath(botId) + "/settings", {
       method: "PATCH",
       body: JSON.stringify(input),
+    }),
+  botMemoryContent: (botId: string): Promise<{ content: string }> =>
+    request<{ content: string }>(botPath(botId) + "/memory/content"),
+  saveBotMemoryContent: (botId: string, content: string): Promise<{ content: string }> =>
+    request<{ content: string }>(botPath(botId) + "/memory/content", {
+      method: "PUT",
+      body: JSON.stringify({ content }),
     }),
   botMemoryCommits: (botId: string): Promise<{ commits: MemoryCommit[] }> =>
     request<{ commits: MemoryCommit[] }>(botPath(botId) + "/memory"),
@@ -230,6 +258,65 @@ export const api = {
     request<{ restored: boolean }>(
       botPath(botId) + "/knowledge/docs/" + encodeURIComponent(id) + "/restore",
       { method: "POST" },
+    ),
+  knowledgeDelete: (botId: string, id: string): Promise<{ deleted: boolean }> =>
+    request<{ deleted: boolean }>(
+      botPath(botId) + "/knowledge/docs/" + encodeURIComponent(id) + "?hard=1",
+      { method: "DELETE" },
+    ),
+  knowledgeRenameDoc: (botId: string, id: string, title: string): Promise<{ doc: KnowledgeDocView }> =>
+    request<{ doc: KnowledgeDocView }>(
+      botPath(botId) + "/knowledge/docs/" + encodeURIComponent(id) + "/rename",
+      { method: "PATCH", body: JSON.stringify({ title }) },
+    ),
+  knowledgeMoveDoc: (
+    botId: string,
+    id: string,
+    folder: string,
+  ): Promise<{ doc: KnowledgeDocView }> =>
+    request<{ doc: KnowledgeDocView }>(
+      botPath(botId) + "/knowledge/docs/" + encodeURIComponent(id) + "/folder",
+      { method: "PATCH", body: JSON.stringify({ folder }) },
+    ),
+  knowledgeFolders: {
+    create: (botId: string, id: string): Promise<{ folder: KnowledgeFolderView }> =>
+      request<{ folder: KnowledgeFolderView }>(botPath(botId) + "/knowledge/folders", {
+        method: "POST",
+        body: JSON.stringify({ id }),
+      }),
+    delete: (botId: string, id: string): Promise<{ deleted: boolean }> =>
+      request<{ deleted: boolean }>(
+        botPath(botId) + "/knowledge/folders/" + encodeURIComponent(id),
+        { method: "DELETE" },
+      ),
+    move: (
+      botId: string,
+      id: string,
+      parent: string,
+      name?: string,
+    ): Promise<{ folder: KnowledgeFolderView }> =>
+      request<{ folder: KnowledgeFolderView }>(
+        botPath(botId) + "/knowledge/folders/" + encodeURIComponent(id),
+        { method: "PATCH", body: JSON.stringify({ parent, name }) },
+      ),
+  },
+  knowledgeMaintenance: (
+    botId: string,
+  ): Promise<{ suggestions: KnowledgeSuggestionView[] }> =>
+    request<{ suggestions: KnowledgeSuggestionView[] }>(
+      botPath(botId) + "/knowledge/maintenance",
+    ),
+  knowledgeApplySuggestion: (
+    botId: string,
+    suggestionId: string,
+    action: "merge" | "archive" | "delete",
+  ): Promise<{ result: { docId?: string; affected: number } }> =>
+    request<{ result: { docId?: string; affected: number } }>(
+      botPath(botId) +
+        "/knowledge/maintenance/" +
+        encodeURIComponent(suggestionId) +
+        "/apply",
+      { method: "POST", body: JSON.stringify({ action }) },
     ),
   knowledgeSearch: (
     botId: string,

@@ -128,6 +128,122 @@ test("knowledge: store isolates bots, searches, archives and exports", async () 
   }
 });
 
+test("knowledge: nested folders, hard delete and maintenance suggestions", async () => {
+  const root = await tempRoot();
+  try {
+    const store = new KnowledgeStore(root);
+    await store.ensure("main");
+    const folder = await store.createFolder("main", "pitfalls/deepseek");
+    assert.equal(folder.path, "deepseek");
+
+    const doc = await store.write("main", {
+      id: "pitfalls/deepseek/stream-abort",
+      title: "DeepSeek 中止流后不要复用 runtime",
+      type: "pitfall",
+      tags: ["deepseek", "sse"],
+      body: "## 结论\n\n中止后必须重建 runtime，否则未消费的流事件会污染下一轮上下文。",
+      mode: "create",
+      actor: "user",
+      status: "active",
+      confidence: "high",
+    });
+    assert.equal(doc.id, "pitfalls/deepseek/stream-abort");
+    const view = await store.view("main");
+    assert.equal(view.folders.some((item) => item.id === "pitfalls/deepseek"), true);
+    assert.match(view.index, /deepseek/);
+
+    const moved = await store.moveDoc("main", doc.id, "pitfalls/other");
+    assert.equal(moved.id, "pitfalls/other/stream-abort");
+    assert.equal(await store.archive("main", moved.id), true);
+    assert.equal((await store.read("main", "_archive/other/stream-abort"))?.status, "archived");
+    assert.equal(await store.restore("main", "_archive/other/stream-abort"), true);
+    assert.equal((await store.read("main", moved.id))?.status, "active");
+
+    const fragment = await store.write("main", {
+      title: "临时碎片",
+      type: "tool",
+      body: "短内容",
+      mode: "create",
+      actor: "user",
+    });
+    assert.equal(await store.delete("main", fragment.id), true);
+    assert.equal(await store.read("main", fragment.id), null);
+
+    const first = await store.write("main", {
+      title: "连接超时排查",
+      type: "runbook",
+      tags: ["timeout", "network"],
+      body: "## 做法\n\n先检查网络连通性，再看连接池超时配置，最后重试并验证。",
+      mode: "create",
+      actor: "user",
+      status: "active",
+    });
+    const second = await store.write("main", {
+      title: "连接超时排查（重复）",
+      type: "runbook",
+      tags: ["timeout", "network"],
+      body: "## 做法\n\n先检查网络连通性，再看连接池超时配置，最后重试并验证结果。",
+      mode: "create",
+      actor: "user",
+      status: "active",
+    });
+    const suggestions = await store.maintenance("main");
+    const duplicate = suggestions.find((item) => item.kind === "duplicate");
+    assert.ok(duplicate, "expected a duplicate suggestion");
+    const applied = await store.applySuggestion("main", duplicate!.id, "merge");
+    assert.ok(applied.docId);
+    assert.equal(applied.affected, 2);
+    assert.equal((await store.read("main", applied.docId!))?.status, "draft");
+    assert.equal((await store.read("main", first.id.replace("runbooks/", "_archive/")))?.status, "archived");
+    assert.equal((await store.read("main", second.id.replace("runbooks/", "_archive/")))?.status, "archived");
+
+    await assert.rejects(
+      () => store.createFolder("main", "pitfalls/../bad"),
+      (error: unknown) => error instanceof KnowledgeError && error.code === "INVALID_FOLDER",
+    );
+  } finally {
+    await rm(root, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
+  }
+});
+
+test("knowledge: moves a folder and rewrites nested document ids", async () => {
+  const root = await tempRoot();
+  try {
+    const store = new KnowledgeStore(root);
+    await store.ensure("main");
+    await store.createFolder("main", "tools/ci");
+    await store.createFolder("main", "tools/other");
+    const doc = await store.write("main", {
+      id: "tools/ci/playwright",
+      title: "Playwright CI 参数",
+      type: "tool",
+      body: "## 结论\n\nCI 里需要加 --reporter=line。",
+      mode: "create",
+      actor: "user",
+      status: "active",
+    });
+    const moved = await store.moveFolder("main", "tools/ci", "tools/other");
+    assert.equal(moved.id, "tools/other/ci");
+    assert.equal((await store.read("main", "tools/ci/playwright")), null);
+    const next = await store.read("main", "tools/other/ci/playwright");
+    assert.equal(next?.id, "tools/other/ci/playwright");
+    assert.equal(next?.title, doc.title);
+    const renamed = await store.renameDoc("main", "tools/other/ci/playwright", "Playwright CI 运行参数");
+    assert.equal(renamed.title, "Playwright CI 运行参数");
+    assert.match(renamed.id, /^tools\/other\/ci\/playwright-ci/);
+    assert.equal((await store.read("main", "tools/other/ci/playwright")), null);
+    const renamedFolder = await store.moveFolder("main", "tools/other/ci", "tools/other", "ci-notes");
+    assert.equal(renamedFolder.id, "tools/other/ci-notes");
+    assert.equal((await store.read("main", "tools/other/ci-notes/" + renamed.id.split("/").pop()))?.title, "Playwright CI 运行参数");
+    await assert.rejects(
+      () => store.moveFolder("main", "tools/other", "tools/other/ci"),
+      (error: unknown) => error instanceof KnowledgeError && error.code === "INVALID_FOLDER",
+    );
+  } finally {
+    await rm(root, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
+  }
+});
+
 test("knowledge: rejects secrets without writing a document", async () => {
   const root = await tempRoot();
   try {

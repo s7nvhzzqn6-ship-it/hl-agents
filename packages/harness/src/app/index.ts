@@ -114,6 +114,7 @@ export function createHarness(options: HarnessOptions): Harness {
       "知识库与 memory 是独立的两套系统：memory 回答“记得什么”，knowledge 回答“该怎么做”。",
       options.knowledgeSummary.trim().slice(0, 2_000),
       "遇到踩坑、工具限制或可复用做法时，先用 knowledge_search 查找；确认有长期价值后用 knowledge_write 追加，不要重复建档。",
+      "知识库按 type 分子目录，可在子目录里归档文档；发现重复或过时经验时用 knowledge_maintenance 查看整理建议，合并与归档只由用户确认后执行。",
     );
   }
   if (options.persona?.trim()) {

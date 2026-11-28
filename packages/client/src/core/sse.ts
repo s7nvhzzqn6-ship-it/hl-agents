@@ -1,8 +1,18 @@
 import type { HostEvent, ServerEvent } from "@hl/protocol";
 
+const HOST_EVENT_TYPES = new Set([
+  "bot.changed",
+  "inbox.changed",
+  "work.changed",
+  "task.changed",
+  "proposal.changed",
+]);
+
 export interface StreamHandlers {
   onOpen?: () => void;
   onEvent: (event: ServerEvent) => void;
+  /** 同一个连接里顺带下发的 host 级事件（Bot 列表 / Inbox 变化） */
+  onHostEvent?: (event: HostEvent) => void;
   onError?: (error: unknown) => void;
 }
 
@@ -10,10 +20,14 @@ export function openConversationStream(
   botId: string,
   after: number | undefined,
   handlers: StreamHandlers,
+  includeHost = false,
 ): () => void {
   const controller = new AbortController();
   const run = async (): Promise<void> => {
-    const query = after === undefined ? "" : "?after=" + after;
+    const params = new URLSearchParams();
+    if (after !== undefined) params.set("after", String(after));
+    if (includeHost) params.set("host", "1");
+    const query = params.toString() ? "?" + params.toString() : "";
     const response = await fetch(
       "/api/bots/" + encodeURIComponent(botId) + "/events" + query,
       {
@@ -44,7 +58,12 @@ export function openConversationStream(
           .join("\n");
         if (data) {
           try {
-            handlers.onEvent(JSON.parse(data) as ServerEvent);
+            const parsed = JSON.parse(data) as ServerEvent | HostEvent;
+            if (HOST_EVENT_TYPES.has(parsed.type)) {
+              handlers.onHostEvent?.(parsed as HostEvent);
+            } else {
+              handlers.onEvent(parsed as ServerEvent);
+            }
           } catch {
             // ignore malformed event
           }

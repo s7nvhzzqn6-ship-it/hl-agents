@@ -143,6 +143,8 @@ export interface ModelEntryView {
   hasApiKey: boolean;
 }
 
+export type UiFontSize = "sm" | "md" | "lg";
+
 export interface SettingsView {
   models: ModelEntryView[];
   /** 默认模型名 */
@@ -155,6 +157,7 @@ export interface SettingsView {
   maxToolCalls: number;
   defaultWorkspace: string;
   hostName: string;
+  uiFontSize: UiFontSize;
   context: "auto-summary";
 }
 
@@ -187,6 +190,7 @@ export interface BotSettingsView {
 
 export interface WebMeta {
   apiVersion: number;
+  uiFontSize?: UiFontSize;
   model: string;
   host: {
     id: string;
@@ -501,9 +505,29 @@ export interface KnowledgeSummaryView {
   updatedAt?: string;
 }
 
+export interface KnowledgeFolderView {
+  /** 完整目录 id，例如 pitfalls/deepseek/sse */
+  id: string;
+  type: KnowledgeType | "_archive";
+  /** 相对一级类型目录的显示路径 */
+  path: string;
+  docCount: number;
+}
+
+/** 整理建议：只给出待确认的动作，不自动改写正文 */
+export type KnowledgeSuggestionKind = "duplicate" | "stale" | "fragment";
+export interface KnowledgeSuggestionView {
+  id: string;
+  kind: KnowledgeSuggestionKind;
+  title: string;
+  reason: string;
+  docIds: string[];
+}
+
 export interface KnowledgeView {
   summary: KnowledgeSummaryView;
   docs: KnowledgeDocView[];
+  folders: KnowledgeFolderView[];
   index: string;
 }
 

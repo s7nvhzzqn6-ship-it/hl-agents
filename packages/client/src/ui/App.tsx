@@ -15,10 +15,10 @@ import type {
   TurnView,
   WebMeta,
 } from "@hl/protocol";
-import { api, ApiError, openConversationStream, openHostStream, type MemoryCommit } from "../core/index.ts";
+import { api, ApiError, openConversationStream } from "../core/index.ts";
 import { BotAvatar, type GrokPhase } from "./bot-avatar.tsx";
-import { MemoryPanel } from "./memory-panel.tsx";
-import { KnowledgePanel } from "./knowledge-panel.tsx";
+import { MemoryPage } from "./memory-panel.tsx";
+import { KnowledgePage } from "./knowledge-panel.tsx";
 import {
   ArrowDownIcon,
   ArrowUpIcon,
@@ -32,6 +32,7 @@ import {
   MenuIcon,
   PaperclipIcon,
   FileIcon,
+  FileTextIcon,
   PanelLeftCloseIcon,
   PanelLeftOpenIcon,
   PlusIcon,
@@ -44,7 +45,7 @@ import {
 } from "./icons.tsx";
 
 type Connection = "connecting" | "open" | "reconnecting";
-type BotSettingsTab = "general" | "tools" | "soul" | "memory" | "knowledge";
+type BotSettingsTab = "general" | "tools" | "soul";
 
 type RunPayload = Extract<ServerEvent, { type: "run" }>["event"];
 type PendingSend = { clientTurnId: string; input: string; attachments: AttachmentView[] };
@@ -153,6 +154,8 @@ export function App() {
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [botSettingsId, setBotSettingsId] = useState<string | null>(null);
   const [botSettingsTab, setBotSettingsTab] = useState<BotSettingsTab>("general");
+  const [knowledgeOpen, setKnowledgeOpen] = useState(false);
+  const [memoryOpen, setMemoryOpen] = useState(false);
   // 侧边对话面板（@ 委托 / 点击 Bot 头像）
   const [dockOpen, setDockOpen] = useState(false);
   const [panelBotId, setPanelBotId] = useState<string | null>(null);
@@ -265,6 +268,24 @@ export function App() {
     void loadInitial();
   }, [loadInitial]);
 
+  useEffect(() => {
+    document.documentElement.dataset.uiFont = meta?.uiFontSize ?? "md";
+  }, [meta?.uiFontSize]);
+
+  useEffect(() => {
+    const onOnline = (): void => {
+      setError(null);
+      void loadInitial();
+    };
+    const onOffline = (): void => setError("网络已断开，恢复后会自动重连");
+    window.addEventListener("online", onOnline);
+    window.addEventListener("offline", onOffline);
+    return () => {
+      window.removeEventListener("online", onOnline);
+      window.removeEventListener("offline", onOffline);
+    };
+  }, [loadInitial]);
+
   // 输入框模型切换：跟随当前 Bot 的模型与全局模型池，设置弹窗关闭后同步
   useEffect(() => {
     if (authRequired) return;
@@ -300,6 +321,10 @@ export function App() {
     let retryTimer: ReturnType<typeof setTimeout> | null = null;
     let lastEventAt = Date.now();
 
+    function refreshBotsSoon(): void {
+      void api.bots().then(setBots).catch(() => undefined);
+    }
+
     function scheduleResync(): void {
       if (cancelled) return;
       setConnection("reconnecting");
@@ -323,10 +348,21 @@ export function App() {
           lastEventAt = Date.now();
           if (!cancelled) handleEvent(event);
         },
+        onHostEvent: (event) => {
+          if (cancelled) return;
+          if (event.type === "bot.changed") {
+            refreshBotsSoon();
+            if (event.id === botId && event.action === "turn.ended") {
+              void refreshSnapshot();
+            }
+          } else if (event.type === "inbox.changed") {
+            refreshBotsSoon();
+          }
+        },
         onError: () => {
           scheduleResync();
         },
-      });
+      }, true);
     }
 
     async function resync(): Promise<void> {
@@ -441,7 +477,13 @@ export function App() {
 
     // 手机端切后台会挂起 SSE 且不报错：回到前台立即补拉并重连
     const onVisible = (): void => {
-      if (document.visibilityState !== "visible") return;
+      if (document.visibilityState === "hidden") {
+        // 后台标签页主动断流，避免同一浏览器多个标签页把 HTTP 连接占满
+        setConnection("reconnecting");
+        stop?.();
+        stop = null;
+        return;
+      }
       lastEventAt = Date.now();
       void resync();
     };
@@ -486,40 +528,7 @@ export function App() {
     }
   }, []);
 
-  /** host 级事件：多标签页/多 Bot 同步（Bot 列表刷新） */
-  useEffect(() => {
-    if (authRequired) return;
-    let cancelled = false;
-    let stop: (() => void) | null = null;
-    let timer: ReturnType<typeof setTimeout> | null = null;
-    function connect(): void {
-      stop?.();
-      stop = openHostStream({
-        onEvent: (event) => {
-          if (cancelled) return;
-          if (event.type === "bot.changed") {
-            void refreshBots();
-            if (event.id === botId && event.action === "turn.ended") {
-              void refreshSnapshot();
-            }
-          } else if (event.type === "inbox.changed") {
-            void refreshBots();
-          }
-        },
-        onError: () => {
-          if (cancelled) return;
-          if (timer) clearTimeout(timer);
-          timer = setTimeout(connect, 2000);
-        },
-      });
-    }
-    connect();
-    return () => {
-      cancelled = true;
-      stop?.();
-      if (timer) clearTimeout(timer);
-    };
-  }, [authRequired, botId, refreshBots, refreshSnapshot]);
+
 
   /** 面板数据：拉快照 + 订阅目标 Bot 的事件（Turn 起止时刷新） */
   async function refreshPanel(target: string): Promise<void> {
@@ -1485,7 +1494,7 @@ export function App() {
                       event.stopPropagation();
                       openBotSettings(mainBotEntry.id);
                     }}
-                    className="flex h-6 w-6 shrink-0 items-center justify-center rounded-md text-zinc-500 opacity-0 transition hover:bg-black/[0.05] hover:text-zinc-700 group-hover:opacity-100"
+                    className="flex h-8 w-8 shrink-0 items-center justify-center rounded-md text-zinc-500 opacity-100 transition hover:bg-black/[0.05] hover:text-zinc-700 md:h-6 md:w-6 md:opacity-0 md:group-hover:opacity-100"
                     aria-label={"配置 " + mainBotEntry.name}
                     title="Bot 配置（右键）"
                   >
@@ -1715,8 +1724,9 @@ export function App() {
       </aside>
 
       <main className="relative flex min-w-0 flex-1 flex-col">
+        <div className={knowledgeOpen || memoryOpen ? "hidden" : "flex min-h-0 min-w-0 flex-1 flex-col"}>
         <header className="flex h-14 shrink-0 items-center border-b border-black/[0.06] px-3 sm:px-6">
-          <div className="mx-auto flex w-full max-w-3xl items-center gap-3">
+          <div className="mx-auto flex w-full max-w-[1000px] items-center gap-3 xl:max-w-[1120px] 2xl:max-w-[1280px]">
           <button
             type="button"
             onClick={() => setDrawerOpen(true)}
@@ -1757,13 +1767,23 @@ export function App() {
             </span>
             <button
               type="button"
-              onClick={() => openBotSettings(botId, "memory")}
+              onClick={() => setMemoryOpen(true)}
               aria-label="长期记忆"
               title="长期记忆"
               className="flex h-8 items-center gap-1.5 rounded-lg px-2 text-zinc-500 transition hover:bg-black/[0.05] hover:text-zinc-800"
             >
               <SparkleIcon size={15} />
               <span className="hidden text-[11px] sm:inline">记忆</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => setKnowledgeOpen(true)}
+              aria-label="知识库"
+              title="知识库"
+              className="flex h-8 items-center gap-1.5 rounded-lg px-2 text-zinc-500 transition hover:bg-black/[0.05] hover:text-zinc-800"
+            >
+              <FileTextIcon size={15} />
+              <span className="hidden text-[11px] sm:inline">知识库</span>
             </button>
             <button
               type="button"
@@ -1797,13 +1817,27 @@ export function App() {
                   重试发送
                 </button>
               ) : (
-                <button
-                  type="button"
-                  onClick={() => setError(null)}
-                  className="shrink-0 rounded-md border border-rose-300/20 px-2 py-1 text-[12px] hover:bg-rose-500/10"
-                >
-                  关闭
-                </button>
+                <>
+                  {error.includes("网络") ? (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setError(null);
+                        void loadInitial();
+                      }}
+                      className="shrink-0 rounded-md border border-rose-300/20 px-2 py-1 text-[12px] hover:bg-rose-500/10"
+                    >
+                      重新连接
+                    </button>
+                  ) : null}
+                  <button
+                    type="button"
+                    onClick={() => setError(null)}
+                    className="shrink-0 rounded-md border border-rose-300/20 px-2 py-1 text-[12px] hover:bg-rose-500/10"
+                  >
+                    关闭
+                  </button>
+                </>
               )}
             </div>
           </div>
@@ -1818,7 +1852,7 @@ export function App() {
             }}
             className="chat-scroll h-full overflow-y-auto"
           >
-            <div className="mx-auto flex w-full max-w-3xl flex-col gap-6 px-4 pb-8 pt-6 sm:gap-7 sm:px-6 sm:pb-10 sm:pt-10">
+            <div className="mx-auto flex w-full max-w-[1000px] flex-col gap-6 px-4 pb-8 pt-6 xl:max-w-[1120px] 2xl:max-w-[1280px] sm:gap-7 sm:px-6 sm:pb-10 sm:pt-10 lg:px-8">
               {turns.length === 0 && !active ? (
                 <EmptyState bot={bot} onPrompt={(text) => setInput(text)}>
                   {composerBlock}
@@ -1884,9 +1918,26 @@ export function App() {
 
         {emptyChat ? null : (
           <div className="shrink-0 px-3 pb-[max(12px,env(safe-area-inset-bottom))] pt-2 sm:px-6">
-            <div className="mx-auto w-full max-w-3xl">{composerBlock}</div>
+            <div className="mx-auto w-full max-w-[1000px] xl:max-w-[1120px] 2xl:max-w-[1280px]">{composerBlock}</div>
           </div>
         )}
+        </div>
+        {knowledgeOpen ? (
+          <KnowledgePage
+            botId={botId}
+            botName={bot.name}
+            onClose={() => setKnowledgeOpen(false)}
+            onError={(message) => setError(message)}
+          />
+        ) : null}
+        {memoryOpen ? (
+          <MemoryPage
+            botId={botId}
+            botName={bot.name}
+            onClose={() => setMemoryOpen(false)}
+            onError={(message) => setError(message)}
+          />
+        ) : null}
       </main>
 
       <BotDock
@@ -1958,6 +2009,7 @@ function GlobalSettingsDialog({
   const [gTools, setGTools] = useState("32");
   const [gWorkspace, setGWorkspace] = useState("");
   const [gHostName, setGHostName] = useState("hl");
+  const [gFontSize, setGFontSize] = useState<SettingsView["uiFontSize"]>("md");
 
   // 远程
   const [remote, setRemote] = useState<RemoteInfo | null>(null);
@@ -1971,6 +2023,7 @@ function GlobalSettingsDialog({
     setGTools(String(next.maxToolCalls));
     setGWorkspace(next.defaultWorkspace);
     setGHostName(next.hostName);
+    setGFontSize(next.uiFontSize);
   }
 
   useEffect(() => {
@@ -2088,6 +2141,7 @@ function GlobalSettingsDialog({
       defaultMaxToolCalls: Number.parseInt(gTools, 10) || 32,
       defaultWorkspace: gWorkspace.trim(),
       hostName: gHostName.trim(),
+      uiFontSize: gFontSize,
     });
   }
 
@@ -2396,6 +2450,40 @@ function GlobalSettingsDialog({
                 </p>
               </section>
 
+              <section className="rounded-xl bg-black/[0.03] p-4">
+                <div className="text-[10px] font-medium uppercase tracking-[0.14em] text-zinc-500">
+                  界面字号
+                </div>
+                <div className="mt-3 grid grid-cols-3 gap-2">
+                  {[
+                    { value: "sm" as const, label: "标准" },
+                    { value: "md" as const, label: "较大" },
+                    { value: "lg" as const, label: "特大" },
+                  ].map((option) => (
+                    <button
+                      key={option.value}
+                      type="button"
+                      onClick={() => {
+                        setGFontSize(option.value);
+                        void patch({ uiFontSize: option.value });
+                      }}
+                      disabled={saving}
+                      className={
+                        "rounded-xl px-3 py-2.5 text-[12px] transition disabled:opacity-40 " +
+                        (gFontSize === option.value
+                          ? "bg-white font-medium text-zinc-900 ring-1 ring-black/[0.12] shadow-sm"
+                          : "bg-white/60 text-zinc-600 ring-1 ring-black/[0.06] hover:bg-white")
+                      }
+                    >
+                      {option.label}
+                    </button>
+                  ))}
+                </div>
+                <p className="mt-2 text-[11px] leading-4 text-zinc-500">
+                  同时作用于电脑和手机，选中即保存。标准为当前大小，较大约 +8%，特大 约 +16%。
+                </p>
+              </section>
+
               <button
                 type="button"
                 onClick={saveGeneral}
@@ -2584,9 +2672,6 @@ function BotSettingsDialog({
   const [toolQuery, setToolQuery] = useState("");
   const [stepsDraft, setStepsDraft] = useState("16");
   const [toolsDraft, setToolsDraft] = useState("32");
-  const [commits, setCommits] = useState<MemoryCommit[]>([]);
-  const [commitsLoading, setCommitsLoading] = useState(false);
-  const [diff, setDiff] = useState<{ hash: string; diff: string } | null>(null);
 
   const loadSettings = useCallback(() => {
     setLoadError(null);
@@ -2648,31 +2733,6 @@ function BotSettingsDialog({
     void patch({ enabledTools: next });
   }
 
-  useEffect(() => {
-    if (tab === "memory" && commits.length === 0 && !commitsLoading) void loadMemory();
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [tab]);
-
-  async function loadMemory(): Promise<void> {
-    setCommitsLoading(true);
-    try {
-      const result = await api.botMemoryCommits(botId);
-      setCommits(result.commits);
-    } catch (caught) {
-      setError(caught instanceof Error ? caught.message : String(caught));
-    } finally {
-      setCommitsLoading(false);
-    }
-  }
-
-  async function showDiff(hash: string): Promise<void> {
-    try {
-      setDiff(await api.botMemoryDiff(botId, hash));
-    } catch (caught) {
-      setError(caught instanceof Error ? caught.message : String(caught));
-    }
-  }
-
   async function patch(input: {
     name?: string;
     group?: string;
@@ -2716,8 +2776,6 @@ function BotSettingsDialog({
         { key: "general", label: "基本" },
         { key: "tools", label: "工具" },
         { key: "soul", label: "人格" },
-        { key: "memory", label: "长期记忆" },
-        { key: "knowledge", label: "知识库" },
       ]}
       activeTab={tab}
       onTab={(key) => setTab(key as typeof tab)}
@@ -3187,125 +3245,6 @@ function BotSettingsDialog({
                 </div>
               </div>
             </aside>
-          </div>
-        </div>
-      ) : null}
-
-      {tab === "knowledge" ? (
-        <KnowledgePanel botId={botId} onError={setError} />
-      ) : null}
-
-      {tab === "memory" ? (
-        <div className="space-y-4">
-          <MemoryPanel botId={botId} onError={setError} />
-          <div className="space-y-3 border-t border-black/[0.06] pt-4">
-          <div className="flex flex-wrap items-center justify-between gap-2">
-            <div className="min-w-0">
-              <div className="text-[13px] font-medium text-zinc-900">MEMORY.md 提交历史</div>
-              <div className="mt-0.5 text-[11px] text-zinc-500">
-                手写记忆与自动投影的变更记录 · 共 {commits.length} 次
-              </div>
-            </div>
-            <button
-              type="button"
-              onClick={() => void loadMemory()}
-              className="h-8 rounded-lg border border-black/10 px-3 text-[12px] text-zinc-700 transition hover:bg-black/[0.04]"
-            >
-              刷新
-            </button>
-          </div>
-
-          {commitsLoading ? (
-            <p className="rounded-xl bg-black/[0.03] py-10 text-center text-[12px] text-zinc-500">
-              正在加载提交记录…
-            </p>
-          ) : commits.length === 0 ? (
-            <div className="rounded-xl bg-black/[0.03] px-4 py-10 text-center">
-              <p className="text-[13px] text-zinc-700">还没有记忆提交</p>
-              <p className="mt-1 text-[11px] leading-5 text-zinc-500">
-                Bot 在对话中更新 MEMORY.md 后，每个 Turn 会自动留下一条记录。
-              </p>
-            </div>
-          ) : (
-            <div className="grid gap-3 lg:grid-cols-[280px_minmax(0,1fr)]">
-              <section className="rounded-xl bg-black/[0.03] p-1.5">
-                <div className="thin-scroll max-h-[440px] space-y-0.5 overflow-y-auto">
-                  {commits.map((commit, index) => {
-                    const selected = diff?.hash === commit.hash;
-                    return (
-                      <button
-                        key={commit.hash}
-                        type="button"
-                        onClick={() => {
-                          if (selected) {
-                            setDiff(null);
-                            return;
-                          }
-                          void showDiff(commit.hash);
-                        }}
-                        className={
-                          "relative flex w-full items-start gap-2 rounded-lg px-2.5 py-2 text-left transition " +
-                          (selected ? "bg-white shadow-sm ring-1 ring-black/[0.06]" : "hover:bg-black/[0.04]")
-                        }
-                      >
-                        <span
-                          className={
-                            "mt-1.5 h-1.5 w-1.5 shrink-0 rounded-full " +
-                            (selected ? "bg-zinc-900" : "bg-black/25")
-                          }
-                        />
-                        <span className="min-w-0 flex-1">
-                          <span className="flex items-center gap-1.5">
-                            <span className="min-w-0 flex-1 truncate text-[12.5px] text-zinc-900">
-                              {commit.subject}
-                            </span>
-                            {index === 0 ? (
-                              <span className="shrink-0 rounded-full bg-black/[0.05] px-1.5 py-px text-[9px] text-zinc-500">
-                                最新
-                              </span>
-                            ) : null}
-                          </span>
-                          <span className="mt-0.5 flex items-center gap-1.5 font-mono text-[10.5px] text-zinc-500">
-                            <span>{commit.hash.slice(0, 7)}</span>
-                            <span>·</span>
-                            <span>{new Date(commit.date).toLocaleString()}</span>
-                          </span>
-                        </span>
-                      </button>
-                    );
-                  })}
-                </div>
-              </section>
-
-              <section className="flex min-h-[240px] flex-col overflow-hidden rounded-xl bg-black/[0.03]">
-                {diff ? (
-                  <>
-                    <div className="flex shrink-0 items-center gap-2 border-b border-black/[0.06] px-3 py-2">
-                      <span className="font-mono text-[11px] text-zinc-600">
-                        {diff.hash.slice(0, 7)}
-                      </span>
-                      <span className="text-[11px] text-zinc-500">
-                        {(() => {
-                          const commit = commits.find((entry) => entry.hash === diff.hash);
-                          return commit ? new Date(commit.date).toLocaleString() : "";
-                        })()}
-                      </span>
-                      <span className="ml-auto">
-                        <CopyButton text={diff.diff} />
-                      </span>
-                    </div>
-                    <pre className="thin-scroll max-h-[400px] flex-1 overflow-auto whitespace-pre-wrap break-words px-3 py-2.5 font-mono text-[11px] leading-5 text-zinc-600">
-                      {diff.diff}
-                    </pre>
-                  </>
-                ) : (
-                  <div className="flex flex-1 items-center justify-center px-4 text-center text-[12px] text-zinc-500">
-                    选择左侧一次提交，查看当次记忆变化
-                  </div>
-                )}
-              </section>
-            </div>
-          )}
           </div>
         </div>
       ) : null}
@@ -4248,7 +4187,7 @@ function OtherBotRow({
               event.stopPropagation();
               onOpenPanel();
             }}
-            className="flex h-6 w-6 shrink-0 items-center justify-center rounded-md text-zinc-500 opacity-0 transition hover:bg-black/[0.05] hover:text-zinc-700 group-hover:opacity-100"
+            className="flex h-8 w-8 shrink-0 items-center justify-center rounded-md text-zinc-500 opacity-100 transition hover:bg-black/[0.05] hover:text-zinc-700 md:h-6 md:w-6 md:opacity-0 md:group-hover:opacity-100"
             aria-label={"打开与 " + item.name + " 的侧边对话"}
             title="侧边对话"
           >
@@ -4261,7 +4200,7 @@ function OtherBotRow({
             event.stopPropagation();
             onOpenSettings();
           }}
-          className="flex h-6 w-6 shrink-0 items-center justify-center rounded-md text-zinc-500 opacity-0 transition hover:bg-black/[0.05] hover:text-zinc-700 group-hover:opacity-100"
+          className="flex h-8 w-8 shrink-0 items-center justify-center rounded-md text-zinc-500 opacity-100 transition hover:bg-black/[0.05] hover:text-zinc-700 md:h-6 md:w-6 md:opacity-0 md:group-hover:opacity-100"
           aria-label={"配置 " + item.name}
           title="Bot 配置（右键）"
         >

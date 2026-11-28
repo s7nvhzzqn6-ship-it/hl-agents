@@ -1,13 +1,15 @@
 import { randomUUID } from "node:crypto";
 import { execFile } from "node:child_process";
-import { mkdir, readFile, readdir, rename, stat, writeFile } from "node:fs/promises";
+import { mkdir, readFile, readdir, rename, rm, stat, unlink, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { promisify } from "node:util";
 import type {
   KnowledgeCommitView,
   KnowledgeConfidence,
   KnowledgeDocView,
+  KnowledgeFolderView,
   KnowledgeSearchResultView,
+  KnowledgeSuggestionView,
   KnowledgeStatus,
   KnowledgeSummaryView,
   KnowledgeType,
@@ -21,6 +23,10 @@ const MAX_DOC_CHARS = 64 * 1024;
 const MAX_DOCS = 500;
 const MAX_TOTAL_BYTES = 20 * 1024 * 1024;
 const SLUG = /^[a-z0-9][a-z0-9._-]{0,79}$/;
+const FOLDER_MARKER = ".hl-folder";
+const STALE_DAYS = 180;
+const FRAGMENT_CHARS = 200;
+const MAINTENANCE_TTL = 6 * 60 * 60 * 1000;
 
 const TYPE_DIR: Record<KnowledgeType, string> = {
   pitfall: "pitfalls",
@@ -168,6 +174,10 @@ export function serializeKnowledgeMarkdown(doc: KnowledgeDocView): string {
 export class KnowledgeStore {
   private readonly registryRoot: string;
   private readonly inFlight = new Map<string, Promise<void>>();
+  private readonly maintenanceCache = new Map<
+    string,
+    { at: number; suggestions: KnowledgeSuggestionView[] }
+  >();
 
   constructor(registryRoot: string) {
     this.registryRoot = registryRoot;
@@ -192,10 +202,27 @@ export class KnowledgeStore {
 
   private assertId(id: string): void {
     const parts = id.split("/");
-    if (parts.length !== 2) throw new KnowledgeError("INVALID_ID", "invalid knowledge id");
-    const [dir, slug] = parts;
-    if ((dir !== "_archive" && !(dir in DIR_TYPE)) || !SLUG.test(slug ?? "")) {
+    if (parts.length < 2) throw new KnowledgeError("INVALID_ID", "invalid knowledge id");
+    const [dir, ...rest] = parts;
+    if (dir !== "_archive" && !(dir in DIR_TYPE)) {
       throw new KnowledgeError("INVALID_ID", "invalid knowledge id");
+    }
+    for (const segment of rest) {
+      if (!SLUG.test(segment ?? "")) throw new KnowledgeError("INVALID_ID", "invalid knowledge id");
+    }
+  }
+
+  private assertFolderId(folderId: string): void {
+    const parts = folderId.split("/");
+    if (parts.length < 1) throw new KnowledgeError("INVALID_FOLDER", "invalid folder id");
+    const [dir, ...rest] = parts;
+    if (dir !== "_archive" && !(dir in DIR_TYPE)) {
+      throw new KnowledgeError("INVALID_FOLDER", "invalid folder id");
+    }
+    for (const segment of rest) {
+      if (!SLUG.test(segment ?? "")) {
+        throw new KnowledgeError("INVALID_FOLDER", "invalid folder id");
+      }
     }
   }
 
@@ -272,12 +299,32 @@ export class KnowledgeStore {
   private async rebuildIndex(botId: string): Promise<void> {
     const docs = await this.readAll(botId);
     const lines = ["# 知识库索引", "", "> 自动生成，请勿手工编辑。", ""];
+    type IndexNode = { dirs: Map<string, IndexNode>; docs: KnowledgeDocView[] };
+    const emit = (node: IndexNode, depth: number): void => {
+      for (const [name, child] of [...node.dirs].sort(([a], [b]) => a.localeCompare(b, "zh-CN"))) {
+        lines.push("  ".repeat(depth + 1) + "- [" + name + "/]");
+        emit(child, depth + 1);
+      }
+      for (const doc of [...node.docs].sort((a, b) => a.title.localeCompare(b.title, "zh-CN"))) {
+        lines.push(
+          "  ".repeat(depth + 1) +
+            "- [" + doc.title + "](" + doc.id + ".md) — " + doc.tags.join(" / "),
+        );
+      }
+    };
     for (const type of TYPES) {
       const items = docs.filter((doc) => doc.type === type && doc.status !== "archived");
       lines.push("## " + TYPE_DIR[type] + " (" + items.length + ")", "");
-      for (const doc of items.sort((a, b) => a.title.localeCompare(b.title, "zh-CN"))) {
-        lines.push("- [" + doc.title + "](" + doc.id + ".md) — " + doc.tags.join(" / "));
+      const root: IndexNode = { dirs: new Map(), docs: [] };
+      for (const doc of items) {
+        let node = root;
+        for (const segment of doc.id.split("/").slice(1, -1)) {
+          if (!node.dirs.has(segment)) node.dirs.set(segment, { dirs: new Map(), docs: [] });
+          node = node.dirs.get(segment)!;
+        }
+        node.docs.push(doc);
       }
+      emit(root, 0);
       lines.push("");
     }
     const archived = docs.filter((doc) => doc.status === "archived");
@@ -291,25 +338,65 @@ export class KnowledgeStore {
 
   private async readAll(botId: string): Promise<KnowledgeDocView[]> {
     const docs: KnowledgeDocView[] = [];
-    for (const folder of [...Object.values(TYPE_DIR), "_archive"]) {
-      const dir = path.join(this.dir(botId), folder);
-      let names: string[];
+    const visit = async (dir: string): Promise<void> => {
+      let entries;
       try {
-        names = (await readdir(dir)).filter((name) => name.endsWith(".md"));
+        entries = await readdir(dir, { withFileTypes: true });
       } catch {
-        continue;
+        return;
       }
-      for (const name of names) {
-        const id = folder + "/" + name.slice(0, -3);
+      for (const entry of entries) {
+        const full = path.join(dir, entry.name);
+        if (entry.isDirectory()) {
+          await visit(full);
+          continue;
+        }
+        if (!entry.isFile() || !entry.name.endsWith(".md")) continue;
+        if (entry.name === "INDEX.md" || entry.name === "README.md") continue;
         try {
-          const raw = await readFile(path.join(dir, name), "utf8");
+          const raw = await readFile(full, "utf8");
+          const id = path.relative(this.dir(botId), full).replace(/\\/g, "/").slice(0, -3);
           docs.push(parseKnowledgeMarkdown(raw, id));
         } catch {
           // 跳过损坏文档，不让整个知识库不可用
         }
       }
+    };
+    for (const folder of [...Object.values(TYPE_DIR), "_archive"]) {
+      await visit(path.join(this.dir(botId), folder));
     }
     return docs.sort((a, b) => b.updatedAt.localeCompare(a.updatedAt));
+  }
+
+  private async listFolders(
+    botId: string,
+    docs: KnowledgeDocView[],
+  ): Promise<KnowledgeFolderView[]> {
+    const folders: KnowledgeFolderView[] = [];
+    const collect = async (dir: string, prefix: string, type: KnowledgeType | "_archive") => {
+      let entries;
+      try {
+        entries = await readdir(dir, { withFileTypes: true });
+      } catch {
+        return;
+      }
+      for (const entry of [...entries].sort((a, b) => a.name.localeCompare(b.name, "zh-CN"))) {
+        if (!entry.isDirectory()) continue;
+        const id = prefix + "/" + entry.name;
+        folders.push({
+          id,
+          type,
+          path: id.split("/").slice(1).join("/"),
+          docCount: docs.filter((doc) => doc.id.startsWith(id + "/")).length,
+        });
+        await collect(path.join(dir, entry.name), id, type);
+      }
+    };
+    for (const folder of [...Object.values(TYPE_DIR), "_archive"]) {
+      const type: KnowledgeType | "_archive" = folder === "_archive" ? "_archive" : DIR_TYPE[folder]!;
+      await collect(path.join(this.dir(botId), folder), folder, type);
+    }
+    return folders;
   }
 
   async view(botId: string): Promise<KnowledgeView> {
@@ -329,7 +416,8 @@ export class KnowledgeStore {
       updatedAt: docs[0]?.updatedAt,
     };
     const index = await readFile(path.join(this.dir(botId), "INDEX.md"), "utf8").catch(() => "");
-    return { summary, docs, index };
+    const folders = await this.listFolders(botId, docs);
+    return { summary, docs, folders, index };
   }
 
   async read(botId: string, id: string): Promise<KnowledgeDocView | null> {
@@ -415,7 +503,12 @@ export class KnowledgeStore {
     await this.rebuildIndex(botId);
     const verb = input.mode === "append" ? "append" : existing ? "user edit" : "add";
     await this.commit(botId, "kb(" + botId + "): " + verb + " " + id);
+    this.invalidateMaintenance(botId);
     return doc;
+  }
+
+  private invalidateMaintenance(botId: string): void {
+    this.maintenanceCache.delete(botId);
   }
 
   private async totalDocs(botId: string): Promise<number> {
@@ -432,6 +525,18 @@ export class KnowledgeStore {
     return this.move(botId, id, TYPE_DIR[doc.type], "active", "restore");
   }
 
+  /** 物理删除，保留 Git 提交历史以便回滚；归档仍是默认的可恢复软删除。 */
+  async delete(botId: string, id: string): Promise<boolean> {
+    await this.initIfMissing(botId);
+    const doc = await this.read(botId, id);
+    if (!doc) return false;
+    await unlink(this.file(botId, id));
+    await this.rebuildIndex(botId);
+    await this.commit(botId, "kb(" + botId + "): delete " + id);
+    this.invalidateMaintenance(botId);
+    return true;
+  }
+
   private async move(
     botId: string,
     id: string,
@@ -442,18 +547,297 @@ export class KnowledgeStore {
     await this.initIfMissing(botId);
     const doc = await this.read(botId, id);
     if (!doc) return false;
-    const targetId = targetDir + "/" + id.split("/")[1];
-    const from = this.file(botId, id);
+    const targetId = targetDir + id.slice(id.indexOf("/"));
+    if (targetId === id) return false;
+    await this.relocate(botId, doc, targetId, status, verb);
+    return true;
+  }
+
+  private async relocate(
+    botId: string,
+    doc: KnowledgeDocView,
+    targetId: string,
+    status: KnowledgeStatus,
+    verb: string,
+    title?: string,
+  ): Promise<KnowledgeDocView> {
+    await this.initIfMissing(botId);
+    const renamed = title?.trim() || doc.title;
+    if (targetId === doc.id && renamed === doc.title) return doc;
+    if (targetId !== doc.id && (await this.read(botId, targetId))) {
+      throw new KnowledgeError("ALREADY_EXISTS", "knowledge document already exists at target");
+    }
+    const from = this.file(botId, doc.id);
     const to = this.file(botId, targetId);
-    if (from === to) return false;
+    if (targetId !== doc.id) {
+      await mkdir(path.dirname(to), { recursive: true, mode: 0o700 });
+      await rename(from, to);
+    }
+    const updated: KnowledgeDocView = {
+      ...doc,
+      id: targetId,
+      title: renamed,
+      status,
+      updatedAt: new Date().toISOString(),
+    };
+    await writeFile(to, serializeKnowledgeMarkdown(updated), { mode: 0o600 });
+    await this.rebuildIndex(botId);
+    await this.commit(botId, "kb(" + botId + "): " + verb + " " + doc.id);
+    this.invalidateMaintenance(botId);
+    return updated;
+  }
+
+  /** 重命名文档：同时更新显示标题与文件名（id），保持所在目录不变。 */
+  async renameDoc(botId: string, id: string, title: string): Promise<KnowledgeDocView> {
+    await this.initIfMissing(botId);
+    const doc = await this.read(botId, id);
+    if (!doc) throw new KnowledgeError("NOT_FOUND", "knowledge document not found");
+    const nextTitle = title.trim();
+    if (!nextTitle) throw new KnowledgeError("INVALID_INPUT", "title is required");
+    assertNoSecret(nextTitle, "knowledge title");
+    const parent = id.split("/").slice(0, -1).join("/");
+    return this.relocate(botId, doc, parent + "/" + slugify(nextTitle), doc.status, "rename", nextTitle);
+  }
+
+  /** 在同一类型下把文档移动到子目录；一级目录决定 type，不会改变。 */
+  async moveDoc(botId: string, id: string, targetFolder: string): Promise<KnowledgeDocView> {
+    await this.initIfMissing(botId);
+    const doc = await this.read(botId, id);
+    if (!doc) throw new KnowledgeError("NOT_FOUND", "knowledge document not found");
+    const root = TYPE_DIR[doc.type];
+    const folder = targetFolder.trim().replace(/\/+$/g, "") || root;
+    this.assertFolderId(folder);
+    if (folder.split("/")[0] !== root) {
+      throw new KnowledgeError("TYPE_MISMATCH", "folder belongs to another knowledge type");
+    }
+    await mkdir(path.join(this.dir(botId), folder), { recursive: true, mode: 0o700 });
+    const slug = id.split("/").pop()!;
+    return this.relocate(botId, doc, folder + "/" + slug, doc.status, "move");
+  }
+
+  /** 移动子目录到同类下的另一个目录（含根目录），并重写目录内文档 frontmatter 的 id。 */
+  async moveFolder(
+    botId: string,
+    folderId: string,
+    targetParent: string,
+    targetName?: string,
+  ): Promise<KnowledgeFolderView> {
+    await this.initIfMissing(botId);
+    const sourceId = folderId.trim().replace(/\/+$/g, "");
+    const parent = targetParent.trim().replace(/\/+$/g, "");
+    this.assertFolderId(sourceId);
+    this.assertFolderId(parent);
+    const root = sourceId.split("/")[0]!;
+    if (parent.split("/")[0] !== root) {
+      throw new KnowledgeError("TYPE_MISMATCH", "folder belongs to another knowledge type");
+    }
+    if (parent === sourceId || parent.startsWith(sourceId + "/")) {
+      throw new KnowledgeError("INVALID_FOLDER", "cannot move a folder into itself");
+    }
+    const name = targetName?.trim() ? slugify(targetName) : sourceId.split("/").pop()!;
+    const targetId = parent + "/" + name;
+    if (targetId === sourceId) {
+      const docs = await this.readAll(botId);
+      return {
+        id: sourceId,
+        type: root === "_archive" ? "_archive" : DIR_TYPE[root]!,
+        path: sourceId.split("/").slice(1).join("/"),
+        docCount: docs.filter((doc) => doc.id.startsWith(sourceId + "/")).length,
+      };
+    }
+    const from = path.join(this.dir(botId), sourceId);
+    const to = path.join(this.dir(botId), targetId);
+    if (await stat(to).then(() => true).catch(() => false)) {
+      throw new KnowledgeError("ALREADY_EXISTS", "target folder already exists");
+    }
     await mkdir(path.dirname(to), { recursive: true, mode: 0o700 });
     await rename(from, to);
-    await writeFile(to, serializeKnowledgeMarkdown({ ...doc, id: targetId, status, updatedAt: new Date().toISOString() }), {
-      mode: 0o600,
-    });
+
+    const rewrite = async (dir: string): Promise<void> => {
+      const entries = await readdir(dir, { withFileTypes: true });
+      for (const entry of entries) {
+        const full = path.join(dir, entry.name);
+        if (entry.isDirectory()) {
+          await rewrite(full);
+          continue;
+        }
+        if (!entry.isFile() || !entry.name.endsWith(".md")) continue;
+        const id = path.relative(this.dir(botId), full).replace(/\\/g, "/").slice(0, -3);
+        const raw = await readFile(full, "utf8");
+        const doc = parseKnowledgeMarkdown(raw, id);
+        await writeFile(full, serializeKnowledgeMarkdown({ ...doc, id }), { mode: 0o600 });
+      }
+    };
+    await rewrite(to);
     await this.rebuildIndex(botId);
-    await this.commit(botId, "kb(" + botId + "): " + verb + " " + id);
+    await this.commit(botId, "kb(" + botId + "): move " + sourceId + " -> " + targetId);
+    this.invalidateMaintenance(botId);
+    const docs = await this.readAll(botId);
+    return {
+      id: targetId,
+      type: root === "_archive" ? "_archive" : DIR_TYPE[root]!,
+      path: targetId.split("/").slice(1).join("/"),
+      docCount: docs.filter((doc) => doc.id.startsWith(targetId + "/")).length,
+    };
+  }
+
+  async createFolder(botId: string, folderId: string): Promise<KnowledgeFolderView> {
+    await this.initIfMissing(botId);
+    const id = folderId.trim().replace(/\/+$/g, "");
+    this.assertFolderId(id);
+    const dir = path.join(this.dir(botId), id);
+    await mkdir(dir, { recursive: true, mode: 0o700 });
+    await writeFile(path.join(dir, FOLDER_MARKER), "# 目录占位，由知识库维护\n", { mode: 0o600 });
+    await this.rebuildIndex(botId);
+    await this.commit(botId, "kb(" + botId + "): mkdir " + id);
+    this.invalidateMaintenance(botId);
+    const root = id.split("/")[0]!;
+    return {
+      id,
+      type: root === "_archive" ? "_archive" : DIR_TYPE[root]!,
+      path: id.split("/").slice(1).join("/"),
+      docCount: 0,
+    };
+  }
+
+  async deleteFolder(botId: string, folderId: string): Promise<boolean> {
+    await this.initIfMissing(botId);
+    const id = folderId.trim().replace(/\/+$/g, "");
+    this.assertFolderId(id);
+    const dir = path.join(this.dir(botId), id);
+    let entries;
+    try {
+      entries = await readdir(dir, { withFileTypes: true });
+    } catch {
+      return false;
+    }
+    if (entries.some((entry) => entry.isDirectory() || (entry.isFile() && entry.name.endsWith(".md")))) {
+      throw new KnowledgeError("NOT_EMPTY", "folder is not empty");
+    }
+    await rm(path.join(dir, FOLDER_MARKER), { force: true });
+    await rm(dir, { recursive: false });
+    await this.rebuildIndex(botId);
+    await this.commit(botId, "kb(" + botId + "): rmdir " + id);
+    this.invalidateMaintenance(botId);
     return true;
+  }
+
+  /** 定期整理的候选：重复主题、长期未更新、过短碎片。只生成建议，不改正文。 */
+  async maintenance(botId: string): Promise<KnowledgeSuggestionView[]> {
+    await this.initIfMissing(botId);
+    const cached = this.maintenanceCache.get(botId);
+    if (cached && Date.now() - cached.at < MAINTENANCE_TTL) return cached.suggestions;
+    const docs = (await this.readAll(botId)).filter((doc) => doc.status !== "archived");
+    const suggestions: KnowledgeSuggestionView[] = [];
+    const termsOf = (doc: KnowledgeDocView): string[] =>
+      tokenize(doc.title + " " + doc.tags.join(" ") + " " + doc.body.slice(0, 500));
+    const terms = new Map(docs.map((doc) => [doc.id, termsOf(doc)]));
+
+    let duplicates = 0;
+    const duplicated = new Set<string>();
+    for (let i = 0; i < docs.length && duplicates < 8; i += 1) {
+      for (let j = i + 1; j < docs.length && duplicates < 8; j += 1) {
+        const a = docs[i]!;
+        const b = docs[j]!;
+        if (a.type !== b.type || a.lockedByUser || b.lockedByUser) continue;
+        const left = terms.get(a.id) ?? [];
+        const right = terms.get(b.id) ?? [];
+        if (left.length < 3 || right.length < 3) continue;
+        if (similarity(left, right) < 0.5) continue;
+        suggestions.push({
+          id: "duplicate-" + stableId([a.id, b.id]),
+          kind: "duplicate",
+          title: "可能重复：" + a.title,
+          reason: "与「" + b.title + "」主题高度重叠",
+          docIds: [a.id, b.id],
+        });
+        duplicates += 1;
+        duplicated.add(a.id);
+        duplicated.add(b.id);
+      }
+    }
+
+    const staleBefore = Date.now() - STALE_DAYS * 86_400_000;
+    for (const doc of docs) {
+      if (duplicated.has(doc.id)) continue;
+      if (doc.status !== "active" || doc.confidence === "high") continue;
+      if (Date.parse(doc.updatedAt) > staleBefore) continue;
+      suggestions.push({
+        id: "stale-" + stableId([doc.id]),
+        kind: "stale",
+        title: "长期未更新：" + doc.title,
+        reason: "超过 " + STALE_DAYS + " 天未更新且置信度不是高，建议复核或归档",
+        docIds: [doc.id],
+      });
+    }
+    for (const doc of docs) {
+      if (duplicated.has(doc.id)) continue;
+      if (doc.status !== "active" || doc.body.length >= FRAGMENT_CHARS) continue;
+      suggestions.push({
+        id: "fragment-" + stableId([doc.id]),
+        kind: "fragment",
+        title: "碎片知识：" + doc.title,
+        reason: "正文不足 " + FRAGMENT_CHARS + " 字，建议合并进更完整的文档",
+        docIds: [doc.id],
+      });
+    }
+    const priority: Record<KnowledgeSuggestionView["kind"], number> = {
+      duplicate: 0,
+      fragment: 1,
+      stale: 2,
+    };
+    const result = suggestions
+      .sort((a, b) => priority[a.kind] - priority[b.kind] || a.title.localeCompare(b.title, "zh-CN"))
+      .slice(0, 20);
+    this.maintenanceCache.set(botId, { at: Date.now(), suggestions: result });
+    return result;
+  }
+
+  /** 采纳建议：合并只生成草稿并归档原文；归档/删除按用户选择执行。 */
+  async applySuggestion(
+    botId: string,
+    suggestionId: string,
+    action: "merge" | "archive" | "delete",
+  ): Promise<{ docId?: string; affected: number }> {
+    const suggestion = (await this.maintenance(botId)).find((item) => item.id === suggestionId);
+    if (!suggestion) throw new KnowledgeError("NOT_FOUND", "suggestion not found");
+    const docs = (
+      await Promise.all(suggestion.docIds.map((id) => this.read(botId, id)))
+    ).filter((doc): doc is KnowledgeDocView => doc !== null);
+    if (docs.length === 0) throw new KnowledgeError("NOT_FOUND", "knowledge document not found");
+    if (action === "merge") {
+      const primary = docs[0]!;
+      const title = "整合：" + primary.title.replace(/^整合：/, "");
+      const body = [
+        "# " + title,
+        "",
+        "> 由整理建议自动生成的草稿，请人工校对后设为生效。",
+        "",
+        ...docs.flatMap((doc) => ["## " + doc.title, "", doc.body, ""]),
+      ].join("\n");
+      const merged = await this.write(botId, {
+        title,
+        type: primary.type,
+        tags: [...new Set(docs.flatMap((doc) => doc.tags))].slice(0, 20),
+        body,
+        mode: "create",
+        actor: "user",
+        status: "draft",
+        confidence: "medium",
+      });
+      let affected = 0;
+      for (const doc of docs) {
+        if (await this.archive(botId, doc.id)) affected += 1;
+      }
+      return { docId: merged.id, affected };
+    }
+    let affected = 0;
+    for (const doc of docs) {
+      const done = action === "delete" ? await this.delete(botId, doc.id) : await this.archive(botId, doc.id);
+      if (done) affected += 1;
+    }
+    this.invalidateMaintenance(botId);
+    return { affected };
   }
 
   async search(
@@ -627,6 +1011,19 @@ function tokenize(query: string): string[] {
     }
   }
   return [...terms];
+}
+
+function similarity(left: string[], right: string[]): number {
+  const a = new Set(left);
+  const b = new Set(right);
+  if (a.size === 0 || b.size === 0) return 0;
+  let shared = 0;
+  for (const term of a) if (b.has(term)) shared += 1;
+  return shared / new Set([...a, ...b]).size;
+}
+
+function stableId(parts: string[]): string {
+  return parts.join("|").replace(/[^a-z0-9]/gi, "").slice(0, 80) || "none";
 }
 
 function snippet(body: string, term: string): string {

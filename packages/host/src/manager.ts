@@ -228,7 +228,13 @@ export class BotManager {
   private models: ModelEntry[];
   private model: string;
   /** 通用默认值（新 Bot 继承） */
-  private defaults: { maxSteps: number; maxToolCalls: number; workspace: string; hostName: string };
+  private defaults: {
+    maxSteps: number;
+    maxToolCalls: number;
+    workspace: string;
+    hostName: string;
+    uiFontSize: "sm" | "md" | "lg";
+  };
   private readonly providerCache = new Map<string, Provider>();
 
   constructor(options: ManagerOptions) {
@@ -266,6 +272,7 @@ export class BotManager {
       maxToolCalls: options.config.maxToolCalls,
       workspace: options.config.workspace,
       hostName: "hl",
+      uiFontSize: "md",
     };
     this.maxContextChars = options.config.maxContextChars ?? 200_000;
     this.compactAt = Math.floor(this.maxContextChars * 0.7);
@@ -288,6 +295,7 @@ export class BotManager {
       maxToolCalls: saved.defaultMaxToolCalls,
       workspace: saved.defaultWorkspace,
       hostName: saved.hostName,
+      uiFontSize: saved.uiFontSize,
     };
     this.metaHarness = this.buildMetaHarness();
     await this.mcp.init();
@@ -665,6 +673,8 @@ export class BotManager {
       return;
     }
     const items = await this.consolidation.list(botId);
+    // 空闲时顺带刷新知识库整理建议缓存；只生成建议，不自动改写文档。
+    void this.knowledge.maintenance(botId).catch(() => undefined);
     if (items.length === 0) return;
 
     const controller = new AbortController();
@@ -1583,6 +1593,22 @@ export class BotManager {
         },
       },
       {
+        name: "knowledge_maintenance",
+        description:
+          "List pending knowledge-base cleanup suggestions (duplicates, stale or fragment docs). Suggestions are advisory only: a user must approve the merge or archive.",
+        risk: "read",
+        idempotent: true,
+        inputSchema: { type: "object", properties: {}, additionalProperties: false },
+        run: async () => {
+          try {
+            const suggestions = await this.knowledge.maintenance(botId);
+            return ok(JSON.stringify(suggestions, null, 2));
+          } catch (error) {
+            return errorResult(error);
+          }
+        },
+      },
+      {
         name: "knowledge_read",
         description: "Read one document from this bot's own knowledge base by id.",
         risk: "read",
@@ -2359,6 +2385,7 @@ export class BotManager {
   meta(): WebMeta {
     return {
       apiVersion: 1,
+      uiFontSize: this.defaults.uiFontSize,
       model: this.model,
       host: {
         id: "local",
@@ -2393,6 +2420,7 @@ export class BotManager {
       maxToolCalls: this.defaults.maxToolCalls,
       defaultWorkspace: this.defaults.workspace,
       hostName: this.defaults.hostName,
+      uiFontSize: this.defaults.uiFontSize,
       context: "auto-summary",
     };
   }
@@ -2476,6 +2504,7 @@ export class BotManager {
     defaultMaxToolCalls?: unknown;
     defaultWorkspace?: unknown;
     hostName?: unknown;
+    uiFontSize?: unknown;
   }): Promise<SettingsView> {
     let nextModels = this.models;
     if (input.models !== undefined) {
@@ -2557,6 +2586,12 @@ export class BotManager {
       }
       nextDefaults.hostName = input.hostName.trim();
     }
+    if (input.uiFontSize !== undefined) {
+      if (input.uiFontSize !== "sm" && input.uiFontSize !== "md" && input.uiFontSize !== "lg") {
+        throw new HttpError(422, "INVALID_INPUT", "uiFontSize must be sm, md or lg");
+      }
+      nextDefaults.uiFontSize = input.uiFontSize;
+    }
 
     const modelsChanged = JSON.stringify(nextModels) !== JSON.stringify(this.models);
     const previousModel = this.model;
@@ -2587,6 +2622,7 @@ export class BotManager {
       defaultMaxToolCalls: this.defaults.maxToolCalls,
       defaultWorkspace: this.defaults.workspace,
       hostName: this.defaults.hostName,
+      uiFontSize: this.defaults.uiFontSize,
     });
     return this.settingsView();
   }
@@ -3630,6 +3666,34 @@ export class BotManager {
     await this.syncMemoryProjection(state);
   }
 
+  /** 当前 MEMORY.md 文本：自动事实投影块由 facts 管理，不在手写视图里显示。 */
+  async memoryContent(botId: string): Promise<string> {
+    await this.ensureState(botId);
+    const file = path.join(this.registry.memoryDir(botId), "MEMORY.md");
+    const raw = await readFile(file, "utf8").catch(() => "# 核心记忆\n\n");
+    return stripFactProjection(raw);
+  }
+
+  /** 保存 MEMORY.md 的手写部分；自动事实投影块由宿主重新拼接，不覆盖。 */
+  async writeMemoryContent(botId: string, content: string): Promise<string> {
+    await this.ensureState(botId);
+    if (typeof content !== "string") {
+      throw new HttpError(422, "INVALID_INPUT", "content must be a string");
+    }
+    if (content.length > 20_000) {
+      throw new HttpError(413, "TOO_LARGE", "MEMORY.md content exceeds 20000 chars");
+    }
+    const state = this.states.get(botId);
+    const facts = state?.facts ?? (await this.facts.active(botId));
+    const handwritten = stripFactProjection(content).trimEnd();
+    const next = applyFactProjection(handwritten, facts);
+    await this.registry.writeMemory(botId, next);
+    this.memoryCache.set(botId, next);
+    await this.memory.commit(botId, "user edit MEMORY.md");
+    this.rebuildAllRuntimes();
+    return stripFactProjection(next);
+  }
+
   async memoryLog(botId: string, limit?: number) {
     await this.ensureState(botId);
     return this.memory.log(botId, limit);
@@ -3744,6 +3808,87 @@ export class BotManager {
     const changed = await this.knowledge.restore(botId, id);
     if (changed) await this.refreshKnowledgeSummary(botId);
     return changed;
+  }
+
+  async knowledgeDelete(botId: string, id: string): Promise<boolean> {
+    await this.ensureState(botId);
+    const changed = await this.knowledge.delete(botId, id);
+    if (changed) await this.refreshKnowledgeSummary(botId);
+    return changed;
+  }
+
+  async knowledgeMoveDoc(botId: string, id: string, folder: string) {
+    await this.ensureState(botId);
+    try {
+      const doc = await this.knowledge.moveDoc(botId, id, folder);
+      await this.refreshKnowledgeSummary(botId);
+      return doc;
+    } catch (error) {
+      throw this.knowledgeHttpError(error);
+    }
+  }
+
+  async knowledgeCreateFolder(botId: string, folderId: string) {
+    await this.ensureState(botId);
+    try {
+      return await this.knowledge.createFolder(botId, folderId);
+    } catch (error) {
+      throw this.knowledgeHttpError(error);
+    }
+  }
+
+  async knowledgeMoveFolder(
+    botId: string,
+    folderId: string,
+    parent: string,
+    name?: string,
+  ) {
+    await this.ensureState(botId);
+    try {
+      return await this.knowledge.moveFolder(botId, folderId, parent, name);
+    } catch (error) {
+      throw this.knowledgeHttpError(error);
+    }
+  }
+
+  async knowledgeRenameDoc(botId: string, id: string, title: string) {
+    await this.ensureState(botId);
+    try {
+      const doc = await this.knowledge.renameDoc(botId, id, title);
+      await this.refreshKnowledgeSummary(botId);
+      return doc;
+    } catch (error) {
+      throw this.knowledgeHttpError(error);
+    }
+  }
+
+  async knowledgeDeleteFolder(botId: string, folderId: string): Promise<boolean> {
+    await this.ensureState(botId);
+    try {
+      return await this.knowledge.deleteFolder(botId, folderId);
+    } catch (error) {
+      throw this.knowledgeHttpError(error);
+    }
+  }
+
+  async knowledgeMaintenance(botId: string) {
+    await this.ensureState(botId);
+    return await this.knowledge.maintenance(botId);
+  }
+
+  async knowledgeApplySuggestion(
+    botId: string,
+    suggestionId: string,
+    action: "merge" | "archive" | "delete",
+  ) {
+    await this.ensureState(botId);
+    try {
+      const result = await this.knowledge.applySuggestion(botId, suggestionId, action);
+      await this.refreshKnowledgeSummary(botId);
+      return result;
+    } catch (error) {
+      throw this.knowledgeHttpError(error);
+    }
   }
 
   async knowledgeSearch(botId: string, query: string, options: Record<string, unknown> = {}) {

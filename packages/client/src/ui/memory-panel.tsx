@@ -1,7 +1,25 @@
 import { useCallback, useEffect, useState } from "react";
+import ReactMarkdown from "react-markdown";
+import remarkGfm from "remark-gfm";
 import type { EpisodeView, FactView } from "@hl/protocol";
-import { api } from "../core/index.ts";
-import { CheckIcon, SparkleIcon, TrashIcon, XIcon } from "./icons.tsx";
+import { api, type MemoryCommit } from "../core/index.ts";
+import {
+  CheckIcon,
+  ChevronDownIcon,
+  CopyIcon,
+  SparkleIcon,
+  TrashIcon,
+  XIcon,
+} from "./icons.tsx";
+
+type MemorySection = "facts" | "episodes" | "memory" | "commits";
+
+const SECTIONS: Array<{ key: MemorySection; label: string }> = [
+  { key: "facts", label: "长期事实" },
+  { key: "episodes", label: "情景时间线" },
+  { key: "memory", label: "MEMORY.md" },
+  { key: "commits", label: "提交历史" },
+];
 
 function formatDate(value: string, withTime = false): string {
   const date = new Date(value);
@@ -14,286 +32,675 @@ function volatilityLabel(value: FactView["volatility"]): string {
 }
 
 /**
- * 长期记忆面板：生效事实可编辑/遗忘，已撤销条目可审计，情景时间线可回看。
- * 数据与主对话注入同源（facts.jsonl / episodes.jsonl）。
+ * Bot 长期记忆独立页面：MEMORY.md 手写笔记、结构化事实、情景时间线与 Git 提交历史。
+ * 与知识库分开：memory 回答“记得什么”，knowledge 回答“会什么”。
  */
-export function MemoryPanel({
+export function MemoryPage({
   botId,
+  botName,
+  onClose,
   onError,
 }: {
   botId: string;
-  onError: (message: string | null) => void;
+  botName: string;
+  onClose: () => void;
+  onError: (message: string) => void;
 }) {
+  const [section, setSection] = useState<MemorySection>("facts");
   const [facts, setFacts] = useState<FactView[]>([]);
   const [pendingCount, setPendingCount] = useState(0);
   const [episodes, setEpisodes] = useState<EpisodeView[]>([]);
+  const [content, setContent] = useState("");
+  const [commits, setCommits] = useState<MemoryCommit[]>([]);
+  const [diff, setDiff] = useState<{ hash: string; text: string } | null>(null);
   const [loading, setLoading] = useState(true);
   const [busyId, setBusyId] = useState<string | null>(null);
   const [editingId, setEditingId] = useState<string | null>(null);
   const [draft, setDraft] = useState("");
   const [showSuperseded, setShowSuperseded] = useState(false);
+  const [copied, setCopied] = useState<string | null>(null);
+  const [editingMemory, setEditingMemory] = useState(false);
+  const [memoryDraft, setMemoryDraft] = useState("");
+  const [savingMemory, setSavingMemory] = useState(false);
+  const [factQuery, setFactQuery] = useState("");
+  const [episodeQuery, setEpisodeQuery] = useState("");
+
+  const fail = useCallback(
+    (error: unknown) => onError(error instanceof Error ? error.message : String(error)),
+    [onError],
+  );
 
   const load = useCallback(async () => {
     setLoading(true);
     try {
-      const [factsView, episodesView] = await Promise.all([
+      const [factsView, episodesView, memoryContent, commitsView] = await Promise.all([
         api.botMemoryFacts(botId),
-        api.botMemoryEpisodes(botId, 30),
+        api.botMemoryEpisodes(botId, 50),
+        api.botMemoryContent(botId),
+        api.botMemoryCommits(botId),
       ]);
       setFacts(factsView.facts);
       setPendingCount(factsView.pendingCount);
       setEpisodes(episodesView.episodes);
-      onError(null);
-    } catch (caught) {
-      onError(caught instanceof Error ? caught.message : String(caught));
+      setContent(memoryContent.content);
+      setCommits(commitsView.commits);
+    } catch (error) {
+      fail(error);
     } finally {
       setLoading(false);
     }
-  }, [botId, onError]);
+  }, [botId, fail]);
 
   useEffect(() => {
+    setSection("facts");
+    setEditingId(null);
+    setDiff(null);
     void load();
-  }, [load]);
+  }, [botId, load]);
 
-  function apply(view: { facts: FactView[]; pendingCount: number }): void {
-    setFacts(view.facts);
-    setPendingCount(view.pendingCount);
-  }
+  const active = facts.filter((fact) => fact.status === "active");
+  const superseded = facts.filter((fact) => fact.status === "superseded");
+  const factTerm = factQuery.trim().toLowerCase();
+  const filteredActive = active.filter(
+    (fact) => !factTerm || (fact.key + " " + fact.body).toLowerCase().includes(factTerm),
+  );
+  const persistentFacts = filteredActive.filter((fact) => fact.volatility === "persistent");
+  const evolvingFacts = filteredActive.filter((fact) => fact.volatility === "evolving");
+  const episodeTerm = episodeQuery.trim().toLowerCase();
+  const filteredEpisodes = episodes.filter(
+    (episode) =>
+      !episodeTerm ||
+      (episode.topic + " " + episode.body).toLowerCase().includes(episodeTerm),
+  );
 
-  async function save(factId: string): Promise<void> {
+  async function saveFact(factId: string): Promise<void> {
     const body = draft.trim();
     if (!body || busyId) return;
     setBusyId(factId);
     try {
-      apply(await api.updateBotFact(botId, factId, body));
+      const next = await api.updateBotFact(botId, factId, body);
+      setFacts(next.facts);
+      setPendingCount(next.pendingCount);
       setEditingId(null);
       setDraft("");
-      onError(null);
-    } catch (caught) {
-      onError(caught instanceof Error ? caught.message : String(caught));
+    } catch (error) {
+      fail(error);
     } finally {
       setBusyId(null);
     }
   }
 
-  async function forget(factId: string): Promise<void> {
+  async function forgetFact(factId: string): Promise<void> {
     if (busyId) return;
     if (!window.confirm("遗忘这条记忆？旧版本仍会保留在审计记录里。")) return;
     setBusyId(factId);
     try {
-      apply(await api.forgetBotFact(botId, factId));
-      onError(null);
-    } catch (caught) {
-      onError(caught instanceof Error ? caught.message : String(caught));
+      const next = await api.forgetBotFact(botId, factId);
+      setFacts(next.facts);
+      setPendingCount(next.pendingCount);
+    } catch (error) {
+      fail(error);
     } finally {
       setBusyId(null);
     }
   }
 
-  const active = facts.filter((fact) => fact.status === "active");
-  const superseded = facts.filter((fact) => fact.status === "superseded");
+  async function showDiff(hash: string): Promise<void> {
+    try {
+      const result = await api.botMemoryDiff(botId, hash);
+      setDiff({ hash, text: result.diff });
+    } catch (error) {
+      fail(error);
+    }
+  }
+
+  function startMemoryEdit(): void {
+    setMemoryDraft(content);
+    setEditingMemory(true);
+  }
+
+  async function saveMemory(): Promise<void> {
+    if (savingMemory) return;
+    setSavingMemory(true);
+    try {
+      const next = await api.saveBotMemoryContent(botId, memoryDraft);
+      setContent(next.content);
+      setEditingMemory(false);
+      const commitsView = await api.botMemoryCommits(botId);
+      setCommits(commitsView.commits);
+    } catch (error) {
+      fail(error);
+    } finally {
+      setSavingMemory(false);
+    }
+  }
+
+  async function copy(key: string, text: string): Promise<void> {
+    try {
+      await navigator.clipboard.writeText(text);
+      setCopied(key);
+      window.setTimeout(() => setCopied(null), 1500);
+    } catch {
+      onError("复制失败，请手动选中文本");
+    }
+  }
+
+  const stats = [
+    { label: "生效事实", value: active.length },
+    { label: "待整合", value: pendingCount },
+    { label: "情景事件", value: episodes.length },
+    { label: "记忆提交", value: commits.length },
+  ];
 
   return (
-    <div className="space-y-4">
-      <div className="grid grid-cols-2 gap-2 sm:grid-cols-4">
-        {[
-          { label: "生效事实", value: active.length },
-          { label: "已撤销", value: superseded.length },
-          { label: "待整合", value: pendingCount },
-          { label: "情景事件", value: episodes.length },
-        ].map((item) => (
-          <div key={item.label} className="rounded-xl bg-black/[0.03] px-3 py-2.5">
-            <div className="text-[10px] font-medium uppercase tracking-[0.12em] text-zinc-500">
-              {item.label}
-            </div>
-            <div className="mt-1 text-[18px] font-semibold tabular-nums text-zinc-900">
-              {item.value}
-            </div>
-          </div>
-        ))}
-      </div>
-
-      {pendingCount > 0 ? (
-        <div className="flex items-center gap-2 rounded-xl border border-amber-500/20 bg-amber-500/[0.08] px-3 py-2 text-[12px] text-amber-800">
-          <SparkleIcon size={13} />
-          有 {pendingCount} 条记忆正在后台整合，稍后刷新即可看到。
-        </div>
-      ) : null}
-
-      <section className="rounded-2xl bg-black/[0.04] p-4">
-        <div className="flex flex-wrap items-center justify-between gap-2">
-          <div>
-            <div className="text-[13px] font-medium text-zinc-900">生效事实</div>
-            <div className="mt-0.5 text-[11px] text-zinc-500">
-              助手回答时会注入这些事实；已撤销的不会再用。
-            </div>
-          </div>
-          <button
-            type="button"
-            onClick={() => void load()}
-            disabled={loading}
-            className="h-8 rounded-lg border border-black/10 px-3 text-[12px] text-zinc-700 transition hover:bg-black/[0.04] disabled:opacity-40"
-          >
-            {loading ? "刷新中…" : "刷新"}
-          </button>
-        </div>
-
-        {active.length === 0 ? (
-          <p className="mt-3 rounded-xl bg-black/[0.03] px-4 py-8 text-center text-[12px] text-zinc-500">
-            还没有长期事实。对助手说「记住……」即可写入。
-          </p>
-        ) : (
-          <div className="mt-3 space-y-2">
-            {active.map((fact) => (
-              <div
-                key={fact.id}
-                className="rounded-xl bg-white px-3 py-2.5 ring-1 ring-black/[0.05]"
-              >
-                <div className="flex flex-wrap items-center gap-2">
-                  <code className="rounded-md bg-black/[0.04] px-1.5 py-0.5 font-mono text-[11px] text-zinc-700">
-                    {fact.key}
-                  </code>
-                  <span className="rounded-full bg-black/[0.04] px-1.5 py-px text-[10px] text-zinc-500">
-                    {volatilityLabel(fact.volatility)}
-                  </span>
-                  <span className="text-[10.5px] text-zinc-400">
-                    {formatDate(fact.validFrom ?? fact.observedAt)} 起
-                  </span>
-                  <span className="ml-auto flex items-center gap-1">
-                    {editingId === fact.id ? (
-                      <>
-                        <button
-                          type="button"
-                          onClick={() => void save(fact.id)}
-                          disabled={busyId === fact.id || !draft.trim()}
-                          className="flex h-7 items-center gap-1 rounded-md bg-zinc-900 px-2 text-[11px] text-white transition hover:bg-zinc-700 disabled:opacity-40"
-                        >
-                          <CheckIcon size={11} />
-                          保存
-                        </button>
-                        <button
-                          type="button"
-                          onClick={() => {
-                            setEditingId(null);
-                            setDraft("");
-                          }}
-                          className="flex h-7 items-center gap-1 rounded-md px-2 text-[11px] text-zinc-500 transition hover:bg-black/[0.05]"
-                        >
-                          <XIcon size={11} />
-                          取消
-                        </button>
-                      </>
-                    ) : (
-                      <>
-                        <button
-                          type="button"
-                          onClick={() => {
-                            setEditingId(fact.id);
-                            setDraft(fact.body);
-                          }}
-                          className="h-7 rounded-md px-2 text-[11px] text-zinc-600 transition hover:bg-black/[0.05]"
-                        >
-                          编辑
-                        </button>
-                        <button
-                          type="button"
-                          onClick={() => void forget(fact.id)}
-                          disabled={busyId === fact.id}
-                          aria-label={"遗忘 " + fact.key}
-                          title="遗忘"
-                          className="flex h-7 w-7 items-center justify-center rounded-md text-zinc-400 transition hover:bg-rose-500/10 hover:text-rose-600 disabled:opacity-40"
-                        >
-                          <TrashIcon size={12} />
-                        </button>
-                      </>
-                    )}
-                  </span>
+    <div className="flex min-h-0 flex-1 flex-col overflow-hidden bg-white" data-testid="memory-page">
+      <header className="shrink-0 border-b border-black/[0.06] px-3 pb-3 pt-3 sm:px-6 sm:pt-4">
+        <div className="mx-auto w-full max-w-5xl 2xl:max-w-[1280px]">
+          <div className="flex flex-wrap items-start gap-2">
+            <button
+              type="button"
+              onClick={onClose}
+              className="flex h-8 shrink-0 items-center gap-1 rounded-lg border border-black/10 px-2 text-[12px] text-zinc-600 transition hover:bg-black/[0.04]"
+            >
+              <ChevronDownIcon size={12} className="rotate-90" />
+              对话
+            </button>
+            <span className="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg bg-black/[0.04] text-zinc-600">
+              <SparkleIcon size={15} />
+            </span>
+            <div className="min-w-0 flex-1 basis-full sm:basis-auto">
+              <div className="flex flex-wrap items-center gap-2">
+                <h1 className="text-[18px] font-semibold tracking-tight text-zinc-900">记忆</h1>
+                <span className="rounded-full bg-black/[0.05] px-2 py-0.5 text-[11px] text-zinc-600">
+                  {botName}
+                </span>
+                <div className="flex flex-wrap rounded-lg bg-black/[0.04] p-0.5 text-[11px]">
+                  {SECTIONS.map((item) => (
+                    <button
+                      key={item.key}
+                      type="button"
+                      onClick={() => setSection(item.key)}
+                      className={
+                        "whitespace-nowrap rounded-md px-2 py-1 transition " +
+                        (section === item.key
+                          ? "bg-white text-zinc-900 shadow-sm"
+                          : "text-zinc-500 hover:text-zinc-800")
+                      }
+                    >
+                      {item.label}
+                    </button>
+                  ))}
                 </div>
+              </div>
+              <p className="mt-0.5 text-[11.5px] text-zinc-500">
+                这个 Bot 记得什么：手写笔记、结构化事实与带时间戳的经历 · 与知识库独立
+              </p>
+            </div>
+            <div className="ml-auto flex shrink-0 items-center gap-1.5">
+              <button
+                type="button"
+                onClick={() => void load()}
+                disabled={loading}
+                className="h-8 rounded-lg border border-black/10 px-2.5 text-[12px] text-zinc-700 transition hover:bg-black/[0.04] disabled:opacity-40"
+              >
+                {loading ? "刷新中" : "刷新"}
+              </button>
+            </div>
+          </div>
 
-                {editingId === fact.id ? (
-                  <textarea
-                    value={draft}
-                    onChange={(event) => setDraft(event.target.value)}
-                    rows={2}
-                    maxLength={800}
-                    className="mt-2 w-full resize-none rounded-lg border border-black/10 bg-white px-2.5 py-2 text-[12.5px] leading-5 text-zinc-800 focus:border-black/20 focus:outline-none"
-                  />
-                ) : (
-                  <p className="mt-1.5 text-[12.5px] leading-5 text-zinc-800">{fact.body}</p>
-                )}
-
-                <div className="mt-1 text-[10.5px] text-zinc-400">
-                  来源 {fact.source === "user_explicit" ? "用户明确" : fact.source} · 更新{" "}
-                  {formatDate(fact.updatedAt, true)}
+          <div className="mt-3 grid grid-cols-2 gap-2 sm:grid-cols-4">
+            {stats.map((item) => (
+              <div key={item.label} className="rounded-xl bg-black/[0.03] px-3 py-2">
+                <div className="text-[10px] font-medium uppercase tracking-[0.12em] text-zinc-500">
+                  {item.label}
+                </div>
+                <div className="mt-1 text-[18px] font-semibold tabular-nums text-zinc-900">
+                  {item.value}
                 </div>
               </div>
             ))}
           </div>
-        )}
-      </section>
+        </div>
+      </header>
 
-      {superseded.length > 0 ? (
-        <section className="rounded-2xl bg-black/[0.04] p-4">
-          <button
-            type="button"
-            onClick={() => setShowSuperseded((open) => !open)}
-            className="flex w-full items-center justify-between text-left"
-          >
-            <span className="text-[12px] font-medium text-zinc-700">
-              已撤销 {superseded.length} 条
-            </span>
-            <span className="text-[11px] text-zinc-500">{showSuperseded ? "收起" : "展开"}</span>
-          </button>
-          {showSuperseded ? (
-            <div className="mt-2 space-y-1.5">
-              {superseded.map((fact) => (
-                <div key={fact.id} className="rounded-lg bg-black/[0.03] px-3 py-2">
-                  <div className="flex items-center gap-2">
-                    <code className="font-mono text-[11px] text-zinc-500 line-through">
-                      {fact.key}
-                    </code>
-                    <span className="ml-auto text-[10px] text-zinc-400">
-                      {fact.validTo ? "至 " + formatDate(fact.validTo, true) : ""}
-                    </span>
+      <div className="thin-scroll min-h-0 flex-1 overflow-y-auto">
+        <div className="mx-auto flex w-full max-w-5xl 2xl:max-w-[1280px] flex-col gap-3 px-3 py-3 sm:px-6 sm:py-4">
+          <section className="shrink-0 rounded-2xl border border-black/[0.06] bg-black/[0.02] px-3 py-2">
+            <div className="flex items-center gap-2">
+              <SparkleIcon size={13} className="shrink-0 text-zinc-500" />
+              <span className="text-[12px] font-medium text-zinc-700">记忆怎么工作</span>
+              <span className="min-w-0 flex-1 truncate text-[11px] text-zinc-500">
+                MEMORY.md 给人读，facts 注入上下文，episodes 回答“什么时候”，session-state 只管当前事务
+              </span>
+            </div>
+            <div className="mt-2 grid gap-2 border-t border-black/[0.05] pt-2 sm:grid-cols-2 xl:grid-cols-4">
+              {[
+                { n: "01", title: "MEMORY.md", body: "手写笔记与结论；自动事实块由系统维护，不在手写视图里显示。" },
+                { n: "02", title: "长期事实 facts", body: "按键保存的偏好与约定，直接进入 system prompt，可修改或遗忘。" },
+                { n: "03", title: "情景 episodes", body: "带时间戳的经历，用于回答“什么时候”“先后顺序”。" },
+                { n: "04", title: "会话状态", body: "当前事务与下一步，随会话结束；不会混进长期记忆。" },
+              ].map((step) => (
+                <div key={step.n} className="flex gap-2">
+                  <span className="mt-0.5 font-mono text-[10px] text-zinc-400">{step.n}</span>
+                  <div className="min-w-0">
+                    <div className="text-[11.5px] font-medium text-zinc-800">{step.title}</div>
+                    <div className="mt-0.5 text-[10.5px] leading-4 text-zinc-500">{step.body}</div>
                   </div>
-                  <p className="mt-0.5 text-[12px] text-zinc-500 line-through">{fact.body}</p>
                 </div>
               ))}
             </div>
-          ) : null}
-        </section>
-      ) : null}
+          </section>
 
-      <section className="rounded-2xl bg-black/[0.04] p-4">
-        <div className="text-[13px] font-medium text-zinc-900">情景时间线</div>
-        <div className="mt-0.5 text-[11px] text-zinc-500">
-          最近 30 条带时间戳的经历，供助手回答「什么时候」「先后顺序」。
-        </div>
-        {episodes.length === 0 ? (
-          <p className="mt-3 rounded-xl bg-black/[0.03] px-4 py-8 text-center text-[12px] text-zinc-500">
-            还没有情景记录。
-          </p>
-        ) : (
-          <ol className="mt-3 space-y-2">
-            {episodes.map((episode) => (
-              <li key={episode.id} className="flex gap-2.5">
-                <span className="mt-1.5 h-1.5 w-1.5 shrink-0 rounded-full bg-zinc-300" />
-                <div className="min-w-0 flex-1">
-                  <div className="flex flex-wrap items-center gap-2 text-[10.5px] text-zinc-400">
-                    <span>{formatDate(episode.occurredAt, true)}</span>
-                    {episode.topic ? (
-                      <span className="rounded-full bg-black/[0.04] px-1.5 py-px text-zinc-500">
-                        {episode.topic}
-                      </span>
-                    ) : null}
+          {section === "facts" ? (
+            <>
+              <section className="rounded-2xl bg-black/[0.04] p-3 sm:p-4">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div className="min-w-0">
+                    <div className="text-[13px] font-medium text-zinc-900">生效事实</div>
+                    <div className="mt-0.5 text-[11px] text-zinc-500">
+                      助手回答时会注入这些事实；已遗忘的不会再用。
+                    </div>
                   </div>
-                  <p className="mt-0.5 truncate text-[12.5px] text-zinc-700">{episode.body}</p>
                 </div>
-              </li>
-            ))}
-          </ol>
-        )}
-      </section>
+                {active.length === 0 ? (
+                  <p className="mt-3 rounded-xl bg-black/[0.03] px-4 py-8 text-center text-[12px] text-zinc-500">
+                    还没有长期事实。对助手说「记住……」即可写入。
+                  </p>
+                ) : (
+                  <>
+                    <div className="mt-3 flex items-center gap-2">
+                      <input
+                        value={factQuery}
+                        onChange={(event) => setFactQuery(event.target.value)}
+                        placeholder="搜索事实 key 或内容…"
+                        aria-label="搜索长期事实"
+                        className="h-8 min-w-0 flex-1 rounded-lg border border-black/[0.08] bg-white px-2.5 text-[12px] focus:outline-none"
+                      />
+                      <span className="shrink-0 text-[10.5px] text-zinc-400">
+                        {filteredActive.length}/{active.length}
+                      </span>
+                    </div>
+                    {filteredActive.length === 0 ? (
+                      <p className="mt-3 rounded-xl bg-black/[0.03] px-4 py-6 text-center text-[12px] text-zinc-500">
+                        没有匹配的事实
+                      </p>
+                    ) : null}
+                    <div className="mt-3 grid gap-2 lg:grid-cols-2">
+                    {filteredActive.map((fact) => (
+                      <div
+                        key={fact.id}
+                        className="rounded-xl bg-white px-3 py-2.5 ring-1 ring-black/[0.05]"
+                      >
+                        <div className="flex flex-wrap items-center gap-2">
+                          <code className="rounded-md bg-black/[0.04] px-1.5 py-0.5 font-mono text-[11px] text-zinc-700">
+                            {fact.key}
+                          </code>
+                          <span className="rounded-full bg-black/[0.04] px-1.5 py-px text-[10px] text-zinc-500">
+                            {volatilityLabel(fact.volatility)}
+                          </span>
+                          <span className="text-[10.5px] text-zinc-400">
+                            {formatDate(fact.validFrom ?? fact.observedAt)} 起
+                          </span>
+                          <span className="ml-auto flex items-center gap-1">
+                            {editingId === fact.id ? (
+                              <>
+                                <button
+                                  type="button"
+                                  onClick={() => void saveFact(fact.id)}
+                                  disabled={busyId === fact.id || !draft.trim()}
+                                  className="flex h-7 items-center gap-1 rounded-md bg-zinc-900 px-2 text-[11px] text-white transition hover:bg-zinc-700 disabled:opacity-40"
+                                >
+                                  <CheckIcon size={11} />
+                                  保存
+                                </button>
+                                <button
+                                  type="button"
+                                  onClick={() => {
+                                    setEditingId(null);
+                                    setDraft("");
+                                  }}
+                                  className="flex h-7 items-center gap-1 rounded-md px-2 text-[11px] text-zinc-500 transition hover:bg-black/[0.05]"
+                                >
+                                  <XIcon size={11} />
+                                  取消
+                                </button>
+                              </>
+                            ) : (
+                              <>
+                                <button
+                                  type="button"
+                                  onClick={() => {
+                                    setEditingId(fact.id);
+                                    setDraft(fact.body);
+                                  }}
+                                  className="h-7 rounded-md px-2 text-[11px] text-zinc-600 transition hover:bg-black/[0.05]"
+                                >
+                                  编辑
+                                </button>
+                                <button
+                                  type="button"
+                                  onClick={() => void forgetFact(fact.id)}
+                                  disabled={busyId === fact.id}
+                                  aria-label={"遗忘 " + fact.key}
+                                  title="遗忘"
+                                  className="flex h-7 w-7 items-center justify-center rounded-md text-zinc-400 transition hover:bg-rose-500/10 hover:text-rose-600 disabled:opacity-40"
+                                >
+                                  <TrashIcon size={12} />
+                                </button>
+                              </>
+                            )}
+                          </span>
+                        </div>
+                        {editingId === fact.id ? (
+                          <textarea
+                            value={draft}
+                            onChange={(event) => setDraft(event.target.value)}
+                            rows={2}
+                            maxLength={800}
+                            className="mt-2 w-full resize-none rounded-lg border border-black/10 bg-white px-2.5 py-2 text-[12.5px] leading-5 text-zinc-800 focus:border-black/20 focus:outline-none"
+                          />
+                        ) : (
+                          <p className="mt-1.5 text-[12.5px] leading-5 text-zinc-800">{fact.body}</p>
+                        )}
+                        <div className="mt-1 text-[10.5px] text-zinc-400">
+                          来源 {fact.source === "user_explicit" ? "用户明确" : fact.source} · 更新{" "}
+                          {formatDate(fact.updatedAt, true)}
+                        </div>
+                      </div>
+                    ))}
+                    </div>
+                  </>
+                )}
+              </section>
+
+              {superseded.length > 0 ? (
+                <section className="rounded-2xl bg-black/[0.04] p-4">
+                  <button
+                    type="button"
+                    onClick={() => setShowSuperseded((open) => !open)}
+                    className="flex w-full items-center justify-between text-left"
+                  >
+                    <span className="text-[12px] font-medium text-zinc-700">
+                      已遗忘 / 已撤销 {superseded.length} 条
+                    </span>
+                    <span className="text-[11px] text-zinc-500">{showSuperseded ? "收起" : "展开"}</span>
+                  </button>
+                  {showSuperseded ? (
+                    <div className="mt-2 space-y-1.5">
+                      {superseded.map((fact) => (
+                        <div key={fact.id} className="rounded-lg bg-black/[0.03] px-3 py-2">
+                          <div className="flex items-center gap-2">
+                            <code className="font-mono text-[11px] text-zinc-500 line-through">
+                              {fact.key}
+                            </code>
+                            <span className="ml-auto text-[10px] text-zinc-400">
+                              {fact.validTo ? "至 " + formatDate(fact.validTo, true) : ""}
+                            </span>
+                          </div>
+                          <p className="mt-0.5 text-[12px] text-zinc-500 line-through">{fact.body}</p>
+                        </div>
+                      ))}
+                    </div>
+                  ) : null}
+                </section>
+              ) : null}
+            </>
+          ) : null}
+
+          {section === "episodes" ? (
+            <section className="rounded-2xl bg-black/[0.04] p-3 sm:p-4">
+              <div className="text-[13px] font-medium text-zinc-900">情景时间线</div>
+              <div className="mt-0.5 text-[11px] text-zinc-500">
+                最近 {episodes.length} 条带时间戳的经历，供助手回答「什么时候」「先后顺序」。
+              </div>
+              {episodes.length === 0 ? (
+                <p className="mt-3 rounded-xl bg-black/[0.03] px-4 py-8 text-center text-[12px] text-zinc-500">
+                  还没有情景记录。
+                </p>
+              ) : (
+                <>
+                <div className="mt-3 flex items-center gap-2">
+                  <input
+                    value={episodeQuery}
+                    onChange={(event) => setEpisodeQuery(event.target.value)}
+                    placeholder="搜索情景内容或主题…"
+                    aria-label="搜索情景时间线"
+                    className="h-8 min-w-0 flex-1 rounded-lg border border-black/[0.08] bg-white px-2.5 text-[12px] focus:outline-none"
+                  />
+                  <span className="shrink-0 text-[10.5px] text-zinc-400">
+                    {filteredEpisodes.length}/{episodes.length}
+                  </span>
+                </div>
+                {filteredEpisodes.length === 0 ? (
+                  <p className="mt-3 rounded-xl bg-black/[0.03] px-4 py-6 text-center text-[12px] text-zinc-500">
+                    没有匹配的情景
+                  </p>
+                ) : null}
+                <ol className="mt-3 space-y-2">
+                  {filteredEpisodes.map((episode) => (
+                    <li key={episode.id} className="flex gap-2.5">
+                      <span className="mt-1.5 h-1.5 w-1.5 shrink-0 rounded-full bg-zinc-300" />
+                      <div className="min-w-0 flex-1">
+                        <div className="flex flex-wrap items-center gap-2 text-[10.5px] text-zinc-400">
+                          <span>{formatDate(episode.occurredAt, true)}</span>
+                          {episode.topic ? (
+                            <span className="rounded-full bg-black/[0.04] px-1.5 py-px text-zinc-500">
+                              {episode.topic}
+                            </span>
+                          ) : null}
+                          {episode.evidenceIds.length > 0 ? (
+                            <span>{episode.evidenceIds.length} 条证据</span>
+                          ) : null}
+                        </div>
+                        <p className="mt-0.5 text-[12.5px] leading-5 text-zinc-700">{episode.body}</p>
+                      </div>
+                    </li>
+                  ))}
+                </ol>
+                </>
+              )}
+            </section>
+          ) : null}
+
+          {section === "memory" ? (
+            <section className="rounded-2xl border border-black/[0.07] bg-white">
+              <div className="flex flex-wrap items-center gap-2 border-b border-black/[0.06] px-4 py-3">
+                <div className="min-w-0 flex-1">
+                  <div className="text-[13px] font-medium text-zinc-900">MEMORY.md</div>
+                  <div className="mt-0.5 text-[11px] leading-5 text-zinc-500">
+                    手写记忆与结论；自动事实投影块由系统维护，这里只显示手写部分。事实请在「长期事实」里编辑或遗忘。
+                  </div>
+                </div>
+                <span className="rounded-full bg-black/[0.04] px-2 py-1 font-mono text-[11px] text-zinc-600">
+                  {editingMemory ? memoryDraft.length : content.length} 字
+                </span>
+                {editingMemory ? (
+                  <>
+                    <button
+                      type="button"
+                      onClick={() => setEditingMemory(false)}
+                      className="flex h-8 items-center gap-1 rounded-lg border border-black/10 px-2.5 text-[11px] text-zinc-700 transition hover:bg-black/[0.04]"
+                    >
+                      <XIcon size={11} />
+                      取消
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => void saveMemory()}
+                      disabled={savingMemory}
+                      className="flex h-8 items-center gap-1 rounded-lg bg-zinc-900 px-2.5 text-[11px] font-medium text-white transition hover:bg-zinc-700 disabled:opacity-40"
+                    >
+                      <CheckIcon size={11} />
+                      {savingMemory ? "保存中…" : "保存"}
+                    </button>
+                  </>
+                ) : (
+                  <>
+                    <button
+                      type="button"
+                      onClick={() => void copy("memory", content)}
+                      className="flex h-8 items-center gap-1 rounded-lg border border-black/10 px-2.5 text-[11px] text-zinc-700 transition hover:bg-black/[0.04]"
+                    >
+                      <CopyIcon size={11} />
+                      {copied === "memory" ? "已复制" : "复制"}
+                    </button>
+                    <button
+                      type="button"
+                      onClick={startMemoryEdit}
+                      className="h-8 rounded-lg border border-black/10 px-2.5 text-[11px] text-zinc-700 transition hover:bg-black/[0.04]"
+                    >
+                      编辑
+                    </button>
+                  </>
+                )}
+              </div>
+              {editingMemory ? (
+                <div className="p-3 sm:p-4">
+                  <textarea
+                    value={memoryDraft}
+                    onChange={(event) => setMemoryDraft(event.target.value)}
+                    aria-label="MEMORY.md 正文"
+                    placeholder={"# 核心记忆\n\n## 手写笔记\n\n- …"}
+                    className="thin-scroll min-h-[260px] w-full resize-y rounded-lg border border-black/[0.1] bg-[#fcfcfc] px-3 py-2.5 font-mono text-[12px] leading-5 text-zinc-800 focus:border-black/20 focus:outline-none"
+                  />
+                  <p className="mt-1.5 text-[10.5px] leading-4 text-zinc-400">
+                    自动事实投影块由系统维护：这里看不到它，保存时也不会覆盖它。事实本身请到「长期事实」里改。
+                  </p>
+                </div>
+              ) : (
+                <>
+                  <pre className="thin-scroll max-h-[46dvh] min-h-[220px] overflow-auto whitespace-pre-wrap break-words px-4 py-3 font-mono text-[11.5px] leading-5 text-zinc-700">
+                    {content || "# 核心记忆\n\n（空）"}
+                  </pre>
+                  <div className="border-t border-black/[0.06] px-4 py-3">
+                    <div className="mb-1 text-[11px] text-zinc-500">渲染预览</div>
+                    <div className="markdown markdown-doc rounded-lg bg-[#fcfcfc] px-3 py-2">
+                      <ReactMarkdown remarkPlugins={[remarkGfm]}>{content || "_空_"}</ReactMarkdown>
+                    </div>
+                  </div>
+                </>
+              )}
+            </section>
+          ) : null}
+
+          {section === "commits" ? (
+            <section className="rounded-2xl bg-black/[0.04] p-3 sm:p-4">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div className="min-w-0">
+                  <div className="text-[13px] font-medium text-zinc-900">MEMORY.md 提交历史</div>
+                  <div className="mt-0.5 text-[11px] text-zinc-500">
+                    手写记忆与自动投影的变更记录 · 共 {commits.length} 次
+                  </div>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => void load()}
+                  className="h-8 rounded-lg border border-black/10 px-3 text-[12px] text-zinc-700 transition hover:bg-black/[0.04]"
+                >
+                  刷新
+                </button>
+              </div>
+
+              {loading ? (
+                <p className="mt-3 rounded-xl bg-black/[0.03] py-10 text-center text-[12px] text-zinc-500">
+                  正在加载提交记录…
+                </p>
+              ) : commits.length === 0 ? (
+                <div className="mt-3 rounded-xl bg-black/[0.03] px-4 py-10 text-center">
+                  <p className="text-[13px] text-zinc-700">还没有记忆提交</p>
+                  <p className="mt-1 text-[11px] leading-5 text-zinc-500">
+                    Bot 在对话中更新 MEMORY.md 后，每个 Turn 会自动留下一条记录。
+                  </p>
+                </div>
+              ) : (
+                <div className="mt-3 grid gap-3 lg:grid-cols-[280px_minmax(0,1fr)]">
+                  <div className="thin-scroll max-h-[440px] space-y-0.5 overflow-y-auto rounded-xl bg-white p-1.5">
+                    {commits.map((commit, index) => {
+                      const selected = diff?.hash === commit.hash;
+                      return (
+                        <button
+                          key={commit.hash}
+                          type="button"
+                          onClick={() => {
+                            if (selected) {
+                              setDiff(null);
+                              return;
+                            }
+                            void showDiff(commit.hash);
+                          }}
+                          className={
+                            "relative flex w-full items-start gap-2 rounded-lg px-2.5 py-2 text-left transition " +
+                            (selected
+                              ? "bg-black/[0.06] ring-1 ring-black/[0.06]"
+                              : "hover:bg-black/[0.04]")
+                          }
+                        >
+                          <span
+                            className={
+                              "mt-1.5 h-1.5 w-1.5 shrink-0 rounded-full " +
+                              (selected ? "bg-zinc-900" : "bg-black/25")
+                            }
+                          />
+                          <span className="min-w-0 flex-1">
+                            <span className="flex items-center gap-1.5">
+                              <span className="min-w-0 flex-1 truncate text-[12.5px] text-zinc-900">
+                                {commit.subject}
+                              </span>
+                              {index === 0 ? (
+                                <span className="shrink-0 rounded-full bg-black/[0.05] px-1.5 py-px text-[9px] text-zinc-500">
+                                  最新
+                                </span>
+                              ) : null}
+                            </span>
+                            <span className="mt-0.5 flex items-center gap-1.5 font-mono text-[10.5px] text-zinc-500">
+                              <span>{commit.hash.slice(0, 7)}</span>
+                              <span>·</span>
+                              <span>{new Date(commit.date).toLocaleString()}</span>
+                            </span>
+                          </span>
+                        </button>
+                      );
+                    })}
+                  </div>
+
+                  <section className="flex min-h-[240px] flex-col overflow-hidden rounded-xl bg-white">
+                    {diff ? (
+                      <>
+                        <div className="flex shrink-0 items-center gap-2 border-b border-black/[0.06] px-3 py-2">
+                          <span className="font-mono text-[11px] text-zinc-600">
+                            {diff.hash.slice(0, 7)}
+                          </span>
+                          <span className="text-[11px] text-zinc-500">
+                            {(() => {
+                              const commit = commits.find((entry) => entry.hash === diff.hash);
+                              return commit ? new Date(commit.date).toLocaleString() : "";
+                            })()}
+                          </span>
+                          <button
+                            type="button"
+                            onClick={() => void copy("diff", diff.text)}
+                            className="ml-auto flex h-7 items-center gap-1 rounded-lg border border-black/10 px-2 text-[10.5px] text-zinc-600 transition hover:bg-black/[0.04]"
+                          >
+                            <CopyIcon size={10} />
+                            {copied === "diff" ? "已复制" : "复制"}
+                          </button>
+                        </div>
+                        <pre className="thin-scroll max-h-[400px] flex-1 overflow-auto whitespace-pre-wrap break-words px-3 py-2.5 font-mono text-[11px] leading-5 text-zinc-600">
+                          {diff.text}
+                        </pre>
+                      </>
+                    ) : (
+                      <div className="flex flex-1 items-center justify-center px-4 text-center text-[12px] text-zinc-500">
+                        选择左侧一次提交，查看当次记忆变化
+                      </div>
+                    )}
+                  </section>
+                </div>
+              )}
+            </section>
+          ) : null}
+        </div>
+      </div>
     </div>
   );
 }

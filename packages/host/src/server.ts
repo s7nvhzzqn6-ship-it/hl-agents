@@ -137,6 +137,10 @@ export async function startWebServer(options: WebServerOptions): Promise<Running
       remote: remoteInfo,
     });
   });
+  // 浏览器会复用 keep-alive 连接；把服务端超时设得比客户端更长，避免
+  // 连接恰好被服务端回收时请求直接失败（表现就是 Failed to fetch）。
+  server.keepAliveTimeout = 72_000;
+  server.headersTimeout = 75_000;
 
   const port = options.port ?? DEFAULT_PORT;
   await new Promise<void>((resolve, reject) => {
@@ -457,6 +461,7 @@ async function routeApi(
             defaultMaxToolCalls: body.defaultMaxToolCalls,
             defaultWorkspace: body.defaultWorkspace,
             hostName: body.hostName,
+            uiFontSize: body.uiFontSize,
           }),
       );
       return;
@@ -570,6 +575,59 @@ async function routeApi(
         });
         return;
       }
+      if (segments[4] === "maintenance") {
+        if (segments.length === 5 && method === "GET") {
+          sendJson(res, 200, { suggestions: await ctx.manager.knowledgeMaintenance(botId) });
+          return;
+        }
+        if (segments.length === 7 && segments[6] === "apply" && method === "POST") {
+          const body = await readJson(req);
+          const action = body.action === "delete" || body.action === "archive" ? body.action : "merge";
+          sendJson(res, 200, {
+            result: await ctx.manager.knowledgeApplySuggestion(
+              botId,
+              decodeURIComponent(segments[5]),
+              action,
+            ),
+          });
+          return;
+        }
+        throw new HttpError(404, "NOT_FOUND", "not found");
+      }
+      if (segments[4] === "folders") {
+        if (segments.length === 5 && method === "POST") {
+          const body = await readJson(req);
+          sendJson(res, 201, {
+            folder: await ctx.manager.knowledgeCreateFolder(
+              botId,
+              typeof body.id === "string" ? body.id : "",
+            ),
+          });
+          return;
+        }
+        if (segments.length === 6 && method === "PATCH") {
+          const body = await readJson(req);
+          sendJson(res, 200, {
+            folder: await ctx.manager.knowledgeMoveFolder(
+              botId,
+              decodeURIComponent(segments[5]),
+              typeof body.parent === "string" ? body.parent : "",
+              typeof body.name === "string" ? body.name : undefined,
+            ),
+          });
+          return;
+        }
+        if (segments.length === 6 && method === "DELETE") {
+          sendJson(res, 200, {
+            deleted: await ctx.manager.knowledgeDeleteFolder(
+              botId,
+              decodeURIComponent(segments[5]),
+            ),
+          });
+          return;
+        }
+        throw new HttpError(404, "NOT_FOUND", "not found");
+      }
       if (segments[4] === "docs") {
         if (segments.length === 5 && method === "POST") {
           const body = await readJson(req);
@@ -588,10 +646,36 @@ async function routeApi(
             return;
           }
           if (method === "DELETE") {
+            if (url.searchParams.get("hard") === "1") {
+              sendJson(res, 200, { deleted: await ctx.manager.knowledgeDelete(botId, id) });
+              return;
+            }
             sendJson(res, 200, { archived: await ctx.manager.knowledgeArchive(botId, id) });
             return;
           }
           throw new HttpError(405, "METHOD_NOT_ALLOWED", "method not allowed");
+        }
+        if (segments.length === 7 && segments[6] === "rename" && method === "PATCH") {
+          const body = await readJson(req);
+          sendJson(res, 200, {
+            doc: await ctx.manager.knowledgeRenameDoc(
+              botId,
+              decodeURIComponent(segments[5]),
+              typeof body.title === "string" ? body.title : "",
+            ),
+          });
+          return;
+        }
+        if (segments.length === 7 && segments[6] === "folder" && method === "PATCH") {
+          const body = await readJson(req);
+          sendJson(res, 200, {
+            doc: await ctx.manager.knowledgeMoveDoc(
+              botId,
+              decodeURIComponent(segments[5]),
+              typeof body.folder === "string" ? body.folder : "",
+            ),
+          });
+          return;
         }
         if (segments.length === 7 && segments[6] === "restore" && method === "POST") {
           sendJson(res, 200, {
@@ -610,6 +694,23 @@ async function routeApi(
       // /api/bots/:id/memory/episodes         → 情景时间线
       // /api/bots/:id/memory                  → MEMORY.md 提交列表
       // /api/bots/:id/memory/commits/:hash    → 单次 diff
+      if (segments[4] === "content" && segments.length === 5) {
+        if (method === "GET") {
+          sendJson(res, 200, { content: await ctx.manager.memoryContent(botId) });
+          return;
+        }
+        if (method === "PUT") {
+          const body = await readJson(req);
+          sendJson(res, 200, {
+            content: await ctx.manager.writeMemoryContent(
+              botId,
+              typeof body.content === "string" ? body.content : "",
+            ),
+          });
+          return;
+        }
+        throw new HttpError(405, "METHOD_NOT_ALLOWED", "method not allowed");
+      }
       if (segments[4] === "facts") {
         if (segments.length === 5 && method === "GET") {
           sendJson(res, 200, await ctx.manager.memoryFacts(botId));
@@ -727,10 +828,11 @@ async function subscribeSse(
 ): Promise<void> {
   const afterRaw = url.searchParams.get("after");
   const after = afterRaw === null ? undefined : Number(afterRaw);
-  const pending: ServerEvent[] = [];
+  const includeHost = url.searchParams.get("host") === "1";
+  const pending: Array<ServerEvent | HostEvent> = [];
   let ready = false;
 
-  const write = (event: ServerEvent): void => {
+  const write = (event: ServerEvent | HostEvent): void => {
     if (!ready) {
       pending.push(event);
       return;
@@ -743,6 +845,7 @@ async function subscribeSse(
 
   // 先确认 session 存在再写 SSE 头，避免 404 时已经发出 200
   const unsubscribe = await manager.subscribe(botId, after, write);
+  const unsubscribeHost = includeHost ? manager.subscribeHostEvents(write) : null;
   res.writeHead(200, {
     "Content-Type": "text/event-stream; charset=utf-8",
     "Cache-Control": "no-cache, no-transform",
@@ -763,6 +866,7 @@ async function subscribeSse(
   const cleanup = (): void => {
     clearInterval(heartbeat);
     unsubscribe();
+    unsubscribeHost?.();
   };
   req.on("close", cleanup);
   res.on("close", cleanup);

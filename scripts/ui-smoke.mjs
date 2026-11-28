@@ -87,14 +87,17 @@ try {
 
   // —— 长期记忆：从主界面入口打开，确认事实与时间线面板可用 ——
   await page.locator('button[title="长期记忆"]').click();
-  await page.getByText("生效事实").first().waitFor({ timeout: 10_000 });
+  await page.locator('[data-testid="memory-page"]').waitFor({ timeout: 10_000 });
   const memory = {
     stats: await page.getByText("待整合").first().isVisible(),
-    timeline: await page.getByText("情景时间线").first().isVisible(),
+    timeline: await page.getByRole("button", { name: "情景时间线" }).isVisible(),
     hint: await page.getByText("还没有长期事实").first().isVisible().catch(() => false),
+    content: false,
   };
+  await page.getByRole("button", { name: "MEMORY.md", exact: true }).click();
+  memory.content = await page.getByText("渲染预览").isVisible();
   await page.screenshot({ path: "/tmp/hl-web-memory.png" });
-  await page.getByRole("button", { name: "关闭", exact: true }).click();
+  await page.getByRole("button", { name: "对话", exact: true }).click();
   await page.locator("textarea").waitFor({ timeout: 10_000 });
 
   // —— 附件上传：真实点击回形针，确认文件选择器、上传与图片预览 ——
@@ -221,17 +224,42 @@ try {
   await aside.getByRole("button", { name: /其他 BOT/ }).click();
   await page.waitForTimeout(150);
 
-  // —— Bot 配置 → 知识库：入口、文档树与导出 ——
-  await page.locator('button[aria-label^="配置 "]').first().click({ force: true });
-  await page.getByRole("dialog", { name: "Bot 配置" }).waitFor({ timeout: 10_000 });
-  await page.getByRole("button", { name: "知识库", exact: true }).click();
-  await page.locator('[data-testid="knowledge-panel"]').waitFor({ timeout: 10_000 });
+  // —— 知识库独立页面：入口、说明、导出、新建与注入索引 ——
+  await page.locator('button[aria-label="知识库"]').click();
+  await page.locator('[data-testid="knowledge-page"]').waitFor({ timeout: 10_000 });
   const knowledge = {
-    panel: true,
+    panel: await page.locator('[data-testid="knowledge-page"]').isVisible(),
+    guide: await page.getByText("Bot 怎么用知识库").isVisible(),
     exportLinks: await page.locator('a[href*="/knowledge/export"]').count(),
-    editor: await page.locator('textarea[aria-label="知识库正文"]').count(),
+    editor: 0,
+    index: false,
+    maintenance: false,
+    folder: false,
   };
-  await page.getByRole("button", { name: "关闭", exact: true }).click();
+  await page.getByRole("button", { name: "新建", exact: true }).click();
+  knowledge.editor = await page.locator('textarea[aria-label="知识库正文"]').count();
+  await page.getByRole("button", { name: "注入索引" }).click();
+  knowledge.index = await page.getByText("每轮实际注入的 INDEX.md").isVisible();
+  await page.getByRole("button", { name: "整理建议" }).click();
+  knowledge.maintenance = await page.getByText("暂无整理建议").isVisible();
+  await page.getByRole("button", { name: "知识文档" }).click();
+  await page.locator('button[aria-label="新建子目录"]').first().click();
+  await page.getByLabel("新目录名").fill("smoke-dir");
+  await page.getByRole("button", { name: "建", exact: true }).click();
+  await page.getByText(/smoke-dir/).first().waitFor({ timeout: 10_000 });
+  knowledge.folder = true;
+  await page.getByRole("button", { name: "对话", exact: true }).click();
+
+  // —— Bot 配置弹窗只保留基本 / 工具 / 人格 ——
+  await page.locator('button[aria-label^="配置 "]').first().click({ force: true });
+  const settingsDialog = page.getByRole("dialog", { name: "Bot 配置" });
+  await settingsDialog.waitFor({ timeout: 10_000 });
+  const settingsText = await settingsDialog.innerText();
+  knowledge.settingsTabs =
+    !settingsText.includes("长期记忆") &&
+    !settingsText.includes("知识库") &&
+    settingsText.includes("人格");
+  await settingsDialog.getByRole("button", { name: "关闭", exact: true }).click();
 
   await page.setViewportSize({ width: 390, height: 844 });
   await page.reload({ waitUntil: "domcontentloaded" });
@@ -254,11 +282,11 @@ try {
   console.log("ui-errors", JSON.stringify(errors));
   const panelOk = panel.hasTarget && panel.excludesIdle && panel.bidirectional && panel.detailOpened && panel.showsSender && panel.showsReply;
   const uploadOk = upload.chip && upload.preview;
-  const memoryOk = memory.stats && memory.timeline;
+  const memoryOk = memory.stats && memory.timeline && memory.content;
   const historyOk = history.up === "hi" && history.down === "";
   const grokOk = grok.count > 0 && grok.svg && grok.phased;
   const effortOk = effort.count === 1 && effort.value !== null;
-  const knowledgeOk = knowledge.panel && knowledge.exportLinks >= 3 && knowledge.editor === 1;
+  const knowledgeOk = knowledge.panel && knowledge.guide && knowledge.exportLinks >= 3 && knowledge.editor === 1 && knowledge.index && knowledge.maintenance && knowledge.folder && knowledge.settingsTabs;
   const sidebarOk = sidebar.group && sidebar.filtered && sidebar.groupCollapsed && sidebar.otherCollapsed;
   if (errors.length > 0 || safety.xss !== 0 || safety.imgs !== 0 || safety.badLinks !== 0 || mobile.overflowX || !panelOk || !uploadOk || !memoryOk || !historyOk || !grokOk || !effortOk || !knowledgeOk || !sidebarOk) {
     process.exitCode = 1;

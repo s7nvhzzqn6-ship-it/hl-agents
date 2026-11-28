@@ -2,7 +2,7 @@ import { randomUUID } from "node:crypto";
 import { mkdir, readFile, rename, stat, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
-import type { ReasoningEffortSetting } from "@hl/protocol";
+import type { ReasoningEffortSetting, UiFontSize } from "@hl/protocol";
 
 /** 模型条目：一个可调用的模型（支持多供应商） */
 export interface ModelEntry {
@@ -27,6 +27,7 @@ export interface GlobalSettings {
   defaultMaxToolCalls: number;
   defaultWorkspace: string;
   hostName: string;
+  uiFontSize: UiFontSize;
 }
 
 /** 每 Bot 配置（右键 Bot 卡片）：名字、工作目录、选用模型、运行限制 */
@@ -86,6 +87,10 @@ const REASONING_EFFORTS: ReasoningEffortSetting[] = [
   "medium",
   "high",
 ];
+
+export function normalizeFontSize(value: unknown): UiFontSize {
+  return value === "sm" || value === "lg" ? value : "md";
+}
 
 export function isReasoningEffortSetting(value: unknown): value is ReasoningEffortSetting {
   return typeof value === "string" && REASONING_EFFORTS.includes(value as ReasoningEffortSetting);
@@ -185,6 +190,7 @@ export class SettingsStore {
       defaultMaxToolCalls: fallback.maxToolCalls,
       defaultWorkspace: fallback.workspace,
       hostName: "hl",
+      uiFontSize: "md",
     };
     try {
       const raw = JSON.parse(await readFile(this.file, "utf8")) as Record<string, unknown>;
@@ -212,6 +218,7 @@ export class SettingsStore {
         defaultMaxToolCalls,
         defaultWorkspace,
         hostName: normalizeName(raw.hostName, "hl"),
+        uiFontSize: normalizeFontSize(raw.uiFontSize),
       };
     } catch {
       return base;

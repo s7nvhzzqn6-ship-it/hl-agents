@@ -199,6 +199,22 @@ details summary::-webkit-details-marker {
   line-height: 27px;
 }
 
+/* 知识库文档阅读视图：比对话正文更紧凑 */
+.markdown.markdown-doc {
+  font-size: 14px;
+  line-height: 23px;
+}
+
+/* 知识库笔记阅读区：接近写作软件的舒适度 */
+.markdown.markdown-note {
+  font-size: 15px;
+  line-height: 26px;
+}
+
+.markdown.markdown-note > *:first-child {
+  margin-top: 0;
+}
+
 .markdown p {
   margin: 0.55rem 0;
 }
@@ -484,4 +500,59 @@ html {
     overscroll-behavior: contain;
     -webkit-overflow-scrolling: touch;
   }
+}
+
+/* 全局界面字号：由设置里的 标准 / 较大 / 特大 控制 */
+:root {
+  --ui-font-scale: 1;
+}
+
+:root[data-ui-font="md"] {
+  --ui-font-scale: 1.08;
+}
+
+:root[data-ui-font="lg"] {
+  --ui-font-scale: 1.16;
+}
+
+.text-\[9px\] { font-size: calc(9px * var(--ui-font-scale)); }
+.text-\[10px\] { font-size: calc(10px * var(--ui-font-scale)); }
+.text-\[10\.5px\] { font-size: calc(10.5px * var(--ui-font-scale)); }
+.text-\[11px\] { font-size: calc(11px * var(--ui-font-scale)); }
+.text-\[11\.5px\] { font-size: calc(11.5px * var(--ui-font-scale)); }
+.text-\[12px\] { font-size: calc(12px * var(--ui-font-scale)); }
+.text-\[12\.5px\] { font-size: calc(12.5px * var(--ui-font-scale)); }
+.text-\[13px\] { font-size: calc(13px * var(--ui-font-scale)); }
+.text-\[14px\] { font-size: calc(14px * var(--ui-font-scale)); }
+.text-\[15px\] { font-size: calc(15px * var(--ui-font-scale)); }
+.text-\[16px\] { font-size: calc(16px * var(--ui-font-scale)); }
+.text-\[18px\] { font-size: calc(18px * var(--ui-font-scale)); }
+.text-\[20px\] { font-size: calc(20px * var(--ui-font-scale)); }
+.text-\[24px\] { font-size: calc(24px * var(--ui-font-scale)); }
+.text-\[28px\] { font-size: calc(28px * var(--ui-font-scale)); }
+.text-\[32px\] { font-size: calc(32px * var(--ui-font-scale)); }
+
+.leading-4 { line-height: calc(1rem * var(--ui-font-scale)); }
+.leading-5 { line-height: calc(1.25rem * var(--ui-font-scale)); }
+.leading-6 { line-height: calc(1.5rem * var(--ui-font-scale)); }
+.leading-7 { line-height: calc(1.75rem * var(--ui-font-scale)); }
+
+.markdown {
+  font-size: calc(16px * var(--ui-font-scale));
+  line-height: calc(27px * var(--ui-font-scale));
+}
+
+.markdown.markdown-doc {
+  font-size: calc(14px * var(--ui-font-scale));
+  line-height: calc(23px * var(--ui-font-scale));
+}
+
+.markdown.markdown-note {
+  font-size: calc(15px * var(--ui-font-scale));
+  line-height: calc(26px * var(--ui-font-scale));
+}
+
+@media (min-width: 640px) {
+  .sm\:text-\[11\.5px\] { font-size: calc(11.5px * var(--ui-font-scale)); }
+  .sm\:text-\[32px\] { font-size: calc(32px * var(--ui-font-scale)); }
 }
