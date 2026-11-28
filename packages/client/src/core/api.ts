@@ -8,6 +8,7 @@ import type {
   MemoryEpisodesView,
   MemoryFactsView,
   RemoteInfo,
+  ReasoningEffortSetting,
   SettingsView,
   StartTurnResult,
   WebMeta,
@@ -150,6 +151,7 @@ export const api = {
       maxSteps?: number;
       maxToolCalls?: number;
       enabledTools?: string[];
+      reasoningEffort?: ReasoningEffortSetting;
     },
   ): Promise<BotSettingsView> =>
     request<BotSettingsView>(botPath(botId) + "/settings", {

@@ -4,6 +4,7 @@ export type {
   Provider,
   ProviderConfig,
   ProviderEvent,
+  ReasoningEffort,
   Role,
   StopReason,
   ToolCall,

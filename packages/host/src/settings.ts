@@ -2,6 +2,7 @@ import { randomUUID } from "node:crypto";
 import { mkdir, readFile, rename, stat, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
+import type { ReasoningEffortSetting } from "@hl/protocol";
 
 /** 模型条目：一个可调用的模型（支持多供应商） */
 export interface ModelEntry {
@@ -40,6 +41,8 @@ export interface BotSettings {
   maxToolCalls: number;
   /** 启用的工具名；undefined 表示全部启用 */
   enabledTools?: string[];
+  /** auto 使用模型默认；off/low/medium/high 控制思考强度 */
+  reasoningEffort: ReasoningEffortSetting;
 }
 
 export const MAX_STEPS_LIMIT = 50;
@@ -74,6 +77,25 @@ export function normalizeModel(value: unknown, fallback: string): string {
   const model = value.trim();
   if (!model || model.length > 120) return fallback;
   return model;
+}
+
+const REASONING_EFFORTS: ReasoningEffortSetting[] = [
+  "auto",
+  "off",
+  "low",
+  "medium",
+  "high",
+];
+
+export function isReasoningEffortSetting(value: unknown): value is ReasoningEffortSetting {
+  return typeof value === "string" && REASONING_EFFORTS.includes(value as ReasoningEffortSetting);
+}
+
+export function normalizeReasoningEffort(
+  value: unknown,
+  fallback: ReasoningEffortSetting,
+): ReasoningEffortSetting {
+  return isReasoningEffortSetting(value) ? value : fallback;
 }
 
 export function normalizeModelList(value: unknown, fallback: string[]): string[] {
@@ -254,6 +276,10 @@ export class BotSettingsStore {
           MAX_TOOL_CALLS_LIMIT,
         ),
         enabledTools: normalizeToolList(parsed.enabledTools) ?? fallback.enabledTools,
+        reasoningEffort: normalizeReasoningEffort(
+          parsed.reasoningEffort,
+          fallback.reasoningEffort,
+        ),
       };
     } catch {
       return { ...fallback, schemaVersion: 1 };

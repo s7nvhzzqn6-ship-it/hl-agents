@@ -141,6 +141,9 @@ export interface SettingsView {
   context: "auto-summary";
 }
 
+/** 思考强度设置；auto 表示不下发，使用模型默认 */
+export type ReasoningEffortSetting = "auto" | "off" | "low" | "medium" | "high";
+
 /** 每 Bot 设置（右键 Bot 卡片）：名字、工作目录、选用模型、人格 */
 export interface BotSettingsView {
   botId: string;
@@ -150,6 +153,8 @@ export interface BotSettingsView {
   models: string[];
   maxSteps: number;
   maxToolCalls: number;
+  /** auto 使用模型默认；off/low/medium/high 显式控制思考强度 */
+  reasoningEffort: ReasoningEffortSetting;
   context: "auto-summary";
   /** SOUL.md 人格内容 */
   soul: string;

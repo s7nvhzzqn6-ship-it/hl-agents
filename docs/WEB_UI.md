@@ -5,6 +5,7 @@
 > 关联：[ARCHITECTURE.md](ARCHITECTURE.md) §11、[INTERFACES.md](INTERFACES.md) §16、[DECISIONS.md](DECISIONS.md) D47–D53 / Q8。
 > **目标形态**：[MULTI_AGENT.md](MULTI_AGENT.md) 规定用户只面对单一主助手；现有 Bot 列表后续收敛为管理视图，专助手不提供用户直接对话入口。
 > **当前实现（2026-11-28）**：多 main Bot 列表 + `@` 提及 + 侧边对话面板继续作为默认入口；专助手/子 Bot 团队与任务卡暂不启用。`bot_delegate` 异步执行，结果完成后自动作为委托卡片出现在来源对话。
+> 输入框支持 `↑` / `↓` 翻阅当前 Bot 的历史输入（浏览器本地保存，每 Bot 一份）；Bot 配置 → 基本页可设置「思考强度」（auto/off/low/medium/high）。
 
 ## 0. 本次修订摘要
 

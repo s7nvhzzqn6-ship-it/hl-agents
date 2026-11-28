@@ -5,6 +5,7 @@ import type {
   Message,
   Provider,
   ProviderEvent,
+  ReasoningEffort,
   StopReason,
   ToolCall,
   Usage,
@@ -34,6 +35,7 @@ export interface RuntimeOptions {
   trimHistory?: boolean;
   temperature?: number;
   maxTokens?: number;
+  reasoningEffort?: ReasoningEffort;
   logger?: (event: Record<string, unknown>) => void;
 }
 
@@ -51,6 +53,7 @@ export class AgentRuntime {
   private readonly trimEnabled: boolean;
   private readonly temperature: number | undefined;
   private readonly maxTokens: number | undefined;
+  private reasoningEffort: ReasoningEffort | undefined;
   private readonly logger: ((event: Record<string, unknown>) => void) | undefined;
   private messages: Message[];
   private contextSummary = "";
@@ -71,6 +74,7 @@ export class AgentRuntime {
     this.trimEnabled = options.trimHistory ?? true;
     this.temperature = options.temperature;
     this.maxTokens = options.maxTokens;
+    this.reasoningEffort = options.reasoningEffort;
     this.logger = options.logger;
     this.messages = [{ role: "system", content: this.systemPrompt }];
   }
@@ -85,6 +89,10 @@ export class AgentRuntime {
   setModel(model: string): void {
     const next = model.trim();
     if (next) this.model = next;
+  }
+
+  setReasoningEffort(effort: ReasoningEffort | undefined): void {
+    this.reasoningEffort = effort;
   }
 
   /** 压缩后的历史摘要，拼进当前 system prompt，不额外占用一条 message */
@@ -164,6 +172,7 @@ export class AgentRuntime {
             tools: this.tools.schemas(),
             temperature: this.temperature,
             maxTokens: this.maxTokens,
+            ...(this.reasoningEffort ? { reasoningEffort: this.reasoningEffort } : {}),
             signal,
           };
 

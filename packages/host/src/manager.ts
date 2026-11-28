@@ -2,7 +2,7 @@ import { randomUUID } from "node:crypto";
 import { mkdir, readFile, realpath, stat, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { DeepSeekProvider } from "@hl/ai";
-import type { Message, Provider } from "@hl/ai";
+import type { Message, Provider, ReasoningEffort } from "@hl/ai";
 import type { AgentRuntime, RunEvent, Tool, ToolResult } from "@hl/agent-core";
 import { createHarness, McpManager } from "@hl/harness";
 import type { AppConfig } from "@hl/harness";
@@ -49,6 +49,7 @@ import { BotRegistry, DEFAULT_BOT_ID, type BotDefinition } from "./bots.ts";
 import { MemoryStore } from "./memory.ts";
 import {
   BotSettingsStore,
+  isReasoningEffortSetting,
   normalizeModel,
   normalizeModelEntries,
   normalizeName,
@@ -334,6 +335,7 @@ export class BotManager {
       apiKey: entry.apiKey ?? this.config.apiKey,
       baseUrl: entry.baseUrl,
       model: entry.model,
+      provider: entry.provider,
       temperature: this.config.temperature,
       maxTokens: this.config.maxOutputTokens,
       timeoutMs: this.config.timeoutMs,
@@ -368,6 +370,7 @@ export class BotManager {
         state.profile.maxSteps,
         state.profile.maxToolCalls,
         state.profile.enabledTools,
+        this.reasoningEffortFor(state.profile),
       );
       state.runtime.restoreMessages(messages);
       state.runtime.setContextSummary(summary);
@@ -378,6 +381,10 @@ export class BotManager {
     }
   }
 
+  private reasoningEffortFor(settings: BotSettings): ReasoningEffort | undefined {
+    return settings.reasoningEffort === "auto" ? undefined : settings.reasoningEffort;
+  }
+
   private createRuntime(
     botId: string,
     kind: "main" | "sub",
@@ -386,6 +393,7 @@ export class BotManager {
     maxSteps: number,
     maxToolCalls: number,
     enabledTools?: string[],
+    reasoningEffort?: ReasoningEffort,
   ): AgentRuntime {
     const entry = this.modelEntry(model);
     const harness = createHarness({
@@ -411,6 +419,7 @@ export class BotManager {
       historySearch: true,
     });
     harness.runtime.setModel(entry.model);
+    harness.runtime.setReasoningEffort(reasoningEffort);
     return harness.runtime;
   }
 
@@ -1902,6 +1911,7 @@ export class BotManager {
       model: this.model,
       maxSteps: this.defaults.maxSteps,
       maxToolCalls: this.defaults.maxToolCalls,
+      reasoningEffort: "auto",
     });
     await this.loadIdentity(botId);
     await this.memory.ensure(botId).catch(() => undefined);
@@ -1916,6 +1926,7 @@ export class BotManager {
       profile.maxSteps,
       profile.maxToolCalls,
       profile.enabledTools,
+      this.reasoningEffortFor(profile),
     );
     runtime.restoreMessages(record.messages);
     runtime.setContextSummary(record.summary);
@@ -2172,6 +2183,7 @@ export class BotManager {
       models: this.models.map((entry) => entry.name),
       maxSteps: state.profile.maxSteps,
       maxToolCalls: state.profile.maxToolCalls,
+      reasoningEffort: state.profile.reasoningEffort,
       context: "auto-summary",
       soul: this.soulCache.get(botId) ?? "",
       availableTools: this.availableToolsFor(botId),
@@ -2313,6 +2325,7 @@ export class BotManager {
       maxSteps?: unknown;
       maxToolCalls?: unknown;
       enabledTools?: unknown;
+      reasoningEffort?: unknown;
     },
   ): Promise<BotSettingsView> {
     const state = await this.ensureState(botId);
@@ -2358,6 +2371,17 @@ export class BotManager {
     }
 
     let limitsChanged = false;
+    if (input.reasoningEffort !== undefined) {
+      if (!isReasoningEffortSetting(input.reasoningEffort)) {
+        throw new HttpError(
+          422,
+          "INVALID_INPUT",
+          "reasoningEffort must be auto, off, low, medium or high",
+        );
+      }
+      limitsChanged = limitsChanged || input.reasoningEffort !== profile.reasoningEffort;
+      profile.reasoningEffort = input.reasoningEffort;
+    }
     if (input.maxSteps !== undefined) {
       if (
         typeof input.maxSteps !== "number" ||
@@ -2434,6 +2458,7 @@ export class BotManager {
         profile.maxSteps,
         profile.maxToolCalls,
         profile.enabledTools,
+        this.reasoningEffortFor(profile),
       );
       state.runtime.restoreMessages(messages);
       state.runtime.setContextSummary(summary);

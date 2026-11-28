@@ -37,7 +37,7 @@ Provider 必须声明 streaming / toolUse / vision / reasoning / maxContext。Ru
 
 - **协议**：OpenAI 兼容，base_url 为 https://api.deepseek.com。v1 只走 OpenAI 兼容端点，不用 Anthropic 兼容端点。
 - **模型**：deepseek-v4-pro / deepseek-v4-flash。deepseek-chat 与 deepseek-reasoner 已于 2026-07-24 弃用，不得作为默认值；模型清单可配置，以官方文档为准。
-- **思考模式**：请求带 thinking: { type: "enabled" } 与 reasoning_effort；流式响应中 reasoning_content 归一化为 thinking delta，content 归一化为 text delta。
+- **思考模式**：请求带 thinking: { type: "enabled" } 与 reasoning_effort；流式响应中 reasoning_content 归一化为 thinking delta，content 归一化为 text delta。Host 的每 Bot 设置 `reasoningEffort` 为 `auto` / `off` / `low` / `medium` / `high`：`auto` 不下发，`off` 下发 thinking disabled，其余下发 thinking enabled + 对应 effort。
 - **工具调用**：标准 function calling；流式 tool_calls 按 index 聚合后再产出完整调用。
 - **用量**：usage 随最后一个 chunk 返回，没有单独的 usage-only chunk；缓存命中看 prompt_cache_hit_tokens。
 - **服务端工具**：DeepSeek 自带 web_search / read_url，属于供应商侧能力，v1 不启用，统一走本地工具层。

@@ -205,11 +205,12 @@ created_by: chief
   "name": "...", "workspace": "...", "model": "...",
   "maxSteps": 16,          // 每轮步数（1–50）
   "maxToolCalls": 32,      // 每轮工具调用上限（0–200）
+  "reasoningEffort": "auto", // auto/off/low/medium/high；auto 使用模型默认
   "enabledTools": ["read", "write", "edit", "bash", "bot_delegate"]  // 省略=全部启用
 }
 ~~~
 
-enabledTools 在创建 runtime 时过滤注册的工具；修改后重建 runtime，对新 Turn 生效。Skills / MCP 尚未接入，设置页对应分区标注为「未接入」。
+enabledTools 在创建 runtime 时过滤注册的工具；修改后重建 runtime，对新 Turn 生效。`reasoningEffort` 为 `auto` 时不下发思考参数；`off` 关闭思考；`low` / `medium` / `high` 提高推理预算。Skills / MCP 尚未接入，设置页对应分区标注为「未接入」。
 
 ## 3. 合并规则
 

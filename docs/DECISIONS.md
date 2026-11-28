@@ -419,6 +419,20 @@ Web 与桌面 UI 以 Bots 为主入口：Bot 常驻，Session 属于 Bot，Turn 
 - **约束**：目标忙时立即失败；A→B→A 环路检测；单个 Bot 同时最多 5 件挂起委派；10 分钟超时后取消目标并按失败回填；结果仍只回到来源 Bot，不产生 Bot 间自由群聊。
 - **影响**：`bot_delegate` 的返回值从“目标回复”变为“已受理”；主对话靠后续委托卡片呈现结果；不改变 `@` 提及转发已有的异步回填机制。
 
+### D58 · 输入历史按 Bot 保存在浏览器
+
+Web 输入框支持 `↑` 召回上一条已发送输入、`↓` 回到草稿；历史按 Bot 存在浏览器 `localStorage`，最多 100 条，连续重复只记一次。历史只服务输入便利，不进入模型上下文或服务端存储。
+
+- **原因**：用户需要快速复用刚发过的指令；跨 Bot 混用历史会串错对象。
+- **影响**：清浏览器存储即清历史；服务端不需要新增接口。
+
+### D59 · 思考强度按 Bot 配置
+
+每 Bot 设置增加 `reasoningEffort`：`auto`（默认，不下发）、`off`、`low`、`medium`、`high`。DeepSeek 端 `off` 映射为 `thinking: { type: "disabled" }`，其余映射为 `thinking: { type: "enabled" }` + `reasoning_effort`；OpenAI 兼容条目只下发 `reasoning_effort`。修改后对新 Turn 生效。
+
+- **原因**：不同 Bot 的任务复杂度差异大；全局写死会要么拖慢短问答，要么限制复杂任务。
+- **影响**：`BotSettings` / `BotSettingsView` 增加字段；设置页「基本」提供下拉；运行时把 effort 注入每次模型请求。
+
 ## 待定
 
 > Q1、Q2 已定，见 D22、D23、D24。以下为剩余问题。

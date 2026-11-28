@@ -568,26 +568,42 @@ test("web: model and workspace settings update and survive restart", async () =>
       workspace: string;
       model: string;
       models: string[];
+      reasoningEffort: string;
     };
     assert.equal(botView.name, "hl");
     assert.equal(botView.workspace, workspace);
     assert.equal(botView.model, "fake");
     assert.deepEqual(botView.models, ["fake", "fake-next"]);
+    assert.equal(botView.reasoningEffort, "auto");
 
     const botPatched = await fetch(server.url + BOT + "/settings", {
       method: "PATCH",
       headers,
-      body: JSON.stringify({ name: "小助手", workspace: altWorkspace, model: "fake-next" }),
+      body: JSON.stringify({
+        name: "小助手",
+        workspace: altWorkspace,
+        model: "fake-next",
+        reasoningEffort: "high",
+      }),
     });
     assert.equal(botPatched.status, 200);
     const botPatchedBody = (await botPatched.json()) as {
       name: string;
       workspace: string;
       model: string;
+      reasoningEffort: string;
     };
     assert.equal(botPatchedBody.name, "小助手");
     assert.equal(botPatchedBody.workspace, altWorkspace);
     assert.equal(botPatchedBody.model, "fake-next");
+    assert.equal(botPatchedBody.reasoningEffort, "high");
+
+    const badEffort = await fetch(server.url + BOT + "/settings", {
+      method: "PATCH",
+      headers,
+      body: JSON.stringify({ reasoningEffort: "ultra" }),
+    });
+    assert.equal(badEffort.status, 422);
 
     // 不在模型池里的模型会被拒绝
     const badModel = await fetch(server.url + BOT + "/settings", {
@@ -646,10 +662,16 @@ test("web: model and workspace settings update and survive restart", async () =>
     assert.equal(restored.model, "fake");
     const restoredBot = (await (
       await fetch(server.url + BOT + "/settings", { headers })
-    ).json()) as { name: string; workspace: string; model: string };
+    ).json()) as {
+      name: string;
+      workspace: string;
+      model: string;
+      reasoningEffort: string;
+    };
     assert.equal(restoredBot.name, "小助手");
     assert.equal(restoredBot.workspace, altWorkspace);
     assert.equal(restoredBot.model, "fake-next");
+    assert.equal(restoredBot.reasoningEffort, "high");
   } finally {
     await server?.close().catch(() => undefined);
     await rm(workspace, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 });

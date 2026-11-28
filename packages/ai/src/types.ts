@@ -30,10 +30,14 @@ export interface CompletionRequest {
   tools: ToolSchema[];
   temperature?: number;
   maxTokens?: number;
+  reasoningEffort?: ReasoningEffort;
   signal?: AbortSignal;
 }
 
 export type StopReason = "end" | "tool_use" | "length" | "error";
+
+/** 思考强度：off 关闭思考；low/medium/high 提高推理预算 */
+export type ReasoningEffort = "off" | "low" | "medium" | "high";
 
 export type ProviderEvent =
   | { type: "text"; delta: string }
@@ -51,6 +55,7 @@ export interface ProviderConfig {
   apiKey: string;
   baseUrl: string;
   model: string;
+  provider?: "deepseek" | "openai";
   temperature?: number;
   maxTokens?: number;
   timeoutMs?: number;

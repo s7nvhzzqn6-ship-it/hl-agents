@@ -89,6 +89,66 @@ test("DeepSeekProvider: parses text, thinking, tool calls and usage", async () =
   }
 });
 
+test("DeepSeekProvider: reasoning effort maps to thinking and reasoning_effort", async () => {
+  const bodies: Array<Record<string, unknown>> = [];
+  const server = createServer((request, response) => {
+    const chunks: Buffer[] = [];
+    request.on("data", (chunk: Buffer) => chunks.push(chunk));
+    request.on("end", () => {
+      bodies.push(JSON.parse(Buffer.concat(chunks).toString("utf8")) as Record<string, unknown>);
+      response.writeHead(200, { "content-type": "text/event-stream" });
+      response.write(
+        sse([
+          { choices: [{ delta: { content: "ok" }, finish_reason: null }] },
+          { choices: [{ delta: {}, finish_reason: "stop" }] },
+        ]),
+      );
+      response.end("data: [DONE]\n\n");
+    });
+  });
+
+  await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+  const port = (server.address() as AddressInfo).port;
+
+  try {
+    const provider = new DeepSeekProvider({
+      apiKey: "test-key",
+      baseUrl: `http://127.0.0.1:${port}`,
+      model: "test-model",
+      provider: "deepseek",
+    });
+
+    for (const effort of ["high", "off"] as const) {
+      for await (const _event of provider.complete({
+        model: "test-model",
+        messages: [{ role: "user", content: "hi" }],
+        tools: [],
+        reasoningEffort: effort,
+      })) {
+        // consume
+      }
+    }
+
+    assert.deepEqual(bodies[0]?.thinking, { type: "enabled" });
+    assert.equal(bodies[0]?.reasoning_effort, "high");
+    assert.deepEqual(bodies[1]?.thinking, { type: "disabled" });
+    assert.equal(bodies[1]?.reasoning_effort, undefined);
+
+    // 未指定时不额外下发思考参数，保持模型默认
+    for await (const _event of provider.complete({
+      model: "test-model",
+      messages: [{ role: "user", content: "hi" }],
+      tools: [],
+    })) {
+      // consume
+    }
+    assert.equal(bodies[2]?.thinking, undefined);
+    assert.equal(bodies[2]?.reasoning_effort, undefined);
+  } finally {
+    await new Promise<void>((resolve) => server.close(() => resolve()));
+  }
+});
+
 test("DeepSeekProvider: 401 is fatal, not retryable", async () => {
   const server = createServer((request, response) => {
     request.resume();

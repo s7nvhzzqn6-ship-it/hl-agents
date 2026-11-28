@@ -68,6 +68,19 @@ export class DeepSeekProvider implements Provider {
       }
       if (request.temperature !== undefined) body.temperature = request.temperature;
       if (request.maxTokens !== undefined) body.max_tokens = request.maxTokens;
+      if (request.reasoningEffort) {
+        if (this.config.provider === "openai") {
+          // OpenAI 兼容端点只认 reasoning_effort；off 表示不下发，使用模型默认
+          if (request.reasoningEffort !== "off") {
+            body.reasoning_effort = request.reasoningEffort;
+          }
+        } else if (request.reasoningEffort === "off") {
+          body.thinking = { type: "disabled" };
+        } else {
+          body.thinking = { type: "enabled" };
+          body.reasoning_effort = request.reasoningEffort;
+        }
+      }
 
       const response = await fetch(
         `${this.config.baseUrl.replace(/\/+$/, "")}/chat/completions`,

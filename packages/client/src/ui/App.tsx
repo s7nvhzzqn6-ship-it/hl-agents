@@ -48,6 +48,33 @@ type PendingSend = { clientTurnId: string; input: string; attachments: Attachmen
 type PendingAttachment = AttachmentView & { uploading?: boolean; previewUrl?: string };
 const MAX_ATTACHMENTS = 8;
 const MAX_ATTACHMENT_BYTES = 50 * 1024 * 1024;
+const INPUT_HISTORY_LIMIT = 100;
+
+function inputHistoryKey(botId: string): string {
+  return "hl.inputHistory." + botId;
+}
+
+function loadInputHistory(botId: string): string[] {
+  try {
+    const raw = localStorage.getItem(inputHistoryKey(botId));
+    if (!raw) return [];
+    const parsed = JSON.parse(raw) as unknown;
+    if (!Array.isArray(parsed)) return [];
+    return parsed
+      .filter((item): item is string => typeof item === "string" && item.trim().length > 0)
+      .slice(-INPUT_HISTORY_LIMIT);
+  } catch {
+    return [];
+  }
+}
+
+function saveInputHistory(botId: string, entries: string[]): void {
+  try {
+    localStorage.setItem(inputHistoryKey(botId), JSON.stringify(entries));
+  } catch {
+    // 隐私模式或存储满时忽略
+  }
+}
 
 export function App() {
   const [meta, setMeta] = useState<WebMeta | null>(null);
@@ -55,6 +82,8 @@ export function App() {
   const [snapshot, setSnapshot] = useState<ConversationSnapshot | null>(null);
   const [active, setActive] = useState<TurnView | null>(null);
   const [input, setInput] = useState("");
+  const [inputHistory, setInputHistory] = useState<string[]>([]);
+  const [historyIndex, setHistoryIndex] = useState(-1);
   const [attachments, setAttachments] = useState<PendingAttachment[]>([]);
   const [dragging, setDragging] = useState(false);
   const [modelMenuOpen, setModelMenuOpen] = useState(false);
@@ -92,10 +121,17 @@ export function App() {
   const epochRef = useRef("");
   const scrollRef = useRef<HTMLDivElement | null>(null);
   const inputRef = useRef<HTMLTextAreaElement | null>(null);
+  const draftInputRef = useRef("");
   const fileInputRef = useRef<HTMLInputElement | null>(null);
   const botId = bots.some((entry) => entry.id === activeBotId)
     ? activeBotId
     : (bots[0]?.id ?? "main");
+
+  useEffect(() => {
+    setInputHistory(loadInputHistory(botId));
+    setHistoryIndex(-1);
+    draftInputRef.current = "";
+  }, [botId]);
 
   const applySnapshot = useCallback((snap: ConversationSnapshot) => {
     setSnapshot(snap);
@@ -669,6 +705,48 @@ export function App() {
     setAttachments(pending.attachments.map((item) => ({ ...item })));
   }
 
+  function rememberInput(text: string): void {
+    const trimmed = text.trim();
+    if (!trimmed) return;
+    setHistoryIndex(-1);
+    draftInputRef.current = "";
+    if (inputHistory[inputHistory.length - 1] === trimmed) return;
+    const next = [...inputHistory, trimmed].slice(-INPUT_HISTORY_LIMIT);
+    setInputHistory(next);
+    saveInputHistory(botId, next);
+  }
+
+  /** ↑/↓ 翻阅当前 Bot 的输入历史；-1 表示未进入历史，回到草稿 */
+  function recallInput(direction: -1 | 1): void {
+    if (inputHistory.length === 0) return;
+    if (direction === -1) {
+      if (historyIndex === -1) {
+        draftInputRef.current = input;
+        const nextIndex = inputHistory.length - 1;
+        setHistoryIndex(nextIndex);
+        setInput(inputHistory[nextIndex] ?? "");
+      } else if (historyIndex > 0) {
+        setHistoryIndex(historyIndex - 1);
+        setInput(inputHistory[historyIndex - 1] ?? "");
+      }
+    } else if (historyIndex === -1) {
+      return;
+    } else if (historyIndex < inputHistory.length - 1) {
+      setHistoryIndex(historyIndex + 1);
+      setInput(inputHistory[historyIndex + 1] ?? "");
+    } else {
+      setHistoryIndex(-1);
+      setInput(draftInputRef.current);
+    }
+    setMention(null);
+    requestAnimationFrame(() => {
+      const el = inputRef.current;
+      if (!el) return;
+      const end = el.value.length;
+      el.setSelectionRange(end, end);
+    });
+  }
+
   async function send(): Promise<void> {
     const text = input.trim();
     const ready = attachments.filter((item) => !item.uploading && item.path);
@@ -681,6 +759,7 @@ export function App() {
     const sent = ready.map(({ uploading: _uploading, previewUrl: _preview, ...item }) => item);
     const pending: PendingSend = { clientTurnId, input: text, attachments: sent };
     pendingRef.current = pending;
+    rememberInput(text);
     setInput("");
     setMention(null);
     for (const item of attachments) {
@@ -692,6 +771,10 @@ export function App() {
   }
 
   function onInputChange(value: string): void {
+    if (historyIndex !== -1) {
+      setHistoryIndex(-1);
+      draftInputRef.current = "";
+    }
     setInput(value);
     const el = inputRef.current;
     const cursor = el ? (el.selectionStart ?? value.length) : value.length;
@@ -930,6 +1013,35 @@ export function App() {
                         setMention(null);
                         return;
                       }
+                    }
+                    const target = event.currentTarget;
+                    const atStart =
+                      target.selectionStart === 0 && target.selectionEnd === 0;
+                    const singleLine = !input.includes("\n");
+                    if (
+                      event.key === "ArrowUp" &&
+                      !event.shiftKey &&
+                      inputHistory.length > 0 &&
+                      (input.length === 0 || atStart || singleLine)
+                    ) {
+                      event.preventDefault();
+                      recallInput(-1);
+                      return;
+                    }
+                    if (
+                      event.key === "ArrowDown" &&
+                      !event.shiftKey &&
+                      historyIndex >= 0
+                    ) {
+                      event.preventDefault();
+                      recallInput(1);
+                      return;
+                    }
+                    if (event.key === "Escape" && historyIndex >= 0) {
+                      event.preventDefault();
+                      setHistoryIndex(-1);
+                      setInput(draftInputRef.current);
+                      return;
                     }
                     if (
                       event.key === "Enter" &&
@@ -2317,6 +2429,7 @@ function BotSettingsDialog({
     maxSteps?: number;
     maxToolCalls?: number;
     enabledTools?: string[];
+    reasoningEffort?: BotSettingsView["reasoningEffort"];
   }): Promise<void> {
     if (saving) return;
     setSaving(true);
@@ -2509,6 +2622,28 @@ function BotSettingsDialog({
                 </div>
               </label>
             </div>
+            <label className="mt-3 block rounded-xl bg-black/[0.03] px-3 py-2.5">
+              <span className="text-[12px] text-zinc-600">思考强度</span>
+              <select
+                value={view?.reasoningEffort ?? "auto"}
+                disabled={saving || !view}
+                onChange={(event) =>
+                  void patch({
+                    reasoningEffort: event.target.value as BotSettingsView["reasoningEffort"],
+                  })
+                }
+                className="mt-1 h-9 w-full rounded-lg border border-black/[0.08] bg-white px-2.5 text-[13px] text-zinc-900 focus:border-black/[0.18] focus:outline-none disabled:opacity-50"
+              >
+                <option value="auto">自动（模型默认）</option>
+                <option value="off">关闭思考</option>
+                <option value="low">低</option>
+                <option value="medium">中</option>
+                <option value="high">高</option>
+              </select>
+              <p className="mt-1.5 text-[11px] leading-4 text-zinc-500">
+                自动不下发参数；关闭思考最快；低/中/高提高推理预算。修改后对新 Turn 生效。
+              </p>
+            </label>
           </section>
         </div>
       ) : null}

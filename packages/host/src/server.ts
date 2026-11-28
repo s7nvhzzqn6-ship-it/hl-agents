@@ -486,6 +486,7 @@ async function routeApi(
             maxSteps: body.maxSteps,
             maxToolCalls: body.maxToolCalls,
             enabledTools: body.enabledTools,
+            reasoningEffort: body.reasoningEffort,
           }),
         );
         return;

@@ -66,6 +66,13 @@ try {
   );
   await page.screenshot({ path: "/tmp/hl-web-desktop.png" });
 
+  // —— 输入历史：↑ 召回上一条，↓ 回到草稿 ——
+  await page.locator("textarea").press("ArrowUp");
+  const recalled = await page.locator("textarea").inputValue();
+  await page.locator("textarea").press("ArrowDown");
+  const restored = await page.locator("textarea").inputValue();
+  const history = { up: recalled, down: restored };
+
   // —— 长期记忆：从主界面入口打开，确认事实与时间线面板可用 ——
   await page.locator('button[title="长期记忆"]').click();
   await page.getByText("生效事实").first().waitFor({ timeout: 10_000 });
@@ -180,6 +187,7 @@ try {
   await page.screenshot({ path: "/tmp/hl-web-mobile.png" });
 
   console.log("ui-safety", JSON.stringify({ ...safety, ...mobile }));
+  console.log("ui-history", JSON.stringify(history));
   console.log("ui-panel", JSON.stringify(panel));
   console.log("ui-upload", JSON.stringify(upload));
   console.log("ui-memory", JSON.stringify(memory));
@@ -187,7 +195,8 @@ try {
   const panelOk = panel.hasTarget && panel.excludesIdle && panel.bidirectional && panel.detailOpened && panel.showsSender && panel.showsReply;
   const uploadOk = upload.chip && upload.preview;
   const memoryOk = memory.stats && memory.timeline;
-  if (errors.length > 0 || safety.xss !== 0 || safety.imgs !== 0 || safety.badLinks !== 0 || mobile.overflowX || !panelOk || !uploadOk || !memoryOk) {
+  const historyOk = history.up === "hi" && history.down === "";
+  if (errors.length > 0 || safety.xss !== 0 || safety.imgs !== 0 || safety.badLinks !== 0 || mobile.overflowX || !panelOk || !uploadOk || !memoryOk || !historyOk) {
     process.exitCode = 1;
   }
 } finally {
