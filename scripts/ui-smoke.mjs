@@ -72,6 +72,11 @@ try {
     svg: nodes.every((node) => !!node.querySelector("svg")),
     phased: nodes.every((node) => typeof node.getAttribute("data-phase") === "string"),
   }));
+  const effortSlider = page.getByLabel("思考强度");
+  const effort = {
+    count: await effortSlider.count(),
+    value: await effortSlider.first().inputValue().catch(() => null),
+  };
 
   // —— 输入历史：↑ 召回上一条，↓ 回到草稿 ——
   await page.locator("textarea").press("ArrowUp");
@@ -228,6 +233,7 @@ try {
   console.log("ui-safety", JSON.stringify({ ...safety, ...mobile }));
   console.log("ui-history", JSON.stringify(history));
   console.log("ui-grok", JSON.stringify(grok));
+  console.log("ui-effort", JSON.stringify(effort));
   console.log("ui-sidebar", JSON.stringify(sidebar));
   console.log("ui-panel", JSON.stringify(panel));
   console.log("ui-upload", JSON.stringify(upload));
@@ -238,8 +244,9 @@ try {
   const memoryOk = memory.stats && memory.timeline;
   const historyOk = history.up === "hi" && history.down === "";
   const grokOk = grok.count > 0 && grok.svg && grok.phased;
+  const effortOk = effort.count === 1 && effort.value !== null;
   const sidebarOk = sidebar.group && sidebar.filtered && sidebar.groupCollapsed && sidebar.otherCollapsed;
-  if (errors.length > 0 || safety.xss !== 0 || safety.imgs !== 0 || safety.badLinks !== 0 || mobile.overflowX || !panelOk || !uploadOk || !memoryOk || !historyOk || !grokOk || !sidebarOk) {
+  if (errors.length > 0 || safety.xss !== 0 || safety.imgs !== 0 || safety.badLinks !== 0 || mobile.overflowX || !panelOk || !uploadOk || !memoryOk || !historyOk || !grokOk || !effortOk || !sidebarOk) {
     process.exitCode = 1;
   }
 } finally {

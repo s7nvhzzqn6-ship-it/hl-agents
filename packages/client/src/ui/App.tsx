@@ -9,6 +9,7 @@ import type {
   BotSummary,
   ConversationSnapshot,
   RemoteInfo,
+  ReasoningEffortSetting,
   ServerEvent,
   SettingsView,
   TurnView,
@@ -79,6 +80,13 @@ function saveInputHistory(botId: string, entries: string[]): void {
 
 const BOT_DONE_TTL_MS = 5 * 60_000;
 const BOT_SEEN_PREFIX = "hl.botSeen.";
+const EFFORT_LEVELS: Array<{ value: ReasoningEffortSetting; label: string }> = [
+  { value: "auto", label: "自动" },
+  { value: "off", label: "关" },
+  { value: "low", label: "低" },
+  { value: "medium", label: "中" },
+  { value: "high", label: "高" },
+];
 
 function seenCompletionOf(botId: string): string | null {
   try {
@@ -123,6 +131,8 @@ export function App() {
   const [modelOptions, setModelOptions] = useState<string[]>([]);
   const [botModel, setBotModel] = useState("");
   const [modelSaving, setModelSaving] = useState(false);
+  const [effort, setEffort] = useState<ReasoningEffortSetting>("auto");
+  const [effortSaving, setEffortSaving] = useState(false);
   const [sending, setSending] = useState(false);
   const [stopping, setStopping] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -159,6 +169,7 @@ export function App() {
   const inputRef = useRef<HTMLTextAreaElement | null>(null);
   const draftInputRef = useRef("");
   const fileInputRef = useRef<HTMLInputElement | null>(null);
+  const savedEffortRef = useRef<ReasoningEffortSetting>("auto");
   const botId = bots.some((entry) => entry.id === activeBotId)
     ? activeBotId
     : (bots[0]?.id ?? "main");
@@ -263,6 +274,8 @@ export function App() {
         if (cancelled) return;
         setBotModel(view.model);
         setModelOptions(view.models);
+        setEffort(view.reasoningEffort);
+        savedEffortRef.current = view.reasoningEffort;
       })
       .catch(() => undefined);
     return () => {
@@ -813,6 +826,23 @@ export function App() {
     }
   }
 
+  async function commitEffort(): Promise<void> {
+    if (effortSaving || effort === savedEffortRef.current) return;
+    const previous = savedEffortRef.current;
+    const next = effort;
+    setEffortSaving(true);
+    try {
+      const view = await api.updateBotSettings(botId, { reasoningEffort: next });
+      setEffort(view.reasoningEffort);
+      savedEffortRef.current = view.reasoningEffort;
+    } catch (caught) {
+      setEffort(previous);
+      setError(caught instanceof Error ? caught.message : String(caught));
+    } finally {
+      setEffortSaving(false);
+    }
+  }
+
   function restoreAttachments(pending: PendingSend): void {
     if (pending.attachments.length === 0) return;
     setAttachments(pending.attachments.map((item) => ({ ...item })));
@@ -1011,6 +1041,11 @@ export function App() {
   const otherBots = bots.filter((entry) => entry.id !== "main");
   const botPhase = displayPhaseOf(bot);
   const mainPhase = mainBotEntry ? displayPhaseOf(mainBotEntry) : "idle";
+  const effortIndex = Math.max(
+    0,
+    EFFORT_LEVELS.findIndex((level) => level.value === effort),
+  );
+  const effortLabel = EFFORT_LEVELS[effortIndex]?.label ?? "自动";
   const search = botSearch.trim().toLowerCase();
   const filteredOtherBots = search
     ? otherBots.filter(
@@ -1225,7 +1260,7 @@ export function App() {
                       type="button"
                       onClick={() => setModelMenuOpen((open) => !open)}
                       disabled={modelSaving}
-                      className="flex max-w-[190px] items-center gap-1 rounded-full bg-black/[0.03] px-2 py-1 text-[11px] text-zinc-500 transition hover:bg-black/[0.06] disabled:opacity-50"
+                      className="flex max-w-[110px] items-center gap-1 rounded-full bg-black/[0.03] px-2 py-1 text-[11px] text-zinc-500 transition hover:bg-black/[0.06] disabled:opacity-50 sm:max-w-[190px]"
                       aria-label="选择模型"
                       title="选择模型"
                     >
@@ -1273,6 +1308,40 @@ export function App() {
                         </div>
                       </>
                     ) : null}
+                  </div>
+                  <div
+                    className="flex items-center gap-1.5 rounded-full bg-black/[0.03] px-2 py-1"
+                    title={"思考强度：" + effortLabel + "（自动使用模型默认，关/低/中/高显式控制）"}
+                  >
+                    <SparkleIcon size={10} className="shrink-0 text-zinc-500" />
+                    <span className="hidden text-[11px] text-zinc-500 sm:inline">思考</span>
+                    <input
+                      type="range"
+                      min={0}
+                      max={EFFORT_LEVELS.length - 1}
+                      step={1}
+                      value={effortIndex}
+                      disabled={effortSaving}
+                      aria-label="思考强度"
+                      title={"思考强度：" + effortLabel}
+                      onChange={(event) => {
+                        const next = EFFORT_LEVELS[Number(event.target.value)]?.value;
+                        if (next) setEffort(next);
+                      }}
+                      onPointerUp={() => void commitEffort()}
+                      onKeyUp={() => void commitEffort()}
+                      onBlur={() => void commitEffort()}
+                      className="thinking-range w-14 sm:w-[72px]"
+                      style={
+                        {
+                          "--effort-progress":
+                            (effortIndex / (EFFORT_LEVELS.length - 1)) * 100 + "%",
+                        } as React.CSSProperties
+                      }
+                    />
+                    <span className="w-6 shrink-0 text-center text-[11px] text-zinc-600">
+                      {effortLabel}
+                    </span>
                   </div>
                   <span className="hidden text-[11px] text-zinc-500 sm:inline">
                     Enter 发送 · Shift+Enter 换行
@@ -2901,28 +2970,6 @@ function BotSettingsDialog({
                 </div>
               </label>
             </div>
-            <label className="mt-3 block rounded-xl bg-black/[0.03] px-3 py-2.5">
-              <span className="text-[12px] text-zinc-600">思考强度</span>
-              <select
-                value={view?.reasoningEffort ?? "auto"}
-                disabled={saving || !view}
-                onChange={(event) =>
-                  void patch({
-                    reasoningEffort: event.target.value as BotSettingsView["reasoningEffort"],
-                  })
-                }
-                className="mt-1 h-9 w-full rounded-lg border border-black/[0.08] bg-white px-2.5 text-[13px] text-zinc-900 focus:border-black/[0.18] focus:outline-none disabled:opacity-50"
-              >
-                <option value="auto">自动（模型默认）</option>
-                <option value="off">关闭思考</option>
-                <option value="low">低</option>
-                <option value="medium">中</option>
-                <option value="high">高</option>
-              </select>
-              <p className="mt-1.5 text-[11px] leading-4 text-zinc-500">
-                自动不下发参数；关闭思考最快；低/中/高提高推理预算。修改后对新 Turn 生效。
-              </p>
-            </label>
           </section>
         </div>
       ) : null}

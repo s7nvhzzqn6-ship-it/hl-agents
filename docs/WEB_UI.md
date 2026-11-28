@@ -5,7 +5,7 @@
 > 关联：[ARCHITECTURE.md](ARCHITECTURE.md) §11、[INTERFACES.md](INTERFACES.md) §16、[DECISIONS.md](DECISIONS.md) D47–D53 / Q8。
 > **目标形态**：[MULTI_AGENT.md](MULTI_AGENT.md) 规定用户只面对单一主助手；现有 Bot 列表后续收敛为管理视图，专助手不提供用户直接对话入口。
 > **当前实现（2026-11-28）**：多 main Bot 列表 + `@` 提及 + 侧边对话面板继续作为默认入口；专助手/子 Bot 团队与任务卡暂不启用。`bot_delegate` 异步执行，结果完成后自动作为委托卡片出现在来源对话。
-> 输入框支持 `↑` / `↓` 翻阅当前 Bot 的历史输入（浏览器本地保存，每 Bot 一份）；Bot 配置 → 基本页可设置「思考强度」（auto/off/low/medium/high）。
+> 输入框支持 `↑` / `↓` 翻阅当前 Bot 的历史输入（浏览器本地保存，每 Bot 一份）；输入框工具栏内可直接拖动「思考强度」滑杆，档位为自动 / 关 / 低 / 中 / 高，松手后保存并对新 Turn 生效。
 > 主 Bot 执行任务期间输入框保持可用：新消息作为「插话」写入当前 Turn，主 Bot 在下一个模型步看到，可继续或调整当前任务；附件在执行中暂不支持。主对话会在原用户消息下方显示插话气泡。
 > 默认只展示结论、关键结果与保留意见；思考过程、工具调用和完整输出收进「执行详情」，由用户按需打开。详细记录仍完整保存在 `conversation.json`、`log.jsonl` 与工具输出目录。
 > 侧栏、顶部和 Bot 面板头像改为 GrokBot 风格状态脸：颜色/体形表示 Bot 身份，动作表示 idle / thinking / working / waiting / done / blocked。完成与失败展示在查看后切走或 5 分钟后回到待命，完整记录仍保留。

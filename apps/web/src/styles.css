@@ -405,6 +405,45 @@ details summary::-webkit-details-marker {
   overflow: visible;
 }
 
+/* 输入框内的思考强度滑杆：像 CodeBuddy 一样直接在对话入口调节 */
+.thinking-range {
+  --effort-progress: 0%;
+  appearance: none;
+  height: 4px;
+  border-radius: 999px;
+  background: linear-gradient(
+    to right,
+    #3f3f46 0 var(--effort-progress),
+    rgba(0, 0, 0, 0.12) var(--effort-progress) 100%
+  );
+  cursor: pointer;
+  outline: none;
+}
+
+.thinking-range::-webkit-slider-thumb {
+  appearance: none;
+  width: 11px;
+  height: 11px;
+  border-radius: 50%;
+  background: #fff;
+  border: 1px solid rgba(0, 0, 0, 0.28);
+  box-shadow: 0 1px 3px rgba(0, 0, 0, 0.18);
+}
+
+.thinking-range::-moz-range-thumb {
+  width: 11px;
+  height: 11px;
+  border-radius: 50%;
+  background: #fff;
+  border: 1px solid rgba(0, 0, 0, 0.28);
+  box-shadow: 0 1px 3px rgba(0, 0, 0, 0.18);
+}
+
+.thinking-range:disabled {
+  opacity: 0.5;
+  cursor: default;
+}
+
 @media (prefers-reduced-motion: reduce) {
   .fade-in,
   .typing-dots i,

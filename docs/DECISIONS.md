@@ -431,7 +431,7 @@ Web 输入框支持 `↑` 召回上一条已发送输入、`↓` 回到草稿；
 每 Bot 设置增加 `reasoningEffort`：`auto`（默认，不下发）、`off`、`low`、`medium`、`high`。DeepSeek 端 `off` 映射为 `thinking: { type: "disabled" }`，其余映射为 `thinking: { type: "enabled" }` + `reasoning_effort`；OpenAI 兼容条目只下发 `reasoning_effort`。修改后对新 Turn 生效。
 
 - **原因**：不同 Bot 的任务复杂度差异大；全局写死会要么拖慢短问答，要么限制复杂任务。
-- **影响**：`BotSettings` / `BotSettingsView` 增加字段；设置页「基本」提供下拉；运行时把 effort 注入每次模型请求。
+- **影响**：`BotSettings` / `BotSettingsView` 增加字段；Web 把入口放在输入框工具栏的滑杆上（自动 / 关 / 低 / 中 / 高），松手后保存到该 Bot；运行时把 effort 注入每次模型请求。
 
 ### D60 · 主 Bot 执行中允许插话
 
