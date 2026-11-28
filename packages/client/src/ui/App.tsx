@@ -2462,6 +2462,7 @@ function BotSettingsDialog({
   const [view, setView] = useState<BotSettingsView | null>(null);
   const [name, setName] = useState("");
   const [group, setGroup] = useState("");
+  const [groupOpen, setGroupOpen] = useState(false);
   const [workspace, setWorkspace] = useState("");
   const [soul, setSoul] = useState("");
   const [saving, setSaving] = useState(false);
@@ -2589,6 +2590,11 @@ function BotSettingsDialog({
     }
   }
 
+  const groupOptions = (view?.groups ?? []).filter((option) => {
+    const query = group.trim().toLowerCase();
+    return !query || option.toLowerCase().includes(query);
+  });
+
   return (
     <DialogShell
       title="Bot 配置"
@@ -2670,31 +2676,94 @@ function BotSettingsDialog({
                 </select>
               </label>
               <label className="block sm:col-span-2">
-                <span className="text-[12px] text-zinc-600">分组（侧栏展示用，可留空）</span>
+                <span className="text-[12px] text-zinc-600">分组（可输入或选择已有分组）</span>
                 <div className="mt-1 flex gap-2">
-                  <input
-                    value={group}
-                    onChange={(event) => setGroup(event.target.value)}
-                    onKeyDown={(event) => {
-                      if (event.key === "Enter") {
-                        event.preventDefault();
-                        void patch({ group });
-                      }
-                    }}
-                    spellCheck={false}
-                    maxLength={40}
-                    placeholder="例如：工作 / 生活"
-                    className="h-9 min-w-0 flex-1 rounded-lg border border-black/[0.08] bg-white px-3 text-[13px] text-zinc-900 placeholder:text-zinc-400 focus:border-black/[0.18] focus:outline-none"
-                  />
+                  <div className="relative min-w-0 flex-1">
+                    <input
+                      value={group}
+                      onChange={(event) => {
+                        setGroup(event.target.value);
+                        setGroupOpen(true);
+                      }}
+                      onFocus={() => setGroupOpen(true)}
+                      onBlur={() => {
+                        window.setTimeout(() => setGroupOpen(false), 120);
+                      }}
+                      onKeyDown={(event) => {
+                        if (event.key === "Enter") {
+                          event.preventDefault();
+                          setGroupOpen(false);
+                          void patch({ group });
+                        }
+                        if (event.key === "Escape") setGroupOpen(false);
+                      }}
+                      spellCheck={false}
+                      maxLength={40}
+                      placeholder="输入新分组，或从已有分组选择"
+                      className="h-9 w-full rounded-lg border border-black/[0.08] bg-white px-3 text-[13px] text-zinc-900 placeholder:text-zinc-400 focus:border-black/[0.18] focus:outline-none"
+                    />
+                    {groupOpen ? (
+                      <div className="absolute left-0 right-0 top-full z-20 mt-1 overflow-hidden rounded-lg border border-black/[0.1] bg-white py-1 shadow-[0_16px_40px_-16px_rgba(0,0,0,0.25)]">
+                        {groupOptions.length === 0 ? (
+                          <div className="px-3 py-2 text-[12px] text-zinc-500">
+                            {group.trim()
+                              ? "回车保存为新分组「" + group.trim() + "」"
+                              : "还没有已有分组，直接输入新名字"}
+                          </div>
+                        ) : (
+                          groupOptions.map((option) => (
+                              <button
+                                key={option}
+                                type="button"
+                                onMouseDown={(event) => {
+                                  event.preventDefault();
+                                  setGroup(option);
+                                  setGroupOpen(false);
+                                  if (option !== (view?.group ?? "")) {
+                                    void patch({ group: option });
+                                  }
+                                }}
+                                className="flex w-full items-center gap-2 px-3 py-2 text-left text-[12px] text-zinc-700 transition hover:bg-black/[0.04]"
+                              >
+                                <span className="min-w-0 flex-1 truncate">{option}</span>
+                                {option === view?.group ? (
+                                  <CheckIcon size={11} className="shrink-0 text-emerald-500" />
+                                ) : null}
+                              </button>
+                            ))
+                        )}
+                        {group.trim() ? (
+                          <button
+                            type="button"
+                            onMouseDown={(event) => {
+                              event.preventDefault();
+                              setGroup("");
+                              setGroupOpen(false);
+                              if (view?.group) void patch({ group: "" });
+                            }}
+                            className="mt-1 w-full border-t border-black/[0.06] px-3 py-2 text-left text-[12px] text-zinc-500 transition hover:bg-black/[0.04]"
+                          >
+                            不使用分组
+                          </button>
+                        ) : null}
+                      </div>
+                    ) : null}
+                  </div>
                   <button
                     type="button"
-                    onClick={() => void patch({ group })}
+                    onClick={() => {
+                      setGroupOpen(false);
+                      void patch({ group });
+                    }}
                     disabled={saving}
                     className="h-9 shrink-0 rounded-lg bg-zinc-900 px-3 text-[12px] font-medium text-white transition hover:bg-zinc-700 disabled:cursor-not-allowed disabled:opacity-40"
                   >
                     保存
                   </button>
                 </div>
+                <p className="mt-1 text-[11px] leading-4 text-zinc-400">
+                  选择已有分组会立即保存；输入新名字后按回车或点保存。
+                </p>
               </label>
             </div>
             <div className="mt-3 flex items-center gap-2 rounded-lg bg-black/[0.03] px-3 py-2 text-[11px] text-zinc-500">

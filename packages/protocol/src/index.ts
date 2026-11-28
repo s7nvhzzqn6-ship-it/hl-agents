@@ -154,6 +154,8 @@ export interface BotSettingsView {
   name: string;
   /** 侧栏展示分组；空表示未分组 */
   group?: string;
+  /** 现有分组，供选择或补全 */
+  groups: string[];
   workspace: string;
   model: string;
   models: string[];

@@ -2209,10 +2209,18 @@ export class BotManager {
   botSettingsView(botId: string): BotSettingsView {
     const state = this.states.get(botId);
     if (!state) throw new HttpError(404, "BOT_NOT_FOUND", "bot not found");
+    const groups = Array.from(
+      new Set(
+        [...this.states.values()]
+          .map((entry) => entry.group?.trim())
+          .filter((group): group is string => Boolean(group)),
+      ),
+    ).sort((a, b) => a.localeCompare(b, "zh-CN"));
     return {
       botId,
       name: state.profile.name,
       group: state.group,
+      groups,
       workspace: state.profile.workspace,
       model: state.profile.model,
       models: this.models.map((entry) => entry.name),

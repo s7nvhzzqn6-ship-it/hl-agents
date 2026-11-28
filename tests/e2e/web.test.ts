@@ -573,8 +573,10 @@ test("web: model and workspace settings update and survive restart", async () =>
       model: string;
       models: string[];
       reasoningEffort: string;
+      groups: string[];
     };
     assert.equal(botView.name, "hl");
+    assert.deepEqual(botView.groups, []);
     assert.equal(botView.workspace, workspace);
     assert.equal(botView.model, "fake");
     assert.deepEqual(botView.models, ["fake", "fake-next"]);
@@ -598,12 +600,14 @@ test("web: model and workspace settings update and survive restart", async () =>
       model: string;
       reasoningEffort: string;
       group?: string;
+      groups: string[];
     };
     assert.equal(botPatchedBody.name, "小助手");
     assert.equal(botPatchedBody.workspace, altWorkspace);
     assert.equal(botPatchedBody.model, "fake-next");
     assert.equal(botPatchedBody.reasoningEffort, "high");
     assert.equal(botPatchedBody.group, "工作");
+    assert.deepEqual(botPatchedBody.groups, ["工作"]);
 
     const listedWithGroup = (await (await fetch(server.url + "/api/bots", { headers })).json()) as Array<{
       id: string;
@@ -681,12 +685,14 @@ test("web: model and workspace settings update and survive restart", async () =>
       model: string;
       reasoningEffort: string;
       group?: string;
+      groups: string[];
     };
     assert.equal(restoredBot.name, "小助手");
     assert.equal(restoredBot.workspace, altWorkspace);
     assert.equal(restoredBot.model, "fake-next");
     assert.equal(restoredBot.reasoningEffort, "high");
     assert.equal(restoredBot.group, "工作");
+    assert.deepEqual(restoredBot.groups, ["工作"]);
   } finally {
     await server?.close().catch(() => undefined);
     await rm(workspace, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 });
