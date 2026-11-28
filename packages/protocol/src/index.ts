@@ -93,6 +93,8 @@ export interface TurnView {
   internal?: boolean;
   /** 该 Turn 执行的任务 id；仅专助手任务 Turn 有值 */
   taskId?: string;
+  /** 运行中追加的插话；UI 在首个用户消息之后按时间顺序展示 */
+  userMessages?: MessageView[];
   user: MessageView;
   assistant?: MessageView;
   tools: ToolView[];
@@ -202,11 +204,19 @@ export type ServerEvent =
       usage?: Usage;
       errorCode?: string;
       seq: number;
+    }
+  | {
+      type: "steer";
+      turnId: string;
+      message: MessageView;
+      seq: number;
     };
 
 export interface StartTurnResult {
   turnId: string;
   reused?: boolean;
+  /** 消息已插入正在运行的 Turn，不新建 Turn */
+  steered?: boolean;
   /** 消息里 @ 了其他 Bot 时，实际接收消息的 Bot id */
   deliveredTo?: string;
 }

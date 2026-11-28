@@ -56,6 +56,8 @@ export class AgentRuntime {
   private reasoningEffort: ReasoningEffort | undefined;
   private readonly logger: ((event: Record<string, unknown>) => void) | undefined;
   private messages: Message[];
+  /** 宿主注入：返回当前排队的用户插话；每次模型步前拉取 */
+  private userMessageSource: (() => string[]) | undefined;
   private contextSummary = "";
   /** 结构化会话状态（当前事务/约定/下一步）；由宿主写入，只注入请求不改历史 */
   private contextState = "";
@@ -93,6 +95,23 @@ export class AgentRuntime {
 
   setReasoningEffort(effort: ReasoningEffort | undefined): void {
     this.reasoningEffort = effort;
+  }
+
+  /** 运行中插话：宿主负责排队与持久化，runtime 在每个模型步前拉取并入上下文 */
+  setUserMessageSource(source: (() => string[]) | undefined): void {
+    this.userMessageSource = source;
+  }
+
+  private drainQueuedUserMessages(): boolean {
+    if (!this.userMessageSource) return false;
+    const queued = this.userMessageSource();
+    let added = false;
+    for (const content of queued) {
+      if (!content.trim()) continue;
+      this.messages.push({ role: "user", content });
+      added = true;
+    }
+    return added;
   }
 
   /** 压缩后的历史摘要，拼进当前 system prompt，不额外占用一条 message */
@@ -151,6 +170,7 @@ export class AgentRuntime {
         yield { type: "error", message: "aborted", code: "ABORTED" };
         return;
       }
+      this.drainQueuedUserMessages();
       yield { type: "step", index: step };
       if (this.trimEnabled) this.trimHistory();
 
@@ -216,6 +236,8 @@ export class AgentRuntime {
 
       if (calls.length === 0) {
         this.messages.push({ role: "assistant", content: text });
+        // 最后一步之后到达的插话：不要结束 Turn，带进下一轮
+        if (this.drainQueuedUserMessages()) continue;
         yield { type: "done", stopReason: finish, usage: hasUsage ? turnUsage : undefined };
         return;
       }

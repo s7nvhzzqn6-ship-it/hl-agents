@@ -589,7 +589,9 @@ async function routeApi(
       const mentioned =
         attachments && attachments.length > 0
           ? null
-          : await ctx.manager.resolveMention(botId, input);
+          : ctx.manager.hasSteerableTurn(botId)
+            ? null
+            : await ctx.manager.resolveMention(botId, input);
       const result = mentioned
         ? await ctx.manager.forwardTurn(botId, mentioned.id, input, clientTurnId)
         : await ctx.manager.startTurn(botId, input, clientTurnId, { attachments });

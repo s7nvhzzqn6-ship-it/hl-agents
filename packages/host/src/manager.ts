@@ -20,6 +20,7 @@ import type {
   InboxView,
   Material,
   MemoryScope,
+  MessageView,
   ServerEvent,
   SettingsView,
   SpecialistProfile,
@@ -151,6 +152,10 @@ interface ConversationState {
   consolidation: Promise<void> | null;
   consolidationController: AbortController | null;
   consolidationPending: boolean;
+  /** 当前 Turn 已接受、尚未被 runtime 拉取的插话 */
+  pendingSteer: MessageView[];
+  /** 插话 clientTurnId → 目标 Turn id，防止重试重复插入 */
+  steerTurns: Map<string, string>;
 }
 
 export class BotManager {
@@ -420,7 +425,15 @@ export class BotManager {
     });
     harness.runtime.setModel(entry.model);
     harness.runtime.setReasoningEffort(reasoningEffort);
+    harness.runtime.setUserMessageSource(() => this.drainSteer(botId));
     return harness.runtime;
+  }
+
+  /** 拉取当前 Bot 已接受、尚未注入 runtime 的插话 */
+  private drainSteer(botId: string): string[] {
+    const state = this.states.get(botId);
+    if (!state || state.pendingSteer.length === 0) return [];
+    return state.pendingSteer.splice(0).map((message) => message.content);
   }
 
   /** 人格与记忆随 Turn 前的 runtime 创建即时加载；配置 SOUL 后重建 runtime */
@@ -1953,6 +1966,8 @@ export class BotManager {
       consolidation: null,
       consolidationController: null,
       consolidationPending: false,
+      pendingSteer: [],
+      steerTurns: new Map(),
     };
     this.states.set(botId, state);
     return state;
@@ -2673,6 +2688,11 @@ export class BotManager {
     return taskView(record);
   }
 
+  /** 该 Bot 是否有可插话的运行中 Turn（影子 Turn 不算） */
+  hasSteerableTurn(botId: string): boolean {
+    return this.states.get(botId)?.activeTurnId != null;
+  }
+
   async snapshot(botId: string, limit = 50, before?: string): Promise<ConversationSnapshot> {
     const state = await this.ensureState(botId);
     const completed = state.record.turns.filter((turn) => turn.status !== "running");
@@ -3109,9 +3129,41 @@ export class BotManager {
       }
     }
 
-    if (state.record.turns.some((turn) => turn.status === "running")) {
-      throw new HttpError(409, "TURN_BUSY", "bot is already running a turn");
+    const runningTurn = state.record.turns.find((turn) => turn.status === "running");
+    if (runningTurn) {
+      // 只有主 Bot 自己正在执行的 Turn 可以插话；影子 Turn/专助手 Turn 仍按忙处理
+      if (state.kind !== "main" || state.activeTurnId !== runningTurn.id) {
+        throw new HttpError(409, "TURN_BUSY", "bot is already running a turn");
+      }
+      if (attachments.length > 0) {
+        throw new HttpError(
+          409,
+          "STEER_ATTACHMENTS_UNSUPPORTED",
+          "执行中暂不支持附件，请等本轮结束或先发文字",
+        );
+      }
+      const prior = state.steerTurns.get(clientTurnId);
+      if (prior) return { turnId: prior, steered: true };
+      const message: MessageView = {
+        id: "msg-" + randomUUID(),
+        role: "user",
+        content: text,
+        createdAt: Date.now(),
+      };
+      runningTurn.userMessages = [...(runningTurn.userMessages ?? []), message];
+      state.pendingSteer.push(message);
+      state.steerTurns.set(clientTurnId, runningTurn.id);
+      state.record.updatedAt = new Date().toISOString();
+      await this.saveNow(state);
+      this.broadcast(state, (seq) => ({
+        type: "steer",
+        turnId: runningTurn.id,
+        message,
+        seq,
+      }));
+      return { turnId: runningTurn.id, steered: true };
     }
+
     if (this.countRunningTurns() >= MAX_RUNNING_TURNS) {
       throw new HttpError(429, "RATE_LIMITED", "global turn concurrency limit reached", false, 5);
     }
@@ -3705,7 +3757,51 @@ export class BotManager {
       if (turn.taskId && this.botTaskAccess.get(turn.botId)?.taskId === turn.taskId) {
         this.botTaskAccess.delete(turn.botId);
       }
+      await this.resumeLeftoverSteer(state, turn);
     }
+  }
+
+  /** Turn 结束前仍未被 runtime 拉取的插话：从旧 Turn 移出，自动开一轮新 Turn */
+  private async resumeLeftoverSteer(
+    state: ConversationState,
+    turn: TurnView,
+  ): Promise<void> {
+    for (const [clientTurnId, turnId] of state.steerTurns) {
+      if (turnId === turn.id) state.steerTurns.delete(clientTurnId);
+    }
+    if (state.pendingSteer.length === 0) return;
+    const leftovers = state.pendingSteer.splice(0);
+    const ids = new Set(leftovers.map((message) => message.id));
+    if (turn.userMessages) {
+      turn.userMessages = turn.userMessages.filter((message) => !ids.has(message.id));
+      if (turn.userMessages.length === 0) delete turn.userMessages;
+    }
+    state.record.updatedAt = new Date().toISOString();
+    await this.saveNow(state);
+    this.broadcast(state, (seq) => ({
+      type: "conversation",
+      conversation: this.metaOf(state),
+      activeTurn: null,
+      lastSeq: state.seq,
+      epoch: this.epoch,
+      seq,
+    }));
+    const text = leftovers
+      .map((message) => message.content.trim())
+      .filter(Boolean)
+      .join("\n\n");
+    if (!text) return;
+    setTimeout(() => {
+      void this.startTurn(state.record.botId, text, "steer-" + randomUUID()).catch(
+        (error) => {
+          this.logger?.({
+            event: "web.steer.resume.error",
+            botId: state.record.botId,
+            error: error instanceof Error ? error.message : String(error),
+          });
+        },
+      );
+    }, 0);
   }
 
   private async appendTurnEnd(state: ConversationState, turn: TurnView): Promise<void> {

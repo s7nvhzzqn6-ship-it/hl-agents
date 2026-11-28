@@ -59,11 +59,15 @@ async function conversation(server: RunningWebServer, headers: Record<string, st
       status: string;
       retryable?: boolean;
       user: { content: string; attachments?: Array<{ name: string; path: string }> };
+      userMessages?: Array<{ id: string; content: string }>;
       assistant?: { content: string; deliveryStatus: string };
       usage?: { inputTokens: number };
       tools: Array<{ state: string; preview?: string }>;
     }>;
-    activeTurn: { assistant?: { content: string } } | null;
+    activeTurn: {
+      assistant?: { content: string };
+      userMessages?: Array<{ id: string; content: string }>;
+    } | null;
     lastSeq: number;
   };
 }
@@ -1333,6 +1337,102 @@ test("web: bot_delegate returns immediately and delivers the result later", asyn
     assert.equal(third.status, 202);
     const finalSnap = await waitForTurns(server, headers, 3);
     assert.match(finalSnap.turns[2]?.assistant?.content ?? "", /demo/);
+  } finally {
+    await server?.close().catch(() => undefined);
+    await rm(workspace, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 });
+  }
+});
+
+test("web: steering injects a user message into the running turn", async () => {
+  const workspace = await mkdtemp(path.join(os.tmpdir(), "hl-web-steer-"));
+  const dataDir = path.join(workspace, "web");
+  let server: RunningWebServer | null = null;
+  try {
+    class SteerProvider implements Provider {
+      readonly id = "steer";
+      private calls = 0;
+      private startedResolve: (() => void) | null = null;
+      private gateResolve: (() => void) | null = null;
+      readonly started = new Promise<void>((resolve) => {
+        this.startedResolve = resolve;
+      });
+      private readonly gate = new Promise<void>((resolve) => {
+        this.gateResolve = resolve;
+      });
+
+      release(): void {
+        this.gateResolve?.();
+      }
+
+      async *complete(request: CompletionRequest): AsyncIterable<ProviderEvent> {
+        const system =
+          request.messages[0]?.role === "system" ? String(request.messages[0].content) : "";
+        if (system.includes("fact proposals")) {
+          yield { type: "text", delta: '{"facts":[]}' };
+          yield { type: "done", stopReason: "end" };
+          return;
+        }
+        this.calls += 1;
+        if (this.calls === 1) {
+          this.startedResolve?.();
+          await this.gate;
+          yield { type: "text", delta: "先做了一半" };
+          yield { type: "done", stopReason: "end" };
+          return;
+        }
+        const sawSteer = request.messages.some(
+          (message) =>
+            typeof message.content === "string" && message.content.includes("顺便看一下"),
+        );
+        yield {
+          type: "text",
+          delta: sawSteer ? "收到插话：我先处理你补充的要求。" : "没有收到插话",
+        };
+        yield { type: "done", stopReason: "end" };
+      }
+    }
+
+    const provider = new SteerProvider();
+    server = await start(workspace, dataDir, provider);
+    const cookie = await authCookie(server);
+    const headers = { "Content-Type": "application/json", Cookie: cookie };
+
+    const first = await fetch(server.url + BOT + "/turns", {
+      method: "POST",
+      headers,
+      body: JSON.stringify({ input: "开始一个长任务", clientTurnId: "ct-steer-1" }),
+    });
+    assert.equal(first.status, 202);
+    await provider.started;
+
+    const steer = await fetch(server.url + BOT + "/turns", {
+      method: "POST",
+      headers,
+      body: JSON.stringify({ input: "顺便看一下 X", clientTurnId: "ct-steer-2" }),
+    });
+    assert.equal(steer.status, 202);
+    assert.equal(((await steer.json()) as { steered?: boolean }).steered, true);
+
+    let snap = await conversation(server, headers);
+    assert.equal(snap.activeTurn?.userMessages?.length, 1);
+    assert.match(snap.activeTurn?.userMessages?.[0]?.content ?? "", /顺便看一下/);
+
+    // 同一个 clientTurnId 重试不会重复插入
+    const retry = await fetch(server.url + BOT + "/turns", {
+      method: "POST",
+      headers,
+      body: JSON.stringify({ input: "顺便看一下 X", clientTurnId: "ct-steer-2" }),
+    });
+    assert.equal(retry.status, 202);
+    assert.equal(((await retry.json()) as { steered?: boolean }).steered, true);
+    snap = await conversation(server, headers);
+    assert.equal(snap.activeTurn?.userMessages?.length, 1);
+
+    provider.release();
+    const done = await waitForTurns(server, headers, 1);
+    assert.match(done.turns[0]?.assistant?.content ?? "", /收到插话/);
+    assert.equal(done.turns[0]?.userMessages?.length, 1);
+    assert.match(done.turns[0]?.userMessages?.[0]?.content ?? "", /顺便看一下/);
   } finally {
     await server?.close().catch(() => undefined);
     await rm(workspace, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 });

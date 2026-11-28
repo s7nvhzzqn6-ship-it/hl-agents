@@ -317,6 +317,25 @@ export function App() {
         return;
       }
 
+      if (event.type === "steer") {
+        lastSeqRef.current = Math.max(lastSeqRef.current, event.seq);
+        const applySteer = (turn: TurnView): TurnView => {
+          if (turn.id !== event.turnId) return turn;
+          if (turn.userMessages?.some((message) => message.id === event.message.id)) {
+            return turn;
+          }
+          return {
+            ...turn,
+            userMessages: [...(turn.userMessages ?? []), event.message],
+          };
+        };
+        setActive((current) => (current ? applySteer(current) : current));
+        setSnapshot((current) =>
+          current ? { ...current, turns: current.turns.map(applySteer) } : current,
+        );
+        return;
+      }
+
       if (event.type === "turn.end") {
         lastSeqRef.current = Math.max(lastSeqRef.current, event.seq);
         setActive(null);
@@ -588,6 +607,12 @@ export function App() {
         pending.clientTurnId,
         pending.attachments,
       );
+      if (result.steered) {
+        // 插话不产生 turn.start，发送状态在这里收尾
+        pendingRef.current = null;
+        setSending(false);
+        return;
+      }
       // 兜底：若 2.5s 内没收到任何 Turn 事件（SSE 掉线），主动重新拉快照
       window.setTimeout(() => {
         if (pendingRef.current?.clientTurnId === pending.clientTurnId) {
@@ -619,7 +644,16 @@ export function App() {
         pendingRef.current = null;
         setActive(null);
         setSending(false);
+        setInput(pending.input);
+        restoreAttachments(pending);
         setError("Bot 正在处理上一条消息");
+        return;
+      }
+      if (caught instanceof ApiError && caught.code === "STEER_ATTACHMENTS_UNSUPPORTED") {
+        setSending(false);
+        setInput(pending.input);
+        restoreAttachments(pending);
+        setError(caught.message);
         return;
       }
       setSending(false);
@@ -750,9 +784,14 @@ export function App() {
   async function send(): Promise<void> {
     const text = input.trim();
     const ready = attachments.filter((item) => !item.uploading && item.path);
-    if ((!text && ready.length === 0) || !botId || active || sending) return;
+    if ((!text && ready.length === 0) || !botId || sending) return;
     if (attachments.some((item) => item.uploading)) {
       setError("附件还在上传中，请稍候");
+      return;
+    }
+    const steering = Boolean(active);
+    if (steering && ready.length > 0) {
+      setError("执行中暂不支持附件，请等本轮结束或先发文字");
       return;
     }
     const clientTurnId = newClientTurnId();
@@ -766,7 +805,9 @@ export function App() {
       if (item.previewUrl) URL.revokeObjectURL(item.previewUrl);
     }
     setAttachments([]);
-    setActive(pendingTurn(clientTurnId, text, botId, sent));
+    if (!steering) {
+      setActive(pendingTurn(clientTurnId, text, botId, sent));
+    }
     await postTurn(pending);
   }
 
@@ -1053,7 +1094,11 @@ export function App() {
                     }
                   }}
                   rows={1}
-                  placeholder={"给 " + bot.name + " 发消息…"}
+                  placeholder={
+                    active
+                      ? "插话：主 Bot 会在下一步看到，不会中断当前任务…"
+                      : "给 " + bot.name + " 发消息…"
+                  }
                   className="thin-scroll max-h-48 min-h-[52px] w-full resize-none bg-transparent px-5 py-[15px] text-[16px] leading-7 text-zinc-900 placeholder:text-zinc-400 focus:outline-none"
                 />
                 <div className="relative flex items-center gap-1.5 px-2.5 pb-2.5">
@@ -1134,17 +1179,16 @@ export function App() {
                         <StopIcon size={10} className="text-rose-400" />
                         {stopping ? "停止中" : "停止"}
                       </button>
-                    ) : (
-                      <button
-                        type="button"
-                        onClick={() => void send()}
-                        disabled={(!input.trim() && attachments.length === 0) || sending || attachments.some((item) => item.uploading)}
-                        className="flex h-9 w-9 items-center justify-center rounded-full bg-zinc-900 text-white transition hover:scale-[1.05] disabled:cursor-not-allowed disabled:opacity-30 sm:h-8 sm:w-8"
-                        aria-label="发送"
-                      >
-                        <ArrowUpIcon size={16} />
-                      </button>
-                    )}
+                    ) : null}
+                    <button
+                      type="button"
+                      onClick={() => void send()}
+                      disabled={(!input.trim() && attachments.length === 0) || sending || attachments.some((item) => item.uploading)}
+                      className="flex h-9 w-9 items-center justify-center rounded-full bg-zinc-900 text-white transition hover:scale-[1.05] disabled:cursor-not-allowed disabled:opacity-30 sm:h-8 sm:w-8"
+                      aria-label="发送"
+                    >
+                      <ArrowUpIcon size={16} />
+                    </button>
                   </div>
                 </div>
               </div>
@@ -3461,25 +3505,37 @@ function TurnBlock({
           </div>
         </div>
       ) : (
-        <div className="flex flex-col items-end gap-1.5">
-          {turn.user.content ? (
-            <div className="max-w-[85%] rounded-[24px] rounded-br-lg bg-black/[0.07] px-4 py-2.5 text-[16px] leading-7 text-zinc-900">
-              {turn.user.content}
+        <>
+          <div className="flex flex-col items-end gap-1.5">
+            {turn.user.content ? (
+              <div className="max-w-[85%] rounded-[24px] rounded-br-lg bg-black/[0.07] px-4 py-2.5 text-[16px] leading-7 text-zinc-900">
+                {turn.user.content}
+              </div>
+            ) : null}
+            {turn.user.attachments && turn.user.attachments.length > 0 ? (
+              <div className="flex max-w-[85%] flex-wrap justify-end gap-1.5">
+                {turn.user.attachments.map((attachment) => (
+                  <AttachmentChip key={attachment.id} botId={turn.botId} attachment={attachment} />
+                ))}
+              </div>
+            ) : null}
+            {turn.forwardedTo ? (
+              <span className="rounded-full border border-black/[0.14] bg-black/[0.07] px-2 py-0.5 text-[11px] text-zinc-800">
+                转发给 {forwardedName ?? turn.forwardedTo}
+              </span>
+            ) : null}
+          </div>
+          {(turn.userMessages ?? []).map((message) => (
+            <div key={message.id} className="flex flex-col items-end gap-1">
+              <span className="text-[10px] text-zinc-500">
+                插话 · {formatClock(message.createdAt)}
+              </span>
+              <div className="max-w-[85%] whitespace-pre-wrap rounded-[24px] rounded-br-lg bg-black/[0.04] px-4 py-2.5 text-[16px] leading-7 text-zinc-900 ring-1 ring-black/[0.05]">
+                {message.content}
+              </div>
             </div>
-          ) : null}
-          {turn.user.attachments && turn.user.attachments.length > 0 ? (
-            <div className="flex max-w-[85%] flex-wrap justify-end gap-1.5">
-              {turn.user.attachments.map((attachment) => (
-                <AttachmentChip key={attachment.id} botId={turn.botId} attachment={attachment} />
-              ))}
-            </div>
-          ) : null}
-          {turn.forwardedTo ? (
-            <span className="rounded-full border border-black/[0.14] bg-black/[0.07] px-2 py-0.5 text-[11px] text-zinc-800">
-              转发给 {forwardedName ?? turn.forwardedTo}
-            </span>
-          ) : null}
-        </div>
+          ))}
+        </>
       )}
 
       {turn.forwardedTo ? (
