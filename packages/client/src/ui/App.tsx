@@ -829,16 +829,17 @@ export function App() {
   const bot = bots.find((entry) => entry.id === botId) ?? bots[0];
   const mainBotEntry = bots.find((entry) => entry.id === "main") ?? null;
   const otherBots = bots.filter((entry) => entry.id !== "main");
-  const mentionCandidates = mention
-    ? bots
-        .filter(
-          (entry) =>
-            entry.id !== botId &&
-            (entry.name.toLowerCase().includes(mention.query) ||
-              entry.id.toLowerCase().includes(mention.query)),
-        )
-        .slice(0, 6)
-    : [];
+  const mentionCandidates =
+    mention && meta.compat.mentions
+      ? bots
+          .filter(
+            (entry) =>
+              entry.id !== botId &&
+              (entry.name.toLowerCase().includes(mention.query) ||
+                entry.id.toLowerCase().includes(mention.query)),
+          )
+          .slice(0, 6)
+      : [];
   // 收缩仅作用于桌面侧栏；移动端抽屉打开时始终展开
   const rail = collapsed && !drawerOpen;
   const turns = snapshot?.turns ?? [];
@@ -1192,7 +1193,7 @@ export function App() {
             )
           ) : null}
 
-          {!rail ? (
+          {!rail && meta.compat.multiMain ? (
             <div className="mb-2 flex items-center justify-between px-2">
               <span className="text-[12px] font-medium tracking-[0.18em] text-zinc-500">
                 其他 BOT · {otherBots.length}
@@ -1211,7 +1212,7 @@ export function App() {
               </button>
             </div>
           ) : null}
-          {creatingBot && !rail ? (
+          {creatingBot && !rail && meta.compat.multiMain ? (
             <form
               className="mb-2 flex gap-1.5"
               onSubmit={(event) => {
@@ -3510,6 +3511,12 @@ function TurnBlock({
             </div>
           ) : null}
 
+          {turn.legacy ? (
+            <div className="mt-2 rounded-xl border border-black/[0.07] bg-black/[0.03] px-3 py-2 text-[12px] leading-5 text-zinc-500">
+              历史记录只读：{turn.legacy}
+            </div>
+          ) : null}
+
           {turn.taskIds && turn.taskIds.length > 0 ? (
             <div className="mt-2.5 flex flex-col gap-2">
               {turn.taskIds.map((taskId) => (
@@ -3936,6 +3943,11 @@ function TaskDetailView({ task, onBack }: { task: TaskView; onBack: () => void }
         <p className="mt-1 font-mono text-[11px] text-zinc-500">
           {task.taskId} · {task.domain} · {task.assigneeId}
         </p>
+        {task.legacy ? (
+          <p className="mt-1 inline-flex rounded-full bg-black/[0.05] px-2 py-0.5 text-[11px] text-zinc-500">
+            历史迁移记录 · 只读
+          </p>
+        ) : null}
       </div>
 
       {task.result ? (

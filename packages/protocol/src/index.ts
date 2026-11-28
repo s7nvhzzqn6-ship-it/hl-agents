@@ -95,6 +95,8 @@ export interface TurnView {
   taskId?: string;
   /** 本 Turn 涉及的任务 id；主助手对话据此渲染任务卡 */
   taskIds?: string[];
+  /** 历史影子 Turn 无法映射为任务时的只读原因 */
+  legacy?: string;
   user: MessageView;
   assistant?: MessageView;
   tools: ToolView[];
@@ -172,6 +174,13 @@ export interface WebMeta {
     publicUrl?: string;
   };
   tools: Array<{ name: string; risk: string; description?: string }>;
+  /** 兼容/高级入口；默认全关 */
+  compat: CompatView;
+}
+
+export interface CompatView {
+  mentions: boolean;
+  multiMain: boolean;
 }
 
 export type ServerEvent =
@@ -454,6 +463,8 @@ export interface TaskView extends TaskSummaryView {
   /** 执行中收到补充材料，尚未被任何 attempt 使用 */
   followUpPending?: boolean;
   result?: TaskResult;
+  /** 由历史影子 Turn 迁移而来，只读审计用途 */
+  legacy?: { turnId: string; migratedAt: string };
 }
 
 /** 长期记忆：按键事实（当前状态，可撤销） */

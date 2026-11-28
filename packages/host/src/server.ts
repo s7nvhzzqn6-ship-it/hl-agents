@@ -5,7 +5,7 @@ import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import type { Provider } from "@hl/ai";
-import type { AppConfig } from "@hl/harness";
+import type { AppConfig, CompatConfig } from "@hl/harness";
 import { Auth } from "./auth.ts";
 import { BotRegistry } from "./bots.ts";
 import { MemoryStore } from "./memory.ts";
@@ -35,6 +35,8 @@ export interface WebServerOptions {
   publicUrl?: string;
   staticDir?: string;
   logger?: (event: Record<string, unknown>) => void;
+  /** 兼容/高级入口开关；缺省读取 config.compat，全部关闭 */
+  compat?: CompatConfig;
 }
 
 export interface RunningWebServer {
@@ -106,6 +108,7 @@ export async function startWebServer(options: WebServerOptions): Promise<Running
       tasks,
       factProposals,
       vault,
+      compat: options.compat,
       epoch: "epoch-" + Date.now(),
       logger: options.logger,
     });
@@ -618,6 +621,13 @@ async function routeApi(
         attachments && attachments.length > 0
           ? null
           : await ctx.manager.resolveMention(botId, input);
+      if (mentioned && !ctx.manager.compatView().mentions) {
+        throw new HttpError(
+          403,
+          "COMPAT_DISABLED",
+          "@ 提及转发已关闭；请直接告诉主助手需求，由主助手用 task_assign 分派。需要旧入口时在配置 compat.mentions 中开启。",
+        );
+      }
       const result = mentioned
         ? await ctx.manager.forwardTurn(botId, mentioned.id, input, clientTurnId)
         : await ctx.manager.startTurn(botId, input, clientTurnId, { attachments });

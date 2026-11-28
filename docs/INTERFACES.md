@@ -524,6 +524,8 @@ interface MemoryStore {
 - `POST /api/specialists`：无 `token` 时返回建档预览与确认 token；带 `token` 且 `confirmed=true` 才创建
 - `GET /api/tasks`、`GET /api/tasks/:id`：任务简报、attempts、result、caveats
 - 专助手不出现在 `GET /api/bots`；向专助手直接发 Turn 返回 `BOT_NOT_USER_FACING`
+- `GET /api/meta` 返回 `compat: { mentions, multiMain }`；默认全关，旧入口返回 `COMPAT_DISABLED`
+- 历史影子 Turn 在启动时迁移为 `legacy-<hash>` 任务，`TaskView.legacy.turnId` 指向原 Turn；无法映射的 Turn 带 `legacy` 只读原因
 
 ## 13. Policy & Approval
 

@@ -3,7 +3,7 @@
 一份可落地的个人助手编排方案：用户只面对一名主助手，主助手按完整任务简报把工作交给恰好一名专助手，专助手只向主助手回报，由主助手转告用户。方案对照 2023 至 2025 年多智能体论文，刻意避开自由群聊、交叉对话和角色塌陷。
 
 - 日期：2026-11-27，Asia/Shanghai
-- 状态：目标设计；Phase 0–4 已落地（Phase 3 含 `memoryScope`、事实审核、共享事实、凭证保险库、私有笔记与 bash/http/MCP 凭证引用；Phase 4 含专助手建档二次确认与只读团队视图）；旧入口收敛在 Phase 5
+- 状态：目标设计；Phase 0–5 已落地（Phase 3 含 `memoryScope`、事实审核、共享事实、凭证保险库、私有笔记与 bash/http/MCP 凭证引用；Phase 4 含专助手建档二次确认与只读团队视图；Phase 5 已把旧入口收进 `compat` 开关并迁移历史影子 Turn）
 - 相关文档：[LONG_TERM_MEMORY.md](LONG_TERM_MEMORY.md)（记忆分层与召回）、[BOTS.md](BOTS.md)（Bot 生命周期）、[ORGANIZATION.md](ORGANIZATION.md)（角色与治理）、[INTERFACES.md](INTERFACES.md)（协议接口）
 
 > 本文是多智能体编排的权威目标方案。`BOTS.md`、`ORGANIZATION.md`、`ROADMAP.md` 中与本文冲突的旧描述以本文为准；多 main 联邦保留为内部能力，不作为默认产品形态。
@@ -533,7 +533,7 @@ Web 新增「专助手团队」只读视图：左侧专助手列表，右侧档�
 超范围处理：`task_assign` / `task_switch` 先检查请求 `domain` 是否有 active 专助手覆盖，没有则返回 `DOMAIN_UNCOVERED` 并要求主助手向用户说明缺少哪类能力，不允许硬塞给其他领域。C5/C6 用例位于 `tests/e2e/specialists.test.ts`，UI 只读与任务详情由 `scripts/ui-smoke.mjs` 覆盖。
 
 
-### Phase 5 · 兼容收敛
+### Phase 5 · 兼容收敛（已落地 2026-11-28）
 
 范围：
 
@@ -544,6 +544,11 @@ Web 新增「专助手团队」只读视图：左侧专助手列表，右侧档�
 验收：
 
 - 默认配置下，专助手直连与自由委派为零；关闭兼容开关后旧入口返回明确提示。
+
+已落地行为：配置新增 `compat.mentions` 与 `compat.multi_main`（YAML，缺省全关；也接受 `multiMain`），`GET /api/meta` 返回 `compat` 供 Web 隐藏旧入口。默认模式下 `GET /api/bots` 只返回默认主助手，`POST /api/bots`、其他 main 的详情/设置/Turn 均返回 `COMPAT_DISABLED`；带 `@` 的 Turn 在解析到旧 Bot 时返回 403 `COMPAT_DISABLED` 并提示改用 `task_assign`；`bot_delegate` 工具保留但调用即返回 `COMPAT_DISABLED`，且目标查找永远排除 `kind=sub`。Web 在关闭时不显示「其他 BOT」分组与新建入口，也不弹 `@` 候选。
+
+旧数据迁移在 host 启动时执行一次且幂等：每个 `forwardedTo` / `forwardedBy` 影子 Turn 生成确定性的 `legacy-<hash>` TaskRecord（保留原始时间、attempt、summary、caveat 与 `legacy.turnId`），并把任务 id 写回 `TurnView.taskIds`；目标 Bot 不存在、内容为空或包含凭证时，Turn 标记 `legacy` 原因并保持只读，原文留在会话记录。C 侧覆盖见 `tests/e2e/compat.test.ts`。
+
 
 ### 落位到本仓库（文件级）
 

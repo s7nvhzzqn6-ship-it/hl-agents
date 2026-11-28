@@ -39,6 +39,8 @@ async function start(
     dataDir,
     botsDir: path.join(dataDir, "bots-registry"),
     port: 0,
+    // 本文件覆盖旧的 @ 提及 / 多 main 能力；Phase 5 默认关闭，这里显式开启
+    compat: { mentions: true, multiMain: true },
   });
 }
 

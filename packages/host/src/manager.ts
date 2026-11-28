@@ -1,16 +1,17 @@
-import { randomUUID } from "node:crypto";
+import { randomUUID, createHash } from "node:crypto";
 import { mkdir, readFile, realpath, stat, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { DeepSeekProvider } from "@hl/ai";
 import type { Message, Provider } from "@hl/ai";
 import type { AgentRuntime, RunEvent, Tool, ToolResult } from "@hl/agent-core";
 import { createHarness, McpManager } from "@hl/harness";
-import type { AppConfig } from "@hl/harness";
+import type { AppConfig, CompatConfig } from "@hl/harness";
 import type {
   AttachmentView,
   BotDetail,
   BotSettingsView,
   BotSummary,
+  CompatView,
   ConversationMeta,
   ConversationSnapshot,
   FactProposalStatus,
@@ -129,6 +130,8 @@ interface ManagerOptions {
   tasks: TaskStore;
   factProposals: FactProposalStore;
   vault: CredentialVault;
+  /** 兼容/高级入口开关；缺省读取 config.compat，全部关闭 */
+  compat?: CompatConfig;
   epoch: string;
   logger?: (event: Record<string, unknown>) => void;
 }
@@ -159,6 +162,7 @@ interface ConversationState {
 export class BotManager {
   private readonly config: AppConfig;
   private readonly provider: Provider;
+  private readonly compat: { mentions: boolean; multiMain: boolean };
   private readonly allowBash: boolean;
   private readonly store: ConversationStore;
   private readonly settings: SettingsStore;
@@ -222,6 +226,11 @@ export class BotManager {
 
   constructor(options: ManagerOptions) {
     this.config = options.config;
+    const compat = options.compat ?? options.config.compat ?? {};
+    this.compat = {
+      mentions: compat.mentions === true,
+      multiMain: compat.multiMain === true,
+    };
     this.provider = options.provider;
     this.allowBash = options.allowBash;
     this.store = options.store;
@@ -284,6 +293,7 @@ export class BotManager {
       await this.ensureState(bot.id);
     }
     await this.reconcileTasks();
+    await this.migrateLegacyShadowTurns();
     for (const state of this.states.values()) {
       this.scheduleConsolidation(state);
     }
@@ -301,6 +311,81 @@ export class BotManager {
           error: error instanceof Error ? error.message : String(error),
         });
       });
+    }
+  }
+
+  /** Phase 5：历史影子 Turn → TaskRecord；无法映射的标记只读，原文保留 */
+  private async migrateLegacyShadowTurns(): Promise<void> {
+    let migrated = 0;
+    let blocked = 0;
+    for (const state of this.states.values()) {
+      let changed = false;
+      for (const turn of state.record.turns) {
+        if (turn.taskId || (turn.taskIds && turn.taskIds.length > 0) || turn.legacy) continue;
+        const targetId = turn.forwardedTo ?? turn.forwardedBy;
+        if (!targetId) continue;
+        const reason = await this.importShadowTurn(turn, targetId);
+        if (reason) {
+          turn.legacy = reason;
+          blocked += 1;
+        } else {
+          migrated += 1;
+        }
+        changed = true;
+      }
+      if (changed) await this.store.save(state.record);
+    }
+    if (migrated + blocked > 0) {
+      this.logger?.({ event: "web.legacy.migrate", migrated, blocked });
+    }
+  }
+
+  private async importShadowTurn(turn: TurnView, targetId: string): Promise<string | null> {
+    const target = await this.registry.get(targetId).catch(() => null);
+    if (!target) return "影子 Turn 的目标 Bot 已不存在，保留只读";
+    const goal = turn.user.content.replace(/\s+/g, " ").trim().slice(0, 2_000);
+    if (!goal) return "影子 Turn 没有文本内容，保留只读";
+    const taskId = "legacy-" + createHash("sha1").update(turn.id).digest("hex").slice(0, 16);
+    const existing = await this.tasks.get(taskId).catch(() => null);
+    if (existing) {
+      turn.taskIds = [taskId];
+      return null;
+    }
+    const startedAt = new Date(turn.startedAt).toISOString();
+    const endedAt = new Date(turn.endedAt ?? turn.startedAt).toISOString();
+    const succeeded = turn.status === "done";
+    const summary = (
+      turn.assistant?.content?.trim() ||
+      (succeeded ? "（历史记录无回复正文）" : "（历史记录执行未完成）")
+    ).slice(0, 4_000);
+    try {
+      await this.tasks.importLegacy({
+        taskId,
+        assigneeId: target.id,
+        domain: target.specialist?.domain ?? "general",
+        goal,
+        acceptance: ["历史影子 Turn 已迁移为任务记录，原文保留在会话记录中"],
+        memoryScope: target.specialist?.memoryScope ?? {
+          readKeys: [],
+          writeKeys: [],
+          privateNotes: false,
+        },
+        status: succeeded ? "succeeded" : "failed",
+        summary,
+        caveats: ["由历史 @/委派影子 Turn 迁移；未经过专助手 TaskResult 校验"],
+        turnId: turn.id,
+        startedAt,
+        endedAt,
+        createdAt: startedAt,
+      });
+      turn.taskIds = [taskId];
+      return null;
+    } catch (error) {
+      if (error instanceof SecretDetectedError) {
+        return "影子 Turn 内容疑似包含凭证，保留只读";
+      }
+      const message = error instanceof Error ? error.message : String(error);
+      return ("影子 Turn 无法映射: " + message).slice(0, 300);
     }
   }
 
@@ -2029,6 +2114,18 @@ export class BotManager {
           additionalProperties: false,
         },
         run: async (raw, ctx) => {
+          if (!this.compat.mentions) {
+            return {
+              ok: false,
+              content:
+                "自由委派已关闭；默认由主助手用 task_assign 把任务交给专助手。需要旧入口时在配置 compat.mentions 中开启。",
+              error: {
+                code: "COMPAT_DISABLED",
+                message: "free delegation is disabled",
+                retryable: false,
+              },
+            };
+          }
           try {
             const input = raw as { to?: unknown; task?: unknown };
             if (typeof input.to !== "string" || !input.to.trim()) {
@@ -2065,7 +2162,7 @@ export class BotManager {
     for (const state of this.states.values()) {
       if (state.record.botId === fromBotId) continue;
       const definition = await this.registry.get(state.record.botId);
-      if (!definition || definition.status !== "active") continue;
+      if (!definition || definition.status !== "active" || definition.kind === "sub") continue;
       if (
         definition.name.toLowerCase() === token ||
         definition.id.toLowerCase() === token ||
@@ -2194,7 +2291,9 @@ export class BotManager {
         inputSchema: { type: "object", properties: {}, additionalProperties: false },
         run: async () => {
           try {
-            const bots = this.botSummaries(true).map((bot) => ({
+            const bots = this.botSummaries(true)
+              .filter((bot) => this.compat.multiMain || bot.id === DEFAULT_BOT_ID)
+              .map((bot) => ({
               id: bot.id,
               name: bot.name,
               kind: bot.kind,
@@ -2224,6 +2323,18 @@ export class BotManager {
           additionalProperties: false,
         },
         run: async (raw) => {
+          if (!this.compat.multiMain) {
+            return {
+              ok: false,
+              content:
+                "多 main Bot 联邦已关闭；默认只保留一个主助手。需要时在配置 compat.multiMain 中开启。",
+              error: {
+                code: "COMPAT_DISABLED",
+                message: "multi-main federation is disabled",
+                retryable: false,
+              },
+            };
+          }
           try {
             const input = raw as { name?: unknown; purpose?: unknown };
             const bot = await this.createBot({ name: input.name, purpose: input.purpose });
@@ -2264,6 +2375,18 @@ export class BotManager {
             };
             if (typeof input.id !== "string" || !input.id.trim()) {
               throw new Error("id is required");
+            }
+            if (!this.compat.multiMain && input.id !== DEFAULT_BOT_ID) {
+              return {
+                ok: false,
+                content:
+                  "多 main Bot 联邦已关闭；不能修改其他 main Bot。需要时在配置 compat.multiMain 中开启。",
+                error: {
+                  code: "COMPAT_DISABLED",
+                  message: "multi-main federation is disabled",
+                  retryable: false,
+                },
+              };
             }
             const updated = await this.updateBotSettings(input.id, {
               name: input.name,
@@ -2399,6 +2522,13 @@ export class BotManager {
     alias?: unknown;
     purpose?: unknown;
   }): Promise<BotSummary> {
+    if (!this.compat.multiMain) {
+      throw new HttpError(
+        403,
+        "COMPAT_DISABLED",
+        "多 main Bot 联邦已关闭；默认只保留一个主助手。需要时在配置 compat.multiMain 中开启。",
+      );
+    }
     const name = typeof input.name === "string" ? input.name.trim() : "";
     if (!name || name.length > 40) {
       throw new HttpError(422, "INVALID_INPUT", "name must be 1..40 characters");
@@ -2434,6 +2564,14 @@ export class BotManager {
     const summaries: BotSummary[] = [];
     for (const state of this.states.values()) {
       if (!includeSpecialists && state.kind === "sub") continue;
+      // 默认只保留单一主助手；其他 main 仅在 compat.multiMain 开启时出现
+      if (
+        !this.compat.multiMain &&
+        !includeSpecialists &&
+        state.record.botId !== DEFAULT_BOT_ID
+      ) {
+        continue;
+      }
       const active = state.record.turns.find((turn) => turn.status === "running");
       const unread = this.inboxUnread.get(state.record.botId) ?? 0;
       summaries.push({
@@ -2462,11 +2600,22 @@ export class BotManager {
     return summaries;
   }
 
+  /** 默认模式只允许默认主助手；其他 main 仅在 compat.multiMain 开启时可用 */
+  private assertCompatBot(botId: string, kind?: "main" | "sub"): void {
+    if (kind === "sub" || this.compat.multiMain || botId === DEFAULT_BOT_ID) return;
+    throw new HttpError(
+      403,
+      "COMPAT_DISABLED",
+      "多 main Bot 联邦已关闭；默认只保留一个主助手。需要时在配置 compat.multiMain 中开启。",
+    );
+  }
+
   botDetail(botId: string): BotDetail {
     const state = this.states.get(botId);
     if (!state || state.kind === "sub") {
       throw new HttpError(404, "BOT_NOT_FOUND", "bot not found");
     }
+    this.assertCompatBot(botId, state.kind);
     const active = state.record.turns.find((turn) => turn.status === "running");
     return {
       id: botId,
@@ -2513,7 +2662,12 @@ export class BotManager {
         risk: tool.risk,
         description: tool.description,
       })),
+      compat: this.compatView(),
     };
+  }
+
+  compatView(): CompatView {
+    return { ...this.compat };
   }
 
   /** 全局设置视图（左下角入口）：模型条目 + 通用默认值 */
@@ -2585,6 +2739,7 @@ export class BotManager {
   botSettingsView(botId: string): BotSettingsView {
     const state = this.states.get(botId);
     if (!state) throw new HttpError(404, "BOT_NOT_FOUND", "bot not found");
+    this.assertCompatBot(botId, state.kind);
     return {
       botId,
       name: state.profile.name,
@@ -2737,6 +2892,7 @@ export class BotManager {
     },
   ): Promise<BotSettingsView> {
     const state = await this.ensureState(botId);
+    this.assertCompatBot(botId, state.kind);
     const profile = { ...state.profile };
     let soulChanged = false;
 
@@ -3071,6 +3227,7 @@ export class BotManager {
 
   async snapshot(botId: string, limit = 50, before?: string): Promise<ConversationSnapshot> {
     const state = await this.ensureState(botId);
+    this.assertCompatBot(botId, state.kind);
     const completed = state.record.turns.filter((turn) => turn.status !== "running");
     let end = completed.length;
     if (before) {
@@ -3120,6 +3277,13 @@ export class BotManager {
     input: string,
     clientTurnId: string,
   ): Promise<StartTurnResult> {
+    if (!this.compat.mentions || !this.compat.multiMain) {
+      throw new HttpError(
+        403,
+        "COMPAT_DISABLED",
+        "旧 @ 提及转发已关闭；默认由主助手用 task_assign 分派。需要时在配置 compat.mentions 与 compat.multiMain 中开启。",
+      );
+    }
     const from = await this.ensureState(fromBotId);
     const target = await this.ensureState(targetId);
 
@@ -3455,6 +3619,7 @@ export class BotManager {
     } = {},
   ): Promise<StartTurnResult> {
     const state = await this.ensureState(botId);
+    this.assertCompatBot(botId, state.kind);
     if (state.kind === "sub" && !options.taskId) {
       throw new HttpError(
         403,

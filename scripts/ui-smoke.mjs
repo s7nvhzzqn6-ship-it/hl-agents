@@ -43,6 +43,8 @@ const server = await startWebServer({
   dataDir: path.join(workspace, "web"),
   botsDir: path.join(workspace, "bots-registry"),
   port: 0,
+  // 冒烟覆盖旧的 @ 提及 / 多 main 面板；Phase 5 默认关闭
+  compat: { mentions: true, multiMain: true },
 });
 const browser = await chromium.launch({
   headless: true,
