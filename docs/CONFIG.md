@@ -198,6 +198,7 @@ created_by: chief
 ├── bot.json          # 身份定义（id/name/alias/kind/roleId/purpose/group/status）
 ├── SOUL.md           # 人格（注入 system prompt）
 ├── memory/           # Git Memory 仓库（MEMORY.md + 历史 commit）
+├── knowledge/        # 独立知识库 Git 仓库（与 memory 无关，按主题分类）
 └── skills/           # 预留（当前未接入运行时）
 
 ~/.hl/web/bots/<id>/settings.json   # 运行配置

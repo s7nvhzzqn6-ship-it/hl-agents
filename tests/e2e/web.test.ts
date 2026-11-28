@@ -2388,3 +2388,135 @@ test("web: memory API lists, edits and forgets facts", async () => {
   }
 });
 
+test("web: bot knowledge base is independent from memory and usable by tools", async () => {
+  const workspace = await mkdtemp(path.join(os.tmpdir(), "hl-web-knowledge-"));
+  const dataDir = path.join(workspace, "web");
+  let server: RunningWebServer | null = null;
+  try {
+    class KnowledgeProvider implements Provider {
+      readonly id = "knowledge";
+      private calls = 0;
+
+      async *complete(request: CompletionRequest): AsyncIterable<ProviderEvent> {
+        const system =
+          request.messages[0]?.role === "system" ? String(request.messages[0].content) : "";
+        if (system.includes("fact proposals")) {
+          yield { type: "text", delta: '{"facts":[]}' };
+          yield { type: "done", stopReason: "end" };
+          return;
+        }
+        this.calls += 1;
+        if (this.calls === 1) {
+          yield {
+            type: "tool_call",
+            call: {
+              id: "call_kb_write",
+              name: "knowledge_write",
+              arguments: JSON.stringify({
+                title: "HTTP 超时排查",
+                type: "pitfall",
+                tags: ["http", "timeout"],
+                body: "## 结论\n\n先查代理再查服务端。",
+                mode: "create",
+              }),
+            },
+          };
+          yield { type: "done", stopReason: "tool_use" };
+          return;
+        }
+        if (this.calls === 2) {
+          yield {
+            type: "tool_call",
+            call: {
+              id: "call_kb_search",
+              name: "knowledge_search",
+              arguments: JSON.stringify({ query: "超时", limit: 5 }),
+            },
+          };
+          yield { type: "done", stopReason: "tool_use" };
+          return;
+        }
+        yield { type: "text", delta: "已从专属知识库找到超时排查经验。" };
+        yield { type: "done", stopReason: "end" };
+      }
+    }
+
+    server = await start(workspace, dataDir, new KnowledgeProvider());
+    const cookie = await authCookie(server);
+    const headers = { "Content-Type": "application/json", Cookie: cookie };
+    const kb = server.url + BOT + "/knowledge";
+
+    const created = await fetch(kb + "/docs", {
+      method: "POST",
+      headers,
+      body: JSON.stringify({
+        title: "网络超时处理",
+        type: "pitfall",
+        tags: ["network"],
+        body: "## 结论\n\n先看 DNS，再看代理。",
+        status: "active",
+      }),
+    });
+    assert.equal(created.status, 201);
+    const doc = (await created.json()) as { id: string };
+    assert.match(doc.id, /^pitfalls\//);
+
+    const view = (await (await fetch(kb, { headers })).json()) as {
+      summary: { total: number; active: number };
+    };
+    assert.equal(view.summary.total, 1);
+    assert.equal(view.summary.active, 1);
+
+    const search = await fetch(kb + "/search", {
+      method: "POST",
+      headers,
+      body: JSON.stringify({ query: "network" }),
+    });
+    assert.equal(search.status, 200);
+    const searchBody = (await search.json()) as { results: Array<{ id: string }> };
+    assert.equal(searchBody.results[0]?.id, doc.id);
+
+    const exported = await fetch(kb + "/export?format=zip&scope=bot", { headers });
+    assert.equal(exported.status, 200);
+    assert.match(exported.headers.get("content-type") ?? "", /application\/zip/);
+
+    const turn = await fetch(server.url + BOT + "/turns", {
+      method: "POST",
+      headers,
+      body: JSON.stringify({ input: "记一条知识并查一下", clientTurnId: "ct-kb" }),
+    });
+    assert.equal(turn.status, 202);
+    const done = await waitForTurns(server, headers, 1);
+    assert.match(done.turns[0]?.assistant?.content ?? "", /专属知识库/);
+
+    const afterBot = (await (await fetch(kb, { headers })).json()) as {
+      summary: { total: number };
+    };
+    assert.equal(afterBot.summary.total, 2);
+
+    const archived = await fetch(kb + "/docs/" + encodeURIComponent(doc.id), {
+      method: "DELETE",
+      headers,
+    });
+    assert.equal(archived.status, 200);
+    const afterArchive = (await (
+      await fetch(kb + "/search", {
+        method: "POST",
+        headers,
+        body: JSON.stringify({ query: "network" }),
+      })
+    ).json()) as { results: unknown[] };
+    assert.equal(afterArchive.results.length, 0);
+
+    const memoryCommit = await fetch(server.url + BOT + "/memory", { headers });
+    assert.equal(memoryCommit.status, 200);
+    const knowledgeCommit = await fetch(kb + "/commits", { headers });
+    assert.equal(knowledgeCommit.status, 200);
+    const knowledgeCommitBody = (await knowledgeCommit.json()) as { commits: unknown[] };
+    assert.equal(knowledgeCommitBody.commits.length > 0, true);
+  } finally {
+    await server?.close().catch(() => undefined);
+    await rm(workspace, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 });
+  }
+});
+

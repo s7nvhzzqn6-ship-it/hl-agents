@@ -74,6 +74,7 @@ import {
 import { filterFactsByScope, keyInScope, mergeSharedFacts } from "./memory-scope.ts";
 import { FactProposalStore, type FactProposalRecord } from "./fact-proposals.ts";
 import { PrivateNotesStore } from "./notes.ts";
+import { KnowledgeError, KnowledgeStore, type KnowledgeWriteInput } from "./knowledge.ts";
 import { CredentialVault, hostAllowed } from "./vault.ts";
 import { SecretDetectedError } from "./secrets.ts";
 
@@ -121,6 +122,7 @@ interface ManagerOptions {
   settings: SettingsStore;
   registry: BotRegistry;
   memory: MemoryStore;
+  knowledge?: KnowledgeStore;
   inbox: InboxStore;
   sessionState: SessionStateStore;
   facts: FactStore;
@@ -170,6 +172,7 @@ export class BotManager {
   private readonly settings: SettingsStore;
   private readonly registry: BotRegistry;
   private readonly memory: MemoryStore;
+  private readonly knowledge: KnowledgeStore;
   private readonly inbox: InboxStore;
   private readonly sessionState: SessionStateStore;
   private readonly facts: FactStore;
@@ -190,6 +193,7 @@ export class BotManager {
   /** SOUL/MEMORY 内容缓存（runtime 创建时注入 system prompt） */
   private readonly soulCache = new Map<string, string>();
   private readonly memoryCache = new Map<string, string>();
+  private readonly knowledgeSummaryCache = new Map<string, string>();
   /** 进行中的 @ 转发：目标 turnId → 发起方（turn 完成后回填发起方对话） */
   private readonly pendingForwards = new Map<
     string,
@@ -235,6 +239,7 @@ export class BotManager {
     this.settings = options.settings;
     this.registry = options.registry;
     this.memory = options.memory;
+    this.knowledge = options.knowledge ?? new KnowledgeStore(this.registry.root);
     this.inbox = options.inbox;
     this.sessionState = options.sessionState;
     this.facts = options.facts;
@@ -289,6 +294,8 @@ export class BotManager {
     const bots = await this.registry.list();
     for (const bot of bots) {
       await this.ensureState(bot.id);
+      await this.knowledge.ensure(bot.id);
+      await this.refreshKnowledgeSummary(bot.id);
     }
     await this.reconcileTasks();
     for (const state of this.states.values()) {
@@ -415,6 +422,7 @@ export class BotManager {
         : undefined,
       persona: this.soulCache.get(botId),
       memory: this.memoryPrompt(botId),
+      knowledgeSummary: this.knowledgeSummaryCache.get(botId),
       rolePrompt: this.rolePromptFor(botId, kind),
       vaultResolver: async (binding, context) =>
         await this.resolveVaultForBot(botId, binding, context),
@@ -559,6 +567,18 @@ export class BotManager {
       content: stripFactProjection(this.memoryCache.get(botId) ?? ""),
       path: this.registry.memoryDir(botId) + "/MEMORY.md",
     };
+  }
+
+  /** 只把知识库的目录规模注入 system prompt，全文由工具按需取。 */
+  private async refreshKnowledgeSummary(botId: string): Promise<void> {
+    const view = await this.knowledge.view(botId);
+    const parts = Object.entries(view.summary.byType)
+      .filter(([, count]) => count > 0)
+      .map(([type, count]) => type + "(" + count + ")");
+    const text =
+      "可用主题：" + (parts.join("、") || "暂无") +
+      "；共 " + view.summary.total + " 篇（活跃 " + view.summary.active + "）。";
+    this.knowledgeSummaryCache.set(botId, text);
   }
 
   /** Turn 结束：Bot 可能改了记忆文件 → 刷新缓存 + git commit（一次 Turn 一个 commit） */
@@ -820,9 +840,11 @@ export class BotManager {
         }),
         ...this.buildSpecialistTaskTools(botId),
         ...this.buildNoteTools(botId),
+        ...this.buildKnowledgeTools(botId),
       ];
     }
     const tools = this.buildBotTools(botId);
+    tools.push(...this.buildKnowledgeTools(botId));
     if (botId === DEFAULT_BOT_ID) {
       tools.push(...this.buildAdminTools(), ...this.buildCoordinatorTools());
     }
@@ -1459,6 +1481,191 @@ export class BotManager {
         idempotent: true,
         inputSchema: { type: "object", properties: {}, additionalProperties: false },
         run: async () => ok(JSON.stringify(await this.notes.list(botId), null, 2)),
+      },
+    ];
+  }
+
+  /** 专属知识库工具：每个 Bot 只能访问自己的 knowledge/，与 memory 完全分开 */
+  private buildKnowledgeTools(botId: string): Tool[] {
+    const ok = (content: string, meta?: Record<string, unknown>): ToolResult => ({
+      ok: true,
+      content,
+      ...(meta ? { meta } : {}),
+    });
+    const toolError = (code: string, message: string): ToolResult => ({
+      ok: false,
+      content: message,
+      error: { code, message, retryable: false },
+    });
+    const errorResult = (error: unknown): ToolResult =>
+      toolError(
+        error instanceof KnowledgeError ? error.code : "KNOWLEDGE_FAILED",
+        error instanceof Error ? error.message : String(error),
+      );
+    const validTypes = ["pitfall", "runbook", "concept", "tool", "project"];
+
+    return [
+      {
+        name: "knowledge_list",
+        description:
+          "List this bot's own knowledge base. Knowledge is separate from memory: it stores reusable methods, pitfalls and decisions, not personal recollections.",
+        risk: "read",
+        idempotent: true,
+        inputSchema: {
+          type: "object",
+          properties: {
+            type: { type: "string", enum: validTypes },
+            status: { type: "string", enum: ["active", "draft", "archived"] },
+            limit: { type: "number" },
+          },
+          additionalProperties: false,
+        },
+        run: async (raw) => {
+          try {
+            const input = raw as { type?: string; status?: string; limit?: number };
+            const view = await this.knowledge.view(botId);
+            const docs = view.docs
+              .filter((doc) => !input.type || doc.type === input.type)
+              .filter((doc) => !input.status || doc.status === input.status)
+              .slice(0, Math.max(1, Math.min(input.limit ?? 50, 200)));
+            return ok(
+              JSON.stringify(
+                docs.map((doc) => ({
+                  id: doc.id,
+                  title: doc.title,
+                  type: doc.type,
+                  tags: doc.tags,
+                  status: doc.status,
+                  updatedAt: doc.updatedAt,
+                  lockedByUser: doc.lockedByUser,
+                })),
+                null,
+                2,
+              ),
+            );
+          } catch (error) {
+            return errorResult(error);
+          }
+        },
+      },
+      {
+        name: "knowledge_search",
+        description:
+          "Search this bot's own knowledge base by keyword, tag or type. Use this before writing to avoid duplicate documents.",
+        risk: "read",
+        idempotent: true,
+        inputSchema: {
+          type: "object",
+          properties: {
+            query: { type: "string" },
+            type: { type: "string", enum: validTypes },
+            tags: { type: "array", items: { type: "string" } },
+            limit: { type: "number" },
+          },
+          required: ["query"],
+          additionalProperties: false,
+        },
+        run: async (raw, ctx) => {
+          try {
+            const input = raw as { query?: string; type?: string; tags?: string[]; limit?: number };
+            if (typeof input.query !== "string" || !input.query.trim()) {
+              return toolError("INVALID_ARGS", "query is required");
+            }
+            const results = await this.knowledge.search(botId, input.query.trim(), {
+              type: validTypes.includes(input.type ?? "") ? (input.type as never) : undefined,
+              tags: Array.isArray(input.tags) ? input.tags.filter((tag) => typeof tag === "string") : undefined,
+              limit: Math.max(1, Math.min(input.limit ?? 10, 50)),
+            });
+            return ok(JSON.stringify(results, null, 2), { ctx: { purpose: "knowledge", target: "search" } });
+          } catch (error) {
+            return errorResult(error);
+          }
+        },
+      },
+      {
+        name: "knowledge_read",
+        description: "Read one document from this bot's own knowledge base by id.",
+        risk: "read",
+        idempotent: true,
+        inputSchema: {
+          type: "object",
+          properties: { id: { type: "string" } },
+          required: ["id"],
+          additionalProperties: false,
+        },
+        run: async (raw, ctx) => {
+          try {
+            const input = raw as { id?: string };
+            if (typeof input.id !== "string" || !input.id.trim()) {
+              return toolError("INVALID_ARGS", "id is required");
+            }
+            const doc = await this.knowledge.read(botId, input.id.trim());
+            if (!doc) return toolError("NOT_FOUND", "knowledge document not found");
+            return ok(
+              "# " + doc.title + "\n\n" + doc.body,
+              { ctx: { purpose: "knowledge", target: ctx.turnId } },
+            );
+          } catch (error) {
+            return errorResult(error);
+          }
+        },
+      },
+      {
+        name: "knowledge_write",
+        description:
+          "Create or append a reusable knowledge document for this bot. Use create for a new lesson, append to add an update to an existing one. Never store secrets or copy large raw tool output.",
+        risk: "write",
+        idempotent: false,
+        inputSchema: {
+          type: "object",
+          properties: {
+            id: { type: "string", description: "existing document id when appending" },
+            title: { type: "string" },
+            type: { type: "string", enum: validTypes },
+            tags: { type: "array", items: { type: "string" } },
+            body: { type: "string" },
+            mode: { type: "string", enum: ["create", "append"] },
+          },
+          required: ["title", "type", "body", "mode"],
+          additionalProperties: false,
+        },
+        run: async (raw, ctx) => {
+          try {
+            const input = raw as {
+              id?: string;
+              title?: string;
+              type?: string;
+              tags?: string[];
+              body?: string;
+              mode?: string;
+            };
+            if (
+              typeof input.title !== "string" ||
+              typeof input.body !== "string" ||
+              !validTypes.includes(input.type ?? "") ||
+              (input.mode !== "create" && input.mode !== "append")
+            ) {
+              return toolError("INVALID_ARGS", "title, type, body and mode are required");
+            }
+            const doc = await this.knowledge.write(botId, {
+              id: input.id,
+              title: input.title,
+              type: input.type as never,
+              tags: Array.isArray(input.tags) ? input.tags.filter((tag) => typeof tag === "string") : [],
+              body: input.body,
+              mode: input.mode,
+              actor: "bot",
+              sourceTurns: [ctx.turnId],
+              sourceTools: [ctx.callId],
+            });
+            await this.refreshKnowledgeSummary(botId);
+            return ok(
+              JSON.stringify({ id: doc.id, title: doc.title, status: doc.status, mode: input.mode }),
+            );
+          } catch (error) {
+            return errorResult(error);
+          }
+        },
       },
     ];
   }
@@ -3432,6 +3639,153 @@ export class BotManager {
   async memoryShow(botId: string, hash: string): Promise<string> {
     await this.ensureState(botId);
     return this.memory.show(botId, hash);
+  }
+
+  private knowledgeHttpError(error: unknown): HttpError {
+    if (error instanceof SecretDetectedError) {
+      return new HttpError(422, "SECRET_DETECTED", error.message);
+    }
+    if (error instanceof KnowledgeError) {
+      const status =
+        error.code === "NOT_FOUND"
+          ? 404
+          : error.code === "ALREADY_EXISTS" || error.code === "LOCKED" || error.code === "TYPE_MISMATCH"
+            ? 409
+            : error.code === "TOO_LARGE" || error.code === "TOO_MANY"
+              ? 413
+              : error.code === "SECRET_DETECTED"
+                ? 422
+                : 400;
+      return new HttpError(status, error.code, error.message);
+    }
+    return new HttpError(500, "KNOWLEDGE_FAILED", error instanceof Error ? error.message : String(error));
+  }
+
+  async knowledgeView(botId: string) {
+    await this.ensureState(botId);
+    return await this.knowledge.view(botId);
+  }
+
+  async knowledgeRead(botId: string, id: string) {
+    await this.ensureState(botId);
+    const doc = await this.knowledge.read(botId, id);
+    if (!doc) throw new HttpError(404, "NOT_FOUND", "knowledge document not found");
+    return doc;
+  }
+
+  async knowledgeCreate(botId: string, body: Record<string, unknown>) {
+    await this.ensureState(botId);
+    try {
+      const doc = await this.knowledge.write(botId, {
+        id: typeof body.id === "string" ? body.id : undefined,
+        title: typeof body.title === "string" ? body.title : "",
+        type: body.type as never,
+        tags: Array.isArray(body.tags) ? body.tags.filter((tag): tag is string => typeof tag === "string") : [],
+        body: typeof body.body === "string" ? body.body : "",
+        mode: "create",
+        actor: "user",
+        status: body.status === "active" || body.status === "draft" ? body.status : "draft",
+        confidence:
+          body.confidence === "high" || body.confidence === "low" ? body.confidence : "medium",
+      });
+      await this.refreshKnowledgeSummary(botId);
+      return doc;
+    } catch (error) {
+      throw this.knowledgeHttpError(error);
+    }
+  }
+
+  async knowledgeUpdate(botId: string, id: string, body: Record<string, unknown>) {
+    await this.ensureState(botId);
+    const existing = await this.knowledge.read(botId, id);
+    if (!existing) throw new HttpError(404, "NOT_FOUND", "knowledge document not found");
+    try {
+      const doc = await this.knowledge.write(botId, {
+        id,
+        title: typeof body.title === "string" && body.title.trim() ? body.title : existing.title,
+        type: (["pitfall", "runbook", "concept", "tool", "project"] as string[]).includes(
+          String(body.type),
+        )
+          ? (body.type as never)
+          : existing.type,
+        tags: Array.isArray(body.tags)
+          ? body.tags.filter((tag): tag is string => typeof tag === "string")
+          : existing.tags,
+        body: typeof body.body === "string" ? body.body : existing.body,
+        mode: "replace",
+        actor: "user",
+        status:
+          body.status === "active" || body.status === "draft" || body.status === "archived"
+            ? body.status
+            : existing.status,
+        confidence:
+          body.confidence === "high" || body.confidence === "medium" || body.confidence === "low"
+            ? body.confidence
+            : existing.confidence,
+        lockedByUser:
+          typeof body.lockedByUser === "boolean" ? body.lockedByUser : existing.lockedByUser,
+      });
+      await this.refreshKnowledgeSummary(botId);
+      return doc;
+    } catch (error) {
+      throw this.knowledgeHttpError(error);
+    }
+  }
+
+  async knowledgeArchive(botId: string, id: string): Promise<boolean> {
+    await this.ensureState(botId);
+    const changed = await this.knowledge.archive(botId, id);
+    if (changed) await this.refreshKnowledgeSummary(botId);
+    return changed;
+  }
+
+  async knowledgeRestore(botId: string, id: string): Promise<boolean> {
+    await this.ensureState(botId);
+    const changed = await this.knowledge.restore(botId, id);
+    if (changed) await this.refreshKnowledgeSummary(botId);
+    return changed;
+  }
+
+  async knowledgeSearch(botId: string, query: string, options: Record<string, unknown> = {}) {
+    await this.ensureState(botId);
+    return await this.knowledge.search(botId, query, {
+      type: typeof options.type === "string" ? (options.type as never) : undefined,
+      tags: Array.isArray(options.tags)
+        ? options.tags.filter((tag): tag is string => typeof tag === "string")
+        : undefined,
+      limit: typeof options.limit === "number" ? options.limit : undefined,
+    });
+  }
+
+  async knowledgeCommits(botId: string, id?: string) {
+    await this.ensureState(botId);
+    return await this.knowledge.commits(botId, id);
+  }
+
+  async knowledgeDiff(botId: string, hash: string): Promise<string> {
+    await this.ensureState(botId);
+    try {
+      return await this.knowledge.diff(botId, hash);
+    } catch (error) {
+      throw this.knowledgeHttpError(error);
+    }
+  }
+
+  async knowledgeExport(
+    botId: string,
+    options: { format?: string; doc?: string; scope?: string },
+  ) {
+    await this.ensureState(botId);
+    const format = options.format === "json" || options.format === "zip" ? options.format : "md";
+    try {
+      if (options.scope === "all") {
+        const bots = await this.registry.list();
+        return await this.knowledge.exportAll(format === "json" ? "json" : "zip", bots.map((bot) => bot.id));
+      }
+      return await this.knowledge.export(botId, format === "json" ? "json" : format === "zip" ? "zip" : "md", options.doc);
+    } catch (error) {
+      throw this.knowledgeHttpError(error);
+    }
   }
 
   async close(): Promise<void> {

@@ -18,6 +18,7 @@ import type {
 import { api, ApiError, openConversationStream, openHostStream, type MemoryCommit } from "../core/index.ts";
 import { BotAvatar, type GrokPhase } from "./bot-avatar.tsx";
 import { MemoryPanel } from "./memory-panel.tsx";
+import { KnowledgePanel } from "./knowledge-panel.tsx";
 import {
   ArrowDownIcon,
   ArrowUpIcon,
@@ -43,7 +44,7 @@ import {
 } from "./icons.tsx";
 
 type Connection = "connecting" | "open" | "reconnecting";
-type BotSettingsTab = "general" | "tools" | "soul" | "memory";
+type BotSettingsTab = "general" | "tools" | "soul" | "memory" | "knowledge";
 
 type RunPayload = Extract<ServerEvent, { type: "run" }>["event"];
 type PendingSend = { clientTurnId: string; input: string; attachments: AttachmentView[] };
@@ -2716,6 +2717,7 @@ function BotSettingsDialog({
         { key: "tools", label: "工具" },
         { key: "soul", label: "人格" },
         { key: "memory", label: "长期记忆" },
+        { key: "knowledge", label: "知识库" },
       ]}
       activeTab={tab}
       onTab={(key) => setTab(key as typeof tab)}
@@ -3187,6 +3189,10 @@ function BotSettingsDialog({
             </aside>
           </div>
         </div>
+      ) : null}
+
+      {tab === "knowledge" ? (
+        <KnowledgePanel botId={botId} onError={setError} />
       ) : null}
 
       {tab === "memory" ? (

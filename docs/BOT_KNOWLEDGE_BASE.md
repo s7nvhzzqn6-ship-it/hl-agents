@@ -2,7 +2,7 @@
 
 - 文档类型：系统设计 / 待实现
 - 日期：2026-11-28
-- 状态：方案已确认，尚未落代码
+- 状态：已实现（2026-11-28）
 - 定位：每个 Bot 独立拥有、Bot 自己可检索和维护、用户可通过配置入口查看与编辑的“踩坑经验库”
 - 相关文档：[LONG_TERM_MEMORY.md](LONG_TERM_MEMORY.md)、[MULTI_AGENT.md](MULTI_AGENT.md)、[CONFIG.md](CONFIG.md)、[WEB_UI.md](WEB_UI.md)
 

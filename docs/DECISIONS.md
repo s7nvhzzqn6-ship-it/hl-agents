@@ -463,6 +463,14 @@ Web 输入框支持 `↑` 召回上一条已发送输入、`↓` 回到草稿；
 - **约束**：`working` 只对应工具调用运行；工具报错但任务仍在推进时不闪 `blocked`，用户取消也不是 `blocked`。`done` / `blocked` 是展示态，查看后切走或 5 分钟失活即回到 idle；`waiting` 目前没有真实来源，先保留接口。
 - **影响**：`BotSummary.phase` / `lastTurn`、宿主 `bot.changed:phase` 事件、`BotAvatar` 组件与头像素材目录；许可与来源见 [THIRD_PARTY.md](THIRD_PARTY.md)。
 
+### D64 · Bot 专属知识库与 memory 完全分离
+
+新增 `~/.hl/bots/<id>/knowledge/`：独立 Markdown 文档库、独立 Git 仓库、独立工具与 API，专门保存可复用的经验、做法、踩坑与判断规则。memory 继续记录“记得什么、发生过什么”，knowledge 记录“会什么”，二者不互为子目录。Bot 可自动写入/追加，用户可在 Bot 配置 → 知识库中新建、修改、锁定、归档、查看提交历史并导出。
+
+- **原因**：用户明确强调“知识是知识，memory 是 memory”。长期记忆的事实/情景/投影不适合承载长篇可复用手册，混在一个 Git 仓库里也会污染审计。
+- **约束**：Bot 只能读写当前 Bot 的知识库；用户锁定后 Bot 只读；敏感信息扫描失败不写盘；归档文档默认不参与检索；第一版只导出不导入。
+- **影响**：`KnowledgeStore`、四个 Bot 工具、`/api/bots/:id/knowledge/*`、Web 知识库 Tab、独立 Git 历史；设计全文见 [BOT_KNOWLEDGE_BASE.md](BOT_KNOWLEDGE_BASE.md)。
+
 ## 待定
 
 > Q1、Q2 已定，见 D22、D23、D24。以下为剩余问题。

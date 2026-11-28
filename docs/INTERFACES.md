@@ -517,6 +517,17 @@ interface MemoryStore {
 - `GET /api/bots/:id/memory/episodes?limit=50`：情景时间线（最新在前）
 - `GET /api/bots/:id/memory`：`MEMORY.md` 提交历史；`/memory/commits/:hash`：单次 diff
 
+专属知识库（独立于 memory，`~/.hl/bots/<id>/knowledge/`）：
+
+- `GET /api/bots/:id/knowledge`：文档树与索引
+- `GET /api/bots/:id/knowledge/docs/:id`：单篇文档（id 已编码）
+- `POST /api/bots/:id/knowledge/docs`：新建文档
+- `PATCH /api/bots/:id/knowledge/docs/:id`：修改正文或元数据，含用户锁定
+- `DELETE /api/bots/:id/knowledge/docs/:id`：归档；`POST .../restore`：恢复
+- `POST /api/bots/:id/knowledge/search`：按关键词 / 标签 / 类型检索
+- `GET /api/bots/:id/knowledge/commits[/:id]`、`/knowledge/diff/:hash`：独立 Git 历史
+- `GET /api/bots/:id/knowledge/export?format=md|zip|json&doc=...&scope=bot|all`：单篇、单 Bot、JSON 备份或多 Bot 汇总导出
+
 ## 13. Policy & Approval
 
 ~~~ts

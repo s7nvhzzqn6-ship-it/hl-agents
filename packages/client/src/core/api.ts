@@ -5,6 +5,10 @@ import type {
   BotSummary,
   ConversationSnapshot,
   InboxView,
+  KnowledgeCommitView,
+  KnowledgeDocView,
+  KnowledgeSearchResultView,
+  KnowledgeView,
   MemoryEpisodesView,
   MemoryFactsView,
   RemoteInfo,
@@ -178,6 +182,88 @@ export const api = {
     }),
   botMemoryEpisodes: (botId: string, limit = 50): Promise<MemoryEpisodesView> =>
     request<MemoryEpisodesView>(botPath(botId) + "/memory/episodes?limit=" + limit),
+  knowledge: (botId: string): Promise<KnowledgeView> =>
+    request<KnowledgeView>(botPath(botId) + "/knowledge"),
+  knowledgeDoc: (botId: string, id: string): Promise<KnowledgeDocView> =>
+    request<KnowledgeDocView>(
+      botPath(botId) + "/knowledge/docs/" + encodeURIComponent(id),
+    ),
+  knowledgeCreate: (
+    botId: string,
+    input: {
+      id?: string;
+      title: string;
+      type: string;
+      tags?: string[];
+      body: string;
+      status?: string;
+      confidence?: string;
+    },
+  ): Promise<KnowledgeDocView> =>
+    request<KnowledgeDocView>(botPath(botId) + "/knowledge/docs", {
+      method: "POST",
+      body: JSON.stringify(input),
+    }),
+  knowledgeUpdate: (
+    botId: string,
+    id: string,
+    input: {
+      title?: string;
+      type?: string;
+      tags?: string[];
+      body?: string;
+      status?: string;
+      confidence?: string;
+      lockedByUser?: boolean;
+    },
+  ): Promise<KnowledgeDocView> =>
+    request<KnowledgeDocView>(
+      botPath(botId) + "/knowledge/docs/" + encodeURIComponent(id),
+      { method: "PATCH", body: JSON.stringify(input) },
+    ),
+  knowledgeArchive: (botId: string, id: string): Promise<{ archived: boolean }> =>
+    request<{ archived: boolean }>(
+      botPath(botId) + "/knowledge/docs/" + encodeURIComponent(id),
+      { method: "DELETE" },
+    ),
+  knowledgeRestore: (botId: string, id: string): Promise<{ restored: boolean }> =>
+    request<{ restored: boolean }>(
+      botPath(botId) + "/knowledge/docs/" + encodeURIComponent(id) + "/restore",
+      { method: "POST" },
+    ),
+  knowledgeSearch: (
+    botId: string,
+    query: string,
+    options: { type?: string; tags?: string[]; limit?: number } = {},
+  ): Promise<{ results: KnowledgeSearchResultView[] }> =>
+    request<{ results: KnowledgeSearchResultView[] }>(botPath(botId) + "/knowledge/search", {
+      method: "POST",
+      body: JSON.stringify({ query, ...options }),
+    }),
+  knowledgeCommits: (
+    botId: string,
+    id?: string,
+  ): Promise<{ commits: KnowledgeCommitView[] }> =>
+    request<{ commits: KnowledgeCommitView[] }>(
+      botPath(botId) +
+        "/knowledge/commits" +
+        (id ? "/" + encodeURIComponent(id) : ""),
+    ),
+  knowledgeDiff: (botId: string, hash: string): Promise<{ hash: string; diff: string }> =>
+    request<{ hash: string; diff: string }>(
+      botPath(botId) + "/knowledge/diff/" + encodeURIComponent(hash),
+    ),
+  knowledgeExportUrl: (
+    botId: string,
+    options: { format: "md" | "zip" | "json"; doc?: string; scope?: "bot" | "all" } = {
+      format: "md",
+    },
+  ): string => {
+    const params = new URLSearchParams({ format: options.format });
+    if (options.doc) params.set("doc", options.doc);
+    if (options.scope) params.set("scope", options.scope);
+    return botPath(botId) + "/knowledge/export?" + params.toString();
+  },
   inbox: (): Promise<InboxView> => request<InboxView>("/api/inbox"),
   remote: (): Promise<RemoteInfo> => request<RemoteInfo>("/api/remote"),
   markInboxRead: (input: { id?: string; botId?: string }): Promise<InboxView> =>

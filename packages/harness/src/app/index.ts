@@ -22,6 +22,8 @@ export interface HarnessOptions {
   persona?: string;
   /** Bot 核心记忆（MEMORY.md 内容）+ 文件路径；Bot 通过文件工具自行维护 */
   memory?: { content: string; path: string };
+  /** Bot 专属知识库索引摘要；与 memory 独立，只注入概览不注入全文 */
+  knowledgeSummary?: string;
   /** 结构化会话状态投影（当前事务/约定/下一步）；每次请求随 system prompt 注入 */
   sessionState?: string;
   /** 生效的长期按键事实投影；每次请求随 system prompt 注入 */
@@ -103,6 +105,15 @@ export function createHarness(options: HarnessOptions): Harness {
       "## 历史检索",
       "When the user asks about earlier conversations, decisions, dates or details that are not in the current context, call history_search before answering.",
       "If history_search returns no results, say you do not know. Never invent an answer.",
+    );
+  }
+  if (options.knowledgeSummary?.trim()) {
+    systemPrompt.push(
+      "",
+      "## 专属知识库（knowledge）",
+      "知识库与 memory 是独立的两套系统：memory 回答“记得什么”，knowledge 回答“该怎么做”。",
+      options.knowledgeSummary.trim().slice(0, 2_000),
+      "遇到踩坑、工具限制或可复用做法时，先用 knowledge_search 查找；确认有长期价值后用 knowledge_write 追加，不要重复建档。",
     );
   }
   if (options.persona?.trim()) {

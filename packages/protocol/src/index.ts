@@ -467,3 +467,58 @@ export interface MemoryFactsView {
 export interface MemoryEpisodesView {
   episodes: EpisodeView[];
 }
+
+/** 专属知识库（独立于 memory）：可复用的经验、做法、坑与判断规则 */
+export type KnowledgeType = "pitfall" | "runbook" | "concept" | "tool" | "project";
+export type KnowledgeStatus = "active" | "draft" | "archived";
+export type KnowledgeConfidence = "high" | "medium" | "low";
+
+export interface KnowledgeDocView {
+  id: string;
+  title: string;
+  type: KnowledgeType;
+  tags: string[];
+  status: KnowledgeStatus;
+  confidence: KnowledgeConfidence;
+  createdAt: string;
+  updatedAt: string;
+  createdBy: "bot" | "user";
+  updatedBy: "bot" | "user";
+  userEdited: boolean;
+  lockedByUser: boolean;
+  sourceTurns: string[];
+  sourceTools: string[];
+  supersedes: string[];
+  body: string;
+}
+
+export interface KnowledgeSummaryView {
+  total: number;
+  active: number;
+  draft: number;
+  archived: number;
+  byType: Record<KnowledgeType, number>;
+  updatedAt?: string;
+}
+
+export interface KnowledgeView {
+  summary: KnowledgeSummaryView;
+  docs: KnowledgeDocView[];
+  index: string;
+}
+
+export interface KnowledgeSearchResultView {
+  id: string;
+  title: string;
+  type: KnowledgeType;
+  tags: string[];
+  status: KnowledgeStatus;
+  score: number;
+  snippet: string;
+}
+
+export interface KnowledgeCommitView {
+  hash: string;
+  subject: string;
+  date: string;
+}

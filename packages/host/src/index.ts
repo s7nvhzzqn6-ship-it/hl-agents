@@ -8,6 +8,7 @@ export * from "./tasks.ts";
 export * from "./memory-scope.ts";
 export * from "./fact-proposals.ts";
 export * from "./notes.ts";
+export * from "./knowledge.ts";
 export * from "./vault.ts";
 export * from "./secrets.ts";
 export * from "./bots.ts";

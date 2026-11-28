@@ -221,6 +221,18 @@ try {
   await aside.getByRole("button", { name: /其他 BOT/ }).click();
   await page.waitForTimeout(150);
 
+  // —— Bot 配置 → 知识库：入口、文档树与导出 ——
+  await page.locator('button[aria-label^="配置 "]').first().click({ force: true });
+  await page.getByRole("dialog", { name: "Bot 配置" }).waitFor({ timeout: 10_000 });
+  await page.getByRole("button", { name: "知识库", exact: true }).click();
+  await page.locator('[data-testid="knowledge-panel"]').waitFor({ timeout: 10_000 });
+  const knowledge = {
+    panel: true,
+    exportLinks: await page.locator('a[href*="/knowledge/export"]').count(),
+    editor: await page.locator('textarea[aria-label="知识库正文"]').count(),
+  };
+  await page.getByRole("button", { name: "关闭", exact: true }).click();
+
   await page.setViewportSize({ width: 390, height: 844 });
   await page.reload({ waitUntil: "domcontentloaded" });
   await page.locator("textarea").waitFor({ timeout: 10_000 });
@@ -234,6 +246,7 @@ try {
   console.log("ui-history", JSON.stringify(history));
   console.log("ui-grok", JSON.stringify(grok));
   console.log("ui-effort", JSON.stringify(effort));
+  console.log("ui-knowledge", JSON.stringify(knowledge));
   console.log("ui-sidebar", JSON.stringify(sidebar));
   console.log("ui-panel", JSON.stringify(panel));
   console.log("ui-upload", JSON.stringify(upload));
@@ -245,8 +258,9 @@ try {
   const historyOk = history.up === "hi" && history.down === "";
   const grokOk = grok.count > 0 && grok.svg && grok.phased;
   const effortOk = effort.count === 1 && effort.value !== null;
+  const knowledgeOk = knowledge.panel && knowledge.exportLinks >= 3 && knowledge.editor === 1;
   const sidebarOk = sidebar.group && sidebar.filtered && sidebar.groupCollapsed && sidebar.otherCollapsed;
-  if (errors.length > 0 || safety.xss !== 0 || safety.imgs !== 0 || safety.badLinks !== 0 || mobile.overflowX || !panelOk || !uploadOk || !memoryOk || !historyOk || !grokOk || !effortOk || !sidebarOk) {
+  if (errors.length > 0 || safety.xss !== 0 || safety.imgs !== 0 || safety.badLinks !== 0 || mobile.overflowX || !panelOk || !uploadOk || !memoryOk || !historyOk || !grokOk || !effortOk || !knowledgeOk || !sidebarOk) {
     process.exitCode = 1;
   }
 } finally {

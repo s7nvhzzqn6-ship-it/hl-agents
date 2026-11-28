@@ -9,6 +9,7 @@ import type { AppConfig } from "@hl/harness";
 import { Auth } from "./auth.ts";
 import { BotRegistry } from "./bots.ts";
 import { MemoryStore } from "./memory.ts";
+import { KnowledgeStore } from "./knowledge.ts";
 import { BotManager, HttpError, MAX_UPLOAD_BYTES } from "./manager.ts";
 import type { ApiErrorBody, HostEvent, ServerEvent } from "@hl/protocol";
 import { SettingsStore } from "./settings.ts";
@@ -78,6 +79,7 @@ export async function startWebServer(options: WebServerOptions): Promise<Running
     options.botsDir ?? path.join(os.homedir(), ".hl", "bots"),
   );
   const memory = new MemoryStore(registry.root);
+  const knowledge = new KnowledgeStore(registry.root);
   const sessionState = new SessionStateStore(registry.root);
   const facts = new FactStore(registry.root);
   const episodes = new EpisodeStore(registry.root);
@@ -98,6 +100,7 @@ export async function startWebServer(options: WebServerOptions): Promise<Running
       settings,
       registry,
       memory,
+      knowledge,
       inbox,
       sessionState,
       facts,
@@ -518,6 +521,87 @@ async function routeApi(
         return;
       }
       throw new HttpError(405, "METHOD_NOT_ALLOWED", "method not allowed");
+    }
+
+    if (segments[3] === "knowledge") {
+      // 专属知识库：与 memory 完全独立的目录、Git 仓库、工具与 API
+      if (segments.length === 4 && method === "GET") {
+        sendJson(res, 200, await ctx.manager.knowledgeView(botId));
+        return;
+      }
+      if (segments.length === 5 && segments[4] === "search" && method === "POST") {
+        const body = await readJson(req);
+        const results = await ctx.manager.knowledgeSearch(
+          botId,
+          typeof body.query === "string" ? body.query : "",
+          { type: body.type, tags: body.tags, limit: body.limit },
+        );
+        sendJson(res, 200, { results });
+        return;
+      }
+      if (segments.length === 5 && segments[4] === "export" && method === "GET") {
+        const exported = await ctx.manager.knowledgeExport(botId, {
+          format: url.searchParams.get("format") ?? "md",
+          doc: url.searchParams.get("doc") ?? undefined,
+          scope: url.searchParams.get("scope") ?? "bot",
+        });
+        res.writeHead(200, {
+          "Content-Type": exported.contentType,
+          "Content-Disposition": 'attachment; filename="' + exported.filename + '"',
+          "Cache-Control": "no-store",
+        });
+        res.end(exported.data);
+        return;
+      }
+      if (segments.length === 5 && segments[4] === "commits" && method === "GET") {
+        sendJson(res, 200, { commits: await ctx.manager.knowledgeCommits(botId) });
+        return;
+      }
+      if (segments.length === 6 && segments[4] === "commits" && method === "GET") {
+        sendJson(res, 200, {
+          commits: await ctx.manager.knowledgeCommits(botId, decodeURIComponent(segments[5])),
+        });
+        return;
+      }
+      if (segments.length === 6 && segments[4] === "diff" && method === "GET") {
+        sendJson(res, 200, {
+          hash: decodeURIComponent(segments[5]),
+          diff: await ctx.manager.knowledgeDiff(botId, decodeURIComponent(segments[5])),
+        });
+        return;
+      }
+      if (segments[4] === "docs") {
+        if (segments.length === 5 && method === "POST") {
+          const body = await readJson(req);
+          sendJson(res, 201, await ctx.manager.knowledgeCreate(botId, body));
+          return;
+        }
+        if (segments.length === 6) {
+          const id = decodeURIComponent(segments[5]);
+          if (method === "GET") {
+            sendJson(res, 200, await ctx.manager.knowledgeRead(botId, id));
+            return;
+          }
+          if (method === "PATCH") {
+            const body = await readJson(req);
+            sendJson(res, 200, await ctx.manager.knowledgeUpdate(botId, id, body));
+            return;
+          }
+          if (method === "DELETE") {
+            sendJson(res, 200, { archived: await ctx.manager.knowledgeArchive(botId, id) });
+            return;
+          }
+          throw new HttpError(405, "METHOD_NOT_ALLOWED", "method not allowed");
+        }
+        if (segments.length === 7 && segments[6] === "restore" && method === "POST") {
+          sendJson(res, 200, {
+            restored: await ctx.manager.knowledgeRestore(botId, decodeURIComponent(segments[5])),
+          });
+          return;
+        }
+        throw new HttpError(404, "NOT_FOUND", "not found");
+      }
+      throw new HttpError(404, "NOT_FOUND", "not found");
     }
 
     if (segments[3] === "memory") {
