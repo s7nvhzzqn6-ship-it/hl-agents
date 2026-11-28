@@ -245,7 +245,7 @@ export function KnowledgePanel({
         </label>
       </div>
 
-      <div className="grid min-h-[520px] gap-3 lg:grid-cols-[230px_minmax(0,1fr)]">
+      <div className="grid min-h-[480px] gap-3 lg:grid-cols-[230px_minmax(0,1fr)]">
         <section className="rounded-xl bg-black/[0.03] p-1.5">
           <div className="flex flex-wrap gap-1 px-1.5 pb-2">
             {TYPE_OPTIONS.map((option) => (
@@ -402,7 +402,7 @@ export function KnowledgePanel({
                 <textarea
                   value={body}
                   onChange={(event) => setBody(event.target.value)}
-                  rows={12}
+                  rows={9}
                   aria-label="知识库正文"
                   placeholder={"## 结论\n\n## 做法\n\n## 验证"}
                   className="thin-scroll w-full resize-y rounded-lg border border-black/[0.08] px-3 py-2 font-mono text-[12px] leading-5 focus:outline-none"
