@@ -1,80 +1,192 @@
 /**
- * 像素头像（BotPixel 风格）：名字哈希 → 确定性像素脸，同名永远同脸。
- * working（Bot 有活跃 Turn）时加动画，模拟「工作时变身」。
+ * GrokBot 头像：身份由颜色和体形表达，状态由动作表达。
+ *
+ * 渲染层来自 dsh-grok-buddy（BSD-3-Clause，见同目录 LICENSE），
+ * 这里只保留纯 SVG/动画部分，自己负责 React 生命周期与暂停策略。
  */
 
-function hashName(name: string): number {
+import { useEffect, useRef } from "react";
+import { TB_EXPRESSIONS, TB_SHAPES } from "./grokbot/data.js";
+import { createBot, runBot, setBotInk, setBotState } from "./grokbot/engine.js";
+
+export type GrokPhase = "idle" | "thinking" | "working" | "waiting" | "done" | "blocked";
+
+const PHASE_MOTION: Record<GrokPhase, string> = {
+  idle: "rest",
+  thinking: "tri-dot",
+  working: "spin",
+  waiting: "half-lidded",
+  done: "orbit",
+  blocked: "bang",
+};
+
+const PHASE_LABEL: Record<GrokPhase, string> = {
+  idle: "待命",
+  thinking: "思考中",
+  working: "正在处理",
+  waiting: "等待确认",
+  done: "刚完成",
+  blocked: "已阻止",
+};
+
+/** 8 个官方身份色与对应体形；顺序固定，改顺序会让已有 Bot 换脸。 */
+const IDENTITIES = [
+  { shape: "blob", ink: "#1084FE" },
+  { shape: "hex", ink: "#9159FE" },
+  { shape: "cloud", ink: "#FF9800" },
+  { shape: "wedge", ink: "#FF309B" },
+  { shape: "pebble", ink: "#FF6700" },
+  { shape: "teardrop", ink: "#97683D" },
+  { shape: "squircle", ink: "#00BCA6" },
+  { shape: "tablet", ink: "#FF263C" },
+] as const;
+
+const EYE_FILL = "#fcfcfc";
+const DONE_TTL_MS = 5 * 60_000;
+
+function hashSeed(value: string): number {
   let hash = 0x811c9dc5;
-  for (let index = 0; index < name.length; index += 1) {
-    hash ^= name.charCodeAt(index);
+  for (let index = 0; index < value.length; index += 1) {
+    hash ^= value.charCodeAt(index);
     hash = Math.imul(hash, 0x01000193);
   }
   return hash >>> 0;
 }
 
-function nextBits(bits: number): number {
-  let value = bits;
-  value = (value ^ (value << 13)) >>> 0;
-  value = (value ^ (value >>> 7)) >>> 0;
-  value = (value ^ (value << 17)) >>> 0;
-  return value;
+function identityOf(seed: string): (typeof IDENTITIES)[number] {
+  // 主 Bot 固定蓝色 blob，其他 Bot 按稳定 id 哈希，重命名不会换脸。
+  if (seed === "main") return IDENTITIES[0];
+  return IDENTITIES[hashSeed(seed) % IDENTITIES.length];
 }
 
-/** 6×6 左右对称网格 + 眼睛/嘴，完全由名字决定 */
-function buildGrid(name: string): boolean[][] {
-  let bits = hashName(name) || 1;
-  const half: boolean[][] = [];
-  for (let row = 0; row < 6; row += 1) {
-    const line: boolean[] = [];
-    for (let col = 0; col < 3; col += 1) {
-      bits = nextBits(bits);
-      line.push(bits % 2 === 1);
-    }
-    half.push(line);
-  }
-  const grid = half.map((line) => [line[0], line[1], line[2], line[2], line[1], line[0]]);
-  // 眼睛（第 2 行）与嘴（第 5 行）固定，保证像一张脸
-  grid[1] = [false, true, false, false, true, false];
-  grid[4] = [false, false, true, true, false, false];
-  return grid;
+function prefersReducedMotion(): boolean {
+  return (
+    typeof window !== "undefined" &&
+    typeof window.matchMedia === "function" &&
+    window.matchMedia("(prefers-reduced-motion: reduce)").matches
+  );
+}
+
+interface AvatarRunner {
+  stop(): void;
+  pause(): void;
+  resume(): void;
+  step?(time?: number): void;
+  repaintStatic?: (() => void) | null;
 }
 
 export function BotAvatar({
   name,
+  seed,
+  phase,
   size = 32,
   working = false,
+  animated = false,
+  muted,
   className = "",
 }: {
   name: string;
+  /** 稳定身份（Bot id）；不传时退回 name。 */
+  seed?: string;
+  phase?: GrokPhase;
   size?: number;
   working?: boolean;
+  animated?: boolean;
+  /** 默认只在动态空闲态稍微褪色，消息列表里的静态头像保持身份色。 */
+  muted?: boolean;
   className?: string;
 }) {
-  const hue = hashName(name) % 360;
-  const grid = buildGrid(name);
-  const body = `hsl(${hue} 72% 62%)`;
-  const face = `hsl(${hue} 45% 16%)`;
-  const background = `hsl(${hue} 32% 18%)`;
+  const hostRef = useRef<HTMLSpanElement | null>(null);
+  const instanceRef = useRef<ReturnType<typeof createBot> | null>(null);
+  const runnerRef = useRef<AvatarRunner | null>(null);
+  const resolvedPhase: GrokPhase = phase ?? (working ? "working" : "idle");
+  const phaseRef = useRef(resolvedPhase);
+  phaseRef.current = resolvedPhase;
+
+  const identity = identityOf(seed || name);
+  const shape = TB_SHAPES[identity.shape] ?? TB_SHAPES.blob;
+  const motion = PHASE_MOTION[resolvedPhase];
+  const dimmed = muted ?? (animated && resolvedPhase === "idle");
+
+  useEffect(() => {
+    const host = hostRef.current;
+    if (!host) return;
+    const instance = createBot({
+      shape,
+      expressions: TB_EXPRESSIONS,
+      bodyFill: identity.ink,
+      eyeFill: EYE_FILL,
+      size,
+    });
+    setBotState(instance, PHASE_MOTION[phaseRef.current]);
+    host.replaceChildren(instance.svg);
+    instanceRef.current = instance;
+
+    const runner = runBot(instance, {
+      reduced: !animated || prefersReducedMotion(),
+    }) as unknown as AvatarRunner;
+    runnerRef.current = runner;
+
+    let observer: IntersectionObserver | null = null;
+    let onVisibility: (() => void) | null = null;
+    if (animated && !prefersReducedMotion()) {
+      if (typeof IntersectionObserver === "function") {
+        observer = new IntersectionObserver(
+          (entries) => {
+            for (const entry of entries) {
+              if (entry.isIntersecting) runner.resume();
+              else runner.pause();
+            }
+          },
+          { threshold: 0.01 },
+        );
+        observer.observe(host);
+      }
+      onVisibility = () => {
+        if (document.visibilityState === "visible") runner.resume();
+        else runner.pause();
+      };
+      document.addEventListener("visibilitychange", onVisibility);
+    }
+
+    return () => {
+      observer?.disconnect();
+      if (onVisibility) document.removeEventListener("visibilitychange", onVisibility);
+      runner.stop();
+      host.replaceChildren();
+      runnerRef.current = null;
+      instanceRef.current = null;
+    };
+  }, [animated, identity.ink, identity.shape, shape, size]);
+
+  useEffect(() => {
+    const instance = instanceRef.current;
+    if (!instance) return;
+    setBotState(instance, motion);
+    runnerRef.current?.repaintStatic?.();
+  }, [motion]);
+
+  useEffect(() => {
+    const instance = instanceRef.current;
+    if (instance) setBotInk(instance, identity.ink, EYE_FILL);
+  }, [identity.ink]);
+
   return (
-    <svg
-      width={size}
-      height={size}
-      viewBox="0 0 6 6"
-      aria-hidden="true"
-      className={"bot-avatar block " + (working ? "bot-avatar-working " : "") + className}
-    >
-      <rect width="6" height="6" fill={background} />
-      {grid.flatMap((line, row) =>
-        line.map((filled, col) =>
-          filled ? (
-            <rect key={row + "-" + col} x={col} y={row} width="1" height="1" fill={body} />
-          ) : null,
-        ),
-      )}
-      {/* 眼睛与嘴用深色覆盖，呈现「脸」 */}
-      <rect x="1" y="1" width="1" height="1" fill={face} />
-      <rect x="4" y="1" width="1" height="1" fill={face} />
-      <rect x="2" y="4" width="2" height="1" fill={face} />
-    </svg>
+    <span
+      ref={hostRef}
+      role="img"
+      aria-label={`${name} 头像，${PHASE_LABEL[resolvedPhase]}`}
+      data-phase={resolvedPhase}
+      data-animated={animated ? "true" : "false"}
+      className={"grok-avatar " + className}
+      style={{
+        width: size,
+        height: size,
+        opacity: dimmed ? 0.72 : 1,
+        transition: "opacity 180ms ease",
+      }}
+    />
   );
 }
+
+export { DONE_TTL_MS, PHASE_LABEL as GROK_PHASE_LABEL };

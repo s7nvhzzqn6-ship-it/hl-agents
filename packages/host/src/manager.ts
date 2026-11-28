@@ -9,6 +9,8 @@ import type { AppConfig } from "@hl/harness";
 import type {
   AttachmentView,
   BotDetail,
+  BotLastTurn,
+  BotPhase,
   BotSettingsView,
   BotSummary,
   ConversationMeta,
@@ -2052,12 +2054,34 @@ export class BotManager {
     return this.botSummaries().find((entry) => entry.id === bot.id)!;
   }
 
+  /** 侧栏头像只吃「现在在做什么」；完成/失败展示交给客户端结合 lastTurn 处理 */
+  private botPulse(active: TurnView | undefined): BotPhase {
+    if (!active) return "idle";
+    if (active.tools.some((tool) => tool.state === "running")) return "working";
+    return "thinking";
+  }
+
+  private lastTurnOf(state: ConversationState): BotLastTurn | undefined {
+    for (let index = state.record.turns.length - 1; index >= 0; index -= 1) {
+      const turn = state.record.turns[index];
+      if (!turn || turn.status === "running" || !turn.endedAt) continue;
+      return {
+        id: turn.id,
+        status: turn.status,
+        endedAt: turn.endedAt,
+        ...(turn.errorCode ? { errorCode: turn.errorCode } : {}),
+      };
+    }
+    return undefined;
+  }
+
   botSummaries(includeSpecialists = false): BotSummary[] {
     const summaries: BotSummary[] = [];
     for (const state of this.states.values()) {
       if (!includeSpecialists && state.kind === "sub") continue;
       const active = state.record.turns.find((turn) => turn.status === "running");
       const unread = this.inboxUnread.get(state.record.botId) ?? 0;
+      const lastTurn = this.lastTurnOf(state);
       summaries.push({
         id: state.record.botId,
         name: state.profile.name,
@@ -2068,6 +2092,8 @@ export class BotManager {
         group: state.group,
         status: "active",
         runtime: active ? "running" : "sleeping",
+        phase: this.botPulse(active),
+        ...(lastTurn ? { lastTurn } : {}),
         unread,
         currentActivity: active
           ? {
@@ -2091,6 +2117,7 @@ export class BotManager {
       throw new HttpError(404, "BOT_NOT_FOUND", "bot not found");
     }
     const active = state.record.turns.find((turn) => turn.status === "running");
+    const lastTurn = this.lastTurnOf(state);
     return {
       id: botId,
       name: state.profile.name,
@@ -2101,6 +2128,8 @@ export class BotManager {
       group: state.group,
       status: "active",
       runtime: active ? "running" : "sleeping",
+      phase: this.botPulse(active),
+      ...(lastTurn ? { lastTurn } : {}),
       unread: this.inboxUnread.get(botId) ?? 0,
       currentActivity: active
         ? {
@@ -3876,6 +3905,10 @@ export class BotManager {
     }
     this.scheduleSave(state);
     this.broadcast(state, (seq) => ({ type: "run", turnId: turn.id, event, seq }));
+    if (event.type === "tool_call" || event.type === "tool_result") {
+      // 侧栏所有 Bot 都要在「思考」和「跑工具」之间切换，不能只靠当前对话的 SSE。
+      this.broadcastHost({ type: "bot.changed", id: turn.botId, action: "phase" });
+    }
   }
 
   private async failTurn(

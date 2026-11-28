@@ -455,6 +455,14 @@ Web 输入框支持 `↑` 召回上一条已发送输入、`↓` 回到草稿；
 - **原因**：Bot 数量增加后，平铺列表难以快速定位；搜索与折叠是高频操作。
 - **影响**：`BotDefinition` / `BotSummary` / `BotSettingsView` 增加 `group`；Bot 设置页新增分组输入；侧栏按分组渲染，不再只按 id 平铺。
 
+### D63 · GrokBot 状态脸替换状态点
+
+侧栏、会话顶部和 Bot 面板的头像改为 GrokBot 风格：颜色与体形由 Bot id 稳定哈希得到，动作表示 idle / thinking / working / waiting / done / blocked；原有右下角状态点移除，不新增可见 UI。渲染层移植自 `dsh-grok-buddy` 的 BSD-3-Clause 纯 SVG/动画模块，不复用它的 DSH 宿主注入与状态判定。
+
+- **原因**：状态信息应该长在头像上，而不是再挂一个需要解释的小圆点；个人助手场景下，看一眼就知道 Bot 在思考、跑工具、等待、失败还是刚完成。
+- **约束**：`working` 只对应工具调用运行；工具报错但任务仍在推进时不闪 `blocked`，用户取消也不是 `blocked`。`done` / `blocked` 是展示态，查看后切走或 5 分钟失活即回到 idle；`waiting` 目前没有真实来源，先保留接口。
+- **影响**：`BotSummary.phase` / `lastTurn`、宿主 `bot.changed:phase` 事件、`BotAvatar` 组件与头像素材目录；许可与来源见 [THIRD_PARTY.md](THIRD_PARTY.md)。
+
 ## 待定
 
 > Q1、Q2 已定，见 D22、D23、D24。以下为剩余问题。

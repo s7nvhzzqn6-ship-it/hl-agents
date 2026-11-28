@@ -31,11 +31,12 @@ async function start(
   dataDir: string,
   provider: Provider,
   overrides: Partial<ReturnType<typeof config>> = {},
+  options: { allowBash?: boolean } = {},
 ): Promise<RunningWebServer> {
   return await startWebServer({
     config: { ...config(workspace), ...overrides },
     provider,
-    allowBash: false,
+    allowBash: options.allowBash ?? false,
     dataDir,
     botsDir: path.join(dataDir, "bots-registry"),
     port: 0,
@@ -56,6 +57,7 @@ async function conversation(server: RunningWebServer, headers: Record<string, st
   return (await response.json()) as {
     conversation: { botId: string; status: string };
     turns: Array<{
+      id: string;
       status: string;
       retryable?: boolean;
       user: { content: string; attachments?: Array<{ name: string; path: string }> };
@@ -170,6 +172,37 @@ class SlowProvider implements Provider {
       );
     });
     yield { type: "usage", usage: { inputTokens: 3, outputTokens: 2 } };
+    yield { type: "done", stopReason: "end" };
+  }
+}
+
+class PhaseProvider implements Provider {
+  readonly id = "phase";
+  private calls = 0;
+
+  async *complete(request: CompletionRequest): AsyncIterable<ProviderEvent> {
+    const system =
+      request.messages[0]?.role === "system" ? String(request.messages[0].content) : "";
+    if (system.includes("fact proposals")) {
+      yield { type: "text", delta: '{"facts":[]}' };
+      yield { type: "done", stopReason: "end" };
+      return;
+    }
+    this.calls += 1;
+    if (this.calls === 1) {
+      yield {
+        type: "tool_call",
+        call: {
+          id: "call_phase",
+          name: "bash",
+          arguments: JSON.stringify({ command: "sleep 0.4" }),
+        },
+      };
+      yield { type: "done", stopReason: "tool_use" };
+      return;
+    }
+    yield { type: "text", delta: "完成了" };
+    yield { type: "usage", usage: { inputTokens: 2, outputTokens: 1 } };
     yield { type: "done", stopReason: "end" };
   }
 }
@@ -311,6 +344,56 @@ test("web: tool result is stored and exposed", async () => {
     const output = await fetch(server.url + BOT + "/tools/call_read", { headers });
     assert.equal(output.status, 200);
     assert.match(await output.text(), /hello tool/);
+  } finally {
+    await server?.close().catch(() => undefined);
+    await rm(workspace, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 });
+  }
+});
+
+test("web: bot summary exposes working phase and last completed turn", async () => {
+  const workspace = await mkdtemp(path.join(os.tmpdir(), "hl-web-phase-"));
+  const dataDir = path.join(workspace, "web");
+  let server: RunningWebServer | null = null;
+  try {
+    server = await start(workspace, dataDir, new PhaseProvider(), {}, { allowBash: true });
+    const cookie = await authCookie(server);
+    const headers = { "Content-Type": "application/json", Cookie: cookie };
+
+    const summary = async (): Promise<{
+      id: string;
+      phase: string;
+      lastTurn?: { id: string; status: string; endedAt: number };
+    }> => {
+      const response = await fetch(server!.url + "/api/bots", { headers });
+      assert.equal(response.status, 200);
+      const list = (await response.json()) as Array<{
+        id: string;
+        phase: string;
+        lastTurn?: { id: string; status: string; endedAt: number };
+      }>;
+      return list.find((entry) => entry.id === "main")!;
+    };
+
+    const turn = await fetch(server.url + BOT + "/turns", {
+      method: "POST",
+      headers,
+      body: JSON.stringify({ input: "跑个工具", clientTurnId: "ct-phase" }),
+    });
+    assert.equal(turn.status, 202);
+
+    let sawWorking = false;
+    for (let attempt = 0; attempt < 80 && !sawWorking; attempt += 1) {
+      sawWorking = (await summary()).phase === "working";
+      if (!sawWorking) await new Promise((resolve) => setTimeout(resolve, 20));
+    }
+    assert.equal(sawWorking, true, "summary should expose a running tool as working");
+
+    const done = await waitForTurns(server, headers, 1);
+    const finished = await summary();
+    assert.equal(finished.phase, "idle");
+    assert.equal(finished.lastTurn?.id, done.turns[0]?.id ?? "");
+    assert.equal(finished.lastTurn?.status, "done");
+    assert.ok(finished.lastTurn.endedAt > 0);
   } finally {
     await server?.close().catch(() => undefined);
     await rm(workspace, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 });

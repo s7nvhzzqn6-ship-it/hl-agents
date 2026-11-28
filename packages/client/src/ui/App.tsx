@@ -15,7 +15,7 @@ import type {
   WebMeta,
 } from "@hl/protocol";
 import { api, ApiError, openConversationStream, openHostStream, type MemoryCommit } from "../core/index.ts";
-import { BotAvatar } from "./bot-avatar.tsx";
+import { BotAvatar, type GrokPhase } from "./bot-avatar.tsx";
 import { MemoryPanel } from "./memory-panel.tsx";
 import {
   ArrowDownIcon,
@@ -75,6 +75,38 @@ function saveInputHistory(botId: string, entries: string[]): void {
   } catch {
     // 隐私模式或存储满时忽略
   }
+}
+
+const BOT_DONE_TTL_MS = 5 * 60_000;
+const BOT_SEEN_PREFIX = "hl.botSeen.";
+
+function seenCompletionOf(botId: string): string | null {
+  try {
+    return localStorage.getItem(BOT_SEEN_PREFIX + botId);
+  } catch {
+    return null;
+  }
+}
+
+function markCompletionSeen(bot: BotSummary | undefined): void {
+  if (!bot?.lastTurn) return;
+  try {
+    localStorage.setItem(BOT_SEEN_PREFIX + bot.id, bot.lastTurn.id);
+  } catch {
+    // 忽略隐私模式
+  }
+}
+
+/** 把宿主的活动态 + 最近终态折叠成侧栏头像要显示的六态。 */
+function displayPhaseOf(bot: BotSummary): GrokPhase {
+  const active = bot.phase ?? (bot.runtime === "running" ? "thinking" : "idle");
+  if (active !== "idle") return active;
+  const last = bot.lastTurn;
+  if (!last) return "idle";
+  if (last.status !== "done" && last.status !== "failed") return "idle";
+  if (Date.now() - last.endedAt > BOT_DONE_TTL_MS) return "idle";
+  if (seenCompletionOf(bot.id) === last.id) return "idle";
+  return last.status === "done" ? "done" : "blocked";
 }
 
 export function App() {
@@ -931,6 +963,7 @@ export function App() {
       setDrawerOpen(false);
       return;
     }
+    markCompletionSeen(bots.find((entry) => entry.id === botId));
     setDockOpen(false);
     setPanelBotId(null);
     setAttachments([]);
@@ -976,6 +1009,8 @@ export function App() {
   const bot = bots.find((entry) => entry.id === botId) ?? bots[0];
   const mainBotEntry = bots.find((entry) => entry.id === "main") ?? null;
   const otherBots = bots.filter((entry) => entry.id !== "main");
+  const botPhase = displayPhaseOf(bot);
+  const mainPhase = mainBotEntry ? displayPhaseOf(mainBotEntry) : "idle";
   const search = botSearch.trim().toLowerCase();
   const filteredOtherBots = search
     ? otherBots.filter(
@@ -1074,7 +1109,12 @@ export function App() {
                       }
                     >
                       <span className="flex h-6 w-6 shrink-0 items-center justify-center rounded-full">
-                  <BotAvatar name={candidate.name} size={24} working={candidate.runtime === "running"} />
+                  <BotAvatar
+                    name={candidate.name}
+                    seed={candidate.id}
+                    phase={displayPhaseOf(candidate)}
+                    size={24}
+                  />
                 </span>
                       <span className="min-w-0 flex-1">
                         <span className="block truncate text-[13px] text-zinc-800">
@@ -1314,7 +1354,7 @@ export function App() {
             rail ? (
               <button
                 type="button"
-                title={"主 Bot · " + mainBotEntry.name + " · " + statusLabel(mainBotEntry.runtime)}
+                title={"主 Bot · " + mainBotEntry.name + " · " + statusLabel(mainPhase)}
                 onClick={() => switchBot(mainBotEntry.id)}
                 onContextMenu={(event) => {
                   event.preventDefault();
@@ -1323,14 +1363,14 @@ export function App() {
                 className="relative mx-auto mb-1 flex h-10 w-10 items-center justify-center rounded-2xl border border-black/[0.14] bg-black/[0.05]"
               >
                 <span className="flex h-8 w-8 items-center justify-center rounded-full">
-                  <BotAvatar name={mainBotEntry.name} size={32} working={mainBotEntry.runtime === "running"} />
+                  <BotAvatar
+                    name={mainBotEntry.name}
+                    seed={mainBotEntry.id}
+                    phase={mainPhase}
+                    size={32}
+                    animated
+                  />
                 </span>
-                <span
-                  className={
-                    "absolute -bottom-0.5 -right-0.5 h-2.5 w-2.5 rounded-full ring-2 ring-[#fcfcfc] " +
-                    runtimeDot(mainBotEntry.runtime)
-                  }
-                />
               </button>
             ) : (
               <button
@@ -1348,14 +1388,14 @@ export function App() {
                 <div className="flex items-center gap-2.5">
                   <div className="relative shrink-0">
                     <div className="flex h-9 w-9 items-center justify-center rounded-full">
-                  <BotAvatar name={mainBotEntry.name} size={36} working={mainBotEntry.runtime === "running"} />
-                </div>
-                    <span
-                      className={
-                        "absolute -bottom-0.5 -right-0.5 h-2.5 w-2.5 rounded-full ring-2 ring-[#fcfcfc] " +
-                        runtimeDot(mainBotEntry.runtime)
-                      }
-                    />
+                      <BotAvatar
+                        name={mainBotEntry.name}
+                        seed={mainBotEntry.id}
+                        phase={mainPhase}
+                        size={36}
+                        animated
+                      />
+                    </div>
                   </div>
                   <div className="min-w-0 flex-1">
                     <div className="flex items-center gap-1.5">
@@ -1367,7 +1407,7 @@ export function App() {
                       </span>
                     </div>
                     <div className="truncate text-[13px] text-zinc-500">
-                      {statusLabel(mainBotEntry.runtime)} · 和你的主对话
+                      {statusLabel(mainPhase)} · 和你的主对话
                     </div>
                   </div>
                   <button
@@ -1499,6 +1539,7 @@ export function App() {
                   key={item.id}
                   item={item}
                   active={item.id === botId}
+                  phase={displayPhaseOf(item)}
                   rail
                   onSelect={() => switchBot(item.id)}
                   onOpenPanel={() => openPanel(item.id)}
@@ -1547,6 +1588,7 @@ export function App() {
                                   key={item.id}
                                   item={item}
                                   active={item.id === botId}
+                                  phase={displayPhaseOf(item)}
                                   onSelect={() => switchBot(item.id)}
                                   onOpenPanel={() => openPanel(item.id)}
                                   onOpenSettings={() => openBotSettings(item.id)}
@@ -1567,6 +1609,7 @@ export function App() {
                         key={item.id}
                         item={item}
                         active={item.id === botId}
+                        phase={displayPhaseOf(item)}
                         onSelect={() => switchBot(item.id)}
                         onOpenPanel={() => openPanel(item.id)}
                         onOpenSettings={() => openBotSettings(item.id)}
@@ -1616,21 +1659,21 @@ export function App() {
 
           <div className="relative shrink-0">
             <div className="flex h-9 w-9 items-center justify-center rounded-full">
-                  <BotAvatar name={bot.name} size={36} working={bot.runtime === "running"} />
-                </div>
-            <span
-              className={
-                "absolute -bottom-0.5 -right-0.5 h-2.5 w-2.5 rounded-full ring-2 ring-[#fcfcfc] " +
-                runtimeDot(bot.runtime)
-              }
-            />
+              <BotAvatar
+                name={bot.name}
+                seed={bot.id}
+                phase={botPhase}
+                size={36}
+                animated
+              />
+            </div>
           </div>
 
           <div className="min-w-0">
             <div className="flex items-center gap-2">
               <h1 className="truncate text-[16px] font-semibold tracking-tight">{bot.name}</h1>
-              <span className={"status-pill " + statusPillClass(bot.runtime)}>
-                {statusLabel(bot.runtime)}
+              <span className={"status-pill " + statusPillClass(botPhase)}>
+                {statusLabel(botPhase)}
               </span>
             </div>
             <p className="hidden truncate text-[13px] text-zinc-500 sm:block">
@@ -3437,6 +3480,7 @@ function BotDock({
   // 双向有过往来（我 @ 它，或它 @ 我）就列出
   const others = bots.filter((bot) => bot.id !== currentBotId && countFor(bot.id) > 0);
   const selected = others.find((bot) => bot.id === selectedBotId) ?? null;
+  const selectedPhase = selected ? displayPhaseOf(selected) : "idle";
 
   type Exchange = { kind: "out" | "in"; turn: TurnView };
   const exchanges: Exchange[] = selectedBotId
@@ -3482,7 +3526,7 @@ function BotDock({
           ) : null}
           {others.map((bot) => {
             const count = countFor(bot.id);
-            const active = bot.runtime === "running";
+            const phase = displayPhaseOf(bot);
             return (
               <button
                 key={bot.id}
@@ -3493,13 +3537,19 @@ function BotDock({
                   (selectedBotId === bot.id ? "bg-black/[0.06]" : "hover:bg-black/[0.04]")
                 }
               >
-                <BotAvatar name={bot.name} size={28} working={active} />
+                <BotAvatar
+                  name={bot.name}
+                  seed={bot.id}
+                  phase={phase}
+                  size={28}
+                  animated
+                />
                 <span className="min-w-0 flex-1">
                   <span className="block truncate text-[13px] font-medium text-zinc-900">
                     {bot.name}
                   </span>
                   <span className="block truncate text-[11px] text-zinc-500">
-                    {active ? "回复中…" : statusLabel(bot.runtime)}
+                    {statusLabel(phase)}
                     {count > 0 ? " · " + count + " 次往来" : ""}
                   </span>
                 </span>
@@ -3514,7 +3564,13 @@ function BotDock({
       {selected ? (
         <div className="fixed inset-x-3 bottom-3 z-40 flex max-h-[72dvh] flex-col overflow-hidden rounded-2xl border border-black/[0.08] bg-white shadow-[0_30px_80px_-24px_rgba(0,0,0,0.35)] md:inset-x-auto md:bottom-auto md:right-[344px] md:top-[68px] md:h-[520px] md:w-[360px] md:max-h-[74dvh]">
           <header className="flex shrink-0 items-center gap-2.5 border-b border-black/[0.06] px-4 py-3">
-            <BotAvatar name={selected.name} size={26} working={selected.runtime === "running"} />
+            <BotAvatar
+              name={selected.name}
+              seed={selected.id}
+              phase={selectedPhase}
+              size={26}
+              animated
+            />
             <div className="min-w-0 flex-1">
               <div className="truncate text-[13px] font-medium text-zinc-900">
                 {selected.name}
@@ -3994,6 +4050,7 @@ function TurnDetailsDialog({
 function OtherBotRow({
   item,
   active,
+  phase,
   rail = false,
   onSelect,
   onOpenPanel,
@@ -4001,6 +4058,7 @@ function OtherBotRow({
 }: {
   item: BotSummary;
   active: boolean;
+  phase: GrokPhase;
   rail?: boolean;
   onSelect: () => void;
   onOpenPanel: () => void;
@@ -4010,7 +4068,7 @@ function OtherBotRow({
     return (
       <button
         type="button"
-        title={item.name + " · " + statusLabel(item.runtime)}
+        title={item.name + " · " + statusLabel(phase)}
         onClick={onSelect}
         onContextMenu={(event) => {
           event.preventDefault();
@@ -4020,18 +4078,18 @@ function OtherBotRow({
       >
         <span
           className={
-            "flex h-9 w-9 items-center justify-center overflow-hidden rounded-full " +
+            "flex h-9 w-9 items-center justify-center rounded-full " +
             (active ? "ring-2 ring-black/25" : "")
           }
         >
-          <BotAvatar name={item.name} size={36} working={item.runtime === "running"} />
+          <BotAvatar
+            name={item.name}
+            seed={item.id}
+            phase={phase}
+            size={36}
+            animated
+          />
         </span>
-        <span
-          className={
-            "absolute bottom-0 right-0 h-2.5 w-2.5 rounded-full ring-2 ring-[#fcfcfc] " +
-            runtimeDot(item.runtime)
-          }
-        />
       </button>
     );
   }
@@ -4057,21 +4115,21 @@ function OtherBotRow({
       <div className="flex items-center gap-2.5">
         <div className="relative shrink-0">
           <div className="flex h-8 w-8 items-center justify-center rounded-full">
-            <BotAvatar name={item.name} size={32} working={item.runtime === "running"} />
+            <BotAvatar
+              name={item.name}
+              seed={item.id}
+              phase={phase}
+              size={32}
+              animated
+            />
           </div>
-          <span
-            className={
-              "absolute -bottom-0.5 -right-0.5 h-2.5 w-2.5 rounded-full ring-2 ring-[#fcfcfc] " +
-              runtimeDot(item.runtime)
-            }
-          />
         </div>
         <div className="min-w-0 flex-1">
           <div className="flex items-center gap-1.5">
             <span className="truncate text-[14px] font-medium">{item.name}</span>
           </div>
           <div className="truncate text-[13px] text-zinc-500">
-            {statusLabel(item.runtime)} · {item.purpose ?? item.roleId}
+            {statusLabel(phase)} · {item.purpose ?? item.roleId}
           </div>
         </div>
         {!active ? (
@@ -4143,7 +4201,13 @@ function EmptyState({
   return (
     <div className="flex h-full flex-col items-center justify-center px-4 pb-16 pt-4 text-center sm:pb-24 sm:pt-6">
       <div className="flex flex-col items-center">
-        <BotAvatar name={bot.name} size={56} />
+        <BotAvatar
+          name={bot.name}
+          seed={bot.id}
+          phase={displayPhaseOf(bot)}
+          size={56}
+          animated
+        />
         <h2 className="mt-6 text-[28px] font-semibold leading-tight tracking-[-0.02em] text-zinc-900 sm:text-[32px]">
           有什么可以帮你？
         </h2>
@@ -4403,24 +4467,21 @@ function formatClock(value: number): string {
 }
 
 
-function runtimeDot(runtime: string): string {
-  if (runtime === "running") return "animate-pulse bg-[#ff6b35]";
-  if (runtime === "waiting_input") return "bg-amber-400";
-  if (runtime === "error") return "bg-rose-400";
-  return "bg-zinc-600";
-}
-
-function statusLabel(runtime: string): string {
-  if (runtime === "running") return "运行中";
-  if (runtime === "waiting_input") return "等待输入";
-  if (runtime === "error") return "异常";
+function statusLabel(phase: string): string {
+  if (phase === "working") return "正在处理";
+  if (phase === "thinking") return "思考中";
+  if (phase === "waiting") return "等待确认";
+  if (phase === "done") return "刚完成";
+  if (phase === "blocked") return "已阻止";
   return "待命";
 }
 
-function statusPillClass(runtime: string): string {
-  if (runtime === "running") return "border-black/[0.08] bg-black/[0.07] text-zinc-800";
-  if (runtime === "waiting_input") return "border-amber-500/30 bg-amber-400/[0.18] text-amber-700";
-  if (runtime === "error") return "border-rose-500/30 bg-rose-400/[0.08] text-rose-600";
+function statusPillClass(phase: string): string {
+  if (phase === "working") return "border-black/[0.08] bg-black/[0.07] text-zinc-800";
+  if (phase === "thinking") return "border-sky-500/20 bg-sky-400/[0.10] text-sky-700";
+  if (phase === "waiting") return "border-amber-500/30 bg-amber-400/[0.18] text-amber-700";
+  if (phase === "blocked") return "border-rose-500/30 bg-rose-400/[0.08] text-rose-600";
+  if (phase === "done") return "border-emerald-500/20 bg-emerald-400/[0.12] text-emerald-700";
   return "border-black/[0.08] bg-black/[0.03] text-zinc-500";
 }
 

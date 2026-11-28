@@ -388,33 +388,27 @@ details summary::-webkit-details-marker {
   text-decoration: underline;
 }
 
-/* 像素头像 */
-.bot-avatar {
-  image-rendering: pixelated;
-  border-radius: inherit;
+/* GrokBot 头像：画布比身体大一圈，尾迹可以伸出槽位但不参与布局。 */
+.grok-avatar {
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  justify-content: center;
+  line-height: 0;
+  vertical-align: middle;
 }
 
-.bot-avatar-working {
-  animation: avatar-working 1.6s ease-in-out infinite;
-}
-
-@keyframes avatar-working {
-  0%,
-  100% {
-    filter: saturate(1) brightness(1);
-    transform: scale(1);
-  }
-  50% {
-    filter: saturate(1.4) brightness(1.12);
-    transform: scale(1.06);
-  }
+.grok-avatar > svg {
+  display: block;
+  width: 100%;
+  height: 100%;
+  overflow: visible;
 }
 
 @media (prefers-reduced-motion: reduce) {
   .fade-in,
   .typing-dots i,
-  .pulse-soft,
-  .bot-avatar-working {
+  .pulse-soft {
     animation: none;
   }
 

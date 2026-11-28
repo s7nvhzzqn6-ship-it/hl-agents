@@ -66,6 +66,13 @@ try {
   );
   await page.screenshot({ path: "/tmp/hl-web-desktop.png" });
 
+  // —— GrokBot 头像：侧栏必须有 SVG，且状态写在 data-phase 上 ——
+  const grok = await page.locator("aside .grok-avatar").evaluateAll((nodes) => ({
+    count: nodes.length,
+    svg: nodes.every((node) => !!node.querySelector("svg")),
+    phased: nodes.every((node) => typeof node.getAttribute("data-phase") === "string"),
+  }));
+
   // —— 输入历史：↑ 召回上一条，↓ 回到草稿 ——
   await page.locator("textarea").press("ArrowUp");
   const recalled = await page.locator("textarea").inputValue();
@@ -220,6 +227,7 @@ try {
 
   console.log("ui-safety", JSON.stringify({ ...safety, ...mobile }));
   console.log("ui-history", JSON.stringify(history));
+  console.log("ui-grok", JSON.stringify(grok));
   console.log("ui-sidebar", JSON.stringify(sidebar));
   console.log("ui-panel", JSON.stringify(panel));
   console.log("ui-upload", JSON.stringify(upload));
@@ -229,8 +237,9 @@ try {
   const uploadOk = upload.chip && upload.preview;
   const memoryOk = memory.stats && memory.timeline;
   const historyOk = history.up === "hi" && history.down === "";
+  const grokOk = grok.count > 0 && grok.svg && grok.phased;
   const sidebarOk = sidebar.group && sidebar.filtered && sidebar.groupCollapsed && sidebar.otherCollapsed;
-  if (errors.length > 0 || safety.xss !== 0 || safety.imgs !== 0 || safety.badLinks !== 0 || mobile.overflowX || !panelOk || !uploadOk || !memoryOk || !historyOk || !sidebarOk) {
+  if (errors.length > 0 || safety.xss !== 0 || safety.imgs !== 0 || safety.badLinks !== 0 || mobile.overflowX || !panelOk || !uploadOk || !memoryOk || !historyOk || !grokOk || !sidebarOk) {
     process.exitCode = 1;
   }
 } finally {

@@ -10,8 +10,17 @@ export type DeliveryStatus =
   | "failed";
 
 export type BotRuntime = "sleeping" | "running" | "waiting_input" | "error";
+/** Bot 当前正在做的事；done/blocked 是完成展示态，由前端按 lastTurn 决定 */
+export type BotPhase = "idle" | "thinking" | "working" | "waiting";
 export type BotStatus = "active" | "paused" | "retired";
 export type ConversationStatus = "idle" | "running" | "interrupted" | "failed";
+
+export interface BotLastTurn {
+  id: string;
+  status: "done" | "failed" | "aborted" | "interrupted";
+  endedAt: number;
+  errorCode?: string;
+}
 
 export interface CurrentActivity {
   kind: "turn";
@@ -31,6 +40,10 @@ export interface BotSummary {
   group?: string;
   status: BotStatus;
   runtime: BotRuntime;
+  /** 当前活动态；done/blocked 不在这里，由客户端结合 lastTurn 展示 */
+  phase: BotPhase;
+  /** 最近一次已经结束的 Turn；用于完成/错误停止的展示 */
+  lastTurn?: BotLastTurn;
   unread: number;
   currentActivity?: CurrentActivity;
   budgetUsage?: Usage;
@@ -229,7 +242,7 @@ export interface StartTurnResult {
 
 /** host 级事件（/api/events，W2a）：多标签页同步，不传 transcript */
 export type HostEvent =
-  | { type: "bot.changed"; id: string; action: "created" | "updated" | "turn.started" | "turn.ended" }
+  | { type: "bot.changed"; id: string; action: "created" | "updated" | "turn.started" | "turn.ended" | "phase" }
   | { type: "inbox.changed"; id: string; action: "appended" | "read" }
   | { type: "work.changed"; id: string; action: string }
   | { type: "task.changed"; id: string; action: "created" | "status" | "result" }
