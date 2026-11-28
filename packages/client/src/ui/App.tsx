@@ -2965,14 +2965,32 @@ function BotSettingsDialog({
               tool.name.toLowerCase().includes(query) ||
               toolLabel(tool.name).includes(query) ||
               toolDescription(tool.name, tool.description).includes(query);
+            const fileTools = new Set(["read", "write", "edit", "bash", "http_request", "browser"]);
+            const isMemoryTool = (name: string): boolean =>
+              name === "history_search" || name.startsWith("task_") || name.startsWith("note_");
             const groups = [
               {
                 title: "文件与命令",
-                tools: all.filter((tool) => !tool.name.startsWith("bot_")).filter(matches),
+                tools: all.filter((tool) => fileTools.has(tool.name)).filter(matches),
+              },
+              {
+                title: "任务与记忆",
+                tools: all.filter((tool) => isMemoryTool(tool.name)).filter(matches),
               },
               {
                 title: "协作与委派",
                 tools: all.filter((tool) => tool.name.startsWith("bot_")).filter(matches),
+              },
+              {
+                title: "扩展工具",
+                tools: all
+                  .filter(
+                    (tool) =>
+                      !fileTools.has(tool.name) &&
+                      !isMemoryTool(tool.name) &&
+                      !tool.name.startsWith("bot_"),
+                  )
+                  .filter(matches),
               },
             ];
             return (
@@ -2984,7 +3002,12 @@ function BotSettingsDialog({
                   <span>关闭后模型无法调用该工具</span>
                 </div>
 
-                {groups.map((group) => (
+                {groups.every((group) => group.tools.length === 0) ? (
+                  <p className="rounded-xl bg-black/[0.03] px-3 py-4 text-center text-[12px] text-zinc-500">
+                    无匹配工具
+                  </p>
+                ) : null}
+                {groups.filter((group) => group.tools.length > 0).map((group) => (
                   <section key={group.title} className="overflow-hidden rounded-xl bg-black/[0.03]">
                     <div className="flex items-center justify-between px-3.5 pb-1.5 pt-2.5">
                       <span className="text-[10px] font-medium uppercase tracking-[0.14em] text-zinc-500">
@@ -2996,9 +3019,6 @@ function BotSettingsDialog({
                       </span>
                     </div>
                     <div className="p-1.5 pt-0">
-                      {group.tools.length === 0 ? (
-                        <p className="px-2 py-2 text-[12px] text-zinc-500">无匹配工具</p>
-                      ) : null}
                       {group.tools.map((tool) => (
                         <div
                           key={tool.name}
@@ -3375,6 +3395,18 @@ const TOOL_LABELS_CLIENT: Record<string, string> = {
   write: "写入文件",
   edit: "编辑文件",
   bash: "执行命令",
+  http_request: "发送网络请求",
+  browser: "浏览网页",
+  history_search: "搜索历史记录",
+  task_specialists: "查看可委派 Bot",
+  task_assign: "分派任务",
+  task_resume: "恢复任务",
+  task_followup: "补充任务材料",
+  task_switch: "转派任务",
+  task_report: "回报任务结果",
+  note_write: "写入私有笔记",
+  note_read: "读取私有笔记",
+  note_list: "列出私有笔记",
   bot_delegate: "委派其他 Bot",
   bot_list: "列出 Bot",
   bot_create: "创建 Bot",
@@ -3382,14 +3414,32 @@ const TOOL_LABELS_CLIENT: Record<string, string> = {
 };
 
 const TOOL_DESCRIPTIONS_CLIENT: Record<string, string> = {
-  read: "读取 workspace 内的文件",
+  read: "读取工作区内的文件",
   write: "写入或覆盖文件",
-  edit: "按唯一 old_string 编辑文件",
-  bash: "在 workspace 内执行 shell 命令",
-  bot_list: "列出所有 Bot 及运行状态",
-  bot_create: "创建新的 Bot",
-  bot_configure: "修改 Bot 的名字 / 目录 / 模型",
-  bot_delegate: "把任务交给另一个 Bot 并等待回复",
+  edit: "按唯一原文片段修改文件",
+  bash: "在工作区内执行终端命令",
+  http_request: "发送受控网络请求，可引用凭证",
+  browser: "读取网页标题与正文，可引用凭证",
+  history_search: "查找已完成的历史对话和长期记录",
+  task_specialists: "查看当前可接收任务的 Bot 档案",
+  task_assign: "把一件完整任务交给一个 Bot 执行",
+  task_resume: "带上用户决定继续一个等待中的任务",
+  task_followup: "给未结案任务补充材料或约束",
+  task_switch: "把开放任务改派给另一个 Bot",
+  task_report: "回报任务最终结果或等待用户决定",
+  note_write: "写入只属于当前 Bot 的私有笔记",
+  note_read: "读取当前 Bot 的一份私有笔记",
+  note_list: "列出当前 Bot 的私有笔记",
+  bot_list: "列出所有 Bot 及其运行状态",
+  bot_create: "创建新的主 Bot",
+  bot_configure: "修改 Bot 的名字、目录或模型",
+  bot_delegate: "后台委派给其他 Bot，完成后自动回填结果",
+};
+
+const TOOL_STATE_LABELS: Record<string, string> = {
+  running: "运行中",
+  done: "完成",
+  error: "失败",
 };
 
 function toolLabel(name: string): string {
@@ -3398,6 +3448,10 @@ function toolLabel(name: string): string {
 
 function toolDescription(name: string, fallback: string): string {
   return TOOL_DESCRIPTIONS_CLIENT[name] ?? fallback;
+}
+
+function toolStateLabel(state: string): string {
+  return TOOL_STATE_LABELS[state] ?? state;
 }
 
 function InfoTile({
@@ -3983,8 +4037,11 @@ function TurnDetailsDialog({
                     className="rounded-xl border border-black/[0.07] px-3 py-2.5"
                   >
                     <div className="flex flex-wrap items-center gap-2 text-[12px]">
-                      <code className="rounded bg-black/[0.04] px-1.5 py-0.5 font-mono text-zinc-700">
-                        {tool.name}
+                      <code
+                        title={tool.name}
+                        className="rounded bg-black/[0.04] px-1.5 py-0.5 text-zinc-700"
+                      >
+                        {toolLabel(tool.name)}
                       </code>
                       <span
                         className={
@@ -3996,7 +4053,7 @@ function TurnDetailsDialog({
                               : "bg-rose-500/10 text-rose-700")
                         }
                       >
-                        {tool.state}
+                        {toolStateLabel(tool.state)}
                       </span>
                       {tool.errorCode ? (
                         <span className="font-mono text-[11px] text-rose-600">
