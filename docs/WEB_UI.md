@@ -4,6 +4,7 @@
 > 界面基线：**Bot 常驻，只有一个持续对话线程，没有会话列表**；交流日志完整落盘，上下文自动压缩保持简洁。导航以 Bots / Spaces / Work 组织。参考 [GROK_BOT.md](GROK_BOT.md) 与 [BOTS.md](BOTS.md)。
 > 关联：[ARCHITECTURE.md](ARCHITECTURE.md) §11、[INTERFACES.md](INTERFACES.md) §16、[DECISIONS.md](DECISIONS.md) D47–D53 / Q8。
 > **目标形态**：[MULTI_AGENT.md](MULTI_AGENT.md) 规定用户只面对单一主助手；现有 Bot 列表后续收敛为管理视图，专助手不提供用户直接对话入口。
+> **当前实现（2026-11-28）**：多 main Bot 列表 + `@` 提及 + 侧边对话面板继续作为默认入口；专助手/子 Bot 团队与任务卡暂不启用。`bot_delegate` 异步执行，结果完成后自动作为委托卡片出现在来源对话。
 
 ## 0. 本次修订摘要
 

@@ -82,6 +82,10 @@ const UPLOAD_PATH = /^\.hl\/uploads\/\d{4}-\d{2}-\d{2}\/att-[A-Za-z0-9-]+(?:\.[A
 const MAX_CLIENT_TURN_ID = 120;
 /** 全局并发 Turn 上限；超出直接 429，不排队 */
 const MAX_RUNNING_TURNS = 2;
+/** 单个 Bot 同时挂起的异步委派上限 */
+const MAX_PENDING_DELEGATIONS = 5;
+/** 异步委派最长等待时间；超时后取消目标 Turn，并把失败结果回填到来源对话 */
+const DELEGATION_TIMEOUT_MS = 10 * 60 * 1000;
 
 export class HttpError extends Error {
   readonly status: number;
@@ -183,6 +187,19 @@ export class BotManager {
   >();
   /** 工具发起的 Bot 间委派边（防 A→B→A 死锁） */
   private readonly activeDelegations = new Set<string>();
+  /** 异步委派：目标 Turn id → 来源与任务；目标结束后回填到来源对话 */
+  private readonly pendingDelegations = new Map<
+    string,
+    {
+      fromBotId: string;
+      targetId: string;
+      targetName: string;
+      task: string;
+      startedAt: number;
+      edge: string;
+      timer: NodeJS.Timeout;
+    }
+  >();
   /** 专助手 Bot → 当前任务 id；一个 Bot 同时只跑一个 Turn，task_report 只认这一条 */
   private readonly botTasks = new Map<string, string>();
   /** 当前任务 Turn 的访问边界：事实注入与历史检索按此过滤 */
@@ -753,13 +770,11 @@ export class BotManager {
     return [
       "## 主助手职责",
       "- 用户只面对你。能一句话答清的短问直接回答，不为了用工具而派活。",
-      "- 需要领域工作、外部操作或材料时，先调用 task_specialists 查看专助手，再用 task_assign 下发完整简报。",
-      "- 一件任务只交给一名专助手；分配前确认 domain 与 assigneeId 来自档案，不按聊天先后选人。",
-      "- 同一目标已有开放任务时，task_assign 会返回原任务；不要重复派发或另起一名专助手。",
-      "- 收到 needs_user 结果后，把 userDecisionsNeeded 原样问用户；用户答复后用 task_resume 续跑同一 taskId。",
-      "- 用户补充材料时：未结案用 task_followup；已结案后的追问用 task_assign 并传 followUpOf；明确换领域用 task_switch。",
-      "- 收到 TaskResult 后向用户转告 summary、deliverables、caveats、userDecisionsNeeded；保留意见与待决项不得删改。",
-      "- 专助手 failed 或 needs_user 时，说明已完成部分、缺什么、请用户决定什么；不自动换人重跑。",
+      "- 需要其他 Bot 做事时，用 bot_delegate 把目标与任务说清楚；调用后会立即返回。",
+      "- bot_delegate 是异步的：不要等待、不要轮询，也不要把本轮拖到对方完成。",
+      "- 对方完成后，结果会自动出现在当前对话里；期间继续处理用户的其他请求，可以同时挂多件委派。",
+      "- 同一目标不要重复派发同样的任务；需要多个 Bot 时逐个委派，Bot 之间不能互相直连。",
+      "- 对方失败或超时，向用户说明失败原因，并询问是否重试。",
     ].join("\n");
   }
 
@@ -1485,8 +1500,9 @@ export class BotManager {
       {
         name: "bot_delegate",
         description:
-          "Delegate a task to another bot and wait for its reply. The exchange is recorded on both sides " +
-          "and visible to the user in the Bot panel. Use when another bot is better suited for the task.",
+          "Start a task on another bot asynchronously and return immediately. " +
+          "The target works in the background; its result appears in this conversation when it finishes. " +
+          "Do not wait, poll, or keep this turn open for the result. Use it when another bot is better suited.",
         risk: "write",
         idempotent: false,
         inputSchema: {
@@ -1498,7 +1514,7 @@ export class BotManager {
           required: ["to", "task"],
           additionalProperties: false,
         },
-        run: async (raw, ctx) => {
+        run: async (raw) => {
           try {
             const input = raw as { to?: unknown; task?: unknown };
             if (typeof input.to !== "string" || !input.to.trim()) {
@@ -1511,7 +1527,6 @@ export class BotManager {
               botId,
               input.to.trim(),
               input.task.trim(),
-              ctx.signal,
             );
             return { ok: true, content: result };
           } catch (error) {
@@ -1547,12 +1562,11 @@ export class BotManager {
     return null;
   }
 
-  /** Bot→Bot 委派：启动目标 Turn、等待结束，并在来源侧留下一条委托记录 */
+  /** Bot→Bot 异步委派：启动目标 Turn 后立即返回，目标结束后回填来源对话 */
   private async delegateToBot(
     fromBotId: string,
     toRaw: string,
     task: string,
-    signal: AbortSignal,
   ): Promise<string> {
     const target = await this.findDelegateTarget(fromBotId, toRaw);
     if (!target) throw new Error("target bot not found: " + toRaw);
@@ -1560,63 +1574,158 @@ export class BotManager {
     if (targetState.record.turns.some((turn) => turn.status === "running")) {
       throw new Error("target bot is busy: " + target.name);
     }
+    const pendingForFrom = [...this.pendingDelegations.values()].filter(
+      (entry) => entry.fromBotId === fromBotId,
+    );
+    if (pendingForFrom.length >= MAX_PENDING_DELEGATIONS) {
+      throw new Error("too many pending delegations; wait for one to finish");
+    }
+    const duplicate = pendingForFrom.find(
+      (entry) => entry.targetId === target.id && entry.task === task,
+    );
+    if (duplicate) {
+      return (
+        "已委派给「" +
+        target.name +
+        "」：" +
+        task +
+        "。同一任务正在后台执行，完成后会通知你。"
+      );
+    }
     const edge = fromBotId + "->" + target.id;
     const reverse = target.id + "->" + fromBotId;
-    if (this.activeDelegations.has(reverse) || this.activeDelegations.has(edge)) {
+    if (this.activeDelegations.has(edge)) {
+      throw new Error("a delegation to " + target.name + " is already in progress");
+    }
+    if (this.activeDelegations.has(reverse)) {
       throw new Error("delegation cycle detected between " + fromBotId + " and " + target.id);
     }
     this.activeDelegations.add(edge);
 
+    let started: StartTurnResult;
     try {
-      const started = await this.startTurn(target.id, task, "tool-" + randomUUID(), {
+      started = await this.startTurn(target.id, task, "tool-" + randomUUID(), {
         forwardedBy: fromBotId,
       });
-      const replyTurn = await this.waitForTurn(target.id, started.turnId, signal);
-      const reply = (replyTurn.assistant?.content ?? "").trim();
-
-      // 来源侧留一条已完成记录（面板/对话可见）
-      const from = this.states.get(fromBotId);
-      if (from) {
-        const now = Date.now();
-        const shadow: TurnView = {
-          id: "turn-" + randomUUID(),
-          botId: fromBotId,
-          clientTurnId: "delegate-" + randomUUID(),
-          status: replyTurn.status,
-          startedAt: now,
-          endedAt: Date.now(),
-          forwardedTo: target.id,
-          user: {
-            id: "msg-" + randomUUID(),
-            role: "user",
-            content: task,
-            createdAt: now,
-          },
-          assistant: {
-            id: "msg-" + randomUUID(),
-            role: "assistant",
-            content: reply || replyTurn.assistant?.content || "",
-            deliveryStatus: replyTurn.status === "done" ? "delivered" : "failed",
-            createdAt: Date.now(),
-          },
-          tools: [],
-        };
-        from.record.turns.push(shadow);
-        from.record.updatedAt = new Date().toISOString();
-        await this.saveNow(from);
-        this.broadcast(from, (seq) => ({
-          type: "conversation",
-          conversation: this.metaOf(from),
-          activeTurn: from.record.turns.find((turn) => turn.status === "running") ?? null,
-          lastSeq: from.seq,
-          epoch: this.epoch,
-          seq,
-        }));
-      }
-      return reply || "(target returned no text)";
-    } finally {
+    } catch (error) {
       this.activeDelegations.delete(edge);
+      throw error;
     }
+
+    const timer = setTimeout(() => {
+      const pending = this.pendingDelegations.get(started.turnId);
+      if (!pending) return;
+      this.logger?.({
+        event: "web.delegate.timeout",
+        fromBotId,
+        targetId: pending.targetId,
+        turnId: started.turnId,
+      });
+      void this.cancel(pending.targetId).catch(() => undefined);
+    }, DELEGATION_TIMEOUT_MS);
+    timer.unref?.();
+
+    this.pendingDelegations.set(started.turnId, {
+      fromBotId,
+      targetId: target.id,
+      targetName: target.name,
+      task,
+      startedAt: Date.now(),
+      edge,
+      timer,
+    });
+    this.logger?.({
+      event: "web.delegate.started",
+      fromBotId,
+      targetId: target.id,
+      turnId: started.turnId,
+    });
+    return (
+      "已委派给「" +
+      target.name +
+      "」：" +
+      task +
+      "。对方在后台处理，完成后结果会自动出现在对话里；你可以继续做别的事。"
+    );
+  }
+
+  /** 目标 Turn 终态后，把异步委派结果追加到来源对话 */
+  private async completeAsyncDelegation(targetTurn: TurnView): Promise<void> {
+    const pending = this.pendingDelegations.get(targetTurn.id);
+    if (!pending) return;
+    this.pendingDelegations.delete(targetTurn.id);
+    clearTimeout(pending.timer);
+    this.activeDelegations.delete(pending.edge);
+    const from = this.states.get(pending.fromBotId);
+    if (!from) return;
+
+    const done = targetTurn.status === "done";
+    const reply = (targetTurn.assistant?.content ?? "").trim();
+    const now = Date.now();
+    const content = done
+      ? "【" + pending.targetName + " 完成委派】\n" + (reply || "（对方未返回文本）")
+      : "【" +
+        pending.targetName +
+        " 委派失败" +
+        (targetTurn.errorCode ? "（" + targetTurn.errorCode + "）" : "") +
+        "】" +
+        (reply ? "\n" + reply : "");
+    const delegated: TurnView = {
+      id: "turn-" + randomUUID(),
+      botId: pending.fromBotId,
+      clientTurnId: "delegate-" + randomUUID(),
+      status: done
+        ? "done"
+        : targetTurn.status === "aborted"
+          ? "aborted"
+          : targetTurn.status === "interrupted"
+            ? "interrupted"
+            : "failed",
+      startedAt: pending.startedAt,
+      endedAt: targetTurn.endedAt ?? now,
+      forwardedTo: pending.targetId,
+      ...(targetTurn.errorCode ? { errorCode: targetTurn.errorCode } : {}),
+      user: {
+        id: "msg-" + randomUUID(),
+        role: "user",
+        content: "",
+        createdAt: pending.startedAt,
+      },
+      assistant: {
+        id: "msg-" + randomUUID(),
+        role: "assistant",
+        content,
+        deliveryStatus: done ? "delivered" : "failed",
+        createdAt: now,
+      },
+      tools: [],
+    };
+    from.record.turns.push(delegated);
+    const note: Message = {
+      role: "user",
+      content:
+        "[后台委派结果] " +
+        pending.targetName +
+        " 完成「" +
+        pending.task +
+        "」：\n" +
+        (reply || targetTurn.errorCode || "无结果"),
+    };
+    from.runtime.appendContextMessage(note);
+    from.record.messages.push(note);
+    from.record.updatedAt = new Date().toISOString();
+    await this.saveNow(from);
+    await this.appendTurnEnd(from, delegated);
+    await this.appendInboxTurnEnd(from, delegated);
+    this.broadcastHost({ type: "bot.changed", id: pending.fromBotId, action: "turn.ended" });
+    this.broadcast(from, (seq) => ({
+      type: "conversation",
+      conversation: this.metaOf(from),
+      activeTurn: from.record.turns.find((turn) => turn.status === "running") ?? null,
+      lastSeq: from.seq,
+      epoch: this.epoch,
+      seq,
+    }));
   }
 
   /** 等待目标 Turn 结束（轮询；超时或中止时尝试取消目标 Turn） */
@@ -3509,6 +3618,7 @@ export class BotManager {
           await this.appendTurnEnd(state, turn);
           await this.appendInboxTurnEnd(state, turn);
           await this.completeForward(turn);
+          await this.completeAsyncDelegation(turn);
           // Bot 可能在本 Turn 中更新了记忆文件
           await this.afterTurnMemory(state, turn);
           this.broadcastHost({
@@ -3638,6 +3748,7 @@ export class BotManager {
     await this.appendTurnEnd(state, turn);
     await this.appendInboxTurnEnd(state, turn);
     await this.completeForward(turn);
+    await this.completeAsyncDelegation(turn);
     this.broadcastHost({
       type: "bot.changed",
       id: turn.botId,

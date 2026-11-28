@@ -1161,36 +1161,81 @@ test("web: per-bot turn limits are configurable", async () => {
   }
 });
 
-test("web: bots can delegate tasks to each other with bot_delegate", async () => {
+test("web: bot_delegate returns immediately and delivers the result later", async () => {
   const workspace = await mkdtemp(path.join(os.tmpdir(), "hl-web-botdelegate-"));
   const dataDir = path.join(workspace, "web");
   let server: RunningWebServer | null = null;
   try {
-    server = await start(
-      workspace,
-      dataDir,
-      new FakeProvider([
-        [
-          {
+    class AsyncDelegationProvider implements Provider {
+      readonly id = "async-delegation";
+      private mainCalls = 0;
+      private release: (() => void) | null = null;
+      private readonly helperGate = new Promise<void>((resolve) => {
+        this.release = resolve;
+      });
+
+      releaseHelper(): void {
+        this.release?.();
+      }
+
+      async *complete(request: CompletionRequest): AsyncIterable<ProviderEvent> {
+        const system =
+          request.messages[0]?.role === "system" ? String(request.messages[0].content) : "";
+        if (system.includes("fact proposals")) {
+          yield { type: "text", delta: '{"facts":[]}' };
+          yield { type: "done", stopReason: "end" };
+          return;
+        }
+        if (system.includes("跨 Bot 委托")) {
+          yield { type: "text", delta: "委托结论：已完成" };
+          yield { type: "done", stopReason: "end" };
+          return;
+        }
+        if (system.includes("# Helper")) {
+          await this.helperGate;
+          yield { type: "text", delta: "目录里只有 demo 文件" };
+          yield { type: "done", stopReason: "end" };
+          return;
+        }
+        this.mainCalls += 1;
+        if (this.mainCalls === 1) {
+          yield {
             type: "tool_call",
             call: {
               id: "call_delegate",
               name: "bot_delegate",
               arguments: JSON.stringify({ to: "Helper", task: "看一下当前目录" }),
             },
-          },
-          { type: "done", stopReason: "tool_use" },
-        ],
-        [
-          { type: "text", delta: "目录里只有 demo 文件" },
-          { type: "done", stopReason: "end" },
-        ],
-        [
-          { type: "text", delta: "委派结果：目录里只有 demo 文件" },
-          { type: "done", stopReason: "end" },
-        ],
-      ]),
-    );
+          };
+          yield { type: "done", stopReason: "tool_use" };
+          return;
+        }
+        if (this.mainCalls === 2) {
+          yield { type: "text", delta: "已交给 Helper，完成后会通知你。" };
+          yield { type: "done", stopReason: "end" };
+          return;
+        }
+        if (this.mainCalls === 3) {
+          yield { type: "text", delta: "这是另一件事的回答" };
+          yield { type: "done", stopReason: "end" };
+          return;
+        }
+        const remembered = request.messages.some(
+          (message) =>
+            typeof message.content === "string" &&
+            message.content.includes("[后台委派结果]") &&
+            message.content.includes("demo"),
+        );
+        yield {
+          type: "text",
+          delta: remembered ? "Helper 说目录里只有 demo 文件" : "我没有收到委派结果",
+        };
+        yield { type: "done", stopReason: "end" };
+      }
+    }
+
+    const provider = new AsyncDelegationProvider();
+    server = await start(workspace, dataDir, provider);
     const cookie = await authCookie(server);
     const headers = { "Content-Type": "application/json", Cookie: cookie };
 
@@ -1202,37 +1247,70 @@ test("web: bots can delegate tasks to each other with bot_delegate", async () =>
     assert.equal(created.status, 201);
     const helper = (await created.json()) as { id: string };
 
-    const turn = await fetch(server.url + BOT + "/turns", {
+    const first = await fetch(server.url + BOT + "/turns", {
       method: "POST",
       headers,
       body: JSON.stringify({ input: "让 Helper 帮我看下目录", clientTurnId: "ct-delegate" }),
     });
-    assert.equal(turn.status, 202);
-    await waitForTurns(server!, headers, 1);
+    assert.equal(first.status, 202);
+    let snapshot = await waitForTurns(server, headers, 1);
+    assert.match(snapshot.turns[0]?.assistant?.content ?? "", /已交给 Helper/);
+    assert.ok(!(snapshot.turns[0]?.assistant?.content ?? "").includes("demo"));
 
-    // 目标侧：记录来源 Bot
-    const helperSnap = (await (
+    // Helper 还在后台运行，主对话可以继续处理别的事
+    let helperSnap = (await (
       await fetch(server.url + "/api/bots/" + helper.id + "/conversation", { headers })
-    ).json()) as { turns: Array<{ forwardedBy?: string; assistant?: { content: string } }> };
+    ).json()) as { activeTurn?: unknown; turns: Array<{ forwardedBy?: string; assistant?: { content: string } }> };
+    for (let attempt = 0; attempt < 50 && !helperSnap.activeTurn; attempt += 1) {
+      await new Promise((resolve) => setTimeout(resolve, 20));
+      helperSnap = (await (
+        await fetch(server.url + "/api/bots/" + helper.id + "/conversation", { headers })
+      ).json()) as { activeTurn?: unknown; turns: Array<{ forwardedBy?: string; assistant?: { content: string } }> };
+    }
+    assert.ok(helperSnap.activeTurn, "helper should still be running");
+
+    const second = await fetch(server.url + BOT + "/turns", {
+      method: "POST",
+      headers,
+      body: JSON.stringify({ input: "顺便问个问题", clientTurnId: "ct-delegate-2" }),
+    });
+    assert.equal(second.status, 202);
+    snapshot = await waitForTurns(server, headers, 2);
+    assert.equal(snapshot.turns[1]?.assistant?.content, "这是另一件事的回答");
+
+    // 放行 Helper，结果随后自动出现在主对话
+    provider.releaseHelper();
+    let recorded: { forwardedTo?: string; status: string; assistant?: { content: string } } | null =
+      null;
+    for (let attempt = 0; attempt < 100; attempt += 1) {
+      const snap = (await (
+        await fetch(server.url + BOT + "/conversation", { headers })
+      ).json()) as {
+        turns: Array<{ forwardedTo?: string; status: string; assistant?: { content: string } }>;
+      };
+      recorded = snap.turns.find((entry) => entry.forwardedTo === helper.id) ?? null;
+      if (recorded) break;
+      await new Promise((resolve) => setTimeout(resolve, 50));
+    }
+    assert.ok(recorded, "source should receive the async delegation result");
+    assert.equal(recorded.status, "done");
+    assert.match(recorded.assistant?.content ?? "", /demo/);
+
+    helperSnap = (await (
+      await fetch(server.url + "/api/bots/" + helper.id + "/conversation", { headers })
+    ).json()) as { activeTurn?: unknown; turns: Array<{ forwardedBy?: string; assistant?: { content: string } }> };
     assert.equal(helperSnap.turns[0]?.forwardedBy, "main");
     assert.equal(helperSnap.turns[0]?.assistant?.content, "目录里只有 demo 文件");
 
-    // 来源侧：留一条委托记录（面板可见）
-    let shadow: { turns: Array<{ forwardedTo?: string; assistant?: { content: string } }> } | null =
-      null;
-    for (let attempt = 0; attempt < 50; attempt += 1) {
-      const snap = (await (await fetch(server.url + BOT + "/conversation", { headers })).json()) as {
-        turns: Array<{ forwardedTo?: string; assistant?: { content: string } }>;
-      };
-      if (snap.turns.some((entry) => entry.forwardedTo === helper.id)) {
-        shadow = snap;
-        break;
-      }
-      await new Promise((resolve) => setTimeout(resolve, 100));
-    }
-    assert.ok(shadow, "source should record a delegation turn");
-    const recorded = shadow!.turns.find((entry) => entry.forwardedTo === helper.id);
-    assert.ok(recorded?.assistant?.content?.includes("demo"));
+    // 委派结果也进入主 Bot 的上下文，后续提问能引用
+    const third = await fetch(server.url + BOT + "/turns", {
+      method: "POST",
+      headers,
+      body: JSON.stringify({ input: "刚才 Helper 说了什么", clientTurnId: "ct-delegate-3" }),
+    });
+    assert.equal(third.status, 202);
+    const finalSnap = await waitForTurns(server, headers, 3);
+    assert.match(finalSnap.turns[2]?.assistant?.content ?? "", /demo/);
   } finally {
     await server?.close().catch(() => undefined);
     await rm(workspace, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 });

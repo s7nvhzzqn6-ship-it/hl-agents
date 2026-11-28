@@ -113,6 +113,11 @@ export class AgentRuntime {
     }));
   }
 
+  /** 后台事件注入：让下一轮模型能看到异步委派结果，不触发模型调用 */
+  appendContextMessage(message: Message): void {
+    this.messages.push({ ...message });
+  }
+
   /** 用持久化消息恢复上下文；system prompt 始终以当前实例为准，避免重复 */
   restoreMessages(messages: readonly Message[]): void {
     const system = this.messages[0];

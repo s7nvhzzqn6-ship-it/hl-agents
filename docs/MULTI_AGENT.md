@@ -3,7 +3,9 @@
 一份可落地的个人助手编排方案：用户只面对一名主助手，主助手按完整任务简报把工作交给恰好一名专助手，专助手只向主助手回报，由主助手转告用户。方案对照 2023 至 2025 年多智能体论文，刻意避开自由群聊、交叉对话和角色塌陷。
 
 - 日期：2026-11-27，Asia/Shanghai
-- 状态：目标设计；Phase 0–3 已落地（Phase 3 含 `memoryScope`、事实审核、共享事实、凭证保险库、私有笔记与 bash/http/MCP 凭证引用）；旧入口收敛在 Phase 5
+- 状态：目标设计；Phase 0–3 已落地；Phase 4–6 已于 2026-11-28 回退。当前实现回到多 main + `@` 提及 + 异步 `bot_delegate`；本文的专助手路线保留为未来方案，不作为当前产品入口
+
+> **当前实现（2026-11-28）**：产品入口是多个 main Bot：用户可在侧栏切换、`@` 提及目标 Bot，或由主 Bot 调 `bot_delegate`。`bot_delegate` 默认异步：调用后立即返回，目标在后台执行，完成后结果作为一条委托记录出现在来源对话；期间用户可以继续和主 Bot 做别的事。专助手建档、子 Bot 团队视图、任务卡与 TaskBrief 默认派发暂不启用；相关代码/设计保留，后续需要时再启用。
 - 相关文档：[LONG_TERM_MEMORY.md](LONG_TERM_MEMORY.md)（记忆分层与召回）、[BOTS.md](BOTS.md)（Bot 生命周期）、[ORGANIZATION.md](ORGANIZATION.md)（角色与治理）、[INTERFACES.md](INTERFACES.md)（协议接口）
 
 > 本文是多智能体编排的权威目标方案。`BOTS.md`、`ORGANIZATION.md`、`ROADMAP.md` 中与本文冲突的旧描述以本文为准；多 main 联邦保留为内部能力，不作为默认产品形态。
@@ -513,7 +515,7 @@ interface TaskRecord {
 
 凭证目标域 allowlist：保险库条目可设 `allowedHosts`（精确主机或 `*.后缀`）；`http_request` / `browser` 使用凭证时目标 host 必须命中 allowlist，`bash` / MCP 因拿不到可信目标主机，凭证一旦设定 allowlist 即不可使用（`VAULT_HOST_FORBIDDEN`）。审计记录 purpose 与目标 host。`browser` 抓取网页并抽取标题/正文，不自动跟随重定向，默认阻断私网。
 
-### Phase 4 · 专助手生命周期与 UI
+### Phase 4 · 专助手生命周期与 UI（未启用，2026-11-28 回退）
 
 范围：
 
@@ -526,7 +528,7 @@ interface TaskRecord {
 - C5：短问不新建；现有档案不覆盖才新建；C6：超范围请求被拒并说明原因。
 - UI 不存在「直接和专助手对话」入口；管理视图可查看但不能发消息。
 
-### Phase 5 · 兼容收敛
+### Phase 5 · 兼容收敛（未启用，2026-11-28 随 Phase 4 一并回退）
 
 范围：
 

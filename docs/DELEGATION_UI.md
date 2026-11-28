@@ -136,7 +136,8 @@ interface DelegationView {
 ## 11. Bot 间自主委派（bot_delegate 工具）
 
 - 每个 Bot 的运行时都注入 bot_delegate 工具：参数 to（名字或 id）、task（任务内容）。
-- 行为：调用 manager 启动目标 Bot 的 Turn（标记 forwardedBy=来源 Bot），等待其结束（最长 180s，支持中止），把回复文本返回给当前模型继续推理。
-- 记录：目标侧 Turn 带 forwardedBy；来源侧追加一条已完成委托 Turn（forwardedTo=目标），因此主对话、Bot 面板双向都能看到这次往来。
-- 约束：目标正在执行则直接失败；A→B→A 环路检测（activeDelegations 边集）；全局并发上限仍生效（2 个 Turn）。
-- 典型用法：主 Bot 把调研/编码子任务交给擅长该领域的子 Bot，拿回结果后汇总给用户。
+- 行为：调用后立即返回，不阻塞当前 Turn。目标 Bot 在后台启动 Turn（标记 forwardedBy=来源 Bot），用户可继续和来源 Bot 处理别的事。
+- 结果回填：目标 Turn 进入终态后，来源侧追加一条已完成委托 Turn（forwardedTo=目标，assistant 内容带「完成委派」/「委派失败」标题），主对话与 Bot 面板都能看到；同时写一条 `[后台委派结果]` 上下文消息，供来源 Bot 后续回答引用。
+- 通知：回填时更新来源 Bot 的未读计数并推送 host 事件，前端收到后刷新会话；用户切到别的 Bot 也不会丢结果。
+- 约束：目标正在执行则立即失败；A→B→A 环路检测（activeDelegations 边集）；单个 Bot 同时最多 5 件挂起委派；超过 10 分钟未完成会取消目标 Turn 并按失败回填。
+- 典型用法：主 Bot 把调研/编码子任务交给擅长该领域的 Bot，立即回复用户「已安排」，等对方完成后结果自动出现在对话里；多个 Bot 可同时各跑一件。

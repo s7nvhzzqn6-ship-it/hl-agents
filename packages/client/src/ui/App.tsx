@@ -349,7 +349,12 @@ export function App() {
       stop = openHostStream({
         onEvent: (event) => {
           if (cancelled) return;
-          if (event.type === "bot.changed" || event.type === "inbox.changed") {
+          if (event.type === "bot.changed") {
+            void refreshBots();
+            if (event.id === botId && event.action === "turn.ended") {
+              void refreshSnapshot();
+            }
+          } else if (event.type === "inbox.changed") {
             void refreshBots();
           }
         },
@@ -366,7 +371,7 @@ export function App() {
       stop?.();
       if (timer) clearTimeout(timer);
     };
-  }, [authRequired, refreshBots]);
+  }, [authRequired, botId, refreshBots, refreshSnapshot]);
 
   /** 面板数据：拉快照 + 订阅目标 Bot 的事件（Turn 起止时刷新） */
   async function refreshPanel(target: string): Promise<void> {
