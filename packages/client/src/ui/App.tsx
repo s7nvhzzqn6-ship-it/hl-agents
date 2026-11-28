@@ -163,6 +163,7 @@ export function App() {
   >({});
   const pointerTypeRef = useRef<string>("mouse");
   const modelPanelRef = useRef<HTMLDivElement | null>(null);
+  const modelCloseTimer = useRef<number | null>(null);
   const [modelOptions, setModelOptions] = useState<string[]>([]);
   const [botModel, setBotModel] = useState("");
   const [modelSaving, setModelSaving] = useState(false);
@@ -340,16 +341,35 @@ export function App() {
     };
   }, [authRequired, botId, settingsOpen, botSettingsId]);
 
+  const cancelModelPanelClose = useCallback((): void => {
+    if (modelCloseTimer.current !== null) {
+      window.clearTimeout(modelCloseTimer.current);
+      modelCloseTimer.current = null;
+    }
+  }, []);
+
+  // 鼠标从按钮移到面板会经过一点空隙，给 300ms 缓冲，避免面板瞬间消失
+  const scheduleModelPanelClose = useCallback((): void => {
+    cancelModelPanelClose();
+    modelCloseTimer.current = window.setTimeout(() => {
+      modelCloseTimer.current = null;
+      setModelPanelOpen(false);
+    }, 300);
+  }, [cancelModelPanelClose]);
+
   const openModelPanel = useCallback((): void => {
     const rect = modelChipRef.current?.getBoundingClientRect();
     if (!rect) return;
+    cancelModelPanelClose();
     setModelPanelPos({
       right: Math.max(12, window.innerWidth - rect.right),
-      bottom: Math.max(12, window.innerHeight - rect.top + 8),
+      bottom: Math.max(8, window.innerHeight - rect.top + 2),
       maxHeight: Math.max(180, Math.min(rect.top - 16, 430)),
     });
     setModelPanelOpen(true);
-  }, []);
+  }, [cancelModelPanelClose]);
+
+  useEffect(() => () => cancelModelPanelClose(), [cancelModelPanelClose]);
 
   useEffect(() => {
     if (!modelPanelOpen) return;
@@ -1356,7 +1376,7 @@ export function App() {
                     className="ml-auto flex min-w-0 items-center gap-1.5"
                     ref={modelPanelRef}
                     onMouseEnter={openModelPanel}
-                    onMouseLeave={() => setModelPanelOpen(false)}
+                    onMouseLeave={scheduleModelPanelClose}
                   >
                     <div className="relative min-w-0">
                       <button
@@ -1401,6 +1421,8 @@ export function App() {
                             right: modelPanelPos?.right ?? 12,
                             bottom: modelPanelPos?.bottom ?? 80,
                           }}
+                          onMouseEnter={cancelModelPanelClose}
+                          onMouseLeave={scheduleModelPanelClose}
                         >
                           <div
                             role="dialog"
