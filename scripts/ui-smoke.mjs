@@ -181,17 +181,17 @@ try {
 
   await page.locator('button[title="Bot 面板"]').click();
   await page.waitForTimeout(400);
-  const panelList = await page.locator('div[class*="top-[68px]"] button').allInnerTexts();
+  const panelList = await page.locator('aside[class*="top-[68px]"] button').allInnerTexts();
   const listJoined = panelList.join(" | ");
-  await page.locator('div[class*="top-[68px]"] button').filter({ hasText: "研究助手" }).first().click();
+  await page.locator('aside[class*="top-[68px]"] button').filter({ hasText: "研究助手" }).first().click();
   await page.waitForTimeout(600);
-  const detailText = await page.locator("div[class*='md:right-[344px]']").innerText().catch(() => "");
+  const detailText = await page.locator('aside[class*="top-[68px]"]').last().innerText().catch(() => "");
   await page.screenshot({ path: "/tmp/hl-web-panel.png" });
   const panel = {
     hasTarget: listJoined.includes("研究助手"),
     excludesIdle: !listJoined.includes("闲置助手"),
     bidirectional: listJoined.includes("2 次往来"),
-    detailOpened: detailText.includes("与当前 Bot 的往来记录"),
+    detailOpened: detailText.includes("研究助手") && detailText.includes("次往来"),
     showsSender: detailText.includes("委托给我"),
     showsReply: detailText.includes("研究结论：竞品 A 领先"),
   };
