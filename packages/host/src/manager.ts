@@ -847,10 +847,11 @@ export class BotManager {
   private rolePromptFor(botId: string, kind: "main" | "sub"): string | undefined {
     if (kind === "sub") {
       return [
-        "## 专助手职责",
-        "- 你只执行主助手通过 TaskBrief 派发的一件任务；不直接联系用户，不联络其他专助手。",
+        "## 子 Bot 职责",
+        "- 你只执行主助手通过 TaskBrief 派发的一件任务；不直接联系用户，不联络其他子 Bot。",
         "- 按 goal 与 acceptance 完成；缺材料、越权或需要用户决定时停止猜测，用 task_report 报 needs_user。",
         "- 完成后必须调用 task_report；summary、deliverables、caveats 要完整，保留意见不得省略。",
+        "- 需要其他子 Bot 或别的领域协助时，把请求写进 caveats 或 nextSuggested，由主助手安排；不要自己找人。",
         "- 不要回复用户，也不要把结果发给其他 Bot；你的输出只作为任务结果回到主助手。",
       ].join("\n");
     }
@@ -858,16 +859,15 @@ export class BotManager {
     return [
       "## 主助手职责",
       "- 用户只面对你。能一句话答清的短问直接回答，不为了用工具而派活。",
-      "- 需要领域工作、外部操作或材料时，先调用 task_specialists 查看专助手，再用 task_assign 下发完整简报。",
-      "- 一件任务只交给一名专助手；分配前确认 domain 与 assigneeId 来自档案，不按聊天先后选人。",
-      "- 同一目标已有开放任务时，task_assign 会返回原任务；不要重复派发或另起一名专助手。",
+      "- 需要子 Bot 处理时，先调用 task_specialists 查看可用子 Bot，再用 task_assign 按 id/name 下发完整简报；domain 只是可选标签，不是路由硬条件。",
+      "- 一件任务只交给一名子 Bot；同一目标已有开放任务时，task_assign 会返回原任务，不要重复派发。",
+      "- 子 Bot 的结果在 caveats / nextSuggested 里提出需要其他子 Bot 协助时，由你判断并再派一件任务给对应子 Bot，再汇总后转告用户；子 Bot 之间不能互相直连。",
       "- 收到 needs_user 结果后，把 userDecisionsNeeded 原样问用户；用户答复后用 task_resume 续跑同一 taskId。",
-      "- 用户补充材料时：未结案用 task_followup；已结案后的追问用 task_assign 并传 followUpOf；明确换领域用 task_switch。",
+      "- 用户补充材料时：未结案用 task_followup；已结案后的追问用 task_assign 并传 followUpOf；明确换人用 task_switch。",
       "- 收到 TaskResult 后向用户转告 summary、deliverables、caveats、userDecisionsNeeded；保留意见与待决项不得删改。",
-      "- 专助手 failed 或 needs_user 时，说明已完成部分、缺什么、请用户决定什么；不自动换人重跑。",
-      "- 没有任何 active 专助手覆盖该领域时，明确告诉用户缺少哪一类能力并说明原因；不要硬塞给别的领域，也不要静默失败。",
-      "- 只有现有专助手都不覆盖、且预计会反复出现的新领域才考虑建档：先 specialist_propose 得到预览，把预览与影响告诉用户，用户明确同意后才 specialist_create。",
-      "- 一次性琐事、临时查询和短问禁止新建专助手；同一 domain 已存在专助手时直接复用，不重复建档。",
+      "- 子 Bot failed 或 needs_user 时，说明已完成部分、缺什么、请用户决定什么；不自动换人重跑。",
+      "- 没有合适子 Bot 或能力不足时，明确告诉用户缺什么；不要硬塞，也不要静默失败。",
+      "- 需要新建子 Bot 时先 specialist_propose 得到预览，用户明确同意后才 specialist_create；一次性琐事不新建。",
     ].join("\n");
   }
 
@@ -896,20 +896,31 @@ export class BotManager {
   > {
     const bots = await this.registry.list();
     return bots
-      .filter((bot) => bot.kind === "sub" && bot.status === "active" && bot.specialist)
+      .filter((bot) => bot.kind === "sub" && bot.status === "active")
       .map((bot) => ({
         id: bot.id,
         name: bot.name,
-        domain: bot.specialist!.domain,
-        capabilities: bot.specialist!.capabilities,
+        domain: bot.specialist?.domain ?? "general",
+        capabilities: bot.specialist?.capabilities ?? [],
       }));
+  }
+
+  /** 子 Bot 的档案可选；缺省时给一个空记忆范围，避免越权 */
+  private memoryScopeOf(bot: BotDefinition): MemoryScope {
+    return (
+      bot.specialist?.memoryScope ?? {
+        readKeys: [],
+        writeKeys: [],
+        privateNotes: true,
+      }
+    );
   }
 
   private async findSpecialist(raw: string): Promise<BotDefinition | null> {
     const token = raw.replace(/^@/, "").trim().toLowerCase();
     if (!token) return null;
     for (const bot of await this.registry.list()) {
-      if (bot.kind !== "sub" || bot.status !== "active" || !bot.specialist) continue;
+      if (bot.kind !== "sub" || bot.status !== "active") continue;
       if (
         bot.id.toLowerCase() === token ||
         bot.name.toLowerCase() === token ||
@@ -966,15 +977,15 @@ export class BotManager {
     return out;
   }
 
-  /** 校验建档草稿：domain、capabilities、memoryScope 必填，通信边界恒为禁止 */
+  /** 校验子 Bot 草稿：只有名字必填；domain/能力/记忆范围都是可选档案 */
   private normalizeSpecialistDraft(raw: unknown): SpecialistProfile & { name: string } {
     const input = (raw && typeof raw === "object" ? raw : {}) as Partial<SpecialistDraftInput>;
     const name = typeof input.name === "string" ? input.name.trim() : "";
     if (!name || name.length > 40) {
-      throw new HttpError(422, "INVALID_INPUT", "specialist name must be 1..40 characters");
+      throw new HttpError(422, "INVALID_INPUT", "sub bot name must be 1..40 characters");
     }
     const domain = typeof input.domain === "string" ? input.domain.trim().toLowerCase() : "";
-    if (!SPECIALIST_DOMAIN.test(domain)) {
+    if (domain && !SPECIALIST_DOMAIN.test(domain)) {
       throw new HttpError(
         422,
         "INVALID_INPUT",
@@ -984,7 +995,7 @@ export class BotManager {
     const capabilities = BotManager.specialistTextList(
       input.capabilities,
       "capabilities",
-      1,
+      0,
       50,
       100,
     );
@@ -1015,19 +1026,12 @@ export class BotManager {
       if (tools.length >= 50) break;
     }
     const readKeys = BotManager.specialistScopeKeys(input.memoryScope?.readKeys);
-    if (readKeys.length === 0) {
-      throw new HttpError(
-        422,
-        "INVALID_INPUT",
-        "memoryScope.readKeys must contain at least one key",
-      );
-    }
     const writeKeys = BotManager.specialistScopeKeys(input.memoryScope?.writeKeys).filter((key) =>
       readKeys.includes(key),
     );
     return {
       name,
-      domain,
+      domain: domain || "general",
       capabilities,
       tools,
       memoryScope: {
@@ -1051,43 +1055,24 @@ export class BotManager {
   /** 建档预览：只发 token，不落盘；同 domain 已被覆盖时直接拒绝 */
   async previewSpecialist(
     raw: unknown,
-    options: { rationale?: string; requireRationale?: boolean } = {},
+    options: { rationale?: string } = {},
   ): Promise<SpecialistCreatePreview> {
     const normalized = this.normalizeSpecialistDraft(raw);
     const rationale = typeof options.rationale === "string" ? options.rationale.trim() : "";
-    if (options.requireRationale && rationale.length < 10) {
-      throw new HttpError(
-        422,
-        "SPECIALIST_RATIONALE_REQUIRED",
-        "explain why no existing specialist covers this domain and why it will recur",
-      );
-    }
     const existing = await this.specialistDirectory();
-    const sameDomain = existing.filter((item) => item.domain === normalized.domain);
-    if (sameDomain.length > 0) {
-      throw new HttpError(
-        409,
-        "SPECIALIST_DOMAIN_EXISTS",
-        'domain "' +
-          normalized.domain +
-          '" is already covered by ' +
-          sameDomain.map((item) => item.name + " (" + item.id + ")").join(", ") +
-          "; assign work to the existing specialist instead",
-      );
-    }
     const capabilities = new Set(normalized.capabilities.map((item) => item.toLowerCase()));
     const related = existing.filter(
       (item) =>
-        item.domain === normalized.domain ||
-        item.capabilities.some((capability) => capabilities.has(capability.toLowerCase())),
+        (normalized.domain !== "general" && item.domain === normalized.domain) ||
+        (capabilities.size > 0 &&
+          item.capabilities.some((capability) => capabilities.has(capability.toLowerCase()))),
     );
     const warnings = [
-      "只为预计会反复出现、且现有专助手都不覆盖的新领域建档；一次性琐事由主助手直接回答。",
-      "专助手不会直接联系用户，也不会互相发消息；结果只回到主助手。",
+      "子 Bot 只接主助手下发的任务，不直接联系用户，也不互相发消息；跨领域协助由主助手安排。",
     ];
     if (related.length > 0) {
       warnings.push(
-        "以下专助手能力相近，请先确认确实无法复用：" +
+        "以下子 Bot 档案相近，确认确实需要再新建：" +
           related.map((item) => item.name + " (" + item.domain + ")").join("、"),
       );
     }
@@ -1130,7 +1115,7 @@ export class BotManager {
       throw new HttpError(
         409,
         "SPECIALIST_CONFIRM_REQUIRED",
-        "specialist creation requires an explicit second confirmation",
+        "sub bot creation requires an explicit second confirmation",
       );
     }
     this.pruneSpecialistProposals();
@@ -1142,22 +1127,14 @@ export class BotManager {
         "creation preview is missing or expired; preview again before creating",
       );
     }
-    const sameDomain = (await this.specialistDirectory()).filter(
-      (item) => item.domain === proposal.specialist.domain,
-    );
-    if (sameDomain.length > 0) {
-      throw new HttpError(
-        409,
-        "SPECIALIST_DOMAIN_EXISTS",
-        'domain "' + proposal.specialist.domain + '" is already covered',
-      );
-    }
     let base = proposal.name
       .toLowerCase()
       .replace(/[^a-z0-9._-]+/g, "-")
       .replace(/^-+|-+$/g, "")
       .slice(0, 32);
-    if (!base || !/^[a-z0-9]/.test(base)) base = proposal.specialist.domain;
+    if (!base || !/^[a-z0-9]/.test(base)) {
+      base = proposal.specialist.domain !== "general" ? proposal.specialist.domain : "sub";
+    }
     let id = base;
     let n = 2;
     while (await this.registry.get(id)) {
@@ -1168,7 +1145,9 @@ export class BotManager {
     const bot = await this.registry.upsert({
       id,
       name: proposal.name,
-      purpose: proposal.rationale || proposal.specialist.domain,
+      purpose:
+        proposal.rationale ||
+        (proposal.specialist.domain !== "general" ? proposal.specialist.domain : "子 Bot"),
       kind: "sub",
       parentId: DEFAULT_BOT_ID,
       specialist: proposal.specialist,
@@ -1186,9 +1165,7 @@ export class BotManager {
   }
 
   async specialistViews(): Promise<SpecialistView[]> {
-    const definitions = (await this.registry.list()).filter(
-      (bot) => bot.kind === "sub" && bot.specialist,
-    );
+    const definitions = (await this.registry.list()).filter((bot) => bot.kind === "sub");
     const allTasks = await this.tasks.list({ limit: 1000 });
     return definitions
       .map((bot) => this.specialistViewOf(bot, allTasks))
@@ -1197,8 +1174,8 @@ export class BotManager {
 
   async specialistDetail(botId: string): Promise<SpecialistDetailView> {
     const definition = await this.registry.get(botId);
-    if (!definition || definition.kind !== "sub" || !definition.specialist) {
-      throw new HttpError(404, "SPECIALIST_NOT_FOUND", "specialist not found");
+    if (!definition || definition.kind !== "sub") {
+      throw new HttpError(404, "SPECIALIST_NOT_FOUND", "sub bot not found");
     }
     const allTasks = await this.tasks.list({ assigneeId: botId, limit: 200 });
     return {
@@ -1294,7 +1271,7 @@ export class BotManager {
       "- 完成后必须调用 task_report 提交结构化结果；status 只能是 succeeded / failed / needs_user。",
       "- needs_user 必须在 userDecisionsNeeded 中逐条列出需要用户决定的事。",
       "- 所有风险、限制与保留意见写进 caveats，不要省略。",
-      "- 不要直接联系用户，不要联络其他专助手；跨领域需求写进 caveats 或 nextSuggested，由主助手处理。",
+      "- 不要直接联系用户，不要联络其他子 Bot；需要其他子 Bot 协助时写进 caveats 或 nextSuggested，由主助手安排。",
     ].join("\n");
   }
 
@@ -1310,8 +1287,7 @@ export class BotManager {
       {
         name: "specialist_propose",
         description:
-          "Preview a new specialist profile without creating it. Use only when no active specialist covers the domain " +
-          "and the need is expected to recur; short one-off questions must be answered directly. " +
+          "Preview a new sub bot without creating it. Only name is required; domain, capabilities and memoryScope are optional profile fields. " +
           "Show the preview to the user, then call specialist_create with the token only after the user explicitly agrees.",
         risk: "read",
         idempotent: false,
@@ -1319,9 +1295,9 @@ export class BotManager {
           type: "object",
           properties: {
             name: { type: "string", description: "1..40 chars" },
-            domain: { type: "string", description: "lowercase domain, e.g. health" },
+            domain: { type: "string", description: "optional lowercase label, e.g. health" },
             purpose: { type: "string" },
-            capabilities: { type: "array", items: { type: "string" }, minItems: 1 },
+            capabilities: { type: "array", items: { type: "string" } },
             tools: {
               type: "array",
               items: {
@@ -1337,18 +1313,14 @@ export class BotManager {
             memoryScope: {
               type: "object",
               properties: {
-                readKeys: { type: "array", items: { type: "string" }, minItems: 1 },
+                readKeys: { type: "array", items: { type: "string" } },
                 writeKeys: { type: "array", items: { type: "string" } },
                 privateNotes: { type: "boolean" },
               },
-              required: ["readKeys"],
             },
-            rationale: {
-              type: "string",
-              description: "why no existing specialist covers this domain and why it will recur",
-            },
+            rationale: { type: "string", description: "optional note on why this sub bot is needed" },
           },
-          required: ["name", "domain", "capabilities", "memoryScope", "rationale"],
+          required: ["name"],
           additionalProperties: false,
         },
         run: async (raw) => {
@@ -1356,7 +1328,6 @@ export class BotManager {
             const input = raw as { rationale?: unknown };
             const preview = await this.previewSpecialist(raw, {
               rationale: typeof input.rationale === "string" ? input.rationale : undefined,
-              requireRationale: true,
             });
             return ok(
               JSON.stringify(
@@ -1379,7 +1350,7 @@ export class BotManager {
       {
         name: "specialist_create",
         description:
-          "Create the specialist from a previous specialist_propose token. Requires the user's explicit confirmation; " +
+          "Create the sub bot from a previous specialist_propose token. Requires the user's explicit confirmation; " +
           "never call this for a one-off chore or without showing the preview first.",
         risk: "write",
         idempotent: false,
@@ -1389,7 +1360,7 @@ export class BotManager {
             token: { type: "string" },
             confirmedByUser: {
               type: "boolean",
-              description: "true only after the user explicitly agreed to create this specialist",
+              description: "true only after the user explicitly agreed to create this sub bot",
             },
           },
           required: ["token", "confirmedByUser"],
@@ -1402,7 +1373,7 @@ export class BotManager {
           if (input.confirmedByUser !== true) {
             return toolError(
               "SPECIALIST_CONFIRM_REQUIRED",
-              "ask the user to confirm the preview before creating a specialist",
+              "ask the user to confirm the preview before creating a sub bot",
             );
           }
           try {
@@ -1419,8 +1390,8 @@ export class BotManager {
       {
         name: "task_specialists",
         description:
-          "List specialist bots that can receive tasks. Each entry has id, name, domain and capabilities. " +
-          "Call this before task_assign when you do not know the right specialist.",
+          "List sub bots that can receive tasks. Each entry has id, name, optional domain and capabilities. " +
+          "Call this before task_assign when you do not know which sub bot should handle the task.",
         risk: "read",
         idempotent: true,
         inputSchema: { type: "object", properties: {}, additionalProperties: false },
@@ -1438,16 +1409,17 @@ export class BotManager {
       {
         name: "task_assign",
         description:
-          "Assign exactly one task to one specialist and wait for its TaskResult. " +
+          "Assign exactly one task to one sub bot and wait for its TaskResult. " +
           "Use task_specialists first. Requires a complete brief: goal, acceptance, materials, constraints and doNot. " +
+          "Assign by sub bot id/name; domain is only an optional label. " +
           "If an open task with the same goal already exists, it is returned instead of creating a duplicate.",
         risk: "write",
         idempotent: false,
         inputSchema: {
           type: "object",
           properties: {
-            assigneeId: { type: "string", description: "specialist id, name or alias" },
-            domain: { type: "string", description: "must match the specialist profile domain" },
+            assigneeId: { type: "string", description: "sub bot id, name or alias" },
+            domain: { type: "string", description: "optional label; defaults to the sub bot profile" },
             goal: { type: "string", description: "one sentence, verifiable" },
             acceptance: { type: "array", items: { type: "string" }, minItems: 1 },
             materials: { type: "array", items: { type: "object" } },
@@ -1458,7 +1430,7 @@ export class BotManager {
             memoryScope: { type: "object" },
             followUpOf: { type: "string", description: "previous task id for a closed-task follow-up" },
           },
-          required: ["assigneeId", "domain", "goal", "acceptance"],
+          required: ["assigneeId", "goal", "acceptance"],
           additionalProperties: false,
         },
         run: async (raw, ctx) => {
@@ -1475,66 +1447,27 @@ export class BotManager {
               return toolError("TASK_NOT_FOUND", "followUpOf task not found: " + input.followUpOf);
             }
           }
-          const domain =
-            typeof input.domain === "string" ? input.domain.trim().toLowerCase() : "";
-          if (!domain) return toolError("TASK_INVALID", "domain is required");
-          const allSpecialists = await this.specialistDirectory();
-          const covered = allSpecialists.filter((item) => item.domain === domain);
-          if (covered.length === 0) {
-            return toolError(
-              "DOMAIN_UNCOVERED",
-              'no active specialist covers domain "' +
-                domain +
-                '"; answer short questions directly, or propose a specialist only if the domain will recur',
-              JSON.stringify(
-                {
-                  error: "DOMAIN_UNCOVERED",
-                  domain,
-                  candidates: allSpecialists,
-                  hint: "没有对口的专助手时，先向用户说明缺少哪一类能力；不要硬塞给别的领域。",
-                },
-                null,
-                2,
-              ),
-            );
-          }
+          const subtasks = await this.specialistDirectory();
           const target = await this.findSpecialist(input.assigneeId);
-          if (!target || !target.specialist) {
+          if (!target) {
             return toolError(
               "ASSIGNEE_INVALID",
-              "unknown or inactive specialist: " + input.assigneeId,
+              "unknown or inactive sub bot: " + input.assigneeId,
               JSON.stringify(
                 {
                   error: "ASSIGNEE_INVALID",
                   assigneeId: input.assigneeId,
-                  candidates: covered,
+                  candidates: subtasks,
                 },
                 null,
                 2,
               ),
             );
           }
-          if (domain !== target.specialist.domain) {
-            return toolError(
-              "DOMAIN_MISMATCH",
-              "specialist " +
-                target.name +
-                " covers " +
-                target.specialist.domain +
-                ", not " +
-                domain,
-              JSON.stringify(
-                {
-                  error: "DOMAIN_MISMATCH",
-                  requested: domain,
-                  expected: target.specialist.domain,
-                  candidates: covered,
-                },
-                null,
-                2,
-              ),
-            );
-          }
+          const domain =
+            (typeof input.domain === "string" ? input.domain.trim().toLowerCase() : "") ||
+            target.specialist?.domain ||
+            "general";
           const existing = await this.findOpenTask(target.id, input.goal);
           if (existing && existing.status !== "assigned") {
             this.noteTurnTask(existing.brief.taskId);
@@ -1565,7 +1498,7 @@ export class BotManager {
                 taskId: undefined,
                 assigneeId: target.id,
                 domain,
-                memoryScope: this.taskMemoryScope(target.specialist.memoryScope, input.memoryScope),
+                memoryScope: this.taskMemoryScope(this.memoryScopeOf(target), input.memoryScope),
               });
             } catch (error) {
               return toolError(
@@ -1616,16 +1549,10 @@ export class BotManager {
             );
           }
           const target = await this.findSpecialist(record.brief.assigneeId);
-          if (!target || !target.specialist) {
+          if (!target) {
             return toolError(
               "ASSIGNEE_INVALID",
-              "assigned specialist is missing or inactive: " + record.brief.assigneeId,
-            );
-          }
-          if (target.specialist.domain !== record.brief.domain) {
-            return toolError(
-              "DOMAIN_MISMATCH",
-              "specialist domain no longer matches the task: " + record.brief.domain,
+              "assigned sub bot is missing or inactive: " + record.brief.assigneeId,
             );
           }
           const userDecision =
@@ -1705,10 +1632,10 @@ export class BotManager {
             );
           }
           const target = await this.findSpecialist(record.brief.assigneeId);
-          if (!target || !target.specialist) {
+          if (!target) {
             return toolError(
               "ASSIGNEE_INVALID",
-              "assigned specialist is missing or inactive: " + record.brief.assigneeId,
+              "assigned sub bot is missing or inactive: " + record.brief.assigneeId,
             );
           }
           const note = typeof input.userNote === "string" ? input.userNote.trim() : undefined;
@@ -1762,8 +1689,9 @@ export class BotManager {
       {
         name: "task_switch",
         description:
-          "Move an open task to another specialist or domain. Cancels the old task if still open, " +
-          "creates a new task with followUpOf set, and dispatches it.",
+          "Move an open task to another sub bot. Cancels the old task if still open, " +
+          "creates a new task with followUpOf set, and dispatches it. " +
+          "Assign by sub bot id/name; domain is only an optional label.",
         risk: "write",
         idempotent: false,
         inputSchema: {
@@ -1780,7 +1708,7 @@ export class BotManager {
             deadline: { type: "string" },
             priority: { type: "string", enum: ["low", "normal", "high", "urgent"] },
           },
-          required: ["fromTaskId", "assigneeId", "domain", "goal", "acceptance"],
+          required: ["fromTaskId", "assigneeId", "goal", "acceptance"],
           additionalProperties: false,
         },
         run: async (raw, ctx) => {
@@ -1802,52 +1730,23 @@ export class BotManager {
           if (typeof input.goal !== "string" || !input.goal.trim()) {
             return toolError("TASK_INVALID", "goal is required");
           }
-          const domain =
-            typeof input.domain === "string" ? input.domain.trim().toLowerCase() : "";
-          if (!domain) return toolError("TASK_INVALID", "domain is required");
-          const allSpecialists = await this.specialistDirectory();
-          const covered = allSpecialists.filter((item) => item.domain === domain);
-          if (covered.length === 0) {
-            return toolError(
-              "DOMAIN_UNCOVERED",
-              'no active specialist covers domain "' +
-                domain +
-                '"; tell the user which capability is missing instead of forcing another specialist',
-              JSON.stringify(
-                { error: "DOMAIN_UNCOVERED", domain, candidates: allSpecialists },
-                null,
-                2,
-              ),
-            );
-          }
+          const subtasks = await this.specialistDirectory();
           const target = await this.findSpecialist(input.assigneeId);
-          if (!target || !target.specialist) {
+          if (!target) {
             return toolError(
               "ASSIGNEE_INVALID",
-              "unknown or inactive specialist: " + input.assigneeId,
-            );
-          }
-          if (domain !== target.specialist.domain) {
-            return toolError(
-              "DOMAIN_MISMATCH",
-              "specialist " +
-                target.name +
-                " covers " +
-                target.specialist.domain +
-                ", not " +
-                domain,
+              "unknown or inactive sub bot: " + input.assigneeId,
               JSON.stringify(
-                {
-                  error: "DOMAIN_MISMATCH",
-                  requested: domain,
-                  expected: target.specialist.domain,
-                  candidates: covered,
-                },
+                { error: "ASSIGNEE_INVALID", assigneeId: input.assigneeId, candidates: subtasks },
                 null,
                 2,
               ),
             );
           }
+          const domain =
+            (typeof input.domain === "string" ? input.domain.trim().toLowerCase() : "") ||
+            target.specialist?.domain ||
+            "general";
           let record: TaskRecord;
           try {
             record = await this.tasks.create({
@@ -1856,7 +1755,7 @@ export class BotManager {
               assigneeId: target.id,
               domain,
               followUpOf: fromTaskId,
-              memoryScope: this.taskMemoryScope(target.specialist.memoryScope, input.memoryScope),
+              memoryScope: this.taskMemoryScope(this.memoryScopeOf(target), input.memoryScope),
             });
           } catch (error) {
             return toolError(

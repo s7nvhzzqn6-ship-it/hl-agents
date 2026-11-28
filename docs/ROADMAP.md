@@ -35,7 +35,7 @@
 
 > 目标形态以 [MULTI_AGENT.md](MULTI_AGENT.md) 为准：单一主助手 + 专助手，专助手不直接面向用户、不互发消息，一件任务恰好一名专助手。下列多 main / peer 条目是过渡能力，后续按目标方案收敛。
 >
-> 落地状态（2026-11-28）：Phase 0–5 已落地——`memoryScope` 读写过滤、事实审核队列、共享事实合并、凭证保险库、专助手私有笔记与 `bash` / `http_request` / MCP 工具的 `vaultRefs` 凭证注入/脱敏均已接通；专助手建档改为预览 + 二次确认，Web 提供只读团队视图与任务详情，主对话用任务卡展示分派；`@` 提及、`bot_delegate` 与多 main 联邦收进 `compat` 开关（默认关闭），历史影子 Turn 启动时迁移为只读 TaskRecord。`WorkItem` 状态机不再是任务状态的对外契约。
+> 落地状态（2026-11-28）：Phase 0–5 已落地——`memoryScope` 读写过滤、事实审核队列、共享事实合并、凭证保险库、专助手私有笔记与 `bash` / `http_request` / MCP 工具的 `vaultRefs` 凭证注入/脱敏均已接通；建档改为预览 + 二次确认，Web 提供只读团队视图与任务详情，主对话用任务卡展示分派；`@` 提及、`bot_delegate` 与多 main 联邦收进 `compat` 开关（默认关闭），历史影子 Turn 启动时迁移为只读 TaskRecord。当前专助手档案已简化为可选，实际按普通子 Bot 运行：主 Bot 按 id/name 委派，跨领域协助由子 Bot 回报主 Bot 后再派。`WorkItem` 状态机不再是任务状态的对外契约。
 
 **目标**：主 Bot 能把任务分派出去，并对结果负责。
 

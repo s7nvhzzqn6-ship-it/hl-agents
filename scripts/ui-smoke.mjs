@@ -172,11 +172,11 @@ try {
     showsReply: detailText.includes("研究结论：竞品 A 领先"),
   };
 
-  // —— 专助手团队：只读列表 + 任务详情，没有发消息入口 ——
+  // —— 子 Bot 团队：只读列表 + 任务详情，没有发消息入口 ——
   await page.evaluate(() => {
     document.querySelector('button[aria-label="收起 Bot 面板"]')?.click();
   });
-  await page.getByRole("button", { name: /专助手团队/ }).waitFor({ timeout: 5_000 });
+  await page.getByRole("button", { name: /子 Bot 团队/ }).waitFor({ timeout: 5_000 });
   const teamCreated = await page.evaluate(async () => {
     const headers = { "content-type": "application/json" };
     const previewRes = await fetch("/api/specialists", {
@@ -217,9 +217,9 @@ try {
     caveats: ["违约金比例偏高需确认"],
   });
 
-  await page.getByRole("button", { name: /专助手团队/ }).click();
+  await page.getByRole("button", { name: /子 Bot 团队/ }).click();
   const teamView = page.getByTestId("team-view");
-  await teamView.getByText("专助手团队").first().waitFor({ timeout: 10_000 });
+  await teamView.getByText("子 Bot 团队").first().waitFor({ timeout: 10_000 });
   await teamView.getByText("法务助手").first().waitFor({ timeout: 10_000 });
   const team = {
     readOnly: await teamView.getByText("只读", { exact: true }).isVisible(),

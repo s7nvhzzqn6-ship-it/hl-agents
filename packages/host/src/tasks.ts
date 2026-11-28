@@ -43,7 +43,7 @@ const MAX_SCOPE_KEY = 128;
 /** 专助手不可绕过的通信边界；无论调用方传什么都会补齐 */
 const DEFAULT_DO_NOT = [
   "不要直接联系用户；结果只回报主助手",
-  "不要联络其他专助手；跨领域需求回报主助手",
+  "不要联络其他子 Bot；跨领域需求回报主助手",
 ];
 
 export class TaskError extends Error {

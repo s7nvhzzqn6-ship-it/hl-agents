@@ -405,15 +405,15 @@ export interface SpecialistDetailView extends SpecialistView {
   tasks: TaskSummaryView[];
 }
 
-/** 新建专助手草稿；domain、capabilities、memoryScope 必填 */
+/** 新建子 Bot 草稿；只有名字必填，domain/能力/记忆范围都是可选档案 */
 export interface SpecialistDraftInput {
   name: string;
-  domain: string;
+  domain?: string;
   purpose?: string;
-  capabilities: string[];
+  capabilities?: string[];
   tools?: ToolGrant[];
-  memoryScope: {
-    readKeys: string[];
+  memoryScope?: {
+    readKeys?: string[];
     writeKeys?: string[];
     privateNotes?: boolean;
   };

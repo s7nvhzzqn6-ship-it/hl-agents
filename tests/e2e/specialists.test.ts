@@ -14,8 +14,8 @@ function config(workspace: string) {
     baseUrl: "http://fake",
     model: "fake",
     workspace,
-    maxSteps: 6,
-    maxToolCalls: 6,
+    maxSteps: 8,
+    maxToolCalls: 8,
     maxContextChars: 200_000,
     configPath: null,
   };
@@ -50,7 +50,7 @@ async function writeBot(
   await writeFile(path.join(dir, "bot.json"), JSON.stringify(definition, null, 2), "utf8");
 }
 
-async function seedBots(botsDir: string): Promise<void> {
+async function seedMain(botsDir: string): Promise<void> {
   await writeBot(botsDir, "main", {
     schemaVersion: 1,
     id: "main",
@@ -59,37 +59,37 @@ async function seedBots(botsDir: string): Promise<void> {
     roleId: "principal",
     status: "active",
   });
-  await writeBot(botsDir, "health", {
-    schemaVersion: 1,
-    id: "health",
-    name: "健康助手",
-    kind: "sub",
-    parentId: "main",
-    roleId: "specialist",
-    purpose: "预约、体检与用药提醒",
-    status: "active",
-    specialist: {
-      domain: "health",
-      capabilities: ["预约挂号", "体检安排"],
-      tools: [],
-      memoryScope: {
-        readKeys: ["user.health"],
-        writeKeys: ["user.health"],
-        privateNotes: true,
-      },
-      mayWriteSharedFacts: false,
-      mayContactUser: false,
-      mayContactSpecialists: false,
-    },
-  });
 }
+
+async function seedSubs(botsDir: string): Promise<void> {
+  await seedMain(botsDir);
+  for (const [id, name] of [
+    ["helper", "资料助手"],
+    ["calendar", "日程助手"],
+  ] as const) {
+    await writeBot(botsDir, id, {
+      schemaVersion: 1,
+      id,
+      name,
+      kind: "sub",
+      parentId: "main",
+      roleId: "specialist",
+      purpose: name,
+      status: "active",
+    });
+  }
+}
+
+type Script = (request: CompletionRequest) => ProviderEvent[];
 
 class ScriptProvider implements Provider {
   readonly id = "scripted";
-  private readonly queue: Array<(request: CompletionRequest) => ProviderEvent[]>;
+  private readonly main: Script[];
+  private readonly sub: Script[];
 
-  constructor(queue: Array<(request: CompletionRequest) => ProviderEvent[]>) {
-    this.queue = [...queue];
+  constructor(main: Script[], sub: Script[] = []) {
+    this.main = [...main];
+    this.sub = [...sub];
   }
 
   async *complete(request: CompletionRequest): AsyncIterable<ProviderEvent> {
@@ -100,7 +100,8 @@ class ScriptProvider implements Provider {
       yield { type: "done", stopReason: "end" };
       return;
     }
-    const script = this.queue.shift();
+    const queue = system.includes("## 子 Bot 职责") ? this.sub : this.main;
+    const script = queue.shift();
     if (!script) throw new Error("ScriptProvider: no scripted turn left");
     for (const event of script(request)) yield event;
   }
@@ -124,6 +125,8 @@ type Snapshot = {
   turns: Array<{
     status: string;
     assistant?: { content: string };
+    taskIds?: string[];
+    internal?: boolean;
     tools: Array<{ name: string; state: string; errorCode?: string }>;
   }>;
 };
@@ -133,7 +136,7 @@ async function waitForTurns(
   headers: Record<string, string>,
   count: number,
 ): Promise<Snapshot> {
-  for (let attempt = 0; attempt < 200; attempt += 1) {
+  for (let attempt = 0; attempt < 300; attempt += 1) {
     const response = await fetch(server.url + "/api/bots/main/conversation", { headers });
     assert.equal(response.status, 200);
     const snapshot = (await response.json()) as Snapshot;
@@ -144,24 +147,49 @@ async function waitForTurns(
   throw new Error("main turn did not finish");
 }
 
-function draft(overrides: Record<string, unknown> = {}): Record<string, unknown> {
-  return {
-    name: "法务助手",
-    domain: "legal",
-    purpose: "合同与合规问题",
-    capabilities: ["合同审查", "合规检查"],
-    tools: [{ name: "http_request", purpose: "查法规", sideEffects: "read" }],
-    memoryScope: { readKeys: ["user.legal"], writeKeys: ["user.legal"], privateNotes: true },
-    ...overrides,
-  };
+function extractTaskId(request: CompletionRequest): string {
+  for (const message of request.messages) {
+    if (typeof message.content !== "string") continue;
+    const match = /"taskId":\s*"(task-[^"]+)"/.exec(message.content);
+    if (match?.[1]) return match[1];
+  }
+  throw new Error("taskId not found in request");
 }
 
-test("specialists: create requires preview and explicit confirmation (C5)", async () => {
-  const workspace = await mkdtemp(path.join(os.tmpdir(), "hl-specialist-ws-"));
+function assign(input: Record<string, unknown>): Script {
+  return () => [
+    {
+      type: "tool_call",
+      call: {
+        id: "call-assign-" + Math.random().toString(16).slice(2),
+        name: "task_assign",
+        arguments: JSON.stringify(input),
+      },
+    },
+    { type: "done", stopReason: "tool_use" },
+  ];
+}
+
+function report(input: (request: CompletionRequest) => Record<string, unknown>): Script {
+  return (request) => [
+    {
+      type: "tool_call",
+      call: {
+        id: "call-report-" + Math.random().toString(16).slice(2),
+        name: "task_report",
+        arguments: JSON.stringify({ taskId: extractTaskId(request), ...input(request) }),
+      },
+    },
+    { type: "done", stopReason: "tool_use" },
+  ];
+}
+
+test("sub bots: create with preview and explicit confirmation; profile is optional", async () => {
+  const workspace = await mkdtemp(path.join(os.tmpdir(), "hl-subbot-ws-"));
   const botsDir = path.join(workspace, "web", "bots-registry");
   let server: RunningWebServer | null = null;
   try {
-    await seedBots(botsDir);
+    await seedMain(botsDir);
     server = await start(
       workspace,
       new ScriptProvider([
@@ -173,60 +201,45 @@ test("specialists: create requires preview and explicit confirmation (C5)", asyn
     );
     const headers = { "content-type": "application/json", cookie: await authCookie(server) };
 
-    // 短问不新建：一条普通回复，专助手数量不变
-    await startTurn(server, headers, "你好", "ct-c5-short");
+    // 短问不新建子 Bot
+    await startTurn(server, headers, "你好", "ct-short");
     await waitForTurns(server, headers, 1);
     let list = (await (
       await fetch(server.url + "/api/specialists", { headers })
     ).json()) as SpecialistView[];
-    assert.equal(list.length, 1);
+    assert.equal(list.length, 0);
 
-    // 预览不落盘
+    // 只给名字也能预览；domain/能力/记忆范围都是默认值
     const previewResponse = await fetch(server.url + "/api/specialists", {
       method: "POST",
       headers,
-      body: JSON.stringify(draft()),
+      body: JSON.stringify({ name: "资料助手" }),
     });
     assert.equal(previewResponse.status, 200);
     const preview = (await previewResponse.json()) as SpecialistCreatePreview;
     assert.equal(preview.requiresConfirmation, true);
+    assert.equal(preview.specialist.domain, "general");
+    assert.deepEqual(preview.specialist.capabilities, []);
+    assert.deepEqual(preview.specialist.memoryScope.readKeys, []);
     assert.ok(preview.token);
-    assert.ok(preview.warnings.length > 0);
 
     list = (await (
       await fetch(server.url + "/api/specialists", { headers })
     ).json()) as SpecialistView[];
-    assert.equal(list.length, 1);
+    assert.equal(list.length, 0);
 
-    // 没有二次确认不得落盘
+    // 二次确认前不落盘
     const unconfirmed = await fetch(server.url + "/api/specialists", {
       method: "POST",
       headers,
       body: JSON.stringify({ token: preview.token }),
     });
     assert.equal(unconfirmed.status, 409);
-    const unconfirmedBody = (await unconfirmed.json()) as { error: { code: string } };
-    assert.equal(unconfirmedBody.error.code, "SPECIALIST_CONFIRM_REQUIRED");
+    assert.equal(
+      ((await unconfirmed.json()) as { error: { code: string } }).error.code,
+      "SPECIALIST_CONFIRM_REQUIRED",
+    );
 
-    // 同 domain 已有档案时拒绝再建
-    const duplicate = await fetch(server.url + "/api/specialists", {
-      method: "POST",
-      headers,
-      body: JSON.stringify(draft({ name: "第二个健康助手", domain: "health", capabilities: ["体检安排"] })),
-    });
-    assert.equal(duplicate.status, 409);
-    const duplicateBody = (await duplicate.json()) as { error: { code: string } };
-    assert.equal(duplicateBody.error.code, "SPECIALIST_DOMAIN_EXISTS");
-
-    // memoryScope 必填
-    const missingScope = await fetch(server.url + "/api/specialists", {
-      method: "POST",
-      headers,
-      body: JSON.stringify(draft({ memoryScope: { readKeys: [] } })),
-    });
-    assert.equal(missingScope.status, 422);
-
-    // 确认后创建，profile 落盘且通信边界恒为禁止
     const createdResponse = await fetch(server.url + "/api/specialists", {
       method: "POST",
       headers,
@@ -234,13 +247,13 @@ test("specialists: create requires preview and explicit confirmation (C5)", asyn
     });
     assert.equal(createdResponse.status, 201);
     const created = (await createdResponse.json()) as SpecialistDetailView;
-    assert.equal(created.id, "legal");
-    assert.equal(created.domain, "legal");
+    assert.equal(created.id, "sub");
+    assert.equal(created.domain, "general");
     assert.equal(created.mayContactUser, false);
     assert.equal(created.mayContactSpecialists, false);
-    assert.deepEqual(created.memoryScope.readKeys, ["user.legal"]);
+    assert.deepEqual(created.tasks, []);
 
-    const stored = JSON.parse(await readFile(path.join(botsDir, "legal", "bot.json"), "utf8")) as {
+    const stored = JSON.parse(await readFile(path.join(botsDir, "sub", "bot.json"), "utf8")) as {
       kind: string;
       parentId: string;
       roleId: string;
@@ -250,9 +263,30 @@ test("specialists: create requires preview and explicit confirmation (C5)", asyn
     assert.equal(stored.parentId, "main");
     assert.equal(stored.roleId, "specialist");
     assert.equal(stored.specialist.mayContactUser, false);
-    assert.equal(stored.specialist.mayContactSpecialists, false);
 
-    // token 一次性
+    // 没有 domain 冲突：可以继续建第二个普通子 Bot
+    const secondPreview = (await (
+      await fetch(server.url + "/api/specialists", {
+        method: "POST",
+        headers,
+        body: JSON.stringify({ name: "第二个助手" }),
+      })
+    ).json()) as SpecialistCreatePreview;
+    const second = await fetch(server.url + "/api/specialists", {
+      method: "POST",
+      headers,
+      body: JSON.stringify({ token: secondPreview.token, confirmed: true }),
+    });
+    assert.equal(second.status, 201);
+    assert.equal(((await second.json()) as SpecialistDetailView).id, "sub-2");
+
+    // 名字仍必填；token 一次性
+    const missingName = await fetch(server.url + "/api/specialists", {
+      method: "POST",
+      headers,
+      body: JSON.stringify({}),
+    });
+    assert.equal(missingName.status, 422);
     const reuse = await fetch(server.url + "/api/specialists", {
       method: "POST",
       headers,
@@ -260,7 +294,7 @@ test("specialists: create requires preview and explicit confirmation (C5)", asyn
     });
     assert.equal(reuse.status, 409);
 
-    // 专助手不出现在可对话 Bot 列表，也不能直接发起 Turn
+    // 子 Bot 不出现在可对话列表，也不能被直接发起 Turn
     const bots = (await (await fetch(server.url + "/api/bots", { headers })).json()) as Array<{
       id: string;
     }>;
@@ -268,127 +302,155 @@ test("specialists: create requires preview and explicit confirmation (C5)", asyn
       bots.map((bot) => bot.id),
       ["main"],
     );
-    const direct = await fetch(server.url + "/api/bots/legal/turns", {
+    const direct = await fetch(server.url + "/api/bots/sub/turns", {
       method: "POST",
       headers,
       body: JSON.stringify({ input: "你好", clientTurnId: "ct-direct" }),
     });
     assert.equal(direct.status, 403);
-    const directBody = (await direct.json()) as { error: { code: string } };
-    assert.equal(directBody.error.code, "BOT_NOT_USER_FACING");
-
-    // 只读详情带任务列表
-    const detailResponse = await fetch(server.url + "/api/specialists/legal", { headers });
-    assert.equal(detailResponse.status, 200);
-    const detail = (await detailResponse.json()) as SpecialistDetailView;
-    assert.deepEqual(detail.tasks, []);
-    assert.equal(detail.capabilities.length, 2);
-  } finally {
-    await server?.close();
-    await rm(workspace, { recursive: true, force: true });
-  }
-});
-
-test("specialists: duplicate propose is rejected inside the coordinator tool (C5)", async () => {
-  const workspace = await mkdtemp(path.join(os.tmpdir(), "hl-specialist-tool-"));
-  const botsDir = path.join(workspace, "web", "bots-registry");
-  let server: RunningWebServer | null = null;
-  try {
-    await seedBots(botsDir);
-    server = await start(
-      workspace,
-      new ScriptProvider([
-        () => [
-          {
-            type: "tool_call",
-            call: {
-              id: "call_propose",
-              name: "specialist_propose",
-              arguments: JSON.stringify({
-                name: "第二个健康助手",
-                domain: "health",
-                capabilities: ["体检安排"],
-                memoryScope: { readKeys: ["user.health"], writeKeys: [] },
-                rationale: "用户经常问到体检，看起来会反复出现",
-              }),
-            },
-          },
-          { type: "done", stopReason: "tool_use" },
-        ],
-        () => [
-          { type: "text", delta: "已有健康助手覆盖体检，直接复用即可。" },
-          { type: "done", stopReason: "end" },
-        ],
-      ]),
+    assert.equal(
+      ((await direct.json()) as { error: { code: string } }).error.code,
+      "BOT_NOT_USER_FACING",
     );
-    const headers = { "content-type": "application/json", cookie: await authCookie(server) };
-    await startTurn(server, headers, "以后体检都交给你", "ct-propose");
-    const snapshot = await waitForTurns(server, headers, 1);
-    const tool = snapshot.turns[0]?.tools.find((entry) => entry.name === "specialist_propose");
-    assert.ok(tool);
-    assert.equal(tool.state, "error");
-    assert.equal(tool.errorCode, "SPECIALIST_DOMAIN_EXISTS");
-    assert.match(snapshot.turns[0]?.assistant?.content ?? "", /健康助手/);
 
-    const list = (await (
+    list = (await (
       await fetch(server.url + "/api/specialists", { headers })
     ).json()) as SpecialistView[];
-    assert.equal(list.length, 1);
+    assert.equal(list.length, 2);
+    assert.ok(list.every((item) => item.domain === "general"));
   } finally {
     await server?.close();
     await rm(workspace, { recursive: true, force: true });
   }
 });
 
-test("specialists: uncovered domain is refused with a reason (C6)", async () => {
-  const workspace = await mkdtemp(path.join(os.tmpdir(), "hl-specialist-c6-"));
+test("sub bots: assign by id without domain and route cross-domain help through main", async () => {
+  const workspace = await mkdtemp(path.join(os.tmpdir(), "hl-subbot-flow-"));
   const botsDir = path.join(workspace, "web", "bots-registry");
   let server: RunningWebServer | null = null;
   try {
-    await seedBots(botsDir);
+    await seedSubs(botsDir);
+    server = await start(
+      workspace,
+      new ScriptProvider(
+        [
+          assign({ assigneeId: "helper", goal: "整理资料", acceptance: ["整理完成"] }),
+          (request) =>
+            assign({
+              assigneeId: "calendar",
+              goal: "安排评审时间",
+              acceptance: ["时间确定"],
+              followUpOf: extractTaskId(request),
+            })(request),
+          () => [
+            {
+              type: "text",
+              delta: "资料已整理；日程助手确认评审在周五 10 点。",
+            },
+            { type: "done", stopReason: "end" },
+          ],
+        ],
+        [
+          report(() => ({
+            status: "succeeded",
+            summary: "资料已整理",
+            deliverables: [{ kind: "text", label: "资料", content: "整理后的资料" }],
+            caveats: ["需要日程子 Bot 确认评审时间"],
+            nextSuggested: "让日程子 Bot 安排评审",
+          })),
+          () => [
+            { type: "text", delta: "已回报主助手。" },
+            { type: "done", stopReason: "end" },
+          ],
+          report(() => ({
+            status: "succeeded",
+            summary: "评审定在周五 10 点",
+            deliverables: [],
+            caveats: [],
+          })),
+          () => [
+            { type: "text", delta: "已回报主助手。" },
+            { type: "done", stopReason: "end" },
+          ],
+        ],
+      ),
+    );
+    const headers = { "content-type": "application/json", cookie: await authCookie(server) };
+    await startTurn(server, headers, "整理资料并安排评审", "ct-flow");
+    const snapshot = await waitForTurns(server, headers, 1);
+
+    const tasks = (await (await fetch(server.url + "/api/tasks", { headers })).json()) as Array<{
+      taskId: string;
+      assigneeId: string;
+      domain: string;
+      status: string;
+      brief: { followUpOf?: string };
+      result?: { summary: string; caveats: string[] };
+    }>;
+    assert.equal(tasks.length, 2);
+    const first = tasks.find((task) => task.assigneeId === "helper")!;
+    const second = tasks.find((task) => task.assigneeId === "calendar")!;
+    assert.equal(first.domain, "general");
+    assert.equal(first.status, "succeeded", JSON.stringify(first.result));
+    assert.deepEqual(first.result?.caveats, ["需要日程子 Bot 确认评审时间"]);
+    assert.equal(second.brief.followUpOf, first.taskId);
+    assert.equal(second.status, "succeeded");
+    assert.match(snapshot.turns[0]?.assistant?.content ?? "", /评审在周五 10 点/);
+    assert.deepEqual(
+      snapshot.turns[0]?.taskIds?.slice().sort(),
+      [first.taskId, second.taskId].sort(),
+    );
+
+    // 子 Bot 各自只有一个内部 Turn；没有任何子 Bot 之间的直连
+    const helper = (await (
+      await fetch(server.url + "/api/bots/helper/conversation", { headers })
+    ).json()) as { turns: Array<{ internal?: boolean }> };
+    const calendar = (await (
+      await fetch(server.url + "/api/bots/calendar/conversation", { headers })
+    ).json()) as { turns: Array<{ internal?: boolean }> };
+    assert.equal(helper.turns.length, 1);
+    assert.equal(calendar.turns.length, 1);
+    assert.equal(helper.turns[0]?.internal, true);
+    assert.equal(calendar.turns[0]?.internal, true);
+
+    // 用户只看到主助手的一条答复
+    const inbox = (await (await fetch(server.url + "/api/inbox", { headers })).json()) as {
+      entries: Array<{ botId: string }>;
+    };
+    assert.equal(inbox.entries.length, 1);
+    assert.equal(inbox.entries[0]?.botId, "main");
+  } finally {
+    await server?.close();
+    await rm(workspace, { recursive: true, force: true });
+  }
+});
+
+test("sub bots: unknown assignee is refused with the current candidates", async () => {
+  const workspace = await mkdtemp(path.join(os.tmpdir(), "hl-subbot-invalid-"));
+  const botsDir = path.join(workspace, "web", "bots-registry");
+  let server: RunningWebServer | null = null;
+  try {
+    await seedSubs(botsDir);
     server = await start(
       workspace,
       new ScriptProvider([
+        assign({ assigneeId: "ghost", goal: "整理资料", acceptance: ["整理完成"] }),
         () => [
-          {
-            type: "tool_call",
-            call: {
-              id: "call_assign",
-              name: "task_assign",
-              arguments: JSON.stringify({
-                assigneeId: "health",
-                domain: "legal",
-                goal: "审一下这份劳动合同",
-                acceptance: ["指出风险条款"],
-              }),
-            },
-          },
-          { type: "done", stopReason: "tool_use" },
-        ],
-        () => [
-          { type: "text", delta: "目前没有法务领域的专助手，这件事我不能硬派给健康助手，需要你确认是否新建。" },
+          { type: "text", delta: "没有找到 ghost 这个子 Bot，请确认名字。" },
           { type: "done", stopReason: "end" },
         ],
       ]),
     );
     const headers = { "content-type": "application/json", cookie: await authCookie(server) };
-    await startTurn(server, headers, "帮我审一下劳动合同", "ct-c6");
+    await startTurn(server, headers, "让 ghost 整理资料", "ct-invalid");
     const snapshot = await waitForTurns(server, headers, 1);
     const tool = snapshot.turns[0]?.tools.find((entry) => entry.name === "task_assign");
     assert.ok(tool);
     assert.equal(tool.state, "error");
-    assert.equal(tool.errorCode, "DOMAIN_UNCOVERED");
-    const reply = snapshot.turns[0]?.assistant?.content ?? "";
-    assert.match(reply, /没有法务领域的专助手/);
-    assert.match(reply, /不能硬派/);
-
-    // 越界请求不产生任务，也不改动专助手
+    assert.equal(tool.errorCode, "ASSIGNEE_INVALID");
+    assert.match(snapshot.turns[0]?.assistant?.content ?? "", /没有找到 ghost/);
     const tasks = (await (await fetch(server.url + "/api/tasks", { headers })).json()) as unknown[];
     assert.equal(tasks.length, 0);
-    const list = (await (
-      await fetch(server.url + "/api/specialists", { headers })
-    ).json()) as SpecialistView[];
-    assert.equal(list.length, 1);
   } finally {
     await server?.close();
     await rm(workspace, { recursive: true, force: true });
