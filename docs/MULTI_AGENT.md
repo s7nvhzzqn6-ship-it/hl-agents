@@ -507,7 +507,11 @@ interface TaskRecord {
 
 事实审核队列：`factsToRemember` 过滤后写入 `<dataDir>/fact-proposals.jsonl`，按任务、提议者、key/value 幂等；`GET /api/fact-proposals` 查看待审，`POST /api/fact-proposals/:id/accept` 接受，`POST .../reject` 拒绝。接受默认写入主助手事实库；同键已有不同值时返回 `FACT_CONFLICT`，必须显式 `replace=true` 才覆盖，旧版保留为 superseded 审计。拒绝不写事实库。专助手任务注入时再合并主助手的共享事实，按 `memoryScope.readKeys` 过滤；同键时已审核的共享事实覆盖专助手私有事实。
 
-凭证保险库：secret 以 AES-256-GCM 加密存放在 `<dataDir>/vault`，API 只返回 `vault://<id>` 引用与标签，没有读取明文的 HTTP 接口。`bash` 支持 `vaultRefs: [{ ref, env }]`，`http_request` / `browser` 支持 `vaultRefs: [{ ref, header, prefix? }]`，MCP 工具支持 `vaultRefs: [{ ref, arg, prefix? }]`（按 JSON 路径注入工具参数）：宿主校验凭证所有权与专助手当前任务 materials 中的引用后解密，只注入子进程环境变量或请求头；stdout/stderr 和 HTTP 响应体对 secret 及其 URL 编码/Base64 变体做 `[REDACTED]`；审计只记录 bot、ref、env/header、purpose 与 taskId，不记录密文或明文。主助手可使用无 owner 或自己拥有的凭证；专助手只能使用 owner 为自己且出现在当前任务 materials 中的引用。`http_request` 只允许 http/https，默认拒绝回环、私有地址与 metadata 主机，不自动跟随重定向。
+凭证保险库（保管库）：条目分 `login` / `contact` / `note` / `secret` 四类，字段可标 `secret`；敏感字段用 AES-256-GCM 加密存放在 `<dataDir>/vault/items`，列表 API 只返回 `vault://<id>` 与字段级 `vault://<id>/<key>` 引用、非敏感字段明文，不返回密文值。用户可在 Web「全局设置 → 保管库」查看、编辑、删除，点「显示」通过 `POST /api/vault/:id/reveal` 显式解密并写入 `vault/audit.jsonl`；创建、修改、删除、Bot 取用同样记审计。
+
+`bash` 支持 `vaultRefs: [{ ref, env }]`；`http_request` 支持 `vaultRefs: [{ ref, header|body|query, prefix? }]`：`body` 写入 JSON 点分路径，省略请求体时按 urlencoded 表单提交，`query` 追加查询参数；`browser` 只支持 header；MCP 工具支持 `vaultRefs: [{ ref, arg, prefix? }]`（按 JSON 路径注入工具参数）。宿主校验凭证所有权与专助手当前任务 materials 中的引用后解密，只注入子进程环境变量、请求头、表单/JSON 字段或查询参数；stdout/stderr 和 HTTP 响应体对 secret 及其 URL 编码/Base64 变体做 `[REDACTED]`。
+
+主助手可用 `vault_list` 查看条目与字段引用、用 `vault_propose` 生成待确认条目，用户在保管库确认后才落库；专助手不能写保管库，只能使用 owner 为自己且出现在当前任务 materials 中的引用。`http_request` 只允许 http/https，默认拒绝回环、私有地址与 metadata 主机，不自动跟随重定向。
 
 私有笔记：专助手通过 `note_write` / `note_read` / `note_list` 读写 `bots/<id>/notes`，主助手没有这些工具，文件工具也未授权该目录；笔记内容同样拒绝明文凭证。
 

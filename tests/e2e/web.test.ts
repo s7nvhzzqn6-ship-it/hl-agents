@@ -1715,8 +1715,10 @@ test("web: session state is written at the first budget checkpoint", async () =>
       { type: "text", delta: "A".repeat(1200) },
       { type: "done", stopReason: "end" },
     ];
+    // 预算按「system prompt + 对话消息」总字符计算；prompt 随功能增长，
+    // 这里留出余量，让两轮对话稳定落在 45%~70% 之间。
     server = await start(workspace, dataDir, new CheckpointProvider([turn(), turn()]), {
-      maxContextChars: 4000,
+      maxContextChars: 5000,
     });
     const cookie = await authCookie(server);
     const headers = { "Content-Type": "application/json", Cookie: cookie };

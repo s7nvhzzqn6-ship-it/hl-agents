@@ -134,10 +134,79 @@ export interface ConversationSnapshot {
   nextBefore?: string;
 }
 
+/** 模型供应商：都走 OpenAI 兼容协议，差别只在默认端点与思考参数 */
+export type ModelProvider =
+  | "deepseek"
+  | "openai"
+  | "qwen"
+  | "kimi"
+  | "mimo"
+  | "claude"
+  | "google";
+
+/** 设置页的供应商预设：选择后自动带出端点与可选模型 */
+export const MODEL_PROVIDER_PRESETS: Array<{
+  id: ModelProvider;
+  label: string;
+  baseUrl: string;
+  models: string[];
+  hint: string;
+}> = [
+  {
+    id: "deepseek",
+    label: "DeepSeek",
+    baseUrl: "https://api.deepseek.com",
+    models: ["deepseek-chat", "deepseek-reasoner"],
+    hint: "支持思考开关与强度",
+  },
+  {
+    id: "openai",
+    label: "OpenAI",
+    baseUrl: "https://api.openai.com/v1",
+    models: ["gpt-4.1", "gpt-4o", "o4-mini"],
+    hint: "支持 reasoning_effort",
+  },
+  {
+    id: "qwen",
+    label: "千问（DashScope）",
+    baseUrl: "https://dashscope.aliyuncs.com/compatible-mode/v1",
+    models: ["qwen-max", "qwen-plus", "qwen3-235b-a22b"],
+    hint: "OpenAI 兼容模式",
+  },
+  {
+    id: "kimi",
+    label: "Kimi（Moonshot）",
+    baseUrl: "https://api.moonshot.cn/v1",
+    models: ["kimi-k2-0711-preview", "moonshot-v1-128k"],
+    hint: "国内站端点，海外可改用 api.moonshot.ai",
+  },
+  {
+    id: "mimo",
+    label: "小米 MiMo",
+    baseUrl: "https://api.xiaomimimo.com/v1",
+    models: ["mimo-v2.6-pro", "mimo-v2.6-flash"],
+    hint: "OpenAI 兼容协议",
+  },
+  {
+    id: "claude",
+    label: "Anthropic Claude",
+    baseUrl: "https://api.anthropic.com/v1",
+    models: ["claude-sonnet-4-5", "claude-opus-4-1", "claude-haiku-4-5"],
+    hint: "走 Anthropic 的 OpenAI 兼容端点",
+  },
+  {
+    id: "google",
+    label: "Google Gemini",
+    baseUrl: "https://generativelanguage.googleapis.com/v1beta/openai",
+    models: ["gemini-2.5-pro", "gemini-2.5-flash"],
+    hint: "Gemini OpenAI 兼容端点",
+  },
+];
+
 /** 全局设置（左下角入口）：模型池 + 默认模型 + 基本信息 */
 export interface ModelEntryView {
   name: string;
-  provider: "deepseek" | "openai";
+  provider: ModelProvider;
   model: string;
   baseUrl: string;
   hasApiKey: boolean;
@@ -192,6 +261,8 @@ export interface WebMeta {
   apiVersion: number;
   uiFontSize?: UiFontSize;
   model: string;
+  /** 自动摘要阈值（字符数），输入框的模型面板里展示 */
+  maxContextChars?: number;
   host: {
     id: string;
     name: string;
@@ -254,6 +325,11 @@ export type HostEvent =
       type: "proposal.changed";
       id: string;
       action: "created" | "accepted" | "rejected";
+    }
+  | {
+      type: "vault.changed";
+      id?: string;
+      action: "created" | "updated" | "deleted" | "proposed" | "accepted" | "rejected";
     };
 
 /** 远程访问信息（配对二维码/链接） */
@@ -334,14 +410,50 @@ export interface FactProposal {
   confidence: "high" | "medium" | "low";
 }
 
-/** 凭证保险库条目：只暴露引用与标签，永远不返回 secret 明文 */
+/** 保管库条目类型：登录、联系人、通用文本、单密钥 */
+export type VaultKind = "login" | "contact" | "note" | "secret";
+
+/** 条目字段：secret=true 时只有显式「显示」接口才返回明文 */
+export interface VaultFieldView {
+  key: string;
+  label: string;
+  secret: boolean;
+  /** 字段级引用 vault://<id>/<key>；提案里的字段没有 ref */
+  ref?: string;
+  value?: string;
+}
+
+/** 保管库条目：默认只暴露元数据与非敏感字段，密文永不随列表返回 */
 export interface VaultItemView {
   id: string;
   ref: string;
+  kind: VaultKind;
+  title: string;
+  /** 兼容旧字段：等同 title */
   label: string;
+  fields: VaultFieldView[];
+  tags?: string[];
   ownerBotId?: string;
   /** 可用目标域 allowlist（精确主机或 *.后缀）；http/browser 之外的工具在设定后不可用 */
   allowedHosts?: string[];
+  createdBy: "user" | "bot";
+  createdAt: string;
+  updatedAt: string;
+}
+
+/** Bot 提出的待确认保管库条目；用户接受后才进入保管库 */
+export interface VaultProposalView {
+  id: string;
+  botId: string;
+  conversationId?: string;
+  turnId?: string;
+  kind: VaultKind;
+  title: string;
+  fields: VaultFieldView[];
+  tags?: string[];
+  allowedHosts?: string[];
+  status: "pending" | "accepted" | "rejected";
+  createdItemId?: string;
   createdAt: string;
   updatedAt: string;
 }

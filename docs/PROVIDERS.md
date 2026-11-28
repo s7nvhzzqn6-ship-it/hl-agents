@@ -43,6 +43,24 @@ Provider 必须声明 streaming / toolUse / vision / reasoning / maxContext。Ru
 - **服务端工具**：DeepSeek 自带 web_search / read_url，属于供应商侧能力，v1 不启用，统一走本地工具层。
 - **错误映射**：401/403 → fatal（密钥问题）；429/5xx → retryable（指数退避）；400 超长上下文 → user_fixable（裁剪或换更长上下文模型）。
 
+## 5. 内置供应商（统一 OpenAI 兼容协议）
+
+设置页「模型 → 供应商」可选以下 7 种；都走 `POST {baseUrl}/chat/completions`：
+
+| provider | 默认 baseUrl | 说明 |
+|---|---|---|
+| `deepseek` | https://api.deepseek.com | 下发 `thinking` 与 `reasoning_effort` |
+| `openai` | https://api.openai.com/v1 | 只下发 `reasoning_effort` |
+| `qwen` | https://dashscope.aliyuncs.com/compatible-mode/v1 | 千问 DashScope 兼容模式 |
+| `kimi` | https://api.moonshot.cn/v1 | Moonshot 国内站，海外可用 api.moonshot.ai |
+| `mimo` | https://api.xiaomimimo.com/v1 | 小米 MiMo，模型如 mimo-v2.6-pro / flash |
+| `claude` | https://api.anthropic.com/v1 | Anthropic OpenAI 兼容端点；不下发 `stream_options`，`max_tokens` 缺省 8192 |
+| `google` | https://generativelanguage.googleapis.com/v1beta/openai | Gemini OpenAI 兼容端点 |
+
+- 选择供应商会自动带出默认端点与模型示例，仍可手动改；模型 ID 以各厂商文档为准。
+- 思考参数目前只映射 DeepSeek 与 OpenAI；其余供应商不下发，避免 400（模型面板会提示）。
+- 除 DeepSeek 外，条目必须各自填写 API Key；全局 key 不会发给其他域名。
+
 ## 5. 新增一个供应商
 
 1. 实现 Provider：协议转换、流式归一化、错误映射、用量统计。

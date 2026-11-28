@@ -6,6 +6,7 @@ const HOST_EVENT_TYPES = new Set([
   "work.changed",
   "task.changed",
   "proposal.changed",
+  "vault.changed",
 ]);
 
 export interface StreamHandlers {

@@ -72,11 +72,15 @@ try {
     svg: nodes.every((node) => !!node.querySelector("svg")),
     phased: nodes.every((node) => typeof node.getAttribute("data-phase") === "string"),
   }));
-  const effortSlider = page.getByLabel("思考强度");
+  await page.locator('button[aria-label="模型与思考强度"]').hover();
+  await page.waitForTimeout(250);
+  const effortSlider = page.getByRole("slider", { name: "思考强度" });
   const effort = {
     count: await effortSlider.count(),
     value: await effortSlider.first().inputValue().catch(() => null),
+    panel: await page.getByRole("dialog", { name: "模型设置" }).isVisible(),
   };
+  await page.keyboard.press("Escape");
 
   // —— 输入历史：↑ 召回上一条，↓ 回到草稿 ——
   await page.locator("textarea").press("ArrowUp");
@@ -250,6 +254,24 @@ try {
   knowledge.folder = true;
   await page.getByRole("button", { name: "对话", exact: true }).click();
 
+  // —— 保管库：全局设置入口、创建条目与默认打码 ——
+  await page.getByText("全局设置", { exact: true }).click();
+  await page.getByRole("button", { name: "保管库", exact: true }).click();
+  await page.locator('[data-testid="vault-page"]').waitFor({ timeout: 10_000 });
+  const vault = { page: true, form: false, created: false, masked: false, back: false };
+  await page.getByRole("button", { name: "新增", exact: true }).click();
+  await page.getByPlaceholder("例如 GitHub 登录").fill("smoke 登录");
+  await page.locator('input[placeholder="填写内容"]').first().fill("smoke-user");
+  await page.locator('input[placeholder="填写内容"]').nth(1).fill("smoke-pass");
+  vault.form = await page.getByRole("button", { name: "创建", exact: true }).isVisible();
+  await page.getByRole("button", { name: "创建", exact: true }).click();
+  await page.waitForTimeout(500);
+  vault.created = await page.getByText("smoke 登录").first().isVisible();
+  vault.masked = await page.getByText("••••••••").first().isVisible();
+  await page.getByRole("button", { name: "对话", exact: true }).click();
+  vault.back = await page.locator("textarea").isVisible();
+  await page.screenshot({ path: "/tmp/hl-web-vault.png" });
+
   // —— Bot 配置弹窗只保留基本 / 工具 / 人格 ——
   await page.locator('button[aria-label^="配置 "]').first().click({ force: true });
   const settingsDialog = page.getByRole("dialog", { name: "Bot 配置" });
@@ -275,6 +297,7 @@ try {
   console.log("ui-grok", JSON.stringify(grok));
   console.log("ui-effort", JSON.stringify(effort));
   console.log("ui-knowledge", JSON.stringify(knowledge));
+  console.log("ui-vault", JSON.stringify(vault));
   console.log("ui-sidebar", JSON.stringify(sidebar));
   console.log("ui-panel", JSON.stringify(panel));
   console.log("ui-upload", JSON.stringify(upload));
@@ -285,10 +308,11 @@ try {
   const memoryOk = memory.stats && memory.timeline && memory.content;
   const historyOk = history.up === "hi" && history.down === "";
   const grokOk = grok.count > 0 && grok.svg && grok.phased;
-  const effortOk = effort.count === 1 && effort.value !== null;
+  const effortOk = effort.count === 1 && effort.value !== null && effort.panel;
   const knowledgeOk = knowledge.panel && knowledge.guide && knowledge.exportLinks >= 3 && knowledge.editor === 1 && knowledge.index && knowledge.maintenance && knowledge.folder && knowledge.settingsTabs;
+  const vaultOk = vault.page && vault.form && vault.created && vault.masked && vault.back;
   const sidebarOk = sidebar.group && sidebar.filtered && sidebar.groupCollapsed && sidebar.otherCollapsed;
-  if (errors.length > 0 || safety.xss !== 0 || safety.imgs !== 0 || safety.badLinks !== 0 || mobile.overflowX || !panelOk || !uploadOk || !memoryOk || !historyOk || !grokOk || !effortOk || !knowledgeOk || !sidebarOk) {
+  if (errors.length > 0 || safety.xss !== 0 || safety.imgs !== 0 || safety.badLinks !== 0 || mobile.overflowX || !panelOk || !uploadOk || !memoryOk || !historyOk || !grokOk || !effortOk || !knowledgeOk || !vaultOk || !sidebarOk) {
     process.exitCode = 1;
   }
 } finally {

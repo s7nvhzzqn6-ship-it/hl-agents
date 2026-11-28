@@ -460,6 +460,45 @@ details summary::-webkit-details-marker {
   cursor: default;
 }
 
+/* 输入框模型面板：思考强度滑块（紫色进度，贴近参考稿） */
+.model-range {
+  --effort-progress: 0%;
+  appearance: none;
+  height: 4px;
+  border-radius: 999px;
+  background: linear-gradient(
+    to right,
+    #7c6cf6 0 var(--effort-progress),
+    rgba(0, 0, 0, 0.1) var(--effort-progress) 100%
+  );
+  cursor: pointer;
+  outline: none;
+}
+
+.model-range::-webkit-slider-thumb {
+  appearance: none;
+  width: 14px;
+  height: 14px;
+  border-radius: 50%;
+  background: #fff;
+  border: 1px solid rgba(124, 108, 246, 0.5);
+  box-shadow: 0 1px 4px rgba(0, 0, 0, 0.2);
+}
+
+.model-range::-moz-range-thumb {
+  width: 14px;
+  height: 14px;
+  border-radius: 50%;
+  background: #fff;
+  border: 1px solid rgba(124, 108, 246, 0.5);
+  box-shadow: 0 1px 4px rgba(0, 0, 0, 0.2);
+}
+
+.model-range:disabled {
+  opacity: 0.5;
+  cursor: default;
+}
+
 @media (prefers-reduced-motion: reduce) {
   .fade-in,
   .typing-dots i,

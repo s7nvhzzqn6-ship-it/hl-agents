@@ -16,7 +16,12 @@ import type {
   RemoteInfo,
   ReasoningEffortSetting,
   SettingsView,
+  ModelProvider,
   StartTurnResult,
+  VaultItemView,
+  VaultKind,
+  VaultProposalView,
+  VaultFieldView,
   WebMeta,
 } from "@hl/protocol";
 
@@ -148,7 +153,7 @@ export const api = {
   updateSettings: (input: {
     models?: Array<{
       name: string;
-      provider: "deepseek" | "openai";
+      provider: ModelProvider;
       model: string;
       baseUrl: string;
       apiKey?: string;
@@ -351,6 +356,53 @@ export const api = {
     if (options.scope) params.set("scope", options.scope);
     return botPath(botId) + "/knowledge/export?" + params.toString();
   },
+  vaultList: (): Promise<{ items: VaultItemView[] }> => request<{ items: VaultItemView[] }>("/api/vault"),
+  vaultGet: (id: string): Promise<VaultItemView> =>
+    request<VaultItemView>("/api/vault/" + encodeURIComponent(id)),
+  vaultCreate: (input: {
+    kind: VaultKind;
+    title: string;
+    fields: Array<{ key: string; label?: string; value: string; secret?: boolean }>;
+    tags?: string[];
+    allowedHosts?: string[];
+  }): Promise<VaultItemView> =>
+    request<VaultItemView>("/api/vault", { method: "POST", body: JSON.stringify(input) }),
+  vaultUpdate: (
+    id: string,
+    input: {
+      title?: string;
+      fields?: Array<{ key: string; label?: string; value?: string; secret?: boolean }>;
+      removeFields?: string[];
+      tags?: string[];
+      allowedHosts?: string[];
+    },
+  ): Promise<VaultItemView> =>
+    request<VaultItemView>("/api/vault/" + encodeURIComponent(id), {
+      method: "PATCH",
+      body: JSON.stringify(input),
+    }),
+  vaultReveal: (
+    id: string,
+    keys?: string[],
+  ): Promise<{ values: Record<string, string> }> =>
+    request<{ values: Record<string, string> }>(
+      "/api/vault/" + encodeURIComponent(id) + "/reveal",
+      { method: "POST", body: JSON.stringify(keys ? { keys } : {}) },
+    ),
+  vaultRemove: (id: string): Promise<{ removed: boolean }> =>
+    request<{ removed: boolean }>("/api/vault/" + encodeURIComponent(id), { method: "DELETE" }),
+  vaultProposals: (): Promise<{ proposals: VaultProposalView[] }> =>
+    request<{ proposals: VaultProposalView[] }>("/api/vault/proposals"),
+  vaultAcceptProposal: (id: string): Promise<{ item: VaultItemView }> =>
+    request<{ item: VaultItemView }>(
+      "/api/vault/proposals/" + encodeURIComponent(id) + "/accept",
+      { method: "POST" },
+    ),
+  vaultRejectProposal: (id: string): Promise<{ rejected: boolean }> =>
+    request<{ rejected: boolean }>(
+      "/api/vault/proposals/" + encodeURIComponent(id) + "/reject",
+      { method: "POST" },
+    ),
   inbox: (): Promise<InboxView> => request<InboxView>("/api/inbox"),
   remote: (): Promise<RemoteInfo> => request<RemoteInfo>("/api/remote"),
   markInboxRead: (input: { id?: string; botId?: string }): Promise<InboxView> =>

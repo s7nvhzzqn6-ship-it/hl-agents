@@ -33,6 +33,16 @@ interface ChatMessage {
   tool_calls?: unknown[];
 }
 
+const PROVIDER_LABELS: Record<string, string> = {
+  deepseek: "DeepSeek",
+  openai: "OpenAI",
+  qwen: "Qwen",
+  kimi: "Kimi",
+  mimo: "MiMo",
+  claude: "Claude",
+  google: "Gemini",
+};
+
 export class DeepSeekProvider implements Provider {
   readonly id = "deepseek";
   private readonly config: ProviderConfig;
@@ -48,12 +58,16 @@ export class DeepSeekProvider implements Provider {
     const forwardAbort = () => controller.abort(request.signal?.reason);
     request.signal?.addEventListener("abort", forwardAbort, { once: true });
 
+    const kind = this.config.provider ?? "deepseek";
+    const label = PROVIDER_LABELS[kind] ?? "Provider";
+    // Anthropic 的 OpenAI 兼容端点不接受 stream_options；其余供应商支持用量回传
+    const withUsage = kind !== "claude";
     try {
       const body: Record<string, unknown> = {
         model: request.model,
         messages: toChatMessages(request.messages),
         stream: true,
-        stream_options: { include_usage: true },
+        ...(withUsage ? { stream_options: { include_usage: true } } : {}),
       };
 
       if (request.tools.length > 0) {
@@ -67,19 +81,27 @@ export class DeepSeekProvider implements Provider {
         }));
       }
       if (request.temperature !== undefined) body.temperature = request.temperature;
-      if (request.maxTokens !== undefined) body.max_tokens = request.maxTokens;
+      if (request.maxTokens !== undefined) {
+        body.max_tokens = request.maxTokens;
+      } else if (kind === "claude") {
+        // Anthropic 的消息接口要求显式 max_tokens
+        body.max_tokens = this.config.maxTokens ?? 8192;
+      }
       if (request.reasoningEffort) {
-        if (this.config.provider === "openai") {
+        if (kind === "deepseek") {
+          if (request.reasoningEffort === "off") {
+            body.thinking = { type: "disabled" };
+          } else {
+            body.thinking = { type: "enabled" };
+            body.reasoning_effort = request.reasoningEffort;
+          }
+        } else if (kind === "openai") {
           // OpenAI 兼容端点只认 reasoning_effort；off 表示不下发，使用模型默认
           if (request.reasoningEffort !== "off") {
             body.reasoning_effort = request.reasoningEffort;
           }
-        } else if (request.reasoningEffort === "off") {
-          body.thinking = { type: "disabled" };
-        } else {
-          body.thinking = { type: "enabled" };
-          body.reasoning_effort = request.reasoningEffort;
         }
+        // 其他供应商的思考参数不统一，暂不下发，避免 400
       }
 
       const response = await fetch(
@@ -98,13 +120,13 @@ export class DeepSeekProvider implements Provider {
       if (!response.ok) {
         const text = await response.text().catch(() => "");
         throw new ProviderError(
-          `DeepSeek ${response.status}: ${text.slice(0, 500)}`,
+          `${label} ${response.status}: ${text.slice(0, 500)}`,
           response.status,
           response.status === 429 || response.status >= 500,
         );
       }
       if (!response.body) {
-        throw new ProviderError("DeepSeek response has no body", 502, true);
+        throw new ProviderError(`${label} response has no body`, 502, true);
       }
 
       const reader = response.body.getReader();

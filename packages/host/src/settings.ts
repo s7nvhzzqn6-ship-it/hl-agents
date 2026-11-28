@@ -2,14 +2,14 @@ import { randomUUID } from "node:crypto";
 import { mkdir, readFile, rename, stat, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
-import type { ReasoningEffortSetting, UiFontSize } from "@hl/protocol";
+import type { ModelProvider, ReasoningEffortSetting, UiFontSize } from "@hl/protocol";
 
 /** 模型条目：一个可调用的模型（支持多供应商） */
 export interface ModelEntry {
   /** 唯一名字，Bot 通过它选用模型 */
   name: string;
-  /** 供应商类型；deepseek 与 openai 都走 chat/completions 协议 */
-  provider: "deepseek" | "openai";
+  /** 供应商类型；统一走 OpenAI 兼容的 chat/completions 协议 */
+  provider: ModelProvider;
   /** 实际模型 ID，如 deepseek-v4-flash / gpt-4.1 */
   model: string;
   /** 接口地址，如 https://api.deepseek.com */
@@ -230,6 +230,20 @@ export class SettingsStore {
   }
 }
 
+const MODEL_PROVIDERS: ModelProvider[] = [
+  "deepseek",
+  "openai",
+  "qwen",
+  "kimi",
+  "mimo",
+  "claude",
+  "google",
+];
+
+export function isModelProvider(value: unknown): value is ModelProvider {
+  return MODEL_PROVIDERS.includes(value as ModelProvider);
+}
+
 export function normalizeModelEntries(
   value: unknown,
   fallback: ModelEntry[],
@@ -250,7 +264,7 @@ export function normalizeModelEntries(
     const name = typeof raw.name === "string" ? raw.name.trim() : "";
     const model = typeof raw.model === "string" ? raw.model.trim() : "";
     const baseUrl = typeof raw.baseUrl === "string" ? raw.baseUrl.trim() : "";
-    const provider = raw.provider === "openai" ? "openai" : "deepseek";
+    const provider = isModelProvider(raw.provider) ? raw.provider : "deepseek";
     if (!name || name.length > 80 || !model || model.length > 120 || !/^https?:\/\//.test(baseUrl)) continue;
     if (out.some((entry) => entry.name === name)) continue;
     const apiKey = typeof raw.apiKey === "string" && raw.apiKey.trim() ? raw.apiKey.trim() : undefined;

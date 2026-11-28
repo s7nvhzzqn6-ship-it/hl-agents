@@ -10,6 +10,7 @@ export * from "./fact-proposals.ts";
 export * from "./notes.ts";
 export * from "./knowledge.ts";
 export * from "./vault.ts";
+export * from "./settings.ts";
 export * from "./secrets.ts";
 export * from "./bots.ts";
 export * from "@hl/protocol";

@@ -30,6 +30,8 @@ export interface HarnessOptions {
   facts?: string;
   /** 是否注册了 history_search；启用时注入检索与拒答规则 */
   historySearch?: boolean;
+  /** 是否注册了 vault_list / vault_propose；启用时注入保管库规则 */
+  vaultTools?: boolean;
   /** 组织角色说明（主助手 / 专助手的职责边界）；注入 system prompt */
   rolePrompt?: string;
   /** bash/http 的 vault:// 引用解析；由宿主按 Bot/任务权限决定是否放行 */
@@ -115,6 +117,16 @@ export function createHarness(options: HarnessOptions): Harness {
       options.knowledgeSummary.trim().slice(0, 2_000),
       "遇到踩坑、工具限制或可复用做法时，先用 knowledge_search 查找；确认有长期价值后用 knowledge_write 追加，不要重复建档。",
       "知识库按 type 分子目录，可在子目录里归档文档；发现重复或过时经验时用 knowledge_maintenance 查看整理建议，合并与归档只由用户确认后执行。",
+    );
+  }
+  if (options.vaultTools) {
+    systemPrompt.push(
+      "",
+      "## 保管库（vault）",
+      "账号、密码、验证码、证件号、银行卡与联系方式只放保管库：不要写进 memory、知识库、任务材料或代码。",
+      "用户给出这类信息时，调用 vault_propose 生成待确认条目，等用户在保管库确认；回复里不要复述密码。",
+      "需要登录或调用受保护接口时，先用 vault_list 找到字段引用（vault://<id>/<key>），再用 http_request 的 vaultRefs 注入 header/body/query，不要向用户索要明文。",
+      "保管库条目可设 allowedHosts 限制可用目标域；用户没指定时不要随便放宽。",
     );
   }
   if (options.persona?.trim()) {

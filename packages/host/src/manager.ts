@@ -32,6 +32,8 @@ import type {
   TaskView,
   TurnView,
   VaultItemView,
+  VaultKind,
+  VaultProposalView,
   WebMeta,
 } from "@hl/protocol";
 import { messagesChars, planCompaction, summarizeHistory } from "./compact.ts";
@@ -75,8 +77,31 @@ import { filterFactsByScope, keyInScope, mergeSharedFacts } from "./memory-scope
 import { FactProposalStore, type FactProposalRecord } from "./fact-proposals.ts";
 import { PrivateNotesStore } from "./notes.ts";
 import { KnowledgeError, KnowledgeStore, type KnowledgeWriteInput } from "./knowledge.ts";
-import { CredentialVault, hostAllowed } from "./vault.ts";
+import { CredentialVault, hostAllowed, type VaultFieldInput } from "./vault.ts";
 import { SecretDetectedError } from "./secrets.ts";
+
+/** 保管库字段入参校验：只接受 { key, label?, value, secret? } */
+function parseVaultFields(raw: unknown): VaultFieldInput[] {
+  if (raw === undefined || raw === null) return [];
+  if (!Array.isArray(raw)) {
+    throw new HttpError(422, "VAULT_INVALID", "fields must be an array");
+  }
+  return raw.map((entry, index) => {
+    if (!entry || typeof entry !== "object") {
+      throw new HttpError(422, "VAULT_INVALID", "fields[" + index + "] must be an object");
+    }
+    const item = entry as Record<string, unknown>;
+    if (typeof item.key !== "string" || !item.key.trim()) {
+      throw new HttpError(422, "VAULT_INVALID", "fields[" + index + "].key is required");
+    }
+    return {
+      key: item.key,
+      ...(typeof item.label === "string" ? { label: item.label } : {}),
+      value: typeof item.value === "string" ? item.value : "",
+      ...(item.secret === true || item.secret === false ? { secret: item.secret } : {}),
+    };
+  });
+}
 
 const MAX_RING = 2000;
 const MAX_INPUT = 32_000;
@@ -356,7 +381,8 @@ export class BotManager {
     const cached = this.providerCache.get(key);
     if (cached) return cached;
     const provider = new DeepSeekProvider({
-      apiKey: entry.apiKey ?? this.config.apiKey,
+      // 全局 key 只属于默认 DeepSeek；其他供应商未单独配置时宁可 401，也不要把 key 发错域名
+      apiKey: entry.apiKey ?? (entry.provider === "deepseek" ? this.config.apiKey : ""),
       baseUrl: entry.baseUrl,
       model: entry.model,
       provider: entry.provider,
@@ -431,6 +457,7 @@ export class BotManager {
       persona: this.soulCache.get(botId),
       memory: this.memoryPrompt(botId),
       knowledgeSummary: this.knowledgeSummaryCache.get(botId),
+      vaultTools: kind === "main",
       rolePrompt: this.rolePromptFor(botId, kind),
       vaultResolver: async (binding, context) =>
         await this.resolveVaultForBot(botId, binding, context),
@@ -537,19 +564,27 @@ export class BotManager {
         };
       }
     }
-    const value = await this.vault.resolve(item.ref);
+    const value = await this.vault.resolve(ref);
     if (!value) {
       return { ok: false, code: "VAULT_DECRYPT_FAILED", message: "credential could not be read" };
     }
     this.logger?.({
       event: "web.vault.use",
       botId,
-      ref: item.ref,
+      ref,
       purpose: context.purpose,
       ...(targetHost ? { host: targetHost } : {}),
       ...(binding.env ? { env: binding.env } : {}),
       ...(binding.header ? { header: binding.header } : {}),
       ...(access ? { taskId: access.taskId } : {}),
+    });
+    const fieldSlash = ref.startsWith("vault://") ? ref.indexOf("/", "vault://".length) : -1;
+    await this.vault.recordUse({
+      itemId: item.id,
+      botId,
+      purpose: context.purpose,
+      ...(targetHost ? { host: targetHost } : {}),
+      ...(fieldSlash > 0 ? { fields: [ref.slice(fieldSlash + 1)] } : {}),
     });
     return { ok: true, value };
   }
@@ -854,7 +889,7 @@ export class BotManager {
       ];
     }
     const tools = this.buildBotTools(botId);
-    tools.push(...this.buildKnowledgeTools(botId));
+    tools.push(...this.buildKnowledgeTools(botId), ...this.buildVaultTools(botId));
     if (botId === DEFAULT_BOT_ID) {
       tools.push(...this.buildAdminTools(), ...this.buildCoordinatorTools());
     }
@@ -1696,6 +1731,161 @@ export class BotManager {
     ];
   }
 
+  /** 保管库工具：只回引用与元数据，写入先生成待确认条目 */
+  private buildVaultTools(botId: string): Tool[] {
+    const ok = (content: string): ToolResult => ({ ok: true, content });
+    const toolError = (code: string, message: string): ToolResult => ({
+      ok: false,
+      content: message,
+      error: { code, message, retryable: false },
+    });
+    return [
+      {
+        name: "vault_list",
+        description:
+          "List saved credentials and contacts in the user's vault. Returns metadata and field references " +
+          "(vault://<id>/<key>) only; secret values never appear. Pass a field reference to http_request " +
+          "vaultRefs instead of asking the user for the password.",
+        risk: "read",
+        idempotent: true,
+        inputSchema: {
+          type: "object",
+          properties: {
+            query: { type: "string" },
+            kind: { type: "string", enum: ["login", "contact", "note", "secret"] },
+            limit: { type: "number" },
+          },
+          additionalProperties: false,
+        },
+        run: async (raw) => {
+          const input = raw as { query?: unknown; kind?: unknown; limit?: unknown };
+          const term = typeof input.query === "string" ? input.query.trim().toLowerCase() : "";
+          const limit =
+            typeof input.limit === "number" && Number.isFinite(input.limit)
+              ? Math.max(1, Math.min(Math.floor(input.limit), 50))
+              : 20;
+          const items = await this.vault.list();
+          const matched = items.filter((item) => {
+            if (typeof input.kind === "string" && item.kind !== input.kind) return false;
+            if (!term) return true;
+            const visible = item.fields
+              .filter((field) => !field.secret)
+              .map((field) => field.value ?? "")
+              .join(" ");
+            return (item.title + " " + (item.tags ?? []).join(" ") + " " + visible)
+              .toLowerCase()
+              .includes(term);
+          });
+          return ok(
+            JSON.stringify(
+              matched.slice(0, limit).map((item) => ({
+                id: item.id,
+                ref: item.ref,
+                kind: item.kind,
+                title: item.title,
+                tags: item.tags ?? [],
+                fields: item.fields.map((field) => ({
+                  key: field.key,
+                  label: field.label,
+                  secret: field.secret,
+                  ref: item.ref + "/" + field.key,
+                })),
+                allowedHosts: item.allowedHosts ?? [],
+                updatedAt: item.updatedAt,
+              })),
+              null,
+              2,
+            ),
+          );
+        },
+      },
+      {
+        name: "vault_propose",
+        description:
+          "Propose a vault entry for the user to confirm. Use when the user shares a password, token, ID number " +
+          "or contact details. The entry is NOT saved until the user approves it in the vault, and secret values " +
+          "must never be repeated in chat, memory, knowledge or notes.",
+        risk: "write",
+        idempotent: false,
+        inputSchema: {
+          type: "object",
+          properties: {
+            kind: { type: "string", enum: ["login", "contact", "note", "secret"] },
+            title: { type: "string", description: "e.g. 'GitHub 登录' or '张三 联系方式'" },
+            fields: {
+              type: "array",
+              items: {
+                type: "object",
+                properties: {
+                  key: { type: "string", description: "lowercase identifier, e.g. username/password/phone" },
+                  label: { type: "string" },
+                  value: { type: "string" },
+                  secret: { type: "boolean" },
+                },
+                required: ["key", "value"],
+                additionalProperties: false,
+              },
+            },
+            tags: { type: "array", items: { type: "string" } },
+            allowedHosts: {
+              type: "array",
+              items: { type: "string" },
+              description: "Optional host allowlist, e.g. ['github.com']; restricts where the entry can be used.",
+            },
+          },
+          required: ["kind", "title", "fields"],
+          additionalProperties: false,
+        },
+        run: async (raw, ctx) => {
+          try {
+            const input = raw as {
+              kind?: unknown;
+              title?: unknown;
+              fields?: unknown;
+              tags?: unknown;
+              allowedHosts?: unknown;
+            };
+            const proposal = await this.vaultPropose({
+              botId,
+              turnId: ctx.turnId,
+              kind: input.kind,
+              title: input.title,
+              fields: input.fields,
+              tags: input.tags,
+              allowedHosts: input.allowedHosts,
+            });
+            return ok(
+              JSON.stringify(
+                {
+                  id: proposal.id,
+                  title: proposal.title,
+                  status: "pending",
+                  fields: proposal.fields.map((field) => ({
+                    key: field.key,
+                    label: field.label,
+                    secret: field.secret,
+                  })),
+                  note: "等待用户在保管库确认后才会保存；不要重复提交，也不要在回复里复述字段值。",
+                },
+                null,
+                2,
+              ),
+            );
+          } catch (error) {
+            return toolError(
+              "VAULT_INVALID",
+              error instanceof HttpError
+                ? error.message
+                : error instanceof Error
+                  ? error.message
+                  : String(error),
+            );
+          }
+        },
+      },
+    ];
+  }
+
   /** 专助手工具：只允许给当前 Turn 绑定的任务写入 TaskResult */
   private buildSpecialistTaskTools(botId: string): Tool[] {
     const ok = (content: string): ToolResult => ({ ok: true, content });
@@ -2387,6 +2577,7 @@ export class BotManager {
       apiVersion: 1,
       uiFontSize: this.defaults.uiFontSize,
       model: this.model,
+      maxContextChars: this.maxContextChars,
       host: {
         id: "local",
         name: this.defaults.hostName,
@@ -2805,41 +2996,145 @@ export class BotManager {
     return this.botSettingsView(botId);
   }
 
-  async vaultPut(input: {
+  async vaultCreate(input: {
+    kind?: unknown;
+    title?: unknown;
     label?: unknown;
-    secret?: unknown;
+    fields?: unknown;
+    tags?: unknown;
     ownerBotId?: unknown;
     allowedHosts?: unknown;
   }): Promise<VaultItemView> {
     try {
-      return await this.vault.put({
-        label: typeof input.label === "string" ? input.label : "",
-        secret: typeof input.secret === "string" ? input.secret : "",
-        ownerBotId:
-          typeof input.ownerBotId === "string" && input.ownerBotId.trim()
-            ? input.ownerBotId.trim()
-            : undefined,
-        allowedHosts: Array.isArray(input.allowedHosts)
-          ? input.allowedHosts.filter((host): host is string => typeof host === "string")
-          : undefined,
+      const view = await this.vault.create({
+        kind: typeof input.kind === "string" ? (input.kind as VaultKind) : undefined,
+        title: typeof input.title === "string" ? input.title : "",
+        fields: parseVaultFields(input.fields),
+        tags: input.tags,
+        ownerBotId: typeof input.ownerBotId === "string" ? input.ownerBotId : undefined,
+        allowedHosts: input.allowedHosts,
+        createdBy: "user",
       });
+      this.broadcastHost({ type: "vault.changed", id: view.id, action: "created" });
+      return view;
     } catch (error) {
-      throw new HttpError(
-        422,
-        "VAULT_INVALID",
-        error instanceof Error ? error.message : String(error),
-      );
+      throw this.vaultHttpError(error);
     }
+  }
+
+  async vaultUpdate(
+    id: string,
+    input: {
+      kind?: unknown;
+      title?: unknown;
+      fields?: unknown;
+      removeFields?: unknown;
+      tags?: unknown;
+      ownerBotId?: unknown;
+      allowedHosts?: unknown;
+    },
+  ): Promise<VaultItemView> {
+    try {
+      const view = await this.vault.update(id, {
+        kind: typeof input.kind === "string" ? (input.kind as VaultKind) : undefined,
+        title: typeof input.title === "string" ? input.title : undefined,
+        fields: input.fields === undefined ? undefined : parseVaultFields(input.fields),
+        removeFields: Array.isArray(input.removeFields)
+          ? input.removeFields.filter((key): key is string => typeof key === "string")
+          : undefined,
+        tags: input.tags,
+        ownerBotId: typeof input.ownerBotId === "string" ? input.ownerBotId : undefined,
+        allowedHosts: input.allowedHosts,
+        createdBy: "user",
+      });
+      if (!view) throw new HttpError(404, "VAULT_NOT_FOUND", "vault item not found");
+      this.broadcastHost({ type: "vault.changed", id: view.id, action: "updated" });
+      return view;
+    } catch (error) {
+      if (error instanceof HttpError) throw error;
+      throw this.vaultHttpError(error);
+    }
+  }
+
+  async vaultGet(id: string): Promise<VaultItemView> {
+    const item = await this.vault.get(id);
+    if (!item) throw new HttpError(404, "VAULT_NOT_FOUND", "vault item not found");
+    return item;
   }
 
   async vaultList(): Promise<{ items: VaultItemView[] }> {
     return { items: await this.vault.list() };
   }
 
+  /** 用户显式「显示」：返回明文，CredentialVault 内部已记审计 */
+  async vaultReveal(
+    id: string,
+    keys?: string[],
+  ): Promise<{ itemId: string; values: Record<string, string> }> {
+    const values = await this.vault.reveal(id, keys);
+    if (!values) throw new HttpError(404, "VAULT_NOT_FOUND", "vault item not found");
+    return { itemId: id, values };
+  }
+
   async vaultRemove(id: string): Promise<{ removed: true }> {
     const removed = await this.vault.remove(id);
     if (!removed) throw new HttpError(404, "VAULT_NOT_FOUND", "vault item not found");
+    this.broadcastHost({ type: "vault.changed", id, action: "deleted" });
     return { removed: true };
+  }
+
+  async vaultProposals(): Promise<{ proposals: VaultProposalView[] }> {
+    return { proposals: await this.vault.listProposals("pending") };
+  }
+
+  async vaultAcceptProposal(id: string): Promise<VaultItemView> {
+    const item = await this.vault.acceptProposal(id);
+    if (!item) throw new HttpError(404, "VAULT_PROPOSAL_NOT_FOUND", "vault proposal not found");
+    this.broadcastHost({ type: "vault.changed", id: item.id, action: "accepted" });
+    return item;
+  }
+
+  async vaultRejectProposal(id: string): Promise<{ rejected: true }> {
+    const rejected = await this.vault.rejectProposal(id);
+    if (!rejected) throw new HttpError(404, "VAULT_PROPOSAL_NOT_FOUND", "vault proposal not found");
+    this.broadcastHost({ type: "vault.changed", action: "rejected" });
+    return { rejected: true };
+  }
+
+  /** Bot 生成的待确认条目：只在用户接受后才落库 */
+  async vaultPropose(input: {
+    botId: string;
+    turnId?: string;
+    kind?: unknown;
+    title?: unknown;
+    fields?: unknown;
+    tags?: unknown;
+    allowedHosts?: unknown;
+  }): Promise<VaultProposalView> {
+    try {
+      const proposal = await this.vault.propose({
+        botId: input.botId,
+        ...(input.turnId ? { turnId: input.turnId } : {}),
+        kind: typeof input.kind === "string" ? (input.kind as VaultKind) : undefined,
+        title: typeof input.title === "string" ? input.title : "",
+        fields: parseVaultFields(input.fields),
+        tags: input.tags,
+        allowedHosts: input.allowedHosts,
+      });
+      this.broadcastHost({ type: "vault.changed", id: proposal.id, action: "proposed" });
+      return proposal;
+    } catch (error) {
+      throw this.vaultHttpError(error);
+    }
+  }
+
+  private vaultHttpError(error: unknown): HttpError {
+    if (error instanceof HttpError) return error;
+    return new HttpError(
+      422,
+      "VAULT_INVALID",
+      error instanceof Error ? error.message : String(error),
+    );
   }
 
   private proposalView(record: FactProposalRecord): FactProposalView {

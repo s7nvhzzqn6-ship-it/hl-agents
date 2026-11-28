@@ -10,6 +10,7 @@ const MAX_CONTENT_BYTES = 64 * 1024;
 const MAX_BODY_CHARS = 1024 * 1024;
 const MAX_VAULT_REFS = 4;
 const HEADER_NAME = /^[A-Za-z0-9-]{1,64}$/;
+const FIELD_PATH = /^[A-Za-z_][A-Za-z0-9_.-]{0,63}$/;
 const DENIED_HEADERS = new Set([
   "host",
   "content-length",
@@ -22,7 +23,11 @@ const DENIED_HEADERS = new Set([
 const METHODS = new Set(["GET", "POST", "PUT", "PATCH", "DELETE", "HEAD"]);
 
 export interface HttpVaultBinding extends VaultBinding {
-  header: string;
+  header?: string;
+  /** 表单字段名或 JSON 字段名（按点分路径写入） */
+  body?: string;
+  /** 查询参数名 */
+  query?: string;
   prefix?: string;
 }
 
@@ -34,8 +39,8 @@ export function createHttpTool(options: {
   return {
     name: "http_request",
     description:
-      "Make one HTTP request. Use vaultRefs to inject credentials into request headers without exposing the secret. " +
-      "Private and loopback addresses are blocked by default.",
+      "Make one HTTP request. Use vaultRefs to inject credentials into headers, form/JSON body fields or " +
+      "query parameters without exposing the secret. Private and loopback addresses are blocked by default.",
     risk: "write",
     idempotent: false,
     inputSchema: {
@@ -49,15 +54,18 @@ export function createHttpTool(options: {
         vaultRefs: {
           type: "array",
           description:
-            "Inject vault secrets into request headers. The value is prefix + secret; never put secrets in headers directly.",
+            "Inject vault secrets without seeing them. Each entry targets exactly one of header / body / query. " +
+            "body fields are written into the JSON body (dot path) or into a urlencoded form when body is omitted.",
           items: {
             type: "object",
             properties: {
-              ref: { type: "string" },
+              ref: { type: "string", description: "vault://<item-id> or vault://<item-id>/<field>" },
               header: { type: "string" },
+              body: { type: "string", description: "form/JSON field name, dot path allowed" },
+              query: { type: "string", description: "query parameter name" },
               prefix: { type: "string", description: "e.g. 'Bearer '" },
             },
-            required: ["ref", "header"],
+            required: ["ref"],
             additionalProperties: false,
           },
         },
@@ -72,7 +80,7 @@ export function createHttpTool(options: {
         const method = (typeof input.method === "string" ? input.method : "GET").toUpperCase();
         if (!METHODS.has(method)) return fail("INVALID_ARGS", "unsupported HTTP method: " + method);
         const headers = parseHeaders(input.headers);
-        const bindings = parseVaultHeaders(input.vaultRefs);
+        const bindings = parseVaultRefs(input.vaultRefs);
         const body =
           typeof input.body === "string"
             ? input.body
@@ -98,27 +106,82 @@ export function createHttpTool(options: {
         }
 
         const secrets: string[] = [];
+        let finalBody = body;
         if (bindings.length > 0) {
           if (!options.resolveVault) {
             return fail("VAULT_UNAVAILABLE", "credential vault is not available in this runtime");
           }
+          const resolvedValues: Array<{ binding: HttpVaultBinding; value: string }> = [];
           for (const binding of bindings) {
-            if (hasHeader(headers, binding.header)) {
+            if (binding.header && hasHeader(headers, binding.header)) {
               return fail("INVALID_ARGS", "vault header already exists: " + binding.header);
             }
             const resolved = await options.resolveVault(
-              { ref: binding.ref, header: binding.header },
+              { ref: binding.ref, ...(binding.header ? { header: binding.header } : {}) },
               { purpose: "http", target: url.toString() },
             );
             if (!resolved.ok) return fail(resolved.code, resolved.message);
             if (!resolved.value) {
               return fail("VAULT_EMPTY", "vault item resolved to an empty secret");
             }
-            if (/[\r\n]/.test(resolved.value)) {
+            if (binding.header && /[\r\n]/.test(resolved.value)) {
+              return fail("VAULT_INVALID", "vault secret contains a newline");
+            }
+            if (binding.query && /[\r\n]/.test(resolved.value)) {
               return fail("VAULT_INVALID", "vault secret contains a newline");
             }
             secrets.push(resolved.value);
-            headers.set(binding.header, (binding.prefix ?? "") + resolved.value);
+            resolvedValues.push({ binding, value: resolved.value });
+          }
+
+          for (const { binding, value } of resolvedValues) {
+            if (binding.header) {
+              headers.set(binding.header, (binding.prefix ?? "") + value);
+            }
+            if (binding.query) {
+              url.searchParams.set(binding.query, (binding.prefix ?? "") + value);
+            }
+          }
+
+          const bodyBindings = resolvedValues.filter((entry) => entry.binding.body);
+          if (bodyBindings.length > 0) {
+            if (body !== undefined) {
+              let parsed: unknown;
+              try {
+                parsed = JSON.parse(body);
+              } catch {
+                return fail(
+                  "INVALID_ARGS",
+                  "body must be JSON when vaultRefs use body fields; omit body to send a urlencoded form",
+                );
+              }
+              if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
+                return fail(
+                  "INVALID_ARGS",
+                  "body must be a JSON object when vaultRefs use body fields",
+                );
+              }
+              const target = parsed as Record<string, unknown>;
+              for (const { binding, value } of bodyBindings) {
+                if (hasNestedKey(target, binding.body!)) {
+                  return fail("INVALID_ARGS", "vault body field already exists: " + binding.body);
+                }
+                setNestedKey(target, binding.body!, (binding.prefix ?? "") + value);
+              }
+              finalBody = JSON.stringify(target);
+            } else {
+              const form = new URLSearchParams();
+              for (const { binding, value } of bodyBindings) {
+                form.append(binding.body!, (binding.prefix ?? "") + value);
+              }
+              finalBody = form.toString();
+              if (!hasHeader(headers, "content-type")) {
+                headers.set("content-type", "application/x-www-form-urlencoded");
+              }
+            }
+            if (finalBody && finalBody.length > MAX_BODY_CHARS) {
+              return fail("INVALID_ARGS", "body exceeds " + MAX_BODY_CHARS + " characters");
+            }
           }
         }
 
@@ -134,7 +197,7 @@ export function createHttpTool(options: {
           response = await fetchImpl(url, {
             method,
             headers: Object.fromEntries(headers),
-            ...(body !== undefined ? { body } : {}),
+            ...(finalBody !== undefined ? { body: finalBody } : {}),
             redirect: "manual",
             signal: controller.signal,
           });
@@ -207,7 +270,14 @@ export function parseHeaders(raw: unknown): Map<string, string> {
   return headers;
 }
 
-export function parseVaultHeaders(raw: unknown): HttpVaultBinding[] {
+/** 只允许 header 注入的解析（browser 工具复用） */
+export function parseVaultHeaders(raw: unknown): Array<HttpVaultBinding & { header: string }> {
+  return parseVaultRefs(raw).filter(
+    (binding): binding is HttpVaultBinding & { header: string } => binding.header !== undefined,
+  );
+}
+
+export function parseVaultRefs(raw: unknown): HttpVaultBinding[] {
   if (raw === undefined || raw === null) return [];
   if (!Array.isArray(raw)) throw new InputError("vaultRefs must be an array");
   if (raw.length > MAX_VAULT_REFS) {
@@ -215,23 +285,28 @@ export function parseVaultHeaders(raw: unknown): HttpVaultBinding[] {
   }
   const bindings: HttpVaultBinding[] = [];
   const headers = new Set<string>();
+  const bodyFields = new Set<string>();
+  const queryFields = new Set<string>();
   for (const entry of raw) {
     if (!entry || typeof entry !== "object" || Array.isArray(entry)) {
       throw new InputError("vaultRefs entries must be objects");
     }
-    const value = entry as { ref?: unknown; header?: unknown; prefix?: unknown };
+    const value = entry as {
+      ref?: unknown;
+      header?: unknown;
+      body?: unknown;
+      query?: unknown;
+      prefix?: unknown;
+    };
     if (typeof value.ref !== "string" || !value.ref.startsWith("vault://")) {
       throw new InputError("vaultRefs[].ref must be vault://<id>");
     }
-    if (typeof value.header !== "string" || !HEADER_NAME.test(value.header)) {
-      throw new InputError("vaultRefs[].header is invalid");
+    const targets = [value.header, value.body, value.query].filter(
+      (item) => item !== undefined,
+    ).length;
+    if (targets !== 1) {
+      throw new InputError("vaultRefs[] needs exactly one of header, body or query");
     }
-    const header = value.header.toLowerCase();
-    if (DENIED_HEADERS.has(header)) {
-      throw new InputError("vaultRefs[].header is not allowed: " + value.header);
-    }
-    if (headers.has(header)) throw new InputError("duplicate vault header: " + value.header);
-    headers.add(header);
     if (value.prefix !== undefined && typeof value.prefix !== "string") {
       throw new InputError("vaultRefs[].prefix must be a string");
     }
@@ -239,13 +314,63 @@ export function parseVaultHeaders(raw: unknown): HttpVaultBinding[] {
     if (prefix && (prefix.length > 64 || /[\r\n]/.test(prefix))) {
       throw new InputError("vaultRefs[].prefix is invalid");
     }
-    bindings.push({
-      ref: value.ref,
-      header: value.header,
-      ...(typeof prefix === "string" ? { prefix } : {}),
-    });
+    if (typeof value.header === "string") {
+      if (!HEADER_NAME.test(value.header)) throw new InputError("vaultRefs[].header is invalid");
+      const header = value.header.toLowerCase();
+      if (DENIED_HEADERS.has(header)) {
+        throw new InputError("vaultRefs[].header is not allowed: " + value.header);
+      }
+      if (headers.has(header)) throw new InputError("duplicate vault header: " + value.header);
+      headers.add(header);
+      bindings.push({ ref: value.ref, header: value.header, ...(prefix ? { prefix } : {}) });
+      continue;
+    }
+    if (typeof value.body === "string") {
+      const field = value.body.trim();
+      if (!FIELD_PATH.test(field)) throw new InputError("vaultRefs[].body is invalid");
+      if (bodyFields.has(field)) throw new InputError("duplicate vault body field: " + field);
+      bodyFields.add(field);
+      bindings.push({ ref: value.ref, body: field, ...(prefix ? { prefix } : {}) });
+      continue;
+    }
+    if (typeof value.query === "string") {
+      const field = value.query.trim();
+      if (!FIELD_PATH.test(field)) throw new InputError("vaultRefs[].query is invalid");
+      if (queryFields.has(field)) throw new InputError("duplicate vault query field: " + field);
+      queryFields.add(field);
+      bindings.push({ ref: value.ref, query: field, ...(prefix ? { prefix } : {}) });
+    }
   }
   return bindings;
+}
+
+function hasNestedKey(target: Record<string, unknown>, path: string): boolean {
+  const parts = path.split(".");
+  let cursor: unknown = target;
+  for (let index = 0; index < parts.length; index += 1) {
+    if (!cursor || typeof cursor !== "object" || Array.isArray(cursor)) return false;
+    const record = cursor as Record<string, unknown>;
+    if (!(parts[index]! in record)) return false;
+    cursor = record[parts[index]!];
+  }
+  return true;
+}
+
+function setNestedKey(target: Record<string, unknown>, path: string, value: string): void {
+  const parts = path.split(".");
+  let cursor: Record<string, unknown> = target;
+  for (let index = 0; index < parts.length - 1; index += 1) {
+    const key = parts[index]!;
+    const next = cursor[key];
+    if (!next || typeof next !== "object" || Array.isArray(next)) {
+      const created: Record<string, unknown> = {};
+      cursor[key] = created;
+      cursor = created;
+      continue;
+    }
+    cursor = next as Record<string, unknown>;
+  }
+  cursor[parts[parts.length - 1]!] = value;
 }
 
 function hasHeader(headers: Map<string, string>, name: string): boolean {

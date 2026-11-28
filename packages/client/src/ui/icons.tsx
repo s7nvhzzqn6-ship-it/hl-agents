@@ -258,3 +258,32 @@ export function PanelLeftOpenIcon(props: IconProps) {
     </Svg>
   );
 }
+
+export function KeyIcon(props: IconProps) {
+  return (
+    <Svg {...props}>
+      <circle cx="8" cy="8" r="3.2" />
+      <path d="m10.4 10.4 8.1 8.1M15.5 15.5l2-2M18 18l2-2" />
+    </Svg>
+  );
+}
+
+export function EyeIcon(props: IconProps) {
+  return (
+    <Svg {...props}>
+      <path d="M2.8 12S6 6.5 12 6.5 21.2 12 21.2 12 18 17.5 12 17.5 2.8 12 2.8 12Z" />
+      <circle cx="12" cy="12" r="2.6" />
+    </Svg>
+  );
+}
+
+export function EyeOffIcon(props: IconProps) {
+  return (
+    <Svg {...props}>
+      <path d="M4 5l16 14" />
+      <path d="M9.9 7.1A9.4 9.4 0 0 1 12 6.5c6 0 9.2 5.5 9.2 5.5a15 15 0 0 1-2.7 3.2" />
+      <path d="M6.4 8.6A15.4 15.4 0 0 0 2.8 12S6 17.5 12 17.5c1 0 1.9-.2 2.7-.5" />
+      <path d="M9.9 10.4a2.6 2.6 0 0 0 3.6 3.6" />
+    </Svg>
+  );
+}

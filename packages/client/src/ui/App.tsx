@@ -15,10 +15,12 @@ import type {
   TurnView,
   WebMeta,
 } from "@hl/protocol";
+import { MODEL_PROVIDER_PRESETS, type ModelProvider } from "@hl/protocol";
 import { api, ApiError, openConversationStream } from "../core/index.ts";
 import { BotAvatar, type GrokPhase } from "./bot-avatar.tsx";
 import { MemoryPage } from "./memory-panel.tsx";
 import { KnowledgePage } from "./knowledge-panel.tsx";
+import { VaultPage } from "./vault-panel.tsx";
 import {
   ArrowDownIcon,
   ArrowUpIcon,
@@ -30,7 +32,6 @@ import {
   ListChecksIcon,
   LogOutIcon,
   MenuIcon,
-  PaperclipIcon,
   FileIcon,
   FileTextIcon,
   PanelLeftCloseIcon,
@@ -82,6 +83,28 @@ function saveInputHistory(botId: string, entries: string[]): void {
 
 const BOT_DONE_TTL_MS = 5 * 60_000;
 const BOT_SEEN_PREFIX = "hl.botSeen.";
+function providerPreset(id: ModelProvider) {
+  return MODEL_PROVIDER_PRESETS.find((preset) => preset.id === id) ?? MODEL_PROVIDER_PRESETS[0]!;
+}
+
+function prettyModel(name: string): string {
+  if (!name) return "模型";
+  return name
+    .split(/[-_]/)
+    .filter(Boolean)
+    .map((part) =>
+      part.length <= 4 && /^[a-z]+$/.test(part)
+        ? part.toUpperCase()
+        : part.charAt(0).toUpperCase() + part.slice(1),
+    )
+    .join("-");
+}
+
+function formatContext(value?: number): string {
+  if (!value) return "—";
+  return value >= 1000 ? Math.round(value / 1000) + "K 字" : value + " 字";
+}
+
 const EFFORT_LEVELS: Array<{ value: ReasoningEffortSetting; label: string }> = [
   { value: "auto", label: "自动" },
   { value: "off", label: "关" },
@@ -129,7 +152,18 @@ export function App() {
   const [historyIndex, setHistoryIndex] = useState(-1);
   const [attachments, setAttachments] = useState<PendingAttachment[]>([]);
   const [dragging, setDragging] = useState(false);
-  const [modelMenuOpen, setModelMenuOpen] = useState(false);
+  const [modelPanelOpen, setModelPanelOpen] = useState(false);
+  const [modelPanelPos, setModelPanelPos] = useState<{
+    right: number;
+    bottom: number;
+    maxHeight: number;
+  } | null>(null);
+  const modelChipRef = useRef<HTMLButtonElement | null>(null);
+  const [modelCatalog, setModelCatalog] = useState<
+    Record<string, { provider: string; model: string; baseUrl: string }>
+  >({});
+  const pointerTypeRef = useRef<string>("mouse");
+  const modelPanelRef = useRef<HTMLDivElement | null>(null);
   const [modelOptions, setModelOptions] = useState<string[]>([]);
   const [botModel, setBotModel] = useState("");
   const [modelSaving, setModelSaving] = useState(false);
@@ -156,6 +190,8 @@ export function App() {
   const [botSettingsTab, setBotSettingsTab] = useState<BotSettingsTab>("general");
   const [knowledgeOpen, setKnowledgeOpen] = useState(false);
   const [memoryOpen, setMemoryOpen] = useState(false);
+  const [vaultOpen, setVaultOpen] = useState(false);
+  const [vaultVersion, setVaultVersion] = useState(0);
   // 侧边对话面板（@ 委托 / 点击 Bot 头像）
   const [dockOpen, setDockOpen] = useState(false);
   const [panelBotId, setPanelBotId] = useState<string | null>(null);
@@ -305,14 +341,64 @@ export function App() {
     };
   }, [authRequired, botId, settingsOpen, botSettingsId]);
 
+  const openModelPanel = useCallback((): void => {
+    const rect = modelChipRef.current?.getBoundingClientRect();
+    if (!rect) return;
+    setModelPanelPos({
+      right: Math.max(12, window.innerWidth - rect.right),
+      bottom: Math.max(12, window.innerHeight - rect.top + 8),
+      maxHeight: Math.max(180, Math.min(rect.top - 16, 430)),
+    });
+    setModelPanelOpen(true);
+  }, []);
+
   useEffect(() => {
-    if (!modelMenuOpen) return;
+    if (!modelPanelOpen) return;
     const onKey = (event: KeyboardEvent): void => {
-      if (event.key === "Escape") setModelMenuOpen(false);
+      if (event.key === "Escape") setModelPanelOpen(false);
+    };
+    const onPointerDown = (event: PointerEvent): void => {
+      if (modelPanelRef.current?.contains(event.target as Node | null)) return;
+      setModelPanelOpen(false);
+    };
+    const onScroll = (event: Event): void => {
+      if (modelPanelRef.current?.contains(event.target as Node | null)) return;
+      setModelPanelOpen(false);
     };
     window.addEventListener("keydown", onKey);
-    return () => window.removeEventListener("keydown", onKey);
-  }, [modelMenuOpen]);
+    window.addEventListener("resize", onScroll);
+    window.addEventListener("scroll", onScroll, true);
+    document.addEventListener("pointerdown", onPointerDown);
+    return () => {
+      window.removeEventListener("keydown", onKey);
+      window.removeEventListener("resize", onScroll);
+      window.removeEventListener("scroll", onScroll, true);
+      document.removeEventListener("pointerdown", onPointerDown);
+    };
+  }, [modelPanelOpen]);
+
+  useEffect(() => {
+    if (!modelPanelOpen) return;
+    let cancelled = false;
+    api
+      .settings()
+      .then((view) => {
+        if (cancelled) return;
+        const next: Record<string, { provider: string; model: string; baseUrl: string }> = {};
+        for (const entry of view.models) {
+          next[entry.name] = {
+            provider: entry.provider,
+            model: entry.model,
+            baseUrl: entry.baseUrl,
+          };
+        }
+        setModelCatalog(next);
+      })
+      .catch(() => undefined);
+    return () => {
+      cancelled = true;
+    };
+  }, [modelPanelOpen]);
 
   useEffect(() => {
     if (!botId || authRequired) return;
@@ -357,6 +443,8 @@ export function App() {
             }
           } else if (event.type === "inbox.changed") {
             refreshBotsSoon();
+          } else if (event.type === "vault.changed") {
+            setVaultVersion((value) => value + 1);
           }
         },
         onError: () => {
@@ -819,7 +907,7 @@ export function App() {
   }
 
   async function changeModel(name: string): Promise<void> {
-    setModelMenuOpen(false);
+    setModelPanelOpen(false);
     if (!botId || !name || name === botModel || modelSaving) return;
     const previous = botModel;
     setBotModel(name);
@@ -1007,7 +1095,7 @@ export function App() {
     setDockOpen(false);
     setPanelBotId(null);
     setAttachments([]);
-    setModelMenuOpen(false);
+    setModelPanelOpen(false);
     // 换 Bot 即换对话：快照/序列/滚动状态全部重置（SSE effect 会自动重连）
     setActiveBotId(nextBotId);
     setDrawerOpen(false);
@@ -1096,7 +1184,7 @@ export function App() {
   const composerBlock = (
             <div
               className={
-                "relative rounded-[28px] bg-white ring-1 ring-black/[0.09] transition focus-within:ring-black/[0.2]" +
+                "relative rounded-[24px] bg-[#f6f6f4] ring-1 ring-black/[0.08] transition focus-within:bg-[#f4f4f2] focus-within:ring-black/[0.16]" +
                 (dragging ? " ring-2 ring-zinc-400" : "")
               }
               onDragOver={(event) => {
@@ -1172,7 +1260,7 @@ export function App() {
                   ))}
                 </div>
               ) : null}
-              <div className="rounded-[28px]">
+              <div className="rounded-[24px]">
                 <textarea
                   ref={inputRef}
                   value={input}
@@ -1255,127 +1343,243 @@ export function App() {
                   }
                   className="thin-scroll max-h-48 min-h-[52px] w-full resize-none bg-transparent px-5 py-[15px] text-[16px] leading-7 text-zinc-900 placeholder:text-zinc-400 focus:outline-none"
                 />
-                <div className="relative flex items-center gap-1.5 px-2.5 pb-2.5">
+                <div className="relative flex items-center gap-1 px-2.5 pb-2">
                   <button
                     type="button"
                     onClick={() => fileInputRef.current?.click()}
-                    className="flex h-8 w-8 shrink-0 items-center justify-center rounded-full text-zinc-500 transition hover:bg-black/[0.05] hover:text-zinc-800"
+                    className="flex h-9 w-9 shrink-0 items-center justify-center rounded-full text-zinc-600 transition hover:bg-black/[0.06] hover:text-zinc-900"
                     aria-label="添加附件"
                     title="添加文件或图片"
                   >
-                    <PaperclipIcon size={16} />
+                    <PlusIcon size={18} />
                   </button>
-                  <div className="relative">
-                    <button
-                      type="button"
-                      onClick={() => setModelMenuOpen((open) => !open)}
-                      disabled={modelSaving}
-                      className="flex max-w-[110px] items-center gap-1 rounded-full bg-black/[0.03] px-2 py-1 text-[11px] text-zinc-500 transition hover:bg-black/[0.06] disabled:opacity-50 sm:max-w-[190px]"
-                      aria-label="选择模型"
-                      title="选择模型"
-                    >
-                      <SparkleIcon size={10} className="shrink-0 text-zinc-500" />
-                      <span className="truncate">{botModel || meta.model}</span>
-                      <ChevronDownIcon size={9} className="shrink-0 opacity-70" />
-                    </button>
-                    {modelMenuOpen ? (
-                      <>
-                        <button
-                          type="button"
-                          aria-label="关闭模型选择"
-                          onClick={() => setModelMenuOpen(false)}
-                          className="fixed inset-0 z-20 cursor-default"
-                        />
-                        <div className="absolute bottom-full left-0 z-30 mb-2 w-64 overflow-hidden rounded-xl border border-black/[0.1] bg-white py-1 shadow-[0_20px_60px_-12px_rgba(0,0,0,0.18)]">
-                          <div className="px-3 py-1.5 text-[11px] tracking-[0.14em] text-zinc-500">
-                            选择模型
-                          </div>
-                          {modelOptions.length === 0 ? (
-                            <div className="px-3 py-2 text-[12px] text-zinc-500">
-                              模型池为空，请到设置里添加
-                            </div>
-                          ) : null}
-                          {modelOptions.map((name) => (
-                            <button
-                              key={name}
-                              type="button"
-                              onClick={() => void changeModel(name)}
-                              className={
-                                "flex w-full items-center gap-2 px-3 py-2 text-left transition hover:bg-black/[0.04] " +
-                                (name === (botModel || meta.model)
-                                  ? "text-zinc-900"
-                                  : "text-zinc-600")
-                              }
-                            >
-                              <span className="min-w-0 flex-1 truncate font-mono text-[12px]">
-                                {name}
-                              </span>
-                              {name === (botModel || meta.model) ? (
-                                <CheckIcon size={12} className="shrink-0 text-emerald-500" />
-                              ) : null}
-                            </button>
-                          ))}
-                        </div>
-                      </>
-                    ) : null}
-                  </div>
+
                   <div
-                    className="flex items-center gap-1.5 rounded-full bg-black/[0.03] px-2 py-1"
-                    title={"思考强度：" + effortLabel + "（自动使用模型默认，关/低/中/高显式控制）"}
+                    className="ml-auto flex min-w-0 items-center gap-1.5"
+                    ref={modelPanelRef}
+                    onMouseEnter={openModelPanel}
+                    onMouseLeave={() => setModelPanelOpen(false)}
                   >
-                    <SparkleIcon size={10} className="shrink-0 text-zinc-500" />
-                    <span className="hidden text-[11px] text-zinc-500 sm:inline">思考</span>
-                    <input
-                      type="range"
-                      min={0}
-                      max={EFFORT_LEVELS.length - 1}
-                      step={1}
-                      value={effortIndex}
-                      disabled={effortSaving}
-                      aria-label="思考强度"
-                      title={"思考强度：" + effortLabel}
-                      onChange={(event) => {
-                        const next = EFFORT_LEVELS[Number(event.target.value)]?.value;
-                        if (next) setEffort(next);
-                      }}
-                      onPointerUp={() => void commitEffort()}
-                      onKeyUp={() => void commitEffort()}
-                      onBlur={() => void commitEffort()}
-                      className="thinking-range w-14 sm:w-[72px]"
-                      style={
-                        {
-                          "--effort-progress":
-                            (effortIndex / (EFFORT_LEVELS.length - 1)) * 100 + "%",
-                        } as React.CSSProperties
-                      }
-                    />
-                    <span className="w-6 shrink-0 text-center text-[11px] text-zinc-600">
-                      {effortLabel}
-                    </span>
-                  </div>
-                  <span className="hidden text-[11px] text-zinc-500 sm:inline">
-                    Enter 发送 · Shift+Enter 换行
-                  </span>
-                  <div className="ml-auto flex items-center gap-1.5">
+                    <div className="relative min-w-0">
+                      <button
+                        ref={modelChipRef}
+                        type="button"
+                        onPointerDown={(event) => {
+                          pointerTypeRef.current = event.pointerType;
+                        }}
+                        onClick={() => {
+                          if (pointerTypeRef.current === "touch" && modelPanelOpen) {
+                            setModelPanelOpen(false);
+                          } else {
+                            openModelPanel();
+                          }
+                        }}
+                        disabled={modelSaving}
+                        className="flex h-8 max-w-[180px] min-w-0 items-center gap-1.5 rounded-full px-2 text-[12px] text-zinc-600 transition hover:bg-black/[0.05] hover:text-zinc-900 disabled:opacity-50 sm:max-w-[240px]"
+                        aria-label="模型与思考强度"
+                        aria-haspopup="dialog"
+                        aria-expanded={modelPanelOpen}
+                        title="模型与思考强度"
+                      >
+                        <span className="flex h-4 w-4 shrink-0 items-center justify-center rounded-full bg-zinc-900 text-white">
+                          <SparkleIcon size={9} />
+                        </span>
+                        <span className="truncate font-medium">
+                          {prettyModel(botModel || meta.model)}
+                        </span>
+                        <ChevronDownIcon
+                          size={10}
+                          className={
+                            "shrink-0 text-zinc-400 transition " +
+                            (modelPanelOpen ? "rotate-180" : "")
+                          }
+                        />
+                      </button>
+
+                      {modelPanelOpen ? (
+                        <div
+                          className="fixed z-40 w-[300px] max-w-[calc(100vw-24px)]"
+                          style={{
+                            right: modelPanelPos?.right ?? 12,
+                            bottom: modelPanelPos?.bottom ?? 80,
+                          }}
+                        >
+                          <div
+                            role="dialog"
+                            aria-label="模型设置"
+                            className="thin-scroll overflow-y-auto rounded-2xl border border-black/[0.08] bg-white shadow-[0_24px_70px_-18px_rgba(0,0,0,0.35)]"
+                            style={{ maxHeight: modelPanelPos?.maxHeight ?? 430 }}
+                          >
+                            <div className="px-3.5 pb-3 pt-3">
+                              <div className="flex items-center gap-2">
+                                <span className="flex h-6 w-6 shrink-0 items-center justify-center rounded-lg bg-zinc-900 text-white">
+                                  <SparkleIcon size={12} />
+                                </span>
+                                <span className="min-w-0 flex-1 truncate text-[13px] font-semibold text-zinc-900">
+                                  {prettyModel(botModel || meta.model)}
+                                </span>
+                                <span className="flex shrink-0 items-center gap-1 text-[10.5px] text-zinc-500">
+                                  <span
+                                    className={
+                                      "h-1.5 w-1.5 rounded-full " +
+                                      (active ? "bg-amber-400" : "bg-emerald-400")
+                                    }
+                                  />
+                                  {active ? "生成中" : "空闲"}
+                                </span>
+                              </div>
+
+                              <div className="mt-2.5 space-y-1 text-[11px]">
+                                {[
+                                  {
+                                    label: "供应商",
+                                    value: modelCatalog[botModel || meta.model]
+                                      ? providerPreset(
+                                          modelCatalog[botModel || meta.model]!
+                                            .provider as ModelProvider,
+                                        ).label
+                                      : "—",
+                                  },
+                                  {
+                                    label: "模型 ID",
+                                    value:
+                                      modelCatalog[botModel || meta.model]?.model ??
+                                      (botModel || meta.model),
+                                  },
+                                  {
+                                    label: "上下文",
+                                    value: formatContext(meta.maxContextChars),
+                                  },
+                                ].map((row) => (
+                                  <div key={row.label} className="flex items-start gap-2">
+                                    <span className="w-12 shrink-0 text-zinc-400">{row.label}</span>
+                                    <span className="min-w-0 flex-1 truncate font-mono text-[11px] text-zinc-700">
+                                      {row.value}
+                                    </span>
+                                  </div>
+                                ))}
+                              </div>
+
+                              <div className="mt-3 border-t border-black/[0.06] pt-2.5">
+                                <div className="flex items-center justify-between">
+                                  <span className="text-[11.5px] text-zinc-600">思考强度</span>
+                                  <span className="text-[11.5px] font-medium text-zinc-900">
+                                    {effortLabel}
+                                  </span>
+                                </div>
+                                <input
+                                  type="range"
+                                  min={0}
+                                  max={EFFORT_LEVELS.length - 1}
+                                  step={1}
+                                  value={effortIndex}
+                                  disabled={effortSaving}
+                                  aria-label="思考强度"
+                                  title={"思考强度：" + effortLabel}
+                                  onChange={(event) => {
+                                    const next =
+                                      EFFORT_LEVELS[Number(event.target.value)]?.value;
+                                    if (next) setEffort(next);
+                                  }}
+                                  onPointerUp={() => void commitEffort()}
+                                  onKeyUp={() => void commitEffort()}
+                                  onBlur={() => void commitEffort()}
+                                  className="model-range mt-2 w-full"
+                                  style={
+                                    {
+                                      "--effort-progress":
+                                        (effortIndex / (EFFORT_LEVELS.length - 1)) * 100 + "%",
+                                    } as React.CSSProperties
+                                  }
+                                />
+                                <div className="mt-1 flex justify-between text-[10px] text-zinc-400">
+                                  <span>自动</span>
+                                  <span>中</span>
+                                  <span>高</span>
+                                </div>
+                                {(() => {
+                                  const current = modelCatalog[botModel || meta.model];
+                                  const provider = current?.provider as ModelProvider | undefined;
+                                  if (!provider || provider === "deepseek" || provider === "openai") {
+                                    return null;
+                                  }
+                                  return (
+                                    <p className="mt-1.5 text-[10px] leading-4 text-zinc-400">
+                                      {providerPreset(provider).label} 暂未映射思考参数，滑杆只影响
+                                      DeepSeek / OpenAI。
+                                    </p>
+                                  );
+                                })()}
+                              </div>
+
+                              <div className="mt-3 border-t border-black/[0.06] pt-2">
+                                <div className="text-[10px] font-medium uppercase tracking-[0.14em] text-zinc-400">
+                                  切换模型
+                                </div>
+                                <div className="thin-scroll mt-1 max-h-36 space-y-0.5 overflow-y-auto">
+                                  {modelOptions.length === 0 ? (
+                                    <p className="px-1 py-1.5 text-[11px] text-zinc-500">
+                                      模型池为空，请到全局设置里添加
+                                    </p>
+                                  ) : null}
+                                  {modelOptions.map((name) => {
+                                    const current = name === (botModel || meta.model);
+                                    return (
+                                      <button
+                                        key={name}
+                                        type="button"
+                                        onClick={() => void changeModel(name)}
+                                        className={
+                                          "flex w-full items-center gap-2 rounded-lg px-2 py-1.5 text-left text-[11.5px] transition " +
+                                          (current
+                                            ? "bg-black/[0.05] font-medium text-zinc-900"
+                                            : "text-zinc-600 hover:bg-black/[0.04]")
+                                        }
+                                      >
+                                        <span className="min-w-0 flex-1 truncate">
+                                          {prettyModel(name)}
+                                        </span>
+                                        <span className="shrink-0 truncate font-mono text-[9.5px] text-zinc-400">
+                                          {name}
+                                        </span>
+                                        {current ? (
+                                          <CheckIcon
+                                            size={11}
+                                            className="shrink-0 text-emerald-500"
+                                          />
+                                        ) : null}
+                                      </button>
+                                    );
+                                  })}
+                                </div>
+                              </div>
+                            </div>
+                          </div>
+                        </div>
+                      ) : null}
+                    </div>
+
                     {active ? (
                       <button
                         type="button"
                         onClick={() => void stop()}
                         disabled={stopping}
-                        className="flex h-9 items-center gap-1.5 rounded-full border border-black/10 bg-black/[0.04] px-3 text-[12px] text-zinc-700 transition hover:bg-black/[0.07] disabled:opacity-50"
+                        aria-label={stopping ? "停止中" : "停止"}
+                        title={stopping ? "停止中" : "停止"}
+                        className="flex h-9 w-9 shrink-0 items-center justify-center rounded-full bg-zinc-900 text-white transition hover:bg-zinc-700 disabled:opacity-50"
                       >
-                        <StopIcon size={10} className="text-rose-400" />
-                        {stopping ? "停止中" : "停止"}
+                        <StopIcon size={12} />
                       </button>
                     ) : null}
                     <button
                       type="button"
                       onClick={() => void send()}
                       disabled={(!input.trim() && attachments.length === 0) || sending || attachments.some((item) => item.uploading)}
-                      className="flex h-9 w-9 items-center justify-center rounded-full bg-zinc-900 text-white transition hover:scale-[1.05] disabled:cursor-not-allowed disabled:opacity-30 sm:h-8 sm:w-8"
+                      className="flex h-9 w-9 shrink-0 items-center justify-center rounded-full bg-zinc-900 text-white transition hover:scale-[1.05] disabled:cursor-not-allowed disabled:opacity-30"
                       aria-label="发送"
+                      title="发送"
                     >
-                      <ArrowUpIcon size={16} />
+                      <ArrowUpIcon size={17} />
                     </button>
                   </div>
                 </div>
@@ -1724,7 +1928,46 @@ export function App() {
       </aside>
 
       <main className="relative flex min-w-0 flex-1 flex-col">
-        <div className={knowledgeOpen || memoryOpen ? "hidden" : "flex min-h-0 min-w-0 flex-1 flex-col"}>
+        {error ? (
+          <div className="pointer-events-none absolute inset-x-0 top-2 z-40 flex justify-center px-3 sm:px-6">
+            <div className="pointer-events-auto flex w-full max-w-2xl items-center gap-3 rounded-xl border border-rose-500/25 bg-rose-50/95 px-3 py-2 text-[12px] text-rose-700 shadow-[0_16px_40px_-16px_rgba(0,0,0,0.28)] backdrop-blur">
+              <span className="h-1.5 w-1.5 shrink-0 rounded-full bg-rose-400" />
+              <span className="min-w-0 flex-1 break-words">{error}</span>
+              {pendingRef.current ? (
+                <button
+                  type="button"
+                  onClick={() => void retry()}
+                  className="shrink-0 rounded-md border border-rose-300/20 px-2 py-1 text-[12px] hover:bg-rose-500/10"
+                >
+                  重试发送
+                </button>
+              ) : (
+                <>
+                  {error.includes("网络") ? (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setError(null);
+                        void loadInitial();
+                      }}
+                      className="shrink-0 rounded-md border border-rose-300/20 px-2 py-1 text-[12px] hover:bg-rose-500/10"
+                    >
+                      重新连接
+                    </button>
+                  ) : null}
+                  <button
+                    type="button"
+                    onClick={() => setError(null)}
+                    className="shrink-0 rounded-md border border-rose-300/20 px-2 py-1 text-[12px] hover:bg-rose-500/10"
+                  >
+                    关闭
+                  </button>
+                </>
+              )}
+            </div>
+          </div>
+        ) : null}
+        <div className={knowledgeOpen || memoryOpen || vaultOpen ? "hidden" : "flex min-h-0 min-w-0 flex-1 flex-col"}>
         <header className="flex h-14 shrink-0 items-center border-b border-black/[0.06] px-3 sm:px-6">
           <div className="mx-auto flex w-full max-w-[1000px] items-center gap-3 xl:max-w-[1120px] 2xl:max-w-[1280px]">
           <button
@@ -1802,46 +2045,6 @@ export function App() {
           </div>
           </div>
         </header>
-
-        {error ? (
-          <div className="px-3 pt-3 sm:px-6">
-            <div className="flex items-center gap-3 rounded-xl border border-rose-500/25 bg-rose-500/10 px-3 py-2 text-[12px] text-rose-700">
-              <span className="h-1.5 w-1.5 shrink-0 rounded-full bg-rose-400" />
-              <span className="min-w-0 flex-1 truncate">{error}</span>
-              {pendingRef.current ? (
-                <button
-                  type="button"
-                  onClick={() => void retry()}
-                  className="shrink-0 rounded-md border border-rose-300/20 px-2 py-1 text-[12px] hover:bg-rose-500/10"
-                >
-                  重试发送
-                </button>
-              ) : (
-                <>
-                  {error.includes("网络") ? (
-                    <button
-                      type="button"
-                      onClick={() => {
-                        setError(null);
-                        void loadInitial();
-                      }}
-                      className="shrink-0 rounded-md border border-rose-300/20 px-2 py-1 text-[12px] hover:bg-rose-500/10"
-                    >
-                      重新连接
-                    </button>
-                  ) : null}
-                  <button
-                    type="button"
-                    onClick={() => setError(null)}
-                    className="shrink-0 rounded-md border border-rose-300/20 px-2 py-1 text-[12px] hover:bg-rose-500/10"
-                  >
-                    关闭
-                  </button>
-                </>
-              )}
-            </div>
-          </div>
-        ) : null}
 
         <div className="relative min-h-0 flex-1">
           <div
@@ -1938,6 +2141,13 @@ export function App() {
             onError={(message) => setError(message)}
           />
         ) : null}
+        {vaultOpen ? (
+          <VaultPage
+            onClose={() => setVaultOpen(false)}
+            onError={(message) => setError(message)}
+            refreshToken={vaultVersion}
+          />
+        ) : null}
       </main>
 
       <BotDock
@@ -1965,6 +2175,10 @@ export function App() {
           onClose={() => setSettingsOpen(false)}
           onLogout={() => void logout()}
           onChanged={() => void refreshAfterSettings()}
+          onOpenVault={() => {
+            setSettingsOpen(false);
+            setVaultOpen(true);
+          }}
         />
       ) : null}
       {botSettingsId ? (
@@ -1985,11 +2199,13 @@ function GlobalSettingsDialog({
   onClose,
   onLogout,
   onChanged,
+  onOpenVault,
 }: {
   meta: WebMeta;
   onClose: () => void;
   onLogout: () => void;
   onChanged: () => void;
+  onOpenVault: () => void;
 }) {
   const [view, setView] = useState<SettingsView | null>(null);
   const [saving, setSaving] = useState(false);
@@ -1999,7 +2215,7 @@ function GlobalSettingsDialog({
   // 模型编辑草稿
   const [editingName, setEditingName] = useState<string | null>(null);
   const [mName, setMName] = useState("");
-  const [mProvider, setMProvider] = useState<"deepseek" | "openai">("deepseek");
+  const [mProvider, setMProvider] = useState<ModelProvider>("deepseek");
   const [mModel, setMModel] = useState("");
   const [mBaseUrl, setMBaseUrl] = useState("https://api.deepseek.com");
   const [mApiKey, setMApiKey] = useState("");
@@ -2145,9 +2361,13 @@ function GlobalSettingsDialog({
     });
   }
 
-  const navItems: Array<{ key: "models" | "general" | "remote" | "about"; label: string }> = [
+  const navItems: Array<{
+    key: "models" | "general" | "remote" | "about" | "vault";
+    label: string;
+  }> = [
     { key: "general", label: "通用" },
     { key: "models", label: "模型" },
+    { key: "vault", label: "保管库" },
     { key: "remote", label: "远程连接" },
     { key: "about", label: "关于" },
   ];
@@ -2183,7 +2403,13 @@ function GlobalSettingsDialog({
             <button
               key={item.key}
               type="button"
-              onClick={() => setSection(item.key)}
+              onClick={() => {
+                if (item.key === "vault") {
+                  onOpenVault();
+                  return;
+                }
+                setSection(item.key);
+              }}
               className={
                 "shrink-0 rounded-lg px-3 py-2 text-left text-[13px] transition sm:w-full " +
                 (section === item.key
@@ -2225,7 +2451,7 @@ function GlobalSettingsDialog({
                           {entry.name}
                         </span>
                         <span className="shrink-0 rounded-full bg-black/[0.05] px-1.5 py-px text-[10px] text-zinc-500">
-                          {entry.provider === "openai" ? "OpenAI 兼容" : "DeepSeek"}
+                          {providerPreset(entry.provider).label}
                         </span>
                         {active ? (
                           <span className="shrink-0 rounded-full bg-black/[0.08] px-1.5 py-px text-[10px] text-zinc-700">
@@ -2290,20 +2516,25 @@ function GlobalSettingsDialog({
                     <select
                       value={mProvider}
                       onChange={(event) => {
-                        const provider = event.target.value === "openai" ? "openai" : "deepseek";
+                        const provider = event.target.value as ModelProvider;
+                        const preset = providerPreset(provider);
                         setMProvider(provider);
-                        if (provider === "openai" && mBaseUrl === "https://api.deepseek.com") {
-                          setMBaseUrl("https://api.openai.com");
-                        }
-                        if (provider === "deepseek" && mBaseUrl === "https://api.openai.com") {
-                          setMBaseUrl("https://api.deepseek.com");
-                        }
+                        setMBaseUrl(preset.baseUrl);
+                        setMModel((current) =>
+                          current.trim() ? current : (preset.models[0] ?? current),
+                        );
                       }}
                       className="mt-1 h-9 w-full rounded-lg border border-black/[0.08] bg-white px-2.5 text-[13px] text-zinc-900 focus:border-black/[0.18] focus:outline-none"
                     >
-                      <option value="deepseek">DeepSeek</option>
-                      <option value="openai">OpenAI 兼容</option>
+                      {MODEL_PROVIDER_PRESETS.map((preset) => (
+                        <option key={preset.id} value={preset.id}>
+                          {preset.label}
+                        </option>
+                      ))}
                     </select>
+                    <span className="mt-1 block text-[10.5px] leading-4 text-zinc-400">
+                      {providerPreset(mProvider).hint}
+                    </span>
                   </label>
                   <label className="block">
                     <span className="text-[11px] text-zinc-500">模型 ID</span>
@@ -2311,9 +2542,26 @@ function GlobalSettingsDialog({
                       value={mModel}
                       onChange={(event) => setMModel(event.target.value)}
                       spellCheck={false}
-                      placeholder="deepseek-v4-flash"
+                      placeholder={providerPreset(mProvider).models[0] ?? "model-id"}
                       className="mt-1 h-9 w-full rounded-lg border border-black/[0.08] bg-white px-2.5 font-mono text-[13px] text-zinc-900 placeholder:text-zinc-400 focus:border-black/[0.18] focus:outline-none"
                     />
+                    <div className="mt-1 flex flex-wrap gap-1">
+                      {providerPreset(mProvider).models.map((model) => (
+                        <button
+                          key={model}
+                          type="button"
+                          onClick={() => setMModel(model)}
+                          className={
+                            "rounded-md px-1.5 py-0.5 font-mono text-[10px] transition " +
+                            (mModel === model
+                              ? "bg-black/[0.08] text-zinc-800"
+                              : "bg-black/[0.03] text-zinc-500 hover:bg-black/[0.06] hover:text-zinc-700")
+                          }
+                        >
+                          {model}
+                        </button>
+                      ))}
+                    </div>
                   </label>
                   <label className="block">
                     <span className="text-[11px] text-zinc-500">接口地址</span>
@@ -2358,7 +2606,7 @@ function GlobalSettingsDialog({
                     </button>
                   ) : null}
                   <p className="min-w-0 flex-1 text-[11px] leading-4 text-zinc-500">
-                    DeepSeek 条目留空 Key 时使用全局配置里的 key；OpenAI 兼容需填写自己的 Key。
+                    DeepSeek 条目留空 Key 时使用全局配置里的 key；其他供应商需要填写自己的 Key。
                   </p>
                 </div>
               </section>

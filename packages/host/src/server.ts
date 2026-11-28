@@ -330,32 +330,98 @@ async function routeApi(
     return;
   }
 
-  if (url.pathname === "/api/vault") {
-    if (method === "POST") {
-      const body = await readJson(req);
+  if (segments[1] === "vault") {
+    if (!segments[2]) {
+      if (method === "POST") {
+        const body = await readJson(req);
+        // 兼容旧客户端：{ label, secret } 视作单密钥条目
+        const legacySecret = typeof body.secret === "string" ? body.secret : undefined;
+        sendJson(
+          res,
+          201,
+          await ctx.manager.vaultCreate({
+            kind: body.kind ?? (legacySecret ? "secret" : undefined),
+            title: body.title ?? body.label,
+            fields:
+              body.fields ??
+              (legacySecret
+                ? [{ key: "secret", label: "密钥", value: legacySecret, secret: true }]
+                : undefined),
+            tags: body.tags,
+            ownerBotId: body.ownerBotId,
+            allowedHosts: body.allowedHosts,
+          }),
+        );
+        return;
+      }
+      if (method === "GET") {
+        sendJson(res, 200, await ctx.manager.vaultList());
+        return;
+      }
+      throw new HttpError(405, "METHOD_NOT_ALLOWED", "method not allowed");
+    }
+    if (segments[2] === "proposals") {
+      if (segments.length === 3) {
+        if (method !== "GET") throw new HttpError(405, "METHOD_NOT_ALLOWED", "method not allowed");
+        sendJson(res, 200, await ctx.manager.vaultProposals());
+        return;
+      }
+      if (segments.length === 5 && segments[4] === "accept" && method === "POST") {
+        sendJson(res, 200, {
+          item: await ctx.manager.vaultAcceptProposal(decodeURIComponent(segments[3])),
+        });
+        return;
+      }
+      if (segments.length === 5 && segments[4] === "reject" && method === "POST") {
+        sendJson(res, 200, {
+          result: await ctx.manager.vaultRejectProposal(decodeURIComponent(segments[3])),
+        });
+        return;
+      }
+      throw new HttpError(404, "NOT_FOUND", "not found");
+    }
+    if (segments.length === 3) {
+      const id = decodeURIComponent(segments[2]);
+      if (method === "GET") {
+        sendJson(res, 200, await ctx.manager.vaultGet(id));
+        return;
+      }
+      if (method === "PATCH") {
+        const body = await readJson(req);
+        sendJson(
+          res,
+          200,
+          await ctx.manager.vaultUpdate(id, {
+            kind: body.kind,
+            title: body.title,
+            fields: body.fields,
+            removeFields: body.removeFields,
+            tags: body.tags,
+            ownerBotId: body.ownerBotId,
+            allowedHosts: body.allowedHosts,
+          }),
+        );
+        return;
+      }
+      if (method === "DELETE") {
+        sendJson(res, 200, await ctx.manager.vaultRemove(id));
+        return;
+      }
+      throw new HttpError(405, "METHOD_NOT_ALLOWED", "method not allowed");
+    }
+    if (segments.length === 4 && segments[3] === "reveal" && method === "POST") {
+      const body = await readJson(req).catch(() => ({}) as Record<string, unknown>);
+      const keys = Array.isArray(body.keys)
+        ? body.keys.filter((key): key is string => typeof key === "string")
+        : undefined;
       sendJson(
         res,
-        201,
-        await ctx.manager.vaultPut({
-          label: body.label,
-          secret: body.secret,
-          ownerBotId: body.ownerBotId,
-          allowedHosts: body.allowedHosts,
-        }),
+        200,
+        await ctx.manager.vaultReveal(decodeURIComponent(segments[2]), keys),
       );
       return;
     }
-    if (method === "GET") {
-      sendJson(res, 200, await ctx.manager.vaultList());
-      return;
-    }
-    throw new HttpError(405, "METHOD_NOT_ALLOWED", "method not allowed");
-  }
-
-  if (segments[1] === "vault" && segments[2] && segments.length === 3) {
-    if (method !== "DELETE") throw new HttpError(405, "METHOD_NOT_ALLOWED", "method not allowed");
-    sendJson(res, 200, await ctx.manager.vaultRemove(decodeURIComponent(segments[2])));
-    return;
+    throw new HttpError(404, "NOT_FOUND", "not found");
   }
 
   if (url.pathname === "/api/fact-proposals") {

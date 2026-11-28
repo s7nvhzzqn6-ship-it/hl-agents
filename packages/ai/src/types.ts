@@ -51,11 +51,21 @@ export interface Provider {
   complete(request: CompletionRequest): AsyncIterable<ProviderEvent>;
 }
 
+/** 供应商类型：全部走 OpenAI 兼容的 chat/completions，差异在思考参数与端点 */
+export type ProviderKind =
+  | "deepseek"
+  | "openai"
+  | "qwen"
+  | "kimi"
+  | "mimo"
+  | "claude"
+  | "google";
+
 export interface ProviderConfig {
   apiKey: string;
   baseUrl: string;
   model: string;
-  provider?: "deepseek" | "openai";
+  provider?: ProviderKind;
   temperature?: number;
   maxTokens?: number;
   timeoutMs?: number;
