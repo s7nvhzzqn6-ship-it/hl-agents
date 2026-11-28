@@ -145,6 +145,7 @@ export const api = {
     botId: string,
     input: {
       name?: string;
+      group?: string;
       workspace?: string;
       model?: string;
       soul?: string;

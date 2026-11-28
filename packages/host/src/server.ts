@@ -480,6 +480,7 @@ async function routeApi(
           200,
           await ctx.manager.updateBotSettings(botId, {
             name: body.name,
+            group: body.group,
             workspace: body.workspace,
             model: body.model,
             soul: body.soul,

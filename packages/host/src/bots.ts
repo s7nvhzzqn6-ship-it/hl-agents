@@ -11,6 +11,8 @@ export interface BotDefinition {
   parentId?: string;
   roleId: string;
   purpose?: string;
+  /** 侧栏展示分组；空表示未分组 */
+  group?: string;
   status: "active" | "paused" | "retired";
   /** 专助手档案；仅 kind=sub 保存，通信边界恒为禁止 */
   specialist?: SpecialistProfile;
@@ -21,6 +23,7 @@ export const DEFAULT_BOT_ID = "main";
 const SAFE_ID = /^[a-z0-9][a-z0-9._-]*$/i;
 const MAX_NAME = 40;
 const MAX_PURPOSE = 200;
+const MAX_GROUP = 40;
 const MAX_SOUL_CHARS = 16_000;
 const MAX_DOMAIN = 64;
 const MAX_CAPABILITIES = 50;
@@ -88,6 +91,12 @@ function normalizeToolGrants(value: unknown): ToolGrant[] {
   return out;
 }
 
+function normalizeGroup(value: unknown): string | undefined {
+  if (typeof value !== "string") return undefined;
+  const group = value.trim().slice(0, MAX_GROUP);
+  return group || undefined;
+}
+
 function normalizeMemoryScope(raw: Partial<MemoryScope> | undefined): MemoryScope {
   const keys = (value: unknown): string[] => {
     if (!Array.isArray(value)) return [];
@@ -146,6 +155,7 @@ function normalizeDefinition(raw: unknown, id: string): BotDefinition | null {
       typeof bot.purpose === "string" && bot.purpose.trim()
         ? bot.purpose.trim().slice(0, MAX_PURPOSE)
         : undefined,
+    group: normalizeGroup(bot.group),
     status,
     specialist: normalizeSpecialist(bot.specialist, kind),
   };
@@ -265,6 +275,7 @@ export class BotRegistry {
     kind?: "main" | "sub";
     parentId?: string;
     specialist?: Partial<SpecialistProfile>;
+    group?: string;
   }): Promise<BotDefinition> {
     assertSafeId(input.id);
     const existing = await this.get(input.id);
@@ -282,6 +293,7 @@ export class BotRegistry {
       parentId: kind === "sub" ? input.parentId ?? existing?.parentId : undefined,
       roleId: existing?.roleId ?? "principal",
       purpose,
+      group: normalizeGroup(input.group ?? existing?.group),
       status: existing?.status ?? "active",
       specialist: normalizeSpecialist(input.specialist ?? existing?.specialist, kind),
     };
@@ -296,5 +308,21 @@ export class BotRegistry {
       () => undefined,
     );
     return bot;
+  }
+
+  /** 只更新侧栏分组；传空字符串表示移出分组 */
+  async setGroup(id: string, group?: string): Promise<BotDefinition> {
+    const existing = await this.get(id);
+    if (!existing) throw new Error("bot not found: " + id);
+    return await this.upsert({
+      id,
+      name: existing.name,
+      alias: existing.alias,
+      purpose: existing.purpose,
+      kind: existing.kind,
+      parentId: existing.parentId,
+      specialist: existing.specialist,
+      group: group ?? "",
+    });
   }
 }

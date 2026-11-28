@@ -195,7 +195,7 @@ created_by: chief
 
 ~~~text
 ~/.hl/bots/<id>/
-├── bot.json          # 身份定义（id/name/alias/kind/roleId/purpose/status）
+├── bot.json          # 身份定义（id/name/alias/kind/roleId/purpose/group/status）
 ├── SOUL.md           # 人格（注入 system prompt）
 ├── memory/           # Git Memory 仓库（MEMORY.md + 历史 commit）
 └── skills/           # 预留（当前未接入运行时）
@@ -210,7 +210,7 @@ created_by: chief
 }
 ~~~
 
-enabledTools 在创建 runtime 时过滤注册的工具；修改后重建 runtime，对新 Turn 生效。`reasoningEffort` 为 `auto` 时不下发思考参数；`off` 关闭思考；`low` / `medium` / `high` 提高推理预算。Skills / MCP 尚未接入，设置页对应分区标注为「未接入」。
+enabledTools 在创建 runtime 时过滤注册的工具；修改后重建 runtime，对新 Turn 生效。`reasoningEffort` 为 `auto` 时不下发思考参数；`off` 关闭思考；`low` / `medium` / `high` 提高推理预算。`group` 存在 `bot.json`，用于 Web 侧栏分组展示，最长 40 字符；空表示未分组。Skills / MCP 尚未接入，设置页对应分区标注为「未接入」。
 
 ## 3. 合并规则
 

@@ -27,6 +27,8 @@ export interface BotSummary {
   parentId?: string;
   roleId: string;
   purpose?: string;
+  /** 侧栏展示分组；空表示未分组 */
+  group?: string;
   status: BotStatus;
   runtime: BotRuntime;
   unread: number;
@@ -150,6 +152,8 @@ export type ReasoningEffortSetting = "auto" | "off" | "low" | "medium" | "high";
 export interface BotSettingsView {
   botId: string;
   name: string;
+  /** 侧栏展示分组；空表示未分组 */
+  group?: string;
   workspace: string;
   model: string;
   models: string[];

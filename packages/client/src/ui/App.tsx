@@ -33,6 +33,7 @@ import {
   PanelLeftCloseIcon,
   PanelLeftOpenIcon,
   PlusIcon,
+  SearchIcon,
   SettingsIcon,
   SparkleIcon,
   StopIcon,
@@ -103,6 +104,9 @@ export function App() {
   const [pinned, setPinned] = useState(true);
   const [drawerOpen, setDrawerOpen] = useState(false);
   const [collapsed, setCollapsed] = useState(false);
+  const [botSearch, setBotSearch] = useState("");
+  const [otherCollapsed, setOtherCollapsed] = useState(false);
+  const [collapsedGroups, setCollapsedGroups] = useState<string[]>([]);
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [botSettingsId, setBotSettingsId] = useState<string | null>(null);
   const [botSettingsTab, setBotSettingsTab] = useState<BotSettingsTab>("general");
@@ -132,6 +136,49 @@ export function App() {
     setHistoryIndex(-1);
     draftInputRef.current = "";
   }, [botId]);
+
+  useEffect(() => {
+    try {
+      setOtherCollapsed(localStorage.getItem("hl.sidebar.otherCollapsed") === "1");
+      const raw = localStorage.getItem("hl.sidebar.collapsedGroups");
+      if (raw) {
+        const parsed = JSON.parse(raw) as unknown;
+        if (Array.isArray(parsed)) {
+          setCollapsedGroups(
+            parsed.filter((item): item is string => typeof item === "string"),
+          );
+        }
+      }
+    } catch {
+      // 存储不可用时使用默认展开
+    }
+  }, []);
+
+  function toggleOtherCollapsed(): void {
+    setOtherCollapsed((current) => {
+      const next = !current;
+      try {
+        localStorage.setItem("hl.sidebar.otherCollapsed", next ? "1" : "0");
+      } catch {
+        // ignore
+      }
+      return next;
+    });
+  }
+
+  function toggleGroup(name: string): void {
+    setCollapsedGroups((current) => {
+      const next = current.includes(name)
+        ? current.filter((item) => item !== name)
+        : [...current, name];
+      try {
+        localStorage.setItem("hl.sidebar.collapsedGroups", JSON.stringify(next));
+      } catch {
+        // ignore
+      }
+      return next;
+    });
+  }
 
   const applySnapshot = useCallback((snap: ConversationSnapshot) => {
     setSnapshot(snap);
@@ -929,6 +976,29 @@ export function App() {
   const bot = bots.find((entry) => entry.id === botId) ?? bots[0];
   const mainBotEntry = bots.find((entry) => entry.id === "main") ?? null;
   const otherBots = bots.filter((entry) => entry.id !== "main");
+  const search = botSearch.trim().toLowerCase();
+  const filteredOtherBots = search
+    ? otherBots.filter(
+        (entry) =>
+          entry.name.toLowerCase().includes(search) ||
+          entry.id.toLowerCase().includes(search) ||
+          (entry.purpose ?? "").toLowerCase().includes(search) ||
+          (entry.group ?? "").toLowerCase().includes(search),
+      )
+    : otherBots;
+  const hasBotGroups = otherBots.some((entry) => Boolean(entry.group?.trim()));
+  const groupedOtherBots: Array<[string, BotSummary[]]> = (() => {
+    const groups = new Map<string, BotSummary[]>();
+    for (const entry of filteredOtherBots) {
+      const key = entry.group?.trim() || "未分组";
+      groups.set(key, [...(groups.get(key) ?? []), entry]);
+    }
+    return [...groups.entries()].sort(([a], [b]) => {
+      if (a === "未分组") return 1;
+      if (b === "未分组") return -1;
+      return a.localeCompare(b, "zh-CN");
+    });
+  })();
   const mentionCandidates = mention
     ? bots
         .filter(
@@ -1325,10 +1395,25 @@ export function App() {
           ) : null}
 
           {!rail ? (
-            <div className="mb-2 flex items-center justify-between px-2">
-              <span className="text-[12px] font-medium tracking-[0.18em] text-zinc-500">
-                其他 BOT · {otherBots.length}
-              </span>
+            <div className="mb-2 flex items-center gap-1 px-1">
+              <button
+                type="button"
+                onClick={toggleOtherCollapsed}
+                className="flex min-w-0 flex-1 items-center gap-1 rounded-md px-1 py-1 text-left transition hover:bg-black/[0.04]"
+                aria-expanded={!otherCollapsed}
+                title={otherCollapsed ? "展开其他 Bot" : "折叠其他 Bot"}
+              >
+                <ChevronDownIcon
+                  size={10}
+                  className={
+                    "shrink-0 text-zinc-500 transition " +
+                    (otherCollapsed ? "-rotate-90" : "")
+                  }
+                />
+                <span className="truncate text-[12px] font-medium tracking-[0.18em] text-zinc-500">
+                  其他 BOT · {otherBots.length}
+                </span>
+              </button>
               <button
                 type="button"
                 onClick={() => {
@@ -1341,6 +1426,31 @@ export function App() {
               >
                 <PlusIcon size={12} />
               </button>
+            </div>
+          ) : null}
+          {!rail && !otherCollapsed ? (
+            <div className="relative mb-2 px-1">
+              <SearchIcon
+                size={12}
+                className="pointer-events-none absolute left-3 top-1/2 -translate-y-1/2 text-zinc-400"
+              />
+              <input
+                value={botSearch}
+                onChange={(event) => setBotSearch(event.target.value)}
+                placeholder="搜索 Bot…"
+                spellCheck={false}
+                className="h-8 w-full rounded-lg border border-black/[0.08] bg-white pl-8 pr-7 text-[12px] text-zinc-800 placeholder:text-zinc-400 focus:border-black/[0.16] focus:outline-none"
+              />
+              {botSearch ? (
+                <button
+                  type="button"
+                  onClick={() => setBotSearch("")}
+                  className="absolute right-2.5 top-1/2 flex h-4 w-4 -translate-y-1/2 items-center justify-center rounded text-zinc-400 transition hover:bg-black/[0.05] hover:text-zinc-700"
+                  aria-label="清除搜索"
+                >
+                  <XIcon size={10} />
+                </button>
+              ) : null}
             </div>
           ) : null}
           {creatingBot && !rail ? (
@@ -1383,103 +1493,86 @@ export function App() {
               </button>
             </form>
           ) : null}
-          {otherBots.map((item) =>
-            rail ? (
-              <button
-                key={item.id}
-                type="button"
-                title={item.name + " · " + statusLabel(item.runtime)}
-                onClick={() => switchBot(item.id)}
-                onContextMenu={(event) => {
-                  event.preventDefault();
-                  openBotSettings(item.id);
-                }}
-                className="group relative mx-auto mb-2 flex h-9 w-9 items-center justify-center rounded-full"
-              >
-                <span
-                  className={
-                    "flex h-9 w-9 items-center justify-center overflow-hidden rounded-full " +
-                    (item.id === botId ? "ring-2 ring-black/25" : "")
-                  }
-                >
-                  <BotAvatar name={item.name} size={36} working={item.runtime === "running"} />
-                </span>
-                <span
-                  className={
-                    "absolute bottom-0 right-0 h-2.5 w-2.5 rounded-full ring-2 ring-[#fcfcfc] " +
-                    runtimeDot(item.runtime)
-                  }
+          {rail
+            ? otherBots.map((item) => (
+                <OtherBotRow
+                  key={item.id}
+                  item={item}
+                  active={item.id === botId}
+                  rail
+                  onSelect={() => switchBot(item.id)}
+                  onOpenPanel={() => openPanel(item.id)}
+                  onOpenSettings={() => openBotSettings(item.id)}
                 />
-              </button>
-            ) : (
-              <div
-                key={item.id}
-                role="button"
-                tabIndex={0}
-                onClick={() => switchBot(item.id)}
-                onKeyDown={(event) => {
-                  if (event.key === "Enter" || event.key === " ") switchBot(item.id);
-                }}
-                aria-current={item.id === botId ? "true" : undefined}
-                onContextMenu={(event) => {
-                  event.preventDefault();
-                  openBotSettings(item.id);
-                }}
-                className={
-                  "group relative mb-0.5 cursor-pointer rounded-xl px-2.5 py-2 text-left transition " +
-                  (item.id === botId ? "bg-black/[0.06]" : "hover:bg-black/[0.04]")
-                }
-              >
-                <div className="flex items-center gap-2.5">
-                  <div className="relative shrink-0">
-                    <div className="flex h-8 w-8 items-center justify-center rounded-full">
-                  <BotAvatar name={item.name} size={32} working={item.runtime === "running"} />
-                </div>
-                    <span
-                      className={
-                        "absolute -bottom-0.5 -right-0.5 h-2.5 w-2.5 rounded-full ring-2 ring-[#fcfcfc] " +
-                        runtimeDot(item.runtime)
-                      }
-                    />
-                  </div>
-                  <div className="min-w-0 flex-1">
-                    <div className="flex items-center gap-1.5">
-                      <span className="truncate text-[14px] font-medium">{item.name}</span>
-                    </div>
-                    <div className="truncate text-[13px] text-zinc-500">
-                      {statusLabel(item.runtime)} · {item.purpose ?? item.roleId}
-                    </div>
-                  </div>
-                  {item.id !== botId ? (
-                    <button
-                      type="button"
-                      onClick={(event) => {
-                        event.stopPropagation();
-                        openPanel(item.id);
-                      }}
-                      className="flex h-6 w-6 shrink-0 items-center justify-center rounded-md text-zinc-500 opacity-0 transition hover:bg-black/[0.05] hover:text-zinc-700 group-hover:opacity-100"
-                      aria-label={"打开与 " + item.name + " 的侧边对话"}
-                      title="侧边对话"
-                    >
-                      <ChatIcon size={12} />
-                    </button>
-                  ) : null}
-                  <button
-                    type="button"
-                    onClick={(event) => {
-                      event.stopPropagation();
-                      openBotSettings(item.id);
-                    }}
-                    className="flex h-6 w-6 shrink-0 items-center justify-center rounded-md text-zinc-500 opacity-0 transition hover:bg-black/[0.05] hover:text-zinc-700 group-hover:opacity-100"
-                    aria-label={"配置 " + item.name}
-                    title="Bot 配置（右键）"
-                  >
-                    <SettingsIcon size={12} />
-                  </button>
-                </div>
-              </div>
-            ),
-          )}
+              ))
+            : !otherCollapsed
+              ? hasBotGroups
+                ? filteredOtherBots.length === 0
+                  ? (
+                      <p className="px-2 py-4 text-center text-[12px] text-zinc-500">
+                        没有匹配的 Bot
+                      </p>
+                    )
+                  : groupedOtherBots.map(([group, items]) => {
+                      const groupCollapsed =
+                        !search &&
+                        collapsedGroups.includes(group) &&
+                        !items.some((entry) => entry.id === botId);
+                      return (
+                        <div key={group} className="mb-1">
+                          <button
+                            type="button"
+                            onClick={() => toggleGroup(group)}
+                            className="mb-0.5 flex w-full items-center gap-1 rounded-md px-2 py-1 text-left transition hover:bg-black/[0.04]"
+                            aria-expanded={!groupCollapsed}
+                            title={groupCollapsed ? "展开分组" : "折叠分组"}
+                          >
+                            <ChevronDownIcon
+                              size={9}
+                              className={
+                                "shrink-0 text-zinc-500 transition " +
+                                (groupCollapsed ? "-rotate-90" : "")
+                              }
+                            />
+                            <span className="min-w-0 flex-1 truncate text-[11px] font-medium tracking-[0.12em] text-zinc-500">
+                              {group}
+                            </span>
+                            <span className="shrink-0 rounded-full bg-black/[0.04] px-1.5 py-px text-[10px] text-zinc-500">
+                              {items.length}
+                            </span>
+                          </button>
+                          {!groupCollapsed
+                            ? items.map((item) => (
+                                <OtherBotRow
+                                  key={item.id}
+                                  item={item}
+                                  active={item.id === botId}
+                                  onSelect={() => switchBot(item.id)}
+                                  onOpenPanel={() => openPanel(item.id)}
+                                  onOpenSettings={() => openBotSettings(item.id)}
+                                />
+                              ))
+                            : null}
+                        </div>
+                      );
+                    })
+                : filteredOtherBots.length === 0
+                  ? (
+                      <p className="px-2 py-4 text-center text-[12px] text-zinc-500">
+                        没有匹配的 Bot
+                      </p>
+                    )
+                  : filteredOtherBots.map((item) => (
+                      <OtherBotRow
+                        key={item.id}
+                        item={item}
+                        active={item.id === botId}
+                        onSelect={() => switchBot(item.id)}
+                        onOpenPanel={() => openPanel(item.id)}
+                        onOpenSettings={() => openBotSettings(item.id)}
+                      />
+                    ))
+              : null}
         </div>
 
         <div className="mt-auto border-t border-black/[0.07] px-3 py-3">
@@ -2368,6 +2461,7 @@ function BotSettingsDialog({
 }) {
   const [view, setView] = useState<BotSettingsView | null>(null);
   const [name, setName] = useState("");
+  const [group, setGroup] = useState("");
   const [workspace, setWorkspace] = useState("");
   const [soul, setSoul] = useState("");
   const [saving, setSaving] = useState(false);
@@ -2388,6 +2482,7 @@ function BotSettingsDialog({
       .then((loaded) => {
         setView(loaded);
         setName(loaded.name);
+        setGroup(loaded.group ?? "");
         setWorkspace(loaded.workspace);
         setSoul(loaded.soul);
       })
@@ -2467,6 +2562,7 @@ function BotSettingsDialog({
 
   async function patch(input: {
     name?: string;
+    group?: string;
     workspace?: string;
     model?: string;
     soul?: string;
@@ -2482,6 +2578,7 @@ function BotSettingsDialog({
       const updated = await api.updateBotSettings(botId, input);
       setView(updated);
       setName(updated.name);
+      setGroup(updated.group ?? "");
       setWorkspace(updated.workspace);
       setSoul(updated.soul);
       onSaved();
@@ -2571,6 +2668,33 @@ function BotSettingsDialog({
                     </option>
                   ))}
                 </select>
+              </label>
+              <label className="block sm:col-span-2">
+                <span className="text-[12px] text-zinc-600">分组（侧栏展示用，可留空）</span>
+                <div className="mt-1 flex gap-2">
+                  <input
+                    value={group}
+                    onChange={(event) => setGroup(event.target.value)}
+                    onKeyDown={(event) => {
+                      if (event.key === "Enter") {
+                        event.preventDefault();
+                        void patch({ group });
+                      }
+                    }}
+                    spellCheck={false}
+                    maxLength={40}
+                    placeholder="例如：工作 / 生活"
+                    className="h-9 min-w-0 flex-1 rounded-lg border border-black/[0.08] bg-white px-3 text-[13px] text-zinc-900 placeholder:text-zinc-400 focus:border-black/[0.18] focus:outline-none"
+                  />
+                  <button
+                    type="button"
+                    onClick={() => void patch({ group })}
+                    disabled={saving}
+                    className="h-9 shrink-0 rounded-lg bg-zinc-900 px-3 text-[12px] font-medium text-white transition hover:bg-zinc-700 disabled:cursor-not-allowed disabled:opacity-40"
+                  >
+                    保存
+                  </button>
+                </div>
               </label>
             </div>
             <div className="mt-3 flex items-center gap-2 rounded-lg bg-black/[0.03] px-3 py-2 text-[11px] text-zinc-500">
@@ -3793,6 +3917,120 @@ function TurnDetailsDialog({
             完整执行记录保存在本机的 conversation.json、log.jsonl 与工具输出目录，便于事后定位。
           </p>
         </div>
+      </div>
+    </div>
+  );
+}
+
+function OtherBotRow({
+  item,
+  active,
+  rail = false,
+  onSelect,
+  onOpenPanel,
+  onOpenSettings,
+}: {
+  item: BotSummary;
+  active: boolean;
+  rail?: boolean;
+  onSelect: () => void;
+  onOpenPanel: () => void;
+  onOpenSettings: () => void;
+}) {
+  if (rail) {
+    return (
+      <button
+        type="button"
+        title={item.name + " · " + statusLabel(item.runtime)}
+        onClick={onSelect}
+        onContextMenu={(event) => {
+          event.preventDefault();
+          onOpenSettings();
+        }}
+        className="group relative mx-auto mb-2 flex h-9 w-9 items-center justify-center rounded-full"
+      >
+        <span
+          className={
+            "flex h-9 w-9 items-center justify-center overflow-hidden rounded-full " +
+            (active ? "ring-2 ring-black/25" : "")
+          }
+        >
+          <BotAvatar name={item.name} size={36} working={item.runtime === "running"} />
+        </span>
+        <span
+          className={
+            "absolute bottom-0 right-0 h-2.5 w-2.5 rounded-full ring-2 ring-[#fcfcfc] " +
+            runtimeDot(item.runtime)
+          }
+        />
+      </button>
+    );
+  }
+
+  return (
+    <div
+      role="button"
+      tabIndex={0}
+      onClick={onSelect}
+      onKeyDown={(event) => {
+        if (event.key === "Enter" || event.key === " ") onSelect();
+      }}
+      aria-current={active ? "true" : undefined}
+      onContextMenu={(event) => {
+        event.preventDefault();
+        onOpenSettings();
+      }}
+      className={
+        "group relative mb-0.5 cursor-pointer rounded-xl px-2.5 py-2 text-left transition " +
+        (active ? "bg-black/[0.06]" : "hover:bg-black/[0.04]")
+      }
+    >
+      <div className="flex items-center gap-2.5">
+        <div className="relative shrink-0">
+          <div className="flex h-8 w-8 items-center justify-center rounded-full">
+            <BotAvatar name={item.name} size={32} working={item.runtime === "running"} />
+          </div>
+          <span
+            className={
+              "absolute -bottom-0.5 -right-0.5 h-2.5 w-2.5 rounded-full ring-2 ring-[#fcfcfc] " +
+              runtimeDot(item.runtime)
+            }
+          />
+        </div>
+        <div className="min-w-0 flex-1">
+          <div className="flex items-center gap-1.5">
+            <span className="truncate text-[14px] font-medium">{item.name}</span>
+          </div>
+          <div className="truncate text-[13px] text-zinc-500">
+            {statusLabel(item.runtime)} · {item.purpose ?? item.roleId}
+          </div>
+        </div>
+        {!active ? (
+          <button
+            type="button"
+            onClick={(event) => {
+              event.stopPropagation();
+              onOpenPanel();
+            }}
+            className="flex h-6 w-6 shrink-0 items-center justify-center rounded-md text-zinc-500 opacity-0 transition hover:bg-black/[0.05] hover:text-zinc-700 group-hover:opacity-100"
+            aria-label={"打开与 " + item.name + " 的侧边对话"}
+            title="侧边对话"
+          >
+            <ChatIcon size={12} />
+          </button>
+        ) : null}
+        <button
+          type="button"
+          onClick={(event) => {
+            event.stopPropagation();
+            onOpenSettings();
+          }}
+          className="flex h-6 w-6 shrink-0 items-center justify-center rounded-md text-zinc-500 opacity-0 transition hover:bg-black/[0.05] hover:text-zinc-700 group-hover:opacity-100"
+          aria-label={"配置 " + item.name}
+          title="Bot 配置（右键）"
+        >
+          <SettingsIcon size={12} />
+        </button>
       </div>
     </div>
   );

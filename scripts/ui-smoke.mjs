@@ -177,6 +177,38 @@ try {
     showsReply: detailText.includes("研究结论：竞品 A 领先"),
   };
 
+  // —— 侧栏：搜索、分组与折叠 ——
+  await page.evaluate(() => {
+    document.querySelector('button[aria-label="收起 Bot 面板"]')?.click();
+  });
+  await page.waitForTimeout(150);
+  await page.evaluate(async (botId) => {
+    await fetch("/api/bots/" + botId + "/settings", {
+      method: "PATCH",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ group: "研究组" }),
+    });
+  }, created.id);
+  const aside = page.locator("aside");
+  await aside.getByText("研究组", { exact: true }).first().waitFor({ timeout: 10_000 });
+  const searchBox = page.getByPlaceholder("搜索 Bot…");
+  await searchBox.fill("研究");
+  await page.waitForTimeout(150);
+  const sidebar = {
+    group: await aside.getByText("研究组", { exact: true }).first().isVisible(),
+    filtered: (await aside.getByText("闲置助手").count()) === 0,
+  };
+  await searchBox.fill("");
+  await aside.getByRole("button", { name: /研究组/ }).click();
+  await page.waitForTimeout(150);
+  sidebar.groupCollapsed = (await aside.getByText("研究助手").count()) === 0;
+  await aside.getByRole("button", { name: /研究组/ }).click();
+  await aside.getByRole("button", { name: /其他 BOT/ }).click();
+  await page.waitForTimeout(150);
+  sidebar.otherCollapsed = !(await searchBox.isVisible().catch(() => false));
+  await aside.getByRole("button", { name: /其他 BOT/ }).click();
+  await page.waitForTimeout(150);
+
   await page.setViewportSize({ width: 390, height: 844 });
   await page.reload({ waitUntil: "domcontentloaded" });
   await page.locator("textarea").waitFor({ timeout: 10_000 });
@@ -188,6 +220,7 @@ try {
 
   console.log("ui-safety", JSON.stringify({ ...safety, ...mobile }));
   console.log("ui-history", JSON.stringify(history));
+  console.log("ui-sidebar", JSON.stringify(sidebar));
   console.log("ui-panel", JSON.stringify(panel));
   console.log("ui-upload", JSON.stringify(upload));
   console.log("ui-memory", JSON.stringify(memory));
@@ -196,7 +229,8 @@ try {
   const uploadOk = upload.chip && upload.preview;
   const memoryOk = memory.stats && memory.timeline;
   const historyOk = history.up === "hi" && history.down === "";
-  if (errors.length > 0 || safety.xss !== 0 || safety.imgs !== 0 || safety.badLinks !== 0 || mobile.overflowX || !panelOk || !uploadOk || !memoryOk || !historyOk) {
+  const sidebarOk = sidebar.group && sidebar.filtered && sidebar.groupCollapsed && sidebar.otherCollapsed;
+  if (errors.length > 0 || safety.xss !== 0 || safety.imgs !== 0 || safety.badLinks !== 0 || mobile.overflowX || !panelOk || !uploadOk || !memoryOk || !historyOk || !sidebarOk) {
     process.exitCode = 1;
   }
 } finally {

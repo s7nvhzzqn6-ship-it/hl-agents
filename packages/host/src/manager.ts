@@ -135,6 +135,8 @@ interface ConversationState {
   record: ConversationRecord;
   kind: "main" | "sub";
   specialist?: SpecialistProfile;
+  /** 侧栏展示分组；空表示未分组 */
+  group?: string;
   profile: BotSettings;
   botSettings: BotSettingsStore;
   runtime: AgentRuntime;
@@ -1963,6 +1965,7 @@ export class BotManager {
       record,
       kind: definition.kind,
       specialist: definition.specialist,
+      group: definition.group,
       profile,
       botSettings,
       runtime,
@@ -2062,6 +2065,7 @@ export class BotManager {
         kind: state.kind,
         roleId: state.kind === "sub" ? "specialist" : "principal",
         purpose: "Personal assistant",
+        group: state.group,
         status: "active",
         runtime: active ? "running" : "sleeping",
         unread,
@@ -2094,6 +2098,7 @@ export class BotManager {
       kind: "main",
       roleId: "principal",
       purpose: "Personal assistant",
+      group: state.group,
       status: "active",
       runtime: active ? "running" : "sleeping",
       unread: this.inboxUnread.get(botId) ?? 0,
@@ -2207,6 +2212,7 @@ export class BotManager {
     return {
       botId,
       name: state.profile.name,
+      group: state.group,
       workspace: state.profile.workspace,
       model: state.profile.model,
       models: this.models.map((entry) => entry.name),
@@ -2348,6 +2354,7 @@ export class BotManager {
     botId: string,
     input: {
       name?: unknown;
+      group?: unknown;
       workspace?: unknown;
       model?: unknown;
       soul?: unknown;
@@ -2386,6 +2393,14 @@ export class BotManager {
         throw new HttpError(422, "INVALID_INPUT", "name must be a non-empty string");
       }
       profile.name = normalizeName(input.name, profile.name);
+    }
+
+    if (input.group !== undefined) {
+      if (typeof input.group !== "string" || input.group.trim().length > 40) {
+        throw new HttpError(422, "INVALID_INPUT", "group must be at most 40 characters");
+      }
+      const definition = await this.registry.setGroup(botId, input.group.trim() || undefined);
+      state.group = definition.group;
     }
 
     if (input.model !== undefined) {
@@ -2508,6 +2523,7 @@ export class BotManager {
         seq,
       }));
     }
+    this.broadcastHost({ type: "bot.changed", id: botId, action: "updated" });
     return this.botSettingsView(botId);
   }
 
