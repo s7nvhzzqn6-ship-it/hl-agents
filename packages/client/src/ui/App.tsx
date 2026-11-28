@@ -1017,7 +1017,6 @@ export function App() {
         (entry) =>
           entry.name.toLowerCase().includes(search) ||
           entry.id.toLowerCase().includes(search) ||
-          (entry.purpose ?? "").toLowerCase().includes(search) ||
           (entry.group ?? "").toLowerCase().includes(search),
       )
     : otherBots;
@@ -1677,7 +1676,7 @@ export function App() {
               </span>
             </div>
             <p className="hidden truncate text-[13px] text-zinc-500 sm:block">
-              持续对话 · {bot.purpose ?? bot.roleId}
+              持续对话
             </p>
           </div>
 
@@ -4129,7 +4128,7 @@ function OtherBotRow({
             <span className="truncate text-[14px] font-medium">{item.name}</span>
           </div>
           <div className="truncate text-[13px] text-zinc-500">
-            {statusLabel(phase)} · {item.purpose ?? item.roleId}
+            {statusLabel(phase)}
           </div>
         </div>
         {!active ? (
