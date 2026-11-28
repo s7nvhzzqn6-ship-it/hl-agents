@@ -1,5 +1,5 @@
 export { loadConfig, ConfigError } from "./config/index.ts";
-export type { AppConfig, CompatConfig } from "./config/index.ts";
+export type { AppConfig } from "./config/index.ts";
 export { createHarness, ensureWorkspace } from "./app/index.ts";
 export { McpManager } from "./mcp/index.ts";
 export type { McpReconnectOptions, McpServerConfig, McpToolInfo, McpVaultRef } from "./mcp/index.ts";

@@ -3,9 +3,7 @@
 一份可落地的个人助手编排方案：用户只面对一名主助手，主助手按完整任务简报把工作交给恰好一名专助手，专助手只向主助手回报，由主助手转告用户。方案对照 2023 至 2025 年多智能体论文，刻意避开自由群聊、交叉对话和角色塌陷。
 
 - 日期：2026-11-27，Asia/Shanghai
-- 状态：目标设计；Phase 0–5 已落地（Phase 3 含 `memoryScope`、事实审核、共享事实、凭证保险库、私有笔记与 bash/http/MCP 凭证引用；Phase 4 含建档二次确认与只读团队视图；Phase 5 已把旧入口收进 `compat` 开关并迁移历史影子 Turn）
-
-> **当前落地简化（2026-11-28）**：专助手档案降为可选，实际按“普通子 Bot”运行。子 Bot 只需名字即可创建；主助手按 id/name 委派，`domain` 只是可选标签，不再做领域匹配；跨领域协助由子 Bot 写进 `caveats` / `nextSuggested`，主助手再派给另一名子 Bot。本文其余“按领域划分”的描述是目标形态，不是当前硬校验。
+- 状态：目标设计；Phase 0–3 已落地（Phase 3 含 `memoryScope`、事实审核、共享事实、凭证保险库、私有笔记与 bash/http/MCP 凭证引用）；旧入口收敛在 Phase 5
 - 相关文档：[LONG_TERM_MEMORY.md](LONG_TERM_MEMORY.md)（记忆分层与召回）、[BOTS.md](BOTS.md)（Bot 生命周期）、[ORGANIZATION.md](ORGANIZATION.md)（角色与治理）、[INTERFACES.md](INTERFACES.md)（协议接口）
 
 > 本文是多智能体编排的权威目标方案。`BOTS.md`、`ORGANIZATION.md`、`ROADMAP.md` 中与本文冲突的旧描述以本文为准；多 main 联邦保留为内部能力，不作为默认产品形态。
@@ -515,7 +513,7 @@ interface TaskRecord {
 
 凭证目标域 allowlist：保险库条目可设 `allowedHosts`（精确主机或 `*.后缀`）；`http_request` / `browser` 使用凭证时目标 host 必须命中 allowlist，`bash` / MCP 因拿不到可信目标主机，凭证一旦设定 allowlist 即不可使用（`VAULT_HOST_FORBIDDEN`）。审计记录 purpose 与目标 host。`browser` 抓取网页并抽取标题/正文，不自动跟随重定向，默认阻断私网。
 
-### Phase 4 · 专助手生命周期与 UI（已落地 2026-11-28，后按“普通子 Bot”简化）
+### Phase 4 · 专助手生命周期与 UI
 
 范围：
 
@@ -528,15 +526,7 @@ interface TaskRecord {
 - C5：短问不新建；现有档案不覆盖才新建；C6：超范围请求被拒并说明原因。
 - UI 不存在「直接和专助手对话」入口；管理视图可查看但不能发消息。
 
-已落地行为：建档改为两阶段。主助手先调 `specialist_propose`（只生成 token 与预览，不落盘），用户明确同意后再调 `specialist_create`（`token` + `confirmedByUser=true`）。HTTP 对应 `POST /api/specialists`：无 token 返回预览与 `requiresConfirmation`，带 token 与 `confirmed=true` 才创建，token 10 分钟过期且一次性。写入磁盘时通信边界恒为 `false`，`roleId=specialist`、`parentId=main`。`GET /api/specialists` 与 `GET /api/specialists/:id` 只读返回档案与任务列表；专助手不出现在 `/api/bots`，直接向它发 Turn 返回 `BOT_NOT_USER_FACING`。
-
-Web 新增「子 Bot 团队」只读视图：左侧子 Bot 列表，右侧档案（能力、工具授权、记忆范围）与任务列表；任务详情展示简报、attempts、result、deliverables、caveats 与 `userDecisionsNeeded`，没有输入框或发消息按钮。主助手对话通过 `TurnView.taskIds` 渲染任务卡，点开跳转同一只读任务详情。用户新建也必须先预览、勾选确认后才调用创建接口。
-
-简化后的路由（2026-11-28）：只有名字是必填项，`domain`、`capabilities`、工具授权与 `memoryScope` 都是可选档案；不再拒绝同 domain，也不再要求 `task_assign` 的 domain 与档案一致。主助手先调 `task_specialists` 查看可用子 Bot，再按 id/name 调 `task_assign`；`domain` 缺省为子 Bot 档案或 `general`。子 Bot 需要其他子 Bot 协助时，只能把请求写进 `caveats` / `nextSuggested`，由主助手再派一件任务；子 Bot 之间仍不能直连。C5/C6 的旧领域用例已替换为子 Bot 建档与跨领域转派用例，位于 `tests/e2e/specialists.test.ts`。
-
-
-
-### Phase 5 · 兼容收敛（已落地 2026-11-28）
+### Phase 5 · 兼容收敛
 
 范围：
 
@@ -547,11 +537,6 @@ Web 新增「子 Bot 团队」只读视图：左侧子 Bot 列表，右侧档案
 验收：
 
 - 默认配置下，专助手直连与自由委派为零；关闭兼容开关后旧入口返回明确提示。
-
-已落地行为：配置新增 `compat.mentions` 与 `compat.multi_main`（YAML，缺省全关；也接受 `multiMain`），`GET /api/meta` 返回 `compat` 供 Web 隐藏旧入口。默认模式下 `GET /api/bots` 只返回默认主助手，`POST /api/bots`、其他 main 的详情/设置/Turn 均返回 `COMPAT_DISABLED`；带 `@` 的 Turn 在解析到旧 Bot 时返回 403 `COMPAT_DISABLED` 并提示改用 `task_assign`；`bot_delegate` 工具保留但调用即返回 `COMPAT_DISABLED`，且目标查找永远排除 `kind=sub`。Web 在关闭时不显示「其他 BOT」分组与新建入口，也不弹 `@` 候选。
-
-旧数据迁移在 host 启动时执行一次且幂等：每个 `forwardedTo` / `forwardedBy` 影子 Turn 生成确定性的 `legacy-<hash>` TaskRecord（保留原始时间、attempt、summary、caveat 与 `legacy.turnId`），并把任务 id 写回 `TurnView.taskIds`；目标 Bot 不存在、内容为空或包含凭证时，Turn 标记 `legacy` 原因并保持只读，原文留在会话记录。C 侧覆盖见 `tests/e2e/compat.test.ts`。
-
 
 ### 落位到本仓库（文件级）
 

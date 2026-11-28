@@ -36,7 +36,7 @@ test("task brief: defaults, boundary rules and identity", () => {
   assert.equal(brief.createdAt, now.toISOString());
   assert.deepEqual(brief.memoryScope, { readKeys: [], writeKeys: [], privateNotes: true });
   assert.ok(brief.doNot.includes("不要直接联系用户；结果只回报主助手"));
-  assert.ok(brief.doNot.includes("不要联络其他子 Bot；跨领域需求回报主助手"));
+  assert.ok(brief.doNot.includes("不要联络其他专助手；跨领域需求回报主助手"));
   assert.deepEqual(brief.materials, [
     { kind: "text", label: "用户偏好", content: "工作日上午" },
   ]);

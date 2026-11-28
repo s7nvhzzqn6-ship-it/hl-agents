@@ -22,13 +22,6 @@ export interface McpServerConfig {
   denyTools?: string[];
 }
 
-export interface CompatConfig {
-  /** 旧入口：@ 提及转发与 bot_delegate 自由委派；默认关闭 */
-  mentions?: boolean;
-  /** 高级能力：多 main Bot 联邦与 Bot 创建入口；默认关闭 */
-  multiMain?: boolean;
-}
-
 export interface AppConfig {
   apiKey: string;
   baseUrl: string;
@@ -43,8 +36,6 @@ export interface AppConfig {
   timeoutMs?: number;
   /** MCP client 配置；未配置时不连接任何 server */
   mcp?: { servers: McpServerConfig[] };
-  /** 兼容/高级入口开关；缺省全部关闭 */
-  compat?: CompatConfig;
 }
 
 export class ConfigError extends Error {
@@ -147,7 +138,6 @@ export async function loadConfig(options: LoadOptions = {}): Promise<AppConfig> 
     "deepseek-v4-flash";
 
   const mcpConfig = parseMcp(raw.mcp);
-  const compatConfig = parseCompat(raw.compat);
 
   return {
     apiKey,
@@ -167,27 +157,7 @@ export async function loadConfig(options: LoadOptions = {}): Promise<AppConfig> 
       numberValue(provider?.max_output_tokens),
     timeoutMs: numberValue(provider?.timeout_ms),
     ...(mcpConfig ? { mcp: mcpConfig } : {}),
-    ...(compatConfig ? { compat: compatConfig } : {}),
   };
-}
-
-function parseCompat(value: unknown): CompatConfig | undefined {
-  if (value === undefined || value === null) return undefined;
-  if (!isRecord(value)) throw new ConfigError("compat must be a mapping");
-  const out: CompatConfig = {};
-  const mentions = value.mentions;
-  if (mentions !== undefined) {
-    if (typeof mentions !== "boolean") throw new ConfigError("compat.mentions must be a boolean");
-    out.mentions = mentions;
-  }
-  const multiMain = value.multiMain ?? value.multi_main;
-  if (multiMain !== undefined) {
-    if (typeof multiMain !== "boolean") {
-      throw new ConfigError("compat.multi_main must be a boolean");
-    }
-    out.multiMain = multiMain;
-  }
-  return Object.keys(out).length > 0 ? out : undefined;
 }
 
 function parseMcp(value: unknown): { servers: McpServerConfig[] } | undefined {

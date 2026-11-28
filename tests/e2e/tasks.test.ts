@@ -175,7 +175,7 @@ class TaskProvider implements Provider {
       yield { type: "done", stopReason: "end" };
       return;
     }
-    const queue = system.includes("## 子 Bot 职责") ? this.specialist : this.main;
+    const queue = system.includes("## 专助手职责") ? this.specialist : this.main;
     const script = queue.shift();
     if (!script) throw new Error("TaskProvider: no scripted turn left");
     for (const event of script(request)) yield event;
@@ -291,11 +291,6 @@ test("tasks: coordinator assigns, specialist reports and user sees one reply", a
     assert.deepEqual(task.result?.caveats, ["体检前一晚 22 点后禁食"]);
     assert.equal(task.attempts.length, 1);
     assert.equal(task.attempts[0]?.status, "done");
-    // 主助手对话记录任务卡归属
-    assert.deepEqual(
-      (snapshot.turns[0] as { taskIds?: string[] }).taskIds,
-      [task.taskId],
-    );
 
     const detail = (await (
       await fetch(server.url + "/api/tasks/" + task.taskId, { headers })
@@ -783,7 +778,7 @@ test("tasks: specialist reads only scoped facts and drops out-of-scope proposals
     assert.equal((await startTurn(server, headers, "核对用药禁忌", "ct-scope-1")).status, 202);
     await waitForMainTurn(server, headers, 1);
 
-    const specialistSystem = systems.find((system) => system.includes("## 子 Bot 职责"));
+    const specialistSystem = systems.find((system) => system.includes("## 专助手职责"));
     assert.ok(specialistSystem, "specialist system prompt should be captured");
     assert.match(specialistSystem ?? "", /user\.health\.allergy/);
     // 主助手的共享事实覆盖同键私有值，仍只在 readKeys 范围内可见
@@ -959,7 +954,7 @@ test("tasks: specialist reads accepted shared facts within its scope", async () 
     assert.equal((await startTurn(server, headers, "核对用药与医保", "ct-shared-1")).status, 202);
     await waitForMainTurn(server, headers, 1);
 
-    const specialistSystem = systems.find((system) => system.includes("## 子 Bot 职责"));
+    const specialistSystem = systems.find((system) => system.includes("## 专助手职责"));
     assert.ok(specialistSystem, "specialist system prompt should be captured");
     // 共享事实覆盖同键私有事实，且只注入 readKeys 范围内的键
     assert.match(specialistSystem ?? "", /user\.health\.allergy/);

@@ -1,17 +1,16 @@
-import { randomUUID, createHash } from "node:crypto";
+import { randomUUID } from "node:crypto";
 import { mkdir, readFile, realpath, stat, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { DeepSeekProvider } from "@hl/ai";
 import type { Message, Provider } from "@hl/ai";
 import type { AgentRuntime, RunEvent, Tool, ToolResult } from "@hl/agent-core";
 import { createHarness, McpManager } from "@hl/harness";
-import type { AppConfig, CompatConfig } from "@hl/harness";
+import type { AppConfig } from "@hl/harness";
 import type {
   AttachmentView,
   BotDetail,
   BotSettingsView,
   BotSummary,
-  CompatView,
   ConversationMeta,
   ConversationSnapshot,
   FactProposalStatus,
@@ -23,16 +22,11 @@ import type {
   MemoryScope,
   ServerEvent,
   SettingsView,
-  SpecialistCreatePreview,
-  SpecialistDetailView,
-  SpecialistDraftInput,
   SpecialistProfile,
-  SpecialistView,
   StartTurnResult,
   TaskBrief,
   TaskStatus,
   TaskView,
-  ToolGrant,
   TurnView,
   VaultItemView,
   WebMeta,
@@ -88,9 +82,6 @@ const UPLOAD_PATH = /^\.hl\/uploads\/\d{4}-\d{2}-\d{2}\/att-[A-Za-z0-9-]+(?:\.[A
 const MAX_CLIENT_TURN_ID = 120;
 /** 全局并发 Turn 上限；超出直接 429，不排队 */
 const MAX_RUNNING_TURNS = 2;
-const SPECIALIST_DOMAIN = /^[a-z][a-z0-9._-]{0,63}$/;
-const SPECIALIST_SCOPE_KEY = /^[A-Za-z0-9][A-Za-z0-9._:-]*$/;
-const SPECIALIST_PROPOSAL_TTL_MS = 10 * 60 * 1000;
 
 export class HttpError extends Error {
   readonly status: number;
@@ -130,8 +121,6 @@ interface ManagerOptions {
   tasks: TaskStore;
   factProposals: FactProposalStore;
   vault: CredentialVault;
-  /** 兼容/高级入口开关；缺省读取 config.compat，全部关闭 */
-  compat?: CompatConfig;
   epoch: string;
   logger?: (event: Record<string, unknown>) => void;
 }
@@ -162,7 +151,6 @@ interface ConversationState {
 export class BotManager {
   private readonly config: AppConfig;
   private readonly provider: Provider;
-  private readonly compat: { mentions: boolean; multiMain: boolean };
   private readonly allowBash: boolean;
   private readonly store: ConversationStore;
   private readonly settings: SettingsStore;
@@ -195,20 +183,8 @@ export class BotManager {
   >();
   /** 工具发起的 Bot 间委派边（防 A→B→A 死锁） */
   private readonly activeDelegations = new Set<string>();
-  /** 专助手建档预览：token → 草稿，确认后才会落盘 */
-  private readonly specialistProposals = new Map<
-    string,
-    {
-      name: string;
-      specialist: SpecialistProfile;
-      rationale: string;
-      expiresAt: number;
-    }
-  >();
   /** 专助手 Bot → 当前任务 id；一个 Bot 同时只跑一个 Turn，task_report 只认这一条 */
   private readonly botTasks = new Map<string, string>();
-  /** 正在执行的对话 Turn：botId → turn.id（runtime 的 tool ctx.turnId 是它自己的 id） */
-  private readonly currentTurnIds = new Map<string, string>();
   /** 当前任务 Turn 的访问边界：事实注入与历史检索按此过滤 */
   private readonly botTaskAccess = new Map<
     string,
@@ -226,11 +202,6 @@ export class BotManager {
 
   constructor(options: ManagerOptions) {
     this.config = options.config;
-    const compat = options.compat ?? options.config.compat ?? {};
-    this.compat = {
-      mentions: compat.mentions === true,
-      multiMain: compat.multiMain === true,
-    };
     this.provider = options.provider;
     this.allowBash = options.allowBash;
     this.store = options.store;
@@ -293,7 +264,6 @@ export class BotManager {
       await this.ensureState(bot.id);
     }
     await this.reconcileTasks();
-    await this.migrateLegacyShadowTurns();
     for (const state of this.states.values()) {
       this.scheduleConsolidation(state);
     }
@@ -311,81 +281,6 @@ export class BotManager {
           error: error instanceof Error ? error.message : String(error),
         });
       });
-    }
-  }
-
-  /** Phase 5：历史影子 Turn → TaskRecord；无法映射的标记只读，原文保留 */
-  private async migrateLegacyShadowTurns(): Promise<void> {
-    let migrated = 0;
-    let blocked = 0;
-    for (const state of this.states.values()) {
-      let changed = false;
-      for (const turn of state.record.turns) {
-        if (turn.taskId || (turn.taskIds && turn.taskIds.length > 0) || turn.legacy) continue;
-        const targetId = turn.forwardedTo ?? turn.forwardedBy;
-        if (!targetId) continue;
-        const reason = await this.importShadowTurn(turn, targetId);
-        if (reason) {
-          turn.legacy = reason;
-          blocked += 1;
-        } else {
-          migrated += 1;
-        }
-        changed = true;
-      }
-      if (changed) await this.store.save(state.record);
-    }
-    if (migrated + blocked > 0) {
-      this.logger?.({ event: "web.legacy.migrate", migrated, blocked });
-    }
-  }
-
-  private async importShadowTurn(turn: TurnView, targetId: string): Promise<string | null> {
-    const target = await this.registry.get(targetId).catch(() => null);
-    if (!target) return "影子 Turn 的目标 Bot 已不存在，保留只读";
-    const goal = turn.user.content.replace(/\s+/g, " ").trim().slice(0, 2_000);
-    if (!goal) return "影子 Turn 没有文本内容，保留只读";
-    const taskId = "legacy-" + createHash("sha1").update(turn.id).digest("hex").slice(0, 16);
-    const existing = await this.tasks.get(taskId).catch(() => null);
-    if (existing) {
-      turn.taskIds = [taskId];
-      return null;
-    }
-    const startedAt = new Date(turn.startedAt).toISOString();
-    const endedAt = new Date(turn.endedAt ?? turn.startedAt).toISOString();
-    const succeeded = turn.status === "done";
-    const summary = (
-      turn.assistant?.content?.trim() ||
-      (succeeded ? "（历史记录无回复正文）" : "（历史记录执行未完成）")
-    ).slice(0, 4_000);
-    try {
-      await this.tasks.importLegacy({
-        taskId,
-        assigneeId: target.id,
-        domain: target.specialist?.domain ?? "general",
-        goal,
-        acceptance: ["历史影子 Turn 已迁移为任务记录，原文保留在会话记录中"],
-        memoryScope: target.specialist?.memoryScope ?? {
-          readKeys: [],
-          writeKeys: [],
-          privateNotes: false,
-        },
-        status: succeeded ? "succeeded" : "failed",
-        summary,
-        caveats: ["由历史 @/委派影子 Turn 迁移；未经过专助手 TaskResult 校验"],
-        turnId: turn.id,
-        startedAt,
-        endedAt,
-        createdAt: startedAt,
-      });
-      turn.taskIds = [taskId];
-      return null;
-    } catch (error) {
-      if (error instanceof SecretDetectedError) {
-        return "影子 Turn 内容疑似包含凭证，保留只读";
-      }
-      const message = error instanceof Error ? error.message : String(error);
-      return ("影子 Turn 无法映射: " + message).slice(0, 300);
     }
   }
 
@@ -847,11 +742,10 @@ export class BotManager {
   private rolePromptFor(botId: string, kind: "main" | "sub"): string | undefined {
     if (kind === "sub") {
       return [
-        "## 子 Bot 职责",
-        "- 你只执行主助手通过 TaskBrief 派发的一件任务；不直接联系用户，不联络其他子 Bot。",
+        "## 专助手职责",
+        "- 你只执行主助手通过 TaskBrief 派发的一件任务；不直接联系用户，不联络其他专助手。",
         "- 按 goal 与 acceptance 完成；缺材料、越权或需要用户决定时停止猜测，用 task_report 报 needs_user。",
         "- 完成后必须调用 task_report；summary、deliverables、caveats 要完整，保留意见不得省略。",
-        "- 需要其他子 Bot 或别的领域协助时，把请求写进 caveats 或 nextSuggested，由主助手安排；不要自己找人。",
         "- 不要回复用户，也不要把结果发给其他 Bot；你的输出只作为任务结果回到主助手。",
       ].join("\n");
     }
@@ -859,15 +753,13 @@ export class BotManager {
     return [
       "## 主助手职责",
       "- 用户只面对你。能一句话答清的短问直接回答，不为了用工具而派活。",
-      "- 需要子 Bot 处理时，先调用 task_specialists 查看可用子 Bot，再用 task_assign 按 id/name 下发完整简报；domain 只是可选标签，不是路由硬条件。",
-      "- 一件任务只交给一名子 Bot；同一目标已有开放任务时，task_assign 会返回原任务，不要重复派发。",
-      "- 子 Bot 的结果在 caveats / nextSuggested 里提出需要其他子 Bot 协助时，由你判断并再派一件任务给对应子 Bot，再汇总后转告用户；子 Bot 之间不能互相直连。",
+      "- 需要领域工作、外部操作或材料时，先调用 task_specialists 查看专助手，再用 task_assign 下发完整简报。",
+      "- 一件任务只交给一名专助手；分配前确认 domain 与 assigneeId 来自档案，不按聊天先后选人。",
+      "- 同一目标已有开放任务时，task_assign 会返回原任务；不要重复派发或另起一名专助手。",
       "- 收到 needs_user 结果后，把 userDecisionsNeeded 原样问用户；用户答复后用 task_resume 续跑同一 taskId。",
-      "- 用户补充材料时：未结案用 task_followup；已结案后的追问用 task_assign 并传 followUpOf；明确换人用 task_switch。",
+      "- 用户补充材料时：未结案用 task_followup；已结案后的追问用 task_assign 并传 followUpOf；明确换领域用 task_switch。",
       "- 收到 TaskResult 后向用户转告 summary、deliverables、caveats、userDecisionsNeeded；保留意见与待决项不得删改。",
-      "- 子 Bot failed 或 needs_user 时，说明已完成部分、缺什么、请用户决定什么；不自动换人重跑。",
-      "- 没有合适子 Bot 或能力不足时，明确告诉用户缺什么；不要硬塞，也不要静默失败。",
-      "- 需要新建子 Bot 时先 specialist_propose 得到预览，用户明确同意后才 specialist_create；一次性琐事不新建。",
+      "- 专助手 failed 或 needs_user 时，说明已完成部分、缺什么、请用户决定什么；不自动换人重跑。",
     ].join("\n");
   }
 
@@ -896,31 +788,20 @@ export class BotManager {
   > {
     const bots = await this.registry.list();
     return bots
-      .filter((bot) => bot.kind === "sub" && bot.status === "active")
+      .filter((bot) => bot.kind === "sub" && bot.status === "active" && bot.specialist)
       .map((bot) => ({
         id: bot.id,
         name: bot.name,
-        domain: bot.specialist?.domain ?? "general",
-        capabilities: bot.specialist?.capabilities ?? [],
+        domain: bot.specialist!.domain,
+        capabilities: bot.specialist!.capabilities,
       }));
-  }
-
-  /** 子 Bot 的档案可选；缺省时给一个空记忆范围，避免越权 */
-  private memoryScopeOf(bot: BotDefinition): MemoryScope {
-    return (
-      bot.specialist?.memoryScope ?? {
-        readKeys: [],
-        writeKeys: [],
-        privateNotes: true,
-      }
-    );
   }
 
   private async findSpecialist(raw: string): Promise<BotDefinition | null> {
     const token = raw.replace(/^@/, "").trim().toLowerCase();
     if (!token) return null;
     for (const bot of await this.registry.list()) {
-      if (bot.kind !== "sub" || bot.status !== "active") continue;
+      if (bot.kind !== "sub" || bot.status !== "active" || !bot.specialist) continue;
       if (
         bot.id.toLowerCase() === token ||
         bot.name.toLowerCase() === token ||
@@ -932,303 +813,11 @@ export class BotManager {
     return null;
   }
 
-  private static specialistTextList(
-    value: unknown,
-    label: string,
-    minItems: number,
-    maxItems: number,
-    maxLength: number,
-  ): string[] {
-    if (value !== undefined && !Array.isArray(value)) {
-      throw new HttpError(422, "INVALID_INPUT", label + " must be an array");
-    }
-    const out: string[] = [];
-    for (const raw of (value as unknown[] | undefined) ?? []) {
-      if (typeof raw !== "string" || !raw.trim()) {
-        throw new HttpError(422, "INVALID_INPUT", label + " must contain non-empty strings");
-      }
-      const item = raw.trim().slice(0, maxLength);
-      if (!out.includes(item)) out.push(item);
-      if (out.length >= maxItems) break;
-    }
-    if (out.length < minItems) {
-      throw new HttpError(
-        422,
-        "INVALID_INPUT",
-        label + " must contain at least " + minItems + " item(s)",
-      );
-    }
-    return out;
-  }
-
-  private static specialistScopeKeys(value: unknown): string[] {
-    if (value === undefined) return [];
-    if (!Array.isArray(value)) {
-      throw new HttpError(422, "INVALID_INPUT", "memoryScope keys must be an array");
-    }
-    const out: string[] = [];
-    for (const raw of value) {
-      if (typeof raw !== "string") continue;
-      const key = raw.trim();
-      if (!SPECIALIST_SCOPE_KEY.test(key) || key.length > 128 || out.includes(key)) continue;
-      out.push(key);
-      if (out.length >= 100) break;
-    }
-    return out;
-  }
-
-  /** 校验子 Bot 草稿：只有名字必填；domain/能力/记忆范围都是可选档案 */
-  private normalizeSpecialistDraft(raw: unknown): SpecialistProfile & { name: string } {
-    const input = (raw && typeof raw === "object" ? raw : {}) as Partial<SpecialistDraftInput>;
-    const name = typeof input.name === "string" ? input.name.trim() : "";
-    if (!name || name.length > 40) {
-      throw new HttpError(422, "INVALID_INPUT", "sub bot name must be 1..40 characters");
-    }
-    const domain = typeof input.domain === "string" ? input.domain.trim().toLowerCase() : "";
-    if (domain && !SPECIALIST_DOMAIN.test(domain)) {
-      throw new HttpError(
-        422,
-        "INVALID_INPUT",
-        "domain must be 1..64 lowercase letters, digits, dot, dash or underscore",
-      );
-    }
-    const capabilities = BotManager.specialistTextList(
-      input.capabilities,
-      "capabilities",
-      0,
-      50,
-      100,
-    );
-    const tools: ToolGrant[] = [];
-    if (input.tools !== undefined && !Array.isArray(input.tools)) {
-      throw new HttpError(422, "INVALID_INPUT", "tools must be an array");
-    }
-    for (const rawGrant of input.tools ?? []) {
-      const grant = (rawGrant && typeof rawGrant === "object" ? rawGrant : {}) as Partial<ToolGrant>;
-      const toolName = typeof grant.name === "string" ? grant.name.trim() : "";
-      if (!toolName) {
-        throw new HttpError(422, "INVALID_INPUT", "tools[].name is required");
-      }
-      if (tools.some((item) => item.name === toolName)) continue;
-      const sideEffects =
-        grant.sideEffects === "none" ||
-        grant.sideEffects === "read" ||
-        grant.sideEffects === "write" ||
-        grant.sideEffects === "external"
-          ? grant.sideEffects
-          : "read";
-      tools.push({
-        name: toolName.slice(0, 64),
-        purpose:
-          typeof grant.purpose === "string" ? grant.purpose.trim().slice(0, 300) : "",
-        sideEffects,
-      });
-      if (tools.length >= 50) break;
-    }
-    const readKeys = BotManager.specialistScopeKeys(input.memoryScope?.readKeys);
-    const writeKeys = BotManager.specialistScopeKeys(input.memoryScope?.writeKeys).filter((key) =>
-      readKeys.includes(key),
-    );
-    return {
-      name,
-      domain: domain || "general",
-      capabilities,
-      tools,
-      memoryScope: {
-        readKeys,
-        writeKeys,
-        privateNotes: input.memoryScope?.privateNotes !== false,
-      },
-      mayWriteSharedFacts: input.mayWriteSharedFacts === true,
-      mayContactUser: false,
-      mayContactSpecialists: false,
-    };
-  }
-
-  private pruneSpecialistProposals(): void {
-    const now = Date.now();
-    for (const [token, proposal] of this.specialistProposals) {
-      if (proposal.expiresAt <= now) this.specialistProposals.delete(token);
-    }
-  }
-
-  /** 建档预览：只发 token，不落盘；同 domain 已被覆盖时直接拒绝 */
-  async previewSpecialist(
-    raw: unknown,
-    options: { rationale?: string } = {},
-  ): Promise<SpecialistCreatePreview> {
-    const normalized = this.normalizeSpecialistDraft(raw);
-    const rationale = typeof options.rationale === "string" ? options.rationale.trim() : "";
-    const existing = await this.specialistDirectory();
-    const capabilities = new Set(normalized.capabilities.map((item) => item.toLowerCase()));
-    const related = existing.filter(
-      (item) =>
-        (normalized.domain !== "general" && item.domain === normalized.domain) ||
-        (capabilities.size > 0 &&
-          item.capabilities.some((capability) => capabilities.has(capability.toLowerCase()))),
-    );
-    const warnings = [
-      "子 Bot 只接主助手下发的任务，不直接联系用户，也不互相发消息；跨领域协助由主助手安排。",
-    ];
-    if (related.length > 0) {
-      warnings.push(
-        "以下子 Bot 档案相近，确认确实需要再新建：" +
-          related.map((item) => item.name + " (" + item.domain + ")").join("、"),
-      );
-    }
-    this.pruneSpecialistProposals();
-    const token = randomUUID();
-    const expiresAt = Date.now() + SPECIALIST_PROPOSAL_TTL_MS;
-    this.specialistProposals.set(token, {
-      name: normalized.name,
-      specialist: {
-        domain: normalized.domain,
-        capabilities: normalized.capabilities,
-        tools: normalized.tools,
-        memoryScope: normalized.memoryScope,
-        mayWriteSharedFacts: normalized.mayWriteSharedFacts,
-        mayContactUser: false,
-        mayContactSpecialists: false,
-      },
-      rationale,
-      expiresAt,
-    });
-    return {
-      requiresConfirmation: true,
-      token,
-      expiresAt: new Date(expiresAt).toISOString(),
-      specialist: {
-        name: normalized.name,
-        domain: normalized.domain,
-        capabilities: normalized.capabilities,
-        tools: normalized.tools,
-        memoryScope: normalized.memoryScope,
-      },
-      warnings,
-      related,
-    };
-  }
-
-  /** 二次确认后落盘；token 一次有效，过期或重复使用都拒绝 */
-  async confirmSpecialist(token: string, confirmed: boolean): Promise<SpecialistDetailView> {
-    if (!confirmed) {
-      throw new HttpError(
-        409,
-        "SPECIALIST_CONFIRM_REQUIRED",
-        "sub bot creation requires an explicit second confirmation",
-      );
-    }
-    this.pruneSpecialistProposals();
-    const proposal = this.specialistProposals.get(token);
-    if (!proposal) {
-      throw new HttpError(
-        409,
-        "SPECIALIST_PROPOSAL_INVALID",
-        "creation preview is missing or expired; preview again before creating",
-      );
-    }
-    let base = proposal.name
-      .toLowerCase()
-      .replace(/[^a-z0-9._-]+/g, "-")
-      .replace(/^-+|-+$/g, "")
-      .slice(0, 32);
-    if (!base || !/^[a-z0-9]/.test(base)) {
-      base = proposal.specialist.domain !== "general" ? proposal.specialist.domain : "sub";
-    }
-    let id = base;
-    let n = 2;
-    while (await this.registry.get(id)) {
-      id = base + "-" + n;
-      n += 1;
-      if (n > 100) throw new HttpError(409, "INVALID_INPUT", "cannot derive unique bot id");
-    }
-    const bot = await this.registry.upsert({
-      id,
-      name: proposal.name,
-      purpose:
-        proposal.rationale ||
-        (proposal.specialist.domain !== "general" ? proposal.specialist.domain : "子 Bot"),
-      kind: "sub",
-      parentId: DEFAULT_BOT_ID,
-      specialist: proposal.specialist,
-    });
-    this.specialistProposals.delete(token);
-    await this.ensureState(bot.id);
-    this.broadcastHost({ type: "bot.changed", id: bot.id, action: "created" });
-    this.logger?.({
-      event: "web.specialist.created",
-      botId: bot.id,
-      domain: proposal.specialist.domain,
-      rationale: proposal.rationale,
-    });
-    return await this.specialistDetail(bot.id);
-  }
-
-  async specialistViews(): Promise<SpecialistView[]> {
-    const definitions = (await this.registry.list()).filter((bot) => bot.kind === "sub");
-    const allTasks = await this.tasks.list({ limit: 1000 });
-    return definitions
-      .map((bot) => this.specialistViewOf(bot, allTasks))
-      .sort((a, b) => a.domain.localeCompare(b.domain) || a.name.localeCompare(b.name));
-  }
-
-  async specialistDetail(botId: string): Promise<SpecialistDetailView> {
-    const definition = await this.registry.get(botId);
-    if (!definition || definition.kind !== "sub") {
-      throw new HttpError(404, "SPECIALIST_NOT_FOUND", "sub bot not found");
-    }
-    const allTasks = await this.tasks.list({ assigneeId: botId, limit: 200 });
-    return {
-      ...this.specialistViewOf(definition, allTasks),
-      tasks: allTasks.map(taskView),
-    };
-  }
-
-  private specialistViewOf(bot: BotDefinition, allTasks: TaskRecord[]): SpecialistView {
-    const state = this.states.get(bot.id);
-    const active = state?.record.turns.find((turn) => turn.status === "running");
-    const assigned = allTasks.filter((task) => task.brief.assigneeId === bot.id);
-    const open = assigned.filter(
-      (task) =>
-        task.status !== "succeeded" && task.status !== "failed" && task.status !== "cancelled",
-    );
-    return {
-      id: bot.id,
-      name: state?.profile.name ?? bot.name,
-      alias: bot.alias,
-      purpose: bot.purpose,
-      domain: bot.specialist?.domain ?? "general",
-      capabilities: bot.specialist?.capabilities ?? [],
-      tools: bot.specialist?.tools ?? [],
-      memoryScope:
-        bot.specialist?.memoryScope ?? { readKeys: [], writeKeys: [], privateNotes: true },
-      mayWriteSharedFacts: bot.specialist?.mayWriteSharedFacts ?? false,
-      mayContactUser: false,
-      mayContactSpecialists: false,
-      status: bot.status,
-      runtime: active ? "running" : "sleeping",
-      openTasks: open.length,
-      totalTasks: assigned.length,
-      lastActiveAt: state?.record.updatedAt ?? new Date(0).toISOString(),
-    };
-  }
-
-  /** 主助手对话记录任务卡归属：只记 taskId，不复制任务正文 */
-  private noteTurnTask(taskId: string): void {
-    const state = this.states.get(DEFAULT_BOT_ID);
-    const turnId = this.currentTurnIds.get(DEFAULT_BOT_ID);
-    if (!state || !turnId) return;
-    const turn = state.record.turns.find((entry) => entry.id === turnId);
-    if (!turn) return;
-    if (turn.taskIds?.includes(taskId)) return;
-    turn.taskIds = [...(turn.taskIds ?? []), taskId];
-    this.scheduleSave(state);
-  }
-
   private taskMemoryScope(
     profile: MemoryScope,
     requested: Partial<MemoryScope> | undefined,
-  ): MemoryScope {    if (!requested) return profile;
+  ): MemoryScope {
+    if (!requested) return profile;
     const readKeys = requested.readKeys
       ? profile.readKeys.filter((key) => requested.readKeys!.includes(key))
       : profile.readKeys;
@@ -1271,7 +860,7 @@ export class BotManager {
       "- 完成后必须调用 task_report 提交结构化结果；status 只能是 succeeded / failed / needs_user。",
       "- needs_user 必须在 userDecisionsNeeded 中逐条列出需要用户决定的事。",
       "- 所有风险、限制与保留意见写进 caveats，不要省略。",
-      "- 不要直接联系用户，不要联络其他子 Bot；需要其他子 Bot 协助时写进 caveats 或 nextSuggested，由主助手安排。",
+      "- 不要直接联系用户，不要联络其他专助手；跨领域需求写进 caveats 或 nextSuggested，由主助手处理。",
     ].join("\n");
   }
 
@@ -1285,113 +874,10 @@ export class BotManager {
     });
     return [
       {
-        name: "specialist_propose",
-        description:
-          "Preview a new sub bot without creating it. Only name is required; domain, capabilities and memoryScope are optional profile fields. " +
-          "Show the preview to the user, then call specialist_create with the token only after the user explicitly agrees.",
-        risk: "read",
-        idempotent: false,
-        inputSchema: {
-          type: "object",
-          properties: {
-            name: { type: "string", description: "1..40 chars" },
-            domain: { type: "string", description: "optional lowercase label, e.g. health" },
-            purpose: { type: "string" },
-            capabilities: { type: "array", items: { type: "string" } },
-            tools: {
-              type: "array",
-              items: {
-                type: "object",
-                properties: {
-                  name: { type: "string" },
-                  purpose: { type: "string" },
-                  sideEffects: { type: "string", enum: ["none", "read", "write", "external"] },
-                },
-                required: ["name"],
-              },
-            },
-            memoryScope: {
-              type: "object",
-              properties: {
-                readKeys: { type: "array", items: { type: "string" } },
-                writeKeys: { type: "array", items: { type: "string" } },
-                privateNotes: { type: "boolean" },
-              },
-            },
-            rationale: { type: "string", description: "optional note on why this sub bot is needed" },
-          },
-          required: ["name"],
-          additionalProperties: false,
-        },
-        run: async (raw) => {
-          try {
-            const input = raw as { rationale?: unknown };
-            const preview = await this.previewSpecialist(raw, {
-              rationale: typeof input.rationale === "string" ? input.rationale : undefined,
-            });
-            return ok(
-              JSON.stringify(
-                {
-                  ...preview,
-                  hint: "把 preview、warnings 与 related 告诉用户；用户明确同意后才调用 specialist_create。",
-                },
-                null,
-                2,
-              ),
-            );
-          } catch (error) {
-            return toolError(
-              error instanceof HttpError ? error.code : "SPECIALIST_INVALID",
-              error instanceof Error ? error.message : String(error),
-            );
-          }
-        },
-      },
-      {
-        name: "specialist_create",
-        description:
-          "Create the sub bot from a previous specialist_propose token. Requires the user's explicit confirmation; " +
-          "never call this for a one-off chore or without showing the preview first.",
-        risk: "write",
-        idempotent: false,
-        inputSchema: {
-          type: "object",
-          properties: {
-            token: { type: "string" },
-            confirmedByUser: {
-              type: "boolean",
-              description: "true only after the user explicitly agreed to create this sub bot",
-            },
-          },
-          required: ["token", "confirmedByUser"],
-          additionalProperties: false,
-        },
-        run: async (raw) => {
-          const input = raw as { token?: unknown; confirmedByUser?: unknown };
-          const token = typeof input.token === "string" ? input.token.trim() : "";
-          if (!token) return toolError("SPECIALIST_CONFIRM_REQUIRED", "token is required");
-          if (input.confirmedByUser !== true) {
-            return toolError(
-              "SPECIALIST_CONFIRM_REQUIRED",
-              "ask the user to confirm the preview before creating a sub bot",
-            );
-          }
-          try {
-            const created = await this.confirmSpecialist(token, true);
-            return ok(JSON.stringify(created, null, 2));
-          } catch (error) {
-            return toolError(
-              error instanceof HttpError ? error.code : "SPECIALIST_INVALID",
-              error instanceof Error ? error.message : String(error),
-            );
-          }
-        },
-      },
-      {
         name: "task_specialists",
         description:
-          "List sub bots that can receive tasks. Each entry has id, name, optional domain and capabilities. " +
-          "Call this before task_assign when you do not know which sub bot should handle the task.",
+          "List specialist bots that can receive tasks. Each entry has id, name, domain and capabilities. " +
+          "Call this before task_assign when you do not know the right specialist.",
         risk: "read",
         idempotent: true,
         inputSchema: { type: "object", properties: {}, additionalProperties: false },
@@ -1409,17 +895,16 @@ export class BotManager {
       {
         name: "task_assign",
         description:
-          "Assign exactly one task to one sub bot and wait for its TaskResult. " +
+          "Assign exactly one task to one specialist and wait for its TaskResult. " +
           "Use task_specialists first. Requires a complete brief: goal, acceptance, materials, constraints and doNot. " +
-          "Assign by sub bot id/name; domain is only an optional label. " +
           "If an open task with the same goal already exists, it is returned instead of creating a duplicate.",
         risk: "write",
         idempotent: false,
         inputSchema: {
           type: "object",
           properties: {
-            assigneeId: { type: "string", description: "sub bot id, name or alias" },
-            domain: { type: "string", description: "optional label; defaults to the sub bot profile" },
+            assigneeId: { type: "string", description: "specialist id, name or alias" },
+            domain: { type: "string", description: "must match the specialist profile domain" },
             goal: { type: "string", description: "one sentence, verifiable" },
             acceptance: { type: "array", items: { type: "string" }, minItems: 1 },
             materials: { type: "array", items: { type: "object" } },
@@ -1430,7 +915,7 @@ export class BotManager {
             memoryScope: { type: "object" },
             followUpOf: { type: "string", description: "previous task id for a closed-task follow-up" },
           },
-          required: ["assigneeId", "goal", "acceptance"],
+          required: ["assigneeId", "domain", "goal", "acceptance"],
           additionalProperties: false,
         },
         run: async (raw, ctx) => {
@@ -1447,30 +932,33 @@ export class BotManager {
               return toolError("TASK_NOT_FOUND", "followUpOf task not found: " + input.followUpOf);
             }
           }
-          const subtasks = await this.specialistDirectory();
           const target = await this.findSpecialist(input.assigneeId);
-          if (!target) {
+          if (!target || !target.specialist) {
+            const candidates = await this.specialistDirectory();
             return toolError(
               "ASSIGNEE_INVALID",
-              "unknown or inactive sub bot: " + input.assigneeId,
+              "unknown or inactive specialist: " + input.assigneeId,
               JSON.stringify(
-                {
-                  error: "ASSIGNEE_INVALID",
-                  assigneeId: input.assigneeId,
-                  candidates: subtasks,
-                },
+                { error: "ASSIGNEE_INVALID", assigneeId: input.assigneeId, candidates },
                 null,
                 2,
               ),
             );
           }
-          const domain =
-            (typeof input.domain === "string" ? input.domain.trim().toLowerCase() : "") ||
-            target.specialist?.domain ||
-            "general";
+          const domain = typeof input.domain === "string" ? input.domain.trim() : "";
+          if (!domain || domain !== target.specialist.domain) {
+            return toolError(
+              "DOMAIN_MISMATCH",
+              "task domain must match specialist domain: " + target.specialist.domain,
+              JSON.stringify(
+                { error: "DOMAIN_MISMATCH", expected: target.specialist.domain, candidates: await this.specialistDirectory() },
+                null,
+                2,
+              ),
+            );
+          }
           const existing = await this.findOpenTask(target.id, input.goal);
           if (existing && existing.status !== "assigned") {
-            this.noteTurnTask(existing.brief.taskId);
             return ok(
               JSON.stringify(
                 {
@@ -1498,7 +986,7 @@ export class BotManager {
                 taskId: undefined,
                 assigneeId: target.id,
                 domain,
-                memoryScope: this.taskMemoryScope(this.memoryScopeOf(target), input.memoryScope),
+                memoryScope: this.taskMemoryScope(target.specialist.memoryScope, input.memoryScope),
               });
             } catch (error) {
               return toolError(
@@ -1509,7 +997,6 @@ export class BotManager {
             this.broadcastHost({ type: "task.changed", id: record.brief.taskId, action: "created" });
           }
 
-          this.noteTurnTask(record.brief.taskId);
           return await this.dispatchTask(target, record, ctx.signal);
         },
       },
@@ -1549,10 +1036,16 @@ export class BotManager {
             );
           }
           const target = await this.findSpecialist(record.brief.assigneeId);
-          if (!target) {
+          if (!target || !target.specialist) {
             return toolError(
               "ASSIGNEE_INVALID",
-              "assigned sub bot is missing or inactive: " + record.brief.assigneeId,
+              "assigned specialist is missing or inactive: " + record.brief.assigneeId,
+            );
+          }
+          if (target.specialist.domain !== record.brief.domain) {
+            return toolError(
+              "DOMAIN_MISMATCH",
+              "specialist domain no longer matches the task: " + record.brief.domain,
             );
           }
           const userDecision =
@@ -1587,7 +1080,6 @@ export class BotManager {
             );
           }
           this.broadcastHost({ type: "task.changed", id: taskId, action: "status" });
-          this.noteTurnTask(taskId);
           return await this.dispatchTask(target, updated, ctx.signal);
         },
       },
@@ -1632,10 +1124,10 @@ export class BotManager {
             );
           }
           const target = await this.findSpecialist(record.brief.assigneeId);
-          if (!target) {
+          if (!target || !target.specialist) {
             return toolError(
               "ASSIGNEE_INVALID",
-              "assigned sub bot is missing or inactive: " + record.brief.assigneeId,
+              "assigned specialist is missing or inactive: " + record.brief.assigneeId,
             );
           }
           const note = typeof input.userNote === "string" ? input.userNote.trim() : undefined;
@@ -1669,7 +1161,6 @@ export class BotManager {
             );
           }
           this.broadcastHost({ type: "task.changed", id: taskId, action: "status" });
-          this.noteTurnTask(taskId);
           if (updated.status === "running") {
             return ok(
               JSON.stringify(
@@ -1689,9 +1180,8 @@ export class BotManager {
       {
         name: "task_switch",
         description:
-          "Move an open task to another sub bot. Cancels the old task if still open, " +
-          "creates a new task with followUpOf set, and dispatches it. " +
-          "Assign by sub bot id/name; domain is only an optional label.",
+          "Move an open task to another specialist or domain. Cancels the old task if still open, " +
+          "creates a new task with followUpOf set, and dispatches it.",
         risk: "write",
         idempotent: false,
         inputSchema: {
@@ -1708,7 +1198,7 @@ export class BotManager {
             deadline: { type: "string" },
             priority: { type: "string", enum: ["low", "normal", "high", "urgent"] },
           },
-          required: ["fromTaskId", "assigneeId", "goal", "acceptance"],
+          required: ["fromTaskId", "assigneeId", "domain", "goal", "acceptance"],
           additionalProperties: false,
         },
         run: async (raw, ctx) => {
@@ -1730,23 +1220,20 @@ export class BotManager {
           if (typeof input.goal !== "string" || !input.goal.trim()) {
             return toolError("TASK_INVALID", "goal is required");
           }
-          const subtasks = await this.specialistDirectory();
           const target = await this.findSpecialist(input.assigneeId);
-          if (!target) {
+          if (!target || !target.specialist) {
             return toolError(
               "ASSIGNEE_INVALID",
-              "unknown or inactive sub bot: " + input.assigneeId,
-              JSON.stringify(
-                { error: "ASSIGNEE_INVALID", assigneeId: input.assigneeId, candidates: subtasks },
-                null,
-                2,
-              ),
+              "unknown or inactive specialist: " + input.assigneeId,
             );
           }
-          const domain =
-            (typeof input.domain === "string" ? input.domain.trim().toLowerCase() : "") ||
-            target.specialist?.domain ||
-            "general";
+          const domain = typeof input.domain === "string" ? input.domain.trim() : "";
+          if (!domain || domain !== target.specialist.domain) {
+            return toolError(
+              "DOMAIN_MISMATCH",
+              "task domain must match specialist domain: " + target.specialist.domain,
+            );
+          }
           let record: TaskRecord;
           try {
             record = await this.tasks.create({
@@ -1755,7 +1242,7 @@ export class BotManager {
               assigneeId: target.id,
               domain,
               followUpOf: fromTaskId,
-              memoryScope: this.taskMemoryScope(this.memoryScopeOf(target), input.memoryScope),
+              memoryScope: this.taskMemoryScope(target.specialist.memoryScope, input.memoryScope),
             });
           } catch (error) {
             return toolError(
@@ -1788,7 +1275,6 @@ export class BotManager {
               });
             }
           }
-          this.noteTurnTask(record.brief.taskId);
           return await this.dispatchTask(target, record, ctx.signal);
         },
       },
@@ -2013,18 +1499,6 @@ export class BotManager {
           additionalProperties: false,
         },
         run: async (raw, ctx) => {
-          if (!this.compat.mentions) {
-            return {
-              ok: false,
-              content:
-                "自由委派已关闭；默认由主助手用 task_assign 把任务交给专助手。需要旧入口时在配置 compat.mentions 中开启。",
-              error: {
-                code: "COMPAT_DISABLED",
-                message: "free delegation is disabled",
-                retryable: false,
-              },
-            };
-          }
           try {
             const input = raw as { to?: unknown; task?: unknown };
             if (typeof input.to !== "string" || !input.to.trim()) {
@@ -2061,7 +1535,7 @@ export class BotManager {
     for (const state of this.states.values()) {
       if (state.record.botId === fromBotId) continue;
       const definition = await this.registry.get(state.record.botId);
-      if (!definition || definition.status !== "active" || definition.kind === "sub") continue;
+      if (!definition || definition.status !== "active") continue;
       if (
         definition.name.toLowerCase() === token ||
         definition.id.toLowerCase() === token ||
@@ -2190,9 +1664,7 @@ export class BotManager {
         inputSchema: { type: "object", properties: {}, additionalProperties: false },
         run: async () => {
           try {
-            const bots = this.botSummaries(true)
-              .filter((bot) => this.compat.multiMain || bot.id === DEFAULT_BOT_ID)
-              .map((bot) => ({
+            const bots = this.botSummaries(true).map((bot) => ({
               id: bot.id,
               name: bot.name,
               kind: bot.kind,
@@ -2222,18 +1694,6 @@ export class BotManager {
           additionalProperties: false,
         },
         run: async (raw) => {
-          if (!this.compat.multiMain) {
-            return {
-              ok: false,
-              content:
-                "多 main Bot 联邦已关闭；默认只保留一个主助手。需要时在配置 compat.multiMain 中开启。",
-              error: {
-                code: "COMPAT_DISABLED",
-                message: "multi-main federation is disabled",
-                retryable: false,
-              },
-            };
-          }
           try {
             const input = raw as { name?: unknown; purpose?: unknown };
             const bot = await this.createBot({ name: input.name, purpose: input.purpose });
@@ -2274,18 +1734,6 @@ export class BotManager {
             };
             if (typeof input.id !== "string" || !input.id.trim()) {
               throw new Error("id is required");
-            }
-            if (!this.compat.multiMain && input.id !== DEFAULT_BOT_ID) {
-              return {
-                ok: false,
-                content:
-                  "多 main Bot 联邦已关闭；不能修改其他 main Bot。需要时在配置 compat.multiMain 中开启。",
-                error: {
-                  code: "COMPAT_DISABLED",
-                  message: "multi-main federation is disabled",
-                  retryable: false,
-                },
-              };
             }
             const updated = await this.updateBotSettings(input.id, {
               name: input.name,
@@ -2421,13 +1869,6 @@ export class BotManager {
     alias?: unknown;
     purpose?: unknown;
   }): Promise<BotSummary> {
-    if (!this.compat.multiMain) {
-      throw new HttpError(
-        403,
-        "COMPAT_DISABLED",
-        "多 main Bot 联邦已关闭；默认只保留一个主助手。需要时在配置 compat.multiMain 中开启。",
-      );
-    }
     const name = typeof input.name === "string" ? input.name.trim() : "";
     if (!name || name.length > 40) {
       throw new HttpError(422, "INVALID_INPUT", "name must be 1..40 characters");
@@ -2463,14 +1904,6 @@ export class BotManager {
     const summaries: BotSummary[] = [];
     for (const state of this.states.values()) {
       if (!includeSpecialists && state.kind === "sub") continue;
-      // 默认只保留单一主助手；其他 main 仅在 compat.multiMain 开启时出现
-      if (
-        !this.compat.multiMain &&
-        !includeSpecialists &&
-        state.record.botId !== DEFAULT_BOT_ID
-      ) {
-        continue;
-      }
       const active = state.record.turns.find((turn) => turn.status === "running");
       const unread = this.inboxUnread.get(state.record.botId) ?? 0;
       summaries.push({
@@ -2499,22 +1932,11 @@ export class BotManager {
     return summaries;
   }
 
-  /** 默认模式只允许默认主助手；其他 main 仅在 compat.multiMain 开启时可用 */
-  private assertCompatBot(botId: string, kind?: "main" | "sub"): void {
-    if (kind === "sub" || this.compat.multiMain || botId === DEFAULT_BOT_ID) return;
-    throw new HttpError(
-      403,
-      "COMPAT_DISABLED",
-      "多 main Bot 联邦已关闭；默认只保留一个主助手。需要时在配置 compat.multiMain 中开启。",
-    );
-  }
-
   botDetail(botId: string): BotDetail {
     const state = this.states.get(botId);
     if (!state || state.kind === "sub") {
       throw new HttpError(404, "BOT_NOT_FOUND", "bot not found");
     }
-    this.assertCompatBot(botId, state.kind);
     const active = state.record.turns.find((turn) => turn.status === "running");
     return {
       id: botId,
@@ -2561,12 +1983,7 @@ export class BotManager {
         risk: tool.risk,
         description: tool.description,
       })),
-      compat: this.compatView(),
     };
-  }
-
-  compatView(): CompatView {
-    return { ...this.compat };
   }
 
   /** 全局设置视图（左下角入口）：模型条目 + 通用默认值 */
@@ -2638,7 +2055,6 @@ export class BotManager {
   botSettingsView(botId: string): BotSettingsView {
     const state = this.states.get(botId);
     if (!state) throw new HttpError(404, "BOT_NOT_FOUND", "bot not found");
-    this.assertCompatBot(botId, state.kind);
     return {
       botId,
       name: state.profile.name,
@@ -2791,7 +2207,6 @@ export class BotManager {
     },
   ): Promise<BotSettingsView> {
     const state = await this.ensureState(botId);
-    this.assertCompatBot(botId, state.kind);
     const profile = { ...state.profile };
     let soulChanged = false;
 
@@ -3126,7 +2541,6 @@ export class BotManager {
 
   async snapshot(botId: string, limit = 50, before?: string): Promise<ConversationSnapshot> {
     const state = await this.ensureState(botId);
-    this.assertCompatBot(botId, state.kind);
     const completed = state.record.turns.filter((turn) => turn.status !== "running");
     let end = completed.length;
     if (before) {
@@ -3176,13 +2590,6 @@ export class BotManager {
     input: string,
     clientTurnId: string,
   ): Promise<StartTurnResult> {
-    if (!this.compat.mentions || !this.compat.multiMain) {
-      throw new HttpError(
-        403,
-        "COMPAT_DISABLED",
-        "旧 @ 提及转发已关闭；默认由主助手用 task_assign 分派。需要时在配置 compat.mentions 与 compat.multiMain 中开启。",
-      );
-    }
     const from = await this.ensureState(fromBotId);
     const target = await this.ensureState(targetId);
 
@@ -3518,7 +2925,6 @@ export class BotManager {
     } = {},
   ): Promise<StartTurnResult> {
     const state = await this.ensureState(botId);
-    this.assertCompatBot(botId, state.kind);
     if (state.kind === "sub" && !options.taskId) {
       throw new HttpError(
         403,
@@ -4071,7 +3477,6 @@ export class BotManager {
     controller: AbortController,
   ): Promise<void> {
     let terminal = false;
-    this.currentTurnIds.set(state.record.botId, turn.id);
     try {
       for await (const event of state.runtime.run(input, controller.signal)) {
         if (event.type === "tool_result" && event.result.content) {
@@ -4159,9 +3564,6 @@ export class BotManager {
       if (state.activeTurnId === turn.id) state.activeTurnId = null;
       state.activeController = null;
       state.activeRun = null;
-      if (this.currentTurnIds.get(state.record.botId) === turn.id) {
-        this.currentTurnIds.delete(state.record.botId);
-      }
       if (turn.taskId && this.botTasks.get(turn.botId) === turn.taskId) {
         this.botTasks.delete(turn.botId);
       }

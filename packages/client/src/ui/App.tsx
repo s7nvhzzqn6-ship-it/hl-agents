@@ -11,10 +11,6 @@ import type {
   RemoteInfo,
   ServerEvent,
   SettingsView,
-  SpecialistCreatePreview,
-  SpecialistDetailView,
-  SpecialistView,
-  TaskView,
   TurnView,
   WebMeta,
 } from "@hl/protocol";
@@ -81,10 +77,6 @@ export function App() {
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [botSettingsId, setBotSettingsId] = useState<string | null>(null);
   const [botSettingsTab, setBotSettingsTab] = useState<BotSettingsTab>("general");
-  // 子 Bot 团队（只读管理视图）：不提供任何发消息入口
-  const [teamOpen, setTeamOpen] = useState(false);
-  const [specialists, setSpecialists] = useState<SpecialistView[]>([]);
-  const [teamTaskId, setTeamTaskId] = useState<string | null>(null);
   // 侧边对话面板（@ 委托 / 点击 Bot 头像）
   const [dockOpen, setDockOpen] = useState(false);
   const [panelBotId, setPanelBotId] = useState<string | null>(null);
@@ -346,18 +338,6 @@ export function App() {
     }
   }, []);
 
-  const refreshSpecialists = useCallback(async () => {
-    try {
-      setSpecialists(await api.specialists());
-    } catch {
-      // 刷新失败静默；团队页打开时会再拉一次
-    }
-  }, []);
-
-  useEffect(() => {
-    if (!authRequired) void refreshSpecialists();
-  }, [authRequired, refreshSpecialists]);
-
   /** host 级事件：多标签页/多 Bot 同步（Bot 列表刷新） */
   useEffect(() => {
     if (authRequired) return;
@@ -371,7 +351,6 @@ export function App() {
           if (cancelled) return;
           if (event.type === "bot.changed" || event.type === "inbox.changed") {
             void refreshBots();
-            void refreshSpecialists();
           }
         },
         onError: () => {
@@ -387,7 +366,7 @@ export function App() {
       stop?.();
       if (timer) clearTimeout(timer);
     };
-  }, [authRequired, refreshBots, refreshSpecialists]);
+  }, [authRequired, refreshBots]);
 
   /** 面板数据：拉快照 + 订阅目标 Bot 的事件（Turn 起止时刷新） */
   async function refreshPanel(target: string): Promise<void> {
@@ -785,14 +764,6 @@ export function App() {
     setDrawerOpen(false);
   }
 
-  /** 打开子 Bot 团队：只读管理视图，任务卡也跳到这里 */
-  function openTeam(taskId?: string): void {
-    setDrawerOpen(false);
-    setTeamTaskId(taskId ?? null);
-    setTeamOpen(true);
-    void refreshSpecialists();
-  }
-
   /** 设置保存后刷新 Bot 列表与 meta 中的默认模型 */
   const refreshAfterSettings = useCallback(async () => {
     try {
@@ -829,17 +800,16 @@ export function App() {
   const bot = bots.find((entry) => entry.id === botId) ?? bots[0];
   const mainBotEntry = bots.find((entry) => entry.id === "main") ?? null;
   const otherBots = bots.filter((entry) => entry.id !== "main");
-  const mentionCandidates =
-    mention && meta.compat.mentions
-      ? bots
-          .filter(
-            (entry) =>
-              entry.id !== botId &&
-              (entry.name.toLowerCase().includes(mention.query) ||
-                entry.id.toLowerCase().includes(mention.query)),
-          )
-          .slice(0, 6)
-      : [];
+  const mentionCandidates = mention
+    ? bots
+        .filter(
+          (entry) =>
+            entry.id !== botId &&
+            (entry.name.toLowerCase().includes(mention.query) ||
+              entry.id.toLowerCase().includes(mention.query)),
+        )
+        .slice(0, 6)
+    : [];
   // 收缩仅作用于桌面侧栏；移动端抽屉打开时始终展开
   const rail = collapsed && !drawerOpen;
   const turns = snapshot?.turns ?? [];
@@ -1193,7 +1163,7 @@ export function App() {
             )
           ) : null}
 
-          {!rail && meta.compat.multiMain ? (
+          {!rail ? (
             <div className="mb-2 flex items-center justify-between px-2">
               <span className="text-[12px] font-medium tracking-[0.18em] text-zinc-500">
                 其他 BOT · {otherBots.length}
@@ -1212,7 +1182,7 @@ export function App() {
               </button>
             </div>
           ) : null}
-          {creatingBot && !rail && meta.compat.multiMain ? (
+          {creatingBot && !rail ? (
             <form
               className="mb-2 flex gap-1.5"
               onSubmit={(event) => {
@@ -1353,55 +1323,27 @@ export function App() {
 
         <div className="mt-auto border-t border-black/[0.07] px-3 py-3">
           {rail ? (
-            <>
-              <button
-                type="button"
-                onClick={() => openTeam()}
-                className="mx-auto mb-1.5 flex h-9 w-9 items-center justify-center rounded-xl bg-black/[0.03] text-zinc-600 transition hover:bg-black/[0.05] hover:text-zinc-800"
-                aria-label="子 Bot 团队"
-                title={"子 Bot 团队 · " + specialists.length}
-              >
-                <ListChecksIcon size={15} />
-              </button>
-              <button
-                type="button"
-                onClick={openSettings}
-                className="mx-auto flex h-9 w-9 items-center justify-center rounded-xl bg-black/[0.03] text-zinc-600 transition hover:bg-black/[0.05] hover:text-zinc-800"
-                aria-label="全局设置"
-                title="全局设置"
-              >
-                <SettingsIcon size={15} />
-              </button>
-            </>
+            <button
+              type="button"
+              onClick={openSettings}
+              className="mx-auto flex h-9 w-9 items-center justify-center rounded-xl bg-black/[0.03] text-zinc-600 transition hover:bg-black/[0.05] hover:text-zinc-800"
+              aria-label="全局设置"
+              title="全局设置"
+            >
+              <SettingsIcon size={15} />
+            </button>
           ) : (
-            <>
-              <button
-                type="button"
-                onClick={() => openTeam()}
-                className="mb-1 flex w-full items-center gap-2.5 rounded-xl px-2 py-2 text-left transition hover:bg-black/[0.045]"
-              >
-                <span className="flex h-7 w-7 shrink-0 items-center justify-center rounded-lg bg-black/[0.03] text-zinc-500">
-                  <ListChecksIcon size={14} />
-                </span>
-                <span className="min-w-0 flex-1 truncate text-[13px] text-zinc-700">
-                  子 Bot 团队
-                </span>
-                <span className="rounded-full bg-black/[0.06] px-1.5 py-px text-[10px] text-zinc-600">
-                  {specialists.length}
-                </span>
-              </button>
-              <button
-                type="button"
-                onClick={openSettings}
-                className="flex w-full items-center gap-2.5 rounded-xl px-2 py-2 text-left transition hover:bg-black/[0.045]"
-              >
-                <span className="flex h-7 w-7 shrink-0 items-center justify-center rounded-lg bg-black/[0.03] text-zinc-500">
-                  <SettingsIcon size={14} />
-                </span>
-                <span className="min-w-0 flex-1 truncate text-[13px] text-zinc-700">全局设置</span>
-                <span className="text-[11px] text-zinc-500">›</span>
-              </button>
-            </>
+            <button
+              type="button"
+              onClick={openSettings}
+              className="flex w-full items-center gap-2.5 rounded-xl px-2 py-2 text-left transition hover:bg-black/[0.045]"
+            >
+              <span className="flex h-7 w-7 shrink-0 items-center justify-center rounded-lg bg-black/[0.03] text-zinc-500">
+                <SettingsIcon size={14} />
+              </span>
+              <span className="min-w-0 flex-1 truncate text-[13px] text-zinc-700">全局设置</span>
+              <span className="text-[11px] text-zinc-500">›</span>
+            </button>
           )}
         </div>
       </aside>
@@ -1535,7 +1477,6 @@ export function App() {
                       : undefined
                   }
                   onOpenDelegation={openPanel}
-                  onOpenTask={(taskId) => openTeam(taskId)}
                 />
               ))}
               {active ? (
@@ -1556,7 +1497,6 @@ export function App() {
                       : undefined
                   }
                   onOpenDelegation={openPanel}
-                  onOpenTask={(taskId) => openTeam(taskId)}
                   active
                   onStop={() => void stop()}
                 />
@@ -1616,17 +1556,6 @@ export function App() {
           initialTab={botSettingsTab}
           onClose={() => setBotSettingsId(null)}
           onSaved={() => void refreshAfterSettings()}
-        />
-      ) : null}
-      {teamOpen ? (
-        <TeamView
-          specialists={specialists}
-          initialTaskId={teamTaskId}
-          onClose={() => {
-            setTeamOpen(false);
-            setTeamTaskId(null);
-          }}
-          onRefresh={() => void refreshSpecialists()}
         />
       ) : null}
     </div>
@@ -3355,7 +3284,6 @@ function TurnBlock({
   active = false,
   onStop,
   onOpenDelegation,
-  onOpenTask,
 }: {
   turn: TurnView;
   botId: string;
@@ -3365,7 +3293,6 @@ function TurnBlock({
   active?: boolean;
   onStop?: () => void;
   onOpenDelegation?: (botId: string) => void;
-  onOpenTask?: (taskId: string) => void;
 }) {
   const assistant = turn.assistant;
   const failed = turn.status === "failed" || turn.status === "aborted" || turn.status === "interrupted";
@@ -3511,20 +3438,6 @@ function TurnBlock({
             </div>
           ) : null}
 
-          {turn.legacy ? (
-            <div className="mt-2 rounded-xl border border-black/[0.07] bg-black/[0.03] px-3 py-2 text-[12px] leading-5 text-zinc-500">
-              历史记录只读：{turn.legacy}
-            </div>
-          ) : null}
-
-          {turn.taskIds && turn.taskIds.length > 0 ? (
-            <div className="mt-2.5 flex flex-col gap-2">
-              {turn.taskIds.map((taskId) => (
-                <TaskCard key={taskId} taskId={taskId} onOpen={onOpenTask} />
-              ))}
-            </div>
-          ) : null}
-
           <div className="mt-2.5 flex flex-wrap items-center gap-x-2 gap-y-1 text-[11px] text-zinc-500">
             {turn.status !== "running" && turn.status !== "done" ? (
               <span className={failed ? "text-rose-600" : "text-zinc-500"}>
@@ -3547,823 +3460,6 @@ function TurnBlock({
     </article>
   );
 }
-
-/** 主对话里的任务卡：只显示任务摘要，点开进入只读任务详情 */
-function TaskCard({ taskId, onOpen }: { taskId: string; onOpen?: (taskId: string) => void }) {
-  const [task, setTask] = useState<TaskView | null>(null);
-  useEffect(() => {
-    let cancelled = false;
-    api
-      .task(taskId)
-      .then((next) => {
-        if (!cancelled) setTask(next);
-      })
-      .catch(() => undefined);
-    return () => {
-      cancelled = true;
-    };
-  }, [taskId]);
-  return (
-    <button
-      type="button"
-      onClick={() => onOpen?.(taskId)}
-      className="flex w-full items-center gap-3 rounded-2xl border border-black/[0.08] bg-white px-3.5 py-2.5 text-left transition hover:border-black/[0.16] hover:bg-black/[0.02]"
-    >
-      <span className="flex h-8 w-8 shrink-0 items-center justify-center rounded-xl bg-black/[0.04] text-zinc-600">
-        <ListChecksIcon size={15} />
-      </span>
-      <span className="min-w-0 flex-1">
-        <span className="block truncate text-[13px] font-medium text-zinc-900">
-          {task?.goal ?? "任务 " + taskId}
-        </span>
-        <span className="mt-0.5 flex items-center gap-1.5 text-[11px] text-zinc-500">
-          <span>{task ? task.domain : "任务"}</span>
-          {task ? <span>· {task.assigneeId}</span> : null}
-          {task ? (
-            <span className={"rounded-full px-1.5 py-px " + taskStatusClass(task.status)}>
-              {taskStatusLabel(task.status)}
-            </span>
-          ) : null}
-        </span>
-      </span>
-      <span className="shrink-0 text-[11px] text-zinc-400">查看 →</span>
-    </button>
-  );
-}
-
-/** 子 Bot 团队：只读列表 + 任务详情，没有任何发消息入口 */
-function TeamView({
-  specialists,
-  initialTaskId,
-  onClose,
-  onRefresh,
-}: {
-  specialists: SpecialistView[];
-  initialTaskId: string | null;
-  onClose: () => void;
-  onRefresh: () => void;
-}) {
-  const [selectedId, setSelectedId] = useState<string | null>(null);
-  const [detail, setDetail] = useState<SpecialistDetailView | null>(null);
-  const [task, setTask] = useState<TaskView | null>(null);
-  const [error, setError] = useState<string | null>(null);
-  const [loading, setLoading] = useState(false);
-  const [creating, setCreating] = useState(false);
-
-  const activeId = selectedId ?? specialists[0]?.id ?? null;
-
-  async function openTask(taskId: string): Promise<void> {
-    try {
-      const next = await api.task(taskId);
-      setTask(next);
-      setSelectedId(next.assigneeId);
-    } catch (caught) {
-      setError(caught instanceof Error ? caught.message : String(caught));
-    }
-  }
-
-  useEffect(() => {
-    if (initialTaskId) void openTask(initialTaskId);
-    // 只在打开弹层或外部任务变化时处理
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [initialTaskId]);
-
-  useEffect(() => {
-    if (!activeId) {
-      setDetail(null);
-      return;
-    }
-    let cancelled = false;
-    setLoading(true);
-    setError(null);
-    api
-      .specialist(activeId)
-      .then((next) => {
-        if (!cancelled) setDetail(next);
-      })
-      .catch((caught) => {
-        if (!cancelled) setError(caught instanceof Error ? caught.message : String(caught));
-      })
-      .finally(() => {
-        if (!cancelled) setLoading(false);
-      });
-    return () => {
-      cancelled = true;
-    };
-  }, [activeId]);
-
-  return (
-    <div className="fixed inset-0 z-50 flex flex-col bg-[#fcfcfc]" data-testid="team-view">
-      <header className="flex h-14 shrink-0 items-center gap-3 border-b border-black/[0.07] px-4 sm:px-6">
-        <button
-          type="button"
-          onClick={onClose}
-          className="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg text-zinc-500 transition hover:bg-black/[0.05] hover:text-zinc-800"
-          aria-label="关闭团队"
-        >
-          <XIcon size={16} />
-        </button>
-        <div className="min-w-0 flex-1">
-          <div className="flex items-center gap-2">
-            <h2 className="truncate text-[16px] font-semibold tracking-tight">子 Bot 团队</h2>
-            <span className="rounded-full bg-black/[0.06] px-2 py-px text-[11px] text-zinc-600">
-              {specialists.length}
-            </span>
-            <span className="rounded-full border border-black/[0.08] px-2 py-px text-[11px] text-zinc-500">
-              只读
-            </span>
-          </div>
-          <p className="truncate text-[12px] text-zinc-500">
-            子 Bot 只向主助手回报，不直接与你对话
-          </p>
-        </div>
-        <button
-          type="button"
-          onClick={() => setCreating(true)}
-          className="flex h-8 items-center gap-1.5 rounded-lg border border-black/[0.1] bg-white px-2.5 text-[12px] text-zinc-700 transition hover:border-black/[0.2] hover:text-zinc-900"
-        >
-          <PlusIcon size={12} />
-          <span className="hidden sm:inline">新建子 Bot</span>
-        </button>
-      </header>
-
-      {error ? (
-        <div className="border-b border-rose-500/20 bg-rose-500/10 px-4 py-2 text-[12px] text-rose-700 sm:px-6">
-          {error}
-        </div>
-      ) : null}
-
-      <div className="flex min-h-0 flex-1 flex-col md:flex-row">
-        <aside className="thin-scroll shrink-0 overflow-y-auto border-b border-black/[0.07] p-3 md:w-72 md:border-b-0 md:border-r">
-          {specialists.length === 0 ? (
-            <p className="px-2 py-6 text-[13px] leading-6 text-zinc-500">
-              还没有子 Bot。主助手会按任务把活派给子 Bot；跨领域协助也由主助手安排。
-            </p>
-          ) : null}
-          <div className="flex flex-col gap-1">
-            {specialists.map((item) => (
-              <button
-                key={item.id}
-                type="button"
-                onClick={() => {
-                  setTask(null);
-                  setSelectedId(item.id);
-                }}
-                className={
-                  "rounded-xl px-2.5 py-2 text-left transition " +
-                  (item.id === activeId && !task
-                    ? "bg-black/[0.06]"
-                    : "hover:bg-black/[0.04]")
-                }
-              >
-                <div className="flex items-center gap-2.5">
-                  <div className="relative shrink-0">
-                    <BotAvatar name={item.name} size={32} working={item.runtime === "running"} />
-                    <span
-                      className={
-                        "absolute -bottom-0.5 -right-0.5 h-2 w-2 rounded-full ring-2 ring-[#fcfcfc] " +
-                        runtimeDot(item.runtime)
-                      }
-                    />
-                  </div>
-                  <div className="min-w-0 flex-1">
-                    <div className="flex items-center gap-1.5">
-                      <span className="truncate text-[13px] font-medium text-zinc-900">
-                        {item.name}
-                      </span>
-                      <span className="rounded-full bg-black/[0.05] px-1.5 py-px text-[10px] text-zinc-500">
-                        {item.domain}
-                      </span>
-                    </div>
-                    <div className="truncate text-[11px] text-zinc-500">
-                      {statusLabel(item.runtime)} · 开放 {item.openTasks} · 共 {item.totalTasks}
-                    </div>
-                  </div>
-                </div>
-              </button>
-            ))}
-          </div>
-        </aside>
-
-        <section className="thin-scroll min-h-0 flex-1 overflow-y-auto p-4 sm:p-6">
-          {task ? (
-            <TaskDetailView
-              task={task}
-              onBack={() => setTask(null)}
-            />
-          ) : detail ? (
-            <SpecialistPane
-              detail={detail}
-              loading={loading}
-              onOpenTask={(taskId) => void openTask(taskId)}
-            />
-          ) : (
-            <div className="flex h-full items-center justify-center text-[13px] text-zinc-500">
-              {loading ? "正在读取…" : "选择一名子 Bot 查看档案"}
-            </div>
-          )}
-        </section>
-      </div>
-
-      {creating ? (
-        <SpecialistCreateDialog
-          onClose={() => setCreating(false)}
-          onCreated={(created) => {
-            setCreating(false);
-            setTask(null);
-            setSelectedId(created.id);
-            setDetail(created);
-            onRefresh();
-          }}
-        />
-      ) : null}
-    </div>
-  );
-}
-
-function SpecialistPane({
-  detail,
-  loading,
-  onOpenTask,
-}: {
-  detail: SpecialistDetailView;
-  loading: boolean;
-  onOpenTask: (taskId: string) => void;
-}) {
-  return (
-    <div className="mx-auto w-full max-w-3xl space-y-5">
-      <div className="flex items-start gap-3">
-        <BotAvatar name={detail.name} size={44} working={detail.runtime === "running"} />
-        <div className="min-w-0 flex-1">
-          <div className="flex flex-wrap items-center gap-2">
-            <h3 className="text-[18px] font-semibold tracking-tight">{detail.name}</h3>
-            <span className="rounded-full bg-black/[0.05] px-2 py-0.5 text-[11px] text-zinc-600">
-              {detail.domain}
-            </span>
-            <span className="rounded-full border border-black/[0.08] px-2 py-0.5 text-[11px] text-zinc-500">
-              {detail.status === "active" ? statusLabel(detail.runtime) : detail.status}
-            </span>
-          </div>
-          <p className="mt-1 text-[13px] text-zinc-500">
-            {detail.purpose ?? "子 Bot 档案"} · 不直接联系用户 · 不联络其他子 Bot
-          </p>
-        </div>
-      </div>
-
-      <InfoSection title="能力">
-        {detail.capabilities.length === 0 ? (
-          <p className="text-[13px] text-zinc-500">未声明能力</p>
-        ) : (
-          <div className="flex flex-wrap gap-1.5">
-            {detail.capabilities.map((capability) => (
-              <span
-                key={capability}
-                className="rounded-full bg-black/[0.04] px-2.5 py-1 text-[12px] text-zinc-700"
-              >
-                {capability}
-              </span>
-            ))}
-          </div>
-        )}
-      </InfoSection>
-
-      <InfoSection title="工具授权">
-        {detail.tools.length === 0 ? (
-          <p className="text-[13px] text-zinc-500">未声明额外工具授权</p>
-        ) : (
-          <div className="flex flex-col gap-1.5">
-            {detail.tools.map((tool) => (
-              <div key={tool.name} className="flex items-center gap-2 text-[12px]">
-                <code className="rounded bg-black/[0.04] px-1.5 py-0.5 font-mono text-zinc-700">
-                  {tool.name}
-                </code>
-                <span className="text-zinc-500">{tool.sideEffects}</span>
-                {tool.purpose ? <span className="truncate text-zinc-500">{tool.purpose}</span> : null}
-              </div>
-            ))}
-          </div>
-        )}
-      </InfoSection>
-
-      <InfoSection title="记忆范围">
-        <div className="space-y-2 text-[12px]">
-          <KeyList label="可读" keys={detail.memoryScope.readKeys} />
-          <KeyList label="可写" keys={detail.memoryScope.writeKeys} />
-          <p className="text-zinc-500">
-            私有笔记：{detail.memoryScope.privateNotes ? "允许" : "关闭"} · 共享事实写入：
-            {detail.mayWriteSharedFacts ? "需审核建议" : "禁止直接写"}
-          </p>
-        </div>
-      </InfoSection>
-
-      <InfoSection title={"任务 · " + detail.tasks.length}>
-        {detail.tasks.length === 0 ? (
-          <p className="text-[13px] text-zinc-500">还没有任务</p>
-        ) : (
-          <div className="flex flex-col gap-1.5">
-            {detail.tasks.map((item) => (
-              <button
-                key={item.taskId}
-                type="button"
-                onClick={() => onOpenTask(item.taskId)}
-                className="flex items-center gap-3 rounded-xl border border-black/[0.07] px-3 py-2 text-left transition hover:border-black/[0.15] hover:bg-black/[0.02]"
-              >
-                <span className="min-w-0 flex-1">
-                  <span className="block truncate text-[13px] text-zinc-800">{item.goal}</span>
-                  <span className="block text-[11px] text-zinc-500">
-                    {item.taskId} · {formatClock(new Date(item.updatedAt).getTime())}
-                  </span>
-                </span>
-                <span
-                  className={
-                    "shrink-0 rounded-full px-2 py-0.5 text-[11px] " + taskStatusClass(item.status)
-                  }
-                >
-                  {taskStatusLabel(item.status)}
-                </span>
-              </button>
-            ))}
-          </div>
-        )}
-      </InfoSection>
-
-      {loading ? <p className="text-[12px] text-zinc-400">正在读取…</p> : null}
-    </div>
-  );
-}
-
-function InfoSection({ title, children }: { title: string; children: React.ReactNode }) {
-  return (
-    <section className="rounded-2xl border border-black/[0.07] bg-white px-4 py-3.5">
-      <h4 className="mb-2.5 text-[11px] font-medium uppercase tracking-[0.14em] text-zinc-500">
-        {title}
-      </h4>
-      {children}
-    </section>
-  );
-}
-
-function KeyList({ label, keys }: { label: string; keys: string[] }) {
-  return (
-    <div className="flex gap-2">
-      <span className="w-8 shrink-0 text-zinc-500">{label}</span>
-      {keys.length === 0 ? (
-        <span className="text-zinc-400">无</span>
-      ) : (
-        <span className="flex flex-wrap gap-1">
-          {keys.map((key) => (
-            <code key={key} className="rounded bg-black/[0.04] px-1.5 py-0.5 font-mono">
-              {key}
-            </code>
-          ))}
-        </span>
-      )}
-    </div>
-  );
-}
-
-function TaskDetailView({ task, onBack }: { task: TaskView; onBack: () => void }) {
-  return (
-    <div className="mx-auto w-full max-w-3xl space-y-5">
-      <button
-        type="button"
-        onClick={onBack}
-        className="text-[12px] text-zinc-500 transition hover:text-zinc-800"
-      >
-        ← 返回子 Bot
-      </button>
-
-      <div>
-        <div className="flex flex-wrap items-center gap-2">
-          <h3 className="text-[18px] font-semibold leading-7 tracking-tight">{task.goal}</h3>
-          <span className={"rounded-full px-2 py-0.5 text-[11px] " + taskStatusClass(task.status)}>
-            {taskStatusLabel(task.status)}
-          </span>
-        </div>
-        <p className="mt-1 font-mono text-[11px] text-zinc-500">
-          {task.taskId} · {task.domain} · {task.assigneeId}
-        </p>
-        {task.legacy ? (
-          <p className="mt-1 inline-flex rounded-full bg-black/[0.05] px-2 py-0.5 text-[11px] text-zinc-500">
-            历史迁移记录 · 只读
-          </p>
-        ) : null}
-      </div>
-
-      {task.result ? (
-        <>
-          <InfoSection title="结果">
-            <p className="whitespace-pre-wrap text-[14px] leading-7 text-zinc-900">
-              {task.result.summary}
-            </p>
-            {task.result.nextSuggested ? (
-              <p className="mt-2 text-[12px] text-zinc-500">下一步：{task.result.nextSuggested}</p>
-            ) : null}
-          </InfoSection>
-
-          {task.result.caveats.length > 0 ? (
-            <InfoSection title="保留意见">
-              <ul className="list-disc space-y-1.5 pl-5 text-[13px] leading-6 text-amber-800">
-                {task.result.caveats.map((caveat, index) => (
-                  <li key={index}>{caveat}</li>
-                ))}
-              </ul>
-            </InfoSection>
-          ) : null}
-
-          {task.result.userDecisionsNeeded && task.result.userDecisionsNeeded.length > 0 ? (
-            <InfoSection title="需要你决定">
-              <ul className="list-disc space-y-1.5 pl-5 text-[13px] leading-6 text-sky-800">
-                {task.result.userDecisionsNeeded.map((item, index) => (
-                  <li key={index}>{item}</li>
-                ))}
-              </ul>
-            </InfoSection>
-          ) : null}
-
-          {task.result.deliverables.length > 0 ? (
-            <InfoSection title="交付物">
-              <div className="flex flex-col gap-1.5">
-                {task.result.deliverables.map((item, index) => (
-                  <div key={index} className="rounded-xl bg-black/[0.03] px-3 py-2">
-                    <div className="flex items-center gap-2 text-[12px] text-zinc-600">
-                      <span className="rounded bg-white px-1.5 py-0.5 text-[10px] text-zinc-500">
-                        {item.kind}
-                      </span>
-                      <span className="font-medium text-zinc-800">{item.label}</span>
-                    </div>
-                    {item.content ? (
-                      <p className="mt-1 whitespace-pre-wrap text-[12px] leading-5 text-zinc-600">
-                        {item.content}
-                      </p>
-                    ) : null}
-                    {item.ref ? (
-                      <p className="mt-1 break-all font-mono text-[11px] text-zinc-500">{item.ref}</p>
-                    ) : null}
-                  </div>
-                ))}
-              </div>
-            </InfoSection>
-          ) : null}
-        </>
-      ) : (
-        <InfoSection title="结果">
-          <p className="text-[13px] text-zinc-500">尚未回报结果</p>
-        </InfoSection>
-      )}
-
-      <InfoSection title="任务简报">
-        <div className="space-y-3 text-[13px] leading-6 text-zinc-700">
-          <div>
-            <p className="mb-1 text-[11px] uppercase tracking-[0.14em] text-zinc-500">验收标准</p>
-            <ul className="list-disc space-y-1 pl-5">
-              {task.brief.acceptance.map((item, index) => (
-                <li key={index}>{item}</li>
-              ))}
-            </ul>
-          </div>
-          {task.brief.constraints.length > 0 ? (
-            <div>
-              <p className="mb-1 text-[11px] uppercase tracking-[0.14em] text-zinc-500">约束</p>
-              <ul className="list-disc space-y-1 pl-5">
-                {task.brief.constraints.map((item, index) => (
-                  <li key={index}>{item}</li>
-                ))}
-              </ul>
-            </div>
-          ) : null}
-          {task.brief.doNot.length > 0 ? (
-            <div>
-              <p className="mb-1 text-[11px] uppercase tracking-[0.14em] text-zinc-500">
-                不要做
-              </p>
-              <ul className="list-disc space-y-1 pl-5">
-                {task.brief.doNot.map((item, index) => (
-                  <li key={index}>{item}</li>
-                ))}
-              </ul>
-            </div>
-          ) : null}
-          {task.brief.materials.length > 0 ? (
-            <div>
-              <p className="mb-1 text-[11px] uppercase tracking-[0.14em] text-zinc-500">材料</p>
-              <div className="flex flex-col gap-1.5">
-                {task.brief.materials.map((item, index) => (
-                  <div key={index} className="rounded-xl bg-black/[0.03] px-3 py-2">
-                    <div className="flex items-center gap-2 text-[12px] text-zinc-600">
-                      <span className="rounded bg-white px-1.5 py-0.5 text-[10px] text-zinc-500">
-                        {item.kind}
-                      </span>
-                      <span className="font-medium text-zinc-800">{item.label}</span>
-                    </div>
-                    {item.content ? (
-                      <p className="mt-1 max-h-40 overflow-y-auto whitespace-pre-wrap text-[12px] leading-5 text-zinc-600">
-                        {item.content}
-                      </p>
-                    ) : null}
-                    {item.ref ? (
-                      <p className="mt-1 break-all font-mono text-[11px] text-zinc-500">{item.ref}</p>
-                    ) : null}
-                  </div>
-                ))}
-              </div>
-            </div>
-          ) : null}
-          <div className="flex flex-wrap gap-x-4 gap-y-1 text-[11px] text-zinc-500">
-            <span>可读记忆：{task.brief.memoryScope.readKeys.join("、") || "无"}</span>
-            <span>可写记忆：{task.brief.memoryScope.writeKeys.join("、") || "无"}</span>
-          </div>
-        </div>
-      </InfoSection>
-
-      <InfoSection title={"尝试 · " + task.attempts.length}>
-        {task.attempts.length === 0 ? (
-          <p className="text-[13px] text-zinc-500">还没有执行记录</p>
-        ) : (
-          <div className="flex flex-col gap-1.5">
-            {task.attempts.map((attempt, index) => (
-              <div
-                key={attempt.turnId}
-                className="flex items-center gap-2 rounded-xl bg-black/[0.03] px-3 py-2 text-[12px]"
-              >
-                <span className="text-zinc-500">#{index + 1}</span>
-                <span
-                  className={
-                    "rounded-full px-2 py-0.5 text-[11px] " +
-                    (attempt.status === "done"
-                      ? "bg-emerald-500/10 text-emerald-700"
-                      : attempt.status === "running"
-                        ? "bg-amber-500/10 text-amber-700"
-                        : "bg-rose-500/10 text-rose-700")
-                  }
-                >
-                  {attempt.status}
-                </span>
-                <span className="text-zinc-500">
-                  {new Date(attempt.startedAt).toLocaleString()}
-                </span>
-                {attempt.errorCode ? (
-                  <span className="font-mono text-[11px] text-rose-600">{attempt.errorCode}</span>
-                ) : null}
-              </div>
-            ))}
-          </div>
-        )}
-      </InfoSection>
-    </div>
-  );
-}
-
-function SpecialistCreateDialog({
-  onClose,
-  onCreated,
-}: {
-  onClose: () => void;
-  onCreated: (created: SpecialistDetailView) => void;
-}) {
-  const [name, setName] = useState("");
-  const [domain, setDomain] = useState("");
-  const [purpose, setPurpose] = useState("");
-  const [capabilities, setCapabilities] = useState("");
-  const [readKeys, setReadKeys] = useState("");
-  const [writeKeys, setWriteKeys] = useState("");
-  const [mayWriteSharedFacts, setMayWriteSharedFacts] = useState(false);
-  const [preview, setPreview] = useState<SpecialistCreatePreview | null>(null);
-  const [confirmed, setConfirmed] = useState(false);
-  const [busy, setBusy] = useState(false);
-  const [error, setError] = useState<string | null>(null);
-
-  function splitList(value: string): string[] {
-    return value
-      .split(/[,，\n]/)
-      .map((item) => item.trim())
-      .filter(Boolean);
-  }
-
-  async function propose(): Promise<void> {
-    if (busy) return;
-    setBusy(true);
-    setError(null);
-    try {
-      const next = await api.previewSpecialist({
-        name,
-        domain,
-        purpose: purpose.trim() || undefined,
-        capabilities: splitList(capabilities),
-        memoryScope: {
-          readKeys: splitList(readKeys),
-          writeKeys: splitList(writeKeys),
-          privateNotes: true,
-        },
-        mayWriteSharedFacts,
-      });
-      setPreview(next);
-      setConfirmed(false);
-    } catch (caught) {
-      setError(caught instanceof Error ? caught.message : String(caught));
-    } finally {
-      setBusy(false);
-    }
-  }
-
-  async function create(): Promise<void> {
-    if (busy || !preview || !confirmed) return;
-    setBusy(true);
-    setError(null);
-    try {
-      onCreated(await api.createSpecialist(preview.token));
-    } catch (caught) {
-      setError(caught instanceof Error ? caught.message : String(caught));
-    } finally {
-      setBusy(false);
-    }
-  }
-
-  return (
-    <div className="fixed inset-0 z-[60] flex items-center justify-center bg-black/25 p-4 backdrop-blur-sm">
-      <div className="flex max-h-[90vh] w-full max-w-xl flex-col overflow-hidden rounded-2xl bg-white shadow-2xl">
-        <div className="flex shrink-0 items-center gap-3 border-b border-black/[0.07] px-5 py-3.5">
-          <div className="min-w-0 flex-1">
-            <h3 className="text-[15px] font-semibold">新建子 Bot</h3>
-            <p className="text-[12px] text-zinc-500">只有名字必填；领域、能力与记忆范围都是可选档案</p>
-          </div>
-          <button
-            type="button"
-            onClick={onClose}
-            className="flex h-8 w-8 items-center justify-center rounded-lg text-zinc-500 hover:bg-black/[0.05]"
-            aria-label="关闭"
-          >
-            <XIcon size={14} />
-          </button>
-        </div>
-
-        <div className="thin-scroll min-h-0 flex-1 overflow-y-auto p-5">
-          {error ? (
-            <div className="mb-4 rounded-xl border border-rose-500/25 bg-rose-500/10 px-3 py-2 text-[12px] text-rose-700">
-              {error}
-            </div>
-          ) : null}
-
-          {preview ? (
-            <div className="space-y-4">
-              <div className="rounded-2xl border border-black/[0.08] bg-black/[0.02] p-4">
-                <div className="flex items-center gap-2">
-                  <span className="text-[15px] font-semibold">{preview.specialist.name}</span>
-                  <span className="rounded-full bg-white px-2 py-0.5 text-[11px] text-zinc-600">
-                    {preview.specialist.domain}
-                  </span>
-                </div>
-                <p className="mt-1 text-[12px] text-zinc-600">
-                  能力：{preview.specialist.capabilities.join("、")}
-                </p>
-                <p className="mt-1 text-[12px] text-zinc-600">
-                  可读记忆：{preview.specialist.memoryScope.readKeys.join("、")}
-                </p>
-                <p className="mt-1 text-[12px] text-zinc-600">
-                  可写记忆：{preview.specialist.memoryScope.writeKeys.join("、") || "无"}
-                </p>
-                <p className="mt-1 text-[12px] text-zinc-600">
-                  工具授权：{preview.specialist.tools.map((tool) => tool.name).join("、") || "无"}
-                </p>
-              </div>
-              <div className="rounded-xl border border-amber-500/25 bg-amber-500/[0.08] px-3 py-2.5">
-                <ul className="list-disc space-y-1 pl-4 text-[12px] leading-5 text-amber-800">
-                  {preview.warnings.map((warning) => (
-                    <li key={warning}>{warning}</li>
-                  ))}
-                </ul>
-              </div>
-              {preview.related.length > 0 ? (
-                <div className="rounded-xl border border-black/[0.08] px-3 py-2.5 text-[12px] text-zinc-600">
-                  档案相近的现有子 Bot：
-                  {preview.related.map((item) => item.name + "（" + item.domain + "）").join("、")}
-                </div>
-              ) : null}
-              <label className="flex items-start gap-2 text-[12px] leading-5 text-zinc-700">
-                <input
-                  type="checkbox"
-                  checked={confirmed}
-                  onChange={(event) => setConfirmed(event.target.checked)}
-                  className="mt-0.5 h-3.5 w-3.5"
-                />
-                <span>
-                  我确认这个子 Bot 确实需要，且不会用于一次性琐事。
-                </span>
-              </label>
-            </div>
-          ) : (
-            <div className="space-y-3">
-              <Field label="名字">
-                <input
-                  value={name}
-                  onChange={(event) => setName(event.target.value)}
-                  maxLength={40}
-                  placeholder="例如：健康助手"
-                  className={fieldClass}
-                />
-              </Field>
-              <Field label="领域 domain（可选）">
-                <input
-                  value={domain}
-                  onChange={(event) => setDomain(event.target.value)}
-                  placeholder="小写英文，例如 health"
-                  className={fieldClass}
-                />
-              </Field>
-              <Field label="目标">
-                <input
-                  value={purpose}
-                  onChange={(event) => setPurpose(event.target.value)}
-                  placeholder="一句话说明这个领域负责什么"
-                  className={fieldClass}
-                />
-              </Field>
-              <Field label="能力（逗号分隔，可选）">
-                <input
-                  value={capabilities}
-                  onChange={(event) => setCapabilities(event.target.value)}
-                  placeholder="预约挂号, 体检安排"
-                  className={fieldClass}
-                />
-              </Field>
-              <Field label="可读记忆键（逗号分隔，可选）">
-                <input
-                  value={readKeys}
-                  onChange={(event) => setReadKeys(event.target.value)}
-                  placeholder="user.health"
-                  className={fieldClass}
-                />
-              </Field>
-              <Field label="可写记忆键（必须是可读键的子集）">
-                <input
-                  value={writeKeys}
-                  onChange={(event) => setWriteKeys(event.target.value)}
-                  placeholder="user.health"
-                  className={fieldClass}
-                />
-              </Field>
-              <label className="flex items-center gap-2 text-[12px] text-zinc-700">
-                <input
-                  type="checkbox"
-                  checked={mayWriteSharedFacts}
-                  onChange={(event) => setMayWriteSharedFacts(event.target.checked)}
-                  className="h-3.5 w-3.5"
-                />
-                允许提交共享事实建议（仍需审核）
-              </label>
-            </div>
-          )}
-        </div>
-
-        <div className="flex shrink-0 items-center justify-end gap-2 border-t border-black/[0.07] px-5 py-3">
-          {preview ? (
-            <>
-              <button
-                type="button"
-                onClick={() => {
-                  setPreview(null);
-                  setConfirmed(false);
-                }}
-                className="rounded-lg px-3 py-1.5 text-[12px] text-zinc-600 hover:bg-black/[0.05]"
-              >
-                返回修改
-              </button>
-              <button
-                type="button"
-                disabled={!confirmed || busy}
-                onClick={() => void create()}
-                className="rounded-lg bg-zinc-900 px-3.5 py-1.5 text-[12px] text-white transition hover:bg-zinc-700 disabled:cursor-not-allowed disabled:opacity-40"
-              >
-                {busy ? "创建中…" : "确认创建"}
-              </button>
-            </>
-          ) : (
-            <button
-              type="button"
-              disabled={busy || !name.trim()}
-              onClick={() => void propose()}
-              className="rounded-lg bg-zinc-900 px-3.5 py-1.5 text-[12px] text-white transition hover:bg-zinc-700 disabled:cursor-not-allowed disabled:opacity-40"
-            >
-              {busy ? "预览中…" : "预览"}
-            </button>
-          )}
-        </div>
-      </div>
-    </div>
-  );
-}
-
-function Field({ label, children }: { label: string; children: React.ReactNode }) {
-  return (
-    <label className="block">
-      <span className="mb-1 block text-[11px] tracking-[0.08em] text-zinc-500">{label}</span>
-      {children}
-    </label>
-  );
-}
-
-const fieldClass =
-  "h-9 w-full rounded-lg border border-black/[0.09] bg-white px-2.5 text-[13px] text-zinc-800 placeholder:text-zinc-400 focus:border-black/[0.2] focus:outline-none";
 
 function CopyButton({ text }: { text: string }) {
   const [copied, setCopied] = useState(false);
@@ -4682,35 +3778,6 @@ function statusPillClass(runtime: string): string {
   if (runtime === "waiting_input") return "border-amber-500/30 bg-amber-400/[0.18] text-amber-700";
   if (runtime === "error") return "border-rose-500/30 bg-rose-400/[0.08] text-rose-600";
   return "border-black/[0.08] bg-black/[0.03] text-zinc-500";
-}
-
-function taskStatusLabel(status: TaskView["status"]): string {
-  switch (status) {
-    case "draft":
-      return "草稿";
-    case "assigned":
-      return "已分派";
-    case "running":
-      return "执行中";
-    case "needs_user":
-      return "等待决定";
-    case "succeeded":
-      return "已完成";
-    case "failed":
-      return "失败";
-    case "cancelled":
-      return "已取消";
-    default:
-      return status;
-  }
-}
-
-function taskStatusClass(status: TaskView["status"]): string {
-  if (status === "succeeded") return "bg-emerald-500/10 text-emerald-700";
-  if (status === "failed" || status === "cancelled") return "bg-rose-500/10 text-rose-700";
-  if (status === "needs_user") return "bg-amber-500/10 text-amber-700";
-  if (status === "running") return "bg-[#ff6b35]/10 text-[#c2410c]";
-  return "bg-black/[0.05] text-zinc-600";
 }
 
 function connectionDot(connection: Connection): string {

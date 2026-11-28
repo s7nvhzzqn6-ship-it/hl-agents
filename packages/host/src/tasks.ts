@@ -43,7 +43,7 @@ const MAX_SCOPE_KEY = 128;
 /** 专助手不可绕过的通信边界；无论调用方传什么都会补齐 */
 const DEFAULT_DO_NOT = [
   "不要直接联系用户；结果只回报主助手",
-  "不要联络其他子 Bot；跨领域需求回报主助手",
+  "不要联络其他专助手；跨领域需求回报主助手",
 ];
 
 export class TaskError extends Error {
@@ -90,23 +90,6 @@ export interface TaskResultInput {
   nextSuggested?: string;
 }
 
-/** 历史影子 Turn → TaskRecord 的只读迁移输入 */
-export interface LegacyTaskInput {
-  taskId: string;
-  assigneeId: string;
-  domain: string;
-  goal: string;
-  acceptance: string[];
-  memoryScope?: Partial<MemoryScope>;
-  status: "succeeded" | "failed";
-  summary: string;
-  caveats?: string[];
-  turnId: string;
-  startedAt: string;
-  endedAt: string;
-  createdAt: string;
-}
-
 export interface TaskRecord {
   schemaVersion: 1;
   brief: TaskBrief;
@@ -124,8 +107,6 @@ export interface TaskRecord {
   /** 执行中收到的补充材料；下一次 attempt 或结果回报时消费 */
   pendingFollowUp?: { at: string; note?: string };
   result?: TaskResult;
-  /** 由历史影子 Turn 迁移；只读，不参与新的派发 */
-  legacy?: { turnId: string; migratedAt: string };
 }
 
 const ALLOWED_TRANSITIONS: Record<TaskStatus, TaskStatus[]> = {
@@ -412,7 +393,6 @@ export function taskView(record: TaskRecord): TaskView {
     attempts: record.attempts,
     ...(record.pendingFollowUp ? { followUpPending: true } : {}),
     ...(record.result ? { result: record.result } : {}),
-    ...(record.legacy ? { legacy: record.legacy } : {}),
   };
 }
 
@@ -485,69 +465,6 @@ export class TaskStore {
             ? [{ at: now, from: "draft", to: "assigned", reason: "created" }]
             : [],
       };
-      await atomicWrite(file, JSON.stringify(record, null, 2));
-      return record;
-    });
-  }
-
-  /**
-   * 历史迁移：把影子 Turn 写成只读任务记录。
-   * taskId 由调用方按 Turn 派生，重复导入会因文件已存在而失败。
-   */
-  async importLegacy(input: LegacyTaskInput): Promise<TaskRecord> {
-    const brief = buildTaskBrief(
-      {
-        taskId: input.taskId,
-        assigneeId: input.assigneeId,
-        domain: input.domain,
-        goal: input.goal,
-        acceptance: input.acceptance,
-        constraints: ["历史迁移记录：只读，原文保留在会话记录中"],
-        memoryScope: input.memoryScope,
-      },
-      new Date(input.createdAt),
-    );
-    const result = buildTaskResult(
-      {
-        taskId: brief.taskId,
-        status: input.status,
-        summary: input.summary,
-        caveats: input.caveats ?? ["由历史影子 Turn 迁移；不是专助手 TaskResult 原样回报"],
-      },
-      new Date(input.endedAt),
-    );
-    const turnId = safeId(input.turnId, "turnId");
-    const migratedAt = new Date().toISOString();
-    const record: TaskRecord = {
-      schemaVersion: 1,
-      brief,
-      status: input.status,
-      createdAt: brief.createdAt,
-      updatedAt: input.endedAt,
-      attempts: [
-        {
-          turnId,
-          startedAt: input.startedAt,
-          endedAt: input.endedAt,
-          status: input.status === "failed" ? "failed" : "done",
-        },
-      ],
-      transitions: [
-        { at: input.startedAt, from: "assigned", to: "running", reason: "legacy import" },
-        { at: input.endedAt, from: "running", to: input.status, reason: "legacy import" },
-      ],
-      result,
-      legacy: { turnId, migratedAt },
-    };
-    return this.enqueue(async () => {
-      const file = this.file(brief.taskId);
-      try {
-        await readFile(file, "utf8");
-        fail("TASK_EXISTS", "task already exists: " + brief.taskId);
-      } catch (error) {
-        if (error instanceof TaskError) throw error;
-        if (!isMissing(error)) throw error;
-      }
       await atomicWrite(file, JSON.stringify(record, null, 2));
       return record;
     });

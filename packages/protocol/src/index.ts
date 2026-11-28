@@ -93,10 +93,6 @@ export interface TurnView {
   internal?: boolean;
   /** 该 Turn 执行的任务 id；仅专助手任务 Turn 有值 */
   taskId?: string;
-  /** 本 Turn 涉及的任务 id；主助手对话据此渲染任务卡 */
-  taskIds?: string[];
-  /** 历史影子 Turn 无法映射为任务时的只读原因 */
-  legacy?: string;
   user: MessageView;
   assistant?: MessageView;
   tools: ToolView[];
@@ -174,13 +170,6 @@ export interface WebMeta {
     publicUrl?: string;
   };
   tools: Array<{ name: string; risk: string; description?: string }>;
-  /** 兼容/高级入口；默认全关 */
-  compat: CompatView;
-}
-
-export interface CompatView {
-  mentions: boolean;
-  multiMain: boolean;
 }
 
 export type ServerEvent =
@@ -381,63 +370,6 @@ export interface SpecialistProfile {
   mayContactSpecialists: false;
 }
 
-/** 专助手只读视图：Web 管理页可看，不可发消息，也不能作为对话入口 */
-export interface SpecialistView {
-  id: string;
-  name: string;
-  alias?: string;
-  purpose?: string;
-  domain: string;
-  capabilities: string[];
-  tools: ToolGrant[];
-  memoryScope: MemoryScope;
-  mayWriteSharedFacts: boolean;
-  mayContactUser: false;
-  mayContactSpecialists: false;
-  status: BotStatus;
-  runtime: BotRuntime;
-  openTasks: number;
-  totalTasks: number;
-  lastActiveAt: string;
-}
-
-export interface SpecialistDetailView extends SpecialistView {
-  tasks: TaskSummaryView[];
-}
-
-/** 新建子 Bot 草稿；只有名字必填，domain/能力/记忆范围都是可选档案 */
-export interface SpecialistDraftInput {
-  name: string;
-  domain?: string;
-  purpose?: string;
-  capabilities?: string[];
-  tools?: ToolGrant[];
-  memoryScope?: {
-    readKeys?: string[];
-    writeKeys?: string[];
-    privateNotes?: boolean;
-  };
-  mayWriteSharedFacts?: boolean;
-}
-
-/** 建档预览：必须先确认 token 才会落盘，避免一句话建一个助手 */
-export interface SpecialistCreatePreview {
-  requiresConfirmation: true;
-  token: string;
-  expiresAt: string;
-  specialist: {
-    name: string;
-    domain: string;
-    purpose?: string;
-    capabilities: string[];
-    tools: ToolGrant[];
-    memoryScope: MemoryScope;
-  };
-  warnings: string[];
-  /** 现有同领域或能力相近的专助手，供主助手判断是否真的需要新建 */
-  related: Array<{ id: string; name: string; domain: string; capabilities: string[] }>;
-}
-
 export interface TaskAttemptView {
   turnId: string;
   startedAt: string;
@@ -463,8 +395,6 @@ export interface TaskView extends TaskSummaryView {
   /** 执行中收到补充材料，尚未被任何 attempt 使用 */
   followUpPending?: boolean;
   result?: TaskResult;
-  /** 由历史影子 Turn 迁移而来，只读审计用途 */
-  legacy?: { turnId: string; migratedAt: string };
 }
 
 /** 长期记忆：按键事实（当前状态，可撤销） */

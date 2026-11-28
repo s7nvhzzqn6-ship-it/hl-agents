@@ -5,7 +5,7 @@ import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import type { Provider } from "@hl/ai";
-import type { AppConfig, CompatConfig } from "@hl/harness";
+import type { AppConfig } from "@hl/harness";
 import { Auth } from "./auth.ts";
 import { BotRegistry } from "./bots.ts";
 import { MemoryStore } from "./memory.ts";
@@ -35,8 +35,6 @@ export interface WebServerOptions {
   publicUrl?: string;
   staticDir?: string;
   logger?: (event: Record<string, unknown>) => void;
-  /** 兼容/高级入口开关；缺省读取 config.compat，全部关闭 */
-  compat?: CompatConfig;
 }
 
 export interface RunningWebServer {
@@ -108,7 +106,6 @@ export async function startWebServer(options: WebServerOptions): Promise<Running
       tasks,
       factProposals,
       vault,
-      compat: options.compat,
       epoch: "epoch-" + Date.now(),
       logger: options.logger,
     });
@@ -427,35 +424,6 @@ async function routeApi(
     return;
   }
 
-  if (url.pathname === "/api/specialists") {
-    if (method === "GET") {
-      sendJson(res, 200, await ctx.manager.specialistViews());
-      return;
-    }
-    if (method === "POST") {
-      const body = await readJson(req);
-      if (typeof body.token === "string" && body.token.trim()) {
-        sendJson(res, 201, await ctx.manager.confirmSpecialist(body.token.trim(), body.confirmed === true));
-        return;
-      }
-      sendJson(
-        res,
-        200,
-        await ctx.manager.previewSpecialist(body, {
-          rationale: typeof body.rationale === "string" ? body.rationale : undefined,
-        }),
-      );
-      return;
-    }
-    throw new HttpError(405, "METHOD_NOT_ALLOWED", "method not allowed");
-  }
-
-  if (segments[1] === "specialists" && segments[2] && segments.length === 3) {
-    if (method !== "GET") throw new HttpError(405, "METHOD_NOT_ALLOWED", "method not allowed");
-    sendJson(res, 200, await ctx.manager.specialistDetail(resolveBotId(segments[2])));
-    return;
-  }
-
   if (url.pathname === "/api/bots") {
     if (method === "GET") {
       sendJson(res, 200, ctx.manager.botSummaries());
@@ -621,13 +589,6 @@ async function routeApi(
         attachments && attachments.length > 0
           ? null
           : await ctx.manager.resolveMention(botId, input);
-      if (mentioned && !ctx.manager.compatView().mentions) {
-        throw new HttpError(
-          403,
-          "COMPAT_DISABLED",
-          "@ 提及转发已关闭；请直接告诉主助手需求，由主助手用 task_assign 分派。需要旧入口时在配置 compat.mentions 中开启。",
-        );
-      }
       const result = mentioned
         ? await ctx.manager.forwardTurn(botId, mentioned.id, input, clientTurnId)
         : await ctx.manager.startTurn(botId, input, clientTurnId, { attachments });

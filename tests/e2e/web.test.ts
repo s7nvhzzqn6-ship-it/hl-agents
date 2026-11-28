@@ -39,8 +39,6 @@ async function start(
     dataDir,
     botsDir: path.join(dataDir, "bots-registry"),
     port: 0,
-    // 本文件覆盖旧的 @ 提及 / 多 main 能力；Phase 5 默认关闭，这里显式开启
-    compat: { mentions: true, multiMain: true },
   });
 }
 
@@ -1454,9 +1452,7 @@ test("web: session state is written at the first budget checkpoint", async () =>
     const record = JSON.parse(
       await readFile(path.join(dataDir, "bots", "main", "conversation.json"), "utf8"),
     ) as { checkpoint?: { covered: number; fired: number[] } };
-    // 系统提示词长度会影响预算消耗，这里只锁定前两个检查点
-    assert.deepEqual(record.checkpoint?.fired.slice(0, 2), [0.2, 0.45]);
-    assert.ok((record.checkpoint?.fired.length ?? 0) >= 2);
+    assert.deepEqual(record.checkpoint?.fired, [0.2, 0.45]);
     assert.equal(record.checkpoint?.covered, 2);
   } finally {
     await server?.close().catch(() => undefined);

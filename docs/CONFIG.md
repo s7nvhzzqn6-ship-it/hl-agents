@@ -23,7 +23,6 @@ max_steps: 16
 - workspace 相对当前工作目录（cwd）；项目配置不会改变 cwd。要固定项目根，用绝对路径或从根启动。
 - 启动校验：workspace 不能是 /、$HOME；workspace 内的 .hl/config.yaml 若含 api_key 则拒绝启动。
 - 工具 deny-list：.hl/config.yaml / .env / ~/.ssh；配置中的 api_key 必须位于 workspace 之外。
-- `compat` 默认全关：`@` 提及、`bot_delegate`、多 main 创建入口都会返回 `COMPAT_DISABLED` 并说明如何开启；历史影子 Turn 迁移不受该开关影响。
 - 完整多供应商配置用 `providers:`；M0 接受单 `provider:` 简写。
 - M0 不做角色可见性，read / write / edit / bash 四个工具全部可用。
 - 不要把带 key 的配置提交到仓库；.gitignore 已忽略 .hl/config.yaml。
@@ -87,10 +86,6 @@ mcp:
       command: npx
       args: ["-y", "@modelcontextprotocol/server-filesystem", "/path"]
       timeout_ms: 30000
-
-compat:                           # 旧入口/高级能力，默认全关
-  mentions: false                 # @ 提及转发 + bot_delegate 自由委派
-  multi_main: false               # 多 main Bot 联邦与 Bot 创建入口
 
 defaults:
   model:
