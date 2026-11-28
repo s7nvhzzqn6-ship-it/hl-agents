@@ -105,12 +105,11 @@ function formatContext(value?: number): string {
   return value >= 1000 ? Math.round(value / 1000) + "K 字" : value + " 字";
 }
 
+// 界面只保留三档：Low / High / Max，对应供应商的 low / medium / high
 const EFFORT_LEVELS: Array<{ value: ReasoningEffortSetting; label: string }> = [
-  { value: "auto", label: "自动" },
-  { value: "off", label: "关" },
-  { value: "low", label: "低" },
-  { value: "medium", label: "中" },
-  { value: "high", label: "高" },
+  { value: "low", label: "Low" },
+  { value: "medium", label: "High" },
+  { value: "high", label: "Max" },
 ];
 
 function seenCompletionOf(botId: string): string | null {
@@ -1139,11 +1138,10 @@ export function App() {
   const otherBots = bots.filter((entry) => entry.id !== "main");
   const botPhase = displayPhaseOf(bot);
   const mainPhase = mainBotEntry ? displayPhaseOf(mainBotEntry) : "idle";
-  const effortIndex = Math.max(
-    0,
-    EFFORT_LEVELS.findIndex((level) => level.value === effort),
-  );
-  const effortLabel = EFFORT_LEVELS[effortIndex]?.label ?? "自动";
+  const savedEffortIndex = EFFORT_LEVELS.findIndex((level) => level.value === effort);
+  // 旧设置 auto / off 不在三档里：auto 按 High 展示，off 按 Low 展示；动滑杆后才落成新值
+  const effortIndex = savedEffortIndex >= 0 ? savedEffortIndex : effort === "off" ? 0 : 1;
+  const effortLabel = EFFORT_LEVELS[effortIndex]?.label ?? "High";
   const search = botSearch.trim().toLowerCase();
   const filteredOtherBots = search
     ? otherBots.filter(
@@ -1493,9 +1491,9 @@ export function App() {
                                   }
                                 />
                                 <div className="mt-1 flex justify-between text-[10px] text-zinc-400">
-                                  <span>自动</span>
-                                  <span>中</span>
-                                  <span>高</span>
+                                  <span>Low</span>
+                                  <span>High</span>
+                                  <span>Max</span>
                                 </div>
                                 {(() => {
                                   const current = modelCatalog[botModel || meta.model];

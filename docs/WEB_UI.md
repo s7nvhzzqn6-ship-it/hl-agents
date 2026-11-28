@@ -234,7 +234,7 @@ apps/
 - **消息恢复**：`AgentRuntime` 已有 `getMessages()`（`packages/agent-core/src/runtime/index.ts:73`），增加只增不改的 `snapshotMessages()` / `restoreMessages(messages)`；恢复时替换非 system 消息，避免 system prompt 重复。
 - **系统提示词**：当前写死 running in a terminal（`packages/harness/src/app/index.ts:28`）；Web 建 runtime 时传入 surface（`cli` / `web`）或改用中性描述。
 - **上下文自动压缩**：超过 `maxContextChars` 约 70% 时，把最早的整轮经 provider 摘要进 `record.summary`（保留最近 35% 原文）；runtime 通过 `setContextSummary()` 把摘要拼进 system prompt。历史不丢——完整回复都在 `log.jsonl`。
-- **输入框与模型面板**：输入框采用「输入区 + 底部工具条」结构，左下角是附件按钮，右下角是当前模型与发送/停止按钮。鼠标悬停（触屏点按）模型名会展开面板：显示供应商、模型 ID、上下文阈值与繁忙状态，并提供思考强度滑杆（自动 / 关 / 低 / 中 / 高，松手即保存）；面板底部可直接切换模型。
+- **输入框与模型面板**：输入框采用「输入区 + 底部工具条」结构，左下角是附件按钮，右下角是当前模型与发送/停止按钮。鼠标悬停（触屏点按）模型名会展开面板：显示供应商、模型 ID、上下文阈值与繁忙状态，并提供思考强度滑杆（Low / High / Max，分别对应 low / medium / high，松手即保存）；面板底部可直接切换模型。
 - **界面字号**：全局设置里可选标准 / 较大 / 特大，选中即保存并同步到其他设备。
 - **保管库**：全局设置侧栏「保管库」进入独立页面，按登录 / 联系人 / 笔记 / 密钥分类管理条目；非敏感字段明文可搜，敏感字段默认打码，点眼睛才经 `POST /api/vault/:id/reveal` 解密并记审计，可复制引用、编辑与删除。Bot 在对话里识别到账号密码时生成「待确认」卡片，由用户确认后才落库；`http_request` 可直接用字段引用注入 header、表单 / JSON 字段或查询参数，密码不会进入上下文。
 - **记忆独立页面**：聊天页头部「记忆」入口打开 Bot 的独立记忆页，分「长期事实 / 情景时间线 / MEMORY.md / 提交历史」四段；可查看生效/已遗忘事实、编辑与遗忘、直接编辑保存 MEMORY.md 的手写部分（自动事实投影块由系统维护）、回看提交 diff；事实与情景都支持搜索。事实修改后立即刷新注入与投影。Bot 配置弹窗只保留「基本 / 工具 / 人格」三个标签。
