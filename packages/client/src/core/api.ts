@@ -9,7 +9,12 @@ import type {
   MemoryFactsView,
   RemoteInfo,
   SettingsView,
+  SpecialistCreatePreview,
+  SpecialistDetailView,
+  SpecialistDraftInput,
+  SpecialistView,
   StartTurnResult,
+  TaskView,
   WebMeta,
 } from "@hl/protocol";
 
@@ -77,6 +82,31 @@ export const api = {
       body: JSON.stringify(input),
     }),
   bot: (botId: string): Promise<BotDetail> => request<BotDetail>(botPath(botId)),
+  specialists: (): Promise<SpecialistView[]> => request<SpecialistView[]>("/api/specialists"),
+  specialist: (botId: string): Promise<SpecialistDetailView> =>
+    request<SpecialistDetailView>("/api/specialists/" + encodeURIComponent(botId)),
+  previewSpecialist: (
+    input: SpecialistDraftInput & { rationale?: string },
+  ): Promise<SpecialistCreatePreview> =>
+    request<SpecialistCreatePreview>("/api/specialists", {
+      method: "POST",
+      body: JSON.stringify(input),
+    }),
+  createSpecialist: (token: string): Promise<SpecialistDetailView> =>
+    request<SpecialistDetailView>("/api/specialists", {
+      method: "POST",
+      body: JSON.stringify({ token, confirmed: true }),
+    }),
+  tasks: (filter: { status?: string; assigneeId?: string; limit?: number } = {}): Promise<TaskView[]> => {
+    const query = new URLSearchParams();
+    if (filter.status) query.set("status", filter.status);
+    if (filter.assigneeId) query.set("assigneeId", filter.assigneeId);
+    if (filter.limit) query.set("limit", String(filter.limit));
+    const suffix = query.toString();
+    return request<TaskView[]>("/api/tasks" + (suffix ? "?" + suffix : ""));
+  },
+  task: (taskId: string): Promise<TaskView> =>
+    request<TaskView>("/api/tasks/" + encodeURIComponent(taskId)),
   conversation: (botId: string, limit = 50, before?: string): Promise<ConversationSnapshot> => {
     const query = "?limit=" + limit + (before ? "&before=" + encodeURIComponent(before) : "");
     return request<ConversationSnapshot>(botPath(botId) + "/conversation" + query);

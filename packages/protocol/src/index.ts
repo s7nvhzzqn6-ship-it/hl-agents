@@ -93,6 +93,8 @@ export interface TurnView {
   internal?: boolean;
   /** 该 Turn 执行的任务 id；仅专助手任务 Turn 有值 */
   taskId?: string;
+  /** 本 Turn 涉及的任务 id；主助手对话据此渲染任务卡 */
+  taskIds?: string[];
   user: MessageView;
   assistant?: MessageView;
   tools: ToolView[];
@@ -368,6 +370,63 @@ export interface SpecialistProfile {
   mayWriteSharedFacts: boolean;
   mayContactUser: false;
   mayContactSpecialists: false;
+}
+
+/** 专助手只读视图：Web 管理页可看，不可发消息，也不能作为对话入口 */
+export interface SpecialistView {
+  id: string;
+  name: string;
+  alias?: string;
+  purpose?: string;
+  domain: string;
+  capabilities: string[];
+  tools: ToolGrant[];
+  memoryScope: MemoryScope;
+  mayWriteSharedFacts: boolean;
+  mayContactUser: false;
+  mayContactSpecialists: false;
+  status: BotStatus;
+  runtime: BotRuntime;
+  openTasks: number;
+  totalTasks: number;
+  lastActiveAt: string;
+}
+
+export interface SpecialistDetailView extends SpecialistView {
+  tasks: TaskSummaryView[];
+}
+
+/** 新建专助手草稿；domain、capabilities、memoryScope 必填 */
+export interface SpecialistDraftInput {
+  name: string;
+  domain: string;
+  purpose?: string;
+  capabilities: string[];
+  tools?: ToolGrant[];
+  memoryScope: {
+    readKeys: string[];
+    writeKeys?: string[];
+    privateNotes?: boolean;
+  };
+  mayWriteSharedFacts?: boolean;
+}
+
+/** 建档预览：必须先确认 token 才会落盘，避免一句话建一个助手 */
+export interface SpecialistCreatePreview {
+  requiresConfirmation: true;
+  token: string;
+  expiresAt: string;
+  specialist: {
+    name: string;
+    domain: string;
+    purpose?: string;
+    capabilities: string[];
+    tools: ToolGrant[];
+    memoryScope: MemoryScope;
+  };
+  warnings: string[];
+  /** 现有同领域或能力相近的专助手，供主助手判断是否真的需要新建 */
+  related: Array<{ id: string; name: string; domain: string; capabilities: string[] }>;
 }
 
 export interface TaskAttemptView {

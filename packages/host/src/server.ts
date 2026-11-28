@@ -424,6 +424,35 @@ async function routeApi(
     return;
   }
 
+  if (url.pathname === "/api/specialists") {
+    if (method === "GET") {
+      sendJson(res, 200, await ctx.manager.specialistViews());
+      return;
+    }
+    if (method === "POST") {
+      const body = await readJson(req);
+      if (typeof body.token === "string" && body.token.trim()) {
+        sendJson(res, 201, await ctx.manager.confirmSpecialist(body.token.trim(), body.confirmed === true));
+        return;
+      }
+      sendJson(
+        res,
+        200,
+        await ctx.manager.previewSpecialist(body, {
+          rationale: typeof body.rationale === "string" ? body.rationale : undefined,
+        }),
+      );
+      return;
+    }
+    throw new HttpError(405, "METHOD_NOT_ALLOWED", "method not allowed");
+  }
+
+  if (segments[1] === "specialists" && segments[2] && segments.length === 3) {
+    if (method !== "GET") throw new HttpError(405, "METHOD_NOT_ALLOWED", "method not allowed");
+    sendJson(res, 200, await ctx.manager.specialistDetail(resolveBotId(segments[2])));
+    return;
+  }
+
   if (url.pathname === "/api/bots") {
     if (method === "GET") {
       sendJson(res, 200, ctx.manager.botSummaries());

@@ -280,7 +280,7 @@ export class BotRegistry {
       alias: input.alias?.slice(0, 64) ?? existing?.alias,
       kind,
       parentId: kind === "sub" ? input.parentId ?? existing?.parentId : undefined,
-      roleId: existing?.roleId ?? "principal",
+      roleId: existing?.roleId ?? (kind === "sub" ? "specialist" : "principal"),
       purpose,
       status: existing?.status ?? "active",
       specialist: normalizeSpecialist(input.specialist ?? existing?.specialist, kind),

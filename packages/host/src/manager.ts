@@ -22,11 +22,16 @@ import type {
   MemoryScope,
   ServerEvent,
   SettingsView,
+  SpecialistCreatePreview,
+  SpecialistDetailView,
+  SpecialistDraftInput,
   SpecialistProfile,
+  SpecialistView,
   StartTurnResult,
   TaskBrief,
   TaskStatus,
   TaskView,
+  ToolGrant,
   TurnView,
   VaultItemView,
   WebMeta,
@@ -82,6 +87,9 @@ const UPLOAD_PATH = /^\.hl\/uploads\/\d{4}-\d{2}-\d{2}\/att-[A-Za-z0-9-]+(?:\.[A
 const MAX_CLIENT_TURN_ID = 120;
 /** 全局并发 Turn 上限；超出直接 429，不排队 */
 const MAX_RUNNING_TURNS = 2;
+const SPECIALIST_DOMAIN = /^[a-z][a-z0-9._-]{0,63}$/;
+const SPECIALIST_SCOPE_KEY = /^[A-Za-z0-9][A-Za-z0-9._:-]*$/;
+const SPECIALIST_PROPOSAL_TTL_MS = 10 * 60 * 1000;
 
 export class HttpError extends Error {
   readonly status: number;
@@ -183,8 +191,20 @@ export class BotManager {
   >();
   /** 工具发起的 Bot 间委派边（防 A→B→A 死锁） */
   private readonly activeDelegations = new Set<string>();
+  /** 专助手建档预览：token → 草稿，确认后才会落盘 */
+  private readonly specialistProposals = new Map<
+    string,
+    {
+      name: string;
+      specialist: SpecialistProfile;
+      rationale: string;
+      expiresAt: number;
+    }
+  >();
   /** 专助手 Bot → 当前任务 id；一个 Bot 同时只跑一个 Turn，task_report 只认这一条 */
   private readonly botTasks = new Map<string, string>();
+  /** 正在执行的对话 Turn：botId → turn.id（runtime 的 tool ctx.turnId 是它自己的 id） */
+  private readonly currentTurnIds = new Map<string, string>();
   /** 当前任务 Turn 的访问边界：事实注入与历史检索按此过滤 */
   private readonly botTaskAccess = new Map<
     string,
@@ -760,6 +780,9 @@ export class BotManager {
       "- 用户补充材料时：未结案用 task_followup；已结案后的追问用 task_assign 并传 followUpOf；明确换领域用 task_switch。",
       "- 收到 TaskResult 后向用户转告 summary、deliverables、caveats、userDecisionsNeeded；保留意见与待决项不得删改。",
       "- 专助手 failed 或 needs_user 时，说明已完成部分、缺什么、请用户决定什么；不自动换人重跑。",
+      "- 没有任何 active 专助手覆盖该领域时，明确告诉用户缺少哪一类能力并说明原因；不要硬塞给别的领域，也不要静默失败。",
+      "- 只有现有专助手都不覆盖、且预计会反复出现的新领域才考虑建档：先 specialist_propose 得到预览，把预览与影响告诉用户，用户明确同意后才 specialist_create。",
+      "- 一次性琐事、临时查询和短问禁止新建专助手；同一 domain 已存在专助手时直接复用，不重复建档。",
     ].join("\n");
   }
 
@@ -813,11 +836,337 @@ export class BotManager {
     return null;
   }
 
+  private static specialistTextList(
+    value: unknown,
+    label: string,
+    minItems: number,
+    maxItems: number,
+    maxLength: number,
+  ): string[] {
+    if (value !== undefined && !Array.isArray(value)) {
+      throw new HttpError(422, "INVALID_INPUT", label + " must be an array");
+    }
+    const out: string[] = [];
+    for (const raw of (value as unknown[] | undefined) ?? []) {
+      if (typeof raw !== "string" || !raw.trim()) {
+        throw new HttpError(422, "INVALID_INPUT", label + " must contain non-empty strings");
+      }
+      const item = raw.trim().slice(0, maxLength);
+      if (!out.includes(item)) out.push(item);
+      if (out.length >= maxItems) break;
+    }
+    if (out.length < minItems) {
+      throw new HttpError(
+        422,
+        "INVALID_INPUT",
+        label + " must contain at least " + minItems + " item(s)",
+      );
+    }
+    return out;
+  }
+
+  private static specialistScopeKeys(value: unknown): string[] {
+    if (value === undefined) return [];
+    if (!Array.isArray(value)) {
+      throw new HttpError(422, "INVALID_INPUT", "memoryScope keys must be an array");
+    }
+    const out: string[] = [];
+    for (const raw of value) {
+      if (typeof raw !== "string") continue;
+      const key = raw.trim();
+      if (!SPECIALIST_SCOPE_KEY.test(key) || key.length > 128 || out.includes(key)) continue;
+      out.push(key);
+      if (out.length >= 100) break;
+    }
+    return out;
+  }
+
+  /** 校验建档草稿：domain、capabilities、memoryScope 必填，通信边界恒为禁止 */
+  private normalizeSpecialistDraft(raw: unknown): SpecialistProfile & { name: string } {
+    const input = (raw && typeof raw === "object" ? raw : {}) as Partial<SpecialistDraftInput>;
+    const name = typeof input.name === "string" ? input.name.trim() : "";
+    if (!name || name.length > 40) {
+      throw new HttpError(422, "INVALID_INPUT", "specialist name must be 1..40 characters");
+    }
+    const domain = typeof input.domain === "string" ? input.domain.trim().toLowerCase() : "";
+    if (!SPECIALIST_DOMAIN.test(domain)) {
+      throw new HttpError(
+        422,
+        "INVALID_INPUT",
+        "domain must be 1..64 lowercase letters, digits, dot, dash or underscore",
+      );
+    }
+    const capabilities = BotManager.specialistTextList(
+      input.capabilities,
+      "capabilities",
+      1,
+      50,
+      100,
+    );
+    const tools: ToolGrant[] = [];
+    if (input.tools !== undefined && !Array.isArray(input.tools)) {
+      throw new HttpError(422, "INVALID_INPUT", "tools must be an array");
+    }
+    for (const rawGrant of input.tools ?? []) {
+      const grant = (rawGrant && typeof rawGrant === "object" ? rawGrant : {}) as Partial<ToolGrant>;
+      const toolName = typeof grant.name === "string" ? grant.name.trim() : "";
+      if (!toolName) {
+        throw new HttpError(422, "INVALID_INPUT", "tools[].name is required");
+      }
+      if (tools.some((item) => item.name === toolName)) continue;
+      const sideEffects =
+        grant.sideEffects === "none" ||
+        grant.sideEffects === "read" ||
+        grant.sideEffects === "write" ||
+        grant.sideEffects === "external"
+          ? grant.sideEffects
+          : "read";
+      tools.push({
+        name: toolName.slice(0, 64),
+        purpose:
+          typeof grant.purpose === "string" ? grant.purpose.trim().slice(0, 300) : "",
+        sideEffects,
+      });
+      if (tools.length >= 50) break;
+    }
+    const readKeys = BotManager.specialistScopeKeys(input.memoryScope?.readKeys);
+    if (readKeys.length === 0) {
+      throw new HttpError(
+        422,
+        "INVALID_INPUT",
+        "memoryScope.readKeys must contain at least one key",
+      );
+    }
+    const writeKeys = BotManager.specialistScopeKeys(input.memoryScope?.writeKeys).filter((key) =>
+      readKeys.includes(key),
+    );
+    return {
+      name,
+      domain,
+      capabilities,
+      tools,
+      memoryScope: {
+        readKeys,
+        writeKeys,
+        privateNotes: input.memoryScope?.privateNotes !== false,
+      },
+      mayWriteSharedFacts: input.mayWriteSharedFacts === true,
+      mayContactUser: false,
+      mayContactSpecialists: false,
+    };
+  }
+
+  private pruneSpecialistProposals(): void {
+    const now = Date.now();
+    for (const [token, proposal] of this.specialistProposals) {
+      if (proposal.expiresAt <= now) this.specialistProposals.delete(token);
+    }
+  }
+
+  /** 建档预览：只发 token，不落盘；同 domain 已被覆盖时直接拒绝 */
+  async previewSpecialist(
+    raw: unknown,
+    options: { rationale?: string; requireRationale?: boolean } = {},
+  ): Promise<SpecialistCreatePreview> {
+    const normalized = this.normalizeSpecialistDraft(raw);
+    const rationale = typeof options.rationale === "string" ? options.rationale.trim() : "";
+    if (options.requireRationale && rationale.length < 10) {
+      throw new HttpError(
+        422,
+        "SPECIALIST_RATIONALE_REQUIRED",
+        "explain why no existing specialist covers this domain and why it will recur",
+      );
+    }
+    const existing = await this.specialistDirectory();
+    const sameDomain = existing.filter((item) => item.domain === normalized.domain);
+    if (sameDomain.length > 0) {
+      throw new HttpError(
+        409,
+        "SPECIALIST_DOMAIN_EXISTS",
+        'domain "' +
+          normalized.domain +
+          '" is already covered by ' +
+          sameDomain.map((item) => item.name + " (" + item.id + ")").join(", ") +
+          "; assign work to the existing specialist instead",
+      );
+    }
+    const capabilities = new Set(normalized.capabilities.map((item) => item.toLowerCase()));
+    const related = existing.filter(
+      (item) =>
+        item.domain === normalized.domain ||
+        item.capabilities.some((capability) => capabilities.has(capability.toLowerCase())),
+    );
+    const warnings = [
+      "只为预计会反复出现、且现有专助手都不覆盖的新领域建档；一次性琐事由主助手直接回答。",
+      "专助手不会直接联系用户，也不会互相发消息；结果只回到主助手。",
+    ];
+    if (related.length > 0) {
+      warnings.push(
+        "以下专助手能力相近，请先确认确实无法复用：" +
+          related.map((item) => item.name + " (" + item.domain + ")").join("、"),
+      );
+    }
+    this.pruneSpecialistProposals();
+    const token = randomUUID();
+    const expiresAt = Date.now() + SPECIALIST_PROPOSAL_TTL_MS;
+    this.specialistProposals.set(token, {
+      name: normalized.name,
+      specialist: {
+        domain: normalized.domain,
+        capabilities: normalized.capabilities,
+        tools: normalized.tools,
+        memoryScope: normalized.memoryScope,
+        mayWriteSharedFacts: normalized.mayWriteSharedFacts,
+        mayContactUser: false,
+        mayContactSpecialists: false,
+      },
+      rationale,
+      expiresAt,
+    });
+    return {
+      requiresConfirmation: true,
+      token,
+      expiresAt: new Date(expiresAt).toISOString(),
+      specialist: {
+        name: normalized.name,
+        domain: normalized.domain,
+        capabilities: normalized.capabilities,
+        tools: normalized.tools,
+        memoryScope: normalized.memoryScope,
+      },
+      warnings,
+      related,
+    };
+  }
+
+  /** 二次确认后落盘；token 一次有效，过期或重复使用都拒绝 */
+  async confirmSpecialist(token: string, confirmed: boolean): Promise<SpecialistDetailView> {
+    if (!confirmed) {
+      throw new HttpError(
+        409,
+        "SPECIALIST_CONFIRM_REQUIRED",
+        "specialist creation requires an explicit second confirmation",
+      );
+    }
+    this.pruneSpecialistProposals();
+    const proposal = this.specialistProposals.get(token);
+    if (!proposal) {
+      throw new HttpError(
+        409,
+        "SPECIALIST_PROPOSAL_INVALID",
+        "creation preview is missing or expired; preview again before creating",
+      );
+    }
+    const sameDomain = (await this.specialistDirectory()).filter(
+      (item) => item.domain === proposal.specialist.domain,
+    );
+    if (sameDomain.length > 0) {
+      throw new HttpError(
+        409,
+        "SPECIALIST_DOMAIN_EXISTS",
+        'domain "' + proposal.specialist.domain + '" is already covered',
+      );
+    }
+    let base = proposal.name
+      .toLowerCase()
+      .replace(/[^a-z0-9._-]+/g, "-")
+      .replace(/^-+|-+$/g, "")
+      .slice(0, 32);
+    if (!base || !/^[a-z0-9]/.test(base)) base = proposal.specialist.domain;
+    let id = base;
+    let n = 2;
+    while (await this.registry.get(id)) {
+      id = base + "-" + n;
+      n += 1;
+      if (n > 100) throw new HttpError(409, "INVALID_INPUT", "cannot derive unique bot id");
+    }
+    const bot = await this.registry.upsert({
+      id,
+      name: proposal.name,
+      purpose: proposal.rationale || proposal.specialist.domain,
+      kind: "sub",
+      parentId: DEFAULT_BOT_ID,
+      specialist: proposal.specialist,
+    });
+    this.specialistProposals.delete(token);
+    await this.ensureState(bot.id);
+    this.broadcastHost({ type: "bot.changed", id: bot.id, action: "created" });
+    this.logger?.({
+      event: "web.specialist.created",
+      botId: bot.id,
+      domain: proposal.specialist.domain,
+      rationale: proposal.rationale,
+    });
+    return await this.specialistDetail(bot.id);
+  }
+
+  async specialistViews(): Promise<SpecialistView[]> {
+    const definitions = (await this.registry.list()).filter(
+      (bot) => bot.kind === "sub" && bot.specialist,
+    );
+    const allTasks = await this.tasks.list({ limit: 1000 });
+    return definitions
+      .map((bot) => this.specialistViewOf(bot, allTasks))
+      .sort((a, b) => a.domain.localeCompare(b.domain) || a.name.localeCompare(b.name));
+  }
+
+  async specialistDetail(botId: string): Promise<SpecialistDetailView> {
+    const definition = await this.registry.get(botId);
+    if (!definition || definition.kind !== "sub" || !definition.specialist) {
+      throw new HttpError(404, "SPECIALIST_NOT_FOUND", "specialist not found");
+    }
+    const allTasks = await this.tasks.list({ assigneeId: botId, limit: 200 });
+    return {
+      ...this.specialistViewOf(definition, allTasks),
+      tasks: allTasks.map(taskView),
+    };
+  }
+
+  private specialistViewOf(bot: BotDefinition, allTasks: TaskRecord[]): SpecialistView {
+    const state = this.states.get(bot.id);
+    const active = state?.record.turns.find((turn) => turn.status === "running");
+    const assigned = allTasks.filter((task) => task.brief.assigneeId === bot.id);
+    const open = assigned.filter(
+      (task) =>
+        task.status !== "succeeded" && task.status !== "failed" && task.status !== "cancelled",
+    );
+    return {
+      id: bot.id,
+      name: state?.profile.name ?? bot.name,
+      alias: bot.alias,
+      purpose: bot.purpose,
+      domain: bot.specialist?.domain ?? "general",
+      capabilities: bot.specialist?.capabilities ?? [],
+      tools: bot.specialist?.tools ?? [],
+      memoryScope:
+        bot.specialist?.memoryScope ?? { readKeys: [], writeKeys: [], privateNotes: true },
+      mayWriteSharedFacts: bot.specialist?.mayWriteSharedFacts ?? false,
+      mayContactUser: false,
+      mayContactSpecialists: false,
+      status: bot.status,
+      runtime: active ? "running" : "sleeping",
+      openTasks: open.length,
+      totalTasks: assigned.length,
+      lastActiveAt: state?.record.updatedAt ?? new Date(0).toISOString(),
+    };
+  }
+
+  /** 主助手对话记录任务卡归属：只记 taskId，不复制任务正文 */
+  private noteTurnTask(taskId: string): void {
+    const state = this.states.get(DEFAULT_BOT_ID);
+    const turnId = this.currentTurnIds.get(DEFAULT_BOT_ID);
+    if (!state || !turnId) return;
+    const turn = state.record.turns.find((entry) => entry.id === turnId);
+    if (!turn) return;
+    if (turn.taskIds?.includes(taskId)) return;
+    turn.taskIds = [...(turn.taskIds ?? []), taskId];
+    this.scheduleSave(state);
+  }
+
   private taskMemoryScope(
     profile: MemoryScope,
     requested: Partial<MemoryScope> | undefined,
-  ): MemoryScope {
-    if (!requested) return profile;
+  ): MemoryScope {    if (!requested) return profile;
     const readKeys = requested.readKeys
       ? profile.readKeys.filter((key) => requested.readKeys!.includes(key))
       : profile.readKeys;
@@ -873,6 +1222,115 @@ export class BotManager {
       error: { code, message, retryable: false },
     });
     return [
+      {
+        name: "specialist_propose",
+        description:
+          "Preview a new specialist profile without creating it. Use only when no active specialist covers the domain " +
+          "and the need is expected to recur; short one-off questions must be answered directly. " +
+          "Show the preview to the user, then call specialist_create with the token only after the user explicitly agrees.",
+        risk: "read",
+        idempotent: false,
+        inputSchema: {
+          type: "object",
+          properties: {
+            name: { type: "string", description: "1..40 chars" },
+            domain: { type: "string", description: "lowercase domain, e.g. health" },
+            purpose: { type: "string" },
+            capabilities: { type: "array", items: { type: "string" }, minItems: 1 },
+            tools: {
+              type: "array",
+              items: {
+                type: "object",
+                properties: {
+                  name: { type: "string" },
+                  purpose: { type: "string" },
+                  sideEffects: { type: "string", enum: ["none", "read", "write", "external"] },
+                },
+                required: ["name"],
+              },
+            },
+            memoryScope: {
+              type: "object",
+              properties: {
+                readKeys: { type: "array", items: { type: "string" }, minItems: 1 },
+                writeKeys: { type: "array", items: { type: "string" } },
+                privateNotes: { type: "boolean" },
+              },
+              required: ["readKeys"],
+            },
+            rationale: {
+              type: "string",
+              description: "why no existing specialist covers this domain and why it will recur",
+            },
+          },
+          required: ["name", "domain", "capabilities", "memoryScope", "rationale"],
+          additionalProperties: false,
+        },
+        run: async (raw) => {
+          try {
+            const input = raw as { rationale?: unknown };
+            const preview = await this.previewSpecialist(raw, {
+              rationale: typeof input.rationale === "string" ? input.rationale : undefined,
+              requireRationale: true,
+            });
+            return ok(
+              JSON.stringify(
+                {
+                  ...preview,
+                  hint: "把 preview、warnings 与 related 告诉用户；用户明确同意后才调用 specialist_create。",
+                },
+                null,
+                2,
+              ),
+            );
+          } catch (error) {
+            return toolError(
+              error instanceof HttpError ? error.code : "SPECIALIST_INVALID",
+              error instanceof Error ? error.message : String(error),
+            );
+          }
+        },
+      },
+      {
+        name: "specialist_create",
+        description:
+          "Create the specialist from a previous specialist_propose token. Requires the user's explicit confirmation; " +
+          "never call this for a one-off chore or without showing the preview first.",
+        risk: "write",
+        idempotent: false,
+        inputSchema: {
+          type: "object",
+          properties: {
+            token: { type: "string" },
+            confirmedByUser: {
+              type: "boolean",
+              description: "true only after the user explicitly agreed to create this specialist",
+            },
+          },
+          required: ["token", "confirmedByUser"],
+          additionalProperties: false,
+        },
+        run: async (raw) => {
+          const input = raw as { token?: unknown; confirmedByUser?: unknown };
+          const token = typeof input.token === "string" ? input.token.trim() : "";
+          if (!token) return toolError("SPECIALIST_CONFIRM_REQUIRED", "token is required");
+          if (input.confirmedByUser !== true) {
+            return toolError(
+              "SPECIALIST_CONFIRM_REQUIRED",
+              "ask the user to confirm the preview before creating a specialist",
+            );
+          }
+          try {
+            const created = await this.confirmSpecialist(token, true);
+            return ok(JSON.stringify(created, null, 2));
+          } catch (error) {
+            return toolError(
+              error instanceof HttpError ? error.code : "SPECIALIST_INVALID",
+              error instanceof Error ? error.message : String(error),
+            );
+          }
+        },
+      },
       {
         name: "task_specialists",
         description:
@@ -932,26 +1390,61 @@ export class BotManager {
               return toolError("TASK_NOT_FOUND", "followUpOf task not found: " + input.followUpOf);
             }
           }
-          const target = await this.findSpecialist(input.assigneeId);
-          if (!target || !target.specialist) {
-            const candidates = await this.specialistDirectory();
+          const domain =
+            typeof input.domain === "string" ? input.domain.trim().toLowerCase() : "";
+          if (!domain) return toolError("TASK_INVALID", "domain is required");
+          const allSpecialists = await this.specialistDirectory();
+          const covered = allSpecialists.filter((item) => item.domain === domain);
+          if (covered.length === 0) {
             return toolError(
-              "ASSIGNEE_INVALID",
-              "unknown or inactive specialist: " + input.assigneeId,
+              "DOMAIN_UNCOVERED",
+              'no active specialist covers domain "' +
+                domain +
+                '"; answer short questions directly, or propose a specialist only if the domain will recur',
               JSON.stringify(
-                { error: "ASSIGNEE_INVALID", assigneeId: input.assigneeId, candidates },
+                {
+                  error: "DOMAIN_UNCOVERED",
+                  domain,
+                  candidates: allSpecialists,
+                  hint: "没有对口的专助手时，先向用户说明缺少哪一类能力；不要硬塞给别的领域。",
+                },
                 null,
                 2,
               ),
             );
           }
-          const domain = typeof input.domain === "string" ? input.domain.trim() : "";
-          if (!domain || domain !== target.specialist.domain) {
+          const target = await this.findSpecialist(input.assigneeId);
+          if (!target || !target.specialist) {
+            return toolError(
+              "ASSIGNEE_INVALID",
+              "unknown or inactive specialist: " + input.assigneeId,
+              JSON.stringify(
+                {
+                  error: "ASSIGNEE_INVALID",
+                  assigneeId: input.assigneeId,
+                  candidates: covered,
+                },
+                null,
+                2,
+              ),
+            );
+          }
+          if (domain !== target.specialist.domain) {
             return toolError(
               "DOMAIN_MISMATCH",
-              "task domain must match specialist domain: " + target.specialist.domain,
+              "specialist " +
+                target.name +
+                " covers " +
+                target.specialist.domain +
+                ", not " +
+                domain,
               JSON.stringify(
-                { error: "DOMAIN_MISMATCH", expected: target.specialist.domain, candidates: await this.specialistDirectory() },
+                {
+                  error: "DOMAIN_MISMATCH",
+                  requested: domain,
+                  expected: target.specialist.domain,
+                  candidates: covered,
+                },
                 null,
                 2,
               ),
@@ -959,6 +1452,7 @@ export class BotManager {
           }
           const existing = await this.findOpenTask(target.id, input.goal);
           if (existing && existing.status !== "assigned") {
+            this.noteTurnTask(existing.brief.taskId);
             return ok(
               JSON.stringify(
                 {
@@ -997,6 +1491,7 @@ export class BotManager {
             this.broadcastHost({ type: "task.changed", id: record.brief.taskId, action: "created" });
           }
 
+          this.noteTurnTask(record.brief.taskId);
           return await this.dispatchTask(target, record, ctx.signal);
         },
       },
@@ -1080,6 +1575,7 @@ export class BotManager {
             );
           }
           this.broadcastHost({ type: "task.changed", id: taskId, action: "status" });
+          this.noteTurnTask(taskId);
           return await this.dispatchTask(target, updated, ctx.signal);
         },
       },
@@ -1161,6 +1657,7 @@ export class BotManager {
             );
           }
           this.broadcastHost({ type: "task.changed", id: taskId, action: "status" });
+          this.noteTurnTask(taskId);
           if (updated.status === "running") {
             return ok(
               JSON.stringify(
@@ -1220,6 +1717,24 @@ export class BotManager {
           if (typeof input.goal !== "string" || !input.goal.trim()) {
             return toolError("TASK_INVALID", "goal is required");
           }
+          const domain =
+            typeof input.domain === "string" ? input.domain.trim().toLowerCase() : "";
+          if (!domain) return toolError("TASK_INVALID", "domain is required");
+          const allSpecialists = await this.specialistDirectory();
+          const covered = allSpecialists.filter((item) => item.domain === domain);
+          if (covered.length === 0) {
+            return toolError(
+              "DOMAIN_UNCOVERED",
+              'no active specialist covers domain "' +
+                domain +
+                '"; tell the user which capability is missing instead of forcing another specialist',
+              JSON.stringify(
+                { error: "DOMAIN_UNCOVERED", domain, candidates: allSpecialists },
+                null,
+                2,
+              ),
+            );
+          }
           const target = await this.findSpecialist(input.assigneeId);
           if (!target || !target.specialist) {
             return toolError(
@@ -1227,11 +1742,25 @@ export class BotManager {
               "unknown or inactive specialist: " + input.assigneeId,
             );
           }
-          const domain = typeof input.domain === "string" ? input.domain.trim() : "";
-          if (!domain || domain !== target.specialist.domain) {
+          if (domain !== target.specialist.domain) {
             return toolError(
               "DOMAIN_MISMATCH",
-              "task domain must match specialist domain: " + target.specialist.domain,
+              "specialist " +
+                target.name +
+                " covers " +
+                target.specialist.domain +
+                ", not " +
+                domain,
+              JSON.stringify(
+                {
+                  error: "DOMAIN_MISMATCH",
+                  requested: domain,
+                  expected: target.specialist.domain,
+                  candidates: covered,
+                },
+                null,
+                2,
+              ),
             );
           }
           let record: TaskRecord;
@@ -1275,6 +1804,7 @@ export class BotManager {
               });
             }
           }
+          this.noteTurnTask(record.brief.taskId);
           return await this.dispatchTask(target, record, ctx.signal);
         },
       },
@@ -3477,6 +4007,7 @@ export class BotManager {
     controller: AbortController,
   ): Promise<void> {
     let terminal = false;
+    this.currentTurnIds.set(state.record.botId, turn.id);
     try {
       for await (const event of state.runtime.run(input, controller.signal)) {
         if (event.type === "tool_result" && event.result.content) {
@@ -3564,6 +4095,9 @@ export class BotManager {
       if (state.activeTurnId === turn.id) state.activeTurnId = null;
       state.activeController = null;
       state.activeRun = null;
+      if (this.currentTurnIds.get(state.record.botId) === turn.id) {
+        this.currentTurnIds.delete(state.record.botId);
+      }
       if (turn.taskId && this.botTasks.get(turn.botId) === turn.taskId) {
         this.botTasks.delete(turn.botId);
       }

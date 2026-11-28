@@ -291,6 +291,11 @@ test("tasks: coordinator assigns, specialist reports and user sees one reply", a
     assert.deepEqual(task.result?.caveats, ["体检前一晚 22 点后禁食"]);
     assert.equal(task.attempts.length, 1);
     assert.equal(task.attempts[0]?.status, "done");
+    // 主助手对话记录任务卡归属
+    assert.deepEqual(
+      (snapshot.turns[0] as { taskIds?: string[] }).taskIds,
+      [task.taskId],
+    );
 
     const detail = (await (
       await fetch(server.url + "/api/tasks/" + task.taskId, { headers })

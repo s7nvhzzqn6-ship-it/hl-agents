@@ -2,7 +2,7 @@ import { mkdtemp, rm } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { chromium } from "playwright";
-import { startWebServer } from "@hl/host";
+import { startWebServer, TaskStore } from "@hl/host";
 import { FakeProvider } from "../tests/fixtures/fake-provider.ts";
 
 const workspace = await mkdtemp(path.join(os.tmpdir(), "hl-web-ui-"));
@@ -170,6 +170,69 @@ try {
     showsReply: detailText.includes("研究结论：竞品 A 领先"),
   };
 
+  // —— 专助手团队：只读列表 + 任务详情，没有发消息入口 ——
+  await page.evaluate(() => {
+    document.querySelector('button[aria-label="收起 Bot 面板"]')?.click();
+  });
+  await page.getByRole("button", { name: /专助手团队/ }).waitFor({ timeout: 5_000 });
+  const teamCreated = await page.evaluate(async () => {
+    const headers = { "content-type": "application/json" };
+    const previewRes = await fetch("/api/specialists", {
+      method: "POST",
+      headers,
+      body: JSON.stringify({
+        name: "法务助手",
+        domain: "legal",
+        purpose: "合同与合规问题",
+        capabilities: ["合同审查"],
+        memoryScope: { readKeys: ["user.legal"], writeKeys: ["user.legal"] },
+      }),
+    });
+    const preview = await previewRes.json();
+    const createdRes = await fetch("/api/specialists", {
+      method: "POST",
+      headers,
+      body: JSON.stringify({ token: preview.token, confirmed: true }),
+    });
+    const created = await createdRes.json();
+    return { previewStatus: previewRes.status, createdStatus: createdRes.status, id: created.id };
+  });
+  const taskStore = new TaskStore(path.join(workspace, "web"));
+  const task = await taskStore.create({
+    assigneeId: "legal",
+    domain: "legal",
+    goal: "审阅劳动合同",
+    acceptance: ["指出风险条款"],
+    materials: [{ kind: "text", label: "合同", content: "试用期 6 个月" }],
+    memoryScope: { readKeys: ["user.legal"], writeKeys: [] },
+  });
+  await taskStore.startAttempt(task.brief.taskId, "turn-smoke-team");
+  await taskStore.finish(task.brief.taskId, {
+    taskId: task.brief.taskId,
+    status: "succeeded",
+    summary: "发现 2 条风险条款",
+    deliverables: [{ kind: "text", label: "审查意见", content: "试用期条款需修改" }],
+    caveats: ["违约金比例偏高需确认"],
+  });
+
+  await page.getByRole("button", { name: /专助手团队/ }).click();
+  const teamView = page.getByTestId("team-view");
+  await teamView.getByText("专助手团队").first().waitFor({ timeout: 10_000 });
+  await teamView.getByText("法务助手").first().waitFor({ timeout: 10_000 });
+  const team = {
+    readOnly: await teamView.getByText("只读", { exact: true }).isVisible(),
+    noComposer: (await teamView.locator("textarea").count()) === 0,
+    noSendButton: (await teamView.getByRole("button", { name: "发送", exact: true }).count()) === 0,
+    created: teamCreated.createdStatus === 201 && teamCreated.id === "legal",
+  };
+  await teamView.getByText("审阅劳动合同").first().click();
+  await teamView.getByText("保留意见").waitFor({ timeout: 10_000 });
+  team.taskBrief = await teamView.getByText("任务简报").isVisible();
+  team.caveat = await teamView.getByText("违约金比例偏高需确认").isVisible();
+  team.attempt = await teamView.getByText("尝试 · 1").isVisible();
+  await page.screenshot({ path: "/tmp/hl-web-team.png" });
+  await teamView.getByRole("button", { name: "关闭团队" }).click();
+
   await page.setViewportSize({ width: 390, height: 844 });
   await page.reload({ waitUntil: "domcontentloaded" });
   await page.locator("textarea").waitFor({ timeout: 10_000 });
@@ -181,13 +244,15 @@ try {
 
   console.log("ui-safety", JSON.stringify({ ...safety, ...mobile }));
   console.log("ui-panel", JSON.stringify(panel));
+  console.log("ui-team", JSON.stringify(team));
   console.log("ui-upload", JSON.stringify(upload));
   console.log("ui-memory", JSON.stringify(memory));
   console.log("ui-errors", JSON.stringify(errors));
   const panelOk = panel.hasTarget && panel.excludesIdle && panel.bidirectional && panel.detailOpened && panel.showsSender && panel.showsReply;
+  const teamOk = team.created && team.readOnly && team.noComposer && team.noSendButton && team.taskBrief && team.caveat && team.attempt;
   const uploadOk = upload.chip && upload.preview;
   const memoryOk = memory.stats && memory.timeline;
-  if (errors.length > 0 || safety.xss !== 0 || safety.imgs !== 0 || safety.badLinks !== 0 || mobile.overflowX || !panelOk || !uploadOk || !memoryOk) {
+  if (errors.length > 0 || safety.xss !== 0 || safety.imgs !== 0 || safety.badLinks !== 0 || mobile.overflowX || !panelOk || !teamOk || !uploadOk || !memoryOk) {
     process.exitCode = 1;
   }
 } finally {

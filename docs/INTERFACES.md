@@ -517,6 +517,14 @@ interface MemoryStore {
 - `GET /api/bots/:id/memory/episodes?limit=50`：情景时间线（最新在前）
 - `GET /api/bots/:id/memory`：`MEMORY.md` 提交历史；`/memory/commits/:hash`：单次 diff
 
+专助手与任务（2026-11-28）：
+
+- `GET /api/specialists`：只读专助手列表（档案、运行状态、开放/总任务数），不含可对话入口
+- `GET /api/specialists/:id`：只读档案 + 任务列表
+- `POST /api/specialists`：无 `token` 时返回建档预览与确认 token；带 `token` 且 `confirmed=true` 才创建
+- `GET /api/tasks`、`GET /api/tasks/:id`：任务简报、attempts、result、caveats
+- 专助手不出现在 `GET /api/bots`；向专助手直接发 Turn 返回 `BOT_NOT_USER_FACING`
+
 ## 13. Policy & Approval
 
 ~~~ts
