@@ -3013,6 +3013,8 @@ function GlobalSettingsDialog({
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [section, setSection] = useState<"models" | "general" | "remote" | "about">("general");
+  const [modelEditorOpen, setModelEditorOpen] = useState(false);
+  const [modelDropdownOpen, setModelDropdownOpen] = useState(false);
 
   // 模型编辑草稿
   const [editingName, setEditingName] = useState<string | null>(null);
@@ -3121,6 +3123,16 @@ function GlobalSettingsDialog({
     setMModel(entry.model);
     setMBaseUrl(entry.baseUrl);
     setMApiKey("");
+    setError(null);
+    setModelDropdownOpen(false);
+    setModelEditorOpen(true);
+  }
+
+  function openAddModel(): void {
+    resetModelForm();
+    setError(null);
+    setModelDropdownOpen(false);
+    setModelEditorOpen(true);
   }
 
   async function saveModel(): Promise<void> {
@@ -3146,6 +3158,7 @@ function GlobalSettingsDialog({
         : [...view.models, entry];
     await patch({ models: nextModels });
     resetModelForm();
+    setModelEditorOpen(false);
   }
 
   async function removeModel(name: string): Promise<void> {
@@ -3162,6 +3175,16 @@ function GlobalSettingsDialog({
       uiFontSize: gFontSize,
     });
   }
+
+  const groupedModels = (() => {
+    const groups = new Map<string, SettingsView["models"]>();
+    for (const entry of view?.models ?? []) {
+      const list = groups.get(entry.provider) ?? [];
+      list.push(entry);
+      groups.set(entry.provider, list);
+    }
+    return [...groups.entries()];
+  })();
 
   const navItems: Array<{
     key: "models" | "general" | "remote" | "about" | "vault" | "skills" | "mcp" | "connectors";
@@ -3196,6 +3219,7 @@ function GlobalSettingsDialog({
   );
 
   return (
+    <>
     <DialogShell
       title="设置"
       subtitle="模型、通用配置、远程连接与运行信息"
@@ -3243,190 +3267,120 @@ function GlobalSettingsDialog({
           {/* 模型：多供应商条目 */}
           {section === "models" ? (
             <>
-              <div className="flex items-center justify-between">
-                <span className="text-[10px] font-medium uppercase tracking-[0.14em] text-zinc-500">
-                  模型
-                </span>
-                <span className="text-[11px] text-zinc-500">
-                  {view?.models.length ?? 0} 个 · 默认 {view?.model ?? "…"}
-                </span>
-              </div>
-
-              <div className="space-y-1.5">
-                {(view?.models ?? []).map((entry) => {
-                  const active = entry.name === view?.model;
-                  return (
-                    <div
-                      key={entry.name}
-                      className={
-                        "rounded-xl px-3 py-2.5 transition " +
-                        (active ? "bg-white ring-1 ring-black/[0.09]" : "bg-black/[0.02]")
-                      }
-                    >
-                      <div className="flex items-center gap-2">
-                        <span className="min-w-0 flex-1 truncate text-[13px] font-medium text-zinc-900">
-                          {entry.name}
-                        </span>
-                        <span className="shrink-0 rounded-full bg-black/[0.05] px-1.5 py-px text-[10px] text-zinc-500">
-                          {providerPreset(entry.provider).label}
-                        </span>
-                        {active ? (
-                          <span className="shrink-0 rounded-full bg-black/[0.08] px-1.5 py-px text-[10px] text-zinc-700">
-                            默认
-                          </span>
-                        ) : (
-                          <button
-                            type="button"
-                            onClick={() => void patch({ model: entry.name })}
-                            disabled={saving}
-                            className="shrink-0 rounded-md px-1.5 py-0.5 text-[10px] text-zinc-500 transition hover:bg-black/[0.05] hover:text-zinc-800 disabled:opacity-40"
-                          >
-                            设为默认
-                          </button>
-                        )}
-                        <button
-                          type="button"
-                          onClick={() => beginEdit(entry)}
-                          className="shrink-0 rounded-md px-1.5 py-0.5 text-[10px] text-zinc-500 transition hover:bg-black/[0.05] hover:text-zinc-800"
-                        >
-                          编辑
-                        </button>
-                        <button
-                          type="button"
-                          onClick={() => void removeModel(entry.name)}
-                          disabled={saving || (view?.models.length ?? 0) <= 1}
-                          className="flex h-5 w-5 shrink-0 items-center justify-center rounded-md text-zinc-400 transition hover:bg-rose-500/10 hover:text-rose-600 disabled:cursor-not-allowed disabled:opacity-30"
-                          aria-label={"删除模型 " + entry.name}
-                        >
-                          <TrashIcon size={11} />
-                        </button>
-                      </div>
-                      <div className="mt-1 flex items-center gap-1.5 truncate font-mono text-[10.5px] text-zinc-500">
-                        <span className="truncate">{entry.model}</span>
-                        <span>·</span>
-                        <span className="truncate">{entry.baseUrl}</span>
-                        <span>·</span>
-                        <span>{entry.hasApiKey ? "密钥已配置" : "缺少密钥"}</span>
-                      </div>
-                    </div>
-                  );
-                })}
-              </div>
-
-              <section className="rounded-xl bg-black/[0.03] p-4">
-                <div className="text-[10px] font-medium uppercase tracking-[0.14em] text-zinc-500">
-                  {editingName ? "编辑模型：" + editingName : "添加模型"}
-                </div>
-                <div className="mt-3 grid gap-2 sm:grid-cols-2">
-                  <label className="block">
-                    <span className="text-[11px] text-zinc-500">名字（Bot 选用时的标识）</span>
-                    <input
-                      value={mName}
-                      onChange={(event) => setMName(event.target.value)}
-                      spellCheck={false}
-                      placeholder="如 快速模型"
-                      className="mt-1 h-9 w-full rounded-lg border border-black/[0.08] bg-white px-2.5 text-[13px] text-zinc-900 placeholder:text-zinc-400 focus:border-black/[0.18] focus:outline-none"
-                    />
-                  </label>
-                  <label className="block">
-                    <span className="text-[11px] text-zinc-500">供应商</span>
-                    <select
-                      value={mProvider}
-                      onChange={(event) => {
-                        const provider = event.target.value as ModelProvider;
-                        const preset = providerPreset(provider);
-                        setMProvider(provider);
-                        setMBaseUrl(preset.baseUrl);
-                        setMModel((current) =>
-                          current.trim() ? current : (preset.models[0] ?? current),
-                        );
-                      }}
-                      className="mt-1 h-9 w-full rounded-lg border border-black/[0.08] bg-white px-2.5 text-[13px] text-zinc-900 focus:border-black/[0.18] focus:outline-none"
-                    >
-                      {MODEL_PROVIDER_PRESETS.map((preset) => (
-                        <option key={preset.id} value={preset.id}>
-                          {preset.label}
-                        </option>
-                      ))}
-                    </select>
-                    <span className="mt-1 block text-[10.5px] leading-4 text-zinc-400">
-                      {providerPreset(mProvider).hint}
-                    </span>
-                  </label>
-                  <label className="block">
-                    <span className="text-[11px] text-zinc-500">模型 ID</span>
-                    <input
-                      value={mModel}
-                      onChange={(event) => setMModel(event.target.value)}
-                      spellCheck={false}
-                      placeholder={providerPreset(mProvider).models[0] ?? "model-id"}
-                      className="mt-1 h-9 w-full rounded-lg border border-black/[0.08] bg-white px-2.5 font-mono text-[13px] text-zinc-900 placeholder:text-zinc-400 focus:border-black/[0.18] focus:outline-none"
-                    />
-                    <div className="mt-1 flex flex-wrap gap-1">
-                      {providerPreset(mProvider).models.map((model) => (
-                        <button
-                          key={model}
-                          type="button"
-                          onClick={() => setMModel(model)}
-                          className={
-                            "rounded-md px-1.5 py-0.5 font-mono text-[10px] transition " +
-                            (mModel === model
-                              ? "bg-black/[0.08] text-zinc-800"
-                              : "bg-black/[0.03] text-zinc-500 hover:bg-black/[0.06] hover:text-zinc-700")
-                          }
-                        >
-                          {model}
-                        </button>
-                      ))}
-                    </div>
-                  </label>
-                  <label className="block">
-                    <span className="text-[11px] text-zinc-500">接口地址</span>
-                    <input
-                      value={mBaseUrl}
-                      onChange={(event) => setMBaseUrl(event.target.value)}
-                      spellCheck={false}
-                      placeholder="https://api.deepseek.com"
-                      className="mt-1 h-9 w-full rounded-lg border border-black/[0.08] bg-white px-2.5 font-mono text-[13px] text-zinc-900 placeholder:text-zinc-400 focus:border-black/[0.18] focus:outline-none"
-                    />
-                  </label>
-                  <label className="block sm:col-span-2">
-                    <span className="text-[11px] text-zinc-500">
-                      API Key{editingName ? "（留空保持原密钥）" : ""}
-                    </span>
-                    <input
-                      value={mApiKey}
-                      onChange={(event) => setMApiKey(event.target.value)}
-                      type="password"
-                      spellCheck={false}
-                      placeholder="sk-…"
-                      className="mt-1 h-9 w-full rounded-lg border border-black/[0.08] bg-white px-2.5 font-mono text-[13px] text-zinc-900 placeholder:text-zinc-400 focus:border-black/[0.18] focus:outline-none"
-                    />
-                  </label>
-                </div>
-                <div className="mt-3 flex flex-wrap items-center gap-2">
-                  <button
-                    type="button"
-                    onClick={() => void saveModel()}
-                    disabled={saving}
-                    className="h-9 rounded-lg bg-zinc-900 px-3.5 text-[12px] font-medium text-white transition hover:bg-zinc-700 disabled:opacity-40"
-                  >
-                    {editingName ? "保存修改" : "添加模型"}
-                  </button>
-                  {editingName ? (
-                    <button
-                      type="button"
-                      onClick={resetModelForm}
-                      className="h-9 rounded-lg border border-black/10 px-3 text-[12px] text-zinc-700 transition hover:bg-black/[0.04]"
-                    >
-                      取消
-                    </button>
-                  ) : null}
-                  <p className="min-w-0 flex-1 text-[11px] leading-4 text-zinc-500">
-                    DeepSeek 条目留空 Key 时使用全局配置里的 key；其他供应商需要填写自己的 Key。
+              <div className="flex items-start justify-between gap-3">
+                <div className="min-w-0">
+                  <div className="text-[10px] font-medium uppercase tracking-[0.14em] text-zinc-500">
+                    模型
+                  </div>
+                  <p className="mt-1 text-[11px] text-zinc-500">
+                    {view?.models.length ?? 0} 个模型 · 默认 {view?.model ?? "…"}
                   </p>
                 </div>
-              </section>
+                <button
+                  type="button"
+                  onClick={openAddModel}
+                  data-testid="add-model"
+                  className="flex h-8 shrink-0 items-center gap-1 rounded-lg bg-zinc-900 px-3 text-[12px] font-medium text-white transition hover:bg-zinc-700"
+                >
+                  <PlusIcon size={12} /> 添加模型
+                </button>
+              </div>
+
+              <div className="space-y-4">
+                {groupedModels.map(([provider, entries]) => (
+                  <section key={provider}>
+                    <div className="mb-2 flex items-center gap-2">
+                      <span className="flex h-5 w-5 items-center justify-center rounded-md bg-zinc-900 text-[9px] font-semibold text-white">
+                        {providerLabel(provider).charAt(0)}
+                      </span>
+                      <span className="text-[11px] font-medium uppercase tracking-[0.12em] text-zinc-500">
+                        {providerLabel(provider)}
+                      </span>
+                      <span className="text-[10px] tabular-nums text-zinc-400">{entries.length}</span>
+                    </div>
+                    <div className="space-y-1.5">
+                      {entries.map((entry) => {
+                        const active = entry.name === view?.model;
+                        return (
+                          <div
+                            key={entry.name}
+                            className={
+                              "rounded-xl px-3 py-2.5 transition " +
+                              (active ? "bg-white ring-1 ring-black/[0.09]" : "bg-black/[0.02]")
+                            }
+                          >
+                            <div className="flex items-center gap-2">
+                              <div className="min-w-0 flex-1">
+                                <div className="flex min-w-0 flex-wrap items-center gap-1.5">
+                                  <span className="min-w-0 truncate text-[13px] font-medium text-zinc-900">
+                                    {entry.name}
+                                  </span>
+                                  {active ? (
+                                    <span className="shrink-0 rounded-full bg-zinc-900 px-1.5 py-px text-[9.5px] text-white">
+                                      默认
+                                    </span>
+                                  ) : null}
+                                  {entry.hasApiKey ? (
+                                    <span className="shrink-0 rounded-full bg-emerald-500/10 px-1.5 py-px text-[9.5px] text-emerald-700">
+                                      密钥已配置
+                                    </span>
+                                  ) : entry.provider === "deepseek" ? (
+                                    <span className="shrink-0 rounded-full bg-black/[0.05] px-1.5 py-px text-[9.5px] text-zinc-500">
+                                      使用全局 Key
+                                    </span>
+                                  ) : (
+                                    <button
+                                      type="button"
+                                      onClick={() => beginEdit(entry)}
+                                      title="点击补全 API Key"
+                                      className="shrink-0 rounded-full bg-amber-500/10 px-1.5 py-px text-[9.5px] text-amber-700 transition hover:bg-amber-500/20"
+                                    >
+                                      待配置密钥
+                                    </button>
+                                  )}
+                                </div>
+                                <div className="mt-1 truncate font-mono text-[10.5px] text-zinc-500">
+                                  {entry.model} · {entry.baseUrl}
+                                </div>
+                              </div>
+                              <div className="flex shrink-0 items-center gap-1">
+                                {!active ? (
+                                  <button
+                                    type="button"
+                                    onClick={() => void patch({ model: entry.name })}
+                                    disabled={saving}
+                                    className="rounded-md px-1.5 py-1 text-[10.5px] text-zinc-500 transition hover:bg-black/[0.05] hover:text-zinc-800 disabled:opacity-40"
+                                  >
+                                    设为默认
+                                  </button>
+                                ) : null}
+                                <button
+                                  type="button"
+                                  onClick={() => beginEdit(entry)}
+                                  aria-label={"编辑模型 " + entry.name}
+                                  title="编辑"
+                                  className="flex h-6 w-6 items-center justify-center rounded-md text-zinc-400 transition hover:bg-black/[0.05] hover:text-zinc-800"
+                                >
+                                  <WrenchIcon size={12} />
+                                </button>
+                                <button
+                                  type="button"
+                                  onClick={() => void removeModel(entry.name)}
+                                  disabled={saving || (view?.models.length ?? 0) <= 1}
+                                  className="flex h-6 w-6 items-center justify-center rounded-md text-zinc-400 transition hover:bg-rose-500/10 hover:text-rose-600 disabled:cursor-not-allowed disabled:opacity-30"
+                                  aria-label={"删除模型 " + entry.name}
+                                >
+                                  <TrashIcon size={11} />
+                                </button>
+                              </div>
+                            </div>
+                          </div>
+                        );
+                      })}
+                    </div>
+                  </section>
+                ))}
+              </div>
             </>
           ) : null}
 
@@ -3709,6 +3663,208 @@ function GlobalSettingsDialog({
         </div>
       </div>
     </DialogShell>
+    {modelEditorOpen ? (
+      <div className="fixed inset-0 z-[60] flex items-center justify-center px-4">
+        <button
+          type="button"
+          aria-label="关闭模型编辑"
+          onClick={() => setModelEditorOpen(false)}
+          className="absolute inset-0 bg-black/40 backdrop-blur-sm"
+        />
+        <div
+          role="dialog"
+          aria-modal="true"
+          aria-label={editingName ? "编辑模型" : "添加模型"}
+          data-testid="model-editor"
+          className="relative flex max-h-[86dvh] w-full max-w-2xl flex-col overflow-hidden rounded-2xl border border-black/[0.08] bg-white shadow-[0_40px_120px_-24px_rgba(0,0,0,0.28)]"
+        >
+          <div className="flex shrink-0 items-start gap-3 border-b border-black/[0.07] px-5 py-4">
+            <span className="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg bg-black/[0.04] text-zinc-600">
+              <WrenchIcon size={15} />
+            </span>
+            <div className="min-w-0 flex-1">
+              <h3 className="text-[15px] font-semibold text-zinc-900">
+                {editingName ? "编辑模型" : "添加模型"}
+              </h3>
+              <p className="mt-0.5 text-[11px] leading-4 text-zinc-500">
+                选择供应商会自动填入接口地址与常用模型，只需补全 API Key
+              </p>
+            </div>
+            <button
+              type="button"
+              onClick={() => setModelEditorOpen(false)}
+              aria-label="关闭模型编辑窗口"
+              className="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg text-zinc-500 transition hover:bg-black/[0.05]"
+            >
+              <XIcon size={15} />
+            </button>
+          </div>
+
+          <div
+            className="thin-scroll min-h-0 flex-1 overflow-y-auto px-5 py-4"
+            onClick={(event) => {
+              if (!(event.target as HTMLElement).closest("[data-model-combo]")) {
+                setModelDropdownOpen(false);
+              }
+            }}
+          >
+            <div className="grid gap-4 sm:grid-cols-2">
+              <label className="block">
+                <span className="text-[11px] text-zinc-500">提供商</span>
+                <select
+                  value={mProvider}
+                  onChange={(event) => {
+                    const provider = event.target.value as ModelProvider;
+                    const preset = providerPreset(provider);
+                    setMProvider(provider);
+                    setMBaseUrl(preset.baseUrl);
+                    setMModel((current) =>
+                      current.trim() ? current : (preset.models[0] ?? current),
+                    );
+                    setModelDropdownOpen(false);
+                  }}
+                  aria-label="提供商"
+                  className="mt-1 h-9 w-full rounded-lg border border-black/[0.08] bg-white px-2.5 text-[13px] text-zinc-900 focus:border-black/[0.18] focus:outline-none"
+                >
+                  {MODEL_PROVIDER_PRESETS.map((preset) => (
+                    <option key={preset.id} value={preset.id}>
+                      {preset.label}
+                    </option>
+                  ))}
+                </select>
+                <span
+                  className="mt-1 block truncate text-[10.5px] leading-4 text-zinc-400"
+                  title={providerPreset(mProvider).hint}
+                >
+                  {providerPreset(mProvider).hint}
+                </span>
+              </label>
+
+              <label className="block">
+                <span className="text-[11px] text-zinc-500">名字（Bot 选用时的标识）</span>
+                <input
+                  value={mName}
+                  onChange={(event) => setMName(event.target.value)}
+                  spellCheck={false}
+                  placeholder="如 快速模型"
+                  className="mt-1 h-9 w-full rounded-lg border border-black/[0.08] bg-white px-2.5 text-[13px] text-zinc-900 placeholder:text-zinc-400 focus:border-black/[0.18] focus:outline-none"
+                />
+              </label>
+
+              <label className="block sm:col-span-2" data-model-combo>
+                <span className="text-[11px] text-zinc-500">
+                  模型 ID（下拉选预设，或直接输入供应商最新 ID）
+                </span>
+                <div className="relative mt-1">
+                  <input
+                    value={mModel}
+                    onChange={(event) => setMModel(event.target.value)}
+                    spellCheck={false}
+                    aria-label="模型 ID"
+                    placeholder={providerPreset(mProvider).models[0] ?? "model-id"}
+                    className="h-9 w-full rounded-lg border border-black/[0.08] bg-white py-2 pl-2.5 pr-9 font-mono text-[13px] text-zinc-900 placeholder:text-zinc-400 focus:border-black/[0.18] focus:outline-none"
+                  />
+                  <button
+                    type="button"
+                    onClick={() => setModelDropdownOpen((open) => !open)}
+                    aria-label="展开模型 ID 列表"
+                    aria-expanded={modelDropdownOpen}
+                    className="absolute right-1 top-1 flex h-7 w-7 items-center justify-center rounded-md text-zinc-500 transition hover:bg-black/[0.05]"
+                  >
+                    <ChevronDownIcon
+                      size={12}
+                      className={modelDropdownOpen ? "rotate-180 transition" : "transition"}
+                    />
+                  </button>
+                  {modelDropdownOpen ? (
+                    <div className="thin-scroll absolute z-20 mt-1 max-h-52 w-full overflow-y-auto rounded-lg border border-black/[0.08] bg-white p-1 shadow-[0_16px_40px_-12px_rgba(0,0,0,0.2)]">
+                      {providerPreset(mProvider).models.map((model) => (
+                        <button
+                          key={model}
+                          type="button"
+                          onClick={() => {
+                            setMModel(model);
+                            setModelDropdownOpen(false);
+                          }}
+                          className={
+                            "flex w-full items-center gap-2 rounded-md px-2 py-1.5 text-left font-mono text-[11px] transition " +
+                            (mModel === model
+                              ? "bg-black/[0.05] text-zinc-900"
+                              : "text-zinc-600 hover:bg-black/[0.03]")
+                          }
+                        >
+                          <span className="min-w-0 flex-1 truncate">{model}</span>
+                          {mModel === model ? (
+                            <CheckIcon size={11} className="shrink-0 text-emerald-500" />
+                          ) : null}
+                        </button>
+                      ))}
+                    </div>
+                  ) : null}
+                </div>
+              </label>
+
+              <label className="block sm:col-span-2">
+                <span className="text-[11px] text-zinc-500">接口地址</span>
+                <input
+                  value={mBaseUrl}
+                  onChange={(event) => setMBaseUrl(event.target.value)}
+                  spellCheck={false}
+                  aria-label="接口地址"
+                  placeholder="https://api.deepseek.com"
+                  className="mt-1 h-9 w-full rounded-lg border border-black/[0.08] bg-white px-2.5 font-mono text-[13px] text-zinc-900 placeholder:text-zinc-400 focus:border-black/[0.18] focus:outline-none"
+                />
+              </label>
+
+              <label className="block sm:col-span-2">
+                <span className="text-[11px] text-zinc-500">
+                  API Key{editingName ? "（留空保持原密钥）" : ""}
+                </span>
+                <input
+                  value={mApiKey}
+                  onChange={(event) => setMApiKey(event.target.value)}
+                  type="password"
+                  spellCheck={false}
+                  placeholder="sk-…"
+                  className="mt-1 h-9 w-full rounded-lg border border-black/[0.08] bg-white px-2.5 font-mono text-[13px] text-zinc-900 placeholder:text-zinc-400 focus:border-black/[0.18] focus:outline-none"
+                />
+              </label>
+
+              {error ? (
+                <div className="sm:col-span-2 rounded-lg bg-rose-500/10 px-3 py-2 text-[11px] text-rose-700">
+                  {error}
+                </div>
+              ) : null}
+            </div>
+          </div>
+
+          <div className="flex shrink-0 items-center gap-2 border-t border-black/[0.07] px-5 py-3">
+            <button
+              type="button"
+              onClick={() => {
+                resetModelForm();
+                setModelEditorOpen(false);
+              }}
+              className="h-9 rounded-lg border border-black/10 px-3 text-[12px] text-zinc-700 transition hover:bg-black/[0.04]"
+            >
+              取消
+            </button>
+            <button
+              type="button"
+              onClick={() => void saveModel()}
+              disabled={saving}
+              className="h-9 rounded-lg bg-zinc-900 px-3.5 text-[12px] font-medium text-white transition hover:bg-zinc-700 disabled:opacity-40"
+            >
+              {editingName ? "保存修改" : "添加模型"}
+            </button>
+            <p className="min-w-0 flex-1 text-[10.5px] leading-4 text-zinc-400">
+              DeepSeek 留空 Key 时使用全局密钥；指向本机的服务无需 Key。
+            </p>
+          </div>
+        </div>
+      </div>
+    ) : null}
+    </>
   );
 }
 

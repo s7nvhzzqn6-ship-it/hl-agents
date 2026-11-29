@@ -410,6 +410,42 @@ try {
   await page.locator('button[aria-label="关闭 连接器"]').click();
   const connectorsBack = await page.locator("textarea").isVisible();
 
+  // —— 全局设置 → 模型：分组列表、弹窗添加、供应商自动填充 ——
+  await page.getByText("全局设置", { exact: true }).click();
+  const globalDialog = page.getByRole("dialog", { name: "设置" });
+  await globalDialog.waitFor({ timeout: 10_000 });
+  await globalDialog.getByRole("button", { name: "模型", exact: true }).click();
+  await globalDialog.getByTestId("add-model").waitFor({ timeout: 5_000 });
+  const modelSettings = {
+    grouped: await globalDialog.getByText("DeepSeek", { exact: true }).first().isVisible(),
+    editor: false,
+    autofill: false,
+    picker: false,
+    added: false,
+  };
+  await globalDialog.getByTestId("add-model").click();
+  const editor = page.getByRole("dialog", { name: "添加模型" });
+  await editor.waitFor({ timeout: 5_000 });
+  modelSettings.editor = await editor.isVisible();
+  await page.screenshot({ path: "/tmp/hl-web-model-editor.png" });
+  await editor.getByRole("combobox", { name: "提供商" }).selectOption("openai");
+  const baseUrlInput = editor.getByRole("textbox", { name: "接口地址" });
+  modelSettings.autofill = (await baseUrlInput.inputValue()) === "https://api.openai.com/v1";
+  await editor.getByPlaceholder("如 快速模型").fill("UI 冒烟模型");
+  await editor.getByRole("button", { name: "展开模型 ID 列表" }).click();
+  const modelChoice = editor.getByRole("button", { name: "gpt-5.6", exact: true });
+  await modelChoice.waitFor({ timeout: 5_000 });
+  await page.screenshot({ path: "/tmp/hl-web-model-id-picker.png" });
+  await modelChoice.click();
+  modelSettings.picker = (await editor.getByRole("textbox", { name: "模型 ID" }).inputValue()) === "gpt-5.6";
+  await editor.getByPlaceholder("sk-…").fill("sk-smoke");
+  await editor.getByRole("button", { name: "添加模型", exact: true }).click();
+  await editor.waitFor({ state: "detached", timeout: 10_000 });
+  await globalDialog.getByText("UI 冒烟模型", { exact: true }).waitFor({ timeout: 10_000 });
+  modelSettings.added = await globalDialog.getByText("UI 冒烟模型", { exact: true }).isVisible();
+  await page.screenshot({ path: "/tmp/hl-web-settings-models.png" });
+  await globalDialog.getByRole("button", { name: "关闭", exact: true }).click();
+
   // —— Bot 配置 → 连接器：每 Bot 开关 ——
   await page.locator('button[aria-label^="配置 "]').first().click({ force: true });
   const connectorDialog = page.getByRole("dialog", { name: "Bot 配置" });
@@ -590,6 +626,7 @@ try {
   console.log("ui-skills", JSON.stringify({ ...skills, back: skillsBack }));
   console.log("ui-mcp", JSON.stringify({ ...mcp, page: mcpPage, preset: mcpPresetDrawer, import: mcpImportDrawer, demo: mcpDemo, pageBack: mcpPageBack, back: mcpBack }));
   console.log("ui-connectors", JSON.stringify({ ...connectors, back: connectorsBack, botTab: connectorBotTab }));
+  console.log("ui-model-settings", JSON.stringify(modelSettings));
   console.log("ui-sidebar", JSON.stringify(sidebar));
   console.log("ui-panel", JSON.stringify(panel));
   console.log("ui-upload", JSON.stringify(upload));
@@ -653,7 +690,13 @@ try {
     mcpImportDrawer &&
     mcpPageBack;
   const sidebarOk = sidebar.group && sidebar.filtered && sidebar.groupCollapsed && sidebar.otherCollapsed;
-  if (errors.length > 0 || safety.xss !== 0 || safety.imgs !== 0 || safety.badLinks !== 0 || mobile.overflowX || !panelOk || !uploadOk || !memoryOk || !historyOk || !grokOk || !effortOk || !avatarOk || !createOk || !contextOk || !modelsOk || !knowledgeOk || !vaultOk || !skillsOk || !mcpOk || !connectorsOk || !sidebarOk) {
+  const modelSettingsOk =
+    modelSettings.grouped &&
+    modelSettings.editor &&
+    modelSettings.autofill &&
+    modelSettings.picker &&
+    modelSettings.added;
+  if (errors.length > 0 || safety.xss !== 0 || safety.imgs !== 0 || safety.badLinks !== 0 || mobile.overflowX || !panelOk || !uploadOk || !memoryOk || !historyOk || !grokOk || !effortOk || !avatarOk || !createOk || !contextOk || !modelsOk || !knowledgeOk || !vaultOk || !skillsOk || !mcpOk || !connectorsOk || !modelSettingsOk || !sidebarOk) {
     process.exitCode = 1;
   }
 } finally {
