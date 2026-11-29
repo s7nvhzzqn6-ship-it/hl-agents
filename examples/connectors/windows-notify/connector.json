@@ -1,0 +1,31 @@
+{
+  "schemaVersion": 1,
+  "id": "windows-notify",
+  "name": "windows-notify",
+  "title": "Windows 桌面通知",
+  "description": "在 Windows 桌面弹出系统通知：优先由本机助手显示原生 Toast，未连接时回退为浏览器通知。",
+  "version": "1.0.0",
+  "kind": "notify",
+  "tools": [
+    {
+      "name": "connector_windows_notify_send",
+      "description": "在用户的 Windows 桌面弹出一条系统通知。用户说「弹一条消息」「发个通知」「桌面提醒我」「提醒我一声」「说任务完成了」「做完告诉我」「通知我一下」时必须调用。标题用短句概括，正文用用户原话，例如「我的任务完成了」→ title=任务完成, message=你的任务已完成。不要只在文字里回复「已通知」。",
+      "hint": "用户要求弹窗、桌面通知、提醒、通知我一声时，必须调用 connector_windows_notify_send，不要只在文字里回复「已通知」。\n标题用短句概括，正文用用户原话，例如「任务完成了」→ title=任务完成, message=你的任务已完成。",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "title": { "type": "string", "description": "通知标题，简短概括", "maxLength": 120 },
+          "message": { "type": "string", "description": "通知正文，用用户原话", "maxLength": 2000 }
+        },
+        "required": ["title", "message"],
+        "additionalProperties": false
+      },
+      "risk": "write",
+      "idempotent": false
+    }
+  ],
+  "bridge": {
+    "script": "windows-notify-bridge.ps1",
+    "platform": "windows"
+  }
+}

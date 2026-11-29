@@ -55,6 +55,8 @@ export interface BotSettings {
   enabledTools?: string[];
   /** 启用的技能名；undefined 表示全部启用，空数组表示全部关闭 */
   enabledSkills?: string[];
+  /** 启用的连接器 id；undefined 表示全部启用，空数组表示全部关闭 */
+  enabledConnectors?: string[];
   /** 启用的 MCP server 名；undefined 表示全部启用，空数组表示全部关闭 */
   enabledMcpServers?: string[];
   /** 启用的 MCP 工具名；undefined 表示所选 server 的全部工具 */
@@ -338,6 +340,7 @@ export class BotSettingsStore {
         contextChars: normalizeContextChars(parsed.contextChars, fallback.contextChars),
         enabledTools: normalizeToolList(parsed.enabledTools) ?? fallback.enabledTools,
         enabledSkills: normalizeToolList(parsed.enabledSkills) ?? fallback.enabledSkills,
+        enabledConnectors: normalizeToolList(parsed.enabledConnectors) ?? fallback.enabledConnectors,
         enabledMcpServers: normalizeToolList(parsed.enabledMcpServers) ?? fallback.enabledMcpServers,
         enabledMcpTools: normalizeToolList(parsed.enabledMcpTools) ?? fallback.enabledMcpTools,
         reasoningEffort: normalizeReasoningEffort(

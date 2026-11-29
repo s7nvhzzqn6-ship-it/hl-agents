@@ -11,6 +11,7 @@ interface CliOptions {
   port: number;
   publicUrl?: string;
   verbose: boolean;
+  noBridge: boolean;
 }
 
 export async function main(argv: string[] = process.argv.slice(2)): Promise<void> {
@@ -40,6 +41,7 @@ export async function main(argv: string[] = process.argv.slice(2)): Promise<void
     host: options.host,
     publicUrl: options.publicUrl,
     logger,
+    autoStartBridge: !options.noBridge,
   });
 
   process.stdout.write("hl-web listening on " + server.url + "\n");
@@ -63,11 +65,13 @@ function parseArgs(argv: string[]): CliOptions {
     help: false,
     port: 8787,
     verbose: false,
+    noBridge: false,
   };
   for (let index = 0; index < argv.length; index += 1) {
     const arg = argv[index];
     if (arg === "--allow-bash") options.allowBash = true;
     else if (arg === "--no-bash") options.allowBash = false;
+    else if (arg === "--no-bridge") options.noBridge = true;
     else if (arg === "--verbose") options.verbose = true;
     else if (arg === "--help" || arg === "-h") options.help = true;
     else if (arg === "--lan") {
@@ -113,6 +117,7 @@ function printHelp(): void {
       "  --public-url <url>  phone/remote base URL for the bootstrap link",
       "  --config <path>     config file",
       "  --no-bash           disable the bash tool",
+      "  --no-bridge         do not auto-start the Windows notify bridge",
       "  --verbose           log to stderr",
       "  -h, --help          show help",
       "",

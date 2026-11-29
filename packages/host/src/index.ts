@@ -12,6 +12,25 @@ export * from "./knowledge.ts";
 export * from "./skills.ts";
 export * from "./mcp-servers.ts";
 export * from "./mcp-catalog.ts";
+export {
+  ConnectorLibrary,
+  ConnectorLibraryError,
+  parseConnectorSource,
+  parseConnectorPackage,
+} from "./connector-library.ts";
+export type {
+  ConnectorCallInput,
+  ConnectorCallResult,
+  ConnectorChangeHandler,
+  ConnectorManifest,
+  ConnectorNotifyInput,
+  ConnectorNotifyResult,
+  ConnectorPackage,
+  ConnectorRecord,
+  ConnectorRuntimeSpec,
+  ConnectorSourceSpec,
+  ConnectorToolSpec,
+} from "./connector-library.ts";
 export * from "./vault.ts";
 export * from "./settings.ts";
 export * from "./secrets.ts";

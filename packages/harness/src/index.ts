@@ -11,6 +11,13 @@ export type {
   McpVaultRef,
 } from "./mcp/index.ts";
 export type { Harness, HarnessOptions } from "./app/index.ts";
+export { connectorHintText, createConnectorTools } from "./connectors/index.ts";
+export type {
+  ConnectorExecutor,
+  ConnectorPackageDefinition,
+  ConnectorToolDefinition,
+  ConnectorToolsOptions,
+} from "./connectors/index.ts";
 export {
   createBashTool,
   createBrowserTool,

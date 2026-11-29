@@ -46,6 +46,10 @@ export interface HarnessOptions {
   skillMenu?: string;
   /** 技能工具；可见性由每 Bot 的 enabledSkills 决定，不受 enabledTools 过滤 */
   skillTools?: import("@hl/agent-core").Tool[];
+  /** 连接器工具；可见性由每 Bot 的 enabledConnectors 决定，不受 enabledTools 过滤 */
+  connectorTools?: import("@hl/agent-core").Tool[];
+  /** 连接器的中文触发提示；注入 system prompt 引导模型调用工具 */
+  connectorHint?: string;
 }
 
 const MAX_PERSONA_CHARS = 8_000;
@@ -94,6 +98,10 @@ export function createHarness(options: HarnessOptions): Harness {
   // 技能工具只由 enabledSkills 控制，绕过 enabledTools 白名单：
   // 否则历史 settings.json 里保存的工具白名单会把新工具静默屏蔽。
   for (const tool of options.skillTools ?? []) {
+    registry.register(tool);
+  }
+  // 连接器工具同样绕过 enabledTools，避免历史白名单屏蔽新工具。
+  for (const tool of options.connectorTools ?? []) {
     registry.register(tool);
   }
 
@@ -146,6 +154,9 @@ export function createHarness(options: HarnessOptions): Harness {
       "菜单只给名称与触发条件；需要按关键词找技能时用 skill_search。",
       options.skillMenu.trim().slice(0, 4_000),
     );
+  }
+  if (options.connectorHint?.trim()) {
+    systemPrompt.push("", "## 连接器（connectors）", options.connectorHint.trim().slice(0, 2_000));
   }
   if (options.persona?.trim()) {
     systemPrompt.push(

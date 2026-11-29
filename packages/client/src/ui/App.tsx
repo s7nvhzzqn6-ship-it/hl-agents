@@ -31,6 +31,7 @@ import { KnowledgePage } from "./knowledge-panel.tsx";
 import { VaultPage } from "./vault-panel.tsx";
 import { SkillsPage } from "./skills-panel.tsx";
 import { McpPage } from "./mcp-panel.tsx";
+import { ConnectorsPage } from "./connectors-panel.tsx";
 import {
   ArrowDownIcon,
   ArrowUpIcon,
@@ -56,7 +57,7 @@ import {
 } from "./icons.tsx";
 
 type Connection = "connecting" | "open" | "reconnecting";
-type BotSettingsTab = "general" | "tools" | "skills" | "mcp" | "soul";
+type BotSettingsTab = "general" | "tools" | "skills" | "connectors" | "mcp" | "soul";
 
 type RunPayload = Extract<ServerEvent, { type: "run" }>["event"];
 type PendingSend = { clientTurnId: string; input: string; attachments: AttachmentView[] };
@@ -242,6 +243,7 @@ export function App() {
   const [vaultVersion, setVaultVersion] = useState(0);
   const [skillsOpen, setSkillsOpen] = useState(false);
   const [mcpOpen, setMcpOpen] = useState(false);
+  const [connectorsOpen, setConnectorsOpen] = useState(false);
   // 侧边对话面板（@ 委托 / 点击 Bot 头像）
   const [dockOpen, setDockOpen] = useState(false);
   const [panelBotId, setPanelBotId] = useState<string | null>(null);
@@ -575,6 +577,17 @@ export function App() {
           } else if (event.type === "mcp.changed") {
             // MCP 连接/工具变化：刷新 Bot 快照，打开中的设置页下次读取即为最新
             refreshBotsSoon();
+          } else if (event.type === "connector.changed") {
+            refreshBotsSoon();
+          } else if (event.type === "connector.notify") {
+            const isWindows = /Windows/i.test(navigator.userAgent);
+            if (isWindows && typeof Notification !== "undefined" && Notification.permission === "granted") {
+              try {
+                new Notification(event.title, { body: event.message });
+              } catch {
+                // 浏览器拒绝或页面无权限时静默忽略
+              }
+            }
           }
         },
         onError: () => {
@@ -1258,6 +1271,12 @@ export function App() {
   }
 
   function switchBot(nextBotId: string): void {
+    setKnowledgeOpen(false);
+    setMemoryOpen(false);
+    setVaultOpen(false);
+    setSkillsOpen(false);
+    setMcpOpen(false);
+    setConnectorsOpen(false);
     if (nextBotId === botId) {
       setDrawerOpen(false);
       return;
@@ -2350,7 +2369,7 @@ export function App() {
             </div>
           </div>
         ) : null}
-        <div className={knowledgeOpen || memoryOpen || vaultOpen || skillsOpen || mcpOpen ? "hidden" : "flex min-h-0 min-w-0 flex-1 flex-col"}>
+        <div className={knowledgeOpen || memoryOpen || vaultOpen || skillsOpen || mcpOpen || connectorsOpen ? "hidden" : "flex min-h-0 min-w-0 flex-1 flex-col"}>
         <header className="flex h-14 shrink-0 items-center border-b border-black/[0.06] px-3 sm:px-6">
           <div className="mx-auto flex w-full max-w-[1000px] items-center gap-3 xl:max-w-[1120px] 2xl:max-w-[1280px]">
           <button
@@ -2544,6 +2563,12 @@ export function App() {
         {mcpOpen ? (
           <McpPage onClose={() => setMcpOpen(false)} onError={(message) => setError(message)} />
         ) : null}
+        {connectorsOpen ? (
+          <ConnectorsPage
+            onClose={() => setConnectorsOpen(false)}
+            onError={(message) => setError(message)}
+          />
+        ) : null}
       </main>
 
       <BotDock
@@ -2586,6 +2611,10 @@ export function App() {
             setSettingsOpen(false);
             setMcpOpen(true);
           }}
+          onOpenConnectors={() => {
+            setSettingsOpen(false);
+            setConnectorsOpen(true);
+          }}
         />
       ) : null}
       {botSettingsId ? (
@@ -2597,6 +2626,10 @@ export function App() {
           onOpenMcp={() => {
             setBotSettingsId(null);
             setMcpOpen(true);
+          }}
+          onOpenConnectors={() => {
+            setBotSettingsId(null);
+            setConnectorsOpen(true);
           }}
         />
       ) : null}
@@ -2811,6 +2844,7 @@ function GlobalSettingsDialog({
   onOpenVault,
   onOpenSkills,
   onOpenMcp,
+  onOpenConnectors,
 }: {
   meta: WebMeta;
   onClose: () => void;
@@ -2819,6 +2853,7 @@ function GlobalSettingsDialog({
   onOpenVault: () => void;
   onOpenSkills: () => void;
   onOpenMcp: () => void;
+  onOpenConnectors: () => void;
 }) {
   const [view, setView] = useState<SettingsView | null>(null);
   const [saving, setSaving] = useState(false);
@@ -2975,7 +3010,7 @@ function GlobalSettingsDialog({
   }
 
   const navItems: Array<{
-    key: "models" | "general" | "remote" | "about" | "vault" | "skills" | "mcp";
+    key: "models" | "general" | "remote" | "about" | "vault" | "skills" | "mcp" | "connectors";
     label: string;
   }> = [
     { key: "general", label: "通用" },
@@ -2983,6 +3018,7 @@ function GlobalSettingsDialog({
     { key: "vault", label: "保管库" },
     { key: "skills", label: "Skills" },
     { key: "mcp", label: "MCP" },
+    { key: "connectors", label: "连接器" },
     { key: "remote", label: "远程连接" },
     { key: "about", label: "关于" },
   ];
@@ -3029,6 +3065,10 @@ function GlobalSettingsDialog({
                 }
                 if (item.key === "mcp") {
                   onOpenMcp();
+                  return;
+                }
+                if (item.key === "connectors") {
+                  onOpenConnectors();
                   return;
                 }
                 setSection(item.key);
@@ -3532,12 +3572,14 @@ function BotSettingsDialog({
   onClose,
   onSaved,
   onOpenMcp,
+  onOpenConnectors,
 }: {
   botId: string;
   initialTab?: BotSettingsTab;
   onClose: () => void;
   onSaved: () => void;
   onOpenMcp: () => void;
+  onOpenConnectors: () => void;
 }) {
   const [view, setView] = useState<BotSettingsView | null>(null);
   const [name, setName] = useState("");
@@ -3645,6 +3687,15 @@ function BotSettingsDialog({
     void patch({ enabledMcpServers: next });
   }
 
+  function toggleConnector(id: string, enabled: boolean): void {
+    if (!view) return;
+    const current = view.enabledConnectors ?? view.availableConnectors.map((item) => item.id);
+    const next = enabled
+      ? Array.from(new Set([...current, id]))
+      : current.filter((entry) => entry !== id);
+    void patch({ enabledConnectors: next });
+  }
+
   function toggleMcpTool(name: string, enabled: boolean): void {
     if (!view) return;
     const current = view.enabledMcpTools ?? [];
@@ -3665,6 +3716,7 @@ function BotSettingsDialog({
     maxToolCalls?: number;
     enabledTools?: string[];
     enabledSkills?: string[];
+    enabledConnectors?: string[];
     enabledMcpServers?: string[];
     enabledMcpTools?: string[];
     reasoningEffort?: BotSettingsView["reasoningEffort"];
@@ -3708,6 +3760,7 @@ function BotSettingsDialog({
         { key: "tools", label: "工具" },
         { key: "skills", label: "Skills" },
         { key: "mcp", label: "MCP" },
+        { key: "connectors", label: "连接器" },
         { key: "soul", label: "人格" },
       ]}
       activeTab={tab}
@@ -4342,6 +4395,60 @@ function BotSettingsDialog({
         </div>
       ) : null}
 
+      {tab === "connectors" ? (
+        <div className="space-y-3">
+          <div className="flex flex-wrap items-start justify-between gap-2">
+            <div className="min-w-0">
+              <div className="text-[13px] font-medium text-zinc-900">连接器</div>
+              <div className="mt-0.5 text-[11px] text-zinc-500">
+                选择该 Bot 可用的连接器；关闭后其工具不注入该 Bot 的 runtime
+              </div>
+            </div>
+            <button
+              type="button"
+              onClick={() => {
+                onOpenConnectors();
+              }}
+              className="rounded-lg bg-black/[0.05] px-2.5 py-1 text-[11px] text-zinc-700 transition hover:bg-black/[0.09]"
+            >
+              全局管理
+            </button>
+          </div>
+          {(view?.availableConnectors ?? []).length === 0 ? (
+            <p className="rounded-xl bg-black/[0.03] px-3 py-6 text-center text-[12px] text-zinc-500">
+              全局没有启用中的连接器；在「全局设置 → 连接器」安装并信任启用后即可在此选择
+            </p>
+          ) : (
+            <div className="space-y-1.5">
+              {(view?.availableConnectors ?? []).map((connector) => {
+                const enabled =
+                  view?.enabledConnectors?.includes(connector.id) ?? true;
+                return (
+                  <div
+                    key={connector.id}
+                    className="flex items-center gap-3 rounded-xl bg-black/[0.03] px-3 py-2.5"
+                  >
+                    <div className="min-w-0 flex-1">
+                      <div className="truncate text-[12px] font-medium text-zinc-800">
+                        {connector.title}
+                      </div>
+                      <div className="mt-0.5 truncate text-[10.5px] text-zinc-500">
+                        {connector.description} · {connector.tools.length} 个工具
+                      </div>
+                    </div>
+                    <Toggle
+                      checked={enabled}
+                      label={"Bot 启用连接器 " + connector.title}
+                      onChange={(next) => toggleConnector(connector.id, next)}
+                    />
+                  </div>
+                );
+              })}
+            </div>
+          )}
+        </div>
+      ) : null}
+
       {tab === "soul" ? (
         <div className="space-y-3">
           <div className="flex flex-wrap items-center justify-between gap-2">
@@ -4614,7 +4721,11 @@ const TOOL_STATE_LABELS: Record<string, string> = {
 };
 
 function toolLabel(name: string): string {
-  return TOOL_LABELS_CLIENT[name] ?? name;
+  const known = TOOL_LABELS_CLIENT[name];
+  if (known) return known;
+  // 连接器工具由各包清单自行描述，客户端不再内置具体连接器的标签。
+  if (name.startsWith("connector_")) return name.slice("connector_".length).replace(/_/g, " ");
+  return name;
 }
 
 function toolDescription(name: string, fallback: string): string {
@@ -5732,6 +5843,9 @@ function summarize(name: string, args: string): string {
     const parsed = JSON.parse(args) as Record<string, unknown>;
     if (name === "bash" && typeof parsed.command === "string") {
       return parsed.command.replace(/\s+/g, " ").slice(0, 100);
+    }
+    if (typeof parsed.title === "string" && typeof parsed.message === "string") {
+      return (parsed.title + "：" + parsed.message).slice(0, 100);
     }
     for (const key of ["path", "query", "url", "name"]) {
       if (typeof parsed[key] === "string") return String(parsed[key]).slice(0, 100);

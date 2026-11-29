@@ -312,7 +312,7 @@ export function SkillsPage({
   }, [view]);
 
   return (
-    <div className="fixed inset-0 z-40 flex flex-col bg-[var(--bg)]" data-testid="skills-page">
+    <div className="flex h-full min-h-0 flex-col bg-[var(--bg)]" data-testid="skills-page">
       <header className="flex h-14 shrink-0 items-center gap-3 border-b border-black/[0.06] px-4 sm:px-6">
         <SparkleIcon size={17} />
         <div className="min-w-0 flex-1">

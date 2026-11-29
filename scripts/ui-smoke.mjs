@@ -386,6 +386,37 @@ try {
   await mcpDialog.getByRole("button", { name: "关闭", exact: true }).click();
   const mcpBack = await page.locator("textarea").isVisible();
 
+  // —— 全局设置 → 连接器：管理页 ——
+  await page.getByText("全局设置", { exact: true }).click();
+  await page.getByRole("button", { name: "连接器", exact: true }).click();
+  await page.locator('[data-testid="connectors-page"]').waitFor({ timeout: 10_000 });
+  await page.getByText("安装连接器", { exact: true }).waitFor({ timeout: 10_000 });
+  await page.getByText("Windows 桌面通知", { exact: true }).first().waitFor({ timeout: 10_000 });
+  const connectorText = await page.locator('[data-testid="connectors-page"]').innerText();
+  const connectors = {
+    page: await page.locator('[data-testid="connectors-page"]').isVisible(),
+    install: await page.getByText("安装连接器", { exact: true }).isVisible(),
+    localDirs: await page.getByText("本地扫描目录", { exact: true }).isVisible(),
+    package: await page.getByText("Windows 桌面通知", { exact: true }).first().isVisible(),
+    bridgePath: connectorText.includes(
+      "examples\\connectors\\windows-notify\\windows-notify-bridge.ps1",
+    ),
+    bridgeId: connectorText.includes("-ConnectorId windows-notify"),
+  };
+  await page.screenshot({ path: "/tmp/hl-web-connectors.png" });
+  await page.locator('button[aria-label="关闭 连接器"]').click();
+  const connectorsBack = await page.locator("textarea").isVisible();
+
+  // —— Bot 配置 → 连接器：每 Bot 开关 ——
+  await page.locator('button[aria-label^="配置 "]').first().click({ force: true });
+  const connectorDialog = page.getByRole("dialog", { name: "Bot 配置" });
+  await connectorDialog.waitFor({ timeout: 10_000 });
+  await connectorDialog.getByRole("button", { name: "连接器", exact: true }).click();
+  const connectorBotTab = await connectorDialog
+    .getByText("选择该 Bot 可用的连接器", { exact: false })
+    .isVisible();
+  await connectorDialog.getByRole("button", { name: "关闭", exact: true }).click();
+
   // —— Bot 配置弹窗只保留基本 / 工具 / Skills / 人格 ——
   await page.locator('button[aria-label^="配置 "]').first().click({ force: true });
   const settingsDialog = page.getByRole("dialog", { name: "Bot 配置" });
@@ -549,6 +580,7 @@ try {
   console.log("ui-vault", JSON.stringify(vault));
   console.log("ui-skills", JSON.stringify({ ...skills, back: skillsBack }));
   console.log("ui-mcp", JSON.stringify({ ...mcp, page: mcpPage, preset: mcpPresetDrawer, import: mcpImportDrawer, demo: mcpDemo, pageBack: mcpPageBack, back: mcpBack }));
+  console.log("ui-connectors", JSON.stringify({ ...connectors, back: connectorsBack, botTab: connectorBotTab }));
   console.log("ui-sidebar", JSON.stringify(sidebar));
   console.log("ui-panel", JSON.stringify(panel));
   console.log("ui-upload", JSON.stringify(upload));
@@ -587,6 +619,15 @@ try {
   const knowledgeOk = knowledge.panel && knowledge.guide && knowledge.exportLinks >= 3 && knowledge.editor === 1 && knowledge.index && knowledge.maintenance && knowledge.folder && knowledge.settingsTabs;
   const vaultOk = vault.page && vault.form && vault.created && vault.masked && vault.back;
   const skillsOk = skills.page && skills.install && skills.localDirs && skillsBack;
+  const connectorsOk =
+    connectors.page &&
+    connectors.install &&
+    connectors.localDirs &&
+    connectors.package &&
+    connectors.bridgePath &&
+    connectors.bridgeId &&
+    connectorsBack &&
+    connectorBotTab;
   const mcpOk =
     mcp.tab &&
     mcp.server &&
@@ -602,7 +643,7 @@ try {
     mcpImportDrawer &&
     mcpPageBack;
   const sidebarOk = sidebar.group && sidebar.filtered && sidebar.groupCollapsed && sidebar.otherCollapsed;
-  if (errors.length > 0 || safety.xss !== 0 || safety.imgs !== 0 || safety.badLinks !== 0 || mobile.overflowX || !panelOk || !uploadOk || !memoryOk || !historyOk || !grokOk || !effortOk || !avatarOk || !createOk || !contextOk || !modelsOk || !knowledgeOk || !vaultOk || !skillsOk || !mcpOk || !sidebarOk) {
+  if (errors.length > 0 || safety.xss !== 0 || safety.imgs !== 0 || safety.badLinks !== 0 || mobile.overflowX || !panelOk || !uploadOk || !memoryOk || !historyOk || !grokOk || !effortOk || !avatarOk || !createOk || !contextOk || !modelsOk || !knowledgeOk || !vaultOk || !skillsOk || !mcpOk || !connectorsOk || !sidebarOk) {
     process.exitCode = 1;
   }
 } finally {

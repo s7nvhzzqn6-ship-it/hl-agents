@@ -11,6 +11,7 @@ import { BotRegistry } from "./bots.ts";
 import { MemoryStore } from "./memory.ts";
 import { KnowledgeStore } from "./knowledge.ts";
 import { SkillLibrary } from "./skills.ts";
+import { ConnectorLibrary } from "./connector-library.ts";
 import { McpServerStore } from "./mcp-servers.ts";
 import { BotManager, HttpError, MAX_UPLOAD_BYTES } from "./manager.ts";
 import type { ApiErrorBody, HostEvent, ServerEvent } from "@hl/protocol";
@@ -44,6 +45,8 @@ export interface WebServerOptions {
   publicUrl?: string;
   staticDir?: string;
   logger?: (event: Record<string, unknown>) => void;
+  /** 启动时自动拉起已信任启用的 Windows 通知助手 */
+  autoStartBridge?: boolean;
 }
 
 export interface RunningWebServer {
@@ -93,6 +96,10 @@ export async function startWebServer(options: WebServerOptions): Promise<Running
     localDirs: options.skillLocalDirs,
   });
   const mcpServers = new McpServerStore(dataDir);
+  const connectors = new ConnectorLibrary({
+    dataDir,
+    autoStartBridge: options.autoStartBridge === true,
+  });
   const sessionState = new SessionStateStore(registry.root);
   const facts = new FactStore(registry.root);
   const episodes = new EpisodeStore(registry.root);
@@ -116,6 +123,7 @@ export async function startWebServer(options: WebServerOptions): Promise<Running
       knowledge,
       skills,
       mcpServers,
+      connectors,
       mcpImportPaths: options.mcpImportPaths,
       inbox,
       sessionState,
@@ -174,6 +182,13 @@ export async function startWebServer(options: WebServerOptions): Promise<Running
   const address = server.address();
   actualPort = typeof address === "object" && address ? address.port : port;
   const url = "http://" + host + ":" + actualPort;
+  if (options.autoStartBridge === true) {
+    // 0.0.0.0 不是可连接的目标地址，局域网模式下用第一张网卡的地址。
+    const bridgeUrl =
+      options.publicUrl ??
+      (host === "0.0.0.0" || host === "::" ? remoteInfo().urls[0] ?? url : url);
+    void connectors.startBridgeHelper(bridgeUrl).catch(() => undefined);
+  }
 
   return {
     port: actualPort,
@@ -181,6 +196,7 @@ export async function startWebServer(options: WebServerOptions): Promise<Running
     bootstrapUrl: auth.bootstrapUrl(actualPort),
     lanUrls: remoteInfo().urls,
     close: async () => {
+      connectors.stopBridgeHelper();
       await manager.close();
       await new Promise<void>((resolve) => {
         server.close(() => resolve());
@@ -189,6 +205,37 @@ export async function startWebServer(options: WebServerOptions): Promise<Running
       await lock.release();
     },
   };
+}
+
+async function routeConnectorBridge(
+  req: http.IncomingMessage,
+  res: http.ServerResponse,
+  url: URL,
+  ctx: HandlerContext,
+): Promise<void> {
+  const segments = url.pathname.split("/").filter(Boolean);
+  const method = req.method ?? "GET";
+  res.setHeader("Cache-Control", "no-store");
+  if (segments[4] === "hello" && segments.length === 5 && method === "POST") {
+    const body = await readJson(req).catch(() => ({}) as Record<string, unknown>);
+    const machine = typeof (body as Record<string, unknown>).machine === "string"
+      ? String((body as Record<string, unknown>).machine)
+      : undefined;
+    sendJson(res, 200, ctx.manager.connectorBridgeHello(machine));
+    return;
+  }
+  if (segments[4] === "poll" && segments.length === 5 && method === "POST") {
+    const body = await readJson(req).catch(() => ({}) as Record<string, unknown>);
+    const sessionId = typeof (body as Record<string, unknown>).sessionId === "string"
+      ? String((body as Record<string, unknown>).sessionId)
+      : "";
+    const timeoutMs = typeof (body as Record<string, unknown>).timeoutMs === "number"
+      ? Number((body as Record<string, unknown>).timeoutMs)
+      : undefined;
+    sendJson(res, 200, { messages: await ctx.manager.connectorBridgePoll(sessionId, timeoutMs) });
+    return;
+  }
+  throw new HttpError(404, "NOT_FOUND", "unknown connector bridge route");
 }
 
 interface HandlerContext {
@@ -252,6 +299,26 @@ async function handleRequest(
     }
     res.writeHead(204, { "Set-Cookie": ctx.auth.logoutCookie(), "Cache-Control": "no-store" });
     res.end();
+    return;
+  }
+
+  // 连接器助手：用包内 token 认证，不走浏览器 cookie；只开放 bridge 两个路径。
+  // id 来自请求路径，服务端不再写死某个连接器。
+  const bridgeParts = pathname.split("/").filter(Boolean);
+  if (
+    bridgeParts[1] === "connectors" &&
+    bridgeParts[3] === "bridge" &&
+    bridgeParts.length === 5
+  ) {
+    if (!ctx.manager.connectorVerifyBridgeToken(req.headers["x-hl-connector-token"] as string | undefined)) {
+      sendError(res, new HttpError(401, "AUTH_REQUIRED", "invalid connector token"));
+      return;
+    }
+    try {
+      await routeConnectorBridge(req, res, url, ctx);
+    } catch (error) {
+      sendError(res, error);
+    }
     return;
   }
 
@@ -344,6 +411,81 @@ async function routeApi(
       expiresAt: pairing.expiresAt,
     });
     return;
+  }
+
+  if (segments[1] === "connectors") {
+    if (!segments[2]) {
+      if (method === "GET") {
+        sendJson(res, 200, {
+          connectors: await ctx.manager.connectorView(true),
+          localDirs: await ctx.manager.connectorLocalDirs(),
+        });
+        return;
+      }
+      throw new HttpError(405, "METHOD_NOT_ALLOWED", "method not allowed");
+    }
+    if (segments[2] === "install" && segments.length === 3 && method === "POST") {
+      const body = await readJson(req);
+      sendJson(res, 200, await ctx.manager.connectorInstall({
+        url: String(body.url ?? ""),
+        ref: typeof body.ref === "string" ? body.ref : undefined,
+        subdir: typeof body.subdir === "string" ? body.subdir : undefined,
+        confirm: body.confirm === true,
+      }));
+      return;
+    }
+    if (segments[2] === "local-dirs") {
+      if (segments.length === 3 && method === "POST") {
+        const body = await readJson(req);
+        sendJson(res, 200, { connectors: await ctx.manager.connectorAddLocalDir(String(body.path ?? "")) });
+        return;
+      }
+      if (segments.length === 4 && method === "DELETE") {
+        sendJson(res, 200, {
+          connectors: await ctx.manager.connectorRemoveLocalDir(decodeURIComponent(segments[3])),
+        });
+        return;
+      }
+      throw new HttpError(405, "METHOD_NOT_ALLOWED", "method not allowed");
+    }
+    if (segments[2] === "token" && segments.length === 3 && method === "POST") {
+      sendJson(res, 200, { connectors: await ctx.manager.connectorRotateToken() });
+      return;
+    }
+    if (segments[2] === "check-updates" && segments.length === 3 && method === "POST") {
+      sendJson(res, 200, { updates: await ctx.manager.connectorCheckUpdates() });
+      return;
+    }
+    const id = decodeURIComponent(segments[2]);
+    if (segments.length === 3) {
+      if (method === "PATCH") {
+        const body = await readJson(req);
+        if (typeof body.enabled === "boolean" && Object.keys(body).every((key) => key === "enabled")) {
+          sendJson(res, 200, { connectors: await ctx.manager.connectorSetEnabled(id, body.enabled) });
+          return;
+        }
+        if (typeof body.trusted === "boolean") {
+          sendJson(res, 200, { connectors: await ctx.manager.connectorSetTrusted(id, body.trusted) });
+          return;
+        }
+        throw new HttpError(422, "INVALID_INPUT", "enabled or trusted is required");
+      }
+      if (method === "DELETE") {
+        await ctx.manager.connectorUninstall(id);
+        sendJson(res, 200, { removed: true });
+        return;
+      }
+    }
+    if (segments.length === 4 && segments[3] === "update" && method === "POST") {
+      const body = await readJson(req);
+      sendJson(res, 200, { connector: await ctx.manager.connectorUpdate(id, body.force === true) });
+      return;
+    }
+    if (segments.length === 4 && segments[3] === "rollback" && method === "POST") {
+      sendJson(res, 200, { connector: await ctx.manager.connectorRollback(id) });
+      return;
+    }
+    throw new HttpError(404, "NOT_FOUND", "unknown connector route");
   }
 
   if (segments[1] === "mcp") {
@@ -714,6 +856,7 @@ async function routeApi(
             maxToolCalls: body.maxToolCalls,
             enabledTools: body.enabledTools,
             enabledSkills: body.enabledSkills,
+            enabledConnectors: body.enabledConnectors,
             enabledMcpServers: body.enabledMcpServers,
             enabledMcpTools: body.enabledMcpTools,
             contextChars: body.contextChars,

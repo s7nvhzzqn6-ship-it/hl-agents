@@ -25,6 +25,8 @@ import type {
   SkillInstallPreviewView,
   SkillInstallResultView,
   SkillLibraryView,
+  ConnectorUpdateView,
+  ConnectorView,
   SkillSummaryView,
   SkillUpdateView,
   SkillView,
@@ -200,6 +202,7 @@ export const api = {
       maxToolCalls?: number;
       enabledTools?: string[];
       enabledSkills?: string[];
+      enabledConnectors?: string[];
       enabledMcpServers?: string[];
       enabledMcpTools?: string[];
       contextChars?: number;
@@ -432,6 +435,49 @@ export const api = {
       body: JSON.stringify(input),
     }),
   logout: (): Promise<void> => request<void>("/api/auth/logout", { method: "POST" }),
+  connectors: (): Promise<{ connectors: ConnectorView[]; localDirs: string[] }> =>
+    request<{ connectors: ConnectorView[]; localDirs: string[] }>("/api/connectors"),
+  connectorInstall: (input: {
+    url: string;
+    ref?: string;
+    subdir?: string;
+    confirm?: boolean;
+  }): Promise<{
+    connectors: ConnectorView[];
+    warnings: string[];
+    skipped?: Array<{ id: string; reason: string }>;
+  }> =>
+    request("/api/connectors/install", {
+      method: "POST",
+      body: JSON.stringify(input),
+    }),
+  connectorAddLocalDir: (dir: string): Promise<{ connectors: ConnectorView[] }> =>
+    request("/api/connectors/local-dirs", { method: "POST", body: JSON.stringify({ path: dir }) }),
+  connectorRemoveLocalDir: (dir: string): Promise<{ connectors: ConnectorView[] }> =>
+    request("/api/connectors/local-dirs/" + encodeURIComponent(dir), { method: "DELETE" }),
+  connectorSetEnabled: (id: string, enabled: boolean): Promise<{ connectors: ConnectorView[] }> =>
+    request("/api/connectors/" + encodeURIComponent(id), {
+      method: "PATCH",
+      body: JSON.stringify({ enabled }),
+    }),
+  connectorSetTrusted: (id: string, trusted: boolean): Promise<{ connectors: ConnectorView[] }> =>
+    request("/api/connectors/" + encodeURIComponent(id), {
+      method: "PATCH",
+      body: JSON.stringify({ trusted }),
+    }),
+  connectorRotateToken: (): Promise<{ connectors: ConnectorView[] }> =>
+    request("/api/connectors/token", { method: "POST" }),
+  connectorCheckUpdates: (): Promise<{ updates: ConnectorUpdateView[] }> =>
+    request("/api/connectors/check-updates", { method: "POST" }),
+  connectorUpdate: (id: string, force = false): Promise<{ connector: ConnectorView }> =>
+    request("/api/connectors/" + encodeURIComponent(id) + "/update", {
+      method: "POST",
+      body: JSON.stringify({ force }),
+    }),
+  connectorRollback: (id: string): Promise<{ connector: ConnectorView }> =>
+    request("/api/connectors/" + encodeURIComponent(id) + "/rollback", { method: "POST" }),
+  connectorUninstall: (id: string): Promise<{ removed: boolean }> =>
+    request("/api/connectors/" + encodeURIComponent(id), { method: "DELETE" }),
   skills: (): Promise<SkillLibraryView> => request<SkillLibraryView>("/api/skills"),
   skill: (name: string): Promise<SkillView> =>
     request<SkillView>("/api/skills/" + encodeURIComponent(name)),

@@ -6,7 +6,14 @@ import path from "node:path";
 import { DeepSeekProvider } from "@hl/ai";
 import type { Message, Provider, ReasoningEffort } from "@hl/ai";
 import type { AgentRuntime, RunEvent, Tool, ToolResult } from "@hl/agent-core";
-import { createHarness, createSkillTools, loadConfig, McpManager } from "@hl/harness";
+import {
+  connectorHintText,
+  createConnectorTools,
+  createHarness,
+  createSkillTools,
+  loadConfig,
+  McpManager,
+} from "@hl/harness";
 import type { AppConfig, McpServerConfig } from "@hl/harness";
 import type {
   AttachmentView,
@@ -29,6 +36,10 @@ import type {
   McpImportSourceView,
   McpServerView,
   McpTestResultView,
+  ConnectorSourceView,
+  ConnectorToolView,
+  ConnectorUpdateView,
+  ConnectorView,
   MemoryScope,
   MessageView,
   ServerEvent,
@@ -61,6 +72,8 @@ import {
 } from "./facts.ts";
 import { extractFactProposals, hasRememberCue } from "./fact-extractor.ts";
 import { EpisodeStore } from "./episodes.ts";
+import { ConnectorLibrary, ConnectorLibraryError } from "./connector-library.ts";
+import type { ConnectorCallResult } from "./connector-library.ts";
 import { createHistorySearchTool } from "./history-tool.ts";
 import { ConsolidationStore, type ConsolidationItem } from "./consolidation.ts";
 import { CHECKPOINT_RATIOS, updateSessionState } from "./session-writer.ts";
@@ -166,6 +179,13 @@ const MAX_PENDING_DELEGATIONS = 5;
 /** 异步委派最长等待时间；超时后取消目标 Turn，并把失败结果回填到来源对话 */
 const DELEGATION_TIMEOUT_MS = 10 * 60 * 1000;
 
+type ConnectorToolPackage = {
+  id: string;
+  name: string;
+  kind: "notify" | "stdio";
+  tools: ConnectorToolView[];
+};
+
 export class HttpError extends Error {
   readonly status: number;
   readonly code: string;
@@ -211,6 +231,8 @@ interface ManagerOptions {
   mcpServers?: McpServerStore;
   /** 可导入的其它客户端配置；省略时使用常见默认路径（Claude Desktop / Cursor / CodeBuddy / Codex） */
   mcpImportPaths?: Array<string | { path: string; label?: string }>;
+  /** 连接器包库；省略时按 dataDir 默认创建 */
+  connectors?: ConnectorLibrary;
   epoch: string;
   logger?: (event: Record<string, unknown>) => void;
 }
@@ -264,6 +286,9 @@ export class BotManager {
   private readonly vault: CredentialVault;
   private readonly notes: PrivateNotesStore;
   private readonly mcpServers: McpServerStore;
+  private readonly connectors: ConnectorLibrary;
+  private connectorPackagesCache: ConnectorToolPackage[] = [];
+  private connectorViewsCache: ConnectorView[] = [];
   private mcp: McpManager;
   /** config.yaml 里的 mcp.servers；文件变更时热更新 */
   private mcpFileServers: McpServerConfig[] = [];
@@ -348,6 +373,20 @@ export class BotManager {
     this.notes = new PrivateNotesStore(this.registry.root);
     this.logger = options.logger;
     this.mcpServers = options.mcpServers ?? new McpServerStore(this.store.root);
+    this.connectors =
+      options.connectors ??
+      new ConnectorLibrary({
+        dataDir: this.store.root,
+        onChange: (id, action) =>
+          this.broadcastHost({
+            type: "connector.changed",
+            id,
+            action:
+              action === "enabled" || action === "disabled" || action === "token" || action === "status"
+                ? action
+                : "status",
+          }),
+      });
     this.mcpImportPaths = (options.mcpImportPaths ?? defaultMcpImportPaths()).map((entry) =>
       typeof entry === "string"
         ? { path: path.resolve(entry), label: path.resolve(entry) }
@@ -484,6 +523,8 @@ export class BotManager {
     };
     this.metaHarness = this.buildMetaHarness();
     await this.skills.init();
+    await this.connectors.init();
+    await this.refreshConnectorPackages();
     const effective = await this.mcpServers.effective(this.mcpFileServers);
     this.mcp = this.createMcpManager(effective);
     await this.mcp.init();
@@ -616,9 +657,16 @@ export class BotManager {
     enabledSkills?: string[],
     enabledMcpServers?: string[],
     enabledMcpTools?: string[],
+    enabledConnectors?: string[],
   ): AgentRuntime {
     const entry = this.modelEntry(model);
     const mcpTools = this.mcpToolsFor(botId, enabledMcpServers, enabledMcpTools);
+    const connectorPackages = this.connectorPackageDefinitions();
+    // 提示词只按该 Bot 实际启用的连接器生成，避免关闭后仍要求调用未注册的工具。
+    const activeConnectorPackages =
+      enabledConnectors === undefined
+        ? connectorPackages
+        : connectorPackages.filter((pkg) => enabledConnectors.includes(pkg.id));
     // enabledTools 只约束内置/协作工具；MCP 工具由 server + 工具开关单独决定，
     // 这样历史 Bot 保存的显式工具白名单不会把新加的 MCP 工具挡掉。
     const toolWhitelist =
@@ -656,6 +704,10 @@ export class BotManager {
       skillTools: createSkillTools(this.skills.registry, {
         enabledIds: enabledSkills ?? null,
       }),
+      connectorTools: createConnectorTools(connectorPackages, async (input) =>
+        await this.connectors.call(input),
+      { enabledIds: enabledConnectors ?? null }),
+      connectorHint: connectorHintText(activeConnectorPackages),
       historySearch: true,
     });
     harness.runtime.setModel(entry.model);
@@ -666,6 +718,31 @@ export class BotManager {
       .reduce((sum, schema) => sum + JSON.stringify(schema).length + 16, 0);
     this.runtimeToolChars.set(harness.runtime, toolChars);
     return harness.runtime;
+  }
+
+  /** 当前全局启用且已信任的连接器包（同步缓存；init/变更时刷新） */
+  private connectorPackageDefinitions(): ConnectorToolPackage[] {
+    return this.connectorPackagesCache;
+  }
+
+  private async refreshConnectorPackages(): Promise<void> {
+    const views = await this.connectors.view();
+    this.connectorViewsCache = views;
+    this.connectorPackagesCache = views
+      .filter((view) => view.enabled && view.trusted)
+      .map((view) => ({
+        id: view.id,
+        name: view.name,
+        kind: view.kind === "windows-notify" ? "notify" : "stdio",
+        tools: view.tools,
+      }));
+  }
+
+  private enabledConnectorsFor(profile: BotSettings): string[] {
+    const available = this.connectorPackagesCache.map((pkg) => pkg.id);
+    if (profile.enabledConnectors === undefined) return available;
+    const allowed = new Set(profile.enabledConnectors);
+    return available.filter((id) => allowed.has(id));
   }
 
   /** MCP 工具：按 Bot 启用的 server 与工具过滤；undefined 表示全部 */
@@ -2622,6 +2699,7 @@ export class BotManager {
       this.enabledSkillsFor(profile),
       this.enabledMcpServersFor(profile),
       this.enabledMcpToolsFor(profile),
+      this.enabledConnectorsFor(profile),
     );
     runtime.restoreMessages(record.messages);
     runtime.setContextSummary(record.summary);
@@ -2904,6 +2982,15 @@ export class BotManager {
         risk: tool.risk,
         description: tool.description,
       })),
+      ...this.connectorPackageDefinitions()
+        .filter((pkg) => this.enabledConnectorsFor(this.states.get(botId)?.profile ?? ({} as BotSettings)).includes(pkg.id))
+        .flatMap((pkg) =>
+        pkg.tools.map((tool) => ({
+          name: tool.name,
+          risk: tool.risk,
+          description: tool.description,
+        })),
+      ),
     ];
   }
 
@@ -2945,6 +3032,10 @@ export class BotManager {
       })),
       enabledMcpServers: this.enabledMcpServersFor(state.profile),
       enabledMcpTools: this.enabledMcpToolsFor(state.profile),
+      availableConnectors: this.connectorViewsCache.filter(
+        (view) => view.enabled && view.trusted,
+      ),
+      enabledConnectors: this.enabledConnectorsFor(state.profile),
     };
   }
 
@@ -3607,6 +3698,7 @@ export class BotManager {
       maxToolCalls?: unknown;
       enabledTools?: unknown;
       enabledSkills?: unknown;
+      enabledConnectors?: unknown;
       enabledMcpServers?: unknown;
       enabledMcpTools?: unknown;
       contextChars?: unknown;
@@ -3765,6 +3857,25 @@ export class BotManager {
       profile.enabledSkills = next;
     }
 
+    let connectorsChanged = false;
+    if (input.enabledConnectors !== undefined) {
+      if (
+        !Array.isArray(input.enabledConnectors) ||
+        input.enabledConnectors.some((id) => typeof id !== "string")
+      ) {
+        throw new HttpError(422, "INVALID_INPUT", "enabledConnectors must be a string array");
+      }
+      const available = new Set(this.connectorPackagesCache.map((pkg) => pkg.id));
+      const next = [
+        ...new Set(
+          input.enabledConnectors.filter((id): id is string => available.has(id)),
+        ),
+      ];
+      const current = this.enabledConnectorsFor(profile);
+      connectorsChanged = next.length !== current.length || next.some((id) => !current.includes(id));
+      profile.enabledConnectors = next;
+    }
+
     let mcpChanged = false;
     if (input.enabledMcpServers !== undefined) {
       if (
@@ -3824,7 +3935,7 @@ export class BotManager {
     state.profile = profile;
     // 预算变化只改 runtime 上限，不重建 runtime，避免打断正在进行的 Turn
     if (contextChanged) state.runtime.setContextChars(profile.contextChars);
-    if (workspaceChanged || soulChanged || limitsChanged || toolsChanged || skillsChanged || mcpChanged || modelChanged) {
+    if (workspaceChanged || soulChanged || limitsChanged || toolsChanged || skillsChanged || mcpChanged || connectorsChanged || modelChanged) {
       const messages = state.record.messages;
       const summary = state.record.summary;
       state.runtime = this.createRuntime(
@@ -3840,6 +3951,7 @@ export class BotManager {
         this.enabledSkillsFor(profile),
         this.enabledMcpServersFor(profile),
         this.enabledMcpToolsFor(profile),
+        this.enabledConnectorsFor(profile),
       );
       state.runtime.restoreMessages(messages);
       state.runtime.setContextSummary(summary);
@@ -3862,6 +3974,128 @@ export class BotManager {
     }
     this.broadcastHost({ type: "bot.changed", id: botId, action: "updated" });
     return this.botSettingsView(botId);
+  }
+
+  // —— 连接器（可安装包） ——
+
+  /** botCount 必须按 Bot 实际启用的连接器统计；包库自身无法知道 Bot 配置。 */
+  private async withConnectorBotCounts(views: ConnectorView[]): Promise<ConnectorView[]> {
+    const available = new Set(this.connectorPackagesCache.map((pkg) => pkg.id));
+    const counts = new Map<string, number>();
+    for (const definition of await this.registry.list()) {
+      const profile = await new BotSettingsStore(this.store.root, definition.id).load({
+        schemaVersion: 1,
+        name: definition.name,
+        workspace: this.defaults.workspace,
+        model: this.model,
+        maxSteps: this.defaults.maxSteps,
+        maxToolCalls: this.defaults.maxToolCalls,
+        contextChars: this.maxContextChars,
+        reasoningEffort: "auto",
+      });
+      const enabled =
+        profile.enabledConnectors === undefined
+          ? available
+          : new Set(profile.enabledConnectors.filter((id) => available.has(id)));
+      for (const id of enabled) counts.set(id, (counts.get(id) ?? 0) + 1);
+    }
+    return views.map((view) => ({ ...view, botCount: counts.get(view.id) ?? 0 }));
+  }
+
+  async connectorView(includeToken = false): Promise<ConnectorView[]> {
+    return await this.withConnectorBotCounts(await this.connectors.view({ includeToken }));
+  }
+
+  async connectorLocalDirs(): Promise<string[]> {
+    return await this.connectors.localDirs();
+  }
+
+  async connectorInstall(input: {
+    url: string;
+    ref?: string;
+    subdir?: string;
+    confirm?: boolean;
+  }): Promise<{
+    connectors: ConnectorView[];
+    warnings: string[];
+    skipped?: Array<{ id: string; reason: string }>;
+  }> {
+    const result = await this.connectors.install(input);
+    if (input.confirm) await this.refreshConnectorPackages();
+    return { ...result, connectors: await this.withConnectorBotCounts(result.connectors) };
+  }
+
+  async connectorAddLocalDir(dir: string): Promise<ConnectorView[]> {
+    const views = await this.connectors.addLocalDir(dir);
+    await this.refreshConnectorPackages();
+    return await this.withConnectorBotCounts(views);
+  }
+
+  async connectorRemoveLocalDir(dir: string): Promise<ConnectorView[]> {
+    const views = await this.connectors.removeLocalDir(dir);
+    await this.refreshConnectorPackages();
+    return await this.withConnectorBotCounts(views);
+  }
+
+  async connectorSetEnabled(id: string, enabled: boolean): Promise<ConnectorView[]> {
+    const views = await this.connectors.setEnabled(id, enabled);
+    await this.refreshConnectorPackages();
+    this.rebuildAllRuntimes();
+    return await this.withConnectorBotCounts(views);
+  }
+
+  async connectorSetTrusted(id: string, trusted: boolean): Promise<ConnectorView[]> {
+    const views = await this.connectors.setTrusted(id, trusted);
+    await this.refreshConnectorPackages();
+    this.rebuildAllRuntimes();
+    return await this.withConnectorBotCounts(views);
+  }
+
+  async connectorRotateToken(): Promise<ConnectorView[]> {
+    await this.connectors.rotateToken();
+    return await this.withConnectorBotCounts(await this.connectors.view({ includeToken: true }));
+  }
+
+  async connectorCheckUpdates(): Promise<ConnectorUpdateView[]> {
+    return await this.connectors.checkUpdates();
+  }
+
+  async connectorUpdate(id: string, force = false): Promise<ConnectorView> {
+    const view = await this.connectors.update(id, force);
+    await this.refreshConnectorPackages();
+    this.rebuildAllRuntimes();
+    const [counted] = await this.withConnectorBotCounts([view]);
+    return counted ?? view;
+  }
+
+  async connectorRollback(id: string): Promise<ConnectorView> {
+    const view = await this.connectors.rollback(id);
+    await this.refreshConnectorPackages();
+    this.rebuildAllRuntimes();
+    const [counted] = await this.withConnectorBotCounts([view]);
+    return counted ?? view;
+  }
+
+  async connectorUninstall(id: string): Promise<void> {
+    await this.connectors.uninstall(id);
+    await this.refreshConnectorPackages();
+    this.rebuildAllRuntimes();
+  }
+
+  connectorVerifyBridgeToken(header: string | undefined): boolean {
+    return this.connectors.verifyBridgeToken(header);
+  }
+
+  connectorBridgeHello(machine?: string): { sessionId: string; connected: boolean } {
+    return this.connectors.bridgeHello(machine);
+  }
+
+  async connectorBridgePoll(sessionId: string, timeoutMs?: number) {
+    return await this.connectors.bridgePoll(sessionId, timeoutMs);
+  }
+
+  async connectorSendNotify(input: { title: string; message: string }) {
+    return await this.connectors.sendNotify(input);
   }
 
   async vaultCreate(input: {
