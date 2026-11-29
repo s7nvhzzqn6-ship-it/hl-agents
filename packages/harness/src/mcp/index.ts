@@ -4,6 +4,7 @@ import type { Tool, ToolContext, ToolResult } from "@hl/agent-core";
 import type { McpServerConfig } from "../config/index.ts";
 export type { McpServerConfig };
 import { fail, InputError, truncateUtf8 } from "../tools/input.ts";
+import { assertAllowedUrl } from "../tools/http.ts";
 import { redactSecrets } from "../tools/redact.ts";
 import type { VaultBinding, VaultRequestContext, VaultResolveResult, VaultResolver } from "../tools/bash.ts";
 
@@ -28,6 +29,24 @@ export interface McpVaultRef {
   prefix?: string;
 }
 
+/** 单个 server 的运行状态快照；供 Web 管理页展示 */
+export interface McpServerStatus {
+  name: string;
+  transport: "stdio" | "http";
+  state: "connected" | "connecting" | "error";
+  tools: McpToolInfo[];
+  lastError?: string;
+  lastConnectedAt?: string;
+  lastRefreshAt?: string;
+}
+
+/** 临时测试连接的结果；失败属于业务结果，不抛错 */
+export interface McpTestResult {
+  ok: boolean;
+  tools: McpToolInfo[];
+  error?: string;
+}
+
 export interface McpManagerOptions {
   logger?: (event: Record<string, unknown>) => void;
   resolveVault?: (
@@ -38,6 +57,8 @@ export interface McpManagerOptions {
   reconnect?: Partial<McpReconnectOptions>;
   /** 周期性 tools/list 刷新间隔；默认 10 分钟，0 关闭 */
   refreshIntervalMs?: number;
+  /** 工具集合变化（首次连接 / 刷新 / 重连）后回调；宿主用它重建 runtime */
+  onToolsChanged?: (server: string, tools: McpToolInfo[]) => void;
 }
 
 const DEFAULT_REFRESH_MS = 10 * 60_000;
@@ -79,6 +100,8 @@ interface McpTransport {
   readonly config: McpServerConfig;
   /** 重连成功并拿到新工具列表后的回调；Manager 用它刷新缓存 */
   onToolsChanged?: (tools: McpToolInfo[]) => void;
+  /** 调用/连接失败时上报；Manager 用它更新 lastError */
+  onError?: (error: unknown) => void;
   toolName(tool: string): string;
   allowsTool(tool: string): boolean;
   listTools(): Promise<McpToolInfo[]>;
@@ -100,6 +123,41 @@ function allowlisted(config: McpServerConfig, tool: string): boolean {
   return true;
 }
 
+function isLoopbackHost(hostname: string): boolean {
+  const host = hostname.toLowerCase().replace(/^\[|\]$/g, "");
+  return host === "localhost" || host === "127.0.0.1" || host === "::1";
+}
+
+function isRfc1918(hostname: string): boolean {
+  const parts = hostname.split(".").map(Number);
+  if (parts.length !== 4 || parts.some((part) => !Number.isInteger(part) || part < 0 || part > 255)) {
+    return false;
+  }
+  const [a, b] = parts as [number, number, number, number];
+  if (a === 10) return true;
+  if (a === 172 && b >= 16 && b <= 31) return true;
+  if (a === 192 && b === 168) return true;
+  return false;
+}
+
+/**
+ * MCP HTTP endpoint 的地址校验：loopback 始终允许；
+ * allowPrivate 只额外放行 RFC1918 字面 IP，链路本地/metadata/组播仍然拒绝。
+ */
+export async function assertMcpUrl(url: URL, allowPrivate: boolean): Promise<void> {
+  if (isLoopbackHost(url.hostname)) return;
+  if (!allowPrivate) {
+    await assertAllowedUrl(url, false);
+    return;
+  }
+  try {
+    await assertAllowedUrl(url, false);
+  } catch (error) {
+    const host = url.hostname.toLowerCase().replace(/^\[|\]$/g, "");
+    if (!isRfc1918(host)) throw error;
+  }
+}
+
 function parseToolInfos(
   config: McpServerConfig,
   result: Record<string, unknown>,
@@ -116,6 +174,8 @@ function parseToolInfos(
       tool.annotations && typeof tool.annotations === "object"
         ? (tool.annotations as Record<string, unknown>)
         : undefined;
+    const destructive = annotations?.destructiveHint === true;
+    if (destructive && config.allowDestructive === false) continue;
     infos.push({
       name,
       description: typeof tool.description === "string" ? tool.description : undefined,
@@ -123,7 +183,7 @@ function parseToolInfos(
         tool.inputSchema && typeof tool.inputSchema === "object"
           ? (tool.inputSchema as Record<string, unknown>)
           : undefined,
-      destructive: annotations?.destructiveHint === true,
+      destructive,
     });
   }
   return infos;
@@ -533,7 +593,9 @@ class McpHttpConnection implements McpTransport {
     this.sessionId = null;
     if (!session) return;
     try {
-      await fetch(this.url, {
+      const target = new URL(this.url);
+      await assertMcpUrl(target, this.config.allowPrivate === true);
+      await fetch(target, {
         method: "DELETE",
         headers: { "mcp-session-id": session },
         signal: AbortSignal.timeout(2_000),
@@ -646,7 +708,16 @@ class McpHttpConnection implements McpTransport {
     if (signal?.aborted) controller.abort();
     else signal?.addEventListener("abort", onAbort, { once: true });
     try {
-      return await fetch(this.url, {
+      const target = new URL(this.url);
+      try {
+        await assertMcpUrl(target, this.config.allowPrivate === true);
+      } catch (error) {
+        throw new McpError(
+          "MCP_URL_BLOCKED",
+          error instanceof Error ? error.message : String(error),
+        );
+      }
+      return await fetch(target, {
         method: "POST",
         headers: {
           "content-type": "application/json",
@@ -660,6 +731,7 @@ class McpHttpConnection implements McpTransport {
         signal: controller.signal,
       });
     } catch (error) {
+      if (error instanceof McpError) throw error;
       const aborted = signal?.aborted === true || controller.signal.aborted;
       throw new McpError(
         aborted ? "MCP_ABORTED" : "MCP_DOWN",
@@ -897,13 +969,15 @@ function createMcpTool(
 export class McpManager {
   private readonly connections = new Map<string, McpTransport>();
   private readonly toolInfos = new Map<string, McpToolInfo[]>();
-  private readonly configs: McpServerConfig[];
+  private readonly statuses = new Map<string, McpServerStatus>();
+  private configs: McpServerConfig[];
   private readonly options: McpManagerOptions;
   private refreshTimer: NodeJS.Timeout | null = null;
   private refreshChain: Promise<void> = Promise.resolve();
+  private reloading = false;
 
   constructor(configs: McpServerConfig[], options: McpManagerOptions = {}) {
-    this.configs = configs;
+    this.configs = [...configs];
     this.options = options;
   }
 
@@ -911,32 +985,143 @@ export class McpManager {
   async init(): Promise<void> {
     for (const config of this.configs) {
       if (this.connections.has(config.name)) continue;
-      const connection: McpTransport =
-        config.transport === "http"
-          ? new McpHttpConnection(config, this.options.logger)
-          : new McpConnection(config, this.options.logger, this.options.reconnect);
-      connection.onToolsChanged = (tools) => {
-        this.toolInfos.set(config.name, tools);
-      };
-      this.connections.set(config.name, connection);
-      try {
-        const tools = await connection.listTools();
-        this.toolInfos.set(config.name, tools);
-        this.options.logger?.({
-          event: "web.mcp.ready",
-          server: config.name,
-          transport: config.transport,
-          tools: tools.length,
-        });
-      } catch (error) {
-        this.options.logger?.({
-          event: "web.mcp.down",
-          server: config.name,
-          error: error instanceof Error ? error.message : String(error),
-        });
-      }
+      await this.connectServer(config);
     }
     this.startRefreshTimer();
+  }
+
+  /** 建立单个连接并记录状态；失败只标记 error，不抛出 */
+  private async connectServer(config: McpServerConfig): Promise<void> {
+    this.setStatus(config, "connecting");
+    const connection = this.createTransport(config);
+    this.connections.set(config.name, connection);
+    try {
+      const tools = await connection.listTools();
+      this.toolInfos.set(config.name, tools);
+      this.setStatus(config, "connected", { tools });
+      this.options.logger?.({
+        event: "web.mcp.ready",
+        server: config.name,
+        transport: config.transport,
+        tools: tools.length,
+      });
+      this.notifyToolsChanged(config.name, tools);
+    } catch (error) {
+      const message = error instanceof Error ? error.message : String(error);
+      this.setStatus(config, "error", { error: message });
+      this.options.logger?.({
+        event: "web.mcp.down",
+        server: config.name,
+        error: message,
+      });
+    }
+  }
+
+  private createTransport(config: McpServerConfig): McpTransport {
+    const connection: McpTransport =
+      config.transport === "http"
+        ? new McpHttpConnection(config, this.options.logger)
+        : new McpConnection(config, this.options.logger, this.options.reconnect);
+    connection.onToolsChanged = (tools) => {
+      this.toolInfos.set(config.name, tools);
+      this.setStatus(config, "connected", { tools });
+      this.notifyToolsChanged(config.name, tools);
+    };
+    connection.onError = (error) => {
+      const message = error instanceof Error ? error.message : String(error);
+      this.setStatus(config, "error", { error: message });
+    };
+    return connection;
+  }
+
+  private setStatus(
+    config: McpServerConfig,
+    state: McpServerStatus["state"],
+    extra: { tools?: McpToolInfo[]; error?: string } = {},
+  ): void {
+    const previous = this.statuses.get(config.name);
+    const now = new Date().toISOString();
+    this.statuses.set(config.name, {
+      name: config.name,
+      transport: config.transport === "http" ? "http" : "stdio",
+      state,
+      tools: extra.tools ?? previous?.tools ?? [],
+      lastError: state === "error" ? (extra.error ?? previous?.lastError) : undefined,
+      lastConnectedAt: state === "connected" ? now : previous?.lastConnectedAt,
+      lastRefreshAt: state === "connected" ? now : previous?.lastRefreshAt,
+    });
+  }
+
+  private notifyToolsChanged(server: string, tools: McpToolInfo[]): void {
+    if (this.reloading) return;
+    this.options.onToolsChanged?.(server, tools);
+  }
+
+  /** 单个 server 的运行状态；按配置顺序返回 */
+  status(): McpServerStatus[] {
+    return this.configs.map((config) => {
+      const current = this.statuses.get(config.name);
+      return {
+        name: config.name,
+        transport: config.transport === "http" ? "http" : "stdio",
+        state: current?.state ?? "connecting",
+        tools: this.toolInfos.get(config.name) ?? current?.tools ?? [],
+        lastError: current?.lastError,
+        lastConnectedAt: current?.lastConnectedAt,
+        lastRefreshAt: current?.lastRefreshAt,
+      };
+    });
+  }
+
+  /** 按 name diff 热重载：只重建新增/变更的 server，保留未变连接 */
+  async reload(next: McpServerConfig[]): Promise<void> {
+    const previous = new Map(this.configs.map((config) => [config.name, config]));
+    const target = new Map(next.map((config) => [config.name, config]));
+    this.reloading = true;
+    try {
+      for (const [name, config] of previous) {
+        const upcoming = target.get(name);
+        if (upcoming && JSON.stringify(upcoming) === JSON.stringify(config)) continue;
+        await this.connections.get(name)?.close().catch(() => undefined);
+        this.connections.delete(name);
+        this.toolInfos.delete(name);
+        this.statuses.delete(name);
+      }
+      this.configs = [...next];
+      for (const config of this.configs) {
+        if (this.connections.has(config.name)) continue;
+        await this.connectServer(config);
+      }
+      this.startRefreshTimer();
+    } finally {
+      this.reloading = false;
+    }
+  }
+
+  /** 只重建一个 server；不存在返回 false */
+  async restart(name: string): Promise<boolean> {
+    const config = this.configs.find((entry) => entry.name === name);
+    if (!config) return false;
+    await this.connections.get(name)?.close().catch(() => undefined);
+    this.connections.delete(name);
+    this.toolInfos.delete(name);
+    this.statuses.delete(name);
+    await this.connectServer(config);
+    return true;
+  }
+
+  /** 临时连接测试；不加入 manager，失败作为业务结果返回 */
+  async test(config: McpServerConfig): Promise<McpTestResult> {
+    const connection = this.createTransport(config);
+    try {
+      const tools = await connection.listTools();
+      return { ok: true, tools };
+    } catch (error) {
+      const message = error instanceof Error ? error.message : String(error);
+      return { ok: false, tools: [], error: message.slice(0, 500) };
+    } finally {
+      await connection.close().catch(() => undefined);
+    }
   }
 
   /**
@@ -945,23 +1130,31 @@ export class McpManager {
    */
   async refreshTools(): Promise<void> {
     const run = this.refreshChain.then(async () => {
-      for (const [name, connection] of this.connections) {
+      for (const config of this.configs) {
+        const connection = this.connections.get(config.name);
+        if (!connection) continue;
         if (connection.config.transport !== "http" && !connection.isConnected()) continue;
         try {
           const tools = await connection.listTools();
-          const previous = this.toolInfos.get(name);
-          if (JSON.stringify(previous) === JSON.stringify(tools)) continue;
-          this.toolInfos.set(name, tools);
-          this.options.logger?.({
-            event: "web.mcp.tools.refreshed",
-            server: name,
-            tools: tools.length,
-          });
+          const previous = this.toolInfos.get(config.name);
+          const changed = JSON.stringify(previous) !== JSON.stringify(tools);
+          this.toolInfos.set(config.name, tools);
+          this.setStatus(config, "connected", { tools });
+          if (changed) {
+            this.options.logger?.({
+              event: "web.mcp.tools.refreshed",
+              server: config.name,
+              tools: tools.length,
+            });
+            this.notifyToolsChanged(config.name, tools);
+          }
         } catch (error) {
+          const message = error instanceof Error ? error.message : String(error);
+          this.setStatus(config, "error", { error: message });
           this.options.logger?.({
             event: "web.mcp.refresh.failed",
-            server: name,
-            error: error instanceof Error ? error.message : String(error),
+            server: config.name,
+            error: message,
           });
         }
       }
@@ -1018,5 +1211,6 @@ export class McpManager {
     }
     this.connections.clear();
     this.toolInfos.clear();
+    this.statuses.clear();
   }
 }

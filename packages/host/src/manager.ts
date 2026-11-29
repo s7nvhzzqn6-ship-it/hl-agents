@@ -5,7 +5,7 @@ import { DeepSeekProvider } from "@hl/ai";
 import type { Message, Provider, ReasoningEffort } from "@hl/ai";
 import type { AgentRuntime, RunEvent, Tool, ToolResult } from "@hl/agent-core";
 import { createHarness, createSkillTools, McpManager } from "@hl/harness";
-import type { AppConfig } from "@hl/harness";
+import type { AppConfig, McpServerConfig } from "@hl/harness";
 import type {
   AttachmentView,
   BotDetail,
@@ -22,6 +22,8 @@ import type {
   InboxEntryView,
   InboxView,
   Material,
+  McpServerView,
+  McpTestResultView,
   MemoryScope,
   MessageView,
   ServerEvent,
@@ -88,6 +90,14 @@ import { KnowledgeError, KnowledgeStore, type KnowledgeWriteInput } from "./know
 import { CredentialVault, hostAllowed, type VaultFieldInput } from "./vault.ts";
 import { SecretDetectedError } from "./secrets.ts";
 import { SkillLibrary, SkillLibraryError } from "./skills.ts";
+import {
+  buildMcpViews,
+  McpServerError,
+  McpServerStore,
+  normalizeMcpServer,
+  toMcpToolView,
+  type MergedMcpServer,
+} from "./mcp-servers.ts";
 
 /** 保管库字段入参校验：只接受 { key, label?, value, secret? } */
 function parseVaultFields(raw: unknown): VaultFieldInput[] {
@@ -167,6 +177,8 @@ interface ManagerOptions {
   vault: CredentialVault;
   /** 全局技能库；省略时使用 ~/.hl/skills */
   skills?: SkillLibrary;
+  /** Web 端 MCP 配置；省略时使用 <dataDir>/mcp.json */
+  mcpServers?: McpServerStore;
   epoch: string;
   logger?: (event: Record<string, unknown>) => void;
 }
@@ -219,7 +231,9 @@ export class BotManager {
   private readonly factProposals: FactProposalStore;
   private readonly vault: CredentialVault;
   private readonly notes: PrivateNotesStore;
-  private readonly mcp: McpManager;
+  private readonly mcpServers: McpServerStore;
+  private mcp: McpManager;
+  private mcpRebuildTimer: NodeJS.Timeout | null = null;
   private readonly epoch: string;
   private readonly logger?: (event: Record<string, unknown>) => void;
   private readonly states = new Map<string, ConversationState>();
@@ -294,9 +308,10 @@ export class BotManager {
     this.factProposals = options.factProposals;
     this.vault = options.vault;
     this.notes = new PrivateNotesStore(this.registry.root);
-    this.mcp = new McpManager(this.config.mcp?.servers ?? [], { logger: this.logger });
-    this.epoch = options.epoch;
     this.logger = options.logger;
+    this.mcpServers = options.mcpServers ?? new McpServerStore(this.store.root);
+    this.mcp = this.createMcpManager(this.config.mcp?.servers ?? []);
+    this.epoch = options.epoch;
     this.models = [
       {
         name: options.config.model,
@@ -315,6 +330,26 @@ export class BotManager {
     };
     this.maxContextChars = options.config.maxContextChars ?? 200_000;
     this.metaHarness = this.buildMetaHarness();
+  }
+
+  private createMcpManager(configs: McpServerConfig[]): McpManager {
+    return new McpManager(configs, {
+      logger: this.logger,
+      reconnect: this.config.mcp?.reconnect,
+      refreshIntervalMs: this.config.mcp?.refreshIntervalMs,
+      onToolsChanged: () => this.scheduleMcpRebuild(),
+    });
+  }
+
+  /** MCP 工具集合变化后延迟重建 runtime，避免周期刷新抖动 */
+  private scheduleMcpRebuild(): void {
+    if (this.mcpRebuildTimer) return;
+    this.mcpRebuildTimer = setTimeout(() => {
+      this.mcpRebuildTimer = null;
+      this.rebuildAllRuntimes();
+      this.broadcastHost({ type: "mcp.changed", action: "refreshed" });
+    }, 1_000);
+    this.mcpRebuildTimer.unref?.();
   }
 
   async init(): Promise<void> {
@@ -336,6 +371,8 @@ export class BotManager {
     };
     this.metaHarness = this.buildMetaHarness();
     await this.skills.init();
+    const effective = await this.mcpServers.effective(this.config.mcp?.servers ?? []);
+    this.mcp = this.createMcpManager(effective);
     await this.mcp.init();
     const bots = await this.registry.list();
     for (const bot of bots) {
@@ -2715,6 +2752,7 @@ export class BotManager {
     return {
       botId,
       name: state.profile.name,
+      ...(state.profile.avatar ? { avatar: state.profile.avatar } : {}),
       group: state.group,
       groups,
       workspace: state.profile.workspace,
@@ -2932,6 +2970,189 @@ export class BotManager {
     }
   }
 
+  /** MCP 页面视图：合并 config.yaml 与 Web 配置，附带连接状态与启用 Bot 数 */
+  async mcpView(): Promise<McpServerView[]> {
+    const merged = await this.mcpServers.merge(this.config.mcp?.servers ?? []);
+    return buildMcpViews(merged, this.mcp.status(), this.mcpEnabledBots(merged));
+  }
+
+  private mcpEnabledBots(merged: MergedMcpServer[]): Map<string, number> {
+    const counts = new Map<string, number>();
+    for (const state of this.states.values()) {
+      const enabled = state.profile.enabledTools;
+      for (const entry of merged) {
+        const prefix = "mcp." + entry.config.name + ".";
+        const visible = enabled === undefined || enabled.some((name) => name.startsWith(prefix));
+        if (visible) counts.set(entry.config.name, (counts.get(entry.config.name) ?? 0) + 1);
+      }
+    }
+    return counts;
+  }
+
+  private hasRunningTurn(): boolean {
+    for (const state of this.states.values()) {
+      if (state.record.turns.some((turn) => turn.status === "running")) return true;
+    }
+    return false;
+  }
+
+  private assertMcpIdle(): void {
+    if (this.hasRunningTurn()) {
+      throw new HttpError(409, "TURN_BUSY", "cannot change mcp servers while a turn is running");
+    }
+  }
+
+  private mapMcpError(error: unknown): never {
+    if (error instanceof McpServerError) {
+      const status =
+        error.code === "MCP_NOT_FOUND"
+          ? 404
+          : error.code === "MCP_CONFIG_READONLY"
+            ? 403
+            : error.code === "MCP_CONFLICT"
+              ? 409
+              : 422;
+      throw new HttpError(status, error.code, error.message);
+    }
+    throw error;
+  }
+
+  private async reloadMcp(
+    action: "created" | "updated" | "removed" | "toggled" | "restarted" | "refreshed",
+    name?: string,
+  ): Promise<void> {
+    this.assertMcpIdle();
+    const effective = await this.mcpServers.effective(this.config.mcp?.servers ?? []);
+    await this.mcp.reload(effective);
+    this.rebuildAllRuntimes();
+    this.broadcastHost({ type: "mcp.changed", id: name, action });
+  }
+
+  /** 新增 Web 配置；与 config.yaml 同名时形成覆盖 */
+  async mcpCreate(input: Record<string, unknown>, confirm: unknown): Promise<McpServerView[]> {
+    this.assertMcpIdle();
+    try {
+      await this.mcpServers.upsert(input, confirm === true);
+    } catch (error) {
+      return this.mapMcpError(error);
+    }
+    const name = typeof input.name === "string" ? input.name.trim() : "";
+    await this.reloadMcp("created", name);
+    return this.mcpView();
+  }
+
+  /** 只编辑 Web 配置；config.yaml 条目不可直接编辑 */
+  async mcpUpdate(
+    name: string,
+    input: Record<string, unknown>,
+    confirm: unknown,
+  ): Promise<McpServerView[]> {
+    this.assertMcpIdle();
+    const merged = await this.mcpServers.merge(this.config.mcp?.servers ?? []);
+    const existing = merged.find((entry) => entry.config.name === name);
+    if (!existing) throw new HttpError(404, "MCP_NOT_FOUND", "mcp server not found: " + name);
+    if (existing.source === "config") {
+      throw new HttpError(
+        403,
+        "MCP_CONFIG_READONLY",
+        "config.yaml servers cannot be edited; add a web override instead",
+      );
+    }
+    const patch: Record<string, unknown> = { ...input, name };
+    // 未传 env/headers 时保留原值；页面只展示 key，不回传明文
+    if (patch.env === undefined) patch.env = existing.config.env;
+    if (patch.headers === undefined) patch.headers = existing.config.headers;
+    try {
+      await this.mcpServers.upsert(patch, confirm === true);
+    } catch (error) {
+      return this.mapMcpError(error);
+    }
+    await this.reloadMcp("updated", name);
+    return this.mcpView();
+  }
+
+  async mcpRemove(name: string): Promise<McpServerView[]> {
+    this.assertMcpIdle();
+    const merged = await this.mcpServers.merge(this.config.mcp?.servers ?? []);
+    const target = merged.find((entry) => entry.config.name === name);
+    if (!target) throw new HttpError(404, "MCP_NOT_FOUND", "mcp server not found: " + name);
+    if (target.source === "config") {
+      throw new HttpError(403, "MCP_CONFIG_READONLY", "config.yaml servers cannot be removed");
+    }
+    try {
+      await this.mcpServers.remove(name);
+    } catch (error) {
+      return this.mapMcpError(error);
+    }
+    await this.reloadMcp("removed", name);
+    return this.mcpView();
+  }
+
+  async mcpSetEnabled(name: string, enabled: unknown): Promise<McpServerView[]> {
+    this.assertMcpIdle();
+    if (typeof enabled !== "boolean") {
+      throw new HttpError(422, "INVALID_INPUT", "enabled must be a boolean");
+    }
+    const merged = await this.mcpServers.merge(this.config.mcp?.servers ?? []);
+    if (!merged.some((entry) => entry.config.name === name)) {
+      throw new HttpError(404, "MCP_NOT_FOUND", "mcp server not found: " + name);
+    }
+    await this.mcpServers.setEnabled(name, enabled);
+    await this.reloadMcp("toggled", name);
+    return this.mcpView();
+  }
+
+  async mcpTest(input: unknown): Promise<McpTestResultView> {
+    const record = (
+      typeof input === "object" && input !== null ? input : {}
+    ) as Record<string, unknown>;
+    let config: McpServerConfig;
+    if (
+      typeof record.name === "string" &&
+      record.transport === undefined &&
+      record.command === undefined &&
+      record.url === undefined
+    ) {
+      const merged = await this.mcpServers.merge(this.config.mcp?.servers ?? []);
+      const target = merged.find((entry) => entry.config.name === record.name);
+      if (!target) {
+        throw new HttpError(404, "MCP_NOT_FOUND", "mcp server not found: " + record.name);
+      }
+      config = target.config;
+    } else {
+      try {
+        config = normalizeMcpServer(input);
+      } catch (error) {
+        return this.mapMcpError(error);
+      }
+    }
+    const result = await this.mcp.test(config);
+    return {
+      ok: result.ok,
+      tools: result.tools.map((tool) => toMcpToolView(config.name, tool)),
+      ...(result.error ? { error: result.error } : {}),
+    };
+  }
+
+  async mcpRestart(name: string): Promise<McpServerView[]> {
+    this.assertMcpIdle();
+    const merged = await this.mcpServers.merge(this.config.mcp?.servers ?? []);
+    const target = merged.find((entry) => entry.config.name === name);
+    if (!target) throw new HttpError(404, "MCP_NOT_FOUND", "mcp server not found: " + name);
+    if (!target.enabled) {
+      throw new HttpError(409, "MCP_DISABLED", "enable the server before restarting it");
+    }
+    await this.mcp.restart(name);
+    this.rebuildAllRuntimes();
+    this.broadcastHost({ type: "mcp.changed", id: name, action: "restarted" });
+    return this.mcpView();
+  }
+
+  async mcpReloadAll(): Promise<McpServerView[]> {
+    await this.reloadMcp("refreshed");
+    return this.mcpView();
+  }
+
   /** 全局设置：模型条目（多供应商）+ 默认模型 + 通用默认值 */
   async updateSettings(input: {
     models?: unknown;
@@ -3068,6 +3289,7 @@ export class BotManager {
     botId: string,
     input: {
       name?: unknown;
+      avatar?: unknown;
       group?: unknown;
       workspace?: unknown;
       model?: unknown;
@@ -3109,6 +3331,18 @@ export class BotManager {
         throw new HttpError(422, "INVALID_INPUT", "name must be a non-empty string");
       }
       profile.name = normalizeName(input.name, profile.name);
+    }
+
+    if (input.avatar !== undefined) {
+      if (input.avatar === null) {
+        delete profile.avatar;
+      } else {
+        const avatar = normalizeAvatar(input.avatar);
+        if (!avatar) {
+          throw new HttpError(422, "INVALID_INPUT", "avatar must be a supported shape and color");
+        }
+        profile.avatar = avatar;
+      }
     }
 
     if (input.group !== undefined) {
@@ -4535,6 +4769,10 @@ export class BotManager {
   }
 
   async close(): Promise<void> {
+    if (this.mcpRebuildTimer) {
+      clearTimeout(this.mcpRebuildTimer);
+      this.mcpRebuildTimer = null;
+    }
     await this.mcp.close().catch(() => undefined);
     const states = [...this.states.values()];
     const runs = states

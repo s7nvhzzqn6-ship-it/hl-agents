@@ -271,6 +271,9 @@ apps/
 | POST | `/api/skills/refresh`、`/api/skills/check-updates` | 重扫目录 / 探测远端更新 |
 | GET / PUT / DELETE | `/api/skills/:name` | 详情与 SKILL.md 原文 / 手动编辑（仅受管）/ 卸载 |
 | POST | `/api/skills/:name/update`、`/rollback` | 升级（`force` 覆盖本地修改）/ 回滚到上一快照 |
+| GET | `/api/mcp` | MCP server 列表、连接状态、工具、来源与启用 Bot 数（env/headers 只回 key） |
+| POST / PATCH / DELETE | `/api/mcp`、`/api/mcp/:name` | 新增 / 编辑 / 启停 / 删除页面配置；stdio 需 `confirm`，config-only 不可编辑删除 |
+| POST | `/api/mcp/test`、`/api/mcp/:name/restart`、`/api/mcp/reload` | 测试连接 / 单重启 / 全部重启；运行中 Turn 返回 409 |
 | GET | `/api/bots/:id/conversation` | `{ conversation, activeTurn, lastSeq, epoch }`：唯一持续对话线程的完整快照 |
 | POST | `/api/bots/:id/turns` | `{ input, clientTurnId, attachments? }`，202 + `{ turnId }`；附件为上传接口返回的 `AttachmentView[]`（路径必须位于该 Bot workspace 的 `.hl/uploads/` 下），Host 会把路径清单拼进模型输入；Bot 忙返回 409 `TURN_BUSY`；全局并发满 429；重复 id 且 Turn running/done 返回原 turnId；interrupted/aborted 返回 409 `TURN_INTERRUPTED` + `retryable: true`；error 返回 409 `TURN_FAILED`，`retryable` 取原始 error 事件的值 |
 | POST | `/api/bots/:id/uploads?name=<文件名>` | 原始二进制上传（Content-Type 即文件类型），单文件 ≤50 MB；落到 workspace 的 `.hl/uploads/<日期>/`，返回 `{ id, name, mime, size, path }` |

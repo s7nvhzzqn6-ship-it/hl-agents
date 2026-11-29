@@ -20,6 +20,10 @@ export interface McpServerConfig {
   timeoutMs?: number;
   allowTools?: string[];
   denyTools?: string[];
+  /** false 时不注册 destructive 工具；省略保持注册（兼容既有配置） */
+  allowDestructive?: boolean;
+  /** http transport 额外放行 RFC1918 字面 IP；loopback 始终允许 */
+  allowPrivate?: boolean;
 }
 
 export interface AppConfig {
@@ -35,7 +39,13 @@ export interface AppConfig {
   maxOutputTokens?: number;
   timeoutMs?: number;
   /** MCP client 配置；未配置时不连接任何 server */
-  mcp?: { servers: McpServerConfig[] };
+  mcp?: {
+    servers: McpServerConfig[];
+    /** stdio 重连策略；省略用默认 500ms 起、15s 上限、5 次 */
+    reconnect?: { baseDelayMs?: number; maxDelayMs?: number; maxAttempts?: number };
+    /** 周期 tools/list 刷新间隔；默认 10 分钟，0 关闭 */
+    refreshIntervalMs?: number;
+  };
 }
 
 export class ConfigError extends Error {
@@ -160,7 +170,7 @@ export async function loadConfig(options: LoadOptions = {}): Promise<AppConfig> 
   };
 }
 
-function parseMcp(value: unknown): { servers: McpServerConfig[] } | undefined {
+function parseMcp(value: unknown): NonNullable<AppConfig["mcp"]> | undefined {
   if (value === undefined || value === null) return undefined;
   if (!isRecord(value)) throw new ConfigError("mcp must be a mapping");
   const rawServers = value.servers;
@@ -232,9 +242,26 @@ function parseMcp(value: unknown): { servers: McpServerConfig[] } | undefined {
       ...(numberValue(entry.timeout_ms) ? { timeoutMs: numberValue(entry.timeout_ms)! } : {}),
       ...(allowTools ? { allowTools } : {}),
       ...(denyTools ? { denyTools } : {}),
+      ...(entry.allow_destructive === false ? { allowDestructive: false } : {}),
+      ...(entry.allow_private === true ? { allowPrivate: true } : {}),
     });
   }
-  return { servers };
+  const reconnectRaw = isRecord(value.reconnect) ? value.reconnect : undefined;
+  const reconnect: { baseDelayMs?: number; maxDelayMs?: number; maxAttempts?: number } = {};
+  if (reconnectRaw) {
+    const base = numberValue(reconnectRaw.base_delay_ms);
+    const max = numberValue(reconnectRaw.max_delay_ms);
+    const attempts = numberValue(reconnectRaw.max_attempts);
+    if (base !== undefined) reconnect.baseDelayMs = base;
+    if (max !== undefined) reconnect.maxDelayMs = max;
+    if (attempts !== undefined) reconnect.maxAttempts = attempts;
+  }
+  const refreshIntervalMs = numberValue(value.refresh_interval_ms);
+  return {
+    servers,
+    ...(Object.keys(reconnect).length > 0 ? { reconnect } : {}),
+    ...(refreshIntervalMs !== undefined ? { refreshIntervalMs } : {}),
+  };
 }
 
 async function readLayer(filePath: string): Promise<Layer> {

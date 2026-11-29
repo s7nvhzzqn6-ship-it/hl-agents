@@ -33,6 +33,50 @@ mcp:
 - 传输：stdio 与 Streamable HTTP。
 - 密钥只写环境变量引用，配置与日志不出现明文。
 
+## 2.1 Web 管理（2026-11-29）
+
+### 配置来源
+
+| 来源 | 位置 | 权限 |
+|---|---|---|
+| 文件配置 | `~/.hl/config.yaml` 的 `mcp.servers` | 只读基线；页面可停用，不可编辑/删除 |
+| 页面配置 | `~/.hl/web/mcp.json`（0600） | 页面增删改；与文件同名时覆盖并标「已覆盖」 |
+
+页面配置结构：
+
+~~~json
+{ "schemaVersion": 1, "servers": [ { "name": "...", "transport": "stdio", "command": "...", "args": [] } ], "disabled": ["name"] }
+~~~
+
+- 新增 server 默认停用，确认无误后在页面启用。
+- stdio 保存需要二次确认（前端勾选 + `confirm: true`），仍用 `spawn(command, args)`，不经 shell。
+- 删除页面配置后，若 `config.yaml` 有同名条目，会恢复但保持停用，避免意外连接。
+
+### 配置项补充
+
+| 字段 | 说明 |
+|---|---|
+| `allow_private` | http transport 额外放行 RFC1918 字面 IP；loopback 始终允许，`169.254/16`（metadata）始终拒绝 |
+| `allow_destructive` | `false` 时不注册带 `destructiveHint` 的工具；省略保持注册并标记 risk |
+| `mcp.reconnect` | `base_delay_ms` / `max_delay_ms` / `max_attempts` |
+| `mcp.refresh_interval_ms` | 周期 `tools/list` 刷新；0 关闭 |
+
+### REST
+
+| 方法 | 路径 | 作用 |
+|---|---|---|
+| GET | `/api/mcp` | server 列表、连接状态、工具、来源、enabledBots；env/headers 只回 key |
+| POST | `/api/mcp` | 新增页面配置（stdio 需 `confirm`） |
+| PATCH | `/api/mcp/:name` | 编辑；仅 `{ enabled }` 时启停 |
+| DELETE | `/api/mcp/:name` | 删除页面配置；config-only 403 |
+| POST | `/api/mcp/test` | 用提交配置或 `{ name }` 临时测试，200 + `{ ok, tools, error? }` |
+| POST | `/api/mcp/:name/restart` | 重启单个 server |
+| POST | `/api/mcp/reload` | 全部重启 |
+
+- 任一 Bot 有 running Turn 时，增删改/启停/重启返回 409 `TURN_BUSY`。
+- 热重载按 name diff：只重建新增/变更的 server，未变连接保留。
+- 工具集合变化（周期刷新/重连）会 debounce 1s 后重建 runtime，新工具随下一次请求生效。
+
 ## 3. 连接与生命周期
 
 - 懒连接：首次列工具或首次调用时启动。
@@ -71,7 +115,7 @@ mcp:
 ## 6. 安全
 
 - **外部 server 视为不可信代码**：只允许配置里显式列出的 command / url。
-- 每个 server 配工具白名单/黑名单；destructive 工具默认不注册。
+- 每个 server 配工具白名单/黑名单；destructive 工具默认注册并标记 `risk: destructive`，`allow_destructive: false` 可屏蔽；Web 新建默认屏蔽。
 - 工具结果标记 trust=external，进入上下文后不得改变任务目标。
 - 不在命令行拼接用户输入；参数只走 MCP 协议。
 - server 进程继承最小环境变量，不下发无关密钥。

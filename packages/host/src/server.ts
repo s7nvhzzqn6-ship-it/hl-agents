@@ -11,6 +11,7 @@ import { BotRegistry } from "./bots.ts";
 import { MemoryStore } from "./memory.ts";
 import { KnowledgeStore } from "./knowledge.ts";
 import { SkillLibrary } from "./skills.ts";
+import { McpServerStore } from "./mcp-servers.ts";
 import { BotManager, HttpError, MAX_UPLOAD_BYTES } from "./manager.ts";
 import type { ApiErrorBody, HostEvent, ServerEvent } from "@hl/protocol";
 import { SettingsStore } from "./settings.ts";
@@ -89,6 +90,7 @@ export async function startWebServer(options: WebServerOptions): Promise<Running
     root: options.skillsDir ?? path.join(os.homedir(), ".hl", "skills"),
     localDirs: options.skillLocalDirs,
   });
+  const mcpServers = new McpServerStore(dataDir);
   const sessionState = new SessionStateStore(registry.root);
   const facts = new FactStore(registry.root);
   const episodes = new EpisodeStore(registry.root);
@@ -111,6 +113,7 @@ export async function startWebServer(options: WebServerOptions): Promise<Running
       memory,
       knowledge,
       skills,
+      mcpServers,
       inbox,
       sessionState,
       facts,
@@ -338,6 +341,56 @@ async function routeApi(
       expiresAt: pairing.expiresAt,
     });
     return;
+  }
+
+  if (segments[1] === "mcp") {
+    if (!segments[2]) {
+      if (method === "GET") {
+        sendJson(res, 200, { servers: await ctx.manager.mcpView() });
+        return;
+      }
+      if (method === "POST") {
+        const body = await readJson(req);
+        sendJson(res, 201, { servers: await ctx.manager.mcpCreate(body, body.confirm) });
+        return;
+      }
+      throw new HttpError(405, "METHOD_NOT_ALLOWED", "method not allowed");
+    }
+    if (segments[2] === "test" && segments.length === 3) {
+      if (method !== "POST") throw new HttpError(405, "METHOD_NOT_ALLOWED", "method not allowed");
+      const body = await readJson(req);
+      sendJson(res, 200, await ctx.manager.mcpTest(body));
+      return;
+    }
+    if (segments[2] === "reload" && segments.length === 3) {
+      if (method !== "POST") throw new HttpError(405, "METHOD_NOT_ALLOWED", "method not allowed");
+      sendJson(res, 200, { servers: await ctx.manager.mcpReloadAll() });
+      return;
+    }
+    const mcpName = decodeURIComponent(segments[2]);
+    if (segments.length === 3) {
+      if (method === "PATCH") {
+        const body = await readJson(req);
+        const toggleOnly =
+          typeof body.enabled === "boolean" &&
+          Object.keys(body).every((key) => key === "enabled");
+        if (toggleOnly) {
+          sendJson(res, 200, { servers: await ctx.manager.mcpSetEnabled(mcpName, body.enabled) });
+          return;
+        }
+        sendJson(res, 200, { servers: await ctx.manager.mcpUpdate(mcpName, body, body.confirm) });
+        return;
+      }
+      if (method === "DELETE") {
+        sendJson(res, 200, { servers: await ctx.manager.mcpRemove(mcpName) });
+        return;
+      }
+    }
+    if (segments.length === 4 && segments[3] === "restart" && method === "POST") {
+      sendJson(res, 200, { servers: await ctx.manager.mcpRestart(mcpName) });
+      return;
+    }
+    throw new HttpError(404, "NOT_FOUND", "unknown mcp route");
   }
 
   if (segments[1] === "skills") {
@@ -628,6 +681,7 @@ async function routeApi(
           200,
           await ctx.manager.updateBotSettings(botId, {
             name: body.name,
+            avatar: body.avatar,
             group: body.group,
             workspace: body.workspace,
             model: body.model,

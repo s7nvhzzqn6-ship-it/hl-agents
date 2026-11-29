@@ -25,11 +25,12 @@ import {
   type ModelProvider,
 } from "@hl/protocol";
 import { api, ApiError, openConversationStream } from "../core/index.ts";
-import { BotAvatar, type GrokPhase } from "./bot-avatar.tsx";
+import { BotAvatar, defaultAvatar, type GrokPhase } from "./bot-avatar.tsx";
 import { MemoryPage } from "./memory-panel.tsx";
 import { KnowledgePage } from "./knowledge-panel.tsx";
 import { VaultPage } from "./vault-panel.tsx";
 import { SkillsPage } from "./skills-panel.tsx";
+import { McpPage } from "./mcp-panel.tsx";
 import {
   ArrowDownIcon,
   ArrowUpIcon,
@@ -240,6 +241,7 @@ export function App() {
   const [vaultOpen, setVaultOpen] = useState(false);
   const [vaultVersion, setVaultVersion] = useState(0);
   const [skillsOpen, setSkillsOpen] = useState(false);
+  const [mcpOpen, setMcpOpen] = useState(false);
   // 侧边对话面板（@ 委托 / 点击 Bot 头像）
   const [dockOpen, setDockOpen] = useState(false);
   const [panelBotId, setPanelBotId] = useState<string | null>(null);
@@ -2345,7 +2347,7 @@ export function App() {
             </div>
           </div>
         ) : null}
-        <div className={knowledgeOpen || memoryOpen || vaultOpen || skillsOpen ? "hidden" : "flex min-h-0 min-w-0 flex-1 flex-col"}>
+        <div className={knowledgeOpen || memoryOpen || vaultOpen || skillsOpen || mcpOpen ? "hidden" : "flex min-h-0 min-w-0 flex-1 flex-col"}>
         <header className="flex h-14 shrink-0 items-center border-b border-black/[0.06] px-3 sm:px-6">
           <div className="mx-auto flex w-full max-w-[1000px] items-center gap-3 xl:max-w-[1120px] 2xl:max-w-[1280px]">
           <button
@@ -2536,6 +2538,9 @@ export function App() {
         {skillsOpen ? (
           <SkillsPage onClose={() => setSkillsOpen(false)} onError={(message) => setError(message)} />
         ) : null}
+        {mcpOpen ? (
+          <McpPage onClose={() => setMcpOpen(false)} onError={(message) => setError(message)} />
+        ) : null}
       </main>
 
       <BotDock
@@ -2574,6 +2579,10 @@ export function App() {
             setSettingsOpen(false);
             setSkillsOpen(true);
           }}
+          onOpenMcp={() => {
+            setSettingsOpen(false);
+            setMcpOpen(true);
+          }}
         />
       ) : null}
       {botSettingsId ? (
@@ -2582,6 +2591,10 @@ export function App() {
           initialTab={botSettingsTab}
           onClose={() => setBotSettingsId(null)}
           onSaved={() => void refreshAfterSettings()}
+          onOpenMcp={() => {
+            setBotSettingsId(null);
+            setMcpOpen(true);
+          }}
         />
       ) : null}
       {creatingBot ? (
@@ -2595,6 +2608,76 @@ export function App() {
         />
       ) : null}
     </div>
+  );
+}
+
+/** 头像选择器：创建弹窗与 Bot 设置共用 */
+function AvatarPicker({
+  name,
+  shape,
+  color,
+  onShape,
+  onColor,
+}: {
+  name: string;
+  shape: BotAvatarShape;
+  color: BotAvatarColor;
+  onShape: (shape: BotAvatarShape) => void;
+  onColor: (color: BotAvatarColor) => void;
+}) {
+  return (
+    <>
+      <div className="mb-2 flex items-center justify-between px-1">
+        <span className="text-[12px] font-medium text-zinc-700">选择图形</span>
+        <span className="text-[10.5px] text-zinc-400">{BOT_AVATAR_SHAPES.length} 种</span>
+      </div>
+      <div className="grid grid-cols-5 gap-1.5">
+        {BOT_AVATAR_SHAPES.map((item) => (
+          <button
+            key={item}
+            type="button"
+            onClick={() => onShape(item)}
+            aria-label={"头像形状 " + item}
+            aria-pressed={shape === item}
+            className={
+              "flex h-12 items-center justify-center rounded-2xl transition " +
+              (shape === item
+                ? "bg-black/[0.06] ring-1 ring-black/[0.18]"
+                : "hover:bg-black/[0.04]")
+            }
+          >
+            <BotAvatar
+              name={name || "新 Bot"}
+              seed={"shape-" + item}
+              avatar={{ shape: item, color }}
+              size={38}
+            />
+          </button>
+        ))}
+      </div>
+      <div className="mb-2 mt-4 flex items-center justify-between px-1">
+        <span className="text-[12px] font-medium text-zinc-700">选择颜色</span>
+        <span className="font-mono text-[10.5px] uppercase text-zinc-400">{color}</span>
+      </div>
+      <div className="grid grid-cols-6 justify-items-center gap-2.5">
+        {BOT_AVATAR_COLORS.map((item) => (
+          <button
+            key={item}
+            type="button"
+            onClick={() => onColor(item)}
+            aria-label={"头像颜色 " + item}
+            aria-pressed={color === item}
+            className={
+              "h-7 w-7 rounded-full transition " +
+              (color === item
+                ? "ring-2 ring-zinc-400 ring-offset-2 ring-offset-[#fbfbfa]"
+                : "ring-1 ring-black/10 hover:scale-105")
+            }
+            style={{ backgroundColor: item }}
+          />
+        ))}
+      </div>
+    </>
   );
 }
 
@@ -2688,59 +2771,13 @@ function CreateBotDialog({
           />
 
           <div className="mt-5 w-full">
-            <div className="mb-2 flex items-center justify-between px-1">
-              <span className="text-[12px] font-medium text-zinc-700">选择图形</span>
-              <span className="text-[10.5px] text-zinc-400">{BOT_AVATAR_SHAPES.length} 种</span>
-            </div>
-            <div className="grid grid-cols-5 gap-1.5">
-              {BOT_AVATAR_SHAPES.map((item) => (
-                <button
-                  key={item}
-                  type="button"
-                  onClick={() => setShape(item)}
-                  aria-label={"头像形状 " + item}
-                  aria-pressed={shape === item}
-                  className={
-                    "flex h-12 items-center justify-center rounded-2xl transition " +
-                    (shape === item
-                      ? "bg-black/[0.06] ring-1 ring-black/[0.18]"
-                      : "hover:bg-black/[0.04]")
-                  }
-                >
-                  <BotAvatar
-                    name={previewName}
-                    seed={"shape-" + item}
-                    avatar={{ shape: item, color }}
-                    size={32}
-                  />
-                </button>
-              ))}
-            </div>
-          </div>
-
-          <div className="mt-5 w-full">
-            <div className="mb-2 flex items-center justify-between px-1">
-              <span className="text-[12px] font-medium text-zinc-700">选择颜色</span>
-              <span className="font-mono text-[10.5px] uppercase text-zinc-400">{color}</span>
-            </div>
-            <div className="grid grid-cols-6 justify-items-center gap-2.5 px-1">
-              {BOT_AVATAR_COLORS.map((item) => (
-                <button
-                  key={item}
-                  type="button"
-                  onClick={() => setColor(item)}
-                  aria-label={"头像颜色 " + item}
-                  aria-pressed={color === item}
-                  className={
-                    "h-7 w-7 rounded-full transition " +
-                    (color === item
-                      ? "ring-2 ring-zinc-400 ring-offset-2 ring-offset-[#fbfbfa]"
-                      : "ring-1 ring-black/10 hover:scale-105")
-                  }
-                  style={{ backgroundColor: item }}
-                />
-              ))}
-            </div>
+            <AvatarPicker
+              name={previewName}
+              shape={shape}
+              color={color}
+              onShape={setShape}
+              onColor={setColor}
+            />
           </div>
 
           {error ? (
@@ -2770,6 +2807,7 @@ function GlobalSettingsDialog({
   onChanged,
   onOpenVault,
   onOpenSkills,
+  onOpenMcp,
 }: {
   meta: WebMeta;
   onClose: () => void;
@@ -2777,6 +2815,7 @@ function GlobalSettingsDialog({
   onChanged: () => void;
   onOpenVault: () => void;
   onOpenSkills: () => void;
+  onOpenMcp: () => void;
 }) {
   const [view, setView] = useState<SettingsView | null>(null);
   const [saving, setSaving] = useState(false);
@@ -2933,13 +2972,14 @@ function GlobalSettingsDialog({
   }
 
   const navItems: Array<{
-    key: "models" | "general" | "remote" | "about" | "vault" | "skills";
+    key: "models" | "general" | "remote" | "about" | "vault" | "skills" | "mcp";
     label: string;
   }> = [
     { key: "general", label: "通用" },
     { key: "models", label: "模型" },
     { key: "vault", label: "保管库" },
     { key: "skills", label: "Skills" },
+    { key: "mcp", label: "MCP" },
     { key: "remote", label: "远程连接" },
     { key: "about", label: "关于" },
   ];
@@ -2982,6 +3022,10 @@ function GlobalSettingsDialog({
                 }
                 if (item.key === "skills") {
                   onOpenSkills();
+                  return;
+                }
+                if (item.key === "mcp") {
+                  onOpenMcp();
                   return;
                 }
                 setSection(item.key);
@@ -3477,14 +3521,26 @@ function BotSettingsDialog({
   initialTab = "general",
   onClose,
   onSaved,
+  onOpenMcp,
 }: {
   botId: string;
   initialTab?: BotSettingsTab;
   onClose: () => void;
   onSaved: () => void;
+  onOpenMcp: () => void;
 }) {
   const [view, setView] = useState<BotSettingsView | null>(null);
+  const mcpToolCount = (view?.availableTools ?? []).filter((tool) =>
+    tool.name.startsWith("mcp."),
+  ).length;
   const [name, setName] = useState("");
+  const [avatarShape, setAvatarShape] = useState<BotAvatarShape>(
+    () => defaultAvatar(botId).shape,
+  );
+  const [avatarColor, setAvatarColor] = useState<BotAvatarColor>(
+    () => defaultAvatar(botId).color,
+  );
+  const [avatarOpen, setAvatarOpen] = useState(false);
   const [group, setGroup] = useState("");
   const [groupOpen, setGroupOpen] = useState(false);
   const [workspace, setWorkspace] = useState("");
@@ -3504,6 +3560,10 @@ function BotSettingsDialog({
       .then((loaded) => {
         setView(loaded);
         setName(loaded.name);
+        const fallback = defaultAvatar(botId);
+        setAvatarShape(loaded.avatar?.shape ?? fallback.shape);
+        setAvatarColor(loaded.avatar?.color ?? fallback.color);
+        setAvatarOpen(false);
         setGroup(loaded.group ?? "");
         setWorkspace(loaded.workspace);
         setSoul(loaded.soul);
@@ -3568,6 +3628,7 @@ function BotSettingsDialog({
 
   async function patch(input: {
     name?: string;
+    avatar?: BotAvatarStyle | null;
     group?: string;
     workspace?: string;
     model?: string;
@@ -3585,6 +3646,12 @@ function BotSettingsDialog({
       const updated = await api.updateBotSettings(botId, input);
       setView(updated);
       setName(updated.name);
+      if (input.avatar !== undefined) {
+        const fallback = defaultAvatar(botId);
+        setAvatarShape(updated.avatar?.shape ?? fallback.shape);
+        setAvatarColor(updated.avatar?.color ?? fallback.color);
+        setAvatarOpen(false);
+      }
       setGroup(updated.group ?? "");
       setWorkspace(updated.workspace);
       setSoul(updated.soul);
@@ -3633,6 +3700,79 @@ function BotSettingsDialog({
 
       {tab === "general" ? (
         <div className="space-y-4">
+          <section className="rounded-2xl bg-black/[0.04] p-4">
+            <div className="flex items-center gap-3.5">
+              <BotAvatar
+                name={name || view?.name || botId}
+                seed={botId}
+                avatar={{ shape: avatarShape, color: avatarColor }}
+                size={56}
+              />
+              <div className="min-w-0 flex-1">
+                <div className="text-[10px] font-medium uppercase tracking-[0.14em] text-zinc-500">
+                  头像
+                </div>
+                <div className="mt-1 truncate text-[12px] text-zinc-500">
+                  {avatarShape} · {avatarColor}
+                </div>
+                <div className="mt-2 flex flex-wrap items-center gap-2">
+                  <button
+                    type="button"
+                    onClick={() => setAvatarOpen((open) => !open)}
+                    className="h-8 rounded-lg bg-white px-3 text-[12px] font-medium text-zinc-700 ring-1 ring-black/[0.08] transition hover:bg-black/[0.03]"
+                  >
+                    {avatarOpen ? "收起" : "更换头像"}
+                  </button>
+                  {view?.avatar ? (
+                    <button
+                      type="button"
+                      onClick={() => void patch({ avatar: null })}
+                      disabled={saving}
+                      className="h-8 rounded-lg px-3 text-[12px] text-zinc-500 transition hover:bg-black/[0.04] hover:text-zinc-800 disabled:opacity-40"
+                    >
+                      恢复默认
+                    </button>
+                  ) : null}
+                </div>
+              </div>
+            </div>
+            {avatarOpen ? (
+              <div className="mt-3 border-t border-black/[0.06] pt-3">
+                <AvatarPicker
+                  name={name || view?.name || botId}
+                  shape={avatarShape}
+                  color={avatarColor}
+                  onShape={setAvatarShape}
+                  onColor={setAvatarColor}
+                />
+                <div className="mt-3 flex justify-end gap-2">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      const fallback = defaultAvatar(botId);
+                      setAvatarShape(view?.avatar?.shape ?? fallback.shape);
+                      setAvatarColor(view?.avatar?.color ?? fallback.color);
+                      setAvatarOpen(false);
+                    }}
+                    className="h-8 rounded-lg px-3 text-[12px] text-zinc-500 transition hover:bg-black/[0.04] hover:text-zinc-800"
+                  >
+                    取消
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() =>
+                      void patch({ avatar: { shape: avatarShape, color: avatarColor } })
+                    }
+                    disabled={saving}
+                    className="h-8 rounded-lg bg-zinc-900 px-3.5 text-[12px] font-medium text-white transition hover:bg-zinc-700 disabled:opacity-40"
+                  >
+                    保存头像
+                  </button>
+                </div>
+              </div>
+            ) : null}
+          </section>
+
           <section className="rounded-2xl bg-black/[0.04] p-4">
             <div className="text-[10px] font-medium uppercase tracking-[0.14em] text-zinc-500">
               身份
@@ -3984,10 +4124,16 @@ function BotSettingsDialog({
                   </section>
                 ))}
 
-                <div className="flex items-center justify-between rounded-xl bg-black/[0.03] px-3.5 py-2.5 text-[12px] text-zinc-500">
+                <button
+                  type="button"
+                  onClick={onOpenMcp}
+                  className="flex w-full items-center justify-between rounded-xl bg-black/[0.03] px-3.5 py-2.5 text-[12px] text-zinc-500 transition hover:bg-black/[0.06] hover:text-zinc-800"
+                >
                   <span>MCP</span>
-                  <span className="rounded-full bg-black/[0.05] px-2 py-0.5 text-[10px]">未接入</span>
-                </div>
+                  <span className="rounded-full bg-black/[0.05] px-2 py-0.5 text-[10px]">
+                    {mcpToolCount} 个工具 · 管理
+                  </span>
+                </button>
               </>
             );
           })()}

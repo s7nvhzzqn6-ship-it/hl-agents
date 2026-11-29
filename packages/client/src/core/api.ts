@@ -14,6 +14,8 @@ import type {
   KnowledgeView,
   MemoryEpisodesView,
   MemoryFactsView,
+  McpServerView,
+  McpTestResultView,
   RemoteInfo,
   ReasoningEffortSetting,
   SettingsView,
@@ -186,6 +188,7 @@ export const api = {
     botId: string,
     input: {
       name?: string;
+      avatar?: BotAvatarStyle | null;
       group?: string;
       workspace?: string;
       model?: string;
@@ -469,4 +472,40 @@ export const api = {
       method: "PUT",
       body: JSON.stringify({ content }),
     }),
+  mcpList: (): Promise<{ servers: McpServerView[] }> =>
+    request<{ servers: McpServerView[] }>("/api/mcp"),
+  mcpCreate: (input: Record<string, unknown>): Promise<{ servers: McpServerView[] }> =>
+    request<{ servers: McpServerView[] }>("/api/mcp", {
+      method: "POST",
+      body: JSON.stringify(input),
+    }),
+  mcpUpdate: (
+    name: string,
+    input: Record<string, unknown>,
+  ): Promise<{ servers: McpServerView[] }> =>
+    request<{ servers: McpServerView[] }>("/api/mcp/" + encodeURIComponent(name), {
+      method: "PATCH",
+      body: JSON.stringify(input),
+    }),
+  mcpSetEnabled: (name: string, enabled: boolean): Promise<{ servers: McpServerView[] }> =>
+    request<{ servers: McpServerView[] }>("/api/mcp/" + encodeURIComponent(name), {
+      method: "PATCH",
+      body: JSON.stringify({ enabled }),
+    }),
+  mcpRemove: (name: string): Promise<{ servers: McpServerView[] }> =>
+    request<{ servers: McpServerView[] }>("/api/mcp/" + encodeURIComponent(name), {
+      method: "DELETE",
+    }),
+  mcpTest: (input: Record<string, unknown>): Promise<McpTestResultView> =>
+    request<McpTestResultView>("/api/mcp/test", {
+      method: "POST",
+      body: JSON.stringify(input),
+    }),
+  mcpRestart: (name: string): Promise<{ servers: McpServerView[] }> =>
+    request<{ servers: McpServerView[] }>(
+      "/api/mcp/" + encodeURIComponent(name) + "/restart",
+      { method: "POST" },
+    ),
+  mcpReloadAll: (): Promise<{ servers: McpServerView[] }> =>
+    request<{ servers: McpServerView[] }>("/api/mcp/reload", { method: "POST" }),
 };

@@ -43,6 +43,7 @@ export const BOT_AVATAR_SHAPES = [
   "capsule",
   "wedge",
   "arch",
+  "circle",
 ] as const;
 
 export type BotAvatarShape = (typeof BOT_AVATAR_SHAPES)[number];
@@ -293,6 +294,8 @@ export type ReasoningEffortSetting = "auto" | "off" | "low" | "medium" | "high";
 export interface BotSettingsView {
   botId: string;
   name: string;
+  /** 自定义头像；缺省时前端按 Bot id 生成 */
+  avatar?: BotAvatarStyle;
   /** 侧栏展示分组；空表示未分组 */
   group?: string;
   /** 现有分组，供选择或补全 */
@@ -397,6 +400,11 @@ export type HostEvent =
       type: "skill.changed";
       id?: string;
       action: "installed" | "updated" | "removed" | "toggled" | "refreshed";
+    }
+  | {
+      type: "mcp.changed";
+      id?: string;
+      action: "created" | "updated" | "removed" | "toggled" | "restarted" | "refreshed";
     };
 
 /** 远程访问信息（配对二维码/链接） */
@@ -802,4 +810,53 @@ export interface SkillInstallResultView {
   installed: SkillSummaryView[];
   skipped: Array<{ name: string; reason: string }>;
   warnings: string[];
+}
+
+/** MCP server 配置来源：config.yaml 只读基线 / 页面管理 */
+export type McpServerSource = "config" | "web";
+export type McpTransportKind = "stdio" | "http";
+export type McpServerState = "connected" | "connecting" | "error" | "disabled";
+
+export interface McpToolView {
+  /** 内部名：mcp.<server>.<tool> */
+  name: string;
+  /** server 侧原始工具名 */
+  rawName: string;
+  description?: string;
+  risk: "write" | "destructive";
+}
+
+/** MCP server 列表项；env/headers 只回 key，不回传明文 */
+export interface McpServerView {
+  name: string;
+  transport: McpTransportKind;
+  source: McpServerSource;
+  enabled: boolean;
+  /** Web 配置覆盖了 config.yaml 的同名条目 */
+  overridden: boolean;
+  state: McpServerState;
+  tools: McpToolView[];
+  toolCount: number;
+  lastError?: string;
+  lastConnectedAt?: string;
+  lastRefreshAt?: string;
+  /** 有多少 Bot 会看到该 server 的工具（enabledTools 为 undefined 或包含工具名） */
+  enabledBots: number;
+  envKeys: string[];
+  headerKeys: string[];
+  command?: string;
+  args?: string[];
+  cwd?: string;
+  url?: string;
+  timeoutMs?: number;
+  allowTools?: string[];
+  denyTools?: string[];
+  allowDestructive?: boolean;
+  allowPrivate?: boolean;
+}
+
+export interface McpTestResultView {
+  ok: boolean;
+  tools: McpToolView[];
+  error?: string;
 }

@@ -220,7 +220,9 @@ created_by: chief
 
 enabledTools 在创建 runtime 时过滤注册的工具；修改后重建 runtime，对新 Turn 生效。`reasoningEffort` 为 `auto` 时不下发思考参数；`off` 关闭思考；`low` / `medium` / `high` 提高推理预算。`group` 存在 `bot.json`，用于 Web 侧栏分组展示，最长 40 字符；空表示未分组。
 
-`enabledSkills` 控制该 Bot 可见的技能菜单与 `skill_load` 范围：省略时只默认启用 `~/.hl/skills/installed/` 里的受管技能；本地扫描目录（含 `~/.codebuddy/skills/`）的技能默认关闭，需在 Bot 配置 → Skills 手动开启。技能正文不常驻上下文，由 `skill_load` 按需读取。安装、更新、回滚与安全边界见 [SKILLS.md](SKILLS.md)。MCP 尚未接入，设置页对应分区仍标注「未接入」。
+`enabledSkills` 控制该 Bot 可见的技能菜单与 `skill_load` 范围：省略时只默认启用 `~/.hl/skills/installed/` 里的受管技能；本地扫描目录（含 `~/.codebuddy/skills/`）的技能默认关闭，需在 Bot 配置 → Skills 手动开启。技能正文不常驻上下文，由 `skill_load` 按需读取。安装、更新、回滚与安全边界见 [SKILLS.md](SKILLS.md)。
+
+MCP 页面配置单独存 `~/.hl/web/mcp.json`（`{ schemaVersion, servers, disabled }`，0600）；与 `config.yaml` 的 `mcp.servers` 同名时以页面配置为准，页面标「已覆盖」。`config.yaml` 的条目只读，可停用不可编辑；删除页面覆盖后同名条目恢复但保持停用。新增 stdio 默认停用且需确认会在本机执行命令；HTTP 默认只允许公网与本机回环。详见 [MCP.md](MCP.md) §2.1。
 
 ## 3. 合并规则
 
