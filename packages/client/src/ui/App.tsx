@@ -53,6 +53,7 @@ import {
   SparkleIcon,
   StopIcon,
   TrashIcon,
+  WrenchIcon,
   XIcon,
 } from "./icons.tsx";
 
@@ -96,6 +97,10 @@ const BOT_DONE_TTL_MS = 5 * 60_000;
 const BOT_SEEN_PREFIX = "hl.botSeen.";
 function providerPreset(id: ModelProvider) {
   return MODEL_PROVIDER_PRESETS.find((preset) => preset.id === id) ?? MODEL_PROVIDER_PRESETS[0]!;
+}
+
+function providerLabel(provider: string): string {
+  return MODEL_PROVIDER_PRESETS.find((preset) => preset.id === provider)?.label ?? "自定义";
 }
 
 function prettyModel(name: string): string {
@@ -197,6 +202,10 @@ export function App() {
   const [dragging, setDragging] = useState(false);
   const [modelPanelOpen, setModelPanelOpen] = useState(false);
   const [modelPanelPos, setModelPanelPos] = useState<PopupPos | null>(null);
+  const [modelInfoOpen, setModelInfoOpen] = useState(false);
+  const [modelInfoPos, setModelInfoPos] = useState<PopupPos | null>(null);
+  const modelInfoRef = useRef<HTMLDivElement | null>(null);
+  const modelInfoTimer = useRef<number | null>(null);
   const modelChipRef = useRef<HTMLButtonElement | null>(null);
   const [modelCatalog, setModelCatalog] = useState<
     Record<string, { provider: string; model: string; baseUrl: string }>
@@ -401,9 +410,11 @@ export function App() {
   }, [authRequired, botId, settingsOpen, botSettingsId]);
 
   const cancelModelPanelClose = useCallback((): void => {
-    if (modelCloseTimer.current !== null) {
-      window.clearTimeout(modelCloseTimer.current);
-      modelCloseTimer.current = null;
+    for (const timer of [modelCloseTimer, modelInfoTimer]) {
+      if (timer.current !== null) {
+        window.clearTimeout(timer.current);
+        timer.current = null;
+      }
     }
   }, []);
 
@@ -413,17 +424,31 @@ export function App() {
     modelCloseTimer.current = window.setTimeout(() => {
       modelCloseTimer.current = null;
       setModelPanelOpen(false);
+      setModelInfoOpen(false);
     }, 300);
   }, [cancelModelPanelClose]);
 
+  // 点击按钮：打开模型列表
   const openModelPanel = useCallback((): void => {
     const rect = modelChipRef.current?.getBoundingClientRect();
     if (!rect) return;
     setContextPanelOpen(false);
+    setModelInfoOpen(false);
     if (!modelPanelOpen) setModelSearch("");
     cancelModelPanelClose();
-    setModelPanelPos(popupPosition(rect, 320, 560));
+    setModelPanelPos(popupPosition(rect, 380, 560));
     setModelPanelOpen(true);
+  }, [cancelModelPanelClose, modelPanelOpen]);
+
+  // 悬停按钮：打开模型详情 / 强度设置
+  const openModelInfo = useCallback((): void => {
+    if (modelPanelOpen) return;
+    const rect = modelChipRef.current?.getBoundingClientRect();
+    if (!rect) return;
+    setContextPanelOpen(false);
+    cancelModelPanelClose();
+    setModelInfoPos(popupPosition(rect, 320, 360));
+    setModelInfoOpen(true);
   }, [cancelModelPanelClose, modelPanelOpen]);
 
   useEffect(() => () => cancelModelPanelClose(), [cancelModelPanelClose]);
@@ -432,6 +457,7 @@ export function App() {
     const rect = contextBtnRef.current?.getBoundingClientRect();
     if (!rect) return;
     setModelPanelOpen(false);
+    setModelInfoOpen(false);
     setContextPanelPos(popupPosition(rect, 300, 470));
     setContextPanelOpen((open) => !open);
   }, []);
@@ -480,34 +506,47 @@ export function App() {
   }, [contextPanelOpen]);
 
   useEffect(() => {
-    if (!modelPanelOpen) return;
+    if (!modelPanelOpen && !modelInfoOpen) return;
+    const closeBoth = (): void => {
+      setModelPanelOpen(false);
+      setModelInfoOpen(false);
+    };
+    const isInside = (target: EventTarget | null): boolean => {
+      if (!(target instanceof Node)) return false;
+      return Boolean(
+        modelPanelRef.current?.contains(target) ||
+          modelInfoRef.current?.contains(target) ||
+          modelChipRef.current?.contains(target),
+      );
+    };
     const onKey = (event: KeyboardEvent): void => {
-      if (event.key === "Escape") setModelPanelOpen(false);
+      if (event.key !== "Escape") return;
+      if (modelPanelOpen && modelSearch) {
+        setModelSearch("");
+        return;
+      }
+      closeBoth();
     };
     const onPointerDown = (event: PointerEvent): void => {
-      const target = event.target;
-      if (target instanceof Node && modelPanelRef.current?.contains(target)) return;
-      setModelPanelOpen(false);
+      if (!isInside(event.target)) closeBoth();
     };
     const onScroll = (event: Event): void => {
-      const target = event.target;
-      if (target instanceof Node && modelPanelRef.current?.contains(target)) return;
-      setModelPanelOpen(false);
+      if (!isInside(event.target)) closeBoth();
     };
     window.addEventListener("keydown", onKey);
-    window.addEventListener("resize", onScroll);
+    window.addEventListener("resize", closeBoth);
     window.addEventListener("scroll", onScroll, true);
     document.addEventListener("pointerdown", onPointerDown);
     return () => {
       window.removeEventListener("keydown", onKey);
-      window.removeEventListener("resize", onScroll);
+      window.removeEventListener("resize", closeBoth);
       window.removeEventListener("scroll", onScroll, true);
       document.removeEventListener("pointerdown", onPointerDown);
     };
-  }, [modelPanelOpen]);
+  }, [modelPanelOpen, modelInfoOpen, modelSearch]);
 
   useEffect(() => {
-    if (!modelPanelOpen) return;
+    if (!modelPanelOpen && !modelInfoOpen) return;
     let cancelled = false;
     api
       .settings()
@@ -527,7 +566,7 @@ export function App() {
     return () => {
       cancelled = true;
     };
-  }, [modelPanelOpen]);
+  }, [modelPanelOpen, modelInfoOpen]);
 
   useEffect(() => {
     if (!botId || authRequired) return;
@@ -1051,6 +1090,7 @@ export function App() {
 
   async function changeModel(name: string): Promise<void> {
     setModelPanelOpen(false);
+    setModelInfoOpen(false);
     if (!botId || !name || name === botModel || modelSaving) return;
     const previous = botModel;
     setBotModel(name);
@@ -1108,10 +1148,11 @@ export function App() {
     void commitContext(rounded * 1000);
   }
 
-  async function commitEffort(): Promise<void> {
-    if (effortSaving || effort === savedEffortRef.current) return;
+  async function commitEffort(nextEffort: ReasoningEffortSetting = effort): Promise<void> {
+    if (effortSaving || nextEffort === savedEffortRef.current) return;
     const previous = savedEffortRef.current;
-    const next = effort;
+    const next = nextEffort;
+    setEffort(next);
     setEffortSaving(true);
     try {
       const view = await api.updateBotSettings(botId, { reasoningEffort: next });
@@ -1286,6 +1327,7 @@ export function App() {
     setPanelBotId(null);
     setAttachments([]);
     setModelPanelOpen(false);
+    setModelInfoOpen(false);
     setContextPanelOpen(false);
     setModelSearch("");
     flushContext();
@@ -1357,6 +1399,21 @@ export function App() {
   );
   const renderedModels = visibleModels.slice(0, MODEL_RENDER_LIMIT);
   const modelOverflow = visibleModels.length - renderedModels.length;
+  const modelGroups = (() => {
+    const groups = new Map<string, string[]>();
+    for (const name of renderedModels) {
+      const provider = modelCatalog[name]?.provider ?? "custom";
+      const list = groups.get(provider) ?? [];
+      list.push(name);
+      groups.set(provider, list);
+    }
+    const currentProvider = modelCatalog[botModel || meta.model]?.provider ?? "";
+    return [...groups.entries()].sort(([a], [b]) => {
+      if (a === currentProvider) return -1;
+      if (b === currentProvider) return 1;
+      return 0;
+    });
+  })();
   const contextRows = [
     { label: "系统提示词", value: contextUsage?.breakdown.system ?? 0, color: "bg-emerald-400" },
     { label: "工具及 MCP", value: contextUsage?.breakdown.tools ?? 0, color: "bg-amber-400" },
@@ -1621,7 +1678,9 @@ export function App() {
                     <div
                       className="relative min-w-0"
                       ref={modelPanelRef}
-                      onMouseEnter={openModelPanel}
+                      onMouseEnter={() => {
+                        if (!modelPanelOpen) openModelInfo();
+                      }}
                       onMouseLeave={scheduleModelPanelClose}
                     >
                       <button
@@ -1641,10 +1700,10 @@ export function App() {
                         className="flex h-8 max-w-[180px] min-w-0 items-center gap-1.5 rounded-full px-2 text-[12px] text-zinc-600 transition hover:bg-black/[0.05] hover:text-zinc-900 disabled:opacity-50 sm:max-w-[240px]"
                         aria-label="模型与思考强度"
                         aria-haspopup="dialog"
-                        aria-expanded={modelPanelOpen}
+                        aria-expanded={modelPanelOpen || modelInfoOpen}
                         title={
                           prettyModel(botModel || meta.model) +
-                          " · 点击切换模型 / 调整思考强度"
+                          " · 点击切换模型 / 悬停查看强度与上下文"
                         }
                       >
                         <span className="flex h-4 w-4 shrink-0 items-center justify-center rounded-full bg-zinc-900 text-white">
@@ -1668,7 +1727,7 @@ export function App() {
                           style={{
                             right: modelPanelPos?.right ?? 12,
                             bottom: modelPanelPos?.bottom ?? 80,
-                            width: modelPanelPos?.width ?? 320,
+                            width: modelPanelPos?.width ?? 380,
                           }}
                           onMouseEnter={cancelModelPanelClose}
                           onMouseLeave={scheduleModelPanelClose}
@@ -1698,84 +1757,14 @@ export function App() {
                                 </span>
                               </div>
 
-                              <div className="mt-2.5 space-y-1 text-[11px]">
-                                {[
-                                  {
-                                    label: "供应商",
-                                    value: modelCatalog[botModel || meta.model]
-                                      ? providerPreset(
-                                          modelCatalog[botModel || meta.model]!
-                                            .provider as ModelProvider,
-                                        ).label
-                                      : "—",
-                                  },
-                                  {
-                                    label: "模型 ID",
-                                    value:
-                                      modelCatalog[botModel || meta.model]?.model ??
-                                      (botModel || meta.model),
-                                  },
-                                ].map((row) => (
-                                  <div key={row.label} className="flex items-start gap-2">
-                                    <span className="w-12 shrink-0 text-zinc-400">{row.label}</span>
-                                    <span className="min-w-0 flex-1 truncate font-mono text-[11px] text-zinc-700">
-                                      {row.value}
-                                    </span>
-                                  </div>
-                                ))}
-                              </div>
-
-                              <div className="mt-3 border-t border-black/[0.06] pt-2.5">
-                                <div className="flex items-center justify-between">
-                                  <span className="text-[11.5px] text-zinc-600">思考强度</span>
-                                  <span className="text-[11.5px] font-medium text-zinc-900">
-                                    {effortLabel}
-                                  </span>
-                                </div>
-                                <input
-                                  type="range"
-                                  min={0}
-                                  max={EFFORT_LEVELS.length - 1}
-                                  step={1}
-                                  value={effortIndex}
-                                  disabled={effortSaving}
-                                  aria-label="思考强度"
-                                  title={"思考强度：" + effortLabel}
-                                  onChange={(event) => {
-                                    const next =
-                                      EFFORT_LEVELS[Number(event.target.value)]?.value;
-                                    if (next) setEffort(next);
-                                  }}
-                                  onPointerUp={() => void commitEffort()}
-                                  onKeyUp={() => void commitEffort()}
-                                  onBlur={() => void commitEffort()}
-                                  className="model-range mt-2 w-full"
-                                  style={
-                                    {
-                                      "--effort-progress":
-                                        (effortIndex / (EFFORT_LEVELS.length - 1)) * 100 + "%",
-                                    } as React.CSSProperties
-                                  }
-                                />
-                                <div className="mt-1 flex justify-between text-[10px] text-zinc-400">
-                                  <span>Low</span>
-                                  <span>High</span>
-                                  <span>Max</span>
-                                </div>
-                                {(() => {
-                                  const current = modelCatalog[botModel || meta.model];
-                                  const provider = current?.provider as ModelProvider | undefined;
-                                  if (!provider || provider === "deepseek" || provider === "openai") {
-                                    return null;
-                                  }
-                                  return (
-                                    <p className="mt-1.5 text-[10px] leading-4 text-zinc-400">
-                                      {providerPreset(provider).label} 暂未映射思考参数，滑杆只影响
-                                      DeepSeek / OpenAI。
-                                    </p>
-                                  );
-                                })()}
-                              </div>
+                              <p className="mt-1 truncate text-[10.5px] text-zinc-500">
+                                {providerLabel(modelCatalog[botModel || meta.model]?.provider ?? "")}{" "}
+                                ·{" "}
+                                <span className="font-mono">
+                                  {modelCatalog[botModel || meta.model]?.model ??
+                                    (botModel || meta.model)}
+                                </span>
+                              </p>
 
                               <div className="mt-3 border-t border-black/[0.06] pt-2">
                                 <div className="flex items-center justify-between text-[10px] font-medium uppercase tracking-[0.14em] text-zinc-400">
@@ -1786,23 +1775,29 @@ export function App() {
                                   </span>
                                 </div>
                                 {modelOptions.length > 5 ? (
-                                  <input
-                                    value={modelSearch}
-                                    onChange={(event) => setModelSearch(event.target.value)}
-                                    onKeyDown={(event) => {
-                                      if (event.key === "Escape" && modelSearch) {
-                                        event.stopPropagation();
-                                        setModelSearch("");
-                                      }
-                                    }}
-                                    placeholder="搜索模型名或 ID…"
-                                    aria-label="搜索模型"
-                                    className="mt-1.5 h-8 w-full rounded-lg border border-black/[0.08] bg-white px-2 text-[11.5px] text-zinc-800 placeholder:text-zinc-400 focus:outline-none focus:ring-1 focus:ring-zinc-300"
-                                  />
+                                  <div className="relative mt-1.5">
+                                    <SearchIcon
+                                      size={12}
+                                      className="pointer-events-none absolute left-2.5 top-1/2 -translate-y-1/2 text-zinc-400"
+                                    />
+                                    <input
+                                      value={modelSearch}
+                                      onChange={(event) => setModelSearch(event.target.value)}
+                                      onKeyDown={(event) => {
+                                        if (event.key === "Escape" && modelSearch) {
+                                          event.stopPropagation();
+                                          setModelSearch("");
+                                        }
+                                      }}
+                                      placeholder="搜索模型名或 ID…"
+                                      aria-label="搜索模型"
+                                      className="h-8 w-full rounded-lg border border-black/[0.08] bg-white pl-7 pr-2 text-[11.5px] text-zinc-800 placeholder:text-zinc-400 focus:outline-none focus:ring-1 focus:ring-zinc-300"
+                                    />
+                                  </div>
                                 ) : null}
                                 <div
                                   data-testid="model-list"
-                                  className="thin-scroll mt-1 max-h-56 space-y-0.5 overflow-y-auto"
+                                  className="thin-scroll mt-1.5 max-h-72 space-y-2 overflow-y-auto pr-0.5"
                                 >
                                   {modelOptions.length === 0 ? (
                                     <p className="px-1 py-1.5 text-[11px] text-zinc-500">
@@ -1814,45 +1809,204 @@ export function App() {
                                       没有匹配的模型
                                     </p>
                                   ) : null}
-                                  {renderedModels.map((name) => {
-                                    const current = name === (botModel || meta.model);
-                                    return (
-                                      <button
-                                        key={name}
-                                        data-testid="model-option"
-                                        type="button"
-                                        onClick={() => void changeModel(name)}
-                                        title={name + " · " + prettyModel(name)}
-                                        className={
-                                          "flex w-full flex-col items-start gap-0.5 rounded-lg px-2 py-1.5 text-left text-[11.5px] transition " +
-                                          (current
-                                            ? "bg-black/[0.05] text-zinc-900"
-                                            : "text-zinc-600 hover:bg-black/[0.04]")
-                                        }
-                                      >
-                                        <span className="flex w-full items-center gap-1.5">
-                                          <span className="min-w-0 flex-1 truncate font-medium">
-                                            {prettyModel(name)}
-                                          </span>
-                                          {current ? (
-                                            <CheckIcon
-                                              size={11}
-                                              className="shrink-0 text-emerald-500"
-                                            />
-                                          ) : null}
+                                  {modelGroups.map(([provider, names]) => (
+                                    <div key={provider}>
+                                      <div className="sticky top-0 z-10 mb-0.5 flex items-center gap-1.5 bg-white/95 px-1 py-1 text-[10px] font-medium uppercase tracking-[0.12em] text-zinc-400 backdrop-blur">
+                                        <span className="h-1.5 w-1.5 rounded-full bg-zinc-300" />
+                                        {providerLabel(provider)}
+                                        <span className="font-normal normal-case tabular-nums text-zinc-300">
+                                          {names.length}
                                         </span>
-                                        <span className="block w-full truncate font-mono text-[9.5px] text-zinc-400">
-                                          {name}
-                                        </span>
-                                      </button>
-                                    );
-                                  })}
+                                      </div>
+                                      <div className="space-y-0.5">
+                                        {names.map((name) => {
+                                          const current = name === (botModel || meta.model);
+                                          return (
+                                            <button
+                                              key={name}
+                                              data-testid="model-option"
+                                              type="button"
+                                              onClick={() => void changeModel(name)}
+                                              aria-current={current ? "true" : undefined}
+                                              title={name + " · " + prettyModel(name)}
+                                              className={
+                                                "flex w-full items-center gap-2 rounded-lg px-2 py-1.5 text-left transition " +
+                                                (current
+                                                  ? "bg-zinc-900/[0.055] ring-1 ring-inset ring-black/[0.05]"
+                                                  : "hover:bg-black/[0.04]")
+                                              }
+                                            >
+                                              <span
+                                                className={
+                                                  "flex h-6 w-6 shrink-0 items-center justify-center rounded-md text-[10px] font-semibold " +
+                                                  (current
+                                                    ? "bg-zinc-900 text-white"
+                                                    : "bg-black/[0.04] text-zinc-500")
+                                                }
+                                              >
+                                                {prettyModel(name).charAt(0)}
+                                              </span>
+                                              <span className="min-w-0 flex-1">
+                                                <span className="block truncate text-[12px] font-medium leading-4 text-zinc-800">
+                                                  {prettyModel(name)}
+                                                </span>
+                                                <span className="block truncate font-mono text-[9.5px] leading-4 text-zinc-400">
+                                                  {name}
+                                                </span>
+                                              </span>
+                                              {current ? (
+                                                <span className="flex shrink-0 items-center gap-0.5 text-[10px] font-medium text-emerald-600">
+                                                  <CheckIcon size={11} /> 当前
+                                                </span>
+                                              ) : null}
+                                            </button>
+                                          );
+                                        })}
+                                      </div>
+                                    </div>
+                                  ))}
                                 </div>
                                 {modelOverflow > 0 ? (
                                   <p className="mt-1 px-1 text-[10px] text-zinc-400">
                                     还有 {modelOverflow} 个模型未显示，输入关键词筛选
                                   </p>
                                 ) : null}
+                                <button
+                                  type="button"
+                                  onClick={() => {
+                                    setModelPanelOpen(false);
+                                    setModelInfoOpen(false);
+                                    openSettings();
+                                  }}
+                                  className="mt-2 flex w-full items-center gap-1.5 border-t border-black/[0.06] pt-2 text-[11px] text-zinc-500 transition hover:text-zinc-900"
+                                >
+                                  <WrenchIcon size={12} />
+                                  <span className="flex-1 text-left">配置自定义模型</span>
+                                  <span>›</span>
+                                </button>
+                              </div>
+                            </div>
+                          </div>
+                        </div>
+                      ) : null}
+                      {modelInfoOpen ? (
+                        <div
+                          className="fixed z-40 max-w-[calc(100vw-24px)]"
+                          style={{
+                            right: modelInfoPos?.right ?? 12,
+                            bottom: modelInfoPos?.bottom ?? 80,
+                            width: modelInfoPos?.width ?? 320,
+                          }}
+                          onMouseEnter={cancelModelPanelClose}
+                          onMouseLeave={scheduleModelPanelClose}
+                        >
+                          <div
+                            ref={modelInfoRef}
+                            role="dialog"
+                            aria-label="模型详情"
+                            className="rounded-2xl border border-black/[0.08] bg-white p-3.5 shadow-[0_24px_70px_-18px_rgba(0,0,0,0.35)]"
+                          >
+                            <div className="text-[13px] font-semibold text-zinc-900">
+                              {prettyModel(botModel || meta.model)}
+                            </div>
+                            <div className="mt-2.5 space-y-1.5 text-[11px]">
+                              <div className="flex items-center justify-between gap-3">
+                                <span className="shrink-0 text-zinc-400">供应商</span>
+                                <span className="truncate text-zinc-700">
+                                  {providerLabel(modelCatalog[botModel || meta.model]?.provider ?? "")}
+                                </span>
+                              </div>
+                              <div className="flex items-center justify-between gap-3">
+                                <span className="shrink-0 text-zinc-400">模型 ID</span>
+                                <span className="truncate font-mono text-zinc-700">
+                                  {modelCatalog[botModel || meta.model]?.model ??
+                                    (botModel || meta.model)}
+                                </span>
+                              </div>
+                            </div>
+                            <div className="mt-3 border-t border-black/[0.06] pt-2.5">
+                              <div className="flex items-center justify-between">
+                                <span className="text-[11.5px] text-zinc-600">思考强度</span>
+                                <span className="text-[11.5px] font-semibold text-zinc-900">
+                                  {effortLabel}
+                                </span>
+                              </div>
+                              <div className="mt-2 grid grid-cols-3 gap-1">
+                                {EFFORT_LEVELS.map((level, index) => {
+                                  const selected = index === effortIndex;
+                                  return (
+                                    <button
+                                      key={level.value}
+                                      type="button"
+                                      aria-label={"思考强度 " + level.label}
+                                      aria-pressed={selected}
+                                      disabled={effortSaving}
+                                      onClick={() => {
+                                        if (selected || effortSaving) return;
+                                        setEffort(level.value);
+                                        void commitEffort(level.value);
+                                      }}
+                                      className={
+                                        "h-7 rounded-lg text-[11px] transition disabled:opacity-50 " +
+                                        (selected
+                                          ? "bg-zinc-900 font-medium text-white"
+                                          : "bg-black/[0.04] text-zinc-600 hover:bg-black/[0.08]")
+                                      }
+                                    >
+                                      {level.label}
+                                    </button>
+                                  );
+                                })}
+                              </div>
+                              {(() => {
+                                const provider = modelCatalog[botModel || meta.model]?.provider;
+                                if (!provider || provider === "deepseek" || provider === "openai") {
+                                  return null;
+                                }
+                                return (
+                                  <p className="mt-1.5 text-[10px] leading-4 text-zinc-400">
+                                    {providerPreset(provider as ModelProvider).label} 暂未映射思考参数。
+                                  </p>
+                                );
+                              })()}
+                            </div>
+                            <div className="mt-3 border-t border-black/[0.06] pt-2.5">
+                              <div className="flex items-center justify-between">
+                                <span className="text-[11.5px] text-zinc-600">上下文</span>
+                                <span className="text-[11.5px] font-semibold tabular-nums text-zinc-900">
+                                  {formatChars(contextChars)}
+                                </span>
+                              </div>
+                              <input
+                                type="range"
+                                min={0}
+                                max={CONTEXT_PRESETS.length - 1}
+                                step={1}
+                                value={contextIndex}
+                                aria-label="上下文预算"
+                                title={"上下文预算：" + formatChars(contextLimit) + " 字"}
+                                onChange={(event) => {
+                                  const next = CONTEXT_PRESETS[Number(event.target.value)];
+                                  if (!next) return;
+                                  pendingContextRef.current = next;
+                                  setContextChars(next);
+                                }}
+                                onPointerUp={flushContext}
+                                onKeyUp={flushContext}
+                                onBlur={flushContext}
+                                onPointerCancel={flushContext}
+                                className="model-range mt-2 w-full"
+                                style={
+                                  {
+                                    "--effort-progress":
+                                      (contextIndex / (CONTEXT_PRESETS.length - 1)) * 100 + "%",
+                                  } as React.CSSProperties
+                                }
+                              />
+                              <div className="mt-1 flex justify-between text-[10px] text-zinc-400">
+                                <span>128K</span>
+                                <span>400K</span>
+                                <span>1M</span>
                               </div>
                             </div>
                           </div>

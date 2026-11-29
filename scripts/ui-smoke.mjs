@@ -86,12 +86,15 @@ try {
     phased: nodes.every((node) => typeof node.getAttribute("data-phase") === "string"),
   }));
   await page.locator('button[aria-label="模型与思考强度"]').hover();
-  await page.waitForTimeout(250);
-  const effortSlider = page.getByRole("slider", { name: "思考强度" });
+  const modelInfoDialog = page.getByRole("dialog", { name: "模型详情" });
+  await modelInfoDialog.waitFor({ timeout: 5_000 });
+  const effortButtons = modelInfoDialog.locator('button[aria-label^="思考强度"]');
   const effort = {
-    count: await effortSlider.count(),
-    value: await effortSlider.first().inputValue().catch(() => null),
-    panel: await page.getByRole("dialog", { name: "模型设置" }).isVisible(),
+    count: await effortButtons.count(),
+    selected: await effortButtons.evaluateAll(
+      (nodes) => nodes.filter((node) => node.getAttribute("aria-pressed") === "true").length,
+    ),
+    panel: await modelInfoDialog.isVisible(),
   };
   await page.keyboard.press("Escape");
 
@@ -514,6 +517,11 @@ try {
   await page.locator("textarea").waitFor({ timeout: 10_000 });
   const modelChip = page.locator('button[aria-label="模型与思考强度"]');
   await modelChip.hover();
+  const modelInfo = page.getByRole("dialog", { name: "模型详情" });
+  await modelInfo.waitFor({ timeout: 5_000 });
+  const infoVisible = await modelInfo.isVisible();
+  await page.screenshot({ path: "/tmp/hl-web-model-info.png" });
+  await modelChip.click();
   const modelDialog = page.getByRole("dialog", { name: "模型设置" });
   await modelDialog.waitFor({ timeout: 5_000 });
   const modelSearch = modelDialog.getByRole("textbox", { name: "搜索模型" });
@@ -548,6 +556,7 @@ try {
   const filteredRows = await modelRows.count();
   const models = {
     pool: poolStatus === 200,
+    info: infoVisible,
     search: await modelSearch.isVisible(),
     rows: rowsAll,
     scrollable,
@@ -591,7 +600,7 @@ try {
   const memoryOk = memory.stats && memory.timeline && memory.content;
   const historyOk = history.up === "hi" && history.down === "";
   const grokOk = grok.count > 0 && grok.svg && grok.phased;
-  const effortOk = effort.count === 1 && effort.value !== null && effort.panel;
+  const effortOk = effort.count === 3 && effort.selected === 1 && effort.panel;
   const avatarOk = avatar.saved && avatar.sidebar;
   const createOk =
     create.open &&
@@ -611,6 +620,7 @@ try {
     models.pool &&
     models.search &&
     models.rows > 10 &&
+    models.info &&
     models.scrollable &&
     models.inViewport &&
     models.filtered > 0 &&
