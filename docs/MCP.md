@@ -33,24 +33,12 @@ mcp:
 - 传输：stdio 与 Streamable HTTP。
 - 密钥只写环境变量引用，配置与日志不出现明文。
 
-## 2.1 Web 管理（2026-11-29）
+## 2.1 Bot 内 MCP 工具开关（2026-11-29）
 
-### 配置来源
-
-| 来源 | 位置 | 权限 |
-|---|---|---|
-| 文件配置 | `~/.hl/config.yaml` 的 `mcp.servers` | 只读基线；页面可停用，不可编辑/删除 |
-| 页面配置 | `~/.hl/web/mcp.json`（0600） | 页面增删改；与文件同名时覆盖并标「已覆盖」 |
-
-页面配置结构：
-
-~~~json
-{ "schemaVersion": 1, "servers": [ { "name": "...", "transport": "stdio", "command": "...", "args": [] } ], "disabled": ["name"] }
-~~~
-
-- 新增 server 默认停用，确认无误后在页面启用。
-- stdio 保存需要二次确认（前端勾选 + `confirm: true`），仍用 `spawn(command, args)`，不经 shell。
-- 删除页面配置后，若 `config.yaml` 有同名条目，会恢复但保持停用，避免意外连接。
+- Web 只在 **Bot 配置 → MCP** Tab 展示该 Bot 可见的 MCP 工具（`mcp.<server>.<tool>`），按 server 分组、逐个开关，写入 `enabledTools`；关闭后该 Bot 的 runtime 不再注册它，下一个 Turn 生效。
+- MCP server 仍由 `~/.hl/config.yaml` 的 `mcp.servers` 配置；当前不提供 Web 端 server 管理入口。
+- 管理页代码保留在 `packages/client/src/ui/mcp-panel.tsx`（未挂载）；后端 `/api/mcp/*` 与 `~/.hl/web/mcp.json` 合并逻辑也保留，`config.yaml` 仍是主配置来源。
+- 若存在 `~/.hl/web/mcp.json`，与 `config.yaml` 同名时页面配置优先；新增 stdio 默认停用，stdio 保存/测试需要确认会在本机执行命令。
 
 ### 配置项补充
 
@@ -60,22 +48,6 @@ mcp:
 | `allow_destructive` | `false` 时不注册带 `destructiveHint` 的工具；省略保持注册并标记 risk |
 | `mcp.reconnect` | `base_delay_ms` / `max_delay_ms` / `max_attempts` |
 | `mcp.refresh_interval_ms` | 周期 `tools/list` 刷新；0 关闭 |
-
-### REST
-
-| 方法 | 路径 | 作用 |
-|---|---|---|
-| GET | `/api/mcp` | server 列表、连接状态、工具、来源、enabledBots；env/headers 只回 key |
-| POST | `/api/mcp` | 新增页面配置（stdio 需 `confirm`） |
-| PATCH | `/api/mcp/:name` | 编辑；仅 `{ enabled }` 时启停 |
-| DELETE | `/api/mcp/:name` | 删除页面配置；config-only 403 |
-| POST | `/api/mcp/test` | 用提交配置或 `{ name }` 临时测试，200 + `{ ok, tools, error? }` |
-| POST | `/api/mcp/:name/restart` | 重启单个 server |
-| POST | `/api/mcp/reload` | 全部重启 |
-
-- 任一 Bot 有 running Turn 时，增删改/启停/重启返回 409 `TURN_BUSY`。
-- 热重载按 name diff：只重建新增/变更的 server，未变连接保留。
-- 工具集合变化（周期刷新/重连）会 debounce 1s 后重建 runtime，新工具随下一次请求生效。
 
 ## 3. 连接与生命周期
 

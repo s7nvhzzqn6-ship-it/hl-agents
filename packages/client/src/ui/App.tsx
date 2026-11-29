@@ -30,7 +30,6 @@ import { MemoryPage } from "./memory-panel.tsx";
 import { KnowledgePage } from "./knowledge-panel.tsx";
 import { VaultPage } from "./vault-panel.tsx";
 import { SkillsPage } from "./skills-panel.tsx";
-import { McpPage } from "./mcp-panel.tsx";
 import {
   ArrowDownIcon,
   ArrowUpIcon,
@@ -56,7 +55,7 @@ import {
 } from "./icons.tsx";
 
 type Connection = "connecting" | "open" | "reconnecting";
-type BotSettingsTab = "general" | "tools" | "skills" | "soul";
+type BotSettingsTab = "general" | "tools" | "skills" | "mcp" | "soul";
 
 type RunPayload = Extract<ServerEvent, { type: "run" }>["event"];
 type PendingSend = { clientTurnId: string; input: string; attachments: AttachmentView[] };
@@ -241,7 +240,6 @@ export function App() {
   const [vaultOpen, setVaultOpen] = useState(false);
   const [vaultVersion, setVaultVersion] = useState(0);
   const [skillsOpen, setSkillsOpen] = useState(false);
-  const [mcpOpen, setMcpOpen] = useState(false);
   // 侧边对话面板（@ 委托 / 点击 Bot 头像）
   const [dockOpen, setDockOpen] = useState(false);
   const [panelBotId, setPanelBotId] = useState<string | null>(null);
@@ -2347,7 +2345,7 @@ export function App() {
             </div>
           </div>
         ) : null}
-        <div className={knowledgeOpen || memoryOpen || vaultOpen || skillsOpen || mcpOpen ? "hidden" : "flex min-h-0 min-w-0 flex-1 flex-col"}>
+        <div className={knowledgeOpen || memoryOpen || vaultOpen || skillsOpen ? "hidden" : "flex min-h-0 min-w-0 flex-1 flex-col"}>
         <header className="flex h-14 shrink-0 items-center border-b border-black/[0.06] px-3 sm:px-6">
           <div className="mx-auto flex w-full max-w-[1000px] items-center gap-3 xl:max-w-[1120px] 2xl:max-w-[1280px]">
           <button
@@ -2538,9 +2536,6 @@ export function App() {
         {skillsOpen ? (
           <SkillsPage onClose={() => setSkillsOpen(false)} onError={(message) => setError(message)} />
         ) : null}
-        {mcpOpen ? (
-          <McpPage onClose={() => setMcpOpen(false)} onError={(message) => setError(message)} />
-        ) : null}
       </main>
 
       <BotDock
@@ -2579,10 +2574,6 @@ export function App() {
             setSettingsOpen(false);
             setSkillsOpen(true);
           }}
-          onOpenMcp={() => {
-            setSettingsOpen(false);
-            setMcpOpen(true);
-          }}
         />
       ) : null}
       {botSettingsId ? (
@@ -2591,10 +2582,6 @@ export function App() {
           initialTab={botSettingsTab}
           onClose={() => setBotSettingsId(null)}
           onSaved={() => void refreshAfterSettings()}
-          onOpenMcp={() => {
-            setBotSettingsId(null);
-            setMcpOpen(true);
-          }}
         />
       ) : null}
       {creatingBot ? (
@@ -2807,7 +2794,6 @@ function GlobalSettingsDialog({
   onChanged,
   onOpenVault,
   onOpenSkills,
-  onOpenMcp,
 }: {
   meta: WebMeta;
   onClose: () => void;
@@ -2815,7 +2801,6 @@ function GlobalSettingsDialog({
   onChanged: () => void;
   onOpenVault: () => void;
   onOpenSkills: () => void;
-  onOpenMcp: () => void;
 }) {
   const [view, setView] = useState<SettingsView | null>(null);
   const [saving, setSaving] = useState(false);
@@ -2972,14 +2957,13 @@ function GlobalSettingsDialog({
   }
 
   const navItems: Array<{
-    key: "models" | "general" | "remote" | "about" | "vault" | "skills" | "mcp";
+    key: "models" | "general" | "remote" | "about" | "vault" | "skills";
     label: string;
   }> = [
     { key: "general", label: "通用" },
     { key: "models", label: "模型" },
     { key: "vault", label: "保管库" },
     { key: "skills", label: "Skills" },
-    { key: "mcp", label: "MCP" },
     { key: "remote", label: "远程连接" },
     { key: "about", label: "关于" },
   ];
@@ -3022,10 +3006,6 @@ function GlobalSettingsDialog({
                 }
                 if (item.key === "skills") {
                   onOpenSkills();
-                  return;
-                }
-                if (item.key === "mcp") {
-                  onOpenMcp();
                   return;
                 }
                 setSection(item.key);
@@ -3521,18 +3501,13 @@ function BotSettingsDialog({
   initialTab = "general",
   onClose,
   onSaved,
-  onOpenMcp,
 }: {
   botId: string;
   initialTab?: BotSettingsTab;
   onClose: () => void;
   onSaved: () => void;
-  onOpenMcp: () => void;
 }) {
   const [view, setView] = useState<BotSettingsView | null>(null);
-  const mcpToolCount = (view?.availableTools ?? []).filter((tool) =>
-    tool.name.startsWith("mcp."),
-  ).length;
   const [name, setName] = useState("");
   const [avatarShape, setAvatarShape] = useState<BotAvatarShape>(
     () => defaultAvatar(botId).shape,
@@ -3677,6 +3652,7 @@ function BotSettingsDialog({
         { key: "general", label: "基本" },
         { key: "tools", label: "工具" },
         { key: "skills", label: "Skills" },
+        { key: "mcp", label: "MCP" },
         { key: "soul", label: "人格" },
       ]}
       activeTab={tab}
@@ -4123,17 +4099,6 @@ function BotSettingsDialog({
                     </div>
                   </section>
                 ))}
-
-                <button
-                  type="button"
-                  onClick={onOpenMcp}
-                  className="flex w-full items-center justify-between rounded-xl bg-black/[0.03] px-3.5 py-2.5 text-[12px] text-zinc-500 transition hover:bg-black/[0.06] hover:text-zinc-800"
-                >
-                  <span>MCP</span>
-                  <span className="rounded-full bg-black/[0.05] px-2 py-0.5 text-[10px]">
-                    {mcpToolCount} 个工具 · 管理
-                  </span>
-                </button>
               </>
             );
           })()}
@@ -4193,6 +4158,100 @@ function BotSettingsDialog({
               </div>
             </section>
           )}
+        </div>
+      ) : null}
+
+      {tab === "mcp" ? (
+        <div className="space-y-3">
+          {(() => {
+            const mcpTools = (view?.availableTools ?? []).filter((tool) =>
+              tool.name.startsWith("mcp."),
+            );
+            const enabledNames = new Set(view?.enabledTools ?? []);
+            const groups = new Map<
+              string,
+              Array<{ name: string; label: string; risk: string; description: string }>
+            >();
+            for (const tool of mcpTools) {
+              const rest = tool.name.slice("mcp.".length);
+              const index = rest.indexOf(".");
+              const server = index >= 0 ? rest.slice(0, index) : rest;
+              const label = index >= 0 ? rest.slice(index + 1) : tool.name;
+              const list = groups.get(server) ?? [];
+              list.push({
+                name: tool.name,
+                label,
+                risk: tool.risk,
+                description: tool.description,
+              });
+              groups.set(server, list);
+            }
+            const enabledCount = mcpTools.filter((tool) => enabledNames.has(tool.name)).length;
+            return (
+              <>
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div className="min-w-0">
+                    <div className="text-[13px] font-medium text-zinc-900">MCP 工具</div>
+                    <div className="mt-0.5 text-[11px] text-zinc-500">
+                      来自 config.yaml 的 mcp.servers；关闭后该 Bot 不会看到对应工具
+                    </div>
+                  </div>
+                  <span className="text-[11px] text-zinc-500">
+                    已启用 {enabledCount} / {mcpTools.length}
+                  </span>
+                </div>
+
+                {mcpTools.length === 0 ? (
+                  <p className="rounded-xl bg-black/[0.03] px-3 py-6 text-center text-[12px] text-zinc-500">
+                    未发现 MCP 工具；在 ~/.hl/config.yaml 配置 mcp.servers 后重启 host
+                  </p>
+                ) : (
+                  <div className="space-y-2">
+                    {[...groups.entries()].map(([server, tools]) => (
+                      <section key={server} className="overflow-hidden rounded-xl bg-black/[0.03]">
+                        <div className="flex items-center justify-between px-3.5 pb-1.5 pt-2.5">
+                          <span className="font-mono text-[11px] text-zinc-700">{server}</span>
+                          <span className="text-[10px] text-zinc-500">
+                            {tools.filter((tool) => enabledNames.has(tool.name)).length}/
+                            {tools.length}
+                          </span>
+                        </div>
+                        <div className="p-1.5 pt-0">
+                          {tools.map((tool) => (
+                            <div
+                              key={tool.name}
+                              className="flex h-9 items-center gap-3 rounded-lg px-2 transition hover:bg-black/[0.04]"
+                            >
+                              <span
+                                className="w-[150px] shrink-0 truncate font-mono text-[12px] text-zinc-900"
+                                title={tool.name}
+                              >
+                                {tool.label}
+                              </span>
+                              <span className="hidden min-w-0 flex-1 truncate text-[11px] text-zinc-500 sm:block">
+                                {tool.description}
+                              </span>
+                              {tool.risk === "destructive" ? (
+                                <span className="shrink-0 rounded-full bg-rose-500/10 px-1.5 py-0.5 text-[10px] text-rose-700">
+                                  destructive
+                                </span>
+                              ) : null}
+                              <Toggle
+                                checked={enabledNames.has(tool.name)}
+                                disabled={saving || !view}
+                                label={tool.name}
+                                onChange={(next) => toggleTool(tool.name, next)}
+                              />
+                            </div>
+                          ))}
+                        </div>
+                      </section>
+                    ))}
+                  </div>
+                )}
+              </>
+            );
+          })()}
         </div>
       ) : null}
 

@@ -222,7 +222,7 @@ enabledTools 在创建 runtime 时过滤注册的工具；修改后重建 runtim
 
 `enabledSkills` 控制该 Bot 可见的技能菜单与 `skill_load` 范围：省略时只默认启用 `~/.hl/skills/installed/` 里的受管技能；本地扫描目录（含 `~/.codebuddy/skills/`）的技能默认关闭，需在 Bot 配置 → Skills 手动开启。技能正文不常驻上下文，由 `skill_load` 按需读取。安装、更新、回滚与安全边界见 [SKILLS.md](SKILLS.md)。
 
-MCP 页面配置单独存 `~/.hl/web/mcp.json`（`{ schemaVersion, servers, disabled }`，0600）；与 `config.yaml` 的 `mcp.servers` 同名时以页面配置为准，页面标「已覆盖」。`config.yaml` 的条目只读，可停用不可编辑；删除页面覆盖后同名条目恢复但保持停用。新增 stdio 默认停用且需确认会在本机执行命令；HTTP 默认只允许公网与本机回环。详见 [MCP.md](MCP.md) §2.1。
+MCP server 仍以 `config.yaml` 的 `mcp.servers` 为主；`~/.hl/web/mcp.json` 若存在会参与合并（同名时页面优先，新增 stdio 默认停用）。当前 Web 只在 Bot 配置的 MCP Tab 展示工具开关，暂不提供 server 管理入口。详见 [MCP.md](MCP.md) §2.1。
 
 ## 3. 合并规则
 

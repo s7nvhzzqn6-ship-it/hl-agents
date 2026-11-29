@@ -61,7 +61,7 @@ pnpm web:build               # 构建到 apps/web/dist，由 hl-web 直接服务
 - 输入框可直接切换当前 Bot 的模型（下拉来自全局模型池），也可上传文件/图片（点击回形针、拖拽或粘贴）；附件存到该 Bot 工作区的 `.hl/uploads/<日期>/`，随消息把路径交给 Agent 读取，单文件上限 50 MB、每条最多 8 个。
 - 非 loopback 必须经 HTTPS 反向代理（Caddy / Nginx / Tailscale Serve）；`/auth` 在 SPA 回退之前注册。
 - 全局设置新增「Skills」：可从 GitHub 仓库/子目录、通用 Git、zip/tar.gz 直链或单个 `SKILL.md` 安装，也可只读扫描本地目录（默认含 `~/.codebuddy/skills/`）；支持检查更新、一键升级、快照回滚、卸载与正文编辑。每个 Bot 在「Bot 配置 → Skills」单独开关，默认只启用已安装技能，本地目录技能需手动开启。
-- 全局设置新增「MCP」：管理 stdio / HTTP MCP server（新增、编辑、启停、测试连接、重启、删除），展示连接状态、工具与错误；页面配置存 `~/.hl/web/mcp.json`，与 `config.yaml` 同名时覆盖。新增 stdio 默认停用且需确认会在本机执行命令；HTTP 默认只允许公网与本机回环。
+- Bot 配置新增「MCP」Tab：按 server 分组展示该 Bot 可见的 MCP 工具（`mcp.<server>.<tool>`），逐个开关并写入 `enabledTools`。MCP server 仍由 `~/.hl/config.yaml` 的 `mcp.servers` 配置；Web 端暂不提供 server 管理入口。
 - UI 冒烟：`pnpm exec playwright install chromium` 后运行 `pnpm web:smoke`（FakeProvider，截图在 `/tmp/hl-web-*.png`）；无显示器时可用 `HL_CHROME_PATH` 指向已有 Chromium。
 
 ## 终端界面

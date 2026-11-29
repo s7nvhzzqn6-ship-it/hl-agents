@@ -342,19 +342,21 @@ try {
   await page.locator('button[aria-label="关闭 Skills"]').click();
   const skillsBack = await page.locator("textarea").isVisible();
 
-  // —— MCP：全局设置入口、连接状态与工具 ——
-  await page.getByText("全局设置", { exact: true }).click();
-  await page.getByRole("button", { name: "MCP", exact: true }).click();
-  const mcpPage = page.locator('[data-testid="mcp-page"]');
-  await mcpPage.waitFor({ timeout: 10_000 });
-  await mcpPage.getByText("已连接", { exact: true }).first().waitFor({ timeout: 10_000 });
+  // —— Bot 配置 → MCP：按 server 分组展示工具与开关 ——
+  await page.locator('button[aria-label^="配置 "]').first().click({ force: true });
+  const mcpDialog = page.getByRole("dialog", { name: "Bot 配置" });
+  await mcpDialog.waitFor({ timeout: 10_000 });
+  await mcpDialog.getByRole("button", { name: "MCP", exact: true }).click();
+  await mcpDialog.getByText("MCP 工具", { exact: true }).waitFor({ timeout: 10_000 });
   const mcp = {
-    page: true,
-    connected: await mcpPage.getByText("已连接", { exact: true }).first().isVisible(),
-    tools: await mcpPage.getByRole("button", { name: "工具 1" }).first().isVisible(),
+    tab: await mcpDialog.getByText("MCP 工具", { exact: true }).isVisible(),
+    server: await mcpDialog.getByText("echo", { exact: true }).first().isVisible(),
+    toggle: await mcpDialog
+      .locator('button[role="switch"][aria-label="mcp.echo.echo"]')
+      .isVisible(),
   };
   await page.screenshot({ path: "/tmp/hl-web-mcp.png" });
-  await page.locator('button[aria-label="关闭 MCP"]').click();
+  await mcpDialog.getByRole("button", { name: "关闭", exact: true }).click();
   const mcpBack = await page.locator("textarea").isVisible();
 
   // —— Bot 配置弹窗只保留基本 / 工具 / Skills / 人格 ——
@@ -558,7 +560,7 @@ try {
   const knowledgeOk = knowledge.panel && knowledge.guide && knowledge.exportLinks >= 3 && knowledge.editor === 1 && knowledge.index && knowledge.maintenance && knowledge.folder && knowledge.settingsTabs;
   const vaultOk = vault.page && vault.form && vault.created && vault.masked && vault.back;
   const skillsOk = skills.page && skills.install && skills.localDirs && skillsBack;
-  const mcpOk = mcp.page && mcp.connected && mcp.tools && mcpBack;
+  const mcpOk = mcp.tab && mcp.server && mcp.toggle && mcpBack;
   const sidebarOk = sidebar.group && sidebar.filtered && sidebar.groupCollapsed && sidebar.otherCollapsed;
   if (errors.length > 0 || safety.xss !== 0 || safety.imgs !== 0 || safety.badLinks !== 0 || mobile.overflowX || !panelOk || !uploadOk || !memoryOk || !historyOk || !grokOk || !effortOk || !avatarOk || !createOk || !contextOk || !modelsOk || !knowledgeOk || !vaultOk || !skillsOk || !mcpOk || !sidebarOk) {
     process.exitCode = 1;
