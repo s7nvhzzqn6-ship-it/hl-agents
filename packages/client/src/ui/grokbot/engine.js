@@ -119,8 +119,9 @@ function randInt(min, max) {
   return min + Math.floor(Math.random() * (max - min + 1))
 }
 
-/** 把体形描述转成 SVG path（圆角矩形 + 各角椭圆弧）。 */
+/** 体形路径：优先使用宿主注入的自定义封闭路径，否则退回圆角矩形。 */
 function bodyPath(shape) {
+  if (typeof shape.path === 'string' && shape.path) return shape.path
   const width = 210 * shape.aspectX
   const height = 210 * shape.aspectY
   const left = FACE_CENTER - width / 2

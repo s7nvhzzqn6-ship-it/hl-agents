@@ -7,7 +7,8 @@
 
 import { useEffect, useRef } from "react";
 import { BOT_AVATAR_COLORS, type BotAvatarStyle } from "@hl/protocol";
-import { TB_EXPRESSIONS, TB_SHAPES } from "./grokbot/data.js";
+import { AVATAR_SHAPES } from "./avatar-shapes.ts";
+import { TB_EXPRESSIONS } from "./grokbot/data.js";
 import { createBot, runBot, setBotInk, setBotState } from "./grokbot/engine.js";
 
 export type GrokPhase = "idle" | "thinking" | "working" | "waiting" | "done" | "blocked";
@@ -33,8 +34,8 @@ const PHASE_LABEL: Record<GrokPhase, string> = {
 /** 8 个官方身份色与对应体形；顺序固定，改顺序会让已有 Bot 换脸。 */
 const IDENTITIES = [
   { shape: "blob", ink: "#1084FE" },
-  { shape: "hex", ink: "#9159FE" },
-  { shape: "cloud", ink: "#FF9800" },
+  { shape: "hex", ink: "#6D5EF6" },
+  { shape: "cloud", ink: "#FFB000" },
   { shape: "wedge", ink: "#FF309B" },
   { shape: "pebble", ink: "#FF6700" },
   { shape: "teardrop", ink: "#97683D" },
@@ -58,6 +59,15 @@ function identityOf(seed: string): (typeof IDENTITIES)[number] {
   // 主 Bot 固定蓝色 blob，其他 Bot 按稳定 id 哈希，重命名不会换脸。
   if (seed === "main") return IDENTITIES[0];
   return IDENTITIES[hashSeed(seed) % IDENTITIES.length];
+}
+
+/** 未显式设置头像时的默认身份；设置页用它初始化选择器 */
+export function defaultAvatar(seed: string): BotAvatarStyle {
+  const identity = identityOf(seed);
+  return {
+    shape: identity.shape as BotAvatarStyle["shape"],
+    color: identity.ink as BotAvatarStyle["color"],
+  };
 }
 
 function prefersReducedMotion(): boolean {
@@ -108,12 +118,14 @@ export function BotAvatar({
   phaseRef.current = resolvedPhase;
 
   const fallback = identityOf(seed || name);
-  const shapeKey = avatar?.shape && TB_SHAPES[avatar.shape] ? avatar.shape : fallback.shape;
+  const shape =
+    (avatar ? AVATAR_SHAPES[avatar.shape] : undefined) ??
+    AVATAR_SHAPES[fallback.shape] ??
+    AVATAR_SHAPES.blob;
   const ink =
     avatar?.color && (BOT_AVATAR_COLORS as readonly string[]).includes(avatar.color)
       ? avatar.color
       : fallback.ink;
-  const shape = TB_SHAPES[shapeKey] ?? TB_SHAPES.blob;
   const motion = PHASE_MOTION[resolvedPhase];
   const dimmed = muted ?? (animated && resolvedPhase === "idle");
 

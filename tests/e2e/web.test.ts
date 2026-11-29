@@ -718,6 +718,43 @@ test("web: model and workspace settings update and survive restart", async () =>
     });
     assert.equal(badContext.status, 422);
 
+    // 设置里改头像：PATCH 后列表与设置视图同步，null 恢复默认
+    const avatarPatched = await fetch(server.url + BOT + "/settings", {
+      method: "PATCH",
+      headers,
+      body: JSON.stringify({ avatar: { shape: "circle", color: "#FF309B" } }),
+    });
+    assert.equal(avatarPatched.status, 200);
+    const avatarPatchedBody = (await avatarPatched.json()) as {
+      avatar?: { shape: string; color: string };
+    };
+    assert.deepEqual(avatarPatchedBody.avatar, { shape: "circle", color: "#FF309B" });
+    const botWithAvatar = (await (
+      await fetch(server.url + "/api/bots", { headers })
+    ).json()) as Array<{ id: string; avatar?: { shape: string; color: string } }>;
+    assert.deepEqual(
+      botWithAvatar.find((entry) => entry.id === "main")?.avatar,
+      { shape: "circle", color: "#FF309B" },
+    );
+
+    const avatarReset = await fetch(server.url + BOT + "/settings", {
+      method: "PATCH",
+      headers,
+      body: JSON.stringify({ avatar: null }),
+    });
+    assert.equal(avatarReset.status, 200);
+    const avatarResetBody = (await avatarReset.json()) as {
+      avatar?: { shape: string; color: string };
+    };
+    assert.equal(avatarResetBody.avatar, undefined);
+
+    const badAvatar = await fetch(server.url + BOT + "/settings", {
+      method: "PATCH",
+      headers,
+      body: JSON.stringify({ avatar: { shape: "nope", color: "#111827" } }),
+    });
+    assert.equal(badAvatar.status, 422);
+
     const listedWithGroup = (await (await fetch(server.url + "/api/bots", { headers })).json()) as Array<{
       id: string;
       group?: string;
