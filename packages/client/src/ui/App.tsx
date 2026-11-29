@@ -15,12 +15,21 @@ import type {
   TurnView,
   WebMeta,
 } from "@hl/protocol";
-import { MODEL_PROVIDER_PRESETS, type ModelProvider } from "@hl/protocol";
+import {
+  BOT_AVATAR_COLORS,
+  BOT_AVATAR_SHAPES,
+  MODEL_PROVIDER_PRESETS,
+  type BotAvatarColor,
+  type BotAvatarShape,
+  type BotAvatarStyle,
+  type ModelProvider,
+} from "@hl/protocol";
 import { api, ApiError, openConversationStream } from "../core/index.ts";
 import { BotAvatar, type GrokPhase } from "./bot-avatar.tsx";
 import { MemoryPage } from "./memory-panel.tsx";
 import { KnowledgePage } from "./knowledge-panel.tsx";
 import { VaultPage } from "./vault-panel.tsx";
+import { SkillsPage } from "./skills-panel.tsx";
 import {
   ArrowDownIcon,
   ArrowUpIcon,
@@ -46,7 +55,7 @@ import {
 } from "./icons.tsx";
 
 type Connection = "connecting" | "open" | "reconnecting";
-type BotSettingsTab = "general" | "tools" | "soul";
+type BotSettingsTab = "general" | "tools" | "skills" | "soul";
 
 type RunPayload = Extract<ServerEvent, { type: "run" }>["event"];
 type PendingSend = { clientTurnId: string; input: string; attachments: AttachmentView[] };
@@ -216,7 +225,6 @@ export function App() {
   const [authRequired, setAuthRequired] = useState(false);
   const [activeBotId, setActiveBotId] = useState<string>("main");
   const [creatingBot, setCreatingBot] = useState(false);
-  const [newBotName, setNewBotName] = useState("");
   const [connection, setConnection] = useState<Connection>("connecting");
   const [pinned, setPinned] = useState(true);
   const [drawerOpen, setDrawerOpen] = useState(false);
@@ -231,6 +239,7 @@ export function App() {
   const [memoryOpen, setMemoryOpen] = useState(false);
   const [vaultOpen, setVaultOpen] = useState(false);
   const [vaultVersion, setVaultVersion] = useState(0);
+  const [skillsOpen, setSkillsOpen] = useState(false);
   // 侧边对话面板（@ 委托 / 点击 Bot 头像）
   const [dockOpen, setDockOpen] = useState(false);
   const [panelBotId, setPanelBotId] = useState<string | null>(null);
@@ -1295,6 +1304,8 @@ export function App() {
   }
 
   const bot = bots.find((entry) => entry.id === botId) ?? bots[0];
+  const avatarOf = (id?: string): BotAvatarStyle | undefined =>
+    id ? bots.find((entry) => entry.id === id)?.avatar : undefined;
   const mainBotEntry = bots.find((entry) => entry.id === "main") ?? null;
   const otherBots = bots.filter((entry) => entry.id !== "main");
   const botPhase = displayPhaseOf(bot);
@@ -1427,6 +1438,7 @@ export function App() {
                   <BotAvatar
                     name={candidate.name}
                     seed={candidate.id}
+                    avatar={candidate.avatar}
                     phase={displayPhaseOf(candidate)}
                     size={24}
                   />
@@ -2055,6 +2067,7 @@ export function App() {
                   <BotAvatar
                     name={mainBotEntry.name}
                     seed={mainBotEntry.id}
+                    avatar={mainBotEntry.avatar}
                     phase={mainPhase}
                     size={32}
                     animated
@@ -2080,6 +2093,7 @@ export function App() {
                       <BotAvatar
                         name={mainBotEntry.name}
                         seed={mainBotEntry.id}
+                        avatar={mainBotEntry.avatar}
                         phase={mainPhase}
                         size={36}
                         animated
@@ -2145,10 +2159,7 @@ export function App() {
               </button>
               <button
                 type="button"
-                onClick={() => {
-                  setCreatingBot(true);
-                  setNewBotName("");
-                }}
+                onClick={() => setCreatingBot(true)}
                 className="flex h-6 w-6 items-center justify-center rounded-md bg-black/[0.03] text-zinc-500 transition hover:bg-black/[0.07] hover:text-zinc-800"
                 aria-label="新建 Bot"
                 title="新建 Bot"
@@ -2181,46 +2192,6 @@ export function App() {
                 </button>
               ) : null}
             </div>
-          ) : null}
-          {creatingBot && !rail ? (
-            <form
-              className="mb-2 flex gap-1.5"
-              onSubmit={(event) => {
-                event.preventDefault();
-                const name = newBotName.trim();
-                if (!name) return;
-                void api
-                  .createBot({ name })
-                  .then((created) => {
-                    setActiveBotId(created.id);
-                    setCreatingBot(false);
-                    return api.bots().then(setBots);
-                  })
-                  .catch((caught) =>
-                    setError(caught instanceof Error ? caught.message : String(caught)),
-                  );
-              }}
-            >
-              <input
-                autoFocus
-                value={newBotName}
-                onChange={(event) => setNewBotName(event.target.value)}
-                onKeyDown={(event) => {
-                  if (event.key === "Escape") setCreatingBot(false);
-                }}
-                maxLength={40}
-                placeholder="Bot 名字，回车创建"
-                className="h-8 min-w-0 flex-1 rounded-lg border border-black/[0.08] bg-white px-2.5 text-[12px] text-zinc-800 placeholder:text-zinc-400 focus:border-black/[0.16] focus:outline-none"
-              />
-              <button
-                type="submit"
-                disabled={!newBotName.trim()}
-                className="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg bg-zinc-900 text-white transition hover:bg-zinc-700 disabled:cursor-not-allowed disabled:opacity-40"
-                aria-label="创建"
-              >
-                <PlusIcon size={13} />
-              </button>
-            </form>
           ) : null}
           {rail
             ? otherBots.map((item) => (
@@ -2374,7 +2345,7 @@ export function App() {
             </div>
           </div>
         ) : null}
-        <div className={knowledgeOpen || memoryOpen || vaultOpen ? "hidden" : "flex min-h-0 min-w-0 flex-1 flex-col"}>
+        <div className={knowledgeOpen || memoryOpen || vaultOpen || skillsOpen ? "hidden" : "flex min-h-0 min-w-0 flex-1 flex-col"}>
         <header className="flex h-14 shrink-0 items-center border-b border-black/[0.06] px-3 sm:px-6">
           <div className="mx-auto flex w-full max-w-[1000px] items-center gap-3 xl:max-w-[1120px] 2xl:max-w-[1280px]">
           <button
@@ -2391,6 +2362,7 @@ export function App() {
               <BotAvatar
                 name={bot.name}
                 seed={bot.id}
+                avatar={bot.avatar}
                 phase={botPhase}
                 size={36}
                 animated
@@ -2474,6 +2446,9 @@ export function App() {
                   turn={turn}
                   botId={botId}
                   botName={bot.name}
+                  botAvatar={bot.avatar}
+                  forwardedAvatar={avatarOf(turn.forwardedTo)}
+                  forwardedFromAvatar={avatarOf(turn.forwardedBy)}
                   forwardedName={
                     turn.forwardedTo
                       ? (bots.find((entry) => entry.id === turn.forwardedTo)?.name ??
@@ -2494,6 +2469,9 @@ export function App() {
                   turn={active}
                   botId={botId}
                   botName={bot.name}
+                  botAvatar={bot.avatar}
+                  forwardedAvatar={avatarOf(active.forwardedTo)}
+                  forwardedFromAvatar={avatarOf(active.forwardedBy)}
                   forwardedName={
                     active.forwardedTo
                       ? (bots.find((entry) => entry.id === active.forwardedTo)?.name ??
@@ -2555,6 +2533,9 @@ export function App() {
             refreshToken={vaultVersion}
           />
         ) : null}
+        {skillsOpen ? (
+          <SkillsPage onClose={() => setSkillsOpen(false)} onError={(message) => setError(message)} />
+        ) : null}
       </main>
 
       <BotDock
@@ -2589,6 +2570,10 @@ export function App() {
             setSettingsOpen(false);
             setVaultOpen(true);
           }}
+          onOpenSkills={() => {
+            setSettingsOpen(false);
+            setSkillsOpen(true);
+          }}
         />
       ) : null}
       {botSettingsId ? (
@@ -2599,6 +2584,180 @@ export function App() {
           onSaved={() => void refreshAfterSettings()}
         />
       ) : null}
+      {creatingBot ? (
+        <CreateBotDialog
+          onClose={() => setCreatingBot(false)}
+          onCreated={(created) => {
+            setCreatingBot(false);
+            setActiveBotId(created.id);
+            void api.bots().then(setBots);
+          }}
+        />
+      ) : null}
+    </div>
+  );
+}
+
+/** 创建新 Bot：先选头像（形状 + 颜色）与名字，再一次性提交 */
+function CreateBotDialog({
+  onClose,
+  onCreated,
+}: {
+  onClose: () => void;
+  onCreated: (bot: BotSummary) => void;
+}) {
+  const [name, setName] = useState("");
+  const [shape, setShape] = useState<BotAvatarShape>("blob");
+  const [color, setColor] = useState<BotAvatarColor>("#00BCA6");
+  const [saving, setSaving] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+
+  useEffect(() => {
+    const onKey = (event: KeyboardEvent): void => {
+      if (event.key === "Escape") onClose();
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [onClose]);
+
+  async function submit(): Promise<void> {
+    const trimmed = name.trim();
+    if (!trimmed || saving) return;
+    setSaving(true);
+    setError(null);
+    try {
+      const created = await api.createBot({ name: trimmed, avatar: { shape, color } });
+      onCreated(created);
+    } catch (caught) {
+      setError(caught instanceof Error ? caught.message : String(caught));
+      setSaving(false);
+    }
+  }
+
+  const previewName = name.trim() || "新 Bot";
+
+  return (
+    <div
+      className="fixed inset-0 z-50 flex items-end justify-center bg-black/30 backdrop-blur-[2px] sm:items-center sm:p-6"
+      onPointerDown={(event) => {
+        if (event.target === event.currentTarget) onClose();
+      }}
+    >
+      <div
+        role="dialog"
+        aria-modal="true"
+        aria-label="创建新 Bot"
+        className="fade-in thin-scroll flex max-h-[92dvh] w-full max-w-[440px] flex-col overflow-y-auto rounded-t-[28px] border border-black/[0.08] bg-[#fbfbfa] px-5 pb-[max(20px,env(safe-area-inset-bottom))] pt-4 shadow-[0_30px_90px_-20px_rgba(0,0,0,0.4)] sm:rounded-[28px] sm:px-7 sm:pb-7 sm:pt-5"
+      >
+        <div className="grid shrink-0 grid-cols-[32px_1fr_32px] items-center">
+          <button
+            type="button"
+            onClick={onClose}
+            aria-label="关闭创建弹窗"
+            className="flex h-8 w-8 items-center justify-center rounded-full bg-black/[0.06] text-zinc-600 transition hover:bg-black/[0.1] hover:text-zinc-900"
+          >
+            <XIcon size={15} />
+          </button>
+          <h2 className="text-center text-[15px] font-semibold text-zinc-900">创建新 Bot</h2>
+          <span />
+        </div>
+
+        <form
+          className="mt-4 flex flex-col items-center"
+          onSubmit={(event) => {
+            event.preventDefault();
+            void submit();
+          }}
+        >
+          <BotAvatar
+            name={previewName}
+            seed="create-preview"
+            avatar={{ shape, color }}
+            size={132}
+            className="mt-1 drop-shadow-[0_18px_30px_rgba(0,0,0,0.10)]"
+          />
+
+          <input
+            value={name}
+            onChange={(event) => setName(event.target.value)}
+            maxLength={40}
+            placeholder="为 Bot 取个名字"
+            aria-label="Bot 名字"
+            spellCheck={false}
+            className="mt-5 h-12 w-full rounded-2xl border border-black/[0.06] bg-white px-4 text-center text-[15px] text-zinc-900 shadow-sm placeholder:text-zinc-400 focus:border-black/[0.16] focus:outline-none"
+          />
+
+          <div className="mt-5 w-full">
+            <div className="mb-2 flex items-center justify-between px-1">
+              <span className="text-[12px] font-medium text-zinc-700">选择图形</span>
+              <span className="text-[10.5px] text-zinc-400">{BOT_AVATAR_SHAPES.length} 种</span>
+            </div>
+            <div className="grid grid-cols-5 gap-1.5">
+              {BOT_AVATAR_SHAPES.map((item) => (
+                <button
+                  key={item}
+                  type="button"
+                  onClick={() => setShape(item)}
+                  aria-label={"头像形状 " + item}
+                  aria-pressed={shape === item}
+                  className={
+                    "flex h-12 items-center justify-center rounded-2xl transition " +
+                    (shape === item
+                      ? "bg-black/[0.06] ring-1 ring-black/[0.18]"
+                      : "hover:bg-black/[0.04]")
+                  }
+                >
+                  <BotAvatar
+                    name={previewName}
+                    seed={"shape-" + item}
+                    avatar={{ shape: item, color }}
+                    size={32}
+                  />
+                </button>
+              ))}
+            </div>
+          </div>
+
+          <div className="mt-5 w-full">
+            <div className="mb-2 flex items-center justify-between px-1">
+              <span className="text-[12px] font-medium text-zinc-700">选择颜色</span>
+              <span className="font-mono text-[10.5px] uppercase text-zinc-400">{color}</span>
+            </div>
+            <div className="grid grid-cols-6 justify-items-center gap-2.5 px-1">
+              {BOT_AVATAR_COLORS.map((item) => (
+                <button
+                  key={item}
+                  type="button"
+                  onClick={() => setColor(item)}
+                  aria-label={"头像颜色 " + item}
+                  aria-pressed={color === item}
+                  className={
+                    "h-7 w-7 rounded-full transition " +
+                    (color === item
+                      ? "ring-2 ring-zinc-400 ring-offset-2 ring-offset-[#fbfbfa]"
+                      : "ring-1 ring-black/10 hover:scale-105")
+                  }
+                  style={{ backgroundColor: item }}
+                />
+              ))}
+            </div>
+          </div>
+
+          {error ? (
+            <p className="mt-4 w-full rounded-xl bg-rose-500/10 px-3 py-2 text-[12px] leading-5 text-rose-600">
+              {error}
+            </p>
+          ) : null}
+
+          <button
+            type="submit"
+            disabled={!name.trim() || saving}
+            className="mt-6 h-12 w-full rounded-full bg-zinc-700 text-[14px] font-medium text-white transition hover:bg-zinc-800 disabled:cursor-not-allowed disabled:opacity-35"
+          >
+            {saving ? "创建中…" : "创建"}
+          </button>
+        </form>
+      </div>
     </div>
   );
 }
@@ -2610,12 +2769,14 @@ function GlobalSettingsDialog({
   onLogout,
   onChanged,
   onOpenVault,
+  onOpenSkills,
 }: {
   meta: WebMeta;
   onClose: () => void;
   onLogout: () => void;
   onChanged: () => void;
   onOpenVault: () => void;
+  onOpenSkills: () => void;
 }) {
   const [view, setView] = useState<SettingsView | null>(null);
   const [saving, setSaving] = useState(false);
@@ -2772,12 +2933,13 @@ function GlobalSettingsDialog({
   }
 
   const navItems: Array<{
-    key: "models" | "general" | "remote" | "about" | "vault";
+    key: "models" | "general" | "remote" | "about" | "vault" | "skills";
     label: string;
   }> = [
     { key: "general", label: "通用" },
     { key: "models", label: "模型" },
     { key: "vault", label: "保管库" },
+    { key: "skills", label: "Skills" },
     { key: "remote", label: "远程连接" },
     { key: "about", label: "关于" },
   ];
@@ -2816,6 +2978,10 @@ function GlobalSettingsDialog({
               onClick={() => {
                 if (item.key === "vault") {
                   onOpenVault();
+                  return;
+                }
+                if (item.key === "skills") {
+                  onOpenSkills();
                   return;
                 }
                 setSection(item.key);
@@ -3391,6 +3557,15 @@ function BotSettingsDialog({
     void patch({ enabledTools: next });
   }
 
+  function toggleSkill(name: string, enabled: boolean): void {
+    if (!view) return;
+    const current = view.enabledSkills ?? view.availableSkills.map((skill) => skill.name);
+    const next = enabled
+      ? Array.from(new Set([...current, name]))
+      : current.filter((entry) => entry !== name);
+    void patch({ enabledSkills: next });
+  }
+
   async function patch(input: {
     name?: string;
     group?: string;
@@ -3400,6 +3575,7 @@ function BotSettingsDialog({
     maxSteps?: number;
     maxToolCalls?: number;
     enabledTools?: string[];
+    enabledSkills?: string[];
     reasoningEffort?: BotSettingsView["reasoningEffort"];
   }): Promise<void> {
     if (saving) return;
@@ -3433,6 +3609,7 @@ function BotSettingsDialog({
       tabs={[
         { key: "general", label: "基本" },
         { key: "tools", label: "工具" },
+        { key: "skills", label: "Skills" },
         { key: "soul", label: "人格" },
       ]}
       activeTab={tab}
@@ -3808,16 +3985,68 @@ function BotSettingsDialog({
                 ))}
 
                 <div className="flex items-center justify-between rounded-xl bg-black/[0.03] px-3.5 py-2.5 text-[12px] text-zinc-500">
-                  <span>Skills</span>
-                  <span className="rounded-full bg-black/[0.05] px-2 py-0.5 text-[10px]">未接入</span>
-                </div>
-                <div className="flex items-center justify-between rounded-xl bg-black/[0.03] px-3.5 py-2.5 text-[12px] text-zinc-500">
                   <span>MCP</span>
                   <span className="rounded-full bg-black/[0.05] px-2 py-0.5 text-[10px]">未接入</span>
                 </div>
               </>
             );
           })()}
+        </div>
+      ) : null}
+
+      {tab === "skills" ? (
+        <div className="space-y-3">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div className="min-w-0">
+              <div className="text-[13px] font-medium text-zinc-900">启用技能</div>
+              <div className="mt-0.5 text-[11px] text-zinc-500">
+                启用后「名称 + 触发条件」进入 system prompt，正文由 Bot 用 skill_load 按需读取
+              </div>
+            </div>
+            <span className="text-[11px] text-zinc-500">
+              已启用 {(view?.enabledSkills ?? []).length} / {(view?.availableSkills ?? []).length}
+            </span>
+          </div>
+
+          {(view?.availableSkills ?? []).length === 0 ? (
+            <p className="rounded-xl bg-black/[0.03] px-3 py-6 text-center text-[12px] text-zinc-500">
+              技能库为空，请到「全局设置 → Skills」安装技能或添加本地目录
+            </p>
+          ) : (
+            <section className="overflow-hidden rounded-xl bg-black/[0.03]">
+              <div className="p-1.5">
+                {(view?.availableSkills ?? []).map((skill) => (
+                  <div
+                    key={skill.name}
+                    className="flex h-10 items-center gap-3 rounded-lg px-2 transition hover:bg-black/[0.04]"
+                  >
+                    <span
+                      className="w-[128px] shrink-0 truncate text-[13px] text-zinc-900"
+                      title={skill.name}
+                    >
+                      {skill.name}
+                    </span>
+                    <span className="hidden min-w-0 flex-1 truncate text-[11px] text-zinc-500 sm:block">
+                      {skill.description || skill.whenToUse}
+                    </span>
+                    <span className="shrink-0 rounded-full bg-black/[0.05] px-1.5 py-0.5 text-[10px] text-zinc-500">
+                      {skill.origin === "managed"
+                        ? "已安装"
+                        : skill.origin === "local"
+                          ? "本地"
+                          : "内置"}
+                    </span>
+                    <Toggle
+                      checked={(view?.enabledSkills ?? []).includes(skill.name)}
+                      disabled={saving || !view}
+                      label={skill.name}
+                      onChange={(next) => toggleSkill(skill.name, next)}
+                    />
+                  </div>
+                ))}
+              </div>
+            </section>
+          )}
         </div>
       ) : null}
 
@@ -4232,6 +4461,7 @@ function BotDock({
               <BotAvatar
                 name={selected.name}
                 seed={selected.id}
+                avatar={selected.avatar}
                 phase={selectedPhase}
                 size={26}
                 animated
@@ -4279,7 +4509,12 @@ function BotDock({
                         </div>
                       </div>
                       <div className="flex items-start gap-2">
-                        <BotAvatar name={selected.name} size={20} working={turn.status === "running"} />
+                        <BotAvatar
+                          name={selected.name}
+                          avatar={selected.avatar}
+                          size={20}
+                          working={turn.status === "running"}
+                        />
                         <div className="min-w-0 flex-1">
                           <div className="mb-1 flex flex-wrap items-center gap-1.5 text-[10px] text-zinc-500">
                             <span>{selected.name}</span>
@@ -4305,7 +4540,7 @@ function BotDock({
                 return (
                   <div key={turn.id} className="space-y-1.5">
                     <div className="flex items-start gap-2">
-                      <BotAvatar name={selected.name} size={20} />
+                      <BotAvatar name={selected.name} avatar={selected.avatar} size={20} />
                       <div className="min-w-0 flex-1">
                         <div className="mb-1 flex flex-wrap items-center gap-1.5 text-[10px] text-zinc-500">
                           <span>{selected.name}</span>
@@ -4337,7 +4572,7 @@ function BotDock({
                   entry.kind === "out" && entry.turn.clientTurnId === targetActive.clientTurnId,
               ) ? (
                 <div className="flex items-center gap-2 text-[11px] text-zinc-500">
-                  <BotAvatar name={selected.name} size={20} working />
+                  <BotAvatar name={selected.name} avatar={selected.avatar} size={20} working />
                   正在处理新的委托…
                 </div>
               ) : null}
@@ -4416,7 +4651,14 @@ function BotDock({
                       (selectedBotId === bot.id ? "bg-black/[0.06]" : "hover:bg-black/[0.04]")
                     }
                   >
-                    <BotAvatar name={bot.name} seed={bot.id} phase={phase} size={30} animated />
+                    <BotAvatar
+                      name={bot.name}
+                      seed={bot.id}
+                      avatar={bot.avatar}
+                      phase={phase}
+                      size={30}
+                      animated
+                    />
                     <span className="min-w-0 flex-1">
                       <span className="flex items-center gap-1.5">
                         <span className="min-w-0 flex-1 truncate text-[13px] font-medium text-zinc-900">
@@ -4452,8 +4694,11 @@ function TurnBlock({
   turn,
   botId,
   botName,
+  botAvatar,
   forwardedName,
+  forwardedAvatar,
   forwardedFromName,
+  forwardedFromAvatar,
   active = false,
   onStop,
   onOpenDelegation,
@@ -4461,8 +4706,11 @@ function TurnBlock({
   turn: TurnView;
   botId: string;
   botName?: string;
+  botAvatar?: BotAvatarStyle;
   forwardedName?: string;
+  forwardedAvatar?: BotAvatarStyle;
   forwardedFromName?: string;
+  forwardedFromAvatar?: BotAvatarStyle;
   active?: boolean;
   onStop?: () => void;
   onOpenDelegation?: (botId: string) => void;
@@ -4478,7 +4726,11 @@ function TurnBlock({
       {turn.forwardedBy ? (
         <div className="flex items-start gap-3">
           <div className="mt-0.5 flex h-7 w-7 shrink-0 items-center justify-center rounded-full">
-            <BotAvatar name={forwardedFromName ?? turn.forwardedBy} size={28} />
+            <BotAvatar
+              name={forwardedFromName ?? turn.forwardedBy}
+              avatar={forwardedFromAvatar}
+              size={28}
+            />
           </div>
           <div className="min-w-0 flex-1">
             <div className="mb-1.5 flex items-center gap-1.5 text-[12px] text-zinc-500">
@@ -4531,7 +4783,12 @@ function TurnBlock({
       {turn.forwardedTo ? (
         <div className="rounded-2xl border border-black/[0.08] bg-black/[0.025] px-4 py-3.5">
           <div className="flex items-center gap-2.5">
-            <BotAvatar name={replyName} size={24} working={streaming} />
+            <BotAvatar
+              name={replyName}
+              avatar={forwardedAvatar}
+              size={24}
+              working={streaming}
+            />
             <div className="min-w-0 flex-1">
               <div className="truncate text-[13px] text-zinc-500">
                 委托给 <span className="font-medium text-zinc-900">{replyName}</span>
@@ -4567,7 +4824,12 @@ function TurnBlock({
       ) : (
       <div className="flex items-start gap-3">
         <div className="mt-0.5 flex h-7 w-7 shrink-0 items-center justify-center rounded-full">
-                  <BotAvatar name={replyName} size={28} working={streaming} />
+                  <BotAvatar
+                    name={replyName}
+                    avatar={botAvatar}
+                    size={28}
+                    working={streaming}
+                  />
                 </div>
         <div className="min-w-0 flex-1">
           <div className="mb-1.5 flex min-h-4 items-center gap-1.5 text-[13px] text-zinc-500">
@@ -4828,6 +5090,7 @@ function OtherBotRow({
           <BotAvatar
             name={item.name}
             seed={item.id}
+            avatar={item.avatar}
             phase={phase}
             size={36}
             animated
@@ -4861,6 +5124,7 @@ function OtherBotRow({
             <BotAvatar
               name={item.name}
               seed={item.id}
+              avatar={item.avatar}
               phase={phase}
               size={32}
               animated
@@ -4947,6 +5211,7 @@ function EmptyState({
         <BotAvatar
           name={bot.name}
           seed={bot.id}
+          avatar={bot.avatar}
           phase={displayPhaseOf(bot)}
           size={56}
           animated

@@ -1,5 +1,6 @@
 import type {
   AttachmentView,
+  BotAvatarStyle,
   BotDetail,
   BotSettingsView,
   BotSummary,
@@ -16,6 +17,12 @@ import type {
   RemoteInfo,
   ReasoningEffortSetting,
   SettingsView,
+  SkillInstallPreviewView,
+  SkillInstallResultView,
+  SkillLibraryView,
+  SkillSummaryView,
+  SkillUpdateView,
+  SkillView,
   ModelProvider,
   StartTurnResult,
   VaultItemView,
@@ -101,7 +108,11 @@ export interface MemoryCommit {
 export const api = {
   meta: (): Promise<WebMeta> => request<WebMeta>("/api/meta"),
   bots: (): Promise<BotSummary[]> => request<BotSummary[]>("/api/bots"),
-  createBot: (input: { name: string; purpose?: string }): Promise<BotSummary> =>
+  createBot: (input: {
+    name: string;
+    purpose?: string;
+    avatar?: BotAvatarStyle;
+  }): Promise<BotSummary> =>
     request<BotSummary>("/api/bots", {
       method: "POST",
       body: JSON.stringify(input),
@@ -182,6 +193,7 @@ export const api = {
       maxSteps?: number;
       maxToolCalls?: number;
       enabledTools?: string[];
+      enabledSkills?: string[];
       contextChars?: number;
       reasoningEffort?: ReasoningEffortSetting;
     },
@@ -412,4 +424,49 @@ export const api = {
       body: JSON.stringify(input),
     }),
   logout: (): Promise<void> => request<void>("/api/auth/logout", { method: "POST" }),
+  skills: (): Promise<SkillLibraryView> => request<SkillLibraryView>("/api/skills"),
+  skill: (name: string): Promise<SkillView> =>
+    request<SkillView>("/api/skills/" + encodeURIComponent(name)),
+  skillInstall: (input: {
+    url: string;
+    ref?: string;
+    subdir?: string;
+    confirm?: boolean;
+  }): Promise<SkillInstallPreviewView | SkillInstallResultView> =>
+    request<SkillInstallPreviewView | SkillInstallResultView>("/api/skills/install", {
+      method: "POST",
+      body: JSON.stringify(input),
+    }),
+  skillRefresh: (): Promise<SkillLibraryView> =>
+    request<SkillLibraryView>("/api/skills/refresh", { method: "POST" }),
+  skillAddLocalDir: (path: string): Promise<SkillLibraryView> =>
+    request<SkillLibraryView>("/api/skills/local-dirs", {
+      method: "POST",
+      body: JSON.stringify({ path }),
+    }),
+  skillRemoveLocalDir: (path: string): Promise<SkillLibraryView> =>
+    request<SkillLibraryView>("/api/skills/local-dirs/" + encodeURIComponent(path), {
+      method: "DELETE",
+    }),
+  skillCheckUpdates: (): Promise<{ updates: SkillUpdateView[] }> =>
+    request<{ updates: SkillUpdateView[] }>("/api/skills/check-updates", { method: "POST" }),
+  skillUpdate: (name: string, force = false): Promise<{ skill: SkillSummaryView }> =>
+    request<{ skill: SkillSummaryView }>(
+      "/api/skills/" + encodeURIComponent(name) + "/update",
+      { method: "POST", body: JSON.stringify({ force }) },
+    ),
+  skillRollback: (name: string): Promise<{ skill: SkillSummaryView }> =>
+    request<{ skill: SkillSummaryView }>(
+      "/api/skills/" + encodeURIComponent(name) + "/rollback",
+      { method: "POST" },
+    ),
+  skillRemove: (name: string): Promise<{ removed: boolean }> =>
+    request<{ removed: boolean }>("/api/skills/" + encodeURIComponent(name), {
+      method: "DELETE",
+    }),
+  skillSaveContent: (name: string, content: string): Promise<SkillView> =>
+    request<SkillView>("/api/skills/" + encodeURIComponent(name), {
+      method: "PUT",
+      body: JSON.stringify({ content }),
+    }),
 };

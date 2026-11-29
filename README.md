@@ -60,6 +60,7 @@ pnpm web:build               # 构建到 apps/web/dist，由 hl-web 直接服务
 - W1 只有默认 `main` Bot；会话属于 Bot，聊天区显示 streaming / provisional delivered。
 - 输入框可直接切换当前 Bot 的模型（下拉来自全局模型池），也可上传文件/图片（点击回形针、拖拽或粘贴）；附件存到该 Bot 工作区的 `.hl/uploads/<日期>/`，随消息把路径交给 Agent 读取，单文件上限 50 MB、每条最多 8 个。
 - 非 loopback 必须经 HTTPS 反向代理（Caddy / Nginx / Tailscale Serve）；`/auth` 在 SPA 回退之前注册。
+- 全局设置新增「Skills」：可从 GitHub 仓库/子目录、通用 Git、zip/tar.gz 直链或单个 `SKILL.md` 安装，也可只读扫描本地目录（默认含 `~/.codebuddy/skills/`）；支持检查更新、一键升级、快照回滚、卸载与正文编辑。每个 Bot 在「Bot 配置 → Skills」单独开关，默认只启用已安装技能，本地目录技能需手动开启。
 - UI 冒烟：`pnpm exec playwright install chromium` 后运行 `pnpm web:smoke`（FakeProvider，截图在 `/tmp/hl-web-*.png`）；无显示器时可用 `HL_CHROME_PATH` 指向已有 Chromium。
 
 ## 终端界面

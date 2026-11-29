@@ -1,0 +1,185 @@
+import test from "node:test";
+import assert from "node:assert/strict";
+import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import os from "node:os";
+import path from "node:path";
+import type { Provider, ProviderEvent } from "@hl/ai";
+import { startWebServer } from "@hl/host";
+import type { RunningWebServer } from "@hl/host";
+
+class IdleProvider implements Provider {
+  readonly id = "fake";
+
+  async *complete(): AsyncIterable<ProviderEvent> {
+    yield { type: "text", delta: "ok" };
+    yield { type: "done", stopReason: "end" };
+  }
+}
+
+function config(workspace: string) {
+  return {
+    apiKey: "fake",
+    baseUrl: "http://fake",
+    model: "fake",
+    workspace,
+    maxSteps: 4,
+    maxToolCalls: 4,
+    maxContextChars: 200_000,
+    configPath: null,
+  };
+}
+
+async function start(
+  workspace: string,
+  dataDir: string,
+  skillLocalDirs: string[] = [],
+): Promise<RunningWebServer> {
+  return await startWebServer({
+    config: config(workspace),
+    provider: new IdleProvider(),
+    allowBash: false,
+    dataDir,
+    botsDir: path.join(dataDir, "bots-registry"),
+    skillsDir: path.join(dataDir, "skills"),
+    skillLocalDirs,
+    port: 0,
+  });
+}
+
+async function authCookie(server: RunningWebServer): Promise<string> {
+  const response = await fetch(server.bootstrapUrl, { redirect: "manual" });
+  assert.equal(response.status, 302);
+  const cookie = response.headers.get("set-cookie");
+  assert.ok(cookie);
+  return cookie.split(";")[0] ?? "";
+}
+
+async function json<T>(url: string, init?: RequestInit): Promise<{ status: number; body: T }> {
+  const response = await fetch(url, init);
+  const body = (await response.json()) as T;
+  return { status: response.status, body };
+}
+
+test("web skills: auth, list, local dirs, detail, per-bot toggle and guards", async () => {
+  const dataDir = await mkdtemp(path.join(os.tmpdir(), "hl-skills-web-"));
+  const workspace = await mkdtemp(path.join(os.tmpdir(), "hl-skills-ws-"));
+  const fixture = await mkdtemp(path.join(os.tmpdir(), "hl-skills-fixture-"));
+  await mkdir(path.join(fixture, "demo"), { recursive: true });
+  await writeFile(
+    path.join(fixture, "demo", "SKILL.md"),
+    [
+      "---",
+      "name: demo",
+      "description: 演示技能",
+      "triggers: [演示]",
+      "---",
+      "",
+      "# Demo",
+      "demo body",
+    ].join("\n"),
+  );
+  const server = await start(workspace, dataDir);
+  try {
+    const unauth = await fetch(server.url + "/api/skills");
+    assert.equal(unauth.status, 401);
+
+    const headers = { cookie: await authCookie(server) };
+    const empty = await json<{ skills: unknown[]; localDirs: string[] }>(
+      server.url + "/api/skills",
+      { headers },
+    );
+    assert.equal(empty.status, 200);
+    assert.equal(empty.body.skills.length, 0);
+    assert.deepEqual(empty.body.localDirs, []);
+
+    const added = await json<{
+      skills: Array<{ name: string; editable: boolean; origin: string; enabledBots: number }>;
+    }>(server.url + "/api/skills/local-dirs", {
+      method: "POST",
+      headers: { ...headers, "content-type": "application/json" },
+      body: JSON.stringify({ path: fixture }),
+    });
+    assert.equal(added.status, 200);
+    assert.deepEqual(
+      added.body.skills.map((skill) => skill.name),
+      ["demo"],
+    );
+    assert.equal(added.body.skills[0]?.editable, false);
+    assert.equal(added.body.skills[0]?.origin, "local");
+
+    const detail = await json<{ body: string; content: string }>(
+      server.url + "/api/skills/demo",
+      { headers },
+    );
+    assert.equal(detail.status, 200);
+    assert.equal(detail.body.body.includes("demo body"), true);
+    assert.equal(detail.body.content.startsWith("---"), true);
+
+    const missing = await fetch(server.url + "/api/skills/nope", { headers });
+    assert.equal(missing.status, 404);
+
+    const settings = await json<{
+      enabledSkills: string[];
+      availableSkills: Array<{ name: string }>;
+    }>(server.url + "/api/bots/main/settings", { headers });
+    assert.equal(settings.status, 200);
+    // 本地目录技能默认不启用，需要在 Bot 配置里手动开启
+    assert.deepEqual(settings.body.enabledSkills, []);
+    assert.deepEqual(
+      settings.body.availableSkills.map((skill) => skill.name),
+      ["demo"],
+    );
+
+    const on = await json<{ enabledSkills: string[] }>(
+      server.url + "/api/bots/main/settings",
+      {
+        method: "PATCH",
+        headers: { ...headers, "content-type": "application/json" },
+        body: JSON.stringify({ enabledSkills: ["demo"] }),
+      },
+    );
+    assert.equal(on.status, 200);
+    assert.deepEqual(on.body.enabledSkills, ["demo"]);
+    const savedOn = JSON.parse(
+      await readFile(path.join(dataDir, "bots", "main", "settings.json"), "utf8"),
+    ) as { enabledSkills?: string[] };
+    assert.deepEqual(savedOn.enabledSkills, ["demo"]);
+
+    const off = await json<{ enabledSkills: string[] }>(
+      server.url + "/api/bots/main/settings",
+      {
+        method: "PATCH",
+        headers: { ...headers, "content-type": "application/json" },
+        body: JSON.stringify({ enabledSkills: [] }),
+      },
+    );
+    assert.equal(off.status, 200);
+    assert.deepEqual(off.body.enabledSkills, []);
+    const savedOff = JSON.parse(
+      await readFile(path.join(dataDir, "bots", "main", "settings.json"), "utf8"),
+    ) as { enabledSkills?: string[] };
+    assert.deepEqual(savedOff.enabledSkills, []);
+
+    const remove = await fetch(server.url + "/api/skills/demo", { method: "DELETE", headers });
+    assert.equal(remove.status, 403);
+
+    const badSource = await fetch(server.url + "/api/skills/install", {
+      method: "POST",
+      headers: { ...headers, "content-type": "application/json" },
+      body: JSON.stringify({ url: "https://example.com/a.txt" }),
+    });
+    assert.equal(badSource.status, 422);
+
+    const badLocal = await fetch(server.url + "/api/skills/local-dirs", {
+      method: "POST",
+      headers: { ...headers, "content-type": "application/json" },
+      body: JSON.stringify({ path: "relative" }),
+    });
+    assert.equal(badLocal.status, 422);
+  } finally {
+    await server.close();
+    await rm(dataDir, { recursive: true, force: true });
+    await rm(workspace, { recursive: true, force: true });
+    await rm(fixture, { recursive: true, force: true });
+  }
+});

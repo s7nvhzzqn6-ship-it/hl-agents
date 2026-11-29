@@ -1,0 +1,1037 @@
+import { execFile } from "node:child_process";
+import { createHash, randomUUID } from "node:crypto";
+import { cp, lstat, mkdir, mkdtemp, readFile, readdir, rename, rm, stat, writeFile } from "node:fs/promises";
+import os from "node:os";
+import path from "node:path";
+import { promisify } from "node:util";
+import { assertAllowedUrl, parseSkillMarkdown, SkillRegistry } from "@hl/harness";
+import type { ParsedSkill, SkillMeta, SkillRoot } from "@hl/harness";
+import type {
+  SkillInstallPreviewView,
+  SkillInstallResultView,
+  SkillLibraryView,
+  SkillSourceView,
+  SkillSummaryView,
+  SkillUpdateView,
+  SkillVersionView,
+  SkillView,
+} from "@hl/protocol";
+import { atomicWriteJson, expandHome } from "./settings.ts";
+
+const run = promisify(execFile);
+
+const MAX_ARCHIVE_BYTES = 20 * 1024 * 1024;
+const MAX_EXTRACTED_BYTES = 50 * 1024 * 1024;
+const MAX_EXTRACTED_FILES = 2_000;
+const MAX_CANDIDATES = 50;
+const MAX_SNAPSHOTS_PER_SKILL = 5;
+const DOWNLOAD_TIMEOUT_MS = 30_000;
+
+export type SkillLibraryErrorCode =
+  | "SKILL_NOT_FOUND"
+  | "SKILL_CONFLICT"
+  | "SKILL_LOCAL_CHANGES"
+  | "SKILL_SOURCE_INVALID"
+  | "SKILL_UPDATE_FAILED"
+  | "SKILL_INVALID"
+  | "SKILL_READONLY";
+
+export class SkillLibraryError extends Error {
+  readonly code: SkillLibraryErrorCode;
+
+  constructor(code: SkillLibraryErrorCode, message: string) {
+    super(message);
+    this.name = "SkillLibraryError";
+    this.code = code;
+  }
+}
+
+export interface ManagedSkillRecord {
+  name: string;
+  description: string;
+  triggers: string[];
+  userInvocable: boolean;
+  source: SkillSourceView;
+  /** 安装时的版本锚点；本地编辑不会改写它 */
+  version: SkillVersionView;
+  installedAt: string;
+  updatedAt: string;
+  /** 用户通过页面改过正文 */
+  userEdited: boolean;
+}
+
+export interface SkillSnapshotRecord {
+  name: string;
+  /** 相对 skills root 的快照目录 */
+  path: string;
+  createdAt: string;
+  version: SkillVersionView;
+}
+
+export interface SkillManifest {
+  schemaVersion: 1;
+  skills: ManagedSkillRecord[];
+  localDirs: string[];
+  snapshots: SkillSnapshotRecord[];
+}
+
+export interface SkillSourceSpec {
+  kind: "github" | "git" | "archive" | "file";
+  /** 展示用原始地址 */
+  displayUrl: string;
+  /** 下载地址或 git 克隆地址 */
+  url: string;
+  /** git 远端（github / git），用于 ls-remote */
+  gitUrl?: string;
+  ref?: string;
+  subdir?: string;
+}
+
+interface Candidate {
+  dir: string;
+  raw: string;
+  parsed: ParsedSkill;
+  commit?: string;
+}
+
+export interface SkillLibraryOptions {
+  /** 技能根目录；默认 ~/.hl/skills */
+  root?: string;
+  /** 测试可注入的 fetch */
+  fetcher?: typeof fetch;
+  now?: () => Date;
+  timeoutMs?: number;
+  /** 仅测试/内网部署：允许从回环与私有地址下载 */
+  allowPrivateNetwork?: boolean;
+  /** 初始本地扫描目录；省略时使用 ~/.codebuddy/skills 与 <root>/local */
+  localDirs?: string[];
+}
+
+function hashContent(text: string): string {
+  return "sha256:" + createHash("sha256").update(text).digest("hex");
+}
+
+function normalizeRelative(value?: string): string | undefined {
+  if (!value) return undefined;
+  const parts = value.replace(/\\/g, "/").split("/").filter(Boolean);
+  if (parts.some((part) => part === "..")) {
+    throw new SkillLibraryError("SKILL_SOURCE_INVALID", "subdir must not contain ..");
+  }
+  return parts.join("/") || undefined;
+}
+
+function decode(value: string): string {
+  try {
+    return decodeURIComponent(value);
+  } catch {
+    return value;
+  }
+}
+
+/**
+ * 把用户输入的地址归一成可执行的来源：
+ * GitHub 仓库/tree 子目录、通用 git URL、zip/tar.gz 直链、单个 SKILL.md。
+ */
+export function parseSkillSource(
+  input: string,
+  refOverride?: string,
+  subdirOverride?: string,
+): SkillSourceSpec {
+  const trimmed = input.trim();
+  if (!trimmed) throw new SkillLibraryError("SKILL_SOURCE_INVALID", "url is required");
+  let url: URL;
+  try {
+    url = new URL(trimmed);
+  } catch {
+    throw new SkillLibraryError("SKILL_SOURCE_INVALID", "url must be an absolute http(s) url");
+  }
+  if (url.protocol !== "http:" && url.protocol !== "https:") {
+    throw new SkillLibraryError("SKILL_SOURCE_INVALID", "url must use http or https");
+  }
+
+  if (url.hostname === "github.com" || url.hostname === "www.github.com") {
+    const segments = url.pathname.split("/").filter(Boolean);
+    const owner = segments[0];
+    const repo = segments[1]?.replace(/\.git$/i, "");
+    if (!owner || !repo) {
+      throw new SkillLibraryError("SKILL_SOURCE_INVALID", "github url must be /owner/repo");
+    }
+    let ref = refOverride;
+    let subdir = subdirOverride;
+    if (segments[2] === "tree" && segments[3]) {
+      ref = refOverride ?? decode(segments[3]);
+      subdir = subdirOverride ?? segments.slice(4).map(decode).join("/");
+    } else if (segments[2] === "blob" && segments[3]) {
+      ref = refOverride ?? decode(segments[3]);
+      const rest = segments.slice(4).map(decode);
+      if (rest[rest.length - 1]?.toLowerCase() === "skill.md") rest.pop();
+      subdir = subdirOverride ?? rest.join("/");
+    }
+    const resolvedRef = ref?.trim() || "HEAD";
+    const safeSubdir = normalizeRelative(subdir);
+    const refPath = resolvedRef.split("/").map(encodeURIComponent).join("/");
+    return {
+      kind: "github",
+      displayUrl: trimmed,
+      url: `https://codeload.github.com/${owner}/${repo}/tar.gz/${refPath}`,
+      gitUrl: `https://github.com/${owner}/${repo}.git`,
+      ref: resolvedRef,
+      subdir: safeSubdir,
+    };
+  }
+
+  if (/\.git$/i.test(url.pathname)) {
+    return {
+      kind: "git",
+      displayUrl: trimmed,
+      url: trimmed,
+      gitUrl: trimmed,
+      subdir: normalizeRelative(subdirOverride),
+    };
+  }
+
+  const pathname = url.pathname.toLowerCase();
+  if (pathname.endsWith(".md")) {
+    return { kind: "file", displayUrl: trimmed, url: trimmed };
+  }
+  if (
+    url.hostname === "codeload.github.com" ||
+    pathname.endsWith(".zip") ||
+    pathname.endsWith(".tar.gz") ||
+    pathname.endsWith(".tgz")
+  ) {
+    return {
+      kind: "archive",
+      displayUrl: trimmed,
+      url: trimmed,
+      subdir: normalizeRelative(subdirOverride),
+    };
+  }
+  throw new SkillLibraryError(
+    "SKILL_SOURCE_INVALID",
+    "unsupported url: use github repo, git url, zip/tar.gz archive or a SKILL.md link",
+  );
+}
+
+function defaultLocalDirs(root: string): string[] {
+  return [path.join(os.homedir(), ".codebuddy", "skills"), path.join(root, "local")];
+}
+
+function normalizeManifest(raw: unknown, base: SkillManifest): SkillManifest {
+  if (!raw || typeof raw !== "object") return base;
+  const input = raw as Partial<SkillManifest>;
+  const skills: ManagedSkillRecord[] = [];
+  if (Array.isArray(input.skills)) {
+    for (const item of input.skills) {
+      const record = normalizeRecord(item);
+      if (record && !skills.some((entry) => entry.name === record.name)) skills.push(record);
+    }
+  }
+  const localDirs = Array.isArray(input.localDirs)
+    ? [
+        ...new Set(
+          input.localDirs.filter(
+            (value): value is string => typeof value === "string" && path.isAbsolute(value),
+          ),
+        ),
+      ]
+    : base.localDirs;
+  const snapshots: SkillSnapshotRecord[] = [];
+  if (Array.isArray(input.snapshots)) {
+    for (const item of input.snapshots) {
+      const raw = item as Partial<SkillSnapshotRecord> | undefined;
+      if (!raw || typeof raw.name !== "string" || typeof raw.path !== "string") continue;
+      snapshots.push({
+        name: raw.name,
+        path: raw.path,
+        createdAt: typeof raw.createdAt === "string" ? raw.createdAt : new Date(0).toISOString(),
+        version: normalizeVersion(raw.version),
+      });
+    }
+  }
+  return { schemaVersion: 1, skills, localDirs, snapshots };
+}
+
+function normalizeVersion(raw: unknown): SkillVersionView {
+  const input = (raw && typeof raw === "object" ? raw : {}) as Partial<SkillVersionView>;
+  return {
+    commit: typeof input.commit === "string" && input.commit ? input.commit : undefined,
+    contentHash:
+      typeof input.contentHash === "string" && input.contentHash ? input.contentHash : undefined,
+  };
+}
+
+function isSourceKind(value: unknown): value is SkillSourceView["kind"] {
+  return (
+    value === "github" ||
+    value === "git" ||
+    value === "archive" ||
+    value === "file" ||
+    value === "local"
+  );
+}
+
+function normalizeRecord(raw: unknown): ManagedSkillRecord | null {
+  const input = (raw && typeof raw === "object" ? raw : {}) as Partial<ManagedSkillRecord>;
+  if (typeof input.name !== "string" || !input.name.trim()) return null;
+  const source = input.source as Partial<SkillSourceView> | undefined;
+  if (!source || typeof source.url !== "string" || !isSourceKind(source.kind)) return null;
+  const now = new Date().toISOString();
+  return {
+    name: input.name.trim(),
+    description: typeof input.description === "string" ? input.description : "",
+    triggers: Array.isArray(input.triggers)
+      ? input.triggers.filter((item): item is string => typeof item === "string")
+      : [],
+    userInvocable: input.userInvocable !== false,
+    source: {
+      kind: source.kind,
+      url: source.url,
+      ref: typeof source.ref === "string" ? source.ref : undefined,
+      subdir: typeof source.subdir === "string" ? source.subdir : undefined,
+    },
+    version: normalizeVersion(input.version),
+    installedAt: typeof input.installedAt === "string" ? input.installedAt : now,
+    updatedAt: typeof input.updatedAt === "string" ? input.updatedAt : now,
+    userEdited: input.userEdited === true,
+  };
+}
+
+async function pathExists(target: string): Promise<boolean> {
+  try {
+    await stat(target);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+async function isDirectory(target: string): Promise<boolean> {
+  const info = await stat(target).catch(() => null);
+  return info?.isDirectory() === true;
+}
+
+/** 解压后清理非普通文件（符号链接、设备文件），并限制体积与数量 */
+async function sanitizeTree(root: string): Promise<void> {
+  let files = 0;
+  let bytes = 0;
+  const walk = async (dir: string): Promise<void> => {
+    const entries = await readdir(dir, { withFileTypes: true });
+    for (const entry of entries) {
+      const target = path.join(dir, entry.name);
+      const info = await lstat(target);
+      if (info.isSymbolicLink()) {
+        await rm(target, { force: true });
+        continue;
+      }
+      if (info.isDirectory()) {
+        await walk(target);
+        continue;
+      }
+      if (!info.isFile()) {
+        await rm(target, { force: true });
+        continue;
+      }
+      files += 1;
+      bytes += info.size;
+      if (files > MAX_EXTRACTED_FILES || bytes > MAX_EXTRACTED_BYTES) {
+        throw new SkillLibraryError(
+          "SKILL_SOURCE_INVALID",
+          "archive is too large after extraction",
+        );
+      }
+    }
+  };
+  await walk(root);
+}
+
+/** 递归找含 SKILL.md 的目录；找到后不再向下，限制深度与数量 */
+async function findSkillDirs(root: string, subdir?: string): Promise<string[]> {
+  let base = root;
+  if (subdir) {
+    base = path.join(root, subdir);
+    if (!(await isDirectory(base))) {
+      const entries = await readdir(root, { withFileTypes: true }).catch(() => []);
+      const dirs = entries.filter((entry) => entry.isDirectory() && !entry.name.startsWith("."));
+      if (dirs.length === 1) {
+        const nested = path.join(root, dirs[0]!.name, subdir);
+        if (await isDirectory(nested)) base = nested;
+      }
+    }
+  } else {
+    // GitHub tarball 解压后通常有一层 repo-ref/ 目录
+    const entries = await readdir(root, { withFileTypes: true }).catch(() => []);
+    const hasSkill = entries.some((entry) => entry.isFile() && entry.name === "SKILL.md");
+    const dirs = entries.filter((entry) => entry.isDirectory() && !entry.name.startsWith("."));
+    if (!hasSkill && dirs.length === 1) base = path.join(root, dirs[0]!.name);
+  }
+
+  const found: string[] = [];
+  const walk = async (dir: string, depth: number): Promise<void> => {
+    if (depth > 5 || found.length >= MAX_CANDIDATES) return;
+    const info = await stat(path.join(dir, "SKILL.md")).catch(() => null);
+    if (info?.isFile()) {
+      found.push(dir);
+      return;
+    }
+    const entries = await readdir(dir, { withFileTypes: true }).catch(() => []);
+    for (const entry of entries) {
+      if (!entry.isDirectory()) continue;
+      if (entry.name === "node_modules" || entry.name === ".git" || entry.name.startsWith(".")) {
+        continue;
+      }
+      await walk(path.join(dir, entry.name), depth + 1);
+    }
+  };
+  await walk(base, 0);
+  return found;
+}
+
+function candidateWhenToUse(meta: ParsedSkill["meta"]): string {
+  const cue = meta.triggers.slice(0, 3).join(" / ") || meta.description || meta.name;
+  return cue.length <= 20 ? cue : cue.slice(0, 19) + "…";
+}
+
+function versionChanged(current: SkillVersionView, latest: SkillVersionView): boolean {
+  if (current.commit && latest.commit) return current.commit !== latest.commit;
+  if (current.contentHash && latest.contentHash) return current.contentHash !== latest.contentHash;
+  return false;
+}
+
+export class SkillLibrary {
+  readonly root: string;
+  readonly registry: SkillRegistry;
+
+  private readonly fetcher: typeof fetch;
+  private readonly now: () => Date;
+  private readonly timeoutMs: number;
+  private readonly allowPrivateNetwork: boolean;
+  private readonly initialLocalDirs: string[];
+  private manifest: SkillManifest | null = null;
+  private scannedAt = new Date().toISOString();
+
+  constructor(options: SkillLibraryOptions = {}) {
+    this.root = options.root ?? path.join(os.homedir(), ".hl", "skills");
+    this.fetcher = options.fetcher ?? fetch;
+    this.now = options.now ?? (() => new Date());
+    this.timeoutMs = options.timeoutMs ?? DOWNLOAD_TIMEOUT_MS;
+    this.allowPrivateNetwork = options.allowPrivateNetwork === true;
+    this.initialLocalDirs = options.localDirs ?? defaultLocalDirs(this.root);
+    this.registry = new SkillRegistry({ roots: async () => this.roots() });
+  }
+
+  async init(): Promise<void> {
+    await mkdir(this.installedRoot(), { recursive: true, mode: 0o700 });
+    await mkdir(path.join(this.root, "local"), { recursive: true, mode: 0o700 });
+    await mkdir(this.snapshotRoot(), { recursive: true, mode: 0o700 });
+    const manifest = await this.loadManifest();
+    if (await this.pruneMissing(manifest)) await this.saveManifest();
+    await this.registry.refresh();
+  }
+
+  async refresh(): Promise<SkillLibraryView> {
+    const manifest = await this.loadManifest();
+    const pruned = await this.pruneMissing(manifest);
+    await this.registry.refresh();
+    this.scannedAt = this.now().toISOString();
+    if (pruned) await this.saveManifest();
+    return this.view(manifest);
+  }
+
+  async view(manifest?: SkillManifest): Promise<SkillLibraryView> {
+    const data = manifest ?? (await this.loadManifest());
+    return {
+      skills: this.registry.list().map((meta) => this.summaryFor(meta, data)),
+      localDirs: [...data.localDirs],
+      warnings: this.registry.warningList(),
+      scannedAt: this.scannedAt,
+    };
+  }
+
+  async detail(name: string): Promise<SkillView> {
+    const meta = this.registry.list().find((skill) => skill.name === name);
+    if (!meta) throw new SkillLibraryError("SKILL_NOT_FOUND", `skill not found: ${name}`);
+    let content: string;
+    try {
+      content = await readFile(meta.path, "utf8");
+    } catch {
+      throw new SkillLibraryError("SKILL_NOT_FOUND", `skill file is missing: ${name}`);
+    }
+    const parsed = parseSkillMarkdown(content);
+    return {
+      ...this.summaryFor(meta, await this.loadManifest()),
+      content,
+      body: parsed?.body ?? "",
+      dir: meta.dir,
+    };
+  }
+
+  /** 预览：下载并解析，但不写入；confirm 后走 install */
+  async install(input: {
+    url: string;
+    ref?: string;
+    subdir?: string;
+    confirm?: boolean;
+  }): Promise<SkillInstallPreviewView | SkillInstallResultView> {
+    const spec = parseSkillSource(input.url, input.ref, input.subdir);
+    return await this.withCandidates(spec, async (candidates) => {
+      if (!input.confirm) {
+        return {
+          skills: candidates.map((candidate) => this.candidateSummary(candidate, spec)),
+          warnings: candidates.length === 0 ? ["no SKILL.md found in source"] : [],
+        } satisfies SkillInstallPreviewView;
+      }
+      return await this.installCandidates(spec, candidates);
+    });
+  }
+
+  async addLocalDir(input: string): Promise<SkillLibraryView> {
+    const dir = await this.resolveLocalDir(input, true);
+    const manifest = await this.loadManifest();
+    if (!manifest.localDirs.includes(dir)) {
+      manifest.localDirs.push(dir);
+      await this.saveManifest();
+    }
+    await this.registry.refresh();
+    return this.view(manifest);
+  }
+
+  async removeLocalDir(input: string): Promise<SkillLibraryView> {
+    const dir = await this.resolveLocalDir(input, false);
+    const manifest = await this.loadManifest();
+    const next = manifest.localDirs.filter((entry) => entry !== dir);
+    if (next.length !== manifest.localDirs.length) {
+      manifest.localDirs = next;
+      await this.saveManifest();
+    }
+    await this.registry.refresh();
+    return this.view(manifest);
+  }
+
+  async checkUpdates(): Promise<SkillUpdateView[]> {
+    const manifest = await this.loadManifest();
+    const out: SkillUpdateView[] = [];
+    for (const record of manifest.skills) {
+      try {
+        const latest = await this.latestVersion(record);
+        out.push({
+          name: record.name,
+          current: record.version,
+          latest,
+          changed: versionChanged(record.version, latest),
+        });
+      } catch (error) {
+        out.push({
+          name: record.name,
+          current: record.version,
+          changed: false,
+          error: error instanceof Error ? error.message : String(error),
+        });
+      }
+    }
+    return out;
+  }
+
+  async update(name: string, force = false): Promise<SkillSummaryView> {
+    const manifest = await this.loadManifest();
+    const record = manifest.skills.find((entry) => entry.name === name);
+    if (!record) throw new SkillLibraryError("SKILL_NOT_FOUND", `skill is not managed: ${name}`);
+    const localHash = await this.hashInstalled(name);
+    if (!force && (record.userEdited || (localHash && localHash !== record.version.contentHash))) {
+      throw new SkillLibraryError(
+        "SKILL_LOCAL_CHANGES",
+        "skill has local changes; confirm force to overwrite",
+      );
+    }
+    const spec = parseSkillSource(record.source.url, record.source.ref, record.source.subdir);
+    const updated = await this.withCandidates(spec, async (candidates) => {
+      const candidate = candidates.find((entry) => entry.parsed.meta.name === name);
+      if (!candidate) {
+        throw new SkillLibraryError(
+          "SKILL_UPDATE_FAILED",
+          `skill "${name}" no longer exists in source`,
+        );
+      }
+      await this.snapshot(manifest, record);
+      const target = path.join(this.installedRoot(), name);
+      const tmp = path.join(this.installedRoot(), `.tmp-${name}-${randomUUID()}`);
+      const backup = path.join(this.installedRoot(), `.old-${name}-${randomUUID()}`);
+      await cp(candidate.dir, tmp, { recursive: true });
+      await sanitizeTree(tmp);
+      const moved = await pathExists(target);
+      if (moved) await rename(target, backup);
+      try {
+        await rename(tmp, target);
+      } catch (error) {
+        if (moved) await rename(backup, target).catch(() => undefined);
+        await rm(tmp, { recursive: true, force: true }).catch(() => undefined);
+        throw new SkillLibraryError(
+          "SKILL_UPDATE_FAILED",
+          error instanceof Error ? error.message : String(error),
+        );
+      }
+      await rm(backup, { recursive: true, force: true }).catch(() => undefined);
+      record.description = candidate.parsed.meta.description;
+      record.triggers = candidate.parsed.meta.triggers;
+      record.userInvocable = candidate.parsed.meta.userInvocable;
+      record.version = {
+        commit: candidate.commit,
+        contentHash: hashContent(candidate.raw),
+      };
+      record.updatedAt = this.now().toISOString();
+      record.userEdited = false;
+      return candidate.parsed.meta.name;
+    });
+    await this.saveManifest();
+    await this.registry.refresh();
+    const meta = this.registry.list().find((entry) => entry.name === updated);
+    if (!meta) throw new SkillLibraryError("SKILL_UPDATE_FAILED", `skill missing after update: ${name}`);
+    return this.summaryFor(meta, manifest);
+  }
+
+  async rollback(name: string): Promise<SkillSummaryView> {
+    const manifest = await this.loadManifest();
+    const record = manifest.skills.find((entry) => entry.name === name);
+    if (!record) throw new SkillLibraryError("SKILL_NOT_FOUND", `skill is not managed: ${name}`);
+    const snapshots = manifest.snapshots
+      .filter((entry) => entry.name === name)
+      .sort((a, b) => b.createdAt.localeCompare(a.createdAt));
+    const latest = snapshots[0];
+    if (!latest) throw new SkillLibraryError("SKILL_UPDATE_FAILED", "no snapshot to roll back to");
+    const source = path.join(this.root, latest.path);
+    if (!(await isDirectory(source))) {
+      throw new SkillLibraryError("SKILL_UPDATE_FAILED", "snapshot directory is missing");
+    }
+    const target = path.join(this.installedRoot(), name);
+    const tmp = path.join(this.installedRoot(), `.tmp-${name}-${randomUUID()}`);
+    const backup = path.join(this.installedRoot(), `.old-${name}-${randomUUID()}`);
+    await cp(source, tmp, { recursive: true });
+    await sanitizeTree(tmp);
+    const moved = await pathExists(target);
+    if (moved) await rename(target, backup);
+    try {
+      await rename(tmp, target);
+    } catch (error) {
+      if (moved) await rename(backup, target).catch(() => undefined);
+      await rm(tmp, { recursive: true, force: true }).catch(() => undefined);
+      throw new SkillLibraryError(
+        "SKILL_UPDATE_FAILED",
+        error instanceof Error ? error.message : String(error),
+      );
+    }
+    await rm(backup, { recursive: true, force: true }).catch(() => undefined);
+    record.version = latest.version;
+    record.updatedAt = this.now().toISOString();
+    record.userEdited = false;
+    await this.saveManifest();
+    await this.registry.refresh();
+    const meta = this.registry.list().find((entry) => entry.name === name);
+    if (!meta) throw new SkillLibraryError("SKILL_UPDATE_FAILED", `skill missing after rollback: ${name}`);
+    return this.summaryFor(meta, manifest);
+  }
+
+  async uninstall(name: string): Promise<void> {
+    const manifest = await this.loadManifest();
+    const record = manifest.skills.find((entry) => entry.name === name);
+    if (!record) {
+      throw new SkillLibraryError("SKILL_READONLY", "only managed skills can be uninstalled");
+    }
+    await rm(path.join(this.installedRoot(), name), { recursive: true, force: true });
+    manifest.skills = manifest.skills.filter((entry) => entry.name !== name);
+    await this.saveManifest();
+    await this.registry.refresh();
+  }
+
+  async writeContent(name: string, content: string): Promise<SkillView> {
+    const meta = this.registry.list().find((skill) => skill.name === name);
+    if (!meta) throw new SkillLibraryError("SKILL_NOT_FOUND", `skill not found: ${name}`);
+    if (meta.origin !== "managed") {
+      throw new SkillLibraryError("SKILL_READONLY", "local skills are read-only");
+    }
+    if (!content.trim()) throw new SkillLibraryError("SKILL_INVALID", "content is empty");
+    const parsed = parseSkillMarkdown(content);
+    if (!parsed) throw new SkillLibraryError("SKILL_INVALID", "invalid SKILL.md frontmatter");
+    if (parsed.meta.name !== name) {
+      throw new SkillLibraryError("SKILL_INVALID", "frontmatter name must not change");
+    }
+    await writeFile(meta.path, content, { mode: 0o600 });
+    const manifest = await this.loadManifest();
+    const record = manifest.skills.find((entry) => entry.name === name);
+    if (record) {
+      record.description = parsed.meta.description;
+      record.triggers = parsed.meta.triggers;
+      record.userInvocable = parsed.meta.userInvocable;
+      record.userEdited = true;
+      record.updatedAt = this.now().toISOString();
+      await this.saveManifest();
+    }
+    await this.registry.refresh();
+    return await this.detail(name);
+  }
+
+  private installedRoot(): string {
+    return path.join(this.root, "installed");
+  }
+
+  private snapshotRoot(): string {
+    return path.join(this.root, ".snapshots");
+  }
+
+  private async roots(): Promise<SkillRoot[]> {
+    // manifest 读取是异步的，但 registry 的 roots 需要同步返回；
+    // 这里用已缓存的清单（init/refresh 前会先加载）。
+    const manifest = this.manifest;
+    const roots: SkillRoot[] = [{ dir: this.installedRoot(), origin: "managed" }];
+    if (manifest) {
+      for (const dir of manifest.localDirs) roots.push({ dir, origin: "local" });
+    } else {
+      for (const dir of this.initialLocalDirs) roots.push({ dir, origin: "local" });
+    }
+    return roots;
+  }
+
+  private async loadManifest(): Promise<SkillManifest> {
+    if (this.manifest) return this.manifest;
+    const base: SkillManifest = {
+      schemaVersion: 1,
+      skills: [],
+      localDirs: [...this.initialLocalDirs],
+      snapshots: [],
+    };
+    try {
+      const raw = JSON.parse(await readFile(this.manifestFile(), "utf8")) as unknown;
+      this.manifest = normalizeManifest(raw, base);
+    } catch {
+      this.manifest = base;
+    }
+    return this.manifest;
+  }
+
+  private async saveManifest(): Promise<void> {
+    const manifest = await this.loadManifest();
+    await atomicWriteJson(this.manifestFile(), manifest);
+  }
+
+  private manifestFile(): string {
+    return path.join(this.root, "manifest.json");
+  }
+
+  private async pruneMissing(manifest: SkillManifest): Promise<boolean> {
+    const kept: ManagedSkillRecord[] = [];
+    let changed = false;
+    for (const record of manifest.skills) {
+      const info = await stat(path.join(this.installedRoot(), record.name, "SKILL.md")).catch(
+        () => null,
+      );
+      if (info?.isFile()) kept.push(record);
+      else changed = true;
+    }
+    manifest.skills = kept;
+    return changed;
+  }
+
+  private async resolveLocalDir(input: string, mustExist: boolean): Promise<string> {
+    const expanded = expandHome(input.trim());
+    if (!expanded) throw new SkillLibraryError("SKILL_SOURCE_INVALID", "path is required");
+    if (!path.isAbsolute(expanded)) {
+      throw new SkillLibraryError("SKILL_SOURCE_INVALID", "local dir must be an absolute path");
+    }
+    const resolved = path.resolve(expanded);
+    if (mustExist && !(await isDirectory(resolved))) {
+      throw new SkillLibraryError("SKILL_SOURCE_INVALID", "local dir does not exist");
+    }
+    return resolved;
+  }
+
+  private summaryFor(meta: SkillMeta, manifest: SkillManifest): SkillSummaryView {
+    const record =
+      meta.origin === "managed"
+        ? manifest.skills.find((entry) => entry.name === meta.name)
+        : undefined;
+    return {
+      name: meta.name,
+      description: meta.description,
+      triggers: meta.triggers,
+      userInvocable: meta.userInvocable,
+      whenToUse: meta.whenToUse,
+      origin: meta.origin,
+      source: record?.source,
+      version: record?.version,
+      installedAt: record?.installedAt,
+      updatedAt: record?.updatedAt,
+      userEdited: record?.userEdited ?? false,
+      editable: meta.origin === "managed",
+      removable: meta.origin === "managed",
+      enabledBots: 0,
+    };
+  }
+
+  private candidateSummary(candidate: Candidate, spec: SkillSourceSpec): SkillSummaryView {
+    return {
+      name: candidate.parsed.meta.name,
+      description: candidate.parsed.meta.description,
+      triggers: candidate.parsed.meta.triggers,
+      userInvocable: candidate.parsed.meta.userInvocable,
+      whenToUse: candidateWhenToUse(candidate.parsed.meta),
+      origin: "managed",
+      source: { kind: spec.kind, url: spec.displayUrl, ref: spec.ref, subdir: spec.subdir },
+      version: { commit: candidate.commit, contentHash: hashContent(candidate.raw) },
+      userEdited: false,
+      editable: true,
+      removable: true,
+      enabledBots: 0,
+    };
+  }
+
+  private async installCandidates(
+    spec: SkillSourceSpec,
+    candidates: Candidate[],
+  ): Promise<SkillInstallResultView> {
+    const manifest = await this.loadManifest();
+    const installedNames: string[] = [];
+    const skipped: Array<{ name: string; reason: string }> = [];
+    const warnings: string[] = [];
+    const seen = new Set<string>();
+    for (const candidate of candidates) {
+      const name = candidate.parsed.meta.name;
+      if (seen.has(name)) {
+        skipped.push({ name, reason: "源里存在重名技能" });
+        continue;
+      }
+      seen.add(name);
+      if (manifest.skills.some((record) => record.name === name)) {
+        skipped.push({ name, reason: "已安装同名技能" });
+        continue;
+      }
+      const target = path.join(this.installedRoot(), name);
+      if (await pathExists(target)) {
+        skipped.push({ name, reason: "目标目录已存在" });
+        continue;
+      }
+      const tmp = path.join(this.installedRoot(), `.tmp-${name}-${randomUUID()}`);
+      try {
+        await cp(candidate.dir, tmp, { recursive: true });
+        await sanitizeTree(tmp);
+        await rename(tmp, target);
+      } catch (error) {
+        await rm(tmp, { recursive: true, force: true }).catch(() => undefined);
+        warnings.push(
+          `安装 ${name} 失败：${error instanceof Error ? error.message : String(error)}`,
+        );
+        continue;
+      }
+      const now = this.now().toISOString();
+      manifest.skills.push({
+        name,
+        description: candidate.parsed.meta.description,
+        triggers: candidate.parsed.meta.triggers,
+        userInvocable: candidate.parsed.meta.userInvocable,
+        source: { kind: spec.kind, url: spec.displayUrl, ref: spec.ref, subdir: spec.subdir },
+        version: { commit: candidate.commit, contentHash: hashContent(candidate.raw) },
+        installedAt: now,
+        updatedAt: now,
+        userEdited: false,
+      });
+      installedNames.push(name);
+    }
+    await this.saveManifest();
+    await this.registry.refresh();
+    const installed = installedNames
+      .map((name) => this.registry.list().find((meta) => meta.name === name))
+      .filter((meta): meta is SkillMeta => meta !== undefined)
+      .map((meta) => this.summaryFor(meta, manifest));
+    return { installed, skipped, warnings };
+  }
+
+  private async withCandidates<T>(
+    spec: SkillSourceSpec,
+    fn: (candidates: Candidate[]) => Promise<T>,
+  ): Promise<T> {
+    const workspace = await mkdtemp(path.join(os.tmpdir(), "hl-skill-"));
+    try {
+      return await fn(await this.collectCandidates(spec, workspace));
+    } finally {
+      await rm(workspace, { recursive: true, force: true }).catch(() => undefined);
+    }
+  }
+
+  private async collectCandidates(
+    spec: SkillSourceSpec,
+    workspace: string,
+  ): Promise<Candidate[]> {
+    if (spec.kind === "file") {
+      const file = path.join(workspace, "SKILL.md");
+      await this.download(spec.url, file);
+      const raw = await readFile(file, "utf8");
+      const parsed = parseSkillMarkdown(raw);
+      return parsed ? [{ dir: workspace, raw, parsed }] : [];
+    }
+
+    if (spec.kind === "git") {
+      await assertAllowedUrl(new URL(spec.url), this.allowPrivateNetwork);
+      const repo = path.join(workspace, "repo");
+      await run(
+        "git",
+        [
+          "clone",
+          "--depth",
+          "1",
+          ...(spec.ref ? ["--branch", spec.ref] : []),
+          spec.url,
+          repo,
+        ],
+        { timeout: this.timeoutMs },
+      );
+      const dirs = await findSkillDirs(repo, spec.subdir);
+      return await this.readCandidates(dirs, await this.remoteCommit(spec.gitUrl, spec.ref));
+    }
+
+    const archive = path.join(
+      workspace,
+      spec.kind === "github" ? "source.tar.gz" : archiveName(spec.url),
+    );
+    await this.download(spec.url, archive);
+    const stage = path.join(workspace, "stage");
+    await mkdir(stage, { recursive: true, mode: 0o700 });
+    await this.extract(archive, stage);
+    const dirs = await findSkillDirs(stage, spec.subdir);
+    return await this.readCandidates(dirs, await this.remoteCommit(spec.gitUrl, spec.ref));
+  }
+
+  private async readCandidates(dirs: string[], commit?: string): Promise<Candidate[]> {
+    const out: Candidate[] = [];
+    for (const dir of dirs) {
+      if (out.length >= MAX_CANDIDATES) break;
+      let raw: string;
+      try {
+        raw = await readFile(path.join(dir, "SKILL.md"), "utf8");
+      } catch {
+        continue;
+      }
+      const parsed = parseSkillMarkdown(raw);
+      if (!parsed) continue;
+      out.push({ dir, raw, parsed, commit });
+    }
+    return out;
+  }
+
+  private async download(url: string, dest: string): Promise<void> {
+    let current = new URL(url);
+    for (let hop = 0; hop < 5; hop += 1) {
+      await assertAllowedUrl(current, this.allowPrivateNetwork);
+      const response = await this.fetcher(current, {
+        redirect: "manual",
+        headers: { "user-agent": "hl-agents-skill-installer" },
+        signal: AbortSignal.timeout(this.timeoutMs),
+      });
+      if (response.status >= 300 && response.status < 400) {
+        const location = response.headers.get("location");
+        if (!location) {
+          throw new SkillLibraryError("SKILL_SOURCE_INVALID", "redirect without location");
+        }
+        current = new URL(location, current);
+        continue;
+      }
+      if (!response.ok) {
+        throw new SkillLibraryError(
+          "SKILL_SOURCE_INVALID",
+          `download failed: HTTP ${response.status}`,
+        );
+      }
+      const buffer = Buffer.from(await response.arrayBuffer());
+      if (buffer.byteLength > MAX_ARCHIVE_BYTES) {
+        throw new SkillLibraryError("SKILL_SOURCE_INVALID", "archive exceeds 20MB");
+      }
+      await writeFile(dest, buffer, { mode: 0o600 });
+      return;
+    }
+    throw new SkillLibraryError("SKILL_SOURCE_INVALID", "too many redirects");
+  }
+
+  private async extract(archive: string, dest: string): Promise<void> {
+    try {
+      if (/\.zip$/i.test(archive)) {
+        await run("unzip", ["-q", archive, "-d", dest], { timeout: this.timeoutMs });
+      } else {
+        await run("tar", ["-xzf", archive, "-C", dest], { timeout: this.timeoutMs });
+      }
+    } catch (error) {
+      throw new SkillLibraryError(
+        "SKILL_SOURCE_INVALID",
+        `extract failed: ${error instanceof Error ? error.message : String(error)}`,
+      );
+    }
+    await sanitizeTree(dest);
+  }
+
+  private async remoteCommit(gitUrl?: string, ref?: string): Promise<string | undefined> {
+    if (!gitUrl) return undefined;
+    try {
+      const { stdout } = await run("git", ["ls-remote", gitUrl, ref ?? "HEAD"], {
+        timeout: this.timeoutMs,
+      });
+      const line = stdout.split("\n").find(Boolean);
+      return line?.split(/\s+/)[0];
+    } catch {
+      return undefined;
+    }
+  }
+
+  private async latestVersion(record: ManagedSkillRecord): Promise<SkillVersionView> {
+    const spec = parseSkillSource(record.source.url, record.source.ref, record.source.subdir);
+    if (spec.gitUrl) {
+      return { commit: await this.remoteCommit(spec.gitUrl, spec.ref) };
+    }
+    return await this.withCandidates(spec, async (candidates) => {
+      const match = candidates.find((candidate) => candidate.parsed.meta.name === record.name);
+      if (!match) {
+        throw new SkillLibraryError(
+          "SKILL_UPDATE_FAILED",
+          `skill "${record.name}" no longer exists in source`,
+        );
+      }
+      return { contentHash: hashContent(match.raw) };
+    });
+  }
+
+  private async hashInstalled(name: string): Promise<string | undefined> {
+    try {
+      const raw = await readFile(path.join(this.installedRoot(), name, "SKILL.md"), "utf8");
+      return hashContent(raw);
+    } catch {
+      return undefined;
+    }
+  }
+
+  private async snapshot(manifest: SkillManifest, record: ManagedSkillRecord): Promise<void> {
+    const dir = path.join(
+      this.snapshotRoot(),
+      `${record.name}-${this.now().getTime()}-${randomUUID().slice(0, 8)}`,
+    );
+    await cp(path.join(this.installedRoot(), record.name), dir, { recursive: true });
+    await sanitizeTree(dir);
+    manifest.snapshots.push({
+      name: record.name,
+      path: path.relative(this.root, dir),
+      createdAt: this.now().toISOString(),
+      version: { ...record.version },
+    });
+    const mine = manifest.snapshots
+      .filter((entry) => entry.name === record.name)
+      .sort((a, b) => b.createdAt.localeCompare(a.createdAt));
+    const stale = mine.slice(MAX_SNAPSHOTS_PER_SKILL);
+    for (const entry of stale) {
+      await rm(path.join(this.root, entry.path), { recursive: true, force: true }).catch(
+        () => undefined,
+      );
+    }
+    const staleSet = new Set(stale);
+    manifest.snapshots = manifest.snapshots.filter((entry) => !staleSet.has(entry));
+  }
+}
+
+function archiveName(url: string): string {
+  const pathname = new URL(url).pathname.toLowerCase();
+  if (pathname.endsWith(".zip")) return "source.zip";
+  return "source.tar.gz";
+}

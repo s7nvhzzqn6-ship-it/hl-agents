@@ -28,10 +28,53 @@ export interface CurrentActivity {
   title?: string;
 }
 
+/** 头像可选形状；与 GrokBot 渲染层的 TB_SHAPES 键保持一致 */
+export const BOT_AVATAR_SHAPES = [
+  "blob",
+  "pebble",
+  "bean",
+  "squircle",
+  "hex",
+  "gem",
+  "cloud",
+  "teardrop",
+  "leaf",
+  "tablet",
+  "capsule",
+  "wedge",
+  "arch",
+] as const;
+
+export type BotAvatarShape = (typeof BOT_AVATAR_SHAPES)[number];
+
+/** 头像可选颜色；创建 Bot 时从中选择，宿主侧同白名单校验 */
+export const BOT_AVATAR_COLORS = [
+  "#111827",
+  "#97683D",
+  "#FF263C",
+  "#FF6700",
+  "#FFB000",
+  "#00BCA6",
+  "#2DD4BF",
+  "#1084FE",
+  "#6D5EF6",
+  "#FF309B",
+  "#6B7280",
+] as const;
+
+export type BotAvatarColor = (typeof BOT_AVATAR_COLORS)[number];
+
+export interface BotAvatarStyle {
+  shape: BotAvatarShape;
+  color: BotAvatarColor;
+}
+
 export interface BotSummary {
   id: string;
   name: string;
   alias?: string;
+  /** 自定义头像；旧 Bot 没有时前端按 id 哈希生成 */
+  avatar?: BotAvatarStyle;
   kind: "main" | "sub";
   parentId?: string;
   roleId: string;
@@ -270,6 +313,10 @@ export interface BotSettingsView {
   availableTools: Array<{ name: string; risk: string; description: string }>;
   /** 已启用工具名 */
   enabledTools: string[];
+  /** 技能库里的全部技能，用于每 Bot 开关列表 */
+  availableSkills: SkillSummaryView[];
+  /** 已启用技能名；空数组表示全部关闭 */
+  enabledSkills: string[];
 }
 
 export interface WebMeta {
@@ -345,6 +392,11 @@ export type HostEvent =
       type: "vault.changed";
       id?: string;
       action: "created" | "updated" | "deleted" | "proposed" | "accepted" | "rejected";
+    }
+  | {
+      type: "skill.changed";
+      id?: string;
+      action: "installed" | "updated" | "removed" | "toggled" | "refreshed";
     };
 
 /** 远程访问信息（配对二维码/链接） */
@@ -672,4 +724,82 @@ export interface KnowledgeCommitView {
   hash: string;
   subject: string;
   date: string;
+}
+
+/** 技能来源：受管安装 / 本地只读 / 内置 */
+export type SkillOrigin = "managed" | "local" | "builtin";
+export type SkillSourceKind = "github" | "git" | "archive" | "file" | "local";
+
+export interface SkillSourceView {
+  kind: SkillSourceKind;
+  url: string;
+  ref?: string;
+  subdir?: string;
+}
+
+export interface SkillVersionView {
+  /** Git 来源的 commit；压缩包来源为空 */
+  commit?: string;
+  /** SKILL.md 内容摘要，用于检测本地改动 */
+  contentHash?: string;
+}
+
+/** 技能列表项：不含正文，供列表与开关使用 */
+export interface SkillSummaryView {
+  name: string;
+  description: string;
+  triggers: string[];
+  userInvocable: boolean;
+  /** 菜单里的一行触发说明（≤20 字） */
+  whenToUse: string;
+  origin: SkillOrigin;
+  source?: SkillSourceView;
+  version?: SkillVersionView;
+  installedAt?: string;
+  updatedAt?: string;
+  /** 用户改过正文，更新时需确认 */
+  userEdited: boolean;
+  /** 可手动编辑（仅受管安装） */
+  editable: boolean;
+  /** 可卸载（仅受管安装） */
+  removable: boolean;
+  /** 启用该技能的 Bot 数 */
+  enabledBots: number;
+  /** 已探测到远端有更新 */
+  updateAvailable?: boolean;
+}
+
+export interface SkillView extends SkillSummaryView {
+  /** SKILL.md 原文（含 frontmatter） */
+  content: string;
+  /** 去掉 frontmatter 的正文 */
+  body: string;
+  /** 技能目录绝对路径 */
+  dir: string;
+}
+
+export interface SkillLibraryView {
+  skills: SkillSummaryView[];
+  localDirs: string[];
+  warnings: string[];
+  scannedAt: string;
+}
+
+export interface SkillUpdateView {
+  name: string;
+  current?: SkillVersionView;
+  latest?: SkillVersionView;
+  changed: boolean;
+  error?: string;
+}
+
+export interface SkillInstallPreviewView {
+  skills: SkillSummaryView[];
+  warnings: string[];
+}
+
+export interface SkillInstallResultView {
+  installed: SkillSummaryView[];
+  skipped: Array<{ name: string; reason: string }>;
+  warnings: string[];
 }

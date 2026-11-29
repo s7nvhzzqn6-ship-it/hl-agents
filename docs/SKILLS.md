@@ -2,7 +2,7 @@
 
 - 文档类型：系统设计 / 实施计划（待执行）
 - 日期：2026-11-29
-- 状态：**待实现** —— 本文是施工图，尚未改动任何运行时代码
+- 状态：**已实现（2026-11-29）** —— 代码落在 harness / host / protocol / client，验证结果见 §7
 - 定位：把 Skills 从「设置页里的一行未接入占位」补成可安装、可发现、可按 Bot 开关、可更新回滚的完整能力
 - 相关文档：[INTERFACES.md](INTERFACES.md) §6.5、[CONFIG.md](CONFIG.md) §2.2、[WEB_UI.md](WEB_UI.md)、[DECISIONS.md](DECISIONS.md) D18/D20、[BOT_KNOWLEDGE_BASE.md](BOT_KNOWLEDGE_BASE.md)、[DOMAIN.md](DOMAIN.md) Skill、[BLUEPRINT.md](BLUEPRINT.md) §11、[ARCHITECTURE.md](ARCHITECTURE.md) §11
 
@@ -70,7 +70,7 @@ triggers:
 | 资源模块 | `packages/host/src/knowledge.ts` / `vault.ts` 的「导出类 + 自定义错误 + `packages/host/src/index.ts` re-export + 单测直接 import」；`server.ts` 的 `startWebServer` 实例化注入、`routeApi` 的 `segments` 分支、`HttpError` + 统一 `ApiErrorBody` |
 | 运行时注入 | `packages/harness/src/app/index.ts` 的 `createHarness()`（拼 systemPrompt、接收 `extraTools`）；`packages/host/src/manager.ts` 的 `createRuntime()`、`rebuildAllRuntimes()`、`updateBotSettings()`、`availableToolsFor()` |
 | 工具契约 | `packages/agent-core/src/types.ts` 的 `Tool` / `ToolContext`；`packages/harness/src/tools/input.ts` 的 `asObject` / `requiredString` / `fail` / `InputError` |
-| SSRF 护栏 | `packages/harness/src/tools/http.ts:385` 的 `assertAllowedUrl`（当前私有）：抽到 `tools/url.ts` 导出，供 http 工具与技能下载共用，避免两套实现 |
+| SSRF 护栏 | `packages/harness/src/tools/http.ts` 的 `assertAllowedUrl`：已由 `tools/index.ts` 与包入口导出，技能下载直接复用，避免两套实现 |
 | 前端 | `packages/protocol/src/index.ts` DTO、`packages/client/src/core/api.ts` 的 `request<T>`、`*-panel.tsx` 独立全屏页面、`GlobalSettingsDialog.navItems`、`BotSettingsDialog.tabs`、`Toggle`、`DialogShell` |
 | 测试 | `tests/unit/knowledge.test.ts`（`mkdtemp` + 直接 import `@hl/host`）、`tests/e2e/web.test.ts`（`startWebServer` + `authCookie` + FakeProvider） |
 
@@ -83,7 +83,7 @@ triggers:
   - `SkillRegistry`：构造时接收根目录列表 `{ dir, origin: "managed" | "local" | "builtin" }`；实现契约的 `list(filter)` / `menu(enabledIds)` / `load(name)` / `search(query, limit)`；`refresh()` 重扫；正文读取带大小上限。
   - `createSkillTools(registry, { enabledIds })`：产出 `skill_load`（按名读正文，标注为外部不可信数据）与 `skill_search`（关键词检索），`risk: "read"`、`idempotent: true`。
   - `packages/harness/src/app/index.ts`：`HarnessOptions` 增加 `skillMenu?: string` 与 `skillTools?: Tool[]`；在 systemPrompt 追加 `## 可用技能` 段；`skillTools` 在 `register` 循环**之后直接注册**，绕过 `enabledTools` 白名单 —— 否则历史 `settings.json` 里已保存的白名单会静默屏蔽新工具。技能可见性只由 `enabledSkills` 控制，与工具开关解耦。
-  - `packages/harness/src/index.ts` 导出上述 API 与类型；`tools/url.ts` 抽出并导出 `assertAllowedUrl`，`tools/http.ts` 改为引用。
+  - `packages/harness/src/index.ts` 导出上述 API 与类型；直接复用 `tools/http.ts` 已导出的 `assertAllowedUrl`（未新增 `url.ts`）。
 - **`@hl/host`（产品 / 宿主层）**：新增 `packages/host/src/skills.ts` 的 `SkillLibrary`，负责清单、安装、更新、本地目录、编辑、卸载（详见 5.2 / 5.3）。
 - **`@hl/protocol`**：新增 `SkillView` / `SkillDetailView` / `SkillSource` / `SkillUpdateView` / `SkillInstallResult` / `SkillLibraryView`；`BotSettingsView` 增加 `availableSkills` 与 `enabledSkills`；`HostEvent` 增加 `skill.changed`（多标签页同步）。
 - **`@hl/host` 接线**：`packages/host/src/server.ts` 的 `startWebServer` 实例化 `SkillLibrary`（加 `skillsDir?: string` 供测试覆盖，仿现有 `botsDir`），注入 `BotManager` 与 `HandlerContext`；`packages/host/src/manager.ts` 在 `createRuntime()` 按 Bot 的 `enabledSkills` 计算菜单与工具传入 `createHarness`，并在 `updateBotSettings()` / `botSettingsView()` / `availableToolsFor()` / `rebuildAllRuntimes()` 保持一致，变更时广播 `skill.changed`；`packages/host/src/index.ts` re-export 供单测。
@@ -163,6 +163,8 @@ triggers:
 | POST | `/api/skills/:id/update`、`/rollback` | 升级（`force?`）/ 回滚到最近快照 |
 | PATCH | `/api/bots/:id/settings` | 增加 `enabledSkills` 字段（复用现有路由） |
 
+不带 `confirm` 时只下载并解析、返回预览清单；带 `confirm: true` 才真正落盘，避免误装。
+
 错误沿用统一 `ApiErrorBody`：`INVALID_INPUT` 422、`SKILL_NOT_FOUND` 404、`SKILL_CONFLICT` 409（重名）、`SKILL_LOCAL_CHANGES` 409（更新冲突）、`SKILL_SOURCE_INVALID` 422、`SKILL_UPDATE_FAILED` 502。
 
 ### 5.5 Web 界面
@@ -188,19 +190,39 @@ triggers:
 - 外部来源在 UI 标 `external`；菜单只取 `name` / `description` / `triggers` 并限长；正文经 `skill_load` 注入时附来源标注，避免技能正文被当作高优先级指令。
 - 清单与目录 0700/0600、temp+rename 原子写；所有状态变更走现有 cookie + Host/Origin 校验。
 
-## 6. 实施步骤（执行清单）
+## 6. 实施步骤（已完成）
 
-- [ ] **1. 以本文为施工图核对契约**，实施时同步 [CONFIG.md](CONFIG.md) §2.2（去掉「未接入」）、[WEB_UI.md](WEB_UI.md)（新页面与 API）、[INTERFACES.md](INTERFACES.md) §6.5（标注已实现）、`README.md`（功能与用法）。
-- [ ] **2. harness 基础层**：`packages/harness/src/skills/index.ts`（解析 / `SkillRegistry` / `createSkillTools`）、`tools/url.ts`（抽 `assertAllowedUrl` 并让 `tools/http.ts` 复用）、`app/index.ts`（`skillMenu` / `skillTools` 选项）、`src/index.ts`（导出）。此步可独立单测，不碰网络与 Web。
-- [ ] **3. 协议与配置**：`packages/protocol/src/index.ts` 加 DTO 与 `HostEvent.skill.changed`；`packages/host/src/settings.ts` 导出 `atomicWriteJson` 并给 `BotSettings` 加 `enabledSkills` 与校验 / 迁移。
-- [ ] **4. 宿主能力**：`packages/host/src/skills.ts` 实现 `SkillLibrary`（清单、本地扫描、URL 归一、下载与校验、安装、更新检测、升级 / 回滚、编辑、卸载）；`packages/host/src/index.ts` re-export；`packages/host/src/server.ts` 实例化注入 + 新增 `/api/skills/*` 路由 + `PATCH /api/bots/:id/settings` 透传 `enabledSkills`。
-- [ ] **5. 运行时接线**：`packages/host/src/manager.ts` 注入 `SkillLibrary`，在 `createRuntime()` 按 `enabledSkills` 生成菜单与工具，`availableToolsFor()` / `botSettingsView()` 暴露技能清单，`updateBotSettings()` 处理开关并重建 runtime，`rebuildAllRuntimes()` 保持一致，广播 `skill.changed`。
-- [ ] **6. 前端**：`packages/client/src/core/api.ts` 增加 skills 方法；新增 `packages/client/src/ui/skills-panel.tsx`；`App.tsx` 增量接入全局入口、面板挂载、Bot 配置新 Tab 与占位替换。
-- [ ] **7. 测试与收尾**：新增 `tests/unit/skills.test.ts` 与 `tests/e2e/skills.test.ts`，**并把两者加入根 `package.json` 的 `test` 脚本列表**（否则 CI 不跑）；更新 `scripts/ui-smoke.mjs` 增加 Skills 页面冒烟；最后把本文状态改为「已实现」，并在 [DECISIONS.md](DECISIONS.md) 标注 D18 落地说明。
+- [x] **1. 以本文为施工图核对契约**，实施时同步 [CONFIG.md](CONFIG.md) §2.2（去掉「未接入」）、[WEB_UI.md](WEB_UI.md)（新页面与 API）、[INTERFACES.md](INTERFACES.md) §6.5（标注已实现）、`README.md`（功能与用法）。
+- [x] **2. harness 基础层**：`packages/harness/src/skills/index.ts`（解析 / `SkillRegistry` / `createSkillTools`）、`app/index.ts`（`skillMenu` / `skillTools` 选项）、`src/index.ts`（导出），`assertAllowedUrl` 直接复用。此步可独立单测，不碰网络与 Web。
+- [x] **3. 协议与配置**：`packages/protocol/src/index.ts` 加 DTO 与 `HostEvent.skill.changed`；`packages/host/src/settings.ts` 导出 `atomicWriteJson` 并给 `BotSettings` 加 `enabledSkills` 与校验 / 迁移。
+- [x] **4. 宿主能力**：`packages/host/src/skills.ts` 实现 `SkillLibrary`（清单、本地扫描、URL 归一、下载与校验、安装、更新检测、升级 / 回滚、编辑、卸载）；`packages/host/src/index.ts` re-export；`packages/host/src/server.ts` 实例化注入 + 新增 `/api/skills/*` 路由 + `PATCH /api/bots/:id/settings` 透传 `enabledSkills`。
+- [x] **5. 运行时接线**：`packages/host/src/manager.ts` 注入 `SkillLibrary`，在 `createRuntime()` 按 `enabledSkills` 生成菜单与工具，`availableToolsFor()` / `botSettingsView()` 暴露技能清单，`updateBotSettings()` 处理开关并重建 runtime，`rebuildAllRuntimes()` 保持一致，广播 `skill.changed`。
+- [x] **6. 前端**：`packages/client/src/core/api.ts` 增加 skills 方法；新增 `packages/client/src/ui/skills-panel.tsx`；`App.tsx` 增量接入全局入口、面板挂载、Bot 配置新 Tab 与占位替换。
+- [x] **7. 测试与收尾**：新增 `tests/unit/skills.test.ts` 与 `tests/e2e/skills.test.ts`，**并把两者加入根 `package.json` 的 `test` 脚本列表**（否则 CI 不跑）；更新 `scripts/ui-smoke.mjs` 增加 Skills 页面冒烟；最后把本文状态改为「已实现」，并在 [DECISIONS.md](DECISIONS.md) 标注 D18 落地说明。
 
-建议顺序：纯解析 → 本地扫描 → 远程安装 → 更新回滚 → UI / 运行时，每步独立可验证。
+### 6.1 实现落地
+
+| 层 | 文件 |
+|---|---|
+| 解析 / 注册表 / 工具 | `packages/harness/src/skills/index.ts` |
+| 运行时注入 | `packages/harness/src/app/index.ts` |
+| 技能库（安装 / 更新 / 回滚） | `packages/host/src/skills.ts` |
+| 协议 DTO | `packages/protocol/src/index.ts` |
+| 每 Bot 配置 | `packages/host/src/settings.ts`、`packages/host/src/manager.ts` |
+| REST | `packages/host/src/server.ts` |
+| Web 页面 | `packages/client/src/ui/skills-panel.tsx`、`packages/client/src/ui/App.tsx` |
+| 测试与冒烟 | `tests/unit/skills.test.ts`、`tests/e2e/skills.test.ts`、`scripts/ui-smoke.mjs` |
+
+### 6.2 与初稿的差异
+
+1. **默认启用策略收紧**：`enabledSkills` 未设置时，只默认启用 `managed`（显式安装）技能；`local`（本地扫描，含 `~/.codebuddy/skills`）默认关闭，需在 Bot 配置里手动开启。避免默认把几十个本地技能注入 system prompt、挤占上下文。
+2. **未新增 `tools/url.ts`**：`assertAllowedUrl` 原本就已导出，直接复用。
+3. **单文件来源**：除 GitHub / Git / 压缩包外，补充单个 `SKILL.md` 直链（`SkillSourceKind = "file"`）。
+4. **测试专用开关**：`SkillLibrary` 构造支持 `allowPrivateNetwork` 与 `localDirs`，只用于本地 fixture，不暴露给 HTTP API。
 
 ## 7. 验证
+
+> 实施后实测（2026-11-29）：`pnpm check`、`pnpm check:web`、`pnpm test`（159 个测试，含新增 7 个）、`pnpm web:build`、`pnpm web:smoke` 全部通过；冒烟输出 `ui-skills` 的 page / install / localDirs / back 均为 true。
 
 - 静态与单测：`pnpm check`、`pnpm check:web`、`pnpm test`（含新测试）。
 - 单测断言点：frontmatter 解析（含 `triggers` 列表）/ 坏文件跳过；本地目录扫描与符号链接、路径穿越拒绝；重名冲突；`menu()` 限长与 >50 条只给检索入口；`load()` 正文与大小截断；`enabledSkills` 过滤；内容 hash 与 `userEdited` 检测；快照升级与失败回滚；GitHub `tree/ref/subdir` 与通用 Git / 压缩包 URL 归一；更新冲突 409。

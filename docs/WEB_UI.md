@@ -237,7 +237,7 @@ apps/
 - **输入框与模型面板**：输入框采用「输入区 + 底部工具条」结构，左下角是附件按钮，右下角是当前模型与发送/停止按钮。鼠标悬停（触屏点按）模型名会展开面板：显示供应商、模型 ID、上下文阈值与繁忙状态，并提供思考强度滑杆（Low / High / Max，分别对应 low / medium / high，松手即保存）；面板底部可直接切换模型。
 - **界面字号**：全局设置里可选标准 / 较大 / 特大，选中即保存并同步到其他设备。
 - **保管库**：全局设置侧栏「保管库」进入独立页面，按登录 / 联系人 / 笔记 / 密钥分类管理条目；非敏感字段明文可搜，敏感字段默认打码，点眼睛才经 `POST /api/vault/:id/reveal` 解密并记审计，可复制引用、编辑与删除。Bot 在对话里识别到账号密码时生成「待确认」卡片，由用户确认后才落库；`http_request` 可直接用字段引用注入 header、表单 / JSON 字段或查询参数，密码不会进入上下文。
-- **记忆独立页面**：聊天页头部「记忆」入口打开 Bot 的独立记忆页，分「长期事实 / 情景时间线 / MEMORY.md / 提交历史」四段；可查看生效/已遗忘事实、编辑与遗忘、直接编辑保存 MEMORY.md 的手写部分（自动事实投影块由系统维护）、回看提交 diff；事实与情景都支持搜索。事实修改后立即刷新注入与投影。Bot 配置弹窗只保留「基本 / 工具 / 人格」三个标签。
+- **记忆独立页面**：聊天页头部「记忆」入口打开 Bot 的独立记忆页，分「长期事实 / 情景时间线 / MEMORY.md / 提交历史」四段；可查看生效/已遗忘事实、编辑与遗忘、直接编辑保存 MEMORY.md 的手写部分（自动事实投影块由系统维护）、回看提交 diff；事实与情景都支持搜索。事实修改后立即刷新注入与投影。Bot 配置弹窗保留「基本 / 工具 / Skills / 人格」四个标签；Skills 页可按 Bot 开启或关闭技能。
 - **工作台目录**：每个 Bot 有自己的 `workspace`（存 `bots/<id>/settings.json`），右键 Bot 卡片修改（绝对路径、必须已存在、运行中禁止切换）；多个 Bot 可指向同一目录，切换后按 workspace 重建 runtime。
 - **配置分层**：左下角入口是全局配置（模型池 `models` + 默认模型 + provider/API 信息）；每个 Bot 右键卡片有专属配置（名字、工作目录、从池中选用模型），未单独选模型的 Bot 跟随全局默认。
 - **Turn ID**：服务端为每个 Turn 分配 `turnId`；可选让 core 接受 `{ turnId, runId }`，避免日志里仍是 `cli-...`。不阻塞 W1。
@@ -264,7 +264,13 @@ apps/
 | GET | `/api/settings` | 全局设置视图（左下角入口）：模型池 models、默认模型、provider、步数与工具上限、上下文策略（auto-summary） |
 | PATCH | `/api/settings` | `{ models?, model? }`；维护全局模型池与默认模型；无效输入 422 |
 | GET | `/api/bots/:id/settings` | Bot 专属设置视图（右键 Bot 卡片）：name、workspace、model（从池中选）、models、步数/工具上限 |
-| PATCH | `/api/bots/:id/settings` | `{ name?, workspace?, model? }`；name ≤40 字符；workspace 非法 422、该 Bot Turn 运行中 409；model 必须在全局池中；切换 workspace 后重建 runtime |
+| PATCH | `/api/bots/:id/settings` | `{ name?, workspace?, model?, enabledSkills? }`；name ≤40 字符；workspace 非法 422、该 Bot Turn 运行中 409；model 必须在全局池中；切换 workspace 后重建 runtime；`enabledSkills` 决定该 Bot 可见的技能 |
+| GET | `/api/skills` | 全局技能库：技能列表、来源/版本、本地扫描目录与每 Bot 启用数 |
+| POST | `/api/skills/install` | `{ url, ref?, subdir?, confirm? }`；不带 `confirm` 返回预览清单，`confirm: true` 才落盘 |
+| POST / DELETE | `/api/skills/local-dirs`、`/api/skills/local-dirs/:path` | 增删只读扫描目录 |
+| POST | `/api/skills/refresh`、`/api/skills/check-updates` | 重扫目录 / 探测远端更新 |
+| GET / PUT / DELETE | `/api/skills/:name` | 详情与 SKILL.md 原文 / 手动编辑（仅受管）/ 卸载 |
+| POST | `/api/skills/:name/update`、`/rollback` | 升级（`force` 覆盖本地修改）/ 回滚到上一快照 |
 | GET | `/api/bots/:id/conversation` | `{ conversation, activeTurn, lastSeq, epoch }`：唯一持续对话线程的完整快照 |
 | POST | `/api/bots/:id/turns` | `{ input, clientTurnId, attachments? }`，202 + `{ turnId }`；附件为上传接口返回的 `AttachmentView[]`（路径必须位于该 Bot workspace 的 `.hl/uploads/` 下），Host 会把路径清单拼进模型输入；Bot 忙返回 409 `TURN_BUSY`；全局并发满 429；重复 id 且 Turn running/done 返回原 turnId；interrupted/aborted 返回 409 `TURN_INTERRUPTED` + `retryable: true`；error 返回 409 `TURN_FAILED`，`retryable` 取原始 error 事件的值 |
 | POST | `/api/bots/:id/uploads?name=<文件名>` | 原始二进制上传（Content-Type 即文件类型），单文件 ≤50 MB；落到 workspace 的 `.hl/uploads/<日期>/`，返回 `{ id, name, mime, size, path }` |

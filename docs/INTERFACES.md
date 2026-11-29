@@ -246,6 +246,8 @@ validate 必须保证：结果工具集是父级授权的子集，模型档位�
 
 ### 6.5 SkillRegistry
 
+> 状态：已实现（2026-11-29）。实现见 `packages/harness/src/skills/index.ts`：`menu()` 按 Bot 的 `enabledSkills` 过滤，`load()` 返回正文并附来源标注；安装、更新与回滚在 `packages/host/src/skills.ts`。详见 [SKILLS.md](SKILLS.md)。
+
 ~~~ts
 interface SkillRegistry {
   list(filter?: { role?: string }): Promise<SkillMeta[]>

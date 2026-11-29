@@ -2,7 +2,7 @@ export { createReadTool } from "./read.ts";
 export { createWriteTool } from "./write.ts";
 export { createEditTool } from "./edit.ts";
 export { createBashTool } from "./bash.ts";
-export { createHttpTool } from "./http.ts";
+export { createHttpTool, assertAllowedUrl } from "./http.ts";
 export { createBrowserTool, extractReadableText } from "./browser.ts";
 export type {
   VaultBinding,

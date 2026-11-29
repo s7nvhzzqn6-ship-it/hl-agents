@@ -198,20 +198,29 @@ created_by: chief
 ├── bot.json          # 身份定义（id/name/alias/kind/roleId/purpose/group/status）
 ├── SOUL.md           # 人格（注入 system prompt）
 ├── memory/           # Git Memory 仓库（MEMORY.md + 历史 commit）
-├── knowledge/        # 独立知识库 Git 仓库（与 memory 无关，按主题分类）
-└── skills/           # 预留（当前未接入运行时）
+└── knowledge/        # 独立知识库 Git 仓库（与 memory 无关，按主题分类）
+
+~/.hl/skills/         # 全局技能库（与单个 Bot 无关）
+├── manifest.json     # 来源、版本与快照清单
+├── installed/<name>/ # 从 GitHub / Git / 压缩包安装的技能
+├── local/            # 手工放入的只读技能
+└── .snapshots/       # 更新前快照
 
 ~/.hl/web/bots/<id>/settings.json   # 运行配置
 {
   "name": "...", "workspace": "...", "model": "...",
   "maxSteps": 16,          // 每轮步数（1–50）
   "maxToolCalls": 32,      // 每轮工具调用上限（0–200）
+  "contextChars": 200000,  // 自动摘要阈值（字符，32000–2000000）
   "reasoningEffort": "auto", // auto/off/low/medium/high；auto 使用模型默认
-  "enabledTools": ["read", "write", "edit", "bash", "bot_delegate"]  // 省略=全部启用
+  "enabledTools": ["read", "write", "edit", "bash", "bot_delegate"], // 省略=全部启用
+  "enabledSkills": ["diagnose"]  // 省略=只启用已安装技能；空数组=全部关闭
 }
 ~~~
 
-enabledTools 在创建 runtime 时过滤注册的工具；修改后重建 runtime，对新 Turn 生效。`reasoningEffort` 为 `auto` 时不下发思考参数；`off` 关闭思考；`low` / `medium` / `high` 提高推理预算。`group` 存在 `bot.json`，用于 Web 侧栏分组展示，最长 40 字符；空表示未分组。Skills / MCP 尚未接入，设置页对应分区标注为「未接入」。
+enabledTools 在创建 runtime 时过滤注册的工具；修改后重建 runtime，对新 Turn 生效。`reasoningEffort` 为 `auto` 时不下发思考参数；`off` 关闭思考；`low` / `medium` / `high` 提高推理预算。`group` 存在 `bot.json`，用于 Web 侧栏分组展示，最长 40 字符；空表示未分组。
+
+`enabledSkills` 控制该 Bot 可见的技能菜单与 `skill_load` 范围：省略时只默认启用 `~/.hl/skills/installed/` 里的受管技能；本地扫描目录（含 `~/.codebuddy/skills/`）的技能默认关闭，需在 Bot 配置 → Skills 手动开启。技能正文不常驻上下文，由 `skill_load` 按需读取。安装、更新、回滚与安全边界见 [SKILLS.md](SKILLS.md)。MCP 尚未接入，设置页对应分区仍标注「未接入」。
 
 ## 3. 合并规则
 

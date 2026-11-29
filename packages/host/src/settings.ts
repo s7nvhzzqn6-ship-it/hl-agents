@@ -2,7 +2,14 @@ import { randomUUID } from "node:crypto";
 import { mkdir, readFile, rename, stat, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
-import type { ModelProvider, ReasoningEffortSetting, UiFontSize } from "@hl/protocol";
+import {
+  BOT_AVATAR_COLORS,
+  BOT_AVATAR_SHAPES,
+  type BotAvatarStyle,
+  type ModelProvider,
+  type ReasoningEffortSetting,
+  type UiFontSize,
+} from "@hl/protocol";
 
 /** 模型条目：一个可调用的模型（支持多供应商） */
 export interface ModelEntry {
@@ -34,6 +41,8 @@ export interface GlobalSettings {
 export interface BotSettings {
   schemaVersion: 1;
   name: string;
+  /** 自定义头像；缺省时前端按 Bot id 生成稳定身份 */
+  avatar?: BotAvatarStyle;
   workspace: string;
   model: string;
   /** 单轮最多模型/工具往返次数 */
@@ -44,6 +53,8 @@ export interface BotSettings {
   contextChars: number;
   /** 启用的工具名；undefined 表示全部启用 */
   enabledTools?: string[];
+  /** 启用的技能名；undefined 表示全部启用，空数组表示全部关闭 */
+  enabledSkills?: string[];
   /** auto 使用模型默认；off/low/medium/high 控制思考强度 */
   reasoningEffort: ReasoningEffortSetting;
 }
@@ -80,6 +91,20 @@ export function normalizeContextChars(value: unknown, fallback: number): number 
   const rounded = Math.floor(value);
   if (rounded < 32_000 || rounded > 2_000_000) return fallback;
   return rounded;
+}
+
+const AVATAR_SHAPES = new Set<string>(BOT_AVATAR_SHAPES);
+const AVATAR_COLORS = new Set<string>(BOT_AVATAR_COLORS);
+
+export function normalizeAvatar(value: unknown): BotAvatarStyle | undefined {
+  if (!value || typeof value !== "object") return undefined;
+  const raw = value as Record<string, unknown>;
+  if (typeof raw.shape !== "string" || !AVATAR_SHAPES.has(raw.shape)) return undefined;
+  if (typeof raw.color !== "string" || !AVATAR_COLORS.has(raw.color)) return undefined;
+  return {
+    shape: raw.shape as BotAvatarStyle["shape"],
+    color: raw.color as BotAvatarStyle["color"],
+  };
 }
 
 export function normalizeModel(value: unknown, fallback: string): string {
@@ -163,7 +188,7 @@ async function loadWorkspace(value: unknown, fallback: string): Promise<string> 
   }
 }
 
-async function atomicWriteJson(file: string, data: unknown): Promise<void> {
+export async function atomicWriteJson(file: string, data: unknown): Promise<void> {
   await mkdir(path.dirname(file), { recursive: true, mode: 0o700 });
   const temp = file + "." + process.pid + "." + randomUUID() + ".tmp";
   await writeFile(temp, JSON.stringify(data, null, 2), { mode: 0o600 });
@@ -296,6 +321,7 @@ export class BotSettingsStore {
       return {
         schemaVersion: 1,
         name: normalizeName(parsed.name, fallback.name),
+        avatar: normalizeAvatar(parsed.avatar) ?? fallback.avatar,
         workspace: await loadWorkspace(parsed.workspace, fallback.workspace),
         model: normalizeModel(parsed.model, fallback.model),
         maxSteps: normalizeLimit(parsed.maxSteps, fallback.maxSteps, 1, MAX_STEPS_LIMIT),
@@ -307,6 +333,7 @@ export class BotSettingsStore {
         ),
         contextChars: normalizeContextChars(parsed.contextChars, fallback.contextChars),
         enabledTools: normalizeToolList(parsed.enabledTools) ?? fallback.enabledTools,
+        enabledSkills: normalizeToolList(parsed.enabledSkills) ?? fallback.enabledSkills,
         reasoningEffort: normalizeReasoningEffort(
           parsed.reasoningEffort,
           fallback.reasoningEffort,

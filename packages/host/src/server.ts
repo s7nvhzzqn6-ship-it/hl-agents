@@ -10,6 +10,7 @@ import { Auth } from "./auth.ts";
 import { BotRegistry } from "./bots.ts";
 import { MemoryStore } from "./memory.ts";
 import { KnowledgeStore } from "./knowledge.ts";
+import { SkillLibrary } from "./skills.ts";
 import { BotManager, HttpError, MAX_UPLOAD_BYTES } from "./manager.ts";
 import type { ApiErrorBody, HostEvent, ServerEvent } from "@hl/protocol";
 import { SettingsStore } from "./settings.ts";
@@ -31,6 +32,10 @@ export interface WebServerOptions {
   dataDir?: string;
   // Bot 注册表目录（~/.hl/bots）；测试可覆盖
   botsDir?: string;
+  // 技能库目录（~/.hl/skills）；测试可覆盖
+  skillsDir?: string;
+  // 技能本地扫描目录；测试可覆盖（空数组表示不扫默认目录）
+  skillLocalDirs?: string[];
   port?: number;
   host?: string;
   publicUrl?: string;
@@ -80,6 +85,10 @@ export async function startWebServer(options: WebServerOptions): Promise<Running
   );
   const memory = new MemoryStore(registry.root);
   const knowledge = new KnowledgeStore(registry.root);
+  const skills = new SkillLibrary({
+    root: options.skillsDir ?? path.join(os.homedir(), ".hl", "skills"),
+    localDirs: options.skillLocalDirs,
+  });
   const sessionState = new SessionStateStore(registry.root);
   const facts = new FactStore(registry.root);
   const episodes = new EpisodeStore(registry.root);
@@ -101,6 +110,7 @@ export async function startWebServer(options: WebServerOptions): Promise<Running
       registry,
       memory,
       knowledge,
+      skills,
       inbox,
       sessionState,
       facts,
@@ -328,6 +338,70 @@ async function routeApi(
       expiresAt: pairing.expiresAt,
     });
     return;
+  }
+
+  if (segments[1] === "skills") {
+    if (!segments[2]) {
+      if (method !== "GET") throw new HttpError(405, "METHOD_NOT_ALLOWED", "method not allowed");
+      sendJson(res, 200, await ctx.manager.skillsView());
+      return;
+    }
+    if (segments[2] === "install" && segments.length === 3) {
+      if (method !== "POST") throw new HttpError(405, "METHOD_NOT_ALLOWED", "method not allowed");
+      const body = await readJson(req);
+      sendJson(res, 200, await ctx.manager.skillInstall(body));
+      return;
+    }
+    if (segments[2] === "refresh" && segments.length === 3) {
+      if (method !== "POST") throw new HttpError(405, "METHOD_NOT_ALLOWED", "method not allowed");
+      sendJson(res, 200, await ctx.manager.skillRefresh());
+      return;
+    }
+    if (segments[2] === "check-updates" && segments.length === 3) {
+      if (method !== "POST") throw new HttpError(405, "METHOD_NOT_ALLOWED", "method not allowed");
+      sendJson(res, 200, { updates: await ctx.manager.skillCheckUpdates() });
+      return;
+    }
+    if (segments[2] === "local-dirs") {
+      if (segments.length === 3 && method === "POST") {
+        const body = await readJson(req);
+        sendJson(res, 200, await ctx.manager.skillAddLocalDir(body.path));
+        return;
+      }
+      if (segments.length === 4 && method === "DELETE") {
+        sendJson(res, 200, await ctx.manager.skillRemoveLocalDir(decodeURIComponent(segments[3])));
+        return;
+      }
+      throw new HttpError(405, "METHOD_NOT_ALLOWED", "method not allowed");
+    }
+
+    const name = decodeURIComponent(segments[2]);
+    if (segments.length === 3) {
+      if (method === "GET") {
+        sendJson(res, 200, await ctx.manager.skillDetail(name));
+        return;
+      }
+      if (method === "DELETE") {
+        await ctx.manager.skillUninstall(name);
+        sendJson(res, 200, { removed: true });
+        return;
+      }
+      if (method === "PUT") {
+        const body = await readJson(req);
+        sendJson(res, 200, await ctx.manager.skillWriteContent(name, body.content));
+        return;
+      }
+    }
+    if (segments.length === 4 && segments[3] === "update" && method === "POST") {
+      const body = await readJson(req);
+      sendJson(res, 200, { skill: await ctx.manager.skillUpdate(name, body.force) });
+      return;
+    }
+    if (segments.length === 4 && segments[3] === "rollback" && method === "POST") {
+      sendJson(res, 200, { skill: await ctx.manager.skillRollback(name) });
+      return;
+    }
+    throw new HttpError(404, "NOT_FOUND", "unknown skills route");
   }
 
   if (segments[1] === "vault") {
@@ -561,6 +635,7 @@ async function routeApi(
             maxSteps: body.maxSteps,
             maxToolCalls: body.maxToolCalls,
             enabledTools: body.enabledTools,
+            enabledSkills: body.enabledSkills,
             contextChars: body.contextChars,
             reasoningEffort: body.reasoningEffort,
           }),

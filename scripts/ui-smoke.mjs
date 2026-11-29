@@ -42,6 +42,8 @@ const server = await startWebServer({
   allowBash: false,
   dataDir: path.join(workspace, "web"),
   botsDir: path.join(workspace, "bots-registry"),
+  skillsDir: path.join(workspace, "skills"),
+  skillLocalDirs: [],
   port: 0,
 });
 const browser = await chromium.launch({
@@ -314,7 +316,22 @@ try {
   vault.back = await page.locator("textarea").isVisible();
   await page.screenshot({ path: "/tmp/hl-web-vault.png" });
 
-  // —— Bot 配置弹窗只保留基本 / 工具 / 人格 ——
+  // —— Skills：全局设置入口、安装区与本地目录 ——
+  await page.getByText("全局设置", { exact: true }).click();
+  await page.getByRole("button", { name: "Skills", exact: true }).click();
+  await page.locator('[data-testid="skills-page"]').waitFor({ timeout: 10_000 });
+  await page.getByText("本地扫描目录", { exact: true }).waitFor({ timeout: 10_000 });
+  const skills = {
+    page: true,
+    install: await page.getByText("安装技能", { exact: true }).isVisible(),
+    localDirs: await page.getByText("本地扫描目录", { exact: true }).isVisible(),
+    empty: await page.getByText("没有匹配的技能").isVisible(),
+  };
+  await page.screenshot({ path: "/tmp/hl-web-skills.png" });
+  await page.locator('button[aria-label="关闭 Skills"]').click();
+  const skillsBack = await page.locator("textarea").isVisible();
+
+  // —— Bot 配置弹窗只保留基本 / 工具 / Skills / 人格 ——
   await page.locator('button[aria-label^="配置 "]').first().click({ force: true });
   const settingsDialog = page.getByRole("dialog", { name: "Bot 配置" });
   await settingsDialog.waitFor({ timeout: 10_000 });
@@ -324,6 +341,51 @@ try {
     !settingsText.includes("知识库") &&
     settingsText.includes("人格");
   await settingsDialog.getByRole("button", { name: "关闭", exact: true }).click();
+
+  // —— 创建新 Bot 弹窗：名字 + 头像形状 / 颜色实时预览 ——
+  await page.getByRole("button", { name: "新建 Bot" }).click();
+  const createDialog = page.getByRole("dialog", { name: "创建新 Bot" });
+  await createDialog.waitFor({ timeout: 5_000 });
+  await createDialog.getByRole("textbox", { name: "Bot 名字" }).fill("头像预览");
+  const shapeButton = createDialog.getByRole("button", { name: "头像形状 hex" });
+  const colorButton = createDialog.getByRole("button", { name: "头像颜色 #1084FE" });
+  await shapeButton.click();
+  await colorButton.click();
+  await page.waitForTimeout(200);
+  const preview = createDialog.locator(".grok-avatar").first();
+  const create = {
+    open: await createDialog.isVisible(),
+    shapeSelected: (await shapeButton.getAttribute("aria-pressed")) === "true",
+    colorSelected: (await colorButton.getAttribute("aria-pressed")) === "true",
+    preview: (await preview.locator("svg").count()) > 0,
+    previewColor: (await preview.locator('[fill="#1084FE"]').count()) > 0,
+    submitEnabled: await createDialog
+      .getByRole("button", { name: "创建", exact: true })
+      .isEnabled(),
+  };
+  await page.screenshot({ path: "/tmp/hl-web-create-bot.png" });
+  await createDialog.getByRole("button", { name: "创建", exact: true }).click();
+  await createDialog.waitFor({ state: "hidden", timeout: 10_000 });
+  await page.getByText("头像预览", { exact: true }).first().waitFor({ timeout: 10_000 });
+  const createdAvatar = await page.evaluate(async () => {
+    const res = await fetch("/api/bots");
+    const bots = await res.json();
+    return bots.find((bot) => bot.name === "头像预览")?.avatar ?? null;
+  });
+  const rendered = await page.evaluate(() => {
+    const avatars = Array.from(document.querySelectorAll("aside .grok-avatar"));
+    const target = avatars.find((node) =>
+      node.closest('[role="button"], button')?.textContent?.includes("头像预览"),
+    );
+    return target ? target.querySelector('[fill="#1084FE"]') !== null : false;
+  });
+  Object.assign(create, {
+    created: Boolean(createdAvatar),
+    savedShape: createdAvatar?.shape ?? null,
+    savedColor: createdAvatar?.color ?? null,
+    rendered,
+  });
+  await page.screenshot({ path: "/tmp/hl-web-created-bot.png" });
 
   // —— 模型较多时：搜索、滚动、不越界 ——
   const poolStatus = await page.evaluate(async () => {
@@ -400,10 +462,12 @@ try {
   console.log("ui-history", JSON.stringify(history));
   console.log("ui-grok", JSON.stringify(grok));
   console.log("ui-effort", JSON.stringify(effort));
+  console.log("ui-create", JSON.stringify(create));
   console.log("ui-context", JSON.stringify(context));
   console.log("ui-models", JSON.stringify(models));
   console.log("ui-knowledge", JSON.stringify(knowledge));
   console.log("ui-vault", JSON.stringify(vault));
+  console.log("ui-skills", JSON.stringify({ ...skills, back: skillsBack }));
   console.log("ui-sidebar", JSON.stringify(sidebar));
   console.log("ui-panel", JSON.stringify(panel));
   console.log("ui-upload", JSON.stringify(upload));
@@ -415,6 +479,17 @@ try {
   const historyOk = history.up === "hi" && history.down === "";
   const grokOk = grok.count > 0 && grok.svg && grok.phased;
   const effortOk = effort.count === 1 && effort.value !== null && effort.panel;
+  const createOk =
+    create.open &&
+    create.shapeSelected &&
+    create.colorSelected &&
+    create.preview &&
+    create.previewColor &&
+    create.submitEnabled &&
+    create.created &&
+    create.savedShape === "hex" &&
+    create.savedColor === "#1084FE" &&
+    create.rendered;
   const contextOk = context.panel && context.ring && context.applied && context.nearRing;
   const modelsOk =
     models.pool &&
@@ -427,8 +502,9 @@ try {
     models.nearChip;
   const knowledgeOk = knowledge.panel && knowledge.guide && knowledge.exportLinks >= 3 && knowledge.editor === 1 && knowledge.index && knowledge.maintenance && knowledge.folder && knowledge.settingsTabs;
   const vaultOk = vault.page && vault.form && vault.created && vault.masked && vault.back;
+  const skillsOk = skills.page && skills.install && skills.localDirs && skillsBack;
   const sidebarOk = sidebar.group && sidebar.filtered && sidebar.groupCollapsed && sidebar.otherCollapsed;
-  if (errors.length > 0 || safety.xss !== 0 || safety.imgs !== 0 || safety.badLinks !== 0 || mobile.overflowX || !panelOk || !uploadOk || !memoryOk || !historyOk || !grokOk || !effortOk || !contextOk || !modelsOk || !knowledgeOk || !vaultOk || !sidebarOk) {
+  if (errors.length > 0 || safety.xss !== 0 || safety.imgs !== 0 || safety.badLinks !== 0 || mobile.overflowX || !panelOk || !uploadOk || !memoryOk || !historyOk || !grokOk || !effortOk || !createOk || !contextOk || !modelsOk || !knowledgeOk || !vaultOk || !skillsOk || !sidebarOk) {
     process.exitCode = 1;
   }
 } finally {

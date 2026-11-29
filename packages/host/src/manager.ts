@@ -4,7 +4,7 @@ import path from "node:path";
 import { DeepSeekProvider } from "@hl/ai";
 import type { Message, Provider, ReasoningEffort } from "@hl/ai";
 import type { AgentRuntime, RunEvent, Tool, ToolResult } from "@hl/agent-core";
-import { createHarness, McpManager } from "@hl/harness";
+import { createHarness, createSkillTools, McpManager } from "@hl/harness";
 import type { AppConfig } from "@hl/harness";
 import type {
   AttachmentView,
@@ -26,6 +26,12 @@ import type {
   MessageView,
   ServerEvent,
   SettingsView,
+  SkillInstallPreviewView,
+  SkillInstallResultView,
+  SkillLibraryView,
+  SkillSummaryView,
+  SkillUpdateView,
+  SkillView,
   SpecialistProfile,
   StartTurnResult,
   TaskBrief,
@@ -56,6 +62,7 @@ import { MemoryStore } from "./memory.ts";
 import {
   BotSettingsStore,
   isReasoningEffortSetting,
+  normalizeAvatar,
   normalizeModel,
   normalizeModelEntries,
   normalizeName,
@@ -80,6 +87,7 @@ import { PrivateNotesStore } from "./notes.ts";
 import { KnowledgeError, KnowledgeStore, type KnowledgeWriteInput } from "./knowledge.ts";
 import { CredentialVault, hostAllowed, type VaultFieldInput } from "./vault.ts";
 import { SecretDetectedError } from "./secrets.ts";
+import { SkillLibrary, SkillLibraryError } from "./skills.ts";
 
 /** 保管库字段入参校验：只接受 { key, label?, value, secret? } */
 function parseVaultFields(raw: unknown): VaultFieldInput[] {
@@ -157,6 +165,8 @@ interface ManagerOptions {
   tasks: TaskStore;
   factProposals: FactProposalStore;
   vault: CredentialVault;
+  /** 全局技能库；省略时使用 ~/.hl/skills */
+  skills?: SkillLibrary;
   epoch: string;
   logger?: (event: Record<string, unknown>) => void;
 }
@@ -199,6 +209,7 @@ export class BotManager {
   private readonly registry: BotRegistry;
   private readonly memory: MemoryStore;
   private readonly knowledge: KnowledgeStore;
+  private readonly skills: SkillLibrary;
   private readonly inbox: InboxStore;
   private readonly sessionState: SessionStateStore;
   private readonly facts: FactStore;
@@ -273,6 +284,7 @@ export class BotManager {
     this.registry = options.registry;
     this.memory = options.memory;
     this.knowledge = options.knowledge ?? new KnowledgeStore(this.registry.root);
+    this.skills = options.skills ?? new SkillLibrary();
     this.inbox = options.inbox;
     this.sessionState = options.sessionState;
     this.facts = options.facts;
@@ -323,6 +335,7 @@ export class BotManager {
       uiFontSize: saved.uiFontSize,
     };
     this.metaHarness = this.buildMetaHarness();
+    await this.skills.init();
     await this.mcp.init();
     const bots = await this.registry.list();
     for (const bot of bots) {
@@ -422,6 +435,7 @@ export class BotManager {
         state.profile.enabledTools,
         this.reasoningEffortFor(state.profile),
         state.profile.contextChars,
+        this.enabledSkillsFor(state.profile),
       );
       state.runtime.restoreMessages(messages);
       state.runtime.setContextSummary(summary);
@@ -446,6 +460,7 @@ export class BotManager {
     enabledTools?: string[],
     reasoningEffort?: ReasoningEffort,
     contextChars: number = this.maxContextChars,
+    enabledSkills?: string[],
   ): AgentRuntime {
     const entry = this.modelEntry(model);
     const harness = createHarness({
@@ -477,6 +492,10 @@ export class BotManager {
         ),
       ],
       enabledTools,
+      skillMenu: this.skills.registry.menuText(enabledSkills ?? null),
+      skillTools: createSkillTools(this.skills.registry, {
+        enabledIds: enabledSkills ?? null,
+      }),
       historySearch: true,
     });
     harness.runtime.setModel(entry.model);
@@ -2396,6 +2415,7 @@ export class BotManager {
       profile.enabledTools,
       this.reasoningEffortFor(profile),
       profile.contextChars,
+      this.enabledSkillsFor(profile),
     );
     runtime.restoreMessages(record.messages);
     runtime.setContextSummary(record.summary);
@@ -2460,6 +2480,7 @@ export class BotManager {
     name?: unknown;
     alias?: unknown;
     purpose?: unknown;
+    avatar?: unknown;
   }): Promise<BotSummary> {
     const name = typeof input.name === "string" ? input.name.trim() : "";
     if (!name || name.length > 40) {
@@ -2487,7 +2508,12 @@ export class BotManager {
           ? input.purpose.trim()
           : undefined,
     });
-    await this.ensureState(bot.id);
+    const state = await this.ensureState(bot.id);
+    const avatar = normalizeAvatar(input.avatar);
+    if (avatar) {
+      state.profile = { ...state.profile, avatar };
+      await state.botSettings.save(state.profile);
+    }
     this.broadcastHost({ type: "bot.changed", id: bot.id, action: "created" });
     return this.botSummaries().find((entry) => entry.id === bot.id)!;
   }
@@ -2523,6 +2549,7 @@ export class BotManager {
       summaries.push({
         id: state.record.botId,
         name: state.profile.name,
+        ...(state.profile.avatar ? { avatar: state.profile.avatar } : {}),
         alias: state.kind === "sub" ? undefined : "main",
         kind: state.kind,
         roleId: state.kind === "sub" ? "specialist" : "principal",
@@ -2558,6 +2585,7 @@ export class BotManager {
     return {
       id: botId,
       name: state.profile.name,
+      ...(state.profile.avatar ? { avatar: state.profile.avatar } : {}),
       alias: "main",
       kind: "main",
       roleId: "principal",
@@ -2700,7 +2728,208 @@ export class BotManager {
       soul: this.soulCache.get(botId) ?? "",
       availableTools: this.availableToolsFor(botId),
       enabledTools: state.profile.enabledTools ?? this.availableToolsFor(botId).map((t) => t.name),
+      availableSkills: this.availableSkillsFor(),
+      enabledSkills: this.enabledSkillsFor(state.profile),
     };
+  }
+
+  /** 未显式设置时，默认只启用已安装（managed）技能；本地目录技能需手动开启 */
+  private enabledSkillsFor(profile: BotSettings): string[] {
+    if (profile.enabledSkills !== undefined) return profile.enabledSkills;
+    return this.skills.registry
+      .list()
+      .filter((skill) => skill.origin === "managed")
+      .map((skill) => skill.name);
+  }
+
+  /** 技能库里的全部技能（每 Bot 开关用；不含版本细节） */
+  private availableSkillsFor(): SkillSummaryView[] {
+    const counts = this.skillEnabledCounts();
+    return this.skills.registry.list().map((meta) => ({
+      name: meta.name,
+      description: meta.description,
+      triggers: meta.triggers,
+      userInvocable: meta.userInvocable,
+      whenToUse: meta.whenToUse,
+      origin: meta.origin,
+      userEdited: false,
+      editable: meta.origin === "managed",
+      removable: meta.origin === "managed",
+      enabledBots: counts.get(meta.name) ?? 0,
+    }));
+  }
+
+  /** 每个技能被多少个 Bot 启用；enabledSkills 为 undefined 表示该 Bot 全部启用 */
+  private skillEnabledCounts(): Map<string, number> {
+    const names = this.skills.registry.list().map((skill) => skill.name);
+    const available = new Set(names);
+    const managed = this.skills.registry
+      .list()
+      .filter((skill) => skill.origin === "managed")
+      .map((skill) => skill.name);
+    const counts = new Map<string, number>();
+    for (const state of this.states.values()) {
+      const enabled = state.profile.enabledSkills;
+      const list = enabled === undefined ? managed : enabled.filter((name) => available.has(name));
+      for (const name of list) counts.set(name, (counts.get(name) ?? 0) + 1);
+    }
+    return counts;
+  }
+
+  private withSkillCounts(view: SkillLibraryView): SkillLibraryView {
+    const counts = this.skillEnabledCounts();
+    return {
+      ...view,
+      skills: view.skills.map((skill) => ({
+        ...skill,
+        enabledBots: counts.get(skill.name) ?? 0,
+      })),
+    };
+  }
+
+  /** 技能库视图（全局 Skills 页） */
+  async skillsView(): Promise<SkillLibraryView> {
+    return this.withSkillCounts(await this.skills.view());
+  }
+
+  private mapSkillError(error: unknown): never {
+    if (error instanceof SkillLibraryError) {
+      const status =
+        error.code === "SKILL_NOT_FOUND"
+          ? 404
+          : error.code === "SKILL_CONFLICT" || error.code === "SKILL_LOCAL_CHANGES"
+            ? 409
+            : error.code === "SKILL_READONLY"
+              ? 403
+              : error.code === "SKILL_UPDATE_FAILED"
+                ? 502
+                : 422;
+      throw new HttpError(status, error.code, error.message);
+    }
+    throw error;
+  }
+
+  async skillDetail(name: string): Promise<SkillView> {
+    try {
+      return await this.skills.detail(name);
+    } catch (error) {
+      return this.mapSkillError(error);
+    }
+  }
+
+  async skillInstall(input: {
+    url?: unknown;
+    ref?: unknown;
+    subdir?: unknown;
+    confirm?: unknown;
+  }): Promise<SkillInstallPreviewView | SkillInstallResultView> {
+    if (typeof input.url !== "string" || !input.url.trim()) {
+      throw new HttpError(422, "INVALID_INPUT", "url is required");
+    }
+    try {
+      const result = await this.skills.install({
+        url: input.url,
+        ref: typeof input.ref === "string" ? input.ref : undefined,
+        subdir: typeof input.subdir === "string" ? input.subdir : undefined,
+        confirm: input.confirm === true,
+      });
+      if ("installed" in result) {
+        this.rebuildAllRuntimes();
+        this.broadcastHost({ type: "skill.changed", action: "installed" });
+      }
+      return result;
+    } catch (error) {
+      return this.mapSkillError(error);
+    }
+  }
+
+  async skillAddLocalDir(value: unknown): Promise<SkillLibraryView> {
+    if (typeof value !== "string" || !value.trim()) {
+      throw new HttpError(422, "INVALID_INPUT", "path is required");
+    }
+    try {
+      const view = await this.skills.addLocalDir(value);
+      this.rebuildAllRuntimes();
+      this.broadcastHost({ type: "skill.changed", action: "refreshed" });
+      return this.withSkillCounts(view);
+    } catch (error) {
+      return this.mapSkillError(error);
+    }
+  }
+
+  async skillRemoveLocalDir(value: unknown): Promise<SkillLibraryView> {
+    if (typeof value !== "string" || !value.trim()) {
+      throw new HttpError(422, "INVALID_INPUT", "path is required");
+    }
+    try {
+      const view = await this.skills.removeLocalDir(value);
+      this.rebuildAllRuntimes();
+      this.broadcastHost({ type: "skill.changed", action: "refreshed" });
+      return this.withSkillCounts(view);
+    } catch (error) {
+      return this.mapSkillError(error);
+    }
+  }
+
+  async skillRefresh(): Promise<SkillLibraryView> {
+    const view = await this.skills.refresh();
+    this.rebuildAllRuntimes();
+    this.broadcastHost({ type: "skill.changed", action: "refreshed" });
+    return this.withSkillCounts(view);
+  }
+
+  async skillCheckUpdates(): Promise<SkillUpdateView[]> {
+    try {
+      return await this.skills.checkUpdates();
+    } catch (error) {
+      return this.mapSkillError(error);
+    }
+  }
+
+  async skillUpdate(name: string, force: unknown): Promise<SkillSummaryView> {
+    try {
+      const skill = await this.skills.update(name, force === true);
+      this.rebuildAllRuntimes();
+      this.broadcastHost({ type: "skill.changed", id: name, action: "updated" });
+      return { ...skill, enabledBots: this.skillEnabledCounts().get(name) ?? 0 };
+    } catch (error) {
+      return this.mapSkillError(error);
+    }
+  }
+
+  async skillRollback(name: string): Promise<SkillSummaryView> {
+    try {
+      const skill = await this.skills.rollback(name);
+      this.rebuildAllRuntimes();
+      this.broadcastHost({ type: "skill.changed", id: name, action: "updated" });
+      return { ...skill, enabledBots: this.skillEnabledCounts().get(name) ?? 0 };
+    } catch (error) {
+      return this.mapSkillError(error);
+    }
+  }
+
+  async skillUninstall(name: string): Promise<void> {
+    try {
+      await this.skills.uninstall(name);
+      this.rebuildAllRuntimes();
+      this.broadcastHost({ type: "skill.changed", id: name, action: "removed" });
+    } catch (error) {
+      return this.mapSkillError(error);
+    }
+  }
+
+  async skillWriteContent(name: string, content: unknown): Promise<SkillView> {
+    if (typeof content !== "string") {
+      throw new HttpError(422, "INVALID_INPUT", "content must be a string");
+    }
+    try {
+      const view = await this.skills.writeContent(name, content);
+      this.rebuildAllRuntimes();
+      this.broadcastHost({ type: "skill.changed", id: name, action: "updated" });
+      return view;
+    } catch (error) {
+      return this.mapSkillError(error);
+    }
   }
 
   /** 全局设置：模型条目（多供应商）+ 默认模型 + 通用默认值 */
@@ -2846,6 +3075,7 @@ export class BotManager {
       maxSteps?: unknown;
       maxToolCalls?: unknown;
       enabledTools?: unknown;
+      enabledSkills?: unknown;
       contextChars?: unknown;
       reasoningEffort?: unknown;
     },
@@ -2973,6 +3203,23 @@ export class BotManager {
       profile.enabledTools = next;
     }
 
+    let skillsChanged = false;
+    if (input.enabledSkills !== undefined) {
+      if (
+        !Array.isArray(input.enabledSkills) ||
+        input.enabledSkills.some((name) => typeof name !== "string")
+      ) {
+        throw new HttpError(422, "INVALID_INPUT", "enabledSkills must be a string array");
+      }
+      const available = new Set(this.skills.registry.list().map((skill) => skill.name));
+      const next = [
+        ...new Set(input.enabledSkills.filter((name): name is string => available.has(name))),
+      ];
+      const current = this.enabledSkillsFor(profile);
+      skillsChanged = next.length !== current.length || next.some((name) => !current.includes(name));
+      profile.enabledSkills = next;
+    }
+
     let workspaceChanged = false;
     if (input.workspace !== undefined) {
       let nextWorkspace: string;
@@ -2997,7 +3244,7 @@ export class BotManager {
     state.profile = profile;
     // 预算变化只改 runtime 上限，不重建 runtime，避免打断正在进行的 Turn
     if (contextChanged) state.runtime.setContextChars(profile.contextChars);
-    if (workspaceChanged || soulChanged || limitsChanged || toolsChanged || modelChanged) {
+    if (workspaceChanged || soulChanged || limitsChanged || toolsChanged || skillsChanged || modelChanged) {
       const messages = state.record.messages;
       const summary = state.record.summary;
       state.runtime = this.createRuntime(
@@ -3010,6 +3257,7 @@ export class BotManager {
         profile.enabledTools,
         this.reasoningEffortFor(profile),
         profile.contextChars,
+        this.enabledSkillsFor(profile),
       );
       state.runtime.restoreMessages(messages);
       state.runtime.setContextSummary(summary);

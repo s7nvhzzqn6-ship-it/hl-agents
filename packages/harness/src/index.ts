@@ -13,7 +13,23 @@ export {
   createWriteTool,
   extractReadableText,
 } from "./tools/index.ts";
-export { fail, InputError, PathFailure } from "./tools/index.ts";
+export { fail, InputError, PathFailure, assertAllowedUrl } from "./tools/index.ts";
+export {
+  createSkillTools,
+  parseSkillMarkdown,
+  SkillError,
+  SkillRegistry,
+} from "./skills/index.ts";
+export type {
+  ParsedSkill,
+  ParsedSkillMeta,
+  SkillBody,
+  SkillMeta,
+  SkillOrigin,
+  SkillRegistryOptions,
+  SkillRoot,
+  SkillToolsOptions,
+} from "./skills/index.ts";
 export type {
   VaultBinding,
   VaultRequestContext,
