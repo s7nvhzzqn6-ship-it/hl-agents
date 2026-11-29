@@ -877,11 +877,14 @@ test("web: create a second bot and keep conversations isolated", async () => {
     const initial = (await (await fetch(server.url + "/api/bots", { headers })).json()) as Array<{
       id: string;
       name: string;
+      avatar?: unknown;
     }>;
     assert.deepEqual(
       initial.map((bot) => bot.id),
       ["main"],
     );
+    // 旧 Bot 没有头像配置时保持 undefined，前端按 id 哈希生成
+    assert.equal(initial[0]?.avatar, undefined);
 
     const invalid = await fetch(server.url + "/api/bots", {
       method: "POST",
@@ -893,29 +896,48 @@ test("web: create a second bot and keep conversations isolated", async () => {
     const created = await fetch(server.url + "/api/bots", {
       method: "POST",
       headers,
-      body: JSON.stringify({ name: "Researcher", purpose: "Deep research" }),
+      body: JSON.stringify({
+        name: "Researcher",
+        purpose: "Deep research",
+        avatar: { shape: "hex", color: "#1084FE" },
+      }),
     });
     assert.equal(created.status, 201);
-    const createdBody = (await created.json()) as { id: string; name: string };
+    const createdBody = (await created.json()) as {
+      id: string;
+      name: string;
+      avatar?: { shape: string; color: string };
+    };
     assert.equal(createdBody.id, "researcher");
     assert.equal(createdBody.name, "Researcher");
+    assert.deepEqual(createdBody.avatar, { shape: "hex", color: "#1084FE" });
 
     const listed = (await (await fetch(server.url + "/api/bots", { headers })).json()) as Array<{
       id: string;
+      avatar?: { shape: string; color: string };
     }>;
     assert.deepEqual(
       listed.map((bot) => bot.id),
       ["main", "researcher"],
     );
+    assert.deepEqual(
+      listed.find((bot) => bot.id === "researcher")?.avatar,
+      { shape: "hex", color: "#1084FE" },
+    );
 
     const duplicated = await fetch(server.url + "/api/bots", {
       method: "POST",
       headers,
-      body: JSON.stringify({ name: "Researcher" }),
+      body: JSON.stringify({ name: "Researcher", avatar: { shape: "nope", color: "red" } }),
     });
     assert.equal(duplicated.status, 201);
-    const duplicatedBody = (await duplicated.json()) as { id: string };
+    const duplicatedBody = (await duplicated.json()) as {
+      id: string;
+      avatar?: { shape: string; color: string };
+    };
     assert.equal(duplicatedBody.id, "researcher-2");
+    // 非法头像样式被忽略，回退到前端哈希身份
+    assert.equal(duplicatedBody.avatar, undefined);
 
     // 与 researcher 对话；main 的对话保持为空
     const turn = await fetch(server.url + "/api/bots/researcher/turns", {
@@ -949,10 +971,16 @@ test("web: create a second bot and keep conversations isolated", async () => {
     server = await start(workspace, dataDir, new FakeProvider([]));
     const restored = (await (await fetch(server.url + "/api/bots", { headers })).json()) as Array<{
       id: string;
+      avatar?: { shape: string; color: string };
     }>;
     assert.deepEqual(
       restored.map((bot) => bot.id).sort(),
       ["main", "researcher", "researcher-2"],
+    );
+    // 头像写在 Bot 设置里，重启后仍然生效
+    assert.deepEqual(
+      restored.find((bot) => bot.id === "researcher")?.avatar,
+      { shape: "hex", color: "#1084FE" },
     );
   } finally {
     await server?.close().catch(() => undefined);
