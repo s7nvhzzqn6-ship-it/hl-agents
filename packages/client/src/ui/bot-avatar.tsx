@@ -6,6 +6,7 @@
  */
 
 import { useEffect, useRef } from "react";
+import { BOT_AVATAR_COLORS, type BotAvatarStyle } from "@hl/protocol";
 import { TB_EXPRESSIONS, TB_SHAPES } from "./grokbot/data.js";
 import { createBot, runBot, setBotInk, setBotState } from "./grokbot/engine.js";
 
@@ -78,6 +79,7 @@ interface AvatarRunner {
 export function BotAvatar({
   name,
   seed,
+  avatar,
   phase,
   size = 32,
   working = false,
@@ -88,6 +90,8 @@ export function BotAvatar({
   name: string;
   /** 稳定身份（Bot id）；不传时退回 name。 */
   seed?: string;
+  /** 创建 Bot 时选择的头像；缺省沿用 id 哈希身份 */
+  avatar?: BotAvatarStyle;
   phase?: GrokPhase;
   size?: number;
   working?: boolean;
@@ -103,8 +107,13 @@ export function BotAvatar({
   const phaseRef = useRef(resolvedPhase);
   phaseRef.current = resolvedPhase;
 
-  const identity = identityOf(seed || name);
-  const shape = TB_SHAPES[identity.shape] ?? TB_SHAPES.blob;
+  const fallback = identityOf(seed || name);
+  const shapeKey = avatar?.shape && TB_SHAPES[avatar.shape] ? avatar.shape : fallback.shape;
+  const ink =
+    avatar?.color && (BOT_AVATAR_COLORS as readonly string[]).includes(avatar.color)
+      ? avatar.color
+      : fallback.ink;
+  const shape = TB_SHAPES[shapeKey] ?? TB_SHAPES.blob;
   const motion = PHASE_MOTION[resolvedPhase];
   const dimmed = muted ?? (animated && resolvedPhase === "idle");
 
@@ -114,7 +123,7 @@ export function BotAvatar({
     const instance = createBot({
       shape,
       expressions: TB_EXPRESSIONS,
-      bodyFill: identity.ink,
+      bodyFill: ink,
       eyeFill: EYE_FILL,
       size,
     });
@@ -157,7 +166,7 @@ export function BotAvatar({
       runnerRef.current = null;
       instanceRef.current = null;
     };
-  }, [animated, identity.ink, identity.shape, shape, size]);
+  }, [animated, ink, shape, size]);
 
   useEffect(() => {
     const instance = instanceRef.current;
@@ -168,8 +177,8 @@ export function BotAvatar({
 
   useEffect(() => {
     const instance = instanceRef.current;
-    if (instance) setBotInk(instance, identity.ink, EYE_FILL);
-  }, [identity.ink]);
+    if (instance) setBotInk(instance, ink, EYE_FILL);
+  }, [ink]);
 
   return (
     <span
