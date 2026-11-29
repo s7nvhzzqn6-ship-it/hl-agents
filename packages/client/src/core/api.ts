@@ -14,6 +14,9 @@ import type {
   KnowledgeView,
   MemoryEpisodesView,
   MemoryFactsView,
+  McpCatalogEntry,
+  McpImportResultView,
+  McpImportSourceView,
   McpServerView,
   McpTestResultView,
   RemoteInfo,
@@ -197,6 +200,8 @@ export const api = {
       maxToolCalls?: number;
       enabledTools?: string[];
       enabledSkills?: string[];
+      enabledMcpServers?: string[];
+      enabledMcpTools?: string[];
       contextChars?: number;
       reasoningEffort?: ReasoningEffortSetting;
     },
@@ -506,6 +511,21 @@ export const api = {
       "/api/mcp/" + encodeURIComponent(name) + "/restart",
       { method: "POST" },
     ),
+  mcpAddDemo: (): Promise<{ servers: McpServerView[] }> =>
+    request<{ servers: McpServerView[] }>("/api/mcp/demo", { method: "POST" }),
+  mcpCatalog: (): Promise<{ presets: McpCatalogEntry[] }> =>
+    request<{ presets: McpCatalogEntry[] }>("/api/mcp/catalog"),
+  mcpImportPreview: (): Promise<{ sources: McpImportSourceView[] }> =>
+    request<{ sources: McpImportSourceView[] }>("/api/mcp/import"),
+  mcpImport: (input: {
+    path: string;
+    names?: string[];
+    confirm: boolean;
+  }): Promise<McpImportResultView> =>
+    request<McpImportResultView>("/api/mcp/import", {
+      method: "POST",
+      body: JSON.stringify(input),
+    }),
   mcpReloadAll: (): Promise<{ servers: McpServerView[] }> =>
     request<{ servers: McpServerView[] }>("/api/mcp/reload", { method: "POST" }),
 };

@@ -237,7 +237,7 @@ apps/
 - **输入框与模型面板**：输入框采用「输入区 + 底部工具条」结构，左下角是附件按钮，右下角是当前模型与发送/停止按钮。鼠标悬停（触屏点按）模型名会展开面板：显示供应商、模型 ID、上下文阈值与繁忙状态，并提供思考强度滑杆（Low / High / Max，分别对应 low / medium / high，松手即保存）；面板底部可直接切换模型。
 - **界面字号**：全局设置里可选标准 / 较大 / 特大，选中即保存并同步到其他设备。
 - **保管库**：全局设置侧栏「保管库」进入独立页面，按登录 / 联系人 / 笔记 / 密钥分类管理条目；非敏感字段明文可搜，敏感字段默认打码，点眼睛才经 `POST /api/vault/:id/reveal` 解密并记审计，可复制引用、编辑与删除。Bot 在对话里识别到账号密码时生成「待确认」卡片，由用户确认后才落库；`http_request` 可直接用字段引用注入 header、表单 / JSON 字段或查询参数，密码不会进入上下文。
-- **记忆独立页面**：聊天页头部「记忆」入口打开 Bot 的独立记忆页，分「长期事实 / 情景时间线 / MEMORY.md / 提交历史」四段；可查看生效/已遗忘事实、编辑与遗忘、直接编辑保存 MEMORY.md 的手写部分（自动事实投影块由系统维护）、回看提交 diff；事实与情景都支持搜索。事实修改后立即刷新注入与投影。Bot 配置弹窗保留「基本 / 工具 / Skills / MCP / 人格」五个标签；Skills 页与 MCP Tab 分别按 Bot 开关技能与 MCP 工具。
+- **记忆独立页面**：聊天页头部「记忆」入口打开 Bot 的独立记忆页，分「长期事实 / 情景时间线 / MEMORY.md / 提交历史」四段；可查看生效/已遗忘事实、编辑与遗忘、直接编辑保存 MEMORY.md 的手写部分（自动事实投影块由系统维护）、回看提交 diff；事实与情景都支持搜索。事实修改后立即刷新注入与投影。Bot 配置弹窗保留「基本 / 工具 / Skills / MCP / 人格」五个标签；Skills 页按 Bot 开关技能，MCP Tab 按 server 选择（`enabledMcpServers`）并可展开逐工具开关（`enabledMcpTools`）。全局设置侧栏「MCP」进入 server 管理页：新增/编辑/删除、启停、测试连接、重启，改动即时生效、无需重启 host；添加卡还能按「预设」填参数添加，或「导入」Claude Desktop / Cursor / CodeBuddy / Codex 已有配置。配置来源支持 `config.yaml`、`~/.hl/web/mcp.d/*.json` 与页面 `mcp.json` 三层，来源筛选与卡片标签对应；预设可写在 `~/.hl/web/mcp-catalog.json`。
 - **工作台目录**：每个 Bot 有自己的 `workspace`（存 `bots/<id>/settings.json`），右键 Bot 卡片修改（绝对路径、必须已存在、运行中禁止切换）；多个 Bot 可指向同一目录，切换后按 workspace 重建 runtime。
 - **配置分层**：左下角入口是全局配置（模型池 `models` + 默认模型 + provider/API 信息）；每个 Bot 右键卡片有专属配置（名字、工作目录、从池中选用模型），未单独选模型的 Bot 跟随全局默认。
 - **Turn ID**：服务端为每个 Turn 分配 `turnId`；可选让 core 接受 `{ turnId, runId }`，避免日志里仍是 `cli-...`。不阻塞 W1。
@@ -274,6 +274,9 @@ apps/
 | GET | `/api/mcp` | MCP server 列表、连接状态、工具、来源与启用 Bot 数（env/headers 只回 key） |
 | POST / PATCH / DELETE | `/api/mcp`、`/api/mcp/:name` | 新增 / 编辑 / 启停 / 删除页面配置；stdio 需 `confirm`，config-only 不可编辑删除 |
 | POST | `/api/mcp/test`、`/api/mcp/:name/restart`、`/api/mcp/reload` | 测试连接 / 单重启 / 全部重启；运行中 Turn 返回 409 |
+| POST | `/api/mcp/demo` | 一键添加并启用内置示例 server `demo`（stdio，`examples/mcp-demo-server.mjs`） |
+| GET | `/api/mcp/catalog` | 预设列表（内置 + `~/.hl/web/mcp-catalog.json`） |
+| GET / POST | `/api/mcp/import` | 预览 / 导入其它客户端 `mcpServers`（仅固定路径；env/headers 只回 key；stdio 需 `confirm`） |
 | GET | `/api/bots/:id/conversation` | `{ conversation, activeTurn, lastSeq, epoch }`：唯一持续对话线程的完整快照 |
 | POST | `/api/bots/:id/turns` | `{ input, clientTurnId, attachments? }`，202 + `{ turnId }`；附件为上传接口返回的 `AttachmentView[]`（路径必须位于该 Bot workspace 的 `.hl/uploads/` 下），Host 会把路径清单拼进模型输入；Bot 忙返回 409 `TURN_BUSY`；全局并发满 429；重复 id 且 Turn running/done 返回原 turnId；interrupted/aborted 返回 409 `TURN_INTERRUPTED` + `retryable: true`；error 返回 409 `TURN_FAILED`，`retryable` 取原始 error 事件的值 |
 | POST | `/api/bots/:id/uploads?name=<文件名>` | 原始二进制上传（Content-Type 即文件类型），单文件 ≤50 MB；落到 workspace 的 `.hl/uploads/<日期>/`，返回 `{ id, name, mime, size, path }` |

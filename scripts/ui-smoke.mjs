@@ -342,15 +342,42 @@ try {
   await page.locator('button[aria-label="关闭 Skills"]').click();
   const skillsBack = await page.locator("textarea").isVisible();
 
-  // —— Bot 配置 → MCP：按 server 分组展示工具与开关 ——
+  // —— 全局设置 → MCP：管理页（添加卡、配置来源、server 卡片） ——
+  await page.getByText("全局设置", { exact: true }).click();
+  await page.getByRole("button", { name: "MCP", exact: true }).click();
+  await page.locator('[data-testid="mcp-page"]').waitFor({ timeout: 10_000 });
+  await page.getByText("echo", { exact: true }).first().waitFor({ timeout: 10_000 });
+  const mcpPage = {
+    page: true,
+    add: await page.getByText("添加 MCP server", { exact: true }).first().isVisible(),
+    source: await page.getByText("配置来源", { exact: true }).isVisible(),
+    server: await page.getByText("echo", { exact: true }).first().isVisible(),
+  };
+  await page.screenshot({ path: "/tmp/hl-web-mcp-page.png" });
+  await page.getByRole("button", { name: "预设", exact: true }).click();
+  const mcpPresetDrawer = await page.locator('[aria-label="关闭预设"]').isVisible();
+  await page.locator('[aria-label="关闭预设"]').click();
+  await page.getByRole("button", { name: "导入", exact: true }).click();
+  const mcpImportDrawer = await page.locator('[aria-label="关闭导入"]').isVisible();
+  await page.locator('[aria-label="关闭导入"]').click();
+  await page.getByRole("button", { name: "添加示例", exact: true }).click();
+  await page.getByText("已添加并启用示例 server demo", { exact: false }).waitFor({ timeout: 20_000 });
+  const mcpDemo = await page.getByText("demo", { exact: true }).first().isVisible();
+  await page.locator('button[aria-label="关闭 MCP"]').click();
+  const mcpPageBack = await page.locator("textarea").isVisible();
+
+  // —— Bot 配置 → MCP：按 server 选择与工具开关 ——
   await page.locator('button[aria-label^="配置 "]').first().click({ force: true });
   const mcpDialog = page.getByRole("dialog", { name: "Bot 配置" });
   await mcpDialog.waitFor({ timeout: 10_000 });
   await mcpDialog.getByRole("button", { name: "MCP", exact: true }).click();
-  await mcpDialog.getByText("MCP 工具", { exact: true }).waitFor({ timeout: 10_000 });
+  await mcpDialog.getByText("MCP server", { exact: true }).waitFor({ timeout: 10_000 });
   const mcp = {
-    tab: await mcpDialog.getByText("MCP 工具", { exact: true }).isVisible(),
+    tab: await mcpDialog.getByText("MCP server", { exact: true }).isVisible(),
     server: await mcpDialog.getByText("echo", { exact: true }).first().isVisible(),
+    serverToggle: await mcpDialog
+      .locator('button[role="switch"][aria-label="MCP server echo"]')
+      .isVisible(),
     toggle: await mcpDialog
       .locator('button[role="switch"][aria-label="mcp.echo.echo"]')
       .isVisible(),
@@ -521,7 +548,7 @@ try {
   console.log("ui-knowledge", JSON.stringify(knowledge));
   console.log("ui-vault", JSON.stringify(vault));
   console.log("ui-skills", JSON.stringify({ ...skills, back: skillsBack }));
-  console.log("ui-mcp", JSON.stringify({ ...mcp, back: mcpBack }));
+  console.log("ui-mcp", JSON.stringify({ ...mcp, page: mcpPage, preset: mcpPresetDrawer, import: mcpImportDrawer, demo: mcpDemo, pageBack: mcpPageBack, back: mcpBack }));
   console.log("ui-sidebar", JSON.stringify(sidebar));
   console.log("ui-panel", JSON.stringify(panel));
   console.log("ui-upload", JSON.stringify(upload));
@@ -560,7 +587,20 @@ try {
   const knowledgeOk = knowledge.panel && knowledge.guide && knowledge.exportLinks >= 3 && knowledge.editor === 1 && knowledge.index && knowledge.maintenance && knowledge.folder && knowledge.settingsTabs;
   const vaultOk = vault.page && vault.form && vault.created && vault.masked && vault.back;
   const skillsOk = skills.page && skills.install && skills.localDirs && skillsBack;
-  const mcpOk = mcp.tab && mcp.server && mcp.toggle && mcpBack;
+  const mcpOk =
+    mcp.tab &&
+    mcp.server &&
+    mcp.serverToggle &&
+    mcp.toggle &&
+    mcpBack &&
+    mcpPage.page &&
+    mcpPage.add &&
+    mcpPage.source &&
+    mcpPage.server &&
+    mcpDemo &&
+    mcpPresetDrawer &&
+    mcpImportDrawer &&
+    mcpPageBack;
   const sidebarOk = sidebar.group && sidebar.filtered && sidebar.groupCollapsed && sidebar.otherCollapsed;
   if (errors.length > 0 || safety.xss !== 0 || safety.imgs !== 0 || safety.badLinks !== 0 || mobile.overflowX || !panelOk || !uploadOk || !memoryOk || !historyOk || !grokOk || !effortOk || !avatarOk || !createOk || !contextOk || !modelsOk || !knowledgeOk || !vaultOk || !skillsOk || !mcpOk || !sidebarOk) {
     process.exitCode = 1;

@@ -320,6 +320,20 @@ export interface BotSettingsView {
   availableSkills: SkillSummaryView[];
   /** 已启用技能名；空数组表示全部关闭 */
   enabledSkills: string[];
+  /** 全局已启用的 MCP server，用于每 Bot 选择 */
+  availableMcpServers: BotMcpServerView[];
+  /** 该 Bot 启用的 MCP server 名；空数组表示全部关闭 */
+  enabledMcpServers: string[];
+  /** 已启用的 MCP 工具名（含 server 前缀）；空数组表示全部关闭 */
+  enabledMcpTools: string[];
+}
+
+/** 每 Bot 可选择的 MCP server（只含全局启用的） */
+export interface BotMcpServerView {
+  name: string;
+  transport: "stdio" | "http";
+  state: "connected" | "connecting" | "error";
+  toolCount: number;
 }
 
 export interface WebMeta {
@@ -813,7 +827,7 @@ export interface SkillInstallResultView {
 }
 
 /** MCP server 配置来源：config.yaml 只读基线 / 页面管理 */
-export type McpServerSource = "config" | "web";
+export type McpServerSource = "config" | "dir" | "web";
 export type McpTransportKind = "stdio" | "http";
 export type McpServerState = "connected" | "connecting" | "error" | "disabled";
 
@@ -859,4 +873,50 @@ export interface McpTestResultView {
   ok: boolean;
   tools: McpToolView[];
   error?: string;
+}
+
+/** 预设目录字段：模板字符串里的 {{key}} 由用户填写 */
+export interface McpCatalogField {
+  key: string;
+  label: string;
+  placeholder?: string;
+  required?: boolean;
+}
+
+/** 一条 MCP 预设；config 里的 {{key}} 会被字段值替换 */
+export interface McpCatalogEntry {
+  id: string;
+  /** 默认 server 名，需符合 name 规则 */
+  name: string;
+  title: string;
+  description: string;
+  transport: McpTransportKind;
+  config: Record<string, unknown>;
+  fields: McpCatalogField[];
+  docs?: string;
+}
+
+/** 从其它客户端配置里发现的一个 server */
+export interface McpImportServerView {
+  name: string;
+  transport: McpTransportKind;
+  command?: string;
+  url?: string;
+  envKeys: string[];
+  headerKeys: string[];
+  /** 当前已存在同名 server（导入后成为页面配置覆盖） */
+  exists: boolean;
+}
+
+export interface McpImportSourceView {
+  path: string;
+  label: string;
+  servers: McpImportServerView[];
+  error?: string;
+}
+
+export interface McpImportResultView {
+  servers: McpServerView[];
+  imported: string[];
+  skipped: Array<{ name: string; reason: string }>;
 }

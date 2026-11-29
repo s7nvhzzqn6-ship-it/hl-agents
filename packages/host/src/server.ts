@@ -37,6 +37,8 @@ export interface WebServerOptions {
   skillsDir?: string;
   // 技能本地扫描目录；测试可覆盖（空数组表示不扫默认目录）
   skillLocalDirs?: string[];
+  // 可导入的其它 MCP 客户端配置；测试可覆盖
+  mcpImportPaths?: Array<string | { path: string; label?: string }>;
   port?: number;
   host?: string;
   publicUrl?: string;
@@ -114,6 +116,7 @@ export async function startWebServer(options: WebServerOptions): Promise<Running
       knowledge,
       skills,
       mcpServers,
+      mcpImportPaths: options.mcpImportPaths,
       inbox,
       sessionState,
       facts,
@@ -355,6 +358,27 @@ async function routeApi(
         return;
       }
       throw new HttpError(405, "METHOD_NOT_ALLOWED", "method not allowed");
+    }
+    if (segments[2] === "catalog" && segments.length === 3) {
+      if (method !== "GET") throw new HttpError(405, "METHOD_NOT_ALLOWED", "method not allowed");
+      sendJson(res, 200, { presets: await ctx.manager.mcpCatalog() });
+      return;
+    }
+    if (segments[2] === "import" && segments.length === 3) {
+      if (method === "GET") {
+        sendJson(res, 200, { sources: await ctx.manager.mcpImportPreview() });
+        return;
+      }
+      if (method === "POST") {
+        const body = await readJson(req);
+        sendJson(res, 200, await ctx.manager.mcpImport(body));
+        return;
+      }
+      throw new HttpError(405, "METHOD_NOT_ALLOWED", "method not allowed");
+    }
+    if (segments[2] === "demo" && segments.length === 3 && method === "POST") {
+      sendJson(res, 201, { servers: await ctx.manager.mcpDemoCreate() });
+      return;
     }
     if (segments[2] === "test" && segments.length === 3) {
       if (method !== "POST") throw new HttpError(405, "METHOD_NOT_ALLOWED", "method not allowed");
@@ -690,6 +714,8 @@ async function routeApi(
             maxToolCalls: body.maxToolCalls,
             enabledTools: body.enabledTools,
             enabledSkills: body.enabledSkills,
+            enabledMcpServers: body.enabledMcpServers,
+            enabledMcpTools: body.enabledMcpTools,
             contextChars: body.contextChars,
             reasoningEffort: body.reasoningEffort,
           }),

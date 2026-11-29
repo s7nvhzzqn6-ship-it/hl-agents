@@ -1,8 +1,14 @@
-import { readFile, stat } from "node:fs/promises";
+import { readdir, readFile, stat } from "node:fs/promises";
 import path from "node:path";
+import { fileURLToPath } from "node:url";
 import type { McpServerConfig, McpServerStatus, McpToolInfo } from "@hl/harness";
 import type { McpServerSource, McpServerView, McpToolView } from "@hl/protocol";
 import { atomicWriteJson } from "./settings.ts";
+
+/** 仓库自带的示例 MCP server；页面「添加示例」一键创建 */
+export const MCP_DEMO_SERVER = fileURLToPath(
+  new URL("../../../examples/mcp-demo-server.mjs", import.meta.url),
+);
 
 const NAME = /^[a-z0-9][a-z0-9_-]{0,31}$/i;
 const ENV_KEY = /^[A-Za-z_][A-Za-z0-9_]*$/;
@@ -90,8 +96,11 @@ export function normalizeMcpServer(raw: unknown): McpServerConfig {
       "name must match ^[a-z0-9][a-z0-9_-]{0,31}$",
     );
   }
-  if (name === "test" || name === "reload") {
-    throw new McpServerError("INVALID_INPUT", 'name "test" and "reload" are reserved');
+  if (name === "test" || name === "reload" || name === "catalog" || name === "import") {
+    throw new McpServerError(
+      "INVALID_INPUT",
+      'name "test" / "reload" / "catalog" / "import" are reserved',
+    );
   }
   const transport = raw.transport === undefined ? "stdio" : raw.transport;
   if (transport !== "stdio" && transport !== "http") {
@@ -168,6 +177,59 @@ export function normalizeMcpServer(raw: unknown): McpServerConfig {
   };
 }
 
+export interface ParsedServerDocument {
+  servers: McpServerConfig[];
+  warnings: string[];
+}
+
+function collectEntries(raw: Record<string, unknown>): Array<{ name: string; body: Record<string, unknown> }> {
+  const out: Array<{ name: string; body: Record<string, unknown> }> = [];
+  const pushMapping = (mapping: unknown): void => {
+    if (!isRecord(mapping)) return;
+    for (const [name, entry] of Object.entries(mapping)) {
+      if (isRecord(entry)) out.push({ name, body: entry });
+    }
+  };
+  pushMapping(raw.mcpServers);
+  if (isRecord(raw.servers)) pushMapping(raw.servers);
+  if (Array.isArray(raw.servers)) {
+    for (const entry of raw.servers) {
+      if (!isRecord(entry)) continue;
+      out.push({ name: typeof entry.name === "string" ? entry.name : "", body: entry });
+    }
+  }
+  if (out.length === 0 && typeof raw.name === "string") out.push({ name: raw.name, body: raw });
+  return out;
+}
+
+/**
+ * 解析一份 MCP 配置文档，兼容：
+ * - `{ mcpServers: { name: {...} } }`（Claude Desktop / Cursor / CodeBuddy）
+ * - `{ servers: { name: {...} } }` 或 `{ servers: [ {...} ] }`
+ * - 单个 server 对象
+ */
+export function parseServerDocument(raw: unknown): ParsedServerDocument {
+  const servers: McpServerConfig[] = [];
+  const warnings: string[] = [];
+  if (!isRecord(raw)) return { servers, warnings };
+  for (const item of collectEntries(raw)) {
+    try {
+      const body: Record<string, unknown> = { ...item.body, name: item.name };
+      // 其它客户端常省略 transport：有 url 且没有 command 视为 http
+      if (body.transport === undefined && typeof body.url === "string" && !body.command) {
+        body.transport = "http";
+      }
+      const config = normalizeMcpServer(body);
+      if (!servers.some((entry) => entry.name === config.name)) servers.push(config);
+    } catch (error) {
+      warnings.push(
+        (item.name || "?") + ": " + (error instanceof Error ? error.message : String(error)),
+      );
+    }
+  }
+  return { servers, warnings };
+}
+
 function normalizeManifest(raw: unknown): McpManifest {
   const base: McpManifest = { schemaVersion: 1, servers: [], disabled: [] };
   if (!isRecord(raw)) return base;
@@ -194,10 +256,16 @@ function normalizeManifest(raw: unknown): McpManifest {
 }
 
 export class McpServerStore {
+  /** 数据目录（~/.hl/web） */
+  readonly root: string;
+  /** 目录化配置：~/.hl/web/mcp.d/*.json */
+  readonly dir: string;
   private readonly file: string;
   private manifest: McpManifest | null = null;
 
   constructor(dataDir: string) {
+    this.root = dataDir;
+    this.dir = path.join(dataDir, "mcp.d");
     this.file = path.join(dataDir, "mcp.json");
   }
 
@@ -215,6 +283,30 @@ export class McpServerStore {
   async save(): Promise<void> {
     const manifest = await this.load();
     await atomicWriteJson(this.file, manifest);
+  }
+
+  /** 读取 mcp.d/*.json；每次现读，丢文件即可生效，无需重启 */
+  async listDirServers(): Promise<McpServerConfig[]> {
+    let files: string[];
+    try {
+      files = await readdir(this.dir);
+    } catch {
+      return [];
+    }
+    const out: McpServerConfig[] = [];
+    for (const name of files.sort()) {
+      if (!name.endsWith(".json")) continue;
+      let raw: unknown;
+      try {
+        raw = JSON.parse(await readFile(path.join(this.dir, name), "utf8"));
+      } catch {
+        continue;
+      }
+      for (const config of parseServerDocument(raw).servers) {
+        if (!out.some((entry) => entry.name === config.name)) out.push(config);
+      }
+    }
+    return out;
   }
 
   /** 新增或编辑 Web 配置；新增默认停用，stdio 变更必须 confirm */
@@ -264,27 +356,25 @@ export class McpServerStore {
     await this.save();
   }
 
-  /** config.yaml 为只读基线；Web 配置同名覆盖 */
+  /** 优先级：config.yaml < mcp.d 目录 < 页面配置；同名后者覆盖前者 */
   async merge(fileServers: McpServerConfig[]): Promise<MergedMcpServer[]> {
     const manifest = await this.load();
+    const dirServers = await this.listDirServers();
     const merged = new Map<string, MergedMcpServer>();
-    for (const config of fileServers) {
+    const put = (
+      config: McpServerConfig,
+      source: McpServerSource,
+    ): void => {
       merged.set(config.name, {
         config,
-        source: "config",
-        overridden: false,
+        source,
+        overridden: merged.has(config.name),
         enabled: !manifest.disabled.includes(config.name),
       });
-    }
-    for (const config of manifest.servers) {
-      const existing = merged.get(config.name);
-      merged.set(config.name, {
-        config,
-        source: "web",
-        overridden: Boolean(existing),
-        enabled: !manifest.disabled.includes(config.name),
-      });
-    }
+    };
+    for (const config of fileServers) put(config, "config");
+    for (const config of dirServers) put(config, "dir");
+    for (const config of manifest.servers) put(config, "web");
     return [...merged.values()].sort((a, b) => a.config.name.localeCompare(b.config.name));
   }
 

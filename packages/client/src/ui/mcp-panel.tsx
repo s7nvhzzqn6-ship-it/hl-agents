@@ -1,5 +1,11 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
-import type { McpServerView, McpTestResultView, McpToolView } from "@hl/protocol";
+import type {
+  McpCatalogEntry,
+  McpImportSourceView,
+  McpServerView,
+  McpTestResultView,
+  McpToolView,
+} from "@hl/protocol";
 import { api } from "../core/index.ts";
 import {
   CheckIcon,
@@ -22,6 +28,7 @@ const STATE_META: Record<string, { label: string; dot: string; chip: string }> =
 
 const SOURCE_META: Record<string, { label: string; chip: string }> = {
   config: { label: "配置文件", chip: "bg-sky-500/10 text-sky-700" },
+  dir: { label: "目录", chip: "bg-teal-500/10 text-teal-700" },
   web: { label: "页面", chip: "bg-violet-500/10 text-violet-700" },
 };
 
@@ -231,7 +238,7 @@ export function McpPage({
   const [busy, setBusy] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
   const [query, setQuery] = useState("");
-  const [sourceFilter, setSourceFilter] = useState<"all" | "config" | "web">("all");
+  const [sourceFilter, setSourceFilter] = useState<"all" | "config" | "dir" | "web">("all");
   const [selectedName, setSelectedName] = useState<string | null>(null);
   const [draft, setDraft] = useState<Draft | null>(null);
   const [editingName, setEditingName] = useState<string | null>(null);
@@ -246,6 +253,18 @@ export function McpPage({
   const [addUrl, setAddUrl] = useState("");
   const [addConfirm, setAddConfirm] = useState(false);
   const [addResult, setAddResult] = useState<McpTestResultView | null>(null);
+  const [catalogOpen, setCatalogOpen] = useState(false);
+  const [catalog, setCatalog] = useState<McpCatalogEntry[]>([]);
+  const [catalogLoading, setCatalogLoading] = useState(false);
+  const [preset, setPreset] = useState<McpCatalogEntry | null>(null);
+  const [presetValues, setPresetValues] = useState<Record<string, string>>({});
+  const [presetConfirm, setPresetConfirm] = useState(false);
+  const [presetError, setPresetError] = useState<string | null>(null);
+  const [importOpen, setImportOpen] = useState(false);
+  const [importSources, setImportSources] = useState<McpImportSourceView[]>([]);
+  const [importSelected, setImportSelected] = useState<Record<string, boolean>>({});
+  const [importConfirm, setImportConfirm] = useState(false);
+  const [importLoading, setImportLoading] = useState(false);
 
   const fail = useCallback(
     (error: unknown) => onError(error instanceof Error ? error.message : String(error)),
@@ -293,7 +312,14 @@ export function McpPage({
 
   const connected = servers.filter((server) => server.state === "connected").length;
   const configCount = servers.filter((server) => server.source === "config").length;
+  const dirCount = servers.filter((server) => server.source === "dir").length;
   const webCount = servers.filter((server) => server.source === "web").length;
+  const importCount = importSources.reduce(
+    (sum, source) =>
+      sum +
+      source.servers.filter((server) => importSelected[source.path + "::" + server.name]).length,
+    0,
+  );
 
   function closeDraft(): void {
     setDraft(null);
@@ -431,6 +457,144 @@ export function McpPage({
     }
   }
 
+  /** 一键添加仓库自带的示例 server（now / calc / roll_dice），添加后直接启用 */
+  async function addDemo(): Promise<void> {
+    setBusy("demo");
+    try {
+      const result = await api.mcpAddDemo();
+      setServers(result.servers);
+      setNotice("已添加并启用示例 server demo（now / calc / roll_dice）");
+    } catch (error) {
+      fail(error);
+    } finally {
+      setBusy(null);
+    }
+  }
+
+  /** 把 {{key}} 替换成用户输入；模板本身是数据，加新预置不用改代码 */
+  function applyTemplate(value: unknown, values: Record<string, string>): unknown {
+    if (typeof value === "string") {
+      return value.replace(/\{\{(\w+)\}\}/g, (_match, key: string) => values[key] ?? "");
+    }
+    if (Array.isArray(value)) return value.map((item) => applyTemplate(item, values));
+    if (value && typeof value === "object") {
+      return Object.fromEntries(
+        Object.entries(value as Record<string, unknown>).map(([key, item]) => [
+          key,
+          applyTemplate(item, values),
+        ]),
+      );
+    }
+    return value;
+  }
+
+  async function openCatalog(): Promise<void> {
+    setCatalogOpen(true);
+    setPreset(null);
+    setPresetError(null);
+    if (catalog.length > 0 || catalogLoading) return;
+    setCatalogLoading(true);
+    try {
+      const result = await api.mcpCatalog();
+      setCatalog(result.presets);
+    } catch (error) {
+      fail(error);
+    } finally {
+      setCatalogLoading(false);
+    }
+  }
+
+  function choosePreset(entry: McpCatalogEntry): void {
+    setPreset(entry);
+    setPresetValues({});
+    setPresetConfirm(false);
+    setPresetError(null);
+  }
+
+  async function submitPreset(): Promise<void> {
+    if (!preset) return;
+    const missing = preset.fields.filter(
+      (field) => field.required && !(presetValues[field.key] ?? "").trim(),
+    );
+    if (missing.length > 0) {
+      setPresetError("请填写：" + missing.map((field) => field.label).join("、"));
+      return;
+    }
+    if (preset.transport === "stdio" && !presetConfirm) {
+      setPresetError("请先勾选「会在本机执行该命令」");
+      return;
+    }
+    setBusy("preset");
+    setPresetError(null);
+    try {
+      const config = applyTemplate(preset.config, presetValues) as Record<string, unknown>;
+      await api.mcpCreate({ ...config, name: preset.name, confirm: true });
+      const enabled = await api.mcpSetEnabled(preset.name, true);
+      setServers(enabled.servers);
+      setNotice("已按预设添加并启用 " + preset.name);
+      setCatalogOpen(false);
+      setPreset(null);
+    } catch (error) {
+      fail(error);
+    } finally {
+      setBusy(null);
+    }
+  }
+
+  async function openImport(): Promise<void> {
+    setImportOpen(true);
+    setImportLoading(true);
+    setImportConfirm(false);
+    setImportSelected({});
+    try {
+      const result = await api.mcpImportPreview();
+      setImportSources(result.sources);
+      const selected: Record<string, boolean> = {};
+      for (const source of result.sources) {
+        for (const server of source.servers) {
+          selected[source.path + "::" + server.name] = true;
+        }
+      }
+      setImportSelected(selected);
+    } catch (error) {
+      fail(error);
+    } finally {
+      setImportLoading(false);
+    }
+  }
+
+  async function submitImport(): Promise<void> {
+    const groups = new Map<string, string[]>();
+    for (const source of importSources) {
+      const names = source.servers
+        .filter((server) => importSelected[source.path + "::" + server.name])
+        .map((server) => server.name);
+      if (names.length > 0) groups.set(source.path, names);
+    }
+    if (groups.size === 0 || !importConfirm) return;
+    setBusy("import");
+    try {
+      let latest = servers;
+      const imported: string[] = [];
+      for (const [path, names] of groups) {
+        const result = await api.mcpImport({ path, names, confirm: true });
+        latest = result.servers;
+        imported.push(...result.imported);
+      }
+      setServers(latest);
+      setNotice(
+        imported.length > 0
+          ? "已导入并启用 " + imported.length + " 个 server：" + imported.join(", ")
+          : "没有可导入的 server",
+      );
+      setImportOpen(false);
+    } catch (error) {
+      fail(error);
+    } finally {
+      setBusy(null);
+    }
+  }
+
   function quickConfig(): Record<string, unknown> {
     return addTransport === "stdio"
       ? {
@@ -539,6 +703,30 @@ export function McpPage({
                   stdio 命令或 HTTP endpoint；添加后默认停用，确认无误再启用
                 </div>
               </div>
+              <button
+                type="button"
+                onClick={() => void openCatalog()}
+                disabled={busy !== null}
+                className="h-8 shrink-0 rounded-lg bg-white px-3 text-[12px] text-zinc-700 ring-1 ring-black/[0.08] transition hover:bg-black/[0.03] disabled:opacity-40"
+              >
+                预设
+              </button>
+              <button
+                type="button"
+                onClick={() => void openImport()}
+                disabled={busy !== null}
+                className="h-8 shrink-0 rounded-lg bg-white px-3 text-[12px] text-zinc-700 ring-1 ring-black/[0.08] transition hover:bg-black/[0.03] disabled:opacity-40"
+              >
+                导入
+              </button>
+              <button
+                type="button"
+                onClick={() => void addDemo()}
+                disabled={busy !== null}
+                className="h-8 shrink-0 rounded-lg bg-white px-3 text-[12px] text-zinc-700 ring-1 ring-black/[0.08] transition hover:bg-black/[0.03] disabled:opacity-40"
+              >
+                {busy === "demo" ? "添加中…" : "添加示例"}
+              </button>
               <button
                 type="button"
                 onClick={() => setAddOpen((open) => !open)}
@@ -661,12 +849,16 @@ export function McpPage({
                 <span className="shrink-0">{configCount} 个 · 只读</span>
               </div>
               <div className="flex items-center gap-2 rounded-lg bg-white px-2.5 py-1.5 text-[11px] text-zinc-600 ring-1 ring-black/[0.06]">
+                <span className="min-w-0 flex-1 truncate font-mono">~/.hl/web/mcp.d/*.json</span>
+                <span className="shrink-0">{dirCount} 个 · 只读</span>
+              </div>
+              <div className="flex items-center gap-2 rounded-lg bg-white px-2.5 py-1.5 text-[11px] text-zinc-600 ring-1 ring-black/[0.06]">
                 <span className="min-w-0 flex-1 truncate font-mono">~/.hl/web/mcp.json</span>
                 <span className="shrink-0">{webCount} 个 · 页面</span>
               </div>
             </div>
             <div className="mt-2 text-[11px] text-zinc-500">
-              配置文件条目只读、可停用；删除页面覆盖后 config 条目恢复但保持停用。
+              优先级：config.yaml &lt; mcp.d 目录 &lt; 页面。目录与配置条目只读、可停用；删除页面覆盖后下层条目恢复但保持停用。
             </div>
           </section>
 
@@ -685,6 +877,7 @@ export function McpPage({
               [
                 { key: "all", label: "全部" },
                 { key: "config", label: "配置文件" },
+                { key: "dir", label: "目录" },
                 { key: "web", label: "页面" },
               ] as const
             ).map((item) => (
@@ -1271,6 +1464,277 @@ export function McpPage({
               >
                 {busy === "save" ? "保存中…" : editingName ? "保存" : "添加"}
               </button>
+            </footer>
+          </aside>
+        </div>
+      ) : null}
+
+      {catalogOpen ? (
+        <div className="fixed inset-0 z-[70] flex justify-end bg-black/25">
+          <button
+            type="button"
+            aria-label="关闭预设"
+            onClick={() => setCatalogOpen(false)}
+            className="min-w-0 flex-1"
+          />
+          <aside className="flex h-full w-full max-w-[560px] flex-col bg-white shadow-xl">
+            <header className="flex shrink-0 items-start gap-3 border-b border-black/[0.06] px-4 py-3">
+              <div className="min-w-0 flex-1">
+                <div className="text-[14px] font-medium text-zinc-900">预设</div>
+                <div className="mt-0.5 text-[11px] text-zinc-500">
+                  填参数即可添加并启用；来自内置目录与 ~/.hl/web/mcp-catalog.json
+                </div>
+              </div>
+              <button
+                type="button"
+                aria-label="关闭"
+                onClick={() => setCatalogOpen(false)}
+                className="flex h-8 w-8 items-center justify-center rounded-lg text-zinc-500 hover:bg-black/[0.05]"
+              >
+                <XIcon size={16} />
+              </button>
+            </header>
+            <div className="min-h-0 flex-1 space-y-2 overflow-y-auto thin-scroll px-4 py-3">
+              {catalogLoading ? (
+                <p className="py-8 text-center text-[12px] text-zinc-500">正在加载预设…</p>
+              ) : null}
+              {!catalogLoading && catalog.length === 0 ? (
+                <p className="py-8 text-center text-[12px] text-zinc-500">
+                  暂无预设；可把自定义条目写进 ~/.hl/web/mcp-catalog.json。
+                </p>
+              ) : null}
+              {catalog.map((entry) => {
+                const active = preset?.id === entry.id;
+                return (
+                  <div
+                    key={entry.id}
+                    className={
+                      "rounded-xl p-3 ring-1 transition " +
+                      (active ? "bg-white ring-black/[0.18]" : "bg-black/[0.03] ring-black/[0.06]")
+                    }
+                  >
+                    <button
+                      type="button"
+                      onClick={() => choosePreset(entry)}
+                      className="block w-full text-left"
+                    >
+                      <div className="flex items-center gap-2">
+                        <span className="min-w-0 truncate text-[13px] font-medium text-zinc-900">
+                          {entry.title}
+                        </span>
+                        <span className="shrink-0 rounded-full bg-black/[0.05] px-1.5 py-0.5 font-mono text-[10px] text-zinc-500">
+                          {entry.transport}
+                        </span>
+                        <span className="ml-auto shrink-0 font-mono text-[10px] text-zinc-400">
+                          {entry.name}
+                        </span>
+                      </div>
+                      <div className="mt-0.5 text-[11px] text-zinc-500">{entry.description}</div>
+                    </button>
+
+                    {active ? (
+                      <div className="mt-2.5 space-y-2 border-t border-black/[0.06] pt-2.5">
+                        {entry.fields.map((field) => (
+                          <label key={field.key} className="block">
+                            <span className="text-[11px] text-zinc-600">
+                              {field.label}
+                              {field.required ? " *" : ""}
+                            </span>
+                            <input
+                              value={presetValues[field.key] ?? ""}
+                              onChange={(event) =>
+                                setPresetValues((values) => ({
+                                  ...values,
+                                  [field.key]: event.target.value,
+                                }))
+                              }
+                              placeholder={field.placeholder}
+                              spellCheck={false}
+                              className="mt-1 h-9 w-full rounded-lg border border-black/[0.08] bg-white px-3 font-mono text-[12px] text-zinc-900 placeholder:text-zinc-400 focus:border-black/[0.18] focus:outline-none"
+                            />
+                          </label>
+                        ))}
+                        {entry.docs ? (
+                          <a
+                            href={entry.docs}
+                            target="_blank"
+                            rel="noreferrer"
+                            className="inline-block text-[11px] text-sky-700 underline"
+                          >
+                            查看文档
+                          </a>
+                        ) : null}
+                        {entry.transport === "stdio" ? (
+                          <label className="flex items-start gap-2 rounded-xl bg-amber-400/10 p-2.5 text-[11px] leading-5 text-amber-800">
+                            <input
+                              type="checkbox"
+                              checked={presetConfirm}
+                              onChange={(event) => setPresetConfirm(event.target.checked)}
+                              className="mt-0.5"
+                            />
+                            <span>我理解该命令会在本机执行，并确认来源可信。</span>
+                          </label>
+                        ) : null}
+                        {presetError ? (
+                          <div className="rounded-xl bg-rose-500/10 px-3 py-2 text-[11px] text-rose-700">
+                            {presetError}
+                          </div>
+                        ) : null}
+                        <div className="flex justify-end gap-2">
+                          <button
+                            type="button"
+                            onClick={() => setPreset(null)}
+                            className="h-8 rounded-lg px-3 text-[12px] text-zinc-600 hover:bg-black/[0.05]"
+                          >
+                            取消
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => void submitPreset()}
+                            disabled={busy !== null}
+                            className="h-8 rounded-lg bg-zinc-900 px-3.5 text-[12px] font-medium text-white transition hover:bg-zinc-700 disabled:opacity-40"
+                          >
+                            {busy === "preset" ? "添加中…" : "添加并启用"}
+                          </button>
+                        </div>
+                      </div>
+                    ) : null}
+                  </div>
+                );
+              })}
+            </div>
+          </aside>
+        </div>
+      ) : null}
+
+      {importOpen ? (
+        <div className="fixed inset-0 z-[70] flex justify-end bg-black/25">
+          <button
+            type="button"
+            aria-label="关闭导入"
+            onClick={() => setImportOpen(false)}
+            className="min-w-0 flex-1"
+          />
+          <aside className="flex h-full w-full max-w-[560px] flex-col bg-white shadow-xl">
+            <header className="flex shrink-0 items-start gap-3 border-b border-black/[0.06] px-4 py-3">
+              <div className="min-w-0 flex-1">
+                <div className="text-[14px] font-medium text-zinc-900">导入已有配置</div>
+                <div className="mt-0.5 text-[11px] text-zinc-500">
+                  从 Claude Desktop / Cursor / CodeBuddy / Codex 配置读取，导入后启用
+                </div>
+              </div>
+              <button
+                type="button"
+                aria-label="关闭"
+                onClick={() => setImportOpen(false)}
+                className="flex h-8 w-8 items-center justify-center rounded-lg text-zinc-500 hover:bg-black/[0.05]"
+              >
+                <XIcon size={16} />
+              </button>
+            </header>
+            <div className="min-h-0 flex-1 space-y-3 overflow-y-auto thin-scroll px-4 py-3">
+              {importLoading ? (
+                <p className="py-8 text-center text-[12px] text-zinc-500">正在扫描…</p>
+              ) : null}
+              {!importLoading && importSources.length === 0 ? (
+                <p className="rounded-xl bg-black/[0.03] px-3 py-6 text-center text-[12px] text-zinc-500">
+                  没有发现可导入的配置。也可以把 JSON 丢进 ~/.hl/web/mcp.d/ 直接生效。
+                </p>
+              ) : null}
+              {importSources.map((source) => (
+                <section
+                  key={source.path}
+                  className="rounded-xl bg-black/[0.03] p-3 ring-1 ring-black/[0.06]"
+                >
+                  <div className="flex items-center gap-2">
+                    <span className="min-w-0 truncate text-[12px] font-medium text-zinc-900">
+                      {source.label}
+                    </span>
+                    <span className="ml-auto shrink-0 text-[10px] text-zinc-400">
+                      {source.servers.length} 个
+                    </span>
+                  </div>
+                  <div className="mt-0.5 truncate font-mono text-[10px] text-zinc-400">
+                    {source.path}
+                  </div>
+                  {source.error ? (
+                    <div className="mt-1 text-[11px] text-amber-700">{source.error}</div>
+                  ) : null}
+                  <div className="mt-2 space-y-1">
+                    {source.servers.map((server) => {
+                      const key = source.path + "::" + server.name;
+                      return (
+                        <label
+                          key={key}
+                          className="flex items-start gap-2 rounded-lg bg-white px-2 py-1.5 text-[11px] ring-1 ring-black/[0.05]"
+                        >
+                          <input
+                            type="checkbox"
+                            checked={importSelected[key] === true}
+                            onChange={(event) =>
+                              setImportSelected((current) => ({
+                                ...current,
+                                [key]: event.target.checked,
+                              }))
+                            }
+                            className="mt-0.5"
+                          />
+                          <span className="min-w-0 flex-1">
+                            <span className="flex items-center gap-1.5">
+                              <span className="truncate font-mono text-[12px] text-zinc-900">
+                                {server.name}
+                              </span>
+                              <span className="shrink-0 rounded-full bg-black/[0.05] px-1.5 py-0.5 text-[10px] text-zinc-500">
+                                {server.transport}
+                              </span>
+                              {server.exists ? (
+                                <span className="shrink-0 rounded-full bg-amber-400/20 px-1.5 py-0.5 text-[10px] text-amber-800">
+                                  已存在
+                                </span>
+                              ) : null}
+                            </span>
+                            <span className="mt-0.5 block truncate font-mono text-[10px] text-zinc-400">
+                              {server.command ?? server.url ?? "—"}
+                              {server.envKeys.length > 0
+                                ? " · env: " + server.envKeys.join(",")
+                                : ""}
+                            </span>
+                          </span>
+                        </label>
+                      );
+                    })}
+                  </div>
+                </section>
+              ))}
+            </div>
+            <footer className="shrink-0 space-y-2 border-t border-black/[0.06] px-4 py-2.5">
+              <label className="flex items-start gap-2 text-[11px] leading-5 text-zinc-600">
+                <input
+                  type="checkbox"
+                  checked={importConfirm}
+                  onChange={(event) => setImportConfirm(event.target.checked)}
+                  className="mt-0.5"
+                />
+                <span>我理解导入的 stdio server 会在本机执行命令，并确认来源可信。</span>
+              </label>
+              <div className="flex items-center justify-end gap-2">
+                <span className="mr-auto text-[11px] text-zinc-500">已选 {importCount} 个</span>
+                <button
+                  type="button"
+                  onClick={() => setImportOpen(false)}
+                  className="h-8 rounded-lg px-3 text-[12px] text-zinc-600 hover:bg-black/[0.05]"
+                >
+                  取消
+                </button>
+                <button
+                  type="button"
+                  onClick={() => void submitImport()}
+                  disabled={busy !== null || importCount === 0 || !importConfirm}
+                  className="h-8 rounded-lg bg-zinc-900 px-3.5 text-[12px] font-medium text-white transition hover:bg-zinc-700 disabled:cursor-not-allowed disabled:opacity-40"
+                >
+                  {busy === "import" ? "导入中…" : "导入选中"}
+                </button>
+              </div>
             </footer>
           </aside>
         </div>

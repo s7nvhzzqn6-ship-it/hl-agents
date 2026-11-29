@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { mkdtemp, rm } from "node:fs/promises";
+import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import type { McpServerConfig } from "@hl/harness";
@@ -9,6 +9,7 @@ import {
   McpServerError,
   McpServerStore,
   normalizeMcpServer,
+  parseServerDocument,
 } from "@hl/host";
 
 test("mcp servers: normalize validates transport, url, maps and reserved names", () => {
@@ -36,6 +37,8 @@ test("mcp servers: normalize validates transport, url, maps and reserved names",
 
   assert.throws(() => normalizeMcpServer({ name: "bad name", command: "x" }), /name/);
   assert.throws(() => normalizeMcpServer({ name: "test", command: "x" }), /reserved/);
+  assert.throws(() => normalizeMcpServer({ name: "catalog", command: "x" }), /reserved/);
+  assert.throws(() => normalizeMcpServer({ name: "import", command: "x" }), /reserved/);
   assert.throws(() => normalizeMcpServer({ name: "http", transport: "http" }), /url/);
   assert.throws(
     () => normalizeMcpServer({ name: "http", transport: "http", url: "ftp://x" }),
@@ -123,5 +126,80 @@ test("mcp store: web overrides config, new servers are disabled and secrets stay
     assert.equal(restored?.enabled, false);
   } finally {
     await rm(dir, { recursive: true, force: true });
+  }
+});
+
+test("mcp servers: parse documents copied from other clients", () => {
+  const fromClaude = parseServerDocument({
+    mcpServers: {
+      fs: { command: "npx", args: ["-y", "pkg"] },
+      remote: { url: "https://example.com/mcp" },
+      broken: { transport: "http" },
+    },
+  });
+  assert.deepEqual(
+    fromClaude.servers.map((server) => server.name).sort(),
+    ["fs", "remote"],
+  );
+  assert.equal(
+    fromClaude.servers.find((server) => server.name === "remote")?.transport,
+    "http",
+  );
+  assert.equal(fromClaude.warnings.length, 1);
+  assert.match(fromClaude.warnings[0] ?? "", /broken/);
+
+  const single = parseServerDocument({ name: "solo", command: "node", args: ["x.js"] });
+  assert.deepEqual(single.servers.map((server) => server.name), ["solo"]);
+
+  const array = parseServerDocument({
+    servers: [
+      { name: "a", command: "node" },
+      { name: "b", transport: "stdio", command: "node" },
+    ],
+  });
+  assert.deepEqual(array.servers.map((server) => server.name), ["a", "b"]);
+  assert.deepEqual(parseServerDocument({}).servers, []);
+});
+
+test("mcp store: mcp.d directory sits between config and page", async () => {
+  const dir = await mkdtemp(path.join(os.tmpdir(), "hl-mcp-dir-"));
+  try {
+    const store = new McpServerStore(dir);
+    await mkdir(path.join(dir, "mcp.d"), { recursive: true });
+    await writeFile(
+      path.join(dir, "mcp.d", "team.json"),
+      JSON.stringify({
+        mcpServers: {
+          team: { command: "dir-cmd" },
+          shared: { command: "dir-shared" },
+        },
+      }),
+    );
+
+    const fileServers: McpServerConfig[] = [
+      { name: "shared", transport: "stdio", command: "file-cmd" },
+    ];
+    let merged = await store.merge(fileServers);
+    const shared = merged.find((entry) => entry.config.name === "shared");
+    assert.equal(shared?.source, "dir");
+    assert.equal(shared?.overridden, true);
+    assert.equal(shared?.config.command, "dir-shared");
+    const team = merged.find((entry) => entry.config.name === "team");
+    assert.equal(team?.source, "dir");
+    assert.equal(team?.enabled, true);
+
+    await store.upsert({ name: "shared", transport: "stdio", command: "web-cmd" }, true);
+    merged = await store.merge(fileServers);
+    assert.equal(merged.find((entry) => entry.config.name === "shared")?.source, "web");
+
+    // 坏文件被跳过，不影响同一目录里的其它文件
+    await writeFile(path.join(dir, "mcp.d", "broken.json"), "{oops");
+    merged = await store.merge(fileServers);
+    assert.equal(
+      merged.some((entry) => entry.config.name === "team"),
+      true,
+    );
+  } finally {
+    await rm(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
   }
 });

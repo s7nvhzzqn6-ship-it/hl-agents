@@ -33,12 +33,16 @@ mcp:
 - 传输：stdio 与 Streamable HTTP。
 - 密钥只写环境变量引用，配置与日志不出现明文。
 
-## 2.1 Bot 内 MCP 工具开关（2026-11-29）
+## 2.1 Web 管理与每 Bot 选择（2026-11-29）
 
-- Web 只在 **Bot 配置 → MCP** Tab 展示该 Bot 可见的 MCP 工具（`mcp.<server>.<tool>`），按 server 分组、逐个开关，写入 `enabledTools`；关闭后该 Bot 的 runtime 不再注册它，下一个 Turn 生效。
-- MCP server 仍由 `~/.hl/config.yaml` 的 `mcp.servers` 配置；当前不提供 Web 端 server 管理入口。
-- 管理页代码保留在 `packages/client/src/ui/mcp-panel.tsx`（未挂载）；后端 `/api/mcp/*` 与 `~/.hl/web/mcp.json` 合并逻辑也保留，`config.yaml` 仍是主配置来源。
-- 若存在 `~/.hl/web/mcp.json`，与 `config.yaml` 同名时页面配置优先；新增 stdio 默认停用，stdio 保存/测试需要确认会在本机执行命令。
+- **全局设置 → MCP** 是 server 管理页：新增/编辑/删除、启停、测试连接、重启，展示连接状态、工具与错误。页面配置存 `~/.hl/web/mcp.json`（0600），与 `config.yaml` / `mcp.d` 的同名条目形成覆盖并标「已覆盖」；后两者只读，可停用不可编辑/删除。
+- 配置来源有三层，优先级 `config.yaml` < `~/.hl/web/mcp.d/*.json` < `mcp.json`；页面筛选可分别查看「配置文件 / 目录 / 页面」。
+- 新增 server 默认停用；启用后 `reloadMcp` 只重建变更的 server 并重建 runtime，**不需要重启 host**。新增/启用/停用期间若任一 Bot 有运行中 Turn，接口返回 409 `TURN_BUSY`。
+- **改 `config.yaml` 也不用重启**：host 监听 `configPath` 所在目录，`mcp.servers` 变化后 debounce 400ms 自动重读并热重载；有 Turn 在跑时会延后 3s 重试。解析失败只记日志，保留旧连接。
+- **Bot 配置 → MCP** 选择该 Bot 使用的 server（`enabledMcpServers`，省略=全部启用，空数组=全部关闭）；关闭的 server 其工具不会注入该 Bot 的 runtime，下一个 Turn 生效。展开 server 后可再按工具开关（`enabledMcpTools`，省略=该 server 全部工具）。
+- MCP 工具的启用只看 `enabledMcpServers` / `enabledMcpTools`，不再受 `enabledTools` 白名单限制；历史 Bot 保存的显式工具列表不会挡掉后加的 MCP 工具。
+- stdio 保存/测试需要确认会在本机执行命令；命令仍以 `spawn(command, args)` 启动，不经 shell。
+- 周期刷新或重连导致工具集合变化时，debounce 1s 重建 runtime，新工具随下一次请求生效。
 
 ### 配置项补充
 
@@ -48,6 +52,45 @@ mcp:
 | `allow_destructive` | `false` 时不注册带 `destructiveHint` 的工具；省略保持注册并标记 risk |
 | `mcp.reconnect` | `base_delay_ms` / `max_delay_ms` / `max_attempts` |
 | `mcp.refresh_interval_ms` | 周期 `tools/list` 刷新；0 关闭 |
+
+## 2.2 五分钟试用（内置示例 server）
+
+仓库自带 `examples/mcp-demo-server.mjs`：stdio、零依赖，提供三个工具——`now`（当前时间）、`calc`（四则运算）、`roll_dice`（掷骰子）。
+
+1. 自检：`pnpm demo:mcp`，应输出 `["now","calc","roll_dice"]` 和 `(1+2)*3 = 9`。
+2. 启动 host 与界面：`pnpm web`，另一个终端 `pnpm web:ui`，打开页面。
+3. 全局设置 → MCP → 点「添加示例」：一键创建并启用 `demo`，连接成功后卡片显示 3 个工具。全程不需要重启 host。
+4. 任意 Bot 右键 → 配置 → MCP：`demo` 默认开启，展开可见 `now / calc / roll_dice` 三个工具开关。
+5. 回到对话，例如输入「用 demo 算一下 (1+2)*3，再掷三个六面骰」，模型会调用 `mcp.demo.calc` 与 `mcp.demo.roll_dice`。
+6. 不想用了：在 Bot 里关掉 `demo`，或在全局 MCP 页删除它。
+
+手动添加（不用「添加示例」按钮）时填：
+
+| 字段 | 值 |
+|---|---|
+| transport | `stdio` |
+| name | `demo` |
+| command | `node`（建议用 `which node` 的绝对路径） |
+| args | `["<仓库绝对路径>/examples/mcp-demo-server.mjs"]` |
+
+stdio 保存前需勾选「我理解该命令会在本机执行」，由预设/导入添加的 server 会立即启用，手工添加的默认停用。
+
+## 2.3 加 MCP 不用改代码
+
+目标：MCP 和 Skills 一样是**数据**，不是代码。以下四条路径都不需要修改 `packages/**`，也不需要重启 host：
+
+| 路径 | 操作 | 适用 |
+|---|---|---|
+| 页面表单 | 全局设置 → MCP → 展开 → 填 `command/args` 或 `url/headers`，或点「添加示例」 | 临时加一个 |
+| 预设 | 添加卡 →「预设」，选 filesystem / git / fetch / sqlite / memory，填参数后「添加并启用」 | 常见的官方 server |
+| 导入 | 添加卡 →「导入」，预览并勾选 Claude Desktop / Cursor / CodeBuddy / Codex 里的 `mcpServers` | 已在别的客户端配过 |
+| 目录文件 | 把 JSON 丢进 `~/.hl/web/mcp.d/*.json`，或写进 `~/.hl/config.yaml` 的 `mcp.servers` | 批量、Git 同步、脚本生成 |
+
+- **目录文件格式**：`{ "mcpServers": { "name": { "command": "npx", "args": [...] } } }`，也接受 `{ "servers": [...] }` 或单个 server 对象；有 `url` 且无 `command` 时按 `http` 处理。坏文件只跳过自身。
+- **自定义预设**：写 `~/.hl/web/mcp-catalog.json`（数组或 `{ presets: [...] }`），按 `id` 覆盖内置预设；模板字符串里的 `{{key}}` 由页面表单替换。新增预设不需要改源码。
+- **导入安全**：只允许读取上述固定路径，`env`/`headers` 的明文不返回浏览器（只回 key），导入前必须勾选确认会在本机执行命令。
+- **配置热更新**：`mcp.d` 与 `mcp-catalog.json` 每次读取现拿文件；`config.yaml` 由 watcher 在 400ms 后热重载。运行中 Turn 时改动会延后，不打断当前对话。
+- **真正需要改代码的只有协议/传输层**（例如新增 WebSocket 传输、远端 OAuth），不是「加某个 server」。
 
 ## 3. 连接与生命周期
 

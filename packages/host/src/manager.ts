@@ -1,10 +1,12 @@
 import { randomUUID } from "node:crypto";
+import os from "node:os";
+import { watch, type FSWatcher } from "node:fs";
 import { mkdir, readFile, realpath, stat, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { DeepSeekProvider } from "@hl/ai";
 import type { Message, Provider, ReasoningEffort } from "@hl/ai";
 import type { AgentRuntime, RunEvent, Tool, ToolResult } from "@hl/agent-core";
-import { createHarness, createSkillTools, McpManager } from "@hl/harness";
+import { createHarness, createSkillTools, loadConfig, McpManager } from "@hl/harness";
 import type { AppConfig, McpServerConfig } from "@hl/harness";
 import type {
   AttachmentView,
@@ -22,6 +24,9 @@ import type {
   InboxEntryView,
   InboxView,
   Material,
+  McpCatalogEntry,
+  McpImportResultView,
+  McpImportSourceView,
   McpServerView,
   McpTestResultView,
   MemoryScope,
@@ -92,12 +97,15 @@ import { SecretDetectedError } from "./secrets.ts";
 import { SkillLibrary, SkillLibraryError } from "./skills.ts";
 import {
   buildMcpViews,
+  MCP_DEMO_SERVER,
   McpServerError,
   McpServerStore,
   normalizeMcpServer,
+  parseServerDocument,
   toMcpToolView,
   type MergedMcpServer,
 } from "./mcp-servers.ts";
+import { mergeCatalog, normalizeCatalog } from "./mcp-catalog.ts";
 
 /** 保管库字段入参校验：只接受 { key, label?, value, secret? } */
 function parseVaultFields(raw: unknown): VaultFieldInput[] {
@@ -126,6 +134,28 @@ const MAX_RING = 2000;
 const MAX_INPUT = 32_000;
 const MAX_ATTACHMENTS = 8;
 export const MAX_UPLOAD_BYTES = 50 * 1024 * 1024;
+
+/** 从 mcp.<server>.<tool> 中取出 server 名 */
+function mcpServerOf(toolName: string): string {
+  const rest = toolName.startsWith("mcp.") ? toolName.slice(4) : toolName;
+  const index = rest.indexOf(".");
+  return index >= 0 ? rest.slice(0, index) : rest;
+}
+
+/** 常见 MCP 客户端配置位置；导入时只允许读这些文件 */
+function defaultMcpImportPaths(): Array<{ path: string; label: string }> {
+  const home = os.homedir();
+  return [
+    { path: path.join(home, ".config", "Claude", "claude_desktop_config.json"), label: "Claude Desktop" },
+    {
+      path: path.join(home, "Library", "Application Support", "Claude", "claude_desktop_config.json"),
+      label: "Claude Desktop (macOS)",
+    },
+    { path: path.join(home, ".cursor", "mcp.json"), label: "Cursor" },
+    { path: path.join(home, ".codebuddy", "mcp.json"), label: "CodeBuddy" },
+    { path: path.join(home, ".codex", "mcp.json"), label: "Codex" },
+  ];
+}
 /** 只接受 host 自己写入的上传路径，避免客户端指向任意 workspace 文件 */
 const UPLOAD_PATH = /^\.hl\/uploads\/\d{4}-\d{2}-\d{2}\/att-[A-Za-z0-9-]+(?:\.[A-Za-z0-9]{1,10})?$/;
 const MAX_CLIENT_TURN_ID = 120;
@@ -179,6 +209,8 @@ interface ManagerOptions {
   skills?: SkillLibrary;
   /** Web 端 MCP 配置；省略时使用 <dataDir>/mcp.json */
   mcpServers?: McpServerStore;
+  /** 可导入的其它客户端配置；省略时使用常见默认路径（Claude Desktop / Cursor / CodeBuddy / Codex） */
+  mcpImportPaths?: Array<string | { path: string; label?: string }>;
   epoch: string;
   logger?: (event: Record<string, unknown>) => void;
 }
@@ -233,7 +265,13 @@ export class BotManager {
   private readonly notes: PrivateNotesStore;
   private readonly mcpServers: McpServerStore;
   private mcp: McpManager;
+  /** config.yaml 里的 mcp.servers；文件变更时热更新 */
+  private mcpFileServers: McpServerConfig[] = [];
+  /** 可导入的其它客户端配置（路径与展示名） */
+  private readonly mcpImportPaths: Array<{ path: string; label: string }>;
   private mcpRebuildTimer: NodeJS.Timeout | null = null;
+  private configWatcher: FSWatcher | null = null;
+  private configReloadTimer: NodeJS.Timeout | null = null;
   private readonly epoch: string;
   private readonly logger?: (event: Record<string, unknown>) => void;
   private readonly states = new Map<string, ConversationState>();
@@ -310,7 +348,13 @@ export class BotManager {
     this.notes = new PrivateNotesStore(this.registry.root);
     this.logger = options.logger;
     this.mcpServers = options.mcpServers ?? new McpServerStore(this.store.root);
-    this.mcp = this.createMcpManager(this.config.mcp?.servers ?? []);
+    this.mcpImportPaths = (options.mcpImportPaths ?? defaultMcpImportPaths()).map((entry) =>
+      typeof entry === "string"
+        ? { path: path.resolve(entry), label: path.resolve(entry) }
+        : { path: path.resolve(entry.path), label: entry.label ?? path.resolve(entry.path) },
+    );
+    this.mcpFileServers = [...(this.config.mcp?.servers ?? [])];
+    this.mcp = this.createMcpManager(this.mcpFileServers);
     this.epoch = options.epoch;
     this.models = [
       {
@@ -352,6 +396,75 @@ export class BotManager {
     this.mcpRebuildTimer.unref?.();
   }
 
+  /** 监听 config.yaml：mcp.servers 变化后热更新，不需要重启 host */
+  private startConfigWatch(): void {
+    const file = this.config.configPath;
+    if (!file) return;
+    try {
+      const base = path.basename(file);
+      this.configWatcher = watch(path.dirname(file), (_event, filename) => {
+        if (filename && filename.toString() !== base) return;
+        this.scheduleConfigReload();
+      });
+      this.configWatcher.on("error", () => this.stopConfigWatch());
+      this.configWatcher.unref?.();
+    } catch {
+      // 文件系统不支持 watch 时静默跳过，页面「全部重启」仍可手动刷新
+    }
+  }
+
+  private stopConfigWatch(): void {
+    this.configWatcher?.close();
+    this.configWatcher = null;
+    if (this.configReloadTimer) {
+      clearTimeout(this.configReloadTimer);
+      this.configReloadTimer = null;
+    }
+  }
+
+  /** 编辑器保存常触发多次事件，合并后再读取 */
+  private scheduleConfigReload(delayMs = 400): void {
+    if (this.configReloadTimer) clearTimeout(this.configReloadTimer);
+    this.configReloadTimer = setTimeout(() => {
+      this.configReloadTimer = null;
+      void this.reloadMcpFromConfig();
+    }, delayMs);
+    this.configReloadTimer.unref?.();
+  }
+
+  /** 重新读取 config.yaml 的 mcp.servers；无变化则什么都不做 */
+  private async reloadMcpFromConfig(): Promise<void> {
+    const file = this.config.configPath;
+    if (!file) return;
+    let next: McpServerConfig[];
+    try {
+      const loaded = await loadConfig({ path: file });
+      next = loaded.mcp?.servers ?? [];
+    } catch (error) {
+      this.logger?.({
+        event: "web.mcp.config.invalid",
+        error: error instanceof Error ? error.message : String(error),
+      });
+      return;
+    }
+    if (JSON.stringify(next) === JSON.stringify(this.mcpFileServers)) return;
+    if (this.hasRunningTurn()) {
+      // 有 Turn 在跑时不动连接，稍后重试
+      this.scheduleConfigReload(3_000);
+      return;
+    }
+    this.mcpFileServers = next;
+    try {
+      await this.reloadMcp("refreshed");
+      this.logger?.({ event: "web.mcp.config.reloaded", servers: next.length });
+    } catch (error) {
+      this.logger?.({
+        event: "web.mcp.config.reload.failed",
+        error: error instanceof Error ? error.message : String(error),
+      });
+    }
+  }
+
   async init(): Promise<void> {
     const saved = await this.settings.load({
       model: this.config.model,
@@ -371,9 +484,10 @@ export class BotManager {
     };
     this.metaHarness = this.buildMetaHarness();
     await this.skills.init();
-    const effective = await this.mcpServers.effective(this.config.mcp?.servers ?? []);
+    const effective = await this.mcpServers.effective(this.mcpFileServers);
     this.mcp = this.createMcpManager(effective);
     await this.mcp.init();
+    this.startConfigWatch();
     const bots = await this.registry.list();
     for (const bot of bots) {
       await this.ensureState(bot.id);
@@ -473,6 +587,8 @@ export class BotManager {
         this.reasoningEffortFor(state.profile),
         state.profile.contextChars,
         this.enabledSkillsFor(state.profile),
+        this.enabledMcpServersFor(state.profile),
+        this.enabledMcpToolsFor(state.profile),
       );
       state.runtime.restoreMessages(messages);
       state.runtime.setContextSummary(summary);
@@ -498,8 +614,17 @@ export class BotManager {
     reasoningEffort?: ReasoningEffort,
     contextChars: number = this.maxContextChars,
     enabledSkills?: string[],
+    enabledMcpServers?: string[],
+    enabledMcpTools?: string[],
   ): AgentRuntime {
     const entry = this.modelEntry(model);
+    const mcpTools = this.mcpToolsFor(botId, enabledMcpServers, enabledMcpTools);
+    // enabledTools 只约束内置/协作工具；MCP 工具由 server + 工具开关单独决定，
+    // 这样历史 Bot 保存的显式工具白名单不会把新加的 MCP 工具挡掉。
+    const toolWhitelist =
+      enabledTools === undefined
+        ? undefined
+        : [...new Set([...enabledTools, ...mcpTools.map((tool) => tool.name)])];
     const harness = createHarness({
       config: {
         ...this.config,
@@ -524,11 +649,9 @@ export class BotManager {
         await this.resolveVaultForBot(botId, binding, context),
       extraTools: [
         ...this.collaborationToolsFor(botId, kind),
-        ...this.mcp.toolsFor((binding, context) =>
-          this.resolveVaultForBot(botId, binding, context),
-        ),
+        ...mcpTools,
       ],
-      enabledTools,
+      enabledTools: toolWhitelist,
       skillMenu: this.skills.registry.menuText(enabledSkills ?? null),
       skillTools: createSkillTools(this.skills.registry, {
         enabledIds: enabledSkills ?? null,
@@ -543,6 +666,50 @@ export class BotManager {
       .reduce((sum, schema) => sum + JSON.stringify(schema).length + 16, 0);
     this.runtimeToolChars.set(harness.runtime, toolChars);
     return harness.runtime;
+  }
+
+  /** MCP 工具：按 Bot 启用的 server 与工具过滤；undefined 表示全部 */
+  private mcpToolsFor(botId: string, servers?: string[], tools?: string[]): Tool[] {
+    let list = this.mcp.toolsFor((binding, context) =>
+      this.resolveVaultForBot(botId, binding, context),
+    );
+    if (servers !== undefined) {
+      const allowed = new Set(servers);
+      list = list.filter((tool) => allowed.has(mcpServerOf(tool.name)));
+    }
+    if (tools !== undefined) {
+      const allowed = new Set(tools);
+      list = list.filter((tool) => allowed.has(tool.name));
+    }
+    return list;
+  }
+
+  /** 全局已启用的 MCP server 名（来自 McpManager 当前连接） */
+  private mcpServerNames(): string[] {
+    return this.mcp
+      .status()
+      .map((status) => status.name)
+      .sort((a, b) => a.localeCompare(b));
+  }
+
+  /** 解析每 Bot 的 MCP server 开关；undefined 表示全部启用 */
+  private enabledMcpServersFor(profile: BotSettings): string[] {
+    const names = this.mcpServerNames();
+    if (profile.enabledMcpServers === undefined) return names;
+    const allowed = new Set(profile.enabledMcpServers);
+    return names.filter((name) => allowed.has(name));
+  }
+
+  /** 解析每 Bot 的 MCP 工具开关；undefined 表示所选 server 的全部工具 */
+  private enabledMcpToolsFor(profile: BotSettings): string[] {
+    const servers = new Set(this.enabledMcpServersFor(profile));
+    const available = this.mcp
+      .toolSummaries()
+      .map((tool) => tool.name)
+      .filter((name) => servers.has(mcpServerOf(name)));
+    if (profile.enabledMcpTools === undefined) return available;
+    const allowed = new Set(profile.enabledMcpTools);
+    return available.filter((name) => allowed.has(name));
   }
 
   /** 拉取当前 Bot 已接受、尚未注入 runtime 的插话 */
@@ -2453,6 +2620,8 @@ export class BotManager {
       this.reasoningEffortFor(profile),
       profile.contextChars,
       this.enabledSkillsFor(profile),
+      this.enabledMcpServersFor(profile),
+      this.enabledMcpToolsFor(profile),
     );
     runtime.restoreMessages(record.messages);
     runtime.setContextSummary(record.summary);
@@ -2768,6 +2937,14 @@ export class BotManager {
       enabledTools: state.profile.enabledTools ?? this.availableToolsFor(botId).map((t) => t.name),
       availableSkills: this.availableSkillsFor(),
       enabledSkills: this.enabledSkillsFor(state.profile),
+      availableMcpServers: this.mcp.status().map((status) => ({
+        name: status.name,
+        transport: status.transport,
+        state: status.state,
+        toolCount: status.tools.length,
+      })),
+      enabledMcpServers: this.enabledMcpServersFor(state.profile),
+      enabledMcpTools: this.enabledMcpToolsFor(state.profile),
     };
   }
 
@@ -2972,18 +3149,17 @@ export class BotManager {
 
   /** MCP 页面视图：合并 config.yaml 与 Web 配置，附带连接状态与启用 Bot 数 */
   async mcpView(): Promise<McpServerView[]> {
-    const merged = await this.mcpServers.merge(this.config.mcp?.servers ?? []);
+    const merged = await this.mcpServers.merge(this.mcpFileServers);
     return buildMcpViews(merged, this.mcp.status(), this.mcpEnabledBots(merged));
   }
 
   private mcpEnabledBots(merged: MergedMcpServer[]): Map<string, number> {
     const counts = new Map<string, number>();
     for (const state of this.states.values()) {
-      const enabled = state.profile.enabledTools;
+      const allowedServers = new Set(this.enabledMcpServersFor(state.profile));
       for (const entry of merged) {
-        const prefix = "mcp." + entry.config.name + ".";
-        const visible = enabled === undefined || enabled.some((name) => name.startsWith(prefix));
-        if (visible) counts.set(entry.config.name, (counts.get(entry.config.name) ?? 0) + 1);
+        if (!allowedServers.has(entry.config.name)) continue;
+        counts.set(entry.config.name, (counts.get(entry.config.name) ?? 0) + 1);
       }
     }
     return counts;
@@ -3022,7 +3198,7 @@ export class BotManager {
     name?: string,
   ): Promise<void> {
     this.assertMcpIdle();
-    const effective = await this.mcpServers.effective(this.config.mcp?.servers ?? []);
+    const effective = await this.mcpServers.effective(this.mcpFileServers);
     await this.mcp.reload(effective);
     this.rebuildAllRuntimes();
     this.broadcastHost({ type: "mcp.changed", id: name, action });
@@ -3041,21 +3217,23 @@ export class BotManager {
     return this.mcpView();
   }
 
-  /** 只编辑 Web 配置；config.yaml 条目不可直接编辑 */
+  /** 只编辑 Web 配置；config.yaml 与 mcp.d 条目不可直接编辑 */
   async mcpUpdate(
     name: string,
     input: Record<string, unknown>,
     confirm: unknown,
   ): Promise<McpServerView[]> {
     this.assertMcpIdle();
-    const merged = await this.mcpServers.merge(this.config.mcp?.servers ?? []);
+    const merged = await this.mcpServers.merge(this.mcpFileServers);
     const existing = merged.find((entry) => entry.config.name === name);
     if (!existing) throw new HttpError(404, "MCP_NOT_FOUND", "mcp server not found: " + name);
-    if (existing.source === "config") {
+    if (existing.source !== "web") {
       throw new HttpError(
         403,
         "MCP_CONFIG_READONLY",
-        "config.yaml servers cannot be edited; add a web override instead",
+        existing.source === "dir"
+          ? "mcp.d servers are read-only; add a web override instead"
+          : "config.yaml servers cannot be edited; add a web override instead",
       );
     }
     const patch: Record<string, unknown> = { ...input, name };
@@ -3073,11 +3251,14 @@ export class BotManager {
 
   async mcpRemove(name: string): Promise<McpServerView[]> {
     this.assertMcpIdle();
-    const merged = await this.mcpServers.merge(this.config.mcp?.servers ?? []);
+    const merged = await this.mcpServers.merge(this.mcpFileServers);
     const target = merged.find((entry) => entry.config.name === name);
     if (!target) throw new HttpError(404, "MCP_NOT_FOUND", "mcp server not found: " + name);
     if (target.source === "config") {
       throw new HttpError(403, "MCP_CONFIG_READONLY", "config.yaml servers cannot be removed");
+    }
+    if (target.source === "dir") {
+      throw new HttpError(403, "MCP_CONFIG_READONLY", "mcp.d servers cannot be removed");
     }
     try {
       await this.mcpServers.remove(name);
@@ -3093,7 +3274,7 @@ export class BotManager {
     if (typeof enabled !== "boolean") {
       throw new HttpError(422, "INVALID_INPUT", "enabled must be a boolean");
     }
-    const merged = await this.mcpServers.merge(this.config.mcp?.servers ?? []);
+    const merged = await this.mcpServers.merge(this.mcpFileServers);
     if (!merged.some((entry) => entry.config.name === name)) {
       throw new HttpError(404, "MCP_NOT_FOUND", "mcp server not found: " + name);
     }
@@ -3113,7 +3294,7 @@ export class BotManager {
       record.command === undefined &&
       record.url === undefined
     ) {
-      const merged = await this.mcpServers.merge(this.config.mcp?.servers ?? []);
+      const merged = await this.mcpServers.merge(this.mcpFileServers);
       const target = merged.find((entry) => entry.config.name === record.name);
       if (!target) {
         throw new HttpError(404, "MCP_NOT_FOUND", "mcp server not found: " + record.name);
@@ -3136,7 +3317,7 @@ export class BotManager {
 
   async mcpRestart(name: string): Promise<McpServerView[]> {
     this.assertMcpIdle();
-    const merged = await this.mcpServers.merge(this.config.mcp?.servers ?? []);
+    const merged = await this.mcpServers.merge(this.mcpFileServers);
     const target = merged.find((entry) => entry.config.name === name);
     if (!target) throw new HttpError(404, "MCP_NOT_FOUND", "mcp server not found: " + name);
     if (!target.enabled) {
@@ -3151,6 +3332,134 @@ export class BotManager {
   async mcpReloadAll(): Promise<McpServerView[]> {
     await this.reloadMcp("refreshed");
     return this.mcpView();
+  }
+
+  /** 一键添加仓库自带的示例 server 并启用；无需重启 host */
+  async mcpDemoCreate(): Promise<McpServerView[]> {
+    this.assertMcpIdle();
+    const info = await stat(MCP_DEMO_SERVER).catch(() => null);
+    if (!info?.isFile()) {
+      throw new HttpError(
+        404,
+        "MCP_DEMO_MISSING",
+        "示例 server 不存在：" + MCP_DEMO_SERVER + "（仅源码仓库提供）",
+      );
+    }
+    try {
+      await this.mcpServers.upsert(
+        {
+          name: "demo",
+          transport: "stdio",
+          command: process.execPath,
+          args: [MCP_DEMO_SERVER],
+          timeoutMs: 15_000,
+        },
+        true,
+      );
+      await this.mcpServers.setEnabled("demo", true);
+    } catch (error) {
+      return this.mapMcpError(error);
+    }
+    await this.reloadMcp("created", "demo");
+    return this.mcpView();
+  }
+
+  /** 预设目录：内置 + <dataDir>/mcp-catalog.json（每次现读，丢文件即生效） */
+  async mcpCatalog(): Promise<McpCatalogEntry[]> {
+    const file = path.join(this.mcpServers.root, "mcp-catalog.json");
+    let user: McpCatalogEntry[] = [];
+    try {
+      user = normalizeCatalog(JSON.parse(await readFile(file, "utf8")));
+    } catch {
+      // 没有自定义目录或 JSON 损坏时只用内置
+    }
+    return mergeCatalog(user);
+  }
+
+  /** 预览其它客户端配置里的 MCP server；env/headers 只回 key，不落明文 */
+  async mcpImportPreview(): Promise<McpImportSourceView[]> {
+    const merged = await this.mcpServers.merge(this.mcpFileServers);
+    const existing = new Set(merged.map((entry) => entry.config.name));
+    const out: McpImportSourceView[] = [];
+    for (const source of this.mcpImportPaths) {
+      let text: string;
+      try {
+        text = await readFile(source.path, "utf8");
+      } catch {
+        continue;
+      }
+      let parsed: ReturnType<typeof parseServerDocument>;
+      try {
+        parsed = parseServerDocument(JSON.parse(text));
+      } catch {
+        out.push({ path: source.path, label: source.label, servers: [], error: "JSON 解析失败" });
+        continue;
+      }
+      if (parsed.servers.length === 0 && parsed.warnings.length === 0) continue;
+      out.push({
+        path: source.path,
+        label: source.label,
+        servers: parsed.servers.map((config) => ({
+          name: config.name,
+          transport: config.transport === "http" ? "http" : "stdio",
+          ...(config.command ? { command: config.command } : {}),
+          ...(config.url ? { url: config.url } : {}),
+          envKeys: Object.keys(config.env ?? {}),
+          headerKeys: Object.keys(config.headers ?? {}),
+          exists: existing.has(config.name),
+        })),
+        ...(parsed.warnings.length > 0 ? { error: parsed.warnings.slice(0, 3).join("; ") } : {}),
+      });
+    }
+    return out;
+  }
+
+  /** 把选中的 server 导入为页面配置并启用 */
+  async mcpImport(input: unknown): Promise<McpImportResultView> {
+    this.assertMcpIdle();
+    const record = (
+      typeof input === "object" && input !== null ? input : {}
+    ) as Record<string, unknown>;
+    const source = this.mcpImportPaths.find((entry) => entry.path === record.path);
+    if (!source) throw new HttpError(422, "INVALID_INPUT", "import path is not allowed");
+    if (record.confirm !== true) {
+      throw new HttpError(422, "MCP_CONFIRM_REQUIRED", "confirm is required to import servers");
+    }
+    let text: string;
+    try {
+      text = await readFile(source.path, "utf8");
+    } catch {
+      throw new HttpError(404, "MCP_IMPORT_NOT_FOUND", "config file not found: " + source.path);
+    }
+    let parsed: ReturnType<typeof parseServerDocument>;
+    try {
+      parsed = parseServerDocument(JSON.parse(text));
+    } catch {
+      throw new HttpError(422, "MCP_IMPORT_INVALID", "config file is not valid JSON");
+    }
+    const wanted = Array.isArray(record.names)
+      ? new Set(record.names.filter((name): name is string => typeof name === "string"))
+      : null;
+    const imported: string[] = [];
+    const skipped: Array<{ name: string; reason: string }> = [];
+    for (const config of parsed.servers) {
+      if (wanted && !wanted.has(config.name)) continue;
+      try {
+        await this.mcpServers.upsert(config, true);
+        await this.mcpServers.setEnabled(config.name, true);
+        imported.push(config.name);
+      } catch (error) {
+        skipped.push({
+          name: config.name,
+          reason: error instanceof Error ? error.message : String(error),
+        });
+      }
+    }
+    for (const warning of parsed.warnings) {
+      skipped.push({ name: warning.split(":")[0]?.trim() || "?", reason: warning });
+    }
+    if (imported.length > 0) await this.reloadMcp("created", imported[0]);
+    return { servers: await this.mcpView(), imported, skipped };
   }
 
   /** 全局设置：模型条目（多供应商）+ 默认模型 + 通用默认值 */
@@ -3298,6 +3607,8 @@ export class BotManager {
       maxToolCalls?: unknown;
       enabledTools?: unknown;
       enabledSkills?: unknown;
+      enabledMcpServers?: unknown;
+      enabledMcpTools?: unknown;
       contextChars?: unknown;
       reasoningEffort?: unknown;
     },
@@ -3454,6 +3765,41 @@ export class BotManager {
       profile.enabledSkills = next;
     }
 
+    let mcpChanged = false;
+    if (input.enabledMcpServers !== undefined) {
+      if (
+        !Array.isArray(input.enabledMcpServers) ||
+        input.enabledMcpServers.some((name) => typeof name !== "string")
+      ) {
+        throw new HttpError(422, "INVALID_INPUT", "enabledMcpServers must be a string array");
+      }
+      const available = new Set(this.mcpServerNames());
+      const next = [
+        ...new Set(input.enabledMcpServers.filter((name): name is string => available.has(name))),
+      ];
+      const current = this.enabledMcpServersFor(profile);
+      mcpChanged = next.length !== current.length || next.some((name) => !current.includes(name));
+      profile.enabledMcpServers = next;
+    }
+
+    if (input.enabledMcpTools !== undefined) {
+      if (
+        !Array.isArray(input.enabledMcpTools) ||
+        input.enabledMcpTools.some((name) => typeof name !== "string")
+      ) {
+        throw new HttpError(422, "INVALID_INPUT", "enabledMcpTools must be a string array");
+      }
+      const available = new Set(
+        this.mcp.toolSummaries().map((tool) => tool.name),
+      );
+      const next = [
+        ...new Set(input.enabledMcpTools.filter((name): name is string => available.has(name))),
+      ];
+      const current = this.enabledMcpToolsFor(profile);
+      mcpChanged = mcpChanged || next.length !== current.length || next.some((name) => !current.includes(name));
+      profile.enabledMcpTools = next;
+    }
+
     let workspaceChanged = false;
     if (input.workspace !== undefined) {
       let nextWorkspace: string;
@@ -3478,7 +3824,7 @@ export class BotManager {
     state.profile = profile;
     // 预算变化只改 runtime 上限，不重建 runtime，避免打断正在进行的 Turn
     if (contextChanged) state.runtime.setContextChars(profile.contextChars);
-    if (workspaceChanged || soulChanged || limitsChanged || toolsChanged || skillsChanged || modelChanged) {
+    if (workspaceChanged || soulChanged || limitsChanged || toolsChanged || skillsChanged || mcpChanged || modelChanged) {
       const messages = state.record.messages;
       const summary = state.record.summary;
       state.runtime = this.createRuntime(
@@ -3492,6 +3838,8 @@ export class BotManager {
         this.reasoningEffortFor(profile),
         profile.contextChars,
         this.enabledSkillsFor(profile),
+        this.enabledMcpServersFor(profile),
+        this.enabledMcpToolsFor(profile),
       );
       state.runtime.restoreMessages(messages);
       state.runtime.setContextSummary(summary);
@@ -4769,6 +5117,7 @@ export class BotManager {
   }
 
   async close(): Promise<void> {
+    this.stopConfigWatch();
     if (this.mcpRebuildTimer) {
       clearTimeout(this.mcpRebuildTimer);
       this.mcpRebuildTimer = null;

@@ -11,6 +11,7 @@ export * from "./notes.ts";
 export * from "./knowledge.ts";
 export * from "./skills.ts";
 export * from "./mcp-servers.ts";
+export * from "./mcp-catalog.ts";
 export * from "./vault.ts";
 export * from "./settings.ts";
 export * from "./secrets.ts";

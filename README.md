@@ -61,7 +61,10 @@ pnpm web:build               # 构建到 apps/web/dist，由 hl-web 直接服务
 - 输入框可直接切换当前 Bot 的模型（下拉来自全局模型池），也可上传文件/图片（点击回形针、拖拽或粘贴）；附件存到该 Bot 工作区的 `.hl/uploads/<日期>/`，随消息把路径交给 Agent 读取，单文件上限 50 MB、每条最多 8 个。
 - 非 loopback 必须经 HTTPS 反向代理（Caddy / Nginx / Tailscale Serve）；`/auth` 在 SPA 回退之前注册。
 - 全局设置新增「Skills」：可从 GitHub 仓库/子目录、通用 Git、zip/tar.gz 直链或单个 `SKILL.md` 安装，也可只读扫描本地目录（默认含 `~/.codebuddy/skills/`）；支持检查更新、一键升级、快照回滚、卸载与正文编辑。每个 Bot 在「Bot 配置 → Skills」单独开关，默认只启用已安装技能，本地目录技能需手动开启。
-- Bot 配置新增「MCP」Tab：按 server 分组展示该 Bot 可见的 MCP 工具（`mcp.<server>.<tool>`），逐个开关并写入 `enabledTools`。MCP server 仍由 `~/.hl/config.yaml` 的 `mcp.servers` 配置；Web 端暂不提供 server 管理入口。
+- 全局设置新增「MCP」管理页：新增/编辑/删除 stdio 与 HTTP server，启停、测试连接、重启，展示连接状态、工具与错误；页面配置存 `~/.hl/web/mcp.json`，与 `config.yaml` 同名时覆盖。新增 stdio 默认停用且需确认会在本机执行命令；HTTP 默认只允许公网与本机回环。增删改与启停即时重连并重建 runtime，不需要重启 host；直接改 `config.yaml` 的 `mcp.servers` 也会热加载。
+- Bot 配置的「MCP」Tab 按 server 选择该 Bot 使用哪些 MCP（`enabledMcpServers`，省略=全部），可展开逐工具开关（`enabledMcpTools`）；MCP 工具不受 `enabledTools` 白名单影响。
+- 想快速试：`pnpm demo:mcp` 自检内置示例 server（`now` / `calc` / `roll_dice`），再到全局设置 → MCP 点「添加示例」即可一键接入，详见 [docs/MCP.md](docs/MCP.md) §2.2。
+- 加 MCP 不用改代码：页面「预设」填参数、或「导入」Claude Desktop / Cursor / CodeBuddy / Codex 的已有配置；也可以把 server JSON 丢进 `~/.hl/web/mcp.d/*.json`，或写自定义预设到 `~/.hl/web/mcp-catalog.json`。目录与配置文件改动都会热生效，详见 [docs/MCP.md](docs/MCP.md) §2.3。
 - UI 冒烟：`pnpm exec playwright install chromium` 后运行 `pnpm web:smoke`（FakeProvider，截图在 `/tmp/hl-web-*.png`）；无显示器时可用 `HL_CHROME_PATH` 指向已有 Chromium。
 
 ## 终端界面

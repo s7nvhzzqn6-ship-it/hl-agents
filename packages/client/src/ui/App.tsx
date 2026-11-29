@@ -30,6 +30,7 @@ import { MemoryPage } from "./memory-panel.tsx";
 import { KnowledgePage } from "./knowledge-panel.tsx";
 import { VaultPage } from "./vault-panel.tsx";
 import { SkillsPage } from "./skills-panel.tsx";
+import { McpPage } from "./mcp-panel.tsx";
 import {
   ArrowDownIcon,
   ArrowUpIcon,
@@ -240,6 +241,7 @@ export function App() {
   const [vaultOpen, setVaultOpen] = useState(false);
   const [vaultVersion, setVaultVersion] = useState(0);
   const [skillsOpen, setSkillsOpen] = useState(false);
+  const [mcpOpen, setMcpOpen] = useState(false);
   // 侧边对话面板（@ 委托 / 点击 Bot 头像）
   const [dockOpen, setDockOpen] = useState(false);
   const [panelBotId, setPanelBotId] = useState<string | null>(null);
@@ -570,6 +572,9 @@ export function App() {
             refreshBotsSoon();
           } else if (event.type === "vault.changed") {
             setVaultVersion((value) => value + 1);
+          } else if (event.type === "mcp.changed") {
+            // MCP 连接/工具变化：刷新 Bot 快照，打开中的设置页下次读取即为最新
+            refreshBotsSoon();
           }
         },
         onError: () => {
@@ -2345,7 +2350,7 @@ export function App() {
             </div>
           </div>
         ) : null}
-        <div className={knowledgeOpen || memoryOpen || vaultOpen || skillsOpen ? "hidden" : "flex min-h-0 min-w-0 flex-1 flex-col"}>
+        <div className={knowledgeOpen || memoryOpen || vaultOpen || skillsOpen || mcpOpen ? "hidden" : "flex min-h-0 min-w-0 flex-1 flex-col"}>
         <header className="flex h-14 shrink-0 items-center border-b border-black/[0.06] px-3 sm:px-6">
           <div className="mx-auto flex w-full max-w-[1000px] items-center gap-3 xl:max-w-[1120px] 2xl:max-w-[1280px]">
           <button
@@ -2536,6 +2541,9 @@ export function App() {
         {skillsOpen ? (
           <SkillsPage onClose={() => setSkillsOpen(false)} onError={(message) => setError(message)} />
         ) : null}
+        {mcpOpen ? (
+          <McpPage onClose={() => setMcpOpen(false)} onError={(message) => setError(message)} />
+        ) : null}
       </main>
 
       <BotDock
@@ -2574,6 +2582,10 @@ export function App() {
             setSettingsOpen(false);
             setSkillsOpen(true);
           }}
+          onOpenMcp={() => {
+            setSettingsOpen(false);
+            setMcpOpen(true);
+          }}
         />
       ) : null}
       {botSettingsId ? (
@@ -2582,6 +2594,10 @@ export function App() {
           initialTab={botSettingsTab}
           onClose={() => setBotSettingsId(null)}
           onSaved={() => void refreshAfterSettings()}
+          onOpenMcp={() => {
+            setBotSettingsId(null);
+            setMcpOpen(true);
+          }}
         />
       ) : null}
       {creatingBot ? (
@@ -2794,6 +2810,7 @@ function GlobalSettingsDialog({
   onChanged,
   onOpenVault,
   onOpenSkills,
+  onOpenMcp,
 }: {
   meta: WebMeta;
   onClose: () => void;
@@ -2801,6 +2818,7 @@ function GlobalSettingsDialog({
   onChanged: () => void;
   onOpenVault: () => void;
   onOpenSkills: () => void;
+  onOpenMcp: () => void;
 }) {
   const [view, setView] = useState<SettingsView | null>(null);
   const [saving, setSaving] = useState(false);
@@ -2957,13 +2975,14 @@ function GlobalSettingsDialog({
   }
 
   const navItems: Array<{
-    key: "models" | "general" | "remote" | "about" | "vault" | "skills";
+    key: "models" | "general" | "remote" | "about" | "vault" | "skills" | "mcp";
     label: string;
   }> = [
     { key: "general", label: "通用" },
     { key: "models", label: "模型" },
     { key: "vault", label: "保管库" },
     { key: "skills", label: "Skills" },
+    { key: "mcp", label: "MCP" },
     { key: "remote", label: "远程连接" },
     { key: "about", label: "关于" },
   ];
@@ -3006,6 +3025,10 @@ function GlobalSettingsDialog({
                 }
                 if (item.key === "skills") {
                   onOpenSkills();
+                  return;
+                }
+                if (item.key === "mcp") {
+                  onOpenMcp();
                   return;
                 }
                 setSection(item.key);
@@ -3495,17 +3518,26 @@ function GlobalSettingsDialog({
   );
 }
 
+/** 从 mcp.<server>.<tool> 中取出 server 名 */
+function mcpServerOf(toolName: string): string {
+  const rest = toolName.startsWith("mcp.") ? toolName.slice(4) : toolName;
+  const index = rest.indexOf(".");
+  return index >= 0 ? rest.slice(0, index) : rest;
+}
+
 /** Bot 专属设置（右键 Bot 卡片）：名字、工作目录、选用模型 */
 function BotSettingsDialog({
   botId,
   initialTab = "general",
   onClose,
   onSaved,
+  onOpenMcp,
 }: {
   botId: string;
   initialTab?: BotSettingsTab;
   onClose: () => void;
   onSaved: () => void;
+  onOpenMcp: () => void;
 }) {
   const [view, setView] = useState<BotSettingsView | null>(null);
   const [name, setName] = useState("");
@@ -3578,9 +3610,11 @@ function BotSettingsDialog({
 
   function setAllTools(enabled: boolean): void {
     if (!view) return;
-    void patch({
-      enabledTools: enabled ? view.availableTools.map((tool) => tool.name) : [],
-    });
+    // MCP 工具由 server / MCP Tab 单独控制，这里只处理内置与协作工具
+    const names = view.availableTools
+      .map((tool) => tool.name)
+      .filter((name) => !name.startsWith("mcp."));
+    void patch({ enabledTools: enabled ? names : [] });
   }
 
   function toggleTool(name: string, enabled: boolean): void {
@@ -3601,6 +3635,25 @@ function BotSettingsDialog({
     void patch({ enabledSkills: next });
   }
 
+  function toggleMcpServer(name: string, enabled: boolean): void {
+    if (!view) return;
+    const current =
+      view.enabledMcpServers ?? view.availableMcpServers.map((server) => server.name);
+    const next = enabled
+      ? Array.from(new Set([...current, name]))
+      : current.filter((entry) => entry !== name);
+    void patch({ enabledMcpServers: next });
+  }
+
+  function toggleMcpTool(name: string, enabled: boolean): void {
+    if (!view) return;
+    const current = view.enabledMcpTools ?? [];
+    const next = enabled
+      ? Array.from(new Set([...current, name]))
+      : current.filter((entry) => entry !== name);
+    void patch({ enabledMcpTools: next });
+  }
+
   async function patch(input: {
     name?: string;
     avatar?: BotAvatarStyle | null;
@@ -3612,6 +3665,8 @@ function BotSettingsDialog({
     maxToolCalls?: number;
     enabledTools?: string[];
     enabledSkills?: string[];
+    enabledMcpServers?: string[];
+    enabledMcpTools?: string[];
     reasoningEffort?: BotSettingsView["reasoningEffort"];
   }): Promise<void> {
     if (saving) return;
@@ -4014,7 +4069,9 @@ function BotSettingsDialog({
           </div>
 
           {(() => {
-            const all = view?.availableTools ?? [];
+            const all = (view?.availableTools ?? []).filter(
+              (tool) => !tool.name.startsWith("mcp."),
+            );
             const enabledNames = new Set(view?.enabledTools ?? all.map((tool) => tool.name));
             const enabledCount = all.filter((tool) => enabledNames.has(tool.name)).length;
             const query = toolQuery.trim().toLowerCase();
@@ -4164,89 +4221,119 @@ function BotSettingsDialog({
       {tab === "mcp" ? (
         <div className="space-y-3">
           {(() => {
+            const servers = view?.availableMcpServers ?? [];
+            const enabledServers = new Set(view?.enabledMcpServers ?? []);
             const mcpTools = (view?.availableTools ?? []).filter((tool) =>
               tool.name.startsWith("mcp."),
             );
-            const enabledNames = new Set(view?.enabledTools ?? []);
-            const groups = new Map<
-              string,
-              Array<{ name: string; label: string; risk: string; description: string }>
-            >();
-            for (const tool of mcpTools) {
-              const rest = tool.name.slice("mcp.".length);
-              const index = rest.indexOf(".");
-              const server = index >= 0 ? rest.slice(0, index) : rest;
-              const label = index >= 0 ? rest.slice(index + 1) : tool.name;
-              const list = groups.get(server) ?? [];
-              list.push({
-                name: tool.name,
-                label,
-                risk: tool.risk,
-                description: tool.description,
-              });
-              groups.set(server, list);
-            }
-            const enabledCount = mcpTools.filter((tool) => enabledNames.has(tool.name)).length;
+            const enabledTools = new Set(view?.enabledMcpTools ?? []);
+            const enabledCount = servers.filter((server) =>
+              enabledServers.has(server.name),
+            ).length;
+            const dots: Record<string, string> = {
+              connected: "bg-emerald-500",
+              connecting: "bg-amber-400",
+              error: "bg-rose-500",
+            };
             return (
               <>
-                <div className="flex flex-wrap items-center justify-between gap-2">
+                <div className="flex flex-wrap items-start justify-between gap-2">
                   <div className="min-w-0">
-                    <div className="text-[13px] font-medium text-zinc-900">MCP 工具</div>
+                    <div className="text-[13px] font-medium text-zinc-900">MCP server</div>
                     <div className="mt-0.5 text-[11px] text-zinc-500">
-                      来自 config.yaml 的 mcp.servers；关闭后该 Bot 不会看到对应工具
+                      选择该 Bot 可用的 MCP server；关闭后其工具不注入 runtime
                     </div>
                   </div>
-                  <span className="text-[11px] text-zinc-500">
-                    已启用 {enabledCount} / {mcpTools.length}
-                  </span>
+                  <div className="flex items-center gap-2">
+                    <span className="text-[11px] text-zinc-500">
+                      已启用 {enabledCount} / {servers.length}
+                    </span>
+                    <button
+                      type="button"
+                      onClick={onOpenMcp}
+                      className="rounded-lg bg-black/[0.05] px-2.5 py-1 text-[11px] text-zinc-700 transition hover:bg-black/[0.09]"
+                    >
+                      全局管理
+                    </button>
+                  </div>
                 </div>
 
-                {mcpTools.length === 0 ? (
+                {servers.length === 0 ? (
                   <p className="rounded-xl bg-black/[0.03] px-3 py-6 text-center text-[12px] text-zinc-500">
-                    未发现 MCP 工具；在 ~/.hl/config.yaml 配置 mcp.servers 后重启 host
+                    全局没有启用中的 MCP server；在「全局设置 → MCP」添加并启用后即可在此选择
                   </p>
                 ) : (
                   <div className="space-y-2">
-                    {[...groups.entries()].map(([server, tools]) => (
-                      <section key={server} className="overflow-hidden rounded-xl bg-black/[0.03]">
-                        <div className="flex items-center justify-between px-3.5 pb-1.5 pt-2.5">
-                          <span className="font-mono text-[11px] text-zinc-700">{server}</span>
-                          <span className="text-[10px] text-zinc-500">
-                            {tools.filter((tool) => enabledNames.has(tool.name)).length}/
-                            {tools.length}
-                          </span>
-                        </div>
-                        <div className="p-1.5 pt-0">
-                          {tools.map((tool) => (
-                            <div
-                              key={tool.name}
-                              className="flex h-9 items-center gap-3 rounded-lg px-2 transition hover:bg-black/[0.04]"
-                            >
-                              <span
-                                className="w-[150px] shrink-0 truncate font-mono text-[12px] text-zinc-900"
-                                title={tool.name}
-                              >
-                                {tool.label}
-                              </span>
-                              <span className="hidden min-w-0 flex-1 truncate text-[11px] text-zinc-500 sm:block">
-                                {tool.description}
-                              </span>
-                              {tool.risk === "destructive" ? (
-                                <span className="shrink-0 rounded-full bg-rose-500/10 px-1.5 py-0.5 text-[10px] text-rose-700">
-                                  destructive
-                                </span>
-                              ) : null}
-                              <Toggle
-                                checked={enabledNames.has(tool.name)}
-                                disabled={saving || !view}
-                                label={tool.name}
-                                onChange={(next) => toggleTool(tool.name, next)}
-                              />
+                    {servers.map((server) => {
+                      const on = enabledServers.has(server.name);
+                      const tools = mcpTools.filter(
+                        (tool) => mcpServerOf(tool.name) === server.name,
+                      );
+                      return (
+                        <section
+                          key={server.name}
+                          className="overflow-hidden rounded-xl bg-black/[0.03]"
+                        >
+                          <div className="flex items-center gap-2 px-3.5 py-2.5">
+                            <span
+                              className={
+                                "h-1.5 w-1.5 shrink-0 rounded-full " +
+                                (dots[server.state] ?? "bg-zinc-300")
+                              }
+                            />
+                            <span className="min-w-0 truncate font-mono text-[12px] text-zinc-900">
+                              {server.name}
+                            </span>
+                            <span className="shrink-0 rounded-full bg-black/[0.05] px-1.5 py-0.5 font-mono text-[10px] text-zinc-500">
+                              {server.transport}
+                            </span>
+                            <span className="shrink-0 text-[10px] text-zinc-500">
+                              {server.toolCount} 个工具
+                            </span>
+                            <span className="min-w-0 flex-1 truncate text-[10px] text-zinc-400">
+                              {on ? "已注入该 Bot" : "已关闭"}
+                            </span>
+                            <Toggle
+                              checked={on}
+                              disabled={saving || !view}
+                              label={"MCP server " + server.name}
+                              onChange={(next) => toggleMcpServer(server.name, next)}
+                            />
+                          </div>
+                          {on && tools.length > 0 ? (
+                            <div className="border-t border-black/[0.05] p-1.5">
+                              {tools.map((tool) => (
+                                <div
+                                  key={tool.name}
+                                  className="flex h-9 items-center gap-3 rounded-lg px-2 transition hover:bg-black/[0.04]"
+                                >
+                                  <span
+                                    className="w-[150px] shrink-0 truncate font-mono text-[12px] text-zinc-900"
+                                    title={tool.name}
+                                  >
+                                    {tool.name.slice(("mcp." + server.name + ".").length)}
+                                  </span>
+                                  <span className="hidden min-w-0 flex-1 truncate text-[11px] text-zinc-500 sm:block">
+                                    {tool.description}
+                                  </span>
+                                  {tool.risk === "destructive" ? (
+                                    <span className="shrink-0 rounded-full bg-rose-500/10 px-1.5 py-0.5 text-[10px] text-rose-700">
+                                      destructive
+                                    </span>
+                                  ) : null}
+                                  <Toggle
+                                    checked={enabledTools.has(tool.name)}
+                                    disabled={saving || !view}
+                                    label={tool.name}
+                                    onChange={(next) => toggleMcpTool(tool.name, next)}
+                                  />
+                                </div>
+                              ))}
                             </div>
-                          ))}
-                        </div>
-                      </section>
-                    ))}
+                          ) : null}
+                        </section>
+                      );
+                    })}
                   </div>
                 )}
               </>

@@ -206,6 +206,10 @@ created_by: chief
 ├── local/            # 手工放入的只读技能
 └── .snapshots/       # 更新前快照
 
+~/.hl/web/mcp.json          # 页面管理的 MCP server（可写）
+~/.hl/web/mcp.d/*.json      # 目录化 MCP 配置（只读，丢文件即生效）
+~/.hl/web/mcp-catalog.json  # 自定义预设（按 id 覆盖内置，可选）
+
 ~/.hl/web/bots/<id>/settings.json   # 运行配置
 {
   "name": "...", "workspace": "...", "model": "...",
@@ -214,7 +218,9 @@ created_by: chief
   "contextChars": 200000,  // 自动摘要阈值（字符，32000–2000000）
   "reasoningEffort": "auto", // auto/off/low/medium/high；auto 使用模型默认
   "enabledTools": ["read", "write", "edit", "bash", "bot_delegate"], // 省略=全部启用
-  "enabledSkills": ["diagnose"]  // 省略=只启用已安装技能；空数组=全部关闭
+  "enabledSkills": ["diagnose"],  // 省略=只启用已安装技能；空数组=全部关闭
+  "enabledMcpServers": ["echo"],  // 省略=全部启用；空数组=全部关闭
+  "enabledMcpTools": ["mcp.echo.echo"] // 省略=所选 server 全部工具
 }
 ~~~
 
@@ -222,7 +228,7 @@ enabledTools 在创建 runtime 时过滤注册的工具；修改后重建 runtim
 
 `enabledSkills` 控制该 Bot 可见的技能菜单与 `skill_load` 范围：省略时只默认启用 `~/.hl/skills/installed/` 里的受管技能；本地扫描目录（含 `~/.codebuddy/skills/`）的技能默认关闭，需在 Bot 配置 → Skills 手动开启。技能正文不常驻上下文，由 `skill_load` 按需读取。安装、更新、回滚与安全边界见 [SKILLS.md](SKILLS.md)。
 
-MCP server 仍以 `config.yaml` 的 `mcp.servers` 为主；`~/.hl/web/mcp.json` 若存在会参与合并（同名时页面优先，新增 stdio 默认停用）。当前 Web 只在 Bot 配置的 MCP Tab 展示工具开关，暂不提供 server 管理入口。详见 [MCP.md](MCP.md) §2.1。
+MCP 有两层开关：全局设置 → MCP 管理 server（页面配置 `~/.hl/web/mcp.json`，目录化配置 `~/.hl/web/mcp.d/*.json`，以及 `config.yaml` 的 `mcp.servers`；优先级依次升高，同名页面覆盖下层），启用后即时连接并重建 runtime，无需重启 host；Bot 配置 → MCP 用 `enabledMcpServers` / `enabledMcpTools` 选择 server 与工具，关闭的不会注入 runtime。直接改 `config.yaml` 或往 `mcp.d/` 丢文件都会热生效；预设可写在 `~/.hl/web/mcp-catalog.json`，新增 MCP server 不需要改代码。详见 [MCP.md](MCP.md) §2.1 / §2.3。
 
 ## 3. 合并规则
 
