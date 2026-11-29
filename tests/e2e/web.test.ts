@@ -692,6 +692,32 @@ test("web: model and workspace settings update and survive restart", async () =>
     assert.equal(botPatchedBody.group, "工作");
     assert.deepEqual(botPatchedBody.groups, ["工作"]);
 
+    // 上下文预算：每 Bot 可调，并反映在快照用量里
+    const contextPatched = await fetch(server.url + BOT + "/settings", {
+      method: "PATCH",
+      headers,
+      body: JSON.stringify({ contextChars: 320_000 }),
+    });
+    assert.equal(contextPatched.status, 200);
+    const contextBody = (await contextPatched.json()) as { contextChars: number };
+    assert.equal(contextBody.contextChars, 320_000);
+    const contextResponse = await fetch(server.url + BOT + "/conversation", { headers });
+    const contextSnap = (await contextResponse.json()) as {
+      contextUsage: {
+        used: number;
+        limit: number;
+        breakdown: { system: number; tools: number; messages: number };
+      };
+    };
+    assert.equal(contextSnap.contextUsage.limit, 320_000);
+    assert.ok(contextSnap.contextUsage.used >= contextSnap.contextUsage.breakdown.system);
+    const badContext = await fetch(server.url + BOT + "/settings", {
+      method: "PATCH",
+      headers,
+      body: JSON.stringify({ contextChars: 1_000 }),
+    });
+    assert.equal(badContext.status, 422);
+
     const listedWithGroup = (await (await fetch(server.url + "/api/bots", { headers })).json()) as Array<{
       id: string;
       group?: string;

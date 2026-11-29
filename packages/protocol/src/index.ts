@@ -124,6 +124,18 @@ export interface ConversationMeta {
   usage: Usage;
 }
 
+/** 上下文用量：字符口径，tools 为工具 schema 的近似开销 */
+export interface ContextUsageView {
+  used: number;
+  limit: number;
+  ratio: number;
+  breakdown: {
+    system: number;
+    tools: number;
+    messages: number;
+  };
+}
+
 export interface ConversationSnapshot {
   conversation: ConversationMeta;
   turns: TurnView[];
@@ -132,6 +144,7 @@ export interface ConversationSnapshot {
   epoch: string;
   hasMore: boolean;
   nextBefore?: string;
+  contextUsage: ContextUsageView;
 }
 
 /** 模型供应商：都走 OpenAI 兼容协议，差别只在默认端点与思考参数 */
@@ -246,6 +259,8 @@ export interface BotSettingsView {
   models: string[];
   maxSteps: number;
   maxToolCalls: number;
+  /** 自动摘要阈值（字符）；每 Bot 可调 */
+  contextChars: number;
   /** auto 使用模型默认；off/low/medium/high 显式控制思考强度 */
   reasoningEffort: ReasoningEffortSetting;
   context: "auto-summary";

@@ -40,6 +40,8 @@ export interface BotSettings {
   maxSteps: number;
   /** 单轮最多工具调用次数 */
   maxToolCalls: number;
+  /** 上下文预算（字符）：到达 70% 触发自动摘要 */
+  contextChars: number;
   /** 启用的工具名；undefined 表示全部启用 */
   enabledTools?: string[];
   /** auto 使用模型默认；off/low/medium/high 控制思考强度 */
@@ -70,6 +72,13 @@ export function normalizeLimit(
   if (typeof value !== "number" || !Number.isFinite(value)) return fallback;
   const rounded = Math.floor(value);
   if (rounded < min || rounded > max) return fallback;
+  return rounded;
+}
+
+export function normalizeContextChars(value: unknown, fallback: number): number {
+  if (typeof value !== "number" || !Number.isFinite(value)) return fallback;
+  const rounded = Math.floor(value);
+  if (rounded < 32_000 || rounded > 2_000_000) return fallback;
   return rounded;
 }
 
@@ -296,6 +305,7 @@ export class BotSettingsStore {
           0,
           MAX_TOOL_CALLS_LIMIT,
         ),
+        contextChars: normalizeContextChars(parsed.contextChars, fallback.contextChars),
         enabledTools: normalizeToolList(parsed.enabledTools) ?? fallback.enabledTools,
         reasoningEffort: normalizeReasoningEffort(
           parsed.reasoningEffort,

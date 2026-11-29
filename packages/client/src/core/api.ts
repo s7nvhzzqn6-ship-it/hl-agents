@@ -182,6 +182,7 @@ export const api = {
       maxSteps?: number;
       maxToolCalls?: number;
       enabledTools?: string[];
+      contextChars?: number;
       reasoningEffort?: ReasoningEffortSetting;
     },
   ): Promise<BotSettingsView> =>

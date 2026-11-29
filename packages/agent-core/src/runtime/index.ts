@@ -49,7 +49,7 @@ export class AgentRuntime {
   private readonly workspace: string;
   private readonly maxSteps: number;
   private readonly maxToolCalls: number;
-  private readonly maxContextChars: number;
+  private maxContextChars: number;
   private readonly trimEnabled: boolean;
   private readonly temperature: number | undefined;
   private readonly maxTokens: number | undefined;
@@ -95,6 +95,17 @@ export class AgentRuntime {
 
   setReasoningEffort(effort: ReasoningEffort | undefined): void {
     this.reasoningEffort = effort;
+  }
+
+  /** 每 Bot 可调上下文预算；下一次模型步的 trimHistory 立即生效 */
+  setContextChars(chars: number): void {
+    if (!Number.isFinite(chars)) return;
+    this.maxContextChars = Math.max(1_000, Math.floor(chars));
+  }
+
+  /** 摘要 / 会话状态 / 长期事实会拼进 system prompt，计入上下文用量 */
+  contextOverheadChars(): number {
+    return this.contextSummary.length + this.contextState.length + this.contextFacts.length;
   }
 
   /** 运行中插话：宿主负责排队与持久化，runtime 在每个模型步前拉取并入上下文 */

@@ -15,6 +15,7 @@ import type {
   BotSummary,
   ConversationMeta,
   ConversationSnapshot,
+  ContextUsageView,
   FactProposalStatus,
   FactProposalView,
   HostEvent,
@@ -36,7 +37,7 @@ import type {
   VaultProposalView,
   WebMeta,
 } from "@hl/protocol";
-import { messagesChars, planCompaction, summarizeHistory } from "./compact.ts";
+import { messageChars, messagesChars, planCompaction, summarizeHistory } from "./compact.ts";
 import { SessionStateStore, formatSessionState, type SessionState } from "./session-state.ts";
 import {
   FactStore,
@@ -246,9 +247,8 @@ export class BotManager {
     string,
     { taskId: string; memoryScope: MemoryScope }
   >();
+  /** 全局默认上下文预算；已有 Bot 用自己保存的 contextChars */
   private readonly maxContextChars: number;
-  private readonly compactAt: number;
-  private readonly keepChars: number;
   /** 全局模型条目（多供应商）；各 Bot 按名字选用 */
   private models: ModelEntry[];
   private model: string;
@@ -261,6 +261,8 @@ export class BotManager {
     uiFontSize: "sm" | "md" | "lg";
   };
   private readonly providerCache = new Map<string, Provider>();
+  /** 运行时的工具 schema 字符开销：用于上下文用量统计 */
+  private readonly runtimeToolChars = new WeakMap<AgentRuntime, number>();
 
   constructor(options: ManagerOptions) {
     this.config = options.config;
@@ -300,8 +302,6 @@ export class BotManager {
       uiFontSize: "md",
     };
     this.maxContextChars = options.config.maxContextChars ?? 200_000;
-    this.compactAt = Math.floor(this.maxContextChars * 0.7);
-    this.keepChars = Math.floor(this.maxContextChars * 0.35);
     this.metaHarness = this.buildMetaHarness();
   }
 
@@ -421,6 +421,7 @@ export class BotManager {
         state.profile.maxToolCalls,
         state.profile.enabledTools,
         this.reasoningEffortFor(state.profile),
+        state.profile.contextChars,
       );
       state.runtime.restoreMessages(messages);
       state.runtime.setContextSummary(summary);
@@ -444,10 +445,18 @@ export class BotManager {
     maxToolCalls: number,
     enabledTools?: string[],
     reasoningEffort?: ReasoningEffort,
+    contextChars: number = this.maxContextChars,
   ): AgentRuntime {
     const entry = this.modelEntry(model);
     const harness = createHarness({
-      config: { ...this.config, model: entry.model, workspace, maxSteps, maxToolCalls },
+      config: {
+        ...this.config,
+        model: entry.model,
+        workspace,
+        maxSteps,
+        maxToolCalls,
+        maxContextChars: contextChars,
+      },
       provider: this.providerFor(entry),
       allowBash: this.allowBash,
       surface: "web",
@@ -473,6 +482,10 @@ export class BotManager {
     harness.runtime.setModel(entry.model);
     harness.runtime.setReasoningEffort(reasoningEffort);
     harness.runtime.setUserMessageSource(() => this.drainSteer(botId));
+    const toolChars = harness.registry
+      .schemas()
+      .reduce((sum, schema) => sum + JSON.stringify(schema).length + 16, 0);
+    this.runtimeToolChars.set(harness.runtime, toolChars);
     return harness.runtime;
   }
 
@@ -2365,6 +2378,7 @@ export class BotManager {
       model: this.model,
       maxSteps: this.defaults.maxSteps,
       maxToolCalls: this.defaults.maxToolCalls,
+      contextChars: this.maxContextChars,
       reasoningEffort: "auto",
     });
     await this.loadIdentity(botId);
@@ -2381,6 +2395,7 @@ export class BotManager {
       profile.maxToolCalls,
       profile.enabledTools,
       this.reasoningEffortFor(profile),
+      profile.contextChars,
     );
     runtime.restoreMessages(record.messages);
     runtime.setContextSummary(record.summary);
@@ -2679,6 +2694,7 @@ export class BotManager {
       models: this.models.map((entry) => entry.name),
       maxSteps: state.profile.maxSteps,
       maxToolCalls: state.profile.maxToolCalls,
+      contextChars: state.profile.contextChars,
       reasoningEffort: state.profile.reasoningEffort,
       context: "auto-summary",
       soul: this.soulCache.get(botId) ?? "",
@@ -2830,6 +2846,7 @@ export class BotManager {
       maxSteps?: unknown;
       maxToolCalls?: unknown;
       enabledTools?: unknown;
+      contextChars?: unknown;
       reasoningEffort?: unknown;
     },
   ): Promise<BotSettingsView> {
@@ -2884,6 +2901,24 @@ export class BotManager {
     }
 
     let limitsChanged = false;
+    let contextChanged = false;
+    if (input.contextChars !== undefined) {
+      if (
+        typeof input.contextChars !== "number" ||
+        !Number.isFinite(input.contextChars) ||
+        input.contextChars < 32_000 ||
+        input.contextChars > 2_000_000
+      ) {
+        throw new HttpError(
+          422,
+          "INVALID_INPUT",
+          "contextChars must be between 32000 and 2000000",
+        );
+      }
+      const nextChars = Math.floor(input.contextChars);
+      contextChanged = nextChars !== profile.contextChars;
+      profile.contextChars = nextChars;
+    }
     if (input.reasoningEffort !== undefined) {
       if (!isReasoningEffortSetting(input.reasoningEffort)) {
         throw new HttpError(
@@ -2960,6 +2995,8 @@ export class BotManager {
     const nameChanged = profile.name !== state.profile.name;
     const modelChanged = profile.model !== state.profile.model;
     state.profile = profile;
+    // 预算变化只改 runtime 上限，不重建 runtime，避免打断正在进行的 Turn
+    if (contextChanged) state.runtime.setContextChars(profile.contextChars);
     if (workspaceChanged || soulChanged || limitsChanged || toolsChanged || modelChanged) {
       const messages = state.record.messages;
       const summary = state.record.summary;
@@ -2972,6 +3009,7 @@ export class BotManager {
         profile.maxToolCalls,
         profile.enabledTools,
         this.reasoningEffortFor(profile),
+        profile.contextChars,
       );
       state.runtime.restoreMessages(messages);
       state.runtime.setContextSummary(summary);
@@ -3316,6 +3354,26 @@ export class BotManager {
       epoch: this.epoch,
       hasMore: start > 0,
       nextBefore: start > 0 ? turns[0]?.id : undefined,
+      contextUsage: this.contextUsageOf(state),
+    };
+  }
+
+  /** 上下文用量：system 提示词 + 工具 schema + 对话消息，按 Bot 自己的预算计算 */
+  private contextUsageOf(state: ConversationState): ContextUsageView {
+    const messages = state.runtime.getMessages();
+    const systemMessage = messages[0]?.role === "system" ? messages[0] : undefined;
+    const system =
+      (systemMessage ? messageChars(systemMessage) : 0) + state.runtime.contextOverheadChars();
+    const rest = systemMessage ? messages.slice(1) : [...messages];
+    const conversation = messagesChars(rest);
+    const tools = this.runtimeToolChars.get(state.runtime) ?? 0;
+    const limit = Math.max(1, state.profile.contextChars);
+    const used = system + tools + conversation;
+    return {
+      used,
+      limit,
+      ratio: Math.min(1, used / limit),
+      breakdown: { system, tools, messages: conversation },
     };
   }
 
@@ -4261,7 +4319,7 @@ export class BotManager {
    */
   private async maybeCheckpoint(state: ConversationState): Promise<void> {
     const total = messagesChars(state.record.messages);
-    const ratio = total / Math.max(1, this.maxContextChars);
+    const ratio = total / Math.max(1, state.profile.contextChars);
     const cursor = state.record.checkpoint ?? { covered: 0, fired: [] };
     const crossed = CHECKPOINT_RATIOS.filter(
       (threshold) => ratio >= threshold && !cursor.fired.includes(threshold),
@@ -4311,8 +4369,8 @@ export class BotManager {
   /** 超预算时把最早的整轮压成摘要，保留最近 35% 的原文 */
   private async maybeCompact(state: ConversationState): Promise<void> {
     const before = messagesChars(state.record.messages);
-    if (before < this.compactAt) return;
-    const plan = planCompaction(state.record.messages, this.keepChars);
+    if (before < Math.floor(state.profile.contextChars * 0.7)) return;
+    const plan = planCompaction(state.record.messages, Math.floor(state.profile.contextChars * 0.35));
     if (!plan) return;
     const system =
       state.record.messages[0]?.role === "system" ? state.record.messages[0] : undefined;

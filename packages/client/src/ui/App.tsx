@@ -100,17 +100,50 @@ function prettyModel(name: string): string {
     .join("-");
 }
 
-function formatContext(value?: number): string {
-  if (!value) return "—";
-  return value >= 1000 ? Math.round(value / 1000) + "K 字" : value + " 字";
-}
-
 // 界面只保留三档：Low / High / Max，对应供应商的 low / medium / high
 const EFFORT_LEVELS: Array<{ value: ReasoningEffortSetting; label: string }> = [
   { value: "low", label: "Low" },
   { value: "medium", label: "High" },
   { value: "high", label: "Max" },
 ];
+
+/** 上下文预算预设：到达 70% 触发自动摘要 */
+const CONTEXT_PRESETS = [128_000, 200_000, 400_000, 600_000, 1_000_000];
+/** 模型多时先渲染一部分，剩下的靠搜索缩小范围 */
+const MODEL_RENDER_LIMIT = 80;
+
+function formatChars(value: number): string {
+  const chars = Number.isFinite(value) ? Math.max(0, Math.round(value)) : 0;
+  if (chars >= 1_000_000)
+    return (chars / 1_000_000).toFixed(chars % 1_000_000 === 0 ? 0 : 1) + "M";
+  if (chars >= 1_000) return Math.round(chars / 1_000) + "K";
+  return String(chars);
+}
+
+interface PopupPos {
+  right: number;
+  bottom: number;
+  width: number;
+  maxHeight: number;
+}
+
+/** 悬浮面板贴着触发图标：底边在图标上方几像素，水平以图标中心对齐，窄屏钳制在视口内 */
+function popupPosition(anchor: DOMRect, width: number, cap: number): PopupPos {
+  const margin = 12;
+  const gap = 6;
+  const panelWidth = Math.max(200, Math.min(width, window.innerWidth - margin * 2));
+  const anchorCenter = (anchor.left + anchor.right) / 2;
+  const maxLeft = Math.max(margin, window.innerWidth - margin - panelWidth);
+  const left = Math.min(Math.max(margin, anchorCenter - panelWidth / 2), maxLeft);
+  const right = window.innerWidth - left - panelWidth;
+  const available = Math.max(120, anchor.top - margin - gap);
+  return {
+    right,
+    bottom: Math.max(margin, window.innerHeight - anchor.top + gap),
+    width: panelWidth,
+    maxHeight: Math.max(120, Math.min(available, cap, window.innerHeight - margin * 2)),
+  };
+}
 
 function seenCompletionOf(botId: string): string | null {
   try {
@@ -152,15 +185,21 @@ export function App() {
   const [attachments, setAttachments] = useState<PendingAttachment[]>([]);
   const [dragging, setDragging] = useState(false);
   const [modelPanelOpen, setModelPanelOpen] = useState(false);
-  const [modelPanelPos, setModelPanelPos] = useState<{
-    right: number;
-    bottom: number;
-    maxHeight: number;
-  } | null>(null);
+  const [modelPanelPos, setModelPanelPos] = useState<PopupPos | null>(null);
   const modelChipRef = useRef<HTMLButtonElement | null>(null);
   const [modelCatalog, setModelCatalog] = useState<
     Record<string, { provider: string; model: string; baseUrl: string }>
   >({});
+  const [modelSearch, setModelSearch] = useState("");
+  const [contextChars, setContextChars] = useState(200_000);
+  const savedContextRef = useRef(200_000);
+  const pendingContextRef = useRef<number | null>(null);
+  const [contextDraft, setContextDraft] = useState("200");
+  const [contextDraftError, setContextDraftError] = useState<string | null>(null);
+  const [contextPanelOpen, setContextPanelOpen] = useState(false);
+  const [contextPanelPos, setContextPanelPos] = useState<PopupPos | null>(null);
+  const contextBtnRef = useRef<HTMLButtonElement | null>(null);
+  const contextPanelRef = useRef<HTMLDivElement | null>(null);
   const pointerTypeRef = useRef<string>("mouse");
   const modelPanelRef = useRef<HTMLDivElement | null>(null);
   const modelCloseTimer = useRef<number | null>(null);
@@ -213,6 +252,11 @@ export function App() {
   const botId = bots.some((entry) => entry.id === activeBotId)
     ? activeBotId
     : (bots[0]?.id ?? "main");
+  const botIdRef = useRef(botId);
+
+  useEffect(() => {
+    botIdRef.current = botId;
+  }, [botId]);
 
   useEffect(() => {
     setInputHistory(loadInputHistory(botId));
@@ -334,6 +378,8 @@ export function App() {
         setModelOptions(view.models);
         setEffort(view.reasoningEffort);
         savedEffortRef.current = view.reasoningEffort;
+        setContextChars(view.contextChars);
+        savedContextRef.current = view.contextChars;
       })
       .catch(() => undefined);
     return () => {
@@ -360,16 +406,65 @@ export function App() {
   const openModelPanel = useCallback((): void => {
     const rect = modelChipRef.current?.getBoundingClientRect();
     if (!rect) return;
+    setContextPanelOpen(false);
+    if (!modelPanelOpen) setModelSearch("");
     cancelModelPanelClose();
-    setModelPanelPos({
-      right: Math.max(12, window.innerWidth - rect.right),
-      bottom: Math.max(8, window.innerHeight - rect.top + 2),
-      maxHeight: Math.max(180, Math.min(rect.top - 16, 430)),
-    });
+    setModelPanelPos(popupPosition(rect, 320, 560));
     setModelPanelOpen(true);
-  }, [cancelModelPanelClose]);
+  }, [cancelModelPanelClose, modelPanelOpen]);
 
   useEffect(() => () => cancelModelPanelClose(), [cancelModelPanelClose]);
+
+  const toggleContextPanel = useCallback((): void => {
+    const rect = contextBtnRef.current?.getBoundingClientRect();
+    if (!rect) return;
+    setModelPanelOpen(false);
+    setContextPanelPos(popupPosition(rect, 300, 470));
+    setContextPanelOpen((open) => !open);
+  }, []);
+
+  useEffect(() => {
+    setContextDraft(String(Math.round(contextChars / 1000)));
+    setContextDraftError(null);
+  }, [contextChars]);
+
+  useEffect(() => {
+    if (!contextPanelOpen) {
+      // 面板关闭时补一次提交，避免拖动滑杆后直接切 Bot 丢失设置
+      const pending = pendingContextRef.current;
+      if (pending !== null) void commitContext(pending);
+      return;
+    }
+    const onKey = (event: KeyboardEvent): void => {
+      if (event.key === "Escape") setContextPanelOpen(false);
+    };
+    const onPointerDown = (event: PointerEvent): void => {
+      const target = event.target;
+      if (!(target instanceof Node)) {
+        setContextPanelOpen(false);
+        return;
+      }
+      if (contextPanelRef.current?.contains(target)) return;
+      if (contextBtnRef.current?.contains(target)) return;
+      setContextPanelOpen(false);
+    };
+    const onScroll = (event: Event): void => {
+      const target = event.target;
+      if (target instanceof Node && contextPanelRef.current?.contains(target)) return;
+      setContextPanelOpen(false);
+    };
+    const onResize = (): void => setContextPanelOpen(false);
+    window.addEventListener("keydown", onKey);
+    window.addEventListener("resize", onResize);
+    window.addEventListener("scroll", onScroll, true);
+    document.addEventListener("pointerdown", onPointerDown);
+    return () => {
+      window.removeEventListener("keydown", onKey);
+      window.removeEventListener("resize", onResize);
+      window.removeEventListener("scroll", onScroll, true);
+      document.removeEventListener("pointerdown", onPointerDown);
+    };
+  }, [contextPanelOpen]);
 
   useEffect(() => {
     if (!modelPanelOpen) return;
@@ -377,11 +472,13 @@ export function App() {
       if (event.key === "Escape") setModelPanelOpen(false);
     };
     const onPointerDown = (event: PointerEvent): void => {
-      if (modelPanelRef.current?.contains(event.target as Node | null)) return;
+      const target = event.target;
+      if (target instanceof Node && modelPanelRef.current?.contains(target)) return;
       setModelPanelOpen(false);
     };
     const onScroll = (event: Event): void => {
-      if (modelPanelRef.current?.contains(event.target as Node | null)) return;
+      const target = event.target;
+      if (target instanceof Node && modelPanelRef.current?.contains(target)) return;
       setModelPanelOpen(false);
     };
     window.addEventListener("keydown", onKey);
@@ -943,6 +1040,47 @@ export function App() {
     }
   }
 
+  async function commitContext(next: number): Promise<void> {
+    const safe = Math.min(2_000_000, Math.max(32_000, Math.floor(next)));
+    const targetBotId = botId;
+    pendingContextRef.current = null;
+    if (safe === savedContextRef.current) {
+      setContextChars(safe);
+      return;
+    }
+    const previous = savedContextRef.current;
+    savedContextRef.current = safe;
+    setContextChars(safe);
+    try {
+      const view = await api.updateBotSettings(targetBotId, { contextChars: safe });
+      if (targetBotId !== botIdRef.current) return;
+      savedContextRef.current = view.contextChars;
+      setContextChars(view.contextChars);
+    } catch (caught) {
+      if (targetBotId !== botIdRef.current) return;
+      savedContextRef.current = previous;
+      setContextChars(previous);
+      setError(caught instanceof Error ? caught.message : String(caught));
+    }
+  }
+
+  /** 滑杆拖动/键盘调整后统一提交，避免中途关掉面板丢设置 */
+  function flushContext(): void {
+    const pending = pendingContextRef.current;
+    if (pending !== null) void commitContext(pending);
+  }
+
+  function applyCustomContext(): void {
+    const k = Number(contextDraft);
+    const rounded = Math.round(k);
+    if (!Number.isFinite(k) || rounded < 32 || rounded > 2000) {
+      setContextDraftError("请输入 32–2000 之间的数值");
+      return;
+    }
+    setContextDraftError(null);
+    void commitContext(rounded * 1000);
+  }
+
   async function commitEffort(): Promise<void> {
     if (effortSaving || effort === savedEffortRef.current) return;
     const previous = savedEffortRef.current;
@@ -1115,6 +1253,9 @@ export function App() {
     setPanelBotId(null);
     setAttachments([]);
     setModelPanelOpen(false);
+    setContextPanelOpen(false);
+    setModelSearch("");
+    flushContext();
     // 换 Bot 即换对话：快照/序列/滚动状态全部重置（SSE effect 会自动重连）
     setActiveBotId(nextBotId);
     setDrawerOpen(false);
@@ -1162,6 +1303,30 @@ export function App() {
   // 旧设置 auto / off 不在三档里：auto 按 High 展示，off 按 Low 展示；动滑杆后才落成新值
   const effortIndex = savedEffortIndex >= 0 ? savedEffortIndex : effort === "off" ? 0 : 1;
   const effortLabel = EFFORT_LEVELS[effortIndex]?.label ?? "High";
+  const contextUsage = snapshot?.contextUsage;
+  const contextLimit = contextChars > 0 ? contextChars : contextUsage?.limit ?? 200_000;
+  const contextUsed = contextUsage?.used ?? 0;
+  const contextRatio = Math.max(0, Math.min(1, contextUsed / Math.max(1, contextLimit)));
+  const contextColor =
+    contextRatio >= 0.8 ? "#f43f5e" : contextRatio >= 0.5 ? "#f59e0b" : "#10b981";
+  // 分段条按「预算」铺：只占用已用量对应的宽度，剩余部分留白
+  const contextBarTotal = Math.max(contextLimit, contextUsed, 1);
+  const contextIndex = (() => {
+    const index = CONTEXT_PRESETS.findIndex((preset) => preset >= contextChars);
+    return index < 0 ? CONTEXT_PRESETS.length - 1 : index;
+  })();
+  const contextCustom = !CONTEXT_PRESETS.includes(contextChars);
+  const modelTerm = modelSearch.trim().toLowerCase();
+  const visibleModels = modelOptions.filter(
+    (name) => !modelTerm || (name + " " + prettyModel(name)).toLowerCase().includes(modelTerm),
+  );
+  const renderedModels = visibleModels.slice(0, MODEL_RENDER_LIMIT);
+  const modelOverflow = visibleModels.length - renderedModels.length;
+  const contextRows = [
+    { label: "系统提示词", value: contextUsage?.breakdown.system ?? 0, color: "bg-emerald-400" },
+    { label: "工具及 MCP", value: contextUsage?.breakdown.tools ?? 0, color: "bg-amber-400" },
+    { label: "对话消息", value: contextUsage?.breakdown.messages ?? 0, color: "bg-violet-400" },
+  ];
   const search = botSearch.trim().toLowerCase();
   const filteredOtherBots = search
     ? otherBots.filter(
@@ -1372,13 +1537,57 @@ export function App() {
                     <PlusIcon size={18} />
                   </button>
 
-                  <div
-                    className="ml-auto flex min-w-0 items-center gap-1.5"
-                    ref={modelPanelRef}
-                    onMouseEnter={openModelPanel}
-                    onMouseLeave={scheduleModelPanelClose}
-                  >
-                    <div className="relative min-w-0">
+                  <div className="ml-auto flex min-w-0 items-center gap-1">
+                    <button
+                      ref={contextBtnRef}
+                      type="button"
+                      onClick={toggleContextPanel}
+                      aria-label={"上下文用量 " + Math.round(contextRatio * 100) + "%"}
+                      title={
+                        "上下文 " +
+                        Math.round(contextRatio * 100) +
+                        "% · " +
+                        formatChars(contextUsed) +
+                        " / " +
+                        formatChars(contextLimit) +
+                        " · 点击调整上下文预算"
+                      }
+                      className="flex h-8 w-8 shrink-0 items-center justify-center rounded-full transition hover:bg-black/[0.05]"
+                    >
+                      <svg
+                        viewBox="0 0 22 22"
+                        className="h-[22px] w-[22px] -rotate-90"
+                        aria-hidden="true"
+                      >
+                        <circle
+                          cx="11"
+                          cy="11"
+                          r="8"
+                          fill="none"
+                          stroke="rgba(0,0,0,0.1)"
+                          strokeWidth="3"
+                        />
+                        {contextRatio > 0 ? (
+                          <circle
+                            cx="11"
+                            cy="11"
+                            r="8"
+                            fill="none"
+                            stroke={contextColor}
+                            strokeWidth="3"
+                            strokeLinecap="round"
+                            pathLength={1}
+                            strokeDasharray={contextRatio + " 1"}
+                          />
+                        ) : null}
+                      </svg>
+                    </button>
+                    <div
+                      className="relative min-w-0"
+                      ref={modelPanelRef}
+                      onMouseEnter={openModelPanel}
+                      onMouseLeave={scheduleModelPanelClose}
+                    >
                       <button
                         ref={modelChipRef}
                         type="button"
@@ -1397,7 +1606,10 @@ export function App() {
                         aria-label="模型与思考强度"
                         aria-haspopup="dialog"
                         aria-expanded={modelPanelOpen}
-                        title="模型与思考强度"
+                        title={
+                          prettyModel(botModel || meta.model) +
+                          " · 点击切换模型 / 调整思考强度"
+                        }
                       >
                         <span className="flex h-4 w-4 shrink-0 items-center justify-center rounded-full bg-zinc-900 text-white">
                           <SparkleIcon size={9} />
@@ -1416,10 +1628,11 @@ export function App() {
 
                       {modelPanelOpen ? (
                         <div
-                          className="fixed z-40 w-[300px] max-w-[calc(100vw-24px)]"
+                          className="fixed z-40 max-w-[calc(100vw-24px)]"
                           style={{
                             right: modelPanelPos?.right ?? 12,
                             bottom: modelPanelPos?.bottom ?? 80,
+                            width: modelPanelPos?.width ?? 320,
                           }}
                           onMouseEnter={cancelModelPanelClose}
                           onMouseLeave={scheduleModelPanelClose}
@@ -1428,7 +1641,7 @@ export function App() {
                             role="dialog"
                             aria-label="模型设置"
                             className="thin-scroll overflow-y-auto rounded-2xl border border-black/[0.08] bg-white shadow-[0_24px_70px_-18px_rgba(0,0,0,0.35)]"
-                            style={{ maxHeight: modelPanelPos?.maxHeight ?? 430 }}
+                            style={{ maxHeight: modelPanelPos?.maxHeight ?? 560 }}
                           >
                             <div className="px-3.5 pb-3 pt-3">
                               <div className="flex items-center gap-2">
@@ -1465,10 +1678,6 @@ export function App() {
                                     value:
                                       modelCatalog[botModel || meta.model]?.model ??
                                       (botModel || meta.model),
-                                  },
-                                  {
-                                    label: "上下文",
-                                    value: formatContext(meta.maxContextChars),
                                   },
                                 ].map((row) => (
                                   <div key={row.label} className="flex items-start gap-2">
@@ -1533,51 +1742,229 @@ export function App() {
                               </div>
 
                               <div className="mt-3 border-t border-black/[0.06] pt-2">
-                                <div className="text-[10px] font-medium uppercase tracking-[0.14em] text-zinc-400">
-                                  切换模型
+                                <div className="flex items-center justify-between text-[10px] font-medium uppercase tracking-[0.14em] text-zinc-400">
+                                  <span>切换模型</span>
+                                  <span className="tabular-nums">
+                                    {modelTerm ? visibleModels.length + " / " : ""}
+                                    {modelOptions.length}
+                                  </span>
                                 </div>
-                                <div className="thin-scroll mt-1 max-h-36 space-y-0.5 overflow-y-auto">
+                                {modelOptions.length > 5 ? (
+                                  <input
+                                    value={modelSearch}
+                                    onChange={(event) => setModelSearch(event.target.value)}
+                                    onKeyDown={(event) => {
+                                      if (event.key === "Escape" && modelSearch) {
+                                        event.stopPropagation();
+                                        setModelSearch("");
+                                      }
+                                    }}
+                                    placeholder="搜索模型名或 ID…"
+                                    aria-label="搜索模型"
+                                    className="mt-1.5 h-8 w-full rounded-lg border border-black/[0.08] bg-white px-2 text-[11.5px] text-zinc-800 placeholder:text-zinc-400 focus:outline-none focus:ring-1 focus:ring-zinc-300"
+                                  />
+                                ) : null}
+                                <div
+                                  data-testid="model-list"
+                                  className="thin-scroll mt-1 max-h-56 space-y-0.5 overflow-y-auto"
+                                >
                                   {modelOptions.length === 0 ? (
                                     <p className="px-1 py-1.5 text-[11px] text-zinc-500">
                                       模型池为空，请到全局设置里添加
                                     </p>
                                   ) : null}
-                                  {modelOptions.map((name) => {
+                                  {modelOptions.length > 0 && visibleModels.length === 0 ? (
+                                    <p className="px-1 py-1.5 text-[11px] text-zinc-500">
+                                      没有匹配的模型
+                                    </p>
+                                  ) : null}
+                                  {renderedModels.map((name) => {
                                     const current = name === (botModel || meta.model);
                                     return (
                                       <button
                                         key={name}
+                                        data-testid="model-option"
                                         type="button"
                                         onClick={() => void changeModel(name)}
+                                        title={name + " · " + prettyModel(name)}
                                         className={
-                                          "flex w-full items-center gap-2 rounded-lg px-2 py-1.5 text-left text-[11.5px] transition " +
+                                          "flex w-full flex-col items-start gap-0.5 rounded-lg px-2 py-1.5 text-left text-[11.5px] transition " +
                                           (current
-                                            ? "bg-black/[0.05] font-medium text-zinc-900"
+                                            ? "bg-black/[0.05] text-zinc-900"
                                             : "text-zinc-600 hover:bg-black/[0.04]")
                                         }
                                       >
-                                        <span className="min-w-0 flex-1 truncate">
-                                          {prettyModel(name)}
+                                        <span className="flex w-full items-center gap-1.5">
+                                          <span className="min-w-0 flex-1 truncate font-medium">
+                                            {prettyModel(name)}
+                                          </span>
+                                          {current ? (
+                                            <CheckIcon
+                                              size={11}
+                                              className="shrink-0 text-emerald-500"
+                                            />
+                                          ) : null}
                                         </span>
-                                        <span className="shrink-0 truncate font-mono text-[9.5px] text-zinc-400">
+                                        <span className="block w-full truncate font-mono text-[9.5px] text-zinc-400">
                                           {name}
                                         </span>
-                                        {current ? (
-                                          <CheckIcon
-                                            size={11}
-                                            className="shrink-0 text-emerald-500"
-                                          />
-                                        ) : null}
                                       </button>
                                     );
                                   })}
                                 </div>
+                                {modelOverflow > 0 ? (
+                                  <p className="mt-1 px-1 text-[10px] text-zinc-400">
+                                    还有 {modelOverflow} 个模型未显示，输入关键词筛选
+                                  </p>
+                                ) : null}
                               </div>
                             </div>
                           </div>
                         </div>
                       ) : null}
                     </div>
+
+                    {contextPanelOpen ? (
+                      <div
+                        ref={contextPanelRef}
+                        className="fixed z-40 max-w-[calc(100vw-24px)]"
+                        style={{
+                          right: contextPanelPos?.right ?? 12,
+                          bottom: contextPanelPos?.bottom ?? 80,
+                          width: contextPanelPos?.width ?? 300,
+                        }}
+                      >
+                        <div
+                          role="dialog"
+                          aria-label="上下文用量"
+                          className="thin-scroll overflow-y-auto rounded-2xl border border-black/[0.08] bg-white p-3.5 shadow-[0_24px_70px_-18px_rgba(0,0,0,0.35)]"
+                          style={{ maxHeight: contextPanelPos?.maxHeight ?? 470 }}
+                        >
+                          <div className="flex items-center justify-between">
+                            <span className="text-[12.5px] font-semibold text-zinc-900">
+                              上下文用量
+                            </span>
+                            <span className="text-[10.5px] tabular-nums text-zinc-500">
+                              {formatChars(contextUsed)} / {formatChars(contextLimit)}
+                            </span>
+                          </div>
+                          <div className="mt-1 flex items-baseline gap-1.5">
+                            <span className="text-[22px] font-semibold tabular-nums text-zinc-900">
+                              {(contextRatio * 100).toFixed(1)}%
+                            </span>
+                            <span className="text-[10.5px] text-zinc-500">已使用</span>
+                          </div>
+                          <div className="mt-2 flex h-2 overflow-hidden rounded-full bg-black/[0.06]">
+                            {contextRows.map((row) => (
+                              <div
+                                key={row.label}
+                                className={row.color}
+                                title={row.label + " " + formatChars(row.value)}
+                                style={{ width: (row.value / contextBarTotal) * 100 + "%" }}
+                              />
+                            ))}
+                          </div>
+                          <div className="mt-2.5 space-y-1.5">
+                            {contextRows.map((row) => (
+                              <div key={row.label} className="flex items-center gap-1.5 text-[11px]">
+                                <span
+                                  className={"h-1.5 w-1.5 shrink-0 rounded-full " + row.color}
+                                />
+                                <span className="min-w-0 flex-1 truncate text-zinc-600">
+                                  {row.label}
+                                </span>
+                                <span className="shrink-0 tabular-nums text-zinc-400">
+                                  ~{formatChars(row.value)}
+                                </span>
+                              </div>
+                            ))}
+                          </div>
+                          <div className="mt-3 border-t border-black/[0.06] pt-2.5">
+                            <div className="flex items-center justify-between text-[11.5px]">
+                              <span className="text-zinc-600">上下文预算</span>
+                              <span className="font-medium tabular-nums text-zinc-900">
+                                {formatChars(contextLimit)} 字
+                                {contextCustom ? (
+                                  <span className="ml-1 text-[10px] font-normal text-zinc-400">
+                                    自定义
+                                  </span>
+                                ) : null}
+                              </span>
+                            </div>
+                            <input
+                              type="range"
+                              min={0}
+                              max={CONTEXT_PRESETS.length - 1}
+                              step={1}
+                              value={contextIndex}
+                              aria-label="上下文预算"
+                              title={"上下文预算：" + formatChars(contextLimit) + " 字"}
+                              onChange={(event) => {
+                                const next = CONTEXT_PRESETS[Number(event.target.value)];
+                                if (!next) return;
+                                pendingContextRef.current = next;
+                                setContextChars(next);
+                              }}
+                              onPointerUp={flushContext}
+                              onKeyUp={flushContext}
+                              onBlur={flushContext}
+                              onPointerCancel={flushContext}
+                              className="model-range mt-2 w-full"
+                              style={
+                                {
+                                  "--effort-progress":
+                                    (contextIndex / (CONTEXT_PRESETS.length - 1)) * 100 + "%",
+                                } as React.CSSProperties
+                              }
+                            />
+                            <div className="mt-1 flex justify-between text-[10px] text-zinc-400">
+                              <span>128K</span>
+                              <span>400K</span>
+                              <span>1M</span>
+                            </div>
+                            <div className="mt-2 flex items-center gap-1.5">
+                              <span className="shrink-0 text-[10.5px] text-zinc-400">自定义</span>
+                              <input
+                                type="number"
+                                min={32}
+                                max={2000}
+                                step={1}
+                                value={contextDraft}
+                                onChange={(event) => {
+                                  setContextDraft(event.target.value);
+                                  setContextDraftError(null);
+                                }}
+                                onKeyDown={(event) => {
+                                  if (event.key === "Enter") {
+                                    event.preventDefault();
+                                    applyCustomContext();
+                                  }
+                                }}
+                                onBlur={applyCustomContext}
+                                aria-label="自定义上下文预算（K 字）"
+                                className="h-7 min-w-0 flex-1 rounded-lg border border-black/[0.1] bg-white px-2 text-[11.5px] tabular-nums text-zinc-800 focus:outline-none focus:ring-1 focus:ring-zinc-300"
+                              />
+                              <span className="shrink-0 text-[10.5px] text-zinc-400">K 字</span>
+                              <button
+                                type="button"
+                                onClick={applyCustomContext}
+                                className="h-7 shrink-0 rounded-lg bg-zinc-900 px-2.5 text-[10.5px] text-white transition hover:bg-zinc-700"
+                              >
+                                应用
+                              </button>
+                            </div>
+                            {contextDraftError ? (
+                              <p className="mt-1 text-[10px] text-rose-500">
+                                {contextDraftError}
+                              </p>
+                            ) : null}
+                            <p className="mt-1.5 text-[10px] leading-4 text-zinc-400">
+                              到达 70% 自动摘要；预算只影响当前 Bot，圆环显示实时用量。
+                            </p>
+                          </div>
+                        </div>
+                      </div>
+                    ) : null}
 
                     {active ? (
                       <button

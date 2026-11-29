@@ -82,6 +82,48 @@ try {
   };
   await page.keyboard.press("Escape");
 
+  // —— 上下文圆环：点击弹出用量面板，预算可调并立即反映到圆环 ——
+  const contextRing = page.locator('button[aria-label^="上下文用量"]');
+  await contextRing.click();
+  const contextDialog = page.getByRole("dialog", { name: "上下文用量" });
+  await contextDialog.waitFor({ timeout: 5_000 });
+  const contextBox = await contextDialog.boundingBox();
+  const ringBox = await contextRing.boundingBox();
+  const contextGap = contextBox && ringBox ? ringBox.y - (contextBox.y + contextBox.height) : 999;
+  const nearRing =
+    contextGap >= -2 &&
+    contextGap <= 24 &&
+    Boolean(
+      contextBox &&
+        ringBox &&
+        ringBox.x + ringBox.width / 2 >= contextBox.x - 8 &&
+        ringBox.x + ringBox.width / 2 <= contextBox.x + contextBox.width + 8,
+    );
+  const customBudget = contextDialog.getByRole("spinbutton", {
+    name: /自定义上下文预算/,
+  });
+  await customBudget.fill("320");
+  await customBudget.press("Enter");
+  await page.waitForFunction(
+    () =>
+      document
+        .querySelector('button[aria-label^="上下文用量"]')
+        ?.getAttribute("title")
+        ?.includes("320K") === true,
+    undefined,
+    { timeout: 5_000 },
+  );
+  const context = {
+    panel: await contextDialog.isVisible(),
+    ring: (await contextRing.locator("svg circle").count()) >= 1,
+    applied: (await contextRing.getAttribute("title"))?.includes("320K") ?? false,
+    gap: contextGap,
+    nearRing,
+  };
+  await page.screenshot({ path: "/tmp/hl-web-context.png" });
+  await page.keyboard.press("Escape");
+  await page.waitForTimeout(150);
+
   // —— 输入历史：↑ 召回上一条，↓ 回到草稿 ——
   await page.locator("textarea").press("ArrowUp");
   const recalled = await page.locator("textarea").inputValue();
@@ -283,6 +325,68 @@ try {
     settingsText.includes("人格");
   await settingsDialog.getByRole("button", { name: "关闭", exact: true }).click();
 
+  // —— 模型较多时：搜索、滚动、不越界 ——
+  const poolStatus = await page.evaluate(async () => {
+    const models = [
+      "fake",
+      ...Array.from({ length: 30 }, (_, index) => `smoke-long-model-${index}-provider-preview-id`),
+    ];
+    const res = await fetch("/api/settings", {
+      method: "PATCH",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ models }),
+    });
+    return res.status;
+  });
+  await page.reload({ waitUntil: "domcontentloaded" });
+  await page.locator("textarea").waitFor({ timeout: 10_000 });
+  const modelChip = page.locator('button[aria-label="模型与思考强度"]');
+  await modelChip.hover();
+  const modelDialog = page.getByRole("dialog", { name: "模型设置" });
+  await modelDialog.waitFor({ timeout: 5_000 });
+  const modelSearch = modelDialog.getByRole("textbox", { name: "搜索模型" });
+  const modelList = modelDialog.getByTestId("model-list");
+  const modelRows = modelDialog.getByTestId("model-option");
+  const modelBox = await modelDialog.boundingBox();
+  const chipBox = await modelChip.boundingBox();
+  const modelGap = modelBox && chipBox ? chipBox.y - (modelBox.y + modelBox.height) : 999;
+  const nearChip =
+    modelGap >= -2 &&
+    modelGap <= 24 &&
+    Boolean(
+      modelBox &&
+        chipBox &&
+        chipBox.x + chipBox.width / 2 >= modelBox.x - 8 &&
+        chipBox.x + chipBox.width / 2 <= modelBox.x + modelBox.width + 8,
+    );
+  const viewport = page.viewportSize();
+  const rowsAll = await modelRows.count();
+  const scrollable = await modelList.evaluate((node) => node.scrollHeight > node.clientHeight + 1);
+  const inViewport = Boolean(
+    modelBox &&
+      viewport &&
+      modelBox.x >= 0 &&
+      modelBox.y >= 0 &&
+      modelBox.x + modelBox.width <= viewport.width + 1 &&
+      modelBox.y + modelBox.height <= viewport.height + 1,
+  );
+  await page.screenshot({ path: "/tmp/hl-web-models.png" });
+  await modelSearch.fill("smoke-long-model-2");
+  await page.waitForTimeout(150);
+  const filteredRows = await modelRows.count();
+  const models = {
+    pool: poolStatus === 200,
+    search: await modelSearch.isVisible(),
+    rows: rowsAll,
+    scrollable,
+    inViewport,
+    filtered: filteredRows,
+    gap: modelGap,
+    nearChip,
+  };
+  await page.screenshot({ path: "/tmp/hl-web-models-filtered.png" });
+  await page.keyboard.press("Escape");
+
   await page.setViewportSize({ width: 390, height: 844 });
   await page.reload({ waitUntil: "domcontentloaded" });
   await page.locator("textarea").waitFor({ timeout: 10_000 });
@@ -296,6 +400,8 @@ try {
   console.log("ui-history", JSON.stringify(history));
   console.log("ui-grok", JSON.stringify(grok));
   console.log("ui-effort", JSON.stringify(effort));
+  console.log("ui-context", JSON.stringify(context));
+  console.log("ui-models", JSON.stringify(models));
   console.log("ui-knowledge", JSON.stringify(knowledge));
   console.log("ui-vault", JSON.stringify(vault));
   console.log("ui-sidebar", JSON.stringify(sidebar));
@@ -309,10 +415,20 @@ try {
   const historyOk = history.up === "hi" && history.down === "";
   const grokOk = grok.count > 0 && grok.svg && grok.phased;
   const effortOk = effort.count === 1 && effort.value !== null && effort.panel;
+  const contextOk = context.panel && context.ring && context.applied && context.nearRing;
+  const modelsOk =
+    models.pool &&
+    models.search &&
+    models.rows > 10 &&
+    models.scrollable &&
+    models.inViewport &&
+    models.filtered > 0 &&
+    models.filtered < models.rows &&
+    models.nearChip;
   const knowledgeOk = knowledge.panel && knowledge.guide && knowledge.exportLinks >= 3 && knowledge.editor === 1 && knowledge.index && knowledge.maintenance && knowledge.folder && knowledge.settingsTabs;
   const vaultOk = vault.page && vault.form && vault.created && vault.masked && vault.back;
   const sidebarOk = sidebar.group && sidebar.filtered && sidebar.groupCollapsed && sidebar.otherCollapsed;
-  if (errors.length > 0 || safety.xss !== 0 || safety.imgs !== 0 || safety.badLinks !== 0 || mobile.overflowX || !panelOk || !uploadOk || !memoryOk || !historyOk || !grokOk || !effortOk || !knowledgeOk || !vaultOk || !sidebarOk) {
+  if (errors.length > 0 || safety.xss !== 0 || safety.imgs !== 0 || safety.badLinks !== 0 || mobile.overflowX || !panelOk || !uploadOk || !memoryOk || !historyOk || !grokOk || !effortOk || !contextOk || !modelsOk || !knowledgeOk || !vaultOk || !sidebarOk) {
     process.exitCode = 1;
   }
 } finally {
