@@ -27,6 +27,7 @@ import type {
   ConversationMeta,
   ConversationSnapshot,
   ContextUsageView,
+  CoordinationRequest,
   FactProposalStatus,
   FactProposalView,
   HostEvent,
@@ -336,6 +337,8 @@ export class BotManager {
   >();
   /** 专助手 Bot → 当前任务 id；一个 Bot 同时只跑一个 Turn，task_report 只认这一条 */
   private readonly botTasks = new Map<string, string>();
+  /** taskId → 请求方 Bot（默认主 Bot）；用于任务完成后异步回填结果 */
+  private readonly taskRequesters = new Map<string, { botId: string; turnId?: string }>();
   /** 当前任务 Turn 的访问边界：事实注入与历史检索按此过滤 */
   private readonly botTaskAccess = new Map<
     string,
@@ -1260,22 +1263,22 @@ export class BotManager {
     if (kind === "sub") {
       return [
         "## 专助手职责",
-        "- 你只执行主助手通过 TaskBrief 派发的一件任务；不直接联系用户，不联络其他专助手。",
-        "- 按 goal 与 acceptance 完成；缺材料、越权或需要用户决定时停止猜测，用 task_report 报 needs_user。",
+        "- 你可以直接和用户沟通；有绑定任务时按 goal 与 acceptance 执行，完成后调用 task_report 回报。",
+        "- 缺材料、越权或需要用户决定时停止猜测，用 task_report 报 needs_user，不要自行承诺。",
+        "- 需要其他领域能力时调用 ask_coordinator 向主助手求助；不要直接委派给其他专助手。",
         "- 完成后必须调用 task_report；summary、deliverables、caveats 要完整，保留意见不得省略。",
         "- 回报以结论、交付物与保留意见为主；工具输出和过程细节留在执行记录，不要长篇复述。",
-        "- 不要回复用户，也不要把结果发给其他 Bot；你的输出只作为任务结果回到主助手。",
       ].join("\n");
     }
     if (botId !== DEFAULT_BOT_ID) return undefined;
     return [
       "## 主助手职责",
       "- 用户只面对你。能一句话答清的短问直接回答，不为了用工具而派活。",
-      "- 需要其他 Bot 做事时，用 bot_delegate 把目标与任务说清楚；调用后会立即返回。",
-      "- bot_delegate 是异步的：不要等待、不要轮询，也不要把本轮拖到对方完成。",
-      "- 对方完成后，结果会自动出现在当前对话里；期间继续处理用户的其他请求，可以同时挂多件委派。",
-      "- 同一目标不要重复派发同样的任务；需要多个 Bot 时逐个委派，Bot 之间不能互相直连。",
-      "- 对方失败或超时，向用户说明失败原因，并询问是否重试。",
+      "- 重活先 task_list 查重、task_specialists 选人，再用 task_assign 提交完整 TaskBrief。",
+      "- task_assign 是异步提交：提交后立即回复用户，不要等待、轮询，也不要把本轮拖到专助手完成。",
+      "- 专助手完成后，结果会作为新事件回填到当前对话；收到后再转告用户，期间可以继续处理其他请求。",
+      "- 专助手通过 ask_coordinator 求助时，按同样流程为它派发新的专助手。",
+      "- 同一目标不要重复派发；对方失败或超时，向用户说明失败原因并询问是否重试。",
       "## 输出风格",
       "- 默认只给结论、关键结果、风险与待决项；不要复述工具调用、命令输出、内部思考或逐步执行过程。",
       "- 用户明确要求「详细步骤 / 过程 / 日志」时再展开；否则细节留在执行记录里，并提示可在「执行详情」查看。",
@@ -1304,15 +1307,29 @@ export class BotManager {
       ];
     }
     const tools = this.buildBotTools(botId);
-    tools.push(...this.buildKnowledgeTools(botId), ...this.buildVaultTools(botId));
     if (botId === DEFAULT_BOT_ID) {
-      tools.push(...this.buildAdminTools(), ...this.buildCoordinatorTools());
+      // 默认主 Bot 走 TaskBrief 派发；旧的 bot_delegate 仅保留给非默认 main Bot。
+      return [
+        ...tools.filter((tool) => tool.name !== "bot_delegate"),
+        ...this.buildKnowledgeTools(botId),
+        ...this.buildVaultTools(botId),
+        ...this.buildAdminTools(),
+        ...this.buildCoordinatorTools(botId),
+      ];
     }
+    tools.push(...this.buildKnowledgeTools(botId), ...this.buildVaultTools(botId));
     return tools;
   }
 
   private async specialistDirectory(): Promise<
-    Array<{ id: string; name: string; domain: string; capabilities: string[] }>
+    Array<{
+      id: string;
+      name: string;
+      domain: string;
+      capabilities: string[];
+      purpose: string;
+      tools: Array<{ name: string; purpose: string; sideEffects: string }>;
+    }>
   > {
     const bots = await this.registry.list();
     return bots
@@ -1322,6 +1339,12 @@ export class BotManager {
         name: bot.name,
         domain: bot.specialist!.domain,
         capabilities: bot.specialist!.capabilities,
+        purpose: bot.specialist!.capabilities.join("、") || bot.specialist!.domain,
+        tools: bot.specialist!.tools.map((tool) => ({
+          name: tool.name,
+          purpose: tool.purpose,
+          sideEffects: tool.sideEffects,
+        })),
       }));
   }
 
@@ -1342,6 +1365,22 @@ export class BotManager {
         bot.id.toLowerCase() === token ||
         this.displayName(bot).toLowerCase() === token ||
         bot.alias?.toLowerCase() === token
+      ) {
+        return bot;
+      }
+    }
+    return null;
+  }
+
+  /** 按 domain 精确匹配专助手；用于 ask_coordinator 的确定性改派 */
+  private async findSpecialistByDomain(domain: string): Promise<BotDefinition | null> {
+    const token = domain.trim().toLowerCase();
+    if (!token) return null;
+    for (const bot of await this.registry.list()) {
+      if (
+        bot.kind === "sub" &&
+        bot.status === "active" &&
+        bot.specialist?.domain.toLowerCase() === token
       ) {
         return bot;
       }
@@ -1401,7 +1440,7 @@ export class BotManager {
   }
 
   /** 主助手工具：查看专助手目录 + 下发一件任务并等待 TaskResult */
-  private buildCoordinatorTools(): Tool[] {
+  private buildCoordinatorTools(botId: string): Tool[] {
     const ok = (content: string): ToolResult => ({ ok: true, content });
     const toolError = (code: string, message: string, content?: string): ToolResult => ({
       ok: false,
@@ -1429,11 +1468,83 @@ export class BotManager {
         },
       },
       {
+        name: "task_list",
+        description:
+          "List tracked tasks by status/assignee. Call this before creating a new task so you do not duplicate work already in flight.",
+        risk: "read",
+        idempotent: true,
+        inputSchema: {
+          type: "object",
+          properties: {
+            status: { type: "string" },
+            assigneeId: { type: "string" },
+            limit: { type: "number" },
+          },
+          additionalProperties: false,
+        },
+        run: async (raw) => {
+          try {
+            const input = raw as { status?: unknown; assigneeId?: unknown; limit?: unknown };
+            const status = typeof input.status === "string" ? input.status : undefined;
+            const records = await this.tasks.list({
+              status: status as never,
+              assigneeId: typeof input.assigneeId === "string" ? input.assigneeId : undefined,
+              limit: typeof input.limit === "number" ? input.limit : 50,
+            });
+            return ok(
+              JSON.stringify(
+                records.map((record) => {
+                  const view = taskView(record);
+                  return {
+                    taskId: view.taskId,
+                    assigneeId: view.assigneeId,
+                    domain: view.domain,
+                    goal: view.goal,
+                    status: view.status,
+                    priority: view.priority,
+                    updatedAt: view.updatedAt,
+                  };
+                }),
+                null,
+                2,
+              ),
+            );
+          } catch (error) {
+            return toolError(
+              "TASK_LIST_FAILED",
+              error instanceof Error ? error.message : String(error),
+            );
+          }
+        },
+      },
+      {
+        name: "task_detail",
+        description:
+          "Get the full TaskBrief, attempts and TaskResult for one taskId. Use it when the user asks for details that are not in the compact result.",
+        risk: "read",
+        idempotent: true,
+        inputSchema: {
+          type: "object",
+          properties: { taskId: { type: "string" } },
+          required: ["taskId"],
+          additionalProperties: false,
+        },
+        run: async (raw) => {
+          const input = raw as { taskId?: unknown };
+          const taskId = typeof input.taskId === "string" ? input.taskId.trim() : "";
+          if (!taskId) return toolError("TASK_INVALID", "taskId is required");
+          const record = await this.tasks.get(taskId);
+          if (!record) return toolError("TASK_NOT_FOUND", "task not found: " + taskId);
+          return ok(JSON.stringify(taskView(record), null, 2));
+        },
+      },
+      {
         name: "task_assign",
         description:
-          "Assign exactly one task to one specialist and wait for its TaskResult. " +
-          "Use task_specialists first. Requires a complete brief: goal, acceptance, materials, constraints and doNot. " +
-          "If an open task with the same goal already exists, it is returned instead of creating a duplicate.",
+          "Submit exactly one task to one specialist asynchronously and return immediately. " +
+          "Call task_list first to avoid duplicates and task_specialists to choose one specialist. " +
+          "Requires a complete brief: goal, acceptance, materials, constraints and doNot. " +
+          "Returns immediately; the TaskResult is delivered back asynchronously.",
         risk: "write",
         idempotent: false,
         inputSchema: {
@@ -1451,7 +1562,7 @@ export class BotManager {
             memoryScope: { type: "object" },
             followUpOf: { type: "string", description: "previous task id for a closed-task follow-up" },
           },
-          required: ["assigneeId", "domain", "goal", "acceptance"],
+          required: ["assigneeId", "domain", "goal", "acceptance", "materials", "constraints", "doNot"],
           additionalProperties: false,
         },
         run: async (raw, ctx) => {
@@ -1461,6 +1572,29 @@ export class BotManager {
           }
           if (typeof input.goal !== "string" || !input.goal.trim()) {
             return toolError("TASK_INVALID", "goal is required");
+          }
+          if (input.goal.trim().length > 300) {
+            return toolError("TASK_INVALID", "goal must be at most 300 characters");
+          }
+          if (
+            !Array.isArray(input.acceptance) ||
+            input.acceptance.length === 0 ||
+            !input.acceptance.every(
+              (item) => typeof item === "string" && item.trim().length > 0,
+            )
+          ) {
+            return toolError("TASK_INVALID", "acceptance must be a non-empty string array");
+          }
+          for (const field of ["materials", "constraints", "doNot"] as const) {
+            if (!Array.isArray(input[field])) {
+              return toolError("TASK_INVALID", field + " must be an array (empty array allowed)");
+            }
+          }
+          if (
+            input.deadline !== undefined &&
+            (typeof input.deadline !== "string" || Number.isNaN(Date.parse(input.deadline)))
+          ) {
+            return toolError("TASK_INVALID", "deadline must be an ISO timestamp");
           }
           if (typeof input.followUpOf === "string" && input.followUpOf.trim()) {
             const parent = await this.tasks.get(input.followUpOf.trim());
@@ -1533,7 +1667,7 @@ export class BotManager {
             this.broadcastHost({ type: "task.changed", id: record.brief.taskId, action: "created" });
           }
 
-          return await this.dispatchTask(target, record, ctx.signal);
+          return await this.dispatchTask(target, record, botId, ctx.turnId);
         },
       },
       {
@@ -1616,7 +1750,7 @@ export class BotManager {
             );
           }
           this.broadcastHost({ type: "task.changed", id: taskId, action: "status" });
-          return await this.dispatchTask(target, updated, ctx.signal);
+          return await this.dispatchTask(target, updated, botId, ctx.turnId);
         },
       },
       {
@@ -1710,7 +1844,7 @@ export class BotManager {
               ),
             );
           }
-          return await this.dispatchTask(target, updated, ctx.signal);
+          return await this.dispatchTask(target, updated, botId, ctx.turnId);
         },
       },
       {
@@ -1811,60 +1945,46 @@ export class BotManager {
               });
             }
           }
-          return await this.dispatchTask(target, record, ctx.signal);
+          return await this.dispatchTask(target, record, botId, ctx.turnId);
         },
       },
     ];
   }
 
-  /** 启动专助手 Turn 并等待任务落定；task_assign 与 task_resume 共用 */
+  /** 异步派发：只启动专助手 Turn，立即返回；结果由 notifyTaskResult 回填 */
   private async dispatchTask(
     target: BotDefinition,
     record: TaskRecord,
-    signal: AbortSignal,
+    requesterBotId = DEFAULT_BOT_ID,
+    requesterTurnId?: string,
   ): Promise<ToolResult> {
     const ok = (content: string): ToolResult => ({ ok: true, content });
-    const toolError = (code: string, message: string): ToolResult => ({
-      ok: false,
-      content: message,
-      error: { code, message, retryable: false },
-    });
+    const taskId = record.brief.taskId;
     try {
-      const started = await this.startTurn(
+      this.taskRequesters.set(taskId, { botId: requesterBotId, turnId: requesterTurnId });
+      await this.startTurn(
         target.id,
         this.renderTaskPrompt(record.brief, record.attempts.length > 0),
-        "task-" + record.brief.taskId + "-" + randomUUID(),
-        { taskId: record.brief.taskId, internal: true },
+        "task-" + taskId + "-" + randomUUID(),
+        { taskId, internal: true },
       );
-      this.broadcastHost({
-        type: "task.changed",
-        id: record.brief.taskId,
-        action: "status",
-      });
-      const turn = await this.waitForTurn(target.id, started.turnId, signal);
-      const settled = await this.tasks.get(record.brief.taskId);
-      if (!settled) {
-        return toolError("TASK_NOT_FOUND", "task disappeared after dispatch");
-      }
-      const payload = JSON.stringify(
-        { task: taskView(settled), turnStatus: turn.status },
-        null,
-        2,
-      );
-      if (settled.status === "failed" || !settled.result) {
-        return {
-          ok: false,
-          content: payload,
-          error: {
-            code: "TASK_FAILED",
-            message: "specialist reported failure",
-            retryable: false,
+      this.broadcastHost({ type: "task.changed", id: taskId, action: "status" });
+      return ok(
+        JSON.stringify(
+          {
+            accepted: true,
+            taskId,
+            assigneeId: target.id,
+            status: "assigned",
+            message: "已派发，结果会异步回填；请继续对话，不要等待或轮询。",
           },
-        };
-      }
-      return ok(payload);
+          null,
+          2,
+        ),
+      );
     } catch (error) {
-      const settled = await this.tasks.get(record.brief.taskId).catch(() => null);
+      this.taskRequesters.delete(taskId);
+      const settled = await this.tasks.get(taskId).catch(() => null);
       const message = error instanceof Error ? error.message : String(error);
       return {
         ok: false,
@@ -2326,6 +2446,128 @@ export class BotManager {
       error: { code, message, retryable: false },
     });
     return [
+      {
+        name: "ask_coordinator",
+        description:
+          "Ask the main assistant to bring in another specialist. Returns immediately; the main assistant dispatches asynchronously and reports the result back to you/the user.",
+        risk: "write",
+        idempotent: false,
+        inputSchema: {
+          type: "object",
+          properties: {
+            neededDomain: { type: "string", description: "domain of the specialist you need" },
+            reason: { type: "string", description: "why your current task needs help" },
+            goal: { type: "string" },
+            materials: { type: "array", items: { type: "object" } },
+            constraints: { type: "array", items: { type: "string" } },
+            doNot: { type: "array", items: { type: "string" } },
+            urgency: { type: "string", enum: ["low", "normal", "high", "urgent"] },
+          },
+          required: ["neededDomain", "reason", "goal", "materials", "constraints", "doNot"],
+          additionalProperties: false,
+        },
+        run: async (raw) => {
+          const activeTaskId = this.botTasks.get(botId);
+          const input = raw as {
+            neededDomain?: unknown;
+            reason?: unknown;
+            goal?: unknown;
+            materials?: unknown;
+            constraints?: unknown;
+            doNot?: unknown;
+            urgency?: unknown;
+          };
+          for (const field of ["neededDomain", "reason", "goal"] as const) {
+            if (typeof input[field] !== "string" || !input[field]!.toString().trim()) {
+              return toolError("TASK_INVALID", field + " is required");
+            }
+          }
+          for (const field of ["materials", "constraints", "doNot"] as const) {
+            if (!Array.isArray(input[field])) {
+              return toolError("TASK_INVALID", field + " must be an array");
+            }
+          }
+          const request: CoordinationRequest = {
+            requestId: "coord-" + randomUUID(),
+            fromBotId: botId,
+            ...(activeTaskId ? { sourceTaskId: activeTaskId } : {}),
+            neededDomain: (input.neededDomain as string).trim(),
+            reason: (input.reason as string).trim(),
+            goal: (input.goal as string).trim(),
+            materials: input.materials as CoordinationRequest["materials"],
+            constraints: input.constraints as string[],
+            doNot: input.doNot as string[],
+            ...(input.urgency
+              ? { urgency: input.urgency as CoordinationRequest["urgency"] }
+              : {}),
+            createdAt: new Date().toISOString(),
+          };
+          await this.deliverAsyncNote(
+            DEFAULT_BOT_ID,
+            formatCoordinationRequestNote(request),
+            "收到专助手的协作请求，请按 TaskBrief 流程异步派发合适的专助手。",
+            { event: "web.task.coordination.error", requestId: request.requestId },
+          );
+          const target = await this.findSpecialistByDomain(request.neededDomain);
+          if (!target || !target.specialist) {
+            return ok(
+              JSON.stringify(
+                {
+                  accepted: true,
+                  requestId: request.requestId,
+                  coordination: "pending",
+                  message: "已请求主助手协调；当前没有匹配该领域的专助手，结果会异步回填。",
+                },
+                null,
+                2,
+              ),
+            );
+          }
+          const existing = await this.findOpenTask(target.id, request.goal);
+          if (existing) {
+            return ok(
+              JSON.stringify(
+                {
+                  accepted: true,
+                  requestId: request.requestId,
+                  coordination: "reused",
+                  taskId: existing.brief.taskId,
+                  message: "该协作目标已有进行中的任务，复用原任务。",
+                },
+                null,
+                2,
+              ),
+            );
+          }
+          const record = await this.tasks.create({
+            assigneeId: target.id,
+            domain: target.specialist.domain,
+            goal: request.goal,
+            acceptance: [request.goal],
+            materials: request.materials,
+            constraints: request.constraints,
+            doNot: request.doNot,
+            ...(request.urgency ? { priority: request.urgency } : {}),
+            memoryScope: this.taskMemoryScope(target.specialist.memoryScope, undefined),
+          });
+          this.broadcastHost({ type: "task.changed", id: record.brief.taskId, action: "created" });
+          const dispatched = await this.dispatchTask(target, record, DEFAULT_BOT_ID);
+          return ok(
+            JSON.stringify(
+              {
+                accepted: true,
+                requestId: request.requestId,
+                coordination: "dispatched",
+                taskId: record.brief.taskId,
+                message: "主助手已异步派出另一名专助手；结果会回填主对话。",
+                dispatch: JSON.parse(dispatched.content),
+              },
+              null,
+              2,
+            ),
+          );
+        },
+      },
       {
         name: "task_report",
         description:
@@ -3081,9 +3323,11 @@ export class BotManager {
           ]
         : [
             ...(botId === DEFAULT_BOT_ID
-              ? [...this.buildAdminTools(), ...this.buildCoordinatorTools()]
+              ? [...this.buildAdminTools(), ...this.buildCoordinatorTools(botId)]
               : []),
-            ...this.buildBotTools(botId),
+            ...(botId === DEFAULT_BOT_ID
+              ? this.buildBotTools(botId).filter((tool) => tool.name !== "bot_delegate")
+              : this.buildBotTools(botId)),
           ];
     const extra = collaboration.map((tool) => ({
       name: tool.name,
@@ -5764,6 +6008,72 @@ export class BotManager {
     }
   }
 
+  /** 任务完成后把紧凑结果异步回填请求方；不等待主 Bot 回复 */
+  private async notifyTaskResult(taskId: string, turn: TurnView): Promise<void> {
+    const requester = this.taskRequesters.get(taskId);
+    if (!requester) return;
+    this.taskRequesters.delete(taskId);
+    const record = await this.tasks.get(taskId);
+    if (!record?.result) return;
+    await this.deliverAsyncNote(
+      requester.botId,
+      formatTaskResultNote(record),
+      "后台任务结果已回填，请把结论和保留意见转告用户。",
+      { event: "web.task.notify.error", taskId, turnId: turn.id },
+    );
+  }
+
+  /** 把异步事件写入目标 Bot 会话；忙时走 steer 队列，空闲时触发一次内部 Turn */
+  private async deliverAsyncNote(
+    botId: string,
+    content: string,
+    triggerPrompt: string,
+    logContext: Record<string, unknown> = {},
+  ): Promise<void> {
+    const state =
+      this.states.get(botId) ?? (await this.ensureState(botId).catch(() => null));
+    if (!state) return;
+    const eventContent = "[ASYNC_EVENT]\n" + content;
+    const note: MessageView = {
+      id: "msg-" + randomUUID(),
+      role: "user",
+      content: eventContent,
+      createdAt: Date.now(),
+    };
+    if (state.activeTurnId) {
+      // 目标正在和用户对话：写入 runtime 与落库，但不新开 Turn、不阻塞沟通。
+      state.runtime.appendContextMessage({ role: "user", content: eventContent });
+      state.record.messages.push({ role: "user", content: eventContent });
+      state.record.updatedAt = new Date().toISOString();
+      await this.saveNow(state);
+      this.broadcast(state, (seq) => ({
+        type: "conversation",
+        conversation: this.metaOf(state),
+        activeTurn: state.record.turns.find((turn) => turn.status === "running") ?? null,
+        lastSeq: seq,
+        seq,
+        epoch: this.epoch,
+      }));
+      return;
+    }
+    state.runtime.appendContextMessage({ role: "user", content: eventContent });
+    state.record.messages.push({ role: "user", content: eventContent });
+    state.record.updatedAt = new Date().toISOString();
+    await this.saveNow(state);
+    this.broadcast(state, (seq) => ({
+      type: "conversation",
+      conversation: this.metaOf(state),
+      activeTurn: null,
+      lastSeq: seq,
+      seq,
+      epoch: this.epoch,
+    }));
+    // 不自动开启新的主 Bot Turn：结果只作为事件进入会话，等下一次用户对话时转告，
+    // 避免打扰用户当前沟通。triggerPrompt/logContext 保留给未来可配置的主动转告策略。
+    void triggerPrompt;
+    void logContext;
+  }
+
   private async runTurn(
     state: ConversationState,
     turn: TurnView,
@@ -5821,6 +6131,7 @@ export class BotManager {
           // 在线只落待整合队列；提升事实与情景写入交给空闲 Worker
           await this.enqueueConsolidation(state, turn);
           await this.completeTaskTurn(state, turn, "done");
+          await this.notifyTaskResult(turn.taskId ?? "", turn);
           turn.status = "done";
           turn.endedAt = Date.now();
           turn.usage = usage;
@@ -5992,6 +6303,7 @@ export class BotManager {
     aborted: boolean,
   ): Promise<void> {
     await this.completeTaskTurn(state, turn, aborted ? "aborted" : "failed", code);
+    await this.notifyTaskResult(turn.taskId ?? "", turn);
     turn.status = aborted ? "aborted" : "failed";
     turn.endedAt = Date.now();
     turn.errorCode = code;
@@ -6105,6 +6417,59 @@ function formatBytes(size: number): string {
   if (size < 1024) return size + " B";
   if (size < 1024 * 1024) return (size / 1024).toFixed(1) + " KB";
   return (size / (1024 * 1024)).toFixed(1) + " MB";
+}
+
+/** 子 Bot 协作请求的主 Bot 注入文本 */
+function formatCoordinationRequestNote(request: CoordinationRequest): string {
+  const lines = [
+    "[协作请求] " + request.requestId,
+    "来源 Bot：" + request.fromBotId + (request.sourceTaskId ? "（任务 " + request.sourceTaskId + "）" : ""),
+    "需要领域：" + request.neededDomain,
+    "原因：" + request.reason,
+    "目标：" + request.goal,
+    "紧急度：" + (request.urgency ?? "normal"),
+  ];
+  if (request.materials.length) {
+    lines.push(
+      "材料：",
+      ...request.materials.map((item) => "- " + (item.label || item.kind || "材料") + (item.ref ? " → " + item.ref : "")),
+    );
+  }
+  if (request.constraints.length) lines.push("约束：", ...request.constraints.map((item) => "- " + item));
+  if (request.doNot.length) lines.push("禁止：", ...request.doNot.map((item) => "- " + item));
+  lines.push("请用 task_specialists / task_assign 异步派发；不要等待本 Bot。");
+  const text = lines.join("\n");
+  return text.length > 8_000 ? text.slice(0, 8_000) + "\n[truncated]" : text;
+}
+
+/** 异步回填给主 Bot 的紧凑结果：保留意见与待决项必须全文 inline */
+function formatTaskResultNote(record: TaskRecord): string {
+  const result = record.result;
+  const lines = [
+    "[后台任务结果] " + record.brief.taskId,
+    "状态：" + record.status,
+    "目标：" + record.brief.goal,
+    "结论：" + (result?.summary ?? "无结果"),
+  ];
+  if (result?.caveats?.length) {
+    lines.push("保留意见：", ...result.caveats.map((item) => "- " + item));
+  }
+  if (result?.userDecisionsNeeded?.length) {
+    lines.push("待用户决定：", ...result.userDecisionsNeeded.map((item) => "- " + item));
+  }
+  if (result?.nextSuggested) lines.push("建议下一步：" + result.nextSuggested);
+  if (result?.deliverables?.length) {
+    lines.push(
+      "交付物：",
+      ...result.deliverables.map((item) => {
+        const label = item.label || item.kind || "交付物";
+        return "- " + label + (item.ref ? " → " + item.ref : "");
+      }),
+    );
+  }
+  lines.push("完整记录可用 task_detail 按 taskId 查看。");
+  const text = lines.join("\n");
+  return text.length > 8_000 ? text.slice(0, 8_000) + "\n[truncated]" : text;
 }
 
 /** 附件以 manifest 形式进入模型输入；文件本身留在 workspace，由工具按需读取 */

@@ -133,6 +133,7 @@ function taskAssign(input: Record<string, unknown> = {}): ProviderEvent[] {
             { kind: "text", label: "用户偏好", content: "工作日上午，A 院区" },
           ],
           constraints: ["不要改约其他时间"],
+          doNot: [],
           ...input,
         }),
       },
@@ -152,6 +153,7 @@ function extractTaskId(request: CompletionRequest): string {
 
 class TaskProvider implements Provider {
   readonly id = "task";
+  readonly prompts: string[] = [];
   private readonly main: Array<(request: CompletionRequest) => ProviderEvent[]>;
   private readonly specialist: Array<(request: CompletionRequest) => ProviderEvent[]>;
   private readonly onSystem?: (system: string) => void;
@@ -169,7 +171,21 @@ class TaskProvider implements Provider {
   async *complete(request: CompletionRequest): AsyncIterable<ProviderEvent> {
     const system =
       request.messages[0]?.role === "system" ? String(request.messages[0].content) : "";
-    this.onSystem?.(request.messages.map((message) => message.content).join("\n"));
+    const fullPrompt = request.messages.map((message) => message.content).join("\n");
+    this.prompts.push(fullPrompt);
+    this.onSystem?.(fullPrompt);
+    const lastUser = [...request.messages].reverse().find((message) => message.role === "user");
+    const prompt = String(lastUser?.content ?? "");
+    // 异步事件触发的内部 Turn 不消耗脚本化的用户 Turn。
+    if (
+      prompt.includes("[ASYNC_EVENT]") ||
+      prompt.includes("后台任务结果已回填") ||
+      prompt.includes("收到专助手的协作请求")
+    ) {
+      yield { type: "text", delta: "已收到异步事件" };
+      yield { type: "done", stopReason: "end" };
+      return;
+    }
     if (system.includes("fact proposals")) {
       yield { type: "text", delta: '{"facts":[]}' };
       yield { type: "done", stopReason: "end" };
@@ -205,6 +221,54 @@ async function waitForMainTurn(
     await new Promise((resolve) => setTimeout(resolve, 50));
   }
   throw new Error("main turn did not finish");
+}
+
+async function waitForTaskDetailStatus(
+  server: RunningWebServer,
+  headers: Record<string, string>,
+  taskId: string,
+  status: string,
+): Promise<TaskView> {
+  for (let attempt = 0; attempt < 200; attempt += 1) {
+    const response = await fetch(server.url + "/api/tasks/" + taskId, { headers });
+    assert.equal(response.status, 200);
+    const task = (await response.json()) as TaskView;
+    if (task.status === status) return task;
+    await new Promise((resolve) => setTimeout(resolve, 50));
+  }
+  throw new Error("task " + taskId + " did not reach " + status);
+}
+
+async function waitForMainReply(
+  server: RunningWebServer,
+  headers: Record<string, string>,
+  pattern: RegExp,
+): Promise<void> {
+  for (let attempt = 0; attempt < 200; attempt += 1) {
+    const response = await fetch(server.url + "/api/bots/main/conversation", { headers });
+    assert.equal(response.status, 200);
+    const snapshot = (await response.json()) as {
+      turns: Array<{ assistant?: { content?: string } }>;
+    };
+    if (snapshot.turns.some((turn) => pattern.test(turn.assistant?.content ?? ""))) return;
+    await new Promise((resolve) => setTimeout(resolve, 50));
+  }
+  throw new Error("main reply did not match " + pattern.toString());
+}
+
+async function waitForTaskStatus(
+  server: RunningWebServer,
+  headers: Record<string, string>,
+  status: string,
+): Promise<TaskView[]> {
+  for (let attempt = 0; attempt < 200; attempt += 1) {
+    const response = await fetch(server.url + "/api/tasks", { headers });
+    assert.equal(response.status, 200);
+    const tasks = (await response.json()) as TaskView[];
+    if (tasks.some((task) => task.status === status)) return tasks;
+    await new Promise((resolve) => setTimeout(resolve, 50));
+  }
+  throw new Error("task did not reach " + status);
 }
 
 async function startTurn(
@@ -442,12 +506,9 @@ test("tasks: needs_user resumes the same task with a new attempt", async () => {
     const taskId = waiting[0]!.taskId;
 
     assert.equal((await startTurn(server, headers, "选 A 院区，周三上午", "ct-resume-2")).status, 202);
-    const snapshot = await waitForMainTurn(server, headers, 2);
-    assert.match(snapshot.turns[1]?.assistant?.content ?? "", /A 院区/);
+    await waitForMainReply(server, headers, /已按 A 院区预约/);
 
-    const resumed = (await (
-      await fetch(server.url + "/api/tasks/" + taskId, { headers })
-    ).json()) as TaskView;
+    const resumed = await waitForTaskDetailStatus(server, headers, taskId, "succeeded");
     assert.equal(resumed.taskId, taskId);
     assert.equal(resumed.status, "succeeded");
     assert.equal(resumed.attempts.length, 2);
@@ -556,9 +617,7 @@ test("tasks: task_followup appends a note and resumes the same task", async () =
 
     assert.equal((await startTurn(server, headers, "选上午", "ct-followup-2")).status, 202);
     await waitForMainTurn(server, headers, 2);
-    const resumed = (await (
-      await fetch(server.url + "/api/tasks/" + taskId, { headers })
-    ).json()) as TaskView;
+    const resumed = await waitForTaskDetailStatus(server, headers, taskId, "succeeded");
     assert.equal(resumed.status, "succeeded");
     assert.equal(resumed.attempts.length, 2);
     assert.ok(
@@ -671,8 +730,7 @@ test("tasks: switching domain cancels the old task and records followUpOf", asyn
       (await startTurn(server, headers, "这事改由日程助手安排", "ct-switch-2")).status,
       202,
     );
-    const snapshot = await waitForMainTurn(server, headers, 2);
-    assert.match(snapshot.turns[1]?.assistant?.content ?? "", /日程/);
+    await waitForMainReply(server, headers, /日程/);
 
     const after = (await (
       await fetch(server.url + "/api/tasks", { headers })
@@ -1184,9 +1242,7 @@ test("vault refs: tool resolves within task materials and redacts the secret", a
     assert.equal((await startTurn(server, headers, "登录医院账号", "ct-vault-1")).status, 202);
     await waitForMainTurn(server, headers, 1);
 
-    const tasks = (await (
-      await fetch(server.url + "/api/tasks", { headers })
-    ).json()) as TaskView[];
+    const tasks = await waitForTaskStatus(server, headers, "succeeded");
     assert.equal(tasks.length, 1);
     assert.equal(tasks[0]?.status, "succeeded");
 
@@ -1574,6 +1630,251 @@ test("tasks: missing task_report is synthesized with a caveat", async () => {
       tasks[0]?.result?.caveats.some((item) => item.includes("未按契约回报")),
       "synthesized result should carry a caveat",
     );
+  } finally {
+    await server?.close().catch(() => undefined);
+    await rm(workspace, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 });
+  }
+});
+
+class AsyncDispatchProvider implements Provider {
+  readonly id = "async-dispatch";
+  readonly prompts: string[] = [];
+  private mainStep = 0;
+  private specialistStep = 0;
+
+  async *complete(request: CompletionRequest): AsyncIterable<ProviderEvent> {
+    this.prompts.push(request.messages.map((message) => message.content).join("\n"));
+    const system = String(request.messages.find((message) => message.role === "system")?.content ?? "");
+    const lastUser = [...request.messages].reverse().find((message) => message.role === "user");
+    const prompt = String(lastUser?.content ?? "");
+    if (
+      prompt.includes("[ASYNC_EVENT]") ||
+      prompt.includes("后台任务结果已回填") ||
+      prompt.includes("收到专助手的协作请求")
+    ) {
+      yield { type: "text", delta: "已收到异步事件" };
+      yield { type: "done", stopReason: "end" };
+      return;
+    }
+    if (system.includes("fact proposals")) {
+      yield { type: "text", delta: '{"facts":[]}' };
+      yield { type: "done", stopReason: "end" };
+      return;
+    }
+    if (system.includes("## 专助手职责")) {
+      if (this.specialistStep++ === 0) {
+        await new Promise((resolve) => setTimeout(resolve, 400));
+        const taskId = extractTaskId(request);
+        yield {
+          type: "tool_call",
+          call: {
+            id: "call-report",
+            name: "task_report",
+            arguments: JSON.stringify({
+              taskId,
+              status: "succeeded",
+              summary: "异步结果已产出",
+              deliverables: [{ kind: "text", label: "结论", content: "ok" }],
+              caveats: ["需要空腹"],
+              userDecisionsNeeded: ["确认院区"],
+            }),
+          },
+        };
+        yield { type: "done", stopReason: "tool_use" };
+        return;
+      }
+      yield { type: "text", delta: "专助手完成" };
+      yield { type: "done", stopReason: "end" };
+      return;
+    }
+    if (this.mainStep++ === 0) {
+      for (const event of taskAssign()) yield event;
+      return;
+    }
+    yield { type: "text", delta: "我先处理别的" };
+    yield { type: "done", stopReason: "end" };
+  }
+}
+
+test("tasks: dispatch is asynchronous and does not block the main conversation", async () => {
+  const workspace = await mkdtemp(path.join(os.tmpdir(), "hl-task-async-"));
+  const dataDir = path.join(workspace, "web");
+  let server: RunningWebServer | null = null;
+  try {
+    await seedBots(path.join(dataDir, "bots-registry"));
+    const provider = new AsyncDispatchProvider();
+    server = await start(workspace, dataDir, provider);
+    const cookie = await authCookie(server);
+    const headers = { "Content-Type": "application/json", Cookie: cookie };
+
+    assert.equal((await startTurn(server, headers, "帮我预约体检", "ct-async-1")).status, 202);
+    const snapshot = await waitForMainTurn(server, headers, 1);
+    assert.match(snapshot.turns[0]?.assistant?.content ?? "", /我先处理别的/);
+
+    const running = (await (await fetch(server.url + "/api/tasks", { headers })).json()) as TaskView[];
+    assert.ok(running.length >= 1);
+    assert.notEqual(running[0]?.status, "succeeded", "worker should still be running");
+
+    const tasks = await waitForTaskStatus(server, headers, "succeeded");
+    assert.equal(tasks[0]?.result?.summary, "异步结果已产出");
+    // 主 Bot 不自动开新 Turn；下一次用户对话会带上异步结果。
+    assert.equal((await startTurn(server, headers, "结果收到了吗", "ct-async-2")).status, 202);
+    let note = "";
+    for (let attempt = 0; attempt < 200; attempt += 1) {
+      note = provider.prompts.find((prompt) => prompt.includes("[后台任务结果]")) ?? "";
+      if (note) break;
+      await new Promise((resolve) => setTimeout(resolve, 50));
+    }
+    assert.ok(note, "compact result note should be injected into the main bot");
+    assert.match(note!, /异步结果已产出/);
+    assert.match(note!, /需要空腹/);
+    assert.match(note!, /确认院区/);
+
+    const mainSettings = (await (
+      await fetch(server.url + "/api/bots/main/settings", { headers })
+    ).json()) as { availableTools: Array<{ name: string }> };
+    const mainTools = mainSettings.availableTools.map((tool) => tool.name);
+    assert.equal(mainTools.includes("bot_delegate"), false);
+    for (const name of ["task_specialists", "task_list", "task_detail", "task_assign"]) {
+      assert.ok(mainTools.includes(name), name + " should be available to the router");
+    }
+    const healthSettings = (await (
+      await fetch(server.url + "/api/bots/health/settings", { headers })
+    ).json()) as { availableTools: Array<{ name: string }> };
+    const healthTools = healthSettings.availableTools.map((tool) => tool.name);
+    assert.ok(healthTools.includes("ask_coordinator"));
+    assert.ok(healthTools.includes("task_report"));
+  } finally {
+    await server?.close().catch(() => undefined);
+    await rm(workspace, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 });
+  }
+});
+
+class CoordinationProvider implements Provider {
+  readonly id = "coordination";
+  readonly prompts: string[] = [];
+  private mainStep = 0;
+  private specialistStep = 0;
+
+  async *complete(request: CompletionRequest): AsyncIterable<ProviderEvent> {
+    this.prompts.push(request.messages.map((message) => message.content).join("\n"));
+    const system = String(request.messages.find((message) => message.role === "system")?.content ?? "");
+    const lastUser = [...request.messages].reverse().find((message) => message.role === "user");
+    const prompt = String(lastUser?.content ?? "");
+    if (
+      prompt.includes("[后台任务结果]") ||
+      prompt.includes("后台任务结果已回填")
+    ) {
+      yield { type: "text", delta: "已转告结果" };
+      yield { type: "done", stopReason: "end" };
+      return;
+    }
+    if (
+      prompt.includes("[协作请求]") ||
+      prompt.includes("收到专助手的协作请求") ||
+      prompt.includes("[ASYNC_EVENT]")
+    ) {
+      yield { type: "text", delta: "已收到协作请求" };
+      yield { type: "done", stopReason: "end" };
+      return;
+    }
+    if (system.includes("fact proposals")) {
+      yield { type: "text", delta: '{"facts":[]}' };
+      yield { type: "done", stopReason: "end" };
+      return;
+    }
+    if (system.includes("## 专助手职责")) {
+      if (this.specialistStep++ === 0) {
+        yield {
+          type: "tool_call",
+          call: {
+            id: "call-coord",
+            name: "ask_coordinator",
+            arguments: JSON.stringify({
+              neededDomain: "calendar",
+              reason: "需要检查日程冲突",
+              goal: "确认周三是否有空",
+              materials: [],
+              constraints: [],
+              doNot: [],
+            }),
+          },
+        };
+        yield { type: "done", stopReason: "tool_use" };
+        return;
+      }
+      const taskId = extractTaskId(request);
+      yield {
+        type: "tool_call",
+        call: {
+          id: "call-report",
+          name: "task_report",
+          arguments: JSON.stringify({
+            taskId,
+            status: "succeeded",
+            summary: "周三可以安排",
+            caveats: ["避开周会"],
+          }),
+        },
+      };
+      yield { type: "done", stopReason: "tool_use" };
+      return;
+    }
+    if (this.mainStep++ === 0) {
+      for (const event of taskAssign()) yield event;
+      return;
+    }
+    yield { type: "text", delta: "已安排健康助手" };
+    yield { type: "done", stopReason: "end" };
+  }
+}
+
+test("tasks: specialist can ask the coordinator for another specialist", async () => {
+  const workspace = await mkdtemp(path.join(os.tmpdir(), "hl-task-coordination-"));
+  const dataDir = path.join(workspace, "web");
+  let server: RunningWebServer | null = null;
+  try {
+    await seedBots(path.join(dataDir, "bots-registry"));
+    const provider = new CoordinationProvider();
+    server = await start(workspace, dataDir, provider);
+    const cookie = await authCookie(server);
+    const headers = { "Content-Type": "application/json", Cookie: cookie };
+
+    assert.equal((await startTurn(server, headers, "帮我安排体检", "ct-coord-1")).status, 202);
+    let tasks: TaskView[] = [];
+    for (let attempt = 0; attempt < 200; attempt += 1) {
+      tasks = (await (await fetch(server.url + "/api/tasks", { headers })).json()) as TaskView[];
+      if (tasks.length >= 2) break;
+      await new Promise((resolve) => setTimeout(resolve, 50));
+    }
+    assert.equal(tasks.length, 2, "coordination should create a second task");
+    for (let attempt = 0; attempt < 200; attempt += 1) {
+      tasks = (await (await fetch(server.url + "/api/tasks", { headers })).json()) as TaskView[];
+      if (tasks.filter((task) => task.status === "succeeded").length >= 2) break;
+      await new Promise((resolve) => setTimeout(resolve, 50));
+    }
+    assert.equal(tasks.filter((task) => task.status === "succeeded").length, 2);
+    assert.ok(tasks.some((task) => task.assigneeId === "health"));
+    assert.ok(tasks.some((task) => task.assigneeId === "calendar"));
+
+    // 异步事件进入会话；下一轮用户对话会带上它们。任务状态先落库，回填略晚，
+    // 因此多轮对话直到两个事件都出现在模型输入里。
+    let note = "";
+    let resultNote = "";
+    for (let round = 0; round < 10; round += 1) {
+      await startTurn(server, headers, "协作进展如何 " + round, "ct-coord-follow-" + round);
+      for (let attempt = 0; attempt < 40; attempt += 1) {
+        note = provider.prompts.find((prompt) => prompt.includes("[协作请求]")) ?? "";
+        resultNote = provider.prompts.find((prompt) => prompt.includes("[后台任务结果]")) ?? "";
+        if (note && resultNote) break;
+        await new Promise((resolve) => setTimeout(resolve, 50));
+      }
+      if (note && resultNote) break;
+    }
+    assert.ok(note, "coordination request should be injected into the main bot");
+    assert.match(note, /需要领域：calendar/);
+    assert.match(note, /确认周三是否有空/);
+    assert.ok(resultNote, "second specialist result should be delivered back to the main bot");
   } finally {
     await server?.close().catch(() => undefined);
     await rm(workspace, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 });

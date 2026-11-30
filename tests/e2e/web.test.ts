@@ -51,8 +51,12 @@ async function authCookie(server: RunningWebServer): Promise<string> {
   return cookie.split(";")[0] ?? "";
 }
 
-async function conversation(server: RunningWebServer, headers: Record<string, string>) {
-  const response = await fetch(server.url + BOT + "/conversation", { headers });
+async function conversation(
+  server: RunningWebServer,
+  headers: Record<string, string>,
+  botPath = BOT,
+) {
+  const response = await fetch(server.url + botPath + "/conversation", { headers });
   assert.equal(response.status, 200);
   return (await response.json()) as {
     conversation: { botId: string; status: string };
@@ -78,9 +82,10 @@ async function waitForTurns(
   server: RunningWebServer,
   headers: Record<string, string>,
   count: number,
+  botPath = BOT,
 ) {
   for (let attempt = 0; attempt < 120; attempt += 1) {
-    const snap = await conversation(server, headers);
+    const snap = await conversation(server, headers, botPath);
     const last = snap.turns[snap.turns.length - 1];
     if (snap.turns.length >= count && last && last.status !== "running") {
       // 内存里先标 done，落盘 saveNow 紧随其后；读文件的测试需要等它完成
@@ -1456,6 +1461,16 @@ test("web: bot_delegate returns immediately and delivers the result later", asyn
     const cookie = await authCookie(server);
     const headers = { "Content-Type": "application/json", Cookie: cookie };
 
+    // 默认主 Bot 只走 TaskBrief 派发；bot_delegate 仅在非默认 main Bot 上兼容保留。
+    const delegatorCreated = await fetch(server.url + "/api/bots", {
+      method: "POST",
+      headers,
+      body: JSON.stringify({ name: "Delegator" }),
+    });
+    assert.equal(delegatorCreated.status, 201);
+    const delegator = (await delegatorCreated.json()) as { id: string };
+    const delegatorPath = "/api/bots/" + delegator.id;
+
     const created = await fetch(server.url + "/api/bots", {
       method: "POST",
       headers,
@@ -1464,13 +1479,13 @@ test("web: bot_delegate returns immediately and delivers the result later", asyn
     assert.equal(created.status, 201);
     const helper = (await created.json()) as { id: string };
 
-    const first = await fetch(server.url + BOT + "/turns", {
+    const first = await fetch(server.url + delegatorPath + "/turns", {
       method: "POST",
       headers,
       body: JSON.stringify({ input: "让 Helper 帮我看下目录", clientTurnId: "ct-delegate" }),
     });
     assert.equal(first.status, 202);
-    let snapshot = await waitForTurns(server, headers, 1);
+    let snapshot = await waitForTurns(server, headers, 1, delegatorPath);
     assert.match(snapshot.turns[0]?.assistant?.content ?? "", /已交给 Helper/);
     assert.ok(!(snapshot.turns[0]?.assistant?.content ?? "").includes("demo"));
 
@@ -1486,13 +1501,13 @@ test("web: bot_delegate returns immediately and delivers the result later", asyn
     }
     assert.ok(helperSnap.activeTurn, "helper should still be running");
 
-    const second = await fetch(server.url + BOT + "/turns", {
+    const second = await fetch(server.url + delegatorPath + "/turns", {
       method: "POST",
       headers,
       body: JSON.stringify({ input: "顺便问个问题", clientTurnId: "ct-delegate-2" }),
     });
     assert.equal(second.status, 202);
-    snapshot = await waitForTurns(server, headers, 2);
+    snapshot = await waitForTurns(server, headers, 2, delegatorPath);
     assert.equal(snapshot.turns[1]?.assistant?.content, "这是另一件事的回答");
 
     // 放行 Helper，结果随后自动出现在主对话
@@ -1501,7 +1516,7 @@ test("web: bot_delegate returns immediately and delivers the result later", asyn
       null;
     for (let attempt = 0; attempt < 100; attempt += 1) {
       const snap = (await (
-        await fetch(server.url + BOT + "/conversation", { headers })
+        await fetch(server.url + delegatorPath + "/conversation", { headers })
       ).json()) as {
         turns: Array<{ forwardedTo?: string; status: string; assistant?: { content: string } }>;
       };
@@ -1516,17 +1531,17 @@ test("web: bot_delegate returns immediately and delivers the result later", asyn
     helperSnap = (await (
       await fetch(server.url + "/api/bots/" + helper.id + "/conversation", { headers })
     ).json()) as { activeTurn?: unknown; turns: Array<{ forwardedBy?: string; assistant?: { content: string } }> };
-    assert.equal(helperSnap.turns[0]?.forwardedBy, "main");
+    assert.equal(helperSnap.turns[0]?.forwardedBy, delegator.id);
     assert.equal(helperSnap.turns[0]?.assistant?.content, "目录里只有 demo 文件");
 
     // 委派结果也进入主 Bot 的上下文，后续提问能引用
-    const third = await fetch(server.url + BOT + "/turns", {
+    const third = await fetch(server.url + delegatorPath + "/turns", {
       method: "POST",
       headers,
       body: JSON.stringify({ input: "刚才 Helper 说了什么", clientTurnId: "ct-delegate-3" }),
     });
     assert.equal(third.status, 202);
-    const finalSnap = await waitForTurns(server, headers, 3);
+    const finalSnap = await waitForTurns(server, headers, 3, delegatorPath);
     assert.match(finalSnap.turns[2]?.assistant?.content ?? "", /demo/);
   } finally {
     await server?.close().catch(() => undefined);
@@ -1633,7 +1648,13 @@ test("web: bot_delegate resolves the renamed display name", async () => {
           yield { type: "done", stopReason: "end" };
           return;
         }
-        if (system.includes("## 主助手职责")) {
+        const prompt = request?.messages.map((message) => message.content).join("\n") ?? "";
+        if (prompt.includes("确认改名后仍可委派")) {
+          yield { type: "text", delta: "renamed target ack" };
+          yield { type: "done", stopReason: "end" };
+          return;
+        }
+        if (request?.tools?.some((tool) => tool.name === "bot_delegate")) {
           this.mainCalls += 1;
           if (this.mainCalls === 1) {
             yield {
@@ -1660,6 +1681,15 @@ test("web: bot_delegate resolves the renamed display name", async () => {
     const cookie = await authCookie(server);
     const headers = { "Content-Type": "application/json", Cookie: cookie };
 
+    const delegatorCreated = await fetch(server.url + "/api/bots", {
+      method: "POST",
+      headers,
+      body: JSON.stringify({ name: "Delegator" }),
+    });
+    assert.equal(delegatorCreated.status, 201);
+    const delegator = (await delegatorCreated.json()) as { id: string };
+    const delegatorPath = "/api/bots/" + delegator.id;
+
     const created = await fetch(server.url + "/api/bots", {
       method: "POST",
       headers,
@@ -1675,13 +1705,13 @@ test("web: bot_delegate resolves the renamed display name", async () => {
     });
     assert.equal(renamed.status, 200);
 
-    const first = await fetch(server.url + BOT + "/turns", {
+    const first = await fetch(server.url + delegatorPath + "/turns", {
       method: "POST",
       headers,
       body: JSON.stringify({ input: "让开发确认一下", clientTurnId: "ct-rename-delegate" }),
     });
     assert.equal(first.status, 202);
-    await waitForTurns(server, headers, 1);
+    await waitForTurns(server, headers, 1, delegatorPath);
 
     let helperSnap: {
       turns: Array<{ forwardedBy?: string; assistant?: { content: string } }>;
@@ -1694,7 +1724,7 @@ test("web: bot_delegate resolves the renamed display name", async () => {
       await new Promise((resolve) => setTimeout(resolve, 50));
     }
     assert.ok(helperSnap, "renamed bot should receive the delegated task");
-    assert.equal(helperSnap!.turns[0]?.forwardedBy, "main");
+    assert.equal(helperSnap!.turns[0]?.forwardedBy, delegator.id);
     assert.equal(helperSnap!.turns[0]?.assistant?.content, "renamed target ack");
   } finally {
     await server?.close().catch(() => undefined);

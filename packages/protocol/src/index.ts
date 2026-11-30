@@ -683,7 +683,7 @@ export interface TaskResult {
   completedAt: string;
 }
 
-/** 专助手档案；通信边界恒为禁止 */
+/** 专助手档案；mayContact* 只约束工具级直连，用户仍可直接和该 Bot 对话 */
 export interface SpecialistProfile {
   domain: string;
   capabilities: string[];
@@ -719,6 +719,21 @@ export interface TaskView extends TaskSummaryView {
   /** 执行中收到补充材料，尚未被任何 attempt 使用 */
   followUpPending?: boolean;
   result?: TaskResult;
+}
+
+/** 子 Bot 通过 ask_coordinator 向主 Bot 发起的协作请求 */
+export interface CoordinationRequest {
+  requestId: string;
+  fromBotId: string;
+  sourceTaskId?: string;
+  neededDomain: string;
+  reason: string;
+  goal: string;
+  materials: Material[];
+  constraints: string[];
+  doNot: string[];
+  urgency?: "low" | "normal" | "high" | "urgent";
+  createdAt: string;
 }
 
 /** 长期记忆：按键事实（当前状态，可撤销） */
