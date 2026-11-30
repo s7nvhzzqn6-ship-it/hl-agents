@@ -1534,6 +1534,174 @@ test("web: bot_delegate returns immediately and delivers the result later", asyn
   }
 });
 
+test("web: renamed display name stays addressable by @mention", async () => {
+  const workspace = await mkdtemp(path.join(os.tmpdir(), "hl-web-rename-mention-"));
+  const dataDir = path.join(workspace, "web");
+  let server: RunningWebServer | null = null;
+  try {
+    server = await start(
+      workspace,
+      dataDir,
+      new FakeProvider([
+        [
+          { type: "text", delta: "helper ack" },
+          { type: "done", stopReason: "end" },
+        ],
+        [
+          { type: "text", delta: "main ack" },
+          { type: "done", stopReason: "end" },
+        ],
+        [
+          { type: "text", delta: "helper ack 2" },
+          { type: "done", stopReason: "end" },
+        ],
+        [
+          { type: "text", delta: "main ack 2" },
+          { type: "done", stopReason: "end" },
+        ],
+      ]),
+    );
+    const cookie = await authCookie(server);
+    const headers = { "Content-Type": "application/json", Cookie: cookie };
+
+    const created = await fetch(server.url + "/api/bots", {
+      method: "POST",
+      headers,
+      body: JSON.stringify({ name: "Helper" }),
+    });
+    assert.equal(created.status, 201);
+    const helper = (await created.json()) as { id: string };
+
+    const renamed = await fetch(server.url + "/api/bots/" + helper.id + "/settings", {
+      method: "PATCH",
+      headers,
+      body: JSON.stringify({ name: "开发" }),
+    });
+    assert.equal(renamed.status, 200);
+
+    const registryFile = path.join(dataDir, "bots-registry", helper.id, "bot.json");
+    const registry = JSON.parse(await readFile(registryFile, "utf8")) as { name: string };
+    assert.equal(registry.name, "开发");
+
+    const routed = await fetch(server.url + BOT + "/turns", {
+      method: "POST",
+      headers,
+      body: JSON.stringify({ input: "@开发 帮我查一下", clientTurnId: "ct-rename-mention-1" }),
+    });
+    assert.equal(routed.status, 202);
+    const routedBody = (await routed.json()) as { deliveredTo?: string };
+    assert.equal(routedBody.deliveredTo, helper.id);
+    await waitForTurns(server, headers, 1);
+
+    // 存量数据：registry 里还是旧名时，也要能用运行时显示名命中
+    const stale = JSON.parse(await readFile(registryFile, "utf8")) as Record<string, unknown>;
+    stale.name = "Helper";
+    await writeFile(registryFile, JSON.stringify(stale, null, 2) + "\n");
+    const routedAgain = await fetch(server.url + BOT + "/turns", {
+      method: "POST",
+      headers,
+      body: JSON.stringify({ input: "@开发 再看一眼", clientTurnId: "ct-rename-mention-2" }),
+    });
+    assert.equal(routedAgain.status, 202);
+    const againBody = (await routedAgain.json()) as { deliveredTo?: string };
+    assert.equal(againBody.deliveredTo, helper.id);
+  } finally {
+    await server?.close().catch(() => undefined);
+    await rm(workspace, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 });
+  }
+});
+
+test("web: bot_delegate resolves the renamed display name", async () => {
+  const workspace = await mkdtemp(path.join(os.tmpdir(), "hl-web-rename-delegate-"));
+  const dataDir = path.join(workspace, "web");
+  let server: RunningWebServer | null = null;
+  try {
+    class DelegateByNameProvider implements Provider {
+      readonly id = "delegate-by-name";
+      private mainCalls = 0;
+
+      async *complete(request?: CompletionRequest): AsyncIterable<ProviderEvent> {
+        const system =
+          request?.messages[0]?.role === "system" ? String(request.messages[0].content) : "";
+        if (system.includes("fact proposals")) {
+          yield { type: "text", delta: '{"facts":[]}' };
+          yield { type: "done", stopReason: "end" };
+          return;
+        }
+        if (system.includes("跨 Bot 委托")) {
+          yield { type: "text", delta: "委托结论：已完成" };
+          yield { type: "done", stopReason: "end" };
+          return;
+        }
+        if (system.includes("## 主助手职责")) {
+          this.mainCalls += 1;
+          if (this.mainCalls === 1) {
+            yield {
+              type: "tool_call",
+              call: {
+                id: "call_rename_delegate",
+                name: "bot_delegate",
+                arguments: JSON.stringify({ to: "开发", task: "确认改名后仍可委派" }),
+              },
+            };
+            yield { type: "done", stopReason: "tool_use" };
+            return;
+          }
+          yield { type: "text", delta: "已委派给开发" };
+          yield { type: "done", stopReason: "end" };
+          return;
+        }
+        yield { type: "text", delta: "renamed target ack" };
+        yield { type: "done", stopReason: "end" };
+      }
+    }
+
+    server = await start(workspace, dataDir, new DelegateByNameProvider());
+    const cookie = await authCookie(server);
+    const headers = { "Content-Type": "application/json", Cookie: cookie };
+
+    const created = await fetch(server.url + "/api/bots", {
+      method: "POST",
+      headers,
+      body: JSON.stringify({ name: "Helper" }),
+    });
+    assert.equal(created.status, 201);
+    const helper = (await created.json()) as { id: string };
+
+    const renamed = await fetch(server.url + "/api/bots/" + helper.id + "/settings", {
+      method: "PATCH",
+      headers,
+      body: JSON.stringify({ name: "开发" }),
+    });
+    assert.equal(renamed.status, 200);
+
+    const first = await fetch(server.url + BOT + "/turns", {
+      method: "POST",
+      headers,
+      body: JSON.stringify({ input: "让开发确认一下", clientTurnId: "ct-rename-delegate" }),
+    });
+    assert.equal(first.status, 202);
+    await waitForTurns(server, headers, 1);
+
+    let helperSnap: {
+      turns: Array<{ forwardedBy?: string; assistant?: { content: string } }>;
+    } | null = null;
+    for (let attempt = 0; attempt < 100; attempt += 1) {
+      helperSnap = (await (
+        await fetch(server.url + "/api/bots/" + helper.id + "/conversation", { headers })
+      ).json()) as { turns: Array<{ forwardedBy?: string; assistant?: { content: string } }> };
+      if (helperSnap.turns.length > 0) break;
+      await new Promise((resolve) => setTimeout(resolve, 50));
+    }
+    assert.ok(helperSnap, "renamed bot should receive the delegated task");
+    assert.equal(helperSnap!.turns[0]?.forwardedBy, "main");
+    assert.equal(helperSnap!.turns[0]?.assistant?.content, "renamed target ack");
+  } finally {
+    await server?.close().catch(() => undefined);
+    await rm(workspace, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 });
+  }
+});
+
 test("web: steering injects a user message into the running turn", async () => {
   const workspace = await mkdtemp(path.join(os.tmpdir(), "hl-web-steer-"));
   const dataDir = path.join(workspace, "web");

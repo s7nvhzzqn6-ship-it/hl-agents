@@ -1223,6 +1223,14 @@ export class BotManager {
       }));
   }
 
+  /**
+   * 当前显示名。改名写在 BotSettings 里，可能还没同步到 registry；
+   * 解析 @提及 / 委派 / 专助手时用运行时显示名，避免只能用 id 命中。
+   */
+  private displayName(definition: BotDefinition): string {
+    return this.states.get(definition.id)?.profile.name ?? definition.name;
+  }
+
   private async findSpecialist(raw: string): Promise<BotDefinition | null> {
     const token = raw.replace(/^@/, "").trim().toLowerCase();
     if (!token) return null;
@@ -1230,7 +1238,7 @@ export class BotManager {
       if (bot.kind !== "sub" || bot.status !== "active" || !bot.specialist) continue;
       if (
         bot.id.toLowerCase() === token ||
-        bot.name.toLowerCase() === token ||
+        this.displayName(bot).toLowerCase() === token ||
         bot.alias?.toLowerCase() === token
       ) {
         return bot;
@@ -2319,7 +2327,7 @@ export class BotManager {
       const definition = await this.registry.get(state.record.botId);
       if (!definition || definition.status !== "active") continue;
       if (
-        definition.name.toLowerCase() === token ||
+        this.displayName(definition).toLowerCase() === token ||
         definition.id.toLowerCase() === token ||
         definition.alias?.toLowerCase() === token
       ) {
@@ -3931,6 +3939,10 @@ export class BotManager {
     }
 
     const nameChanged = profile.name !== state.profile.name;
+    if (nameChanged) {
+      // 委派 / @提及按 registry 的名字解析；设置改名必须写回，否则只能用 id 命中
+      await this.registry.upsert({ id: botId, name: profile.name });
+    }
     const modelChanged = profile.model !== state.profile.model;
     state.profile = profile;
     // 预算变化只改 runtime 上限，不重建 runtime，避免打断正在进行的 Turn
@@ -4450,7 +4462,7 @@ export class BotManager {
       if (state.record.botId === botId) continue;
       const definition = await this.registry.get(state.record.botId);
       if (!definition || definition.status !== "active" || definition.kind === "sub") continue;
-      const name = definition.name.toLowerCase();
+      const name = this.displayName(definition).toLowerCase();
       const alias = definition.alias?.toLowerCase();
       if (name === token || definition.id.toLowerCase() === token || alias === token) {
         return definition;
