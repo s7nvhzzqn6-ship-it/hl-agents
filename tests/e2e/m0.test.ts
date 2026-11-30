@@ -175,23 +175,29 @@ test("M0 tools: edit, path guard, bash allow/deny and exit code", async () => {
 
     const scriptPath = path.join(workspace, "script.sh");
     await writeFile(scriptPath, "echo hi", { mode: 0o755 });
+    const modeBefore = (await stat(scriptPath)).mode & 0o777;
     const scriptEdit = await editTool.run(
       { path: "script.sh", old_string: "hi", new_string: "bye" },
       context(workspace),
     );
     assert.equal(scriptEdit.ok, true);
-    assert.equal((await stat(scriptPath)).mode & 0o777, 0o755);
+    // Windows 的 Node 不保留 Unix 权限位；这里只要求 edit 不改变原权限。
+    assert.equal((await stat(scriptPath)).mode & 0o777, modeBefore);
+    if (process.platform !== "win32") assert.equal(modeBefore, 0o755);
 
     const escaped = await readTool.run({ path: "../outside.txt" }, context(workspace));
     assert.equal(escaped.ok, false);
     assert.equal(escaped.error?.code, "PATH_OUTSIDE_WORKSPACE");
 
-    const outside = path.join(path.dirname(workspace), "outside.txt");
-    await writeFile(outside, "secret", "utf8");
-    await symlink(outside, path.join(workspace, "link.txt"));
-    const linked = await readTool.run({ path: "link.txt" }, context(workspace));
-    assert.equal(linked.ok, false);
-    assert.equal(linked.error?.code, "PERMISSION");
+    // Windows 创建文件符号链接需要管理员权限；该守卫在 POSIX 上验证。
+    if (process.platform !== "win32") {
+      const outside = path.join(path.dirname(workspace), "outside.txt");
+      await writeFile(outside, "secret", "utf8");
+      await symlink(outside, path.join(workspace, "link.txt"));
+      const linked = await readTool.run({ path: "link.txt" }, context(workspace));
+      assert.equal(linked.ok, false);
+      assert.equal(linked.error?.code, "PERMISSION");
+    }
 
     const denied = createBashTool({ allowed: false });
     const deniedResult = await denied.run({ command: "echo hi" }, context(workspace));

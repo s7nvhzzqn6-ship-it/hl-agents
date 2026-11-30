@@ -7,14 +7,16 @@ import { DeepSeekProvider } from "@hl/ai";
 import type { Message, Provider, ReasoningEffort } from "@hl/ai";
 import type { AgentRuntime, RunEvent, Tool, ToolResult } from "@hl/agent-core";
 import {
+  buildSystemPrompt,
   connectorHintText,
   createConnectorTools,
   createHarness,
   createSkillTools,
   loadConfig,
   McpManager,
+  promptFingerprint,
 } from "@hl/harness";
-import type { AppConfig, McpServerConfig } from "@hl/harness";
+import type { AppConfig, HarnessOptions, McpServerConfig } from "@hl/harness";
 import type {
   AttachmentView,
   BotDetail,
@@ -66,7 +68,7 @@ import { SessionStateStore, formatSessionState, type SessionState } from "./sess
 import {
   FactStore,
   applyFactProjection,
-  formatFactsForPrompt,
+  rankFactsForQuery,
   stripFactProjection,
   type FactRecord,
 } from "./facts.ts";
@@ -74,7 +76,9 @@ import { extractFactProposals, hasRememberCue } from "./fact-extractor.ts";
 import { EpisodeStore } from "./episodes.ts";
 import { ConnectorLibrary, ConnectorLibraryError } from "./connector-library.ts";
 import type { ConnectorCallResult } from "./connector-library.ts";
+import { StablePromptCache, RetrievalCache } from "./context-cache.ts";
 import { createHistorySearchTool } from "./history-tool.ts";
+import { searchHistory } from "./history.ts";
 import { ConsolidationStore, type ConsolidationItem } from "./consolidation.ts";
 import { CHECKPOINT_RATIOS, updateSessionState } from "./session-writer.ts";
 import { BotRegistry, DEFAULT_BOT_ID, type BotDefinition } from "./bots.ts";
@@ -145,6 +149,8 @@ function parseVaultFields(raw: unknown): VaultFieldInput[] {
 
 const MAX_RING = 2000;
 const MAX_INPUT = 32_000;
+const RETRIEVAL_TTL_MS = 5 * 60 * 1000;
+const HISTORY_CUE = /上次|之前|先前|记得|约定|截止|哪天|什么时候|说过|曾经|曾经问|历史|去年|上个月|上周|前几天|早先|此前/;
 const MAX_ATTACHMENTS = 8;
 export const MAX_UPLOAD_BYTES = 50 * 1024 * 1024;
 
@@ -351,6 +357,14 @@ export class BotManager {
   private readonly providerCache = new Map<string, Provider>();
   /** 运行时的工具 schema 字符开销：用于上下文用量统计 */
   private readonly runtimeToolChars = new WeakMap<AgentRuntime, number>();
+  /** 稳定前缀指纹：system prompt 与工具 schema，用于缓存命中日志 */
+  private readonly runtimePromptMeta = new WeakMap<
+    AgentRuntime,
+    { system: string; tools: string; systemChars: number }
+  >();
+  /** 本地复用缓存：稳定 system prompt + 短 TTL 的检索结果 */
+  private readonly promptCache = new StablePromptCache();
+  private readonly retrievalCache = new RetrievalCache();
 
   constructor(options: ManagerOptions) {
     this.config = options.config;
@@ -632,11 +646,7 @@ export class BotManager {
         this.enabledMcpToolsFor(state.profile),
       );
       state.runtime.restoreMessages(messages);
-      state.runtime.setContextSummary(summary);
-      state.runtime.setSessionState(
-        state.sessionState ? formatSessionState(state.sessionState) : undefined,
-      );
-      state.runtime.setPersistentFacts(this.factsPromptFor(state));
+      this.refreshRuntimeContext(state);
     }
   }
 
@@ -673,7 +683,13 @@ export class BotManager {
       enabledTools === undefined
         ? undefined
         : [...new Set([...enabledTools, ...mcpTools.map((tool) => tool.name)])];
-    const harness = createHarness({
+    const persona = this.soulCache.get(botId);
+    const memory = this.memoryPrompt(botId);
+    const knowledgeSummary = this.knowledgeSummaryCache.get(botId);
+    const rolePrompt = this.rolePromptFor(botId, kind);
+    const skillMenu = this.skills.registry.menuText(enabledSkills ?? null);
+    const connectorHint = connectorHintText(activeConnectorPackages);
+    const harnessOptions: HarnessOptions = {
       config: {
         ...this.config,
         model: entry.model,
@@ -688,11 +704,11 @@ export class BotManager {
       logger: this.logger
         ? (event) => this.logger?.({ ...event, botId })
         : undefined,
-      persona: this.soulCache.get(botId),
-      memory: this.memoryPrompt(botId),
-      knowledgeSummary: this.knowledgeSummaryCache.get(botId),
+      persona,
+      memory,
+      knowledgeSummary,
       vaultTools: kind === "main",
-      rolePrompt: this.rolePromptFor(botId, kind),
+      rolePrompt,
       vaultResolver: async (binding, context) =>
         await this.resolveVaultForBot(botId, binding, context),
       extraTools: [
@@ -700,16 +716,40 @@ export class BotManager {
         ...mcpTools,
       ],
       enabledTools: toolWhitelist,
-      skillMenu: this.skills.registry.menuText(enabledSkills ?? null),
+      skillMenu,
       skillTools: createSkillTools(this.skills.registry, {
         enabledIds: enabledSkills ?? null,
       }),
       connectorTools: createConnectorTools(connectorPackages, async (input) =>
         await this.connectors.call(input),
       { enabledIds: enabledConnectors ?? null }),
-      connectorHint: connectorHintText(activeConnectorPackages),
+      connectorHint,
       historySearch: true,
-    });
+    };
+    const promptKey = promptFingerprint(
+      JSON.stringify({
+        botId,
+        kind,
+        workspace,
+        model: entry.model,
+        maxSteps,
+        maxToolCalls,
+        contextChars,
+        persona,
+        memory,
+        knowledgeSummary,
+        rolePrompt,
+        skillMenu,
+        connectorHint,
+        enabledTools: toolWhitelist,
+        enabledSkills,
+        enabledMcpServers,
+        enabledMcpTools,
+        enabledConnectors,
+      }),
+    );
+    const systemPrompt = this.promptCache.get(promptKey, () => buildSystemPrompt(harnessOptions));
+    const harness = createHarness({ ...harnessOptions, systemPromptOverride: systemPrompt });
     harness.runtime.setModel(entry.model);
     harness.runtime.setReasoningEffort(reasoningEffort);
     harness.runtime.setUserMessageSource(() => this.drainSteer(botId));
@@ -717,6 +757,11 @@ export class BotManager {
       .schemas()
       .reduce((sum, schema) => sum + JSON.stringify(schema).length + 16, 0);
     this.runtimeToolChars.set(harness.runtime, toolChars);
+    this.runtimePromptMeta.set(harness.runtime, {
+      system: promptFingerprint(harness.systemPrompt),
+      tools: harness.registry.schemaFingerprint(),
+      systemChars: harness.systemPrompt.length,
+    });
     return harness.runtime;
   }
 
@@ -903,7 +948,7 @@ export class BotManager {
   }
 
   /** 当前 Turn 可见的事实：任务期间按 memoryScope 过滤，主助手看全部 */
-  private factsPromptFor(state: ConversationState): string {
+  private factsPromptFor(state: ConversationState, query = ""): string {
     if (state.kind === "sub") {
       const access = this.botTaskAccess.get(state.record.botId);
       if (!access) return "";
@@ -912,9 +957,59 @@ export class BotManager {
       const shared = sharedState
         ? filterFactsByScope(sharedState.facts, access.memoryScope)
         : [];
-      return formatFactsForPrompt(mergeSharedFacts(own, shared));
+      return rankFactsForQuery(mergeSharedFacts(own, shared), query);
     }
-    return formatFactsForPrompt(state.facts);
+    return rankFactsForQuery(state.facts, query);
+  }
+
+  /**
+   * 统一刷新当前轮动态上下文。内容只前置到本轮 user 消息，
+   * 不写进 system prompt，也不改历史消息，从而保住跨轮共享前缀。
+   */
+  /** 时间/回忆类问题先本地预取历史，结果只进当前轮动态块，不改历史消息 */
+  private async prefetchHistoryFor(
+    state: ConversationState,
+    query: string,
+  ): Promise<string[]> {
+    if (!HISTORY_CUE.test(query)) return [];
+    const access = this.botTaskAccess.get(state.record.botId);
+    const scope = access
+      ? { taskId: access.taskId, memoryScope: access.memoryScope }
+      : undefined;
+    const search = { query: query.slice(0, 500), limit: 5 };
+    const hits = await this.retrievalCache.get(
+      `history|${state.record.botId}|${JSON.stringify(scope ?? null)}|${JSON.stringify(search)}`,
+      RETRIEVAL_TTL_MS,
+      () => searchHistory(this.store, this.episodes, state.record.botId, search, scope),
+    );
+    if (hits.length === 0) return [];
+    const lines = [
+      "Relevant past context (pre-fetched for this question; call history_search for more if needed):",
+    ];
+    for (const hit of hits) {
+      const line = "- " + hit.at + " [" + hit.kind + "] " + hit.text;
+      if (lines.join("\n").length + line.length > 6_000) break;
+      lines.push(line);
+    }
+    return lines.length > 1 ? [lines.join("\n")] : [];
+  }
+
+  private refreshRuntimeContext(
+    state: ConversationState,
+    query = "",
+    extraSections: string[] = [],
+  ): void {
+    const sections: string[] = [];
+    const summary = state.record.summary?.trim();
+    if (summary) {
+      sections.push("Conversation summary so far (compacted from earlier turns):\n" + summary);
+    }
+    const facts = this.factsPromptFor(state, query);
+    if (facts) sections.push(facts);
+    const session = state.sessionState ? formatSessionState(state.sessionState) : "";
+    if (session) sections.push("Current session state (structured):\n" + session);
+    sections.push(...extraSections);
+    state.runtime.setDynamicContext(sections.join("\n\n"));
   }
 
   private memoryPrompt(botId: string): { content: string; path: string } {
@@ -1054,7 +1149,8 @@ export class BotManager {
       if (done.length) await this.consolidation.remove(botId, done);
       if (factsChanged) {
         state.facts = await this.facts.active(botId);
-        state.runtime.setPersistentFacts(this.factsPromptFor(state));
+        this.retrievalCache.invalidate();
+        this.refreshRuntimeContext(state);
         await this.syncMemoryProjection(state);
       }
       this.logger?.({ event: "web.consolidation.done", botId, processed: done.length });
@@ -1190,12 +1286,18 @@ export class BotManager {
   private collaborationToolsFor(botId: string, kind: "main" | "sub"): Tool[] {
     if (kind === "sub") {
       return [
-        createHistorySearchTool(botId, this.store, this.episodes, () => {
-          const access = this.botTaskAccess.get(botId);
-          return access
-            ? { taskId: access.taskId, memoryScope: access.memoryScope }
-            : undefined;
-        }),
+        createHistorySearchTool(
+          botId,
+          this.store,
+          this.episodes,
+          () => {
+            const access = this.botTaskAccess.get(botId);
+            return access
+              ? { taskId: access.taskId, memoryScope: access.memoryScope }
+              : undefined;
+          },
+          this.retrievalCache,
+        ),
         ...this.buildSpecialistTaskTools(botId),
         ...this.buildNoteTools(botId),
         ...this.buildKnowledgeTools(botId),
@@ -1937,11 +2039,19 @@ export class BotManager {
             if (typeof input.query !== "string" || !input.query.trim()) {
               return toolError("INVALID_ARGS", "query is required");
             }
-            const results = await this.knowledge.search(botId, input.query.trim(), {
+            const query = input.query.trim();
+            const searchOptions = {
               type: validTypes.includes(input.type ?? "") ? (input.type as never) : undefined,
-              tags: Array.isArray(input.tags) ? input.tags.filter((tag) => typeof tag === "string") : undefined,
+              tags: Array.isArray(input.tags)
+                ? input.tags.filter((tag) => typeof tag === "string")
+                : undefined,
               limit: Math.max(1, Math.min(input.limit ?? 10, 50)),
-            });
+            };
+            const results = await this.retrievalCache.get(
+              `knowledge|${botId}|${JSON.stringify({ query, ...searchOptions })}`,
+              RETRIEVAL_TTL_MS,
+              () => this.knowledge.search(botId, query, searchOptions),
+            );
             return ok(JSON.stringify(results, null, 2), { ctx: { purpose: "knowledge", target: "search" } });
           } catch (error) {
             return errorResult(error);
@@ -2314,7 +2424,7 @@ export class BotManager {
           }
         },
       },
-      createHistorySearchTool(botId, this.store, this.episodes),
+      createHistorySearchTool(botId, this.store, this.episodes, undefined, this.retrievalCache),
     ];
   }
 
@@ -2710,9 +2820,6 @@ export class BotManager {
       this.enabledConnectorsFor(profile),
     );
     runtime.restoreMessages(record.messages);
-    runtime.setContextSummary(record.summary);
-    runtime.setSessionState(sessionState ? formatSessionState(sessionState) : undefined);
-    runtime.setPersistentFacts(formatFactsForPrompt(facts));
     const state: ConversationState = {
       record,
       kind: definition.kind,
@@ -2739,6 +2846,7 @@ export class BotManager {
       steerTurns: new Map(),
     };
     this.states.set(botId, state);
+    this.refreshRuntimeContext(state);
     return state;
   }
 
@@ -2967,7 +3075,7 @@ export class BotManager {
     const collaboration =
       kind === "sub"
         ? [
-            createHistorySearchTool(botId, this.store, this.episodes),
+            createHistorySearchTool(botId, this.store, this.episodes, undefined, this.retrievalCache),
             ...this.buildSpecialistTaskTools(botId),
             ...this.buildNoteTools(botId),
           ]
@@ -3966,11 +4074,7 @@ export class BotManager {
         this.enabledConnectorsFor(profile),
       );
       state.runtime.restoreMessages(messages);
-      state.runtime.setContextSummary(summary);
-      state.runtime.setSessionState(
-        state.sessionState ? formatSessionState(state.sessionState) : undefined,
-      );
-      state.runtime.setPersistentFacts(this.factsPromptFor(state));
+      this.refreshRuntimeContext(state);
     }
     await state.botSettings.save(profile);
 
@@ -4445,11 +4549,18 @@ export class BotManager {
     const tools = this.runtimeToolChars.get(state.runtime) ?? 0;
     const limit = Math.max(1, state.profile.contextChars);
     const used = system + tools + conversation;
+    const cacheRead = state.record.usage.cacheReadTokens;
+    const input = state.record.usage.inputTokens;
     return {
       used,
       limit,
       ratio: Math.min(1, used / limit),
       breakdown: { system, tools, messages: conversation },
+      ...(cacheRead !== undefined ? { cacheReadTokens: cacheRead } : {}),
+      ...(state.record.usage.promptCacheMissTokens !== undefined
+        ? { promptCacheMissTokens: state.record.usage.promptCacheMissTokens }
+        : {}),
+      ...(cacheRead !== undefined && input > 0 ? { cacheHitRatio: cacheRead / input } : {}),
     };
   }
 
@@ -4981,7 +5092,8 @@ export class BotManager {
       seq,
     }));
 
-    state.runtime.setPersistentFacts(this.factsPromptFor(state));
+    const prefetched = await this.prefetchHistoryFor(state, text);
+    this.refreshRuntimeContext(state, text, prefetched);
     state.activeRun = this.runTurn(
       state,
       turn,
@@ -5091,7 +5203,8 @@ export class BotManager {
 
   private async refreshFactInjection(state: ConversationState): Promise<void> {
     state.facts = await this.facts.active(state.record.botId);
-    state.runtime.setPersistentFacts(this.factsPromptFor(state));
+    this.retrievalCache.invalidate();
+    this.refreshRuntimeContext(state);
     await this.syncMemoryProjection(state);
   }
 
@@ -5427,7 +5540,7 @@ export class BotManager {
         AbortSignal.timeout(60_000),
       );
       state.sessionState = next;
-      state.runtime.setSessionState(formatSessionState(next));
+      this.refreshRuntimeContext(state);
       await this.sessionState.write(state.record.botId, next);
       state.record.checkpoint = { covered: body.length, fired };
       this.scheduleSave(state);
@@ -5456,23 +5569,21 @@ export class BotManager {
     const system =
       state.record.messages[0]?.role === "system" ? state.record.messages[0] : undefined;
     try {
+      const entry = this.modelEntry(state.profile.model);
       const summary = await summarizeHistory(
-        this.provider,
-        this.model,
+        this.providerFor(entry),
+        entry.model,
         state.record.summary ?? "",
         plan.head,
         AbortSignal.timeout(60_000),
       );
       state.record.summary = summary;
       state.record.messages = system ? [system, ...plan.tail] : [...plan.tail];
+      this.retrievalCache.invalidate();
       // 窗口换了，检查点游标从新窗口重新计数；会话状态本身保留
       state.record.checkpoint = { covered: 0, fired: [] };
       state.runtime.restoreMessages(state.record.messages);
-      state.runtime.setContextSummary(summary);
-      state.runtime.setSessionState(
-        state.sessionState ? formatSessionState(state.sessionState) : undefined,
-      );
-      state.runtime.setPersistentFacts(this.factsPromptFor(state));
+      this.refreshRuntimeContext(state);
       await this.saveNow(state);
       this.logger?.({
         event: "web.conversation.compacted",
@@ -5676,8 +5787,37 @@ export class BotManager {
           if (usage) {
             state.record.usage.inputTokens += usage.inputTokens;
             state.record.usage.outputTokens += usage.outputTokens;
+            if (usage.cacheReadTokens !== undefined) {
+              state.record.usage.cacheReadTokens =
+                (state.record.usage.cacheReadTokens ?? 0) + usage.cacheReadTokens;
+            }
+            if (usage.promptCacheMissTokens !== undefined) {
+              state.record.usage.promptCacheMissTokens =
+                (state.record.usage.promptCacheMissTokens ?? 0) + usage.promptCacheMissTokens;
+            }
           }
+          const meta = this.runtimePromptMeta.get(state.runtime);
+          const runtimeMessages = state.runtime.getMessages();
+          this.logger?.({
+            event: "web.request.context",
+            botId: state.record.botId,
+            turnId: turn.id,
+            systemChars: meta?.systemChars ?? 0,
+            dynamicChars: state.runtime.contextOverheadChars(),
+            toolsChars: this.runtimeToolChars.get(state.runtime) ?? 0,
+            historyChars: messagesChars(runtimeMessages.slice(1)),
+            messages: runtimeMessages.length,
+            systemFingerprint: meta?.system ?? "",
+            toolsFingerprint: meta?.tools ?? "",
+            cacheReadTokens: usage?.cacheReadTokens ?? 0,
+            promptCacheMissTokens: usage?.promptCacheMissTokens ?? 0,
+            cacheHitRatio:
+              usage && usage.cacheReadTokens !== undefined && usage.inputTokens > 0
+                ? usage.cacheReadTokens / usage.inputTokens
+                : 0,
+          });
           state.record.messages = state.runtime.snapshotMessages();
+          this.retrievalCache.invalidate();
           // 在线只落待整合队列；提升事实与情景写入交给空闲 Worker
           await this.enqueueConsolidation(state, turn);
           await this.completeTaskTurn(state, turn, "done");

@@ -61,6 +61,20 @@ export function isValidFactKey(key: string): boolean {
   return (FACT_NAMESPACES as readonly string[]).includes(namespace);
 }
 
+function formatFactLines(facts: readonly FactRecord[], maxChars: number): string {
+  if (facts.length === 0) return "";
+  const lines = ["Known long-term facts about the user (active only):"];
+  let size = lines[0]!.length;
+  for (const fact of facts) {
+    const since = (fact.validFrom ?? fact.observedAt).slice(0, 10);
+    const line = "- [" + fact.key + "] " + fact.body + (since ? " (since " + since + ")" : "");
+    if (size + line.length + 1 > maxChars) break;
+    lines.push(line);
+    size += line.length + 1;
+  }
+  return lines.length > 1 ? lines.join("\n") : "";
+}
+
 /** 注入 system prompt 的生效事实；persistent 排在 evolving 前，避免被近因淹没 */
 export function formatFactsForPrompt(
   facts: readonly FactRecord[],
@@ -72,18 +86,75 @@ export function formatFactsForPrompt(
       if (a.volatility !== b.volatility) return a.volatility === "persistent" ? -1 : 1;
       return a.key.localeCompare(b.key);
     });
-  if (active.length === 0) return "";
+  return formatFactLines(active, maxChars);
+}
 
-  const lines = ["Known long-term facts about the user (active only):"];
-  let size = lines[0]!.length;
-  for (const fact of active) {
-    const since = (fact.validFrom ?? fact.observedAt).slice(0, 10);
-    const line = "- [" + fact.key + "] " + fact.body + (since ? " (since " + since + ")" : "");
-    if (size + line.length + 1 > maxChars) break;
-    lines.push(line);
-    size += line.length + 1;
+const QUERY_ALIASES: Record<string, string[]> = {
+  代码: ["code", "coding", "function", "refactor"],
+  测试: ["test", "testing", "unit"],
+  风格: ["style", "code", "communication"],
+  决策: ["decision", "decide"],
+  沟通: ["communication", "tone"],
+  时间: ["time", "due", "schedule"],
+  截止: ["due", "deadline"],
+  偏好: ["prefs", "preference"],
+  名字: ["name", "display"],
+  项目: ["project"],
+  工作: ["job", "work"],
+};
+
+function tokenizeText(text: string): Set<string> {
+  const tokens = new Set<string>();
+  for (const word of text.toLowerCase().match(/[a-z][a-z0-9_]{2,}/g) ?? []) tokens.add(word);
+  for (const run of text.match(/[\u4e00-\u9fff]+/g) ?? []) {
+    for (const character of run) tokens.add(character);
+    for (let index = 0; index < run.length - 1; index += 1) {
+      tokens.add(run.slice(index, index + 2));
+    }
   }
-  return lines.length > 1 ? lines.join("\n") : "";
+  for (const token of [...tokens]) {
+    for (const alias of QUERY_ALIASES[token] ?? []) tokens.add(alias);
+  }
+  return tokens;
+}
+
+export interface FactRankingOptions {
+  maxChars?: number;
+  maxEvolving?: number;
+}
+
+/**
+ * 按当前问题挑选事实：persistent 全量保留（中文提问无法与英文 key 做 token 重合），
+ * 只对 evolving 做确定性重排，避免把全部事实堆进上下文。
+ */
+export function rankFactsForQuery(
+  facts: readonly FactRecord[],
+  query: string,
+  options: FactRankingOptions = {},
+): string {
+  if (!query.trim()) return formatFactsForPrompt(facts);
+  const active = facts.filter((fact) => fact.status === "active");
+  const persistent = active
+    .filter((fact) => fact.volatility === "persistent")
+    .sort((a, b) => a.key.localeCompare(b.key));
+  const queryTokens = tokenizeText(query);
+  const scored = active
+    .filter((fact) => fact.volatility === "evolving")
+    .map((fact) => {
+      const factTokens = tokenizeText(fact.key + " " + fact.body);
+      let score = 0;
+      for (const token of queryTokens) {
+        if (factTokens.has(token)) score += 1;
+        if ((FACT_NAMESPACES as readonly string[]).includes(token)) score += 1;
+      }
+      return { fact, score };
+    })
+    .sort((a, b) => b.score - a.score || a.fact.key.localeCompare(b.fact.key));
+  const selected = [
+    ...persistent,
+    ...scored.slice(0, options.maxEvolving ?? 8).map((entry) => entry.fact),
+  ];
+  return formatFactLines(selected, options.maxChars ?? MAX_PROMPT_CHARS);
 }
 
 /** MEMORY.md 里由宿主维护的投影块；块外内容视为手写笔记，原样保留 */

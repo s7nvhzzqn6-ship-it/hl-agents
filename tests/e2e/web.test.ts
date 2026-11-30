@@ -4,7 +4,7 @@ import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import type { CompletionRequest, Provider, ProviderEvent } from "@hl/ai";
-import { startWebServer } from "@hl/host";
+import { FactStore, startWebServer } from "@hl/host";
 import type { RunningWebServer } from "@hl/host";
 import type { ServerEvent } from "@hl/protocol";
 import { FakeProvider } from "../fixtures/fake-provider.ts";
@@ -2052,8 +2052,8 @@ class RebuildProvider implements Provider {
     const lastUser = [...request.messages].reverse().find((message) => message.role === "user");
     const input = lastUser?.content ?? "";
     if (input.includes("接下来做什么")) {
-      this.rebuiltSystem = system;
-      const known = system.includes("周五前交评审稿");
+      this.rebuiltSystem = request.messages.map((message) => message.content).join("\n");
+      const known = this.rebuiltSystem.includes("周五前交评审稿");
       yield { type: "text", delta: known ? "接着整理评审稿" : "没有相关记忆" };
     } else {
       yield { type: "text", delta: "A".repeat(600) };
@@ -2136,7 +2136,9 @@ class RememberProvider implements Provider {
       yield { type: "done", stopReason: "end" };
       return;
     }
-    this.systems.push(system);
+    this.systems.push(
+      [...request.messages].reverse().find((message) => message.role === "user")?.content ?? "",
+    );
     yield { type: "text", delta: "好的" };
     yield { type: "done", stopReason: "end" };
   }
@@ -2580,6 +2582,14 @@ test("web: memory API lists, edits and forgets facts", async () => {
   const workspace = await mkdtemp(path.join(os.tmpdir(), "hl-web-memory-api-"));
   const dataDir = path.join(workspace, "web");
   const factsPath = path.join(dataDir, "bots-registry", "main", "memory", "structured", "facts.jsonl");
+  const pendingPath = path.join(
+    dataDir,
+    "bots-registry",
+    "main",
+    "memory",
+    "structured",
+    "pending.jsonl",
+  );
   const memoryPath = path.join(dataDir, "bots-registry", "main", "memory", "MEMORY.md");
   let server: RunningWebServer | null = null;
   try {
@@ -2596,6 +2606,7 @@ test("web: memory API lists, edits and forgets facts", async () => {
     assert.equal(turn.status, 202);
     await waitForTurns(server, headers, 1);
     await waitForFile(factsPath, "fact", (text) => text.includes("做产品"));
+    await waitForFile(pendingPath, "queue drained", (text) => text.trim() === "");
 
     const factsUrl = server.url + BOT + "/memory/facts";
     const listed = (await (await fetch(factsUrl, { headers })).json()) as {
@@ -2775,6 +2786,116 @@ test("web: bot knowledge base is independent from memory and usable by tools", a
     assert.equal(knowledgeCommit.status, 200);
     const knowledgeCommitBody = (await knowledgeCommit.json()) as { commits: unknown[] };
     assert.equal(knowledgeCommitBody.commits.length > 0, true);
+  } finally {
+    await server?.close().catch(() => undefined);
+    await rm(workspace, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 });
+  }
+});
+
+class PrefixProvider implements Provider {
+  readonly id = "prefix";
+  readonly requests: Array<{
+    system: string;
+    tools: string;
+    messages: Array<{ role: string; content: string }>;
+  }> = [];
+  private readonly script: ProviderEvent[][];
+
+  constructor(script: ProviderEvent[][]) {
+    this.script = script;
+  }
+
+  async *complete(request: CompletionRequest): AsyncIterable<ProviderEvent> {
+    this.requests.push({
+      system: request.messages.find((message) => message.role === "system")?.content ?? "",
+      tools: JSON.stringify(request.tools),
+      messages: request.messages.map((message) => ({
+        role: message.role,
+        content:
+          message.content +
+          (message.toolCalls?.length
+            ? " [tool:" + message.toolCalls.map((call) => call.name).join(",") + "]"
+            : ""),
+      })),
+    });
+    const turn = this.script.shift();
+    if (!turn) throw new Error("PrefixProvider: no scripted turn left");
+    for (const event of turn) yield event;
+  }
+}
+
+test("web: stable prefix survives turns and tool steps", async () => {
+  const workspace = await mkdtemp(path.join(os.tmpdir(), "hl-web-prefix-"));
+  const dataDir = path.join(workspace, "web");
+  let server: RunningWebServer | null = null;
+  try {
+    await writeFile(path.join(workspace, "notes.txt"), "hello", "utf8");
+    const facts = new FactStore(path.join(dataDir, "bots-registry"));
+    await facts.record("main", {
+      key: "user.job",
+      body: "做产品",
+      source: "user_explicit",
+      evidenceIds: ["test"],
+      volatility: "persistent",
+    });
+    const provider = new PrefixProvider([
+      [
+        {
+          type: "tool_call",
+          call: { id: "call-1", name: "read", arguments: '{"path":"notes.txt"}' },
+        },
+        { type: "done", stopReason: "tool_use" },
+      ],
+      [
+        { type: "text", delta: "read ok" },
+        { type: "usage", usage: { inputTokens: 10, outputTokens: 2 } },
+        { type: "done", stopReason: "end" },
+      ],
+      [
+        { type: "text", delta: "second ok" },
+        { type: "done", stopReason: "end" },
+      ],
+    ]);
+    server = await start(workspace, dataDir, provider);
+    const cookie = await authCookie(server);
+    const headers = { "Content-Type": "application/json", Cookie: cookie };
+    await conversation(server, headers);
+
+    for (const [index, input] of ["读一下 notes", "再说一次"].entries()) {
+      const response = await fetch(server.url + BOT + "/turns", {
+        method: "POST",
+        headers,
+        body: JSON.stringify({ input, clientTurnId: "ct-prefix-" + index }),
+      });
+      assert.equal(response.status, 202);
+      await waitForTurns(server, headers, index + 1);
+    }
+
+    assert.equal(provider.requests.length, 3);
+    const systems = provider.requests.map((request) => request.system);
+    const tools = provider.requests.map((request) => request.tools);
+    assert.equal(new Set(systems).size, 1, "system prompt must stay byte-identical");
+    assert.equal(new Set(tools).size, 1, "tool schemas must stay byte-identical");
+    for (const request of provider.requests) {
+      assert.doesNotMatch(request.system, /系统注入的上下文/);
+    }
+
+    const withToolResult = provider.requests[1]!.messages;
+    const assistantIndex = withToolResult.findIndex(
+      (message) => message.role === "assistant" && message.content.includes("read"),
+    );
+    assert.notEqual(assistantIndex, -1);
+    assert.equal(withToolResult[assistantIndex + 1]?.role, "tool");
+
+    const last = provider.requests[2]!.messages;
+    const dynamicIndexes = last
+      .map((message, index) => (message.content.includes("以下是系统注入的上下文") ? index : -1))
+      .filter((index) => index >= 0);
+    assert.equal(dynamicIndexes.length, 1);
+    const dynamicMessage = last[dynamicIndexes[0]!]!;
+    assert.equal(dynamicMessage.role, "user");
+    assert.ok(dynamicMessage.content.includes("user.job"));
+    assert.ok(dynamicMessage.content.includes("再说一次"));
   } finally {
     await server?.close().catch(() => undefined);
     await rm(workspace, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 });

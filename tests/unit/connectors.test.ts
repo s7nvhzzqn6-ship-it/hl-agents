@@ -284,7 +284,7 @@ test("connectors: full-file hash detects script change and update revokes trust"
     );
     const script = path.join(servedDir, "main.mjs");
     await writeFile(script, "process.stdout.write('v1')");
-    await run("tar", ["-czf", archive, "-C", servedDir, "."]);
+    await run("tar", ["-czf", "pack.tar.gz", "-C", "served", "."], { cwd: root });
     server = createServer((_req, res) => {
       void readFile(archive).then((data) => {
         res.writeHead(200, { "content-type": "application/gzip" });
@@ -308,7 +308,7 @@ test("connectors: full-file hash detects script change and update revokes trust"
 
     // 只改运行时脚本，connector.json 不变；旧实现只哈希 manifest 会漏掉这个变更。
     await writeFile(script, "process.stdout.write('v2')");
-    await run("tar", ["-czf", archive, "-C", servedDir, "."]);
+    await run("tar", ["-czf", "pack.tar.gz", "-C", "served", "."], { cwd: root });
     const changedAfter = (await library.checkUpdates()).find((item) => item.id === "updatable");
     assert.equal(changedAfter?.changed, true);
 

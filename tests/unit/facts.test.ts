@@ -9,7 +9,9 @@ import {
   applyFactProjection,
   formatFactsForPrompt,
   isValidFactKey,
+  rankFactsForQuery,
   stripFactProjection,
+  type FactRecord,
 } from "@hl/host";
 
 test("fact key: accepts namespaced lowercase keys", () => {
@@ -161,4 +163,39 @@ test("facts: prompt and MEMORY.md projection only include active facts", async (
   } finally {
     await rm(root, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 });
   }
+});
+
+function fact(key: string, body: string, volatility: "persistent" | "evolving"): FactRecord {
+  const now = "2026-01-01T00:00:00.000Z";
+  return {
+    id: "fact-" + key,
+    key,
+    body,
+    status: "active",
+    volatility,
+    source: "user_explicit",
+    evidenceIds: ["msg-1"],
+    observedAt: now,
+    createdAt: now,
+    updatedAt: now,
+  };
+}
+
+test("facts: ranking keeps persistent facts and orders evolving by query relevance", () => {
+  const facts = [
+    fact("user.language", "中文", "persistent"),
+    fact("user.job", "做产品", "evolving"),
+    fact("user.hobby", "摄影", "evolving"),
+  ];
+  const text = rankFactsForQuery(facts, "我现在做什么工作", { maxEvolving: 1 });
+  assert.match(text, /user\.language/);
+  assert.match(text, /user\.job/);
+  assert.doesNotMatch(text, /user\.hobby/);
+
+  const repeated = rankFactsForQuery(facts, "我现在做什么工作", { maxEvolving: 1 });
+  assert.equal(text, repeated);
+  const unranked = rankFactsForQuery(facts, "");
+  assert.match(unranked, /user\.language/);
+  assert.match(unranked, /user\.job/);
+  assert.match(unranked, /user\.hobby/);
 });

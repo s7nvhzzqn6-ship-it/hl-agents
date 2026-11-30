@@ -159,9 +159,17 @@ export class DeepSeekProvider implements Provider {
             }
 
             if (json.usage) {
+              const details = json.usage.prompt_tokens_details;
+              const cacheRead =
+                json.usage.prompt_cache_hit_tokens ?? details?.cached_tokens;
+              const cacheMiss = json.usage.prompt_cache_miss_tokens;
               usage = {
                 inputTokens: json.usage.prompt_tokens ?? 0,
                 outputTokens: json.usage.completion_tokens ?? 0,
+                ...(typeof cacheRead === "number" ? { cacheReadTokens: cacheRead } : {}),
+                ...(typeof cacheMiss === "number"
+                  ? { promptCacheMissTokens: cacheMiss }
+                  : {}),
               };
             }
 

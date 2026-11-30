@@ -43,7 +43,12 @@ test("DeepSeekProvider: parses text, thinking, tool calls and usage", async () =
         },
         {
           choices: [{ delta: {}, finish_reason: "tool_calls" }],
-          usage: { prompt_tokens: 10, completion_tokens: 5 },
+          usage: {
+            prompt_tokens: 10,
+            completion_tokens: 5,
+            prompt_cache_hit_tokens: 7,
+            prompt_cache_miss_tokens: 3,
+          },
         },
       ]),
     );
@@ -83,6 +88,8 @@ test("DeepSeekProvider: parses text, thinking, tool calls and usage", async () =
     assert.equal(call.call.name, "write");
     assert.deepEqual(JSON.parse(call.call.arguments), { path: "a.txt", content: "hi" });
     assert.equal(usage?.type === "usage" ? usage.usage.inputTokens : 0, 10);
+    assert.equal(usage?.type === "usage" ? usage.usage.cacheReadTokens : undefined, 7);
+    assert.equal(usage?.type === "usage" ? usage.usage.promptCacheMissTokens : undefined, 3);
     assert.equal(done?.type === "done" ? done.stopReason : "", "tool_use");
   } finally {
     await new Promise<void>((resolve) => server.close(() => resolve()));

@@ -949,11 +949,22 @@ export class SkillLibrary {
   }
 
   private async extract(archive: string, dest: string): Promise<void> {
+    // Git Bash 的 tar/unzip 会把 Windows 绝对路径里的 "C:" 当成远程主机；
+    // 统一在归档所在目录执行，并传相对路径。
+    const cwd = path.dirname(archive);
+    const relativeArchive = path.basename(archive);
+    const relativeDest = path.relative(cwd, dest).split(path.sep).join("/");
     try {
       if (/\.zip$/i.test(archive)) {
-        await run("unzip", ["-q", archive, "-d", dest], { timeout: this.timeoutMs });
+        await run("unzip", ["-q", relativeArchive, "-d", relativeDest], {
+          cwd,
+          timeout: this.timeoutMs,
+        });
       } else {
-        await run("tar", ["-xzf", archive, "-C", dest], { timeout: this.timeoutMs });
+        await run("tar", ["-xzf", relativeArchive, "-C", relativeDest], {
+          cwd,
+          timeout: this.timeoutMs,
+        });
       }
     } catch (error) {
       throw new SkillLibraryError(

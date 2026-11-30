@@ -22,6 +22,10 @@ export interface ToolSchema {
 export interface Usage {
   inputTokens: number;
   outputTokens: number;
+  /** 供应商报告的前缀缓存命中 token；DeepSeek prompt_cache_hit_tokens */
+  cacheReadTokens?: number;
+  /** 未命中缓存的 prompt token；DeepSeek prompt_cache_miss_tokens */
+  promptCacheMissTokens?: number;
 }
 
 export interface CompletionRequest {

@@ -4,6 +4,7 @@ import { cp, lstat, mkdir, mkdtemp, readFile, readdir, rename, rm, stat, writeFi
 import { statSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
+import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
 import { assertAllowedUrl } from "@hl/harness";
 import type {
@@ -356,7 +357,10 @@ export function parseConnectorPackage(raw: unknown): ConnectorPackage | null {
 function defaultLocalDirs(root: string): string[] {
   const dirs = [path.join(root, "local")];
   // 仓库自带示例连接器包：从 packages/host/src 回到 examples/connectors
-  const bundled = path.resolve(path.dirname(new URL(import.meta.url).pathname), "../../../examples/connectors");
+  const bundled = path.resolve(
+    path.dirname(fileURLToPath(import.meta.url)),
+    "../../../examples/connectors",
+  );
   try {
     if (statSync(bundled).isDirectory()) dirs.push(bundled);
   } catch {
@@ -1421,11 +1425,22 @@ export class ConnectorLibrary {
     await this.download(spec.url, archive);
     const stage = path.join(workspace, "stage");
     await mkdir(stage, { recursive: true, mode: 0o700 });
+    // Git Bash 的 tar/unzip 会把 Windows 绝对路径里的 "C:" 当成远程主机；
+    // 统一在归档所在目录执行，并传相对路径。
+    const cwd = path.dirname(archive);
+    const relativeArchive = path.basename(archive);
+    const relativeStage = path.relative(cwd, stage).split(path.sep).join("/");
     try {
       if (/\.zip$/i.test(archive)) {
-        await run("unzip", ["-q", archive, "-d", stage], { timeout: this.timeoutMs });
+        await run("unzip", ["-q", relativeArchive, "-d", relativeStage], {
+          cwd,
+          timeout: this.timeoutMs,
+        });
       } else {
-        await run("tar", ["-xzf", archive, "-C", stage], { timeout: this.timeoutMs });
+        await run("tar", ["-xzf", relativeArchive, "-C", relativeStage], {
+          cwd,
+          timeout: this.timeoutMs,
+        });
       }
     } catch (caught) {
       throw new ConnectorLibraryError(

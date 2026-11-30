@@ -178,6 +178,10 @@ export interface ContextUsageView {
     tools: number;
     messages: number;
   };
+  /** 最后一次汇总的供应商 prompt cache 命中 token（可选，旧客户端忽略） */
+  cacheReadTokens?: number;
+  promptCacheMissTokens?: number;
+  cacheHitRatio?: number;
 }
 
 export interface ConversationSnapshot {

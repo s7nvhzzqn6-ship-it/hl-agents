@@ -53,18 +53,18 @@ export function formatForSummary(messages: readonly Message[]): string {
   for (const message of messages) {
     const content = message.content.trim();
     if (message.role === "user") {
-      if (content) lines.push("User: " + clip(content, 1200));
+      if (content) lines.push("User: " + clip(content, 800));
       continue;
     }
     if (message.role === "assistant") {
-      if (content) lines.push("Assistant: " + clip(content, 1200));
+      if (content) lines.push("Assistant: " + clip(content, 800));
       for (const call of message.toolCalls ?? []) {
         lines.push("Tool call: " + call.name + " " + clip(call.arguments, 300));
       }
       continue;
     }
     if (message.role === "tool" && content) {
-      lines.push("Tool result: " + clip(content, 400));
+      lines.push("Tool result: " + clip(content, 240));
     }
   }
   const text = lines.join("\n");
@@ -81,10 +81,18 @@ export async function summarizeHistory(
   const history = formatForSummary(head);
   if (!history.trim()) return existingSummary;
 
+  const updating = existingSummary.trim().length > 0;
   const prompt = [
-    existingSummary ? "Existing summary:\n" + existingSummary : "",
-    "New history to merge:\n" + history,
-    "Return the complete updated summary. Do not mention that this is a summary.",
+    updating ? "Existing summary:\n" + existingSummary.trim() : "",
+    (updating ? "New history to merge:\n" : "Conversation history:\n") + history,
+    updating
+      ? "Update the summary: PRESERVE existing information, ADD new progress and decisions, " +
+        "UPDATE Progress (move completed items from In Progress to Done) and Next Steps. " +
+        "Remove items that are no longer relevant."
+      : "Create the complete summary from the history above.",
+    "Return only the complete summary, with these exact sections:\n" +
+      "## Goal\n## Constraints & Preferences\n## Progress\n### Done\n### In Progress\n### Blocked\n" +
+      "## Key Decisions\n## Next Steps\n## Critical Context",
   ]
     .filter(Boolean)
     .join("\n\n");
@@ -96,15 +104,16 @@ export async function summarizeHistory(
       {
         role: "system",
         content:
-          "You maintain the long-term summary of an ongoing assistant conversation. " +
-          "Preserve user goals, preferences, decisions, constraints, file paths, important facts, " +
-          "completed work and unresolved questions. Drop small talk and raw tool output. " +
-          "Write in the language the user mostly uses. Keep it under 800 words.",
+          "You maintain the long-term summary of an ongoing assistant conversation as a structured checkpoint, " +
+          "so another model can continue the work without the raw history. " +
+          "Preserve exact file paths, function names, error messages, dates and user wording. " +
+          "Drop small talk and raw tool output. Write in the language the user mostly uses. " +
+          "Keep it under 800 words. Do not mention that this is a summary.",
       },
       { role: "user", content: prompt },
     ],
     tools: [],
-    maxTokens: 1200,
+    maxTokens: 1400,
     signal,
   })) {
     if (event.type === "text") text += event.delta;

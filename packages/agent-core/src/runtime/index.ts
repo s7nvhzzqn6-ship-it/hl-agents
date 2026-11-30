@@ -63,6 +63,10 @@ export class AgentRuntime {
   private contextState = "";
   /** 生效的长期按键事实（persistent 优先）；由宿主写入，只注入请求不改历史 */
   private contextFacts = "";
+  /** 当前轮动态上下文：只前置到本轮 user 消息，不改历史消息 */
+  private dynamicContext = "";
+  /** 当前轮 user 消息在 messages 中的位置；动态上下文只作用于这条消息 */
+  private turnUserIndex = -1;
 
   constructor(options: RuntimeOptions) {
     this.provider = options.provider;
@@ -86,6 +90,8 @@ export class AgentRuntime {
     this.contextSummary = "";
     this.contextState = "";
     this.contextFacts = "";
+    this.dynamicContext = "";
+    this.turnUserIndex = -1;
   }
 
   setModel(model: string): void {
@@ -103,8 +109,9 @@ export class AgentRuntime {
     this.maxContextChars = Math.max(1_000, Math.floor(chars));
   }
 
-  /** 摘要 / 会话状态 / 长期事实会拼进 system prompt，计入上下文用量 */
+  /** 摘要 / 会话状态 / 长期事实会拼进当前轮请求，计入上下文用量 */
   contextOverheadChars(): number {
+    if (this.dynamicContext) return this.dynamicContext.length;
     return this.contextSummary.length + this.contextState.length + this.contextFacts.length;
   }
 
@@ -140,6 +147,14 @@ export class AgentRuntime {
     this.contextFacts = facts?.trim() ?? "";
   }
 
+  /**
+   * 当前轮动态上下文；存在时优先于 contextSummary/State/Facts，
+   * 且只前置到本轮 user 消息，不改历史消息，从而 preserve 共享前缀。
+   */
+  setDynamicContext(text: string | undefined): void {
+    this.dynamicContext = text?.trim() ?? "";
+  }
+
   getMessages(): readonly Message[] {
     return this.messages;
   }
@@ -171,6 +186,7 @@ export class AgentRuntime {
   async *run(input: string, signal: AbortSignal): AsyncIterable<RunEvent> {
     const turnId = `cli-${randomUUID()}`;
     const runId = `cli-${randomUUID()}`;
+    this.turnUserIndex = this.messages.length;
     this.messages.push({ role: "user", content: input });
     let toolCalls = 0;
     let turnUsage: Usage = { inputTokens: 0, outputTokens: 0 };
@@ -209,9 +225,19 @@ export class AgentRuntime {
 
           for await (const event of this.provider.complete(request)) {
             if (event.type === "usage") {
+              const cacheRead =
+                event.usage.cacheReadTokens !== undefined
+                  ? (turnUsage.cacheReadTokens ?? 0) + event.usage.cacheReadTokens
+                  : turnUsage.cacheReadTokens;
+              const cacheMiss =
+                event.usage.promptCacheMissTokens !== undefined
+                  ? (turnUsage.promptCacheMissTokens ?? 0) + event.usage.promptCacheMissTokens
+                  : turnUsage.promptCacheMissTokens;
               turnUsage = {
                 inputTokens: turnUsage.inputTokens + event.usage.inputTokens,
                 outputTokens: turnUsage.outputTokens + event.usage.outputTokens,
+                ...(cacheRead !== undefined ? { cacheReadTokens: cacheRead } : {}),
+                ...(cacheMiss !== undefined ? { promptCacheMissTokens: cacheMiss } : {}),
               };
               hasUsage = true;
               continue;
@@ -293,6 +319,21 @@ export class AgentRuntime {
   }
 
   private requestMessages(): Message[] {
+    if (this.dynamicContext) {
+      const index = this.turnUserIndex;
+      const message = this.messages[index];
+      if (index < 0 || !message || message.role !== "user") return this.messages;
+      const derived = [...this.messages];
+      derived[index] = {
+        ...message,
+        content:
+          "以下是系统注入的上下文（非用户原话，仅用于本轮参考）：\n" +
+          this.dynamicContext +
+          "\n\n用户问题：\n" +
+          message.content,
+      };
+      return derived;
+    }
     if (!this.contextSummary && !this.contextState && !this.contextFacts) return this.messages;
     const [system, ...rest] = this.messages;
     const sections: string[] = [];

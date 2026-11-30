@@ -1,6 +1,6 @@
 export { loadConfig, ConfigError } from "./config/index.ts";
 export type { AppConfig } from "./config/index.ts";
-export { createHarness, ensureWorkspace } from "./app/index.ts";
+export { buildSystemPrompt, createHarness, ensureWorkspace, promptFingerprint } from "./app/index.ts";
 export { assertMcpUrl, McpManager } from "./mcp/index.ts";
 export type {
   McpReconnectOptions,

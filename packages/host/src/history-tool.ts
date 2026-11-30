@@ -1,10 +1,12 @@
 import type { Tool } from "@hl/agent-core";
 import type { MemoryScope } from "@hl/protocol";
 import { searchHistory } from "./history.ts";
+import type { RetrievalCacheLike } from "./context-cache.ts";
 import type { ConversationStore } from "./store.ts";
 import type { EpisodeStore } from "./episodes.ts";
 
 const MAX_OUTPUT_CHARS = 6_000;
+const RETRIEVAL_TTL_MS = 5 * 60 * 1000;
 
 export interface HistoryAccess {
   taskId?: string;
@@ -21,6 +23,7 @@ export function createHistorySearchTool(
   store: ConversationStore,
   episodes: EpisodeStore,
   access?: () => HistoryAccess | undefined,
+  cache?: RetrievalCacheLike,
 ): Tool {
   return {
     name: "history_search",
@@ -53,18 +56,21 @@ export function createHistorySearchTool(
         };
       }
       const filter = access?.();
-      const hits = await searchHistory(
-        store,
-        episodes,
-        botId,
-        {
-          query: query.slice(0, 500),
-          from: typeof input.from === "string" ? input.from : undefined,
-          to: typeof input.to === "string" ? input.to : undefined,
-          limit: typeof input.limit === "number" ? input.limit : undefined,
-        },
-        filter ? { taskId: filter.taskId, memoryScope: filter.memoryScope } : undefined,
-      );
+      const search = {
+        query: query.slice(0, 500),
+        from: typeof input.from === "string" ? input.from : undefined,
+        to: typeof input.to === "string" ? input.to : undefined,
+        limit: typeof input.limit === "number" ? input.limit : undefined,
+      };
+      const scope = filter ? { taskId: filter.taskId, memoryScope: filter.memoryScope } : undefined;
+      const load = () => searchHistory(store, episodes, botId, search, scope);
+      const hits = cache
+        ? await cache.get(
+            `history|${botId}|${JSON.stringify(scope ?? null)}|${JSON.stringify(search)}`,
+            RETRIEVAL_TTL_MS,
+            load,
+          )
+        : await load();
       if (hits.length === 0) {
         return { ok: true, content: "No matching history." };
       }

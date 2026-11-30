@@ -169,7 +169,7 @@ class TaskProvider implements Provider {
   async *complete(request: CompletionRequest): AsyncIterable<ProviderEvent> {
     const system =
       request.messages[0]?.role === "system" ? String(request.messages[0].content) : "";
-    this.onSystem?.(system);
+    this.onSystem?.(request.messages.map((message) => message.content).join("\n"));
     if (system.includes("fact proposals")) {
       yield { type: "text", delta: '{"facts":[]}' };
       yield { type: "done", stopReason: "end" };

@@ -443,7 +443,8 @@ test("web mcp: config.yaml mcp.servers hot reloads without restart", async () =>
           "    fileecho:",
           "      transport: stdio",
           `      command: ${process.execPath}`,
-          `      args: ["${fixture}"]`,
+          // YAML 双引号会把 Windows 路径里的 \ 当转义符；统一用正斜杠。
+          `      args: ["${fixture.replace(/\\/g, "/")}"]`,
           "",
         ].join("\n"),
     );
