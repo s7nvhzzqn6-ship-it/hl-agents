@@ -1,6 +1,7 @@
 # Web 与桌面客户端计划
 
-> 状态：**W1 已实现（Web 纵切，Bot 中心）**。优先级：**Web → 桌面**；手机先用响应式 Web/PWA；原生 App 暂缓（D48 / D49）。实现状态见 §17。
+> 状态：**W1 已实现（Web 纵切，Bot 中心）**；**桌面壳已落地（D65，Linux/WSL 先行）**。优先级：**Web → 桌面**；手机先用响应式 Web/PWA；原生 App 暂缓（D48 / D49）。实现状态见 §17。
+> 桌面（2026-11-30）：`apps/desktop` 内嵌 host 并加载同一份 `apps/web/dist`，**Web 与桌面显示同一界面、同一套代码**；不另做桌面 UI、不注入 preload 桥。见 §17.1。
 > 界面基线：**Bot 常驻，只有一个持续对话线程，没有会话列表**；交流日志完整落盘，上下文自动压缩保持简洁。导航以 Bots / Spaces / Work 组织。参考 [GROK_BOT.md](GROK_BOT.md) 与 [BOTS.md](BOTS.md)。
 > 关联：[ARCHITECTURE.md](ARCHITECTURE.md) §11、[INTERFACES.md](INTERFACES.md) §16、[DECISIONS.md](DECISIONS.md) D47–D53 / Q8。
 > **目标形态**：[MULTI_AGENT.md](MULTI_AGENT.md) 规定用户只面对单一主助手；现有 Bot 列表后续收敛为管理视图，专助手不提供用户直接对话入口。
@@ -202,15 +203,15 @@ packages/
     src/ui/            # React 组件、页面、样式、Tailwind（含手机响应式）
 apps/
   web/                 # Vite 入口 + PWA manifest + service worker
-  desktop/             # Electron main / 本地 Host 连接页 / electron-builder（W3a/W3b）；preload 只服务连接页
+  desktop/             # Electron 壳：主进程内嵌 host（startWebServer）+ 加载 apps/web/dist；esbuild 打包（D65）
 ```
 
 - `pnpm-workspace.yaml` 增加 `apps/*`；根 `check` 增加 Web/客户端的 tsconfig（DOM + JSX）。
 - 开发时 Vite 同时代理 `/auth` 与 `/api` 到 host；生产环境服务端把 `/auth` 注册在 SPA 静态回退之前，避免被 `index.html` 吃掉。
-- `hl-web` 开发期可用 Node 类型剥离直接跑；**macOS 桌面内嵌 host 时必须使用构建产物**：`@hl/host` 提供 `build:server`（tsc 或 esbuild）输出 `dist/server`，桌面壳启动构建后的 JS，不假设 Electron 的 Node 支持类型剥离。
+- `hl-web` 开发期可用 Node 类型剥离直接跑；**桌面壳内嵌 host 时必须使用构建产物**：`apps/desktop` 用 esbuild 把主进程 + host/harness/ai 打成单个 ESM（`dist/main.mjs`），不假设 Electron 的 Node 支持类型剥离。
 - 协议放 `@hl/host/protocol` 纯入口，客户端只允许 type/校验导入，禁止从服务端 root 导入。
-- 桌面壳在 macOS 可启动内嵌 `startServer()`；Windows 只加载 host 提供的 UI 并连接已配置 host。桌面不单独构建一份 client UI，避免与 host 版本漂移；Windows 首次使用的本地 Host 连接页是壳内的静态页。
-- 桌面内嵌 host 使用**稳定可配端口**（默认 8787，冲突时提示改配置），避免每次启动换端口导致手机/书签地址失效。
+- 桌面壳在所有平台统一内嵌 `startWebServer()`，加载 host 托管的那份 `apps/web/dist`，不单独构建一份 client UI（D65）；不注入 preload 桥，认证用 Electron session 完成一次性 bootstrap。
+- 桌面内嵌 host 使用**稳定端口**（默认 8787，可用 `HL_DESKTOP_PORT` 改；被占用时退回随机端口并继续启动），避免启动失败。
 
 ## 6. Bot、对话与运行时
 
@@ -586,7 +587,7 @@ Bot workspace
 | W1 | Bot 中心 Web MVP：默认 main Bot、Bots 导航 + Bot Chat（单持续对话线程）；host cookie 认证、未认证引导/logout、设置页（模型/workspace）、流式、工具卡片/预览、停止、进行中刷新、持久化（conversation.json + log.jsonl）、滚动摘要压缩、clientTurnId、乐观发送/失败重发、状态机、usage、数据流说明、FakeProvider E2E | 打开默认 Bot 可聊天，无会话列表；每 Bot 一条 conversation；流式中刷新能看到部分输出；重启后历史在且 interrupted 正确；网络失败用同 id 重试不重复执行；interrupted 后用新 id 重试成功；无 cookie 有引导页且 logout 可用；401/409/429 正确；XSS 样例按文本显示；TurnFooter 用量只算一次；日志落盘可回放 |
 | W2a | Bot 列表与 Web UX：多 Bot 列表/状态/切换、Bot Home（profile/status/对话状态/当前 Turn）、用户 Inbox（回复/问题/失败）；命令面板、diff、工具抽屉/按需全文、usage/错误重试、预算、虚拟列表、断线重连、多标签页同步、日志检索/导出 | 可从 Bots 切换 main Bot；sleeping/running/paused 状态正确；Inbox 能看回复/问题/失败；工具全文按需加载；超预算提示；日志检索/导出可用 |
 | W2b | 手机 Web：响应式/PWA、publicUrl/HTTPS、service worker 缓存策略、iOS SSE 回退 | 手机经 publicUrl/HTTPS 可聊天、刷新恢复；旧 iOS 有降级 |
-| W3a | Desktop core：Windows 客户端（连 WSL/远程 host）+ macOS 客户端/可选内嵌 host；构建产物、稳定端口、窗口/托盘、单实例 | Windows 能连 WSL host 完成 Turn；macOS 可本机启动 host；窗口/托盘正常 |
+| W3a | Desktop core：`apps/desktop` 桌面壳内嵌 host + 同一份 Web UI（D65）；Linux/WSL 先行，Windows 用同一份代码编译（bash 默认关闭）；esbuild 构建产物、窗口、单实例 | Linux/WSL 启动即见与 Web 相同的界面且能完成 Turn；Windows 编译产物能启动（bash 关闭时工具降级） |
 | W3b | Desktop distribution：macOS notarization、Windows 签名、macOS/Windows CI runner、electron-builder + updater feed、崩溃上报（opt-in） | 签名/公证安装包可运行；测试更新 feed 可升级；崩溃报告可控 |
 | W4 | 组织视图：Board（WorkItem）、Spaces、Activity/Trace、Artifacts、Routines、Approvals、Budget、Bot 创建/配置；审批弹层、diff 预览、远程访问硬化 | 能从 Board/Trace 追一条任务；Spaces 资源与成员正确；审批/预算/配置可用且受策略约束；手机经 HTTPS 可用 |
 | W5（可选） | 原生/远程：Windows 原生 host、原生手机 App（Flutter 首选）、pairing/设备管理 | 单独评审；不阻塞 Web/桌面 |
@@ -612,13 +613,13 @@ Bot workspace
 
 | 风险 | 对策 |
 |---|---|
-| Windows 无法内嵌 host | v1 只做客户端；host 在 WSL2/macOS/Linux；Windows 原生 host 单独立项（Git Bash/PowerShell） |
+| Windows 内嵌 host 缺 POSIX shell | 桌面壳统一内嵌 host（D65，部分修正 D50）；Windows 上 bash 默认关闭，`HL_DESKTOP_BASH=1` 可显式打开（需 PATH 有 bash）；完整工具能力仍建议 host 跑 WSL2 |
 | 桌面签名/公证/更新链路缺失 | W3b 明确 macOS notarization、Windows 签名、CI runner、updater feed、崩溃上报；先确认 Apple/Windows 证书与 CI secrets，再做测试 feed |
 | token 被 XSS 读取 | W1 用 HttpOnly cookie；markdown 禁原始 HTML/危险 URL；CSP；桌面 preload |
 | 本地服务被 DNS rebinding | Host header 白名单 + loopback + Origin；远程必须 HTTPS |
 | Turn 进行中断线/刷新 | activeTurn + lastSeq + 环形缓冲；关键事件增量落盘 |
 | 双击/重试重复执行 | clientTurnId 幂等；同 Bot 单 active turn |
-| Electron 打包不能跑 TS | 服务端构建产物；桌面启动 dist/server；CI 打包冒烟 |
+| Electron 打包不能跑 TS | 桌面主进程与 host 用 esbuild 打成 `apps/desktop/dist/main.mjs`；CI 打包冒烟 |
 | 存储竞争/崩溃丢历史 | host.lock（PID/心跳/stale）；turn 开始先落 user message；重启标 interrupted；index 可扫描重建 |
 | 慢 SSE 客户端拖垮 host | 有界队列；溢出断开重连；订阅者上限 |
 | 手机 Web 原生能力受限 | 接受过渡；推送/上架/鸿蒙需求出现时上 Flutter（D49） |
@@ -689,5 +690,70 @@ W1 验收对应：
 尚未实现（按计划排期）：
 
 - W1 之外：多 Bot 列表/切换、Inbox、Board、Spaces、Activity、Artifacts、Approvals、Routines。
-- pairing/设备管理（W5）；Electron 桌面（W3）；PWA/service worker（W2b）。
+- pairing/设备管理（W5）；PWA/service worker（W2b）；桌面打包/签名/更新（W3b）。
 - 全局预算（W2a）；虚拟列表、日志检索/导出 UI 与命令面板（W2a）。
+
+### 17.1 桌面壳（W3a 第一步，2026-11-30）
+
+一套代码、一份界面：Electron 主进程内嵌 host，窗口加载 host 托管的 `apps/web/dist`，Web 与桌面内容完全一致（D65）。
+
+| 文件 | 作用 |
+|---|---|
+| `apps/desktop/src/main.ts` | 单实例、加载配置、`startWebServer()`、Electron session 完成 bootstrap、窗口/导航守卫、退出时关闭 host |
+| `apps/desktop/scripts/build.mjs` | esbuild 打 `src/main.ts` → `dist/main.mjs`（bundle host/harness/ai，`electron` 保持 external） |
+| `apps/desktop/scripts/dev.mjs` | 起 Vite（5173）→ 构建 → 起 Electron；退出时一起收掉 |
+| `scripts/desktop-smoke.mjs` | 无头/有头冒烟：CDP 检查窗口加载、输入框渲染、`/api/bots` 认证态，并截图到 `/tmp/hl-desktop-smoke.png` |
+
+运行：
+
+```bash
+pnpm web:build      # 先有界面产物（desktop:start 会自己构建主进程）
+pnpm desktop        # 内嵌开发：Vite 热更新 + 壳内起 host
+pnpm desktop:start  # 生产式：内嵌模式加载 dist 界面
+pnpm desktop:smoke  # 冒烟：内嵌 + 客户端两种模式（需要图形环境）
+```
+
+两种模式：
+
+| 模式 | 触发 | host | 界面 |
+|---|---|---|---|
+| embedded（内嵌） | Linux/macOS 默认；`HL_DESKTOP_MODE=embedded`；`pnpm desktop` | 壳内主进程 `startWebServer()` | 壳托管的 `apps/web/dist`（或 Vite） |
+| client（客户端） | Windows 默认；`HL_DESKTOP_MODE=client`；有 `HL_DESKTOP_HOST_URL` / 已保存地址 | 不启动，连 WSL2/远程 host | 远端 host 托管的同一份 UI |
+
+Windows 壳 + WSL2 host：
+
+```bash
+# WSL 里：启动 host，记下输出的 bootstrap 链接
+cd ~/hl-agents && pnpm web
+```
+
+```powershell
+# Windows 里：装依赖并启动壳（默认客户端模式）
+cd D:\code\hl-agents
+pnpm install
+pnpm web:build
+pnpm desktop:start
+```
+
+首次启动会显示壳内「连接到 Host」页，粘贴 WSL 输出的 `bootstrap:` 整行（含 token）；成功后地址保存到用户数据目录，下次直接进主界面。会话失效时重新复制新链接即可。
+
+环境变量：
+
+| 变量 | 默认 | 说明 |
+|---|---|---|
+| `HL_DESKTOP_MODE` | 按平台/地址推断 | `embedded` 或 `client`，显式覆盖模式 |
+| `HL_DESKTOP_HOST_URL` | 空 | 客户端模式的 host 地址（如 `http://127.0.0.1:8787`） |
+| `HL_DESKTOP_BOOTSTRAP` | 空 | 客户端模式首次连接用的 bootstrap 链接（脚本化/免连接页） |
+| `HL_DESKTOP_PORT` | `8787` | 内嵌 host 端口；占用时退回随机端口 |
+| `HL_DESKTOP_UI_URL` | 空 | 指向 Vite（内嵌开发），`pnpm desktop` 自动设置 |
+| `HL_DESKTOP_CONFIG` | 空 | 显式配置文件，同 `hl-web --config` |
+| `HL_DESKTOP_CWD` | `~/.hl/workspace` | 配置/工作区解析基准；默认用专用目录，避免从安装目录启动时把 workspace 指到程序目录或 `$HOME` |
+| `HL_DESKTOP_DATA_DIR` | `~/.hl/web` | 会话数据目录（便携/冒烟隔离用） |
+| `HL_DESKTOP_BASH` | 空 | Windows 内嵌模式下设为 `1` 才启用 bash 工具 |
+
+已知边界：
+
+- Electron 二进制走 `.npmrc` 的 `electron_mirror`（国内网络 GitHub 直连会超时）；pnpm 需要在 `pnpm-workspace.yaml` 的 `onlyBuiltDependencies` 放行 `electron` / `esbuild`。
+- Linux 下以 root 运行需 `--no-sandbox`（`desktop` / `desktop:smoke` 已自动追加）。
+- WSLg 提供显示；无 `DISPLAY`/`WAYLAND_DISPLAY` 时 `desktop:smoke` 跳过。
+- Windows 直接用同一份代码编译（`electron-builder --win` 在 Windows 环境跑）；host 与 Web 端口/认证逻辑不变，仅 bash 能力降级。

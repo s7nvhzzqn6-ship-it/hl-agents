@@ -1,0 +1,72 @@
+import { BrowserWindow, shell } from "electron";
+
+const WINDOW_TITLE = "HL Agents";
+
+function attachGuards(win: BrowserWindow, allowedOrigins: Set<string>): void {
+  win.webContents.setWindowOpenHandler(({ url }) => {
+    if (url.startsWith("http://") || url.startsWith("https://")) void shell.openExternal(url);
+    return { action: "deny" };
+  });
+  win.webContents.on("will-navigate", (event, url) => {
+    try {
+      if (!allowedOrigins.has(new URL(url).origin)) event.preventDefault();
+    } catch {
+      event.preventDefault();
+    }
+  });
+  win.webContents.on("will-attach-webview", (event) => event.preventDefault());
+}
+
+/** 主窗口：加载 host 提供的 UI（与 Web 完全同一份），不注入 preload */
+export function createAppWindow(baseUrl: string, devUrl?: string): BrowserWindow {
+  const win = new BrowserWindow({
+    width: 1280,
+    height: 860,
+    minWidth: 960,
+    minHeight: 640,
+    show: false,
+    title: WINDOW_TITLE,
+    backgroundColor: "#0b0b0c",
+    autoHideMenuBar: true,
+    webPreferences: {
+      contextIsolation: true,
+      nodeIntegration: false,
+      sandbox: true,
+      spellcheck: false,
+    },
+  });
+  const origins = new Set<string>([new URL(baseUrl).origin]);
+  if (devUrl) origins.add(new URL(devUrl).origin);
+  attachGuards(win, origins);
+  win.once("ready-to-show", () => win.show());
+  return win;
+}
+
+/** 连接页窗口：preload 只服务这一页，连上后关闭，主窗口不再带桥 */
+export function createConnectWindow(
+  preloadPath: string,
+  pagePath: string,
+  query: Record<string, string> = {},
+): BrowserWindow {
+  const win = new BrowserWindow({
+    width: 560,
+    height: 480,
+    resizable: false,
+    maximizable: false,
+    fullscreenable: false,
+    show: false,
+    title: "连接到 Host",
+    backgroundColor: "#0b0b0c",
+    autoHideMenuBar: true,
+    webPreferences: {
+      preload: preloadPath,
+      contextIsolation: true,
+      nodeIntegration: false,
+      sandbox: true,
+    },
+  });
+  attachGuards(win, new Set<string>());
+  win.once("ready-to-show", () => win.show());
+  void win.loadFile(pagePath, { query });
+  return win;
+}

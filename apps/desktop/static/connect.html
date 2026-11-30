@@ -1,0 +1,175 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="utf-8" />
+    <meta
+      http-equiv="Content-Security-Policy"
+      content="default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'"
+    />
+    <title>连接到 Host</title>
+    <style>
+      :root {
+        color-scheme: dark;
+        --bg: #0d0d10;
+        --card: #16161b;
+        --line: #2a2a33;
+        --text: #ececf1;
+        --muted: #9a9aa8;
+        --accent: #2f80ff;
+        --danger: #ff6b6b;
+      }
+      * {
+        box-sizing: border-box;
+      }
+      body {
+        margin: 0;
+        min-height: 100vh;
+        padding: 28px 26px;
+        background: radial-gradient(120% 90% at 50% -20%, #1b2233 0%, var(--bg) 55%);
+        color: var(--text);
+        font: 13px/1.6 system-ui, -apple-system, "Segoe UI", "Microsoft YaHei", sans-serif;
+        user-select: none;
+      }
+      h1 {
+        margin: 0 0 4px;
+        font-size: 17px;
+        font-weight: 600;
+        letter-spacing: 0.2px;
+      }
+      p.sub {
+        margin: 0 0 18px;
+        color: var(--muted);
+        font-size: 12px;
+      }
+      label {
+        display: block;
+        margin-bottom: 6px;
+        color: var(--muted);
+        font-size: 12px;
+      }
+      input {
+        width: 100%;
+        padding: 10px 12px;
+        border: 1px solid var(--line);
+        border-radius: 10px;
+        background: var(--card);
+        color: var(--text);
+        font: inherit;
+        outline: none;
+        user-select: text;
+      }
+      input:focus {
+        border-color: #3b6fd4;
+        box-shadow: 0 0 0 3px rgba(47, 128, 255, 0.15);
+      }
+      button {
+        margin-top: 14px;
+        width: 100%;
+        padding: 10px 12px;
+        border: 0;
+        border-radius: 10px;
+        background: var(--accent);
+        color: #fff;
+        font: 600 13px/1.2 inherit;
+        cursor: pointer;
+      }
+      button:disabled {
+        opacity: 0.55;
+        cursor: default;
+      }
+      .note {
+        margin-top: 12px;
+        padding: 9px 11px;
+        border: 1px solid var(--line);
+        border-radius: 9px;
+        background: rgba(255, 107, 107, 0.08);
+        color: #ffb4b4;
+        font-size: 12px;
+      }
+      .hint {
+        margin-top: 18px;
+        padding-top: 14px;
+        border-top: 1px solid var(--line);
+        color: var(--muted);
+        font-size: 12px;
+        user-select: text;
+      }
+      code {
+        display: block;
+        margin: 6px 0 8px;
+        padding: 8px 10px;
+        border-radius: 8px;
+        background: #101014;
+        color: #cfe0ff;
+        font: 12px/1.5 ui-monospace, "Cascadia Mono", Consolas, monospace;
+        user-select: text;
+        word-break: break-all;
+      }
+      [hidden] {
+        display: none !important;
+      }
+    </style>
+  </head>
+  <body>
+    <h1>连接到 Host</h1>
+    <p class="sub">桌面壳只做界面，host 跑在 WSL2 / 远程机器上。</p>
+
+    <form id="form">
+      <label for="host">Bootstrap 链接</label>
+      <input
+        id="host"
+        type="text"
+        spellcheck="false"
+        autocomplete="off"
+        placeholder="http://127.0.0.1:8787/auth?token=…"
+      />
+      <button id="submit" type="submit">连接</button>
+    </form>
+
+    <div id="note" class="note" hidden></div>
+
+    <div class="hint">
+      在 WSL 里启动 host：
+      <code>cd ~/hl-agents &amp;&amp; pnpm web</code>
+      复制输出里的 <b>bootstrap</b> 整行（含 token）粘贴到上面。会话有效时也可以只填 <code>http://127.0.0.1:8787</code>。
+    </div>
+
+    <script>
+      const params = new URLSearchParams(location.search);
+      const input = document.getElementById("host");
+      const note = document.getElementById("note");
+      const submit = document.getElementById("submit");
+      const form = document.getElementById("form");
+
+      input.value = params.get("initial") || "";
+      const initialMessage = params.get("message");
+      if (initialMessage) {
+        note.textContent = initialMessage;
+        note.hidden = false;
+      }
+
+      function setBusy(busy) {
+        submit.disabled = busy;
+        submit.textContent = busy ? "连接中…" : "连接";
+      }
+
+      form.addEventListener("submit", async (event) => {
+        event.preventDefault();
+        note.hidden = true;
+        setBusy(true);
+        try {
+          const result = await window.hlDesktop.connect(input.value);
+          if (!result.ok) {
+            note.textContent = result.message || "连接失败";
+            note.hidden = false;
+            setBusy(false);
+          }
+        } catch (error) {
+          note.textContent = String(error && error.message ? error.message : error);
+          note.hidden = false;
+          setBusy(false);
+        }
+      });
+    </script>
+  </body>
+</html>

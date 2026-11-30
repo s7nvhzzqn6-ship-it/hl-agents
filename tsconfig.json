@@ -22,6 +22,6 @@
       "@hl/client/ui": ["./packages/client/src/ui/index.ts"]
     }
   },
-  "include": ["packages/*/src/**/*.ts", "tests/**/*.ts"],
+  "include": ["packages/*/src/**/*.ts", "apps/desktop/src/**/*.ts", "tests/**/*.ts"],
   "exclude": ["packages/client/src/ui/**"]
 }

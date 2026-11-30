@@ -471,6 +471,15 @@ Web 输入框支持 `↑` 召回上一条已发送输入、`↓` 回到草稿；
 - **约束**：Bot 只能读写当前 Bot 的知识库；用户锁定后 Bot 只读；敏感信息扫描失败不写盘；归档文档默认不参与检索；第一版只导出不导入。
 - **影响**：`KnowledgeStore`、四个 Bot 工具、`/api/bots/:id/knowledge/*`、Web 知识库 Tab、独立 Git 历史；设计全文见 [BOT_KNOWLEDGE_BASE.md](BOT_KNOWLEDGE_BASE.md)。
 
+### D65 · 桌面壳复用同一份 Web UI（内嵌 / 客户端双模式）
+
+`apps/desktop` 是唯一桌面壳，**不另做一套桌面 UI**：内嵌模式由主进程 `startWebServer()` 起 host，窗口加载 host 托管的 `apps/web/dist`；客户端模式不跑 host，连已在运行的 host（Windows 默认连 WSL2，见 D50），界面仍是同一份 UI。两种模式都通过 Electron session 完成一次性 bootstrap，主窗口不注入 preload 桥（preload 只服务壳内连接页）。
+
+- **原因**：用户要求「host 和界面统一」——一套代码在 Web 与桌面显示同一界面；同源加载避免两份 UI 版本漂移。
+- **模式选择**：`HL_DESKTOP_MODE=embedded|client` 显式指定；否则有 `HL_DESKTOP_HOST_URL` 或已保存地址时用客户端模式，Windows 默认客户端，Linux/macOS 默认内嵌。
+- **代价**：客户端模式需要 host 已运行且拿到 bootstrap 链接；内嵌模式在 Windows 上受 bash 缺失限制（`HL_DESKTOP_BASH=1` 可打开，需 PATH 有 bash）。
+- **影响**：`apps/desktop/{src,scripts,static}`、根脚本 `desktop` / `desktop:build` / `desktop:start` / `desktop:smoke`；host 侧无改动，仍以 `startWebServer()` 为唯一入口。
+
 ## 待定
 
 > Q1、Q2 已定，见 D22、D23、D24。以下为剩余问题。

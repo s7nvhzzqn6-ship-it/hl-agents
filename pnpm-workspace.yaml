@@ -1,3 +1,8 @@
 packages:
   - "packages/*"
   - "apps/*"
+
+# Electron / esbuild 需要执行安装脚本（下载平台二进制）
+onlyBuiltDependencies:
+  - electron
+  - esbuild

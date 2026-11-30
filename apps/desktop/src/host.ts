@@ -1,0 +1,71 @@
+import { existsSync } from "node:fs";
+import os from "node:os";
+import path from "node:path";
+import { fileURLToPath } from "node:url";
+import { app } from "electron";
+import { DeepSeekProvider } from "@hl/ai";
+import { createFileLogger, ensureWorkspace, loadConfig } from "@hl/harness";
+import { startWebServer, type RunningWebServer } from "@hl/host";
+
+const PACKAGE_DIR = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
+const REPO_ROOT = path.resolve(PACKAGE_DIR, "../..");
+const DEFAULT_PORT = 8787;
+
+function resolveUiDist(): string {
+  const candidate = app.isPackaged
+    ? path.join(app.getAppPath(), "apps/web/dist")
+    : path.join(REPO_ROOT, "apps/web/dist");
+  if (!existsSync(path.join(candidate, "index.html"))) {
+    throw new Error(
+      "找不到 Web 界面构建产物：" + candidate + "\n先运行 pnpm web:build，或用 pnpm desktop:dev 开发模式。",
+    );
+  }
+  return candidate;
+}
+
+function parsePort(): number {
+  const raw = Number(process.env.HL_DESKTOP_PORT ?? DEFAULT_PORT);
+  if (!Number.isInteger(raw) || raw < 0 || raw > 65535) return DEFAULT_PORT;
+  return raw;
+}
+
+/** 内嵌模式：Electron 主进程内直接跑 host，窗口加载它托管的同一份 UI */
+export async function startEmbeddedHost(options: { devUiUrl?: string }): Promise<RunningWebServer> {
+  // 桌面壳不依赖启动目录：默认以 ~/.hl/workspace 为配置/工作区基准
+  // （host 禁止把 / 或 $HOME 当工作区，从安装目录启动也不能落到程序目录）
+  const baseCwd = process.env.HL_DESKTOP_CWD ?? path.join(os.homedir(), ".hl", "workspace");
+  const config = await loadConfig({ path: process.env.HL_DESKTOP_CONFIG, cwd: baseCwd });
+  await ensureWorkspace(config);
+  const provider = new DeepSeekProvider({
+    apiKey: config.apiKey,
+    baseUrl: config.baseUrl,
+    model: config.model,
+    temperature: config.temperature,
+    maxTokens: config.maxOutputTokens,
+    timeoutMs: config.timeoutMs,
+  });
+
+  const serverOptions = {
+    config,
+    provider,
+    // bash 工具依赖 POSIX shell；Windows 上默认关闭，可用 HL_DESKTOP_BASH=1 打开（需 PATH 里有 bash）
+    allowBash: process.platform === "win32" ? process.env.HL_DESKTOP_BASH === "1" : true,
+    port: parsePort(),
+    // 开发模式页面由 Vite 提供；生产模式由 host 直接托管构建产物
+    staticDir: options.devUiUrl ? undefined : resolveUiDist(),
+    // 便携/冒烟场景可把会话数据指到别处
+    dataDir: process.env.HL_DESKTOP_DATA_DIR,
+    logger: createFileLogger(),
+    // Windows 通知助手只在 Windows 上有意义
+    autoStartBridge: process.platform === "win32",
+  };
+
+  try {
+    return await startWebServer(serverOptions);
+  } catch (error) {
+    const message = error instanceof Error ? error.message : String(error);
+    if (!message.includes("EADDRINUSE")) throw error;
+    // 端口被占用时退回随机端口，不改动其它实例
+    return startWebServer({ ...serverOptions, port: 0 });
+  }
+}
