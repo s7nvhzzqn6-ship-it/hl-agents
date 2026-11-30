@@ -22,7 +22,7 @@
 @hl/client ──► @hl/host/protocol（仅类型）
 
 apps/web ──► @hl/client/ui
-apps/desktop ──► @hl/host（macOS 内嵌）/ @hl/client（Windows 客户端）
+apps/desktop ──► @hl/host（内嵌）/ @hl/client（连接已有 host）
 ~~~
 
 - ai 不依赖任何内部包。

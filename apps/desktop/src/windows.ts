@@ -26,7 +26,7 @@ export function createAppWindow(baseUrl: string, devUrl?: string): BrowserWindow
     minHeight: 640,
     show: false,
     title: WINDOW_TITLE,
-    backgroundColor: "#0b0b0c",
+    backgroundColor: "#fcfcfc",
     autoHideMenuBar: true,
     webPreferences: {
       contextIsolation: true,

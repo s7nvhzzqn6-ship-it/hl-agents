@@ -11,6 +11,15 @@ const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const DESKTOP_DIR = path.join(ROOT, "apps/desktop");
 const requireFromDesktop = createRequire(path.join(DESKTOP_DIR, "package.json"));
 const electronPath = requireFromDesktop("electron");
+const PNPM = process.platform === "win32" ? "pnpm.cmd" : "pnpm";
+const TMP = os.tmpdir();
+
+/** 把临时目录当作 home：Windows 用 USERPROFILE，POSIX 用 HOME（不动 APPDATA，cookie 加密要用真实 DPAPI 密钥） */
+function homeEnv(home, extra = {}) {
+  const env = { ...process.env, HOME: home, ...extra };
+  if (process.platform === "win32") env.USERPROFILE = home;
+  return env;
+}
 
 const only = process.env.HL_SMOKE_ONLY;
 const errors = [];
@@ -46,6 +55,15 @@ async function run(command, args, options = {}) {
   if (code !== 0) throw new Error(command + " " + args.join(" ") + " exited with " + code);
 }
 
+/** Windows 上 CDP/进程偶尔不回调，给所有等待加上硬超时，避免冒烟永久挂住 */
+function withTimeout(promise, ms, message) {
+  let timer;
+  const timeout = new Promise((_, reject) => {
+    timer = setTimeout(() => reject(new Error(message)), ms);
+  });
+  return Promise.race([promise, timeout]).finally(() => clearTimeout(timer));
+}
+
 class Cdp {
   constructor(ws) {
     this.ws = ws;
@@ -63,10 +81,14 @@ class Cdp {
 
   static async connect(url) {
     const ws = new WebSocket(url);
-    await new Promise((resolve, reject) => {
-      ws.addEventListener("open", resolve, { once: true });
-      ws.addEventListener("error", () => reject(new Error("CDP 连接失败")), { once: true });
-    });
+    await withTimeout(
+      new Promise((resolve, reject) => {
+        ws.addEventListener("open", resolve, { once: true });
+        ws.addEventListener("error", () => reject(new Error("CDP 连接失败")), { once: true });
+      }),
+      5_000,
+      "CDP 连接超时",
+    );
     return new Cdp(ws);
   }
 
@@ -78,12 +100,16 @@ class Cdp {
     });
   }
 
-  async evaluate(expression) {
-    const result = await this.send("Runtime.evaluate", {
-      expression,
-      awaitPromise: true,
-      returnByValue: true,
-    });
+  async evaluate(expression, timeoutMs = 15_000) {
+    const result = await withTimeout(
+      this.send("Runtime.evaluate", {
+        expression,
+        awaitPromise: true,
+        returnByValue: true,
+      }),
+      timeoutMs,
+      "页面脚本执行超时：" + expression.slice(0, 60),
+    );
     if (result.exceptionDetails) {
       throw new Error(result.exceptionDetails.text ?? "页面脚本执行失败");
     }
@@ -103,7 +129,9 @@ async function waitForTarget(port, predicate, timeoutMs = 40_000) {
   const deadline = Date.now() + timeoutMs;
   for (;;) {
     try {
-      const res = await fetch("http://127.0.0.1:" + port + "/json/list");
+      const res = await fetch("http://127.0.0.1:" + port + "/json/list", {
+        signal: AbortSignal.timeout(2_000),
+      });
       const targets = await res.json();
       const page = targets.find(
         (item) => item.type === "page" && item.webSocketDebuggerUrl && predicate(item),
@@ -119,15 +147,26 @@ async function waitForTarget(port, predicate, timeoutMs = 40_000) {
 
 async function startShell(extraEnv) {
   const cdpPort = await freePort();
+  const home = extraEnv.HOME ?? os.homedir();
   const args = [];
   if (process.platform === "linux" && typeof process.getuid === "function" && process.getuid() === 0) {
     args.push("--no-sandbox");
   }
-  args.push("--remote-debugging-port=" + cdpPort, DESKTOP_DIR);
+  // 独立 profile，避免和真实安装的 HL Agents 抢 single-instance 锁
+  const profile = path.join(home, "electron-profile");
+  args.push(
+    "--remote-debugging-port=" + cdpPort,
+    "--user-data-dir=" + profile,
+    DESKTOP_DIR,
+  );
 
   const child = spawn(electronPath, args, {
     cwd: DESKTOP_DIR,
-    env: { ...process.env, ELECTRON_DISABLE_SECURITY_WARNINGS: "1", ...extraEnv },
+    env: homeEnv(home, {
+      ELECTRON_DISABLE_SECURITY_WARNINGS: "1",
+      HL_DESKTOP_USER_DATA: profile,
+      ...extraEnv,
+    }),
     stdio: ["ignore", "pipe", "pipe"],
   });
   child.stderr.on("data", (chunk) => {
@@ -189,7 +228,7 @@ async function runEmbedded() {
   let cdp = null;
   try {
     const webDist = path.join(ROOT, "apps/web/dist/index.html");
-    if (!existsSync(webDist)) await run("pnpm", ["web:build"], { cwd: ROOT });
+    if (!existsSync(webDist)) await run(PNPM, ["web:build"], { cwd: ROOT });
 
     shell = await startShell({
       HOME: home,
@@ -203,7 +242,7 @@ async function runEmbedded() {
     cdp = await Cdp.connect(page.webSocketDebuggerUrl);
     await waitForUi(cdp);
     const state = await readState(cdp);
-    await screenshot(cdp, "/tmp/hl-desktop-smoke.png");
+    await screenshot(cdp, path.join(TMP, "hl-desktop-smoke.png"));
     log("embedded " + JSON.stringify(state));
     if (!state.ui) fail("内嵌模式：界面没有渲染出输入框");
     if (state.api !== 200) fail("内嵌模式：会话 cookie 未生效（/api/bots=" + state.api + "）");
@@ -211,14 +250,23 @@ async function runEmbedded() {
   } finally {
     cdp?.close();
     await stopShell(shell);
-    await rm(home, { recursive: true, force: true });
+    await removeDir(home);
+  }
+}
+
+async function removeDir(dir) {
+  try {
+    await rm(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 });
+  } catch {
+    // Windows 上输入法/Chromium 可能还占着临时 profile，清理失败不影响冒烟结论
+    log("跳过清理（目录仍被占用）：" + dir);
   }
 }
 
 async function startHost(home, cwd) {
   const child = spawn(process.execPath, [path.join(ROOT, "packages/host/bin/hl-web.mjs"), "--no-bash", "--port", "0"], {
     cwd,
-    env: { ...process.env, HOME: home, DEEPSEEK_API_KEY: "smoke-no-call" },
+    env: homeEnv(home, { DEEPSEEK_API_KEY: "smoke-no-call" }),
     stdio: ["ignore", "pipe", "pipe"],
   });
   let buffer = "";
@@ -239,6 +287,7 @@ async function startHost(home, cwd) {
     });
     child.on("exit", (code) => {
       clearTimeout(timer);
+      if (process.env.HL_SMOKE_VERBOSE) log("host 退出：" + code);
       reject(new Error("host 提前退出：" + code));
     });
   });
@@ -246,7 +295,7 @@ async function startHost(home, cwd) {
   return { child, ...info };
 }
 
-/** 客户端模式：壳不跑 host，连 WSL/远程 host；覆盖首次连接页 */
+/** 客户端模式：壳不跑 host，连已运行的本地/远程 host；覆盖首次连接页 */
 async function runClient() {
   const hostHome = await mkdtemp(path.join(os.tmpdir(), "hl-desktop-host-"));
   const shellHome = await mkdtemp(path.join(os.tmpdir(), "hl-desktop-shell-"));
@@ -272,16 +321,16 @@ async function runClient() {
       hasInput: await cdp.evaluate('!!document.querySelector("#host")'),
       hasBridge: await cdp.evaluate("typeof window.hlDesktop?.connect === \"function\""),
     };
-    await screenshot(cdp, "/tmp/hl-desktop-connect.png");
+    await screenshot(cdp, path.join(TMP, "hl-desktop-connect.png"));
     log("client connect-page " + JSON.stringify(connectState));
     if (!connectState.hasInput) fail("连接页没有渲染输入框");
     if (!connectState.hasBridge) fail("连接页没有 preload 桥");
 
-    // 在连接页里提交 bootstrap 链接（等同用户粘贴后点连接）
-    const result = await cdp.evaluate(
-      "window.hlDesktop.connect(" + JSON.stringify(host.bootstrap) + ")",
-    );
-    if (!result?.ok) fail("连接页提交 bootstrap 失败：" + JSON.stringify(result));
+    // 在连接页里提交 bootstrap 链接（等同用户粘贴后点连接）。
+    // 连接成功会立刻关闭这个窗口，所以不等待返回值，直接等主窗口出现。
+    void cdp
+      .evaluate("window.hlDesktop.connect(" + JSON.stringify(host.bootstrap) + ")")
+      .catch(() => undefined);
 
     const mainPage = await waitForTarget(
       shell.cdpPort,
@@ -292,13 +341,16 @@ async function runClient() {
     cdp = await Cdp.connect(mainPage.webSocketDebuggerUrl);
     await waitForUi(cdp);
     const state = await readState(cdp);
-    await screenshot(cdp, "/tmp/hl-desktop-client.png");
+    await screenshot(cdp, path.join(TMP, "hl-desktop-client.png"));
     log("client main " + JSON.stringify(state));
     if (!state.ui) fail("客户端模式：界面没有渲染出输入框");
     if (state.api !== 200) fail("客户端模式：会话 cookie 未生效（/api/bots=" + state.api + "）");
     if (!state.url.startsWith(host.url)) fail("客户端模式：窗口没加载 host：" + state.url);
 
-    // 关掉壳重开：地址应被记住，直接用已有 cookie 进主界面
+    // 关掉壳重开：地址应被记住，直接用已有 cookie 进主界面。
+    // 用 Page.close 走正常关窗流程，让 Chromium 把 cookie 落盘（强杀进程会丢会话 cookie）。
+    await withTimeout(cdp.send("Page.close"), 3_000, "关闭窗口超时").catch(() => undefined);
+    await new Promise((resolve) => setTimeout(resolve, 2_000));
     cdp.close();
     cdp = null;
     await stopShell(shell);
@@ -308,7 +360,15 @@ async function runClient() {
       HL_DESKTOP_MODE: "client",
       HL_DESKTOP_HOST_URL: host.url,
     });
-    const reopened = await waitForTarget(shell.cdpPort, (item) => item.url.startsWith(host.url), 30_000);
+    const reopened = await waitForTarget(
+      shell.cdpPort,
+      (item) => item.url.startsWith(host.url) || item.url.startsWith("file://"),
+      30_000,
+    );
+    if (reopened.url.startsWith("file://")) {
+      fail("重启后没有复用会话：壳回到了连接页");
+      return;
+    }
     cdp = await Cdp.connect(reopened.webSocketDebuggerUrl);
     await waitForUi(cdp);
     const again = await readState(cdp);
@@ -327,7 +387,7 @@ async function runClient() {
         });
       });
     }
-    for (const dir of [hostHome, shellHome, work]) await rm(dir, { recursive: true, force: true });
+    for (const dir of [hostHome, shellHome, work]) await removeDir(dir);
   }
 }
 
@@ -358,3 +418,6 @@ if (process.exitCode) {
 } else {
   log("通过");
 }
+
+// Electron 子进程会持有事件循环；显式退出，避免 Windows 上冒烟结束后挂住
+process.exit(process.exitCode ?? 0);

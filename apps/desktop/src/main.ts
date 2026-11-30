@@ -1,6 +1,8 @@
+import { existsSync } from "node:fs";
+import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
-import { app, BrowserWindow, Menu, dialog, ipcMain } from "electron";
+import { app, BrowserWindow, Menu, dialog, ipcMain, nativeTheme } from "electron";
 import type { RunningWebServer } from "@hl/host";
 import {
   connectToHost,
@@ -26,16 +28,31 @@ let connectWindow: BrowserWindow | null = null;
 let quitting = false;
 
 app.setName(WINDOW_TITLE);
+// 便携/冒烟场景把 Electron userData 指到别处，避免和正式安装的实例抢锁
+const customUserData = process.env.HL_DESKTOP_USER_DATA;
+if (customUserData) app.setPath("userData", customUserData);
+// Web UI 是浅色主题；强制浅色，避免 Windows 深色模式下出现一条黑色标题栏
+nativeTheme.themeSource = "light";
 
 type Mode = "embedded" | "client";
+
+/** 本机是否有可用的 hl 配置（有则可以直接内嵌 host） */
+function hasLocalConfig(): boolean {
+  const explicit = process.env.HL_DESKTOP_CONFIG;
+  if (explicit) return existsSync(explicit);
+  return ["config.yaml", "config.yml"].some((name) =>
+    existsSync(path.join(os.homedir(), ".hl", name)),
+  );
+}
 
 async function resolveMode(): Promise<Mode> {
   const explicit = process.env.HL_DESKTOP_MODE;
   if (explicit === "client" || explicit === "embedded") return explicit;
   if (process.env.HL_DESKTOP_HOST_URL) return "client";
   if ((await readClientConfig()).hostUrl) return "client";
-  // Windows 上没有 POSIX shell，默认只做客户端；Linux/macOS 默认自带 host
-  return process.platform === "win32" ? "client" : "embedded";
+  // 有本地配置就自带 host（Windows 也可以，host 本身不依赖 POSIX shell）；
+  // 没有配置就打开连接页，连已经运行的 host。
+  return hasLocalConfig() ? "embedded" : "client";
 }
 
 function openMain(baseUrl: string, targetUrl: string, allowDevOrigin = false): void {
@@ -103,7 +120,7 @@ async function runClient(): Promise<void> {
   openConnect(
     target,
     status === "offline"
-      ? "连不上 " + parsed.baseUrl + "：先在 WSL 里运行 pnpm web"
+      ? "连不上 " + parsed.baseUrl + "：请先在本机或远程机器上运行 pnpm web"
       : "会话无效或已过期：请粘贴新的 bootstrap 链接（带 token）",
   );
 }

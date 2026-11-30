@@ -111,7 +111,7 @@ export async function connectToHost(raw: string): Promise<ConnectResult> {
     if (!(await attachBootstrap(parsed.bootstrapUrl))) {
       return {
         ok: false,
-        message: "bootstrap 链接无效或已经用过。请在 WSL 重新启动 pnpm web，复制新的链接再试。",
+        message: "bootstrap 链接无效或已经用过。请重新启动 pnpm web，复制新的链接再试。",
       };
     }
     status = await probeHost(parsed.baseUrl);
@@ -129,6 +129,6 @@ export async function connectToHost(raw: string): Promise<ConnectResult> {
     message:
       "连不上 " +
       parsed.baseUrl +
-      "。先在 WSL 里运行 pnpm web，并确认端口一致（默认 8787，Windows 与 WSL 共用 localhost）。",
+      "。请先在本机或远程机器上运行 pnpm web，并确认端口一致（默认 8787）。",
   };
 }

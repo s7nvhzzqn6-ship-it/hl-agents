@@ -1,4 +1,5 @@
 import { spawn } from "node:child_process";
+import { existsSync } from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { buildMain } from "./build.mjs";
@@ -6,6 +7,8 @@ import { buildMain } from "./build.mjs";
 const PACKAGE_DIR = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const REPO_ROOT = path.resolve(PACKAGE_DIR, "../..");
 const VITE_URL = "http://127.0.0.1:5173";
+// Windows 下 Node 不会自动补 .cmd；pnpm 的启动器是 pnpm.cmd
+const PNPM = process.platform === "win32" ? "pnpm.cmd" : "pnpm";
 const electronPath = (await import("electron")).default;
 
 function log(message) {
@@ -26,11 +29,13 @@ async function waitFor(url, timeoutMs = 30_000) {
   }
 }
 
-const vite = spawn("pnpm", ["--dir", "apps/web", "dev", "--port", "5173", "--strictPort"], {
+const vite = spawn(PNPM, ["--dir", "apps/web", "dev", "--host", "127.0.0.1", "--port", "5173", "--strictPort"], {
   cwd: REPO_ROOT,
   stdio: "inherit",
   env: process.env,
   detached: process.platform !== "win32",
+  // Node 22+ 不再允许直接 spawn .cmd，Windows 下交给 shell 解析
+  shell: process.platform === "win32",
 });
 
 let exiting = false;
@@ -80,9 +85,20 @@ if (process.platform === "linux" && typeof process.getuid === "function" && proc
 }
 electronArgs.push(PACKAGE_DIR);
 
+const childEnv = {
+  ...process.env,
+  HL_DESKTOP_UI_URL: VITE_URL,
+  HL_DESKTOP_MODE: "embedded",
+};
+// 开发模式以仓库为工作区；host 会合并 ~/.hl/config.yaml 与仓库 .hl/config.yaml，
+// 所以 key 放全局配置或环境变量都能用，不必再指定 HL_DESKTOP_CONFIG。
+if (existsSync(path.join(REPO_ROOT, ".hl", "config.yaml"))) {
+  childEnv.HL_DESKTOP_CWD ??= REPO_ROOT;
+}
+
 const child = spawn(electronPath, electronArgs, {
   cwd: PACKAGE_DIR,
   stdio: "inherit",
-  env: { ...process.env, HL_DESKTOP_UI_URL: VITE_URL, HL_DESKTOP_MODE: "embedded" },
+  env: childEnv,
 });
 child.on("exit", (code) => shutdown(code ?? 0));

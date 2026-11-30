@@ -364,6 +364,7 @@ Windows 版 Electron 在 v1 只作为客户端，连接运行在 WSL2 / macOS / 
 - **原因**：现有 bash 工具依赖 `spawn("bash")`、detached 进程组与负 PID 结束（packages/harness/src/tools/bash.ts），Windows 原生环境不成立；v1 先用 WSL2/远程 host 满足 Windows 用户。
 - **代价**：Windows 用户需要 WSL2 或一台已运行的 host；桌面安装包不是完全自包含。
 - **影响**：W3a/W3b 验收拆成 Windows 客户端连 host、macOS 客户端/内嵌 host 两条；Windows 原生 host 进入后续里程碑。
+- **更新（2026-11-30）**：Windows 已按纯 Windows 跑通——host/Web UI 本身只依赖 Node，桌面壳在 Windows 也可内嵌 host；`bash` 工具走 PATH 里的 Git Bash，没有 bash 时自动关闭。v1 的「只做客户端」限制取消，WSL2 不再是必需项。
 
 ### D51 · Web UI W1 使用 HttpOnly cookie 认证
 

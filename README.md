@@ -45,6 +45,24 @@ pnpm hl
 
 bash 默认开启；需要关闭时用 `hl --no-bash`。工作区由配置里的 `workspace` 决定，工具只能在这个目录内读写。
 
+### Windows（纯 Windows，无需 WSL）
+
+PowerShell 里同样跑完整栈，host 和 Electron 桌面壳都是原生 Windows 进程：
+
+~~~powershell
+pnpm install
+Copy-Item config.example.yaml .hl/config.yaml
+$env:DEEPSEEK_API_KEY = "sk-..."
+pnpm web                      # http://127.0.0.1:8787，打开终端打印的 bootstrap 链接
+pnpm desktop                  # 另开窗口：Electron 内嵌 host + 同一份 Web UI
+~~~
+
+- 全局配置放 `C:\Users\<你>\.hl\config.yaml`；项目内 `.hl\config.yaml` 覆盖它。
+- `pnpm desktop` 在本机有可用配置时默认内嵌 host；没有配置会打开连接页，粘贴 `pnpm web` 打印的 bootstrap 链接即可当客户端用。
+- `bash` 工具使用 PATH 里的 Git Bash；没装 bash 时桌面内嵌模式会自动关闭该工具（`HL_DESKTOP_BASH=0` 可强制关闭）。
+- 装 Electron 二进制若走代理/镜像：`$env:NODE_USE_ENV_PROXY = "1"`；`.npmrc` 已把 `electron_mirror` 指向 npmmirror。
+- 桌面冒烟：`pnpm desktop:smoke`（会自行创建临时 profile，不需要 WSL）。
+
 ## Web 界面（W1）
 
 ~~~bash

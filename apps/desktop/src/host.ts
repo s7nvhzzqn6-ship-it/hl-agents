@@ -1,3 +1,4 @@
+import { execFileSync } from "node:child_process";
 import { existsSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
@@ -29,6 +30,17 @@ function parsePort(): number {
   return raw;
 }
 
+/** bash 工具需要 PATH 里有 bash；Windows 上装了 Git Bash 就能用 */
+function bashAvailable(): boolean {
+  if (process.platform !== "win32") return true;
+  try {
+    execFileSync("where.exe", ["bash"], { stdio: "ignore", windowsHide: true });
+    return true;
+  } catch {
+    return false;
+  }
+}
+
 /** 内嵌模式：Electron 主进程内直接跑 host，窗口加载它托管的同一份 UI */
 export async function startEmbeddedHost(options: { devUiUrl?: string }): Promise<RunningWebServer> {
   // 桌面壳不依赖启动目录：默认以 ~/.hl/workspace 为配置/工作区基准
@@ -48,8 +60,8 @@ export async function startEmbeddedHost(options: { devUiUrl?: string }): Promise
   const serverOptions = {
     config,
     provider,
-    // bash 工具依赖 POSIX shell；Windows 上默认关闭，可用 HL_DESKTOP_BASH=1 打开（需 PATH 里有 bash）
-    allowBash: process.platform === "win32" ? process.env.HL_DESKTOP_BASH === "1" : true,
+    // bash 工具依赖 PATH 里的 bash（Windows 上由 Git Bash 提供）；没有就关掉
+    allowBash: process.env.HL_DESKTOP_BASH === "0" ? false : bashAvailable(),
     port: parsePort(),
     // 开发模式页面由 Vite 提供；生产模式由 host 直接托管构建产物
     staticDir: options.devUiUrl ? undefined : resolveUiDist(),

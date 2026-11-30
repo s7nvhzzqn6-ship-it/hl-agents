@@ -112,7 +112,7 @@
   </head>
   <body>
     <h1>连接到 Host</h1>
-    <p class="sub">桌面壳只做界面，host 跑在 WSL2 / 远程机器上。</p>
+    <p class="sub">桌面壳可以内嵌 host，也可以连接已运行的本机 / 远程 host。</p>
 
     <form id="form">
       <label for="host">Bootstrap 链接</label>
@@ -129,8 +129,8 @@
     <div id="note" class="note" hidden></div>
 
     <div class="hint">
-      在 WSL 里启动 host：
-      <code>cd ~/hl-agents &amp;&amp; pnpm web</code>
+      在项目目录启动 host（Windows / macOS / Linux 相同）：
+      <code>pnpm web</code>
       复制输出里的 <b>bootstrap</b> 整行（含 token）粘贴到上面。会话有效时也可以只填 <code>http://127.0.0.1:8787</code>。
     </div>
 
