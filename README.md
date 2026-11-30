@@ -62,6 +62,7 @@ pnpm desktop                  # 另开窗口：Electron 内嵌 host + 同一份 
 - `bash` 工具使用 PATH 里的 Git Bash；没装 bash 时桌面内嵌模式会自动关闭该工具（`HL_DESKTOP_BASH=0` 可强制关闭）。
 - 装 Electron 二进制若走代理/镜像：`$env:NODE_USE_ENV_PROXY = "1"`；`.npmrc` 已把 `electron_mirror` 指向 npmmirror。
 - 桌面冒烟：`pnpm desktop:smoke`（会自行创建临时 profile，不需要 WSL）。
+- 手机扫码连接：启动桌面壳前设 `$env:HL_DESKTOP_LAN = "1"`，内嵌 host 会监听局域网；手机连同一 Wi-Fi，扫描「设置 → 远程连接」里的二维码即可。不设置时 host 只监听 `127.0.0.1`，远程连接页会显示不可用。
 
 ## Web 界面（W1）
 

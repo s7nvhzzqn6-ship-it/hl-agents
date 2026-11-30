@@ -63,6 +63,8 @@ export async function startEmbeddedHost(options: { devUiUrl?: string }): Promise
     // bash 工具依赖 PATH 里的 bash（Windows 上由 Git Bash 提供）；没有就关掉
     allowBash: process.env.HL_DESKTOP_BASH === "0" ? false : bashAvailable(),
     port: parsePort(),
+    // 手机扫码连接需要 host 监听局域网；默认仍只绑 loopback，显式 opt-in 才开放
+    ...(process.env.HL_DESKTOP_LAN === "1" ? { host: "0.0.0.0" } : {}),
     // 开发模式页面由 Vite 提供；生产模式由 host 直接托管构建产物
     staticDir: options.devUiUrl ? undefined : resolveUiDist(),
     // 便携/冒烟场景可把会话数据指到别处

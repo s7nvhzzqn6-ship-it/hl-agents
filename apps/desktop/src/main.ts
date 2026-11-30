@@ -91,9 +91,12 @@ async function finishConnect(baseUrl: string): Promise<void> {
 async function runEmbedded(): Promise<void> {
   const host = await startEmbeddedHost({ devUiUrl });
   embeddedHost = host;
-  const status = await ensureSession(host.url, host.bootstrapUrl);
+  // 局域网模式下 host.url 是 http://0.0.0.0:<port>，不能用于本机请求和 Host 校验；
+  // 桌面内部一律走 loopback，手机可访问的地址由 /api/remote 单独提供。
+  const localUrl = "http://127.0.0.1:" + host.port;
+  const status = await ensureSession(localUrl, host.bootstrapUrl);
   if (status !== "ok") throw new Error("本地会话建立失败（bootstrap 未生效）");
-  openMain(host.url, devUiUrl ? devUiUrl + "/" : host.url + "/", true);
+  openMain(localUrl, devUiUrl ? devUiUrl + "/" : localUrl + "/", true);
 }
 
 async function runClient(): Promise<void> {
