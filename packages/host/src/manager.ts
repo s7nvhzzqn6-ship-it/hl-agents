@@ -1,4 +1,4 @@
-import { randomUUID } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import os from "node:os";
 import { watch, type FSWatcher } from "node:fs";
 import { mkdir, readFile, realpath, stat, writeFile } from "node:fs/promises";
@@ -16,7 +16,20 @@ import {
   McpManager,
   promptFingerprint,
 } from "@hl/harness";
+import {
+  adapterFor,
+  anyInstalling,
+  CodeAgentSessionStore,
+  createCodeAgentTools,
+  ensureGitRepo,
+  installAdapter,
+  isProvider,
+  listProviderViews,
+  probeAdapterBinary,
+} from "@hl/code-agents";
+import { existsSync } from "node:fs";
 import type { AppConfig, HarnessOptions, McpServerConfig } from "@hl/harness";
+import type { CodeAgentProviderView, CodeAgentSettings } from "@hl/protocol";
 import type {
   AttachmentView,
   BotDetail,
@@ -306,6 +319,12 @@ export class BotManager {
   private readonly episodes: EpisodeStore;
   private readonly consolidation: ConsolidationStore;
   private readonly tasks: TaskStore;
+  /** 执行手会话与运行记录，落在 <home>/web/code-agents/<botId> */
+  private codeAgentSessions = new CodeAgentSessionStore("");
+  /** 执行手安装状态快照；由 refreshCodeAgentViews 刷新，视图读取缓存避免每次探测 */
+  private codeAgentViews: CodeAgentProviderView[] = [];
+  /** 注入执行手进程的环境（模型凭据 + 隔离的 pi 配置目录） */
+  private codeAgentEnv: Record<string, string> = {};
   private readonly scheduledTasks: ScheduledTaskStore;
   private schedulerTimer: NodeJS.Timeout | null = null;
   private readonly scheduledCompletionCleanups = new Set<() => void>();
@@ -417,6 +436,7 @@ export class BotManager {
     this.notes = new PrivateNotesStore(this.registry.root);
     this.logger = options.logger;
     this.mcpServers = options.mcpServers ?? new McpServerStore(this.store.root);
+    this.codeAgentSessions = new CodeAgentSessionStore(path.join(this.store.root, "code-agents"));
     this.connectors =
       options.connectors ??
       new ConnectorLibrary({
@@ -573,6 +593,9 @@ export class BotManager {
     const effective = await this.mcpServers.effective(this.mcpFileServers);
     this.mcp = this.createMcpManager(effective);
     await this.mcp.init();
+    // 启动时准备执行手环境并探测一次状态；失败不影响 host 启动
+    await this.prepareCodeAgentEnv().catch(() => undefined);
+    await this.refreshCodeAgentViews().catch(() => undefined);
     this.startConfigWatch();
     const bots = await this.registry.list();
     for (const bot of bots) {
@@ -675,6 +698,8 @@ export class BotManager {
         this.enabledSkillsFor(state.profile),
         this.enabledMcpServersFor(state.profile),
         this.enabledMcpToolsFor(state.profile),
+        this.enabledConnectorsFor(state.profile),
+        state.profile.codeAgent,
       );
       state.runtime.restoreMessages(messages);
       this.refreshRuntimeContext(state);
@@ -699,21 +724,47 @@ export class BotManager {
     enabledMcpServers?: string[],
     enabledMcpTools?: string[],
     enabledConnectors?: string[],
+    codeAgent?: CodeAgentSettings,
   ): AgentRuntime {
     const entry = this.modelEntry(model);
     const mcpTools = this.mcpToolsFor(botId, enabledMcpServers, enabledMcpTools);
+    // 编码执行手按 Bot 独立配置：只要是这个 Bot 自己显式选了 provider 才注入，
+    // 与 kind 无关（每个 Bot 都有自己的 workspace，隔离在 Bot 这一层完成）
+    const codeTools =
+      codeAgent
+        ? createCodeAgentTools({
+            botId,
+            workspace,
+            settings: codeAgent,
+            store: this.codeAgentSessions,
+            extraEnv: this.codeAgentEnv,
+            onEvent: (event) =>
+              this.broadcastHost({
+                type: "code_agent.update",
+                botId,
+                taskId: String(event.taskId ?? ""),
+                update: (event.update ?? {}) as Record<string, unknown>,
+              }),
+          })
+        : [];
     const connectorPackages = this.connectorPackageDefinitions();
     // 提示词只按该 Bot 实际启用的连接器生成，避免关闭后仍要求调用未注册的工具。
     const activeConnectorPackages =
       enabledConnectors === undefined
         ? connectorPackages
         : connectorPackages.filter((pkg) => enabledConnectors.includes(pkg.id));
-    // enabledTools 只约束内置/协作工具；MCP 工具由 server + 工具开关单独决定，
-    // 这样历史 Bot 保存的显式工具白名单不会把新加的 MCP 工具挡掉。
+    // enabledTools 只约束内置/协作工具；MCP 与执行手工具由各自开关单独决定，
+    // 这样历史 Bot 保存的显式工具白名单不会把新加的工具挡掉。
     const toolWhitelist =
       enabledTools === undefined
         ? undefined
-        : [...new Set([...enabledTools, ...mcpTools.map((tool) => tool.name)])];
+        : [
+            ...new Set([
+              ...enabledTools,
+              ...mcpTools.map((tool) => tool.name),
+              ...codeTools.map((tool) => tool.name),
+            ]),
+          ];
     const persona = this.soulCache.get(botId);
     const memory = this.memoryPrompt(botId);
     const knowledgeSummary = this.knowledgeSummaryCache.get(botId);
@@ -753,6 +804,7 @@ export class BotManager {
       extraTools: [
         ...this.collaborationToolsFor(botId, kind),
         ...mcpTools,
+        ...codeTools,
       ],
       enabledTools: toolWhitelist,
       skillMenu,
@@ -785,6 +837,7 @@ export class BotManager {
         enabledMcpServers,
         enabledMcpTools,
         enabledConnectors,
+        codeAgent: codeAgent ?? null,
       }),
     );
     const systemPrompt = this.promptCache.get(promptKey, () => buildSystemPrompt(harnessOptions));
@@ -1296,6 +1349,13 @@ export class BotManager {
   }
 
   private rolePromptFor(botId: string, kind: "main" | "sub"): string | undefined {
+    // 派活标准的唯一依据是任务规模与迭代深度，不是权限（两者都在同一个 workspace）。
+    const codeAgentLines = this.states.get(botId)?.profile.codeAgent
+      ? [
+          "- 你挂了编码执行手：跨文件重构、实现整块功能、修跨文件 bug 用 code_task 派给它；改一行、加一个函数、看代码自己动手，别为小事派活。",
+          "- code_task 返回的是结论与改动清单；不满意可以带具体要求再派一次，不要自己重做一遍。",
+        ]
+      : [];
     if (kind === "sub") {
       return [
         "## 专助手职责",
@@ -1304,9 +1364,21 @@ export class BotManager {
         "- 需要其他领域能力时调用 ask_coordinator 向主助手求助；不要直接委派给其他专助手。",
         "- 完成后必须调用 task_report；summary、deliverables、caveats 要完整，保留意见不得省略。",
         "- 回报以结论、交付物与保留意见为主；工具输出和过程细节留在执行记录，不要长篇复述。",
+        ...codeAgentLines,
       ].join("\n");
     }
-    if (botId !== DEFAULT_BOT_ID) return undefined;
+    if (botId !== DEFAULT_BOT_ID) {
+      // 工作 Bot：能直接与用户对话，不是被主 Bot 派活的专助手。
+      return [
+        "## 工作助手职责",
+        "- 你可以直接和用户沟通；用户找你聊这一类事情时自己处理，不要转给主 Bot。",
+        "- 你也可以接主 Bot 派发的任务：按 TaskBrief 判断是自己做还是交给编码执行手，自己做汇总协调，最后用 task_report 回报。",
+        "- 编码执行手只负责写代码；澄清、汇报、写记忆、跨 Bot 沟通这些事由你自己做。",
+        "- 需要主 Bot 协调其他 Bot、或需要跨领域决策时，用 ask_coordinator / bot_delegate 找 @hl；不要假装自己有主 Bot 的权限。",
+        "- 交付时说清结论、改动与风险，不要把工具过程倾倒给用户。",
+        ...codeAgentLines,
+      ].join("\n");
+    }
     return [
       "## 主助手职责",
       "- 用户只面对你。能一句话答清的短问直接回答，不为了用工具而派活。",
@@ -1315,6 +1387,7 @@ export class BotManager {
       "- 专助手完成后，结果会作为新事件回填到当前对话；收到后再转告用户，期间可以继续处理其他请求。",
       "- 专助手通过 ask_coordinator 求助时，按同样流程为它派发新的专助手。",
       "- 同一目标不要重复派发；对方失败或超时，向用户说明失败原因并询问是否重试。",
+      ...codeAgentLines,
       "## 输出风格",
       "- 默认只给结论、关键结果、风险与待决项；不要复述工具调用、命令输出、内部思考或逐步执行过程。",
       "- 用户明确要求「详细步骤 / 过程 / 日志」时再展开；否则细节留在执行记录里，并提示可在「执行详情」查看。",
@@ -1353,7 +1426,12 @@ export class BotManager {
         ...this.buildCoordinatorTools(botId),
       ];
     }
-    tools.push(...this.buildKnowledgeTools(botId), ...this.buildVaultTools(botId));
+    // 工作 Bot：保留自己的对话与管理工具，同时具备接任务、回报任务的能力。
+    tools.push(
+      ...this.buildSpecialistTaskTools(botId),
+      ...this.buildKnowledgeTools(botId),
+      ...this.buildVaultTools(botId),
+    );
     return tools;
   }
 
@@ -1369,14 +1447,16 @@ export class BotManager {
   > {
     const bots = await this.registry.list();
     return bots
-      .filter((bot) => bot.kind === "sub" && bot.status === "active" && bot.specialist)
+      .filter((bot) => this.isTaskTarget(bot))
       .map((bot) => ({
         id: bot.id,
         name: bot.name,
-        domain: bot.specialist!.domain,
-        capabilities: bot.specialist!.capabilities,
-        purpose: bot.specialist!.capabilities.join("、") || bot.specialist!.domain,
-        tools: bot.specialist!.tools.map((tool) => ({
+        domain: bot.specialist?.domain ?? bot.id,
+        capabilities: bot.specialist?.capabilities ?? [bot.purpose || "通用工作"],
+        purpose: bot.specialist
+          ? bot.specialist.capabilities.join("、") || bot.specialist.domain
+          : bot.purpose || bot.name,
+        tools: (bot.specialist?.tools ?? []).map((tool) => ({
           name: tool.name,
           purpose: tool.purpose,
           sideEffects: tool.sideEffects,
@@ -1392,11 +1472,43 @@ export class BotManager {
     return this.states.get(definition.id)?.profile.name ?? definition.name;
   }
 
+  /** 工作 Bot：非默认主 Bot，既可与用户对话，也可接收主 Bot 派发的任务 */
+  private isWorker(bot: BotDefinition): boolean {
+    return bot.kind === "main" && bot.id !== DEFAULT_BOT_ID;
+  }
+
+  /** 可被 task_assign 派活的目标：专助手与工作 Bot */
+  private isTaskTarget(bot: BotDefinition): boolean {
+    return (
+      bot.status === "active" &&
+      ((bot.kind === "sub" && Boolean(bot.specialist)) || this.isWorker(bot))
+    );
+  }
+
+  /** 工作 Bot 没有独立的 specialist 档案，按 bot id 合成一份，复用现有任务链路 */
+  private specialistFor(bot: BotDefinition): SpecialistProfile | undefined {
+    if (bot.specialist) return bot.specialist;
+    if (!this.isWorker(bot)) return undefined;
+    return {
+      domain: bot.id,
+      capabilities: [bot.purpose || bot.name],
+      tools: [],
+      memoryScope: {
+        readKeys: [`user.${bot.id}`],
+        writeKeys: [`user.${bot.id}`],
+        privateNotes: true,
+      },
+      mayWriteSharedFacts: false,
+      mayContactUser: false,
+      mayContactSpecialists: false,
+    };
+  }
+
   private async findSpecialist(raw: string): Promise<BotDefinition | null> {
     const token = raw.replace(/^@/, "").trim().toLowerCase();
     if (!token) return null;
     for (const bot of await this.registry.list()) {
-      if (bot.kind !== "sub" || bot.status !== "active" || !bot.specialist) continue;
+      if (!this.isTaskTarget(bot)) continue;
       if (
         bot.id.toLowerCase() === token ||
         this.displayName(bot).toLowerCase() === token ||
@@ -1413,13 +1525,9 @@ export class BotManager {
     const token = domain.trim().toLowerCase();
     if (!token) return null;
     for (const bot of await this.registry.list()) {
-      if (
-        bot.kind === "sub" &&
-        bot.status === "active" &&
-        bot.specialist?.domain.toLowerCase() === token
-      ) {
-        return bot;
-      }
+      if (!this.isTaskTarget(bot)) continue;
+      const domain = bot.specialist?.domain ?? bot.id;
+      if (domain.toLowerCase() === token) return bot;
     }
     return null;
   }
@@ -1456,7 +1564,13 @@ export class BotManager {
     return null;
   }
 
-  private renderTaskPrompt(brief: TaskBrief, resumed = false): string {
+  private renderTaskPrompt(brief: TaskBrief, resumed = false, target?: BotDefinition): string {
+    // 工作 Bot 可以直接和用户说话；专助手不行。两种目标用同一套 TaskBrief，
+    // 只在最后一条协作约束上分流。
+    const contactLine =
+      target && this.isWorker(target)
+        ? "- 你可以直接和用户沟通；完成后必须用 task_report 回报，主助手会汇总。"
+        : "- 不要直接联系用户，不要联络其他专助手；跨领域需求写进 caveats 或 nextSuggested，由主助手处理。";
     return [
       "## 主助手派发的任务",
       resumed
@@ -1471,7 +1585,7 @@ export class BotManager {
       "- 完成后必须调用 task_report 提交结构化结果；status 只能是 succeeded / failed / needs_user。",
       "- needs_user 必须在 userDecisionsNeeded 中逐条列出需要用户决定的事。",
       "- 所有风险、限制与保留意见写进 caveats，不要省略。",
-      "- 不要直接联系用户，不要联络其他专助手；跨领域需求写进 caveats 或 nextSuggested，由主助手处理。",
+      contactLine,
     ].join("\n");
   }
 
@@ -1639,7 +1753,7 @@ export class BotManager {
             }
           }
           const target = await this.findSpecialist(input.assigneeId);
-          if (!target || !target.specialist) {
+          if (!target || !this.specialistFor(target)) {
             const candidates = await this.specialistDirectory();
             return toolError(
               "ASSIGNEE_INVALID",
@@ -1652,12 +1766,12 @@ export class BotManager {
             );
           }
           const domain = typeof input.domain === "string" ? input.domain.trim() : "";
-          if (!domain || domain !== target.specialist.domain) {
+          if (!domain || domain !== this.specialistFor(target)!.domain) {
             return toolError(
               "DOMAIN_MISMATCH",
-              "task domain must match specialist domain: " + target.specialist.domain,
+              "task domain must match specialist domain: " + this.specialistFor(target)!.domain,
               JSON.stringify(
-                { error: "DOMAIN_MISMATCH", expected: target.specialist.domain, candidates: await this.specialistDirectory() },
+                { error: "DOMAIN_MISMATCH", expected: this.specialistFor(target)!.domain, candidates: await this.specialistDirectory() },
                 null,
                 2,
               ),
@@ -1692,7 +1806,7 @@ export class BotManager {
                 taskId: undefined,
                 assigneeId: target.id,
                 domain,
-                memoryScope: this.taskMemoryScope(target.specialist.memoryScope, input.memoryScope),
+                memoryScope: this.taskMemoryScope(this.specialistFor(target)!.memoryScope, input.memoryScope),
               });
             } catch (error) {
               return toolError(
@@ -1742,13 +1856,13 @@ export class BotManager {
             );
           }
           const target = await this.findSpecialist(record.brief.assigneeId);
-          if (!target || !target.specialist) {
+          if (!target || !this.specialistFor(target)) {
             return toolError(
               "ASSIGNEE_INVALID",
               "assigned specialist is missing or inactive: " + record.brief.assigneeId,
             );
           }
-          if (target.specialist.domain !== record.brief.domain) {
+          if (this.specialistFor(target)!.domain !== record.brief.domain) {
             return toolError(
               "DOMAIN_MISMATCH",
               "specialist domain no longer matches the task: " + record.brief.domain,
@@ -1830,7 +1944,7 @@ export class BotManager {
             );
           }
           const target = await this.findSpecialist(record.brief.assigneeId);
-          if (!target || !target.specialist) {
+          if (!target || !this.specialistFor(target)) {
             return toolError(
               "ASSIGNEE_INVALID",
               "assigned specialist is missing or inactive: " + record.brief.assigneeId,
@@ -1927,17 +2041,17 @@ export class BotManager {
             return toolError("TASK_INVALID", "goal is required");
           }
           const target = await this.findSpecialist(input.assigneeId);
-          if (!target || !target.specialist) {
+          if (!target || !this.specialistFor(target)) {
             return toolError(
               "ASSIGNEE_INVALID",
               "unknown or inactive specialist: " + input.assigneeId,
             );
           }
           const domain = typeof input.domain === "string" ? input.domain.trim() : "";
-          if (!domain || domain !== target.specialist.domain) {
+          if (!domain || domain !== this.specialistFor(target)!.domain) {
             return toolError(
               "DOMAIN_MISMATCH",
-              "task domain must match specialist domain: " + target.specialist.domain,
+              "task domain must match specialist domain: " + this.specialistFor(target)!.domain,
             );
           }
           let record: TaskRecord;
@@ -1948,7 +2062,7 @@ export class BotManager {
               assigneeId: target.id,
               domain,
               followUpOf: fromTaskId,
-              memoryScope: this.taskMemoryScope(target.specialist.memoryScope, input.memoryScope),
+              memoryScope: this.taskMemoryScope(this.specialistFor(target)!.memoryScope, input.memoryScope),
             });
           } catch (error) {
             return toolError(
@@ -2000,7 +2114,7 @@ export class BotManager {
       this.taskRequesters.set(taskId, { botId: requesterBotId, turnId: requesterTurnId });
       await this.startTurn(
         target.id,
-        this.renderTaskPrompt(record.brief, record.attempts.length > 0),
+        this.renderTaskPrompt(record.brief, record.attempts.length > 0, target),
         "task-" + taskId + "-" + randomUUID(),
         { taskId, internal: true },
       );
@@ -2545,7 +2659,7 @@ export class BotManager {
             { event: "web.task.coordination.error", requestId: request.requestId },
           );
           const target = await this.findSpecialistByDomain(request.neededDomain);
-          if (!target || !target.specialist) {
+          if (!target || !this.specialistFor(target)) {
             return ok(
               JSON.stringify(
                 {
@@ -2577,14 +2691,14 @@ export class BotManager {
           }
           const record = await this.tasks.create({
             assigneeId: target.id,
-            domain: target.specialist.domain,
+            domain: this.specialistFor(target)!.domain,
             goal: request.goal,
             acceptance: [request.goal],
             materials: request.materials,
             constraints: request.constraints,
             doNot: request.doNot,
             ...(request.urgency ? { priority: request.urgency } : {}),
-            memoryScope: this.taskMemoryScope(target.specialist.memoryScope, undefined),
+            memoryScope: this.taskMemoryScope(this.specialistFor(target)!.memoryScope, undefined),
           });
           this.broadcastHost({ type: "task.changed", id: record.brief.taskId, action: "created" });
           const dispatched = await this.dispatchTask(target, record, DEFAULT_BOT_ID);
@@ -2962,13 +3076,18 @@ export class BotManager {
       {
         name: "bot_create",
         description:
-          "Create a new main bot. Returns the created bot summary (id is derived from the name).",
+          "Create a new main bot. Returns the created bot summary. " +
+          "Pass id explicitly for a stable ASCII id (recommended for Chinese names); otherwise the id is derived from the name.",
         risk: "write",
         idempotent: false,
         inputSchema: {
           type: "object",
           properties: {
             name: { type: "string", description: "1..40 chars" },
+            id: {
+              type: "string",
+              description: "optional stable id: lowercase letters, digits, . _ - ; e.g. kaifa",
+            },
             purpose: { type: "string" },
           },
           required: ["name"],
@@ -2976,8 +3095,12 @@ export class BotManager {
         },
         run: async (raw) => {
           try {
-            const input = raw as { name?: unknown; purpose?: unknown };
-            const bot = await this.createBot({ name: input.name, purpose: input.purpose });
+            const input = raw as { name?: unknown; purpose?: unknown; id?: unknown };
+            const bot = await this.createBot({
+              name: input.name,
+              purpose: input.purpose,
+              id: input.id,
+            });
             return ok(JSON.stringify(bot, null, 2));
           } catch (error) {
             return toolError(error);
@@ -3096,6 +3219,7 @@ export class BotManager {
       this.enabledMcpServersFor(profile),
       this.enabledMcpToolsFor(profile),
       this.enabledConnectorsFor(profile),
+      profile.codeAgent,
     );
     runtime.restoreMessages(record.messages);
     const state: ConversationState = {
@@ -3153,23 +3277,42 @@ export class BotManager {
     };
   }
 
-  /** W2a：创建 main Bot（sub 与角色编辑在 W4）；id 由名字生成并保证唯一 */
+  /**
+   * 创建 main Bot。内部 id 规则（统一约定）：
+   * 1. 显式传 id 时优先使用，必须匹配 /^[a-z0-9][a-z0-9._-]*$/，重复直接 409；
+   * 2. 名字含 ASCII 时取 ASCII slug（Researcher → researcher）；
+   * 3. 纯中文名不再塌缩成 "bot"，改为 bot-<名字 sha256 前 8 位>，稳定且可区分；
+   * 4. 委派时用 id、中文名或 alias 都能命中（见 findDelegateTarget / findSpecialist）。
+   */
   async createBot(input: {
     name?: unknown;
     alias?: unknown;
     purpose?: unknown;
     avatar?: unknown;
+    id?: unknown;
   }): Promise<BotSummary> {
     const name = typeof input.name === "string" ? input.name.trim() : "";
     if (!name || name.length > 40) {
       throw new HttpError(422, "INVALID_INPUT", "name must be 1..40 characters");
     }
-    let base = name
-      .toLowerCase()
-      .replace(/[^a-z0-9._-]+/g, "-")
-      .replace(/^-+|-+$/g, "")
-      .slice(0, 32);
-    if (!base || !/^[a-z0-9]/.test(base)) base = "bot";
+    const explicit = typeof input.id === "string" ? input.id.trim().toLowerCase() : "";
+    if (explicit && !/^[a-z0-9][a-z0-9._-]*$/.test(explicit)) {
+      throw new HttpError(422, "INVALID_INPUT", "id 只能用小写字母、数字、点、下划线和连字符，且以字母或数字开头");
+    }
+    let base = explicit;
+    if (!base) {
+      base = name
+        .toLowerCase()
+        .replace(/[^a-z0-9._-]+/g, "-")
+        .replace(/^-+|-+$/g, "")
+        .slice(0, 32);
+      if (!base || !/^[a-z0-9]/.test(base)) {
+        base = "bot-" + createHash("sha256").update(name).digest("hex").slice(0, 8);
+      }
+    }
+    if (explicit && (await this.registry.get(base))) {
+      throw new HttpError(409, "BOT_ID_EXISTS", `bot id 已被占用：${base}`);
+    }
     let id = base;
     let n = 2;
     while (await this.registry.get(id)) {
@@ -3180,7 +3323,12 @@ export class BotManager {
     const bot = await this.registry.upsert({
       id,
       name,
-      alias: typeof input.alias === "string" && input.alias.trim() ? input.alias.trim() : undefined,
+      alias:
+        typeof input.alias === "string" && input.alias.trim()
+          ? input.alias.trim()
+          : /[^\x00-\x7f]/.test(name)
+            ? name
+            : undefined,
       purpose:
         typeof input.purpose === "string" && input.purpose.trim()
           ? input.purpose.trim()
@@ -3228,7 +3376,13 @@ export class BotManager {
         id: state.record.botId,
         name: state.profile.name,
         ...(state.profile.avatar ? { avatar: state.profile.avatar } : {}),
-        alias: state.kind === "sub" ? undefined : "main",
+        // 唯一的主 Bot 是 DEFAULT_BOT_ID；其他 main-kind Bot 是可与人对话的工作 Bot。
+        alias:
+          state.kind === "sub"
+            ? undefined
+            : state.record.botId === DEFAULT_BOT_ID
+              ? "main"
+              : "worker",
         kind: state.kind,
         roleId: state.kind === "sub" ? "specialist" : "principal",
         group: state.group,
@@ -3264,7 +3418,7 @@ export class BotManager {
       id: botId,
       name: state.profile.name,
       ...(state.profile.avatar ? { avatar: state.profile.avatar } : {}),
-      alias: "main",
+      alias: botId === DEFAULT_BOT_ID ? "main" : "worker",
       kind: "main",
       roleId: "principal",
       group: state.group,
@@ -3363,7 +3517,10 @@ export class BotManager {
               : []),
             ...(botId === DEFAULT_BOT_ID
               ? this.buildBotTools(botId).filter((tool) => tool.name !== "bot_delegate")
-              : this.buildBotTools(botId)),
+              : [
+                  ...this.buildBotTools(botId),
+                  ...this.buildSpecialistTaskTools(botId),
+                ]),
           ];
     const extra = collaboration.map((tool) => ({
       name: tool.name,
@@ -3387,6 +3544,14 @@ export class BotManager {
           description: tool.description,
         })),
       ),
+      ...(this.states.get(botId)?.profile.codeAgent
+        ? [
+            { name: "code_task", risk: "destructive", description: "把编码任务派给挂载的执行手" },
+            { name: "code_status", risk: "read", description: "查看执行手任务状态" },
+            { name: "code_redirect", risk: "write", description: "给后台任务追加指令（best-effort）" },
+            { name: "code_cancel", risk: "write", description: "终止当前编码任务" },
+          ]
+        : []),
     ];
   }
 
@@ -3432,7 +3597,102 @@ export class BotManager {
         (view) => view.enabled && view.trusted,
       ),
       enabledConnectors: this.enabledConnectorsFor(state.profile),
+      availableCodeAgents: this.codeAgentViews,
+      codeAgent: state.profile.codeAgent ?? null,
+      codeAgentWorkspaceReady: existsSync(path.join(state.profile.workspace, ".git")),
+      kind: state.kind,
     };
+  }
+
+  /** 刷新执行手安装状态；安装/卸载后调用，视图读取缓存 */
+  async refreshCodeAgentViews(): Promise<CodeAgentProviderView[]> {
+    this.codeAgentViews = await listProviderViews();
+    return this.codeAgentViews;
+  }
+
+  /**
+   * 执行手复用宿主的模型凭据：把 API key 与隔离的 pi 配置目录注入子进程。
+   * 不改动用户全局的 ~/.pi，避免影响他自己的 pi 使用。
+   */
+  private async prepareCodeAgentEnv(): Promise<void> {
+    // 跟随数据目录而不是硬编码 homedir：测试用临时 dataDir 时不会污染真实配置
+    const agentsRoot = path.join(this.store.root, "..", "code-agents");
+    const piDir = path.join(agentsRoot, "pi-config");
+    const mapping: Record<string, { provider: string; envName: string }> = {
+      deepseek: { provider: "deepseek", envName: "DEEPSEEK_API_KEY" },
+      openai: { provider: "openai", envName: "OPENAI_API_KEY" },
+    };
+    const kind = this.config.provider ?? "deepseek";
+    const target = mapping[kind];
+    const env: Record<string, string> = { PI_CODING_AGENT_DIR: piDir };
+    if (target) {
+      try {
+        await mkdir(piDir, { recursive: true });
+        await writeFile(
+          path.join(piDir, "settings.json"),
+          `${JSON.stringify(
+            {
+              defaultProvider: target.provider,
+              defaultModel: this.config.model,
+              quietStartup: true,
+            },
+            null,
+            2,
+          )}\n`,
+          "utf8",
+        );
+      } catch {
+        // 配置目录不可写时仍继续：执行手可能用自己的登录态
+      }
+      if (this.config.apiKey) env[target.envName] = this.config.apiKey;
+    }
+    this.codeAgentEnv = env;
+  }
+
+  codeAgentProviderViews(): CodeAgentProviderView[] {
+    return this.codeAgentViews;
+  }
+
+  /** 深度重测一家：会真的跑一次 --version，只给「重新检测」按钮用 */
+  async refreshCodeAgentProvider(provider: string): Promise<CodeAgentProviderView> {
+    const adapter = adapterFor(provider);
+    if (!adapter) throw new HttpError(404, "UNKNOWN_PROVIDER", "code agent provider not found");
+    const probe = await probeAdapterBinary(adapter);
+    const view: CodeAgentProviderView = {
+      provider: adapter.provider,
+      label: adapter.label,
+      status: probe.status,
+      version: probe.version,
+      binaryPath: probe.binaryPath,
+      supportsReadOnly: adapter.supportsReadOnly,
+      routesFs: adapter.routesFs,
+      hint: probe.hint,
+    };
+    const index = this.codeAgentViews.findIndex((entry) => entry.provider === provider);
+    if (index >= 0) this.codeAgentViews[index] = view;
+    else this.codeAgentViews = [...this.codeAgentViews, view];
+    return view;
+  }
+
+  /**
+   * 安装一家执行手。
+   * 包名只能由 adapterFor 从服务端注册表取，绝不接受调用方传入 —— 否则等于开放任意代码执行。
+   */
+  async installCodeAgent(provider: string): Promise<{ ok: boolean; version?: string; message?: string }> {
+    const adapter = adapterFor(provider);
+    if (!adapter) throw new HttpError(404, "UNKNOWN_PROVIDER", "code agent provider not found");
+    if (anyInstalling()) throw new HttpError(409, "INSTALL_BUSY", "已有安装任务在进行中");
+    const result = await installAdapter(adapter, (progress) => {
+      this.broadcastHost({
+        type: "code_agent.install",
+        provider,
+        phase: progress.phase,
+        message: progress.message,
+        version: progress.version,
+      });
+    });
+    await this.refreshCodeAgentViews();
+    return result;
   }
 
   /** 未显式设置时，默认只启用已安装（managed）技能；本地目录技能需手动开启 */
@@ -4099,6 +4359,7 @@ export class BotManager {
       enabledMcpTools?: unknown;
       contextChars?: unknown;
       reasoningEffort?: unknown;
+      codeAgent?: unknown;
     },
   ): Promise<BotSettingsView> {
     const state = await this.ensureState(botId);
@@ -4272,6 +4533,51 @@ export class BotManager {
       profile.enabledConnectors = next;
     }
 
+    let codeAgentChanged = false;
+    if (input.codeAgent !== undefined) {
+      if (input.codeAgent === null) {
+        codeAgentChanged = profile.codeAgent !== undefined;
+        delete profile.codeAgent;
+      } else {
+        const raw = input.codeAgent as Record<string, unknown>;
+        if (!raw || typeof raw !== "object") {
+          throw new HttpError(422, "INVALID_INPUT", "codeAgent must be an object or null");
+        }
+        const provider = raw.provider;
+        const adapter = typeof provider === "string" ? adapterFor(provider) : undefined;
+        if (!adapter || !isProvider(provider)) {
+          throw new HttpError(422, "INVALID_INPUT", "codeAgent.provider 未注册");
+        }
+        const permission =
+          raw.permission === undefined ? "workspace-write" : raw.permission;
+        if (permission !== "read-only" && permission !== "workspace-write") {
+          throw new HttpError(
+            422,
+            "INVALID_INPUT",
+            "codeAgent.permission 只能是 read-only 或 workspace-write",
+          );
+        }
+        if (permission === "read-only" && !adapter.supportsReadOnly) {
+          throw new HttpError(422, "INVALID_INPUT", `${adapter.label} 不支持只读模式`);
+        }
+        const view = this.codeAgentViews.find((entry) => entry.provider === provider);
+        if (view && view.status === "not-installed") {
+          throw new HttpError(422, "CODE_AGENT_NOT_INSTALLED", `${adapter.label} 尚未安装`);
+        }
+        const model =
+          typeof raw.model === "string" && raw.model.trim()
+            ? raw.model.trim().slice(0, 120)
+            : undefined;
+        const next: CodeAgentSettings = {
+          provider: adapter.provider,
+          permission,
+          ...(model ? { model } : {}),
+        };
+        codeAgentChanged = JSON.stringify(profile.codeAgent ?? null) !== JSON.stringify(next);
+        profile.codeAgent = next;
+      }
+    }
+
     let mcpChanged = false;
     if (input.enabledMcpServers !== undefined) {
       if (
@@ -4326,6 +4632,15 @@ export class BotManager {
       profile.workspace = nextWorkspace;
     }
 
+    // 挂了执行手的 workspace 一律由 git 管理；不是仓库就自动 init，不再要求用户手动处理。
+    if (profile.codeAgent && !(await ensureGitRepo(profile.workspace))) {
+      throw new HttpError(
+        422,
+        "GIT_INIT_FAILED",
+        `无法在 workspace 初始化 git：${profile.workspace}`,
+      );
+    }
+
     const nameChanged = profile.name !== state.profile.name;
     if (nameChanged) {
       // 委派 / @提及按 registry 的名字解析；设置改名必须写回，否则只能用 id 命中
@@ -4335,7 +4650,7 @@ export class BotManager {
     state.profile = profile;
     // 预算变化只改 runtime 上限，不重建 runtime，避免打断正在进行的 Turn
     if (contextChanged) state.runtime.setContextChars(profile.contextChars);
-    if (workspaceChanged || soulChanged || limitsChanged || toolsChanged || skillsChanged || mcpChanged || connectorsChanged || modelChanged) {
+    if (workspaceChanged || soulChanged || limitsChanged || toolsChanged || skillsChanged || mcpChanged || connectorsChanged || modelChanged || codeAgentChanged) {
       const messages = state.record.messages;
       const summary = state.record.summary;
       state.runtime = this.createRuntime(
@@ -4352,6 +4667,7 @@ export class BotManager {
         this.enabledMcpServersFor(profile),
         this.enabledMcpToolsFor(profile),
         this.enabledConnectorsFor(profile),
+        profile.codeAgent,
       );
       state.runtime.restoreMessages(messages);
       this.refreshRuntimeContext(state);

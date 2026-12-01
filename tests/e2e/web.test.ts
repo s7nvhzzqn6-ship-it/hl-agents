@@ -2977,3 +2977,45 @@ test("web: new conversation archives the previous thread", async () => {
   }
 });
 
+
+test("bots: 中文名不再塌缩为 bot，显式 id 优先且重复直接拒绝", async () => {
+  const workspace = await mkdtemp(path.join(os.tmpdir(), "hl-bot-id-"));
+  const dataDir = path.join(workspace, "web");
+  let server: RunningWebServer | null = null;
+  try {
+    server = await start(workspace, dataDir, new FakeProvider([]));
+    const cookie = await authCookie(server);
+    const headers = { "Content-Type": "application/json", Cookie: cookie };
+    const post = (body: Record<string, unknown>) =>
+      fetch(server!.url + "/api/bots", {
+        method: "POST",
+        headers,
+        body: JSON.stringify(body),
+      });
+
+    const zh = await post({ name: "测试" });
+    assert.equal(zh.status, 201);
+    const zhBody = (await zh.json()) as { id: string; name: string };
+    assert.match(zhBody.id, /^bot-[0-9a-f]{8}$/);
+    assert.equal(zhBody.name, "测试");
+
+    const otherZh = await post({ name: "运维" });
+    assert.equal(otherZh.status, 201);
+    const otherBody = (await otherZh.json()) as { id: string };
+    assert.notEqual(otherBody.id, zhBody.id);
+    assert.match(otherBody.id, /^bot-[0-9a-f]{8}$/);
+
+    const explicit = await post({ name: "开发", id: "kaifa" });
+    assert.equal(explicit.status, 201);
+    assert.equal(((await explicit.json()) as { id: string }).id, "kaifa");
+
+    const duplicate = await post({ name: "另一个", id: "kaifa" });
+    assert.equal(duplicate.status, 409);
+
+    const invalid = await post({ name: "另一个", id: "中文id" });
+    assert.equal(invalid.status, 422);
+  } finally {
+    await server?.close().catch(() => undefined);
+    await rm(workspace, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 });
+  }
+});

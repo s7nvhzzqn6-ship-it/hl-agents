@@ -14,6 +14,9 @@ importers:
       '@hl/ai':
         specifier: workspace:*
         version: link:packages/ai
+      '@hl/code-agents':
+        specifier: workspace:*
+        version: link:packages/code-agents
       '@hl/harness':
         specifier: workspace:*
         version: link:packages/harness
@@ -138,6 +141,18 @@ importers:
       '@types/react-dom':
         specifier: ^19.0.0
         version: 19.3.0(@types/react@19.3.3)
+
+  packages/code-agents:
+    dependencies:
+      '@hl/agent-core':
+        specifier: workspace:*
+        version: link:../agent-core
+      '@hl/harness':
+        specifier: workspace:*
+        version: link:../harness
+      '@hl/protocol':
+        specifier: workspace:*
+        version: link:../protocol
 
   packages/harness:
     dependencies:

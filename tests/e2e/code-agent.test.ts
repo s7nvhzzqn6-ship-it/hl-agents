@@ -1,0 +1,211 @@
+import test from "node:test";
+import assert from "node:assert/strict";
+import { execFile } from "node:child_process";
+import { existsSync } from "node:fs";
+import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
+import os from "node:os";
+import path from "node:path";
+import { promisify } from "node:util";
+import type { CompletionRequest, Provider, ProviderEvent } from "@hl/ai";
+import { startWebServer } from "@hl/host";
+import type { RunningWebServer } from "@hl/host";
+import type { BotSettingsView, CodeAgentProviderView } from "@hl/protocol";
+
+const exec = promisify(execFile);
+
+class QuietProvider implements Provider {
+  readonly id = "fake";
+
+  async *complete(_request: CompletionRequest): AsyncIterable<ProviderEvent> {
+    yield { type: "text", delta: "ok" };
+    yield { type: "done", stopReason: "end" };
+  }
+}
+
+async function makeRepo(): Promise<string> {
+  const dir = await mkdtemp(path.join(os.tmpdir(), "hl-code-e2e-ws-"));
+  await exec("git", ["init", "-q"], { cwd: dir });
+  await writeFile(path.join(dir, "README.md"), "# ws\n", "utf8");
+  await exec("git", ["add", "-A"], { cwd: dir });
+  await exec("git", ["-c", "user.email=a@b", "-c", "user.name=t", "commit", "-qm", "init"], {
+    cwd: dir,
+  });
+  return dir;
+}
+
+async function writeBot(
+  botsDir: string,
+  id: string,
+  definition: Record<string, unknown>,
+): Promise<void> {
+  const dir = path.join(botsDir, id);
+  await mkdir(dir, { recursive: true });
+  await writeFile(path.join(dir, "bot.json"), JSON.stringify(definition, null, 2), "utf8");
+}
+
+async function authCookie(server: RunningWebServer): Promise<string> {
+  const response = await fetch(server.bootstrapUrl, { redirect: "manual" });
+  assert.equal(response.status, 302);
+  const cookie = response.headers.get("set-cookie");
+  assert.ok(cookie);
+  return cookie.split(";")[0] ?? "";
+}
+
+async function json<T>(url: string, init?: RequestInit): Promise<{ status: number; body: T }> {
+  const response = await fetch(url, init);
+  const body = (await response.json()) as T;
+  return { status: response.status, body };
+}
+
+test("code agents e2e: 主 Bot 与专助手都能挂执行手，接口暴露安装状态", async () => {
+  const dataDir = await mkdtemp(path.join(os.tmpdir(), "hl-code-e2e-"));
+  const botsDir = path.join(dataDir, "bots-registry");
+  const workspace = await makeRepo();
+  const plainWorkspace = await mkdtemp(path.join(os.tmpdir(), "hl-code-e2e-plain-"));
+
+  await writeBot(botsDir, "main", {
+    schemaVersion: 1,
+    id: "main",
+    name: "主助手",
+    kind: "main",
+    roleId: "principal",
+    status: "active",
+  });
+  await writeBot(botsDir, "dev", {
+    schemaVersion: 1,
+    id: "dev",
+    name: "开发助手",
+    kind: "sub",
+    parentId: "main",
+    roleId: "specialist",
+    purpose: "写代码",
+    status: "active",
+    specialist: {
+      domain: "dev",
+      capabilities: ["编码"],
+      tools: [],
+      memoryScope: { readKeys: ["user.dev"], writeKeys: ["user.dev"], privateNotes: true },
+      mayWriteSharedFacts: false,
+      mayContactUser: false,
+      mayContactSpecialists: false,
+    },
+  });
+
+  const server = await startWebServer({
+    config: {
+      apiKey: "fake",
+      baseUrl: "http://fake",
+      model: "fake",
+      workspace,
+      maxSteps: 4,
+      maxToolCalls: 4,
+      maxContextChars: 200_000,
+      configPath: null,
+      mcp: { servers: [] },
+    },
+    provider: new QuietProvider(),
+    allowBash: false,
+    dataDir,
+    botsDir,
+    skillsDir: path.join(dataDir, "skills"),
+    skillLocalDirs: [],
+    port: 0,
+  });
+
+  try {
+    const cookie = await authCookie(server);
+    const headers = { cookie, "content-type": "application/json" };
+
+    // 安装状态接口：只列已实现的 provider
+    const list = await json<CodeAgentProviderView[]>(server.url + "/api/code-agents", {
+      headers,
+    });
+    assert.equal(list.status, 200);
+    const providers = list.body.map((entry) => entry.provider).sort();
+    assert.deepEqual(providers, ["codebuddy", "pi"]);
+    for (const entry of list.body) {
+      assert.ok(["not-installed", "needs-auth", "ready", "error"].includes(entry.status));
+      assert.equal(typeof entry.routesFs, "boolean");
+    }
+
+    // 主 Bot 也能挂：隔离按 Bot 自己的 workspace 完成，不再按 kind 限制
+    const mainAttempt = await json<BotSettingsView & { error?: { code?: string } }>(
+      server.url + "/api/bots/main/settings",
+      {
+        method: "PATCH",
+        headers,
+        body: JSON.stringify({ codeAgent: { provider: "pi", permission: "workspace-write" } }),
+      },
+    );
+    if (mainAttempt.status === 200) {
+      assert.equal(mainAttempt.body.codeAgent?.provider, "pi");
+      assert.ok(mainAttempt.body.availableTools.some((tool) => tool.name === "code_task"));
+    } else {
+      assert.equal(mainAttempt.status, 422);
+      assert.ok(
+        ["CODE_AGENT_NOT_INSTALLED"].includes(
+          mainAttempt.body.error?.code ?? "",
+        ),
+      );
+    }
+
+    // 未注册 provider 不允许
+    const unknown = await json<{ error?: { code?: string } }>(
+      server.url + "/api/bots/dev/settings",
+      {
+        method: "PATCH",
+        headers,
+        body: JSON.stringify({ codeAgent: { provider: "claude", permission: "workspace-write" } }),
+      },
+    );
+    assert.equal(unknown.status, 422);
+
+    // 专助手 + 已安装 provider + git workspace：成功；否则必须给出明确原因
+    const dev = await json<BotSettingsView & { error?: { code?: string } }>(
+      server.url + "/api/bots/dev/settings",
+      {
+        method: "PATCH",
+        headers,
+        body: JSON.stringify({ codeAgent: { provider: "pi", permission: "workspace-write" } }),
+      },
+    );
+
+    if (dev.status === 200) {
+      assert.equal(dev.body.codeAgent?.provider, "pi");
+      assert.equal(dev.body.codeAgentWorkspaceReady, true);
+      assert.equal(dev.body.kind, "sub");
+      const result = await json<BotSettingsView>(
+        server.url + "/api/bots/dev/settings",
+        { headers },
+      );
+      const names = result.body.availableTools.map((tool) => tool.name);
+      assert.ok(names.includes("code_task"));
+      assert.ok(names.includes("code_status"));
+    } else {
+      assert.equal(dev.status, 422);
+      assert.ok(
+        ["CODE_AGENT_NOT_INSTALLED", "INVALID_INPUT"].includes(
+          dev.body.error?.code ?? "",
+        ),
+        `unexpected error code: ${dev.body.error?.code}`,
+      );
+    }
+
+    // 非 git workspace：挂了执行手就自动 init，不再拒绝
+    const plain = await json<BotSettingsView & { error?: { code?: string } }>(
+      server.url + "/api/bots/dev/settings",
+      {
+        method: "PATCH",
+        headers,
+        body: JSON.stringify({ workspace: plainWorkspace }),
+      },
+    );
+    assert.equal(plain.status, 200);
+    assert.ok(existsSync(path.join(plainWorkspace, ".git")));
+  } finally {
+    await server.close();
+    await rm(workspace, { recursive: true, force: true });
+    await rm(plainWorkspace, { recursive: true, force: true });
+    await rm(dataDir, { recursive: true, force: true });
+  }
+});

@@ -1253,7 +1253,14 @@ test("vault refs: tool resolves within task materials and redacts the secret", a
         tools: Array<{ name: string; state: string; preview?: string }>;
       }>;
     };
-    const bashTool = health.turns[0]?.tools.find((tool) => tool.name === "bash");
+    let settledHealth = health;
+    for (let attempt = 0; attempt < 100 && settledHealth.turns.length === 0; attempt += 1) {
+      await new Promise((resolve) => setTimeout(resolve, 50));
+      settledHealth = (await (
+        await fetch(server.url + "/api/bots/health/conversation", { headers })
+      ).json()) as typeof health;
+    }
+    const bashTool = settledHealth.turns[0]?.tools.find((tool) => tool.name === "bash");
     assert.ok(bashTool);
     assert.match(bashTool.preview ?? "", /\[REDACTED\]/);
     assert.doesNotMatch(bashTool.preview ?? "", /s3cr3t-token/);
@@ -1875,6 +1882,157 @@ test("tasks: specialist can ask the coordinator for another specialist", async (
     assert.match(note, /需要领域：calendar/);
     assert.match(note, /确认周三是否有空/);
     assert.ok(resultNote, "second specialist result should be delivered back to the main bot");
+  } finally {
+    await server?.close().catch(() => undefined);
+    await rm(workspace, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 });
+  }
+});
+
+test("worker bot: 可对话、可接主 Bot 任务，并由自己汇总回报", async () => {
+  const workspace = await mkdtemp(path.join(os.tmpdir(), "hl-worker-ws-"));
+  const dataDir = path.join(workspace, "web");
+  const botsDir = path.join(dataDir, "bots-registry");
+  let server: RunningWebServer | null = null;
+  try {
+    await seedBots(botsDir);
+    await writeBot(botsDir, "dev", {
+      schemaVersion: 1,
+      id: "dev",
+      name: "开发",
+      kind: "main",
+      roleId: "principal",
+      purpose: "编码与调试",
+      status: "active",
+    });
+
+    const provider = new TaskProvider(
+      [
+        () => taskAssign({ assigneeId: "开发", domain: "dev", goal: "写一个 greet 函数" }),
+        (request) => [
+          {
+            type: "tool_call",
+            call: {
+              id: "call_worker_report",
+              name: "task_report",
+              arguments: JSON.stringify({
+                taskId: extractTaskId(request),
+                status: "succeeded",
+                summary: "greet 函数已完成",
+              }),
+            },
+          },
+          { type: "done", stopReason: "tool_use" },
+        ],
+      ],
+      [],
+    );
+    server = await start(workspace, dataDir, provider);
+    const cookie = await authCookie(server);
+    const headers = { "Content-Type": "application/json", Cookie: cookie };
+
+    // 工作 Bot 对用户可见，且具备回报任务的工具
+    const bots = (await (await fetch(server.url + "/api/bots", { headers })).json()) as Array<{
+      id: string;
+      alias?: string;
+    }>;
+    assert.ok(bots.some((bot) => bot.id === "dev" && bot.alias === "worker"));
+    const devSettings = (await (
+      await fetch(server.url + "/api/bots/dev/settings", { headers })
+    ).json()) as { availableTools: Array<{ name: string }> };
+    const names = devSettings.availableTools.map((tool) => tool.name);
+    assert.ok(names.includes("task_report"));
+    assert.ok(names.includes("ask_coordinator"));
+    assert.ok(names.includes("code_task") === false);
+
+    assert.equal((await startTurn(server, headers, "派个活", "ct-worker-1")).status, 202);
+    await waitForMainTurn(server, headers, 1);
+    const tasks = await waitForTaskStatus(server, headers, "succeeded");
+    assert.equal(tasks[0]?.assigneeId, "dev");
+
+    // 工作 Bot 收到的任务提示词允许它和用户沟通（专助手则被禁止）
+    const workerPrompt = provider.prompts.find((prompt) =>
+      prompt.includes("## 主助手派发的任务"),
+    );
+    assert.ok(workerPrompt, "worker should receive the task brief");
+    assert.match(workerPrompt, /## 工作助手职责/);
+    assert.match(workerPrompt, /你可以直接和用户沟通/);
+  } finally {
+    await server?.close().catch(() => undefined);
+    await rm(workspace, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 });
+  }
+});
+
+test("bot_delegate: 中文名能定位目标 Bot", async () => {
+  const workspace = await mkdtemp(path.join(os.tmpdir(), "hl-delegate-name-"));
+  const dataDir = path.join(workspace, "web");
+  const botsDir = path.join(dataDir, "bots-registry");
+  let server: RunningWebServer | null = null;
+  try {
+    await seedBots(botsDir);
+    const worker = (id: string, name: string, alias?: string) =>
+      writeBot(botsDir, id, {
+        schemaVersion: 1,
+        id,
+        name,
+        ...(alias ? { alias } : {}),
+        kind: "main",
+        roleId: "principal",
+        purpose: "工作 Bot",
+        status: "active",
+      });
+    await worker("dev", "开发");
+    await worker("bot", "测试", "tester");
+
+    const provider = new TaskProvider(
+      [
+        () => [
+          {
+            type: "tool_call",
+            call: {
+              id: "call_delegate_zh",
+              name: "bot_delegate",
+              arguments: JSON.stringify({ to: "测试", task: "跑一下测试" }),
+            },
+          },
+          { type: "done", stopReason: "tool_use" },
+        ],
+        () => [
+          { type: "text", delta: "收到任务" },
+          { type: "done", stopReason: "end" },
+        ],
+        () => [
+          { type: "text", delta: "继续" },
+          { type: "done", stopReason: "end" },
+        ],
+      ],
+      [],
+    );
+    server = await start(workspace, dataDir, provider);
+    const cookie = await authCookie(server);
+    const headers = { "Content-Type": "application/json", Cookie: cookie };
+
+    const started = await fetch(server.url + "/api/bots/dev/turns", {
+      method: "POST",
+      headers,
+      body: JSON.stringify({ input: "派活", clientTurnId: "ct-delegate-name" }),
+    });
+    assert.equal(started.status, 202);
+
+    let targetTurns = 0;
+    for (let attempt = 0; attempt < 200; attempt += 1) {
+      const snap = (await (
+        await fetch(server.url + "/api/bots/bot/conversation", { headers })
+      ).json()) as { turns: unknown[] };
+      targetTurns = snap.turns.length;
+      if (targetTurns > 0) break;
+      await new Promise((resolve) => setTimeout(resolve, 50));
+    }
+    assert.ok(targetTurns > 0, "中文名「测试」应能定位到 bot");
+
+    const delegated = provider.prompts.some((prompt) =>
+      prompt.includes("跑一下测试"),
+    );
+    assert.ok(delegated, "任务内容应出现在目标 Bot 的输入里");
   } finally {
     await server?.close().catch(() => undefined);
     await rm(workspace, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 });

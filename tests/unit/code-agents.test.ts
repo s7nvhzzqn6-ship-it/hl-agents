@@ -1,0 +1,369 @@
+import test from "node:test";
+import assert from "node:assert/strict";
+import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { existsSync } from "node:fs";
+import os from "node:os";
+import path from "node:path";
+import { execFile } from "node:child_process";
+import { promisify } from "node:util";
+import {
+  AuthRequiredError,
+  binaryPath,
+  CodeAgentSessionStore,
+  collectChanges,
+  createCodeAgentTools,
+  createWorkspaceFs,
+  readOnlyPolicy,
+  resetCodeAgentLocks,
+  snapshotRepo,
+  type CodeAgentClientLike,
+} from "@hl/code-agents";
+import { adapterFor } from "@hl/code-agents";
+import type { Tool, ToolContext } from "@hl/agent-core";
+
+const exec = promisify(execFile);
+
+async function makeRepo(): Promise<string> {
+  const dir = await mkdtemp(path.join(os.tmpdir(), "hl-code-agent-"));
+  await exec("git", ["init", "-q"], { cwd: dir });
+  await writeFile(path.join(dir, "README.md"), "# sandbox\n", "utf8");
+  await exec("git", ["add", "-A"], { cwd: dir });
+  await exec("git", ["-c", "user.email=a@b", "-c", "user.name=t", "commit", "-qm", "init"], {
+    cwd: dir,
+  });
+  return dir;
+}
+
+function context(workspace: string): ToolContext {
+  return {
+    turnId: "turn-1",
+    runId: "run-1",
+    workspace,
+    signal: new AbortController().signal,
+    log: () => undefined,
+    budget: { maxSteps: 10, maxToolCalls: 20 },
+    callId: "call-1",
+  };
+}
+
+function toolNamed(tools: Tool[], name: string): Tool {
+  const found = tools.find((tool) => tool.name === name);
+  assert.ok(found, `missing tool ${name}`);
+  return found;
+}
+
+function stubClient(behaviour: (workspace: string) => Promise<string>): CodeAgentClientLike {
+  return {
+    session: { sessionId: "session-1" },
+    async prompt() {
+      const text = await behaviour("");
+      return { stopReason: "end_turn", text };
+    },
+    async cancel() {
+      return undefined;
+    },
+    close() {
+      return undefined;
+    },
+  };
+}
+
+test("code agents: 越界写入被 resolveWorkspacePath 拒绝", async () => {
+  const workspace = await makeRepo();
+  try {
+    const fs = createWorkspaceFs(workspace);
+    await assert.rejects(
+      () => fs.writeTextFile({ path: "../escape.txt", content: "x" }),
+      /escapes workspace|PATH_OUTSIDE_WORKSPACE/i,
+    );
+    await assert.rejects(() => fs.readTextFile({ path: "../../etc/passwd" }), /escapes workspace/i);
+
+    const written = await fs.writeTextFile({ path: "src/new.txt", content: "hello" });
+    assert.deepEqual(written, {});
+    assert.equal(await readFile(path.join(workspace, "src/new.txt"), "utf8"), "hello");
+  } finally {
+    await rm(workspace, { recursive: true, force: true });
+  }
+});
+
+test("code agents: diff 只统计任务开始后新增的改动", async () => {
+  const workspace = await makeRepo();
+  try {
+    // 任务开始前就存在的脏文件，不应算作本次产出
+    await writeFile(path.join(workspace, "dirty.txt"), "before\n", "utf8");
+    const before = await snapshotRepo(workspace);
+    assert.ok(before);
+    assert.equal(before.status.has("dirty.txt"), true);
+
+    await writeFile(path.join(workspace, "fresh.txt"), "after\n", "utf8");
+    const changes = await collectChanges(workspace, before);
+    assert.ok(changes);
+    assert.deepEqual(changes.files, ["fresh.txt"]);
+  } finally {
+    await rm(workspace, { recursive: true, force: true });
+  }
+});
+
+test("code agents: code_task 成功时返回摘要与改动文件", async () => {
+  const workspace = await makeRepo();
+  const dataRoot = await mkdtemp(path.join(os.tmpdir(), "hl-code-store-"));
+  resetCodeAgentLocks();
+  try {
+    const store = new CodeAgentSessionStore(dataRoot);
+    const tools = createCodeAgentTools({
+      botId: "dev",
+      workspace,
+      settings: { provider: "pi", permission: "workspace-write" },
+      store,
+      onCreateClient: async () =>
+        stubClient(async () => {
+          await writeFile(path.join(workspace, "answer.js"), "export const a = 1;\n", "utf8");
+          return "新增了 answer.js";
+        }),
+    });
+
+    const result = await toolNamed(tools, "code_task").run(
+      { goal: "加一个文件", acceptance: "answer.js 存在" },
+      context(workspace),
+    );
+
+    assert.equal(result.ok, true);
+    assert.match(result.content, /新增了 answer\.js/);
+    assert.deepEqual(result.meta?.filesChanged, ["answer.js"]);
+
+    const stored = await store.read("dev");
+    assert.ok(stored);
+    assert.equal(stored?.sessionId, "session-1");
+    assert.ok(existsSync(path.join(dataRoot, "dev", "runs", `${result.meta?.taskId}.log`)));
+  } finally {
+    resetCodeAgentLocks();
+    await rm(workspace, { recursive: true, force: true });
+    await rm(dataRoot, { recursive: true, force: true });
+  }
+});
+
+test("code agents: 同一 workspace 并发派活返回 BUSY", async () => {
+  const workspace = await makeRepo();
+  const dataRoot = await mkdtemp(path.join(os.tmpdir(), "hl-code-busy-"));
+  resetCodeAgentLocks();
+  try {
+    let releasePrompt: ((value: { stopReason: string; text: string }) => void) | undefined;
+    let signalStarted: (() => void) | undefined;
+    const started = new Promise<void>((resolve) => {
+      signalStarted = resolve;
+    });
+
+    const tools = createCodeAgentTools({
+      botId: "dev",
+      workspace,
+      settings: { provider: "pi", permission: "workspace-write" },
+      store: new CodeAgentSessionStore(dataRoot),
+      onCreateClient: async () => {
+        signalStarted?.();
+        return {
+          session: { sessionId: "session-1" },
+          prompt: () =>
+            new Promise<{ stopReason: string; text: string }>((resolve) => {
+              releasePrompt = resolve;
+            }),
+          async cancel() {
+            return undefined;
+          },
+          close() {
+            return undefined;
+          },
+        };
+      },
+    });
+
+    const codeTask = toolNamed(tools, "code_task");
+    const first = codeTask.run({ goal: "长任务", acceptance: "无" }, context(workspace));
+    // 等 client 真正创建，确保锁已持有，避免用 sleep 猜时序
+    await started;
+
+    const second = await codeTask.run({ goal: "再来一个", acceptance: "无" }, context(workspace));
+    assert.equal(second.ok, false);
+    assert.equal(second.error?.code, "BUSY");
+
+    releasePrompt?.({ stopReason: "end_turn", text: "done" });
+    const firstResult = await first;
+    assert.equal(firstResult.ok, true);
+  } finally {
+    resetCodeAgentLocks();
+    await rm(workspace, { recursive: true, force: true });
+    await rm(dataRoot, { recursive: true, force: true });
+  }
+});
+
+test("code agents: 未登录映射为 AUTH_REQUIRED", async () => {
+  const workspace = await makeRepo();
+  const dataRoot = await mkdtemp(path.join(os.tmpdir(), "hl-code-auth-"));
+  resetCodeAgentLocks();
+  try {
+    const tools = createCodeAgentTools({
+      botId: "dev",
+      workspace,
+      settings: { provider: "pi", permission: "workspace-write" },
+      store: new CodeAgentSessionStore(dataRoot),
+      onCreateClient: async () => {
+        throw new AuthRequiredError("Authentication required");
+      },
+    });
+
+    const result = await toolNamed(tools, "code_task").run(
+      { goal: "g", acceptance: "a" },
+      context(workspace),
+    );
+    assert.equal(result.ok, false);
+    assert.equal(result.error?.code, "AUTH_REQUIRED");
+    assert.equal(result.error?.retryable, false);
+  } finally {
+    resetCodeAgentLocks();
+    await rm(workspace, { recursive: true, force: true });
+    await rm(dataRoot, { recursive: true, force: true });
+  }
+});
+
+test("code agents: 非 git workspace 自动初始化后可用", async () => {
+  const plain = await mkdtemp(path.join(os.tmpdir(), "hl-code-plain-"));
+  const dataRoot = await mkdtemp(path.join(os.tmpdir(), "hl-code-plain-store-"));
+  resetCodeAgentLocks();
+  try {
+    const tools = createCodeAgentTools({
+      botId: "dev",
+      workspace: plain,
+      settings: { provider: "pi", permission: "workspace-write" },
+      store: new CodeAgentSessionStore(dataRoot),
+      onCreateClient: async () => stubClient(async () => "done"),
+    });
+    const result = await toolNamed(tools, "code_task").run(
+      { goal: "g", acceptance: "a" },
+      context(plain),
+    );
+    assert.equal(result.ok, true);
+    assert.ok(existsSync(path.join(plain, ".git")), "workspace 应被自动 git init");
+  } finally {
+    resetCodeAgentLocks();
+    await rm(plain, { recursive: true, force: true });
+    await rm(dataRoot, { recursive: true, force: true });
+  }
+});
+
+test("code agents: 只注册已实现的 provider", async () => {
+  const workspace = await makeRepo();
+  const dataRoot = await mkdtemp(path.join(os.tmpdir(), "hl-code-reg-"));
+  try {
+    assert.ok(adapterFor("pi"));
+    assert.ok(adapterFor("codebuddy"));
+    assert.equal(adapterFor("claude"), undefined);
+
+    const tools = createCodeAgentTools({
+      botId: "dev",
+      workspace,
+      settings: { provider: "claude", permission: "workspace-write" },
+      store: new CodeAgentSessionStore(dataRoot),
+    });
+    assert.deepEqual(tools, []);
+
+    const pi = adapterFor("pi");
+    assert.ok(pi);
+    assert.match(binaryPath(pi!), /code-agents[\\/]node_modules[\\/]\.bin[\\/]pi-acp/);
+  } finally {
+    await rm(workspace, { recursive: true, force: true });
+    await rm(dataRoot, { recursive: true, force: true });
+  }
+});
+
+test("code agents: 上下文超阈值后不再续聊，只把摘要带进新会话", async () => {
+  const workspace = await makeRepo();
+  const dataRoot = await mkdtemp(path.join(os.tmpdir(), "hl-code-compact-"));
+  resetCodeAgentLocks();
+  try {
+    const store = new CodeAgentSessionStore(dataRoot);
+    const seen: Array<{ resumeSessionId?: string; promptText: string }> = [];
+
+    const tools = createCodeAgentTools({
+      botId: "dev",
+      workspace,
+      settings: { provider: "pi", permission: "workspace-write" },
+      store,
+      onCreateClient: async (clientOptions) => ({
+        session: { sessionId: "session-1" },
+        async prompt(promptText: string) {
+          seen.push({ resumeSessionId: clientOptions.resumeSessionId, promptText });
+          // 模拟执行手报告上下文已用到 90%
+          clientOptions.onUpdate?.({ sessionUpdate: "usage_update", used: 90, size: 100 });
+          return { stopReason: "end_turn", text: "第一轮摘要" };
+        },
+        async cancel() {
+          return undefined;
+        },
+        close() {
+          return undefined;
+        },
+      }),
+    });
+
+    const codeTask = toolNamed(tools, "code_task");
+    await codeTask.run({ goal: "第一轮", acceptance: "无" }, context(workspace));
+
+    const stored = await store.read("dev");
+    assert.equal(stored?.resumeDisabled, true);
+    assert.equal(stored?.usage?.used, 90);
+
+    await codeTask.run({ goal: "第二轮", acceptance: "无" }, context(workspace));
+    const second = seen.at(-1);
+    assert.equal(second?.resumeSessionId, undefined);
+    assert.match(second?.promptText ?? "", /上一轮任务摘要/);
+  } finally {
+    resetCodeAgentLocks();
+    await rm(workspace, { recursive: true, force: true });
+    await rm(dataRoot, { recursive: true, force: true });
+  }
+});
+
+test("code agents: 只读挂载拒绝 ExitPlanMode，但放行普通只读工具", async () => {
+  const policy = readOnlyPolicy();
+  const allowOption = [{ optionId: "allow-1", kind: "allow_once" }];
+
+  const escalate = await policy.decide({
+    toolCall: { _meta: { "codebuddy.ai/toolName": "ExitPlanMode" } },
+    options: allowOption,
+  });
+  assert.equal(escalate.allow, false);
+  assert.match(escalate.reason, /只读挂载拒绝提升权限/);
+
+  const readOnlyTool = await policy.decide({
+    toolCall: { _meta: { "codebuddy.ai/toolName": "Glob" } },
+    options: allowOption,
+  });
+  assert.equal(readOnlyTool.allow, true);
+  assert.equal(readOnlyTool.optionId, "allow-1");
+});
+
+test("code agents: 只读挂载在 fs 层直接拒绝写入", async () => {
+  const workspace = await makeRepo();
+  try {
+    const fs = createWorkspaceFs(workspace, { readOnly: true });
+    await assert.rejects(
+      () => fs.writeTextFile({ path: "x.txt", content: "hi" }),
+      /read-only/,
+    );
+    // 读取不受影响
+    const read = await fs.readTextFile({ path: "README.md" });
+    assert.match(read.content, /sandbox/);
+  } finally {
+    await rm(workspace, { recursive: true, force: true });
+  }
+});
+
+test("code agents: 空目录不会被误建为仓库", async () => {
+  const dir = await mkdtemp(path.join(os.tmpdir(), "hl-code-nogit-"));
+  try {
+    assert.equal(await snapshotRepo(dir), null);
+    await mkdir(path.join(dir, "sub"), { recursive: true });
+    assert.equal(await snapshotRepo(path.join(dir, "sub")), null);
+  } finally {
+    await rm(dir, { recursive: true, force: true });
+  }
+});

@@ -1,0 +1,419 @@
+import { randomUUID } from "node:crypto";
+import type { Tool, ToolContext, ToolResult } from "@hl/agent-core";
+import type { CodeAgentSettings } from "@hl/protocol";
+import { adapterFor } from "./adapters.ts";
+import { AuthRequiredError, CodeAgentClient, type CodeAgentClientOptions } from "./acp/client.ts";
+import { allowAllPolicy, readOnlyPolicy, type ApprovalPolicy } from "./acp/permission.ts";
+import { collectChanges, ensureGitRepo, snapshotRepo } from "./git.ts";
+import { markAuthOk, markNeedsAuth } from "./install.ts";
+import { CodeAgentSessionStore } from "./session.ts";
+
+const DEFAULT_TASK_TIMEOUT_MS = 10 * 60_000;
+/** 上下文占用超过这个比例就放弃续聊，下一轮换新 session */
+const COMPACT_THRESHOLD = 0.7;
+
+export interface CodeAgentClientLike {
+  session: { sessionId: string };
+  prompt(text: string): Promise<{ stopReason: string; usage?: unknown; text: string }>;
+  cancel(): Promise<void>;
+  close(): void;
+}
+
+export interface CodeAgentToolsOptions {
+  botId: string;
+  workspace: string;
+  settings: CodeAgentSettings;
+  store: CodeAgentSessionStore;
+  policy?: ApprovalPolicy;
+  onEvent?: (event: Record<string, unknown>) => void;
+  onCreateClient?: (options: CodeAgentClientOptions) => Promise<CodeAgentClientLike>;
+  /** 宿主注入的凭据与配置目录，透传给执行手进程 */
+  extraEnv?: Record<string, string>;
+  taskTimeoutMs?: number;
+  now?: () => number;
+}
+
+interface ActiveTask {
+  taskId: string;
+  botId: string;
+  workspace: string;
+  goal: string;
+  startedAt: number;
+  status: "running" | "timedOut" | "done" | "failed";
+  client?: CodeAgentClientLike;
+  files?: string[];
+  stat?: string;
+}
+
+/**
+ * 互斥锁按 workspace 绝对路径，而不是 botId。
+ * 多个子 Bot 可能指向同一个 git 仓库，按 bot 加锁挡不住互相污染。
+ */
+const activeByWorkspace = new Map<string, ActiveTask>();
+
+export function activeTaskFor(workspace: string): ActiveTask | undefined {
+  return activeByWorkspace.get(workspace);
+}
+
+export function resetCodeAgentLocks(): void {
+  for (const [, task] of activeByWorkspace) task.client?.close();
+  activeByWorkspace.clear();
+}
+
+function text(value: unknown): string {
+  return typeof value === "string" ? value.trim() : "";
+}
+
+function buildBrief(input: Record<string, unknown>, priorSummary?: string): string {
+  const sections: string[] = [];
+  if (priorSummary) {
+    sections.push("## 上一轮任务摘要（会话已重建，仅供参考）\n" + priorSummary.slice(0, 1500));
+  }
+  sections.push("## 目标\n" + (text(input.goal) || "（未提供）"));
+  sections.push("## 验收标准\n" + (text(input.acceptance) || "（未提供）"));
+  const constraints = text(input.constraints);
+  if (constraints) sections.push("## 约束\n" + constraints);
+  const doNot = text(input.do_not);
+  if (doNot) sections.push("## 禁止事项\n" + doNot);
+  const materials = text(input.materials);
+  if (materials) sections.push("## 材料\n" + materials);
+  sections.push("## 要求\n只在该仓库内改动。完成后用简短说明总结改了什么，不要贴大段代码。");
+  return sections.join("\n\n");
+}
+
+function okResult(content: string, meta: Record<string, unknown> = {}): ToolResult {
+  return { ok: true, content, meta };
+}
+
+function failResult(
+  code: string,
+  message: string,
+  retryable = false,
+  meta: Record<string, unknown> = {},
+): ToolResult {
+  return { ok: false, content: message, error: { code, message, retryable }, meta };
+}
+
+export function createCodeAgentTools(options: CodeAgentToolsOptions): Tool[] {
+  const { botId, workspace, settings, store } = options;
+  const adapter = adapterFor(settings.provider);
+  if (!adapter) return [];
+  const timeoutMs = options.taskTimeoutMs ?? DEFAULT_TASK_TIMEOUT_MS;
+  const now = options.now ?? (() => Date.now());
+  const policy =
+    options.policy ??
+    (settings.permission === "read-only" ? readOnlyPolicy() : allowAllPolicy());
+
+  const createClient =
+    options.onCreateClient ??
+    (async (clientOptions: CodeAgentClientOptions) => await CodeAgentClient.start(clientOptions));
+
+  const auditPolicy: ApprovalPolicy = {
+    decide: async (request) => {
+      const started = now();
+      const decision = await policy.decide(request);
+      const taskId = activeByWorkspace.get(workspace)?.taskId;
+      if (taskId) {
+        await store
+          .appendApproval(botId, taskId, {
+            at: started,
+            tier: 0,
+            request: request.toolCall ? JSON.stringify(request.toolCall).slice(0, 300) : "unknown",
+            decision: decision.allow ? "allow" : "deny",
+            reason: decision.reason,
+            latencyMs: now() - started,
+          })
+          .catch(() => undefined);
+      }
+      return decision;
+    },
+  };
+
+  const codeTask: Tool = {
+    name: "code_task",
+    description:
+      "把一次完整的编码任务派给挂载的编码执行手（pi 或 CodeBuddy）。执行手会在当前 workspace 内读写文件并运行命令，" +
+      "完成后返回改动摘要。适合跨文件重构、实现整块功能、修跨文件 bug；改一两行请自己用 edit 工具。",
+    risk: "destructive",
+    idempotent: false,
+    inputSchema: {
+      type: "object",
+      properties: {
+        goal: { type: "string", description: "要达成的结果" },
+        acceptance: { type: "string", description: "怎样算完成，可验证" },
+        materials: { type: "string", description: "需要的背景、文件路径、已有结论" },
+        constraints: { type: "string", description: "技术或风格约束" },
+        do_not: { type: "string", description: "明确不许做的事" },
+      },
+      required: ["goal", "acceptance"],
+      additionalProperties: false,
+    },
+    run: async (input, ctx: ToolContext): Promise<ToolResult> => {
+      const record = (input ?? {}) as Record<string, unknown>;
+      const goal = text(record.goal);
+      const acceptance = text(record.acceptance);
+      if (!goal) return failResult("INVALID_INPUT", "goal 不能为空");
+      if (!acceptance) return failResult("INVALID_INPUT", "acceptance 不能为空");
+
+      const existing = activeByWorkspace.get(workspace);
+      if (existing && existing.status === "running") {
+        return failResult(
+          "BUSY",
+          `该 workspace 已有任务在跑（${existing.taskId}）。等它结束或先 code_cancel。`,
+          true,
+          { taskId: existing.taskId },
+        );
+      }
+      if (existing && existing.status === "timedOut" && existing.client) {
+        // 上一轮超时留下的后台任务还占着锁：先收掉，避免越积越多
+        existing.client.close();
+        activeByWorkspace.delete(workspace);
+      }
+
+      if (!(await ensureGitRepo(workspace))) {
+        return failResult("GIT_INIT_FAILED", `无法初始化 git 仓库：${workspace}`);
+      }
+
+      const taskId = `code-${randomUUID().slice(0, 8)}`;
+      const before = await snapshotRepo(workspace);
+      const task: ActiveTask = {
+        taskId,
+        botId,
+        workspace,
+        goal,
+        startedAt: now(),
+        status: "running",
+      };
+      activeByWorkspace.set(workspace, task);
+
+      const stored = await store.read(botId);
+      const sameSession =
+        stored && stored.provider === settings.provider && stored.workspace === workspace
+          ? stored
+          : undefined;
+      // 达到阈值后已标记 resumeDisabled：不再续聊，只把摘要带进新会话
+      const resumeSessionId = sameSession && !sameSession.resumeDisabled ? sameSession.sessionId : undefined;
+      const priorSummary = sameSession?.resumeDisabled ? sameSession.summary : undefined;
+
+      const logLines: string[] = [];
+      let usage: { used: number; size: number } | undefined;
+      let client: CodeAgentClientLike | undefined;
+      try {
+        client = await createClient({
+          adapter,
+          workspace,
+          permission: settings.permission,
+          model: settings.model,
+          policy: auditPolicy,
+          resumeSessionId,
+          extraEnv: options.extraEnv,
+          onUpdate: (update) => {
+            logLines.push(JSON.stringify(update));
+            if (update.sessionUpdate === "usage_update") {
+              const used = Number(update.used);
+              const size = Number(update.size);
+              if (Number.isFinite(used) && Number.isFinite(size) && size > 0) {
+                usage = { used, size };
+              }
+            }
+            options.onEvent?.({ type: "code_agent.update", taskId, update });
+          },
+          onStderr: (line) => logLines.push(line.trimEnd()),
+        });
+        task.client = client;
+
+        const started = now();
+        const result = await withTimeout(client.prompt(buildBrief(record, priorSummary)), timeoutMs);
+        const durationMs = now() - started;
+
+        if (result === TIMEOUT) {
+          task.status = "timedOut";
+          await store.appendRunLog(botId, taskId, `${logLines.join("\n")}\n[timeout] ${timeoutMs}ms\n`);
+          return okResult(
+            [
+              `任务 ${taskId} 超过 ${Math.round(timeoutMs / 60000)} 分钟仍未结束，已转入后台。`,
+              `可用 code_status 查看进度，或 code_cancel 收尾。`,
+            ].join("\n"),
+            { taskId, timedOut: true, durationMs },
+          );
+        }
+
+        const changes = await collectChanges(workspace, before);
+        task.files = changes?.files ?? [];
+        task.stat = changes?.stat ?? "";
+
+        const ratio = usage && usage.size > 0 ? usage.used / usage.size : 0;
+        await store.write(botId, {
+          provider: settings.provider,
+          sessionId: client.session.sessionId,
+          workspace,
+          updatedAt: now(),
+          summary: result.text.slice(0, 2_000),
+          ...(usage ? { usage } : {}),
+          ...(ratio > COMPACT_THRESHOLD ? { resumeDisabled: true } : {}),
+        });
+        await store.appendRunLog(botId, taskId, `${logLines.join("\n")}\n`);
+        markAuthOk(settings.provider);
+
+        task.status = "done";
+        activeByWorkspace.delete(workspace);
+        const sessionId = client.session.sessionId;
+        client.close();
+        client = undefined;
+
+        const summary = result.text || "（执行手没有返回文字总结）";
+        const fileList = task.files.length > 0 ? task.files.join("\n  ") : "无";
+        return okResult(
+          [
+            summary,
+            "",
+            `改动文件（${task.files.length}）：`,
+            task.files.length > 0 ? `  ${fileList}` : "  无",
+            task.stat ? `\n${task.stat}` : "",
+          ]
+            .filter((line) => line !== undefined)
+            .join("\n")
+            .trim(),
+          {
+            taskId,
+            provider: settings.provider,
+            sessionId,
+            filesChanged: task.files,
+            diffStat: task.stat,
+            durationMs,
+            timedOut: false,
+          },
+        );
+      } catch (error) {
+        task.status = "failed";
+        activeByWorkspace.delete(workspace);
+        client?.close();
+        await store
+          .appendRunLog(botId, taskId, `${logLines.join("\n")}\n[error] ${String(error)}\n`)
+          .catch(() => undefined);
+
+        if (error instanceof AuthRequiredError) {
+          markNeedsAuth(settings.provider, `需要在终端完成登录后才能使用 ${adapter.label}`);
+          return failResult(
+            "AUTH_REQUIRED",
+            `${adapter.label} 尚未登录：${error.message}。请在终端完成登录后重试。`,
+            false,
+            { taskId, provider: settings.provider },
+          );
+        }
+        return failResult(
+          "AGENT_FAILED",
+          `执行手执行失败：${error instanceof Error ? error.message : String(error)}`,
+          true,
+          { taskId },
+        );
+      } finally {
+        if (task.status !== "timedOut") client?.close();
+      }
+    },
+  };
+
+  const codeStatus: Tool = {
+    name: "code_status",
+    description: "查看当前 workspace 上编码执行手的任务状态。没有任务时返回 none。",
+    risk: "read",
+    idempotent: true,
+    inputSchema: { type: "object", properties: {}, additionalProperties: false },
+    run: async (): Promise<ToolResult> => {
+      const task = activeByWorkspace.get(workspace);
+      if (!task) return okResult("none", { status: "none" });
+      const elapsed = now() - task.startedAt;
+      return okResult(
+        JSON.stringify(
+          {
+            taskId: task.taskId,
+            status: task.status,
+            provider: settings.provider,
+            elapsedMs: elapsed,
+            goal: task.goal,
+          },
+          null,
+          2,
+        ),
+        { taskId: task.taskId, status: task.status, elapsedMs: elapsed },
+      );
+    },
+  };
+
+  const codeCancel: Tool = {
+    name: "code_cancel",
+    description: "终止当前 workspace 上正在运行的编码任务。",
+    risk: "write",
+    idempotent: false,
+    inputSchema: {
+      type: "object",
+      properties: { reason: { type: "string" } },
+      additionalProperties: false,
+    },
+    run: async (input): Promise<ToolResult> => {
+      const task = activeByWorkspace.get(workspace);
+      if (!task) return failResult("NO_ACTIVE_TASK", "当前没有正在运行的编码任务");
+      const reason = text((input as Record<string, unknown>)?.reason);
+      try {
+        await task.client?.cancel();
+      } catch {
+        // 取消失败也继续清理
+      }
+      task.client?.close();
+      task.status = "failed";
+      activeByWorkspace.delete(workspace);
+      return okResult(`已终止任务 ${task.taskId}${reason ? `：${reason}` : ""}`, {
+        taskId: task.taskId,
+      });
+    },
+  };
+
+  const codeRedirect: Tool = {
+    name: "code_redirect",
+    description:
+      "给正在后台运行的编码任务追加一条新指令（best-effort：ACP 没有原生 steer，实际是先取消再重新下发）。",
+    risk: "write",
+    idempotent: false,
+    inputSchema: {
+      type: "object",
+      properties: { message: { type: "string" } },
+      required: ["message"],
+      additionalProperties: false,
+    },
+    run: async (input): Promise<ToolResult> => {
+      const task = activeByWorkspace.get(workspace);
+      if (!task?.client) return failResult("NO_ACTIVE_TASK", "当前没有可追加指令的后台任务");
+      const message = text((input as Record<string, unknown>)?.message);
+      if (!message) return failResult("INVALID_INPUT", "message 不能为空");
+      return failResult(
+        "NOT_SUPPORTED_YET",
+        `ACP 没有原生 steer，无法在运行中追加指令。请 code_cancel 后重新 code_task。`,
+        false,
+        { taskId: task.taskId },
+      );
+    },
+  };
+
+  return [codeTask, codeStatus, codeRedirect, codeCancel];
+}
+
+const TIMEOUT = Symbol("timeout");
+
+function withTimeout<T>(promise: Promise<T>, ms: number): Promise<T | typeof TIMEOUT> {
+  return new Promise((resolve, reject) => {
+    const timer = setTimeout(() => resolve(TIMEOUT), ms);
+    timer.unref?.();
+    promise.then(
+      (value) => {
+        clearTimeout(timer);
+        resolve(value);
+      },
+      (error) => {
+        clearTimeout(timer);
+        reject(error);
+      },
+    );
+  });
+}
+
+export { CodeAgentSessionStore };

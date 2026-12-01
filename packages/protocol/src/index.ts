@@ -334,6 +334,39 @@ export interface BotSettingsView {
   availableConnectors: ConnectorView[];
   /** 该 Bot 启用的连接器 id；空数组表示全部关闭 */
   enabledConnectors: string[];
+  /** 可用的编码执行手（只有已实现的 provider） */
+  availableCodeAgents: CodeAgentProviderView[];
+  /** 该 Bot 挂载的编码执行手；缺省表示自己干 */
+  codeAgent: CodeAgentSettings | null;
+  /** workspace 是否已由 git 管理（挂载时会自动 init，仅用于展示） */
+  codeAgentWorkspaceReady: boolean;
+  /** kind=main 含唯一主 Bot 与可直接对话的工作 Bot；sub 为专助手 */
+  kind: "main" | "sub";
+}
+
+export type CodeAgentProvider = "pi" | "codebuddy" | "claude" | "codex";
+
+export type CodeAgentPermission = "read-only" | "workspace-write";
+
+export type CodeAgentStatus = "not-installed" | "needs-auth" | "ready" | "error";
+
+export interface CodeAgentSettings {
+  provider: CodeAgentProvider;
+  /** 自由文本；写入时通过 session/set_config_option 应用 */
+  model?: string;
+  permission: CodeAgentPermission;
+}
+
+export interface CodeAgentProviderView {
+  provider: CodeAgentProvider;
+  label: string;
+  status: CodeAgentStatus;
+  version?: string;
+  binaryPath?: string;
+  supportsReadOnly: boolean;
+  /** 是否把 fs/terminal 操作代理给客户端；决定路径守卫是否真正生效 */
+  routesFs: boolean;
+  hint?: string;
 }
 
 export type ConnectorKind = "windows-notify" | "stdio";
@@ -483,6 +516,19 @@ export type HostEvent =
   | { type: "inbox.changed"; id: string; action: "appended" | "read" }
   | { type: "work.changed"; id: string; action: string }
   | { type: "task.changed"; id: string; action: "created" | "status" | "result" }
+  | {
+      type: "code_agent.update";
+      botId: string;
+      taskId: string;
+      update: Record<string, unknown>;
+    }
+  | {
+      type: "code_agent.install";
+      provider: string;
+      phase: string;
+      message?: string;
+      version?: string;
+    }
   | {
       type: "proposal.changed";
       id: string;

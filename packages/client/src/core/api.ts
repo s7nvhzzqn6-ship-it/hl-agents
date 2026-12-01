@@ -5,6 +5,8 @@ import type {
   BotOptionView,
   BotSettingsView,
   BotSummary,
+  CodeAgentProviderView,
+  CodeAgentSettings,
   ConversationSnapshot,
   InboxView,
   KnowledgeCommitView,
@@ -125,6 +127,7 @@ export const api = {
   bots: (): Promise<BotSummary[]> => request<BotSummary[]>("/api/bots"),
   createBot: (input: {
     name: string;
+    id?: string;
     purpose?: string;
     avatar?: BotAvatarStyle;
   }): Promise<BotSummary> =>
@@ -250,12 +253,26 @@ export const api = {
       enabledMcpTools?: string[];
       contextChars?: number;
       reasoningEffort?: ReasoningEffortSetting;
+      codeAgent?: CodeAgentSettings | null;
     },
   ): Promise<BotSettingsView> =>
     request<BotSettingsView>(botPath(botId) + "/settings", {
       method: "PATCH",
       body: JSON.stringify(input),
     }),
+  codeAgents: (): Promise<CodeAgentProviderView[]> =>
+    request<CodeAgentProviderView[]>("/api/code-agents"),
+  refreshCodeAgent: (provider: string): Promise<CodeAgentProviderView> =>
+    request<CodeAgentProviderView>(`/api/code-agents/${encodeURIComponent(provider)}/refresh`, {
+      method: "POST",
+    }),
+  installCodeAgent: (
+    provider: string,
+  ): Promise<{ ok: boolean; version?: string; message?: string }> =>
+    request<{ ok: boolean; version?: string; message?: string }>(
+      `/api/code-agents/${encodeURIComponent(provider)}/install`,
+      { method: "POST" },
+    ),
   botMemoryContent: (botId: string): Promise<{ content: string }> =>
     request<{ content: string }>(botPath(botId) + "/memory/content"),
   saveBotMemoryContent: (botId: string, content: string): Promise<{ content: string }> =>

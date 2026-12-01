@@ -28,6 +28,7 @@ export {
   extractReadableText,
 } from "./tools/index.ts";
 export { fail, InputError, PathFailure, assertAllowedUrl } from "./tools/index.ts";
+export { atomicWrite, resolveWorkspacePath } from "./tools/index.ts";
 export {
   createSkillTools,
   parseSkillMarkdown,

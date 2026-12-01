@@ -7,6 +7,9 @@ import type {
   AttachmentView,
   BotSettingsView,
   BotSummary,
+  CodeAgentProviderView,
+  CodeAgentSettings,
+  CodeAgentProvider,
   ConversationSnapshot,
   HomeInfo,
   LanInfo,
@@ -63,7 +66,14 @@ import {
 } from "./icons.tsx";
 
 type Connection = "connecting" | "open" | "reconnecting";
-type BotSettingsTab = "general" | "tools" | "skills" | "connectors" | "mcp" | "soul";
+type BotSettingsTab =
+  | "general"
+  | "tools"
+  | "skills"
+  | "connectors"
+  | "mcp"
+  | "codeAgent"
+  | "soul";
 
 type RunPayload = Extract<ServerEvent, { type: "run" }>["event"];
 type PendingSend = { clientTurnId: string; input: string; attachments: AttachmentView[] };
@@ -235,7 +245,6 @@ export function App() {
   const [effortSaving, setEffortSaving] = useState(false);
   const [sending, setSending] = useState(false);
   const [stopping, setStopping] = useState(false);
-  const [resetting, setResetting] = useState(false);
   const [approval, setApproval] = useState<{
     id: string;
     botId: string;
@@ -1338,29 +1347,34 @@ export function App() {
     }
   }
 
-  async function startNewConversation(): Promise<void> {
-    if (!botId || resetting || active) return;
-    if (
-      !window.confirm(
-        "新建对话会清空当前上下文，并把旧对话归档到该 Bot 的数据目录。继续吗？",
-      )
-    ) {
-      return;
-    }
-    setResetting(true);
-    setError(null);
-    try {
-      const snap = await api.resetConversation(botId, true);
-      applySnapshot(snap);
-      setActive(null);
-    } catch (caught) {
-      setError(caught instanceof Error ? caught.message : String(caught));
-    } finally {
-      setResetting(false);
-    }
+  // 这些页面都是整屏覆盖层，互斥：打开一个必须先关掉其余的，否则会堆叠。
+  function closePages(): void {
+    setKnowledgeOpen(false);
+    setMemoryOpen(false);
+    setVaultOpen(false);
+    setSkillsOpen(false);
+    setMcpOpen(false);
+    setConnectorsOpen(false);
+    setScheduledOpen(false);
+  }
+
+  function openPage(
+    page: "knowledge" | "memory" | "vault" | "skills" | "mcp" | "connectors" | "scheduled",
+  ): void {
+    closePages();
+    setSettingsOpen(false);
+    setBotSettingsId(null);
+    if (page === "knowledge") setKnowledgeOpen(true);
+    if (page === "memory") setMemoryOpen(true);
+    if (page === "vault") setVaultOpen(true);
+    if (page === "skills") setSkillsOpen(true);
+    if (page === "mcp") setMcpOpen(true);
+    if (page === "connectors") setConnectorsOpen(true);
+    if (page === "scheduled") setScheduledOpen(true);
   }
 
   function openSettings(): void {
+    closePages();
     setDrawerOpen(false);
     setSettingsOpen(true);
   }
@@ -1369,18 +1383,15 @@ export function App() {
     botSettingsBotId: string,
     tab: BotSettingsTab = "general",
   ): void {
+    closePages();
+    setSettingsOpen(false);
     setDrawerOpen(false);
     setBotSettingsTab(tab);
     setBotSettingsId(botSettingsBotId);
   }
 
   function switchBot(nextBotId: string): void {
-    setKnowledgeOpen(false);
-    setMemoryOpen(false);
-    setVaultOpen(false);
-    setSkillsOpen(false);
-    setMcpOpen(false);
-    setConnectorsOpen(false);
+    closePages();
     if (nextBotId === botId) {
       setDrawerOpen(false);
       return;
@@ -2524,7 +2535,7 @@ export function App() {
             type="button"
             data-testid="open-scheduled-tasks"
             onClick={() => {
-              setScheduledOpen(true);
+              openPage("scheduled");
               setDrawerOpen(false);
             }}
             aria-label="定时任务"
@@ -2655,18 +2666,7 @@ export function App() {
             </span>
             <button
               type="button"
-              onClick={() => void startNewConversation()}
-              disabled={!!active || resetting}
-              aria-label="新对话"
-              title="新对话"
-              className="flex h-8 items-center gap-1.5 rounded-lg px-2 text-zinc-500 transition hover:bg-black/[0.05] hover:text-zinc-800 disabled:cursor-not-allowed disabled:opacity-40"
-            >
-              <PlusIcon size={15} />
-              <span className="hidden text-[11px] sm:inline">新对话</span>
-            </button>
-            <button
-              type="button"
-              onClick={() => setMemoryOpen(true)}
+              onClick={() => openPage("memory")}
               aria-label="长期记忆"
               title="长期记忆"
               className="flex h-8 items-center gap-1.5 rounded-lg px-2 text-zinc-500 transition hover:bg-black/[0.05] hover:text-zinc-800"
@@ -2676,7 +2676,7 @@ export function App() {
             </button>
             <button
               type="button"
-              onClick={() => setKnowledgeOpen(true)}
+              onClick={() => openPage("knowledge")}
               aria-label="知识库"
               title="知识库"
               className="flex h-8 items-center gap-1.5 rounded-lg px-2 text-zinc-500 transition hover:bg-black/[0.05] hover:text-zinc-800"
@@ -2899,20 +2899,16 @@ export function App() {
           onLogout={() => void logout()}
           onChanged={() => void refreshAfterSettings()}
           onOpenVault={() => {
-            setSettingsOpen(false);
-            setVaultOpen(true);
+            openPage("vault");
           }}
           onOpenSkills={() => {
-            setSettingsOpen(false);
-            setSkillsOpen(true);
+            openPage("skills");
           }}
           onOpenMcp={() => {
-            setSettingsOpen(false);
-            setMcpOpen(true);
+            openPage("mcp");
           }}
           onOpenConnectors={() => {
-            setSettingsOpen(false);
-            setConnectorsOpen(true);
+            openPage("connectors");
           }}
         />
       ) : null}
@@ -2923,12 +2919,10 @@ export function App() {
           onClose={() => setBotSettingsId(null)}
           onSaved={() => void refreshAfterSettings()}
           onOpenMcp={() => {
-            setBotSettingsId(null);
-            setMcpOpen(true);
+            openPage("mcp");
           }}
           onOpenConnectors={() => {
-            setBotSettingsId(null);
-            setConnectorsOpen(true);
+            openPage("connectors");
           }}
         />
       ) : null}
@@ -3025,6 +3019,7 @@ function CreateBotDialog({
   onCreated: (bot: BotSummary) => void;
 }) {
   const [name, setName] = useState("");
+  const [botId, setBotId] = useState("");
   const [shape, setShape] = useState<BotAvatarShape>("blob");
   const [color, setColor] = useState<BotAvatarColor>("#00BCA6");
   const [saving, setSaving] = useState(false);
@@ -3044,7 +3039,12 @@ function CreateBotDialog({
     setSaving(true);
     setError(null);
     try {
-      const created = await api.createBot({ name: trimmed, avatar: { shape, color } });
+      const trimmedId = botId.trim().toLowerCase();
+      const created = await api.createBot({
+        name: trimmed,
+        ...(trimmedId ? { id: trimmedId } : {}),
+        avatar: { shape, color },
+      });
       onCreated(created);
     } catch (caught) {
       setError(caught instanceof Error ? caught.message : String(caught));
@@ -3104,6 +3104,21 @@ function CreateBotDialog({
             spellCheck={false}
             className="mt-5 h-12 w-full rounded-2xl border border-black/[0.06] bg-white px-4 text-center text-[15px] text-zinc-900 shadow-sm placeholder:text-zinc-400 focus:border-black/[0.16] focus:outline-none"
           />
+
+          <div className="mt-3 w-full">
+            <input
+              value={botId}
+              onChange={(event) => setBotId(event.target.value)}
+              maxLength={64}
+              placeholder="内部 ID（可选，如 kaifa）"
+              aria-label="内部 ID"
+              spellCheck={false}
+              className="h-10 w-full rounded-xl border border-black/[0.06] bg-white px-4 text-center text-[13px] text-zinc-800 shadow-sm placeholder:text-zinc-400 focus:border-black/[0.16] focus:outline-none"
+            />
+            <p className="mt-1.5 text-center text-[11px] leading-4 text-zinc-500">
+              小写字母、数字、点、下划线和连字符。留空时按名字生成；中文名会得到 bot-xxxx，建议自己填一个好记的。
+            </p>
+          </div>
 
           <div className="mt-5 w-full">
             <AvatarPicker
@@ -4459,6 +4474,9 @@ function BotSettingsDialog({
   const [toolQuery, setToolQuery] = useState("");
   const [stepsDraft, setStepsDraft] = useState("16");
   const [toolsDraft, setToolsDraft] = useState("32");
+  const [providers, setProviders] = useState<CodeAgentProviderView[]>([]);
+  const [installing, setInstalling] = useState<string | null>(null);
+  const [providerBusy, setProviderBusy] = useState(false);
 
   const loadSettings = useCallback(() => {
     setLoadError(null);
@@ -4578,6 +4596,7 @@ function BotSettingsDialog({
     enabledMcpServers?: string[];
     enabledMcpTools?: string[];
     reasoningEffort?: BotSettingsView["reasoningEffort"];
+    codeAgent?: CodeAgentSettings | null;
   }): Promise<void> {
     if (saving) return;
     setSaving(true);
@@ -4608,6 +4627,74 @@ function BotSettingsDialog({
     return !query || option.toLowerCase().includes(query);
   });
 
+  useEffect(() => {
+    if (tab !== "codeAgent") return;
+    let cancelled = false;
+    api
+      .codeAgents()
+      .then((list) => {
+        if (!cancelled) setProviders(list);
+      })
+      .catch(() => undefined);
+    return () => {
+      cancelled = true;
+    };
+  }, [tab]);
+
+  async function installProvider(provider: string): Promise<void> {
+    setInstalling(provider);
+    setError(null);
+    try {
+      const result = await api.installCodeAgent(provider);
+      if (!result.ok) setError(result.message ?? "安装失败");
+      setProviders(await api.codeAgents());
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "安装失败");
+    } finally {
+      setInstalling(null);
+    }
+  }
+
+  async function refreshProvider(provider: string): Promise<void> {
+    setProviderBusy(true);
+    try {
+      const updated = await api.refreshCodeAgent(provider);
+      setProviders((list) =>
+        list.map((item) => (item.provider === updated.provider ? updated : item)),
+      );
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "检测失败");
+    } finally {
+      setProviderBusy(false);
+    }
+  }
+
+  function selectProvider(provider: CodeAgentProvider | null): void {
+    if (!view) return;
+    if (provider === null) {
+      void patch({ codeAgent: null });
+      return;
+    }
+    const current = view.codeAgent;
+    const providerView = providers.find((item) => item.provider === provider);
+    void patch({
+      codeAgent: {
+        provider,
+        permission:
+          current?.permission === "read-only" && providerView?.supportsReadOnly
+            ? "read-only"
+            : "workspace-write",
+        ...(current?.model ? { model: current.model } : {}),
+      },
+    });
+  }
+
+  function changePermission(permission: "read-only" | "workspace-write"): void {
+    const current = view?.codeAgent;
+    if (!current) return;
+    void patch({ codeAgent: { ...current, permission } });
+  }
+
   return (
     <DialogShell
       title="Bot 配置"
@@ -4619,6 +4706,7 @@ function BotSettingsDialog({
         { key: "skills", label: "Skills" },
         { key: "mcp", label: "MCP" },
         { key: "connectors", label: "连接器" },
+        { key: "codeAgent", label: "编码助手" },
         { key: "soul", label: "人格" },
       ]}
       activeTab={tab}
@@ -5304,6 +5392,138 @@ function BotSettingsDialog({
               })}
             </div>
           )}
+        </div>
+      ) : null}
+
+      {tab === "codeAgent" ? (
+        <div className="space-y-3">
+          <div className="rounded-xl bg-black/[0.03] p-3">
+            <div className="text-[13px] font-medium text-zinc-900">可用的编码执行手</div>
+            <div className="mt-0.5 text-[11px] text-zinc-500">
+              执行手在子 Bot 的 workspace 里干活。没装好可以直接在这里安装。
+            </div>
+          </div>
+
+          {providers.length === 0 ? (
+            <p className="rounded-xl bg-black/[0.03] px-3 py-6 text-center text-[12px] text-zinc-500">
+              正在检测…
+            </p>
+          ) : (
+            <section className="overflow-hidden rounded-xl bg-black/[0.03]">
+              <div className="p-1.5">
+                {providers.map((provider) => (
+                  <div
+                    key={provider.provider}
+                    className="flex h-12 items-center gap-3 rounded-lg px-2"
+                  >
+                    <span className="w-[110px] shrink-0 truncate text-[13px] text-zinc-900">
+                      {provider.label}
+                    </span>
+                    <span className="shrink-0 rounded-full bg-black/[0.05] px-1.5 py-0.5 text-[10px] text-zinc-500">
+                      {provider.status === "ready"
+                        ? "就绪"
+                        : provider.status === "needs-auth"
+                          ? "需登录"
+                          : provider.status === "not-installed"
+                            ? "未安装"
+                            : "异常"}
+                    </span>
+                    <span className="min-w-0 flex-1 truncate text-[11px] text-zinc-500">
+                      {provider.version ? `v${provider.version}` : (provider.hint ?? "")}
+                    </span>
+                    {provider.status === "not-installed" ? (
+                      <button
+                        type="button"
+                        disabled={installing !== null}
+                        onClick={() => void installProvider(provider.provider)}
+                        className="shrink-0 rounded-lg bg-black/[0.06] px-2.5 py-1 text-[12px] text-zinc-700 hover:bg-black/[0.1] disabled:opacity-50"
+                      >
+                        {installing === provider.provider ? "安装中…" : "安装"}
+                      </button>
+                    ) : (
+                      <button
+                        type="button"
+                        disabled={providerBusy}
+                        onClick={() => void refreshProvider(provider.provider)}
+                        className="shrink-0 rounded-lg bg-black/[0.06] px-2.5 py-1 text-[12px] text-zinc-700 hover:bg-black/[0.1] disabled:opacity-50"
+                      >
+                        重新检测
+                      </button>
+                    )}
+                  </div>
+                ))}
+              </div>
+            </section>
+          )}
+
+          <div className="space-y-2">
+              <div className="rounded-xl bg-black/[0.03] p-1.5">
+                <button
+                  type="button"
+                  disabled={saving || !view}
+                  onClick={() => selectProvider(null)}
+                  className="flex h-10 w-full items-center gap-2 rounded-lg px-2 text-left hover:bg-black/[0.04]"
+                >
+                  <span className="text-[13px] text-zinc-900">不使用（自己干）</span>
+                  {!view?.codeAgent ? (
+                    <span className="ml-auto text-[11px] text-emerald-600">当前</span>
+                  ) : null}
+                </button>
+                {providers
+                  .filter((provider) => provider.status === "ready")
+                  .map((provider) => (
+                    <button
+                      key={provider.provider}
+                      type="button"
+                      disabled={saving || !view}
+                      onClick={() => selectProvider(provider.provider)}
+                      className="flex h-10 w-full items-center gap-2 rounded-lg px-2 text-left hover:bg-black/[0.04]"
+                    >
+                      <span className="text-[13px] text-zinc-900">{provider.label}</span>
+                      <span className="text-[11px] text-zinc-500">
+                        {provider.version ? `v${provider.version}` : ""}
+                      </span>
+                      {view?.codeAgent?.provider === provider.provider ? (
+                        <span className="ml-auto text-[11px] text-emerald-600">当前</span>
+                      ) : null}
+                    </button>
+                  ))}
+              </div>
+
+              {view?.codeAgent ? (
+                <div className="rounded-xl bg-black/[0.03] p-3">
+                  <div className="text-[13px] font-medium text-zinc-900">权限</div>
+                  <div className="mt-0.5 text-[11px] text-zinc-500">
+                    只读档只有在执行手自身支持时才可选，不做假约束。
+                  </div>
+                  <div className="mt-2 flex gap-2">
+                    {(["workspace-write", "read-only"] as const).map((mode) => {
+                      const supported =
+                        mode === "workspace-write" ||
+                        (providers.find((item) => item.provider === view.codeAgent?.provider)
+                          ?.supportsReadOnly ??
+                          false);
+                      const active = (view.codeAgent?.permission ?? "workspace-write") === mode;
+                      return (
+                        <button
+                          key={mode}
+                          type="button"
+                          disabled={!supported || saving}
+                          onClick={() => changePermission(mode)}
+                          className={`rounded-lg px-2.5 py-1 text-[12px] ${
+                            active
+                              ? "bg-zinc-900 text-white"
+                              : "bg-black/[0.06] text-zinc-700 hover:bg-black/[0.1]"
+                          } disabled:opacity-40`}
+                        >
+                          {mode === "read-only" ? "只读" : "可写"}
+                        </button>
+                      );
+                    })}
+                  </div>
+                </div>
+              ) : null}
+          </div>
         </div>
       ) : null}
 

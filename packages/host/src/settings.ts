@@ -6,6 +6,7 @@ import {
   BOT_AVATAR_COLORS,
   BOT_AVATAR_SHAPES,
   type BotAvatarStyle,
+  type CodeAgentSettings,
   type ModelProvider,
   type ReasoningEffortSetting,
   type UiFontSize,
@@ -63,10 +64,31 @@ export interface BotSettings {
   enabledMcpTools?: string[];
   /** auto 使用模型默认；off/low/medium/high 控制思考强度 */
   reasoningEffort: ReasoningEffortSetting;
+  /** 挂载的编码执行手；缺省表示不挂、自己干 */
+  codeAgent?: CodeAgentSettings;
 }
 
 export const MAX_STEPS_LIMIT = 50;
 export const MAX_TOOL_CALLS_LIMIT = 200;
+
+/** 编码执行手：provider 必须已知，permission 只允许两档 */
+export function normalizeCodeAgent(value: unknown): CodeAgentSettings | undefined {
+  if (!value || typeof value !== "object") return undefined;
+  const raw = value as Record<string, unknown>;
+  const provider = typeof raw.provider === "string" ? raw.provider.trim() : "";
+  if (!provider) return undefined;
+  const permission =
+    raw.permission === "read-only" || raw.permission === "workspace-write"
+      ? raw.permission
+      : "workspace-write";
+  const model =
+    typeof raw.model === "string" && raw.model.trim() ? raw.model.trim().slice(0, 120) : undefined;
+  return {
+    provider: provider as CodeAgentSettings["provider"],
+    permission,
+    ...(model ? { model } : {}),
+  };
+}
 
 export function normalizeToolList(value: unknown): string[] | undefined {
   if (!Array.isArray(value)) return undefined;
@@ -348,6 +370,7 @@ export class BotSettingsStore {
           parsed.reasoningEffort,
           fallback.reasoningEffort,
         ),
+        codeAgent: normalizeCodeAgent(parsed.codeAgent) ?? fallback.codeAgent,
       };
     } catch {
       return { ...fallback, schemaVersion: 1 };

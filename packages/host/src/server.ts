@@ -1024,6 +1024,26 @@ async function routeApi(
     throw new HttpError(405, "METHOD_NOT_ALLOWED", "method not allowed");
   }
 
+  if (segments[1] === "code-agents") {
+    if (method === "GET" && segments.length === 2) {
+      const cached = ctx.manager.codeAgentProviderViews();
+      sendJson(res, 200, cached.length > 0 ? cached : await ctx.manager.refreshCodeAgentViews());
+      return;
+    }
+    if (method === "POST" && segments[2] && segments[3] === "refresh" && segments.length === 4) {
+      const provider = decodeURIComponent(segments[2]);
+      sendJson(res, 200, await ctx.manager.refreshCodeAgentProvider(provider));
+      return;
+    }
+    if (method === "POST" && segments[2] && segments[3] === "install" && segments.length === 4) {
+      const provider = decodeURIComponent(segments[2]);
+      const result = await ctx.manager.installCodeAgent(provider);
+      sendJson(res, result.ok ? 200 : 500, result);
+      return;
+    }
+    throw new HttpError(404, "NOT_FOUND", "code agents route not found");
+  }
+
   if (segments[1] === "bots" && segments[2]) {
     const botId = resolveBotId(decodeURIComponent(segments[2]));
     if (method === "GET" && segments.length === 3) {
@@ -1057,6 +1077,7 @@ async function routeApi(
             enabledMcpTools: body.enabledMcpTools,
             contextChars: body.contextChars,
             reasoningEffort: body.reasoningEffort,
+            codeAgent: body.codeAgent,
           }),
         );
         return;

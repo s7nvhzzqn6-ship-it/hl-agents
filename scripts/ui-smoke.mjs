@@ -342,7 +342,14 @@ try {
     empty: await page.getByText("没有匹配的技能").isVisible(),
   };
   await page.screenshot({ path: "/tmp/hl-web-skills.png" });
-  await page.locator('button[aria-label="关闭 Skills"]').click();
+
+  // 回归：从 Skills 直接切到连接器，整屏页面必须互斥，不能两层堆叠
+  await page.getByText("全局设置", { exact: true }).click();
+  await page.getByRole("button", { name: "连接器", exact: true }).click();
+  await page.locator('[data-testid="connectors-page"]').waitFor({ timeout: 10_000 });
+  const stackedSkills = await page.locator('[data-testid="skills-page"]').count();
+  if (stackedSkills !== 0) throw new Error("页面堆叠：切换到连接器后 Skills 仍然存在");
+  await page.locator('button[aria-label="关闭 连接器"]').click();
   const skillsBack = await page.locator("textarea").isVisible();
 
   // —— 全局设置 → MCP：管理页（添加卡、配置来源、server 卡片） ——
