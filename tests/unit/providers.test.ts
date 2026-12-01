@@ -5,7 +5,16 @@ import { createServer } from "node:http";
 import type { AddressInfo } from "node:net";
 import os from "node:os";
 import path from "node:path";
-import { DeepSeekProvider, OpenAICompatibleProvider } from "@hl/ai";
+import {
+  ClaudeProvider,
+  createProvider,
+  DeepSeekProvider,
+  GoogleProvider,
+  KimiProvider,
+  MiMoProvider,
+  OpenAIProvider,
+  QwenProvider,
+} from "@hl/ai";
 import type { ProviderEvent } from "@hl/ai";
 import { loadConfig } from "@hl/harness";
 import { normalizeModelEntries } from "@hl/host";
@@ -35,7 +44,7 @@ async function captureBody(
   await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
   const port = (server.address() as AddressInfo).port;
   try {
-    const client = new DeepSeekProvider({
+    const client = createProvider({
       apiKey: "test-key",
       baseUrl: "http://127.0.0.1:" + port,
       model: "test-model",
@@ -112,16 +121,22 @@ test("providers: claude omits stream_options and defaults max_tokens", async () 
   assert.equal(explicit.max_tokens, 2048);
 });
 
-test("providers: 通用实现保留旧别名并跟随供应商 id", () => {
-  const legacy = new DeepSeekProvider({ apiKey: "k", baseUrl: "http://localhost", model: "m" });
-  const generic = new OpenAICompatibleProvider({
-    apiKey: "k",
-    baseUrl: "http://localhost",
-    model: "m",
-    provider: "google",
-  });
-  assert.equal(legacy.id, "deepseek");
-  assert.equal(generic.id, "google");
+test("providers: 工厂为每种供应商返回独立适配器", () => {
+  const config = { apiKey: "k", baseUrl: "http://localhost", model: "m" };
+  const cases = [
+    ["deepseek", DeepSeekProvider],
+    ["openai", OpenAIProvider],
+    ["qwen", QwenProvider],
+    ["kimi", KimiProvider],
+    ["mimo", MiMoProvider],
+    ["claude", ClaudeProvider],
+    ["google", GoogleProvider],
+  ] as const;
+  for (const [kind, Adapter] of cases) {
+    const provider = createProvider({ ...config, provider: kind });
+    assert.ok(provider instanceof Adapter, kind);
+    assert.equal(provider.id, kind);
+  }
 });
 
 test("providers: CLI 配置接受所有供应商并应用默认端点", async () => {
