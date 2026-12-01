@@ -1,5 +1,6 @@
 {
   "name": "hl-agents",
+  "version": "0.0.1",
   "private": true,
   "type": "module",
   "packageManager": "pnpm@10.33.0",
@@ -20,7 +21,9 @@
     "desktop": "pnpm --dir apps/desktop dev",
     "desktop:build": "pnpm --dir apps/desktop build",
     "desktop:start": "pnpm --dir apps/desktop start",
-    "desktop:smoke": "node scripts/desktop-smoke.mjs"
+    "desktop:smoke": "node scripts/desktop-smoke.mjs",
+    "desktop:dist": "pnpm web:build && pnpm --dir apps/desktop dist",
+    "version:set": "node scripts/set-version.mjs"
   },
   "devDependencies": {
     "@hl/agent-core": "workspace:*",

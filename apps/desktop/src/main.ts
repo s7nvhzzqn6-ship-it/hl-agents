@@ -121,7 +121,7 @@ function createTray(): void {
   if (tray) return;
   try {
     tray = new Tray(nativeImage.createFromDataURL(TRAY_ICON));
-    tray.setToolTip(WINDOW_TITLE);
+    tray.setToolTip(WINDOW_TITLE + " " + app.getVersion());
     tray.on("double-click", showMainWindow);
     refreshTrayMenu();
   } catch {
@@ -155,6 +155,7 @@ function refreshTrayMenu(): void {
         },
       },
       { type: "separator" },
+      { label: "版本 " + app.getVersion(), enabled: false },
       {
         label: "退出",
         click: () => app.quit(),

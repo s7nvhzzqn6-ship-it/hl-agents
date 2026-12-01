@@ -1,14 +1,17 @@
 {
   "name": "@hl/desktop",
-  "version": "0.0.0",
+  "version": "0.0.1",
   "private": true,
   "type": "module",
   "productName": "HL Agents",
+  "description": "个人助手 Harness 桌面端：多 Bot 协作、长期记忆、MCP / Skills / Connectors 与本地定时任务",
+  "author": "haoqihan",
   "main": "dist/main.mjs",
   "scripts": {
     "build": "node scripts/build.mjs",
     "dev": "node scripts/dev.mjs",
-    "start": "node scripts/build.mjs && electron ."
+    "start": "node scripts/build.mjs && electron .",
+    "dist": "node scripts/build.mjs && electron-builder --win"
   },
   "devDependencies": {
     "@hl/ai": "workspace:*",
@@ -16,6 +19,57 @@
     "@hl/host": "workspace:*",
     "@hl/protocol": "workspace:*",
     "electron": "^45.5.0",
+    "electron-builder": "^26.18.0",
     "esbuild": "^0.25.0"
+  },
+  "build": {
+    "appId": "com.hl.agents",
+    "productName": "HL Agents",
+    "copyright": "Copyright © 2026 haoqihan",
+    "asar": true,
+    "npmRebuild": false,
+    "directories": {
+      "output": "release",
+      "buildResources": "resources"
+    },
+    "files": [
+      "dist/**/*",
+      "package.json"
+    ],
+    "extraResources": [
+      {
+        "from": "../web/dist",
+        "to": "apps/web/dist"
+      }
+    ],
+    "win": {
+      "icon": "resources/icon.ico",
+      "target": [
+        {
+          "target": "nsis",
+          "arch": [
+            "x64"
+          ]
+        },
+        {
+          "target": "portable",
+          "arch": [
+            "x64"
+          ]
+        }
+      ]
+    },
+    "nsis": {
+      "artifactName": "HLAgents-${version}-Setup.${ext}",
+      "oneClick": false,
+      "perMachine": false,
+      "allowToChangeInstallationDirectory": true,
+      "createDesktopShortcut": true,
+      "createStartMenuShortcut": true,
+      "shortcutName": "HL Agents"
+    },
+    "portable": {
+      "artifactName": "HLAgents-${version}-Portable.${ext}"
+    }
   }
 }

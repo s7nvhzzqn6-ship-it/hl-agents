@@ -51,6 +51,8 @@ pnpm desktop             # Electron 桌面端；有配置时内嵌 host
 | `pnpm web:build` | 构建 Web 静态资源 |
 | `pnpm desktop` | 启动 Electron 开发模式 |
 | `pnpm desktop:build` | 构建桌面端 |
+| `pnpm desktop:dist` | 构建 Windows 安装包到 `apps/desktop/release/` |
+| `pnpm version:set x.y.z` | 统一根包与所有子包版本号 |
 | `pnpm check` / `pnpm check:web` | TypeScript 类型检查 |
 | `pnpm test` | 单元测试、契约测试与端到端测试 |
 | `pnpm web:smoke` / `pnpm desktop:smoke` | UI 冒烟测试 |
@@ -92,19 +94,42 @@ pnpm desktop
 
 ## 发布
 
-代码与版本发布都只走 Gitee（私有仓库），不再使用 GitHub：
+代码与版本发布都只走 Gitee（私有仓库），不使用 GitHub：
 
 - 仓库：<https://gitee.com/haoqihan1/hl-agents>
 - 发版页：<https://gitee.com/haoqihan1/hl-agents/releases>
 
-发版流程：改版本号并提交 → 打 tag 推送 → 用 `gt` 创建 Release，把桌面安装包 / Web 静态包作为附件上传。
+### 打包
 
 ```bash
-git tag v0.1.0 && git push origin v0.1.0
-gt release create --repo haoqihan1/hl-agents --tag v0.1.0 --name "v0.1.0" --body "发布说明"
+pnpm version:set 0.0.1   # 统一根包与所有子包版本号
+pnpm desktop:dist        # 先构建 Web 界面，再产出 Windows 安装包
 ```
 
+产物在 `apps/desktop/release/`：
+
+| 文件 | 说明 |
+|---|---|
+| `HLAgents-<version>-Setup.exe` | NSIS 安装版，可选安装目录，创建桌面 / 开始菜单快捷方式 |
+| `HLAgents-<version>-Portable.exe` | 免安装单文件版 |
+
+打包时会把 `apps/web/dist` 放进 `resources/apps/web/dist`，桌面端从该路径加载界面；缺少界面产物会直接报错而不是白屏。Electron 二进制默认走 npmmirror（`ELECTRON_MIRROR`）。
+
+### 发版
+
+```bash
+git tag v0.0.1 && git push origin v0.0.1
+gt release create --repo haoqihan1/hl-agents --tag v0.0.1 --name "v0.0.1" --body "见 CHANGELOG.md"
+```
+
+`gt release create` 不支持上传附件，安装包需要在网页端对应 Release 下手动上传。
+
 推送凭据由 `gt auth setup-git` 接管（`git config credential.https://gitee.com.helper`），失效时重新执行 `gt auth login --token <私人令牌>`。
+
+### 已知限制
+
+- 仅提供 Windows x64 产物；未做代码签名，SmartScreen 会提示「未知发布者」。
+- 暂无自动更新，升级需重新下载安装包。
 
 ## 文档
 

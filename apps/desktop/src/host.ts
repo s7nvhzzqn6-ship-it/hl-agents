@@ -13,15 +13,22 @@ const REPO_ROOT = path.resolve(PACKAGE_DIR, "../..");
 const DEFAULT_PORT = 8787;
 
 function resolveUiDist(): string {
-  const candidate = app.isPackaged
-    ? path.join(app.getAppPath(), "apps/web/dist")
-    : path.join(REPO_ROOT, "apps/web/dist");
-  if (!existsSync(path.join(candidate, "index.html"))) {
-    throw new Error(
-      "找不到 Web 界面构建产物：" + candidate + "\n先运行 pnpm web:build，或用 pnpm desktop:dev 开发模式。",
-    );
+  const candidates = app.isPackaged
+    ? [
+        // electron-builder extraResources: resources/apps/web/dist
+        path.join(process.resourcesPath, "apps/web/dist"),
+        // asar 内布局，兼容把界面直接打进 app 的打包方式
+        path.join(app.getAppPath(), "apps/web/dist"),
+      ]
+    : [path.join(REPO_ROOT, "apps/web/dist")];
+  for (const candidate of candidates) {
+    if (existsSync(path.join(candidate, "index.html"))) return candidate;
   }
-  return candidate;
+  throw new Error(
+    "找不到 Web 界面构建产物：" +
+      candidates.join("、") +
+      "\n先运行 pnpm web:build，或用 pnpm desktop:dev 开发模式。",
+  );
 }
 
 function parsePort(): number {
