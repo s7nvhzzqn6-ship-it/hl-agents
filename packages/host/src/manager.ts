@@ -641,7 +641,6 @@ export class BotManager {
       config: { ...this.config, model: entry.model },
       provider: this.providerFor(entry),
       allowBash: this.allowBash,
-      surface: "web",
       logger: this.logger,
     });
   }
@@ -722,7 +721,6 @@ export class BotManager {
       },
       provider: this.providerFor(entry),
       allowBash: this.allowBash,
-      surface: "web",
       logger: this.logger
         ? (event) => this.logger?.({ ...event, botId })
         : undefined,

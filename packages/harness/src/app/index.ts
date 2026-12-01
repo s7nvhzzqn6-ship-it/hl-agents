@@ -19,7 +19,6 @@ export interface HarnessOptions {
   config: AppConfig;
   provider: Provider;
   allowBash: boolean;
-  surface?: "cli" | "web";
   logger?: (event: Record<string, unknown>) => void;
   /** Bot 人格（SOUL.md 内容）；注入 system prompt */
   persona?: string;
@@ -120,8 +119,8 @@ export function createHarness(options: HarnessOptions): Harness {
     maxSteps: options.config.maxSteps,
     maxToolCalls: options.config.maxToolCalls,
     maxContextChars: options.config.maxContextChars,
-    // 宿主层负责带摘要的压缩（web 的 maybeCompact）；TUI 保留静默裁剪
-    trimHistory: options.surface !== "web",
+    // 宿主层负责带摘要的压缩（maybeCompact）
+    trimHistory: false,
     temperature: options.config.temperature,
     maxTokens: options.config.maxOutputTokens,
     logger: options.logger,
@@ -146,9 +145,7 @@ export function buildSystemPromptSections(options: HarnessOptions): PromptSectio
     {
       name: "preamble",
       lines: [
-        options.surface === "web"
-          ? "You are hl, a personal assistant harness running on the user's machine."
-          : "You are hl, a personal assistant harness running in a terminal.",
+        "You are hl, a personal assistant harness running on the user's machine.",
         `Workspace: ${options.config.workspace}`,
         "Use the available tools to inspect and change files.",
         "read before edit; edit requires a unique old_string.",

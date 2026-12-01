@@ -8,8 +8,7 @@
 |---|---|
 | `packages/ai` | Provider 契约、每供应商独立适配器、流式输出与用量 |
 | `packages/agent-core` | Agent 循环、工具与事件类型 |
-| `packages/harness` | CLI、配置解析、内置工具 `read/write/edit/bash` |
-| `packages/tui` | 终端全屏渲染、输入、滚动与查看层 |
+| `packages/harness` | 共享 Agent 运行时、配置解析、内置工具 `read/write/edit/bash` |
 | `packages/protocol` | host 与 client 共享的 Bot、Task、Memory、Schedule 等类型 |
 | `packages/host` | HTTP/SSE 服务、BotManager、任务、记忆、MCP、Skills、Connectors、定时任务与各类 JSON 存储 |
 | `packages/client` | React UI：App、聊天、设置、任务、记忆、知识库、技能、MCP、连接器与定时任务面板 |
@@ -18,13 +17,9 @@
 
 `packages/ai/src/providers/` 中 `openai-compatible.ts` 只放共享 SSE 客户端；`deepseek.ts`、`openai.ts`、`qwen.ts`、`kimi.ts`、`mimo.ts`、`claude.ts`、`google.ts` 各放自己的请求差异；`createProvider()` 按 `ProviderKind` 选择适配器。
 
-依赖方向：`client / desktop / web → protocol + host HTTP/SSE`；`host → protocol + agent-core + ai`；`harness → agent-core + ai + tui`。
+依赖方向：`client / desktop / web → protocol + host HTTP/SSE`；`host → protocol + harness + agent-core + ai`；`harness → agent-core + ai`。
 
 ## 运行链路
-
-### CLI
-
-`pnpm hl` 读取 `~/.hl/config.yaml` 或项目 `.hl/config.yaml`，创建 harness runtime，由 TUI 消费事件。工具调用限制在 `workspace` 内，参数只有 `--config`、`--no-bash`、`--allow-bash`、`--verbose`、`--help`。
 
 ### Web / 桌面
 

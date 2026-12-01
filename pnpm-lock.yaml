@@ -23,9 +23,6 @@ importers:
       '@hl/protocol':
         specifier: workspace:*
         version: link:packages/protocol
-      '@hl/tui':
-        specifier: workspace:*
-        version: link:packages/tui
       '@types/node':
         specifier: ^26.6.11
         version: 26.6.11
@@ -141,9 +138,6 @@ importers:
       '@hl/ai':
         specifier: workspace:*
         version: link:../ai
-      '@hl/tui':
-        specifier: workspace:*
-        version: link:../tui
       yaml:
         specifier: ^2.9.1
         version: 2.9.1
@@ -164,12 +158,6 @@ importers:
         version: link:../protocol
 
   packages/protocol: {}
-
-  packages/tui:
-    dependencies:
-      '@hl/agent-core':
-        specifier: workspace:*
-        version: link:../agent-core
 
 packages:
 

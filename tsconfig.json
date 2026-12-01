@@ -14,7 +14,6 @@
       "@hl/ai": ["./packages/ai/src/index.ts"],
       "@hl/agent-core": ["./packages/agent-core/src/index.ts"],
       "@hl/harness": ["./packages/harness/src/index.ts"],
-      "@hl/tui": ["./packages/tui/src/index.ts"],
       "@hl/host": ["./packages/host/src/index.ts"],
       "@hl/protocol": ["./packages/protocol/src/index.ts"],
       "@hl/client": ["./packages/client/src/index.ts"],

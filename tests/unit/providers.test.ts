@@ -139,7 +139,7 @@ test("providers: 工厂为每种供应商返回独立适配器", () => {
   }
 });
 
-test("providers: CLI 配置接受所有供应商并应用默认端点", async () => {
+test("providers: 本地配置接受所有供应商并应用默认端点", async () => {
   const root = await mkdtemp(path.join(os.tmpdir(), "hl-provider-config-"));
   const file = path.join(root, "config.yaml");
   await writeFile(

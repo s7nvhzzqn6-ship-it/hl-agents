@@ -1,8 +1,8 @@
 # 配置
 
-当前只有两类配置：CLI 的 `config.yaml`，以及 Web / 桌面端的全局设置与每 Bot 设置。目标形态中的 `roles/*`、`bot.yaml`、`spaces`、`scheduler` 与 `hl bot ...` 子命令均未实现。
+当前只有两类配置：本地 `config.yaml`，以及 Web / 桌面端的全局设置与每 Bot 设置。目标形态中的 `roles/*`、`bot.yaml`、`spaces`、`scheduler` 均未实现。
 
-## 1. CLI 配置
+## 1. 本地配置
 
 查找顺序：项目 `<cwd>/.hl/config.yaml` 覆盖 `~/.hl/config.yaml`。未写 `workspace` 时取当前目录；不能是文件系统根或用户主目录。
 
@@ -30,19 +30,8 @@ max_steps: 16
 | `google` | `https://generativelanguage.googleapis.com/v1beta/openai` | `gemini-4-argon` | `GOOGLE_API_KEY` |
 
 思考参数目前只对 DeepSeek 与 OpenAI 下发；其他供应商使用模型默认，避免兼容端点返回 400。
-- 默认启用 `read / write / edit / bash`；`--no-bash` 关闭 bash。
-- 运行日志写 `~/.hl/logs/hl-YYYY-MM-DD.jsonl`；`--verbose` 同时打到 stderr。
-- `NO_COLOR=1` 或 `HL_ASCII=1` 强制纯文本。
-
-CLI 参数：
-
-```text
---config <path>   指定配置文件
---no-bash         关闭 bash
---allow-bash      显式开启 bash（默认）
---verbose         日志输出到 stderr
---help, -h        帮助
-```
+- 默认启用 `read / write / edit / bash`；host 的 `--no-bash` 关闭 bash。
+- 运行日志写 `~/.hl/logs/hl-YYYY-MM-DD.jsonl`。
 
 ## 2. Web / 桌面全局设置
 
@@ -89,7 +78,7 @@ Bot 身份在 `~/.hl/bots/<id>/bot.json`；运行设置在 `~/.hl/web/bots/<id>/
 
 | 变量 | 用途 |
 |---|---|
-| `DEEPSEEK_API_KEY` | CLI 默认 key 来源 |
+| `DEEPSEEK_API_KEY` | host / 桌面端默认 key 来源 |
 | `HL_DESKTOP_LAN=1` | 桌面内嵌 host 监听局域网 |
 | `HL_DESKTOP_BASH=0` | 桌面内嵌模式禁用 bash |
 | `HL_CHROME_PATH` | UI 冒烟测试指定 Chromium |

@@ -1,8 +1,5 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { execFile as execFileCallback } from "node:child_process";
-import { promisify } from "node:util";
-import { fileURLToPath } from "node:url";
 import { mkdir, mkdtemp, readFile, rm, stat, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
@@ -10,8 +7,6 @@ import type { RunEvent, ToolContext } from "@hl/agent-core";
 import { createHarness, createReadTool, createBashTool } from "@hl/harness";
 import { loadConfig } from "@hl/harness";
 import { FakeProvider } from "../fixtures/fake-provider.ts";
-
-const execFile = promisify(execFileCallback);
 
 function context(workspace: string): ToolContext {
   return {
@@ -283,28 +278,4 @@ test("M0 config: project layer inherits global provider", async () => {
   } finally {
     await rm(root, { recursive: true, force: true });
   }
-});
-
-test("M0 CLI: --config requires a value", async () => {
-  const repoRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../..");
-  const result = await execFile(
-    process.execPath,
-    [path.join(repoRoot, "packages/harness/bin/hl.mjs"), "--config"],
-    { cwd: repoRoot },
-  ).then(
-    () => ({ code: 0, stderr: "" }),
-    (error: any) => ({ code: error.code, stderr: String(error.stderr ?? "") }),
-  );
-  assert.equal(result.code, 1);
-  assert.match(result.stderr, /--config requires a path/);
-});
-
-test("M0 CLI: --help works", async () => {
-  const repoRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../..");
-  const { stdout } = await execFile(
-    process.execPath,
-    [path.join(repoRoot, "packages/harness/bin/hl.mjs"), "--help"],
-    { cwd: repoRoot },
-  );
-  assert.match(stdout, /Usage: hl/);
 });

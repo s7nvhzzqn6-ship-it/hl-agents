@@ -11,7 +11,7 @@
 - `~/.hl/web/mcp.json`：页面管理的 server。
 - `~/.hl/web/mcp.d/*.json`：目录化配置，丢入或删除文件即热生效。
 - `~/.hl/web/mcp-catalog.json`：自定义预设，按 id 合并内置预设。
-- `~/.hl/config.yaml` 的 `mcp.servers`：CLI 侧配置，改动同样热加载。
+- `~/.hl/config.yaml` 的 `mcp.servers`：config.yaml 侧配置，改动同样热加载。
 
 同名 server 以页面配置为准。增删改与启停会立即重连并重建 runtime，不需要重启 host。
 

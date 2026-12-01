@@ -10,13 +10,9 @@
       "import": "./src/index.ts"
     }
   },
-  "bin": {
-    "hl": "./bin/hl.mjs"
-  },
   "dependencies": {
     "@hl/agent-core": "workspace:*",
     "@hl/ai": "workspace:*",
-    "@hl/tui": "workspace:*",
     "yaml": "^2.9.1"
   }
 }
