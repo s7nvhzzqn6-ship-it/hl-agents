@@ -53,6 +53,8 @@ export interface AppConfig {
   configPath: string | null;
   /** 配置与数据根目录，默认 ~/.hl；loadConfig 总是填充，手工构造可省略 */
   home?: string;
+  /** 桌面端是否监听局域网（远程连接）；默认 false，仅绑 loopback */
+  lan?: boolean;
   temperature?: number;
   maxOutputTokens?: number;
   timeoutMs?: number;
@@ -180,6 +182,7 @@ export async function loadConfig(options: LoadOptions = {}): Promise<AppConfig> 
     model,
     workspace,
     home,
+    lan: raw.lan === true ? true : undefined,
     maxSteps: numberValue(raw.max_steps) ?? 16,
     maxToolCalls: numberValue(raw.max_tool_calls) ?? 32,
     maxContextChars: numberValue(raw.max_context_chars) ?? 200_000,

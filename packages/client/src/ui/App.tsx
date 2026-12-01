@@ -8,11 +8,14 @@ import type {
   BotSettingsView,
   BotSummary,
   ConversationSnapshot,
+  HomeInfo,
+  LanInfo,
   RemoteInfo,
   ReasoningEffortSetting,
   ServerEvent,
   SettingsView,
   TurnView,
+  UpdateStatusView,
   WebMeta,
 } from "@hl/protocol";
 import {
@@ -3179,6 +3182,14 @@ function GlobalSettingsDialog({
 
   // 远程
   const [remote, setRemote] = useState<RemoteInfo | null>(null);
+  const [lanInfo, setLanInfo] = useState<LanInfo | null>(null);
+  const [homeInfo, setHomeInfo] = useState<HomeInfo | null>(null);
+  const [gHome, setGHome] = useState("");
+  const [homeBusy, setHomeBusy] = useState(false);
+  const [homeNotice, setHomeNotice] = useState<string | null>(null);
+  const [lanBusy, setLanBusy] = useState(false);
+  const [updateState, setUpdateState] = useState<UpdateStatusView | null>(null);
+  const [updateBusy, setUpdateBusy] = useState(false);
   const [qr, setQr] = useState<string | null>(null);
   const [remoteLoading, setRemoteLoading] = useState(false);
   const [copied, setCopied] = useState<string | null>(null);
@@ -3200,6 +3211,13 @@ function GlobalSettingsDialog({
       .settings()
       .then(applyView)
       .catch((caught) => setError(caught instanceof Error ? caught.message : String(caught)));
+    api
+      .home()
+      .then((info) => {
+        setHomeInfo(info);
+        setGHome(info.current || info.defaultPath || "");
+      })
+      .catch(() => undefined);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
@@ -3222,8 +3240,9 @@ function GlobalSettingsDialog({
     setRemoteLoading(true);
     setError(null);
     try {
-      const info = await api.remote();
+      const [info, lan] = await Promise.all([api.remote(), api.lan().catch(() => null)]);
       setRemote(info);
+      setLanInfo(lan);
       if (info.pairingUrls[0]) {
         const data = await QRCode.toDataURL(info.pairingUrls[0], {
           margin: 1,
@@ -3238,6 +3257,87 @@ function GlobalSettingsDialog({
       setError(caught instanceof Error ? caught.message : String(caught));
     } finally {
       setRemoteLoading(false);
+    }
+  }
+
+  async function enableLan(enabled: boolean): Promise<void> {
+    if (lanBusy) return;
+    setLanBusy(true);
+    setError(null);
+    try {
+      setLanInfo(await api.setLan(enabled));
+    } catch (caught) {
+      setError(caught instanceof Error ? caught.message : String(caught));
+    } finally {
+      setLanBusy(false);
+    }
+  }
+
+  async function relaunchApp(): Promise<void> {
+    try {
+      await api.relaunch();
+    } catch (caught) {
+      setError(caught instanceof Error ? caught.message : String(caught));
+    }
+  }
+
+  async function checkUpdate(): Promise<void> {
+    if (updateBusy) return;
+    setUpdateBusy(true);
+    setUpdateState(null);
+    try {
+      setUpdateState(await api.updateCheck());
+    } catch (caught) {
+      setUpdateState({
+        status: "error",
+        current: meta.host?.version ?? "0.0.0",
+        message: caught instanceof Error ? caught.message : String(caught),
+      });
+    } finally {
+      setUpdateBusy(false);
+    }
+  }
+
+  async function downloadUpdate(): Promise<void> {
+    if (updateBusy) return;
+    setUpdateBusy(true);
+    try {
+      const result = await api.updateDownload();
+      setUpdateState((prev) =>
+        prev ? { ...prev, message: result.message ?? "已开始下载" } : prev,
+      );
+    } catch (caught) {
+      setUpdateState((prev) =>
+        prev
+          ? {
+              ...prev,
+              status: "error",
+              message: caught instanceof Error ? caught.message : String(caught),
+            }
+          : prev,
+      );
+    } finally {
+      setUpdateBusy(false);
+    }
+  }
+
+  async function saveHome(): Promise<void> {
+    if (homeBusy) return;
+    const target = gHome.trim();
+    if (!target) {
+      setError("请填写配置目录");
+      return;
+    }
+    setHomeBusy(true);
+    setError(null);
+    try {
+      const next = await api.setHome(target);
+      setHomeInfo(next);
+      setHomeNotice("配置目录已更新，重启应用后生效。");
+    } catch (caught) {
+      setError(caught instanceof Error ? caught.message : String(caught));
+    } finally {
+      setHomeBusy(false);
     }
   }
 
@@ -3696,6 +3796,50 @@ function GlobalSettingsDialog({
 
               <section className="rounded-xl bg-black/[0.03] p-4">
                 <div className="text-[10px] font-medium uppercase tracking-[0.14em] text-zinc-500">
+                  配置目录
+                </div>
+                <div className="mt-2 flex items-center gap-2">
+                  <input
+                    value={gHome}
+                    onChange={(event) => {
+                      setGHome(event.target.value);
+                      setHomeNotice(null);
+                    }}
+                    spellCheck={false}
+                    disabled={!homeInfo?.supported}
+                    placeholder={homeInfo?.defaultPath ?? "~/.hl"}
+                    className="h-9 min-w-0 flex-1 rounded-lg border border-black/[0.08] bg-white px-2.5 font-mono text-[12px] text-zinc-900 placeholder:text-zinc-400 focus:border-black/[0.18] focus:outline-none disabled:opacity-50"
+                  />
+                  <button
+                    type="button"
+                    onClick={() => void saveHome()}
+                    disabled={homeBusy || !homeInfo?.supported}
+                    className="h-9 shrink-0 rounded-lg border border-black/10 px-3 text-[12px] text-zinc-700 transition hover:bg-black/[0.04] disabled:opacity-50"
+                  >
+                    {homeBusy ? "保存中…" : "保存"}
+                  </button>
+                </div>
+                <p className="mt-1.5 text-[11px] leading-4 text-zinc-500">
+                  配置与数据根目录（web/、bots/、skills/、logs/），默认 ~/.hl，支持 ~
+                  和相对路径。修改后需重启应用生效。
+                  {homeInfo?.supported ? null : " Web 版请用环境变量 HL_HOME 修改。"}
+                </p>
+                {homeNotice ? (
+                  <div className="mt-2 flex items-center gap-2 text-[11px] text-sky-700">
+                    <span>{homeNotice}</span>
+                    <button
+                      type="button"
+                      onClick={() => void relaunchApp()}
+                      className="rounded-lg border border-sky-700/30 bg-white/70 px-2 py-1 text-[11px] text-sky-800 transition hover:bg-white"
+                    >
+                      立即重启
+                    </button>
+                  </div>
+                ) : null}
+              </section>
+
+              <section className="rounded-xl bg-black/[0.03] p-4">
+                <div className="text-[10px] font-medium uppercase tracking-[0.14em] text-zinc-500">
                   主机名称
                 </div>
                 <input
@@ -3828,13 +3972,45 @@ function GlobalSettingsDialog({
                       <div className="text-[13px] font-medium text-amber-900">
                         当前地址无法用于跨设备登录
                       </div>
-                      <ol className="mt-1.5 list-decimal space-y-1 pl-4 text-[12px] leading-5 text-amber-900/80">
-                        <li>用 pnpm web --lan 重启服务，监听局域网地址</li>
-                        <li>手机与电脑连接同一个 Wi-Fi</li>
-                        <li>回到这里刷新二维码或复制链接</li>
-                      </ol>
+                      {lanInfo?.supported ? (
+                        <>
+                          <p className="mt-1.5 text-[12px] leading-5 text-amber-900/80">
+                            桌面端默认只监听本机地址。开启局域网访问并重启应用后，同一 Wi-Fi
+                            下的手机即可扫码连接。
+                          </p>
+                          <button
+                            type="button"
+                            onClick={() => void enableLan(true)}
+                            disabled={lanBusy}
+                            className="mt-2 rounded-lg border border-amber-700/30 bg-white/70 px-3 py-1.5 text-[12px] text-amber-900 transition hover:bg-white disabled:opacity-50"
+                          >
+                            {lanBusy ? "开启中…" : "开启局域网访问"}
+                          </button>
+                        </>
+                      ) : (
+                        <ol className="mt-1.5 list-decimal space-y-1 pl-4 text-[12px] leading-5 text-amber-900/80">
+                          <li>用 pnpm web --lan 重启服务，监听局域网地址</li>
+                          <li>手机与电脑连接同一个 Wi-Fi</li>
+                          <li>回到这里刷新二维码或复制链接</li>
+                        </ol>
+                      )}
                     </div>
                   </div>
+                </div>
+              ) : null}
+
+              {lanInfo?.restartRequired ? (
+                <div className="rounded-xl border border-sky-500/25 bg-sky-500/10 p-4">
+                  <p className="text-[12px] leading-5 text-sky-900">
+                    局域网访问已写入配置，重启应用后生效。
+                  </p>
+                  <button
+                    type="button"
+                    onClick={() => void relaunchApp()}
+                    className="mt-2 rounded-lg border border-sky-700/30 bg-white/70 px-3 py-1.5 text-[12px] text-sky-900 transition hover:bg-white"
+                  >
+                    立即重启
+                  </button>
                 </div>
               ) : null}
 
@@ -3845,13 +4021,23 @@ function GlobalSettingsDialog({
                       <span className="h-1.5 w-1.5 rounded-full bg-emerald-500" />
                       已开启局域网访问 · 仅同一网络可用
                     </div>
-                    <button
-                      type="button"
-                      onClick={() => void loadRemote()}
-                      className="h-8 rounded-lg border border-black/10 px-3 text-[12px] text-zinc-700 transition hover:bg-black/[0.04]"
-                    >
-                      刷新二维码
-                    </button>
+                    <div className="flex items-center gap-2">
+                      <button
+                        type="button"
+                        onClick={() => void enableLan(false)}
+                        disabled={lanBusy}
+                        className="h-8 rounded-lg border border-black/10 px-3 text-[12px] text-zinc-600 transition hover:bg-black/[0.04] disabled:opacity-50"
+                      >
+                        {lanBusy ? "处理中…" : "关闭局域网访问"}
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => void loadRemote()}
+                        className="h-8 rounded-lg border border-black/10 px-3 text-[12px] text-zinc-700 transition hover:bg-black/[0.04]"
+                      >
+                        刷新二维码
+                      </button>
+                    </div>
                   </div>
 
                   <section className="rounded-xl bg-black/[0.03] p-4">
@@ -3915,6 +4101,7 @@ function GlobalSettingsDialog({
             <>
               <section className="grid grid-cols-2 gap-2">
                 <InfoTile label="供应商" value={view?.provider ?? "deepseek"} />
+                <InfoTile label="版本" value={"v" + (meta.host?.version ?? "0.0.0")} />
                 <InfoTile label="API 版本" value={"v" + meta.apiVersion} />
                 <InfoTile label="上下文" value="自动摘要" />
               </section>
@@ -3932,6 +4119,52 @@ function GlobalSettingsDialog({
               <p className="-mt-1 text-[11px] leading-4 text-zinc-500">
                 主机名称、默认模型、每轮步数、工具上限与工作区请在「通用」页修改。
               </p>
+
+              <section className="rounded-xl bg-black/[0.03] p-4">
+                <div className="flex items-center justify-between gap-2">
+                  <div>
+                    <div className="text-[12px] text-zinc-700">版本与更新</div>
+                    <p className="mt-0.5 text-[11px] text-zinc-500">
+                      当前 v{meta.host?.version ?? "0.0.0"}
+                    </p>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => void checkUpdate()}
+                    disabled={updateBusy}
+                    className="h-8 shrink-0 rounded-lg border border-black/10 px-3 text-[12px] text-zinc-700 transition hover:bg-black/[0.04] disabled:opacity-50"
+                  >
+                    {updateBusy ? "检查中…" : "检查更新"}
+                  </button>
+                </div>
+                {updateState ? (
+                  <div className="mt-2.5 flex flex-wrap items-center gap-2 text-[11px] leading-5 text-zinc-500">
+                    {updateState.status === "latest" ? <span>已是最新版本</span> : null}
+                    {updateState.status === "available" ? (
+                      <span>发现新版本 v{updateState.latest ?? ""}</span>
+                    ) : null}
+                    {updateState.status === "unsupported" ? (
+                      <span>{updateState.message ?? "当前运行方式不支持自动更新"}</span>
+                    ) : null}
+                    {updateState.status === "error" ? (
+                      <span>检查失败：{updateState.message ?? "未知错误"}</span>
+                    ) : null}
+                    {updateState.message && updateState.status === "available" ? (
+                      <span>{updateState.message}</span>
+                    ) : null}
+                    {updateState.status === "available" ? (
+                      <button
+                        type="button"
+                        onClick={() => void downloadUpdate()}
+                        disabled={updateBusy}
+                        className="rounded-lg bg-zinc-900 px-2.5 py-1 text-[11px] text-white transition hover:bg-zinc-700 disabled:opacity-50"
+                      >
+                        下载更新
+                      </button>
+                    ) : null}
+                  </div>
+                ) : null}
+              </section>
 
               <section className="flex items-center justify-between rounded-xl bg-black/[0.03] p-4">
                 <div>

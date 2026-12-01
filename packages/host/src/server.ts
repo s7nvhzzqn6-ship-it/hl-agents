@@ -14,7 +14,7 @@ import { SkillLibrary } from "./skills.ts";
 import { ConnectorLibrary } from "./connector-library.ts";
 import { McpServerStore } from "./mcp-servers.ts";
 import { BotManager, HttpError, MAX_UPLOAD_BYTES } from "./manager.ts";
-import type { ApiErrorBody, HostEvent, ServerEvent } from "@hl/protocol";
+import type { ApiErrorBody, HostEvent, ServerEvent, UpdateStatusView } from "@hl/protocol";
 import { SettingsStore } from "./settings.ts";
 import { ConversationStore, HostLock, InboxStore } from "./store.ts";
 import { SessionStateStore } from "./session-state.ts";
@@ -35,6 +35,25 @@ export interface WebServerOptions {
   allowBash?: boolean;
   /** 生产入口默认开启 destructive 工具审批；测试可关闭 */
   requireToolApproval?: boolean;
+  /** 对外展示的应用版本；桌面端传 app.getVersion() */
+  version?: string;
+  /** 桌面端注入的自动更新实现；Web 版不提供时接口返回 unsupported */
+  updater?: {
+    check: () => Promise<UpdateStatusView>;
+    download: () => Promise<{ started: boolean; message?: string }>;
+  };
+  /** 局域网访问开关：桌面端注入后可在设置页开启，需重启生效 */
+  lan?: {
+    enabled: boolean;
+    set: (enabled: boolean) => Promise<void>;
+    relaunch?: () => void;
+  };
+  /** 配置与数据根目录：桌面端注入后可在设置页修改，需重启生效 */
+  home?: {
+    current: string;
+    defaultPath: string;
+    set: (path: string) => Promise<void>;
+  };
   dataDir?: string;
   // Bot 注册表目录（~/.hl/bots）；测试可覆盖
   botsDir?: string;
@@ -171,6 +190,10 @@ export async function startWebServer(options: WebServerOptions): Promise<Running
       publicUrl: options.publicUrl,
       remote: remoteInfo,
       backupRoots: { dataDir, botsDir, skillsDir },
+      version: options.version ?? process.env.HL_VERSION ?? "0.0.0",
+      updater: options.updater,
+      lan: options.lan,
+      home: options.home,
     });
   });
   // 浏览器会复用 keep-alive 连接；把服务端超时设得比客户端更长，避免
@@ -258,6 +281,10 @@ interface HandlerContext {
   publicUrl?: string;
   remote: () => { enabled: boolean; urls: string[] };
   backupRoots: BackupRoots;
+  version: string;
+  updater?: WebServerOptions["updater"];
+  lan?: WebServerOptions["lan"];
+  home?: WebServerOptions["home"];
 }
 
 async function handleRequest(
@@ -365,17 +392,98 @@ async function routeApi(
   const segments = url.pathname.split("/").filter(Boolean);
 
   if (method === "GET" && url.pathname === "/api/meta") {
-    sendJson(res, 200, ctx.manager.meta());
+    const meta = ctx.manager.meta();
+    sendJson(res, 200, { ...meta, host: { ...meta.host, version: ctx.version } });
     return;
   }
   if (method === "GET" && url.pathname === "/api/host") {
     sendJson(res, 200, {
       id: "local",
       name: os.hostname(),
-      version: "0.0.0",
+      version: ctx.version,
       os: process.platform,
       publicUrl: ctx.publicUrl,
     });
+    return;
+  }
+
+  if (url.pathname === "/api/update/check" || url.pathname === "/api/update/download") {
+    if (method !== "POST") throw new HttpError(405, "METHOD_NOT_ALLOWED", "method not allowed");
+    if (!ctx.updater) {
+      throw new HttpError(
+        501,
+        "UNSUPPORTED",
+        "automatic update is only available in the desktop app",
+      );
+    }
+    if (url.pathname === "/api/update/check") {
+      sendJson(res, 200, await ctx.updater.check());
+      return;
+    }
+    sendJson(res, 200, await ctx.updater.download());
+    return;
+  }
+
+  if (url.pathname === "/api/lan") {
+    if (method === "GET") {
+      sendJson(res, 200, { supported: Boolean(ctx.lan), enabled: ctx.lan?.enabled ?? false });
+      return;
+    }
+    if (method === "POST") {
+      if (!ctx.lan) {
+        throw new HttpError(
+          501,
+          "UNSUPPORTED",
+          "lan toggle is only available in the desktop app; start the web host with --lan",
+        );
+      }
+      const body = await readJson(req);
+      const enabled = body.enabled === true;
+      await ctx.lan.set(enabled);
+      sendJson(res, 200, {
+        supported: true,
+        enabled,
+        restartRequired: enabled !== ctx.lan.enabled,
+      });
+      return;
+    }
+    throw new HttpError(405, "METHOD_NOT_ALLOWED", "method not allowed");
+  }
+
+  if (url.pathname === "/api/home") {
+    if (method === "GET") {
+      sendJson(res, 200, {
+        supported: Boolean(ctx.home),
+        current: ctx.home?.current ?? "",
+        defaultPath: ctx.home?.defaultPath,
+      });
+      return;
+    }
+    if (method === "POST") {
+      if (!ctx.home) {
+        throw new HttpError(
+          501,
+          "UNSUPPORTED",
+          "home is only configurable in the desktop app; set HL_HOME for the web host",
+        );
+      }
+      const body = await readJson(req);
+      const value = typeof body.path === "string" ? body.path.trim() : "";
+      if (!value) throw new HttpError(400, "INVALID", "path is required");
+      await ctx.home.set(value);
+      sendJson(res, 200, { supported: true, current: value, restartRequired: true });
+      return;
+    }
+    throw new HttpError(405, "METHOD_NOT_ALLOWED", "method not allowed");
+  }
+
+  if (url.pathname === "/api/relaunch") {
+    if (method !== "POST") throw new HttpError(405, "METHOD_NOT_ALLOWED", "method not allowed");
+    if (!ctx.lan?.relaunch) {
+      throw new HttpError(501, "UNSUPPORTED", "relaunch is only available in the desktop app");
+    }
+    ctx.lan.relaunch();
+    sendJson(res, 200, { ok: true });
     return;
   }
   if (url.pathname === "/api/events") {

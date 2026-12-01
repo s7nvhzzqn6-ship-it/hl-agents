@@ -159,10 +159,38 @@ function refreshTrayMenu(): void {
       { label: "版本 " + app.getVersion(), enabled: false },
       {
         label: "退出",
-        click: () => app.quit(),
+        click: () => hardQuit(false),
       },
     ]),
   );
+}
+
+/**
+ * 强制退出/重启：先尽力关闭内嵌 host，最多等 1.5 秒，然后直接 app.exit。
+ * 走 app.quit() 会被 before-quit 与窗口 close 拦截，导致设置页的「重启」点了没反应。
+ */
+function hardQuit(relaunch: boolean): void {
+  quitting = true;
+  const closing = embeddedHost;
+  embeddedHost = null;
+  const finish = (): void => {
+    if (relaunch) {
+      // portable 版进程跑在临时解压目录，默认 relaunch 会指向会被清理的临时 exe；
+      // 指定 PORTABLE_EXECUTABLE_FILE 让 Electron 在退出后启动原始便携包
+      const portable = process.env.PORTABLE_EXECUTABLE_FILE;
+      if (portable) app.relaunch({ execPath: portable, args: [] });
+      else app.relaunch();
+    }
+    app.exit(0);
+  };
+  if (!closing) {
+    finish();
+    return;
+  }
+  void Promise.race([
+    closing.close().catch(() => undefined),
+    new Promise<void>((resolve) => setTimeout(resolve, 1500)),
+  ]).then(finish);
 }
 
 async function notifyNewInbox(host: RunningWebServer): Promise<void> {
@@ -203,6 +231,8 @@ function setupAutoUpdater(): void {
   });
 
   autoUpdater.on("update-available", (info) => {
+    // 设置页通过 API 检查时只回结果，不弹窗；托盘手动检查才弹
+    if (!manualUpdateCheck) return;
     manualUpdateCheck = false;
     void dialog
       .showMessageBox({
@@ -237,7 +267,12 @@ function setupAutoUpdater(): void {
         quitting = true;
         const closing = embeddedHost;
         embeddedHost = null;
-        if (closing) await closing.close().catch(() => undefined);
+        if (closing) {
+          await Promise.race([
+            closing.close().catch(() => undefined),
+            new Promise<void>((resolve) => setTimeout(resolve, 1500)),
+          ]);
+        }
         autoUpdater.quitAndInstall();
       });
   });
@@ -316,7 +351,35 @@ async function finishConnect(baseUrl: string): Promise<void> {
 }
 
 async function runEmbedded(): Promise<void> {
-  const host = await startEmbeddedHost({ devUiUrl });
+  const host = await startEmbeddedHost({
+    devUiUrl,
+    version: app.getVersion(),
+    relaunch: () => hardQuit(true),
+    updater: {
+      check: async () => {
+        const current = app.getVersion();
+        if (!app.isPackaged) {
+          return { status: "unsupported" as const, current, message: "开发模式不检查更新" };
+        }
+        try {
+          const result = await autoUpdater.checkForUpdates();
+          const latest = result?.updateInfo.version;
+          if (!latest || latest === current) return { status: "latest" as const, current };
+          return { status: "available" as const, current, latest };
+        } catch (error) {
+          return {
+            status: "error" as const,
+            current,
+            message: error instanceof Error ? error.message : String(error),
+          };
+        }
+      },
+      download: async () => {
+        await autoUpdater.downloadUpdate();
+        return { started: true, message: "已开始下载，完成后会提示重启安装" };
+      },
+    },
+  });
   embeddedHost = host;
   // 局域网模式下 host.url 是 http://0.0.0.0:<port>，不能用于本机请求和 Host 校验；
   // 桌面内部一律走 loopback，手机可访问的地址由 /api/remote 单独提供。

@@ -76,11 +76,11 @@ pnpm desktop
 
 - 全局配置：`C:\Users\<你>\.hl\config.yaml`；项目内 `.hl\config.yaml` 覆盖它。
 - `bash` 工具使用 PATH 中的 Git Bash；不可用时桌面内嵌模式自动关闭，也可用 `HL_DESKTOP_BASH=0` 强制关闭。
-- 桌面端需要局域网访问时，启动前设置 `$env:HL_DESKTOP_LAN = "1"`；手机与电脑同一 Wi-Fi，扫描「设置 → 远程连接」二维码。
+- 桌面端需要局域网访问（手机扫码）时，在「全局设置 → 远程连接」一键开启，然后点「立即重启」；也可用 `HL_DESKTOP_LAN=1` 或配置 `lan: true` 启动。
 
 ## 配置与数据
 
-下表以默认根目录 `~/.hl` 为例；在全局配置里写 `home: D:/hl-data`（或设环境变量 `HL_HOME`，配置优先）可把 `web/`、`bots/`、`skills/`、`logs/` 整体迁到任意目录。
+下表以默认根目录 `~/.hl` 为例；可在桌面端「全局设置 → 通用 → 配置目录」直接修改，或在全局配置里写 `home: D:/hl-data`（环境变量 `HL_HOME` 兜底，配置优先），把 `web/`、`bots/`、`skills/`、`logs/` 整体迁到任意目录。改目录不会迁移旧数据，需要自行复制。
 
 | 路径 | 内容 |
 |---|---|

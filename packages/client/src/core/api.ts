@@ -13,6 +13,8 @@ import type {
   KnowledgeSearchResultView,
   KnowledgeSuggestionView,
   KnowledgeView,
+  HomeInfo,
+  LanInfo,
   MemoryEpisodesView,
   MemoryFactsView,
   McpCatalogEntry,
@@ -28,6 +30,7 @@ import type {
   ScheduledTaskView,
   SettingsView,
   SkillInstallPreviewView,
+  UpdateStatusView,
   SkillInstallResultView,
   SkillLibraryView,
   ConnectorUpdateView,
@@ -469,6 +472,18 @@ export const api = {
     ),
   inbox: (): Promise<InboxView> => request<InboxView>("/api/inbox"),
   remote: (): Promise<RemoteInfo> => request<RemoteInfo>("/api/remote"),
+  updateCheck: (): Promise<UpdateStatusView> =>
+    request<UpdateStatusView>("/api/update/check", { method: "POST" }),
+  updateDownload: (): Promise<{ started: boolean; message?: string }> =>
+    request<{ started: boolean; message?: string }>("/api/update/download", { method: "POST" }),
+  lan: (): Promise<LanInfo> => request<LanInfo>("/api/lan"),
+  setLan: (enabled: boolean): Promise<LanInfo> =>
+    request<LanInfo>("/api/lan", { method: "POST", body: JSON.stringify({ enabled }) }),
+  home: (): Promise<HomeInfo> => request<HomeInfo>("/api/home"),
+  setHome: (newPath: string): Promise<HomeInfo> =>
+    request<HomeInfo>("/api/home", { method: "POST", body: JSON.stringify({ path: newPath }) }),
+  relaunch: (): Promise<{ ok: boolean }> =>
+    request<{ ok: boolean }>("/api/relaunch", { method: "POST" }),
   markInboxRead: (input: { id?: string; botId?: string }): Promise<InboxView> =>
     request<InboxView>("/api/inbox/read", {
       method: "POST",

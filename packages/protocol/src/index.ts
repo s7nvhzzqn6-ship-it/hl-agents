@@ -545,6 +545,29 @@ export interface RemoteInfo {
   expiresAt: number | null;
 }
 
+/** 桌面端自动更新的检查结果；Web 版返回 unsupported */
+export interface UpdateStatusView {
+  status: "latest" | "available" | "unsupported" | "error";
+  current: string;
+  latest?: string;
+  message?: string;
+}
+
+/** 局域网访问开关状态；supported=false 表示当前运行形态（Web）不支持切换 */
+export interface LanInfo {
+  supported: boolean;
+  enabled: boolean;
+  restartRequired?: boolean;
+}
+
+/** 配置与数据根目录（home）；supported=false 表示只能通过环境变量 HL_HOME 修改 */
+export interface HomeInfo {
+  supported: boolean;
+  current: string;
+  defaultPath?: string;
+  restartRequired?: boolean;
+}
+
 export interface InboxView {
   entries: InboxEntryView[];
   unread: Record<string, number>;

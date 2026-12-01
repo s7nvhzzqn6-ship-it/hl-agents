@@ -1,7 +1,11 @@
+import { createRequire } from "node:module";
 import { createProvider } from "@hl/ai";
 import { ConfigError, createFileLogger, createStderrLogger, ensureWorkspace, loadConfig } from "@hl/harness";
 import type { Logger } from "@hl/harness";
 import { startWebServer } from "./server.ts";
+
+const require = createRequire(import.meta.url);
+const VERSION = (require("../package.json") as { version?: string }).version ?? "0.0.0";
 
 interface CliOptions {
   allowBash: boolean;
@@ -39,6 +43,7 @@ export async function main(argv: string[] = process.argv.slice(2)): Promise<void
     provider,
     allowBash: options.allowBash,
     requireToolApproval: true,
+    version: VERSION,
     port: options.port,
     host: options.host,
     publicUrl: options.publicUrl,
