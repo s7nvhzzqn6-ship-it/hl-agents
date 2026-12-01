@@ -6,7 +6,7 @@
 
 | 路径 | 职责 |
 |---|---|
-| `packages/ai` | Provider 契约、DeepSeek 适配、流式输出与用量 |
+| `packages/ai` | Provider 契约、每供应商独立适配器、流式输出与用量 |
 | `packages/agent-core` | Agent 循环、工具与事件类型 |
 | `packages/harness` | CLI、配置解析、内置工具 `read/write/edit/bash` |
 | `packages/tui` | 终端全屏渲染、输入、滚动与查看层 |
@@ -15,6 +15,8 @@
 | `packages/client` | React UI：App、聊天、设置、任务、记忆、知识库、技能、MCP、连接器与定时任务面板 |
 | `apps/web` | Vite 静态站点壳 |
 | `apps/desktop` | Electron 桌面壳；有可用配置时内嵌 host，否则显示连接页 |
+
+`packages/ai/src/providers/` 中 `openai-compatible.ts` 只放共享 SSE 客户端；`deepseek.ts`、`openai.ts`、`qwen.ts`、`kimi.ts`、`mimo.ts`、`claude.ts`、`google.ts` 各放自己的请求差异；`createProvider()` 按 `ProviderKind` 选择适配器。
 
 依赖方向：`client / desktop / web → protocol + host HTTP/SSE`；`host → protocol + agent-core + ai`；`harness → agent-core + ai + tui`。
 
