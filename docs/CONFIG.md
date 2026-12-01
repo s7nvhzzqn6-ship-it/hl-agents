@@ -4,7 +4,7 @@
 
 ## 1. 本地配置
 
-查找顺序：项目 `<cwd>/.hl/config.yaml` 覆盖 `~/.hl/config.yaml`。未写 `workspace` 时取当前目录；不能是文件系统根或用户主目录。
+查找顺序：项目 `<cwd>/.hl/config.yaml` 覆盖 `~/.hl/config.yaml`。未写 `workspace` 时取当前目录；不能是文件系统根或用户主目录。桌面端首次启动会生成一份 `~/.hl/config.yaml`，也可直接编辑。
 
 ```yaml
 provider:

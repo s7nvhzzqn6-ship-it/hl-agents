@@ -232,6 +232,15 @@ export function App() {
   const [effortSaving, setEffortSaving] = useState(false);
   const [sending, setSending] = useState(false);
   const [stopping, setStopping] = useState(false);
+  const [resetting, setResetting] = useState(false);
+  const [approval, setApproval] = useState<{
+    id: string;
+    botId: string;
+    tool: string;
+    risk: string;
+    input: string;
+  } | null>(null);
+  const [approvalBusy, setApprovalBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [mention, setMention] = useState<{ query: string; start: number } | null>(null);
   const [mentionIndex, setMentionIndex] = useState(0);
@@ -624,6 +633,16 @@ export function App() {
             refreshBotsSoon();
           } else if (event.type === "scheduled.changed") {
             setScheduledVersion((value) => value + 1);
+          } else if (event.type === "approval.requested") {
+            setApproval({
+              id: event.id,
+              botId: event.botId,
+              tool: event.tool,
+              risk: event.risk,
+              input: event.input,
+            });
+          } else if (event.type === "approval.resolved") {
+            setApproval((current) => (current?.id === event.id ? null : current));
           } else if (event.type === "connector.notify") {
             const isWindows = /Windows/i.test(navigator.userAgent);
             if (isWindows && typeof Notification !== "undefined" && Notification.permission === "granted") {
@@ -1300,6 +1319,41 @@ export function App() {
     } catch (caught) {
       setStopping(false);
       setError(caught instanceof Error ? caught.message : String(caught));
+    }
+  }
+
+  async function decideApproval(approved: boolean): Promise<void> {
+    if (!approval || approvalBusy) return;
+    setApprovalBusy(true);
+    try {
+      await api.resolveApproval(approval.id, approved);
+      setApproval(null);
+    } catch (caught) {
+      setError(caught instanceof Error ? caught.message : String(caught));
+    } finally {
+      setApprovalBusy(false);
+    }
+  }
+
+  async function startNewConversation(): Promise<void> {
+    if (!botId || resetting || active) return;
+    if (
+      !window.confirm(
+        "新建对话会清空当前上下文，并把旧对话归档到该 Bot 的数据目录。继续吗？",
+      )
+    ) {
+      return;
+    }
+    setResetting(true);
+    setError(null);
+    try {
+      const snap = await api.resetConversation(botId, true);
+      applySnapshot(snap);
+      setActive(null);
+    } catch (caught) {
+      setError(caught instanceof Error ? caught.message : String(caught));
+    } finally {
+      setResetting(false);
     }
   }
 
@@ -2598,6 +2652,17 @@ export function App() {
             </span>
             <button
               type="button"
+              onClick={() => void startNewConversation()}
+              disabled={!!active || resetting}
+              aria-label="新对话"
+              title="新对话"
+              className="flex h-8 items-center gap-1.5 rounded-lg px-2 text-zinc-500 transition hover:bg-black/[0.05] hover:text-zinc-800 disabled:cursor-not-allowed disabled:opacity-40"
+            >
+              <PlusIcon size={15} />
+              <span className="hidden text-[11px] sm:inline">新对话</span>
+            </button>
+            <button
+              type="button"
               onClick={() => setMemoryOpen(true)}
               aria-label="长期记忆"
               title="长期记忆"
@@ -2784,6 +2849,45 @@ export function App() {
         onSend={() => void panelSend()}
         scrollRef={panelScrollRef}
       />
+
+      {approval ? (
+        <div className="fixed inset-0 z-[80] flex items-center justify-center px-4">
+          <div className="absolute inset-0 bg-black/45 backdrop-blur-sm" />
+          <div
+            role="dialog"
+            aria-modal="true"
+            aria-label="危险操作确认"
+            className="relative w-full max-w-xl rounded-2xl border border-black/[0.08] bg-white p-5 shadow-[0_40px_120px_-24px_rgba(0,0,0,0.35)]"
+          >
+            <div className="text-[15px] font-semibold text-zinc-900">需要确认危险操作</div>
+            <p className="mt-1 text-[12px] leading-5 text-zinc-500">
+              Bot 请求执行 <span className="font-mono text-zinc-800">{approval.tool}</span>
+              （风险：{approval.risk}）。确认后本次调用才会执行。
+            </p>
+            <pre className="thin-scroll mt-3 max-h-52 overflow-auto rounded-xl bg-zinc-950 p-3 font-mono text-[11px] leading-5 text-zinc-100">
+              {approval.input || "{}"}
+            </pre>
+            <div className="mt-4 flex justify-end gap-2">
+              <button
+                type="button"
+                onClick={() => void decideApproval(false)}
+                disabled={approvalBusy}
+                className="h-9 rounded-lg border border-black/10 px-3 text-[12px] text-zinc-700 transition hover:bg-black/[0.04] disabled:opacity-40"
+              >
+                拒绝
+              </button>
+              <button
+                type="button"
+                onClick={() => void decideApproval(true)}
+                disabled={approvalBusy}
+                className="h-9 rounded-lg bg-rose-600 px-3.5 text-[12px] font-medium text-white transition hover:bg-rose-500 disabled:opacity-40"
+              >
+                {approvalBusy ? "处理中…" : "允许本次执行"}
+              </button>
+            </div>
+          </div>
+        </div>
+      ) : null}
 
       {settingsOpen ? (
         <GlobalSettingsDialog
@@ -3050,7 +3154,9 @@ function GlobalSettingsDialog({
   const [view, setView] = useState<SettingsView | null>(null);
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  const [section, setSection] = useState<"models" | "general" | "remote" | "about">("general");
+  const [section, setSection] = useState<
+    "models" | "general" | "data" | "remote" | "about"
+  >("general");
   const [modelEditorOpen, setModelEditorOpen] = useState(false);
   const [modelDropdownOpen, setModelDropdownOpen] = useState(false);
 
@@ -3061,6 +3167,8 @@ function GlobalSettingsDialog({
   const [mModel, setMModel] = useState("");
   const [mBaseUrl, setMBaseUrl] = useState("https://api.deepseek.com");
   const [mApiKey, setMApiKey] = useState("");
+  const [mTesting, setMTesting] = useState(false);
+  const [mTestResult, setMTestResult] = useState<{ ok: boolean; message: string } | null>(null);
 
   // 通用默认值草稿
   const [gSteps, setGSteps] = useState("16");
@@ -3074,6 +3182,9 @@ function GlobalSettingsDialog({
   const [qr, setQr] = useState<string | null>(null);
   const [remoteLoading, setRemoteLoading] = useState(false);
   const [copied, setCopied] = useState<string | null>(null);
+  const [backupBusy, setBackupBusy] = useState(false);
+  const [backupNotice, setBackupNotice] = useState<string | null>(null);
+  const backupInputRef = useRef<HTMLInputElement | null>(null);
 
   function applyView(next: SettingsView): void {
     setView(next);
@@ -3152,6 +3263,7 @@ function GlobalSettingsDialog({
     setMModel("");
     setMBaseUrl("https://api.deepseek.com");
     setMApiKey("");
+    setMTestResult(null);
   }
 
   function beginEdit(entry: SettingsView["models"][number]): void {
@@ -3161,6 +3273,7 @@ function GlobalSettingsDialog({
     setMModel(entry.model);
     setMBaseUrl(entry.baseUrl);
     setMApiKey("");
+    setMTestResult(null);
     setError(null);
     setModelDropdownOpen(false);
     setModelEditorOpen(true);
@@ -3171,6 +3284,43 @@ function GlobalSettingsDialog({
     setError(null);
     setModelDropdownOpen(false);
     setModelEditorOpen(true);
+  }
+
+  async function testModelConnection(): Promise<void> {
+    const model = mModel.trim();
+    const baseUrl = mBaseUrl.trim();
+    if (!model || !/^https?:\/\//.test(baseUrl)) {
+      setMTestResult({ ok: false, message: "请先填写模型 ID 与合法接口地址" });
+      return;
+    }
+    setMTesting(true);
+    setMTestResult(null);
+    try {
+      const result = await api.testModel({
+        ...(editingName ? { name: editingName } : {}),
+        provider: mProvider,
+        model,
+        baseUrl,
+        ...(mApiKey.trim() ? { apiKey: mApiKey.trim() } : {}),
+      });
+      setMTestResult(
+        result.ok
+          ? { ok: true, message: "连接成功 · " + result.latencyMs + " ms" }
+          : {
+              ok: false,
+              message:
+                (result.error?.code ? result.error.code + " · " : "") +
+                (result.error?.message ?? "连接失败"),
+            },
+      );
+    } catch (caught) {
+      setMTestResult({
+        ok: false,
+        message: caught instanceof Error ? caught.message : String(caught),
+      });
+    } finally {
+      setMTesting(false);
+    }
   }
 
   async function saveModel(): Promise<void> {
@@ -3214,6 +3364,48 @@ function GlobalSettingsDialog({
     });
   }
 
+  async function exportBackup(): Promise<void> {
+    if (backupBusy) return;
+    setBackupBusy(true);
+    setBackupNotice(null);
+    setError(null);
+    try {
+      const blob = await api.downloadBackup();
+      const href = URL.createObjectURL(blob);
+      const anchor = document.createElement("a");
+      anchor.href = href;
+      anchor.download = "hl-backup-" + new Date().toISOString().slice(0, 10) + ".json";
+      anchor.click();
+      URL.revokeObjectURL(href);
+      setBackupNotice("备份已开始下载。");
+    } catch (caught) {
+      setError(caught instanceof Error ? caught.message : String(caught));
+    } finally {
+      setBackupBusy(false);
+    }
+  }
+
+  async function restoreBackupFile(file: File): Promise<void> {
+    if (backupBusy) return;
+    if (!window.confirm("导入会覆盖当前 host 数据，并在下一次启动时生效。继续吗？")) {
+      return;
+    }
+    setBackupBusy(true);
+    setBackupNotice(null);
+    setError(null);
+    try {
+      const text = await file.text();
+      const bundle: unknown = JSON.parse(text);
+      await api.restoreBackup(bundle);
+      setBackupNotice("备份已导入；重启 host 或桌面端后生效。");
+    } catch (caught) {
+      setError(caught instanceof Error ? caught.message : String(caught));
+    } finally {
+      setBackupBusy(false);
+      if (backupInputRef.current) backupInputRef.current.value = "";
+    }
+  }
+
   const groupedModels = (() => {
     const groups = new Map<string, SettingsView["models"]>();
     for (const entry of view?.models ?? []) {
@@ -3225,11 +3417,21 @@ function GlobalSettingsDialog({
   })();
 
   const navItems: Array<{
-    key: "models" | "general" | "remote" | "about" | "vault" | "skills" | "mcp" | "connectors";
+    key:
+      | "models"
+      | "general"
+      | "data"
+      | "remote"
+      | "about"
+      | "vault"
+      | "skills"
+      | "mcp"
+      | "connectors";
     label: string;
   }> = [
     { key: "general", label: "通用" },
     { key: "models", label: "模型" },
+    { key: "data", label: "数据" },
     { key: "vault", label: "保管库" },
     { key: "skills", label: "Skills" },
     { key: "mcp", label: "MCP" },
@@ -3549,6 +3751,61 @@ function GlobalSettingsDialog({
               >
                 {saving ? "保存中" : "保存通用配置"}
               </button>
+            </>
+          ) : null}
+
+          {/* 数据备份 */}
+          {section === "data" ? (
+            <>
+              <section className="rounded-xl bg-black/[0.03] p-4">
+                <div className="text-[10px] font-medium uppercase tracking-[0.14em] text-zinc-500">
+                  导出备份
+                </div>
+                <p className="mt-1.5 text-[12px] leading-5 text-zinc-600">
+                  导出 host 数据、Bot 记忆/知识库和技能库为 JSON。配置文件和日志不包含在内。
+                </p>
+                <button
+                  type="button"
+                  onClick={() => void exportBackup()}
+                  disabled={backupBusy}
+                  className="mt-3 h-9 rounded-lg bg-zinc-900 px-3.5 text-[12px] font-medium text-white transition hover:bg-zinc-700 disabled:opacity-40"
+                >
+                  {backupBusy ? "处理中…" : "下载备份"}
+                </button>
+              </section>
+
+              <section className="rounded-xl bg-black/[0.03] p-4">
+                <div className="text-[10px] font-medium uppercase tracking-[0.14em] text-zinc-500">
+                  导入备份
+                </div>
+                <p className="mt-1.5 text-[12px] leading-5 text-zinc-600">
+                  导入后会覆盖当前数据；需要重启 host 或桌面端才生效，运行中的对话不会被立即覆盖。
+                </p>
+                <input
+                  ref={backupInputRef}
+                  type="file"
+                  accept="application/json,.json"
+                  className="hidden"
+                  onChange={(event) => {
+                    const file = event.target.files?.[0];
+                    if (file) void restoreBackupFile(file);
+                  }}
+                />
+                <button
+                  type="button"
+                  onClick={() => backupInputRef.current?.click()}
+                  disabled={backupBusy}
+                  className="mt-3 h-9 rounded-lg border border-black/10 bg-white px-3.5 text-[12px] text-zinc-700 transition hover:bg-black/[0.04] disabled:opacity-40"
+                >
+                  选择备份文件
+                </button>
+              </section>
+
+              {backupNotice ? (
+                <div className="rounded-xl border border-emerald-500/20 bg-emerald-500/10 px-3 py-2 text-[12px] text-emerald-700">
+                  {backupNotice}
+                </div>
+              ) : null}
             </>
           ) : null}
 
@@ -3873,6 +4130,18 @@ function GlobalSettingsDialog({
                   {error}
                 </div>
               ) : null}
+              {mTestResult ? (
+                <div
+                  className={
+                    "sm:col-span-2 rounded-lg px-3 py-2 text-[11px] " +
+                    (mTestResult.ok
+                      ? "bg-emerald-500/10 text-emerald-700"
+                      : "bg-rose-500/10 text-rose-700")
+                  }
+                >
+                  {mTestResult.message}
+                </div>
+              ) : null}
             </div>
           </div>
 
@@ -3889,8 +4158,16 @@ function GlobalSettingsDialog({
             </button>
             <button
               type="button"
+              onClick={() => void testModelConnection()}
+              disabled={mTesting || saving}
+              className="h-9 rounded-lg border border-black/10 px-3 text-[12px] text-zinc-700 transition hover:bg-black/[0.04] disabled:opacity-40"
+            >
+              {mTesting ? "测试中…" : "测试连接"}
+            </button>
+            <button
+              type="button"
               onClick={() => void saveModel()}
-              disabled={saving}
+              disabled={saving || mTesting}
               className="h-9 rounded-lg bg-zinc-900 px-3.5 text-[12px] font-medium text-white transition hover:bg-zinc-700 disabled:opacity-40"
             >
               {editingName ? "保存修改" : "添加模型"}

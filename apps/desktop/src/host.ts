@@ -63,6 +63,7 @@ export async function startEmbeddedHost(options: { devUiUrl?: string }): Promise
     provider,
     // bash 工具依赖 PATH 里的 bash（Windows 上由 Git Bash 提供）；没有就关掉
     allowBash: process.env.HL_DESKTOP_BASH === "0" ? false : bashAvailable(),
+    requireToolApproval: true,
     port: parsePort(),
     // 手机扫码连接需要 host 监听局域网；默认仍只绑 loopback，显式 opt-in 才开放
     ...(process.env.HL_DESKTOP_LAN === "1" ? { host: "0.0.0.0" } : {}),

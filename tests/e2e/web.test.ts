@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readdir, readFile, rm, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import type { CompletionRequest, Provider, ProviderEvent } from "@hl/ai";
@@ -2926,6 +2926,51 @@ test("web: stable prefix survives turns and tool steps", async () => {
     assert.equal(dynamicMessage.role, "user");
     assert.ok(dynamicMessage.content.includes("user.job"));
     assert.ok(dynamicMessage.content.includes("再说一次"));
+  } finally {
+    await server?.close().catch(() => undefined);
+    await rm(workspace, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 });
+  }
+});
+
+test("web: new conversation archives the previous thread", async () => {
+  const workspace = await mkdtemp(path.join(os.tmpdir(), "hl-web-reset-"));
+  const dataDir = path.join(workspace, "web");
+  let server: RunningWebServer | null = null;
+  try {
+    const provider = new FakeProvider([
+      [
+        { type: "text", delta: "first" },
+        { type: "done", stopReason: "end" },
+      ],
+      [
+        { type: "text", delta: "second" },
+        { type: "done", stopReason: "end" },
+      ],
+    ]);
+    server = await start(workspace, dataDir, provider);
+    const cookie = await authCookie(server);
+    const headers = { "Content-Type": "application/json", Cookie: cookie };
+    await conversation(server, headers);
+    for (const [index, input] of ["第一轮", "第二轮"].entries()) {
+      const response = await fetch(server.url + BOT + "/turns", {
+        method: "POST",
+        headers,
+        body: JSON.stringify({ input, clientTurnId: "ct-reset-" + index }),
+      });
+      assert.equal(response.status, 202);
+      await waitForTurns(server, headers, index + 1);
+    }
+
+    const reset = await fetch(server.url + BOT + "/conversation/reset", {
+      method: "POST",
+      headers,
+      body: JSON.stringify({ archive: true }),
+    });
+    assert.equal(reset.status, 200);
+    const after = await conversation(server, headers);
+    assert.equal(after.turns.length, 0);
+    const archived = await readdir(path.join(dataDir, "bots", "main", "conversations"));
+    assert.ok(archived.some((file) => file.endsWith(".json")));
   } finally {
     await server?.close().catch(() => undefined);
     await rm(workspace, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 });

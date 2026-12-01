@@ -2,7 +2,17 @@ import { existsSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
-import { app, BrowserWindow, Menu, dialog, ipcMain, nativeTheme } from "electron";
+import {
+  app,
+  BrowserWindow,
+  Menu,
+  dialog,
+  ipcMain,
+  nativeImage,
+  nativeTheme,
+  Notification,
+  Tray,
+} from "electron";
 import type { RunningWebServer } from "@hl/host";
 import {
   connectToHost,
@@ -12,10 +22,12 @@ import {
   writeClientConfig,
 } from "./client.ts";
 import { startEmbeddedHost } from "./host.ts";
-import { createAppWindow, createConnectWindow } from "./windows.ts";
+import { saveSetupConfig } from "./setup.ts";
+import { createAppWindow, createConnectWindow, createSetupWindow } from "./windows.ts";
 
 const DIST_DIR = path.dirname(fileURLToPath(import.meta.url));
 const CONNECT_PAGE = path.join(DIST_DIR, "connect.html");
+const SETUP_PAGE = path.join(DIST_DIR, "setup.html");
 const PRELOAD = path.join(DIST_DIR, "preload.cjs");
 const WINDOW_TITLE = "HL Agents";
 
@@ -25,16 +37,25 @@ const devUiUrl = process.env.HL_DESKTOP_UI_URL?.replace(/\/$/, "");
 let embeddedHost: RunningWebServer | null = null;
 let mainWindow: BrowserWindow | null = null;
 let connectWindow: BrowserWindow | null = null;
+let setupWindow: BrowserWindow | null = null;
+let tray: Tray | null = null;
 let quitting = false;
+let lastInboxId = "";
+let embeddedUrl = "";
+let unsubscribeNotifications: (() => void) | null = null;
+
+const TRAY_ICON =
+  "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAABAAAAAQCAYAAAAf8/9hAAAAN0lEQVR4nGPQb/jPQAmmSDM+A/7jwEQZgEszVkNI1YxhCDmaUQwZNYDKBlAcjVRJSFRJyvTNjQDVWSWnTwRJ5AAAAABJRU5ErkJggg==";
 
 app.setName(WINDOW_TITLE);
+app.setAppUserModelId("com.hl.agents");
 // 便携/冒烟场景把 Electron userData 指到别处，避免和正式安装的实例抢锁
 const customUserData = process.env.HL_DESKTOP_USER_DATA;
 if (customUserData) app.setPath("userData", customUserData);
 // Web UI 是浅色主题；强制浅色，避免 Windows 深色模式下出现一条黑色标题栏
 nativeTheme.themeSource = "light";
 
-type Mode = "embedded" | "client";
+type Mode = "setup" | "embedded" | "client";
 
 /** 本机是否有可用的 hl 配置（有则可以直接内嵌 host） */
 function hasLocalConfig(): boolean {
@@ -50,18 +71,114 @@ async function resolveMode(): Promise<Mode> {
   if (explicit === "client" || explicit === "embedded") return explicit;
   if (process.env.HL_DESKTOP_HOST_URL) return "client";
   if ((await readClientConfig()).hostUrl) return "client";
-  // 有本地配置就自带 host（Windows 也可以，host 本身不依赖 POSIX shell）；
-  // 没有配置就打开连接页，连已经运行的 host。
-  return hasLocalConfig() ? "embedded" : "client";
+  // 有本地配置就自带 host；首次启动先配置本地模型，或从设置页连接已有 host。
+  return hasLocalConfig() ? "embedded" : "setup";
+}
+
+function showMainWindow(): void {
+  const win = mainWindow;
+  if (win && !win.isDestroyed()) {
+    if (win.isMinimized()) win.restore();
+    win.show();
+    win.focus();
+    return;
+  }
+  const setup = setupWindow;
+  if (setup && !setup.isDestroyed()) {
+    setup.show();
+    setup.focus();
+    return;
+  }
+  const connect = connectWindow;
+  if (connect && !connect.isDestroyed()) {
+    connect.show();
+    connect.focus();
+    return;
+  }
+  if (embeddedHost && embeddedUrl) {
+    openMain(embeddedUrl, embeddedUrl + "/");
+    return;
+  }
+  void bootstrap();
 }
 
 function openMain(baseUrl: string, targetUrl: string, allowDevOrigin = false): void {
   const win = createAppWindow(baseUrl, allowDevOrigin ? devUiUrl : undefined);
   mainWindow = win;
+  win.on("close", (event) => {
+    if (!quitting && tray && embeddedHost) {
+      event.preventDefault();
+      win.hide();
+    }
+  });
   win.on("closed", () => {
     mainWindow = null;
   });
   void win.loadURL(targetUrl);
+}
+
+function createTray(): void {
+  if (tray) return;
+  try {
+    tray = new Tray(nativeImage.createFromDataURL(TRAY_ICON));
+    tray.setToolTip(WINDOW_TITLE);
+    tray.on("double-click", showMainWindow);
+    refreshTrayMenu();
+  } catch {
+    // 无图形环境或系统不支持托盘时退回普通窗口模式
+    tray = null;
+  }
+}
+
+function refreshTrayMenu(): void {
+  if (!tray) return;
+  let openAtLogin = false;
+  try {
+    openAtLogin = app.getLoginItemSettings().openAtLogin;
+  } catch {
+    // 部分 Linux 环境不支持开机自启
+  }
+  tray.setContextMenu(
+    Menu.buildFromTemplate([
+      { label: "显示主窗口", click: showMainWindow },
+      {
+        label: "开机自启",
+        type: "checkbox",
+        checked: openAtLogin,
+        click: (item) => {
+          try {
+            app.setLoginItemSettings({ openAtLogin: item.checked });
+          } catch {
+            item.checked = !item.checked;
+          }
+          refreshTrayMenu();
+        },
+      },
+      { type: "separator" },
+      {
+        label: "退出",
+        click: () => app.quit(),
+      },
+    ]),
+  );
+}
+
+async function notifyNewInbox(host: RunningWebServer): Promise<void> {
+  if (!Notification.isSupported()) return;
+  try {
+    const view = await host.manager.inboxView();
+    const entry = view.entries.find((item) => !item.read);
+    if (!entry || entry.id === lastInboxId) return;
+    lastInboxId = entry.id;
+    const notification = new Notification({
+      title: WINDOW_TITLE,
+      body: entry.title || "有新的回复",
+    });
+    notification.on("click", showMainWindow);
+    notification.show();
+  } catch {
+    // 通知失败不阻塞 host
+  }
 }
 
 function openConnect(initial: string, message?: string): void {
@@ -76,6 +193,18 @@ function openConnect(initial: string, message?: string): void {
   connectWindow = win;
   win.on("closed", () => {
     connectWindow = null;
+  });
+}
+
+function openSetup(): void {
+  if (setupWindow) {
+    setupWindow.focus();
+    return;
+  }
+  const win = createSetupWindow(PRELOAD, SETUP_PAGE);
+  setupWindow = win;
+  win.on("closed", () => {
+    setupWindow = null;
   });
 }
 
@@ -94,8 +223,13 @@ async function runEmbedded(): Promise<void> {
   // 局域网模式下 host.url 是 http://0.0.0.0:<port>，不能用于本机请求和 Host 校验；
   // 桌面内部一律走 loopback，手机可访问的地址由 /api/remote 单独提供。
   const localUrl = "http://127.0.0.1:" + host.port;
+  embeddedUrl = localUrl;
   const status = await ensureSession(localUrl, host.bootstrapUrl);
   if (status !== "ok") throw new Error("本地会话建立失败（bootstrap 未生效）");
+  unsubscribeNotifications?.();
+  unsubscribeNotifications = host.manager.subscribeHostEvents((event) => {
+    if (event.type === "inbox.changed") void notifyNewInbox(host);
+  });
   openMain(localUrl, devUiUrl ? devUiUrl + "/" : localUrl + "/", true);
 }
 
@@ -130,7 +264,8 @@ async function runClient(): Promise<void> {
 
 async function bootstrap(): Promise<void> {
   const mode = await resolveMode();
-  if (mode === "client") await runClient();
+  if (mode === "setup") openSetup();
+  else if (mode === "client") await runClient();
   else await runEmbedded();
 }
 
@@ -141,6 +276,33 @@ ipcMain.handle("hl:connect", async (event, input: unknown) => {
   const result = await connectToHost(typeof input === "string" ? input : "");
   if (!result.ok) return result;
   await finishConnect(result.baseUrl);
+  return { ok: true };
+});
+
+ipcMain.handle("hl:save-setup", async (event, input: unknown) => {
+  if (!setupWindow || event.sender.id !== setupWindow.webContents.id) {
+    return { ok: false, message: "非法请求" };
+  }
+  try {
+    await saveSetupConfig((input ?? {}) as Record<string, unknown>);
+    await runEmbedded();
+    const win = setupWindow;
+    setupWindow = null;
+    if (win && !win.isDestroyed()) win.close();
+    return { ok: true };
+  } catch (error) {
+    return { ok: false, message: error instanceof Error ? error.message : String(error) };
+  }
+});
+
+ipcMain.handle("hl:connect-existing", async (event) => {
+  if (!setupWindow || event.sender.id !== setupWindow.webContents.id) {
+    return { ok: false };
+  }
+  const win = setupWindow;
+  setupWindow = null;
+  if (win && !win.isDestroyed()) win.close();
+  openConnect("");
   return { ok: true };
 });
 
@@ -155,7 +317,11 @@ if (!app.requestSingleInstanceLock()) {
     win.focus();
   });
 
-  app.on("window-all-closed", () => app.quit());
+  app.on("window-all-closed", () => {
+    if (!tray || quitting || !embeddedHost) app.quit();
+  });
+
+  app.on("activate", showMainWindow);
 
   app.on("before-quit", (event) => {
     if (quitting || !embeddedHost) return;
@@ -168,6 +334,7 @@ if (!app.requestSingleInstanceLock()) {
 
   app.whenReady().then(async () => {
     if (process.platform !== "darwin") Menu.setApplicationMenu(null);
+    createTray();
     try {
       await bootstrap();
     } catch (error) {

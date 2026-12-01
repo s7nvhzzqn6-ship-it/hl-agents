@@ -42,6 +42,31 @@ export function createAppWindow(baseUrl: string, devUrl?: string): BrowserWindow
   return win;
 }
 
+/** 首次启动设置窗口：只服务本地配置创建；完成后关闭。 */
+export function createSetupWindow(preloadPath: string, pagePath: string): BrowserWindow {
+  const win = new BrowserWindow({
+    width: 620,
+    height: 640,
+    resizable: false,
+    maximizable: false,
+    fullscreenable: false,
+    show: false,
+    title: "初始化 HL Agents",
+    backgroundColor: "#0b0b0c",
+    autoHideMenuBar: true,
+    webPreferences: {
+      preload: preloadPath,
+      contextIsolation: true,
+      nodeIntegration: false,
+      sandbox: true,
+    },
+  });
+  attachGuards(win, new Set<string>());
+  win.once("ready-to-show", () => win.show());
+  void win.loadFile(pagePath);
+  return win;
+}
+
 /** 连接页窗口：preload 只服务这一页，连上后关闭，主窗口不再带桥 */
 export function createConnectWindow(
   preloadPath: string,

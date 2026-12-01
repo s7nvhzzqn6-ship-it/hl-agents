@@ -118,6 +118,18 @@ export class ConversationStore {
     await atomicWrite(this.conversationPath(record.botId), JSON.stringify(record, null, 2));
   }
 
+  /** 归档当前对话；空对话不生成文件。返回归档路径，未归档时返回 null。 */
+  async archive(botId: string): Promise<string | null> {
+    const record = await this.read(botId);
+    if (!record || (record.messages.length === 0 && record.turns.length === 0)) return null;
+    const dir = path.join(this.botDir(botId), "conversations");
+    await ensureDir(dir);
+    const stamp = new Date().toISOString().replace(/[:.]/g, "-");
+    const target = path.join(dir, stamp + ".json");
+    await atomicWrite(target, JSON.stringify(record, null, 2));
+    return target;
+  }
+
   async appendLog(botId: string, entry: ConversationLogEntry): Promise<void> {
     await ensureDir(this.botDir(botId));
     await appendFile(this.logPath(botId), JSON.stringify(entry) + "\n", { mode: 0o600 });

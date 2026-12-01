@@ -37,6 +37,12 @@ export interface RuntimeOptions {
   maxTokens?: number;
   reasoningEffort?: ReasoningEffort;
   logger?: (event: Record<string, unknown>) => void;
+  /** 危险工具执行前由宿主审批；返回 false 时拒绝本次调用。 */
+  approveTool?: (request: {
+    tool: import("../types.ts").Tool;
+    input: unknown;
+    ctx: ToolContext;
+  }) => Promise<boolean>;
 }
 
 const MAX_CONTEXT_BYTES = 64 * 1024;
@@ -55,6 +61,13 @@ export class AgentRuntime {
   private readonly maxTokens: number | undefined;
   private reasoningEffort: ReasoningEffort | undefined;
   private readonly logger: ((event: Record<string, unknown>) => void) | undefined;
+  private readonly approveTool:
+    | ((request: {
+        tool: import("../types.ts").Tool;
+        input: unknown;
+        ctx: ToolContext;
+      }) => Promise<boolean>)
+    | undefined;
   private messages: Message[];
   /** 宿主注入：返回当前排队的用户插话；每次模型步前拉取 */
   private userMessageSource: (() => string[]) | undefined;
@@ -82,6 +95,7 @@ export class AgentRuntime {
     this.maxTokens = options.maxTokens;
     this.reasoningEffort = options.reasoningEffort;
     this.logger = options.logger;
+    this.approveTool = options.approveTool;
     this.messages = [{ role: "system", content: this.systemPrompt }];
   }
 
@@ -408,6 +422,17 @@ export class AgentRuntime {
       budget: { maxSteps: this.maxSteps, maxToolCalls: this.maxToolCalls },
       callId: call.id,
     };
+
+    if (tool.risk === "destructive" && this.approveTool) {
+      const approved = await this.approveTool({ tool, input, ctx: context });
+      if (!approved) {
+        return {
+          ok: false,
+          content: "Tool call denied by user: " + call.name,
+          error: { code: "TOOL_DENIED", message: "tool call denied by user", retryable: false },
+        };
+      }
+    }
 
     const started = Date.now();
     this.logger?.({ event: "tool.call", name: call.name, callId: call.id });

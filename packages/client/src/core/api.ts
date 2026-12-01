@@ -134,6 +134,11 @@ export const api = {
     const query = "?limit=" + limit + (before ? "&before=" + encodeURIComponent(before) : "");
     return request<ConversationSnapshot>(botPath(botId) + "/conversation" + query);
   },
+  resetConversation: (botId: string, archive = true): Promise<ConversationSnapshot> =>
+    request<ConversationSnapshot>(botPath(botId) + "/conversation/reset", {
+      method: "POST",
+      body: JSON.stringify({ archive }),
+    }),
   startTurn: (
     botId: string,
     input: string,
@@ -191,6 +196,36 @@ export const api = {
     request<SettingsView>("/api/settings", {
       method: "PATCH",
       body: JSON.stringify(input),
+    }),
+  resolveApproval: (id: string, approved: boolean): Promise<{ ok: boolean }> =>
+    request("/api/approvals/" + encodeURIComponent(id), {
+      method: "POST",
+      body: JSON.stringify({ approved }),
+    }),
+  testModel: (input: {
+    name?: string;
+    provider?: ModelProvider;
+    model?: string;
+    baseUrl?: string;
+    apiKey?: string;
+  }): Promise<{
+    ok: boolean;
+    latencyMs: number;
+    error?: { code: string; message: string };
+  }> =>
+    request("/api/settings/models/test", {
+      method: "POST",
+      body: JSON.stringify(input),
+    }),
+  downloadBackup: async (): Promise<Blob> => {
+    const response = await fetch("/api/backup", { credentials: "same-origin" });
+    if (!response.ok) throw await responseError(response);
+    return await response.blob();
+  },
+  restoreBackup: (bundle: unknown): Promise<{ ok: boolean; restartRequired: boolean }> =>
+    request("/api/backup/restore", {
+      method: "POST",
+      body: JSON.stringify(bundle),
     }),
   botSettings: (botId: string): Promise<BotSettingsView> =>
     request<BotSettingsView>(botPath(botId) + "/settings"),

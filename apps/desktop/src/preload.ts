@@ -4,4 +4,7 @@ import { contextBridge, ipcRenderer } from "electron";
 contextBridge.exposeInMainWorld("hlDesktop", {
   connect: (input: string): Promise<{ ok: boolean; message?: string }> =>
     ipcRenderer.invoke("hl:connect", input),
+  saveSetup: (input: unknown): Promise<{ ok: boolean; message?: string }> =>
+    ipcRenderer.invoke("hl:save-setup", input),
+  connectExisting: (): Promise<{ ok: boolean }> => ipcRenderer.invoke("hl:connect-existing"),
 });

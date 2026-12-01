@@ -8,6 +8,8 @@ const HOST_EVENT_TYPES = new Set([
   "proposal.changed",
   "vault.changed",
   "scheduled.changed",
+  "approval.requested",
+  "approval.resolved",
 ]);
 
 export interface StreamHandlers {

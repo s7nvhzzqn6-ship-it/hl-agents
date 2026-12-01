@@ -23,10 +23,10 @@
 
 ### Web / 桌面
 
-1. `pnpm web` 启动 host，监听 `127.0.0.1:8787`；`--lan` 或 `HL_DESKTOP_LAN=1` 监听局域网。
+1. `pnpm web` 启动 host，监听 `127.0.0.1:8787`；`--lan` 或 `HL_DESKTOP_LAN=1` 监听局域网。桌面端首次启动先写本地配置，再启动内嵌 host。
 2. 首次访问一次性 bootstrap URL 设置 HttpOnly cookie；之后 REST 与 SSE 都依赖 cookie。
-3. React 客户端通过 `/api/events`（SSE）接收 Bot、Turn、Task、MCP、连接器与定时任务事件，通过 REST 读取和修改状态。
-4. `BotManager.startTurn` 组装上下文、注入工具、调用 Provider、执行工具并广播事件。专助手不能直接作为普通 Turn 执行，必须走内部任务契约。
+3. React 客户端通过 `/api/events`（SSE）接收 Bot、Turn、Task、Approval、MCP、连接器与定时任务事件，通过 REST 读取和修改状态。
+4. `BotManager.startTurn` 组装上下文、注入工具、调用 Provider、执行工具并广播事件。destructive 工具执行前通过 `approval.requested` 事件等待用户确认；专助手不能直接作为普通 Turn 执行，必须走内部任务契约。
 
 ### 定时任务
 
@@ -42,6 +42,8 @@ host 数据默认在 `~/.hl/web`：
 - `mcp.json`、`mcp.d/`、`mcp-catalog.json`：MCP 配置
 - `vault/`：保险库密文
 - `host.lock`：单 host 锁
+
+备份导出 `~/.hl/web`、`~/.hl/bots`、`~/.hl/skills` 为 JSON；导入写入 `~/.hl/restore-pending.json`，下次 host 启动时在 store 初始化前应用。
 
 Bot 身份与长期数据默认在 `~/.hl/bots/<id>`：
 

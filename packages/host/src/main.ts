@@ -38,6 +38,7 @@ export async function main(argv: string[] = process.argv.slice(2)): Promise<void
     config,
     provider,
     allowBash: options.allowBash,
+    requireToolApproval: true,
     port: options.port,
     host: options.host,
     publicUrl: options.publicUrl,

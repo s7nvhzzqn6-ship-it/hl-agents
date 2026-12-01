@@ -25,6 +25,7 @@ import { TaskStore } from "./tasks.ts";
 import { ScheduledTaskStore } from "./scheduled-tasks.ts";
 import { FactProposalStore } from "./fact-proposals.ts";
 import { CredentialVault } from "./vault.ts";
+import { applyPendingRestore, createBackup, stageRestore, type BackupRoots } from "./backup.ts";
 
 const DEFAULT_PORT = 8787;
 
@@ -32,6 +33,8 @@ export interface WebServerOptions {
   config: AppConfig;
   provider: Provider;
   allowBash?: boolean;
+  /** 生产入口默认开启 destructive 工具审批；测试可关闭 */
+  requireToolApproval?: boolean;
   dataDir?: string;
   // Bot 注册表目录（~/.hl/bots）；测试可覆盖
   botsDir?: string;
@@ -73,6 +76,9 @@ function lanAddresses(): string[] {
 
 export async function startWebServer(options: WebServerOptions): Promise<RunningWebServer> {
   const dataDir = options.dataDir ?? path.join(os.homedir(), ".hl", "web");
+  const botsDir = options.botsDir ?? path.join(os.homedir(), ".hl", "bots");
+  const skillsDir = options.skillsDir ?? path.join(os.homedir(), ".hl", "skills");
+  await applyPendingRestore({ dataDir, botsDir, skillsDir });
   const host = options.host ?? "127.0.0.1";
   const lanIps = host === "127.0.0.1" || host === "localhost" || host === "::1"
     ? []
@@ -89,13 +95,11 @@ export async function startWebServer(options: WebServerOptions): Promise<Running
   const store = new ConversationStore(dataDir);
   const settings = new SettingsStore(dataDir);
   const inbox = new InboxStore(dataDir);
-  const registry = new BotRegistry(
-    options.botsDir ?? path.join(os.homedir(), ".hl", "bots"),
-  );
+  const registry = new BotRegistry(botsDir);
   const memory = new MemoryStore(registry.root);
   const knowledge = new KnowledgeStore(registry.root);
   const skills = new SkillLibrary({
-    root: options.skillsDir ?? path.join(os.homedir(), ".hl", "skills"),
+    root: skillsDir,
     localDirs: options.skillLocalDirs,
   });
   const mcpServers = new McpServerStore(dataDir);
@@ -120,6 +124,7 @@ export async function startWebServer(options: WebServerOptions): Promise<Running
       config: options.config,
       provider: options.provider,
       allowBash: options.allowBash ?? true,
+      requireToolApproval: options.requireToolApproval === true,
       store,
       settings,
       registry,
@@ -164,6 +169,7 @@ export async function startWebServer(options: WebServerOptions): Promise<Running
       staticDir,
       publicUrl: options.publicUrl,
       remote: remoteInfo,
+      backupRoots: { dataDir, botsDir, skillsDir },
     });
   });
   // 浏览器会复用 keep-alive 连接；把服务端超时设得比客户端更长，避免
@@ -250,6 +256,7 @@ interface HandlerContext {
   staticDir: string;
   publicUrl?: string;
   remote: () => { enabled: boolean; urls: string[] };
+  backupRoots: BackupRoots;
 }
 
 async function handleRequest(
@@ -849,6 +856,40 @@ async function routeApi(
     throw new HttpError(405, "METHOD_NOT_ALLOWED", "method not allowed");
   }
 
+  if (segments[1] === "approvals" && segments[2] && method === "POST") {
+    const body = await readJson(req);
+    ctx.manager.resolveApproval(decodeURIComponent(segments[2]), body.approved === true);
+    sendJson(res, 200, { ok: true });
+    return;
+  }
+
+  if (url.pathname === "/api/backup") {
+    if (method !== "GET") throw new HttpError(405, "METHOD_NOT_ALLOWED", "method not allowed");
+    const bundle = await createBackup(ctx.backupRoots);
+    res.writeHead(200, {
+      "Content-Type": "application/json; charset=utf-8",
+      "Content-Disposition": 'attachment; filename="hl-backup-' + new Date().toISOString().slice(0, 10) + '.json"',
+      "Cache-Control": "no-store",
+    });
+    res.end(JSON.stringify(bundle));
+    return;
+  }
+
+  if (url.pathname === "/api/backup/restore") {
+    if (method !== "POST") throw new HttpError(405, "METHOD_NOT_ALLOWED", "method not allowed");
+    const body = await readJson(req, 200 * 1024 * 1024);
+    await stageRestore(body, ctx.backupRoots);
+    sendJson(res, 200, { ok: true, restartRequired: true });
+    return;
+  }
+
+  if (url.pathname === "/api/settings/models/test") {
+    if (method !== "POST") throw new HttpError(405, "METHOD_NOT_ALLOWED", "method not allowed");
+    const body = await readJson(req);
+    sendJson(res, 200, await ctx.manager.testModel(body));
+    return;
+  }
+
   if (url.pathname === "/api/settings") {
     if (method === "GET") {
       sendJson(res, 200, ctx.manager.settingsView());
@@ -1162,6 +1203,12 @@ async function routeApi(
       throw new HttpError(404, "NOT_FOUND", "not found");
     }
 
+    if (segments[3] === "conversation" && segments[4] === "reset" && method === "POST") {
+      const body = await readJson(req);
+      sendJson(res, 200, await ctx.manager.resetConversation(botId, body.archive !== false));
+      return;
+    }
+
     if (segments[3] === "conversation" && method === "GET") {
       const limit = Number(url.searchParams.get("limit") ?? "50");
       const before = url.searchParams.get("before") ?? undefined;
@@ -1336,13 +1383,16 @@ async function readBody(req: http.IncomingMessage, limit: number): Promise<Buffe
   return Buffer.concat(chunks);
 }
 
-async function readJson(req: http.IncomingMessage): Promise<Record<string, unknown>> {
+async function readJson(
+  req: http.IncomingMessage,
+  limit = 1_024_000,
+): Promise<Record<string, unknown>> {
   const chunks: Buffer[] = [];
   let size = 0;
   for await (const chunk of req) {
     const buffer = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk);
     size += buffer.length;
-    if (size > 1_024_000) throw new HttpError(413, "INVALID_INPUT", "request body too large");
+    if (size > limit) throw new HttpError(413, "INVALID_INPUT", "request body too large");
     chunks.push(buffer);
   }
   if (chunks.length === 0) return {};

@@ -469,7 +469,17 @@ export interface StartTurnResult {
 
 /** host 级事件（/api/events，W2a）：多标签页同步，不传 transcript */
 export type HostEvent =
-  | { type: "bot.changed"; id: string; action: "created" | "updated" | "turn.started" | "turn.ended" | "phase" }
+  | {
+      type: "bot.changed";
+      id: string;
+      action:
+        | "created"
+        | "updated"
+        | "turn.started"
+        | "turn.ended"
+        | "phase"
+        | "conversation.reset";
+    }
   | { type: "inbox.changed"; id: string; action: "appended" | "read" }
   | { type: "work.changed"; id: string; action: string }
   | { type: "task.changed"; id: string; action: "created" | "status" | "result" }
@@ -515,7 +525,17 @@ export type HostEvent =
         | "toggled"
         | "run.started"
         | "run.finished";
-    };
+    }
+  | {
+      type: "approval.requested";
+      id: string;
+      botId: string;
+      tool: string;
+      risk: string;
+      input: string;
+      createdAt: number;
+    }
+  | { type: "approval.resolved"; id: string; approved: boolean };
 
 /** 远程访问信息（配对二维码/链接） */
 export interface RemoteInfo {

@@ -1,0 +1,207 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="utf-8" />
+    <meta
+      http-equiv="Content-Security-Policy"
+      content="default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'"
+    />
+    <title>初始化 HL Agents</title>
+    <style>
+      :root {
+        color-scheme: dark;
+        --bg: #0d0d10;
+        --card: #16161b;
+        --line: #2a2a33;
+        --text: #ececf1;
+        --muted: #9a9aa8;
+        --accent: #2f80ff;
+      }
+      * { box-sizing: border-box; }
+      body {
+        margin: 0;
+        min-height: 100vh;
+        padding: 26px;
+        background: radial-gradient(120% 90% at 50% -20%, #1b2233 0%, var(--bg) 55%);
+        color: var(--text);
+        font: 13px/1.6 system-ui, -apple-system, "Segoe UI", "Microsoft YaHei", sans-serif;
+        user-select: none;
+      }
+      h1 { margin: 0 0 4px; font-size: 18px; font-weight: 600; }
+      p.sub { margin: 0 0 18px; color: var(--muted); font-size: 12px; }
+      .grid { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; }
+      .full { grid-column: 1 / -1; }
+      label { display: block; color: var(--muted); font-size: 12px; }
+      input, select {
+        width: 100%;
+        margin-top: 6px;
+        padding: 9px 11px;
+        border: 1px solid var(--line);
+        border-radius: 9px;
+        background: var(--card);
+        color: var(--text);
+        font: inherit;
+        outline: none;
+        user-select: text;
+      }
+      input:focus, select:focus {
+        border-color: #3b6fd4;
+        box-shadow: 0 0 0 3px rgba(47, 128, 255, 0.15);
+      }
+      .hint { margin-top: 5px; color: #777785; font-size: 11px; }
+      button {
+        width: 100%;
+        margin-top: 14px;
+        padding: 10px 12px;
+        border: 0;
+        border-radius: 9px;
+        background: var(--accent);
+        color: #fff;
+        font: 600 13px/1.2 inherit;
+        cursor: pointer;
+      }
+      button.secondary {
+        margin-top: 8px;
+        background: transparent;
+        border: 1px solid var(--line);
+        color: var(--text);
+      }
+      button:disabled { opacity: 0.55; cursor: default; }
+      .note {
+        margin-top: 12px;
+        padding: 9px 11px;
+        border: 1px solid var(--line);
+        border-radius: 9px;
+        color: #ffb4b4;
+        background: rgba(255, 107, 107, 0.08);
+        font-size: 12px;
+      }
+      .note.ok { color: #a7f3d0; background: rgba(16, 185, 129, 0.08); }
+      .divider {
+        margin: 20px 0 12px;
+        padding-top: 16px;
+        border-top: 1px solid var(--line);
+        color: var(--muted);
+        font-size: 12px;
+      }
+      [hidden] { display: none !important; }
+    </style>
+  </head>
+  <body>
+    <h1>初始化 HL Agents</h1>
+    <p class="sub">创建本地配置后，桌面端会内嵌 host 并直接开始使用。</p>
+
+    <form id="form">
+      <div class="grid">
+        <label>
+          供应商
+          <select id="provider"></select>
+        </label>
+        <label>
+          模型 ID
+          <input id="model" spellcheck="false" autocomplete="off" />
+        </label>
+        <label class="full">
+          接口地址
+          <input id="baseUrl" spellcheck="false" autocomplete="off" />
+        </label>
+        <label class="full">
+          API Key
+          <input id="apiKey" type="password" spellcheck="false" autocomplete="off" placeholder="sk-…" />
+          <div class="hint">只写入本机 ~/.hl/config.yaml，不会上传。</div>
+        </label>
+        <label class="full">
+          工作目录
+          <input id="workspace" spellcheck="false" autocomplete="off" />
+          <div class="hint">Agent 的文件工具只能在这个目录内读写。默认 ~/.hl/workspace。</div>
+        </label>
+      </div>
+
+      <div id="note" class="note" hidden></div>
+      <button id="submit" type="submit">创建配置并启动</button>
+    </form>
+
+    <div class="divider">已经有一个运行中的 Host？</div>
+    <button id="connectExisting" class="secondary" type="button">连接已有 Host</button>
+
+    <script>
+      const PRESETS = {
+        deepseek: { baseUrl: "https://api.deepseek.com", model: "deepseek-v4-flash", label: "DeepSeek" },
+        openai: { baseUrl: "https://api.openai.com/v1", model: "gpt-5.6", label: "OpenAI" },
+        qwen: { baseUrl: "https://dashscope.aliyuncs.com/compatible-mode/v1", model: "qwen4-max", label: "千问" },
+        kimi: { baseUrl: "https://api.moonshot.cn/v1", model: "kimi-k3.1-pro", label: "Kimi" },
+        mimo: { baseUrl: "https://api.xiaomimimo.com/v1", model: "mimo-v2.6-pro", label: "MiMo" },
+        claude: { baseUrl: "https://api.anthropic.com/v1", model: "claude-sonnet-5-5", label: "Claude" },
+        google: { baseUrl: "https://generativelanguage.googleapis.com/v1beta/openai", model: "gemini-4-argon", label: "Gemini" },
+      };
+      const provider = document.getElementById("provider");
+      const model = document.getElementById("model");
+      const baseUrl = document.getElementById("baseUrl");
+      const apiKey = document.getElementById("apiKey");
+      const workspace = document.getElementById("workspace");
+      const note = document.getElementById("note");
+      const form = document.getElementById("form");
+      const submit = document.getElementById("submit");
+      const connectExisting = document.getElementById("connectExisting");
+
+      for (const [id, preset] of Object.entries(PRESETS)) {
+        const option = document.createElement("option");
+        option.value = id;
+        option.textContent = preset.label;
+        provider.appendChild(option);
+      }
+      provider.value = "deepseek";
+      function applyPreset() {
+        const preset = PRESETS[provider.value];
+        model.value = preset.model;
+        baseUrl.value = preset.baseUrl;
+      }
+      provider.addEventListener("change", applyPreset);
+      applyPreset();
+      workspace.value = "~/.hl/workspace";
+
+      function setBusy(busy) {
+        submit.disabled = busy;
+        connectExisting.disabled = busy;
+        submit.textContent = busy ? "启动中…" : "创建配置并启动";
+      }
+      function showNote(message, ok) {
+        note.textContent = message;
+        note.className = ok ? "note ok" : "note";
+        note.hidden = false;
+      }
+
+      form.addEventListener("submit", async (event) => {
+        event.preventDefault();
+        note.hidden = true;
+        setBusy(true);
+        try {
+          const result = await window.hlDesktop.saveSetup({
+            provider: provider.value,
+            model: model.value,
+            baseUrl: baseUrl.value,
+            apiKey: apiKey.value,
+            workspace: workspace.value,
+          });
+          if (!result.ok) {
+            showNote(result.message || "配置失败", false);
+            setBusy(false);
+            return;
+          }
+          showNote("配置已保存，正在启动…", true);
+        } catch (error) {
+          showNote(String(error && error.message ? error.message : error), false);
+          setBusy(false);
+        }
+      });
+
+      connectExisting.addEventListener("click", async () => {
+        try {
+          await window.hlDesktop.connectExisting();
+        } catch (error) {
+          showNote(String(error && error.message ? error.message : error), false);
+        }
+      });
+    </script>
+  </body>
+</html>

@@ -7,6 +7,7 @@ export * from "./episodes.ts";
 export * from "./consolidation.ts";
 export * from "./tasks.ts";
 export * from "./scheduled-tasks.ts";
+export * from "./backup.ts";
 export * from "./memory-scope.ts";
 export * from "./fact-proposals.ts";
 export * from "./notes.ts";

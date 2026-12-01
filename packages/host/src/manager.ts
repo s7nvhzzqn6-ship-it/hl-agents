@@ -3,7 +3,7 @@ import os from "node:os";
 import { watch, type FSWatcher } from "node:fs";
 import { mkdir, readFile, realpath, stat, writeFile } from "node:fs/promises";
 import path from "node:path";
-import { createProvider } from "@hl/ai";
+import { createProvider, ProviderError } from "@hl/ai";
 import type { Message, Provider, ReasoningEffort } from "@hl/ai";
 import type { AgentRuntime, RunEvent, Tool, ToolResult } from "@hl/agent-core";
 import {
@@ -90,6 +90,7 @@ import { BotRegistry, DEFAULT_BOT_ID, type BotDefinition } from "./bots.ts";
 import { MemoryStore } from "./memory.ts";
 import {
   BotSettingsStore,
+  isModelProvider,
   isReasoningEffortSetting,
   normalizeAvatar,
   normalizeModel,
@@ -231,6 +232,8 @@ interface ManagerOptions {
   config: AppConfig;
   provider: Provider;
   allowBash: boolean;
+  /** 生产入口默认开启 destructive 工具审批；测试可关闭 */
+  requireToolApproval?: boolean;
   store: ConversationStore;
   settings: SettingsStore;
   registry: BotRegistry;
@@ -290,6 +293,7 @@ export class BotManager {
   private readonly config: AppConfig;
   private readonly provider: Provider;
   private readonly allowBash: boolean;
+  private readonly requireToolApproval: boolean;
   private readonly store: ConversationStore;
   private readonly settings: SettingsStore;
   private readonly registry: BotRegistry;
@@ -355,6 +359,11 @@ export class BotManager {
   private readonly botTasks = new Map<string, string>();
   /** taskId → 请求方 Bot（默认主 Bot）；用于任务完成后异步回填结果 */
   private readonly taskRequesters = new Map<string, { botId: string; turnId?: string }>();
+  /** destructive 工具待审批请求 */
+  private readonly pendingApprovals = new Map<
+    string,
+    { resolve: (approved: boolean) => void; timer: NodeJS.Timeout; botId: string }
+  >();
   /** 当前任务 Turn 的访问边界：事实注入与历史检索按此过滤 */
   private readonly botTaskAccess = new Map<
     string,
@@ -389,6 +398,7 @@ export class BotManager {
     this.config = options.config;
     this.provider = options.provider;
     this.allowBash = options.allowBash;
+    this.requireToolApproval = options.requireToolApproval === true;
     this.store = options.store;
     this.settings = options.settings;
     this.registry = options.registry;
@@ -721,6 +731,15 @@ export class BotManager {
       },
       provider: this.providerFor(entry),
       allowBash: this.allowBash,
+      ...(this.requireToolApproval
+        ? {
+            approveTool: (request: {
+              tool: { name: string; risk: string };
+              input: unknown;
+            }) =>
+              this.requestToolApproval(botId, request.tool.name, request.tool.risk, request.input),
+          }
+        : {}),
       logger: this.logger
         ? (event) => this.logger?.({ ...event, botId })
         : undefined,
@@ -4799,6 +4818,121 @@ export class BotManager {
     };
   }
 
+  /** 新建对话：归档旧对话并清空当前上下文；进行中的 Turn 不允许重置。 */
+  async resetConversation(botId: string, archive = true): Promise<ConversationSnapshot> {
+    const state = await this.ensureState(botId);
+    if (state.record.turns.some((turn) => turn.status === "running")) {
+      throw new HttpError(409, "TURN_RUNNING", "conversation has a running turn");
+    }
+    if (archive) await this.store.archive(botId);
+    const now = new Date().toISOString();
+    state.record = {
+      schemaVersion: 1,
+      botId,
+      createdAt: now,
+      updatedAt: now,
+      status: "idle",
+      usage: { inputTokens: 0, outputTokens: 0 },
+      messages: [],
+      turns: [],
+      clientTurns: {},
+    };
+    state.seq += 1;
+    state.ring = [];
+    state.activeTurnId = null;
+    state.activeController = null;
+    state.pendingSteer = [];
+    state.sessionState = null;
+    state.record.summary = undefined;
+    state.runtime.reset();
+    await this.saveNow(state);
+    this.broadcastHost({ type: "bot.changed", id: botId, action: "conversation.reset" });
+    return this.snapshot(botId);
+  }
+
+  /** 设置页的模型连通性检查；不写设置，只发一次最小请求。 */
+  async testModel(input: {
+    name?: unknown;
+    provider?: unknown;
+    model?: unknown;
+    baseUrl?: unknown;
+    apiKey?: unknown;
+  }): Promise<{
+    ok: boolean;
+    latencyMs: number;
+    error?: { code: string; message: string };
+  }> {
+    const name = typeof input.name === "string" ? input.name.trim() : "";
+    const existing = this.models.find((entry) => entry.name === name);
+    const provider = isModelProvider(input.provider)
+      ? input.provider
+      : existing?.provider ?? "deepseek";
+    const model =
+      typeof input.model === "string" && input.model.trim()
+        ? input.model.trim()
+        : existing?.model ?? "";
+    const baseUrl =
+      typeof input.baseUrl === "string" && input.baseUrl.trim()
+        ? input.baseUrl.trim()
+        : existing?.baseUrl ?? "";
+    if (!model || !/^https?:\/\//.test(baseUrl)) {
+      return {
+        ok: false,
+        latencyMs: 0,
+        error: { code: "INVALID_INPUT", message: "模型 ID 与接口地址不能为空" },
+      };
+    }
+    const apiKey =
+      (typeof input.apiKey === "string" && input.apiKey.trim()) ||
+      existing?.apiKey ||
+      (provider === "deepseek" ? this.config.apiKey : "");
+    if (!apiKey) {
+      return {
+        ok: false,
+        latencyMs: 0,
+        error: { code: "AUTH_REQUIRED", message: "缺少 API key" },
+      };
+    }
+    const started = Date.now();
+    try {
+      const client = createProvider({
+        apiKey,
+        baseUrl,
+        model,
+        provider,
+        timeoutMs: 15_000,
+      });
+      for await (const event of client.complete({
+        model,
+        messages: [{ role: "user", content: "Reply with OK." }],
+        tools: [],
+        maxTokens: 8,
+        signal: AbortSignal.timeout(15_000),
+      })) {
+        if (event.type === "done") break;
+      }
+      return { ok: true, latencyMs: Date.now() - started };
+    } catch (error) {
+      const status = error instanceof ProviderError ? error.status : 0;
+      const code =
+        status === 401 || status === 403
+          ? "AUTH_FAILED"
+          : status === 404
+            ? "MODEL_NOT_FOUND"
+            : status === 499
+              ? "TIMEOUT"
+              : "PROVIDER_ERROR";
+      return {
+        ok: false,
+        latencyMs: Date.now() - started,
+        error: {
+          code,
+          message: error instanceof Error ? error.message.slice(0, 500) : String(error).slice(0, 500),
+        },
+      };
+    }
+  }
+
   /** 上下文用量：system 提示词 + 工具 schema + 对话消息，按 Bot 自己的预算计算 */
   private contextUsageOf(state: ConversationState): ContextUsageView {
     const messages = state.runtime.getMessages();
@@ -5738,6 +5872,11 @@ export class BotManager {
 
   async close(): Promise<void> {
     this.stopConfigWatch();
+    for (const [id, pending] of this.pendingApprovals) {
+      clearTimeout(pending.timer);
+      pending.resolve(false);
+      this.pendingApprovals.delete(id);
+    }
     if (this.schedulerTimer) {
       clearInterval(this.schedulerTimer);
       this.schedulerTimer = null;
@@ -6152,6 +6291,45 @@ export class BotManager {
       });
     }
     return finalRun;
+  }
+
+  /** 危险工具执行前的用户确认；无 UI 连接时直接拒绝，定时任务不会无限等待。 */
+  async requestToolApproval(
+    botId: string,
+    tool: string,
+    risk: string,
+    input: unknown,
+  ): Promise<boolean> {
+    if (this.hostSubscribers.size === 0) return false;
+    const id = "approval-" + randomUUID();
+    const preview = JSON.stringify(input).slice(0, 4_000);
+    return await new Promise<boolean>((resolve) => {
+      const timer = setTimeout(() => {
+        this.pendingApprovals.delete(id);
+        this.broadcastHost({ type: "approval.resolved", id, approved: false });
+        resolve(false);
+      }, 120_000);
+      timer.unref?.();
+      this.pendingApprovals.set(id, { resolve, timer, botId });
+      this.broadcastHost({
+        type: "approval.requested",
+        id,
+        botId,
+        tool,
+        risk,
+        input: preview,
+        createdAt: Date.now(),
+      });
+    });
+  }
+
+  resolveApproval(id: string, approved: boolean): void {
+    const pending = this.pendingApprovals.get(id);
+    if (!pending) throw new HttpError(404, "APPROVAL_NOT_FOUND", "approval not found");
+    clearTimeout(pending.timer);
+    this.pendingApprovals.delete(id);
+    pending.resolve(approved);
+    this.broadcastHost({ type: "approval.resolved", id, approved });
   }
 
   private broadcastHost(event: HostEvent): void {

@@ -15,14 +15,14 @@ pnpm desktop:build
 
 首次打开终端打印的一次性 bootstrap URL 会设置 HttpOnly cookie；之后只认 cookie。手机连接需 HTTPS 反向代理或 `pnpm web:lan`，设置 → 远程连接显示地址、配对链接与二维码。
 
-桌面端有可用配置时内嵌 host；没有配置则显示连接页，可粘贴 `pnpm web` 打印的 bootstrap URL。设置 `HL_DESKTOP_LAN=1` 让内嵌 host 监听局域网。
+桌面端首次启动显示配置向导：填写 provider、模型、API Key、接口地址和工作目录后会写入 `~/.hl/config.yaml` 并启动内嵌 host。已有本地配置时直接内嵌 host；也可以从向导进入连接页，粘贴 `pnpm web` 打印的 bootstrap URL。设置 `HL_DESKTOP_LAN=1` 让内嵌 host 监听局域网。
 
 ## 页面与入口
 
 - 侧栏：Bot 列表、分组、@ 直连侧边对话；底部「定时任务」与「全局设置」。
-- 聊天头部：「长期记忆」「知识库」按钮，分别打开对应 Bot 的独立页面。
+- 聊天头部：「新对话」「长期记忆」「知识库」按钮；新对话会归档旧对话并清空当前上下文。
 - Bot 配置：基础信息、工具及 MCP、Skills、MCP、连接器、任务与记忆。
-- 全局设置：模型池与默认模型、通用默认值、Skills、MCP、连接器、远程连接、运行信息。
+- 全局设置：模型池与默认模型、通用默认值、数据备份、Skills、MCP、连接器、远程连接、运行信息。
 - 定时任务：列表 / 筛选 / 搜索、启停、立即运行、编辑弹窗与运行记录；可指定主 Bot 或专助手。
 
 ## 主要交互
@@ -33,6 +33,9 @@ pnpm desktop:build
 - 记忆页展示 `MEMORY.md` 手写内容、结构化事实、情景时间线与 Git 提交历史；自动事实投影块只读。
 - 知识库页展示每个 Bot 独立的文档与索引，和记忆完全分开。
 - 保险库页管理 `vault://` 条目与域名 allowlist；工具只拿到注入值，不接触明文。
+- 危险工具（`destructive`，例如 `bash`）执行前弹出确认框；拒绝或超时返回 `TOOL_DENIED`，不执行命令。
+- 模型编辑弹窗支持「测试连接」，保存前验证 key、baseUrl 与模型 ID。
+- 全局设置「数据」导出 host 数据、Bot 和技能为 JSON；导入后写入待恢复文件，重启 host 后生效。
 
 Bot 级开关语义：
 

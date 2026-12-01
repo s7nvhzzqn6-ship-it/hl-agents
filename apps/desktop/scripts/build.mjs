@@ -24,6 +24,7 @@ export async function buildMain() {
 
   await mkdir(DIST_DIR, { recursive: true });
   await copyFile(path.join(PACKAGE_DIR, "static/connect.html"), path.join(DIST_DIR, "connect.html"));
+  await copyFile(path.join(PACKAGE_DIR, "static/setup.html"), path.join(DIST_DIR, "setup.html"));
 
   await build({
     ...common,

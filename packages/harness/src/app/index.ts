@@ -19,6 +19,12 @@ export interface HarnessOptions {
   config: AppConfig;
   provider: Provider;
   allowBash: boolean;
+  /** destructive 工具执行前的宿主审批 */
+  approveTool?: (request: {
+    tool: import("@hl/agent-core").Tool;
+    input: unknown;
+    ctx: import("@hl/agent-core").ToolContext;
+  }) => Promise<boolean>;
   logger?: (event: Record<string, unknown>) => void;
   /** Bot 人格（SOUL.md 内容）；注入 system prompt */
   persona?: string;
@@ -121,6 +127,7 @@ export function createHarness(options: HarnessOptions): Harness {
     maxContextChars: options.config.maxContextChars,
     // 宿主层负责带摘要的压缩（maybeCompact）
     trimHistory: false,
+    approveTool: options.approveTool,
     temperature: options.config.temperature,
     maxTokens: options.config.maxOutputTokens,
     logger: options.logger,
