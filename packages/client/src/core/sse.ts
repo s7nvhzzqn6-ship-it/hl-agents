@@ -10,6 +10,9 @@ const HOST_EVENT_TYPES = new Set([
   "scheduled.changed",
   "approval.requested",
   "approval.resolved",
+  "code_agent.update",
+  "code_agent.install",
+  "code_agent.attach_event",
 ]);
 
 export interface StreamHandlers {

@@ -14,7 +14,13 @@ import { SkillLibrary } from "./skills.ts";
 import { ConnectorLibrary } from "./connector-library.ts";
 import { McpServerStore } from "./mcp-servers.ts";
 import { BotManager, HttpError, MAX_UPLOAD_BYTES } from "./manager.ts";
-import type { ApiErrorBody, HostEvent, ServerEvent, UpdateStatusView } from "@hl/protocol";
+import type {
+  ApiErrorBody,
+  CodeAgentProvider,
+  HostEvent,
+  ServerEvent,
+  UpdateStatusView,
+} from "@hl/protocol";
 import { SettingsStore } from "./settings.ts";
 import { ConversationStore, HostLock, InboxStore } from "./store.ts";
 import { SessionStateStore } from "./session-state.ts";
@@ -1040,6 +1046,77 @@ async function routeApi(
       const result = await ctx.manager.installCodeAgent(provider);
       sendJson(res, result.ok ? 200 : 500, result);
       return;
+    }
+    if (
+      segments[1] === "code-agents" &&
+      segments[2] === "runs" &&
+      segments[3] &&
+      segments.length === 4
+    ) {
+      const botId = resolveBotId(decodeURIComponent(segments[3]));
+      const provider = url.searchParams.get("provider") ?? undefined;
+      sendJson(res, 200, await ctx.manager.codeAgentRuns(botId, provider));
+      return;
+    }
+    if (
+      segments[1] === "code-agents" &&
+      segments[2] === "runs" &&
+      segments[3] &&
+      segments[4] &&
+      segments.length === 5
+    ) {
+      const botId = resolveBotId(decodeURIComponent(segments[3]));
+      const log = await ctx.manager.codeAgentRunLog(botId, decodeURIComponent(segments[4]));
+      if (log === null) throw new HttpError(404, "RUN_NOT_FOUND", "run log not found");
+      res.writeHead(200, { "Content-Type": "text/plain; charset=utf-8" });
+      res.end(log);
+      return;
+    }
+    if (segments[2] === "attach" && segments[3] && segments.length === 4) {
+      const botId = resolveBotId(decodeURIComponent(segments[3]));
+      if (method === "POST") {
+        sendJson(res, 200, await ctx.manager.attachCodeAgent(botId));
+        return;
+      }
+      if (method === "DELETE") {
+        sendJson(res, 200, await ctx.manager.detachCodeAgent(botId));
+        return;
+      }
+    }
+    if (segments[2] === "attach" && segments[4] === "send" && method === "POST" && segments.length === 5) {
+      const botId = resolveBotId(decodeURIComponent(segments[3] ?? ""));
+      const body = await readJson(req);
+      sendJson(res, 200, await ctx.manager.sendToCodeAgent(botId, String(body.text ?? "")));
+      return;
+    }
+    if (segments[2] === "attach" && segments[4] === "cancel" && method === "POST" && segments.length === 5) {
+      const botId = resolveBotId(decodeURIComponent(segments[3] ?? ""));
+      await ctx.manager.cancelCodeAgent(botId);
+      sendJson(res, 200, { ok: true });
+      return;
+    }
+    if (segments[2] && segments[3] === "config" && segments.length === 4) {
+      const provider = decodeURIComponent(segments[2]);
+      if (method === "GET") {
+        sendJson(res, 200, await ctx.manager.codeAgentConfigView(provider));
+        return;
+      }
+      if (method === "PATCH") {
+        const body = await readJson(req);
+        sendJson(
+          res,
+          200,
+          await ctx.manager.updateCodeAgentConfig(provider, {
+            ...body,
+            provider: provider as CodeAgentProvider,
+          }),
+        );
+        return;
+      }
+      if (method === "DELETE") {
+        sendJson(res, 200, await ctx.manager.resetCodeAgentConfig(provider));
+        return;
+      }
     }
     throw new HttpError(404, "NOT_FOUND", "code agents route not found");
   }

@@ -9,10 +9,16 @@ import { promisify } from "node:util";
 import {
   AuthRequiredError,
   binaryPath,
+  acquireWorkspaceAttach,
+  CodeAgentConfigStore,
   CodeAgentSessionStore,
   collectChanges,
+  configView,
+  normalizeProviderConfig,
   createCodeAgentTools,
   createWorkspaceFs,
+  isWorkspaceAttached,
+  releaseWorkspaceAttach,
   readOnlyPolicy,
   resetCodeAgentLocks,
   snapshotRepo,
@@ -365,5 +371,106 @@ test("code agents: 空目录不会被误建为仓库", async () => {
     assert.equal(await snapshotRepo(path.join(dir, "sub")), null);
   } finally {
     await rm(dir, { recursive: true, force: true });
+  }
+});
+
+test("code agents: 配置规整只保留本家字段，且拒绝明文 key 落盘", async () => {
+  const pi = normalizeProviderConfig("pi", {
+    apiKey: "sk-plaintext-should-not-be-stored",
+    apiKeyRef: "vault://abc/secret",
+    modelProvider: "deepseek",
+    defaultModel: "deepseek-v4-flash",
+    thinking: "high",
+    sandbox: true, // pi 不该有这个字段
+    baseUrl: "https://api.example.com/v1",
+  });
+  assert.equal(pi.apiKeyRef, "vault://abc/secret");
+  assert.equal((pi as unknown as Record<string, unknown>).apiKey, undefined);
+  assert.equal(pi.thinking, "high");
+  assert.equal(pi.sandbox, undefined);
+  assert.equal(pi.modelProvider, "deepseek");
+
+  const cb = normalizeProviderConfig("codebuddy", {
+    apiKeyRef: "vault://def/secret",
+    authMethod: "api-key",
+    internetEnvironment: "internal",
+    fallbackModel: "glm-5.4",
+    thinking: "high", // codebuddy 不该有
+    modelProvider: "deepseek", // codebuddy 不该有
+  });
+  assert.equal(cb.thinking, undefined);
+  assert.equal(cb.modelProvider, undefined);
+  assert.equal(cb.fallbackModel, "glm-5.4");
+  assert.equal(cb.internetEnvironment, "internal");
+
+  const view = configView(pi, "pi", { hasApiKey: true, apiKeyLabel: "pi API key" });
+  assert.equal(view.hasApiKey, true);
+  assert.equal(view.apiKeyLabel, "pi API key");
+  assert.doesNotMatch(JSON.stringify(view), /sk-plaintext/);
+});
+
+test("code agents: 配置 store 按 provider 隔离落盘", async () => {
+  const dataDir = await mkdtemp(path.join(os.tmpdir(), "hl-code-config-"));
+  const store = new CodeAgentConfigStore(dataDir);
+  try {
+    const config = normalizeProviderConfig("pi", {
+      apiKeyRef: "vault://abc/secret",
+      defaultModel: "deepseek-v4-flash",
+    });
+    await store.write("pi", config);
+    assert.equal((await store.read("pi"))?.defaultModel, "deepseek-v4-flash");
+    assert.equal(await store.read("codebuddy"), null);
+    const raw = await readFile(path.join(dataDir, "code-agents", "configs", "pi.json"), "utf8");
+    assert.doesNotMatch(raw, /sk-|apiKey":/);
+  } finally {
+    await rm(dataDir, { recursive: true, force: true });
+  }
+});
+
+test("code agents: 执行日志可列出与读取，非法 taskId 被拒绝", async () => {
+  const dataDir = await mkdtemp(path.join(os.tmpdir(), "hl-code-runs-"));
+  const store = new CodeAgentSessionStore(dataDir);
+  try {
+    await store.appendRunLog("dev", "code-abc123", '{"sessionUpdate":"agent_message_chunk"}\n');
+    const runs = await store.listRuns("dev");
+    assert.equal(runs.length, 1);
+    assert.equal(runs[0]?.taskId, "code-abc123");
+    assert.ok((await store.readRun("dev", "code-abc123"))?.includes("agent_message_chunk"));
+    assert.equal(await store.readRun("dev", "..%2Fsecret"), null);
+    assert.equal((await store.listRuns("other")).length, 0);
+  } finally {
+    await rm(dataDir, { recursive: true, force: true });
+  }
+});
+
+test("code agents: 终端接管占用 workspace 时 code_task 返回 BUSY", async () => {
+  const workspace = await mkdtemp(path.join(os.tmpdir(), "hl-code-attach-"));
+  const dataRoot = await mkdtemp(path.join(os.tmpdir(), "hl-code-attach-data-"));
+  resetCodeAgentLocks();
+  try {
+    const acquired = acquireWorkspaceAttach(workspace);
+    assert.equal(acquired, true);
+    assert.equal(isWorkspaceAttached(workspace), true);
+
+    const tools = createCodeAgentTools({
+      botId: "dev",
+      workspace,
+      settings: { provider: "pi", permission: "workspace-write" },
+      store: new CodeAgentSessionStore(dataRoot),
+      onCreateClient: async () => stubClient(async () => "should not run"),
+    });
+    const result = await toolNamed(tools, "code_task").run(
+      { goal: "g", acceptance: "a" },
+      context(workspace),
+    );
+    assert.equal(result.ok, false);
+    assert.equal(result.error?.code, "BUSY");
+
+    releaseWorkspaceAttach(workspace);
+    assert.equal(isWorkspaceAttached(workspace), false);
+  } finally {
+    resetCodeAgentLocks();
+    await rm(workspace, { recursive: true, force: true });
+    await rm(dataRoot, { recursive: true, force: true });
   }
 });

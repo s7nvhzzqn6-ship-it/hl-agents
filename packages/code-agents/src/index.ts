@@ -38,6 +38,24 @@ export type { RepoChanges, RepoSnapshot } from "./git.ts";
 
 export { CodeAgentSessionStore } from "./session.ts";
 export type { StoredSession, StoredUsage } from "./session.ts";
+// listRuns / readRun 是实例方法，随类一起导出（见上面的 CodeAgentSessionStore 导出）
 
-export { activeTaskFor, createCodeAgentTools, resetCodeAgentLocks } from "./tools.ts";
+export {
+  acquireWorkspaceAttach,
+  activeTaskFor,
+  createCodeAgentTools,
+  isWorkspaceAttached,
+  releaseWorkspaceAttach,
+  resetCodeAgentLocks,
+} from "./tools.ts";
 export type { CodeAgentClientLike, CodeAgentToolsOptions } from "./tools.ts";
+
+export { attachSession } from "./attach.ts";
+export type { AttachedSession, AttachOptions } from "./attach.ts";
+
+export {
+  CodeAgentConfigStore,
+  configEnv,
+  configView,
+  normalizeProviderConfig,
+} from "./config.ts";

@@ -352,9 +352,47 @@ export type CodeAgentStatus = "not-installed" | "needs-auth" | "ready" | "error"
 
 export interface CodeAgentSettings {
   provider: CodeAgentProvider;
-  /** 自由文本；写入时通过 session/set_config_option 应用 */
+  /** 自由文本；写入时通过 session/set_config_option 应用。留空用全局默认 */
   model?: string;
   permission: CodeAgentPermission;
+}
+
+/**
+ * 执行手的全局默认配置（按 provider 一份）。
+ * 敏感值一律不落这里：apiKeyRef 是 Vault 条目引用，明文只在拉起进程时解析。
+ */
+export interface CodeAgentProviderConfig {
+  provider: CodeAgentProvider;
+  /** Vault 引用，形如 vault://<id>/<field>；留空表示沿用 CLI 自己的登录态 */
+  apiKeyRef?: string;
+  /** pi: 模型 provider id（deepseek / openai / google ...）；codebuddy 不用 */
+  modelProvider?: string;
+  /** 自定义端点；pi 写进 models.json，codebuddy 走环境变量 */
+  baseUrl?: string;
+  /** 全局默认模型；Bot 端 codeAgent.model 可覆盖 */
+  defaultModel?: string;
+  /** codebuddy 自动切换的备用模型 */
+  fallbackModel?: string;
+  /** pi: off/minimal/low/medium/high/xhigh/max */
+  thinking?: string;
+  /** codebuddy: iOA / external / internal / selfhosted，或 api-key */
+  authMethod?: string;
+  /** codebuddy: 中国版 internal、iOA 版 ioa、海外留空 */
+  internetEnvironment?: string;
+  /** codebuddy: 命令是否跑在隔离层 */
+  sandbox?: boolean;
+  /** 额外环境变量（非敏感），如 PI_ACP_ENABLE_EMBEDDED_CONTEXT */
+  extraEnv?: Record<string, string>;
+  updatedAt?: number;
+}
+
+/** 给前端的配置视图：只有「是否配置」，绝不回显密钥明文 */
+export interface CodeAgentConfigView extends CodeAgentProviderConfig {
+  hasApiKey: boolean;
+  /** 从 Vault 条目元数据取的可提示信息，如条目标题 */
+  apiKeyLabel?: string;
+  /** 配置是否已在运行实例中生效 */
+  effective: boolean;
 }
 
 export interface CodeAgentProviderView {
@@ -528,6 +566,12 @@ export type HostEvent =
       phase: string;
       message?: string;
       version?: string;
+    }
+  | {
+      type: "code_agent.attach_event";
+      botId: string;
+      sessionId: string;
+      event: Record<string, unknown>;
     }
   | {
       type: "proposal.changed";

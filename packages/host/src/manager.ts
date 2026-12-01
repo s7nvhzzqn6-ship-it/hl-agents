@@ -17,19 +17,34 @@ import {
   promptFingerprint,
 } from "@hl/harness";
 import {
+  acquireWorkspaceAttach,
   adapterFor,
   anyInstalling,
+  attachSession,
+  CodeAgentConfigStore,
   CodeAgentSessionStore,
   createCodeAgentTools,
+  configEnv,
+  configView,
   ensureGitRepo,
   installAdapter,
   isProvider,
+  isWorkspaceAttached,
+  listAdapters,
+  releaseWorkspaceAttach,
   listProviderViews,
+  normalizeProviderConfig,
   probeAdapterBinary,
 } from "@hl/code-agents";
 import { existsSync } from "node:fs";
 import type { AppConfig, HarnessOptions, McpServerConfig } from "@hl/harness";
-import type { CodeAgentProviderView, CodeAgentSettings } from "@hl/protocol";
+import type {
+  CodeAgentConfigView,
+  CodeAgentProvider,
+  CodeAgentProviderConfig,
+  CodeAgentProviderView,
+  CodeAgentSettings,
+} from "@hl/protocol";
 import type {
   AttachmentView,
   BotDetail,
@@ -174,6 +189,15 @@ function parseVaultFields(raw: unknown): VaultFieldInput[] {
 
 const MAX_RING = 2000;
 const MAX_INPUT = 32_000;
+/** pi 各家 provider 对应的 API key 环境变量名 */
+const PI_KEY_ENV: Record<string, string> = {
+  deepseek: "DEEPSEEK_API_KEY",
+  openai: "OPENAI_API_KEY",
+  google: "GOOGLE_API_KEY",
+  anthropic: "ANTHROPIC_API_KEY",
+  qwen: "DASHSCOPE_API_KEY",
+  kimi: "MOONSHOT_API_KEY",
+};
 const RETRIEVAL_TTL_MS = 5 * 60 * 1000;
 const HISTORY_CUE = /上次|之前|先前|记得|约定|截止|哪天|什么时候|说过|曾经|曾经问|历史|去年|上个月|上周|前几天|早先|此前/;
 const MAX_ATTACHMENTS = 8;
@@ -323,8 +347,20 @@ export class BotManager {
   private codeAgentSessions = new CodeAgentSessionStore("");
   /** 执行手安装状态快照；由 refreshCodeAgentViews 刷新，视图读取缓存避免每次探测 */
   private codeAgentViews: CodeAgentProviderView[] = [];
-  /** 注入执行手进程的环境（模型凭据 + 隔离的 pi 配置目录） */
-  private codeAgentEnv: Record<string, string> = {};
+  /** 按 provider 注入执行手进程的环境（模型凭据 + 隔离的 pi 配置目录） */
+  private codeAgentEnvByProvider: Record<string, Record<string, string>> = {};
+  /** 按 provider 注入的会话级配置项（thinking / sandbox 等） */
+  private codeAgentOptionsByProvider: Record<string, Record<string, string>> = {};
+  /** 按 provider 的全局默认模型；Bot 端 codeAgent.model 优先 */
+  private codeAgentModelsByProvider: Record<string, string> = {};
+  /** 执行手全局配置（默认值，Bot 端可覆盖） */
+  private codeAgentConfigs = new CodeAgentConfigStore("");
+  /** 配置版本号：任何配置变更都会让 runtime 指纹失效，避免「配了没生效」 */
+  private codeAgentRevision = 0;
+  /** 当前生效的配置摘要，用于视图里的 effective 标记 */
+  private codeAgentEffective = new Map<CodeAgentProvider, number>();
+  /** 终端接管的会话：一个 Bot 同时只允许一个 */
+  private attachedSessions = new Map<string, import("@hl/code-agents").AttachedSession>();
   private readonly scheduledTasks: ScheduledTaskStore;
   private schedulerTimer: NodeJS.Timeout | null = null;
   private readonly scheduledCompletionCleanups = new Set<() => void>();
@@ -437,6 +473,7 @@ export class BotManager {
     this.logger = options.logger;
     this.mcpServers = options.mcpServers ?? new McpServerStore(this.store.root);
     this.codeAgentSessions = new CodeAgentSessionStore(path.join(this.store.root, "code-agents"));
+    this.codeAgentConfigs = new CodeAgentConfigStore(this.store.root);
     this.connectors =
       options.connectors ??
       new ConnectorLibrary({
@@ -735,9 +772,15 @@ export class BotManager {
         ? createCodeAgentTools({
             botId,
             workspace,
-            settings: codeAgent,
+            settings: {
+              ...codeAgent,
+              // Bot 端没单独填 model 时用全局默认；都没有就交给 adapter 的 defaultModel
+              model: codeAgent.model ?? this.codeAgentModelsByProvider[codeAgent.provider],
+            },
             store: this.codeAgentSessions,
-            extraEnv: this.codeAgentEnv,
+            extraEnv: this.codeAgentEnvByProvider[codeAgent.provider],
+            configOptions: this.codeAgentOptionsByProvider[codeAgent.provider],
+            configRevision: this.codeAgentRevision,
             onEvent: (event) =>
               this.broadcastHost({
                 type: "code_agent.update",
@@ -838,6 +881,7 @@ export class BotManager {
         enabledMcpTools,
         enabledConnectors,
         codeAgent: codeAgent ?? null,
+        codeAgentRevision: this.codeAgentRevision,
       }),
     );
     const systemPrompt = this.promptCache.get(promptKey, () => buildSystemPrompt(harnessOptions));
@@ -1142,7 +1186,10 @@ export class BotManager {
   /** 在线只落队列：回合事件 +（用户明确记住时）事实提取请求 */
   private async enqueueConsolidation(state: ConversationState, turn: TurnView): Promise<void> {
     if (turn.forwardedTo) return;
-    // 专助手任务 Turn 的原文不进入用户记忆提取；共享事实只能走 TaskResult.factsToRemember
+    // 专助手任务 Turn 的原文不进入用户记忆提取；共享事实只能走 TaskResult.factsToRemember。
+    // 编码执行手的完整过程只存在 code-agents/<botId>/runs/*.log，never 进这里：
+    // 这里只处理 turn.user.content（用户输入），且只入队非 internal 的 Turn。
+    // 所以「只有输入输出进 Bot，执行细节不进记忆」是结构性保证，不靠约定。
     if (turn.internal) return;
     const text = turn.user.content?.trim();
     if (!text) return;
@@ -3611,46 +3658,258 @@ export class BotManager {
   }
 
   /**
-   * 执行手复用宿主的模型凭据：把 API key 与隔离的 pi 配置目录注入子进程。
-   * 不改动用户全局的 ~/.pi，避免影响他自己的 pi 使用。
+   * 按 provider 重建执行手子进程环境与会话选项。
+   *
+   * 三条来源：全局配置（Vault 引用 / 端点 / 模型）→ 宿主主模型凭据（未单独配置时兜底）
+   * → adapter 自带 env。密钥只以环境变量形式进子进程，绝不写进任何配置文件。
    */
   private async prepareCodeAgentEnv(): Promise<void> {
     // 跟随数据目录而不是硬编码 homedir：测试用临时 dataDir 时不会污染真实配置
     const agentsRoot = path.join(this.store.root, "..", "code-agents");
     const piDir = path.join(agentsRoot, "pi-config");
-    const mapping: Record<string, { provider: string; envName: string }> = {
-      deepseek: { provider: "deepseek", envName: "DEEPSEEK_API_KEY" },
-      openai: { provider: "openai", envName: "OPENAI_API_KEY" },
-    };
-    const kind = this.config.provider ?? "deepseek";
-    const target = mapping[kind];
-    const env: Record<string, string> = { PI_CODING_AGENT_DIR: piDir };
-    if (target) {
-      try {
-        await mkdir(piDir, { recursive: true });
-        await writeFile(
-          path.join(piDir, "settings.json"),
-          `${JSON.stringify(
-            {
-              defaultProvider: target.provider,
-              defaultModel: this.config.model,
-              quietStartup: true,
-            },
-            null,
-            2,
-          )}\n`,
-          "utf8",
-        );
-      } catch {
-        // 配置目录不可写时仍继续：执行手可能用自己的登录态
+    const envs: Record<string, Record<string, string>> = {};
+    const opts: Record<string, Record<string, string>> = {};
+    const models: Record<string, string> = {};
+    const effective = new Map<CodeAgentProvider, number>();
+
+    for (const adapter of listAdapters()) {
+      const provider = adapter.provider;
+      const config = (await this.codeAgentConfigs.read(provider)) ?? undefined;
+      const env: Record<string, string> = { ...configEnv(config ?? null) };
+
+      if (provider === "pi") {
+        env.PI_CODING_AGENT_DIR = piDir;
+        const modelProvider = config?.modelProvider ?? this.config.provider ?? "deepseek";
+        const envName = PI_KEY_ENV[modelProvider] ?? "DEEPSEEK_API_KEY";
+        const secret = config?.apiKeyRef
+          ? await this.vault.resolve(config.apiKeyRef).catch(() => null)
+          : null;
+        env[envName] = secret ?? this.config.apiKey;
+
+        try {
+          await mkdir(piDir, { recursive: true });
+          await writeFile(
+            path.join(piDir, "settings.json"),
+            `${JSON.stringify(
+              {
+                defaultProvider: modelProvider,
+                defaultModel: config?.defaultModel ?? this.config.model,
+                quietStartup: true,
+              },
+              null,
+              2,
+            )}\n`,
+            "utf8",
+          );
+          // baseUrl 写进隔离目录的 models.json；不写 apiKey，避免明文落盘
+          if (config?.baseUrl) {
+            await writeFile(
+              path.join(piDir, "models.json"),
+              `${JSON.stringify(
+                { providers: { [modelProvider]: { baseUrl: config.baseUrl } } },
+                null,
+                2,
+              )}\n`,
+              "utf8",
+            );
+          }
+        } catch {
+          // 配置目录不可写时仍继续：执行手可能用自己的登录态
+        }
+        if (config?.thinking) opts[provider] = { thought_level: config.thinking };
+      } else if (provider === "codebuddy") {
+        if (config?.apiKeyRef) {
+          const secret = await this.vault.resolve(config.apiKeyRef).catch(() => null);
+          if (secret) env.CODEBUDDY_API_KEY = secret;
+        }
+        if (config?.sandbox !== undefined) {
+          opts[provider] = { sandbox: config.sandbox ? "true" : "false" };
+        }
       }
-      if (this.config.apiKey) env[target.envName] = this.config.apiKey;
+
+      envs[provider] = env;
+      if (config?.defaultModel) models[provider] = config.defaultModel;
+      if (config?.updatedAt) effective.set(provider, config.updatedAt);
     }
-    this.codeAgentEnv = env;
+
+    this.codeAgentEnvByProvider = envs;
+    this.codeAgentOptionsByProvider = opts;
+    this.codeAgentModelsByProvider = models;
+    this.codeAgentEffective = effective;
+  }
+
+  /** 读取某家的配置视图；密钥只回布尔，不回明文 */
+  async codeAgentConfigView(provider: string): Promise<CodeAgentConfigView> {
+    const adapter = adapterFor(provider);
+    if (!adapter) throw new HttpError(404, "UNKNOWN_PROVIDER", "code agent provider not found");
+    const config = (await this.codeAgentConfigs.read(adapter.provider)) ?? undefined;
+    let hasApiKey = false;
+    let apiKeyLabel: string | undefined;
+    if (config?.apiKeyRef) {
+      const item = await this.vault.get(config.apiKeyRef);
+      hasApiKey = Boolean(item);
+      apiKeyLabel = item?.title;
+    }
+    const appliedAt = this.codeAgentEffective.get(adapter.provider);
+    return configView(config ?? null, adapter.provider, {
+      hasApiKey,
+      apiKeyLabel,
+      effective: Boolean(config?.updatedAt && appliedAt === config.updatedAt),
+    });
+  }
+
+  /**
+   * 更新某家的全局配置。apiKey 明文单独走 Vault，配置里只存引用。
+   * 传空字符串 apiKey 表示清除凭据；不传表示保持原样。
+   */
+  async updateCodeAgentConfig(
+    provider: string,
+    input: CodeAgentProviderConfig & { apiKey?: string },
+  ): Promise<CodeAgentConfigView> {
+    const adapter = adapterFor(provider);
+    if (!adapter) throw new HttpError(404, "UNKNOWN_PROVIDER", "code agent provider not found");
+    const previous = (await this.codeAgentConfigs.read(adapter.provider)) ?? undefined;
+    const next = normalizeProviderConfig(adapter.provider, input, previous);
+
+    if ("apiKey" in input) {
+      const apiKey = typeof input.apiKey === "string" ? input.apiKey.trim() : "";
+      if (!apiKey) {
+        if (previous?.apiKeyRef) await this.vault.remove(previous.apiKeyRef).catch(() => undefined);
+        delete next.apiKeyRef;
+      } else {
+        const title = `${adapter.label} API key`;
+        const existing = previous?.apiKeyRef ? await this.vault.get(previous.apiKeyRef) : null;
+        const item = existing
+          ? await this.vault.update(existing.id, {
+              kind: "secret",
+              title,
+              fields: [{ key: "secret", label: "API key", value: apiKey, secret: true }],
+              tags: ["code-agent"],
+            })
+          : await this.vault.create({
+              kind: "secret",
+              title,
+              fields: [{ key: "secret", label: "API key", value: apiKey, secret: true }],
+              tags: ["code-agent"],
+              createdBy: "user",
+            });
+        if (item) next.apiKeyRef = `vault://${item.id}/secret`;
+      }
+    }
+
+    await this.codeAgentConfigs.write(adapter.provider, next);
+    this.codeAgentRevision += 1;
+    await this.prepareCodeAgentEnv();
+    return await this.codeAgentConfigView(adapter.provider);
+  }
+
+  async resetCodeAgentConfig(provider: string): Promise<CodeAgentConfigView> {
+    const adapter = adapterFor(provider);
+    if (!adapter) throw new HttpError(404, "UNKNOWN_PROVIDER", "code agent provider not found");
+    const previous = await this.codeAgentConfigs.read(adapter.provider);
+    if (previous?.apiKeyRef) await this.vault.remove(previous.apiKeyRef).catch(() => undefined);
+    await this.codeAgentConfigs.remove(adapter.provider);
+    this.codeAgentRevision += 1;
+    await this.prepareCodeAgentEnv();
+    return await this.codeAgentConfigView(adapter.provider);
   }
 
   codeAgentProviderViews(): CodeAgentProviderView[] {
     return this.codeAgentViews;
+  }
+
+  /** 某 Bot 的执行记录列表；按 provider 过滤，避免切换执行手后串台 */
+  async codeAgentRuns(
+    botId: string,
+    provider?: string,
+  ): Promise<Array<{ taskId: string; updatedAt: number; bytes: number; provider?: CodeAgentProvider }>> {
+    await this.ensureState(botId);
+    const match = provider && isProvider(provider) ? provider : undefined;
+    return await this.codeAgentSessions.listRuns(botId, match);
+  }
+
+  /** 某条执行的完整日志；只允许读该 Bot 自己的记录 */
+  async codeAgentRunLog(botId: string, taskId: string): Promise<string | null> {
+    await this.ensureState(botId);
+    return await this.codeAgentSessions.readRun(botId, taskId);
+  }
+
+  /** 终端接管：用 session/load 续接同一会话，不新建 */
+  async attachCodeAgent(botId: string): Promise<{ id: string; sessionId: string; provider: string }> {
+    const state = await this.ensureState(botId);
+    const settings = state.profile.codeAgent;
+    if (!settings) throw new HttpError(422, "NO_CODE_AGENT", "该 Bot 没有挂载编码执行手");
+    if (this.attachedSessions.has(botId)) {
+      throw new HttpError(409, "ALREADY_ATTACHED", "该 Bot 已有一个接管会话");
+    }
+    const stored = await this.codeAgentSessions.read(botId);
+    if (!stored || stored.provider !== settings.provider) {
+      throw new HttpError(422, "NO_SESSION", "还没有可接管的会话，先让 Bot 派一次活");
+    }
+    const workspace = state.profile.workspace;
+    if (!acquireWorkspaceAttach(workspace)) {
+      throw new HttpError(409, "WORKSPACE_BUSY", "该 workspace 正有任务运行，稍后再试");
+    }
+
+    let attachedId = "";
+    try {
+      const attached = await attachSession({
+        botId,
+        provider: settings.provider,
+        sessionId: stored.sessionId,
+        workspace,
+        permission: settings.permission,
+        model: settings.model ?? this.codeAgentModelsByProvider[settings.provider],
+        extraEnv: this.codeAgentEnvByProvider[settings.provider],
+        configOptions: this.codeAgentOptionsByProvider[settings.provider],
+        onEvent: (event) =>
+          this.broadcastHost({
+            type: "code_agent.attach_event",
+            botId,
+            sessionId: attachedId,
+            event,
+          }),
+      });
+      attachedId = attached.id;
+      this.attachedSessions.set(botId, attached);
+      return { id: attachedId, sessionId: stored.sessionId, provider: settings.provider };
+    } catch (error) {
+      releaseWorkspaceAttach(workspace);
+      throw error;
+    }
+  }
+
+  /** 向被接管的会话发一条消息 */
+  async sendToCodeAgent(botId: string, text: string): Promise<{ stopReason: string; text: string }> {
+    const attached = this.attachedSessions.get(botId);
+    if (!attached) throw new HttpError(404, "NOT_ATTACHED", "该 Bot 没有被接管的会话");
+    return await attached.send(text);
+  }
+
+  async cancelCodeAgent(botId: string): Promise<void> {
+    const attached = this.attachedSessions.get(botId);
+    if (!attached) throw new HttpError(404, "NOT_ATTACHED", "该 Bot 没有被接管的会话");
+    await attached.cancel();
+  }
+
+  async detachCodeAgent(botId: string): Promise<{ sessionId: string; summary: string }> {
+    const attached = this.attachedSessions.get(botId);
+    if (!attached) throw new HttpError(404, "NOT_ATTACHED", "该 Bot 没有被接管的会话");
+    const sessionId = attached.sessionId;
+    attached.close();
+    this.attachedSessions.delete(botId);
+    releaseWorkspaceAttach(attached.workspace);
+    const stored = await this.codeAgentSessions.read(botId);
+    await this.codeAgentSessions.write(botId, {
+      provider: attached.provider,
+      sessionId,
+      workspace: attached.workspace,
+      updatedAt: Date.now(),
+      ...(stored?.usage ? { usage: stored.usage } : {}),
+      summary: "用户终端接管期间的操作",
+      configRevision: this.codeAgentRevision,
+    });
+    return { sessionId, summary: "已退出接管，会话保留" };
   }
 
   /** 深度重测一家：会真的跑一次 --version，只给「重新检测」按钮用 */

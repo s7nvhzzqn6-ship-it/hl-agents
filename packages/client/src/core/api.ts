@@ -5,6 +5,7 @@ import type {
   BotOptionView,
   BotSettingsView,
   BotSummary,
+  CodeAgentConfigView,
   CodeAgentProviderView,
   CodeAgentSettings,
   ConversationSnapshot,
@@ -272,6 +273,59 @@ export const api = {
     request<{ ok: boolean; version?: string; message?: string }>(
       `/api/code-agents/${encodeURIComponent(provider)}/install`,
       { method: "POST" },
+    ),
+  codeAgentConfig: (provider: string): Promise<CodeAgentConfigView> =>
+    request<CodeAgentConfigView>(`/api/code-agents/${encodeURIComponent(provider)}/config`),
+  updateCodeAgentConfig: (
+    provider: string,
+    input: Partial<CodeAgentConfigView> & { apiKey?: string },
+  ): Promise<CodeAgentConfigView> =>
+    request<CodeAgentConfigView>(
+      `/api/code-agents/${encodeURIComponent(provider)}/config`,
+      { method: "PATCH", body: JSON.stringify(input) },
+    ),
+  resetCodeAgentConfig: (provider: string): Promise<CodeAgentConfigView> =>
+    request<CodeAgentConfigView>(`/api/code-agents/${encodeURIComponent(provider)}/config`, {
+      method: "DELETE",
+    }),
+  codeAgentRuns: (
+    botId: string,
+    provider?: string,
+  ): Promise<Array<{ taskId: string; updatedAt: number; bytes: number; provider?: string }>> => {
+    const query = provider ? `?provider=${encodeURIComponent(provider)}` : "";
+    return request<Array<{ taskId: string; updatedAt: number; bytes: number; provider?: string }>>(
+      `/api/code-agents/runs/${encodeURIComponent(botId)}${query}`,
+    );
+  },
+  codeAgentRunLog: async (botId: string, taskId: string): Promise<string> => {
+    const response = await fetch(
+      `/api/code-agents/runs/${encodeURIComponent(botId)}/${encodeURIComponent(taskId)}`,
+      { credentials: "same-origin" },
+    );
+    if (!response.ok) throw await responseError(response);
+    return await response.text();
+  },
+  attachCodeAgent: (botId: string): Promise<{ id: string; sessionId: string; provider: string }> =>
+    request<{ id: string; sessionId: string; provider: string }>(
+      `/api/code-agents/attach/${encodeURIComponent(botId)}`,
+      { method: "POST" },
+    ),
+  sendToCodeAgent: (
+    botId: string,
+    text: string,
+  ): Promise<{ stopReason: string; text: string }> =>
+    request<{ stopReason: string; text: string }>(
+      `/api/code-agents/attach/${encodeURIComponent(botId)}/send`,
+      { method: "POST", body: JSON.stringify({ text }) },
+    ),
+  cancelCodeAgent: (botId: string): Promise<{ ok: boolean }> =>
+    request<{ ok: boolean }>(`/api/code-agents/attach/${encodeURIComponent(botId)}/cancel`, {
+      method: "POST",
+    }),
+  detachCodeAgent: (botId: string): Promise<{ sessionId: string; summary: string }> =>
+    request<{ sessionId: string; summary: string }>(
+      `/api/code-agents/attach/${encodeURIComponent(botId)}`,
+      { method: "DELETE" },
     ),
   botMemoryContent: (botId: string): Promise<{ content: string }> =>
     request<{ content: string }>(botPath(botId) + "/memory/content"),

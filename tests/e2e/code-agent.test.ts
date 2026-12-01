@@ -209,3 +209,154 @@ test("code agents e2e: 主 Bot 与专助手都能挂执行手，接口暴露安�
     await rm(dataDir, { recursive: true, force: true });
   }
 });
+
+test("code agents e2e: 全局配置接口只暴露引用，密钥写进 Vault", async () => {
+  const dataDir = await mkdtemp(path.join(os.tmpdir(), "hl-code-cfg-e2e-"));
+  const botsDir = path.join(dataDir, "bots-registry");
+  const workspace = await makeRepo();
+  await writeBot(botsDir, "main", {
+    schemaVersion: 1,
+    id: "main",
+    name: "主助手",
+    kind: "main",
+    roleId: "principal",
+    status: "active",
+  });
+
+  const server = await startWebServer({
+    config: {
+      apiKey: "fake",
+      baseUrl: "http://fake",
+      model: "fake",
+      workspace,
+      maxSteps: 4,
+      maxToolCalls: 4,
+      maxContextChars: 200_000,
+      configPath: null,
+      mcp: { servers: [] },
+    },
+    provider: new QuietProvider(),
+    allowBash: false,
+    dataDir,
+    botsDir,
+    skillsDir: path.join(dataDir, "skills"),
+    skillLocalDirs: [],
+    port: 0,
+  });
+
+  try {
+    const cookie = await authCookie(server);
+    const headers = { cookie, "content-type": "application/json" };
+    const url = server.url + "/api/code-agents/pi/config";
+
+    const before = await json<{ hasApiKey: boolean }>(url, { headers });
+    assert.equal(before.status, 200);
+    assert.equal(before.body.hasApiKey, false);
+
+    const patched = await json<{
+      hasApiKey: boolean;
+      apiKeyRef?: string;
+      defaultModel?: string;
+      apiKey?: string;
+    }>(url, {
+      method: "PATCH",
+      headers,
+      body: JSON.stringify({
+        apiKey: "sk-e2e-secret-value",
+        modelProvider: "deepseek",
+        defaultModel: "deepseek-v4-flash",
+        thinking: "high",
+      }),
+    });
+    assert.equal(patched.status, 200);
+    assert.equal(patched.body.hasApiKey, true);
+    assert.ok((patched.body.apiKeyRef ?? "").startsWith("vault://"));
+    assert.equal(patched.body.defaultModel, "deepseek-v4-flash");
+    // 接口绝不回显明文
+    assert.equal(patched.body.apiKey, undefined);
+    assert.doesNotMatch(JSON.stringify(patched.body), /sk-e2e-secret-value/);
+
+    // Vault 里确实有这条加密条目
+    const vault = await json<{ items: Array<{ title: string; tags: string[] }> }>(
+      server.url + "/api/vault",
+      { headers },
+    );
+    assert.ok(vault.body.items.some((item) => item.title === "pi API key"));
+
+    const restored = await json<{ hasApiKey: boolean }>(url, {
+      method: "DELETE",
+      headers,
+    });
+    assert.equal(restored.status, 200);
+    assert.equal(restored.body.hasApiKey, false);
+
+    const unknown = await json<{ error?: { code?: string } }>(
+      server.url + "/api/code-agents/unknown/config",
+      { headers },
+    );
+    assert.equal(unknown.status, 404);
+  } finally {
+    await server.close();
+    await rm(workspace, { recursive: true, force: true });
+    await rm(dataDir, { recursive: true, force: true });
+  }
+});
+
+test("code agents e2e: 执行记录接口可读，未接管时发消息返回 404", async () => {
+  const dataDir = await mkdtemp(path.join(os.tmpdir(), "hl-code-runs-e2e-"));
+  const botsDir = path.join(dataDir, "bots-registry");
+  const workspace = await makeRepo();
+  await writeBot(botsDir, "main", {
+    schemaVersion: 1,
+    id: "main",
+    name: "主助手",
+    kind: "main",
+    roleId: "principal",
+    status: "active",
+  });
+  const server = await startWebServer({
+    config: {
+      apiKey: "fake",
+      baseUrl: "http://fake",
+      model: "fake",
+      workspace,
+      maxSteps: 4,
+      maxToolCalls: 4,
+      maxContextChars: 200_000,
+      configPath: null,
+      mcp: { servers: [] },
+    },
+    provider: new QuietProvider(),
+    allowBash: false,
+    dataDir,
+    botsDir,
+    skillsDir: path.join(dataDir, "skills"),
+    skillLocalDirs: [],
+    port: 0,
+  });
+
+  try {
+    const cookie = await authCookie(server);
+    const headers = { cookie, "content-type": "application/json" };
+    const runs = await json<Array<{ taskId: string }>>(
+      server.url + "/api/code-agents/runs/main",
+      { headers },
+    );
+    assert.equal(runs.status, 200);
+    assert.deepEqual(runs.body, []);
+
+    const send = await json<{ error?: { code?: string } }>(
+      server.url + "/api/code-agents/attach/main/send",
+      { method: "POST", headers, body: JSON.stringify({ text: "hi" }) },
+    );
+    assert.equal(send.status, 404);
+    assert.equal(send.body.error?.code, "NOT_ATTACHED");
+
+    const missing = await fetch(server.url + "/api/code-agents/runs/main/code-missing", { headers });
+    assert.equal(missing.status, 404);
+  } finally {
+    await server.close();
+    await rm(workspace, { recursive: true, force: true });
+    await rm(dataDir, { recursive: true, force: true });
+  }
+});

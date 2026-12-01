@@ -47,6 +47,8 @@ export interface CodeAgentClientOptions {
   resumeSessionId?: string;
   /** 宿主注入的额外环境变量（凭据、pi 配置目录等），优先级高于 adapter.env */
   extraEnv?: Record<string, string>;
+  /** 会话级配置项（thinking / sandbox 等），通过 session/set_config_option 应用 */
+  configOptions?: Record<string, string>;
 }
 
 export interface PromptResult {
@@ -161,6 +163,10 @@ export class CodeAgentClient {
     const model = this.options.model ?? adapter.defaultModel;
     if (model) {
       await this.setConfigOption("model", model);
+    }
+
+    for (const [configId, value] of Object.entries(this.options.configOptions ?? {})) {
+      await this.setConfigOption(configId, value);
     }
   }
 

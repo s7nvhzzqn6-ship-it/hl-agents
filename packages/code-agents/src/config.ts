@@ -1,0 +1,170 @@
+import path from "node:path";
+import type {
+  CodeAgentConfigView,
+  CodeAgentProvider,
+  CodeAgentProviderConfig,
+} from "@hl/protocol";
+import { atomicWrite } from "@hl/harness";
+import { adapterFor } from "./adapters.ts";
+
+const THINKING_LEVELS = new Set([
+  "off",
+  "minimal",
+  "low",
+  "medium",
+  "high",
+  "xhigh",
+  "max",
+]);
+const AUTH_METHODS = new Set(["iOA", "external", "internal", "selfhosted", "api-key"]);
+const ENVIRONMENTS = new Set(["internal", "ioa"]);
+const MAX_TEXT = 300;
+
+function text(value: unknown, max = MAX_TEXT): string | undefined {
+  if (typeof value !== "string") return undefined;
+  const trimmed = value.trim();
+  return trimmed ? trimmed.slice(0, max) : undefined;
+}
+
+/**
+ * 把外部输入规整成可落盘的配置。
+ * 只接受已知字段，密钥本身永远不接受——只接受 Vault 引用。
+ */
+export function normalizeProviderConfig(
+  provider: CodeAgentProvider,
+  input: unknown,
+  previous?: CodeAgentProviderConfig,
+  touch = true,
+): CodeAgentProviderConfig {
+  const adapter = adapterFor(provider);
+  const base: CodeAgentProviderConfig = previous ?? { provider };
+  if (!input || typeof input !== "object") return base;
+  const raw = input as Record<string, unknown>;
+  const next: CodeAgentProviderConfig = { ...base, provider };
+
+  // 传空字符串 = 清除该字段；传 undefined = 保持原值
+  const setText = (key: keyof CodeAgentProviderConfig, max?: number) => {
+    if (!(key in raw)) return;
+    const value = text(raw[key], max);
+    if (value) next[key] = value as never;
+    else delete next[key];
+  };
+
+  setText("apiKeyRef", 500);
+  setText("modelProvider", 120);
+  setText("baseUrl", 500);
+  setText("defaultModel", 120);
+  setText("fallbackModel", 120);
+  setText("thinking", 40);
+  setText("authMethod", 40);
+  setText("internetEnvironment", 40);
+
+  if (next.thinking && !THINKING_LEVELS.has(next.thinking)) delete next.thinking;
+  if (next.authMethod && !AUTH_METHODS.has(next.authMethod)) delete next.authMethod;
+  if (next.internetEnvironment && !ENVIRONMENTS.has(next.internetEnvironment)) {
+    delete next.internetEnvironment;
+  }
+
+  if ("sandbox" in raw) {
+    if (typeof raw.sandbox === "boolean") next.sandbox = raw.sandbox;
+    else delete next.sandbox;
+  }
+
+  if ("extraEnv" in raw) {
+    if (raw.extraEnv && typeof raw.extraEnv === "object" && !Array.isArray(raw.extraEnv)) {
+      const env: Record<string, string> = {};
+      for (const [key, value] of Object.entries(raw.extraEnv as Record<string, unknown>)) {
+        if (!/^[A-Za-z_][A-Za-z0-9_]*$/.test(key)) continue;
+        if (typeof value === "string" && value.trim()) env[key] = value.trim().slice(0, 500);
+      }
+      next.extraEnv = env;
+    } else {
+      delete next.extraEnv;
+    }
+  }
+
+  // 不是这家 provider 的专属字段就清掉，避免 pi 的 thinking 混进 codebuddy
+  if (adapter?.provider === "pi") {
+    delete next.fallbackModel;
+    delete next.authMethod;
+    delete next.internetEnvironment;
+    delete next.sandbox;
+  } else if (adapter?.provider === "codebuddy") {
+    delete next.modelProvider;
+    delete next.thinking;
+  }
+
+  // 读取时保留落盘时间戳，否则 effective 比对永远不相等
+  next.updatedAt = touch ? Date.now() : previous?.updatedAt ?? (typeof input === "object" && input && "updatedAt" in input ? Number((input as { updatedAt?: unknown }).updatedAt) || undefined : undefined);
+  return next;
+}
+
+/**
+ * 执行手全局配置存储：一个 provider 一个 json，落在 <dataDir>/code-agents/configs/。
+ * 目录权限 0700、文件 0600，与 Vault 同级别。
+ */
+export class CodeAgentConfigStore {
+  private readonly root: string;
+
+  constructor(dataDir: string) {
+    this.root = path.join(dataDir, "code-agents", "configs");
+  }
+
+  private file(provider: CodeAgentProvider): string {
+    return path.join(this.root, `${provider}.json`);
+  }
+
+  async read(provider: CodeAgentProvider): Promise<CodeAgentProviderConfig | null> {
+    try {
+      const raw = await import("node:fs/promises").then((fs) =>
+        fs.readFile(this.file(provider), "utf8"),
+      );
+      const parsed = JSON.parse(raw) as CodeAgentProviderConfig;
+      if (!parsed || parsed.provider !== provider) return null;
+      return normalizeProviderConfig(provider, parsed, undefined, false);
+    } catch {
+      return null;
+    }
+  }
+
+  async write(provider: CodeAgentProvider, config: CodeAgentProviderConfig): Promise<void> {
+    const { mkdir } = await import("node:fs/promises");
+    await mkdir(this.root, { recursive: true, mode: 0o700 });
+    await atomicWrite(this.file(provider), `${JSON.stringify(config, null, 2)}\n`, 0o600);
+  }
+
+  async remove(provider: CodeAgentProvider): Promise<void> {
+    const { unlink } = await import("node:fs/promises");
+    try {
+      await unlink(this.file(provider));
+    } catch {
+      // 不存在也算成功
+    }
+  }
+}
+
+/** 组装给前端的视图；敏感字段只留布尔与标签，绝不回显明文 */
+export function configView(
+  config: CodeAgentProviderConfig | null,
+  provider: CodeAgentProvider,
+  options: { hasApiKey?: boolean; apiKeyLabel?: string; effective?: boolean } = {},
+): CodeAgentConfigView {
+  const merged = config ?? { provider };
+  return {
+    ...merged,
+    hasApiKey: Boolean(merged.apiKeyRef && options.hasApiKey),
+    apiKeyLabel: options.apiKeyLabel,
+    effective: options.effective ?? Boolean(config),
+  };
+}
+
+/** 把全局配置转成拉起子进程用的环境变量（不含密钥；密钥由宿主从 Vault 注入） */
+export function configEnv(config: CodeAgentProviderConfig | null): Record<string, string> {
+  if (!config) return {};
+  const out: Record<string, string> = { ...(config.extraEnv ?? {}) };
+  if (config.internetEnvironment) out.CODEBUDDY_INTERNET_ENVIRONMENT = config.internetEnvironment;
+  if (config.authMethod && config.authMethod !== "api-key") {
+    // 登录方式只是界面提示，交给用户在终端完成，这里不强行改 env
+  }
+  return out;
+}

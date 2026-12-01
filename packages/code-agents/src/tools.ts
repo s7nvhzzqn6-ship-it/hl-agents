@@ -29,6 +29,10 @@ export interface CodeAgentToolsOptions {
   onCreateClient?: (options: CodeAgentClientOptions) => Promise<CodeAgentClientLike>;
   /** 宿主注入的凭据与配置目录，透传给执行手进程 */
   extraEnv?: Record<string, string>;
+  /** 会话级配置项（thinking / sandbox 等） */
+  configOptions?: Record<string, string>;
+  /** 配置版本号；与会话里记录的不一致时不续聊，避免用旧配置接着跑 */
+  configRevision?: number;
   taskTimeoutMs?: number;
   now?: () => number;
 }
@@ -58,6 +62,24 @@ export function activeTaskFor(workspace: string): ActiveTask | undefined {
 export function resetCodeAgentLocks(): void {
   for (const [, task] of activeByWorkspace) task.client?.close();
   activeByWorkspace.clear();
+}
+
+/** 终端接管占用 workspace：占用期间 code_task 直接返回 BUSY */
+const attachedWorkspaces = new Set<string>();
+
+export function isWorkspaceAttached(workspace: string): boolean {
+  return attachedWorkspaces.has(workspace);
+}
+
+export function acquireWorkspaceAttach(workspace: string): boolean {
+  const existing = activeByWorkspace.get(workspace);
+  if (existing?.status === "running" || attachedWorkspaces.has(workspace)) return false;
+  attachedWorkspaces.add(workspace);
+  return true;
+}
+
+export function releaseWorkspaceAttach(workspace: string): void {
+  attachedWorkspaces.delete(workspace);
 }
 
 function text(value: unknown): string {
@@ -155,6 +177,13 @@ export function createCodeAgentTools(options: CodeAgentToolsOptions): Tool[] {
       if (!goal) return failResult("INVALID_INPUT", "goal 不能为空");
       if (!acceptance) return failResult("INVALID_INPUT", "acceptance 不能为空");
 
+      if (isWorkspaceAttached(workspace)) {
+        return failResult(
+          "BUSY",
+          "该 workspace 正被终端接管。关闭接管面板后才能派活。",
+          true,
+        );
+      }
       const existing = activeByWorkspace.get(workspace);
       if (existing && existing.status === "running") {
         return failResult(
@@ -188,7 +217,10 @@ export function createCodeAgentTools(options: CodeAgentToolsOptions): Tool[] {
 
       const stored = await store.read(botId);
       const sameSession =
-        stored && stored.provider === settings.provider && stored.workspace === workspace
+        stored &&
+        stored.provider === settings.provider &&
+        stored.workspace === workspace &&
+        stored.configRevision === options.configRevision
           ? stored
           : undefined;
       // 达到阈值后已标记 resumeDisabled：不再续聊，只把摘要带进新会话
@@ -207,6 +239,7 @@ export function createCodeAgentTools(options: CodeAgentToolsOptions): Tool[] {
           policy: auditPolicy,
           resumeSessionId,
           extraEnv: options.extraEnv,
+          configOptions: options.configOptions,
           onUpdate: (update) => {
             logLines.push(JSON.stringify(update));
             if (update.sessionUpdate === "usage_update") {
@@ -228,7 +261,7 @@ export function createCodeAgentTools(options: CodeAgentToolsOptions): Tool[] {
 
         if (result === TIMEOUT) {
           task.status = "timedOut";
-          await store.appendRunLog(botId, taskId, `${logLines.join("\n")}\n[timeout] ${timeoutMs}ms\n`);
+          await store.appendRunLog(botId, taskId, `${logLines.join("\n")}\n[timeout] ${timeoutMs}ms\n`, settings.provider);
           return okResult(
             [
               `任务 ${taskId} 超过 ${Math.round(timeoutMs / 60000)} 分钟仍未结束，已转入后台。`,
@@ -249,10 +282,13 @@ export function createCodeAgentTools(options: CodeAgentToolsOptions): Tool[] {
           workspace,
           updatedAt: now(),
           summary: result.text.slice(0, 2_000),
+          ...(options.configRevision !== undefined
+            ? { configRevision: options.configRevision }
+            : {}),
           ...(usage ? { usage } : {}),
           ...(ratio > COMPACT_THRESHOLD ? { resumeDisabled: true } : {}),
         });
-        await store.appendRunLog(botId, taskId, `${logLines.join("\n")}\n`);
+        await store.appendRunLog(botId, taskId, `${logLines.join("\n")}\n`, settings.provider);
         markAuthOk(settings.provider);
 
         task.status = "done";
@@ -289,7 +325,7 @@ export function createCodeAgentTools(options: CodeAgentToolsOptions): Tool[] {
         activeByWorkspace.delete(workspace);
         client?.close();
         await store
-          .appendRunLog(botId, taskId, `${logLines.join("\n")}\n[error] ${String(error)}\n`)
+          .appendRunLog(botId, taskId, `${logLines.join("\n")}\n[error] ${String(error)}\n`, settings.provider)
           .catch(() => undefined);
 
         if (error instanceof AuthRequiredError) {
