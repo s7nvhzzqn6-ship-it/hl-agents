@@ -1,4 +1,4 @@
-import { OpenAICompatibleProvider } from "@hl/ai";
+import { createProvider } from "@hl/ai";
 import { startTerminal } from "@hl/tui";
 import type { RunEvent } from "@hl/agent-core";
 import { ConfigError, loadConfig } from "../../config/index.ts";
@@ -24,7 +24,7 @@ export async function main(argv: string[] = process.argv.slice(2)): Promise<void
   await ensureWorkspace(config);
   const allowBash = options.allowBash;
 
-  const provider = new OpenAICompatibleProvider({
+  const provider = createProvider({
     provider: config.provider ?? "deepseek",
     apiKey: config.apiKey,
     baseUrl: config.baseUrl,

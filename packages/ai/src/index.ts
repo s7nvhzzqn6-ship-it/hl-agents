@@ -13,7 +13,14 @@ export type {
   Usage,
 } from "./types.ts";
 export {
+  ClaudeProvider,
+  createProvider,
   DeepSeekProvider,
+  GoogleProvider,
+  KimiProvider,
+  MiMoProvider,
   OpenAICompatibleProvider,
+  OpenAIProvider,
   ProviderError,
+  QwenProvider,
 } from "./providers/index.ts";

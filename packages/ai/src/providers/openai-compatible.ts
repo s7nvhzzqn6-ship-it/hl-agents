@@ -3,6 +3,7 @@ import type {
   Message,
   Provider,
   ProviderConfig,
+  ProviderKind,
   ProviderEvent,
   StopReason,
   Usage,
@@ -33,24 +34,32 @@ interface ChatMessage {
   tool_calls?: unknown[];
 }
 
-const PROVIDER_LABELS: Record<string, string> = {
-  deepseek: "DeepSeek",
-  openai: "OpenAI",
-  qwen: "Qwen",
-  kimi: "Kimi",
-  mimo: "MiMo",
-  claude: "Claude",
-  google: "Gemini",
-};
-
-export class OpenAICompatibleProvider implements Provider {
+export abstract class OpenAICompatibleProvider implements Provider {
   readonly id: string;
-  private readonly config: ProviderConfig;
+  protected readonly label: string;
+  protected readonly config: ProviderConfig;
 
-  constructor(config: ProviderConfig) {
-    this.id = config.provider ?? "deepseek";
+  constructor(config: ProviderConfig, kind: ProviderKind, label: string) {
+    this.id = kind;
+    this.label = label;
     this.config = config;
   }
+
+  /** 供应商是否支持在 SSE 中回传 usage */
+  protected includeUsage(): boolean {
+    return true;
+  }
+
+  /** 供应商对 max_tokens 的默认值要求 */
+  protected resolveMaxTokens(request: CompletionRequest): number | undefined {
+    return request.maxTokens;
+  }
+
+  /** 各适配器在这里写入专属请求参数 */
+  protected applyProviderExtras(
+    _body: Record<string, unknown>,
+    _request: CompletionRequest,
+  ): void {}
 
   async *complete(request: CompletionRequest): AsyncIterable<ProviderEvent> {
     const timeoutMs = this.config.timeoutMs ?? 120_000;
@@ -59,16 +68,13 @@ export class OpenAICompatibleProvider implements Provider {
     const forwardAbort = () => controller.abort(request.signal?.reason);
     request.signal?.addEventListener("abort", forwardAbort, { once: true });
 
-    const kind = this.config.provider ?? "deepseek";
-    const label = PROVIDER_LABELS[kind] ?? "Provider";
-    // Anthropic 的 OpenAI 兼容端点不接受 stream_options；其余供应商支持用量回传
-    const withUsage = kind !== "claude";
+    const label = this.label;
     try {
       const body: Record<string, unknown> = {
         model: request.model,
         messages: toChatMessages(request.messages),
         stream: true,
-        ...(withUsage ? { stream_options: { include_usage: true } } : {}),
+        ...(this.includeUsage() ? { stream_options: { include_usage: true } } : {}),
       };
 
       if (request.tools.length > 0) {
@@ -82,28 +88,9 @@ export class OpenAICompatibleProvider implements Provider {
         }));
       }
       if (request.temperature !== undefined) body.temperature = request.temperature;
-      if (request.maxTokens !== undefined) {
-        body.max_tokens = request.maxTokens;
-      } else if (kind === "claude") {
-        // Anthropic 的消息接口要求显式 max_tokens
-        body.max_tokens = this.config.maxTokens ?? 8192;
-      }
-      if (request.reasoningEffort) {
-        if (kind === "deepseek") {
-          if (request.reasoningEffort === "off") {
-            body.thinking = { type: "disabled" };
-          } else {
-            body.thinking = { type: "enabled" };
-            body.reasoning_effort = request.reasoningEffort;
-          }
-        } else if (kind === "openai") {
-          // OpenAI 兼容端点只认 reasoning_effort；off 表示不下发，使用模型默认
-          if (request.reasoningEffort !== "off") {
-            body.reasoning_effort = request.reasoningEffort;
-          }
-        }
-        // 其他供应商的思考参数不统一，暂不下发，避免 400
-      }
+      const maxTokens = this.resolveMaxTokens(request);
+      if (maxTokens !== undefined) body.max_tokens = maxTokens;
+      this.applyProviderExtras(body, request);
 
       const response = await fetch(
         `${this.config.baseUrl.replace(/\/+$/, "")}/chat/completions`,

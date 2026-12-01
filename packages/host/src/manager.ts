@@ -3,7 +3,7 @@ import os from "node:os";
 import { watch, type FSWatcher } from "node:fs";
 import { mkdir, readFile, realpath, stat, writeFile } from "node:fs/promises";
 import path from "node:path";
-import { OpenAICompatibleProvider } from "@hl/ai";
+import { createProvider } from "@hl/ai";
 import type { Message, Provider, ReasoningEffort } from "@hl/ai";
 import type { AgentRuntime, RunEvent, Tool, ToolResult } from "@hl/agent-core";
 import {
@@ -621,7 +621,7 @@ export class BotManager {
     const key = JSON.stringify(entry);
     const cached = this.providerCache.get(key);
     if (cached) return cached;
-    const provider = new OpenAICompatibleProvider({
+    const provider = createProvider({
       // 全局 key 只属于默认供应商；其他供应商未单独配置时宁可 401，也不要把 key 发错域名
       apiKey: entry.apiKey ?? (entry.provider === "deepseek" ? this.config.apiKey : ""),
       baseUrl: entry.baseUrl,

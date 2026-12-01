@@ -4,7 +4,7 @@ import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { app } from "electron";
-import { OpenAICompatibleProvider } from "@hl/ai";
+import { createProvider } from "@hl/ai";
 import { createFileLogger, ensureWorkspace, loadConfig } from "@hl/harness";
 import { startWebServer, type RunningWebServer } from "@hl/host";
 
@@ -48,7 +48,7 @@ export async function startEmbeddedHost(options: { devUiUrl?: string }): Promise
   const baseCwd = process.env.HL_DESKTOP_CWD ?? path.join(os.homedir(), ".hl", "workspace");
   const config = await loadConfig({ path: process.env.HL_DESKTOP_CONFIG, cwd: baseCwd });
   await ensureWorkspace(config);
-  const provider = new OpenAICompatibleProvider({
+  const provider = createProvider({
     provider: config.provider ?? "deepseek",
     apiKey: config.apiKey,
     baseUrl: config.baseUrl,
