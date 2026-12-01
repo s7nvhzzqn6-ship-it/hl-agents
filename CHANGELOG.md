@@ -17,12 +17,13 @@
 
 ### 安装
 
-1. 从 [Releases](https://gitee.com/haoqihan1/hl-agents/releases/tag/v0.0.1) 下载 `HLAgents-0.0.1-Setup.exe`（安装版）或 `HLAgents-0.0.1-Portable.exe`（免安装）。
-2. 首次启动填写 provider、模型、API Key 与工作目录，配置写入 `~/.hl/config.yaml`。
+1. 下载 [HLAgents-0.0.1-Portable.exe](https://gitee.com/haoqihan1/hl-agents/releases/download/v0.0.1/HLAgents-0.0.1-Portable.exe)（免安装单文件版，约 99MB）。
+2. 双击运行，首次启动填写 provider、模型、API Key 与工作目录，配置写入 `~/.hl/config.yaml`。
 3. 之后可从托盘菜单「显示主窗口」重新打开。
 
 ### 已知限制
 
+- 本期只提供免安装版（Portable）。`Setup.exe` 安装版约 109MB，超过 Gitee 单附件 100MB 上限，暂不发布。
 - 仅提供 Windows x64 产物，macOS / Linux 打包待补。
 - 未做代码签名，Windows SmartScreen 会提示「未知发布者」，选择「更多信息 → 仍要运行」。
 - 暂无自动更新，升级需重新下载安装包。
