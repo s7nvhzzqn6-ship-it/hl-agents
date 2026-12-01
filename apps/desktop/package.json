@@ -29,11 +29,6 @@
     "compression": "maximum",
     "asar": true,
     "npmRebuild": false,
-    "afterPack": "scripts/after-pack.cjs",
-    "electronLanguages": [
-      "zh-CN",
-      "en-US"
-    ],
     "directories": {
       "output": "release",
       "buildResources": "resources"

@@ -110,10 +110,10 @@ pnpm desktop:dist        # 先构建 Web 界面，再产出 Windows 安装包
 
 | 文件 | 说明 |
 |---|---|
-| `HLAgents-<version>-Portable.exe` | 免安装单文件版，约 89MB |
-| `HLAgents-<version>-Setup.exe` | NSIS 安装版，可选安装目录，约 98MB |
+| `HLAgents-<version>-Portable.exe` | 免安装单文件版，约 111MB |
+| `HLAgents-<version>-Setup.exe` | NSIS 安装版，可选安装目录，约 122MB |
 
-体积主要由 Electron 运行时（解包约 287MB）决定，业务代码只占约 2MB。当前控制手段：`electronLanguages` 只保留 zh-CN / en-US、打包排除 sourcemap、`compression: maximum`、`afterPack` 移除 `vk_swiftshader` / `vulkan-1` / `d3dcompiler_47` / `ffmpeg` / `dxcompiler`。移除后无 GPU 时的 WebGL、音视频播放、D3D12 / WebGPU 渲染不可用；如需恢复，从 `apps/desktop/scripts/after-pack.cjs` 的列表里删掉对应项。
+体积主要由 Electron 运行时决定（解包约 312MB），业务代码只占约 2MB。发行包保留完整运行时，WebGL、音视频解码、GPU 渲染均可用，只做两项无功能影响的优化：`compression: maximum` 和打包时排除 sourcemap。
 
 打包时会把 `apps/web/dist` 放进 `resources/apps/web/dist`，桌面端从该路径加载界面；缺少界面产物会直接报错而不是白屏。Electron 二进制默认走 npmmirror（`ELECTRON_MIRROR`）。
 
