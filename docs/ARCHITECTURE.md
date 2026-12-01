@@ -58,7 +58,7 @@ Bot 身份与长期数据默认在 `~/.hl/bots/<id>`：
 
 ## 边界与限制
 
-- Provider 当前只内置 DeepSeek；协议层保留 OpenAI 兼容 chat/completions。
+- Provider 统一走 OpenAI 兼容 chat/completions；内置实现覆盖 DeepSeek、OpenAI、千问、Kimi、MiMo、Claude、Gemini，差异只在默认端点、key 环境变量与思考参数。
 - 没有多用户 / 多租户、外部日历托管、SQLite、daemon、RPC 或时间轮执行器。
 - 工具路径限制在 workspace；外部内容（网页、MCP 返回、文件）默认不可信。
 - MCP server 与连接器需要显式配置 / 信任；敏感值通过 Vault 引用注入，不进入上下文或日志。

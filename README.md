@@ -4,7 +4,7 @@
 
 ## 当前能力
 
-- TypeScript / Node.js 22+；当前供应商为 DeepSeek（OpenAI 兼容协议），可在「全局设置 → 模型」扩展模型条目。
+- TypeScript / Node.js 22+；统一走 OpenAI 兼容 chat/completions，内置支持 DeepSeek、OpenAI、千问、Kimi、MiMo、Claude、Gemini，可在「全局设置 → 模型」添加条目。
 - `hl` 终端界面：全屏自绘滚动区、流式 Markdown、语法高亮、命令面板与 `read / write / edit / bash` 工具。
 - Web / 桌面端：HttpOnly cookie 认证、SSE 流式输出、附件上传、多 Bot 管理、任务面板、记忆 / 知识库面板。
 - 多 Bot 协作：主 Bot 通过 `task_assign` / `task_report` 派发任务给专助手，支持 `needs_user`、`task_resume`、`task_followup`、`task_switch`。

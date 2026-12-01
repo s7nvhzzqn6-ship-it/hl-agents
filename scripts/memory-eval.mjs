@@ -13,7 +13,7 @@
 import { mkdtemp, mkdir, readFile, rm, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
-import { DeepSeekProvider } from "@hl/ai";
+import { OpenAICompatibleProvider } from "@hl/ai";
 import { loadConfig } from "@hl/harness";
 import { startWebServer } from "@hl/host";
 
@@ -21,7 +21,8 @@ const args = parseArgs(process.argv.slice(2));
 const config = await loadConfig({ path: args.config });
 if (args.model) config.model = args.model;
 
-const provider = new DeepSeekProvider({
+const provider = new OpenAICompatibleProvider({
+  provider: config.provider ?? "deepseek",
   apiKey: config.apiKey,
   baseUrl: config.baseUrl,
   model: config.model,

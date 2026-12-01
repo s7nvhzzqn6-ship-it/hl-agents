@@ -1,9 +1,13 @@
 import test from "node:test";
 import assert from "node:assert/strict";
+import { mkdtemp, rm, writeFile } from "node:fs/promises";
 import { createServer } from "node:http";
 import type { AddressInfo } from "node:net";
-import { DeepSeekProvider } from "@hl/ai";
+import os from "node:os";
+import path from "node:path";
+import { DeepSeekProvider, OpenAICompatibleProvider } from "@hl/ai";
 import type { ProviderEvent } from "@hl/ai";
+import { loadConfig } from "@hl/harness";
 import { normalizeModelEntries } from "@hl/host";
 import type { ModelProvider } from "@hl/protocol";
 
@@ -106,4 +110,37 @@ test("providers: claude omits stream_options and defaults max_tokens", async () 
 
   const explicit = await captureBody("claude", "low", 2048);
   assert.equal(explicit.max_tokens, 2048);
+});
+
+test("providers: 通用实现保留旧别名并跟随供应商 id", () => {
+  const legacy = new DeepSeekProvider({ apiKey: "k", baseUrl: "http://localhost", model: "m" });
+  const generic = new OpenAICompatibleProvider({
+    apiKey: "k",
+    baseUrl: "http://localhost",
+    model: "m",
+    provider: "google",
+  });
+  assert.equal(legacy.id, "deepseek");
+  assert.equal(generic.id, "google");
+});
+
+test("providers: CLI 配置接受所有供应商并应用默认端点", async () => {
+  const root = await mkdtemp(path.join(os.tmpdir(), "hl-provider-config-"));
+  const file = path.join(root, "config.yaml");
+  await writeFile(
+    file,
+    `provider:\n  kind: qwen\n  api_key_env: TEST_QWEN_KEY\nworkspace: ${JSON.stringify(root)}\n`,
+    "utf8",
+  );
+  process.env.TEST_QWEN_KEY = "test-qwen-key";
+  try {
+    const config = await loadConfig({ path: file });
+    assert.equal(config.provider, "qwen");
+    assert.equal(config.apiKey, "test-qwen-key");
+    assert.equal(config.baseUrl, "https://dashscope.aliyuncs.com/compatible-mode/v1");
+    assert.equal(config.model, "qwen4-max");
+  } finally {
+    delete process.env.TEST_QWEN_KEY;
+    await rm(root, { recursive: true, force: true });
+  }
 });

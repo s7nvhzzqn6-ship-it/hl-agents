@@ -209,6 +209,7 @@ export class SettingsStore {
   }
 
   async load(fallback: {
+    provider: ModelProvider;
     model: string;
     baseUrl: string;
     maxSteps: number;
@@ -220,7 +221,7 @@ export class SettingsStore {
       models: [
         {
           name: fallback.model,
-          provider: "deepseek",
+          provider: fallback.provider,
           model: fallback.model,
           baseUrl: fallback.baseUrl,
         },

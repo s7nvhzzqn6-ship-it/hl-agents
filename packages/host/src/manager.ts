@@ -3,7 +3,7 @@ import os from "node:os";
 import { watch, type FSWatcher } from "node:fs";
 import { mkdir, readFile, realpath, stat, writeFile } from "node:fs/promises";
 import path from "node:path";
-import { DeepSeekProvider } from "@hl/ai";
+import { OpenAICompatibleProvider } from "@hl/ai";
 import type { Message, Provider, ReasoningEffort } from "@hl/ai";
 import type { AgentRuntime, RunEvent, Tool, ToolResult } from "@hl/agent-core";
 import {
@@ -432,7 +432,7 @@ export class BotManager {
     this.models = [
       {
         name: options.config.model,
-        provider: "deepseek",
+        provider: options.config.provider ?? "deepseek",
         model: options.config.model,
         baseUrl: options.config.baseUrl,
       },
@@ -540,6 +540,7 @@ export class BotManager {
 
   async init(): Promise<void> {
     const saved = await this.settings.load({
+      provider: this.config.provider ?? "deepseek",
       model: this.config.model,
       baseUrl: this.config.baseUrl,
       maxSteps: this.config.maxSteps,
@@ -604,7 +605,7 @@ export class BotManager {
       this.models.find((entry) => entry.name === name) ??
       this.models[0] ?? {
         name: this.config.model,
-        provider: "deepseek" as const,
+        provider: this.config.provider ?? "deepseek",
         model: this.config.model,
         baseUrl: this.config.baseUrl,
       }
@@ -620,8 +621,8 @@ export class BotManager {
     const key = JSON.stringify(entry);
     const cached = this.providerCache.get(key);
     if (cached) return cached;
-    const provider = new DeepSeekProvider({
-      // 全局 key 只属于默认 DeepSeek；其他供应商未单独配置时宁可 401，也不要把 key 发错域名
+    const provider = new OpenAICompatibleProvider({
+      // 全局 key 只属于默认供应商；其他供应商未单独配置时宁可 401，也不要把 key 发错域名
       apiKey: entry.apiKey ?? (entry.provider === "deepseek" ? this.config.apiKey : ""),
       baseUrl: entry.baseUrl,
       model: entry.model,

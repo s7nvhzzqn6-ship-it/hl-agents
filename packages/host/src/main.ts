@@ -1,4 +1,4 @@
-import { DeepSeekProvider } from "@hl/ai";
+import { OpenAICompatibleProvider } from "@hl/ai";
 import { ConfigError, createFileLogger, createStderrLogger, ensureWorkspace, loadConfig } from "@hl/harness";
 import type { Logger } from "@hl/harness";
 import { startWebServer } from "./server.ts";
@@ -23,7 +23,8 @@ export async function main(argv: string[] = process.argv.slice(2)): Promise<void
 
   const config = await loadConfig({ path: options.configPath });
   await ensureWorkspace(config);
-  const provider = new DeepSeekProvider({
+  const provider = new OpenAICompatibleProvider({
+    provider: config.provider ?? "deepseek",
     apiKey: config.apiKey,
     baseUrl: config.baseUrl,
     model: config.model,

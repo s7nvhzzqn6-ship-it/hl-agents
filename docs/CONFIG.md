@@ -17,6 +17,19 @@ max_steps: 16
 ```
 
 - `api_key` 必须位于 workspace 之外，否则启动拒绝；推荐 `api_key_env`。
+- `provider.kind` 可选 `deepseek / openai / qwen / kimi / mimo / claude / google`。省略端点、模型或 key 环境变量时按类型取默认值：
+
+| 类型 | 默认端点 | 默认模型 | 默认 key 环境变量 |
+|---|---|---|---|
+| `deepseek` | `https://api.deepseek.com` | `deepseek-v4-flash` | `DEEPSEEK_API_KEY` |
+| `openai` | `https://api.openai.com/v1` | `gpt-5.6` | `OPENAI_API_KEY` |
+| `qwen` | `https://dashscope.aliyuncs.com/compatible-mode/v1` | `qwen4-max` | `QWEN_API_KEY` |
+| `kimi` | `https://api.moonshot.cn/v1` | `kimi-k3.1-pro` | `KIMI_API_KEY` |
+| `mimo` | `https://api.xiaomimimo.com/v1` | `mimo-v2.6-pro` | `MIMO_API_KEY` |
+| `claude` | `https://api.anthropic.com/v1` | `claude-sonnet-5-5` | `ANTHROPIC_API_KEY` |
+| `google` | `https://generativelanguage.googleapis.com/v1beta/openai` | `gemini-4-argon` | `GOOGLE_API_KEY` |
+
+思考参数目前只对 DeepSeek 与 OpenAI 下发；其他供应商使用模型默认，避免兼容端点返回 400。
 - 默认启用 `read / write / edit / bash`；`--no-bash` 关闭 bash。
 - 运行日志写 `~/.hl/logs/hl-YYYY-MM-DD.jsonl`；`--verbose` 同时打到 stderr。
 - `NO_COLOR=1` 或 `HL_ASCII=1` 强制纯文本。

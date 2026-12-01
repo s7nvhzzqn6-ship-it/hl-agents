@@ -3,6 +3,7 @@ export type {
   Message,
   Provider,
   ProviderConfig,
+  ProviderKind,
   ProviderEvent,
   ReasoningEffort,
   Role,
@@ -11,4 +12,8 @@ export type {
   ToolSchema,
   Usage,
 } from "./types.ts";
-export { DeepSeekProvider, ProviderError } from "./providers/index.ts";
+export {
+  DeepSeekProvider,
+  OpenAICompatibleProvider,
+  ProviderError,
+} from "./providers/index.ts";

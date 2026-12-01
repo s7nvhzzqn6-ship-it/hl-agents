@@ -3,6 +3,20 @@ import { readFile, realpath } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { parse } from "yaml";
+import type { ProviderKind } from "@hl/ai";
+
+const PROVIDER_DEFAULTS: Record<
+  ProviderKind,
+  { label: string; baseUrl: string; model: string; keyEnv: string }
+> = {
+  deepseek: { label: "DeepSeek", baseUrl: "https://api.deepseek.com", model: "deepseek-v4-flash", keyEnv: "DEEPSEEK_API_KEY" },
+  openai: { label: "OpenAI", baseUrl: "https://api.openai.com/v1", model: "gpt-5.6", keyEnv: "OPENAI_API_KEY" },
+  qwen: { label: "千问", baseUrl: "https://dashscope.aliyuncs.com/compatible-mode/v1", model: "qwen4-max", keyEnv: "QWEN_API_KEY" },
+  kimi: { label: "Kimi", baseUrl: "https://api.moonshot.cn/v1", model: "kimi-k3.1-pro", keyEnv: "KIMI_API_KEY" },
+  mimo: { label: "MiMo", baseUrl: "https://api.xiaomimimo.com/v1", model: "mimo-v2.6-pro", keyEnv: "MIMO_API_KEY" },
+  claude: { label: "Claude", baseUrl: "https://api.anthropic.com/v1", model: "claude-sonnet-5-5", keyEnv: "ANTHROPIC_API_KEY" },
+  google: { label: "Gemini", baseUrl: "https://generativelanguage.googleapis.com/v1beta/openai", model: "gemini-4-argon", keyEnv: "GOOGLE_API_KEY" },
+};
 
 export interface McpServerConfig {
   name: string;
@@ -27,6 +41,8 @@ export interface McpServerConfig {
 }
 
 export interface AppConfig {
+  /** loadConfig 总是填充；手工构造的配置可省略，按 deepseek 兼容 */
+  provider?: ProviderKind;
   apiKey: string;
   baseUrl: string;
   model: string;
@@ -119,16 +135,18 @@ export async function loadConfig(options: LoadOptions = {}): Promise<AppConfig> 
   const defaultModel = isRecord(defaults?.model) ? defaults.model : undefined;
 
   const kind = stringValue(provider?.kind) ?? "deepseek";
-  if (kind !== "deepseek") {
+  if (!(kind in PROVIDER_DEFAULTS)) {
     throw new ConfigError(`unsupported provider kind: ${kind}`);
   }
+  const providerKind = kind as ProviderKind;
+  const providerDefaults = PROVIDER_DEFAULTS[providerKind];
 
-  const envName = stringValue(provider?.api_key_env) ?? "DEEPSEEK_API_KEY";
+  const envName = stringValue(provider?.api_key_env) ?? providerDefaults.keyEnv;
   const keyFromConfig = stringValue(provider?.api_key);
   const apiKey = keyFromConfig ?? process.env[envName];
   if (!apiKey) {
     throw new ConfigError(
-      `missing DeepSeek API key: set ${envName} or provider.api_key`,
+      `missing ${providerDefaults.label} API key: set ${envName} or provider.api_key`,
     );
   }
 
@@ -145,16 +163,17 @@ export async function loadConfig(options: LoadOptions = {}): Promise<AppConfig> 
   const model =
     stringValue(provider?.model) ??
     stringValue(defaultModel?.name) ??
-    "deepseek-v4-flash";
+    providerDefaults.model;
 
   const mcpConfig = parseMcp(raw.mcp);
 
   return {
+    provider: providerKind,
     apiKey,
     baseUrl:
       stringValue(provider?.base_url) ??
       stringValue(provider?.baseUrl) ??
-      "https://api.deepseek.com",
+      providerDefaults.baseUrl,
     model,
     workspace,
     maxSteps: numberValue(raw.max_steps) ?? 16,

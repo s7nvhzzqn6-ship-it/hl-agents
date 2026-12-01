@@ -1,2 +1,6 @@
-export { DeepSeekProvider, ProviderError } from "./deepseek.ts";
+export {
+  OpenAICompatibleProvider,
+  OpenAICompatibleProvider as DeepSeekProvider,
+  ProviderError,
+} from "./openai-compatible.ts";
 export type { ProviderConfig } from "../types.ts";

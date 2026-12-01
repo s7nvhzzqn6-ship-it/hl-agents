@@ -43,11 +43,12 @@ const PROVIDER_LABELS: Record<string, string> = {
   google: "Gemini",
 };
 
-export class DeepSeekProvider implements Provider {
-  readonly id = "deepseek";
+export class OpenAICompatibleProvider implements Provider {
+  readonly id: string;
   private readonly config: ProviderConfig;
 
   constructor(config: ProviderConfig) {
+    this.id = config.provider ?? "deepseek";
     this.config = config;
   }
 
@@ -218,10 +219,10 @@ export class DeepSeekProvider implements Provider {
     } catch (error) {
       if (error instanceof ProviderError) throw error;
       if (controller.signal.aborted) {
-        throw new ProviderError("DeepSeek request aborted or timed out", 499, false);
+        throw new ProviderError(`${label} request aborted or timed out`, 499, false);
       }
       throw new ProviderError(
-        error instanceof Error ? error.message : "DeepSeek request failed",
+        error instanceof Error ? error.message : `${label} request failed`,
         500,
         true,
       );
