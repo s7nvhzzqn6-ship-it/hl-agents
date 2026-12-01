@@ -26,14 +26,20 @@
     "appId": "com.hl.agents",
     "productName": "HL Agents",
     "copyright": "Copyright © 2026 haoqihan",
+    "compression": "maximum",
     "asar": true,
     "npmRebuild": false,
+    "electronLanguages": [
+      "zh-CN",
+      "en-US"
+    ],
     "directories": {
       "output": "release",
       "buildResources": "resources"
     },
     "files": [
       "dist/**/*",
+      "!dist/**/*.map",
       "package.json"
     ],
     "extraResources": [
