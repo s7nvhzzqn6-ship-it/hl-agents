@@ -287,3 +287,29 @@ export function EyeOffIcon(props: IconProps) {
     </Svg>
   );
 }
+
+export function ClockIcon(props: IconProps) {
+  return (
+    <Svg {...props}>
+      <circle cx="12" cy="12" r="8.4" />
+      <path d="M12 7.5V12l3.4 2" />
+    </Svg>
+  );
+}
+
+export function PlayIcon(props: IconProps) {
+  return (
+    <Svg {...props}>
+      <path d="M8 5.5v13l10-6.5-10-6.5Z" />
+    </Svg>
+  );
+}
+
+export function PencilIcon(props: IconProps) {
+  return (
+    <Svg {...props}>
+      <path d="m4 16.5-.6 3.1 3.1-.6L18.7 7.8a2 2 0 0 0 0-2.8l-.7-.7a2 2 0 0 0-2.8 0L3 16.1Z" />
+      <path d="m14.6 6.2 3.2 3.2" />
+    </Svg>
+  );
+}

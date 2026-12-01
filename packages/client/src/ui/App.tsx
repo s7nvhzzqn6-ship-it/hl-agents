@@ -32,12 +32,14 @@ import { VaultPage } from "./vault-panel.tsx";
 import { SkillsPage } from "./skills-panel.tsx";
 import { McpPage } from "./mcp-panel.tsx";
 import { ConnectorsPage } from "./connectors-panel.tsx";
+import { ScheduledTasksPage } from "./scheduled-tasks-panel.tsx";
 import {
   ArrowDownIcon,
   ArrowUpIcon,
   ChatIcon,
   CheckIcon,
   ChevronDownIcon,
+  ClockIcon,
   CopyIcon,
   FolderIcon,
   ListChecksIcon,
@@ -253,6 +255,8 @@ export function App() {
   const [skillsOpen, setSkillsOpen] = useState(false);
   const [mcpOpen, setMcpOpen] = useState(false);
   const [connectorsOpen, setConnectorsOpen] = useState(false);
+  const [scheduledOpen, setScheduledOpen] = useState(false);
+  const [scheduledVersion, setScheduledVersion] = useState(0);
   // 侧边对话面板（@ 委托 / 点击 Bot 头像）
   const [dockOpen, setDockOpen] = useState(false);
   const [panelBotId, setPanelBotId] = useState<string | null>(null);
@@ -618,6 +622,8 @@ export function App() {
             refreshBotsSoon();
           } else if (event.type === "connector.changed") {
             refreshBotsSoon();
+          } else if (event.type === "scheduled.changed") {
+            setScheduledVersion((value) => value + 1);
           } else if (event.type === "connector.notify") {
             const isWindows = /Windows/i.test(navigator.userAgent);
             if (isWindows && typeof Notification !== "undefined" && Notification.permission === "granted") {
@@ -2457,6 +2463,31 @@ export function App() {
         </div>
 
         <div className="mt-auto border-t border-black/[0.07] px-3 py-3">
+          <button
+            type="button"
+            data-testid="open-scheduled-tasks"
+            onClick={() => {
+              setScheduledOpen(true);
+              setDrawerOpen(false);
+            }}
+            aria-label="定时任务"
+            title="定时任务"
+            className={
+              rail
+                ? "mx-auto mb-1 flex h-9 w-9 items-center justify-center rounded-xl bg-black/[0.03] text-zinc-600 transition hover:bg-black/[0.05] hover:text-zinc-900"
+                : "mb-1 flex w-full items-center gap-2.5 rounded-xl px-2 py-2 text-left transition hover:bg-black/[0.045]"
+            }
+          >
+            <span className="flex h-7 w-7 shrink-0 items-center justify-center rounded-lg bg-black/[0.03] text-zinc-500">
+              <ClockIcon size={14} />
+            </span>
+            {!rail ? (
+              <>
+                <span className="min-w-0 flex-1 truncate text-[13px] text-zinc-700">定时任务</span>
+                <span className="text-[11px] text-zinc-500">›</span>
+              </>
+            ) : null}
+          </button>
           {rail ? (
             <button
               type="button"
@@ -2523,7 +2554,7 @@ export function App() {
             </div>
           </div>
         ) : null}
-        <div className={knowledgeOpen || memoryOpen || vaultOpen || skillsOpen || mcpOpen || connectorsOpen ? "hidden" : "flex min-h-0 min-w-0 flex-1 flex-col"}>
+        <div className={knowledgeOpen || memoryOpen || vaultOpen || skillsOpen || mcpOpen || connectorsOpen || scheduledOpen ? "hidden" : "flex min-h-0 min-w-0 flex-1 flex-col"}>
         <header className="flex h-14 shrink-0 items-center border-b border-black/[0.06] px-3 sm:px-6">
           <div className="mx-auto flex w-full max-w-[1000px] items-center gap-3 xl:max-w-[1120px] 2xl:max-w-[1280px]">
           <button
@@ -2721,6 +2752,13 @@ export function App() {
           <ConnectorsPage
             onClose={() => setConnectorsOpen(false)}
             onError={(message) => setError(message)}
+          />
+        ) : null}
+        {scheduledOpen ? (
+          <ScheduledTasksPage
+            onClose={() => setScheduledOpen(false)}
+            onError={(message) => setError(message)}
+            refreshToken={scheduledVersion}
           />
         ) : null}
       </main>

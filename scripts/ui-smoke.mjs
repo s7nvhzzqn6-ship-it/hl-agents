@@ -410,6 +410,47 @@ try {
   await page.locator('button[aria-label="关闭 连接器"]').click();
   const connectorsBack = await page.locator("textarea").isVisible();
 
+  // —— 侧栏 → 定时任务：列表、新建弹窗、指定 Bot、开关与运行记录 ——
+  await page.locator('[data-testid="open-scheduled-tasks"]').click();
+  await page.locator('[data-testid="scheduled-tasks-page"]').waitFor({ timeout: 10_000 });
+  await page.waitForFunction(() => {
+    const button = document.querySelector('[data-testid="scheduled-task-create"]');
+    return button instanceof HTMLButtonElement && !button.disabled;
+  }, undefined, { timeout: 10_000 });
+  const scheduled = {
+    page: true,
+    options: 0,
+    card: false,
+    toggled: false,
+    runsTab: false,
+    back: false,
+  };
+  if (await page.locator('[data-testid="scheduled-task-create"]').isEnabled()) {
+    await page.locator('[data-testid="scheduled-task-create"]').click();
+    await page.getByRole("dialog", { name: "新建定时任务" }).waitFor({ timeout: 5_000 });
+    scheduled.options = await page.locator('[data-testid="scheduled-task-bot"] option').count();
+    await page.locator('[data-testid="scheduled-task-name"]').fill("UI 冒烟任务");
+    await page.locator("textarea").last().fill("定时看看今日股票");
+    const nowPlus = new Date(Date.now() + 60_000);
+    const pad = (value) => String(value).padStart(2, "0");
+    await page.locator('input[type="time"]').fill(
+      pad(nowPlus.getHours()) + ":" + pad(nowPlus.getMinutes()),
+    );
+    await page.screenshot({ path: "/tmp/hl-web-scheduled-editor.png" });
+    await page.locator('[data-testid="scheduled-task-save"]').click();
+    await page.locator('[data-testid="scheduled-task-card"]').first().waitFor({ timeout: 10_000 });
+    scheduled.card = await page.getByText("UI 冒烟任务").first().isVisible();
+    const toggle = page.locator('[data-testid="scheduled-task-card"]').first().getByRole("switch");
+    await toggle.click();
+    await page.waitForTimeout(200);
+    scheduled.toggled = (await toggle.getAttribute("aria-checked")) === "false";
+  }
+  await page.locator('[data-testid="scheduled-task-runs-tab"]').click();
+  scheduled.runsTab = await page.getByText("还没有运行记录").isVisible();
+  await page.screenshot({ path: "/tmp/hl-web-scheduled.png" });
+  await page.locator('button[aria-label="关闭 定时任务"]').click();
+  scheduled.back = await page.locator("textarea").isVisible();
+
   // —— 全局设置 → 模型：分组列表、弹窗添加、供应商自动填充 ——
   await page.getByText("全局设置", { exact: true }).click();
   const globalDialog = page.getByRole("dialog", { name: "设置" });
@@ -626,6 +667,7 @@ try {
   console.log("ui-skills", JSON.stringify({ ...skills, back: skillsBack }));
   console.log("ui-mcp", JSON.stringify({ ...mcp, page: mcpPage, preset: mcpPresetDrawer, import: mcpImportDrawer, demo: mcpDemo, pageBack: mcpPageBack, back: mcpBack }));
   console.log("ui-connectors", JSON.stringify({ ...connectors, back: connectorsBack, botTab: connectorBotTab }));
+  console.log("ui-scheduled", JSON.stringify(scheduled));
   console.log("ui-model-settings", JSON.stringify(modelSettings));
   console.log("ui-sidebar", JSON.stringify(sidebar));
   console.log("ui-panel", JSON.stringify(panel));
@@ -690,13 +732,20 @@ try {
     mcpImportDrawer &&
     mcpPageBack;
   const sidebarOk = sidebar.group && sidebar.filtered && sidebar.groupCollapsed && sidebar.otherCollapsed;
+  const scheduledOk =
+    scheduled.page &&
+    scheduled.options >= 1 &&
+    scheduled.card &&
+    scheduled.toggled &&
+    scheduled.runsTab &&
+    scheduled.back;
   const modelSettingsOk =
     modelSettings.grouped &&
     modelSettings.editor &&
     modelSettings.autofill &&
     modelSettings.picker &&
     modelSettings.added;
-  if (errors.length > 0 || safety.xss !== 0 || safety.imgs !== 0 || safety.badLinks !== 0 || mobile.overflowX || !panelOk || !uploadOk || !memoryOk || !historyOk || !grokOk || !effortOk || !avatarOk || !createOk || !contextOk || !modelsOk || !knowledgeOk || !vaultOk || !skillsOk || !mcpOk || !connectorsOk || !modelSettingsOk || !sidebarOk) {
+  if (errors.length > 0 || safety.xss !== 0 || safety.imgs !== 0 || safety.badLinks !== 0 || mobile.overflowX || !panelOk || !uploadOk || !memoryOk || !historyOk || !grokOk || !effortOk || !avatarOk || !createOk || !contextOk || !modelsOk || !knowledgeOk || !vaultOk || !skillsOk || !mcpOk || !connectorsOk || !modelSettingsOk || !sidebarOk || !scheduledOk) {
     process.exitCode = 1;
   }
 } finally {

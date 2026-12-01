@@ -22,6 +22,7 @@ import { FactStore } from "./facts.ts";
 import { EpisodeStore } from "./episodes.ts";
 import { ConsolidationStore } from "./consolidation.ts";
 import { TaskStore } from "./tasks.ts";
+import { ScheduledTaskStore } from "./scheduled-tasks.ts";
 import { FactProposalStore } from "./fact-proposals.ts";
 import { CredentialVault } from "./vault.ts";
 
@@ -55,6 +56,8 @@ export interface RunningWebServer {
   bootstrapUrl: string;
   /** 开启局域网监听时的手机可访问地址 */
   lanUrls: string[];
+  /** 宿主管理器；测试可调用 runSchedulerTick 等确定性接口 */
+  manager: BotManager;
   close: () => Promise<void>;
 }
 
@@ -105,6 +108,7 @@ export async function startWebServer(options: WebServerOptions): Promise<Running
   const episodes = new EpisodeStore(registry.root);
   const consolidation = new ConsolidationStore(registry.root);
   const tasks = new TaskStore(dataDir);
+  const scheduledTasks = new ScheduledTaskStore(dataDir);
   const factProposals = new FactProposalStore(dataDir);
   const vault = new CredentialVault(dataDir);
   const lock = new HostLock(dataDir);
@@ -131,6 +135,7 @@ export async function startWebServer(options: WebServerOptions): Promise<Running
       episodes,
       consolidation,
       tasks,
+      scheduledTasks,
       factProposals,
       vault,
       epoch: "epoch-" + Date.now(),
@@ -195,6 +200,7 @@ export async function startWebServer(options: WebServerOptions): Promise<Running
     url,
     bootstrapUrl: auth.bootstrapUrl(actualPort),
     lanUrls: remoteInfo().urls,
+    manager,
     close: async () => {
       connectors.stopBridgeHelper();
       await manager.close();
@@ -767,6 +773,46 @@ async function routeApi(
       sendJson(res, 200, found);
       return;
     }
+  }
+
+  if (url.pathname === "/api/scheduled-tasks") {
+    if (method === "GET") {
+      sendJson(res, 200, await ctx.manager.scheduledTasksView());
+      return;
+    }
+    if (method === "POST") {
+      const body = await readJson(req);
+      sendJson(res, 201, await ctx.manager.createScheduledTask(body));
+      return;
+    }
+    throw new HttpError(405, "METHOD_NOT_ALLOWED", "method not allowed");
+  }
+
+  if (url.pathname === "/api/scheduled-tasks/bots") {
+    if (method !== "GET") throw new HttpError(405, "METHOD_NOT_ALLOWED", "method not allowed");
+    sendJson(res, 200, await ctx.manager.scheduledTaskBots());
+    return;
+  }
+
+  if (segments[1] === "scheduled-tasks" && segments[2]) {
+    const id = decodeURIComponent(segments[2]);
+    if (segments.length === 3) {
+      if (method === "PATCH") {
+        const body = await readJson(req);
+        sendJson(res, 200, await ctx.manager.updateScheduledTask(id, body));
+        return;
+      }
+      if (method === "DELETE") {
+        await ctx.manager.deleteScheduledTask(id);
+        sendJson(res, 200, { removed: true });
+        return;
+      }
+    }
+    if (segments.length === 4 && segments[3] === "run" && method === "POST") {
+      sendJson(res, 200, await ctx.manager.runScheduledTaskNow(id));
+      return;
+    }
+    throw new HttpError(404, "NOT_FOUND", "unknown scheduled task route");
   }
 
   if (url.pathname === "/api/tasks") {

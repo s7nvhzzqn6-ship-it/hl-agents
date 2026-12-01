@@ -2,6 +2,7 @@ import type {
   AttachmentView,
   BotAvatarStyle,
   BotDetail,
+  BotOptionView,
   BotSettingsView,
   BotSummary,
   ConversationSnapshot,
@@ -21,6 +22,10 @@ import type {
   McpTestResultView,
   RemoteInfo,
   ReasoningEffortSetting,
+  ScheduledTaskInput,
+  ScheduledTaskRunView,
+  ScheduledTasksView,
+  ScheduledTaskView,
   SettingsView,
   SkillInstallPreviewView,
   SkillInstallResultView,
@@ -574,4 +579,33 @@ export const api = {
     }),
   mcpReloadAll: (): Promise<{ servers: McpServerView[] }> =>
     request<{ servers: McpServerView[] }>("/api/mcp/reload", { method: "POST" }),
+  scheduledTasks: (): Promise<ScheduledTasksView> => request<ScheduledTasksView>("/api/scheduled-tasks"),
+  scheduledTaskBots: (): Promise<BotOptionView[]> =>
+    request<BotOptionView[]>("/api/scheduled-tasks/bots"),
+  scheduledTaskCreate: (input: ScheduledTaskInput): Promise<ScheduledTaskView> =>
+    request<ScheduledTaskView>("/api/scheduled-tasks", {
+      method: "POST",
+      body: JSON.stringify(input),
+    }),
+  scheduledTaskUpdate: (
+    id: string,
+    patch: Partial<ScheduledTaskInput>,
+  ): Promise<ScheduledTaskView> =>
+    request<ScheduledTaskView>("/api/scheduled-tasks/" + encodeURIComponent(id), {
+      method: "PATCH",
+      body: JSON.stringify(patch),
+    }),
+  scheduledTaskDelete: (id: string): Promise<{ removed: boolean }> =>
+    request<{ removed: boolean }>("/api/scheduled-tasks/" + encodeURIComponent(id), {
+      method: "DELETE",
+    }),
+  scheduledTaskSetEnabled: (id: string, enabled: boolean): Promise<ScheduledTaskView> =>
+    request<ScheduledTaskView>("/api/scheduled-tasks/" + encodeURIComponent(id), {
+      method: "PATCH",
+      body: JSON.stringify({ enabled }),
+    }),
+  scheduledTaskRunNow: (id: string): Promise<ScheduledTaskRunView> =>
+    request<ScheduledTaskRunView>("/api/scheduled-tasks/" + encodeURIComponent(id) + "/run", {
+      method: "POST",
+    }),
 };

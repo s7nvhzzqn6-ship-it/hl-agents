@@ -84,6 +84,7 @@ pnpm web:build               # 构建到 apps/web/dist，由 hl-web 直接服务
 - Bot 配置的「MCP」Tab 按 server 选择该 Bot 使用哪些 MCP（`enabledMcpServers`，省略=全部），可展开逐工具开关（`enabledMcpTools`）；MCP 工具不受 `enabledTools` 白名单影响。
 - 想快速试：`pnpm demo:mcp` 自检内置示例 server（`now` / `calc` / `roll_dice`），再到全局设置 → MCP 点「添加示例」即可一键接入，详见 [docs/MCP.md](docs/MCP.md) §2.2。
 - 加 MCP 不用改代码：页面「预设」填参数、或「导入」Claude Desktop / Cursor / CodeBuddy / Codex 的已有配置；也可以把 server JSON 丢进 `~/.hl/web/mcp.d/*.json`，或写自定义预设到 `~/.hl/web/mcp-catalog.json`。目录与配置文件改动都会热生效，详见 [docs/MCP.md](docs/MCP.md) §2.3。
+- 侧栏「定时任务」：支持一次 / 每天 / 每周执行，可设时间与截止日期、启停与「立即运行」，并**指定执行 Bot**（主助手或专助手，专助手走内部任务契约）；运行记录显示每次执行的结果摘要。任务存 `~/.hl/web/scheduled-tasks.json`，host 重启后继续生效，错过的触发点不补跑。
 - UI 冒烟：`pnpm exec playwright install chromium` 后运行 `pnpm web:smoke`（FakeProvider，截图在 `/tmp/hl-web-*.png`）；无显示器时可用 `HL_CHROME_PATH` 指向已有 Chromium。
 
 ## 终端界面

@@ -504,6 +504,17 @@ export type HostEvent =
       title: string;
       message: string;
       createdAt: string;
+    }
+  | {
+      type: "scheduled.changed";
+      id?: string;
+      action:
+        | "created"
+        | "updated"
+        | "deleted"
+        | "toggled"
+        | "run.started"
+        | "run.finished";
     };
 
 /** 远程访问信息（配对二维码/链接） */
@@ -719,6 +730,70 @@ export interface TaskView extends TaskSummaryView {
   /** 执行中收到补充材料，尚未被任何 attempt 使用 */
   followUpPending?: boolean;
   result?: TaskResult;
+}
+
+/** 定时任务的重复方式；weekday 采用 0=周日 … 6=周六 */
+export type ScheduleRepeat = "once" | "daily" | "weekly";
+
+/** 定时任务编辑入参；模型沿用所选 Bot，不由任务覆盖 */
+export interface ScheduledTaskInput {
+  name: string;
+  prompt: string;
+  botId: string;
+  repeat: ScheduleRepeat;
+  /** 本地时间 HH:mm */
+  time: string;
+  /** 仅 weekly 有效 */
+  weekday?: number;
+  /** YYYY-MM-DD，省略表示长期有效 */
+  endDate?: string;
+  enabled?: boolean;
+}
+
+export interface ScheduledTaskView extends ScheduledTaskInput {
+  id: string;
+  enabled: boolean;
+  nextRunAt: number;
+  lastRunAt?: number;
+  createdAt: number;
+  updatedAt: number;
+}
+
+export type ScheduledTaskRunStatus = "running" | "succeeded" | "failed" | "interrupted";
+
+export interface ScheduledTaskRunView {
+  id: string;
+  taskId: string;
+  taskName: string;
+  botId: string;
+  scheduledAt: number;
+  startedAt: number;
+  endedAt?: number;
+  status: ScheduledTaskRunStatus;
+  /** 主 Bot 的 Turn id */
+  turnId?: string;
+  /** 专助手内部任务 id */
+  taskRecordId?: string;
+  summary?: string;
+  error?: string;
+}
+
+/** 定时任务可选的 Bot；/api/bots 不含专助手，不能复用作下拉框 */
+export interface BotOptionView {
+  id: string;
+  name: string;
+  kind: "main" | "sub";
+  group?: string;
+  /** 专助手领域 */
+  domain?: string;
+  status: "active" | "paused" | "retired";
+  model: string;
+}
+
+export interface ScheduledTasksView {
+  tasks: ScheduledTaskView[];
+  runs: ScheduledTaskRunView[];
+  bots: BotOptionView[];
 }
 
 /** 子 Bot 通过 ask_coordinator 向主 Bot 发起的协作请求 */
