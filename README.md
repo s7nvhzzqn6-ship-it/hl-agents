@@ -90,6 +90,22 @@ pnpm desktop
 
 配置文件中的 API key 应放在 workspace 之外；推荐用 `api_key_env`。
 
+## 发布
+
+代码与版本发布都只走 Gitee（私有仓库），不再使用 GitHub：
+
+- 仓库：<https://gitee.com/haoqihan1/hl-agents>
+- 发版页：<https://gitee.com/haoqihan1/hl-agents/releases>
+
+发版流程：改版本号并提交 → 打 tag 推送 → 用 `gt` 创建 Release，把桌面安装包 / Web 静态包作为附件上传。
+
+```bash
+git tag v0.1.0 && git push origin v0.1.0
+gt release create --repo haoqihan1/hl-agents --tag v0.1.0 --name "v0.1.0" --body "发布说明"
+```
+
+推送凭据由 `gt auth setup-git` 接管（`git config credential.https://gitee.com.helper`），失效时重新执行 `gt auth login --token <私人令牌>`。
+
 ## 文档
 
 | 文档 | 内容 |
