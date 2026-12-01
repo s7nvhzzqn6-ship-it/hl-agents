@@ -14,6 +14,7 @@ import {
   Tray,
 } from "electron";
 import { autoUpdater } from "electron-updater";
+import type { NsisUpdater } from "electron-updater";
 import type { RunningWebServer } from "@hl/host";
 import {
   connectToHost,
@@ -218,6 +219,11 @@ function setupAutoUpdater(): void {
   if (!app.isPackaged) return;
   autoUpdater.autoDownload = false;
   autoUpdater.autoInstallOnAppQuit = true;
+  // NSIS 静默更新默认会回落到用户级默认目录（C:\Users\<user>\AppData\Local\Programs），
+  // 这里固定为当前 exe 所在目录，保证更新装回用户自己选的位置
+  if (process.platform === "win32") {
+    (autoUpdater as NsisUpdater).installDirectory = path.dirname(app.getPath("exe"));
+  }
 
   autoUpdater.on("update-not-available", () => {
     if (!manualUpdateCheck) return;
