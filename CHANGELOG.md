@@ -17,13 +17,13 @@
 
 ### 安装
 
-1. 下载 [HLAgents-0.0.1-Portable.exe](https://gitee.com/haoqihan1/hl-agents/releases/download/v0.0.1/HLAgents-0.0.1-Portable.exe)（免安装单文件版，约 99MB）。
+1. 下载 [HLAgents-0.0.1-Setup.exe](https://gitee.com/haoqihan1/hl-agents/releases/download/v0.0.1/HLAgents-0.0.1-Setup.exe)（安装版，约 98MB）或 [HLAgents-0.0.1-Portable.exe](https://gitee.com/haoqihan1/hl-agents/releases/download/v0.0.1/HLAgents-0.0.1-Portable.exe)（免安装单文件版，约 89MB）。
 2. 双击运行，首次启动填写 provider、模型、API Key 与工作目录，配置写入 `~/.hl/config.yaml`。
 3. 之后可从托盘菜单「显示主窗口」重新打开。
 
 ### 已知限制
 
-- 本期只提供免安装版（Portable）。`Setup.exe` 安装版约 109MB，超过 Gitee 单附件 100MB 上限，暂不发布。
+- 为控制体积移除了 Electron 的部分运行时组件（无 GPU 时的 WebGL 软件渲染、音视频解码、D3D12 着色器编译），普通对话界面不受影响。
 - 仅提供 Windows x64 产物，macOS / Linux 打包待补。
 - 未做代码签名，Windows SmartScreen 会提示「未知发布者」，选择「更多信息 → 仍要运行」。
 - 暂无自动更新，升级需重新下载安装包。

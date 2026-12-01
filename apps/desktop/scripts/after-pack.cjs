@@ -15,6 +15,7 @@ const REMOVABLE = [
   "vulkan-1.dll",
   "d3dcompiler_47.dll",
   "ffmpeg.dll",
+  "dxcompiler.dll",
 ];
 
 module.exports = async function afterPack(context) {
