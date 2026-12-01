@@ -11,9 +11,9 @@
     "build": "node scripts/build.mjs",
     "dev": "node scripts/dev.mjs",
     "start": "node scripts/build.mjs && electron .",
-    "dist": "node scripts/build.mjs && electron-builder",
-    "dist:win": "node scripts/build.mjs && electron-builder --win",
-    "dist:mac": "node scripts/build.mjs && electron-builder --mac"
+    "dist": "node scripts/build.mjs && electron-builder --publish never",
+    "dist:win": "node scripts/build.mjs && electron-builder --win --publish never",
+    "dist:mac": "node scripts/build.mjs && electron-builder --mac --publish never"
   },
   "devDependencies": {
     "@hl/ai": "workspace:*",
