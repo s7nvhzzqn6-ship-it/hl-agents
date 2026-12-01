@@ -6,6 +6,7 @@
 
 - Web：`pnpm web` 启动 host + 前端。
 - Electron 桌面端：`pnpm desktop`；首次启动显示配置向导，已有配置时内嵌 host，也可连接远程 host。
+- 桌面安装包：Windows（`Setup.exe` / `Portable.exe`）与 macOS（`.dmg` / `.zip`，x64 与 arm64），见 Releases；支持应用内检查更新。
 - 移动端 App（iOS / Android）：后续新增，复用 host 的 HTTP/SSE API；当前不提供终端交互入口。
 
 ## 当前能力
@@ -79,6 +80,8 @@ pnpm desktop
 
 ## 配置与数据
 
+下表以默认根目录 `~/.hl` 为例；在全局配置里写 `home: D:/hl-data`（或设环境变量 `HL_HOME`，配置优先）可把 `web/`、`bots/`、`skills/`、`logs/` 整体迁到任意目录。
+
 | 路径 | 内容 |
 |---|---|
 | `~/.hl/config.yaml` | host / 桌面端初始配置：provider、workspace、max_steps |
@@ -112,6 +115,8 @@ pnpm desktop:dist        # 先构建 Web 界面，再产出 Windows 安装包
 |---|---|
 | `HLAgents-<version>-Portable.exe` | 免安装单文件版，约 111MB |
 | `HLAgents-<version>-Setup.exe` | NSIS 安装版，可选安装目录，约 122MB |
+| `HLAgents-<version>-<arch>.dmg` | macOS 安装镜像（x64 / arm64），未签名 |
+| `HLAgents-<version>-<arch>.zip` | macOS 自动更新包 |
 
 体积主要由 Electron 运行时决定（解包约 312MB），业务代码只占约 2MB。发行包保留完整运行时，WebGL、音视频解码、GPU 渲染均可用，只做两项无功能影响的优化：`compression: maximum` 和打包时排除 sourcemap。
 
@@ -120,13 +125,12 @@ pnpm desktop:dist        # 先构建 Web 界面，再产出 Windows 安装包
 ### 发版
 
 ```bash
-git tag v0.0.1 && git push origin v0.0.1
-gh release create v0.0.1 apps/desktop/release/*.exe --title v0.0.1 --notes-file CHANGELOG.md
+git tag v0.0.2 && git push origin v0.0.2
 ```
 
-未安装 `gh` 时走 API：先 `POST /repos/<owner>/<repo>/releases` 创建 Release（返回 id），再向 `https://uploads.github.com/repos/<owner>/<repo>/releases/<id>/assets?name=<文件名>` 上传附件。单文件上限 2GB，公开仓库附件可匿名下载。
+推送 tag 后 `.github/workflows/release.yml` 会在 `windows-latest` 和 `macos-latest` 上分别打包，并把 exe / dmg / zip 与 `latest*.yml` 自动挂到同一个 Release（应用内自动更新依赖这些 yml）。只构建当前平台时用 `pnpm desktop:dist`。
 
-推送走 SSH：本机公钥已注册为该仓库的 Deploy Key（可写）。当前网络下 `github.com` 的 HTTPS 直连会超时，不要用 HTTPS 推送。
+推送走 SSH：本机公钥已注册为该仓库的 Deploy Key（可写）。当前网络下 `github.com` 的 HTTPS 直连会超时，不要用 HTTPS 推送。单独补传附件可用 GitHub API：`POST /repos/<owner>/<repo>/releases` 创建，再向 `https://uploads.github.com/repos/<owner>/<repo>/releases/<id>/assets?name=<文件名>` 上传，单文件上限 2GB。
 
 ### 已知限制
 

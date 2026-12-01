@@ -1,6 +1,6 @@
 {
   "name": "@hl/desktop",
-  "version": "0.0.1",
+  "version": "0.0.2",
   "private": true,
   "type": "module",
   "productName": "HL Agents",
@@ -11,7 +11,9 @@
     "build": "node scripts/build.mjs",
     "dev": "node scripts/dev.mjs",
     "start": "node scripts/build.mjs && electron .",
-    "dist": "node scripts/build.mjs && electron-builder --win"
+    "dist": "node scripts/build.mjs && electron-builder",
+    "dist:win": "node scripts/build.mjs && electron-builder --win",
+    "dist:mac": "node scripts/build.mjs && electron-builder --mac"
   },
   "devDependencies": {
     "@hl/ai": "workspace:*",
@@ -20,6 +22,7 @@
     "@hl/protocol": "workspace:*",
     "electron": "^45.5.0",
     "electron-builder": "^26.18.0",
+    "electron-updater": "^6.8.11",
     "esbuild": "^0.25.0"
   },
   "build": {
@@ -38,12 +41,40 @@
       "!dist/**/*.map",
       "package.json"
     ],
+    "publish": [
+      {
+        "provider": "github",
+        "owner": "s7nvhzzqn6-ship-it",
+        "repo": "hl-agents"
+      }
+    ],
     "extraResources": [
       {
         "from": "../web/dist",
         "to": "apps/web/dist"
       }
     ],
+    "mac": {
+      "target": [
+        {
+          "target": "dmg",
+          "arch": [
+            "x64",
+            "arm64"
+          ]
+        },
+        {
+          "target": "zip",
+          "arch": [
+            "x64",
+            "arm64"
+          ]
+        }
+      ],
+      "category": "public.app-category.productivity",
+      "icon": "resources/icon.png",
+      "artifactName": "HLAgents-${version}-${arch}.${ext}"
+    },
     "win": {
       "icon": "resources/icon.ico",
       "target": [

@@ -22,7 +22,9 @@ const PROVIDERS = new Set([
 ]);
 
 export function setupConfigPath(): string {
-  return process.env.HL_DESKTOP_CONFIG ?? path.join(os.homedir(), ".hl", "config.yaml");
+  if (process.env.HL_DESKTOP_CONFIG) return process.env.HL_DESKTOP_CONFIG;
+  const home = process.env.HL_HOME ?? path.join(os.homedir(), ".hl");
+  return path.join(home, "config.yaml");
 }
 
 function text(value: unknown, label: string): string {

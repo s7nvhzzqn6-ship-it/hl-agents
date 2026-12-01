@@ -1,5 +1,23 @@
 # 更新日志
 
+## 0.0.2 - 2026-12-01
+
+### 新增
+
+- 自动更新：托盘菜单新增「检查更新」，启动后静默检查 GitHub Releases；发现新版本可下载，并在重启后安装（`electron-updater` + GitHub provider，公开仓库匿名可用）。
+- macOS 支持：新增 `dmg` + `zip` 目标（x64 / arm64），由 GitHub Actions 在 macOS runner 上构建。
+- 配置目录可迁移：全局配置新增 `home` 字段（环境变量 `HL_HOME` 兜底），可把 `web/`、`bots/`、`skills/`、`logs/` 从默认 `~/.hl` 迁到任意目录。
+
+### 变更
+
+- 代码与发布迁移到 GitHub（公开仓库），Gitee 仓库已删除。
+- 发行包恢复完整 Electron 运行时：`vk_swiftshader`、`vulkan-1`、`d3dcompiler_47`、`ffmpeg`、`dxcompiler` 与全部语言包回归，WebGL、音视频解码和 GPU 渲染可用。
+
+### 已知限制
+
+- macOS 包未签名、未公证，首次打开需在「系统设置 → 隐私与安全性」放行，或右键选择「打开」。
+- Windows 包未做代码签名，SmartScreen 会提示「未知发布者」。
+
 ## 0.0.1 - 2026-12-01
 
 首个可分发版本，提供 Windows x64 安装包与免安装版。

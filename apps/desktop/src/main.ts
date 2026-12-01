@@ -13,6 +13,7 @@ import {
   Notification,
   Tray,
 } from "electron";
+import { autoUpdater } from "electron-updater";
 import type { RunningWebServer } from "@hl/host";
 import {
   connectToHost,
@@ -61,9 +62,8 @@ type Mode = "setup" | "embedded" | "client";
 function hasLocalConfig(): boolean {
   const explicit = process.env.HL_DESKTOP_CONFIG;
   if (explicit) return existsSync(explicit);
-  return ["config.yaml", "config.yml"].some((name) =>
-    existsSync(path.join(os.homedir(), ".hl", name)),
-  );
+  const home = process.env.HL_HOME ?? path.join(os.homedir(), ".hl");
+  return ["config.yaml", "config.yml"].some((name) => existsSync(path.join(home, name)));
 }
 
 async function resolveMode(): Promise<Mode> {
@@ -155,6 +155,7 @@ function refreshTrayMenu(): void {
         },
       },
       { type: "separator" },
+      { label: "检查更新", click: () => void checkForUpdates(true) },
       { label: "版本 " + app.getVersion(), enabled: false },
       {
         label: "退出",
@@ -179,6 +180,102 @@ async function notifyNewInbox(host: RunningWebServer): Promise<void> {
     notification.show();
   } catch {
     // 通知失败不阻塞 host
+  }
+}
+
+let manualUpdateCheck = false;
+
+/** 自动更新：发现新版本先询问，下载完成后由用户决定何时重启 */
+function setupAutoUpdater(): void {
+  if (!app.isPackaged) return;
+  autoUpdater.autoDownload = false;
+  autoUpdater.autoInstallOnAppQuit = true;
+
+  autoUpdater.on("update-not-available", () => {
+    if (!manualUpdateCheck) return;
+    manualUpdateCheck = false;
+    void dialog.showMessageBox({
+      type: "info",
+      title: WINDOW_TITLE,
+      message: "已是最新版本",
+      detail: "当前版本 " + app.getVersion(),
+    });
+  });
+
+  autoUpdater.on("update-available", (info) => {
+    manualUpdateCheck = false;
+    void dialog
+      .showMessageBox({
+        type: "info",
+        title: "发现新版本",
+        message: "发现新版本 " + info.version,
+        detail: "当前版本 " + app.getVersion() + "，是否立即下载？",
+        buttons: ["下载", "稍后"],
+        defaultId: 0,
+        cancelId: 1,
+      })
+      .then((result) => {
+        if (result.response === 0) void autoUpdater.downloadUpdate();
+      });
+  });
+
+  autoUpdater.on("update-downloaded", (info) => {
+    manualUpdateCheck = false;
+    void dialog
+      .showMessageBox({
+        type: "info",
+        title: "更新已就绪",
+        message: info.version + " 已下载完成",
+        detail: "立即重启会安装新版本；选择「稍后」则在下次退出时安装。",
+        buttons: ["立即重启", "稍后"],
+        defaultId: 0,
+        cancelId: 1,
+      })
+      .then(async (result) => {
+        if (result.response !== 0) return;
+        // 先关掉内嵌 host，避免 before-quit 拦截退出
+        quitting = true;
+        const closing = embeddedHost;
+        embeddedHost = null;
+        if (closing) await closing.close().catch(() => undefined);
+        autoUpdater.quitAndInstall();
+      });
+  });
+
+  autoUpdater.on("error", (error) => {
+    if (!manualUpdateCheck) return;
+    manualUpdateCheck = false;
+    void dialog.showMessageBox({
+      type: "warning",
+      title: "更新出错",
+      message: error.message || "检查更新失败",
+    });
+  });
+}
+
+async function checkForUpdates(manual: boolean): Promise<void> {
+  if (!app.isPackaged) {
+    if (manual) {
+      void dialog.showMessageBox({
+        type: "info",
+        title: WINDOW_TITLE,
+        message: "开发模式不检查更新",
+        detail: "安装包运行时才会连接 GitHub Releases 检查更新。",
+      });
+    }
+    return;
+  }
+  manualUpdateCheck = manual;
+  try {
+    await autoUpdater.checkForUpdates();
+  } catch (error) {
+    if (!manual) return;
+    manualUpdateCheck = false;
+    void dialog.showMessageBox({
+      type: "warning",
+      title: "检查更新失败",
+      message: error instanceof Error ? error.message : String(error),
+    });
   }
 }
 
@@ -336,8 +433,11 @@ if (!app.requestSingleInstanceLock()) {
   app.whenReady().then(async () => {
     if (process.platform !== "darwin") Menu.setApplicationMenu(null);
     createTray();
+    setupAutoUpdater();
     try {
       await bootstrap();
+      // 启动后静默检查一次，避免和首屏加载抢资源
+      setTimeout(() => void checkForUpdates(false), 8000);
     } catch (error) {
       const message = error instanceof Error ? error.message : String(error);
       process.stderr.write("[desktop] startup failed: " + message + "\n");

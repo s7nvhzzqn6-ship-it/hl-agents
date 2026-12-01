@@ -6,6 +6,12 @@
 
 查找顺序：项目 `<cwd>/.hl/config.yaml` 覆盖 `~/.hl/config.yaml`。未写 `workspace` 时取当前目录；不能是文件系统根或用户主目录。桌面端首次启动会生成一份 `~/.hl/config.yaml`，也可直接编辑。
 
+`home` 用来改配置与数据根目录（默认 `~/.hl`），决定 `web/`、`bots/`、`skills/`、`logs/` 的位置。支持 `~` 和相对路径（相对当前目录），环境变量 `HL_HOME` 作为兜底，配置里的 `home` 优先。注意 `~/.hl/config.yaml` 仍是引导文件：改 `home` 只是把数据目录迁走，不会移动这个文件本身。
+
+```yaml
+home: D:/hl-data
+```
+
 ```yaml
 provider:
   kind: deepseek

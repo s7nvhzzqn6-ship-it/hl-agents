@@ -1,3 +1,6 @@
+# 配置与数据根目录，默认 ~/.hl，支持 ~ 和相对路径；也可用环境变量 HL_HOME
+# 会决定 web/、bots/、skills/、logs/ 的位置
+# home: D:/hl-data
 provider:
   kind: deepseek
   base_url: https://api.deepseek.com

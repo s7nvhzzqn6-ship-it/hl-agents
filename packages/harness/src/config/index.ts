@@ -51,6 +51,8 @@ export interface AppConfig {
   maxToolCalls: number;
   maxContextChars?: number;
   configPath: string | null;
+  /** 配置与数据根目录，默认 ~/.hl；loadConfig 总是填充，手工构造可省略 */
+  home?: string;
   temperature?: number;
   maxOutputTokens?: number;
   timeoutMs?: number;
@@ -150,6 +152,7 @@ export async function loadConfig(options: LoadOptions = {}): Promise<AppConfig> 
     );
   }
 
+  const home = resolveHome(raw, cwd);
   const resolvedWorkspace = path.resolve(cwd, stringValue(raw.workspace) ?? ".");
   const workspace = await realpath(resolvedWorkspace).catch(() => resolvedWorkspace);
   guardWorkspace(workspace);
@@ -176,6 +179,7 @@ export async function loadConfig(options: LoadOptions = {}): Promise<AppConfig> 
       providerDefaults.baseUrl,
     model,
     workspace,
+    home,
     maxSteps: numberValue(raw.max_steps) ?? 16,
     maxToolCalls: numberValue(raw.max_tool_calls) ?? 32,
     maxContextChars: numberValue(raw.max_context_chars) ?? 200_000,
@@ -330,6 +334,26 @@ function mergeRaw(
   }
 
   return result;
+}
+
+/** 解析配置/数据根目录：全局配置 home > 环境变量 HL_HOME > ~/.hl，支持 ~ 开头 */
+function resolveHome(raw: Record<string, unknown>, cwd: string): string {
+  const configured = stringValue(raw.home) ?? process.env.HL_HOME;
+  const home = configured
+    ? path.resolve(cwd, expandHome(configured))
+    : path.join(os.homedir(), ".hl");
+  if (home === path.parse(home).root) {
+    throw new ConfigError("home must not be the filesystem root");
+  }
+  return home;
+}
+
+function expandHome(value: string): string {
+  if (value === "~") return os.homedir();
+  if (value.startsWith("~/") || value.startsWith("~\\")) {
+    return path.join(os.homedir(), value.slice(2));
+  }
+  return value;
 }
 
 function guardWorkspace(workspace: string): void {

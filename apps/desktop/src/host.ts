@@ -50,9 +50,10 @@ function bashAvailable(): boolean {
 
 /** 内嵌模式：Electron 主进程内直接跑 host，窗口加载它托管的同一份 UI */
 export async function startEmbeddedHost(options: { devUiUrl?: string }): Promise<RunningWebServer> {
-  // 桌面壳不依赖启动目录：默认以 ~/.hl/workspace 为配置/工作区基准
+  // 桌面壳不依赖启动目录：默认以 <HL_HOME|~/.hl>/workspace 为配置/工作区基准
   // （host 禁止把 / 或 $HOME 当工作区，从安装目录启动也不能落到程序目录）
-  const baseCwd = process.env.HL_DESKTOP_CWD ?? path.join(os.homedir(), ".hl", "workspace");
+  const home = process.env.HL_HOME ?? path.join(os.homedir(), ".hl");
+  const baseCwd = process.env.HL_DESKTOP_CWD ?? path.join(home, "workspace");
   const config = await loadConfig({ path: process.env.HL_DESKTOP_CONFIG, cwd: baseCwd });
   await ensureWorkspace(config);
   const provider = createProvider({
@@ -78,7 +79,7 @@ export async function startEmbeddedHost(options: { devUiUrl?: string }): Promise
     staticDir: options.devUiUrl ? undefined : resolveUiDist(),
     // 便携/冒烟场景可把会话数据指到别处
     dataDir: process.env.HL_DESKTOP_DATA_DIR,
-    logger: createFileLogger(),
+    logger: createFileLogger(path.join(config.home ?? home, "logs")),
     // Windows 通知助手只在 Windows 上有意义
     autoStartBridge: process.platform === "win32",
   };

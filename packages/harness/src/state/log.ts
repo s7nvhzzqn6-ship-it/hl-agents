@@ -5,7 +5,10 @@ import path from "node:path";
 export type Logger = (event: Record<string, unknown>) => void;
 
 export function logDirectory(): string {
-  return path.join(os.homedir(), ".hl", "logs");
+  const home = process.env.HL_HOME
+    ? path.resolve(process.env.HL_HOME)
+    : path.join(os.homedir(), ".hl");
+  return path.join(home, "logs");
 }
 
 export function createFileLogger(directory = logDirectory()): Logger {

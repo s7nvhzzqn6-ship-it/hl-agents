@@ -75,9 +75,10 @@ function lanAddresses(): string[] {
 }
 
 export async function startWebServer(options: WebServerOptions): Promise<RunningWebServer> {
-  const dataDir = options.dataDir ?? path.join(os.homedir(), ".hl", "web");
-  const botsDir = options.botsDir ?? path.join(os.homedir(), ".hl", "bots");
-  const skillsDir = options.skillsDir ?? path.join(os.homedir(), ".hl", "skills");
+  const home = options.config.home ?? path.join(os.homedir(), ".hl");
+  const dataDir = options.dataDir ?? path.join(home, "web");
+  const botsDir = options.botsDir ?? path.join(home, "bots");
+  const skillsDir = options.skillsDir ?? path.join(home, "skills");
   await applyPendingRestore({ dataDir, botsDir, skillsDir });
   const host = options.host ?? "127.0.0.1";
   const lanIps = host === "127.0.0.1" || host === "localhost" || host === "::1"
