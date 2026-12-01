@@ -94,10 +94,10 @@ pnpm desktop
 
 ## 发布
 
-代码与版本发布都只走 Gitee（私有仓库），不使用 GitHub：
+代码与版本发布都在 GitHub（公开仓库，Release 附件可匿名下载）：
 
-- 仓库：<https://gitee.com/haoqihan1/hl-agents>
-- 发版页：<https://gitee.com/haoqihan1/hl-agents/releases>
+- 仓库：<https://github.com/s7nvhzzqn6-ship-it/hl-agents>
+- 发版页：<https://github.com/s7nvhzzqn6-ship-it/hl-agents/releases>
 
 ### 打包
 
@@ -121,12 +121,12 @@ pnpm desktop:dist        # 先构建 Web 界面，再产出 Windows 安装包
 
 ```bash
 git tag v0.0.1 && git push origin v0.0.1
-gt release create --repo haoqihan1/hl-agents --tag v0.0.1 --name "v0.0.1" --body "见 CHANGELOG.md"
+gh release create v0.0.1 apps/desktop/release/*.exe --title v0.0.1 --notes-file CHANGELOG.md
 ```
 
-`gt release create` 不支持上传附件，安装包需要在网页端对应 Release 下手动上传。
+未安装 `gh` 时走 API：先 `POST /repos/<owner>/<repo>/releases` 创建 Release（返回 id），再向 `https://uploads.github.com/repos/<owner>/<repo>/releases/<id>/assets?name=<文件名>` 上传附件。单文件上限 2GB，公开仓库附件可匿名下载。
 
-推送凭据由 `gt auth setup-git` 接管（`git config credential.https://gitee.com.helper`），失效时重新执行 `gt auth login --token <私人令牌>`。
+推送走 SSH：本机公钥已注册为该仓库的 Deploy Key（可写）。当前网络下 `github.com` 的 HTTPS 直连会超时，不要用 HTTPS 推送。
 
 ### 已知限制
 

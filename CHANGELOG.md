@@ -17,7 +17,7 @@
 
 ### 安装
 
-1. 下载 [HLAgents-0.0.1-Setup.exe](https://gitee.com/haoqihan1/hl-agents/releases/download/v0.0.1/HLAgents-0.0.1-Setup.exe)（安装版，约 98MB）或 [HLAgents-0.0.1-Portable.exe](https://gitee.com/haoqihan1/hl-agents/releases/download/v0.0.1/HLAgents-0.0.1-Portable.exe)（免安装单文件版，约 89MB）。
+1. 下载 [HLAgents-0.0.1-Setup.exe](https://github.com/s7nvhzzqn6-ship-it/hl-agents/releases/download/v0.0.1/HLAgents-0.0.1-Setup.exe)（安装版，约 98MB）或 [HLAgents-0.0.1-Portable.exe](https://github.com/s7nvhzzqn6-ship-it/hl-agents/releases/download/v0.0.1/HLAgents-0.0.1-Portable.exe)（免安装单文件版，约 89MB）。
 2. 双击运行，首次启动填写 provider、模型、API Key 与工作目录，配置写入 `~/.hl/config.yaml`。
 3. 之后可从托盘菜单「显示主窗口」重新打开。
 
