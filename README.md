@@ -20,7 +20,8 @@
 - 首次启动：桌面端可填写 provider、模型、API Key 与工作目录，直接创建本地配置并启动。
 - 会话与数据：聊天头部可新建对话并归档旧对话；全局设置「数据」支持导出/导入 JSON 备份。
 - 桌面能力：托盘驻留、关闭到托盘、开机自启，以及 Turn / 任务完成后的系统通知。
-- 安全确认：`bash` 等 destructive 工具执行前需要在界面确认；无界面 host 默认拒绝这类调用。
+- 编码执行手：可为 Bot 挂载 pi / CodeBuddy，编码任务优先通过 `code_task` 派发；`read/write/edit/bash` 保留，只通过提示词引导而非代码强制移除。「全权委托」仅停止注入 Skills / MCP / 连接器。
+- 工具执行：默认直接执行，不再逐次弹出危险操作确认框；审批回调仅在显式启用时生效。
 - 模型检查：设置页保存前可测试连接，区分鉴权失败、模型不存在和超时。
 
 ## 快速开始
@@ -141,6 +142,7 @@ git tag v0.0.2 && git push origin v0.0.2
 
 | 文档 | 内容 |
 |---|---|
+| [docs/README.md](docs/README.md) | 文档索引与阅读顺序 |
 | [ARCHITECTURE.md](docs/ARCHITECTURE.md) | 包结构、运行时链路、数据位置与当前边界 |
 | [CONFIG.md](docs/CONFIG.md) | 本地配置、模型池与每 Bot 设置 |
 | [WEB_UI.md](docs/WEB_UI.md) | Web / 桌面界面、认证、远程连接与页面功能 |
@@ -150,6 +152,7 @@ git tag v0.0.2 && git push origin v0.0.2
 | [MCP.md](docs/MCP.md) | MCP server 配置、工具选择与热加载 |
 | [SKILLS.md](docs/SKILLS.md) | 技能安装、更新、回滚与 Bot 启用 |
 | [CONNECTORS.md](docs/CONNECTORS.md) | 连接器安装、信任与启用 |
+| [CODE_AGENTS.md](docs/CODE_AGENTS.md) | 编码执行手挂载、派活提示词与全权委托 |
 | [MEMORY_EVAL.md](docs/MEMORY_EVAL.md) | C1–C8 记忆评测快照 |
 | [THIRD_PARTY.md](docs/THIRD_PARTY.md) | 第三方组件与许可 |
 
@@ -163,11 +166,12 @@ hl-agents/
 │   ├── harness/      # 配置、内置工具与共享 Agent 运行时
 │   ├── protocol/     # host 与 client 共享类型
 │   ├── host/         # HTTP/SSE、BotManager 与各存储
+│   ├── code-agents/  # pi / CodeBuddy 执行手适配与工具
 │   └── client/       # React UI 组件
 ├── apps/
 │   ├── web/          # Vite Web 壳
 │   └── desktop/      # Electron 桌面壳
 ├── scripts/          # 冒烟与评测脚本
-├── tests/            # contract / e2e / unit / fixtures
-└── docs/
+├── tests/            # contract / e2e（含 web 分组）/ unit / fixtures / replay
+└── docs/             # README.md 为文档索引
 ```

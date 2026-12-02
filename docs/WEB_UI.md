@@ -33,7 +33,9 @@ pnpm desktop:build
 - 记忆页展示 `MEMORY.md` 手写内容、结构化事实、情景时间线与 Git 提交历史；自动事实投影块只读。
 - 知识库页展示每个 Bot 独立的文档与索引，和记忆完全分开。
 - 保险库页管理 `vault://` 条目与域名 allowlist；工具只拿到注入值，不接触明文。
-- 危险工具（`destructive`，例如 `bash`）执行前弹出确认框；拒绝或超时返回 `TOOL_DENIED`，不执行命令。
+- 工具默认直接执行，不再逐次弹出确认框；`approveTool` 仅在显式启用审批时生效。
+- Bot 配置可挂载 pi / CodeBuddy 执行手；`read/write/edit/bash` 保留，提示词引导编码任务优先走 `code_task`。
+- 「全权委托」关闭后编码优先派执行手、其他任务照常用工具；打开后不再注入 Skills / MCP / 连接器，但内置读写工具仍保留。
 - 模型编辑弹窗支持「测试连接」，保存前验证 key、baseUrl 与模型 ID。
 - 全局设置「数据」导出 host 数据、Bot 和技能为 JSON；导入后写入待恢复文件，重启 host 后生效。
 
@@ -41,7 +43,7 @@ Bot 级开关语义：
 
 - `enabledTools` / `enabledSkills` / `enabledConnectors` / `enabledMcpServers`：省略为全部启用，空数组为全部关闭。
 - `enabledMcpTools`：省略为所选 server 的全部工具。
-- MCP 工具由 MCP Tab 控制，不受 `enabledTools` 影响。
+- MCP 工具由 MCP Tab 控制，不受 `enabledTools` 影响；连接器工具同时受 `enabledTools` 约束，工具 Tab 关闭后运行时不再注册。
 
 ## API 概览
 

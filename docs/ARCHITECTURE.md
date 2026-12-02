@@ -11,6 +11,7 @@
 | `packages/harness` | 共享 Agent 运行时、配置解析、内置工具 `read/write/edit/bash` |
 | `packages/protocol` | host 与 client 共享的 Bot、Task、Memory、Schedule 等类型 |
 | `packages/host` | HTTP/SSE 服务、BotManager、任务、记忆、MCP、Skills、Connectors、定时任务与各类 JSON 存储 |
+| `packages/code-agents` | pi / CodeBuddy 执行手适配、`code_task` 等工具与会话日志存储 |
 | `packages/client` | React UI：App、聊天、设置、任务、记忆、知识库、技能、MCP、连接器与定时任务面板 |
 | `apps/web` | Vite 静态站点壳 |
 | `apps/desktop` | Electron 桌面壳；有可用配置时内嵌 host，否则显示连接页 |
@@ -26,7 +27,7 @@
 1. `pnpm web` 启动 host，监听 `127.0.0.1:8787`；`--lan` 或 `HL_DESKTOP_LAN=1` 监听局域网。桌面端首次启动先写本地配置，再启动内嵌 host。
 2. 首次访问一次性 bootstrap URL 设置 HttpOnly cookie；之后 REST 与 SSE 都依赖 cookie。
 3. React 客户端通过 `/api/events`（SSE）接收 Bot、Turn、Task、Approval、MCP、连接器与定时任务事件，通过 REST 读取和修改状态。
-4. `BotManager.startTurn` 组装上下文、注入工具、调用 Provider、执行工具并广播事件。destructive 工具执行前通过 `approval.requested` 事件等待用户确认；专助手不能直接作为普通 Turn 执行，必须走内部任务契约。
+4. `BotManager.startTurn` 组装上下文、注入工具、调用 Provider、执行工具并广播事件。工具默认直接执行；只有显式启用审批回调时才通过 `approval.requested` 等待用户确认。挂了执行手的 Bot 仍保留 `read/write/edit/bash`，由角色提示词引导编码任务优先走 `code_task`，不做代码层强制移除；专助手不能直接作为普通 Turn 执行，必须走内部任务契约。
 
 ### 定时任务
 
@@ -40,6 +41,7 @@ host 数据默认在 `~/.hl/web`：
 - `bots/<id>/settings.json`：每 Bot 运行设置
 - `inbox.json`、`tasks/`、`scheduled-tasks.json`：任务与定时任务
 - `mcp.json`、`mcp.d/`、`mcp-catalog.json`：MCP 配置
+- `code-agents/<botId>/`：执行手会话与分 provider 的运行日志
 - `vault/`：保险库密文
 - `host.lock`：单 host 锁
 
