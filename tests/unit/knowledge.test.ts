@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { mkdtemp, rm } from "node:fs/promises";
+import { mkdtemp, readFile, rm } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import {
@@ -262,6 +262,23 @@ test("knowledge: rejects secrets without writing a document", async () => {
     );
     const view = await store.view("main");
     assert.equal(view.summary.total, 0);
+  } finally {
+    await rm(root, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
+  }
+});
+
+test("knowledge: 并发 ensure 只初始化一次并写入完成标记", async () => {
+  const root = await tempRoot();
+  try {
+    const store = new KnowledgeStore(root);
+    await Promise.all([
+      store.ensure("main"),
+      store.ensure("main"),
+      store.view("main"),
+      store.maintenance("main"),
+    ]);
+    const marker = await readFile(path.join(store.dir("main"), ".git", "hl-initialized"), "utf8");
+    assert.equal(marker, "ok\n");
   } finally {
     await rm(root, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
   }

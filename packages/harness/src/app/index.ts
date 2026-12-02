@@ -108,9 +108,10 @@ export function createHarness(options: HarnessOptions): Harness {
   for (const tool of options.skillTools ?? []) {
     registry.register(tool);
   }
-  // 连接器工具同样绕过 enabledTools，避免历史白名单屏蔽新工具。
+  // 连接器工具也受 enabledTools 约束：设置页列出了它们，关掉就必须真正不注册。
+  // 没保存过显式白名单时 enabled 为 null，仍会注册全部工具，历史配置不受影响。
   for (const tool of options.connectorTools ?? []) {
-    registry.register(tool);
+    register(tool);
   }
 
   const systemPrompt = options.systemPromptOverride ?? buildSystemPrompt(options);

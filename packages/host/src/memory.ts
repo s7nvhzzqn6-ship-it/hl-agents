@@ -19,7 +19,7 @@ export interface MemoryCommit {
  */
 export class MemoryStore {
   private readonly registryRoot: string;
-  private readonly inFlight = new Map<string, Promise<void>>();
+  private readonly inFlight = new Map<string, Promise<boolean>>();
 
   constructor(registryRoot: string) {
     this.registryRoot = registryRoot;
@@ -80,7 +80,7 @@ export class MemoryStore {
         await this.initIfMissing(botId);
         await this.git(botId, ["add", "-A"]);
         const status = await this.git(botId, ["status", "--porcelain"]);
-        if (!status.trim()) return;
+        if (!status.trim()) return false;
         await this.git(botId, [
           "-c",
           "user.name=hl",
@@ -91,11 +91,11 @@ export class MemoryStore {
           "-m",
           message.slice(0, 200),
         ]);
+        return true;
       })
-      .catch(() => undefined);
+      .catch(() => false);
     this.inFlight.set(botId, task);
-    await task;
-    return true;
+    return await task;
   }
 
   async log(botId: string, limit = 30): Promise<MemoryCommit[]> {

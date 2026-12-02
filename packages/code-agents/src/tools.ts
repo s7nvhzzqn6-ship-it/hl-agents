@@ -62,6 +62,7 @@ export function activeTaskFor(workspace: string): ActiveTask | undefined {
 export function resetCodeAgentLocks(): void {
   for (const [, task] of activeByWorkspace) task.client?.close();
   activeByWorkspace.clear();
+  attachedWorkspaces.clear();
 }
 
 /** 终端接管占用 workspace：占用期间 code_task 直接返回 BUSY */
@@ -73,7 +74,10 @@ export function isWorkspaceAttached(workspace: string): boolean {
 
 export function acquireWorkspaceAttach(workspace: string): boolean {
   const existing = activeByWorkspace.get(workspace);
-  if (existing?.status === "running" || attachedWorkspaces.has(workspace)) return false;
+  // timedOut 的任务可能仍在后台跑；有存活 client 时也不能接管同一 workspace。
+  if (existing?.status === "running" || existing?.client || attachedWorkspaces.has(workspace)) {
+    return false;
+  }
   attachedWorkspaces.add(workspace);
   return true;
 }
@@ -412,7 +416,7 @@ export function createCodeAgentTools(options: CodeAgentToolsOptions): Tool[] {
   const codeRedirect: Tool = {
     name: "code_redirect",
     description:
-      "给正在后台运行的编码任务追加一条新指令（best-effort：ACP 没有原生 steer，实际是先取消再重新下发）。",
+      "当前不支持在运行中追加指令：ACP 没有原生 steer。需要先 code_cancel 再重新 code_task。",
     risk: "write",
     idempotent: false,
     inputSchema: {

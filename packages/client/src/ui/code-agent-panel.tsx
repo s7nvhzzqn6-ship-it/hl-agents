@@ -389,6 +389,8 @@ export function CodeAgentSessionDialog({
   const streamRef = useRef<number>(-1);
   /** 与 lines 同步的镜像，避免 setLines 批处理导致索引读到旧值 */
   const linesRef = useRef<TerminalLine[]>([]);
+  /** 卸载时释放接管，避免关闭面板后 workspace 永久 BUSY */
+  const attachedRef = useRef(false);
 
   /** 统一更新对话行：同步 ref 与 state，返回下一组行 */
   function commitLines(next: TerminalLine[] | ((current: TerminalLine[]) => TerminalLine[])): void {
@@ -422,6 +424,16 @@ export function CodeAgentSessionDialog({
       alive = false;
     };
   }, [botId, selected]);
+
+  useEffect(() => {
+    attachedRef.current = attached;
+  }, [attached]);
+
+  useEffect(() => {
+    return () => {
+      if (attachedRef.current) void api.detachCodeAgent(botId).catch(() => undefined);
+    };
+  }, [botId]);
 
   useEffect(() => {
     bottomRef.current?.scrollIntoView({ behavior: "smooth" });
@@ -544,6 +556,14 @@ export function CodeAgentSessionDialog({
       }
       commitLines(next);
     } catch (caught) {
+      // 回滚流式占位行，避免留下永远“思考中”的气泡
+      const next = [...linesRef.current];
+      const index = streamRef.current;
+      const target = next[index];
+      if (target?.who === "agent") {
+        next[index] = { ...target, text: target.text || "（发送失败）", streaming: false };
+        commitLines(next);
+      }
       setError(caught instanceof Error ? caught.message : String(caught));
     } finally {
       streamRef.current = -1;

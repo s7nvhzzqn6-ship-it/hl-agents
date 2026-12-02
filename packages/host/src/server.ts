@@ -239,12 +239,15 @@ export async function startWebServer(options: WebServerOptions): Promise<Running
     manager,
     close: async () => {
       connectors.stopBridgeHelper();
-      await manager.close();
-      await new Promise<void>((resolve) => {
-        server.close(() => resolve());
-        server.closeAllConnections();
-      });
-      await lock.release();
+      try {
+        await manager.close();
+      } finally {
+        await new Promise<void>((resolve) => {
+          server.close(() => resolve());
+          server.closeAllConnections();
+        });
+        await lock.release();
+      }
     },
   };
 }
@@ -312,6 +315,12 @@ async function handleRequest(
 
   if (pathname === "/api/health") {
     sendJson(res, 200, { ok: true });
+    return;
+  }
+
+  // 关闭过程中不再接受业务请求，避免新的 Turn / 知识库调用在清理后写文件。
+  if (pathname.startsWith("/api/") && pathname !== "/api/auth/logout" && ctx.manager.isClosing()) {
+    sendError(res, new HttpError(503, "HOST_CLOSING", "host is shutting down"));
     return;
   }
 

@@ -266,11 +266,17 @@ export class KnowledgeStore {
         { mode: 0o600 },
       );
     }
-    // 用 .git 是否存在做幂等判断，不再每次开 git 子进程。
-    // 并发调用共用 initTasks；避免高负载下 rev-parse 超时后误判为“未初始化”而重复 init。
+    // 完成标记放在 .git 内：git 不会把它当文档，也不会出现在 git status 里。
+    // 只判断 .git 是否存在不够——半初始化（init 成功但索引/基线提交失败）会永远跳过后半段。
+    const marker = path.join(dir, ".git", "hl-initialized");
     try {
-      await stat(path.join(dir, ".git"));
+      await stat(marker);
       return;
+    } catch {
+      // 尚未初始化完成，继续
+    }
+    try {
+      await stat(path.join(dir, ".git", "HEAD"));
     } catch {
       await exec("git", ["init", "--quiet"], { cwd: dir, timeout: 10_000 });
     }
@@ -286,6 +292,7 @@ export class KnowledgeStore {
       "-m",
       "Initialize knowledge repository",
     ]).catch(() => undefined);
+    await writeFile(marker, "ok\n", { mode: 0o600 });
   }
 
   async ensure(botId: string): Promise<void> {

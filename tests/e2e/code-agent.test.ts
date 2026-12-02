@@ -33,6 +33,14 @@ class RecordingProvider extends QuietProvider {
   }
 }
 
+async function waitForPrompts(provider: RecordingProvider, count = 1): Promise<void> {
+  const deadline = Date.now() + 15_000;
+  while (provider.systems.length < count && Date.now() < deadline) {
+    await new Promise((resolve) => setTimeout(resolve, 50));
+  }
+  assert.ok(provider.systems.length >= count, `应捕获到 ${count} 条 system prompt`);
+}
+
 async function makeRepo(): Promise<string> {
   const dir = await mkdtemp(path.join(os.tmpdir(), "hl-code-e2e-ws-"));
   await exec("git", ["init", "-q"], { cwd: dir });
@@ -441,11 +449,7 @@ test("code agents e2e: 挂执行手不移除内置工具，只在提示词中引
       body: JSON.stringify({ input: "帮我改个 bug", clientTurnId: "ct-code-prompt" }),
     });
     assert.equal(turn.status, 202);
-    const deadline = Date.now() + 5_000;
-    while (provider.systems.length === 0 && Date.now() < deadline) {
-      await new Promise((resolve) => setTimeout(resolve, 50));
-    }
-    assert.ok(provider.systems.length > 0, "应捕获到带执行手提示词的 system prompt");
+    await waitForPrompts(provider);
     assert.match(provider.systems[0] ?? "", /尽量写成清楚的 brief 用 code_task 派给执行手/);
 
     // codeOnly：内置工具仍保留，只是 skills/MCP/连接器不注入
@@ -468,9 +472,68 @@ test("code agents e2e: 挂执行手不移除内置工具，只在提示词中引
       body: JSON.stringify({ codeAgent: null }),
     });
     assert.equal(disabled.status, 200);
+    const disabledNames = disabled.body.availableTools.map((tool) => tool.name);
     for (const name of ["read", "write", "edit", "bash"]) {
-      assert.ok(disabled.body.availableTools.some((tool) => tool.name === name));
+      assert.ok(disabledNames.includes(name));
     }
+    assert.ok(!disabledNames.includes("code_task"));
+    assert.ok(!disabledNames.includes("code_status"));
+  } finally {
+    await server.close();
+    await rm(workspace, { recursive: true, force: true });
+    await rm(dataDir, { recursive: true, force: true });
+  }
+});
+
+test("code agents e2e: 冷启动已从配置恢复执行手派活提示词", async () => {
+  const dataDir = await mkdtemp(path.join(os.tmpdir(), "hl-code-cold-e2e-"));
+  const botsDir = path.join(dataDir, "bots-registry");
+  const workspace = await makeRepo();
+  await writeBot(botsDir, "main", {
+    schemaVersion: 1,
+    id: "main",
+    name: "主助手",
+    kind: "main",
+    roleId: "principal",
+    status: "active",
+  });
+  await mkdir(path.join(dataDir, "bots", "main"), { recursive: true });
+  await writeFile(
+    path.join(dataDir, "bots", "main", "settings.json"),
+    JSON.stringify({ codeAgent: { provider: "pi", permission: "workspace-write" } }),
+    "utf8",
+  );
+  const provider = new RecordingProvider();
+  const server = await startWebServer({
+    config: {
+      apiKey: "fake",
+      baseUrl: "http://fake",
+      model: "fake",
+      workspace,
+      maxSteps: 4,
+      maxToolCalls: 4,
+      maxContextChars: 200_000,
+      configPath: null,
+      mcp: { servers: [] },
+    },
+    provider,
+    allowBash: true,
+    dataDir,
+    botsDir,
+    skillsDir: path.join(dataDir, "skills"),
+    skillLocalDirs: [],
+    port: 0,
+  });
+  try {
+    const cookie = await authCookie(server);
+    const response = await fetch(server.url + "/api/bots/main/turns", {
+      method: "POST",
+      headers: { cookie, "content-type": "application/json" },
+      body: JSON.stringify({ input: "改一下 README", clientTurnId: "ct-cold-start" }),
+    });
+    assert.equal(response.status, 202);
+    await waitForPrompts(provider);
+    assert.match(provider.systems[0] ?? "", /尽量写成清楚的 brief 用 code_task 派给执行手/);
   } finally {
     await server.close();
     await rm(workspace, { recursive: true, force: true });

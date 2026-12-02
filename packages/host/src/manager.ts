@@ -822,7 +822,7 @@ export class BotManager {
     const persona = this.soulCache.get(botId);
     const memory = this.memoryPrompt(botId);
     const knowledgeSummary = this.knowledgeSummaryCache.get(botId);
-    const rolePrompt = this.rolePromptFor(botId, kind);
+    const rolePrompt = this.rolePromptFor(botId, kind, codeAgent);
     const skillMenu = codeOnly ? "" : this.skills.registry.menuText(enabledSkills ?? null);
     const connectorHint = codeOnly ? "" : connectorHintText(activeConnectorPackages);
     const harnessOptions: HarnessOptions = {
@@ -1277,22 +1277,27 @@ export class BotManager {
    * 离线整合：提升事实、落情景事件、按同键撤销。
    * 只处理已完成回合；处理完的条目出队，失败条目丢弃并记录，避免毒条目循环。
    */
-  private async runConsolidation(botId: string): Promise<void> {
+  private runConsolidation(botId: string): Promise<void> {
     const state = this.states.get(botId);
-    if (!state || state.consolidation) return;
+    if (!state || state.consolidation) return Promise.resolve();
     if (state.record.turns.some((turn) => turn.status === "running")) {
       this.scheduleConsolidation(state);
-      return;
+      return Promise.resolve();
     }
-    const items = await this.consolidation.list(botId);
-    // 空闲时顺带刷新知识库整理建议缓存；只生成建议，不自动改写文档。
-    // 必须等待：maintenance 会初始化知识库 Git 仓库，不能在 close 后还写文件。
-    await this.knowledge.maintenance(botId).catch(() => undefined);
-    if (items.length === 0) return;
-
+    // 同步占位：list()/maintenance() 都在任务内部 await，期间也必须被视为“正在整合”，
+    // 否则回合结束会再排一轮，两个任务处理同一批条目并互相覆盖 controller。
     const controller = new AbortController();
+    if (this.closing) controller.abort();
     state.consolidationController = controller;
-    const task = (async () => {
+    let task: Promise<void>;
+    task = (async () => {
+      if (controller.signal.aborted) return;
+      const items = await this.consolidation.list(botId);
+      // 空闲时顺带刷新知识库整理建议缓存；只生成建议，不自动改写文档。
+      // 与事实整合并行：它要跑 git，串行会拖慢队列；但仍登记为后台任务，close 会等它。
+      this.track(this.knowledge.maintenance(botId).catch(() => undefined));
+      if (controller.signal.aborted || items.length === 0) return;
+
       const done: string[] = [];
       let factsChanged = false;
       for (const item of items) {
@@ -1333,15 +1338,18 @@ export class BotManager {
         });
       })
       .finally(() => {
-        state.consolidation = null;
-        state.consolidationController = null;
+        // 只清自己这一轮，避免误清后来者；closing 后不再排下一轮。
+        if (state.consolidation === task) {
+          state.consolidation = null;
+          state.consolidationController = null;
+        }
         if (state.consolidationPending) {
           state.consolidationPending = false;
           this.scheduleConsolidation(state);
         }
       });
     state.consolidation = task;
-    await task;
+    return task;
   }
 
   private async applyTurnItem(state: ConversationState, item: ConsolidationItem): Promise<void> {
@@ -1426,10 +1434,15 @@ export class BotManager {
     this.memoryCache.set(botId, next);
   }
 
-  private rolePromptFor(botId: string, kind: "main" | "sub"): string | undefined {
+  private rolePromptFor(
+    botId: string,
+    kind: "main" | "sub",
+    codeAgentProfile?: CodeAgentSettings,
+  ): string | undefined {
     // 派活标准按「任务性质」而非规模：只读查看自己来，编码活尽量交给执行手。
     // 工具不强制移除，只在这里做提示词引导。
-    const codeAgentProfile = this.states.get(botId)?.profile.codeAgent;
+    // 用 createRuntime 传入的 profile：ensureState 在 states.set 之前就要建 runtime，
+    // 从 states 反读会在冷启动/首次加载时丢掉整段执行手提示词。
     const codeAgentLines = codeAgentProfile
       ? codeAgentProfile.codeOnly
         ? [
@@ -3642,7 +3655,7 @@ export class BotManager {
         ? [
             { name: "code_task", risk: "destructive", description: "把编码任务派给挂载的执行手" },
             { name: "code_status", risk: "read", description: "查看执行手任务状态" },
-            { name: "code_redirect", risk: "write", description: "给后台任务追加指令（best-effort）" },
+            { name: "code_redirect", risk: "write", description: "运行中追加指令（当前不支持，需先取消再重派）" },
             { name: "code_cancel", risk: "write", description: "终止当前编码任务" },
           ]
         : []),
@@ -5944,6 +5957,9 @@ export class BotManager {
       internal?: boolean;
     } = {},
   ): Promise<StartTurnResult> {
+    if (this.closing) {
+      throw new HttpError(503, "HOST_CLOSING", "host is shutting down");
+    }
     const state = await this.ensureState(botId);
     if (state.kind === "sub" && !options.taskId) {
       throw new HttpError(
@@ -6491,6 +6507,10 @@ export class BotManager {
     } catch (error) {
       throw this.knowledgeHttpError(error);
     }
+  }
+
+  isClosing(): boolean {
+    return this.closing;
   }
 
   async close(): Promise<void> {

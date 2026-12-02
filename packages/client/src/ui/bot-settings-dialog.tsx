@@ -204,16 +204,17 @@ export function BotSettingsDialog({
     try {
       const updated = await api.updateBotSettings(botId, input);
       setView(updated);
-      setName(updated.name);
+      // 只回填本次提交的字段，避免把其他 Tab 正在编辑的草稿覆盖掉。
+      if (input.name !== undefined) setName(updated.name);
       if (input.avatar !== undefined) {
         const fallback = defaultAvatar(botId);
         setAvatarShape(updated.avatar?.shape ?? fallback.shape);
         setAvatarColor(updated.avatar?.color ?? fallback.color);
         setAvatarOpen(false);
       }
-      setGroup(updated.group ?? "");
-      setWorkspace(updated.workspace);
-      setSoul(updated.soul);
+      if (input.group !== undefined) setGroup(updated.group ?? "");
+      if (input.workspace !== undefined) setWorkspace(updated.workspace);
+      if (input.soul !== undefined) setSoul(updated.soul);
       onSaved();
     } catch (caught) {
       setError(caught instanceof Error ? caught.message : String(caught));
@@ -284,7 +285,7 @@ export function BotSettingsDialog({
           current?.permission === "read-only" && providerView?.supportsReadOnly
             ? "read-only"
             : "workspace-write",
-        ...(current?.model ? { model: current.model } : {}),
+        ...(current?.provider === provider && current.model ? { model: current.model } : {}),
         ...(current?.codeOnly ? { codeOnly: true } : {}),
       },
     });
