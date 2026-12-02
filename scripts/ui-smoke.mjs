@@ -570,11 +570,10 @@ try {
     return bots.find((bot) => bot.name === "头像预览")?.avatar ?? null;
   });
   const rendered = await page.evaluate(() => {
-    const avatars = Array.from(document.querySelectorAll("aside .grok-avatar"));
-    const target = avatars.find((node) =>
-      node.closest('[role="button"], button')?.textContent?.includes("头像预览"),
-    );
-    return target ? target.querySelector('[fill="#1084FE"]') !== null : false;
+    // 行内选择按钮用 aria-label 标识，避免依赖旧的 role=button 结构
+    const trigger = document.querySelector('aside button[aria-label="打开 头像预览"]');
+    const avatar = trigger?.parentElement?.querySelector(".grok-avatar");
+    return Boolean(avatar?.querySelector('[fill="#1084FE"]'));
   });
   Object.assign(create, {
     created: Boolean(createdAvatar),

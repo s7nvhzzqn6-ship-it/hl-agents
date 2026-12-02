@@ -33,9 +33,28 @@ export function DialogShell({
     const previous = document.activeElement instanceof HTMLElement ? document.activeElement : null;
     panelRef.current?.focus();
     const onKey = (event: KeyboardEvent): void => {
-      if (event.key !== "Escape" || dialogStack[dialogStack.length - 1] !== id) return;
-      event.stopPropagation();
-      closeRef.current();
+      if (dialogStack[dialogStack.length - 1] !== id) return;
+      if (event.key === "Escape") {
+        event.stopPropagation();
+        closeRef.current();
+        return;
+      }
+      if (event.key !== "Tab") return;
+      // 焦点陷阱：Tab / Shift+Tab 在弹窗内循环
+      const focusables = panelRef.current?.querySelectorAll<HTMLElement>(
+        'button:not([disabled]), [href], input:not([disabled]), select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"])',
+      );
+      if (!focusables || focusables.length === 0) return;
+      const first = focusables[0]!;
+      const last = focusables[focusables.length - 1]!;
+      const current = document.activeElement;
+      if (!event.shiftKey && current === last) {
+        event.preventDefault();
+        first.focus();
+      } else if (event.shiftKey && (current === first || current === panelRef.current)) {
+        event.preventDefault();
+        last.focus();
+      }
     };
     window.addEventListener("keydown", onKey);
     return () => {

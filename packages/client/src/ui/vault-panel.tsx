@@ -1,77 +1,10 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
 import type { VaultFieldView, VaultItemView, VaultKind, VaultProposalView } from "@hl/protocol";
 import { api } from "../core/index.ts";
+import { VaultEntryForm } from "./vault/entry-form.tsx";
+import { KINDS, KIND_FIELDS, KIND_META, type FieldDraft } from "./vault/meta.ts";
 import {
-  CheckIcon,
-  ChevronDownIcon,
-  CopyIcon,
-  EyeIcon,
-  EyeOffIcon,
-  FileTextIcon,
-  KeyIcon,
-  LockIcon,
-  MessageSquareIcon,
-  PlusIcon,
-  SearchIcon,
-  SparkleIcon,
-  TrashIcon,
-  XIcon,
-} from "./icons.tsx";
-
-const KINDS: VaultKind[] = ["login", "contact", "note", "secret"];
-
-const KIND_META: Record<VaultKind, { label: string; hint: string; dot: string; chip: string }> = {
-  login: {
-    label: "登录",
-    hint: "站点账号与密码",
-    dot: "bg-sky-400",
-    chip: "bg-sky-500/10 text-sky-700",
-  },
-  contact: {
-    label: "联系人",
-    hint: "电话、邮箱与地址",
-    dot: "bg-emerald-400",
-    chip: "bg-emerald-500/10 text-emerald-700",
-  },
-  note: {
-    label: "笔记",
-    hint: "需要加密的短文本",
-    dot: "bg-violet-400",
-    chip: "bg-violet-500/10 text-violet-700",
-  },
-  secret: {
-    label: "密钥",
-    hint: "API key、令牌、口令",
-    dot: "bg-amber-400",
-    chip: "bg-amber-500/10 text-amber-700",
-  },
-};
-
-const KIND_FIELDS: Record<
-  VaultKind,
-  Array<{ key: string; label: string; secret: boolean }>
-> = {
-  login: [
-    { key: "username", label: "用户名", secret: false },
-    { key: "password", label: "密码", secret: true },
-  ],
-  contact: [
-    { key: "phone", label: "电话", secret: true },
-    { key: "email", label: "邮箱", secret: true },
-    { key: "address", label: "地址", secret: true },
-  ],
-  note: [{ key: "note", label: "内容", secret: true }],
-  secret: [{ key: "secret", label: "密钥", secret: true }],
-};
-
-interface FieldDraft {
-  key: string;
-  label: string;
-  value: string;
-  secret: boolean;
-  existing: boolean;
-  removed: boolean;
-}
+  CheckIcon, ChevronDownIcon, CopyIcon, EyeIcon, EyeOffIcon, FileTextIcon, KeyIcon, LockIcon, MessageSquareIcon, PlusIcon, SearchIcon, SparkleIcon, XIcon } from "./icons.tsx";
 
 function KindIcon({
   kind,
@@ -827,205 +760,26 @@ export function VaultPage({
               }
             >
               {mode === "new" || mode === "edit" ? (
-                <>
-                  <div className="flex shrink-0 flex-wrap items-center gap-2 border-b border-black/[0.06] px-3 py-2">
-                    <button
-                      type="button"
-                      onClick={cancelForm}
-                      aria-label="返回条目"
-                      className="flex h-8 w-8 items-center justify-center rounded-lg text-zinc-500 hover:bg-black/[0.04] lg:hidden"
-                    >
-                      <ChevronDownIcon size={13} className="rotate-90" />
-                    </button>
-                    <span className="text-[12.5px] font-medium text-zinc-900">
-                      {mode === "new" ? "新增条目" : "编辑条目"}
-                    </span>
-                    {selected ? (
-                      <span className="rounded-full bg-black/[0.04] px-2 py-0.5 font-mono text-[10px] text-zinc-500">
-                        {selected.id}
-                      </span>
-                    ) : null}
-                    <div className="ml-auto flex items-center gap-1">
-                      <button
-                        type="button"
-                        onClick={cancelForm}
-                        className="h-7 rounded-lg px-2 text-[11px] text-zinc-500 transition hover:bg-black/[0.04] hover:text-zinc-800"
-                      >
-                        取消
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() => void save()}
-                        disabled={busy || !fTitle.trim()}
-                        className="h-7 rounded-lg bg-zinc-900 px-2.5 text-[11px] font-medium text-white transition hover:bg-zinc-700 disabled:opacity-40"
-                      >
-                        {busy ? "保存中…" : mode === "new" ? "创建" : "保存"}
-                      </button>
-                    </div>
-                  </div>
-
-                  <div className="thin-scroll min-h-0 flex-1 overflow-y-auto">
-                    <div className="mx-auto w-full max-w-[680px] space-y-4 px-4 py-4 sm:px-6">
-                      {formError ? (
-                        <div className="rounded-lg border border-rose-500/25 bg-rose-500/10 px-2.5 py-2 text-[11.5px] leading-5 text-rose-700">
-                          {formError}
-                        </div>
-                      ) : null}
-                      <div className="grid gap-2.5 sm:grid-cols-2">
-                        <label className="block sm:col-span-2">
-                          <span className="text-[11px] text-zinc-500">标题</span>
-                          <input
-                            value={fTitle}
-                            maxLength={200}
-                            onChange={(event) => setFTitle(event.target.value)}
-                            placeholder={
-                              fKind === "login"
-                                ? "例如 GitHub 登录"
-                                : fKind === "contact"
-                                  ? "例如 张三 联系方式"
-                                  : "一句话说明这条内容"
-                            }
-                            className="mt-1 h-9 w-full rounded-lg border border-black/[0.08] px-2.5 text-[12.5px] focus:outline-none"
-                          />
-                        </label>
-                        <label className="block">
-                          <span className="text-[11px] text-zinc-500">类型</span>
-                          <select
-                            value={fKind}
-                            onChange={(event) => changeKind(event.target.value as VaultKind)}
-                            disabled={mode === "edit"}
-                            className="mt-1 h-9 w-full rounded-lg border border-black/[0.08] bg-white px-2 text-[12.5px] focus:outline-none disabled:bg-black/[0.02]"
-                          >
-                            {KINDS.map((kind) => (
-                              <option key={kind} value={kind}>
-                                {KIND_META[kind].label} — {KIND_META[kind].hint}
-                              </option>
-                            ))}
-                          </select>
-                        </label>
-                        <label className="block">
-                          <span className="text-[11px] text-zinc-500">标签（逗号分隔）</span>
-                          <input
-                            value={fTags}
-                            onChange={(event) => setFTags(event.target.value)}
-                            placeholder="work, personal"
-                            className="mt-1 h-9 w-full rounded-lg border border-black/[0.08] px-2.5 text-[12.5px] focus:outline-none"
-                          />
-                        </label>
-                      </div>
-
-                      <div>
-                        <div className="mb-1.5 flex items-center justify-between">
-                          <span className="text-[11px] text-zinc-500">字段</span>
-                          <button
-                            type="button"
-                            onClick={addDraft}
-                            className="flex items-center gap-1 text-[11px] text-zinc-500 transition hover:text-zinc-800"
-                          >
-                            <PlusIcon size={11} />
-                            添加字段
-                          </button>
-                        </div>
-                        <div className="space-y-2">
-                          {visibleDrafts.map((draft) => {
-                            const index = fFields.indexOf(draft);
-                            return (
-                              <div
-                                key={index}
-                                className="rounded-xl border border-black/[0.07] bg-[#fcfcfc] p-2.5"
-                              >
-                                <div className="flex items-center gap-1.5">
-                                  <input
-                                    value={draft.label}
-                                    maxLength={40}
-                                    onChange={(event) =>
-                                      setFFields((prev) =>
-                                        prev.map((field, position) =>
-                                          position === index
-                                            ? { ...field, label: event.target.value }
-                                            : field,
-                                        ),
-                                      )
-                                    }
-                                    placeholder="字段名，如 用户名"
-                                    className="h-8 min-w-0 flex-1 rounded-lg border border-black/[0.08] bg-white px-2 text-[12px] focus:outline-none"
-                                  />
-                                  <label className="flex shrink-0 items-center gap-1 text-[10.5px] text-zinc-500">
-                                    <input
-                                      type="checkbox"
-                                      checked={draft.secret}
-                                      onChange={(event) =>
-                                        setFFields((prev) =>
-                                          prev.map((field, position) =>
-                                            position === index
-                                              ? { ...field, secret: event.target.checked }
-                                              : field,
-                                          ),
-                                        )
-                                      }
-                                    />
-                                    加密
-                                  </label>
-                                  <button
-                                    type="button"
-                                    onClick={() => removeDraft(index)}
-                                    aria-label="删除字段"
-                                    className="flex h-7 w-7 shrink-0 items-center justify-center rounded-md text-zinc-400 transition hover:bg-rose-500/10 hover:text-rose-600"
-                                  >
-                                    <TrashIcon size={11} />
-                                  </button>
-                                </div>
-                                <input
-                                  value={draft.value}
-                                  onChange={(event) =>
-                                    setFFields((prev) =>
-                                      prev.map((field, position) =>
-                                        position === index
-                                          ? { ...field, value: event.target.value }
-                                          : field,
-                                      ),
-                                    )
-                                  }
-                                  type={draft.secret ? "password" : "text"}
-                                  autoComplete={draft.secret ? "new-password" : "off"}
-                                  placeholder={
-                                    draft.existing && draft.secret
-                                      ? "已保存 · 留空表示不修改"
-                                      : "填写内容"
-                                  }
-                                  className="mt-1.5 h-8 w-full rounded-lg border border-black/[0.08] bg-white px-2 font-mono text-[12px] focus:outline-none"
-                                />
-                              </div>
-                            );
-                          })}
-                          {visibleDrafts.length === 0 ? (
-                            <p className="rounded-lg bg-black/[0.03] px-3 py-4 text-center text-[11px] text-zinc-500">
-                              至少添加一个字段
-                            </p>
-                          ) : null}
-                        </div>
-                      </div>
-
-                      <label className="block">
-                        <span className="text-[11px] text-zinc-500">
-                          可用目标域（可选，逗号分隔）
-                        </span>
-                        <input
-                          value={fHosts}
-                          onChange={(event) => setFHosts(event.target.value)}
-                          placeholder="github.com, *.example.com"
-                          className="mt-1 h-9 w-full rounded-lg border border-black/[0.08] px-2.5 font-mono text-[12px] focus:outline-none"
-                        />
-                        <span className="mt-1 block text-[10.5px] leading-4 text-zinc-400">
-                          设置后只有命中这些域名的 http/browser 请求能用它；bash 与 MCP 将无法取用。
-                        </span>
-                      </label>
-                      <p className="text-[10.5px] leading-4 text-zinc-400">
-                        「加密」字段以 AES-256-GCM 落盘，Bot 只能拿到 vault:// 引用；保存与取用都会写审计。
-                      </p>
-                    </div>
-                  </div>
-                </>
+                <VaultEntryForm
+                  mode={mode}
+                  busy={busy}
+                  title={fTitle}
+                  onTitle={setFTitle}
+                  kind={fKind}
+                  onKind={changeKind}
+                  tags={fTags}
+                  onTags={setFTags}
+                  fields={fFields}
+                  onFields={setFFields}
+                  hosts={fHosts}
+                  onHosts={setFHosts}
+                  formError={formError}
+                  currentId={selected?.id}
+                  onCancel={cancelForm}
+                  onSave={() => void save()}
+                  onAddField={addDraft}
+                  onRemoveField={removeDraft}
+                />
               ) : selected ? (
                 <>
                   <div className="flex shrink-0 flex-wrap items-center gap-1.5 border-b border-black/[0.06] px-3 py-2">

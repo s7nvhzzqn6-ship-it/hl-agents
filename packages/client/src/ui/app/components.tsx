@@ -916,27 +916,24 @@ export function OtherBotRow({
 
   return (
     <div
-      role="button"
-      tabIndex={0}
-      onClick={onSelect}
-      onKeyDown={(event) => {
-        if (event.target !== event.currentTarget) return;
-        if (event.key === "Enter" || event.key === " ") {
-          event.preventDefault();
-          onSelect();
-        }
-      }}
-      aria-current={active ? "true" : undefined}
       onContextMenu={(event) => {
         event.preventDefault();
         onOpenSettings();
       }}
       className={
-        "group relative mb-0.5 cursor-pointer rounded-xl px-2.5 py-2 text-left transition " +
+        "group relative mb-0.5 rounded-xl px-2.5 py-2 transition " +
         (active ? "bg-black/[0.06]" : "hover:bg-black/[0.04]")
       }
     >
-      <div className="flex items-center gap-2.5">
+      {/* 覆盖整行的选择按钮，避免 role=button 里再嵌真实按钮 */}
+      <button
+        type="button"
+        onClick={onSelect}
+        aria-current={active ? "true" : undefined}
+        aria-label={"打开 " + item.name}
+        className="absolute inset-0 rounded-xl focus:outline-none focus-visible:ring-2 focus-visible:ring-zinc-400"
+      />
+      <div className="pointer-events-none relative flex items-center gap-2.5">
         <div className="relative shrink-0">
           <div className="flex h-8 w-8 items-center justify-center rounded-full">
             <BotAvatar
@@ -964,7 +961,7 @@ export function OtherBotRow({
               event.stopPropagation();
               onOpenPanel();
             }}
-            className="flex h-8 w-8 shrink-0 items-center justify-center rounded-md text-zinc-500 opacity-100 transition hover:bg-black/[0.05] hover:text-zinc-700 md:h-6 md:w-6 md:opacity-0 md:group-hover:opacity-100"
+            className="pointer-events-auto flex h-8 w-8 shrink-0 items-center justify-center rounded-md text-zinc-500 opacity-100 transition hover:bg-black/[0.05] hover:text-zinc-700 md:h-6 md:w-6 md:opacity-0 md:group-hover:opacity-100"
             aria-label={"打开与 " + item.name + " 的侧边对话"}
             title="侧边对话"
           >
@@ -977,7 +974,7 @@ export function OtherBotRow({
             event.stopPropagation();
             onOpenSettings();
           }}
-          className="flex h-8 w-8 shrink-0 items-center justify-center rounded-md text-zinc-500 opacity-100 transition hover:bg-black/[0.05] hover:text-zinc-700 md:h-6 md:w-6 md:opacity-0 md:group-hover:opacity-100"
+          className="pointer-events-auto flex h-8 w-8 shrink-0 items-center justify-center rounded-md text-zinc-500 opacity-100 transition hover:bg-black/[0.05] hover:text-zinc-700 md:h-6 md:w-6 md:opacity-0 md:group-hover:opacity-100"
           aria-label={"配置 " + item.name}
           title="Bot 配置（右键）"
         >

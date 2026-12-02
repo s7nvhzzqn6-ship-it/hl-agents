@@ -1,11 +1,10 @@
-import { useCallback, useEffect, useMemo, useRef, useState, type DragEvent, type MouseEvent as ReactMouseEvent, type ReactNode } from "react";
-import ReactMarkdown from "react-markdown";
-import remarkGfm from "remark-gfm";
+import { useCallback, useEffect, useMemo, useRef, useState, type DragEvent, type KeyboardEvent as ReactKeyboardEvent, type MouseEvent as ReactMouseEvent, type ReactNode } from "react";
 import type { KnowledgeCommitView, KnowledgeConfidence, KnowledgeDocView, KnowledgeSearchResultView, KnowledgeSuggestionView, KnowledgeFolderView, KnowledgeStatus, KnowledgeType, KnowledgeView as KnowledgeSnapshot } from "@hl/protocol";
 import { api } from "../core/index.ts";
 import { ChevronDownIcon, FileTextIcon, FolderIcon, LockIcon, PlusIcon, SearchIcon, SparkleIcon, XIcon } from "./icons.tsx";
-import { CONFIDENCE_LABEL, MenuItem, STATUS_META, TYPES, TYPE_DIR, TYPE_META, TypeChip, docFolder, formatDate, formatFull, formatWhen, headingId, inFolder, nodeText, slugify } from "./knowledge/shared.tsx";
+import { CONFIDENCE_LABEL, MenuItem, STATUS_META, TYPES, TYPE_DIR, TYPE_META, docFolder, formatDate, formatWhen, headingId, inFolder, nodeText, slugify } from "./knowledge/shared.tsx";
 import { KnowledgeIndexTab, KnowledgeMaintenanceTab } from "./knowledge/tabs.tsx";
+import { KnowledgeDocPane } from "./knowledge/doc-pane.tsx";
 
 /**
  * Bot 专属知识库：独立于长期记忆的“踩坑经验库”。
@@ -71,6 +70,7 @@ export function KnowledgePage({
   const [preview, setPreview] = useState(false);
 
   const detailRef = useRef<HTMLDivElement | null>(null);
+  const menuRef = useRef<HTMLDivElement | null>(null);
   /** 快速切换文档时只接受最后一次请求的结果 */
   const selectSeqRef = useRef(0);
 
@@ -471,6 +471,22 @@ export function KnowledgePage({
     };
   }, [contextMenu]);
 
+  function openContextMenuAt(
+    x: number,
+    y: number,
+    kind: "doc" | "folder" | "root",
+    id: string,
+  ): void {
+    const width = 208;
+    const height = kind === "doc" ? 320 : 240;
+    setContextMenu({
+      x: Math.max(8, Math.min(x, window.innerWidth - width - 8)),
+      y: Math.max(8, Math.min(y, window.innerHeight - height - 8)),
+      kind,
+      id,
+    });
+  }
+
   function openContextMenu(
     event: ReactMouseEvent,
     kind: "doc" | "folder" | "root",
@@ -478,15 +494,25 @@ export function KnowledgePage({
   ): void {
     event.preventDefault();
     event.stopPropagation();
-    const width = 208;
-    const height = kind === "doc" ? 320 : 240;
-    setContextMenu({
-      x: Math.max(8, Math.min(event.clientX, window.innerWidth - width - 8)),
-      y: Math.max(8, Math.min(event.clientY, window.innerHeight - height - 8)),
-      kind,
-      id,
-    });
+    openContextMenuAt(event.clientX, event.clientY, kind, id);
   }
+
+  function openContextMenuFromKey(
+    event: ReactKeyboardEvent<HTMLElement>,
+    kind: "doc" | "folder",
+    id: string,
+  ): void {
+    if (event.key !== "ContextMenu" && !(event.shiftKey && event.key === "F10")) return;
+    event.preventDefault();
+    const rect = event.currentTarget.getBoundingClientRect();
+    openContextMenuAt(rect.left + 12, rect.top + rect.height / 2, kind, id);
+  }
+
+  // 菜单打开后把焦点移到第一项，键盘可直接继续操作
+  useEffect(() => {
+    if (!contextMenu) return;
+    menuRef.current?.querySelector<HTMLElement>('[role="menuitem"]')?.focus();
+  }, [contextMenu]);
 
   function startRename(kind: "doc" | "folder", id: string, value: string): void {
     setContextMenu(null);
@@ -693,6 +719,9 @@ export function KnowledgePage({
           void selectDoc(doc.id);
           openContextMenu(event, "doc", doc.id);
         }}
+        onKeyDown={(event) => {
+          openContextMenuFromKey(event, "doc", doc.id);
+        }}
         draggable
         onDragStart={(event) => beginDrag(event, "doc", doc.id)}
         onDragEnd={endDrag}
@@ -784,6 +813,7 @@ export function KnowledgePage({
                 if (collapsed) setCollapsedFolders((prev) => prev.filter((id) => id !== folder.id));
               }}
               onContextMenu={(event) => openContextMenu(event, "folder", folder.id)}
+              onKeyDown={(event) => openContextMenuFromKey(event, "folder", folder.id)}
               draggable
               onDragStart={(event) => beginDrag(event, "folder", folder.id)}
               onDragEnd={endDrag}
@@ -1290,397 +1320,62 @@ export function KnowledgePage({
                 </aside>
 
                 {/* 笔记区 */}
-                <section
-                  className={
-                    (mobilePane === "files" ? "hidden lg:flex" : "flex") +
-                    " min-h-0 flex-col overflow-hidden rounded-xl border border-black/[0.07] bg-white"
-                  }
-                >
-                  <div className="flex h-10 shrink-0 items-stretch gap-0.5 overflow-x-auto border-b border-black/[0.06] bg-[#fafafa] px-1.5 sm:h-9">
-                    <button
-                      type="button"
-                      onClick={() => setMobilePane("files")}
-                      aria-label="返回文件列表"
-                      className="flex shrink-0 items-center gap-1 px-2 text-[11px] text-zinc-500 lg:hidden"
-                    >
-                      <ChevronDownIcon size={12} className="rotate-90" />
-                      文件
-                    </button>
-                    {openTabs.length === 0 ? (
-                      <span className="flex items-center px-2 text-[11px] text-zinc-400">未打开文档</span>
-                    ) : null}
-                    {openTabs.map((id) => (
-                      <div
-                        key={id}
-                        className={
-                          "group flex max-w-[180px] items-center gap-1 rounded-t-md border-b-2 px-2 text-[11px] transition " +
-                          (selectedId === id
-                            ? "border-zinc-800 bg-white text-zinc-900"
-                            : "border-transparent text-zinc-500 hover:bg-black/[0.03]")
-                        }
-                      >
-                        <button
-                          type="button"
-                          onClick={() => void selectDoc(id)}
-                          className="min-w-0 flex-1 truncate py-1.5 text-left"
-                        >
-                          {docTitle(id)}
-                        </button>
-                        <button
-                          type="button"
-                          onClick={() => closeTab(id)}
-                          aria-label={"关闭 " + docTitle(id)}
-                          className="flex h-5 w-4 shrink-0 items-center justify-center rounded text-zinc-400 hover:bg-black/[0.06] hover:text-zinc-700"
-                        >
-                          <XIcon size={9} />
-                        </button>
-                      </div>
-                    ))}
-                  </div>
-
-                  <div className="flex shrink-0 flex-wrap items-center gap-1 border-b border-black/[0.06] px-3 py-1.5 text-[11px] text-zinc-500">
-                    <FileTextIcon size={11} className="shrink-0 text-zinc-400" />
-                    <span className="min-w-0 truncate">
-                      {selected ? selected.id.split("/").join(" / ") : "知识库"}
-                    </span>
-                    {selected ? (
-                      <span className="ml-auto flex shrink-0 items-center gap-0.5">
-                        <button type="button" onClick={startEdit} className="rounded px-1.5 py-1 hover:bg-black/[0.04] hover:text-zinc-800">编辑</button>
-                        <button type="button" onClick={() => setMoveOpen((open) => !open)} className="rounded px-1.5 py-1 hover:bg-black/[0.04] hover:text-zinc-800">移动</button>
-                        <button type="button" onClick={() => void toggleLock()} disabled={busy} className="rounded px-1.5 py-1 hover:bg-black/[0.04] hover:text-zinc-800 disabled:opacity-40">
-                          {selected.lockedByUser ? "解锁" : "锁定"}
-                        </button>
-                        <a
-                          href={api.knowledgeExportUrl(botId, { format: "md", doc: selected.id })}
-                          download
-                          className="rounded px-1.5 py-1 hover:bg-black/[0.04] hover:text-zinc-800"
-                        >
-                          导出
-                        </a>
-                        <button type="button" onClick={() => void archive()} disabled={busy} className="rounded px-1.5 py-1 hover:bg-black/[0.04] hover:text-zinc-800 disabled:opacity-40">
-                          {selected.status === "archived" ? "恢复" : "归档"}
-                        </button>
-                        <button type="button" onClick={() => void hardDelete()} disabled={busy} className="rounded px-1.5 py-1 text-rose-600 hover:bg-rose-500/10 disabled:opacity-40">
-                          删除
-                        </button>
-                      </span>
-                    ) : null}
-                  </div>
-
-                  {moveOpen && selected ? (
-                    <div className="shrink-0 border-b border-black/[0.06] bg-black/[0.02] px-3 py-2">
-                      <div className="mb-1 text-[10px] text-zinc-500">
-                        移动到目录 · 当前：{docFolder(selected.id) || "根目录"}
-                      </div>
-                      <div className="thin-scroll flex max-h-24 flex-wrap gap-1 overflow-y-auto">
-                        {[
-                          TYPE_DIR[selected.type],
-                          ...folders
-                            .filter((folder) => folder.type === selected.type)
-                            .map((folder) => folder.id),
-                        ].map((folderId) => (
-                          <button
-                            key={folderId}
-                            type="button"
-                            onClick={() => void moveDoc(folderId)}
-                            disabled={busy || folderId === selected.id.slice(0, selected.id.lastIndexOf("/"))}
-                            className="rounded-md border border-black/10 bg-white px-1.5 py-0.5 font-mono text-[10px] text-zinc-600 hover:bg-black/[0.04] disabled:opacity-40"
-                          >
-                            {folderId}
-                          </button>
-                        ))}
-                      </div>
-                    </div>
-                  ) : null}
-
-                  {mode === "new" || mode === "edit" ? (
-                    <div className="thin-scroll min-h-0 flex-1 overflow-y-auto">
-                      <div className="mx-auto w-full max-w-[720px] space-y-4 px-5 py-6">
-                        <div className="flex items-center gap-2">
-                          <span className="text-[13px] font-medium text-zinc-900">
-                            {mode === "new" ? "新建知识文档" : "编辑知识文档"}
-                          </span>
-                          {selected ? (
-                            <code className="rounded bg-black/[0.04] px-1.5 py-0.5 font-mono text-[10px] text-zinc-500">
-                              {selected.id}
-                            </code>
-                          ) : null}
-                          <span className="ml-auto flex items-center gap-1">
-                            <button
-                              type="button"
-                              onClick={() => {
-                                setMode("read");
-                                if (!selected) setSelectedId(null);
-                              }}
-                              className="h-7 rounded-lg px-2 text-[11px] text-zinc-500 hover:bg-black/[0.04]"
-                            >
-                              取消
-                            </button>
-                            <button
-                              type="button"
-                              onClick={() => void save()}
-                              disabled={busy || !dTitle.trim() || !dBody.trim()}
-                              className="h-7 rounded-lg bg-zinc-900 px-2.5 text-[11px] font-medium text-white hover:bg-zinc-700 disabled:opacity-40"
-                            >
-                              {busy ? "保存中…" : mode === "new" ? "创建" : "保存"}
-                            </button>
-                          </span>
-                        </div>
-                        <div className="grid gap-2.5 sm:grid-cols-2">
-                          <label className="block sm:col-span-2">
-                            <span className="text-[11px] text-zinc-500">标题</span>
-                            <input
-                              value={dTitle}
-                              onChange={(event) => setDTitle(event.target.value)}
-                              placeholder="一句话说清这个坑或做法"
-                              className="mt-1 h-9 w-full rounded-lg border border-black/[0.08] px-2.5 text-[12.5px] focus:outline-none"
-                            />
-                          </label>
-                          <label className="block">
-                            <span className="text-[11px] text-zinc-500">类型</span>
-                            <select
-                              value={dType}
-                              onChange={(event) => setDType(event.target.value as KnowledgeType)}
-                              className="mt-1 h-9 w-full rounded-lg border border-black/[0.08] bg-white px-2 text-[12.5px] focus:outline-none"
-                            >
-                              {TYPES.map((type) => (
-                                <option key={type} value={type}>{TYPE_META[type].label}</option>
-                              ))}
-                            </select>
-                          </label>
-                          <label className="block">
-                            <span className="text-[11px] text-zinc-500">标签（逗号分隔）</span>
-                            <input
-                              value={dTags}
-                              onChange={(event) => setDTags(event.target.value)}
-                              placeholder="deepseek, sse, abort"
-                              className="mt-1 h-9 w-full rounded-lg border border-black/[0.08] px-2.5 text-[12.5px] focus:outline-none"
-                            />
-                          </label>
-                          <label className="block">
-                            <span className="text-[11px] text-zinc-500">状态</span>
-                            <select
-                              value={dStatus}
-                              onChange={(event) => setDStatus(event.target.value as KnowledgeStatus)}
-                              className="mt-1 h-9 w-full rounded-lg border border-black/[0.08] bg-white px-2 text-[12.5px] focus:outline-none"
-                            >
-                              <option value="draft">草稿（不参与检索）</option>
-                              <option value="active">生效</option>
-                              {selected?.status === "archived" ? <option value="archived">归档</option> : null}
-                            </select>
-                          </label>
-                          <label className="block">
-                            <span className="text-[11px] text-zinc-500">置信度</span>
-                            <select
-                              value={dConfidence}
-                              onChange={(event) => setDConfidence(event.target.value as KnowledgeConfidence)}
-                              className="mt-1 h-9 w-full rounded-lg border border-black/[0.08] bg-white px-2 text-[12.5px] focus:outline-none"
-                            >
-                              <option value="high">高 — 已反复验证</option>
-                              <option value="medium">中 — 验证过一次</option>
-                              <option value="low">低 — 待确认</option>
-                            </select>
-                          </label>
-                        </div>
-                        <label className="flex items-center gap-2 text-[11px] text-zinc-600">
-                          <input
-                            type="checkbox"
-                            checked={dLocked}
-                            onChange={(event) => setDLocked(event.target.checked)}
-                          />
-                          用户锁定：Bot 之后只读，不会覆盖正文
-                        </label>
-                        <div>
-                          <div className="mb-1 flex items-center justify-between">
-                            <span className="text-[11px] text-zinc-500">
-                              Markdown 正文 · 保存到 {dFolder || TYPE_DIR[dType]}
-                            </span>
-                            <button
-                              type="button"
-                              onClick={() => setPreview((value) => !value)}
-                              className="text-[11px] text-zinc-500 hover:text-zinc-800"
-                            >
-                              {preview ? "编辑" : "预览"}
-                            </button>
-                          </div>
-                          {preview ? (
-                            <div className="markdown markdown-note thin-scroll min-h-[320px] rounded-lg border border-black/[0.08] bg-[#fcfcfc] px-4 py-3">
-                              <ReactMarkdown remarkPlugins={[remarkGfm]}>
-                                {dBody || "_空文档_"}
-                              </ReactMarkdown>
-                            </div>
-                          ) : (
-                            <textarea
-                              value={dBody}
-                              onChange={(event) => setDBody(event.target.value)}
-                              aria-label="知识库正文"
-                              placeholder={"## 结论\n\n## 做法\n\n## 验证"}
-                              className="thin-scroll min-h-[320px] w-full resize-y rounded-lg border border-black/[0.08] px-3 py-2 font-mono text-[12px] leading-5 focus:outline-none"
-                            />
-                          )}
-                        </div>
-                        <p className="text-[10.5px] text-zinc-500">
-                          建议保留「结论 / 做法 / 验证」三段；每次保存都会在这个知识库自己的 Git 仓库留一条提交。
-                        </p>
-                      </div>
-                    </div>
-                  ) : selected ? (
-                    <div ref={detailRef} className="thin-scroll min-h-0 flex-1 overflow-y-auto">
-                      <article className="mx-auto w-full max-w-[720px] px-6 py-7 sm:px-8">
-                        <div className="flex flex-wrap items-center gap-1.5">
-                          <TypeChip type={selected.type} />
-                          <span className={"rounded-full px-1.5 py-px text-[10px] " + STATUS_META[selected.status].chip}>
-                            {STATUS_META[selected.status].label}
-                          </span>
-                          <span className="rounded-full bg-black/[0.04] px-1.5 py-px text-[10px] text-zinc-600">
-                            置信 {CONFIDENCE_LABEL[selected.confidence]}
-                          </span>
-                          {selected.lockedByUser ? (
-                            <span className="flex items-center gap-1 rounded-full bg-amber-500/10 px-1.5 py-px text-[10px] text-amber-700">
-                              <LockIcon size={9} /> 用户锁定
-                            </span>
-                          ) : null}
-                        </div>
-                        <h1 className="mt-3 text-[24px] font-semibold leading-tight tracking-tight text-zinc-900">
-                          {selected.title}
-                        </h1>
-                        <div className="mt-2 flex flex-wrap items-center gap-x-2 gap-y-1 text-[10.5px] text-zinc-400">
-                          <code className="font-mono">{selected.id}</code>
-                          <span>·</span>
-                          <span>更新于 {formatFull(selected.updatedAt)}</span>
-                          <span>·</span>
-                          <span>{selected.updatedBy === "bot" ? "Bot 维护" : "我维护"}</span>
-                          {selected.userEdited ? <span>· 我改过</span> : null}
-                        </div>
-                        {selected.tags.length > 0 ? (
-                          <div className="mt-3 flex flex-wrap gap-1">
-                            {selected.tags.map((tag) => (
-                              <span key={tag} className="rounded-md bg-black/[0.04] px-1.5 py-0.5 text-[10.5px] text-zinc-600">
-                                # {tag}
-                              </span>
-                            ))}
-                          </div>
-                        ) : null}
-                        <div className="markdown markdown-note mt-5 border-t border-black/[0.06] pt-5">
-                          <ReactMarkdown
-                            remarkPlugins={[remarkGfm]}
-                            components={headingComponents}
-                          >
-                            {selected.body}
-                          </ReactMarkdown>
-                        </div>
-
-                        {selected.sourceTurns.length > 0 || selected.sourceTools.length > 0 ? (
-                          <div className="mt-8 flex flex-wrap items-center gap-1.5 border-t border-black/[0.06] pt-3 text-[10.5px] text-zinc-400">
-                            <span>来源</span>
-                            {selected.sourceTurns.slice(0, 4).map((turn) => (
-                              <code key={turn} className="rounded bg-black/[0.04] px-1 py-0.5 font-mono text-[10px]">{turn.slice(0, 16)}</code>
-                            ))}
-                            {selected.sourceTools.slice(0, 4).map((tool) => (
-                              <code key={tool} className="rounded bg-black/[0.04] px-1 py-0.5 font-mono text-[10px]">{tool.slice(0, 16)}</code>
-                            ))}
-                          </div>
-                        ) : null}
-
-                        <section className="mt-6 border-t border-black/[0.06] pt-3">
-                          <button
-                            type="button"
-                            onClick={() => setHistoryOpen((open) => !open)}
-                            className="flex w-full items-center gap-2 text-left"
-                          >
-                            <span className="text-[12px] font-medium text-zinc-700">变更历史</span>
-                            <span className="text-[10.5px] text-zinc-400">{commits.length} 次提交</span>
-                            <span className="ml-auto text-[11px] text-zinc-400">{historyOpen ? "收起" : "展开"}</span>
-                          </button>
-                          {historyOpen ? (
-                            <div className="mt-2 space-y-1">
-                              {commits.length === 0 ? (
-                                <p className="text-[11px] text-zinc-500">暂无提交</p>
-                              ) : null}
-                              {commits.map((commit) => (
-                                <div key={commit.hash}>
-                                  <button
-                                    type="button"
-                                    onClick={() => {
-                                      if (diff?.hash === commit.hash) {
-                                        setDiff(null);
-                                        return;
-                                      }
-                                      void api
-                                        .knowledgeDiff(botId, commit.hash)
-                                        .then((next) => setDiff({ hash: next.hash, text: next.diff }))
-                                        .catch(fail);
-                                    }}
-                                    className={
-                                      "flex w-full items-center gap-2 rounded-lg px-2 py-1.5 text-left text-[11px] hover:bg-black/[0.035] " +
-                                      (diff?.hash === commit.hash ? "bg-black/[0.04]" : "")
-                                    }
-                                  >
-                                    <span className="shrink-0 font-mono text-[10px] text-zinc-500">{commit.hash.slice(0, 7)}</span>
-                                    <span className="min-w-0 flex-1 truncate text-zinc-700">{commit.subject}</span>
-                                    <span className="shrink-0 text-[10px] text-zinc-400">{formatWhen(commit.date)}</span>
-                                  </button>
-                                  {diff?.hash === commit.hash ? (
-                                    <div className="relative">
-                                      <button
-                                        type="button"
-                                        onClick={() => void copy("diff", diff.text)}
-                                        className="absolute right-2 top-2 rounded bg-white/80 px-1.5 py-0.5 text-[10px] text-zinc-500 hover:text-zinc-800"
-                                      >
-                                        {copied === "diff" ? "已复制" : "复制"}
-                                      </button>
-                                      <pre className="thin-scroll max-h-64 overflow-auto rounded-lg bg-black/[0.03] p-2.5 pr-14 font-mono text-[10.5px] leading-4 text-zinc-600">{diff.text}</pre>
-                                    </div>
-                                  ) : null}
-                                </div>
-                              ))}
-                            </div>
-                          ) : null}
-                        </section>
-                      </article>
-                    </div>
-                  ) : (
-                    <div className="flex min-h-0 flex-1 flex-col items-center justify-center px-6 py-10 text-center">
-                      <span className="flex h-12 w-12 items-center justify-center rounded-2xl bg-black/[0.04] text-zinc-400">
-                        <FileTextIcon size={20} />
-                      </span>
-                      <p className="mt-3 text-[14px] font-medium text-zinc-700">打开一篇笔记</p>
-                      <p className="mt-1 max-w-sm text-[11.5px] leading-5 text-zinc-500">
-                        从左侧目录树点开文档，或在新目录里直接新建。只有索引会进上下文，正文按需检索。
-                      </p>
-                      {displayed.length > 0 ? (
-                        <div className="mt-5 w-full max-w-md space-y-1 text-left">
-                          <div className="px-2 pb-1 text-[10px] uppercase tracking-[0.12em] text-zinc-400">最近文档</div>
-                          {folderDocs.slice(0, 5).map((doc) => (
-                            <button
-                              key={doc.id}
-                              type="button"
-                              onClick={() => void selectDoc(doc.id)}
-                              className="flex w-full items-center gap-2 rounded-lg px-2 py-1.5 text-left text-[11.5px] text-zinc-600 hover:bg-black/[0.04]"
-                            >
-                              <FileTextIcon size={11} className="shrink-0 text-zinc-400" />
-                              <span className="min-w-0 flex-1 truncate">{doc.title}</span>
-                              <span className="shrink-0 text-[10px] text-zinc-400">{formatWhen(doc.updatedAt)}</span>
-                            </button>
-                          ))}
-                        </div>
-                      ) : (
-                        <div className="mt-4 flex flex-wrap justify-center gap-1.5">
-                          {TYPES.map((type) => (
-                            <button
-                              key={type}
-                              type="button"
-                              onClick={() => startNew(type)}
-                              className="rounded-full border border-black/10 px-2.5 py-1 text-[11px] text-zinc-600 hover:bg-black/[0.04]"
-                            >
-                              + {TYPE_META[type].label}
-                            </button>
-                          ))}
-                        </div>
-                      )}
-                    </div>
-                  )}
-                </section>
+                <KnowledgeDocPane
+                  botId={botId}
+                  onError={fail}
+                  mobilePane={mobilePane}
+                  onMobilePane={setMobilePane}
+                  openTabs={openTabs}
+                  selectedId={selectedId}
+                  selected={selected}
+                  busy={busy}
+                  mode={mode}
+                  onSelectDoc={selectDoc}
+                  onCloseTab={closeTab}
+                  docTitle={docTitle}
+                  onStartEdit={startEdit}
+                  onCancelEdit={() => {
+                    setMode("read");
+                    if (!selected) setSelectedId(null);
+                  }}
+                  onSave={save}
+                  moveOpen={moveOpen}
+                  onToggleMove={() => setMoveOpen((open) => !open)}
+                  folders={folders}
+                  onMoveDoc={moveDoc}
+                  preview={preview}
+                  onPreviewChange={setPreview}
+                  dTitle={dTitle}
+                  onTitle={setDTitle}
+                  dType={dType}
+                  onType={setDType}
+                  dTags={dTags}
+                  onTags={setDTags}
+                  dStatus={dStatus}
+                  onStatus={setDStatus}
+                  dConfidence={dConfidence}
+                  onConfidence={setDConfidence}
+                  dLocked={dLocked}
+                  onLocked={setDLocked}
+                  dBody={dBody}
+                  onBody={setDBody}
+                  dFolder={dFolder}
+                  detailRef={detailRef}
+                  commits={commits}
+                  historyOpen={historyOpen}
+                  onToggleHistory={() => setHistoryOpen((open) => !open)}
+                  diff={diff}
+                  onDiff={setDiff}
+                  copied={copied}
+                  onCopy={copy}
+                  onToggleLock={toggleLock}
+                  onArchive={archive}
+                  onHardDelete={hardDelete}
+                  displayed={displayed}
+                  folderDocs={folderDocs}
+                  onStartNew={startNew}
+                  headingComponents={headingComponents}
+                />
 
                 {/* 属性与大纲 */}
                 <aside className="hidden min-h-0 flex-col overflow-hidden rounded-xl border border-black/[0.07] bg-white xl:flex">
@@ -1750,6 +1445,9 @@ export function KnowledgePage({
       </div>
       {contextMenu ? (
         <div
+          ref={menuRef}
+          role="menu"
+          aria-label="文档操作"
           className="fixed z-[60] w-52 overflow-hidden rounded-xl border border-black/[0.08] bg-white py-1 shadow-[0_18px_50px_-18px_rgba(0,0,0,0.35)]"
           style={{ left: contextMenu.x, top: contextMenu.y }}
           onClick={(event) => event.stopPropagation()}

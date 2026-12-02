@@ -1,85 +1,10 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
-import type { McpCatalogEntry, McpImportSourceView, McpServerView, McpTestResultView, McpToolView } from "@hl/protocol";
+import type { McpCatalogEntry, McpImportSourceView, McpServerView, McpTestResultView } from "@hl/protocol";
 import { api } from "../core/index.ts";
-import { CheckIcon, FolderIcon, PlusIcon, SearchIcon, SparkleIcon, TerminalIcon, TrashIcon, WrenchIcon, XIcon } from "./icons.tsx";
+import { CheckIcon, FolderIcon, SearchIcon, SparkleIcon, TerminalIcon, TrashIcon, XIcon } from "./icons.tsx";
 import { SOURCE_META, STATE_META, buildConfig, commandLine, draftFrom, emptyDraft, formatTime, type Draft } from "./mcp/draft.ts";
-
-function Switch({
-  checked,
-  disabled,
-  label,
-  onChange,
-}: {
-  checked: boolean;
-  disabled?: boolean;
-  label: string;
-  onChange: (next: boolean) => void;
-}) {
-  return (
-    <button
-      type="button"
-      role="switch"
-      aria-checked={checked}
-      aria-label={label}
-      disabled={disabled}
-      onClick={() => onChange(!checked)}
-      className={
-        "relative h-5 w-9 shrink-0 rounded-full transition " +
-        (checked ? "bg-zinc-900" : "bg-black/[0.18]") +
-        (disabled ? " opacity-40" : "")
-      }
-    >
-      <span
-        className={
-          "absolute top-0.5 h-4 w-4 rounded-full bg-white shadow transition-all " +
-          (checked ? "left-[18px]" : "left-0.5")
-        }
-      />
-    </button>
-  );
-}
-
-function ToolRows({ tools }: { tools: McpToolView[] }) {
-  if (tools.length === 0) {
-    return <div className="text-[11px] text-zinc-500">未发现工具</div>;
-  }
-  return (
-    <div className="space-y-1">
-      {tools.map((tool) => (
-        <div
-          key={tool.name}
-          className="flex items-center gap-2 rounded-lg bg-black/[0.03] px-2.5 py-1.5"
-        >
-          <WrenchIcon size={11} className="shrink-0 text-zinc-400" />
-          <span className="min-w-0 flex-1 truncate font-mono text-[11px] text-zinc-700">
-            {tool.name}
-          </span>
-          <span
-            className={
-              "shrink-0 rounded-full px-1.5 py-0.5 text-[10px] " +
-              (tool.risk === "destructive"
-                ? "bg-rose-500/10 text-rose-700"
-                : "bg-black/[0.05] text-zinc-500")
-            }
-          >
-            {tool.risk}
-          </span>
-        </div>
-      ))}
-    </div>
-  );
-}
-
-function Meta({ label, value }: { label: string; value?: string }) {
-  return (
-    <div className="min-w-0 rounded-lg bg-black/[0.03] px-2.5 py-1.5">
-      <div className="text-[10px] text-zinc-500">{label}</div>
-      <div className="mt-0.5 truncate font-mono text-[11px] text-zinc-800" title={value}>
-        {value || "—"}
-      </div>
-    </div>
-  );
-}
+import { Meta, Switch, ToolRows } from "./mcp/parts.tsx";
+import { QuickAddSection } from "./mcp/quick-add.tsx";
 
 export function McpPage({
   onClose,
@@ -550,145 +475,28 @@ export function McpPage({
 
       <div className="min-h-0 flex-1 overflow-y-auto thin-scroll">
         <div className="mx-auto w-full max-w-[1100px] space-y-4 px-4 py-4 sm:px-6">
-          <section className="rounded-2xl bg-black/[0.03] p-3.5 ring-1 ring-black/[0.06]">
-            <div className="flex items-center gap-3">
-              <div className="min-w-0 flex-1">
-                <div className="text-[13px] font-medium text-zinc-900">添加 MCP server</div>
-                <div className="mt-0.5 text-[11px] text-zinc-500">
-                  stdio 命令或 HTTP endpoint；添加后默认停用，确认无误再启用
-                </div>
-              </div>
-              <button
-                type="button"
-                onClick={() => void openCatalog()}
-                disabled={busy !== null}
-                className="h-8 shrink-0 rounded-lg bg-white px-3 text-[12px] text-zinc-700 ring-1 ring-black/[0.08] transition hover:bg-black/[0.03] disabled:opacity-40"
-              >
-                预设
-              </button>
-              <button
-                type="button"
-                onClick={() => void openImport()}
-                disabled={busy !== null}
-                className="h-8 shrink-0 rounded-lg bg-white px-3 text-[12px] text-zinc-700 ring-1 ring-black/[0.08] transition hover:bg-black/[0.03] disabled:opacity-40"
-              >
-                导入
-              </button>
-              <button
-                type="button"
-                onClick={() => void addDemo()}
-                disabled={busy !== null}
-                className="h-8 shrink-0 rounded-lg bg-white px-3 text-[12px] text-zinc-700 ring-1 ring-black/[0.08] transition hover:bg-black/[0.03] disabled:opacity-40"
-              >
-                {busy === "demo" ? "添加中…" : "添加示例"}
-              </button>
-              <button
-                type="button"
-                onClick={() => setAddOpen((open) => !open)}
-                className="h-8 shrink-0 rounded-lg bg-white px-3 text-[12px] text-zinc-700 ring-1 ring-black/[0.08] transition hover:bg-black/[0.03]"
-              >
-                {addOpen ? "收起" : "展开"}
-              </button>
-            </div>
-            {addOpen ? (
-              <div className="mt-3 space-y-2">
-                <div className="flex gap-2">
-                  {(["stdio", "http"] as const).map((transport) => (
-                    <button
-                      key={transport}
-                      type="button"
-                      onClick={() => setAddTransport(transport)}
-                      className={
-                        "h-8 flex-1 rounded-lg text-[12px] transition " +
-                        (addTransport === transport
-                          ? "bg-zinc-900 font-medium text-white"
-                          : "bg-white text-zinc-600 ring-1 ring-black/[0.08] hover:bg-black/[0.03]")
-                      }
-                    >
-                      {transport === "stdio" ? "stdio（本地进程）" : "http（远程）"}
-                    </button>
-                  ))}
-                </div>
-                <div className="grid gap-2 sm:grid-cols-2">
-                  <input
-                    value={addName}
-                    onChange={(event) => setAddName(event.target.value)}
-                    placeholder="名称，例如 filesystem"
-                    spellCheck={false}
-                    className="h-9 w-full rounded-lg border border-black/[0.08] bg-white px-3 font-mono text-[13px] text-zinc-900 placeholder:text-zinc-400 focus:border-black/[0.18] focus:outline-none"
-                  />
-                  {addTransport === "stdio" ? (
-                    <input
-                      value={addCommand}
-                      onChange={(event) => setAddCommand(event.target.value)}
-                      placeholder="命令，例如 npx"
-                      spellCheck={false}
-                      className="h-9 w-full rounded-lg border border-black/[0.08] bg-white px-3 font-mono text-[13px] text-zinc-900 placeholder:text-zinc-400 focus:border-black/[0.18] focus:outline-none"
-                    />
-                  ) : (
-                    <input
-                      value={addUrl}
-                      onChange={(event) => setAddUrl(event.target.value)}
-                      placeholder="https://example.com/mcp"
-                      spellCheck={false}
-                      className="h-9 w-full rounded-lg border border-black/[0.08] bg-white px-3 font-mono text-[13px] text-zinc-900 placeholder:text-zinc-400 focus:border-black/[0.18] focus:outline-none"
-                    />
-                  )}
-                </div>
-                {addTransport === "stdio" ? (
-                  <label className="flex items-start gap-2 rounded-xl bg-amber-400/10 p-2.5 text-[11px] leading-5 text-amber-800">
-                    <input
-                      type="checkbox"
-                      checked={addConfirm}
-                      onChange={(event) => setAddConfirm(event.target.checked)}
-                      className="mt-0.5"
-                    />
-                    <span>我理解该命令会在本机执行，并确认来源可信。</span>
-                  </label>
-                ) : null}
-                <div className="flex flex-wrap items-center gap-2">
-                  <button
-                    type="button"
-                    onClick={() => void quickTest()}
-                    disabled={!addName.trim() || busy !== null}
-                    className="h-8 rounded-lg bg-white px-3 text-[12px] text-zinc-700 ring-1 ring-black/[0.08] transition hover:bg-black/[0.03] disabled:opacity-40"
-                  >
-                    {busy === "quick-test" ? "测试中…" : "测试连接"}
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => void quickAdd()}
-                    disabled={!addName.trim() || busy !== null}
-                    className="flex h-8 items-center gap-1 rounded-lg bg-zinc-900 px-3 text-[12px] font-medium text-white transition hover:bg-zinc-700 disabled:opacity-40"
-                  >
-                    <PlusIcon size={12} />
-                    添加
-                  </button>
-                  <button
-                    type="button"
-                    onClick={openNew}
-                    className="h-8 rounded-lg px-2 text-[12px] text-zinc-500 hover:bg-black/[0.05] hover:text-zinc-800"
-                  >
-                    完整配置（args / env / 工具过滤）
-                  </button>
-                </div>
-                {addResult ? (
-                  <div
-                    className={
-                      "rounded-xl px-3 py-2 text-[11px] " +
-                      (addResult.ok
-                        ? "bg-emerald-500/10 text-emerald-800"
-                        : "bg-rose-500/10 text-rose-700")
-                    }
-                  >
-                    {addResult.ok
-                      ? `连接成功，发现 ${addResult.tools.length} 个工具`
-                      : `连接失败：${addResult.error ?? "未知错误"}`}
-                  </div>
-                ) : null}
-              </div>
-            ) : null}
-          </section>
+          <QuickAddSection
+            open={addOpen}
+            onToggle={() => setAddOpen((open) => !open)}
+            transport={addTransport}
+            onTransport={setAddTransport}
+            name={addName}
+            onName={setAddName}
+            command={addCommand}
+            onCommand={setAddCommand}
+            url={addUrl}
+            onUrl={setAddUrl}
+            confirm={addConfirm}
+            onConfirm={setAddConfirm}
+            result={addResult}
+            busy={busy}
+            onCatalog={() => void openCatalog()}
+            onImport={() => void openImport()}
+            onDemo={() => void addDemo()}
+            onQuickTest={() => void quickTest()}
+            onQuickAdd={() => void quickAdd()}
+            onFullForm={openNew}
+          />
 
           <section className="rounded-2xl bg-black/[0.03] p-3.5 ring-1 ring-black/[0.06]">
             <div className="flex items-center gap-2">
