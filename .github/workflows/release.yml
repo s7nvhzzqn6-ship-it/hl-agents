@@ -63,3 +63,5 @@ jobs:
         with:
           files: artifacts/**/*
           generate_release_notes: true
+          # 补发的旧版本不要抢占 GitHub 的 Latest 标记
+          make_latest: false
