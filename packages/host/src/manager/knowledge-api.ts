@@ -58,6 +58,7 @@ export const knowledgeApi = {
         status: body.status === "active" || body.status === "draft" ? body.status : "draft",
         confidence:
           body.confidence === "high" || body.confidence === "low" ? body.confidence : "medium",
+        lockedByUser: typeof body.lockedByUser === "boolean" ? body.lockedByUser : undefined,
       });
       await this.refreshKnowledgeSummary(botId);
       return doc;

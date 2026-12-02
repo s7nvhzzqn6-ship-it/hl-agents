@@ -1,0 +1,1181 @@
+import { useEffect, useRef, useState } from "react";
+import ReactMarkdown from "react-markdown";
+import rehypeHighlight from "rehype-highlight";
+import remarkGfm from "remark-gfm";
+import type {
+  BotAvatarColor, BotAvatarShape, BotAvatarStyle, BotSummary, TurnView, } from "@hl/protocol";
+import { api } from "../../core/index.ts";
+import { AvatarPicker } from "../avatar-picker.tsx";
+import { BotAvatar, type GrokPhase } from "../bot-avatar.tsx";
+import {
+  ArrowUpIcon,
+  ChatIcon,
+  CheckIcon,
+  ChevronDownIcon,
+  CopyIcon,
+  FileIcon,
+  SettingsIcon,
+  XIcon,
+} from "../icons.tsx";
+import { toolLabel, toolStateLabel } from "../bot-settings-dialog.tsx";
+import {
+  formatBytes,
+  formatClock,
+  displayPhaseOf,
+  preview,
+  statusLabel,
+  type PendingAttachment,
+} from "./helpers.ts";
+
+export function CreateBotDialog({
+  onClose,
+  onCreated,
+}: {
+  onClose: () => void;
+  onCreated: (bot: BotSummary) => void;
+}) {
+  const [name, setName] = useState("");
+  const [botId, setBotId] = useState("");
+  const [shape, setShape] = useState<BotAvatarShape>("blob");
+  const [color, setColor] = useState<BotAvatarColor>("#00BCA6");
+  const [saving, setSaving] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+
+  useEffect(() => {
+    const onKey = (event: KeyboardEvent): void => {
+      if (event.key === "Escape") onClose();
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [onClose]);
+
+  async function submit(): Promise<void> {
+    const trimmed = name.trim();
+    if (!trimmed || saving) return;
+    setSaving(true);
+    setError(null);
+    try {
+      const trimmedId = botId.trim().toLowerCase();
+      const created = await api.createBot({
+        name: trimmed,
+        ...(trimmedId ? { id: trimmedId } : {}),
+        avatar: { shape, color },
+      });
+      onCreated(created);
+    } catch (caught) {
+      setError(caught instanceof Error ? caught.message : String(caught));
+      setSaving(false);
+    }
+  }
+
+  const previewName = name.trim() || "新 Bot";
+
+  return (
+    <div
+      className="fixed inset-0 z-50 flex items-end justify-center bg-black/30 backdrop-blur-[2px] sm:items-center sm:p-6"
+      onPointerDown={(event) => {
+        if (event.target === event.currentTarget) onClose();
+      }}
+    >
+      <div
+        role="dialog"
+        aria-modal="true"
+        aria-label="创建新 Bot"
+        className="fade-in thin-scroll flex max-h-[92dvh] w-full max-w-[440px] flex-col overflow-y-auto rounded-t-[28px] border border-black/[0.08] bg-[#fbfbfa] px-5 pb-[max(20px,env(safe-area-inset-bottom))] pt-4 shadow-[0_30px_90px_-20px_rgba(0,0,0,0.4)] sm:rounded-[28px] sm:px-7 sm:pb-7 sm:pt-5"
+      >
+        <div className="grid shrink-0 grid-cols-[32px_1fr_32px] items-center">
+          <button
+            type="button"
+            onClick={onClose}
+            aria-label="关闭创建弹窗"
+            className="flex h-8 w-8 items-center justify-center rounded-full bg-black/[0.06] text-zinc-600 transition hover:bg-black/[0.1] hover:text-zinc-900"
+          >
+            <XIcon size={15} />
+          </button>
+          <h2 className="text-center text-[15px] font-semibold text-zinc-900">创建新 Bot</h2>
+          <span />
+        </div>
+
+        <form
+          className="mt-4 flex flex-col items-center"
+          onSubmit={(event) => {
+            event.preventDefault();
+            void submit();
+          }}
+        >
+          <BotAvatar
+            name={previewName}
+            seed="create-preview"
+            avatar={{ shape, color }}
+            size={132}
+            className="mt-1 drop-shadow-[0_18px_30px_rgba(0,0,0,0.10)]"
+          />
+
+          <input
+            value={name}
+            onChange={(event) => setName(event.target.value)}
+            maxLength={40}
+            placeholder="为 Bot 取个名字"
+            aria-label="Bot 名字"
+            spellCheck={false}
+            className="mt-5 h-12 w-full rounded-2xl border border-black/[0.06] bg-white px-4 text-center text-[15px] text-zinc-900 shadow-sm placeholder:text-zinc-400 focus:border-black/[0.16] focus:outline-none"
+          />
+
+          <div className="mt-3 w-full">
+            <input
+              value={botId}
+              onChange={(event) => setBotId(event.target.value)}
+              maxLength={64}
+              placeholder="内部 ID（可选，如 kaifa）"
+              aria-label="内部 ID"
+              spellCheck={false}
+              className="h-10 w-full rounded-xl border border-black/[0.06] bg-white px-4 text-center text-[13px] text-zinc-800 shadow-sm placeholder:text-zinc-400 focus:border-black/[0.16] focus:outline-none"
+            />
+            <p className="mt-1.5 text-center text-[11px] leading-4 text-zinc-500">
+              小写字母、数字、点、下划线和连字符。留空时按名字生成；中文名会得到 bot-xxxx，建议自己填一个好记的。
+            </p>
+          </div>
+
+          <div className="mt-5 w-full">
+            <AvatarPicker
+              name={previewName}
+              shape={shape}
+              color={color}
+              onShape={setShape}
+              onColor={setColor}
+            />
+          </div>
+
+          {error ? (
+            <p className="mt-4 w-full rounded-xl bg-rose-500/10 px-3 py-2 text-[12px] leading-5 text-rose-600">
+              {error}
+            </p>
+          ) : null}
+
+          <button
+            type="submit"
+            disabled={!name.trim() || saving}
+            className="mt-6 h-12 w-full rounded-full bg-zinc-700 text-[14px] font-medium text-white transition hover:bg-zinc-800 disabled:cursor-not-allowed disabled:opacity-35"
+          >
+            {saving ? "创建中…" : "创建"}
+          </button>
+        </form>
+      </div>
+    </div>
+  );
+}
+
+/** 全局设置（左下角入口）：多供应商模型 + 通用默认值 + 远程连接 + 运行信息 */
+export function BotDock({
+  open,
+  bots,
+  currentBotId,
+  selectedBotId,
+  onSelect,
+  onBack,
+  onToggle,
+  currentTurns,
+  currentActive,
+  targetTurns,
+  targetActive,
+  input,
+  onInput,
+  sending,
+  onSend,
+  scrollRef,
+}: {
+  open: boolean;
+  bots: BotSummary[];
+  currentBotId: string;
+  selectedBotId: string | null;
+  onSelect: (botId: string) => void;
+  onBack: () => void;
+  onToggle: () => void;
+  currentTurns: TurnView[];
+  currentActive: TurnView | null;
+  targetTurns: TurnView[];
+  targetActive: TurnView | null;
+  input: string;
+  onInput: (value: string) => void;
+  sending: boolean;
+  onSend: () => void;
+  scrollRef: React.RefObject<HTMLDivElement | null>;
+}) {
+  const allTurns =
+    currentActive && !currentTurns.some((turn) => turn.id === currentActive.id)
+      ? [...currentTurns, currentActive]
+      : currentTurns;
+  const outFor = (botId: string): TurnView[] =>
+    allTurns.filter((turn) => turn.forwardedTo === botId);
+  const inFor = (botId: string): TurnView[] =>
+    allTurns.filter((turn) => turn.forwardedBy === botId);
+  const countFor = (botId: string): number => outFor(botId).length + inFor(botId).length;
+  // 双向有过往来（我 @ 它，或它 @ 我）就列出
+  const others = bots.filter((bot) => bot.id !== currentBotId && countFor(bot.id) > 0);
+  const selected = others.find((bot) => bot.id === selectedBotId) ?? null;
+  const selectedPhase = selected ? displayPhaseOf(selected) : "idle";
+
+  type Exchange = { kind: "out" | "in"; turn: TurnView };
+  const exchanges: Exchange[] = selectedBotId
+    ? [
+        ...outFor(selectedBotId).map((turn) => ({ kind: "out" as const, turn })),
+        ...inFor(selectedBotId).map((turn) => ({ kind: "in" as const, turn })),
+      ].sort((a, b) => a.turn.startedAt - b.turn.startedAt)
+    : [];
+
+  const replyFor = (clientTurnId: string): TurnView | null => {
+    if (targetActive?.clientTurnId === clientTurnId) return targetActive;
+    return targetTurns.find((turn) => turn.clientTurnId === clientTurnId) ?? null;
+  };
+
+  if (!open) return null;
+
+  const lastAtOf = (botId: string): string => {
+    const latest = [...outFor(botId), ...inFor(botId)].sort(
+      (a, b) => b.startedAt - a.startedAt,
+    )[0];
+    return latest ? formatClock(latest.startedAt) : "";
+  };
+
+  return (
+    <>
+      <button
+        type="button"
+        aria-label="收起 Bot 面板"
+        onClick={onToggle}
+        className="fixed inset-0 z-30 bg-black/[0.18] backdrop-blur-[1px] sm:bg-black/[0.06]"
+      />
+
+      <aside className="fixed bottom-3 right-3 top-[68px] z-40 flex w-[calc(100vw-24px)] max-w-[380px] flex-col overflow-hidden rounded-2xl border border-black/[0.08] bg-white shadow-[0_28px_70px_-24px_rgba(0,0,0,0.35)] sm:bottom-4 sm:right-4 sm:top-[72px]">
+        {selected ? (
+          <>
+            <header className="flex shrink-0 items-center gap-1.5 border-b border-black/[0.06] px-2.5 py-2.5">
+              <button
+                type="button"
+                onClick={onBack}
+                aria-label="返回 Bot 列表"
+                title="返回 Bot 列表"
+                className="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg text-zinc-500 transition hover:bg-black/[0.05] hover:text-zinc-800"
+              >
+                <ChevronDownIcon size={14} className="rotate-90" />
+              </button>
+              <BotAvatar
+                name={selected.name}
+                seed={selected.id}
+                avatar={selected.avatar}
+                phase={selectedPhase}
+                size={26}
+                animated
+              />
+              <div className="min-w-0 flex-1">
+                <div className="truncate text-[13px] font-medium text-zinc-900">
+                  {selected.name}
+                </div>
+                <div className="truncate text-[10.5px] text-zinc-500">
+                  {statusLabel(selectedPhase)} · {countFor(selected.id)} 次往来
+                </div>
+              </div>
+              <button
+                type="button"
+                onClick={onToggle}
+                className="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg text-zinc-500 transition hover:bg-black/[0.05] hover:text-zinc-800"
+                aria-label="关闭 Bot 面板"
+                title="关闭"
+              >
+                <XIcon size={15} />
+              </button>
+            </header>
+
+            <div
+              ref={scrollRef}
+              className="thin-scroll min-h-0 flex-1 space-y-4 overflow-y-auto overflow-x-hidden px-3 py-3"
+            >
+              {exchanges.length === 0 && !targetActive ? (
+                <div className="rounded-xl bg-black/[0.03] px-3.5 py-5 text-center text-[12px] leading-5 text-zinc-500">
+                  还没有与 {selected.name} 的往来。在下面发消息，等同于在主对话里 @{selected.name}。
+                </div>
+              ) : null}
+              {exchanges.map(({ kind, turn }) => {
+                const failed =
+                  turn.status === "failed" ||
+                  turn.status === "aborted" ||
+                  turn.status === "interrupted";
+                if (kind === "out") {
+                  const reply = replyFor(turn.clientTurnId);
+                  return (
+                    <div key={turn.id} className="space-y-1.5">
+                      <div className="flex justify-end">
+                        <div className="max-w-[88%] whitespace-pre-wrap [overflow-wrap:anywhere] rounded-2xl rounded-br-md bg-black/[0.06] px-3 py-2 text-[13px] leading-5 text-zinc-800">
+                          {turn.user.content}
+                        </div>
+                      </div>
+                      <div className="flex items-start gap-2">
+                        <BotAvatar
+                          name={selected.name}
+                          avatar={selected.avatar}
+                          size={20}
+                          working={turn.status === "running"}
+                        />
+                        <div className="min-w-0 flex-1">
+                          <div className="mb-1 flex flex-wrap items-center gap-1.5 text-[10px] text-zinc-500">
+                            <span>{selected.name}</span>
+                            <span>·</span>
+                            <span>{formatClock(turn.startedAt)}</span>
+                            {turn.status === "running" ? (
+                              <span className="text-[#c2410c]">处理中</span>
+                            ) : null}
+                            {failed ? (
+                              <span className="text-rose-600">{turn.errorCode ?? "失败"}</span>
+                            ) : null}
+                          </div>
+                          <div className="whitespace-pre-wrap [overflow-wrap:anywhere] rounded-xl bg-black/[0.03] px-3 py-2 text-[13px] leading-5 text-zinc-800">
+                            {reply?.assistant?.content?.trim() ||
+                              turn.assistant?.content?.trim() ||
+                              (turn.status === "running" ? "正在处理…" : "（无回复）")}
+                          </div>
+                        </div>
+                      </div>
+                    </div>
+                  );
+                }
+                return (
+                  <div key={turn.id} className="space-y-1.5">
+                    <div className="flex items-start gap-2">
+                      <BotAvatar name={selected.name} avatar={selected.avatar} size={20} />
+                      <div className="min-w-0 flex-1">
+                        <div className="mb-1 flex flex-wrap items-center gap-1.5 text-[10px] text-zinc-500">
+                          <span>{selected.name}</span>
+                          <span>·</span>
+                          <span>委托给我</span>
+                          <span>·</span>
+                          <span>{formatClock(turn.startedAt)}</span>
+                          {failed ? (
+                            <span className="text-rose-600">{turn.errorCode ?? "失败"}</span>
+                          ) : null}
+                        </div>
+                        <div className="whitespace-pre-wrap [overflow-wrap:anywhere] rounded-xl bg-black/[0.03] px-3 py-2 text-[13px] leading-5 text-zinc-800">
+                          {turn.user.content}
+                        </div>
+                      </div>
+                    </div>
+                    <div className="flex justify-end">
+                      <div className="max-w-[88%] whitespace-pre-wrap [overflow-wrap:anywhere] rounded-2xl rounded-br-md bg-black/[0.06] px-3 py-2 text-[13px] leading-5 text-zinc-800">
+                        {turn.assistant?.content?.trim() ||
+                          (turn.status === "running" ? "正在处理…" : "（无回复）")}
+                      </div>
+                    </div>
+                  </div>
+                );
+              })}
+              {targetActive &&
+              !exchanges.some(
+                (entry) =>
+                  entry.kind === "out" && entry.turn.clientTurnId === targetActive.clientTurnId,
+              ) ? (
+                <div className="flex items-center gap-2 text-[11px] text-zinc-500">
+                  <BotAvatar name={selected.name} avatar={selected.avatar} size={20} working />
+                  正在处理新的委托…
+                </div>
+              ) : null}
+            </div>
+
+            <div className="shrink-0 border-t border-black/[0.06] px-3 pb-3 pt-2.5">
+              <div className="rounded-xl bg-black/[0.03] ring-1 ring-black/[0.06] transition focus-within:ring-black/[0.16]">
+                <textarea
+                  value={input}
+                  onChange={(event) => onInput(event.target.value)}
+                  onKeyDown={(event) => {
+                    if (event.key === "Enter" && !event.shiftKey && !event.nativeEvent.isComposing) {
+                      event.preventDefault();
+                      onSend();
+                    }
+                  }}
+                  rows={1}
+                  placeholder={"继续委托给 " + selected.name + "…"}
+                  className="thin-scroll max-h-24 min-h-[40px] w-full resize-none bg-transparent px-3 py-[11px] text-[13px] leading-5 text-zinc-900 placeholder:text-zinc-400 focus:outline-none"
+                />
+                <div className="flex items-center justify-between px-2 pb-2">
+                  <span className="text-[10px] text-zinc-400">Enter 发送 · Shift+Enter 换行</span>
+                  <button
+                    type="button"
+                    onClick={onSend}
+                    disabled={!input.trim() || sending}
+                    className="flex h-8 w-8 items-center justify-center rounded-full bg-zinc-900 text-white transition hover:scale-105 disabled:cursor-not-allowed disabled:opacity-30"
+                    aria-label="发送"
+                  >
+                    <ArrowUpIcon size={13} />
+                  </button>
+                </div>
+              </div>
+            </div>
+          </>
+        ) : (
+          <>
+            <header className="flex shrink-0 items-center justify-between border-b border-black/[0.06] px-3.5 py-2.5">
+              <div className="min-w-0">
+                <div className="text-[11px] uppercase tracking-[0.12em] text-zinc-500">
+                  Bot 面板
+                </div>
+                <div className="mt-0.5 truncate text-[10.5px] text-zinc-400">
+                  与其它 Bot 的委托往来
+                </div>
+              </div>
+              <div className="flex shrink-0 items-center gap-1.5">
+                <span className="text-[11px] text-zinc-500">{others.length} 个 Bot</span>
+                <button
+                  type="button"
+                  onClick={onToggle}
+                  className="flex h-8 w-8 items-center justify-center rounded-lg text-zinc-500 transition hover:bg-black/[0.05] hover:text-zinc-800"
+                  aria-label="关闭 Bot 面板"
+                  title="关闭"
+                >
+                  <XIcon size={15} />
+                </button>
+              </div>
+            </header>
+            <div className="thin-scroll min-h-0 flex-1 overflow-y-auto p-1.5">
+              {others.length === 0 ? (
+                <p className="px-3 py-6 text-center text-[12px] leading-5 text-zinc-500">
+                  还没有委托记录。在主对话里 @ 某个 Bot，或从 Bot 卡片的「侧边对话」开始。
+                </p>
+              ) : null}
+              {others.map((bot) => {
+                const count = countFor(bot.id);
+                const phase = displayPhaseOf(bot);
+                return (
+                  <button
+                    key={bot.id}
+                    type="button"
+                    onClick={() => onSelect(bot.id)}
+                    className={
+                      "flex w-full items-start gap-2.5 rounded-xl px-2.5 py-2.5 text-left transition " +
+                      (selectedBotId === bot.id ? "bg-black/[0.06]" : "hover:bg-black/[0.04]")
+                    }
+                  >
+                    <BotAvatar
+                      name={bot.name}
+                      seed={bot.id}
+                      avatar={bot.avatar}
+                      phase={phase}
+                      size={30}
+                      animated
+                    />
+                    <span className="min-w-0 flex-1">
+                      <span className="flex items-center gap-1.5">
+                        <span className="min-w-0 flex-1 truncate text-[13px] font-medium text-zinc-900">
+                          {bot.name}
+                        </span>
+                        {bot.unread > 0 ? (
+                          <span className="shrink-0 rounded-full bg-zinc-900 px-1.5 py-px text-[9px] font-medium text-white">
+                            {bot.unread}
+                          </span>
+                        ) : null}
+                        <span className="shrink-0 text-[10px] text-zinc-400">
+                          {lastAtOf(bot.id)}
+                        </span>
+                      </span>
+                      <span className="mt-0.5 block truncate text-[11px] text-zinc-500">
+                        {statusLabel(phase)}
+                        {count > 0 ? " · " + count + " 次往来" : ""}
+                      </span>
+                    </span>
+                    <ChevronDownIcon size={13} className="mt-1 shrink-0 -rotate-90 text-zinc-400" />
+                  </button>
+                );
+              })}
+            </div>
+          </>
+        )}
+      </aside>
+    </>
+  );
+}
+
+export function TurnBlock({
+  turn,
+  botId,
+  botName,
+  botAvatar,
+  forwardedName,
+  forwardedAvatar,
+  forwardedFromName,
+  forwardedFromAvatar,
+  active = false,
+  onStop,
+  onOpenDelegation,
+}: {
+  turn: TurnView;
+  botId: string;
+  botName?: string;
+  botAvatar?: BotAvatarStyle;
+  forwardedName?: string;
+  forwardedAvatar?: BotAvatarStyle;
+  forwardedFromName?: string;
+  forwardedFromAvatar?: BotAvatarStyle;
+  active?: boolean;
+  onStop?: () => void;
+  onOpenDelegation?: (botId: string) => void;
+}) {
+  const [detailsOpen, setDetailsOpen] = useState(false);
+  const assistant = turn.assistant;
+  const failed = turn.status === "failed" || turn.status === "aborted" || turn.status === "interrupted";
+  const streaming = active || turn.status === "running";
+  const name = botName ?? "hl";
+  const replyName = turn.forwardedTo ? (forwardedName ?? turn.forwardedTo) : name;
+  return (
+    <article id={"turn-" + turn.id} className="fade-in group flex flex-col gap-5">
+      {turn.forwardedBy ? (
+        <div className="flex items-start gap-3">
+          <div className="mt-0.5 flex h-7 w-7 shrink-0 items-center justify-center rounded-full">
+            <BotAvatar
+              name={forwardedFromName ?? turn.forwardedBy}
+              avatar={forwardedFromAvatar}
+              size={28}
+            />
+          </div>
+          <div className="min-w-0 flex-1">
+            <div className="mb-1.5 flex items-center gap-1.5 text-[12px] text-zinc-500">
+              <span className="font-medium text-zinc-800">
+                {forwardedFromName ?? turn.forwardedBy}
+              </span>
+              <span>· 发起委托</span>
+              <span>·</span>
+              <span>{formatClock(turn.startedAt)}</span>
+            </div>
+            <div className="max-w-[85%] whitespace-pre-wrap rounded-2xl bg-black/[0.05] px-4 py-2.5 text-[15px] leading-7 text-zinc-900">
+              {turn.user.content}
+            </div>
+          </div>
+        </div>
+      ) : (
+        <>
+          <div className="flex flex-col items-end gap-1.5">
+            {turn.user.content ? (
+              <div className="max-w-[85%] rounded-[24px] rounded-br-lg bg-black/[0.07] px-4 py-2.5 text-[16px] leading-7 text-zinc-900">
+                {turn.user.content}
+              </div>
+            ) : null}
+            {turn.user.attachments && turn.user.attachments.length > 0 ? (
+              <div className="flex max-w-[85%] flex-wrap justify-end gap-1.5">
+                {turn.user.attachments.map((attachment) => (
+                  <AttachmentChip key={attachment.id} botId={turn.botId} attachment={attachment} />
+                ))}
+              </div>
+            ) : null}
+            {turn.forwardedTo ? (
+              <span className="rounded-full border border-black/[0.14] bg-black/[0.07] px-2 py-0.5 text-[11px] text-zinc-800">
+                转发给 {forwardedName ?? turn.forwardedTo}
+              </span>
+            ) : null}
+          </div>
+          {(turn.userMessages ?? []).map((message) => (
+            <div key={message.id} className="flex flex-col items-end gap-1">
+              <span className="text-[10px] text-zinc-500">
+                插话 · {formatClock(message.createdAt)}
+              </span>
+              <div className="max-w-[85%] whitespace-pre-wrap rounded-[24px] rounded-br-lg bg-black/[0.04] px-4 py-2.5 text-[16px] leading-7 text-zinc-900 ring-1 ring-black/[0.05]">
+                {message.content}
+              </div>
+            </div>
+          ))}
+        </>
+      )}
+
+      {turn.forwardedTo ? (
+        <div className="rounded-2xl border border-black/[0.08] bg-black/[0.025] px-4 py-3.5">
+          <div className="flex items-center gap-2.5">
+            <BotAvatar
+              name={replyName}
+              avatar={forwardedAvatar}
+              size={24}
+              working={streaming}
+            />
+            <div className="min-w-0 flex-1">
+              <div className="truncate text-[13px] text-zinc-500">
+                委托给 <span className="font-medium text-zinc-900">{replyName}</span>
+              </div>
+            </div>
+            <span
+              className={
+                "shrink-0 rounded-full px-2 py-0.5 text-[11px] " +
+                (failed
+                  ? "bg-rose-500/10 text-rose-600"
+                  : streaming
+                    ? "bg-[#ff6b35]/10 text-[#c2410c]"
+                    : "bg-black/[0.05] text-zinc-600")
+              }
+            >
+              {failed ? (turn.errorCode ?? "失败") : streaming ? "处理中" : "已完成"}
+            </span>
+          </div>
+          <p className="mt-3 line-clamp-3 whitespace-pre-wrap text-[15px] leading-6 text-zinc-800">
+            {assistant?.content?.trim() || (streaming ? "正在处理…" : "（暂无结论）")}
+          </p>
+          <div className="mt-3 flex items-center justify-between">
+            <span className="text-[11px] text-zinc-500">{formatClock(turn.startedAt)}</span>
+            <button
+              type="button"
+              onClick={() => onOpenDelegation?.(turn.forwardedTo as string)}
+              className="rounded-full bg-black/[0.05] px-3 py-1 text-[12px] text-zinc-700 transition hover:bg-black/[0.09] hover:text-zinc-900"
+            >
+              打开完整对话 →
+            </button>
+          </div>
+        </div>
+      ) : (
+      <div className="flex items-start gap-3">
+        <div className="mt-0.5 flex h-7 w-7 shrink-0 items-center justify-center rounded-full">
+                  <BotAvatar
+                    name={replyName}
+                    avatar={botAvatar}
+                    size={28}
+                    working={streaming}
+                  />
+                </div>
+        <div className="min-w-0 flex-1">
+          <div className="mb-1.5 flex min-h-4 items-center gap-1.5 text-[13px] text-zinc-500">
+            <span className="font-medium text-zinc-800">{replyName}</span>
+            {turn.forwardedTo ? (
+              <span className="text-zinc-600">· 来自 {replyName}</span>
+            ) : null}
+            <span className="text-zinc-700">·</span>
+            <span>{formatClock(turn.startedAt)}</span>
+            {assistant?.content ? (
+              <CopyButton text={assistant.content} />
+            ) : null}
+            {assistant?.thinking || turn.tools.length > 0 ? (
+              <button
+                type="button"
+                onClick={() => setDetailsOpen(true)}
+                className="flex h-5 items-center rounded px-1.5 text-[11px] text-zinc-500 transition hover:bg-black/[0.045] hover:text-zinc-700"
+              >
+                执行详情
+              </button>
+            ) : null}
+          </div>
+
+          {assistant?.content ? (
+            <div className="markdown text-[16px] leading-7 text-zinc-900">
+              <ReactMarkdown
+                remarkPlugins={[remarkGfm]}
+                rehypePlugins={[[rehypeHighlight, { detect: false, ignoreMissing: true }]]}
+                components={{
+                  a: ({ node: _node, ...props }) => (
+                    <a {...props} target="_blank" rel="noreferrer noopener" />
+                  ),
+                }}
+              >
+                {assistant.content}
+              </ReactMarkdown>
+            </div>
+          ) : streaming ? (
+            <div className="flex items-center gap-2 py-1 text-[13px] text-zinc-500">
+              <span className="typing-dots">
+                <i />
+                <i />
+                <i />
+              </span>
+              <span className="pulse-soft">
+                {turn.tools.some((tool) => tool.state === "running")
+                  ? "正在执行任务…"
+                  : "正在思考"}
+              </span>
+            </div>
+          ) : null}
+
+          <div className="mt-2.5 flex flex-wrap items-center gap-x-2 gap-y-1 text-[11px] text-zinc-500">
+            {turn.status !== "running" && turn.status !== "done" ? (
+              <span className={failed ? "text-rose-600" : "text-zinc-500"}>
+                {failed ? turn.errorCode ?? turn.status : turn.status}
+              </span>
+            ) : null}
+            {active && onStop ? (
+              <button
+                type="button"
+                onClick={onStop}
+                className="ml-auto rounded-full border border-black/[0.08] px-2 py-0.5 text-[11px] text-zinc-500 transition hover:border-black/20 hover:text-zinc-800"
+              >
+                停止本轮
+              </button>
+            ) : null}
+          </div>
+        </div>
+      </div>
+      )}
+      {detailsOpen ? (
+        <TurnDetailsDialog turn={turn} onClose={() => setDetailsOpen(false)} />
+      ) : null}
+    </article>
+  );
+}
+
+/** 执行详情：默认不展示；用户主动打开后才看思考、工具调用与完整输出 */
+export function TurnDetailsDialog({
+  turn,
+  onClose,
+}: {
+  turn: TurnView;
+  onClose: () => void;
+}) {
+  const [outputs, setOutputs] = useState<Record<string, string>>({});
+  const [loading, setLoading] = useState<string | null>(null);
+  const [error, setError] = useState<string | null>(null);
+  const thinking = turn.assistant?.thinking?.trim() ?? "";
+
+  useEffect(() => {
+    const onKey = (event: KeyboardEvent): void => {
+      if (event.key === "Escape") onClose();
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [onClose]);
+
+  async function loadOutput(callId: string): Promise<void> {
+    if (outputs[callId] !== undefined || loading) return;
+    setLoading(callId);
+    setError(null);
+    try {
+      const text = await api.toolOutput(turn.botId, callId);
+      setOutputs((current) => ({ ...current, [callId]: text }));
+    } catch (caught) {
+      setError(caught instanceof Error ? caught.message : String(caught));
+    } finally {
+      setLoading(null);
+    }
+  }
+
+  return (
+    <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/25 p-4 backdrop-blur-sm">
+      <div
+        role="dialog"
+        aria-modal="true"
+        aria-label="执行详情"
+        className="flex max-h-[86vh] w-full max-w-2xl flex-col overflow-hidden rounded-2xl bg-white shadow-2xl"
+      >
+        <header className="flex shrink-0 items-center gap-3 border-b border-black/[0.07] px-5 py-3.5">
+          <div className="min-w-0 flex-1">
+            <h3 className="text-[15px] font-semibold">执行详情</h3>
+            <p className="text-[12px] text-zinc-500">
+              {formatClock(turn.startedAt)} · {turn.status} · 默认不展示，按需查看
+            </p>
+          </div>
+          <button
+            type="button"
+            onClick={onClose}
+            className="flex h-8 w-8 items-center justify-center rounded-lg text-zinc-500 hover:bg-black/[0.05]"
+            aria-label="关闭执行详情"
+          >
+            <XIcon size={14} />
+          </button>
+        </header>
+
+        <div className="thin-scroll min-h-0 flex-1 overflow-y-auto px-5 py-4">
+          {error ? (
+            <p className="mb-3 rounded-lg bg-rose-500/10 px-3 py-2 text-[12px] text-rose-700">
+              {error}
+            </p>
+          ) : null}
+          {thinking ? (
+            <section className="mb-4">
+              <h4 className="mb-1.5 text-[11px] uppercase tracking-[0.12em] text-zinc-500">
+                思考
+              </h4>
+              <pre className="thin-scroll max-h-64 overflow-y-auto whitespace-pre-wrap break-words rounded-xl bg-black/[0.03] px-3 py-2.5 font-mono text-[12px] leading-5 text-zinc-600">
+                {thinking}
+              </pre>
+            </section>
+          ) : null}
+
+          <section>
+            <h4 className="mb-1.5 text-[11px] uppercase tracking-[0.12em] text-zinc-500">
+              工具调用 · {turn.tools.length}
+            </h4>
+            {turn.tools.length === 0 ? (
+              <p className="text-[13px] text-zinc-500">本轮没有工具调用</p>
+            ) : (
+              <div className="flex flex-col gap-2">
+                {turn.tools.map((tool) => (
+                  <div
+                    key={tool.callId}
+                    className="rounded-xl border border-black/[0.07] px-3 py-2.5"
+                  >
+                    <div className="flex flex-wrap items-center gap-2 text-[12px]">
+                      <code
+                        title={tool.name}
+                        className="rounded bg-black/[0.04] px-1.5 py-0.5 text-zinc-700"
+                      >
+                        {toolLabel(tool.name)}
+                      </code>
+                      <span
+                        className={
+                          "rounded-full px-2 py-0.5 text-[10px] " +
+                          (tool.state === "done"
+                            ? "bg-emerald-500/10 text-emerald-700"
+                            : tool.state === "running"
+                              ? "bg-amber-500/10 text-amber-700"
+                              : "bg-rose-500/10 text-rose-700")
+                        }
+                      >
+                        {toolStateLabel(tool.state)}
+                      </span>
+                      {tool.errorCode ? (
+                        <span className="font-mono text-[11px] text-rose-600">
+                          {tool.errorCode}
+                        </span>
+                      ) : null}
+                      {tool.summary ? (
+                        <span className="min-w-0 flex-1 truncate text-[12px] text-zinc-500">
+                          {tool.summary}
+                        </span>
+                      ) : null}
+                    </div>
+                    {tool.preview ? (
+                      <pre className="thin-scroll mt-2 max-h-40 overflow-y-auto whitespace-pre-wrap break-words rounded-lg bg-black/[0.03] px-2.5 py-2 font-mono text-[11px] leading-5 text-zinc-600">
+                        {tool.preview}
+                      </pre>
+                    ) : null}
+                    {tool.state !== "running" ? (
+                      <div className="mt-2">
+                        {outputs[tool.callId] === undefined ? (
+                          <button
+                            type="button"
+                            onClick={() => void loadOutput(tool.callId)}
+                            disabled={loading === tool.callId}
+                            className="rounded-lg border border-black/[0.08] px-2.5 py-1 text-[11px] text-zinc-600 transition hover:bg-black/[0.04] disabled:opacity-50"
+                          >
+                            {loading === tool.callId ? "读取中…" : "查看完整输出"}
+                          </button>
+                        ) : (
+                          <pre className="thin-scroll max-h-80 overflow-y-auto whitespace-pre-wrap break-words rounded-lg bg-black/[0.03] px-2.5 py-2 font-mono text-[11px] leading-5 text-zinc-600">
+                            {outputs[tool.callId] || "（空输出）"}
+                          </pre>
+                        )}
+                      </div>
+                    ) : null}
+                  </div>
+                ))}
+              </div>
+            )}
+          </section>
+          <p className="mt-4 text-[11px] leading-5 text-zinc-400">
+            完整执行记录保存在本机的 conversation.json、log.jsonl 与工具输出目录，便于事后定位。
+          </p>
+        </div>
+      </div>
+    </div>
+  );
+}
+
+export function OtherBotRow({
+  item,
+  active,
+  phase,
+  rail = false,
+  onSelect,
+  onOpenPanel,
+  onOpenSettings,
+}: {
+  item: BotSummary;
+  active: boolean;
+  phase: GrokPhase;
+  rail?: boolean;
+  onSelect: () => void;
+  onOpenPanel: () => void;
+  onOpenSettings: () => void;
+}) {
+  if (rail) {
+    return (
+      <button
+        type="button"
+        title={item.name + " · " + statusLabel(phase)}
+        onClick={onSelect}
+        onContextMenu={(event) => {
+          event.preventDefault();
+          onOpenSettings();
+        }}
+        className="group relative mx-auto mb-2 flex h-9 w-9 items-center justify-center rounded-full"
+      >
+        <span
+          className={
+            "flex h-9 w-9 items-center justify-center rounded-full " +
+            (active ? "ring-2 ring-black/25" : "")
+          }
+        >
+          <BotAvatar
+            name={item.name}
+            seed={item.id}
+            avatar={item.avatar}
+            phase={phase}
+            size={36}
+            animated
+          />
+        </span>
+      </button>
+    );
+  }
+
+  return (
+    <div
+      role="button"
+      tabIndex={0}
+      onClick={onSelect}
+      onKeyDown={(event) => {
+        if (event.key === "Enter" || event.key === " ") onSelect();
+      }}
+      aria-current={active ? "true" : undefined}
+      onContextMenu={(event) => {
+        event.preventDefault();
+        onOpenSettings();
+      }}
+      className={
+        "group relative mb-0.5 cursor-pointer rounded-xl px-2.5 py-2 text-left transition " +
+        (active ? "bg-black/[0.06]" : "hover:bg-black/[0.04]")
+      }
+    >
+      <div className="flex items-center gap-2.5">
+        <div className="relative shrink-0">
+          <div className="flex h-8 w-8 items-center justify-center rounded-full">
+            <BotAvatar
+              name={item.name}
+              seed={item.id}
+              avatar={item.avatar}
+              phase={phase}
+              size={32}
+              animated
+            />
+          </div>
+        </div>
+        <div className="min-w-0 flex-1">
+          <div className="flex items-center gap-1.5">
+            <span className="truncate text-[14px] font-medium">{item.name}</span>
+          </div>
+          <div className="truncate text-[13px] text-zinc-500">
+            {statusLabel(phase)}
+          </div>
+        </div>
+        {!active ? (
+          <button
+            type="button"
+            onClick={(event) => {
+              event.stopPropagation();
+              onOpenPanel();
+            }}
+            className="flex h-8 w-8 shrink-0 items-center justify-center rounded-md text-zinc-500 opacity-100 transition hover:bg-black/[0.05] hover:text-zinc-700 md:h-6 md:w-6 md:opacity-0 md:group-hover:opacity-100"
+            aria-label={"打开与 " + item.name + " 的侧边对话"}
+            title="侧边对话"
+          >
+            <ChatIcon size={12} />
+          </button>
+        ) : null}
+        <button
+          type="button"
+          onClick={(event) => {
+            event.stopPropagation();
+            onOpenSettings();
+          }}
+          className="flex h-8 w-8 shrink-0 items-center justify-center rounded-md text-zinc-500 opacity-100 transition hover:bg-black/[0.05] hover:text-zinc-700 md:h-6 md:w-6 md:opacity-0 md:group-hover:opacity-100"
+          aria-label={"配置 " + item.name}
+          title="Bot 配置（右键）"
+        >
+          <SettingsIcon size={12} />
+        </button>
+      </div>
+    </div>
+  );
+}
+
+export function CopyButton({ text }: { text: string }) {
+  const [copied, setCopied] = useState(false);
+  const timerRef = useRef<number | null>(null);
+
+  useEffect(() => {
+    return () => {
+      if (timerRef.current !== null) window.clearTimeout(timerRef.current);
+    };
+  }, []);
+
+  return (
+    <button
+      type="button"
+      onClick={() => {
+        const clipboard = navigator.clipboard;
+        if (!clipboard) return;
+        void clipboard
+          .writeText(text)
+          .then(() => {
+            setCopied(true);
+            if (timerRef.current !== null) window.clearTimeout(timerRef.current);
+            timerRef.current = window.setTimeout(() => {
+              timerRef.current = null;
+              setCopied(false);
+            }, 1500);
+          })
+          .catch(() => undefined);
+      }}
+      className="ml-1 flex h-5 w-5 items-center justify-center rounded text-zinc-500 opacity-60 transition hover:bg-black/[0.045] hover:text-zinc-700 sm:opacity-0 sm:group-hover:opacity-100"
+      aria-label="复制回复"
+      title="复制回复"
+    >
+      {copied ? <CheckIcon size={11} className="text-emerald-400" /> : <CopyIcon size={11} />}
+    </button>
+  );
+}
+
+export function EmptyState({
+  bot,
+  onPrompt,
+  children,
+}: {
+  bot: BotSummary;
+  onPrompt: (text: string) => void;
+  children: React.ReactNode;
+}) {
+  const prompts = ["看看当前目录有什么", "总结一下这个项目", "帮我写一个待办清单"];
+  return (
+    <div className="flex h-full flex-col items-center justify-center px-4 pb-16 pt-4 text-center sm:pb-24 sm:pt-6">
+      <div className="flex flex-col items-center">
+        <BotAvatar
+          name={bot.name}
+          seed={bot.id}
+          avatar={bot.avatar}
+          phase={displayPhaseOf(bot)}
+          size={56}
+          animated
+        />
+        <h2 className="mt-6 text-[28px] font-semibold leading-tight tracking-[-0.02em] text-zinc-900 sm:text-[32px]">
+          有什么可以帮你？
+        </h2>
+        <p className="mt-2 text-[14px] text-zinc-500">
+          {bot.name} · 持续对话，历史自动压缩成摘要
+        </p>
+      </div>
+
+      <div className="mt-9 w-full max-w-2xl text-left">{children}</div>
+
+      <div className="mt-4 flex flex-wrap items-center justify-center gap-2">
+        {prompts.map((prompt) => (
+          <button
+            key={prompt}
+            type="button"
+            onClick={() => onPrompt(prompt)}
+            className="rounded-full border border-black/[0.09] bg-black/[0.03] px-3.5 py-1.5 text-[13px] text-zinc-600 transition hover:border-black/[0.16] hover:bg-black/[0.05] hover:text-zinc-800"
+          >
+            {prompt}
+          </button>
+        ))}
+      </div>
+    </div>
+  );
+}
+
+export function AuthRequired({ onRetry }: { onRetry: () => void }) {
+  return (
+    <div className="app-shell relative flex min-h-[100dvh] items-center justify-center px-4 py-10 text-zinc-800">
+      <div className="w-full max-w-md">
+        <div className="mx-auto flex h-14 w-14 items-center justify-center rounded-2xl bg-black/[0.05] text-base font-semibold text-zinc-800">
+          hl
+        </div>
+        <div className="mt-7 rounded-2xl border border-black/[0.08] bg-black/[0.03] p-6 shadow-[0_30px_80px_-20px_rgba(0,0,0,0.15)] backdrop-blur-xl">
+          <div className="text-[11px] font-medium uppercase tracking-[0.22em] text-zinc-500">
+            hl web
+          </div>
+          <h1 className="mt-2 text-xl font-semibold tracking-tight text-zinc-900">
+            需要先完成本机认证
+          </h1>
+          <p className="mt-2.5 text-[13px] leading-6 text-zinc-500">
+            hl-web 可以执行本机命令，所以默认不开放匿名访问。用终端里打印的 bootstrap
+            URL 打开一次即可。
+          </p>
+          <ol className="mt-5 space-y-2.5 text-[12px] leading-5 text-zinc-500">
+            <li className="flex gap-2.5">
+              <span className="step-badge">1</span>
+              在运行 <span className="font-mono text-zinc-700">hl-web</span> 的终端复制完整 URL
+            </li>
+            <li className="flex gap-2.5">
+              <span className="step-badge">2</span>
+              在浏览器打开一次，服务端会写入 HttpOnly cookie
+            </li>
+          </ol>
+          <button
+            type="button"
+            onClick={onRetry}
+            className="mt-6 w-full rounded-xl bg-zinc-900 py-2.5 text-[13px] font-medium text-white transition hover:bg-zinc-700"
+          >
+            我已打开，重试
+          </button>
+          <p className="mt-3 text-center text-[11px] text-zinc-500">
+            token 只能用一次，10 分钟内有效
+          </p>
+        </div>
+      </div>
+    </div>
+  );
+}
+
+export function BootScreen() {
+  return (
+    <div className="app-shell flex h-[100dvh] items-center justify-center text-zinc-600">
+      <div className="flex flex-col items-center gap-4">
+        <div className="flex h-12 w-12 animate-pulse items-center justify-center rounded-2xl bg-black/[0.04] text-xs font-semibold text-zinc-700">
+          hl
+        </div>
+        <p className="text-[12px] tracking-[0.18em] text-zinc-500">正在连接 hl host…</p>
+      </div>
+    </div>
+  );
+}
+
+
+export function AttachmentChip({
+  botId,
+  attachment,
+  pending = false,
+  onRemove,
+}: {
+  botId: string;
+  attachment: PendingAttachment;
+  pending?: boolean;
+  onRemove?: () => void;
+}) {
+  const isImage = attachment.mime.startsWith("image/");
+  const url =
+    attachment.previewUrl ??
+    (attachment.path ? api.attachmentUrl(botId, attachment.path) : undefined);
+  return (
+    <div className="flex max-w-[220px] items-center gap-2 rounded-xl border border-black/[0.08] bg-white p-1 pr-1.5 shadow-sm">
+      {isImage && url ? (
+        <img
+          src={url}
+          alt={attachment.name}
+          className="h-9 w-9 shrink-0 rounded-lg object-cover"
+        />
+      ) : (
+        <span className="flex h-9 w-9 shrink-0 items-center justify-center rounded-lg bg-black/[0.04] text-zinc-500">
+          <FileIcon size={16} />
+        </span>
+      )}
+      <span className="min-w-0 flex-1">
+        <span
+          className="block truncate text-[11px] leading-4 text-zinc-700"
+          title={attachment.name}
+        >
+          {attachment.name}
+        </span>
+        <span className="block text-[10px] leading-4 text-zinc-400">
+          {pending || attachment.uploading ? "上传中…" : formatBytes(attachment.size)}
+        </span>
+      </span>
+      {onRemove ? (
+        <button
+          type="button"
+          onClick={onRemove}
+          className="flex h-5 w-5 shrink-0 items-center justify-center rounded text-zinc-400 transition hover:bg-black/[0.05] hover:text-zinc-700"
+          aria-label={"移除 " + attachment.name}
+        >
+          <XIcon size={10} />
+        </button>
+      ) : null}
+    </div>
+  );
+}
+

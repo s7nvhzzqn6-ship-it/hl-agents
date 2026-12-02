@@ -89,34 +89,21 @@ function TaskEditor({
   onClose: () => void;
   onError: (message: string) => void;
 }) {
+  const activeBots = bots.filter((bot) => bot.status === "active");
+  const fallbackBotId = activeBots[0]?.id ?? "";
+  const initialBotId =
+    initial?.botId && activeBots.some((bot) => bot.id === initial.botId)
+      ? initial.botId
+      : fallbackBotId;
   const [name, setName] = useState(initial?.name ?? "");
   const [prompt, setPrompt] = useState(initial?.prompt ?? "");
-  const [botId, setBotId] = useState(initial?.botId ?? bots[0]?.id ?? "main");
+  const [botId, setBotId] = useState(initialBotId);
   const [repeat, setRepeat] = useState<ScheduleRepeat>(initial?.repeat ?? "daily");
   const [weekday, setWeekday] = useState(initial?.weekday ?? 1);
   const [time, setTime] = useState(initial?.time ?? "09:00");
   const [endDate, setEndDate] = useState(initial?.endDate ?? "");
-  const [model, setModel] = useState("");
   const [saving, setSaving] = useState(false);
-
-  useEffect(() => {
-    let cancelled = false;
-    if (!botId) {
-      setModel("");
-      return;
-    }
-    api
-      .bot(botId)
-      .then((detail) => {
-        if (!cancelled) setModel(detail.model);
-      })
-      .catch(() => {
-        if (!cancelled) setModel("");
-      });
-    return () => {
-      cancelled = true;
-    };
-  }, [botId]);
+  const model = bots.find((bot) => bot.id === botId)?.model ?? "";
 
   const valid = name.trim().length > 0 && prompt.trim().length > 0 && !!botId && !!time;
 
@@ -196,14 +183,14 @@ function TaskEditor({
               onChange={(event) => setBotId(event.target.value)}
               className="h-10 w-full rounded-xl border border-black/[0.09] bg-white px-3 text-[13px] focus:border-black/20 focus:outline-none"
             >
-              {bots.filter((bot) => bot.status === "active").map((bot) => (
+              {activeBots.map((bot) => (
                 <option key={bot.id} value={bot.id}>
                   {bot.name} · {bot.kind === "main" ? "主助手" : `专助手${bot.domain ? " · " + bot.domain : ""}`}
                 </option>
               ))}
             </select>
             <span className="mt-1.5 block text-[11px] text-zinc-400">
-              模型：{model || "读取中…"} · 跟随 Bot 配置，任务不单独覆盖模型
+              模型：{model || "未配置"} · 跟随 Bot 配置，任务不单独覆盖模型
             </span>
           </label>
 

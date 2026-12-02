@@ -46,7 +46,6 @@ import type {
   VaultItemView,
   VaultKind,
   VaultProposalView,
-  VaultFieldView,
   WebMeta,
 } from "@hl/protocol";
 
@@ -369,6 +368,7 @@ export const api = {
       body: string;
       status?: string;
       confidence?: string;
+      lockedByUser?: boolean;
     },
   ): Promise<KnowledgeDocView> =>
     request<KnowledgeDocView>(botPath(botId) + "/knowledge/docs", {

@@ -1,6 +1,6 @@
 import type { HostEvent, ServerEvent } from "@hl/protocol";
 
-const HOST_EVENT_TYPES = new Set([
+const HOST_EVENT_TYPES: ReadonlySet<HostEvent["type"]> = new Set([
   "bot.changed",
   "inbox.changed",
   "work.changed",
@@ -13,6 +13,10 @@ const HOST_EVENT_TYPES = new Set([
   "code_agent.update",
   "code_agent.install",
   "code_agent.attach_event",
+  "skill.changed",
+  "mcp.changed",
+  "connector.changed",
+  "connector.notify",
 ]);
 
 export interface StreamHandlers {
@@ -66,7 +70,7 @@ export function openConversationStream(
         if (data) {
           try {
             const parsed = JSON.parse(data) as ServerEvent | HostEvent;
-            if (HOST_EVENT_TYPES.has(parsed.type)) {
+            if (HOST_EVENT_TYPES.has(parsed.type as HostEvent["type"])) {
               handlers.onHostEvent?.(parsed as HostEvent);
             } else {
               handlers.onEvent(parsed as ServerEvent);

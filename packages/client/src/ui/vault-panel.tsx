@@ -186,6 +186,8 @@ export function VaultPage({
       const [list, pending] = await Promise.all([api.vaultList(), api.vaultProposals()]);
       setItems(list.items);
       setProposals(pending.proposals);
+      // 数据可能已被其它入口改写，旧的明文缓存不能继续显示
+      setRevealed({});
     } catch (error) {
       fail(error);
     } finally {
@@ -198,6 +200,29 @@ export function VaultPage({
   }, [load, refreshToken]);
 
   const selected = items.find((item) => item.id === selectedId) ?? null;
+
+  function hasDraftChanges(): boolean {
+    if (mode === "new") {
+      return (
+        Boolean(fTitle.trim()) ||
+        fFields.some((field) => Boolean(field.value.trim() || field.label.trim()))
+      );
+    }
+    if (mode !== "edit" || !selected) return false;
+    if (
+      fTitle !== selected.title ||
+      fTags !== (selected.tags ?? []).join(", ") ||
+      fHosts !== (selected.allowedHosts ?? []).join(", ")
+    ) {
+      return true;
+    }
+    return fFields.some((field) => {
+      if (field.removed) return true;
+      const original = selected.fields.find((entry) => entry.key === field.key);
+      if (!original) return Boolean(field.label.trim() || field.value.trim());
+      return field.value !== "" || field.label !== original.label;
+    });
+  }
 
   const filtered = useMemo(() => {
     const term = query.trim().toLowerCase();
@@ -296,7 +321,7 @@ export function VaultPage({
     }
     setFFields((prev) => [
       ...prev,
-      { key: "", label: "", value: "", secret: true, existing: false, removed: false },
+      { key, label: "", value: "", secret: true, existing: false, removed: false },
     ]);
   }
 
@@ -746,6 +771,9 @@ export function VaultPage({
                       key={item.id}
                       type="button"
                       onClick={() => {
+                        if (item.id !== selectedId && hasDraftChanges()) {
+                          if (!window.confirm("当前表单有未保存的修改，放弃并切换？")) return;
+                        }
                         setSelectedId(item.id);
                         setMode("read");
                         setMobilePane("detail");
@@ -958,7 +986,8 @@ export function VaultPage({
                                       ),
                                     )
                                   }
-                                  type="text"
+                                  type={draft.secret ? "password" : "text"}
+                                  autoComplete={draft.secret ? "new-password" : "off"}
                                   placeholder={
                                     draft.existing && draft.secret
                                       ? "已保存 · 留空表示不修改"

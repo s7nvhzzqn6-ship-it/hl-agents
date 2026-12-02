@@ -53,10 +53,15 @@ function CopyRow({ text, label }: { text: string; label: string }) {
       <button
         type="button"
         onClick={() => {
-          void navigator.clipboard.writeText(text).then(() => {
-            setCopied(true);
-            setTimeout(() => setCopied(false), 1200);
-          });
+          void (async () => {
+            try {
+              await navigator.clipboard.writeText(text);
+              setCopied(true);
+              window.setTimeout(() => setCopied(false), 1200);
+            } catch {
+              setCopied(false);
+            }
+          })();
         }}
         className="shrink-0 rounded-md bg-black/[0.05] px-2 py-1 text-[11px] text-zinc-600 transition hover:bg-black/[0.09]"
       >
@@ -77,6 +82,8 @@ export function ConnectorsPage({
   const [localDirs, setLocalDirs] = useState<string[]>([]);
   const [loading, setLoading] = useState(true);
   const [url, setUrl] = useState("");
+  /** 安装确认与预览绑定；URL 改动后必须重新预览并重新勾选 */
+  const [confirmed, setConfirmed] = useState(false);
   const [preview, setPreview] = useState<ConnectorView[] | null>(null);
   const [dirInput, setDirInput] = useState("");
   const [busy, setBusy] = useState(false);
@@ -128,9 +135,11 @@ export function ConnectorsPage({
       if (confirm) {
         setNotice(`已安装 ${result.connectors.length} 个连接器；请逐个信任并启用`);
         setPreview(null);
+        setConfirmed(false);
         setUrl("");
       } else {
         setPreview(result.connectors);
+        setConfirmed(false);
         setNotice(
           result.warnings[0] ??
             `预览到 ${result.connectors.length} 个连接器，确认后将安装到 ~/.hl/connectors/installed/`,
@@ -188,7 +197,11 @@ export function ConnectorsPage({
             <div className="mt-2 flex gap-2">
               <input
                 value={url}
-                onChange={(event) => setUrl(event.target.value)}
+                onChange={(event) => {
+                  setUrl(event.target.value);
+                  setPreview(null);
+                  setConfirmed(false);
+                }}
                 placeholder="https://github.com/owner/repo/tree/main/connectors/my-connector"
                 className="h-9 min-w-0 flex-1 rounded-lg border border-black/[0.08] px-2.5 text-[12px] text-zinc-800 placeholder:text-zinc-400 focus:outline-none"
               />
@@ -219,15 +232,19 @@ export function ConnectorsPage({
                   ))}
                 </div>
                 <label className="mt-3 flex items-start gap-2 text-[11px] leading-4 text-zinc-600">
-                  <input type="checkbox" className="mt-0.5" id="connector-install-confirm" />
+                  <input
+                    type="checkbox"
+                    className="mt-0.5"
+                    checked={confirmed}
+                    onChange={(event) => setConfirmed(event.target.checked)}
+                  />
                   <span>我理解包内代码将在安装后可被启用执行，来源是本人信任的仓库</span>
                 </label>
                 <button
                   type="button"
                   disabled={busy}
                   onClick={() => {
-                    const box = document.getElementById("connector-install-confirm") as HTMLInputElement | null;
-                    if (!box?.checked) {
+                    if (!confirmed) {
                       setNotice("请先勾选信任确认");
                       return;
                     }
@@ -382,7 +399,10 @@ export function ConnectorsPage({
                         <button
                           type="button"
                           disabled={busy}
-                          onClick={() => void act(() => api.connectorUninstall(connector.id))}
+                          onClick={() => {
+                            if (!window.confirm("卸载连接器「" + connector.title + "」？已安装的文件会被移除。")) return;
+                            void act(() => api.connectorUninstall(connector.id));
+                          }}
                           className="rounded-lg bg-rose-500/10 px-3 py-1.5 text-[11.5px] text-rose-600 transition hover:bg-rose-500/20 disabled:opacity-50"
                         >
                           卸载
@@ -443,7 +463,9 @@ export function ConnectorsPage({
                           type="button"
                           disabled={permission === "unsupported" || permission === "granted"}
                           onClick={() => {
-                            void Notification.requestPermission().then((next) => setPermission(next));
+                            void Notification.requestPermission()
+                            .then((next) => setPermission(next))
+                            .catch(() => setPermission("denied"));
                           }}
                           className="rounded-lg bg-black/[0.05] px-3 py-1.5 text-[11.5px] text-zinc-700 transition hover:bg-black/[0.09] disabled:opacity-50"
                         >

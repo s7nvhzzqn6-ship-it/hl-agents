@@ -1,370 +1,11 @@
 import { useEffect, useRef, useState } from "react";
-import ReactMarkdown from "react-markdown";
-import rehypeHighlight from "rehype-highlight";
-import remarkGfm from "remark-gfm";
 import type { CodeAgentConfigView, CodeAgentProviderView } from "@hl/protocol";
 import { api, openHostStream } from "../core/index.ts";
 import { XIcon } from "./icons.tsx";
 import { DialogShell, Toggle } from "./dialog-shell.tsx";
 
-/** 解析 run 日志的 JSONL，抽出可读事件；非法行按纯文本展示 */
-type RunEntry = {
-  kind: "goal" | "thought" | "message" | "tool" | "result" | "usage" | "raw";
-  title: string;
-  text: string;
-  /** 工具结果正文，默认折叠，点击工具卡片展开 */
-  detail?: string;
-  status?: "done" | "failed";
-};
-
-/** ACP 把思考/回答按词推送；这里合并连续同类 chunk，并滤掉纯协议噪音 */
-function parseRunLog(raw: string): RunEntry[] {
-  type Chunk = { kind: RunEntry["kind"]; text: string; detail?: string; status?: "done" | "failed" };
-  const chunks: Chunk[] = [];
-  const toolById = new Map<string, number>();
-
-  const textOf = (value: unknown): string => {
-    const content = value as { type?: string; text?: string } | undefined;
-    if (content?.type === "text" && typeof content.text === "string") return content.text;
-    if (typeof value === "string") return value;
-    return "";
-  };
-
-  for (const line of raw.split("\n")) {
-    const trimmed = line.trim();
-    if (!trimmed) continue;
-    let update: Record<string, unknown>;
-    try {
-      const obj = JSON.parse(trimmed) as Record<string, unknown>;
-      update = (obj.update ?? obj) as Record<string, unknown>;
-    } catch {
-      const text = trimmed.replace(/^\[(timeout|error)\]/, "").trim();
-      if (text) chunks.push({ kind: "raw", text });
-      continue;
-    }
-
-    const kind = typeof update.sessionUpdate === "string" ? update.sessionUpdate : "";
-    switch (kind) {
-      case "task_brief": {
-        // 宿主写入的完整任务 brief（ACP 的 session_info title 会被截断，不能当任务用）
-        const text = typeof update.text === "string" ? update.text : "";
-        if (text) chunks.push({ kind: "goal", text });
-        break;
-      }
-      case "agent_thought_chunk":
-      case "agent_message_chunk": {
-        const text = textOf(update.content);
-        if (text) chunks.push({ kind: kind === "agent_thought_chunk" ? "thought" : "message", text });
-        break;
-      }
-      case "tool_call": {
-        const id = String(update.toolCallId ?? "");
-        const title = typeof update.title === "string" ? update.title : "工具调用";
-        // 只保留标题，详细参数在 tool_call_update 里会补上
-        const index = chunks.push({ kind: "tool", text: title });
-        if (id) toolById.set(id, index - 1);
-        break;
-      }
-      case "tool_call_update": {
-        const id = String(update.toolCallId ?? "");
-        const index = toolById.get(id);
-        const status = typeof update.status === "string" ? update.status : "";
-        const content = update.content as Array<{ type?: string; text?: string; content?: string }> | undefined;
-        const meta = update._meta as { terminal_output?: { data?: string }; terminal_exit?: { exit_code?: number } } | undefined;
-        // ACP 的输出散落在三处：pi 的 _meta.terminal_output.data、diff 类型的 content、普通文本
-        const parts = (content ?? [])
-          .map((c) => (typeof c.content === "string" ? c.content : textOf(c.text)))
-          .filter(Boolean);
-        if (typeof meta?.terminal_output?.data === "string" && meta.terminal_output.data) {
-          parts.push(meta.terminal_output.data);
-        }
-        if (meta?.terminal_exit?.exit_code !== undefined && meta.terminal_exit.exit_code !== 0) {
-          parts.push(`[退出码 ${meta.terminal_exit.exit_code}]`);
-        }
-        const detail = parts.join("\n").trim();
-        if (index !== undefined) {
-          // 结果挂到对应工具卡片上，默认折叠；避免「工具一条、结果一条」反复刷屏
-          const existing = chunks[index]!;
-          if (detail) existing.detail = ((existing.detail ?? "") + detail).slice(0, 8000);
-          if (status === "completed") existing.status = "done";
-          else if (status === "failed") existing.status = "failed";
-        } else if (detail) {
-          // 找不到对应 tool_call（日志被截断时）才单独成条
-          chunks.push({ kind: "result", text: detail.slice(0, 4000) });
-        }
-        break;
-      }
-      case "session_info_update": {
-        // pi 会把 title 截到约 100 字，显示半截反而误导；完整 brief 由宿主写进 task_brief。
-        // 旧日志没有 task_brief 时留一条提示，说明任务详情未完整保存，而不是显示半截。
-        const title = typeof update.title === "string" ? update.title : "";
-        if (title.startsWith("## 目标") && !chunks.some((c) => c.kind === "goal")) {
-          chunks.push({
-            kind: "raw",
-            text: "（这条是旧记录：任务详情未完整保存，升级后的新任务会显示完整任务卡）",
-          });
-        }
-        break;
-      }
-      case "usage_update": {
-        const used = Number(update.used);
-        const size = Number(update.size);
-        if (Number.isFinite(used) && Number.isFinite(size) && size > 0 && used > 0) {
-          chunks.push({ kind: "usage", text: `上下文 ${used.toLocaleString()} / ${size.toLocaleString()} tokens` });
-        }
-        break;
-      }
-      // session_info_update 的空标题、available_commands_update、plan 等一律忽略
-      default:
-        break;
-    }
-  }
-
-  // 合并连续同类 chunk，避免逐词刷屏
-  const merged: RunEntry[] = [];
-  for (const chunk of chunks) {
-    const last = merged[merged.length - 1];
-    if (last && last.kind === chunk.kind && (chunk.kind === "thought" || chunk.kind === "message" || chunk.kind === "raw")) {
-      last.text += chunk.text;
-    } else {
-      merged.push({
-        kind: chunk.kind,
-        title: "",
-        text: chunk.text,
-        ...(chunk.detail ? { detail: chunk.detail } : {}),
-        ...(chunk.status ? { status: chunk.status } : {}),
-      });
-    }
-  }
-  return merged.filter((entry) => entry.text.trim());
-}
-
-type TerminalLine = {
-  who: "you" | "agent" | "system";
-  text: string;
-  kind?: RunEntry["kind"];
-  detail?: string;
-  status?: "done" | "failed";
-  /** 正在流式输出；思考与最终回复显示光标 */
-  streaming?: boolean;
-};
-
-/** 长回复折叠阈值：只有特别长才折叠，避免正常回复（含代码块）被拦腰截断 */
-const LONG_REPLY_CHARS = 1500;
-
-/** 在段落边界截断，避免把 Markdown 代码块/列表从中间切断 */
-function truncateAtParagraph(text: string, limit: number): string {
-  if (text.length <= limit) return text;
-  const slice = text.slice(0, limit);
-  const breakAt = Math.max(slice.lastIndexOf("\n\n"), slice.lastIndexOf("\n## "));
-  return (breakAt > limit * 0.5 ? slice.slice(0, breakAt) : slice).trimEnd() + "\n\n…";
-}
-
-/** 助手回复的富文本渲染：Markdown + 代码高亮，超长默认折叠 */
-function AgentReplyView({ text, streaming }: { text: string; streaming?: boolean }) {
-  const [expanded, setExpanded] = useState(false);
-  const long = text.length > LONG_REPLY_CHARS;
-  const collapsed = long && !expanded;
-  const shown = collapsed ? truncateAtParagraph(text, LONG_REPLY_CHARS) : text;
-  return (
-    <div className="my-3 flex gap-2.5">
-      <span className="mt-0.5 flex h-6 w-6 shrink-0 items-center justify-center rounded-full bg-zinc-200 text-[11px] text-zinc-600">
-        ◆
-      </span>
-      <div className="min-w-0 flex-1">
-        <div
-          className={`markdown text-[12.5px] leading-relaxed text-zinc-800 ${streaming ? "streaming-cursor" : ""}`}
-        >
-          <ReactMarkdown
-            remarkPlugins={[remarkGfm]}
-            rehypePlugins={[[rehypeHighlight, { detect: false, ignoreMissing: true }]]}
-            components={{
-              a: ({ node: _node, ...props }) => (
-                <a {...props} target="_blank" rel="noreferrer noopener" />
-              ),
-            }}
-          >
-            {shown || (streaming ? "…" : "")}
-          </ReactMarkdown>
-        </div>
-        {long ? (
-          <button
-            type="button"
-            onClick={() => setExpanded((v) => !v)}
-            className="mt-1 text-[11px] text-zinc-500 hover:text-zinc-800"
-          >
-            {expanded ? "收起" : `展开全文（${text.length} 字）`}
-          </button>
-        ) : null}
-      </div>
-    </div>
-  );
-}
-
-/** 把历史执行记录转成对话行；kind / detail 保留供折叠渲染 */
-function runEntriesToLines(entries: RunEntry[]): TerminalLine[] {
-  return entries.map((entry) => ({
-    who: entry.kind === "message" ? "agent" : "system",
-    text: entry.text,
-    kind: entry.kind,
-    ...(entry.detail ? { detail: entry.detail } : {}),
-    ...(entry.status ? { status: entry.status } : {}),
-  }));
-}
-
-/** 单行对话渲染：思考、工具结果默认折叠，对齐 pi web 的聊天风格 */
-function TerminalLineView({ line }: { line: TerminalLine }) {
-  const [expanded, setExpanded] = useState(false);
-  const kind = line.kind;
-
-  // 任务 brief：完整 Markdown，默认收起只显示目标段，点开看验收标准等全部
-  if (kind === "goal") {
-    const full = line.text;
-    const long = full.length > 360;
-    const shown = long && !expanded ? full.slice(0, 360).replace(/\n## .*$/s, "") + "\n…" : full;
-    return (
-      <div className="my-3 overflow-hidden rounded-xl border border-violet-500/20 bg-violet-500/[0.05]">
-        <div className="border-b border-violet-500/10 px-3.5 py-1.5 text-[10px] font-semibold uppercase tracking-wider text-violet-500">
-          任务
-        </div>
-        <div className="markdown px-3.5 py-2 text-[12px] leading-relaxed text-zinc-700">
-          <ReactMarkdown
-            remarkPlugins={[remarkGfm]}
-            rehypePlugins={[[rehypeHighlight, { detect: false, ignoreMissing: true }]]}
-          >
-            {shown}
-          </ReactMarkdown>
-        </div>
-        {long ? (
-          <button
-            type="button"
-            onClick={() => setExpanded((v) => !v)}
-            className="w-full border-t border-violet-500/10 px-3.5 py-1.5 text-left text-[11px] text-violet-600 hover:bg-violet-500/[0.06]"
-          >
-            {expanded ? "收起任务详情" : `展开完整任务（${full.length} 字）`}
-          </button>
-        ) : null}
-      </div>
-    );
-  }
-  if (kind === "usage") {
-    return <div className="py-0.5 text-right text-[10px] text-zinc-400">{line.text}</div>;
-  }
-
-  // 思考：默认折叠成一行，点开才看全文
-  if (kind === "thought") {
-    const preview = line.text.replace(/\s+/g, " ").slice(0, 64);
-    return (
-      <div className="my-2">
-        <button
-          type="button"
-          onClick={() => setExpanded((v) => !v)}
-          className="flex w-full items-center gap-2 rounded-lg bg-zinc-100 px-3 py-1.5 text-left text-[11px] text-zinc-500 transition hover:bg-zinc-200"
-          aria-expanded={expanded}
-        >
-          <span className="select-none text-zinc-400">{expanded ? "▾" : "▸"}</span>
-          <span className="shrink-0">思考</span>
-          <span className="truncate italic text-zinc-400">{expanded ? "" : preview}</span>
-          {line.streaming ? (
-            <span className="ml-auto shrink-0 text-[10px] text-sky-500">思考中…</span>
-          ) : (
-            <span className="ml-auto shrink-0 text-[10px] text-zinc-400">{line.text.length} 字</span>
-          )}
-        </button>
-        {expanded ? (
-          <div className="mt-1 whitespace-pre-wrap break-words rounded-lg bg-zinc-50 px-3 py-2 text-[11.5px] italic leading-relaxed text-zinc-500">
-            {line.text}
-            {line.streaming ? <span className="streaming-cursor" /> : null}
-          </div>
-        ) : null}
-      </div>
-    );
-  }
-
-  // 工具调用：一行标题，结果默认折叠
-  if (kind === "tool") {
-    return (
-      <div className="my-1.5 overflow-hidden rounded-lg border border-zinc-200 bg-white">
-        <button
-          type="button"
-          onClick={() => setExpanded((v) => !v)}
-          disabled={!line.detail}
-          className="flex w-full items-start gap-2 px-3 py-2 text-left text-[11.5px] text-zinc-700 disabled:cursor-default"
-          aria-expanded={expanded}
-        >
-          <span className={`mt-px shrink-0 ${line.status === "failed" ? "text-rose-500" : line.status === "done" ? "text-emerald-500" : "text-sky-500"}`}>
-            {line.status === "failed" ? "✗" : line.status === "done" ? "✓" : "●"}
-          </span>
-          <span className="min-w-0 flex-1 break-all font-mono">{line.text}</span>
-          {line.detail ? (
-            <span className="shrink-0 select-none text-[10px] text-zinc-400">
-              {expanded ? "收起" : "结果"}
-            </span>
-          ) : null}
-        </button>
-        {expanded && line.detail ? (
-          <pre className="thin-scroll max-h-64 overflow-auto border-t border-zinc-100 bg-zinc-50 px-3 py-2 font-mono text-[10.5px] leading-relaxed text-zinc-600">
-            {line.detail}
-          </pre>
-        ) : null}
-      </div>
-    );
-  }
-
-  if (kind === "result") {
-    return (
-      <div className="my-1.5">
-        <button
-          type="button"
-          onClick={() => setExpanded((v) => !v)}
-          className="flex w-full items-center gap-2 rounded-lg bg-zinc-100 px-3 py-1.5 text-left text-[11px] text-zinc-500 hover:bg-zinc-200"
-          aria-expanded={expanded}
-        >
-          <span className="select-none text-zinc-400">{expanded ? "▾" : "▸"}</span>
-          <span>工具输出</span>
-          <span className="ml-auto text-[10px] text-zinc-400">{line.text.length} 字</span>
-        </button>
-        {expanded ? (
-          <pre className="thin-scroll max-h-64 overflow-auto rounded-lg bg-zinc-50 px-3 py-2 font-mono text-[10.5px] leading-relaxed text-zinc-600">
-            {line.text}
-          </pre>
-        ) : null}
-      </div>
-    );
-  }
-
-  // 你接管后输入的内容
-  if (line.who === "you") {
-    return (
-      <div className="my-3 flex justify-end">
-        <div className="max-w-[85%] rounded-2xl rounded-br-sm bg-zinc-900 px-3.5 py-2 text-[12px] leading-relaxed text-white">
-          <span className="whitespace-pre-wrap break-words">{line.text}</span>
-        </div>
-      </div>
-    );
-  }
-
-  // 系统提示（已接管 / 切换历史）
-  if (line.who === "system" && !kind) {
-    return (
-      <div className="my-3 text-center text-[10.5px] text-zinc-400">
-        <span className="rounded-full bg-zinc-100 px-3 py-1">{line.text}</span>
-      </div>
-    );
-  }
-
-  // 原始日志/提示：灰色小字，不当成助手回复
-  if (kind === "raw") {
-    return (
-      <div className="my-1.5 rounded-lg bg-zinc-100/70 px-3 py-1.5 text-[10.5px] text-zinc-400">
-        {line.text}
-      </div>
-    );
-  }
-
-  // 助手最终回复：Markdown 富文本，超长折叠
-  return <AgentReplyView text={line.text} streaming={line.streaming} />;
-}
+import { parseRunLog, runEntriesToLines, type RunEntry, type TerminalLine } from "./code-agent/run-log.ts";
+import { TerminalLineView } from "./code-agent/terminal.tsx";
 
 export function CodeAgentSessionDialog({
   botId,
@@ -391,6 +32,9 @@ export function CodeAgentSessionDialog({
   const linesRef = useRef<TerminalLine[]>([]);
   /** 卸载时释放接管，避免关闭面板后 workspace 永久 BUSY */
   const attachedRef = useRef(false);
+  /** 本次 send 已流式收到的文本，用于避免最终结果重复追加 */
+  const streamedTextRef = useRef("");
+  const mountedRef = useRef(true);
 
   /** 统一更新对话行：同步 ref 与 state，返回下一组行 */
   function commitLines(next: TerminalLine[] | ((current: TerminalLine[]) => TerminalLine[])): void {
@@ -430,6 +74,13 @@ export function CodeAgentSessionDialog({
   }, [attached]);
 
   useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+    };
+  }, []);
+
+  useEffect(() => {
     return () => {
       if (attachedRef.current) void api.detachCodeAgent(botId).catch(() => undefined);
     };
@@ -452,6 +103,7 @@ export function CodeAgentSessionDialog({
           const content = update.content as { type?: string; text?: string } | undefined;
           const text = content?.type === "text" && typeof content.text === "string" ? content.text : "";
           if (kind === "agent_message_chunk" && text) {
+            streamedTextRef.current += text;
             const current = linesRef.current;
             const index = streamRef.current;
             if (index >= 0 && current[index]?.who === "agent") {
@@ -466,6 +118,16 @@ export function CodeAgentSessionDialog({
             }
           } else if (kind === "tool_call") {
             // 流式过程中的工具调用作为折叠卡片插入，并结束当前文本流
+            const current = linesRef.current;
+            const index = streamRef.current;
+            if (index >= 0) {
+              const target = current[index];
+              if (target?.who === "agent" && target.streaming) {
+                const next = [...current];
+                next[index] = { ...target, streaming: false };
+                commitLines(next);
+              }
+            }
             streamRef.current = -1;
             const title = typeof update.title === "string" ? update.title : "工具调用";
             commitLines([...linesRef.current, { who: "system", kind: "tool", text: title }]);
@@ -493,6 +155,10 @@ export function CodeAgentSessionDialog({
     setError(null);
     try {
       const info = await api.attachCodeAgent(botId);
+      if (!mountedRef.current) {
+        void api.detachCodeAgent(botId).catch(() => undefined);
+        return;
+      }
       setAttached(true);
       setSessionId(info.sessionId);
       // 先取历史执行记录，让接管界面直接带上之前的对话，而不是从空白开始
@@ -540,6 +206,7 @@ export function CodeAgentSessionDialog({
     setBusy(true);
     setError(null);
     const current = linesRef.current;
+    streamedTextRef.current = "";
     streamRef.current = current.length + 1; // 用户气泡之后紧跟流式占位行
     commitLines([...current, { who: "you", text }, { who: "agent", text: "", streaming: true }]);
     try {
@@ -547,12 +214,17 @@ export function CodeAgentSessionDialog({
       // 事件流负责逐 chunk 追加；占位行仍为空时用完整结果兜底
       const next = [...linesRef.current];
       const index = streamRef.current;
-      const target = next[index];
+      const target = index >= 0 ? next[index] : undefined;
       if (target?.who === "agent") {
         next[index] = { ...target, text: target.text || result.text, streaming: false };
       } else if (result.text) {
-        // 流式输出的是工具/思考，最后补一条最终回复
-        next.push({ who: "agent", text: result.text, streaming: false });
+        // 工具调用会结束当前文本流；这里只补尚未流式输出的部分，避免重复
+        const streamed = streamedTextRef.current;
+        const suffix =
+          streamed && result.text.startsWith(streamed)
+            ? result.text.slice(streamed.length)
+            : result.text;
+        next.push({ who: "agent", text: suffix || result.text, streaming: false });
       }
       commitLines(next);
     } catch (caught) {
@@ -722,6 +394,17 @@ export function CodeAgentSessionDialog({
   );
 }
 
+function parseEnvDraft(value: string): Record<string, string> {
+  const env: Record<string, string> = {};
+  for (const line of value.split("\n")) {
+    const index = line.indexOf("=");
+    if (index <= 0) continue;
+    const key = line.slice(0, index).trim();
+    if (key) env[key] = line.slice(index + 1).trim();
+  }
+  return env;
+}
+
 export function CodeAgentConfigDialog({
   provider,
   onClose,
@@ -735,22 +418,35 @@ export function CodeAgentConfigDialog({
   const [apiKey, setApiKey] = useState("");
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [loadError, setLoadError] = useState<string | null>(null);
+  const [reloadKey, setReloadKey] = useState(0);
+  /** extraEnv 的文本草稿：直接由对象反推会在回车时丢掉换行 */
+  const [envDraft, setEnvDraft] = useState("");
   const isPi = provider.provider === "pi";
 
   useEffect(() => {
     let alive = true;
+    setLoadError(null);
     api
       .codeAgentConfig(provider.provider)
       .then((loaded) => {
-        if (alive) setConfig(loaded);
+        if (!alive) return;
+        setConfig(loaded);
+        setEnvDraft(
+          loaded.extraEnv
+            ? Object.entries(loaded.extraEnv)
+                .map(([key, value]) => key + "=" + value)
+                .join("\n")
+            : "",
+        );
       })
       .catch((caught) => {
-        if (alive) setError(caught instanceof Error ? caught.message : String(caught));
+        if (alive) setLoadError(caught instanceof Error ? caught.message : String(caught));
       });
     return () => {
       alive = false;
     };
-  }, [provider.provider]);
+  }, [provider.provider, reloadKey]);
 
   const field = (
     label: string,
@@ -784,7 +480,7 @@ export function CodeAgentConfigDialog({
         apiKeyRef: config.apiKeyRef,
         baseUrl: config.baseUrl,
         defaultModel: config.defaultModel,
-        extraEnv: config.extraEnv,
+        extraEnv: parseEnvDraft(envDraft),
       };
       if (isPi) {
         input.modelProvider = config.modelProvider;
@@ -807,6 +503,7 @@ export function CodeAgentConfigDialog({
   }
 
   async function clearConfig(): Promise<void> {
+    if (!window.confirm("恢复默认配置？当前填写的内容会丢失。")) return;
     setSaving(true);
     setError(null);
     try {
@@ -828,7 +525,20 @@ export function CodeAgentConfigDialog({
       wide
     >
       {config === null ? (
-        <p className="px-1 py-8 text-center text-[12px] text-zinc-500">加载中…</p>
+        loadError ? (
+          <div className="flex flex-col items-center gap-3 px-1 py-8 text-[12px] text-rose-600">
+            <p>{loadError}</p>
+            <button
+              type="button"
+              onClick={() => setReloadKey((value) => value + 1)}
+              className="rounded-lg border border-black/[0.1] px-3 py-1 text-[12px] text-zinc-700 hover:bg-black/[0.04]"
+            >
+              重试
+            </button>
+          </div>
+        ) : (
+          <p className="px-1 py-8 text-center text-[12px] text-zinc-500">加载中…</p>
+        )
       ) : (
         <div className="space-y-5">
           <div className="rounded-xl bg-black/[0.03] p-3">
@@ -907,25 +617,10 @@ export function CodeAgentConfigDialog({
             <label className="block">
               <span className="text-[12px] font-medium text-zinc-700">额外环境变量</span>
               <textarea
-                value={
-                  config.extraEnv
-                    ? Object.entries(config.extraEnv)
-                        .map(([key, value]) => `${key}=${value}`)
-                        .join("\n")
-                    : ""
-                }
+                value={envDraft}
                 placeholder={"PI_ACP_ENABLE_EMBEDDED_CONTEXT=true"}
                 rows={3}
-                onChange={(event) => {
-                  const env: Record<string, string> = {};
-                  for (const line of event.target.value.split("\n")) {
-                    const index = line.indexOf("=");
-                    if (index <= 0) continue;
-                    const key = line.slice(0, index).trim();
-                    if (key) env[key] = line.slice(index + 1).trim();
-                  }
-                  setConfig((current) => (current ? { ...current, extraEnv: env } : current));
-                }}
+                onChange={(event) => setEnvDraft(event.target.value)}
                 className="mt-1 w-full rounded-xl border border-black/[0.08] bg-white px-3 py-2 text-[12px] text-zinc-900 placeholder:text-zinc-400 focus:border-black/[0.18] focus:outline-none"
               />
               <span className="mt-1 block text-[10.5px] text-zinc-500">每行一个 KEY=value；不要在这里放密钥。</span>

@@ -1,4 +1,8 @@
+import { useEffect, useRef } from "react";
 import { XIcon, SettingsIcon } from "./icons.tsx";
+
+/** 多个弹窗叠加时只让最上层响应 Escape */
+const dialogStack: symbol[] = [];
 
 export function DialogShell({
   title,
@@ -19,6 +23,29 @@ export function DialogShell({
   onTab?: (key: string) => void;
   wide?: boolean;
 }) {
+  const panelRef = useRef<HTMLDivElement | null>(null);
+  const closeRef = useRef(onClose);
+  closeRef.current = onClose;
+
+  useEffect(() => {
+    const id = Symbol("dialog");
+    dialogStack.push(id);
+    const previous = document.activeElement instanceof HTMLElement ? document.activeElement : null;
+    panelRef.current?.focus();
+    const onKey = (event: KeyboardEvent): void => {
+      if (event.key !== "Escape" || dialogStack[dialogStack.length - 1] !== id) return;
+      event.stopPropagation();
+      closeRef.current();
+    };
+    window.addEventListener("keydown", onKey);
+    return () => {
+      window.removeEventListener("keydown", onKey);
+      const index = dialogStack.indexOf(id);
+      if (index >= 0) dialogStack.splice(index, 1);
+      previous?.focus();
+    };
+  }, []);
+
   return (
     <div className="fixed inset-0 z-50 flex items-center justify-center px-4">
       <button
@@ -28,6 +55,8 @@ export function DialogShell({
         className="absolute inset-0 bg-black/30 backdrop-blur-sm"
       />
       <div
+        ref={panelRef}
+        tabIndex={-1}
         role="dialog"
         aria-modal="true"
         aria-label={title}

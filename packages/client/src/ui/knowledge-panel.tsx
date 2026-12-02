@@ -1,197 +1,11 @@
-import {
-  isValidElement,
-  useCallback,
-  useEffect,
-  useMemo,
-  useRef,
-  useState,
-  type DragEvent,
-  type MouseEvent as ReactMouseEvent,
-  type ReactNode,
-} from "react";
+import { useCallback, useEffect, useMemo, useRef, useState, type DragEvent, type MouseEvent as ReactMouseEvent, type ReactNode } from "react";
 import ReactMarkdown from "react-markdown";
 import remarkGfm from "remark-gfm";
-import type {
-  KnowledgeCommitView,
-  KnowledgeConfidence,
-  KnowledgeDocView,
-  KnowledgeSearchResultView,
-  KnowledgeSuggestionView,
-  KnowledgeFolderView,
-  KnowledgeStatus,
-  KnowledgeType,
-  KnowledgeView as KnowledgeSnapshot,
-} from "@hl/protocol";
+import type { KnowledgeCommitView, KnowledgeConfidence, KnowledgeDocView, KnowledgeSearchResultView, KnowledgeSuggestionView, KnowledgeFolderView, KnowledgeStatus, KnowledgeType, KnowledgeView as KnowledgeSnapshot } from "@hl/protocol";
 import { api } from "../core/index.ts";
-import {
-  ChevronDownIcon,
-  FileTextIcon,
-  FolderIcon,
-  LockIcon,
-  PlusIcon,
-  SearchIcon,
-  SparkleIcon,
-  XIcon,
-} from "./icons.tsx";
-
-const TYPES: KnowledgeType[] = ["pitfall", "runbook", "concept", "tool", "project"];
-
-const TYPE_DIR: Record<KnowledgeType, string> = {
-  pitfall: "pitfalls",
-  runbook: "runbooks",
-  concept: "concepts",
-  tool: "tools",
-  project: "projects",
-};
-
-const SUGGESTION_META: Record<
-  KnowledgeSuggestionView["kind"],
-  { label: string; chip: string }
-> = {
-  duplicate: { label: "可能重复", chip: "bg-amber-500/10 text-amber-700" },
-  fragment: { label: "碎片知识", chip: "bg-sky-500/10 text-sky-700" },
-  stale: { label: "长期未更新", chip: "bg-violet-500/10 text-violet-700" },
-};
-
-function docFolder(id: string): string {
-  return id.split("/").slice(1, -1).join("/");
-}
-
-function inFolder(docId: string, folder: string | null): boolean {
-  if (!folder) return true;
-  if (folder === "_archive") return docId.startsWith("_archive/");
-  const relative = folder.split("/").slice(1).join("/");
-  return !docId.startsWith("_archive/") && docFolder(docId) === relative;
-}
-
-function nodeText(node: ReactNode): string {
-  if (typeof node === "string" || typeof node === "number") return String(node);
-  if (Array.isArray(node)) return node.map(nodeText).join("");
-  if (isValidElement<{ children?: ReactNode }>(node)) return nodeText(node.props.children);
-  return "";
-}
-
-function headingId(text: string): string {
-  return "note-" + text.replace(/[^\w\u4e00-\u9fff]+/g, "-").slice(0, 48);
-}
-
-function slugify(value: string): string {
-  const ascii = value
-    .toLowerCase()
-    .replace(/[^a-z0-9]+/g, "-")
-    .replace(/^-+|-+$/g, "")
-    .slice(0, 60);
-  return ascii || "doc-" + Date.now().toString(36);
-}
-
-const TYPE_META: Record<KnowledgeType, { label: string; dot: string; chip: string; hint: string }> = {
-  pitfall: {
-    label: "踩坑",
-    dot: "bg-rose-400",
-    chip: "bg-rose-500/10 text-rose-700",
-    hint: "现象、原因、正确做法与验证方式",
-  },
-  runbook: {
-    label: "操作流程",
-    dot: "bg-sky-400",
-    chip: "bg-sky-500/10 text-sky-700",
-    hint: "可复现的步骤清单与命令",
-  },
-  concept: {
-    label: "概念判断",
-    dot: "bg-violet-400",
-    chip: "bg-violet-500/10 text-violet-700",
-    hint: "术语边界与架构判断",
-  },
-  tool: {
-    label: "工具经验",
-    dot: "bg-emerald-400",
-    chip: "bg-emerald-500/10 text-emerald-700",
-    hint: "工具参数、限制与组合用法",
-  },
-  project: {
-    label: "项目约束",
-    dot: "bg-amber-400",
-    chip: "bg-amber-500/10 text-amber-700",
-    hint: "某个项目里长期成立的陷阱",
-  },
-};
-
-const STATUS_META: Record<KnowledgeStatus, { label: string; chip: string }> = {
-  active: { label: "生效", chip: "bg-emerald-500/10 text-emerald-700" },
-  draft: { label: "草稿", chip: "bg-zinc-500/10 text-zinc-600" },
-  archived: { label: "归档", chip: "bg-black/[0.05] text-zinc-500" },
-};
-
-const CONFIDENCE_LABEL: Record<KnowledgeConfidence, string> = {
-  high: "高",
-  medium: "中",
-  low: "低",
-};
-
-const INDEX_INJECT_LIMIT = 2000;
-
-function formatWhen(value?: string): string {
-  if (!value) return "未知";
-  const date = new Date(value);
-  if (Number.isNaN(date.getTime())) return value;
-  const elapsed = Date.now() - date.getTime();
-  if (elapsed < 60_000) return "刚刚";
-  if (elapsed < 3_600_000) return Math.floor(elapsed / 60_000) + " 分钟前";
-  if (elapsed < 86_400_000) return Math.floor(elapsed / 3_600_000) + " 小时前";
-  if (elapsed < 7 * 86_400_000) return Math.floor(elapsed / 86_400_000) + " 天前";
-  return date.toLocaleDateString();
-}
-
-function formatDate(value: string, withTime = false): string {
-  const date = new Date(value);
-  if (Number.isNaN(date.getTime())) return value;
-  return withTime ? date.toLocaleString() : date.toLocaleDateString();
-}
-
-function formatFull(value?: string): string {
-  if (!value) return "未知";
-  const date = new Date(value);
-  return Number.isNaN(date.getTime()) ? value : date.toLocaleString();
-}
-
-function MenuItem({
-  label,
-  hint,
-  danger = false,
-  disabled = false,
-  onClick,
-}: {
-  label: string;
-  hint?: string;
-  danger?: boolean;
-  disabled?: boolean;
-  onClick: () => void;
-}) {
-  return (
-    <button
-      type="button"
-      disabled={disabled}
-      onClick={onClick}
-      className={
-        "flex w-full items-center gap-2 px-3 py-1.5 text-left text-[12px] transition disabled:cursor-not-allowed disabled:opacity-40 " +
-        (danger
-          ? "text-rose-600 hover:bg-rose-500/10"
-          : "text-zinc-700 hover:bg-black/[0.05]")
-      }
-    >
-      <span className="min-w-0 flex-1 truncate">{label}</span>
-      {hint ? <span className="shrink-0 text-[10px] text-zinc-400">{hint}</span> : null}
-    </button>
-  );
-}
-
-function TypeChip({ type }: { type: KnowledgeType }) {
-  const meta = TYPE_META[type];
-  return (
-    <span className={"rounded-full px-1.5 py-px text-[10px] " + meta.chip}>{meta.label}</span>
-  );
-}
+import { ChevronDownIcon, FileTextIcon, FolderIcon, LockIcon, PlusIcon, SearchIcon, SparkleIcon, XIcon } from "./icons.tsx";
+import { CONFIDENCE_LABEL, MenuItem, STATUS_META, TYPES, TYPE_DIR, TYPE_META, TypeChip, docFolder, formatDate, formatFull, formatWhen, headingId, inFolder, nodeText, slugify } from "./knowledge/shared.tsx";
+import { KnowledgeIndexTab, KnowledgeMaintenanceTab } from "./knowledge/tabs.tsx";
 
 /**
  * Bot 专属知识库：独立于长期记忆的“踩坑经验库”。
@@ -257,6 +71,8 @@ export function KnowledgePage({
   const [preview, setPreview] = useState(false);
 
   const detailRef = useRef<HTMLDivElement | null>(null);
+  /** 快速切换文档时只接受最后一次请求的结果 */
+  const selectSeqRef = useRef(0);
 
   const fail = useCallback(
     (error: unknown) => onError(error instanceof Error ? error.message : String(error)),
@@ -278,6 +94,7 @@ export function KnowledgePage({
   }, [botId, fail]);
 
   useEffect(() => {
+    selectSeqRef.current += 1;
     setSelectedId(null);
     setOpenTabs([]);
     setMobilePane("files");
@@ -314,7 +131,24 @@ export function KnowledgePage({
   const docTitle = (id: string): string =>
     view?.docs.find((doc) => doc.id === id)?.title ?? id.split("/").pop() ?? id;
 
+  function hasUnsavedDraft(): boolean {
+    if (mode === "new") return Boolean(dTitle.trim() || dBody.trim());
+    if (mode !== "edit" || !selected) return false;
+    return (
+      dTitle !== selected.title ||
+      dBody !== selected.body ||
+      dTags !== selected.tags.join(", ") ||
+      dStatus !== selected.status ||
+      dConfidence !== selected.confidence ||
+      dType !== selected.type ||
+      dLocked !== selected.lockedByUser
+    );
+  }
+
   function closeTab(id: string): void {
+    if (id === selectedId && hasUnsavedDraft()) {
+      if (!window.confirm("当前编辑内容尚未保存，关闭页签会丢弃修改，继续？")) return;
+    }
     const next = openTabs.filter((entry) => entry !== id);
     setOpenTabs(next);
     if (selectedId === id) {
@@ -336,8 +170,13 @@ export function KnowledgePage({
 
   const selectDoc = useCallback(
     async (id: string) => {
+      if (id !== selectedId && hasUnsavedDraft()) {
+        if (!window.confirm("当前编辑内容尚未保存，切换文档会丢弃修改，继续？")) return;
+      }
+      const seq = ++selectSeqRef.current;
       try {
         const full = await api.knowledgeDoc(botId, id);
+        if (seq !== selectSeqRef.current) return;
         setSelectedId(full.id);
         setOpenTabs((prev) => (prev.includes(full.id) ? prev : [...prev, full.id]));
         setMobilePane("note");
@@ -348,10 +187,10 @@ export function KnowledgePage({
         loadCommits(full.id);
         if (detailRef.current) detailRef.current.scrollTop = 0;
       } catch (error) {
-        fail(error);
+        if (seq === selectSeqRef.current) fail(error);
       }
     },
-    [botId, fail, loadCommits],
+    [botId, dBody, dConfidence, dLocked, dStatus, dTags, dTitle, dType, fail, loadCommits, mode, selected, selectedId],
   );
 
   function startEdit(): void {
@@ -404,6 +243,7 @@ export function KnowledgePage({
               body: dBody,
               status: dStatus,
               confidence: dConfidence,
+              lockedByUser: dLocked,
             })
           : await api.knowledgeUpdate(botId, selectedId!, {
               title: dTitle,
@@ -436,11 +276,13 @@ export function KnowledgePage({
         if (restoring) await api.knowledgeRestore(botId, doc.id);
         else await api.knowledgeArchive(botId, doc.id);
         await load();
-        setSelectedId(null);
         setOpenTabs((prev) => prev.filter((id) => id !== doc.id));
-        setMobilePane("files");
-        setMode("read");
-        setCommits([]);
+        if (selectedId === doc.id && !restoring) {
+          setSelectedId(null);
+          setMobilePane("files");
+          setMode("read");
+          setCommits([]);
+        }
         setDiff(null);
       } catch (error) {
         fail(error);
@@ -479,10 +321,12 @@ export function KnowledgePage({
       try {
         await api.knowledgeDelete(botId, doc.id);
         await load();
-        setSelectedId(null);
         setOpenTabs((prev) => prev.filter((id) => id !== doc.id));
-        setMobilePane("files");
-        setMode("read");
+        if (selectedId === doc.id) {
+          setSelectedId(null);
+          setMobilePane("files");
+          setMode("read");
+        }
         setCommits([]);
         setDiff(null);
       } catch (error) {
@@ -1195,130 +1039,24 @@ export function KnowledgePage({
       <div className="thin-scroll min-h-0 flex-1 overflow-y-auto lg:overflow-hidden">
         <div className="mx-auto flex h-full w-full max-w-6xl 2xl:max-w-[1400px] flex-col gap-3 px-3 py-3 sm:px-6 sm:py-4">
           {tab === "index" ? (
-            <section className="min-h-0 flex-1 rounded-2xl border border-black/[0.07] bg-white">
-              <div className="flex flex-wrap items-center gap-2 border-b border-black/[0.06] px-4 py-3">
-                <div className="min-w-0 flex-1">
-                  <div className="text-[13px] font-medium text-zinc-900">每轮实际注入的 INDEX.md</div>
-                  <div className="mt-0.5 text-[11px] leading-5 text-zinc-500">
-                    只有这份索引会进入 system 上下文（最多 {INDEX_INJECT_LIMIT} 字，超出截断）。Bot 需要细节时再调用
-                    knowledge_search / knowledge_read 读取正文。
-                  </div>
-                </div>
-                <span className="rounded-full bg-black/[0.04] px-2 py-1 font-mono text-[11px] text-zinc-600">
-                  {indexLength} / {INDEX_INJECT_LIMIT} 字
-                </span>
-                <button
-                  type="button"
-                  onClick={() => void copy("index", indexText)}
-                  className="h-8 rounded-lg border border-black/10 px-2.5 text-[11px] text-zinc-700 transition hover:bg-black/[0.04]"
-                >
-                  {copied === "index" ? "已复制" : "复制"}
-                </button>
-              </div>
-              <div className="h-1 shrink-0 bg-black/[0.04]">
-                <div
-                  className="h-full bg-zinc-700"
-                  style={{ width: Math.min(100, (indexLength / INDEX_INJECT_LIMIT) * 100) + "%" }}
-                />
-              </div>
-              <pre className="thin-scroll max-h-[65dvh] min-h-[280px] overflow-auto whitespace-pre-wrap break-words px-4 py-3 font-mono text-[11.5px] leading-5 text-zinc-700">
-                {indexText || "# 知识库索引\n\n（空）"}
-              </pre>
-            </section>
+            <KnowledgeIndexTab
+              indexText={indexText}
+              indexLength={indexLength}
+              copied={copied === "index"}
+              onCopy={() => void copy("index", indexText)}
+            />
           ) : tab === "maintenance" ? (
-            <section className="min-h-0 flex-1 rounded-2xl border border-black/[0.07] bg-white">
-              <div className="flex flex-wrap items-center gap-2 border-b border-black/[0.06] px-4 py-3">
-                <div className="min-w-0 flex-1">
-                  <div className="text-[13px] font-medium text-zinc-900">
-                    整理建议 · {suggestions.length} 条
-                  </div>
-                  <div className="mt-0.5 text-[11px] leading-5 text-zinc-500">
-                    扫描重复主题、过短碎片和长期未更新的文档；只给出建议，合并/归档/删除都要你确认。结果缓存 6 小时，知识库写入后立即失效。
-                  </div>
-                </div>
-                <button
-                  type="button"
-                  onClick={() => void loadMaintenance()}
-                  disabled={maintenanceLoading}
-                  className="h-8 rounded-lg border border-black/10 px-2.5 text-[11px] text-zinc-700 transition hover:bg-black/[0.04] disabled:opacity-40"
-                >
-                  {maintenanceLoading ? "扫描中…" : "重新扫描"}
-                </button>
-              </div>
-              <div className="thin-scroll max-h-[68dvh] min-h-[280px] overflow-y-auto p-3 sm:p-4">
-                {suggestions.length === 0 ? (
-                  <div className="rounded-xl bg-black/[0.03] px-4 py-14 text-center">
-                    <p className="text-[13px] font-medium text-zinc-700">暂无整理建议</p>
-                    <p className="mt-1 text-[11.5px] text-zinc-500">
-                      知识库目前没有明显重复、碎片或过期内容。
-                    </p>
-                  </div>
-                ) : (
-                  <div className="space-y-2">
-                    {suggestions.map((suggestion) => {
-                      const meta = SUGGESTION_META[suggestion.kind];
-                      return (
-                        <div
-                          key={suggestion.id}
-                          className="rounded-xl border border-black/[0.07] bg-[#fcfcfc] p-3"
-                        >
-                          <div className="flex flex-wrap items-center gap-2">
-                            <span className={"rounded-full px-1.5 py-px text-[10px] " + meta.chip}>
-                              {meta.label}
-                            </span>
-                            <span className="min-w-0 flex-1 truncate text-[12.5px] font-medium text-zinc-900">
-                              {suggestion.title}
-                            </span>
-                            <div className="flex w-full items-center gap-1 sm:w-auto">
-                              <button
-                                type="button"
-                                onClick={() => void applySuggestion(suggestion.id, "merge")}
-                                disabled={busy}
-                                className="h-7 rounded-lg bg-zinc-900 px-2 text-[10.5px] text-white transition hover:bg-zinc-700 disabled:opacity-40"
-                              >
-                                合并为草稿
-                              </button>
-                              <button
-                                type="button"
-                                onClick={() => void applySuggestion(suggestion.id, "archive")}
-                                disabled={busy}
-                                className="h-7 rounded-lg border border-black/10 px-2 text-[10.5px] text-zinc-700 transition hover:bg-black/[0.04] disabled:opacity-40"
-                              >
-                                归档
-                              </button>
-                              <button
-                                type="button"
-                                onClick={() => void applySuggestion(suggestion.id, "delete")}
-                                disabled={busy}
-                                className="h-7 rounded-lg border border-black/10 px-2 text-[10.5px] text-zinc-700 transition hover:bg-rose-500/10 hover:text-rose-600 disabled:opacity-40"
-                              >
-                                删除
-                              </button>
-                            </div>
-                          </div>
-                          <p className="mt-1 text-[11px] leading-5 text-zinc-500">{suggestion.reason}</p>
-                          <div className="mt-2 flex flex-wrap gap-1">
-                            {suggestion.docIds.map((id) => (
-                              <button
-                                key={id}
-                                type="button"
-                                onClick={() => {
-                                  void selectDoc(id);
-                                  setTab("docs");
-                                }}
-                                className="rounded-md bg-black/[0.04] px-1.5 py-0.5 font-mono text-[10px] text-zinc-600 hover:bg-black/[0.08]"
-                              >
-                                {id}
-                              </button>
-                            ))}
-                          </div>
-                        </div>
-                      );
-                    })}
-                  </div>
-                )}
-              </div>
-            </section>
+            <KnowledgeMaintenanceTab
+              suggestions={suggestions}
+              loading={maintenanceLoading}
+              busy={busy}
+              onRefresh={() => void loadMaintenance()}
+              onApply={(id, action) => void applySuggestion(id, action)}
+              onOpenDoc={(id) => {
+                void selectDoc(id);
+                setTab("docs");
+              }}
+            />
           ) : (
             <>
               <section className="shrink-0 rounded-2xl border border-black/[0.06] bg-black/[0.02] px-3 py-2">

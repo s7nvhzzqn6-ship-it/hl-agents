@@ -109,16 +109,24 @@ export function GlobalSettingsDialog({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
-  async function patch(input: Parameters<typeof api.updateSettings>[0]): Promise<void> {
-    if (saving) return;
+  async function patch(input: Parameters<typeof api.updateSettings>[0]): Promise<boolean> {
+    if (saving) return false;
     setSaving(true);
     setError(null);
     try {
       const updated = await api.updateSettings(input);
-      applyView(updated);
+      setView(updated);
+      // 只回填本次提交的字段，避免把“通用”页未保存的草稿一起覆盖
+      if (input.defaultMaxSteps !== undefined) setGSteps(String(updated.maxSteps));
+      if (input.defaultMaxToolCalls !== undefined) setGTools(String(updated.maxToolCalls));
+      if (input.defaultWorkspace !== undefined) setGWorkspace(updated.defaultWorkspace);
+      if (input.hostName !== undefined) setGHostName(updated.hostName);
+      if (input.uiFontSize !== undefined) setGFontSize(updated.uiFontSize);
       onChanged();
+      return true;
     } catch (caught) {
       setError(caught instanceof Error ? caught.message : String(caught));
+      return false;
     } finally {
       setSaving(false);
     }
@@ -332,20 +340,31 @@ export function GlobalSettingsDialog({
       : view.models.some((item) => item.name === name)
         ? view.models.map((item) => (item.name === name ? entry : item))
         : [...view.models, entry];
-    await patch({ models: nextModels });
+    if (!(await patch({ models: nextModels }))) return;
     resetModelForm();
     setModelEditorOpen(false);
   }
 
   async function removeModel(name: string): Promise<void> {
     if (!view || view.models.length <= 1) return;
+    if (!window.confirm("删除模型「" + name + "」？关联的 API Key 引用会一并移除。")) return;
     await patch({ models: view.models.filter((item) => item.name !== name) });
   }
 
   function saveGeneral(): void {
+    const steps = Number.parseInt(gSteps, 10);
+    const tools = Number.parseInt(gTools, 10);
+    if (!Number.isInteger(steps) || steps < 1 || steps > 50) {
+      setError("每轮步数需为 1..50 的整数");
+      return;
+    }
+    if (!Number.isInteger(tools) || tools < 0 || tools > 200) {
+      setError("工具调用上限需为 0..200 的整数");
+      return;
+    }
     void patch({
-      defaultMaxSteps: Number.parseInt(gSteps, 10) || 16,
-      defaultMaxToolCalls: Number.parseInt(gTools, 10) || 32,
+      defaultMaxSteps: steps,
+      defaultMaxToolCalls: tools,
       defaultWorkspace: gWorkspace.trim(),
       hostName: gHostName.trim(),
       uiFontSize: gFontSize,

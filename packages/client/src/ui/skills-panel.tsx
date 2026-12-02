@@ -381,7 +381,10 @@ export function SkillsPage({
               <div className="mt-3 space-y-2">
                 <input
                   value={installUrl}
-                  onChange={(event) => setInstallUrl(event.target.value)}
+                  onChange={(event) => {
+                    setInstallUrl(event.target.value);
+                    setPreview(null);
+                  }}
                   placeholder="https://github.com/owner/repo 或 /tree/main/skills/xxx"
                   spellCheck={false}
                   className="h-9 w-full rounded-lg border border-black/[0.08] bg-white px-3 text-[13px] text-zinc-900 placeholder:text-zinc-400 focus:border-black/[0.18] focus:outline-none"
@@ -389,14 +392,20 @@ export function SkillsPage({
                 <div className="grid gap-2 sm:grid-cols-2">
                   <input
                     value={installRef}
-                    onChange={(event) => setInstallRef(event.target.value)}
+                    onChange={(event) => {
+                      setInstallRef(event.target.value);
+                      setPreview(null);
+                    }}
                     placeholder="分支 / tag / commit（可选）"
                     spellCheck={false}
                     className="h-9 w-full rounded-lg border border-black/[0.08] bg-white px-3 text-[13px] text-zinc-900 placeholder:text-zinc-400 focus:border-black/[0.18] focus:outline-none"
                   />
                   <input
                     value={installSubdir}
-                    onChange={(event) => setInstallSubdir(event.target.value)}
+                    onChange={(event) => {
+                      setInstallSubdir(event.target.value);
+                      setPreview(null);
+                    }}
                     placeholder="子目录（可选）"
                     spellCheck={false}
                     className="h-9 w-full rounded-lg border border-black/[0.08] bg-white px-3 text-[13px] text-zinc-900 placeholder:text-zinc-400 focus:border-black/[0.18] focus:outline-none"

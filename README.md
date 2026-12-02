@@ -168,7 +168,7 @@ hl-agents/
 │   ├── host/         # HTTP/SSE、BotManager 与各存储
 │   │   └── manager/  # 分领域门面：API、工具、定时/执行手/设置/附件
 │   ├── code-agents/  # pi / CodeBuddy 执行手适配与工具
-│   └── client/       # React UI 组件
+│   └── client/       # React UI：ui/App 壳、ui/app 通用组件、各领域 panel
 ├── apps/
 │   ├── web/          # Vite Web 壳
 │   └── desktop/      # Electron 桌面壳

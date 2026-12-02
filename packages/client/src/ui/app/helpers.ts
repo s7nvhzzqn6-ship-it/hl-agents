@@ -1,0 +1,258 @@
+import type { AttachmentView, BotSummary, ServerEvent, TurnView } from "@hl/protocol";
+import type { GrokPhase } from "../bot-avatar.tsx";
+
+export type Connection = "connecting" | "open" | "reconnecting";
+
+export type RunPayload = Extract<ServerEvent, { type: "run" }>["event"];
+export type PendingSend = {
+  clientTurnId: string;
+  input: string;
+  attachments: AttachmentView[];
+  botId: string;
+  steering: boolean;
+};
+export type PendingAttachment = AttachmentView & { uploading?: boolean; previewUrl?: string };
+export const MAX_ATTACHMENTS = 8;
+export const MAX_ATTACHMENT_BYTES = 50 * 1024 * 1024;
+export const INPUT_HISTORY_LIMIT = 100;
+
+export function inputHistoryKey(botId: string): string {
+  return "hl.inputHistory." + botId;
+}
+
+export function loadInputHistory(botId: string): string[] {
+  try {
+    const raw = localStorage.getItem(inputHistoryKey(botId));
+    if (!raw) return [];
+    const parsed = JSON.parse(raw) as unknown;
+    if (!Array.isArray(parsed)) return [];
+    return parsed
+      .filter((item): item is string => typeof item === "string" && item.trim().length > 0)
+      .slice(-INPUT_HISTORY_LIMIT);
+  } catch {
+    return [];
+  }
+}
+
+export function saveInputHistory(botId: string, entries: string[]): void {
+  try {
+    localStorage.setItem(inputHistoryKey(botId), JSON.stringify(entries));
+  } catch {
+    // 隐私模式或存储满时忽略
+  }
+}
+
+export const BOT_DONE_TTL_MS = 5 * 60_000;
+export const BOT_SEEN_PREFIX = "hl.botSeen.";
+export interface PopupPos {
+  right: number;
+  bottom: number;
+  width: number;
+  maxHeight: number;
+}
+
+/** 悬浮面板贴着触发图标：底边在图标上方几像素，水平以图标中心对齐，窄屏钳制在视口内 */
+export function popupPosition(anchor: DOMRect, width: number, cap: number): PopupPos {
+  const margin = 12;
+  const gap = 6;
+  const panelWidth = Math.max(200, Math.min(width, window.innerWidth - margin * 2));
+  const anchorCenter = (anchor.left + anchor.right) / 2;
+  const maxLeft = Math.max(margin, window.innerWidth - margin - panelWidth);
+  const left = Math.min(Math.max(margin, anchorCenter - panelWidth / 2), maxLeft);
+  const right = window.innerWidth - left - panelWidth;
+  const available = Math.max(120, anchor.top - margin - gap);
+  return {
+    right,
+    bottom: Math.max(margin, window.innerHeight - anchor.top + gap),
+    width: panelWidth,
+    maxHeight: Math.max(120, Math.min(available, cap, window.innerHeight - margin * 2)),
+  };
+}
+
+export function seenCompletionOf(botId: string): string | null {
+  try {
+    return localStorage.getItem(BOT_SEEN_PREFIX + botId);
+  } catch {
+    return null;
+  }
+}
+
+export function markCompletionSeen(bot: BotSummary | undefined): void {
+  if (!bot?.lastTurn) return;
+  try {
+    localStorage.setItem(BOT_SEEN_PREFIX + bot.id, bot.lastTurn.id);
+  } catch {
+    // 忽略隐私模式
+  }
+}
+
+/** 把宿主的活动态 + 最近终态折叠成侧栏头像要显示的六态。 */
+export function displayPhaseOf(bot: BotSummary): GrokPhase {
+  const active = bot.phase ?? (bot.runtime === "running" ? "thinking" : "idle");
+  if (active !== "idle") return active;
+  const last = bot.lastTurn;
+  if (!last) return "idle";
+  if (last.status !== "done" && last.status !== "failed") return "idle";
+  if (Date.now() - last.endedAt > BOT_DONE_TTL_MS) return "idle";
+  if (seenCompletionOf(bot.id) === last.id) return "idle";
+  return last.status === "done" ? "done" : "blocked";
+}
+
+export function applyRun(turn: TurnView, event: RunPayload): TurnView {
+  if (event.type === "text" && turn.assistant) {
+    return {
+      ...turn,
+      assistant: { ...turn.assistant, content: (turn.assistant.content ?? "") + event.delta },
+    };
+  }
+  if (event.type === "thinking" && turn.assistant) {
+    return {
+      ...turn,
+      assistant: { ...turn.assistant, thinking: (turn.assistant.thinking ?? "") + event.delta },
+    };
+  }
+  if (event.type === "tool_call") {
+    return {
+      ...turn,
+      tools: [
+        ...turn.tools,
+        {
+          callId: event.call.id,
+          name: event.call.name,
+          state: "running",
+          summary: summarize(event.call.name, event.call.arguments),
+        },
+      ],
+    };
+  }
+  if (event.type === "tool_result") {
+    return {
+      ...turn,
+      tools: turn.tools.map((tool) =>
+        tool.callId === event.call.id
+          ? {
+              ...tool,
+              state: event.result.ok ? "done" : "error",
+              preview: preview(event.result.content),
+              errorCode: event.result.error?.code,
+            }
+          : tool,
+      ),
+    };
+  }
+  return turn;
+}
+
+export function formatBytes(size: number): string {
+  if (size < 1024) return size + " B";
+  if (size < 1024 * 1024) return (size / 1024).toFixed(1) + " KB";
+  return (size / (1024 * 1024)).toFixed(1) + " MB";
+}
+
+
+export function pendingTurn(
+  clientTurnId: string,
+  input: string,
+  botId: string,
+  attachments: AttachmentView[] = [],
+): TurnView {
+  const now = Date.now();
+  return {
+    id: "pending-" + clientTurnId,
+    botId,
+    clientTurnId,
+    status: "running",
+    startedAt: now,
+    user: {
+      id: "pending-user-" + clientTurnId,
+      role: "user",
+      content: input,
+      attachments: attachments.length ? attachments : undefined,
+      createdAt: now,
+    },
+    assistant: {
+      id: "pending-assistant-" + clientTurnId,
+      role: "assistant",
+      content: "",
+      thinking: "",
+      deliveryStatus: "streaming",
+      createdAt: now,
+    },
+    tools: [],
+  };
+}
+
+export function summarize(name: string, args: string): string {
+  try {
+    const parsed = JSON.parse(args) as Record<string, unknown>;
+    if (name === "bash" && typeof parsed.command === "string") {
+      return parsed.command.replace(/\s+/g, " ").slice(0, 100);
+    }
+    if (typeof parsed.title === "string" && typeof parsed.message === "string") {
+      return (parsed.title + "：" + parsed.message).slice(0, 100);
+    }
+    for (const key of ["path", "query", "url", "name"]) {
+      if (typeof parsed[key] === "string") return String(parsed[key]).slice(0, 100);
+    }
+  } catch {
+    return args.slice(0, 100);
+  }
+  return "";
+}
+
+export function preview(content: string): string {
+  return content.trim().split("\n").slice(0, 6).join("\n").slice(0, 1200);
+}
+
+export function newClientTurnId(): string {
+  const cryptoApi = globalThis.crypto;
+  if (cryptoApi && "randomUUID" in cryptoApi) return "ct-" + cryptoApi.randomUUID();
+  return "ct-" + Date.now() + "-" + Math.random().toString(16).slice(2);
+}
+
+export function initials(name: string): string {
+  return name.trim().slice(0, 2) || "hl";
+}
+
+export function formatTokens(value: number): string {
+  if (value >= 1_000_000) return (value / 1_000_000).toFixed(2) + "M";
+  if (value >= 1000) return (value / 1000).toFixed(1) + "k";
+  return String(value);
+}
+
+export function formatClock(value: number): string {
+  return new Date(value).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
+}
+
+
+export function statusLabel(phase: string): string {
+  if (phase === "working") return "正在处理";
+  if (phase === "thinking") return "思考中";
+  if (phase === "waiting") return "等待确认";
+  if (phase === "done") return "刚完成";
+  if (phase === "blocked") return "已阻止";
+  return "待命";
+}
+
+export function statusPillClass(phase: string): string {
+  if (phase === "working") return "border-black/[0.08] bg-black/[0.07] text-zinc-800";
+  if (phase === "thinking") return "border-sky-500/20 bg-sky-400/[0.10] text-sky-700";
+  if (phase === "waiting") return "border-amber-500/30 bg-amber-400/[0.18] text-amber-700";
+  if (phase === "blocked") return "border-rose-500/30 bg-rose-400/[0.08] text-rose-600";
+  if (phase === "done") return "border-emerald-500/20 bg-emerald-400/[0.12] text-emerald-700";
+  return "border-black/[0.08] bg-black/[0.03] text-zinc-500";
+}
+
+export function connectionDot(connection: Connection): string {
+  if (connection === "open") return "bg-emerald-400";
+  if (connection === "reconnecting") return "bg-amber-400";
+  return "bg-zinc-500";
+}
+
+export function connectionLabel(connection: Connection): string {
+  if (connection === "open") return "已连接";
+  if (connection === "reconnecting") return "重连中";
+  return "连接中";
+}
+
+

@@ -27,6 +27,8 @@
 
 核心 `manager.ts` 只保留状态与编排：`init` / `close`、`ensureState`、runtime 构建、Turn 主链路、任务派发与事件广播。新增领域逻辑优先放进 `manager/`，避免核心类继续膨胀。
 
+`packages/client/src/ui/` 以 `App.tsx` 为壳：`ui/app/` 放通用展示组件与格式化工具，`ui/knowledge/`、`ui/mcp/`、`ui/code-agent/`、`ui/bot-settings/` 放对应面板的纯函数与子组件；面板本身只保留状态与编排。
+
 依赖方向：`client / desktop / web → protocol + host HTTP/SSE`；`host → protocol + harness + agent-core + ai`；`harness → agent-core + ai`。
 
 ## 运行链路
