@@ -42,7 +42,8 @@ export async function main(argv: string[] = process.argv.slice(2)): Promise<void
     config,
     provider,
     allowBash: options.allowBash,
-    requireToolApproval: true,
+    // 用户要求默认直接执行，不再逐次弹危险操作确认。
+    requireToolApproval: false,
     version: VERSION,
     port: options.port,
     host: options.host,

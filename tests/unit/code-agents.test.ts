@@ -140,7 +140,17 @@ test("code agents: code_task 成功时返回摘要与改动文件", async () => 
     const stored = await store.read("dev");
     assert.ok(stored);
     assert.equal(stored?.sessionId, "session-1");
-    assert.ok(existsSync(path.join(dataRoot, "dev", "runs", `${result.meta?.taskId}.log`)));
+    // 日志按 provider 存，同一会话的多次派活写在一起
+    const logPath = path.join(dataRoot, "dev", "runs", "pi.log");
+    assert.ok(existsSync(logPath));
+    // 日志必须包含完整的 task_brief：ACP 的 session_info title 会截断，界面靠这条显示任务
+    const lines = (await readFile(logPath, "utf8")).split("\n");
+    const briefLine = lines.find((line) => line.includes('"sessionUpdate":"task_brief"'));
+    assert.ok(briefLine, "应写入 task_brief 记录");
+    const brief = JSON.parse(briefLine!) as { sessionUpdate: string; text: string };
+    assert.equal(brief.sessionUpdate, "task_brief");
+    assert.match(brief.text, /## 目标\n加一个文件/);
+    assert.match(brief.text, /## 验收标准\nanswer\.js 存在/);
   } finally {
     resetCodeAgentLocks();
     await rm(workspace, { recursive: true, force: true });
@@ -427,15 +437,18 @@ test("code agents: 配置 store 按 provider 隔离落盘", async () => {
   }
 });
 
-test("code agents: 执行日志可列出与读取，非法 taskId 被拒绝", async () => {
+test("code agents: 同一 provider 的多次派活合并为一条会话记录", async () => {
   const dataDir = await mkdtemp(path.join(os.tmpdir(), "hl-code-runs-"));
   const store = new CodeAgentSessionStore(dataDir);
   try {
-    await store.appendRunLog("dev", "code-abc123", '{"sessionUpdate":"agent_message_chunk"}\n');
+    await store.appendRunLog("dev", "code-aaa", '{"sessionUpdate":"task_brief","text":"第一次"}\n', "pi");
+    await store.appendRunLog("dev", "code-bbb", '{"sessionUpdate":"task_brief","text":"第二次"}\n', "pi");
     const runs = await store.listRuns("dev");
     assert.equal(runs.length, 1);
-    assert.equal(runs[0]?.taskId, "code-abc123");
-    assert.ok((await store.readRun("dev", "code-abc123"))?.includes("agent_message_chunk"));
+    assert.equal(runs[0]?.taskId, "pi");
+    const raw = await store.readRun("dev", "pi");
+    assert.ok(raw?.includes("第一次"));
+    assert.ok(raw?.includes("第二次"));
     assert.equal(await store.readRun("dev", "..%2Fsecret"), null);
     assert.equal((await store.listRuns("other")).length, 0);
   } finally {

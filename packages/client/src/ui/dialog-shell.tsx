@@ -1,0 +1,120 @@
+import { XIcon, SettingsIcon } from "./icons.tsx";
+
+export function DialogShell({
+  title,
+  subtitle,
+  onClose,
+  children,
+  tabs,
+  activeTab,
+  onTab,
+  wide = false,
+}: {
+  title: string;
+  subtitle: string;
+  onClose: () => void;
+  children: React.ReactNode;
+  tabs?: Array<{ key: string; label: string }>;
+  activeTab?: string;
+  onTab?: (key: string) => void;
+  wide?: boolean;
+}) {
+  return (
+    <div className="fixed inset-0 z-50 flex items-center justify-center px-4">
+      <button
+        type="button"
+        aria-label="关闭设置"
+        onClick={onClose}
+        className="absolute inset-0 bg-black/30 backdrop-blur-sm"
+      />
+      <div
+        role="dialog"
+        aria-modal="true"
+        aria-label={title}
+        className={
+          "relative flex max-h-[88dvh] w-full flex-col overflow-hidden rounded-2xl border border-black/[0.08] bg-white shadow-[0_40px_120px_-24px_rgba(0,0,0,0.18)] " +
+          (wide ? "max-w-3xl" : "max-w-2xl")
+        }
+      >
+        {/* 固定头部：标题 + Tab + 关闭 */}
+        <div className="shrink-0 border-b border-black/[0.07] bg-white/95 px-5 pb-3 pt-4">
+          <div className="flex items-start gap-3">
+            <span className="flex h-9 w-9 items-center justify-center rounded-xl bg-black/[0.03] text-zinc-600">
+              <SettingsIcon size={17} />
+            </span>
+            <div className="min-w-0 flex-1">
+              <h2 className="text-[20px] font-semibold tracking-tight text-zinc-900">{title}</h2>
+              <p className="mt-0.5 text-[13px] text-zinc-500">{subtitle}</p>
+            </div>
+            <button
+              type="button"
+              onClick={onClose}
+              className="flex h-8 w-8 items-center justify-center rounded-lg text-zinc-500 hover:bg-black/[0.05] hover:text-zinc-800"
+              aria-label="关闭"
+            >
+              <XIcon size={15} />
+            </button>
+          </div>
+          {tabs && tabs.length > 0 ? (
+            <div className="mt-3 flex gap-1 overflow-x-auto pb-0.5">
+              {tabs.map((tab) => (
+                <button
+                  key={tab.key}
+                  type="button"
+                  onClick={() => onTab?.(tab.key)}
+                  className={
+                    "shrink-0 whitespace-nowrap rounded-lg px-3 py-1.5 text-[12px] font-medium transition " +
+                    (activeTab === tab.key
+                      ? "bg-black/[0.07] text-zinc-900"
+                      : "text-zinc-500 hover:bg-black/[0.04] hover:text-zinc-700")
+                  }
+                >
+                  {tab.label}
+                </button>
+              ))}
+            </div>
+          ) : null}
+        </div>
+        {/* 内容区独立滚动 */}
+        <div className="thin-scroll min-h-0 flex-1 overflow-y-auto p-4 sm:p-5">{children}</div>
+      </div>
+    </div>
+  );
+}
+
+
+export function Toggle({
+  checked,
+  disabled,
+  label,
+  onChange,
+}: {
+  checked: boolean;
+  disabled?: boolean;
+  label: string;
+  onChange: (next: boolean) => void;
+}) {
+  return (
+    <button
+      type="button"
+      role="switch"
+      aria-checked={checked}
+      aria-label={label}
+      disabled={disabled}
+      onClick={() => onChange(!checked)}
+      className={
+        "relative h-5 w-9 shrink-0 rounded-full transition " +
+        (checked ? "bg-zinc-900" : "bg-black/[0.18]") +
+        (disabled ? " opacity-40" : "")
+      }
+    >
+      <span
+        className={
+          "absolute top-0.5 h-4 w-4 rounded-full bg-white shadow-sm transition-all " +
+          (checked ? "left-[18px]" : "left-0.5")
+        }
+      />
+    </button>
+  );
+}
+

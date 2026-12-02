@@ -87,6 +87,7 @@ export function normalizeCodeAgent(value: unknown): CodeAgentSettings | undefine
     provider: provider as CodeAgentSettings["provider"],
     permission,
     ...(model ? { model } : {}),
+    ...(raw.codeOnly === true ? { codeOnly: true } : {}),
   };
 }
 

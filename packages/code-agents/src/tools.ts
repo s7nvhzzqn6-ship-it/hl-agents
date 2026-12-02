@@ -154,8 +154,8 @@ export function createCodeAgentTools(options: CodeAgentToolsOptions): Tool[] {
   const codeTask: Tool = {
     name: "code_task",
     description:
-      "把一次完整的编码任务派给挂载的编码执行手（pi 或 CodeBuddy）。执行手会在当前 workspace 内读写文件并运行命令，" +
-      "完成后返回改动摘要。适合跨文件重构、实现整块功能、修跨文件 bug；改一两行请自己用 edit 工具。",
+      "唯一能改动代码的工具：挂了执行手后 write/edit/bash 已由系统移除，所有写操作与命令必须用它派给执行手。" +
+      "它会在当前 workspace 内读写文件并运行命令，返回改动摘要。只读查看文件内容请用 read。",
     risk: "destructive",
     idempotent: false,
     inputSchema: {
@@ -227,7 +227,12 @@ export function createCodeAgentTools(options: CodeAgentToolsOptions): Tool[] {
       const resumeSessionId = sameSession && !sameSession.resumeDisabled ? sameSession.sessionId : undefined;
       const priorSummary = sameSession?.resumeDisabled ? sameSession.summary : undefined;
 
-      const logLines: string[] = [];
+      // ACP 的 session_info_update.title 会被执行手截断，完整 brief 必须自己写进日志，
+      // 否则界面只能显示半截任务。首行是结构化 JSON，前端解析器优先读它。
+      const brief = buildBrief(record, priorSummary);
+      const logLines: string[] = [
+        JSON.stringify({ sessionUpdate: "task_brief", text: brief, at: new Date().toISOString() }),
+      ];
       let usage: { used: number; size: number } | undefined;
       let client: CodeAgentClientLike | undefined;
       try {
@@ -256,7 +261,7 @@ export function createCodeAgentTools(options: CodeAgentToolsOptions): Tool[] {
         task.client = client;
 
         const started = now();
-        const result = await withTimeout(client.prompt(buildBrief(record, priorSummary)), timeoutMs);
+        const result = await withTimeout(client.prompt(brief), timeoutMs);
         const durationMs = now() - started;
 
         if (result === TIMEOUT) {

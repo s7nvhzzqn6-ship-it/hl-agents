@@ -360,3 +360,94 @@ test("code agents e2e: 执行记录接口可读，未接管时发消息返回 40
     await rm(dataDir, { recursive: true, force: true });
   }
 });
+
+test("code agents e2e: 挂执行手后代码强制移除写工具并保留 read", async () => {
+  const dataDir = await mkdtemp(path.join(os.tmpdir(), "hl-code-only-e2e-"));
+  const botsDir = path.join(dataDir, "bots-registry");
+  const workspace = await makeRepo();
+  await writeBot(botsDir, "main", {
+    schemaVersion: 1,
+    id: "main",
+    name: "主助手",
+    kind: "main",
+    roleId: "principal",
+    status: "active",
+  });
+  const server = await startWebServer({
+    config: {
+      apiKey: "fake",
+      baseUrl: "http://fake",
+      model: "fake",
+      workspace,
+      maxSteps: 4,
+      maxToolCalls: 4,
+      maxContextChars: 200_000,
+      configPath: null,
+      mcp: { servers: [] },
+    },
+    provider: new QuietProvider(),
+    allowBash: true,
+    dataDir,
+    botsDir,
+    skillsDir: path.join(dataDir, "skills"),
+    skillLocalDirs: [],
+    port: 0,
+  });
+
+  try {
+    const cookie = await authCookie(server);
+    const headers = { cookie, "content-type": "application/json" };
+    const url = server.url + "/api/bots/main/settings";
+
+    const baseline = await json<BotSettingsView>(url, { headers });
+    assert.equal(baseline.status, 200);
+    for (const name of ["read", "write", "edit", "bash"]) {
+      assert.ok(baseline.body.availableTools.some((tool) => tool.name === name));
+    }
+
+    // 默认：挂了执行手就移除写工具，保留 read
+    const enabled = await json<BotSettingsView>(url, {
+      method: "PATCH",
+      headers,
+      body: JSON.stringify({
+        codeAgent: { provider: "pi", permission: "workspace-write" },
+      }),
+    });
+    assert.equal(enabled.status, 200);
+    const names = enabled.body.availableTools.map((tool) => tool.name);
+    for (const name of ["write", "edit", "bash"]) {
+      assert.ok(!names.includes(name), `${name} 应由代码强制移除`);
+    }
+    assert.ok(names.includes("read"), "read 默认保留，看文件自己读");
+    assert.ok(names.includes("code_task"));
+    assert.ok(names.includes("code_status"));
+    assert.ok(names.includes("bot_list"));
+    assert.ok(names.includes("task_assign"));
+
+    // codeOnly：连 read 也移除
+    const readOnlyOff = await json<BotSettingsView>(url, {
+      method: "PATCH",
+      headers,
+      body: JSON.stringify({
+        codeAgent: { provider: "pi", permission: "workspace-write", codeOnly: true },
+      }),
+    });
+    assert.equal(readOnlyOff.status, 200);
+    assert.ok(!readOnlyOff.body.availableTools.some((tool) => tool.name === "read"));
+
+    // 卸载执行手后工具恢复
+    const disabled = await json<BotSettingsView>(url, {
+      method: "PATCH",
+      headers,
+      body: JSON.stringify({ codeAgent: null }),
+    });
+    assert.equal(disabled.status, 200);
+    for (const name of ["read", "write", "edit", "bash"]) {
+      assert.ok(disabled.body.availableTools.some((tool) => tool.name === name));
+    }
+  } finally {
+    await server.close();
+    await rm(workspace, { recursive: true, force: true });
+    await rm(dataDir, { recursive: true, force: true });
+  }
+});

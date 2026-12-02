@@ -98,7 +98,8 @@ export async function startEmbeddedHost(options: {
     provider,
     // bash 工具依赖 PATH 里的 bash（Windows 上由 Git Bash 提供）；没有就关掉
     allowBash: process.env.HL_DESKTOP_BASH === "0" ? false : bashAvailable(),
-    requireToolApproval: true,
+    // 用户要求默认直接执行，不再逐次弹危险操作确认。
+    requireToolApproval: false,
     port: parsePort(),
     // 手机扫码连接需要 host 监听局域网；默认仍只绑 loopback，显式 opt-in 才开放
     ...(lanEnabled ? { host: "0.0.0.0" } : {}),

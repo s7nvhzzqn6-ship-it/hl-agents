@@ -595,3 +595,20 @@ html {
   .sm\:text-\[11\.5px\] { font-size: calc(11.5px * var(--ui-font-scale)); }
   .sm\:text-\[32px\] { font-size: calc(32px * var(--ui-font-scale)); }
 }
+
+/* 编码执行手接管会话：流式输出光标 */
+.streaming-cursor::after {
+  content: "";
+  display: inline-block;
+  width: 6px;
+  height: 1em;
+  margin-left: 2px;
+  vertical-align: -0.15em;
+  background: currentColor;
+  opacity: 0.5;
+  animation: hl-cursor-blink 1s step-end infinite;
+}
+
+@keyframes hl-cursor-blink {
+  50% { opacity: 0; }
+}

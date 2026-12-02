@@ -355,6 +355,8 @@ export interface CodeAgentSettings {
   /** 自由文本；写入时通过 session/set_config_option 应用。留空用全局默认 */
   model?: string;
   permission: CodeAgentPermission;
+  /** 全权委托：开启后 Bot 只剩 code_* 与协作工具，所有事（含看文件/做 PPT）都派给执行手 */
+  codeOnly?: boolean;
 }
 
 /**

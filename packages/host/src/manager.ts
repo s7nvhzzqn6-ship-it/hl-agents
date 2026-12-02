@@ -189,6 +189,11 @@ function parseVaultFields(raw: unknown): VaultFieldInput[] {
 
 const MAX_RING = 2000;
 const MAX_INPUT = 32_000;
+/**
+ * 挂了执行手后由代码强制改派的写工具：Bot 拿不到它们，只能走 code_task。
+ * read 默认保留——用户看文件内容时自己读，不必派活。
+ */
+const DELEGATED_WRITE_TOOLS = new Set(["write", "edit", "bash"]);
 /** pi 各家 provider 对应的 API key 环境变量名 */
 const PI_KEY_ENV: Record<string, string> = {
   deepseek: "DEEPSEEK_API_KEY",
@@ -764,7 +769,12 @@ export class BotManager {
     codeAgent?: CodeAgentSettings,
   ): AgentRuntime {
     const entry = this.modelEntry(model);
-    const mcpTools = this.mcpToolsFor(botId, enabledMcpServers, enabledMcpTools);
+    const codeOnly = codeAgent?.codeOnly === true;
+    // 全权委托模式：Bot 只剩 code_* 与协作工具，skills/MCP/连接器一律不注入，
+    // 所有事情（包括写 PPT）都只能派给执行手。
+    const mcpTools = codeOnly
+      ? []
+      : this.mcpToolsFor(botId, enabledMcpServers, enabledMcpTools);
     // 编码执行手按 Bot 独立配置：只要是这个 Bot 自己显式选了 provider 才注入，
     // 与 kind 无关（每个 Bot 都有自己的 workspace，隔离在 Bot 这一层完成）
     const codeTools =
@@ -796,14 +806,24 @@ export class BotManager {
       enabledConnectors === undefined
         ? connectorPackages
         : connectorPackages.filter((pkg) => enabledConnectors.includes(pkg.id));
+    // 代码强制：挂了执行手的 Bot 不注入 write/edit/bash，写操作必须走 code_task。
+    // read 保留（看文件自己读）；codeOnly 时连 read 一起移除。
+    // 关键：没挂执行手时保持 white list = undefined，避免全量列表漏掉内部工具（history_search 等）。
+    const removed = new Set<string>(DELEGATED_WRITE_TOOLS);
+    if (codeOnly) removed.add("read");
+    const baseTools = codeAgent
+      ? (enabledTools ?? this.availableToolsFor(botId).map((tool) => tool.name)).filter(
+          (name) => !removed.has(name),
+        )
+      : enabledTools;
     // enabledTools 只约束内置/协作工具；MCP 与执行手工具由各自开关单独决定，
     // 这样历史 Bot 保存的显式工具白名单不会把新加的工具挡掉。
     const toolWhitelist =
-      enabledTools === undefined
+      baseTools === undefined
         ? undefined
         : [
             ...new Set([
-              ...enabledTools,
+              ...baseTools,
               ...mcpTools.map((tool) => tool.name),
               ...codeTools.map((tool) => tool.name),
             ]),
@@ -812,8 +832,8 @@ export class BotManager {
     const memory = this.memoryPrompt(botId);
     const knowledgeSummary = this.knowledgeSummaryCache.get(botId);
     const rolePrompt = this.rolePromptFor(botId, kind);
-    const skillMenu = this.skills.registry.menuText(enabledSkills ?? null);
-    const connectorHint = connectorHintText(activeConnectorPackages);
+    const skillMenu = codeOnly ? "" : this.skills.registry.menuText(enabledSkills ?? null);
+    const connectorHint = codeOnly ? "" : connectorHintText(activeConnectorPackages);
     const harnessOptions: HarnessOptions = {
       config: {
         ...this.config,
@@ -851,12 +871,14 @@ export class BotManager {
       ],
       enabledTools: toolWhitelist,
       skillMenu,
-      skillTools: createSkillTools(this.skills.registry, {
-        enabledIds: enabledSkills ?? null,
-      }),
-      connectorTools: createConnectorTools(connectorPackages, async (input) =>
-        await this.connectors.call(input),
-      { enabledIds: enabledConnectors ?? null }),
+      skillTools: codeOnly
+        ? []
+        : createSkillTools(this.skills.registry, { enabledIds: enabledSkills ?? null }),
+      connectorTools: codeOnly
+        ? []
+        : createConnectorTools(connectorPackages, async (input) =>
+            await this.connectors.call(input),
+          { enabledIds: enabledConnectors ?? null }),
       connectorHint,
       historySearch: true,
     };
@@ -1396,12 +1418,21 @@ export class BotManager {
   }
 
   private rolePromptFor(botId: string, kind: "main" | "sub"): string | undefined {
-    // 派活标准的唯一依据是任务规模与迭代深度，不是权限（两者都在同一个 workspace）。
-    const codeAgentLines = this.states.get(botId)?.profile.codeAgent
-      ? [
-          "- 你挂了编码执行手：跨文件重构、实现整块功能、修跨文件 bug 用 code_task 派给它；改一行、加一个函数、看代码自己动手，别为小事派活。",
-          "- code_task 返回的是结论与改动清单；不满意可以带具体要求再派一次，不要自己重做一遍。",
-        ]
+    // 派活标准按「任务性质」而非规模：只读查看自己来，凡是会改动代码的活一律交给执行手。
+    const codeAgentProfile = this.states.get(botId)?.profile.codeAgent;
+    const codeAgentLines = codeAgentProfile
+      ? codeAgentProfile.codeOnly
+        ? [
+            "- 你开启了「全权委托」：所有执行工具（read / write / edit / bash、skills、MCP、连接器）已由系统移除，你只能派活和汇报，不能自己动手。",
+            "- 任何事情——包括写代码、跑命令、看文件、做 PPT、查资料——都要写成清楚的 brief 用 code_task 派给执行手，然后验收结论并汇报。",
+            "- code_task 返回结论与改动清单；不满意就带具体要求再派一次。",
+          ]
+        : [
+            "- 你挂了编码执行手，写操作工具（write / edit / bash）已由系统移除，无法自己调用；要改代码、跑命令只能用 code_task 派给执行手。",
+            "- 看文件用 read；做 PPT、查资料这类非编码任务，用自己的 skills / MCP / 连接器工具，不必派给执行手。",
+            "- 你要做的是理解需求、写清 brief、验收执行手返回的结论与改动清单，然后汇总汇报。",
+            "- code_task 返回结论与改动清单；不满意就带具体要求再派一次，不要自己重做。",
+          ]
       : [];
     if (kind === "sub") {
       return [
@@ -3574,23 +3605,35 @@ export class BotManager {
       risk: tool.risk,
       description: tool.description,
     }));
+    const profile = this.states.get(botId)?.profile;
+    const removed = profile?.codeAgent
+      ? new Set<string>([
+          ...DELEGATED_WRITE_TOOLS,
+          ...(profile.codeAgent.codeOnly === true ? ["read"] : []),
+        ])
+      : null;
+    const codeOnly = profile?.codeAgent?.codeOnly === true;
     return [
-      ...core,
+      ...(removed ? core.filter((tool) => !removed.has(tool.name)) : core),
       ...extra,
-      ...this.mcp.toolSummaries().map((tool) => ({
-        name: tool.name,
-        risk: tool.risk,
-        description: tool.description,
-      })),
-      ...this.connectorPackageDefinitions()
-        .filter((pkg) => this.enabledConnectorsFor(this.states.get(botId)?.profile ?? ({} as BotSettings)).includes(pkg.id))
-        .flatMap((pkg) =>
-        pkg.tools.map((tool) => ({
-          name: tool.name,
-          risk: tool.risk,
-          description: tool.description,
-        })),
-      ),
+      ...(codeOnly
+        ? []
+        : this.mcp.toolSummaries().map((tool) => ({
+            name: tool.name,
+            risk: tool.risk,
+            description: tool.description,
+          }))),
+      ...(codeOnly
+        ? []
+        : this.connectorPackageDefinitions()
+            .filter((pkg) => this.enabledConnectorsFor(profile ?? ({} as BotSettings)).includes(pkg.id))
+            .flatMap((pkg) =>
+              pkg.tools.map((tool) => ({
+                name: tool.name,
+                risk: tool.risk,
+                description: tool.description,
+              })),
+            )),
       ...(this.states.get(botId)?.profile.codeAgent
         ? [
             { name: "code_task", risk: "destructive", description: "把编码任务派给挂载的执行手" },
@@ -4831,6 +4874,7 @@ export class BotManager {
           provider: adapter.provider,
           permission,
           ...(model ? { model } : {}),
+          ...(raw.codeOnly === true ? { codeOnly: true } : {}),
         };
         codeAgentChanged = JSON.stringify(profile.codeAgent ?? null) !== JSON.stringify(next);
         profile.codeAgent = next;
@@ -7544,7 +7588,7 @@ function attachmentManifest(attachments: AttachmentView[]): string {
   return (
     "\n\n[附件]\n" +
     lines.join("\n") +
-    "\n请使用 read / bash 工具按相对 workspace 路径读取这些文件。"
+    "\n请按相对 workspace 路径读取这些文件（必要时交给编码执行手）。"
   );
 }
 

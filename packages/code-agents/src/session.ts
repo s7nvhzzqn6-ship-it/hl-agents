@@ -1,4 +1,4 @@
-import { readFile, readdir, stat } from "node:fs/promises";
+import { readFile, readdir, stat, unlink } from "node:fs/promises";
 import path from "node:path";
 import { atomicWrite } from "@hl/harness";
 import type { CodeAgentProvider } from "@hl/protocol";
@@ -60,22 +60,26 @@ export class CodeAgentSessionStore {
     await atomicWrite(this.sessionFile(botId), "", 0o600);
   }
 
-  /** 日志首行写入 provider 标记，避免同一 Bot 切换执行手后历史串台 */
+  /**
+   * 追加执行日志。按 provider 存一个文件——同一个会话的多次派活写在一起，
+   * 界面看到的一条记录=一个会话，而不是一次任务。taskId 参数保留给审计文件名，
+   * 日志本身不再按任务拆分。
+   */
   async appendRunLog(
     botId: string,
-    taskId: string,
+    _taskId: string,
     text: string,
     provider?: CodeAgentProvider,
   ): Promise<void> {
-    const file = path.join(this.botDir(botId), "runs", `${taskId}.log`);
+    const name = provider ?? "unknown";
+    const file = path.join(this.botDir(botId), "runs", `${name}.log`);
     let previous = "";
     try {
       previous = await readFile(file, "utf8");
     } catch {
       previous = "";
     }
-    const header = provider ? `# provider=${provider}\n` : "";
-    await atomicWrite(file, (previous || header) + text, 0o600);
+    await atomicWrite(file, previous + text, 0o600);
   }
 
   /** 从日志内容推断 provider：新日志读首行标记，旧日志按 ACP _meta 探测 */
@@ -93,12 +97,51 @@ export class CodeAgentSessionStore {
     return undefined;
   }
 
+  /**
+   * 把旧格式 runs/<taskId>.log 合并进 runs/<provider>.log，再删掉旧文件。
+   * 只在 listRuns 时做一次，用户无感；合并后同一会话的历史就是一条记录。
+   */
+  private async migrateLegacyRuns(botId: string): Promise<void> {
+    const dir = path.join(this.botDir(botId), "runs");
+    let names: string[];
+    try {
+      names = await readdir(dir);
+    } catch {
+      return;
+    }
+    const legacy = names.filter(
+      (name) => name.endsWith(".log") && name !== "pi.log" && name !== "codebuddy.log",
+    );
+    if (legacy.length === 0) return;
+    // 按修改时间正序，保证合并后的时间线正确
+    const sorted = await Promise.all(
+      legacy.map(async (name) => ({
+        name,
+        mtime: (await stat(path.join(dir, name)).catch(() => null))?.mtimeMs ?? 0,
+      })),
+    );
+    sorted.sort((a, b) => a.mtime - b.mtime);
+    for (const { name } of sorted) {
+      const file = path.join(dir, name);
+      const provider = await this.providerOf(file);
+      if (!provider) continue;
+      const target = path.join(dir, `${provider}.log`);
+      const oldRaw = await readFile(file, "utf8").catch(() => "");
+      const targetRaw = await readFile(target, "utf8").catch(() => "");
+      // 去掉旧首行的 provider 标记，避免合并后中间夹标记
+      const body = oldRaw.replace(/^# provider=\w+\n/, "");
+      await atomicWrite(target, targetRaw + body, 0o600);
+      await unlink(file).catch(() => undefined);
+    }
+  }
+
   /** 列出该 Bot 的执行记录，按时间倒序；传 provider 时只看对应执行手 */
   async listRuns(
     botId: string,
     provider?: CodeAgentProvider,
   ): Promise<Array<{ taskId: string; updatedAt: number; bytes: number; provider?: CodeAgentProvider }>> {
     const dir = path.join(this.botDir(botId), "runs");
+    await this.migrateLegacyRuns(botId);
     let names: string[];
     try {
       names = (await readdir(dir)).filter((name) => name.endsWith(".log"));
@@ -109,11 +152,15 @@ export class CodeAgentSessionStore {
       names.map(async (name) => {
         const file = path.join(dir, name);
         const info = await stat(file).catch(() => null);
+        const stem = name.slice(0, -4);
+        // 新格式：文件名就是 provider（pi.log / codebuddy.log）
+        const direct: CodeAgentProvider | undefined =
+          stem === "pi" || stem === "codebuddy" ? stem : undefined;
         return {
-          taskId: name.slice(0, -4),
+          taskId: stem,
           updatedAt: info?.mtimeMs ?? 0,
           bytes: info?.size ?? 0,
-          provider: await this.providerOf(file),
+          provider: direct ?? (await this.providerOf(file)),
         };
       }),
     );
@@ -121,9 +168,9 @@ export class CodeAgentSessionStore {
     return filtered.sort((a, b) => b.updatedAt - a.updatedAt);
   }
 
-  /** 读取一条执行的完整日志（JSONL 的 session/update + stderr + 结束标记） */
+  /** 读取一条会话的完整日志（JSONL 的 session/update + stderr + 结束标记） */
   async readRun(botId: string, taskId: string): Promise<string | null> {
-    // 防目录穿越：taskId 只能是我们生成的 code-xxxxxxxx 形式
+    // 防目录穿越：只允许 provider 名或 code-xxxxxxxx 形式
     if (!/^[A-Za-z0-9_-]+$/.test(taskId)) return null;
     try {
       const raw = await readFile(path.join(this.botDir(botId), "runs", `${taskId}.log`), "utf8");
