@@ -389,10 +389,16 @@ test("tasks: coordinator assigns, specialist reports and user sees one reply", a
     const directBody = (await direct.json()) as { error?: { code?: string } };
     assert.equal(directBody.error?.code, "BOT_NOT_USER_FACING");
 
-    // 专助手 Turn 是 internal；用户 Inbox 只有主助手的一条回复
-    const health = (await (
-      await fetch(server.url + "/api/bots/health/conversation", { headers })
-    ).json()) as { turns: Array<{ internal?: boolean; user: { content: string } }> };
+    // 专助手 Turn 是 internal；任务回填与主 Bot 回复是异步的，等它落盘再断言。
+    let health: { turns: Array<{ internal?: boolean; user: { content: string } }> } | null = null;
+    for (let attempt = 0; attempt < 200; attempt += 1) {
+      health = (await (
+        await fetch(server.url + "/api/bots/health/conversation", { headers })
+      ).json()) as { turns: Array<{ internal?: boolean; user: { content: string } }> };
+      if (health.turns.length >= 1) break;
+      await new Promise((resolve) => setTimeout(resolve, 50));
+    }
+    assert.ok(health, "health conversation should be readable");
     assert.equal(health.turns.length, 1);
     assert.equal(health.turns[0]?.internal, true);
     assert.match(health.turns[0]?.user.content ?? "", /TaskBrief JSON/);

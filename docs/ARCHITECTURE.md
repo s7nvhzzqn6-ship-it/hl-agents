@@ -10,13 +10,15 @@
 | `packages/agent-core` | Agent 循环、工具与事件类型 |
 | `packages/harness` | 共享 Agent 运行时、配置解析、内置工具 `read/write/edit/bash` |
 | `packages/protocol` | host 与 client 共享的 Bot、Task、Memory、Schedule 等类型 |
-| `packages/host` | HTTP/SSE 服务、BotManager、任务、记忆、MCP、Skills、Connectors、定时任务与各类 JSON 存储 |
+| `packages/host` | HTTP/SSE 服务、BotManager、任务、记忆、MCP、Skills、Connectors、定时任务与各类 JSON 存储；`src/manager/` 存放按领域拆出的 API 门面层 |
 | `packages/code-agents` | pi / CodeBuddy 执行手适配、`code_task` 等工具与会话日志存储 |
 | `packages/client` | React UI：App、聊天、设置、任务、记忆、知识库、技能、MCP、连接器与定时任务面板 |
 | `apps/web` | Vite 静态站点壳 |
 | `apps/desktop` | Electron 桌面壳；有可用配置时内嵌 host，否则显示连接页 |
 
 `packages/ai/src/providers/` 中 `openai-compatible.ts` 只放共享 SSE 客户端；`deepseek.ts`、`openai.ts`、`qwen.ts`、`kimi.ts`、`mimo.ts`、`claude.ts`、`google.ts` 各放自己的请求差异；`createProvider()` 按 `ProviderKind` 选择适配器。
+
+`packages/host/src/manager/` 将知识库、Vault、技能、MCP 的 API 实现按领域拆到独立文件，通过原型装配挂回 `BotManager`；核心类保留编排、运行时构建、任务与对话主链路，对外调用方式不变。
 
 依赖方向：`client / desktop / web → protocol + host HTTP/SSE`；`host → protocol + harness + agent-core + ai`；`harness → agent-core + ai`。
 

@@ -166,6 +166,7 @@ hl-agents/
 │   ├── harness/      # 配置、内置工具与共享 Agent 运行时
 │   ├── protocol/     # host 与 client 共享类型
 │   ├── host/         # HTTP/SSE、BotManager 与各存储
+│   │   └── manager/  # 知识库 / Vault / 技能 / MCP 门面层
 │   ├── code-agents/  # pi / CodeBuddy 执行手适配与工具
 │   └── client/       # React UI 组件
 ├── apps/
