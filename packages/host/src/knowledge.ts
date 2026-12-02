@@ -174,6 +174,8 @@ export function serializeKnowledgeMarkdown(doc: KnowledgeDocView): string {
 export class KnowledgeStore {
   private readonly registryRoot: string;
   private readonly inFlight = new Map<string, Promise<void>>();
+  /** 同一 Bot 的仓库初始化只跑一次，避免并发 git init 互相踩踏 */
+  private readonly initTasks = new Map<string, Promise<void>>();
   private readonly maintenanceCache = new Map<
     string,
     { at: number; suggestions: KnowledgeSuggestionView[] }
@@ -232,6 +234,21 @@ export class KnowledgeStore {
   }
 
   private async initIfMissing(botId: string): Promise<void> {
+    const pending = this.initTasks.get(botId);
+    if (pending) {
+      await pending;
+      return;
+    }
+    const task = this.initialize(botId);
+    this.initTasks.set(botId, task);
+    try {
+      await task;
+    } finally {
+      if (this.initTasks.get(botId) === task) this.initTasks.delete(botId);
+    }
+  }
+
+  private async initialize(botId: string): Promise<void> {
     const dir = this.dir(botId);
     await mkdir(dir, { recursive: true, mode: 0o700 });
     for (const folder of [...Object.values(TYPE_DIR), "_archive"]) {
@@ -249,8 +266,10 @@ export class KnowledgeStore {
         { mode: 0o600 },
       );
     }
+    // 用 .git 是否存在做幂等判断，不再每次开 git 子进程。
+    // 并发调用共用 initTasks；避免高负载下 rev-parse 超时后误判为“未初始化”而重复 init。
     try {
-      await this.git(botId, ["rev-parse", "--is-inside-work-tree"]);
+      await stat(path.join(dir, ".git"));
       return;
     } catch {
       await exec("git", ["init", "--quiet"], { cwd: dir, timeout: 10_000 });
@@ -277,6 +296,7 @@ export class KnowledgeStore {
     const previous = this.inFlight.get(botId) ?? Promise.resolve();
     const task = previous
       .then(async () => {
+        await this.initIfMissing(botId);
         await this.git(botId, ["add", "-A"]);
         const status = await this.git(botId, ["status", "--porcelain"]);
         if (!status.trim()) return;

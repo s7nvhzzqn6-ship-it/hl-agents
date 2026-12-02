@@ -22,6 +22,17 @@ class QuietProvider implements Provider {
   }
 }
 
+class RecordingProvider extends QuietProvider {
+  readonly systems: string[] = [];
+
+  override async *complete(request: CompletionRequest): AsyncIterable<ProviderEvent> {
+    const system =
+      request.messages[0]?.role === "system" ? String(request.messages[0].content) : "";
+    this.systems.push(system);
+    yield* super.complete(request);
+  }
+}
+
 async function makeRepo(): Promise<string> {
   const dir = await mkdtemp(path.join(os.tmpdir(), "hl-code-e2e-ws-"));
   await exec("git", ["init", "-q"], { cwd: dir });
@@ -361,7 +372,7 @@ test("code agents e2e: 执行记录接口可读，未接管时发消息返回 40
   }
 });
 
-test("code agents e2e: 挂执行手后代码强制移除写工具并保留 read", async () => {
+test("code agents e2e: 挂执行手不移除内置工具，只在提示词中引导优先派活", async () => {
   const dataDir = await mkdtemp(path.join(os.tmpdir(), "hl-code-only-e2e-"));
   const botsDir = path.join(dataDir, "bots-registry");
   const workspace = await makeRepo();
@@ -373,6 +384,7 @@ test("code agents e2e: 挂执行手后代码强制移除写工具并保留 read"
     roleId: "principal",
     status: "active",
   });
+  const provider = new RecordingProvider();
   const server = await startWebServer({
     config: {
       apiKey: "fake",
@@ -385,7 +397,7 @@ test("code agents e2e: 挂执行手后代码强制移除写工具并保留 read"
       configPath: null,
       mcp: { servers: [] },
     },
-    provider: new QuietProvider(),
+    provider,
     allowBash: true,
     dataDir,
     botsDir,
@@ -405,7 +417,7 @@ test("code agents e2e: 挂执行手后代码强制移除写工具并保留 read"
       assert.ok(baseline.body.availableTools.some((tool) => tool.name === name));
     }
 
-    // 默认：挂了执行手就移除写工具，保留 read
+    // 挂执行手后四个内置工具仍然保留，只靠提示词引导编码任务优先派活
     const enabled = await json<BotSettingsView>(url, {
       method: "PATCH",
       headers,
@@ -415,27 +427,41 @@ test("code agents e2e: 挂执行手后代码强制移除写工具并保留 read"
     });
     assert.equal(enabled.status, 200);
     const names = enabled.body.availableTools.map((tool) => tool.name);
-    for (const name of ["write", "edit", "bash"]) {
-      assert.ok(!names.includes(name), `${name} 应由代码强制移除`);
+    for (const name of ["read", "write", "edit", "bash"]) {
+      assert.ok(names.includes(name), `${name} 不应被强制移除`);
     }
-    assert.ok(names.includes("read"), "read 默认保留，看文件自己读");
     assert.ok(names.includes("code_task"));
     assert.ok(names.includes("code_status"));
     assert.ok(names.includes("bot_list"));
     assert.ok(names.includes("task_assign"));
 
-    // codeOnly：连 read 也移除
-    const readOnlyOff = await json<BotSettingsView>(url, {
+    const turn = await fetch(server.url + "/api/bots/main/turns", {
+      method: "POST",
+      headers,
+      body: JSON.stringify({ input: "帮我改个 bug", clientTurnId: "ct-code-prompt" }),
+    });
+    assert.equal(turn.status, 202);
+    const deadline = Date.now() + 5_000;
+    while (provider.systems.length === 0 && Date.now() < deadline) {
+      await new Promise((resolve) => setTimeout(resolve, 50));
+    }
+    assert.ok(provider.systems.length > 0, "应捕获到带执行手提示词的 system prompt");
+    assert.match(provider.systems[0] ?? "", /尽量写成清楚的 brief 用 code_task 派给执行手/);
+
+    // codeOnly：内置工具仍保留，只是 skills/MCP/连接器不注入
+    const codeOnly = await json<BotSettingsView>(url, {
       method: "PATCH",
       headers,
       body: JSON.stringify({
         codeAgent: { provider: "pi", permission: "workspace-write", codeOnly: true },
       }),
     });
-    assert.equal(readOnlyOff.status, 200);
-    assert.ok(!readOnlyOff.body.availableTools.some((tool) => tool.name === "read"));
+    assert.equal(codeOnly.status, 200);
+    for (const name of ["read", "write", "edit", "bash"]) {
+      assert.ok(codeOnly.body.availableTools.some((tool) => tool.name === name));
+    }
 
-    // 卸载执行手后工具恢复
+    // 卸载执行手后工具列表保持完整
     const disabled = await json<BotSettingsView>(url, {
       method: "PATCH",
       headers,

@@ -154,8 +154,8 @@ export function createCodeAgentTools(options: CodeAgentToolsOptions): Tool[] {
   const codeTask: Tool = {
     name: "code_task",
     description:
-      "唯一能改动代码的工具：挂了执行手后 write/edit/bash 已由系统移除，所有写操作与命令必须用它派给执行手。" +
-      "它会在当前 workspace 内读写文件并运行命令，返回改动摘要。只读查看文件内容请用 read。",
+      "编码任务优先交给执行手：写代码、改代码、跑构建或测试时，用这个工具把目标与验收标准写清楚派给它。" +
+      "read/write/edit/bash 仍在，但编码活尽量别自己做；执行手会在当前 workspace 内读写文件并运行命令，返回改动摘要。",
     risk: "destructive",
     idempotent: false,
     inputSchema: {

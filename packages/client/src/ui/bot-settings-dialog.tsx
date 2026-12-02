@@ -1155,7 +1155,7 @@ export function BotSettingsDialog({
                     <div className="min-w-0">
                       <div className="text-[13px] font-medium text-zinc-900">全权委托给执行手</div>
                       <div className="mt-0.5 text-[11px] leading-relaxed text-zinc-500">
-                        打开后所有工具（read / write / edit / bash、Skills、MCP、连接器）都移除，连看文件和做 PPT 都只能派给执行手；关闭则编码派执行手，其他任务自己用工具和 Skills 做。
+                        打开后 Skills、MCP、连接器不再注入，提示词会要求尽量把事情都派给执行手；read / write / edit / bash 仍可用，只用于查看确认等轻量操作。关闭则编码任务优先派执行手，其他任务自己用工具和 Skills 做。
                       </div>
                     </div>
                     <Toggle

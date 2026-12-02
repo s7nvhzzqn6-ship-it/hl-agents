@@ -189,11 +189,6 @@ function parseVaultFields(raw: unknown): VaultFieldInput[] {
 
 const MAX_RING = 2000;
 const MAX_INPUT = 32_000;
-/**
- * 挂了执行手后由代码强制改派的写工具：Bot 拿不到它们，只能走 code_task。
- * read 默认保留——用户看文件内容时自己读，不必派活。
- */
-const DELEGATED_WRITE_TOOLS = new Set(["write", "edit", "bash"]);
 /** pi 各家 provider 对应的 API key 环境变量名 */
 const PI_KEY_ENV: Record<string, string> = {
   deepseek: "DEEPSEEK_API_KEY",
@@ -386,6 +381,10 @@ export class BotManager {
   private configReloadTimer: NodeJS.Timeout | null = null;
   private readonly epoch: string;
   private readonly logger?: (event: Record<string, unknown>) => void;
+  /** 关闭中：不再安排新的后台任务，避免 close 返回后仍有任务写文件 */
+  private closing = false;
+  /** 后台任务（整合、知识库维护等）：close 必须等它们全部结束 */
+  private readonly backgroundTasks = new Set<Promise<unknown>>();
   private readonly states = new Map<string, ConversationState>();
   private metaHarness: ReturnType<typeof createHarness>;
   private readonly hostSubscribers = new Set<(event: HostEvent) => void>();
@@ -611,6 +610,7 @@ export class BotManager {
   }
 
   async init(): Promise<void> {
+    this.closing = false;
     const saved = await this.settings.load({
       provider: this.config.provider ?? "deepseek",
       model: this.config.model,
@@ -770,8 +770,8 @@ export class BotManager {
   ): AgentRuntime {
     const entry = this.modelEntry(model);
     const codeOnly = codeAgent?.codeOnly === true;
-    // 全权委托模式：Bot 只剩 code_* 与协作工具，skills/MCP/连接器一律不注入，
-    // 所有事情（包括写 PPT）都只能派给执行手。
+    // 全权委托模式：skills/MCP/连接器一律不注入，尽量把事情交给执行手。
+    // read/write/edit/bash 不移除，只靠提示词引导编码任务优先派活。
     const mcpTools = codeOnly
       ? []
       : this.mcpToolsFor(botId, enabledMcpServers, enabledMcpTools);
@@ -806,24 +806,15 @@ export class BotManager {
       enabledConnectors === undefined
         ? connectorPackages
         : connectorPackages.filter((pkg) => enabledConnectors.includes(pkg.id));
-    // 代码强制：挂了执行手的 Bot 不注入 write/edit/bash，写操作必须走 code_task。
-    // read 保留（看文件自己读）；codeOnly 时连 read 一起移除。
-    // 关键：没挂执行手时保持 white list = undefined，避免全量列表漏掉内部工具（history_search 等）。
-    const removed = new Set<string>(DELEGATED_WRITE_TOOLS);
-    if (codeOnly) removed.add("read");
-    const baseTools = codeAgent
-      ? (enabledTools ?? this.availableToolsFor(botId).map((tool) => tool.name)).filter(
-          (name) => !removed.has(name),
-        )
-      : enabledTools;
     // enabledTools 只约束内置/协作工具；MCP 与执行手工具由各自开关单独决定，
     // 这样历史 Bot 保存的显式工具白名单不会把新加的工具挡掉。
+    // 挂执行手不移除 read/write/edit/bash：是否派活由提示词引导，不靠代码强制。
     const toolWhitelist =
-      baseTools === undefined
+      enabledTools === undefined
         ? undefined
         : [
             ...new Set([
-              ...baseTools,
+              ...enabledTools,
               ...mcpTools.map((tool) => tool.name),
               ...codeTools.map((tool) => tool.name),
             ]),
@@ -1242,8 +1233,18 @@ export class BotManager {
     }
   }
 
+  /** 登记后台任务，close 时统一等待；任务结束自动从集合移除 */
+  private track(task: Promise<unknown>): void {
+    this.backgroundTasks.add(task);
+    void task.then(
+      () => this.backgroundTasks.delete(task),
+      () => this.backgroundTasks.delete(task),
+    );
+  }
+
   /** 空闲时触发整合；有回合在跑时留到下一次 */
   private scheduleConsolidation(state: ConversationState): void {
+    if (this.closing) return;
     if (state.consolidation) {
       state.consolidationPending = true;
       return;
@@ -1265,11 +1266,18 @@ export class BotManager {
     }
   }
 
+  /** 整合并登记为后台任务：close 会等它结束，避免关闭后还碰知识库仓库 */
+  private consolidate(botId: string): Promise<void> {
+    const task = this.runConsolidation(botId);
+    this.track(task);
+    return task;
+  }
+
   /**
    * 离线整合：提升事实、落情景事件、按同键撤销。
    * 只处理已完成回合；处理完的条目出队，失败条目丢弃并记录，避免毒条目循环。
    */
-  private async consolidate(botId: string): Promise<void> {
+  private async runConsolidation(botId: string): Promise<void> {
     const state = this.states.get(botId);
     if (!state || state.consolidation) return;
     if (state.record.turns.some((turn) => turn.status === "running")) {
@@ -1278,7 +1286,8 @@ export class BotManager {
     }
     const items = await this.consolidation.list(botId);
     // 空闲时顺带刷新知识库整理建议缓存；只生成建议，不自动改写文档。
-    void this.knowledge.maintenance(botId).catch(() => undefined);
+    // 必须等待：maintenance 会初始化知识库 Git 仓库，不能在 close 后还写文件。
+    await this.knowledge.maintenance(botId).catch(() => undefined);
     if (items.length === 0) return;
 
     const controller = new AbortController();
@@ -1418,18 +1427,19 @@ export class BotManager {
   }
 
   private rolePromptFor(botId: string, kind: "main" | "sub"): string | undefined {
-    // 派活标准按「任务性质」而非规模：只读查看自己来，凡是会改动代码的活一律交给执行手。
+    // 派活标准按「任务性质」而非规模：只读查看自己来，编码活尽量交给执行手。
+    // 工具不强制移除，只在这里做提示词引导。
     const codeAgentProfile = this.states.get(botId)?.profile.codeAgent;
     const codeAgentLines = codeAgentProfile
       ? codeAgentProfile.codeOnly
         ? [
-            "- 你开启了「全权委托」：所有执行工具（read / write / edit / bash、skills、MCP、连接器）已由系统移除，你只能派活和汇报，不能自己动手。",
-            "- 任何事情——包括写代码、跑命令、看文件、做 PPT、查资料——都要写成清楚的 brief 用 code_task 派给执行手，然后验收结论并汇报。",
+            "- 你开启了「全权委托」：尽量把各类事情都写成清楚的 brief 用 code_task 派给执行手；skills / MCP / 连接器已不再注入。",
+            "- read / write / edit / bash 仍然可用，但只用于查看确认等轻量操作；编码任务一律交给执行手，不要自己动手。",
             "- code_task 返回结论与改动清单；不满意就带具体要求再派一次。",
           ]
         : [
-            "- 你挂了编码执行手，写操作工具（write / edit / bash）已由系统移除，无法自己调用；要改代码、跑命令只能用 code_task 派给执行手。",
-            "- 看文件用 read；做 PPT、查资料这类非编码任务，用自己的 skills / MCP / 连接器工具，不必派给执行手。",
+            "- 你挂了编码执行手：read / write / edit / bash 都在，但写代码、改代码、跑构建或测试这类编码活，尽量写成清楚的 brief 用 code_task 派给执行手，不要自己动手。",
+            "- 看文件、查资料这类轻量操作可以自己来；做 PPT、查资料等非编码任务用自己的 skills / MCP / 连接器工具。",
             "- 你要做的是理解需求、写清 brief、验收执行手返回的结论与改动清单，然后汇总汇报。",
             "- code_task 返回结论与改动清单；不满意就带具体要求再派一次，不要自己重做。",
           ]
@@ -3606,15 +3616,9 @@ export class BotManager {
       description: tool.description,
     }));
     const profile = this.states.get(botId)?.profile;
-    const removed = profile?.codeAgent
-      ? new Set<string>([
-          ...DELEGATED_WRITE_TOOLS,
-          ...(profile.codeAgent.codeOnly === true ? ["read"] : []),
-        ])
-      : null;
     const codeOnly = profile?.codeAgent?.codeOnly === true;
     return [
-      ...(removed ? core.filter((tool) => !removed.has(tool.name)) : core),
+      ...core,
       ...extra,
       ...(codeOnly
         ? []
@@ -6490,6 +6494,7 @@ export class BotManager {
   }
 
   async close(): Promise<void> {
+    this.closing = true;
     this.stopConfigWatch();
     for (const [id, pending] of this.pendingApprovals) {
       clearTimeout(pending.timer);
@@ -6526,6 +6531,10 @@ export class BotManager {
       .map((state) => state.consolidation)
       .filter((task): task is Promise<void> => task !== null);
     await Promise.all([...runs, ...consolidations].map((task) => task.catch(() => undefined)));
+    // 后台整合/知识库维护可能仍在跑 git；必须等它们结束再允许清理临时目录。
+    while (this.backgroundTasks.size > 0) {
+      await Promise.all([...this.backgroundTasks].map((task) => task.catch(() => undefined)));
+    }
     for (const state of states) {
       await state.saveChain.catch(() => undefined);
     }
