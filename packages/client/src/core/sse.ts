@@ -8,6 +8,7 @@ const HOST_EVENT_TYPES: ReadonlySet<HostEvent["type"]> = new Set([
   "proposal.changed",
   "vault.changed",
   "scheduled.changed",
+  "workflow.changed",
   "approval.requested",
   "approval.resolved",
   "code_agent.update",

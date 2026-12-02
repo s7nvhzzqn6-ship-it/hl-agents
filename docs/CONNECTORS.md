@@ -16,4 +16,12 @@
 
 Bot 配置 → 连接器用 `enabledConnectors` 选择该 Bot 可用的连接器；省略为全部启用，空数组为全部关闭。关闭后其工具不注入该 Bot 的 runtime。
 
-测试：`tests/unit/connectors.test.ts`、`tests/e2e/connectors.test.ts`。
+## 3. 用于运行通知
+
+定时任务与工作流可以在终态时把结果推送到通知通道。连接器通道由宿主直接调用包内工具（`connectorId` + `tool`），不内置邮件 / 飞书 / 钉钉 / Telegram 实现：需要哪种推送，就安装对应 connector 包并信任、启用它；邮件推送同样由用户自建 connector 承担。
+
+模板变量：`{{task.name}}`、`{{run.status}}`、`{{run.summary}}`、`{{run.error}}`、`{{workflow.name}}`、`{{step.label}}`。模板只做字符串替换，不执行表达式。connector 通道的 `input` 可写 `vault://<id>/<key>` 引用，但必须把对应字段名列入 `secrets`；明文只在调用边界解析，不写入任务定义、运行记录或日志。
+
+skill 通道通过指定 Bot 的 Turn 调用技能完成推送，属于非确定性通道，会消耗模型额度；连接器通道是确定性主通道。
+
+测试：`tests/unit/connectors.test.ts`、`tests/e2e/connectors.test.ts`、`tests/unit/notifications.test.ts`。

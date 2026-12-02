@@ -28,7 +28,8 @@ import { FactStore } from "./facts.ts";
 import { EpisodeStore } from "./episodes.ts";
 import { ConsolidationStore } from "./consolidation.ts";
 import { TaskStore } from "./tasks.ts";
-import { ScheduledTaskStore } from "./scheduled-tasks.ts";
+import { nextRunAfter, ScheduledTaskStore } from "./scheduled-tasks.ts";
+import { WorkflowStore } from "./workflows.ts";
 import { FactProposalStore } from "./fact-proposals.ts";
 import { CredentialVault } from "./vault.ts";
 import { applyPendingRestore, createBackup, stageRestore, type BackupRoots } from "./backup.ts";
@@ -149,6 +150,7 @@ export async function startWebServer(options: WebServerOptions): Promise<Running
   const consolidation = new ConsolidationStore(registry.root);
   const tasks = new TaskStore(dataDir);
   const scheduledTasks = new ScheduledTaskStore(dataDir);
+  const workflows = new WorkflowStore(dataDir);
   const factProposals = new FactProposalStore(dataDir);
   const vault = new CredentialVault(dataDir);
   const lock = new HostLock(dataDir);
@@ -177,6 +179,7 @@ export async function startWebServer(options: WebServerOptions): Promise<Running
       consolidation,
       tasks,
       scheduledTasks,
+      workflows,
       factProposals,
       vault,
       epoch: "epoch-" + Date.now(),
@@ -322,6 +325,7 @@ async function handleRequest(
 
   const url = new URL(req.url ?? "/", "http://" + (req.headers.host ?? "localhost"));
   const pathname = url.pathname;
+  const method = req.method ?? "GET";
 
   if (pathname === "/api/health") {
     sendJson(res, 200, { ok: true });
@@ -371,6 +375,7 @@ async function handleRequest(
   // 连接器助手：用包内 token 认证，不走浏览器 cookie；只开放 bridge 两个路径。
   // id 来自请求路径，服务端不再写死某个连接器。
   const bridgeParts = pathname.split("/").filter(Boolean);
+  const triggerParts = bridgeParts;
   if (
     bridgeParts[1] === "connectors" &&
     bridgeParts[3] === "bridge" &&
@@ -382,6 +387,45 @@ async function handleRequest(
     }
     try {
       await routeConnectorBridge(req, res, url, ctx);
+    } catch (error) {
+      sendError(res, error);
+    }
+    return;
+  }
+
+  // 外部系统的 webhook 触发：用任务 token 认证，不走浏览器 cookie；仅开放这一条路径。
+  if (
+    triggerParts[1] === "triggers" &&
+    triggerParts[2] === "webhook" &&
+    triggerParts.length === 4 &&
+    method === "POST"
+  ) {
+    let taskId = triggerParts[3] ?? "";
+    try {
+      taskId = decodeURIComponent(taskId);
+    } catch {
+      sendError(res, new HttpError(400, "INVALID_INPUT", "invalid task id"));
+      return;
+    }
+    const headerToken = req.headers["x-hl-trigger-token"];
+    const token = typeof headerToken === "string" ? headerToken : url.searchParams.get("token") ?? "";
+    if (!token || !(await ctx.manager.verifyWebhookToken(taskId, token))) {
+      sendError(res, new HttpError(401, "AUTH_REQUIRED", "invalid trigger token"));
+      return;
+    }
+    try {
+      const body = await readJson(req, 64 * 1024);
+      const eventId =
+        typeof req.headers["x-hl-event-id"] === "string"
+          ? req.headers["x-hl-event-id"].slice(0, 200)
+          : undefined;
+      const run = await ctx.manager.handleTrigger(taskId, {
+        kind: "webhook",
+        id: eventId,
+        payload: body,
+        at: Date.now(),
+      });
+      sendJson(res, 200, { accepted: run !== null, runId: run?.id ?? null });
     } catch (error) {
       sendError(res, error);
     }
@@ -943,6 +987,21 @@ async function routeApi(
     throw new HttpError(405, "METHOD_NOT_ALLOWED", "method not allowed");
   }
 
+  if (url.pathname === "/api/scheduled-tasks/preview") {
+    if (method !== "POST") throw new HttpError(405, "METHOD_NOT_ALLOWED", "method not allowed");
+    const schedule = await readJson(req) as Parameters<typeof nextRunAfter>[0];
+    const times: number[] = [];
+    let cursor = Date.now();
+    for (let index = 0; index < 3; index += 1) {
+      const next = nextRunAfter(schedule, cursor);
+      if (next === null || times.includes(next)) break;
+      times.push(next);
+      cursor = next + 1;
+    }
+    sendJson(res, 200, { nextRunAt: times });
+    return;
+  }
+
   if (url.pathname === "/api/scheduled-tasks/bots") {
     if (method !== "GET") throw new HttpError(405, "METHOD_NOT_ALLOWED", "method not allowed");
     sendJson(res, 200, await ctx.manager.scheduledTaskBots());
@@ -967,7 +1026,62 @@ async function routeApi(
       sendJson(res, 200, await ctx.manager.runScheduledTaskNow(id));
       return;
     }
+    if (segments.length === 4 && segments[3] === "webhook-token" && method === "POST") {
+      sendJson(res, 200, await ctx.manager.rotateScheduledWebhookToken(id));
+      return;
+    }
     throw new HttpError(404, "NOT_FOUND", "unknown scheduled task route");
+  }
+
+  if (url.pathname === "/api/workflows") {
+    if (method === "GET") {
+      sendJson(res, 200, await ctx.manager.workflowsView());
+      return;
+    }
+    if (method === "POST") {
+      const body = await readJson(req);
+      sendJson(res, 201, await ctx.manager.createWorkflow(body));
+      return;
+    }
+    throw new HttpError(405, "METHOD_NOT_ALLOWED", "method not allowed");
+  }
+
+  if (url.pathname === "/api/workflow-runs") {
+    if (method !== "GET") throw new HttpError(405, "METHOD_NOT_ALLOWED", "method not allowed");
+    sendJson(res, 200, { runs: await ctx.manager.workflows.listRuns() });
+    return;
+  }
+
+  if (segments[1] === "workflow-runs" && segments[2] && method === "POST" && segments[3] === "retry") {
+    sendJson(res, 200, await ctx.manager.retryWorkflowRun(decodeURIComponent(segments[2])));
+    return;
+  }
+
+  if (segments[1] === "workflows" && segments[2]) {
+    const id = decodeURIComponent(segments[2]);
+    if (segments.length === 3) {
+      if (method === "PATCH") {
+        const body = await readJson(req);
+        sendJson(res, 200, await ctx.manager.updateWorkflow(id, body));
+        return;
+      }
+      if (method === "DELETE") {
+        await ctx.manager.deleteWorkflow(id);
+        sendJson(res, 200, { removed: true });
+        return;
+      }
+    }
+    if (segments.length === 4 && segments[3] === "run" && method === "POST") {
+      const runId = await ctx.manager.runWorkflow(id);
+      sendJson(res, 200, { runId });
+      return;
+    }
+    if (segments.length === 4 && segments[3] === "enabled" && method === "POST") {
+      const body = await readJson(req);
+      sendJson(res, 200, await ctx.manager.setWorkflowEnabled(id, body.enabled === true));
+      return;
+    }
+    throw new HttpError(404, "NOT_FOUND", "unknown workflow route");
   }
 
   if (url.pathname === "/api/tasks") {

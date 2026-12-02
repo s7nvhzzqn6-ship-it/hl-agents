@@ -44,6 +44,9 @@ import type {
   ConnectorView,
   MemoryScope,
   MessageView,
+  NotificationChannel,
+  NotificationDeliveryView,
+  ScheduledTaskRunView,
   ServerEvent,
   SettingsView,
   SkillLibraryView,
@@ -88,7 +91,10 @@ import {
   taskView,
   type TaskRecord,
 } from "./tasks.ts";
-import { ScheduledTaskStore } from "./scheduled-tasks.ts";
+import { ScheduledTaskStore, type ScheduledTaskRecord } from "./scheduled-tasks.ts";
+import { WorkflowStore } from "./workflows.ts";
+import { FileTriggerWatcher } from "./triggers/file-watcher.ts";
+import { NotificationDispatcher } from "./notifications.ts";
 import { filterFactsByScope, keyInScope, mergeSharedFacts } from "./memory-scope.ts";
 import { FactProposalStore } from "./fact-proposals.ts";
 import { PrivateNotesStore } from "./notes.ts";
@@ -98,6 +104,7 @@ import { SecretDetectedError } from "./secrets.ts";
 import { SkillLibrary } from "./skills.ts";
 import { McpServerStore } from "./mcp-servers.ts";
 import { HttpError } from "./manager/errors.ts";
+import type { ConnectorCallInput } from "./connector-library.ts";
 import { knowledgeApi, type KnowledgeApi } from "./manager/knowledge-api.ts";
 import { vaultApi, type VaultApi } from "./manager/vault-api.ts";
 import { skillsApi, type SkillsApi } from "./manager/skills-api.ts";
@@ -108,6 +115,7 @@ import { knowledgeTools, type KnowledgeTools } from "./manager/tools/knowledge-t
 import { vaultTools, type VaultTools } from "./manager/tools/vault-tools.ts";
 import { adminTools, type AdminTools } from "./manager/tools/admin-tools.ts";
 import { scheduledApi, type ScheduledApi } from "./manager/scheduled-api.ts";
+import { workflowApi, type WorkflowApi } from "./manager/workflow-api.ts";
 import { connectorApi, type ConnectorApi } from "./manager/connector-api.ts";
 import { codeAgentApi, type CodeAgentApi } from "./manager/code-agent-api.ts";
 import { memoryApi, type MemoryApi } from "./manager/memory-api.ts";
@@ -151,6 +159,7 @@ const MAX_RUNNING_TURNS = 2;
 const MAX_PENDING_DELEGATIONS = 5;
 /** 异步委派最长等待时间；超时后取消目标 Turn，并把失败结果回填到来源对话 */
 const DELEGATION_TIMEOUT_MS = 10 * 60 * 1000;
+const notificationDispatcher = new NotificationDispatcher();
 
 type ConnectorToolPackage = {
   id: string;
@@ -179,6 +188,7 @@ interface ManagerOptions {
   consolidation: ConsolidationStore;
   tasks: TaskStore;
   scheduledTasks: ScheduledTaskStore;
+  workflows?: WorkflowStore;
   factProposals: FactProposalStore;
   vault: CredentialVault;
   /** 全局技能库；省略时使用 ~/.hl/skills */
@@ -223,6 +233,10 @@ export interface ConversationState {
 }
 
 export class BotManager {
+  /** 事件触发使用的工作区根；同时供 scheduledApi 的 Ctx 读取 */
+  readonly workspace: string;
+  fileWatcher: FileTriggerWatcher | null = null;
+  triggerSeen = new Map<string, number>();
   private readonly config: AppConfig;
   private readonly provider: Provider;
   private readonly allowBash: boolean;
@@ -258,6 +272,12 @@ export class BotManager {
   /** 终端接管的会话：一个 Bot 同时只允许一个 */
   private attachedSessions = new Map<string, import("@hl/code-agents").AttachedSession>();
   private readonly scheduledTasks: ScheduledTaskStore;
+  readonly workflows: WorkflowStore;
+  readonly workflowActiveRuns = new Set<string>();
+  private readonly workflowApprovals = new Map<
+    string,
+    { runId: string; stepId: string; resolve: (approved: boolean) => void; timer: NodeJS.Timeout }
+  >();
   private schedulerTimer: NodeJS.Timeout | null = null;
   private readonly scheduledCompletionCleanups = new Set<() => void>();
   private readonly factProposals: FactProposalStore;
@@ -354,6 +374,7 @@ export class BotManager {
 
   constructor(options: ManagerOptions) {
     this.config = options.config;
+    this.workspace = options.config.workspace;
     this.provider = options.provider;
     this.allowBash = options.allowBash;
     this.requireToolApproval = options.requireToolApproval === true;
@@ -381,6 +402,7 @@ export class BotManager {
     this.consolidation = options.consolidation;
     this.tasks = options.tasks;
     this.scheduledTasks = options.scheduledTasks;
+    this.workflows = options.workflows ?? new WorkflowStore(this.store.root);
     this.factProposals = options.factProposals;
     this.vault = options.vault;
     this.notes = new PrivateNotesStore(this.registry.root);
@@ -3035,10 +3057,18 @@ export class BotManager {
       pending.resolve(false);
       this.pendingApprovals.delete(id);
     }
+    // 工作流审批保留在磁盘状态里，重启后由 recoverWorkflowRuns 用同一 id 重新注册。
+    for (const pending of this.workflowApprovals.values()) {
+      clearTimeout(pending.timer);
+    }
+    this.workflowApprovals.clear();
     if (this.schedulerTimer) {
       clearInterval(this.schedulerTimer);
       this.schedulerTimer = null;
     }
+    this.fileWatcher?.close();
+    this.fileWatcher = null;
+    this.triggerSeen.clear();
     for (const cleanup of [...this.scheduledCompletionCleanups]) cleanup();
     if (this.mcpRebuildTimer) {
       clearTimeout(this.mcpRebuildTimer);
@@ -3202,12 +3232,153 @@ export class BotManager {
   }
 
   resolveApproval(id: string, approved: boolean): void {
+    const workflow = this.workflowApprovals.get(id);
+    if (workflow) {
+      clearTimeout(workflow.timer);
+      this.workflowApprovals.delete(id);
+      workflow.resolve(approved);
+      this.broadcastHost({ type: "approval.resolved", id, approved });
+      return;
+    }
     const pending = this.pendingApprovals.get(id);
     if (!pending) throw new HttpError(404, "APPROVAL_NOT_FOUND", "approval not found");
     clearTimeout(pending.timer);
     this.pendingApprovals.delete(id);
     pending.resolve(approved);
     this.broadcastHost({ type: "approval.resolved", id, approved });
+  }
+
+  /** 定时/事件触发器启动工作流；返回运行 id 供运行记录关联。 */
+  async runWorkflowForTrigger(
+    workflowId: string,
+    trigger?: import("@hl/protocol").ScheduledTaskRunView["trigger"],
+    source?: { taskId: string; runId: string },
+  ): Promise<string> {
+    return await this.runWorkflow(workflowId, trigger, source);
+  }
+
+  async patchScheduledRun(
+    taskId: string,
+    runId: string,
+    patch: Partial<ScheduledTaskRunView>,
+  ): Promise<ScheduledTaskRunView | null> {
+    return await this.scheduledTasks.patchRun(taskId, runId, patch);
+  }
+
+  /** 工作流 agent 步骤复用定时任务的 Bot 执行路径，但不写定时任务运行记录。 */
+  async runWorkflowAgent(
+    botId: string,
+    prompt: string,
+    stepId: string,
+  ): Promise<{ status: "succeeded" | "failed"; summary?: string; error?: string }> {
+    const now = Date.now();
+    const task: ScheduledTaskRecord = {
+      id: "wf-" + stepId,
+      name: "工作流步骤",
+      prompt,
+      botId,
+      repeat: "once",
+      time: "00:00",
+      enabled: true,
+      nextRunAt: 0,
+      createdAt: now,
+      updatedAt: now,
+      runs: [],
+    };
+    const result = await this.executeScheduledTask(task, now, undefined, {
+      internal: true,
+      idPrefix: "wf",
+    });
+    return {
+      status: result.status === "succeeded" ? "succeeded" : "failed",
+      summary: result.summary,
+      error: result.error,
+    };
+  }
+
+  /** 人工卡点：复用审批事件与 API，但保留独立 id 与超时。 */
+  async requestWorkflowApproval(input: {
+    id: string;
+    runId: string;
+    stepId: string;
+    botId: string;
+    title: string;
+    context: string;
+    timeoutMs: number;
+  }): Promise<boolean> {
+    return await new Promise<boolean>((resolve) => {
+      const timer = setTimeout(() => {
+        this.workflowApprovals.delete(input.id);
+        this.broadcastHost({ type: "approval.resolved", id: input.id, approved: false });
+        resolve(false);
+      }, Math.min(Math.max(input.timeoutMs, 1_000), 2_147_000_000));
+      timer.unref?.();
+      this.workflowApprovals.set(input.id, {
+        runId: input.runId,
+        stepId: input.stepId,
+        resolve,
+        timer,
+      });
+      this.broadcastHost({
+        type: "approval.requested",
+        id: input.id,
+        botId: input.botId,
+        tool: input.title,
+        risk: "workflow",
+        input: input.context,
+        createdAt: Date.now(),
+        source: "workflow",
+        title: input.title,
+        workflowRunId: input.runId,
+        stepId: input.stepId,
+        context: input.context,
+      });
+    });
+  }
+
+  async dispatchWorkflowNotification(
+    event: {
+      kind: "workflow.finished" | "approval.requested";
+      title: string;
+      message: string;
+      status?: string;
+      workflowName: string;
+      stepLabel?: string;
+      summary?: string;
+      error?: string;
+      createdAt: number;
+    },
+    channels: NotificationChannel[] | undefined,
+  ): Promise<NotificationDeliveryView[]> {
+    return await notificationDispatcher.dispatch(event, channels, {
+      callConnector: (input) => this.notificationCallConnector(input),
+      resolveSecret: (ref) => this.notificationResolveSecret(ref),
+      startSkill: (botId, prompt) => this.notificationStartSkill(botId, prompt),
+      logger: this.logger,
+    });
+  }
+
+  /** 通知通道的执行边界：连接器调用、保险库解析与技能触发都从这里进入。 */
+  async notificationCallConnector(
+    input: ConnectorCallInput,
+  ): Promise<{ ok: boolean; error?: { message: string } }> {
+    return await this.connectors.call(input);
+  }
+
+  async notificationResolveSecret(ref: string): Promise<string | null> {
+    const value = await this.vault.resolve(ref);
+    if (value === null) return null;
+    const itemId = ref.startsWith("vault://") ? ref.slice("vault://".length).split("/")[0] ?? "" : "";
+    if (itemId) {
+      await this.vault
+        .recordUse({ itemId, botId: "automation", purpose: "notification" })
+        .catch(() => undefined);
+    }
+    return value;
+  }
+
+  async notificationStartSkill(botId: string, prompt: string): Promise<unknown> {
+    return await this.startTurn(botId, prompt, "notify-" + randomUUID(), { internal: true });
   }
 
   private broadcastHost(event: HostEvent): void {
@@ -3838,6 +4009,7 @@ export interface BotManager
     VaultTools,
     AdminTools,
     ScheduledApi,
+    WorkflowApi,
     ConnectorApi,
     CodeAgentApi,
     MemoryApi,
@@ -3859,6 +4031,7 @@ Object.assign(
   vaultTools,
   adminTools,
   scheduledApi,
+  workflowApi,
   connectorApi,
   codeAgentApi,
   memoryApi,

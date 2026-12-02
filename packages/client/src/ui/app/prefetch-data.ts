@@ -28,6 +28,10 @@ export function prefetchData(botId: string): () => void {
       writeViewCache("scheduled", await api.scheduledTasks());
     },
     async () => {
+      if (readViewCache("workflows")) return;
+      writeViewCache("workflows", await api.workflows());
+    },
+    async () => {
       if (readViewCache("knowledge:" + botId)) return;
       writeViewCache("knowledge:" + botId, await api.knowledge(botId));
     },

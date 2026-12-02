@@ -1,4 +1,5 @@
-import { randomUUID } from "node:crypto";
+import { randomUUID, timingSafeEqual } from "node:crypto";
+import type { ConnectorCallInput } from "../connector-library.ts";
 import type {
   BotOptionView,
   HostEvent,
@@ -9,17 +10,63 @@ import type {
   StartTurnResult,
   TaskBrief,
 } from "@hl/protocol";
-import { nextRunAfter, ScheduledTaskError, ScheduledTaskStore, type ScheduledTaskRecord } from "../scheduled-tasks.ts";
+import {
+  hashWebhookToken,
+  nextRunAfter,
+  ScheduledTaskError,
+  ScheduledTaskStore,
+  type ScheduledTaskRecord,
+} from "../scheduled-tasks.ts";
+import { FileTriggerWatcher } from "../triggers/file-watcher.ts";
+import { detectSecret } from "../secrets.ts";
+import { NotificationDispatcher } from "../notifications.ts";
 import type { BotRegistry } from "../bots.ts";
 import type { TaskStore } from "../tasks.ts";
 import { HttpError } from "./errors.ts";
 
 /** 定时执行等待 Turn / 内部任务终态的上限 */
 const SCHEDULED_TIMEOUT_MS = 10 * 60 * 1000;
+const TRIGGER_DEDUPE_MS = 5 * 60 * 1000;
+const TRIGGER_MIN_INTERVAL_MS = 2_000;
+const MAX_TRIGGER_PAYLOAD = 4_096;
+const notificationDispatcher = new NotificationDispatcher();
+
+export interface TriggerEvent {
+  kind: "file" | "webhook";
+  /** 发送方提供的稳定事件 id；重复事件不重复执行 */
+  id?: string;
+  path?: string;
+  event?: string;
+  payload?: unknown;
+  at: number;
+}
+
+function triggerSummary(event: TriggerEvent): string {
+  if (event.kind === "file") return `${event.event ?? "change"} ${event.path ?? ""}`.trim();
+  const text =
+    typeof event.payload === "string" ? event.payload : JSON.stringify(event.payload ?? {});
+  return text.slice(0, 200);
+}
+
+function renderTriggerPrompt(prompt: string, event: TriggerEvent): string {
+  const raw =
+    typeof event.payload === "string" ? event.payload : JSON.stringify(event.payload ?? {});
+  const safe = detectSecret(raw) ? "[REDACTED_SENSITIVE_PAYLOAD]" : raw;
+  const payload = safe.slice(0, MAX_TRIGGER_PAYLOAD);
+  const rendered = prompt
+    .replaceAll("{{event.type}}", event.kind)
+    .replaceAll("{{event.path}}", (event.path ?? "").slice(0, 500))
+    .replaceAll("{{event.payload}}", payload);
+  if (rendered !== prompt) return rendered;
+  return `${prompt}\n\n[触发事件] ${event.kind}: ${triggerSummary(event).slice(0, MAX_TRIGGER_PAYLOAD)}`;
+}
 
 interface Ctx {
   scheduledTasks: ScheduledTaskStore;
   schedulerTimer: NodeJS.Timeout | null;
+  fileWatcher: FileTriggerWatcher | null;
+  triggerSeen: Map<string, number>;
+  workspace: string;
   scheduledCompletionCleanups: Set<() => void>;
   registry: BotRegistry;
   tasks: TaskStore;
@@ -48,8 +95,25 @@ interface Ctx {
   ): Promise<StartTurnResult>;
   taskMemoryScope(profile: MemoryScope, requested?: Partial<MemoryScope>): MemoryScope;
   renderTaskPrompt(brief: TaskBrief, resumed?: boolean): string;
-  executeScheduledTask(task: ScheduledTaskRecord, scheduledAt: number): Promise<ScheduledTaskRunView>;
+  executeScheduledTask(
+    task: ScheduledTaskRecord,
+    scheduledAt: number,
+    trigger?: ScheduledTaskRunView["trigger"],
+    options?: { internal?: boolean; idPrefix?: string },
+  ): Promise<ScheduledTaskRunView>;
+  runWorkflowForTrigger(
+    workflowId: string,
+    trigger?: ScheduledTaskRunView["trigger"],
+    source?: { taskId: string; runId: string },
+  ): Promise<string>;
+  recoverWorkflowRuns(): Promise<void>;
+  notificationCallConnector(input: ConnectorCallInput): Promise<{ ok: boolean; error?: { message: string } }>;
+  notificationResolveSecret(ref: string): Promise<string | null>;
+  notificationStartSkill(botId: string, prompt: string): Promise<unknown>;
   runSchedulerTick(now?: number): Promise<void>;
+  syncFileTriggers(): Promise<void>;
+  handleTrigger(taskId: string, event: TriggerEvent): Promise<ScheduledTaskRunView | null>;
+  verifyWebhookToken(taskId: string, token: string): Promise<boolean>;
   scheduledTaskBots(): Promise<BotOptionView[]>;
   scheduledHttpError(error: unknown): never;
 }
@@ -64,7 +128,24 @@ export const scheduledApi = {
   },
 
   async startScheduler(this: Ctx, ): Promise<void> {
-    await this.scheduledTasks.list();
+    const tasks = await this.scheduledTasks.list();
+    if (!this.fileWatcher) {
+      this.fileWatcher = new FileTriggerWatcher({
+        roots: [this.workspace],
+        onTrigger: (taskId, event) => {
+          void this.handleTrigger(taskId, { kind: "file", ...event, at: Date.now() }).catch((error) => {
+            this.logger?.({
+              event: "web.trigger.file.error",
+              taskId,
+              error: error instanceof Error ? error.message : String(error),
+            });
+          });
+        },
+        logger: this.logger,
+      });
+    }
+    this.fileWatcher.sync(tasks);
+    void this.recoverWorkflowRuns().catch(() => undefined);
     this.schedulerTimer = setInterval(() => {
       void this.runSchedulerTick().catch((error) => {
         this.logger?.({
@@ -94,6 +175,59 @@ export const scheduledApi = {
     }
   },
 
+  async syncFileTriggers(this: Ctx): Promise<void> {
+    if (!this.fileWatcher) return;
+    this.fileWatcher.sync(await this.scheduledTasks.list());
+  },
+
+  /** 事件触发统一入口：去重、脱敏、写触发记录，再走与定时任务相同的执行路径。 */
+  async handleTrigger(this: Ctx, taskId: string, event: TriggerEvent): Promise<ScheduledTaskRunView | null> {
+    const task = await this.scheduledTasks.get(taskId);
+    if (!task || !task.enabled || !task.trigger) return null;
+    if (event.kind === "file" && task.trigger.type !== "file") return null;
+    if (event.kind === "webhook" && task.trigger.type !== "webhook") return null;
+    const now = event.at || Date.now();
+    if (event.id) {
+      const key = taskId + ":" + event.id;
+      const seen = this.triggerSeen.get(key);
+      if (seen !== undefined && now - seen < TRIGGER_DEDUPE_MS) return null;
+      this.triggerSeen.set(key, now);
+      if (this.triggerSeen.size > 1_000) {
+        for (const [staleKey, staleAt] of this.triggerSeen) {
+          if (now - staleAt > TRIGGER_DEDUPE_MS) this.triggerSeen.delete(staleKey);
+        }
+      }
+    }
+    if (task.lastTriggeredAt && now - task.lastTriggeredAt < TRIGGER_MIN_INTERVAL_MS) return null;
+    await this.scheduledTasks.markTriggered(taskId, now);
+    this.broadcastHost({ type: "scheduled.changed", id: taskId, action: "triggered" });
+    const prompt = renderTriggerPrompt(task.prompt ?? task.name, event);
+    const run = await this.executeScheduledTask(
+      { ...task, prompt },
+      now,
+      { kind: event.kind, summary: triggerSummary(event), at: now },
+    );
+    return run;
+  },
+
+  async verifyWebhookToken(this: Ctx, taskId: string, token: string): Promise<boolean> {
+    const task = await this.scheduledTasks.get(taskId);
+    if (!task || task.trigger?.type !== "webhook" || !task.webhookTokenHash) return false;
+    const provided = Buffer.from(hashWebhookToken(token), "hex");
+    const expected = Buffer.from(task.webhookTokenHash, "hex");
+    return provided.length === expected.length && timingSafeEqual(provided, expected);
+  },
+
+  async rotateScheduledWebhookToken(this: Ctx, taskId: string): Promise<ScheduledTaskView> {
+    try {
+      const view = await this.scheduledTasks.rotateWebhookToken(taskId);
+      this.broadcastHost({ type: "scheduled.changed", id: taskId, action: "updated" });
+      return view;
+    } catch (error) {
+      this.scheduledHttpError(error);
+    }
+  },
+
   async scheduledTaskBots(this: Ctx, ): Promise<BotOptionView[]> {
     const bots = await this.registry.list();
     return bots.map((definition) => {
@@ -118,6 +252,7 @@ export const scheduledApi = {
   async createScheduledTask(this: Ctx, raw: unknown): Promise<ScheduledTaskView> {
     try {
       const view = await this.scheduledTasks.create(raw);
+      await this.syncFileTriggers();
       this.broadcastHost({ type: "scheduled.changed", id: view.id, action: "created" });
       return view;
     } catch (error) {
@@ -128,6 +263,7 @@ export const scheduledApi = {
   async updateScheduledTask(this: Ctx, id: string, patch: unknown): Promise<ScheduledTaskView> {
     try {
       const view = await this.scheduledTasks.update(id, patch);
+      await this.syncFileTriggers();
       this.broadcastHost({ type: "scheduled.changed", id, action: "updated" });
       return view;
     } catch (error) {
@@ -138,6 +274,7 @@ export const scheduledApi = {
   async setScheduledTaskEnabled(this: Ctx, id: string, enabled: boolean): Promise<ScheduledTaskView> {
     try {
       const view = await this.scheduledTasks.setEnabled(id, enabled);
+      await this.syncFileTriggers();
       this.broadcastHost({ type: "scheduled.changed", id, action: "toggled" });
       return view;
     } catch (error) {
@@ -150,6 +287,7 @@ export const scheduledApi = {
       if (!(await this.scheduledTasks.remove(id))) {
         throw new HttpError(404, "SCHEDULE_NOT_FOUND", "scheduled task not found");
       }
+      await this.syncFileTriggers();
       this.broadcastHost({ type: "scheduled.changed", id, action: "deleted" });
     } catch (error) {
       this.scheduledHttpError(error);
@@ -162,35 +300,105 @@ export const scheduledApi = {
     return await this.executeScheduledTask(task, Date.now());
   },
 
-  async executeScheduledTask(this: Ctx, 
+  async executeScheduledTask(this: Ctx,
     task: ScheduledTaskRecord,
     scheduledAt: number,
+    trigger?: ScheduledTaskRunView["trigger"],
+    options?: { internal?: boolean; idPrefix?: string },
   ): Promise<ScheduledTaskRunView> {
+    const internal = options?.internal === true;
+    const botId = task.botId ?? "";
+    const prompt = task.prompt ?? "";
+    if (task.workflowId) {
+      const dispatched: ScheduledTaskRunView = {
+        id: randomUUID(),
+        taskId: task.id,
+        taskName: task.name,
+        botId,
+        scheduledAt,
+        startedAt: Date.now(),
+        status: "running",
+        ...(trigger ? { trigger } : {}),
+      };
+      if (!internal) {
+        await this.scheduledTasks.addRun(task.id, dispatched);
+        this.broadcastHost({ type: "scheduled.changed", id: task.id, action: "run.started" });
+      }
+      const workflowRunId = await this.runWorkflowForTrigger(task.workflowId, trigger, {
+        taskId: task.id,
+        runId: dispatched.id,
+      });
+      const result = { ...dispatched, workflowRunId, summary: "已启动工作流：" + workflowRunId };
+      if (!internal) {
+        await this.scheduledTasks.patchRun(task.id, dispatched.id, { workflowRunId });
+      }
+      return result;
+    }
     const run: ScheduledTaskRunView = {
       id: randomUUID(),
       taskId: task.id,
       taskName: task.name,
-      botId: task.botId,
+      botId,
       scheduledAt,
       startedAt: Date.now(),
       status: "running",
+      ...(trigger ? { trigger } : {}),
     };
     let finalRun = run;
-    await this.scheduledTasks.addRun(task.id, run);
-    this.broadcastHost({ type: "scheduled.changed", id: task.id, action: "run.started" });
+    let resolveCompletion: (() => void) | null = null;
+    const completion = internal
+      ? new Promise<void>((resolve) => {
+          resolveCompletion = resolve;
+        })
+      : null;
+    if (!internal) {
+      await this.scheduledTasks.addRun(task.id, run);
+      this.broadcastHost({ type: "scheduled.changed", id: task.id, action: "run.started" });
+    }
 
     const finish = async (patch: Partial<ScheduledTaskRunView>): Promise<void> => {
-      const patched = await this.scheduledTasks.patchRun(task.id, run.id, {
-        ...patch,
-        endedAt: Date.now(),
-      });
+      const patched = internal
+        ? { ...finalRun, ...patch, endedAt: Date.now() }
+        : await this.scheduledTasks.patchRun(task.id, run.id, {
+            ...patch,
+            endedAt: Date.now(),
+          });
       if (patched) finalRun = patched;
-      this.broadcastHost({ type: "scheduled.changed", id: task.id, action: "run.finished" });
+      if (!internal) {
+        this.broadcastHost({ type: "scheduled.changed", id: task.id, action: "run.finished" });
+      }
+      if (!internal && patched && patch.status && patch.status !== "running") {
+        void notificationDispatcher
+          .dispatch(
+            {
+              kind: "run.finished",
+              title: `${task.name} ${patch.status === "succeeded" ? "完成" : "失败"}`,
+              message: patched.summary || patched.error || "定时任务已结束",
+              status: patched.status,
+              taskName: task.name,
+              summary: patched.summary,
+              error: patched.error,
+              createdAt: patched.endedAt ?? Date.now(),
+            },
+            task.notifications,
+            {
+              callConnector: (input) => this.notificationCallConnector(input),
+              resolveSecret: (ref) => this.notificationResolveSecret(ref),
+              startSkill: (botId, prompt) => this.notificationStartSkill(botId, prompt),
+              logger: this.logger,
+            },
+          )
+          .then((deliveries) =>
+            this.scheduledTasks.patchRun(task.id, run.id, { notifications: deliveries }),
+          )
+          .catch(() => undefined);
+      }
+      resolveCompletion?.();
     };
 
     let definition = null;
     try {
-      definition = await this.registry.get(task.botId);
+      definition = await this.registry.get(botId);
     } catch {
       definition = null;
     }
@@ -198,7 +406,7 @@ export const scheduledApi = {
       await finish({ status: "failed", error: "BOT_UNAVAILABLE" });
       return finalRun;
     }
-    const state = this.states.get(task.botId);
+    const state = this.states.get(botId);
     if (state?.record.turns.some((turn) => turn.status === "running")) {
       await finish({ status: "failed", error: "BOT_BUSY" });
       return finalRun;
@@ -218,7 +426,7 @@ export const scheduledApi = {
       };
       const finalize = async (): Promise<void> => {
         if (done || !turnId) return;
-        const target = this.states.get(task.botId);
+        const target = this.states.get(botId);
         const turn = target?.record.turns.find((entry) => entry.id === turnId);
         if (!turn || turn.status === "running") return;
         done = true;
@@ -236,7 +444,7 @@ export const scheduledApi = {
       unsubscribe = this.subscribeHostEvents((event) => {
         if (
           event.type === "bot.changed" &&
-          event.id === task.botId &&
+          event.id === botId &&
           event.action === "turn.ended"
         ) {
           if (!turnId) {
@@ -254,7 +462,11 @@ export const scheduledApi = {
       }, SCHEDULED_TIMEOUT_MS);
       timer.unref?.();
       try {
-        const started = await this.startTurn(task.botId, task.prompt, "sched-" + randomUUID());
+        const started = await this.startTurn(
+          botId,
+          prompt,
+          (options?.idPrefix ?? "sched") + "-" + randomUUID(),
+        );
         turnId = started.turnId;
         if (endedEarly) await finalize();
       } catch (error) {
@@ -264,6 +476,7 @@ export const scheduledApi = {
           error: error instanceof Error ? error.message : String(error),
         });
       }
+      if (completion) await completion;
       return finalRun;
     }
 
@@ -276,7 +489,7 @@ export const scheduledApi = {
       const specialistTask = await this.tasks.create({
         assigneeId: definition.id,
         domain: definition.specialist.domain,
-        goal: task.prompt,
+        goal: prompt,
         acceptance: ["按指令完成任务并通过 task_report 回报结果"],
         memoryScope: this.taskMemoryScope(definition.specialist.memoryScope, undefined),
       });
@@ -325,7 +538,7 @@ export const scheduledApi = {
       await this.startTurn(
         definition.id,
         this.renderTaskPrompt(specialistTask.brief),
-        "sched-" + randomUUID(),
+        (options?.idPrefix ?? "sched") + "-" + randomUUID(),
         { taskId: taskRecordId, internal: true },
       );
     } catch (error) {
@@ -338,6 +551,7 @@ export const scheduledApi = {
         error: error instanceof Error ? error.message : String(error),
       });
     }
+    if (completion) await completion;
     return finalRun;
   },
 };

@@ -11,7 +11,8 @@
     "@hl/agent-core": "workspace:*",
     "@hl/ai": "workspace:*",
     "@hl/harness": "workspace:*",
-    "@hl/protocol": "workspace:*"
+    "@hl/protocol": "workspace:*",
+    "croner": "^11.0.1"
   },
   "exports": {
     ".": {

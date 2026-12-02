@@ -1,11 +1,14 @@
-import { randomUUID } from "node:crypto";
+import { createHash, randomBytes, randomUUID } from "node:crypto";
 import { mkdir, readFile, rename, writeFile } from "node:fs/promises";
 import path from "node:path";
+import { Cron } from "croner";
 import type {
   ScheduledTaskInput,
   ScheduledTaskRunView,
   ScheduledTaskView,
   ScheduleRepeat,
+  TaskTrigger,
+  NotificationChannel,
 } from "@hl/protocol";
 
 export interface ScheduledTaskRecord extends ScheduledTaskView {
@@ -13,17 +16,26 @@ export interface ScheduledTaskRecord extends ScheduledTaskView {
 }
 
 interface Persisted {
-  schemaVersion: 1;
+  schemaVersion: number;
   tasks: ScheduledTaskRecord[];
 }
 
-const SCHEMA_VERSION = 1;
+const SCHEMA_VERSION = 2;
+const SUPPORTED_SCHEMA_VERSIONS = new Set([1, 2]);
 const MAX_RUNS = 100;
 const MAX_NAME = 40;
 const MAX_PROMPT = 2_000;
 const SAFE_ID = /^[A-Za-z0-9._:-]{1,80}$/;
 const TIME_PATTERN = /^([01]\d|2[0-3]):([0-5]\d)$/;
 const DATE_PATTERN = /^\d{4}-\d{2}-\d{2}$/;
+const MAX_WATCH_PATHS = 20;
+const MAX_DEBOUNCE_MS = 60_000;
+const MAX_TRIGGER_DESCRIPTION = 120;
+
+/** webhook token 只以哈希落盘；校验时比较同样哈希后的值 */
+export function hashWebhookToken(token: string): string {
+  return createHash("sha256").update(token).digest("hex");
+}
 
 export class ScheduledTaskError extends Error {
   readonly code: string;
@@ -54,10 +66,23 @@ function dateKey(date: Date): string {
 
 /** 按宿主本地时区计算下一次触发；没有未来时刻时返回 null。weekday: 0=周日 … 6=周六 */
 export function nextRunAfter(
-  schedule: Pick<ScheduledTaskInput, "repeat" | "time" | "weekday" | "endDate">,
+  schedule: Pick<ScheduledTaskInput, "repeat" | "time" | "weekday" | "endDate" | "cron">,
   now: Date | number = Date.now(),
 ): number | null {
   const base = now instanceof Date ? now : new Date(now);
+  if (schedule.repeat === "cron") {
+    if (typeof schedule.cron !== "string" || !schedule.cron.trim()) return null;
+    try {
+      const job = new Cron(schedule.cron.trim(), { paused: true });
+      const candidate = job.nextRun(base);
+      if (!candidate) return null;
+      if (schedule.endDate && dateKey(candidate) > schedule.endDate) return null;
+      return candidate.getTime();
+    } catch {
+      return null;
+    }
+  }
+  if (typeof schedule.time !== "string") return null;
   const match = TIME_PATTERN.exec(schedule.time);
   if (!match) return null;
   const hour = Number(match[1]);
@@ -118,15 +143,42 @@ export function normalizeScheduledTaskInput(raw: unknown, now = Date.now()): Sch
   }
   const item = raw as Record<string, unknown>;
   const name = text(item.name, "name", MAX_NAME);
-  const prompt = text(item.prompt, "prompt", MAX_PROMPT);
-  if (typeof item.botId !== "string" || !SAFE_ID.test(item.botId) || item.botId === "..") {
+  let workflowId: string | undefined;
+  if (item.workflowId !== undefined && item.workflowId !== null && item.workflowId !== "") {
+    if (typeof item.workflowId !== "string" || !SAFE_ID.test(item.workflowId)) {
+      fail("SCHEDULE_INVALID", "invalid workflowId");
+    }
+    workflowId = item.workflowId;
+  }
+  let prompt: string | undefined;
+  if (item.prompt !== undefined && item.prompt !== null && item.prompt !== "") {
+    prompt = text(item.prompt, "prompt", MAX_PROMPT);
+  } else if (!workflowId) {
+    fail("SCHEDULE_INVALID", "prompt or workflowId is required");
+  }
+  if (workflowId && prompt) {
+    fail("SCHEDULE_INVALID", "prompt and workflowId are mutually exclusive");
+  }
+  let botId: string | undefined;
+  if (item.botId !== undefined && item.botId !== null && item.botId !== "") {
+    if (typeof item.botId !== "string" || !SAFE_ID.test(item.botId) || item.botId === "..") {
+      fail("SCHEDULE_INVALID", "invalid botId");
+    }
+    botId = item.botId;
+  } else if (!workflowId) {
     fail("SCHEDULE_INVALID", "invalid botId");
   }
   const repeat = item.repeat;
-  if (repeat !== "once" && repeat !== "daily" && repeat !== "weekly") {
-    fail("SCHEDULE_INVALID", "repeat must be once, daily or weekly");
+  if (repeat !== "once" && repeat !== "daily" && repeat !== "weekly" && repeat !== "cron") {
+    fail("SCHEDULE_INVALID", "repeat must be once, daily, weekly or cron");
   }
-  if (typeof item.time !== "string" || !TIME_PATTERN.test(item.time)) {
+  let cron: string | undefined;
+  if (repeat === "cron") {
+    if (typeof item.cron !== "string" || !item.cron.trim() || item.cron.trim().length > 120) {
+      fail("SCHEDULE_INVALID", "cron must be a non-empty expression of at most 120 chars");
+    }
+    cron = item.cron.trim();
+  } else if (typeof item.time !== "string" || !TIME_PATTERN.test(item.time)) {
     fail("SCHEDULE_INVALID", "time must be HH:mm (24h)");
   }
   let weekday: number | undefined;
@@ -143,20 +195,138 @@ export function normalizeScheduledTaskInput(raw: unknown, now = Date.now()): Sch
     }
     endDate = item.endDate;
   }
+  let trigger: TaskTrigger | undefined;
+  if (item.trigger !== undefined && item.trigger !== null) {
+    if (typeof item.trigger !== "object" || Array.isArray(item.trigger)) {
+      fail("SCHEDULE_INVALID", "trigger must be an object");
+    }
+    const rawTrigger = item.trigger as Record<string, unknown>;
+    if (rawTrigger.type === "file") {
+      if (
+        !Array.isArray(rawTrigger.paths) ||
+        rawTrigger.paths.length === 0 ||
+        rawTrigger.paths.length > MAX_WATCH_PATHS ||
+        rawTrigger.paths.some((value) => typeof value !== "string" || !value.trim() || !path.isAbsolute(value))
+      ) {
+        fail("SCHEDULE_INVALID", "file trigger needs 1..20 absolute paths");
+      }
+      if (rawTrigger.events !== undefined) {
+        if (
+          !Array.isArray(rawTrigger.events) ||
+          rawTrigger.events.some(
+            (value) => value !== "add" && value !== "change" && value !== "unlink",
+          )
+        ) {
+          fail("SCHEDULE_INVALID", "file trigger events must be add, change or unlink");
+        }
+      }
+      if (
+        rawTrigger.debounceMs !== undefined &&
+        (typeof rawTrigger.debounceMs !== "number" ||
+          !Number.isInteger(rawTrigger.debounceMs) ||
+          rawTrigger.debounceMs < 0 ||
+          rawTrigger.debounceMs > MAX_DEBOUNCE_MS)
+      ) {
+        fail("SCHEDULE_INVALID", "debounceMs must be 0..60000");
+      }
+      trigger = {
+        type: "file",
+        paths: rawTrigger.paths.map((value) => String(value)),
+        ...(rawTrigger.events === undefined
+          ? {}
+          : { events: rawTrigger.events as Array<"add" | "change" | "unlink"> }),
+        ...(typeof rawTrigger.debounceMs === "number" ? { debounceMs: rawTrigger.debounceMs } : {}),
+      };
+    } else if (rawTrigger.type === "webhook") {
+      if (
+        rawTrigger.description !== undefined &&
+        (typeof rawTrigger.description !== "string" ||
+          rawTrigger.description.length > MAX_TRIGGER_DESCRIPTION)
+      ) {
+        fail("SCHEDULE_INVALID", "webhook description must be at most 120 chars");
+      }
+      trigger = {
+        type: "webhook",
+        ...(typeof rawTrigger.description === "string"
+          ? { description: rawTrigger.description }
+          : {}),
+      };
+    } else {
+      fail("SCHEDULE_INVALID", "trigger type must be file or webhook");
+    }
+  }
+  let notifications: NotificationChannel[] | undefined;
+  if (item.notifications !== undefined && item.notifications !== null) {
+    if (!Array.isArray(item.notifications) || item.notifications.length > 10) {
+      fail("SCHEDULE_INVALID", "notifications must be an array of at most 10 channels");
+    }
+    notifications = item.notifications.map((rawChannel) => {
+      if (!rawChannel || typeof rawChannel !== "object") {
+        fail("SCHEDULE_INVALID", "notification channel must be an object");
+      }
+      const channel = rawChannel as Record<string, unknown>;
+      if (channel.type === "desktop") return { type: "desktop" as const };
+      if (channel.type === "connector") {
+        if (
+          typeof channel.connectorId !== "string" ||
+          !SAFE_ID.test(channel.connectorId) ||
+          typeof channel.tool !== "string" ||
+          !channel.tool.trim()
+        ) {
+          fail("SCHEDULE_INVALID", "connector notification needs connectorId and tool");
+        }
+        return {
+          type: "connector" as const,
+          connectorId: channel.connectorId,
+          tool: channel.tool.trim(),
+          ...(typeof channel.titleTemplate === "string" ? { titleTemplate: channel.titleTemplate } : {}),
+          ...(typeof channel.messageTemplate === "string" ? { messageTemplate: channel.messageTemplate } : {}),
+          ...(channel.input && typeof channel.input === "object"
+            ? { input: channel.input as Record<string, string> }
+            : {}),
+          ...(Array.isArray(channel.secrets)
+            ? { secrets: channel.secrets.filter((value): value is string => typeof value === "string") }
+            : {}),
+        };
+      }
+      if (channel.type === "skill") {
+        if (
+          typeof channel.botId !== "string" ||
+          !SAFE_ID.test(channel.botId) ||
+          typeof channel.skillName !== "string" ||
+          !channel.skillName.trim() ||
+          typeof channel.promptTemplate !== "string"
+        ) {
+          fail("SCHEDULE_INVALID", "skill notification needs botId, skillName and promptTemplate");
+        }
+        return {
+          type: "skill" as const,
+          botId: channel.botId,
+          skillName: channel.skillName.trim(),
+          promptTemplate: channel.promptTemplate,
+        };
+      }
+      fail("SCHEDULE_INVALID", "notification channel type must be desktop, connector or skill");
+    });
+  }
   if (item.enabled !== undefined && typeof item.enabled !== "boolean") {
     fail("SCHEDULE_INVALID", "enabled must be a boolean");
   }
   const input: ScheduledTaskInput = {
     name,
-    prompt,
-    botId: item.botId,
+    ...(prompt ? { prompt } : {}),
+    ...(botId ? { botId } : {}),
+    ...(workflowId ? { workflowId } : {}),
     repeat: repeat as ScheduleRepeat,
-    time: item.time,
+    ...(typeof item.time === "string" ? { time: item.time } : {}),
+    ...(cron === undefined ? {} : { cron }),
     ...(weekday === undefined ? {} : { weekday }),
     ...(endDate ? { endDate } : {}),
     ...(typeof item.enabled === "boolean" ? { enabled: item.enabled } : {}),
+    ...(trigger ? { trigger } : {}),
+    ...(notifications ? { notifications } : {}),
   };
-  if (nextRunAfter(input, now) === null) {
+  if (!trigger && nextRunAfter(input, now) === null) {
     fail("SCHEDULE_INVALID", "schedule has no future occurrence");
   }
   return input;
@@ -188,15 +358,24 @@ export class ScheduledTaskStore {
     let parsed: Persisted | null = null;
     try {
       const raw = JSON.parse(await readFile(this.file, "utf8")) as Persisted;
-      if (raw?.schemaVersion === SCHEMA_VERSION && Array.isArray(raw.tasks)) parsed = raw;
+      if (
+        raw &&
+        SUPPORTED_SCHEMA_VERSIONS.has(raw.schemaVersion) &&
+        Array.isArray(raw.tasks)
+      ) {
+        parsed = raw;
+      }
     } catch {
       // 文件不存在或损坏：从空列表开始
     }
     const tasks = (parsed?.tasks ?? []).filter(
       (task): task is ScheduledTaskRecord =>
-        !!task && typeof task === "object" && typeof task.id === "string" && !!task.botId,
+        !!task &&
+          typeof task === "object" &&
+          typeof task.id === "string" &&
+          (!!task.botId || !!task.workflowId),
     );
-    let changed = !parsed;
+    let changed = !parsed || parsed.schemaVersion !== SCHEMA_VERSION;
     for (const task of tasks) {
       task.runs = Array.isArray(task.runs) ? task.runs : [];
       for (const run of task.runs) {
@@ -207,7 +386,7 @@ export class ScheduledTaskStore {
           changed = true;
         }
       }
-      if (task.enabled) {
+      if (task.enabled && !task.trigger) {
         const next = nextRunAfter(task, now);
         if (next === null) {
           task.enabled = false;
@@ -265,8 +444,9 @@ export class ScheduledTaskStore {
   async create(raw: unknown, now = Date.now()): Promise<ScheduledTaskView> {
     const input = normalizeScheduledTaskInput(raw, now);
     const tasks = await this.read(now);
-    const next = nextRunAfter(input, now);
+    const next = input.trigger ? 0 : nextRunAfter(input, now);
     if (next === null) fail("SCHEDULE_INVALID", "schedule has no future occurrence");
+    const token = input.trigger?.type === "webhook" ? randomBytes(24).toString("base64url") : undefined;
     const record: ScheduledTaskRecord = {
       ...input,
       id: "sched-" + randomUUID(),
@@ -275,9 +455,12 @@ export class ScheduledTaskStore {
       createdAt: now,
       updatedAt: now,
       runs: [],
+      ...(token ? { webhookTokenHash: hashWebhookToken(token) } : {}),
     };
     await this.commit([...tasks, record]);
-    return scheduledTaskView(record);
+    const view = scheduledTaskView(record);
+    if (token) view.webhookToken = token;
+    return view;
   }
 
   async update(id: string, patch: unknown, now = Date.now()): Promise<ScheduledTaskView> {
@@ -293,27 +476,77 @@ export class ScheduledTaskStore {
     const scheduleChanged =
       input.repeat !== existing.repeat ||
       input.time !== existing.time ||
+      input.cron !== existing.cron ||
       input.weekday !== existing.weekday ||
-      input.endDate !== existing.endDate;
-    const next = scheduleChanged || existing.nextRunAt <= 0
-      ? nextRunAfter(input, now)
-      : existing.nextRunAt;
+      input.endDate !== existing.endDate ||
+      JSON.stringify(input.trigger) !== JSON.stringify(existing.trigger);
+    const next = input.trigger
+      ? 0
+      : scheduleChanged || existing.nextRunAt <= 0
+        ? nextRunAfter(input, now)
+        : existing.nextRunAt;
+    const rotatedToken =
+      input.trigger?.type === "webhook" &&
+      (JSON.stringify(input.trigger) !== JSON.stringify(existing.trigger) ||
+        !existing.webhookTokenHash)
+        ? randomBytes(24).toString("base64url")
+        : undefined;
     const updated: ScheduledTaskRecord = {
       ...existing,
       ...input,
       enabled: input.enabled ?? existing.enabled,
       nextRunAt: next ?? 0,
       updatedAt: now,
+      webhookTokenHash: rotatedToken
+        ? hashWebhookToken(rotatedToken)
+        : input.trigger?.type === "webhook"
+          ? existing.webhookTokenHash
+          : undefined,
     };
     if (next === null) updated.enabled = false;
+    if ((patch as Record<string, unknown>).trigger === null) delete updated.trigger;
     const nextTasks = [...tasks];
     nextTasks[index] = updated;
     await this.commit(nextTasks);
-    return scheduledTaskView(updated);
+    const view = scheduledTaskView(updated);
+    if (rotatedToken) view.webhookToken = rotatedToken;
+    return view;
   }
 
   async setEnabled(id: string, enabled: boolean, now = Date.now()): Promise<ScheduledTaskView> {
     return this.update(id, { enabled }, now);
+  }
+
+  /** 轮换 webhook token；明文只在本次响应返回 */
+  async rotateWebhookToken(id: string, now = Date.now()): Promise<ScheduledTaskView> {
+    const tasks = await this.read(now);
+    const index = tasks.findIndex((task) => task.id === id);
+    if (index < 0) fail("SCHEDULE_NOT_FOUND", "scheduled task not found", 404);
+    const existing = tasks[index]!;
+    if (existing.trigger?.type !== "webhook") {
+      fail("SCHEDULE_INVALID", "task is not a webhook trigger");
+    }
+    const token = randomBytes(24).toString("base64url");
+    const updated: ScheduledTaskRecord = {
+      ...existing,
+      webhookTokenHash: hashWebhookToken(token),
+      updatedAt: now,
+    };
+    const nextTasks = [...tasks];
+    nextTasks[index] = updated;
+    await this.commit(nextTasks);
+    const view = scheduledTaskView(updated);
+    view.webhookToken = token;
+    return view;
+  }
+
+  async markTriggered(id: string, at = Date.now()): Promise<void> {
+    const tasks = await this.read(at);
+    const index = tasks.findIndex((task) => task.id === id);
+    if (index < 0) return;
+    const nextTasks = [...tasks];
+    nextTasks[index] = { ...tasks[index]!, lastTriggeredAt: at, updatedAt: at };
+    await this.commit(nextTasks);
   }
 
   /** 调度器领取一次触发后推进计划；先持久化再执行，避免重复触发 */

@@ -221,6 +221,7 @@ export type SearchHitKind =
   | "knowledge"
   | "task"
   | "scheduled"
+  | "workflow"
   | "bot";
 
 export interface SearchHit {
@@ -676,8 +677,23 @@ export type HostEvent =
         | "updated"
         | "deleted"
         | "toggled"
+        | "triggered"
         | "run.started"
         | "run.finished";
+    }
+  | {
+      type: "workflow.changed";
+      id?: string;
+      runId?: string;
+      action:
+        | "created"
+        | "updated"
+        | "deleted"
+        | "toggled"
+        | "run.started"
+        | "run.finished"
+        | "approval.requested"
+        | "step.started";
     }
   | {
       type: "approval.requested";
@@ -687,6 +703,11 @@ export type HostEvent =
       risk: string;
       input: string;
       createdAt: number;
+      source?: "tool" | "workflow";
+      title?: string;
+      workflowRunId?: string;
+      stepId?: string;
+      context?: string;
     }
   | { type: "approval.resolved"; id: string; approved: boolean };
 
@@ -929,21 +950,76 @@ export interface TaskView extends TaskSummaryView {
 }
 
 /** 定时任务的重复方式；weekday 采用 0=周日 … 6=周六 */
-export type ScheduleRepeat = "once" | "daily" | "weekly";
+export type ScheduleRepeat = "once" | "daily" | "weekly" | "cron";
+
+/** 运行结果的通知通道；桌面由客户端处理，connector/skill 由宿主在终态派发 */
+export type NotificationChannel =
+  | { type: "desktop" }
+  | {
+      type: "connector";
+      connectorId: string;
+      tool: string;
+      titleTemplate?: string;
+      messageTemplate?: string;
+      /** 模板化输入；secrets 中列出的字段值允许是 vault:// 引用 */
+      input?: Record<string, string>;
+      secrets?: string[];
+    }
+  | { type: "skill"; botId: string; skillName: string; promptTemplate: string };
+
+export interface NotificationEvent {
+  kind: "run.finished" | "workflow.finished" | "approval.requested";
+  title: string;
+  message: string;
+  status?: string;
+  taskName?: string;
+  workflowName?: string;
+  stepLabel?: string;
+  summary?: string;
+  error?: string;
+  createdAt: number;
+}
+
+export interface NotificationDeliveryView {
+  channel: string;
+  ok: boolean;
+  at: number;
+  error?: string;
+}
+
+/** 事件触发：文件变化或外部 webhook */
+export type TaskTrigger =
+  | {
+      type: "file";
+      /** 绝对路径，必须落在宿主工作区或显式白名单内 */
+      paths: string[];
+      events?: Array<"add" | "change" | "unlink">;
+      debounceMs?: number;
+    }
+  | { type: "webhook"; description?: string };
 
 /** 定时任务编辑入参；模型沿用所选 Bot，不由任务覆盖 */
 export interface ScheduledTaskInput {
   name: string;
-  prompt: string;
-  botId: string;
+  /** 与 workflowId 二选一 */
+  prompt?: string;
+  /** 与 prompt 二选一；执行 prompt 时必填 */
+  botId?: string;
   repeat: ScheduleRepeat;
-  /** 本地时间 HH:mm */
-  time: string;
+  /** 本地时间 HH:mm；repeat !== "cron" 时必填 */
+  time?: string;
+  /** 5 段 cron 表达式（分 时 日 月 周），仅 repeat === "cron" 时有效 */
+  cron?: string;
   /** 仅 weekly 有效 */
   weekday?: number;
   /** YYYY-MM-DD，省略表示长期有效 */
   endDate?: string;
   enabled?: boolean;
+  /** 事件触发存在时不按时间调度；null 表示显式清除触发器 */
+  trigger?: TaskTrigger | null;
+  /** 目标为工作流时替代 prompt */
+  workflowId?: string;
+  notifications?: NotificationChannel[];
 }
 
 export interface ScheduledTaskView extends ScheduledTaskInput {
@@ -951,8 +1027,13 @@ export interface ScheduledTaskView extends ScheduledTaskInput {
   enabled: boolean;
   nextRunAt: number;
   lastRunAt?: number;
+  lastTriggeredAt?: number;
   createdAt: number;
   updatedAt: number;
+  /** webhook token 哈希，仅用于校验；明文不落盘 */
+  webhookTokenHash?: string;
+  /** 仅创建/轮换响应返回一次，不持久化 */
+  webhookToken?: string;
 }
 
 export type ScheduledTaskRunStatus = "running" | "succeeded" | "failed" | "interrupted";
@@ -972,6 +1053,117 @@ export interface ScheduledTaskRunView {
   taskRecordId?: string;
   summary?: string;
   error?: string;
+  trigger?: { kind: "file" | "webhook"; summary: string; at: number };
+  workflowRunId?: string;
+  notifications?: NotificationDeliveryView[];
+}
+
+/** 工作流：拓扑固定的处理流程，Bot 只是其中一种步骤 */
+export type WorkflowStepStatus =
+  | "pending"
+  | "running"
+  | "succeeded"
+  | "failed"
+  | "skipped"
+  | "waiting_approval"
+  | "waiting"
+  | "interrupted";
+
+export type WorkflowStep =
+  | {
+      id: string;
+      label?: string;
+      type: "agent";
+      botId: string;
+      prompt: string;
+      outputKey?: string;
+    }
+  | {
+      id: string;
+      label?: string;
+      type: "condition";
+      expression: string;
+      onTrue: string;
+      onFalse: string;
+    }
+  | {
+      id: string;
+      label?: string;
+      type: "approval";
+      title: string;
+      timeoutMs?: number;
+      onReject: "abort" | string;
+    }
+  | {
+      id: string;
+      label?: string;
+      type: "notify";
+      message: string;
+      channels: NotificationChannel[];
+    }
+  | {
+      id: string;
+      label?: string;
+      type: "wait";
+      durationMs?: number;
+      untilCron?: string;
+    };
+
+export interface WorkflowDefinition {
+  id: string;
+  name: string;
+  steps: WorkflowStep[];
+  enabled: boolean;
+  draft: boolean;
+  notifications?: NotificationChannel[];
+  createdAt: number;
+  updatedAt: number;
+}
+
+export interface WorkflowStepRecord {
+  stepId: string;
+  label: string;
+  status: WorkflowStepStatus;
+  startedAt?: number;
+  endedAt?: number;
+  summary?: string;
+  error?: string;
+  branch?: string;
+  approvalId?: string;
+}
+
+export type WorkflowRunStatus =
+  | "running"
+  | "waiting_approval"
+  | "waiting"
+  | "succeeded"
+  | "failed"
+  | "interrupted"
+  | "cancelled";
+
+export interface WorkflowRunView {
+  id: string;
+  workflowId: string;
+  workflowName: string;
+  /** 运行开始时复制的定义；编辑定义不影响在途实例 */
+  definitionSnapshot: WorkflowDefinition;
+  status: WorkflowRunStatus;
+  currentStepId?: string;
+  stepRecords: WorkflowStepRecord[];
+  context: Record<string, unknown>;
+  pendingApprovalId?: string;
+  resumeAt?: number;
+  startedAt: number;
+  endedAt?: number;
+  error?: string;
+  trigger?: { kind: string; summary: string; at: number };
+}
+
+export interface WorkflowsView {
+  workflows: WorkflowDefinition[];
+  runs: WorkflowRunView[];
+  bots: BotOptionView[];
+  workspace?: string;
 }
 
 /** 定时任务可选的 Bot；/api/bots 不含专助手，不能复用作下拉框 */

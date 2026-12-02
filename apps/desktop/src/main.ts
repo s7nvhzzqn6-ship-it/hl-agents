@@ -16,6 +16,7 @@ import {
 import { autoUpdater } from "electron-updater";
 import type { NsisUpdater } from "electron-updater";
 import type { RunningWebServer } from "@hl/host";
+import type { HostEvent } from "@hl/protocol";
 import {
   connectToHost,
   ensureSession,
@@ -212,6 +213,66 @@ async function notifyNewInbox(host: RunningWebServer): Promise<void> {
   }
 }
 
+let lastAutomationRunId = "";
+
+function showWorkflowRun(runId: string): void {
+  showMainWindow();
+  const current = mainWindow?.webContents.getURL() || embeddedUrl;
+  if (!current) return;
+  try {
+    const url = new URL(current);
+    url.searchParams.set("workflowRun", runId);
+    void mainWindow?.webContents.loadURL(url.toString());
+  } catch {
+    // URL 异常时只唤起窗口
+  }
+}
+
+/** 定时任务 / 工作流完成或需要人工卡点时给出桌面提示，点击唤起窗口。 */
+async function notifyAutomation(host: RunningWebServer, event: HostEvent): Promise<void> {
+  if (!Notification.isSupported()) return;
+  try {
+    if (event.type === "approval.requested") {
+      const notification = new Notification({
+        title: WINDOW_TITLE,
+        body: event.source === "workflow" ? "工作流需要你的确认：" + (event.title || "审批请求") : "Bot 请求确认危险操作",
+      });
+      notification.on("click", () => {
+        if (event.workflowRunId) showWorkflowRun(event.workflowRunId);
+        else showMainWindow();
+      });
+      notification.show();
+      return;
+    }
+    if (event.type === "workflow.changed" && event.action === "run.finished" && event.runId) {
+      const view = await host.manager.workflowsView();
+      const run = view.runs.find((entry) => entry.id === event.runId);
+      if (!run) return;
+      const notification = new Notification({
+        title: WINDOW_TITLE,
+        body: `工作流 ${run.workflowName} ${run.status === "succeeded" ? "完成" : "结束"}`,
+      });
+      notification.on("click", () => showWorkflowRun(event.runId!));
+      notification.show();
+      return;
+    }
+    if (event.type !== "scheduled.changed" || event.action !== "run.finished") return;
+    const view = await host.manager.scheduledTasksView();
+    const run = view.runs.find((entry) => entry.status !== "running");
+    if (!run || run.id === lastAutomationRunId) return;
+    lastAutomationRunId = run.id;
+    const status = run.status === "succeeded" ? "完成" : "失败";
+    const notification = new Notification({
+      title: WINDOW_TITLE,
+      body: `${run.taskName} ${status}${run.summary ? "：" + run.summary.slice(0, 80) : ""}`,
+    });
+    notification.on("click", showMainWindow);
+    notification.show();
+  } catch {
+    // 通知失败不阻塞 host
+  }
+}
+
 let manualUpdateCheck = false;
 
 /** 自动更新：发现新版本先询问，下载完成后由用户决定何时重启 */
@@ -396,6 +457,7 @@ async function runEmbedded(): Promise<void> {
   unsubscribeNotifications?.();
   unsubscribeNotifications = host.manager.subscribeHostEvents((event) => {
     if (event.type === "inbox.changed") void notifyNewInbox(host);
+    void notifyAutomation(host, event);
   });
   openMain(localUrl, devUiUrl ? devUiUrl + "/" : localUrl + "/", true);
 }

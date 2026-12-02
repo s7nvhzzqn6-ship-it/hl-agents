@@ -278,6 +278,118 @@ test("scheduled: CRUD, bot options including specialists, run-now and tick execu
   }
 });
 
+test("scheduled: cron 预览与创建", async () => {
+  const workspace = await mkdtemp(path.join(os.tmpdir(), "hl-sched-cron-"));
+  const dataDir = path.join(workspace, "web");
+  let server: RunningWebServer | null = null;
+  try {
+    await seedBots(path.join(dataDir, "bots-registry"));
+    server = await start(workspace, dataDir, new ScheduleProvider());
+    const cookie = await authCookie(server);
+
+    const preview = await call(server, cookie, "/api/scheduled-tasks/preview", "POST", {
+      repeat: "cron",
+      cron: "0 9 * * 1-5",
+    });
+    assert.equal(preview.status, 200);
+    const times = preview.json.nextRunAt as number[];
+    assert.equal(times.length, 3);
+    assert.ok(times.every((time) => time > Date.now()));
+    assert.ok(times.every((time) => new Date(time).getHours() === 9));
+
+    const created = await call(server, cookie, "/api/scheduled-tasks", "POST", {
+      name: "Cron 任务",
+      prompt: "工作日早上检查",
+      botId: "main",
+      repeat: "cron",
+      cron: "0 9 * * 1-5",
+    });
+    assert.equal(created.status, 201);
+    assert.equal(created.json.repeat, "cron");
+    assert.ok(created.json.nextRunAt > Date.now());
+
+    const invalid = await call(server, cookie, "/api/scheduled-tasks", "POST", {
+      name: "坏 Cron",
+      prompt: "x",
+      botId: "main",
+      repeat: "cron",
+      cron: "bad expression",
+    });
+    assert.equal(invalid.status, 422);
+  } finally {
+    if (server) await server.close().catch(() => undefined);
+    await rm(workspace, { recursive: true, force: true, maxRetries: 8, retryDelay: 100 });
+  }
+});
+
+test("scheduled: webhook trigger 鉴权、去重与执行", async () => {
+  const workspace = await mkdtemp(path.join(os.tmpdir(), "hl-sched-webhook-"));
+  const dataDir = path.join(workspace, "web");
+  let server: RunningWebServer | null = null;
+  try {
+    await seedBots(path.join(dataDir, "bots-registry"));
+    server = await start(workspace, dataDir, new ScheduleProvider());
+    const cookie = await authCookie(server);
+    const created = await call(server, cookie, "/api/scheduled-tasks", "POST", {
+      name: "Webhook 任务",
+      prompt: "处理事件 {{event.payload}}",
+      botId: "main",
+      repeat: "daily",
+      time: "09:00",
+      trigger: { type: "webhook", description: "测试" },
+    });
+    assert.equal(created.status, 201);
+    const id = created.json.id as string;
+    const token = created.json.webhookToken as string;
+    assert.ok(token);
+
+    const malformed = await fetch(server.url + "/api/triggers/webhook/%ZZ", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: "{}",
+    });
+    assert.equal(malformed.status, 400);
+
+    const unauthorized = await fetch(
+      server.url + "/api/triggers/webhook/" + id,
+      { method: "POST", headers: { "Content-Type": "application/json" }, body: "{}" },
+    );
+    assert.equal(unauthorized.status, 401);
+
+    const post = (eventId: string): Promise<Response> =>
+      fetch(server!.url + "/api/triggers/webhook/" + id, {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          "X-HL-Trigger-Token": token,
+          "X-HL-Event-Id": eventId,
+        },
+        body: JSON.stringify({ subject: "新邮件" }),
+      });
+    const first = await post("event-1");
+    assert.equal(first.status, 200);
+    assert.equal(((await first.json()) as { accepted: boolean }).accepted, true);
+    const replay = await post("event-1");
+    assert.equal(((await replay.json()) as { accepted: boolean }).accepted, false);
+
+    const run = await waitRun(server, cookie, id);
+    assert.equal(run.trigger?.kind, "webhook");
+    const conversation = await call(server, cookie, "/api/bots/main/conversation");
+    assert.ok(
+      (conversation.json.turns as Array<{ user: { content: string } }>).some((turn) =>
+        turn.user.content.includes("新邮件"),
+      ),
+    );
+
+    const rotated = await call(server, cookie, "/api/scheduled-tasks/" + id + "/webhook-token", "POST");
+    assert.equal(rotated.status, 200);
+    assert.notEqual(rotated.json.webhookToken, token);
+  } finally {
+    if (server) await server.close().catch(() => undefined);
+    await rm(workspace, { recursive: true, force: true, maxRetries: 8, retryDelay: 100 });
+  }
+});
+
 test("scheduled: 拒绝非法输入、未知任务与非 GET 列表请求", async () => {
   const workspace = await mkdtemp(path.join(os.tmpdir(), "hl-sched-edge-"));
   const dataDir = path.join(workspace, "web");

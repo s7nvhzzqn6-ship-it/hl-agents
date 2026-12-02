@@ -30,6 +30,7 @@ import type {
   ReasoningEffortSetting,
   ScheduledTaskInput,
   ScheduledTaskRunView,
+  ScheduleRepeat,
   ScheduledTasksView,
   ScheduledTaskView,
   SearchView,
@@ -47,6 +48,9 @@ import type {
   StartTurnResult,
   VaultItemView,
   VaultKind,
+  WorkflowDefinition,
+  WorkflowRunView,
+  WorkflowsView,
   VaultProposalView,
   WebMeta,
 } from "@hl/protocol";
@@ -735,6 +739,17 @@ export const api = {
   scheduledTasks: (): Promise<ScheduledTasksView> => request<ScheduledTasksView>("/api/scheduled-tasks"),
   scheduledTaskBots: (): Promise<BotOptionView[]> =>
     request<BotOptionView[]>("/api/scheduled-tasks/bots"),
+  scheduledTaskPreview: (schedule: {
+    repeat: ScheduleRepeat;
+    time?: string;
+    cron?: string;
+    weekday?: number;
+    endDate?: string;
+  }): Promise<{ nextRunAt: number[] }> =>
+    request<{ nextRunAt: number[] }>("/api/scheduled-tasks/preview", {
+      method: "POST",
+      body: JSON.stringify(schedule),
+    }),
   scheduledTaskCreate: (input: ScheduledTaskInput): Promise<ScheduledTaskView> =>
     request<ScheduledTaskView>("/api/scheduled-tasks", {
       method: "POST",
@@ -757,8 +772,38 @@ export const api = {
       method: "PATCH",
       body: JSON.stringify({ enabled }),
     }),
+  scheduledTaskRotateWebhookToken: (id: string): Promise<ScheduledTaskView> =>
+    request<ScheduledTaskView>("/api/scheduled-tasks/" + encodeURIComponent(id) + "/webhook-token", {
+      method: "POST",
+    }),
   scheduledTaskRunNow: (id: string): Promise<ScheduledTaskRunView> =>
     request<ScheduledTaskRunView>("/api/scheduled-tasks/" + encodeURIComponent(id) + "/run", {
+      method: "POST",
+    }),
+  workflows: (): Promise<WorkflowsView> => request<WorkflowsView>("/api/workflows"),
+  workflowCreate: (input: Partial<WorkflowDefinition>): Promise<WorkflowDefinition> =>
+    request<WorkflowDefinition>("/api/workflows", {
+      method: "POST",
+      body: JSON.stringify(input),
+    }),
+  workflowUpdate: (id: string, patch: Partial<WorkflowDefinition>): Promise<WorkflowDefinition> =>
+    request<WorkflowDefinition>("/api/workflows/" + encodeURIComponent(id), {
+      method: "PATCH",
+      body: JSON.stringify(patch),
+    }),
+  workflowDelete: (id: string): Promise<{ removed: boolean }> =>
+    request<{ removed: boolean }>("/api/workflows/" + encodeURIComponent(id), { method: "DELETE" }),
+  workflowSetEnabled: (id: string, enabled: boolean): Promise<WorkflowDefinition> =>
+    request<WorkflowDefinition>("/api/workflows/" + encodeURIComponent(id) + "/enabled", {
+      method: "POST",
+      body: JSON.stringify({ enabled }),
+    }),
+  workflowRun: (id: string): Promise<{ runId: string }> =>
+    request<{ runId: string }>("/api/workflows/" + encodeURIComponent(id) + "/run", {
+      method: "POST",
+    }),
+  workflowRetry: (runId: string): Promise<WorkflowRunView> =>
+    request<WorkflowRunView>("/api/workflow-runs/" + encodeURIComponent(runId) + "/retry", {
       method: "POST",
     }),
 };

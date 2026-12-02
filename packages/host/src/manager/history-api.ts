@@ -24,6 +24,7 @@ interface Ctx {
   memoryFacts(botId: string): Promise<{ facts: FactView[]; pendingCount: number }>;
   taskViews(filter: { status?: string; assigneeId?: string; limit?: number }): Promise<TaskView[]>;
   scheduledTasksView(): Promise<ScheduledTasksView>;
+  workflowsView(): Promise<{ workflows: Array<{ id: string; name: string; updatedAt: number; enabled: boolean }> }>;
 }
 
 function lower(text: string): string {
@@ -101,6 +102,7 @@ export const historyApi: HistoryApi = {
     const knowledgeHits: SearchHit[] = [];
     const taskHits: SearchHit[] = [];
     const scheduledHits: SearchHit[] = [];
+    const workflowHits: SearchHit[] = [];
     const botHits: SearchHit[] = [];
 
     // 1) 会话记录：log.jsonl 保留了压缩前的完整交流
@@ -215,16 +217,16 @@ export const historyApi: HistoryApi = {
       const view = await this.scheduledTasksView();
       for (const task of view.tasks) {
         if (scheduledHits.length >= limit) break;
-        if (!matches(task.name + " " + task.prompt, text)) continue;
+        if (!matches(task.name + " " + (task.prompt ?? ""), text)) continue;
         pushCapped(
           scheduledHits,
           {
             kind: "scheduled",
             id: task.id,
-            botId: task.botId,
+            botId: task.botId ?? "",
             title: task.name,
-            snippet: snippetOf(task.prompt, text),
-            meta: `${botLabel(names, task.botId)} · ${task.enabled ? "已启用" : "已暂停"}`,
+            snippet: snippetOf(task.prompt ?? "", text),
+            meta: `${botLabel(names, task.botId ?? "")} · ${task.enabled ? "已启用" : "已暂停"}`,
             at: task.updatedAt,
           },
           limit,
@@ -234,7 +236,30 @@ export const historyApi: HistoryApi = {
       // 定时任务存储不可用时忽略
     }
 
-    // 6) Bot
+    // 6) 工作流
+    try {
+      const view = await this.workflowsView();
+      for (const workflow of view.workflows) {
+        if (workflowHits.length >= limit) break;
+        if (!matches(workflow.name, text)) continue;
+        pushCapped(
+          workflowHits,
+          {
+            kind: "workflow",
+            id: workflow.id,
+            title: workflow.name,
+            snippet: "固定步骤流程",
+            meta: workflow.enabled ? "已启用" : "已暂停",
+            at: workflow.updatedAt,
+          },
+          limit,
+        );
+      }
+    } catch {
+      // 工作流存储不可用时忽略
+    }
+
+    // 7) Bot
     for (const bot of bots) {
       if (botHits.length >= limit) break;
       const haystack = [bot.name, bot.alias ?? "", bot.purpose ?? "", bot.group ?? ""].join(" ");
@@ -259,6 +284,7 @@ export const historyApi: HistoryApi = {
       ...knowledgeHits,
       ...taskHits,
       ...scheduledHits,
+      ...workflowHits,
       ...botHits,
     );
     return { query: text, hits: hits.slice(0, TOTAL_LIMIT) };

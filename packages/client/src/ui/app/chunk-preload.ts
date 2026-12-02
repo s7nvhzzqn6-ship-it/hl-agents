@@ -10,7 +10,8 @@ export type PageKey =
   | "skills"
   | "mcp"
   | "connectors"
-  | "scheduled";
+  | "scheduled"
+  | "workflows";
 
 export type DialogKey = "settings" | "botSettings";
 
@@ -22,6 +23,7 @@ export const pageChunks = {
   mcp: () => import("../mcp-panel.tsx"),
   connectors: () => import("../connectors-panel.tsx"),
   scheduled: () => import("../scheduled-tasks-panel.tsx"),
+  workflows: () => import("../workflows-panel.tsx"),
 } satisfies Record<PageKey, () => Promise<unknown>>;
 
 export const dialogChunks = {

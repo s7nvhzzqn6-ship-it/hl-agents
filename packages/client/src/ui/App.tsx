@@ -46,6 +46,9 @@ const ConnectorsPage = lazy(() =>
 const ScheduledTasksPage = lazy(() =>
   pageChunks.scheduled().then((module) => ({ default: module.ScheduledTasksPage })),
 );
+const WorkflowsPage = lazy(() =>
+  pageChunks.workflows().then((module) => ({ default: module.WorkflowsPage })),
+);
 const GlobalSettingsDialog = lazy(() =>
   dialogChunks.settings().then((module) => ({ default: module.GlobalSettingsDialog })),
 );
@@ -94,13 +97,21 @@ export function App() {
   const [effortSaving, setEffortSaving] = useState(false);
   const [sending, setSending] = useState(false);
   const [stopping, setStopping] = useState(false);
-  const [approval, setApproval] = useState<{
-    id: string;
-    botId: string;
-    tool: string;
-    risk: string;
-    input: string;
-  } | null>(null);
+  const [approvalQueue, setApprovalQueue] = useState<
+    Array<{
+      id: string;
+      botId: string;
+      tool: string;
+      risk: string;
+      input: string;
+      source?: "tool" | "workflow";
+      title?: string;
+      workflowRunId?: string;
+      stepId?: string;
+      context?: string;
+    }>
+  >([]);
+  const approval = approvalQueue[0] ?? null;
   const [approvalBusy, setApprovalBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [mention, setMention] = useState<{ query: string; start: number } | null>(null);
@@ -126,7 +137,15 @@ export function App() {
   const [mcpOpen, setMcpOpen] = useState(false);
   const [connectorsOpen, setConnectorsOpen] = useState(false);
   const [scheduledOpen, setScheduledOpen] = useState(false);
+  const [workflowsOpen, setWorkflowsOpen] = useState(false);
   const [scheduledVersion, setScheduledVersion] = useState(0);
+  const [workflowsVersion, setWorkflowsVersion] = useState(0);
+
+  useEffect(() => {
+    if (new URLSearchParams(window.location.search).has("workflowRun")) {
+      void openPage("workflows");
+    }
+  }, []);
   // 历史对话与全局搜索
   const [historyOpen, setHistoryOpen] = useState(false);
   const [historyFocusId, setHistoryFocusId] = useState<string | null>(null);
@@ -582,16 +601,31 @@ export function App() {
             refreshBotsSoon();
           } else if (event.type === "scheduled.changed") {
             setScheduledVersion((value) => value + 1);
+            setWorkflowsVersion((value) => value + 1);
+          } else if (event.type === "workflow.changed") {
+            setWorkflowsVersion((value) => value + 1);
           } else if (event.type === "approval.requested") {
-            setApproval({
-              id: event.id,
-              botId: event.botId,
-              tool: event.tool,
-              risk: event.risk,
-              input: event.input,
-            });
+            setApprovalQueue((current) =>
+              current.some((entry) => entry.id === event.id)
+                ? current
+                : [
+                    ...current,
+                    {
+                      id: event.id,
+                      botId: event.botId,
+                      tool: event.tool,
+                      risk: event.risk,
+                      input: event.input,
+                      source: event.source,
+                      title: event.title,
+                      workflowRunId: event.workflowRunId,
+                      stepId: event.stepId,
+                      context: event.context,
+                    },
+                  ],
+            );
           } else if (event.type === "approval.resolved") {
-            setApproval((current) => (current?.id === event.id ? null : current));
+            setApprovalQueue((current) => current.filter((entry) => entry.id !== event.id));
           } else if (event.type === "connector.notify") {
             const isWindows = /Windows/i.test(navigator.userAgent);
             if (isWindows && typeof Notification !== "undefined" && Notification.permission === "granted") {
@@ -1422,7 +1456,7 @@ export function App() {
     setApprovalBusy(true);
     try {
       await api.resolveApproval(approval.id, approved);
-      setApproval(null);
+      setApprovalQueue((current) => current.filter((entry) => entry.id !== approval.id));
     } catch (caught) {
       setError(caught instanceof Error ? caught.message : String(caught));
     } finally {
@@ -1440,6 +1474,7 @@ export function App() {
     setMcpOpen(false);
     setConnectorsOpen(false);
     setScheduledOpen(false);
+    setWorkflowsOpen(false);
   }
 
   /**
@@ -1457,6 +1492,7 @@ export function App() {
     setMcpOpen(false);
     setConnectorsOpen(false);
     setScheduledOpen(false);
+    setWorkflowsOpen(false);
     setSettingsOpen(false);
     setBotSettingsId(null);
     if (page === "knowledge") setKnowledgeOpen(true);
@@ -1466,6 +1502,7 @@ export function App() {
     if (page === "mcp") setMcpOpen(true);
     if (page === "connectors") setConnectorsOpen(true);
     if (page === "scheduled") setScheduledOpen(true);
+    if (page === "workflows") setWorkflowsOpen(true);
   }
 
   function openHistory(turnId?: string): void {
@@ -1493,6 +1530,7 @@ export function App() {
     if (hit.kind === "memory") void openPage("memory");
     else if (hit.kind === "knowledge") void openPage("knowledge");
     else if (hit.kind === "scheduled") void openPage("scheduled");
+    else if (hit.kind === "workflow") void openPage("workflows");
   }
 
   async function openSettings(): Promise<void> {
@@ -1518,6 +1556,7 @@ export function App() {
     setMcpOpen(false);
     setConnectorsOpen(false);
     setScheduledOpen(false);
+    setWorkflowsOpen(false);
     setVaultOpen(false);
     setSettingsOpen(false);
     setBotSettingsTab(tab);
@@ -2801,6 +2840,32 @@ export function App() {
         <div className="mt-auto border-t border-black/[0.07] px-3 py-3">
           <button
             type="button"
+            data-testid="open-workflows"
+            {...warmPage("workflows")}
+            onClick={() => {
+              void openPage("workflows");
+              setDrawerOpen(false);
+            }}
+            aria-label="工作流"
+            title="工作流"
+            className={
+              rail
+                ? "mx-auto mb-1 flex h-9 w-9 items-center justify-center rounded-xl bg-black/[0.03] text-zinc-600 transition hover:bg-black/[0.05] hover:text-zinc-900"
+                : "mb-1 flex w-full items-center gap-2.5 rounded-xl px-2 py-2 text-left transition hover:bg-black/[0.045]"
+            }
+          >
+            <span className="flex h-7 w-7 shrink-0 items-center justify-center rounded-lg bg-black/[0.03] text-[12px] font-semibold text-zinc-500">
+              流
+            </span>
+            {!rail ? (
+              <>
+                <span className="min-w-0 flex-1 truncate text-[13px] text-zinc-700">工作流</span>
+                <span className="text-[11px] text-zinc-500">›</span>
+              </>
+            ) : null}
+          </button>
+          <button
+            type="button"
             data-testid="open-scheduled-tasks"
             {...warmPage("scheduled")}
             onClick={() => {
@@ -2897,7 +2962,7 @@ export function App() {
             </div>
           </div>
         ) : null}
-        <div className={knowledgeOpen || memoryOpen || vaultOpen || skillsOpen || mcpOpen || connectorsOpen || scheduledOpen ? "hidden" : "flex min-h-0 min-w-0 flex-1 flex-col"}>
+        <div className={knowledgeOpen || memoryOpen || vaultOpen || skillsOpen || mcpOpen || connectorsOpen || scheduledOpen || workflowsOpen ? "hidden" : "flex min-h-0 min-w-0 flex-1 flex-col"}>
         <header className="flex h-14 shrink-0 items-center border-b border-black/[0.06] px-3 sm:px-6">
           <div className="mx-auto flex w-full max-w-[1000px] items-center gap-3 xl:max-w-[1120px] 2xl:max-w-[1280px]">
           <button
@@ -3143,6 +3208,15 @@ export function App() {
             onClose={() => setScheduledOpen(false)}
             onError={setError}
             refreshToken={scheduledVersion}
+            onOpenWorkflows={() => void openPage("workflows")}
+          />
+        ) : null}
+        {workflowsOpen ? (
+          <WorkflowsPage
+            onClose={() => setWorkflowsOpen(false)}
+            onError={setError}
+            refreshToken={workflowsVersion}
+            focusRunId={new URLSearchParams(window.location.search).get("workflowRun")}
           />
         ) : null}
         </Suspense>
@@ -3176,35 +3250,78 @@ export function App() {
           <div
             role="dialog"
             aria-modal="true"
-            aria-label="危险操作确认"
+            aria-label={approval.source === "workflow" ? "工作流审批" : "危险操作确认"}
             className="relative w-full max-w-xl rounded-2xl border border-black/[0.08] bg-white p-5 shadow-[0_40px_120px_-24px_rgba(0,0,0,0.35)]"
           >
-            <div className="text-[15px] font-semibold text-zinc-900">需要确认危险操作</div>
-            <p className="mt-1 text-[12px] leading-5 text-zinc-500">
-              Bot 请求执行 <span className="font-mono text-zinc-800">{approval.tool}</span>
-              （风险：{approval.risk}）。确认后本次调用才会执行。
-            </p>
-            <pre className="thin-scroll mt-3 max-h-52 overflow-auto rounded-xl bg-zinc-950 p-3 font-mono text-[11px] leading-5 text-zinc-100">
-              {approval.input || "{}"}
-            </pre>
-            <div className="mt-4 flex justify-end gap-2">
-              <button
-                type="button"
-                onClick={() => void decideApproval(false)}
-                disabled={approvalBusy}
-                className="h-9 rounded-lg border border-black/10 px-3 text-[12px] text-zinc-700 transition hover:bg-black/[0.04] disabled:opacity-40"
-              >
-                拒绝
-              </button>
-              <button
-                type="button"
-                onClick={() => void decideApproval(true)}
-                disabled={approvalBusy}
-                className="h-9 rounded-lg bg-rose-600 px-3.5 text-[12px] font-medium text-white transition hover:bg-rose-500 disabled:opacity-40"
-              >
-                {approvalBusy ? "处理中…" : "允许本次执行"}
-              </button>
-            </div>
+            {approval.source === "workflow" ? (
+              <>
+                <div className="flex items-center gap-2">
+                  <div className="text-[15px] font-semibold text-zinc-900">工作流需要你的确认</div>
+                  {approvalQueue.length > 1 ? (
+                    <span className="rounded-full bg-black/[0.05] px-2 py-px text-[10px] text-zinc-600">
+                      还有 {approvalQueue.length - 1} 项等待
+                    </span>
+                  ) : null}
+                </div>
+                <p className="mt-1 text-[12px] leading-5 text-zinc-500">
+                  步骤 <span className="font-mono text-zinc-800">{approval.stepId ?? approval.tool}</span>
+                  ：{approval.title ?? approval.tool}
+                </p>
+                <pre className="thin-scroll mt-3 max-h-52 overflow-auto rounded-xl bg-zinc-50 p-3 text-[11px] leading-5 text-zinc-600">
+                  {approval.context || approval.input || "{}"}
+                </pre>
+                <div className="mt-4 flex justify-end gap-2">
+                  <button
+                    type="button"
+                    onClick={() => void decideApproval(false)}
+                    disabled={approvalBusy}
+                    className="h-9 rounded-lg border border-black/10 px-3 text-[12px] text-zinc-700 transition hover:bg-black/[0.04] disabled:opacity-40"
+                  >
+                    拒绝
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      void decideApproval(true);
+                      void openPage("workflows");
+                    }}
+                    disabled={approvalBusy}
+                    className="h-9 rounded-lg bg-zinc-900 px-3.5 text-[12px] font-medium text-white transition hover:bg-zinc-700 disabled:opacity-40"
+                  >
+                    {approvalBusy ? "处理中…" : "批准并查看工作流"}
+                  </button>
+                </div>
+              </>
+            ) : (
+              <>
+                <div className="text-[15px] font-semibold text-zinc-900">需要确认危险操作</div>
+                <p className="mt-1 text-[12px] leading-5 text-zinc-500">
+                  Bot 请求执行 <span className="font-mono text-zinc-800">{approval.tool}</span>
+                  （风险：{approval.risk}）。确认后本次调用才会执行。
+                </p>
+                <pre className="thin-scroll mt-3 max-h-52 overflow-auto rounded-xl bg-zinc-950 p-3 font-mono text-[11px] leading-5 text-zinc-100">
+                  {approval.input || "{}"}
+                </pre>
+                <div className="mt-4 flex justify-end gap-2">
+                  <button
+                    type="button"
+                    onClick={() => void decideApproval(false)}
+                    disabled={approvalBusy}
+                    className="h-9 rounded-lg border border-black/10 px-3 text-[12px] text-zinc-700 transition hover:bg-black/[0.04] disabled:opacity-40"
+                  >
+                    拒绝
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => void decideApproval(true)}
+                    disabled={approvalBusy}
+                    className="h-9 rounded-lg bg-rose-600 px-3.5 text-[12px] font-medium text-white transition hover:bg-rose-500 disabled:opacity-40"
+                  >
+                    {approvalBusy ? "处理中…" : "允许本次执行"}
+                  </button>
+                </div>
+              </>
+            )}
           </div>
         </div>
       ) : null}

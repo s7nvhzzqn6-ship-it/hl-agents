@@ -417,6 +417,17 @@ try {
   await page.locator('button[aria-label="关闭 连接器"]').click();
   const connectorsBack = await page.locator("textarea").isVisible();
 
+  // —— 侧栏 → 工作流：独立入口、模板空状态与页面 ——
+  await page.locator('[data-testid="open-workflows"]').click();
+  await page.locator('[data-testid="workflows-page"]').waitFor({ timeout: 10_000 });
+  const workflows = {
+    page: true,
+    create: await page.locator('[data-testid="workflow-create"]').isVisible(),
+    template: await page.getByText("从「日报汇总」开始").isVisible(),
+  };
+  await page.screenshot({ path: "/tmp/hl-web-workflows.png" });
+  await page.locator('button[aria-label="关闭 工作流"]').click();
+
   // —— 侧栏 → 定时任务：列表、新建弹窗、指定 Bot、开关与运行记录 ——
   await page.locator('[data-testid="open-scheduled-tasks"]').click();
   await page.locator('[data-testid="scheduled-tasks-page"]').waitFor({ timeout: 10_000 });
@@ -673,6 +684,7 @@ try {
   console.log("ui-skills", JSON.stringify({ ...skills, back: skillsBack }));
   console.log("ui-mcp", JSON.stringify({ ...mcp, page: mcpPage, preset: mcpPresetDrawer, import: mcpImportDrawer, demo: mcpDemo, pageBack: mcpPageBack, back: mcpBack }));
   console.log("ui-connectors", JSON.stringify({ ...connectors, back: connectorsBack, botTab: connectorBotTab }));
+  console.log("ui-workflows", JSON.stringify(workflows));
   console.log("ui-scheduled", JSON.stringify(scheduled));
   console.log("ui-model-settings", JSON.stringify(modelSettings));
   console.log("ui-sidebar", JSON.stringify(sidebar));
@@ -738,6 +750,7 @@ try {
     mcpImportDrawer &&
     mcpPageBack;
   const sidebarOk = sidebar.group && sidebar.filtered && sidebar.groupCollapsed && sidebar.otherCollapsed;
+  const workflowsOk = workflows.page && workflows.create && workflows.template;
   const scheduledOk =
     scheduled.page &&
     scheduled.options >= 1 &&
@@ -751,7 +764,7 @@ try {
     modelSettings.autofill &&
     modelSettings.picker &&
     modelSettings.added;
-  if (errors.length > 0 || safety.xss !== 0 || safety.imgs !== 0 || safety.badLinks !== 0 || mobile.overflowX || !panelOk || !uploadOk || !memoryOk || !historyOk || !grokOk || !effortOk || !avatarOk || !createOk || !contextOk || !modelsOk || !knowledgeOk || !vaultOk || !skillsOk || !mcpOk || !connectorsOk || !modelSettingsOk || !sidebarOk || !scheduledOk) {
+  if (errors.length > 0 || safety.xss !== 0 || safety.imgs !== 0 || safety.badLinks !== 0 || mobile.overflowX || !panelOk || !uploadOk || !memoryOk || !historyOk || !grokOk || !effortOk || !avatarOk || !createOk || !contextOk || !modelsOk || !knowledgeOk || !vaultOk || !skillsOk || !mcpOk || !connectorsOk || !modelSettingsOk || !sidebarOk || !workflowsOk || !scheduledOk) {
     process.exitCode = 1;
   }
 } finally {

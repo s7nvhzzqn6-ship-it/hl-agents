@@ -17,6 +17,7 @@ const GROUP_ORDER: SearchHit["kind"][] = [
   "knowledge",
   "task",
   "scheduled",
+  "workflow",
   "bot",
 ];
 
@@ -26,6 +27,7 @@ const GROUP_LABEL: Record<SearchHit["kind"], string> = {
   knowledge: "知识库",
   task: "任务",
   scheduled: "定时任务",
+  workflow: "工作流",
   bot: "Bot",
 };
 
@@ -36,6 +38,7 @@ function HitIcon({ kind }: { kind: SearchHit["kind"] }) {
   if (kind === "knowledge") return <FileTextIcon size={size} />;
   if (kind === "task") return <ListChecksIcon size={size} />;
   if (kind === "scheduled") return <ClockIcon size={size} />;
+  if (kind === "workflow") return <ListChecksIcon size={size} />;
   return <ChatIcon size={size} />;
 }
 
