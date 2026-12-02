@@ -1,5 +1,7 @@
 import type { HomeInfo, SettingsView } from "@hl/protocol";
 import type { api } from "../../core/index.ts";
+import type { VoiceSettings } from "../app/helpers.ts";
+import { Toggle } from "../dialog-shell.tsx";
 
 /** 通用默认值：默认模型、步数/工具上限、工作区、主机名与字号 */
 export function GeneralSection({
@@ -18,6 +20,8 @@ export function GeneralSection({
   onFontSize,
   uiTheme,
   onTheme,
+  voice,
+  onVoice,
   onSave,
   home,
   onHome,
@@ -42,6 +46,8 @@ export function GeneralSection({
   onFontSize: (value: SettingsView["uiFontSize"]) => void;
   uiTheme: SettingsView["uiTheme"];
   onTheme: (value: SettingsView["uiTheme"]) => void;
+  voice: VoiceSettings;
+  onVoice: (value: VoiceSettings) => void;
   onSave: () => void;
   home: string;
   onHome: (value: string) => void;
@@ -238,6 +244,43 @@ export function GeneralSection({
       </div>
       <p className="mt-2 text-[11px] leading-4 text-zinc-500">
         选中即保存。深色模式会同时调整桌面端标题栏；跟随系统会随操作系统切换。
+      </p>
+    </section>
+
+    <section className="rounded-xl bg-black/[0.03] p-4">
+      <div className="text-[10px] font-medium uppercase tracking-[0.14em] text-zinc-500">
+        语音
+      </div>
+      <div className="mt-3 space-y-3">
+        <label className="flex items-center justify-between gap-3 rounded-xl bg-white px-3 py-2.5 ring-1 ring-black/[0.06]">
+          <span>
+            <span className="block text-[12px] font-medium text-zinc-700">语音输入</span>
+            <span className="mt-0.5 block text-[10.5px] text-zinc-500">
+              在输入框显示麦克风按钮，使用浏览器语音识别
+            </span>
+          </span>
+          <Toggle
+            checked={voice.input}
+            label="语音输入"
+            onChange={(next) => onVoice({ ...voice, input: next })}
+          />
+        </label>
+        <label className="flex items-center justify-between gap-3 rounded-xl bg-white px-3 py-2.5 ring-1 ring-black/[0.06]">
+          <span>
+            <span className="block text-[12px] font-medium text-zinc-700">朗读回复</span>
+            <span className="mt-0.5 block text-[10.5px] text-zinc-500">
+              在每条助手回复上显示朗读按钮
+            </span>
+          </span>
+          <Toggle
+            checked={voice.output}
+            label="朗读回复"
+            onChange={(next) => onVoice({ ...voice, output: next })}
+          />
+        </label>
+      </div>
+      <p className="mt-2 text-[11px] leading-4 text-zinc-500">
+        语音功能依赖浏览器支持；设置只保存在本机。
       </p>
     </section>
 

@@ -26,6 +26,9 @@ export type RunEvent =
 export interface RuntimeOptions {
   provider: Provider;
   model: string;
+  /** 主模型请求失败且尚未输出内容时切换到的备用模型 */
+  fallbackProvider?: Provider;
+  fallbackModel?: string;
   tools: ToolRegistry;
   systemPrompt: string;
   workspace: string;
@@ -51,6 +54,8 @@ const MAX_CONTEXT_BYTES = 64 * 1024;
 export class AgentRuntime {
   private readonly provider: Provider;
   private model: string;
+  private readonly fallbackProvider: Provider | undefined;
+  private readonly fallbackModel: string | undefined;
   private readonly tools: ToolRegistry;
   private readonly systemPrompt: string;
   private readonly workspace: string;
@@ -85,6 +90,8 @@ export class AgentRuntime {
   constructor(options: RuntimeOptions) {
     this.provider = options.provider;
     this.model = options.model;
+    this.fallbackProvider = options.fallbackProvider;
+    this.fallbackModel = options.fallbackModel;
     this.tools = options.tools;
     this.systemPrompt = options.systemPrompt;
     this.workspace = options.workspace;
@@ -215,6 +222,9 @@ export class AgentRuntime {
     let toolCalls = 0;
     let turnUsage: Usage = { inputTokens: 0, outputTokens: 0 };
     let hasUsage = false;
+    let activeProvider = this.provider;
+    let activeModel = this.model;
+    let fallbackUsed = false;
 
     for (let step = 1; step <= this.maxSteps; step += 1) {
       if (signal.aborted) {
@@ -238,7 +248,7 @@ export class AgentRuntime {
         sawOutput = false;
         try {
           const request = {
-            model: this.model,
+            model: activeModel,
             messages: this.requestMessages(),
             tools: this.tools.schemas(),
             temperature: this.temperature,
@@ -247,7 +257,7 @@ export class AgentRuntime {
             signal,
           };
 
-          for await (const event of this.provider.complete(request)) {
+          for await (const event of activeProvider.complete(request)) {
             if (event.type === "usage") {
               const cacheRead =
                 event.usage.cacheReadTokens !== undefined
@@ -279,6 +289,20 @@ export class AgentRuntime {
           }
           break;
         } catch (error) {
+          // 主模型失败且尚未输出任何内容：切到备用模型，避免把半截回答重复给用户
+          if (
+            !sawOutput &&
+            !fallbackUsed &&
+            this.fallbackProvider &&
+            error instanceof ProviderError
+          ) {
+            fallbackUsed = true;
+            activeProvider = this.fallbackProvider;
+            activeModel = this.fallbackModel?.trim() || this.model;
+            attempt = 0;
+            this.logger?.({ event: "provider.fallback", model: activeModel });
+            continue;
+          }
           attempt += 1;
           const retryable = error instanceof ProviderError ? error.retryable : false;
           if (sawOutput || attempt >= 3 || signal.aborted || !retryable) {

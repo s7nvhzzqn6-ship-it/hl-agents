@@ -73,6 +73,51 @@ export function saveQuickCommands(commands: QuickCommand[]): void {
   }
 }
 
+export interface VoiceSettings {
+  input: boolean;
+  output: boolean;
+}
+
+const VOICE_KEY = "hl.voice";
+
+export function loadVoiceSettings(): VoiceSettings {
+  try {
+    const parsed = JSON.parse(localStorage.getItem(VOICE_KEY) ?? "{}") as Partial<VoiceSettings>;
+    return { input: parsed.input === true, output: parsed.output === true };
+  } catch {
+    return { input: false, output: false };
+  }
+}
+
+export function saveVoiceSettings(value: VoiceSettings): void {
+  try {
+    localStorage.setItem(VOICE_KEY, JSON.stringify(value));
+  } catch {
+    // 忽略隐私模式写入失败
+  }
+}
+
+export interface SpeechRecognitionLike {
+  lang: string;
+  continuous: boolean;
+  interimResults: boolean;
+  onresult: ((event: { results: ArrayLike<ArrayLike<{ transcript: string }>> }) => void) | null;
+  onend: (() => void) | null;
+  onerror: (() => void) | null;
+  start(): void;
+  stop(): void;
+}
+
+export function speechRecognitionCtor():
+  | (new () => SpeechRecognitionLike)
+  | undefined {
+  const scope = window as Window & {
+    SpeechRecognition?: new () => SpeechRecognitionLike;
+    webkitSpeechRecognition?: new () => SpeechRecognitionLike;
+  };
+  return scope.SpeechRecognition ?? scope.webkitSpeechRecognition;
+}
+
 export function inputHistoryKey(botId: string): string {
   return "hl.inputHistory." + botId;
 }

@@ -71,7 +71,8 @@ export type ProviderKind =
   | "kimi"
   | "mimo"
   | "claude"
-  | "google";
+  | "google"
+  | "ollama";
 
 export interface ProviderConfig {
   apiKey: string;

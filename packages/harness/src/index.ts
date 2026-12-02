@@ -22,8 +22,11 @@ export {
   createBashTool,
   createBrowserTool,
   createEditTool,
+  createImageGenerateTool,
   createHttpTool,
   createReadTool,
+  createWebSearchTool,
+  createWorkspaceSearchTool,
   createWriteTool,
   extractReadableText,
 } from "./tools/index.ts";

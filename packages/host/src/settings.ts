@@ -36,6 +36,7 @@ export interface GlobalSettings {
   defaultMaxToolCalls: number;
   defaultWorkspace: string;
   hostName: string;
+  fallbackModel: string;
   uiFontSize: UiFontSize;
   uiTheme: UiTheme;
 }
@@ -260,6 +261,7 @@ export class SettingsStore {
       defaultMaxToolCalls: fallback.maxToolCalls,
       defaultWorkspace: fallback.workspace,
       hostName: "hl",
+      fallbackModel: "",
       uiFontSize: "md",
       uiTheme: "light",
     };
@@ -289,6 +291,8 @@ export class SettingsStore {
         defaultMaxToolCalls,
         defaultWorkspace,
         hostName: normalizeName(raw.hostName, "hl"),
+        fallbackModel:
+          typeof raw.fallbackModel === "string" ? raw.fallbackModel.trim().slice(0, 80) : "",
         uiFontSize: normalizeFontSize(raw.uiFontSize),
         uiTheme: normalizeTheme(raw.uiTheme),
       };
@@ -310,6 +314,7 @@ const MODEL_PROVIDERS: ModelProvider[] = [
   "mimo",
   "claude",
   "google",
+  "ollama",
 ];
 
 export function isModelProvider(value: unknown): value is ModelProvider {

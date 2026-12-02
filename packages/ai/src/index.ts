@@ -20,6 +20,7 @@ export {
   GoogleProvider,
   KimiProvider,
   MiMoProvider,
+  OllamaProvider,
   OpenAICompatibleProvider,
   OpenAIProvider,
   ProviderError,

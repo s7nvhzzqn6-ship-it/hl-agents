@@ -15,7 +15,9 @@
 - Web / 桌面端：HttpOnly cookie 认证、SSE 流式输出、附件上传、多 Bot 管理、任务面板、记忆 / 知识库面板。
 - 多 Bot 协作：主 Bot 通过 `task_assign` / `task_report` 派发任务给专助手，支持 `needs_user`、`task_resume`、`task_followup`、`task_switch`。
 - 记忆分层：`MEMORY.md` 手写笔记、结构化事实、情景时间线与会话状态；事实提案需审核；知识库与记忆独立。
-- 扩展能力：MCP、Skills、Connectors 可在界面安装与配置，并按 Bot 选择启用；敏感信息通过 `vault://` 引用注入。
+- 扩展能力：MCP、Skills、Connectors 可在界面安装与配置，并按 Bot 选择启用；敏感信息通过 `vault://` 引用注入。内置工具含 `web_search`（联网搜索）、`workspace_search`（工作区全文检索）与 `image_generate`（图片生成）。
+- 知识检索：关键词检索始终可用；配置 embeddings 后自动对文档分块建向量缓存，语义命中参与排序，缓存不进知识库 Git 历史。
+- 模型：支持 Ollama 本机模型预设；全局设置可指定备用模型，主模型失败且未输出内容时自动降级。语音输入与回复朗读可在通用设置中开启。
 - 定时任务：侧栏「定时任务」支持一次 / 每天 / 每周执行，可指定主 Bot 或专助手，保留运行记录。
 - 首次启动：桌面端可填写 provider、模型、API Key 与工作目录，直接创建本地配置并启动。
 - 会话与数据：一个 Bot 只有一条持续会话，上下文压缩不会删除历史；「历史对话」可回看全部交流，`Ctrl/⌘K` 全局搜索对话、记忆、知识库、任务与 Bot；全局设置「数据」支持导出/导入 JSON 备份。

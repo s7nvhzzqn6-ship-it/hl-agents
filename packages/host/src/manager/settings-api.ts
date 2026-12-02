@@ -23,6 +23,7 @@ interface Ctx {
   config: AppConfig;
   epoch: string;
   model: string;
+  fallbackModel: string;
   models: ModelEntry[];
   defaults: {
     maxSteps: number;
@@ -80,6 +81,7 @@ export const settingsApi = {
   async updateSettings(this: Ctx, input: {
     models?: unknown;
     model?: unknown;
+    fallbackModel?: unknown;
     defaultMaxSteps?: unknown;
     defaultMaxToolCalls?: unknown;
     defaultWorkspace?: unknown;
@@ -87,6 +89,7 @@ export const settingsApi = {
     uiFontSize?: unknown;
     uiTheme?: unknown;
   }): Promise<SettingsView> {
+    let fallbackChanged = false;
     let nextModels = this.models;
     if (input.models !== undefined) {
       if (!Array.isArray(input.models)) {
@@ -179,6 +182,17 @@ export const settingsApi = {
       }
       nextDefaults.uiTheme = input.uiTheme;
     }
+    if (input.fallbackModel !== undefined) {
+      if (typeof input.fallbackModel !== "string" || input.fallbackModel.length > 80) {
+        throw new HttpError(422, "INVALID_INPUT", "fallbackModel must be a short string");
+      }
+      const name = input.fallbackModel.trim();
+      if (name && !nextModels.some((entry) => entry.name === name)) {
+        throw new HttpError(422, "INVALID_INPUT", "fallbackModel must exist in the model pool");
+      }
+      fallbackChanged = name !== this.fallbackModel;
+      this.fallbackModel = name;
+    }
 
     const modelsChanged = JSON.stringify(nextModels) !== JSON.stringify(this.models);
     const previousModel = this.model;
@@ -191,6 +205,8 @@ export const settingsApi = {
     } else {
       this.metaHarness.runtime.setModel(this.modelEntry(this.model).model);
     }
+
+    if (fallbackChanged) this.rebuildAllRuntimes();
 
     if (nextModel !== previousModel) {
       for (const state of this.states.values()) {
@@ -205,6 +221,7 @@ export const settingsApi = {
       schemaVersion: 2,
       models: this.models,
       model: this.model,
+      fallbackModel: this.fallbackModel,
       defaultMaxSteps: this.defaults.maxSteps,
       defaultMaxToolCalls: this.defaults.maxToolCalls,
       defaultWorkspace: this.defaults.workspace,

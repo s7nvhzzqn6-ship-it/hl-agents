@@ -58,7 +58,17 @@ export function ToolsTab({
         tool.name.toLowerCase().includes(term) ||
         toolLabel(tool.name).includes(term) ||
         toolDescription(tool.name, tool.description).includes(term);
-      const fileTools = new Set(["read", "write", "edit", "bash", "http_request", "browser"]);
+      const fileTools = new Set([
+        "read",
+        "write",
+        "edit",
+        "bash",
+        "http_request",
+        "browser",
+        "web_search",
+        "workspace_search",
+        "image_generate",
+      ]);
       const isMemoryTool = (name: string): boolean =>
         name === "history_search" || name.startsWith("task_") || name.startsWith("note_");
       const groups = [

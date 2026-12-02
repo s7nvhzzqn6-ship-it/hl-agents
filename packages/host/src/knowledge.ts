@@ -1,4 +1,4 @@
-import { randomUUID } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import { execFile } from "node:child_process";
 import { mkdir, readFile, readdir, rename, rm, rmdir, stat, unlink, writeFile } from "node:fs/promises";
 import path from "node:path";
@@ -27,6 +27,30 @@ const FOLDER_MARKER = ".hl-folder";
 const STALE_DAYS = 180;
 const FRAGMENT_CHARS = 200;
 const MAINTENANCE_TTL = 6 * 60 * 60 * 1000;
+const EMBEDDING_MODEL = "text-embedding-3-small";
+const EMBEDDING_QUERY_TTL = 5 * 60 * 1000;
+const EMBEDDING_BATCH = 32;
+const CHUNK_CHARS = 900;
+
+/** OpenAI 兼容的 embeddings 配置；未配置时自动回落到关键词检索 */
+export interface KnowledgeEmbeddingOptions {
+  apiKey: string;
+  baseUrl: string;
+  model?: string;
+  timeoutMs?: number;
+}
+
+interface EmbeddingCache {
+  version: 1;
+  model: string;
+  docs: Record<
+    string,
+    {
+      hash: string;
+      chunks: Array<{ text: string; embedding: number[] }>;
+    }
+  >;
+}
 
 const TYPE_DIR: Record<KnowledgeType, string> = {
   pitfall: "pitfalls",
@@ -180,9 +204,15 @@ export class KnowledgeStore {
     string,
     { at: number; suggestions: KnowledgeSuggestionView[] }
   >();
+  private readonly embedding?: KnowledgeEmbeddingOptions;
+  private readonly queryEmbeddings = new Map<string, { at: number; vector: number[] }>();
 
-  constructor(registryRoot: string) {
+  constructor(
+    registryRoot: string,
+    options: { embedding?: KnowledgeEmbeddingOptions } = {},
+  ) {
     this.registryRoot = registryRoot;
+    this.embedding = options.embedding;
   }
 
   dir(botId: string): string {
@@ -265,6 +295,13 @@ export class KnowledgeStore {
           "INDEX.md 由服务自动生成，勿手工编辑。\n",
         { mode: 0o600 },
       );
+    }
+    // 向量缓存是派生数据，不进知识库 Git 历史
+    const ignore = path.join(dir, ".gitignore");
+    try {
+      await readFile(ignore, "utf8");
+    } catch {
+      await writeFile(ignore, ".hl-embeddings/\n", { mode: 0o600 });
     }
     // 完成标记放在 .git 内：git 不会把它当文档，也不会出现在 git status 里。
     // 只判断 .git 是否存在不够——半初始化（init 成功但索引/基线提交失败）会永远跳过后半段。
@@ -867,6 +904,144 @@ export class KnowledgeStore {
     return { affected };
   }
 
+  private embeddingFile(botId: string): string {
+    return path.join(this.dir(botId), ".hl-embeddings", "cache.json");
+  }
+
+  private async readEmbeddingCache(botId: string): Promise<EmbeddingCache> {
+    try {
+      const parsed = JSON.parse(await readFile(this.embeddingFile(botId), "utf8")) as EmbeddingCache;
+      if (parsed?.version === 1 && typeof parsed.model === "string" && parsed.docs) return parsed;
+    } catch {
+      // 首次检索或缓存损坏：重建
+    }
+    return { version: 1, model: this.embedding?.model ?? EMBEDDING_MODEL, docs: {} };
+  }
+
+  private async writeEmbeddingCache(botId: string, cache: EmbeddingCache): Promise<void> {
+    const file = this.embeddingFile(botId);
+    await mkdir(path.dirname(file), { recursive: true, mode: 0o700 });
+    await writeFile(file, JSON.stringify(cache), { mode: 0o600 });
+  }
+
+  private async embed(texts: string[]): Promise<number[][]> {
+    const config = this.embedding;
+    if (!config || texts.length === 0) return [];
+    const base = config.baseUrl.replace(/\/+$/, "");
+    const response = await fetch(base + "/embeddings", {
+      method: "POST",
+      headers: {
+        "content-type": "application/json",
+        authorization: "Bearer " + config.apiKey,
+      },
+      body: JSON.stringify({ model: config.model ?? EMBEDDING_MODEL, input: texts }),
+      signal: AbortSignal.timeout(config.timeoutMs ?? 20_000),
+    });
+    if (!response.ok) throw new Error("embeddings returned " + response.status);
+    const body = (await response.json()) as { data?: Array<{ embedding?: number[] }> };
+    const vectors = (body.data ?? []).map((entry) => entry.embedding ?? []);
+    if (vectors.length !== texts.length || vectors.some((vector) => vector.length === 0)) {
+      throw new Error("embeddings returned an unexpected number of vectors");
+    }
+    return vectors;
+  }
+
+  private chunkDoc(doc: KnowledgeDocView): string[] {
+    const source = `${doc.title}\n${doc.tags.join(" ")}\n${doc.body}`;
+    const chunks: string[] = [];
+    let current = "";
+    for (const raw of source.split(/\n\s*\n/)) {
+      const piece = raw.trim();
+      if (!piece) continue;
+      for (const segment of piece.length > CHUNK_CHARS
+        ? piece.match(new RegExp(`[\\s\\S]{1,${CHUNK_CHARS}}`, "g")) ?? []
+        : [piece]) {
+        if (current && current.length + segment.length > CHUNK_CHARS) {
+          chunks.push(current);
+          current = segment;
+        } else {
+          current = current ? current + "\n\n" + segment : segment;
+        }
+      }
+    }
+    if (current) chunks.push(current);
+    return chunks;
+  }
+
+  private docHash(doc: KnowledgeDocView): string {
+    return createHash("sha256")
+      .update(JSON.stringify({ title: doc.title, tags: doc.tags, body: doc.body }))
+      .digest("hex");
+  }
+
+  /** 文档分块向量落盘；查询向量短 TTL 缓存，避免每次搜索都请求 embedding API */
+  private async semanticScores(
+    botId: string,
+    docs: KnowledgeDocView[],
+    query: string,
+  ): Promise<Map<string, number>> {
+    const model = this.embedding?.model ?? EMBEDDING_MODEL;
+    const cache = await this.readEmbeddingCache(botId);
+    if (cache.model !== model) cache.docs = {};
+    cache.model = model;
+
+    const pending: Array<{
+      id: string;
+      hash: string;
+      chunks: Array<{ text: string; embedding?: number[] }>;
+    }> = [];
+    for (const doc of docs) {
+      const hash = this.docHash(doc);
+      const cached = cache.docs[doc.id];
+      if (cached?.hash === hash && cached.chunks.length > 0) continue;
+      pending.push({
+        id: doc.id,
+        hash,
+        chunks: this.chunkDoc(doc).map((text) => ({ text })),
+      });
+    }
+    if (pending.length > 0) {
+      const flat = pending.flatMap((entry) => entry.chunks);
+      for (let i = 0; i < flat.length; i += EMBEDDING_BATCH) {
+        const vectors = await this.embed(flat.slice(i, i + EMBEDDING_BATCH).map((c) => c.text));
+        flat.slice(i, i + EMBEDDING_BATCH).forEach((chunk, index) => {
+          chunk.embedding = vectors[index];
+        });
+      }
+      for (const entry of pending) {
+        if (entry.chunks.some((chunk) => !chunk.embedding)) continue;
+        cache.docs[entry.id] = {
+          hash: entry.hash,
+          chunks: entry.chunks.map((chunk) => ({
+            text: chunk.text,
+            embedding: chunk.embedding!,
+          })),
+        };
+      }
+      await this.writeEmbeddingCache(botId, cache);
+    }
+
+    const cachedQuery = this.queryEmbeddings.get(query);
+    let queryVector = cachedQuery && Date.now() - cachedQuery.at < EMBEDDING_QUERY_TTL
+      ? cachedQuery.vector
+      : null;
+    if (!queryVector) {
+      queryVector = (await this.embed([query]))[0] ?? [];
+      this.queryEmbeddings.set(query, { at: Date.now(), vector: queryVector });
+    }
+    const scores = new Map<string, number>();
+    for (const doc of docs) {
+      const entry = cache.docs[doc.id];
+      if (!entry) continue;
+      let best = 0;
+      for (const chunk of entry.chunks) {
+        best = Math.max(best, cosine(queryVector, chunk.embedding));
+      }
+      scores.set(doc.id, best);
+    }
+    return scores;
+  }
+
   async search(
     botId: string,
     query: string,
@@ -875,11 +1050,19 @@ export class KnowledgeStore {
     await this.initIfMissing(botId);
     const docs = (await this.readAll(botId)).filter((doc) => doc.status !== "archived");
     const terms = tokenize(query);
+    let semantic = new Map<string, number>();
+    if (this.embedding && docs.length > 0) {
+      try {
+        semantic = await this.semanticScores(botId, docs, query);
+      } catch {
+        // embedding 服务不可用时回落到关键词检索
+      }
+    }
     const results: KnowledgeSearchResultView[] = [];
     for (const doc of docs) {
       if (options.type && doc.type !== options.type) continue;
       if (options.tags?.length && !options.tags.every((tag) => doc.tags.includes(tag))) continue;
-      let score = 0;
+      let score = Math.round((semantic.get(doc.id) ?? 0) * 120) / 10;
       const haystack = doc.title + " " + doc.tags.join(" ") + " " + doc.body;
       for (const term of terms) {
         if (doc.id.toLowerCase().includes(term)) score += 8;
@@ -889,7 +1072,7 @@ export class KnowledgeStore {
       }
       if (doc.status === "active") score += 1;
       if (doc.confidence === "high") score += 1;
-      if (score === 0) continue;
+      if (score === 0 && (semantic.get(doc.id) ?? 0) === 0) continue;
       results.push({
         id: doc.id,
         title: doc.title,
@@ -1051,6 +1234,20 @@ function similarity(left: string[], right: string[]): number {
 
 function stableId(parts: string[]): string {
   return parts.join("|").replace(/[^a-z0-9]/gi, "").slice(0, 80) || "none";
+}
+
+function cosine(left: number[], right: number[]): number {
+  const size = Math.min(left.length, right.length);
+  let dot = 0;
+  let a = 0;
+  let b = 0;
+  for (let i = 0; i < size; i += 1) {
+    dot += left[i]! * right[i]!;
+    a += left[i]! * left[i]!;
+    b += right[i]! * right[i]!;
+  }
+  if (a === 0 || b === 0) return 0;
+  return dot / (Math.sqrt(a) * Math.sqrt(b));
 }
 
 function snippet(body: string, term: string): string {

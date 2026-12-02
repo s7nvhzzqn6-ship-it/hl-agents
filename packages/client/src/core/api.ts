@@ -223,6 +223,7 @@ export const api = {
       apiKey?: string;
     }>;
     model?: string;
+    fallbackModel?: string;
     defaultMaxSteps?: number;
     defaultMaxToolCalls?: number;
     defaultWorkspace?: string;

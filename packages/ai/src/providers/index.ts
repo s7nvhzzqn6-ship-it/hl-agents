@@ -4,6 +4,7 @@ import { DeepSeekProvider } from "./deepseek.ts";
 import { GoogleProvider } from "./google.ts";
 import { KimiProvider } from "./kimi.ts";
 import { MiMoProvider } from "./mimo.ts";
+import { OllamaProvider } from "./ollama.ts";
 import { OpenAIProvider } from "./openai.ts";
 import { OpenAICompatibleProvider, ProviderError } from "./openai-compatible.ts";
 import { QwenProvider } from "./qwen.ts";
@@ -14,6 +15,7 @@ export { DeepSeekProvider } from "./deepseek.ts";
 export { GoogleProvider } from "./google.ts";
 export { KimiProvider } from "./kimi.ts";
 export { MiMoProvider } from "./mimo.ts";
+export { OllamaProvider } from "./ollama.ts";
 export { OpenAIProvider } from "./openai.ts";
 export { QwenProvider } from "./qwen.ts";
 export type { ProviderConfig } from "../types.ts";
@@ -34,6 +36,8 @@ export function createProvider(config: ProviderConfig): Provider {
       return new ClaudeProvider(config);
     case "google":
       return new GoogleProvider(config);
+    case "ollama":
+      return new OllamaProvider(config);
     default:
       return new DeepSeekProvider(config);
   }

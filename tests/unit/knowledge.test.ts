@@ -283,3 +283,58 @@ test("knowledge: 并发 ensure 只初始化一次并写入完成标记", async (
     await rm(root, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
   }
 });
+
+test("knowledge: 启用 embedding 后按语义相似度排序并缓存向量", async () => {
+  const root = await tempRoot();
+  const originalFetch = globalThis.fetch;
+  let calls = 0;
+  globalThis.fetch = async (_input, init) => {
+    calls += 1;
+    const body = JSON.parse(String(init?.body ?? "{}")) as { input?: string[] };
+    const data = (body.input ?? []).map((text) => ({
+      embedding: /connection|pool|连接/i.test(text) ? [1, 0] : [0, 1],
+    }));
+    return new Response(JSON.stringify({ data }), { status: 200 });
+  };
+  try {
+    const store = new KnowledgeStore(root, {
+      embedding: { apiKey: "test-key", baseUrl: "http://embedding.test" },
+    });
+    await store.ensure("main");
+    const db = await store.write("main", {
+      title: "数据库连接池",
+      type: "pitfall",
+      tags: ["db"],
+      body: "连接数超过限制时会报 too many clients。",
+      mode: "create",
+      actor: "bot",
+      status: "active",
+      confidence: "high",
+    });
+    await store.write("main", {
+      title: "按钮样式",
+      type: "concept",
+      tags: ["ui"],
+      body: "主色调使用橙色。",
+      mode: "create",
+      actor: "bot",
+      status: "active",
+      confidence: "high",
+    });
+
+    const hits = await store.search("main", "connection pool");
+    assert.equal(hits[0]?.id, db.id, "语义命中应排在关键词未命中的文档之前");
+    const cachePath = path.join(store.dir("main"), ".hl-embeddings", "cache.json");
+    const cache = JSON.parse(await readFile(cachePath, "utf8")) as {
+      docs: Record<string, { chunks: Array<{ embedding: number[] }> }>;
+    };
+    assert.ok(cache.docs[db.id]?.chunks.length);
+
+    const before = calls;
+    await store.search("main", "connection pool");
+    assert.equal(calls, before, "重复查询应命中查询向量缓存，文档向量也不重算");
+  } finally {
+    globalThis.fetch = originalFetch;
+    await rm(root, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 });
+  }
+});

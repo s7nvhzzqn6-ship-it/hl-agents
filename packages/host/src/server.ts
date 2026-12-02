@@ -123,7 +123,17 @@ export async function startWebServer(options: WebServerOptions): Promise<Running
   const inbox = new InboxStore(dataDir);
   const registry = new BotRegistry(botsDir);
   const memory = new MemoryStore(registry.root);
-  const knowledge = new KnowledgeStore(registry.root);
+  const knowledge = new KnowledgeStore(registry.root, {
+    // 显式配置 HL_EMBEDDING_MODEL / HL_EMBEDDING_BASE_URL 才启用向量检索
+    embedding:
+      process.env.HL_EMBEDDING_MODEL || process.env.HL_EMBEDDING_BASE_URL
+        ? {
+            apiKey: process.env.HL_EMBEDDING_API_KEY ?? options.config.apiKey,
+            baseUrl: process.env.HL_EMBEDDING_BASE_URL ?? options.config.baseUrl,
+            model: process.env.HL_EMBEDDING_MODEL || undefined,
+          }
+        : undefined,
+  });
   const skills = new SkillLibrary({
     root: skillsDir,
     localDirs: options.skillLocalDirs,
@@ -1041,6 +1051,7 @@ async function routeApi(
         await ctx.manager.updateSettings({
             models: body.models,
             model: body.model,
+            fallbackModel: body.fallbackModel,
             defaultMaxSteps: body.defaultMaxSteps,
             defaultMaxToolCalls: body.defaultMaxToolCalls,
             defaultWorkspace: body.defaultWorkspace,

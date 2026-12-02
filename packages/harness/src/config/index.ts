@@ -16,6 +16,7 @@ const PROVIDER_DEFAULTS: Record<
   mimo: { label: "MiMo", baseUrl: "https://api.xiaomimimo.com/v1", model: "mimo-v2.6-pro", keyEnv: "MIMO_API_KEY" },
   claude: { label: "Claude", baseUrl: "https://api.anthropic.com/v1", model: "claude-sonnet-5-5", keyEnv: "ANTHROPIC_API_KEY" },
   google: { label: "Gemini", baseUrl: "https://generativelanguage.googleapis.com/v1beta/openai", model: "gemini-4-argon", keyEnv: "GOOGLE_API_KEY" },
+  ollama: { label: "Ollama", baseUrl: "http://127.0.0.1:11434/v1", model: "qwen3", keyEnv: "OLLAMA_API_KEY" },
 };
 
 export interface McpServerConfig {
@@ -148,7 +149,7 @@ export async function loadConfig(options: LoadOptions = {}): Promise<AppConfig> 
   const envName = stringValue(provider?.api_key_env) ?? providerDefaults.keyEnv;
   const keyFromConfig = stringValue(provider?.api_key);
   const apiKey = keyFromConfig ?? process.env[envName];
-  if (!apiKey) {
+  if (!apiKey && providerKind !== "ollama") {
     throw new ConfigError(
       `missing ${providerDefaults.label} API key: set ${envName} or provider.api_key`,
     );
@@ -174,7 +175,7 @@ export async function loadConfig(options: LoadOptions = {}): Promise<AppConfig> 
 
   return {
     provider: providerKind,
-    apiKey,
+    apiKey: apiKey ?? "",
     baseUrl:
       stringValue(provider?.base_url) ??
       stringValue(provider?.baseUrl) ??

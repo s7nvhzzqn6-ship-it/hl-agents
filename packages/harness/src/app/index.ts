@@ -8,7 +8,10 @@ import {
   createBrowserTool,
   createEditTool,
   createHttpTool,
+  createImageGenerateTool,
   createReadTool,
+  createWebSearchTool,
+  createWorkspaceSearchTool,
   createWriteTool,
   type VaultResolver,
 } from "../tools/index.ts";
@@ -18,6 +21,9 @@ export interface HarnessOptions {
   systemPromptOverride?: string;
   config: AppConfig;
   provider: Provider;
+  /** 主模型失败时的备用 Provider / 模型名 */
+  fallbackProvider?: Provider;
+  fallbackModel?: string;
   allowBash: boolean;
   /** destructive 工具执行前的宿主审批 */
   approveTool?: (request: {
@@ -46,6 +52,12 @@ export interface HarnessOptions {
   vaultResolver?: VaultResolver;
   /** 测试/内网部署时允许 http_request 访问回环与私有地址 */
   allowHttpPrivate?: boolean;
+  /** SearXNG 兼容搜索端点；省略时用 DuckDuckGo HTML */
+  webSearchBaseUrl?: string;
+  /** 允许 SearXNG 端点使用内网地址 */
+  webSearchAllowPrivate?: boolean;
+  /** 图像生成的模型接口配置；省略时不注册该工具 */
+  imageGenerate?: { apiKey: string; baseUrl: string; model: string };
   /** 宿主层注入的额外工具（如 web 的管理工具） */
   extraTools?: import("@hl/agent-core").Tool[];
   /** 仅注册这些工具名；undefined 表示全部 */
@@ -100,6 +112,16 @@ export function createHarness(options: HarnessOptions): Harness {
       allowPrivateNetwork: options.allowHttpPrivate,
     }),
   );
+  register(
+    createWebSearchTool({
+      baseUrl: options.webSearchBaseUrl,
+      allowPrivateNetwork: options.webSearchAllowPrivate,
+    }),
+  );
+  register(createWorkspaceSearchTool({ extraRoots }));
+  if (options.imageGenerate) {
+    register(createImageGenerateTool(options.imageGenerate));
+  }
   for (const tool of options.extraTools ?? []) {
     register(tool);
   }
@@ -120,6 +142,8 @@ export function createHarness(options: HarnessOptions): Harness {
     // sessionState 通过 setSessionState 注入：宿主可在检查点后热更新
     provider: options.provider,
     model: options.config.model,
+    fallbackProvider: options.fallbackProvider,
+    fallbackModel: options.fallbackModel,
     tools: registry,
     systemPrompt,
     workspace: options.config.workspace,

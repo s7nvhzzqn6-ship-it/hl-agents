@@ -38,7 +38,9 @@ pnpm desktop:build
 - 保险库页管理 `vault://` 条目与域名 allowlist；工具只拿到注入值，不接触明文。
 - 工具默认直接执行，不再逐次弹出确认框；`approveTool` 仅在显式启用审批时生效。
 - Bot 配置可挂载 pi / CodeBuddy 执行手；`read/write/edit/bash` 保留，提示词引导编码任务优先走 `code_task`。
-- 「全权委托」关闭后编码优先派执行手、其他任务照常用工具；打开后不再注入 Skills / MCP / 连接器，但内置读写工具仍保留。
+- 内置工具：`web_search` 联网搜索（可用 `HL_SEARCH_BASE_URL` 换 SearXNG）、`workspace_search` 工作区全文检索、`image_generate` 生成图片并保存到 `.hl/generated/`。
+- 全局设置 → 模型：可选 Ollama 本机模型，并指定备用模型；主模型失败且未输出内容时自动切换。
+- 全局设置 → 通用：界面主题与语音输入 / 朗读开关；语音开关只保存在本机浏览器。
 - 模型编辑弹窗支持「测试连接」，保存前验证 key、baseUrl 与模型 ID。
 - 全局设置「数据」导出 host 数据、Bot 和技能为 JSON；导入后写入待恢复文件，重启 host 后生效。
 

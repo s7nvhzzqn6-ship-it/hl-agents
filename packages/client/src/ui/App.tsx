@@ -6,7 +6,7 @@ import { BotAvatar } from "./bot-avatar.tsx";
 import { CONTEXT_PRESETS, EFFORT_LEVELS, MODEL_RENDER_LIMIT, formatChars, prettyModel, providerLabel, providerPreset } from "./ui-utils.ts";
 import { ArrowDownIcon, ArrowUpIcon, CheckIcon, ChevronDownIcon, ClockIcon, ListChecksIcon, MenuIcon, FileTextIcon, PanelLeftCloseIcon, PanelLeftOpenIcon, PlusIcon, SearchIcon, SettingsIcon, SparkleIcon, StopIcon, WrenchIcon, XIcon } from "./icons.tsx";
 
-import { INPUT_HISTORY_LIMIT, MAX_ATTACHMENTS, MAX_ATTACHMENT_BYTES, applyRun, connectionDot, connectionLabel, displayPhaseOf, loadInputHistory, loadQuickCommands, markCompletionSeen, newClientTurnId, pendingTurn, popupPosition, saveInputHistory, saveQuickCommands, statusLabel, statusPillClass, type Connection, type PendingAttachment, type PendingSend, type PopupPos, type QuickCommand } from "./app/helpers.ts";
+import { INPUT_HISTORY_LIMIT, MAX_ATTACHMENTS, MAX_ATTACHMENT_BYTES, applyRun, connectionDot, connectionLabel, displayPhaseOf, loadInputHistory, loadQuickCommands, loadVoiceSettings, markCompletionSeen, newClientTurnId, pendingTurn, popupPosition, saveInputHistory, saveQuickCommands, saveVoiceSettings, speechRecognitionCtor, statusLabel, statusPillClass, type Connection, type PendingAttachment, type PendingSend, type PopupPos, type QuickCommand, type SpeechRecognitionLike } from "./app/helpers.ts";
 import { dialogChunks, pageChunks, preloadDialog, preloadPage, preloadUiChunks, type DialogKey, type PageKey } from "./app/chunk-preload.ts";
 import { prefetchData } from "./app/prefetch-data.ts";
 import { HistoryDialog } from "./history-dialog.tsx";
@@ -135,6 +135,9 @@ export function App() {
   const [quickCommands, setQuickCommands] = useState<QuickCommand[]>([]);
   const [slashQuery, setSlashQuery] = useState<string | null>(null);
   const [slashIndex, setSlashIndex] = useState(0);
+  const [voice, setVoiceState] = useState({ input: false, output: false });
+  const [listening, setListening] = useState(false);
+  const recognitionRef = useRef<SpeechRecognitionLike | null>(null);
   // 侧边对话面板（@ 委托 / 点击 Bot 头像）
   const [dockOpen, setDockOpen] = useState(false);
   const [panelBotId, setPanelBotId] = useState<string | null>(null);
@@ -307,6 +310,8 @@ export function App() {
 
   useEffect(() => {
     setQuickCommands(loadQuickCommands());
+    setVoiceState(loadVoiceSettings());
+    return () => recognitionRef.current?.stop();
   }, []);
 
   // Cmd / Ctrl + K 唤起全局搜索；Cmd / Ctrl + / 打开快捷键帮助
@@ -1305,6 +1310,54 @@ export function App() {
     requestAnimationFrame(() => inputRef.current?.focus());
   }
 
+  function speak(text: string): void {
+    if (typeof window === "undefined" || !("speechSynthesis" in window)) return;
+    window.speechSynthesis.cancel();
+    const clean = text
+      .replace(/```[\s\S]*?```/g, "（代码块）")
+      .replace(/\[[^\]]+\]\([^)]+\)/g, "$1")
+      .slice(0, 4000);
+    const utterance = new SpeechSynthesisUtterance(clean);
+    utterance.lang = "zh-CN";
+    window.speechSynthesis.speak(utterance);
+  }
+
+  function toggleListening(): void {
+    const Ctor = speechRecognitionCtor();
+    if (!Ctor) {
+      setError("当前浏览器不支持语音输入");
+      return;
+    }
+    if (recognitionRef.current) {
+      recognitionRef.current.stop();
+      recognitionRef.current = null;
+      setListening(false);
+      return;
+    }
+    const recognition = new Ctor();
+    recognition.lang = "zh-CN";
+    recognition.continuous = true;
+    recognition.interimResults = false;
+    recognition.onresult = (event) => {
+      const transcript = Array.from(event.results)
+        .map((result) => result[0]?.transcript ?? "")
+        .join("");
+      if (transcript) onInputChange((input ? input + " " : "") + transcript.trim());
+    };
+    recognition.onend = () => {
+      recognitionRef.current = null;
+      setListening(false);
+    };
+    recognition.onerror = () => {
+      recognitionRef.current = null;
+      setListening(false);
+      setError("语音识别失败，请检查麦克风权限");
+    };
+    recognitionRef.current = recognition;
+    setListening(true);
+    recognition.start();
+  }
+
   function applyQuickCommand(command: QuickCommand): void {
     const match = /(?:^|\s)\/([^\s/]*)$/.exec(input);
     if (!match) return;
@@ -1525,6 +1578,7 @@ export function App() {
 
   /** 设置保存后刷新 Bot 列表与 meta 中的默认模型 */
   const refreshAfterSettings = useCallback(async () => {
+    setVoiceState(loadVoiceSettings());
     try {
       const [nextMeta, nextBots] = await Promise.all([api.meta(), api.bots()]);
       setMeta(nextMeta);
@@ -1653,6 +1707,7 @@ export function App() {
   const turns = snapshot?.turns ?? [];
 
   const emptyChat = turns.length === 0 && !active;
+  const canListen = Boolean(speechRecognitionCtor());
   const composerBlock = (
             <div
               className={
@@ -1892,6 +1947,22 @@ export function App() {
                   >
                     <PlusIcon size={18} />
                   </button>
+                  {voice.input && canListen ? (
+                    <button
+                      type="button"
+                      onClick={toggleListening}
+                      aria-label={listening ? "停止语音输入" : "语音输入"}
+                      title={listening ? "停止语音输入" : "语音输入"}
+                      className={
+                        "flex h-9 w-9 shrink-0 items-center justify-center rounded-full text-[12px] font-medium transition " +
+                        (listening
+                          ? "bg-rose-500 text-white"
+                          : "text-zinc-600 hover:bg-black/[0.06] hover:text-zinc-900")
+                      }
+                    >
+                      麦
+                    </button>
+                  ) : null}
 
                   <div className="ml-auto flex min-w-0 items-center gap-1">
                     <button
@@ -2972,6 +3043,7 @@ export function App() {
                       : undefined
                   }
                   onOpenDelegation={openPanel}
+                  onSpeak={voice.output ? speak : undefined}
                   onEdit={
                     turn.status === "done" && !turn.internal && !turn.forwardedTo
                       ? (target, next) => void replay(target, next)

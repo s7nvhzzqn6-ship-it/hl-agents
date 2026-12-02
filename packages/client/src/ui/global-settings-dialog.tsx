@@ -11,6 +11,11 @@ import type {
 import { MODEL_PROVIDER_PRESETS, type ModelProvider } from "@hl/protocol";
 import { api } from "../core/index.ts";
 import { preloadPage, type PageKey } from "./app/chunk-preload.ts";
+import {
+  loadVoiceSettings,
+  saveVoiceSettings,
+  type VoiceSettings,
+} from "./app/helpers.ts";
 import { DialogShell } from "./dialog-shell.tsx";
 import { GeneralSection } from "./global-settings/general-section.tsx";
 import { providerLabel, providerPreset } from "./ui-utils.ts";
@@ -70,6 +75,7 @@ export function GlobalSettingsDialog({
   const [gHostName, setGHostName] = useState("hl");
   const [gFontSize, setGFontSize] = useState<SettingsView["uiFontSize"]>("md");
   const [gTheme, setGTheme] = useState<SettingsView["uiTheme"]>("light");
+  const [voice, setVoice] = useState<VoiceSettings>({ input: false, output: false });
 
   // 远程
   const [remote, setRemote] = useState<RemoteInfo | null>(null);
@@ -99,6 +105,7 @@ export function GlobalSettingsDialog({
   }
 
   useEffect(() => {
+    setVoice(loadVoiceSettings());
     api
       .settings()
       .then(applyView)
@@ -648,6 +655,28 @@ export function GlobalSettingsDialog({
                   </section>
                 ))}
               </div>
+
+              <section className="mt-4 rounded-xl bg-black/[0.03] p-4">
+                <div className="text-[13px] font-medium text-zinc-900">备用模型</div>
+                <div className="mt-0.5 text-[11px] text-zinc-500">
+                  主模型请求失败且还没输出内容时，自动切换到备用模型；留空表示不降级。
+                </div>
+                <select
+                  value={view?.fallbackModel ?? ""}
+                  disabled={saving || !view}
+                  onChange={(event) => void patch({ fallbackModel: event.target.value })}
+                  className="mt-3 h-9 w-full rounded-lg border border-black/[0.08] bg-white px-2.5 text-[12px] text-zinc-900 focus:border-black/[0.18] focus:outline-none disabled:opacity-50"
+                >
+                  <option value="">不启用（单模型）</option>
+                  {(view?.models ?? [])
+                    .filter((entry) => entry.name !== view?.model)
+                    .map((entry) => (
+                      <option key={entry.name} value={entry.name}>
+                        {entry.name} · {entry.model}
+                      </option>
+                    ))}
+                </select>
+              </section>
             </>
           ) : null}
 
@@ -671,6 +700,12 @@ export function GlobalSettingsDialog({
               onTheme={(value) => {
                 setGTheme(value);
                 void patch({ uiTheme: value });
+              }}
+              voice={voice}
+              onVoice={(value) => {
+                setVoice(value);
+                saveVoiceSettings(value);
+                onChanged();
               }}
               onSave={saveGeneral}
               home={gHome}

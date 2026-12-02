@@ -505,6 +505,7 @@ export function TurnBlock({
   onOpenDelegation,
   onEdit,
   onRegenerate,
+  onSpeak,
 }: {
   turn: TurnView;
   botId: string;
@@ -521,6 +522,8 @@ export function TurnBlock({
   onEdit?: (turn: TurnView, input: string) => void;
   /** 用原来的输入重新生成 */
   onRegenerate?: (turn: TurnView) => void;
+  /** 朗读助手回复 */
+  onSpeak?: (text: string) => void;
 }) {
   const [detailsOpen, setDetailsOpen] = useState(false);
   const [editing, setEditing] = useState(false);
@@ -685,6 +688,15 @@ export function TurnBlock({
             <span>{formatClock(turn.startedAt)}</span>
             {assistant?.content ? (
               <CopyButton text={assistant.content} />
+            ) : null}
+            {assistant?.content && onSpeak ? (
+              <button
+                type="button"
+                onClick={() => onSpeak(assistant.content ?? "")}
+                className="flex h-5 items-center rounded px-1.5 text-[11px] text-zinc-500 transition hover:bg-black/[0.045] hover:text-zinc-700"
+              >
+                朗读
+              </button>
             ) : null}
             {assistant?.thinking || turn.tools.length > 0 ? (
               <button

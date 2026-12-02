@@ -210,3 +210,13 @@ test("providers: 只有支持视觉的供应商才下发 image_url parts", async
   assert.equal(typeof deepseekMessages?.[0]?.content, "string");
   assert.match(deepseekMessages![0]!.content, /图片附件已忽略/);
 });
+
+test("providers: 支持本机 Ollama 预设且不需要密钥", () => {
+  const client = createProvider({
+    apiKey: "",
+    baseUrl: "http://127.0.0.1:11434/v1",
+    model: "qwen3",
+    provider: "ollama",
+  });
+  assert.equal(client.id, "ollama");
+});

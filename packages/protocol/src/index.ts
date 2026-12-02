@@ -248,7 +248,8 @@ export type ModelProvider =
   | "kimi"
   | "mimo"
   | "claude"
-  | "google";
+  | "google"
+  | "ollama";
 
 /** 设置页的供应商预设：选择后自动带出端点与可选模型 */
 export const MODEL_PROVIDER_PRESETS: Array<{
@@ -307,6 +308,13 @@ export const MODEL_PROVIDER_PRESETS: Array<{
     models: ["gemini-3.8-flash", "gemini-4-argon", "gemini-3.6-flash", "gemini-3.1-pro-preview"],
     hint: "Gemini 4 / 3.8 · OpenAI 兼容端点",
   },
+  {
+    id: "ollama",
+    label: "Ollama（本机）",
+    baseUrl: "http://127.0.0.1:11434/v1",
+    models: ["qwen3", "llama3.3", "deepseek-r1", "gemma3"],
+    hint: "本地模型 · 无需 API key · 先执行 ollama serve",
+  },
 ];
 
 /** 全局设置（左下角入口）：模型池 + 默认模型 + 基本信息 */
@@ -334,6 +342,8 @@ export interface SettingsView {
   maxToolCalls: number;
   defaultWorkspace: string;
   hostName: string;
+  /** 备用模型名；空字符串表示不启用降级 */
+  fallbackModel: string;
   uiFontSize: UiFontSize;
   uiTheme: UiTheme;
   context: "auto-summary";

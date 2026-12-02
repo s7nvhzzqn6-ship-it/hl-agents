@@ -329,6 +329,8 @@ export class BotManager {
   /** 全局模型条目（多供应商）；各 Bot 按名字选用 */
   private models: ModelEntry[];
   private model: string;
+  /** 主模型失败时使用的备用模型名；空表示不降级 */
+  private fallbackModel: string;
   /** 通用默认值（新 Bot 继承） */
   private defaults: {
     maxSteps: number;
@@ -359,7 +361,18 @@ export class BotManager {
     this.settings = options.settings;
     this.registry = options.registry;
     this.memory = options.memory;
-    this.knowledge = options.knowledge ?? new KnowledgeStore(this.registry.root);
+    this.knowledge =
+      options.knowledge ??
+      new KnowledgeStore(this.registry.root, {
+        embedding:
+          process.env.HL_EMBEDDING_MODEL || process.env.HL_EMBEDDING_BASE_URL
+            ? {
+                apiKey: process.env.HL_EMBEDDING_API_KEY ?? this.config.apiKey,
+                baseUrl: process.env.HL_EMBEDDING_BASE_URL ?? this.config.baseUrl,
+                model: process.env.HL_EMBEDDING_MODEL || undefined,
+              }
+            : undefined,
+      });
     this.skills = options.skills ?? new SkillLibrary();
     this.inbox = options.inbox;
     this.sessionState = options.sessionState;
@@ -406,6 +419,7 @@ export class BotManager {
       },
     ];
     this.model = options.config.model;
+    this.fallbackModel = process.env.HL_FALLBACK_MODEL ?? "";
     this.defaults = {
       maxSteps: options.config.maxSteps,
       maxToolCalls: options.config.maxToolCalls,
@@ -519,6 +533,7 @@ export class BotManager {
     });
     this.models = saved.models;
     this.model = saved.model;
+    this.fallbackModel = saved.fallbackModel;
     this.defaults = {
       maxSteps: saved.defaultMaxSteps,
       maxToolCalls: saved.defaultMaxToolCalls,
@@ -586,6 +601,27 @@ export class BotManager {
     );
   }
 
+  /** 图像生成复用当前模型条目的接口配置；全局 key 只给默认供应商 */
+  private imageConfigFor(entry: ModelEntry): {
+    apiKey: string;
+    baseUrl: string;
+    model: string;
+  } {
+    return {
+      apiKey: entry.apiKey ?? (entry.provider === "deepseek" ? this.config.apiKey : ""),
+      baseUrl: entry.baseUrl,
+      model: entry.model,
+    };
+  }
+
+  /** 备用模型解析：名字无效、等于当前模型时都不启用降级 */
+  private fallbackFor(primaryName?: string): { provider: Provider; model: string } | undefined {
+    if (!this.fallbackModel || this.fallbackModel === primaryName) return undefined;
+    const entry = this.models.find((model) => model.name === this.fallbackModel);
+    if (!entry) return undefined;
+    return { provider: this.providerFor(entry), model: entry.model };
+  }
+
   private providerFor(entry: ModelEntry): Provider {
     // 使用默认接口地址且未单独配置密钥的条目，沿用启动时注入的 provider
     // （保留调用方自定义实现与全局鉴权配置；模型由请求参数决定）
@@ -611,10 +647,16 @@ export class BotManager {
 
   private buildMetaHarness(): ReturnType<typeof createHarness> {
     const entry = this.modelEntry(this.model);
+    const fallback = this.fallbackFor(entry.name);
     return createHarness({
       config: { ...this.config, model: entry.model },
       provider: this.providerFor(entry),
+      fallbackProvider: fallback?.provider,
+      fallbackModel: fallback?.model,
       allowBash: this.allowBash,
+      webSearchBaseUrl: process.env.HL_SEARCH_BASE_URL || undefined,
+      webSearchAllowPrivate: process.env.HL_SEARCH_ALLOW_PRIVATE === "1",
+      imageGenerate: this.imageConfigFor(entry),
       logger: this.logger,
     });
   }
@@ -733,7 +775,12 @@ export class BotManager {
         maxContextChars: contextChars,
       },
       provider: this.providerFor(entry),
+      fallbackProvider: this.fallbackFor(entry.name)?.provider,
+      fallbackModel: this.fallbackFor(entry.name)?.model,
       allowBash: this.allowBash,
+      webSearchBaseUrl: process.env.HL_SEARCH_BASE_URL || undefined,
+      webSearchAllowPrivate: process.env.HL_SEARCH_ALLOW_PRIVATE === "1",
+      imageGenerate: this.imageConfigFor(entry),
       ...(this.requireToolApproval
         ? {
             approveTool: (request: {
@@ -2028,9 +2075,9 @@ export class BotManager {
         provider: model.provider,
         model: model.model,
         baseUrl: model.baseUrl,
-        hasApiKey: Boolean(
-          model.apiKey ?? (model.provider === "deepseek" ? this.config.apiKey : ""),
-        ),
+        hasApiKey:
+          model.provider === "ollama" ||
+          Boolean(model.apiKey ?? (model.provider === "deepseek" ? this.config.apiKey : "")),
       })),
       model: this.model,
       provider: entry.provider,
@@ -2038,6 +2085,7 @@ export class BotManager {
       maxToolCalls: this.defaults.maxToolCalls,
       defaultWorkspace: this.defaults.workspace,
       hostName: this.defaults.hostName,
+      fallbackModel: this.fallbackModel,
       uiFontSize: this.defaults.uiFontSize,
       uiTheme: this.defaults.uiTheme,
       context: "auto-summary",
@@ -2052,6 +2100,9 @@ export class BotManager {
       { name: "edit", risk: "write", description: "编辑文件（唯一 old_string）" },
       { name: "http_request", risk: "write", description: "受控 HTTP 请求，支持 vaultRefs" },
       { name: "browser", risk: "read", description: "读取网页标题与正文，支持 vaultRefs" },
+      { name: "web_search", risk: "read", description: "联网搜索，返回标题、链接与摘要" },
+      { name: "workspace_search", risk: "read", description: "在工作区文件里按关键词定位代码与文档" },
+      { name: "image_generate", risk: "write", description: "根据提示词生成图片并保存到工作区" },
       ...(this.allowBash
         ? [{ name: "bash", risk: "destructive", description: "在 workspace 内执行命令" }]
         : []),
@@ -2349,7 +2400,7 @@ export class BotManager {
       (typeof input.apiKey === "string" && input.apiKey.trim()) ||
       existing?.apiKey ||
       (provider === "deepseek" ? this.config.apiKey : "");
-    if (!apiKey) {
+    if (!apiKey && provider !== "ollama") {
       return {
         ok: false,
         latencyMs: 0,
