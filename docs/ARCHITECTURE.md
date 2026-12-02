@@ -18,7 +18,14 @@
 
 `packages/ai/src/providers/` 中 `openai-compatible.ts` 只放共享 SSE 客户端；`deepseek.ts`、`openai.ts`、`qwen.ts`、`kimi.ts`、`mimo.ts`、`claude.ts`、`google.ts` 各放自己的请求差异；`createProvider()` 按 `ProviderKind` 选择适配器。
 
-`packages/host/src/manager/` 将知识库、Vault、技能、MCP 的 API 实现按领域拆到独立文件，通过原型装配挂回 `BotManager`；核心类保留编排、运行时构建、任务与对话主链路，对外调用方式不变。
+`packages/host/src/manager/` 是 `BotManager` 的分层门面，按领域拆到独立文件后通过原型装配挂回核心类，对外调用方式不变：
+
+- `knowledge-api.ts` / `vault-api.ts` / `skills-api.ts` / `mcp-api.ts`：领域 CRUD 与视图
+- `scheduled-api.ts` / `connector-api.ts` / `code-agent-api.ts` / `memory-api.ts` / `settings-api.ts` / `uploads.ts`：定时任务、连接器、执行手、记忆、设置与附件
+- `tools/`：按领域拆出的工具构建器（任务与协作、知识库、Vault、笔记与委派、Bot 管理）
+- `errors.ts`：统一的 `HttpError`
+
+核心 `manager.ts` 只保留状态与编排：`init` / `close`、`ensureState`、runtime 构建、Turn 主链路、任务派发与事件广播。新增领域逻辑优先放进 `manager/`，避免核心类继续膨胀。
 
 依赖方向：`client / desktop / web → protocol + host HTTP/SSE`；`host → protocol + harness + agent-core + ai`；`harness → agent-core + ai`。
 

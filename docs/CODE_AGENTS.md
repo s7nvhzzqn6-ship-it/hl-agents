@@ -26,4 +26,4 @@
 - API Key 写入 Vault，配置只保存引用，不落明文。
 - 执行细节留在运行日志，不进入用户记忆或知识库；只有结论、改动文件和摘要回填到对话。
 
-相关实现：`packages/code-agents/src`、`packages/host/src/manager.ts`、`packages/client/src/ui/code-agent-panel.tsx`。
+相关实现：`packages/code-agents/src`、`packages/host/src/manager/code-agent-api.ts`、`packages/client/src/ui/code-agent-panel.tsx`。

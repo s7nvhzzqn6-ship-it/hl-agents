@@ -1,0 +1,568 @@
+import type { AgentRuntime } from "@hl/agent-core";
+import type { ReasoningEffort } from "@hl/ai";
+import { createHarness, McpManager, type AppConfig } from "@hl/harness";
+import type {
+  BotSettingsView,
+  CodeAgentProviderView,
+  CodeAgentSettings,
+  ConversationMeta,
+  HostEvent,
+  ServerEvent,
+  SettingsView,
+} from "@hl/protocol";
+import type { BotRegistry } from "../bots.ts";
+import { isReasoningEffortSetting, normalizeAvatar, normalizeModelEntries, normalizeName, resolveWorkspace, type BotSettings, type ModelEntry, type SettingsStore } from "../settings.ts";
+import { adapterFor, ensureGitRepo, isProvider } from "@hl/code-agents";
+import type { SkillLibrary } from "../skills.ts";
+import { HttpError } from "./errors.ts";
+import type { ConversationState } from "../manager.ts";
+
+type ConnectorToolPackage = { id: string };
+
+interface Ctx {
+  config: AppConfig;
+  epoch: string;
+  model: string;
+  models: ModelEntry[];
+  defaults: {
+    maxSteps: number;
+    maxToolCalls: number;
+    workspace: string;
+    hostName: string;
+    uiFontSize: "sm" | "md" | "lg";
+  };
+  connectorPackagesCache: ConnectorToolPackage[];
+  codeAgentViews: CodeAgentProviderView[];
+  mcp: McpManager;
+  skills: SkillLibrary;
+  settings: SettingsStore;
+  registry: BotRegistry;
+  states: Map<string, ConversationState>;
+  metaHarness: ReturnType<typeof createHarness>;
+  ensureState(botId: string): Promise<ConversationState>;
+  modelEntry(name: string): ModelEntry;
+  reasoningEffortFor(settings: BotSettings): ReasoningEffort | undefined;
+  enabledSkillsFor(profile: BotSettings): string[];
+  enabledMcpServersFor(profile: BotSettings): string[];
+  enabledMcpToolsFor(profile: BotSettings): string[];
+  enabledConnectorsFor(profile: BotSettings): string[];
+  availableToolsFor(botId: string): Array<{ name: string; risk: string; description: string }>;
+  botSettingsView(botId: string): BotSettingsView;
+  settingsView(): SettingsView;
+  metaOf(state: ConversationState): ConversationMeta;
+  createRuntime(
+    botId: string,
+    kind: "main" | "sub",
+    workspace: string,
+    model: string,
+    maxSteps: number,
+    maxToolCalls: number,
+    enabledTools?: string[],
+    reasoningEffort?: ReasoningEffort,
+    contextChars?: number,
+    enabledSkills?: string[],
+    enabledMcpServers?: string[],
+    enabledMcpTools?: string[],
+    enabledConnectors?: string[],
+    codeAgent?: CodeAgentSettings,
+  ): AgentRuntime;
+  refreshRuntimeContext(state: ConversationState, query?: string, extraSections?: string[]): void;
+  rebuildAllRuntimes(): void;
+  loadIdentity(botId: string): Promise<void>;
+  mcpServerNames(): string[];
+  broadcast(state: ConversationState, make: (seq: number) => ServerEvent): void;
+  broadcastHost(event: HostEvent): void;
+}
+
+/** 全局设置与单 Bot 设置：校验、落盘、重建 runtime。 */
+export const settingsApi = {
+  async updateSettings(this: Ctx, input: {
+    models?: unknown;
+    model?: unknown;
+    defaultMaxSteps?: unknown;
+    defaultMaxToolCalls?: unknown;
+    defaultWorkspace?: unknown;
+    hostName?: unknown;
+    uiFontSize?: unknown;
+  }): Promise<SettingsView> {
+    let nextModels = this.models;
+    if (input.models !== undefined) {
+      if (!Array.isArray(input.models)) {
+        throw new HttpError(422, "INVALID_INPUT", "models must be an array");
+      }
+      // 编辑时未重新填写 apiKey 的条目，保留原 key
+      const merged = input.models.map((item) => {
+        if (!item || typeof item !== "object") return item;
+        const raw = item as Record<string, unknown>;
+        const name = typeof raw.name === "string" ? raw.name.trim() : "";
+        const existing = this.models.find((entry) => entry.name === name);
+        const apiKey =
+          typeof raw.apiKey === "string" && raw.apiKey.trim()
+            ? raw.apiKey.trim()
+            : existing?.apiKey;
+        return { ...raw, apiKey };
+      });
+      const normalized = normalizeModelEntries(merged, this.models, {
+        baseUrl: this.config.baseUrl,
+        model: this.config.model,
+      });
+      if (normalized.length === 0) {
+        throw new HttpError(422, "INVALID_INPUT", "at least one model is required");
+      }
+      nextModels = normalized;
+    }
+
+    let nextModel = this.model;
+    if (input.model !== undefined) {
+      if (
+        typeof input.model !== "string" ||
+        !nextModels.some((entry) => entry.name === input.model)
+      ) {
+        throw new HttpError(422, "INVALID_INPUT", "unknown model");
+      }
+      nextModel = input.model;
+    } else if (!nextModels.some((entry) => entry.name === nextModel)) {
+      nextModel = nextModels[0]?.name ?? nextModel;
+    }
+
+    const nextDefaults = { ...this.defaults };
+    if (input.defaultMaxSteps !== undefined) {
+      if (
+        typeof input.defaultMaxSteps !== "number" ||
+        !Number.isInteger(input.defaultMaxSteps) ||
+        input.defaultMaxSteps < 1 ||
+        input.defaultMaxSteps > 50
+      ) {
+        throw new HttpError(422, "INVALID_INPUT", "defaultMaxSteps must be 1..50");
+      }
+      nextDefaults.maxSteps = input.defaultMaxSteps;
+    }
+    if (input.defaultMaxToolCalls !== undefined) {
+      if (
+        typeof input.defaultMaxToolCalls !== "number" ||
+        !Number.isInteger(input.defaultMaxToolCalls) ||
+        input.defaultMaxToolCalls < 0 ||
+        input.defaultMaxToolCalls > 200
+      ) {
+        throw new HttpError(422, "INVALID_INPUT", "defaultMaxToolCalls must be 0..200");
+      }
+      nextDefaults.maxToolCalls = input.defaultMaxToolCalls;
+    }
+    if (input.defaultWorkspace !== undefined) {
+      try {
+        nextDefaults.workspace = await resolveWorkspace(input.defaultWorkspace);
+      } catch (error) {
+        throw new HttpError(
+          422,
+          "INVALID_WORKSPACE",
+          error instanceof Error ? error.message : "invalid workspace",
+        );
+      }
+    }
+    if (input.hostName !== undefined) {
+      if (typeof input.hostName !== "string" || !input.hostName.trim() || input.hostName.trim().length > 40) {
+        throw new HttpError(422, "INVALID_INPUT", "hostName must be 1..40 chars");
+      }
+      nextDefaults.hostName = input.hostName.trim();
+    }
+    if (input.uiFontSize !== undefined) {
+      if (input.uiFontSize !== "sm" && input.uiFontSize !== "md" && input.uiFontSize !== "lg") {
+        throw new HttpError(422, "INVALID_INPUT", "uiFontSize must be sm, md or lg");
+      }
+      nextDefaults.uiFontSize = input.uiFontSize;
+    }
+
+    const modelsChanged = JSON.stringify(nextModels) !== JSON.stringify(this.models);
+    const previousModel = this.model;
+    this.models = nextModels;
+    this.model = nextModel;
+    this.defaults = nextDefaults;
+
+    if (modelsChanged) {
+      this.rebuildAllRuntimes();
+    } else {
+      this.metaHarness.runtime.setModel(this.modelEntry(this.model).model);
+    }
+
+    if (nextModel !== previousModel) {
+      for (const state of this.states.values()) {
+        if (state.profile.model !== previousModel) continue;
+        state.profile.model = nextModel;
+        await state.botSettings.save(state.profile).catch(() => undefined);
+      }
+      this.rebuildAllRuntimes();
+    }
+
+    await this.settings.save({
+      schemaVersion: 2,
+      models: this.models,
+      model: this.model,
+      defaultMaxSteps: this.defaults.maxSteps,
+      defaultMaxToolCalls: this.defaults.maxToolCalls,
+      defaultWorkspace: this.defaults.workspace,
+      hostName: this.defaults.hostName,
+      uiFontSize: this.defaults.uiFontSize,
+    });
+    return this.settingsView();
+  },
+
+  /** 每 Bot 设置：名字、工作目录、选用模型、人格 */
+  async updateBotSettings(
+    this: Ctx,
+    botId: string,
+    input: {
+      name?: unknown;
+      avatar?: unknown;
+      group?: unknown;
+      workspace?: unknown;
+      model?: unknown;
+      soul?: unknown;
+      maxSteps?: unknown;
+      maxToolCalls?: unknown;
+      enabledTools?: unknown;
+      enabledSkills?: unknown;
+      enabledConnectors?: unknown;
+      enabledMcpServers?: unknown;
+      enabledMcpTools?: unknown;
+      contextChars?: unknown;
+      reasoningEffort?: unknown;
+      codeAgent?: unknown;
+    },
+  ): Promise<BotSettingsView> {
+    const state = await this.ensureState(botId);
+    const profile = { ...state.profile };
+    let soulChanged = false;
+
+    if (input.soul !== undefined) {
+      if (typeof input.soul !== "string") {
+        throw new HttpError(422, "INVALID_INPUT", "soul must be a string");
+      }
+      const definition = (await this.registry.get(botId)) ?? { name: profile.name, id: botId };
+      try {
+        await this.registry.writeSoul(botId, input.soul);
+      } catch (error) {
+        throw new HttpError(
+          422,
+          "INVALID_INPUT",
+          error instanceof Error ? error.message : "invalid soul",
+        );
+      }
+      await this.loadIdentity(botId);
+      // definition 可能已被 readSoul 生成
+      void definition;
+      soulChanged = true;
+    }
+
+    if (input.name !== undefined) {
+      if (typeof input.name !== "string" || !input.name.trim() || input.name.trim().length > 40) {
+        throw new HttpError(422, "INVALID_INPUT", "name must be a non-empty string");
+      }
+      profile.name = normalizeName(input.name, profile.name);
+    }
+
+    if (input.avatar !== undefined) {
+      if (input.avatar === null) {
+        delete profile.avatar;
+      } else {
+        const avatar = normalizeAvatar(input.avatar);
+        if (!avatar) {
+          throw new HttpError(422, "INVALID_INPUT", "avatar must be a supported shape and color");
+        }
+        profile.avatar = avatar;
+      }
+    }
+
+    if (input.group !== undefined) {
+      if (typeof input.group !== "string" || input.group.trim().length > 40) {
+        throw new HttpError(422, "INVALID_INPUT", "group must be at most 40 characters");
+      }
+      const definition = await this.registry.setGroup(botId, input.group.trim() || undefined);
+      state.group = definition.group;
+    }
+
+    if (input.model !== undefined) {
+      if (typeof input.model !== "string" || !input.model.trim() || input.model.trim().length > 120) {
+        throw new HttpError(422, "INVALID_INPUT", "model must be a non-empty string");
+      }
+      const model = input.model.trim();
+      if (!this.models.some((entry) => entry.name === model)) {
+        throw new HttpError(422, "INVALID_INPUT", "model is not in the configured models");
+      }
+      profile.model = model;
+    }
+
+    let limitsChanged = false;
+    let contextChanged = false;
+    if (input.contextChars !== undefined) {
+      if (
+        typeof input.contextChars !== "number" ||
+        !Number.isFinite(input.contextChars) ||
+        input.contextChars < 32_000 ||
+        input.contextChars > 2_000_000
+      ) {
+        throw new HttpError(
+          422,
+          "INVALID_INPUT",
+          "contextChars must be between 32000 and 2000000",
+        );
+      }
+      const nextChars = Math.floor(input.contextChars);
+      contextChanged = nextChars !== profile.contextChars;
+      profile.contextChars = nextChars;
+    }
+    if (input.reasoningEffort !== undefined) {
+      if (!isReasoningEffortSetting(input.reasoningEffort)) {
+        throw new HttpError(
+          422,
+          "INVALID_INPUT",
+          "reasoningEffort must be auto, off, low, medium or high",
+        );
+      }
+      limitsChanged = limitsChanged || input.reasoningEffort !== profile.reasoningEffort;
+      profile.reasoningEffort = input.reasoningEffort;
+    }
+    if (input.maxSteps !== undefined) {
+      if (
+        typeof input.maxSteps !== "number" ||
+        !Number.isInteger(input.maxSteps) ||
+        input.maxSteps < 1 ||
+        input.maxSteps > 50
+      ) {
+        throw new HttpError(422, "INVALID_INPUT", "maxSteps must be an integer between 1 and 50");
+      }
+      limitsChanged = limitsChanged || input.maxSteps !== profile.maxSteps;
+      profile.maxSteps = input.maxSteps;
+    }
+    if (input.maxToolCalls !== undefined) {
+      if (
+        typeof input.maxToolCalls !== "number" ||
+        !Number.isInteger(input.maxToolCalls) ||
+        input.maxToolCalls < 0 ||
+        input.maxToolCalls > 200
+      ) {
+        throw new HttpError(
+          422,
+          "INVALID_INPUT",
+          "maxToolCalls must be an integer between 0 and 200",
+        );
+      }
+      limitsChanged = limitsChanged || input.maxToolCalls !== profile.maxToolCalls;
+      profile.maxToolCalls = input.maxToolCalls;
+    }
+
+    let toolsChanged = false;
+    if (input.enabledTools !== undefined) {
+      if (!Array.isArray(input.enabledTools) || input.enabledTools.some((n) => typeof n !== "string")) {
+        throw new HttpError(422, "INVALID_INPUT", "enabledTools must be a string array");
+      }
+      const available = new Set(this.availableToolsFor(botId).map((tool) => tool.name));
+      const next = input.enabledTools.filter((name): name is string => available.has(name));
+      const current =
+        profile.enabledTools ?? this.availableToolsFor(botId).map((tool) => tool.name);
+      toolsChanged =
+        next.length !== current.length || next.some((name) => !current.includes(name));
+      profile.enabledTools = next;
+    }
+
+    let skillsChanged = false;
+    if (input.enabledSkills !== undefined) {
+      if (
+        !Array.isArray(input.enabledSkills) ||
+        input.enabledSkills.some((name) => typeof name !== "string")
+      ) {
+        throw new HttpError(422, "INVALID_INPUT", "enabledSkills must be a string array");
+      }
+      const available = new Set(this.skills.registry.list().map((skill) => skill.name));
+      const next = [
+        ...new Set(input.enabledSkills.filter((name): name is string => available.has(name))),
+      ];
+      const current = this.enabledSkillsFor(profile);
+      skillsChanged = next.length !== current.length || next.some((name) => !current.includes(name));
+      profile.enabledSkills = next;
+    }
+
+    let connectorsChanged = false;
+    if (input.enabledConnectors !== undefined) {
+      if (
+        !Array.isArray(input.enabledConnectors) ||
+        input.enabledConnectors.some((id) => typeof id !== "string")
+      ) {
+        throw new HttpError(422, "INVALID_INPUT", "enabledConnectors must be a string array");
+      }
+      const available = new Set(this.connectorPackagesCache.map((pkg) => pkg.id));
+      const next = [
+        ...new Set(
+          input.enabledConnectors.filter((id): id is string => available.has(id)),
+        ),
+      ];
+      const current = this.enabledConnectorsFor(profile);
+      connectorsChanged = next.length !== current.length || next.some((id) => !current.includes(id));
+      profile.enabledConnectors = next;
+    }
+
+    let codeAgentChanged = false;
+    if (input.codeAgent !== undefined) {
+      if (input.codeAgent === null) {
+        codeAgentChanged = profile.codeAgent !== undefined;
+        delete profile.codeAgent;
+      } else {
+        const raw = input.codeAgent as Record<string, unknown>;
+        if (!raw || typeof raw !== "object") {
+          throw new HttpError(422, "INVALID_INPUT", "codeAgent must be an object or null");
+        }
+        const provider = raw.provider;
+        const adapter = typeof provider === "string" ? adapterFor(provider) : undefined;
+        if (!adapter || !isProvider(provider)) {
+          throw new HttpError(422, "INVALID_INPUT", "codeAgent.provider 未注册");
+        }
+        const permission =
+          raw.permission === undefined ? "workspace-write" : raw.permission;
+        if (permission !== "read-only" && permission !== "workspace-write") {
+          throw new HttpError(
+            422,
+            "INVALID_INPUT",
+            "codeAgent.permission 只能是 read-only 或 workspace-write",
+          );
+        }
+        if (permission === "read-only" && !adapter.supportsReadOnly) {
+          throw new HttpError(422, "INVALID_INPUT", `${adapter.label} 不支持只读模式`);
+        }
+        const view = this.codeAgentViews.find((entry) => entry.provider === provider);
+        if (view && view.status === "not-installed") {
+          throw new HttpError(422, "CODE_AGENT_NOT_INSTALLED", `${adapter.label} 尚未安装`);
+        }
+        const model =
+          typeof raw.model === "string" && raw.model.trim()
+            ? raw.model.trim().slice(0, 120)
+            : undefined;
+        const next: CodeAgentSettings = {
+          provider: adapter.provider,
+          permission,
+          ...(model ? { model } : {}),
+          ...(raw.codeOnly === true ? { codeOnly: true } : {}),
+        };
+        codeAgentChanged = JSON.stringify(profile.codeAgent ?? null) !== JSON.stringify(next);
+        profile.codeAgent = next;
+      }
+    }
+
+    let mcpChanged = false;
+    if (input.enabledMcpServers !== undefined) {
+      if (
+        !Array.isArray(input.enabledMcpServers) ||
+        input.enabledMcpServers.some((name) => typeof name !== "string")
+      ) {
+        throw new HttpError(422, "INVALID_INPUT", "enabledMcpServers must be a string array");
+      }
+      const available = new Set(this.mcpServerNames());
+      const next = [
+        ...new Set(input.enabledMcpServers.filter((name): name is string => available.has(name))),
+      ];
+      const current = this.enabledMcpServersFor(profile);
+      mcpChanged = next.length !== current.length || next.some((name) => !current.includes(name));
+      profile.enabledMcpServers = next;
+    }
+
+    if (input.enabledMcpTools !== undefined) {
+      if (
+        !Array.isArray(input.enabledMcpTools) ||
+        input.enabledMcpTools.some((name) => typeof name !== "string")
+      ) {
+        throw new HttpError(422, "INVALID_INPUT", "enabledMcpTools must be a string array");
+      }
+      const available = new Set(
+        this.mcp.toolSummaries().map((tool) => tool.name),
+      );
+      const next = [
+        ...new Set(input.enabledMcpTools.filter((name): name is string => available.has(name))),
+      ];
+      const current = this.enabledMcpToolsFor(profile);
+      mcpChanged = mcpChanged || next.length !== current.length || next.some((name) => !current.includes(name));
+      profile.enabledMcpTools = next;
+    }
+
+    let workspaceChanged = false;
+    if (input.workspace !== undefined) {
+      let nextWorkspace: string;
+      try {
+        nextWorkspace = await resolveWorkspace(input.workspace);
+      } catch (error) {
+        throw new HttpError(
+          422,
+          "INVALID_WORKSPACE",
+          error instanceof Error ? error.message : "invalid workspace",
+        );
+      }
+      workspaceChanged = nextWorkspace !== profile.workspace;
+      if (workspaceChanged && state.record.turns.some((turn) => turn.status === "running")) {
+        throw new HttpError(409, "TURN_BUSY", "cannot change workspace while a turn is running");
+      }
+      profile.workspace = nextWorkspace;
+    }
+
+    // 挂了执行手的 workspace 一律由 git 管理；不是仓库就自动 init，不再要求用户手动处理。
+    if (profile.codeAgent && !(await ensureGitRepo(profile.workspace))) {
+      throw new HttpError(
+        422,
+        "GIT_INIT_FAILED",
+        `无法在 workspace 初始化 git：${profile.workspace}`,
+      );
+    }
+
+    const nameChanged = profile.name !== state.profile.name;
+    if (nameChanged) {
+      // 委派 / @提及按 registry 的名字解析；设置改名必须写回，否则只能用 id 命中
+      await this.registry.upsert({ id: botId, name: profile.name });
+    }
+    const modelChanged = profile.model !== state.profile.model;
+    state.profile = profile;
+    // 预算变化只改 runtime 上限，不重建 runtime，避免打断正在进行的 Turn
+    if (contextChanged) state.runtime.setContextChars(profile.contextChars);
+    if (workspaceChanged || soulChanged || limitsChanged || toolsChanged || skillsChanged || mcpChanged || connectorsChanged || modelChanged || codeAgentChanged) {
+      const messages = state.record.messages;
+      state.runtime = this.createRuntime(
+        botId,
+        state.kind,
+        profile.workspace,
+        profile.model,
+        profile.maxSteps,
+        profile.maxToolCalls,
+        profile.enabledTools,
+        this.reasoningEffortFor(profile),
+        profile.contextChars,
+        this.enabledSkillsFor(profile),
+        this.enabledMcpServersFor(profile),
+        this.enabledMcpToolsFor(profile),
+        this.enabledConnectorsFor(profile),
+        profile.codeAgent,
+      );
+      state.runtime.restoreMessages(messages);
+      this.refreshRuntimeContext(state);
+    }
+    await state.botSettings.save(profile);
+
+    if (nameChanged) {
+      this.broadcast(state, (seq) => ({
+        type: "conversation",
+        conversation: this.metaOf(state),
+        activeTurn: state.record.turns.find((turn) => turn.status === "running") ?? null,
+        lastSeq: state.seq,
+        epoch: this.epoch,
+        seq,
+      }));
+    }
+    this.broadcastHost({ type: "bot.changed", id: botId, action: "updated" });
+    return this.botSettingsView(botId);
+  },
+
+  // —— 连接器（可安装包） ——
+
+  /** botCount 必须按 Bot 实际启用的连接器统计；包库自身无法知道 Bot 配置。 */
+
+
+
+};
+
+export type SettingsApi = {
+  [K in keyof typeof settingsApi]: (...args: Parameters<(typeof settingsApi)[K]>) => ReturnType<(typeof settingsApi)[K]>;
+};
