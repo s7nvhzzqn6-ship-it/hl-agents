@@ -277,3 +277,58 @@ test("scheduled: CRUD, bot options including specialists, run-now and tick execu
     await rm(workspace, { recursive: true, force: true, maxRetries: 8, retryDelay: 100 });
   }
 });
+
+test("scheduled: 拒绝非法输入、未知任务与非 GET 列表请求", async () => {
+  const workspace = await mkdtemp(path.join(os.tmpdir(), "hl-sched-edge-"));
+  const dataDir = path.join(workspace, "web");
+  let server: RunningWebServer | null = null;
+  try {
+    server = await start(workspace, dataDir, new ScheduleProvider());
+    const cookie = await authCookie(server);
+    const base = {
+      name: "提醒任务",
+      prompt: "提醒我喝水",
+      botId: "main",
+      repeat: "daily",
+      time: "09:00",
+    };
+    const invalid: Array<Record<string, unknown>> = [
+      {},
+      { ...base, name: "" },
+      { ...base, name: "x".repeat(41) },
+      { ...base, prompt: "p".repeat(2_001) },
+      { ...base, botId: ".." },
+      { ...base, repeat: "monthly" },
+      { ...base, time: "25:00" },
+      { ...base, repeat: "weekly" },
+      { ...base, repeat: "weekly", weekday: 7 },
+    ];
+    for (const body of invalid) {
+      const response = await call(server, cookie, "/api/scheduled-tasks", "POST", body);
+      assert.equal(response.status, 422, JSON.stringify(body));
+      assert.equal(response.json.error.code, "SCHEDULE_INVALID", JSON.stringify(body));
+    }
+
+    assert.equal(
+      (await call(server, cookie, "/api/scheduled-tasks/missing", "PATCH", { name: "x" })).status,
+      404,
+    );
+    assert.equal((await call(server, cookie, "/api/scheduled-tasks/missing", "DELETE")).status, 404);
+    assert.equal(
+      (await call(server, cookie, "/api/scheduled-tasks/missing/run", "POST")).status,
+      404,
+    );
+    assert.equal((await call(server, cookie, "/api/scheduled-tasks", "PUT")).status, 405);
+    assert.equal((await call(server, cookie, "/api/scheduled-tasks/bots", "POST")).status, 405);
+
+    const bots = await call(server, cookie, "/api/scheduled-tasks/bots");
+    assert.equal(bots.status, 200);
+    assert.ok(Array.isArray(bots.json));
+    const list = await call(server, cookie, "/api/scheduled-tasks");
+    assert.equal(list.status, 200);
+    assert.deepEqual(list.json.tasks, []);
+  } finally {
+    if (server) await server.close().catch(() => undefined);
+    await rm(workspace, { recursive: true, force: true, maxRetries: 8, retryDelay: 100 });
+  }
+});

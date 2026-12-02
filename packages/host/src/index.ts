@@ -1,6 +1,7 @@
 export { startWebServer } from "./server.ts";
 export type { RunningWebServer, WebServerOptions } from "./server.ts";
 export * from "./session-state.ts";
+export * from "./compact.ts";
 export * from "./facts.ts";
 export * from "./context-cache.ts";
 export * from "./episodes.ts";

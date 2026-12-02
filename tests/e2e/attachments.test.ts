@@ -241,3 +241,88 @@ test("attachments: upload, serve, inject into model input and read by tools", as
     await rm(workspace, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 });
   }
 });
+
+class QuietAttachmentProvider implements Provider {
+  readonly id = "quiet-attachment";
+
+  async *complete(_request: CompletionRequest): AsyncIterable<ProviderEvent> {
+    yield { type: "text", delta: "ok" };
+    yield { type: "done", stopReason: "end" };
+  }
+}
+
+test("attachments: 拒绝空文件、越界路径、缺失文件与超量附件", async () => {
+  const workspace = await mkdtemp(path.join(os.tmpdir(), "hl-attach-edge-"));
+  const dataDir = path.join(workspace, "web");
+  let server: RunningWebServer | null = null;
+  try {
+    server = await start(workspace, dataDir, new QuietAttachmentProvider());
+    const cookie = await authCookie(server);
+    const jsonHeaders = { Cookie: cookie, "Content-Type": "application/json" };
+
+    const empty = await fetch(server.url + BOT + "/uploads?name=empty.txt", {
+      method: "POST",
+      headers: { Cookie: cookie, "Content-Type": "text/plain" },
+      body: Buffer.alloc(0),
+    });
+    assert.equal(empty.status, 413);
+    assert.equal(((await empty.json()) as { error: { code: string } }).error.code, "UPLOAD_TOO_LARGE");
+
+    const traversal = await fetch(
+      server.url + BOT + "/uploads?path=" + encodeURIComponent("../escape.txt"),
+      { headers: { Cookie: cookie } },
+    );
+    assert.equal(traversal.status, 404);
+
+    const missing = await fetch(
+      server.url + BOT + "/uploads?path=" + encodeURIComponent(".hl/uploads/2024-01-01/att-missing.txt"),
+      { headers: { Cookie: cookie } },
+    );
+    assert.equal(missing.status, 404);
+
+    const tooMany = Array.from({ length: 9 }, (_, index) => ({
+      id: "att-" + index,
+      name: "file-" + index + ".txt",
+      mime: "text/plain",
+      size: 1,
+      path: ".hl/uploads/2024-01-01/att-" + index + ".txt",
+    }));
+    const rejected = await fetch(server.url + BOT + "/turns", {
+      method: "POST",
+      headers: jsonHeaders,
+      body: JSON.stringify({
+        input: "too many",
+        clientTurnId: "ct-too-many",
+        attachments: tooMany,
+      }),
+    });
+    assert.equal(rejected.status, 422);
+
+    const notArray = await fetch(server.url + BOT + "/turns", {
+      method: "POST",
+      headers: jsonHeaders,
+      body: JSON.stringify({
+        input: "bad attachments",
+        clientTurnId: "ct-attach-not-array",
+        attachments: "nope",
+      }),
+    });
+    assert.equal(notArray.status, 422);
+
+    // 文件名只保留 basename，不能借 name 跳出 uploads 目录
+    const upload = await fetch(server.url + BOT + "/uploads?name=" + encodeURIComponent("../evil.txt"), {
+      method: "POST",
+      headers: { Cookie: cookie, "Content-Type": "text/plain" },
+      body: Buffer.from("payload"),
+    });
+    assert.equal(upload.status, 201);
+    const stored = (await upload.json()) as Attachment;
+    assert.equal(stored.name, "evil.txt");
+    assert.ok(stored.path.startsWith(".hl/uploads/"));
+    assert.equal(stored.path.includes(".."), false);
+    assert.deepEqual(await readFile(path.join(workspace, stored.path)), Buffer.from("payload"));
+  } finally {
+    await server?.close().catch(() => undefined);
+    await rm(workspace, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 });
+  }
+});

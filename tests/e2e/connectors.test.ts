@@ -355,3 +355,55 @@ test("connectors e2e: botCount follows per-bot connector switches", async () => 
     await rm(dataDir, { recursive: true, force: true });
   }
 });
+
+test("connectors e2e: 轮换 token 后旧 token 立即失效", async () => {
+  const dataDir = await mkdtemp(path.join(os.tmpdir(), "hl-connectors-rotate-"));
+  const local = path.join(dataDir, "incoming-connectors", "windows-notify");
+  let server: RunningWebServer | undefined;
+  try {
+    await mkdir(local, { recursive: true });
+    await writeFile(path.join(local, "connector.json"), JSON.stringify(PACKAGE, null, 2));
+    server = await start(dataDir);
+    const cookie = await authCookie(server);
+    const headers = { cookie, "content-type": "application/json" };
+
+    const listed = await json<{
+      connectors: Array<{ id: string; token?: string }>;
+      localDirs: string[];
+    }>(server.url + "/api/connectors", { headers });
+    assert.equal(listed.status, 200);
+    assert.ok(Array.isArray(listed.body.localDirs));
+    assert.ok(listed.body.localDirs.length >= 1);
+    const oldToken = listed.body.connectors.find((item) => item.id === "windows-notify")?.token;
+    assert.ok(oldToken);
+
+    const rotated = await json<{ connectors: Array<{ id: string; token?: string }> }>(
+      server.url + "/api/connectors/token",
+      { method: "POST", headers },
+    );
+    assert.equal(rotated.status, 200);
+    const newToken = rotated.body.connectors.find((item) => item.id === "windows-notify")?.token;
+    assert.ok(newToken);
+    assert.notEqual(newToken, oldToken);
+
+    const hello = (token: string) =>
+      fetch(server!.url + "/api/connectors/windows-notify/bridge/hello", {
+        method: "POST",
+        headers: { "content-type": "application/json", "x-hl-connector-token": token },
+        body: JSON.stringify({ machine: "pc" }),
+      });
+
+    assert.equal((await hello(oldToken!)).status, 401);
+    assert.equal((await hello(newToken!)).status, 200);
+
+    const emptyPatch = await json<{ error?: { code?: string } }>(
+      server.url + "/api/connectors/windows-notify",
+      { method: "PATCH", headers, body: JSON.stringify({}) },
+    );
+    assert.equal(emptyPatch.status, 422);
+    assert.equal(emptyPatch.body.error?.code, "INVALID_INPUT");
+  } finally {
+    if (server) await server.close();
+    await rm(dataDir, { recursive: true, force: true });
+  }
+});

@@ -554,13 +554,6 @@ export const settingsApi = {
     this.broadcastHost({ type: "bot.changed", id: botId, action: "updated" });
     return this.botSettingsView(botId);
   },
-
-  // —— 连接器（可安装包） ——
-
-  /** botCount 必须按 Bot 实际启用的连接器统计；包库自身无法知道 Bot 配置。 */
-
-
-
 };
 
 export type SettingsApi = {

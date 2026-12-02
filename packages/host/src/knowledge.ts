@@ -1,6 +1,6 @@
 import { randomUUID } from "node:crypto";
 import { execFile } from "node:child_process";
-import { mkdir, readFile, readdir, rename, rm, stat, unlink, writeFile } from "node:fs/promises";
+import { mkdir, readFile, readdir, rename, rm, rmdir, stat, unlink, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { promisify } from "node:util";
 import type {
@@ -742,7 +742,7 @@ export class KnowledgeStore {
       throw new KnowledgeError("NOT_EMPTY", "folder is not empty");
     }
     await rm(path.join(dir, FOLDER_MARKER), { force: true });
-    await rm(dir, { recursive: false });
+    await rmdir(dir);
     await this.rebuildIndex(botId);
     await this.commit(botId, "kb(" + botId + "): rmdir " + id);
     this.invalidateMaintenance(botId);

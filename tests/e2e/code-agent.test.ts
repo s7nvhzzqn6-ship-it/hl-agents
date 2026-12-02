@@ -373,6 +373,27 @@ test("code agents e2e: 执行记录接口可读，未接管时发消息返回 40
 
     const missing = await fetch(server.url + "/api/code-agents/runs/main/code-missing", { headers });
     assert.equal(missing.status, 404);
+
+    const attach = await json<{ error?: { code?: string } }>(
+      server.url + "/api/code-agents/attach/main",
+      { method: "POST", headers },
+    );
+    assert.equal(attach.status, 422);
+    assert.equal(attach.body.error?.code, "NO_CODE_AGENT");
+
+    const detach = await json<{ error?: { code?: string } }>(
+      server.url + "/api/code-agents/attach/main",
+      { method: "DELETE", headers },
+    );
+    assert.equal(detach.status, 404);
+    assert.equal(detach.body.error?.code, "NOT_ATTACHED");
+
+    const cancel = await json<{ error?: { code?: string } }>(
+      server.url + "/api/code-agents/attach/main/cancel",
+      { method: "POST", headers },
+    );
+    assert.equal(cancel.status, 404);
+    assert.equal(cancel.body.error?.code, "NOT_ATTACHED");
   } finally {
     await server.close();
     await rm(workspace, { recursive: true, force: true });
