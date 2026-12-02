@@ -3,7 +3,7 @@ import { OpenAICompatibleProvider } from "./openai-compatible.ts";
 
 export class ClaudeProvider extends OpenAICompatibleProvider {
   constructor(config: ProviderConfig) {
-    super(config, "claude", "Claude");
+    super({ ...config, supportsImages: config.supportsImages ?? true }, "claude", "Claude");
   }
 
   protected override includeUsage(): boolean {

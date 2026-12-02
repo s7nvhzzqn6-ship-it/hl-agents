@@ -1,4 +1,4 @@
-import { BrowserWindow, shell } from "electron";
+import { BrowserWindow, nativeTheme, shell } from "electron";
 
 const WINDOW_TITLE = "HL Agents";
 
@@ -17,8 +17,12 @@ function attachGuards(win: BrowserWindow, allowedOrigins: Set<string>): void {
   win.webContents.on("will-attach-webview", (event) => event.preventDefault());
 }
 
-/** 主窗口：加载 host 提供的 UI（与 Web 完全同一份），不注入 preload */
-export function createAppWindow(baseUrl: string, devUrl?: string): BrowserWindow {
+/** 主窗口：加载 host 提供的 UI；preload 只暴露主题同步等必要桥接 */
+export function createAppWindow(
+  baseUrl: string,
+  devUrl?: string,
+  preloadPath?: string,
+): BrowserWindow {
   const win = new BrowserWindow({
     width: 1280,
     height: 860,
@@ -26,9 +30,10 @@ export function createAppWindow(baseUrl: string, devUrl?: string): BrowserWindow
     minHeight: 640,
     show: false,
     title: WINDOW_TITLE,
-    backgroundColor: "#fcfcfc",
+    backgroundColor: nativeTheme.shouldUseDarkColors ? "#101012" : "#fcfcfc",
     autoHideMenuBar: true,
     webPreferences: {
+      preload: preloadPath,
       contextIsolation: true,
       nodeIntegration: false,
       sandbox: true,

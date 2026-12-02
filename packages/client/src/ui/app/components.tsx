@@ -503,6 +503,8 @@ export function TurnBlock({
   active = false,
   onStop,
   onOpenDelegation,
+  onEdit,
+  onRegenerate,
 }: {
   turn: TurnView;
   botId: string;
@@ -515,8 +517,18 @@ export function TurnBlock({
   active?: boolean;
   onStop?: () => void;
   onOpenDelegation?: (botId: string) => void;
+  /** 编辑用户消息后从这一轮重跑 */
+  onEdit?: (turn: TurnView, input: string) => void;
+  /** 用原来的输入重新生成 */
+  onRegenerate?: (turn: TurnView) => void;
 }) {
   const [detailsOpen, setDetailsOpen] = useState(false);
+  const [editing, setEditing] = useState(false);
+  const [editDraft, setEditDraft] = useState(turn.user.content);
+  useEffect(() => {
+    setEditDraft(turn.user.content);
+    setEditing(false);
+  }, [turn.id, turn.user.content]);
   const assistant = turn.assistant;
   const failed = turn.status === "failed" || turn.status === "aborted" || turn.status === "interrupted";
   const streaming = active || turn.status === "running";
@@ -553,6 +565,37 @@ export function TurnBlock({
             {turn.user.content ? (
               <div className="max-w-[85%] rounded-[24px] rounded-br-lg bg-black/[0.07] px-4 py-2.5 text-[16px] leading-7 text-zinc-900">
                 {turn.user.content}
+              </div>
+            ) : null}
+            {editing && onEdit ? (
+              <div className="w-full max-w-[85%] rounded-2xl border border-black/[0.12] bg-white p-2.5 shadow-sm">
+                <textarea
+                  value={editDraft}
+                  onChange={(event) => setEditDraft(event.target.value)}
+                  rows={3}
+                  aria-label="编辑这条消息"
+                  className="w-full resize-none bg-transparent text-[14px] leading-6 text-zinc-900 outline-none"
+                />
+                <div className="mt-2 flex justify-end gap-2">
+                  <button
+                    type="button"
+                    onClick={() => setEditing(false)}
+                    className="h-7 rounded-lg bg-black/[0.05] px-2.5 text-[11px] text-zinc-600 transition hover:bg-black/[0.09]"
+                  >
+                    取消
+                  </button>
+                  <button
+                    type="button"
+                    disabled={!editDraft.trim()}
+                    onClick={() => {
+                      onEdit(turn, editDraft.trim());
+                      setEditing(false);
+                    }}
+                    className="h-7 rounded-lg bg-zinc-900 px-2.5 text-[11px] font-medium text-white transition hover:bg-zinc-800 disabled:opacity-40"
+                  >
+                    重新发送
+                  </button>
+                </div>
               </div>
             ) : null}
             {turn.user.attachments && turn.user.attachments.length > 0 ? (
@@ -688,6 +731,24 @@ export function TurnBlock({
               <span className={failed ? "text-rose-600" : "text-zinc-500"}>
                 {failed ? turn.errorCode ?? turn.status : turn.status}
               </span>
+            ) : null}
+            {onRegenerate ? (
+              <button
+                type="button"
+                onClick={() => onRegenerate(turn)}
+                className="rounded-full border border-black/[0.08] px-2 py-0.5 text-[11px] text-zinc-500 transition hover:bg-black/[0.045] hover:text-zinc-800"
+              >
+                重新生成
+              </button>
+            ) : null}
+            {onEdit ? (
+              <button
+                type="button"
+                onClick={() => setEditing((current) => !current)}
+                className="rounded-full border border-black/[0.08] px-2 py-0.5 text-[11px] text-zinc-500 transition hover:bg-black/[0.045] hover:text-zinc-800"
+              >
+                编辑并重发
+              </button>
             ) : null}
             {active && onStop ? (
               <button

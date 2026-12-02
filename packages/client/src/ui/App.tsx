@@ -1,14 +1,17 @@
 import { Suspense, lazy, useCallback, useEffect, useRef, useState } from "react";
-import type { BotSummary, ConversationSnapshot, ReasoningEffortSetting, ServerEvent, TurnView, WebMeta } from "@hl/protocol";
+import type { BotSummary, ConversationSnapshot, ReasoningEffortSetting, SearchHit, ServerEvent, TurnView, WebMeta } from "@hl/protocol";
 import { type BotAvatarStyle, type ModelProvider } from "@hl/protocol";
 import { api, ApiError, openConversationStream } from "../core/index.ts";
 import { BotAvatar } from "./bot-avatar.tsx";
 import { CONTEXT_PRESETS, EFFORT_LEVELS, MODEL_RENDER_LIMIT, formatChars, prettyModel, providerLabel, providerPreset } from "./ui-utils.ts";
 import { ArrowDownIcon, ArrowUpIcon, CheckIcon, ChevronDownIcon, ClockIcon, ListChecksIcon, MenuIcon, FileTextIcon, PanelLeftCloseIcon, PanelLeftOpenIcon, PlusIcon, SearchIcon, SettingsIcon, SparkleIcon, StopIcon, WrenchIcon, XIcon } from "./icons.tsx";
 
-import { INPUT_HISTORY_LIMIT, MAX_ATTACHMENTS, MAX_ATTACHMENT_BYTES, applyRun, connectionDot, connectionLabel, displayPhaseOf, loadInputHistory, markCompletionSeen, newClientTurnId, pendingTurn, popupPosition, saveInputHistory, statusLabel, statusPillClass, type Connection, type PendingAttachment, type PendingSend, type PopupPos } from "./app/helpers.ts";
+import { INPUT_HISTORY_LIMIT, MAX_ATTACHMENTS, MAX_ATTACHMENT_BYTES, applyRun, connectionDot, connectionLabel, displayPhaseOf, loadInputHistory, loadQuickCommands, markCompletionSeen, newClientTurnId, pendingTurn, popupPosition, saveInputHistory, saveQuickCommands, statusLabel, statusPillClass, type Connection, type PendingAttachment, type PendingSend, type PopupPos, type QuickCommand } from "./app/helpers.ts";
 import { dialogChunks, pageChunks, preloadDialog, preloadPage, preloadUiChunks, type DialogKey, type PageKey } from "./app/chunk-preload.ts";
 import { prefetchData } from "./app/prefetch-data.ts";
+import { HistoryDialog } from "./history-dialog.tsx";
+import { SearchDialog } from "./search-dialog.tsx";
+import { ShortcutHelpDialog } from "./shortcut-help-dialog.tsx";
 import {
   AttachmentChip,
   AuthRequired,
@@ -124,6 +127,14 @@ export function App() {
   const [connectorsOpen, setConnectorsOpen] = useState(false);
   const [scheduledOpen, setScheduledOpen] = useState(false);
   const [scheduledVersion, setScheduledVersion] = useState(0);
+  // 历史对话与全局搜索
+  const [historyOpen, setHistoryOpen] = useState(false);
+  const [historyFocusId, setHistoryFocusId] = useState<string | null>(null);
+  const [searchOpen, setSearchOpen] = useState(false);
+  const [helpOpen, setHelpOpen] = useState(false);
+  const [quickCommands, setQuickCommands] = useState<QuickCommand[]>([]);
+  const [slashQuery, setSlashQuery] = useState<string | null>(null);
+  const [slashIndex, setSlashIndex] = useState(0);
   // 侧边对话面板（@ 委托 / 点击 Bot 头像）
   const [dockOpen, setDockOpen] = useState(false);
   const [panelBotId, setPanelBotId] = useState<string | null>(null);
@@ -270,6 +281,50 @@ export function App() {
   useEffect(() => {
     document.documentElement.dataset.uiFont = meta?.uiFontSize ?? "md";
   }, [meta?.uiFontSize]);
+
+  useEffect(() => {
+    const preference = meta?.uiTheme ?? "light";
+    const media = window.matchMedia("(prefers-color-scheme: dark)");
+    const apply = (): void => {
+      const dark = preference === "dark" || (preference === "system" && media.matches);
+      document.documentElement.dataset.theme = dark ? "dark" : "light";
+      document
+        .querySelector('meta[name="theme-color"]')
+        ?.setAttribute("content", dark ? "#101012" : "#fcfcfc");
+    };
+    apply();
+    // 桌面端：让原生标题栏跟随应用内主题，而不是操作系统
+    const desktop = (
+      window as Window & {
+        hlDesktop?: { setTheme?: (source: "light" | "dark" | "system") => void };
+      }
+    ).hlDesktop;
+    desktop?.setTheme?.(preference);
+    if (preference !== "system") return;
+    media.addEventListener("change", apply);
+    return () => media.removeEventListener("change", apply);
+  }, [meta?.uiTheme]);
+
+  useEffect(() => {
+    setQuickCommands(loadQuickCommands());
+  }, []);
+
+  // Cmd / Ctrl + K 唤起全局搜索；Cmd / Ctrl + / 打开快捷键帮助
+  useEffect(() => {
+    const onKey = (event: KeyboardEvent): void => {
+      const modifier = event.metaKey || event.ctrlKey;
+      if (modifier && event.key.toLowerCase() === "k") {
+        event.preventDefault();
+        setSearchOpen((open) => !open);
+      }
+      if (modifier && (event.key === "/" || event.key === "?")) {
+        event.preventDefault();
+        setHelpOpen((open) => !open);
+      }
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, []);
 
   useEffect(() => {
     const onOnline = (): void => {
@@ -649,6 +704,18 @@ export function App() {
         return;
       }
 
+      if (event.type === "turn.replaced") {
+        lastSeqRef.current = Math.max(lastSeqRef.current, event.seq);
+        setActive(null);
+        setSnapshot((current) => {
+          if (!current) return current;
+          const index = current.turns.findIndex((turn) => turn.id === event.turnId);
+          if (index < 0) return current;
+          return { ...current, turns: current.turns.slice(0, index) };
+        });
+        return;
+      }
+
       if (event.type === "turn.end") {
         lastSeqRef.current = Math.max(lastSeqRef.current, event.seq);
         setActive(null);
@@ -898,12 +965,20 @@ export function App() {
     setSending(true);
     setError(null);
     try {
-      const result = await api.startTurn(
-        targetBotId,
-        pending.input,
-        pending.clientTurnId,
-        pending.attachments,
-      );
+      const result = pending.replayTurnId
+        ? await api.replayTurn(
+            targetBotId,
+            pending.replayTurnId,
+            pending.input,
+            pending.clientTurnId,
+            pending.attachments,
+          )
+        : await api.startTurn(
+            targetBotId,
+            pending.input,
+            pending.clientTurnId,
+            pending.attachments,
+          );
       if (result.steered) {
         // 插话不产生 turn.start，发送状态在这里收尾
         pendingRef.current = null;
@@ -1203,8 +1278,16 @@ export function App() {
         start: match.index + match[0].length - 1 - match[1].length,
       });
       setMentionIndex(0);
+      setSlashQuery(null);
+      return;
+    }
+    setMention(null);
+    const slashMatch = /(?:^|\s)\/([^\s/]*)$/.exec(value.slice(0, cursor));
+    if (slashMatch) {
+      setSlashQuery(slashMatch[1]!.toLowerCase());
+      setSlashIndex(0);
     } else {
-      setMention(null);
+      setSlashQuery(null);
     }
   }
 
@@ -1222,6 +1305,21 @@ export function App() {
     requestAnimationFrame(() => inputRef.current?.focus());
   }
 
+  function applyQuickCommand(command: QuickCommand): void {
+    const match = /(?:^|\s)\/([^\s/]*)$/.exec(input);
+    if (!match) return;
+    const before = input.slice(0, match.index);
+    const after = input.slice(match.index + match[0].length);
+    setInput(before + command.text + after);
+    setSlashQuery(null);
+    requestAnimationFrame(() => inputRef.current?.focus());
+  }
+
+  function updateQuickCommands(next: QuickCommand[]): void {
+    setQuickCommands(next);
+    saveQuickCommands(next);
+  }
+
   async function retry(): Promise<void> {
     const pending = pendingRef.current;
     if (!pending || !botId || pending.botId !== botId) return;
@@ -1230,6 +1328,28 @@ export function App() {
         pendingTurn(pending.clientTurnId, pending.input, pending.botId, pending.attachments),
       );
     }
+    await postTurn(pending);
+  }
+
+  /** 从指定 Turn 重跑：编辑后发送或原样重新生成 */
+  async function replay(turn: TurnView, nextInput?: string): Promise<void> {
+    if (!botId || sending || active) return;
+    const text = (nextInput ?? turn.user.content).trim();
+    if (!text) return;
+    const clientTurnId = newClientTurnId();
+    const attachments = turn.user.attachments ?? [];
+    const pending: PendingSend = {
+      clientTurnId,
+      input: text,
+      attachments,
+      botId,
+      steering: false,
+      replayTurnId: turn.id,
+    };
+    pendingRef.current = pending;
+    setActive(pendingTurn(clientTurnId, text, botId, attachments));
+    setInput("");
+    setError(null);
     await postTurn(pending);
   }
 
@@ -1293,6 +1413,33 @@ export function App() {
     if (page === "mcp") setMcpOpen(true);
     if (page === "connectors") setConnectorsOpen(true);
     if (page === "scheduled") setScheduledOpen(true);
+  }
+
+  function openHistory(turnId?: string): void {
+    setHistoryFocusId(turnId ?? null);
+    setHistoryOpen(true);
+    setSearchOpen(false);
+  }
+
+  /** 搜索结果跳转：对话打开历史预览，其余进入对应面板；跨 Bot 结果先切换 Bot */
+  function openSearchHit(hit: SearchHit): void {
+    setSearchOpen(false);
+    if (hit.kind === "conversation") {
+      openHistory(hit.id);
+      return;
+    }
+    if (hit.kind === "bot") {
+      if (hit.botId) switchBot(hit.botId);
+      return;
+    }
+    if (hit.kind === "task") {
+      setDockOpen(true);
+      return;
+    }
+    if (hit.botId && hit.botId !== botId) switchBot(hit.botId);
+    if (hit.kind === "memory") void openPage("memory");
+    else if (hit.kind === "knowledge") void openPage("knowledge");
+    else if (hit.kind === "scheduled") void openPage("scheduled");
   }
 
   async function openSettings(): Promise<void> {
@@ -1491,6 +1638,16 @@ export function App() {
         )
         .slice(0, 6)
     : [];
+  const slashCandidates =
+    slashQuery === null
+      ? []
+      : quickCommands
+          .filter(
+            (command) =>
+              command.name.toLowerCase().includes(slashQuery) ||
+              command.text.toLowerCase().includes(slashQuery),
+          )
+          .slice(0, 6);
   // 收缩仅作用于桌面侧栏；移动端抽屉打开时始终展开
   const rail = collapsed && !drawerOpen;
   const turns = snapshot?.turns ?? [];
@@ -1537,6 +1694,34 @@ export function App() {
                       pending={attachment.uploading}
                       onRemove={() => removeAttachment(attachment.id)}
                     />
+                  ))}
+                </div>
+              ) : null}
+              {slashQuery !== null && slashCandidates.length > 0 ? (
+                <div className="absolute bottom-full left-0 z-20 mb-2 w-80 overflow-hidden rounded-xl border border-black/[0.1] bg-white shadow-[0_20px_60px_-12px_rgba(0,0,0,0.18)]">
+                  <div className="border-b border-black/[0.07] px-3 py-1.5 text-[11px] tracking-[0.14em] text-zinc-500">
+                    快捷指令 · /{slashQuery}
+                  </div>
+                  {slashCandidates.map((command, index) => (
+                    <button
+                      key={command.id}
+                      type="button"
+                      onClick={() => applyQuickCommand(command)}
+                      className={
+                        "flex w-full items-center gap-2.5 px-3 py-2 text-left transition " +
+                        (index === slashIndex ? "bg-black/[0.07]" : "hover:bg-black/[0.04]")
+                      }
+                    >
+                      <span className="flex h-6 w-6 shrink-0 items-center justify-center rounded-lg bg-black/[0.04] font-mono text-[12px] text-zinc-500">
+                        /
+                      </span>
+                      <span className="min-w-0 flex-1">
+                        <span className="block truncate text-[13px] text-zinc-800">{command.name}</span>
+                        <span className="block truncate text-[11px] text-zinc-500">
+                          {command.text.replace(/\s+/g, " ")}
+                        </span>
+                      </span>
+                    </button>
                   ))}
                 </div>
               ) : null}
@@ -1589,6 +1774,41 @@ export function App() {
                     }
                   }}
                   onKeyDown={(event) => {
+                    if (slashQuery !== null && slashCandidates.length > 0) {
+                      if (event.key === "ArrowDown") {
+                        event.preventDefault();
+                        setSlashIndex((index) => (index + 1) % Math.min(slashCandidates.length, 6));
+                        return;
+                      }
+                      if (event.key === "ArrowUp") {
+                        event.preventDefault();
+                        setSlashIndex((index) =>
+                          index === 0 ? Math.min(slashCandidates.length, 6) - 1 : index - 1,
+                        );
+                        return;
+                      }
+                      if (
+                        event.key === "Enter" &&
+                        !event.shiftKey &&
+                        !event.nativeEvent.isComposing
+                      ) {
+                        event.preventDefault();
+                        applyQuickCommand(
+                          slashCandidates[Math.min(slashIndex, slashCandidates.length - 1)]!,
+                        );
+                        return;
+                      }
+                      if (event.key === "Escape") {
+                        event.preventDefault();
+                        setSlashQuery(null);
+                        return;
+                      }
+                    }
+                    if ((event.metaKey || event.ctrlKey) && event.key === "Enter") {
+                      event.preventDefault();
+                      void send();
+                      return;
+                    }
                     if (mention && mentionCandidates.length > 0) {
                       if (event.key === "ArrowDown") {
                         event.preventDefault();
@@ -1660,6 +1880,9 @@ export function App() {
                   className="thin-scroll max-h-48 min-h-[52px] w-full resize-none bg-transparent px-5 py-[15px] text-[16px] leading-7 text-zinc-900 placeholder:text-zinc-400 focus:outline-none"
                 />
                 <div className="relative flex items-center gap-1 px-2.5 pb-2">
+                  <span className="hidden text-[10.5px] text-zinc-400 sm:inline">
+                    / 快捷指令 · Ctrl/⌘ K 搜索 · Ctrl/⌘ / 帮助
+                  </span>
                   <button
                     type="button"
                     onClick={() => fileInputRef.current?.click()}
@@ -2647,6 +2870,33 @@ export function App() {
             </span>
             <button
               type="button"
+              onClick={() => setHelpOpen(true)}
+              aria-label="快捷键帮助"
+              title="快捷键与快捷指令（Ctrl / ⌘ + /）"
+              className="flex h-8 w-8 items-center justify-center rounded-lg text-zinc-500 transition hover:bg-black/[0.05] hover:text-zinc-800"
+            >
+              <span className="text-[13px] font-medium">?</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => setSearchOpen(true)}
+              aria-label="全局搜索"
+              title="全局搜索（Ctrl / ⌘ K）"
+              className="flex h-8 w-8 items-center justify-center rounded-lg text-zinc-500 transition hover:bg-black/[0.05] hover:text-zinc-800"
+            >
+              <SearchIcon size={15} />
+            </button>
+            <button
+              type="button"
+              onClick={() => openHistory()}
+              aria-label="历史对话"
+              title="历史对话"
+              className="flex h-8 w-8 items-center justify-center rounded-lg text-zinc-500 transition hover:bg-black/[0.05] hover:text-zinc-800"
+            >
+              <ClockIcon size={15} />
+            </button>
+            <button
+              type="button"
               onClick={() => void openPage("memory")}
               {...warmPage("memory")}
               aria-label="长期记忆"
@@ -2722,6 +2972,16 @@ export function App() {
                       : undefined
                   }
                   onOpenDelegation={openPanel}
+                  onEdit={
+                    turn.status === "done" && !turn.internal && !turn.forwardedTo
+                      ? (target, next) => void replay(target, next)
+                      : undefined
+                  }
+                  onRegenerate={
+                    turn.status === "done" && !turn.internal && !turn.forwardedTo
+                      ? (target) => void replay(target)
+                      : undefined
+                  }
                 />
               ))}
               {active ? (
@@ -2923,6 +3183,29 @@ export function App() {
           }}
         />
       ) : null}
+      <HistoryDialog
+        open={historyOpen}
+        botId={botId}
+        botName={bot.name}
+        botAvatar={bot.avatar}
+        focusTurnId={historyFocusId}
+        onClose={() => {
+          setHistoryOpen(false);
+          setHistoryFocusId(null);
+        }}
+      />
+      <SearchDialog
+        open={searchOpen}
+        activeBotId={botId}
+        onClose={() => setSearchOpen(false)}
+        onSelect={openSearchHit}
+      />
+      <ShortcutHelpDialog
+        open={helpOpen}
+        onClose={() => setHelpOpen(false)}
+        commands={quickCommands}
+        onChange={updateQuickCommands}
+      />
     </div>
   );
 }

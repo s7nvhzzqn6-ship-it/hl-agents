@@ -203,6 +203,11 @@ test("attachments: upload, serve, inject into model input and read by tools", as
       assert.ok(firstUser!.content.includes(attachment.name));
       assert.ok(firstUser!.content.includes(attachment.path));
     }
+    // 图片已转成多模态输入，文本已提取；不支持的格式给出明确提示
+    assert.equal(firstUser!.images?.length, 1);
+    assert.match(firstUser!.images![0]!.url, /^data:image\/png;base64,/);
+    assert.match(firstUser!.content, /\[附件内容\] notes\.txt:\nhello attachment/);
+    assert.match(firstUser!.content, /clip\.mp4：暂不支持自动提取/);
 
     const secondRequest = provider.requests[1];
     assert.ok(secondRequest);

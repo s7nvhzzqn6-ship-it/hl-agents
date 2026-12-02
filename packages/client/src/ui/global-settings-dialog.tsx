@@ -69,6 +69,7 @@ export function GlobalSettingsDialog({
   const [gWorkspace, setGWorkspace] = useState("");
   const [gHostName, setGHostName] = useState("hl");
   const [gFontSize, setGFontSize] = useState<SettingsView["uiFontSize"]>("md");
+  const [gTheme, setGTheme] = useState<SettingsView["uiTheme"]>("light");
 
   // 远程
   const [remote, setRemote] = useState<RemoteInfo | null>(null);
@@ -94,6 +95,7 @@ export function GlobalSettingsDialog({
     setGWorkspace(next.defaultWorkspace);
     setGHostName(next.hostName);
     setGFontSize(next.uiFontSize);
+    setGTheme(next.uiTheme);
   }
 
   useEffect(() => {
@@ -124,6 +126,7 @@ export function GlobalSettingsDialog({
       if (input.defaultWorkspace !== undefined) setGWorkspace(updated.defaultWorkspace);
       if (input.hostName !== undefined) setGHostName(updated.hostName);
       if (input.uiFontSize !== undefined) setGFontSize(updated.uiFontSize);
+      if (input.uiTheme !== undefined) setGTheme(updated.uiTheme);
       onChanged();
       return true;
     } catch (caught) {
@@ -370,6 +373,7 @@ export function GlobalSettingsDialog({
       defaultWorkspace: gWorkspace.trim(),
       hostName: gHostName.trim(),
       uiFontSize: gFontSize,
+      uiTheme: gTheme,
     });
   }
 
@@ -663,6 +667,11 @@ export function GlobalSettingsDialog({
               onHostName={setGHostName}
               fontSize={gFontSize}
               onFontSize={setGFontSize}
+              uiTheme={gTheme}
+              onTheme={(value) => {
+                setGTheme(value);
+                void patch({ uiTheme: value });
+              }}
               onSave={saveGeneral}
               home={gHome}
               onHome={(value) => {

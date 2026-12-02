@@ -10,11 +10,68 @@ export type PendingSend = {
   attachments: AttachmentView[];
   botId: string;
   steering: boolean;
+  /** 从这一轮重新生成；不传则是普通新消息 */
+  replayTurnId?: string;
 };
 export type PendingAttachment = AttachmentView & { uploading?: boolean; previewUrl?: string };
 export const MAX_ATTACHMENTS = 8;
 export const MAX_ATTACHMENT_BYTES = 50 * 1024 * 1024;
 export const INPUT_HISTORY_LIMIT = 100;
+
+export interface QuickCommand {
+  id: string;
+  name: string;
+  text: string;
+  builtin?: boolean;
+}
+
+export const BUILTIN_QUICK_COMMANDS: QuickCommand[] = [
+  { id: "summarize", name: "总结", text: "请总结下面内容的要点：\n", builtin: true },
+  { id: "translate", name: "翻译", text: "请把下面的内容翻译成中文：\n", builtin: true },
+  { id: "explain", name: "解释", text: "请用通俗的语言解释下面内容：\n", builtin: true },
+  {
+    id: "review",
+    name: "代码审查",
+    text: "请审查下面代码的潜在问题，并给出修改建议：\n",
+    builtin: true,
+  },
+  { id: "concise", name: "简洁回答", text: "请用不超过三句话回答：\n", builtin: true },
+];
+
+const QUICK_COMMANDS_KEY = "hl.quickCommands";
+
+export function loadQuickCommands(): QuickCommand[] {
+  try {
+    const raw = JSON.parse(localStorage.getItem(QUICK_COMMANDS_KEY) ?? "[]") as unknown;
+    if (!Array.isArray(raw)) return BUILTIN_QUICK_COMMANDS;
+    const custom = raw
+      .filter((item): item is QuickCommand =>
+        Boolean(
+          item &&
+            typeof item === "object" &&
+            typeof (item as QuickCommand).id === "string" &&
+            typeof (item as QuickCommand).name === "string" &&
+            typeof (item as QuickCommand).text === "string" &&
+            !(item as QuickCommand).builtin,
+        ),
+      )
+      .slice(0, 50);
+    return [...BUILTIN_QUICK_COMMANDS, ...custom];
+  } catch {
+    return BUILTIN_QUICK_COMMANDS;
+  }
+}
+
+export function saveQuickCommands(commands: QuickCommand[]): void {
+  try {
+    localStorage.setItem(
+      QUICK_COMMANDS_KEY,
+      JSON.stringify(commands.filter((command) => !command.builtin)),
+    );
+  } catch {
+    // 隐私模式下 localStorage 不可写，忽略即可
+  }
+}
 
 export function inputHistoryKey(botId: string): string {
   return "hl.inputHistory." + botId;

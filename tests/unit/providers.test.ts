@@ -159,3 +159,54 @@ test("providers: 本地配置接受所有供应商并应用默认端点", async 
     await rm(root, { recursive: true, force: true });
   }
 });
+
+test("providers: 只有支持视觉的供应商才下发 image_url parts", async () => {
+  const bodies: Array<Record<string, unknown>> = [];
+  const server = createServer((request, response) => {
+    const chunks: Buffer[] = [];
+    request.on("data", (chunk: Buffer) => chunks.push(chunk));
+    request.on("end", () => {
+      bodies.push(JSON.parse(Buffer.concat(chunks).toString("utf8")) as Record<string, unknown>);
+      response.writeHead(200, { "content-type": "text/event-stream" });
+      response.end(STREAM);
+    });
+  });
+  await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+  const port = (server.address() as AddressInfo).port;
+  try {
+    for (const provider of ["openai", "deepseek"] as const) {
+      const client = createProvider({
+        apiKey: "test-key",
+        baseUrl: "http://127.0.0.1:" + port,
+        model: "test-model",
+        provider,
+      });
+      for await (const _event of client.complete({
+        model: "test-model",
+        messages: [
+          {
+            role: "user",
+            content: "看图",
+            images: [{ url: "data:image/png;base64,AAAA", detail: "auto" }],
+          },
+        ],
+        tools: [],
+      })) {
+        // 只关心请求体
+      }
+    }
+  } finally {
+    await new Promise<void>((resolve) => server.close(() => resolve()));
+  }
+
+  const openaiMessages = bodies[0]?.messages as Array<{ content: unknown }>;
+  const parts = openaiMessages?.[0]?.content as Array<{ type: string; image_url?: { url: string } }>;
+  assert.ok(Array.isArray(parts));
+  assert.equal(parts[0]?.type, "text");
+  assert.equal(parts[1]?.type, "image_url");
+  assert.match(parts[1]?.image_url?.url ?? "", /^data:image\/png;base64,/);
+
+  const deepseekMessages = bodies[1]?.messages as Array<{ content: string }>;
+  assert.equal(typeof deepseekMessages?.[0]?.content, "string");
+  assert.match(deepseekMessages![0]!.content, /图片附件已忽略/);
+});

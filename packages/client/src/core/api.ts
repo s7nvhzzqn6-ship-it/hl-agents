@@ -9,6 +9,7 @@ import type {
   CodeAgentProviderView,
   CodeAgentSettings,
   ConversationSnapshot,
+  ConversationHistoryView,
   InboxView,
   KnowledgeCommitView,
   KnowledgeDocView,
@@ -31,6 +32,7 @@ import type {
   ScheduledTaskRunView,
   ScheduledTasksView,
   ScheduledTaskView,
+  SearchView,
   SettingsView,
   SkillInstallPreviewView,
   UpdateStatusView,
@@ -145,6 +147,20 @@ export const api = {
       method: "POST",
       body: JSON.stringify({ archive }),
     }),
+  conversationHistory: (
+    botId: string,
+    limit = 50,
+    before?: number,
+  ): Promise<ConversationHistoryView> => {
+    const query =
+      "?limit=" + limit + (before === undefined ? "" : "&before=" + encodeURIComponent(before));
+    return request<ConversationHistoryView>(botPath(botId) + "/history" + query);
+  },
+  search: (query: string, botId?: string, limit = 6): Promise<SearchView> => {
+    const params = new URLSearchParams({ q: query, limit: String(limit) });
+    if (botId) params.set("botId", botId);
+    return request<SearchView>("/api/search?" + params.toString());
+  },
   startTurn: (
     botId: string,
     input: string,
@@ -155,6 +171,20 @@ export const api = {
       method: "POST",
       body: JSON.stringify({ input, clientTurnId, attachments }),
     }),
+  replayTurn: (
+    botId: string,
+    turnId: string,
+    input: string,
+    clientTurnId: string,
+    attachments?: AttachmentView[],
+  ): Promise<StartTurnResult> =>
+    request<StartTurnResult>(
+      botPath(botId) + "/turns/" + encodeURIComponent(turnId) + "/replay",
+      {
+        method: "POST",
+        body: JSON.stringify({ input, clientTurnId, attachments }),
+      },
+    ),
   upload: async (botId: string, file: File): Promise<AttachmentView> => {
     const response = await fetch(
       botPath(botId) + "/uploads?name=" + encodeURIComponent(file.name || "file"),
@@ -198,6 +228,7 @@ export const api = {
     defaultWorkspace?: string;
     hostName?: string;
     uiFontSize?: "sm" | "md" | "lg";
+    uiTheme?: "light" | "dark" | "system";
   }): Promise<SettingsView> =>
     request<SettingsView>("/api/settings", {
       method: "PATCH",

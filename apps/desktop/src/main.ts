@@ -54,8 +54,8 @@ app.setAppUserModelId("com.hl.agents");
 // 便携/冒烟场景把 Electron userData 指到别处，避免和正式安装的实例抢锁
 const customUserData = process.env.HL_DESKTOP_USER_DATA;
 if (customUserData) app.setPath("userData", customUserData);
-// Web UI 是浅色主题；强制浅色，避免 Windows 深色模式下出现一条黑色标题栏
-nativeTheme.themeSource = "light";
+// 窗口边框跟随系统；页面内的浅色/深色由设置里的 uiTheme 控制
+nativeTheme.themeSource = "system";
 
 type Mode = "setup" | "embedded" | "client";
 
@@ -104,7 +104,7 @@ function showMainWindow(): void {
 }
 
 function openMain(baseUrl: string, targetUrl: string, allowDevOrigin = false): void {
-  const win = createAppWindow(baseUrl, allowDevOrigin ? devUiUrl : undefined);
+  const win = createAppWindow(baseUrl, allowDevOrigin ? devUiUrl : undefined, PRELOAD);
   mainWindow = win;
   win.on("close", (event) => {
     if (!quitting && tray && embeddedHost) {
@@ -435,6 +435,15 @@ async function bootstrap(): Promise<void> {
   else if (mode === "client") await runClient();
   else await runEmbedded();
 }
+
+// 页面内主题变化时同步窗口边框；只接受主窗口发来的合法取值
+ipcMain.on("hl:set-theme", (event, source: unknown) => {
+  if (!mainWindow || event.sender.id !== mainWindow.webContents.id) return;
+  if (source !== "light" && source !== "dark" && source !== "system") return;
+  nativeTheme.themeSource = source;
+  const dark = source === "dark" || (source === "system" && nativeTheme.shouldUseDarkColors);
+  mainWindow.setBackgroundColor(dark ? "#101012" : "#fcfcfc");
+});
 
 ipcMain.handle("hl:connect", async (event, input: unknown) => {
   if (!connectWindow || event.sender.id !== connectWindow.webContents.id) {

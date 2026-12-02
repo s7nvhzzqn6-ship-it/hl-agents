@@ -13,7 +13,7 @@ import {
 import os from "node:os";
 import path from "node:path";
 import type { Message, Usage } from "@hl/ai";
-import type { ConversationStatus, TurnView } from "@hl/protocol";
+import type { ConversationHistoryEntry, ConversationHistoryView, ConversationStatus, TurnView } from "@hl/protocol";
 
 export interface ConversationRecord {
   schemaVersion: 1;
@@ -128,6 +128,44 @@ export class ConversationStore {
     const target = path.join(dir, stamp + ".json");
     await atomicWrite(target, JSON.stringify(record, null, 2));
     return target;
+  }
+
+  /**
+   * 会话记录：把 append-only 日志里的 turn.start / turn.end 配成一条条记录。
+   * 一个 Bot 只有一条持续会话，这些条目不会因上下文压缩而丢失。
+   */
+  async history(
+    botId: string,
+    limit = 50,
+    before?: number,
+  ): Promise<ConversationHistoryView> {
+    const size = Math.max(1, Math.min(Math.trunc(limit) || 50, 1000));
+    const byTurn = new Map<string, ConversationHistoryEntry>();
+    for (const entry of await this.readLog(botId)) {
+      if (entry.type === "turn.start") {
+        byTurn.set(entry.turnId, {
+          turnId: entry.turnId,
+          startedAt: entry.at,
+          user: entry.user,
+        });
+      } else {
+        const previous = byTurn.get(entry.turn.id);
+        byTurn.set(entry.turn.id, {
+          turnId: entry.turn.id,
+          startedAt: previous?.startedAt ?? entry.turn.startedAt,
+          user: previous?.user ?? entry.turn.user,
+          turn: entry.turn,
+        });
+      }
+    }
+    const all = [...byTurn.values()]
+      .filter((entry) => before === undefined || entry.startedAt < before)
+      .sort((left, right) => right.startedAt - left.startedAt);
+    return {
+      entries: all.slice(0, size),
+      hasMore: all.length > size,
+      nextBefore: all.length > size ? all[size - 1]?.startedAt : undefined,
+    };
   }
 
   async appendLog(botId: string, entry: ConversationLogEntry): Promise<void> {

@@ -195,6 +195,51 @@ export interface ConversationSnapshot {
   contextUsage: ContextUsageView;
 }
 
+/**
+ * 会话记录：来自 append-only 的 log.jsonl。
+ * 一个 Bot 只有一条持续会话；上下文压缩不会删除这里的条目。
+ */
+export interface ConversationHistoryEntry {
+  turnId: string;
+  startedAt: number;
+  user: MessageView;
+  /** 未完成的 Turn 没有 turn.end，只有用户消息 */
+  turn?: TurnView;
+}
+
+export interface ConversationHistoryView {
+  entries: ConversationHistoryEntry[];
+  hasMore: boolean;
+  /** 继续向前翻页的时间戳游标 */
+  nextBefore?: number;
+}
+
+/** 全局搜索命中的资源类型 */
+export type SearchHitKind =
+  | "conversation"
+  | "memory"
+  | "knowledge"
+  | "task"
+  | "scheduled"
+  | "bot";
+
+export interface SearchHit {
+  kind: SearchHitKind;
+  id: string;
+  botId?: string;
+  title: string;
+  snippet: string;
+  /** 右侧附加信息：Bot 名、状态、时间等 */
+  meta?: string;
+  /** 排序与展示用的时间戳 */
+  at?: string | number;
+}
+
+export interface SearchView {
+  query: string;
+  hits: SearchHit[];
+}
+
 /** 模型供应商：都走 OpenAI 兼容协议，差别只在默认端点与思考参数 */
 export type ModelProvider =
   | "deepseek"
@@ -274,6 +319,8 @@ export interface ModelEntryView {
 }
 
 export type UiFontSize = "sm" | "md" | "lg";
+/** 界面主题；system 跟随操作系统 */
+export type UiTheme = "light" | "dark" | "system";
 
 export interface SettingsView {
   models: ModelEntryView[];
@@ -288,6 +335,7 @@ export interface SettingsView {
   defaultWorkspace: string;
   hostName: string;
   uiFontSize: UiFontSize;
+  uiTheme: UiTheme;
   context: "auto-summary";
 }
 
@@ -485,6 +533,7 @@ export interface BotMcpServerView {
 export interface WebMeta {
   apiVersion: number;
   uiFontSize?: UiFontSize;
+  uiTheme?: UiTheme;
   model: string;
   /** 自动摘要阈值（字符数），输入框的模型面板里展示 */
   maxContextChars?: number;
@@ -529,7 +578,9 @@ export type ServerEvent =
       turnId: string;
       message: MessageView;
       seq: number;
-    };
+    }
+  /** 编辑/重新生成：该 Turn 及其之后的 Turn 已从当前上下文移除 */
+  | { type: "turn.replaced"; turnId: string; seq: number };
 
 export interface StartTurnResult {
   turnId: string;

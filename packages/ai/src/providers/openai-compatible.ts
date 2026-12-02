@@ -1,5 +1,6 @@
 import type {
   CompletionRequest,
+  ImageInput,
   Message,
   Provider,
   ProviderConfig,
@@ -27,9 +28,13 @@ interface ToolCallAccumulator {
   args: string;
 }
 
+type ChatPart =
+  | { type: "text"; text: string }
+  | { type: "image_url"; image_url: { url: string; detail?: ImageInput["detail"] } };
+
 interface ChatMessage {
   role: string;
-  content: string | null;
+  content: string | null | ChatPart[];
   tool_call_id?: string;
   tool_calls?: unknown[];
 }
@@ -48,6 +53,11 @@ export abstract class OpenAICompatibleProvider implements Provider {
   /** 供应商是否支持在 SSE 中回传 usage */
   protected includeUsage(): boolean {
     return true;
+  }
+
+  /** 是否把图片作为 image_url content parts 下发；可用配置显式打开 */
+  protected supportsImages(): boolean {
+    return this.config.supportsImages === true;
   }
 
   /** 供应商对 max_tokens 的默认值要求 */
@@ -72,7 +82,7 @@ export abstract class OpenAICompatibleProvider implements Provider {
     try {
       const body: Record<string, unknown> = {
         model: request.model,
-        messages: toChatMessages(request.messages),
+        messages: this.toChatMessages(request.messages),
         stream: true,
         ...(this.includeUsage() ? { stream_options: { include_usage: true } } : {}),
       };
@@ -218,28 +228,44 @@ export abstract class OpenAICompatibleProvider implements Provider {
       request.signal?.removeEventListener("abort", forwardAbort);
     }
   }
-}
 
-function toChatMessages(messages: Message[]): ChatMessage[] {
-  return messages.map((message) => {
-    if (message.role === "tool") {
-      return {
-        role: "tool",
-        content: message.content,
-        tool_call_id: message.toolCallId,
-      };
-    }
-    if (message.role === "assistant" && message.toolCalls?.length) {
-      return {
-        role: "assistant",
-        content: message.content || null,
-        tool_calls: message.toolCalls.map((call) => ({
-          id: call.id,
-          type: "function",
-          function: { name: call.name, arguments: call.arguments },
-        })),
-      };
-    }
-    return { role: message.role, content: message.content };
-  });
+  /** OpenAI 兼容消息：有图片时升级为 content parts，纯文本仍保持字符串 */
+  protected toChatMessages(messages: Message[]): ChatMessage[] {
+    return messages.map((message) => {
+      if (message.role === "tool") {
+        return {
+          role: "tool",
+          content: message.content,
+          tool_call_id: message.toolCallId,
+        };
+      }
+      if (message.role === "assistant" && message.toolCalls?.length) {
+        return {
+          role: "assistant",
+          content: message.content || null,
+          tool_calls: message.toolCalls.map((call) => ({
+            id: call.id,
+            type: "function",
+            function: { name: call.name, arguments: call.arguments },
+          })),
+        };
+      }
+      if (!message.images?.length || message.role !== "user") {
+        return { role: message.role, content: message.content };
+      }
+      if (!this.supportsImages()) {
+        return {
+          role: message.role,
+          content:
+            message.content + "\n[图片附件已忽略：当前模型供应商未开启图片输入]",
+        };
+      }
+      const parts: ChatPart[] = [];
+      if (message.content) parts.push({ type: "text", text: message.content });
+      for (const image of message.images) {
+        parts.push({ type: "image_url", image_url: { url: image.url, detail: image.detail } });
+      }
+      return { role: message.role, content: parts };
+    });
+  }
 }

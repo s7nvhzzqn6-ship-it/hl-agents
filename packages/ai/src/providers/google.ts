@@ -3,6 +3,6 @@ import { OpenAICompatibleProvider } from "./openai-compatible.ts";
 
 export class GoogleProvider extends OpenAICompatibleProvider {
   constructor(config: ProviderConfig) {
-    super(config, "google", "Gemini");
+    super({ ...config, supportsImages: config.supportsImages ?? true }, "google", "Gemini");
   }
 }

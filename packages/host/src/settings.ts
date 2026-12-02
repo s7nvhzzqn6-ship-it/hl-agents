@@ -10,6 +10,7 @@ import {
   type ModelProvider,
   type ReasoningEffortSetting,
   type UiFontSize,
+  type UiTheme,
 } from "@hl/protocol";
 
 /** 模型条目：一个可调用的模型（支持多供应商） */
@@ -36,6 +37,7 @@ export interface GlobalSettings {
   defaultWorkspace: string;
   hostName: string;
   uiFontSize: UiFontSize;
+  uiTheme: UiTheme;
 }
 
 /** 每 Bot 配置（右键 Bot 卡片）：名字、工作目录、选用模型、运行限制 */
@@ -155,6 +157,10 @@ export function normalizeFontSize(value: unknown): UiFontSize {
   return value === "sm" || value === "lg" ? value : "md";
 }
 
+export function normalizeTheme(value: unknown): UiTheme {
+  return value === "dark" || value === "system" ? value : "light";
+}
+
 export function isReasoningEffortSetting(value: unknown): value is ReasoningEffortSetting {
   return typeof value === "string" && REASONING_EFFORTS.includes(value as ReasoningEffortSetting);
 }
@@ -255,6 +261,7 @@ export class SettingsStore {
       defaultWorkspace: fallback.workspace,
       hostName: "hl",
       uiFontSize: "md",
+      uiTheme: "light",
     };
     try {
       const raw = JSON.parse(await readFile(this.file, "utf8")) as Record<string, unknown>;
@@ -283,6 +290,7 @@ export class SettingsStore {
         defaultWorkspace,
         hostName: normalizeName(raw.hostName, "hl"),
         uiFontSize: normalizeFontSize(raw.uiFontSize),
+        uiTheme: normalizeTheme(raw.uiTheme),
       };
     } catch {
       return base;

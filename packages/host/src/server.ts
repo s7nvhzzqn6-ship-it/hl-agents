@@ -411,6 +411,20 @@ async function routeApi(
     sendJson(res, 200, { ...meta, host: { ...meta.host, version: ctx.version } });
     return;
   }
+  if (method === "GET" && url.pathname === "/api/search") {
+    const query = url.searchParams.get("q") ?? "";
+    const botId = url.searchParams.get("botId") || undefined;
+    const limitRaw = Number(url.searchParams.get("limit") ?? "6");
+    sendJson(
+      res,
+      200,
+      await ctx.manager.searchAll(query, {
+        botId,
+        limit: Number.isFinite(limitRaw) ? limitRaw : 6,
+      }),
+    );
+    return;
+  }
   if (method === "GET" && url.pathname === "/api/host") {
     sendJson(res, 200, {
       id: "local",
@@ -1032,6 +1046,7 @@ async function routeApi(
             defaultWorkspace: body.defaultWorkspace,
             hostName: body.hostName,
             uiFontSize: body.uiFontSize,
+            uiTheme: body.uiTheme,
           }),
       );
       return;
@@ -1419,6 +1434,23 @@ async function routeApi(
       throw new HttpError(404, "NOT_FOUND", "not found");
     }
 
+    if (segments[3] === "history" && method === "GET" && segments.length === 4) {
+      // /api/bots/:id/history → 会话记录（log.jsonl，压缩前的内容也在）
+      const limitRaw = Number(url.searchParams.get("limit") ?? "50");
+      const beforeRaw = Number(url.searchParams.get("before"));
+      const before = Number.isFinite(beforeRaw) && url.searchParams.has("before") ? beforeRaw : undefined;
+      sendJson(
+        res,
+        200,
+        await ctx.manager.conversationHistory(
+          botId,
+          Number.isFinite(limitRaw) ? limitRaw : 50,
+          before,
+        ),
+      );
+      return;
+    }
+
     if (segments[3] === "conversation" && segments[4] === "reset" && method === "POST") {
       const body = await readJson(req);
       sendJson(res, 200, await ctx.manager.resetConversation(botId, body.archive !== false));
@@ -1433,6 +1465,31 @@ async function routeApi(
         200,
         await ctx.manager.snapshot(botId, Number.isFinite(limit) ? limit : 50, before),
       );
+      return;
+    }
+
+    if (
+      segments[3] === "turns" &&
+      segments[4] &&
+      segments[5] === "replay" &&
+      segments.length === 6 &&
+      method === "POST"
+    ) {
+      const body = await readJson(req);
+      const input = typeof body.input === "string" ? body.input : "";
+      const clientTurnId = typeof body.clientTurnId === "string" ? body.clientTurnId : "";
+      const attachments = body.attachments;
+      if (attachments !== undefined && !Array.isArray(attachments)) {
+        throw new HttpError(422, "INVALID_INPUT", "attachments must be an array");
+      }
+      const result = await ctx.manager.replayTurn(
+        botId,
+        decodeURIComponent(segments[4]),
+        input,
+        clientTurnId,
+        { attachments },
+      );
+      sendJson(res, 202, result);
       return;
     }
 

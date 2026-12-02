@@ -69,10 +69,12 @@ test("settings api: 全局设置校验、更新并落盘", async () => {
     assert.equal(baseline.status, 200);
     const before = baseline.json as SettingsView;
     assert.equal(before.model, "fake");
+    assert.equal(before.uiTheme, "light");
     assert.ok(before.models.some((entry) => entry.name === "fake"));
 
     const invalid: Array<Record<string, unknown>> = [
       { uiFontSize: "huge" },
+      { uiTheme: "sepia" },
       { model: "not-configured" },
       { models: "fake" },
       { defaultMaxSteps: 0 },
@@ -108,6 +110,7 @@ test("settings api: 全局设置校验、更新并落盘", async () => {
     const updated = await call(h.server, h.cookie, "/api/settings", "PATCH", {
       hostName: "测试宿主",
       uiFontSize: "lg",
+      uiTheme: "dark",
       defaultMaxSteps: 8,
       defaultMaxToolCalls: 12,
       defaultWorkspace: workspace2,
@@ -116,6 +119,7 @@ test("settings api: 全局设置校验、更新并落盘", async () => {
     const view = updated.json as SettingsView;
     assert.equal(view.hostName, "测试宿主");
     assert.equal(view.uiFontSize, "lg");
+    assert.equal(view.uiTheme, "dark");
     assert.equal(view.maxSteps, 8);
     assert.equal(view.maxToolCalls, 12);
     assert.equal(view.defaultWorkspace, workspace2);

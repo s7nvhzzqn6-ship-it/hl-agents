@@ -2,6 +2,7 @@ import { randomUUID } from "node:crypto";
 import { setTimeout as delay } from "node:timers/promises";
 import { ProviderError } from "@hl/ai";
 import type {
+  ImageInput,
   Message,
   Provider,
   ProviderEvent,
@@ -174,7 +175,8 @@ export class AgentRuntime {
   }
 
   snapshotMessages(): Message[] {
-    return this.messages.map((message) => ({
+    // 图片是 base64 data URL，不写进会话快照；历史只保留文本与工具调用
+    return this.messages.map(({ images: _images, ...message }) => ({
       ...message,
       toolCalls: message.toolCalls?.map((call) => ({ ...call })),
     }));
@@ -197,11 +199,19 @@ export class AgentRuntime {
     this.messages = system ? [system, ...restored] : restored;
   }
 
-  async *run(input: string, signal: AbortSignal): AsyncIterable<RunEvent> {
+  async *run(
+    input: string,
+    signal: AbortSignal,
+    images?: ImageInput[],
+  ): AsyncIterable<RunEvent> {
     const turnId = `cli-${randomUUID()}`;
     const runId = `cli-${randomUUID()}`;
     this.turnUserIndex = this.messages.length;
-    this.messages.push({ role: "user", content: input });
+    this.messages.push({
+      role: "user",
+      content: input,
+      ...(images && images.length > 0 ? { images } : {}),
+    });
     let toolCalls = 0;
     let turnUsage: Usage = { inputTokens: 0, outputTokens: 0 };
     let hasUsage = false;

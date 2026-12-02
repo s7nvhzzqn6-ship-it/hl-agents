@@ -3,7 +3,7 @@ import os from "node:os";
 import { watch, type FSWatcher } from "node:fs";
 import path from "node:path";
 import { createProvider, ProviderError } from "@hl/ai";
-import type { Message, Provider, ReasoningEffort } from "@hl/ai";
+import type { ImageInput, Message, Provider, ReasoningEffort } from "@hl/ai";
 import type { AgentRuntime, RunEvent, Tool, ToolResult } from "@hl/agent-core";
 import {
   buildSystemPrompt,
@@ -113,6 +113,8 @@ import { codeAgentApi, type CodeAgentApi } from "./manager/code-agent-api.ts";
 import { memoryApi, type MemoryApi } from "./manager/memory-api.ts";
 import { uploadsApi, type UploadsApi } from "./manager/uploads.ts";
 import { settingsApi, type SettingsApi } from "./manager/settings-api.ts";
+import { historyApi, type HistoryApi } from "./manager/history-api.ts";
+import { prepareAttachmentContent } from "./manager/attachment-content.ts";
 export { MAX_UPLOAD_BYTES } from "./manager/uploads.ts";
 
 
@@ -334,6 +336,7 @@ export class BotManager {
     workspace: string;
     hostName: string;
     uiFontSize: "sm" | "md" | "lg";
+    uiTheme: "light" | "dark" | "system";
   };
   private readonly providerCache = new Map<string, Provider>();
   /** 运行时的工具 schema 字符开销：用于上下文用量统计 */
@@ -409,6 +412,7 @@ export class BotManager {
       workspace: options.config.workspace,
       hostName: "hl",
       uiFontSize: "md",
+      uiTheme: "light",
     };
     this.maxContextChars = options.config.maxContextChars ?? 200_000;
     this.metaHarness = this.buildMetaHarness();
@@ -521,6 +525,7 @@ export class BotManager {
       workspace: saved.defaultWorkspace,
       hostName: saved.hostName,
       uiFontSize: saved.uiFontSize,
+      uiTheme: saved.uiTheme,
     };
     this.metaHarness = this.buildMetaHarness();
     await this.skills.init();
@@ -1997,6 +2002,7 @@ export class BotManager {
     return {
       apiVersion: 1,
       uiFontSize: this.defaults.uiFontSize,
+      uiTheme: this.defaults.uiTheme,
       model: this.model,
       maxContextChars: this.maxContextChars,
       host: {
@@ -2033,6 +2039,7 @@ export class BotManager {
       defaultWorkspace: this.defaults.workspace,
       hostName: this.defaults.hostName,
       uiFontSize: this.defaults.uiFontSize,
+      uiTheme: this.defaults.uiTheme,
       context: "auto-summary",
     };
   }
@@ -2649,6 +2656,78 @@ export class BotManager {
   }
 
 
+  /**
+   * 编辑/重新生成某一轮：把该轮及其之后的 Turn 从当前上下文移除，
+   * 再用新文本重跑。一个 Bot 仍只有一条会话，log.jsonl 的完整记录不删除。
+   */
+  async replayTurn(
+    botId: string,
+    turnId: string,
+    input: string,
+    clientTurnId: string,
+    options: { attachments?: unknown } = {},
+  ): Promise<StartTurnResult> {
+    if (this.closing) {
+      throw new HttpError(503, "HOST_CLOSING", "host is shutting down");
+    }
+    const state = await this.ensureState(botId);
+    if (state.record.turns.some((turn) => turn.status === "running")) {
+      throw new HttpError(409, "TURN_BUSY", "bot is already running a turn");
+    }
+    const index = state.record.turns.findIndex((turn) => turn.id === turnId);
+    if (index < 0) {
+      throw new HttpError(404, "TURN_NOT_FOUND", "turn not found");
+    }
+    const target = state.record.turns[index]!;
+    if (target.internal || target.forwardedTo || target.forwardedBy) {
+      throw new HttpError(409, "TURN_NOT_REPLAYABLE", "this turn cannot be replayed");
+    }
+    const text = typeof input === "string" ? input.trim() : "";
+    if (!text || text.length > MAX_INPUT) {
+      throw new HttpError(422, "INVALID_INPUT", "input must be 1.." + MAX_INPUT + " characters");
+    }
+    if (!clientTurnId || clientTurnId.length > MAX_CLIENT_TURN_ID) {
+      throw new HttpError(422, "INVALID_INPUT", "clientTurnId is required");
+    }
+    if (state.record.clientTurns[clientTurnId]) {
+      throw new HttpError(409, "TURN_CLIENT_ID_CONFLICT", "clientTurnId already used");
+    }
+
+    // TurnView 没有 message id 关联；按“每轮一条主 user + 若干插话”的顺序定位消息边界。
+    const skippedUsers = state.record.turns
+      .slice(0, index)
+      .reduce((sum, turn) => sum + 1 + (turn.userMessages?.length ?? 0), 0);
+    let seen = 0;
+    let cut = 0;
+    for (let i = 0; i < state.record.messages.length; i += 1) {
+      if (state.record.messages[i]!.role !== "user") continue;
+      if (seen === skippedUsers) {
+        cut = i;
+        break;
+      }
+      seen += 1;
+    }
+    // 压缩可能已经把早期 user 消息换成摘要：此时只保留 system 上下文。
+    if (cut === 0) cut = Math.min(state.record.messages.length, 1);
+
+    const removed = state.record.turns.slice(index);
+    state.record.turns = state.record.turns.slice(0, index);
+    for (const turn of removed) delete state.record.clientTurns[turn.clientTurnId];
+    state.record.messages = state.record.messages.slice(0, cut);
+    state.record.checkpoint = { covered: 0, fired: [] };
+    state.record.status = "idle";
+    state.record.updatedAt = new Date().toISOString();
+    state.activeTurnId = null;
+    state.activeController = null;
+    state.pendingSteer = [];
+    state.sessionState = null;
+    state.runtime.restoreMessages(state.record.messages);
+    await this.saveNow(state);
+    this.broadcast(state, (seq) => ({ type: "turn.replaced", turnId, seq }));
+
+    return await this.startTurn(botId, text, clientTurnId, options);
+  }
+
   async startTurn(
     botId: string,
     input: string,
@@ -2673,6 +2752,9 @@ export class BotManager {
     }
     const text = typeof input === "string" ? input.trim() : "";
     const attachments = await this.normalizeAttachments(botId, options.attachments);
+    const attachmentContent = await prepareAttachmentContent(attachments, (relative) =>
+      this.readUpload(botId, relative),
+    );
     if ((!text && attachments.length === 0) || text.length > MAX_INPUT) {
       throw new HttpError(422, "INVALID_INPUT", "input must be 1.." + MAX_INPUT + " characters");
     }
@@ -2834,9 +2916,10 @@ export class BotManager {
     state.activeRun = this.runTurn(
       state,
       turn,
-      text + attachmentManifest(attachments),
+      text + attachmentManifest(attachments) + attachmentContent.text,
       baseMessages,
       controller,
+      attachmentContent.images,
     );
     this.broadcastHost({
       type: "bot.changed",
@@ -3305,10 +3388,11 @@ export class BotManager {
     input: string,
     baseMessages: Message[],
     controller: AbortController,
+    images: ImageInput[] = [],
   ): Promise<void> {
     let terminal = false;
     try {
-      for await (const event of state.runtime.run(input, controller.signal)) {
+      for await (const event of state.runtime.run(input, controller.signal, images)) {
         if (event.type === "tool_result" && event.result.content) {
           await this.store
             .writeToolOutput(turn.botId, event.call.id, event.result.content)
@@ -3707,7 +3791,8 @@ export interface BotManager
     CodeAgentApi,
     MemoryApi,
     UploadsApi,
-    SettingsApi {
+    SettingsApi,
+    HistoryApi {
   hasRunningTurn(): boolean;
   reloadMcp(action: "created" | "updated" | "removed" | "toggled" | "restarted" | "refreshed", name?: string): Promise<void>;
 }
@@ -3728,6 +3813,7 @@ Object.assign(
   memoryApi,
   uploadsApi,
   settingsApi,
+  historyApi,
 );
 
 // MCP 热更新仍需要在配置监听里复用这两个内部动作。

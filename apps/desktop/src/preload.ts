@@ -7,4 +7,7 @@ contextBridge.exposeInMainWorld("hlDesktop", {
   saveSetup: (input: unknown): Promise<{ ok: boolean; message?: string }> =>
     ipcRenderer.invoke("hl:save-setup", input),
   connectExisting: (): Promise<{ ok: boolean }> => ipcRenderer.invoke("hl:connect-existing"),
+  /** 让窗口边框与页面内主题保持一致 */
+  setTheme: (source: "light" | "dark" | "system"): void =>
+    ipcRenderer.send("hl:set-theme", source),
 });

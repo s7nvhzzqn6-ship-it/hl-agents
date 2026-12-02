@@ -6,11 +6,19 @@ export interface ToolCall {
   arguments: string;
 }
 
+/** 图片输入，url 通常是 data:image/...;base64,... */
+export interface ImageInput {
+  url: string;
+  detail?: "low" | "high" | "auto";
+}
+
 export interface Message {
   role: Role;
   content: string;
   toolCalls?: ToolCall[];
   toolCallId?: string;
+  /** OpenAI 兼容的 image_url content parts；持久化时会被剥离 */
+  images?: ImageInput[];
 }
 
 export interface ToolSchema {
@@ -73,4 +81,6 @@ export interface ProviderConfig {
   temperature?: number;
   maxTokens?: number;
   timeoutMs?: number;
+  /** 显式开启图片输入；OpenAI / Claude / Google 适配器默认开启 */
+  supportsImages?: boolean;
 }

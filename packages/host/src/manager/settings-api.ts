@@ -30,6 +30,7 @@ interface Ctx {
     workspace: string;
     hostName: string;
     uiFontSize: "sm" | "md" | "lg";
+    uiTheme: "light" | "dark" | "system";
   };
   connectorPackagesCache: ConnectorToolPackage[];
   codeAgentViews: CodeAgentProviderView[];
@@ -84,6 +85,7 @@ export const settingsApi = {
     defaultWorkspace?: unknown;
     hostName?: unknown;
     uiFontSize?: unknown;
+    uiTheme?: unknown;
   }): Promise<SettingsView> {
     let nextModels = this.models;
     if (input.models !== undefined) {
@@ -171,6 +173,12 @@ export const settingsApi = {
       }
       nextDefaults.uiFontSize = input.uiFontSize;
     }
+    if (input.uiTheme !== undefined) {
+      if (input.uiTheme !== "light" && input.uiTheme !== "dark" && input.uiTheme !== "system") {
+        throw new HttpError(422, "INVALID_INPUT", "uiTheme must be light, dark or system");
+      }
+      nextDefaults.uiTheme = input.uiTheme;
+    }
 
     const modelsChanged = JSON.stringify(nextModels) !== JSON.stringify(this.models);
     const previousModel = this.model;
@@ -202,6 +210,7 @@ export const settingsApi = {
       defaultWorkspace: this.defaults.workspace,
       hostName: this.defaults.hostName,
       uiFontSize: this.defaults.uiFontSize,
+      uiTheme: this.defaults.uiTheme,
     });
     return this.settingsView();
   },

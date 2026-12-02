@@ -16,6 +16,8 @@ export function GeneralSection({
   onHostName,
   fontSize,
   onFontSize,
+  uiTheme,
+  onTheme,
   onSave,
   home,
   onHome,
@@ -38,6 +40,8 @@ export function GeneralSection({
   onHostName: (value: string) => void;
   fontSize: SettingsView["uiFontSize"];
   onFontSize: (value: SettingsView["uiFontSize"]) => void;
+  uiTheme: SettingsView["uiTheme"];
+  onTheme: (value: SettingsView["uiTheme"]) => void;
   onSave: () => void;
   home: string;
   onHome: (value: string) => void;
@@ -203,6 +207,37 @@ export function GeneralSection({
       </div>
       <p className="mt-2 text-[11px] leading-4 text-zinc-500">
         同时作用于电脑和手机，选中即保存。标准为当前大小，较大约 +8%，特大 约 +16%。
+      </p>
+    </section>
+
+    <section className="rounded-xl bg-black/[0.03] p-4">
+      <div className="text-[10px] font-medium uppercase tracking-[0.14em] text-zinc-500">
+        界面主题
+      </div>
+      <div className="mt-3 grid grid-cols-3 gap-2">
+        {[
+          { value: "light" as const, label: "浅色" },
+          { value: "dark" as const, label: "深色" },
+          { value: "system" as const, label: "跟随系统" },
+        ].map((option) => (
+          <button
+            key={option.value}
+            type="button"
+            onClick={() => onTheme(option.value)}
+            disabled={saving}
+            className={
+              "rounded-xl px-3 py-2.5 text-[12px] transition disabled:opacity-40 " +
+              (uiTheme === option.value
+                ? "bg-white font-medium text-zinc-900 ring-1 ring-black/[0.12] shadow-sm"
+                : "bg-white/60 text-zinc-600 ring-1 ring-black/[0.06] hover:bg-white")
+            }
+          >
+            {option.label}
+          </button>
+        ))}
+      </div>
+      <p className="mt-2 text-[11px] leading-4 text-zinc-500">
+        选中即保存。深色模式会同时调整桌面端标题栏；跟随系统会随操作系统切换。
       </p>
     </section>
 
