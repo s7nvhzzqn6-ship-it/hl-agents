@@ -4,7 +4,8 @@ import { type BotAvatarColor, type BotAvatarShape, type BotAvatarStyle } from "@
 import { api } from "../core/index.ts";
 import { BotAvatar, defaultAvatar } from "./bot-avatar.tsx";
 import { CheckIcon, FolderIcon } from "./icons.tsx";
-import { toolDescription, toolLabel, toolStateLabel } from "./bot-settings/tool-labels.ts";
+import { SoulTab } from "./bot-settings/soul-tab.tsx";
+import { ToolsTab } from "./bot-settings/tools-tab.tsx";
 import { DialogShell, Toggle } from "./dialog-shell.tsx";
 import { CodeAgentConfigDialog, CodeAgentSessionDialog } from "./code-agent-panel.tsx";
 import { AvatarPicker } from "./avatar-picker.tsx";
@@ -645,125 +646,14 @@ export function BotSettingsDialog({
       ) : null}
 
       {tab === "tools" ? (
-        <div className="space-y-3">
-          <div className="flex flex-wrap items-center gap-2">
-            <input
-              value={toolQuery}
-              onChange={(event) => setToolQuery(event.target.value)}
-              spellCheck={false}
-              placeholder="搜索工具名或说明…"
-              className="h-9 min-w-[180px] flex-1 rounded-lg border border-black/[0.08] bg-white px-3 text-[13px] text-zinc-900 placeholder:text-zinc-400 focus:border-black/[0.18] focus:outline-none"
-            />
-            <button
-              type="button"
-              onClick={() => setAllTools(true)}
-              disabled={saving || !view}
-              className="h-9 rounded-lg border border-black/10 px-3 text-[12px] text-zinc-700 transition hover:bg-black/[0.04] disabled:opacity-40"
-            >
-              全部开启
-            </button>
-            <button
-              type="button"
-              onClick={() => setAllTools(false)}
-              disabled={saving || !view}
-              className="h-9 rounded-lg border border-black/10 px-3 text-[12px] text-zinc-700 transition hover:bg-black/[0.04] disabled:opacity-40"
-            >
-              全部关闭
-            </button>
-          </div>
-
-          {(() => {
-            const all = (view?.availableTools ?? []).filter(
-              (tool) => !tool.name.startsWith("mcp."),
-            );
-            const enabledNames = new Set(view?.enabledTools ?? all.map((tool) => tool.name));
-            const enabledCount = all.filter((tool) => enabledNames.has(tool.name)).length;
-            const query = toolQuery.trim().toLowerCase();
-            const matches = (tool: { name: string; description: string }): boolean =>
-              !query ||
-              tool.name.toLowerCase().includes(query) ||
-              toolLabel(tool.name).includes(query) ||
-              toolDescription(tool.name, tool.description).includes(query);
-            const fileTools = new Set(["read", "write", "edit", "bash", "http_request", "browser"]);
-            const isMemoryTool = (name: string): boolean =>
-              name === "history_search" || name.startsWith("task_") || name.startsWith("note_");
-            const groups = [
-              {
-                title: "文件与命令",
-                tools: all.filter((tool) => fileTools.has(tool.name)).filter(matches),
-              },
-              {
-                title: "任务与记忆",
-                tools: all.filter((tool) => isMemoryTool(tool.name)).filter(matches),
-              },
-              {
-                title: "协作与委派",
-                tools: all.filter((tool) => tool.name.startsWith("bot_")).filter(matches),
-              },
-              {
-                title: "扩展工具",
-                tools: all
-                  .filter(
-                    (tool) =>
-                      !fileTools.has(tool.name) &&
-                      !isMemoryTool(tool.name) &&
-                      !tool.name.startsWith("bot_"),
-                  )
-                  .filter(matches),
-              },
-            ];
-            return (
-              <>
-                <div className="flex items-center justify-between px-0.5 text-[11px] text-zinc-500">
-                  <span>
-                    已启用 {enabledCount} / {all.length}
-                  </span>
-                  <span>关闭后模型无法调用该工具</span>
-                </div>
-
-                {groups.every((group) => group.tools.length === 0) ? (
-                  <p className="rounded-xl bg-black/[0.03] px-3 py-4 text-center text-[12px] text-zinc-500">
-                    无匹配工具
-                  </p>
-                ) : null}
-                {groups.filter((group) => group.tools.length > 0).map((group) => (
-                  <section key={group.title} className="overflow-hidden rounded-xl bg-black/[0.03]">
-                    <div className="flex items-center justify-between px-3.5 pb-1.5 pt-2.5">
-                      <span className="text-[10px] font-medium uppercase tracking-[0.14em] text-zinc-500">
-                        {group.title}
-                      </span>
-                      <span className="text-[10px] text-zinc-500">
-                        {group.tools.filter((tool) => enabledNames.has(tool.name)).length}/
-                        {group.tools.length}
-                      </span>
-                    </div>
-                    <div className="p-1.5 pt-0">
-                      {group.tools.map((tool) => (
-                        <div
-                          key={tool.name}
-                          className="flex h-9 items-center gap-3 rounded-lg px-2 transition hover:bg-black/[0.04]"
-                        >
-                          <span className="w-[104px] shrink-0 truncate text-[13px] text-zinc-900">
-                            {toolLabel(tool.name)}
-                          </span>
-                          <span className="hidden min-w-0 flex-1 truncate text-[11px] text-zinc-500 sm:block">
-                            {toolDescription(tool.name, tool.description)}
-                          </span>
-                          <Toggle
-                            checked={enabledNames.has(tool.name)}
-                            disabled={saving || !view}
-                            label={toolLabel(tool.name)}
-                            onChange={(next) => toggleTool(tool.name, next)}
-                          />
-                        </div>
-                      ))}
-                    </div>
-                  </section>
-                ))}
-              </>
-            );
-          })()}
-        </div>
+        <ToolsTab
+          view={view}
+          saving={saving}
+          query={toolQuery}
+          onQuery={setToolQuery}
+          onAllTools={setAllTools}
+          onToggle={toggleTool}
+        />
       ) : null}
 
       {tab === "skills" ? (
@@ -1180,89 +1070,14 @@ export function BotSettingsDialog({
       ) : null}
 
       {tab === "soul" ? (
-        <div className="space-y-3">
-          <div className="flex flex-wrap items-center justify-between gap-2">
-            <div className="min-w-0">
-              <div className="text-[13px] font-medium text-zinc-900">人格（SOUL.md）</div>
-              <div className="mt-0.5 text-[11px] text-zinc-500">
-                保存后注入 system prompt，对新 Turn 生效
-              </div>
-            </div>
-            <div className="flex items-center gap-2">
-              <span className="text-[11px] text-zinc-500">{soul.length} 字符</span>
-              {soul !== (view?.soul ?? "") ? (
-                <span className="rounded-full bg-amber-400/20 px-2 py-0.5 text-[10px] text-amber-800">
-                  未保存
-                </span>
-              ) : null}
-              <button
-                type="button"
-                onClick={() => void patch({ soul })}
-                disabled={saving || !soul.trim() || soul === (view?.soul ?? "")}
-                className="h-8 rounded-lg bg-zinc-900 px-3.5 text-[12px] font-medium text-white transition hover:bg-zinc-700 disabled:cursor-not-allowed disabled:opacity-40"
-              >
-                {saving ? "保存中" : "保存"}
-              </button>
-            </div>
-          </div>
-
-          <div className="grid gap-3 lg:grid-cols-[minmax(0,1fr)_208px]">
-            <div className="rounded-xl bg-black/[0.03] ring-1 ring-black/[0.06] transition focus-within:ring-black/[0.16]">
-              <textarea
-                id="bot-soul-input"
-                value={soul}
-                onChange={(event) => setSoul(event.target.value)}
-                rows={18}
-                spellCheck={false}
-                placeholder={"# 名字\n一句话说明你是谁…\n\n## 表达\n- 先说结论，再给细节\n\n## 工作原则\n- 动手前先确认目标"}
-                className="thin-scroll block min-h-[320px] w-full resize-y rounded-xl bg-transparent px-4 py-3 font-mono text-[12.5px] leading-6 text-zinc-900 placeholder:text-zinc-400 focus:outline-none"
-              />
-            </div>
-
-            <aside className="space-y-3">
-              <div className="rounded-xl bg-black/[0.03] p-3">
-                <div className="text-[10px] font-medium uppercase tracking-[0.14em] text-zinc-500">
-                  快速插入
-                </div>
-                <div className="mt-2 flex flex-col gap-1.5">
-                  {(
-                    [
-                      ["role", "角色定位"],
-                      ["voice", "表达风格"],
-                      ["principle", "工作原则"],
-                      ["boundary", "边界与禁止"],
-                    ] as const
-                  ).map(([key, label]) => (
-                    <button
-                      key={key}
-                      type="button"
-                      onClick={() => insertSoulBlock(key)}
-                      className="rounded-lg bg-white/70 px-2.5 py-1.5 text-left text-[12px] text-zinc-700 ring-1 ring-black/[0.06] transition hover:bg-white hover:text-zinc-900"
-                    >
-                      + {label}
-                    </button>
-                  ))}
-                </div>
-              </div>
-
-              <div className="rounded-xl bg-black/[0.03] p-3">
-                <div className="text-[10px] font-medium uppercase tracking-[0.14em] text-zinc-500">
-                  结构建议
-                </div>
-                <div className="mt-2 space-y-0.5 font-mono text-[10.5px] leading-5 text-zinc-500">
-                  <div># 名字</div>
-                  <div>一句话角色…</div>
-                  <div className="h-1" />
-                  <div>## 表达</div>
-                  <div>- 先说结论</div>
-                  <div className="h-1" />
-                  <div>## 工作原则</div>
-                  <div>- 确认目标再动手</div>
-                </div>
-              </div>
-            </aside>
-          </div>
-        </div>
+        <SoulTab
+          soul={soul}
+          saved={view?.soul ?? ""}
+          saving={saving}
+          onSoul={setSoul}
+          onSave={() => void patch({ soul })}
+          onInsertBlock={insertSoulBlock}
+        />
       ) : null}
 
       {error ? (
@@ -1303,4 +1118,3 @@ const SOUL_BLOCKS: Record<"role" | "voice" | "principle" | "boundary", string> =
   boundary: "## 边界\n- 不执行未经确认的破坏性操作\n- 不编造事实",
 };
 
-export { toolLabel, toolStateLabel } from "./bot-settings/tool-labels.ts";

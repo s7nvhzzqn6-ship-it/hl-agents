@@ -11,6 +11,7 @@ import type {
 import { MODEL_PROVIDER_PRESETS, type ModelProvider } from "@hl/protocol";
 import { api } from "../core/index.ts";
 import { DialogShell } from "./dialog-shell.tsx";
+import { GeneralSection } from "./global-settings/general-section.tsx";
 import { providerLabel, providerPreset } from "./ui-utils.ts";
 import {
   CheckIcon,
@@ -633,176 +634,32 @@ export function GlobalSettingsDialog({
 
           {/* 通用配置 */}
           {section === "general" ? (
-            <>
-              <section className="rounded-xl bg-black/[0.03] p-4">
-                <div className="text-[10px] font-medium uppercase tracking-[0.14em] text-zinc-500">
-                  默认模型
-                </div>
-                <select
-                  value={view?.model ?? ""}
-                  onChange={(event) => void patch({ model: event.target.value })}
-                  disabled={saving || !view}
-                  className="mt-2 h-9 w-full rounded-lg border border-black/[0.08] bg-white px-2.5 text-[13px] text-zinc-900 focus:border-black/[0.18] focus:outline-none disabled:opacity-50"
-                >
-                  {(view?.models ?? []).map((entry) => (
-                    <option key={entry.name} value={entry.name}>
-                      {entry.name}
-                    </option>
-                  ))}
-                </select>
-                <p className="mt-1.5 text-[11px] leading-4 text-zinc-500">
-                  新 Bot 默认使用；已有 Bot 在各自配置里选择。
-                </p>
-              </section>
-
-              <section className="rounded-xl bg-black/[0.03] p-4">
-                <div className="text-[10px] font-medium uppercase tracking-[0.14em] text-zinc-500">
-                  运行默认值（新 Bot 继承）
-                </div>
-                <div className="mt-3 grid grid-cols-2 gap-3">
-                  <label className="block rounded-xl bg-white px-3 py-2.5 ring-1 ring-black/[0.07]">
-                    <span className="text-[11px] text-zinc-500">每轮步数</span>
-                    <input
-                      type="number"
-                      min={1}
-                      max={50}
-                      value={gSteps}
-                      onChange={(event) => setGSteps(event.target.value)}
-                      className="mt-1 h-8 w-full min-w-0 border-0 bg-transparent p-0 font-mono text-[18px] text-zinc-900 focus:outline-none"
-                    />
-                  </label>
-                  <label className="block rounded-xl bg-white px-3 py-2.5 ring-1 ring-black/[0.07]">
-                    <span className="text-[11px] text-zinc-500">工具调用上限</span>
-                    <input
-                      type="number"
-                      min={0}
-                      max={200}
-                      value={gTools}
-                      onChange={(event) => setGTools(event.target.value)}
-                      className="mt-1 h-8 w-full min-w-0 border-0 bg-transparent p-0 font-mono text-[18px] text-zinc-900 focus:outline-none"
-                    />
-                  </label>
-                </div>
-              </section>
-
-              <section className="rounded-xl bg-black/[0.03] p-4">
-                <div className="text-[10px] font-medium uppercase tracking-[0.14em] text-zinc-500">
-                  默认工作区
-                </div>
-                <input
-                  value={gWorkspace}
-                  onChange={(event) => setGWorkspace(event.target.value)}
-                  spellCheck={false}
-                  placeholder="/path/to/workspace"
-                  className="mt-2 h-9 w-full rounded-lg border border-black/[0.08] bg-white px-2.5 font-mono text-[12px] text-zinc-900 placeholder:text-zinc-400 focus:border-black/[0.18] focus:outline-none"
-                />
-                <p className="mt-1.5 text-[11px] leading-4 text-zinc-500">
-                  新 Bot 的初始目录，必须是已存在的绝对路径。
-                </p>
-              </section>
-
-              <section className="rounded-xl bg-black/[0.03] p-4">
-                <div className="text-[10px] font-medium uppercase tracking-[0.14em] text-zinc-500">
-                  配置目录
-                </div>
-                <div className="mt-2 flex items-center gap-2">
-                  <input
-                    value={gHome}
-                    onChange={(event) => {
-                      setGHome(event.target.value);
-                      setHomeNotice(null);
-                    }}
-                    spellCheck={false}
-                    disabled={!homeInfo?.supported}
-                    placeholder={homeInfo?.defaultPath ?? "~/.hl"}
-                    className="h-9 min-w-0 flex-1 rounded-lg border border-black/[0.08] bg-white px-2.5 font-mono text-[12px] text-zinc-900 placeholder:text-zinc-400 focus:border-black/[0.18] focus:outline-none disabled:opacity-50"
-                  />
-                  <button
-                    type="button"
-                    onClick={() => void saveHome()}
-                    disabled={homeBusy || !homeInfo?.supported}
-                    className="h-9 shrink-0 rounded-lg border border-black/10 px-3 text-[12px] text-zinc-700 transition hover:bg-black/[0.04] disabled:opacity-50"
-                  >
-                    {homeBusy ? "保存中…" : "保存"}
-                  </button>
-                </div>
-                <p className="mt-1.5 text-[11px] leading-4 text-zinc-500">
-                  配置与数据根目录（web/、bots/、skills/、logs/），默认 ~/.hl，支持 ~
-                  和相对路径。修改后需重启应用生效。
-                  {homeInfo?.supported ? null : " Web 版请用环境变量 HL_HOME 修改。"}
-                </p>
-                {homeNotice ? (
-                  <div className="mt-2 flex items-center gap-2 text-[11px] text-sky-700">
-                    <span>{homeNotice}</span>
-                    <button
-                      type="button"
-                      onClick={() => void relaunchApp()}
-                      className="rounded-lg border border-sky-700/30 bg-white/70 px-2 py-1 text-[11px] text-sky-800 transition hover:bg-white"
-                    >
-                      立即重启
-                    </button>
-                  </div>
-                ) : null}
-              </section>
-
-              <section className="rounded-xl bg-black/[0.03] p-4">
-                <div className="text-[10px] font-medium uppercase tracking-[0.14em] text-zinc-500">
-                  主机名称
-                </div>
-                <input
-                  value={gHostName}
-                  onChange={(event) => setGHostName(event.target.value)}
-                  maxLength={40}
-                  className="mt-2 h-9 w-full rounded-lg border border-black/[0.08] bg-white px-2.5 text-[13px] text-zinc-900 focus:border-black/[0.18] focus:outline-none"
-                />
-                <p className="mt-1.5 text-[11px] leading-4 text-zinc-500">
-                  显示在「关于」与 API 元信息里。
-                </p>
-              </section>
-
-              <section className="rounded-xl bg-black/[0.03] p-4">
-                <div className="text-[10px] font-medium uppercase tracking-[0.14em] text-zinc-500">
-                  界面字号
-                </div>
-                <div className="mt-3 grid grid-cols-3 gap-2">
-                  {[
-                    { value: "sm" as const, label: "标准" },
-                    { value: "md" as const, label: "较大" },
-                    { value: "lg" as const, label: "特大" },
-                  ].map((option) => (
-                    <button
-                      key={option.value}
-                      type="button"
-                      onClick={() => {
-                        setGFontSize(option.value);
-                        void patch({ uiFontSize: option.value });
-                      }}
-                      disabled={saving}
-                      className={
-                        "rounded-xl px-3 py-2.5 text-[12px] transition disabled:opacity-40 " +
-                        (gFontSize === option.value
-                          ? "bg-white font-medium text-zinc-900 ring-1 ring-black/[0.12] shadow-sm"
-                          : "bg-white/60 text-zinc-600 ring-1 ring-black/[0.06] hover:bg-white")
-                      }
-                    >
-                      {option.label}
-                    </button>
-                  ))}
-                </div>
-                <p className="mt-2 text-[11px] leading-4 text-zinc-500">
-                  同时作用于电脑和手机，选中即保存。标准为当前大小，较大约 +8%，特大 约 +16%。
-                </p>
-              </section>
-
-              <button
-                type="button"
-                onClick={saveGeneral}
-                disabled={saving || !view}
-                className="h-9 w-full rounded-lg bg-zinc-900 text-[12px] font-medium text-white transition hover:bg-zinc-700 disabled:opacity-40 sm:w-auto sm:px-4"
-              >
-                {saving ? "保存中" : "保存通用配置"}
-              </button>
-            </>
+            <GeneralSection
+              view={view}
+              saving={saving}
+              patch={patch}
+              steps={gSteps}
+              onSteps={setGSteps}
+              tools={gTools}
+              onTools={setGTools}
+              workspace={gWorkspace}
+              onWorkspace={setGWorkspace}
+              hostName={gHostName}
+              onHostName={setGHostName}
+              fontSize={gFontSize}
+              onFontSize={setGFontSize}
+              onSave={saveGeneral}
+              home={gHome}
+              onHome={(value) => {
+                setGHome(value);
+                setHomeNotice(null);
+              }}
+              homeInfo={homeInfo}
+              homeBusy={homeBusy}
+              homeNotice={homeNotice}
+              onSaveHome={() => void saveHome()}
+              onRelaunch={() => void relaunchApp()}
+            />
           ) : null}
 
           {/* 数据备份 */}

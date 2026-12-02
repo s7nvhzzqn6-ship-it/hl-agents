@@ -1,22 +1,52 @@
-import { useCallback, useEffect, useRef, useState } from "react";
+import { Suspense, lazy, useCallback, useEffect, useRef, useState } from "react";
 import type { BotSummary, ConversationSnapshot, ReasoningEffortSetting, ServerEvent, TurnView, WebMeta } from "@hl/protocol";
 import { type BotAvatarStyle, type ModelProvider } from "@hl/protocol";
 import { api, ApiError, openConversationStream } from "../core/index.ts";
 import { BotAvatar } from "./bot-avatar.tsx";
-import { MemoryPage } from "./memory-panel.tsx";
-import { KnowledgePage } from "./knowledge-panel.tsx";
-import { VaultPage } from "./vault-panel.tsx";
-import { SkillsPage } from "./skills-panel.tsx";
-import { McpPage } from "./mcp-panel.tsx";
-import { ConnectorsPage } from "./connectors-panel.tsx";
-import { ScheduledTasksPage } from "./scheduled-tasks-panel.tsx";
-import { BotSettingsDialog, type BotSettingsTab } from "./bot-settings-dialog.tsx";
-import { GlobalSettingsDialog } from "./global-settings-dialog.tsx";
 import { CONTEXT_PRESETS, EFFORT_LEVELS, MODEL_RENDER_LIMIT, formatChars, prettyModel, providerLabel, providerPreset } from "./ui-utils.ts";
 import { ArrowDownIcon, ArrowUpIcon, CheckIcon, ChevronDownIcon, ClockIcon, ListChecksIcon, MenuIcon, FileTextIcon, PanelLeftCloseIcon, PanelLeftOpenIcon, PlusIcon, SearchIcon, SettingsIcon, SparkleIcon, StopIcon, WrenchIcon, XIcon } from "./icons.tsx";
 
 import { INPUT_HISTORY_LIMIT, MAX_ATTACHMENTS, MAX_ATTACHMENT_BYTES, applyRun, connectionDot, connectionLabel, displayPhaseOf, loadInputHistory, markCompletionSeen, newClientTurnId, pendingTurn, popupPosition, saveInputHistory, statusLabel, statusPillClass, type Connection, type PendingAttachment, type PendingSend, type PopupPos } from "./app/helpers.ts";
-import { AttachmentChip, AuthRequired, BootScreen, BotDock, CreateBotDialog, EmptyState, OtherBotRow, TurnBlock } from "./app/components.tsx";
+import {
+  AttachmentChip,
+  AuthRequired,
+  BootScreen,
+  BotDock,
+  CreateBotDialog,
+  EmptyState,
+  OtherBotRow,
+  PageLoading,
+  TurnBlock,
+} from "./app/components.tsx";
+import type { BotSettingsTab } from "./bot-settings-dialog.tsx";
+
+const KnowledgePage = lazy(() =>
+  import("./knowledge-panel.tsx").then((module) => ({ default: module.KnowledgePage })),
+);
+const MemoryPage = lazy(() =>
+  import("./memory-panel.tsx").then((module) => ({ default: module.MemoryPage })),
+);
+const VaultPage = lazy(() =>
+  import("./vault-panel.tsx").then((module) => ({ default: module.VaultPage })),
+);
+const SkillsPage = lazy(() =>
+  import("./skills-panel.tsx").then((module) => ({ default: module.SkillsPage })),
+);
+const McpPage = lazy(() =>
+  import("./mcp-panel.tsx").then((module) => ({ default: module.McpPage })),
+);
+const ConnectorsPage = lazy(() =>
+  import("./connectors-panel.tsx").then((module) => ({ default: module.ConnectorsPage })),
+);
+const ScheduledTasksPage = lazy(() =>
+  import("./scheduled-tasks-panel.tsx").then((module) => ({ default: module.ScheduledTasksPage })),
+);
+const GlobalSettingsDialog = lazy(() =>
+  import("./global-settings-dialog.tsx").then((module) => ({ default: module.GlobalSettingsDialog })),
+);
+const BotSettingsDialog = lazy(() =>
+  import("./bot-settings-dialog.tsx").then((module) => ({ default: module.BotSettingsDialog })),
+);
 
 
 export function App() {
@@ -2202,9 +2232,17 @@ export function App() {
                 </span>
               </button>
             ) : (
-              <button
-                type="button"
+              <div
+                role="button"
+                tabIndex={0}
                 onClick={() => switchBot(mainBotEntry.id)}
+                onKeyDown={(event) => {
+                  if (event.target !== event.currentTarget) return;
+                  if (event.key === "Enter" || event.key === " ") {
+                    event.preventDefault();
+                    switchBot(mainBotEntry.id);
+                  }
+                }}
                 onContextMenu={(event) => {
                   event.preventDefault();
                   openBotSettings(mainBotEntry.id);
@@ -2260,7 +2298,7 @@ export function App() {
                     </span>
                   ) : null}
                 </div>
-              </button>
+              </div>
             )
           ) : null}
 
@@ -2666,6 +2704,7 @@ export function App() {
           </div>
         )}
         </div>
+        <Suspense fallback={<PageLoading />}>
         {knowledgeOpen ? (
           <KnowledgePage
             botId={botId}
@@ -2708,6 +2747,7 @@ export function App() {
             refreshToken={scheduledVersion}
           />
         ) : null}
+        </Suspense>
       </main>
 
       <BotDock
@@ -2771,6 +2811,7 @@ export function App() {
         </div>
       ) : null}
 
+      <Suspense fallback={<PageLoading />}>
       {settingsOpen ? (
         <GlobalSettingsDialog
           meta={meta}
@@ -2805,6 +2846,7 @@ export function App() {
           }}
         />
       ) : null}
+      </Suspense>
       {creatingBot ? (
         <CreateBotDialog
           onClose={() => setCreatingBot(false)}

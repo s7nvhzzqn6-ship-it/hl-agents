@@ -17,7 +17,7 @@ import {
   SettingsIcon,
   XIcon,
 } from "../icons.tsx";
-import { toolLabel, toolStateLabel } from "../bot-settings-dialog.tsx";
+import { toolLabel, toolStateLabel } from "../bot-settings/tool-labels.ts";
 import {
   formatBytes,
   formatClock,
@@ -920,7 +920,11 @@ export function OtherBotRow({
       tabIndex={0}
       onClick={onSelect}
       onKeyDown={(event) => {
-        if (event.key === "Enter" || event.key === " ") onSelect();
+        if (event.target !== event.currentTarget) return;
+        if (event.key === "Enter" || event.key === " ") {
+          event.preventDefault();
+          onSelect();
+        }
       }}
       aria-current={active ? "true" : undefined}
       onContextMenu={(event) => {
@@ -1179,3 +1183,16 @@ export function AttachmentChip({
   );
 }
 
+
+/** 按需加载面板时的占位，避免整页闪白 */
+export function PageLoading() {
+  return (
+    <div
+      role="status"
+      aria-live="polite"
+      className="fixed inset-0 z-40 flex items-center justify-center bg-white/70 text-[12px] text-zinc-500 backdrop-blur-sm"
+    >
+      加载中…
+    </div>
+  );
+}

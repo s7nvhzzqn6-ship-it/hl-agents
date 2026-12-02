@@ -18,5 +18,18 @@ export default defineConfig({
   build: {
     outDir: "dist",
     emptyOutDir: true,
+    rollupOptions: {
+      output: {
+        // 把 Markdown 渲染链路与二维码库拆出去，避免主 chunk 过大
+        manualChunks: (id) => {
+          if (!id.includes("node_modules")) return undefined;
+          if (id.includes("qrcode")) return "qrcode";
+          if (/react-markdown|remark-|rehype-|micromark|mdast|hast|unified|highlight\.js/.test(id)) {
+            return "markdown";
+          }
+          return undefined;
+        },
+      },
+    },
   },
 });
