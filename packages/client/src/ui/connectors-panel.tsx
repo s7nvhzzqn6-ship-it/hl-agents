@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useState } from "react";
 import type { ConnectorView } from "@hl/protocol";
 import { api } from "../core/index.ts";
+import { readViewCache, writeViewCache } from "./app/view-cache.ts";
 import { CheckIcon, PlusIcon, TrashIcon, XIcon } from "./icons.tsx";
 
 const STATE_META: Record<string, { label: string; chip: string }> = {
@@ -78,9 +79,10 @@ export function ConnectorsPage({
   onClose: () => void;
   onError: (message: string) => void;
 }) {
-  const [connectors, setConnectors] = useState<ConnectorView[]>([]);
-  const [localDirs, setLocalDirs] = useState<string[]>([]);
-  const [loading, setLoading] = useState(true);
+  const cachedView = readViewCache<{ connectors: ConnectorView[]; localDirs: string[] }>("connectors");
+  const [connectors, setConnectors] = useState<ConnectorView[]>(cachedView?.connectors ?? []);
+  const [localDirs, setLocalDirs] = useState<string[]>(cachedView?.localDirs ?? []);
+  const [loading, setLoading] = useState(cachedView === null);
   const [url, setUrl] = useState("");
   /** 安装确认与预览绑定；URL 改动后必须重新预览并重新勾选 */
   const [confirmed, setConfirmed] = useState(false);
@@ -101,6 +103,7 @@ export function ConnectorsPage({
     setLoading(true);
     try {
       const result = await api.connectors();
+      writeViewCache("connectors", result);
       setConnectors(result.connectors);
       setLocalDirs(result.localDirs);
     } catch (error) {

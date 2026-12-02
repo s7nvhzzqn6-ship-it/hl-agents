@@ -3,6 +3,7 @@ import ReactMarkdown from "react-markdown";
 import remarkGfm from "remark-gfm";
 import type { EpisodeView, FactView } from "@hl/protocol";
 import { api, type MemoryCommit } from "../core/index.ts";
+import { readViewCache, writeViewCache } from "./app/view-cache.ts";
 import {
   CheckIcon,
   ChevronDownIcon,
@@ -31,6 +32,15 @@ function volatilityLabel(value: FactView["volatility"]): string {
   return value === "persistent" ? "持久" : "可变";
 }
 
+/** 二次进入时先用进程内缓存渲染，避免先空一屏 */
+type MemoryCacheView = {
+  facts: FactView[];
+  pendingCount: number;
+  episodes: EpisodeView[];
+  content: string;
+  commits: MemoryCommit[];
+};
+
 /**
  * Bot 长期记忆独立页面：MEMORY.md 手写笔记、结构化事实、情景时间线与 Git 提交历史。
  * 与知识库分开：memory 回答“记得什么”，knowledge 回答“会什么”。
@@ -47,13 +57,14 @@ export function MemoryPage({
   onError: (message: string) => void;
 }) {
   const [section, setSection] = useState<MemorySection>("facts");
-  const [facts, setFacts] = useState<FactView[]>([]);
-  const [pendingCount, setPendingCount] = useState(0);
-  const [episodes, setEpisodes] = useState<EpisodeView[]>([]);
-  const [content, setContent] = useState("");
-  const [commits, setCommits] = useState<MemoryCommit[]>([]);
+  const cachedView = readViewCache<MemoryCacheView>("memory:" + botId);
+  const [facts, setFacts] = useState<FactView[]>(cachedView?.facts ?? []);
+  const [pendingCount, setPendingCount] = useState(cachedView?.pendingCount ?? 0);
+  const [episodes, setEpisodes] = useState<EpisodeView[]>(cachedView?.episodes ?? []);
+  const [content, setContent] = useState(cachedView?.content ?? "");
+  const [commits, setCommits] = useState<MemoryCommit[]>(cachedView?.commits ?? []);
   const [diff, setDiff] = useState<{ hash: string; text: string } | null>(null);
-  const [loading, setLoading] = useState(true);
+  const [loading, setLoading] = useState(cachedView === null);
   const [busyId, setBusyId] = useState<string | null>(null);
   const [editingId, setEditingId] = useState<string | null>(null);
   const [draft, setDraft] = useState("");
@@ -84,6 +95,13 @@ export function MemoryPage({
       setEpisodes(episodesView.episodes);
       setContent(memoryContent.content);
       setCommits(commitsView.commits);
+      writeViewCache("memory:" + botId, {
+        facts: factsView.facts,
+        pendingCount: factsView.pendingCount,
+        episodes: episodesView.episodes,
+        content: memoryContent.content,
+        commits: commitsView.commits,
+      });
     } catch (error) {
       fail(error);
     } finally {

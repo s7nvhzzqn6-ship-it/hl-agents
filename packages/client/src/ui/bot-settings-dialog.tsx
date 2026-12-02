@@ -2,12 +2,14 @@ import { useCallback, useEffect, useState } from "react";
 import type { BotSettingsView, CodeAgentProvider, CodeAgentProviderView, CodeAgentSettings } from "@hl/protocol";
 import { type BotAvatarColor, type BotAvatarShape, type BotAvatarStyle } from "@hl/protocol";
 import { api } from "../core/index.ts";
+import { preloadPage } from "./app/chunk-preload.ts";
 import { BotAvatar, defaultAvatar } from "./bot-avatar.tsx";
 import { CheckIcon, FolderIcon } from "./icons.tsx";
 import { SoulTab } from "./bot-settings/soul-tab.tsx";
 import { ToolsTab } from "./bot-settings/tools-tab.tsx";
 import { DialogShell, Toggle } from "./dialog-shell.tsx";
-import { CodeAgentConfigDialog, CodeAgentSessionDialog } from "./code-agent-panel.tsx";
+import { CodeAgentSessionDialog } from "./code-agent-panel.tsx";
+import { CodeAgentConfigDialog } from "./code-agent/config-dialog.tsx";
 import { AvatarPicker } from "./avatar-picker.tsx";
 
 export type BotSettingsTab =
@@ -745,6 +747,8 @@ export function BotSettingsDialog({
                     <button
                       type="button"
                       onClick={onOpenMcp}
+                      onPointerEnter={() => void preloadPage("mcp")}
+                      onFocus={() => void preloadPage("mcp")}
                       className="rounded-lg bg-black/[0.05] px-2.5 py-1 text-[11px] text-zinc-700 transition hover:bg-black/[0.09]"
                     >
                       全局管理
@@ -850,6 +854,8 @@ export function BotSettingsDialog({
               onClick={() => {
                 onOpenConnectors();
               }}
+              onPointerEnter={() => void preloadPage("connectors")}
+              onFocus={() => void preloadPage("connectors")}
               className="rounded-lg bg-black/[0.05] px-2.5 py-1 text-[11px] text-zinc-700 transition hover:bg-black/[0.09]"
             >
               全局管理
@@ -893,9 +899,10 @@ export function BotSettingsDialog({
       {tab === "codeAgent" ? (
         <div className="space-y-3">
           <div className="rounded-xl bg-black/[0.03] p-3">
-            <div className="text-[13px] font-medium text-zinc-900">可用的编码执行手</div>
-            <div className="mt-0.5 text-[11px] text-zinc-500">
-              执行手在子 Bot 的 workspace 里干活。没装好可以直接在这里安装。
+            <div className="text-[13px] font-medium text-zinc-900">全局安装与配置</div>
+            <div className="mt-0.5 text-[11px] leading-relaxed text-zinc-500">
+              执行手在 Bot 的 workspace 里干活。安装、登录、默认模型与凭据都在这里配置；具体挂到哪个 Bot
+              在下方选择。
             </div>
           </div>
 
@@ -922,12 +929,23 @@ export function BotSettingsDialog({
                 {providers.map((provider) => (
                   <div
                     key={provider.provider}
-                    className="flex h-12 items-center gap-3 rounded-lg px-2"
+                    className="flex min-h-12 flex-wrap items-center gap-x-3 gap-y-1 rounded-lg px-2 py-1.5"
                   >
                     <span className="w-[110px] shrink-0 truncate text-[13px] text-zinc-900">
                       {provider.label}
                     </span>
-                    <span className="shrink-0 rounded-full bg-black/[0.05] px-1.5 py-0.5 text-[10px] text-zinc-500">
+                    <span
+                      className={
+                        "shrink-0 rounded-full px-1.5 py-0.5 text-[10px] " +
+                        (provider.status === "ready"
+                          ? "bg-emerald-500/10 text-emerald-700"
+                          : provider.status === "needs-auth"
+                            ? "bg-amber-500/10 text-amber-700"
+                            : provider.status === "not-installed"
+                              ? "bg-black/[0.06] text-zinc-500"
+                              : "bg-rose-500/10 text-rose-700")
+                      }
+                    >
                       {provider.status === "ready"
                         ? "就绪"
                         : provider.status === "needs-auth"
@@ -961,9 +979,10 @@ export function BotSettingsDialog({
                         <button
                           type="button"
                           onClick={() => setConfigProvider(provider)}
+                          title="配置默认模型、凭据与高级选项（全局生效）"
                           className="shrink-0 rounded-lg bg-black/[0.06] px-2.5 py-1 text-[12px] text-zinc-700 hover:bg-black/[0.1]"
                         >
-                          配置
+                          配置默认值
                         </button>
                         <button
                           type="button"
@@ -979,6 +998,13 @@ export function BotSettingsDialog({
               </div>
             </section>
           )}
+
+          <div className="rounded-xl bg-black/[0.03] p-3">
+              <div className="text-[13px] font-medium text-zinc-900">这个 Bot 使用哪个执行手</div>
+              <div className="mt-0.5 text-[11px] text-zinc-500">
+                只影响当前 Bot；未就绪的执行手不会出现在下面。
+              </div>
+          </div>
 
           <div className="space-y-2">
               <div className="rounded-xl bg-black/[0.03] p-1.5">
@@ -1012,6 +1038,11 @@ export function BotSettingsDialog({
                       ) : null}
                     </button>
                   ))}
+                {providers.length > 0 && providers.every((provider) => provider.status !== "ready") ? (
+                  <p className="px-2 pb-1.5 pt-1 text-[11px] text-zinc-500">
+                    还没有就绪的执行手：先在上面安装并完成登录。
+                  </p>
+                ) : null}
               </div>
 
               {view?.codeAgent ? (

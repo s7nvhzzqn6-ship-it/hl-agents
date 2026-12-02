@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type DragEvent, type KeyboardEvent as ReactKeyboardEvent, type MouseEvent as ReactMouseEvent, type ReactNode } from "react";
 import type { KnowledgeCommitView, KnowledgeConfidence, KnowledgeDocView, KnowledgeSearchResultView, KnowledgeSuggestionView, KnowledgeFolderView, KnowledgeStatus, KnowledgeType, KnowledgeView as KnowledgeSnapshot } from "@hl/protocol";
+import { readViewCache, writeViewCache } from "./app/view-cache.ts";
 import { api } from "../core/index.ts";
 import { ChevronDownIcon, FileTextIcon, FolderIcon, LockIcon, PlusIcon, SearchIcon, SparkleIcon, XIcon } from "./icons.tsx";
 import { CONFIDENCE_LABEL, MenuItem, STATUS_META, TYPES, TYPE_DIR, TYPE_META, docFolder, formatDate, formatWhen, headingId, inFolder, nodeText, slugify } from "./knowledge/shared.tsx";
@@ -21,8 +22,9 @@ export function KnowledgePage({
   onClose: () => void;
   onError: (message: string) => void;
 }) {
-  const [view, setView] = useState<KnowledgeSnapshot | null>(null);
-  const [loading, setLoading] = useState(true);
+  const cachedView = readViewCache<KnowledgeSnapshot>("knowledge:" + botId);
+  const [view, setView] = useState<KnowledgeSnapshot | null>(cachedView);
+  const [loading, setLoading] = useState(cachedView === null);
   const [busy, setBusy] = useState(false);
   const [tab, setTab] = useState<"docs" | "index" | "maintenance">("docs");
   const [filter, setFilter] = useState<KnowledgeType | "all">("all");
@@ -83,7 +85,7 @@ export function KnowledgePage({
     setLoading(true);
     try {
       const next = await api.knowledge(botId);
-      setView(next);
+      setView(writeViewCache("knowledge:" + botId, next));
       return next;
     } catch (error) {
       fail(error);

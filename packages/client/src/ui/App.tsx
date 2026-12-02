@@ -7,6 +7,8 @@ import { CONTEXT_PRESETS, EFFORT_LEVELS, MODEL_RENDER_LIMIT, formatChars, pretty
 import { ArrowDownIcon, ArrowUpIcon, CheckIcon, ChevronDownIcon, ClockIcon, ListChecksIcon, MenuIcon, FileTextIcon, PanelLeftCloseIcon, PanelLeftOpenIcon, PlusIcon, SearchIcon, SettingsIcon, SparkleIcon, StopIcon, WrenchIcon, XIcon } from "./icons.tsx";
 
 import { INPUT_HISTORY_LIMIT, MAX_ATTACHMENTS, MAX_ATTACHMENT_BYTES, applyRun, connectionDot, connectionLabel, displayPhaseOf, loadInputHistory, markCompletionSeen, newClientTurnId, pendingTurn, popupPosition, saveInputHistory, statusLabel, statusPillClass, type Connection, type PendingAttachment, type PendingSend, type PopupPos } from "./app/helpers.ts";
+import { dialogChunks, pageChunks, preloadDialog, preloadPage, preloadUiChunks, type DialogKey, type PageKey } from "./app/chunk-preload.ts";
+import { prefetchData } from "./app/prefetch-data.ts";
 import {
   AttachmentChip,
   AuthRequired,
@@ -21,31 +23,31 @@ import {
 import type { BotSettingsTab } from "./bot-settings-dialog.tsx";
 
 const KnowledgePage = lazy(() =>
-  import("./knowledge-panel.tsx").then((module) => ({ default: module.KnowledgePage })),
+  pageChunks.knowledge().then((module) => ({ default: module.KnowledgePage })),
 );
 const MemoryPage = lazy(() =>
-  import("./memory-panel.tsx").then((module) => ({ default: module.MemoryPage })),
+  pageChunks.memory().then((module) => ({ default: module.MemoryPage })),
 );
 const VaultPage = lazy(() =>
-  import("./vault-panel.tsx").then((module) => ({ default: module.VaultPage })),
+  pageChunks.vault().then((module) => ({ default: module.VaultPage })),
 );
 const SkillsPage = lazy(() =>
-  import("./skills-panel.tsx").then((module) => ({ default: module.SkillsPage })),
+  pageChunks.skills().then((module) => ({ default: module.SkillsPage })),
 );
 const McpPage = lazy(() =>
-  import("./mcp-panel.tsx").then((module) => ({ default: module.McpPage })),
+  pageChunks.mcp().then((module) => ({ default: module.McpPage })),
 );
 const ConnectorsPage = lazy(() =>
-  import("./connectors-panel.tsx").then((module) => ({ default: module.ConnectorsPage })),
+  pageChunks.connectors().then((module) => ({ default: module.ConnectorsPage })),
 );
 const ScheduledTasksPage = lazy(() =>
-  import("./scheduled-tasks-panel.tsx").then((module) => ({ default: module.ScheduledTasksPage })),
+  pageChunks.scheduled().then((module) => ({ default: module.ScheduledTasksPage })),
 );
 const GlobalSettingsDialog = lazy(() =>
-  import("./global-settings-dialog.tsx").then((module) => ({ default: module.GlobalSettingsDialog })),
+  dialogChunks.settings().then((module) => ({ default: module.GlobalSettingsDialog })),
 );
 const BotSettingsDialog = lazy(() =>
-  import("./bot-settings-dialog.tsx").then((module) => ({ default: module.BotSettingsDialog })),
+  dialogChunks.botSettings().then((module) => ({ default: module.BotSettingsDialog })),
 );
 
 
@@ -145,6 +147,8 @@ export function App() {
   /** 在途上传占用的附件名额，避免并发拖拽突破上限 */
   const uploadSlotsRef = useRef(0);
   const savedEffortRef = useRef<ReasoningEffortSetting>("auto");
+  /** 打开页面/弹窗的序号：切换目标后，旧的 chunk 预取结果不再落地 */
+  const navSeqRef = useRef(0);
   const botId = bots.some((entry) => entry.id === activeBotId)
     ? activeBotId
     : (bots[0]?.id ?? "main");
@@ -153,6 +157,18 @@ export function App() {
   useEffect(() => {
     botIdRef.current = botId;
   }, [botId]);
+
+  // 空闲时预热所有面板 chunk：首次点开也能直接命中模块缓存
+  useEffect(() => {
+    if (!meta) return;
+    return preloadUiChunks();
+  }, [meta]);
+
+  // 登录后 / 切换 Bot 后预热面板数据：打开时直接有内容，再后台刷新
+  useEffect(() => {
+    if (!meta || bots.length === 0) return;
+    return prefetchData(botId);
+  }, [meta, bots.length, botId]);
 
   useEffect(() => {
     setInputHistory(loadInputHistory(botId));
@@ -1243,6 +1259,7 @@ export function App() {
 
   // 这些页面都是整屏覆盖层，互斥：打开一个必须先关掉其余的，否则会堆叠。
   function closePages(): void {
+    navSeqRef.current += 1;
     setKnowledgeOpen(false);
     setMemoryOpen(false);
     setVaultOpen(false);
@@ -1252,10 +1269,21 @@ export function App() {
     setScheduledOpen(false);
   }
 
-  function openPage(
-    page: "knowledge" | "memory" | "vault" | "skills" | "mcp" | "connectors" | "scheduled",
-  ): void {
-    closePages();
+  /**
+   * 先确保目标面板的 chunk 就绪，再切换视图。
+   * 这样切换瞬间当前界面（对话或设置弹窗）一直在，不会露出整页白色占位。
+   */
+  async function openPage(page: PageKey): Promise<void> {
+    const seq = ++navSeqRef.current;
+    await preloadPage(page).catch(() => undefined);
+    if (seq !== navSeqRef.current) return;
+    setKnowledgeOpen(false);
+    setMemoryOpen(false);
+    setVaultOpen(false);
+    setSkillsOpen(false);
+    setMcpOpen(false);
+    setConnectorsOpen(false);
+    setScheduledOpen(false);
     setSettingsOpen(false);
     setBotSettingsId(null);
     if (page === "knowledge") setKnowledgeOpen(true);
@@ -1267,21 +1295,54 @@ export function App() {
     if (page === "scheduled") setScheduledOpen(true);
   }
 
-  function openSettings(): void {
-    closePages();
+  async function openSettings(): Promise<void> {
+    const seq = ++navSeqRef.current;
     setDrawerOpen(false);
+    await preloadDialog("settings").catch(() => undefined);
+    if (seq !== navSeqRef.current) return;
+    closePages();
     setSettingsOpen(true);
   }
 
-  function openBotSettings(
+  async function openBotSettings(
     botSettingsBotId: string,
     tab: BotSettingsTab = "general",
-  ): void {
-    closePages();
-    setSettingsOpen(false);
+  ): Promise<void> {
+    const seq = ++navSeqRef.current;
     setDrawerOpen(false);
+    await preloadDialog("botSettings").catch(() => undefined);
+    if (seq !== navSeqRef.current) return;
+    setKnowledgeOpen(false);
+    setMemoryOpen(false);
+    setSkillsOpen(false);
+    setMcpOpen(false);
+    setConnectorsOpen(false);
+    setScheduledOpen(false);
+    setVaultOpen(false);
+    setSettingsOpen(false);
     setBotSettingsTab(tab);
     setBotSettingsId(botSettingsBotId);
+  }
+
+  /** 悬停/聚焦时先取 chunk，点击时通常已在缓存里 */
+  function warmPage(page: PageKey): {
+    onPointerEnter: () => void;
+    onFocus: () => void;
+  } {
+    return {
+      onPointerEnter: () => void preloadPage(page),
+      onFocus: () => void preloadPage(page),
+    };
+  }
+
+  function warmDialog(key: DialogKey): {
+    onPointerEnter: () => void;
+    onFocus: () => void;
+  } {
+    return {
+      onPointerEnter: () => void preloadDialog(key),
+      onFocus: () => void preloadDialog(key),
+    };
   }
 
   function switchBot(nextBotId: string): void {
@@ -2447,8 +2508,9 @@ export function App() {
           <button
             type="button"
             data-testid="open-scheduled-tasks"
+            {...warmPage("scheduled")}
             onClick={() => {
-              openPage("scheduled");
+              void openPage("scheduled");
               setDrawerOpen(false);
             }}
             aria-label="定时任务"
@@ -2472,7 +2534,8 @@ export function App() {
           {rail ? (
             <button
               type="button"
-              onClick={openSettings}
+              onClick={() => void openSettings()}
+              {...warmDialog("settings")}
               className="mx-auto flex h-9 w-9 items-center justify-center rounded-xl bg-black/[0.03] text-zinc-600 transition hover:bg-black/[0.05] hover:text-zinc-800"
               aria-label="全局设置"
               title="全局设置"
@@ -2482,7 +2545,8 @@ export function App() {
           ) : (
             <button
               type="button"
-              onClick={openSettings}
+              onClick={() => void openSettings()}
+              {...warmDialog("settings")}
               className="flex w-full items-center gap-2.5 rounded-xl px-2 py-2 text-left transition hover:bg-black/[0.045]"
             >
               <span className="flex h-7 w-7 shrink-0 items-center justify-center rounded-lg bg-black/[0.03] text-zinc-500">
@@ -2583,7 +2647,8 @@ export function App() {
             </span>
             <button
               type="button"
-              onClick={() => openPage("memory")}
+              onClick={() => void openPage("memory")}
+              {...warmPage("memory")}
               aria-label="长期记忆"
               title="长期记忆"
               className="flex h-8 items-center gap-1.5 rounded-lg px-2 text-zinc-500 transition hover:bg-black/[0.05] hover:text-zinc-800"
@@ -2593,7 +2658,8 @@ export function App() {
             </button>
             <button
               type="button"
-              onClick={() => openPage("knowledge")}
+              onClick={() => void openPage("knowledge")}
+              {...warmPage("knowledge")}
               aria-label="知识库"
               title="知识库"
               className="flex h-8 items-center gap-1.5 rounded-lg px-2 text-zinc-500 transition hover:bg-black/[0.05] hover:text-zinc-800"
@@ -2819,16 +2885,16 @@ export function App() {
           onLogout={() => void logout()}
           onChanged={() => void refreshAfterSettings()}
           onOpenVault={() => {
-            openPage("vault");
+            void openPage("vault");
           }}
           onOpenSkills={() => {
-            openPage("skills");
+            void openPage("skills");
           }}
           onOpenMcp={() => {
-            openPage("mcp");
+            void openPage("mcp");
           }}
           onOpenConnectors={() => {
-            openPage("connectors");
+            void openPage("connectors");
           }}
         />
       ) : null}
@@ -2839,10 +2905,10 @@ export function App() {
           onClose={() => setBotSettingsId(null)}
           onSaved={() => void refreshAfterSettings()}
           onOpenMcp={() => {
-            openPage("mcp");
+            void openPage("mcp");
           }}
           onOpenConnectors={() => {
-            openPage("connectors");
+            void openPage("connectors");
           }}
         />
       ) : null}

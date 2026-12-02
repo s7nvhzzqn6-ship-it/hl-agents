@@ -12,6 +12,7 @@ export function DialogShell({
   tabs,
   activeTab,
   onTab,
+  footer,
   wide = false,
 }: {
   title: string;
@@ -21,6 +22,8 @@ export function DialogShell({
   tabs?: Array<{ key: string; label: string }>;
   activeTab?: string;
   onTab?: (key: string) => void;
+  /** 固定在滚动区下方的操作栏（保存 / 取消等），避免长表单要滚到底才能提交 */
+  footer?: React.ReactNode;
   wide?: boolean;
 }) {
   const panelRef = useRef<HTMLDivElement | null>(null);
@@ -125,6 +128,11 @@ export function DialogShell({
         </div>
         {/* 内容区独立滚动 */}
         <div className="thin-scroll min-h-0 flex-1 overflow-y-auto p-4 sm:p-5">{children}</div>
+        {footer ? (
+          <div className="shrink-0 border-t border-black/[0.07] bg-white/95 px-4 py-3 sm:px-5">
+            {footer}
+          </div>
+        ) : null}
       </div>
     </div>
   );

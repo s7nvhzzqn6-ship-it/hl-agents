@@ -8,6 +8,7 @@ import type {
   ScheduledTaskView,
 } from "@hl/protocol";
 import { api } from "../core/index.ts";
+import { readViewCache, writeViewCache } from "./app/view-cache.ts";
 import { ClockIcon, PencilIcon, PlayIcon, PlusIcon, SearchIcon, TrashIcon, XIcon } from "./icons.tsx";
 
 const WEEKDAYS = ["周日", "周一", "周二", "周三", "周四", "周五", "周六"];
@@ -277,7 +278,9 @@ export function ScheduledTasksPage({
   onError: (message: string) => void;
   refreshToken: number;
 }) {
-  const [view, setView] = useState<ScheduledTasksView | null>(null);
+  const [view, setView] = useState<ScheduledTasksView | null>(() =>
+    readViewCache<ScheduledTasksView>("scheduled"),
+  );
   const [tab, setTab] = useState<"tasks" | "runs">("tasks");
   const [filter, setFilter] = useState<"all" | "running" | "paused">("all");
   const [search, setSearch] = useState("");
@@ -288,7 +291,7 @@ export function ScheduledTasksPage({
   const load = useCallback(async (): Promise<void> => {
     try {
       const next = await api.scheduledTasks();
-      setView(next);
+      setView(writeViewCache("scheduled", next));
       if (next.bots.length > 0 && !next.bots.some((bot) => bot.status === "active")) {
         onError("没有可用的 Bot，请先在侧栏创建或启用 Bot");
       }

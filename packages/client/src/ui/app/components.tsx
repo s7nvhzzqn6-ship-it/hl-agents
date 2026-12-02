@@ -1181,15 +1181,31 @@ export function AttachmentChip({
 }
 
 
-/** 按需加载面板时的占位，避免整页闪白 */
+/** 按需加载面板时的占位：画成页面骨架，不再盖一层整页白纱 */
 export function PageLoading() {
   return (
     <div
       role="status"
       aria-live="polite"
-      className="fixed inset-0 z-40 flex items-center justify-center bg-white/70 text-[12px] text-zinc-500 backdrop-blur-sm"
+      className="fixed inset-0 z-40 flex flex-col bg-[var(--bg)]"
     >
-      加载中…
+      <span className="sr-only">加载中…</span>
+      <div className="flex h-14 shrink-0 items-center gap-3 border-b border-black/[0.06] px-4 sm:px-6">
+        <span className="h-4 w-4 animate-pulse rounded-md bg-black/[0.08]" />
+        <span className="h-4 w-20 animate-pulse rounded-md bg-black/[0.06]" />
+        <span className="ml-auto h-7 w-16 animate-pulse rounded-lg bg-black/[0.05]" />
+      </div>
+      <div className="min-h-0 flex-1 overflow-hidden px-4 py-4 sm:px-6">
+        <div className="mx-auto w-full max-w-[1100px] space-y-4">
+          <div className="h-16 animate-pulse rounded-2xl bg-black/[0.035]" />
+          <div className="h-9 animate-pulse rounded-lg bg-black/[0.03]" />
+          <div className="grid gap-2 sm:grid-cols-2">
+            {[0, 1, 2, 3, 4, 5].map((index) => (
+              <div key={index} className="h-24 animate-pulse rounded-xl bg-black/[0.03]" />
+            ))}
+          </div>
+        </div>
+      </div>
     </div>
   );
 }

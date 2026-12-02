@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
 import type { McpCatalogEntry, McpImportSourceView, McpServerView, McpTestResultView } from "@hl/protocol";
 import { api } from "../core/index.ts";
+import { readViewCache, writeViewCache } from "./app/view-cache.ts";
 import { CheckIcon, FolderIcon, SearchIcon, SparkleIcon, TerminalIcon, TrashIcon, XIcon } from "./icons.tsx";
 import { SOURCE_META, STATE_META, buildConfig, commandLine, draftFrom, emptyDraft, formatTime, type Draft } from "./mcp/draft.ts";
 import { Meta, Switch, ToolRows } from "./mcp/parts.tsx";
@@ -13,8 +14,9 @@ export function McpPage({
   onClose: () => void;
   onError: (message: string) => void;
 }) {
-  const [servers, setServers] = useState<McpServerView[]>([]);
-  const [loading, setLoading] = useState(true);
+  const cachedServers = readViewCache<McpServerView[]>("mcp");
+  const [servers, setServers] = useState<McpServerView[]>(cachedServers ?? []);
+  const [loading, setLoading] = useState(cachedServers === null);
   const [busy, setBusy] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
   const [query, setQuery] = useState("");
@@ -66,6 +68,11 @@ export function McpPage({
   useEffect(() => {
     void load();
   }, [load]);
+
+  // 列表变化后同步进程内缓存：二次进入先渲染旧列表，再后台刷新
+  useEffect(() => {
+    if (!loading) writeViewCache("mcp", servers);
+  }, [servers, loading]);
 
   const selected = useMemo(
     () => servers.find((server) => server.name === selectedName) ?? null,

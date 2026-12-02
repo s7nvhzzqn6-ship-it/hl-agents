@@ -6,6 +6,7 @@ import type {
   SkillView,
 } from "@hl/protocol";
 import { api, ApiError } from "../core/index.ts";
+import { readViewCache, writeViewCache } from "./app/view-cache.ts";
 import {
   CheckIcon,
   FileTextIcon,
@@ -66,8 +67,9 @@ export function SkillsPage({
   onClose: () => void;
   onError: (message: string) => void;
 }) {
-  const [view, setView] = useState<SkillLibraryView | null>(null);
-  const [loading, setLoading] = useState(true);
+  const cachedView = readViewCache<SkillLibraryView>("skills");
+  const [view, setView] = useState<SkillLibraryView | null>(cachedView);
+  const [loading, setLoading] = useState(cachedView === null);
   const [busy, setBusy] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
   const [query, setQuery] = useState("");
@@ -94,7 +96,7 @@ export function SkillsPage({
   const load = useCallback(async (): Promise<void> => {
     setLoading(true);
     try {
-      setView(await api.skills());
+      setView(writeViewCache("skills", await api.skills()));
     } catch (error) {
       fail(error);
     } finally {
@@ -260,7 +262,7 @@ export function SkillsPage({
     if (!localPath.trim()) return;
     setBusy("local-dir");
     try {
-      setView(await api.skillAddLocalDir(localPath.trim()));
+      setView(writeViewCache("skills", await api.skillAddLocalDir(localPath.trim())));
       setLocalPath("");
       setNotice("已添加本地目录");
     } catch (error) {
@@ -273,7 +275,7 @@ export function SkillsPage({
   async function removeLocalDir(dir: string): Promise<void> {
     setBusy("local-dir");
     try {
-      setView(await api.skillRemoveLocalDir(dir));
+      setView(writeViewCache("skills", await api.skillRemoveLocalDir(dir)));
       setNotice("已移除本地目录");
     } catch (error) {
       fail(error);
@@ -285,7 +287,7 @@ export function SkillsPage({
   async function refresh(): Promise<void> {
     setBusy("refresh");
     try {
-      setView(await api.skillRefresh());
+      setView(writeViewCache("skills", await api.skillRefresh()));
       setNotice("已重新扫描技能目录");
     } catch (error) {
       fail(error);

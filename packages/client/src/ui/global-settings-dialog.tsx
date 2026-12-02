@@ -10,6 +10,7 @@ import type {
 } from "@hl/protocol";
 import { MODEL_PROVIDER_PRESETS, type ModelProvider } from "@hl/protocol";
 import { api } from "../core/index.ts";
+import { preloadPage, type PageKey } from "./app/chunk-preload.ts";
 import { DialogShell } from "./dialog-shell.tsx";
 import { GeneralSection } from "./global-settings/general-section.tsx";
 import { providerLabel, providerPreset } from "./ui-utils.ts";
@@ -448,6 +449,18 @@ export function GlobalSettingsDialog({
     { key: "about", label: "关于" },
   ];
 
+  /** 这几个入口其实是整页面板：悬停/聚焦先把 chunk 取回来 */
+  const navPreload: Record<string, PageKey | undefined> = {
+    vault: "vault",
+    skills: "skills",
+    mcp: "mcp",
+    connectors: "connectors",
+  };
+  const warm = (key: string): void => {
+    const page = navPreload[key];
+    if (page) void preloadPage(page);
+  };
+
   const urlRow = (text: string): React.ReactNode => (
     <div
       key={text}
@@ -480,6 +493,8 @@ export function GlobalSettingsDialog({
             <button
               key={item.key}
               type="button"
+              onPointerEnter={() => warm(item.key)}
+              onFocus={() => warm(item.key)}
               onClick={() => {
                 if (item.key === "vault") {
                   onOpenVault();
