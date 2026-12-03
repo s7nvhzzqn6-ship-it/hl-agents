@@ -375,16 +375,4 @@ export function presenceLabel(presence: BotPresence): string {
   return "离线";
 }
 
-export function connectionDot(connection: Connection): string {
-  if (connection === "open") return "bg-emerald-400";
-  if (connection === "reconnecting") return "bg-amber-400";
-  return "bg-zinc-500";
-}
-
-export function connectionLabel(connection: Connection): string {
-  if (connection === "open") return "已连接";
-  if (connection === "reconnecting") return "重连中";
-  return "连接中";
-}
-
 

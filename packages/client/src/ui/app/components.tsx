@@ -11,7 +11,6 @@ import { BotAvatar, type GrokPhase } from "../bot-avatar.tsx";
 import {
   ArrowUpIcon,
   ArrowUpRightIcon,
-  ChatIcon,
   CheckIcon,
   ChevronDownIcon,
   CopyIcon,
@@ -1264,7 +1263,6 @@ export function OtherBotRow({
   presence,
   rail = false,
   onSelect,
-  onOpenPanel,
   onOpenSettings,
 }: {
   item: BotSummary;
@@ -1273,7 +1271,6 @@ export function OtherBotRow({
   presence: BotPresence;
   rail?: boolean;
   onSelect: () => void;
-  onOpenPanel: () => void;
   onOpenSettings: () => void;
 }) {
   if (rail) {
@@ -1345,48 +1342,36 @@ export function OtherBotRow({
               animated
             />
           </div>
-          <span
-            title={presenceLabel(presence)}
-            className={
-              "absolute bottom-0 right-0 h-2.5 w-2.5 rounded-full ring-2 ring-[#fcfcfc] " +
-              presenceDotClass(presence)
-            }
-          />
         </div>
-        <div className="min-w-0 flex-1">
+        <div className="min-w-0 flex-1 pr-[40px] md:pr-0">
           <div className="flex items-center gap-1.5">
             <span className="truncate text-[14px] font-medium">{item.name}</span>
           </div>
-          <div className="truncate text-[13px] text-zinc-500">
-            {statusLabel(phase)}
+          <div className="flex items-center gap-1.5 text-[13px] text-zinc-500">
+            <span className="min-w-0 flex-1 truncate">{statusLabel(phase)}</span>
+            <span
+              title={presenceLabel(presence)}
+              className="ml-auto flex shrink-0 items-center gap-1 text-[10px] text-zinc-400 transition-opacity md:group-hover:opacity-0 md:group-focus-within:opacity-0"
+            >
+              <span className={"h-1.5 w-1.5 rounded-full " + presenceDotClass(presence)} />
+              {presenceLabel(presence)}
+            </span>
           </div>
         </div>
-        {!active ? (
+        <div className="pointer-events-auto absolute right-0 top-1/2 z-10 flex -translate-y-1/2 items-center gap-1 transition-opacity md:pointer-events-none md:opacity-0 md:group-hover:pointer-events-auto md:group-hover:opacity-100 md:group-focus-within:pointer-events-auto md:group-focus-within:opacity-100">
           <button
             type="button"
             onClick={(event) => {
               event.stopPropagation();
-              onOpenPanel();
+              onOpenSettings();
             }}
-            className="pointer-events-auto flex h-8 w-8 shrink-0 items-center justify-center rounded-md text-zinc-500 opacity-100 transition hover:bg-black/[0.05] hover:text-zinc-700 md:h-6 md:w-6 md:opacity-0 md:group-hover:opacity-100"
-            aria-label={"打开与 " + item.name + " 的对话"}
-            title="打开对话"
+            className="flex h-8 w-8 shrink-0 items-center justify-center rounded-md text-zinc-500 transition hover:bg-black/[0.05] hover:text-zinc-700 md:h-6 md:w-6"
+            aria-label={"配置 " + item.name}
+            title="Bot 配置（右键）"
           >
-            <ChatIcon size={12} />
+            <SettingsIcon size={12} />
           </button>
-        ) : null}
-        <button
-          type="button"
-          onClick={(event) => {
-            event.stopPropagation();
-            onOpenSettings();
-          }}
-          className="pointer-events-auto flex h-8 w-8 shrink-0 items-center justify-center rounded-md text-zinc-500 opacity-100 transition hover:bg-black/[0.05] hover:text-zinc-700 md:h-6 md:w-6 md:opacity-0 md:group-hover:opacity-100"
-          aria-label={"配置 " + item.name}
-          title="Bot 配置（右键）"
-        >
-          <SettingsIcon size={12} />
-        </button>
+        </div>
       </div>
     </div>
   );

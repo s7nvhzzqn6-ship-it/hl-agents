@@ -6,7 +6,7 @@ import { BotAvatar } from "./bot-avatar.tsx";
 import { CONTEXT_PRESETS, EFFORT_LEVELS, MODEL_RENDER_LIMIT, formatChars, prettyModel, providerLabel, providerPreset } from "./ui-utils.ts";
 import { ArrowDownIcon, ArrowUpIcon, CheckIcon, ChevronDownIcon, ClockIcon, ListChecksIcon, MenuIcon, MicIcon, FileTextIcon, PanelLeftCloseIcon, PanelLeftOpenIcon, PlusIcon, SearchIcon, SettingsIcon, SparkleIcon, StopIcon, WrenchIcon, XIcon } from "./icons.tsx";
 
-import { INPUT_HISTORY_LIMIT, MAX_ATTACHMENTS, MAX_ATTACHMENT_BYTES, applyRun, botPresence, connectionDot, connectionLabel, displayPhaseOf, loadInputHistory, loadQuickCommands, loadVoiceSettings, markCompletionSeen, newClientTurnId, pendingTurn, popupPosition, presenceDotClass, presenceLabel, saveInputHistory, saveQuickCommands, saveVoiceSettings, speechRecognitionCtor, statusLabel, statusPillClass, type Connection, type PendingAttachment, type PendingSend, type PopupPos, type QuickCommand, type SpeechRecognitionLike } from "./app/helpers.ts";
+import { INPUT_HISTORY_LIMIT, MAX_ATTACHMENTS, MAX_ATTACHMENT_BYTES, applyRun, botPresence, displayPhaseOf, loadInputHistory, loadQuickCommands, loadVoiceSettings, markCompletionSeen, newClientTurnId, pendingTurn, popupPosition, presenceDotClass, presenceLabel, saveInputHistory, saveQuickCommands, saveVoiceSettings, speechRecognitionCtor, statusLabel, statusPillClass, type Connection, type PendingAttachment, type PendingSend, type PopupPos, type QuickCommand, type SpeechRecognitionLike } from "./app/helpers.ts";
 import { dialogChunks, pageChunks, preloadDialog, preloadPage, preloadUiChunks, type DialogKey, type PageKey } from "./app/chunk-preload.ts";
 import { prefetchData } from "./app/prefetch-data.ts";
 import { HistoryDialog } from "./history-dialog.tsx";
@@ -118,6 +118,24 @@ function WindowControls() {
   );
 }
 
+const SIDEBAR_WIDTH_KEY = "hl.sidebar.width";
+const SIDEBAR_WIDTH_DEFAULT = 256;
+const SIDEBAR_WIDTH_MIN = 220;
+const SIDEBAR_WIDTH_MAX = 480;
+
+function clampSidebarWidth(value: number): number {
+  return Math.min(SIDEBAR_WIDTH_MAX, Math.max(SIDEBAR_WIDTH_MIN, Math.round(value)));
+}
+
+function readSidebarWidth(): number {
+  try {
+    const raw = localStorage.getItem(SIDEBAR_WIDTH_KEY);
+    const parsed = raw ? Number(raw) : NaN;
+    return Number.isFinite(parsed) ? clampSidebarWidth(parsed) : SIDEBAR_WIDTH_DEFAULT;
+  } catch {
+    return SIDEBAR_WIDTH_DEFAULT;
+  }
+}
 
 export function App() {
   const [meta, setMeta] = useState<WebMeta | null>(null);
@@ -185,6 +203,8 @@ export function App() {
   const [pinned, setPinned] = useState(true);
   const [drawerOpen, setDrawerOpen] = useState(false);
   const [collapsed, setCollapsed] = useState(false);
+  const [sidebarWidth, setSidebarWidth] = useState(readSidebarWidth);
+  const [sidebarResizing, setSidebarResizing] = useState(false);
   const [botSearch, setBotSearch] = useState("");
   const [otherCollapsed, setOtherCollapsed] = useState(false);
   const [collapsedGroups, setCollapsedGroups] = useState<string[]>([]);
@@ -312,6 +332,52 @@ export function App() {
       }
       return next;
     });
+  }
+
+  function persistSidebarWidth(value: number): void {
+    try {
+      localStorage.setItem(SIDEBAR_WIDTH_KEY, String(value));
+    } catch {
+      // 存储不可用时只在本次会话生效
+    }
+  }
+
+  function startSidebarResize(event: React.PointerEvent<HTMLDivElement>): void {
+    if (event.button !== 0) return;
+    event.preventDefault();
+    // 捕获指针：拖到窗口外松手也能收到 pointerup，避免宽度/选中状态卡住
+    event.currentTarget.setPointerCapture?.(event.pointerId);
+    const startX = event.clientX;
+    const startWidth = sidebarWidth;
+    let next = startWidth;
+    setSidebarResizing(true);
+    const onMove = (moveEvent: PointerEvent): void => {
+      next = clampSidebarWidth(startWidth + moveEvent.clientX - startX);
+      setSidebarWidth(next);
+    };
+    const onUp = (): void => {
+      window.removeEventListener("pointermove", onMove);
+      window.removeEventListener("pointerup", onUp);
+      window.removeEventListener("pointercancel", onUp);
+      document.body.style.userSelect = "";
+      setSidebarResizing(false);
+      persistSidebarWidth(next);
+    };
+    document.body.style.userSelect = "none";
+    window.addEventListener("pointermove", onMove);
+    window.addEventListener("pointerup", onUp);
+    window.addEventListener("pointercancel", onUp);
+  }
+
+  function resetSidebarWidth(): void {
+    setSidebarWidth(SIDEBAR_WIDTH_DEFAULT);
+    persistSidebarWidth(SIDEBAR_WIDTH_DEFAULT);
+  }
+
+  function nudgeSidebarWidth(delta: number): void {
+    const next = clampSidebarWidth(sidebarWidth + delta);
+    setSidebarWidth(next);
+    persistSidebarWidth(next);
   }
 
   const applySnapshot = useCallback((snap: ConversationSnapshot, targetBotId = botIdRef.current) => {
@@ -2624,9 +2690,12 @@ export function App() {
       ) : null}
 
       <aside
+        style={{ "--sidebar-width": sidebarWidth + "px" } as React.CSSProperties}
         className={
-          "fixed inset-y-0 left-0 z-40 flex w-[286px] shrink-0 flex-col border-r border-black/[0.07] bg-[#fcfcfc]/90 backdrop-blur-2xl transition-all duration-300 ease-out md:static md:z-auto md:translate-x-0 md:bg-[#fcfcfc]/70 " +
-          (rail ? "md:w-[60px]" : "md:w-[286px]") +
+          "fixed inset-y-0 left-0 z-40 flex w-[286px] shrink-0 flex-col border-r border-black/[0.07] bg-[#fcfcfc]/90 backdrop-blur-2xl md:relative md:z-auto md:translate-x-0 md:bg-[#fcfcfc]/70 " +
+          (sidebarResizing ? "transition-none" : "transition-all duration-300 ease-out") +
+          " " +
+          (rail ? "md:w-[60px]" : "md:w-[var(--sidebar-width)]") +
           " " +
           (drawerOpen ? "translate-x-0 shadow-2xl" : "-translate-x-full")
         }
@@ -2708,7 +2777,7 @@ export function App() {
                   (mainBotEntry.id === botId ? "bg-black/[0.06]" : "hover:bg-black/[0.04]")
                 }
               >
-                <div className="flex items-center gap-2.5">
+                <div className="relative flex items-center gap-2.5">
                   <div className="relative shrink-0">
                     <div className="flex h-9 w-9 items-center justify-center rounded-full">
                       <BotAvatar
@@ -2720,15 +2789,8 @@ export function App() {
                         animated
                       />
                     </div>
-                    <span
-                      title={presenceLabel(mainPresence)}
-                      className={
-                        "absolute bottom-0 right-0 h-2.5 w-2.5 rounded-full ring-2 ring-[#fcfcfc] " +
-                        presenceDotClass(mainPresence)
-                      }
-                    />
                   </div>
-                  <div className="min-w-0 flex-1">
+                  <div className="min-w-0 flex-1 pr-[44px] md:pr-0">
                     <div className="flex items-center gap-1.5">
                       <span className="truncate text-[14px] font-semibold">
                         {mainBotEntry.name}
@@ -2737,22 +2799,38 @@ export function App() {
                         主
                       </span>
                     </div>
-                    <div className="truncate text-[13px] text-zinc-500">
-                      {statusLabel(mainPhase)} · 和你的主对话
+                    <div className="flex items-center gap-1.5 text-[13px] text-zinc-500">
+                      <span className="min-w-0 flex-1 truncate">
+                        {statusLabel(mainPhase)}
+                        <span className="hidden sm:inline"> · 和你的主对话</span>
+                      </span>
+                      <span
+                        title={presenceLabel(mainPresence)}
+                        className="ml-auto flex shrink-0 items-center gap-1 text-[10px] text-zinc-400 transition-opacity md:group-hover:opacity-0 md:group-focus-within:opacity-0"
+                      >
+                        <span
+                          className={
+                            "h-1.5 w-1.5 rounded-full " + presenceDotClass(mainPresence)
+                          }
+                        />
+                        {presenceLabel(mainPresence)}
+                      </span>
                     </div>
                   </div>
-                  <button
-                    type="button"
-                    onClick={(event) => {
-                      event.stopPropagation();
-                      openBotSettings(mainBotEntry.id);
-                    }}
-                    className="flex h-8 w-8 shrink-0 items-center justify-center rounded-md text-zinc-500 opacity-100 transition hover:bg-black/[0.05] hover:text-zinc-700 md:h-6 md:w-6 md:opacity-0 md:group-hover:opacity-100"
-                    aria-label={"配置 " + mainBotEntry.name}
-                    title="Bot 配置（右键）"
-                  >
-                    <SettingsIcon size={12} />
-                  </button>
+                  <div className="pointer-events-auto absolute right-0 top-1/2 z-10 flex -translate-y-1/2 items-center transition-opacity md:pointer-events-none md:opacity-0 md:group-hover:pointer-events-auto md:group-hover:opacity-100 md:group-focus-within:pointer-events-auto md:group-focus-within:opacity-100">
+                    <button
+                      type="button"
+                      onClick={(event) => {
+                        event.stopPropagation();
+                        openBotSettings(mainBotEntry.id);
+                      }}
+                      className="flex h-8 w-8 items-center justify-center rounded-md text-zinc-500 transition hover:bg-black/[0.05] hover:text-zinc-700 md:h-6 md:w-6"
+                      aria-label={"配置 " + mainBotEntry.name}
+                      title="Bot 配置（右键）"
+                    >
+                      <SettingsIcon size={12} />
+                    </button>
+                  </div>
                 </div>
                 <div className="mt-2 flex items-center gap-2 text-[11px] text-zinc-500">
                   {mainBotEntry.currentActivity ? (
@@ -2831,7 +2909,6 @@ export function App() {
                   presence={botPresence(item, connection)}
                   rail
                   onSelect={() => switchBot(item.id)}
-                  onOpenPanel={() => openPanel(item.id)}
                   onOpenSettings={() => openBotSettings(item.id)}
                 />
               ))
@@ -2880,7 +2957,6 @@ export function App() {
                                   phase={displayPhaseOf(item)}
                                   presence={botPresence(item, connection)}
                                   onSelect={() => switchBot(item.id)}
-                                  onOpenPanel={() => openPanel(item.id)}
                                   onOpenSettings={() => openBotSettings(item.id)}
                                 />
                               ))
@@ -2902,7 +2978,6 @@ export function App() {
                         phase={displayPhaseOf(item)}
                         presence={botPresence(item, connection)}
                         onSelect={() => switchBot(item.id)}
-                        onOpenPanel={() => openPanel(item.id)}
                         onOpenSettings={() => openBotSettings(item.id)}
                       />
                     ))
@@ -2911,55 +2986,65 @@ export function App() {
 
         <div className="mt-auto border-t border-black/[0.07] px-3 py-3">
           {rail ? (
-            <div className="flex flex-col items-center gap-1.5">
-              <span
-                title={"与本地服务的连接：" + connectionLabel(connection)}
-                className="flex h-6 w-6 items-center justify-center rounded-full"
-              >
-                <span className={"h-2 w-2 rounded-full " + connectionDot(connection)} />
-              </span>
-              <button
-                type="button"
-                onClick={() => void openSettings()}
-                {...warmDialog("settings")}
-                className="mx-auto flex h-9 w-9 items-center justify-center rounded-xl bg-black/[0.03] text-zinc-600 transition hover:bg-black/[0.05] hover:text-zinc-800"
-                aria-label="全局设置"
-                title="全局设置"
-              >
-                <SettingsIcon size={15} />
-              </button>
-            </div>
+            <button
+              type="button"
+              onClick={() => void openSettings()}
+              {...warmDialog("settings")}
+              className="mx-auto flex h-9 w-9 items-center justify-center rounded-xl bg-black/[0.03] text-zinc-600 transition hover:bg-black/[0.05] hover:text-zinc-800"
+              aria-label="全局设置"
+              title="全局设置"
+            >
+              <SettingsIcon size={15} />
+            </button>
           ) : (
-            <>
-              <div
-                role="status"
-                aria-live="polite"
-                title={"与本地服务的连接：" + connectionLabel(connection)}
-                className="mb-2 flex items-center gap-2 rounded-xl px-2 py-1.5 text-[12px] text-zinc-500"
-              >
-                <span
-                  className={"h-1.5 w-1.5 shrink-0 rounded-full " + connectionDot(connection)}
-                />
-                <span className="min-w-0 flex-1 truncate">{connectionLabel(connection)}</span>
-                {connection === "reconnecting" ? (
-                  <span className="shrink-0 text-[10px] text-zinc-400">自动重试</span>
-                ) : null}
-              </div>
-              <button
-                type="button"
-                onClick={() => void openSettings()}
-                {...warmDialog("settings")}
-                className="flex w-full items-center gap-2.5 rounded-xl px-2 py-2 text-left transition hover:bg-black/[0.045]"
-              >
-                <span className="flex h-7 w-7 shrink-0 items-center justify-center rounded-lg bg-black/[0.03] text-zinc-500">
-                  <SettingsIcon size={14} />
-                </span>
-                <span className="min-w-0 flex-1 truncate text-[13px] text-zinc-700">全局设置</span>
-                <span className="text-[11px] text-zinc-500">›</span>
-              </button>
-            </>
+            <button
+              type="button"
+              onClick={() => void openSettings()}
+              {...warmDialog("settings")}
+              className="flex w-full items-center gap-2.5 rounded-xl px-2 py-2 text-left transition hover:bg-black/[0.045]"
+            >
+              <span className="flex h-7 w-7 shrink-0 items-center justify-center rounded-lg bg-black/[0.03] text-zinc-500">
+                <SettingsIcon size={14} />
+              </span>
+              <span className="min-w-0 flex-1 truncate text-[13px] text-zinc-700">全局设置</span>
+              <span className="text-[11px] text-zinc-500">›</span>
+            </button>
           )}
         </div>
+
+        {!rail ? (
+          <div
+            role="separator"
+            aria-orientation="vertical"
+            aria-label="拖动调整侧栏宽度"
+            aria-valuenow={sidebarWidth}
+            aria-valuemin={SIDEBAR_WIDTH_MIN}
+            aria-valuemax={SIDEBAR_WIDTH_MAX}
+            tabIndex={0}
+            title="拖动调整宽度，双击恢复默认"
+            onPointerDown={startSidebarResize}
+            onDoubleClick={resetSidebarWidth}
+            onKeyDown={(event) => {
+              if (event.key === "ArrowLeft") {
+                event.preventDefault();
+                nudgeSidebarWidth(-16);
+              } else if (event.key === "ArrowRight") {
+                event.preventDefault();
+                nudgeSidebarWidth(16);
+              }
+            }}
+            className="group absolute inset-y-0 -right-1 z-20 hidden w-2 cursor-col-resize touch-none focus:outline-none md:block"
+          >
+            <span
+              className={
+                "pointer-events-none absolute inset-y-0 left-1/2 w-px -translate-x-1/2 transition-colors " +
+                (sidebarResizing
+                  ? "bg-black/30"
+                  : "bg-transparent group-hover:bg-black/20 group-focus-visible:bg-black/20")
+              }
+            />
+          </div>
+        ) : null}
       </aside>
 
       <main className="relative flex min-w-0 flex-1 flex-col">
