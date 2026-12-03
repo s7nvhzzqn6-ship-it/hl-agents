@@ -53,11 +53,11 @@ GET    /api/scheduled-tasks/bots
 
 ## 界面
 
-侧栏「定时任务」页支持全部 / 运行中 / 已暂停筛选、搜索、启停、立即运行、编辑弹窗与运行记录。编辑弹窗可指定 Bot；模型跟随所选 Bot 配置，不单独覆盖。保存、启停与删除后通过 `scheduled.changed` 事件刷新多标签页。
+聊天头部「知识库」旁的「定时任务」页支持全部 / 运行中 / 已暂停筛选、搜索、启停、立即运行、编辑弹窗与运行记录。新建任务自动归属创建时所在的 Bot，无需选择；编辑旧任务沿用原 Bot；列表与运行记录按 `botId` 查询参数在服务端过滤，只返回当前 Bot 的数据（指向工作流的任务按工作流归属判定）。模型跟随 Bot 配置，不单独覆盖。保存、启停与删除后通过 `scheduled.changed` 事件刷新多标签页。
 
 ## 工作流触发
 
-定时任务 / 事件触发器可以把执行内容设为工作流（提供 `workflowId`，与 `prompt` 二选一）。工作流本身是独立于 Bot 会话的固定流程，定义保存到 `~/.hl/web/workflows.json`，步骤为 `agent / condition / approval / notify / wait`；条件分支由宿主按安全表达式求值，不由模型决定拓扑。每次运行保存 `definitionSnapshot`，编辑定义不影响在途实例。
+定时任务 / 事件触发器可以把执行内容设为工作流（提供 `workflowId`，与 `prompt` 二选一）。工作流本身是独立于 Bot 会话的固定流程，定义保存到 `~/.hl/web/workflows.json`，步骤为 `agent / condition / approval / notify / wait`；条件分支由宿主按安全表达式求值，不由模型决定拓扑。定义记录创建时所在的 Bot（`botId`），Bot 步骤默认继承该 Bot，旧定义缺少该字段时按步骤自身 `botId` 归属与执行。工作流列表、运行记录与全局搜索按 `botId` 过滤，只显示当前 Bot 的流程。每次运行保存 `definitionSnapshot`，编辑定义不影响在途实例。
 
 相关接口：`/api/workflows`、`/api/workflows/:id/run`、`/api/workflow-runs`、`/api/workflow-runs/:id/retry`；审批复用 `POST /api/approvals/:id`。人工卡点超时默认 24 小时，重启后重发审批事件；等待步骤按 `resumeAt` 恢复，`running` 步骤标记为 `interrupted` 后可手动重试。
 

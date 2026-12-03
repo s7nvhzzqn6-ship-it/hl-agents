@@ -23,8 +23,8 @@ interface Ctx {
   botSummaries(includeSpecialists?: boolean): BotSummary[];
   memoryFacts(botId: string): Promise<{ facts: FactView[]; pendingCount: number }>;
   taskViews(filter: { status?: string; assigneeId?: string; limit?: number }): Promise<TaskView[]>;
-  scheduledTasksView(): Promise<ScheduledTasksView>;
-  workflowsView(): Promise<{ workflows: Array<{ id: string; name: string; updatedAt: number; enabled: boolean }> }>;
+  scheduledTasksView(botId?: string): Promise<ScheduledTasksView>;
+  workflowsView(botId?: string): Promise<{ workflows: Array<{ id: string; name: string; updatedAt: number; enabled: boolean }> }>;
 }
 
 function lower(text: string): string {
@@ -214,7 +214,7 @@ export const historyApi: HistoryApi = {
 
     // 5) 定时任务
     try {
-      const view = await this.scheduledTasksView();
+      const view = await this.scheduledTasksView(options.botId);
       for (const task of view.tasks) {
         if (scheduledHits.length >= limit) break;
         if (!matches(task.name + " " + (task.prompt ?? ""), text)) continue;
@@ -238,7 +238,7 @@ export const historyApi: HistoryApi = {
 
     // 6) 工作流
     try {
-      const view = await this.workflowsView();
+      const view = await this.workflowsView(options.botId);
       for (const workflow of view.workflows) {
         if (workflowHits.length >= limit) break;
         if (!matches(workflow.name, text)) continue;

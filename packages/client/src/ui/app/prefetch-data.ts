@@ -24,12 +24,12 @@ export function prefetchData(botId: string): () => void {
       writeViewCache("mcp", result.servers);
     },
     async () => {
-      if (readViewCache("scheduled")) return;
-      writeViewCache("scheduled", await api.scheduledTasks());
+      if (readViewCache("scheduled:" + botId)) return;
+      writeViewCache("scheduled:" + botId, await api.scheduledTasks(botId));
     },
     async () => {
-      if (readViewCache("workflows")) return;
-      writeViewCache("workflows", await api.workflows());
+      if (readViewCache("workflows:" + botId)) return;
+      writeViewCache("workflows:" + botId, await api.workflows(botId));
     },
     async () => {
       if (readViewCache("knowledge:" + botId)) return;

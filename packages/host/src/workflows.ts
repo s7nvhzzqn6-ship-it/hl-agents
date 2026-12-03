@@ -5,6 +5,7 @@ import type {
   NotificationChannel,
   WorkflowDefinition,
   WorkflowRunView,
+  WorkflowStep,
   WorkflowsView,
 } from "@hl/protocol";
 
@@ -47,6 +48,15 @@ function text(value: unknown, label: string, max: number): string {
   const trimmed = value.trim();
   if (trimmed.length > max) fail("WORKFLOW_INVALID", label + " must be at most " + max + " chars");
   return trimmed;
+}
+
+/** 工作流归属：新定义用 botId；旧定义退回第一个 Bot 步骤。 */
+export function workflowOwnerId(workflow: WorkflowDefinition): string | undefined {
+  if (workflow.botId) return workflow.botId;
+  const agent = workflow.steps.find(
+    (step): step is Extract<WorkflowStep, { type: "agent" }> => step.type === "agent",
+  );
+  return agent?.botId;
 }
 
 /** 归一化工作流定义；步骤 id 唯一，条件目标必须指向存在的步骤。 */
@@ -168,6 +178,7 @@ export function normalizeWorkflowDefinition(raw: unknown, now = Date.now()): Wor
   return {
     id: typeof item.id === "string" && SAFE_ID.test(item.id) ? item.id : "wf-" + randomUUID(),
     name,
+    ...(typeof item.botId === "string" && SAFE_ID.test(item.botId) ? { botId: item.botId } : {}),
     steps,
     enabled: item.enabled !== false,
     draft: item.draft !== false,
@@ -270,7 +281,12 @@ export class WorkflowStore {
     if (!existing && data.workflows.length >= MAX_WORKFLOWS) {
       fail("WORKFLOW_LIMIT", "workflow limit reached", 409);
     }
-    const saved: WorkflowDefinition = { ...definition, createdAt: existing?.createdAt ?? now, updatedAt: now };
+    const saved: WorkflowDefinition = {
+      ...definition,
+      ...(definition.botId === undefined && existing?.botId ? { botId: existing.botId } : {}),
+      createdAt: existing?.createdAt ?? now,
+      updatedAt: now,
+    };
     const workflows = existing
       ? data.workflows.map((entry) => (entry.id === saved.id ? saved : entry))
       : [...data.workflows, saved];

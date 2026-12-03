@@ -736,7 +736,10 @@ export const api = {
     }),
   mcpReloadAll: (): Promise<{ servers: McpServerView[] }> =>
     request<{ servers: McpServerView[] }>("/api/mcp/reload", { method: "POST" }),
-  scheduledTasks: (): Promise<ScheduledTasksView> => request<ScheduledTasksView>("/api/scheduled-tasks"),
+  scheduledTasks: (botId?: string): Promise<ScheduledTasksView> =>
+    request<ScheduledTasksView>(
+      "/api/scheduled-tasks" + (botId ? "?botId=" + encodeURIComponent(botId) : ""),
+    ),
   scheduledTaskBots: (): Promise<BotOptionView[]> =>
     request<BotOptionView[]>("/api/scheduled-tasks/bots"),
   scheduledTaskPreview: (schedule: {
@@ -780,7 +783,8 @@ export const api = {
     request<ScheduledTaskRunView>("/api/scheduled-tasks/" + encodeURIComponent(id) + "/run", {
       method: "POST",
     }),
-  workflows: (): Promise<WorkflowsView> => request<WorkflowsView>("/api/workflows"),
+  workflows: (botId?: string): Promise<WorkflowsView> =>
+    request<WorkflowsView>("/api/workflows" + (botId ? "?botId=" + encodeURIComponent(botId) : "")),
   workflowCreate: (input: Partial<WorkflowDefinition>): Promise<WorkflowDefinition> =>
     request<WorkflowDefinition>("/api/workflows", {
       method: "POST",

@@ -14,7 +14,7 @@ import type {
   WorkflowsView,
 } from "@hl/protocol";
 import { HttpError } from "./errors.ts";
-import { WorkflowError, WorkflowStore } from "../workflows.ts";
+import { WorkflowError, WorkflowStore, workflowOwnerId } from "../workflows.ts";
 import { evaluateWorkflowExpression } from "../workflow-expression.ts";
 
 const MAX_STEPS_PER_RUN = 50;
@@ -131,9 +131,15 @@ export const workflowApi = {
     return await this.runWorkflowForTrigger(workflowId, trigger, source);
   },
 
-  async workflowsView(this: Ctx): Promise<WorkflowsView> {
+  async workflowsView(this: Ctx, botId?: string): Promise<WorkflowsView> {
+    const view = await this.workflows.view(await this.scheduledTaskBots());
+    if (!botId) return { ...view, workspace: this.workspace };
+    const workflows = view.workflows.filter((entry) => workflowOwnerId(entry) === botId);
+    const ownedIds = new Set(workflows.map((entry) => entry.id));
     return {
-      ...(await this.workflows.view(await this.scheduledTaskBots())),
+      ...view,
+      workflows,
+      runs: view.runs.filter((run) => ownedIds.has(run.workflowId)),
       workspace: this.workspace,
     };
   },

@@ -1112,6 +1112,8 @@ export type WorkflowStep =
 export interface WorkflowDefinition {
   id: string;
   name: string;
+  /** 创建时所在的 Bot；Bot 步骤默认继承此 Bot。旧数据可能缺失。 */
+  botId?: string;
   steps: WorkflowStep[];
   enabled: boolean;
   draft: boolean;

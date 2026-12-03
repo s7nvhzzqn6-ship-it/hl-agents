@@ -976,7 +976,7 @@ async function routeApi(
 
   if (url.pathname === "/api/scheduled-tasks") {
     if (method === "GET") {
-      sendJson(res, 200, await ctx.manager.scheduledTasksView());
+      sendJson(res, 200, await ctx.manager.scheduledTasksView(url.searchParams.get("botId") || undefined));
       return;
     }
     if (method === "POST") {
@@ -1035,7 +1035,7 @@ async function routeApi(
 
   if (url.pathname === "/api/workflows") {
     if (method === "GET") {
-      sendJson(res, 200, await ctx.manager.workflowsView());
+      sendJson(res, 200, await ctx.manager.workflowsView(url.searchParams.get("botId") || undefined));
       return;
     }
     if (method === "POST") {

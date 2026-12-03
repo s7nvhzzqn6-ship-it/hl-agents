@@ -29,11 +29,14 @@ const RUN_LABELS: Record<WorkflowRunView["status"], string> = {
   cancelled: "已取消",
 };
 
-const TEMPLATES: Array<{ name: string; steps: WorkflowStep[] }> = [
+/** 模板不绑定具体 Bot，创建时用当前主助手补全。 */
+type TemplateStep<T = WorkflowStep> = T extends { type: "agent" } ? Omit<T, "botId"> : T;
+
+const TEMPLATES: Array<{ name: string; steps: TemplateStep[] }> = [
   {
     name: "日报汇总",
     steps: [
-      { id: "build", label: "生成日报", type: "agent", botId: "main", prompt: "汇总今天的关键信息，生成日报" },
+      { id: "build", label: "生成日报", type: "agent", prompt: "汇总今天的关键信息，生成日报" },
       {
         id: "check",
         label: "判断是否成功",
@@ -55,23 +58,33 @@ const TEMPLATES: Array<{ name: string; steps: WorkflowStep[] }> = [
   {
     name: "文件到达处理",
     steps: [
-      { id: "handle", label: "处理文件", type: "agent", botId: "main", prompt: "处理新到达的文件 {{event.path}}" },
+      { id: "handle", label: "处理文件", type: "agent", prompt: "处理新到达的文件 {{event.path}}" },
       { id: "done", label: "处理结果", type: "notify", message: "文件处理完成", channels: [{ type: "desktop" }] },
     ],
   },
   {
     name: "审批后发布",
     steps: [
-      { id: "draft", label: "生成草稿", type: "agent", botId: "main", prompt: "准备发布内容" },
+      { id: "draft", label: "生成草稿", type: "agent", prompt: "准备发布内容" },
       { id: "review", label: "人工确认", type: "approval", title: "确认发布内容", onReject: "abort" },
       { id: "publish", label: "发布通知", type: "notify", message: "已发布", channels: [{ type: "desktop" }] },
     ],
   },
 ];
 
-function blankStep(type: WorkflowStep["type"], ids: string[]): WorkflowStep {
+function templateInput(template: (typeof TEMPLATES)[number], botId: string): Partial<WorkflowDefinition> {
+  return {
+    name: template.name,
+    botId,
+    steps: template.steps.map((step) => (step.type === "agent" ? { ...step, botId } : step)),
+    enabled: true,
+    draft: true,
+  };
+}
+
+function blankStep(type: WorkflowStep["type"], ids: string[], botId: string): WorkflowStep {
   const id = "step-" + Math.random().toString(36).slice(2, 8);
-  if (type === "agent") return { id, label: "Bot 步骤", type, botId: ids[0] ?? "main", prompt: "" };
+  if (type === "agent") return { id, label: "Bot 步骤", type, botId, prompt: "" };
   if (type === "condition") {
     return {
       id,
@@ -93,6 +106,7 @@ function WorkflowEditor({
   initial,
   bots,
   triggers,
+  currentBotId,
   onSave,
   onClose,
   onError,
@@ -101,6 +115,7 @@ function WorkflowEditor({
   initial: WorkflowDefinition | "new" | null;
   bots: BotOptionView[];
   triggers: ScheduledTaskView[];
+  currentBotId: string;
   onSave: (definition: Partial<WorkflowDefinition>) => Promise<void>;
   onClose: () => void;
   onError: (message: string) => void;
@@ -111,9 +126,19 @@ function WorkflowEditor({
   ) => Promise<void>;
 }) {
   const template = initial === "new" || !initial ? TEMPLATES[0]! : null;
+  const activeBots = bots.filter((bot) => bot.status === "active");
+  const defaultBotId =
+    activeBots.find((bot) => bot.id === currentBotId)?.id ??
+    activeBots.find((bot) => bot.kind === "main")?.id ??
+    activeBots[0]?.id ??
+    currentBotId;
   const [name, setName] = useState(initial && initial !== "new" ? initial.name : template?.name ?? "");
   const [steps, setSteps] = useState<WorkflowStep[]>(
-    initial && initial !== "new" ? structuredClone(initial.steps) : structuredClone(template?.steps ?? []),
+    initial && initial !== "new"
+      ? structuredClone(initial.steps)
+      : (template?.steps ?? []).map((entry) =>
+          entry.type === "agent" ? { ...entry, botId: defaultBotId } : entry,
+        ),
   );
   const [selected, setSelected] = useState(0);
   const [enabled, setEnabled] = useState(initial && initial !== "new" ? initial.enabled : true);
@@ -125,7 +150,6 @@ function WorkflowEditor({
   const workflowId = initial && initial !== "new" ? initial.id : "";
   const step = steps[selected];
   const ids = steps.map((entry) => entry.id);
-  const activeBots = bots.filter((bot) => bot.status === "active");
 
   function patchStep(patch: Partial<WorkflowStep>): void {
     setSteps((current) => current.map((entry, index) => (index === selected ? { ...entry, ...patch } as WorkflowStep : entry)));
@@ -135,7 +159,13 @@ function WorkflowEditor({
     if (!name.trim() || steps.length === 0 || saving) return;
     setSaving(true);
     try {
-      await onSave({ name: name.trim(), steps, enabled, draft });
+      await onSave({
+        name: name.trim(),
+        botId: initial && initial !== "new" ? initial.botId ?? defaultBotId : defaultBotId,
+        steps,
+        enabled,
+        draft,
+      });
     } catch (error) {
       onError(error instanceof Error ? error.message : String(error));
     } finally {
@@ -187,7 +217,10 @@ function WorkflowEditor({
                     key={type}
                     type="button"
                     onClick={() => {
-                      setSteps((current) => [...current, blankStep(type, current.map((entry) => entry.id))]);
+                      setSteps((current) => [
+                        ...current,
+                        blankStep(type, current.map((entry) => entry.id), defaultBotId),
+                      ]);
                       setSelected(steps.length);
                     }}
                     className="rounded-lg bg-white px-2 py-1 text-[11px] text-zinc-700 ring-1 ring-black/10"
@@ -265,18 +298,15 @@ function WorkflowEditor({
                   </label>
                   {step.type === "agent" ? (
                     <>
-                      <label className="block">
-                        <span className="mb-1 block text-[12px] text-zinc-600">Bot</span>
-                        <select
-                          value={step.botId}
-                          onChange={(event) => patchStep({ botId: event.target.value })}
-                          className="h-9 w-full rounded-lg border border-black/[0.09] bg-white px-2 text-[13px]"
-                        >
-                          {activeBots.map((bot) => (
-                            <option key={bot.id} value={bot.id}>{bot.name}</option>
-                          ))}
-                        </select>
-                      </label>
+                      <div className="rounded-lg border border-black/[0.06] bg-zinc-50 p-2.5">
+                        <div className="text-[12px] text-zinc-600">执行 Bot</div>
+                        <p className="mt-0.5 text-[12px] text-zinc-700" data-testid="workflow-step-bot-auto">
+                          自动使用 {bots.find((bot) => bot.id === step.botId)?.name ?? "当前 Bot"}
+                          <span className="ml-1 text-zinc-400">
+                            {step.botId === defaultBotId ? "（当前 Bot）" : "（沿用原 Bot）"}
+                          </span>
+                        </p>
+                      </div>
                       <label className="block">
                         <span className="mb-1 block text-[12px] text-zinc-600">指令</span>
                         <textarea
@@ -493,13 +523,19 @@ export function WorkflowsPage({
   onError,
   refreshToken,
   focusRunId,
+  onOpenScheduled,
+  currentBotId,
 }: {
   onClose: () => void;
   onError: (message: string) => void;
   refreshToken: number;
   focusRunId?: string | null;
+  onOpenScheduled: () => void;
+  currentBotId: string;
 }) {
-  const [view, setView] = useState<WorkflowsView | null>(() => readViewCache<WorkflowsView>("workflows"));
+  const [view, setView] = useState<WorkflowsView | null>(() =>
+    readViewCache<WorkflowsView>("workflows:" + currentBotId),
+  );
   const [triggers, setTriggers] = useState<ScheduledTaskView[]>([]);
   const [tab, setTab] = useState<"definitions" | "runs" | "approvals">("definitions");
   const [editing, setEditing] = useState<WorkflowDefinition | "new" | null>(null);
@@ -512,13 +548,16 @@ export function WorkflowsPage({
 
   const load = useCallback(async (): Promise<void> => {
     try {
-      const [workflows, scheduled] = await Promise.all([api.workflows(), api.scheduledTasks()]);
-      setView(writeViewCache("workflows", workflows));
+      const [workflows, scheduled] = await Promise.all([
+        api.workflows(currentBotId),
+        api.scheduledTasks(currentBotId),
+      ]);
+      setView(writeViewCache("workflows:" + currentBotId, workflows));
       setTriggers(scheduled.tasks.filter((task) => !!task.workflowId));
     } catch (error) {
       onError(error instanceof Error ? error.message : String(error));
     }
-  }, [onError]);
+  }, [onError, currentBotId]);
 
   useEffect(() => {
     void load();
@@ -528,6 +567,11 @@ export function WorkflowsPage({
     () => (view?.runs ?? []).filter((run) => run.status === "waiting_approval"),
     [view],
   );
+  const ownerBotId = useMemo(() => {
+    const bots = view?.bots ?? [];
+    if (bots.some((bot) => bot.id === currentBotId && bot.status === "active")) return currentBotId;
+    return bots.find((bot) => bot.kind === "main" && bot.status === "active")?.id ?? currentBotId;
+  }, [view, currentBotId]);
 
   async function act(run: () => Promise<unknown>): Promise<void> {
     setBusy(true);
@@ -641,6 +685,14 @@ export function WorkflowsPage({
           <h1 className="text-[15px] font-semibold text-zinc-900">工作流</h1>
           <p className="truncate text-[11px] text-zinc-500">固定步骤流程：Bot 步骤、条件分支、人工卡点与通知</p>
         </div>
+        <button
+          type="button"
+          data-testid="workflow-back-to-scheduled"
+          onClick={onOpenScheduled}
+          className="h-9 rounded-lg bg-black/[0.05] px-3 text-[12px] text-zinc-700 hover:bg-black/[0.09]"
+        >
+          返回定时任务
+        </button>
         <button type="button" onClick={() => void load()} className="rounded-lg bg-black/[0.05] px-3 py-1.5 text-[12px] text-zinc-700">
           刷新
         </button>
@@ -695,7 +747,7 @@ export function WorkflowsPage({
                     <button
                       key={template.name}
                       type="button"
-                      onClick={() => void act(() => api.workflowCreate({ ...template, enabled: true, draft: true }))}
+                      onClick={() => void act(() => api.workflowCreate(templateInput(template, ownerBotId)))}
                       className="rounded-lg border border-black/10 bg-white px-3 py-2 text-[12px] text-zinc-700"
                     >
                       从「{template.name}」开始
@@ -719,6 +771,8 @@ export function WorkflowsPage({
                   </label>
                 </div>
                 <p className="mt-1 text-[11px] text-zinc-500">
+                  所属 Bot：{view?.bots.find((bot) => bot.id === workflow.botId)?.name ?? workflow.botId ?? "当前 Bot"}
+                  <span className="mx-1 text-zinc-300">·</span>
                   {workflow.steps.map((step) => step.label || step.id).join(" → ")}
                 </p>
                 <div className="mt-3 flex justify-end gap-2 text-[11px]">
@@ -770,6 +824,7 @@ export function WorkflowsPage({
           initial={editing}
           bots={view?.bots ?? []}
           triggers={triggers}
+          currentBotId={ownerBotId}
           onSave={save}
           onClose={() => setEditing(null)}
           onError={onError}

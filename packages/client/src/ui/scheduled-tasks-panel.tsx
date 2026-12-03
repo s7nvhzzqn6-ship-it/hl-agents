@@ -85,6 +85,7 @@ function TaskEditor({
   initial,
   bots,
   workflows,
+  currentBotId,
   onSave,
   onClose,
   onError,
@@ -92,6 +93,7 @@ function TaskEditor({
   initial: ScheduledTaskView | null;
   bots: BotOptionView[];
   workflows: WorkflowDefinition[];
+  currentBotId: string;
   onSave: (input: ScheduledTaskInput) => Promise<void>;
   onClose: () => void;
   onError: (message: string) => void;
@@ -101,7 +103,9 @@ function TaskEditor({
   const initialBotId =
     initial?.botId && activeBots.some((bot) => bot.id === initial.botId)
       ? initial.botId
-      : fallbackBotId;
+      : activeBots.some((bot) => bot.id === currentBotId)
+        ? currentBotId
+        : fallbackBotId;
   const [name, setName] = useState(initial?.name ?? "");
   const [targetMode, setTargetMode] = useState<"prompt" | "workflow">(initial?.workflowId ? "workflow" : "prompt");
   const [workflowId, setWorkflowId] = useState(initial?.workflowId ?? workflows[0]?.id ?? "");
@@ -291,24 +295,18 @@ function TaskEditor({
           )}
 
           {targetMode === "prompt" ? (
-          <label className="block">
-            <span className="mb-1.5 block text-[12px] font-medium text-zinc-600">执行 Bot</span>
-            <select
-              data-testid="scheduled-task-bot"
-              value={botId}
-              onChange={(event) => setBotId(event.target.value)}
-              className="h-10 w-full rounded-xl border border-black/[0.09] bg-white px-3 text-[13px] focus:border-black/20 focus:outline-none"
-            >
-              {activeBots.map((bot) => (
-                <option key={bot.id} value={bot.id}>
-                  {bot.name} · {bot.kind === "main" ? "主助手" : `专助手${bot.domain ? " · " + bot.domain : ""}`}
-                </option>
-              ))}
-            </select>
+          <div className="rounded-xl border border-black/[0.06] bg-zinc-50 p-3">
+            <div className="text-[12px] font-medium text-zinc-600">执行 Bot</div>
+            <p className="mt-1 text-[12px] text-zinc-700" data-testid="scheduled-task-bot-auto">
+              自动使用 {bots.find((bot) => bot.id === botId)?.name ?? "当前 Bot"}
+              <span className="ml-1 text-zinc-400">
+                {initial?.botId && initial.botId !== botId ? "（沿用原 Bot）" : "（当前 Bot，可按需分派专助手）"}
+              </span>
+            </p>
             <span className="mt-1.5 block text-[11px] text-zinc-400">
               模型：{model || "未配置"} · 跟随 Bot 配置，任务不单独覆盖模型
             </span>
-          </label>
+          </div>
           ) : null}
 
           <div className="rounded-xl border border-black/[0.06] bg-zinc-50 p-3">
@@ -580,14 +578,16 @@ export function ScheduledTasksPage({
   onError,
   refreshToken,
   onOpenWorkflows,
+  currentBotId,
 }: {
   onClose: () => void;
   onError: (message: string) => void;
   refreshToken: number;
   onOpenWorkflows?: () => void;
+  currentBotId: string;
 }) {
   const [view, setView] = useState<ScheduledTasksView | null>(() =>
-    readViewCache<ScheduledTasksView>("scheduled"),
+    readViewCache<ScheduledTasksView>("scheduled:" + currentBotId),
   );
   const [workflows, setWorkflows] = useState<WorkflowDefinition[]>([]);
   const [tab, setTab] = useState<"tasks" | "runs">("tasks");
@@ -600,8 +600,11 @@ export function ScheduledTasksPage({
 
   const load = useCallback(async (): Promise<void> => {
     try {
-      const [next, workflowView] = await Promise.all([api.scheduledTasks(), api.workflows()]);
-      setView(writeViewCache("scheduled", next));
+      const [next, workflowView] = await Promise.all([
+        api.scheduledTasks(currentBotId),
+        api.workflows(currentBotId),
+      ]);
+      setView(writeViewCache("scheduled:" + currentBotId, next));
       setWorkflows(workflowView.workflows);
       if (next.bots.length > 0 && !next.bots.some((bot) => bot.status === "active")) {
         onError("没有可用的 Bot，请先在侧栏创建或启用 Bot");
@@ -609,7 +612,7 @@ export function ScheduledTasksPage({
     } catch (error) {
       onError(error instanceof Error ? error.message : String(error));
     }
-  }, [onError]);
+  }, [onError, currentBotId]);
 
   useEffect(() => {
     void load();
@@ -678,7 +681,7 @@ export function ScheduledTasksPage({
         </button>
         <div className="min-w-0 flex-1">
           <h1 className="text-[15px] font-semibold text-zinc-900">定时任务</h1>
-          <p className="truncate text-[11px] text-zinc-500">到点把指令交给指定 Bot，支持主助手与专助手</p>
+          <p className="truncate text-[11px] text-zinc-500">到点自动交给主助手执行，支持 cron、文件变化与 webhook 触发</p>
         </div>
         <button
           type="button"
@@ -963,6 +966,7 @@ export function ScheduledTasksPage({
           initial={editing === "new" ? null : editing}
           bots={view?.bots ?? []}
           workflows={workflows}
+          currentBotId={currentBotId}
           onSave={save}
           onClose={() => setEditing(null)}
           onError={onError}

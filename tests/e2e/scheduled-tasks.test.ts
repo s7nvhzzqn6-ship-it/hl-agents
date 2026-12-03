@@ -230,6 +230,15 @@ test("scheduled: CRUD, bot options including specialists, run-now and tick execu
     const specialistRun = await waitRun(server, cookie, specialistId);
     assert.equal(specialistRun.status, "succeeded");
     assert.equal(specialistRun.summary, "定时专助手任务完成");
+
+    const mainOnly = (await call(server, cookie, "/api/scheduled-tasks?botId=main")).json as ScheduledTasksView;
+    assert.equal(mainOnly.tasks.some((task) => task.id === id), true);
+    assert.equal(mainOnly.tasks.some((task) => task.id === specialistId), false);
+    assert.equal(mainOnly.runs.some((run) => run.taskId === specialistId), false);
+    const healthOnly = (await call(server, cookie, "/api/scheduled-tasks?botId=health")).json as ScheduledTasksView;
+    assert.deepEqual(healthOnly.tasks.map((task) => task.id), [specialistId]);
+    assert.equal(healthOnly.runs.some((run) => run.taskId === id), false);
+
     const tasks = await call(server, cookie, "/api/tasks?assigneeId=health");
     assert.equal(tasks.json.length, 1);
     assert.equal(tasks.json[0].status, "succeeded");

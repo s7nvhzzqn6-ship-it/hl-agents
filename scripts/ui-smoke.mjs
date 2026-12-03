@@ -417,19 +417,33 @@ try {
   await page.locator('button[aria-label="关闭 连接器"]').click();
   const connectorsBack = await page.locator("textarea").isVisible();
 
-  // —— 侧栏 → 工作流：独立入口、模板空状态与页面 ——
-  await page.locator('[data-testid="open-workflows"]').click();
+  // —— 定时任务页 → 工作流：无侧栏入口、模板空状态、返回定时任务 ——
+  await page.locator('[data-testid="open-scheduled-tasks"]').click();
+  await page.locator('[data-testid="scheduled-tasks-page"]').waitFor({ timeout: 10_000 });
+  await page
+    .locator('[data-testid="scheduled-tasks-page"]')
+    .getByRole("button", { name: "工作流", exact: true })
+    .click();
   await page.locator('[data-testid="workflows-page"]').waitFor({ timeout: 10_000 });
   const workflows = {
     page: true,
     create: await page.locator('[data-testid="workflow-create"]').isVisible(),
     template: await page.getByText("从「日报汇总」开始").isVisible(),
+    noSidebarEntry: (await page.locator('[data-testid="open-workflows"]').count()) === 0,
+    botSelectHidden: false,
+    back: false,
   };
+  await page.locator('[data-testid="workflow-create"]').click();
+  workflows.botSelectHidden =
+    (await page.locator('[data-testid="workflow-step-bot-auto"]').isVisible()) &&
+    (await page.locator("div.fixed.inset-0.z-50 select").count()) === 0;
+  await page.getByRole("button", { name: "取消", exact: true }).click();
   await page.screenshot({ path: "/tmp/hl-web-workflows.png" });
-  await page.locator('button[aria-label="关闭 工作流"]').click();
+  await page.locator('[data-testid="workflow-back-to-scheduled"]').click();
+  await page.locator('[data-testid="scheduled-tasks-page"]').waitFor({ timeout: 10_000 });
+  workflows.back = await page.locator('[data-testid="scheduled-tasks-page"]').isVisible();
 
-  // —— 侧栏 → 定时任务：列表、新建弹窗、指定 Bot、开关与运行记录 ——
-  await page.locator('[data-testid="open-scheduled-tasks"]').click();
+  // —— 定时任务页（顶栏知识库旁入口已进入）：列表、新建弹窗、自动归属 Bot、开关与运行记录 ——
   await page.locator('[data-testid="scheduled-tasks-page"]').waitFor({ timeout: 10_000 });
   await page.waitForFunction(() => {
     const button = document.querySelector('[data-testid="scheduled-task-create"]');
@@ -437,7 +451,7 @@ try {
   }, undefined, { timeout: 10_000 });
   const scheduled = {
     page: true,
-    options: 0,
+    autoBot: false,
     card: false,
     toggled: false,
     runsTab: false,
@@ -446,7 +460,9 @@ try {
   if (await page.locator('[data-testid="scheduled-task-create"]').isEnabled()) {
     await page.locator('[data-testid="scheduled-task-create"]').click();
     await page.getByRole("dialog", { name: "新建定时任务" }).waitFor({ timeout: 5_000 });
-    scheduled.options = await page.locator('[data-testid="scheduled-task-bot"] option').count();
+    scheduled.autoBot = (
+      await page.locator('[data-testid="scheduled-task-bot-auto"]').innerText()
+    ).includes("当前 Bot");
     await page.locator('[data-testid="scheduled-task-name"]').fill("UI 冒烟任务");
     await page.locator("textarea").last().fill("定时看看今日股票");
     const nowPlus = new Date(Date.now() + 60_000);
@@ -750,10 +766,16 @@ try {
     mcpImportDrawer &&
     mcpPageBack;
   const sidebarOk = sidebar.group && sidebar.filtered && sidebar.groupCollapsed && sidebar.otherCollapsed;
-  const workflowsOk = workflows.page && workflows.create && workflows.template;
+  const workflowsOk =
+    workflows.page &&
+    workflows.create &&
+    workflows.template &&
+    workflows.noSidebarEntry &&
+    workflows.botSelectHidden &&
+    workflows.back;
   const scheduledOk =
     scheduled.page &&
-    scheduled.options >= 1 &&
+    scheduled.autoBot &&
     scheduled.card &&
     scheduled.toggled &&
     scheduled.runsTab &&

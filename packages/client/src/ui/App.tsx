@@ -2838,58 +2838,6 @@ export function App() {
         </div>
 
         <div className="mt-auto border-t border-black/[0.07] px-3 py-3">
-          <button
-            type="button"
-            data-testid="open-workflows"
-            {...warmPage("workflows")}
-            onClick={() => {
-              void openPage("workflows");
-              setDrawerOpen(false);
-            }}
-            aria-label="工作流"
-            title="工作流"
-            className={
-              rail
-                ? "mx-auto mb-1 flex h-9 w-9 items-center justify-center rounded-xl bg-black/[0.03] text-zinc-600 transition hover:bg-black/[0.05] hover:text-zinc-900"
-                : "mb-1 flex w-full items-center gap-2.5 rounded-xl px-2 py-2 text-left transition hover:bg-black/[0.045]"
-            }
-          >
-            <span className="flex h-7 w-7 shrink-0 items-center justify-center rounded-lg bg-black/[0.03] text-[12px] font-semibold text-zinc-500">
-              流
-            </span>
-            {!rail ? (
-              <>
-                <span className="min-w-0 flex-1 truncate text-[13px] text-zinc-700">工作流</span>
-                <span className="text-[11px] text-zinc-500">›</span>
-              </>
-            ) : null}
-          </button>
-          <button
-            type="button"
-            data-testid="open-scheduled-tasks"
-            {...warmPage("scheduled")}
-            onClick={() => {
-              void openPage("scheduled");
-              setDrawerOpen(false);
-            }}
-            aria-label="定时任务"
-            title="定时任务"
-            className={
-              rail
-                ? "mx-auto mb-1 flex h-9 w-9 items-center justify-center rounded-xl bg-black/[0.03] text-zinc-600 transition hover:bg-black/[0.05] hover:text-zinc-900"
-                : "mb-1 flex w-full items-center gap-2.5 rounded-xl px-2 py-2 text-left transition hover:bg-black/[0.045]"
-            }
-          >
-            <span className="flex h-7 w-7 shrink-0 items-center justify-center rounded-lg bg-black/[0.03] text-zinc-500">
-              <ClockIcon size={14} />
-            </span>
-            {!rail ? (
-              <>
-                <span className="min-w-0 flex-1 truncate text-[13px] text-zinc-700">定时任务</span>
-                <span className="text-[11px] text-zinc-500">›</span>
-              </>
-            ) : null}
-          </button>
           {rail ? (
             <button
               type="button"
@@ -3055,6 +3003,18 @@ export function App() {
             </button>
             <button
               type="button"
+              data-testid="open-scheduled-tasks"
+              onClick={() => void openPage("scheduled")}
+              {...warmPage("scheduled")}
+              aria-label="定时任务"
+              title="定时任务"
+              className="flex h-8 items-center gap-1.5 rounded-lg px-2 text-zinc-500 transition hover:bg-black/[0.05] hover:text-zinc-800"
+            >
+              <ClockIcon size={15} />
+              <span className="hidden text-[11px] sm:inline">定时任务</span>
+            </button>
+            <button
+              type="button"
               onClick={() => setDockOpen((open) => !open)}
               aria-label="Bot 面板"
               title="Bot 面板"
@@ -3209,6 +3169,7 @@ export function App() {
             onError={setError}
             refreshToken={scheduledVersion}
             onOpenWorkflows={() => void openPage("workflows")}
+            currentBotId={botId}
           />
         ) : null}
         {workflowsOpen ? (
@@ -3217,6 +3178,8 @@ export function App() {
             onError={setError}
             refreshToken={workflowsVersion}
             focusRunId={new URLSearchParams(window.location.search).get("workflowRun")}
+            onOpenScheduled={() => void openPage("scheduled")}
+            currentBotId={botId}
           />
         ) : null}
         </Suspense>

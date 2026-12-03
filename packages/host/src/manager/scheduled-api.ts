@@ -20,6 +20,7 @@ import {
 import { FileTriggerWatcher } from "../triggers/file-watcher.ts";
 import { detectSecret } from "../secrets.ts";
 import { NotificationDispatcher } from "../notifications.ts";
+import { workflowOwnerId, type WorkflowStore } from "../workflows.ts";
 import type { BotRegistry } from "../bots.ts";
 import type { TaskStore } from "../tasks.ts";
 import { HttpError } from "./errors.ts";
@@ -63,6 +64,7 @@ function renderTriggerPrompt(prompt: string, event: TriggerEvent): string {
 
 interface Ctx {
   scheduledTasks: ScheduledTaskStore;
+  workflows: WorkflowStore;
   schedulerTimer: NodeJS.Timeout | null;
   fileWatcher: FileTriggerWatcher | null;
   triggerSeen: Map<string, number>;
@@ -244,9 +246,19 @@ export const scheduledApi = {
     });
   },
 
-  async scheduledTasksView(this: Ctx, ): Promise<ScheduledTasksView> {
-    const view = await this.scheduledTasks.view();
-    return { ...view, bots: await this.scheduledTaskBots() };
+  async scheduledTasksView(this: Ctx, botId?: string): Promise<ScheduledTasksView> {
+    const [view, bots] = await Promise.all([this.scheduledTasks.view(), this.scheduledTaskBots()]);
+    if (!botId) return { ...view, bots };
+    const workflows = await this.workflows.listWorkflows();
+    const ownerOf = (task: ScheduledTaskView): string | undefined => {
+      if (task.botId) return task.botId;
+      if (!task.workflowId) return undefined;
+      const workflow = workflows.find((entry) => entry.id === task.workflowId);
+      return workflow ? workflowOwnerId(workflow) : undefined;
+    };
+    const tasks = view.tasks.filter((task) => ownerOf(task) === botId);
+    const ownedIds = new Set(tasks.map((task) => task.id));
+    return { tasks, runs: view.runs.filter((run) => ownedIds.has(run.taskId)), bots };
   },
 
   async createScheduledTask(this: Ctx, raw: unknown): Promise<ScheduledTaskView> {

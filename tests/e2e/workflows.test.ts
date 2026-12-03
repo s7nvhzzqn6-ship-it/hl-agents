@@ -147,6 +147,23 @@ test("workflow: agent → condition → approval → notify with definition snap
     const done = await waitRun(server, cookie, runId, "succeeded");
     assert.equal(done.definitionSnapshot.name, "日报发布", "在途实例应使用运行时快照");
     assert.equal(done.stepRecords.find((entry) => entry.stepId === "notify")?.status, "succeeded");
+
+    const other = await call(server, cookie, "/api/workflows", "POST", {
+      name: "别的 Bot 流程",
+      botId: "health",
+      steps: [{ id: "x", type: "notify", message: "x", channels: [{ type: "desktop" }] }],
+    });
+    assert.equal(other.status, 201);
+    const mainView = (await call(server, cookie, "/api/workflows?botId=main")).json as WorkflowsView;
+    assert.deepEqual(mainView.workflows.map((entry) => entry.id), [workflowId]);
+    assert.ok(mainView.runs.some((entry) => entry.id === runId));
+    const healthView = (await call(server, cookie, "/api/workflows?botId=health")).json as WorkflowsView;
+    assert.deepEqual(healthView.workflows.map((entry) => entry.id), [other.json.id]);
+    assert.equal(healthView.runs.length, 0);
+    const search = (await call(server, cookie, "/api/search?q=%E6%97%A5%E6%8A%A5&botId=health")).json as {
+      hits: Array<{ kind: string; id: string }>;
+    };
+    assert.equal(search.hits.some((hit) => hit.kind === "workflow" && hit.id === workflowId), false);
   } finally {
     if (server) await server.close().catch(() => undefined);
     await rm(workspace, { recursive: true, force: true, maxRetries: 8, retryDelay: 100 });
