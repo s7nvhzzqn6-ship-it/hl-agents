@@ -210,6 +210,7 @@ async function readState(cdp) {
   return {
     url: await cdp.evaluate("location.href"),
     title: await cdp.evaluate("document.title"),
+    frameControls: await cdp.evaluate('!!document.querySelector(\'[aria-label="最小化窗口"]\')'),
     ui: await cdp.evaluate('!!document.querySelector("textarea")'),
     api: await cdp.evaluate('fetch("/api/bots").then((res) => res.status)'),
     text: (await cdp.evaluate("document.body.innerText")).slice(0, 120),
@@ -219,6 +220,39 @@ async function readState(cdp) {
 async function screenshot(cdp, file) {
   const shot = await cdp.send("Page.captureScreenshot", { format: "png" });
   await writeFile(file, Buffer.from(shot.data, "base64"));
+}
+
+/** 真实鼠标点一下最大化按钮，确认自绘窗口控制没有被拖动区吞掉点击 */
+async function probeControls(cdp) {
+  const box = await cdp
+    .evaluate(`(() => {
+      const b = document.querySelector('[aria-label="最大化窗口"]');
+      if (!b) return null;
+      const r = b.getBoundingClientRect();
+      return { x: Math.round(r.left + r.width / 2), y: Math.round(r.top + r.height / 2) };
+    })()`)
+    .catch(() => null);
+  if (!box) return { box: null };
+  const hit = await cdp
+    .evaluate(`(() => {
+      const el = document.elementFromPoint(${box.x}, ${box.y});
+      return el ? (el.closest('button')?.getAttribute('aria-label') ?? el.tagName) : null;
+    })()`)
+    .catch(() => null);
+  const before = await cdp.evaluate("window.hlDesktop.windowControls.isMaximized()").catch(() => null);
+  for (const type of ["mousePressed", "mouseReleased"]) {
+    await cdp
+      .send("Input.dispatchMouseEvent", { type, x: box.x, y: box.y, button: "left", clickCount: 1 })
+      .catch(() => undefined);
+  }
+  await new Promise((resolve) => setTimeout(resolve, 600));
+  const after = await cdp.evaluate("window.hlDesktop.windowControls.isMaximized()").catch(() => null);
+  if (after) {
+    await screenshot(cdp, path.join(TMP, "hl-desktop-max.png")).catch(() => undefined);
+    await cdp.evaluate("window.hlDesktop.windowControls.maximize()").catch(() => undefined);
+    await new Promise((resolve) => setTimeout(resolve, 400));
+  }
+  return { box, hit, before, after };
 }
 
 /** 内嵌模式：壳自己跑 host，加载同一份 dist */
@@ -242,8 +276,10 @@ async function runEmbedded() {
     cdp = await Cdp.connect(page.webSocketDebuggerUrl);
     await waitForUi(cdp);
     const state = await readState(cdp);
-    await screenshot(cdp, path.join(TMP, "hl-desktop-smoke.png"));
     log("embedded " + JSON.stringify(state));
+    const probe = await probeControls(cdp);
+    log("control-probe " + JSON.stringify(probe));
+    await screenshot(cdp, path.join(TMP, "hl-desktop-smoke.png"));
     if (!state.ui) fail("内嵌模式：界面没有渲染出输入框");
     if (state.api !== 200) fail("内嵌模式：会话 cookie 未生效（/api/bots=" + state.api + "）");
     if (!state.url.startsWith("http://127.0.0.1:")) fail("内嵌模式：窗口没加载本机 host：" + state.url);

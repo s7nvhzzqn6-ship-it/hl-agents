@@ -710,3 +710,14 @@ html {
     rgba(255, 255, 255, 0.14) var(--effort-progress) 100%
   );
 }
+
+/* 无边框桌面窗口：拖动区放在真实内容上，控制按钮作为头部正常按钮参与布局。 */
+.desktop-drag {
+  -webkit-app-region: drag;
+}
+.desktop-drag button,
+.desktop-drag a,
+.desktop-drag input,
+.desktop-no-drag {
+  -webkit-app-region: no-drag;
+}

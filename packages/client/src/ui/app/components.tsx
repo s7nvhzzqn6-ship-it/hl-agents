@@ -1106,7 +1106,7 @@ export function EmptyState({
 }) {
   const prompts = ["看看当前目录有什么", "总结一下这个项目", "帮我写一个待办清单"];
   return (
-    <div className="flex h-full flex-col items-center justify-center px-4 pb-16 pt-4 text-center sm:pb-24 sm:pt-6">
+    <div className="flex min-h-0 flex-1 flex-col items-center justify-center px-4 pb-8 pt-4 text-center sm:pb-12 sm:pt-6">
       <div className="flex flex-col items-center">
         <BotAvatar
           name={bot.name}
@@ -1124,7 +1124,7 @@ export function EmptyState({
         </p>
       </div>
 
-      <div className="mt-9 w-full max-w-2xl text-left">{children}</div>
+      <div className="mt-9 w-full max-w-3xl text-left">{children}</div>
 
       <div className="mt-4 flex flex-wrap items-center justify-center gap-2">
         {prompts.map((prompt) => (

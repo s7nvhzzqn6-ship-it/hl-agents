@@ -10,4 +10,11 @@ contextBridge.exposeInMainWorld("hlDesktop", {
   /** 让窗口边框与页面内主题保持一致 */
   setTheme: (source: "light" | "dark" | "system"): void =>
     ipcRenderer.send("hl:set-theme", source),
+  /** 无边框主窗口的自绘控制 */
+  windowControls: {
+    minimize: (): void => ipcRenderer.send("hl:window-minimize"),
+    maximize: (): void => ipcRenderer.send("hl:window-maximize"),
+    close: (): void => ipcRenderer.send("hl:window-close"),
+    isMaximized: (): Promise<boolean> => ipcRenderer.invoke("hl:window-is-maximized"),
+  },
 });

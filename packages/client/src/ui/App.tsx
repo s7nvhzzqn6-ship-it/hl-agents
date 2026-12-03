@@ -56,6 +56,68 @@ const BotSettingsDialog = lazy(() =>
   dialogChunks.botSettings().then((module) => ({ default: module.BotSettingsDialog })),
 );
 
+interface DesktopBridge {
+  setTheme?: (source: "light" | "dark" | "system") => void;
+  windowControls?: {
+    minimize?: () => void;
+    maximize?: () => void;
+    close?: () => void;
+    isMaximized?: () => Promise<boolean>;
+  };
+}
+
+function desktopBridge(): DesktopBridge | undefined {
+  return (window as Window & { hlDesktop?: DesktopBridge }).hlDesktop;
+}
+
+/** 无边框窗口的自绘控制；浏览器里不渲染。 */
+function WindowControls() {
+  const controls = desktopBridge()?.windowControls;
+  const [maximized, setMaximized] = useState(false);
+  useEffect(() => {
+    let active = true;
+    void controls?.isMaximized?.()
+      .then((value) => { if (active) setMaximized(value); })
+      .catch(() => undefined);
+    return () => { active = false; };
+  }, [controls]);
+  if (!controls) return null;
+  const cls =
+    "flex h-8 w-8 items-center justify-center rounded-lg text-zinc-500 transition hover:bg-black/[0.05] hover:text-zinc-900";
+  return (
+    <div className="desktop-no-drag flex items-center gap-0.5">
+      <button type="button" aria-label="最小化窗口" title="最小化" onClick={controls.minimize} className={cls}>
+        <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8">
+          <path d="M5 12h14" />
+        </svg>
+      </button>
+      <button
+        type="button"
+        aria-label={maximized ? "还原窗口" : "最大化窗口"}
+        title={maximized ? "还原" : "最大化"}
+        onClick={() => { controls.maximize?.(); setMaximized((value) => !value); }}
+        className={cls}
+      >
+        <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8">
+          {maximized ? (
+            <>
+              <rect x="7" y="7" width="10" height="10" rx="1" />
+              <path d="M5 17V5h12" />
+            </>
+          ) : (
+            <rect x="5" y="5" width="14" height="14" rx="1" />
+          )}
+        </svg>
+      </button>
+      <button type="button" aria-label="关闭窗口" title="关闭" onClick={controls.close} className={cls}>
+        <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8">
+          <path d="M6 6l12 12M18 6L6 18" />
+        </svg>
+      </button>
+    </div>
+  );
+}
+
 
 export function App() {
   const [meta, setMeta] = useState<WebMeta | null>(null);
@@ -315,13 +377,8 @@ export function App() {
         ?.setAttribute("content", dark ? "#101012" : "#fcfcfc");
     };
     apply();
-    // 桌面端：让原生标题栏跟随应用内主题，而不是操作系统
-    const desktop = (
-      window as Window & {
-        hlDesktop?: { setTheme?: (source: "light" | "dark" | "system") => void };
-      }
-    ).hlDesktop;
-    desktop?.setTheme?.(preference);
+    // 桌面端：让窗口背景跟随应用内主题，而不是操作系统
+    desktopBridge()?.setTheme?.(preference);
     if (preference !== "system") return;
     media.addEventListener("change", apply);
     return () => media.removeEventListener("change", apply);
@@ -2576,16 +2633,16 @@ export function App() {
           (drawerOpen ? "translate-x-0 shadow-2xl" : "-translate-x-full")
         }
       >
-        <div className="flex items-center gap-2 px-3 pb-4 pt-5">
+        <div className="desktop-drag flex h-[66px] shrink-0 items-center gap-2 border-b border-black/[0.06] px-3">
           {!rail ? (
-            <span className="min-w-0 flex-1 truncate text-[12px] font-medium tracking-[0.18em] text-zinc-500">
+            <span className="min-w-0 flex-1 truncate text-[12px] font-semibold tracking-[0.16em] text-zinc-500">
               BOTS
             </span>
           ) : null}
           <button
             type="button"
             onClick={() => setCollapsed(!collapsed)}
-            className="hidden h-8 w-8 shrink-0 items-center justify-center rounded-lg text-zinc-500 hover:bg-black/[0.05] hover:text-zinc-800 md:flex"
+            className="hidden h-8 w-8 shrink-0 items-center justify-center self-center rounded-lg text-zinc-500 hover:bg-black/[0.05] hover:text-zinc-800 md:flex"
             aria-label={collapsed ? "展开侧栏" : "收起侧栏"}
           >
             {collapsed ? <PanelLeftOpenIcon size={16} /> : <PanelLeftCloseIcon size={16} />}
@@ -2593,7 +2650,7 @@ export function App() {
           <button
             type="button"
             onClick={() => setDrawerOpen(false)}
-            className="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg text-zinc-500 hover:bg-black/[0.05] hover:text-zinc-800 md:hidden"
+            className="flex h-8 w-8 shrink-0 items-center justify-center self-center rounded-lg text-zinc-500 hover:bg-black/[0.05] hover:text-zinc-800 md:hidden"
             aria-label="关闭侧栏"
           >
             <XIcon size={16} />
@@ -2911,8 +2968,7 @@ export function App() {
           </div>
         ) : null}
         <div className={knowledgeOpen || memoryOpen || vaultOpen || skillsOpen || mcpOpen || connectorsOpen || scheduledOpen || workflowsOpen ? "hidden" : "flex min-h-0 min-w-0 flex-1 flex-col"}>
-        <header className="flex h-14 shrink-0 items-center border-b border-black/[0.06] px-3 sm:px-6">
-          <div className="mx-auto flex w-full max-w-[1000px] items-center gap-3 xl:max-w-[1120px] 2xl:max-w-[1280px]">
+        <header className="desktop-drag flex h-[66px] shrink-0 items-center gap-3 border-b border-black/[0.06] px-3 sm:px-6">
           <button
             type="button"
             onClick={() => setDrawerOpen(true)}
@@ -3027,7 +3083,7 @@ export function App() {
             >
               <ListChecksIcon size={16} />
             </button>
-          </div>
+            <WindowControls />
           </div>
         </header>
 
@@ -3040,7 +3096,7 @@ export function App() {
             }}
             className="chat-scroll h-full overflow-y-auto"
           >
-            <div className="mx-auto flex w-full max-w-[1000px] flex-col gap-6 px-4 pb-8 pt-6 xl:max-w-[1120px] 2xl:max-w-[1280px] sm:gap-7 sm:px-6 sm:pb-10 sm:pt-10 lg:px-8">
+            <div className="mx-auto flex min-h-full w-full max-w-[1040px] flex-col gap-6 px-4 pb-8 pt-6 xl:max-w-[1200px] 2xl:max-w-[1400px] sm:gap-7 sm:px-6 sm:pb-10 sm:pt-10 lg:px-8">
               {turns.length === 0 && !active ? (
                 <EmptyState bot={bot} onPrompt={(text) => setInput(text)}>
                   {composerBlock}
@@ -3123,7 +3179,7 @@ export function App() {
 
         {emptyChat ? null : (
           <div className="shrink-0 px-3 pb-[max(12px,env(safe-area-inset-bottom))] pt-2 sm:px-6">
-            <div className="mx-auto w-full max-w-[1000px] xl:max-w-[1120px] 2xl:max-w-[1280px]">{composerBlock}</div>
+            <div className="mx-auto w-full max-w-[1040px] xl:max-w-[1200px] 2xl:max-w-[1400px]">{composerBlock}</div>
           </div>
         )}
         </div>

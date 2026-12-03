@@ -47,11 +47,15 @@ let lastInboxId = "";
 let embeddedUrl = "";
 let unsubscribeNotifications: (() => void) | null = null;
 
-const TRAY_ICON =
-  "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAABAAAAAQCAYAAAAf8/9hAAAAN0lEQVR4nGPQb/jPQAmmSDM+A/7jwEQZgEszVkNI1YxhCDmaUQwZNYDKBlAcjVRJSFRJyvTNjQDVWSWnTwRJ5AAAAABJRU5ErkJggg==";
+const RESOURCE_DIR = app.isPackaged
+  ? process.resourcesPath
+  : path.join(DIST_DIR, "..", "resources");
+const APP_ICON = path.join(RESOURCE_DIR, "icon.ico");
+const TRAY_ICON = path.join(RESOURCE_DIR, "tray.png");
 
 app.setName(WINDOW_TITLE);
-app.setAppUserModelId("com.hl.agents");
+// 开发模式用独立 ID，避免 Windows 沿用到旧 AppUserModelID 的缓存图标
+app.setAppUserModelId(app.isPackaged ? "com.hl.agents" : "com.hl.agents.dev");
 // 便携/冒烟场景把 Electron userData 指到别处，避免和正式安装的实例抢锁
 const customUserData = process.env.HL_DESKTOP_USER_DATA;
 if (customUserData) app.setPath("userData", customUserData);
@@ -105,7 +109,7 @@ function showMainWindow(): void {
 }
 
 function openMain(baseUrl: string, targetUrl: string, allowDevOrigin = false): void {
-  const win = createAppWindow(baseUrl, allowDevOrigin ? devUiUrl : undefined, PRELOAD);
+  const win = createAppWindow(baseUrl, allowDevOrigin ? devUiUrl : undefined, PRELOAD, APP_ICON);
   mainWindow = win;
   win.on("close", (event) => {
     if (!quitting && tray && embeddedHost) {
@@ -122,7 +126,7 @@ function openMain(baseUrl: string, targetUrl: string, allowDevOrigin = false): v
 function createTray(): void {
   if (tray) return;
   try {
-    tray = new Tray(nativeImage.createFromDataURL(TRAY_ICON));
+    tray = new Tray(nativeImage.createFromPath(TRAY_ICON));
     tray.setToolTip(WINDOW_TITLE + " " + app.getVersion());
     tray.on("double-click", showMainWindow);
     refreshTrayMenu();
@@ -506,6 +510,26 @@ ipcMain.on("hl:set-theme", (event, source: unknown) => {
   const dark = source === "dark" || (source === "system" && nativeTheme.shouldUseDarkColors);
   mainWindow.setBackgroundColor(dark ? "#101012" : "#fcfcfc");
 });
+
+// 无边框主窗口：只允许主窗口自己控制窗口状态
+function mainWindowSender(event: Electron.IpcMainEvent | Electron.IpcMainInvokeEvent): boolean {
+  return !!mainWindow && event.sender.id === mainWindow.webContents.id;
+}
+
+ipcMain.on("hl:window-minimize", (event) => {
+  if (mainWindowSender(event)) mainWindow?.minimize();
+});
+ipcMain.on("hl:window-maximize", (event) => {
+  if (!mainWindowSender(event) || !mainWindow) return;
+  if (mainWindow.isMaximized()) mainWindow.unmaximize();
+  else mainWindow.maximize();
+});
+ipcMain.on("hl:window-close", (event) => {
+  if (mainWindowSender(event)) mainWindow?.close();
+});
+ipcMain.handle("hl:window-is-maximized", (event) =>
+  mainWindowSender(event) ? (mainWindow?.isMaximized() ?? false) : false,
+);
 
 ipcMain.handle("hl:connect", async (event, input: unknown) => {
   if (!connectWindow || event.sender.id !== connectWindow.webContents.id) {

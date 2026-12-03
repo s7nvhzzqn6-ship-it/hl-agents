@@ -1,6 +1,6 @@
 import { BrowserWindow, nativeTheme, shell } from "electron";
 
-const WINDOW_TITLE = "HL Agents";
+const WINDOW_TITLE = "hl";
 
 function attachGuards(win: BrowserWindow, allowedOrigins: Set<string>): void {
   win.webContents.setWindowOpenHandler(({ url }) => {
@@ -22,6 +22,7 @@ export function createAppWindow(
   baseUrl: string,
   devUrl?: string,
   preloadPath?: string,
+  iconPath?: string,
 ): BrowserWindow {
   const win = new BrowserWindow({
     width: 1280,
@@ -30,6 +31,8 @@ export function createAppWindow(
     minHeight: 640,
     show: false,
     title: WINDOW_TITLE,
+    frame: false,
+    ...(iconPath ? { icon: iconPath } : {}),
     backgroundColor: nativeTheme.shouldUseDarkColors ? "#101012" : "#fcfcfc",
     autoHideMenuBar: true,
     webPreferences: {
@@ -56,7 +59,7 @@ export function createSetupWindow(preloadPath: string, pagePath: string): Browse
     maximizable: false,
     fullscreenable: false,
     show: false,
-    title: "初始化 HL Agents",
+    title: "初始化",
     backgroundColor: "#0b0b0c",
     autoHideMenuBar: true,
     webPreferences: {
