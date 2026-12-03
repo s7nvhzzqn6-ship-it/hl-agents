@@ -1,10 +1,11 @@
 import { useEffect, useRef, useState } from "react";
+import { createPortal } from "react-dom";
 import ReactMarkdown from "react-markdown";
 import rehypeHighlight from "rehype-highlight";
 import remarkGfm from "remark-gfm";
 import type {
   BotAvatarColor, BotAvatarShape, BotAvatarStyle, BotSummary, TurnView, } from "@hl/protocol";
-import { api } from "../../core/index.ts";
+import { api, ApiError } from "../../core/index.ts";
 import { AvatarPicker } from "../avatar-picker.tsx";
 import { BotAvatar, type GrokPhase } from "../bot-avatar.tsx";
 import {
@@ -782,6 +783,23 @@ export function TurnBlock({
   );
 }
 
+const TURN_STATUS_LABELS: Record<string, string> = {
+  running: "进行中",
+  done: "已完成",
+  interrupted: "已中断",
+  failed: "失败",
+  aborted: "已停止",
+};
+
+function turnDurationText(turn: TurnView): string | null {
+  if (!turn.endedAt || turn.endedAt < turn.startedAt) return null;
+  const seconds = Math.max(0, Math.round((turn.endedAt - turn.startedAt) / 1000));
+  if (seconds < 60) return `${seconds} 秒`;
+  const minutes = Math.floor(seconds / 60);
+  const rest = seconds % 60;
+  return rest > 0 ? `${minutes} 分 ${rest} 秒` : `${minutes} 分`;
+}
+
 /** 执行详情：默认不展示；用户主动打开后才看思考、工具调用与完整输出 */
 export function TurnDetailsDialog({
   turn,
@@ -791,51 +809,110 @@ export function TurnDetailsDialog({
   onClose: () => void;
 }) {
   const [outputs, setOutputs] = useState<Record<string, string>>({});
-  const [loading, setLoading] = useState<string | null>(null);
-  const [error, setError] = useState<string | null>(null);
+  const [loading, setLoading] = useState<Record<string, boolean>>({});
+  const [errors, setErrors] = useState<Record<string, string>>({});
+  const [collapsed, setCollapsed] = useState<Record<string, boolean>>({});
+  const panelRef = useRef<HTMLDivElement | null>(null);
+  const closeRef = useRef(onClose);
+  closeRef.current = onClose;
   const thinking = turn.assistant?.thinking?.trim() ?? "";
+  const duration = turnDurationText(turn);
+  const status = TURN_STATUS_LABELS[turn.status] ?? turn.status;
 
+  // 打开时锁定页面滚动并把焦点移入弹窗；关闭后恢复原来的滚动与焦点
   useEffect(() => {
+    const previous = document.activeElement instanceof HTMLElement ? document.activeElement : null;
+    const originalOverflow = document.body.style.overflow;
+    document.body.style.overflow = "hidden";
+    panelRef.current?.focus();
     const onKey = (event: KeyboardEvent): void => {
-      if (event.key === "Escape") onClose();
+      if (event.key === "Escape") {
+        event.stopPropagation();
+        closeRef.current();
+      }
     };
     window.addEventListener("keydown", onKey);
-    return () => window.removeEventListener("keydown", onKey);
-  }, [onClose]);
+    return () => {
+      window.removeEventListener("keydown", onKey);
+      document.body.style.overflow = originalOverflow;
+      previous?.focus();
+    };
+  }, []);
 
   async function loadOutput(callId: string): Promise<void> {
-    if (outputs[callId] !== undefined || loading) return;
-    setLoading(callId);
-    setError(null);
+    if (outputs[callId] !== undefined || loading[callId]) return;
+    setLoading((current) => ({ ...current, [callId]: true }));
+    setErrors((current) => {
+      const next = { ...current };
+      delete next[callId];
+      return next;
+    });
     try {
       const text = await api.toolOutput(turn.botId, callId);
       setOutputs((current) => ({ ...current, [callId]: text }));
     } catch (caught) {
-      setError(caught instanceof Error ? caught.message : String(caught));
+      const message =
+        caught instanceof ApiError && caught.status === 404
+          ? "这条调用没有保存独立输出"
+          : caught instanceof Error
+            ? caught.message
+            : String(caught);
+      setErrors((current) => ({ ...current, [callId]: message }));
     } finally {
-      setLoading(null);
+      setLoading((current) => {
+        const next = { ...current };
+        delete next[callId];
+        return next;
+      });
     }
   }
 
-  return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/25 p-4 backdrop-blur-sm">
+  // 弹窗必须挂在 body 上：消息卡片带 fade-in 的 transform，会成为 fixed 的定位祖先
+  return createPortal(
+    <div
+      className="fixed inset-0 z-50 flex items-center justify-center bg-black/25 p-4 backdrop-blur-sm"
+      onPointerDown={(event) => {
+        if (event.target === event.currentTarget) onClose();
+      }}
+    >
       <div
+        ref={panelRef}
+        tabIndex={-1}
         role="dialog"
         aria-modal="true"
         aria-label="执行详情"
-        className="flex max-h-[86vh] w-full max-w-2xl flex-col overflow-hidden rounded-2xl bg-white shadow-2xl"
+        className="flex max-h-[86dvh] w-full max-w-2xl flex-col overflow-hidden rounded-2xl bg-white shadow-2xl outline-none"
       >
-        <header className="flex shrink-0 items-center gap-3 border-b border-black/[0.07] px-5 py-3.5">
+        <header className="flex shrink-0 items-start gap-3 border-b border-black/[0.07] px-5 py-3.5">
           <div className="min-w-0 flex-1">
-            <h3 className="text-[15px] font-semibold">执行详情</h3>
-            <p className="text-[12px] text-zinc-500">
-              {formatClock(turn.startedAt)} · {turn.status} · 默认不展示，按需查看
+            <div className="flex flex-wrap items-center gap-2">
+              <h3 className="text-[15px] font-semibold text-zinc-900">执行详情</h3>
+              <span
+                className={
+                  "rounded-full px-2 py-0.5 text-[10px] " +
+                  (turn.status === "done"
+                    ? "bg-emerald-500/10 text-emerald-700"
+                    : turn.status === "running"
+                      ? "bg-amber-500/10 text-amber-700"
+                      : "bg-rose-500/10 text-rose-700")
+                }
+              >
+                {status}
+              </span>
+              {turn.errorCode ? (
+                <code className="font-mono text-[11px] text-rose-600">{turn.errorCode}</code>
+              ) : null}
+            </div>
+            <p className="mt-0.5 text-[12px] text-zinc-500">
+              {formatClock(turn.startedAt)}
+              {duration ? ` · 用时 ${duration}` : ""}
+              {` · ${turn.tools.length} 次工具调用`}
             </p>
           </div>
           <button
             type="button"
             onClick={onClose}
-            className="flex h-8 w-8 items-center justify-center rounded-lg text-zinc-500 hover:bg-black/[0.05]"
+            className="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg text-zinc-500 hover:bg-black/[0.05] hover:text-zinc-800"
             aria-label="关闭执行详情"
           >
             <XIcon size={14} />
@@ -843,17 +920,15 @@ export function TurnDetailsDialog({
         </header>
 
         <div className="thin-scroll min-h-0 flex-1 overflow-y-auto px-5 py-4">
-          {error ? (
-            <p className="mb-3 rounded-lg bg-rose-500/10 px-3 py-2 text-[12px] text-rose-700">
-              {error}
-            </p>
-          ) : null}
           {thinking ? (
-            <section className="mb-4">
-              <h4 className="mb-1.5 text-[11px] uppercase tracking-[0.12em] text-zinc-500">
-                思考
-              </h4>
-              <pre className="thin-scroll max-h-64 overflow-y-auto whitespace-pre-wrap break-words rounded-xl bg-black/[0.03] px-3 py-2.5 font-mono text-[12px] leading-5 text-zinc-600">
+            <section className="mb-5">
+              <div className="mb-1.5 flex items-baseline justify-between gap-3">
+                <h4 className="text-[11px] uppercase tracking-[0.12em] text-zinc-500">
+                  思考过程
+                </h4>
+                <span className="text-[11px] text-zinc-400">{thinking.length} 字</span>
+              </div>
+              <pre className="thin-scroll max-h-64 overflow-y-auto whitespace-pre-wrap break-words rounded-xl bg-black/[0.03] px-3 py-2.5 text-[13px] leading-6 text-zinc-700">
                 {thinking}
               </pre>
             </section>
@@ -864,7 +939,9 @@ export function TurnDetailsDialog({
               工具调用 · {turn.tools.length}
             </h4>
             {turn.tools.length === 0 ? (
-              <p className="text-[13px] text-zinc-500">本轮没有工具调用</p>
+              <p className="rounded-xl bg-black/[0.03] px-3 py-2.5 text-[13px] text-zinc-500">
+                本轮没有工具调用
+              </p>
             ) : (
               <div className="flex flex-col gap-2">
                 {turn.tools.map((tool) => (
@@ -896,32 +973,69 @@ export function TurnDetailsDialog({
                           {tool.errorCode}
                         </span>
                       ) : null}
-                      {tool.summary ? (
-                        <span className="min-w-0 flex-1 truncate text-[12px] text-zinc-500">
-                          {tool.summary}
-                        </span>
-                      ) : null}
                     </div>
+                    {tool.summary ? (
+                      <p className="mt-1.5 break-words text-[12px] leading-5 text-zinc-500">
+                        {tool.summary}
+                      </p>
+                    ) : null}
                     {tool.preview ? (
-                      <pre className="thin-scroll mt-2 max-h-40 overflow-y-auto whitespace-pre-wrap break-words rounded-lg bg-black/[0.03] px-2.5 py-2 font-mono text-[11px] leading-5 text-zinc-600">
-                        {tool.preview}
-                      </pre>
+                      <div className="mt-2">
+                        <p className="mb-1 text-[10px] uppercase tracking-[0.1em] text-zinc-400">
+                          参数
+                        </p>
+                        <pre className="thin-scroll max-h-40 overflow-y-auto whitespace-pre-wrap break-words rounded-lg bg-black/[0.03] px-2.5 py-2 font-mono text-[11px] leading-5 text-zinc-600">
+                          {tool.preview}
+                        </pre>
+                      </div>
                     ) : null}
                     {tool.state !== "running" ? (
                       <div className="mt-2">
                         {outputs[tool.callId] === undefined ? (
-                          <button
-                            type="button"
-                            onClick={() => void loadOutput(tool.callId)}
-                            disabled={loading === tool.callId}
-                            className="rounded-lg border border-black/[0.08] px-2.5 py-1 text-[11px] text-zinc-600 transition hover:bg-black/[0.04] disabled:opacity-50"
-                          >
-                            {loading === tool.callId ? "读取中…" : "查看完整输出"}
-                          </button>
+                          <>
+                            <button
+                              type="button"
+                              onClick={() => void loadOutput(tool.callId)}
+                              disabled={loading[tool.callId]}
+                              className="rounded-lg border border-black/[0.08] px-2.5 py-1 text-[11px] text-zinc-600 transition hover:bg-black/[0.04] disabled:cursor-default disabled:opacity-50"
+                            >
+                              {loading[tool.callId]
+                                ? "读取中…"
+                                : errors[tool.callId]
+                                  ? "重试读取完整输出"
+                                  : "查看完整输出"}
+                            </button>
+                            {errors[tool.callId] ? (
+                              <p className="mt-1.5 text-[11px] text-rose-600">
+                                {errors[tool.callId]}
+                              </p>
+                            ) : null}
+                          </>
                         ) : (
-                          <pre className="thin-scroll max-h-80 overflow-y-auto whitespace-pre-wrap break-words rounded-lg bg-black/[0.03] px-2.5 py-2 font-mono text-[11px] leading-5 text-zinc-600">
-                            {outputs[tool.callId] || "（空输出）"}
-                          </pre>
+                          <div>
+                            <div className="mb-1 flex items-center justify-between gap-3">
+                              <p className="text-[10px] uppercase tracking-[0.1em] text-zinc-400">
+                                完整输出 · {outputs[tool.callId].length} 字
+                              </p>
+                              <button
+                                type="button"
+                                onClick={() =>
+                                  setCollapsed((current) => ({
+                                    ...current,
+                                    [tool.callId]: !current[tool.callId],
+                                  }))
+                                }
+                                className="text-[11px] text-zinc-500 transition hover:text-zinc-800"
+                              >
+                                {collapsed[tool.callId] ? "展开" : "收起"}
+                              </button>
+                            </div>
+                            {collapsed[tool.callId] ? null : (
+                              <pre className="thin-scroll max-h-80 overflow-y-auto whitespace-pre-wrap break-words rounded-lg bg-black/[0.03] px-2.5 py-2 font-mono text-[11px] leading-5 text-zinc-600">
+                                {outputs[tool.callId] || "（空输出）"}
+                              </pre>
+                            )}
+                          </div>
                         )}
                       </div>
                     ) : null}
@@ -930,12 +1044,13 @@ export function TurnDetailsDialog({
               </div>
             )}
           </section>
-          <p className="mt-4 text-[11px] leading-5 text-zinc-400">
+          <p className="mt-4 rounded-xl bg-black/[0.02] px-3 py-2 text-[11px] leading-5 text-zinc-400">
             完整执行记录保存在本机的 conversation.json、log.jsonl 与工具输出目录，便于事后定位。
           </p>
         </div>
       </div>
-    </div>
+    </div>,
+    document.body,
   );
 }
 
