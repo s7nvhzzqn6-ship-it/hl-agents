@@ -14,6 +14,8 @@ export interface AttachOptions {
   permission: "read-only" | "workspace-write";
   model?: string;
   extraEnv?: Record<string, string>;
+  /** 宿主按 Bot 追加给执行手的启动参数 */
+  agentArgs?: string[];
   configOptions?: Record<string, string>;
   onEvent?: (event: Record<string, unknown>) => void;
 }
@@ -50,7 +52,7 @@ export async function attachSession(options: AttachOptions): Promise<AttachedSes
 
   transport = new AcpTransport({
     exe: binaryPath(adapter),
-    args: adapter.args,
+    args: [...adapter.args, ...(options.agentArgs ?? [])],
     cwd: options.workspace,
     env: {
       ...process.env,

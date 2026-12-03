@@ -26,6 +26,19 @@ function text(value: unknown, max = MAX_TEXT): string | undefined {
   return trimmed ? trimmed.slice(0, max) : undefined;
 }
 
+/** 能力白名单：null 表示清除（回到执行手默认），数组表示严格限定 */
+function nameList(value: unknown): string[] {
+  if (!Array.isArray(value)) return [];
+  const out: string[] = [];
+  for (const item of value) {
+    if (typeof item !== "string") continue;
+    const name = item.trim();
+    if (!name || name.length > 120 || out.includes(name)) continue;
+    out.push(name);
+  }
+  return out;
+}
+
 /**
  * 把外部输入规整成可落盘的配置。
  * 只接受已知字段，密钥本身永远不接受——只接受 Vault 引用。
@@ -68,6 +81,22 @@ export function normalizeProviderConfig(
   if ("sandbox" in raw) {
     if (typeof raw.sandbox === "boolean") next.sandbox = raw.sandbox;
     else delete next.sandbox;
+  }
+
+  // 能力白名单：null 清除；数组按该 provider 真实支持的范围过滤
+  if ("tools" in raw) {
+    if (raw.tools === null || !adapter || adapter.tools.length === 0) delete next.tools;
+    else if (Array.isArray(raw.tools)) {
+      next.tools = nameList(raw.tools).filter((name) => adapter.tools.includes(name));
+    }
+  }
+  if ("mcpServers" in raw) {
+    if (raw.mcpServers === null || !adapter?.supportsMcp) delete next.mcpServers;
+    else if (Array.isArray(raw.mcpServers)) next.mcpServers = nameList(raw.mcpServers);
+  }
+  if ("skills" in raw) {
+    if (raw.skills === null || !adapter?.supportsSkills) delete next.skills;
+    else if (Array.isArray(raw.skills)) next.skills = nameList(raw.skills);
   }
 
   if ("extraEnv" in raw) {

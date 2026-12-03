@@ -397,6 +397,8 @@ export interface BotSettingsView {
   availableCodeAgents: CodeAgentProviderView[];
   /** 该 Bot 挂载的编码执行手；缺省表示自己干 */
   codeAgent: CodeAgentSettings | null;
+  /** 每个执行手各自的能力配置，切换 provider 不会互相覆盖 */
+  codeAgentCapabilities: Partial<Record<CodeAgentProvider, CodeAgentCapabilitySettings>>;
   /** workspace 是否已由 git 管理（挂载时会自动 init，仅用于展示） */
   codeAgentWorkspaceReady: boolean;
   /** kind=main 含唯一主 Bot 与可直接对话的工作 Bot；sub 为专助手 */
@@ -416,6 +418,13 @@ export interface CodeAgentSettings {
   permission: CodeAgentPermission;
   /** 全权委托：不再注入 Skills/MCP/连接器，提示词要求尽量把事情派给执行手；内置读写工具仍保留 */
   codeOnly?: boolean;
+}
+
+/** 执行手能力白名单：undefined 表示沿用执行手自身默认，空数组表示全部关闭 */
+export interface CodeAgentCapabilitySettings {
+  tools?: string[];
+  mcpServers?: string[];
+  skills?: string[];
 }
 
 /**
@@ -442,6 +451,12 @@ export interface CodeAgentProviderConfig {
   internetEnvironment?: string;
   /** codebuddy: 命令是否跑在隔离层 */
   sandbox?: boolean;
+  /** 全局默认工具白名单；undefined 用执行手默认，空数组表示全部关闭 */
+  tools?: string[];
+  /** 全局默认 MCP server 名单；undefined 用执行手默认，空数组表示全部关闭 */
+  mcpServers?: string[];
+  /** 全局默认技能名单；undefined 用执行手默认，空数组表示全部关闭 */
+  skills?: string[];
   /** 额外环境变量（非敏感），如 PI_ACP_ENABLE_EMBEDDED_CONTEXT */
   extraEnv?: Record<string, string>;
   updatedAt?: number;
@@ -465,6 +480,13 @@ export interface CodeAgentProviderView {
   supportsReadOnly: boolean;
   /** 是否把 fs/terminal 操作代理给客户端；决定路径守卫是否真正生效 */
   routesFs: boolean;
+  /** 宿主可下发的工具白名单清单；空数组表示该执行手不支持 */
+  tools: string[];
+  /** 宿主能否强制限定 MCP / Skills；不能时 UI 直接说明原因 */
+  supportsMcp: boolean;
+  supportsSkills: boolean;
+  mcpUnsupportedReason?: string;
+  skillsUnsupportedReason?: string;
   hint?: string;
 }
 

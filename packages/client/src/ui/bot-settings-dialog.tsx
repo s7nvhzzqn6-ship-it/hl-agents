@@ -190,6 +190,7 @@ export function BotSettingsDialog({
     enabledMcpTools?: string[];
     reasoningEffort?: BotSettingsView["reasoningEffort"];
     codeAgent?: CodeAgentSettings | null;
+    codeAgentCapabilities?: BotSettingsView["codeAgentCapabilities"];
   }): Promise<void> {
     if (saving) return;
     setSaving(true);
@@ -301,6 +302,41 @@ export function BotSettingsDialog({
     void patch({
       codeAgent: { ...current, ...(codeOnly ? { codeOnly: true } : { codeOnly: false }) },
     });
+  }
+
+  /** 单个执行手的能力白名单：undefined 表示跟随全局默认，数组表示严格只用这些 */
+  function setCodeAgentField(
+    field: "tools" | "mcpServers" | "skills",
+    value: string[] | undefined,
+  ): void {
+    const current = view?.codeAgent;
+    if (!current) return;
+    const all = view?.codeAgentCapabilities ?? {};
+    const entry = { ...(all[current.provider] ?? {}) };
+    if (value === undefined) delete entry[field];
+    else entry[field] = value;
+    const next = { ...all };
+    if (entry.tools === undefined && entry.mcpServers === undefined && entry.skills === undefined) {
+      delete next[current.provider];
+    } else {
+      next[current.provider] = entry;
+    }
+    void patch({ codeAgentCapabilities: next });
+  }
+
+  function toggleCodeAgentField(
+    field: "tools" | "mcpServers" | "skills",
+    name: string,
+    enabled: boolean,
+    all: string[],
+  ): void {
+    const provider = view?.codeAgent?.provider;
+    if (!provider) return;
+    const existing = view?.codeAgentCapabilities?.[provider]?.[field] ?? all;
+    const next = enabled
+      ? Array.from(new Set([...existing, name]))
+      : existing.filter((entry) => entry !== name);
+    setCodeAgentField(field, next);
   }
 
   return (
@@ -1096,6 +1132,143 @@ export function BotSettingsDialog({
                   </div>
                 </div>
               ) : null}
+
+              {(() => {
+                const agent = view?.codeAgent;
+                if (!agent) return null;
+                const meta = providers.find((entry) => entry.provider === agent.provider);
+                if (!meta) return null;
+                const groups: Array<{
+                  field: "tools" | "mcpServers" | "skills";
+                  title: string;
+                  hint: string;
+                  supported: boolean;
+                  reason?: string;
+                  options: Array<{ name: string; note?: string }>;
+                }> = [
+                  {
+                    field: "tools",
+                    title: "工具",
+                    hint: "只允许执行手使用勾选的工具",
+                    supported: (meta.tools ?? []).length > 0,
+                    reason: "该执行手没有工具白名单开关",
+                    options: (meta.tools ?? []).map((name) => ({ name })),
+                  },
+                  {
+                    field: "mcpServers",
+                    title: "MCP",
+                    hint: "只把勾选的 MCP server 交给执行手，忽略它自己的 MCP 配置",
+                    supported: meta.supportsMcp,
+                    reason: meta.mcpUnsupportedReason ?? "该执行手不支持由宿主下发 MCP",
+                    options: (view?.availableMcpServers ?? []).map((server) => ({
+                      name: server.name,
+                      note:
+                        server.state === "connected" ? `${server.toolCount} 个工具` : "未连接",
+                    })),
+                  },
+                  {
+                    field: "skills",
+                    title: "Skills",
+                    hint: "只加载勾选的技能，关闭执行手自己的自动发现",
+                    supported: meta.supportsSkills,
+                    reason:
+                      meta.skillsUnsupportedReason ??
+                      "该执行手没有技能白名单开关，只能沿用自身配置",
+                    options: (view?.availableSkills ?? []).map((skill) => ({
+                      name: skill.name,
+                      note:
+                        skill.origin === "managed"
+                          ? "已安装"
+                          : skill.origin === "local"
+                            ? "本地"
+                            : "内置",
+                    })),
+                  },
+                ];
+                return (
+                  <div className="rounded-xl bg-black/[0.03] p-3">
+                    <div className="text-[13px] font-medium text-zinc-900">能力范围</div>
+                    <div className="mt-0.5 text-[11px] leading-relaxed text-zinc-500">
+                      只作用于执行手，不影响 Bot 自己的工具与技能。默认跟随「{meta.label}
+                      」的全局配置（全局也没配就用执行手自身默认）；打开开关后只允许勾选的内容，且只影响当前
+                      Bot。
+                    </div>
+                    <div className="mt-2 space-y-2">
+                      {groups.map((group) => {
+                        const all = group.options.map((option) => option.name);
+                        const selected = view?.codeAgentCapabilities?.[agent.provider]?.[group.field];
+                        const strict = selected !== undefined;
+                        return (
+                          <div
+                            key={group.field}
+                            className="rounded-lg bg-white px-3 py-2.5 ring-1 ring-black/[0.06]"
+                          >
+                            <div className="flex items-start justify-between gap-3">
+                              <div className="min-w-0">
+                                <div className="text-[12px] font-medium text-zinc-800">
+                                  {group.title}
+                                </div>
+                                <div className="mt-0.5 text-[10.5px] leading-relaxed text-zinc-500">
+                                  {group.supported ? group.hint : group.reason}
+                                </div>
+                              </div>
+                              {group.supported ? (
+                                <Toggle
+                                  checked={strict}
+                                  disabled={saving || all.length === 0}
+                                  label={"仅用所选" + group.title}
+                                  onChange={(next) =>
+                                    setCodeAgentField(group.field, next ? all : undefined)
+                                  }
+                                />
+                              ) : (
+                                <span className="shrink-0 rounded-full bg-black/[0.05] px-1.5 py-0.5 text-[10px] text-zinc-500">
+                                  不支持
+                                </span>
+                              )}
+                            </div>
+                            {group.supported && strict ? (
+                              <div className="mt-2 flex flex-wrap gap-1.5 border-t border-black/[0.06] pt-2">
+                                {group.options.length === 0 ? (
+                                  <span className="text-[11px] text-zinc-500">暂无可选项</span>
+                                ) : null}
+                                {group.options.map((option) => {
+                                  const checked = (selected ?? []).includes(option.name);
+                                  return (
+                                    <button
+                                      key={option.name}
+                                      type="button"
+                                      disabled={saving}
+                                      onClick={() =>
+                                        toggleCodeAgentField(
+                                          group.field,
+                                          option.name,
+                                          !checked,
+                                          all,
+                                        )
+                                      }
+                                      title={option.note}
+                                      className={
+                                        "flex items-center gap-1.5 rounded-lg px-2 py-1 text-[11.5px] transition disabled:opacity-50 " +
+                                        (checked
+                                          ? "bg-zinc-900 text-white"
+                                          : "bg-black/[0.05] text-zinc-600 hover:bg-black/[0.09]")
+                                      }
+                                    >
+                                      {checked ? <CheckIcon size={10} /> : null}
+                                      {option.name}
+                                    </button>
+                                  );
+                                })}
+                              </div>
+                            ) : null}
+                          </div>
+                        );
+                      })}
+                    </div>
+                  </div>
+                );
+              })()}
           </div>
         </div>
       ) : null}

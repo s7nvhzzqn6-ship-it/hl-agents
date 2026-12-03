@@ -1057,6 +1057,11 @@ export class McpManager {
     this.options.onToolsChanged?.(server, tools);
   }
 
+  /** 当前配置的快照；给需要把同一批 server 下发给其它进程的场景用 */
+  configsSnapshot(): McpServerConfig[] {
+    return this.configs.map((config) => ({ ...config }));
+  }
+
   /** 单个 server 的运行状态；按配置顺序返回 */
   status(): McpServerStatus[] {
     return this.configs.map((config) => {

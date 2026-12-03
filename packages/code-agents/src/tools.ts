@@ -31,6 +31,8 @@ export interface CodeAgentToolsOptions {
   extraEnv?: Record<string, string>;
   /** 会话级配置项（thinking / sandbox 等） */
   configOptions?: Record<string, string>;
+  /** 启动前解析宿主注入的参数与环境（按 Bot 生成的 MCP 配置、pi 包装脚本等） */
+  prepare?: () => Promise<{ args?: string[]; env?: Record<string, string> }>;
   /** 配置版本号；与会话里记录的不一致时不续聊，避免用旧配置接着跑 */
   configRevision?: number;
   taskTimeoutMs?: number;
@@ -240,6 +242,7 @@ export function createCodeAgentTools(options: CodeAgentToolsOptions): Tool[] {
       let usage: { used: number; size: number } | undefined;
       let client: CodeAgentClientLike | undefined;
       try {
+        const launch = options.prepare ? await options.prepare() : {};
         client = await createClient({
           adapter,
           workspace,
@@ -247,7 +250,8 @@ export function createCodeAgentTools(options: CodeAgentToolsOptions): Tool[] {
           model: settings.model,
           policy: auditPolicy,
           resumeSessionId,
-          extraEnv: options.extraEnv,
+          extraEnv: { ...(options.extraEnv ?? {}), ...(launch.env ?? {}) },
+          agentArgs: launch.args,
           configOptions: options.configOptions,
           onUpdate: (update) => {
             logLines.push(JSON.stringify(update));

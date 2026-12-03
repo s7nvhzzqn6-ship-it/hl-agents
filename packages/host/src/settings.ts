@@ -6,6 +6,8 @@ import {
   BOT_AVATAR_COLORS,
   BOT_AVATAR_SHAPES,
   type BotAvatarStyle,
+  type CodeAgentCapabilitySettings,
+  type CodeAgentProvider,
   type CodeAgentSettings,
   type ModelProvider,
   type ReasoningEffortSetting,
@@ -69,6 +71,8 @@ export interface BotSettings {
   reasoningEffort: ReasoningEffortSetting;
   /** 挂载的编码执行手；缺省表示不挂、自己干 */
   codeAgent?: CodeAgentSettings;
+  /** 每个执行手各自的能力白名单；按 provider 分开存，切换执行手不丢配置 */
+  codeAgentCapabilities?: Partial<Record<CodeAgentProvider, CodeAgentCapabilitySettings>>;
 }
 
 export const MAX_STEPS_LIMIT = 50;
@@ -92,6 +96,30 @@ export function normalizeCodeAgent(value: unknown): CodeAgentSettings | undefine
     ...(model ? { model } : {}),
     ...(raw.codeOnly === true ? { codeOnly: true } : {}),
   };
+}
+
+/** 按执行手分开的能力白名单；只保留已实现的 provider，空对象归一为 undefined */
+export function normalizeCodeAgentCapabilities(
+  value: unknown,
+): Partial<Record<CodeAgentProvider, CodeAgentCapabilitySettings>> | undefined {
+  if (!value || typeof value !== "object" || Array.isArray(value)) return undefined;
+  const raw = value as Record<string, unknown>;
+  const out: Partial<Record<CodeAgentProvider, CodeAgentCapabilitySettings>> = {};
+  for (const provider of ["pi", "codebuddy"] as const) {
+    const entry = raw[provider];
+    if (!entry || typeof entry !== "object" || Array.isArray(entry)) continue;
+    const record = entry as Record<string, unknown>;
+    const tools = normalizeToolList(record.tools);
+    const mcpServers = normalizeToolList(record.mcpServers);
+    const skills = normalizeToolList(record.skills);
+    if (tools === undefined && mcpServers === undefined && skills === undefined) continue;
+    out[provider] = {
+      ...(tools !== undefined ? { tools } : {}),
+      ...(mcpServers !== undefined ? { mcpServers } : {}),
+      ...(skills !== undefined ? { skills } : {}),
+    };
+  }
+  return Object.keys(out).length > 0 ? out : undefined;
 }
 
 export function normalizeToolList(value: unknown): string[] | undefined {
@@ -385,6 +413,9 @@ export class BotSettingsStore {
           fallback.reasoningEffort,
         ),
         codeAgent: normalizeCodeAgent(parsed.codeAgent) ?? fallback.codeAgent,
+        codeAgentCapabilities:
+          normalizeCodeAgentCapabilities(parsed.codeAgentCapabilities) ??
+          fallback.codeAgentCapabilities,
       };
     } catch {
       return { ...fallback, schemaVersion: 1 };

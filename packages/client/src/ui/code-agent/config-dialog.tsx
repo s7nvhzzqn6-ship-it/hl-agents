@@ -107,6 +107,9 @@ function signature(config: CodeAgentConfigView, env: string, apiKey: string): st
     config.authMethod ?? "",
     config.internetEnvironment ?? "",
     config.sandbox ?? null,
+    config.tools ?? null,
+    config.mcpServers ?? null,
+    config.skills ?? null,
     env,
     apiKey,
   ]);
@@ -145,6 +148,27 @@ export function CodeAgentConfigDialog({
   const snapshotRef = useRef<string | null>(null);
   const closeTimer = useRef<number | null>(null);
   const isPi = provider.provider === "pi";
+  const [mcpNames, setMcpNames] = useState<string[]>([]);
+  const [skillNames, setSkillNames] = useState<string[]>([]);
+
+  useEffect(() => {
+    let alive = true;
+    void api
+      .mcpList()
+      .then((view) => {
+        if (alive) setMcpNames(view.servers.filter((server) => server.enabled).map((server) => server.name));
+      })
+      .catch(() => undefined);
+    void api
+      .skills()
+      .then((view) => {
+        if (alive) setSkillNames(view.skills.map((skill) => skill.name));
+      })
+      .catch(() => undefined);
+    return () => {
+      alive = false;
+    };
+  }, []);
 
   useEffect(() => {
     let alive = true;
@@ -191,12 +215,53 @@ export function CodeAgentConfigDialog({
     signature(config, envDraft, apiKey) !== snapshotRef.current;
   const problems = envIssues(envDraft);
   const envCount = Object.keys(parseEnvDraft(envDraft)).length;
+  const capabilityGroups: Array<{
+    field: "tools" | "mcpServers" | "skills";
+    title: string;
+    hint: string;
+    supported: boolean;
+    reason?: string;
+    options: string[];
+  }> = [
+    {
+      field: "tools",
+      title: "工具",
+      hint: "只允许使用勾选的工具",
+      supported: provider.tools.length > 0,
+      reason: "该执行手没有工具白名单开关",
+      options: provider.tools,
+    },
+    {
+      field: "mcpServers",
+      title: "MCP",
+      hint: "只把勾选的 MCP server 交给执行手",
+      supported: provider.supportsMcp,
+      reason: provider.mcpUnsupportedReason ?? "该执行手不支持由宿主下发 MCP",
+      options: mcpNames,
+    },
+    {
+      field: "skills",
+      title: "Skills",
+      hint: "只加载勾选的技能",
+      supported: provider.supportsSkills,
+      reason: provider.skillsUnsupportedReason ?? "该执行手没有技能白名单开关",
+      options: skillNames,
+    },
+  ];
 
   function setValue(
     key: keyof CodeAgentProviderConfig,
     value: string | boolean | undefined,
   ): void {
     setConfig((current) => (current ? { ...current, [key]: value } : current));
+  }
+
+  /** 能力白名单：undefined 表示回到执行手默认 */
+  function setCapability(
+    field: "tools" | "mcpServers" | "skills",
+    value: string[] | undefined,
+  ): void {
+    setConfig((current) => (current ? { ...current, [field]: value } : current));
   }
 
   const textValue = (key: keyof CodeAgentProviderConfig): string => {
@@ -266,11 +331,20 @@ export function CodeAgentConfigDialog({
     setSaving(true);
     setError(null);
     try {
-      const input: Partial<CodeAgentConfigView> & { apiKey?: string } = {
+      const input: Omit<Partial<CodeAgentConfigView>, "tools" | "mcpServers" | "skills"> & {
+        apiKey?: string;
+        tools?: string[] | null;
+        mcpServers?: string[] | null;
+        skills?: string[] | null;
+      } = {
         apiKeyRef: config.apiKeyRef,
         baseUrl: config.baseUrl,
         defaultModel: config.defaultModel,
         extraEnv: parseEnvDraft(envDraft),
+        // null 表示清除，回到执行手自身默认
+        tools: config.tools ?? null,
+        mcpServers: config.mcpServers ?? null,
+        skills: config.skills ?? null,
       };
       if (isPi) {
         input.modelProvider = config.modelProvider;
@@ -646,6 +720,81 @@ export function CodeAgentConfigDialog({
               </section>
             </>
           )}
+
+          <section className="rounded-xl bg-black/[0.03] p-3.5">
+            <div className="text-[13px] font-medium text-zinc-900">能力范围（全局默认）</div>
+            <div className="mt-0.5 text-[11px] leading-relaxed text-zinc-500">
+              所有挂 {provider.label} 的 Bot 默认使用这里的范围；单个 Bot 可以在「编码助手」
+              Tab 里覆盖。
+            </div>
+            <div className="mt-3 space-y-2">
+              {capabilityGroups.map((group) => {
+                const selected = config?.[group.field];
+                const strict = selected !== undefined;
+                return (
+                  <div
+                    key={group.field}
+                    className="rounded-lg bg-white px-3 py-2.5 ring-1 ring-black/[0.06]"
+                  >
+                    <div className="flex items-start justify-between gap-3">
+                      <div className="min-w-0">
+                        <div className="text-[12px] font-medium text-zinc-800">{group.title}</div>
+                        <div className="mt-0.5 text-[10.5px] leading-relaxed text-zinc-500">
+                          {group.supported ? group.hint : group.reason}
+                        </div>
+                      </div>
+                      {group.supported ? (
+                        <Toggle
+                          checked={strict}
+                          disabled={!config || group.options.length === 0}
+                          label={"仅用所选" + group.title}
+                          onChange={(next) => setCapability(group.field, next ? group.options : undefined)}
+                        />
+                      ) : (
+                        <span className="shrink-0 rounded-full bg-black/[0.05] px-1.5 py-0.5 text-[10px] text-zinc-500">
+                          不支持
+                        </span>
+                      )}
+                    </div>
+                    {group.supported && strict ? (
+                      <div className="mt-2 flex flex-wrap gap-1.5 border-t border-black/[0.06] pt-2">
+                        {group.options.length === 0 ? (
+                          <span className="text-[11px] text-zinc-500">暂无可选项</span>
+                        ) : null}
+                        {group.options.map((name) => {
+                          const checked = (selected ?? []).includes(name);
+                          return (
+                            <button
+                              key={name}
+                              type="button"
+                              disabled={!config}
+                              onClick={() => {
+                                const current = config?.[group.field] ?? [];
+                                setCapability(
+                                  group.field,
+                                  checked
+                                    ? current.filter((entry) => entry !== name)
+                                    : [...current, name],
+                                );
+                              }}
+                              className={
+                                "rounded-lg px-2 py-1 text-[11.5px] transition disabled:opacity-50 " +
+                                (checked
+                                  ? "bg-zinc-900 text-white"
+                                  : "bg-black/[0.05] text-zinc-600 hover:bg-black/[0.09]")
+                              }
+                            >
+                              {name}
+                            </button>
+                          );
+                        })}
+                      </div>
+                    ) : null}
+                  </div>
+                );
+              })}
+            </div>
+          </section>
 
           <section className="rounded-xl bg-black/[0.03] p-3.5">
             <div className="text-[13px] font-medium text-zinc-900">

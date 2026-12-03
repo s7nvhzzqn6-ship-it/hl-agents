@@ -290,6 +290,63 @@ test("code agents: 只注册已实现的 provider", async () => {
   }
 });
 
+test("code agents: 全局能力白名单按 provider 能力保留，null 清除", () => {
+  const pi = normalizeProviderConfig(
+    "pi",
+    { tools: ["read", "nope"], skills: ["deploy"], mcpServers: ["github"] },
+    undefined,
+  );
+  assert.deepEqual(pi.tools, ["read"]);
+  assert.deepEqual(pi.skills, ["deploy"]);
+  assert.equal(pi.mcpServers, undefined);
+
+  const codebuddy = normalizeProviderConfig(
+    "codebuddy",
+    { tools: ["Read", "Nope"], mcpServers: ["github"], skills: ["deploy"] },
+    undefined,
+  );
+  assert.deepEqual(codebuddy.tools, ["Read"]);
+  assert.deepEqual(codebuddy.mcpServers, ["github"]);
+  assert.equal(codebuddy.skills, undefined);
+
+  const cleared = normalizeProviderConfig("pi", { tools: null, skills: null }, pi);
+  assert.equal(cleared.tools, undefined);
+  assert.equal(cleared.skills, undefined);
+});
+
+test("code agents: prepare 注入的启动参数与环境会传给执行手", async () => {
+  const workspace = await makeRepo();
+  const dataRoot = await mkdtemp(path.join(os.tmpdir(), "hl-code-prepare-"));
+  resetCodeAgentLocks();
+  try {
+    let captured: { agentArgs?: string[]; extraEnv?: Record<string, string> } | undefined;
+    const tools = createCodeAgentTools({
+      botId: "dev",
+      workspace,
+      settings: { provider: "codebuddy", permission: "workspace-write" },
+      store: new CodeAgentSessionStore(dataRoot),
+      extraEnv: { BASE: "1" },
+      prepare: async () => ({
+        args: ["--tools", "Read"],
+        env: { PI_ACP_PI_COMMAND: "shim.cmd" },
+      }),
+      onCreateClient: async (clientOptions) => {
+        captured = clientOptions;
+        return stubClient(async () => "done");
+      },
+    });
+
+    await toolNamed(tools, "code_task").run({ goal: "看代码", acceptance: "有结论" }, context(workspace));
+    assert.deepEqual(captured?.agentArgs, ["--tools", "Read"]);
+    assert.equal(captured?.extraEnv?.BASE, "1");
+    assert.equal(captured?.extraEnv?.PI_ACP_PI_COMMAND, "shim.cmd");
+  } finally {
+    resetCodeAgentLocks();
+    await rm(workspace, { recursive: true, force: true });
+    await rm(dataRoot, { recursive: true, force: true });
+  }
+});
+
 test("code agents: 上下文超阈值后不再续聊，只把摘要带进新会话", async () => {
   const workspace = await makeRepo();
   const dataRoot = await mkdtemp(path.join(os.tmpdir(), "hl-code-compact-"));

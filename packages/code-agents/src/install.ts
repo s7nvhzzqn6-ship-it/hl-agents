@@ -178,6 +178,11 @@ export async function listProviderViews(): Promise<CodeAgentProviderView[]> {
       binaryPath: probe.binaryPath,
       supportsReadOnly: adapter.supportsReadOnly,
       routesFs: adapter.routesFs,
+      tools: adapter.tools,
+      supportsMcp: adapter.supportsMcp,
+      supportsSkills: adapter.supportsSkills,
+      mcpUnsupportedReason: adapter.mcpUnsupportedReason,
+      skillsUnsupportedReason: adapter.skillsUnsupportedReason,
       hint: probe.hint,
     };
   });

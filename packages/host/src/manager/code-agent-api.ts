@@ -58,6 +58,13 @@ interface Ctx {
   refreshCodeAgentViews(): Promise<CodeAgentProviderView[]>;
   prepareCodeAgentEnv(): Promise<void>;
   codeAgentConfigView(provider: string): Promise<CodeAgentConfigView>;
+  codeAgentLaunch(
+    botId: string,
+    settings: import("@hl/protocol").CodeAgentSettings,
+    capabilities?: Partial<
+      Record<import("@hl/protocol").CodeAgentProvider, import("@hl/protocol").CodeAgentCapabilitySettings>
+    >,
+  ): Promise<{ args?: string[]; env?: Record<string, string> }>;
 }
 
 /** 编码执行手：全局配置、安装探测、会话记录与终端接管。 */
@@ -174,7 +181,7 @@ export const codeAgentApi = {
    */
   async updateCodeAgentConfig(this: Ctx, 
     provider: string,
-    input: CodeAgentProviderConfig & { apiKey?: string },
+    input: Record<string, unknown> & { apiKey?: string },
   ): Promise<CodeAgentConfigView> {
     const adapter = adapterFor(provider);
     if (!adapter) throw new HttpError(404, "UNKNOWN_PROVIDER", "code agent provider not found");
@@ -263,6 +270,7 @@ export const codeAgentApi = {
 
     let attachedId = "";
     try {
+      const launch = await this.codeAgentLaunch(botId, settings, state.profile.codeAgentCapabilities);
       const attached = await attachSession({
         botId,
         provider: settings.provider,
@@ -270,7 +278,11 @@ export const codeAgentApi = {
         workspace,
         permission: settings.permission,
         model: settings.model ?? this.codeAgentModelsByProvider[settings.provider],
-        extraEnv: this.codeAgentEnvByProvider[settings.provider],
+        extraEnv: {
+          ...this.codeAgentEnvByProvider[settings.provider],
+          ...(launch.env ?? {}),
+        },
+        agentArgs: launch.args,
         configOptions: this.codeAgentOptionsByProvider[settings.provider],
         onEvent: (event) =>
           this.broadcastHost({
@@ -335,6 +347,11 @@ export const codeAgentApi = {
       binaryPath: probe.binaryPath,
       supportsReadOnly: adapter.supportsReadOnly,
       routesFs: adapter.routesFs,
+      tools: adapter.tools,
+      supportsMcp: adapter.supportsMcp,
+      supportsSkills: adapter.supportsSkills,
+      mcpUnsupportedReason: adapter.mcpUnsupportedReason,
+      skillsUnsupportedReason: adapter.skillsUnsupportedReason,
       hint: probe.hint,
     };
     const index = this.codeAgentViews.findIndex((entry) => entry.provider === provider);

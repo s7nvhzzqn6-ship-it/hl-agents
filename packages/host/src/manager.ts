@@ -21,8 +21,10 @@ import {
   createCodeAgentTools,
 } from "@hl/code-agents";
 import { existsSync } from "node:fs";
+import { chmod, mkdir, writeFile } from "node:fs/promises";
 import type { AppConfig, HarnessOptions, McpServerConfig } from "@hl/harness";
 import type {
+  CodeAgentCapabilitySettings,
   CodeAgentProvider,
   CodeAgentProviderView,
   CodeAgentSettings,
@@ -704,6 +706,7 @@ export class BotManager {
         this.enabledMcpToolsFor(state.profile),
         this.enabledConnectorsFor(state.profile),
         state.profile.codeAgent,
+        state.profile.codeAgentCapabilities,
       );
       state.runtime.restoreMessages(messages);
       this.refreshRuntimeContext(state);
@@ -712,6 +715,139 @@ export class BotManager {
 
   private reasoningEffortFor(settings: BotSettings): ReasoningEffort | undefined {
     return settings.reasoningEffort === "auto" ? undefined : settings.reasoningEffort;
+  }
+
+  /**
+   * 按 Bot 生成执行手启动参数。
+   *
+   * 两家的能力不同，不能套同一套：
+   * - CodeBuddy：--tools 限定内置工具；--mcp-config + --strict-mcp-config 只加载指定 MCP；
+   *   技能没有白名单开关，只能沿用执行手自己的配置。
+   * - pi：pi-acp 固定用 `pi --mode rpc --no-themes` 启动，参数只能通过 PI_ACP_PI_COMMAND
+   *   包一层脚本注入（--tools / --no-tools / --no-skills / --skill）；MCP 在 pi-acp 里不落地。
+   */
+  private async codeAgentLaunch(
+    botId: string,
+    settings: CodeAgentSettings,
+    capabilities?: Partial<Record<CodeAgentProvider, CodeAgentCapabilitySettings>>,
+  ): Promise<{ args?: string[]; env?: Record<string, string> }> {
+    const root = path.join(this.store.root, "code-agents", "launch");
+    const safeId = botId.replace(/[^A-Za-z0-9_-]/g, "_");
+    const args: string[] = [];
+    // Bot 覆盖 > 该 provider 的全局默认 > 执行手自身默认
+    const global = await this.codeAgentConfigs.read(settings.provider).catch(() => null);
+    const override = capabilities?.[settings.provider];
+    const tools = override?.tools ?? global?.tools;
+    const mcpServers = override?.mcpServers ?? global?.mcpServers;
+    const skills = override?.skills ?? global?.skills;
+
+    if (settings.provider === "codebuddy") {
+      if (tools !== undefined) {
+        const value = tools.join(",");
+        // Windows 的 AcpTransport 走 shell:true，空参数会被吞掉，必须显式写成 ""；
+        // 其余情况直接传空字符串，由 CLI 自己解释为“全部关闭”。
+        args.push("--tools", value === "" && process.platform === "win32" ? '""' : value);
+      }
+      if (mcpServers !== undefined) {
+        const file = path.join(root, `mcp-${safeId}.json`);
+        await mkdir(root, { recursive: true });
+        const config = await this.codebuddyMcpConfig(mcpServers);
+        // 文件里可能包含解析后的密钥，权限收紧到仅当前用户可读
+        await writeFile(file, `${JSON.stringify(config, null, 2)}\n`, {
+          encoding: "utf8",
+          mode: 0o600,
+        });
+        // Windows 下 AcpTransport 走 shell:true，含空格的路径必须自带引号
+        args.push("--mcp-config", process.platform === "win32" ? `"${file}"` : file);
+        args.push("--strict-mcp-config");
+      }
+      return args.length > 0 ? { args } : {};
+    }
+
+    if (settings.provider === "pi") {
+      if (tools === undefined && skills === undefined) return {};
+      const flags: string[] = [];
+      if (tools !== undefined) {
+        if (tools.length === 0) flags.push("--no-tools");
+        else flags.push("--tools", tools.join(","));
+      }
+      if (skills !== undefined) {
+        // --no-skills 关掉自动发现，--skill 显式加载勾选的目录
+        flags.push("--no-skills");
+        const dirs = new Map(
+          this.skills.registry.list().map((skill) => [skill.name, skill.dir] as const),
+        );
+        for (const name of skills) {
+          const dir = dirs.get(name);
+          if (dir) flags.push("--skill", dir);
+        }
+      }
+      const shim = await this.writePiShim(root, safeId, flags);
+      return { env: { PI_ACP_PI_COMMAND: shim } };
+    }
+
+    return {};
+  }
+
+  /** pi 不支持在 ACP 参数里带启动选项，只能写一个透传脚本交给 pi-acp */
+  private async writePiShim(dir: string, id: string, flags: string[]): Promise<string> {
+    await mkdir(dir, { recursive: true });
+    const windows = process.platform === "win32";
+    const file = path.join(dir, `pi-${id}${windows ? ".cmd" : ".sh"}`);
+    const quoted = flags
+      .map((flag) =>
+        windows ? `"${flag.replace(/%/g, "%%")}"` : `'${flag.replace(/'/g, "'\\''")}'`,
+      )
+      .join(" ");
+    const body = windows
+      ? `@echo off\r\npi ${quoted} %*\r\n`
+      : `#!/bin/sh\nexec pi ${quoted} "$@"\n`;
+    await writeFile(file, body, "utf8");
+    if (!windows) await chmod(file, 0o755);
+    return file;
+  }
+
+  /** 把宿主 MCP 配置转成 CodeBuddy 的 --mcp-config 格式；vault 引用在这里解析成明文 */
+  private async codebuddyMcpConfig(
+    selected: string[],
+  ): Promise<{ mcpServers: Record<string, unknown> }> {
+    const wanted = new Set(selected);
+    const mcpServers: Record<string, unknown> = {};
+    for (const config of this.mcp.configsSnapshot()) {
+      if (!wanted.has(config.name)) continue;
+      if (config.transport === "http" && config.url) {
+        const headers = await this.resolveVaultRecord(config.headers);
+        mcpServers[config.name] = {
+          type: "http",
+          url: config.url,
+          ...(headers && Object.keys(headers).length > 0 ? { headers } : {}),
+        };
+      } else if (config.command) {
+        const env = await this.resolveVaultRecord(config.env);
+        mcpServers[config.name] = {
+          command: config.command,
+          ...(config.args && config.args.length > 0 ? { args: config.args } : {}),
+          ...(env && Object.keys(env).length > 0 ? { env } : {}),
+        };
+      }
+    }
+    return { mcpServers };
+  }
+
+  private async resolveVaultRecord(
+    input?: Record<string, string>,
+  ): Promise<Record<string, string> | undefined> {
+    if (!input) return undefined;
+    const out: Record<string, string> = {};
+    for (const [key, value] of Object.entries(input)) {
+      if (value.startsWith("vault://")) {
+        const secret = await this.vault.resolve(value).catch(() => null);
+        if (secret) out[key] = secret;
+        continue;
+      }
+      out[key] = value;
+    }
+    return out;
   }
 
   private createRuntime(
@@ -729,6 +865,7 @@ export class BotManager {
     enabledMcpTools?: string[],
     enabledConnectors?: string[],
     codeAgent?: CodeAgentSettings,
+    codeAgentCapabilities?: Partial<Record<CodeAgentProvider, CodeAgentCapabilitySettings>>,
   ): AgentRuntime {
     const entry = this.modelEntry(model);
     const codeOnly = codeAgent?.codeOnly === true;
@@ -753,6 +890,7 @@ export class BotManager {
             extraEnv: this.codeAgentEnvByProvider[codeAgent.provider],
             configOptions: this.codeAgentOptionsByProvider[codeAgent.provider],
             configRevision: this.codeAgentRevision,
+            prepare: () => this.codeAgentLaunch(botId, codeAgent, codeAgentCapabilities),
             onEvent: (event) =>
               this.broadcastHost({
                 type: "code_agent.update",
@@ -1840,6 +1978,7 @@ export class BotManager {
       this.enabledMcpToolsFor(profile),
       this.enabledConnectorsFor(profile),
       profile.codeAgent,
+      profile.codeAgentCapabilities,
     );
     runtime.restoreMessages(record.messages);
     const state: ConversationState = {
@@ -2231,6 +2370,7 @@ export class BotManager {
       enabledConnectors: this.enabledConnectorsFor(state.profile),
       availableCodeAgents: this.codeAgentViews,
       codeAgent: state.profile.codeAgent ?? null,
+      codeAgentCapabilities: state.profile.codeAgentCapabilities ?? {},
       codeAgentWorkspaceReady: existsSync(path.join(state.profile.workspace, ".git")),
       kind: state.kind,
     };

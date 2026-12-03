@@ -47,6 +47,8 @@ export interface CodeAgentClientOptions {
   resumeSessionId?: string;
   /** 宿主注入的额外环境变量（凭据、pi 配置目录等），优先级高于 adapter.env */
   extraEnv?: Record<string, string>;
+  /** 宿主按 Bot 追加给执行手的启动参数（如 codebuddy 的 --tools / --mcp-config） */
+  agentArgs?: string[];
   /** 会话级配置项（thinking / sandbox 等），通过 session/set_config_option 应用 */
   configOptions?: Record<string, string>;
 }
@@ -93,7 +95,7 @@ export class CodeAgentClient {
 
     const transport = new AcpTransport({
       exe: binaryPath(adapter),
-      args: adapter.args,
+      args: [...adapter.args, ...(options.agentArgs ?? [])],
       cwd: options.workspace,
       env: { ...process.env, ...(adapter.env ?? {}), ...(options.extraEnv ?? {}) },
       onStderr: options.onStderr,

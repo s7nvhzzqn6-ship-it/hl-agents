@@ -25,6 +25,15 @@ export interface CodeAgentAdapter {
   /** 用户没选模型时的默认值（provider 自己的模型 id） */
   defaultModel?: string;
   env?: Record<string, string>;
+  /** 宿主能下发的内置工具名；空数组表示不能限制工具 */
+  tools: string[];
+  /** 宿主能否强制限定 MCP server（忽略执行手自己的 MCP 配置） */
+  supportsMcp: boolean;
+  /** 宿主能否强制限定 Skills（忽略执行手自己的技能发现） */
+  supportsSkills: boolean;
+  /** 不支持的原因，直接展示给用户 */
+  mcpUnsupportedReason?: string;
+  skillsUnsupportedReason?: string;
 }
 
 const ADAPTERS: Record<string, CodeAgentAdapter> = {
@@ -41,6 +50,12 @@ const ADAPTERS: Record<string, CodeAgentAdapter> = {
     routesFs: false,
     // session/new 只返回 configOptions(model / thought_level)，没有 modes，无法设只读档
     supportsReadOnly: false,
+    // pi 的 --tools / --skill 由 pi-acp 的启动命令注入（包装脚本），ACP 层没有这些开关
+    tools: ["read", "write", "edit", "bash", "grep", "find", "ls"],
+    // pi-acp 明说不把 ACP 参数里的 MCP server 落到 pi，只能靠 pi-mcp-adapter 扩展
+    supportsMcp: false,
+    supportsSkills: true,
+    mcpUnsupportedReason: "pi 不接受宿主下发的 MCP（pi-acp 不落地），请用 pi 自己的扩展配置",
   },
   codebuddy: {
     provider: "codebuddy",
@@ -60,6 +75,24 @@ const ADAPTERS: Record<string, CodeAgentAdapter> = {
     writeMode: "default",
     defaultModel: "deepseek-v4.1-flash",
     env: { DISABLE_AUTOUPDATER: "1" },
+    // 与 CLI 的 --tools 取值一致；白名单外的一律不加载
+    tools: [
+      "Bash",
+      "Edit",
+      "Read",
+      "Write",
+      "Glob",
+      "Grep",
+      "WebFetch",
+      "WebSearch",
+      "Task",
+      "NotebookEdit",
+      "TodoWrite",
+    ],
+    supportsMcp: true,
+    // CodeBuddy 的技能来自内置 / 项目 / 用户目录，CLI 没有“只加载这些”的开关，只能追加
+    supportsSkills: false,
+    skillsUnsupportedReason: "CodeBuddy 没有技能白名单开关，内置与项目技能无法被宿主禁用",
   },
 };
 

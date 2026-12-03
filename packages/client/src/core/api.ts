@@ -290,6 +290,7 @@ export const api = {
       contextChars?: number;
       reasoningEffort?: ReasoningEffortSetting;
       codeAgent?: CodeAgentSettings | null;
+      codeAgentCapabilities?: BotSettingsView["codeAgentCapabilities"];
     },
   ): Promise<BotSettingsView> =>
     request<BotSettingsView>(botPath(botId) + "/settings", {
@@ -313,7 +314,13 @@ export const api = {
     request<CodeAgentConfigView>(`/api/code-agents/${encodeURIComponent(provider)}/config`),
   updateCodeAgentConfig: (
     provider: string,
-    input: Partial<CodeAgentConfigView> & { apiKey?: string },
+    input: Omit<Partial<CodeAgentConfigView>, "tools" | "mcpServers" | "skills"> & {
+      apiKey?: string;
+      /** null 表示清除该项，回到执行手默认 */
+      tools?: string[] | null;
+      mcpServers?: string[] | null;
+      skills?: string[] | null;
+    },
   ): Promise<CodeAgentConfigView> =>
     request<CodeAgentConfigView>(
       `/api/code-agents/${encodeURIComponent(provider)}/config`,

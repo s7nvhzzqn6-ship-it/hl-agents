@@ -3,6 +3,8 @@ import type { ReasoningEffort } from "@hl/ai";
 import { createHarness, McpManager, type AppConfig } from "@hl/harness";
 import type {
   BotSettingsView,
+  CodeAgentCapabilitySettings,
+  CodeAgentProvider,
   CodeAgentProviderView,
   CodeAgentSettings,
   ConversationMeta,
@@ -11,7 +13,7 @@ import type {
   SettingsView,
 } from "@hl/protocol";
 import type { BotRegistry } from "../bots.ts";
-import { isReasoningEffortSetting, normalizeAvatar, normalizeModelEntries, normalizeName, resolveWorkspace, type BotSettings, type ModelEntry, type SettingsStore } from "../settings.ts";
+import { isReasoningEffortSetting, normalizeAvatar, normalizeModelEntries, normalizeName, normalizeToolList, resolveWorkspace, type BotSettings, type ModelEntry, type SettingsStore } from "../settings.ts";
 import { adapterFor, ensureGitRepo, isProvider } from "@hl/code-agents";
 import type { SkillLibrary } from "../skills.ts";
 import { HttpError } from "./errors.ts";
@@ -67,6 +69,7 @@ interface Ctx {
     enabledMcpTools?: string[],
     enabledConnectors?: string[],
     codeAgent?: CodeAgentSettings,
+    codeAgentCapabilities?: Partial<Record<CodeAgentProvider, CodeAgentCapabilitySettings>>,
   ): AgentRuntime;
   refreshRuntimeContext(state: ConversationState, query?: string, extraSections?: string[]): void;
   rebuildAllRuntimes(): void;
@@ -253,6 +256,7 @@ export const settingsApi = {
       contextChars?: unknown;
       reasoningEffort?: unknown;
       codeAgent?: unknown;
+      codeAgentCapabilities?: unknown;
     },
   ): Promise<BotSettingsView> {
     const state = await this.ensureState(botId);
@@ -472,6 +476,62 @@ export const settingsApi = {
       }
     }
 
+    let codeAgentCapabilitiesChanged = false;
+    if (input.codeAgentCapabilities !== undefined) {
+      if (input.codeAgentCapabilities === null) {
+        codeAgentCapabilitiesChanged = profile.codeAgentCapabilities !== undefined;
+        delete profile.codeAgentCapabilities;
+      } else if (typeof input.codeAgentCapabilities !== "object") {
+        throw new HttpError(422, "INVALID_INPUT", "codeAgentCapabilities must be an object");
+      } else {
+        const raw = input.codeAgentCapabilities as Record<string, unknown>;
+        const availableMcp = new Set(this.mcpServerNames());
+        const next: Partial<Record<CodeAgentProvider, CodeAgentCapabilitySettings>> = {};
+        for (const [provider, entry] of Object.entries(raw)) {
+          const adapter = adapterFor(provider);
+          if (!adapter || !entry || typeof entry !== "object") continue;
+          const record = entry as Record<string, unknown>;
+          const rawTools = normalizeToolList(record.tools);
+          const filteredTools = rawTools?.filter((name) => adapter.tools.includes(name));
+          // 显式空数组表示全部关闭；给了名字但全被过滤掉时按“未配置”处理，避免误关闭全部
+          const tools =
+            rawTools === undefined
+              ? undefined
+              : rawTools.length === 0
+                ? []
+                : filteredTools && filteredTools.length > 0
+                  ? filteredTools
+                  : undefined;
+          const rawMcp = normalizeToolList(record.mcpServers);
+          const filteredMcp =
+            rawMcp && adapter.supportsMcp
+              ? rawMcp.filter((name) => availableMcp.has(name))
+              : undefined;
+          const mcpServers =
+            rawMcp === undefined || !adapter.supportsMcp
+              ? undefined
+              : rawMcp.length === 0
+                ? []
+                : filteredMcp && filteredMcp.length > 0
+                  ? filteredMcp
+                  : undefined;
+          const rawSkills = normalizeToolList(record.skills);
+          const skills = rawSkills && adapter.supportsSkills ? rawSkills : undefined;
+          if (tools === undefined && mcpServers === undefined && skills === undefined) continue;
+          next[adapter.provider] = {
+            ...(tools !== undefined ? { tools } : {}),
+            ...(mcpServers !== undefined ? { mcpServers } : {}),
+            ...(skills !== undefined ? { skills } : {}),
+          };
+        }
+        const value = Object.keys(next).length > 0 ? next : undefined;
+        codeAgentCapabilitiesChanged =
+          JSON.stringify(profile.codeAgentCapabilities ?? null) !== JSON.stringify(value ?? null);
+        if (value) profile.codeAgentCapabilities = value;
+        else delete profile.codeAgentCapabilities;
+      }
+    }
+
     let mcpChanged = false;
     if (input.enabledMcpServers !== undefined) {
       if (
@@ -544,7 +604,7 @@ export const settingsApi = {
     state.profile = profile;
     // 预算变化只改 runtime 上限，不重建 runtime，避免打断正在进行的 Turn
     if (contextChanged) state.runtime.setContextChars(profile.contextChars);
-    if (workspaceChanged || soulChanged || limitsChanged || toolsChanged || skillsChanged || mcpChanged || connectorsChanged || modelChanged || codeAgentChanged) {
+    if (workspaceChanged || soulChanged || limitsChanged || toolsChanged || skillsChanged || mcpChanged || connectorsChanged || modelChanged || codeAgentChanged || codeAgentCapabilitiesChanged) {
       const messages = state.record.messages;
       state.runtime = this.createRuntime(
         botId,
@@ -561,6 +621,7 @@ export const settingsApi = {
         this.enabledMcpToolsFor(profile),
         this.enabledConnectorsFor(profile),
         profile.codeAgent,
+        profile.codeAgentCapabilities,
       );
       state.runtime.restoreMessages(messages);
       this.refreshRuntimeContext(state);

@@ -1304,6 +1304,7 @@ async function routeApi(
             contextChars: body.contextChars,
             reasoningEffort: body.reasoningEffort,
             codeAgent: body.codeAgent,
+            codeAgentCapabilities: body.codeAgentCapabilities,
           }),
         );
         return;
