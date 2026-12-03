@@ -345,6 +345,36 @@ export function statusPillClass(phase: string): string {
   return "border-black/[0.08] bg-black/[0.03] text-zinc-500";
 }
 
+export type BotPresence = "online" | "busy" | "paused" | "offline" | "error";
+
+/** Bot 的在线状态：与服务断开即离线；其余按运行态区分忙碌 / 暂停 / 异常 */
+export function botPresence(bot: BotSummary, connection: Connection): BotPresence {
+  if (connection !== "open") return "offline";
+  if (bot.status === "retired") return "offline";
+  if (bot.status === "paused") return "paused";
+  if (bot.runtime === "error") return "error";
+  if (bot.runtime === "running" || bot.runtime === "waiting_input" || bot.phase !== "idle") {
+    return "busy";
+  }
+  return "online";
+}
+
+export function presenceDotClass(presence: BotPresence): string {
+  if (presence === "online") return "bg-emerald-400";
+  if (presence === "busy") return "bg-amber-400";
+  if (presence === "error") return "bg-rose-500";
+  if (presence === "paused") return "bg-zinc-400";
+  return "bg-zinc-300";
+}
+
+export function presenceLabel(presence: BotPresence): string {
+  if (presence === "online") return "在线";
+  if (presence === "busy") return "处理中";
+  if (presence === "error") return "异常";
+  if (presence === "paused") return "已暂停";
+  return "离线";
+}
+
 export function connectionDot(connection: Connection): string {
   if (connection === "open") return "bg-emerald-400";
   if (connection === "reconnecting") return "bg-amber-400";

@@ -6,7 +6,7 @@ import { BotAvatar } from "./bot-avatar.tsx";
 import { CONTEXT_PRESETS, EFFORT_LEVELS, MODEL_RENDER_LIMIT, formatChars, prettyModel, providerLabel, providerPreset } from "./ui-utils.ts";
 import { ArrowDownIcon, ArrowUpIcon, CheckIcon, ChevronDownIcon, ClockIcon, ListChecksIcon, MenuIcon, MicIcon, FileTextIcon, PanelLeftCloseIcon, PanelLeftOpenIcon, PlusIcon, SearchIcon, SettingsIcon, SparkleIcon, StopIcon, WrenchIcon, XIcon } from "./icons.tsx";
 
-import { INPUT_HISTORY_LIMIT, MAX_ATTACHMENTS, MAX_ATTACHMENT_BYTES, applyRun, connectionDot, connectionLabel, displayPhaseOf, loadInputHistory, loadQuickCommands, loadVoiceSettings, markCompletionSeen, newClientTurnId, pendingTurn, popupPosition, saveInputHistory, saveQuickCommands, saveVoiceSettings, speechRecognitionCtor, statusLabel, statusPillClass, type Connection, type PendingAttachment, type PendingSend, type PopupPos, type QuickCommand, type SpeechRecognitionLike } from "./app/helpers.ts";
+import { INPUT_HISTORY_LIMIT, MAX_ATTACHMENTS, MAX_ATTACHMENT_BYTES, applyRun, botPresence, connectionDot, connectionLabel, displayPhaseOf, loadInputHistory, loadQuickCommands, loadVoiceSettings, markCompletionSeen, newClientTurnId, pendingTurn, popupPosition, presenceDotClass, presenceLabel, saveInputHistory, saveQuickCommands, saveVoiceSettings, speechRecognitionCtor, statusLabel, statusPillClass, type Connection, type PendingAttachment, type PendingSend, type PopupPos, type QuickCommand, type SpeechRecognitionLike } from "./app/helpers.ts";
 import { dialogChunks, pageChunks, preloadDialog, preloadPage, preloadUiChunks, type DialogKey, type PageKey } from "./app/chunk-preload.ts";
 import { prefetchData } from "./app/prefetch-data.ts";
 import { HistoryDialog } from "./history-dialog.tsx";
@@ -1709,6 +1709,7 @@ export function App() {
   const otherBots = bots.filter((entry) => entry.id !== "main");
   const botPhase = displayPhaseOf(bot);
   const mainPhase = mainBotEntry ? displayPhaseOf(mainBotEntry) : "idle";
+  const mainPresence = mainBotEntry ? botPresence(mainBotEntry, connection) : "offline";
   const savedEffortIndex = EFFORT_LEVELS.findIndex((level) => level.value === effort);
   // 旧设置 auto / off 不在三档里：auto 按 High 展示，off 按 Low 展示；动滑杆后才落成新值
   const effortIndex = savedEffortIndex >= 0 ? savedEffortIndex : effort === "off" ? 0 : 1;
@@ -2678,6 +2679,13 @@ export function App() {
                     animated
                   />
                 </span>
+                <span
+                  title={presenceLabel(mainPresence)}
+                  className={
+                    "absolute bottom-0 right-0 h-2.5 w-2.5 rounded-full ring-2 ring-[#fcfcfc] " +
+                    presenceDotClass(mainPresence)
+                  }
+                />
               </button>
             ) : (
               <div
@@ -2712,6 +2720,13 @@ export function App() {
                         animated
                       />
                     </div>
+                    <span
+                      title={presenceLabel(mainPresence)}
+                      className={
+                        "absolute bottom-0 right-0 h-2.5 w-2.5 rounded-full ring-2 ring-[#fcfcfc] " +
+                        presenceDotClass(mainPresence)
+                      }
+                    />
                   </div>
                   <div className="min-w-0 flex-1">
                     <div className="flex items-center gap-1.5">
@@ -2813,6 +2828,7 @@ export function App() {
                   item={item}
                   active={item.id === botId}
                   phase={displayPhaseOf(item)}
+                  presence={botPresence(item, connection)}
                   rail
                   onSelect={() => switchBot(item.id)}
                   onOpenPanel={() => openPanel(item.id)}
@@ -2862,6 +2878,7 @@ export function App() {
                                   item={item}
                                   active={item.id === botId}
                                   phase={displayPhaseOf(item)}
+                                  presence={botPresence(item, connection)}
                                   onSelect={() => switchBot(item.id)}
                                   onOpenPanel={() => openPanel(item.id)}
                                   onOpenSettings={() => openBotSettings(item.id)}
@@ -2883,6 +2900,7 @@ export function App() {
                         item={item}
                         active={item.id === botId}
                         phase={displayPhaseOf(item)}
+                        presence={botPresence(item, connection)}
                         onSelect={() => switchBot(item.id)}
                         onOpenPanel={() => openPanel(item.id)}
                         onOpenSettings={() => openBotSettings(item.id)}
@@ -2893,29 +2911,53 @@ export function App() {
 
         <div className="mt-auto border-t border-black/[0.07] px-3 py-3">
           {rail ? (
-            <button
-              type="button"
-              onClick={() => void openSettings()}
-              {...warmDialog("settings")}
-              className="mx-auto flex h-9 w-9 items-center justify-center rounded-xl bg-black/[0.03] text-zinc-600 transition hover:bg-black/[0.05] hover:text-zinc-800"
-              aria-label="全局设置"
-              title="全局设置"
-            >
-              <SettingsIcon size={15} />
-            </button>
-          ) : (
-            <button
-              type="button"
-              onClick={() => void openSettings()}
-              {...warmDialog("settings")}
-              className="flex w-full items-center gap-2.5 rounded-xl px-2 py-2 text-left transition hover:bg-black/[0.045]"
-            >
-              <span className="flex h-7 w-7 shrink-0 items-center justify-center rounded-lg bg-black/[0.03] text-zinc-500">
-                <SettingsIcon size={14} />
+            <div className="flex flex-col items-center gap-1.5">
+              <span
+                title={"与本地服务的连接：" + connectionLabel(connection)}
+                className="flex h-6 w-6 items-center justify-center rounded-full"
+              >
+                <span className={"h-2 w-2 rounded-full " + connectionDot(connection)} />
               </span>
-              <span className="min-w-0 flex-1 truncate text-[13px] text-zinc-700">全局设置</span>
-              <span className="text-[11px] text-zinc-500">›</span>
-            </button>
+              <button
+                type="button"
+                onClick={() => void openSettings()}
+                {...warmDialog("settings")}
+                className="mx-auto flex h-9 w-9 items-center justify-center rounded-xl bg-black/[0.03] text-zinc-600 transition hover:bg-black/[0.05] hover:text-zinc-800"
+                aria-label="全局设置"
+                title="全局设置"
+              >
+                <SettingsIcon size={15} />
+              </button>
+            </div>
+          ) : (
+            <>
+              <div
+                role="status"
+                aria-live="polite"
+                title={"与本地服务的连接：" + connectionLabel(connection)}
+                className="mb-2 flex items-center gap-2 rounded-xl px-2 py-1.5 text-[12px] text-zinc-500"
+              >
+                <span
+                  className={"h-1.5 w-1.5 shrink-0 rounded-full " + connectionDot(connection)}
+                />
+                <span className="min-w-0 flex-1 truncate">{connectionLabel(connection)}</span>
+                {connection === "reconnecting" ? (
+                  <span className="shrink-0 text-[10px] text-zinc-400">自动重试</span>
+                ) : null}
+              </div>
+              <button
+                type="button"
+                onClick={() => void openSettings()}
+                {...warmDialog("settings")}
+                className="flex w-full items-center gap-2.5 rounded-xl px-2 py-2 text-left transition hover:bg-black/[0.045]"
+              >
+                <span className="flex h-7 w-7 shrink-0 items-center justify-center rounded-lg bg-black/[0.03] text-zinc-500">
+                  <SettingsIcon size={14} />
+                </span>
+                <span className="min-w-0 flex-1 truncate text-[13px] text-zinc-700">全局设置</span>
+                <span className="text-[11px] text-zinc-500">›</span>
+              </button>
+            </>
           )}
         </div>
       </aside>
@@ -2991,8 +3033,10 @@ export function App() {
           <div className="min-w-0">
             <div className="flex items-center gap-2">
               <h1 className="truncate text-[16px] font-semibold tracking-tight">{bot.name}</h1>
-              <span className={"status-pill " + statusPillClass(botPhase)}>
-                {statusLabel(botPhase)}
+              <span className="hidden sm:inline-flex">
+                <span className={"status-pill " + statusPillClass(botPhase)}>
+                  {statusLabel(botPhase)}
+                </span>
               </span>
             </div>
             <p className="hidden truncate text-[13px] text-zinc-500 sm:block">
@@ -3000,20 +3044,7 @@ export function App() {
             </p>
           </div>
 
-          <div className="ml-auto flex items-center gap-2">
-            <span className="hidden items-center gap-1.5 rounded-full bg-black/[0.03] px-2 py-1 text-[11px] text-zinc-500 sm:flex">
-              <span className={"h-1.5 w-1.5 rounded-full " + connectionDot(connection)} />
-              {connectionLabel(connection)}
-            </span>
-            <button
-              type="button"
-              onClick={() => setHelpOpen(true)}
-              aria-label="快捷键帮助"
-              title="快捷键与快捷指令（Ctrl / ⌘ + /）"
-              className="flex h-8 w-8 items-center justify-center rounded-lg text-zinc-500 transition hover:bg-black/[0.05] hover:text-zinc-800"
-            >
-              <span className="text-[13px] font-medium">?</span>
-            </button>
+          <div className="ml-auto flex items-center gap-1">
             <button
               type="button"
               onClick={() => setSearchOpen(true)}
@@ -3032,16 +3063,16 @@ export function App() {
             >
               <ClockIcon size={15} />
             </button>
+            <span className="mx-0.5 h-5 w-px shrink-0 bg-black/[0.08]" aria-hidden="true" />
             <button
               type="button"
               onClick={() => void openPage("memory")}
               {...warmPage("memory")}
               aria-label="长期记忆"
               title="长期记忆"
-              className="flex h-8 items-center gap-1.5 rounded-lg px-2 text-zinc-500 transition hover:bg-black/[0.05] hover:text-zinc-800"
+              className="flex h-8 w-8 items-center justify-center rounded-lg text-zinc-500 transition hover:bg-black/[0.05] hover:text-zinc-800"
             >
               <SparkleIcon size={15} />
-              <span className="hidden text-[11px] sm:inline">记忆</span>
             </button>
             <button
               type="button"
@@ -3049,10 +3080,9 @@ export function App() {
               {...warmPage("knowledge")}
               aria-label="知识库"
               title="知识库"
-              className="flex h-8 items-center gap-1.5 rounded-lg px-2 text-zinc-500 transition hover:bg-black/[0.05] hover:text-zinc-800"
+              className="flex h-8 w-8 items-center justify-center rounded-lg text-zinc-500 transition hover:bg-black/[0.05] hover:text-zinc-800"
             >
               <FileTextIcon size={15} />
-              <span className="hidden text-[11px] sm:inline">知识库</span>
             </button>
             <button
               type="button"
@@ -3061,11 +3091,11 @@ export function App() {
               {...warmPage("scheduled")}
               aria-label="定时任务"
               title="定时任务"
-              className="flex h-8 items-center gap-1.5 rounded-lg px-2 text-zinc-500 transition hover:bg-black/[0.05] hover:text-zinc-800"
+              className="flex h-8 w-8 items-center justify-center rounded-lg text-zinc-500 transition hover:bg-black/[0.05] hover:text-zinc-800"
             >
               <ClockIcon size={15} />
-              <span className="hidden text-[11px] sm:inline">定时任务</span>
             </button>
+            <span className="mx-0.5 h-5 w-px shrink-0 bg-black/[0.08]" aria-hidden="true" />
             <button
               type="button"
               onClick={toggleBotPanel}
@@ -3080,8 +3110,8 @@ export function App() {
             >
               <ListChecksIcon size={16} />
             </button>
-            <WindowControls />
           </div>
+          <WindowControls />
         </header>
 
         <div className="relative min-h-0 flex-1">

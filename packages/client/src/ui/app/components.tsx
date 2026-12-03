@@ -24,8 +24,11 @@ import {
   formatBytes,
   formatClock,
   displayPhaseOf,
+  presenceDotClass,
+  presenceLabel,
   preview,
   statusLabel,
+  type BotPresence,
   type PendingAttachment,
 } from "./helpers.ts";
 
@@ -1258,6 +1261,7 @@ export function OtherBotRow({
   item,
   active,
   phase,
+  presence,
   rail = false,
   onSelect,
   onOpenPanel,
@@ -1266,6 +1270,7 @@ export function OtherBotRow({
   item: BotSummary;
   active: boolean;
   phase: GrokPhase;
+  presence: BotPresence;
   rail?: boolean;
   onSelect: () => void;
   onOpenPanel: () => void;
@@ -1275,7 +1280,7 @@ export function OtherBotRow({
     return (
       <button
         type="button"
-        title={item.name + " · " + statusLabel(phase)}
+        title={item.name + " · " + presenceLabel(presence)}
         onClick={onSelect}
         onContextMenu={(event) => {
           event.preventDefault();
@@ -1298,6 +1303,13 @@ export function OtherBotRow({
             animated
           />
         </span>
+        <span
+          title={presenceLabel(presence)}
+          className={
+            "absolute bottom-0 right-0 h-2.5 w-2.5 rounded-full ring-2 ring-[#fcfcfc] " +
+            presenceDotClass(presence)
+          }
+        />
       </button>
     );
   }
@@ -1333,6 +1345,13 @@ export function OtherBotRow({
               animated
             />
           </div>
+          <span
+            title={presenceLabel(presence)}
+            className={
+              "absolute bottom-0 right-0 h-2.5 w-2.5 rounded-full ring-2 ring-[#fcfcfc] " +
+              presenceDotClass(presence)
+            }
+          />
         </div>
         <div className="min-w-0 flex-1">
           <div className="flex items-center gap-1.5">
