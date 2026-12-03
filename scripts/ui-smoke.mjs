@@ -238,12 +238,15 @@ try {
   await page.waitForTimeout(400);
 
   await page.locator('button[title="Bot 面板"]').click();
+  const panelDialog = page.getByRole("dialog", { name: "Bot 面板" });
+  await panelDialog.waitFor({ timeout: 5_000 });
   await page.waitForTimeout(400);
-  const panelList = await page.locator('aside[class*="top-[68px]"] button').allInnerTexts();
+  const panelList = await panelDialog.locator("button").allInnerTexts();
   const listJoined = panelList.join(" | ");
-  await page.locator('aside[class*="top-[68px]"] button').filter({ hasText: "研究助手" }).first().click();
+  await panelDialog.getByText("研究助手").first().click();
+  await page.getByRole("dialog", { name: "与 研究助手 的对话" }).waitFor({ timeout: 5_000 });
   await page.waitForTimeout(600);
-  const detailText = await page.locator('aside[class*="top-[68px]"]').last().innerText().catch(() => "");
+  const detailText = await page.getByRole("dialog").last().innerText().catch(() => "");
   await page.screenshot({ path: "/tmp/hl-web-panel.png" });
   const panel = {
     hasTarget: listJoined.includes("研究助手"),
@@ -255,10 +258,8 @@ try {
   };
 
   // —— 侧栏：搜索、分组与折叠 ——
-  await page.evaluate(() => {
-    document.querySelector('button[aria-label="收起 Bot 面板"]')?.click();
-  });
-  await page.waitForTimeout(150);
+  await page.keyboard.press("Escape");
+  await page.waitForTimeout(300);
   await page.evaluate(async (botId) => {
     await fetch("/api/bots/" + botId + "/settings", {
       method: "PATCH",

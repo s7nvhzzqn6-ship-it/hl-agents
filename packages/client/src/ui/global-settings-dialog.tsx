@@ -1271,5 +1271,3 @@ function InfoTile({
     </div>
   );
 }
-
-/** 右上角 Bot 面板（悬浮列表）+ 详情浮层：显示该 Bot 与当前 Bot 的委托往来 */

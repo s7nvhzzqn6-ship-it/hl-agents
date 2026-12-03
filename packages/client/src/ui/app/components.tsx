@@ -10,6 +10,7 @@ import { AvatarPicker } from "../avatar-picker.tsx";
 import { BotAvatar, type GrokPhase } from "../bot-avatar.tsx";
 import {
   ArrowUpIcon,
+  ArrowUpRightIcon,
   ChatIcon,
   CheckIcon,
   ChevronDownIcon,
@@ -166,9 +167,308 @@ export function CreateBotDialog({
   );
 }
 
-/** 全局设置（左下角入口）：多供应商模型 + 通用默认值 + 远程连接 + 运行信息 */
-export function BotDock({
-  open,
+/** 委托消息开头的 @ 对阅读没有帮助，往来记录里只保留正文 */
+function stripDelegationMention(
+  content: string,
+  names: Array<string | null | undefined>,
+): string {
+  const text = content.trim();
+  for (const name of names) {
+    if (!name) continue;
+    const token = "@" + name;
+    if (!text.startsWith(token)) continue;
+    const rest = text.slice(token.length);
+    if (rest === "" || /^\s/.test(rest)) return rest.trim();
+  }
+  return text;
+}
+
+/** 与某个 Bot 的委托往来：Bot 面板弹窗内复用同一套渲染 */
+function DelegationThread({
+  target,
+  currentBot,
+  currentTurns,
+  currentActive,
+  targetTurns,
+  targetActive,
+  input,
+  onInput,
+  sending,
+  onSend,
+  scrollRef,
+  roomy = false,
+}: {
+  target: BotSummary;
+  currentBot: BotSummary | null;
+  currentTurns: TurnView[];
+  currentActive: TurnView | null;
+  targetTurns: TurnView[];
+  targetActive: TurnView | null;
+  input: string;
+  onInput: (value: string) => void;
+  sending: boolean;
+  onSend: () => void;
+  scrollRef: React.RefObject<HTMLDivElement | null>;
+  roomy?: boolean;
+}) {
+  const allTurns =
+    currentActive && !currentTurns.some((turn) => turn.id === currentActive.id)
+      ? [...currentTurns, currentActive]
+      : currentTurns;
+  type Exchange = { kind: "out" | "in"; turn: TurnView };
+  const exchanges: Exchange[] = [
+    ...allTurns
+      .filter((turn) => turn.forwardedTo === target.id)
+      .map((turn) => ({ kind: "out" as const, turn })),
+    ...allTurns
+      .filter((turn) => turn.forwardedBy === target.id)
+      .map((turn) => ({ kind: "in" as const, turn })),
+  ].sort((a, b) => a.turn.startedAt - b.turn.startedAt);
+  const replyFor = (clientTurnId: string): TurnView | null => {
+    if (targetActive?.clientTurnId === clientTurnId) return targetActive;
+    return targetTurns.find((turn) => turn.clientTurnId === clientTurnId) ?? null;
+  };
+  // 刚发出、还没出现在快照里的委托：只显示目标 Bot 的这一条在途 Turn
+  const activeOut =
+    targetActive &&
+    currentBot &&
+    targetActive.forwardedBy === currentBot.id &&
+    !exchanges.some(
+      (entry) => entry.kind === "out" && entry.turn.clientTurnId === targetActive.clientTurnId,
+    )
+      ? targetActive
+      : null;
+  const bubble =
+    "whitespace-pre-wrap [overflow-wrap:anywhere] rounded-2xl rounded-br-md bg-black/[0.06] px-3 py-2 text-[13px] leading-5 text-zinc-800";
+  const activeText = activeOut
+    ? stripDelegationMention(activeOut.user.content, [target.name, target.id])
+    : "";
+
+  // 首次打开或新消息到达时，始终停在最新一条
+  const pinnedRef = useRef(true);
+  const bottomKey =
+    exchanges
+      .map(
+        ({ turn }) =>
+          turn.id +
+          ":" +
+          (turn.assistant?.content?.length ?? 0) +
+          ":" +
+          (replyFor(turn.clientTurnId)?.assistant?.content?.length ?? 0),
+      )
+      .join("|") +
+    "|" +
+    (targetActive?.assistant?.content?.length ?? 0);
+  // 切换 Bot 后重新贴底
+  useEffect(() => {
+    pinnedRef.current = true;
+  }, [target.id]);
+  useEffect(() => {
+    if (!pinnedRef.current) return;
+    const node = scrollRef.current;
+    if (!node) return;
+    node.scrollTop = node.scrollHeight;
+  }, [scrollRef, bottomKey]);
+  // 视口或内容高度变化时，只有原本贴着底部才继续贴底
+  useEffect(() => {
+    const node = scrollRef.current;
+    if (!node || typeof ResizeObserver === "undefined") return;
+    const observer = new ResizeObserver(() => {
+      if (pinnedRef.current) node.scrollTop = node.scrollHeight;
+    });
+    observer.observe(node);
+    return () => observer.disconnect();
+  }, [scrollRef]);
+
+  return (
+    <>
+      <div
+        ref={scrollRef}
+        onScroll={(event) => {
+          const node = event.currentTarget;
+          pinnedRef.current = node.scrollHeight - node.scrollTop - node.clientHeight < 40;
+        }}
+        className={
+          "thin-scroll min-h-0 space-y-4 overflow-y-auto overflow-x-hidden " +
+          (roomy ? "px-4 py-4 sm:px-6" : "flex-1 px-3 py-3")
+        }
+      >
+        {exchanges.length === 0 && !activeOut ? (
+          <div
+            className={
+              "rounded-xl bg-black/[0.03] text-center text-[12px] leading-5 text-zinc-500 " +
+              (roomy ? "px-4 py-6" : "px-3.5 py-5")
+            }
+          >
+            还没有与 {target.name} 的往来。在下面发消息，等同于在主对话里 @{target.name}。
+          </div>
+        ) : null}
+        {exchanges.map(({ kind, turn }) => {
+          const failed =
+            turn.status === "failed" ||
+            turn.status === "aborted" ||
+            turn.status === "interrupted";
+          if (kind === "out") {
+            const reply = replyFor(turn.clientTurnId);
+            const message = stripDelegationMention(turn.user.content, [
+              target.name,
+              target.id,
+            ]);
+            return (
+              <div key={turn.id} className="space-y-1.5">
+                <div className="flex justify-end">
+                  {message ? (
+                    <div className={"max-w-[88%] " + bubble}>{message}</div>
+                  ) : (
+                    <span className="rounded-full bg-black/[0.04] px-2 py-0.5 text-[10px] text-zinc-500">
+                      后台委派
+                    </span>
+                  )}
+                </div>
+                <div className="flex items-start gap-2">
+                  <BotAvatar
+                    name={target.name}
+                    seed={target.id}
+                    avatar={target.avatar}
+                    size={20}
+                    working={turn.status === "running"}
+                  />
+                  <div className="min-w-0 flex-1">
+                    <div className="mb-1 flex flex-wrap items-center gap-1.5 text-[10px] text-zinc-500">
+                      <span>{target.name}</span>
+                      <span>·</span>
+                      <span>{formatClock(turn.startedAt)}</span>
+                      {turn.status === "running" ? (
+                        <span className="rounded-full bg-amber-500/10 px-1.5 py-px text-[10px] text-amber-700">
+                          处理中
+                        </span>
+                      ) : null}
+                      {failed ? (
+                        <span className="rounded-full bg-rose-500/10 px-1.5 py-px text-[10px] text-rose-600">
+                          {turn.errorCode ?? "失败"}
+                        </span>
+                      ) : null}
+                    </div>
+                    <div className="whitespace-pre-wrap [overflow-wrap:anywhere] rounded-xl bg-black/[0.03] px-3 py-2 text-[13px] leading-5 text-zinc-800">
+                      {reply?.assistant?.content?.trim() ||
+                        turn.assistant?.content?.trim() ||
+                        (turn.status === "running" ? "正在处理…" : "（无回复）")}
+                    </div>
+                  </div>
+                </div>
+              </div>
+            );
+          }
+          const message = stripDelegationMention(turn.user.content, [
+            currentBot?.name,
+            currentBot?.id,
+          ]);
+          return (
+            <div key={turn.id} className="space-y-1.5">
+              <div className="flex items-start gap-2">
+                <BotAvatar
+                  name={target.name}
+                  seed={target.id}
+                  avatar={target.avatar}
+                  size={20}
+                />
+                <div className="min-w-0 flex-1">
+                  <div className="mb-1 flex flex-wrap items-center gap-1.5 text-[10px] text-zinc-500">
+                    <span>{target.name}</span>
+                    <span>·</span>
+                    <span>委托给我</span>
+                    <span>·</span>
+                    <span>{formatClock(turn.startedAt)}</span>
+                    {failed ? (
+                      <span className="rounded-full bg-rose-500/10 px-1.5 py-px text-[10px] text-rose-600">
+                        {turn.errorCode ?? "失败"}
+                      </span>
+                    ) : null}
+                  </div>
+                  <div className="whitespace-pre-wrap [overflow-wrap:anywhere] rounded-xl bg-black/[0.03] px-3 py-2 text-[13px] leading-5 text-zinc-800">
+                    {message || "（无内容）"}
+                  </div>
+                </div>
+              </div>
+              <div className="flex justify-end">
+                <div className={"max-w-[88%] " + bubble}>
+                  {turn.assistant?.content?.trim() ||
+                    (turn.status === "running" ? "正在处理…" : "（无回复）")}
+                </div>
+              </div>
+            </div>
+          );
+        })}
+        {activeOut ? (
+          <div className="space-y-1.5">
+            <div className="flex justify-end">
+              {activeText ? (
+                <div className={"max-w-[88%] " + bubble}>{activeText}</div>
+              ) : (
+                <span className="rounded-full bg-black/[0.04] px-2 py-0.5 text-[10px] text-zinc-500">
+                  后台委派
+                </span>
+              )}
+            </div>
+            <div className="flex items-start gap-2">
+              <BotAvatar
+                name={target.name}
+                seed={target.id}
+                avatar={target.avatar}
+                size={20}
+                working
+              />
+              <div className="min-w-0 flex-1">
+                <div className="mb-1 text-[10px] text-zinc-500">{target.name} · 正在处理</div>
+                <div className="rounded-xl bg-black/[0.03] px-3 py-2 text-[13px] leading-5 text-zinc-500">
+                  正在处理新的委托…
+                </div>
+              </div>
+            </div>
+          </div>
+        ) : null}
+      </div>
+
+      <div
+        className={
+          "shrink-0 border-t border-black/[0.06] " +
+          (roomy ? "px-4 pb-4 pt-3 sm:px-6" : "px-3 pb-3 pt-2.5")
+        }
+      >
+        <div className="rounded-xl bg-black/[0.03] ring-1 ring-black/[0.06] transition focus-within:ring-black/[0.16]">
+          <textarea
+            value={input}
+            onChange={(event) => onInput(event.target.value)}
+            onKeyDown={(event) => {
+              if (event.key === "Enter" && !event.shiftKey && !event.nativeEvent.isComposing) {
+                event.preventDefault();
+                onSend();
+              }
+            }}
+            rows={1}
+            placeholder={"继续委托给 " + target.name + "…"}
+            className="thin-scroll max-h-24 min-h-[40px] w-full resize-none bg-transparent px-3 py-[11px] text-[13px] leading-5 text-zinc-900 placeholder:text-zinc-400 focus:outline-none"
+          />
+          <div className="flex items-center justify-between px-2 pb-2">
+            <span className="text-[10px] text-zinc-400">Enter 发送 · Shift+Enter 换行</span>
+            <button
+              type="button"
+              onClick={onSend}
+              disabled={!input.trim() || sending}
+              className="flex h-8 w-8 items-center justify-center rounded-full bg-zinc-900 text-white transition hover:scale-105 disabled:cursor-not-allowed disabled:opacity-30"
+              aria-label="发送"
+            >
+              <ArrowUpIcon size={13} />
+            </button>
+          </div>
+        </div>
+      </div>
+    </>
+  );
+}
+
+/** Bot 面板（弹窗）：Bot 列表与委托往来 */
+export function BotPanelDialog({
   bots,
   currentBotId,
   selectedBotId,
@@ -185,7 +485,6 @@ export function BotDock({
   onSend,
   scrollRef,
 }: {
-  open: boolean;
   bots: BotSummary[];
   currentBotId: string;
   selectedBotId: string | null;
@@ -202,6 +501,7 @@ export function BotDock({
   onSend: () => void;
   scrollRef: React.RefObject<HTMLDivElement | null>;
 }) {
+  const panelRef = useModalChrome(onToggle);
   const allTurns =
     currentActive && !currentTurns.some((turn) => turn.id === currentActive.id)
       ? [...currentTurns, currentActive]
@@ -213,23 +513,13 @@ export function BotDock({
   const countFor = (botId: string): number => outFor(botId).length + inFor(botId).length;
   // 双向有过往来（我 @ 它，或它 @ 我）就列出
   const others = bots.filter((bot) => bot.id !== currentBotId && countFor(bot.id) > 0);
-  const selected = others.find((bot) => bot.id === selectedBotId) ?? null;
+  // 允许直接打开还没往来的 Bot（例如从侧栏的对话按钮进入）
+  const selected =
+    selectedBotId && selectedBotId !== currentBotId
+      ? (bots.find((bot) => bot.id === selectedBotId) ?? null)
+      : null;
   const selectedPhase = selected ? displayPhaseOf(selected) : "idle";
-
-  type Exchange = { kind: "out" | "in"; turn: TurnView };
-  const exchanges: Exchange[] = selectedBotId
-    ? [
-        ...outFor(selectedBotId).map((turn) => ({ kind: "out" as const, turn })),
-        ...inFor(selectedBotId).map((turn) => ({ kind: "in" as const, turn })),
-      ].sort((a, b) => a.turn.startedAt - b.turn.startedAt)
-    : [];
-
-  const replyFor = (clientTurnId: string): TurnView | null => {
-    if (targetActive?.clientTurnId === clientTurnId) return targetActive;
-    return targetTurns.find((turn) => turn.clientTurnId === clientTurnId) ?? null;
-  };
-
-  if (!open) return null;
+  const currentBot = bots.find((bot) => bot.id === currentBotId) ?? null;
 
   const lastAtOf = (botId: string): string => {
     const latest = [...outFor(botId), ...inFor(botId)].sort(
@@ -238,19 +528,27 @@ export function BotDock({
     return latest ? formatClock(latest.startedAt) : "";
   };
 
-  return (
-    <>
-      <button
-        type="button"
-        aria-label="收起 Bot 面板"
-        onClick={onToggle}
-        className="fixed inset-0 z-30 bg-black/[0.18] backdrop-blur-[1px] sm:bg-black/[0.06]"
-      />
-
-      <aside className="fixed bottom-3 right-3 top-[68px] z-40 flex w-[calc(100vw-24px)] max-w-[380px] flex-col overflow-hidden rounded-2xl border border-black/[0.08] bg-white shadow-[0_28px_70px_-24px_rgba(0,0,0,0.35)] sm:bottom-4 sm:right-4 sm:top-[72px]">
+  return createPortal(
+    <div
+      className="fixed inset-0 z-50 flex items-center justify-center bg-black/25 p-4 backdrop-blur-sm"
+      onPointerDown={(event) => {
+        if (event.target === event.currentTarget) onToggle();
+      }}
+    >
+      <div
+        ref={panelRef}
+        tabIndex={-1}
+        role="dialog"
+        aria-modal="true"
+        aria-label={selected ? "与 " + selected.name + " 的对话" : "Bot 面板"}
+        className={
+          "flex max-h-[min(86dvh,720px)] w-full flex-col overflow-hidden rounded-2xl bg-white shadow-2xl outline-none " +
+          (selected ? "max-w-3xl" : "max-w-lg")
+        }
+      >
         {selected ? (
           <>
-            <header className="flex shrink-0 items-center gap-1.5 border-b border-black/[0.06] px-2.5 py-2.5">
+            <header className="flex shrink-0 items-center gap-2 border-b border-black/[0.07] px-4 py-3 sm:px-5">
               <button
                 type="button"
                 onClick={onBack}
@@ -265,16 +563,16 @@ export function BotDock({
                 seed={selected.id}
                 avatar={selected.avatar}
                 phase={selectedPhase}
-                size={26}
+                size={30}
                 animated
               />
               <div className="min-w-0 flex-1">
-                <div className="truncate text-[13px] font-medium text-zinc-900">
+                <h3 className="truncate text-[14px] font-semibold text-zinc-900">
                   {selected.name}
-                </div>
-                <div className="truncate text-[10.5px] text-zinc-500">
+                </h3>
+                <p className="truncate text-[11px] text-zinc-500">
                   {statusLabel(selectedPhase)} · {countFor(selected.id)} 次往来
-                </div>
+                </p>
               </div>
               <button
                 type="button"
@@ -283,161 +581,48 @@ export function BotDock({
                 aria-label="关闭 Bot 面板"
                 title="关闭"
               >
-                <XIcon size={15} />
+                <XIcon size={14} />
               </button>
             </header>
 
-            <div
-              ref={scrollRef}
-              className="thin-scroll min-h-0 flex-1 space-y-4 overflow-y-auto overflow-x-hidden px-3 py-3"
-            >
-              {exchanges.length === 0 && !targetActive ? (
-                <div className="rounded-xl bg-black/[0.03] px-3.5 py-5 text-center text-[12px] leading-5 text-zinc-500">
-                  还没有与 {selected.name} 的往来。在下面发消息，等同于在主对话里 @{selected.name}。
-                </div>
-              ) : null}
-              {exchanges.map(({ kind, turn }) => {
-                const failed =
-                  turn.status === "failed" ||
-                  turn.status === "aborted" ||
-                  turn.status === "interrupted";
-                if (kind === "out") {
-                  const reply = replyFor(turn.clientTurnId);
-                  return (
-                    <div key={turn.id} className="space-y-1.5">
-                      <div className="flex justify-end">
-                        <div className="max-w-[88%] whitespace-pre-wrap [overflow-wrap:anywhere] rounded-2xl rounded-br-md bg-black/[0.06] px-3 py-2 text-[13px] leading-5 text-zinc-800">
-                          {turn.user.content}
-                        </div>
-                      </div>
-                      <div className="flex items-start gap-2">
-                        <BotAvatar
-                          name={selected.name}
-                          avatar={selected.avatar}
-                          size={20}
-                          working={turn.status === "running"}
-                        />
-                        <div className="min-w-0 flex-1">
-                          <div className="mb-1 flex flex-wrap items-center gap-1.5 text-[10px] text-zinc-500">
-                            <span>{selected.name}</span>
-                            <span>·</span>
-                            <span>{formatClock(turn.startedAt)}</span>
-                            {turn.status === "running" ? (
-                              <span className="text-[#c2410c]">处理中</span>
-                            ) : null}
-                            {failed ? (
-                              <span className="text-rose-600">{turn.errorCode ?? "失败"}</span>
-                            ) : null}
-                          </div>
-                          <div className="whitespace-pre-wrap [overflow-wrap:anywhere] rounded-xl bg-black/[0.03] px-3 py-2 text-[13px] leading-5 text-zinc-800">
-                            {reply?.assistant?.content?.trim() ||
-                              turn.assistant?.content?.trim() ||
-                              (turn.status === "running" ? "正在处理…" : "（无回复）")}
-                          </div>
-                        </div>
-                      </div>
-                    </div>
-                  );
-                }
-                return (
-                  <div key={turn.id} className="space-y-1.5">
-                    <div className="flex items-start gap-2">
-                      <BotAvatar name={selected.name} avatar={selected.avatar} size={20} />
-                      <div className="min-w-0 flex-1">
-                        <div className="mb-1 flex flex-wrap items-center gap-1.5 text-[10px] text-zinc-500">
-                          <span>{selected.name}</span>
-                          <span>·</span>
-                          <span>委托给我</span>
-                          <span>·</span>
-                          <span>{formatClock(turn.startedAt)}</span>
-                          {failed ? (
-                            <span className="text-rose-600">{turn.errorCode ?? "失败"}</span>
-                          ) : null}
-                        </div>
-                        <div className="whitespace-pre-wrap [overflow-wrap:anywhere] rounded-xl bg-black/[0.03] px-3 py-2 text-[13px] leading-5 text-zinc-800">
-                          {turn.user.content}
-                        </div>
-                      </div>
-                    </div>
-                    <div className="flex justify-end">
-                      <div className="max-w-[88%] whitespace-pre-wrap [overflow-wrap:anywhere] rounded-2xl rounded-br-md bg-black/[0.06] px-3 py-2 text-[13px] leading-5 text-zinc-800">
-                        {turn.assistant?.content?.trim() ||
-                          (turn.status === "running" ? "正在处理…" : "（无回复）")}
-                      </div>
-                    </div>
-                  </div>
-                );
-              })}
-              {targetActive &&
-              !exchanges.some(
-                (entry) =>
-                  entry.kind === "out" && entry.turn.clientTurnId === targetActive.clientTurnId,
-              ) ? (
-                <div className="flex items-center gap-2 text-[11px] text-zinc-500">
-                  <BotAvatar name={selected.name} avatar={selected.avatar} size={20} working />
-                  正在处理新的委托…
-                </div>
-              ) : null}
-            </div>
-
-            <div className="shrink-0 border-t border-black/[0.06] px-3 pb-3 pt-2.5">
-              <div className="rounded-xl bg-black/[0.03] ring-1 ring-black/[0.06] transition focus-within:ring-black/[0.16]">
-                <textarea
-                  value={input}
-                  onChange={(event) => onInput(event.target.value)}
-                  onKeyDown={(event) => {
-                    if (event.key === "Enter" && !event.shiftKey && !event.nativeEvent.isComposing) {
-                      event.preventDefault();
-                      onSend();
-                    }
-                  }}
-                  rows={1}
-                  placeholder={"继续委托给 " + selected.name + "…"}
-                  className="thin-scroll max-h-24 min-h-[40px] w-full resize-none bg-transparent px-3 py-[11px] text-[13px] leading-5 text-zinc-900 placeholder:text-zinc-400 focus:outline-none"
-                />
-                <div className="flex items-center justify-between px-2 pb-2">
-                  <span className="text-[10px] text-zinc-400">Enter 发送 · Shift+Enter 换行</span>
-                  <button
-                    type="button"
-                    onClick={onSend}
-                    disabled={!input.trim() || sending}
-                    className="flex h-8 w-8 items-center justify-center rounded-full bg-zinc-900 text-white transition hover:scale-105 disabled:cursor-not-allowed disabled:opacity-30"
-                    aria-label="发送"
-                  >
-                    <ArrowUpIcon size={13} />
-                  </button>
-                </div>
-              </div>
-            </div>
+            <DelegationThread
+              target={selected}
+              currentBot={currentBot}
+              currentTurns={currentTurns}
+              currentActive={currentActive}
+              targetTurns={targetTurns}
+              targetActive={targetActive}
+              input={input}
+              onInput={onInput}
+              sending={sending}
+              onSend={onSend}
+              scrollRef={scrollRef}
+              roomy
+            />
           </>
         ) : (
           <>
-            <header className="flex shrink-0 items-center justify-between border-b border-black/[0.06] px-3.5 py-2.5">
+            <header className="flex shrink-0 items-center justify-between gap-3 border-b border-black/[0.07] px-4 py-3 sm:px-5">
               <div className="min-w-0">
-                <div className="text-[11px] uppercase tracking-[0.12em] text-zinc-500">
-                  Bot 面板
-                </div>
-                <div className="mt-0.5 truncate text-[10.5px] text-zinc-400">
-                  与其它 Bot 的委托往来
-                </div>
+                <h3 className="text-[15px] font-semibold text-zinc-900">Bot 面板</h3>
+                <p className="mt-0.5 truncate text-[11px] text-zinc-500">
+                  与其它 Bot 的委托往来 · {others.length} 个
+                </p>
               </div>
-              <div className="flex shrink-0 items-center gap-1.5">
-                <span className="text-[11px] text-zinc-500">{others.length} 个 Bot</span>
-                <button
-                  type="button"
-                  onClick={onToggle}
-                  className="flex h-8 w-8 items-center justify-center rounded-lg text-zinc-500 transition hover:bg-black/[0.05] hover:text-zinc-800"
-                  aria-label="关闭 Bot 面板"
-                  title="关闭"
-                >
-                  <XIcon size={15} />
-                </button>
-              </div>
+              <button
+                type="button"
+                onClick={onToggle}
+                className="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg text-zinc-500 transition hover:bg-black/[0.05] hover:text-zinc-800"
+                aria-label="关闭 Bot 面板"
+                title="关闭"
+              >
+                <XIcon size={14} />
+              </button>
             </header>
-            <div className="thin-scroll min-h-0 flex-1 overflow-y-auto p-1.5">
+            <div className="thin-scroll min-h-0 overflow-y-auto p-2">
               {others.length === 0 ? (
-                <p className="px-3 py-6 text-center text-[12px] leading-5 text-zinc-500">
-                  还没有委托记录。在主对话里 @ 某个 Bot，或从 Bot 卡片的「侧边对话」开始。
+                <p className="px-4 py-8 text-center text-[12px] leading-5 text-zinc-500">
+                  还没有委托记录。在主对话里 @ 某个 Bot，或点击 Bot 卡片上的对话按钮。
                 </p>
               ) : null}
               {others.map((bot) => {
@@ -449,7 +634,7 @@ export function BotDock({
                     type="button"
                     onClick={() => onSelect(bot.id)}
                     className={
-                      "flex w-full items-start gap-2.5 rounded-xl px-2.5 py-2.5 text-left transition " +
+                      "flex w-full items-start gap-3 rounded-xl px-3 py-2.5 text-left transition " +
                       (selectedBotId === bot.id ? "bg-black/[0.06]" : "hover:bg-black/[0.04]")
                     }
                   >
@@ -458,7 +643,7 @@ export function BotDock({
                       seed={bot.id}
                       avatar={bot.avatar}
                       phase={phase}
-                      size={30}
+                      size={32}
                       animated
                     />
                     <span className="min-w-0 flex-1">
@@ -487,8 +672,9 @@ export function BotDock({
             </div>
           </>
         )}
-      </aside>
-    </>
+      </div>
+    </div>,
+    document.body,
   );
 }
 
@@ -536,6 +722,7 @@ export function TurnBlock({
   const assistant = turn.assistant;
   const failed = turn.status === "failed" || turn.status === "aborted" || turn.status === "interrupted";
   const streaming = active || turn.status === "running";
+  const duration = turnDurationText(turn);
   const name = botName ?? "hl";
   const replyName = turn.forwardedTo ? (forwardedName ?? turn.forwardedTo) : name;
   return (
@@ -545,6 +732,7 @@ export function TurnBlock({
           <div className="mt-0.5 flex h-7 w-7 shrink-0 items-center justify-center rounded-full">
             <BotAvatar
               name={forwardedFromName ?? turn.forwardedBy}
+              seed={turn.forwardedBy}
               avatar={forwardedFromAvatar}
               size={28}
             />
@@ -559,7 +747,7 @@ export function TurnBlock({
               <span>{formatClock(turn.startedAt)}</span>
             </div>
             <div className="max-w-[85%] whitespace-pre-wrap rounded-2xl bg-black/[0.05] px-4 py-2.5 text-[15px] leading-7 text-zinc-900">
-              {turn.user.content}
+              {stripDelegationMention(turn.user.content, [name, botId])}
             </div>
           </div>
         </div>
@@ -633,13 +821,17 @@ export function TurnBlock({
           <div className="flex items-center gap-2.5">
             <BotAvatar
               name={replyName}
+              seed={turn.forwardedTo}
               avatar={forwardedAvatar}
-              size={24}
+              size={26}
               working={streaming}
             />
             <div className="min-w-0 flex-1">
               <div className="truncate text-[13px] text-zinc-500">
                 委托给 <span className="font-medium text-zinc-900">{replyName}</span>
+              </div>
+              <div className="mt-0.5 truncate text-[10.5px] text-zinc-400">
+                结论摘要，点开查看完整对话
               </div>
             </div>
             <span
@@ -658,14 +850,18 @@ export function TurnBlock({
           <p className="mt-3 line-clamp-3 whitespace-pre-wrap text-[15px] leading-6 text-zinc-800">
             {assistant?.content?.trim() || (streaming ? "正在处理…" : "（暂无结论）")}
           </p>
-          <div className="mt-3 flex items-center justify-between">
-            <span className="text-[11px] text-zinc-500">{formatClock(turn.startedAt)}</span>
+          <div className="mt-3 flex items-center justify-between gap-3">
+            <span className="truncate text-[11px] text-zinc-500">
+              {formatClock(turn.startedAt)}
+              {duration ? ` · 用时 ${duration}` : ""}
+            </span>
             <button
               type="button"
               onClick={() => onOpenDelegation?.(turn.forwardedTo as string)}
-              className="rounded-full bg-black/[0.05] px-3 py-1 text-[12px] text-zinc-700 transition hover:bg-black/[0.09] hover:text-zinc-900"
+              className="flex shrink-0 items-center gap-1 rounded-full border border-black/[0.1] bg-white px-3 py-1 text-[12px] text-zinc-700 transition hover:border-black/20 hover:text-zinc-900"
             >
-              打开完整对话 →
+              查看完整对话
+              <ArrowUpRightIcon size={12} />
             </button>
           </div>
         </div>
@@ -674,6 +870,7 @@ export function TurnBlock({
         <div className="mt-0.5 flex h-7 w-7 shrink-0 items-center justify-center rounded-full">
                   <BotAvatar
                     name={replyName}
+                    seed={turn.botId}
                     avatar={botAvatar}
                     size={28}
                     working={streaming}
@@ -682,9 +879,6 @@ export function TurnBlock({
         <div className="min-w-0 flex-1">
           <div className="mb-1.5 flex min-h-4 items-center gap-1.5 text-[13px] text-zinc-500">
             <span className="font-medium text-zinc-800">{replyName}</span>
-            {turn.forwardedTo ? (
-              <span className="text-zinc-600">· 来自 {replyName}</span>
-            ) : null}
             <span className="text-zinc-700">·</span>
             <span>{formatClock(turn.startedAt)}</span>
             {assistant?.content ? (
@@ -793,33 +987,20 @@ const TURN_STATUS_LABELS: Record<string, string> = {
 
 function turnDurationText(turn: TurnView): string | null {
   if (!turn.endedAt || turn.endedAt < turn.startedAt) return null;
-  const seconds = Math.max(0, Math.round((turn.endedAt - turn.startedAt) / 1000));
+  const ms = turn.endedAt - turn.startedAt;
+  if (ms < 1000) return "约 1 秒";
+  const seconds = Math.round(ms / 1000);
   if (seconds < 60) return `${seconds} 秒`;
   const minutes = Math.floor(seconds / 60);
   const rest = seconds % 60;
   return rest > 0 ? `${minutes} 分 ${rest} 秒` : `${minutes} 分`;
 }
 
-/** 执行详情：默认不展示；用户主动打开后才看思考、工具调用与完整输出 */
-export function TurnDetailsDialog({
-  turn,
-  onClose,
-}: {
-  turn: TurnView;
-  onClose: () => void;
-}) {
-  const [outputs, setOutputs] = useState<Record<string, string>>({});
-  const [loading, setLoading] = useState<Record<string, boolean>>({});
-  const [errors, setErrors] = useState<Record<string, string>>({});
-  const [collapsed, setCollapsed] = useState<Record<string, boolean>>({});
+/** 弹窗通用行为：锁定页面滚动、Esc 关闭、打开时聚焦、关闭后恢复焦点 */
+function useModalChrome(onClose: () => void): React.RefObject<HTMLDivElement | null> {
   const panelRef = useRef<HTMLDivElement | null>(null);
   const closeRef = useRef(onClose);
   closeRef.current = onClose;
-  const thinking = turn.assistant?.thinking?.trim() ?? "";
-  const duration = turnDurationText(turn);
-  const status = TURN_STATUS_LABELS[turn.status] ?? turn.status;
-
-  // 打开时锁定页面滚动并把焦点移入弹窗；关闭后恢复原来的滚动与焦点
   useEffect(() => {
     const previous = document.activeElement instanceof HTMLElement ? document.activeElement : null;
     const originalOverflow = document.body.style.overflow;
@@ -838,6 +1019,25 @@ export function TurnDetailsDialog({
       previous?.focus();
     };
   }, []);
+  return panelRef;
+}
+
+/** 执行详情：默认不展示；用户主动打开后才看思考、工具调用与完整输出 */
+export function TurnDetailsDialog({
+  turn,
+  onClose,
+}: {
+  turn: TurnView;
+  onClose: () => void;
+}) {
+  const [outputs, setOutputs] = useState<Record<string, string>>({});
+  const [loading, setLoading] = useState<Record<string, boolean>>({});
+  const [errors, setErrors] = useState<Record<string, string>>({});
+  const [collapsed, setCollapsed] = useState<Record<string, boolean>>({});
+  const panelRef = useModalChrome(onClose);
+  const thinking = turn.assistant?.thinking?.trim() ?? "";
+  const duration = turnDurationText(turn);
+  const status = TURN_STATUS_LABELS[turn.status] ?? turn.status;
 
   async function loadOutput(callId: string): Promise<void> {
     if (outputs[callId] !== undefined || loading[callId]) return;
@@ -1150,8 +1350,8 @@ export function OtherBotRow({
               onOpenPanel();
             }}
             className="pointer-events-auto flex h-8 w-8 shrink-0 items-center justify-center rounded-md text-zinc-500 opacity-100 transition hover:bg-black/[0.05] hover:text-zinc-700 md:h-6 md:w-6 md:opacity-0 md:group-hover:opacity-100"
-            aria-label={"打开与 " + item.name + " 的侧边对话"}
-            title="侧边对话"
+            aria-label={"打开与 " + item.name + " 的对话"}
+            title="打开对话"
           >
             <ChatIcon size={12} />
           </button>

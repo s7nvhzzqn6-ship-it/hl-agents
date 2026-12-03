@@ -4,7 +4,7 @@ import { type BotAvatarStyle, type ModelProvider } from "@hl/protocol";
 import { api, ApiError, openConversationStream } from "../core/index.ts";
 import { BotAvatar } from "./bot-avatar.tsx";
 import { CONTEXT_PRESETS, EFFORT_LEVELS, MODEL_RENDER_LIMIT, formatChars, prettyModel, providerLabel, providerPreset } from "./ui-utils.ts";
-import { ArrowDownIcon, ArrowUpIcon, CheckIcon, ChevronDownIcon, ClockIcon, ListChecksIcon, MenuIcon, FileTextIcon, PanelLeftCloseIcon, PanelLeftOpenIcon, PlusIcon, SearchIcon, SettingsIcon, SparkleIcon, StopIcon, WrenchIcon, XIcon } from "./icons.tsx";
+import { ArrowDownIcon, ArrowUpIcon, CheckIcon, ChevronDownIcon, ClockIcon, ListChecksIcon, MenuIcon, MicIcon, FileTextIcon, PanelLeftCloseIcon, PanelLeftOpenIcon, PlusIcon, SearchIcon, SettingsIcon, SparkleIcon, StopIcon, WrenchIcon, XIcon } from "./icons.tsx";
 
 import { INPUT_HISTORY_LIMIT, MAX_ATTACHMENTS, MAX_ATTACHMENT_BYTES, applyRun, connectionDot, connectionLabel, displayPhaseOf, loadInputHistory, loadQuickCommands, loadVoiceSettings, markCompletionSeen, newClientTurnId, pendingTurn, popupPosition, saveInputHistory, saveQuickCommands, saveVoiceSettings, speechRecognitionCtor, statusLabel, statusPillClass, type Connection, type PendingAttachment, type PendingSend, type PopupPos, type QuickCommand, type SpeechRecognitionLike } from "./app/helpers.ts";
 import { dialogChunks, pageChunks, preloadDialog, preloadPage, preloadUiChunks, type DialogKey, type PageKey } from "./app/chunk-preload.ts";
@@ -16,7 +16,7 @@ import {
   AttachmentChip,
   AuthRequired,
   BootScreen,
-  BotDock,
+  BotPanelDialog,
   CreateBotDialog,
   EmptyState,
   OtherBotRow,
@@ -219,8 +219,8 @@ export function App() {
   const [voice, setVoiceState] = useState({ input: false, output: false });
   const [listening, setListening] = useState(false);
   const recognitionRef = useRef<SpeechRecognitionLike | null>(null);
-  // 侧边对话面板（@ 委托 / 点击 Bot 头像）
-  const [dockOpen, setDockOpen] = useState(false);
+  // Bot 面板弹窗（@ 委托 / 点击 Bot 头像打开）
+  const [botPanelOpen, setBotPanelOpen] = useState(false);
   const [panelBotId, setPanelBotId] = useState<string | null>(null);
   const [panelSnapshot, setPanelSnapshot] = useState<ConversationSnapshot | null>(null);
   const [panelActive, setPanelActive] = useState<TurnView | null>(null);
@@ -896,6 +896,8 @@ export function App() {
   useEffect(() => {
     panelBotIdRef.current = panelBotId;
     panelFetchSeqRef.current += 1;
+    // 切换目标或关闭弹窗时清空草稿，避免把上一个 Bot 的内容发给另一个 Bot
+    setPanelInput("");
     if (!panelBotId) {
       setPanelSnapshot(null);
       setPanelActive(null);
@@ -953,35 +955,28 @@ export function App() {
     };
   }, [panelBotId]);
 
-  useEffect(() => {
-    const node = panelScrollRef.current;
-    if (!node) return;
-    node.scrollTop = node.scrollHeight;
-  }, [panelSnapshot?.turns.length, panelActive?.assistant?.content, panelActive?.tools.length]);
-
   function openPanel(targetId: string): void {
     if (targetId === botId) return;
-    setDockOpen(true);
+    setBotPanelOpen(true);
     setPanelBotId(targetId);
+    setDrawerOpen(false);
+  }
+
+  /** 顶栏 Bot 面板按钮：打开列表；已打开时关闭并清空目标 */
+  function toggleBotPanel(): void {
+    if (botPanelOpen) {
+      setBotPanelOpen(false);
+      setPanelBotId(null);
+      return;
+    }
+    setPanelBotId(null);
+    setBotPanelOpen(true);
     setDrawerOpen(false);
   }
 
   useEffect(() => {
     if (panelBotId && panelBotId === botId) setPanelBotId(null);
   }, [botId, panelBotId]);
-
-  useEffect(() => {
-    if (!panelBotId) return;
-    const onKey = (event: KeyboardEvent): void => {
-      if (event.key === "Escape") setPanelBotId(null);
-    };
-    window.addEventListener("keydown", onKey);
-    return () => window.removeEventListener("keydown", onKey);
-  }, [panelBotId]);
-
-  function closePanel(): void {
-    setPanelBotId(null);
-  }
 
   async function panelSend(): Promise<void> {
     const targetId = panelBotId;
@@ -1090,7 +1085,7 @@ export function App() {
         }
       }, 2500);
       if (result.deliveredTo && result.deliveredTo !== botId) {
-        // @ 其他 Bot：主对话留委托卡片，点卡片再打开侧边面板
+        // @ 其他 Bot：主对话留委托卡片，点卡片打开对话弹窗
         void refreshBots();
       }
     } catch (caught) {
@@ -1580,7 +1575,8 @@ export function App() {
       return;
     }
     if (hit.kind === "task") {
-      setDockOpen(true);
+      setPanelBotId(null);
+      setBotPanelOpen(true);
       return;
     }
     if (hit.botId && hit.botId !== botId) switchBot(hit.botId);
@@ -1648,7 +1644,7 @@ export function App() {
       return;
     }
     markCompletionSeen(bots.find((entry) => entry.id === botId));
-    setDockOpen(false);
+    setBotPanelOpen(false);
     setPanelBotId(null);
     for (const item of attachments) {
       if (item.previewUrl) URL.revokeObjectURL(item.previewUrl);
@@ -1836,7 +1832,7 @@ export function App() {
                 }}
               />
               {attachments.length > 0 ? (
-                <div className="flex flex-wrap gap-1.5 px-3 pt-3">
+                <div className="flex flex-wrap gap-1.5 px-5 pt-3">
                   {attachments.map((attachment) => (
                     <AttachmentChip
                       key={attachment.id}
@@ -2025,15 +2021,12 @@ export function App() {
                   rows={1}
                   placeholder={
                     active
-                      ? "插话：主 Bot 会在下一步看到，不会中断当前任务…"
+                      ? "插话给 " + bot.name + "，当前任务不会中断…"
                       : "给 " + bot.name + " 发消息…"
                   }
                   className="thin-scroll max-h-48 min-h-[52px] w-full resize-none bg-transparent px-5 py-[15px] text-[16px] leading-7 text-zinc-900 placeholder:text-zinc-400 focus:outline-none"
                 />
-                <div className="relative flex items-center gap-1 px-2.5 pb-2">
-                  <span className="hidden text-[10.5px] text-zinc-400 sm:inline">
-                    / 快捷指令 · Ctrl/⌘ K 搜索 · Ctrl/⌘ / 帮助
-                  </span>
+                <div className="flex items-center gap-1.5 px-3 pb-2.5">
                   <button
                     type="button"
                     onClick={() => fileInputRef.current?.click()}
@@ -2050,17 +2043,17 @@ export function App() {
                       aria-label={listening ? "停止语音输入" : "语音输入"}
                       title={listening ? "停止语音输入" : "语音输入"}
                       className={
-                        "flex h-9 w-9 shrink-0 items-center justify-center rounded-full text-[12px] font-medium transition " +
+                        "flex h-9 w-9 shrink-0 items-center justify-center rounded-full transition " +
                         (listening
                           ? "bg-rose-500 text-white"
                           : "text-zinc-600 hover:bg-black/[0.06] hover:text-zinc-900")
                       }
                     >
-                      麦
+                      <MicIcon size={17} />
                     </button>
                   ) : null}
 
-                  <div className="ml-auto flex min-w-0 items-center gap-1">
+                  <div className="ml-auto flex min-w-0 items-center gap-1.5">
                     <button
                       ref={contextBtnRef}
                       type="button"
@@ -2075,7 +2068,7 @@ export function App() {
                         formatChars(contextLimit) +
                         " · 点击调整上下文预算"
                       }
-                      className="flex h-8 w-8 shrink-0 items-center justify-center rounded-full transition hover:bg-black/[0.05]"
+                      className="flex h-9 w-9 shrink-0 items-center justify-center rounded-full transition hover:bg-black/[0.05]"
                     >
                       <svg
                         viewBox="0 0 22 22"
@@ -2127,7 +2120,7 @@ export function App() {
                           }
                         }}
                         disabled={modelSaving}
-                        className="flex h-8 max-w-[180px] min-w-0 items-center gap-1.5 rounded-full px-2 text-[12px] text-zinc-600 transition hover:bg-black/[0.05] hover:text-zinc-900 disabled:opacity-50 sm:max-w-[240px]"
+                        className="flex h-9 max-w-[180px] min-w-0 items-center gap-1.5 rounded-full px-2.5 text-[12px] text-zinc-600 transition hover:bg-black/[0.05] hover:text-zinc-900 disabled:opacity-50 sm:max-w-[240px]"
                         aria-label="模型与思考强度"
                         aria-haspopup="dialog"
                         aria-expanded={modelPanelOpen || modelInfoOpen}
@@ -2586,6 +2579,10 @@ export function App() {
                       </div>
                     ) : null}
 
+                    <span
+                      className="mx-0.5 h-5 w-px shrink-0 bg-black/[0.08]"
+                      aria-hidden="true"
+                    />
                     {active ? (
                       <button
                         type="button"
@@ -2593,7 +2590,7 @@ export function App() {
                         disabled={stopping}
                         aria-label={stopping ? "停止中" : "停止"}
                         title={stopping ? "停止中" : "停止"}
-                        className="flex h-9 w-9 shrink-0 items-center justify-center rounded-full bg-zinc-900 text-white transition hover:bg-zinc-700 disabled:opacity-50"
+                        className="flex h-9 w-9 shrink-0 items-center justify-center rounded-full border border-black/[0.12] bg-white text-zinc-700 transition hover:bg-black/[0.04] hover:text-zinc-900 disabled:opacity-50"
                       >
                         <StopIcon size={12} />
                       </button>
@@ -2602,7 +2599,7 @@ export function App() {
                       type="button"
                       onClick={() => void send()}
                       disabled={(!input.trim() && attachments.length === 0) || sending || attachments.some((item) => item.uploading)}
-                      className="flex h-9 w-9 shrink-0 items-center justify-center rounded-full bg-zinc-900 text-white transition hover:scale-[1.05] disabled:cursor-not-allowed disabled:opacity-30"
+                      className="flex h-9 w-9 shrink-0 items-center justify-center rounded-full bg-zinc-900 text-white shadow-sm transition hover:scale-[1.05] disabled:cursor-not-allowed disabled:opacity-30"
                       aria-label="发送"
                       title="发送"
                     >
@@ -3071,12 +3068,12 @@ export function App() {
             </button>
             <button
               type="button"
-              onClick={() => setDockOpen((open) => !open)}
+              onClick={toggleBotPanel}
               aria-label="Bot 面板"
               title="Bot 面板"
               className={
                 "flex h-8 w-8 items-center justify-center rounded-lg transition " +
-                (dockOpen
+                (botPanelOpen
                   ? "bg-black/[0.07] text-zinc-900"
                   : "text-zinc-500 hover:bg-black/[0.05] hover:text-zinc-800")
               }
@@ -3241,27 +3238,28 @@ export function App() {
         </Suspense>
       </main>
 
-      <BotDock
-        open={dockOpen}
-        bots={bots}
-        currentBotId={botId}
-        selectedBotId={panelBotId}
-        onSelect={openPanel}
-        onBack={() => setPanelBotId(null)}
-        onToggle={() => {
-          setDockOpen(false);
-          setPanelBotId(null);
-        }}
-        currentTurns={turns}
-        currentActive={active}
-        targetTurns={panelSnapshot?.turns ?? []}
-        targetActive={panelActive}
-        input={panelInput}
-        onInput={setPanelInput}
-        sending={panelSending}
-        onSend={() => void panelSend()}
-        scrollRef={panelScrollRef}
-      />
+      {botPanelOpen ? (
+        <BotPanelDialog
+          bots={bots}
+          currentBotId={botId}
+          selectedBotId={panelBotId}
+          onSelect={openPanel}
+          onBack={() => setPanelBotId(null)}
+          onToggle={() => {
+            setBotPanelOpen(false);
+            setPanelBotId(null);
+          }}
+          currentTurns={turns}
+          currentActive={active}
+          targetTurns={panelSnapshot?.turns ?? []}
+          targetActive={panelActive}
+          input={panelInput}
+          onInput={setPanelInput}
+          sending={panelSending}
+          onSend={() => void panelSend()}
+          scrollRef={panelScrollRef}
+        />
+      ) : null}
 
       {approval ? (
         <div className="fixed inset-0 z-[80] flex items-center justify-center px-4">
