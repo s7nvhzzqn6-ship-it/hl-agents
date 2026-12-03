@@ -653,11 +653,6 @@ export function BotPanelDialog({
                         <span className="min-w-0 flex-1 truncate text-[13px] font-medium text-zinc-900">
                           {bot.name}
                         </span>
-                        {bot.unread > 0 ? (
-                          <span className="shrink-0 rounded-full bg-zinc-900 px-1.5 py-px text-[9px] font-medium text-white">
-                            {bot.unread}
-                          </span>
-                        ) : null}
                         <span className="shrink-0 text-[10px] text-zinc-400">
                           {lastAtOf(bot.id)}
                         </span>
