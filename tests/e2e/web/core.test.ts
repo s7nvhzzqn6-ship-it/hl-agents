@@ -150,6 +150,163 @@ test("web: tool result is stored and exposed", async () => {
   }
 });
 
+test("web: workspace file download is scoped to the workspace", async () => {
+  const workspace = await mkdtemp(path.join(os.tmpdir(), "hl-web-download-"));
+  const dataDir = path.join(workspace, "web");
+  let server: RunningWebServer | null = null;
+  try {
+    await mkdir(path.join(workspace, "artifacts"), { recursive: true });
+    const payload = Buffer.from([0x00, 0x01, 0x02, 0xff]);
+    await writeFile(path.join(workspace, "artifacts", "demo.pcap"), payload);
+    await writeFile(path.join(workspace, "secret.txt"), "outside\n");
+    server = await start(workspace, dataDir, new FakeProvider([]));
+    const cookie = await authCookie(server);
+    const headers = { Cookie: cookie };
+
+    const ok = await fetch(
+      server.url + BOT + "/workspace/file?path=" + encodeURIComponent("artifacts/demo.pcap"),
+      { headers },
+    );
+    assert.equal(ok.status, 200);
+    assert.equal(ok.headers.get("content-type"), "application/vnd.tcpdump.pcap");
+    assert.match(ok.headers.get("content-disposition") ?? "", /attachment/);
+    assert.deepEqual(Buffer.from(await ok.arrayBuffer()), payload);
+
+    const escape = await fetch(
+      server.url + BOT + "/workspace/file?path=" + encodeURIComponent("../secret.txt"),
+      { headers },
+    );
+    assert.equal(escape.status, 403);
+
+    const absolute = await fetch(
+      server.url + BOT + "/workspace/file?path=" + encodeURIComponent("/etc/passwd"),
+      { headers },
+    );
+    assert.equal(absolute.status, 422);
+
+    const missing = await fetch(
+      server.url + BOT + "/workspace/file?path=" + encodeURIComponent("artifacts/none.pcap"),
+      { headers },
+    );
+    assert.equal(missing.status, 404);
+  } finally {
+    await server?.close().catch(() => undefined);
+    await rm(workspace, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 });
+  }
+});
+
+test("web: failed turn keeps user message and failure summary", async () => {
+  const workspace = await mkdtemp(path.join(os.tmpdir(), "hl-web-failed-"));
+  const dataDir = path.join(workspace, "web");
+  let server: RunningWebServer | null = null;
+  try {
+    const provider = new FakeProvider([
+      [
+        {
+          type: "tool_call",
+          call: {
+            id: "call_partial",
+            name: "write",
+            arguments: JSON.stringify({ path: "a.txt", content: "partial\n" }),
+          },
+        },
+        { type: "done", stopReason: "tool_use" },
+      ],
+      [
+        { type: "text", delta: "已写入 a.txt，但步数用尽。" },
+        { type: "done", stopReason: "end" },
+      ],
+      [
+        { type: "text", delta: "继续完成" },
+        { type: "done", stopReason: "end" },
+      ],
+    ]);
+    server = await start(workspace, dataDir, provider, { maxSteps: 1 });
+    const cookie = await authCookie(server);
+    const headers = { "Content-Type": "application/json", Cookie: cookie };
+
+    await fetch(server.url + BOT + "/turns", {
+      method: "POST",
+      headers,
+      body: JSON.stringify({ input: "make a.txt", clientTurnId: "ct-failed" }),
+    });
+    const first = await waitForTurns(server, headers, 1);
+    assert.equal(first.turns[0]?.status, "failed");
+    assert.match(first.turns[0]?.assistant?.content ?? "", /已写入 a.txt/);
+
+    const record = JSON.parse(
+      await readFile(path.join(dataDir, "bots", "main", "conversation.json"), "utf8"),
+    ) as {
+      messages: Array<{ role: string; content: string }>;
+      turns: Array<{ errorCode?: string }>;
+    };
+    assert.equal(record.turns[0]?.errorCode, "MAX_STEPS");
+    const failedNote = record.messages.find(
+      (message) => message.role === "assistant" && message.content.includes("[上一轮未完成]"),
+    );
+    assert.ok(failedNote, "失败轮次应保留一条摘要给下一轮");
+    assert.match(failedNote.content, /MAX_STEPS/);
+    assert.match(failedNote.content, /write×1/);
+    assert.equal(record.messages.some((message) => message.content === "make a.txt"), true);
+
+    await fetch(server.url + BOT + "/turns", {
+      method: "POST",
+      headers,
+      body: JSON.stringify({ input: "continue", clientTurnId: "ct-after-failed" }),
+    });
+    const second = await waitForTurns(server, headers, 2);
+    assert.equal(second.turns[1]?.status, "done");
+  } finally {
+    await server?.close().catch(() => undefined);
+    await rm(workspace, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 });
+  }
+});
+
+test("web: workspace_file_link tool returns a page download url", async () => {
+  const workspace = await mkdtemp(path.join(os.tmpdir(), "hl-web-link-"));
+  const dataDir = path.join(workspace, "web");
+  let server: RunningWebServer | null = null;
+  try {
+    await mkdir(path.join(workspace, "artifacts"), { recursive: true });
+    await writeFile(path.join(workspace, "artifacts", "demo.hex"), "deadbeef\n");
+    const provider = new FakeProvider([
+      [
+        {
+          type: "tool_call",
+          call: {
+            id: "call_link",
+            name: "workspace_file_link",
+            arguments: JSON.stringify({ path: "artifacts/demo.hex" }),
+          },
+        },
+        { type: "done", stopReason: "tool_use" },
+      ],
+      [{ type: "text", delta: "链接已生成" }, { type: "done", stopReason: "end" }],
+    ]);
+    server = await start(workspace, dataDir, provider);
+    const cookie = await authCookie(server);
+    const headers = { "Content-Type": "application/json", Cookie: cookie };
+    await fetch(server.url + BOT + "/turns", {
+      method: "POST",
+      headers,
+      body: JSON.stringify({ input: "give me the link", clientTurnId: "ct-link" }),
+    });
+    const snapshot = await waitForTurns(server, headers, 1);
+    const preview = snapshot.turns[0]?.tools[0]?.preview ?? "";
+    assert.equal(snapshot.turns[0]?.tools[0]?.state, "done");
+    assert.match(preview, /\/api\/bots\/main\/workspace\/file\?path=artifacts%2Fdemo\.hex/);
+
+    const url = preview.match(/\/api\/bots\/main\/workspace\/file\?path=[^\s]+/)?.[0];
+    assert.ok(url);
+    const download = await fetch(server.url + url, { headers: { Cookie: cookie } });
+    assert.equal(download.status, 200);
+    assert.equal(await download.text(), "deadbeef\n");
+  } finally {
+    await server?.close().catch(() => undefined);
+    await rm(workspace, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 });
+  }
+});
+
 test("web: bot summary exposes working phase and last completed turn", async () => {
   const workspace = await mkdtemp(path.join(os.tmpdir(), "hl-web-phase-"));
   const dataDir = path.join(workspace, "web");

@@ -134,6 +134,63 @@ test("M0 runtime: tool budget keeps history valid", async () => {
   }
 });
 
+test("M0 runtime: budget exhaustion still returns a partial summary", async () => {
+  const workspace = await tempWorkspace();
+  try {
+    const provider = new FakeProvider([
+      [
+        {
+          type: "tool_call",
+          call: {
+            id: "call_budget_summary",
+            name: "write",
+            arguments: JSON.stringify({ path: "partial.txt", content: "x" }),
+          },
+        },
+        { type: "done", stopReason: "tool_use" },
+      ],
+      [
+        { type: "text", delta: "已写入 partial.txt，但工具预算用尽，后续步骤未完成。" },
+        { type: "done", stopReason: "end" },
+      ],
+    ]);
+    const { runtime } = createHarness({
+      config: {
+        apiKey: "fake",
+        baseUrl: "http://fake",
+        model: "fake",
+        workspace,
+        maxSteps: 8,
+        maxToolCalls: 0,
+        configPath: null,
+      },
+      provider,
+      allowBash: true,
+    });
+
+    const events: RunEvent[] = [];
+    for await (const event of runtime.run("write then stop", new AbortController().signal)) {
+      events.push(event);
+    }
+    assert.ok(
+      events.some((event) => event.type === "text" && event.delta.includes("已写入 partial.txt")),
+      "预算耗尽时应输出模型收尾总结",
+    );
+    assert.ok(
+      events.some((event) => event.type === "error" && event.code === "TOOL_BUDGET"),
+      "仍应保留 TOOL_BUDGET 错误码",
+    );
+    assert.ok(
+      runtime
+        .getMessages()
+        .some((message) => message.role === "assistant" && message.content.includes("partial.txt")),
+      "收尾总结应写回消息，供下一轮继续",
+    );
+  } finally {
+    await rm(workspace, { recursive: true, force: true });
+  }
+});
+
 test("M0 tools: edit, path guard, bash allow/deny and exit code", async () => {
   const workspace = await tempWorkspace();
   try {

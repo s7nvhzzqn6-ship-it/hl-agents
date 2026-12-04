@@ -1685,6 +1685,12 @@ async function routeApi(
       return;
     }
 
+    if (segments[3] === "workspace" && segments[4] === "file" && method === "GET") {
+      const file = await ctx.manager.workspaceDownload(botId, url.searchParams.get("path") ?? "");
+      await sendWorkspaceDownload(res, file);
+      return;
+    }
+
     if (segments[3] === "events" && method === "GET") {
       await subscribeSse(req, res, botId, url, ctx.manager);
       return;
@@ -1919,6 +1925,23 @@ async function sendFile(
   createReadStream(file).pipe(res);
 }
 
+/** 工作区文件下载：同名文件直接以附件返回，避免浏览器预览二进制 */
+async function sendWorkspaceDownload(
+  res: http.ServerResponse,
+  file: { path: string; name: string; size: number },
+): Promise<void> {
+  const ascii = file.name.replace(/[^\x20-\x7e]/g, "_").replace(/["\\]/g, "_");
+  res.writeHead(200, {
+    "Content-Type": mimeType(file.path),
+    "Content-Length": file.size,
+    "Content-Disposition": `attachment; filename="${ascii}"; filename*=UTF-8''${encodeURIComponent(file.name)}`,
+    "Cache-Control": "no-store",
+  });
+  const stream = createReadStream(file.path);
+  stream.on("error", () => res.destroy());
+  stream.pipe(res);
+}
+
 function mimeType(file: string): string {
   const ext = path.extname(file).toLowerCase();
   switch (ext) {
@@ -1931,10 +1954,34 @@ function mimeType(file: string): string {
       return "text/css; charset=utf-8";
     case ".json":
       return "application/json; charset=utf-8";
+    case ".md":
+      return "text/markdown; charset=utf-8";
+    case ".txt":
+    case ".log":
+    case ".hex":
+    case ".py":
+    case ".sh":
+      return "text/plain; charset=utf-8";
+    case ".csv":
+      return "text/csv; charset=utf-8";
+    case ".yaml":
+    case ".yml":
+      return "text/yaml; charset=utf-8";
+    case ".pcap":
+    case ".pcapng":
+      return "application/vnd.tcpdump.pcap";
+    case ".pdf":
+      return "application/pdf";
+    case ".zip":
+      return "application/zip";
     case ".svg":
       return "image/svg+xml";
     case ".png":
       return "image/png";
+    case ".gif":
+      return "image/gif";
+    case ".webp":
+      return "image/webp";
     case ".jpg":
     case ".jpeg":
       return "image/jpeg";

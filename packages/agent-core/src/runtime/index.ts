@@ -225,6 +225,23 @@ export class AgentRuntime {
     let activeProvider = this.provider;
     let activeModel = this.model;
     let fallbackUsed = false;
+    const recordUsage = (usage: Usage): void => {
+      const cacheRead =
+        usage.cacheReadTokens !== undefined
+          ? (turnUsage.cacheReadTokens ?? 0) + usage.cacheReadTokens
+          : turnUsage.cacheReadTokens;
+      const cacheMiss =
+        usage.promptCacheMissTokens !== undefined
+          ? (turnUsage.promptCacheMissTokens ?? 0) + usage.promptCacheMissTokens
+          : turnUsage.promptCacheMissTokens;
+      turnUsage = {
+        inputTokens: turnUsage.inputTokens + usage.inputTokens,
+        outputTokens: turnUsage.outputTokens + usage.outputTokens,
+        ...(cacheRead !== undefined ? { cacheReadTokens: cacheRead } : {}),
+        ...(cacheMiss !== undefined ? { promptCacheMissTokens: cacheMiss } : {}),
+      };
+      hasUsage = true;
+    };
 
     for (let step = 1; step <= this.maxSteps; step += 1) {
       if (signal.aborted) {
@@ -259,21 +276,7 @@ export class AgentRuntime {
 
           for await (const event of activeProvider.complete(request)) {
             if (event.type === "usage") {
-              const cacheRead =
-                event.usage.cacheReadTokens !== undefined
-                  ? (turnUsage.cacheReadTokens ?? 0) + event.usage.cacheReadTokens
-                  : turnUsage.cacheReadTokens;
-              const cacheMiss =
-                event.usage.promptCacheMissTokens !== undefined
-                  ? (turnUsage.promptCacheMissTokens ?? 0) + event.usage.promptCacheMissTokens
-                  : turnUsage.promptCacheMissTokens;
-              turnUsage = {
-                inputTokens: turnUsage.inputTokens + event.usage.inputTokens,
-                outputTokens: turnUsage.outputTokens + event.usage.outputTokens,
-                ...(cacheRead !== undefined ? { cacheReadTokens: cacheRead } : {}),
-                ...(cacheMiss !== undefined ? { promptCacheMissTokens: cacheMiss } : {}),
-              };
-              hasUsage = true;
+              recordUsage(event.usage);
               continue;
             }
             if (event.type === "done") {
@@ -338,6 +341,7 @@ export class AgentRuntime {
         }
         if (toolCalls >= this.maxToolCalls) {
           this.fillPending(calls.slice(index), "TOOL_BUDGET", "tool call budget exceeded");
+          yield* this.budgetSummary(activeProvider, activeModel, "TOOL_BUDGET", signal, recordUsage);
           yield { type: "error", message: "tool call budget exceeded", code: "TOOL_BUDGET" };
           return;
         }
@@ -353,7 +357,71 @@ export class AgentRuntime {
       }
     }
 
+    if (signal.aborted) {
+      yield { type: "error", message: "aborted", code: "ABORTED" };
+      return;
+    }
+    // 步数用尽时先让模型收尾，把已完成的内容和产物说清楚，避免用户只看到“无回复”。
+    yield* this.budgetSummary(activeProvider, activeModel, "MAX_STEPS", signal, recordUsage);
     yield { type: "error", message: "max steps exceeded", code: "MAX_STEPS" };
+  }
+
+  /**
+   * 预算耗尽时的收尾调用：禁用工具再问一次，只让模型总结“做了什么、产物在哪、还差什么”。
+   * 失败或空结果时退回固定文案；无论哪种都会把文本写回消息，供下一轮继续。
+   */
+  private async *budgetSummary(
+    provider: Provider,
+    model: string,
+    code: "MAX_STEPS" | "TOOL_BUDGET",
+    signal: AbortSignal,
+    recordUsage: (usage: Usage) => void,
+  ): AsyncIterable<RunEvent> {
+    if (signal.aborted) return;
+    const limitText = code === "MAX_STEPS" ? "步数" : "工具调用次数";
+    const instruction =
+      "系统提示（不是用户的新指令）：本轮已达到" +
+      limitText +
+      "上限，必须马上收尾。请用 2–5 句话说明：已经完成了什么、产出的文件或结论在哪里、还差什么。" +
+      "不要再调用工具，不要编造未完成的结果。使用用户使用的语言。";
+    let text = "";
+    try {
+      const request = {
+        model,
+        messages: [
+          ...this.requestMessages(),
+          { role: "user" as const, content: instruction },
+        ],
+        tools: [],
+        temperature: this.temperature,
+        maxTokens: Math.min(this.maxTokens ?? 800, 800),
+        ...(this.reasoningEffort ? { reasoningEffort: this.reasoningEffort } : {}),
+        signal,
+      };
+      for await (const event of provider.complete(request)) {
+        if (event.type === "usage") {
+          recordUsage(event.usage);
+          continue;
+        }
+        if (event.type === "text") {
+          text += event.delta;
+          yield event;
+        }
+      }
+    } catch {
+      // 收尾调用失败时用固定文案兜底，仍然保留本轮已完成的工作
+    }
+    const fallback =
+      "本轮已达到" +
+      limitText +
+      "上限（" +
+      code +
+      "），没能生成完整结论。已执行的操作和产物仍保留在工作区；请缩小任务范围，或调高该 Bot 的单轮限制后继续。";
+    const finalText = text.trim() ? text : fallback;
+    if (!text.trim()) {
+      yield { type: "text", delta: fallback };
+    }
+    this.messages.push({ role: "assistant", content: finalText });
   }
 
   private fillPending(calls: ToolCall[], code: string, message: string): void {

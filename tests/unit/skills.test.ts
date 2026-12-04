@@ -77,6 +77,20 @@ test("skills: registry scans roots, resolves duplicates and filters enabled set"
       registry.search("beta", 5).map((skill) => skill.name),
       ["beta"],
     );
+    // "*" 与空查询用于“列出全部已启用技能”，不能返回 NOT_FOUND
+    assert.deepEqual(
+      registry.search("*", 5).map((skill) => skill.name),
+      ["alpha", "beta"],
+    );
+    assert.deepEqual(
+      registry.search("  ", 5).map((skill) => skill.name),
+      ["alpha", "beta"],
+    );
+    assert.deepEqual(
+      registry.search("*", 1).map((skill) => skill.name),
+      ["alpha"],
+    );
+    assert.deepEqual(registry.search("*", 5, ["beta"]).map((skill) => skill.name), ["beta"]);
   } finally {
     await rm(root, { recursive: true, force: true });
   }

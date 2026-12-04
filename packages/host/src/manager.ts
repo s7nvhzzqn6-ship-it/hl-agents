@@ -30,7 +30,7 @@ import {
   type AgentRuntimeEnv,
 } from "@hl/code-agents";
 import { existsSync } from "node:fs";
-import { chmod, copyFile, mkdir, readFile, writeFile } from "node:fs/promises";
+import { chmod, copyFile, mkdir, readFile, realpath, stat, writeFile } from "node:fs/promises";
 import type { AppConfig, HarnessOptions, McpServerConfig, SkillRegistry } from "@hl/harness";
 import type {
   CodeAgentCapabilitySettings,
@@ -1055,6 +1055,7 @@ export class BotManager {
         : [
             ...new Set([
               ...enabledTools,
+              "workspace_file_link",
               ...mcpTools.map((tool) => tool.name),
               ...codeTools.map((tool) => tool.name),
             ]),
@@ -1104,6 +1105,7 @@ export class BotManager {
       vaultResolver: async (binding, context) =>
         await this.resolveVaultForBot(botId, binding, context),
       extraTools: [
+        this.workspaceFileLinkTool(botId),
         ...this.collaborationToolsFor(botId),
         ...mcpTools,
         ...codeTools,
@@ -1648,6 +1650,7 @@ export class BotManager {
           ]
         : [
             "- 你挂了编码执行手：read / write / edit / bash 都在，但写代码、改代码、跑构建或测试这类编码活，尽量写成清楚的 brief 用 code_task 派给执行手，不要自己动手。",
+            "- 用户明确要求「用执行手」时必须调用 code_task，不要用 bash 自己绕过；一次没派成功就说明失败原因并重试，不要改回自己执行。",
             "- 看文件、查资料这类轻量操作可以自己来；做 PPT、查资料等非编码任务用自己的 skills / MCP / 连接器工具。",
             "- 你要做的是理解需求、写清 brief、验收执行手返回的结论与改动清单，然后汇总汇报。",
             "- code_task 返回结论与改动清单；不满意就带具体要求再派一次，不要自己重做。",
@@ -1685,6 +1688,57 @@ export class BotManager {
       ...this.buildVaultTools(botId),
       ...(botId === DEFAULT_BOT_ID ? this.buildAdminTools() : []),
     ];
+  }
+
+  /** 让 Bot 为工作区产物生成页面下载链接，而不是反复探测本地端口 */
+  private workspaceFileLinkTool(botId: string): Tool {
+    return {
+      name: "workspace_file_link",
+      description:
+        "Create a download link for a file inside the current workspace. Use this when the user wants to download an artifact from the page.",
+      risk: "read",
+      idempotent: true,
+      inputSchema: {
+        type: "object",
+        properties: {
+          path: { type: "string", description: "File path relative to the workspace" },
+        },
+        required: ["path"],
+        additionalProperties: false,
+      },
+      run: async (raw) => {
+        const input = (raw ?? {}) as Record<string, unknown>;
+        const rel = typeof input.path === "string" ? input.path.trim() : "";
+        try {
+          const file = await this.workspaceDownload(botId, rel);
+          const url =
+            "/api/bots/" +
+            encodeURIComponent(botId) +
+            "/workspace/file?path=" +
+            encodeURIComponent(rel.replace(/\\/g, "/"));
+          return {
+            ok: true,
+            content:
+              "下载链接（在页面点击即可）：" +
+              url +
+              "\n文件：" +
+              file.name +
+              "（" +
+              formatBytes(file.size) +
+              "）",
+            meta: { url, path: rel, size: file.size },
+          };
+        } catch (error) {
+          const code = error instanceof HttpError ? error.code : "DOWNLOAD_LINK_FAILED";
+          const message = error instanceof Error ? error.message : String(error);
+          return {
+            ok: false,
+            content: "ERROR " + code + ": " + message,
+            error: { code, message, retryable: false },
+          };
+        }
+      },
+    };
   }
 
   /** 当前显示名：改名可能只在 BotSettings 中，尚未同步到 registry */
@@ -3127,6 +3181,51 @@ export class BotManager {
     return this.store.readToolOutput(state.record.botId, callId);
   }
 
+  /**
+   * 把工作区内的文件解析成可下载的宿主路径。
+   * 只允许工作区相对路径，并做 .. / 绝对路径 / .git / 符号链接逃逸检查。
+   */
+  async workspaceDownload(
+    botId: string,
+    rawPath: string,
+  ): Promise<{ path: string; name: string; size: number }> {
+    const state = await this.ensureState(botId);
+    const rel = typeof rawPath === "string" ? rawPath.trim() : "";
+    if (!rel) throw new HttpError(422, "INVALID_INPUT", "path is required");
+    if (rel.includes("\0")) throw new HttpError(422, "INVALID_INPUT", "invalid path");
+    const normalized = rel.replace(/\\/g, "/");
+    if (normalized.startsWith("/") || /^[A-Za-z]:/.test(normalized)) {
+      throw new HttpError(422, "INVALID_INPUT", "path must be relative to the workspace");
+    }
+    const segments = normalized.split("/").filter((segment) => segment && segment !== ".");
+    if (segments.some((segment) => segment === ".." || segment.toLowerCase() === ".git")) {
+      throw new HttpError(403, "FORBIDDEN", "path is not downloadable");
+    }
+    const base = runtimeWorkspace(
+      state.profile.workspace,
+      state.profile.workspaceEnv ?? "windows",
+    );
+    const basePath = path.resolve(base);
+    const target = path.resolve(basePath, segments.join(path.sep));
+    if (!isInsidePath(target, basePath)) {
+      throw new HttpError(403, "FORBIDDEN", "path escapes workspace");
+    }
+    let info;
+    try {
+      info = await stat(target);
+    } catch {
+      throw new HttpError(404, "FILE_NOT_FOUND", "file not found");
+    }
+    if (!info.isFile()) throw new HttpError(400, "NOT_A_FILE", "path is not a file");
+    // 符号链接可能把文件指到工作区外，按真实路径再校验一次
+    const realBase = await realpath(basePath).catch(() => basePath);
+    const realTarget = await realpath(target).catch(() => target);
+    if (!isInsidePath(realTarget, realBase)) {
+      throw new HttpError(403, "FORBIDDEN", "path escapes workspace");
+    }
+    return { path: realTarget, name: path.basename(target), size: info.size };
+  }
+
   /** Git Memory：commit 历史 */
   /** 记忆面板：事实（含已撤销）+ 待整合数量 */
 
@@ -3817,8 +3916,27 @@ export class BotManager {
     turn.errorCode = code;
     turn.retryable = retryable;
     if (turn.assistant) turn.assistant.deliveryStatus = "failed";
-    state.record.messages = baseMessages;
-    state.runtime.restoreMessages(baseMessages);
+    // 失败/中止不再把整轮抹掉：保留用户原话和一条失败摘要，让下一轮知道
+    // 上一轮尝试过什么、工作区里可能留下了哪些产物。否则 Bot 会重复探索，
+    // 甚至把上一轮自己写的文件当成别人创建的。
+    const partial = turn.assistant?.content?.trim() ?? "";
+    const note = failureContextNote(turn, code, message, aborted);
+    const userText = turn.user.content.trim()
+      ? turn.user.content
+      : turn.user.attachments?.length
+        ? "（本轮输入为附件：" + turn.user.attachments.map((item) => item.name).join("、") + "）"
+        : "（空输入）";
+    const keptMessages: Message[] = [
+      ...baseMessages,
+      { role: "user", content: userText },
+      { role: "assistant", content: partial ? `${partial}\n\n${note}` : note },
+    ];
+    // 没有收尾总结时也给界面一个可读说明，避免只显示“（无回复）”和错误码
+    if (!partial && turn.assistant) {
+      turn.assistant.content = `本轮未完成：${code}（${message}）`;
+    }
+    state.record.messages = keptMessages;
+    state.runtime.restoreMessages(keptMessages);
     state.record.status = aborted ? "interrupted" : "failed";
     state.record.updatedAt = new Date().toISOString();
     state.record.clientTurns[turn.clientTurnId] = {
@@ -3919,6 +4037,36 @@ function summarizeTool(name: string, args: string): string {
 function preview(content: string): string {
   const lines = content.trim().split("\n");
   return lines.slice(0, 12).join("\n").slice(0, 4000);
+}
+
+function isInsidePath(target: string, base: string): boolean {
+  const rel = path.relative(base, target);
+  return rel === "" || (!rel.startsWith("..") && !path.isAbsolute(rel));
+}
+
+/** 失败轮次的工具摘要：只保留次数和最后一步，避免把 33 条记录全量塞回上下文 */
+function failureContextNote(
+  turn: TurnView,
+  code: string,
+  message: string,
+  aborted: boolean,
+): string {
+  const counts = new Map<string, number>();
+  for (const tool of turn.tools) {
+    counts.set(tool.name, (counts.get(tool.name) ?? 0) + 1);
+  }
+  const toolLine = [...counts.entries()]
+    .sort((a, b) => b[1] - a[1])
+    .map(([name, count]) => `${name}×${count}`)
+    .join("、");
+  const last = turn.tools[turn.tools.length - 1];
+  const lines = [
+    `[上一轮未完成] ${aborted ? "已中止" : "失败"}：${code}（${message}）`,
+    toolLine ? `已执行工具：${toolLine}` : "",
+    last ? `最后一步：${last.name} ${(last.summary ?? "").slice(0, 200)}` : "",
+    "本轮的工作区改动可能仍然存在；继续前先用 git status / ls 核对，不要假设这些文件是其他人创建的。",
+  ];
+  return lines.filter(Boolean).join("\n");
 }
 
 function formatBytes(size: number): string {

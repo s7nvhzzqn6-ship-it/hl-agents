@@ -220,8 +220,14 @@ export class SkillRegistry {
 
   search(query: string, limit = 8, enabledIds?: string[] | null): SkillMeta[] {
     const pool = this.menu(enabledIds);
-    const terms = query.trim().toLowerCase().split(/\s+/).filter(Boolean);
-    if (terms.length === 0) return pool.slice(0, limit);
+    const raw = query.trim();
+    // "*" 或空查询表示“列出当前启用的全部技能”，不能当成普通关键词，
+    // 否则模型问“我有几个技能”时会得到 NOT_FOUND，误以为一个都没有。
+    const terms = raw
+      .toLowerCase()
+      .split(/\s+/)
+      .filter((term) => term && term !== "*");
+    if (terms.length === 0) return pool.slice(0, Math.max(1, limit));
     return pool
       .map((skill) => ({ skill, score: scoreSkill(skill, terms) }))
       .filter((entry) => entry.score > 0)
@@ -378,13 +384,16 @@ export function createSkillTools(
   const searchTool: Tool = {
     name: "skill_search",
     description:
-      "Search enabled skills by keyword. Returns name, trigger and description only; use skill_load to read the body.",
+      "Search enabled skills by keyword. Returns name, trigger and description only; use skill_load to read the body. Use \"*\" to list every enabled skill.",
     risk: "read",
     idempotent: true,
     inputSchema: {
       type: "object",
       properties: {
-        query: { type: "string", description: "Keyword or task description" },
+        query: {
+          type: "string",
+          description: "Keyword or task description; \"*\" lists all enabled skills",
+        },
         limit: { type: "number", description: "Maximum results (1-50, default 8)" },
       },
       required: ["query"],
