@@ -445,6 +445,96 @@ test("code agents: 超时后取消并关闭执行手，避免继续消耗", asyn
   }
 });
 
+test("code agents: 模型请求卡住时按无进展超时提前取消", async () => {
+  const workspace = await makeRepo();
+  const dataRoot = await mkdtemp(path.join(os.tmpdir(), "hl-code-idle-"));
+  resetCodeAgentLocks();
+  try {
+    let closed = false;
+    const store = new CodeAgentSessionStore(dataRoot);
+    const tools = createCodeAgentTools({
+      botId: "dev",
+      workspace,
+      settings: { provider: "pi", permission: "workspace-write" },
+      store,
+      taskTimeoutMs: 5_000,
+      idleTimeoutMs: 30,
+      onCreateClient: async () => ({
+        session: { sessionId: "session-idle" },
+        prompt: () => new Promise<never>(() => undefined),
+        async cancel() {
+          return undefined;
+        },
+        close() {
+          closed = true;
+        },
+      }),
+    });
+
+    const started = Date.now();
+    const result = await toolNamed(tools, "code_task").run(
+      { goal: "模拟模型请求卡住", acceptance: "无" },
+      context(workspace),
+    );
+    assert.equal(result.ok, true);
+    assert.equal(result.meta?.timedOut, true);
+    assert.equal(result.meta?.cancelled, true);
+    assert.equal(result.meta?.reason, "idle");
+    assert.ok(Date.now() - started < 3_000, "无进展超时应远早于总超时");
+    assert.equal(closed, true);
+    assert.equal(activeTaskFor(workspace), undefined);
+    const stored = await store.read("dev");
+    assert.equal(stored?.resumeDisabled, true, "卡住的会话下一轮不应继续续聊");
+  } finally {
+    resetCodeAgentLocks();
+    await rm(workspace, { recursive: true, force: true });
+    await rm(dataRoot, { recursive: true, force: true });
+  }
+});
+
+test("code agents: 工具仍在执行时不触发无进展超时", async () => {
+  const workspace = await makeRepo();
+  const dataRoot = await mkdtemp(path.join(os.tmpdir(), "hl-code-busy-"));
+  resetCodeAgentLocks();
+  try {
+    const store = new CodeAgentSessionStore(dataRoot);
+    const tools = createCodeAgentTools({
+      botId: "dev",
+      workspace,
+      settings: { provider: "pi", permission: "workspace-write" },
+      store,
+      taskTimeoutMs: 220,
+      idleTimeoutMs: 20,
+      onCreateClient: async (clientOptions) => {
+        // 模拟一个长时间运行的 bash：没有输出，但工具仍在执行
+        clientOptions.onUpdate?.({ sessionUpdate: "tool_call", toolCallId: "tool-1", title: "bash" });
+        return {
+          session: { sessionId: "session-busy" },
+          prompt: () => new Promise<never>(() => undefined),
+          async cancel() {
+            return undefined;
+          },
+          close() {
+            return undefined;
+          },
+        };
+      },
+    });
+
+    const result = await toolNamed(tools, "code_task").run(
+      { goal: "模拟长时间工具", acceptance: "无" },
+      context(workspace),
+    );
+    assert.equal(result.ok, true);
+    assert.equal(result.meta?.timedOut, true);
+    assert.equal(result.meta?.reason, "total");
+  } finally {
+    resetCodeAgentLocks();
+    await rm(workspace, { recursive: true, force: true });
+    await rm(dataRoot, { recursive: true, force: true });
+  }
+});
+
 test("code agents: pi 的宿主模型名会映射成执行手模型 id", () => {
   assert.equal(resolvePiModelId("deepseek-v4-flash"), "deepseek-flash");
   assert.equal(resolvePiModelId("deepseek-v4.1-flash"), "deepseek-flash");

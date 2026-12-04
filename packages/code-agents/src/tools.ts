@@ -9,6 +9,12 @@ import { markAuthOk, markNeedsAuth } from "./install.ts";
 import { CodeAgentSessionStore } from "./session.ts";
 
 const DEFAULT_TASK_TIMEOUT_MS = 10 * 60_000;
+/**
+ * 执行手「没有新进展」的上限。模型请求偶尔会挂住十几分钟且不报错，
+ * 固定 10 分钟总超时会一直等到钱和时间都浪费完；180 秒无任何 ACP 更新
+ * 且没有工具在执行时直接判定为卡死。
+ */
+const DEFAULT_IDLE_TIMEOUT_MS = 180_000;
 /** 上下文占用超过这个比例就放弃续聊，下一轮换新 session */
 const COMPACT_THRESHOLD = 0.7;
 
@@ -36,6 +42,8 @@ export interface CodeAgentToolsOptions {
   /** 配置版本号；与会话里记录的不一致时不续聊，避免用旧配置接着跑 */
   configRevision?: number;
   taskTimeoutMs?: number;
+  /** 模型/协议层连续无进展的容忍时间；默认 180 秒 */
+  idleTimeoutMs?: number;
   now?: () => number;
   /** 执行手运行环境；wsl 时在 WSL Linux 中启动 */
   runtime?: import("./wsl-runtime.ts").AgentRuntimeEnv;
@@ -136,6 +144,7 @@ export function createCodeAgentTools(options: CodeAgentToolsOptions): Tool[] {
   const adapter = adapterFor(settings.provider);
   if (!adapter) return [];
   const timeoutMs = options.taskTimeoutMs ?? DEFAULT_TASK_TIMEOUT_MS;
+  const idleTimeoutMs = options.idleTimeoutMs ?? DEFAULT_IDLE_TIMEOUT_MS;
   const now = options.now ?? (() => Date.now());
   const policy =
     options.policy ??
@@ -250,6 +259,8 @@ export function createCodeAgentTools(options: CodeAgentToolsOptions): Tool[] {
       ];
       let usage: { used: number; size: number } | undefined;
       let client: CodeAgentClientLike | undefined;
+      let lastActivityAt = now();
+      const activeToolCalls = new Set<string>();
       try {
         const launch = options.prepare ? await options.prepare() : {};
         client = await createClient({
@@ -264,7 +275,16 @@ export function createCodeAgentTools(options: CodeAgentToolsOptions): Tool[] {
           configOptions: options.configOptions,
           runtime: options.runtime,
           onUpdate: (update) => {
+            lastActivityAt = now();
             logLines.push(JSON.stringify(update));
+            const callId = typeof update.toolCallId === "string" ? update.toolCallId : "";
+            if (update.sessionUpdate === "tool_call" && callId) {
+              activeToolCalls.add(callId);
+            } else if (update.sessionUpdate === "tool_call_update" && callId) {
+              const status = typeof update.status === "string" ? update.status : "";
+              if (status === "completed" || status === "failed") activeToolCalls.delete(callId);
+              else if (status === "in_progress") activeToolCalls.add(callId);
+            }
             if (update.sessionUpdate === "usage_update") {
               const used = Number(update.used);
               const size = Number(update.size);
@@ -279,11 +299,19 @@ export function createCodeAgentTools(options: CodeAgentToolsOptions): Tool[] {
         task.client = client;
 
         const started = now();
-        const result = await withTimeout(client.prompt(brief), timeoutMs);
-        const durationMs = now() - started;
+        lastActivityAt = started;
+        const outcome = await waitForPrompt(client.prompt(brief), {
+          totalMs: timeoutMs,
+          idleMs: idleTimeoutMs,
+          now,
+          lastActivity: () => lastActivityAt,
+          busy: () => activeToolCalls.size > 0,
+        });
+        const durationMs = outcome.kind === "ok" ? now() - started : outcome.elapsedMs;
 
-        if (result === TIMEOUT) {
+        if (outcome.kind === "timeout") {
           task.status = "timedOut";
+          const stalledSessionId = client.session.sessionId;
           // 超时不能只把工具调用返回给模型、把执行手留在后台继续烧 token。
           // 先尽力发 cancel，然后立刻关闭进程，确保不再产生后续模型调用。
           void client.cancel().catch(() => undefined);
@@ -291,20 +319,52 @@ export function createCodeAgentTools(options: CodeAgentToolsOptions): Tool[] {
           client = undefined;
           task.client = undefined;
           activeByWorkspace.delete(workspace);
+          // 模型卡住的会话再续聊大概率继续卡，标记 resumeDisabled，下一次只带摘要重开会话。
+          if (outcome.reason === "idle") {
+            await store
+              .write(botId, {
+                provider: settings.provider,
+                sessionId: stalledSessionId,
+                workspace,
+                updatedAt: now(),
+                summary: "执行手连续无进展被取消，下一轮重新建立会话",
+                ...(options.configRevision !== undefined
+                  ? { configRevision: options.configRevision }
+                  : {}),
+                ...(usage ? { usage } : {}),
+                resumeDisabled: true,
+              })
+              .catch(() => undefined);
+          }
+          const reason =
+            outcome.reason === "idle"
+              ? `idle ${outcome.idleMs}ms`
+              : `total ${timeoutMs}ms`;
           await store.appendRunLog(
             botId,
             taskId,
-            `${logLines.join("\n")}\n[timeout] ${timeoutMs}ms cancelled\n`,
+            `${logLines.join("\n")}\n[timeout] ${reason} cancelled\n`,
             settings.provider,
           );
+          const label =
+            outcome.reason === "idle"
+              ? `执行手连续 ${Math.round(idleTimeoutMs / 1000)} 秒没有新进展（模型请求卡住）`
+              : `任务超过 ${Math.round(timeoutMs / 60000)} 分钟仍未结束`;
           return okResult(
             [
-              `任务 ${taskId} 超过 ${Math.round(timeoutMs / 60000)} 分钟仍未结束，已取消，避免继续消耗 token。`,
+              `任务 ${taskId} ${label}，已取消，避免继续消耗 token。`,
               `不要自动重跑或做长时间自验：先把已产出的文件和关键结论告诉用户，需要继续时请用户确认后再派活。`,
             ].join("\n"),
-            { taskId, timedOut: true, cancelled: true, durationMs },
+            {
+              taskId,
+              timedOut: true,
+              cancelled: true,
+              reason: outcome.reason,
+              durationMs,
+            },
           );
         }
+        const result = outcome.result;
 
         const changes = await collectChanges(workspace, before, options.runtime);
         task.files = changes?.files ?? [];
@@ -468,19 +528,57 @@ export function createCodeAgentTools(options: CodeAgentToolsOptions): Tool[] {
   return [codeTask, codeStatus, codeRedirect, codeCancel];
 }
 
-const TIMEOUT = Symbol("timeout");
+type PromptOutcome =
+  | { kind: "ok"; result: Awaited<ReturnType<CodeAgentClientLike["prompt"]>> }
+  | { kind: "timeout"; reason: "idle" | "total"; idleMs: number; elapsedMs: number };
 
-function withTimeout<T>(promise: Promise<T>, ms: number): Promise<T | typeof TIMEOUT> {
+/**
+ * 同时看两个指标：
+ * - totalMs：整轮任务的最长执行时间；
+ * - idleMs：连续没有任何 ACP 更新、且当前没有工具在执行的时间。
+ * 模型请求卡住时不会有任何更新，用 idle 指标可以提前止损；工具执行期间
+ * 可能长时间没有输出，所以 activeToolCalls 非空时不触发 idle。
+ */
+function waitForPrompt(
+  prompt: Promise<Awaited<ReturnType<CodeAgentClientLike["prompt"]>>>,
+  options: {
+    totalMs: number;
+    idleMs: number;
+    now: () => number;
+    lastActivity: () => number;
+    busy: () => boolean;
+  },
+): Promise<PromptOutcome> {
   return new Promise((resolve, reject) => {
-    const timer = setTimeout(() => resolve(TIMEOUT), ms);
+    const started = options.now();
+    let settled = false;
+    let timer: NodeJS.Timeout | null = null;
+    const finish = (outcome: PromptOutcome): void => {
+      if (settled) return;
+      settled = true;
+      if (timer) clearInterval(timer);
+      resolve(outcome);
+    };
+    const shortest = Math.max(20, Math.min(options.totalMs, options.idleMs));
+    const pollMs = Math.max(20, Math.min(500, Math.floor(shortest / 4)));
+    timer = setInterval(() => {
+      if (settled) return;
+      const at = options.now();
+      const elapsedMs = at - started;
+      const idleMs = at - options.lastActivity();
+      if (!options.busy() && idleMs >= options.idleMs) {
+        finish({ kind: "timeout", reason: "idle", idleMs, elapsedMs });
+      } else if (elapsedMs >= options.totalMs) {
+        finish({ kind: "timeout", reason: "total", idleMs, elapsedMs });
+      }
+    }, pollMs);
     timer.unref?.();
-    promise.then(
-      (value) => {
-        clearTimeout(timer);
-        resolve(value);
-      },
+    prompt.then(
+      (result) => finish({ kind: "ok", result }),
       (error) => {
-        clearTimeout(timer);
+        if (settled) return;
+        settled = true;
+        if (timer) clearInterval(timer);
         reject(error);
       },
     );
