@@ -755,7 +755,7 @@ export function CodeAgentConfigDialog({
                       {group.supported ? (
                         <Toggle
                           checked={strict}
-                          disabled={!config || group.options.length === 0}
+                          disabled={!config}
                           label={"仅用所选" + group.title}
                           onChange={(next) => setCapability(group.field, next ? group.options : undefined)}
                         />
@@ -768,7 +768,9 @@ export function CodeAgentConfigDialog({
                     {group.supported && strict ? (
                       <div className="mt-2 flex flex-wrap gap-1.5 border-t border-black/[0.06] pt-2">
                         {group.options.length === 0 ? (
-                          <span className="text-[11px] text-zinc-500">暂无可选项</span>
+                          <span className="text-[11px] text-zinc-500">
+                            暂无可选项：打开后执行手将完全不使用{group.title}
+                          </span>
                         ) : null}
                         {group.options.map((name) => {
                           const checked = (selected ?? []).includes(name);
