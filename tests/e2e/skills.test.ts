@@ -208,12 +208,52 @@ test("web skills: auth, list, local dirs, detail, per-bot toggle and guards", as
     assert.deepEqual(savedDir.skillDirs, [botFixture]);
     assert.deepEqual(savedDir.enabledSkills, ["bot-only"]);
 
+    // 目录内容变化后，手动刷新能重新扫描并返回最新技能列表
+    await mkdir(path.join(botFixture, "later"), { recursive: true });
+    await writeFile(
+      path.join(botFixture, "later", "SKILL.md"),
+      [
+        "---",
+        "name: later",
+        "description: 后加的技能",
+        "triggers: [后加]",
+        "---",
+        "",
+        "# Later",
+      ].join("\n"),
+    );
+    const refreshed = await json<{ availableSkills: Array<{ name: string }> }>(
+      server.url + "/api/bots/main/skills/refresh?env=windows",
+      { method: "POST", headers },
+    );
+    assert.equal(refreshed.status, 200);
+    assert.deepEqual(
+      refreshed.body.availableSkills.map((skill) => skill.name),
+      ["bot-only", "demo", "later"],
+    );
+
     const invalidDir = await fetch(server.url + "/api/bots/main/settings", {
       method: "PATCH",
       headers: { ...headers, "content-type": "application/json" },
       body: JSON.stringify({ skillDirs: ["relative/skills"] }),
     });
     assert.equal(invalidDir.status, 422);
+
+    const removedDir = await json<{
+      windows: { localDirs: string[]; skills: Array<{ name: string }> };
+    }>(
+      server.url +
+        "/api/skills/local-dirs/" +
+        encodeURIComponent(fixture) +
+        "?env=windows",
+      { method: "DELETE", headers },
+    );
+    assert.equal(removedDir.status, 200);
+    assert.deepEqual(removedDir.body.windows.localDirs, []);
+    assert.deepEqual(
+      removedDir.body.windows.skills.map((skill) => skill.name),
+      [],
+    );
 
     const remove = await fetch(server.url + "/api/skills/demo", { method: "DELETE", headers });
     assert.equal(remove.status, 403);

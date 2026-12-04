@@ -1,6 +1,12 @@
 import type { AgentRuntime } from "@hl/agent-core";
 import type { ReasoningEffort } from "@hl/ai";
-import { createHarness, McpManager, type AppConfig, type SkillRegistry } from "@hl/harness";
+import {
+  createHarness,
+  isWslUncPath,
+  McpManager,
+  type AppConfig,
+  type SkillRegistry,
+} from "@hl/harness";
 import type {
   BotSettingsView,
   CodeAgentCapabilitySettings,
@@ -13,7 +19,7 @@ import type {
   SettingsView,
 } from "@hl/protocol";
 import type { BotRegistry } from "../bots.ts";
-import { isReasoningEffortSetting, normalizeAvatar, normalizeModelEntries, normalizeName, normalizeToolList, normalizeWorkspaceEnv, resolveWorkspace, type BotSettings, type ModelEntry, type SettingsStore } from "../settings.ts";
+import { isReasoningEffortSetting, MAX_STEPS_LIMIT, normalizeAvatar, normalizeModelEntries, normalizeName, normalizeToolList, normalizeWorkspaceEnv, resolveWorkspace, type BotSettings, type ModelEntry, type SettingsStore } from "../settings.ts";
 import { adapterFor, ensureGitRepo, isProvider } from "@hl/code-agents";
 import { SkillLibraryError, type SkillLibrary } from "../skills.ts";
 import { HttpError } from "./errors.ts";
@@ -150,9 +156,9 @@ export const settingsApi = {
         typeof input.defaultMaxSteps !== "number" ||
         !Number.isInteger(input.defaultMaxSteps) ||
         input.defaultMaxSteps < 1 ||
-        input.defaultMaxSteps > 50
+        input.defaultMaxSteps > MAX_STEPS_LIMIT
       ) {
-        throw new HttpError(422, "INVALID_INPUT", "defaultMaxSteps must be 1..50");
+        throw new HttpError(422, "INVALID_INPUT", `defaultMaxSteps must be 1..${MAX_STEPS_LIMIT}`);
       }
       nextDefaults.maxSteps = input.defaultMaxSteps;
     }
@@ -379,9 +385,9 @@ export const settingsApi = {
         typeof input.maxSteps !== "number" ||
         !Number.isInteger(input.maxSteps) ||
         input.maxSteps < 1 ||
-        input.maxSteps > 50
+        input.maxSteps > MAX_STEPS_LIMIT
       ) {
-        throw new HttpError(422, "INVALID_INPUT", "maxSteps must be an integer between 1 and 50");
+        throw new HttpError(422, "INVALID_INPUT", `maxSteps must be an integer between 1 and ${MAX_STEPS_LIMIT}`);
       }
       limitsChanged = limitsChanged || input.maxSteps !== profile.maxSteps;
       profile.maxSteps = input.maxSteps;
@@ -662,7 +668,12 @@ export const settingsApi = {
       profile.enabledMcpTools = next;
     }
 
-    const nextWorkspaceEnv = normalizeWorkspaceEnv(input.workspaceEnv, profile.workspaceEnv ?? "windows");
+    const rawWorkspace = input.workspace ?? profile.workspace;
+    // 资源管理器复制出来的 \\wsl$\... 直接按 WSL 环境处理，避免 Windows git/bash 打不开
+    const nextWorkspaceEnv =
+      typeof rawWorkspace === "string" && isWslUncPath(rawWorkspace)
+        ? "wsl"
+        : normalizeWorkspaceEnv(input.workspaceEnv, profile.workspaceEnv ?? "windows");
     const environmentChanged = nextWorkspaceEnv !== (profile.workspaceEnv ?? "windows");
     if (environmentChanged) profile.workspaceEnv = nextWorkspaceEnv;
 

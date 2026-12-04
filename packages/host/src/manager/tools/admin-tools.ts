@@ -95,7 +95,7 @@ export const adminTools = {
             name: { type: "string" },
             workspace: { type: "string" },
             model: { type: "string" },
-            maxSteps: { type: "number", description: "1..50" },
+            maxSteps: { type: "number", description: "1..999" },
             maxToolCalls: { type: "number", description: "0..200" },
           },
           required: ["id"],

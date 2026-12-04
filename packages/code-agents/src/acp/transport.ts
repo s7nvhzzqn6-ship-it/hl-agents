@@ -193,7 +193,10 @@ export class AcpTransport {
       if (process.platform === "win32" && this.child.pid) {
         // .cmd / wsl.exe 都会再拉起一层子进程，只 kill 包装层会留下孤儿。
         // WSL 下 child.pid 是 wsl.exe 的 Windows PID，绝不能拿去发行版里 kill。
-        spawn("taskkill", ["/pid", String(this.child.pid), "/T", "/F"], { stdio: "ignore" }).on(
+        spawn("taskkill", ["/pid", String(this.child.pid), "/T", "/F"], {
+          stdio: "ignore",
+          windowsHide: true,
+        }).on(
           "error",
           () => this.child.kill(),
         );

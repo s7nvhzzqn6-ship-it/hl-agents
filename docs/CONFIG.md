@@ -44,7 +44,7 @@ max_steps: 16
 界面：左下角「全局设置」。落盘：`~/.hl/web/settings.json`。
 
 - `models` / `model`：可用模型条目与默认模型；每条含 name、provider、model、baseUrl、可选 apiKey。
-- `defaultMaxSteps`：默认单轮步数，上限 50。
+- `defaultMaxSteps`：默认单轮步数，上限 999。
 - `defaultMaxToolCalls`：默认单轮工具调用上限，上限 200。
 - `defaultWorkspace`：新 Bot 默认工作目录。
 - `hostName`：host 显示名。
@@ -71,6 +71,8 @@ Bot 身份在 `~/.hl/bots/<id>/bot.json`；运行设置在 `~/.hl/web/bots/<id>/
 | `enabledMcpServers` / `enabledMcpTools` | MCP server 与工具选择 |
 | `codeAgentCapabilities` / `codeAgentCapabilitiesWsl` | 每个执行手的工具 / MCP / Skills 白名单；Skills 默认 `[]`（全部关闭），逐项打开才注入 |
 
+`workspace` 若填写 `\\wsl$\<发行版>\...` 或 `\\wsl.localhost\<发行版>\...`，会自动按 WSL 环境处理；执行手的 git 操作与 bash 都在 WSL 内运行。
+
 修改后对新 Turn 生效，不改变进行中的 Turn。MCP 工具不受 `enabledTools` 影响，由 MCP Tab 单独控制。
 
 ## 4. 扩展配置路径
@@ -89,7 +91,7 @@ Bot 身份在 `~/.hl/bots/<id>/bot.json`；运行设置在 `~/.hl/web/bots/<id>/
 | `DEEPSEEK_API_KEY` | host / 桌面端默认 key 来源 |
 | `HL_DESKTOP_LAN=1` | 桌面内嵌 host 监听局域网 |
 | `HL_DESKTOP_BASH=0` | 桌面内嵌模式禁用 bash |
-| `HL_WSL_KEEPALIVE=0` | 关闭 WSL 默认发行版保活；默认开启，宿主启动时会让发行版常驻以减少首次访问延迟 |
+| `HL_WSL_KEEPALIVE=0` | 关闭 WSL 默认发行版保活；默认开启，进入应用后后台让发行版常驻以减少首次访问延迟 |
 | `HL_CHROME_PATH` | UI 冒烟测试指定 Chromium |
 | `NODE_USE_ENV_PROXY=1` | Electron 下载走代理 / 镜像 |
 | `HL_SEARCH_BASE_URL` | SearXNG 兼容 JSON 搜索端点；不填时 `web_search` 用 DuckDuckGo HTML |

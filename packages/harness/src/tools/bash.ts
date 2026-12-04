@@ -183,7 +183,18 @@ async function runCommand(
   distro = wslDistro(),
 ): Promise<ToolResult> {
   // wsl 环境：ctx.workspace 是 UNC 路径，命令里的 cwd/HOME/PWD 必须是 Linux 路径
-  const linuxCwd = environment === "wsl" ? (wslUncToLinux(workspace) ?? workspace) : workspace;
+  const linuxCwd =
+    environment === "wsl"
+      ? workspace.startsWith("/")
+        ? workspace
+        : wslUncToLinux(workspace) ?? ""
+      : workspace;
+  if (environment === "wsl" && !linuxCwd.startsWith("/")) {
+    return fail(
+      "INVALID_WORKSPACE",
+      `WSL 工作目录必须是 Linux 绝对路径或 \\\\wsl$\\ UNC 路径：${workspace}`,
+    );
+  }
   const env: NodeJS.ProcessEnv = {
     ...process.env,
     HOME: linuxCwd,
@@ -203,7 +214,8 @@ async function runCommand(
             {
               // WSL 不导入 Windows 环境变量，HOME/PWD 与 vault 注入的密钥要经 WSLENV 声明
               env: wslEnv(env, ["HOME", "PWD", ...Object.keys(extraEnv)]),
-              detached: true,
+              // detached 下 wsl.exe 的 stdio 管道在 Windows 上收不到输出，必须保持前台子进程
+              detached: false,
               stdio: ["ignore", "pipe", "pipe"],
               windowsHide: true,
             },

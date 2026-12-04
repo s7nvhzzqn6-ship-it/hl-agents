@@ -320,6 +320,15 @@ export const api = {
     }),
   codeAgents: (): Promise<CodeAgentProvidersView> =>
     request<CodeAgentProvidersView>("/api/code-agents"),
+  warmWsl: (): Promise<{ ok: boolean }> =>
+    request<{ ok: boolean }>("/api/wsl/warm", { method: "POST" }),
+  refreshBotSkills: (
+    botId: string,
+    env: "windows" | "wsl" = "windows",
+  ): Promise<BotSettingsView> =>
+    request<BotSettingsView>(botPath(botId) + `/skills/refresh?env=${env}`, {
+      method: "POST",
+    }),
   refreshCodeAgent: (
     provider: string,
     environment: "windows" | "wsl" = "windows",

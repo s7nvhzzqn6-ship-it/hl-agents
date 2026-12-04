@@ -207,12 +207,12 @@ export function createCodeAgentTools(options: CodeAgentToolsOptions): Tool[] {
         activeByWorkspace.delete(workspace);
       }
 
-      if (!(await ensureGitRepo(workspace))) {
+      if (!(await ensureGitRepo(workspace, options.runtime))) {
         return failResult("GIT_INIT_FAILED", `无法初始化 git 仓库：${workspace}`);
       }
 
       const taskId = `code-${randomUUID().slice(0, 8)}`;
-      const before = await snapshotRepo(workspace);
+      const before = await snapshotRepo(workspace, options.runtime);
       const task: ActiveTask = {
         taskId,
         botId,
@@ -287,7 +287,7 @@ export function createCodeAgentTools(options: CodeAgentToolsOptions): Tool[] {
           );
         }
 
-        const changes = await collectChanges(workspace, before);
+        const changes = await collectChanges(workspace, before, options.runtime);
         task.files = changes?.files ?? [];
         task.stat = changes?.stat ?? "";
 

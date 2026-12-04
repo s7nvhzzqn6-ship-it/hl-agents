@@ -16,9 +16,11 @@ import {
   type WorkspaceEnvironment,
 } from "@hl/protocol";
 import {
+  isWslUncPath,
   wslDirectoryExists,
   wslDistro,
   wslHome,
+  wslUncToLinux,
 } from "@hl/harness";
 
 /** 模型条目：一个可调用的模型（支持多供应商） */
@@ -92,7 +94,7 @@ export interface BotSettings {
   codeAgentCapabilitiesWsl?: Partial<Record<CodeAgentProvider, CodeAgentCapabilitySettings>>;
 }
 
-export const MAX_STEPS_LIMIT = 50;
+export const MAX_STEPS_LIMIT = 999;
 export const MAX_TOOL_CALLS_LIMIT = 200;
 
 /** 编码执行手：provider 必须已知，permission 只允许两档 */
@@ -295,11 +297,14 @@ export async function resolveWorkspace(
   }
   const trimmed = value.trim();
   if (environment === "wsl") {
+    // 允许直接粘贴资源管理器里的 \\wsl$\... UNC 路径，统一转回 Linux 路径
+    const unc = isWslUncPath(trimmed) ? wslUncToLinux(trimmed) : null;
+    const source = unc ?? trimmed;
     // WSL 下 ~ 是该发行版用户的 home，不能用 Windows 的 os.homedir()
     const expanded =
-      trimmed === "~" || trimmed.startsWith("~/")
-        ? `${wslHome()}${trimmed === "~" ? "" : trimmed.slice(1)}`
-        : trimmed;
+      source === "~" || source.startsWith("~/")
+        ? `${wslHome()}${source === "~" ? "" : source.slice(1)}`
+        : source;
     if (!expanded.startsWith("/")) {
       throw new Error("WSL workspace must be an absolute Linux path, e.g. /home/you/project");
     }
@@ -476,10 +481,11 @@ export class BotSettingsStore {
     try {
       const raw = await readFile(this.file, "utf8");
       const parsed = JSON.parse(raw) as Partial<BotSettings>;
-      const workspaceEnv = normalizeWorkspaceEnv(
-        parsed.workspaceEnv,
-        fallback.workspaceEnv ?? "windows",
-      );
+      const rawWorkspace = typeof parsed.workspace === "string" ? parsed.workspace : fallback.workspace;
+      // 旧配置可能把 WSL UNC 路径存成 windows 环境；按路径自动纠正
+      const workspaceEnv = isWslUncPath(rawWorkspace)
+        ? "wsl"
+        : normalizeWorkspaceEnv(parsed.workspaceEnv, fallback.workspaceEnv ?? "windows");
       return {
         schemaVersion: 1,
         name: normalizeName(parsed.name, fallback.name),

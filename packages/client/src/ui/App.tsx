@@ -402,6 +402,12 @@ export function App() {
         "main";
       const snap = await api.conversation(target);
       applySnapshot(snap, target);
+      // 等当前界面完成一次绘制后再后台拉起 WSL，不抢首屏
+      requestAnimationFrame(() => {
+        window.setTimeout(() => {
+          void api.warmWsl().catch(() => undefined);
+        }, 0);
+      });
     } catch (caught) {
       if (caught instanceof ApiError && caught.status === 401) {
         setAuthRequired(true);

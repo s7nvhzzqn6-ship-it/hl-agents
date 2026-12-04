@@ -49,7 +49,12 @@ export function wslPathExists(linuxPath: string, runtime: AgentRuntimeEnv): bool
 /** 宿主路径 → Linux 路径；已经是 Linux 路径则原样返回 */
 export function toLinuxPath(value: string): string {
   if (value.startsWith("/")) return value;
-  return wslUncToLinux(value) ?? value.replace(/\\/g, "/");
+  const unc = wslUncToLinux(value);
+  if (unc) return unc;
+  // Windows 盘符路径在 WSL 里是 /mnt/<drive>/...，不能只把反斜杠换成 /
+  const drive = /^([A-Za-z]):[\\/](.*)$/.exec(value);
+  if (drive) return `/mnt/${drive[1]!.toLowerCase()}/${drive[2]!.replace(/\\/g, "/")}`;
+  return value.replace(/\\/g, "/");
 }
 
 /** 宿主路径 → WSL 里执行命令用的参数；windows 环境原样返回 */

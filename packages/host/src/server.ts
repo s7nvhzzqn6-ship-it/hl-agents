@@ -773,6 +773,14 @@ async function routeApi(
     throw new HttpError(404, "NOT_FOUND", "unknown mcp route");
   }
 
+  // 页面就绪后再预热 WSL，避免宿主启动时同步拉起发行版
+  if (segments[1] === "wsl" && segments[2] === "warm" && segments.length === 3) {
+    if (method !== "POST") throw new HttpError(405, "METHOD_NOT_ALLOWED", "method not allowed");
+    ctx.manager.warmWsl();
+    sendJson(res, 200, { ok: true });
+    return;
+  }
+
   if (segments[1] === "skills") {
     if (!segments[2]) {
       if (method !== "GET") throw new HttpError(405, "METHOD_NOT_ALLOWED", "method not allowed");
@@ -1321,6 +1329,13 @@ async function routeApi(
         return;
       }
       throw new HttpError(405, "METHOD_NOT_ALLOWED", "method not allowed");
+    }
+
+    if (segments[3] === "skills" && segments[4] === "refresh" && segments.length === 5) {
+      if (method !== "POST") throw new HttpError(405, "METHOD_NOT_ALLOWED", "method not allowed");
+      const env = url.searchParams.get("env") === "wsl" ? "wsl" : "windows";
+      sendJson(res, 200, await ctx.manager.refreshBotSkills(botId, env));
+      return;
     }
 
     if (segments[3] === "uploads" && segments.length === 4) {

@@ -1,6 +1,7 @@
 import { spawn } from "node:child_process";
 import { readFile, stat } from "node:fs/promises";
 import path from "node:path";
+import { runAgentCommand, toLinuxPath, type AgentRuntimeEnv } from "./wsl-runtime.ts";
 
 interface ExecResult {
   code: number | null;
@@ -8,12 +9,26 @@ interface ExecResult {
   stderr: string;
 }
 
-function execGit(cwd: string, args: string[], timeoutMs = 15_000): Promise<ExecResult> {
+async function execGit(
+  cwd: string,
+  args: string[],
+  timeoutMs = 15_000,
+  runtime?: AgentRuntimeEnv,
+): Promise<ExecResult> {
+  if (runtime?.environment === "wsl") {
+    // Windows git 无法可靠处理 \\wsl$\ UNC 仓库（dubious ownership），必须走发行版内 git
+    const result = await runAgentCommand("git", ["-C", toLinuxPath(cwd), ...args], {
+      timeoutMs,
+      runtime,
+    });
+    return { code: result.code, stdout: result.stdout, stderr: result.stderr };
+  }
   return new Promise((resolve) => {
     const child = spawn("git", ["-C", cwd, ...args], {
       stdio: ["ignore", "pipe", "pipe"],
       // 走 PATH 里的 git，不做 shell 展开
       shell: false,
+      windowsHide: true,
     });
     let stdout = "";
     let stderr = "";
@@ -43,8 +58,8 @@ export interface RepoSnapshot {
   fingerprints: Record<string, string>;
 }
 
-export async function isGitRepo(cwd: string): Promise<boolean> {
-  const result = await execGit(cwd, ["rev-parse", "--is-inside-work-tree"]);
+export async function isGitRepo(cwd: string, runtime?: AgentRuntimeEnv): Promise<boolean> {
+  const result = await execGit(cwd, ["rev-parse", "--is-inside-work-tree"], 15_000, runtime);
   return result.code === 0 && result.stdout.trim() === "true";
 }
 
@@ -52,10 +67,10 @@ export async function isGitRepo(cwd: string): Promise<boolean> {
  * 保证 workspace 由 git 管理。只 init，不自动提交——
  * 自动 add -A 会把工作区里可能存在的凭证一并纳入历史。
  */
-export async function ensureGitRepo(cwd: string): Promise<boolean> {
-  if (await isGitRepo(cwd)) return true;
-  const result = await execGit(cwd, ["init", "-q"]);
-  return result.code === 0 && (await isGitRepo(cwd));
+export async function ensureGitRepo(cwd: string, runtime?: AgentRuntimeEnv): Promise<boolean> {
+  if (await isGitRepo(cwd, runtime)) return true;
+  const result = await execGit(cwd, ["init", "-q"], 15_000, runtime);
+  return result.code === 0 && (await isGitRepo(cwd, runtime));
 }
 
 async function fingerprint(cwd: string, file: string): Promise<string> {
@@ -80,11 +95,14 @@ function parsePorcelain(text: string): Set<string> {
 }
 
 /** 任务前快照：HEAD + 未提交改动集合，用来把「本次产出」和「仓库原有脏文件」区分开 */
-export async function snapshotRepo(cwd: string): Promise<RepoSnapshot | null> {
-  if (!(await isGitRepo(cwd))) return null;
+export async function snapshotRepo(
+  cwd: string,
+  runtime?: AgentRuntimeEnv,
+): Promise<RepoSnapshot | null> {
+  if (!(await isGitRepo(cwd, runtime))) return null;
   const [head, status] = await Promise.all([
-    execGit(cwd, ["rev-parse", "HEAD"]),
-    execGit(cwd, ["status", "--porcelain=v1"]),
+    execGit(cwd, ["rev-parse", "HEAD"], 15_000, runtime),
+    execGit(cwd, ["status", "--porcelain=v1"], 15_000, runtime),
   ]);
   const paths = status.code === 0 ? parsePorcelain(status.stdout) : new Set<string>();
   const fingerprints: Record<string, string> = {};
@@ -109,8 +127,9 @@ export interface RepoChanges {
 export async function collectChanges(
   cwd: string,
   before: RepoSnapshot | null,
+  runtime?: AgentRuntimeEnv,
 ): Promise<RepoChanges | null> {
-  const after = await snapshotRepo(cwd);
+  const after = await snapshotRepo(cwd, runtime);
   if (!after) return null;
   const beforeFp = before?.fingerprints ?? {};
   const candidates = new Set([...after.status, ...Object.keys(beforeFp)]);
@@ -121,7 +140,7 @@ export async function collectChanges(
 
   if (files.length === 0) return { files: [], stat: "" };
 
-  const stat = await execGit(cwd, ["diff", "--stat", "HEAD", "--", ...files]);
+  const stat = await execGit(cwd, ["diff", "--stat", "HEAD", "--", ...files], 15_000, runtime);
   const tracked = stat.code === 0 ? stat.stdout.trim() : "";
   if (tracked) return { files, stat: tracked };
 

@@ -337,6 +337,7 @@ class McpConnection {
       cwd: this.config.cwd,
       env,
       stdio: ["pipe", "pipe", "pipe"],
+      windowsHide: true,
     });
     this.child = child;
     this.connected = false;

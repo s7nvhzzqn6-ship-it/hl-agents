@@ -72,6 +72,7 @@ export function BotSettingsDialog({
   });
   const [skillEnv, setSkillEnv] = useState<"windows" | "wsl">("windows");
   const [skillDirDraft, setSkillDirDraft] = useState("");
+  const [refreshingSkills, setRefreshingSkills] = useState(false);
   const [providerError, setProviderError] = useState<string | null>(null);
   const [installing, setInstalling] = useState<string | null>(null);
   const [updatingProvider, setUpdatingProvider] = useState<string | null>(null);
@@ -114,7 +115,7 @@ export function BotSettingsDialog({
 
   function commitLimit(field: "maxSteps" | "maxToolCalls", raw: string): void {
     const min = field === "maxSteps" ? 1 : 0;
-    const max = field === "maxSteps" ? 50 : 200;
+    const max = field === "maxSteps" ? 999 : 200;
     const parsed = Number.parseInt(raw, 10);
     const value = Number.isFinite(parsed) ? Math.min(max, Math.max(min, parsed)) : min;
     if (!view) return;
@@ -179,6 +180,18 @@ export function BotSettingsDialog({
     void patch(skillEnv === "wsl" ? { skillDirsWsl: next } : { skillDirs: next });
   }
 
+  async function refreshSkills(env: "windows" | "wsl" = skillEnv): Promise<void> {
+    setRefreshingSkills(true);
+    setError(null);
+    try {
+      setView(await api.refreshBotSkills(botId, env));
+    } catch (caught) {
+      setError(caught instanceof Error ? caught.message : String(caught));
+    } finally {
+      setRefreshingSkills(false);
+    }
+  }
+
   function toggleMcpServer(name: string, enabled: boolean): void {
     if (!view) return;
     const current =
@@ -236,7 +249,11 @@ export function BotSettingsDialog({
     try {
       const updated = await api.updateBotSettings(botId, input);
       setView(updated);
-      if (input.skillDirs !== undefined || input.skillDirsWsl !== undefined) setSkillDirDraft("");
+      if (input.skillDirs !== undefined || input.skillDirsWsl !== undefined) {
+        setSkillDirDraft("");
+        // 目录变化后立即重扫，技能列表无需重新打开弹窗
+        await refreshSkills(input.skillDirsWsl !== undefined ? "wsl" : "windows");
+      }
       // 只回填本次提交的字段，避免把其他 Tab 正在编辑的草稿覆盖掉。
       if (input.name !== undefined) setName(updated.name);
       if (input.avatar !== undefined) {
@@ -768,7 +785,7 @@ export function BotSettingsDialog({
                   <input
                     type="number"
                     min={1}
-                    max={50}
+                    max={999}
                     value={stepsDraft}
                     disabled={saving || !view}
                     onChange={(event) => setStepsDraft(event.target.value)}
@@ -778,7 +795,7 @@ export function BotSettingsDialog({
                     }}
                     className="h-8 w-full min-w-0 border-0 bg-transparent p-0 font-mono text-[18px] text-zinc-900 focus:outline-none disabled:opacity-50"
                   />
-                  <span className="shrink-0 text-[10px] text-zinc-500">1–50</span>
+                  <span className="shrink-0 text-[10px] text-zinc-500">1–999</span>
                 </div>
               </label>
               <label className="block rounded-xl bg-black/[0.03] px-3 py-2.5">
@@ -825,11 +842,22 @@ export function BotSettingsDialog({
                 启用后「名称 + 触发条件」进入 system prompt，正文由 Bot 用 skill_load 按需读取
               </div>
             </div>
-            <span className="text-[11px] text-zinc-500">
-              已启用{" "}
-              {(skillEnv === "wsl" ? view?.enabledSkillsWsl : view?.enabledSkills)?.length ?? 0} /{" "}
-              {(skillEnv === "wsl" ? view?.availableSkillsWsl : view?.availableSkills)?.length ?? 0}
-            </span>
+            <div className="flex shrink-0 items-center gap-2">
+              <span className="text-[11px] text-zinc-500">
+                已启用{" "}
+                {(skillEnv === "wsl" ? view?.enabledSkillsWsl : view?.enabledSkills)?.length ?? 0} /{" "}
+                {(skillEnv === "wsl" ? view?.availableSkillsWsl : view?.availableSkills)?.length ?? 0}
+              </span>
+              <button
+                type="button"
+                onClick={() => void refreshSkills()}
+                disabled={saving || refreshingSkills || !view}
+                title="重新扫描当前环境的 Skills 目录"
+                className="h-7 shrink-0 rounded-lg border border-black/10 px-2.5 text-[11px] text-zinc-700 transition hover:bg-black/[0.05] disabled:cursor-not-allowed disabled:opacity-40"
+              >
+                {refreshingSkills ? "刷新中…" : "刷新"}
+              </button>
+            </div>
           </div>
 
           {/* 两个环境的技能库不同，扫描目录与开关各存一份 */}
@@ -904,7 +932,7 @@ export function BotSettingsDialog({
               <button
                 type="button"
                 onClick={addSkillDir}
-                disabled={saving || !skillDirDraft.trim()}
+                disabled={saving || refreshingSkills || !skillDirDraft.trim()}
                 className="h-9 shrink-0 rounded-lg border border-black/10 px-3 text-[12px] text-zinc-700 transition hover:bg-black/[0.05] disabled:cursor-not-allowed disabled:opacity-40"
               >
                 添加
@@ -926,7 +954,7 @@ export function BotSettingsDialog({
                     <button
                       type="button"
                       onClick={() => removeSkillDir(dir)}
-                      disabled={saving}
+                      disabled={saving || refreshingSkills}
                       className="shrink-0 text-[11px] text-zinc-500 transition hover:text-zinc-900 disabled:opacity-40"
                     >
                       移除

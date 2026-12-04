@@ -1176,7 +1176,7 @@ test("web: per-bot turn limits are configurable", async () => {
     assert.equal(reloaded.maxToolCalls, 7);
 
     // 越界拒绝
-    for (const body of [{ maxSteps: 0 }, { maxSteps: 51 }, { maxToolCalls: -1 }, { maxToolCalls: 201 }]) {
+    for (const body of [{ maxSteps: 0 }, { maxSteps: 1000 }, { maxToolCalls: -1 }, { maxToolCalls: 201 }]) {
       const bad = await fetch(server.url + BOT + "/settings", {
         method: "PATCH",
         headers,

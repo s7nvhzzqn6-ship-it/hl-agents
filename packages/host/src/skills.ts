@@ -444,9 +444,11 @@ export class SkillLibrary {
   private readonly timeoutMs: number;
   private readonly allowPrivateNetwork: boolean;
   private readonly initialLocalDirs: string[];
-  private readonly initialWslLocalDirs: string[];
+  private readonly initialWslLocalDirs?: string[];
   private readonly wslSupportedProbe: () => boolean;
   private wslSupportedCache: boolean | undefined;
+  private wslDirsConfigured = false;
+  private wslDefaultsCache?: string[];
   private manifest: SkillManifest | null = null;
   /** 按环境 + 目录集合缓存的 Bot 专属注册表；无专属目录时直接复用全局注册表 */
   private readonly profileRegistries = new Map<string, SkillRegistry>();
@@ -459,10 +461,28 @@ export class SkillLibrary {
     this.timeoutMs = options.timeoutMs ?? DOWNLOAD_TIMEOUT_MS;
     this.allowPrivateNetwork = options.allowPrivateNetwork === true;
     this.initialLocalDirs = options.localDirs ?? defaultLocalDirs(this.root);
-    this.initialWslLocalDirs = options.wslLocalDirs ?? defaultWslLocalDirs();
+    // 默认 WSL 目录要调用 wslHome()，会在构造时拉起 WSL；改为首次访问 WSL 时再算
+    this.initialWslLocalDirs = options.wslLocalDirs;
     this.wslSupportedProbe = options.wslSupported ?? wslAvailable;
     this.registry = new SkillRegistry({ roots: async () => this.roots() });
     this.wslRegistry = new SkillRegistry({ roots: async () => this.wslRoots() });
+  }
+
+  /** 当前生效的 WSL 扫描目录；默认值只在第一次真正访问 WSL 时计算 */
+  private wslLocalDirs(): string[] {
+    // manifest 里已经落盘过目录时以它为准，否则显式传入的初始值会盖掉增删结果
+    if (this.wslDirsConfigured && this.manifest) return this.manifest.wslLocalDirs;
+    if (this.initialWslLocalDirs) return this.initialWslLocalDirs;
+    this.wslDefaultsCache ??= defaultWslLocalDirs();
+    return this.wslDefaultsCache;
+  }
+
+  /** 进入应用后再预热 WSL：保活发行版并刷新 WSL 技能注册表 */
+  async warmWsl(): Promise<void> {
+    if (!this.wslSupported()) return;
+    wslKeepAlive();
+    await this.wslRegistry.refresh();
+    await this.refreshProfileRegistries();
   }
 
   /** 按运行环境取对应注册表 */
@@ -551,9 +571,8 @@ export class SkillLibrary {
     await mkdir(this.snapshotRoot(), { recursive: true, mode: 0o700 });
     const manifest = await this.loadManifest();
     if (await this.pruneMissing(manifest)) await this.saveManifest();
-    // 先把默认发行版暖起来，后面的 WSL 目录扫描与执行手探测不用再等冷启动
-    if (this.wslSupported()) wslKeepAlive();
-    await this.refreshAllRegistries();
+    // 启动只扫描 Windows 技能；WSL 等进入应用后再预热，避免启动等 WSL 冷启动
+    await this.refreshWindowsRegistries();
   }
 
   async refresh(): Promise<SkillLibraryView> {
@@ -603,7 +622,7 @@ export class SkillLibrary {
     const data = manifest ?? (await this.loadManifest());
     return {
       skills: this.wslRegistry.list().map((meta) => this.summaryFor(meta, data)),
-      localDirs: [...data.wslLocalDirs],
+      localDirs: this.wslSupported() ? this.wslLocalDirs() : [...data.wslLocalDirs],
       warnings: this.wslRegistry.warningList(),
       scannedAt: this.scannedAt,
     };
@@ -631,8 +650,11 @@ export class SkillLibrary {
   async addWslLocalDir(input: string): Promise<SkillLibraryView> {
     const dir = this.resolveWslLocalDir(input, true);
     const manifest = await this.loadManifest();
-    if (!manifest.wslLocalDirs.includes(dir)) {
-      manifest.wslLocalDirs.push(dir);
+    const current = this.wslLocalDirs();
+    if (!current.includes(dir)) {
+      // 首次改动时把懒计算的默认目录一起落盘，避免新增后默认目录丢失
+      manifest.wslLocalDirs = [...current, dir];
+      this.wslDirsConfigured = true;
       await this.saveManifest();
     }
     await this.refreshWslRegistries();
@@ -642,9 +664,12 @@ export class SkillLibrary {
   async removeWslLocalDir(input: string): Promise<SkillLibraryView> {
     const dir = this.resolveWslLocalDir(input, false);
     const manifest = await this.loadManifest();
-    const next = manifest.wslLocalDirs.filter((entry) => entry !== dir);
-    if (next.length !== manifest.wslLocalDirs.length) {
+    const current = this.wslLocalDirs();
+    const next = current.filter((entry) => entry !== dir);
+    if (next.length !== current.length) {
+      // 默认目录也要显式落盘为空/剩余项，否则重新计算时还会回来
       manifest.wslLocalDirs = next;
+      this.wslDirsConfigured = true;
       await this.saveManifest();
     }
     await this.refreshWslRegistries();
@@ -896,8 +921,7 @@ export class SkillLibrary {
   /** WSL 侧根目录：Linux 路径转成 UNC，交给宿主 fs 扫描；全部按只读本地来源处理 */
   private async wslRoots(): Promise<SkillRoot[]> {
     if (!this.wslSupported()) return [];
-    const manifest = this.manifest;
-    const dirs = manifest ? manifest.wslLocalDirs : this.initialWslLocalDirs;
+    const dirs = this.wslLocalDirs();
     const distro = wslDistro();
     return dirs.map((dir) => ({ dir: wslLinuxToUnc(dir, distro), origin: "local" as const }));
   }
@@ -908,13 +932,17 @@ export class SkillLibrary {
       schemaVersion: 1,
       skills: [],
       localDirs: [...this.initialLocalDirs],
-      wslLocalDirs: [...this.initialWslLocalDirs],
+      wslLocalDirs: this.initialWslLocalDirs ? [...this.initialWslLocalDirs] : [],
       snapshots: [],
     };
     try {
       const raw = JSON.parse(await readFile(this.manifestFile(), "utf8")) as unknown;
+      this.wslDirsConfigured =
+        Boolean(raw && typeof raw === "object") &&
+        Array.isArray((raw as Partial<SkillManifest>).wslLocalDirs);
       this.manifest = normalizeManifest(raw, base);
     } catch {
+      this.wslDirsConfigured = false;
       this.manifest = base;
     }
     return this.manifest;

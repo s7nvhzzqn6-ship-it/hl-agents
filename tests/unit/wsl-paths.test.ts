@@ -52,13 +52,20 @@ test("code agents: WSL 环境用 Linux 路径且不带 .cmd 后缀", () => {
   assert.equal(wslPath.endsWith(".cmd"), false);
   assert.equal(wslPath.startsWith("/"), true);
   assert.equal(wslPath.includes("\\"), false);
-  assert.equal(toLinuxPath(windowsPath).startsWith("/"), false);
+  const linuxWindowsPath = toLinuxPath(windowsPath);
+  if (process.platform === "win32") {
+    assert.match(linuxWindowsPath, /^\/mnt\/[a-z]\//);
+  }
 });
 
-test("code agents: toLinuxPath 把 UNC 转成 Linux 路径", () => {
+test("code agents: toLinuxPath 把 UNC 和盘符路径转成 Linux 路径", () => {
   assert.equal(
     toLinuxPath("\\\\wsl$\\Ubuntu\\home\\you\\.hl\\code-agents"),
     "/home/you/.hl/code-agents",
+  );
+  assert.equal(
+    toLinuxPath("C:\\Users\\haoqi\\.hl\\web\\code-agents\\launch\\pi-bot.sh"),
+    "/mnt/c/Users/haoqi/.hl/web/code-agents/launch/pi-bot.sh",
   );
   assert.equal(toLinuxPath("/home/you/project"), "/home/you/project");
 });

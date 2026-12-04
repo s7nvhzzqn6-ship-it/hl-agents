@@ -719,6 +719,27 @@ export class BotManager {
     return registry;
   }
 
+  /** 页面就绪后调用：先把请求返回，再在后台启动 WSL 并刷新 WSL 技能 */
+  warmWsl(): void {
+    setTimeout(() => {
+      void this.skills.warmWsl().catch(() => undefined);
+    }, 0).unref?.();
+  }
+
+  /** 重新扫描指定 Bot 在该环境下的 skills 目录，并返回最新设置视图 */
+  async refreshBotSkills(
+    botId: string,
+    env: WorkspaceEnvironment = "windows",
+  ): Promise<BotSettingsView> {
+    const state = await this.ensureState(botId);
+    if (env === "wsl" && !this.skills.wslSupported()) return this.botSettingsView(botId);
+    const registry = this.skills.registryForProfile(this.skillDirsFor(state.profile, env), env);
+    await registry.refresh();
+    this.rebuildAllRuntimes();
+    this.broadcastHost({ type: "skill.changed", action: "refreshed" });
+    return this.botSettingsView(botId);
+  }
+
   private reasoningEffortFor(settings: BotSettings): ReasoningEffort | undefined {
     return settings.reasoningEffort === "auto" ? undefined : settings.reasoningEffort;
   }
@@ -853,7 +874,9 @@ export class BotManager {
         );
         for (const name of skills) {
           const dir = dirs.get(name);
-          if (dir) flags.push("--skill", agentPath(dir));
+          // pi 的 --skill 实际按 markdown 文件加载；传目录会报
+          // "skill path is not a markdown file" 并静默跳过。
+          if (dir) flags.push("--skill", agentPath(path.join(dir, "SKILL.md")));
         }
       }
       if (mcpEnabled) {
@@ -1940,8 +1963,6 @@ export class BotManager {
     const facts = await this.facts.active(botId).catch(() => [] as FactRecord[]);
     const botEnv = profile.workspaceEnv ?? "windows";
     const skillRegistry = await this.prepareBotSkillRegistry(profile, botEnv);
-    // 设置弹窗会同时展示两个环境的技能，另一份也预热
-    await this.prepareBotSkillRegistry(profile, botEnv === "wsl" ? "windows" : "wsl");
     const runtime = this.createRuntime(
       botId,
       profile.workspace,

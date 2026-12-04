@@ -1,5 +1,7 @@
 import { spawn, spawnSync } from "node:child_process";
+import { existsSync, readFileSync } from "node:fs";
 import os from "node:os";
+import path from "node:path";
 
 /** 工作目录所在环境：windows = 宿主 Git Bash；wsl = Linux 子系统 */
 export type WorkspaceEnvironment = "windows" | "wsl";
@@ -72,49 +74,87 @@ export function wslAvailable(): boolean {
   return result.error === undefined && result.status === 0;
 }
 
-/**
- * 发行版内是否已有本应用的保活进程。
- * 用不含 shell 变量的 ps | grep，避免 WSL 命令行前置展开 $var 导致判断失效。
- */
-function wslKeepAliveRunning(distro: string): boolean {
-  const result = spawnSync(
-    "wsl.exe",
-    ["-d", distro, "--", "sh", "-c", `ps -ef | grep -F ${KEEPALIVE_MARKER} | grep -v grep`],
-    {
-      stdio: "ignore",
-      windowsHide: true,
-      timeout: 8_000,
-    },
-  );
-  return result.error === undefined && result.status === 0;
+function keepAlivePidFile(distro: string): string {
+  const safe = distro.replace(/[^A-Za-z0-9._-]/g, "_");
+  return path.join(os.tmpdir(), `hl-wsl-keepalive-${safe}.pid`);
+}
+
+/** 用 Windows 侧 PID 文件去重，避免为了探测再启动一次 wsl.exe */
+function runningKeepAlivePid(distro: string): number | undefined {
+  try {
+    const pid = Number(readFileSync(keepAlivePidFile(distro), "utf8").trim());
+    if (!Number.isInteger(pid) || pid <= 0) return undefined;
+    process.kill(pid, 0);
+    return pid;
+  } catch {
+    return undefined;
+  }
+}
+
+function psQuote(value: string): string {
+  return `'${value.replace(/'/g, "''")}'`;
 }
 
 /**
- * 启动一个 detached 的空闲 shell 让 WSL 发行版常驻，避免每次首次访问都等 VM 冷启动。
- * 重复调用会先检查发行版内已有保活进程；失败时静默降级，不影响宿主启动。
- * 设置 HL_WSL_KEEPALIVE=0 可关闭。
+ * Windows Terminal 作为默认终端时，单靠 CREATE_NO_WINDOW 仍可能闪窗。
+ * 这里用 PowerShell 的 Start-Process -WindowStyle Hidden 启动真正的 wsl.exe，
+ * 由 PowerShell 把 wsl 的 PID 写盘后退出；宿主不再保留任何控制台窗口。
  */
-export function wslKeepAlive(distro = wslDistro()): void {
-  if (process.platform !== "win32") return;
-  if (process.env.HL_WSL_KEEPALIVE === "0") return;
-  if (startedKeepalives.has(distro)) return;
-  if (wslKeepAliveRunning(distro)) {
-    startedKeepalives.add(distro);
-    return;
-  }
-  // 注释里的标记会出现在 sh -c 的 cmdline 中，供下一次启动去重
+function startKeepAliveHidden(distro: string, pidFile: string): boolean {
+  const powershell = path.join(
+    process.env.SystemRoot ?? "C:\\Windows",
+    "System32",
+    "WindowsPowerShell",
+    "v1.0",
+    "powershell.exe",
+  );
+  if (!existsSync(powershell)) return false;
+  // Start-Process 的 -ArgumentList 是数组拼接：只给含空格的脚本参数加引号，
+  // 发行版名保持裸值，否则 wsl.exe 会收到被拆开的命令并立即退出。
+  const safeDistro = distro.replace(/"/g, "");
+  const argumentList = [
+    "-d",
+    safeDistro,
+    "--",
+    "sh",
+    "-c",
+    `"while :; do sleep 3600; done # ${KEEPALIVE_MARKER}"`,
+  ]
+    .map(psQuote)
+    .join(",");
+  const script = [
+    `$p = Start-Process -FilePath wsl.exe -ArgumentList @(${argumentList}) -WindowStyle Hidden -PassThru`,
+    `Set-Content -LiteralPath ${psQuote(pidFile)} -Value $p.Id -Encoding ascii`,
+  ].join("; ");
   const child = spawn(
-    "wsl.exe",
-    ["-d", distro, "--", "sh", "-c", `while :; do sleep 3600; done # ${KEEPALIVE_MARKER}`],
+    powershell,
+    ["-NoProfile", "-NonInteractive", "-WindowStyle", "Hidden", "-Command", script],
     {
-      detached: true,
+      detached: false,
       stdio: "ignore",
       windowsHide: true,
     },
   );
   child.on("error", () => startedKeepalives.delete(distro));
   child.unref();
-  startedKeepalives.add(distro);
+  return true;
+}
+
+/**
+ * 启动一个空闲 shell 让 WSL 发行版常驻，避免每次首次访问都等 VM 冷启动。
+ * 用 Windows 侧 PID 文件去重；失败时静默降级，不影响宿主启动。
+ * 设置 HL_WSL_KEEPALIVE=0 可关闭。
+ */
+export function wslKeepAlive(distro = wslDistro()): void {
+  if (process.platform !== "win32") return;
+  if (process.env.HL_WSL_KEEPALIVE === "0") return;
+  if (startedKeepalives.has(distro)) return;
+  if (runningKeepAlivePid(distro)) {
+    startedKeepalives.add(distro);
+    return;
+  }
+  // 注释里的标记会出现在 sh -c 的 cmdline 中，方便人工排查
+  if (startKeepAliveHidden(distro, keepAlivePidFile(distro))) startedKeepalives.add(distro);
 }
 
 /** 通过 wsl.exe 判断 Linux 路径是否为已存在的目录 */

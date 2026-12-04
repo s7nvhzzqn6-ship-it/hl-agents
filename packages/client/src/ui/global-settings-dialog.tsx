@@ -368,8 +368,8 @@ export function GlobalSettingsDialog({
   function saveGeneral(): void {
     const steps = Number.parseInt(gSteps, 10);
     const tools = Number.parseInt(gTools, 10);
-    if (!Number.isInteger(steps) || steps < 1 || steps > 50) {
-      setError("每轮步数需为 1..50 的整数");
+    if (!Number.isInteger(steps) || steps < 1 || steps > 999) {
+      setError("每轮步数需为 1..999 的整数");
       return;
     }
     if (!Number.isInteger(tools) || tools < 0 || tools > 200) {
