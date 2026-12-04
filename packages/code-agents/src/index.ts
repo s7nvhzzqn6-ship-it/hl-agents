@@ -23,15 +23,20 @@ export {
   binaryPath,
   CODE_AGENTS_HOME,
   ensureInstallHome,
+  ensurePiMcpAdapter,
   installAdapter,
   isInstalling,
+  isUpdating,
+  latestPackageVersion,
   listProviderViews,
   markAuthOk,
   markNeedsAuth,
+  piMcpAdapterEntry,
   probeAdapter,
   probeAdapterBinary,
+  updateAdapter,
 } from "./install.ts";
-export type { InstallProgress, InstallResult, ProbeResult } from "./install.ts";
+export type { InstallProgress, InstallResult, ProbeResult, UpdateProgress, UpdateResult } from "./install.ts";
 
 export { collectChanges, ensureGitRepo, isGitRepo, snapshotRepo } from "./git.ts";
 export type { RepoChanges, RepoSnapshot } from "./git.ts";

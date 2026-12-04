@@ -310,6 +310,13 @@ export const api = {
       `/api/code-agents/${encodeURIComponent(provider)}/install`,
       { method: "POST" },
     ),
+  updateCodeAgent: (
+    provider: string,
+  ): Promise<{ view: CodeAgentProviderView; updated: boolean; message: string }> =>
+    request<{ view: CodeAgentProviderView; updated: boolean; message: string }>(
+      `/api/code-agents/${encodeURIComponent(provider)}/update`,
+      { method: "POST" },
+    ),
   codeAgentConfig: (provider: string): Promise<CodeAgentConfigView> =>
     request<CodeAgentConfigView>(`/api/code-agents/${encodeURIComponent(provider)}/config`),
   updateCodeAgentConfig: (

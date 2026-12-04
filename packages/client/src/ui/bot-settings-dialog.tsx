@@ -67,6 +67,8 @@ export function BotSettingsDialog({
   const [providerError, setProviderError] = useState<string | null>(null);
   const [providerReload, setProviderReload] = useState(0);
   const [installing, setInstalling] = useState<string | null>(null);
+  const [updatingProvider, setUpdatingProvider] = useState<string | null>(null);
+  const [updateNotice, setUpdateNotice] = useState<string | null>(null);
   const [configProvider, setConfigProvider] = useState<CodeAgentProviderView | null>(null);
   const [sessionProvider, setSessionProvider] = useState<CodeAgentProviderView | null>(null);
 
@@ -239,6 +241,24 @@ export function BotSettingsDialog({
       cancelled = true;
     };
   }, [tab, providerReload]);
+
+  /** 「检测更新」：对比 npm 最新版，有新版本就升级（pi 同时更新本体与桥接器） */
+  async function updateProvider(provider: string): Promise<void> {
+    setUpdatingProvider(provider);
+    setUpdateNotice(null);
+    setError(null);
+    try {
+      const result = await api.updateCodeAgent(provider);
+      setProviders((list) =>
+        list.map((item) => (item.provider === result.view.provider ? result.view : item)),
+      );
+      setUpdateNotice(`${result.view.label}：${result.message}`);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "更新失败");
+    } finally {
+      setUpdatingProvider(null);
+    }
+  }
 
   async function installProvider(provider: string): Promise<void> {
     setInstalling(provider);
@@ -1048,6 +1068,15 @@ export function BotSettingsDialog({
                             <>
                               <button
                                 type="button"
+                                disabled={updatingProvider !== null || installing !== null}
+                                onClick={() => void updateProvider(provider.provider)}
+                                title="检查 npm 上的最新版本并更新"
+                                className="rounded-lg bg-black/[0.06] px-2.5 py-1 text-[12px] text-zinc-700 hover:bg-black/[0.1] disabled:opacity-50"
+                              >
+                                {updatingProvider === provider.provider ? "检查中…" : "检测更新"}
+                              </button>
+                              <button
+                                type="button"
                                 onClick={() => setConfigProvider(provider)}
                                 title="凭据、模型与能力默认值（全局生效）"
                                 className="rounded-lg bg-black/[0.06] px-2.5 py-1 text-[12px] text-zinc-700 hover:bg-black/[0.1]"
@@ -1069,6 +1098,11 @@ export function BotSettingsDialog({
                     </div>
                   );
                 })}
+                {updateNotice ? (
+                  <p className="px-2.5 pb-1 pt-1 text-[11px] text-emerald-700" role="status">
+                    {updateNotice}
+                  </p>
+                ) : null}
                 {providers.every((provider) => provider.status !== "ready") ? (
                   <p className="px-2.5 pb-1 pt-1 text-[11px] text-zinc-500">
                     还没有就绪的执行手：先安装并完成登录。

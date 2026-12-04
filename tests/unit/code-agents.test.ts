@@ -298,7 +298,8 @@ test("code agents: 全局能力白名单按 provider 能力保留，null 清除"
   );
   assert.deepEqual(pi.tools, ["read"]);
   assert.deepEqual(pi.skills, ["deploy"]);
-  assert.equal(pi.mcpServers, undefined);
+  // pi 通过 pi-mcp-adapter 支持 MCP，宿主下发的服务器列表会被保留
+  assert.deepEqual(pi.mcpServers, ["github"]);
 
   const codebuddy = normalizeProviderConfig(
     "codebuddy",

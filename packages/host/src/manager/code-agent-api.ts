@@ -16,6 +16,7 @@ import {
   normalizeProviderConfig,
   probeAdapterBinary,
   releaseWorkspaceAttach,
+  updateAdapter,
   type AttachedSession,
 } from "@hl/code-agents";
 import type { AppConfig } from "@hl/harness";
@@ -56,6 +57,7 @@ interface Ctx {
   ensureState(botId: string): Promise<{ profile: BotSettings }>;
   broadcastHost(event: import("@hl/protocol").HostEvent): void;
   refreshCodeAgentViews(): Promise<CodeAgentProviderView[]>;
+  refreshCodeAgentProvider(provider: string): Promise<CodeAgentProviderView>;
   prepareCodeAgentEnv(): Promise<void>;
   codeAgentConfigView(provider: string): Promise<CodeAgentConfigView>;
   codeAgentLaunch(
@@ -379,6 +381,31 @@ export const codeAgentApi = {
     });
     await this.refreshCodeAgentViews();
     return result;
+  },
+
+  /**
+   * 「检测更新」：对比真实 CLI 版本与 npm 最新版，有新版本就升级。
+   * 包名同样只来自服务端注册表；失败时抛 HttpError，成功返回新视图与结果消息。
+   */
+  async updateCodeAgent(
+    this: Ctx,
+    provider: string,
+  ): Promise<{ view: CodeAgentProviderView; updated: boolean; message: string }> {
+    const adapter = adapterFor(provider);
+    if (!adapter) throw new HttpError(404, "UNKNOWN_PROVIDER", "code agent provider not found");
+    const result = await updateAdapter(adapter, (progress) => {
+      this.broadcastHost({
+        type: "code_agent.install",
+        provider,
+        phase: progress.phase,
+        message: progress.message,
+      });
+    });
+    if (!result.ok) {
+      throw new HttpError(500, "UPDATE_FAILED", result.message);
+    }
+    const view = await this.refreshCodeAgentProvider(provider);
+    return { view, updated: result.updated, message: result.message };
   },
 
 };

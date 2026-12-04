@@ -133,6 +133,7 @@ export async function probeAdapter(adapter: CodeAgentAdapter): Promise<ProbeResu
 /**
  * 深度探测：真的跑一次 `--version`，用于「重新检测」和安装后校验。
  * 拿不到版本时回落到 package.json（pi-acp 是纯 stdio 服务端，不响应 --version）。
+ * 配置了 cliVersionBin 时优先问真实 CLI（pi 本体），桥接器的版本对用户没有意义。
  */
 export async function probeAdapterBinary(adapter: CodeAgentAdapter): Promise<ProbeResult> {
   const binary = binaryPath(adapter);
@@ -142,6 +143,19 @@ export async function probeAdapterBinary(adapter: CodeAgentAdapter): Promise<Pro
       binaryPath: binary,
       hint: `未安装，可在此一键安装 ${adapter.packageName}`,
     };
+  }
+
+  if (adapter.cliVersionBin) {
+    const cli = await run(adapter.cliVersionBin, ["--version"], {
+      timeoutMs: PROBE_TIMEOUT_MS,
+    });
+    const cliVersion = cli.stdout.trim().split(/\s+/).find((token) => /^\d+\.\d+\.\d+/.test(token));
+    if (cliVersion) {
+      const hint = authHintFor(adapter.provider);
+      const result: ProbeResult = { status: "ready", version: cliVersion, binaryPath: binary };
+      return hint ? { ...result, status: "needs-auth", hint } : result;
+    }
+    // CLI 不在 PATH（比如装了桥接器还没装 pi 本体）时回落到桥接器自己的探测
   }
 
   const result = await run(binary, ["--version"], {
@@ -167,7 +181,10 @@ export async function probeAdapterBinary(adapter: CodeAgentAdapter): Promise<Pro
 
 export async function listProviderViews(): Promise<CodeAgentProviderView[]> {
   const adapters = listAdapters();
-  const probes = await Promise.all(adapters.map((adapter) => probeAdapter(adapter)));
+  // 配置了 cliVersionBin 的（pi）用深探测拿真实 CLI 版本 —— 桥接器的版本号对用户没有意义
+  const probes = await Promise.all(
+    adapters.map((adapter) => (adapter.cliVersionBin ? probeAdapterBinary(adapter) : probeAdapter(adapter))),
+  );
   return adapters.map((adapter, index) => {
     const probe = probes[index]!;
     return {
@@ -234,6 +251,7 @@ export async function installAdapter(
       [
         "install",
         adapter.packageName,
+        ...(adapter.extraPackages ?? []),
         "--no-audit",
         "--no-fund",
         "--loglevel",
@@ -276,5 +294,160 @@ export async function ensureInstallHome(): Promise<void> {
   if (!existsSync(pkgPath)) {
     const body = JSON.stringify({ name: "hl-code-agents", private: true, version: "0.0.0" }, null, 2);
     await writeFile(pkgPath, `${body}\n`, "utf8");
+  }
+}
+
+/** pi 的 MCP 落地包（pi-mcp-adapter 扩展） */
+export const PI_MCP_ADAPTER_PACKAGE = "pi-mcp-adapter";
+
+/** pi-mcp-adapter 的扩展入口（-e 直接加载的 TS 文件） */
+export function piMcpAdapterEntry(): string {
+  return path.join(NODE_MODULES, PI_MCP_ADAPTER_PACKAGE, "index.ts");
+}
+
+/**
+ * 确保 pi-mcp-adapter 已安装；宿主给 pi 下发 MCP 时按需补装。
+ * 已存在时直接返回，不做网络请求。
+ */
+export async function ensurePiMcpAdapter(
+  onProgress: (message: string) => void = () => undefined,
+): Promise<{ ok: boolean; message?: string }> {
+  if (existsSync(piMcpAdapterEntry())) return { ok: true };
+  onProgress(`正在安装 ${PI_MCP_ADAPTER_PACKAGE}…`);
+  await ensureInstallHome();
+  const result = await run(
+    "npm",
+    ["install", PI_MCP_ADAPTER_PACKAGE, "--no-audit", "--no-fund", "--loglevel", "error", "--prefix", CODE_AGENTS_HOME],
+    { cwd: CODE_AGENTS_HOME, timeoutMs: INSTALL_TIMEOUT_MS },
+  );
+  if (result.timedOut) return { ok: false, message: `${PI_MCP_ADAPTER_PACKAGE} 安装超时` };
+  if (result.code !== 0 || !existsSync(piMcpAdapterEntry())) {
+    const log = `${result.stdout}\n${result.stderr}`.trim().split("\n").slice(-10).join("\n");
+    return { ok: false, message: `${PI_MCP_ADAPTER_PACKAGE} 安装失败：${log || "未知错误"}` };
+  }
+  return { ok: true };
+}
+
+/** 单个更新目标的进度 */
+export interface UpdateProgress {
+  phase: "check" | "download" | "verify" | "done" | "failed";
+  message?: string;
+}
+
+export interface UpdateResult {
+  ok: boolean;
+  /** 是否真的装了新版本；false 且 ok 表示已是最新 */
+  updated: boolean;
+  currentVersion?: string;
+  latestVersion?: string;
+  message: string;
+  log?: string;
+}
+
+/** 全局单例更新锁：与安装互斥，避免同时写同一个 prefix / 全局目录 */
+const updating = new Set<CodeAgentProvider>();
+
+export function isUpdating(provider: CodeAgentProvider): boolean {
+  return updating.has(provider);
+}
+
+function normalizeVersion(value: string): string {
+  return value.trim().replace(/^v/i, "");
+}
+
+/** npm registry 上某包的最新版本；查询失败返回 null */
+export async function latestPackageVersion(packageName: string): Promise<string | null> {
+  const result = await run("npm", ["view", packageName, "version", "--loglevel", "error"], {
+    cwd: CODE_AGENTS_HOME,
+    timeoutMs: 30_000,
+  });
+  if (result.code !== 0) return null;
+  const version = normalizeVersion(result.stdout.trim().split("\n").pop() ?? "");
+  return /^\d+\.\d+\.\d+/.test(version) ? version : null;
+}
+
+/**
+ * 「检测更新」：对比真实 CLI 版本与 npm 最新版，有新版本就升级全部更新目标。
+ * pi 会同时更新全局 pi 本体与本地桥接器 / MCP 扩展，保持三者版本匹配。
+ */
+export async function updateAdapter(
+  adapter: CodeAgentAdapter,
+  onProgress: (progress: UpdateProgress) => void = () => undefined,
+): Promise<UpdateResult> {
+  if (anyInstalling() || updating.size > 0) {
+    return { ok: false, updated: false, message: "已有安装或更新任务在进行中" };
+  }
+  updating.add(adapter.provider);
+  try {
+    const targets = adapter.updateTargets ?? [{ name: adapter.packageName }];
+    const primary = targets[0]!;
+    const currentVersion = (await probeAdapterBinary(adapter)).version;
+    onProgress({ phase: "check", message: `查询 ${primary.name} 最新版本` });
+    const latest = await latestPackageVersion(primary.name);
+    if (!latest) {
+      return {
+        ok: false,
+        updated: false,
+        currentVersion,
+        message: "无法查询最新版本（npm 查询失败，请检查网络后重试）",
+      };
+    }
+    if (!currentVersion) {
+      return {
+        ok: false,
+        updated: false,
+        latestVersion: latest,
+        message: `无法探测当前版本；npm 最新为 v${latest}`,
+      };
+    }
+    if (normalizeVersion(currentVersion) === latest) {
+      return {
+        ok: true,
+        updated: false,
+        currentVersion,
+        latestVersion: latest,
+        message: `已是最新版本 v${latest}`,
+      };
+    }
+
+    for (const target of targets) {
+      onProgress({
+        phase: "download",
+        message: `更新 ${target.name} → v${latest}${target.global ? "（全局）" : ""}`,
+      });
+      const args = target.global
+        ? ["install", "-g", `${target.name}@latest`, "--no-audit", "--no-fund", "--loglevel", "error"]
+        : [
+            "install",
+            `${target.name}@latest`,
+            "--no-audit",
+            "--no-fund",
+            "--loglevel",
+            "error",
+            "--prefix",
+            CODE_AGENTS_HOME,
+          ];
+      const result = await run("npm", args, { cwd: CODE_AGENTS_HOME, timeoutMs: INSTALL_TIMEOUT_MS });
+      const log = `${result.stdout}\n${result.stderr}`.trim().split("\n").slice(-30).join("\n");
+      if (result.timedOut) {
+        return { ok: false, updated: false, currentVersion, latestVersion: latest, message: `更新 ${target.name} 超时`, log };
+      }
+      if (result.code !== 0) {
+        return { ok: false, updated: false, currentVersion, latestVersion: latest, message: `更新 ${target.name} 失败`, log };
+      }
+    }
+
+    onProgress({ phase: "verify", message: "校验更新结果" });
+    const after = await probeAdapterBinary(adapter);
+    onProgress({ phase: "done", message: after.version });
+    return {
+      ok: true,
+      updated: true,
+      currentVersion,
+      latestVersion: after.version ?? latest,
+      message: after.version ? `已更新到 v${after.version}` : "已更新完成",
+    };
+  } finally {
+    updating.delete(adapter.provider);
   }
 }

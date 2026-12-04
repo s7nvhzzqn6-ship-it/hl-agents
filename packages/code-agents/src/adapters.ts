@@ -11,6 +11,8 @@ export interface CodeAgentAdapter {
   label: string;
   /** npm 包名：安装端点只从这里取值，绝不接受客户端传参 */
   packageName: string;
+  /** 随主包一起安装的附加包（如 pi 的 MCP 扩展） */
+  extraPackages?: string[];
   /** node_modules/.bin 下的可执行名 */
   bin: string;
   args: string[];
@@ -34,6 +36,10 @@ export interface CodeAgentAdapter {
   /** 不支持的原因，直接展示给用户 */
   mcpUnsupportedReason?: string;
   skillsUnsupportedReason?: string;
+  /** 「检测更新」要升级的包；global 表示装到全局 npm。缺省为 [packageName]（本地 prefix） */
+  updateTargets?: Array<{ name: string; global?: boolean }>;
+  /** 探测真实 CLI 版本的命令（pi 的 bin 是桥接器 pi-acp，版本要问 pi 本体） */
+  cliVersionBin?: string;
 }
 
 const ADAPTERS: Record<string, CodeAgentAdapter> = {
@@ -41,6 +47,7 @@ const ADAPTERS: Record<string, CodeAgentAdapter> = {
     provider: "pi",
     label: "pi",
     packageName: "pi-acp",
+    extraPackages: ["pi-mcp-adapter"],
     bin: "pi-acp",
     args: [],
     // 实测（pi 0.84.2 + pi-acp 0.0.35，DeepSeek 后端）：
@@ -52,10 +59,17 @@ const ADAPTERS: Record<string, CodeAgentAdapter> = {
     supportsReadOnly: false,
     // pi 的 --tools / --skill 由 pi-acp 的启动命令注入（包装脚本），ACP 层没有这些开关
     tools: ["read", "write", "edit", "bash", "grep", "find", "ls"],
-    // pi-acp 明说不把 ACP 参数里的 MCP server 落到 pi，只能靠 pi-mcp-adapter 扩展
-    supportsMcp: false,
+    // MCP 通过 pi-mcp-adapter 扩展落地：包装脚本 -e 加载扩展 + --mcp-config 指向
+    // 宿主生成的配置，并设置 PI_MCP_CONFIG_MODE=exclusive 让适配器只读这份配置
+    supportsMcp: true,
     supportsSkills: true,
-    mcpUnsupportedReason: "pi 不接受宿主下发的 MCP（pi-acp 不落地），请用 pi 自己的扩展配置",
+    // pi 本体是全局安装的 CLI；pi-acp 只是桥接器。版本与更新都以 pi 本体为准
+    cliVersionBin: "pi",
+    updateTargets: [
+      { name: "@earendil-works/pi-coding-agent", global: true },
+      { name: "pi-acp" },
+      { name: "pi-mcp-adapter" },
+    ],
   },
   codebuddy: {
     provider: "codebuddy",

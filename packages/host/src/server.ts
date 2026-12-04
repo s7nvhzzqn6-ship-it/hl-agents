@@ -1196,6 +1196,11 @@ async function routeApi(
       sendJson(res, result.ok ? 200 : 500, result);
       return;
     }
+    if (method === "POST" && segments[2] && segments[3] === "update" && segments.length === 4) {
+      const provider = decodeURIComponent(segments[2]);
+      sendJson(res, 200, await ctx.manager.updateCodeAgent(provider));
+      return;
+    }
     if (
       segments[1] === "code-agents" &&
       segments[2] === "runs" &&

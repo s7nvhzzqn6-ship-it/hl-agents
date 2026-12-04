@@ -19,6 +19,8 @@ import {
   CodeAgentConfigStore,
   CodeAgentSessionStore,
   createCodeAgentTools,
+  ensurePiMcpAdapter,
+  piMcpAdapterEntry,
 } from "@hl/code-agents";
 import { existsSync } from "node:fs";
 import { chmod, mkdir, writeFile } from "node:fs/promises";
@@ -751,7 +753,7 @@ export class BotManager {
       if (mcpServers !== undefined) {
         const file = path.join(root, `mcp-${safeId}.json`);
         await mkdir(root, { recursive: true });
-        const config = await this.codebuddyMcpConfig(mcpServers);
+        const config = await this.mcpServersConfig(mcpServers);
         // 文件里可能包含解析后的密钥，权限收紧到仅当前用户可读
         await writeFile(file, `${JSON.stringify(config, null, 2)}\n`, {
           encoding: "utf8",
@@ -765,11 +767,18 @@ export class BotManager {
     }
 
     if (settings.provider === "pi") {
-      if (tools === undefined && skills === undefined) return {};
+      const mcpEnabled = mcpServers !== undefined;
+      if (tools === undefined && skills === undefined && !mcpEnabled) return {};
       const flags: string[] = [];
       if (tools !== undefined) {
-        if (tools.length === 0) flags.push("--no-tools");
-        else flags.push("--tools", tools.join(","));
+        if (tools.length === 0) {
+          // --no-tools 会连扩展工具一起关掉；配置了 MCP 时只关内置工具，保留 mcp 网关
+          flags.push(mcpEnabled ? "--no-builtin-tools" : "--no-tools");
+        } else {
+          // mcp 是 pi-mcp-adapter 的网关工具，白名单模式要显式放行
+          const allow = mcpEnabled && !tools.includes("mcp") ? [...tools, "mcp"] : tools;
+          flags.push("--tools", allow.join(","));
+        }
       }
       if (skills !== undefined) {
         // --no-skills 关掉自动发现，--skill 显式加载勾选的目录
@@ -782,8 +791,30 @@ export class BotManager {
           if (dir) flags.push("--skill", dir);
         }
       }
-      const shim = await this.writePiShim(root, safeId, flags);
-      return { env: { PI_ACP_PI_COMMAND: shim } };
+      if (mcpEnabled) {
+        // MCP 通过 pi-mcp-adapter 扩展落地；入口缺失时按需安装
+        const ensured = await ensurePiMcpAdapter();
+        if (!ensured.ok) throw new Error(ensured.message ?? "pi-mcp-adapter 安装失败");
+        const file = path.join(root, `mcp-pi-${safeId}.json`);
+        await mkdir(root, { recursive: true });
+        const config = await this.mcpServersConfig(mcpServers);
+        // 文件里可能包含解析后的密钥，权限收紧到仅当前用户可读
+        await writeFile(file, `${JSON.stringify(config, null, 2)}\n`, {
+          encoding: "utf8",
+          mode: 0o600,
+        });
+        // writePiShim 会给每个参数加引号；这里传裸路径，避免双层引号在含空格路径下被 cmd 拆错
+        flags.unshift("-e", piMcpAdapterEntry());
+        flags.push("--mcp-config", file);
+      }
+      const env: Record<string, string> = {
+        PI_ACP_PI_COMMAND: await this.writePiShim(root, safeId, flags),
+      };
+      if (mcpEnabled) {
+        // 独占模式：适配器只读宿主下发的配置，忽略用户全局与项目 MCP 文件
+        env.PI_MCP_CONFIG_MODE = "exclusive";
+      }
+      return { env };
     }
 
     return {};
@@ -808,7 +839,7 @@ export class BotManager {
   }
 
   /** 把宿主 MCP 配置转成 CodeBuddy 的 --mcp-config 格式；vault 引用在这里解析成明文 */
-  private async codebuddyMcpConfig(
+  private async mcpServersConfig(
     selected: string[],
   ): Promise<{ mcpServers: Record<string, unknown> }> {
     const wanted = new Set(selected);
