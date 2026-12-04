@@ -2124,10 +2124,18 @@ export class BotManager {
     purpose?: unknown;
     avatar?: unknown;
     id?: unknown;
+    group?: unknown;
   }): Promise<BotSummary> {
     const name = typeof input.name === "string" ? input.name.trim() : "";
     if (!name || name.length > 40) {
       throw new HttpError(422, "INVALID_INPUT", "name must be 1..40 characters");
+    }
+    let group: string | undefined;
+    if (input.group !== undefined) {
+      if (typeof input.group !== "string" || input.group.trim().length > 40) {
+        throw new HttpError(422, "INVALID_INPUT", "group must be at most 40 characters");
+      }
+      group = input.group.trim() || undefined;
     }
     const explicit = typeof input.id === "string" ? input.id.trim().toLowerCase() : "";
     if (explicit && !/^[a-z0-9][a-z0-9._-]*$/.test(explicit)) {
@@ -2167,6 +2175,7 @@ export class BotManager {
         typeof input.purpose === "string" && input.purpose.trim()
           ? input.purpose.trim()
           : undefined,
+      group,
     });
     const state = await this.ensureState(bot.id);
     const avatar = normalizeAvatar(input.avatar);

@@ -1844,6 +1844,13 @@ export function App() {
       return a.localeCompare(b, "zh-CN");
     });
   })();
+  const botGroupOptions = [
+    ...new Set(
+      bots
+        .map((entry) => entry.group?.trim())
+        .filter((group): group is string => Boolean(group)),
+    ),
+  ].sort((a, b) => a.localeCompare(b, "zh-CN"));
   const mentionCandidates = mention
     ? bots
         .filter(
@@ -3501,6 +3508,7 @@ export function App() {
       </Suspense>
       {creatingBot ? (
         <CreateBotDialog
+          groups={botGroupOptions}
           onClose={() => setCreatingBot(false)}
           onCreated={(created) => {
             setCreatingBot(false);

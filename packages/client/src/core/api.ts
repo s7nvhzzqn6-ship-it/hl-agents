@@ -135,6 +135,7 @@ export const api = {
     name: string;
     id?: string;
     purpose?: string;
+    group?: string;
     avatar?: BotAvatarStyle;
   }): Promise<BotSummary> =>
     request<BotSummary>("/api/bots", {

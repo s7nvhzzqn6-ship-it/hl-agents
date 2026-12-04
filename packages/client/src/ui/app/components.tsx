@@ -34,12 +34,15 @@ import {
 export function CreateBotDialog({
   onClose,
   onCreated,
+  groups,
 }: {
   onClose: () => void;
   onCreated: (bot: BotSummary) => void;
+  groups: string[];
 }) {
   const [name, setName] = useState("");
-  const [botId, setBotId] = useState("");
+  const [group, setGroup] = useState("");
+  const [groupOpen, setGroupOpen] = useState(false);
   const [shape, setShape] = useState<BotAvatarShape>("blob");
   const [color, setColor] = useState<BotAvatarColor>("#00BCA6");
   const [saving, setSaving] = useState(false);
@@ -59,10 +62,10 @@ export function CreateBotDialog({
     setSaving(true);
     setError(null);
     try {
-      const trimmedId = botId.trim().toLowerCase();
+      const trimmedGroup = group.trim();
       const created = await api.createBot({
         name: trimmed,
-        ...(trimmedId ? { id: trimmedId } : {}),
+        ...(trimmedGroup ? { group: trimmedGroup } : {}),
         avatar: { shape, color },
       });
       onCreated(created);
@@ -73,6 +76,9 @@ export function CreateBotDialog({
   }
 
   const previewName = name.trim() || "新 Bot";
+  const groupMatches = groups.filter((option) =>
+    option.toLowerCase().includes(group.trim().toLowerCase()),
+  );
 
   return (
     <div
@@ -126,17 +132,83 @@ export function CreateBotDialog({
           />
 
           <div className="mt-3 w-full">
-            <input
-              value={botId}
-              onChange={(event) => setBotId(event.target.value)}
-              maxLength={64}
-              placeholder="内部 ID（可选，如 kaifa）"
-              aria-label="内部 ID"
-              spellCheck={false}
-              className="h-10 w-full rounded-xl border border-black/[0.06] bg-white px-4 text-center text-[13px] text-zinc-800 shadow-sm placeholder:text-zinc-400 focus:border-black/[0.16] focus:outline-none"
-            />
+            <div className="relative">
+              <input
+                value={group}
+                onChange={(event) => {
+                  setGroup(event.target.value);
+                  setGroupOpen(true);
+                }}
+                onFocus={() => setGroupOpen(true)}
+                onBlur={() => {
+                  window.setTimeout(() => setGroupOpen(false), 120);
+                }}
+                onKeyDown={(event) => {
+                  if (event.key === "Escape" && groupOpen) {
+                    event.stopPropagation();
+                    setGroupOpen(false);
+                  }
+                }}
+                maxLength={40}
+                placeholder="分组（可选，可输入新分组）"
+                aria-label="分组"
+                spellCheck={false}
+                className="h-10 w-full rounded-xl border border-black/[0.06] bg-white py-0 pl-4 pr-10 text-center text-[13px] text-zinc-800 shadow-sm placeholder:text-zinc-400 focus:border-black/[0.16] focus:outline-none"
+              />
+              <button
+                type="button"
+                aria-label="选择已有分组"
+                onMouseDown={(event) => event.preventDefault()}
+                onClick={() => setGroupOpen((open) => !open)}
+                className="absolute right-1.5 top-1 flex h-8 w-8 items-center justify-center rounded-lg text-zinc-400 transition hover:bg-black/[0.04] hover:text-zinc-700"
+              >
+                <ChevronDownIcon size={14} />
+              </button>
+              {groupOpen ? (
+                <div className="absolute left-0 right-0 top-full z-20 mt-1 overflow-hidden rounded-xl border border-black/[0.1] bg-white py-1 shadow-[0_16px_40px_-16px_rgba(0,0,0,0.25)]">
+                  {groupMatches.length === 0 ? (
+                    <div className="px-3 py-2 text-center text-[12px] text-zinc-500">
+                      {group.trim()
+                        ? "将使用新分组「" + group.trim() + "」"
+                        : "还没有已有分组，直接输入新名字"}
+                    </div>
+                  ) : (
+                    groupMatches.map((option) => (
+                      <button
+                        key={option}
+                        type="button"
+                        onMouseDown={(event) => {
+                          event.preventDefault();
+                          setGroup(option);
+                          setGroupOpen(false);
+                        }}
+                        className="flex w-full items-center gap-2 px-3 py-2 text-left text-[12px] text-zinc-700 transition hover:bg-black/[0.04]"
+                      >
+                        <span className="min-w-0 flex-1 truncate">{option}</span>
+                        {option === group ? (
+                          <CheckIcon size={11} className="shrink-0 text-emerald-500" />
+                        ) : null}
+                      </button>
+                    ))
+                  )}
+                  {group.trim() ? (
+                    <button
+                      type="button"
+                      onMouseDown={(event) => {
+                        event.preventDefault();
+                        setGroup("");
+                        setGroupOpen(false);
+                      }}
+                      className="mt-1 w-full border-t border-black/[0.06] px-3 py-2 text-center text-[12px] text-zinc-500 transition hover:bg-black/[0.04]"
+                    >
+                      不使用分组
+                    </button>
+                  ) : null}
+                </div>
+              ) : null}
+            </div>
             <p className="mt-1.5 text-center text-[11px] leading-4 text-zinc-500">
-              小写字母、数字、点、下划线和连字符。留空时按名字生成；中文名会得到 bot-xxxx，建议自己填一个好记的。
+              选择已有分组，或输入新名字；留空则未分组。
             </p>
           </div>
 

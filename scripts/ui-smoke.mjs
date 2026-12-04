@@ -566,6 +566,7 @@ try {
   const createDialog = page.getByRole("dialog", { name: "创建新 Bot" });
   await createDialog.waitFor({ timeout: 5_000 });
   await createDialog.getByRole("textbox", { name: "Bot 名字" }).fill("头像预览");
+  await createDialog.getByRole("textbox", { name: "分组" }).fill("头像分组");
   const shapeCount = await createDialog.locator('[aria-label^="头像形状 "]').count();
   const circleVisible = await createDialog
     .getByRole("button", { name: "头像形状 circle" })
@@ -578,6 +579,7 @@ try {
   const preview = createDialog.locator(".grok-avatar").first();
   const create = {
     open: await createDialog.isVisible(),
+    idFieldHidden: (await createDialog.getByRole("textbox", { name: "内部 ID" }).count()) === 0,
     shapeCount,
     circleVisible,
     shapeSelected: (await shapeButton.getAttribute("aria-pressed")) === "true",
@@ -603,10 +605,16 @@ try {
     const avatar = trigger?.parentElement?.querySelector(".grok-avatar");
     return Boolean(avatar?.querySelector('[fill="#1084FE"]'));
   });
+  const createdGroup = await page.evaluate(async () => {
+    const res = await fetch("/api/bots");
+    const bots = await res.json();
+    return bots.find((bot) => bot.name === "头像预览")?.group ?? null;
+  });
   Object.assign(create, {
     created: Boolean(createdAvatar),
     savedShape: createdAvatar?.shape ?? null,
     savedColor: createdAvatar?.color ?? null,
+    groupSaved: createdGroup === "头像分组",
     rendered,
   });
   await page.screenshot({ path: "/tmp/hl-web-created-bot.png" });
@@ -718,6 +726,7 @@ try {
   const avatarOk = avatar.saved && avatar.sidebar;
   const createOk =
     create.open &&
+    create.idFieldHidden &&
     create.shapeCount === 14 &&
     create.circleVisible &&
     create.shapeSelected &&
@@ -728,6 +737,7 @@ try {
     create.created &&
     create.savedShape === "hex" &&
     create.savedColor === "#1084FE" &&
+    create.groupSaved &&
     create.rendered;
   const contextOk = context.panel && context.ring && context.applied && context.nearRing;
   const modelsOk =

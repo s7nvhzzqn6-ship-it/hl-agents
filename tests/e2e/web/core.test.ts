@@ -736,6 +736,7 @@ test("web: create a second bot and keep conversations isolated", async () => {
       body: JSON.stringify({
         name: "Researcher",
         purpose: "Deep research",
+        group: "研究",
         avatar: { shape: "hex", color: "#1084FE" },
       }),
     });
@@ -743,14 +744,17 @@ test("web: create a second bot and keep conversations isolated", async () => {
     const createdBody = (await created.json()) as {
       id: string;
       name: string;
+      group?: string;
       avatar?: { shape: string; color: string };
     };
     assert.equal(createdBody.id, "researcher");
     assert.equal(createdBody.name, "Researcher");
+    assert.equal(createdBody.group, "研究");
     assert.deepEqual(createdBody.avatar, { shape: "hex", color: "#1084FE" });
 
     const listed = (await (await fetch(server.url + "/api/bots", { headers })).json()) as Array<{
       id: string;
+      group?: string;
       avatar?: { shape: string; color: string };
     }>;
     assert.deepEqual(
@@ -761,6 +765,14 @@ test("web: create a second bot and keep conversations isolated", async () => {
       listed.find((bot) => bot.id === "researcher")?.avatar,
       { shape: "hex", color: "#1084FE" },
     );
+    assert.equal(listed.find((bot) => bot.id === "researcher")?.group, "研究");
+
+    const invalidGroup = await fetch(server.url + "/api/bots", {
+      method: "POST",
+      headers,
+      body: JSON.stringify({ name: "Bad Group", group: "x".repeat(41) }),
+    });
+    assert.equal(invalidGroup.status, 422);
 
     const duplicated = await fetch(server.url + "/api/bots", {
       method: "POST",
