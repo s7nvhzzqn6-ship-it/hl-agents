@@ -46,6 +46,14 @@ const PI_KEY_ENV: Record<string, string> = {
   kimi: "MOONSHOT_API_KEY",
 };
 
+/**
+ * pi 默认 HTTP idle 超时是 300 秒，再叠加自动重试，一次模型请求卡住就会
+ * 拖到约 10 分钟，正好撞上任务的 10 分钟总超时。收紧到 60 秒、最多重试
+ * 一次，让 provider 自己先超时/重试，避免简单任务被一次卡住拖死。
+ */
+const PI_HTTP_IDLE_TIMEOUT_MS = 60_000;
+const PI_RETRY_MAX = 1;
+
 interface Ctx {
   config: AppConfig;
   store: ConversationStore;
@@ -149,6 +157,14 @@ export const codeAgentApi = {
                 defaultProvider: modelProvider,
                 defaultModel: resolvePiModelId(config?.defaultModel ?? this.config.model),
                 quietStartup: true,
+                httpIdleTimeoutMs: PI_HTTP_IDLE_TIMEOUT_MS,
+                retry: {
+                  maxRetries: PI_RETRY_MAX,
+                  provider: {
+                    timeoutMs: PI_HTTP_IDLE_TIMEOUT_MS,
+                    maxRetries: 0,
+                  },
+                },
               },
               null,
               2,

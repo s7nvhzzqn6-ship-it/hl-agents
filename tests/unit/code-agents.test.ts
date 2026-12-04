@@ -459,16 +459,20 @@ test("code agents: 模型请求卡住时按无进展超时提前取消", async (
       store,
       taskTimeoutMs: 5_000,
       idleTimeoutMs: 30,
-      onCreateClient: async () => ({
-        session: { sessionId: "session-idle" },
-        prompt: () => new Promise<never>(() => undefined),
-        async cancel() {
-          return undefined;
-        },
-        close() {
-          closed = true;
-        },
-      }),
+      onCreateClient: async () => {
+        // 模拟卡住前已经产出的文件，超时结果里应能直接看到
+        await writeFile(path.join(workspace, "partial.txt"), "done\n", "utf8");
+        return {
+          session: { sessionId: "session-idle" },
+          prompt: () => new Promise<never>(() => undefined),
+          async cancel() {
+            return undefined;
+          },
+          close() {
+            closed = true;
+          },
+        };
+      },
     });
 
     const started = Date.now();
@@ -483,6 +487,7 @@ test("code agents: 模型请求卡住时按无进展超时提前取消", async (
     assert.ok(Date.now() - started < 3_000, "无进展超时应远早于总超时");
     assert.equal(closed, true);
     assert.equal(activeTaskFor(workspace), undefined);
+    assert.match(result.content, /partial\.txt/, "超时结果应带上卡住前已产出的文件");
     const stored = await store.read("dev");
     assert.equal(stored?.resumeDisabled, true, "卡住的会话下一轮不应继续续聊");
   } finally {

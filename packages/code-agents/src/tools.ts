@@ -340,6 +340,12 @@ export function createCodeAgentTools(options: CodeAgentToolsOptions): Tool[] {
             outcome.reason === "idle"
               ? `idle ${outcome.idleMs}ms`
               : `total ${timeoutMs}ms`;
+          // 卡住前可能已经产出了文件：把改动一起返回，避免上层再反复探索验证。
+          const partial = await collectChanges(workspace, before, options.runtime).catch(
+            () => null,
+          );
+          task.files = partial?.files ?? [];
+          task.stat = partial?.stat ?? "";
           await store.appendRunLog(
             botId,
             taskId,
@@ -350,10 +356,15 @@ export function createCodeAgentTools(options: CodeAgentToolsOptions): Tool[] {
             outcome.reason === "idle"
               ? `执行手连续 ${Math.round(idleTimeoutMs / 1000)} 秒没有新进展（模型请求卡住）`
               : `任务超过 ${Math.round(timeoutMs / 60000)} 分钟仍未结束`;
+          const fileLine =
+            task.files.length > 0
+              ? `卡住前已产出的文件（${task.files.length}）：\n  ${task.files.join("\n  ")}`
+              : "卡住前没有检测到新的文件改动。";
           return okResult(
             [
               `任务 ${taskId} ${label}，已取消，避免继续消耗 token。`,
-              `不要自动重跑或做长时间自验：先把已产出的文件和关键结论告诉用户，需要继续时请用户确认后再派活。`,
+              fileLine,
+              `不要自动重跑或做长时间自验：先把上述文件和关键结论告诉用户，需要继续时请用户确认后再派活。`,
             ].join("\n"),
             {
               taskId,
@@ -361,6 +372,8 @@ export function createCodeAgentTools(options: CodeAgentToolsOptions): Tool[] {
               cancelled: true,
               reason: outcome.reason,
               durationMs,
+              filesChanged: task.files,
+              diffStat: task.stat,
             },
           );
         }
