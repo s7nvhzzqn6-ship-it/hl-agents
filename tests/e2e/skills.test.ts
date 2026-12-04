@@ -66,6 +66,21 @@ test("web skills: auth, list, local dirs, detail, per-bot toggle and guards", as
   const dataDir = await mkdtemp(path.join(os.tmpdir(), "hl-skills-web-"));
   const workspace = await mkdtemp(path.join(os.tmpdir(), "hl-skills-ws-"));
   const fixture = await mkdtemp(path.join(os.tmpdir(), "hl-skills-fixture-"));
+  const botFixture = await mkdtemp(path.join(os.tmpdir(), "hl-skills-bot-fixture-"));
+  await mkdir(path.join(botFixture, "bot-only"), { recursive: true });
+  await writeFile(
+    path.join(botFixture, "bot-only", "SKILL.md"),
+    [
+      "---",
+      "name: bot-only",
+      "description: Bot 专属技能",
+      "triggers: [专属]",
+      "---",
+      "",
+      "# Bot Only",
+      "bot only body",
+    ].join("\n"),
+  );
   await mkdir(path.join(fixture, "demo"), { recursive: true });
   await writeFile(
     path.join(fixture, "demo", "SKILL.md"),
@@ -129,8 +144,11 @@ test("web skills: auth, list, local dirs, detail, per-bot toggle and guards", as
     const settings = await json<{
       enabledSkills: string[];
       availableSkills: Array<{ name: string }>;
+      skillsWslSupported: boolean;
     }>(server.url + "/api/bots/main/settings", { headers });
     assert.equal(settings.status, 200);
+    // WSL 按钮只依赖 Skills 自己的状态，测试宿主明确关闭了 WSL
+    assert.equal(settings.body.skillsWslSupported, false);
     // 本地目录技能默认不启用，需要在 Bot 配置里手动开启
     assert.deepEqual(settings.body.enabledSkills, []);
     assert.deepEqual(
@@ -168,6 +186,35 @@ test("web skills: auth, list, local dirs, detail, per-bot toggle and guards", as
     ) as { enabledSkills?: string[] };
     assert.deepEqual(savedOff.enabledSkills, []);
 
+    const withBotDir = await json<{
+      skillDirs: string[];
+      availableSkills: Array<{ name: string }>;
+      enabledSkills: string[];
+    }>(server.url + "/api/bots/main/settings", {
+      method: "PATCH",
+      headers: { ...headers, "content-type": "application/json" },
+      body: JSON.stringify({ skillDirs: [botFixture], enabledSkills: ["bot-only"] }),
+    });
+    assert.equal(withBotDir.status, 200);
+    assert.deepEqual(withBotDir.body.skillDirs, [botFixture]);
+    assert.deepEqual(
+      withBotDir.body.availableSkills.map((skill) => skill.name),
+      ["bot-only", "demo"],
+    );
+    assert.deepEqual(withBotDir.body.enabledSkills, ["bot-only"]);
+    const savedDir = JSON.parse(
+      await readFile(path.join(dataDir, "bots", "main", "settings.json"), "utf8"),
+    ) as { skillDirs?: string[]; enabledSkills?: string[] };
+    assert.deepEqual(savedDir.skillDirs, [botFixture]);
+    assert.deepEqual(savedDir.enabledSkills, ["bot-only"]);
+
+    const invalidDir = await fetch(server.url + "/api/bots/main/settings", {
+      method: "PATCH",
+      headers: { ...headers, "content-type": "application/json" },
+      body: JSON.stringify({ skillDirs: ["relative/skills"] }),
+    });
+    assert.equal(invalidDir.status, 422);
+
     const remove = await fetch(server.url + "/api/skills/demo", { method: "DELETE", headers });
     assert.equal(remove.status, 403);
 
@@ -189,5 +236,6 @@ test("web skills: auth, list, local dirs, detail, per-bot toggle and guards", as
     await rm(dataDir, { recursive: true, force: true });
     await rm(workspace, { recursive: true, force: true });
     await rm(fixture, { recursive: true, force: true });
+    await rm(botFixture, { recursive: true, force: true });
   }
 });

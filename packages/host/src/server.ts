@@ -1306,6 +1306,8 @@ async function routeApi(
             enabledTools: body.enabledTools,
             enabledSkills: body.enabledSkills,
             enabledSkillsWsl: body.enabledSkillsWsl,
+            skillDirs: body.skillDirs,
+            skillDirsWsl: body.skillDirsWsl,
             enabledConnectors: body.enabledConnectors,
             enabledMcpServers: body.enabledMcpServers,
             enabledMcpTools: body.enabledMcpTools,

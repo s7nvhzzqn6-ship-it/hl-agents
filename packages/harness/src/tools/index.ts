@@ -23,6 +23,7 @@ export {
   wslDistro,
   wslEnv,
   wslHome,
+  wslKeepAlive,
   wslLinuxToUnc,
   wslUncToLinux,
   type WorkspaceEnvironment,

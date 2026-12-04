@@ -210,3 +210,55 @@ test("skills: managed local dirs are read-only and reject relative paths", async
     await rm(local, { recursive: true, force: true });
   }
 });
+
+test("skills: bot profile registry adds private dirs without leaking them globally", async () => {
+  const root = await tempRoot();
+  const global = path.join(root, "global");
+  const botOnly = path.join(root, "bot-only");
+  try {
+    await mkdir(path.join(global, "shared"), { recursive: true });
+    await mkdir(path.join(botOnly, "shared"), { recursive: true });
+    await mkdir(path.join(botOnly, "private"), { recursive: true });
+    await writeFile(path.join(global, "shared", "SKILL.md"), skillMarkdown("shared", "全局版本"));
+    await writeFile(path.join(botOnly, "shared", "SKILL.md"), skillMarkdown("shared", "Bot 版本"));
+    await writeFile(path.join(botOnly, "private", "SKILL.md"), skillMarkdown("private", "Bot 专属"));
+
+    const library = new SkillLibrary({
+      root: path.join(root, "library"),
+      localDirs: [global],
+      wslLocalDirs: [],
+      wslSupported: () => false,
+    });
+    await library.init();
+
+    assert.deepEqual(
+      library.registry.list().map((skill) => skill.name),
+      ["shared"],
+    );
+    const body = await library.registry.load("shared");
+    assert.equal(body.body.includes("全局版本"), true);
+
+    const botRegistry = library.registryForProfile([botOnly], "windows");
+    await botRegistry.refresh();
+    assert.deepEqual(
+      botRegistry.list().map((skill) => skill.name),
+      ["private", "shared"],
+    );
+    const privateBody = await botRegistry.load("private");
+    assert.equal(privateBody.body.includes("Bot 专属"), true);
+    const sharedBody = await botRegistry.load("shared");
+    assert.equal(sharedBody.body.includes("全局版本"), true);
+    assert.ok(botRegistry.warningList().some((warning) => warning.includes("duplicate")));
+
+    await assert.rejects(
+      () => library.resolveBotSkillDirs(["relative/skills"], "windows"),
+      (error: unknown) => error instanceof SkillLibraryError && error.code === "SKILL_SOURCE_INVALID",
+    );
+    await assert.rejects(
+      () => library.resolveBotSkillDirs([path.join(root, "missing")], "windows"),
+      /不存在/,
+    );
+  } finally {
+    await rm(root, { recursive: true, force: true });
+  }
+});

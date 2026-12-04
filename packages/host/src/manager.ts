@@ -31,7 +31,7 @@ import {
 } from "@hl/code-agents";
 import { existsSync } from "node:fs";
 import { chmod, copyFile, mkdir, readFile, writeFile } from "node:fs/promises";
-import type { AppConfig, HarnessOptions, McpServerConfig } from "@hl/harness";
+import type { AppConfig, HarnessOptions, McpServerConfig, SkillRegistry } from "@hl/harness";
 import type {
   CodeAgentCapabilitySettings,
   CodeAgentProvider,
@@ -666,6 +666,7 @@ export class BotManager {
     for (const state of this.states.values()) {
       const messages = state.record.messages;
       const env = state.profile.workspaceEnv ?? "windows";
+      const skillRegistry = this.skills.registryForProfile(this.skillDirsFor(state.profile, env), env);
       state.runtime = this.createRuntime(
         state.record.botId,
         state.profile.workspace,
@@ -682,6 +683,7 @@ export class BotManager {
         state.profile.codeAgent,
         this.codeAgentCapabilitiesFor(state.profile, env),
         env,
+        skillRegistry,
       );
       state.runtime.restoreMessages(messages);
       this.refreshRuntimeContext(state);
@@ -694,6 +696,27 @@ export class BotManager {
     env: WorkspaceEnvironment,
   ): Partial<Record<CodeAgentProvider, CodeAgentCapabilitySettings>> | undefined {
     return env === "wsl" ? profile.codeAgentCapabilitiesWsl : profile.codeAgentCapabilities;
+  }
+
+  /** Bot 专属 skills 扫描目录按运行环境各存一份 */
+  private skillDirsFor(profile: BotSettings, env: WorkspaceEnvironment): string[] {
+    return env === "wsl" ? profile.skillDirsWsl ?? [] : profile.skillDirs ?? [];
+  }
+
+  /**
+   * 构造并刷新该 Bot 在该环境下的 skills 注册表。
+   * createRuntime 是同步的，所以所有调用点在构造 runtime 前先经过这里预热。
+   */
+  async prepareBotSkillRegistry(
+    profile: BotSettings,
+    env: WorkspaceEnvironment,
+  ): Promise<SkillRegistry> {
+    if (env === "wsl" && !this.skills.wslSupported()) return this.skills.wslRegistry;
+    const dirs = this.skillDirsFor(profile, env);
+    if (dirs.length === 0) return this.skills.registryFor(env);
+    const registry = this.skills.registryForProfile(dirs, env);
+    await registry.refresh();
+    return registry;
   }
 
   private reasoningEffortFor(settings: BotSettings): ReasoningEffort | undefined {
@@ -714,6 +737,7 @@ export class BotManager {
     settings: CodeAgentSettings,
     capabilities?: Partial<Record<CodeAgentProvider, CodeAgentCapabilitySettings>>,
     workspaceEnv: WorkspaceEnvironment = "windows",
+    skillRegistry?: SkillRegistry,
   ): Promise<{ args?: string[]; env?: Record<string, string> }> {
     const root = path.join(this.store.root, "code-agents", "launch");
     const safeId = botId.replace(/[^A-Za-z0-9_-]/g, "_");
@@ -786,8 +810,7 @@ export class BotManager {
           }
         }
         const dirs = new Map(
-          this.skills
-            .registryFor(workspaceEnv)
+          (skillRegistry ?? this.skills.registryFor(workspaceEnv))
             .list()
             .map((skill) => [skill.name, skill.dir] as const),
         );
@@ -824,8 +847,7 @@ export class BotManager {
         // --no-skills 关掉自动发现，--skill 显式加载勾选的目录
         flags.push("--no-skills");
         const dirs = new Map(
-          this.skills
-            .registryFor(workspaceEnv)
+          (skillRegistry ?? this.skills.registryFor(workspaceEnv))
             .list()
             .map((skill) => [skill.name, skill.dir] as const),
         );
@@ -950,6 +972,7 @@ export class BotManager {
     codeAgent?: CodeAgentSettings,
     codeAgentCapabilities?: Partial<Record<CodeAgentProvider, CodeAgentCapabilitySettings>>,
     workspaceEnv: WorkspaceEnvironment = "windows",
+    skillRegistry?: SkillRegistry,
   ): AgentRuntime {
     const entry = this.modelEntry(model);
     // WSL 工作目录在宿主侧以 UNC 形式访问，保证文件工具与 bash 指向同一处
@@ -977,7 +1000,13 @@ export class BotManager {
             configOptions: this.codeAgentOptionsByProvider[codeAgent.provider],
             configRevision: this.codeAgentRevision,
             prepare: () =>
-              this.codeAgentLaunch(botId, codeAgent, codeAgentCapabilities, workspaceEnv),
+              this.codeAgentLaunch(
+                botId,
+                codeAgent,
+                codeAgentCapabilities,
+                workspaceEnv,
+                skillRegistry,
+              ),
             runtime: agentRuntimeEnv(workspaceEnv, wslDistro()),
             onEvent: (event) =>
               this.broadcastHost({
@@ -1011,8 +1040,8 @@ export class BotManager {
     const memory = this.memoryPrompt(botId);
     const knowledgeSummary = this.knowledgeSummaryCache.get(botId);
     const rolePrompt = this.rolePromptFor(botId, codeAgent);
-    const skillRegistry = this.skills.registryFor(workspaceEnv);
-    const skillMenu = codeOnly ? "" : skillRegistry.menuText(enabledSkills ?? null);
+    const registry = skillRegistry ?? this.skills.registryFor(workspaceEnv);
+    const skillMenu = codeOnly ? "" : registry.menuText(enabledSkills ?? null);
     const connectorHint = codeOnly ? "" : connectorHintText(activeConnectorPackages);
     const harnessOptions: HarnessOptions = {
       config: {
@@ -1060,7 +1089,7 @@ export class BotManager {
       skillMenu,
       skillTools: codeOnly
         ? []
-        : createSkillTools(skillRegistry, { enabledIds: enabledSkills ?? null }),
+        : createSkillTools(registry, { enabledIds: enabledSkills ?? null }),
       connectorTools: codeOnly
         ? []
         : createConnectorTools(connectorPackages, async (input) =>
@@ -1909,6 +1938,10 @@ export class BotManager {
     this.memoryCache.set(botId, await this.registry.readMemory(botId));
     const sessionState = await this.sessionState.read(botId).catch(() => null);
     const facts = await this.facts.active(botId).catch(() => [] as FactRecord[]);
+    const botEnv = profile.workspaceEnv ?? "windows";
+    const skillRegistry = await this.prepareBotSkillRegistry(profile, botEnv);
+    // 设置弹窗会同时展示两个环境的技能，另一份也预热
+    await this.prepareBotSkillRegistry(profile, botEnv === "wsl" ? "windows" : "wsl");
     const runtime = this.createRuntime(
       botId,
       profile.workspace,
@@ -1923,8 +1956,9 @@ export class BotManager {
       this.enabledMcpToolsFor(profile),
       this.enabledConnectorsFor(profile),
       profile.codeAgent,
-      this.codeAgentCapabilitiesFor(profile, profile.workspaceEnv ?? "windows"),
+      this.codeAgentCapabilitiesFor(profile, botEnv),
       profile.workspaceEnv,
+      skillRegistry,
     );
     runtime.restoreMessages(record.messages);
     const state: ConversationState = {
@@ -2267,6 +2301,7 @@ export class BotManager {
           .filter((group): group is string => Boolean(group)),
       ),
     ).sort((a, b) => a.localeCompare(b, "zh-CN"));
+    const skillsWslSupported = this.skills.wslSupported();
     return {
       botId,
       name: state.profile.name,
@@ -2285,10 +2320,15 @@ export class BotManager {
       soul: this.soulCache.get(botId) ?? "",
       availableTools: this.availableToolsFor(botId),
       enabledTools: state.profile.enabledTools ?? this.availableToolsFor(botId).map((t) => t.name),
-      availableSkills: this.availableSkillsFor("windows"),
+      availableSkills: this.availableSkillsFor(state.profile, "windows"),
       enabledSkills: this.enabledSkillsFor(state.profile, "windows"),
-      availableSkillsWsl: this.skills.wslSupported() ? this.availableSkillsFor("wsl") : [],
+      skillDirs: state.profile.skillDirs ?? [],
+      skillsWslSupported,
+      availableSkillsWsl: skillsWslSupported
+        ? this.availableSkillsFor(state.profile, "wsl")
+        : [],
       enabledSkillsWsl: this.enabledSkillsFor(state.profile, "wsl"),
+      skillDirsWsl: state.profile.skillDirsWsl ?? [],
       availableMcpServers: this.mcp.status().map((status) => ({
         name: status.name,
         transport: status.transport,
@@ -2323,16 +2363,19 @@ export class BotManager {
     const explicit = env === "wsl" ? profile.enabledSkillsWsl : profile.enabledSkills;
     if (explicit !== undefined) return explicit;
     return this.skills
-      .registryFor(env)
+      .registryForProfile(this.skillDirsFor(profile, env), env)
       .list()
       .filter((skill) => skill.origin === "managed")
       .map((skill) => skill.name);
   }
 
-  /** 技能库里的全部技能（每 Bot 开关用；不含版本细节） */
-  private availableSkillsFor(env: WorkspaceEnvironment = "windows"): SkillSummaryView[] {
+  /** 该 Bot 可见的技能（全局 + 专属目录；不含版本细节） */
+  private availableSkillsFor(
+    profile: BotSettings,
+    env: WorkspaceEnvironment = "windows",
+  ): SkillSummaryView[] {
     const counts = this.skillEnabledCounts(env);
-    return this.skills.registryFor(env).list().map((meta) => ({
+    return this.skills.registryForProfile(this.skillDirsFor(profile, env), env).list().map((meta) => ({
       name: meta.name,
       description: meta.description,
       triggers: meta.triggers,

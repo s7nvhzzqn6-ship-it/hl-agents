@@ -1,6 +1,6 @@
 import type { AgentRuntime } from "@hl/agent-core";
 import type { ReasoningEffort } from "@hl/ai";
-import { createHarness, McpManager, type AppConfig } from "@hl/harness";
+import { createHarness, McpManager, type AppConfig, type SkillRegistry } from "@hl/harness";
 import type {
   BotSettingsView,
   CodeAgentCapabilitySettings,
@@ -15,7 +15,7 @@ import type {
 import type { BotRegistry } from "../bots.ts";
 import { isReasoningEffortSetting, normalizeAvatar, normalizeModelEntries, normalizeName, normalizeToolList, normalizeWorkspaceEnv, resolveWorkspace, type BotSettings, type ModelEntry, type SettingsStore } from "../settings.ts";
 import { adapterFor, ensureGitRepo, isProvider } from "@hl/code-agents";
-import type { SkillLibrary } from "../skills.ts";
+import { SkillLibraryError, type SkillLibrary } from "../skills.ts";
 import { HttpError } from "./errors.ts";
 import type { ConversationState } from "../manager.ts";
 
@@ -48,6 +48,10 @@ interface Ctx {
   modelEntry(name: string): ModelEntry;
   reasoningEffortFor(settings: BotSettings): ReasoningEffort | undefined;
   enabledSkillsFor(profile: BotSettings, env?: import("@hl/protocol").WorkspaceEnvironment): string[];
+  prepareBotSkillRegistry(
+    profile: BotSettings,
+    env: import("@hl/protocol").WorkspaceEnvironment,
+  ): Promise<SkillRegistry>;
   codeAgentCapabilitiesFor(
     profile: BotSettings,
     env: import("@hl/protocol").WorkspaceEnvironment,
@@ -75,6 +79,7 @@ interface Ctx {
     codeAgent?: CodeAgentSettings,
     codeAgentCapabilities?: Partial<Record<CodeAgentProvider, CodeAgentCapabilitySettings>>,
     workspaceEnv?: import("@hl/protocol").WorkspaceEnvironment,
+    skillRegistry?: SkillRegistry,
   ): AgentRuntime;
   refreshRuntimeContext(state: ConversationState, query?: string, extraSections?: string[]): void;
   rebuildAllRuntimes(): void;
@@ -265,6 +270,8 @@ export const settingsApi = {
       enabledTools?: unknown;
       enabledSkills?: unknown;
       enabledSkillsWsl?: unknown;
+      skillDirs?: unknown;
+      skillDirsWsl?: unknown;
       enabledConnectors?: unknown;
       enabledMcpServers?: unknown;
       enabledMcpTools?: unknown;
@@ -410,8 +417,38 @@ export const settingsApi = {
       profile.enabledTools = next;
     }
 
-    // 技能开关按环境各存一份：Windows 与 WSL 的技能库不同，互不干扰
+    // Bot 专属扫描目录先校验并写入 profile，后面的技能开关才能看到新目录里的技能
     let skillsChanged = false;
+    const skillDirInputs: Array<[unknown, "windows" | "wsl"]> = [
+      [input.skillDirs, "windows"],
+      [input.skillDirsWsl, "wsl"],
+    ];
+    for (const [value, env] of skillDirInputs) {
+      if (value === undefined) continue;
+      try {
+        const next = await this.skills.resolveBotSkillDirs(value === null ? [] : value, env);
+        const current =
+          env === "wsl" ? profile.skillDirsWsl ?? [] : profile.skillDirs ?? [];
+        if (JSON.stringify(next) !== JSON.stringify(current)) skillsChanged = true;
+        if (env === "wsl") {
+          if (next.length) profile.skillDirsWsl = next;
+          else delete profile.skillDirsWsl;
+        } else if (next.length) profile.skillDirs = next;
+        else delete profile.skillDirs;
+      } catch (error) {
+        if (error instanceof SkillLibraryError) {
+          throw new HttpError(422, "INVALID_INPUT", error.message);
+        }
+        throw error;
+      }
+    }
+
+    const skillRegistries = {
+      windows: await this.prepareBotSkillRegistry(profile, "windows"),
+      wsl: await this.prepareBotSkillRegistry(profile, "wsl"),
+    };
+
+    // 技能开关按环境各存一份：Windows 与 WSL 的技能库不同，互不干扰
     const skillInputs: Array<[unknown, "windows" | "wsl"]> = [
       [input.enabledSkills, "windows"],
       [input.enabledSkillsWsl, "wsl"],
@@ -422,9 +459,7 @@ export const settingsApi = {
       if (!Array.isArray(value) || value.some((name) => typeof name !== "string")) {
         throw new HttpError(422, "INVALID_INPUT", `${field} must be a string array`);
       }
-      const available = new Set(
-        this.skills.registryFor(env).list().map((skill) => skill.name),
-      );
+      const available = new Set(skillRegistries[env].list().map((skill) => skill.name));
       const next = [...new Set(value.filter((name): name is string => available.has(name)))];
       const current = this.enabledSkillsFor(profile, env);
       if (next.length !== current.length || next.some((name) => !current.includes(name))) {
@@ -550,7 +585,7 @@ export const settingsApi = {
         // 技能白名单只保留该环境技能库里真实存在的名字
         const rawSkills = normalizeToolList(record.skills);
         const availableSkills = new Set(
-          this.skills.registryFor(env).list().map((skill) => skill.name),
+          skillRegistries[env].list().map((skill) => skill.name),
         );
         const skills =
           rawSkills && adapter.supportsSkills
@@ -572,6 +607,24 @@ export const settingsApi = {
         else delete profile.codeAgentCapabilitiesWsl;
       } else if (normalized) profile.codeAgentCapabilities = normalized;
       else delete profile.codeAgentCapabilities;
+    }
+
+    // Skills 白名单默认全部关闭：挂了执行手就写一份显式空白名单，
+    // 避免 UI 显示全关但运行时仍沿用执行手的全局默认技能。
+    if (profile.codeAgent) {
+      for (const env of ["windows", "wsl"] as const) {
+        const current =
+          env === "wsl" ? profile.codeAgentCapabilitiesWsl : profile.codeAgentCapabilities;
+        const provider = profile.codeAgent.provider;
+        if (current?.[provider]?.skills !== undefined) continue;
+        const next = {
+          ...(current ?? {}),
+          [provider]: { ...(current?.[provider] ?? {}), skills: [] },
+        };
+        if (env === "wsl") profile.codeAgentCapabilitiesWsl = next;
+        else profile.codeAgentCapabilities = next;
+        codeAgentCapabilitiesChanged = true;
+      }
     }
 
     let mcpChanged = false;
@@ -670,6 +723,7 @@ export const settingsApi = {
         profile.codeAgent,
         this.codeAgentCapabilitiesFor(profile, env),
         profile.workspaceEnv,
+        skillRegistries[env],
       );
       state.runtime.restoreMessages(messages);
       this.refreshRuntimeContext(state);

@@ -10,6 +10,7 @@ import {
   wslDirectoryExists,
   wslDistro,
   wslHome,
+  wslKeepAlive,
   wslLinuxToUnc,
   wslUncToLinux,
   type WorkspaceEnvironment,
@@ -25,7 +26,7 @@ import type {
   SkillVersionView,
   SkillView,
 } from "@hl/protocol";
-import { atomicWriteJson, expandHome } from "./settings.ts";
+import { atomicWriteJson, expandHome, normalizeSkillDirEntry } from "./settings.ts";
 
 const run = promisify(execFile);
 
@@ -447,6 +448,8 @@ export class SkillLibrary {
   private readonly wslSupportedProbe: () => boolean;
   private wslSupportedCache: boolean | undefined;
   private manifest: SkillManifest | null = null;
+  /** 按环境 + 目录集合缓存的 Bot 专属注册表；无专属目录时直接复用全局注册表 */
+  private readonly profileRegistries = new Map<string, SkillRegistry>();
   private scannedAt = new Date().toISOString();
 
   constructor(options: SkillLibraryOptions = {}) {
@@ -467,6 +470,73 @@ export class SkillLibrary {
     return environment === "wsl" ? this.wslRegistry : this.registry;
   }
 
+  /**
+   * Bot 专属注册表：全局目录在前，专属目录追加在后。
+   * 同名技能沿用 first-wins，保证受管 / 全局技能优先，Bot 目录只做补充。
+   */
+  registryForProfile(
+    dirs: readonly string[],
+    environment: WorkspaceEnvironment,
+  ): SkillRegistry {
+    if (dirs.length === 0) return this.registryFor(environment);
+    const key = `${environment}\u0000${dirs.join("\u0000")}`;
+    const cached = this.profileRegistries.get(key);
+    if (cached) return cached;
+    const registry = new SkillRegistry({
+      roots: async () => {
+        const base = environment === "wsl" ? await this.wslRoots() : await this.roots();
+        const seen = new Set(base.map((root) => root.dir));
+        const extra: SkillRoot[] = [];
+        for (const dir of dirs) {
+          const rootDir = environment === "wsl" ? wslLinuxToUnc(dir, wslDistro()) : dir;
+          if (!rootDir || seen.has(rootDir)) continue;
+          seen.add(rootDir);
+          extra.push({ dir: rootDir, origin: "local" });
+        }
+        return [...base, ...extra];
+      },
+    });
+    this.profileRegistries.set(key, registry);
+    return registry;
+  }
+
+  /** 校验并归一化 Bot 专属扫描目录；输入必须全部合法 */
+  async resolveBotSkillDirs(
+    value: unknown,
+    environment: WorkspaceEnvironment,
+  ): Promise<string[]> {
+    if (!Array.isArray(value)) {
+      throw new SkillLibraryError("SKILL_SOURCE_INVALID", "skillDirs must be a string array");
+    }
+    const out: string[] = [];
+    for (const item of value) {
+      if (typeof item !== "string" || !item.trim()) {
+        throw new SkillLibraryError("SKILL_SOURCE_INVALID", "skill dir must be a non-empty string");
+      }
+      const dir = normalizeSkillDirEntry(item, environment);
+      if (!dir) {
+        throw new SkillLibraryError(
+          "SKILL_SOURCE_INVALID",
+          environment === "wsl"
+            ? "WSL skill dir must be an absolute Linux path"
+            : "skill dir must be an absolute path",
+        );
+      }
+      if (environment === "wsl") {
+        if (!this.wslSupported()) {
+          throw new SkillLibraryError("SKILL_SOURCE_INVALID", "当前宿主没有可用的 WSL");
+        }
+        if (!wslDirectoryExists(dir, wslDistro())) {
+          throw new SkillLibraryError("SKILL_SOURCE_INVALID", `WSL 技能目录不存在：${dir}`);
+        }
+      } else if (!(await isDirectory(dir))) {
+        throw new SkillLibraryError("SKILL_SOURCE_INVALID", `技能目录不存在：${dir}`);
+      }
+      if (!out.includes(dir)) out.push(dir);
+    }
+    return out;
+  }
+
   /** 宿主是否可用 WSL；探测一次后缓存 */
   wslSupported(): boolean {
     if (this.wslSupportedCache === undefined) {
@@ -481,18 +551,41 @@ export class SkillLibrary {
     await mkdir(this.snapshotRoot(), { recursive: true, mode: 0o700 });
     const manifest = await this.loadManifest();
     if (await this.pruneMissing(manifest)) await this.saveManifest();
-    await this.registry.refresh();
-    await this.wslRegistry.refresh();
+    // 先把默认发行版暖起来，后面的 WSL 目录扫描与执行手探测不用再等冷启动
+    if (this.wslSupported()) wslKeepAlive();
+    await this.refreshAllRegistries();
   }
 
   async refresh(): Promise<SkillLibraryView> {
     const manifest = await this.loadManifest();
     const pruned = await this.pruneMissing(manifest);
-    await this.registry.refresh();
-    await this.wslRegistry.refresh();
+    await this.refreshAllRegistries();
     this.scannedAt = this.now().toISOString();
     if (pruned) await this.saveManifest();
     return this.view(manifest);
+  }
+
+  /** 全局技能变更后同步刷新所有 Bot 专属注册表，避免它们看到旧菜单 */
+  private async refreshProfileRegistries(): Promise<void> {
+    await Promise.all([...this.profileRegistries.values()].map((registry) => registry.refresh()));
+  }
+
+  private async refreshWindowsRegistries(): Promise<void> {
+    await this.registry.refresh();
+    await this.refreshProfileRegistries();
+  }
+
+  private async refreshWslRegistries(): Promise<void> {
+    await this.wslRegistry.refresh();
+    await this.refreshProfileRegistries();
+  }
+
+  private async refreshAllRegistries(): Promise<void> {
+    await Promise.all([
+      this.registry.refresh(),
+      this.wslRegistry.refresh(),
+      ...[...this.profileRegistries.values()].map((registry) => registry.refresh()),
+    ]);
   }
 
   async view(manifest?: SkillManifest): Promise<SkillLibraryView> {
@@ -542,7 +635,7 @@ export class SkillLibrary {
       manifest.wslLocalDirs.push(dir);
       await this.saveManifest();
     }
-    await this.wslRegistry.refresh();
+    await this.refreshWslRegistries();
     return this.viewWsl(manifest);
   }
 
@@ -554,7 +647,7 @@ export class SkillLibrary {
       manifest.wslLocalDirs = next;
       await this.saveManifest();
     }
-    await this.wslRegistry.refresh();
+    await this.refreshWslRegistries();
     return this.viewWsl(manifest);
   }
 
@@ -602,7 +695,7 @@ export class SkillLibrary {
       manifest.localDirs.push(dir);
       await this.saveManifest();
     }
-    await this.registry.refresh();
+    await this.refreshWindowsRegistries();
     return this.view(manifest);
   }
 
@@ -614,7 +707,7 @@ export class SkillLibrary {
       manifest.localDirs = next;
       await this.saveManifest();
     }
-    await this.registry.refresh();
+    await this.refreshWindowsRegistries();
     return this.view(manifest);
   }
 
@@ -693,7 +786,7 @@ export class SkillLibrary {
       return candidate.parsed.meta.name;
     });
     await this.saveManifest();
-    await this.registry.refresh();
+    await this.refreshWindowsRegistries();
     const meta = this.registry.list().find((entry) => entry.name === updated);
     if (!meta) throw new SkillLibraryError("SKILL_UPDATE_FAILED", `skill missing after update: ${name}`);
     return this.summaryFor(meta, manifest);
@@ -734,7 +827,7 @@ export class SkillLibrary {
     record.updatedAt = this.now().toISOString();
     record.userEdited = false;
     await this.saveManifest();
-    await this.registry.refresh();
+    await this.refreshWindowsRegistries();
     const meta = this.registry.list().find((entry) => entry.name === name);
     if (!meta) throw new SkillLibraryError("SKILL_UPDATE_FAILED", `skill missing after rollback: ${name}`);
     return this.summaryFor(meta, manifest);
@@ -749,7 +842,7 @@ export class SkillLibrary {
     await rm(path.join(this.installedRoot(), name), { recursive: true, force: true });
     manifest.skills = manifest.skills.filter((entry) => entry.name !== name);
     await this.saveManifest();
-    await this.registry.refresh();
+    await this.refreshWindowsRegistries();
   }
 
   async writeContent(name: string, content: string): Promise<SkillView> {
@@ -775,7 +868,7 @@ export class SkillLibrary {
       record.updatedAt = this.now().toISOString();
       await this.saveManifest();
     }
-    await this.registry.refresh();
+    await this.refreshWindowsRegistries();
     return await this.detail(name);
   }
 
@@ -982,7 +1075,7 @@ export class SkillLibrary {
       installedNames.push(name);
     }
     await this.saveManifest();
-    await this.registry.refresh();
+    await this.refreshWindowsRegistries();
     const installed = installedNames
       .map((name) => this.registry.list().find((meta) => meta.name === name))
       .filter((meta): meta is SkillMeta => meta !== undefined)

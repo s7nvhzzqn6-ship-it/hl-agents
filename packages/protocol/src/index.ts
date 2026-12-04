@@ -383,10 +383,16 @@ export interface BotSettingsView {
   availableSkills: SkillSummaryView[];
   /** 已启用技能名；空数组表示全部关闭（Windows 环境） */
   enabledSkills: string[];
+  /** 该 Bot 专属 skills 扫描目录（Windows 环境） */
+  skillDirs: string[];
+  /** 宿主是否支持 WSL 技能扫描 */
+  skillsWslSupported: boolean;
   /** WSL 环境可用技能；宿主没有 WSL 时为空数组 */
   availableSkillsWsl: SkillSummaryView[];
   /** WSL 环境已启用技能名；空数组表示全部关闭 */
   enabledSkillsWsl: string[];
+  /** 该 Bot 专属 skills 扫描目录（WSL 环境） */
+  skillDirsWsl: string[];
   /** 全局已启用的 MCP server，用于每 Bot 选择 */
   availableMcpServers: BotMcpServerView[];
   /** 该 Bot 启用的 MCP server 名；空数组表示全部关闭 */

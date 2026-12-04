@@ -184,6 +184,8 @@ test("code agents e2e: 主 Bot 与工作 Bot 都能挂执行手，接口暴露�
     if (dev.status === 200) {
       assert.equal(dev.body.codeAgent?.provider, "pi");
       assert.equal(dev.body.codeAgentWorkspaceReady, true);
+      // 启用执行手时 Skills 默认全部关闭，UI 列表开关与运行时白名单保持一致
+      assert.deepEqual(dev.body.codeAgentCapabilities.pi?.skills, []);
       const result = await json<BotSettingsView>(
         server.url + "/api/bots/dev/settings",
         { headers },
@@ -191,6 +193,7 @@ test("code agents e2e: 主 Bot 与工作 Bot 都能挂执行手，接口暴露�
       const names = result.body.availableTools.map((tool) => tool.name);
       assert.ok(names.includes("code_task"));
       assert.ok(names.includes("code_status"));
+      assert.deepEqual(result.body.codeAgentCapabilities.pi?.skills, []);
     } else {
       assert.equal(dev.status, 422);
       assert.ok(

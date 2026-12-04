@@ -20,7 +20,7 @@ import {
   type AttachedSession,
 } from "@hl/code-agents";
 import { runtimeWorkspace, wslDistro } from "@hl/harness";
-import type { AppConfig } from "@hl/harness";
+import type { AppConfig, SkillRegistry } from "@hl/harness";
 import { agentRuntimeEnv, type AgentRuntimeEnv } from "@hl/code-agents";
 import type { WorkspaceEnvironment } from "@hl/protocol";
 import type {
@@ -61,6 +61,14 @@ interface Ctx {
   codeAgentRevision: number;
   attachedSessions: Map<string, AttachedSession>;
   ensureState(botId: string): Promise<{ profile: BotSettings }>;
+  prepareBotSkillRegistry(
+    profile: BotSettings,
+    env: WorkspaceEnvironment,
+  ): Promise<SkillRegistry>;
+  codeAgentCapabilitiesFor(
+    profile: BotSettings,
+    env: WorkspaceEnvironment,
+  ): Partial<Record<import("@hl/protocol").CodeAgentProvider, import("@hl/protocol").CodeAgentCapabilitySettings>> | undefined;
   broadcastHost(event: import("@hl/protocol").HostEvent): void;
   refreshCodeAgentViews(): Promise<CodeAgentProvidersView>;
   codeAgentProvidersView(): CodeAgentProvidersView;
@@ -77,6 +85,7 @@ interface Ctx {
       Record<import("@hl/protocol").CodeAgentProvider, import("@hl/protocol").CodeAgentCapabilitySettings>
     >,
     workspaceEnv?: WorkspaceEnvironment,
+    skillRegistry?: SkillRegistry,
   ): Promise<{ args?: string[]; env?: Record<string, string> }>;
 }
 
@@ -301,11 +310,14 @@ export const codeAgentApi = {
 
     let attachedId = "";
     try {
+      const env = state.profile.workspaceEnv ?? "windows";
+      const skillRegistry = await this.prepareBotSkillRegistry(state.profile, env);
       const launch = await this.codeAgentLaunch(
         botId,
         settings,
-        state.profile.codeAgentCapabilities,
-        state.profile.workspaceEnv,
+        this.codeAgentCapabilitiesFor(state.profile, env),
+        env,
+        skillRegistry,
       );
       const attached = await attachSession({
         botId,

@@ -302,6 +302,8 @@ export const api = {
       enabledTools?: string[];
       enabledSkills?: string[];
       enabledSkillsWsl?: string[];
+      skillDirs?: string[];
+      skillDirsWsl?: string[];
       enabledConnectors?: string[];
       enabledMcpServers?: string[];
       enabledMcpTools?: string[];

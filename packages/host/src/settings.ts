@@ -72,6 +72,10 @@ export interface BotSettings {
   enabledSkills?: string[];
   /** 启用的技能名（WSL 环境）；与 Windows 各存一份 */
   enabledSkillsWsl?: string[];
+  /** 该 Bot 专属 skills 扫描目录（Windows 环境，绝对路径） */
+  skillDirs?: string[];
+  /** 该 Bot 专属 skills 扫描目录（WSL 环境，Linux 绝对路径） */
+  skillDirsWsl?: string[];
   /** 启用的连接器 id；undefined 表示全部启用，空数组表示全部关闭 */
   enabledConnectors?: string[];
   /** 启用的 MCP server 名；undefined 表示全部启用，空数组表示全部关闭 */
@@ -143,6 +147,39 @@ export function normalizeToolList(value: unknown): string[] | undefined {
     const name = item.trim();
     if (!name || name.length > 80 || out.includes(name)) continue;
     out.push(name);
+  }
+  return out;
+}
+
+/** 归一化单条 Bot 专属 skills 目录；相对路径与空值返回 null */
+export function normalizeSkillDirEntry(
+  value: string,
+  environment: WorkspaceEnvironment = "windows",
+): string | null {
+  const trimmed = value.trim();
+  if (!trimmed || trimmed.length > 1000) return null;
+  if (environment === "wsl") {
+    const expanded =
+      trimmed === "~" || trimmed.startsWith("~/")
+        ? `${wslHome()}${trimmed === "~" ? "" : trimmed.slice(1)}`
+        : trimmed;
+    return expanded.startsWith("/") ? path.posix.normalize(expanded) : null;
+  }
+  const expanded = expandHome(trimmed);
+  return path.isAbsolute(expanded) ? path.resolve(expanded) : null;
+}
+
+/** 归一化 Bot 专属 skills 扫描目录；非法条目静默丢弃，空数组是有效值 */
+export function normalizeSkillDirs(
+  value: unknown,
+  environment: WorkspaceEnvironment = "windows",
+): string[] | undefined {
+  if (!Array.isArray(value)) return undefined;
+  const out: string[] = [];
+  for (const item of value) {
+    if (typeof item !== "string") continue;
+    const dir = normalizeSkillDirEntry(item, environment);
+    if (dir && !out.includes(dir)) out.push(dir);
   }
   return out;
 }
@@ -461,6 +498,8 @@ export class BotSettingsStore {
         enabledTools: normalizeToolList(parsed.enabledTools) ?? fallback.enabledTools,
         enabledSkills: normalizeToolList(parsed.enabledSkills) ?? fallback.enabledSkills,
         enabledSkillsWsl: normalizeToolList(parsed.enabledSkillsWsl) ?? fallback.enabledSkillsWsl,
+        skillDirs: normalizeSkillDirs(parsed.skillDirs, "windows") ?? fallback.skillDirs,
+        skillDirsWsl: normalizeSkillDirs(parsed.skillDirsWsl, "wsl") ?? fallback.skillDirsWsl,
         enabledConnectors: normalizeToolList(parsed.enabledConnectors) ?? fallback.enabledConnectors,
         enabledMcpServers: normalizeToolList(parsed.enabledMcpServers) ?? fallback.enabledMcpServers,
         enabledMcpTools: normalizeToolList(parsed.enabledMcpTools) ?? fallback.enabledMcpTools,

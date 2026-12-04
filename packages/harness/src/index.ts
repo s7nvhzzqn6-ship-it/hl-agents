@@ -40,6 +40,7 @@ export {
   wslDistro,
   wslEnv,
   wslHome,
+  wslKeepAlive,
   wslLinuxToUnc,
   wslUncToLinux,
 } from "./tools/index.ts";

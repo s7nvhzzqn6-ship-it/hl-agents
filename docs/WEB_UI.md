@@ -37,7 +37,7 @@ pnpm desktop:build
 - 知识库页展示每个 Bot 独立的文档与索引，和记忆完全分开。
 - 保险库页管理 `vault://` 条目与域名 allowlist；工具只拿到注入值，不接触明文。
 - 工具默认直接执行，不再逐次弹出确认框；`approveTool` 仅在显式启用审批时生效。
-- Bot 配置可挂载 pi / CodeBuddy 执行手；`read/write/edit/bash` 保留，提示词引导编码任务优先走 `code_task`。
+- Bot 配置可挂载 pi / CodeBuddy 执行手；`read/write/edit/bash` 保留，提示词引导编码任务优先走 `code_task`。能力范围里的 Skills 改为列表 + 开关，默认全部关闭，逐项打开才会注入。
 - 内置工具：`web_search` 联网搜索（可用 `HL_SEARCH_BASE_URL` 换 SearXNG）、`workspace_search` 工作区全文检索、`image_generate` 生成图片并保存到 `.hl/generated/`。
 - 全局设置 → 模型：可选 Ollama 本机模型，并指定备用模型；主模型失败且未输出内容时自动切换。
 - 全局设置 → 通用：界面主题与语音输入 / 朗读开关；语音开关只保存在本机浏览器。
@@ -47,6 +47,7 @@ pnpm desktop:build
 Bot 级开关语义：
 
 - `enabledTools` / `enabledSkills` / `enabledConnectors` / `enabledMcpServers`：省略为全部启用，空数组为全部关闭。
+- Bot 配置 → Skills 的「专属扫描目录」只对当前 Bot 生效，与全局 Skills 扫描目录叠加；同名技能沿用全局优先。
 - `enabledMcpTools`：省略为所选 server 的全部工具。
 - MCP 工具由 MCP Tab 控制，不受 `enabledTools` 影响；连接器工具同时受 `enabledTools` 约束，工具 Tab 关闭后运行时不再注册。
 

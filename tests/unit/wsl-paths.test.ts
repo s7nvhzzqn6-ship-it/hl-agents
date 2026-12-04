@@ -4,6 +4,7 @@ import {
   isWslUncPath,
   runtimeWorkspace,
   wslEnv,
+  wslKeepAlive,
   wslLinuxToUnc,
   wslUncToLinux,
 } from "@hl/harness";
@@ -90,5 +91,16 @@ test("code agents: Windows shell 下含路径的命令自动加引号", () => {
     assert.equal(quoteForShell("npm"), "npm");
   } else {
     assert.equal(quoted, spaced);
+  }
+});
+
+test("wsl keepalive: HL_WSL_KEEPALIVE=0 时不启动保活进程", () => {
+  const previous = process.env.HL_WSL_KEEPALIVE;
+  process.env.HL_WSL_KEEPALIVE = "0";
+  try {
+    assert.doesNotThrow(() => wslKeepAlive("Ubuntu"));
+  } finally {
+    if (previous === undefined) delete process.env.HL_WSL_KEEPALIVE;
+    else process.env.HL_WSL_KEEPALIVE = previous;
   }
 });

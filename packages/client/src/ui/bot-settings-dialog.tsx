@@ -71,6 +71,7 @@ export function BotSettingsDialog({
     wslSupported: false,
   });
   const [skillEnv, setSkillEnv] = useState<"windows" | "wsl">("windows");
+  const [skillDirDraft, setSkillDirDraft] = useState("");
   const [providerError, setProviderError] = useState<string | null>(null);
   const [installing, setInstalling] = useState<string | null>(null);
   const [updatingProvider, setUpdatingProvider] = useState<string | null>(null);
@@ -85,6 +86,7 @@ export function BotSettingsDialog({
       .botSettings(botId)
       .then((loaded) => {
         setView(loaded);
+        setSkillDirDraft("");
         setName(loaded.name);
         const fallback = defaultAvatar(botId);
         setAvatarShape(loaded.avatar?.shape ?? fallback.shape);
@@ -158,6 +160,25 @@ export function BotSettingsDialog({
     void patch(env === "wsl" ? { enabledSkillsWsl: next } : { enabledSkills: next });
   }
 
+  function currentSkillDirs(): string[] {
+    return skillEnv === "wsl" ? view?.skillDirsWsl ?? [] : view?.skillDirs ?? [];
+  }
+
+  function addSkillDir(): void {
+    const dir = skillDirDraft.trim();
+    if (!view || !dir || currentSkillDirs().includes(dir)) {
+      setSkillDirDraft("");
+      return;
+    }
+    const next = [...currentSkillDirs(), dir];
+    void patch(skillEnv === "wsl" ? { skillDirsWsl: next } : { skillDirs: next });
+  }
+
+  function removeSkillDir(dir: string): void {
+    const next = currentSkillDirs().filter((entry) => entry !== dir);
+    void patch(skillEnv === "wsl" ? { skillDirsWsl: next } : { skillDirs: next });
+  }
+
   function toggleMcpServer(name: string, enabled: boolean): void {
     if (!view) return;
     const current =
@@ -199,6 +220,8 @@ export function BotSettingsDialog({
     enabledTools?: string[];
     enabledSkills?: string[];
     enabledSkillsWsl?: string[];
+    skillDirs?: string[];
+    skillDirsWsl?: string[];
     enabledConnectors?: string[];
     enabledMcpServers?: string[];
     enabledMcpTools?: string[];
@@ -213,6 +236,7 @@ export function BotSettingsDialog({
     try {
       const updated = await api.updateBotSettings(botId, input);
       setView(updated);
+      if (input.skillDirs !== undefined || input.skillDirsWsl !== undefined) setSkillDirDraft("");
       // 只回填本次提交的字段，避免把其他 Tab 正在编辑的草稿覆盖掉。
       if (input.name !== undefined) setName(updated.name);
       if (input.avatar !== undefined) {
@@ -808,17 +832,21 @@ export function BotSettingsDialog({
             </span>
           </div>
 
-          {/* 两个环境的技能库不同，开关各存一份 */}
+          {/* 两个环境的技能库不同，扫描目录与开关各存一份 */}
           <div className="flex gap-1 rounded-xl bg-black/[0.05] p-1">
             {(["windows", "wsl"] as const).map((env) => {
               const active = skillEnv === env;
-              const disabled = env === "wsl" && providers.wslSupported === false;
+              // WSL 技能状态来自 Bot 设置自身，不再等编码助手 providers 加载
+              const disabled = env === "wsl" && view !== null && !view.skillsWslSupported;
               return (
                 <button
                   key={env}
                   type="button"
                   disabled={disabled}
-                  onClick={() => setSkillEnv(env)}
+                  onClick={() => {
+                    setSkillEnv(env);
+                    setSkillDirDraft("");
+                  }}
                   className={`h-7 flex-1 rounded-lg text-[11px] transition ${
                     active
                       ? "bg-white font-medium text-zinc-900 shadow-sm"
@@ -830,17 +858,97 @@ export function BotSettingsDialog({
               );
             })}
           </div>
+
+          <section className="rounded-2xl bg-black/[0.04] p-4">
+            <div className="flex items-center justify-between gap-2">
+              <div className="min-w-0">
+                <div className="text-[13px] font-medium text-zinc-900">专属扫描目录</div>
+                <div className="mt-0.5 text-[11px] text-zinc-500">
+                  只对当前 Bot 生效，与全局 Skills 扫描目录叠加；同名技能仍以全局为准
+                </div>
+              </div>
+              <span className="shrink-0 text-[11px] text-zinc-500">
+                {currentSkillDirs().length} 个目录
+              </span>
+            </div>
+            <div className="mt-3 flex gap-2">
+              <div className="relative min-w-0 flex-1">
+                <FolderIcon className="pointer-events-none absolute left-3 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-zinc-400" />
+                <input
+                  value={skillDirDraft}
+                  onChange={(event) => setSkillDirDraft(event.target.value)}
+                  onKeyDown={(event) => {
+                    if (event.key === "Enter") {
+                      event.preventDefault();
+                      addSkillDir();
+                    }
+                  }}
+                  spellCheck={false}
+                  placeholder={skillEnv === "wsl" ? "/home/you/skills" : "D:\\path\\to\\skills"}
+                  className="h-9 w-full min-w-0 rounded-lg border border-black/[0.08] bg-white pl-9 pr-3 font-mono text-[12px] text-zinc-900 placeholder:text-zinc-400 focus:border-black/[0.18] focus:outline-none"
+                />
+              </div>
+              <button
+                type="button"
+                onClick={() => {
+                  void pickDirectory(skillEnv, skillDirDraft || view?.workspace || "").then(
+                    (picked) => {
+                      if (picked) setSkillDirDraft(picked);
+                    },
+                  );
+                }}
+                className="h-9 shrink-0 rounded-lg border border-black/10 px-3 text-[12px] text-zinc-700 transition hover:bg-black/[0.05]"
+              >
+                浏览
+              </button>
+              <button
+                type="button"
+                onClick={addSkillDir}
+                disabled={saving || !skillDirDraft.trim()}
+                className="h-9 shrink-0 rounded-lg border border-black/10 px-3 text-[12px] text-zinc-700 transition hover:bg-black/[0.05] disabled:cursor-not-allowed disabled:opacity-40"
+              >
+                添加
+              </button>
+            </div>
+            {currentSkillDirs().length > 0 ? (
+              <div className="mt-3 space-y-1">
+                {currentSkillDirs().map((dir) => (
+                  <div
+                    key={dir}
+                    className="flex items-center gap-2 rounded-lg bg-white px-2.5 py-1.5"
+                  >
+                    <span
+                      className="min-w-0 flex-1 truncate font-mono text-[11px] text-zinc-700"
+                      title={dir}
+                    >
+                      {dir}
+                    </span>
+                    <button
+                      type="button"
+                      onClick={() => removeSkillDir(dir)}
+                      disabled={saving}
+                      className="shrink-0 text-[11px] text-zinc-500 transition hover:text-zinc-900 disabled:opacity-40"
+                    >
+                      移除
+                    </button>
+                  </div>
+                ))}
+              </div>
+            ) : null}
+            {pickerDialog}
+          </section>
+
           {skillEnv === "wsl" ? (
             <p className="text-[11px] text-zinc-500">
-              WSL 技能从发行版内目录检测（只读），在「全局设置 → Skills → WSL 扫描目录」里添加。
+              WSL 技能从发行版内目录检测（只读）；上面是本 Bot 专属目录，全局目录在「全局设置 → Skills → WSL 扫描目录」里添加。
             </p>
           ) : null}
 
           {(skillEnv === "wsl" ? view?.availableSkillsWsl : view?.availableSkills)?.length === 0 ? (
             <p className="rounded-xl bg-black/[0.03] px-3 py-6 text-center text-[12px] text-zinc-500">
               {skillEnv === "wsl"
-                ? "WSL 里还没有检测到技能，请到「全局设置 → Skills」添加 WSL 扫描目录"
-                : "技能库为空，请到「全局设置 → Skills」安装技能或添加本地目录"}
+                ? "WSL 里还没有检测到技能，请在上面添加本 Bot 专属目录，或到「全局设置 → Skills」添加 WSL 扫描目录"
+                : "技能库为空，请在上面添加本 Bot 专属目录，或到「全局设置 → Skills」安装技能 / 添加本地目录"}
             </p>
           ) : (
             <section className="overflow-hidden rounded-xl bg-black/[0.03]">
@@ -1178,34 +1286,44 @@ export function BotSettingsDialog({
                         title={selectable ? undefined : "先安装并完成登录后才能选用"}
                         className="absolute inset-0 rounded-lg focus:outline-none focus-visible:ring-2 focus-visible:ring-zinc-400 disabled:cursor-not-allowed"
                       />
-                      <div className="pointer-events-none relative flex min-h-10 flex-wrap items-center gap-2 px-2.5 py-1.5">
-                        <span
-                          className={
-                            "flex h-4 w-4 shrink-0 items-center justify-center rounded-full border " +
-                            (active ? "border-zinc-900" : "border-black/25")
-                          }
-                        >
-                          {active ? <span className="h-2 w-2 rounded-full bg-zinc-900" /> : null}
-                        </span>
-                        <span className="text-[13px] font-medium text-zinc-900">
-                          {windowsView.label}
-                        </span>
-                        {/* 两个环境的安装状态并列；当前 Bot 用哪个环境就高亮哪个 */}
-                        {envs.map(({ env, view: envView }) => (
+                      {/* 上排状态、下排操作，窄屏自动换行而不是横向溢出 */}
+                      <div className="pointer-events-none relative flex min-h-10 flex-col gap-1.5 px-2.5 py-2">
+                        <div className="flex flex-wrap items-center gap-1.5">
                           <span
-                            key={env}
-                            title={envView.binaryPath ?? envView.hint ?? undefined}
                             className={
-                              "shrink-0 rounded-full px-1.5 py-0.5 text-[10px] " +
-                              statusChip(envView.status) +
-                              (env === activeEnv ? " ring-1 ring-zinc-900/25" : " opacity-70")
+                              "mr-0.5 flex h-4 w-4 shrink-0 items-center justify-center rounded-full border " +
+                              (active ? "border-zinc-900" : "border-black/25")
                             }
                           >
-                            {env === "wsl" ? "WSL" : "Windows"}：{statusLabel(envView.status)}
-                            {envView.version ? ` v${envView.version}` : ""}
+                            {active ? <span className="h-2 w-2 rounded-full bg-zinc-900" /> : null}
                           </span>
-                        ))}
-                        <span className="pointer-events-auto ml-auto flex shrink-0 items-center gap-1.5">
+                          <span className="text-[13px] font-medium text-zinc-900">
+                            {windowsView.label}
+                          </span>
+                          {/* 两个环境的安装状态并列；当前 Bot 用哪个环境就高亮哪个 */}
+                          {envs.map(({ env, view: envView }) => (
+                            <span
+                              key={env}
+                              title={`${env === "wsl" ? "WSL · Linux" : "Windows"}：${
+                                envView.binaryPath ?? envView.hint ?? statusLabel(envView.status)
+                              }`}
+                              className={
+                                "shrink-0 rounded-full px-1.5 py-0.5 text-[10px] " +
+                                statusChip(envView.status) +
+                                (env === activeEnv
+                                  ? " font-medium ring-2 ring-zinc-900/25"
+                                  : " opacity-60")
+                              }
+                            >
+                              {env === "wsl" ? "WSL" : "Win"} {statusLabel(envView.status)}
+                              {envView.version ? ` ${envView.version}` : ""}
+                            </span>
+                          ))}
+                          <span className="shrink-0 rounded-full bg-black/[0.05] px-1.5 py-0.5 text-[10px] text-zinc-500">
+                            当前：{activeEnv === "wsl" ? "WSL" : "Win"}
+                          </span>
+                        </div>
+                        <div className="pointer-events-auto flex flex-wrap items-center gap-1.5 pl-[22px]">
                           {envs.map(({ env, view: envView }) =>
                             envView.status === "not-installed" ? (
                               <button
@@ -1213,11 +1331,12 @@ export function BotSettingsDialog({
                                 type="button"
                                 disabled={installing !== null}
                                 onClick={() => void installProvider(windowsView.provider, env)}
+                                title={`安装到 ${env === "wsl" ? "WSL · Linux" : "Windows"}`}
                                 className="rounded-lg bg-black/[0.06] px-2 py-1 text-[11px] text-zinc-700 hover:bg-black/[0.1] disabled:opacity-50"
                               >
                                 {installing === windowsView.provider + ":" + env
                                   ? "安装中…"
-                                  : `安装到 ${env === "wsl" ? "WSL" : "Windows"}`}
+                                  : `安装 ${env === "wsl" ? "WSL" : "Win"}`}
                               </button>
                             ) : (
                               <button
@@ -1225,12 +1344,12 @@ export function BotSettingsDialog({
                                 type="button"
                                 disabled={updatingProvider !== null || installing !== null}
                                 onClick={() => void updateProvider(windowsView.provider, env)}
-                                title="检查 npm 上的最新版本并更新"
+                                title={`检查 ${env === "wsl" ? "WSL" : "Windows"} 环境的最新版本并更新`}
                                 className="rounded-lg bg-black/[0.06] px-2 py-1 text-[11px] text-zinc-700 hover:bg-black/[0.1] disabled:opacity-50"
                               >
                                 {updatingProvider === windowsView.provider + ":" + env
                                   ? "检查中…"
-                                  : `更新 ${env === "wsl" ? "WSL" : "Windows"}`}
+                                  : `更新 ${env === "wsl" ? "WSL" : "Win"}`}
                               </button>
                             ),
                           )}
@@ -1250,7 +1369,7 @@ export function BotSettingsDialog({
                           >
                             会话
                           </button>
-                        </span>
+                        </div>
                       </div>
                     </div>
                   );
@@ -1342,7 +1461,7 @@ export function BotSettingsDialog({
                   hint: string;
                   supported: boolean;
                   reason?: string;
-                  options: Array<{ name: string; note?: string }>;
+                  options: Array<{ name: string; note?: string; badge?: string }>;
                 }> = [
                   {
                     field: "tools",
@@ -1367,17 +1486,18 @@ export function BotSettingsDialog({
                   {
                     field: "skills",
                     title: "Skills",
-                    hint: "只加载勾选的技能，关闭执行手自己的自动发现",
+                    hint: "默认全部关闭；打开开关才会把该技能目录交给执行手",
                     supported: meta.supportsSkills,
                     reason:
                       meta.skillsUnsupportedReason ??
                       "该执行手没有技能白名单开关，只能沿用自身配置",
-                    // 技能按当前环境的技能库给选项
+                    // 技能按当前环境的技能库给选项（含该 Bot 的专属扫描目录）
                     options: (
                       (env === "wsl" ? view?.availableSkillsWsl : view?.availableSkills) ?? []
                     ).map((skill) => ({
                       name: skill.name,
-                      note:
+                      note: skill.description || skill.whenToUse,
+                      badge:
                         skill.origin === "managed"
                           ? "已安装"
                           : skill.origin === "local"
@@ -1390,8 +1510,8 @@ export function BotSettingsDialog({
                   <div className="rounded-xl bg-black/[0.03] p-3">
                     <div className="text-[13px] font-medium text-zinc-900">能力范围</div>
                     <div className="mt-0.5 text-[11px] leading-relaxed text-zinc-500">
-                      只约束执行手，不影响 Bot 自己的工具与技能。默认跟随「{meta.label}
-                      」的全局配置；打开开关后，此 Bot 只允许勾选项。当前环境：
+                      只约束执行手，不影响 Bot 自己的工具与技能。工具与 MCP 默认跟随「{meta.label}
+                      」的全局配置；Skills 默认全部关闭，逐项打开才会注入。当前环境：
                       {env === "wsl" ? "WSL · Linux" : "Windows"}。
                     </div>
                     <div className="mt-2 space-y-2">
@@ -1414,22 +1534,78 @@ export function BotSettingsDialog({
                                 </div>
                               </div>
                               {group.supported ? (
-                                <Toggle
-                                  checked={strict}
-                                  disabled={saving}
-                                  label={"仅用所选" + group.title}
-                                  onChange={(next) =>
-                                    setCodeAgentField(group.field, next ? all : undefined, env)
-                                  }
-                                />
+                                group.field === "skills" ? (
+                                  <span className="shrink-0 rounded-full bg-black/[0.05] px-1.5 py-0.5 text-[10px] text-zinc-500">
+                                    默认关闭
+                                  </span>
+                                ) : (
+                                  <Toggle
+                                    checked={strict}
+                                    disabled={saving}
+                                    label={"仅用所选" + group.title}
+                                    onChange={(next) =>
+                                      setCodeAgentField(group.field, next ? all : undefined, env)
+                                    }
+                                  />
+                                )
                               ) : (
                                 <span className="shrink-0 rounded-full bg-black/[0.05] px-1.5 py-0.5 text-[10px] text-zinc-500">
                                   不支持
                                 </span>
                               )}
                             </div>
-                            {group.supported && strict ? (
-                              <div className="mt-2 flex flex-wrap gap-1.5 border-t border-black/[0.06] pt-2">
+                            {group.supported && group.field === "skills" ? (
+                              <div className="thin-scroll mt-2 max-h-80 space-y-0.5 overflow-y-auto border-t border-black/[0.06] pt-2 pr-1">
+                                {group.options.length === 0 ? (
+                                  <span className="text-[11px] text-zinc-500">
+                                    暂无技能：当前 Bot 的 skills 目录里没有可选项
+                                  </span>
+                                ) : null}
+                                {group.options.map((option) => {
+                                  const checked = (selected ?? []).includes(option.name);
+                                  return (
+                                    <div
+                                      key={option.name}
+                                      className="flex items-center gap-3 rounded-lg px-2 py-1.5 transition hover:bg-black/[0.02]"
+                                    >
+                                      <span
+                                        className="w-[124px] shrink-0 truncate text-[12px] text-zinc-900"
+                                        title={option.name}
+                                      >
+                                        {option.name}
+                                      </span>
+                                      <span
+                                        className="min-w-0 flex-1 truncate text-[11px] text-zinc-500"
+                                        title={option.note}
+                                      >
+                                        {option.note || "—"}
+                                      </span>
+                                      {option.badge ? (
+                                        <span className="shrink-0 rounded-full bg-black/[0.05] px-1.5 py-0.5 text-[10px] text-zinc-500">
+                                          {option.badge}
+                                        </span>
+                                      ) : null}
+                                      <Toggle
+                                        checked={checked}
+                                        disabled={saving}
+                                        label={option.name}
+                                        onChange={(next) =>
+                                          toggleCodeAgentField(
+                                            "skills",
+                                            option.name,
+                                            next,
+                                            [],
+                                            env,
+                                          )
+                                        }
+                                      />
+                                    </div>
+                                  );
+                                })}
+                              </div>
+                            ) : null}
+                            {group.supported && strict && group.field !== "skills" ? (
+                              <div className="thin-scroll mt-2 flex max-h-32 flex-wrap gap-1.5 overflow-y-auto border-t border-black/[0.06] pt-2 pr-1">
                                 {group.options.length === 0 ? (
                                   <span className="text-[11px] text-zinc-500">
                                     暂无可选项：打开后执行手将完全不使用{group.title}

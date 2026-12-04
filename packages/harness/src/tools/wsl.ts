@@ -1,4 +1,4 @@
-import { spawnSync } from "node:child_process";
+import { spawn, spawnSync } from "node:child_process";
 import os from "node:os";
 
 /** 工作目录所在环境：windows = 宿主 Git Bash；wsl = Linux 子系统 */
@@ -8,6 +8,9 @@ const UNC_PREFIX = "\\\\wsl$";
 const UNC_PATTERN = String.raw`^\\\\wsl(?:\$|\.localhost)\\[^\\]+`;
 
 let defaultDistroCache: string | undefined;
+
+const KEEPALIVE_MARKER = "hl-wsl-keepalive";
+const startedKeepalives = new Set<string>();
 
 /**
  * WSL 发行版名：优先 HL_WSL_DISTRO，否则读取系统默认发行版。
@@ -67,6 +70,51 @@ export function wslAvailable(): boolean {
     timeout: 8_000,
   });
   return result.error === undefined && result.status === 0;
+}
+
+/**
+ * 发行版内是否已有本应用的保活进程。
+ * 用不含 shell 变量的 ps | grep，避免 WSL 命令行前置展开 $var 导致判断失效。
+ */
+function wslKeepAliveRunning(distro: string): boolean {
+  const result = spawnSync(
+    "wsl.exe",
+    ["-d", distro, "--", "sh", "-c", `ps -ef | grep -F ${KEEPALIVE_MARKER} | grep -v grep`],
+    {
+      stdio: "ignore",
+      windowsHide: true,
+      timeout: 8_000,
+    },
+  );
+  return result.error === undefined && result.status === 0;
+}
+
+/**
+ * 启动一个 detached 的空闲 shell 让 WSL 发行版常驻，避免每次首次访问都等 VM 冷启动。
+ * 重复调用会先检查发行版内已有保活进程；失败时静默降级，不影响宿主启动。
+ * 设置 HL_WSL_KEEPALIVE=0 可关闭。
+ */
+export function wslKeepAlive(distro = wslDistro()): void {
+  if (process.platform !== "win32") return;
+  if (process.env.HL_WSL_KEEPALIVE === "0") return;
+  if (startedKeepalives.has(distro)) return;
+  if (wslKeepAliveRunning(distro)) {
+    startedKeepalives.add(distro);
+    return;
+  }
+  // 注释里的标记会出现在 sh -c 的 cmdline 中，供下一次启动去重
+  const child = spawn(
+    "wsl.exe",
+    ["-d", distro, "--", "sh", "-c", `while :; do sleep 3600; done # ${KEEPALIVE_MARKER}`],
+    {
+      detached: true,
+      stdio: "ignore",
+      windowsHide: true,
+    },
+  );
+  child.on("error", () => startedKeepalives.delete(distro));
+  child.unref();
+  startedKeepalives.add(distro);
 }
 
 /** 通过 wsl.exe 判断 Linux 路径是否为已存在的目录 */
