@@ -694,6 +694,8 @@ export function App() {
           if (cancelled) return;
           setConnection("open");
           lastEventAt = Date.now();
+          // 断线期间可能漏掉 bot.changed：重连后主动对账，避免侧栏一直停在“处理中”。
+          refreshBotsSoon();
         },
         onEvent: (event) => {
           lastEventAt = Date.now();
@@ -765,6 +767,7 @@ export function App() {
         const snap = await api.conversation(botId, 50);
         if (cancelled) return;
         applySnapshot(snap);
+        refreshBotsSoon();
         connect();
       } catch (caught) {
         if (caught instanceof ApiError && caught.status === 401) {
@@ -939,6 +942,10 @@ export function App() {
         void resync();
       }
     }, 10_000);
+    // 侧栏状态兜底对账：宿主事件偶发丢失时不至于一直显示“处理中”。
+    const botsHeartbeat = window.setInterval(() => {
+      if (!cancelled && document.visibilityState === "visible") refreshBotsSoon();
+    }, 30_000);
 
     setConnection("connecting");
     setSnapshot(null);
@@ -952,6 +959,7 @@ export function App() {
       if (retryTimer) clearTimeout(retryTimer);
       if (botsRefreshTimer) clearTimeout(botsRefreshTimer);
       window.clearInterval(watchdog);
+      window.clearInterval(botsHeartbeat);
       document.removeEventListener("visibilitychange", onVisible);
       window.removeEventListener("online", onVisible);
     };
@@ -1006,13 +1014,15 @@ export function App() {
     setPanelSnapshot(null);
     setPanelActive(null);
     panelSeqRef.current = 0;
-    void (async () => {
+    const connectPanel = async (): Promise<void> => {
+      if (cancelled) return;
       try {
         const snap = await api.conversation(target);
         if (cancelled) return;
         setPanelSnapshot(snap);
         setPanelActive(snap.activeTurn);
         panelSeqRef.current = snap.lastSeq;
+        stop?.();
         stop = openConversationStream(target, snap.lastSeq, {
           onEvent: (event) => {
             if (cancelled) return;
@@ -1027,9 +1037,12 @@ export function App() {
           },
           onError: () => {
             if (cancelled) return;
+            stop?.();
+            stop = null;
             if (retryTimer) clearTimeout(retryTimer);
+            // 断线后必须重连，否则面板会永远停在最后一次快照的“处理中”。
             retryTimer = setTimeout(() => {
-              if (!cancelled) void refreshPanel(target);
+              if (!cancelled) void connectPanel();
             }, 1500);
           },
         });
@@ -1037,8 +1050,17 @@ export function App() {
         if (!cancelled) {
           setError(caught instanceof Error ? caught.message : String(caught));
         }
+        if (retryTimer) clearTimeout(retryTimer);
+        retryTimer = setTimeout(() => {
+          if (!cancelled) void connectPanel();
+        }, 3000);
       }
-    })();
+    };
+    void connectPanel();
+    // 兜底对账：即使事件丢失或连接假死，也定期把面板状态拉回真实值。
+    const heartbeat = window.setInterval(() => {
+      if (!cancelled && document.visibilityState === "visible") void refreshPanel(target);
+    }, 10_000);
     const onVisible = (): void => {
       if (document.visibilityState === "visible") void refreshPanel(target);
     };
@@ -1046,6 +1068,7 @@ export function App() {
     return () => {
       cancelled = true;
       if (retryTimer) clearTimeout(retryTimer);
+      window.clearInterval(heartbeat);
       stop?.();
       document.removeEventListener("visibilitychange", onVisible);
     };
@@ -1141,10 +1164,11 @@ export function App() {
         .conversation(targetBotId)
         .then((snap) => applySnapshot(snap, targetBotId))
         .catch(() => undefined);
+      void refreshBots();
     };
     window.addEventListener("focus", onFocus);
     return () => window.removeEventListener("focus", onFocus);
-  }, [authRequired, botId, applySnapshot]);
+  }, [authRequired, botId, applySnapshot, refreshBots]);
 
   async function postTurn(pending: PendingSend): Promise<void> {
     if (!botId || pending.botId !== botId) return;

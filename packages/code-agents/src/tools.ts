@@ -300,7 +300,7 @@ export function createCodeAgentTools(options: CodeAgentToolsOptions): Tool[] {
           return okResult(
             [
               `任务 ${taskId} 超过 ${Math.round(timeoutMs / 60000)} 分钟仍未结束，已取消，避免继续消耗 token。`,
-              `建议把目标拆小或缩小验收范围后重试。`,
+              `不要自动重跑或做长时间自验：先把已产出的文件和关键结论告诉用户，需要继续时请用户确认后再派活。`,
             ].join("\n"),
             { taskId, timedOut: true, cancelled: true, durationMs },
           );
