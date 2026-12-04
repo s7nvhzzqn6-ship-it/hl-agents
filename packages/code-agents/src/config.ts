@@ -20,6 +20,9 @@ const AUTH_METHODS = new Set(["iOA", "external", "internal", "selfhosted", "api-
 const ENVIRONMENTS = new Set(["internal", "ioa"]);
 const MAX_TEXT = 300;
 
+/** 执行手没有单独配置模型时，DeepSeek 家的默认模型 */
+export const DEFAULT_PI_MODEL = "deepseek-flash";
+
 /**
  * 把宿主侧的模型名映射成执行手自己的模型 id。
  *
@@ -37,6 +40,19 @@ export function resolvePiModelId(model: string): string {
   ) {
     return "deepseek-flash";
   }
+  return value;
+}
+
+/**
+ * 执行手未显式配置模型时的兜底。
+ *
+ * 不直接跟随宿主主模型：主对话换成 pro 时执行手不该跟着变贵。
+ * DeepSeek 家（或未指定）固定用 flash；其它 provider 仍跟随宿主模型，
+ * 避免把跨家的模型名发给 pi。需要更强模型时在「执行手设置」里显式指定。
+ */
+export function piFallbackModel(hostModel: string | undefined): string {
+  const value = hostModel?.trim() ?? "";
+  if (!value || value.toLowerCase().startsWith("deepseek")) return DEFAULT_PI_MODEL;
   return value;
 }
 

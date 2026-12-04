@@ -14,6 +14,7 @@ import {
   listAdapters,
   listProviderViews,
   normalizeProviderConfig,
+  piFallbackModel,
   probeAdapterBinary,
   releaseWorkspaceAttach,
   resolvePiModelId,
@@ -155,7 +156,9 @@ export const codeAgentApi = {
             `${JSON.stringify(
               {
                 defaultProvider: modelProvider,
-                defaultModel: resolvePiModelId(config?.defaultModel ?? this.config.model),
+                defaultModel: resolvePiModelId(
+                  config?.defaultModel ?? piFallbackModel(this.config.model),
+                ),
                 quietStartup: true,
                 httpIdleTimeoutMs: PI_HTTP_IDLE_TIMEOUT_MS,
                 retry: {

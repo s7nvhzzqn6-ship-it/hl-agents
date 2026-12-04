@@ -73,6 +73,8 @@ export {
   CodeAgentConfigStore,
   configEnv,
   configView,
+  DEFAULT_PI_MODEL,
   normalizeProviderConfig,
+  piFallbackModel,
   resolvePiModelId,
 } from "./config.ts";

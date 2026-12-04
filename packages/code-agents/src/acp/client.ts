@@ -197,7 +197,12 @@ export class CodeAgentClient {
     const option = (this.session.configOptions ?? []).find(
       (entry) => (entry.id ?? entry.configId) === configId,
     );
-    if (!option) return;
+    if (!option) {
+      // 静默跳过会让续聊继续用旧 session 的模型（例如 pro），
+      // 这里留痕，方便从执行手日志里判断配置到底有没有生效。
+      this.options.onStderr?.(`[acp] config option ${configId} unavailable, ${value} not applied\n`);
+      return;
+    }
     await this.tryRequest("session/set_config_option", {
       sessionId: this.session.sessionId,
       configId,

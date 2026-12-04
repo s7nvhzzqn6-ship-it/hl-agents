@@ -19,6 +19,7 @@ import {
   createCodeAgentTools,
   createWorkspaceFs,
   isWorkspaceAttached,
+  piFallbackModel,
   releaseWorkspaceAttach,
   resolvePiModelId,
   readOnlyPolicy,
@@ -546,6 +547,15 @@ test("code agents: pi 的宿主模型名会映射成执行手模型 id", () => {
   assert.equal(resolvePiModelId("deepseek-flash"), "deepseek-flash");
   assert.equal(resolvePiModelId("deepseek-v4-pro"), "deepseek-v4-pro");
   assert.equal(resolvePiModelId("openai/gpt-5.6"), "openai/gpt-5.6");
+});
+
+test("code agents: 执行手未配置模型时不跟随宿主主模型", () => {
+  // 主对话换成 pro 时执行手仍走 flash，避免任务账单跟着主模型一起上涨
+  assert.equal(piFallbackModel("deepseek-v4-pro"), "deepseek-flash");
+  assert.equal(piFallbackModel("deepseek-v4-flash"), "deepseek-flash");
+  assert.equal(piFallbackModel(undefined), "deepseek-flash");
+  // 非 DeepSeek 模型保持原样，避免把跨家模型名发给 pi
+  assert.equal(piFallbackModel("openai/gpt-5.6"), "openai/gpt-5.6");
 });
 
 test("code agents: 只读挂载拒绝 ExitPlanMode，但放行普通只读工具", async () => {
