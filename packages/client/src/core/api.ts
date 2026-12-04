@@ -7,6 +7,7 @@ import type {
   BotSummary,
   CodeAgentConfigView,
   CodeAgentProviderView,
+  CodeAgentProvidersView,
   CodeAgentSettings,
   ConversationSnapshot,
   ConversationHistoryView,
@@ -39,6 +40,7 @@ import type {
   SkillInstallPreviewView,
   UpdateStatusView,
   SkillInstallResultView,
+  SkillLibrariesView,
   SkillLibraryView,
   ConnectorUpdateView,
   ConnectorView,
@@ -299,6 +301,7 @@ export const api = {
       maxToolCalls?: number;
       enabledTools?: string[];
       enabledSkills?: string[];
+      enabledSkillsWsl?: string[];
       enabledConnectors?: string[];
       enabledMcpServers?: string[];
       enabledMcpTools?: string[];
@@ -306,14 +309,15 @@ export const api = {
       reasoningEffort?: ReasoningEffortSetting;
       codeAgent?: CodeAgentSettings | null;
       codeAgentCapabilities?: BotSettingsView["codeAgentCapabilities"];
+      codeAgentCapabilitiesWsl?: BotSettingsView["codeAgentCapabilitiesWsl"];
     },
   ): Promise<BotSettingsView> =>
     request<BotSettingsView>(botPath(botId) + "/settings", {
       method: "PATCH",
       body: JSON.stringify(input),
     }),
-  codeAgents: (): Promise<CodeAgentProviderView[]> =>
-    request<CodeAgentProviderView[]>("/api/code-agents"),
+  codeAgents: (): Promise<CodeAgentProvidersView> =>
+    request<CodeAgentProvidersView>("/api/code-agents"),
   refreshCodeAgent: (
     provider: string,
     environment: "windows" | "wsl" = "windows",
@@ -675,9 +679,12 @@ export const api = {
     request("/api/connectors/" + encodeURIComponent(id) + "/rollback", { method: "POST" }),
   connectorUninstall: (id: string): Promise<{ removed: boolean }> =>
     request("/api/connectors/" + encodeURIComponent(id), { method: "DELETE" }),
-  skills: (): Promise<SkillLibraryView> => request<SkillLibraryView>("/api/skills"),
-  skill: (name: string): Promise<SkillView> =>
-    request<SkillView>("/api/skills/" + encodeURIComponent(name)),
+  /** 技能库：按 Windows / WSL 分组 */
+  skills: (): Promise<SkillLibrariesView> => request<SkillLibrariesView>("/api/skills"),
+  skill: (name: string, env: "windows" | "wsl" = "windows"): Promise<SkillView> =>
+    request<SkillView>(
+      "/api/skills/" + encodeURIComponent(name) + "?env=" + env,
+    ),
   skillInstall: (input: {
     url: string;
     ref?: string;
@@ -688,17 +695,24 @@ export const api = {
       method: "POST",
       body: JSON.stringify(input),
     }),
-  skillRefresh: (): Promise<SkillLibraryView> =>
-    request<SkillLibraryView>("/api/skills/refresh", { method: "POST" }),
-  skillAddLocalDir: (path: string): Promise<SkillLibraryView> =>
-    request<SkillLibraryView>("/api/skills/local-dirs", {
+  skillRefresh: (): Promise<SkillLibrariesView> =>
+    request<SkillLibrariesView>("/api/skills/refresh", { method: "POST" }),
+  skillAddLocalDir: (
+    path: string,
+    env: "windows" | "wsl" = "windows",
+  ): Promise<SkillLibrariesView> =>
+    request<SkillLibrariesView>("/api/skills/local-dirs", {
       method: "POST",
-      body: JSON.stringify({ path }),
+      body: JSON.stringify({ path, env }),
     }),
-  skillRemoveLocalDir: (path: string): Promise<SkillLibraryView> =>
-    request<SkillLibraryView>("/api/skills/local-dirs/" + encodeURIComponent(path), {
-      method: "DELETE",
-    }),
+  skillRemoveLocalDir: (
+    path: string,
+    env: "windows" | "wsl" = "windows",
+  ): Promise<SkillLibrariesView> =>
+    request<SkillLibrariesView>(
+      "/api/skills/local-dirs/" + encodeURIComponent(path) + "?env=" + env,
+      { method: "DELETE" },
+    ),
   skillCheckUpdates: (): Promise<{ updates: SkillUpdateView[] }> =>
     request<{ updates: SkillUpdateView[] }>("/api/skills/check-updates", { method: "POST" }),
   skillUpdate: (name: string, force = false): Promise<{ skill: SkillSummaryView }> =>

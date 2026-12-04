@@ -253,6 +253,8 @@ export class BotManager {
   private codeAgentSessions = new CodeAgentSessionStore("");
   /** 执行手安装状态快照；由 refreshCodeAgentViews 刷新，视图读取缓存避免每次探测 */
   private codeAgentViews: CodeAgentProviderView[] = [];
+  /** WSL 环境下的执行手探测快照 */
+  private codeAgentViewsWsl: CodeAgentProviderView[] = [];
   /** 按 provider 注入执行手进程的环境（模型凭据 + 隔离的 pi 配置目录） */
   private codeAgentEnvByProvider: Record<string, Record<string, string>> = {};
   /** 按 provider 注入的会话级配置项（thinking / sandbox 等） */
@@ -663,6 +665,7 @@ export class BotManager {
     this.metaHarness = this.buildMetaHarness();
     for (const state of this.states.values()) {
       const messages = state.record.messages;
+      const env = state.profile.workspaceEnv ?? "windows";
       state.runtime = this.createRuntime(
         state.record.botId,
         state.profile.workspace,
@@ -672,17 +675,25 @@ export class BotManager {
         state.profile.enabledTools,
         this.reasoningEffortFor(state.profile),
         state.profile.contextChars,
-        this.enabledSkillsFor(state.profile),
+        this.enabledSkillsFor(state.profile, env),
         this.enabledMcpServersFor(state.profile),
         this.enabledMcpToolsFor(state.profile),
         this.enabledConnectorsFor(state.profile),
         state.profile.codeAgent,
-        state.profile.codeAgentCapabilities,
-        state.profile.workspaceEnv,
+        this.codeAgentCapabilitiesFor(state.profile, env),
+        env,
       );
       state.runtime.restoreMessages(messages);
       this.refreshRuntimeContext(state);
     }
+  }
+
+  /** 执行手能力白名单按运行环境各存一份 */
+  private codeAgentCapabilitiesFor(
+    profile: BotSettings,
+    env: WorkspaceEnvironment,
+  ): Partial<Record<CodeAgentProvider, CodeAgentCapabilitySettings>> | undefined {
+    return env === "wsl" ? profile.codeAgentCapabilitiesWsl : profile.codeAgentCapabilities;
   }
 
   private reasoningEffortFor(settings: BotSettings): ReasoningEffort | undefined {
@@ -775,7 +786,10 @@ export class BotManager {
           }
         }
         const dirs = new Map(
-          this.skills.registry.list().map((skill) => [skill.name, skill.dir] as const),
+          this.skills
+            .registryFor(workspaceEnv)
+            .list()
+            .map((skill) => [skill.name, skill.dir] as const),
         );
         const chosen = skills
           .map((name) => dirs.get(name))
@@ -810,7 +824,10 @@ export class BotManager {
         // --no-skills 关掉自动发现，--skill 显式加载勾选的目录
         flags.push("--no-skills");
         const dirs = new Map(
-          this.skills.registry.list().map((skill) => [skill.name, skill.dir] as const),
+          this.skills
+            .registryFor(workspaceEnv)
+            .list()
+            .map((skill) => [skill.name, skill.dir] as const),
         );
         for (const name of skills) {
           const dir = dirs.get(name);
@@ -994,7 +1011,8 @@ export class BotManager {
     const memory = this.memoryPrompt(botId);
     const knowledgeSummary = this.knowledgeSummaryCache.get(botId);
     const rolePrompt = this.rolePromptFor(botId, codeAgent);
-    const skillMenu = codeOnly ? "" : this.skills.registry.menuText(enabledSkills ?? null);
+    const skillRegistry = this.skills.registryFor(workspaceEnv);
+    const skillMenu = codeOnly ? "" : skillRegistry.menuText(enabledSkills ?? null);
     const connectorHint = codeOnly ? "" : connectorHintText(activeConnectorPackages);
     const harnessOptions: HarnessOptions = {
       config: {
@@ -1042,7 +1060,7 @@ export class BotManager {
       skillMenu,
       skillTools: codeOnly
         ? []
-        : createSkillTools(this.skills.registry, { enabledIds: enabledSkills ?? null }),
+        : createSkillTools(skillRegistry, { enabledIds: enabledSkills ?? null }),
       connectorTools: codeOnly
         ? []
         : createConnectorTools(connectorPackages, async (input) =>
@@ -1900,12 +1918,12 @@ export class BotManager {
       profile.enabledTools,
       this.reasoningEffortFor(profile),
       profile.contextChars,
-      this.enabledSkillsFor(profile),
+      this.enabledSkillsFor(profile, profile.workspaceEnv ?? "windows"),
       this.enabledMcpServersFor(profile),
       this.enabledMcpToolsFor(profile),
       this.enabledConnectorsFor(profile),
       profile.codeAgent,
-      profile.codeAgentCapabilities,
+      this.codeAgentCapabilitiesFor(profile, profile.workspaceEnv ?? "windows"),
       profile.workspaceEnv,
     );
     runtime.restoreMessages(record.messages);
@@ -2267,8 +2285,10 @@ export class BotManager {
       soul: this.soulCache.get(botId) ?? "",
       availableTools: this.availableToolsFor(botId),
       enabledTools: state.profile.enabledTools ?? this.availableToolsFor(botId).map((t) => t.name),
-      availableSkills: this.availableSkillsFor(),
-      enabledSkills: this.enabledSkillsFor(state.profile),
+      availableSkills: this.availableSkillsFor("windows"),
+      enabledSkills: this.enabledSkillsFor(state.profile, "windows"),
+      availableSkillsWsl: this.skills.wslSupported() ? this.availableSkillsFor("wsl") : [],
+      enabledSkillsWsl: this.enabledSkillsFor(state.profile, "wsl"),
       availableMcpServers: this.mcp.status().map((status) => ({
         name: status.name,
         transport: status.transport,
@@ -2284,6 +2304,7 @@ export class BotManager {
       availableCodeAgents: this.codeAgentViews,
       codeAgent: state.profile.codeAgent ?? null,
       codeAgentCapabilities: state.profile.codeAgentCapabilities ?? {},
+      codeAgentCapabilitiesWsl: state.profile.codeAgentCapabilitiesWsl ?? {},
       codeAgentWorkspaceReady: existsSync(
         path.join(
           runtimeWorkspace(state.profile.workspace, state.profile.workspaceEnv ?? "windows"),
@@ -2295,18 +2316,23 @@ export class BotManager {
 
   /** 刷新执行手安装状态；安装/卸载后调用，视图读取缓存 */
   /** 未显式设置时，默认只启用已安装（managed）技能；本地目录技能需手动开启 */
-  private enabledSkillsFor(profile: BotSettings): string[] {
-    if (profile.enabledSkills !== undefined) return profile.enabledSkills;
-    return this.skills.registry
+  private enabledSkillsFor(
+    profile: BotSettings,
+    env: WorkspaceEnvironment = "windows",
+  ): string[] {
+    const explicit = env === "wsl" ? profile.enabledSkillsWsl : profile.enabledSkills;
+    if (explicit !== undefined) return explicit;
+    return this.skills
+      .registryFor(env)
       .list()
       .filter((skill) => skill.origin === "managed")
       .map((skill) => skill.name);
   }
 
   /** 技能库里的全部技能（每 Bot 开关用；不含版本细节） */
-  private availableSkillsFor(): SkillSummaryView[] {
-    const counts = this.skillEnabledCounts();
-    return this.skills.registry.list().map((meta) => ({
+  private availableSkillsFor(env: WorkspaceEnvironment = "windows"): SkillSummaryView[] {
+    const counts = this.skillEnabledCounts(env);
+    return this.skills.registryFor(env).list().map((meta) => ({
       name: meta.name,
       description: meta.description,
       triggers: meta.triggers,
@@ -2320,25 +2346,30 @@ export class BotManager {
     }));
   }
 
-  /** 每个技能被多少个 Bot 启用；enabledSkills 为 undefined 表示该 Bot 全部启用 */
-  private skillEnabledCounts(): Map<string, number> {
-    const names = this.skills.registry.list().map((skill) => skill.name);
-    const available = new Set(names);
-    const managed = this.skills.registry
+  /** 每个技能被多少个 Bot 启用；启用列表为 undefined 表示该 Bot 全部启用 */
+  private skillEnabledCounts(env: WorkspaceEnvironment = "windows"): Map<string, number> {
+    const registry = this.skills.registryFor(env);
+    const available = new Set(registry.list().map((skill) => skill.name));
+    const managed = registry
       .list()
       .filter((skill) => skill.origin === "managed")
       .map((skill) => skill.name);
     const counts = new Map<string, number>();
     for (const state of this.states.values()) {
-      const enabled = state.profile.enabledSkills;
+      // 只统计跑在该环境的 Bot，另一环境的开关互不干扰
+      if ((state.profile.workspaceEnv ?? "windows") !== env) continue;
+      const enabled = env === "wsl" ? state.profile.enabledSkillsWsl : state.profile.enabledSkills;
       const list = enabled === undefined ? managed : enabled.filter((name) => available.has(name));
       for (const name of list) counts.set(name, (counts.get(name) ?? 0) + 1);
     }
     return counts;
   }
 
-  private withSkillCounts(view: SkillLibraryView): SkillLibraryView {
-    const counts = this.skillEnabledCounts();
+  private withSkillCounts(
+    view: SkillLibraryView,
+    env: WorkspaceEnvironment = "windows",
+  ): SkillLibraryView {
+    const counts = this.skillEnabledCounts(env);
     return {
       ...view,
       skills: view.skills.map((skill) => ({

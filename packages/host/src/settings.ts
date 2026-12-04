@@ -68,8 +68,10 @@ export interface BotSettings {
   contextChars: number;
   /** 启用的工具名；undefined 表示全部启用 */
   enabledTools?: string[];
-  /** 启用的技能名；undefined 表示全部启用，空数组表示全部关闭 */
+  /** 启用的技能名；undefined 表示全部启用，空数组表示全部关闭（Windows 环境） */
   enabledSkills?: string[];
+  /** 启用的技能名（WSL 环境）；与 Windows 各存一份 */
+  enabledSkillsWsl?: string[];
   /** 启用的连接器 id；undefined 表示全部启用，空数组表示全部关闭 */
   enabledConnectors?: string[];
   /** 启用的 MCP server 名；undefined 表示全部启用，空数组表示全部关闭 */
@@ -80,8 +82,10 @@ export interface BotSettings {
   reasoningEffort: ReasoningEffortSetting;
   /** 挂载的编码执行手；缺省表示不挂、自己干 */
   codeAgent?: CodeAgentSettings;
-  /** 每个执行手各自的能力白名单；按 provider 分开存，切换执行手不丢配置 */
+  /** 每个执行手各自的能力白名单；按 provider 分开存，切换执行手不丢配置（Windows 环境） */
   codeAgentCapabilities?: Partial<Record<CodeAgentProvider, CodeAgentCapabilitySettings>>;
+  /** WSL 环境下每个执行手的能力白名单 */
+  codeAgentCapabilitiesWsl?: Partial<Record<CodeAgentProvider, CodeAgentCapabilitySettings>>;
 }
 
 export const MAX_STEPS_LIMIT = 50;
@@ -456,6 +460,7 @@ export class BotSettingsStore {
         contextChars: normalizeContextChars(parsed.contextChars, fallback.contextChars),
         enabledTools: normalizeToolList(parsed.enabledTools) ?? fallback.enabledTools,
         enabledSkills: normalizeToolList(parsed.enabledSkills) ?? fallback.enabledSkills,
+        enabledSkillsWsl: normalizeToolList(parsed.enabledSkillsWsl) ?? fallback.enabledSkillsWsl,
         enabledConnectors: normalizeToolList(parsed.enabledConnectors) ?? fallback.enabledConnectors,
         enabledMcpServers: normalizeToolList(parsed.enabledMcpServers) ?? fallback.enabledMcpServers,
         enabledMcpTools: normalizeToolList(parsed.enabledMcpTools) ?? fallback.enabledMcpTools,
@@ -467,6 +472,9 @@ export class BotSettingsStore {
         codeAgentCapabilities:
           normalizeCodeAgentCapabilities(parsed.codeAgentCapabilities) ??
           fallback.codeAgentCapabilities,
+        codeAgentCapabilitiesWsl:
+          normalizeCodeAgentCapabilities(parsed.codeAgentCapabilitiesWsl) ??
+          fallback.codeAgentCapabilitiesWsl,
       };
     } catch {
       return { ...fallback, schemaVersion: 1 };

@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useState } from "react";
-import type { BotSettingsView, CodeAgentProvider, CodeAgentProviderView, CodeAgentSettings } from "@hl/protocol";
+import type { BotSettingsView, CodeAgentProvider, CodeAgentProviderView, CodeAgentProvidersView, CodeAgentSettings } from "@hl/protocol";
 import { type BotAvatarColor, type BotAvatarShape, type BotAvatarStyle } from "@hl/protocol";
 import { api } from "../core/index.ts";
 import { preloadPage } from "./app/chunk-preload.ts";
@@ -65,9 +65,13 @@ export function BotSettingsDialog({
   const [toolQuery, setToolQuery] = useState("");
   const [stepsDraft, setStepsDraft] = useState("16");
   const [toolsDraft, setToolsDraft] = useState("32");
-  const [providers, setProviders] = useState<CodeAgentProviderView[]>([]);
+  const [providers, setProviders] = useState<CodeAgentProvidersView>({
+    windows: [],
+    wsl: [],
+    wslSupported: false,
+  });
+  const [skillEnv, setSkillEnv] = useState<"windows" | "wsl">("windows");
   const [providerError, setProviderError] = useState<string | null>(null);
-  const [providerReload, setProviderReload] = useState(0);
   const [installing, setInstalling] = useState<string | null>(null);
   const [updatingProvider, setUpdatingProvider] = useState<string | null>(null);
   const [updateNotice, setUpdateNotice] = useState<string | null>(null);
@@ -142,13 +146,16 @@ export function BotSettingsDialog({
     void patch({ enabledTools: next });
   }
 
-  function toggleSkill(name: string, enabled: boolean): void {
+  function toggleSkill(name: string, enabled: boolean, env: "windows" | "wsl" = "windows"): void {
     if (!view) return;
-    const current = view.enabledSkills ?? view.availableSkills.map((skill) => skill.name);
+    const available = env === "wsl" ? view.availableSkillsWsl : view.availableSkills;
+    const current =
+      (env === "wsl" ? view.enabledSkillsWsl : view.enabledSkills) ??
+      available.map((skill) => skill.name);
     const next = enabled
       ? Array.from(new Set([...current, name]))
       : current.filter((entry) => entry !== name);
-    void patch({ enabledSkills: next });
+    void patch(env === "wsl" ? { enabledSkillsWsl: next } : { enabledSkills: next });
   }
 
   function toggleMcpServer(name: string, enabled: boolean): void {
@@ -191,12 +198,14 @@ export function BotSettingsDialog({
     maxToolCalls?: number;
     enabledTools?: string[];
     enabledSkills?: string[];
+    enabledSkillsWsl?: string[];
     enabledConnectors?: string[];
     enabledMcpServers?: string[];
     enabledMcpTools?: string[];
     reasoningEffort?: BotSettingsView["reasoningEffort"];
     codeAgent?: CodeAgentSettings | null;
     codeAgentCapabilities?: BotSettingsView["codeAgentCapabilities"];
+    codeAgentCapabilitiesWsl?: BotSettingsView["codeAgentCapabilitiesWsl"];
   }): Promise<void> {
     if (saving) return;
     setSaving(true);
@@ -246,19 +255,41 @@ export function BotSettingsDialog({
     return () => {
       cancelled = true;
     };
-  }, [tab, providerReload]);
+  }, [tab]);
+
+  /** 重新检测：逐个 provider 按环境重测，再拉一次合并后的视图 */
+  async function reloadProviders(): Promise<void> {
+    setProviderError(null);
+    try {
+      const base = await api.codeAgents();
+      const envs: Array<"windows" | "wsl"> = base.wslSupported ? ["windows", "wsl"] : ["windows"];
+      await Promise.all(
+        envs.flatMap((env) =>
+          base[env].map((item) => api.refreshCodeAgent(item.provider, env)),
+        ),
+      );
+      setProviders(await api.codeAgents());
+    } catch (caught) {
+      setProviderError(caught instanceof Error ? caught.message : String(caught));
+    }
+  }
 
   /** 「检测更新」：对比 npm 最新版，有新版本就升级（pi 同时更新本体与桥接器） */
-  async function updateProvider(provider: string): Promise<void> {
-    setUpdatingProvider(provider);
+  async function updateProvider(provider: string, env: "windows" | "wsl"): Promise<void> {
+    setUpdatingProvider(provider + ":" + env);
     setUpdateNotice(null);
     setError(null);
     try {
-      const result = await api.updateCodeAgent(provider, workspaceEnv);
-      setProviders((list) =>
-        list.map((item) => (item.provider === result.view.provider ? result.view : item)),
+      const result = await api.updateCodeAgent(provider, env);
+      setProviders((current) => ({
+        ...current,
+        [env]: current[env].map((item) =>
+          item.provider === result.view.provider ? result.view : item,
+        ),
+      }));
+      setUpdateNotice(
+        `${result.view.label}（${env === "wsl" ? "WSL" : "Windows"}）：${result.message}`,
       );
-      setUpdateNotice(`${result.view.label}：${result.message}`);
     } catch (err) {
       setError(err instanceof Error ? err.message : "更新失败");
     } finally {
@@ -266,16 +297,19 @@ export function BotSettingsDialog({
     }
   }
 
-  async function installProvider(provider: string): Promise<void> {
-    setInstalling(provider);
+  async function installProvider(provider: string, env: "windows" | "wsl"): Promise<void> {
+    setInstalling(provider + ":" + env);
     setError(null);
     try {
-      const result = await api.installCodeAgent(provider, workspaceEnv);
+      const result = await api.installCodeAgent(provider, env);
       if (!result.ok) setError(result.message ?? "安装失败");
-      const refreshed = await api.refreshCodeAgent(provider, workspaceEnv);
-      setProviders((list) =>
-        list.map((item) => (item.provider === refreshed.provider ? refreshed : item)),
-      );
+      const refreshed = await api.refreshCodeAgent(provider, env);
+      setProviders((current) => ({
+        ...current,
+        [env]: current[env].map((item) =>
+          item.provider === refreshed.provider ? refreshed : item,
+        ),
+      }));
     } catch (err) {
       setError(err instanceof Error ? err.message : "安装失败");
     } finally {
@@ -290,7 +324,9 @@ export function BotSettingsDialog({
       return;
     }
     const current = view.codeAgent;
-    const providerView = providers.find((item) => item.provider === provider);
+    const providerView = (workspaceEnv === "wsl" ? providers.wsl : providers.windows).find(
+      (item) => item.provider === provider,
+    );
     void patch({
       codeAgent: {
         provider,
@@ -318,14 +354,16 @@ export function BotSettingsDialog({
     });
   }
 
-  /** 单个执行手的能力白名单：undefined 表示跟随全局默认，数组表示严格只用这些 */
+  /** 单个执行手的能力白名单：undefined 表示跟随全局默认，数组表示严格只用这些；按环境各存一份 */
   function setCodeAgentField(
     field: "tools" | "mcpServers" | "skills",
     value: string[] | undefined,
+    env: "windows" | "wsl" = "windows",
   ): void {
     const current = view?.codeAgent;
     if (!current) return;
-    const all = view?.codeAgentCapabilities ?? {};
+    const all =
+      (env === "wsl" ? view?.codeAgentCapabilitiesWsl : view?.codeAgentCapabilities) ?? {};
     const entry = { ...(all[current.provider] ?? {}) };
     if (value === undefined) delete entry[field];
     else entry[field] = value;
@@ -335,7 +373,9 @@ export function BotSettingsDialog({
     } else {
       next[current.provider] = entry;
     }
-    void patch({ codeAgentCapabilities: next });
+    void patch(
+      env === "wsl" ? { codeAgentCapabilitiesWsl: next } : { codeAgentCapabilities: next },
+    );
   }
 
   function toggleCodeAgentField(
@@ -343,14 +383,17 @@ export function BotSettingsDialog({
     name: string,
     enabled: boolean,
     all: string[],
+    env: "windows" | "wsl" = "windows",
   ): void {
     const provider = view?.codeAgent?.provider;
     if (!provider) return;
-    const existing = view?.codeAgentCapabilities?.[provider]?.[field] ?? all;
+    const capabilities =
+      env === "wsl" ? view?.codeAgentCapabilitiesWsl : view?.codeAgentCapabilities;
+    const existing = capabilities?.[provider]?.[field] ?? all;
     const next = enabled
       ? Array.from(new Set([...existing, name]))
       : existing.filter((entry) => entry !== name);
-    setCodeAgentField(field, next);
+    setCodeAgentField(field, next, env);
   }
 
   return (
@@ -759,46 +802,82 @@ export function BotSettingsDialog({
               </div>
             </div>
             <span className="text-[11px] text-zinc-500">
-              已启用 {(view?.enabledSkills ?? []).length} / {(view?.availableSkills ?? []).length}
+              已启用{" "}
+              {(skillEnv === "wsl" ? view?.enabledSkillsWsl : view?.enabledSkills)?.length ?? 0} /{" "}
+              {(skillEnv === "wsl" ? view?.availableSkillsWsl : view?.availableSkills)?.length ?? 0}
             </span>
           </div>
 
-          {(view?.availableSkills ?? []).length === 0 ? (
+          {/* 两个环境的技能库不同，开关各存一份 */}
+          <div className="flex gap-1 rounded-xl bg-black/[0.05] p-1">
+            {(["windows", "wsl"] as const).map((env) => {
+              const active = skillEnv === env;
+              const disabled = env === "wsl" && providers.wslSupported === false;
+              return (
+                <button
+                  key={env}
+                  type="button"
+                  disabled={disabled}
+                  onClick={() => setSkillEnv(env)}
+                  className={`h-7 flex-1 rounded-lg text-[11px] transition ${
+                    active
+                      ? "bg-white font-medium text-zinc-900 shadow-sm"
+                      : "text-zinc-500 hover:text-zinc-800"
+                  } disabled:cursor-not-allowed disabled:opacity-40`}
+                >
+                  {env === "windows" ? "Windows" : "WSL · Linux"}
+                </button>
+              );
+            })}
+          </div>
+          {skillEnv === "wsl" ? (
+            <p className="text-[11px] text-zinc-500">
+              WSL 技能从发行版内目录检测（只读），在「全局设置 → Skills → WSL 扫描目录」里添加。
+            </p>
+          ) : null}
+
+          {(skillEnv === "wsl" ? view?.availableSkillsWsl : view?.availableSkills)?.length === 0 ? (
             <p className="rounded-xl bg-black/[0.03] px-3 py-6 text-center text-[12px] text-zinc-500">
-              技能库为空，请到「全局设置 → Skills」安装技能或添加本地目录
+              {skillEnv === "wsl"
+                ? "WSL 里还没有检测到技能，请到「全局设置 → Skills」添加 WSL 扫描目录"
+                : "技能库为空，请到「全局设置 → Skills」安装技能或添加本地目录"}
             </p>
           ) : (
             <section className="overflow-hidden rounded-xl bg-black/[0.03]">
               <div className="p-1.5">
-                {(view?.availableSkills ?? []).map((skill) => (
-                  <div
-                    key={skill.name}
-                    className="flex h-10 items-center gap-3 rounded-lg px-2 transition hover:bg-black/[0.04]"
-                  >
-                    <span
-                      className="w-[128px] shrink-0 truncate text-[13px] text-zinc-900"
-                      title={skill.name}
+                {(skillEnv === "wsl" ? view?.availableSkillsWsl : view?.availableSkills)?.map(
+                  (skill) => (
+                    <div
+                      key={skill.name}
+                      className="flex h-10 items-center gap-3 rounded-lg px-2 transition hover:bg-black/[0.04]"
                     >
-                      {skill.name}
-                    </span>
-                    <span className="hidden min-w-0 flex-1 truncate text-[11px] text-zinc-500 sm:block">
-                      {skill.description || skill.whenToUse}
-                    </span>
-                    <span className="shrink-0 rounded-full bg-black/[0.05] px-1.5 py-0.5 text-[10px] text-zinc-500">
-                      {skill.origin === "managed"
-                        ? "已安装"
-                        : skill.origin === "local"
-                          ? "本地"
-                          : "内置"}
-                    </span>
-                    <Toggle
-                      checked={(view?.enabledSkills ?? []).includes(skill.name)}
-                      disabled={saving || !view}
-                      label={skill.name}
-                      onChange={(next) => toggleSkill(skill.name, next)}
-                    />
-                  </div>
-                ))}
+                      <span
+                        className="w-[128px] shrink-0 truncate text-[13px] text-zinc-900"
+                        title={skill.name}
+                      >
+                        {skill.name}
+                      </span>
+                      <span className="hidden min-w-0 flex-1 truncate text-[11px] text-zinc-500 sm:block">
+                        {skill.description || skill.whenToUse}
+                      </span>
+                      <span className="shrink-0 rounded-full bg-black/[0.05] px-1.5 py-0.5 text-[10px] text-zinc-500">
+                        {skill.origin === "managed"
+                          ? "已安装"
+                          : skill.origin === "local"
+                            ? "本地"
+                            : "内置"}
+                      </span>
+                      <Toggle
+                        checked={(
+                          (skillEnv === "wsl" ? view?.enabledSkillsWsl : view?.enabledSkills) ?? []
+                        ).includes(skill.name)}
+                        disabled={saving || !view}
+                        label={skill.name}
+                        onChange={(next) => toggleSkill(skill.name, next, skillEnv)}
+                      />
+                    </div>
+                  ),
+                )}
               </div>
             </section>
           )}
@@ -989,13 +1068,13 @@ export function BotSettingsDialog({
 
       {tab === "codeAgent" ? (
         <div className="space-y-3">
-          {providers.length === 0 ? (
+          {providers.windows.length === 0 ? (
             providerError ? (
               <div className="rounded-xl bg-black/[0.03] px-3 py-6 text-center text-[12px] text-zinc-500">
                 <p className="text-rose-600">检测执行手失败：{providerError}</p>
                 <button
                   type="button"
-                  onClick={() => setProviderReload((value) => value + 1)}
+                  onClick={() => void reloadProviders()}
                   className="mt-2 rounded-lg border border-black/10 px-3 py-1 text-[11px] text-zinc-700 hover:bg-black/[0.04]"
                 >
                   重试
@@ -1012,12 +1091,13 @@ export function BotSettingsDialog({
                 <div className="min-w-0">
                   <div className="text-[13px] font-medium text-zinc-900">执行手</div>
                   <div className="mt-0.5 text-[11px] leading-relaxed text-zinc-500">
-                    选择编码任务交给谁；凭据、模型与能力默认值在各行的「配置默认值」里，全局生效。
+                    选择编码任务交给谁；Windows 与 WSL 两个环境分别安装与更新，当前 Bot 用{" "}
+                    {workspaceEnv === "wsl" ? "WSL · Linux" : "Windows"} 环境。
                   </div>
                 </div>
                 <button
                   type="button"
-                  onClick={() => setProviderReload((value) => value + 1)}
+                  onClick={() => void reloadProviders()}
                   className="shrink-0 rounded-lg bg-black/[0.06] px-2.5 py-1 text-[12px] text-zinc-700 transition hover:bg-black/[0.1] disabled:opacity-50"
                 >
                   重新检测
@@ -1051,28 +1131,40 @@ export function BotSettingsDialog({
                     <span className="text-[13px] text-zinc-900">不使用（自己干）</span>
                   </div>
                 </div>
-                {providers.map((provider) => {
-                  const active = view?.codeAgent?.provider === provider.provider;
-                  const selectable = provider.status === "ready";
-                  const chipClass =
-                    provider.status === "ready"
+                {providers.windows.map((windowsView) => {
+                  const wslView = providers.wsl.find(
+                    (item) => item.provider === windowsView.provider,
+                  );
+                  const activeEnv: "windows" | "wsl" = workspaceEnv === "wsl" ? "wsl" : "windows";
+                  const current = activeEnv === "wsl" ? (wslView ?? windowsView) : windowsView;
+                  const envs: Array<{
+                    env: "windows" | "wsl";
+                    view: CodeAgentProviderView;
+                  }> = [
+                    { env: "windows", view: windowsView },
+                    ...(wslView ? [{ env: "wsl" as const, view: wslView }] : []),
+                  ];
+                  const active = view?.codeAgent?.provider === windowsView.provider;
+                  const selectable = current.status === "ready";
+                  const statusChip = (status: CodeAgentProviderView["status"]): string =>
+                    status === "ready"
                       ? "bg-emerald-500/10 text-emerald-700"
-                      : provider.status === "needs-auth"
+                      : status === "needs-auth"
                         ? "bg-amber-500/10 text-amber-700"
-                        : provider.status === "not-installed"
+                        : status === "not-installed"
                           ? "bg-black/[0.06] text-zinc-500"
                           : "bg-rose-500/10 text-rose-700";
-                  const chipLabel =
-                    provider.status === "ready"
+                  const statusLabel = (status: CodeAgentProviderView["status"]): string =>
+                    status === "ready"
                       ? "就绪"
-                      : provider.status === "needs-auth"
+                      : status === "needs-auth"
                         ? "需登录"
-                        : provider.status === "not-installed"
+                        : status === "not-installed"
                           ? "未安装"
                           : "异常";
                   return (
                     <div
-                      key={provider.provider}
+                      key={windowsView.provider}
                       className={
                         "relative min-h-10 rounded-lg transition " +
                         (active ? "bg-white ring-1 ring-black/[0.09]" : "hover:bg-black/[0.04]")
@@ -1081,12 +1173,12 @@ export function BotSettingsDialog({
                       <button
                         type="button"
                         disabled={saving || !view || !selectable}
-                        onClick={() => selectProvider(provider.provider)}
-                        aria-label={"使用 " + provider.label}
+                        onClick={() => selectProvider(windowsView.provider)}
+                        aria-label={"使用 " + windowsView.label}
                         title={selectable ? undefined : "先安装并完成登录后才能选用"}
                         className="absolute inset-0 rounded-lg focus:outline-none focus-visible:ring-2 focus-visible:ring-zinc-400 disabled:cursor-not-allowed"
                       />
-                      <div className="pointer-events-none relative flex min-h-10 items-center gap-2.5 px-2.5 py-1.5">
+                      <div className="pointer-events-none relative flex min-h-10 flex-wrap items-center gap-2 px-2.5 py-1.5">
                         <span
                           className={
                             "flex h-4 w-4 shrink-0 items-center justify-center rounded-full border " +
@@ -1096,53 +1188,68 @@ export function BotSettingsDialog({
                           {active ? <span className="h-2 w-2 rounded-full bg-zinc-900" /> : null}
                         </span>
                         <span className="text-[13px] font-medium text-zinc-900">
-                          {provider.label}
+                          {windowsView.label}
                         </span>
-                        <span className={"shrink-0 rounded-full px-1.5 py-0.5 text-[10px] " + chipClass}>
-                          {chipLabel}
-                        </span>
-                        <span className="min-w-0 flex-1 truncate font-mono text-[10.5px] text-zinc-400">
-                          {provider.version ? `v${provider.version}` : (provider.hint ?? "")}
-                        </span>
+                        {/* 两个环境的安装状态并列；当前 Bot 用哪个环境就高亮哪个 */}
+                        {envs.map(({ env, view: envView }) => (
+                          <span
+                            key={env}
+                            title={envView.binaryPath ?? envView.hint ?? undefined}
+                            className={
+                              "shrink-0 rounded-full px-1.5 py-0.5 text-[10px] " +
+                              statusChip(envView.status) +
+                              (env === activeEnv ? " ring-1 ring-zinc-900/25" : " opacity-70")
+                            }
+                          >
+                            {env === "wsl" ? "WSL" : "Windows"}：{statusLabel(envView.status)}
+                            {envView.version ? ` v${envView.version}` : ""}
+                          </span>
+                        ))}
                         <span className="pointer-events-auto ml-auto flex shrink-0 items-center gap-1.5">
-                          {provider.status === "not-installed" ? (
-                            <button
-                              type="button"
-                              disabled={installing !== null}
-                              onClick={() => void installProvider(provider.provider)}
-                              className="rounded-lg bg-black/[0.06] px-2.5 py-1 text-[12px] text-zinc-700 hover:bg-black/[0.1] disabled:opacity-50"
-                            >
-                              {installing === provider.provider ? "安装中…" : "安装"}
-                            </button>
-                          ) : (
-                            <>
+                          {envs.map(({ env, view: envView }) =>
+                            envView.status === "not-installed" ? (
                               <button
+                                key={env}
+                                type="button"
+                                disabled={installing !== null}
+                                onClick={() => void installProvider(windowsView.provider, env)}
+                                className="rounded-lg bg-black/[0.06] px-2 py-1 text-[11px] text-zinc-700 hover:bg-black/[0.1] disabled:opacity-50"
+                              >
+                                {installing === windowsView.provider + ":" + env
+                                  ? "安装中…"
+                                  : `安装到 ${env === "wsl" ? "WSL" : "Windows"}`}
+                              </button>
+                            ) : (
+                              <button
+                                key={env}
                                 type="button"
                                 disabled={updatingProvider !== null || installing !== null}
-                                onClick={() => void updateProvider(provider.provider)}
+                                onClick={() => void updateProvider(windowsView.provider, env)}
                                 title="检查 npm 上的最新版本并更新"
-                                className="rounded-lg bg-black/[0.06] px-2.5 py-1 text-[12px] text-zinc-700 hover:bg-black/[0.1] disabled:opacity-50"
+                                className="rounded-lg bg-black/[0.06] px-2 py-1 text-[11px] text-zinc-700 hover:bg-black/[0.1] disabled:opacity-50"
                               >
-                                {updatingProvider === provider.provider ? "检查中…" : "检测更新"}
+                                {updatingProvider === windowsView.provider + ":" + env
+                                  ? "检查中…"
+                                  : `更新 ${env === "wsl" ? "WSL" : "Windows"}`}
                               </button>
-                              <button
-                                type="button"
-                                onClick={() => setConfigProvider(provider)}
-                                title="凭据、模型与能力默认值（全局生效）"
-                                className="rounded-lg bg-black/[0.06] px-2.5 py-1 text-[12px] text-zinc-700 hover:bg-black/[0.1]"
-                              >
-                                配置默认值
-                              </button>
-                              <button
-                                type="button"
-                                onClick={() => setSessionProvider(provider)}
-                                title="查看进行中的执行手会话"
-                                className="rounded-lg bg-black/[0.06] px-2.5 py-1 text-[12px] text-zinc-700 hover:bg-black/[0.1]"
-                              >
-                                会话
-                              </button>
-                            </>
+                            ),
                           )}
+                          <button
+                            type="button"
+                            onClick={() => setConfigProvider(windowsView)}
+                            title="凭据、模型与能力默认值（全局生效）"
+                            className="rounded-lg bg-black/[0.06] px-2 py-1 text-[11px] text-zinc-700 hover:bg-black/[0.1]"
+                          >
+                            配置默认值
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => setSessionProvider(windowsView)}
+                            title="查看进行中的执行手会话"
+                            className="rounded-lg bg-black/[0.06] px-2 py-1 text-[11px] text-zinc-700 hover:bg-black/[0.1]"
+                          >
+                            会话
+                          </button>
                         </span>
                       </div>
                     </div>
@@ -1153,9 +1260,12 @@ export function BotSettingsDialog({
                     {updateNotice}
                   </p>
                 ) : null}
-                {providers.every((provider) => provider.status !== "ready") ? (
+                {(workspaceEnv === "wsl" ? providers.wsl : providers.windows).every(
+                  (provider) => provider.status !== "ready",
+                ) ? (
                   <p className="px-2.5 pb-1 pt-1 text-[11px] text-zinc-500">
-                    还没有就绪的执行手：先安装并完成登录。
+                    当前环境（{workspaceEnv === "wsl" ? "WSL · Linux" : "Windows"}
+                    ）还没有就绪的执行手：先安装并完成登录。
                   </p>
                 ) : null}
               </div>
@@ -1172,8 +1282,9 @@ export function BotSettingsDialog({
                     {(["workspace-write", "read-only"] as const).map((mode) => {
                       const supported =
                         mode === "workspace-write" ||
-                        (providers.find((item) => item.provider === view.codeAgent?.provider)
-                          ?.supportsReadOnly ??
+                        ((workspaceEnv === "wsl" ? providers.wsl : providers.windows).find(
+                          (item) => item.provider === view.codeAgent?.provider,
+                        )?.supportsReadOnly ??
                           false);
                       const active = (view.codeAgent?.permission ?? "workspace-write") === mode;
                       return (
@@ -1218,8 +1329,13 @@ export function BotSettingsDialog({
               {(() => {
                 const agent = view?.codeAgent;
                 if (!agent) return null;
-                const meta = providers.find((entry) => entry.provider === agent.provider);
+                const env: "windows" | "wsl" = workspaceEnv === "wsl" ? "wsl" : "windows";
+                const meta = (env === "wsl" ? providers.wsl : providers.windows).find(
+                  (entry) => entry.provider === agent.provider,
+                );
                 if (!meta) return null;
+                const capabilities =
+                  env === "wsl" ? view?.codeAgentCapabilitiesWsl : view?.codeAgentCapabilities;
                 const groups: Array<{
                   field: "tools" | "mcpServers" | "skills";
                   title: string;
@@ -1256,7 +1372,10 @@ export function BotSettingsDialog({
                     reason:
                       meta.skillsUnsupportedReason ??
                       "该执行手没有技能白名单开关，只能沿用自身配置",
-                    options: (view?.availableSkills ?? []).map((skill) => ({
+                    // 技能按当前环境的技能库给选项
+                    options: (
+                      (env === "wsl" ? view?.availableSkillsWsl : view?.availableSkills) ?? []
+                    ).map((skill) => ({
                       name: skill.name,
                       note:
                         skill.origin === "managed"
@@ -1272,12 +1391,13 @@ export function BotSettingsDialog({
                     <div className="text-[13px] font-medium text-zinc-900">能力范围</div>
                     <div className="mt-0.5 text-[11px] leading-relaxed text-zinc-500">
                       只约束执行手，不影响 Bot 自己的工具与技能。默认跟随「{meta.label}
-                      」的全局配置；打开开关后，此 Bot 只允许勾选项。
+                      」的全局配置；打开开关后，此 Bot 只允许勾选项。当前环境：
+                      {env === "wsl" ? "WSL · Linux" : "Windows"}。
                     </div>
                     <div className="mt-2 space-y-2">
                       {groups.map((group) => {
                         const all = group.options.map((option) => option.name);
-                        const selected = view?.codeAgentCapabilities?.[agent.provider]?.[group.field];
+                        const selected = capabilities?.[agent.provider]?.[group.field];
                         const strict = selected !== undefined;
                         return (
                           <div
@@ -1299,7 +1419,7 @@ export function BotSettingsDialog({
                                   disabled={saving}
                                   label={"仅用所选" + group.title}
                                   onChange={(next) =>
-                                    setCodeAgentField(group.field, next ? all : undefined)
+                                    setCodeAgentField(group.field, next ? all : undefined, env)
                                   }
                                 />
                               ) : (
@@ -1328,6 +1448,7 @@ export function BotSettingsDialog({
                                           option.name,
                                           !checked,
                                           all,
+                                          env,
                                         )
                                       }
                                       title={option.note}

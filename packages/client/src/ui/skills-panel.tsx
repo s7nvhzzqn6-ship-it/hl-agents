@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
 import type {
   SkillInstallPreviewView,
+  SkillLibrariesView,
   SkillLibraryView,
   SkillSummaryView,
   SkillView,
@@ -67,8 +68,8 @@ export function SkillsPage({
   onClose: () => void;
   onError: (message: string) => void;
 }) {
-  const cachedView = readViewCache<SkillLibraryView>("skills");
-  const [view, setView] = useState<SkillLibraryView | null>(cachedView);
+  const cachedView = readViewCache<SkillLibrariesView>("skills");
+  const [libraries, setLibraries] = useState<SkillLibrariesView | null>(cachedView);
   const [loading, setLoading] = useState(cachedView === null);
   const [busy, setBusy] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
@@ -76,6 +77,7 @@ export function SkillsPage({
   const [origin, setOrigin] = useState<"all" | "managed" | "local">("all");
   const [updates, setUpdates] = useState<string[]>([]);
   const [selected, setSelected] = useState<SkillView | null>(null);
+  const [selectedEnv, setSelectedEnv] = useState<"windows" | "wsl">("windows");
   const [editing, setEditing] = useState(false);
   const [draft, setDraft] = useState("");
   const [confirmRemove, setConfirmRemove] = useState<string | null>(null);
@@ -86,7 +88,10 @@ export function SkillsPage({
   const [installRef, setInstallRef] = useState("");
   const [installSubdir, setInstallSubdir] = useState("");
   const [preview, setPreview] = useState<SkillInstallPreviewView | null>(null);
-  const [localPath, setLocalPath] = useState("");
+  const [localPaths, setLocalPaths] = useState<{ windows: string; wsl: string }>({
+    windows: "",
+    wsl: "",
+  });
 
   const fail = useCallback(
     (error: unknown) => onError(error instanceof Error ? error.message : String(error)),
@@ -96,7 +101,7 @@ export function SkillsPage({
   const load = useCallback(async (): Promise<void> => {
     setLoading(true);
     try {
-      setView(writeViewCache("skills", await api.skills()));
+      setLibraries(writeViewCache("skills", await api.skills()));
     } catch (error) {
       fail(error);
     } finally {
@@ -109,10 +114,11 @@ export function SkillsPage({
   }, [load]);
 
   const openDetail = useCallback(
-    async (name: string): Promise<void> => {
+    async (name: string, env: "windows" | "wsl" = "windows"): Promise<void> => {
       try {
-        const detail = await api.skill(name);
+        const detail = await api.skill(name, env);
         setSelected(detail);
+        setSelectedEnv(env);
         setDraft(detail.content);
         setEditing(false);
         setConfirmRemove(null);
@@ -200,7 +206,7 @@ export function SkillsPage({
       setNotice("已更新 " + name);
       setUpdates((list) => list.filter((entry) => entry !== name));
       await load();
-      if (selected?.name === name) await openDetail(name);
+      if (selected?.name === name) await openDetail(name, selectedEnv);
     } catch (error) {
       if (error instanceof ApiError && error.code === "SKILL_LOCAL_CHANGES") {
         setConfirmForce(name);
@@ -218,7 +224,7 @@ export function SkillsPage({
       await api.skillRollback(name);
       setNotice("已回滚 " + name);
       await load();
-      if (selected?.name === name) await openDetail(name);
+      if (selected?.name === name) await openDetail(name, selectedEnv);
     } catch (error) {
       fail(error);
     } finally {
@@ -258,13 +264,14 @@ export function SkillsPage({
     }
   }
 
-  async function addLocalDir(): Promise<void> {
-    if (!localPath.trim()) return;
+  async function addLocalDir(env: "windows" | "wsl"): Promise<void> {
+    const value = localPaths[env].trim();
+    if (!value) return;
     setBusy("local-dir");
     try {
-      setView(writeViewCache("skills", await api.skillAddLocalDir(localPath.trim())));
-      setLocalPath("");
-      setNotice("已添加本地目录");
+      setLibraries(writeViewCache("skills", await api.skillAddLocalDir(value, env)));
+      setLocalPaths((paths) => ({ ...paths, [env]: "" }));
+      setNotice(env === "wsl" ? "已添加 WSL 扫描目录" : "已添加本地目录");
     } catch (error) {
       fail(error);
     } finally {
@@ -272,10 +279,10 @@ export function SkillsPage({
     }
   }
 
-  async function removeLocalDir(dir: string): Promise<void> {
+  async function removeLocalDir(dir: string, env: "windows" | "wsl"): Promise<void> {
     setBusy("local-dir");
     try {
-      setView(writeViewCache("skills", await api.skillRemoveLocalDir(dir)));
+      setLibraries(writeViewCache("skills", await api.skillRemoveLocalDir(dir, env)));
       setNotice("已移除本地目录");
     } catch (error) {
       fail(error);
@@ -287,7 +294,7 @@ export function SkillsPage({
   async function refresh(): Promise<void> {
     setBusy("refresh");
     try {
-      setView(writeViewCache("skills", await api.skillRefresh()));
+      setLibraries(writeViewCache("skills", await api.skillRefresh()));
       setNotice("已重新扫描技能目录");
     } catch (error) {
       fail(error);
@@ -296,22 +303,26 @@ export function SkillsPage({
     }
   }
 
-  const filtered = useMemo(() => {
+  /** 两个环境各一组：Windows 用宿主技能库，WSL 用发行版内目录（只读） */
+  const groups = useMemo(() => {
     const term = query.trim().toLowerCase();
-    return (view?.skills ?? []).filter((skill) => {
-      if (origin !== "all" && skill.origin !== origin) return false;
-      return skillMatches(skill, term);
-    });
-  }, [view, query, origin]);
-
-  const counts = useMemo(() => {
-    const skills = view?.skills ?? [];
-    return {
-      total: skills.length,
-      managed: skills.filter((skill) => skill.origin === "managed").length,
-      local: skills.filter((skill) => skill.origin === "local").length,
+    const build = (env: "windows" | "wsl") => {
+      const view: SkillLibraryView | undefined = libraries?.[env];
+      const all = view?.skills ?? [];
+      return {
+        env,
+        view,
+        skills: all.filter((skill) => {
+          if (origin !== "all" && skill.origin !== origin) return false;
+          return skillMatches(skill, term);
+        }),
+        total: all.length,
+        managed: all.filter((skill) => skill.origin === "managed").length,
+        local: all.filter((skill) => skill.origin === "local").length,
+      };
     };
-  }, [view]);
+    return [build("windows"), build("wsl")];
+  }, [libraries, query, origin]);
 
   return (
     <div className="flex h-full min-h-0 flex-col bg-[var(--bg)]" data-testid="skills-page">
@@ -320,8 +331,8 @@ export function SkillsPage({
         <div className="min-w-0 flex-1">
           <div className="text-[15px] font-medium leading-5">Skills</div>
           <div className="truncate text-[11px] text-zinc-500">
-            {view
-              ? `${counts.total} 个技能 · 已安装 ${counts.managed} · 本地 ${counts.local} · ${view.localDirs.length} 个扫描目录`
+            {libraries
+              ? `Windows ${groups[0]!.total} 个（已安装 ${groups[0]!.managed}）· WSL ${groups[1]!.total} 个（本地 ${groups[1]!.local}）`
               : "正在加载…"}
           </div>
         </div>
@@ -460,64 +471,85 @@ export function SkillsPage({
             ) : null}
           </section>
 
-          <section className="rounded-2xl bg-black/[0.03] p-3.5 ring-1 ring-black/[0.06]">
-            <div className="flex items-center gap-2">
-              <FolderIcon size={14} className="text-zinc-500" />
-              <div className="text-[13px] font-medium text-zinc-900">本地扫描目录</div>
-              <span className="text-[11px] text-zinc-500">只读，不改动原目录</span>
-            </div>
-            <div className="mt-2.5 space-y-1.5">
-              {(view?.localDirs ?? []).map((dir) => (
-                <div
-                  key={dir}
-                  className="flex items-center gap-2 rounded-lg bg-white px-2.5 py-1.5 text-[11px] text-zinc-600 ring-1 ring-black/[0.06]"
-                >
-                  <span className="min-w-0 flex-1 truncate font-mono" title={dir}>
-                    {dir}
-                  </span>
-                  <button
-                    type="button"
-                    onClick={() => void removeLocalDir(dir)}
-                    disabled={busy !== null}
-                    aria-label={"移除 " + dir}
-                    className="shrink-0 text-zinc-400 transition hover:text-rose-600 disabled:opacity-40"
-                  >
-                    <XIcon size={12} />
-                  </button>
+          {groups.map((group) => (
+            <section
+              key={group.env}
+              className="rounded-2xl bg-black/[0.03] p-3.5 ring-1 ring-black/[0.06]"
+            >
+              <div className="flex items-center gap-2">
+                <FolderIcon size={14} className="text-zinc-500" />
+                <div className="text-[13px] font-medium text-zinc-900">
+                  {group.env === "wsl"
+                    ? `WSL · Linux 扫描目录${libraries?.wslDistro ? `（${libraries.wslDistro}）` : ""}`
+                    : "Windows 本地扫描目录"}
                 </div>
-              ))}
-              {(view?.localDirs ?? []).length === 0 ? (
-                <div className="text-[11px] text-zinc-500">还没有配置扫描目录</div>
-              ) : null}
-            </div>
-            <div className="mt-2 flex gap-2">
-              <input
-                value={localPath}
-                onChange={(event) => setLocalPath(event.target.value)}
-                placeholder="/absolute/path/to/skills"
-                spellCheck={false}
-                className="h-8 min-w-0 flex-1 rounded-lg border border-black/[0.08] bg-white px-2.5 text-[12px] text-zinc-900 placeholder:text-zinc-400 focus:border-black/[0.18] focus:outline-none"
-              />
-              <button
-                type="button"
-                onClick={() => void addLocalDir()}
-                disabled={!localPath.trim() || busy !== null}
-                className="flex h-8 shrink-0 items-center gap-1 rounded-lg bg-zinc-900 px-2.5 text-[12px] font-medium text-white transition hover:bg-zinc-700 disabled:cursor-not-allowed disabled:opacity-40"
-              >
-                <PlusIcon size={12} />
-                添加
-              </button>
-            </div>
-            {view?.warnings?.length ? (
-              <div className="mt-2 space-y-1 text-[11px] text-amber-700">
-                {view.warnings.slice(0, 3).map((warning) => (
-                  <div key={warning} className="truncate" title={warning}>
-                    {warning}
-                  </div>
-                ))}
+                <span className="text-[11px] text-zinc-500">只读，不改动原目录</span>
               </div>
-            ) : null}
-          </section>
+              {group.env === "wsl" && libraries && !libraries.wslSupported ? (
+                <div className="mt-2.5 text-[11px] text-zinc-500">
+                  当前宿主没有可用的 WSL，无法扫描 Linux 目录。
+                </div>
+              ) : (
+                <>
+                  <div className="mt-2.5 space-y-1.5">
+                    {(group.view?.localDirs ?? []).map((dir) => (
+                      <div
+                        key={dir}
+                        className="flex items-center gap-2 rounded-lg bg-white px-2.5 py-1.5 text-[11px] text-zinc-600 ring-1 ring-black/[0.06]"
+                      >
+                        <span className="min-w-0 flex-1 truncate font-mono" title={dir}>
+                          {dir}
+                        </span>
+                        <button
+                          type="button"
+                          onClick={() => void removeLocalDir(dir, group.env)}
+                          disabled={busy !== null}
+                          aria-label={"移除 " + dir}
+                          className="shrink-0 text-zinc-400 transition hover:text-rose-600 disabled:opacity-40"
+                        >
+                          <XIcon size={12} />
+                        </button>
+                      </div>
+                    ))}
+                    {(group.view?.localDirs ?? []).length === 0 ? (
+                      <div className="text-[11px] text-zinc-500">还没有配置扫描目录</div>
+                    ) : null}
+                  </div>
+                  <div className="mt-2 flex gap-2">
+                    <input
+                      value={localPaths[group.env]}
+                      onChange={(event) =>
+                        setLocalPaths((paths) => ({ ...paths, [group.env]: event.target.value }))
+                      }
+                      placeholder={
+                        group.env === "wsl" ? "/home/you/skills" : "D:\\path\\to\\skills"
+                      }
+                      spellCheck={false}
+                      className="h-8 min-w-0 flex-1 rounded-lg border border-black/[0.08] bg-white px-2.5 text-[12px] text-zinc-900 placeholder:text-zinc-400 focus:border-black/[0.18] focus:outline-none"
+                    />
+                    <button
+                      type="button"
+                      onClick={() => void addLocalDir(group.env)}
+                      disabled={!localPaths[group.env].trim() || busy !== null}
+                      className="flex h-8 shrink-0 items-center gap-1 rounded-lg bg-zinc-900 px-2.5 text-[12px] font-medium text-white transition hover:bg-zinc-700 disabled:cursor-not-allowed disabled:opacity-40"
+                    >
+                      <PlusIcon size={12} />
+                      添加
+                    </button>
+                  </div>
+                </>
+              )}
+              {group.view?.warnings?.length ? (
+                <div className="mt-2 space-y-1 text-[11px] text-amber-700">
+                  {group.view.warnings.slice(0, 3).map((warning) => (
+                    <div key={warning} className="truncate" title={warning}>
+                      {warning}
+                    </div>
+                  ))}
+                </div>
+              ) : null}
+            </section>
+          ))}
 
           <div className="flex flex-wrap items-center gap-2">
             <label className="flex h-9 min-w-[200px] flex-1 items-center gap-2 rounded-lg border border-black/[0.08] bg-white px-2.5">
@@ -553,52 +585,68 @@ export function SkillsPage({
             ))}
           </div>
 
-          {loading && !view ? (
+          {loading && !libraries ? (
             <p className="py-12 text-center text-[12px] text-zinc-500">正在加载技能…</p>
           ) : null}
 
-          <div className="grid gap-2 sm:grid-cols-2">
-            {filtered.map((skill) => {
-              const meta = ORIGIN_META[skill.origin] ?? ORIGIN_META.local!;
-              const hasUpdate = updates.includes(skill.name);
-              return (
-                <button
-                  key={skill.name}
-                  type="button"
-                  onClick={() => void openDetail(skill.name)}
-                  className="flex min-h-[96px] flex-col gap-1.5 rounded-xl bg-white p-3 text-left ring-1 ring-black/[0.07] transition hover:ring-black/[0.16]"
-                >
-                  <div className="flex items-center gap-2">
-                    <span className={"h-1.5 w-1.5 shrink-0 rounded-full " + meta.dot} />
-                    <span className="min-w-0 flex-1 truncate text-[13px] font-medium text-zinc-900">
-                      {skill.name}
-                    </span>
-                    {hasUpdate ? (
-                      <span className="shrink-0 rounded-full bg-amber-400/20 px-1.5 py-0.5 text-[10px] text-amber-800">
-                        有更新
-                      </span>
-                    ) : null}
-                    <span className={"shrink-0 rounded-full px-1.5 py-0.5 text-[10px] " + meta.chip}>
-                      {meta.label}
-                    </span>
-                  </div>
-                  <div className="line-clamp-2 text-[11px] leading-4 text-zinc-600">
-                    {skill.description || "（无描述）"}
-                  </div>
-                  <div className="mt-auto flex items-center gap-2 text-[10px] text-zinc-400">
-                    <span className="truncate">{skill.whenToUse}</span>
-                    <span className="ml-auto shrink-0">{versionLabel(skill)}</span>
-                  </div>
-                </button>
-              );
-            })}
-          </div>
-
-          {!loading && view && filtered.length === 0 ? (
-            <p className="rounded-xl bg-black/[0.03] px-3 py-8 text-center text-[12px] text-zinc-500">
-              没有匹配的技能
-            </p>
-          ) : null}
+          {groups.map((group) => (
+            <section key={group.env} className="space-y-2">
+              <div className="flex items-center gap-2">
+                <div className="text-[12px] font-medium text-zinc-700">
+                  {group.env === "wsl" ? "WSL · Linux 技能" : "Windows 技能"}
+                </div>
+                <span className="text-[11px] text-zinc-500">
+                  {group.total} 个 · 已安装 {group.managed} · 本地 {group.local}
+                </span>
+                {group.env === "wsl" ? (
+                  <span className="text-[11px] text-zinc-400">只读，仅检测与开关</span>
+                ) : null}
+              </div>
+              <div className="grid gap-2 sm:grid-cols-2">
+                {group.skills.map((skill) => {
+                  const meta = ORIGIN_META[skill.origin] ?? ORIGIN_META.local!;
+                  const hasUpdate = group.env === "windows" && updates.includes(skill.name);
+                  return (
+                    <button
+                      key={skill.name}
+                      type="button"
+                      onClick={() => void openDetail(skill.name, group.env)}
+                      className="flex min-h-[96px] flex-col gap-1.5 rounded-xl bg-white p-3 text-left ring-1 ring-black/[0.07] transition hover:ring-black/[0.16]"
+                    >
+                      <div className="flex items-center gap-2">
+                        <span className={"h-1.5 w-1.5 shrink-0 rounded-full " + meta.dot} />
+                        <span className="min-w-0 flex-1 truncate text-[13px] font-medium text-zinc-900">
+                          {skill.name}
+                        </span>
+                        {hasUpdate ? (
+                          <span className="shrink-0 rounded-full bg-amber-400/20 px-1.5 py-0.5 text-[10px] text-amber-800">
+                            有更新
+                          </span>
+                        ) : null}
+                        <span className={"shrink-0 rounded-full px-1.5 py-0.5 text-[10px] " + meta.chip}>
+                          {meta.label}
+                        </span>
+                      </div>
+                      <div className="line-clamp-2 text-[11px] leading-4 text-zinc-600">
+                        {skill.description || "（无描述）"}
+                      </div>
+                      <div className="mt-auto flex items-center gap-2 text-[10px] text-zinc-400">
+                        <span className="truncate">{skill.whenToUse}</span>
+                        <span className="ml-auto shrink-0">{versionLabel(skill)}</span>
+                      </div>
+                    </button>
+                  );
+                })}
+              </div>
+              {!loading && group.skills.length === 0 ? (
+                <p className="rounded-xl bg-black/[0.03] px-3 py-6 text-center text-[12px] text-zinc-500">
+                  {group.env === "wsl" && libraries && !libraries.wslSupported
+                    ? "当前宿主没有可用的 WSL"
+                    : "没有匹配的技能"}
+                </p>
+              ) : null}
+            </section>
+          ))}
         </div>
       </div>
 

@@ -47,7 +47,11 @@ interface Ctx {
   ensureState(botId: string): Promise<ConversationState>;
   modelEntry(name: string): ModelEntry;
   reasoningEffortFor(settings: BotSettings): ReasoningEffort | undefined;
-  enabledSkillsFor(profile: BotSettings): string[];
+  enabledSkillsFor(profile: BotSettings, env?: import("@hl/protocol").WorkspaceEnvironment): string[];
+  codeAgentCapabilitiesFor(
+    profile: BotSettings,
+    env: import("@hl/protocol").WorkspaceEnvironment,
+  ): Partial<Record<CodeAgentProvider, CodeAgentCapabilitySettings>> | undefined;
   enabledMcpServersFor(profile: BotSettings): string[];
   enabledMcpToolsFor(profile: BotSettings): string[];
   enabledConnectorsFor(profile: BotSettings): string[];
@@ -260,6 +264,7 @@ export const settingsApi = {
       maxToolCalls?: unknown;
       enabledTools?: unknown;
       enabledSkills?: unknown;
+      enabledSkillsWsl?: unknown;
       enabledConnectors?: unknown;
       enabledMcpServers?: unknown;
       enabledMcpTools?: unknown;
@@ -267,6 +272,7 @@ export const settingsApi = {
       reasoningEffort?: unknown;
       codeAgent?: unknown;
       codeAgentCapabilities?: unknown;
+      codeAgentCapabilitiesWsl?: unknown;
     },
   ): Promise<BotSettingsView> {
     const state = await this.ensureState(botId);
@@ -404,21 +410,28 @@ export const settingsApi = {
       profile.enabledTools = next;
     }
 
+    // 技能开关按环境各存一份：Windows 与 WSL 的技能库不同，互不干扰
     let skillsChanged = false;
-    if (input.enabledSkills !== undefined) {
-      if (
-        !Array.isArray(input.enabledSkills) ||
-        input.enabledSkills.some((name) => typeof name !== "string")
-      ) {
-        throw new HttpError(422, "INVALID_INPUT", "enabledSkills must be a string array");
+    const skillInputs: Array<[unknown, "windows" | "wsl"]> = [
+      [input.enabledSkills, "windows"],
+      [input.enabledSkillsWsl, "wsl"],
+    ];
+    for (const [value, env] of skillInputs) {
+      if (value === undefined) continue;
+      const field = env === "wsl" ? "enabledSkillsWsl" : "enabledSkills";
+      if (!Array.isArray(value) || value.some((name) => typeof name !== "string")) {
+        throw new HttpError(422, "INVALID_INPUT", `${field} must be a string array`);
       }
-      const available = new Set(this.skills.registry.list().map((skill) => skill.name));
-      const next = [
-        ...new Set(input.enabledSkills.filter((name): name is string => available.has(name))),
-      ];
-      const current = this.enabledSkillsFor(profile);
-      skillsChanged = next.length !== current.length || next.some((name) => !current.includes(name));
-      profile.enabledSkills = next;
+      const available = new Set(
+        this.skills.registryFor(env).list().map((skill) => skill.name),
+      );
+      const next = [...new Set(value.filter((name): name is string => available.has(name)))];
+      const current = this.enabledSkillsFor(profile, env);
+      if (next.length !== current.length || next.some((name) => !current.includes(name))) {
+        skillsChanged = true;
+      }
+      if (env === "wsl") profile.enabledSkillsWsl = next;
+      else profile.enabledSkills = next;
     }
 
     let connectorsChanged = false;
@@ -486,60 +499,79 @@ export const settingsApi = {
       }
     }
 
+    // 执行手能力白名单同样按环境各存一份
     let codeAgentCapabilitiesChanged = false;
-    if (input.codeAgentCapabilities !== undefined) {
-      if (input.codeAgentCapabilities === null) {
-        codeAgentCapabilitiesChanged = profile.codeAgentCapabilities !== undefined;
-        delete profile.codeAgentCapabilities;
-      } else if (typeof input.codeAgentCapabilities !== "object") {
-        throw new HttpError(422, "INVALID_INPUT", "codeAgentCapabilities must be an object");
-      } else {
-        const raw = input.codeAgentCapabilities as Record<string, unknown>;
-        const availableMcp = new Set(this.mcpServerNames());
-        const next: Partial<Record<CodeAgentProvider, CodeAgentCapabilitySettings>> = {};
-        for (const [provider, entry] of Object.entries(raw)) {
-          const adapter = adapterFor(provider);
-          if (!adapter || !entry || typeof entry !== "object") continue;
-          const record = entry as Record<string, unknown>;
-          const rawTools = normalizeToolList(record.tools);
-          const filteredTools = rawTools?.filter((name) => adapter.tools.includes(name));
-          // 显式空数组表示全部关闭；给了名字但全被过滤掉时按“未配置”处理，避免误关闭全部
-          const tools =
-            rawTools === undefined
-              ? undefined
-              : rawTools.length === 0
-                ? []
-                : filteredTools && filteredTools.length > 0
-                  ? filteredTools
-                  : undefined;
-          const rawMcp = normalizeToolList(record.mcpServers);
-          const filteredMcp =
-            rawMcp && adapter.supportsMcp
-              ? rawMcp.filter((name) => availableMcp.has(name))
-              : undefined;
-          const mcpServers =
-            rawMcp === undefined || !adapter.supportsMcp
-              ? undefined
-              : rawMcp.length === 0
-                ? []
-                : filteredMcp && filteredMcp.length > 0
-                  ? filteredMcp
-                  : undefined;
-          const rawSkills = normalizeToolList(record.skills);
-          const skills = rawSkills && adapter.supportsSkills ? rawSkills : undefined;
-          if (tools === undefined && mcpServers === undefined && skills === undefined) continue;
-          next[adapter.provider] = {
-            ...(tools !== undefined ? { tools } : {}),
-            ...(mcpServers !== undefined ? { mcpServers } : {}),
-            ...(skills !== undefined ? { skills } : {}),
-          };
-        }
-        const value = Object.keys(next).length > 0 ? next : undefined;
-        codeAgentCapabilitiesChanged =
-          JSON.stringify(profile.codeAgentCapabilities ?? null) !== JSON.stringify(value ?? null);
-        if (value) profile.codeAgentCapabilities = value;
+    const capabilityInputs: Array<[unknown, "windows" | "wsl"]> = [
+      [input.codeAgentCapabilities, "windows"],
+      [input.codeAgentCapabilitiesWsl, "wsl"],
+    ];
+    for (const [value, env] of capabilityInputs) {
+      if (value === undefined) continue;
+      const field = env === "wsl" ? "codeAgentCapabilitiesWsl" : "codeAgentCapabilities";
+      const current = env === "wsl" ? profile.codeAgentCapabilitiesWsl : profile.codeAgentCapabilities;
+      if (value === null) {
+        if (current !== undefined) codeAgentCapabilitiesChanged = true;
+        if (env === "wsl") delete profile.codeAgentCapabilitiesWsl;
         else delete profile.codeAgentCapabilities;
+        continue;
       }
+      if (typeof value !== "object") {
+        throw new HttpError(422, "INVALID_INPUT", `${field} must be an object`);
+      }
+      const raw = value as Record<string, unknown>;
+      const availableMcp = new Set(this.mcpServerNames());
+      const next: Partial<Record<CodeAgentProvider, CodeAgentCapabilitySettings>> = {};
+      for (const [provider, entry] of Object.entries(raw)) {
+        const adapter = adapterFor(provider);
+        if (!adapter || !entry || typeof entry !== "object") continue;
+        const record = entry as Record<string, unknown>;
+        const rawTools = normalizeToolList(record.tools);
+        const filteredTools = rawTools?.filter((name) => adapter.tools.includes(name));
+        // 显式空数组表示全部关闭；给了名字但全被过滤掉时按“未配置”处理，避免误关闭全部
+        const tools =
+          rawTools === undefined
+            ? undefined
+            : rawTools.length === 0
+              ? []
+              : filteredTools && filteredTools.length > 0
+                ? filteredTools
+                : undefined;
+        const rawMcp = normalizeToolList(record.mcpServers);
+        const filteredMcp =
+          rawMcp && adapter.supportsMcp ? rawMcp.filter((name) => availableMcp.has(name)) : undefined;
+        const mcpServers =
+          rawMcp === undefined || !adapter.supportsMcp
+            ? undefined
+            : rawMcp.length === 0
+              ? []
+              : filteredMcp && filteredMcp.length > 0
+                ? filteredMcp
+                : undefined;
+        // 技能白名单只保留该环境技能库里真实存在的名字
+        const rawSkills = normalizeToolList(record.skills);
+        const availableSkills = new Set(
+          this.skills.registryFor(env).list().map((skill) => skill.name),
+        );
+        const skills =
+          rawSkills && adapter.supportsSkills
+            ? rawSkills.filter((name) => availableSkills.has(name))
+            : undefined;
+        if (tools === undefined && mcpServers === undefined && skills === undefined) continue;
+        next[adapter.provider] = {
+          ...(tools !== undefined ? { tools } : {}),
+          ...(mcpServers !== undefined ? { mcpServers } : {}),
+          ...(skills !== undefined ? { skills } : {}),
+        };
+      }
+      const normalized = Object.keys(next).length > 0 ? next : undefined;
+      if (JSON.stringify(current ?? null) !== JSON.stringify(normalized ?? null)) {
+        codeAgentCapabilitiesChanged = true;
+      }
+      if (env === "wsl") {
+        if (normalized) profile.codeAgentCapabilitiesWsl = normalized;
+        else delete profile.codeAgentCapabilitiesWsl;
+      } else if (normalized) profile.codeAgentCapabilities = normalized;
+      else delete profile.codeAgentCapabilities;
     }
 
     let mcpChanged = false;
@@ -621,6 +653,7 @@ export const settingsApi = {
     if (contextChanged) state.runtime.setContextChars(profile.contextChars);
     if (workspaceChanged || environmentChanged || soulChanged || limitsChanged || toolsChanged || skillsChanged || mcpChanged || connectorsChanged || modelChanged || codeAgentChanged || codeAgentCapabilitiesChanged) {
       const messages = state.record.messages;
+      const env = profile.workspaceEnv ?? "windows";
       state.runtime = this.createRuntime(
         botId,
         profile.workspace,
@@ -630,12 +663,12 @@ export const settingsApi = {
         profile.enabledTools,
         this.reasoningEffortFor(profile),
         profile.contextChars,
-        this.enabledSkillsFor(profile),
+        this.enabledSkillsFor(profile, env),
         this.enabledMcpServersFor(profile),
         this.enabledMcpToolsFor(profile),
         this.enabledConnectorsFor(profile),
         profile.codeAgent,
-        profile.codeAgentCapabilities,
+        this.codeAgentCapabilitiesFor(profile, env),
         profile.workspaceEnv,
       );
       state.runtime.restoreMessages(messages);

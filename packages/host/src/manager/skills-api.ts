@@ -2,20 +2,28 @@ import type {
   HostEvent,
   SkillInstallPreviewView,
   SkillInstallResultView,
+  SkillLibrariesView,
   SkillLibraryView,
   SkillSummaryView,
   SkillUpdateView,
   SkillView,
+  WorkspaceEnvironment,
 } from "@hl/protocol";
 import { SkillLibrary, SkillLibraryError } from "../skills.ts";
+import { wslDistro } from "@hl/harness";
 import { HttpError } from "./errors.ts";
 
 interface Ctx {
   skills: SkillLibrary;
+  skillsView(): Promise<SkillLibrariesView>;
   rebuildAllRuntimes(): void;
   broadcastHost(event: HostEvent): void;
-  withSkillCounts(view: SkillLibraryView): SkillLibraryView;
-  skillEnabledCounts(): Map<string, number>;
+  withSkillCounts(view: SkillLibraryView, env: WorkspaceEnvironment): SkillLibraryView;
+  skillEnabledCounts(env: WorkspaceEnvironment): Map<string, number>;
+}
+
+function normalizeEnv(value: unknown): WorkspaceEnvironment {
+  return value === "wsl" ? "wsl" : "windows";
 }
 
 function mapSkillError(error: unknown): never {
@@ -36,14 +44,21 @@ function mapSkillError(error: unknown): never {
 }
 
 export const skillsApi = {
-  /** 技能库视图（全局 Skills 页） */
-  async skillsView(this: Ctx): Promise<SkillLibraryView> {
-    return this.withSkillCounts(await this.skills.view());
+  /** 技能库视图（全局 Skills 页）：按 Windows / WSL 分组 */
+  async skillsView(this: Ctx): Promise<SkillLibrariesView> {
+    return {
+      windows: this.withSkillCounts(await this.skills.view(), "windows"),
+      wsl: this.withSkillCounts(await this.skills.viewWsl(), "wsl"),
+      wslSupported: this.skills.wslSupported(),
+      wslDistro: this.skills.wslSupported() ? wslDistro() : undefined,
+    };
   },
 
-  async skillDetail(this: Ctx, name: string): Promise<SkillView> {
+  async skillDetail(this: Ctx, name: string, env: unknown = "windows"): Promise<SkillView> {
     try {
-      return await this.skills.detail(name);
+      return normalizeEnv(env) === "wsl"
+        ? await this.skills.detailWsl(name)
+        : await this.skills.detail(name);
     } catch (error) {
       return mapSkillError(error);
     }
@@ -78,39 +93,43 @@ export const skillsApi = {
     }
   },
 
-  async skillAddLocalDir(this: Ctx, value: unknown): Promise<SkillLibraryView> {
+  async skillAddLocalDir(this: Ctx, value: unknown, env: unknown = "windows"): Promise<SkillLibrariesView> {
     if (typeof value !== "string" || !value.trim()) {
       throw new HttpError(422, "INVALID_INPUT", "path is required");
     }
     try {
-      const view = await this.skills.addLocalDir(value);
+      const target = normalizeEnv(env);
+      if (target === "wsl") await this.skills.addWslLocalDir(value);
+      else await this.skills.addLocalDir(value);
       this.rebuildAllRuntimes();
       this.broadcastHost({ type: "skill.changed", action: "refreshed" });
-      return this.withSkillCounts(view);
+      return await this.skillsView();
     } catch (error) {
       return mapSkillError(error);
     }
   },
 
-  async skillRemoveLocalDir(this: Ctx, value: unknown): Promise<SkillLibraryView> {
+  async skillRemoveLocalDir(this: Ctx, value: unknown, env: unknown = "windows"): Promise<SkillLibrariesView> {
     if (typeof value !== "string" || !value.trim()) {
       throw new HttpError(422, "INVALID_INPUT", "path is required");
     }
     try {
-      const view = await this.skills.removeLocalDir(value);
+      const target = normalizeEnv(env);
+      if (target === "wsl") await this.skills.removeWslLocalDir(value);
+      else await this.skills.removeLocalDir(value);
       this.rebuildAllRuntimes();
       this.broadcastHost({ type: "skill.changed", action: "refreshed" });
-      return this.withSkillCounts(view);
+      return await this.skillsView();
     } catch (error) {
       return mapSkillError(error);
     }
   },
 
-  async skillRefresh(this: Ctx): Promise<SkillLibraryView> {
-    const view = await this.skills.refresh();
+  async skillRefresh(this: Ctx): Promise<SkillLibrariesView> {
+    await this.skills.refresh();
     this.rebuildAllRuntimes();
     this.broadcastHost({ type: "skill.changed", action: "refreshed" });
-    return this.withSkillCounts(view);
+    return await this.skillsView();
   },
 
   async skillCheckUpdates(this: Ctx): Promise<SkillUpdateView[]> {
@@ -126,7 +145,7 @@ export const skillsApi = {
       const skill = await this.skills.update(name, force === true);
       this.rebuildAllRuntimes();
       this.broadcastHost({ type: "skill.changed", id: name, action: "updated" });
-      return { ...skill, enabledBots: this.skillEnabledCounts().get(name) ?? 0 };
+      return { ...skill, enabledBots: this.skillEnabledCounts("windows").get(name) ?? 0 };
     } catch (error) {
       return mapSkillError(error);
     }
@@ -137,7 +156,7 @@ export const skillsApi = {
       const skill = await this.skills.rollback(name);
       this.rebuildAllRuntimes();
       this.broadcastHost({ type: "skill.changed", id: name, action: "updated" });
-      return { ...skill, enabledBots: this.skillEnabledCounts().get(name) ?? 0 };
+      return { ...skill, enabledBots: this.skillEnabledCounts("windows").get(name) ?? 0 };
     } catch (error) {
       return mapSkillError(error);
     }

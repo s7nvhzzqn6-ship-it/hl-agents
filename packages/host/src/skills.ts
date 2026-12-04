@@ -5,6 +5,15 @@ import os from "node:os";
 import path from "node:path";
 import { promisify } from "node:util";
 import { assertAllowedUrl, parseSkillMarkdown, SkillRegistry } from "@hl/harness";
+import {
+  wslAvailable,
+  wslDirectoryExists,
+  wslDistro,
+  wslHome,
+  wslLinuxToUnc,
+  wslUncToLinux,
+  type WorkspaceEnvironment,
+} from "@hl/harness";
 import type { ParsedSkill, SkillMeta, SkillRoot } from "@hl/harness";
 import type {
   SkillInstallPreviewView,
@@ -72,6 +81,8 @@ export interface SkillManifest {
   schemaVersion: 1;
   skills: ManagedSkillRecord[];
   localDirs: string[];
+  /** WSL 环境的扫描目录（Linux 绝对路径） */
+  wslLocalDirs: string[];
   snapshots: SkillSnapshotRecord[];
 }
 
@@ -105,6 +116,10 @@ export interface SkillLibraryOptions {
   allowPrivateNetwork?: boolean;
   /** 初始本地扫描目录；省略时使用 ~/.codebuddy/skills 与 <root>/local */
   localDirs?: string[];
+  /** WSL 初始扫描目录（Linux 绝对路径）；省略时用发行版内 ~/.codebuddy/skills 与 ~/.hl/skills */
+  wslLocalDirs?: string[];
+  /** 测试可注入：宿主是否可用 WSL */
+  wslSupported?: () => boolean;
 }
 
 function hashContent(text: string): string {
@@ -217,6 +232,15 @@ function defaultLocalDirs(root: string): string[] {
   return [path.join(os.homedir(), ".codebuddy", "skills"), path.join(root, "local")];
 }
 
+/** WSL 侧的默认扫描目录：与宿主对称，但都在发行版内 */
+function defaultWslLocalDirs(): string[] {
+  const home = wslHome();
+  return [
+    path.posix.join(home, ".codebuddy", "skills"),
+    path.posix.join(home, ".hl", "skills"),
+  ];
+}
+
 function normalizeManifest(raw: unknown, base: SkillManifest): SkillManifest {
   if (!raw || typeof raw !== "object") return base;
   const input = raw as Partial<SkillManifest>;
@@ -249,7 +273,17 @@ function normalizeManifest(raw: unknown, base: SkillManifest): SkillManifest {
       });
     }
   }
-  return { schemaVersion: 1, skills, localDirs, snapshots };
+  // WSL 目录必须是 Linux 绝对路径；旧清单没有该字段时沿用默认值
+  const wslLocalDirs = Array.isArray(input.wslLocalDirs)
+    ? [
+        ...new Set(
+          input.wslLocalDirs.filter(
+            (value): value is string => typeof value === "string" && value.startsWith("/"),
+          ),
+        ),
+      ]
+    : base.wslLocalDirs;
+  return { schemaVersion: 1, skills, localDirs, wslLocalDirs, snapshots };
 }
 
 function normalizeVersion(raw: unknown): SkillVersionView {
@@ -401,12 +435,17 @@ function versionChanged(current: SkillVersionView, latest: SkillVersionView): bo
 export class SkillLibrary {
   readonly root: string;
   readonly registry: SkillRegistry;
+  /** WSL 侧注册表：只读扫描发行版内目录，全部按 local 来源处理 */
+  readonly wslRegistry: SkillRegistry;
 
   private readonly fetcher: typeof fetch;
   private readonly now: () => Date;
   private readonly timeoutMs: number;
   private readonly allowPrivateNetwork: boolean;
   private readonly initialLocalDirs: string[];
+  private readonly initialWslLocalDirs: string[];
+  private readonly wslSupportedProbe: () => boolean;
+  private wslSupportedCache: boolean | undefined;
   private manifest: SkillManifest | null = null;
   private scannedAt = new Date().toISOString();
 
@@ -417,7 +456,23 @@ export class SkillLibrary {
     this.timeoutMs = options.timeoutMs ?? DOWNLOAD_TIMEOUT_MS;
     this.allowPrivateNetwork = options.allowPrivateNetwork === true;
     this.initialLocalDirs = options.localDirs ?? defaultLocalDirs(this.root);
+    this.initialWslLocalDirs = options.wslLocalDirs ?? defaultWslLocalDirs();
+    this.wslSupportedProbe = options.wslSupported ?? wslAvailable;
     this.registry = new SkillRegistry({ roots: async () => this.roots() });
+    this.wslRegistry = new SkillRegistry({ roots: async () => this.wslRoots() });
+  }
+
+  /** 按运行环境取对应注册表 */
+  registryFor(environment: WorkspaceEnvironment): SkillRegistry {
+    return environment === "wsl" ? this.wslRegistry : this.registry;
+  }
+
+  /** 宿主是否可用 WSL；探测一次后缓存 */
+  wslSupported(): boolean {
+    if (this.wslSupportedCache === undefined) {
+      this.wslSupportedCache = this.wslSupportedProbe();
+    }
+    return this.wslSupportedCache;
   }
 
   async init(): Promise<void> {
@@ -427,12 +482,14 @@ export class SkillLibrary {
     const manifest = await this.loadManifest();
     if (await this.pruneMissing(manifest)) await this.saveManifest();
     await this.registry.refresh();
+    await this.wslRegistry.refresh();
   }
 
   async refresh(): Promise<SkillLibraryView> {
     const manifest = await this.loadManifest();
     const pruned = await this.pruneMissing(manifest);
     await this.registry.refresh();
+    await this.wslRegistry.refresh();
     this.scannedAt = this.now().toISOString();
     if (pruned) await this.saveManifest();
     return this.view(manifest);
@@ -446,6 +503,59 @@ export class SkillLibrary {
       warnings: this.registry.warningList(),
       scannedAt: this.scannedAt,
     };
+  }
+
+  /** WSL 侧视图：目录以 Linux 路径展示，技能一律只读 */
+  async viewWsl(manifest?: SkillManifest): Promise<SkillLibraryView> {
+    const data = manifest ?? (await this.loadManifest());
+    return {
+      skills: this.wslRegistry.list().map((meta) => this.summaryFor(meta, data)),
+      localDirs: [...data.wslLocalDirs],
+      warnings: this.wslRegistry.warningList(),
+      scannedAt: this.scannedAt,
+    };
+  }
+
+  /** WSL 侧技能详情：只读，目录转回 Linux 路径便于展示 */
+  async detailWsl(name: string): Promise<SkillView> {
+    const meta = this.wslRegistry.list().find((skill) => skill.name === name);
+    if (!meta) throw new SkillLibraryError("SKILL_NOT_FOUND", `skill not found: ${name}`);
+    let content: string;
+    try {
+      content = await readFile(meta.path, "utf8");
+    } catch {
+      throw new SkillLibraryError("SKILL_NOT_FOUND", `skill file is missing: ${name}`);
+    }
+    const parsed = parseSkillMarkdown(content);
+    return {
+      ...this.summaryFor(meta, await this.loadManifest()),
+      content,
+      body: parsed?.body ?? "",
+      dir: wslUncToLinux(meta.dir) ?? meta.dir,
+    };
+  }
+
+  async addWslLocalDir(input: string): Promise<SkillLibraryView> {
+    const dir = this.resolveWslLocalDir(input, true);
+    const manifest = await this.loadManifest();
+    if (!manifest.wslLocalDirs.includes(dir)) {
+      manifest.wslLocalDirs.push(dir);
+      await this.saveManifest();
+    }
+    await this.wslRegistry.refresh();
+    return this.viewWsl(manifest);
+  }
+
+  async removeWslLocalDir(input: string): Promise<SkillLibraryView> {
+    const dir = this.resolveWslLocalDir(input, false);
+    const manifest = await this.loadManifest();
+    const next = manifest.wslLocalDirs.filter((entry) => entry !== dir);
+    if (next.length !== manifest.wslLocalDirs.length) {
+      manifest.wslLocalDirs = next;
+      await this.saveManifest();
+    }
+    await this.wslRegistry.refresh();
+    return this.viewWsl(manifest);
   }
 
   async detail(name: string): Promise<SkillView> {
@@ -690,12 +800,22 @@ export class SkillLibrary {
     return roots;
   }
 
+  /** WSL 侧根目录：Linux 路径转成 UNC，交给宿主 fs 扫描；全部按只读本地来源处理 */
+  private async wslRoots(): Promise<SkillRoot[]> {
+    if (!this.wslSupported()) return [];
+    const manifest = this.manifest;
+    const dirs = manifest ? manifest.wslLocalDirs : this.initialWslLocalDirs;
+    const distro = wslDistro();
+    return dirs.map((dir) => ({ dir: wslLinuxToUnc(dir, distro), origin: "local" as const }));
+  }
+
   private async loadManifest(): Promise<SkillManifest> {
     if (this.manifest) return this.manifest;
     const base: SkillManifest = {
       schemaVersion: 1,
       skills: [],
       localDirs: [...this.initialLocalDirs],
+      wslLocalDirs: [...this.initialWslLocalDirs],
       snapshots: [],
     };
     try {
@@ -741,6 +861,33 @@ export class SkillLibrary {
       throw new SkillLibraryError("SKILL_SOURCE_INVALID", "local dir does not exist");
     }
     return resolved;
+  }
+
+  /**
+   * WSL 扫描目录：只接受发行版内的 Linux 绝对路径。
+   * ~ 展开用发行版的 home，而不是宿主的 os.homedir()。
+   */
+  private resolveWslLocalDir(input: string, mustExist: boolean): string {
+    const trimmed = input.trim();
+    if (!trimmed) throw new SkillLibraryError("SKILL_SOURCE_INVALID", "path is required");
+    if (!this.wslSupported()) {
+      throw new SkillLibraryError("SKILL_SOURCE_INVALID", "当前宿主没有可用的 WSL");
+    }
+    const expanded =
+      trimmed === "~" || trimmed.startsWith("~/")
+        ? `${wslHome()}${trimmed === "~" ? "" : trimmed.slice(1)}`
+        : trimmed;
+    if (!expanded.startsWith("/")) {
+      throw new SkillLibraryError(
+        "SKILL_SOURCE_INVALID",
+        "WSL 目录必须是 Linux 绝对路径，例如 /home/you/skills",
+      );
+    }
+    const normalized = path.posix.normalize(expanded);
+    if (mustExist && !wslDirectoryExists(normalized, wslDistro())) {
+      throw new SkillLibraryError("SKILL_SOURCE_INVALID", "WSL 目录不存在");
+    }
+    return normalized;
   }
 
   private summaryFor(meta: SkillMeta, manifest: SkillManifest): SkillSummaryView {

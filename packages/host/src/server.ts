@@ -67,6 +67,8 @@ export interface WebServerOptions {
   skillsDir?: string;
   // 技能本地扫描目录；测试可覆盖（空数组表示不扫默认目录）
   skillLocalDirs?: string[];
+  /** 测试可注入：宿主是否可用 WSL（默认探测 wsl.exe） */
+  skillsWslSupported?: () => boolean;
   // 可导入的其它 MCP 客户端配置；测试可覆盖
   mcpImportPaths?: Array<string | { path: string; label?: string }>;
   port?: number;
@@ -137,6 +139,8 @@ export async function startWebServer(options: WebServerOptions): Promise<Running
   const skills = new SkillLibrary({
     root: skillsDir,
     localDirs: options.skillLocalDirs,
+    // 测试与无 WSL 的部署可关闭，避免去扫发行版目录
+    wslSupported: options.skillsWslSupported,
   });
   const mcpServers = new McpServerStore(dataDir);
   const connectors = new ConnectorLibrary({
@@ -794,11 +798,16 @@ async function routeApi(
     if (segments[2] === "local-dirs") {
       if (segments.length === 3 && method === "POST") {
         const body = await readJson(req);
-        sendJson(res, 200, await ctx.manager.skillAddLocalDir(body.path));
+        sendJson(res, 200, await ctx.manager.skillAddLocalDir(body.path, body.env));
         return;
       }
       if (segments.length === 4 && method === "DELETE") {
-        sendJson(res, 200, await ctx.manager.skillRemoveLocalDir(decodeURIComponent(segments[3])));
+        const env = url.searchParams.get("env") === "wsl" ? "wsl" : "windows";
+        sendJson(
+          res,
+          200,
+          await ctx.manager.skillRemoveLocalDir(decodeURIComponent(segments[3]), env),
+        );
         return;
       }
       throw new HttpError(405, "METHOD_NOT_ALLOWED", "method not allowed");
@@ -807,7 +816,9 @@ async function routeApi(
     const name = decodeURIComponent(segments[2]);
     if (segments.length === 3) {
       if (method === "GET") {
-        sendJson(res, 200, await ctx.manager.skillDetail(name));
+        // WSL 侧技能只读，env 走 query
+        const env = url.searchParams.get("env") === "wsl" ? "wsl" : "windows";
+        sendJson(res, 200, await ctx.manager.skillDetail(name, env));
         return;
       }
       if (method === "DELETE") {
@@ -1167,7 +1178,11 @@ async function routeApi(
   if (segments[1] === "code-agents") {
     if (method === "GET" && segments.length === 2) {
       const cached = ctx.manager.codeAgentProviderViews();
-      sendJson(res, 200, cached.length > 0 ? cached : await ctx.manager.refreshCodeAgentViews());
+      sendJson(
+        res,
+        200,
+        cached.length > 0 ? ctx.manager.codeAgentProvidersView() : await ctx.manager.refreshCodeAgentViews(),
+      );
       return;
     }
     const agentEnv = url.searchParams.get("env") === "wsl" ? "wsl" : "windows";
@@ -1290,6 +1305,7 @@ async function routeApi(
             maxToolCalls: body.maxToolCalls,
             enabledTools: body.enabledTools,
             enabledSkills: body.enabledSkills,
+            enabledSkillsWsl: body.enabledSkillsWsl,
             enabledConnectors: body.enabledConnectors,
             enabledMcpServers: body.enabledMcpServers,
             enabledMcpTools: body.enabledMcpTools,
@@ -1297,6 +1313,7 @@ async function routeApi(
             reasoningEffort: body.reasoningEffort,
             codeAgent: body.codeAgent,
             codeAgentCapabilities: body.codeAgentCapabilities,
+            codeAgentCapabilitiesWsl: body.codeAgentCapabilitiesWsl,
           }),
         );
         return;

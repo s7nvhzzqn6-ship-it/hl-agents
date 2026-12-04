@@ -379,10 +379,14 @@ export interface BotSettingsView {
   availableTools: Array<{ name: string; risk: string; description: string }>;
   /** 已启用工具名 */
   enabledTools: string[];
-  /** 技能库里的全部技能，用于每 Bot 开关列表 */
+  /** 技能库里的全部技能，用于每 Bot 开关列表（Windows 环境） */
   availableSkills: SkillSummaryView[];
-  /** 已启用技能名；空数组表示全部关闭 */
+  /** 已启用技能名；空数组表示全部关闭（Windows 环境） */
   enabledSkills: string[];
+  /** WSL 环境可用技能；宿主没有 WSL 时为空数组 */
+  availableSkillsWsl: SkillSummaryView[];
+  /** WSL 环境已启用技能名；空数组表示全部关闭 */
+  enabledSkillsWsl: string[];
   /** 全局已启用的 MCP server，用于每 Bot 选择 */
   availableMcpServers: BotMcpServerView[];
   /** 该 Bot 启用的 MCP server 名；空数组表示全部关闭 */
@@ -397,8 +401,10 @@ export interface BotSettingsView {
   availableCodeAgents: CodeAgentProviderView[];
   /** 该 Bot 挂载的编码执行手；缺省表示自己干 */
   codeAgent: CodeAgentSettings | null;
-  /** 每个执行手各自的能力配置，切换 provider 不会互相覆盖 */
+  /** 每个执行手各自的能力配置，切换 provider 不会互相覆盖（Windows 环境） */
   codeAgentCapabilities: Partial<Record<CodeAgentProvider, CodeAgentCapabilitySettings>>;
+  /** WSL 环境下每个执行手的能力配置 */
+  codeAgentCapabilitiesWsl: Partial<Record<CodeAgentProvider, CodeAgentCapabilitySettings>>;
   /** workspace 是否已由 git 管理（挂载时会自动 init，仅用于展示） */
   codeAgentWorkspaceReady: boolean;
 }
@@ -1291,6 +1297,26 @@ export interface SkillLibraryView {
   localDirs: string[];
   warnings: string[];
   scannedAt: string;
+}
+
+/** 按运行环境分组的技能库：Windows 用宿主目录，WSL 用发行版内目录 */
+export interface SkillLibrariesView {
+  windows: SkillLibraryView;
+  wsl: SkillLibraryView;
+  /** 宿主是否可用 WSL；不可用时 wsl 为空视图 */
+  wslSupported: boolean;
+  /** 实际使用的发行版名 */
+  wslDistro?: string;
+}
+
+/** 按运行环境分组的执行手探测结果 */
+export interface CodeAgentProvidersView {
+  windows: CodeAgentProviderView[];
+  wsl: CodeAgentProviderView[];
+  /** 宿主是否可用 WSL；不可用时 wsl 为空数组 */
+  wslSupported: boolean;
+  /** 实际使用的发行版名 */
+  wslDistro?: string;
 }
 
 export interface SkillUpdateView {

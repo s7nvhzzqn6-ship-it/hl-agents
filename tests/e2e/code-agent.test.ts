@@ -114,6 +114,7 @@ test("code agents e2e: 主 Bot 与工作 Bot 都能挂执行手，接口暴露�
     botsDir,
     skillsDir: path.join(dataDir, "skills"),
     skillLocalDirs: [],
+    skillsWslSupported: () => false,
     port: 0,
   });
 
@@ -121,17 +122,22 @@ test("code agents e2e: 主 Bot 与工作 Bot 都能挂执行手，接口暴露�
     const cookie = await authCookie(server);
     const headers = { cookie, "content-type": "application/json" };
 
-    // 安装状态接口：只列已实现的 provider
-    const list = await json<CodeAgentProviderView[]>(server.url + "/api/code-agents", {
+    // 安装状态接口：只列已实现的 provider；按 Windows / WSL 分组
+    const list = await json<{
+      windows: CodeAgentProviderView[];
+      wsl: CodeAgentProviderView[];
+      wslSupported: boolean;
+    }>(server.url + "/api/code-agents", {
       headers,
     });
     assert.equal(list.status, 200);
-    const providers = list.body.map((entry) => entry.provider).sort();
+    const providers = list.body.windows.map((entry) => entry.provider).sort();
     assert.deepEqual(providers, ["codebuddy", "pi"]);
-    for (const entry of list.body) {
+    for (const entry of list.body.windows) {
       assert.ok(["not-installed", "needs-auth", "ready", "error"].includes(entry.status));
       assert.equal(typeof entry.routesFs, "boolean");
     }
+    assert.equal(typeof list.body.wslSupported, "boolean");
 
     // 主 Bot 也能挂：隔离按 Bot 自己的 workspace 完成，不再按 kind 限制
     const mainAttempt = await json<BotSettingsView & { error?: { code?: string } }>(
@@ -243,6 +249,7 @@ test("code agents e2e: 全局配置接口只暴露引用，密钥写进 Vault", 
     botsDir,
     skillsDir: path.join(dataDir, "skills"),
     skillLocalDirs: [],
+    skillsWslSupported: () => false,
     port: 0,
   });
 
@@ -332,6 +339,7 @@ test("code agents e2e: 执行记录接口可读，未接管时发消息返回 40
     botsDir,
     skillsDir: path.join(dataDir, "skills"),
     skillLocalDirs: [],
+    skillsWslSupported: () => false,
     port: 0,
   });
 
@@ -411,6 +419,7 @@ test("code agents e2e: 挂执行手不移除内置工具，只在提示词中引
     botsDir,
     skillsDir: path.join(dataDir, "skills"),
     skillLocalDirs: [],
+    skillsWslSupported: () => false,
     port: 0,
   });
 
@@ -520,6 +529,7 @@ test("code agents e2e: 冷启动已从配置恢复执行手派活提示词", asy
     botsDir,
     skillsDir: path.join(dataDir, "skills"),
     skillLocalDirs: [],
+    skillsWslSupported: () => false,
     port: 0,
   });
   try {

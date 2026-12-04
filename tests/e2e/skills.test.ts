@@ -42,6 +42,8 @@ async function start(
     botsDir: path.join(dataDir, "bots-registry"),
     skillsDir: path.join(dataDir, "skills"),
     skillLocalDirs,
+    // 测试不依赖真实 WSL，避免扫描宿主发行版
+    skillsWslSupported: () => false,
     port: 0,
   });
 }
@@ -84,16 +86,22 @@ test("web skills: auth, list, local dirs, detail, per-bot toggle and guards", as
     assert.equal(unauth.status, 401);
 
     const headers = { cookie: await authCookie(server) };
-    const empty = await json<{ skills: unknown[]; localDirs: string[] }>(
-      server.url + "/api/skills",
-      { headers },
-    );
+    const empty = await json<{
+      windows: { skills: unknown[]; localDirs: string[] };
+      wsl: { skills: unknown[]; localDirs: string[] };
+      wslSupported: boolean;
+    }>(server.url + "/api/skills", { headers });
     assert.equal(empty.status, 200);
-    assert.equal(empty.body.skills.length, 0);
-    assert.deepEqual(empty.body.localDirs, []);
+    assert.equal(empty.body.windows.skills.length, 0);
+    assert.deepEqual(empty.body.windows.localDirs, []);
+    // 测试宿主关闭了 WSL：分组为空且标记为不可用
+    assert.equal(empty.body.wslSupported, false);
+    assert.equal(empty.body.wsl.skills.length, 0);
 
     const added = await json<{
-      skills: Array<{ name: string; editable: boolean; origin: string; enabledBots: number }>;
+      windows: {
+        skills: Array<{ name: string; editable: boolean; origin: string; enabledBots: number }>;
+      };
     }>(server.url + "/api/skills/local-dirs", {
       method: "POST",
       headers: { ...headers, "content-type": "application/json" },
@@ -101,11 +109,11 @@ test("web skills: auth, list, local dirs, detail, per-bot toggle and guards", as
     });
     assert.equal(added.status, 200);
     assert.deepEqual(
-      added.body.skills.map((skill) => skill.name),
+      added.body.windows.skills.map((skill) => skill.name),
       ["demo"],
     );
-    assert.equal(added.body.skills[0]?.editable, false);
-    assert.equal(added.body.skills[0]?.origin, "local");
+    assert.equal(added.body.windows.skills[0]?.editable, false);
+    assert.equal(added.body.windows.skills[0]?.origin, "local");
 
     const detail = await json<{ body: string; content: string }>(
       server.url + "/api/skills/demo",

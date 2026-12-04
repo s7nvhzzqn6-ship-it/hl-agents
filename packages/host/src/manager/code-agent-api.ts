@@ -28,6 +28,7 @@ import type {
   CodeAgentProvider,
   CodeAgentProviderConfig,
   CodeAgentProviderView,
+  CodeAgentProvidersView,
 } from "@hl/protocol";
 import type { BotSettings } from "../settings.ts";
 import type { ConversationStore } from "../store.ts";
@@ -51,6 +52,8 @@ interface Ctx {
   codeAgentSessions: CodeAgentSessionStore;
   codeAgentConfigs: CodeAgentConfigStore;
   codeAgentViews: CodeAgentProviderView[];
+  codeAgentViewsWsl: CodeAgentProviderView[];
+  skills: { wslSupported(): boolean };
   codeAgentEnvByProvider: Record<string, Record<string, string>>;
   codeAgentOptionsByProvider: Record<string, Record<string, string>>;
   codeAgentModelsByProvider: Record<string, string>;
@@ -59,7 +62,8 @@ interface Ctx {
   attachedSessions: Map<string, AttachedSession>;
   ensureState(botId: string): Promise<{ profile: BotSettings }>;
   broadcastHost(event: import("@hl/protocol").HostEvent): void;
-  refreshCodeAgentViews(): Promise<CodeAgentProviderView[]>;
+  refreshCodeAgentViews(): Promise<CodeAgentProvidersView>;
+  codeAgentProvidersView(): CodeAgentProvidersView;
   refreshCodeAgentProvider(
     provider: string,
     environment?: WorkspaceEnvironment,
@@ -78,9 +82,23 @@ interface Ctx {
 
 /** 编码执行手：全局配置、安装探测、会话记录与终端接管。 */
 export const codeAgentApi = {
-  async refreshCodeAgentViews(this: Ctx, ): Promise<CodeAgentProviderView[]> {
+  async refreshCodeAgentViews(this: Ctx): Promise<CodeAgentProvidersView> {
     this.codeAgentViews = await listProviderViews();
-    return this.codeAgentViews;
+    this.codeAgentViewsWsl = this.skills.wslSupported()
+      ? await listProviderViews(agentRuntimeEnv("wsl", wslDistro())).catch(() => [])
+      : [];
+    return this.codeAgentProvidersView();
+  },
+
+  /** 两个环境的探测结果并列，供面板分别展示与安装 */
+  codeAgentProvidersView(this: Ctx): CodeAgentProvidersView {
+    const supported = this.skills.wslSupported();
+    return {
+      windows: this.codeAgentViews,
+      wsl: this.codeAgentViewsWsl,
+      wslSupported: supported,
+      wslDistro: supported ? wslDistro() : undefined,
+    };
   },
 
   /**
@@ -381,9 +399,13 @@ export const codeAgentApi = {
       skillsUnsupportedReason: adapter.skillsUnsupportedReason,
       hint: probe.hint,
     };
-    const index = this.codeAgentViews.findIndex((entry) => entry.provider === provider);
-    if (index >= 0) this.codeAgentViews[index] = view;
-    else this.codeAgentViews = [...this.codeAgentViews, view];
+    const index = (environment === "wsl" ? this.codeAgentViewsWsl : this.codeAgentViews).findIndex(
+      (entry) => entry.provider === provider,
+    );
+    const target = environment === "wsl" ? this.codeAgentViewsWsl : this.codeAgentViews;
+    if (index >= 0) target[index] = view;
+    else if (environment === "wsl") this.codeAgentViewsWsl = [...target, view];
+    else this.codeAgentViews = [...target, view];
     return view;
   },
 

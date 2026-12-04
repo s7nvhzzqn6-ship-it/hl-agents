@@ -168,7 +168,7 @@ export function CodeAgentConfigDialog({
     void api
       .skills()
       .then((view) => {
-        if (alive) setSkillNames((view.skills ?? []).map((skill) => skill.name));
+        if (alive) setSkillNames((view.windows.skills ?? []).map((skill) => skill.name));
       })
       .catch(() => undefined);
     return () => {
