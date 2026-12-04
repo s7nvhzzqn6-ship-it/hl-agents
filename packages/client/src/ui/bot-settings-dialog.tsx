@@ -67,7 +67,6 @@ export function BotSettingsDialog({
   const [providerError, setProviderError] = useState<string | null>(null);
   const [providerReload, setProviderReload] = useState(0);
   const [installing, setInstalling] = useState<string | null>(null);
-  const [providerBusy, setProviderBusy] = useState(false);
   const [configProvider, setConfigProvider] = useState<CodeAgentProviderView | null>(null);
   const [sessionProvider, setSessionProvider] = useState<CodeAgentProviderView | null>(null);
 
@@ -252,20 +251,6 @@ export function BotSettingsDialog({
       setError(err instanceof Error ? err.message : "安装失败");
     } finally {
       setInstalling(null);
-    }
-  }
-
-  async function refreshProvider(provider: string): Promise<void> {
-    setProviderBusy(true);
-    try {
-      const updated = await api.refreshCodeAgent(provider);
-      setProviders((list) =>
-        list.map((item) => (item.provider === updated.provider ? updated : item)),
-      );
-    } catch (err) {
-      setError(err instanceof Error ? err.message : "检测失败");
-    } finally {
-      setProviderBusy(false);
     }
   }
 
@@ -934,14 +919,6 @@ export function BotSettingsDialog({
 
       {tab === "codeAgent" ? (
         <div className="space-y-3">
-          <div className="rounded-xl bg-black/[0.03] p-3">
-            <div className="text-[13px] font-medium text-zinc-900">全局安装与配置</div>
-            <div className="mt-0.5 text-[11px] leading-relaxed text-zinc-500">
-              执行手在 Bot 的 workspace 里干活。安装、登录、默认模型与凭据都在这里配置；具体挂到哪个 Bot
-              在下方选择。
-            </div>
-          </div>
-
           {providers.length === 0 ? (
             providerError ? (
               <div className="rounded-xl bg-black/[0.03] px-3 py-6 text-center text-[12px] text-zinc-500">
@@ -960,132 +937,152 @@ export function BotSettingsDialog({
               </p>
             )
           ) : (
-            <section className="overflow-hidden rounded-xl bg-black/[0.03]">
-              <div className="p-1.5">
-                {providers.map((provider) => (
-                  <div
-                    key={provider.provider}
-                    className="flex min-h-12 flex-wrap items-center gap-x-3 gap-y-1 rounded-lg px-2 py-1.5"
-                  >
-                    <span className="w-[110px] shrink-0 truncate text-[13px] text-zinc-900">
-                      {provider.label}
-                    </span>
-                    <span
-                      className={
-                        "shrink-0 rounded-full px-1.5 py-0.5 text-[10px] " +
-                        (provider.status === "ready"
-                          ? "bg-emerald-500/10 text-emerald-700"
-                          : provider.status === "needs-auth"
-                            ? "bg-amber-500/10 text-amber-700"
-                            : provider.status === "not-installed"
-                              ? "bg-black/[0.06] text-zinc-500"
-                              : "bg-rose-500/10 text-rose-700")
-                      }
-                    >
-                      {provider.status === "ready"
-                        ? "就绪"
-                        : provider.status === "needs-auth"
-                          ? "需登录"
-                          : provider.status === "not-installed"
-                            ? "未安装"
-                            : "异常"}
-                    </span>
-                    <span className="min-w-0 flex-1 truncate text-[11px] text-zinc-500">
-                      {provider.version ? `v${provider.version}` : (provider.hint ?? "")}
-                    </span>
-                    {provider.status === "not-installed" ? (
-                      <button
-                        type="button"
-                        disabled={installing !== null}
-                        onClick={() => void installProvider(provider.provider)}
-                        className="shrink-0 rounded-lg bg-black/[0.06] px-2.5 py-1 text-[12px] text-zinc-700 hover:bg-black/[0.1] disabled:opacity-50"
-                      >
-                        {installing === provider.provider ? "安装中…" : "安装"}
-                      </button>
-                    ) : (
-                      <>
-                        <button
-                          type="button"
-                          disabled={providerBusy}
-                          onClick={() => void refreshProvider(provider.provider)}
-                          className="shrink-0 rounded-lg bg-black/[0.06] px-2.5 py-1 text-[12px] text-zinc-700 hover:bg-black/[0.1] disabled:opacity-50"
-                        >
-                          重新检测
-                        </button>
-                        <button
-                          type="button"
-                          onClick={() => setConfigProvider(provider)}
-                          title="配置默认模型、凭据与高级选项（全局生效）"
-                          className="shrink-0 rounded-lg bg-black/[0.06] px-2.5 py-1 text-[12px] text-zinc-700 hover:bg-black/[0.1]"
-                        >
-                          配置默认值
-                        </button>
-                        <button
-                          type="button"
-                          onClick={() => setSessionProvider(provider)}
-                          className="shrink-0 rounded-lg bg-black/[0.06] px-2.5 py-1 text-[12px] text-zinc-700 hover:bg-black/[0.1]"
-                        >
-                          会话
-                        </button>
-                      </>
-                    )}
+            <section className="rounded-xl bg-black/[0.03] p-3">
+              <div className="flex items-start justify-between gap-3">
+                <div className="min-w-0">
+                  <div className="text-[13px] font-medium text-zinc-900">执行手</div>
+                  <div className="mt-0.5 text-[11px] leading-relaxed text-zinc-500">
+                    选择编码任务交给谁；凭据、模型与能力默认值在各行的「配置默认值」里，全局生效。
                   </div>
-                ))}
-              </div>
-            </section>
-          )}
-
-          <div className="rounded-xl bg-black/[0.03] p-3">
-              <div className="text-[13px] font-medium text-zinc-900">这个 Bot 使用哪个执行手</div>
-              <div className="mt-0.5 text-[11px] text-zinc-500">
-                只影响当前 Bot；未就绪的执行手不会出现在下面。
-              </div>
-          </div>
-
-          <div className="space-y-2">
-              <div className="rounded-xl bg-black/[0.03] p-1.5">
+                </div>
                 <button
                   type="button"
-                  disabled={saving || !view}
-                  onClick={() => selectProvider(null)}
-                  className="flex h-10 w-full items-center gap-2 rounded-lg px-2 text-left hover:bg-black/[0.04]"
+                  onClick={() => setProviderReload((value) => value + 1)}
+                  className="shrink-0 rounded-lg bg-black/[0.06] px-2.5 py-1 text-[12px] text-zinc-700 transition hover:bg-black/[0.1] disabled:opacity-50"
                 >
-                  <span className="text-[13px] text-zinc-900">不使用（自己干）</span>
-                  {!view?.codeAgent ? (
-                    <span className="ml-auto text-[11px] text-emerald-600">当前</span>
-                  ) : null}
+                  重新检测
                 </button>
-                {providers
-                  .filter((provider) => provider.status === "ready")
-                  .map((provider) => (
-                    <button
-                      key={provider.provider}
-                      type="button"
-                      disabled={saving || !view}
-                      onClick={() => selectProvider(provider.provider)}
-                      className="flex h-10 w-full items-center gap-2 rounded-lg px-2 text-left hover:bg-black/[0.04]"
+              </div>
+              <div className="mt-2 space-y-1">
+                <div
+                  className={
+                    "relative min-h-10 rounded-lg transition " +
+                    (!view?.codeAgent ? "bg-white ring-1 ring-black/[0.09]" : "hover:bg-black/[0.04]")
+                  }
+                >
+                  <button
+                    type="button"
+                    disabled={saving || !view}
+                    onClick={() => selectProvider(null)}
+                    aria-label="不使用执行手"
+                    className="absolute inset-0 rounded-lg focus:outline-none focus-visible:ring-2 focus-visible:ring-zinc-400"
+                  />
+                  <div className="pointer-events-none relative flex min-h-10 items-center gap-2.5 px-2.5 py-1.5">
+                    <span
+                      className={
+                        "flex h-4 w-4 shrink-0 items-center justify-center rounded-full border " +
+                        (!view?.codeAgent ? "border-zinc-900" : "border-black/25")
+                      }
                     >
-                      <span className="text-[13px] text-zinc-900">{provider.label}</span>
-                      <span className="text-[11px] text-zinc-500">
-                        {provider.version ? `v${provider.version}` : ""}
-                      </span>
-                      {view?.codeAgent?.provider === provider.provider ? (
-                        <span className="ml-auto text-[11px] text-emerald-600">当前</span>
+                      {!view?.codeAgent ? (
+                        <span className="h-2 w-2 rounded-full bg-zinc-900" />
                       ) : null}
-                    </button>
-                  ))}
-                {providers.length > 0 && providers.every((provider) => provider.status !== "ready") ? (
-                  <p className="px-2 pb-1.5 pt-1 text-[11px] text-zinc-500">
-                    还没有就绪的执行手：先在上面安装并完成登录。
+                    </span>
+                    <span className="text-[13px] text-zinc-900">不使用（自己干）</span>
+                  </div>
+                </div>
+                {providers.map((provider) => {
+                  const active = view?.codeAgent?.provider === provider.provider;
+                  const selectable = provider.status === "ready";
+                  const chipClass =
+                    provider.status === "ready"
+                      ? "bg-emerald-500/10 text-emerald-700"
+                      : provider.status === "needs-auth"
+                        ? "bg-amber-500/10 text-amber-700"
+                        : provider.status === "not-installed"
+                          ? "bg-black/[0.06] text-zinc-500"
+                          : "bg-rose-500/10 text-rose-700";
+                  const chipLabel =
+                    provider.status === "ready"
+                      ? "就绪"
+                      : provider.status === "needs-auth"
+                        ? "需登录"
+                        : provider.status === "not-installed"
+                          ? "未安装"
+                          : "异常";
+                  return (
+                    <div
+                      key={provider.provider}
+                      className={
+                        "relative min-h-10 rounded-lg transition " +
+                        (active ? "bg-white ring-1 ring-black/[0.09]" : "hover:bg-black/[0.04]")
+                      }
+                    >
+                      <button
+                        type="button"
+                        disabled={saving || !view || !selectable}
+                        onClick={() => selectProvider(provider.provider)}
+                        aria-label={"使用 " + provider.label}
+                        title={selectable ? undefined : "先安装并完成登录后才能选用"}
+                        className="absolute inset-0 rounded-lg focus:outline-none focus-visible:ring-2 focus-visible:ring-zinc-400 disabled:cursor-not-allowed"
+                      />
+                      <div className="pointer-events-none relative flex min-h-10 items-center gap-2.5 px-2.5 py-1.5">
+                        <span
+                          className={
+                            "flex h-4 w-4 shrink-0 items-center justify-center rounded-full border " +
+                            (active ? "border-zinc-900" : "border-black/25")
+                          }
+                        >
+                          {active ? <span className="h-2 w-2 rounded-full bg-zinc-900" /> : null}
+                        </span>
+                        <span className="text-[13px] font-medium text-zinc-900">
+                          {provider.label}
+                        </span>
+                        <span className={"shrink-0 rounded-full px-1.5 py-0.5 text-[10px] " + chipClass}>
+                          {chipLabel}
+                        </span>
+                        <span className="min-w-0 flex-1 truncate font-mono text-[10.5px] text-zinc-400">
+                          {provider.version ? `v${provider.version}` : (provider.hint ?? "")}
+                        </span>
+                        <span className="pointer-events-auto ml-auto flex shrink-0 items-center gap-1.5">
+                          {provider.status === "not-installed" ? (
+                            <button
+                              type="button"
+                              disabled={installing !== null}
+                              onClick={() => void installProvider(provider.provider)}
+                              className="rounded-lg bg-black/[0.06] px-2.5 py-1 text-[12px] text-zinc-700 hover:bg-black/[0.1] disabled:opacity-50"
+                            >
+                              {installing === provider.provider ? "安装中…" : "安装"}
+                            </button>
+                          ) : (
+                            <>
+                              <button
+                                type="button"
+                                onClick={() => setConfigProvider(provider)}
+                                title="凭据、模型与能力默认值（全局生效）"
+                                className="rounded-lg bg-black/[0.06] px-2.5 py-1 text-[12px] text-zinc-700 hover:bg-black/[0.1]"
+                              >
+                                配置默认值
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => setSessionProvider(provider)}
+                                title="查看进行中的执行手会话"
+                                className="rounded-lg bg-black/[0.06] px-2.5 py-1 text-[12px] text-zinc-700 hover:bg-black/[0.1]"
+                              >
+                                会话
+                              </button>
+                            </>
+                          )}
+                        </span>
+                      </div>
+                    </div>
+                  );
+                })}
+                {providers.every((provider) => provider.status !== "ready") ? (
+                  <p className="px-2.5 pb-1 pt-1 text-[11px] text-zinc-500">
+                    还没有就绪的执行手：先安装并完成登录。
                   </p>
                 ) : null}
               </div>
+            </section>
+          )}
 
               {view?.codeAgent ? (
                 <div className="rounded-xl bg-black/[0.03] p-3">
                   <div className="text-[13px] font-medium text-zinc-900">权限</div>
                   <div className="mt-0.5 text-[11px] text-zinc-500">
-                    只读档只有在执行手自身支持时才可选，不做假约束。
+                    只读档需执行手自身支持。
                   </div>
                   <div className="mt-2 flex gap-2">
                     {(["workspace-write", "read-only"] as const).map((mode) => {
@@ -1121,7 +1118,8 @@ export function BotSettingsDialog({
                     <div className="min-w-0">
                       <div className="text-[13px] font-medium text-zinc-900">全权委托给执行手</div>
                       <div className="mt-0.5 text-[11px] leading-relaxed text-zinc-500">
-                        打开后 Skills、MCP、连接器不再注入，提示词会要求尽量把事情都派给执行手；read / write / edit / bash 仍可用，只用于查看确认等轻量操作。关闭则编码任务优先派执行手，其他任务自己用工具和 Skills 做。
+                        打开后 Skills、MCP、连接器不再注入，任务尽量派给执行手；read / write /
+                        edit / bash 仍保留，供查看与确认。
                       </div>
                     </div>
                     <Toggle
@@ -1189,9 +1187,8 @@ export function BotSettingsDialog({
                   <div className="rounded-xl bg-black/[0.03] p-3">
                     <div className="text-[13px] font-medium text-zinc-900">能力范围</div>
                     <div className="mt-0.5 text-[11px] leading-relaxed text-zinc-500">
-                      只作用于执行手，不影响 Bot 自己的工具与技能。默认跟随「{meta.label}
-                      」的全局配置（全局也没配就用执行手自身默认）；打开开关后只允许勾选的内容，且只影响当前
-                      Bot。
+                      只约束执行手，不影响 Bot 自己的工具与技能。默认跟随「{meta.label}
+                      」的全局配置；打开开关后，此 Bot 只允许勾选项。
                     </div>
                     <div className="mt-2 space-y-2">
                       {groups.map((group) => {
@@ -1269,7 +1266,6 @@ export function BotSettingsDialog({
                   </div>
                 );
               })()}
-          </div>
         </div>
       ) : null}
 

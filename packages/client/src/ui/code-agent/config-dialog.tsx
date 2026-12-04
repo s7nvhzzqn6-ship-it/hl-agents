@@ -156,13 +156,19 @@ export function CodeAgentConfigDialog({
     void api
       .mcpList()
       .then((view) => {
-        if (alive) setMcpNames(view.servers.filter((server) => server.enabled).map((server) => server.name));
+        if (alive) {
+          setMcpNames(
+            (view.servers ?? [])
+              .filter((server) => server.enabled)
+              .map((server) => server.name),
+          );
+        }
       })
       .catch(() => undefined);
     void api
       .skills()
       .then((view) => {
-        if (alive) setSkillNames(view.skills.map((skill) => skill.name));
+        if (alive) setSkillNames((view.skills ?? []).map((skill) => skill.name));
       })
       .catch(() => undefined);
     return () => {
@@ -215,6 +221,9 @@ export function CodeAgentConfigDialog({
     signature(config, envDraft, apiKey) !== snapshotRef.current;
   const problems = envIssues(envDraft);
   const envCount = Object.keys(parseEnvDraft(envDraft)).length;
+  // 桌面端热更新时前端可能是新版本、后端进程还是旧版本，旧响应里没有能力字段；
+  // 这里统一兜底，避免直接读 undefined.length 导致整页白屏。
+  const providerTools = provider.tools ?? [];
   const capabilityGroups: Array<{
     field: "tools" | "mcpServers" | "skills";
     title: string;
@@ -227,9 +236,9 @@ export function CodeAgentConfigDialog({
       field: "tools",
       title: "工具",
       hint: "只允许使用勾选的工具",
-      supported: provider.tools.length > 0,
+      supported: providerTools.length > 0,
       reason: "该执行手没有工具白名单开关",
-      options: provider.tools,
+      options: providerTools,
     },
     {
       field: "mcpServers",
@@ -423,7 +432,7 @@ export function CodeAgentConfigDialog({
   return (
     <DialogShell
       title={`${provider.label} 配置`}
-      subtitle="全局默认值；单个 Bot 仍可覆盖模型与权限"
+      subtitle="全局默认值；单个 Bot 可在「编码助手」Tab 里覆盖"
       onClose={requestClose}
       wide
       footer={
