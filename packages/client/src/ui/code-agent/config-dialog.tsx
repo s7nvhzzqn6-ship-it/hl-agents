@@ -658,7 +658,7 @@ export function CodeAgentConfigDialog({
                       "思考强度",
                       "thinking",
                       THINKING_OPTIONS,
-                      "通过 session 选项下发；只接受上面的取值。",
+                      "通过 session 选项下发；留空默认 low（更省时省钱）。",
                     )}
                   </div>
                 </div>

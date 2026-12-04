@@ -24,6 +24,7 @@ import {
   agentRuntimeEnv,
   ensurePiMcpAdapter,
   piMcpAdapterEntry,
+  resolvePiModelId,
   runtimePath,
   toLinuxPath,
   wslHome,
@@ -311,7 +312,7 @@ export class BotManager {
   /** 进行中的 @ 转发：目标 turnId → 发起方（turn 完成后回填发起方对话） */
   private readonly pendingForwards = new Map<
     string,
-    { fromBotId: string; fromTurnId: string }
+    { fromBotId: string; fromTurnId: string; targetName: string }
   >();
   /** 工具发起的 Bot 间委派边（防 A→B→A 死锁） */
   private readonly activeDelegations = new Set<string>();
@@ -1015,8 +1016,16 @@ export class BotManager {
             workspace: effectiveWorkspace,
             settings: {
               ...codeAgent,
-              // Bot 端没单独填 model 时用全局默认；都没有就交给 adapter 的 defaultModel
-              model: codeAgent.model ?? this.codeAgentModelsByProvider[codeAgent.provider],
+              // Bot 端没单独填 model 时用全局默认；pi 还必须换成它自己的模型 id，
+              // 否则续聊时会继续沿用旧 session 里更贵的模型。
+              model:
+                codeAgent.provider === "pi"
+                  ? resolvePiModelId(
+                      codeAgent.model ??
+                        this.codeAgentModelsByProvider[codeAgent.provider] ??
+                        this.config.model,
+                    )
+                  : (codeAgent.model ?? this.codeAgentModelsByProvider[codeAgent.provider]),
             },
             store: this.codeAgentSessions,
             extraEnv: this.codeAgentEnvByProvider[codeAgent.provider],
@@ -1490,7 +1499,7 @@ export class BotManager {
   private runConsolidation(botId: string): Promise<void> {
     const state = this.states.get(botId);
     if (!state || state.consolidation) return Promise.resolve();
-    if (state.record.turns.some((turn) => turn.status === "running")) {
+    if (this.hasOwnRunningTurn(state)) {
       this.scheduleConsolidation(state);
       return Promise.resolve();
     }
@@ -1933,7 +1942,7 @@ export class BotManager {
     this.broadcast(from, (seq) => ({
       type: "conversation",
       conversation: this.metaOf(from),
-      activeTurn: from.record.turns.find((turn) => turn.status === "running") ?? null,
+      activeTurn: this.activeTurnOf(from),
       lastSeq: from.seq,
       epoch: this.epoch,
       seq,
@@ -2089,6 +2098,20 @@ export class BotManager {
     };
   }
 
+  /** 当前 Bot 自己真正执行的 Turn；@ 委托的影子 Turn 不算 */
+  private activeTurnOf(state: ConversationState): TurnView | null {
+    if (!state.activeTurnId) return null;
+    const turn = state.record.turns.find((entry) => entry.id === state.activeTurnId);
+    return turn && turn.status === "running" ? turn : null;
+  }
+
+  /** 来源 Bot 自己是否有正在执行的 Turn（影子 Turn 不算） */
+  private hasOwnRunningTurn(state: ConversationState): boolean {
+    return state.record.turns.some(
+      (turn) => turn.status === "running" && !turn.forwardedTo,
+    );
+  }
+
   /**
    * 创建 Bot。内部 id 规则（统一约定）：
    * 1. 显式传 id 时优先使用，必须匹配 /^[a-z0-9][a-z0-9._-]*$/，重复直接 409；
@@ -2189,7 +2212,7 @@ export class BotManager {
   botSummaries(): BotSummary[] {
     const summaries: BotSummary[] = [];
     for (const state of this.states.values()) {
-      const active = state.record.turns.find((turn) => turn.status === "running");
+      const active = this.activeTurnOf(state);
       const unread = this.inboxUnread.get(state.record.botId) ?? 0;
       const lastTurn = this.lastTurnOf(state);
       summaries.push({
@@ -2200,7 +2223,7 @@ export class BotManager {
         group: state.group,
         status: "active",
         runtime: active ? "running" : "sleeping",
-        phase: this.botPulse(active),
+        phase: this.botPulse(active ?? undefined),
         ...(lastTurn ? { lastTurn } : {}),
         unread,
         currentActivity: active
@@ -2224,7 +2247,7 @@ export class BotManager {
     if (!state) {
       throw new HttpError(404, "BOT_NOT_FOUND", "bot not found");
     }
-    const active = state.record.turns.find((turn) => turn.status === "running");
+    const active = this.activeTurnOf(state);
     const lastTurn = this.lastTurnOf(state);
     return {
       id: botId,
@@ -2234,7 +2257,7 @@ export class BotManager {
       group: state.group,
       status: "active",
       runtime: active ? "running" : "sleeping",
-      phase: this.botPulse(active),
+      phase: this.botPulse(active ?? undefined),
       ...(lastTurn ? { lastTurn } : {}),
       unread: this.inboxUnread.get(botId) ?? 0,
       currentActivity: active
@@ -2504,16 +2527,19 @@ export class BotManager {
 
   async snapshot(botId: string, limit = 50, before?: string): Promise<ConversationSnapshot> {
     const state = await this.ensureState(botId);
-    const completed = state.record.turns.filter((turn) => turn.status !== "running");
-    let end = completed.length;
+    // 运行中的 @ 委托影子 Turn 不是来源 Bot 的 activeTurn，但要留在 turns 里显示“处理中”卡片。
+    const visible = state.record.turns.filter(
+      (turn) => turn.status !== "running" || Boolean(turn.forwardedTo),
+    );
+    let end = visible.length;
     if (before) {
-      const index = completed.findIndex((turn) => turn.id === before);
+      const index = visible.findIndex((turn) => turn.id === before);
       if (index >= 0) end = index;
     }
     const size = Math.max(1, Math.min(limit, 200));
     const start = Math.max(0, end - size);
-    const turns = completed.slice(start, end);
-    const activeTurn = state.record.turns.find((turn) => turn.status === "running") ?? null;
+    const turns = visible.slice(start, end);
+    const activeTurn = this.activeTurnOf(state);
     return {
       conversation: this.metaOf(state),
       turns,
@@ -2718,7 +2744,7 @@ export class BotManager {
         true,
       );
     }
-    if (from.record.turns.some((turn) => turn.status === "running")) {
+    if (this.hasOwnRunningTurn(from)) {
       throw new HttpError(409, "TURN_BUSY", "bot is already running a turn");
     }
     if (target.record.turns.some((turn) => turn.status === "running")) {
@@ -2757,7 +2783,9 @@ export class BotManager {
     };
     from.record.turns.push(shadow);
     from.record.clientTurns[clientTurnId] = { turnId, status: "running" };
-    from.record.status = "running";
+    // 影子 Turn 只是在来源对话里留一张委托卡片，来源 Bot 本身并没有执行，
+    // 所以不能把会话状态设为 running，否则用户会被锁在“等待/只能插话”里。
+    from.record.status = "idle";
     from.record.updatedAt = new Date().toISOString();
     await this.store
       .appendLog(fromBotId, {
@@ -2774,6 +2802,7 @@ export class BotManager {
       turnId,
       clientTurnId,
       userContent: input,
+      forwardedTo: targetId,
       ts: now,
       seq,
     }));
@@ -2783,7 +2812,12 @@ export class BotManager {
       const started = await this.startTurn(targetId, input, clientTurnId, {
         forwardedBy: fromBotId,
       });
-      this.pendingForwards.set(started.turnId, { fromBotId, fromTurnId: turnId });
+      const targetDefinition = await this.registry.get(targetId).catch(() => null);
+      this.pendingForwards.set(started.turnId, {
+        fromBotId,
+        fromTurnId: turnId,
+        targetName: targetDefinition ? this.displayName(targetDefinition) : targetId,
+      });
       return { turnId, deliveredTo: targetId };
     } catch (error) {
       shadow.status = "failed";
@@ -2791,7 +2825,7 @@ export class BotManager {
       shadow.errorCode = "FORWARD_FAILED";
       if (shadow.assistant) shadow.assistant.deliveryStatus = "failed";
       from.record.clientTurns[clientTurnId] = { turnId, status: "failed", retryable: false };
-      from.record.status = "failed";
+      from.record.status = "idle";
       from.record.updatedAt = new Date().toISOString();
       await this.saveNow(from);
       await this.appendTurnEnd(from, shadow);
@@ -2832,12 +2866,36 @@ export class BotManager {
       status: shadow.status,
       retryable: shadow.retryable,
     };
-    from.record.status =
-      shadow.status === "done" ? "idle" : shadow.status === "aborted" ? "interrupted" : "failed";
+    // 影子 Turn 的结束不代表来源 Bot 自己的对话结束：只有来源确实空闲时才把状态收回 idle。
+    if (!this.hasOwnRunningTurn(from)) from.record.status = "idle";
     from.record.updatedAt = new Date().toISOString();
+    // 把结论写回来源会话上下文，用户继续提问时来源 Bot 才能引用这次委托结果。
+    const summary = shadow.assistant?.content?.trim() ?? "";
+    if (summary) {
+      const note: Message = {
+        role: "user",
+        content:
+          "[后台委派结果] " +
+          pending.targetName +
+          (shadow.status === "done" ? " 完成「" : " 未能完成「") +
+          shadow.user.content +
+          "」：\n" +
+          summary,
+      };
+      from.runtime.appendContextMessage(note);
+      from.record.messages.push(note);
+    }
     await this.saveNow(from);
     await this.appendTurnEnd(from, shadow);
     this.broadcastHost({ type: "bot.changed", id: from.record.botId, action: "turn.ended" });
+    this.broadcast(from, (seq) => ({
+      type: "conversation",
+      conversation: this.metaOf(from),
+      activeTurn: this.activeTurnOf(from),
+      lastSeq: from.seq,
+      epoch: this.epoch,
+      seq,
+    }));
     this.broadcast(from, (seq) => ({
       type: "turn.end",
       turnId: shadow.id,
@@ -3020,9 +3078,11 @@ export class BotManager {
       );
     }
 
-    const runningTurn = state.record.turns.find((turn) => turn.status === "running");
+    const runningTurn = state.record.turns.find(
+      (turn) => turn.status === "running" && !turn.forwardedTo,
+    );
     if (runningTurn) {
-      // 只有 Bot 自己正在执行的 Turn 可以插话；影子 Turn 仍按忙处理
+      // 只有 Bot 自己正在执行的 Turn 可以插话；@ 委托的影子 Turn 不影响来源会话。
       if (state.activeTurnId !== runningTurn.id) {
         throw new HttpError(409, "TURN_BUSY", "bot is already running a turn");
       }
@@ -3144,7 +3204,7 @@ export class BotManager {
 
   async cancel(botId: string): Promise<string> {
     const state = await this.ensureState(botId);
-    const turn = state.record.turns.find((entry) => entry.status === "running");
+    const turn = this.activeTurnOf(state);
     if (!turn || !state.activeController) {
       throw new HttpError(409, "TURN_BUSY", "no running turn");
     }
@@ -3161,7 +3221,7 @@ export class BotManager {
     send({
       type: "conversation",
       conversation: this.metaOf(state),
-      activeTurn: state.record.turns.find((turn) => turn.status === "running") ?? null,
+      activeTurn: this.activeTurnOf(state),
       lastSeq: state.seq,
       epoch: this.epoch,
     });
@@ -3640,7 +3700,8 @@ export class BotManager {
   private countRunningTurns(): number {
     let count = 0;
     for (const state of this.states.values()) {
-      if (state.record.turns.some((entry) => entry.status === "running")) count += 1;
+      // 影子 Turn 不占用模型执行名额，目标 Bot 的真实 Turn 才计入。
+      if (this.hasOwnRunningTurn(state)) count += 1;
     }
     return count;
   }
@@ -3665,7 +3726,7 @@ export class BotManager {
       this.broadcast(state, (seq) => ({
         type: "conversation",
         conversation: this.metaOf(state),
-        activeTurn: state.record.turns.find((turn) => turn.status === "running") ?? null,
+        activeTurn: this.activeTurnOf(state),
         lastSeq: seq,
         seq,
         epoch: this.epoch,

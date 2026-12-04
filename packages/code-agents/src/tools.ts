@@ -108,6 +108,13 @@ function buildBrief(input: Record<string, unknown>, priorSummary?: string): stri
   const materials = text(input.materials);
   if (materials) sections.push("## 材料\n" + materials);
   sections.push("## 要求\n只在该仓库内改动。完成后用简短说明总结改了什么，不要贴大段代码。");
+  sections.push(
+    "## 执行方式\n" +
+      "- 先判断缺哪些信息，能一次读完/搜完就不要反复试探。\n" +
+      "- 相关的多条命令合并进一次 bash 调用，减少往返轮次。\n" +
+      "- 不要展示逐步推理或复述计划；只在最后给结论、改动和验证结果。\n" +
+      "- 验证通过就停止，不做任务之外的额外检查。",
+  );
   return sections.join("\n\n");
 }
 
@@ -277,13 +284,25 @@ export function createCodeAgentTools(options: CodeAgentToolsOptions): Tool[] {
 
         if (result === TIMEOUT) {
           task.status = "timedOut";
-          await store.appendRunLog(botId, taskId, `${logLines.join("\n")}\n[timeout] ${timeoutMs}ms\n`, settings.provider);
+          // 超时不能只把工具调用返回给模型、把执行手留在后台继续烧 token。
+          // 先尽力发 cancel，然后立刻关闭进程，确保不再产生后续模型调用。
+          void client.cancel().catch(() => undefined);
+          client.close();
+          client = undefined;
+          task.client = undefined;
+          activeByWorkspace.delete(workspace);
+          await store.appendRunLog(
+            botId,
+            taskId,
+            `${logLines.join("\n")}\n[timeout] ${timeoutMs}ms cancelled\n`,
+            settings.provider,
+          );
           return okResult(
             [
-              `任务 ${taskId} 超过 ${Math.round(timeoutMs / 60000)} 分钟仍未结束，已转入后台。`,
-              `可用 code_status 查看进度，或 code_cancel 收尾。`,
+              `任务 ${taskId} 超过 ${Math.round(timeoutMs / 60000)} 分钟仍未结束，已取消，避免继续消耗 token。`,
+              `建议把目标拆小或缩小验收范围后重试。`,
             ].join("\n"),
-            { taskId, timedOut: true, durationMs },
+            { taskId, timedOut: true, cancelled: true, durationMs },
           );
         }
 

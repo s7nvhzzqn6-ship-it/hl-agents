@@ -805,6 +805,42 @@ export function App() {
       if (event.type === "turn.start") {
         pendingRef.current = null;
         setSending(false);
+        if (event.forwardedTo) {
+          // @ 委托的影子 Turn：只作为来源对话里的委托卡片展示，
+          // 来源 Bot 本身没有运行，不能让输入框进入“只能插话”状态。
+          const forwardedTurn: TurnView = {
+            id: event.turnId,
+            botId,
+            clientTurnId: event.clientTurnId,
+            status: "running",
+            startedAt: event.ts,
+            forwardedTo: event.forwardedTo,
+            user: {
+              id: "user-" + event.turnId,
+              role: "user",
+              content: event.userContent,
+              attachments: event.userAttachments,
+              createdAt: event.ts,
+            },
+            assistant: {
+              id: "assistant-" + event.turnId,
+              role: "assistant",
+              content: "",
+              deliveryStatus: "pending",
+              createdAt: event.ts,
+            },
+            tools: [],
+          };
+          setActive((current) =>
+            current && current.clientTurnId === event.clientTurnId ? null : current,
+          );
+          setSnapshot((current) => {
+            if (!current) return current;
+            if (current.turns.some((turn) => turn.id === event.turnId)) return current;
+            return { ...current, turns: [...current.turns, forwardedTurn] };
+          });
+          return;
+        }
         setActive((current) => {
           if (current && current.id === event.turnId) return current;
           return {
@@ -873,7 +909,8 @@ export function App() {
 
       if (event.type === "turn.end") {
         lastSeqRef.current = Math.max(lastSeqRef.current, event.seq);
-        setActive(null);
+        // 影子 Turn 结束时用户可能正在跑另一轮，不能顺手把真正的 activeTurn 清掉。
+        setActive((current) => (current && current.id === event.turnId ? null : current));
         setSending(false);
         setStopping(false);
         pendingRef.current = null;
@@ -1144,8 +1181,14 @@ export function App() {
         }
       }, 2500);
       if (result.deliveredTo && result.deliveredTo !== botId) {
-        // @ 其他 Bot：主对话留委托卡片，点卡片打开对话弹窗
+        // @ 其他 Bot：主对话只留委托卡片，来源 Bot 保持空闲，可以继续发消息。
+        pendingRef.current = null;
+        setSending(false);
+        setActive((current) =>
+          current && current.clientTurnId === pending.clientTurnId ? null : current,
+        );
         void refreshBots();
+        void refreshSnapshot();
       }
     } catch (caught) {
       if (caught instanceof ApiError && caught.status === 401) {

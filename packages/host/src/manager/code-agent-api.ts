@@ -16,6 +16,7 @@ import {
   normalizeProviderConfig,
   probeAdapterBinary,
   releaseWorkspaceAttach,
+  resolvePiModelId,
   updateAdapter,
   type AttachedSession,
 } from "@hl/code-agents";
@@ -146,7 +147,7 @@ export const codeAgentApi = {
             `${JSON.stringify(
               {
                 defaultProvider: modelProvider,
-                defaultModel: config?.defaultModel ?? this.config.model,
+                defaultModel: resolvePiModelId(config?.defaultModel ?? this.config.model),
                 quietStartup: true,
               },
               null,
@@ -170,6 +171,11 @@ export const codeAgentApi = {
           // 配置目录不可写时仍继续：执行手可能用自己的登录态
         }
         if (config?.thinking) opts[provider] = { thought_level: config.thinking };
+        else {
+          // pi 默认是 high，简单编码/构包任务会被大量推理拖慢并放大账单。
+          // 用户没有显式配置时用 low，需要更强推理可在执行手配置里改回 high。
+          opts[provider] = { thought_level: "low" };
+        }
       } else if (provider === "codebuddy") {
         if (config?.apiKeyRef) {
           const secret = await this.vault.resolve(config.apiKeyRef).catch(() => null);
@@ -181,7 +187,10 @@ export const codeAgentApi = {
       }
 
       envs[provider] = env;
-      if (config?.defaultModel) models[provider] = config.defaultModel;
+      if (config?.defaultModel) {
+        models[provider] =
+          provider === "pi" ? resolvePiModelId(config.defaultModel) : config.defaultModel;
+      }
       if (config?.updatedAt) effective.set(provider, config.updatedAt);
     }
 

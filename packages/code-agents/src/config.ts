@@ -20,6 +20,26 @@ const AUTH_METHODS = new Set(["iOA", "external", "internal", "selfhosted", "api-
 const ENVIRONMENTS = new Set(["internal", "ioa"]);
 const MAX_TEXT = 300;
 
+/**
+ * 把宿主侧的模型名映射成执行手自己的模型 id。
+ *
+ * 宿主配置用的是 DeepSeek API 模型名（deepseek-v4-flash），pi 自己的模型目录里
+ * Flash 的 id 则是 deepseek-flash。直接把宿主名字传给 pi 会导致 set_config_option
+ * 失败并被静默忽略，续聊时继续沿用旧 session 里更贵的模型（例如 pro）。
+ */
+export function resolvePiModelId(model: string): string {
+  const value = model.trim();
+  const lower = value.toLowerCase();
+  if (
+    lower === "deepseek-v4-flash" ||
+    lower === "deepseek-v4.1-flash" ||
+    lower === "deepseek-flash"
+  ) {
+    return "deepseek-flash";
+  }
+  return value;
+}
+
 function text(value: unknown, max = MAX_TEXT): string | undefined {
   if (typeof value !== "string") return undefined;
   const trimmed = value.trim();

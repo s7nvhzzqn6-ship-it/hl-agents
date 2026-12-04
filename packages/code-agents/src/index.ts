@@ -74,4 +74,5 @@ export {
   configEnv,
   configView,
   normalizeProviderConfig,
+  resolvePiModelId,
 } from "./config.ts";

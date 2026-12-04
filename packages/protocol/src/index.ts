@@ -604,6 +604,8 @@ export type ServerEvent =
       clientTurnId: string;
       userContent: string;
       userAttachments?: AttachmentView[];
+      /** @ 委托产生的影子 Turn；值为目标 Bot id，客户端不应把它当成来源会话的 activeTurn */
+      forwardedTo?: string;
       ts: number;
       seq: number;
     }

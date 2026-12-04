@@ -10,6 +10,7 @@ import {
   AuthRequiredError,
   binaryPath,
   acquireWorkspaceAttach,
+  activeTaskFor,
   CodeAgentConfigStore,
   CodeAgentSessionStore,
   collectChanges,
@@ -19,6 +20,7 @@ import {
   createWorkspaceFs,
   isWorkspaceAttached,
   releaseWorkspaceAttach,
+  resolvePiModelId,
   readOnlyPolicy,
   resetCodeAgentLocks,
   snapshotRepo,
@@ -395,6 +397,60 @@ test("code agents: 上下文超阈值后不再续聊，只把摘要带进新会�
     await rm(workspace, { recursive: true, force: true });
     await rm(dataRoot, { recursive: true, force: true });
   }
+});
+
+test("code agents: 超时后取消并关闭执行手，避免继续消耗", async () => {
+  const workspace = await makeRepo();
+  const dataRoot = await mkdtemp(path.join(os.tmpdir(), "hl-code-timeout-"));
+  resetCodeAgentLocks();
+  try {
+    let cancelled = false;
+    let closed = false;
+    const store = new CodeAgentSessionStore(dataRoot);
+    const tools = createCodeAgentTools({
+      botId: "dev",
+      workspace,
+      settings: { provider: "pi", permission: "workspace-write" },
+      store,
+      taskTimeoutMs: 20,
+      onCreateClient: async () => ({
+        session: { sessionId: "session-timeout" },
+        prompt: () => new Promise<never>(() => undefined),
+        async cancel() {
+          cancelled = true;
+        },
+        close() {
+          closed = true;
+        },
+      }),
+    });
+
+    const result = await toolNamed(tools, "code_task").run(
+      { goal: "跑一个永远不结束的任务", acceptance: "无" },
+      context(workspace),
+    );
+    assert.equal(result.ok, true);
+    assert.equal(result.meta?.timedOut, true);
+    assert.equal(result.meta?.cancelled, true);
+    assert.equal(cancelled, true, "超时后应尝试取消执行手");
+    assert.equal(closed, true, "超时后应关闭执行手进程");
+    assert.equal(activeTaskFor(workspace), undefined, "超时任务不应继续占用 workspace");
+
+    const status = await toolNamed(tools, "code_status").run({}, context(workspace));
+    assert.equal(status.content, "none");
+  } finally {
+    resetCodeAgentLocks();
+    await rm(workspace, { recursive: true, force: true });
+    await rm(dataRoot, { recursive: true, force: true });
+  }
+});
+
+test("code agents: pi 的宿主模型名会映射成执行手模型 id", () => {
+  assert.equal(resolvePiModelId("deepseek-v4-flash"), "deepseek-flash");
+  assert.equal(resolvePiModelId("deepseek-v4.1-flash"), "deepseek-flash");
+  assert.equal(resolvePiModelId("deepseek-flash"), "deepseek-flash");
+  assert.equal(resolvePiModelId("deepseek-v4-pro"), "deepseek-v4-pro");
+  assert.equal(resolvePiModelId("openai/gpt-5.6"), "openai/gpt-5.6");
 });
 
 test("code agents: 只读挂载拒绝 ExitPlanMode，但放行普通只读工具", async () => {

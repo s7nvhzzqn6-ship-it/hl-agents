@@ -1506,6 +1506,120 @@ test("web: bot_delegate returns immediately and delivers the result later", asyn
   }
 });
 
+test("web: @mention delegation does not block the source conversation", async () => {
+  const workspace = await mkdtemp(path.join(os.tmpdir(), "hl-web-mention-async-"));
+  const dataDir = path.join(workspace, "web");
+  let server: RunningWebServer | null = null;
+  try {
+    class NonBlockingMentionProvider implements Provider {
+      readonly id = "non-blocking-mention";
+      private release: (() => void) | null = null;
+      private readonly gate = new Promise<void>((resolve) => {
+        this.release = resolve;
+      });
+      private startedResolve: (() => void) | null = null;
+      readonly started = new Promise<void>((resolve) => {
+        this.startedResolve = resolve;
+      });
+
+      releaseHelper(): void {
+        this.release?.();
+      }
+
+      async *complete(request: CompletionRequest): AsyncIterable<ProviderEvent> {
+        const system =
+          request.messages[0]?.role === "system" ? String(request.messages[0].content) : "";
+        if (system.includes("fact proposals")) {
+          yield { type: "text", delta: '{"facts":[]}' };
+          yield { type: "done", stopReason: "end" };
+          return;
+        }
+        if (system.includes("跨 Bot 委托")) {
+          yield { type: "text", delta: "委托结论：测试已完成" };
+          yield { type: "done", stopReason: "end" };
+          return;
+        }
+        if (system.includes("# 测试")) {
+          this.startedResolve?.();
+          await this.gate;
+          yield { type: "text", delta: "测试任务完成" };
+          yield { type: "done", stopReason: "end" };
+          return;
+        }
+        const prompt = request.messages.map((message) => message.content).join("\n");
+        yield {
+          type: "text",
+          delta: prompt.includes("主对话继续") ? "主对话没有被挡住" : "main ack",
+        };
+        yield { type: "done", stopReason: "end" };
+      }
+    }
+
+    const provider = new NonBlockingMentionProvider();
+    server = await start(workspace, dataDir, provider);
+    const cookie = await authCookie(server);
+    const headers = { "Content-Type": "application/json", Cookie: cookie };
+
+    const created = await fetch(server.url + "/api/bots", {
+      method: "POST",
+      headers,
+      body: JSON.stringify({ name: "测试" }),
+    });
+    assert.equal(created.status, 201);
+    const target = (await created.json()) as { id: string };
+
+    const routed = await fetch(server.url + BOT + "/turns", {
+      method: "POST",
+      headers,
+      body: JSON.stringify({ input: "@测试 跑一下测试", clientTurnId: "ct-mention-async-1" }),
+    });
+    assert.equal(routed.status, 202);
+    assert.equal(
+      ((await routed.json()) as { deliveredTo?: string }).deliveredTo,
+      target.id,
+    );
+    await provider.started;
+
+    // 影子 Turn 仍在处理中，但来源会话本身必须保持空闲，可以继续发消息。
+    const during = await conversation(server, headers);
+    assert.equal(during.activeTurn, null);
+    const card = during.turns.find(
+      (turn) => (turn as { forwardedTo?: string }).forwardedTo === target.id,
+    ) as { status: string } | undefined;
+    assert.ok(card, "delegation card should stay visible while the target is running");
+    assert.equal(card.status, "running");
+
+    const second = await fetch(server.url + BOT + "/turns", {
+      method: "POST",
+      headers,
+      body: JSON.stringify({ input: "主对话继续", clientTurnId: "ct-mention-async-2" }),
+    });
+    assert.equal(second.status, 202);
+    const after = await waitForTurns(server, headers, 2);
+    assert.equal(after.turns[1]?.assistant?.content, "主对话没有被挡住");
+
+    provider.releaseHelper();
+    let shadow: { status: string; assistant?: { content: string } } | null = null;
+    for (let attempt = 0; attempt < 100; attempt += 1) {
+      const snap = await conversation(server, headers);
+      const found = snap.turns.find(
+        (turn) => (turn as { forwardedTo?: string }).forwardedTo === target.id,
+      ) as { status: string; assistant?: { content: string } } | undefined;
+      if (found && found.status === "done") {
+        shadow = found;
+        break;
+      }
+      await new Promise((resolve) => setTimeout(resolve, 50));
+    }
+    assert.ok(shadow, "delegation card should finish after the target completes");
+    assert.equal(shadow!.status, "done");
+    assert.match(shadow!.assistant?.content ?? "", /测试已完成/);
+  } finally {
+    await server?.close().catch(() => undefined);
+    await rm(workspace, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 });
+  }
+});
+
 test("web: renamed display name stays addressable by @mention", async () => {
   const workspace = await mkdtemp(path.join(os.tmpdir(), "hl-web-rename-mention-"));
   const dataDir = path.join(workspace, "web");
