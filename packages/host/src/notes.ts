@@ -14,8 +14,8 @@ export interface PrivateNoteView {
 }
 
 /**
- * 专助手私有笔记：只落在自己的 bots/<id>/notes 下，不进入共享事实与用户可见记忆。
- * 主助手没有访问该目录的工具，文件工具也只授权自己的 memory 目录。
+ * Bot 私有笔记：只落在自己的 bots/<id>/notes 下，不进入共享事实与用户可见记忆。
+ * 其他 Bot 没有访问该目录的工具，文件工具也只授权自己的 memory 目录。
  */
 export class PrivateNotesStore {
   private readonly botsRoot: string;

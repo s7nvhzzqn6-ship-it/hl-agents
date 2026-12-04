@@ -19,10 +19,9 @@
 
 ## 2. 事实边界
 
-- 专助手的 `memoryScope.readKeys / writeKeys` 决定它能读写的记忆键；越界写入提案会被丢弃。
-- `factsToRemember` 进入 `fact-proposals` 待审核队列；接受后写入主 Bot 事实库，拒绝则不落库。
-- 后续专助手任务按 scope 合并读取事实；共享事实覆盖同键私有值。
-- 专助手私有笔记在 `~/.hl/bots/<id>/notes/`，只服务当前任务，不进入共享记忆或用户可见记忆。
+- 事实与历史检索按 Bot 隔离；不再有跨 Bot 的 `memoryScope` 过滤或共享事实覆盖。
+- 事实提案接口保留用于查看和审核历史提案；当前对话不会自动生成 `factsToRemember` 提案。
+- 每个 Bot 的私有笔记在 `~/.hl/bots/<id>/notes/`，只服务该 Bot，不进入共享记忆或用户可见记忆。
 
 ## 3. 知识库
 

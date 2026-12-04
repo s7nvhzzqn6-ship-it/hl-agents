@@ -1640,11 +1640,6 @@ export function App() {
       if (hit.botId) switchBot(hit.botId);
       return;
     }
-    if (hit.kind === "task") {
-      setPanelBotId(null);
-      setBotPanelOpen(true);
-      return;
-    }
     if (hit.botId && hit.botId !== botId) switchBot(hit.botId);
     if (hit.kind === "memory") void openPage("memory");
     else if (hit.kind === "knowledge") void openPage("knowledge");

@@ -4,7 +4,7 @@ import { watch, type FSWatcher } from "node:fs";
 import path from "node:path";
 import { createProvider, ProviderError } from "@hl/ai";
 import type { ImageInput, Message, Provider, ReasoningEffort } from "@hl/ai";
-import type { AgentRuntime, RunEvent, Tool, ToolResult } from "@hl/agent-core";
+import type { AgentRuntime, RunEvent, Tool } from "@hl/agent-core";
 import {
   buildSystemPrompt,
   connectorHintText,
@@ -46,7 +46,6 @@ import type {
   InboxView,
   ConnectorToolView,
   ConnectorView,
-  MemoryScope,
   MessageView,
   NotificationChannel,
   NotificationDeliveryView,
@@ -55,10 +54,7 @@ import type {
   SettingsView,
   SkillLibraryView,
   SkillSummaryView,
-  SpecialistProfile,
   StartTurnResult,
-  TaskStatus,
-  TaskView,
   TurnView,
   WebMeta,
 } from "@hl/protocol";
@@ -75,7 +71,6 @@ import { extractFactProposals, hasRememberCue } from "./fact-extractor.ts";
 import { EpisodeStore } from "./episodes.ts";
 import { ConnectorLibrary } from "./connector-library.ts";
 import { StablePromptCache, RetrievalCache } from "./context-cache.ts";
-import { createHistorySearchTool } from "./history-tool.ts";
 import { searchHistory } from "./history.ts";
 import { ConsolidationStore, type ConsolidationItem } from "./consolidation.ts";
 import { CHECKPOINT_RATIOS, updateSessionState } from "./session-writer.ts";
@@ -90,21 +85,14 @@ import {
 } from "./settings.ts";
 import type { ModelEntry } from "./settings.ts";
 import { ConversationStore, InboxStore, type ConversationRecord } from "./store.ts";
-import {
-  TaskStore,
-  taskView,
-  type TaskRecord,
-} from "./tasks.ts";
 import { ScheduledTaskStore, type ScheduledTaskRecord } from "./scheduled-tasks.ts";
 import { WorkflowStore } from "./workflows.ts";
 import { FileTriggerWatcher } from "./triggers/file-watcher.ts";
 import { NotificationDispatcher } from "./notifications.ts";
-import { filterFactsByScope, keyInScope, mergeSharedFacts } from "./memory-scope.ts";
 import { FactProposalStore } from "./fact-proposals.ts";
 import { PrivateNotesStore } from "./notes.ts";
 import { KnowledgeStore } from "./knowledge.ts";
 import { CredentialVault, hostAllowed } from "./vault.ts";
-import { SecretDetectedError } from "./secrets.ts";
 import { SkillLibrary } from "./skills.ts";
 import { McpServerStore } from "./mcp-servers.ts";
 import { HttpError } from "./manager/errors.ts";
@@ -113,7 +101,6 @@ import { knowledgeApi, type KnowledgeApi } from "./manager/knowledge-api.ts";
 import { vaultApi, type VaultApi } from "./manager/vault-api.ts";
 import { skillsApi, type SkillsApi } from "./manager/skills-api.ts";
 import { mcpApi, hasRunningTurn as mcpHasRunningTurn, reloadMcp as mcpReload, type McpApi } from "./manager/mcp-api.ts";
-import { taskTools, type TaskTools } from "./manager/tools/task-tools.ts";
 import { memoryTools, type MemoryTools } from "./manager/tools/memory-tools.ts";
 import { knowledgeTools, type KnowledgeTools } from "./manager/tools/knowledge-tools.ts";
 import { vaultTools, type VaultTools } from "./manager/tools/vault-tools.ts";
@@ -190,7 +177,6 @@ interface ManagerOptions {
   facts: FactStore;
   episodes: EpisodeStore;
   consolidation: ConsolidationStore;
-  tasks: TaskStore;
   scheduledTasks: ScheduledTaskStore;
   workflows?: WorkflowStore;
   factProposals: FactProposalStore;
@@ -209,8 +195,6 @@ interface ManagerOptions {
 
 export interface ConversationState {
   record: ConversationRecord;
-  kind: "main" | "sub";
-  specialist?: SpecialistProfile;
   /** 侧栏展示分组；空表示未分组 */
   group?: string;
   profile: BotSettings;
@@ -256,7 +240,6 @@ export class BotManager {
   private readonly facts: FactStore;
   private readonly episodes: EpisodeStore;
   private readonly consolidation: ConsolidationStore;
-  private readonly tasks: TaskStore;
   /** 执行手会话与运行记录，落在 <home>/web/code-agents/<botId> */
   private codeAgentSessions = new CodeAgentSessionStore("");
   /** 执行手安装状态快照；由 refreshCodeAgentViews 刷新，视图读取缓存避免每次探测 */
@@ -334,19 +317,10 @@ export class BotManager {
       timer: NodeJS.Timeout;
     }
   >();
-  /** 专助手 Bot → 当前任务 id；一个 Bot 同时只跑一个 Turn，task_report 只认这一条 */
-  private readonly botTasks = new Map<string, string>();
-  /** taskId → 请求方 Bot（默认主 Bot）；用于任务完成后异步回填结果 */
-  private readonly taskRequesters = new Map<string, { botId: string; turnId?: string }>();
   /** destructive 工具待审批请求 */
   private readonly pendingApprovals = new Map<
     string,
     { resolve: (approved: boolean) => void; timer: NodeJS.Timeout; botId: string }
-  >();
-  /** 当前任务 Turn 的访问边界：事实注入与历史检索按此过滤 */
-  private readonly botTaskAccess = new Map<
-    string,
-    { taskId: string; memoryScope: MemoryScope }
   >();
   /** 全局默认上下文预算；已有 Bot 用自己保存的 contextChars */
   private readonly maxContextChars: number;
@@ -404,7 +378,6 @@ export class BotManager {
     this.facts = options.facts;
     this.episodes = options.episodes;
     this.consolidation = options.consolidation;
-    this.tasks = options.tasks;
     this.scheduledTasks = options.scheduledTasks;
     this.workflows = options.workflows ?? new WorkflowStore(this.store.root);
     this.factProposals = options.factProposals;
@@ -585,26 +558,11 @@ export class BotManager {
       await this.knowledge.ensure(bot.id);
       await this.refreshKnowledgeSummary(bot.id);
     }
-    await this.reconcileTasks();
     await this.startScheduler();
     for (const state of this.states.values()) {
       this.scheduleConsolidation(state);
     }
     await this.recomputeUnread();
-  }
-
-  /** 重启后没有活动 Turn 的 running 任务一律中断，避免永久挂起 */
-  private async reconcileTasks(): Promise<void> {
-    for (const record of await this.tasks.listOpen()) {
-      if (record.status !== "running") continue;
-      await this.tasks.interrupt(record.brief.taskId, "HOST_RESTART").catch((error) => {
-        this.logger?.({
-          event: "web.task.reconcile.error",
-          taskId: record.brief.taskId,
-          error: error instanceof Error ? error.message : String(error),
-        });
-      });
-    }
   }
 
   private async recomputeUnread(): Promise<void> {
@@ -695,7 +653,6 @@ export class BotManager {
       const messages = state.record.messages;
       state.runtime = this.createRuntime(
         state.record.botId,
-        state.kind,
         state.profile.workspace,
         state.profile.model,
         state.profile.maxSteps,
@@ -927,7 +884,6 @@ export class BotManager {
 
   private createRuntime(
     botId: string,
-    kind: "main" | "sub",
     workspace: string,
     model: string,
     maxSteps: number,
@@ -949,8 +905,8 @@ export class BotManager {
     const mcpTools = codeOnly
       ? []
       : this.mcpToolsFor(botId, enabledMcpServers, enabledMcpTools);
-    // 编码执行手按 Bot 独立配置：只要是这个 Bot 自己显式选了 provider 才注入，
-    // 与 kind 无关（每个 Bot 都有自己的 workspace，隔离在 Bot 这一层完成）
+    // 编码执行手按 Bot 独立配置：只要是这个 Bot 自己显式选了 provider 才注入；
+    // 每个 Bot 都有自己的 workspace，隔离在 Bot 这一层完成。
     const codeTools =
       codeAgent
         ? createCodeAgentTools({
@@ -997,7 +953,7 @@ export class BotManager {
     const persona = this.soulCache.get(botId);
     const memory = this.memoryPrompt(botId);
     const knowledgeSummary = this.knowledgeSummaryCache.get(botId);
-    const rolePrompt = this.rolePromptFor(botId, kind, codeAgent);
+    const rolePrompt = this.rolePromptFor(botId, codeAgent);
     const skillMenu = codeOnly ? "" : this.skills.registry.menuText(enabledSkills ?? null);
     const connectorHint = codeOnly ? "" : connectorHintText(activeConnectorPackages);
     const harnessOptions: HarnessOptions = {
@@ -1031,12 +987,12 @@ export class BotManager {
       persona,
       memory,
       knowledgeSummary,
-      vaultTools: kind === "main",
+      vaultTools: true,
       rolePrompt,
       vaultResolver: async (binding, context) =>
         await this.resolveVaultForBot(botId, binding, context),
       extraTools: [
-        ...this.collaborationToolsFor(botId, kind),
+        ...this.collaborationToolsFor(botId),
         ...mcpTools,
         ...codeTools,
       ],
@@ -1056,7 +1012,6 @@ export class BotManager {
     const promptKey = promptFingerprint(
       JSON.stringify({
         botId,
-        kind,
         workspace,
         model: entry.model,
         maxSteps,
@@ -1177,7 +1132,7 @@ export class BotManager {
     this.soulCache.set(botId, soul);
   }
 
-  /** 工具执行边界：校验 Bot/任务权限后解密，明文只交给子进程 */
+  /** 工具执行边界：校验 Bot 归属与目标域后解密，明文只交给子进程 */
   private async resolveVaultForBot(
     botId: string,
     binding: { ref: string; env?: string; header?: string },
@@ -1194,29 +1149,6 @@ export class BotManager {
         code: "VAULT_FORBIDDEN",
         message: "credential is owned by another bot",
       };
-    }
-    const access = this.botTaskAccess.get(botId);
-    const state = this.states.get(botId);
-    if (state?.kind === "sub") {
-      if (!access) {
-        return {
-          ok: false,
-          code: "VAULT_FORBIDDEN",
-          message: "credential use requires an active task",
-        };
-      }
-      const task = await this.tasks.get(access.taskId);
-      const granted =
-        task?.brief.materials.some(
-          (material) => material.ref === item.ref || material.ref === item.id,
-        ) ?? false;
-      if (!granted) {
-        return {
-          ok: false,
-          code: "VAULT_NOT_GRANTED",
-          message: "credential is not part of the current task materials",
-        };
-      }
     }
     // 目标域 allowlist：http/browser 按 URL host 校验；bash/mcp 拿不到可信目标，一律拒绝
     let targetHost: string | undefined;
@@ -1263,7 +1195,6 @@ export class BotManager {
       ...(targetHost ? { host: targetHost } : {}),
       ...(binding.env ? { env: binding.env } : {}),
       ...(binding.header ? { header: binding.header } : {}),
-      ...(access ? { taskId: access.taskId } : {}),
     });
     const fieldSlash = ref.startsWith("vault://") ? ref.indexOf("/", "vault://".length) : -1;
     await this.vault.recordUse({
@@ -1276,18 +1207,8 @@ export class BotManager {
     return { ok: true, value };
   }
 
-  /** 当前 Turn 可见的事实：任务期间按 memoryScope 过滤，主助手看全部 */
+  /** 当前 Turn 可见的事实：按查询相关性排序注入 */
   private factsPromptFor(state: ConversationState, query = ""): string {
-    if (state.kind === "sub") {
-      const access = this.botTaskAccess.get(state.record.botId);
-      if (!access) return "";
-      const own = filterFactsByScope(state.facts, access.memoryScope);
-      const sharedState = this.states.get(DEFAULT_BOT_ID);
-      const shared = sharedState
-        ? filterFactsByScope(sharedState.facts, access.memoryScope)
-        : [];
-      return rankFactsForQuery(mergeSharedFacts(own, shared), query);
-    }
     return rankFactsForQuery(state.facts, query);
   }
 
@@ -1301,15 +1222,11 @@ export class BotManager {
     query: string,
   ): Promise<string[]> {
     if (!HISTORY_CUE.test(query)) return [];
-    const access = this.botTaskAccess.get(state.record.botId);
-    const scope = access
-      ? { taskId: access.taskId, memoryScope: access.memoryScope }
-      : undefined;
     const search = { query: query.slice(0, 500), limit: 5 };
     const hits = await this.retrievalCache.get(
-      `history|${state.record.botId}|${JSON.stringify(scope ?? null)}|${JSON.stringify(search)}`,
+      `history|${state.record.botId}|${JSON.stringify(search)}`,
       RETRIEVAL_TTL_MS,
-      () => searchHistory(this.store, this.episodes, state.record.botId, search, scope),
+      () => searchHistory(this.store, this.episodes, state.record.botId, search),
     );
     if (hits.length === 0) return [];
     const lines = [
@@ -1379,7 +1296,6 @@ export class BotManager {
   /** 在线只落队列：回合事件 +（用户明确记住时）事实提取请求 */
   private async enqueueConsolidation(state: ConversationState, turn: TurnView): Promise<void> {
     if (turn.forwardedTo) return;
-    // 专助手任务 Turn 的原文不进入用户记忆提取；共享事实只能走 TaskResult.factsToRemember。
     // 编码执行手的完整过程只存在 code-agents/<botId>/runs/*.log，never 进这里：
     // 这里只处理 turn.user.content（用户输入），且只入队非 internal 的 Turn。
     // 所以「只有输入输出进 Bot，执行细节不进记忆」是结构性保证，不靠约定。
@@ -1533,7 +1449,6 @@ export class BotManager {
   }
 
   private async applyTurnItem(state: ConversationState, item: ConsolidationItem): Promise<void> {
-    if (state.kind === "sub") return;
     const payload = item.payload as {
       userContent?: unknown;
       userMessageId?: unknown;
@@ -1575,17 +1490,7 @@ export class BotManager {
       signal,
     );
     let changed = false;
-    const writeKeys =
-      state.kind === "sub" ? state.specialist?.memoryScope.writeKeys ?? [] : null;
     for (const proposal of proposals) {
-      if (writeKeys && !keyInScope(proposal.key, writeKeys)) {
-        this.logger?.({
-          event: "web.fact.scope_dropped",
-          botId: state.record.botId,
-          key: proposal.key,
-        });
-        continue;
-      }
       const result = await this.facts.record(state.record.botId, {
         ...proposal,
         source: "user_explicit",
@@ -1616,7 +1521,6 @@ export class BotManager {
 
   private rolePromptFor(
     botId: string,
-    kind: "main" | "sub",
     codeAgentProfile?: CodeAgentSettings,
   ): string | undefined {
     // 派活标准按「任务性质」而非规模：只读查看自己来，编码活尽量交给执行手。
@@ -1637,25 +1541,13 @@ export class BotManager {
             "- code_task 返回结论与改动清单；不满意就带具体要求再派一次，不要自己重做。",
           ]
       : [];
-    if (kind === "sub") {
-      return [
-        "## 专助手职责",
-        "- 你可以直接和用户沟通；有绑定任务时按 goal 与 acceptance 执行，完成后调用 task_report 回报。",
-        "- 缺材料、越权或需要用户决定时停止猜测，用 task_report 报 needs_user，不要自行承诺。",
-        "- 需要其他领域能力时调用 ask_coordinator 向主助手求助；不要直接委派给其他专助手。",
-        "- 完成后必须调用 task_report；summary、deliverables、caveats 要完整，保留意见不得省略。",
-        "- 回报以结论、交付物与保留意见为主；工具输出和过程细节留在执行记录，不要长篇复述。",
-        ...codeAgentLines,
-      ].join("\n");
-    }
     if (botId !== DEFAULT_BOT_ID) {
-      // 工作 Bot：能直接与用户对话，不是被主 Bot 派活的专助手。
+      // 工作 Bot：所有 Bot 都可被用户直接对话，也都可以 @ 提及或委派给其他 Bot。
       return [
         "## 工作助手职责",
-        "- 你可以直接和用户沟通；用户找你聊这一类事情时自己处理，不要转给主 Bot。",
-        "- 你也可以接主 Bot 派发的任务：按 TaskBrief 判断是自己做还是交给编码执行手，自己做汇总协调，最后用 task_report 回报。",
+        "- 你可以直接和用户沟通；用户找你聊这一类事情时自己处理，不需要转给其他 Bot。",
+        "- 需要其他 Bot 的专长时用 @提及 或 bot_delegate 委派；对方在后台处理，完成后结果会自动回到本对话。",
         "- 编码执行手只负责写代码；澄清、汇报、写记忆、跨 Bot 沟通这些事由你自己做。",
-        "- 需要主 Bot 协调其他 Bot、或需要跨领域决策时，用 ask_coordinator / bot_delegate 找 @hl；不要假装自己有主 Bot 的权限。",
         "- 交付时说清结论、改动与风险，不要把工具过程倾倒给用户。",
         ...codeAgentLines,
       ].join("\n");
@@ -1663,110 +1555,30 @@ export class BotManager {
     return [
       "## 主助手职责",
       "- 用户只面对你。能一句话答清的短问直接回答，不为了用工具而派活。",
-      "- 重活先 task_list 查重、task_specialists 选人，再用 task_assign 提交完整 TaskBrief。",
-      "- task_assign 是异步提交：提交后立即回复用户，不要等待、轮询，也不要把本轮拖到专助手完成。",
-      "- 专助手完成后，结果会作为新事件回填到当前对话；收到后再转告用户，期间可以继续处理其他请求。",
-      "- 专助手通过 ask_coordinator 求助时，按同样流程为它派发新的专助手。",
-      "- 同一目标不要重复派发；对方失败或超时，向用户说明失败原因并询问是否重试。",
+      "- 需要其他 Bot 的专长时用 @提及 或 bot_delegate 轻量委派；对方完成后结果会自动回到当前对话，期间可以继续处理其他请求。",
+      "- 同一目标不要重复委派；对方失败或超时，向用户说明失败原因并询问是否重试。",
       ...codeAgentLines,
       "## 输出风格",
       "- 默认只给结论、关键结果、风险与待决项；不要复述工具调用、命令输出、内部思考或逐步执行过程。",
       "- 用户明确要求「详细步骤 / 过程 / 日志」时再展开；否则细节留在执行记录里，并提示可在「执行详情」查看。",
-      "- 转告委派结果时只给摘要与保留意见，不倾倒对方完整过程。",
+      "- 转告委派结果时只给摘要与关键结论，不倾倒对方完整过程。",
     ].join("\n");
   }
 
-  private collaborationToolsFor(botId: string, kind: "main" | "sub"): Tool[] {
-    if (kind === "sub") {
-      return [
-        createHistorySearchTool(
-          botId,
-          this.store,
-          this.episodes,
-          () => {
-            const access = this.botTaskAccess.get(botId);
-            return access
-              ? { taskId: access.taskId, memoryScope: access.memoryScope }
-              : undefined;
-          },
-          this.retrievalCache,
-        ),
-        ...this.buildSpecialistTaskTools(botId),
-        ...this.buildNoteTools(botId),
-        ...this.buildKnowledgeTools(botId),
-      ];
-    }
-    const tools = this.buildBotTools(botId);
-    if (botId === DEFAULT_BOT_ID) {
-      // 默认主 Bot 走 TaskBrief 派发；旧的 bot_delegate 仅保留给非默认 main Bot。
-      return [
-        ...tools.filter((tool) => tool.name !== "bot_delegate"),
-        ...this.buildKnowledgeTools(botId),
-        ...this.buildVaultTools(botId),
-        ...this.buildAdminTools(),
-        ...this.buildCoordinatorTools(botId),
-      ];
-    }
-    // 工作 Bot：保留自己的对话与管理工具，同时具备接任务、回报任务的能力。
-    tools.push(
-      ...this.buildSpecialistTaskTools(botId),
+  private collaborationToolsFor(botId: string): Tool[] {
+    return [
+      ...this.buildBotTools(botId),
+      ...this.buildNoteTools(botId),
       ...this.buildKnowledgeTools(botId),
       ...this.buildVaultTools(botId),
-    );
-    return tools;
+      ...(botId === DEFAULT_BOT_ID ? this.buildAdminTools() : []),
+    ];
   }
 
-
-  /** 异步派发：只启动专助手 Turn，立即返回；结果由 notifyTaskResult 回填 */
-  private async dispatchTask(
-    target: BotDefinition,
-    record: TaskRecord,
-    requesterBotId = DEFAULT_BOT_ID,
-    requesterTurnId?: string,
-  ): Promise<ToolResult> {
-    const ok = (content: string): ToolResult => ({ ok: true, content });
-    const taskId = record.brief.taskId;
-    try {
-      this.taskRequesters.set(taskId, { botId: requesterBotId, turnId: requesterTurnId });
-      await this.startTurn(
-        target.id,
-        this.renderTaskPrompt(record.brief, record.attempts.length > 0, target),
-        "task-" + taskId + "-" + randomUUID(),
-        { taskId, internal: true },
-      );
-      this.broadcastHost({ type: "task.changed", id: taskId, action: "status" });
-      return ok(
-        JSON.stringify(
-          {
-            accepted: true,
-            taskId,
-            assigneeId: target.id,
-            status: "assigned",
-            message: "已派发，结果会异步回填；请继续对话，不要等待或轮询。",
-          },
-          null,
-          2,
-        ),
-      );
-    } catch (error) {
-      this.taskRequesters.delete(taskId);
-      const settled = await this.tasks.get(taskId).catch(() => null);
-      const message = error instanceof Error ? error.message : String(error);
-      return {
-        ok: false,
-        content: settled
-          ? JSON.stringify({ task: taskView(settled), error: message }, null, 2)
-          : message,
-        error: {
-          code: error instanceof HttpError ? error.code : "TASK_DISPATCH_FAILED",
-          message,
-          retryable: false,
-        },
-      };
-    }
+  /** 当前显示名：改名可能只在 BotSettings 中，尚未同步到 registry */
+  private displayName(definition: BotDefinition): string {
+    return this.states.get(definition.id)?.profile.name ?? definition.name;
   }
-
-  /** 专助手私有笔记工具：只能读写自己的 notes 目录，拒绝明文凭证 */
 
   /** 找到可委派的目标 Bot（按名字/id/别名，排除自己） */
   private async findDelegateTarget(fromBotId: string, raw: string): Promise<BotDefinition | null> {
@@ -1986,8 +1798,6 @@ export class BotManager {
     }
   }
 
-  /** 仅默认主 Bot 注入：对话式管理其他 Bot（W4 Approvals 落地后可挂审批） */
-
   /** 每个 Bot 只有一条持续线程；没有 session id，也没有多会话 */
   private async ensureState(botId: string): Promise<ConversationState> {
     const definition = await this.registry.get(botId);
@@ -2040,7 +1850,6 @@ export class BotManager {
     const facts = await this.facts.active(botId).catch(() => [] as FactRecord[]);
     const runtime = this.createRuntime(
       botId,
-      definition.kind,
       profile.workspace,
       profile.model,
       profile.maxSteps,
@@ -2058,8 +1867,6 @@ export class BotManager {
     runtime.restoreMessages(record.messages);
     const state: ConversationState = {
       record,
-      kind: definition.kind,
-      specialist: definition.specialist,
       group: definition.group,
       profile,
       botSettings,
@@ -2112,11 +1919,11 @@ export class BotManager {
   }
 
   /**
-   * 创建 main Bot。内部 id 规则（统一约定）：
+   * 创建 Bot。内部 id 规则（统一约定）：
    * 1. 显式传 id 时优先使用，必须匹配 /^[a-z0-9][a-z0-9._-]*$/，重复直接 409；
    * 2. 名字含 ASCII 时取 ASCII slug（Researcher → researcher）；
    * 3. 纯中文名不再塌缩成 "bot"，改为 bot-<名字 sha256 前 8 位>，稳定且可区分；
-   * 4. 委派时用 id、中文名或 alias 都能命中（见 findDelegateTarget / findSpecialist）。
+   * 4. 委派时用 id、中文名或 alias 都能命中（见 findDelegateTarget）。
    */
   async createBot(input: {
     name?: unknown;
@@ -2208,10 +2015,9 @@ export class BotManager {
     return undefined;
   }
 
-  botSummaries(includeSpecialists = false): BotSummary[] {
+  botSummaries(): BotSummary[] {
     const summaries: BotSummary[] = [];
     for (const state of this.states.values()) {
-      if (!includeSpecialists && state.kind === "sub") continue;
       const active = state.record.turns.find((turn) => turn.status === "running");
       const unread = this.inboxUnread.get(state.record.botId) ?? 0;
       const lastTurn = this.lastTurnOf(state);
@@ -2219,15 +2025,7 @@ export class BotManager {
         id: state.record.botId,
         name: state.profile.name,
         ...(state.profile.avatar ? { avatar: state.profile.avatar } : {}),
-        // 唯一的主 Bot 是 DEFAULT_BOT_ID；其他 main-kind Bot 是可与人对话的工作 Bot。
-        alias:
-          state.kind === "sub"
-            ? undefined
-            : state.record.botId === DEFAULT_BOT_ID
-              ? "main"
-              : "worker",
-        kind: state.kind,
-        roleId: state.kind === "sub" ? "specialist" : "principal",
+        alias: state.record.botId === DEFAULT_BOT_ID ? "main" : "worker",
         group: state.group,
         status: "active",
         runtime: active ? "running" : "sleeping",
@@ -2252,7 +2050,7 @@ export class BotManager {
 
   botDetail(botId: string): BotDetail {
     const state = this.states.get(botId);
-    if (!state || state.kind === "sub") {
+    if (!state) {
       throw new HttpError(404, "BOT_NOT_FOUND", "bot not found");
     }
     const active = state.record.turns.find((turn) => turn.status === "running");
@@ -2262,8 +2060,6 @@ export class BotManager {
       name: state.profile.name,
       ...(state.profile.avatar ? { avatar: state.profile.avatar } : {}),
       alias: botId === DEFAULT_BOT_ID ? "main" : "worker",
-      kind: "main",
-      roleId: "principal",
       group: state.group,
       status: "active",
       runtime: active ? "running" : "sleeping",
@@ -2352,25 +2148,12 @@ export class BotManager {
         ? [{ name: "bash", risk: "destructive", description: "在 workspace 内执行命令" }]
         : []),
     ];
-    const kind = this.states.get(botId)?.kind ?? "main";
-    const collaboration =
-      kind === "sub"
-        ? [
-            createHistorySearchTool(botId, this.store, this.episodes, undefined, this.retrievalCache),
-            ...this.buildSpecialistTaskTools(botId),
-            ...this.buildNoteTools(botId),
-          ]
-        : [
-            ...(botId === DEFAULT_BOT_ID
-              ? [...this.buildAdminTools(), ...this.buildCoordinatorTools(botId)]
-              : []),
-            ...(botId === DEFAULT_BOT_ID
-              ? this.buildBotTools(botId).filter((tool) => tool.name !== "bot_delegate")
-              : [
-                  ...this.buildBotTools(botId),
-                  ...this.buildSpecialistTaskTools(botId),
-                ]),
-          ];
+    const collaboration = [
+      ...this.buildBotTools(botId),
+      ...this.buildNoteTools(botId),
+      ...this.buildKnowledgeTools(botId),
+      ...(botId === DEFAULT_BOT_ID ? this.buildAdminTools() : []),
+    ];
     const extra = collaboration.map((tool) => ({
       name: tool.name,
       risk: tool.risk,
@@ -2456,7 +2239,6 @@ export class BotManager {
       codeAgent: state.profile.codeAgent ?? null,
       codeAgentCapabilities: state.profile.codeAgentCapabilities ?? {},
       codeAgentWorkspaceReady: existsSync(path.join(state.profile.workspace, ".git")),
-      kind: state.kind,
     };
   }
 
@@ -2513,40 +2295,6 @@ export class BotManager {
         enabledBots: counts.get(skill.name) ?? 0,
       })),
     };
-  }
-
-  /** 技能库视图（全局 Skills 页） */
-  async taskViews(
-    filter: { status?: string; assigneeId?: string; limit?: number } = {},
-  ): Promise<TaskView[]> {
-    const allowed: TaskStatus[] = [
-      "draft",
-      "assigned",
-      "running",
-      "needs_user",
-      "succeeded",
-      "failed",
-      "cancelled",
-    ];
-    let status: TaskStatus | undefined;
-    if (filter.status) {
-      if (!allowed.includes(filter.status as TaskStatus)) {
-        throw new HttpError(422, "INVALID_INPUT", "invalid task status: " + filter.status);
-      }
-      status = filter.status as TaskStatus;
-    }
-    const records = await this.tasks.list({
-      status,
-      assigneeId: filter.assigneeId,
-      limit: filter.limit,
-    });
-    return records.map(taskView);
-  }
-
-  async taskView(taskId: string): Promise<TaskView> {
-    const record = await this.tasks.get(taskId);
-    if (!record) throw new HttpError(404, "TASK_NOT_FOUND", "task not found");
-    return taskView(record);
   }
 
   /** 该 Bot 是否有可插话的运行中 Turn（影子 Turn 不算） */
@@ -2727,7 +2475,7 @@ export class BotManager {
     for (const state of this.states.values()) {
       if (state.record.botId === botId) continue;
       const definition = await this.registry.get(state.record.botId);
-      if (!definition || definition.status !== "active" || definition.kind === "sub") continue;
+      if (!definition || definition.status !== "active") continue;
       const name = this.displayName(definition).toLowerCase();
       const alias = definition.alias?.toLowerCase();
       if (name === token || definition.id.toLowerCase() === token || alias === token) {
@@ -3032,7 +2780,6 @@ export class BotManager {
     options: {
       forwardedBy?: string;
       attachments?: unknown;
-      taskId?: string;
       internal?: boolean;
     } = {},
   ): Promise<StartTurnResult> {
@@ -3040,13 +2787,6 @@ export class BotManager {
       throw new HttpError(503, "HOST_CLOSING", "host is shutting down");
     }
     const state = await this.ensureState(botId);
-    if (state.kind === "sub" && !options.taskId) {
-      throw new HttpError(
-        403,
-        "BOT_NOT_USER_FACING",
-        "specialist bots cannot be addressed directly",
-      );
-    }
     const text = typeof input === "string" ? input.trim() : "";
     const attachments = await this.normalizeAttachments(botId, options.attachments);
     const attachmentContent = await prepareAttachmentContent(attachments, (relative) =>
@@ -3080,23 +2820,10 @@ export class BotManager {
       );
     }
 
-    let taskScope: MemoryScope | undefined;
-    if (options.taskId) {
-      const task = await this.tasks.get(options.taskId);
-      if (!task) throw new HttpError(404, "TASK_NOT_FOUND", "task not found");
-      taskScope = task.brief.memoryScope;
-      if (task.brief.assigneeId !== botId) {
-        throw new HttpError(409, "TASK_ASSIGNEE_MISMATCH", "task belongs to another specialist");
-      }
-      if (task.status !== "assigned" && task.status !== "needs_user") {
-        throw new HttpError(409, "TASK_NOT_ASSIGNABLE", "task is not assignable: " + task.status);
-      }
-    }
-
     const runningTurn = state.record.turns.find((turn) => turn.status === "running");
     if (runningTurn) {
-      // 只有主 Bot 自己正在执行的 Turn 可以插话；影子 Turn/专助手 Turn 仍按忙处理
-      if (state.kind !== "main" || state.activeTurnId !== runningTurn.id) {
+      // 只有 Bot 自己正在执行的 Turn 可以插话；影子 Turn 仍按忙处理
+      if (state.activeTurnId !== runningTurn.id) {
         throw new HttpError(409, "TURN_BUSY", "bot is already running a turn");
       }
       if (attachments.length > 0) {
@@ -3138,16 +2865,6 @@ export class BotManager {
 
     const now = Date.now();
     const turnId = "turn-" + randomUUID();
-    if (options.taskId) {
-      await this.tasks.startAttempt(options.taskId, turnId);
-      this.botTasks.set(botId, options.taskId);
-      this.botTaskAccess.set(botId, {
-        taskId: options.taskId,
-        memoryScope: taskScope ?? { readKeys: [], writeKeys: [], privateNotes: true },
-      });
-    } else {
-      this.botTaskAccess.delete(botId);
-    }
     const turn: TurnView = {
       id: turnId,
       botId,
@@ -3155,7 +2872,6 @@ export class BotManager {
       status: "running",
       forwardedBy: options.forwardedBy,
       internal: options.internal,
-      taskId: options.taskId,
       startedAt: now,
       user: {
         id: "msg-" + randomUUID(),
@@ -3684,105 +3400,6 @@ export class BotManager {
     return count;
   }
 
-  /** 任务结果里的共享事实只入审核队列，不直接写入事实库 */
-  private async enqueueTaskFactProposals(record: TaskRecord): Promise<void> {
-    const facts = record.result?.factsToRemember;
-    if (!facts?.length) return;
-    for (const fact of facts) {
-      try {
-        const queued = await this.factProposals.enqueue({
-          taskId: record.brief.taskId,
-          proposerId: record.brief.assigneeId,
-          targetBotId: DEFAULT_BOT_ID,
-          key: fact.key,
-          value: fact.value,
-          evidence: fact.evidence,
-          confidence: fact.confidence,
-        });
-        if (!queued.created) continue;
-        this.broadcastHost({
-          type: "proposal.changed",
-          id: queued.record.id,
-          action: "created",
-        });
-        this.logger?.({
-          event: "web.fact_proposal.enqueued",
-          proposalId: queued.record.id,
-          taskId: record.brief.taskId,
-          key: fact.key,
-        });
-      } catch (error) {
-        this.logger?.({
-          event: "web.fact_proposal.enqueue_error",
-          taskId: record.brief.taskId,
-          key: fact.key,
-          error: error instanceof Error ? error.message : String(error),
-        });
-      }
-    }
-  }
-
-  /** 内部任务 Turn 收尾：task_report 未提交时由宿主合成结果，避免静默丢单 */
-  private async completeTaskTurn(
-    state: ConversationState,
-    turn: TurnView,
-    outcome: "done" | "failed" | "aborted",
-    code?: string,
-  ): Promise<void> {
-    const taskId = turn.taskId;
-    if (!taskId) return;
-    try {
-      const record = await this.tasks.get(taskId);
-      if (!record || record.status !== "running") return;
-      const text = (turn.assistant?.content ?? "").trim();
-      if (outcome === "done") {
-        await this.tasks.finish(taskId, {
-          taskId,
-          status: "succeeded",
-          summary: (text || "专助手执行完毕但未返回文字结果").slice(0, 3_900),
-          caveats: ["未按契约回报，结果由宿主从答复合成"],
-        });
-      } else {
-        const reason = code ?? (outcome === "aborted" ? "ABORTED" : "TASK_TURN_FAILED");
-        await this.tasks.finish(taskId, {
-          taskId,
-          status: "failed",
-          summary: (
-            "专助手执行未完成（" + reason + "）" + (text ? "；已完成部分：" + text : "")
-          ).slice(0, 3_900),
-          caveats: text ? ["失败前的输出已附在 summary"] : ["专助手未返回任何结果"],
-        });
-      }
-      this.broadcastHost({ type: "task.changed", id: taskId, action: "result" });
-    } catch (error) {
-      if (error instanceof SecretDetectedError) {
-        await this.tasks.interrupt(taskId, "SECRET_DETECTED").catch(() => undefined);
-      }
-      this.logger?.({
-        event: "web.task.complete.error",
-        botId: state.record.botId,
-        turnId: turn.id,
-        taskId,
-        error: error instanceof Error ? error.message : String(error),
-      });
-    }
-  }
-
-  /** 任务完成后把紧凑结果异步回填请求方；不等待主 Bot 回复 */
-  private async notifyTaskResult(taskId: string, turn: TurnView): Promise<void> {
-    const requester = this.taskRequesters.get(taskId);
-    if (!requester) return;
-    this.taskRequesters.delete(taskId);
-    const record = await this.tasks.get(taskId);
-    if (!record?.result) return;
-    await this.deliverAsyncNote(
-      requester.botId,
-      formatTaskResultNote(record),
-      "后台任务结果已回填，请把结论和保留意见转告用户。",
-      { event: "web.task.notify.error", taskId, turnId: turn.id },
-    );
-  }
-
   /** 把异步事件写入目标 Bot 会话；忙时走 steer 队列，空闲时触发一次内部 Turn */
   private async deliverAsyncNote(
     botId: string,
@@ -3885,8 +3502,6 @@ export class BotManager {
           this.retrievalCache.invalidate();
           // 在线只落待整合队列；提升事实与情景写入交给空闲 Worker
           await this.enqueueConsolidation(state, turn);
-          await this.completeTaskTurn(state, turn, "done");
-          await this.notifyTaskResult(turn.taskId ?? "", turn);
           turn.status = "done";
           turn.endedAt = Date.now();
           turn.usage = usage;
@@ -3955,12 +3570,6 @@ export class BotManager {
       if (state.activeTurnId === turn.id) state.activeTurnId = null;
       state.activeController = null;
       state.activeRun = null;
-      if (turn.taskId && this.botTasks.get(turn.botId) === turn.taskId) {
-        this.botTasks.delete(turn.botId);
-      }
-      if (turn.taskId && this.botTaskAccess.get(turn.botId)?.taskId === turn.taskId) {
-        this.botTaskAccess.delete(turn.botId);
-      }
       await this.resumeLeftoverSteer(state, turn);
     }
   }
@@ -4057,8 +3666,6 @@ export class BotManager {
     retryable: boolean,
     aborted: boolean,
   ): Promise<void> {
-    await this.completeTaskTurn(state, turn, aborted ? "aborted" : "failed", code);
-    await this.notifyTaskResult(turn.taskId ?? "", turn);
     turn.status = aborted ? "aborted" : "failed";
     turn.endedAt = Date.now();
     turn.errorCode = code;
@@ -4174,37 +3781,6 @@ function formatBytes(size: number): string {
   return (size / (1024 * 1024)).toFixed(1) + " MB";
 }
 
-/** 子 Bot 协作请求的主 Bot 注入文本 */
-/** 异步回填给主 Bot 的紧凑结果：保留意见与待决项必须全文 inline */
-function formatTaskResultNote(record: TaskRecord): string {
-  const result = record.result;
-  const lines = [
-    "[后台任务结果] " + record.brief.taskId,
-    "状态：" + record.status,
-    "目标：" + record.brief.goal,
-    "结论：" + (result?.summary ?? "无结果"),
-  ];
-  if (result?.caveats?.length) {
-    lines.push("保留意见：", ...result.caveats.map((item) => "- " + item));
-  }
-  if (result?.userDecisionsNeeded?.length) {
-    lines.push("待用户决定：", ...result.userDecisionsNeeded.map((item) => "- " + item));
-  }
-  if (result?.nextSuggested) lines.push("建议下一步：" + result.nextSuggested);
-  if (result?.deliverables?.length) {
-    lines.push(
-      "交付物：",
-      ...result.deliverables.map((item) => {
-        const label = item.label || item.kind || "交付物";
-        return "- " + label + (item.ref ? " → " + item.ref : "");
-      }),
-    );
-  }
-  lines.push("完整记录可用 task_detail 按 taskId 查看。");
-  const text = lines.join("\n");
-  return text.length > 8_000 ? text.slice(0, 8_000) + "\n[truncated]" : text;
-}
-
 /** 附件以 manifest 形式进入模型输入；文件本身留在 workspace，由工具按需读取 */
 function attachmentManifest(attachments: AttachmentView[]): string {
   if (attachments.length === 0) return "";
@@ -4227,7 +3803,6 @@ export interface BotManager
     VaultApi,
     SkillsApi,
     McpApi,
-    TaskTools,
     MemoryTools,
     KnowledgeTools,
     VaultTools,
@@ -4249,7 +3824,6 @@ Object.assign(
   vaultApi,
   skillsApi,
   mcpApi,
-  taskTools,
   memoryTools,
   knowledgeTools,
   vaultTools,

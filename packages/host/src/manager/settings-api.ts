@@ -56,7 +56,6 @@ interface Ctx {
   metaOf(state: ConversationState): ConversationMeta;
   createRuntime(
     botId: string,
-    kind: "main" | "sub",
     workspace: string,
     model: string,
     maxSteps: number,
@@ -608,7 +607,6 @@ export const settingsApi = {
       const messages = state.record.messages;
       state.runtime = this.createRuntime(
         botId,
-        state.kind,
         profile.workspace,
         profile.model,
         profile.maxSteps,

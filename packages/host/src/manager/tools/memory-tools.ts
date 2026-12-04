@@ -14,7 +14,7 @@ interface Ctx {
   delegateToBot(fromBotId: string, raw: string, task: string): Promise<string>;
 }
 
-/** 记忆与协作类工具：专助手私有笔记、Bot 间异步委派、历史检索。 */
+/** 记忆与协作类工具：Bot 私有笔记、Bot 间异步委派、历史检索。 */
 export const memoryTools = {
   buildNoteTools(this: Ctx, botId: string): Tool[] {
     const ok = (content: string): ToolResult => ({ ok: true, content });
@@ -27,7 +27,7 @@ export const memoryTools = {
       {
         name: "note_write",
         description:
-          "Write a private note for this specialist only. Notes are isolated from the user and other bots; " +
+          "Write a private note for this bot only. Notes are isolated from other bots; " +
           "never store passwords, OTP codes, card numbers or other credentials.",
         risk: "write",
         idempotent: true,
@@ -58,7 +58,7 @@ export const memoryTools = {
       },
       {
         name: "note_read",
-        description: "Read one of this specialist's private notes by file name.",
+        description: "Read one of this bot's private notes by file name.",
         risk: "read",
         idempotent: true,
         inputSchema: {
@@ -79,7 +79,7 @@ export const memoryTools = {
       },
       {
         name: "note_list",
-        description: "List this specialist's private notes.",
+        description: "List this bot's private notes.",
         risk: "read",
         idempotent: true,
         inputSchema: { type: "object", properties: {}, additionalProperties: false },
@@ -134,7 +134,7 @@ export const memoryTools = {
           }
         },
       },
-      createHistorySearchTool(botId, this.store, this.episodes, undefined, this.retrievalCache),
+      createHistorySearchTool(botId, this.store, this.episodes, this.retrievalCache),
     ];
   },
 };

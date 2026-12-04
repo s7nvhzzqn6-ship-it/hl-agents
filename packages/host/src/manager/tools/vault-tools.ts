@@ -172,7 +172,6 @@ export const vaultTools = {
     ];
   },
 
-  /** 专助手工具：只允许给当前 Turn 绑定的任务写入 TaskResult */
 };
 
 export type VaultTools = {

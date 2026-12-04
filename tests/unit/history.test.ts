@@ -9,7 +9,6 @@ function turn(
   at: string,
   user: string,
   assistant = "",
-  taskId?: string,
 ): ConversationLogEntry {
   const time = Date.parse(at);
   return {
@@ -25,7 +24,6 @@ function turn(
       user: { id: "msg-" + id, role: "user", content: user, createdAt: time },
       assistant: { id: "assistant-" + id, role: "assistant", content: assistant, createdAt: time },
       tools: [],
-      ...(taskId ? { taskId } : {}),
     },
   };
 }
@@ -47,26 +45,6 @@ function episode(
     ...(relatedKeys ? { relatedKeys } : {}),
   };
 }
-
-test("history: scoped retrieval hides other domains and other tasks", () => {
-  const episodes = [
-    episode("health", "2026-11-27T01:00:00.000Z", "体检预约在 A 院区", "e1", ["user.health"]),
-    episode("calendar", "2026-11-27T01:10:00.000Z", "周会安排", "e2", ["user.calendar"]),
-    episode("unscoped", "2026-11-27T01:20:00.000Z", "体检预约在 C 院区", "e3"),
-  ];
-  const log = [
-    turn("1", "2026-11-27T02:00:00.000Z", "体检预约在 A 院区", "收到", "task-1"),
-    turn("2", "2026-11-27T03:00:00.000Z", "体检预约在 B 院区", "收到", "task-2"),
-  ];
-  const hits = rankHistory(episodes, log, { query: "体检预约" }, {
-    taskId: "task-1",
-    memoryScope: { readKeys: ["user.health"], writeKeys: [], privateNotes: true },
-  });
-  assert.ok(hits.length > 0);
-  assert.ok(hits.every((hit) => !hit.text.includes("B 院区")));
-  assert.ok(hits.every((hit) => !hit.text.includes("周会安排")));
-  assert.ok(hits.every((hit) => !hit.text.includes("C 院区")));
-});
 
 test("history: Chinese question finds an earlier detail in the full log", () => {
   const log = [

@@ -10,9 +10,7 @@ import {
   FactStore,
   PrivateNotesStore,
   SecretDetectedError,
-  TaskStore,
   assertNoSecret,
-  buildTaskBrief,
   detectSecret,
 } from "@hl/host";
 
@@ -29,40 +27,6 @@ test("secrets: detects common credential forms without matching vault refs", () 
     () => assertNoSecret("密码：hunter2", "goal"),
     (error: unknown) => error instanceof SecretDetectedError && error.kind === "password",
   );
-});
-
-test("secrets: task records reject credential values", async () => {
-  const dir = await mkdtemp(path.join(os.tmpdir(), "hl-secret-task-"));
-  try {
-    assert.throws(
-      () =>
-        buildTaskBrief({
-          assigneeId: "health",
-          domain: "health",
-          goal: "登录医院账号",
-          acceptance: ["登录成功"],
-          materials: [{ kind: "text", label: "账号", content: "密码：hunter2" }],
-        }),
-      /password secret/,
-    );
-    const store = new TaskStore(path.join(dir, "web"));
-    await assert.rejects(
-      () =>
-        store.create({
-          assigneeId: "health",
-          domain: "health",
-          goal: "登录医院账号",
-          acceptance: ["登录成功"],
-          constraints: ["验证码：123456"],
-        }),
-      /otp secret/,
-    );
-    const tasksDir = path.join(dir, "web", "tasks");
-    const files = await readdir(tasksDir).catch(() => []);
-    assert.equal(files.length, 0);
-  } finally {
-    await rm(dir, { recursive: true, force: true });
-  }
 });
 
 test("secrets: facts, episodes, proposals and notes reject credentials", async () => {

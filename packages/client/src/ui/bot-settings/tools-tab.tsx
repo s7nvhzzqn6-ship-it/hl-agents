@@ -70,14 +70,14 @@ export function ToolsTab({
         "image_generate",
       ]);
       const isMemoryTool = (name: string): boolean =>
-        name === "history_search" || name.startsWith("task_") || name.startsWith("note_");
+        name === "history_search" || name.startsWith("note_");
       const groups = [
         {
           title: "文件与命令",
           tools: all.filter((tool) => fileTools.has(tool.name)).filter(matches),
         },
         {
-          title: "任务与记忆",
+          title: "记忆",
           tools: all.filter((tool) => isMemoryTool(tool.name)).filter(matches),
         },
         {

@@ -300,7 +300,7 @@ function TaskEditor({
             <p className="mt-1 text-[12px] text-zinc-700" data-testid="scheduled-task-bot-auto">
               自动使用 {bots.find((bot) => bot.id === botId)?.name ?? "当前 Bot"}
               <span className="ml-1 text-zinc-400">
-                {initial?.botId && initial.botId !== botId ? "（沿用原 Bot）" : "（当前 Bot，可按需分派专助手）"}
+                {initial?.botId && initial.botId !== botId ? "（沿用原 Bot）" : "（当前 Bot）"}
               </span>
             </p>
             <span className="mt-1.5 block text-[11px] text-zinc-400">

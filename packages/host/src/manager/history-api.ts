@@ -6,7 +6,6 @@ import type {
   ScheduledTasksView,
   SearchHit,
   SearchView,
-  TaskView,
 } from "@hl/protocol";
 import type { KnowledgeStore } from "../knowledge.ts";
 import type { ConversationStore } from "../store.ts";
@@ -20,9 +19,8 @@ const HISTORY_SCAN_LIMIT = 1000;
 interface Ctx {
   store: ConversationStore;
   knowledge: KnowledgeStore;
-  botSummaries(includeSpecialists?: boolean): BotSummary[];
+  botSummaries(): BotSummary[];
   memoryFacts(botId: string): Promise<{ facts: FactView[]; pendingCount: number }>;
-  taskViews(filter: { status?: string; assigneeId?: string; limit?: number }): Promise<TaskView[]>;
   scheduledTasksView(botId?: string): Promise<ScheduledTasksView>;
   workflowsView(botId?: string): Promise<{ workflows: Array<{ id: string; name: string; updatedAt: number; enabled: boolean }> }>;
 }
@@ -93,14 +91,13 @@ export const historyApi: HistoryApi = {
     const text = query.trim();
     if (!text) return { query: "", hits: [] };
     const limit = Math.max(1, Math.min(Math.trunc(options.limit ?? GROUP_LIMIT), 20));
-    const bots = this.botSummaries(true).filter((bot) => bot.status !== "retired");
+    const bots = this.botSummaries().filter((bot) => bot.status !== "retired");
     const names = new Map(bots.map((bot) => [bot.id, bot.name]));
     const botIds = options.botId ? [options.botId] : bots.map((bot) => bot.id);
     const hits: SearchHit[] = [];
     const conversationHits: SearchHit[] = [];
     const memoryHits: SearchHit[] = [];
     const knowledgeHits: SearchHit[] = [];
-    const taskHits: SearchHit[] = [];
     const scheduledHits: SearchHit[] = [];
     const workflowHits: SearchHit[] = [];
     const botHits: SearchHit[] = [];
@@ -188,31 +185,7 @@ export const historyApi: HistoryApi = {
       }
     }
 
-    // 4) 任务
-    try {
-      const tasks = await this.taskViews({ limit: 200 });
-      for (const task of tasks) {
-        if (taskHits.length >= limit) break;
-        if (!matches(task.goal + " " + task.domain, text)) continue;
-        pushCapped(
-          taskHits,
-          {
-            kind: "task",
-            id: task.taskId,
-            botId: task.assigneeId,
-            title: task.goal,
-            snippet: snippetOf(task.goal, text),
-            meta: `${botLabel(names, task.assigneeId)} · ${task.status}`,
-            at: task.updatedAt,
-          },
-          limit,
-        );
-      }
-    } catch {
-      // 任务存储不可用时忽略
-    }
-
-    // 5) 定时任务
+    // 4) 定时任务
     try {
       const view = await this.scheduledTasksView(options.botId);
       for (const task of view.tasks) {
@@ -236,7 +209,7 @@ export const historyApi: HistoryApi = {
       // 定时任务存储不可用时忽略
     }
 
-    // 6) 工作流
+    // 5) 工作流
     try {
       const view = await this.workflowsView(options.botId);
       for (const workflow of view.workflows) {
@@ -259,7 +232,7 @@ export const historyApi: HistoryApi = {
       // 工作流存储不可用时忽略
     }
 
-    // 7) Bot
+    // 6) Bot
     for (const bot of bots) {
       if (botHits.length >= limit) break;
       const haystack = [bot.name, bot.alias ?? "", bot.purpose ?? "", bot.group ?? ""].join(" ");
@@ -272,7 +245,7 @@ export const historyApi: HistoryApi = {
           botId: bot.id,
           title: bot.name,
           snippet: bot.purpose || "Bot",
-          meta: bot.kind === "main" ? "主 Bot" : "专助手",
+          meta: "Bot",
         },
         limit,
       );
@@ -282,7 +255,6 @@ export const historyApi: HistoryApi = {
       ...conversationHits,
       ...memoryHits,
       ...knowledgeHits,
-      ...taskHits,
       ...scheduledHits,
       ...workflowHits,
       ...botHits,

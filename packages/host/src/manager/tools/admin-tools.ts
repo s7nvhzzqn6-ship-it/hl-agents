@@ -2,7 +2,7 @@ import type { BotSettingsView, BotSummary } from "@hl/protocol";
 import type { Tool, ToolResult } from "@hl/agent-core";
 
 interface Ctx {
-  botSummaries(includeSpecialists?: boolean): BotSummary[];
+  botSummaries(): BotSummary[];
   createBot(input: {
     name?: unknown;
     alias?: unknown;
@@ -35,10 +35,9 @@ export const adminTools = {
         inputSchema: { type: "object", properties: {}, additionalProperties: false },
         run: async () => {
           try {
-            const bots = this.botSummaries(true).map((bot) => ({
+            const bots = this.botSummaries().map((bot) => ({
               id: bot.id,
               name: bot.name,
-              kind: bot.kind,
               status: bot.status,
               runtime: bot.runtime,
               currentActivity: bot.currentActivity?.title,
@@ -52,7 +51,7 @@ export const adminTools = {
       {
         name: "bot_create",
         description:
-          "Create a new main bot. Returns the created bot summary. " +
+          "Create a new bot. Returns the created bot summary. " +
           "Pass id explicitly for a stable ASCII id (recommended for Chinese names); otherwise the id is derived from the name.",
         risk: "write",
         idempotent: false,

@@ -27,7 +27,6 @@ import { SessionStateStore } from "./session-state.ts";
 import { FactStore } from "./facts.ts";
 import { EpisodeStore } from "./episodes.ts";
 import { ConsolidationStore } from "./consolidation.ts";
-import { TaskStore } from "./tasks.ts";
 import { nextRunAfter, ScheduledTaskStore } from "./scheduled-tasks.ts";
 import { WorkflowStore } from "./workflows.ts";
 import { FactProposalStore } from "./fact-proposals.ts";
@@ -148,7 +147,6 @@ export async function startWebServer(options: WebServerOptions): Promise<Running
   const facts = new FactStore(registry.root);
   const episodes = new EpisodeStore(registry.root);
   const consolidation = new ConsolidationStore(registry.root);
-  const tasks = new TaskStore(dataDir);
   const scheduledTasks = new ScheduledTaskStore(dataDir);
   const workflows = new WorkflowStore(dataDir);
   const factProposals = new FactProposalStore(dataDir);
@@ -177,7 +175,6 @@ export async function startWebServer(options: WebServerOptions): Promise<Running
       facts,
       episodes,
       consolidation,
-      tasks,
       scheduledTasks,
       workflows,
       factProposals,
@@ -1082,27 +1079,6 @@ async function routeApi(
       return;
     }
     throw new HttpError(404, "NOT_FOUND", "unknown workflow route");
-  }
-
-  if (url.pathname === "/api/tasks") {
-    if (method !== "GET") throw new HttpError(405, "METHOD_NOT_ALLOWED", "method not allowed");
-    const limitRaw = Number(url.searchParams.get("limit") ?? "100");
-    sendJson(
-      res,
-      200,
-      await ctx.manager.taskViews({
-        status: url.searchParams.get("status") ?? undefined,
-        assigneeId: url.searchParams.get("assigneeId") ?? undefined,
-        limit: Number.isFinite(limitRaw) ? limitRaw : 100,
-      }),
-    );
-    return;
-  }
-
-  if (segments[1] === "tasks" && segments[2] && segments.length === 3) {
-    if (method !== "GET") throw new HttpError(405, "METHOD_NOT_ALLOWED", "method not allowed");
-    sendJson(res, 200, await ctx.manager.taskView(decodeURIComponent(segments[2])));
-    return;
   }
 
   if (url.pathname === "/api/bots") {

@@ -17,7 +17,7 @@
 
 ## 会话与日志
 
-- 会话记录：`~/.hl/web/code-agents/<botId>/`；运行日志按 provider 合并为 `<provider>.log`，包含完整 TaskBrief。
+- 会话记录：`~/.hl/web/code-agents/<botId>/`；运行日志按 provider 合并为 `<provider>.log`，包含完整任务 brief。
 - 「会话」面板可接管当前执行手进程直接交互；关闭面板会自动退出接管并释放 workspace。
 - 接管期间 `code_task` 返回 `BUSY`；有存活客户端的超时任务同样不允许接管。
 

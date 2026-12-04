@@ -9,10 +9,10 @@
 | `packages/ai` | Provider 契约、每供应商独立适配器、流式输出与用量 |
 | `packages/agent-core` | Agent 循环、工具与事件类型 |
 | `packages/harness` | 共享 Agent 运行时、配置解析、内置工具 `read/write/edit/bash` |
-| `packages/protocol` | host 与 client 共享的 Bot、Task、Memory、Schedule 等类型 |
-| `packages/host` | HTTP/SSE 服务、BotManager、任务、记忆、MCP、Skills、Connectors、定时任务与各类 JSON 存储；`src/manager/` 存放按领域拆出的 API 门面层 |
+| `packages/protocol` | host 与 client 共享的 Bot、Memory、Schedule 等类型 |
+| `packages/host` | HTTP/SSE 服务、BotManager、记忆、MCP、Skills、Connectors、定时任务与各类 JSON 存储；`src/manager/` 存放按领域拆出的 API 门面层 |
 | `packages/code-agents` | pi / CodeBuddy 执行手适配、`code_task` 等工具与会话日志存储 |
-| `packages/client` | React UI：App、聊天、设置、任务、记忆、知识库、技能、MCP、连接器与定时任务面板 |
+| `packages/client` | React UI：App、聊天、设置、记忆、知识库、技能、MCP、连接器与定时任务面板 |
 | `apps/web` | Vite 静态站点壳 |
 | `apps/desktop` | Electron 桌面壳；有可用配置时内嵌 host，否则显示连接页 |
 
@@ -22,10 +22,10 @@
 
 - `knowledge-api.ts` / `vault-api.ts` / `skills-api.ts` / `mcp-api.ts`：领域 CRUD 与视图
 - `scheduled-api.ts` / `connector-api.ts` / `code-agent-api.ts` / `memory-api.ts` / `settings-api.ts` / `uploads.ts`：定时任务、连接器、执行手、记忆、设置与附件
-- `tools/`：按领域拆出的工具构建器（任务与协作、知识库、Vault、笔记与委派、Bot 管理）
+- `tools/`：按领域拆出的工具构建器（协作、知识库、Vault、笔记与委派、Bot 管理）
 - `errors.ts`：统一的 `HttpError`
 
-核心 `manager.ts` 只保留状态与编排：`init` / `close`、`ensureState`、runtime 构建、Turn 主链路、任务派发与事件广播。新增领域逻辑优先放进 `manager/`，避免核心类继续膨胀。
+核心 `manager.ts` 只保留状态与编排：`init` / `close`、`ensureState`、runtime 构建、Turn 主链路与事件广播。新增领域逻辑优先放进 `manager/`，避免核心类继续膨胀。
 
 `packages/client/src/ui/` 以 `App.tsx` 为壳：`ui/app/` 放通用展示组件与格式化工具，`ui/knowledge/`、`ui/mcp/`、`ui/code-agent/`、`ui/bot-settings/`、`ui/vault/`、`ui/global-settings/` 放对应面板的纯函数与子组件；面板本身只保留状态与编排；知识库、MCP、设置等重面板通过 `React.lazy` 按需加载，首屏只带主对话壳。`ui/app/chunk-preload.ts` 集中登记这些 chunk：入口悬停/聚焦先预取、登录后空闲再串行补齐，切换前先 `await` 模块就绪，避免整页白色占位；`ui/app/view-cache.ts` 缓存面板上一次成功拉取的视图，二次进入先渲染缓存再后台刷新。
 
@@ -37,12 +37,12 @@
 
 1. `pnpm web` 启动 host，监听 `127.0.0.1:8787`；`--lan` 或 `HL_DESKTOP_LAN=1` 监听局域网。桌面端首次启动先写本地配置，再启动内嵌 host。
 2. 首次访问一次性 bootstrap URL 设置 HttpOnly cookie；之后 REST 与 SSE 都依赖 cookie。
-3. React 客户端通过 `/api/events`（SSE）接收 Bot、Turn、Task、Approval、MCP、连接器与定时任务事件，通过 REST 读取和修改状态。
-4. `BotManager.startTurn` 组装上下文、注入工具、调用 Provider、执行工具并广播事件。工具默认直接执行；只有显式启用审批回调时才通过 `approval.requested` 等待用户确认。挂了执行手的 Bot 仍保留 `read/write/edit/bash`，由角色提示词引导编码任务优先走 `code_task`，不做代码层强制移除；专助手不能直接作为普通 Turn 执行，必须走内部任务契约。
+3. React 客户端通过 `/api/events`（SSE）接收 Bot、Turn、Approval、MCP、连接器与定时任务事件，通过 REST 读取和修改状态。
+4. `BotManager.startTurn` 组装上下文、注入工具、调用 Provider、执行工具并广播事件。工具默认直接执行；只有显式启用审批回调时才通过 `approval.requested` 等待用户确认。挂了执行手的 Bot 仍保留 `read/write/edit/bash`，由角色提示词引导编码任务优先走 `code_task`，不做代码层强制移除。
 
 ### 定时任务
 
-`BotManager` 的 15 秒 tick 扫描到期任务。先推进并持久化 `nextRunAt`，再执行：主 Bot 调用 `startTurn`，专助手创建内部 Task 并等待 `task_report`。结果写入任务运行记录；事件广播到打开的 UI。
+`BotManager` 的 15 秒 tick 扫描到期任务。先推进并持久化 `nextRunAt`，再对目标 Bot 调用 `startTurn`。结果写入任务运行记录；事件广播到打开的 UI。
 
 ## 数据位置
 
@@ -50,7 +50,7 @@ host 数据默认在 `~/.hl/web`：
 
 - `settings.json`：全局模型池与默认值
 - `bots/<id>/settings.json`：每 Bot 运行设置
-- `inbox.json`、`tasks/`、`scheduled-tasks.json`：任务与定时任务
+- `inbox.json`、`scheduled-tasks.json`：Inbox 与定时任务
 - `mcp.json`、`mcp.d/`、`mcp-catalog.json`：MCP 配置
 - `code-agents/<botId>/`：执行手会话与分 provider 的运行日志
 - `vault/`：保险库密文
@@ -60,11 +60,11 @@ host 数据默认在 `~/.hl/web`：
 
 Bot 身份与长期数据默认在 `~/.hl/bots/<id>`：
 
-- `bot.json`：身份、类型、领域、状态与分组
+- `bot.json`：身份、名称、用途、状态与分组
 - `SOUL.md`：人格 prompt
 - `memory/`：Git 版本化记忆
 - `knowledge/`：独立知识库
-- `notes/`：专助手私有笔记
+- `notes/`：该 Bot 的私有笔记
 
 文件采用 0600 原子写，目录 0700；同一数据目录只允许一个 host。
 

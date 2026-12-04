@@ -21,7 +21,7 @@ pnpm desktop:build
 
 - 侧栏：Bot 列表、分组、@ 直连侧边对话；底部仅保留「全局设置」。
 - 聊天头部：「历史对话」「长期记忆」「知识库」「定时任务」按钮；历史对话按时间回看压缩前的全部交流，不会新建会话。
-- Bot 配置：基础信息、工具及 MCP、Skills、MCP、连接器、任务与记忆。
+- Bot 配置：基础信息、工具及 MCP、Skills、MCP、连接器与记忆。
 - 全局设置：模型池与默认模型、通用默认值、数据备份、Skills、MCP、连接器、远程连接、运行信息。
 - 定时任务：列表 / 筛选 / 搜索、启停、立即运行、编辑弹窗与运行记录；触发方式支持定时 / cron / 文件变化 / webhook，执行内容可选 Bot 指令或工作流，并可配置通知通道。新建任务自动归属当前 Bot，无需选择；编辑旧任务沿用原 Bot；列表与全局搜索只显示当前 Bot 的任务。
 - 工作流：独立于 Bot 会话的固定流程；从定时任务页「工作流」按钮进入，页内可一键「返回定时任务」，另有编辑弹窗、模板空状态与运行时间线。新建流程自动归属当前 Bot，Bot 步骤默认继承该 Bot；列表与全局搜索只显示当前 Bot 的流程。步骤类型为 Bot / 条件 / 人工卡点 / 通知 / 等待，条件由宿主求值；运行实例保存定义快照，编辑定义不影响在途实例。审批走全局审批队列，工作流审批弹窗可跳转到运行记录；`Ctrl/⌘K` 可搜索工作流。
@@ -31,9 +31,8 @@ pnpm desktop:build
 - 聊天：流式输出、刷新恢复、模型下拉切换、文件上传 / 拖拽 / 粘贴；单文件 50 MB，每条消息最多 8 个附件。
 - 附件存到该 Bot 工作区的 `.hl/uploads/<日期>/`，路径仍随消息给出；同时图片作为多模态输入，文本 / PDF / Word / Excel 会提取正文注入消息，不支持的格式明确提示按路径读取。
 - 已完成的轮次可「编辑并重发」或「重新生成」：当前会话从该轮重跑，会话记录（audit log）仍保留旧轮次。
-- `Ctrl/⌘K` 全局搜索会话记录、记忆、知识库、任务、定时任务与 Bot；`Ctrl/⌘/` 查看快捷键并管理自定义快捷指令；输入框敲 `/` 插入模板。
+- `Ctrl/⌘K` 全局搜索会话记录、记忆、知识库、定时任务、工作流与 Bot；`Ctrl/⌘/` 查看快捷键并管理自定义快捷指令；输入框敲 `/` 插入模板。
 - 全局设置 → 通用 → 界面主题支持浅色 / 深色 / 跟随系统，选中即保存。
-- 任务面板展示 `TaskStore` 中的专助手任务与结果，按 `task.changed` 事件刷新。
 - 记忆页展示 `MEMORY.md` 手写内容、结构化事实、情景时间线与 Git 提交历史；自动事实投影块只读。
 - 知识库页展示每个 Bot 独立的文档与索引，和记忆完全分开。
 - 保险库页管理 `vault://` 条目与域名 allowlist；工具只拿到注入值，不接触明文。
@@ -53,7 +52,7 @@ Bot 级开关语义：
 
 ## API 概览
 
-主要 REST 入口：`/api/meta`、`/api/host`、`/api/events`（SSE）、`/api/bots`、`/api/settings`、`/api/tasks`、`/api/inbox`、`/api/remote`、`/api/fact-proposals`、`/api/scheduled-tasks`。Skills、MCP、Connectors、记忆、知识库与 Vault 各有独立路由；以 `packages/host/src/server.ts` 为准。
+主要 REST 入口：`/api/meta`、`/api/host`、`/api/events`（SSE）、`/api/bots`、`/api/settings`、`/api/inbox`、`/api/remote`、`/api/fact-proposals`、`/api/scheduled-tasks`。Skills、MCP、Connectors、记忆、知识库与 Vault 各有独立路由；以 `packages/host/src/server.ts` 为准。
 
 数据目录 `~/.hl/web` 使用 0700/0600 权限，`host.lock` 保证同一目录只有一个 host。
 

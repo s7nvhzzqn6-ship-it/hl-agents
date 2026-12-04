@@ -15,7 +15,6 @@ const GROUP_ORDER: SearchHit["kind"][] = [
   "conversation",
   "memory",
   "knowledge",
-  "task",
   "scheduled",
   "workflow",
   "bot",
@@ -25,7 +24,6 @@ const GROUP_LABEL: Record<SearchHit["kind"], string> = {
   conversation: "对话",
   memory: "长期记忆",
   knowledge: "知识库",
-  task: "任务",
   scheduled: "定时任务",
   workflow: "工作流",
   bot: "Bot",
@@ -36,13 +34,12 @@ function HitIcon({ kind }: { kind: SearchHit["kind"] }) {
   if (kind === "conversation") return <MessageSquareIcon size={size} />;
   if (kind === "memory") return <SparkleIcon size={size} />;
   if (kind === "knowledge") return <FileTextIcon size={size} />;
-  if (kind === "task") return <ListChecksIcon size={size} />;
   if (kind === "scheduled") return <ClockIcon size={size} />;
   if (kind === "workflow") return <ListChecksIcon size={size} />;
   return <ChatIcon size={size} />;
 }
 
-/** 全局搜索：对话、记忆、知识库、任务、定时任务与 Bot，Cmd/Ctrl+K 唤起 */
+/** 全局搜索：对话、记忆、知识库、定时任务、工作流与 Bot，Cmd/Ctrl+K 唤起 */
 export function SearchDialog({
   open,
   activeBotId,

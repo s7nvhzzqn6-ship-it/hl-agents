@@ -1268,15 +1268,8 @@ test("web: bot_delegate returns immediately and delivers the result later", asyn
     const cookie = await authCookie(server);
     const headers = { "Content-Type": "application/json", Cookie: cookie };
 
-    // 默认主 Bot 只走 TaskBrief 派发；bot_delegate 仅在非默认 main Bot 上兼容保留。
-    const delegatorCreated = await fetch(server.url + "/api/bots", {
-      method: "POST",
-      headers,
-      body: JSON.stringify({ name: "Delegator" }),
-    });
-    assert.equal(delegatorCreated.status, 201);
-    const delegator = (await delegatorCreated.json()) as { id: string };
-    const delegatorPath = "/api/bots/" + delegator.id;
+    // 所有 Bot 都是可对话的 main 类型，默认主 Bot 也能用 bot_delegate 轻量委派。
+    const delegatorPath = "/api/bots/main";
 
     const created = await fetch(server.url + "/api/bots", {
       method: "POST",
@@ -1338,7 +1331,7 @@ test("web: bot_delegate returns immediately and delivers the result later", asyn
     helperSnap = (await (
       await fetch(server.url + "/api/bots/" + helper.id + "/conversation", { headers })
     ).json()) as { activeTurn?: unknown; turns: Array<{ forwardedBy?: string; assistant?: { content: string } }> };
-    assert.equal(helperSnap.turns[0]?.forwardedBy, delegator.id);
+    assert.equal(helperSnap.turns[0]?.forwardedBy, "main");
     assert.equal(helperSnap.turns[0]?.assistant?.content, "目录里只有 demo 文件");
 
     // 委派结果也进入主 Bot 的上下文，后续提问能引用

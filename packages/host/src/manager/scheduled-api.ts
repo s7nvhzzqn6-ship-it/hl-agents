@@ -3,12 +3,10 @@ import type { ConnectorCallInput } from "../connector-library.ts";
 import type {
   BotOptionView,
   HostEvent,
-  MemoryScope,
   ScheduledTaskRunView,
   ScheduledTasksView,
   ScheduledTaskView,
   StartTurnResult,
-  TaskBrief,
 } from "@hl/protocol";
 import {
   hashWebhookToken,
@@ -22,7 +20,6 @@ import { detectSecret } from "../secrets.ts";
 import { NotificationDispatcher } from "../notifications.ts";
 import { workflowOwnerId, type WorkflowStore } from "../workflows.ts";
 import type { BotRegistry } from "../bots.ts";
-import type { TaskStore } from "../tasks.ts";
 import { HttpError } from "./errors.ts";
 
 /** 定时执行等待 Turn / 内部任务终态的上限 */
@@ -71,7 +68,6 @@ interface Ctx {
   workspace: string;
   scheduledCompletionCleanups: Set<() => void>;
   registry: BotRegistry;
-  tasks: TaskStore;
   /** 运行时状态：只读取对话记录，用于判断忙碌与回填终态 */
   states: Map<string, {
     group?: string;
@@ -93,10 +89,8 @@ interface Ctx {
     botId: string,
     input: string,
     clientTurnId: string,
-    options?: { forwardedBy?: string; attachments?: unknown; taskId?: string; internal?: boolean },
+    options?: { forwardedBy?: string; attachments?: unknown; internal?: boolean },
   ): Promise<StartTurnResult>;
-  taskMemoryScope(profile: MemoryScope, requested?: Partial<MemoryScope>): MemoryScope;
-  renderTaskPrompt(brief: TaskBrief, resumed?: boolean): string;
   executeScheduledTask(
     task: ScheduledTaskRecord,
     scheduledAt: number,
@@ -237,9 +231,7 @@ export const scheduledApi = {
       return {
         id: definition.id,
         name: state?.profile.name ?? definition.name,
-        kind: definition.kind,
         ...(definition.group || state?.group ? { group: definition.group ?? state?.group } : {}),
-        ...(definition.specialist ? { domain: definition.specialist.domain } : {}),
         status: definition.status,
         model: state?.profile.model ?? this.model,
       };
@@ -425,139 +417,57 @@ export const scheduledApi = {
     }
 
     let cleanup: () => void = () => undefined;
-    if (definition.kind === "main") {
-      let turnId = "";
-      let endedEarly = false;
-      let done = false;
-      let unsubscribe: () => void = () => undefined;
-      let timer: NodeJS.Timeout | null = null;
-      cleanup = () => {
-        unsubscribe();
-        if (timer) clearTimeout(timer);
-        this.scheduledCompletionCleanups.delete(cleanup);
-      };
-      const finalize = async (): Promise<void> => {
-        if (done || !turnId) return;
-        const target = this.states.get(botId);
-        const turn = target?.record.turns.find((entry) => entry.id === turnId);
-        if (!turn || turn.status === "running") return;
-        done = true;
-        const succeeded = turn.status === "done";
-        await finish({
-          status: succeeded ? "succeeded" : "failed",
-          turnId,
-          summary: (turn.assistant?.content ?? "").slice(0, 1_000) || undefined,
-          ...(succeeded
-            ? {}
-            : { error: turn.errorCode ?? "TURN_FAILED" }),
-        });
-        cleanup();
-      };
-      unsubscribe = this.subscribeHostEvents((event) => {
-        if (
-          event.type === "bot.changed" &&
-          event.id === botId &&
-          event.action === "turn.ended"
-        ) {
-          if (!turnId) {
-            endedEarly = true;
-            return;
-          }
-          void finalize();
-        }
+    let turnId = "";
+    let endedEarly = false;
+    let done = false;
+    let unsubscribe: () => void = () => undefined;
+    let timer: NodeJS.Timeout | null = null;
+    cleanup = () => {
+      unsubscribe();
+      if (timer) clearTimeout(timer);
+      this.scheduledCompletionCleanups.delete(cleanup);
+    };
+    const finalize = async (): Promise<void> => {
+      if (done || !turnId) return;
+      const target = this.states.get(botId);
+      const turn = target?.record.turns.find((entry) => entry.id === turnId);
+      if (!turn || turn.status === "running") return;
+      done = true;
+      const succeeded = turn.status === "done";
+      await finish({
+        status: succeeded ? "succeeded" : "failed",
+        turnId,
+        summary: (turn.assistant?.content ?? "").slice(0, 1_000) || undefined,
+        ...(succeeded ? {} : { error: turn.errorCode ?? "TURN_FAILED" }),
       });
-      this.scheduledCompletionCleanups.add(cleanup);
-      timer = setTimeout(() => {
-        if (done) return;
-        done = true;
-        void finish({ status: "failed", error: "TIMEOUT" }).finally(cleanup);
-      }, SCHEDULED_TIMEOUT_MS);
-      timer.unref?.();
-      try {
-        const started = await this.startTurn(
-          botId,
-          prompt,
-          (options?.idPrefix ?? "sched") + "-" + randomUUID(),
-        );
-        turnId = started.turnId;
-        if (endedEarly) await finalize();
-      } catch (error) {
-        cleanup();
-        await finish({
-          status: "failed",
-          error: error instanceof Error ? error.message : String(error),
-        });
+      cleanup();
+    };
+    unsubscribe = this.subscribeHostEvents((event) => {
+      if (event.type === "bot.changed" && event.id === botId && event.action === "turn.ended") {
+        if (!turnId) {
+          endedEarly = true;
+          return;
+        }
+        void finalize();
       }
-      if (completion) await completion;
-      return finalRun;
-    }
-
-    if (!definition.specialist) {
-      await finish({ status: "failed", error: "SPECIALIST_PROFILE_MISSING" });
-      return finalRun;
-    }
-    let taskRecordId = "";
+    });
+    this.scheduledCompletionCleanups.add(cleanup);
+    timer = setTimeout(() => {
+      if (done) return;
+      done = true;
+      void finish({ status: "failed", error: "TIMEOUT" }).finally(cleanup);
+    }, SCHEDULED_TIMEOUT_MS);
+    timer.unref?.();
     try {
-      const specialistTask = await this.tasks.create({
-        assigneeId: definition.id,
-        domain: definition.specialist.domain,
-        goal: prompt,
-        acceptance: ["按指令完成任务并通过 task_report 回报结果"],
-        memoryScope: this.taskMemoryScope(definition.specialist.memoryScope, undefined),
-      });
-      taskRecordId = specialistTask.brief.taskId;
-      let done = false;
-      let unsubscribe: () => void = () => undefined;
-      let timer: NodeJS.Timeout | null = null;
-      cleanup = () => {
-        unsubscribe();
-        if (timer) clearTimeout(timer);
-        this.scheduledCompletionCleanups.delete(cleanup);
-      };
-      const finalize = async (): Promise<void> => {
-        if (done) return;
-        const record = await this.tasks.get(taskRecordId);
-        const result = record?.result;
-        if (!result) return;
-        done = true;
-        const needsUser = result.status === "needs_user";
-        await finish({
-          status: result.status === "succeeded" ? "succeeded" : "failed",
-          taskRecordId,
-          summary: result.summary.slice(0, 1_000) || undefined,
-          ...(needsUser
-            ? { error: "NEEDS_USER: " + (result.userDecisionsNeeded ?? []).join("; ") }
-            : {}),
-        });
-        cleanup();
-      };
-      unsubscribe = this.subscribeHostEvents((event) => {
-        if (
-          event.type === "task.changed" &&
-          event.id === taskRecordId &&
-          event.action === "result"
-        ) {
-          void finalize();
-        }
-      });
-      this.scheduledCompletionCleanups.add(cleanup);
-      timer = setTimeout(() => {
-        if (done) return;
-        done = true;
-        void finish({ status: "failed", error: "TIMEOUT" }).finally(cleanup);
-      }, SCHEDULED_TIMEOUT_MS);
-      timer.unref?.();
-      await this.startTurn(
-        definition.id,
-        this.renderTaskPrompt(specialistTask.brief),
+      const started = await this.startTurn(
+        botId,
+        prompt,
         (options?.idPrefix ?? "sched") + "-" + randomUUID(),
-        { taskId: taskRecordId, internal: true },
       );
+      turnId = started.turnId;
+      if (endedEarly) await finalize();
     } catch (error) {
       cleanup();
-      if (taskRecordId) {
-        await this.tasks.cancel(taskRecordId, "SCHEDULED_DISPATCH_FAILED").catch(() => undefined);
-      }
       await finish({
         status: "failed",
         error: error instanceof Error ? error.message : String(error),

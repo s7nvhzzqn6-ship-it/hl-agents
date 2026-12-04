@@ -129,7 +129,6 @@ function WorkflowEditor({
   const activeBots = bots.filter((bot) => bot.status === "active");
   const defaultBotId =
     activeBots.find((bot) => bot.id === currentBotId)?.id ??
-    activeBots.find((bot) => bot.kind === "main")?.id ??
     activeBots[0]?.id ??
     currentBotId;
   const [name, setName] = useState(initial && initial !== "new" ? initial.name : template?.name ?? "");
@@ -570,7 +569,7 @@ export function WorkflowsPage({
   const ownerBotId = useMemo(() => {
     const bots = view?.bots ?? [];
     if (bots.some((bot) => bot.id === currentBotId && bot.status === "active")) return currentBotId;
-    return bots.find((bot) => bot.kind === "main" && bot.status === "active")?.id ?? currentBotId;
+    return bots.find((bot) => bot.status === "active")?.id ?? currentBotId;
   }, [view, currentBotId]);
 
   async function act(run: () => Promise<unknown>): Promise<void> {

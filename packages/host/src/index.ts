@@ -6,7 +6,6 @@ export * from "./facts.ts";
 export * from "./context-cache.ts";
 export * from "./episodes.ts";
 export * from "./consolidation.ts";
-export * from "./tasks.ts";
 export * from "./scheduled-tasks.ts";
 export * from "./triggers/file-watcher.ts";
 export * from "./notifications.ts";

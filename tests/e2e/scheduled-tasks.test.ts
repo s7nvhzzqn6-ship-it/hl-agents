@@ -55,34 +55,19 @@ async function seedBots(botsDir: string): Promise<void> {
     schemaVersion: 1,
     id: "main",
     name: "主助手",
-    kind: "main",
-    roleId: "principal",
     status: "active",
   });
   await writeBot(botsDir, "health", {
     schemaVersion: 1,
     id: "health",
     name: "健康助手",
-    kind: "sub",
-    parentId: "main",
-    roleId: "specialist",
     purpose: "健康提醒",
     status: "active",
-    specialist: {
-      domain: "health",
-      capabilities: ["健康提醒"],
-      tools: [],
-      memoryScope: { readKeys: ["user.health"], writeKeys: ["user.health"], privateNotes: true },
-      mayWriteSharedFacts: false,
-      mayContactUser: false,
-      mayContactSpecialists: false,
-    },
   });
 }
 
 class ScheduleProvider implements Provider {
   readonly id = "schedule";
-  private specialistStep = 0;
 
   async *complete(request?: CompletionRequest): AsyncIterable<ProviderEvent> {
     const system =
@@ -92,30 +77,11 @@ class ScheduleProvider implements Provider {
       yield { type: "done", stopReason: "end" };
       return;
     }
-    const full = request?.messages.map((message) => String(message.content)).join("\n") ?? "";
-    if (system.includes("## 专助手职责")) {
-      if (this.specialistStep++ === 0) {
-        const taskId = /"taskId":\s*"(task-[^"]+)"/.exec(full)?.[1] ?? "";
-        yield {
-          type: "tool_call",
-          call: {
-            id: "call_report",
-            name: "task_report",
-            arguments: JSON.stringify({
-              taskId,
-              status: "succeeded",
-              summary: "定时专助手任务完成",
-            }),
-          },
-        };
-        yield { type: "done", stopReason: "tool_use" };
-        return;
-      }
-      yield { type: "text", delta: "专助手定时执行完毕" };
-      yield { type: "done", stopReason: "end" };
-      return;
-    }
-    yield { type: "text", delta: "主 Bot 定时执行完毕" };
+    // 定时任务对所有 Bot 都直接 startTurn，由目标 Bot 自己对话完成。
+    const reply = system.includes("## 工作助手职责")
+      ? "工作 Bot 定时执行完毕"
+      : "主 Bot 定时执行完毕";
+    yield { type: "text", delta: reply };
     yield { type: "done", stopReason: "end" };
   }
 }
@@ -166,7 +132,7 @@ async function waitRun(
   throw new Error("scheduled run did not finish: " + taskId);
 }
 
-test("scheduled: CRUD, bot options including specialists, run-now and tick execution", async () => {
+test("scheduled: CRUD, bot options, run-now and tick execution", async () => {
   const workspace = await mkdtemp(path.join(os.tmpdir(), "hl-sched-ws-"));
   const dataDir = path.join(workspace, "web");
   let server: RunningWebServer | null = null;
@@ -177,12 +143,8 @@ test("scheduled: CRUD, bot options including specialists, run-now and tick execu
 
     const bots = (await call(server, cookie, "/api/scheduled-tasks/bots")).json as Array<{
       id: string;
-      kind: string;
-      domain?: string;
     }>;
     assert.deepEqual(bots.map((bot) => bot.id).sort(), ["health", "main"]);
-    assert.equal(bots.find((bot) => bot.id === "health")?.kind, "sub");
-    assert.equal(bots.find((bot) => bot.id === "health")?.domain, "health");
 
     const time = futureTime();
     const created = await call(server, cookie, "/api/scheduled-tasks", "POST", {
@@ -217,31 +179,33 @@ test("scheduled: CRUD, bot options including specialists, run-now and tick execu
       ),
     );
 
-    const specialist = await call(server, cookie, "/api/scheduled-tasks", "POST", {
-      name: "专助手任务",
+    const worker = await call(server, cookie, "/api/scheduled-tasks", "POST", {
+      name: "工作 Bot 任务",
       prompt: "提醒我喝水",
       botId: "health",
       repeat: "daily",
       time,
     });
-    assert.equal(specialist.status, 201);
-    const specialistId = specialist.json.id as string;
-    await call(server, cookie, "/api/scheduled-tasks/" + specialistId + "/run", "POST");
-    const specialistRun = await waitRun(server, cookie, specialistId);
-    assert.equal(specialistRun.status, "succeeded");
-    assert.equal(specialistRun.summary, "定时专助手任务完成");
+    assert.equal(worker.status, 201);
+    const workerId = worker.json.id as string;
+    await call(server, cookie, "/api/scheduled-tasks/" + workerId + "/run", "POST");
+    const workerRun = await waitRun(server, cookie, workerId);
+    assert.equal(workerRun.status, "succeeded");
+    assert.equal(workerRun.summary, "工作 Bot 定时执行完毕");
+    const healthConversation = (await call(server, cookie, "/api/bots/health/conversation"))
+      .json as { turns: Array<{ user: { content: string } }> };
+    assert.ok(
+      healthConversation.turns.some((turn) => turn.user.content.includes("提醒我喝水")),
+      "scheduled prompt should be delivered directly to the target bot",
+    );
 
     const mainOnly = (await call(server, cookie, "/api/scheduled-tasks?botId=main")).json as ScheduledTasksView;
     assert.equal(mainOnly.tasks.some((task) => task.id === id), true);
-    assert.equal(mainOnly.tasks.some((task) => task.id === specialistId), false);
-    assert.equal(mainOnly.runs.some((run) => run.taskId === specialistId), false);
+    assert.equal(mainOnly.tasks.some((task) => task.id === workerId), false);
+    assert.equal(mainOnly.runs.some((run) => run.taskId === workerId), false);
     const healthOnly = (await call(server, cookie, "/api/scheduled-tasks?botId=health")).json as ScheduledTasksView;
-    assert.deepEqual(healthOnly.tasks.map((task) => task.id), [specialistId]);
+    assert.deepEqual(healthOnly.tasks.map((task) => task.id), [workerId]);
     assert.equal(healthOnly.runs.some((run) => run.taskId === id), false);
-
-    const tasks = await call(server, cookie, "/api/tasks?assigneeId=health");
-    assert.equal(tasks.json.length, 1);
-    assert.equal(tasks.json[0].status, "succeeded");
 
     // 到点触发：用注入的 now 避免等待真实 15s tick
     const tickTime = futureTime(2);

@@ -76,9 +76,6 @@ export interface BotSummary {
   alias?: string;
   /** 自定义头像；旧 Bot 没有时前端按 id 哈希生成 */
   avatar?: BotAvatarStyle;
-  kind: "main" | "sub";
-  parentId?: string;
-  roleId: string;
   purpose?: string;
   /** 侧栏展示分组；空表示未分组 */
   group?: string;
@@ -148,10 +145,8 @@ export interface TurnView {
   forwardedTo?: string;
   /** 该 Turn 来自其他 Bot 的 @ 委托；值为来源 Bot id */
   forwardedBy?: string;
-  /** 内部 Turn（专助手任务）；不写用户 Inbox、不出现在用户对话入口 */
+  /** 内部 Turn；不写用户 Inbox、不出现在用户对话入口 */
   internal?: boolean;
-  /** 该 Turn 执行的任务 id；仅专助手任务 Turn 有值 */
-  taskId?: string;
   /** 运行中追加的插话；UI 在首个用户消息之后按时间顺序展示 */
   userMessages?: MessageView[];
   user: MessageView;
@@ -219,7 +214,6 @@ export type SearchHitKind =
   | "conversation"
   | "memory"
   | "knowledge"
-  | "task"
   | "scheduled"
   | "workflow"
   | "bot";
@@ -401,8 +395,6 @@ export interface BotSettingsView {
   codeAgentCapabilities: Partial<Record<CodeAgentProvider, CodeAgentCapabilitySettings>>;
   /** workspace 是否已由 git 管理（挂载时会自动 init，仅用于展示） */
   codeAgentWorkspaceReady: boolean;
-  /** kind=main 含唯一主 Bot 与可直接对话的工作 Bot；sub 为专助手 */
-  kind: "main" | "sub";
 }
 
 export type CodeAgentProvider = "pi" | "codebuddy" | "claude" | "codex";
@@ -639,7 +631,6 @@ export type HostEvent =
     }
   | { type: "inbox.changed"; id: string; action: "appended" | "read" }
   | { type: "work.changed"; id: string; action: string }
-  | { type: "task.changed"; id: string; action: "created" | "status" | "result" }
   | {
       type: "code_agent.update";
       botId: string;
@@ -794,39 +785,14 @@ export interface AuthBootstrap {
   expiresAt: number;
 }
 
-/** 主从任务：对外统一状态。needs_user 不是终态，可带用户决定继续同一任务 */
-export type TaskStatus =
-  | "draft"
-  | "assigned"
-  | "running"
-  | "needs_user"
-  | "succeeded"
-  | "failed"
-  | "cancelled";
-
-export type TaskPriority = "low" | "normal" | "high" | "urgent";
-
-export interface Material {
-  kind: "text" | "file" | "link" | "record_ref";
-  label: string;
-  content?: string;
-  ref?: string;
-}
-
-/** 专助手可读写的记忆键空间；不约束文件系统 */
+/** 记忆键空间；不约束文件系统 */
 export interface MemoryScope {
   readKeys: string[];
   writeKeys: string[];
   privateNotes: boolean;
 }
 
-export interface ToolGrant {
-  name: string;
-  purpose: string;
-  sideEffects: "none" | "read" | "write" | "external";
-}
-
-/** 共享事实建议：由专助手提出，经审核后才落库 */
+/** 共享事实建议；经审核后才落库 */
 export interface FactProposal {
   key: string;
   value: string;
@@ -900,75 +866,6 @@ export interface FactProposalView {
   reviewedAt?: string;
   reviewNote?: string;
   factId?: string;
-}
-
-/** 主助手下发的完整任务简报；缺少必填字段不得派发 */
-export interface TaskBrief {
-  taskId: string;
-  assigneeId: string;
-  domain: string;
-  goal: string;
-  acceptance: string[];
-  materials: Material[];
-  constraints: string[];
-  doNot: string[];
-  deadline?: string;
-  priority?: TaskPriority;
-  memoryScope: MemoryScope;
-  /** 由哪件任务追问而来；领域切换时用于保留衔接 */
-  followUpOf?: string;
-  createdAt: string;
-}
-
-/** 专助手回报；caveats 与 userDecisionsNeeded 必须原样转告用户 */
-export interface TaskResult {
-  taskId: string;
-  status: "succeeded" | "failed" | "needs_user";
-  summary: string;
-  deliverables: Material[];
-  caveats: string[];
-  factsToRemember?: FactProposal[];
-  userDecisionsNeeded?: string[];
-  nextSuggested?: string;
-  completedAt: string;
-}
-
-/** 专助手档案；mayContact* 只约束工具级直连，用户仍可直接和该 Bot 对话 */
-export interface SpecialistProfile {
-  domain: string;
-  capabilities: string[];
-  tools: ToolGrant[];
-  memoryScope: MemoryScope;
-  mayWriteSharedFacts: boolean;
-  mayContactUser: false;
-  mayContactSpecialists: false;
-}
-
-export interface TaskAttemptView {
-  turnId: string;
-  startedAt: string;
-  endedAt?: string;
-  status: "running" | "done" | "failed" | "interrupted";
-  errorCode?: string;
-}
-
-export interface TaskSummaryView {
-  taskId: string;
-  assigneeId: string;
-  domain: string;
-  goal: string;
-  status: TaskStatus;
-  priority: TaskPriority;
-  createdAt: string;
-  updatedAt: string;
-}
-
-export interface TaskView extends TaskSummaryView {
-  brief: TaskBrief;
-  attempts: TaskAttemptView[];
-  /** 执行中收到补充材料，尚未被任何 attempt 使用 */
-  followUpPending?: boolean;
-  result?: TaskResult;
 }
 
 /** 定时任务的重复方式；weekday 采用 0=周日 … 6=周六 */
@@ -1069,10 +966,8 @@ export interface ScheduledTaskRunView {
   startedAt: number;
   endedAt?: number;
   status: ScheduledTaskRunStatus;
-  /** 主 Bot 的 Turn id */
+  /** 目标 Bot 的 Turn id */
   turnId?: string;
-  /** 专助手内部任务 id */
-  taskRecordId?: string;
   summary?: string;
   error?: string;
   trigger?: { kind: "file" | "webhook"; summary: string; at: number };
@@ -1190,14 +1085,11 @@ export interface WorkflowsView {
   workspace?: string;
 }
 
-/** 定时任务可选的 Bot；/api/bots 不含专助手，不能复用作下拉框 */
+/** 定时任务可选的 Bot */
 export interface BotOptionView {
   id: string;
   name: string;
-  kind: "main" | "sub";
   group?: string;
-  /** 专助手领域 */
-  domain?: string;
   status: "active" | "paused" | "retired";
   model: string;
 }
@@ -1206,21 +1098,6 @@ export interface ScheduledTasksView {
   tasks: ScheduledTaskView[];
   runs: ScheduledTaskRunView[];
   bots: BotOptionView[];
-}
-
-/** 子 Bot 通过 ask_coordinator 向主 Bot 发起的协作请求 */
-export interface CoordinationRequest {
-  requestId: string;
-  fromBotId: string;
-  sourceTaskId?: string;
-  neededDomain: string;
-  reason: string;
-  goal: string;
-  materials: Material[];
-  constraints: string[];
-  doNot: string[];
-  urgency?: "low" | "normal" | "high" | "urgent";
-  createdAt: string;
 }
 
 /** 长期记忆：按键事实（当前状态，可撤销） */

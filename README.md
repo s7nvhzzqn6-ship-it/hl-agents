@@ -12,8 +12,8 @@
 ## 当前能力
 
 - TypeScript / Node.js 22+；统一走 OpenAI 兼容 chat/completions，内置支持 DeepSeek、OpenAI、千问、Kimi、MiMo、Claude、Gemini，可在「全局设置 → 模型」添加条目。
-- Web / 桌面端：HttpOnly cookie 认证、SSE 流式输出、附件上传、多 Bot 管理、任务面板、记忆 / 知识库面板。
-- 多 Bot 协作：主 Bot 通过 `task_assign` / `task_report` 派发任务给专助手，支持 `needs_user`、`task_resume`、`task_followup`、`task_switch`。
+- Web / 桌面端：HttpOnly cookie 认证、SSE 流式输出、附件上传、多 Bot 管理、侧栏分组、记忆 / 知识库面板。
+- 多 Bot 协作：所有 Bot 均可直接对话，通过 `@` 提及或 `bot_delegate` 后台委派协作。
 - 记忆分层：`MEMORY.md` 手写笔记、结构化事实、情景时间线与会话状态；事实提案需审核；知识库与记忆独立。
 - 扩展能力：MCP、Skills、Connectors 可在界面安装与配置，并按 Bot 选择启用；敏感信息通过 `vault://` 引用注入。内置工具含 `web_search`（联网搜索）、`workspace_search`（工作区全文检索）与 `image_generate`（图片生成）。
 - 知识检索：关键词检索始终可用；配置 embeddings 后自动对文档分块建向量缓存，语义命中参与排序，缓存不进知识库 Git 历史。
@@ -152,7 +152,7 @@ git tag v0.0.2 && git push origin v0.0.2
 | [ARCHITECTURE.md](docs/ARCHITECTURE.md) | 包结构、运行时链路、数据位置与当前边界 |
 | [CONFIG.md](docs/CONFIG.md) | 本地配置、模型池与每 Bot 设置 |
 | [WEB_UI.md](docs/WEB_UI.md) | Web / 桌面界面、认证、远程连接与页面功能 |
-| [MULTI_AGENT.md](docs/MULTI_AGENT.md) | 主 Bot / 专助手、TaskBrief / TaskResult 与任务流转 |
+| [MULTI_AGENT.md](docs/MULTI_AGENT.md) | 多 Bot 协作：主 Bot、可对话 Bot、分组与委派 |
 | [SCHEDULING.md](docs/SCHEDULING.md) | 本地定时任务存储、重复规则与执行路径 |
 | [LONG_TERM_MEMORY.md](docs/LONG_TERM_MEMORY.md) | 记忆、知识库、事实提案与 Vault |
 | [MCP.md](docs/MCP.md) | MCP server 配置、工具选择与热加载 |

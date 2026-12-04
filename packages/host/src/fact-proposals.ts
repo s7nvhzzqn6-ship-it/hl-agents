@@ -48,7 +48,7 @@ function text(value: unknown, label: string, max: number): string {
 }
 
 /**
- * 事实建议审核队列：专助手只能提议，接受后才写入目标 Bot 的事实库。
+ * 事实建议审核队列：建议接受后才写入目标 Bot 的事实库。
  * 追加式 JSONL，按 id 折叠出最新状态，保留提出/接受/拒绝审计。
  */
 export class FactProposalStore {

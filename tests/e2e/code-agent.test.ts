@@ -76,7 +76,7 @@ async function json<T>(url: string, init?: RequestInit): Promise<{ status: numbe
   return { status: response.status, body };
 }
 
-test("code agents e2e: 主 Bot 与专助手都能挂执行手，接口暴露安装状态", async () => {
+test("code agents e2e: 主 Bot 与工作 Bot 都能挂执行手，接口暴露安装状态", async () => {
   const dataDir = await mkdtemp(path.join(os.tmpdir(), "hl-code-e2e-"));
   const botsDir = path.join(dataDir, "bots-registry");
   const workspace = await makeRepo();
@@ -86,28 +86,14 @@ test("code agents e2e: 主 Bot 与专助手都能挂执行手，接口暴露安�
     schemaVersion: 1,
     id: "main",
     name: "主助手",
-    kind: "main",
-    roleId: "principal",
     status: "active",
   });
   await writeBot(botsDir, "dev", {
     schemaVersion: 1,
     id: "dev",
     name: "开发助手",
-    kind: "sub",
-    parentId: "main",
-    roleId: "specialist",
     purpose: "写代码",
     status: "active",
-    specialist: {
-      domain: "dev",
-      capabilities: ["编码"],
-      tools: [],
-      memoryScope: { readKeys: ["user.dev"], writeKeys: ["user.dev"], privateNotes: true },
-      mayWriteSharedFacts: false,
-      mayContactUser: false,
-      mayContactSpecialists: false,
-    },
   });
 
   const server = await startWebServer({
@@ -179,7 +165,7 @@ test("code agents e2e: 主 Bot 与专助手都能挂执行手，接口暴露安�
     );
     assert.equal(unknown.status, 422);
 
-    // 专助手 + 已安装 provider + git workspace：成功；否则必须给出明确原因
+    // 工作 Bot + 已安装 provider + git workspace：成功；否则必须给出明确原因
     const dev = await json<BotSettingsView & { error?: { code?: string } }>(
       server.url + "/api/bots/dev/settings",
       {
@@ -192,7 +178,6 @@ test("code agents e2e: 主 Bot 与专助手都能挂执行手，接口暴露安�
     if (dev.status === 200) {
       assert.equal(dev.body.codeAgent?.provider, "pi");
       assert.equal(dev.body.codeAgentWorkspaceReady, true);
-      assert.equal(dev.body.kind, "sub");
       const result = await json<BotSettingsView>(
         server.url + "/api/bots/dev/settings",
         { headers },
@@ -237,8 +222,6 @@ test("code agents e2e: 全局配置接口只暴露引用，密钥写进 Vault", 
     schemaVersion: 1,
     id: "main",
     name: "主助手",
-    kind: "main",
-    roleId: "principal",
     status: "active",
   });
 
@@ -329,8 +312,6 @@ test("code agents e2e: 执行记录接口可读，未接管时发消息返回 40
     schemaVersion: 1,
     id: "main",
     name: "主助手",
-    kind: "main",
-    roleId: "principal",
     status: "active",
   });
   const server = await startWebServer({
@@ -409,8 +390,6 @@ test("code agents e2e: 挂执行手不移除内置工具，只在提示词中引
     schemaVersion: 1,
     id: "main",
     name: "主助手",
-    kind: "main",
-    roleId: "principal",
     status: "active",
   });
   const provider = new RecordingProvider();
@@ -462,7 +441,7 @@ test("code agents e2e: 挂执行手不移除内置工具，只在提示词中引
     assert.ok(names.includes("code_task"));
     assert.ok(names.includes("code_status"));
     assert.ok(names.includes("bot_list"));
-    assert.ok(names.includes("task_assign"));
+    assert.ok(names.includes("bot_delegate"));
 
     const turn = await fetch(server.url + "/api/bots/main/turns", {
       method: "POST",
@@ -514,8 +493,6 @@ test("code agents e2e: 冷启动已从配置恢复执行手派活提示词", asy
     schemaVersion: 1,
     id: "main",
     name: "主助手",
-    kind: "main",
-    roleId: "principal",
     status: "active",
   });
   await mkdir(path.join(dataDir, "bots", "main"), { recursive: true });

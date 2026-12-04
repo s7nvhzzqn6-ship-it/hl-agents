@@ -46,7 +46,7 @@ export interface HarnessOptions {
   historySearch?: boolean;
   /** 是否注册了 vault_list / vault_propose；启用时注入保管库规则 */
   vaultTools?: boolean;
-  /** 组织角色说明（主助手 / 专助手的职责边界）；注入 system prompt */
+  /** Bot 职责说明；注入 system prompt */
   rolePrompt?: string;
   /** bash/http 的 vault:// 引用解析；由宿主按 Bot/任务权限决定是否放行 */
   vaultResolver?: VaultResolver;

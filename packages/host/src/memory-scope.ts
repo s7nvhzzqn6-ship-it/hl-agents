@@ -7,7 +7,7 @@ export function keyInScope(key: string, scopes: readonly string[]): boolean {
   return scopes.some((scope) => key === scope || key.startsWith(scope + "."));
 }
 
-/** 专助手注入：同键共享事实覆盖私有事实，避免旧私有值压过已审核值 */
+/** 同键共享事实覆盖私有事实，避免旧私有值压过已审核值 */
 export function mergeSharedFacts(
   privateFacts: readonly FactRecord[],
   sharedFacts: readonly FactRecord[],
@@ -22,7 +22,7 @@ export function mergeSharedFacts(
   return [...byKey.values()];
 }
 
-/** 专助手只看到 memoryScope.readKeys 内的生效事实；主助手没有 scope 时看全部 */
+/** 只返回 memoryScope.readKeys 内的生效事实；没有 scope 时返回全部 */
 export function filterFactsByScope(
   facts: readonly FactRecord[],
   scope: MemoryScope | undefined,

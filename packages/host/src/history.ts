@@ -1,7 +1,5 @@
-import type { MemoryScope } from "@hl/protocol";
 import type { ConversationLogEntry, ConversationStore } from "./store.ts";
 import type { EpisodeRecord, EpisodeStore } from "./episodes.ts";
-import { filterEpisodesByScope } from "./memory-scope.ts";
 
 export type HistoryHitKind = "episode" | "conversation";
 
@@ -20,12 +18,6 @@ export interface HistoryQuery {
   limit?: number;
 }
 
-/** 专助手任务检索的访问边界：只回本任务 Turn，情景按 memoryScope 过滤 */
-export interface HistoryFilter {
-  taskId?: string;
-  memoryScope?: MemoryScope;
-}
-
 const DEFAULT_LIMIT = 8;
 const MAX_LIMIT = 20;
 const MAX_TERMS = 32;
@@ -39,20 +31,18 @@ export async function searchHistory(
   episodes: EpisodeStore,
   botId: string,
   query: HistoryQuery,
-  filter?: HistoryFilter,
 ): Promise<HistoryHit[]> {
   const [episodeRecords, log] = await Promise.all([
     episodes.list(botId),
     store.readLog(botId),
   ]);
-  return rankHistory(episodeRecords, log, query, filter);
+  return rankHistory(episodeRecords, log, query);
 }
 
 export function rankHistory(
   episodes: readonly EpisodeRecord[],
   log: readonly ConversationLogEntry[],
   query: HistoryQuery,
-  filter?: HistoryFilter,
 ): HistoryHit[] {
   const terms = queryTerms(query.query);
   if (terms.terms.length === 0) return [];
@@ -61,10 +51,7 @@ export function rankHistory(
   const limit = Math.min(Math.max(query.limit ?? DEFAULT_LIMIT, 1), MAX_LIMIT);
 
   const hits: HistoryHit[] = [];
-  const scopedEpisodes = filter?.memoryScope
-    ? filterEpisodesByScope(episodes, filter.memoryScope)
-    : episodes;
-  for (const episode of scopedEpisodes) {
+  for (const episode of episodes) {
     if (!inRange(episode.occurredAt, from, to)) continue;
     const text = [episode.topic, episode.body].filter(Boolean).join(" ");
     const match = scoreText(text, terms.terms, terms.whole);
@@ -81,7 +68,6 @@ export function rankHistory(
   for (const entry of log) {
     if (entry.type !== "turn.end") continue;
     const turn = entry.turn;
-    if (filter?.taskId && turn.taskId !== filter.taskId) continue;
     const at = new Date(turn.user.createdAt ?? entry.at).toISOString();
     if (!inRange(at, from, to)) continue;
     const text = [turn.user.content, turn.assistant?.content]
