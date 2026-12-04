@@ -3,6 +3,7 @@ import type { BotSummary, ConversationSnapshot, ReasoningEffortSetting, SearchHi
 import { type BotAvatarStyle, type ModelProvider } from "@hl/protocol";
 import { api, ApiError, openConversationStream } from "../core/index.ts";
 import { BotAvatar } from "./bot-avatar.tsx";
+import { desktopBridge } from "./desktop-bridge.ts";
 import { CONTEXT_PRESETS, EFFORT_LEVELS, MODEL_RENDER_LIMIT, formatChars, prettyModel, providerLabel, providerPreset } from "./ui-utils.ts";
 import { ArrowDownIcon, ArrowUpIcon, CheckIcon, ChevronDownIcon, ClockIcon, ListChecksIcon, MenuIcon, MicIcon, FileTextIcon, PanelLeftCloseIcon, PanelLeftOpenIcon, PlusIcon, SearchIcon, SettingsIcon, SparkleIcon, StopIcon, WrenchIcon, XIcon } from "./icons.tsx";
 
@@ -55,20 +56,6 @@ const GlobalSettingsDialog = lazy(() =>
 const BotSettingsDialog = lazy(() =>
   dialogChunks.botSettings().then((module) => ({ default: module.BotSettingsDialog })),
 );
-
-interface DesktopBridge {
-  setTheme?: (source: "light" | "dark" | "system") => void;
-  windowControls?: {
-    minimize?: () => void;
-    maximize?: () => void;
-    close?: () => void;
-    isMaximized?: () => Promise<boolean>;
-  };
-}
-
-function desktopBridge(): DesktopBridge | undefined {
-  return (window as Window & { hlDesktop?: DesktopBridge }).hlDesktop;
-}
 
 /** 无边框窗口的自绘控制；浏览器里不渲染。 */
 function WindowControls() {

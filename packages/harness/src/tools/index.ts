@@ -15,3 +15,15 @@ export type {
 } from "./bash.ts";
 export { InputError, asObject, fail, truncateUtf8 } from "./input.ts";
 export { PathFailure, resolveWorkspacePath, atomicWrite } from "./paths.ts";
+export {
+  isWslUncPath,
+  runtimeWorkspace,
+  wslAvailable,
+  wslDirectoryExists,
+  wslDistro,
+  wslEnv,
+  wslHome,
+  wslLinuxToUnc,
+  wslUncToLinux,
+  type WorkspaceEnvironment,
+} from "./wsl.ts";

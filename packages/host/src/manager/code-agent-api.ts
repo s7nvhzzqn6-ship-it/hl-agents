@@ -19,7 +19,10 @@ import {
   updateAdapter,
   type AttachedSession,
 } from "@hl/code-agents";
+import { runtimeWorkspace, wslDistro } from "@hl/harness";
 import type { AppConfig } from "@hl/harness";
+import { agentRuntimeEnv, type AgentRuntimeEnv } from "@hl/code-agents";
+import type { WorkspaceEnvironment } from "@hl/protocol";
 import type {
   CodeAgentConfigView,
   CodeAgentProvider,
@@ -57,7 +60,10 @@ interface Ctx {
   ensureState(botId: string): Promise<{ profile: BotSettings }>;
   broadcastHost(event: import("@hl/protocol").HostEvent): void;
   refreshCodeAgentViews(): Promise<CodeAgentProviderView[]>;
-  refreshCodeAgentProvider(provider: string): Promise<CodeAgentProviderView>;
+  refreshCodeAgentProvider(
+    provider: string,
+    environment?: WorkspaceEnvironment,
+  ): Promise<CodeAgentProviderView>;
   prepareCodeAgentEnv(): Promise<void>;
   codeAgentConfigView(provider: string): Promise<CodeAgentConfigView>;
   codeAgentLaunch(
@@ -66,6 +72,7 @@ interface Ctx {
     capabilities?: Partial<
       Record<import("@hl/protocol").CodeAgentProvider, import("@hl/protocol").CodeAgentCapabilitySettings>
     >,
+    workspaceEnv?: WorkspaceEnvironment,
   ): Promise<{ args?: string[]; env?: Record<string, string> }>;
 }
 
@@ -265,14 +272,23 @@ export const codeAgentApi = {
     if (!stored || stored.provider !== settings.provider) {
       throw new HttpError(422, "NO_SESSION", "还没有可接管的会话，先让 Bot 派一次活");
     }
-    const workspace = state.profile.workspace;
+    // 与 code_task 路径保持一致：WSL 工作目录要转成宿主可访问的 UNC 路径
+    const workspace = runtimeWorkspace(
+      state.profile.workspace,
+      state.profile.workspaceEnv ?? "windows",
+    );
     if (!acquireWorkspaceAttach(workspace)) {
       throw new HttpError(409, "WORKSPACE_BUSY", "该 workspace 正有任务运行，稍后再试");
     }
 
     let attachedId = "";
     try {
-      const launch = await this.codeAgentLaunch(botId, settings, state.profile.codeAgentCapabilities);
+      const launch = await this.codeAgentLaunch(
+        botId,
+        settings,
+        state.profile.codeAgentCapabilities,
+        state.profile.workspaceEnv,
+      );
       const attached = await attachSession({
         botId,
         provider: settings.provider,
@@ -286,6 +302,10 @@ export const codeAgentApi = {
         },
         agentArgs: launch.args,
         configOptions: this.codeAgentOptionsByProvider[settings.provider],
+        runtime: agentRuntimeEnv(
+          state.profile.workspaceEnv ?? "windows",
+          wslDistro(),
+        ),
         onEvent: (event) =>
           this.broadcastHost({
             type: "code_agent.attach_event",
@@ -337,10 +357,15 @@ export const codeAgentApi = {
   },
 
   /** 深度重测一家：会真的跑一次 --version，只给「重新检测」按钮用 */
-  async refreshCodeAgentProvider(this: Ctx, provider: string): Promise<CodeAgentProviderView> {
+  async refreshCodeAgentProvider(
+    this: Ctx,
+    provider: string,
+    environment: WorkspaceEnvironment = "windows",
+  ): Promise<CodeAgentProviderView> {
     const adapter = adapterFor(provider);
     if (!adapter) throw new HttpError(404, "UNKNOWN_PROVIDER", "code agent provider not found");
-    const probe = await probeAdapterBinary(adapter);
+    const runtime: AgentRuntimeEnv = agentRuntimeEnv(environment, wslDistro());
+    const probe = await probeAdapterBinary(adapter, runtime);
     const view: CodeAgentProviderView = {
       provider: adapter.provider,
       label: adapter.label,
@@ -366,19 +391,28 @@ export const codeAgentApi = {
    * 安装一家执行手。
    * 包名只能由 adapterFor 从服务端注册表取，绝不接受调用方传入 —— 否则等于开放任意代码执行。
    */
-  async installCodeAgent(this: Ctx, provider: string): Promise<{ ok: boolean; version?: string; message?: string }> {
+  async installCodeAgent(
+    this: Ctx,
+    provider: string,
+    environment: WorkspaceEnvironment = "windows",
+  ): Promise<{ ok: boolean; version?: string; message?: string }> {
     const adapter = adapterFor(provider);
     if (!adapter) throw new HttpError(404, "UNKNOWN_PROVIDER", "code agent provider not found");
     if (anyInstalling()) throw new HttpError(409, "INSTALL_BUSY", "已有安装任务在进行中");
-    const result = await installAdapter(adapter, (progress) => {
-      this.broadcastHost({
-        type: "code_agent.install",
-        provider,
-        phase: progress.phase,
-        message: progress.message,
-        version: progress.version,
-      });
-    });
+    const runtime: AgentRuntimeEnv = agentRuntimeEnv(environment, wslDistro());
+    const result = await installAdapter(
+      adapter,
+      (progress) => {
+        this.broadcastHost({
+          type: "code_agent.install",
+          provider,
+          phase: progress.phase,
+          message: progress.message,
+          version: progress.version,
+        });
+      },
+      runtime,
+    );
     await this.refreshCodeAgentViews();
     return result;
   },
@@ -390,21 +424,27 @@ export const codeAgentApi = {
   async updateCodeAgent(
     this: Ctx,
     provider: string,
+    environment: WorkspaceEnvironment = "windows",
   ): Promise<{ view: CodeAgentProviderView; updated: boolean; message: string }> {
     const adapter = adapterFor(provider);
     if (!adapter) throw new HttpError(404, "UNKNOWN_PROVIDER", "code agent provider not found");
-    const result = await updateAdapter(adapter, (progress) => {
-      this.broadcastHost({
-        type: "code_agent.install",
-        provider,
-        phase: progress.phase,
-        message: progress.message,
-      });
-    });
+    const runtime: AgentRuntimeEnv = agentRuntimeEnv(environment, wslDistro());
+    const result = await updateAdapter(
+      adapter,
+      (progress) => {
+        this.broadcastHost({
+          type: "code_agent.install",
+          provider,
+          phase: progress.phase,
+          message: progress.message,
+        });
+      },
+      runtime,
+    );
     if (!result.ok) {
       throw new HttpError(500, "UPDATE_FAILED", result.message);
     }
-    const view = await this.refreshCodeAgentProvider(provider);
+    const view = await this.refreshCodeAgentProvider(provider, environment);
     return { view, updated: result.updated, message: result.message };
   },
 

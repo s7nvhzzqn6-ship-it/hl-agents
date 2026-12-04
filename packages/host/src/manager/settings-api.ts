@@ -13,7 +13,7 @@ import type {
   SettingsView,
 } from "@hl/protocol";
 import type { BotRegistry } from "../bots.ts";
-import { isReasoningEffortSetting, normalizeAvatar, normalizeModelEntries, normalizeName, normalizeToolList, resolveWorkspace, type BotSettings, type ModelEntry, type SettingsStore } from "../settings.ts";
+import { isReasoningEffortSetting, normalizeAvatar, normalizeModelEntries, normalizeName, normalizeToolList, normalizeWorkspaceEnv, resolveWorkspace, type BotSettings, type ModelEntry, type SettingsStore } from "../settings.ts";
 import { adapterFor, ensureGitRepo, isProvider } from "@hl/code-agents";
 import type { SkillLibrary } from "../skills.ts";
 import { HttpError } from "./errors.ts";
@@ -31,6 +31,7 @@ interface Ctx {
     maxSteps: number;
     maxToolCalls: number;
     workspace: string;
+    workspaceEnv: import("@hl/protocol").WorkspaceEnvironment;
     hostName: string;
     uiFontSize: "sm" | "md" | "lg";
     uiTheme: "light" | "dark" | "system";
@@ -69,6 +70,7 @@ interface Ctx {
     enabledConnectors?: string[],
     codeAgent?: CodeAgentSettings,
     codeAgentCapabilities?: Partial<Record<CodeAgentProvider, CodeAgentCapabilitySettings>>,
+    workspaceEnv?: import("@hl/protocol").WorkspaceEnvironment,
   ): AgentRuntime;
   refreshRuntimeContext(state: ConversationState, query?: string, extraSections?: string[]): void;
   rebuildAllRuntimes(): void;
@@ -87,6 +89,7 @@ export const settingsApi = {
     defaultMaxSteps?: unknown;
     defaultMaxToolCalls?: unknown;
     defaultWorkspace?: unknown;
+    defaultWorkspaceEnv?: unknown;
     hostName?: unknown;
     uiFontSize?: unknown;
     uiTheme?: unknown;
@@ -155,9 +158,15 @@ export const settingsApi = {
       }
       nextDefaults.maxToolCalls = input.defaultMaxToolCalls;
     }
+    if (input.defaultWorkspaceEnv !== undefined) {
+      nextDefaults.workspaceEnv = normalizeWorkspaceEnv(input.defaultWorkspaceEnv, "windows");
+    }
     if (input.defaultWorkspace !== undefined) {
       try {
-        nextDefaults.workspace = await resolveWorkspace(input.defaultWorkspace);
+        nextDefaults.workspace = await resolveWorkspace(
+          input.defaultWorkspace,
+          nextDefaults.workspaceEnv,
+        );
       } catch (error) {
         throw new HttpError(
           422,
@@ -227,6 +236,7 @@ export const settingsApi = {
       defaultMaxSteps: this.defaults.maxSteps,
       defaultMaxToolCalls: this.defaults.maxToolCalls,
       defaultWorkspace: this.defaults.workspace,
+      defaultWorkspaceEnv: this.defaults.workspaceEnv,
       hostName: this.defaults.hostName,
       uiFontSize: this.defaults.uiFontSize,
       uiTheme: this.defaults.uiTheme,
@@ -243,6 +253,7 @@ export const settingsApi = {
       avatar?: unknown;
       group?: unknown;
       workspace?: unknown;
+      workspaceEnv?: unknown;
       model?: unknown;
       soul?: unknown;
       maxSteps?: unknown;
@@ -566,11 +577,15 @@ export const settingsApi = {
       profile.enabledMcpTools = next;
     }
 
+    const nextWorkspaceEnv = normalizeWorkspaceEnv(input.workspaceEnv, profile.workspaceEnv ?? "windows");
+    const environmentChanged = nextWorkspaceEnv !== (profile.workspaceEnv ?? "windows");
+    if (environmentChanged) profile.workspaceEnv = nextWorkspaceEnv;
+
     let workspaceChanged = false;
-    if (input.workspace !== undefined) {
+    if (input.workspace !== undefined || environmentChanged) {
       let nextWorkspace: string;
       try {
-        nextWorkspace = await resolveWorkspace(input.workspace);
+        nextWorkspace = await resolveWorkspace(input.workspace ?? profile.workspace, nextWorkspaceEnv);
       } catch (error) {
         throw new HttpError(
           422,
@@ -586,7 +601,8 @@ export const settingsApi = {
     }
 
     // 挂了执行手的 workspace 一律由 git 管理；不是仓库就自动 init，不再要求用户手动处理。
-    if (profile.codeAgent && !(await ensureGitRepo(profile.workspace))) {
+    // WSL 目录由 Linux 侧工具管理，Windows 侧无法直接 git init，跳过。
+    if (profile.codeAgent && nextWorkspaceEnv !== "wsl" && !(await ensureGitRepo(profile.workspace))) {
       throw new HttpError(
         422,
         "GIT_INIT_FAILED",
@@ -603,7 +619,7 @@ export const settingsApi = {
     state.profile = profile;
     // 预算变化只改 runtime 上限，不重建 runtime，避免打断正在进行的 Turn
     if (contextChanged) state.runtime.setContextChars(profile.contextChars);
-    if (workspaceChanged || soulChanged || limitsChanged || toolsChanged || skillsChanged || mcpChanged || connectorsChanged || modelChanged || codeAgentChanged || codeAgentCapabilitiesChanged) {
+    if (workspaceChanged || environmentChanged || soulChanged || limitsChanged || toolsChanged || skillsChanged || mcpChanged || connectorsChanged || modelChanged || codeAgentChanged || codeAgentCapabilitiesChanged) {
       const messages = state.record.messages;
       state.runtime = this.createRuntime(
         botId,
@@ -620,6 +636,7 @@ export const settingsApi = {
         this.enabledConnectorsFor(profile),
         profile.codeAgent,
         profile.codeAgentCapabilities,
+        profile.workspaceEnv,
       );
       state.runtime.restoreMessages(messages);
       this.refreshRuntimeContext(state);

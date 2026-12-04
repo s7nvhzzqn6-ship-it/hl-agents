@@ -324,6 +324,8 @@ export interface ModelEntryView {
 export type UiFontSize = "sm" | "md" | "lg";
 /** 界面主题；system 跟随操作系统 */
 export type UiTheme = "light" | "dark" | "system";
+/** 工作目录运行环境：windows 用宿主 Git Bash，wsl 用 Linux 子系统 */
+export type WorkspaceEnvironment = "windows" | "wsl";
 
 export interface SettingsView {
   models: ModelEntryView[];
@@ -336,6 +338,8 @@ export interface SettingsView {
   /** 新 Bot 默认工具上限 */
   maxToolCalls: number;
   defaultWorkspace: string;
+  /** 新 Bot 默认运行环境 */
+  defaultWorkspaceEnv: WorkspaceEnvironment;
   hostName: string;
   /** 备用模型名；空字符串表示不启用降级 */
   fallbackModel: string;
@@ -358,6 +362,8 @@ export interface BotSettingsView {
   /** 现有分组，供选择或补全 */
   groups: string[];
   workspace: string;
+  /** 该 Bot 工作目录的运行环境 */
+  workspaceEnv: WorkspaceEnvironment;
   model: string;
   models: string[];
   maxSteps: number;
@@ -753,6 +759,22 @@ export interface HomeInfo {
   current: string;
   defaultPath?: string;
   restartRequired?: boolean;
+}
+
+/** 目录选择器：单个子目录条目，path 可直接回填到工作区输入框 */
+export interface DirectoryEntryView {
+  name: string;
+  path: string;
+}
+
+export interface DirectoryListingView {
+  /** 当前目录，按环境归一化（wsl 时为 Linux 绝对路径） */
+  path: string;
+  parent: string | null;
+  entries: DirectoryEntryView[];
+  /** 该环境是否可用（wsl 在无 wsl.exe 的宿主上为 false） */
+  supported: boolean;
+  error?: string;
 }
 
 export interface InboxView {

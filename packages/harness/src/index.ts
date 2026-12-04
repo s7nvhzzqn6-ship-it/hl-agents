@@ -33,6 +33,18 @@ export {
 export { fail, InputError, PathFailure, assertAllowedUrl } from "./tools/index.ts";
 export { atomicWrite, resolveWorkspacePath } from "./tools/index.ts";
 export {
+  isWslUncPath,
+  runtimeWorkspace,
+  wslAvailable,
+  wslDirectoryExists,
+  wslDistro,
+  wslEnv,
+  wslHome,
+  wslLinuxToUnc,
+  wslUncToLinux,
+} from "./tools/index.ts";
+export type { WorkspaceEnvironment } from "./tools/index.ts";
+export {
   createSkillTools,
   parseSkillMarkdown,
   SkillError,

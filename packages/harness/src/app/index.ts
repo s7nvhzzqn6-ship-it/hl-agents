@@ -13,7 +13,9 @@ import {
   createWebSearchTool,
   createWorkspaceSearchTool,
   createWriteTool,
+  wslDistro,
   type VaultResolver,
+  type WorkspaceEnvironment,
 } from "../tools/index.ts";
 
 export interface HarnessOptions {
@@ -25,6 +27,10 @@ export interface HarnessOptions {
   fallbackProvider?: Provider;
   fallbackModel?: string;
   allowBash: boolean;
+  /** workspace 运行环境；wsl 时 bash 在 WSL Linux 中执行 */
+  workspaceEnv?: WorkspaceEnvironment;
+  /** WSL 发行版名；缺省读取 HL_WSL_DISTRO 或 Ubuntu */
+  wslDistro?: string;
   /** destructive 工具执行前的宿主审批 */
   approveTool?: (request: {
     tool: import("@hl/agent-core").Tool;
@@ -98,6 +104,8 @@ export function createHarness(options: HarnessOptions): Harness {
     createBashTool({
       allowed: options.allowBash,
       resolveVault: options.vaultResolver,
+      workspaceEnv: options.workspaceEnv,
+      wslDistro: options.wslDistro,
     }),
   );
   register(

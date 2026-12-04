@@ -5,6 +5,7 @@ import { AuthRequiredError } from "./acp/client.ts";
 import { createWorkspaceFs } from "./acp/fs.ts";
 import { AcpTransport } from "./acp/transport.ts";
 import { binaryPath } from "./install.ts";
+import { agentRuntimeEnv, runtimePath, type AgentRuntimeEnv } from "./wsl-runtime.ts";
 
 export interface AttachOptions {
   botId: string;
@@ -18,6 +19,8 @@ export interface AttachOptions {
   agentArgs?: string[];
   configOptions?: Record<string, string>;
   onEvent?: (event: Record<string, unknown>) => void;
+  /** 执行手运行环境；wsl 时在 WSL Linux 中启动 */
+  runtime?: AgentRuntimeEnv;
 }
 
 export interface AttachedSession {
@@ -49,16 +52,19 @@ export async function attachSession(options: AttachOptions): Promise<AttachedSes
   let transport: AcpTransport;
   let alive = true;
   let sessionId = options.sessionId;
+  const runtime = options.runtime ?? agentRuntimeEnv("windows");
+  const extraEnv = { ...(adapter.env ?? {}), ...(options.extraEnv ?? {}) };
 
   transport = new AcpTransport({
-    exe: binaryPath(adapter),
+    exe: binaryPath(adapter, runtime),
     args: [...adapter.args, ...(options.agentArgs ?? [])],
     cwd: options.workspace,
     env: {
       ...process.env,
-      ...(adapter.env ?? {}),
-      ...(options.extraEnv ?? {}),
+      ...extraEnv,
     },
+    runtime,
+    envKeys: Object.keys(extraEnv),
     onStderr: (line) =>
       options.onEvent?.({ type: "stderr", text: line.trimEnd() }),
     onNotification: (method, params) => {
@@ -105,7 +111,7 @@ export async function attachSession(options: AttachOptions): Promise<AttachedSes
 
     const loaded = (await transport.request("session/load", {
       sessionId: options.sessionId,
-      cwd: options.workspace,
+      cwd: runtimePath(options.workspace, runtime),
       mcpServers: [],
     })) as { sessionId?: string; configOptions?: Array<Record<string, unknown>> } | undefined;
     sessionId = loaded?.sessionId ?? options.sessionId;

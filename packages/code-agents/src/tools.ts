@@ -37,6 +37,8 @@ export interface CodeAgentToolsOptions {
   configRevision?: number;
   taskTimeoutMs?: number;
   now?: () => number;
+  /** 执行手运行环境；wsl 时在 WSL Linux 中启动 */
+  runtime?: import("./wsl-runtime.ts").AgentRuntimeEnv;
 }
 
 interface ActiveTask {
@@ -253,6 +255,7 @@ export function createCodeAgentTools(options: CodeAgentToolsOptions): Tool[] {
           extraEnv: { ...(options.extraEnv ?? {}), ...(launch.env ?? {}) },
           agentArgs: launch.args,
           configOptions: options.configOptions,
+          runtime: options.runtime,
           onUpdate: (update) => {
             logLines.push(JSON.stringify(update));
             if (update.sessionUpdate === "usage_update") {

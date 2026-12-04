@@ -10,6 +10,7 @@ import type {
   CodeAgentSettings,
   ConversationSnapshot,
   ConversationHistoryView,
+  DirectoryListingView,
   InboxView,
   KnowledgeCommitView,
   KnowledgeDocView,
@@ -219,6 +220,17 @@ export const api = {
     return await response.text();
   },
   settings: (): Promise<SettingsView> => request<SettingsView>("/api/settings"),
+  /** 列出指定目录下的子目录，供 Web 端目录选择弹窗使用 */
+  directories: (
+    target: string,
+    env: "windows" | "wsl" = "windows",
+  ): Promise<DirectoryListingView> =>
+    request<DirectoryListingView>(
+      "/api/directories?path=" +
+        encodeURIComponent(target) +
+        "&env=" +
+        env,
+    ),
   updateSettings: (input: {
     models?: Array<{
       name: string;
@@ -232,6 +244,7 @@ export const api = {
     defaultMaxSteps?: number;
     defaultMaxToolCalls?: number;
     defaultWorkspace?: string;
+    defaultWorkspaceEnv?: "windows" | "wsl";
     hostName?: string;
     uiFontSize?: "sm" | "md" | "lg";
     uiTheme?: "light" | "dark" | "system";
@@ -279,6 +292,7 @@ export const api = {
       avatar?: BotAvatarStyle | null;
       group?: string;
       workspace?: string;
+      workspaceEnv?: "windows" | "wsl";
       model?: string;
       soul?: string;
       maxSteps?: number;
@@ -300,22 +314,28 @@ export const api = {
     }),
   codeAgents: (): Promise<CodeAgentProviderView[]> =>
     request<CodeAgentProviderView[]>("/api/code-agents"),
-  refreshCodeAgent: (provider: string): Promise<CodeAgentProviderView> =>
-    request<CodeAgentProviderView>(`/api/code-agents/${encodeURIComponent(provider)}/refresh`, {
-      method: "POST",
-    }),
+  refreshCodeAgent: (
+    provider: string,
+    environment: "windows" | "wsl" = "windows",
+  ): Promise<CodeAgentProviderView> =>
+    request<CodeAgentProviderView>(
+      `/api/code-agents/${encodeURIComponent(provider)}/refresh?env=${environment}`,
+      { method: "POST" },
+    ),
   installCodeAgent: (
     provider: string,
+    environment: "windows" | "wsl" = "windows",
   ): Promise<{ ok: boolean; version?: string; message?: string }> =>
     request<{ ok: boolean; version?: string; message?: string }>(
-      `/api/code-agents/${encodeURIComponent(provider)}/install`,
+      `/api/code-agents/${encodeURIComponent(provider)}/install?env=${environment}`,
       { method: "POST" },
     ),
   updateCodeAgent: (
     provider: string,
+    environment: "windows" | "wsl" = "windows",
   ): Promise<{ view: CodeAgentProviderView; updated: boolean; message: string }> =>
     request<{ view: CodeAgentProviderView; updated: boolean; message: string }>(
-      `/api/code-agents/${encodeURIComponent(provider)}/update`,
+      `/api/code-agents/${encodeURIComponent(provider)}/update?env=${environment}`,
       { method: "POST" },
     ),
   codeAgentConfig: (provider: string): Promise<CodeAgentConfigView> =>

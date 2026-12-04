@@ -14,13 +14,20 @@ import {
   loadConfig,
   McpManager,
   promptFingerprint,
+  runtimeWorkspace,
+  wslDistro,
 } from "@hl/harness";
 import {
   CodeAgentConfigStore,
   CodeAgentSessionStore,
   createCodeAgentTools,
+  agentRuntimeEnv,
   ensurePiMcpAdapter,
   piMcpAdapterEntry,
+  runtimePath,
+  toLinuxPath,
+  wslHome,
+  type AgentRuntimeEnv,
 } from "@hl/code-agents";
 import { existsSync } from "node:fs";
 import { chmod, copyFile, mkdir, readFile, writeFile } from "node:fs/promises";
@@ -30,6 +37,7 @@ import type {
   CodeAgentProvider,
   CodeAgentProviderView,
   CodeAgentSettings,
+  WorkspaceEnvironment,
 } from "@hl/protocol";
 import type {
   AttachmentView,
@@ -113,6 +121,7 @@ import { memoryApi, type MemoryApi } from "./manager/memory-api.ts";
 import { uploadsApi, type UploadsApi } from "./manager/uploads.ts";
 import { settingsApi, type SettingsApi } from "./manager/settings-api.ts";
 import { historyApi, type HistoryApi } from "./manager/history-api.ts";
+import { directoryApi, type DirectoryApi } from "./manager/directory-api.ts";
 import { prepareAttachmentContent } from "./manager/attachment-content.ts";
 export { MAX_UPLOAD_BYTES } from "./manager/uploads.ts";
 
@@ -334,6 +343,7 @@ export class BotManager {
     maxSteps: number;
     maxToolCalls: number;
     workspace: string;
+    workspaceEnv: WorkspaceEnvironment;
     hostName: string;
     uiFontSize: "sm" | "md" | "lg";
     uiTheme: "light" | "dark" | "system";
@@ -423,6 +433,7 @@ export class BotManager {
       maxSteps: options.config.maxSteps,
       maxToolCalls: options.config.maxToolCalls,
       workspace: options.config.workspace,
+      workspaceEnv: "windows",
       hostName: "hl",
       uiFontSize: "md",
       uiTheme: "light",
@@ -537,6 +548,7 @@ export class BotManager {
       maxSteps: saved.defaultMaxSteps,
       maxToolCalls: saved.defaultMaxToolCalls,
       workspace: saved.defaultWorkspace,
+      workspaceEnv: saved.defaultWorkspaceEnv,
       hostName: saved.hostName,
       uiFontSize: saved.uiFontSize,
       uiTheme: saved.uiTheme,
@@ -666,6 +678,7 @@ export class BotManager {
         this.enabledConnectorsFor(state.profile),
         state.profile.codeAgent,
         state.profile.codeAgentCapabilities,
+        state.profile.workspaceEnv,
       );
       state.runtime.restoreMessages(messages);
       this.refreshRuntimeContext(state);
@@ -689,9 +702,14 @@ export class BotManager {
     botId: string,
     settings: CodeAgentSettings,
     capabilities?: Partial<Record<CodeAgentProvider, CodeAgentCapabilitySettings>>,
+    workspaceEnv: WorkspaceEnvironment = "windows",
   ): Promise<{ args?: string[]; env?: Record<string, string> }> {
     const root = path.join(this.store.root, "code-agents", "launch");
     const safeId = botId.replace(/[^A-Za-z0-9_-]/g, "_");
+    const runtime: AgentRuntimeEnv = agentRuntimeEnv(workspaceEnv, wslDistro());
+    const isWsl = workspaceEnv === "wsl";
+    // 宿主路径按运行环境转换成执行手可见的路径
+    const agentPath = (value: string): string => runtimePath(value, runtime);
     const args: string[] = [];
     // Bot 覆盖 > 该 provider 的全局默认 > 执行手自身默认
     const global = await this.codeAgentConfigs.read(settings.provider).catch(() => null);
@@ -706,7 +724,7 @@ export class BotManager {
         const value = tools.join(",");
         // Windows 的 AcpTransport 走 shell:true，空参数会被吞掉，必须显式写成 ""；
         // 其余情况直接传空字符串，由 CLI 自己解释为“全部关闭”。
-        args.push("--tools", value === "" && process.platform === "win32" ? '""' : value);
+        args.push("--tools", value === "" && !isWsl && process.platform === "win32" ? '""' : value);
       }
       if (mcpServers !== undefined) {
         const file = path.join(root, `mcp-${safeId}.json`);
@@ -717,8 +735,11 @@ export class BotManager {
           encoding: "utf8",
           mode: 0o600,
         });
-        // Windows 下 AcpTransport 走 shell:true，含空格的路径必须自带引号
-        args.push("--mcp-config", process.platform === "win32" ? `"${file}"` : file);
+        // Windows 下 AcpTransport 走 shell:true，含空格的路径必须自带引号；WSL 下传 Linux 裸路径
+        args.push(
+          "--mcp-config",
+          isWsl ? agentPath(file) : process.platform === "win32" ? `"${file}"` : file,
+        );
         args.push("--strict-mcp-config");
       }
       if (skills !== undefined) {
@@ -734,7 +755,7 @@ export class BotManager {
         await mkdir(builtin, { recursive: true });
         // 隔离 home 后不能丢掉 CodeBuddy 自己的登录态：把与账号 / 设置相关的文件
         // 复制进来，而不是把整个 home（含 skills 目录）拿过来。
-        const realHome = path.join(os.homedir(), ".codebuddy");
+        const realHome = path.join(isWsl ? wslHome(runtime) : os.homedir(), ".codebuddy");
         for (const name of ["codebuddy.db", "codebuddy.db-wal", "codebuddy.db-shm", "mcp.json"]) {
           await copyFile(path.join(realHome, name), path.join(home, name)).catch(() => undefined);
         }
@@ -759,10 +780,14 @@ export class BotManager {
         const chosen = skills
           .map((name) => dirs.get(name))
           .filter((dir): dir is string => Boolean(dir));
-        env.CODEBUDDY_CONFIG_DIR = home;
-        env.CODEBUDDY_PROJECT_CONFIG_DIR = project;
-        env.CODEBUDDY_BUILTIN_SKILLS_DIR = builtin;
-        env.CODEBUDDY_SESSION_SKILL_DIRS = chosen.join(path.delimiter);
+        env.CODEBUDDY_CONFIG_DIR = agentPath(home);
+        env.CODEBUDDY_PROJECT_CONFIG_DIR = agentPath(project);
+        env.CODEBUDDY_BUILTIN_SKILLS_DIR = agentPath(builtin);
+        const skillDirs = chosen.map((dir) => agentPath(dir));
+        // WSL 下 PATH 分隔符是 ":"，Windows 下是 ";"
+        env.CODEBUDDY_SESSION_SKILL_DIRS = skillDirs.join(
+          isWsl ? ":" : path.delimiter,
+        );
       }
       return { ...(args.length > 0 ? { args } : {}), ...(Object.keys(env).length > 0 ? { env } : {}) };
     }
@@ -789,12 +814,12 @@ export class BotManager {
         );
         for (const name of skills) {
           const dir = dirs.get(name);
-          if (dir) flags.push("--skill", dir);
+          if (dir) flags.push("--skill", agentPath(dir));
         }
       }
       if (mcpEnabled) {
         // MCP 通过 pi-mcp-adapter 扩展落地；入口缺失时按需安装
-        const ensured = await ensurePiMcpAdapter();
+        const ensured = await ensurePiMcpAdapter(undefined, runtime);
         if (!ensured.ok) throw new Error(ensured.message ?? "pi-mcp-adapter 安装失败");
         const file = path.join(root, `mcp-pi-${safeId}.json`);
         await mkdir(root, { recursive: true });
@@ -804,13 +829,17 @@ export class BotManager {
           encoding: "utf8",
           mode: 0o600,
         });
-        // writePiShim 会给每个参数加引号；这里传裸路径，避免双层引号在含空格路径下被 cmd 拆错
-        flags.unshift("-e", piMcpAdapterEntry());
-        flags.push("--mcp-config", file);
+        flags.unshift("-e", agentPath(piMcpAdapterEntry(runtime)));
+        flags.push("--mcp-config", agentPath(file));
       }
       const env: Record<string, string> = {
-        PI_ACP_PI_COMMAND: await this.writePiShim(root, safeId, flags),
+        PI_ACP_PI_COMMAND: await this.writePiShim(root, safeId, flags, isWsl),
       };
+      if (isWsl) {
+        // pi 的配置目录在 WSL 里要用 Linux 路径；全局准备阶段写的是宿主路径
+        const piConfigDir = this.codeAgentEnvByProvider["pi"]?.PI_CODING_AGENT_DIR;
+        if (piConfigDir) env.PI_CODING_AGENT_DIR = agentPath(piConfigDir);
+      }
       if (mcpEnabled) {
         // 独占模式：适配器只读宿主下发的配置，忽略用户全局与项目 MCP 文件
         env.PI_MCP_CONFIG_MODE = "exclusive";
@@ -822,9 +851,14 @@ export class BotManager {
   }
 
   /** pi 不支持在 ACP 参数里带启动选项，只能写一个透传脚本交给 pi-acp */
-  private async writePiShim(dir: string, id: string, flags: string[]): Promise<string> {
+  private async writePiShim(
+    dir: string,
+    id: string,
+    flags: string[],
+    isWsl = false,
+  ): Promise<string> {
     await mkdir(dir, { recursive: true });
-    const windows = process.platform === "win32";
+    const windows = !isWsl && process.platform === "win32";
     const file = path.join(dir, `pi-${id}${windows ? ".cmd" : ".sh"}`);
     const quoted = flags
       .map((flag) =>
@@ -836,7 +870,8 @@ export class BotManager {
       : `#!/bin/sh\nexec pi ${quoted} "$@"\n`;
     await writeFile(file, body, "utf8");
     if (!windows) await chmod(file, 0o755);
-    return file;
+    // WSL 下 pi-acp 在 Linux 里执行，需要 Linux 路径的脚本
+    return isWsl ? toLinuxPath(file) : file;
   }
 
   /** 把宿主 MCP 配置转成 CodeBuddy 的 --mcp-config 格式；vault 引用在这里解析成明文 */
@@ -897,8 +932,11 @@ export class BotManager {
     enabledConnectors?: string[],
     codeAgent?: CodeAgentSettings,
     codeAgentCapabilities?: Partial<Record<CodeAgentProvider, CodeAgentCapabilitySettings>>,
+    workspaceEnv: WorkspaceEnvironment = "windows",
   ): AgentRuntime {
     const entry = this.modelEntry(model);
+    // WSL 工作目录在宿主侧以 UNC 形式访问，保证文件工具与 bash 指向同一处
+    const effectiveWorkspace = runtimeWorkspace(workspace, workspaceEnv);
     const codeOnly = codeAgent?.codeOnly === true;
     // 全权委托模式：skills/MCP/连接器一律不注入，尽量把事情交给执行手。
     // read/write/edit/bash 不移除，只靠提示词引导编码任务优先派活。
@@ -911,7 +949,7 @@ export class BotManager {
       codeAgent
         ? createCodeAgentTools({
             botId,
-            workspace,
+            workspace: effectiveWorkspace,
             settings: {
               ...codeAgent,
               // Bot 端没单独填 model 时用全局默认；都没有就交给 adapter 的 defaultModel
@@ -921,7 +959,9 @@ export class BotManager {
             extraEnv: this.codeAgentEnvByProvider[codeAgent.provider],
             configOptions: this.codeAgentOptionsByProvider[codeAgent.provider],
             configRevision: this.codeAgentRevision,
-            prepare: () => this.codeAgentLaunch(botId, codeAgent, codeAgentCapabilities),
+            prepare: () =>
+              this.codeAgentLaunch(botId, codeAgent, codeAgentCapabilities, workspaceEnv),
+            runtime: agentRuntimeEnv(workspaceEnv, wslDistro()),
             onEvent: (event) =>
               this.broadcastHost({
                 type: "code_agent.update",
@@ -960,7 +1000,7 @@ export class BotManager {
       config: {
         ...this.config,
         model: entry.model,
-        workspace,
+        workspace: effectiveWorkspace,
         maxSteps,
         maxToolCalls,
         maxContextChars: contextChars,
@@ -969,6 +1009,8 @@ export class BotManager {
       fallbackProvider: this.fallbackFor(entry.name)?.provider,
       fallbackModel: this.fallbackFor(entry.name)?.model,
       allowBash: this.allowBash,
+      workspaceEnv,
+      wslDistro: wslDistro(),
       webSearchBaseUrl: process.env.HL_SEARCH_BASE_URL || undefined,
       webSearchAllowPrivate: process.env.HL_SEARCH_ALLOW_PRIVATE === "1",
       imageGenerate: this.imageConfigFor(entry),
@@ -1837,6 +1879,7 @@ export class BotManager {
       schemaVersion: 1,
       name: definition.name,
       workspace: this.defaults.workspace,
+      workspaceEnv: this.defaults.workspaceEnv,
       model: this.model,
       maxSteps: this.defaults.maxSteps,
       maxToolCalls: this.defaults.maxToolCalls,
@@ -1863,6 +1906,7 @@ export class BotManager {
       this.enabledConnectorsFor(profile),
       profile.codeAgent,
       profile.codeAgentCapabilities,
+      profile.workspaceEnv,
     );
     runtime.restoreMessages(record.messages);
     const state: ConversationState = {
@@ -2125,6 +2169,7 @@ export class BotManager {
       maxSteps: this.defaults.maxSteps,
       maxToolCalls: this.defaults.maxToolCalls,
       defaultWorkspace: this.defaults.workspace,
+      defaultWorkspaceEnv: this.defaults.workspaceEnv,
       hostName: this.defaults.hostName,
       fallbackModel: this.fallbackModel,
       uiFontSize: this.defaults.uiFontSize,
@@ -2211,6 +2256,7 @@ export class BotManager {
       group: state.group,
       groups,
       workspace: state.profile.workspace,
+      workspaceEnv: state.profile.workspaceEnv ?? "windows",
       model: state.profile.model,
       models: this.models.map((entry) => entry.name),
       maxSteps: state.profile.maxSteps,
@@ -2238,7 +2284,12 @@ export class BotManager {
       availableCodeAgents: this.codeAgentViews,
       codeAgent: state.profile.codeAgent ?? null,
       codeAgentCapabilities: state.profile.codeAgentCapabilities ?? {},
-      codeAgentWorkspaceReady: existsSync(path.join(state.profile.workspace, ".git")),
+      codeAgentWorkspaceReady: existsSync(
+        path.join(
+          runtimeWorkspace(state.profile.workspace, state.profile.workspaceEnv ?? "windows"),
+          ".git",
+        ),
+      ),
     };
   }
 
@@ -3814,7 +3865,8 @@ export interface BotManager
     MemoryApi,
     UploadsApi,
     SettingsApi,
-    HistoryApi {
+    HistoryApi,
+    DirectoryApi {
   hasRunningTurn(): boolean;
   reloadMcp(action: "created" | "updated" | "removed" | "toggled" | "restarted" | "refreshed", name?: string): Promise<void>;
 }
@@ -3836,6 +3888,7 @@ Object.assign(
   uploadsApi,
   settingsApi,
   historyApi,
+  directoryApi,
 );
 
 // MCP 热更新仍需要在配置监听里复用这两个内部动作。

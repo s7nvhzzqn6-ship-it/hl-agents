@@ -1,4 +1,6 @@
 import { spawn, type ChildProcess } from "node:child_process";
+import { wslEnv } from "@hl/harness";
+import { toLinuxPath, type AgentRuntimeEnv, agentRuntimeEnv } from "../wsl-runtime.ts";
 
 export interface RpcError {
   code: number;
@@ -32,6 +34,13 @@ export interface TransportOptions {
   onStderr?: (text: string) => void;
   onRequest: (method: string, params: Record<string, unknown>) => Promise<unknown>;
   onNotification: (method: string, params: Record<string, unknown>) => void;
+  /** 执行手运行环境；wsl 时通过 wsl.exe 在 Linux 中启动 */
+  runtime?: AgentRuntimeEnv;
+  /**
+   * 需要传进 WSL 的环境变量名。WSL 不会自动导入 Windows 环境变量，
+   * 只有在这里声明的键才会经 WSLENV 送到发行版内的进程。
+   */
+  envKeys?: string[];
 }
 
 /**
@@ -51,18 +60,34 @@ export class AcpTransport {
 
   constructor(options: TransportOptions) {
     this.options = options;
-    // Windows 走 shell:true，路径含空格时必须手动加引号，否则 cmd 会把路径截断。
-    const exe =
-      process.platform === "win32" && !options.exe.startsWith('"')
-        ? `"${options.exe}"`
-        : options.exe;
-    this.child = spawn(exe, options.args, {
-      cwd: options.cwd,
-      env: options.env ?? process.env,
-      // Windows 上 .cmd 必须走 shell，否则 EINVAL / ENOENT
-      shell: process.platform === "win32",
-      stdio: ["pipe", "pipe", "pipe"],
-    });
+    const runtime = options.runtime ?? agentRuntimeEnv("windows");
+    if (runtime.environment === "wsl") {
+      // WSL 下 exe / cwd 都必须是 Linux 路径，由 wsl.exe 在发行版内启动
+      const linuxExe = toLinuxPath(options.exe);
+      const linuxCwd = toLinuxPath(options.cwd);
+      this.child = spawn(
+        "wsl.exe",
+        ["-d", runtime.distro, "--cd", linuxCwd, "--", linuxExe, ...options.args],
+        {
+          env: wslEnv(options.env, options.envKeys ?? []),
+          stdio: ["pipe", "pipe", "pipe"],
+          windowsHide: true,
+        },
+      );
+    } else {
+      // Windows 走 shell:true，路径含空格时必须手动加引号，否则 cmd 会把路径截断。
+      const exe =
+        process.platform === "win32" && !options.exe.startsWith('"')
+          ? `"${options.exe}"`
+          : options.exe;
+      this.child = spawn(exe, options.args, {
+        cwd: options.cwd,
+        env: options.env ?? process.env,
+        // Windows 上 .cmd 必须走 shell，否则 EINVAL / ENOENT
+        shell: process.platform === "win32",
+        stdio: ["pipe", "pipe", "pipe"],
+      });
+    }
 
     this.child.stdout?.on("data", (chunk: Buffer) => this.consume(chunk.toString()));
     this.child.stderr?.on("data", (chunk: Buffer) => {
@@ -166,7 +191,8 @@ export class AcpTransport {
     this.closed = true;
     try {
       if (process.platform === "win32" && this.child.pid) {
-        // .cmd 会再拉起一层子进程，只 kill 包装层会留下孤儿
+        // .cmd / wsl.exe 都会再拉起一层子进程，只 kill 包装层会留下孤儿。
+        // WSL 下 child.pid 是 wsl.exe 的 Windows PID，绝不能拿去发行版里 kill。
         spawn("taskkill", ["/pid", String(this.child.pid), "/T", "/F"], { stdio: "ignore" }).on(
           "error",
           () => this.child.kill(),

@@ -10,6 +10,11 @@ contextBridge.exposeInMainWorld("hlDesktop", {
   /** 让窗口边框与页面内主题保持一致 */
   setTheme: (source: "light" | "dark" | "system"): void =>
     ipcRenderer.send("hl:set-theme", source),
+  /** 弹出系统目录选择器；WSL 环境返回 Linux 绝对路径 */
+  selectDirectory: (
+    env?: "windows" | "wsl",
+  ): Promise<{ ok: boolean; canceled: boolean; path: string; error?: string }> =>
+    ipcRenderer.invoke("hl:select-directory", { env }),
   /** 无边框主窗口的自绘控制 */
   windowControls: {
     minimize: (): void => ipcRenderer.send("hl:window-minimize"),

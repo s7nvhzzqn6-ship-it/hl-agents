@@ -557,6 +557,14 @@ async function routeApi(
     throw new HttpError(405, "METHOD_NOT_ALLOWED", "method not allowed");
   }
 
+  if (url.pathname === "/api/directories") {
+    if (method !== "GET") throw new HttpError(405, "METHOD_NOT_ALLOWED", "method not allowed");
+    const target = url.searchParams.get("path") ?? "";
+    const env = url.searchParams.get("env") === "wsl" ? "wsl" : "windows";
+    sendJson(res, 200, await ctx.manager.listDirectories(target, env));
+    return;
+  }
+
   if (url.pathname === "/api/relaunch") {
     if (method !== "POST") throw new HttpError(405, "METHOD_NOT_ALLOWED", "method not allowed");
     if (!ctx.lan?.relaunch) {
@@ -1145,6 +1153,7 @@ async function routeApi(
             defaultMaxSteps: body.defaultMaxSteps,
             defaultMaxToolCalls: body.defaultMaxToolCalls,
             defaultWorkspace: body.defaultWorkspace,
+            defaultWorkspaceEnv: body.defaultWorkspaceEnv,
             hostName: body.hostName,
             uiFontSize: body.uiFontSize,
             uiTheme: body.uiTheme,
@@ -1161,20 +1170,21 @@ async function routeApi(
       sendJson(res, 200, cached.length > 0 ? cached : await ctx.manager.refreshCodeAgentViews());
       return;
     }
+    const agentEnv = url.searchParams.get("env") === "wsl" ? "wsl" : "windows";
     if (method === "POST" && segments[2] && segments[3] === "refresh" && segments.length === 4) {
       const provider = decodeURIComponent(segments[2]);
-      sendJson(res, 200, await ctx.manager.refreshCodeAgentProvider(provider));
+      sendJson(res, 200, await ctx.manager.refreshCodeAgentProvider(provider, agentEnv));
       return;
     }
     if (method === "POST" && segments[2] && segments[3] === "install" && segments.length === 4) {
       const provider = decodeURIComponent(segments[2]);
-      const result = await ctx.manager.installCodeAgent(provider);
+      const result = await ctx.manager.installCodeAgent(provider, agentEnv);
       sendJson(res, result.ok ? 200 : 500, result);
       return;
     }
     if (method === "POST" && segments[2] && segments[3] === "update" && segments.length === 4) {
       const provider = decodeURIComponent(segments[2]);
-      sendJson(res, 200, await ctx.manager.updateCodeAgent(provider));
+      sendJson(res, 200, await ctx.manager.updateCodeAgent(provider, agentEnv));
       return;
     }
     if (
@@ -1273,6 +1283,7 @@ async function routeApi(
             avatar: body.avatar,
             group: body.group,
             workspace: body.workspace,
+            workspaceEnv: body.workspaceEnv,
             model: body.model,
             soul: body.soul,
             maxSteps: body.maxSteps,

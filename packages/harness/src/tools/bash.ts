@@ -2,6 +2,7 @@ import { spawn } from "node:child_process";
 import type { Tool, ToolResult } from "@hl/agent-core";
 import { asObject, fail, InputError, optionalNumber, requiredString, truncateUtf8 } from "./input.ts";
 import { redactSecrets } from "./redact.ts";
+import { wslDistro, wslEnv, wslUncToLinux, type WorkspaceEnvironment } from "./wsl.ts";
 
 const MAX_CAPTURE_BYTES = 1024 * 1024;
 const MAX_CONTENT_BYTES = 64 * 1024;
@@ -52,10 +53,18 @@ export function createBashTool(options: {
   allowed: boolean;
   defaultTimeoutMs?: number;
   resolveVault?: VaultResolver;
+  /** 工作目录运行环境；wsl 时命令在 WSL 的 Linux shell 中执行 */
+  workspaceEnv?: WorkspaceEnvironment;
+  /** WSL 发行版名；缺省读取 HL_WSL_DISTRO 或 Ubuntu */
+  wslDistro?: string;
 }): Tool {
+  const environment = options.workspaceEnv ?? "windows";
   return {
     name: "bash",
-    description: "Run a shell command inside the workspace. Use only when necessary.",
+    description:
+      environment === "wsl"
+        ? "Run a shell command inside the workspace in WSL Linux. Use only when necessary."
+        : "Run a shell command inside the workspace. Use only when necessary.",
     risk: "destructive",
     idempotent: false,
     inputSchema: {
@@ -114,7 +123,16 @@ export function createBashTool(options: {
             secrets.push(resolved.value);
           }
         }
-        return await runCommand(command, timeoutMs, ctx.workspace, ctx.signal, extraEnv, secrets);
+        return await runCommand(
+          command,
+          timeoutMs,
+          ctx.workspace,
+          ctx.signal,
+          extraEnv,
+          secrets,
+          environment,
+          options.wslDistro ?? wslDistro(),
+        );
       } catch (error) {
         if (error instanceof InputError) return fail("INVALID_ARGS", error.message);
         return fail("INTERNAL", error instanceof Error ? error.message : String(error));
@@ -161,20 +179,41 @@ async function runCommand(
   signal: AbortSignal,
   extraEnv: Record<string, string> = {},
   secrets: readonly string[] = [],
+  environment: WorkspaceEnvironment = "windows",
+  distro = wslDistro(),
 ): Promise<ToolResult> {
-  const env: NodeJS.ProcessEnv = { ...process.env, HOME: workspace, PWD: workspace };
+  // wsl 环境：ctx.workspace 是 UNC 路径，命令里的 cwd/HOME/PWD 必须是 Linux 路径
+  const linuxCwd = environment === "wsl" ? (wslUncToLinux(workspace) ?? workspace) : workspace;
+  const env: NodeJS.ProcessEnv = {
+    ...process.env,
+    HOME: linuxCwd,
+    PWD: linuxCwd,
+  };
   for (const key of Object.keys(env)) {
     if (/(API_KEY|TOKEN|SECRET|PASSWORD|SSH_AUTH_SOCK)/i.test(key)) delete env[key];
   }
   Object.assign(env, extraEnv);
 
   return await new Promise<ToolResult>((resolve) => {
-    const child = spawn("bash", ["--noprofile", "--norc", "-c", command], {
-      cwd: workspace,
-      env,
-      detached: true,
-      stdio: ["ignore", "pipe", "pipe"],
-    });
+    const child =
+      environment === "wsl"
+        ? spawn(
+            "wsl.exe",
+            ["-d", distro, "--cd", linuxCwd, "--", "bash", "--noprofile", "--norc", "-c", command],
+            {
+              // WSL 不导入 Windows 环境变量，HOME/PWD 与 vault 注入的密钥要经 WSLENV 声明
+              env: wslEnv(env, ["HOME", "PWD", ...Object.keys(extraEnv)]),
+              detached: true,
+              stdio: ["ignore", "pipe", "pipe"],
+              windowsHide: true,
+            },
+          )
+        : spawn("bash", ["--noprofile", "--norc", "-c", command], {
+            cwd: workspace,
+            env,
+            detached: true,
+            stdio: ["ignore", "pipe", "pipe"],
+          });
 
     let stdout = "";
     let stderr = "";

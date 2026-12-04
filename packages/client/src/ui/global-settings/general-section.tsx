@@ -2,6 +2,7 @@ import type { HomeInfo, SettingsView } from "@hl/protocol";
 import type { api } from "../../core/index.ts";
 import type { VoiceSettings } from "../app/helpers.ts";
 import { Toggle } from "../dialog-shell.tsx";
+import { useDirectoryPicker } from "../use-directory-picker.tsx";
 
 /** 通用默认值：默认模型、步数/工具上限、工作区、主机名与字号 */
 export function GeneralSection({
@@ -14,6 +15,8 @@ export function GeneralSection({
   onTools,
   workspace,
   onWorkspace,
+  workspaceEnv,
+  onWorkspaceEnv,
   hostName,
   onHostName,
   fontSize,
@@ -40,6 +43,8 @@ export function GeneralSection({
   onTools: (value: string) => void;
   workspace: string;
   onWorkspace: (value: string) => void;
+  workspaceEnv: SettingsView["defaultWorkspaceEnv"];
+  onWorkspaceEnv: (value: SettingsView["defaultWorkspaceEnv"]) => void;
   hostName: string;
   onHostName: (value: string) => void;
   fontSize: SettingsView["uiFontSize"];
@@ -57,6 +62,7 @@ export function GeneralSection({
   onSaveHome: () => void;
   onRelaunch: () => void;
 }) {
+  const { pickDirectory, pickerDialog } = useDirectoryPicker();
   return (
   <>
     <section className="rounded-xl bg-black/[0.03] p-4">
@@ -114,16 +120,53 @@ export function GeneralSection({
       <div className="text-[10px] font-medium uppercase tracking-[0.14em] text-zinc-500">
         默认工作区
       </div>
-      <input
-        value={workspace}
-        onChange={(event) => onWorkspace(event.target.value)}
-        spellCheck={false}
-        placeholder="/path/to/workspace"
-        className="mt-2 h-9 w-full rounded-lg border border-black/[0.08] bg-white px-2.5 font-mono text-[12px] text-zinc-900 placeholder:text-zinc-400 focus:border-black/[0.18] focus:outline-none"
-      />
+      <div className="mt-2 flex gap-1 rounded-lg bg-black/[0.05] p-1">
+        {(["windows", "wsl"] as const).map((env) => {
+          const active = workspaceEnv === env;
+          return (
+            <button
+              key={env}
+              type="button"
+              onClick={() => {
+                if (active) return;
+                onWorkspaceEnv(env);
+                onWorkspace("");
+              }}
+              className={`h-7 flex-1 rounded-md text-[11px] transition ${
+                active
+                  ? "bg-white font-medium text-zinc-900 shadow-sm"
+                  : "text-zinc-500 hover:text-zinc-800"
+              }`}
+            >
+              {env === "windows" ? "Windows" : "WSL · Linux"}
+            </button>
+          );
+        })}
+      </div>
+      <div className="mt-2 flex gap-2">
+        <input
+          value={workspace}
+          onChange={(event) => onWorkspace(event.target.value)}
+          spellCheck={false}
+          placeholder={workspaceEnv === "wsl" ? "/home/you/project" : "D:\\path\\to\\workspace"}
+          className="h-9 min-w-0 flex-1 rounded-lg border border-black/[0.08] bg-white px-2.5 font-mono text-[12px] text-zinc-900 placeholder:text-zinc-400 focus:border-black/[0.18] focus:outline-none"
+        />
+        <button
+          type="button"
+          onClick={() => {
+            void pickDirectory(workspaceEnv, workspace).then((picked) => {
+              if (picked) onWorkspace(picked);
+            });
+          }}
+          className="h-9 shrink-0 rounded-lg border border-black/10 px-3 text-[12px] text-zinc-700 hover:bg-black/[0.05]"
+        >
+          浏览
+        </button>
+      </div>
       <p className="mt-1.5 text-[11px] leading-4 text-zinc-500">
-        新 Bot 的初始目录，必须是已存在的绝对路径。
+        新 Bot 的初始目录，可填写或选择；切换环境后请重新选择。
       </p>
+      {pickerDialog}
     </section>
 
     <section className="rounded-xl bg-black/[0.03] p-4">

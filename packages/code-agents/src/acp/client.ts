@@ -4,6 +4,7 @@ import { binaryPath } from "../install.ts";
 import { createWorkspaceFs } from "./fs.ts";
 import type { ApprovalPolicy } from "./permission.ts";
 import { AcpRpcError, AcpTransport } from "./transport.ts";
+import { agentRuntimeEnv, runtimePath, type AgentRuntimeEnv } from "../wsl-runtime.ts";
 
 const PROTOCOL_VERSION = 1;
 
@@ -51,6 +52,8 @@ export interface CodeAgentClientOptions {
   agentArgs?: string[];
   /** 会话级配置项（thinking / sandbox 等），通过 session/set_config_option 应用 */
   configOptions?: Record<string, string>;
+  /** 执行手运行环境；wsl 时在 Linux 中启动 */
+  runtime?: AgentRuntimeEnv;
 }
 
 export interface PromptResult {
@@ -93,11 +96,16 @@ export class CodeAgentClient {
     });
     let self: CodeAgentClient | undefined;
 
+    const runtime = options.runtime ?? agentRuntimeEnv("windows");
+    const extraEnv = { ...(adapter.env ?? {}), ...(options.extraEnv ?? {}) };
     const transport = new AcpTransport({
-      exe: binaryPath(adapter),
+      exe: binaryPath(adapter, runtime),
       args: [...adapter.args, ...(options.agentArgs ?? [])],
       cwd: options.workspace,
-      env: { ...process.env, ...(adapter.env ?? {}), ...(options.extraEnv ?? {}) },
+      env: { ...process.env, ...extraEnv },
+      runtime,
+      // 只有显式设置的键需要送进 WSL；process.env 里其余变量由发行版自己提供
+      envKeys: Object.keys(extraEnv),
       onStderr: options.onStderr,
       onNotification: (method, params) => {
         if (method !== "session/update") {
@@ -247,11 +255,13 @@ async function createSession(
   capabilities: AgentCapabilities,
 ): Promise<NewSessionResult> {
   const resumeId = options.resumeSessionId;
+  const runtime = options.runtime ?? agentRuntimeEnv("windows");
+  const sessionCwd = runtimePath(options.workspace, runtime);
   if (resumeId && capabilities.loadSession) {
     try {
       const loaded = (await transport.request("session/load", {
         sessionId: resumeId,
-        cwd: options.workspace,
+        cwd: sessionCwd,
         mcpServers: [],
       })) as NewSessionResult | undefined;
       return { ...(loaded ?? { sessionId: resumeId }), sessionId: loaded?.sessionId ?? resumeId };
@@ -262,7 +272,7 @@ async function createSession(
 
   try {
     const created = (await transport.request("session/new", {
-      cwd: options.workspace,
+      cwd: sessionCwd,
       mcpServers: [],
     })) as NewSessionResult | undefined;
     if (!created?.sessionId) throw new Error("session/new returned no sessionId");

@@ -72,6 +72,7 @@ export function GlobalSettingsDialog({
   const [gSteps, setGSteps] = useState("16");
   const [gTools, setGTools] = useState("32");
   const [gWorkspace, setGWorkspace] = useState("");
+  const [gWorkspaceEnv, setGWorkspaceEnv] = useState<SettingsView["defaultWorkspaceEnv"]>("windows");
   const [gHostName, setGHostName] = useState("hl");
   const [gFontSize, setGFontSize] = useState<SettingsView["uiFontSize"]>("md");
   const [gTheme, setGTheme] = useState<SettingsView["uiTheme"]>("light");
@@ -99,6 +100,7 @@ export function GlobalSettingsDialog({
     setGSteps(String(next.maxSteps));
     setGTools(String(next.maxToolCalls));
     setGWorkspace(next.defaultWorkspace);
+    setGWorkspaceEnv(next.defaultWorkspaceEnv ?? "windows");
     setGHostName(next.hostName);
     setGFontSize(next.uiFontSize);
     setGTheme(next.uiTheme);
@@ -378,6 +380,7 @@ export function GlobalSettingsDialog({
       defaultMaxSteps: steps,
       defaultMaxToolCalls: tools,
       defaultWorkspace: gWorkspace.trim(),
+      defaultWorkspaceEnv: gWorkspaceEnv,
       hostName: gHostName.trim(),
       uiFontSize: gFontSize,
       uiTheme: gTheme,
@@ -692,6 +695,8 @@ export function GlobalSettingsDialog({
               onTools={setGTools}
               workspace={gWorkspace}
               onWorkspace={setGWorkspace}
+              workspaceEnv={gWorkspaceEnv}
+              onWorkspaceEnv={setGWorkspaceEnv}
               hostName={gHostName}
               onHostName={setGHostName}
               fontSize={gFontSize}

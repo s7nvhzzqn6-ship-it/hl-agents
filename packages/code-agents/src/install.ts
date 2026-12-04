@@ -1,80 +1,89 @@
-import { spawn } from "node:child_process";
 import { existsSync } from "node:fs";
 import { readFile } from "node:fs/promises";
 import { homedir } from "node:os";
 import path from "node:path";
+import { wslLinuxToUnc } from "@hl/harness";
 import type { CodeAgentProvider, CodeAgentProviderView, CodeAgentStatus } from "@hl/protocol";
 import { listAdapters, type CodeAgentAdapter } from "./adapters.ts";
+import {
+  agentRuntimeEnv,
+  runAgentCommand,
+  wslAgentsHome,
+  wslPathExists,
+  type AgentRuntimeEnv,
+} from "./wsl-runtime.ts";
 
 export const CODE_AGENTS_HOME = path.join(homedir(), ".hl", "code-agents");
-const BIN_DIR = path.join(CODE_AGENTS_HOME, "node_modules", ".bin");
-const NODE_MODULES = path.join(CODE_AGENTS_HOME, "node_modules");
 
 const INSTALL_TIMEOUT_MS = 5 * 60_000;
 const PROBE_TIMEOUT_MS = 8_000;
 
-export function binaryPath(adapter: CodeAgentAdapter): string {
-  const name = process.platform === "win32" ? `${adapter.bin}.cmd` : adapter.bin;
-  return path.join(BIN_DIR, name);
+/** 执行手安装目录：windows 用宿主 home，wsl 用发行版内 home */
+export function agentsHome(runtime: AgentRuntimeEnv = agentRuntimeEnv("windows")): string {
+  return runtime.environment === "wsl" ? wslAgentsHome(runtime) : CODE_AGENTS_HOME;
 }
 
-function spawnOptions(adapter: CodeAgentAdapter): { shell: boolean; env: NodeJS.ProcessEnv } {
+function binDir(runtime: AgentRuntimeEnv): string {
+  return runtime.environment === "wsl"
+    ? path.posix.join(agentsHome(runtime), "node_modules", ".bin")
+    : path.join(agentsHome(runtime), "node_modules", ".bin");
+}
+
+function nodeModules(runtime: AgentRuntimeEnv): string {
+  return runtime.environment === "wsl"
+    ? path.posix.join(agentsHome(runtime), "node_modules")
+    : path.join(agentsHome(runtime), "node_modules");
+}
+
+/** Linux 路径 → 宿主 fs 可访问路径（WSL 文件系统通过 UNC 访问） */
+function hostPath(value: string, runtime: AgentRuntimeEnv): string {
+  return runtime.environment === "wsl" ? wslLinuxToUnc(value, runtime.distro) : value;
+}
+
+/** Node 的 existsSync 对 \\wsl$\ UNC 不可靠，WSL 下改用 wsl.exe 检测 */
+function pathExists(target: string, runtime: AgentRuntimeEnv): boolean {
+  return runtime.environment === "wsl"
+    ? wslPathExists(target, runtime)
+    : existsSync(target);
+}
+
+export function binaryPath(
+  adapter: CodeAgentAdapter,
+  runtime: AgentRuntimeEnv = agentRuntimeEnv("windows"),
+): string {
+  if (runtime.environment === "wsl") {
+    return path.posix.join(binDir(runtime), adapter.bin);
+  }
+  // 只有 Windows 宿主才需要 .cmd 垫片；Linux / macOS 宿主装的是无后缀可执行文件
+  const name = process.platform === "win32" ? `${adapter.bin}.cmd` : adapter.bin;
+  return path.join(binDir(runtime), name);
+}
+
+/** adapter 自带的环境变量需要显式声明才会传进 WSL */
+function spawnOptions(adapter: CodeAgentAdapter): {
+  env: NodeJS.ProcessEnv;
+  envKeys: string[];
+} {
   return {
-    shell: process.platform === "win32",
     env: { ...process.env, ...(adapter.env ?? {}) },
+    envKeys: Object.keys(adapter.env ?? {}),
   };
 }
 
-interface RunResult {
-  code: number | null;
-  stdout: string;
-  stderr: string;
-  timedOut: boolean;
-}
+type RunResult = Awaited<ReturnType<typeof runAgentCommand>>;
 
 function run(
   command: string,
   args: string[],
-  options: { cwd?: string; env?: NodeJS.ProcessEnv; timeoutMs?: number; shell?: boolean } = {},
+  options: {
+    cwd?: string;
+    env?: NodeJS.ProcessEnv;
+    envKeys?: string[];
+    timeoutMs?: number;
+    runtime?: AgentRuntimeEnv;
+  } = {},
 ): Promise<RunResult> {
-  return new Promise((resolve) => {
-    // Windows 的 shell:true 下路径含空格必须加引号，否则 cmd 会截断路径。
-    const exe =
-      process.platform === "win32" &&
-      (options.shell ?? true) &&
-      /[\\/]/.test(command) &&
-      !command.startsWith('"')
-        ? `"${command}"`
-        : command;
-    const child = spawn(exe, args, {
-      cwd: options.cwd,
-      env: options.env ?? process.env,
-      shell: options.shell ?? process.platform === "win32",
-      stdio: ["ignore", "pipe", "pipe"],
-    });
-    let stdout = "";
-    let stderr = "";
-    let timedOut = false;
-    const timer = setTimeout(() => {
-      timedOut = true;
-      child.kill();
-    }, options.timeoutMs ?? PROBE_TIMEOUT_MS);
-    timer.unref?.();
-    child.stdout?.on("data", (buf) => {
-      stdout = (stdout + buf.toString()).slice(-20_000);
-    });
-    child.stderr?.on("data", (buf) => {
-      stderr = (stderr + buf.toString()).slice(-20_000);
-    });
-    child.on("error", () => {
-      clearTimeout(timer);
-      resolve({ code: null, stdout, stderr, timedOut });
-    });
-    child.on("close", (code) => {
-      clearTimeout(timer);
-      resolve({ code, stdout, stderr, timedOut });
-    });
-  });
+  return runAgentCommand(command, args, options);
 }
 
 /** 授权失败由运行时写入；探针无法在不建会话的情况下判断登录态 */
@@ -92,9 +101,14 @@ export function authHintFor(provider: CodeAgentProvider): string | undefined {
   return authState.get(provider);
 }
 
-async function readPackageVersion(packageName: string): Promise<string | undefined> {
+async function readPackageVersion(
+  packageName: string,
+  runtime: AgentRuntimeEnv = agentRuntimeEnv("windows"),
+): Promise<string | undefined> {
   try {
-    const raw = await readFile(path.join(NODE_MODULES, packageName, "package.json"), "utf8");
+    const join = runtime.environment === "wsl" ? path.posix.join : path.join;
+    const file = hostPath(join(nodeModules(runtime), packageName, "package.json"), runtime);
+    const raw = await readFile(file, "utf8");
     const parsed = JSON.parse(raw) as { version?: unknown };
     return typeof parsed.version === "string" ? parsed.version : undefined;
   } catch {
@@ -115,16 +129,19 @@ export interface ProbeResult {
  * 启动路径必须走这个版本 —— 否则每次 host 启动都会真的拉起 codebuddy / pi-acp，
  * 既慢，又会带来日志写入、reg.exe 之类的副作用。
  */
-export async function probeAdapter(adapter: CodeAgentAdapter): Promise<ProbeResult> {
-  const binary = binaryPath(adapter);
-  if (!existsSync(binary)) {
+export async function probeAdapter(
+  adapter: CodeAgentAdapter,
+  runtime: AgentRuntimeEnv = agentRuntimeEnv("windows"),
+): Promise<ProbeResult> {
+  const binary = binaryPath(adapter, runtime);
+  if (!pathExists(binary, runtime)) {
     return {
       status: "not-installed",
       binaryPath: binary,
       hint: `未安装，可在此一键安装 ${adapter.packageName}`,
     };
   }
-  const version = await readPackageVersion(adapter.packageName);
+  const version = await readPackageVersion(adapter.packageName, runtime);
   const hint = authHintFor(adapter.provider);
   if (hint) return { status: "needs-auth", version, binaryPath: binary, hint };
   return { status: "ready", version, binaryPath: binary };
@@ -135,9 +152,12 @@ export async function probeAdapter(adapter: CodeAgentAdapter): Promise<ProbeResu
  * 拿不到版本时回落到 package.json（pi-acp 是纯 stdio 服务端，不响应 --version）。
  * 配置了 cliVersionBin 时优先问真实 CLI（pi 本体），桥接器的版本对用户没有意义。
  */
-export async function probeAdapterBinary(adapter: CodeAgentAdapter): Promise<ProbeResult> {
-  const binary = binaryPath(adapter);
-  if (!existsSync(binary)) {
+export async function probeAdapterBinary(
+  adapter: CodeAgentAdapter,
+  runtime: AgentRuntimeEnv = agentRuntimeEnv("windows"),
+): Promise<ProbeResult> {
+  const binary = binaryPath(adapter, runtime);
+  if (!pathExists(binary, runtime)) {
     return {
       status: "not-installed",
       binaryPath: binary,
@@ -148,6 +168,7 @@ export async function probeAdapterBinary(adapter: CodeAgentAdapter): Promise<Pro
   if (adapter.cliVersionBin) {
     const cli = await run(adapter.cliVersionBin, ["--version"], {
       timeoutMs: PROBE_TIMEOUT_MS,
+      runtime,
     });
     const cliVersion = cli.stdout.trim().split(/\s+/).find((token) => /^\d+\.\d+\.\d+/.test(token));
     if (cliVersion) {
@@ -158,12 +179,13 @@ export async function probeAdapterBinary(adapter: CodeAgentAdapter): Promise<Pro
     // CLI 不在 PATH（比如装了桥接器还没装 pi 本体）时回落到桥接器自己的探测
   }
 
-  const result = await run(binary, ["--version"], {
+  const result = await run(hostPath(binary, runtime), ["--version"], {
     ...spawnOptions(adapter),
     timeoutMs: PROBE_TIMEOUT_MS,
+    runtime,
   });
   const fromCli = result.stdout.trim().split(/\s+/).find((token) => /^\d+\.\d+\.\d+/.test(token));
-  const version = fromCli ?? (await readPackageVersion(adapter.packageName));
+  const version = fromCli ?? (await readPackageVersion(adapter.packageName, runtime));
 
   const hint = authHintFor(adapter.provider);
   if (hint) return { status: "needs-auth", version, binaryPath: binary, hint };
@@ -179,11 +201,17 @@ export async function probeAdapterBinary(adapter: CodeAgentAdapter): Promise<Pro
   return { status: "ready", version, binaryPath: binary };
 }
 
-export async function listProviderViews(): Promise<CodeAgentProviderView[]> {
+export async function listProviderViews(
+  runtime: AgentRuntimeEnv = agentRuntimeEnv("windows"),
+): Promise<CodeAgentProviderView[]> {
   const adapters = listAdapters();
   // 配置了 cliVersionBin 的（pi）用深探测拿真实 CLI 版本 —— 桥接器的版本号对用户没有意义
   const probes = await Promise.all(
-    adapters.map((adapter) => (adapter.cliVersionBin ? probeAdapterBinary(adapter) : probeAdapter(adapter))),
+    adapters.map((adapter) =>
+      adapter.cliVersionBin
+        ? probeAdapterBinary(adapter, runtime)
+        : probeAdapter(adapter, runtime),
+    ),
   );
   return adapters.map((adapter, index) => {
     const probe = probes[index]!;
@@ -238,6 +266,7 @@ export interface InstallResult {
 export async function installAdapter(
   adapter: CodeAgentAdapter,
   onProgress: (progress: InstallProgress) => void = () => undefined,
+  runtime: AgentRuntimeEnv = agentRuntimeEnv("windows"),
 ): Promise<InstallResult> {
   if (anyInstalling()) {
     return { ok: false, message: "已有安装任务在进行中" };
@@ -257,9 +286,9 @@ export async function installAdapter(
         "--loglevel",
         "error",
         "--prefix",
-        CODE_AGENTS_HOME,
+        agentsHome(runtime),
       ],
-      { cwd: CODE_AGENTS_HOME, timeoutMs: INSTALL_TIMEOUT_MS },
+      { cwd: agentsHome(runtime), timeoutMs: INSTALL_TIMEOUT_MS, runtime },
     );
 
     const log = `${result.stdout}\n${result.stderr}`.trim().split("\n").slice(-50).join("\n");
@@ -274,7 +303,7 @@ export async function installAdapter(
     }
 
     onProgress({ phase: "verify", message: "校验安装结果" });
-    const probe = await probeAdapterBinary(adapter);
+    const probe = await probeAdapterBinary(adapter, runtime);
     if (probe.status === "not-installed") {
       onProgress({ phase: "failed", message: "安装后未找到可执行文件" });
       return { ok: false, message: "安装后未找到可执行文件", log };
@@ -287,11 +316,14 @@ export async function installAdapter(
   }
 }
 
-export async function ensureInstallHome(): Promise<void> {
+export async function ensureInstallHome(
+  runtime: AgentRuntimeEnv = agentRuntimeEnv("windows"),
+): Promise<void> {
   const { mkdir, writeFile } = await import("node:fs/promises");
-  await mkdir(CODE_AGENTS_HOME, { recursive: true });
-  const pkgPath = path.join(CODE_AGENTS_HOME, "package.json");
-  if (!existsSync(pkgPath)) {
+  const home = hostPath(agentsHome(runtime), runtime);
+  await mkdir(home, { recursive: true });
+  const pkgPath = path.join(home, "package.json");
+  if (!pathExists(pkgPath, runtime)) {
     const body = JSON.stringify({ name: "hl-code-agents", private: true, version: "0.0.0" }, null, 2);
     await writeFile(pkgPath, `${body}\n`, "utf8");
   }
@@ -301,8 +333,11 @@ export async function ensureInstallHome(): Promise<void> {
 export const PI_MCP_ADAPTER_PACKAGE = "pi-mcp-adapter";
 
 /** pi-mcp-adapter 的扩展入口（-e 直接加载的 TS 文件） */
-export function piMcpAdapterEntry(): string {
-  return path.join(NODE_MODULES, PI_MCP_ADAPTER_PACKAGE, "index.ts");
+export function piMcpAdapterEntry(
+  runtime: AgentRuntimeEnv = agentRuntimeEnv("windows"),
+): string {
+  const join = runtime.environment === "wsl" ? path.posix.join : path.join;
+  return join(nodeModules(runtime), PI_MCP_ADAPTER_PACKAGE, "index.ts");
 }
 
 /**
@@ -311,17 +346,18 @@ export function piMcpAdapterEntry(): string {
  */
 export async function ensurePiMcpAdapter(
   onProgress: (message: string) => void = () => undefined,
+  runtime: AgentRuntimeEnv = agentRuntimeEnv("windows"),
 ): Promise<{ ok: boolean; message?: string }> {
-  if (existsSync(piMcpAdapterEntry())) return { ok: true };
+  if (pathExists(piMcpAdapterEntry(runtime), runtime)) return { ok: true };
   onProgress(`正在安装 ${PI_MCP_ADAPTER_PACKAGE}…`);
-  await ensureInstallHome();
+  await ensureInstallHome(runtime);
   const result = await run(
     "npm",
-    ["install", PI_MCP_ADAPTER_PACKAGE, "--no-audit", "--no-fund", "--loglevel", "error", "--prefix", CODE_AGENTS_HOME],
-    { cwd: CODE_AGENTS_HOME, timeoutMs: INSTALL_TIMEOUT_MS },
+    ["install", PI_MCP_ADAPTER_PACKAGE, "--no-audit", "--no-fund", "--loglevel", "error", "--prefix", agentsHome(runtime)],
+    { cwd: agentsHome(runtime), timeoutMs: INSTALL_TIMEOUT_MS, runtime },
   );
   if (result.timedOut) return { ok: false, message: `${PI_MCP_ADAPTER_PACKAGE} 安装超时` };
-  if (result.code !== 0 || !existsSync(piMcpAdapterEntry())) {
+  if (result.code !== 0 || !pathExists(piMcpAdapterEntry(runtime), runtime)) {
     const log = `${result.stdout}\n${result.stderr}`.trim().split("\n").slice(-10).join("\n");
     return { ok: false, message: `${PI_MCP_ADAPTER_PACKAGE} 安装失败：${log || "未知错误"}` };
   }
@@ -356,10 +392,14 @@ function normalizeVersion(value: string): string {
 }
 
 /** npm registry 上某包的最新版本；查询失败返回 null */
-export async function latestPackageVersion(packageName: string): Promise<string | null> {
+export async function latestPackageVersion(
+  packageName: string,
+  runtime: AgentRuntimeEnv = agentRuntimeEnv("windows"),
+): Promise<string | null> {
   const result = await run("npm", ["view", packageName, "version", "--loglevel", "error"], {
-    cwd: CODE_AGENTS_HOME,
+    cwd: agentsHome(runtime),
     timeoutMs: 30_000,
+    runtime,
   });
   if (result.code !== 0) return null;
   const version = normalizeVersion(result.stdout.trim().split("\n").pop() ?? "");
@@ -373,6 +413,7 @@ export async function latestPackageVersion(packageName: string): Promise<string 
 export async function updateAdapter(
   adapter: CodeAgentAdapter,
   onProgress: (progress: UpdateProgress) => void = () => undefined,
+  runtime: AgentRuntimeEnv = agentRuntimeEnv("windows"),
 ): Promise<UpdateResult> {
   if (anyInstalling() || updating.size > 0) {
     return { ok: false, updated: false, message: "已有安装或更新任务在进行中" };
@@ -381,9 +422,9 @@ export async function updateAdapter(
   try {
     const targets = adapter.updateTargets ?? [{ name: adapter.packageName }];
     const primary = targets[0]!;
-    const currentVersion = (await probeAdapterBinary(adapter)).version;
+    const currentVersion = (await probeAdapterBinary(adapter, runtime)).version;
     onProgress({ phase: "check", message: `查询 ${primary.name} 最新版本` });
-    const latest = await latestPackageVersion(primary.name);
+    const latest = await latestPackageVersion(primary.name, runtime);
     if (!latest) {
       return {
         ok: false,
@@ -425,9 +466,13 @@ export async function updateAdapter(
             "--loglevel",
             "error",
             "--prefix",
-            CODE_AGENTS_HOME,
+            agentsHome(runtime),
           ];
-      const result = await run("npm", args, { cwd: CODE_AGENTS_HOME, timeoutMs: INSTALL_TIMEOUT_MS });
+      const result = await run("npm", args, {
+        cwd: agentsHome(runtime),
+        timeoutMs: INSTALL_TIMEOUT_MS,
+        runtime,
+      });
       const log = `${result.stdout}\n${result.stderr}`.trim().split("\n").slice(-30).join("\n");
       if (result.timedOut) {
         return { ok: false, updated: false, currentVersion, latestVersion: latest, message: `更新 ${target.name} 超时`, log };
@@ -438,7 +483,7 @@ export async function updateAdapter(
     }
 
     onProgress({ phase: "verify", message: "校验更新结果" });
-    const after = await probeAdapterBinary(adapter);
+    const after = await probeAdapterBinary(adapter, runtime);
     onProgress({ phase: "done", message: after.version });
     return {
       ok: true,

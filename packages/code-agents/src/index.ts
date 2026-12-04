@@ -1,6 +1,17 @@
 export { adapterFor, IMPLEMENTED_PROVIDERS, isProvider, listAdapters } from "./adapters.ts";
 export type { CodeAgentAdapter } from "./adapters.ts";
 
+export {
+  agentRuntimeEnv,
+  quoteForShell,
+  runAgentCommand,
+  runtimePath,
+  toLinuxPath,
+  wslAgentsHome,
+  wslHome,
+} from "./wsl-runtime.ts";
+export type { AgentRunResult, AgentRuntimeEnv } from "./wsl-runtime.ts";
+
 export { AuthRequiredError, CodeAgentClient } from "./acp/client.ts";
 export type {
   CodeAgentClientOptions,

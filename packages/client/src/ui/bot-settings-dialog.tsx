@@ -8,6 +8,7 @@ import { CheckIcon, FolderIcon } from "./icons.tsx";
 import { SoulTab } from "./bot-settings/soul-tab.tsx";
 import { ToolsTab } from "./bot-settings/tools-tab.tsx";
 import { DialogShell, Toggle } from "./dialog-shell.tsx";
+import { useDirectoryPicker } from "./use-directory-picker.tsx";
 import { CodeAgentSessionDialog } from "./code-agent-panel.tsx";
 import { CodeAgentConfigDialog } from "./code-agent/config-dialog.tsx";
 import { AvatarPicker } from "./avatar-picker.tsx";
@@ -55,6 +56,7 @@ export function BotSettingsDialog({
   const [group, setGroup] = useState("");
   const [groupOpen, setGroupOpen] = useState(false);
   const [workspace, setWorkspace] = useState("");
+  const [workspaceEnv, setWorkspaceEnv] = useState<BotSettingsView["workspaceEnv"]>("windows");
   const [soul, setSoul] = useState("");
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -71,6 +73,7 @@ export function BotSettingsDialog({
   const [updateNotice, setUpdateNotice] = useState<string | null>(null);
   const [configProvider, setConfigProvider] = useState<CodeAgentProviderView | null>(null);
   const [sessionProvider, setSessionProvider] = useState<CodeAgentProviderView | null>(null);
+  const { pickDirectory, pickerDialog } = useDirectoryPicker();
 
   const loadSettings = useCallback(() => {
     setLoadError(null);
@@ -85,6 +88,7 @@ export function BotSettingsDialog({
         setAvatarOpen(false);
         setGroup(loaded.group ?? "");
         setWorkspace(loaded.workspace);
+        setWorkspaceEnv(loaded.workspaceEnv ?? "windows");
         setSoul(loaded.soul);
       })
       .catch((caught) => {
@@ -180,6 +184,7 @@ export function BotSettingsDialog({
     avatar?: BotAvatarStyle | null;
     group?: string;
     workspace?: string;
+    workspaceEnv?: BotSettingsView["workspaceEnv"];
     model?: string;
     soul?: string;
     maxSteps?: number;
@@ -209,6 +214,7 @@ export function BotSettingsDialog({
       }
       if (input.group !== undefined) setGroup(updated.group ?? "");
       if (input.workspace !== undefined) setWorkspace(updated.workspace);
+      if (input.workspaceEnv !== undefined) setWorkspaceEnv(updated.workspaceEnv);
       if (input.soul !== undefined) setSoul(updated.soul);
       onSaved();
     } catch (caught) {
@@ -248,7 +254,7 @@ export function BotSettingsDialog({
     setUpdateNotice(null);
     setError(null);
     try {
-      const result = await api.updateCodeAgent(provider);
+      const result = await api.updateCodeAgent(provider, workspaceEnv);
       setProviders((list) =>
         list.map((item) => (item.provider === result.view.provider ? result.view : item)),
       );
@@ -264,9 +270,12 @@ export function BotSettingsDialog({
     setInstalling(provider);
     setError(null);
     try {
-      const result = await api.installCodeAgent(provider);
+      const result = await api.installCodeAgent(provider, workspaceEnv);
       if (!result.ok) setError(result.message ?? "安装失败");
-      setProviders(await api.codeAgents());
+      const refreshed = await api.refreshCodeAgent(provider, workspaceEnv);
+      setProviders((list) =>
+        list.map((item) => (item.provider === refreshed.provider ? refreshed : item)),
+      );
     } catch (err) {
       setError(err instanceof Error ? err.message : "安装失败");
     } finally {
@@ -602,6 +611,30 @@ export function BotSettingsDialog({
             <div className="text-[10px] font-medium uppercase tracking-[0.14em] text-zinc-500">
               工作区
             </div>
+            <div className="mt-2 flex gap-1 rounded-xl bg-black/[0.05] p-1">
+              {(["windows", "wsl"] as const).map((env) => {
+                const active = workspaceEnv === env;
+                return (
+                  <button
+                    key={env}
+                    type="button"
+                    onClick={() => {
+                      if (active) return;
+                      setWorkspaceEnv(env);
+                      // 两种环境的路径格式不同，切换后要求重新填写
+                      setWorkspace("");
+                    }}
+                    className={`h-7 flex-1 rounded-lg text-[11px] transition ${
+                      active
+                        ? "bg-white font-medium text-zinc-900 shadow-sm"
+                        : "text-zinc-500 hover:text-zinc-800"
+                    }`}
+                  >
+                    {env === "windows" ? "Windows" : "WSL · Linux"}
+                  </button>
+                );
+              })}
+            </div>
             <div className="mt-2 flex gap-2">
               <div className="relative min-w-0 flex-1">
                 <FolderIcon
@@ -615,17 +648,30 @@ export function BotSettingsDialog({
                   onKeyDown={(event) => {
                     if (event.key === "Enter") {
                       event.preventDefault();
-                      void patch({ workspace });
+                      void patch({ workspace, workspaceEnv });
                     }
                   }}
                   spellCheck={false}
-                  placeholder="/path/to/workspace"
+                  placeholder={
+                    workspaceEnv === "wsl" ? "/home/you/project" : "D:\\path\\to\\workspace"
+                  }
                   className="h-9 w-full min-w-0 rounded-lg border border-black/[0.08] bg-white pl-9 pr-3 font-mono text-[12px] text-zinc-900 placeholder:text-zinc-400 focus:border-black/[0.18] focus:outline-none"
                 />
               </div>
               <button
                 type="button"
-                onClick={() => void patch({ workspace })}
+                onClick={() => {
+                  void pickDirectory(workspaceEnv, workspace).then((picked) => {
+                    if (picked) setWorkspace(picked);
+                  });
+                }}
+                className="h-9 shrink-0 rounded-lg border border-black/10 px-3 text-[12px] text-zinc-700 transition hover:bg-black/[0.05]"
+              >
+                浏览
+              </button>
+              <button
+                type="button"
+                onClick={() => void patch({ workspace, workspaceEnv })}
                 disabled={saving || !workspace.trim()}
                 className="h-9 shrink-0 rounded-lg border border-black/10 px-3 text-[12px] text-zinc-700 transition hover:bg-black/[0.05] disabled:cursor-not-allowed disabled:opacity-40"
               >
@@ -633,8 +679,12 @@ export function BotSettingsDialog({
               </button>
             </div>
             <p className="mt-2 text-[11px] leading-4 text-zinc-500">
-              只接受已存在的绝对路径；多个 Bot 可指向同一目录，运行中不可切换。
+              {workspaceEnv === "wsl"
+                ? "填写或选择 WSL 中的 Linux 绝对路径，命令在 WSL Linux 环境执行。"
+                : "填写或选择 Windows 绝对路径，命令使用 Git Bash 执行。"}
+              多个 Bot 可指向同一目录，运行中不可切换。
             </p>
+            {pickerDialog}
           </section>
 
           <section className="rounded-2xl bg-black/[0.04] p-4">

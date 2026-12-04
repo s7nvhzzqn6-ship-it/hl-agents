@@ -1,4 +1,5 @@
 import { existsSync } from "node:fs";
+import { execFileSync } from "node:child_process";
 import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
@@ -555,6 +556,70 @@ ipcMain.on("hl:window-close", (event) => {
 ipcMain.handle("hl:window-is-maximized", (event) =>
   mainWindowSender(event) ? (mainWindow?.isMaximized() ?? false) : false,
 );
+
+/** 目录选择：WSL 环境用 wsl.exe 读取发行版与 home，选中后把 UNC 转回 Linux 路径 */
+ipcMain.handle(
+  "hl:select-directory",
+  async (event, opts: { env?: "windows" | "wsl" } = {}): Promise<{ ok: boolean; canceled: boolean; path: string; error?: string }> => {
+    if (!mainWindowSender(event) || !mainWindow) return { ok: false, canceled: true, path: "" };
+    const isWsl = opts.env === "wsl";
+    let defaultPath: string | undefined;
+    if (isWsl) {
+      try {
+        const distro = defaultWslDistro();
+        const home = wslHome(distro);
+        defaultPath = `\\\\wsl$\\${distro}\\${home.replace(/\//g, "\\").replace(/^\\/, "")}`;
+      } catch {
+        // 取不到时用 UNC 根，仍可浏览
+        defaultPath = "\\\\wsl$";
+      }
+    }
+    try {
+      const result = await dialog.showOpenDialog(mainWindow, {
+        title: isWsl ? "选择 WSL 中的工作目录" : "选择工作目录",
+        properties: ["openDirectory"],
+        ...(defaultPath ? { defaultPath } : {}),
+      });
+      if (result.canceled || result.filePaths.length === 0) {
+        return { ok: true, canceled: true, path: "" };
+      }
+      const picked = result.filePaths[0] ?? "";
+      const pathValue = isWsl ? uncToLinux(picked) || picked : picked;
+      return { ok: true, canceled: false, path: pathValue };
+    } catch (error) {
+      return { ok: false, canceled: false, path: "", error: error instanceof Error ? error.message : String(error) };
+    }
+  },
+);
+
+function defaultWslDistro(): string {
+  if (process.env.HL_WSL_DISTRO?.trim()) return process.env.HL_WSL_DISTRO.trim();
+  try {
+    const out = execFileSync("wsl.exe", ["-l", "-v"], { encoding: "utf8", windowsHide: true, timeout: 8000 });
+    const line = out.replace(/\0/g, "").split(/\r?\n/).map((l) => l.trim().replace(/\s+/g, " ")).find((l) => /^\*\s+\S+/.test(l));
+    return line?.match(/^\*\s+(\S+)/)?.[1] ?? "Ubuntu";
+  } catch {
+    return "Ubuntu";
+  }
+}
+
+function wslHome(distro: string): string {
+  try {
+    const out = execFileSync("wsl.exe", ["-d", distro, "--", "sh", "-c", 'printf %s "$HOME"'], {
+      encoding: "utf8", windowsHide: true, timeout: 8000,
+    });
+    const value = (out ?? "").trim();
+    return value.startsWith("/") ? value : `/home/${os.userInfo().username}`;
+  } catch {
+    return `/home/${os.userInfo().username}`;
+  }
+}
+
+function uncToLinux(value: string): string {
+  const match = /^\\\\(?:wsl\$|wsl\.localhost)\\([^\\]+)(\\.*)?$/.exec(value);
+  if (!match) return "";
+  return (match[2] ?? "").replace(/\\/g, "/") || "/";
+}
 
 ipcMain.handle("hl:connect", async (event, input: unknown) => {
   if (!connectWindow || event.sender.id !== connectWindow.webContents.id) {

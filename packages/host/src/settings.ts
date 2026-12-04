@@ -13,7 +13,13 @@ import {
   type ReasoningEffortSetting,
   type UiFontSize,
   type UiTheme,
+  type WorkspaceEnvironment,
 } from "@hl/protocol";
+import {
+  wslDirectoryExists,
+  wslDistro,
+  wslHome,
+} from "@hl/harness";
 
 /** 模型条目：一个可调用的模型（支持多供应商） */
 export interface ModelEntry {
@@ -37,6 +43,7 @@ export interface GlobalSettings {
   defaultMaxSteps: number;
   defaultMaxToolCalls: number;
   defaultWorkspace: string;
+  defaultWorkspaceEnv: WorkspaceEnvironment;
   hostName: string;
   fallbackModel: string;
   uiFontSize: UiFontSize;
@@ -50,6 +57,8 @@ export interface BotSettings {
   /** 自定义头像；缺省时前端按 Bot id 生成稳定身份 */
   avatar?: BotAvatarStyle;
   workspace: string;
+  /** 工作目录运行环境；缺省按 windows 处理 */
+  workspaceEnv?: WorkspaceEnvironment;
   model: string;
   /** 单轮最多模型/工具往返次数 */
   maxSteps: number;
@@ -228,11 +237,37 @@ export function expandHome(value: string): string {
   return value;
 }
 
-export async function resolveWorkspace(value: unknown): Promise<string> {
+/** 运行环境只接受 windows / wsl，缺省按 windows 处理 */
+export function normalizeWorkspaceEnv(
+  value: unknown,
+  fallback: WorkspaceEnvironment = "windows",
+): WorkspaceEnvironment {
+  return value === "wsl" || value === "windows" ? value : fallback;
+}
+
+export async function resolveWorkspace(
+  value: unknown,
+  environment: WorkspaceEnvironment = "windows",
+): Promise<string> {
   if (typeof value !== "string" || !value.trim()) {
     throw new Error("workspace is required");
   }
-  const expanded = expandHome(value.trim());
+  const trimmed = value.trim();
+  if (environment === "wsl") {
+    // WSL 下 ~ 是该发行版用户的 home，不能用 Windows 的 os.homedir()
+    const expanded =
+      trimmed === "~" || trimmed.startsWith("~/")
+        ? `${wslHome()}${trimmed === "~" ? "" : trimmed.slice(1)}`
+        : trimmed;
+    if (!expanded.startsWith("/")) {
+      throw new Error("WSL workspace must be an absolute Linux path, e.g. /home/you/project");
+    }
+    if (!wslDirectoryExists(expanded, wslDistro())) {
+      throw new Error("workspace must be an existing directory in WSL");
+    }
+    return expanded;
+  }
+  const expanded = expandHome(trimmed);
   if (!path.isAbsolute(expanded)) {
     throw new Error("workspace must be an absolute path");
   }
@@ -244,9 +279,13 @@ export async function resolveWorkspace(value: unknown): Promise<string> {
   return resolved;
 }
 
-async function loadWorkspace(value: unknown, fallback: string): Promise<string> {
+async function loadWorkspace(
+  value: unknown,
+  fallback: string,
+  environment: WorkspaceEnvironment = "windows",
+): Promise<string> {
   try {
-    return await resolveWorkspace(value);
+    return await resolveWorkspace(value, environment);
   } catch {
     return fallback;
   }
@@ -288,6 +327,7 @@ export class SettingsStore {
       defaultMaxSteps: fallback.maxSteps,
       defaultMaxToolCalls: fallback.maxToolCalls,
       defaultWorkspace: fallback.workspace,
+      defaultWorkspaceEnv: "windows",
       hostName: "hl",
       fallbackModel: "",
       uiFontSize: "md",
@@ -310,7 +350,12 @@ export class SettingsStore {
         0,
         MAX_TOOL_CALLS_LIMIT,
       );
-      const defaultWorkspace = await loadWorkspace(raw.defaultWorkspace, fallback.workspace);
+      const defaultWorkspaceEnv = normalizeWorkspaceEnv(raw.defaultWorkspaceEnv, "windows");
+      const defaultWorkspace = await loadWorkspace(
+        raw.defaultWorkspace,
+        fallback.workspace,
+        defaultWorkspaceEnv,
+      );
       return {
         schemaVersion: 2,
         models,
@@ -318,6 +363,7 @@ export class SettingsStore {
         defaultMaxSteps,
         defaultMaxToolCalls,
         defaultWorkspace,
+        defaultWorkspaceEnv,
         hostName: normalizeName(raw.hostName, "hl"),
         fallbackModel:
           typeof raw.fallbackModel === "string" ? raw.fallbackModel.trim().slice(0, 80) : "",
@@ -389,11 +435,16 @@ export class BotSettingsStore {
     try {
       const raw = await readFile(this.file, "utf8");
       const parsed = JSON.parse(raw) as Partial<BotSettings>;
+      const workspaceEnv = normalizeWorkspaceEnv(
+        parsed.workspaceEnv,
+        fallback.workspaceEnv ?? "windows",
+      );
       return {
         schemaVersion: 1,
         name: normalizeName(parsed.name, fallback.name),
         avatar: normalizeAvatar(parsed.avatar) ?? fallback.avatar,
-        workspace: await loadWorkspace(parsed.workspace, fallback.workspace),
+        workspace: await loadWorkspace(parsed.workspace, fallback.workspace, workspaceEnv),
+        workspaceEnv,
         model: normalizeModel(parsed.model, fallback.model),
         maxSteps: normalizeLimit(parsed.maxSteps, fallback.maxSteps, 1, MAX_STEPS_LIMIT),
         maxToolCalls: normalizeLimit(
