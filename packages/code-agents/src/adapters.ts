@@ -104,9 +104,10 @@ const ADAPTERS: Record<string, CodeAgentAdapter> = {
       "TodoWrite",
     ],
     supportsMcp: true,
-    // CodeBuddy 的技能来自内置 / 项目 / 用户目录，CLI 没有“只加载这些”的开关，只能追加
-    supportsSkills: false,
-    skillsUnsupportedReason: "CodeBuddy 没有技能白名单开关，内置与项目技能无法被宿主禁用",
+    // CLI 没有 --skill 开关，但技能发现完全由目录决定：宿主用隔离的
+    // CODEBUDDY_CONFIG_DIR / PROJECT_CONFIG_DIR / BUILTIN_SKILLS_DIR 关掉自动发现，
+    // 再把勾选的技能目录通过 CODEBUDDY_SESSION_SKILL_DIRS 显式注入，实现严格白名单。
+    supportsSkills: true,
   },
 };
 

@@ -23,7 +23,7 @@ import {
   piMcpAdapterEntry,
 } from "@hl/code-agents";
 import { existsSync } from "node:fs";
-import { chmod, mkdir, writeFile } from "node:fs/promises";
+import { chmod, copyFile, mkdir, readFile, writeFile } from "node:fs/promises";
 import type { AppConfig, HarnessOptions, McpServerConfig } from "@hl/harness";
 import type {
   CodeAgentCapabilitySettings,
@@ -724,9 +724,9 @@ export class BotManager {
    *
    * 两家的能力不同，不能套同一套：
    * - CodeBuddy：--tools 限定内置工具；--mcp-config + --strict-mcp-config 只加载指定 MCP；
-   *   技能没有白名单开关，只能沿用执行手自己的配置。
+   *   技能通过隔离配置 / 项目 / 内置目录 + CODEBUDDY_SESSION_SKILL_DIRS 显式注入来严格限定。
    * - pi：pi-acp 固定用 `pi --mode rpc --no-themes` 启动，参数只能通过 PI_ACP_PI_COMMAND
-   *   包一层脚本注入（--tools / --no-tools / --no-skills / --skill）；MCP 在 pi-acp 里不落地。
+   *   包一层脚本注入（--tools / --no-tools / --no-skills / --skill）；MCP 走 pi-mcp-adapter 扩展。
    */
   private async codeAgentLaunch(
     botId: string,
@@ -744,6 +744,7 @@ export class BotManager {
     const skills = override?.skills ?? global?.skills;
 
     if (settings.provider === "codebuddy") {
+      const env: Record<string, string> = {};
       if (tools !== undefined) {
         const value = tools.join(",");
         // Windows 的 AcpTransport 走 shell:true，空参数会被吞掉，必须显式写成 ""；
@@ -763,7 +764,50 @@ export class BotManager {
         args.push("--mcp-config", process.platform === "win32" ? `"${file}"` : file);
         args.push("--strict-mcp-config");
       }
-      return args.length > 0 ? { args } : {};
+      if (skills !== undefined) {
+        // CodeBuddy 没有 --skill 开关，技能发现只认目录：把用户 / 项目 / 内置目录
+        // 全部指向隔离空目录，再通过 SESSION_SKILL_DIRS 只注入勾选的技能目录。
+        // 空白名单时 SESSION_SKILL_DIRS 为空，执行手一个技能都拿不到。
+        const skillRoot = path.join(root, `skills-${safeId}`);
+        const home = path.join(skillRoot, "home");
+        const project = path.join(skillRoot, "project");
+        const builtin = path.join(skillRoot, "builtin");
+        await mkdir(home, { recursive: true });
+        await mkdir(project, { recursive: true });
+        await mkdir(builtin, { recursive: true });
+        // 隔离 home 后不能丢掉 CodeBuddy 自己的登录态：把与账号 / 设置相关的文件
+        // 复制进来，而不是把整个 home（含 skills 目录）拿过来。
+        const realHome = path.join(os.homedir(), ".codebuddy");
+        for (const name of ["codebuddy.db", "codebuddy.db-wal", "codebuddy.db-shm", "mcp.json"]) {
+          await copyFile(path.join(realHome, name), path.join(home, name)).catch(() => undefined);
+        }
+        // 插件技能也需要一并关掉：保留原设置，但清空 enabledPlugins。
+        const settingsPath = path.join(realHome, "settings.json");
+        const settingsJson = await readFile(settingsPath, "utf8").catch(() => null);
+        if (settingsJson) {
+          try {
+            const settings = JSON.parse(settingsJson) as Record<string, unknown>;
+            settings.enabledPlugins = {};
+            await writeFile(path.join(home, "settings.json"), `${JSON.stringify(settings, null, 2)}\n`, {
+              encoding: "utf8",
+              mode: 0o600,
+            });
+          } catch {
+            await copyFile(settingsPath, path.join(home, "settings.json")).catch(() => undefined);
+          }
+        }
+        const dirs = new Map(
+          this.skills.registry.list().map((skill) => [skill.name, skill.dir] as const),
+        );
+        const chosen = skills
+          .map((name) => dirs.get(name))
+          .filter((dir): dir is string => Boolean(dir));
+        env.CODEBUDDY_CONFIG_DIR = home;
+        env.CODEBUDDY_PROJECT_CONFIG_DIR = project;
+        env.CODEBUDDY_BUILTIN_SKILLS_DIR = builtin;
+        env.CODEBUDDY_SESSION_SKILL_DIRS = chosen.join(path.delimiter);
+      }
+      return { ...(args.length > 0 ? { args } : {}), ...(Object.keys(env).length > 0 ? { env } : {}) };
     }
 
     if (settings.provider === "pi") {

@@ -308,7 +308,8 @@ test("code agents: 全局能力白名单按 provider 能力保留，null 清除"
   );
   assert.deepEqual(codebuddy.tools, ["Read"]);
   assert.deepEqual(codebuddy.mcpServers, ["github"]);
-  assert.equal(codebuddy.skills, undefined);
+  // CodeBuddy 通过隔离技能目录实现白名单，技能配置同样会被保留
+  assert.deepEqual(codebuddy.skills, ["deploy"]);
 
   const cleared = normalizeProviderConfig("pi", { tools: null, skills: null }, pi);
   assert.equal(cleared.tools, undefined);
