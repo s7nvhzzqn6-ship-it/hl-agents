@@ -4,6 +4,21 @@ const WINDOW_TITLE = "hl";
 
 function attachGuards(win: BrowserWindow, allowedOrigins: Set<string>): void {
   win.webContents.setWindowOpenHandler(({ url }) => {
+    // 工作区文件下载必须留在 Electron 会话里：系统浏览器没有 host 的登录 Cookie，
+    // 直接 openExternal 会得到 AUTH_REQUIRED。其余链接仍交给系统浏览器。
+    try {
+      const parsed = new URL(url);
+      const isWorkspaceDownload =
+        allowedOrigins.has(parsed.origin) &&
+        parsed.pathname.startsWith("/api/bots/") &&
+        parsed.pathname.endsWith("/workspace/file");
+      if (isWorkspaceDownload) {
+        win.webContents.downloadURL(parsed.toString());
+        return { action: "deny" };
+      }
+    } catch {
+      // 非法 URL 继续走下面的外部打开判断
+    }
     if (url.startsWith("http://") || url.startsWith("https://")) void shell.openExternal(url);
     return { action: "deny" };
   });
