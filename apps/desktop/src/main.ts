@@ -11,6 +11,7 @@ import {
   nativeImage,
   nativeTheme,
   Notification,
+  shell,
   Tray,
 } from "electron";
 import { autoUpdater } from "electron-updater";
@@ -54,10 +55,32 @@ const APP_ICON = path.join(RESOURCE_DIR, "icon.ico");
 const TRAY_ICON = path.join(RESOURCE_DIR, "tray.png");
 
 app.setName(WINDOW_TITLE);
-// 开发模式不设 AppUserModelID：Windows 会按 BrowserWindow 的 icon 显示 H。
-// 若设了独立 ID 但没有对应快捷方式，任务栏会回退到 electron.exe 的原子图标。
-// 正式包必须保留该 ID，用于通知与更新器的归属识别。
-if (app.isPackaged) app.setAppUserModelId("com.hl.agents");
+// Windows 任务栏图标来自 AppUserModelID 绑定的快捷方式，而不是 BrowserWindow 的 icon。
+// 开发模式复用正式 ID，并把已安装快捷方式的图标刷新为当前 H 图标；
+// 否则 Windows 会回退到 electron.exe 的原子图标或旧安装包的 HL 图标。
+const APP_ID = "com.hl.agents";
+app.setAppUserModelId(APP_ID);
+if (!app.isPackaged) {
+  try {
+    const link = path.join(
+      app.getPath("appData"),
+      "Microsoft",
+      "Windows",
+      "Start Menu",
+      "Programs",
+      "HL Agents.lnk",
+    );
+    const details = shell.readShortcutLink(link);
+    shell.writeShortcutLink(link, "replace", {
+      ...details,
+      icon: APP_ICON,
+      iconIndex: 0,
+      appUserModelId: APP_ID,
+    });
+  } catch {
+    // 没安装过或没有权限时不影响启动，只是任务栏图标会回退
+  }
+}
 // 便携/冒烟场景把 Electron userData 指到别处，避免和正式安装的实例抢锁
 const customUserData = process.env.HL_DESKTOP_USER_DATA;
 if (customUserData) app.setPath("userData", customUserData);

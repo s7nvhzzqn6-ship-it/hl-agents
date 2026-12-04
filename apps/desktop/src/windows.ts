@@ -46,7 +46,12 @@ export function createAppWindow(
   const origins = new Set<string>([new URL(baseUrl).origin]);
   if (devUrl) origins.add(new URL(devUrl).origin);
   attachGuards(win, origins);
-  win.once("ready-to-show", () => win.show());
+  win.once("ready-to-show", () => {
+    // Windows 任务栏图标可能在窗口初始化后才解析，显示前再显式设一次，
+    // 避免回退到 electron.exe 的默认图标。
+    if (iconPath && process.platform === "win32") win.setIcon(iconPath);
+    win.show();
+  });
   return win;
 }
 

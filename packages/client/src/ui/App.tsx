@@ -1829,6 +1829,9 @@ export function App() {
       )
     : otherBots;
   const hasBotGroups = otherBots.some((entry) => Boolean(entry.group?.trim()));
+  const botGroupCount = new Set(
+    otherBots.map((entry) => entry.group?.trim() || "未分组"),
+  ).size;
   const groupedOtherBots: Array<[string, BotSummary[]]> = (() => {
     const groups = new Map<string, BotSummary[]>();
     for (const entry of filteredOtherBots) {
@@ -2859,8 +2862,10 @@ export function App() {
                     (otherCollapsed ? "-rotate-90" : "")
                   }
                 />
-                <span className="truncate text-[12px] font-medium tracking-[0.18em] text-zinc-500">
-                  其他 BOT · {otherBots.length}
+                <span className="truncate text-[12px] font-medium tracking-[0.08em] text-zinc-500">
+                  {hasBotGroups
+                    ? `其他 BOT · ${otherBots.length}（${botGroupCount} 组）`
+                    : `其他 BOT · ${otherBots.length}`}
                 </span>
               </button>
               <button
@@ -2941,11 +2946,11 @@ export function App() {
                                 (groupCollapsed ? "-rotate-90" : "")
                               }
                             />
-                            <span className="min-w-0 flex-1 truncate text-[11px] font-medium tracking-[0.12em] text-zinc-500">
+                            <span className="min-w-0 flex-1 truncate text-[11px] font-medium text-zinc-600">
                               {group}
                             </span>
                             <span className="shrink-0 rounded-full bg-black/[0.04] px-1.5 py-px text-[10px] text-zinc-500">
-                              {items.length}
+                              {items.length} 个
                             </span>
                           </button>
                           {!groupCollapsed
