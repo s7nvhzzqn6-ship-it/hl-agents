@@ -54,8 +54,10 @@ const APP_ICON = path.join(RESOURCE_DIR, "icon.ico");
 const TRAY_ICON = path.join(RESOURCE_DIR, "tray.png");
 
 app.setName(WINDOW_TITLE);
-// 开发模式用独立 ID，避免 Windows 沿用到旧 AppUserModelID 的缓存图标
-app.setAppUserModelId(app.isPackaged ? "com.hl.agents" : "com.hl.agents.dev");
+// 开发模式不设 AppUserModelID：Windows 会按 BrowserWindow 的 icon 显示 H。
+// 若设了独立 ID 但没有对应快捷方式，任务栏会回退到 electron.exe 的原子图标。
+// 正式包必须保留该 ID，用于通知与更新器的归属识别。
+if (app.isPackaged) app.setAppUserModelId("com.hl.agents");
 // 便携/冒烟场景把 Electron userData 指到别处，避免和正式安装的实例抢锁
 const customUserData = process.env.HL_DESKTOP_USER_DATA;
 if (customUserData) app.setPath("userData", customUserData);
