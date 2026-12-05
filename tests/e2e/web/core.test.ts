@@ -1753,6 +1753,83 @@ test("web: @mention delegation returns summary with downloadable files", async (
   }
 });
 
+test("web: direct write exposes artifact files and inline preview content", async () => {
+  const workspace = await mkdtemp(path.join(os.tmpdir(), "hl-web-artifact-"));
+  const dataDir = path.join(workspace, "web");
+  let server: RunningWebServer | null = null;
+  const content = "报文正文\n第二行\n";
+  try {
+    class ArtifactProvider implements Provider {
+      readonly id = "artifact";
+      private step = 0;
+
+      async *complete(request: CompletionRequest): AsyncIterable<ProviderEvent> {
+        const system =
+          request.messages[0]?.role === "system" ? String(request.messages[0].content) : "";
+        if (system.includes("fact proposals")) {
+          yield { type: "text", delta: '{"facts":[]}' };
+          yield { type: "done", stopReason: "end" };
+          return;
+        }
+        this.step += 1;
+        if (this.step === 1) {
+          yield {
+            type: "tool_call",
+            call: {
+              id: "call_write_artifact",
+              name: "write",
+              arguments: JSON.stringify({ path: "report.txt", content }),
+            },
+          };
+          yield { type: "done", stopReason: "tool_use" };
+          return;
+        }
+        yield { type: "text", delta: "报文已生成 report.txt" };
+        yield { type: "done", stopReason: "end" };
+      }
+    }
+
+    server = await start(workspace, dataDir, new ArtifactProvider());
+    const cookie = await authCookie(server);
+    const headers = { "Content-Type": "application/json", Cookie: cookie };
+    const sent = await fetch(server.url + BOT + "/turns", {
+      method: "POST",
+      headers,
+      body: JSON.stringify({ input: "生成报文", clientTurnId: "ct-artifact-1" }),
+    });
+    assert.equal(sent.status, 202);
+
+    let files: Array<{ name: string; path: string; size?: number; url: string }> | null = null;
+    for (let attempt = 0; attempt < 120; attempt += 1) {
+      const snap = await conversation(server, headers);
+      const turn = snap.turns[0];
+      if (turn?.status === "done") {
+        files = turn.files ?? [];
+        break;
+      }
+      await new Promise((resolve) => setTimeout(resolve, 50));
+    }
+    assert.ok(files, "artifact turn should finish");
+    assert.equal(files!.length, 1);
+    assert.equal(files![0]!.path, "report.txt");
+    assert.equal(files![0]!.size, Buffer.byteLength(content, "utf8"));
+    assert.match(files![0]!.url, new RegExp(BOT.replace(/[.*+?^${}()|[\]\\]/g, "\\$&") + "/workspace/file"));
+
+    const preview = await fetch(server.url + BOT + "/workspace/content?path=report.txt", { headers });
+    assert.equal(preview.status, 200);
+    assert.match(preview.headers.get("content-disposition") ?? "", /^inline/);
+    assert.match(preview.headers.get("content-type") ?? "", /text\/plain/);
+    assert.equal(await preview.text(), content);
+
+    const download = await fetch(server.url + files![0]!.url, { headers });
+    assert.equal(download.status, 200);
+    assert.match(download.headers.get("content-disposition") ?? "", /^attachment/);
+  } finally {
+    await server?.close().catch(() => undefined);
+    await rm(workspace, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 });
+  }
+});
+
 test("web: renamed display name stays addressable by @mention", async () => {
   const workspace = await mkdtemp(path.join(os.tmpdir(), "hl-web-rename-mention-"));
   const dataDir = path.join(workspace, "web");
@@ -2167,3 +2244,110 @@ test("web: attachments upload into workspace and enter the model input", async (
 });
 
 
+
+test("web: failed tools are captured as pitfall knowledge", async () => {
+  const workspace = await mkdtemp(path.join(os.tmpdir(), "hl-web-pitfall-"));
+  const dataDir = path.join(workspace, "web");
+  let server: RunningWebServer | null = null;
+  try {
+    const pitfall =
+      '[{"title":"读取文件前先用 ls 确认路径","body":"## 现象\\nread missing.txt 报 FILE_NOT_FOUND。\\n## 原因\\n文件名写错。\\n## 正确做法\\n1. 先用 ls 列出目录。\\n2. 用确认过的文件名再 read。","mode":"create","tags":["read"]}]';
+    const updatedPitfall =
+      '[{"title":"读取文件前先用 ls 确认路径","body":"## 现象\\nread missing.txt 报 FILE_NOT_FOUND，ls 里也没这个文件。\\n## 原因\\n文件实际在子目录。\\n## 正确做法\\n1. 先 grep -r 文件名定位真实路径。\\n2. 再 read 绝对路径。\\n## 历史解法\\n旧做法是 ls 当前目录，文件被移到子目录后失效。","mode":"replace","tags":["read"]}]';
+    const provider = new FakeProvider([
+      [
+        {
+          type: "tool_call",
+          call: {
+            id: "call_missing_file",
+            name: "read",
+            arguments: JSON.stringify({ path: "missing.txt" }),
+          },
+        },
+        { type: "done", stopReason: "tool_use" },
+      ],
+      [
+        { type: "text", delta: "已处理" },
+        { type: "done", stopReason: "end" },
+      ],
+      [
+        { type: "text", delta: pitfall },
+        { type: "done", stopReason: "end" },
+      ],
+      [
+        {
+          type: "tool_call",
+          call: {
+            id: "call_missing_file_2",
+            name: "read",
+            arguments: JSON.stringify({ path: "missing.txt" }),
+          },
+        },
+        { type: "done", stopReason: "tool_use" },
+      ],
+      [
+        { type: "text", delta: "已处理" },
+        { type: "done", stopReason: "end" },
+      ],
+      [
+        { type: "text", delta: updatedPitfall },
+        { type: "done", stopReason: "end" },
+      ],
+    ]);
+    server = await start(workspace, dataDir, provider);
+    const cookie = await authCookie(server);
+    const headers = { "Content-Type": "application/json", Cookie: cookie };
+
+    const first = await fetch(server.url + BOT + "/turns", {
+      method: "POST",
+      headers,
+      body: JSON.stringify({ input: "读一下 missing.txt", clientTurnId: "ct-pitfall-1" }),
+    });
+    assert.equal(first.status, 202);
+    const snap = await waitForTurns(server, headers, 1);
+    assert.equal(snap.turns[0]?.status, "done");
+    assert.equal(snap.turns[0]?.tools[0]?.state, "error");
+
+    type KnowledgeView = { docs: Array<{ type: string; title: string; body: string }> };
+    let view: KnowledgeView | null = null;
+    for (let attempt = 0; attempt < 60; attempt += 1) {
+      const response = await fetch(server.url + BOT + "/knowledge", { headers });
+      if (response.ok) {
+        view = (await response.json()) as KnowledgeView;
+        if (view.docs.some((doc) => doc.type === "pitfall")) break;
+      }
+      await new Promise((resolve) => setTimeout(resolve, 50));
+    }
+    assert.ok(view, "knowledge view should be available");
+    const recorded = view!.docs.filter((doc) => doc.type === "pitfall");
+    assert.equal(recorded.length, 1);
+    assert.match(recorded[0]!.title, /ls/);
+    assert.match(recorded[0]!.body, /正确做法/);
+
+    // 同一个坑再次出现、解法更新时，原位替换并保留历史解法，不新增文档
+    const second = await fetch(server.url + BOT + "/turns", {
+      method: "POST",
+      headers,
+      body: JSON.stringify({ input: "再读一次 missing.txt", clientTurnId: "ct-pitfall-2" }),
+    });
+    assert.equal(second.status, 202);
+    await waitForTurns(server, headers, 2);
+    let after: KnowledgeView | null = null;
+    for (let attempt = 0; attempt < 60; attempt += 1) {
+      const response = await fetch(server.url + BOT + "/knowledge", { headers });
+      if (response.ok) {
+        after = (await response.json()) as KnowledgeView;
+        if (after.docs.some((doc) => doc.body.includes("历史解法"))) break;
+      }
+      await new Promise((resolve) => setTimeout(resolve, 50));
+    }
+    assert.ok(after, "knowledge view should be available after update");
+    const updated = after!.docs.filter((doc) => doc.type === "pitfall");
+    assert.equal(updated.length, 1);
+    assert.match(updated[0]!.body, /历史解法/);
+    assert.match(updated[0]!.body, /grep/);
+  } finally {
+    await server?.close().catch(() => undefined);
+    await rm(workspace, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 });
+  }
+});

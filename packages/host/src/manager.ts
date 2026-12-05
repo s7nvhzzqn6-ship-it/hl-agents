@@ -1397,9 +1397,15 @@ export class BotManager {
     const parts = Object.entries(view.summary.byType)
       .filter(([, count]) => count > 0)
       .map(([type, count]) => type + "(" + count + ")");
+    // 踩坑标题直接进 system prompt，让 Bot 在动手前就知道有哪些已知的坑可查。
+    const pitfalls = view.docs
+      .filter((doc) => doc.type === "pitfall" && doc.status !== "archived")
+      .slice(0, 8)
+      .map((doc) => "「" + doc.title + "」");
     const text =
       "可用主题：" + (parts.join("、") || "暂无") +
-      "；共 " + view.summary.total + " 篇（活跃 " + view.summary.active + "）。";
+      "；共 " + view.summary.total + " 篇（活跃 " + view.summary.active + "）。" +
+      (pitfalls.length > 0 ? "\n已知踩坑：" + pitfalls.join("、") + "。动手前先 knowledge_search 读正文。" : "");
     this.knowledgeSummaryCache.set(botId, text);
   }
 
@@ -1416,6 +1422,98 @@ export class BotManager {
       )
       .catch(() => undefined);
     this.memoryCache.set(botId, await this.registry.readMemory(botId));
+  }
+
+  /**
+   * 把本轮失败工具里的可复用教训自动沉淀到该 Bot 知识库的 pitfalls。
+   * 记录「错误现象 → 原因 → 可执行的解决步骤」；同一坑出现更有效的解法时更新原记录并保留历史解法。
+   */
+  private async capturePitfalls(state: ConversationState, turn: TurnView): Promise<void> {
+    // 影子 Turn 和内部 Turn 不是 Bot 自己干活，不产生它的踩坑经验。
+    if (turn.forwardedTo || turn.internal) return;
+    const failed = turn.tools.filter((tool) => tool.state === "error" && tool.preview?.trim());
+    if (failed.length === 0) return;
+    const botId = state.record.botId;
+    const snippets: string[] = [];
+    for (const tool of failed.slice(0, 6)) {
+      const output = await this.toolOutput(botId, tool.callId).catch(() => null);
+      snippets.push(
+        "工具：" +
+          tool.name +
+          "\n调用：" +
+          (tool.summary ?? "").slice(0, 300) +
+          "\n错误输出：\n" +
+          ((output && output.trim()) || tool.preview || "").slice(0, 1_500),
+      );
+    }
+    // 带上已有记录：既能避免重复建档，也能在旧解法失效时更新它。
+    const view = await this.knowledge.view(botId).catch(() => null);
+    const existing = (view?.docs ?? []).filter(
+      (doc) => doc.type === "pitfall" && doc.status !== "archived",
+    );
+    const knownByTitle = new Map(existing.map((doc) => [doc.title, doc]));
+    const knownText = existing
+      .slice(0, 5)
+      .map((doc) => "标题：" + doc.title + "\n现有正文：\n" + doc.body.slice(0, 800))
+      .join("\n\n---\n\n");
+    let text = "";
+    try {
+      const entry = this.modelEntry(state.profile.model);
+      for await (const event of this.providerFor(entry).complete({
+        model: entry.model,
+        messages: [
+          {
+            role: "system",
+            content:
+              "你是踩坑记录员。用户给出的失败工具调用与错误输出来自一次实操任务。" +
+              "只提取下次能避免的可复用经验，不要记录任务结论、用户指令、一次性网络抖动或偶发故障。" +
+              "不要只描述坑：必须写清可以照着做的解决步骤（具体命令、参数、库或代码）。" +
+              "只输出 JSON 数组，最多 3 项，不要任何解释文字。每项格式：" +
+              '{"title":"简短具体，含工具或库名，不超过30字","body":"## 现象\\n...\\n## 原因\\n...\\n## 正确做法\\n1. 可执行步骤\\n...","mode":"create 或 replace","tags":["标签"]}' +
+              "。若已有记录的同类坑这次出现了不同且更有效的解法（旧解法失效），mode 用 replace，并在 body 末尾保留「## 历史解法」段说明旧做法与失效原因；若解法与已有记录相同，输出 []。",
+          },
+          {
+            role: "user",
+            content:
+              "任务：" +
+              (turn.user.content || "").slice(0, 800) +
+              "\n\n失败的工具调用：\n\n" +
+              snippets.join("\n\n---\n\n") +
+              "\n\n已有踩坑记录：\n" +
+              (knownText || "（暂无）"),
+          },
+        ],
+        tools: [],
+        maxTokens: 1_000,
+      })) {
+        if (event.type === "text") text += event.delta;
+      }
+    } catch {
+      return;
+    }
+    const proposals = parsePitfallProposals(text);
+    let written = 0;
+    for (const item of proposals) {
+      const known = knownByTitle.get(item.title);
+      const replace = item.mode === "replace" && Boolean(known);
+      try {
+        await this.knowledge.write(botId, {
+          ...(replace ? { id: known!.id } : {}),
+          title: item.title,
+          type: "pitfall",
+          tags: ["auto", ...item.tags],
+          body: item.body,
+          mode: replace ? "replace" : "create",
+          actor: "bot",
+          sourceTurns: [turn.id],
+          sourceTools: failed.map((tool) => tool.callId),
+        });
+        written += 1;
+      } catch {
+        // 同标题已存在或内容不合法：跳过，不覆盖用户改过的文档
+      }
+    }
+    if (written > 0) await this.refreshKnowledgeSummary(botId);
   }
 
   /** 在线只落队列：回合事件 +（用户明确记住时）事实提取请求 */
@@ -3834,6 +3932,8 @@ export class BotManager {
           await this.completeAsyncDelegation(turn);
           // Bot 可能在本 Turn 中更新了记忆文件
           await this.afterTurnMemory(state, turn);
+          // 失败工具的教训自动进知识库，下次同类任务前能被检索到
+          await this.capturePitfalls(state, turn);
           this.broadcastHost({
             type: "bot.changed",
             id: turn.botId,
@@ -3975,6 +4075,18 @@ export class BotManager {
           turn.botId,
         );
       }
+      // 文件类工具（write / edit / image_generate）直接报告产出路径，
+      // 直接对话和委托对话都要记录，页面据此渲染产物卡片与预览入口。
+      const produced = event.result.meta?.path;
+      if (event.result.ok && typeof produced === "string" && produced.trim()) {
+        const rel = produced.trim().replace(/\\/g, "/").replace(/^\.\//, "");
+        turn.files = mergeTurnFiles(turn.files, [rel], turn.botId);
+        const size = event.result.meta?.size;
+        if (typeof size === "number" && Number.isFinite(size)) {
+          const entry = turn.files?.find((file) => file.path === rel);
+          if (entry) entry.size = size;
+        }
+      }
     }
     this.scheduleSave(state);
     this.broadcast(state, (seq) => ({ type: "run", turnId: turn.id, event, seq }));
@@ -4032,6 +4144,7 @@ export class BotManager {
     await this.appendInboxTurnEnd(state, turn);
     await this.completeForward(turn);
     await this.completeAsyncDelegation(turn);
+    await this.capturePitfalls(state, turn);
     this.broadcastHost({
       type: "bot.changed",
       id: turn.botId,
@@ -4155,6 +4268,39 @@ function formatBytes(size: number): string {
   if (size < 1024) return size + " B";
   if (size < 1024 * 1024) return (size / 1024).toFixed(1) + " KB";
   return (size / (1024 * 1024)).toFixed(1) + " MB";
+}
+
+/** 从模型输出里取出踩坑提案，容忍 Markdown 代码块包裹和多余文字 */
+function parsePitfallProposals(
+  text: string,
+): Array<{ title: string; body: string; mode?: string; tags: string[] }> {
+  const match = /\[[\s\S]*\]/.exec(text);
+  if (!match) return [];
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(match[0]);
+  } catch {
+    return [];
+  }
+  if (!Array.isArray(parsed)) return [];
+  return parsed
+    .filter(
+      (item): item is { title: string; body: string; mode?: unknown; tags?: unknown } =>
+        Boolean(item) &&
+        typeof item === "object" &&
+        typeof (item as { title?: unknown }).title === "string" &&
+        typeof (item as { body?: unknown }).body === "string",
+    )
+    .slice(0, 3)
+    .map((item) => ({
+      title: item.title.trim().slice(0, 80),
+      body: item.body.trim().slice(0, 4_000),
+      mode: typeof item.mode === "string" ? item.mode : undefined,
+      tags: Array.isArray(item.tags)
+        ? item.tags.filter((tag): tag is string => typeof tag === "string").slice(0, 5)
+        : [],
+    }))
+    .filter((item) => item.title.length > 0 && item.body.length > 0);
 }
 
 /** 工作区文件下载地址；客户端直接点击即可下载 */
