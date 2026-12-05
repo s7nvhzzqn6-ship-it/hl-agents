@@ -9,6 +9,7 @@ import {
   parsePairs,
   splitList,
 } from "../../packages/client/src/ui/mcp/draft.ts";
+import { formatHexDump, parsePcap } from "../../packages/client/src/ui/app/pcap.ts";
 
 test("ui run-log: 合并流式片段、挂载工具结果并过滤协议噪音", () => {
   const raw = [
@@ -137,4 +138,40 @@ test("ui mcp draft: 键值/列表解析拒绝空键半行", () => {
   assert.equal(parsePairs("=x\nKEY=\nOK=1", "=")?.KEY, undefined);
   assert.deepEqual(parsePairs("=x\nKEY=\nOK=1", "="), { OK: "1" });
   assert.deepEqual(splitList("a, b\nc，d"), ["a", "b", "c", "d"]);
+});
+
+test("ui pcap: 解析经典 pcap 包记录并生成十六进制视图", () => {
+  const bytes = new Uint8Array(24 + 16 + 4 + 16 + 2);
+  const view = new DataView(bytes.buffer);
+  [0xd4, 0xc3, 0xb2, 0xa1].forEach((value, index) => {
+    bytes[index] = value;
+  });
+  view.setUint16(4, 2, true);
+  view.setUint16(6, 4, true);
+  view.setUint32(16, 65_535, true);
+  view.setUint32(20, 1, true);
+
+  let offset = 24;
+  view.setUint32(offset, 1000, true);
+  view.setUint32(offset + 4, 500_000, true);
+  view.setUint32(offset + 8, 4, true);
+  view.setUint32(offset + 12, 4, true);
+  bytes.set([0x45, 0x00, 0x00, 0x1c], offset + 16);
+  offset += 16 + 4;
+
+  view.setUint32(offset, 1001, true);
+  view.setUint32(offset + 8, 2, true);
+  view.setUint32(offset + 12, 2, true);
+  bytes.set([0xff, 0xfe], offset + 16);
+
+  const info = parsePcap(bytes);
+  assert.equal(info.format, "pcap");
+  assert.equal(info.version, "2.4");
+  assert.equal(info.linkType, 1);
+  assert.equal(info.packets.length, 2);
+  assert.equal(info.packets[0]?.capturedLength, 4);
+  assert.equal(info.packets[1]?.offset, 24 + 16 + 4 + 16);
+  assert.match(formatHexDump(bytes, info.packets[0]!.offset, 4), /45 00 00 1c/);
+  assert.match(formatHexDump(bytes, info.packets[0]!.offset, 4), /\|E\.\.\.\|/);
+  assert.equal(parsePcap(new Uint8Array([0x0a, 0x0d, 0x0d, 0x0a, 0, 0, 0, 0])).format, "pcapng");
 });

@@ -1758,7 +1758,19 @@ test("web: direct write exposes artifact files and inline preview content", asyn
   const dataDir = path.join(workspace, "web");
   let server: RunningWebServer | null = null;
   const content = "报文正文\n第二行\n";
+  const pcap = Buffer.alloc(24 + 16 + 4);
+  pcap.writeUInt32LE(0xa1b2c3d4, 0);
+  pcap.writeUInt16LE(2, 4);
+  pcap.writeUInt16LE(4, 6);
+  pcap.writeUInt32LE(65_535, 16);
+  pcap.writeUInt32LE(1, 20);
+  pcap.writeUInt32LE(1, 24);
+  pcap.writeUInt32LE(2, 32);
+  pcap.writeUInt32LE(4, 36);
+  pcap.set([0x45, 0x00, 0x00, 0x1c], 40);
   try {
+    await writeFile(path.join(workspace, "sample.pcap"), pcap);
+    await writeFile(path.join(workspace, "page.html"), "<script>window.__artifact=1</script>");
     class ArtifactProvider implements Provider {
       readonly id = "artifact";
       private step = 0;
@@ -1802,7 +1814,9 @@ test("web: direct write exposes artifact files and inline preview content", asyn
     let files: Array<{ name: string; path: string; size?: number; url: string }> | null = null;
     for (let attempt = 0; attempt < 120; attempt += 1) {
       const snap = await conversation(server, headers);
-      const turn = snap.turns[0];
+      const turn = snap.turns[0] as
+        | { status: string; files?: Array<{ name: string; path: string; size?: number; url: string }> }
+        | undefined;
       if (turn?.status === "done") {
         files = turn.files ?? [];
         break;
@@ -1824,6 +1838,18 @@ test("web: direct write exposes artifact files and inline preview content", asyn
     const download = await fetch(server.url + files![0]!.url, { headers });
     assert.equal(download.status, 200);
     assert.match(download.headers.get("content-disposition") ?? "", /^attachment/);
+
+    // 二进制 pcap 也走同一个内联接口，且保持原始字节不被文本编码破坏。
+    const pcapPreview = await fetch(server.url + BOT + "/workspace/content?path=sample.pcap", { headers });
+    assert.equal(pcapPreview.status, 200);
+    assert.match(pcapPreview.headers.get("content-disposition") ?? "", /^inline/);
+    assert.match(pcapPreview.headers.get("content-type") ?? "", /application\/vnd\.tcpdump\.pcap/);
+    assert.deepEqual(Buffer.from(await pcapPreview.arrayBuffer()), pcap);
+
+    // 内联 HTML 必须带沙箱 CSP，避免产物脚本拿到宿主页面上下文。
+    const htmlPreview = await fetch(server.url + BOT + "/workspace/content?path=page.html", { headers });
+    assert.equal(htmlPreview.status, 200);
+    assert.match(htmlPreview.headers.get("content-security-policy") ?? "", /sandbox/);
   } finally {
     await server?.close().catch(() => undefined);
     await rm(workspace, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 });

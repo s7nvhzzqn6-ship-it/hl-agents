@@ -322,3 +322,29 @@ export function PencilIcon(props: IconProps) {
     </Svg>
   );
 }
+
+export function DownloadIcon(props: IconProps) {
+  return (
+    <Svg {...props}>
+      <path d="M12 3.5v11m0 0 3.8-3.8M12 14.5 8.2 10.7" />
+      <path d="M4.5 16v2.2A2.3 2.3 0 0 0 6.8 20.5h10.4a2.3 2.3 0 0 0 2.3-2.3V16" />
+    </Svg>
+  );
+}
+
+export function PanelRightIcon(props: IconProps) {
+  return (
+    <Svg {...props}>
+      <rect x="3.5" y="4.5" width="17" height="15" rx="2.2" />
+      <path d="M14.5 4.5v15" />
+    </Svg>
+  );
+}
+
+export function MinimizeIcon(props: IconProps) {
+  return (
+    <Svg {...props}>
+      <path d="M6 14h12" />
+    </Svg>
+  );
+}

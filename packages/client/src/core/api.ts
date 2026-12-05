@@ -211,6 +211,19 @@ export const api = {
   },
   attachmentUrl: (botId: string, path: string): string =>
     botPath(botId) + "/uploads?path=" + encodeURIComponent(path),
+  /** 工作区产物内联预览地址（图片 / HTML / PDF 直接嵌入页面） */
+  workspaceContentUrl: (botId: string, path: string): string =>
+    botPath(botId) + "/workspace/content?path=" + encodeURIComponent(path.replace(/\\/g, "/")),
+  /** 读取工作区产物的文本内容（txt / md / json / log 等） */
+  workspaceText: async (botId: string, path: string): Promise<string> => {
+    const response = await fetch(api.workspaceContentUrl(botId, path), {
+      credentials: "same-origin",
+    });
+    if (!response.ok) {
+      throw new ApiError(response.status, "WORKSPACE_CONTENT", "workspace file not found");
+    }
+    return await response.text();
+  },
   cancel: (botId: string): Promise<{ turnId: string }> =>
     request<{ turnId: string }>(botPath(botId) + "/cancel", { method: "POST" }),
   toolOutput: async (botId: string, callId: string): Promise<string> => {

@@ -25,6 +25,8 @@ import {
   TurnBlock,
 } from "./app/components.tsx";
 import type { BotSettingsTab } from "./bot-settings-dialog.tsx";
+import { ArtifactWindow } from "./ArtifactWindow.tsx";
+import { artifactKey, collectArtifacts, type ArtifactRef } from "./app/artifacts.ts";
 
 const KnowledgePage = lazy(() =>
   pageChunks.knowledge().then((module) => ({ default: module.KnowledgePage })),
@@ -209,6 +211,10 @@ export function App() {
   const [workflowsOpen, setWorkflowsOpen] = useState(false);
   const [scheduledVersion, setScheduledVersion] = useState(0);
   const [workflowsVersion, setWorkflowsVersion] = useState(0);
+  // 页面内可拖动产物预览窗口
+  const [artifactWindowOpen, setArtifactWindowOpen] = useState(false);
+  const [artifactTabs, setArtifactTabs] = useState<ArtifactRef[]>([]);
+  const [activeArtifactKey, setActiveArtifactKey] = useState<string | null>(null);
 
   useEffect(() => {
     if (new URLSearchParams(window.location.search).has("workflowRun")) {
@@ -1655,6 +1661,23 @@ export function App() {
     setWorkflowsOpen(false);
   }
 
+  const allArtifacts = collectArtifacts(snapshot, active);
+
+  function openArtifact(file: ArtifactRef): void {
+    const key = artifactKey(file);
+    setArtifactTabs((current) =>
+      current.some((entry) => artifactKey(entry) === key) ? current : [...current, file],
+    );
+    setActiveArtifactKey(key);
+    setArtifactWindowOpen(true);
+  }
+
+  function openAllArtifacts(): void {
+    setArtifactTabs(allArtifacts);
+    setActiveArtifactKey(allArtifacts.length > 0 ? artifactKey(allArtifacts[0]) : null);
+    setArtifactWindowOpen(true);
+  }
+
   /**
    * 先确保目标面板的 chunk 就绪，再切换视图。
    * 这样切换瞬间当前界面（对话或设置弹窗）一直在，不会露出整页白色占位。
@@ -1767,6 +1790,9 @@ export function App() {
     markCompletionSeen(bots.find((entry) => entry.id === botId));
     setBotPanelOpen(false);
     setPanelBotId(null);
+    setArtifactWindowOpen(false);
+    setArtifactTabs([]);
+    setActiveArtifactKey(null);
     for (const item of attachments) {
       if (item.previewUrl) URL.revokeObjectURL(item.previewUrl);
     }
@@ -3248,6 +3274,17 @@ export function App() {
               <ClockIcon size={15} />
             </button>
             <span className="mx-0.5 h-5 w-px shrink-0 bg-black/[0.08]" aria-hidden="true" />
+            {allArtifacts.length > 0 ? (
+              <button
+                type="button"
+                onClick={openAllArtifacts}
+                aria-label="产物预览"
+                title="产物预览"
+                className="flex h-8 w-8 items-center justify-center rounded-lg text-zinc-500 transition hover:bg-black/[0.05] hover:text-zinc-800"
+              >
+                <FileTextIcon size={15} />
+              </button>
+            ) : null}
             <button
               type="button"
               onClick={toggleBotPanel}
@@ -3303,6 +3340,9 @@ export function App() {
                       : undefined
                   }
                   onOpenDelegation={openPanel}
+                  onOpenArtifact={openArtifact}
+                  onOpenAllArtifacts={openAllArtifacts}
+                  allArtifactCount={allArtifacts.length}
                   onSpeak={voice.output ? speak : undefined}
                   onEdit={
                     turn.status === "done" && !turn.internal && !turn.forwardedTo
@@ -3337,6 +3377,9 @@ export function App() {
                       : undefined
                   }
                   onOpenDelegation={openPanel}
+                  onOpenArtifact={openArtifact}
+                  onOpenAllArtifacts={openAllArtifacts}
+                  allArtifactCount={allArtifacts.length}
                   active
                   onStop={() => void stop()}
                 />
@@ -3595,6 +3638,29 @@ export function App() {
         commands={quickCommands}
         onChange={updateQuickCommands}
       />
+      {artifactWindowOpen ? (
+        <ArtifactWindow
+          files={artifactTabs}
+          allFiles={allArtifacts}
+          activeKey={activeArtifactKey}
+          onSelect={setActiveArtifactKey}
+          onCloseTab={(key) => {
+            const next = artifactTabs.filter((entry) => artifactKey(entry) !== key);
+            setArtifactTabs(next);
+            if (key === activeArtifactKey) {
+              setActiveArtifactKey(next.length > 0 ? artifactKey(next[0]) : null);
+            }
+          }}
+          onAdd={(file) => {
+            const key = artifactKey(file);
+            setArtifactTabs((current) =>
+              current.some((entry) => artifactKey(entry) === key) ? current : [...current, file],
+            );
+            setActiveArtifactKey(key);
+          }}
+          onClose={() => setArtifactWindowOpen(false)}
+        />
+      ) : null}
     </div>
   );
 }

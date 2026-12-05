@@ -19,6 +19,8 @@ import {
   XIcon,
 } from "../icons.tsx";
 import { toolLabel, toolStateLabel } from "../bot-settings/tool-labels.ts";
+import { ArtifactCard } from "./artifact-card.tsx";
+import type { ArtifactRef } from "./artifacts.ts";
 import {
   formatBytes,
   formatClock,
@@ -762,6 +764,9 @@ export function TurnBlock({
   onEdit,
   onRegenerate,
   onSpeak,
+  onOpenArtifact,
+  onOpenAllArtifacts,
+  allArtifactCount,
 }: {
   turn: TurnView;
   botId: string;
@@ -780,6 +785,11 @@ export function TurnBlock({
   onRegenerate?: (turn: TurnView) => void;
   /** 朗读助手回复 */
   onSpeak?: (text: string) => void;
+  /** 在产物浮窗中预览某个文件 */
+  onOpenArtifact?: (file: ArtifactRef) => void;
+  /** 打开当前会话的全部产物 */
+  onOpenAllArtifacts?: () => void;
+  allArtifactCount?: number;
 }) {
   const [detailsOpen, setDetailsOpen] = useState(false);
   const [editing, setEditing] = useState(false);
@@ -1052,6 +1062,31 @@ export function TurnBlock({
         </div>
       </div>
       )}
+      {turn.files && turn.files.length > 0 ? (
+        <div className="space-y-2 pl-10">
+          {turn.files.map((file) => (
+            <ArtifactCard
+              key={file.path}
+              file={{
+                ...file,
+                botId: turn.botId,
+                turnId: turn.id,
+                startedAt: turn.startedAt,
+              }}
+              onPreview={(target) => onOpenArtifact?.(target)}
+            />
+          ))}
+          {onOpenAllArtifacts ? (
+            <button
+              type="button"
+              onClick={onOpenAllArtifacts}
+              className="text-[11px] text-zinc-500 transition hover:text-zinc-900 hover:underline"
+            >
+              查看所有产物（{allArtifactCount ?? turn.files.length}）
+            </button>
+          ) : null}
+        </div>
+      ) : null}
       {detailsOpen ? (
         <TurnDetailsDialog turn={turn} onClose={() => setDetailsOpen(false)} />
       ) : null}

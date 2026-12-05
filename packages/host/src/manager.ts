@@ -4081,7 +4081,7 @@ export class BotManager {
       if (event.result.ok && typeof produced === "string" && produced.trim()) {
         const rel = produced.trim().replace(/\\/g, "/").replace(/^\.\//, "");
         turn.files = mergeTurnFiles(turn.files, [rel], turn.botId);
-        const size = event.result.meta?.size;
+        const size = event.result.meta?.size ?? event.result.meta?.bytes;
         if (typeof size === "number" && Number.isFinite(size)) {
           const entry = turn.files?.find((file) => file.path === rel);
           if (entry) entry.size = size;

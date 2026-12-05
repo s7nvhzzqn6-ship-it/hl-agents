@@ -1691,6 +1691,12 @@ async function routeApi(
       return;
     }
 
+    if (segments[3] === "workspace" && segments[4] === "content" && method === "GET") {
+      const file = await ctx.manager.workspaceDownload(botId, url.searchParams.get("path") ?? "");
+      await sendWorkspaceContent(res, file);
+      return;
+    }
+
     if (segments[3] === "events" && method === "GET") {
       await subscribeSse(req, res, botId, url, ctx.manager);
       return;
@@ -1937,6 +1943,31 @@ async function sendWorkspaceDownload(
     "Content-Disposition": `attachment; filename="${ascii}"; filename*=UTF-8''${encodeURIComponent(file.name)}`,
     "Cache-Control": "no-store",
   });
+  const stream = createReadStream(file.path);
+  stream.on("error", () => res.destroy());
+  stream.pipe(res);
+}
+
+/** 工作区文件内容预览：内联返回，供页面内产物窗口展示 */
+async function sendWorkspaceContent(
+  res: http.ServerResponse,
+  file: { path: string; name: string; size: number },
+): Promise<void> {
+  const contentType = mimeType(file.path);
+  const headers: Record<string, string | number> = {
+    "Content-Type": contentType,
+    "Content-Length": file.size,
+    "Content-Disposition": "inline",
+    "X-Content-Type-Options": "nosniff",
+    "Cache-Control": "no-store",
+  };
+  // 内联 HTML/SVG 可能带脚本，限制为沙箱来源，避免产物直接访问宿主页面数据。
+  if (contentType.startsWith("text/html")) {
+    headers["Content-Security-Policy"] = "sandbox allow-scripts";
+  } else if (contentType.startsWith("image/svg+xml")) {
+    headers["Content-Security-Policy"] = "sandbox";
+  }
+  res.writeHead(200, headers);
   const stream = createReadStream(file.path);
   stream.on("error", () => res.destroy());
   stream.pipe(res);
