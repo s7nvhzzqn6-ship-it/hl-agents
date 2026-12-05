@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { mkdir, mkdtemp, readdir, readFile, rm, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readdir, readFile, rm, symlink, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import type { CompletionRequest, Provider, ProviderEvent } from "@hl/ai";
@@ -1883,6 +1883,79 @@ test("web: direct write exposes artifact files and inline preview content", asyn
     const extracted = await fetch(server.url + BOT + "/workspace/extract?path=contract.docx", { headers });
     assert.equal(extracted.status, 200);
     assert.match(await extracted.text(), /合同正文/);
+  } finally {
+    await server?.close().catch(() => undefined);
+    await rm(workspace, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 });
+  }
+});
+
+test("web: workspace content can be saved and video supports byte ranges", async () => {
+  const workspace = await mkdtemp(path.join(os.tmpdir(), "hl-web-save-"));
+  const dataDir = path.join(workspace, "web");
+  let server: RunningWebServer | null = null;
+  try {
+    server = await start(
+      workspace,
+      dataDir,
+      new FakeProvider([[{ type: "text", delta: "ok" }, { type: "done", stopReason: "end" }]]),
+    );
+    const headers = { "Content-Type": "application/json", Cookie: await authCookie(server) };
+    const saveUrl = (target: string): string => server!.url + BOT + "/workspace/content?path=" + encodeURIComponent(target);
+
+    const saved = await fetch(saveUrl("edited.txt"), {
+      method: "PUT",
+      headers,
+      body: JSON.stringify({ content: "修改后的正文\n第二行" }),
+    });
+    assert.equal(saved.status, 200);
+    const body = (await saved.json()) as { path: string; bytes: number };
+    assert.equal(body.path, "edited.txt");
+    assert.equal(await readFile(path.join(workspace, "edited.txt"), "utf8"), "修改后的正文\n第二行");
+
+    const preview = await fetch(saveUrl("edited.txt"), { headers });
+    assert.equal(preview.status, 200);
+    assert.equal(await preview.text(), "修改后的正文\n第二行");
+
+    const badBody = await fetch(saveUrl("edited.txt"), {
+      method: "PUT",
+      headers,
+      body: JSON.stringify({ content: 7 }),
+    });
+    assert.equal(badBody.status, 422);
+
+    for (const target of ["../outside.txt", ".git/config", ".env", ".hl/config.yaml"]) {
+      const denied = await fetch(saveUrl(target), {
+        method: "PUT",
+        headers,
+        body: JSON.stringify({ content: "x" }),
+      });
+      assert.equal(denied.status, 403, `${target} should be denied`);
+    }
+
+    if (process.platform !== "win32") {
+      await symlink(path.join(workspace, "edited.txt"), path.join(workspace, "link.txt"));
+      const denied = await fetch(saveUrl("link.txt"), {
+        method: "PUT",
+        headers,
+        body: JSON.stringify({ content: "x" }),
+      });
+      assert.equal(denied.status, 403);
+    }
+
+    const video = Buffer.alloc(200, 7);
+    await writeFile(path.join(workspace, "clip.mp4"), video);
+    const ranged = await fetch(saveUrl("clip.mp4"), {
+      headers: { ...headers, Range: "bytes=10-19" },
+    });
+    assert.equal(ranged.status, 206);
+    assert.match(ranged.headers.get("content-type") ?? "", /^video\/mp4/);
+    assert.equal(ranged.headers.get("content-range"), "bytes 10-19/200");
+    assert.equal(ranged.headers.get("accept-ranges"), "bytes");
+    assert.deepEqual(Buffer.from(await ranged.arrayBuffer()), video.subarray(10, 20));
+
+    const whole = await fetch(saveUrl("clip.mp4"), { headers });
+    assert.equal(whole.status, 200);
+    assert.deepEqual(Buffer.from(await whole.arrayBuffer()), video);
   } finally {
     await server?.close().catch(() => undefined);
     await rm(workspace, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 });

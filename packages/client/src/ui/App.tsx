@@ -3677,6 +3677,10 @@ export function App() {
             setActiveArtifactKey(key);
           }}
           onClose={() => setArtifactWindowOpen(false)}
+          onSaved={() => void refreshSnapshot()}
+          onAgentEdit={(file) =>
+            setInput(`请修改工作区文件 \`${file.path}\`：`)
+          }
           reservedWidth={rail ? 60 : sidebarWidth}
         />
       ) : null}

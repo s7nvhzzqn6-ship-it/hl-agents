@@ -32,8 +32,8 @@ import {
   type AgentRuntimeEnv,
 } from "@hl/code-agents";
 import { existsSync } from "node:fs";
-import { chmod, copyFile, mkdir, readFile, realpath, stat, writeFile } from "node:fs/promises";
-import type { AppConfig, HarnessOptions, McpServerConfig, SkillRegistry } from "@hl/harness";
+import { chmod, copyFile, lstat, mkdir, readFile, realpath, stat, writeFile } from "node:fs/promises";
+import { atomicWrite, type AppConfig, type HarnessOptions, type McpServerConfig, type SkillRegistry } from "@hl/harness";
 import type {
   CodeAgentCapabilitySettings,
   CodeAgentProvider,
@@ -3351,13 +3351,15 @@ export class BotManager {
   }
 
   /**
-   * 把工作区内的文件解析成可下载的宿主路径。
+   * 统一解析工作区内的文件路径。
    * 只允许工作区相对路径，并做 .. / 绝对路径 / .git / 符号链接逃逸检查。
+   * forWrite 时额外拒绝 .env / .hl/config.*，并拒绝路径中的任何符号链接。
    */
-  async workspaceDownload(
+  private async resolveWorkspaceTarget(
     botId: string,
     rawPath: string,
-  ): Promise<{ path: string; name: string; size: number }> {
+    forWrite: boolean,
+  ): Promise<{ path: string; name: string; size: number; mode?: number; exists: boolean }> {
     const state = await this.ensureState(botId);
     const rel = typeof rawPath === "string" ? rawPath.trim() : "";
     if (!rel) throw new HttpError(422, "INVALID_INPUT", "path is required");
@@ -3368,7 +3370,15 @@ export class BotManager {
     }
     const segments = normalized.split("/").filter((segment) => segment && segment !== ".");
     if (segments.some((segment) => segment === ".." || segment.toLowerCase() === ".git")) {
-      throw new HttpError(403, "FORBIDDEN", "path is not downloadable");
+      throw new HttpError(403, "FORBIDDEN", "path is not accessible");
+    }
+    if (
+      forWrite &&
+      (segments.some((segment) => segment.toLowerCase() === ".env") ||
+        (segments.some((segment) => segment.toLowerCase() === ".hl") &&
+          segments.some((segment) => /^config\.ya?ml$/i.test(segment))))
+    ) {
+      throw new HttpError(403, "FORBIDDEN", "path is not writable");
     }
     const base = runtimeWorkspace(
       state.profile.workspace,
@@ -3379,20 +3389,64 @@ export class BotManager {
     if (!isInsidePath(target, basePath)) {
       throw new HttpError(403, "FORBIDDEN", "path escapes workspace");
     }
+    if (forWrite) {
+      // 写入时不能经过符号链接：否则可绕开上面的分段校验覆盖工作区外文件。
+      let cursor = target;
+      while (isInsidePath(cursor, basePath)) {
+        try {
+          const entry = await lstat(cursor);
+          if (entry.isSymbolicLink()) throw new HttpError(403, "FORBIDDEN", "symlinks are not writable");
+        } catch (error) {
+          if (!(error instanceof HttpError) && (error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
+        }
+        if (cursor === basePath) break;
+        cursor = path.dirname(cursor);
+      }
+    }
     let info;
     try {
       info = await stat(target);
     } catch {
-      throw new HttpError(404, "FILE_NOT_FOUND", "file not found");
+      if (!forWrite) throw new HttpError(404, "FILE_NOT_FOUND", "file not found");
+      info = null;
     }
-    if (!info.isFile()) throw new HttpError(400, "NOT_A_FILE", "path is not a file");
+    if (info && !info.isFile()) throw new HttpError(400, "NOT_A_FILE", "path is not a file");
     // 符号链接可能把文件指到工作区外，按真实路径再校验一次
     const realBase = await realpath(basePath).catch(() => basePath);
     const realTarget = await realpath(target).catch(() => target);
     if (!isInsidePath(realTarget, realBase)) {
       throw new HttpError(403, "FORBIDDEN", "path escapes workspace");
     }
-    return { path: realTarget, name: path.basename(target), size: info.size };
+    return {
+      path: realTarget,
+      name: path.basename(target),
+      size: info?.size ?? 0,
+      mode: info?.mode,
+      exists: info !== null,
+    };
+  }
+
+  /** 把工作区内的文件解析成可下载的宿主路径。 */
+  async workspaceDownload(
+    botId: string,
+    rawPath: string,
+  ): Promise<{ path: string; name: string; size: number }> {
+    const target = await this.resolveWorkspaceTarget(botId, rawPath, false);
+    return { path: target.path, name: target.name, size: target.size };
+  }
+
+  /** 保存文本到工作区文件：原子覆盖，保留原权限位。 */
+  async workspaceSave(
+    botId: string,
+    rawPath: string,
+    content: string,
+  ): Promise<{ path: string; bytes: number }> {
+    if (typeof content !== "string") throw new HttpError(422, "INVALID_INPUT", "content must be a string");
+    const bytes = Buffer.byteLength(content, "utf8");
+    if (bytes > 1024 * 1024) throw new HttpError(413, "TOO_LARGE", "content too large");
+    const target = await this.resolveWorkspaceTarget(botId, rawPath, true);
+    await atomicWrite(target.path, content, target.mode === undefined ? undefined : target.mode & 0o777);
+    return { path: path.basename(target.path), bytes };
   }
 
   /** Git Memory：commit 历史 */

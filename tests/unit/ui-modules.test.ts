@@ -234,6 +234,8 @@ test("ui artifacts: 识别 Office 产物类型", () => {
   assert.equal(artifactKind({ name: "报表.xlsx", path: "报表.xlsx" }), "xlsx");
   assert.equal(artifactKindLabel.docx, "Word 文档");
   assert.equal(artifactKindLabel.xlsx, "Excel 表格");
+  assert.equal(artifactKind({ name: "clip.mp4", path: "clip.mp4" }), "video");
+  assert.equal(artifactKindLabel.video, "视频");
 });
 
 test("ui artifacts: 委托产物按 URL 中的 Bot 找工作区", () => {

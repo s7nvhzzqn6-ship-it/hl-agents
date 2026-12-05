@@ -1694,7 +1694,16 @@ async function routeApi(
 
     if (segments[3] === "workspace" && segments[4] === "content" && method === "GET") {
       const file = await ctx.manager.workspaceDownload(botId, url.searchParams.get("path") ?? "");
-      await sendWorkspaceContent(res, file);
+      await sendWorkspaceContent(req, res, file);
+      return;
+    }
+
+    if (segments[3] === "workspace" && segments[4] === "content" && method === "PUT") {
+      const body = await readJson(req);
+      const content = (body as { content?: unknown }).content;
+      if (typeof content !== "string") throw new HttpError(422, "INVALID_INPUT", "content must be a string");
+      const saved = await ctx.manager.workspaceSave(botId, url.searchParams.get("path") ?? "", content);
+      sendJson(res, 200, saved);
       return;
     }
 
@@ -1974,6 +1983,7 @@ async function sendWorkspaceExtractedText(
 
 /** 工作区文件内容预览：内联返回，供页面内产物窗口展示 */
 async function sendWorkspaceContent(
+  req: http.IncomingMessage,
   res: http.ServerResponse,
   file: { path: string; name: string; size: number },
 ): Promise<void> {
@@ -1982,6 +1992,7 @@ async function sendWorkspaceContent(
     "Content-Type": contentType,
     "Content-Length": file.size,
     "Content-Disposition": "inline",
+    "Accept-Ranges": "bytes",
     "X-Content-Type-Options": "nosniff",
     "Cache-Control": "no-store",
   };
@@ -1991,10 +2002,43 @@ async function sendWorkspaceContent(
   } else if (contentType.startsWith("image/svg+xml")) {
     headers["Content-Security-Policy"] = "sandbox";
   }
-  res.writeHead(200, headers);
-  const stream = createReadStream(file.path);
+  const range = parseByteRange(req.headers.range, file.size);
+  let start = 0;
+  let end = Math.max(0, file.size - 1);
+  if (range) {
+    start = range.start;
+    end = range.end;
+    headers["Content-Length"] = end - start + 1;
+    headers["Content-Range"] = `bytes ${start}-${end}/${file.size}`;
+    res.writeHead(206, headers);
+  } else {
+    res.writeHead(200, headers);
+  }
+  const stream = createReadStream(file.path, file.size > 0 ? { start, end } : {});
   stream.on("error", () => res.destroy());
   stream.pipe(res);
+}
+
+/** 解析 Range: bytes=start-end / bytes=start- / bytes=-suffix */
+function parseByteRange(raw: string | undefined, size: number): { start: number; end: number } | null {
+  if (!raw || !raw.startsWith("bytes=") || size <= 0) return null;
+  const spec = raw.slice(6).split(",")[0]?.trim() ?? "";
+  const match = /^(\d*)-(\d*)$/.exec(spec);
+  if (!match || (!match[1] && !match[2])) return null;
+  let start: number;
+  let end: number;
+  if (!match[1]) {
+    const suffix = Number(match[2]);
+    if (!Number.isFinite(suffix) || suffix <= 0) return null;
+    start = Math.max(0, size - suffix);
+    end = size - 1;
+  } else {
+    start = Number(match[1]);
+    end = match[2] ? Number(match[2]) : size - 1;
+    if (!Number.isFinite(start) || !Number.isFinite(end) || start > end || start >= size) return null;
+    end = Math.min(end, size - 1);
+  }
+  return { start, end };
 }
 
 function mimeType(file: string): string {
@@ -2040,6 +2084,14 @@ function mimeType(file: string): string {
     case ".jpg":
     case ".jpeg":
       return "image/jpeg";
+    case ".mp4":
+      return "video/mp4";
+    case ".webm":
+      return "video/webm";
+    case ".mov":
+      return "video/quicktime";
+    case ".m4v":
+      return "video/x-m4v";
     case ".webmanifest":
       return "application/manifest+json";
     case ".woff2":

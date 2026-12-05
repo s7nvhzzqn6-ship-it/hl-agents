@@ -1,11 +1,12 @@
 import type { TurnFileView } from "@hl/protocol";
 
 /** 产物类型：决定预览窗口的渲染方式和可用操作 */
-export type ArtifactKind = "image" | "html" | "text" | "pdf" | "docx" | "xlsx" | "pcap" | "other";
+export type ArtifactKind = "image" | "html" | "text" | "pdf" | "docx" | "xlsx" | "pcap" | "video" | "other";
 
 const IMAGE_EXT = new Set(["png", "jpg", "jpeg", "gif", "webp", "svg"]);
 const HTML_EXT = new Set(["html", "htm"]);
 const PCAP_EXT = new Set(["pcap", "pcapng", "cap"]);
+const VIDEO_EXT = new Set(["mp4", "webm", "mov", "m4v"]);
 const TEXT_EXT = new Set([
   "txt", "log", "md", "markdown", "json", "yaml", "yml",
   "hex", "csv", "tsv", "xml", "js", "mjs", "css", "py", "sh",
@@ -24,6 +25,7 @@ export function artifactKind(file: Pick<TurnFileView, "name" | "path">): Artifac
   if (ext === "docx") return "docx";
   if (ext === "xlsx") return "xlsx";
   if (PCAP_EXT.has(ext)) return "pcap";
+  if (VIDEO_EXT.has(ext)) return "video";
   if (TEXT_EXT.has(ext)) return "text";
   return "other";
 }
@@ -36,6 +38,7 @@ export const artifactKindLabel: Record<ArtifactKind, string> = {
   docx: "Word 文档",
   xlsx: "Excel 表格",
   pcap: "报文",
+  video: "视频",
   other: "文件",
 };
 

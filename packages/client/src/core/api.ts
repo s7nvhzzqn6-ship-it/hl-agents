@@ -224,6 +224,12 @@ export const api = {
     }
     return await response.text();
   },
+  /** 保存文本到工作区产物文件 */
+  saveWorkspaceText: (botId: string, path: string, content: string): Promise<{ path: string; bytes: number }> =>
+    request<{ path: string; bytes: number }>(
+      botPath(botId) + "/workspace/content?path=" + encodeURIComponent(path.replace(/\\/g, "/")),
+      { method: "PUT", body: JSON.stringify({ content }) },
+    ),
   /** 提取工作区产物的正文（docx / xlsx / PDF 等二进制格式） */
   workspaceExtractText: async (botId: string, path: string): Promise<string> => {
     const response = await fetch(

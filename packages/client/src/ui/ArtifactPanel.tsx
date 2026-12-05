@@ -1,6 +1,5 @@
 import { useEffect, useRef, useState } from "react";
-import { api } from "../core/index.ts";
-import { CheckIcon, CopyIcon, DownloadIcon, FileTextIcon, PlusIcon, XIcon } from "./icons.tsx";
+import { CheckIcon, CopyIcon, DownloadIcon, FileTextIcon, PencilIcon, PlusIcon, XIcon } from "./icons.tsx";
 import { artifactKind, artifactKindLabel } from "./app/artifact-kinds.ts";
 import { artifactRenderers } from "./app/artifact-renderers.tsx";
 import { artifactKey, type ArtifactRef } from "./app/artifacts.ts";
@@ -67,6 +66,35 @@ function persistZoom(value: number): void {
   }
 }
 
+/** 面板统一读取正文，渲染器保持无状态；seq 递增可强制重新读取（保存后刷新） */
+function useRendererText(
+  file: ArtifactRef | null,
+  load: ((file: ArtifactRef) => Promise<string>) | undefined,
+  seq: number,
+  fileKey: string,
+): { text: string | null; error: string | null } {
+  const [state, setState] = useState<{ text: string | null; error: string | null }>({ text: null, error: null });
+  useEffect(() => {
+    if (!file || !load) {
+      setState({ text: null, error: null });
+      return;
+    }
+    let alive = true;
+    setState({ text: null, error: null });
+    void load(file)
+      .then((value) => {
+        if (alive) setState({ text: value, error: null });
+      })
+      .catch((caught: unknown) => {
+        if (alive) setState({ text: null, error: caught instanceof Error ? caught.message : String(caught) });
+      });
+    return () => {
+      alive = false;
+    };
+  }, [fileKey, load, seq]);
+  return state;
+}
+
 /** 与聊天区分栏的产物预览面板：可拖拽分隔条、多 Tab、按类型展示、统一缩放 */
 export function ArtifactPanel({
   files,
@@ -76,6 +104,8 @@ export function ArtifactPanel({
   onCloseTab,
   onAdd,
   onClose,
+  onSaved,
+  onAgentEdit,
   reservedWidth = 0,
 }: {
   files: ArtifactRef[];
@@ -85,6 +115,10 @@ export function ArtifactPanel({
   onCloseTab: (key: string) => void;
   onAdd: (file: ArtifactRef) => void;
   onClose: () => void;
+  /** 保存成功后通知外层刷新会话快照 */
+  onSaved?: () => void;
+  /** 请求 Agent 修改当前文件（二进制格式用） */
+  onAgentEdit?: (file: ArtifactRef) => void;
   /** 左侧导航占用的宽度，用于保证聊天区始终可用 */
   reservedWidth?: number;
 }) {
@@ -95,12 +129,20 @@ export function ArtifactPanel({
   const [resizing, setResizing] = useState(false);
   const [narrow, setNarrow] = useState(() => window.innerWidth < 768);
   const [copied, setCopied] = useState(false);
+  const [editing, setEditing] = useState(false);
+  const [draft, setDraft] = useState("");
+  const [original, setOriginal] = useState("");
+  const [saving, setSaving] = useState(false);
+  const [saveError, setSaveError] = useState<string | null>(null);
+  const [reloadSeq, setReloadSeq] = useState(0);
   const widthRef = useRef(width);
   widthRef.current = width;
   const reservedRef = useRef(reservedWidth);
   reservedRef.current = reservedWidth;
   const pickerRef = useRef(pickerOpen);
   pickerRef.current = pickerOpen;
+  const editingRef = useRef(editing);
+  editingRef.current = editing;
   const contentRef = useRef<HTMLDivElement>(null);
 
   useEffect(() => {
@@ -118,6 +160,12 @@ export function ArtifactPanel({
 
   useEffect(() => {
     const onKey = (event: KeyboardEvent): void => {
+      if (event.key === "Escape" && editingRef.current) {
+        event.stopPropagation();
+        setEditing(false);
+        setDraft(original);
+        return;
+      }
       if (event.key !== "Escape") return;
       event.stopPropagation();
       if (pickerRef.current) setPickerOpen(false);
@@ -125,7 +173,7 @@ export function ArtifactPanel({
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
-  }, [onClose]);
+  }, [onClose, original]);
 
   useEffect(() => {
     const element = contentRef.current;
@@ -185,6 +233,76 @@ export function ArtifactPanel({
   const renderer = activeKind ? artifactRenderers[activeKind] : null;
   const showZoom = renderer?.zoomable ?? false;
   const showWrap = renderer?.wrap ?? false;
+  const activeFileKey = activeFile ? artifactKey(activeFile) : "";
+  const { text, error: textError } = useRendererText(activeFile, renderer?.loadText, reloadSeq, activeFileKey);
+  const dirty = editing && draft !== original;
+
+  function confirmLeave(): boolean {
+    if (!dirty) return true;
+    return window.confirm("当前文件有未保存的修改，确定离开吗？");
+  }
+
+  function handleCloseTab(key: string): void {
+    if (!confirmLeave()) return;
+    setEditing(false);
+    setSaveError(null);
+    onCloseTab(key);
+  }
+
+  function handleSelect(key: string): void {
+    if (key === activeKey) return;
+    if (!confirmLeave()) return;
+    setEditing(false);
+    setSaveError(null);
+    onSelect(key);
+  }
+
+  function handleClose(): void {
+    if (!confirmLeave()) return;
+    setEditing(false);
+    onClose();
+  }
+
+  function startEdit(): void {
+    if (!renderer?.editable || text === null || text === undefined) return;
+    setOriginal(text);
+    setDraft(text);
+    setSaveError(null);
+    setEditing(true);
+  }
+
+  function cancelEdit(): void {
+    setEditing(false);
+    setDraft(original);
+    setSaveError(null);
+  }
+
+  async function saveEdit(): Promise<void> {
+    if (!activeFile || !renderer?.saveText || !dirty || saving) return;
+    setSaving(true);
+    setSaveError(null);
+    try {
+      await renderer.saveText(activeFile, draft);
+      setOriginal(draft);
+      setEditing(false);
+      setReloadSeq((current) => current + 1);
+      onSaved?.();
+    } catch (caught: unknown) {
+      setSaveError(caught instanceof Error ? caught.message : String(caught));
+    } finally {
+      setSaving(false);
+    }
+  }
+
+  useEffect(() => {
+    const onKey = (event: KeyboardEvent): void => {
+      if (event.key !== "s" || !(event.ctrlKey || event.metaKey) || !editing) return;
+      event.preventDefault();
+      void saveEdit();
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  });
 
   async function copyText(): Promise<void> {
     if (!activeFile || !renderer?.copy) return;
@@ -255,14 +373,14 @@ export function ArtifactPanel({
                       : "border-transparent text-zinc-500 hover:bg-black/[0.04]")
                   }
                 >
-                  <button type="button" onClick={() => onSelect(key)} className="flex min-w-0 items-center gap-1.5">
+                  <button type="button" onClick={() => handleSelect(key)} className="flex min-w-0 items-center gap-1.5">
                     <FileTextIcon size={12} />
                     <span className="max-w-[150px] truncate">{file.name}</span>
                   </button>
                   <button
                     type="button"
                     aria-label={"关闭 " + file.name}
-                    onClick={() => onCloseTab(key)}
+                    onClick={() => handleCloseTab(key)}
                     className="rounded p-0.5 text-zinc-400 hover:bg-black/[0.06] hover:text-zinc-800"
                   >
                     <XIcon size={10} />
@@ -281,7 +399,7 @@ export function ArtifactPanel({
             <PlusIcon size={13} />
           </button>
           <div className="relative shrink-0">
-            <button type="button" className={iconButton} title="关闭产物预览" aria-label="关闭产物预览" onClick={onClose}>
+            <button type="button" className={iconButton} title="关闭产物预览" aria-label="关闭产物预览" onClick={handleClose}>
               <XIcon size={14} />
             </button>
             {pickerOpen ? (
@@ -319,7 +437,48 @@ export function ArtifactPanel({
           <span className="min-w-0 flex-1 truncate" title={activeFile?.path}>
             {activeFile ? activeFile.name : "未选择产物"}
           </span>
-          {activeFile && renderer?.copy ? (
+          {activeFile && renderer?.editable && !editing ? (
+            <button
+              type="button"
+              onClick={startEdit}
+              className="inline-flex items-center gap-1 rounded-lg px-2 py-1 text-[11px] text-zinc-600 hover:bg-black/[0.05]"
+              title="编辑文件正文"
+            >
+              <PencilIcon size={12} />
+              编辑
+            </button>
+          ) : null}
+          {activeFile && editing ? (
+            <>
+              <button
+                type="button"
+                onClick={() => void saveEdit()}
+                disabled={!dirty || saving}
+                className="inline-flex items-center gap-1 rounded-lg bg-zinc-900 px-2 py-1 text-[11px] text-white hover:bg-zinc-700 disabled:cursor-not-allowed disabled:opacity-40"
+                title="保存（Ctrl+S）"
+              >
+                {saving ? "保存中…" : dirty ? "保存*" : "已保存"}
+              </button>
+              <button
+                type="button"
+                onClick={cancelEdit}
+                className="rounded-lg px-2 py-1 text-[11px] text-zinc-600 hover:bg-black/[0.05]"
+              >
+                取消
+              </button>
+            </>
+          ) : null}
+          {activeFile && !renderer?.editable && onAgentEdit && activeKind !== "other" ? (
+            <button
+              type="button"
+              onClick={() => onAgentEdit(activeFile)}
+              className="rounded-lg px-2 py-1 text-[11px] text-zinc-600 hover:bg-black/[0.05]"
+              title="在对话中让 Agent 修改这个文件"
+            >
+              让 Agent 修改
+            </button>
+          ) : null}
+          {activeFile && renderer?.copy && !editing ? (
             <button
               type="button"
               onClick={() => void copyText()}
@@ -358,11 +517,28 @@ export function ArtifactPanel({
             {activeFile && activeFile.size !== undefined ? formatBytes(activeFile.size) : ""}
           </span>
         </div>
+        {saveError ? (
+          <p className="border-t border-rose-100 bg-rose-50 px-4 py-1.5 text-[10px] text-rose-700">
+            保存失败：{saveError}
+          </p>
+        ) : null}
       </header>
 
       <div ref={contentRef} className="min-h-0 flex-1 overflow-hidden">
         {activeFile && renderer ? (
-          <renderer.Component file={activeFile} zoom={zoom} wrap={wrap} />
+          <renderer.Component
+            file={activeFile}
+            zoom={zoom}
+            wrap={wrap}
+            text={text}
+            error={textError}
+            editing={editing}
+            draft={draft}
+            onDraftChange={(value) => {
+              setDraft(value);
+              setSaveError(null);
+            }}
+          />
         ) : (
           <div className="flex h-full items-center justify-center px-6 text-center text-[12px] text-zinc-400">
             点击消息中的产物卡片，或点 “+” 选择文件

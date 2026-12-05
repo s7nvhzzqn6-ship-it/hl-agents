@@ -1,12 +1,18 @@
-import { useEffect, useState, type ComponentType } from "react";
+import { useState, type ComponentType } from "react";
 import ReactMarkdown from "react-markdown";
 import rehypeHighlight from "rehype-highlight";
 import remarkGfm from "remark-gfm";
 import { api } from "../../core/index.ts";
 import { DownloadIcon, FileTextIcon } from "../icons.tsx";
 import type { ArtifactRef } from "./artifacts.ts";
+import type { ArtifactRendererProps } from "./artifact-renderer-types.ts";
 import { artifactIsJson, artifactIsMarkdown, type ArtifactKind } from "./artifact-kinds.ts";
-import { PcapRenderer, type ArtifactRendererProps } from "./pcap-renderer.tsx";
+import { PcapRenderer } from "./pcap-renderer.tsx";
+
+export type { ArtifactRendererProps } from "./artifact-renderer-types.ts";
+
+type TextLoader = (file: ArtifactRef) => Promise<string>;
+type TextSaver = (file: ArtifactRef, content: string) => Promise<{ path: string; bytes: number }>;
 
 /** 每种产物的渲染器：展示组件 + 工具栏能力，新增格式只需在这里注册 */
 export interface ArtifactRenderer {
@@ -18,6 +24,12 @@ export interface ArtifactRenderer {
   wrap: boolean;
   /** 复制到剪贴板时读取正文的方法；未配置则不显示复制按钮 */
   copy?: (file: ArtifactRef) => Promise<string>;
+  /** 是否允许在面板内编辑正文 */
+  editable?: boolean;
+  /** 编辑/查看用的正文读取方法 */
+  loadText?: TextLoader;
+  /** 正文保存方法；未提供时只读 */
+  saveText?: TextSaver;
 }
 
 function Loading({ text = "正在读取文件…" }: { text?: string }) {
@@ -35,48 +47,33 @@ function ReadError({ file, error }: { file: ArtifactRef; error: string }) {
   );
 }
 
-type TextLoader = (file: ArtifactRef) => Promise<string>;
-
 const loadWorkspaceText: TextLoader = (file) => api.workspaceText(file.botId, file.path);
 const loadExtractedText: TextLoader = (file) => api.workspaceExtractText(file.botId, file.path);
+const saveWorkspaceText: TextSaver = (file, content) => api.saveWorkspaceText(file.botId, file.path, content);
 
-/** 统一的正文读取 hook：切换产物时取消旧请求，避免过期内容覆盖新文件 */
-function useArtifactText(
-  file: ArtifactRef,
-  load: TextLoader,
-): { text: string | null; error: string | null } {
-  const [text, setText] = useState<string | null>(null);
-  const [error, setError] = useState<string | null>(null);
-  useEffect(() => {
-    let alive = true;
-    setText(null);
-    setError(null);
-    void load(file)
-      .then((value) => {
-        if (alive) setText(value);
-      })
-      .catch((caught: unknown) => {
-        if (alive) setError(caught instanceof Error ? caught.message : String(caught));
-      });
-    return () => {
-      alive = false;
-    };
-  }, [file, load]);
-  return { text, error };
+/** 编辑态输入框：草稿由面板持有，切换 Tab 不会丢失未保存内容 */
+function TextEditor({ zoom, wrap, draft, onDraftChange }: Pick<ArtifactRendererProps, "zoom" | "wrap" | "draft" | "onDraftChange">) {
+  return (
+    <textarea
+      aria-label="文件正文编辑"
+      value={draft ?? ""}
+      onChange={(event) => onDraftChange?.(event.target.value)}
+      spellCheck={false}
+      className="thin-scroll h-full w-full resize-none bg-white px-5 py-4 font-mono leading-7 text-zinc-800 outline-none"
+      style={{
+        fontSize: `${12 * zoom}px`,
+        whiteSpace: wrap ? "pre-wrap" : "pre",
+        overflowWrap: wrap ? "anywhere" : "normal",
+        tabSize: 2,
+      }}
+    />
+  );
 }
 
-function useWorkspaceText(file: ArtifactRef) {
-  return useArtifactText(file, loadWorkspaceText);
-}
-
-function useExtractedText(file: ArtifactRef) {
-  return useArtifactText(file, loadExtractedText);
-}
-
-function TextRenderer({ file, zoom, wrap }: ArtifactRendererProps) {
-  const { text, error } = useWorkspaceText(file);
+function TextRenderer({ file, zoom, wrap, text, error, editing, draft, onDraftChange }: ArtifactRendererProps) {
+  if (editing) return <TextEditor zoom={zoom} wrap={wrap} draft={draft} onDraftChange={onDraftChange} />;
   if (error) return <ReadError file={file} error={error} />;
-  if (text === null) return <Loading />;
+  if (text === null || text === undefined) return <Loading />;
   let body = text;
   if (artifactIsJson(file)) {
     try {
@@ -112,10 +109,9 @@ function TextRenderer({ file, zoom, wrap }: ArtifactRendererProps) {
 }
 
 /** docx / xlsx：后端提取正文后以等宽文本展示，保留下载链接查看完整排版 */
-function ExtractedTextRenderer({ file, zoom, wrap, note }: ArtifactRendererProps & { note?: string }) {
-  const { text, error } = useExtractedText(file);
+function ExtractedTextRenderer({ file, zoom, wrap, text, error, note }: ArtifactRendererProps & { note?: string }) {
   if (error) return <ReadError file={file} error={error} />;
-  if (text === null) return <Loading text="正在提取文档正文…" />;
+  if (text === null || text === undefined) return <Loading text="正在提取文档正文…" />;
   return (
     <div className="flex h-full min-h-0 flex-col">
       <p className="shrink-0 border-b bg-[#fbfbfa] px-4 py-1.5 text-[10px] text-zinc-500">
@@ -143,7 +139,7 @@ function XlsxRenderer(props: ArtifactRendererProps) {
   return <ExtractedTextRenderer {...props} note="Excel 表格" />;
 }
 
-function PdfRenderer({ file, zoom }: ArtifactRendererProps) {
+function PdfRenderer({ file, zoom, wrap, text, error }: ArtifactRendererProps) {
   const [showText, setShowText] = useState(false);
   return (
     <div className="flex h-full min-h-0 flex-col">
@@ -165,7 +161,14 @@ function PdfRenderer({ file, zoom }: ArtifactRendererProps) {
         <span className="ml-auto">{showText ? "文本可能与排版顺序不同" : "浏览器内嵌 PDF"}</span>
       </div>
       {showText ? (
-        <ExtractedTextRenderer file={file} zoom={zoom} wrap note="PDF" />
+        <ExtractedTextRenderer
+          file={file}
+          zoom={zoom}
+          wrap={wrap}
+          text={text}
+          error={error}
+          note="PDF"
+        />
       ) : (
         <iframe
           src={api.workspaceContentUrl(file.botId, file.path)}
@@ -204,6 +207,21 @@ function HtmlRenderer({ file }: ArtifactRendererProps) {
   );
 }
 
+function VideoRenderer({ file }: ArtifactRendererProps) {
+  return (
+    <div className="flex h-full items-center justify-center bg-[#111] p-3">
+      <video
+        src={api.workspaceContentUrl(file.botId, file.path)}
+        title={file.name}
+        controls
+        preload="metadata"
+        playsInline
+        className="max-h-full max-w-full rounded-lg bg-black shadow-lg"
+      />
+    </div>
+  );
+}
+
 function OtherRenderer({ file }: ArtifactRendererProps) {
   return (
     <div className="flex h-full flex-col items-center justify-center gap-3 px-6 text-center">
@@ -229,29 +247,36 @@ export const artifactRenderers: Record<ArtifactKind, ArtifactRenderer> = {
     Component: TextRenderer,
     zoomable: true,
     wrap: true,
-    copy: (file) => api.workspaceText(file.botId, file.path),
+    editable: true,
+    loadText: loadWorkspaceText,
+    saveText: saveWorkspaceText,
+    copy: loadWorkspaceText,
   },
   pdf: {
     label: "PDF",
     Component: PdfRenderer,
     zoomable: true,
     wrap: false,
-    copy: (file) => api.workspaceExtractText(file.botId, file.path),
+    loadText: loadExtractedText,
+    copy: loadExtractedText,
   },
   docx: {
     label: "Word 文档",
     Component: DocxRenderer,
     zoomable: true,
     wrap: true,
-    copy: (file) => api.workspaceExtractText(file.botId, file.path),
+    loadText: loadExtractedText,
+    copy: loadExtractedText,
   },
   xlsx: {
     label: "Excel 表格",
     Component: XlsxRenderer,
     zoomable: true,
     wrap: true,
-    copy: (file) => api.workspaceExtractText(file.botId, file.path),
+    loadText: loadExtractedText,
+    copy: loadExtractedText,
   },
   pcap: { label: "报文", Component: PcapRenderer, zoomable: true, wrap: false },
+  video: { label: "视频", Component: VideoRenderer, zoomable: false, wrap: false },
   other: { label: "文件", Component: OtherRenderer, zoomable: false, wrap: false },
 };
