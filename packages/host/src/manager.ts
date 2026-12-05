@@ -32,7 +32,7 @@ import {
   type AgentRuntimeEnv,
 } from "@hl/code-agents";
 import { existsSync } from "node:fs";
-import { chmod, copyFile, lstat, mkdir, readFile, realpath, stat, writeFile } from "node:fs/promises";
+import { chmod, copyFile, lstat, mkdir, readFile, realpath, rename, rm, stat, writeFile } from "node:fs/promises";
 import { atomicWrite, type AppConfig, type HarnessOptions, type McpServerConfig, type SkillRegistry } from "@hl/harness";
 import type {
   CodeAgentCapabilitySettings,
@@ -3433,6 +3433,35 @@ export class BotManager {
   ): Promise<{ path: string; name: string; size: number }> {
     const target = await this.resolveWorkspaceTarget(botId, rawPath, false);
     return { path: target.path, name: target.name, size: target.size };
+  }
+
+  /** 把本机文件导入到工作区 opened/ 目录，供桌面端“用本程序打开”使用。 */
+  async workspaceImport(
+    botId: string,
+    rawName: string,
+    base64: string,
+  ): Promise<{ path: string; name: string; bytes: number }> {
+    if (typeof base64 !== "string" || base64.length === 0) {
+      throw new HttpError(422, "INVALID_INPUT", "file content is required");
+    }
+    const name = path.basename(String(rawName ?? "")).replace(/[\\/:*?"<>|]/g, "_").slice(0, 120);
+    if (!name || name === "." || name === "..") throw new HttpError(422, "INVALID_INPUT", "invalid file name");
+    const data = Buffer.from(base64, "base64");
+    if (data.length === 0 || data.length > 25 * 1024 * 1024) {
+      throw new HttpError(413, "TOO_LARGE", "file too large to import");
+    }
+    const relative = "opened/" + Date.now() + "-" + randomUUID().slice(0, 8) + "-" + name;
+    const target = await this.resolveWorkspaceTarget(botId, relative, true);
+    const dir = path.dirname(target.path);
+    await mkdir(dir, { recursive: true });
+    const temp = path.join(dir, "." + path.basename(target.path) + "." + randomUUID() + ".tmp");
+    try {
+      await writeFile(temp, data, { mode: 0o644 });
+      await rename(temp, target.path);
+    } finally {
+      await rm(temp, { force: true });
+    }
+    return { path: relative, name, bytes: data.length };
   }
 
   /** 保存文本到工作区文件：原子覆盖，保留原权限位。 */

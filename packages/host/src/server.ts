@@ -1698,6 +1698,17 @@ async function routeApi(
       return;
     }
 
+    if (segments[3] === "workspace" && segments[4] === "import" && method === "POST") {
+      const body = await readJson(req, 36 * 1024 * 1024);
+      const name = body.name;
+      const content = body.content;
+      if (typeof name !== "string" || typeof content !== "string") {
+        throw new HttpError(422, "INVALID_INPUT", "name and content are required");
+      }
+      sendJson(res, 200, await ctx.manager.workspaceImport(botId, name, content));
+      return;
+    }
+
     if (segments[3] === "workspace" && segments[4] === "content" && method === "PUT") {
       const body = await readJson(req);
       const content = (body as { content?: unknown }).content;

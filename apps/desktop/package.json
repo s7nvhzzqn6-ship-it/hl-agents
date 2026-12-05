@@ -67,6 +67,24 @@
         "to": "tray.png"
       }
     ],
+    "fileAssociations": [
+      {
+        "ext": [
+          "txt", "log", "md", "markdown", "json", "yaml", "yml", "csv", "tsv", "xml",
+          "html", "htm", "js", "mjs", "css", "py", "sh", "pdf", "docx", "xlsx",
+          "pcap", "pcapng", "cap", "png", "jpg", "jpeg", "gif", "webp", "svg",
+          "mp4", "webm", "mov", "m4v"
+        ],
+        "name": "HL Agents Document",
+        "description": "在 HL Agents 中查看和编辑",
+        "role": "Editor"
+      }
+    ],
+    "linux": {
+      "desktop": {
+        "MimeType": "text/plain;text/markdown;application/json;application/pdf;application/vnd.openxmlformats-officedocument.wordprocessingml.document;application/vnd.openxmlformats-officedocument.spreadsheetml.sheet;application/vnd.tcpdump.pcap;image/png;image/jpeg;image/gif;image/webp;image/svg+xml;video/mp4;video/webm;video/quicktime"
+      }
+    },
     "mac": {
       "target": [
         {

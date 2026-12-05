@@ -1,5 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
+import path from "node:path";
 import { parseRunLog } from "../../packages/client/src/ui/code-agent/run-log.ts";
 import {
   buildConfig,
@@ -12,6 +13,7 @@ import {
 import { formatHexDump, hexRows, inspectPacket, parsePcap } from "../../packages/client/src/ui/app/pcap.ts";
 import { botIdFromArtifactUrl, collectArtifacts } from "../../packages/client/src/ui/app/artifacts.ts";
 import { artifactKind, artifactKindLabel } from "../../packages/client/src/ui/app/artifact-kinds.ts";
+import { extractOpenFilePaths } from "../../apps/desktop/src/open-file.ts";
 
 test("ui run-log: 合并流式片段、挂载工具结果并过滤协议噪音", () => {
   const raw = [
@@ -260,4 +262,15 @@ test("ui artifacts: 委托产物按 URL 中的 Bot 找工作区", () => {
   const [artifact] = collectArtifacts(snapshot, null);
   assert.equal(artifact?.botId, "bot");
   assert.equal(artifact?.path, "signaling-sample.pcap");
+});
+
+test("desktop open-file: 从 argv 中提取真实文件路径", () => {
+  const report = path.resolve("report.txt");
+  const clip = path.resolve("clip.mp4");
+  const files = new Set([report, clip]);
+  const picked = extractOpenFilePaths(
+    ["electron", ".", "--flag", "report.txt", "missing.txt", "clip.mp4"],
+    (candidate) => files.has(candidate),
+  );
+  assert.deepEqual(picked, [report, clip]);
 });

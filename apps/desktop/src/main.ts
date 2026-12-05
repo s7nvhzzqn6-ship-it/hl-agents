@@ -1,4 +1,5 @@
-import { existsSync } from "node:fs";
+import { existsSync, statSync } from "node:fs";
+import { readFile } from "node:fs/promises";
 import { execFileSync } from "node:child_process";
 import os from "node:os";
 import path from "node:path";
@@ -12,6 +13,7 @@ import {
   nativeImage,
   nativeTheme,
   Notification,
+  session,
   shell,
   Tray,
 } from "electron";
@@ -29,6 +31,7 @@ import {
 import { startEmbeddedHost } from "./host.ts";
 import { saveSetupConfig } from "./setup.ts";
 import { createAppWindow, createConnectWindow, createSetupWindow } from "./windows.ts";
+import { extractOpenFilePaths } from "./open-file.ts";
 
 const DIST_DIR = path.dirname(fileURLToPath(import.meta.url));
 const CONNECT_PAGE = path.join(DIST_DIR, "connect.html");
@@ -48,6 +51,14 @@ let quitting = false;
 let lastInboxId = "";
 let embeddedUrl = "";
 let unsubscribeNotifications: (() => void) | null = null;
+
+/** “用本程序打开”队列：先收集本机路径，host 就绪后导入工作区，再发给渲染进程 */
+const pendingFilePaths: string[] = [];
+const processedFiles = new Set<string>();
+const inFlightFiles = new Set<string>();
+const openedFiles: Array<{ path: string; name: string; bytes: number }> = [];
+let rendererReady = false;
+let activeHostUrl = "";
 
 const RESOURCE_DIR = app.isPackaged
   ? process.resourcesPath
@@ -135,6 +146,7 @@ function showMainWindow(): void {
 }
 
 function openMain(baseUrl: string, targetUrl: string, allowDevOrigin = false): void {
+  activeHostUrl = baseUrl;
   const win = createAppWindow(baseUrl, allowDevOrigin ? devUiUrl : undefined, PRELOAD, APP_ICON);
   mainWindow = win;
   win.on("close", (event) => {
@@ -147,6 +159,71 @@ function openMain(baseUrl: string, targetUrl: string, allowDevOrigin = false): v
     mainWindow = null;
   });
   void win.loadURL(targetUrl);
+  // 首次启动时用户可能先双击文件再完成连接；host 就绪后继续处理排队文件
+  void processPendingFiles();
+}
+
+function isLocalFile(candidate: string): boolean {
+  try {
+    return statSync(candidate).isFile();
+  } catch {
+    return false;
+  }
+}
+
+/** 导入完成后立即推送；页面还没注册监听时留在队列里等待 hl:file-ready */
+function flushOpenedFiles(): void {
+  const win = mainWindow;
+  if (!rendererReady || !win || win.isDestroyed() || openedFiles.length === 0) return;
+  for (const file of openedFiles.splice(0)) win.webContents.send("hl:open-file", file);
+}
+
+async function processPendingFiles(): Promise<void> {
+  if (!activeHostUrl || pendingFilePaths.length === 0) return;
+  const batch = pendingFilePaths.splice(0);
+  for (const filePath of batch) {
+    if (processedFiles.has(filePath) || inFlightFiles.has(filePath)) continue;
+    inFlightFiles.add(filePath);
+    try {
+      const data = await readFile(filePath);
+      const response = await session.defaultSession.fetch(
+        activeHostUrl + "/api/bots/main/workspace/import",
+        {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          credentials: "include",
+          body: JSON.stringify({
+            name: path.basename(filePath),
+            content: data.toString("base64"),
+          }),
+        },
+      );
+      if (!response.ok) throw new Error("HTTP " + response.status);
+      const imported = (await response.json()) as { path: string; name: string; bytes: number };
+      processedFiles.add(filePath);
+      openedFiles.push(imported);
+      flushOpenedFiles();
+    } catch (error) {
+      const message = error instanceof Error ? error.message : String(error);
+      process.stderr.write("[desktop] import file failed: " + message + "\n");
+      // 失败时留回队列，等 host 就绪后可重试
+      pendingFilePaths.push(filePath);
+    } finally {
+      inFlightFiles.delete(filePath);
+    }
+  }
+}
+
+/** 系统文件关联 / 命令行传入的文件统一从这里进入 */
+function queueOpenFiles(paths: string[]): void {
+  if (paths.length === 0) return;
+  for (const filePath of paths) {
+    if (!processedFiles.has(filePath) && !pendingFilePaths.includes(filePath)) pendingFilePaths.push(filePath);
+  }
+  // macOS 可能在 ready 前派发 open-file，此时只排队，等 bootstrap 完成后再处理
+  if (!app.isReady()) return;
+  showMainWindow();
+  void processPendingFiles();
 }
 
 function createTray(): void {
@@ -528,6 +605,13 @@ async function bootstrap(): Promise<void> {
   else await runEmbedded();
 }
 
+// 产物面板就绪后再推送导入结果，避免首屏加载时丢消息
+ipcMain.on("hl:file-ready", (event) => {
+  if (!mainWindow || event.sender.id !== mainWindow.webContents.id) return;
+  rendererReady = true;
+  flushOpenedFiles();
+});
+
 // 页面内主题变化时同步窗口边框；只接受主窗口发来的合法取值
 ipcMain.on("hl:set-theme", (event, source: unknown) => {
   if (!mainWindow || event.sender.id !== mainWindow.webContents.id) return;
@@ -658,10 +742,17 @@ ipcMain.handle("hl:connect-existing", async (event) => {
   return { ok: true };
 });
 
+// macOS 在 ready 之前就可能派发 open-file，必须先注册监听
+app.on("open-file", (event, filePath) => {
+  event.preventDefault();
+  queueOpenFiles([filePath]);
+});
+
 if (!app.requestSingleInstanceLock()) {
   app.quit();
 } else {
-  app.on("second-instance", () => {
+  app.on("second-instance", (_event, argv) => {
+    queueOpenFiles(extractOpenFilePaths(argv, isLocalFile));
     const win = mainWindow ?? connectWindow;
     if (!win) return;
     if (win.isMinimized()) win.restore();
@@ -690,6 +781,7 @@ if (!app.requestSingleInstanceLock()) {
     setupAutoUpdater();
     try {
       await bootstrap();
+      queueOpenFiles(extractOpenFilePaths(process.argv, isLocalFile));
       // 启动后静默检查一次，避免和首屏加载抢资源
       setTimeout(() => void checkForUpdates(false), 8000);
     } catch (error) {

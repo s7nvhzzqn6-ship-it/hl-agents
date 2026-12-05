@@ -224,6 +224,19 @@ export const api = {
     }
     return await response.text();
   },
+  /** 工作区产物下载地址 */
+  workspaceDownloadUrl: (botId: string, path: string): string =>
+    botPath(botId) + "/workspace/file?path=" + encodeURIComponent(path.replace(/\\/g, "/")),
+  /** 把本机文件导入到 Bot 工作区（桌面端“用本程序打开”） */
+  importWorkspaceFile: (
+    botId: string,
+    name: string,
+    content: string,
+  ): Promise<{ path: string; name: string; bytes: number }> =>
+    request<{ path: string; name: string; bytes: number }>(
+      botPath(botId) + "/workspace/import",
+      { method: "POST", body: JSON.stringify({ name, content }) },
+    ),
   /** 保存文本到工作区产物文件 */
   saveWorkspaceText: (botId: string, path: string, content: string): Promise<{ path: string; bytes: number }> =>
     request<{ path: string; bytes: number }>(

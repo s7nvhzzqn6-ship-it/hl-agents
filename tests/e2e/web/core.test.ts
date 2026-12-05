@@ -1923,6 +1923,24 @@ test("web: workspace content can be saved and video supports byte ranges", async
     });
     assert.equal(badBody.status, 422);
 
+    // 桌面端“用本程序打开”：本机文件被导入到 opened/，文件名做安全化处理。
+    const imported = await fetch(server.url + BOT + "/workspace/import", {
+      method: "POST",
+      headers,
+      body: JSON.stringify({
+        name: "../report.txt",
+        content: Buffer.from("导入内容").toString("base64"),
+      }),
+    });
+    assert.equal(imported.status, 200);
+    const importedBody = (await imported.json()) as { path: string; name: string; bytes: number };
+    assert.match(importedBody.path, /^opened\/\d+-[0-9a-f]{8}-report\.txt$/);
+    assert.equal(importedBody.name, "report.txt");
+    assert.equal(
+      await readFile(path.join(workspace, importedBody.path), "utf8"),
+      "导入内容",
+    );
+
     for (const target of ["../outside.txt", ".git/config", ".env", ".hl/config.yaml"]) {
       const denied = await fetch(saveUrl(target), {
         method: "PUT",

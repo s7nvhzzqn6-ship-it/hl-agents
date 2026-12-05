@@ -221,6 +221,23 @@ export function App() {
       void openPage("workflows");
     }
   }, []);
+
+  // 桌面端“用本程序打开”：主进程导入文件后通过 bridge 推送，自动加入产物面板
+  useEffect(() => {
+    const bridge = desktopBridge();
+    if (!bridge?.onOpenFile) return;
+    bridge.onOpenFile((file) => {
+      const ref: ArtifactRef = {
+        botId: "main",
+        path: file.path,
+        name: file.name,
+        size: file.bytes,
+        url: api.workspaceDownloadUrl("main", file.path),
+      };
+      openArtifact(ref);
+    });
+    bridge.notifyFileReady?.();
+  }, []);
   // 历史对话与全局搜索
   const [historyOpen, setHistoryOpen] = useState(false);
   const [historyFocusId, setHistoryFocusId] = useState<string | null>(null);
