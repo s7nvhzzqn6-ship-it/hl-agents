@@ -25,7 +25,7 @@ import {
   TurnBlock,
 } from "./app/components.tsx";
 import type { BotSettingsTab } from "./bot-settings-dialog.tsx";
-import { ArtifactWindow } from "./ArtifactWindow.tsx";
+import { ArtifactPanel } from "./ArtifactPanel.tsx";
 import { artifactKey, collectArtifacts, type ArtifactRef } from "./app/artifacts.ts";
 
 const KnowledgePage = lazy(() =>
@@ -3639,7 +3639,7 @@ export function App() {
         onChange={updateQuickCommands}
       />
       {artifactWindowOpen ? (
-        <ArtifactWindow
+        <ArtifactPanel
           files={artifactTabs}
           allFiles={allArtifacts}
           activeKey={activeArtifactKey}
@@ -3659,6 +3659,7 @@ export function App() {
             setActiveArtifactKey(key);
           }}
           onClose={() => setArtifactWindowOpen(false)}
+          reservedWidth={rail ? 60 : sidebarWidth}
         />
       ) : null}
     </div>

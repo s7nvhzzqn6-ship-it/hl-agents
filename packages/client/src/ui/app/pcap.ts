@@ -80,7 +80,7 @@ export function parsePcap(bytes: Uint8Array): PcapInfo {
   };
 }
 
-/** 生成十六进制 + ASCII 视图，例如 `00000000  d4 c3 ...  |....|` */
+/** 生成十六进制 + ASCII 视图；columns=8 可在半屏预览面板里完整显示 ASCII 列 */
 export function formatHexDump(bytes: Uint8Array, offset = 0, length = bytes.length, columns = 16): string {
   const start = Math.max(0, Math.min(offset, bytes.length));
   const end = Math.min(bytes.length, start + Math.max(0, length));

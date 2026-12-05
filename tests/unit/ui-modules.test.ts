@@ -174,6 +174,8 @@ test("ui pcap: 解析经典 pcap 包记录并生成十六进制视图", () => {
   assert.equal(info.packets[1]?.offset, 24 + 16 + 4 + 16);
   assert.match(formatHexDump(bytes, info.packets[0]!.offset, 4), /45 00 00 1c/);
   assert.match(formatHexDump(bytes, info.packets[0]!.offset, 4), /\|E\.\.\.\|/);
+  // 分栏面板里用 8 列，保证十六进制与 ASCII 在同一行且不被裁掉
+  assert.ok(formatHexDump(bytes, info.packets[0]!.offset, 4, 8).split("\n")[0]!.length <= 45);
   assert.equal(parsePcap(new Uint8Array([0x0a, 0x0d, 0x0d, 0x0a, 0, 0, 0, 0])).format, "pcapng");
 });
 
