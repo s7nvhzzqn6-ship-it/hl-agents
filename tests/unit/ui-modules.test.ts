@@ -11,6 +11,7 @@ import {
 } from "../../packages/client/src/ui/mcp/draft.ts";
 import { formatHexDump, hexRows, inspectPacket, parsePcap } from "../../packages/client/src/ui/app/pcap.ts";
 import { botIdFromArtifactUrl, collectArtifacts } from "../../packages/client/src/ui/app/artifacts.ts";
+import { artifactKind, artifactKindLabel } from "../../packages/client/src/ui/app/artifact-kinds.ts";
 
 test("ui run-log: 合并流式片段、挂载工具结果并过滤协议噪音", () => {
   const raw = [
@@ -226,6 +227,13 @@ test("ui pcap: 解析协议树与包摘要，支持逐字节高亮", () => {
   const rows = hexRows(file, packet.offset, packet.capturedLength, 8);
   assert.equal(rows[0]?.cells.length, 8);
   assert.equal(rows[0]?.cells[0]?.offset, packet.offset);
+});
+
+test("ui artifacts: 识别 Office 产物类型", () => {
+  assert.equal(artifactKind({ name: "合同.docx", path: "合同.docx" }), "docx");
+  assert.equal(artifactKind({ name: "报表.xlsx", path: "报表.xlsx" }), "xlsx");
+  assert.equal(artifactKindLabel.docx, "Word 文档");
+  assert.equal(artifactKindLabel.xlsx, "Excel 表格");
 });
 
 test("ui artifacts: 委托产物按 URL 中的 Bot 找工作区", () => {

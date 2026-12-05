@@ -1753,6 +1753,33 @@ test("web: @mention delegation returns summary with downloadable files", async (
   }
 });
 
+/** 仅含 word/document.xml 的最小 docx，用于验证正文提取接口 */
+function makeDocx(bodyText: string): Buffer {
+  const name = Buffer.from("word/document.xml");
+  const xml = Buffer.from(
+    `<w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"><w:body><w:p><w:r><w:t>${bodyText}</w:t></w:r></w:p></w:body></w:document>`,
+  );
+  const local = Buffer.alloc(30);
+  local.writeUInt32LE(0x04034b50, 0);
+  local.writeUInt16LE(20, 4);
+  local.writeUInt32LE(xml.length, 18);
+  local.writeUInt32LE(xml.length, 22);
+  local.writeUInt16LE(name.length, 26);
+  const central = Buffer.alloc(46);
+  central.writeUInt32LE(0x02014b50, 0);
+  central.writeUInt16LE(20, 4);
+  central.writeUInt16LE(20, 6);
+  central.writeUInt32LE(xml.length, 20);
+  central.writeUInt32LE(xml.length, 24);
+  central.writeUInt16LE(name.length, 28);
+  const eocd = Buffer.alloc(22);
+  eocd.writeUInt32LE(0x06054b50, 0);
+  eocd.writeUInt16LE(1, 8);
+  eocd.writeUInt16LE(1, 10);
+  eocd.writeUInt32LE(central.length + name.length, 12);
+  return Buffer.concat([local, name, xml, central, name, eocd]);
+}
+
 test("web: direct write exposes artifact files and inline preview content", async () => {
   const workspace = await mkdtemp(path.join(os.tmpdir(), "hl-web-artifact-"));
   const dataDir = path.join(workspace, "web");
@@ -1850,6 +1877,12 @@ test("web: direct write exposes artifact files and inline preview content", asyn
     const htmlPreview = await fetch(server.url + BOT + "/workspace/content?path=page.html", { headers });
     assert.equal(htmlPreview.status, 200);
     assert.match(htmlPreview.headers.get("content-security-policy") ?? "", /sandbox/);
+
+    // 二进制 docx 走正文提取接口，供预览面板以纯文本展示。
+    await writeFile(path.join(workspace, "contract.docx"), makeDocx("合同正文"));
+    const extracted = await fetch(server.url + BOT + "/workspace/extract?path=contract.docx", { headers });
+    assert.equal(extracted.status, 200);
+    assert.match(await extracted.text(), /合同正文/);
   } finally {
     await server?.close().catch(() => undefined);
     await rm(workspace, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 });

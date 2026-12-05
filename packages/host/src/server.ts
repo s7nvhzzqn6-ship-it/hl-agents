@@ -14,6 +14,7 @@ import { SkillLibrary } from "./skills.ts";
 import { ConnectorLibrary } from "./connector-library.ts";
 import { McpServerStore } from "./mcp-servers.ts";
 import { BotManager, HttpError, MAX_UPLOAD_BYTES } from "./manager.ts";
+import { extractWorkspaceText } from "./manager/attachment-content.ts";
 import type {
   ApiErrorBody,
   CodeAgentProvider,
@@ -1697,6 +1698,12 @@ async function routeApi(
       return;
     }
 
+    if (segments[3] === "workspace" && segments[4] === "extract" && method === "GET") {
+      const file = await ctx.manager.workspaceDownload(botId, url.searchParams.get("path") ?? "");
+      await sendWorkspaceExtractedText(res, file);
+      return;
+    }
+
     if (segments[3] === "events" && method === "GET") {
       await subscribeSse(req, res, botId, url, ctx.manager);
       return;
@@ -1946,6 +1953,23 @@ async function sendWorkspaceDownload(
   const stream = createReadStream(file.path);
   stream.on("error", () => res.destroy());
   stream.pipe(res);
+}
+
+/** 从工作区文件提取正文（docx / xlsx / PDF / 文本），供不支持直接内嵌的格式预览 */
+async function sendWorkspaceExtractedText(
+  res: http.ServerResponse,
+  file: { path: string; name: string; size: number },
+): Promise<void> {
+  if (file.size > 16 * 1024 * 1024) throw new HttpError(413, "PAYLOAD_TOO_LARGE", "file too large to preview");
+  const data = await readFile(file.path);
+  const text = extractWorkspaceText(data, file.path);
+  res.writeHead(200, {
+    "Content-Type": "text/plain; charset=utf-8",
+    "Content-Length": Buffer.byteLength(text),
+    "Cache-Control": "no-store",
+    "X-Content-Type-Options": "nosniff",
+  });
+  res.end(text);
 }
 
 /** 工作区文件内容预览：内联返回，供页面内产物窗口展示 */

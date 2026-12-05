@@ -224,6 +224,17 @@ export const api = {
     }
     return await response.text();
   },
+  /** 提取工作区产物的正文（docx / xlsx / PDF 等二进制格式） */
+  workspaceExtractText: async (botId: string, path: string): Promise<string> => {
+    const response = await fetch(
+      botPath(botId) + "/workspace/extract?path=" + encodeURIComponent(path.replace(/\\/g, "/")),
+      { credentials: "same-origin" },
+    );
+    if (!response.ok) {
+      throw new ApiError(response.status, "WORKSPACE_EXTRACT", "workspace file not found");
+    }
+    return await response.text();
+  },
   cancel: (botId: string): Promise<{ turnId: string }> =>
     request<{ turnId: string }>(botPath(botId) + "/cancel", { method: "POST" }),
   toolOutput: async (botId: string, callId: string): Promise<string> => {

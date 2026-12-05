@@ -114,6 +114,16 @@ function docxText(data: Buffer): string {
   return xml ? truncate(xmlText(xml)) : "";
 }
 
+/** 按扩展名提取可预览的正文，供产物面板复用（docx / xlsx / PDF / 纯文本） */
+export function extractWorkspaceText(data: Buffer, file: string): string {
+  const ext = path.extname(file).toLowerCase();
+  if (ext === ".pdf") return extractPdfText(data);
+  if (ext === ".docx") return docxText(data);
+  if (ext === ".xlsx") return xlsxText(data);
+  if (TEXT_EXT.has(ext)) return truncate(data.toString("utf8"));
+  return "";
+}
+
 function xlsxText(data: Buffer): string {
   const stringsXml = readZipEntry(data, "xl/sharedStrings.xml")?.toString("utf8") ?? "";
   const shared = [...stringsXml.matchAll(/<si[\s\S]*?<\/si>/g)].map((item) => {
