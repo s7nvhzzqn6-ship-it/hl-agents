@@ -65,6 +65,7 @@ import type {
   SkillLibraryView,
   SkillSummaryView,
   StartTurnResult,
+  TurnFileView,
   TurnView,
   WebMeta,
 } from "@hl/protocol";
@@ -313,7 +314,7 @@ export class BotManager {
   /** 进行中的 @ 转发：目标 turnId → 发起方（turn 完成后回填发起方对话） */
   private readonly pendingForwards = new Map<
     string,
-    { fromBotId: string; fromTurnId: string; targetName: string }
+    { fromBotId: string; fromTurnId: string; targetId: string; targetName: string }
   >();
   /** 工具发起的 Bot 间委派边（防 A→B→A 死锁） */
   private readonly activeDelegations = new Set<string>();
@@ -1875,17 +1876,20 @@ export class BotManager {
     const done = targetTurn.status === "done";
     const reply = (targetTurn.assistant?.content ?? "").trim();
     const now = Date.now();
-    const summary = done
-      ? await this.summarizeDelegation(from, pending.task, targetTurn)
-      : reply
-          .split("\n")
-          .map((line) => line.trim())
-          .filter(Boolean)
-          .slice(0, 3)
-          .join("\n")
-          .slice(0, 400);
+    const files = done
+      ? await this.collectDelegationFiles(pending.targetId, targetTurn)
+      : [];
+    if (files.length > 0) {
+      targetTurn.files = files;
+      const targetState = this.states.get(pending.targetId);
+      if (targetState) await this.saveNow(targetState);
+    }
+    // 主对话里直接展示目标 Bot 的完整回复；只有对方没给下载链接时才补文件清单。
+    const needsLinks = done && !linkedWorkspacePaths(reply).length && files.length > 0;
+    const result = reply || (done ? "（已完成，但没有文字结论）" : "");
+    const summary = needsLinks ? result + turnFilesNote(files) : result;
     const content = done
-      ? "【" + pending.targetName + " 完成委派】\n" + summary
+      ? summary
       : "【" +
         pending.targetName +
         " 委派失败" +
@@ -1921,8 +1925,11 @@ export class BotManager {
         createdAt: now,
       },
       tools: [],
+      ...(files.length > 0 ? { files } : {}),
     };
     from.record.turns.push(delegated);
+    const noteText = summary || targetTurn.errorCode || "无结果";
+    const noteFiles = linkedWorkspacePaths(noteText).length > 0 ? "" : turnFilesNote(files);
     const note: Message = {
       role: "user",
       content:
@@ -1931,7 +1938,8 @@ export class BotManager {
         " 完成「" +
         pending.task +
         "」：\n" +
-        (summary || targetTurn.errorCode || "无结果"),
+        noteText.slice(0, 3_000) +
+        noteFiles,
     };
     from.runtime.appendContextMessage(note);
     from.record.messages.push(note);
@@ -2817,6 +2825,7 @@ export class BotManager {
       this.pendingForwards.set(started.turnId, {
         fromBotId,
         fromTurnId: turnId,
+        targetId,
         targetName: targetDefinition ? this.displayName(targetDefinition) : targetId,
       });
       return { turnId, deliveredTo: targetId };
@@ -2852,11 +2861,26 @@ export class BotManager {
     if (!shadow || shadow.status !== "running") return;
     shadow.status = targetTurn.status;
     shadow.endedAt = targetTurn.endedAt ?? Date.now();
+    // 目标 Bot 产出的文件要能在来源对话里直接下载，不能逼用户切到对面去点。
+    const files =
+      targetTurn.status === "done"
+        ? await this.collectDelegationFiles(pending.targetId, targetTurn)
+        : [];
+    if (files.length > 0) {
+      shadow.files = files;
+      // 目标会话里也补上，点开「查看完整对话」后同样能直接下载
+      targetTurn.files = files;
+      const targetState = this.states.get(pending.targetId);
+      if (targetState) await this.saveNow(targetState);
+    }
     if (shadow.assistant) {
-      shadow.assistant.content =
-        targetTurn.status === "done"
-          ? await this.summarizeDelegation(from, shadow.user.content, targetTurn)
-          : (targetTurn.assistant?.content ?? "");
+      // 直接把目标 Bot 的完整回复交回主对话：用户要的是结果本身，不是二次摘要。
+      // 只有对方忘了给下载链接时，才补一段可点击的文件清单。
+      const reply = (targetTurn.assistant?.content ?? "").trim();
+      const base = reply || (targetTurn.status === "done" ? "（已完成，但没有文字结论）" : "");
+      const needsLinks =
+        targetTurn.status === "done" && !linkedWorkspacePaths(base).length && Boolean(shadow.files?.length);
+      shadow.assistant.content = needsLinks ? base + turnFilesNote(shadow.files) : base;
       shadow.assistant.deliveryStatus =
         targetTurn.status === "done" ? "delivered" : "failed";
     }
@@ -2870,9 +2894,10 @@ export class BotManager {
     // 影子 Turn 的结束不代表来源 Bot 自己的对话结束：只有来源确实空闲时才把状态收回 idle。
     if (!this.hasOwnRunningTurn(from)) from.record.status = "idle";
     from.record.updatedAt = new Date().toISOString();
-    // 把结论写回来源会话上下文，用户继续提问时来源 Bot 才能引用这次委托结果。
+    // 把结果写回来源会话上下文，用户追问时来源 Bot 才能引用这次委托结果。
     const summary = shadow.assistant?.content?.trim() ?? "";
-    if (summary) {
+    const fileNote = summary ? "" : turnFilesNote(shadow.files);
+    if (summary || fileNote) {
       const note: Message = {
         role: "user",
         content:
@@ -2881,7 +2906,8 @@ export class BotManager {
           (shadow.status === "done" ? " 完成「" : " 未能完成「") +
           shadow.user.content +
           "」：\n" +
-          summary,
+          summary.slice(0, 3_000) +
+          fileNote,
       };
       from.runtime.appendContextMessage(note);
       from.record.messages.push(note);
@@ -2907,56 +2933,40 @@ export class BotManager {
   }
 
   /**
-   * 委托结果浓缩：用来源 Bot 的模型做一次隔离调用，只返回结论（2–3 句）。
-   * 不写入任何对话历史；失败或空结果时退回原文前几行。
+   * 汇总目标 Bot 这次委托产出的文件：
+   * 1. 优先用它在回复里给出的下载链接（workspace_file_link）；
+   * 2. 没给链接时退回执行手报告的改动文件；
+   * 最后按目标 Bot 的工作区重新校验，生成来源对话里也能点的下载地址。
    */
-  private async summarizeDelegation(
-    from: ConversationState,
-    task: string,
+  private async collectDelegationFiles(
+    targetId: string,
     targetTurn: TurnView,
-  ): Promise<string> {
-    const result = (targetTurn.assistant?.content ?? "").trim();
-    const fallback =
-      result
-        .split("\n")
-        .map((line) => line.trim())
-        .filter(Boolean)
-        .slice(0, 3)
-        .join("\n")
-        .slice(0, 240) || "已完成";
-    if (!result) return fallback;
-    try {
-      let text = "";
-      const entry = this.modelEntry(from.profile.model);
-      for await (const event of this.providerFor(entry).complete({
-        model: entry.model,
-        messages: [
-          {
-            role: "system",
-            content:
-              "你负责把一次跨 Bot 委托的结果浓缩成 2–3 句话，供用户在主对话中快速浏览。" +
-              "只给结论和关键数字，不要客套、不要列表、不要重复委托内容，最长 120 字，使用用户的语言。" +
-              "如果结果失败或无法判断，就直说没有拿到有效结果。",
-          },
-          {
-            role: "user",
-            content:
-              "委托内容：\n" +
-              task.slice(0, 2_000) +
-              "\n\n对方回复：\n" +
-              result.slice(0, 8_000),
-          },
-        ],
-        tools: [],
-        maxTokens: 300,
-      })) {
-        if (event.type === "text") text += event.delta;
-      }
-      const summary = text.trim();
-      return summary ? summary.slice(0, 600) : fallback;
-    } catch {
-      return fallback;
+  ): Promise<TurnFileView[]> {
+    const linked = linkedWorkspacePaths(targetTurn.assistant?.content ?? "");
+    for (const tool of targetTurn.tools) {
+      if (tool.preview) linked.push(...linkedWorkspacePaths(tool.preview));
     }
+    const candidates =
+      linked.length > 0 ? linked : (targetTurn.files ?? []).map((file) => file.path);
+    const files: TurnFileView[] = [];
+    const seen = new Set<string>();
+    for (const raw of candidates) {
+      const rel = raw.replace(/\\/g, "/").replace(/^\.\//, "");
+      if (!rel || seen.has(rel)) continue;
+      seen.add(rel);
+      try {
+        const info = await this.workspaceDownload(targetId, rel);
+        files.push({
+          name: info.name,
+          path: rel,
+          size: info.size,
+          url: workspaceFileUrl(targetId, rel),
+        });
+      } catch {
+        // 链接可能指向别的 Bot，或文件已经不在工作区里；不能下载就不列出来
+      }
+    }
+    return files.slice(0, 12);
   }
 
 
@@ -3955,6 +3965,16 @@ export class BotManager {
         tool.preview = preview(event.result.content);
         tool.errorCode = event.result.error?.code;
       }
+      // 执行手会返回本轮改动的文件列表；只对委托产生的 Turn 记录，
+      // 委托回填时可直接给下载链接，不依赖目标 Bot 是否主动调用 workspace_file_link。
+      const changed = event.result.meta?.filesChanged;
+      if (turn.forwardedBy && Array.isArray(changed)) {
+        turn.files = mergeTurnFiles(
+          turn.files,
+          changed.filter((item): item is string => typeof item === "string"),
+          turn.botId,
+        );
+      }
     }
     this.scheduleSave(state);
     this.broadcast(state, (seq) => ({ type: "run", turnId: turn.id, event, seq }));
@@ -4135,6 +4155,64 @@ function formatBytes(size: number): string {
   if (size < 1024) return size + " B";
   if (size < 1024 * 1024) return (size / 1024).toFixed(1) + " KB";
   return (size / (1024 * 1024)).toFixed(1) + " MB";
+}
+
+/** 工作区文件下载地址；客户端直接点击即可下载 */
+function workspaceFileUrl(botId: string, rel: string): string {
+  return (
+    "/api/bots/" +
+    encodeURIComponent(botId) +
+    "/workspace/file?path=" +
+    encodeURIComponent(rel.replace(/\\/g, "/"))
+  );
+}
+
+/** 从回复或工具输出里提取工作区文件的相对路径（兼容 Markdown 链接与裸链接） */
+function linkedWorkspacePaths(text: string): string[] {
+  if (!text) return [];
+  const paths: string[] = [];
+  const pattern = /\/workspace\/file\?[^\s)\]"'<>]*?path=([^\s)\]"'<>&]+)/g;
+  for (const match of text.matchAll(pattern)) {
+    let rel = match[1].replace(/[.,;:。，；]+$/, "");
+    try {
+      rel = decodeURIComponent(rel);
+    } catch {
+      // 保持原样
+    }
+    rel = rel.replace(/\\/g, "/").replace(/^\.\//, "");
+    if (rel) paths.push(rel);
+  }
+  return paths;
+}
+
+/** 把执行手报告的改动文件合并进 Turn（同一路径只保留一次） */
+function mergeTurnFiles(
+  existing: TurnFileView[] | undefined,
+  paths: string[],
+  botId: string,
+): TurnFileView[] {
+  const files = existing ? [...existing] : [];
+  const seen = new Set(files.map((file) => file.path));
+  for (const raw of paths) {
+    const rel = raw.trim().replace(/\\/g, "/").replace(/^\.\//, "");
+    if (!rel || seen.has(rel)) continue;
+    seen.add(rel);
+    files.push({
+      name: rel.split("/").pop() || rel,
+      path: rel,
+      url: workspaceFileUrl(botId, rel),
+    });
+  }
+  return files.slice(0, 12);
+}
+
+/** 写回来源 Bot 上下文的产出文件清单：让它能自己把下载链接转告用户 */
+function turnFilesNote(files: TurnFileView[] | undefined): string {
+  if (!files || files.length === 0) return "";
+  const lines = files.map(
+    (file) => "- " + file.name + (file.size !== undefined ? "（" + formatBytes(file.size) + "）" : "") + "：" + file.url,
+  );
+  return "\n\n产出文件（可直接下载）：\n" + lines.join("\n");
 }
 
 /** 附件以 manifest 形式进入模型输入；文件本身留在 workspace，由工具按需读取 */

@@ -10,11 +10,11 @@ import { AvatarPicker } from "../avatar-picker.tsx";
 import { BotAvatar, type GrokPhase } from "../bot-avatar.tsx";
 import {
   ArrowUpIcon,
-  ArrowUpRightIcon,
   CheckIcon,
   ChevronDownIcon,
   CopyIcon,
   FileIcon,
+  MessageSquareIcon,
   SettingsIcon,
   XIcon,
 } from "../icons.tsx";
@@ -892,15 +892,12 @@ export function TurnBlock({
               name={replyName}
               seed={turn.forwardedTo}
               avatar={forwardedAvatar}
-              size={26}
+              size={24}
               working={streaming}
             />
             <div className="min-w-0 flex-1">
-              <div className="truncate text-[13px] text-zinc-500">
+              <div className="truncate text-[12.5px] text-zinc-500">
                 委托给 <span className="font-medium text-zinc-900">{replyName}</span>
-              </div>
-              <div className="mt-0.5 truncate text-[10.5px] text-zinc-400">
-                结论摘要，点开查看完整对话
               </div>
             </div>
             <span
@@ -916,21 +913,37 @@ export function TurnBlock({
               {failed ? (turn.errorCode ?? "失败") : streaming ? "处理中" : "已完成"}
             </span>
           </div>
-          <p className="mt-3 line-clamp-3 whitespace-pre-wrap text-[15px] leading-6 text-zinc-800">
-            {assistant?.content?.trim() || (streaming ? "正在处理…" : "（暂无结论）")}
-          </p>
-          <div className="mt-3 flex items-center justify-between gap-3">
-            <span className="truncate text-[11px] text-zinc-500">
+          {assistant?.content?.trim() ? (
+            <div className="markdown mt-2.5 text-[14px] leading-6 text-zinc-800 [overflow-wrap:anywhere]">
+              <ReactMarkdown
+                remarkPlugins={[remarkGfm]}
+                components={{
+                  a: ({ node: _node, ...props }) => (
+                    <a {...props} target="_blank" rel="noreferrer noopener" />
+                  ),
+                }}
+              >
+                {assistant.content}
+              </ReactMarkdown>
+            </div>
+          ) : (
+            <p className="mt-2.5 text-[14px] leading-6 text-zinc-500">
+              {streaming ? "正在处理…" : "（暂无结论）"}
+            </p>
+          )}
+          <div className="mt-2 flex items-center justify-between gap-3">
+            <span className="truncate text-[10.5px] text-zinc-400">
               {formatClock(turn.startedAt)}
               {duration ? ` · 用时 ${duration}` : ""}
             </span>
             <button
               type="button"
               onClick={() => onOpenDelegation?.(turn.forwardedTo as string)}
-              className="flex shrink-0 items-center gap-1 rounded-full border border-black/[0.1] bg-white px-3 py-1 text-[12px] text-zinc-700 transition hover:border-black/20 hover:text-zinc-900"
+              title={"打开与 " + replyName + " 的完整对话"}
+              aria-label="打开完整对话"
+              className="flex h-6 w-6 shrink-0 items-center justify-center rounded-full border border-black/[0.08] bg-white text-zinc-400 transition hover:border-black/20 hover:text-zinc-800"
             >
-              查看完整对话
-              <ArrowUpRightIcon size={12} />
+              <MessageSquareIcon size={11} />
             </button>
           </div>
         </div>

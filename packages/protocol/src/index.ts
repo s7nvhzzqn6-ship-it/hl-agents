@@ -129,6 +129,16 @@ export interface ToolView {
   errorCode?: string;
 }
 
+/** 本轮产出的、可直接下载的工作区文件 */
+export interface TurnFileView {
+  name: string;
+  /** 工作区相对路径 */
+  path: string;
+  size?: number;
+  /** 可直接点击的下载地址（相对宿主根路径） */
+  url: string;
+}
+
 export type TurnStatus = "running" | "done" | "interrupted" | "failed" | "aborted";
 
 export interface TurnView {
@@ -152,6 +162,8 @@ export interface TurnView {
   user: MessageView;
   assistant?: MessageView;
   tools: ToolView[];
+  /** 本轮产出、可在页面上直接下载的文件（@ 委托结果会带上） */
+  files?: TurnFileView[];
 }
 
 /** Bot 的唯一持续线程；没有会话 id，也不存在多会话 */

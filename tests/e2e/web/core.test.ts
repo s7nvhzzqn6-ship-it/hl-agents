@@ -1155,8 +1155,8 @@ test("web: @mention routes the message to the target bot", async () => {
       }
       await new Promise((resolve) => setTimeout(resolve, 100));
     }
-    assert.ok(shadow, "shadow turn should be completed with a condensed summary");
-    assert.equal(shadow!.turns[0]?.assistant?.content, "委托结论：已完成");
+    assert.ok(shadow, "shadow turn should carry the target bot's full reply");
+    assert.equal(shadow!.turns[0]?.assistant?.content, "helper ack");
 
     // 不匹配的 @ 提及 → 留在当前 Bot 正常执行
     const unrouted = await fetch(server.url + BOT + "/turns", {
@@ -1352,6 +1352,8 @@ test("web: bot_delegate returns immediately and delivers the result later", asyn
   const dataDir = path.join(workspace, "web");
   let server: RunningWebServer | null = null;
   try {
+    await writeFile(path.join(workspace, "demo.txt"), "demo\n");
+    let helperId = "";
     class AsyncDelegationProvider implements Provider {
       readonly id = "async-delegation";
       private mainCalls = 0;
@@ -1379,7 +1381,13 @@ test("web: bot_delegate returns immediately and delivers the result later", asyn
         }
         if (system.includes("# Helper")) {
           await this.helperGate;
-          yield { type: "text", delta: "目录里只有 demo 文件" };
+          yield {
+            type: "text",
+            delta:
+              "目录里只有 demo 文件：[demo.txt](/api/bots/" +
+              helperId +
+              "/workspace/file?path=demo.txt)",
+          };
           yield { type: "done", stopReason: "end" };
           return;
         }
@@ -1435,6 +1443,7 @@ test("web: bot_delegate returns immediately and delivers the result later", asyn
     });
     assert.equal(created.status, 201);
     const helper = (await created.json()) as { id: string };
+    helperId = helper.id;
 
     const first = await fetch(server.url + delegatorPath + "/turns", {
       method: "POST",
@@ -1469,13 +1478,22 @@ test("web: bot_delegate returns immediately and delivers the result later", asyn
 
     // 放行 Helper，结果随后自动出现在主对话
     provider.releaseHelper();
-    let recorded: { forwardedTo?: string; status: string; assistant?: { content: string } } | null =
-      null;
+    let recorded: {
+      forwardedTo?: string;
+      status: string;
+      assistant?: { content: string };
+      files?: Array<{ name: string; path: string; url: string }>;
+    } | null = null;
     for (let attempt = 0; attempt < 100; attempt += 1) {
       const snap = (await (
         await fetch(server.url + delegatorPath + "/conversation", { headers })
       ).json()) as {
-        turns: Array<{ forwardedTo?: string; status: string; assistant?: { content: string } }>;
+        turns: Array<{
+          forwardedTo?: string;
+          status: string;
+          assistant?: { content: string };
+          files?: Array<{ name: string; path: string; url: string }>;
+        }>;
       };
       recorded = snap.turns.find((entry) => entry.forwardedTo === helper.id) ?? null;
       if (recorded) break;
@@ -1484,12 +1502,14 @@ test("web: bot_delegate returns immediately and delivers the result later", asyn
     assert.ok(recorded, "source should receive the async delegation result");
     assert.equal(recorded.status, "done");
     assert.match(recorded.assistant?.content ?? "", /demo/);
+    assert.equal(recorded.files?.[0]?.path, "demo.txt");
+    assert.match(recorded.files?.[0]?.url ?? "", /\/workspace\/file\?path=demo\.txt/);
 
     helperSnap = (await (
       await fetch(server.url + "/api/bots/" + helper.id + "/conversation", { headers })
     ).json()) as { activeTurn?: unknown; turns: Array<{ forwardedBy?: string; assistant?: { content: string } }> };
     assert.equal(helperSnap.turns[0]?.forwardedBy, "main");
-    assert.equal(helperSnap.turns[0]?.assistant?.content, "目录里只有 demo 文件");
+    assert.match(helperSnap.turns[0]?.assistant?.content ?? "", /目录里只有 demo 文件/);
 
     // 委派结果也进入主 Bot 的上下文，后续提问能引用
     const third = await fetch(server.url + delegatorPath + "/turns", {
@@ -1613,7 +1633,120 @@ test("web: @mention delegation does not block the source conversation", async ()
     }
     assert.ok(shadow, "delegation card should finish after the target completes");
     assert.equal(shadow!.status, "done");
-    assert.match(shadow!.assistant?.content ?? "", /测试已完成/);
+    assert.match(shadow!.assistant?.content ?? "", /测试任务完成/);
+  } finally {
+    await server?.close().catch(() => undefined);
+    await rm(workspace, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 });
+  }
+});
+
+test("web: @mention delegation returns summary with downloadable files", async () => {
+  const workspace = await mkdtemp(path.join(os.tmpdir(), "hl-web-mention-files-"));
+  const dataDir = path.join(workspace, "web");
+  let server: RunningWebServer | null = null;
+  try {
+    await writeFile(path.join(workspace, "mpls-sample.txt"), "MPLS\n");
+    let targetBotId = "";
+    let targetStep = 0;
+
+    class FileDelegationProvider implements Provider {
+      readonly id = "file-delegation";
+
+      async *complete(request: CompletionRequest): AsyncIterable<ProviderEvent> {
+        const system =
+          request.messages[0]?.role === "system" ? String(request.messages[0].content) : "";
+        if (system.includes("fact proposals")) {
+          yield { type: "text", delta: '{"facts":[]}' };
+          yield { type: "done", stopReason: "end" };
+          return;
+        }
+        if (system.includes("跨 Bot 委托")) {
+          yield { type: "text", delta: "已生成 MPLS 报文，共 1 个文件。" };
+          yield { type: "done", stopReason: "end" };
+          return;
+        }
+        if (system.includes("# 测试")) {
+          targetStep += 1;
+          if (targetStep === 1) {
+            yield {
+              type: "tool_call",
+              call: {
+                id: "call_file_link",
+                name: "workspace_file_link",
+                arguments: JSON.stringify({ path: "mpls-sample.txt" }),
+              },
+            };
+            yield { type: "done", stopReason: "tool_use" };
+            return;
+          }
+          yield {
+            type: "text",
+            delta:
+              "报文已生成：[mpls-sample.txt（5 B）](/api/bots/" +
+              targetBotId +
+              "/workspace/file?path=mpls-sample.txt)",
+          };
+          yield { type: "done", stopReason: "end" };
+          return;
+        }
+        yield { type: "text", delta: "main ack" };
+        yield { type: "done", stopReason: "end" };
+      }
+    }
+
+    server = await start(workspace, dataDir, new FileDelegationProvider());
+    const cookie = await authCookie(server);
+    const headers = { "Content-Type": "application/json", Cookie: cookie };
+
+    const created = await fetch(server.url + "/api/bots", {
+      method: "POST",
+      headers,
+      body: JSON.stringify({ name: "测试" }),
+    });
+    assert.equal(created.status, 201);
+    const target = (await created.json()) as { id: string };
+    targetBotId = target.id;
+
+    const routed = await fetch(server.url + BOT + "/turns", {
+      method: "POST",
+      headers,
+      body: JSON.stringify({ input: "@测试 生成 mpls 报文", clientTurnId: "ct-mention-files-1" }),
+    });
+    assert.equal(routed.status, 202);
+    assert.equal(
+      ((await routed.json()) as { deliveredTo?: string }).deliveredTo,
+      target.id,
+    );
+
+    type DelegationCard = {
+      status: string;
+      assistant?: { content: string };
+      files?: Array<{ name: string; path: string; size?: number; url: string }>;
+    };
+    let shadow: DelegationCard | null = null;
+    for (let attempt = 0; attempt < 120; attempt += 1) {
+      const snap = await conversation(server, headers);
+      const found = snap.turns.find(
+        (turn) => (turn as { forwardedTo?: string }).forwardedTo === target.id,
+      ) as DelegationCard | undefined;
+      if (found && found.status === "done") {
+        shadow = found;
+        break;
+      }
+      await new Promise((resolve) => setTimeout(resolve, 50));
+    }
+    assert.ok(shadow, "delegation card should finish");
+    assert.match(shadow!.assistant?.content ?? "", /报文已生成/);
+    assert.match(shadow!.assistant?.content ?? "", /\/workspace\/file\?path=mpls-sample\.txt/);
+    assert.equal(shadow!.files?.length, 1);
+    assert.equal(shadow!.files?.[0]?.path, "mpls-sample.txt");
+    assert.equal(shadow!.files?.[0]?.size, 5);
+    assert.match(shadow!.files?.[0]?.url ?? "", new RegExp("/api/bots/" + target.id + "/workspace/file"));
+
+    // 来源对话里的下载链接必须能直接取到文件，不需要切到目标 Bot。
+    const download = await fetch(server.url + shadow!.files![0]!.url, { headers });
+    assert.equal(download.status, 200);
+    assert.equal(await download.text(), "MPLS\n");
   } finally {
     await server?.close().catch(() => undefined);
     await rm(workspace, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 });
