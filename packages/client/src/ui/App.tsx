@@ -5,7 +5,7 @@ import { api, ApiError, openConversationStream } from "../core/index.ts";
 import { BotAvatar } from "./bot-avatar.tsx";
 import { desktopBridge } from "./desktop-bridge.ts";
 import { CONTEXT_PRESETS, EFFORT_LEVELS, MODEL_RENDER_LIMIT, formatChars, prettyModel, providerLabel, providerPreset } from "./ui-utils.ts";
-import { ArrowDownIcon, ArrowUpIcon, CheckIcon, ChevronDownIcon, ClockIcon, ListChecksIcon, MenuIcon, MicIcon, FileTextIcon, PanelLeftCloseIcon, PanelLeftOpenIcon, PlusIcon, SearchIcon, SettingsIcon, SparkleIcon, StopIcon, WrenchIcon, XIcon } from "./icons.tsx";
+import { ArrowDownIcon, ArrowUpIcon, CheckIcon, ChevronDownIcon, ClockIcon, ListChecksIcon, MenuIcon, MicIcon, FileTextIcon, PanelLeftCloseIcon, PanelLeftOpenIcon, PanelRightIcon, PlusIcon, SearchIcon, SettingsIcon, SparkleIcon, StopIcon, WrenchIcon, XIcon } from "./icons.tsx";
 
 import { INPUT_HISTORY_LIMIT, MAX_ATTACHMENTS, MAX_ATTACHMENT_BYTES, applyRun, botPresence, displayPhaseOf, loadInputHistory, loadQuickCommands, loadVoiceSettings, markCompletionSeen, newClientTurnId, pendingTurn, popupPosition, presenceDotClass, presenceLabel, saveInputHistory, saveQuickCommands, saveVoiceSettings, speechRecognitionCtor, statusLabel, statusPillClass, type Connection, type PendingAttachment, type PendingSend, type PopupPos, type QuickCommand, type SpeechRecognitionLike } from "./app/helpers.ts";
 import { dialogChunks, pageChunks, preloadDialog, preloadPage, preloadUiChunks, type DialogKey, type PageKey } from "./app/chunk-preload.ts";
@@ -211,7 +211,7 @@ export function App() {
   const [workflowsOpen, setWorkflowsOpen] = useState(false);
   const [scheduledVersion, setScheduledVersion] = useState(0);
   const [workflowsVersion, setWorkflowsVersion] = useState(0);
-  // 页面内可拖动产物预览窗口
+  // 产物预览分栏面板
   const [artifactWindowOpen, setArtifactWindowOpen] = useState(false);
   const [artifactTabs, setArtifactTabs] = useState<ArtifactRef[]>([]);
   const [activeArtifactKey, setActiveArtifactKey] = useState<string | null>(null);
@@ -1675,6 +1675,19 @@ export function App() {
   function openAllArtifacts(): void {
     setArtifactTabs(allArtifacts);
     setActiveArtifactKey(allArtifacts.length > 0 ? artifactKey(allArtifacts[0]) : null);
+    setArtifactWindowOpen(true);
+  }
+
+  /** 顶栏预览面板开关：关闭时收起分栏，打开时自动装入当前会话产物 */
+  function toggleArtifactPanel(): void {
+    if (artifactWindowOpen) {
+      setArtifactWindowOpen(false);
+      return;
+    }
+    if (artifactTabs.length === 0 && allArtifacts.length > 0) {
+      setArtifactTabs(allArtifacts);
+      setActiveArtifactKey(artifactKey(allArtifacts[0]!));
+    }
     setArtifactWindowOpen(true);
   }
 
@@ -3274,17 +3287,22 @@ export function App() {
               <ClockIcon size={15} />
             </button>
             <span className="mx-0.5 h-5 w-px shrink-0 bg-black/[0.08]" aria-hidden="true" />
-            {allArtifacts.length > 0 ? (
-              <button
-                type="button"
-                onClick={openAllArtifacts}
-                aria-label="产物预览"
-                title="产物预览"
-                className="flex h-8 w-8 items-center justify-center rounded-lg text-zinc-500 transition hover:bg-black/[0.05] hover:text-zinc-800"
-              >
-                <FileTextIcon size={15} />
-              </button>
-            ) : null}
+            <button
+              type="button"
+              data-testid="toggle-artifact-panel"
+              onClick={toggleArtifactPanel}
+              aria-label={artifactWindowOpen ? "关闭产物预览面板" : "打开产物预览面板"}
+              aria-pressed={artifactWindowOpen}
+              title={artifactWindowOpen ? "关闭产物预览面板" : "打开产物预览面板"}
+              className={
+                "flex h-8 w-8 items-center justify-center rounded-lg transition " +
+                (artifactWindowOpen
+                  ? "bg-black/[0.07] text-zinc-900"
+                  : "text-zinc-500 hover:bg-black/[0.05] hover:text-zinc-800")
+              }
+            >
+              <PanelRightIcon size={16} />
+            </button>
             <button
               type="button"
               onClick={toggleBotPanel}

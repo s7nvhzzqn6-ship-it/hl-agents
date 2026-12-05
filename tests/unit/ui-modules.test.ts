@@ -9,7 +9,7 @@ import {
   parsePairs,
   splitList,
 } from "../../packages/client/src/ui/mcp/draft.ts";
-import { formatHexDump, parsePcap } from "../../packages/client/src/ui/app/pcap.ts";
+import { formatHexDump, hexRows, inspectPacket, parsePcap } from "../../packages/client/src/ui/app/pcap.ts";
 import { botIdFromArtifactUrl, collectArtifacts } from "../../packages/client/src/ui/app/artifacts.ts";
 
 test("ui run-log: 合并流式片段、挂载工具结果并过滤协议噪音", () => {
@@ -177,6 +177,55 @@ test("ui pcap: 解析经典 pcap 包记录并生成十六进制视图", () => {
   // 分栏面板里用 8 列，保证十六进制与 ASCII 在同一行且不被裁掉
   assert.ok(formatHexDump(bytes, info.packets[0]!.offset, 4, 8).split("\n")[0]!.length <= 45);
   assert.equal(parsePcap(new Uint8Array([0x0a, 0x0d, 0x0d, 0x0a, 0, 0, 0, 0])).format, "pcapng");
+});
+
+test("ui pcap: 解析协议树与包摘要，支持逐字节高亮", () => {
+  const payload = Buffer.from("INVITE sip:bob@example.com SIP/2.0", "utf8");
+  const frame = Buffer.alloc(14 + 20 + 8 + payload.length);
+  // Ethernet II
+  frame.set([0x00, 0x11, 0x22, 0x33, 0x44, 0x55, 0x66, 0x77, 0x88, 0x99, 0xaa, 0xbb], 0);
+  frame.writeUInt16BE(0x0800, 12);
+  // IPv4: 20 字节，UDP 载荷
+  const ipv4Offset = 14;
+  frame[ipv4Offset] = 0x45;
+  frame.writeUInt16BE(frame.length - ipv4Offset, ipv4Offset + 2);
+  frame[ipv4Offset + 8] = 64;
+  frame[ipv4Offset + 9] = 17;
+  frame.set([10, 0, 0, 1], ipv4Offset + 12);
+  frame.set([10, 0, 0, 2], ipv4Offset + 16);
+  // UDP
+  frame.writeUInt16BE(5060, 34);
+  frame.writeUInt16BE(5060, 36);
+  frame.writeUInt16BE(8 + payload.length, 38);
+  payload.copy(frame, 42);
+
+  const file = Buffer.alloc(24 + 16 + frame.length);
+  file.writeUInt32LE(0xa1b2c3d4, 0);
+  file.writeUInt16LE(2, 4);
+  file.writeUInt16LE(4, 6);
+  file.writeUInt32LE(0xffff, 16);
+  file.writeUInt32LE(1, 20);
+  file.writeUInt32LE(1767225600, 24);
+  file.writeUInt32LE(0, 28);
+  file.writeUInt32LE(frame.length, 32);
+  file.writeUInt32LE(frame.length, 36);
+  frame.copy(file, 40);
+
+  const info = parsePcap(file);
+  assert.equal(info.format, "pcap");
+  const packet = info.packets[0]!;
+  const inspected = inspectPacket(file, packet, info.linkType);
+  assert.equal(inspected.protocol, "UDP");
+  assert.equal(inspected.source, "10.0.0.1:5060");
+  assert.equal(inspected.destination, "10.0.0.2:5060");
+  assert.match(inspected.info, /5060 → 5060 Len=34/);
+  assert.ok(inspected.tree.some((entry) => entry.label === "Ethernet II"));
+  const udp = inspected.tree.find((entry) => entry.label === "User Datagram Protocol");
+  assert.equal(udp?.children?.find((entry) => entry.label === "Source Port")?.value, "5060");
+
+  const rows = hexRows(file, packet.offset, packet.capturedLength, 8);
+  assert.equal(rows[0]?.cells.length, 8);
+  assert.equal(rows[0]?.cells[0]?.offset, packet.offset);
 });
 
 test("ui artifacts: 委托产物按 URL 中的 Bot 找工作区", () => {
