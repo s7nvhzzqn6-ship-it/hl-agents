@@ -10,6 +10,7 @@ import {
   splitList,
 } from "../../packages/client/src/ui/mcp/draft.ts";
 import { formatHexDump, parsePcap } from "../../packages/client/src/ui/app/pcap.ts";
+import { botIdFromArtifactUrl, collectArtifacts } from "../../packages/client/src/ui/app/artifacts.ts";
 
 test("ui run-log: 合并流式片段、挂载工具结果并过滤协议噪音", () => {
   const raw = [
@@ -174,4 +175,28 @@ test("ui pcap: 解析经典 pcap 包记录并生成十六进制视图", () => {
   assert.match(formatHexDump(bytes, info.packets[0]!.offset, 4), /45 00 00 1c/);
   assert.match(formatHexDump(bytes, info.packets[0]!.offset, 4), /\|E\.\.\.\|/);
   assert.equal(parsePcap(new Uint8Array([0x0a, 0x0d, 0x0d, 0x0a, 0, 0, 0, 0])).format, "pcapng");
+});
+
+test("ui artifacts: 委托产物按 URL 中的 Bot 找工作区", () => {
+  const file = {
+    name: "signaling-sample.pcap",
+    path: "signaling-sample.pcap",
+    url: "/api/bots/bot/workspace/file?path=signaling-sample.pcap",
+  };
+  assert.equal(botIdFromArtifactUrl(file, "main"), "bot");
+  assert.equal(botIdFromArtifactUrl({ url: "" }, "main"), "main");
+
+  const snapshot = {
+    turns: [
+      {
+        id: "t1",
+        botId: "main",
+        startedAt: 1,
+        files: [file],
+      },
+    ],
+  } as never;
+  const [artifact] = collectArtifacts(snapshot, null);
+  assert.equal(artifact?.botId, "bot");
+  assert.equal(artifact?.path, "signaling-sample.pcap");
 });

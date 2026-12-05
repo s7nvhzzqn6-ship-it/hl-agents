@@ -11,6 +11,23 @@ export function artifactKey(file: ArtifactRef): string {
   return file.botId + "\u0000" + file.path;
 }
 
+/**
+ * 产物 URL 里带的是真正持有该文件的 Bot（@ 委托时和当前对话的 botId 不同）。
+ * 预览必须按这个 Bot 找工作区，否则会去主对话的工作区取文件而 404。
+ */
+export function botIdFromArtifactUrl(
+  file: Pick<TurnFileView, "url">,
+  fallback: string,
+): string {
+  const match = /^\/api\/bots\/([^/]+)\/workspace\//.exec(file.url ?? "");
+  if (!match) return fallback;
+  try {
+    return decodeURIComponent(match[1]);
+  } catch {
+    return match[1];
+  }
+}
+
 /** 从会话快照聚合出全部产物；同一 Bot 的同一路径只保留一次，按时间倒序 */
 export function collectArtifacts(
   snapshot: ConversationSnapshot | null,
@@ -23,7 +40,7 @@ export function collectArtifacts(
     for (const file of turn.files ?? []) {
       files.push({
         ...file,
-        botId: turn.botId,
+        botId: botIdFromArtifactUrl(file, turn.botId),
         turnId: turn.id,
         startedAt: turn.startedAt,
       });

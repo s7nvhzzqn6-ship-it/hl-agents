@@ -20,7 +20,7 @@ import {
 } from "../icons.tsx";
 import { toolLabel, toolStateLabel } from "../bot-settings/tool-labels.ts";
 import { ArtifactCard } from "./artifact-card.tsx";
-import type { ArtifactRef } from "./artifacts.ts";
+import { botIdFromArtifactUrl, type ArtifactRef } from "./artifacts.ts";
 import {
   formatBytes,
   formatClock,
@@ -1069,7 +1069,7 @@ export function TurnBlock({
               key={file.path}
               file={{
                 ...file,
-                botId: turn.botId,
+                botId: botIdFromArtifactUrl(file, turn.botId),
                 turnId: turn.id,
                 startedAt: turn.startedAt,
               }}
