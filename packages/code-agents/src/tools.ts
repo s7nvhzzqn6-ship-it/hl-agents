@@ -244,7 +244,8 @@ export function createCodeAgentTools(options: CodeAgentToolsOptions): Tool[] {
         stored &&
         stored.provider === settings.provider &&
         stored.workspace === workspace &&
-        stored.configRevision === options.configRevision
+        stored.configRevision === options.configRevision &&
+        stored.model === settings.model
           ? stored
           : undefined;
       // 达到阈值后已标记 resumeDisabled：不再续聊，只把摘要带进新会话
@@ -390,6 +391,7 @@ export function createCodeAgentTools(options: CodeAgentToolsOptions): Tool[] {
           workspace,
           updatedAt: now(),
           summary: result.text.slice(0, 2_000),
+          ...(settings.model ? { model: settings.model } : {}),
           ...(options.configRevision !== undefined
             ? { configRevision: options.configRevision }
             : {}),

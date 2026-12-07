@@ -19,6 +19,8 @@ export interface StoredSession {
   resumeDisabled?: boolean;
   /** 创建时的全局配置版本；配置变更后不续聊，避免新旧配置混用 */
   configRevision?: number;
+  /** 创建时实际使用的模型；模型变了不再续聊，否则执行手会沿用旧 session 的模型 */
+  model?: string;
 }
 
 /**

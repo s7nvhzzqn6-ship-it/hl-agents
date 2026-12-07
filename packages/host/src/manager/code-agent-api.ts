@@ -17,6 +17,7 @@ import {
   piFallbackModel,
   probeAdapterBinary,
   releaseWorkspaceAttach,
+  resolveExecutorModel,
   resolvePiModelId,
   updateAdapter,
   type AttachedSession,
@@ -32,7 +33,7 @@ import type {
   CodeAgentProviderView,
   CodeAgentProvidersView,
 } from "@hl/protocol";
-import type { BotSettings } from "../settings.ts";
+import type { BotSettings, ModelEntry } from "../settings.ts";
 import type { ConversationStore } from "../store.ts";
 import type { CredentialVault } from "../vault.ts";
 import { HttpError } from "./errors.ts";
@@ -67,6 +68,8 @@ interface Ctx {
   codeAgentEnvByProvider: Record<string, Record<string, string>>;
   codeAgentOptionsByProvider: Record<string, Record<string, string>>;
   codeAgentModelsByProvider: Record<string, string>;
+  /** 全局模型条目：Bot 保存的是条目名，执行手需要实际模型 ID */
+  models: ModelEntry[];
   codeAgentEffective: Map<CodeAgentProvider, number>;
   codeAgentRevision: number;
   attachedSessions: Map<string, AttachedSession>;
@@ -87,6 +90,7 @@ interface Ctx {
     environment?: WorkspaceEnvironment,
   ): Promise<CodeAgentProviderView>;
   prepareCodeAgentEnv(): Promise<void>;
+  rebuildAllRuntimes(): void;
   codeAgentConfigView(provider: string): Promise<CodeAgentConfigView>;
   codeAgentLaunch(
     botId: string,
@@ -281,6 +285,8 @@ export const codeAgentApi = {
     await this.codeAgentConfigs.write(adapter.provider, next);
     this.codeAgentRevision += 1;
     await this.prepareCodeAgentEnv();
+    // 运行时在创建时就捕获了模型与环境，配置变更后必须重建才能生效。
+    this.rebuildAllRuntimes();
     return await this.codeAgentConfigView(adapter.provider);
   },
 
@@ -292,6 +298,7 @@ export const codeAgentApi = {
     await this.codeAgentConfigs.remove(adapter.provider);
     this.codeAgentRevision += 1;
     await this.prepareCodeAgentEnv();
+    this.rebuildAllRuntimes();
     return await this.codeAgentConfigView(adapter.provider);
   },
 
@@ -353,7 +360,11 @@ export const codeAgentApi = {
         sessionId: stored.sessionId,
         workspace,
         permission: settings.permission,
-        model: settings.model ?? this.codeAgentModelsByProvider[settings.provider],
+        model: resolveExecutorModel(settings.provider, {
+          configured: settings.model,
+          globalDefault: this.codeAgentModelsByProvider[settings.provider],
+          botModel: this.models.find((entry) => entry.name === state.profile.model)?.model,
+        }),
         extraEnv: {
           ...this.codeAgentEnvByProvider[settings.provider],
           ...(launch.env ?? {}),

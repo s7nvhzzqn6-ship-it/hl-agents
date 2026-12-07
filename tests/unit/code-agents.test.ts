@@ -21,6 +21,7 @@ import {
   isWorkspaceAttached,
   piFallbackModel,
   releaseWorkspaceAttach,
+  resolveExecutorModel,
   resolvePiModelId,
   readOnlyPolicy,
   resetCodeAgentLocks,
@@ -549,13 +550,102 @@ test("code agents: pi 的宿主模型名会映射成执行手模型 id", () => {
   assert.equal(resolvePiModelId("openai/gpt-5.6"), "openai/gpt-5.6");
 });
 
-test("code agents: 执行手未配置模型时不跟随宿主主模型", () => {
-  // 主对话换成 pro 时执行手仍走 flash，避免任务账单跟着主模型一起上涨
+test("code agents: pi 全局默认对 DeepSeek 固定走 flash 兜底", () => {
+  // pi 自己的 settings.json 默认值：DeepSeek 家固定 flash，避免主模型换 pro 后默认账单上涨
   assert.equal(piFallbackModel("deepseek-v4-pro"), "deepseek-flash");
   assert.equal(piFallbackModel("deepseek-v4-flash"), "deepseek-flash");
   assert.equal(piFallbackModel(undefined), "deepseek-flash");
   // 非 DeepSeek 模型保持原样，避免把跨家模型名发给 pi
   assert.equal(piFallbackModel("openai/gpt-5.6"), "openai/gpt-5.6");
+});
+
+test("code agents: 执行手自身配置优先，未配置时跟随 Bot 模型", () => {
+  // Bot 显式配置优先于全局默认与 Bot 自身模型
+  assert.equal(
+    resolveExecutorModel("pi", {
+      configured: "deepseek-v4-flash",
+      globalDefault: "deepseek-v4-pro",
+      botModel: "qwen4-max",
+    }),
+    "deepseek-flash",
+  );
+  // 没有 Bot 端执行手配置时，先跟随 Bot 模型，再看执行手全局默认
+  assert.equal(
+    resolveExecutorModel("pi", {
+      globalDefault: "deepseek-v4-pro",
+      botModel: "deepseek-v4-flash",
+    }),
+    "deepseek-flash",
+  );
+  // Bot 模型也没有时才退回执行手全局默认
+  assert.equal(
+    resolveExecutorModel("pi", { globalDefault: "deepseek-v4-pro" }),
+    "deepseek-v4-pro",
+  );
+  assert.equal(resolveExecutorModel("pi", { botModel: "deepseek-v4-pro" }), "deepseek-v4-pro");
+  assert.equal(resolveExecutorModel("pi", {}), undefined);
+  // 非 pi 不把宿主模型名硬塞给执行手，仍按显式配置 / 全局默认走
+  assert.equal(resolveExecutorModel("codebuddy", { botModel: "deepseek-v4-pro" }), undefined);
+  assert.equal(
+    resolveExecutorModel("codebuddy", {
+      configured: "glm-5.4",
+      globalDefault: "gpt-5.6",
+      botModel: "deepseek-v4-pro",
+    }),
+    "glm-5.4",
+  );
+  assert.equal(
+    resolveExecutorModel("codebuddy", {
+      globalDefault: "gpt-5.6",
+      botModel: "deepseek-v4-pro",
+    }),
+    "gpt-5.6",
+  );
+});
+
+test("code agents: 模型变更后不续聊旧 session", async () => {
+  const workspace = await makeRepo();
+  const dataRoot = await mkdtemp(path.join(os.tmpdir(), "hl-code-model-"));
+  resetCodeAgentLocks();
+  try {
+    const store = new CodeAgentSessionStore(dataRoot);
+    const seen: Array<{ model?: string; resumeSessionId?: string }> = [];
+    const run = async (model: string) => {
+      const tools = createCodeAgentTools({
+        botId: "dev",
+        workspace,
+        settings: { provider: "pi", permission: "workspace-write", model },
+        store,
+        onCreateClient: async (clientOptions) => {
+          seen.push({
+            model: clientOptions.model,
+            resumeSessionId: clientOptions.resumeSessionId,
+          });
+          return stubClient(async () => "done");
+        },
+      });
+      await toolNamed(tools, "code_task").run(
+        { goal: "g", acceptance: "a" },
+        context(workspace),
+      );
+    };
+
+    await run("deepseek-flash");
+    await run("deepseek-flash");
+    await run("deepseek-v4-pro");
+
+    assert.deepEqual(
+      seen.map((item) => item.model),
+      ["deepseek-flash", "deepseek-flash", "deepseek-v4-pro"],
+    );
+    assert.equal(seen[0]?.resumeSessionId, undefined);
+    assert.equal(seen[1]?.resumeSessionId, "session-1");
+    assert.equal(seen[2]?.resumeSessionId, undefined, "模型变化后应重新建会话");
+  } finally {
+    resetCodeAgentLocks();
+    await rm(workspace, { recursive: true, force: true });
+    await rm(dataRoot, { recursive: true, force: true });
+  }
 });
 
 test("code agents: 只读挂载拒绝 ExitPlanMode，但放行普通只读工具", async () => {

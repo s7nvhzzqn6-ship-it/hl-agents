@@ -24,9 +24,8 @@ import {
   createCodeAgentTools,
   agentRuntimeEnv,
   ensurePiMcpAdapter,
-  piFallbackModel,
   piMcpAdapterEntry,
-  resolvePiModelId,
+  resolveExecutorModel,
   runtimePath,
   toLinuxPath,
   wslHome,
@@ -1034,16 +1033,13 @@ export class BotManager {
             workspace: effectiveWorkspace,
             settings: {
               ...codeAgent,
-              // Bot 端没单独填 model 时用执行手全局默认；再没有就走 DeepSeek 的
-              // flash 兜底，不跟随宿主主模型（主对话换 pro 不该让执行手一起变贵）。
-              model:
-                codeAgent.provider === "pi"
-                  ? resolvePiModelId(
-                      codeAgent.model ??
-                        this.codeAgentModelsByProvider[codeAgent.provider] ??
-                        piFallbackModel(this.config.model),
-                    )
-                  : (codeAgent.model ?? this.codeAgentModelsByProvider[codeAgent.provider]),
+              // Bot 端没单独填 model 时先跟随该 Bot 自己的模型（用条目的实际模型 ID，
+              // 不是条目的展示名）；再没有才退回执行手全局默认。
+              model: resolveExecutorModel(codeAgent.provider, {
+                configured: codeAgent.model,
+                globalDefault: this.codeAgentModelsByProvider[codeAgent.provider],
+                botModel: entry.model,
+              }),
             },
             store: this.codeAgentSessions,
             extraEnv: this.codeAgentEnvByProvider[codeAgent.provider],

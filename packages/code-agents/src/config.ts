@@ -56,6 +56,36 @@ export function piFallbackModel(hostModel: string | undefined): string {
   return value;
 }
 
+/**
+ * 执行手实际使用的模型。
+ *
+ * 优先级：
+ * 1. Bot 端显式配置的执行手模型（codeAgent.model）；
+ * 2. 该 Bot 配置的模型（仅 pi；非 pi 的模型名不一定和执行手兼容）；
+ * 3. 执行手全局默认。
+ * 都为空时保持 undefined，交给执行手自己的默认值；pi 跟随 Bot 模型时会先做 id 映射。
+ */
+export function resolveExecutorModel(
+  provider: CodeAgentProvider,
+  options: {
+    configured?: string;
+    globalDefault?: string;
+    botModel?: string;
+  },
+): string | undefined {
+  const configured = options.configured?.trim();
+  if (configured) return provider === "pi" ? resolvePiModelId(configured) : configured;
+  if (provider === "pi") {
+    const botModel = options.botModel?.trim();
+    if (botModel) return resolvePiModelId(botModel);
+  }
+  const globalDefault = options.globalDefault?.trim();
+  if (globalDefault) {
+    return provider === "pi" ? resolvePiModelId(globalDefault) : globalDefault;
+  }
+  return undefined;
+}
+
 function text(value: unknown, max = MAX_TEXT): string | undefined {
   if (typeof value !== "string") return undefined;
   const trimmed = value.trim();

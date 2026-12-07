@@ -643,8 +643,8 @@ export function CodeAgentConfigDialog({
                 <div className="mt-3 grid gap-3 sm:grid-cols-2">
                   {choice("模型 Provider", "modelProvider", PI_PROVIDERS, keyEnvHint)}
                   {field("默认模型", "defaultModel", {
-                    placeholder: "留空跟随宿主默认",
-                    hint: "单个 Bot 可在编码助手 Tab 里覆盖",
+                    placeholder: "留空跟随各 Bot 自己的模型",
+                    hint: "优先级：Bot 端执行手模型 > Bot 模型 > 全局默认",
                   })}
                   <div className="sm:col-span-2">
                     {field("自定义端点", "baseUrl", {

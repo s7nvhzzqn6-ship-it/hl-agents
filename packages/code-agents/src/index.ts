@@ -76,5 +76,6 @@ export {
   DEFAULT_PI_MODEL,
   normalizeProviderConfig,
   piFallbackModel,
+  resolveExecutorModel,
   resolvePiModelId,
 } from "./config.ts";

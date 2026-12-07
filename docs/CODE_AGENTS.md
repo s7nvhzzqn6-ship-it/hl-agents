@@ -6,6 +6,7 @@
 
 - 在 Bot 配置 → 编码执行手选择 provider，并设置权限 `read-only` 或 `workspace-write`。
 - provider 必须先安装并通过状态探测；每个 Bot 独立保存配置，全局设置只保存默认值与凭据引用。
+- 模型优先级：Bot 端执行手模型 > Bot 自己的模型 > 执行手全局默认（pi）；模型变化后不会续用旧会话。
 - workspace 不是 Git 仓库时会自动初始化；同一 workspace 同时只允许一个执行手任务，重复派活返回 `BUSY`。
 
 ## 工具与提示词策略
