@@ -23,6 +23,7 @@ import {
   OtherBotRow,
   PageLoading,
   TurnBlock,
+  UnreadBadge,
 } from "./app/components.tsx";
 import type { BotSettingsTab } from "./bot-settings-dialog.tsx";
 import { ArtifactPanel } from "./ArtifactPanel.tsx";
@@ -2876,6 +2877,7 @@ export function App() {
                     presenceDotClass(mainPresence)
                   }
                 />
+                <UnreadBadge count={mainBotEntry.unread} className="absolute -right-1 -top-1" />
               </button>
             ) : (
               <div
@@ -2919,6 +2921,7 @@ export function App() {
                       <span className="rounded-full bg-black/[0.08] px-1.5 py-px text-[10px] text-zinc-700">
                         主
                       </span>
+                      <UnreadBadge count={mainBotEntry.unread} />
                     </div>
                     <div className="flex items-center gap-1.5 text-[13px] text-zinc-500">
                       <span className="min-w-0 flex-1 truncate">

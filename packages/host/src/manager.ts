@@ -2213,7 +2213,7 @@ export class BotManager {
           fromTurnId: pending.fromTurnId,
           status: shadow?.status,
         });
-        await this.deliverBackfillToInbox(pending, targetTurn, content, done);
+        await this.deliverBackfillToInbox(pending, targetTurn, content, done, from);
         return;
       }
       shadow.status = status;
@@ -2305,12 +2305,72 @@ export class BotManager {
     }
   }
 
+  /**
+   * 来源对话还在，但结果只能进收件箱或死信时，在来源会话里留一条短说明。
+   * 侧栏未读要靠刷新才看得见；这条记录让打开对话的人不用猜结果去了哪。
+   */
+  private async noteBackfillFallback(
+    from: ConversationState,
+    pending: DelegationBackfill,
+    destination: "inbox" | "dead-letter",
+  ): Promise<void> {
+    const text =
+      destination === "inbox"
+        ? "【收件箱】" +
+          pending.targetName +
+          " 的委派结果没能写回原来的委托记录，已作为未读送到收件箱。"
+        : "【未送达】" +
+          pending.targetName +
+          " 的委派结果没能写回对话，收件箱也写入失败，已记入宿主的 delegation-backfill-dead-letter.jsonl。";
+    const now = Date.now();
+    const turn: TurnView = {
+      id: "turn-" + randomUUID(),
+      botId: pending.fromBotId,
+      clientTurnId: "backfill-notice-" + randomUUID(),
+      status: "done",
+      startedAt: now,
+      endedAt: now,
+      user: {
+        id: "msg-" + randomUUID(),
+        role: "user",
+        content: "",
+        createdAt: now,
+      },
+      assistant: {
+        id: "msg-" + randomUUID(),
+        role: "assistant",
+        content: text,
+        deliveryStatus: "delivered",
+        createdAt: now,
+      },
+      tools: [],
+    };
+    from.record.turns.push(turn);
+    const note: Message = { role: "user", content: text };
+    from.runtime.appendContextMessage(note);
+    from.record.messages.push(note);
+    if (!this.hasOwnRunningTurn(from)) from.record.status = "idle";
+    from.record.updatedAt = new Date().toISOString();
+    await this.saveNow(from);
+    await this.appendTurnEnd(from, turn);
+    this.broadcastHost({ type: "bot.changed", id: pending.fromBotId, action: "turn.ended" });
+    this.broadcast(from, (seq) => ({
+      type: "conversation",
+      conversation: this.metaOf(from),
+      activeTurn: this.activeTurnOf(from),
+      lastSeq: from.seq,
+      epoch: this.epoch,
+      seq,
+    }));
+  }
+
   /** 来源 Bot 已不可用时的兜底：结果写进持久化 Inbox，不再静默丢弃 */
   private async deliverBackfillToInbox(
     pending: DelegationBackfill,
     targetTurn: TurnView,
     content: string,
     done: boolean,
+    source: ConversationState | null = null,
   ): Promise<void> {
     const definition = await this.registry.get(pending.fromBotId).catch(() => null);
     if (!definition || definition.status === "retired") {
@@ -2324,22 +2384,25 @@ export class BotManager {
       });
     }
     const firstLine = (content.split("\n")[0] ?? "").slice(0, 60);
+    const headline =
+      (done ? pending.targetName + "：" : pending.targetName + " 委派失败：") +
+      (firstLine || "已回复");
     try {
       await this.inbox.append({
         id: "inbox-backfill-" + targetTurn.id,
         botId: pending.fromBotId,
         type: done ? "reply" : "failure",
-        title:
-          (done ? pending.targetName + "：" : pending.targetName + " 委派失败：") +
-          (firstLine || "已回复"),
+        title: "未读 · 未能写回对话，已放进收件箱 · " + headline,
         turnId: targetTurn.id,
         createdAt: targetTurn.endedAt ?? Date.now(),
         read: false,
       });
     } catch (error) {
       const deadLetter = await this.writeBackfillDeadLetter(pending, targetTurn, content, done);
+      if (source) await this.noteBackfillFallback(source, pending, "dead-letter");
       this.logger?.({
         event: "web.delegate.backfill.inbox_failed",
+        attention: "dead-letter",
         fromBotId: pending.fromBotId,
         targetId: pending.targetId,
         turnId: targetTurn.id,
@@ -2352,6 +2415,7 @@ export class BotManager {
     }
     this.inboxUnread.set(pending.fromBotId, (this.inboxUnread.get(pending.fromBotId) ?? 0) + 1);
     this.broadcastHost({ type: "inbox.changed", id: pending.fromBotId, action: "appended" });
+    if (source) await this.noteBackfillFallback(source, pending, "inbox");
     this.logger?.({
       event: "web.delegate.backfill.delivered_to_inbox",
       fromBotId: pending.fromBotId,
@@ -2379,6 +2443,8 @@ export class BotManager {
           turnId: targetTurn.id,
           kind: pending.kind,
           status: done ? "done" : "failed",
+          attention: "dead-letter",
+          notice: "委派结果未能写回对话，收件箱也写入失败",
           content,
         }) + "\n",
         { encoding: "utf8", mode: 0o600 },

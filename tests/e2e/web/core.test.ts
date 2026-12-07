@@ -2659,10 +2659,10 @@ test("web: delegation result is not dropped when the source bot is gone", async 
     (server.manager as unknown as { states: Map<string, unknown> }).states.delete("main");
 
     gateControl.release?.();
-    let entry: { botId: string; title: string; type: string } | undefined;
+    let entry: { botId: string; title: string; type: string; read: boolean } | undefined;
     for (let attempt = 0; attempt < 100; attempt += 1) {
       const view = (await (await fetch(server.url + "/api/inbox", { headers })).json()) as {
-        entries: Array<{ botId: string; title: string; type: string }>;
+        entries: Array<{ botId: string; title: string; type: string; read: boolean }>;
       };
       entry = view.entries.find(
         (item) => item.botId === "main" && item.title.includes("orphan helper result"),
@@ -2672,6 +2672,8 @@ test("web: delegation result is not dropped when the source bot is gone", async 
     }
     assert.ok(entry, "result must be persisted instead of silently dropped");
     assert.equal(entry!.type, "reply");
+    assert.equal(entry!.read, false);
+    assert.match(entry!.title, /未能写回对话，已放进收件箱/);
   } finally {
     await server?.close().catch(() => undefined);
     await rm(workspace, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 });
