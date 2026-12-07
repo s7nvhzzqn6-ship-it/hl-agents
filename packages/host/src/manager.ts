@@ -135,6 +135,7 @@ import { settingsApi, type SettingsApi } from "./manager/settings-api.ts";
 import { historyApi, type HistoryApi } from "./manager/history-api.ts";
 import { directoryApi, type DirectoryApi } from "./manager/directory-api.ts";
 import { prepareAttachmentContent } from "./manager/attachment-content.ts";
+import { createTurnAdmission, type TurnAdmission } from "./manager/turn-admission.ts";
 export { MAX_UPLOAD_BYTES } from "./manager/uploads.ts";
 
 
@@ -165,12 +166,6 @@ function defaultMcpImportPaths(): Array<{ path: string; label: string }> {
   ];
 }
 const MAX_CLIENT_TURN_ID = 120;
-/** 全局同时运行的前台 Turn 上限；后台委派/内部任务不计入 */
-const MAX_RUNNING_TURNS = 2;
-/** 前台 Turn 等待名额的队列长度；满了才直接 429 */
-const MAX_QUEUED_TURNS = 8;
-/** 前台 Turn 排队最长时间；超时仍在排队则 429，避免请求无限悬挂 */
-const TURN_QUEUE_TIMEOUT_MS = 30_000;
 /** 单个 Bot 同时挂起的异步委派上限 */
 const MAX_PENDING_DELEGATIONS = 5;
 /** 异步委派最长等待时间；超时后取消目标 Turn，并把失败结果回填到来源对话 */
@@ -365,16 +360,8 @@ export class BotManager {
   private readonly turnRetention = turnRetention();
   /** 每个 Bot 上次创建 runtime 时的输入指纹：设置变更时只重建真正受影响的 Bot */
   private readonly runtimeFingerprints = new Map<string, string>();
-  /** 已占用前台名额的 Turn；用于幂等释放 */
-  private readonly foregroundTurns = new Set<string>();
-  /** 前台名额计数：包含刚准入、尚未写入 turns 的 Turn */
-  private foregroundRunning = 0;
-  /** 前台 Turn 准入队列：达到上限先排队，而不是直接 429 */
-  private readonly turnQueue: Array<{
-    resolve: () => void;
-    reject: (error: HttpError) => void;
-    timer: NodeJS.Timeout;
-  }> = [];
+  /** 前台 Turn 名额与排队；startTurn 仍然只通过 admit/release 使用它 */
+  private readonly turnAdmission: TurnAdmission = createTurnAdmission();
   private metaHarness: ReturnType<typeof createHarness>;
   private readonly hostSubscribers = new Set<(event: HostEvent) => void>();
   /** 每 Bot 未读 Inbox 计数缓存（botSummaries 同步返回） */
@@ -3589,7 +3576,7 @@ export class BotManager {
       state.record.updatedAt = new Date().toISOString();
       state.activeTurnId = turnId;
       if (foreground) {
-        this.foregroundTurns.add(turnId);
+        this.turnAdmission.foregroundTurns.add(turnId);
         slotHeld = false;
       }
       const baseMessages = state.runtime.snapshotMessages();
@@ -3852,10 +3839,7 @@ export class BotManager {
     }
     this.workflowApprovals.clear();
     // 排队中的前台请求不能一直挂着：关闭时立即失败。
-    for (const waiter of this.turnQueue.splice(0)) {
-      clearTimeout(waiter.timer);
-      waiter.reject(new HttpError(503, "HOST_CLOSING", "host is shutting down"));
-    }
+    this.turnAdmission.rejectQueued(new HttpError(503, "HOST_CLOSING", "host is shutting down"));
     if (this.schedulerTimer) {
       clearInterval(this.schedulerTimer);
       this.schedulerTimer = null;
@@ -4246,49 +4230,19 @@ export class BotManager {
     });
   }
 
-  /**
-   * 前台 Turn 准入：有空位直接进，满了进短队列等待。
-   * 队列满或等待超时才 429，避免「主 Bot + 工作 Bot」这种正常组合被硬拒。
-   */
+  /** 前台 Turn 准入。逻辑在 turn-admission，startTurn 仍从这里进入。 */
   private async admitTurn(): Promise<void> {
-    if (this.foregroundRunning < MAX_RUNNING_TURNS) {
-      this.foregroundRunning += 1;
-      return;
-    }
-    if (this.turnQueue.length >= MAX_QUEUED_TURNS) {
-      throw new HttpError(429, "RATE_LIMITED", "turn queue is full", true, 5);
-    }
-    await new Promise<void>((resolve, reject) => {
-      const waiter = {
-        resolve,
-        reject,
-        timer: setTimeout(() => {
-          const index = this.turnQueue.indexOf(waiter);
-          if (index >= 0) this.turnQueue.splice(index, 1);
-          reject(new HttpError(429, "RATE_LIMITED", "timed out waiting for a turn slot", true, 5));
-        }, TURN_QUEUE_TIMEOUT_MS),
-      };
-      waiter.timer.unref?.();
-      this.turnQueue.push(waiter);
-    });
+    await this.turnAdmission.admit();
   }
 
   /** 释放一个前台名额；排队中的下一个请求在这里被放行 */
   private releaseForegroundSlot(): void {
-    this.foregroundRunning = Math.max(0, this.foregroundRunning - 1);
-    while (this.foregroundRunning < MAX_RUNNING_TURNS) {
-      const next = this.turnQueue.shift();
-      if (!next) return;
-      clearTimeout(next.timer);
-      this.foregroundRunning += 1;
-      next.resolve();
-    }
+    this.turnAdmission.releaseForegroundSlot();
   }
 
   /** Turn 结束时归还名额；后台 Turn 不在集合里，重复调用安全 */
   private releaseTurnSlot(turnId: string): void {
-    if (!this.foregroundTurns.delete(turnId)) return;
-    this.releaseForegroundSlot();
+    this.turnAdmission.releaseTurnSlot(turnId);
   }
 
   /** 把异步事件写入目标 Bot 会话；忙时走 steer 队列，空闲时触发一次内部 Turn */
