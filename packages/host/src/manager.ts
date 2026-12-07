@@ -149,6 +149,18 @@ import {
   runtimeOptionsFor as runtimeOptionsForCtx,
   type RuntimeCtx,
 } from "./manager/runtime.ts";
+import { workspaceFileUrl } from "./manager/conversation-state.ts";
+import {
+  applyEvent as applyEventCtx,
+  broadcast as broadcastCtx,
+  ensureState as ensureStateCtx,
+  resetConversation as resetConversationCtx,
+  saveNow as saveNowCtx,
+  scheduleSave as scheduleSaveCtx,
+  snapshot as snapshotCtx,
+  subscribe as subscribeCtx,
+  type ConversationCtx,
+} from "./manager/conversation-state.ts";
 import {
   createDelegationBackfill,
   type BackfillCtx,
@@ -158,7 +170,6 @@ import {
 export { MAX_UPLOAD_BYTES } from "./manager/uploads.ts";
 
 
-const MAX_RING = 2000;
 const MAX_INPUT = 32_000;
 const RETRIEVAL_TTL_MS = 5 * 60 * 1000;
 const HISTORY_CUE = /上次|之前|先前|记得|约定|截止|哪天|什么时候|说过|曾经|曾经问|历史|去年|上个月|上周|前几天|早先|此前/;
@@ -1876,121 +1887,7 @@ export class BotManager {
 
   /** 每个 Bot 只有一条持续线程；没有 session id，也没有多会话 */
   private async ensureState(botId: string): Promise<ConversationState> {
-    const definition = await this.registry.get(botId);
-    if (!definition || definition.status === "retired") {
-      throw new HttpError(404, "BOT_NOT_FOUND", "bot not found");
-    }
-    const existing = this.states.get(botId);
-    if (existing) return existing;
-
-    let record = await this.store.read(botId);
-    if (!record) {
-      record = this.createRecord(botId);
-      await this.store.save(record);
-    }
-    let changed = false;
-    // 旧版本可能留下超大的 turns：首次加载就收缩，后续启动才更快
-    if (trimConversationTurns(record, this.turnRetention)) changed = true;
-    for (const turn of record.turns) {
-      if (turn.status !== "running") continue;
-      turn.status = "interrupted";
-      turn.endedAt = Date.now();
-      turn.retryable = true;
-      if (turn.assistant) turn.assistant.deliveryStatus = "failed";
-      const mapping = record.clientTurns[turn.clientTurnId];
-      if (mapping) mapping.status = "interrupted";
-      changed = true;
-      void this.store
-        .appendLog(botId, { type: "turn.end", at: Date.now(), turn })
-        .catch(() => undefined);
-    }
-    if (record.status === "running") {
-      record.status = "idle";
-      changed = true;
-    }
-    if (changed) await this.store.save(record);
-
-    const botSettings = new BotSettingsStore(this.store.root, botId);
-    const profile = await botSettings.load({
-      schemaVersion: 1,
-      name: definition.name,
-      workspace: this.defaults.workspace,
-      workspaceEnv: this.defaults.workspaceEnv,
-      model: this.model,
-      maxSteps: this.defaults.maxSteps,
-      maxToolCalls: this.defaults.maxToolCalls,
-      contextChars: this.maxContextChars,
-      reasoningEffort: "auto",
-    });
-    await this.loadIdentity(botId);
-    await this.memory.ensure(botId).catch(() => undefined);
-    this.memoryCache.set(botId, await this.registry.readMemory(botId));
-    const sessionState = await this.sessionState.read(botId).catch(() => null);
-    const facts = await this.facts.active(botId).catch(() => [] as FactRecord[]);
-    const botEnv = profile.workspaceEnv ?? "windows";
-    const skillRegistry = await this.prepareBotSkillRegistry(profile, botEnv);
-    const runtimeOptions: RuntimeOptions = {
-      botId,
-      workspace: profile.workspace,
-      model: profile.model,
-      maxSteps: profile.maxSteps,
-      maxToolCalls: profile.maxToolCalls,
-      enabledTools: profile.enabledTools,
-      reasoningEffort: this.reasoningEffortFor(profile),
-      contextChars: profile.contextChars,
-      enabledSkills: this.enabledSkillsFor(profile, botEnv),
-      enabledMcpServers: this.enabledMcpServersFor(profile),
-      enabledMcpTools: this.enabledMcpToolsFor(profile),
-      enabledConnectors: this.enabledConnectorsFor(profile),
-      codeAgent: profile.codeAgent,
-      codeAgentCapabilities: this.codeAgentCapabilitiesFor(profile, botEnv),
-      workspaceEnv: profile.workspaceEnv,
-      skillRegistry,
-    };
-    const runtime = this.createRuntime(runtimeOptions);
-    this.runtimeFingerprints.set(botId, this.runtimeFingerprint(runtimeOptions));
-    runtime.restoreMessages(record.messages);
-    const state: ConversationState = {
-      record,
-      group: definition.group,
-      profile,
-      botSettings,
-      runtime,
-      activeController: null,
-      activeTurnId: null,
-      activeRun: null,
-      seq: 0,
-      ring: [],
-      subscribers: new Set(),
-      saveTimer: null,
-      saveChain: Promise.resolve(),
-      sessionState,
-      facts,
-      consolidationTimer: null,
-      consolidation: null,
-      consolidationController: null,
-      consolidationPending: false,
-      pendingSteer: [],
-      steerTurns: new Map(),
-    };
-    this.states.set(botId, state);
-    this.refreshRuntimeContext(state);
-    return state;
-  }
-
-  private createRecord(botId: string): ConversationRecord {
-    const now = new Date().toISOString();
-    return {
-      schemaVersion: 1,
-      botId,
-      createdAt: now,
-      updatedAt: now,
-      status: "idle",
-      usage: { inputTokens: 0, outputTokens: 0 },
-      messages: [],
-      turns: [],
-      clientTurns: {},
-    };
+    return ensureStateCtx(this as unknown as ConversationCtx, botId);
   }
 
   private metaOf(state: ConversationState): ConversationMeta {
@@ -2442,64 +2339,12 @@ export class BotManager {
   }
 
   async snapshot(botId: string, limit = 50, before?: string): Promise<ConversationSnapshot> {
-    const state = await this.ensureState(botId);
-    // 运行中的 @ 委托影子 Turn 不是来源 Bot 的 activeTurn，但要留在 turns 里显示“处理中”卡片。
-    const visible = state.record.turns.filter(
-      (turn) => turn.status !== "running" || Boolean(turn.forwardedTo),
-    );
-    let end = visible.length;
-    if (before) {
-      const index = visible.findIndex((turn) => turn.id === before);
-      // 游标已不在保留窗口：更早历史由 /history 提供，这里返回空页避免重复最新页
-      end = index >= 0 ? index : 0;
-    }
-    const size = Math.max(1, Math.min(limit, 200));
-    const start = Math.max(0, end - size);
-    const turns = visible.slice(start, end);
-    const activeTurn = this.activeTurnOf(state);
-    return {
-      conversation: this.metaOf(state),
-      turns,
-      activeTurn,
-      lastSeq: state.seq,
-      epoch: this.epoch,
-      // 只表示保留窗口内还有更早；完整历史请走 /history
-      hasMore: start > 0,
-      nextBefore: start > 0 ? turns[0]?.id : undefined,
-      contextUsage: this.contextUsageOf(state),
-    };
+    return snapshotCtx(this as unknown as ConversationCtx, botId, limit, before);
   }
 
   /** 新建对话：归档旧对话并清空当前上下文；进行中的 Turn 不允许重置。 */
   async resetConversation(botId: string, archive = true): Promise<ConversationSnapshot> {
-    const state = await this.ensureState(botId);
-    if (state.record.turns.some((turn) => turn.status === "running")) {
-      throw new HttpError(409, "TURN_RUNNING", "conversation has a running turn");
-    }
-    if (archive) await this.store.archive(botId);
-    const now = new Date().toISOString();
-    state.record = {
-      schemaVersion: 1,
-      botId,
-      createdAt: now,
-      updatedAt: now,
-      status: "idle",
-      usage: { inputTokens: 0, outputTokens: 0 },
-      messages: [],
-      turns: [],
-      clientTurns: {},
-    };
-    state.seq += 1;
-    state.ring = [];
-    state.activeTurnId = null;
-    state.activeController = null;
-    state.pendingSteer = [];
-    state.sessionState = null;
-    state.record.summary = undefined;
-    state.runtime.reset();
-    await this.saveNow(state);
-    this.broadcastHost({ type: "bot.changed", id: botId, action: "conversation.reset" });
-    return this.snapshot(botId);
+    return resetConversationCtx(this as unknown as ConversationCtx, botId, archive);
   }
 
   /** 设置页的模型连通性检查；不写设置，只发一次最小请求。 */
@@ -3084,23 +2929,7 @@ export class BotManager {
     after: number | undefined,
     send: (event: ServerEvent) => void,
   ): Promise<() => void> {
-    const state = await this.ensureState(botId);
-    send({
-      type: "conversation",
-      conversation: this.metaOf(state),
-      activeTurn: this.activeTurnOf(state),
-      lastSeq: state.seq,
-      epoch: this.epoch,
-    });
-    if (after !== undefined && Number.isFinite(after)) {
-      for (const event of state.ring) {
-        if (eventSeq(event) > after) send(event);
-      }
-    }
-    state.subscribers.add(send);
-    return () => {
-      state.subscribers.delete(send);
-    };
+    return subscribeCtx(this as unknown as ConversationCtx, botId, after, send);
   }
 
   async toolOutput(botId: string, callId: string): Promise<string | null> {
@@ -3902,53 +3731,7 @@ export class BotManager {
   }
 
   private applyEvent(state: ConversationState, turn: TurnView, event: RunEvent): void {
-    if (event.type === "text" && turn.assistant) {
-      turn.assistant.content += event.delta;
-    } else if (event.type === "thinking" && turn.assistant) {
-      turn.assistant.thinking = (turn.assistant.thinking ?? "") + event.delta;
-    } else if (event.type === "tool_call") {
-      turn.tools.push({
-        callId: event.call.id,
-        name: event.call.name,
-        state: "running",
-        summary: summarizeTool(event.call.name, event.call.arguments),
-      });
-    } else if (event.type === "tool_result") {
-      const tool = turn.tools.find((entry) => entry.callId === event.call.id);
-      if (tool) {
-        tool.state = event.result.ok ? "done" : "error";
-        tool.preview = preview(event.result.content);
-        tool.errorCode = event.result.error?.code;
-      }
-      // 执行手会返回本轮改动的文件列表；只对委托产生的 Turn 记录，
-      // 委托回填时可直接给下载链接，不依赖目标 Bot 是否主动调用 workspace_file_link。
-      const changed = event.result.meta?.filesChanged;
-      if (turn.forwardedBy && Array.isArray(changed)) {
-        turn.files = mergeTurnFiles(
-          turn.files,
-          changed.filter((item): item is string => typeof item === "string"),
-          turn.botId,
-        );
-      }
-      // 文件类工具（write / edit / image_generate）直接报告产出路径，
-      // 直接对话和委托对话都要记录，页面据此渲染产物卡片与预览入口。
-      const produced = event.result.meta?.path;
-      if (event.result.ok && typeof produced === "string" && produced.trim()) {
-        const rel = produced.trim().replace(/\\/g, "/").replace(/^\.\//, "");
-        turn.files = mergeTurnFiles(turn.files, [rel], turn.botId);
-        const size = event.result.meta?.size ?? event.result.meta?.bytes;
-        if (typeof size === "number" && Number.isFinite(size)) {
-          const entry = turn.files?.find((file) => file.path === rel);
-          if (entry) entry.size = size;
-        }
-      }
-    }
-    this.scheduleSave(state);
-    this.broadcast(state, (seq) => ({ type: "run", turnId: turn.id, event, seq }));
-    if (event.type === "tool_call" || event.type === "tool_result") {
-      // 侧栏所有 Bot 都要在「思考」和「跑工具」之间切换，不能只靠当前对话的 SSE。
-      this.broadcastHost({ type: "bot.changed", id: turn.botId, action: "phase" });
-    }
+    applyEventCtx(this as unknown as ConversationCtx, state, turn, event);
   }
 
   private async failTurn(
@@ -4027,72 +3810,20 @@ export class BotManager {
   }
 
   private broadcast(state: ConversationState, make: (seq: number) => ServerEvent): void {
-    const seq = ++state.seq;
-    const event = make(seq);
-    state.ring.push(event);
-    if (state.ring.length > MAX_RING) state.ring.shift();
-    for (const subscriber of [...state.subscribers]) {
-      try {
-        subscriber(event);
-      } catch {
-        state.subscribers.delete(subscriber);
-      }
-    }
+    broadcastCtx(this as unknown as ConversationCtx, state, make);
   }
 
   private scheduleSave(state: ConversationState): void {
-    if (state.saveTimer) return;
-    state.saveTimer = setTimeout(() => {
-      state.saveTimer = null;
-      void this.saveNow(state);
-    }, 200);
-    state.saveTimer.unref?.();
+    scheduleSaveCtx(this as unknown as ConversationCtx, state);
   }
 
   private saveNow(state: ConversationState): Promise<void> {
-    if (state.saveTimer) {
-      clearTimeout(state.saveTimer);
-      state.saveTimer = null;
-    }
-    // 热数据只留最近窗口，避免流式期间反复重写全量 turns
-    trimConversationTurns(state.record, this.turnRetention);
-    state.saveChain = state.saveChain
-      .then(() => this.store.save(state.record))
-      .catch((error) => {
-        this.logger?.({
-          event: "web.store.error",
-          botId: state.record.botId,
-          error: error instanceof Error ? error.message : String(error),
-        });
-      });
-    return state.saveChain;
+    return saveNowCtx(this as unknown as ConversationCtx, state);
   }
 }
 
-function eventSeq(event: ServerEvent): number {
-  return "seq" in event ? event.seq : 0;
-}
 
-function summarizeTool(name: string, args: string): string {
-  try {
-    const parsed = JSON.parse(args) as Record<string, unknown>;
-    if (name === "bash" && typeof parsed.command === "string") {
-      // 保留命令原始换行与完整内容（前端按代码块渲染）
-      return parsed.command.trim().slice(0, 800);
-    }
-    for (const key of ["path", "query", "url", "name"]) {
-      if (typeof parsed[key] === "string") return String(parsed[key]).slice(0, 300);
-    }
-  } catch {
-    return args.slice(0, 120);
-  }
-  return "";
-}
 
-function preview(content: string): string {
-  const lines = content.trim().split("\n");
-  return lines.slice(0, 12).join("\n").slice(0, 4000);
-}
 
 function isInsidePath(target: string, base: string): boolean {
   const rel = path.relative(base, target);
@@ -4163,16 +3894,6 @@ function parsePitfallProposals(
     .filter((item) => item.title.length > 0 && item.body.length > 0);
 }
 
-/** 工作区文件下载地址；客户端直接点击即可下载 */
-function workspaceFileUrl(botId: string, rel: string): string {
-  return (
-    "/api/bots/" +
-    encodeURIComponent(botId) +
-    "/workspace/file?path=" +
-    encodeURIComponent(rel.replace(/\\/g, "/"))
-  );
-}
-
 /** 从回复或工具输出里提取工作区文件的相对路径（兼容 Markdown 链接与裸链接） */
 function linkedWorkspacePaths(text: string): string[] {
   if (!text) return [];
@@ -4189,27 +3910,6 @@ function linkedWorkspacePaths(text: string): string[] {
     if (rel) paths.push(rel);
   }
   return paths;
-}
-
-/** 把执行手报告的改动文件合并进 Turn（同一路径只保留一次） */
-function mergeTurnFiles(
-  existing: TurnFileView[] | undefined,
-  paths: string[],
-  botId: string,
-): TurnFileView[] {
-  const files = existing ? [...existing] : [];
-  const seen = new Set(files.map((file) => file.path));
-  for (const raw of paths) {
-    const rel = raw.trim().replace(/\\/g, "/").replace(/^\.\//, "");
-    if (!rel || seen.has(rel)) continue;
-    seen.add(rel);
-    files.push({
-      name: rel.split("/").pop() || rel,
-      path: rel,
-      url: workspaceFileUrl(botId, rel),
-    });
-  }
-  return files.slice(0, 12);
 }
 
 /** 写回来源 Bot 上下文的产出文件清单：让它能自己把下载链接转告用户 */
