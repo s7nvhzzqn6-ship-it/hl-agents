@@ -15,7 +15,7 @@
         --line: #2a2a33;
         --text: #ececf1;
         --muted: #9a9aa8;
-        --accent: #2f80ff;
+        --accent: #c2410c;
         --danger: #ff6b6b;
       }
       * {
@@ -58,9 +58,10 @@
         outline: none;
         user-select: text;
       }
-      input:focus {
-        border-color: #3b6fd4;
-        box-shadow: 0 0 0 3px rgba(47, 128, 255, 0.15);
+      input:focus, button:focus-visible {
+        border-color: #409cff;
+        box-shadow: 0 0 0 3px rgba(64, 156, 255, 0.35);
+        outline: none;
       }
       button {
         margin-top: 14px;
@@ -76,6 +77,10 @@
       button:disabled {
         opacity: 0.55;
         cursor: default;
+      }
+      button:active:not(:disabled) { filter: brightness(0.94); }
+      @media (prefers-reduced-motion: reduce) {
+        * { transition: none !important; animation: none !important; }
       }
       .note {
         margin-top: 12px;
