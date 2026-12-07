@@ -731,6 +731,13 @@ html {
 .hover\:bg-zinc-700:hover {
   background-color: var(--accent-hover);
 }
+/* 不可用的实心按钮保持可辨认：中性填充，而不是 30% 透明度的强调色。 */
+button.bg-zinc-900:disabled {
+  opacity: 1;
+  background-color: color-mix(in srgb, var(--text-1) 10%, var(--surface-2));
+  color: var(--text-2);
+  filter: none;
+}
 
 /* 次要文字。zinc-400 在白底上约 2.5:1，抬到 --text-3。 */
 .text-zinc-400 { color: var(--text-3); }

@@ -278,7 +278,7 @@ export function ConnectorsPage({
                       aria-label={"移除目录 " + dir}
                       disabled={busy}
                       onClick={() => void act(() => api.connectorRemoveLocalDir(dir))}
-                      className="text-zinc-400 transition hover:text-rose-500 disabled:opacity-50"
+                      className="flex h-7 w-7 shrink-0 items-center justify-center rounded-md text-zinc-400 transition hover:bg-rose-500/10 hover:text-rose-500 disabled:opacity-50"
                     >
                       <TrashIcon size={12} />
                     </button>

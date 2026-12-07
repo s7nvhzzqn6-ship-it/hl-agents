@@ -684,7 +684,7 @@ export function GlobalSettingsDialog({
                                   onClick={() => beginEdit(entry)}
                                   aria-label={"编辑模型 " + entry.name}
                                   title="编辑"
-                                  className="flex h-6 w-6 items-center justify-center rounded-md text-zinc-400 transition hover:bg-black/[0.05] hover:text-zinc-800"
+                                  className="flex h-7 w-7 items-center justify-center rounded-md text-zinc-400 transition hover:bg-black/[0.05] hover:text-zinc-800"
                                 >
                                   <WrenchIcon size={12} />
                                 </button>
@@ -692,7 +692,7 @@ export function GlobalSettingsDialog({
                                   type="button"
                                   onClick={() => void removeModel(entry.name)}
                                   disabled={saving || (view?.models.length ?? 0) <= 1}
-                                  className="flex h-6 w-6 items-center justify-center rounded-md text-zinc-400 transition hover:bg-rose-500/10 hover:text-rose-600 disabled:cursor-not-allowed disabled:opacity-30"
+                                  className="flex h-7 w-7 items-center justify-center rounded-md text-zinc-400 transition hover:bg-rose-500/10 hover:text-rose-600 disabled:cursor-not-allowed disabled:opacity-30"
                                   aria-label={"删除模型 " + entry.name}
                                 >
                                   <TrashIcon size={11} />

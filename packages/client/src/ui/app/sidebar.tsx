@@ -116,7 +116,7 @@ export function Sidebar({
         <div className="titlebar desktop-drag flex shrink-0 items-center gap-2 px-3">
           {!rail ? (
             <span className="sidebar-label min-w-0 flex-1 truncate">
-              BOTS
+              Bots
             </span>
           ) : null}
           <button
@@ -337,7 +337,7 @@ export function Sidebar({
                 ? filteredOtherBots.length === 0
                   ? (
                       <p className="px-2 py-4 text-center text-[12px] text-zinc-500">
-                        没有匹配的 Bot
+                        {search ? "没有匹配的 Bot" : "还没有其他 Bot"}
                       </p>
                     )
                   : groupedOtherBots.map(([group, items]) => {
@@ -387,7 +387,7 @@ export function Sidebar({
                 : filteredOtherBots.length === 0
                   ? (
                       <p className="px-2 py-4 text-center text-[12px] text-zinc-500">
-                        没有匹配的 Bot
+                        {search ? "没有匹配的 Bot" : "还没有其他 Bot"}
                       </p>
                     )
                   : filteredOtherBots.map((item) => (

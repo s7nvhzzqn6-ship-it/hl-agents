@@ -902,7 +902,7 @@ export function App() {
             </div>
           </div>
 
-          <div className="min-w-0">
+          <div className="min-w-[4.5rem] shrink-0 sm:min-w-0 sm:shrink">
             <div className="flex items-center gap-2">
               <h1 className="truncate text-[16px] font-semibold tracking-tight">{bot.name}</h1>
               <span className="hidden sm:inline-flex">
@@ -916,7 +916,7 @@ export function App() {
             </p>
           </div>
 
-          <div className="ml-auto flex items-center gap-1">
+          <div className="ml-auto flex min-w-0 items-center gap-0.5 overflow-x-auto sm:gap-1 sm:overflow-visible">
             <button
               type="button"
               onClick={() => setSearchOpen(true)}
