@@ -65,6 +65,7 @@ export interface RuntimeCtx {
   buildMetaHarness(): ReturnType<typeof createHarness>;
   prepareBotSkillRegistry(profile: ConversationState["profile"], env: WorkspaceEnvironment): Promise<SkillRegistry>;
   refreshRuntimeContext(state: ConversationState, query?: string, extraSections?: string[]): void;
+  replaceRuntime(state: ConversationState, options?: RuntimeOptions): void;
   fallbackFor(primaryName?: string): { provider: Provider; model: string } | undefined;
   providerFor(entry: ModelEntry): Provider;
   imageConfigFor(entry: ModelEntry): HarnessOptions["imageGenerate"];
@@ -152,7 +153,7 @@ export function rebuildAllRuntimes(ctx: RuntimeCtx): void {
     ctx.providerCache.clear();
     ctx.metaHarness = ctx.buildMetaHarness();
     for (const state of ctx.states.values()) {
-      replaceRuntime(ctx, state);
+      ctx.replaceRuntime(state);
     }
   }
 
@@ -173,7 +174,7 @@ export async function rebuildRuntimesFor(ctx: RuntimeCtx, botIds: Iterable<strin
       const skillRegistry = await ctx.prepareBotSkillRegistry(state.profile, env);
       const options = runtimeOptionsFor(ctx, state);
       options.skillRegistry = skillRegistry;
-      replaceRuntime(ctx, state, options);
+      ctx.replaceRuntime(state, options);
     }
   }
 
@@ -230,7 +231,7 @@ export function rebuildChangedRuntimes(ctx: RuntimeCtx): void {
       if (ctx.runtimeFingerprints.get(state.record.botId) === runtimeFingerprint(ctx, options)) {
         continue;
       }
-      replaceRuntime(ctx, state, options);
+      ctx.replaceRuntime(state, options);
     }
   }
 
