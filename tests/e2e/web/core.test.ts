@@ -2501,3 +2501,176 @@ test("web: failed tools are captured as pitfall knowledge", async () => {
     await rm(workspace, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 });
   }
 });
+
+test("web: @mention backfill reloads a source bot that is not in memory", async () => {
+  const workspace = await mkdtemp(path.join(os.tmpdir(), "hl-web-mention-reload-"));
+  const dataDir = path.join(workspace, "web");
+  let server: RunningWebServer | null = null;
+  try {
+    const gateControl: { release: (() => void) | null } = { release: null };
+    const gate = new Promise<void>((resolve) => {
+      gateControl.release = resolve;
+    });
+    const provider: Provider = {
+      id: "gated-mention",
+      async *complete(request) {
+        const system =
+          request.messages[0]?.role === "system" ? String(request.messages[0].content) : "";
+        if (system.includes("fact proposals")) {
+          yield { type: "text", delta: '{"facts":[]}' };
+          yield { type: "done", stopReason: "end" };
+          return;
+        }
+        await gate;
+        yield { type: "text", delta: "helper finished with source out of memory" };
+        yield { type: "done", stopReason: "end" };
+      },
+    };
+    server = await start(workspace, dataDir, provider);
+    const cookie = await authCookie(server);
+    const headers = { "Content-Type": "application/json", Cookie: cookie };
+
+    const created = await fetch(server.url + "/api/bots", {
+      method: "POST",
+      headers,
+      body: JSON.stringify({ name: "Helper" }),
+    });
+    assert.equal(created.status, 201);
+
+    const routed = await fetch(server.url + BOT + "/turns", {
+      method: "POST",
+      headers,
+      body: JSON.stringify({ input: "@Helper 查一下", clientTurnId: "ct-reload-mention" }),
+    });
+    assert.equal(routed.status, 202);
+
+    // Helper 已接手，此时把来源会话从内存里摘掉，模拟尚未懒加载的状态。
+    for (let attempt = 0; attempt < 100; attempt += 1) {
+      const snap = (await (
+        await fetch(server.url + "/api/bots/helper/conversation", { headers })
+      ).json()) as { activeTurn?: unknown };
+      if (snap.activeTurn) break;
+      await new Promise((resolve) => setTimeout(resolve, 20));
+    }
+    (server.manager as unknown as { states: Map<string, unknown> }).states.delete("main");
+
+    gateControl.release?.();
+    let shadow:
+      | { status: string; forwardedTo?: string; assistant?: { content: string } }
+      | undefined;
+    for (let attempt = 0; attempt < 100; attempt += 1) {
+      const snap = (await (
+        await fetch(server.url + "/api/bots/main/conversation", { headers })
+      ).json()) as {
+        turns: Array<{
+          status: string;
+          forwardedTo?: string;
+          assistant?: { content: string };
+        }>;
+      };
+      shadow = snap.turns.find((turn) => turn.forwardedTo === "helper");
+      if (shadow && shadow.status === "done") break;
+      await new Promise((resolve) => setTimeout(resolve, 50));
+    }
+    assert.equal(shadow?.status, "done", "backfill must survive a source state reload");
+    assert.match(shadow?.assistant?.content ?? "", /source out of memory/);
+  } finally {
+    await server?.close().catch(() => undefined);
+    await rm(workspace, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 });
+  }
+});
+
+test("web: delegation result is not dropped when the source bot is gone", async () => {
+  const workspace = await mkdtemp(path.join(os.tmpdir(), "hl-web-delegate-orphan-"));
+  const dataDir = path.join(workspace, "web");
+  let server: RunningWebServer | null = null;
+  try {
+    const gateControl: { release: (() => void) | null } = { release: null };
+    const gate = new Promise<void>((resolve) => {
+      gateControl.release = resolve;
+    });
+    class OrphanDelegationProvider implements Provider {
+      readonly id = "orphan-delegation";
+      private mainCalls = 0;
+
+      async *complete(request: CompletionRequest): AsyncIterable<ProviderEvent> {
+        const system =
+          request.messages[0]?.role === "system" ? String(request.messages[0].content) : "";
+        if (system.includes("fact proposals")) {
+          yield { type: "text", delta: '{"facts":[]}' };
+          yield { type: "done", stopReason: "end" };
+          return;
+        }
+        if (system.includes("# Helper")) {
+          await gate;
+          yield { type: "text", delta: "orphan helper result" };
+          yield { type: "done", stopReason: "end" };
+          return;
+        }
+        this.mainCalls += 1;
+        if (this.mainCalls === 1) {
+          yield {
+            type: "tool_call",
+            call: {
+              id: "call_orphan",
+              name: "bot_delegate",
+              arguments: JSON.stringify({ to: "Helper", task: "完成后再找来源" }),
+            },
+          };
+          yield { type: "done", stopReason: "tool_use" };
+          return;
+        }
+        yield { type: "text", delta: "main done" };
+        yield { type: "done", stopReason: "end" };
+      }
+    }
+
+    server = await start(workspace, dataDir, new OrphanDelegationProvider());
+    const cookie = await authCookie(server);
+    const headers = { "Content-Type": "application/json", Cookie: cookie };
+
+    const created = await fetch(server.url + "/api/bots", {
+      method: "POST",
+      headers,
+      body: JSON.stringify({ name: "Helper" }),
+    });
+    assert.equal(created.status, 201);
+
+    const first = await fetch(server.url + BOT + "/turns", {
+      method: "POST",
+      headers,
+      body: JSON.stringify({ input: "让 Helper 做点事", clientTurnId: "ct-orphan-1" }),
+    });
+    assert.equal(first.status, 202);
+    await waitForTurns(server, headers, 1);
+
+    // 委派已在后台运行，此时来源 Bot 从注册表和内存里同时消失。
+    for (let attempt = 0; attempt < 100; attempt += 1) {
+      const snap = (await (
+        await fetch(server.url + "/api/bots/helper/conversation", { headers })
+      ).json()) as { activeTurn?: unknown };
+      if (snap.activeTurn) break;
+      await new Promise((resolve) => setTimeout(resolve, 20));
+    }
+    await rm(path.join(dataDir, "bots-registry", "main", "bot.json"));
+    (server.manager as unknown as { states: Map<string, unknown> }).states.delete("main");
+
+    gateControl.release?.();
+    let entry: { botId: string; title: string; type: string } | undefined;
+    for (let attempt = 0; attempt < 100; attempt += 1) {
+      const view = (await (await fetch(server.url + "/api/inbox", { headers })).json()) as {
+        entries: Array<{ botId: string; title: string; type: string }>;
+      };
+      entry = view.entries.find(
+        (item) => item.botId === "main" && item.title.includes("orphan helper result"),
+      );
+      if (entry) break;
+      await new Promise((resolve) => setTimeout(resolve, 50));
+    }
+    assert.ok(entry, "result must be persisted instead of silently dropped");
+    assert.equal(entry!.type, "reply");
+  } finally {
+    await server?.close().catch(() => undefined);
+    await rm(workspace, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 });
+  }
+});
