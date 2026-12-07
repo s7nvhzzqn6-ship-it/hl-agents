@@ -1,13 +1,12 @@
 import { Suspense, lazy, useCallback, useEffect, useRef, useState } from "react";
-import type { BotSummary, ConversationSnapshot, ReasoningEffortSetting, SearchHit, ServerEvent, TurnView, WebMeta } from "@hl/protocol";
-import { type BotAvatarStyle, type ModelProvider } from "@hl/protocol";
+import type { BotSummary, ConversationSnapshot, SearchHit, ServerEvent, TurnView, WebMeta } from "@hl/protocol";
+import { type BotAvatarStyle } from "@hl/protocol";
 import { api, ApiError, openConversationStream } from "../core/index.ts";
 import { BotAvatar } from "./bot-avatar.tsx";
 import { desktopBridge } from "./desktop-bridge.ts";
-import { CONTEXT_PRESETS, EFFORT_LEVELS, MODEL_RENDER_LIMIT, formatChars, prettyModel, providerLabel, providerPreset } from "./ui-utils.ts";
 import { ArrowDownIcon, ClockIcon, ListChecksIcon, MenuIcon, FileTextIcon, PanelRightIcon, SearchIcon, SparkleIcon } from "./icons.tsx";
 
-import { applyRun, displayPhaseOf, markCompletionSeen, newClientTurnId, pendingTurn, popupPosition, statusLabel, statusPillClass, type Connection, type PendingSend, type PopupPos } from "./app/helpers.ts";
+import { applyRun, displayPhaseOf, markCompletionSeen, newClientTurnId, pendingTurn, statusLabel, statusPillClass, type Connection, type PendingSend } from "./app/helpers.ts";
 import { dialogChunks, pageChunks, preloadDialog, preloadPage, preloadUiChunks, type DialogKey, type PageKey } from "./app/chunk-preload.ts";
 import { prefetchData } from "./app/prefetch-data.ts";
 import { HistoryDialog } from "./history-dialog.tsx";
@@ -28,6 +27,7 @@ import { artifactKey, collectArtifacts, type ArtifactRef } from "./app/artifacts
 import { Composer } from "./app/composer.tsx";
 import { Sidebar } from "./app/sidebar.tsx";
 import { useComposer } from "./app/use-composer.ts";
+import { useModelContext } from "./app/use-model-context.ts";
 import { useSidebar } from "./app/use-sidebar.ts";
 import { WindowControls } from "./app/window-controls.tsx";
 
@@ -67,34 +67,6 @@ export function App() {
   const [bots, setBots] = useState<BotSummary[]>([]);
   const [snapshot, setSnapshot] = useState<ConversationSnapshot | null>(null);
   const [active, setActive] = useState<TurnView | null>(null);
-  const [modelPanelOpen, setModelPanelOpen] = useState(false);
-  const [modelPanelPos, setModelPanelPos] = useState<PopupPos | null>(null);
-  const [modelInfoOpen, setModelInfoOpen] = useState(false);
-  const [modelInfoPos, setModelInfoPos] = useState<PopupPos | null>(null);
-  const modelInfoRef = useRef<HTMLDivElement | null>(null);
-  const modelInfoTimer = useRef<number | null>(null);
-  const modelChipRef = useRef<HTMLButtonElement | null>(null);
-  const [modelCatalog, setModelCatalog] = useState<
-    Record<string, { provider: string; model: string; baseUrl: string }>
-  >({});
-  const [modelSearch, setModelSearch] = useState("");
-  const [contextChars, setContextChars] = useState(200_000);
-  const savedContextRef = useRef(200_000);
-  const pendingContextRef = useRef<number | null>(null);
-  const [contextDraft, setContextDraft] = useState("200");
-  const [contextDraftError, setContextDraftError] = useState<string | null>(null);
-  const [contextPanelOpen, setContextPanelOpen] = useState(false);
-  const [contextPanelPos, setContextPanelPos] = useState<PopupPos | null>(null);
-  const contextBtnRef = useRef<HTMLButtonElement | null>(null);
-  const contextPanelRef = useRef<HTMLDivElement | null>(null);
-  const pointerTypeRef = useRef<string>("mouse");
-  const modelPanelRef = useRef<HTMLDivElement | null>(null);
-  const modelCloseTimer = useRef<number | null>(null);
-  const [modelOptions, setModelOptions] = useState<string[]>([]);
-  const [botModel, setBotModel] = useState("");
-  const [modelSaving, setModelSaving] = useState(false);
-  const [effort, setEffort] = useState<ReasoningEffortSetting>("auto");
-  const [effortSaving, setEffortSaving] = useState(false);
   const [sending, setSending] = useState(false);
   const [stopping, setStopping] = useState(false);
   const [approvalQueue, setApprovalQueue] = useState<
@@ -183,7 +155,6 @@ export function App() {
   const lastSeqRef = useRef(0);
   const epochRef = useRef("");
   const scrollRef = useRef<HTMLDivElement | null>(null);
-  const savedEffortRef = useRef<ReasoningEffortSetting>("auto");
   /** 打开页面/弹窗的序号：切换目标后，旧的 chunk 预取结果不再落地 */
   const navSeqRef = useRef(0);
   const botId = bots.some((entry) => entry.id === activeBotId)
@@ -333,185 +304,14 @@ export function App() {
     };
   }, [loadInitial]);
 
-  // 输入框模型切换：跟随当前 Bot 的模型与全局模型池，设置弹窗关闭后同步
-  useEffect(() => {
-    if (authRequired) return;
-    let cancelled = false;
-    void api
-      .botSettings(botId)
-      .then((view) => {
-        if (cancelled) return;
-        setBotModel(view.model);
-        setModelOptions(view.models);
-        setEffort(view.reasoningEffort);
-        savedEffortRef.current = view.reasoningEffort;
-        setContextChars(view.contextChars);
-        savedContextRef.current = view.contextChars;
-      })
-      .catch(() => undefined);
-    return () => {
-      cancelled = true;
-    };
-  }, [authRequired, botId, settingsOpen, botSettingsId]);
-
-  const cancelModelPanelClose = useCallback((): void => {
-    for (const timer of [modelCloseTimer, modelInfoTimer]) {
-      if (timer.current !== null) {
-        window.clearTimeout(timer.current);
-        timer.current = null;
-      }
-    }
-  }, []);
-
-  // 鼠标从按钮移到面板会经过一点空隙，给 300ms 缓冲，避免面板瞬间消失
-  const scheduleModelPanelClose = useCallback((): void => {
-    cancelModelPanelClose();
-    modelCloseTimer.current = window.setTimeout(() => {
-      modelCloseTimer.current = null;
-      setModelPanelOpen(false);
-      setModelInfoOpen(false);
-    }, 300);
-  }, [cancelModelPanelClose]);
-
-  // 点击按钮：打开模型列表
-  const openModelPanel = useCallback((): void => {
-    const rect = modelChipRef.current?.getBoundingClientRect();
-    if (!rect) return;
-    setContextPanelOpen(false);
-    setModelInfoOpen(false);
-    if (!modelPanelOpen) setModelSearch("");
-    cancelModelPanelClose();
-    setModelPanelPos(popupPosition(rect, 380, 560));
-    setModelPanelOpen(true);
-  }, [cancelModelPanelClose, modelPanelOpen]);
-
-  // 悬停按钮：打开模型详情 / 强度设置
-  const openModelInfo = useCallback((): void => {
-    if (modelPanelOpen) return;
-    const rect = modelChipRef.current?.getBoundingClientRect();
-    if (!rect) return;
-    setContextPanelOpen(false);
-    cancelModelPanelClose();
-    setModelInfoPos(popupPosition(rect, 320, 360));
-    setModelInfoOpen(true);
-  }, [cancelModelPanelClose, modelPanelOpen]);
-
-  useEffect(() => () => cancelModelPanelClose(), [cancelModelPanelClose]);
-
-  const toggleContextPanel = useCallback((): void => {
-    const rect = contextBtnRef.current?.getBoundingClientRect();
-    if (!rect) return;
-    setModelPanelOpen(false);
-    setModelInfoOpen(false);
-    setContextPanelPos(popupPosition(rect, 300, 470));
-    setContextPanelOpen((open) => !open);
-  }, []);
-
-  useEffect(() => {
-    setContextDraft(String(Math.round(contextChars / 1000)));
-    setContextDraftError(null);
-  }, [contextChars]);
-
-  useEffect(() => {
-    if (!contextPanelOpen) {
-      // 面板关闭时补一次提交，避免拖动滑杆后直接切 Bot 丢失设置
-      const pending = pendingContextRef.current;
-      if (pending !== null) void commitContext(pending);
-      return;
-    }
-    const onKey = (event: KeyboardEvent): void => {
-      if (event.key === "Escape") setContextPanelOpen(false);
-    };
-    const onPointerDown = (event: PointerEvent): void => {
-      const target = event.target;
-      if (!(target instanceof Node)) {
-        setContextPanelOpen(false);
-        return;
-      }
-      if (contextPanelRef.current?.contains(target)) return;
-      if (contextBtnRef.current?.contains(target)) return;
-      setContextPanelOpen(false);
-    };
-    const onScroll = (event: Event): void => {
-      const target = event.target;
-      if (target instanceof Node && contextPanelRef.current?.contains(target)) return;
-      setContextPanelOpen(false);
-    };
-    const onResize = (): void => setContextPanelOpen(false);
-    window.addEventListener("keydown", onKey);
-    window.addEventListener("resize", onResize);
-    window.addEventListener("scroll", onScroll, true);
-    document.addEventListener("pointerdown", onPointerDown);
-    return () => {
-      window.removeEventListener("keydown", onKey);
-      window.removeEventListener("resize", onResize);
-      window.removeEventListener("scroll", onScroll, true);
-      document.removeEventListener("pointerdown", onPointerDown);
-    };
-  }, [contextPanelOpen]);
-
-  useEffect(() => {
-    if (!modelPanelOpen && !modelInfoOpen) return;
-    const closeBoth = (): void => {
-      setModelPanelOpen(false);
-      setModelInfoOpen(false);
-    };
-    const isInside = (target: EventTarget | null): boolean => {
-      if (!(target instanceof Node)) return false;
-      return Boolean(
-        modelPanelRef.current?.contains(target) ||
-          modelInfoRef.current?.contains(target) ||
-          modelChipRef.current?.contains(target),
-      );
-    };
-    const onKey = (event: KeyboardEvent): void => {
-      if (event.key !== "Escape") return;
-      if (modelPanelOpen && modelSearch) {
-        setModelSearch("");
-        return;
-      }
-      closeBoth();
-    };
-    const onPointerDown = (event: PointerEvent): void => {
-      if (!isInside(event.target)) closeBoth();
-    };
-    const onScroll = (event: Event): void => {
-      if (!isInside(event.target)) closeBoth();
-    };
-    window.addEventListener("keydown", onKey);
-    window.addEventListener("resize", closeBoth);
-    window.addEventListener("scroll", onScroll, true);
-    document.addEventListener("pointerdown", onPointerDown);
-    return () => {
-      window.removeEventListener("keydown", onKey);
-      window.removeEventListener("resize", closeBoth);
-      window.removeEventListener("scroll", onScroll, true);
-      document.removeEventListener("pointerdown", onPointerDown);
-    };
-  }, [modelPanelOpen, modelInfoOpen, modelSearch]);
-
-  useEffect(() => {
-    if (!modelPanelOpen && !modelInfoOpen) return;
-    let cancelled = false;
-    api
-      .settings()
-      .then((view) => {
-        if (cancelled) return;
-        const next: Record<string, { provider: string; model: string; baseUrl: string }> = {};
-        for (const entry of view.models) {
-          next[entry.name] = {
-            provider: entry.provider,
-            model: entry.model,
-            baseUrl: entry.baseUrl,
-          };
-        }
-        setModelCatalog(next);
-      })
-      .catch(() => undefined);
-    return () => {
-      cancelled = true;
-    };
-  }, [modelPanelOpen, modelInfoOpen]);
+  const modelContext = useModelContext({
+    botId,
+    botIdRef,
+    authRequired,
+    settingsOpen,
+    botSettingsId,
+    setError,
+  });
 
   useEffect(() => {
     if (!botId || authRequired) return;
@@ -1095,90 +895,6 @@ export function App() {
     }
   }
 
-  async function changeModel(name: string): Promise<void> {
-    setModelPanelOpen(false);
-    setModelInfoOpen(false);
-    if (!botId || !name || name === botModel || modelSaving) return;
-    const targetBotId = botId;
-    const previous = botModel;
-    setBotModel(name);
-    setModelSaving(true);
-    try {
-      const view = await api.updateBotSettings(targetBotId, { model: name });
-      if (targetBotId !== botIdRef.current) return;
-      setBotModel(view.model);
-      setModelOptions(view.models);
-    } catch (caught) {
-      if (targetBotId !== botIdRef.current) return;
-      setBotModel(previous);
-      setError(caught instanceof Error ? caught.message : String(caught));
-    } finally {
-      setModelSaving(false);
-    }
-  }
-
-  async function commitContext(next: number): Promise<void> {
-    const safe = Math.min(2_000_000, Math.max(32_000, Math.floor(next)));
-    const targetBotId = botId;
-    pendingContextRef.current = null;
-    if (safe === savedContextRef.current) {
-      setContextChars(safe);
-      return;
-    }
-    const previous = savedContextRef.current;
-    savedContextRef.current = safe;
-    setContextChars(safe);
-    try {
-      const view = await api.updateBotSettings(targetBotId, { contextChars: safe });
-      if (targetBotId !== botIdRef.current) return;
-      savedContextRef.current = view.contextChars;
-      setContextChars(view.contextChars);
-    } catch (caught) {
-      if (targetBotId !== botIdRef.current) return;
-      savedContextRef.current = previous;
-      setContextChars(previous);
-      setError(caught instanceof Error ? caught.message : String(caught));
-    }
-  }
-
-  /** 滑杆拖动/键盘调整后统一提交，避免中途关掉面板丢设置 */
-  function flushContext(): void {
-    const pending = pendingContextRef.current;
-    if (pending !== null) void commitContext(pending);
-  }
-
-  function applyCustomContext(): void {
-    const k = Number(contextDraft);
-    const rounded = Math.round(k);
-    if (!Number.isFinite(k) || rounded < 32 || rounded > 2000) {
-      setContextDraftError("请输入 32–2000 之间的数值");
-      return;
-    }
-    setContextDraftError(null);
-    void commitContext(rounded * 1000);
-  }
-
-  async function commitEffort(nextEffort: ReasoningEffortSetting = effort): Promise<void> {
-    if (effortSaving || nextEffort === savedEffortRef.current || !botId) return;
-    const targetBotId = botId;
-    const previous = savedEffortRef.current;
-    const next = nextEffort;
-    setEffort(next);
-    setEffortSaving(true);
-    try {
-      const view = await api.updateBotSettings(targetBotId, { reasoningEffort: next });
-      if (targetBotId !== botIdRef.current) return;
-      setEffort(view.reasoningEffort);
-      savedEffortRef.current = view.reasoningEffort;
-    } catch (caught) {
-      if (targetBotId !== botIdRef.current) return;
-      setEffort(previous);
-      setError(caught instanceof Error ? caught.message : String(caught));
-    } finally {
-      setEffortSaving(false);
-    }
-  }
-
   async function retry(): Promise<void> {
     const pending = pendingRef.current;
     if (!pending || !botId || pending.botId !== botId) return;
@@ -1395,11 +1111,7 @@ export function App() {
     setArtifactTabs([]);
     setActiveArtifactKey(null);
     composer.discardDraft();
-    setModelPanelOpen(false);
-    setModelInfoOpen(false);
-    setContextPanelOpen(false);
-    setModelSearch("");
-    flushContext();
+    modelContext.dismiss();
     pendingRef.current = null;
     setSending(false);
     setStopping(false);
@@ -1449,49 +1161,6 @@ export function App() {
   const avatarOf = (id?: string): BotAvatarStyle | undefined =>
     id ? bots.find((entry) => entry.id === id)?.avatar : undefined;
   const botPhase = displayPhaseOf(bot);
-  const savedEffortIndex = EFFORT_LEVELS.findIndex((level) => level.value === effort);
-  // 旧设置 auto / off 不在三档里：auto 按 High 展示，off 按 Low 展示；动滑杆后才落成新值
-  const effortIndex = savedEffortIndex >= 0 ? savedEffortIndex : effort === "off" ? 0 : 1;
-  const effortLabel = EFFORT_LEVELS[effortIndex]?.label ?? "High";
-  const contextUsage = snapshot?.contextUsage;
-  const contextLimit = contextChars > 0 ? contextChars : contextUsage?.limit ?? 200_000;
-  const contextUsed = contextUsage?.used ?? 0;
-  const contextRatio = Math.max(0, Math.min(1, contextUsed / Math.max(1, contextLimit)));
-  const contextColor =
-    contextRatio >= 0.8 ? "#f43f5e" : contextRatio >= 0.5 ? "#f59e0b" : "#10b981";
-  // 分段条按「预算」铺：只占用已用量对应的宽度，剩余部分留白
-  const contextBarTotal = Math.max(contextLimit, contextUsed, 1);
-  const contextIndex = (() => {
-    const index = CONTEXT_PRESETS.findIndex((preset) => preset >= contextChars);
-    return index < 0 ? CONTEXT_PRESETS.length - 1 : index;
-  })();
-  const contextCustom = !CONTEXT_PRESETS.includes(contextChars);
-  const modelTerm = modelSearch.trim().toLowerCase();
-  const visibleModels = modelOptions.filter(
-    (name) => !modelTerm || (name + " " + prettyModel(name)).toLowerCase().includes(modelTerm),
-  );
-  const renderedModels = visibleModels.slice(0, MODEL_RENDER_LIMIT);
-  const modelOverflow = visibleModels.length - renderedModels.length;
-  const modelGroups = (() => {
-    const groups = new Map<string, string[]>();
-    for (const name of renderedModels) {
-      const provider = modelCatalog[name]?.provider ?? "custom";
-      const list = groups.get(provider) ?? [];
-      list.push(name);
-      groups.set(provider, list);
-    }
-    const currentProvider = modelCatalog[botModel || meta.model]?.provider ?? "";
-    return [...groups.entries()].sort(([a], [b]) => {
-      if (a === currentProvider) return -1;
-      if (b === currentProvider) return 1;
-      return 0;
-    });
-  })();
-  const contextRows = [
-    { label: "系统提示词", value: contextUsage?.breakdown.system ?? 0, color: "bg-emerald-400" },
-    { label: "工具及 MCP", value: contextUsage?.breakdown.tools ?? 0, color: "bg-amber-400" },
-    { label: "对话消息", value: contextUsage?.breakdown.messages ?? 0, color: "bg-violet-400" },
-  ];
   const botGroupOptions = [
     ...new Set(
       bots
@@ -1513,61 +1182,9 @@ export function App() {
       stopping={stopping}
       stop={stop}
       meta={meta}
-      panels={{
-        contextBtnRef,
-        toggleContextPanel,
-        contextRatio,
-        contextUsed,
-        contextLimit,
-        contextColor,
-        modelPanelRef,
-        modelPanelOpen,
-        openModelInfo,
-        scheduleModelPanelClose,
-        modelChipRef,
-        pointerTypeRef,
-        setModelPanelOpen,
-        openModelPanel,
-        modelSaving,
-        modelInfoOpen,
-        botModel,
-        modelPanelPos,
-        cancelModelPanelClose,
-        modelCatalog,
-        modelTerm,
-        visibleModels,
-        modelOptions,
-        modelSearch,
-        setModelSearch,
-        modelGroups,
-        changeModel,
-        modelOverflow,
-        setModelInfoOpen,
-        openSettings,
-        modelInfoPos,
-        modelInfoRef,
-        effortLabel,
-        effortIndex,
-        effortSaving,
-        setEffort,
-        commitEffort,
-        contextChars,
-        contextIndex,
-        pendingContextRef,
-        setContextChars,
-        flushContext,
-        contextPanelOpen,
-        contextPanelRef,
-        contextPanelPos,
-        contextRows,
-        contextBarTotal,
-        contextCustom,
-        contextDraft,
-        setContextDraft,
-        setContextDraftError,
-        applyCustomContext,
-        contextDraftError,
-      }}
+      contextUsage={snapshot?.contextUsage}
+      panels={modelContext}
+      openSettings={() => void openSettings()}
     />
   );
 
