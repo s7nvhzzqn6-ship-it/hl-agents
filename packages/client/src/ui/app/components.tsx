@@ -93,7 +93,7 @@ export function CreateBotDialog({
         role="dialog"
         aria-modal="true"
         aria-label="创建新 Bot"
-        className="fade-in thin-scroll flex max-h-[92dvh] w-full max-w-[440px] flex-col overflow-y-auto rounded-t-[28px] border border-black/[0.08] bg-[#fbfbfa] px-5 pb-[max(20px,env(safe-area-inset-bottom))] pt-4 shadow-[0_30px_90px_-20px_rgba(0,0,0,0.4)] sm:rounded-[28px] sm:px-7 sm:pb-7 sm:pt-5"
+        className="sheet-phone fade-in thin-scroll flex max-h-[92dvh] w-full max-w-[440px] flex-col overflow-y-auto px-5 pb-[max(20px,env(safe-area-inset-bottom))] pt-4 sm:px-7 sm:pb-7 sm:pt-5"
       >
         <div className="grid shrink-0 grid-cols-[32px_1fr_32px] items-center">
           <button
@@ -167,7 +167,7 @@ export function CreateBotDialog({
                 <ChevronDownIcon size={14} />
               </button>
               {groupOpen ? (
-                <div className="absolute left-0 right-0 top-full z-20 mt-1 overflow-hidden rounded-xl border border-black/[0.1] bg-white py-1 shadow-[0_16px_40px_-16px_rgba(0,0,0,0.25)]">
+                <div className="menu-popover absolute left-0 right-0 top-full z-20 mt-1 overflow-hidden py-1">
                   {groupMatches.length === 0 ? (
                     <div className="px-3 py-2 text-center text-[12px] text-zinc-500">
                       {group.trim()
@@ -618,7 +618,7 @@ export function BotPanelDialog({
         aria-modal="true"
         aria-label={selected ? "与 " + selected.name + " 的对话" : "Bot 面板"}
         className={
-          "flex max-h-[min(86dvh,720px)] w-full flex-col overflow-hidden rounded-2xl bg-white shadow-2xl outline-none " +
+          "sheet flex max-h-[min(86dvh,720px)] w-full flex-col overflow-hidden outline-none " +
           (selected ? "max-w-3xl" : "max-w-lg")
         }
       >
@@ -825,7 +825,7 @@ export function TurnBlock({
               <span>·</span>
               <span>{formatClock(turn.startedAt)}</span>
             </div>
-            <div className="max-w-[85%] whitespace-pre-wrap rounded-2xl bg-black/[0.05] px-4 py-2.5 text-[15px] leading-7 text-zinc-900">
+            <div className="user-bubble max-w-[85%] whitespace-pre-wrap px-4 py-2.5 text-[15px] leading-7">
               {stripDelegationMention(turn.user.content, [name, botId])}
             </div>
           </div>
@@ -834,7 +834,7 @@ export function TurnBlock({
         <>
           <div className="flex flex-col items-end gap-1.5">
             {turn.user.content ? (
-              <div className="max-w-[85%] rounded-[24px] rounded-br-lg bg-black/[0.07] px-4 py-2.5 text-[16px] leading-7 text-zinc-900">
+              <div className="user-bubble max-w-[85%] px-4 py-2.5 text-[16px] leading-7">
                 {turn.user.content}
               </div>
             ) : null}
@@ -887,7 +887,7 @@ export function TurnBlock({
               <span className="text-[10px] text-zinc-500">
                 插话 · {formatClock(message.createdAt)}
               </span>
-              <div className="max-w-[85%] whitespace-pre-wrap rounded-[24px] rounded-br-lg bg-black/[0.04] px-4 py-2.5 text-[16px] leading-7 text-zinc-900 ring-1 ring-black/[0.05]">
+              <div className="user-bubble max-w-[85%] whitespace-pre-wrap px-4 py-2.5 text-[16px] leading-7 ring-1 ring-black/[0.05]">
                 {message.content}
               </div>
             </div>
@@ -1198,7 +1198,7 @@ export function TurnDetailsDialog({
         role="dialog"
         aria-modal="true"
         aria-label="执行详情"
-        className="flex max-h-[86dvh] w-full max-w-2xl flex-col overflow-hidden rounded-2xl bg-white shadow-2xl outline-none"
+        className="sheet flex max-h-[86dvh] w-full max-w-2xl flex-col overflow-hidden outline-none"
       >
         <header className="flex shrink-0 items-start gap-3 border-b border-black/[0.07] px-5 py-3.5">
           <div className="min-w-0 flex-1">
@@ -1421,7 +1421,7 @@ export function OtherBotRow({
         <span
           className={
             "flex h-9 w-9 items-center justify-center rounded-full " +
-            (active ? "ring-2 ring-black/25" : "")
+            (active ? "source-rail-active" : "")
           }
         >
           <BotAvatar
@@ -1436,7 +1436,7 @@ export function OtherBotRow({
         <span
           title={presenceLabel(presence)}
           className={
-            "absolute bottom-0 right-0 h-2.5 w-2.5 rounded-full ring-2 ring-[#fcfcfc] " +
+            "presence-ring absolute bottom-0 right-0 h-2.5 w-2.5 rounded-full " +
             presenceDotClass(presence)
           }
         />
@@ -1452,8 +1452,8 @@ export function OtherBotRow({
         onOpenSettings();
       }}
       className={
-        "group relative mb-0.5 rounded-xl px-2.5 py-2 transition " +
-        (active ? "bg-black/[0.06]" : "hover:bg-black/[0.04]")
+        "source-row group relative mb-0.5 px-2.5 py-2 transition " +
+        (active ? "source-row-active" : "")
       }
     >
       {/* 覆盖整行的选择按钮，避免 role=button 里再嵌真实按钮 */}
@@ -1500,7 +1500,7 @@ export function OtherBotRow({
               event.stopPropagation();
               onOpenSettings();
             }}
-            className="flex h-8 w-8 shrink-0 items-center justify-center rounded-md text-zinc-500 transition hover:bg-black/[0.05] hover:text-zinc-700 md:h-6 md:w-6"
+            className="source-action flex h-8 w-8 shrink-0 items-center justify-center rounded-md text-zinc-500 transition hover:bg-black/[0.05] hover:text-zinc-700 md:h-7 md:w-7"
             aria-label={"配置 " + item.name}
             title="Bot 配置（右键）"
           >
@@ -1540,7 +1540,7 @@ export function CopyButton({ text }: { text: string }) {
           })
           .catch(() => undefined);
       }}
-      className="ml-1 flex h-5 w-5 items-center justify-center rounded text-zinc-500 opacity-60 transition hover:bg-black/[0.045] hover:text-zinc-700 sm:opacity-0 sm:group-hover:opacity-100"
+      className="ml-1 flex h-7 w-7 items-center justify-center rounded text-zinc-500 opacity-60 transition hover:bg-black/[0.045] hover:text-zinc-700 sm:opacity-0 sm:group-hover:opacity-100"
       aria-label="复制回复"
       title="复制回复"
     >
@@ -1603,7 +1603,7 @@ export function AuthRequired({ onRetry }: { onRetry: () => void }) {
         <div className="mx-auto flex h-14 w-14 items-center justify-center rounded-2xl bg-black/[0.05] text-base font-semibold text-zinc-800">
           hl
         </div>
-        <div className="mt-7 rounded-2xl border border-black/[0.08] bg-black/[0.03] p-6 shadow-[0_30px_80px_-20px_rgba(0,0,0,0.15)] backdrop-blur-xl">
+        <div className="sheet mt-7 p-6">
           <div className="text-[11px] font-medium uppercase tracking-[0.22em] text-zinc-500">
             hl web
           </div>
