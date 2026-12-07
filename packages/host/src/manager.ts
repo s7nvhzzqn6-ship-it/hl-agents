@@ -157,8 +157,12 @@ function defaultMcpImportPaths(): Array<{ path: string; label: string }> {
   ];
 }
 const MAX_CLIENT_TURN_ID = 120;
-/** 全局并发 Turn 上限；超出直接 429，不排队 */
+/** 全局同时运行的前台 Turn 上限；后台委派/内部任务不计入 */
 const MAX_RUNNING_TURNS = 2;
+/** 前台 Turn 等待名额的队列长度；满了才直接 429 */
+const MAX_QUEUED_TURNS = 8;
+/** 前台 Turn 排队最长时间；超时仍在排队则 429，避免请求无限悬挂 */
+const TURN_QUEUE_TIMEOUT_MS = 30_000;
 /** 单个 Bot 同时挂起的异步委派上限 */
 const MAX_PENDING_DELEGATIONS = 5;
 /** 异步委派最长等待时间；超时后取消目标 Turn，并把失败结果回填到来源对话 */
@@ -320,6 +324,16 @@ export class BotManager {
   /** 后台任务（整合、知识库维护等）：close 必须等它们全部结束 */
   private readonly backgroundTasks = new Set<Promise<unknown>>();
   private readonly states = new Map<string, ConversationState>();
+  /** 已占用前台名额的 Turn；用于幂等释放 */
+  private readonly foregroundTurns = new Set<string>();
+  /** 前台名额计数：包含刚准入、尚未写入 turns 的 Turn */
+  private foregroundRunning = 0;
+  /** 前台 Turn 准入队列：达到上限先排队，而不是直接 429 */
+  private readonly turnQueue: Array<{
+    resolve: () => void;
+    reject: (error: HttpError) => void;
+    timer: NodeJS.Timeout;
+  }> = [];
   private metaHarness: ReturnType<typeof createHarness>;
   private readonly hostSubscribers = new Set<(event: HostEvent) => void>();
   /** 每 Bot 未读 Inbox 计数缓存（botSummaries 同步返回） */
@@ -2961,9 +2975,6 @@ export class BotManager {
     if (target.record.turns.some((turn) => turn.status === "running")) {
       throw new HttpError(409, "TURN_BUSY", "target bot is already running a turn");
     }
-    if (this.countRunningTurns() >= MAX_RUNNING_TURNS) {
-      throw new HttpError(429, "RATE_LIMITED", "global turn concurrency limit reached", false, 5);
-    }
     this.preemptConsolidation(target);
     await this.maybeCheckpoint(target);
     await this.maybeCompact(target);
@@ -3174,6 +3185,8 @@ export class BotManager {
       forwardedBy?: string;
       attachments?: unknown;
       internal?: boolean;
+      /** 后台任务：不占前台配额，也不进入排队 */
+      background?: boolean;
     } = {},
   ): Promise<StartTurnResult> {
     if (this.closing) {
@@ -3250,91 +3263,116 @@ export class BotManager {
       return { turnId: runningTurn.id, steered: true };
     }
 
-    if (this.countRunningTurns() >= MAX_RUNNING_TURNS) {
-      throw new HttpError(429, "RATE_LIMITED", "global turn concurrency limit reached", false, 5);
-    }
+    // 后台委派/内部任务不占前台名额：否则「主 Bot + 工作 Bot」就会把并发打满。
+    const foreground = !options.forwardedBy && !options.internal && !options.background;
+    if (foreground) await this.admitTurn();
+    let slotHeld = foreground;
+    let turn: TurnView | null = null;
+    try {
+      this.preemptConsolidation(state);
+      await this.maybeCheckpoint(state);
+      await this.maybeCompact(state);
 
-    this.preemptConsolidation(state);
-    await this.maybeCheckpoint(state);
-    await this.maybeCompact(state);
-
-    const now = Date.now();
-    const turnId = "turn-" + randomUUID();
-    const turn: TurnView = {
-      id: turnId,
-      botId,
-      clientTurnId,
-      status: "running",
-      forwardedBy: options.forwardedBy,
-      internal: options.internal,
-      startedAt: now,
-      user: {
-        id: "msg-" + randomUUID(),
-        role: "user",
-        content: text,
-        attachments: attachments.length ? attachments : undefined,
-        createdAt: now,
-      },
-      assistant: {
-        id: "msg-" + randomUUID(),
-        role: "assistant",
-        content: "",
-        thinking: "",
-        deliveryStatus: "streaming",
-        createdAt: now,
-      },
-      tools: [],
-    };
-    state.record.turns.push(turn);
-    state.record.clientTurns[clientTurnId] = { turnId, status: "running" };
-    state.record.status = "running";
-    state.record.updatedAt = new Date().toISOString();
-    state.activeTurnId = turnId;
-    const baseMessages = state.runtime.snapshotMessages();
-    const controller = new AbortController();
-    state.activeController = controller;
-    await this.store
-      .appendLog(botId, {
+      const now = Date.now();
+      const turnId = "turn-" + randomUUID();
+      turn = {
+        id: turnId,
+        botId,
+        clientTurnId,
+        status: "running",
+        forwardedBy: options.forwardedBy,
+        internal: options.internal,
+        startedAt: now,
+        user: {
+          id: "msg-" + randomUUID(),
+          role: "user",
+          content: text,
+          attachments: attachments.length ? attachments : undefined,
+          createdAt: now,
+        },
+        assistant: {
+          id: "msg-" + randomUUID(),
+          role: "assistant",
+          content: "",
+          thinking: "",
+          deliveryStatus: "streaming",
+          createdAt: now,
+        },
+        tools: [],
+      };
+      state.record.turns.push(turn);
+      state.record.clientTurns[clientTurnId] = { turnId, status: "running" };
+      state.record.status = "running";
+      state.record.updatedAt = new Date().toISOString();
+      state.activeTurnId = turnId;
+      if (foreground) {
+        this.foregroundTurns.add(turnId);
+        slotHeld = false;
+      }
+      const baseMessages = state.runtime.snapshotMessages();
+      const controller = new AbortController();
+      state.activeController = controller;
+      await this.store
+        .appendLog(botId, {
+          type: "turn.start",
+          at: now,
+          turnId,
+          clientTurnId,
+          user: turn.user,
+        })
+        .catch((error) => {
+          this.logger?.({
+            event: "web.log.error",
+            botId,
+            error: error instanceof Error ? error.message : String(error),
+          });
+        });
+      await this.saveNow(state);
+      this.broadcast(state, (seq) => ({
         type: "turn.start",
-        at: now,
         turnId,
         clientTurnId,
-        user: turn.user,
-      })
-      .catch((error) => {
-        this.logger?.({
-          event: "web.log.error",
-          botId,
-          error: error instanceof Error ? error.message : String(error),
-        });
-      });
-    await this.saveNow(state);
-    this.broadcast(state, (seq) => ({
-      type: "turn.start",
-      turnId,
-      clientTurnId,
-      userContent: text,
-      userAttachments: attachments.length ? attachments : undefined,
-      ts: now,
-      seq,
-    }));
+        userContent: text,
+        userAttachments: attachments.length ? attachments : undefined,
+        ts: now,
+        seq,
+      }));
 
-    const prefetched = await this.prefetchHistoryFor(state, text);
-    this.refreshRuntimeContext(state, text, prefetched);
-    state.activeRun = this.runTurn(
-      state,
-      turn,
-      text + attachmentManifest(attachments) + attachmentContent.text,
-      baseMessages,
-      controller,
-      attachmentContent.images,
-    );
-    this.broadcastHost({
-      type: "bot.changed",
-      id: botId,
-      action: "turn.started",
-    });
-    return { turnId };
+      const prefetched = await this.prefetchHistoryFor(state, text);
+      this.refreshRuntimeContext(state, text, prefetched);
+      state.activeRun = this.runTurn(
+        state,
+        turn,
+        text + attachmentManifest(attachments) + attachmentContent.text,
+        baseMessages,
+        controller,
+        attachmentContent.images,
+      );
+      this.broadcastHost({
+        type: "bot.changed",
+        id: botId,
+        action: "turn.started",
+      });
+      return { turnId };
+    } catch (error) {
+      // 名额已拿到但 Turn 没跑起来：必须归还，否则队列会永久卡住。
+      if (slotHeld) this.releaseForegroundSlot();
+      if (turn) {
+        turn.status = "failed";
+        turn.endedAt = Date.now();
+        turn.errorCode = "START_FAILED";
+        if (turn.assistant) turn.assistant.deliveryStatus = "failed";
+        state.record.clientTurns[turn.clientTurnId] = {
+          turnId: turn.id,
+          status: "failed",
+          retryable: true,
+        };
+        if (state.activeTurnId === turn.id) state.activeTurnId = null;
+        if (state.record.status === "running") state.record.status = "idle";
+        this.releaseTurnSlot(turn.id);
+      }
+      throw error;
+    }
   }
 
   async cancel(botId: string): Promise<string> {
@@ -3525,6 +3563,11 @@ export class BotManager {
       clearTimeout(pending.timer);
     }
     this.workflowApprovals.clear();
+    // 排队中的前台请求不能一直挂着：关闭时立即失败。
+    for (const waiter of this.turnQueue.splice(0)) {
+      clearTimeout(waiter.timer);
+      waiter.reject(new HttpError(503, "HOST_CLOSING", "host is shutting down"));
+    }
     if (this.schedulerTimer) {
       clearInterval(this.schedulerTimer);
       this.schedulerTimer = null;
@@ -3915,13 +3958,49 @@ export class BotManager {
     });
   }
 
-  private countRunningTurns(): number {
-    let count = 0;
-    for (const state of this.states.values()) {
-      // 影子 Turn 不占用模型执行名额，目标 Bot 的真实 Turn 才计入。
-      if (this.hasOwnRunningTurn(state)) count += 1;
+  /**
+   * 前台 Turn 准入：有空位直接进，满了进短队列等待。
+   * 队列满或等待超时才 429，避免「主 Bot + 工作 Bot」这种正常组合被硬拒。
+   */
+  private async admitTurn(): Promise<void> {
+    if (this.foregroundRunning < MAX_RUNNING_TURNS) {
+      this.foregroundRunning += 1;
+      return;
     }
-    return count;
+    if (this.turnQueue.length >= MAX_QUEUED_TURNS) {
+      throw new HttpError(429, "RATE_LIMITED", "turn queue is full", true, 5);
+    }
+    await new Promise<void>((resolve, reject) => {
+      const waiter = {
+        resolve,
+        reject,
+        timer: setTimeout(() => {
+          const index = this.turnQueue.indexOf(waiter);
+          if (index >= 0) this.turnQueue.splice(index, 1);
+          reject(new HttpError(429, "RATE_LIMITED", "timed out waiting for a turn slot", true, 5));
+        }, TURN_QUEUE_TIMEOUT_MS),
+      };
+      waiter.timer.unref?.();
+      this.turnQueue.push(waiter);
+    });
+  }
+
+  /** 释放一个前台名额；排队中的下一个请求在这里被放行 */
+  private releaseForegroundSlot(): void {
+    this.foregroundRunning = Math.max(0, this.foregroundRunning - 1);
+    while (this.foregroundRunning < MAX_RUNNING_TURNS) {
+      const next = this.turnQueue.shift();
+      if (!next) return;
+      clearTimeout(next.timer);
+      this.foregroundRunning += 1;
+      next.resolve();
+    }
+  }
+
+  /** Turn 结束时归还名额；后台 Turn 不在集合里，重复调用安全 */
+  private releaseTurnSlot(turnId: string): void {
+    if (!this.foregroundTurns.delete(turnId)) return;
+    this.releaseForegroundSlot();
   }
 
   /** 把异步事件写入目标 Bot 会话；忙时走 steer 队列，空闲时触发一次内部 Turn */
@@ -4033,6 +4112,7 @@ export class BotManager {
           state.record.updatedAt = new Date().toISOString();
           state.record.clientTurns[turn.clientTurnId] = { turnId: turn.id, status: "done" };
           state.activeTurnId = null;
+          this.releaseTurnSlot(turn.id);
           await this.saveNow(state);
           this.scheduleConsolidation(state);
           await this.appendTurnEnd(state, turn);
@@ -4093,6 +4173,7 @@ export class BotManager {
       );
     } finally {
       if (state.activeTurnId === turn.id) state.activeTurnId = null;
+      this.releaseTurnSlot(turn.id);
       state.activeController = null;
       state.activeRun = null;
       await this.resumeLeftoverSteer(state, turn);
@@ -4130,15 +4211,15 @@ export class BotManager {
       .join("\n\n");
     if (!text) return;
     setTimeout(() => {
-      void this.startTurn(state.record.botId, text, "steer-" + randomUUID()).catch(
-        (error) => {
-          this.logger?.({
-            event: "web.steer.resume.error",
-            botId: state.record.botId,
-            error: error instanceof Error ? error.message : String(error),
-          });
-        },
-      );
+      void this.startTurn(state.record.botId, text, "steer-" + randomUUID(), {
+        background: true,
+      }).catch((error) => {
+        this.logger?.({
+          event: "web.steer.resume.error",
+          botId: state.record.botId,
+          error: error instanceof Error ? error.message : String(error),
+        });
+      });
     }, 0);
   }
 
@@ -4250,6 +4331,7 @@ export class BotManager {
       retryable,
     };
     state.activeTurnId = null;
+    this.releaseTurnSlot(turn.id);
     await this.saveNow(state);
     await this.appendTurnEnd(state, turn);
     await this.appendInboxTurnEnd(state, turn);

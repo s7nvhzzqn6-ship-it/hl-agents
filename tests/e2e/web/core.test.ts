@@ -2674,3 +2674,75 @@ test("web: delegation result is not dropped when the source bot is gone", async 
     await rm(workspace, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 });
   }
 });
+
+test("web: third turn waits in a short queue instead of failing", async () => {
+  const workspace = await mkdtemp(path.join(os.tmpdir(), "hl-web-turn-queue-"));
+  const dataDir = path.join(workspace, "web");
+  let server: RunningWebServer | null = null;
+  try {
+    const gateControl: { release: (() => void) | null } = { release: null };
+    const gate = new Promise<void>((resolve) => {
+      gateControl.release = resolve;
+    });
+    class GatedQueueProvider implements Provider {
+      readonly id = "gated-queue";
+
+      async *complete(request: CompletionRequest): AsyncIterable<ProviderEvent> {
+        const system =
+          request.messages[0]?.role === "system" ? String(request.messages[0].content) : "";
+        if (
+          system.includes("fact proposals") ||
+          system.includes("long-term summary") ||
+          system.includes("structured session state")
+        ) {
+          yield { type: "text", delta: '{"facts":[]}' };
+          yield { type: "done", stopReason: "end" };
+          return;
+        }
+        await gate;
+        yield { type: "text", delta: "queued answer" };
+        yield { type: "done", stopReason: "end" };
+      }
+    }
+
+    server = await start(workspace, dataDir, new GatedQueueProvider());
+    const cookie = await authCookie(server);
+    const headers = { "Content-Type": "application/json", Cookie: cookie };
+
+    for (const name of ["Beta", "Gamma"]) {
+      const created = await fetch(server.url + "/api/bots", {
+        method: "POST",
+        headers,
+        body: JSON.stringify({ name }),
+      });
+      assert.equal(created.status, 201);
+    }
+
+    const send = (botId: string, input: string, clientTurnId: string) =>
+      fetch(server!.url + "/api/bots/" + botId + "/turns", {
+        method: "POST",
+        headers,
+        body: JSON.stringify({ input, clientTurnId }),
+      });
+
+    assert.equal((await send("main", "one", "ct-q-1")).status, 202);
+    assert.equal((await send("beta", "two", "ct-q-2")).status, 202);
+
+    // 前两轮占满前台名额；第三轮应排队，而不是立刻 429。
+    let thirdSettled = false;
+    const third = send("gamma", "three", "ct-q-3").then((response) => {
+      thirdSettled = true;
+      return response;
+    });
+    await new Promise((resolve) => setTimeout(resolve, 300));
+    assert.equal(thirdSettled, false, "third turn should wait for a free slot");
+
+    gateControl.release?.();
+    const thirdResponse = await third;
+    assert.equal(thirdResponse.status, 202);
+    await waitForTurns(server, headers, 1, "/api/bots/gamma");
+  } finally {
+    await server?.close().catch(() => undefined);
+    await rm(workspace, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 });
+  }
+});
