@@ -1,0 +1,430 @@
+import type { Provider, ReasoningEffort } from "@hl/ai";
+import type { AgentRuntime, Tool } from "@hl/agent-core";
+import {
+  buildSystemPrompt,
+  connectorHintText,
+  createConnectorTools,
+  createHarness,
+  createSkillTools,
+  promptFingerprint,
+  runtimeWorkspace,
+  wslDistro,
+  type AppConfig,
+  type ConnectorExecutor,
+  type ConnectorPackageDefinition,
+  type HarnessOptions,
+  type SkillRegistry,
+} from "@hl/harness";
+import {
+  createCodeAgentTools,
+  agentRuntimeEnv,
+  resolveExecutorModel,
+  type CodeAgentSessionStore,
+} from "@hl/code-agents";
+import type { HostEvent, WorkspaceEnvironment } from "@hl/protocol";
+import type { ConversationState, RuntimeOptions } from "../manager.ts";
+import type { ModelEntry } from "../settings.ts";
+import type { StablePromptCache } from "../context-cache.ts";
+
+/** 创建和按需重建 runtime 时从 BotManager 读到的那一小部分。 */
+export interface RuntimeCtx {
+  allowBash: boolean;
+  requireToolApproval: boolean;
+  config: AppConfig;
+  maxContextChars: number;
+  fallbackModel: string;
+  codeAgentRevision: number;
+  metaHarness: ReturnType<typeof createHarness>;
+  states: Map<string, ConversationState>;
+  providerCache: Map<string, Provider>;
+  runtimeFingerprints: Map<string, string>;
+  runtimeToolChars: WeakMap<AgentRuntime, number>;
+  runtimePromptMeta: WeakMap<AgentRuntime, { system: string; tools: string; systemChars: number }>;
+  soulCache: Map<string, string>;
+  knowledgeSummaryCache: Map<string, string>;
+  codeAgentSessions: CodeAgentSessionStore;
+  codeAgentEnvByProvider: Record<string, Record<string, string>>;
+  codeAgentOptionsByProvider: Record<string, Record<string, string>>;
+  codeAgentModelsByProvider: Record<string, string>;
+  codeAgentTimeoutsByProvider: Record<string, { taskTimeoutMs?: number; idleTimeoutMs?: number } | undefined>;
+  skills: {
+    registryForProfile(dirs: string[], env: WorkspaceEnvironment): SkillRegistry;
+    registryFor(env: WorkspaceEnvironment): SkillRegistry;
+  };
+  connectors: { call: ConnectorExecutor };
+  promptCache: StablePromptCache;
+  logger?: (event: Record<string, unknown>) => void;
+  modelEntry(name: string): ModelEntry;
+  reasoningEffortFor(settings: ConversationState["profile"]): ReasoningEffort | undefined;
+  enabledSkillsFor(profile: ConversationState["profile"], env?: WorkspaceEnvironment): string[];
+  codeAgentCapabilitiesFor(profile: ConversationState["profile"], env: WorkspaceEnvironment): RuntimeOptions["codeAgentCapabilities"];
+  skillDirsFor(profile: ConversationState["profile"], env: WorkspaceEnvironment): string[];
+  enabledMcpServersFor(profile: ConversationState["profile"]): string[];
+  enabledMcpToolsFor(profile: ConversationState["profile"]): string[];
+  enabledConnectorsFor(profile: ConversationState["profile"]): string[];
+  buildMetaHarness(): ReturnType<typeof createHarness>;
+  prepareBotSkillRegistry(profile: ConversationState["profile"], env: WorkspaceEnvironment): Promise<SkillRegistry>;
+  refreshRuntimeContext(state: ConversationState, query?: string, extraSections?: string[]): void;
+  fallbackFor(primaryName?: string): { provider: Provider; model: string } | undefined;
+  providerFor(entry: ModelEntry): Provider;
+  imageConfigFor(entry: ModelEntry): HarnessOptions["imageGenerate"];
+  memoryPrompt(botId: string): { content: string; path: string };
+  rolePromptFor(botId: string, codeAgent?: RuntimeOptions["codeAgent"]): string;
+  mcpToolsFor(botId: string, servers?: string[], tools?: string[]): Tool[];
+  codeAgentLaunch(
+    botId: string,
+    settings: NonNullable<RuntimeOptions["codeAgent"]>,
+    capabilities: RuntimeOptions["codeAgentCapabilities"],
+    workspaceEnv: WorkspaceEnvironment,
+    skillRegistry?: SkillRegistry,
+  ): Promise<{ args?: string[]; env?: Record<string, string> }>;
+  drainSteer(botId: string): string[];
+  workspaceFileLinkTool(botId: string): Tool;
+  collaborationToolsFor(botId: string): Tool[];
+  connectorPackageDefinitions(): ConnectorPackageDefinition[];
+  resolveVaultForBot(
+    botId: string,
+    binding: { ref: string; env?: string; header?: string },
+    context: { purpose: "bash" | "http" | "browser" | "mcp"; target: string },
+  ): Promise<{ ok: true; value: string } | { ok: false; code: string; message: string }>;
+  requestToolApproval(botId: string, name: string, risk: string, input: unknown): Promise<boolean>;
+  broadcastHost(event: HostEvent): void;
+}
+
+
+export function runtimeOptionsFor(ctx: RuntimeCtx, state: ConversationState): RuntimeOptions {
+    const env = state.profile.workspaceEnv ?? "windows";
+    return {
+      botId: state.record.botId,
+      workspace: state.profile.workspace,
+      model: state.profile.model,
+      maxSteps: state.profile.maxSteps,
+      maxToolCalls: state.profile.maxToolCalls,
+      enabledTools: state.profile.enabledTools,
+      reasoningEffort: ctx.reasoningEffortFor(state.profile),
+      contextChars: state.profile.contextChars,
+      enabledSkills: ctx.enabledSkillsFor(state.profile, env),
+      enabledMcpServers: ctx.enabledMcpServersFor(state.profile),
+      enabledMcpTools: ctx.enabledMcpToolsFor(state.profile),
+      enabledConnectors: ctx.enabledConnectorsFor(state.profile),
+      codeAgent: state.profile.codeAgent,
+      codeAgentCapabilities: ctx.codeAgentCapabilitiesFor(state.profile, env),
+      workspaceEnv: env,
+      skillRegistry: ctx.skills.registryForProfile(ctx.skillDirsFor(state.profile, env), env),
+    };
+  }
+
+  /** 指纹只覆盖会影响 runtime 的输入；技能库等全局内容变化时由强制重建处理 */
+export function runtimeFingerprint(ctx: RuntimeCtx, options: RuntimeOptions): string {
+    const entry = ctx.modelEntry(options.model);
+    return JSON.stringify({
+      ...options,
+      skillRegistry: undefined,
+      modelEntry: {
+        name: entry.name,
+        provider: entry.provider,
+        model: entry.model,
+        baseUrl: entry.baseUrl,
+        hasApiKey: Boolean(entry.apiKey),
+      },
+      fallbackModel: ctx.fallbackModel,
+      ...(options.codeAgent
+        ? {
+            codeAgentRevision: ctx.codeAgentRevision,
+            codeAgentModels: ctx.codeAgentModelsByProvider,
+            codeAgentTimeouts: ctx.codeAgentTimeoutsByProvider[options.codeAgent.provider] ?? {},
+          }
+        : {}),
+    });
+  }
+
+  /** 重建单个 Bot 的 runtime，并记录这次使用的输入指纹 */
+export function replaceRuntime(ctx: RuntimeCtx, state: ConversationState, options = runtimeOptionsFor(ctx, state)): void {
+    const messages = state.record.messages;
+    state.runtime = createRuntime(ctx, options);
+    ctx.runtimeFingerprints.set(state.record.botId, runtimeFingerprint(ctx, options));
+    state.runtime.restoreMessages(messages);
+    ctx.refreshRuntimeContext(state);
+  }
+
+  /** 全局内容（MCP/连接器/技能库等）变化后重建所有 Bot 的 runtime */
+export function rebuildAllRuntimes(ctx: RuntimeCtx): void {
+    ctx.providerCache.clear();
+    ctx.metaHarness = ctx.buildMetaHarness();
+    for (const state of ctx.states.values()) {
+      replaceRuntime(ctx, state);
+    }
+  }
+
+  /**
+   * 只重建指定 Bot 的 runtime。
+   * 重建前按 Bot 自己的环境预热技能注册表，避免 WSL 专属目录在 createRuntime 里同步扫描。
+   */
+export async function rebuildRuntimesFor(ctx: RuntimeCtx, botIds: Iterable<string>): Promise<void> {
+    const ids = [...new Set(botIds)];
+    if (ids.length === 0) return;
+    ctx.providerCache.clear();
+    ctx.metaHarness = ctx.buildMetaHarness();
+    for (const botId of ids) {
+      const state = ctx.states.get(botId);
+      if (!state) continue;
+      const env = state.profile.workspaceEnv ?? "windows";
+      // 先刷新注册表，再计算 enabledSkills；否则 undefined 的 Bot 会拿到旧的默认技能列表。
+      const skillRegistry = await ctx.prepareBotSkillRegistry(state.profile, env);
+      const options = runtimeOptionsFor(ctx, state);
+      options.skillRegistry = skillRegistry;
+      replaceRuntime(ctx, state, options);
+    }
+  }
+
+  /** 技能库变化后，找出启用了该技能的 Bot；name 省略表示该环境所有可见技能的 Bot */
+export function botsAffectedBySkill(ctx: RuntimeCtx, name?: string, env?: WorkspaceEnvironment): string[] {
+    const ids: string[] = [];
+    for (const state of ctx.states.values()) {
+      const stateEnv = state.profile.workspaceEnv ?? "windows";
+      if (env && stateEnv !== env) continue;
+      const explicit = stateEnv === "wsl" ? state.profile.enabledSkillsWsl : state.profile.enabledSkills;
+      if (name) {
+        if (explicit === undefined || explicit.includes(name)) ids.push(state.record.botId);
+      } else if (ctx.enabledSkillsFor(state.profile, stateEnv).length > 0) {
+        ids.push(state.record.botId);
+      }
+    }
+    return ids;
+  }
+
+  /** MCP server 变化后，找出启用了该 server 的 Bot；name 省略表示所有启用 MCP 的 Bot */
+export function botsAffectedByMcp(ctx: RuntimeCtx, name?: string): string[] {
+    const ids: string[] = [];
+    for (const state of ctx.states.values()) {
+      const explicit = state.profile.enabledMcpServers;
+      if (name) {
+        if (explicit === undefined || explicit.includes(name)) ids.push(state.record.botId);
+      } else if (ctx.enabledMcpServersFor(state.profile).length > 0) {
+        ids.push(state.record.botId);
+      }
+    }
+    return ids;
+  }
+
+  /** 连接器变化后，找出启用了该连接器的 Bot；id 省略表示所有启用连接器的 Bot */
+export function botsAffectedByConnector(ctx: RuntimeCtx, id?: string): string[] {
+    const ids: string[] = [];
+    for (const state of ctx.states.values()) {
+      const explicit = state.profile.enabledConnectors;
+      if (id) {
+        if (explicit === undefined || explicit.includes(id)) ids.push(state.record.botId);
+      } else if (ctx.enabledConnectorsFor(state.profile).length > 0) {
+        ids.push(state.record.botId);
+      }
+    }
+    return ids;
+  }
+
+  /** 设置变更后只重建输入真正变化的 Bot，避免「改一处、整表重建」 */
+export function rebuildChangedRuntimes(ctx: RuntimeCtx): void {
+    ctx.providerCache.clear();
+    ctx.metaHarness = ctx.buildMetaHarness();
+    for (const state of ctx.states.values()) {
+      const options = runtimeOptionsFor(ctx, state);
+      if (ctx.runtimeFingerprints.get(state.record.botId) === runtimeFingerprint(ctx, options)) {
+        continue;
+      }
+      replaceRuntime(ctx, state, options);
+    }
+  }
+
+export function createRuntime(ctx: RuntimeCtx, options: RuntimeOptions): AgentRuntime {
+    const {
+      botId,
+      workspace,
+      model,
+      maxSteps,
+      maxToolCalls,
+      enabledTools,
+      reasoningEffort,
+      contextChars = ctx.maxContextChars,
+      enabledSkills,
+      enabledMcpServers,
+      enabledMcpTools,
+      enabledConnectors,
+      codeAgent,
+      codeAgentCapabilities,
+      workspaceEnv = "windows",
+      skillRegistry,
+    } = options;
+    const entry = ctx.modelEntry(model);
+    // WSL 工作目录在宿主侧以 UNC 形式访问，保证文件工具与 bash 指向同一处
+    const effectiveWorkspace = runtimeWorkspace(workspace, workspaceEnv);
+    const codeOnly = codeAgent?.codeOnly === true;
+    // 全权委托模式：skills/MCP/连接器一律不注入，尽量把事情交给执行手。
+    // read/write/edit/bash 不移除，只靠提示词引导编码任务优先派活。
+    const mcpTools = codeOnly
+      ? []
+      : ctx.mcpToolsFor(botId, enabledMcpServers, enabledMcpTools);
+    // 编码执行手按 Bot 独立配置：只要是这个 Bot 自己显式选了 provider 才注入；
+    // 每个 Bot 都有自己的 workspace，隔离在 Bot 这一层完成。
+    const codeAgentTimeouts = codeAgent
+      ? ctx.codeAgentTimeoutsByProvider[codeAgent.provider]
+      : undefined;
+    const codeTools =
+      codeAgent
+        ? createCodeAgentTools({
+            botId,
+            workspace: effectiveWorkspace,
+            settings: {
+              ...codeAgent,
+              // Bot 端没单独填 model 时先跟随该 Bot 自己的模型（用条目的实际模型 ID，
+              // 不是条目的展示名）；再没有才退回执行手全局默认。
+              model: resolveExecutorModel(codeAgent.provider, {
+                configured: codeAgent.model,
+                globalDefault: ctx.codeAgentModelsByProvider[codeAgent.provider],
+                botModel: entry.model,
+              }),
+            },
+            store: ctx.codeAgentSessions,
+            extraEnv: ctx.codeAgentEnvByProvider[codeAgent.provider],
+            configOptions: ctx.codeAgentOptionsByProvider[codeAgent.provider],
+            configRevision: ctx.codeAgentRevision,
+            taskTimeoutMs: codeAgentTimeouts?.taskTimeoutMs,
+            idleTimeoutMs: codeAgentTimeouts?.idleTimeoutMs,
+            prepare: () =>
+              ctx.codeAgentLaunch(
+                botId,
+                codeAgent,
+                codeAgentCapabilities,
+                workspaceEnv,
+                skillRegistry,
+              ),
+            runtime: agentRuntimeEnv(workspaceEnv, wslDistro()),
+            onEvent: (event) =>
+              ctx.broadcastHost({
+                type: "code_agent.update",
+                botId,
+                taskId: String(event.taskId ?? ""),
+                update: (event.update ?? {}) as Record<string, unknown>,
+              }),
+          })
+        : [];
+    const connectorPackages = ctx.connectorPackageDefinitions();
+    // 提示词只按该 Bot 实际启用的连接器生成，避免关闭后仍要求调用未注册的工具。
+    const activeConnectorPackages =
+      enabledConnectors === undefined
+        ? connectorPackages
+        : connectorPackages.filter((pkg) => enabledConnectors.includes(pkg.id));
+    // enabledTools 只约束内置/协作工具；MCP 与执行手工具由各自开关单独决定，
+    // 这样历史 Bot 保存的显式工具白名单不会把新加的工具挡掉。
+    // 挂执行手不移除 read/write/edit/bash：是否派活由提示词引导，不靠代码强制。
+    const toolWhitelist =
+      enabledTools === undefined
+        ? undefined
+        : [
+            ...new Set([
+              ...enabledTools,
+              "workspace_file_link",
+              ...mcpTools.map((tool) => tool.name),
+              ...codeTools.map((tool) => tool.name),
+            ]),
+          ];
+    const persona = ctx.soulCache.get(botId);
+    const memory = ctx.memoryPrompt(botId);
+    const knowledgeSummary = ctx.knowledgeSummaryCache.get(botId);
+    const rolePrompt = ctx.rolePromptFor(botId, codeAgent);
+    const registry = skillRegistry ?? ctx.skills.registryFor(workspaceEnv);
+    const skillMenu = codeOnly ? "" : registry.menuText(enabledSkills ?? null);
+    const connectorHint = codeOnly ? "" : connectorHintText(activeConnectorPackages);
+    const harnessOptions: HarnessOptions = {
+      config: {
+        ...ctx.config,
+        model: entry.model,
+        workspace: effectiveWorkspace,
+        maxSteps,
+        maxToolCalls,
+        maxContextChars: contextChars,
+      },
+      provider: ctx.providerFor(entry),
+      fallbackProvider: ctx.fallbackFor(entry.name)?.provider,
+      fallbackModel: ctx.fallbackFor(entry.name)?.model,
+      allowBash: ctx.allowBash,
+      workspaceEnv,
+      wslDistro: wslDistro(),
+      webSearchBaseUrl: process.env.HL_SEARCH_BASE_URL || undefined,
+      webSearchAllowPrivate: process.env.HL_SEARCH_ALLOW_PRIVATE === "1",
+      imageGenerate: ctx.imageConfigFor(entry),
+      ...(ctx.requireToolApproval
+        ? {
+            approveTool: (request: {
+              tool: { name: string; risk: string };
+              input: unknown;
+            }) =>
+              ctx.requestToolApproval(botId, request.tool.name, request.tool.risk, request.input),
+          }
+        : {}),
+      logger: ctx.logger
+        ? (event) => ctx.logger?.({ ...event, botId })
+        : undefined,
+      persona,
+      memory,
+      knowledgeSummary,
+      vaultTools: true,
+      rolePrompt,
+      vaultResolver: async (binding, context) =>
+        await ctx.resolveVaultForBot(botId, binding, context),
+      extraTools: [
+        ctx.workspaceFileLinkTool(botId),
+        ...ctx.collaborationToolsFor(botId),
+        ...mcpTools,
+        ...codeTools,
+      ],
+      enabledTools: toolWhitelist,
+      skillMenu,
+      skillTools: codeOnly
+        ? []
+        : createSkillTools(registry, { enabledIds: enabledSkills ?? null }),
+      connectorTools: codeOnly
+        ? []
+        : createConnectorTools(connectorPackages, async (input) =>
+            await ctx.connectors.call(input),
+          { enabledIds: enabledConnectors ?? null }),
+      connectorHint,
+      historySearch: true,
+    };
+    const promptKey = promptFingerprint(
+      JSON.stringify({
+        botId,
+        workspace,
+        model: entry.model,
+        maxSteps,
+        maxToolCalls,
+        contextChars,
+        persona,
+        memory,
+        knowledgeSummary,
+        rolePrompt,
+        skillMenu,
+        connectorHint,
+        enabledTools: toolWhitelist,
+        enabledSkills,
+        enabledMcpServers,
+        enabledMcpTools,
+        enabledConnectors,
+        codeAgent: codeAgent ?? null,
+        codeAgentRevision: ctx.codeAgentRevision,
+      }),
+    );
+    const systemPrompt = ctx.promptCache.get(promptKey, () => buildSystemPrompt(harnessOptions));
+    const harness = createHarness({ ...harnessOptions, systemPromptOverride: systemPrompt });
+    harness.runtime.setModel(entry.model);
+    harness.runtime.setReasoningEffort(reasoningEffort);
+    harness.runtime.setUserMessageSource(() => ctx.drainSteer(botId));
+    const toolChars = harness.registry
+      .schemas()
+      .reduce((sum, schema) => sum + JSON.stringify(schema).length + 16, 0);
+    ctx.runtimeToolChars.set(harness.runtime, toolChars);
+    ctx.runtimePromptMeta.set(harness.runtime, {
+      system: promptFingerprint(harness.systemPrompt),
+      tools: harness.registry.schemaFingerprint(),
+      systemChars: harness.systemPrompt.length,
+    });
+    return harness.runtime;
+  }
