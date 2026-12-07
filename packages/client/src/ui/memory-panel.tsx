@@ -235,17 +235,17 @@ export function MemoryPage({
                 <span className="rounded-full bg-black/[0.05] px-2 py-0.5 text-[11px] text-zinc-600">
                   {botName}
                 </span>
-                <div className="flex flex-wrap rounded-lg bg-black/[0.04] p-0.5 text-[11px]">
+                <div className="segmented flex-wrap text-[11px]" role="tablist" aria-label="记忆分区">
                   {SECTIONS.map((item) => (
                     <button
                       key={item.key}
                       type="button"
+                      role="tab"
+                      aria-selected={section === item.key}
                       onClick={() => setSection(item.key)}
                       className={
-                        "whitespace-nowrap rounded-md px-2 py-1 transition " +
-                        (section === item.key
-                          ? "bg-white text-zinc-900 shadow-sm"
-                          : "text-zinc-500 hover:text-zinc-800")
+                        "segmented-item whitespace-nowrap px-2 py-1 transition " +
+                        (section === item.key ? "segmented-item-active" : "")
                       }
                     >
                       {item.label}
@@ -272,7 +272,7 @@ export function MemoryPage({
           <div className="mt-3 grid grid-cols-2 gap-2 sm:grid-cols-4">
             {stats.map((item) => (
               <div key={item.label} className="rounded-xl bg-black/[0.03] px-3 py-2">
-                <div className="text-[10px] font-medium uppercase tracking-[0.12em] text-zinc-500">
+                <div className="text-[11px] font-medium text-zinc-500">
                   {item.label}
                 </div>
                 <div className="mt-1 text-[18px] font-semibold tabular-nums text-zinc-900">
@@ -296,17 +296,14 @@ export function MemoryPage({
             </div>
             <div className="mt-2 grid gap-2 border-t border-black/[0.05] pt-2 sm:grid-cols-2 xl:grid-cols-4">
               {[
-                { n: "01", title: "MEMORY.md", body: "手写笔记与结论；自动事实块由系统维护，不在手写视图里显示。" },
-                { n: "02", title: "长期事实 facts", body: "按键保存的偏好与约定，直接进入 system prompt，可修改或遗忘。" },
-                { n: "03", title: "情景 episodes", body: "带时间戳的经历，用于回答“什么时候”“先后顺序”。" },
-                { n: "04", title: "会话状态", body: "当前事务与下一步，随会话结束；不会混进长期记忆。" },
+                { title: "MEMORY.md", body: "手写笔记与结论；自动事实块由系统维护，不在手写视图里显示。" },
+                { title: "长期事实 facts", body: "按键保存的偏好与约定，直接进入 system prompt，可修改或遗忘。" },
+                { title: "情景 episodes", body: "带时间戳的经历，用于回答“什么时候”“先后顺序”。" },
+                { title: "会话状态", body: "当前事务与下一步，随会话结束；不会混进长期记忆。" },
               ].map((step) => (
-                <div key={step.n} className="flex gap-2">
-                  <span className="mt-0.5 font-mono text-[10px] text-zinc-400">{step.n}</span>
-                  <div className="min-w-0">
-                    <div className="text-[11.5px] font-medium text-zinc-800">{step.title}</div>
-                    <div className="mt-0.5 text-[10.5px] leading-4 text-zinc-500">{step.body}</div>
-                  </div>
+                <div key={step.title} className="min-w-0">
+                  <div className="text-[12px] font-medium text-zinc-800">{step.title}</div>
+                  <div className="mt-0.5 text-[11px] leading-4 text-zinc-500">{step.body}</div>
                 </div>
               ))}
             </div>

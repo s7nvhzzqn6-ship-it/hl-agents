@@ -244,7 +244,7 @@ export function CodeAgentSessionDialog({
 
   return (
     <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/25 p-4 backdrop-blur-sm">
-      <div className="flex h-[86vh] w-full max-w-4xl flex-col overflow-hidden rounded-2xl bg-white shadow-2xl">
+      <div className="sheet flex h-[86vh] w-full max-w-4xl flex-col overflow-hidden">
         <header className="flex shrink-0 items-center gap-3 border-b border-black/[0.07] px-5 py-3.5">
           <div className="min-w-0 flex-1">
             <h3 className="text-[15px] font-semibold">{provider.label} 会话</h3>

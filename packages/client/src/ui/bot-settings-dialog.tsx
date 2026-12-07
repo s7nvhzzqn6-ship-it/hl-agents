@@ -629,7 +629,7 @@ export function BotSettingsDialog({
                       className="h-9 w-full rounded-lg border border-black/[0.08] bg-white px-3 text-[13px] text-zinc-900 placeholder:text-zinc-400 focus:border-black/[0.18] focus:outline-none"
                     />
                     {groupOpen ? (
-                      <div className="absolute left-0 right-0 top-full z-20 mt-1 overflow-hidden rounded-lg border border-black/[0.1] bg-white py-1 shadow-[0_16px_40px_-16px_rgba(0,0,0,0.25)]">
+                      <div className="menu-popover absolute left-0 right-0 top-full z-20 mt-1 overflow-hidden py-1">
                         {groupOptions.length === 0 ? (
                           <div className="px-3 py-2 text-[12px] text-zinc-500">
                             {group.trim()

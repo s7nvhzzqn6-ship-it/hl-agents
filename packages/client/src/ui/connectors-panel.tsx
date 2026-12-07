@@ -31,15 +31,15 @@ function Switch({
       disabled={disabled}
       onClick={() => onChange(!checked)}
       className={
-        "relative h-5 w-9 shrink-0 rounded-full transition " +
+        "relative h-7 w-12 shrink-0 rounded-full transition " +
         (checked ? "bg-zinc-900" : "bg-black/[0.18]") +
         (disabled ? " opacity-40" : "")
       }
     >
       <span
         className={
-          "absolute top-0.5 h-4 w-4 rounded-full bg-white shadow transition-all " +
-          (checked ? "left-[18px]" : "left-0.5")
+          "absolute top-1 h-5 w-5 rounded-full bg-white shadow transition-all " +
+          (checked ? "left-6" : "left-1")
         }
       />
     </button>

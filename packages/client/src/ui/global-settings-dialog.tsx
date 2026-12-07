@@ -1032,7 +1032,7 @@ export function GlobalSettingsDialog({
           aria-modal="true"
           aria-label={editingName ? "编辑模型" : "添加模型"}
           data-testid="model-editor"
-          className="relative flex max-h-[86dvh] w-full max-w-2xl flex-col overflow-hidden rounded-2xl border border-black/[0.08] bg-white shadow-[0_40px_120px_-24px_rgba(0,0,0,0.28)]"
+          className="sheet relative flex max-h-[86dvh] w-full max-w-2xl flex-col overflow-hidden"
         >
           <div className="flex shrink-0 items-start gap-3 border-b border-black/[0.07] px-5 py-4">
             <span className="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg bg-black/[0.04] text-zinc-600">
@@ -1133,7 +1133,7 @@ export function GlobalSettingsDialog({
                     />
                   </button>
                   {modelDropdownOpen ? (
-                    <div className="thin-scroll absolute z-20 mt-1 max-h-52 w-full overflow-y-auto rounded-lg border border-black/[0.08] bg-white p-1 shadow-[0_16px_40px_-12px_rgba(0,0,0,0.2)]">
+                    <div className="menu-popover thin-scroll absolute z-20 mt-1 max-h-52 w-full overflow-y-auto p-1">
                       {providerPreset(mProvider).models.map((model) => (
                         <button
                           key={model}
