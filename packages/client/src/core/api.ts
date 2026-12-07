@@ -457,8 +457,11 @@ export const api = {
     ),
   botMemoryContent: (botId: string): Promise<{ content: string }> =>
     request<{ content: string }>(botPath(botId) + "/memory/content"),
-  saveBotMemoryContent: (botId: string, content: string): Promise<{ content: string }> =>
-    request<{ content: string }>(botPath(botId) + "/memory/content", {
+  saveBotMemoryContent: (
+    botId: string,
+    content: string,
+  ): Promise<{ content: string; warning?: string }> =>
+    request<{ content: string; warning?: string }>(botPath(botId) + "/memory/content", {
       method: "PUT",
       body: JSON.stringify({ content }),
     }),

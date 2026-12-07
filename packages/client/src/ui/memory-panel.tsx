@@ -73,6 +73,7 @@ export function MemoryPage({
   const [editingMemory, setEditingMemory] = useState(false);
   const [memoryDraft, setMemoryDraft] = useState("");
   const [savingMemory, setSavingMemory] = useState(false);
+  const [memoryWarning, setMemoryWarning] = useState<string | null>(null);
   const [factQuery, setFactQuery] = useState("");
   const [episodeQuery, setEpisodeQuery] = useState("");
 
@@ -175,6 +176,7 @@ export function MemoryPage({
   function startMemoryEdit(): void {
     setMemoryDraft(content);
     setEditingMemory(true);
+    setMemoryWarning(null);
   }
 
   async function saveMemory(): Promise<void> {
@@ -183,6 +185,7 @@ export function MemoryPage({
     try {
       const next = await api.saveBotMemoryContent(botId, memoryDraft);
       setContent(next.content);
+      setMemoryWarning(next.warning ?? null);
       setEditingMemory(false);
       const commitsView = await api.botMemoryCommits(botId);
       setCommits(commitsView.commits);
@@ -528,6 +531,11 @@ export function MemoryPage({
                   <div className="mt-0.5 text-[11px] leading-5 text-zinc-500">
                     手写记忆与结论；自动事实投影块由系统维护，这里只显示手写部分。事实请在「长期事实」里编辑或遗忘。
                   </div>
+                  {memoryWarning ? (
+                    <p className="mt-1 text-[11px] leading-5 text-amber-700" role="status">
+                      {memoryWarning}
+                    </p>
+                  ) : null}
                 </div>
                 <span className="rounded-full bg-black/[0.04] px-2 py-1 font-mono text-[11px] text-zinc-600">
                   {editingMemory ? memoryDraft.length : content.length} 字

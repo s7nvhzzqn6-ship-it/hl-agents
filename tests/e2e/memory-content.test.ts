@@ -71,6 +71,7 @@ test("memory api: MEMORY.md 读写保留事实投影并暴露提交历史", asyn
     assert.equal(written.status, 200);
     assert.match(written.json.content, /喜欢简洁的回答/);
     assert.equal(written.json.content.includes("hl:facts:begin"), false);
+    assert.equal(written.json.warning, undefined);
 
     const file = await readFile(path.join(botsDir, "main", "memory", "MEMORY.md"), "utf8");
     assert.match(file, /喜欢简洁的回答/);
@@ -233,6 +234,9 @@ test("memory api: 运行时重建失败不影响 MEMORY.md 保存", async () => 
       content: "# 新记忆\n\n- 重建失败也要保存成功",
     });
     assert.equal(written.status, 200);
+    assert.match(written.json.content, /重建失败也要保存成功/);
+    assert.match(written.json.warning, /已保存/);
+    assert.match(written.json.warning, /运行时没有刷新/);
     const saved = await readFile(path.join(botsDir, "main", "memory", "MEMORY.md"), "utf8");
     assert.ok(saved.includes("重建失败也要保存成功"));
   } finally {
