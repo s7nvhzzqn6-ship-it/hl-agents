@@ -1,4 +1,5 @@
 import type { Tool } from "@hl/agent-core";
+import { redactSecrets } from "@hl/harness";
 import { searchHistory } from "./history.ts";
 import type { RetrievalCacheLike } from "./context-cache.ts";
 import type { ConversationStore } from "./store.ts";
@@ -66,7 +67,7 @@ export function createHistorySearchTool(
       }
       let text = "History results (newest first):\n";
       for (const hit of hits) {
-        const line = "- " + hit.at + " [" + hit.kind + "] " + hit.text + "\n";
+        const line = "- " + hit.at + " [" + hit.kind + "] " + redactSecrets(hit.text) + "\n";
         if (text.length + line.length > MAX_OUTPUT_CHARS) break;
         text += line;
       }

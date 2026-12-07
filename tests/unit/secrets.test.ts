@@ -13,6 +13,7 @@ import {
   assertNoSecret,
   detectSecret,
 } from "@hl/host";
+import { redactSecrets } from "@hl/harness";
 
 test("secrets: detects common credential forms without matching vault refs", () => {
   assert.equal(detectSecret("密码：hunter2"), "password");
@@ -27,6 +28,24 @@ test("secrets: detects common credential forms without matching vault refs", () 
     () => assertNoSecret("密码：hunter2", "goal"),
     (error: unknown) => error instanceof SecretDetectedError && error.kind === "password",
   );
+});
+
+test("secrets: tool output redacts provider keys even without explicit secrets", () => {
+  const output = [
+    "provider:",
+    "  kind: deepseek",
+    "  api_key: sk-abcdefghijklmnopqrstuvwx",
+    '  apiKey: "sk-1234567890abcdefghijkl"',
+    "  api_key_env: DEEPSEEK_API_KEY",
+    'message: "Content blocked: provider_api_key pattern detected"',
+  ].join("\n");
+  const redacted = redactSecrets(output);
+  assert.doesNotMatch(redacted, /sk-[A-Za-z0-9_-]{16,}/);
+  assert.match(redacted, /api_key: \[REDACTED\]/);
+  assert.match(redacted, /apiKey: "\[REDACTED\]"/);
+  assert.match(redacted, /\[REDACTED\] pattern detected/);
+  // 环境变量名不是密钥，保留可读
+  assert.match(redacted, /api_key_env: DEEPSEEK_API_KEY/);
 });
 
 test("secrets: facts, episodes, proposals and notes reject credentials", async () => {
