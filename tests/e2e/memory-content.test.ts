@@ -188,3 +188,55 @@ test("memory api: 保存 MEMORY.md 只重建对应 Bot 的 runtime", async () =>
     await rm(workspace, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 });
   }
 });
+
+test("memory api: 运行时重建失败不影响 MEMORY.md 保存", async () => {
+  const workspace = await mkdtemp(path.join(os.tmpdir(), "hl-memory-rebuild-fail-"));
+  const dataDir = path.join(workspace, "web");
+  const botsDir = path.join(dataDir, "bots-registry");
+  let server: RunningWebServer | null = null;
+  try {
+    await mkdir(path.join(botsDir, "main"), { recursive: true });
+    await writeFile(
+      path.join(botsDir, "main", "bot.json"),
+      JSON.stringify({ schemaVersion: 1, id: "main", name: "主助手", status: "active" }),
+      "utf8",
+    );
+    server = await startWebServer({
+      config: {
+        apiKey: "fake",
+        baseUrl: "http://fake",
+        model: "fake",
+        workspace,
+        maxSteps: 4,
+        maxToolCalls: 4,
+        maxContextChars: 200_000,
+        configPath: null,
+      },
+      provider: new FakeProvider([]),
+      allowBash: false,
+      dataDir,
+      botsDir,
+      port: 0,
+    });
+    const bootstrap = await fetch(server.bootstrapUrl, { redirect: "manual" });
+    const cookie = bootstrap.headers.get("set-cookie")?.split(";")[0] ?? "";
+    assert.ok(cookie);
+
+    const manager = server.manager as unknown as {
+      rebuildRuntimesFor: (botIds: Iterable<string>) => Promise<void>;
+    };
+    manager.rebuildRuntimesFor = async () => {
+      throw new Error("skill refresh failed");
+    };
+
+    const written = await call(server, cookie, BOT + "/memory/content", "PUT", {
+      content: "# 新记忆\n\n- 重建失败也要保存成功",
+    });
+    assert.equal(written.status, 200);
+    const saved = await readFile(path.join(botsDir, "main", "memory", "MEMORY.md"), "utf8");
+    assert.ok(saved.includes("重建失败也要保存成功"));
+  } finally {
+    await server?.close().catch(() => undefined);
+    await rm(workspace, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 });
+  }
+});

@@ -289,6 +289,19 @@ export function normalizeWorkspaceEnv(
   return value === "wsl" || value === "windows" ? value : fallback;
 }
 
+/**
+ * 返回宿主真正可用的工作环境：WSL 不可用（或根本不是 Windows）时回退到本机。
+ * 用于对外视图，避免旧配置里残留的 wsl 值与界面选项不一致。
+ */
+export function availableWorkspaceEnv(
+  value: WorkspaceEnvironment,
+  options: { platform?: string; wslSupported?: boolean } = {},
+): WorkspaceEnvironment {
+  const platform = options.platform ?? process.platform;
+  if (value === "wsl" && !(platform === "win32" && options.wslSupported)) return "windows";
+  return value;
+}
+
 export async function resolveWorkspace(
   value: unknown,
   environment: WorkspaceEnvironment = "windows",

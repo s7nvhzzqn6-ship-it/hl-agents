@@ -240,7 +240,16 @@ export const memoryApi = {
     await this.registry.writeMemory(botId, next);
     this.memoryCache.set(botId, next);
     await this.memory.commit(botId, "user edit MEMORY.md");
-    await this.rebuildRuntimesFor([botId]);
+    // 文件已写入并提交；运行时重建失败不应让保存请求返回 5xx。
+    try {
+      await this.rebuildRuntimesFor([botId]);
+    } catch (error) {
+      this.logger?.({
+        event: "web.memory.rebuild.failed",
+        botId,
+        error: error instanceof Error ? error.message : String(error),
+      });
+    }
     return stripFactProjection(next);
   },
 

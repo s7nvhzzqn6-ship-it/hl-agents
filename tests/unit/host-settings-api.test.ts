@@ -3,7 +3,7 @@ import { mkdtemp, rm } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import test from "node:test";
-import { startWebServer, type RunningWebServer, type WebServerOptions } from "@hl/host";
+import { availableWorkspaceEnv, startWebServer, type RunningWebServer, type WebServerOptions } from "@hl/host";
 import { FakeProvider } from "../fixtures/fake-provider.ts";
 
 function config(workspace: string) {
@@ -135,4 +135,27 @@ test("host api: 注入 updater 后透传检查结果和下载结果", async () =
     await server.close();
     await rm(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 });
   }
+});
+
+test("workspace env: WSL 不可用时视图回退到本机环境", () => {
+  assert.equal(
+    availableWorkspaceEnv("wsl", { platform: "win32", wslSupported: true }),
+    "wsl",
+    "Windows 且 WSL 可用时保留 wsl",
+  );
+  assert.equal(
+    availableWorkspaceEnv("wsl", { platform: "win32", wslSupported: false }),
+    "windows",
+    "Windows 但 WSL 不可用时应回退",
+  );
+  assert.equal(
+    availableWorkspaceEnv("wsl", { platform: "darwin", wslSupported: false }),
+    "windows",
+    "非 Windows 宿主不应出现 wsl",
+  );
+  assert.equal(
+    availableWorkspaceEnv("windows", { platform: "win32", wslSupported: true }),
+    "windows",
+    "本机环境保持不变",
+  );
 });

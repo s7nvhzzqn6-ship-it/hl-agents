@@ -89,6 +89,7 @@ import { CHECKPOINT_RATIOS, updateSessionState } from "./session-writer.ts";
 import { BotRegistry, DEFAULT_BOT_ID, type BotDefinition } from "./bots.ts";
 import { MemoryStore } from "./memory.ts";
 import {
+  availableWorkspaceEnv,
   BotSettingsStore,
   isModelProvider,
   normalizeAvatar,
@@ -2723,6 +2724,7 @@ export class BotManager {
   /** 全局设置视图（左下角入口）：模型条目 + 通用默认值 */
   settingsView(): SettingsView {
     const entry = this.modelEntry(this.model);
+    const wslSupported = this.skills.wslSupported();
     return {
       models: this.models.map((model) => ({
         name: model.name,
@@ -2738,9 +2740,12 @@ export class BotManager {
       maxSteps: this.defaults.maxSteps,
       maxToolCalls: this.defaults.maxToolCalls,
       defaultWorkspace: this.defaults.workspace,
-      defaultWorkspaceEnv: this.defaults.workspaceEnv,
+      defaultWorkspaceEnv: availableWorkspaceEnv(this.defaults.workspaceEnv, {
+        platform: process.platform,
+        wslSupported,
+      }),
       hostPlatform: process.platform,
-      wslSupported: this.skills.wslSupported(),
+      wslSupported,
       hostName: this.defaults.hostName,
       fallbackModel: this.fallbackModel,
       uiFontSize: this.defaults.uiFontSize,
@@ -2829,7 +2834,10 @@ export class BotManager {
       group: state.group,
       groups,
       workspace: state.profile.workspace,
-      workspaceEnv: state.profile.workspaceEnv ?? "windows",
+      workspaceEnv: availableWorkspaceEnv(state.profile.workspaceEnv ?? "windows", {
+        platform: process.platform,
+        wslSupported: skillsWslSupported,
+      }),
       hostPlatform: process.platform,
       model: state.profile.model,
       models: this.models.map((entry) => entry.name),
