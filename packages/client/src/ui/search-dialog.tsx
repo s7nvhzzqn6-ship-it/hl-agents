@@ -144,7 +144,7 @@ export function SearchDialog({
         aria-modal="true"
         aria-label="全局搜索"
         onKeyDown={onKeyDown}
-        className="relative flex max-h-[70vh] w-full max-w-2xl flex-col overflow-hidden rounded-2xl border border-black/[0.08] bg-white shadow-[0_40px_120px_-24px_rgba(0,0,0,0.28)]"
+        className="sheet relative flex max-h-[70vh] w-full max-w-2xl flex-col overflow-hidden"
       >
         <div className="flex shrink-0 items-center gap-2.5 border-b border-black/[0.07] px-4 py-3">
           <SearchIcon size={16} className="shrink-0 text-zinc-400" />

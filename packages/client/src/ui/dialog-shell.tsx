@@ -83,7 +83,7 @@ export function DialogShell({
         aria-modal="true"
         aria-label={title}
         className={
-          "relative flex max-h-[88dvh] w-full flex-col overflow-hidden rounded-2xl border border-black/[0.08] bg-white shadow-[0_40px_120px_-24px_rgba(0,0,0,0.18)] " +
+          "sheet relative flex max-h-[88dvh] w-full flex-col overflow-hidden " +
           (wide ? "max-w-3xl" : "max-w-2xl")
         }
       >
@@ -107,17 +107,17 @@ export function DialogShell({
             </button>
           </div>
           {tabs && tabs.length > 0 ? (
-            <div className="mt-3 flex gap-1 overflow-x-auto pb-0.5">
+            <div className="segmented mt-3" role="tablist" aria-label={title}>
               {tabs.map((tab) => (
                 <button
                   key={tab.key}
                   type="button"
+                  role="tab"
+                  aria-selected={activeTab === tab.key}
                   onClick={() => onTab?.(tab.key)}
                   className={
-                    "shrink-0 whitespace-nowrap rounded-lg px-3 py-1.5 text-[12px] font-medium transition " +
-                    (activeTab === tab.key
-                      ? "bg-black/[0.07] text-zinc-900"
-                      : "text-zinc-500 hover:bg-black/[0.04] hover:text-zinc-700")
+                    "segmented-item shrink-0 whitespace-nowrap px-3 py-1.5 text-[12px] font-medium transition " +
+                    (activeTab === tab.key ? "segmented-item-active" : "")
                   }
                 >
                   {tab.label}
@@ -159,15 +159,15 @@ export function Toggle({
       disabled={disabled}
       onClick={() => onChange(!checked)}
       className={
-        "relative h-5 w-9 shrink-0 rounded-full transition " +
+        "relative h-7 w-12 shrink-0 rounded-full transition " +
         (checked ? "bg-zinc-900" : "bg-black/[0.18]") +
         (disabled ? " opacity-40" : "")
       }
     >
       <span
         className={
-          "absolute top-0.5 h-4 w-4 rounded-full bg-white shadow-sm transition-all " +
-          (checked ? "left-[18px]" : "left-0.5")
+          "absolute top-1 h-5 w-5 rounded-full bg-white shadow-sm transition-all " +
+          (checked ? "left-6" : "left-1")
         }
       />
     </button>
