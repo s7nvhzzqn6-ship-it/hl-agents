@@ -10,9 +10,12 @@ import { QuickAddSection } from "./mcp/quick-add.tsx";
 export function McpPage({
   onClose,
   onError,
+  embedded = false,
 }: {
   onClose: () => void;
   onError: (message: string) => void;
+  /** 放在设置窗口里时，关闭详情不退出设置 */
+  embedded?: boolean;
 }) {
   const cachedServers = readViewCache<McpServerView[]>("mcp");
   const [servers, setServers] = useState<McpServerView[]>(cachedServers ?? []);
@@ -78,6 +81,17 @@ export function McpPage({
     () => servers.find((server) => server.name === selectedName) ?? null,
     [servers, selectedName],
   );
+  useEffect(() => {
+    if (!selectedName) return;
+    const onKey = (event: KeyboardEvent): void => {
+      if (event.key !== "Escape") return;
+      event.preventDefault();
+      event.stopPropagation();
+      setSelectedName(null);
+    };
+    window.addEventListener("keydown", onKey, true);
+    return () => window.removeEventListener("keydown", onKey, true);
+  }, [selectedName]);
 
   const filtered = useMemo(() => {
     const term = query.trim().toLowerCase();
@@ -433,7 +447,7 @@ export function McpPage({
   }
 
   return (
-    <div className="flex h-full min-h-0 flex-col bg-[var(--bg)]" data-testid="mcp-page">
+    <div className="flex h-full min-h-0 flex-1 flex-col bg-[var(--bg)]" data-testid="mcp-page">
       <header className="flex h-14 shrink-0 items-center gap-3 border-b border-black/[0.06] px-4 sm:px-6">
         <TerminalIcon size={17} />
         <div className="min-w-0 flex-1">
@@ -460,14 +474,16 @@ export function McpPage({
         >
           刷新
         </button>
-        <button
-          type="button"
-          onClick={onClose}
-          aria-label="关闭 MCP"
-          className="flex h-8 w-8 items-center justify-center rounded-lg text-zinc-500 transition hover:bg-black/[0.05] hover:text-zinc-900"
-        >
-          <XIcon size={16} />
-        </button>
+        {embedded ? null : (
+          <button
+            type="button"
+            onClick={onClose}
+            aria-label="关闭 MCP"
+            className="flex h-8 w-8 items-center justify-center rounded-lg text-zinc-500 transition hover:bg-black/[0.05] hover:text-zinc-900"
+          >
+            <XIcon size={16} />
+          </button>
+        )}
       </header>
 
       {notice ? (
@@ -680,7 +696,7 @@ export function McpPage({
       </div>
 
       {selected ? (
-        <div className="fixed inset-0 z-50 flex justify-end bg-black/25">
+        <div className="fixed inset-0 z-[70] flex justify-end bg-black/25" data-sheet-overlay="">
           <button
             type="button"
             aria-label="关闭 server 详情"

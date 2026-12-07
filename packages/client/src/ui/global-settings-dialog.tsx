@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from "react";
+import { lazy, Suspense, useEffect, useRef, useState } from "react";
 import QRCode from "qrcode";
 import type {
   HomeInfo,
@@ -30,31 +30,55 @@ import {
   XIcon,
 } from "./icons.tsx";
 
+const VaultPage = lazy(() =>
+  import("./vault-panel.tsx").then((module) => ({ default: module.VaultPage })),
+);
+const SkillsPage = lazy(() =>
+  import("./skills-panel.tsx").then((module) => ({ default: module.SkillsPage })),
+);
+const McpPage = lazy(() =>
+  import("./mcp-panel.tsx").then((module) => ({ default: module.McpPage })),
+);
+const ConnectorsPage = lazy(() =>
+  import("./connectors-panel.tsx").then((module) => ({ default: module.ConnectorsPage })),
+);
+
+export type SettingsSection =
+  | "general"
+  | "models"
+  | "data"
+  | "vault"
+  | "skills"
+  | "mcp"
+  | "connectors"
+  | "remote"
+  | "about";
+
+const RESOURCE_SECTIONS = new Set<SettingsSection>(["vault", "skills", "mcp", "connectors"]);
+
 export function GlobalSettingsDialog({
   meta,
   onClose,
   onLogout,
   onChanged,
-  onOpenVault,
-  onOpenSkills,
-  onOpenMcp,
-  onOpenConnectors,
+  initialSection = "general",
 }: {
   meta: WebMeta;
   onClose: () => void;
   onLogout: () => void;
   onChanged: () => void;
-  onOpenVault: () => void;
-  onOpenSkills: () => void;
-  onOpenMcp: () => void;
-  onOpenConnectors: () => void;
+  /** 打开时落在哪一分区。保管库 / Skills / MCP / 连接器留在本窗口右侧。 */
+  initialSection?: SettingsSection;
+  /** 保留给旧调用方；分区不再跳去主窗口。 */
+  onOpenVault?: () => void;
+  onOpenSkills?: () => void;
+  onOpenMcp?: () => void;
+  onOpenConnectors?: () => void;
 }) {
   const [view, setView] = useState<SettingsView | null>(null);
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  const [section, setSection] = useState<
-    "models" | "general" | "data" | "remote" | "about"
-  >("general");
+  const [section, setSection] = useState<SettingsSection>(initialSection);
   const [modelEditorOpen, setModelEditorOpen] = useState(false);
   const [modelDropdownOpen, setModelDropdownOpen] = useState(false);
 
@@ -439,31 +463,37 @@ export function GlobalSettingsDialog({
     return [...groups.entries()];
   })();
 
-  const navItems: Array<{
-    key:
-      | "models"
-      | "general"
-      | "data"
-      | "remote"
-      | "about"
-      | "vault"
-      | "skills"
-      | "mcp"
-      | "connectors";
+  const navGroups: Array<{
     label: string;
+    items: Array<{ key: SettingsSection; label: string }>;
   }> = [
-    { key: "general", label: "通用" },
-    { key: "models", label: "模型" },
-    { key: "data", label: "数据" },
-    { key: "vault", label: "保管库" },
-    { key: "skills", label: "Skills" },
-    { key: "mcp", label: "MCP" },
-    { key: "connectors", label: "连接器" },
-    { key: "remote", label: "远程连接" },
-    { key: "about", label: "关于" },
+    {
+      label: "常规",
+      items: [
+        { key: "general", label: "通用" },
+        { key: "models", label: "模型" },
+        { key: "data", label: "数据" },
+      ],
+    },
+    {
+      label: "能力",
+      items: [
+        { key: "vault", label: "保管库" },
+        { key: "skills", label: "Skills" },
+        { key: "mcp", label: "MCP" },
+        { key: "connectors", label: "连接器" },
+      ],
+    },
+    {
+      label: "本机",
+      items: [
+        { key: "remote", label: "远程连接" },
+        { key: "about", label: "关于" },
+      ],
+    },
   ];
 
-  /** 这几个入口其实是整页面板：悬停/聚焦先把 chunk 取回来 */
+  /** 悬停/聚焦先把分区 chunk 取回来，点开时不再闪空白 */
   const navPreload: Record<string, PageKey | undefined> = {
     vault: "vault",
     skills: "skills",
@@ -497,50 +527,68 @@ export function GlobalSettingsDialog({
     <>
     <DialogShell
       title="设置"
-      subtitle="模型、通用配置、远程连接与运行信息"
+      subtitle="分区都在这个窗口里"
       onClose={onClose}
-      wide
+      fill
     >
-      <div className="grid gap-5 sm:grid-cols-[168px_minmax(0,1fr)]">
-        <nav className="flex gap-1 overflow-x-auto sm:flex-col">
-          {navItems.map((item) => (
-            <button
-              key={item.key}
-              type="button"
-              onPointerEnter={() => warm(item.key)}
-              onFocus={() => warm(item.key)}
-              onClick={() => {
-                if (item.key === "vault") {
-                  onOpenVault();
-                  return;
-                }
-                if (item.key === "skills") {
-                  onOpenSkills();
-                  return;
-                }
-                if (item.key === "mcp") {
-                  onOpenMcp();
-                  return;
-                }
-                if (item.key === "connectors") {
-                  onOpenConnectors();
-                  return;
-                }
-                setSection(item.key);
-              }}
-              className={
-                "shrink-0 rounded-lg px-3 py-2 text-left text-[13px] transition sm:w-full " +
-                (section === item.key
-                  ? "bg-black/[0.06] font-medium text-zinc-900"
-                  : "text-zinc-600 hover:bg-black/[0.03] hover:text-zinc-900")
-              }
-            >
-              {item.label}
-            </button>
+      <div className="flex min-h-0 flex-1 flex-col sm:flex-row">
+        <nav className="settings-nav thin-scroll" aria-label="设置分区">
+          {navGroups.map((group) => (
+            <div key={group.label} className="contents sm:block">
+              <div className="settings-nav-group">{group.label}</div>
+              {group.items.map((item) => (
+                <button
+                  key={item.key}
+                  type="button"
+                  onPointerEnter={() => warm(item.key)}
+                  onFocus={() => warm(item.key)}
+                  onClick={() => {
+                    setSection(item.key);
+                    setError(null);
+                  }}
+                  aria-current={section === item.key ? "page" : undefined}
+                  className={
+                    "source-row shrink-0 whitespace-nowrap px-3 py-2 text-left text-[13px] sm:w-full sm:whitespace-normal " +
+                    (section === item.key ? "source-row-active" : "text-zinc-700")
+                  }
+                >
+                  {item.label}
+                </button>
+              ))}
+            </div>
           ))}
         </nav>
 
-        <div className="min-w-0 space-y-4">
+        {RESOURCE_SECTIONS.has(section) ? (
+          <div className="flex min-h-0 min-w-0 flex-1 flex-col">
+            {error ? (
+              <div className="shrink-0 border-b border-rose-500/25 bg-rose-500/10 px-4 py-2 text-[12px] text-rose-700">
+                {error}
+              </div>
+            ) : null}
+            <Suspense
+              fallback={
+                <div className="flex flex-1 items-center justify-center text-[13px] text-zinc-500">
+                  正在打开…
+                </div>
+              }
+            >
+              {section === "vault" ? (
+                <VaultPage embedded onClose={() => undefined} onError={setError} />
+              ) : null}
+              {section === "skills" ? (
+                <SkillsPage embedded onClose={() => undefined} onError={setError} />
+              ) : null}
+              {section === "mcp" ? (
+                <McpPage embedded onClose={() => undefined} onError={setError} />
+              ) : null}
+              {section === "connectors" ? (
+                <ConnectorsPage embedded onClose={() => undefined} onError={setError} />
+              ) : null}
+            </Suspense>
+          </div>
+        ) : (
+        <div className="thin-scroll min-h-0 min-w-0 flex-1 space-y-4 overflow-y-auto p-4 sm:p-5">
           {/* 模型：多供应商条目 */}
           {section === "models" ? (
             <>
@@ -1017,6 +1065,7 @@ export function GlobalSettingsDialog({
             </div>
           ) : null}
         </div>
+        )}
       </div>
     </DialogShell>
     {modelEditorOpen ? (

@@ -75,9 +75,12 @@ function CopyRow({ text, label }: { text: string; label: string }) {
 export function ConnectorsPage({
   onClose,
   onError,
+  embedded = false,
 }: {
   onClose: () => void;
   onError: (message: string) => void;
+  /** 放在设置窗口里时，不再单独提供关闭整页的按钮 */
+  embedded?: boolean;
 }) {
   const cachedView = readViewCache<{ connectors: ConnectorView[]; localDirs: string[] }>("connectors");
   const [connectors, setConnectors] = useState<ConnectorView[]>(cachedView?.connectors ?? []);
@@ -164,16 +167,18 @@ export function ConnectorsPage({
     : "";
 
   return (
-    <div className="flex h-full min-h-0 flex-col bg-[#fbfbfa]" data-testid="connectors-page">
+    <div className="flex h-full min-h-0 flex-1 flex-col bg-[#fbfbfa]" data-testid="connectors-page">
       <header className="flex shrink-0 items-center gap-3 border-b border-black/[0.06] px-5 py-3.5">
-        <button
-          type="button"
-          onClick={onClose}
-          aria-label="关闭 连接器"
-          className="flex h-8 w-8 items-center justify-center rounded-lg text-zinc-500 transition hover:bg-black/[0.05]"
-        >
-          <XIcon size={15} />
-        </button>
+        {embedded ? null : (
+          <button
+            type="button"
+            onClick={onClose}
+            aria-label="关闭 连接器"
+            className="flex h-8 w-8 items-center justify-center rounded-lg text-zinc-500 transition hover:bg-black/[0.05]"
+          >
+            <XIcon size={15} />
+          </button>
+        )}
         <div className="min-w-0 flex-1">
           <h1 className="text-[15px] font-semibold text-zinc-900">连接器</h1>
           <p className="truncate text-[11px] text-zinc-500">

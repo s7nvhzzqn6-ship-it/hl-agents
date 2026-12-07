@@ -14,6 +14,7 @@ export function DialogShell({
   onTab,
   footer,
   wide = false,
+  fill = false,
 }: {
   title: string;
   subtitle: string;
@@ -25,6 +26,8 @@ export function DialogShell({
   /** 固定在滚动区下方的操作栏（保存 / 取消等），避免长表单要滚到底才能提交 */
   footer?: React.ReactNode;
   wide?: boolean;
+  /** 子节点自己铺满并滚动，用于带侧栏的设置窗口 */
+  fill?: boolean;
 }) {
   const panelRef = useRef<HTMLDivElement | null>(null);
   const closeRef = useRef(onClose);
@@ -38,6 +41,8 @@ export function DialogShell({
     const onKey = (event: KeyboardEvent): void => {
       if (dialogStack[dialogStack.length - 1] !== id) return;
       if (event.key === "Escape") {
+        // 内层详情先用捕获阶段关掉自己；这里只处理没有被拦住的 Escape
+        if (event.defaultPrevented) return;
         event.stopPropagation();
         closeRef.current();
         return;
@@ -83,8 +88,10 @@ export function DialogShell({
         aria-modal="true"
         aria-label={title}
         className={
-          "sheet relative flex max-h-[88dvh] w-full flex-col overflow-hidden " +
-          (wide ? "max-w-3xl" : "max-w-2xl")
+          "sheet relative flex w-full flex-col overflow-hidden " +
+          (fill
+            ? "h-[min(820px,90dvh)] max-h-[90dvh] max-w-5xl"
+            : "max-h-[88dvh] " + (wide ? "max-w-3xl" : "max-w-2xl"))
         }
       >
         {/* 固定头部：标题 + Tab + 关闭 */}
@@ -127,7 +134,15 @@ export function DialogShell({
           ) : null}
         </div>
         {/* 内容区独立滚动 */}
-        <div className="thin-scroll min-h-0 flex-1 overflow-y-auto p-4 sm:p-5">{children}</div>
+        <div
+          className={
+            fill
+              ? "flex min-h-0 flex-1 flex-col overflow-hidden"
+              : "thin-scroll min-h-0 flex-1 overflow-y-auto p-4 sm:p-5"
+          }
+        >
+          {children}
+        </div>
         {footer ? (
           <div className="shrink-0 border-t border-black/[0.07] bg-white/95 px-4 py-3 sm:px-5">
             {footer}

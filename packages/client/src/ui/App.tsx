@@ -73,6 +73,7 @@ export function App() {
   const [pinned, setPinned] = useState(true);
   const sidebar = useSidebar();
   const [settingsOpen, setSettingsOpen] = useState(false);
+  const [settingsSection, setSettingsSection] = useState<"general" | "mcp" | "connectors">("general");
   const [botSettingsId, setBotSettingsId] = useState<string | null>(null);
   const [botSettingsTab, setBotSettingsTab] = useState<BotSettingsTab>("general");
   const [knowledgeOpen, setKnowledgeOpen] = useState(false);
@@ -676,12 +677,14 @@ export function App() {
     else if (hit.kind === "workflow") void openPage("workflows");
   }
 
-  async function openSettings(): Promise<void> {
+  async function openSettings(section: "general" | "mcp" | "connectors" = "general"): Promise<void> {
     const seq = ++navSeqRef.current;
     sidebar.closeDrawer();
     await preloadDialog("settings").catch(() => undefined);
     if (seq !== navSeqRef.current) return;
     closePages();
+    setBotSettingsId(null);
+    setSettingsSection(section);
     setSettingsOpen(true);
   }
 
@@ -1267,22 +1270,12 @@ export function App() {
       <Suspense fallback={<PageLoading />}>
       {settingsOpen ? (
         <GlobalSettingsDialog
+          key={settingsSection}
           meta={meta}
+          initialSection={settingsSection}
           onClose={() => setSettingsOpen(false)}
           onLogout={() => void logout()}
           onChanged={() => void refreshAfterSettings()}
-          onOpenVault={() => {
-            void openPage("vault");
-          }}
-          onOpenSkills={() => {
-            void openPage("skills");
-          }}
-          onOpenMcp={() => {
-            void openPage("mcp");
-          }}
-          onOpenConnectors={() => {
-            void openPage("connectors");
-          }}
         />
       ) : null}
       {botSettingsId ? (
@@ -1292,10 +1285,10 @@ export function App() {
           onClose={() => setBotSettingsId(null)}
           onSaved={() => void refreshAfterSettings()}
           onOpenMcp={() => {
-            void openPage("mcp");
+            void openSettings("mcp");
           }}
           onOpenConnectors={() => {
-            void openPage("connectors");
+            void openSettings("connectors");
           }}
         />
       ) : null}
