@@ -1,4 +1,4 @@
-import { copyFile, mkdir } from "node:fs/promises";
+import { copyFile, mkdir, readFile } from "node:fs/promises";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { build } from "esbuild";
@@ -6,12 +6,27 @@ import { build } from "esbuild";
 const PACKAGE_DIR = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const DIST_DIR = path.join(PACKAGE_DIR, "dist");
 
+/** electron-builder 的 macOS icns 转换要求源图至少 512×512 */
+async function assertAppIcon() {
+  const icon = path.join(PACKAGE_DIR, "resources/icon.png");
+  const data = await readFile(icon);
+  if (data.length < 24 || data.toString("ascii", 1, 4) !== "PNG") {
+    throw new Error(`应用图标不是有效 PNG：${icon}`);
+  }
+  const width = data.readUInt32BE(16);
+  const height = data.readUInt32BE(20);
+  if (width < 512 || height < 512) {
+    throw new Error(`应用图标至少需 512×512（macOS 打包要求），当前 ${width}×${height}`);
+  }
+}
+
 /**
  * 把 Electron 主进程 + 内嵌 host 打成一个 ESM 文件，preload 单独打 CJS。
  * electron 本身保持 external，由 Electron 运行时提供；
  * host/ai/harness 是工作区 TS 源码，直接打进产物，避免运行时依赖 TS 类型剥离。
  */
 export async function buildMain() {
+  await assertAppIcon();
   const common = {
     absWorkingDir: PACKAGE_DIR,
     bundle: true,
