@@ -302,3 +302,146 @@ test("web: 编辑上一轮后从该轮重跑，并保留完整审计记录", asy
     await rm(workspace, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 });
   }
 });
+
+test("web: conversation.json 只保留最近窗口，旧轮次留在 history", async () => {
+  const workspace = await mkdtemp(path.join(os.tmpdir(), "hl-web-retention-"));
+  const dataDir = path.join(workspace, "web");
+  const previousRetention = process.env.HL_TURN_RETENTION;
+  process.env.HL_TURN_RETENTION = "20";
+  let server: RunningWebServer | null = null;
+  try {
+    class WindowProvider implements Provider {
+      readonly id = "window";
+      private calls = 0;
+
+      async *complete(request: CompletionRequest): AsyncIterable<ProviderEvent> {
+        const system =
+          request.messages[0]?.role === "system" ? String(request.messages[0].content) : "";
+        if (
+          system.includes("fact proposals") ||
+          system.includes("long-term summary") ||
+          system.includes("structured session state")
+        ) {
+          yield { type: "text", delta: '{"facts":[]}' };
+          yield { type: "done", stopReason: "end" };
+          return;
+        }
+        this.calls += 1;
+        yield { type: "text", delta: "answer-" + this.calls };
+        yield { type: "done", stopReason: "end" };
+      }
+    }
+
+    const provider = new WindowProvider();
+    server = await start(workspace, dataDir, provider);
+    const cookie = await authCookie(server);
+    const headers = { "Content-Type": "application/json", Cookie: cookie };
+
+    const waitForNextTurn = async (before: string | undefined) => {
+      for (let attempt = 0; attempt < 150; attempt += 1) {
+        const snap = await conversation(server!, headers);
+        const last = snap.turns.at(-1);
+        if (last && last.id !== before && last.status !== "running") return snap;
+        await new Promise((resolve) => setTimeout(resolve, 50));
+      }
+      throw new Error("turn did not finish");
+    };
+
+    let latest = await conversation(server, headers);
+    for (let index = 1; index <= 25; index += 1) {
+      const before = latest.turns.at(-1)?.id;
+      const response = await fetch(server.url + BOT + "/turns", {
+        method: "POST",
+        headers,
+        body: JSON.stringify({ input: "turn-" + index, clientTurnId: "ct-window-" + index }),
+      });
+      assert.equal(response.status, 202);
+      latest = await waitForNextTurn(before);
+    }
+    const expectedLastId = latest.turns.at(-1)?.id;
+
+    const recordPath = path.join(dataDir, "bots", "main", "conversation.json");
+    const readRecord = async (): Promise<{
+      turns: Array<{ id: string }>;
+      messages: Array<{ role: string; content: string }>;
+    }> => JSON.parse(await readFile(recordPath, "utf8"));
+    let record = await readRecord();
+    for (let attempt = 0; attempt < 50 && record.turns.at(-1)?.id !== expectedLastId; attempt += 1) {
+      await new Promise((resolve) => setTimeout(resolve, 20));
+      record = await readRecord();
+    }
+    assert.equal(record.turns.at(-1)?.id, expectedLastId, "最后一轮应已落盘");
+    assert.equal(record.turns.length, 20);
+
+    const logPath = path.join(dataDir, "bots", "main", "log.jsonl");
+    const readStartedTurns = async (): Promise<number> => {
+      const log = (await readFile(logPath, "utf8"))
+        .trim()
+        .split("\n")
+        .filter(Boolean)
+        .map((line) => JSON.parse(line) as { type: string });
+      return log.filter((entry) => entry.type === "turn.start").length;
+    };
+    let started = await readStartedTurns();
+    for (let attempt = 0; attempt < 50 && started !== 25; attempt += 1) {
+      await new Promise((resolve) => setTimeout(resolve, 20));
+      started = await readStartedTurns();
+    }
+    assert.equal(started, 25);
+
+    let history = (await (
+      await fetch(server.url + BOT + "/history?limit=50", { headers })
+    ).json()) as { entries: unknown[] };
+    for (let attempt = 0; attempt < 50 && history.entries.length !== 25; attempt += 1) {
+      await new Promise((resolve) => setTimeout(resolve, 20));
+      history = (await (
+        await fetch(server.url + BOT + "/history?limit=50", { headers })
+      ).json()) as { entries: unknown[] };
+    }
+    assert.equal(history.entries.length, 25);
+
+    const windowed = (await (
+      await fetch(server.url + BOT + "/conversation?limit=50", { headers })
+    ).json()) as { turns: unknown[]; hasMore: boolean };
+    assert.equal(windowed.turns.length, 20);
+    assert.equal(windowed.hasMore, false);
+
+    await server.close();
+    server = null;
+    server = await start(workspace, dataDir, provider);
+    const restored = await conversation(server, headers);
+    assert.equal(restored.turns.length, 20);
+    const historyAfterRestart = (await (
+      await fetch(server.url + BOT + "/history?limit=50", { headers })
+    ).json()) as { entries: unknown[] };
+    assert.equal(historyAfterRestart.entries.length, 25);
+
+    // replay 仍在窗口内的最新一轮：切点应从消息尾部算，保留上一轮上下文
+    const newest = restored.turns.at(-1)!;
+    const replay = await fetch(
+      server.url + BOT + "/turns/" + encodeURIComponent(newest.id) + "/replay",
+      {
+        method: "POST",
+        headers,
+        body: JSON.stringify({ input: "replay-new", clientTurnId: "ct-window-replay" }),
+      },
+    );
+    assert.equal(replay.status, 202);
+    await waitForNextTurn(newest.id);
+    let afterReplay = await readRecord();
+    const keptContext = (snapshot: typeof afterReplay): boolean =>
+      snapshot.messages.some(
+        (message) => message.role === "user" && message.content.includes("turn-24"),
+      );
+    for (let attempt = 0; attempt < 50 && !keptContext(afterReplay); attempt += 1) {
+      await new Promise((resolve) => setTimeout(resolve, 20));
+      afterReplay = await readRecord();
+    }
+    assert.ok(keptContext(afterReplay), "replay 应保留目标轮之前的最近上下文");
+  } finally {
+    if (previousRetention === undefined) delete process.env.HL_TURN_RETENTION;
+    else process.env.HL_TURN_RETENTION = previousRetention;
+    await server?.close().catch(() => undefined);
+    await rm(workspace, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 });
+  }
+});

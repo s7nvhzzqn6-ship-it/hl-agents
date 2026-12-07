@@ -98,3 +98,4 @@ Bot 身份在 `~/.hl/bots/<id>/bot.json`；运行设置在 `~/.hl/web/bots/<id>/
 | `HL_SEARCH_ALLOW_PRIVATE=1` | 允许上面的 SearXNG 端点位于内网 |
 | `HL_EMBEDDING_BASE_URL` / `HL_EMBEDDING_MODEL` / `HL_EMBEDDING_API_KEY` | 知识库向量检索的 OpenAI 兼容 embeddings 配置；不填时回落关键词检索 |
 | `HL_FALLBACK_MODEL` | 默认备用模型名（须在模型池内）；主模型失败且未输出内容时自动切换 |
+| `HL_TURN_RETENTION` | `conversation.json` 保留的完整 Turn 数，默认 100，范围 20–500；更早记录通过历史弹窗（`/history`）查看 |

@@ -96,7 +96,13 @@ import {
   type BotSettings,
 } from "./settings.ts";
 import type { ModelEntry } from "./settings.ts";
-import { ConversationStore, InboxStore, type ConversationRecord } from "./store.ts";
+import {
+  ConversationStore,
+  InboxStore,
+  trimConversationTurns,
+  turnRetention,
+  type ConversationRecord,
+} from "./store.ts";
 import { ScheduledTaskStore, type ScheduledTaskRecord } from "./scheduled-tasks.ts";
 import { WorkflowStore } from "./workflows.ts";
 import { FileTriggerWatcher } from "./triggers/file-watcher.ts";
@@ -350,6 +356,8 @@ export class BotManager {
   /** 后台任务（整合、知识库维护等）：close 必须等它们全部结束 */
   private readonly backgroundTasks = new Set<Promise<unknown>>();
   private readonly states = new Map<string, ConversationState>();
+  /** conversation.json 保留的完整 Turn 数；更早记录只在 log.jsonl */
+  private readonly turnRetention = turnRetention();
   /** 每个 Bot 上次创建 runtime 时的输入指纹：设置变更时只重建真正受影响的 Bot */
   private readonly runtimeFingerprints = new Map<string, string>();
   /** 已占用前台名额的 Turn；用于幂等释放 */
@@ -2384,6 +2392,8 @@ export class BotManager {
       await this.store.save(record);
     }
     let changed = false;
+    // 旧版本可能留下超大的 turns：首次加载就收缩，后续启动才更快
+    if (trimConversationTurns(record, this.turnRetention)) changed = true;
     for (const turn of record.turns) {
       if (turn.status !== "running") continue;
       turn.status = "interrupted";
@@ -2933,7 +2943,8 @@ export class BotManager {
     let end = visible.length;
     if (before) {
       const index = visible.findIndex((turn) => turn.id === before);
-      if (index >= 0) end = index;
+      // 游标已不在保留窗口：更早历史由 /history 提供，这里返回空页避免重复最新页
+      end = index >= 0 ? index : 0;
     }
     const size = Math.max(1, Math.min(limit, 200));
     const start = Math.max(0, end - size);
@@ -2945,6 +2956,7 @@ export class BotManager {
       activeTurn,
       lastSeq: state.seq,
       epoch: this.epoch,
+      // 只表示保留窗口内还有更早；完整历史请走 /history
       hasMore: start > 0,
       nextBefore: start > 0 ? turns[0]?.id : undefined,
       contextUsage: this.contextUsageOf(state),
@@ -3316,19 +3328,20 @@ export class BotManager {
       throw new HttpError(409, "TURN_CLIENT_ID_CONFLICT", "clientTurnId already used");
     }
 
-    // TurnView 没有 message id 关联；按“每轮一条主 user + 若干插话”的顺序定位消息边界。
-    const skippedUsers = state.record.turns
-      .slice(0, index)
+    // TurnView 没有 message id 关联；从消息尾部数目标轮之后的 user 消息，
+    // 切点只依赖仍在保留窗口内的后续轮次，不受更早 Turn 被裁剪影响。
+    const afterTarget = state.record.turns
+      .slice(index + 1)
       .reduce((sum, turn) => sum + 1 + (turn.userMessages?.length ?? 0), 0);
-    let seen = 0;
+    let seenAfter = 0;
     let cut = 0;
-    for (let i = 0; i < state.record.messages.length; i += 1) {
+    for (let i = state.record.messages.length - 1; i >= 0; i -= 1) {
       if (state.record.messages[i]!.role !== "user") continue;
-      if (seen === skippedUsers) {
+      if (seenAfter === afterTarget) {
         cut = i;
         break;
       }
-      seen += 1;
+      seenAfter += 1;
     }
     // 压缩可能已经把早期 user 消息换成摘要：此时只保留 system 上下文。
     if (cut === 0) cut = Math.min(state.record.messages.length, 1);
@@ -4562,6 +4575,8 @@ export class BotManager {
       clearTimeout(state.saveTimer);
       state.saveTimer = null;
     }
+    // 热数据只留最近窗口，避免流式期间反复重写全量 turns
+    trimConversationTurns(state.record, this.turnRetention);
     state.saveChain = state.saveChain
       .then(() => this.store.save(state.record))
       .catch((error) => {

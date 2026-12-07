@@ -27,7 +27,7 @@ export interface ConversationRecord {
   /** 会话状态检查点：已覆盖的消息数（不含 system）与已触发的预算阈值 */
   checkpoint?: { covered: number; fired: number[] };
   messages: Message[];
-  /** 完整交流日志（UI 读取；同时追加到 log.jsonl） */
+  /** 最近保留的交流日志（UI 读取）；更早记录只在 log.jsonl */
   turns: TurnView[];
   clientTurns: Record<
     string,
@@ -44,6 +44,52 @@ export type ConversationLogEntry =
       user: TurnView["user"];
     }
   | { type: "turn.end"; at: number; turn: TurnView };
+
+/** conversation.json 默认保留的完整 Turn 数；更早的只在 log.jsonl */
+export const DEFAULT_TURN_RETENTION = 100;
+
+/** 解析保留轮数：空/非法用默认值，夹取 20..500 */
+export function turnRetention(value = process.env.HL_TURN_RETENTION): number {
+  const raw = typeof value === "string" ? value.trim() : "";
+  if (!raw) return DEFAULT_TURN_RETENTION;
+  const parsed = Number(raw);
+  if (!Number.isFinite(parsed)) return DEFAULT_TURN_RETENTION;
+  return Math.min(500, Math.max(20, Math.round(parsed)));
+}
+
+/**
+ * 只保留最近 retention 个已结束 Turn，所有 running Turn 原样保留。
+ * conversation.json 是热数据；更早的记录仍在 append-only 的 log.jsonl。
+ */
+export function trimConversationTurns(
+  record: ConversationRecord,
+  retention: number,
+): boolean {
+  if (!Array.isArray(record.turns)) return false;
+  const limit = Math.max(0, Math.trunc(retention));
+  const keep = new Set<string>();
+  let completed = 0;
+  for (let index = record.turns.length - 1; index >= 0; index -= 1) {
+    const turn = record.turns[index]!;
+    if (turn.status === "running") {
+      keep.add(turn.id);
+      continue;
+    }
+    if (completed < limit) {
+      keep.add(turn.id);
+      completed += 1;
+    }
+  }
+  if (keep.size === record.turns.length) return false;
+  record.turns = record.turns.filter((turn) => keep.has(turn.id));
+  const clientTurns = record.clientTurns as Record<string, { turnId: string }> | undefined;
+  if (clientTurns) {
+    for (const [clientTurnId, mapping] of Object.entries(clientTurns)) {
+      if (!keep.has(mapping.turnId)) delete clientTurns[clientTurnId];
+    }
+  }
+  return true;
+}
 
 /** 用户 Inbox 条目（W2a）：回复/问题/通知/失败送达 */
 export interface InboxEntry {
@@ -115,7 +161,8 @@ export class ConversationStore {
   }
 
   async save(record: ConversationRecord): Promise<void> {
-    await atomicWrite(this.conversationPath(record.botId), JSON.stringify(record, null, 2));
+    // 热数据文件：紧凑写，减少流式期间整份重写的序列化开销
+    await atomicWrite(this.conversationPath(record.botId), JSON.stringify(record));
   }
 
   /** 归档当前对话；空对话不生成文件。返回归档路径，未归档时返回 null。 */

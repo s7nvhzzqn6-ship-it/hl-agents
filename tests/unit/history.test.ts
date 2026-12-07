@@ -1,6 +1,16 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import type { ConversationLogEntry } from "../../packages/host/src/store.ts";
+import { mkdtemp, readFile, rm } from "node:fs/promises";
+import os from "node:os";
+import path from "node:path";
+import type { TurnView } from "@hl/protocol";
+import {
+  ConversationStore,
+  trimConversationTurns,
+  turnRetention,
+  type ConversationLogEntry,
+  type ConversationRecord,
+} from "../../packages/host/src/store.ts";
 import type { EpisodeRecord } from "../../packages/host/src/episodes.ts";
 import { rankHistory } from "../../packages/host/src/history.ts";
 
@@ -102,4 +112,92 @@ test("history: episode timeline answers ordering questions with timestamps", () 
   assert.equal(hits.length, 2);
   assert.equal(hits[0]?.at, "2026-11-27T03:00:00.000Z");
   assert.equal(hits[1]?.at, "2026-11-27T01:00:00.000Z");
+});
+
+function conversationWith(count: number): ConversationRecord {
+  const turns: TurnView[] = [];
+  const clientTurns: ConversationRecord["clientTurns"] = {};
+  for (let index = 0; index < count; index += 1) {
+    const entry = turn(
+      String(index),
+      new Date(Date.UTC(2026, 0, 1, 0, index)).toISOString(),
+      "u" + index,
+      "a" + index,
+    );
+    if (entry.type !== "turn.end") continue;
+    turns.push(entry.turn);
+    clientTurns[entry.turn.clientTurnId] = {
+      turnId: entry.turn.id,
+      status: entry.turn.status,
+    };
+  }
+  return {
+    schemaVersion: 1,
+    botId: "main",
+    createdAt: "",
+    updatedAt: "",
+    status: "idle",
+    usage: { inputTokens: 0, outputTokens: 0 },
+    messages: [],
+    turns,
+    clientTurns,
+  };
+}
+
+test("conversation store: retention parser falls back and clamps", () => {
+  assert.equal(turnRetention(undefined), 100);
+  assert.equal(turnRetention(""), 100);
+  assert.equal(turnRetention("abc"), 100);
+  assert.equal(turnRetention("5"), 20);
+  assert.equal(turnRetention("9999"), 500);
+  assert.equal(turnRetention("42"), 42);
+});
+
+test("conversation store: trim keeps newest turns and running turns", () => {
+  const record = conversationWith(5);
+  const running = turn("running", "2026-01-01T00:10:00.000Z", "running user");
+  if (running.type === "turn.end") {
+    running.turn.status = "running";
+    record.turns.push(running.turn);
+    record.clientTurns[running.turn.clientTurnId] = {
+      turnId: running.turn.id,
+      status: "running",
+    };
+  }
+
+  assert.equal(trimConversationTurns(record, 2), true);
+  assert.deepEqual(
+    record.turns.map((item) => item.id),
+    ["turn-3", "turn-4", "turn-running"],
+  );
+  assert.deepEqual(Object.keys(record.clientTurns).sort(), ["ct-3", "ct-4", "ct-running"]);
+  assert.equal(trimConversationTurns(record, 2), false);
+});
+
+test("conversation store: trim tolerates malformed turns", () => {
+  const record = conversationWith(1);
+  (record as unknown as { turns: unknown }).turns = null;
+  assert.equal(trimConversationTurns(record, 20), false);
+});
+
+test("conversation store: compact save round-trips and log keeps old turns", async () => {
+  const root = await mkdtemp(path.join(os.tmpdir(), "hl-store-"));
+  try {
+    const store = new ConversationStore(root);
+    const record = conversationWith(3);
+    await store.save(record);
+    const raw = await readFile(path.join(root, "bots", "main", "conversation.json"), "utf8");
+    assert.doesNotMatch(raw, /\n\s{2}"/, "conversation.json 应为紧凑 JSON");
+    const restored = await store.read("main");
+    assert.equal(restored?.turns.length, 3);
+    assert.equal(restored?.botId, "main");
+
+    for (let index = 0; index < 3; index += 1) {
+      await store.appendLog("main", turn(String(index), `2026-01-01T00:0${index}:00.000Z`, "u" + index, "a" + index));
+    }
+    const history = await store.history("main", 10);
+    assert.equal(history.entries.length, 3);
+  } finally {
+    await rm(root, { recursive: true, force: true });
+  }
 });

@@ -68,19 +68,19 @@ async function snapshot(ctx) {
   return await response.json();
 }
 
-async function waitForTurn(ctx, expected, timeoutMs = 240_000) {
+async function waitForTurn(ctx, beforeId, timeoutMs = 240_000) {
   const deadline = Date.now() + timeoutMs;
   while (Date.now() < deadline) {
     const snap = await snapshot(ctx);
     const last = snap.turns[snap.turns.length - 1];
-    if (snap.turns.length >= expected && last && last.status !== "running") return snap;
+    if (last && last.id !== beforeId && last.status !== "running") return snap;
     await sleep(500);
   }
   throw new Error("turn timed out after " + timeoutMs + "ms");
 }
 
 async function ask(ctx, text, id) {
-  const before = (await snapshot(ctx)).turns.length;
+  const before = (await snapshot(ctx)).turns.at(-1)?.id;
   const response = await fetch(ctx.server.url + "/api/bots/main/turns", {
     method: "POST",
     headers: { "Content-Type": "application/json", Cookie: ctx.cookie },
@@ -90,7 +90,7 @@ async function ask(ctx, text, id) {
     throw new Error("turn " + response.status + ": " + (await response.text()).slice(0, 300));
   }
   log(ctx, "asked: " + text.slice(0, 60));
-  const snap = await waitForTurn(ctx, before + 1);
+  const snap = await waitForTurn(ctx, before);
   const turn = snap.turns.find((entry) => entry.clientTurnId === id);
   if (!turn) throw new Error("turn not found: " + id);
   if (turn.status !== "done") {
@@ -320,10 +320,10 @@ for (const id of selected) {
     await start(ctx, id === "C1" || id === "C4" || id === "C8" ? 3000 : 200_000);
     const outcome = await cases[id](ctx);
     const snap = await snapshot(ctx);
-    const tokens = snap.turns.reduce(
-      (sum, turn) => sum + (turn.usage?.inputTokens ?? 0) + (turn.usage?.outputTokens ?? 0),
-      0,
-    );
+    // conversation.json 只保留最近窗口；累计用量看 conversation.usage
+    const tokens =
+      (snap.conversation?.usage?.inputTokens ?? 0) +
+      (snap.conversation?.usage?.outputTokens ?? 0);
     results.push({
       case: id,
       pass: outcome.pass,

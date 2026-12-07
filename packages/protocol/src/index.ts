@@ -197,6 +197,7 @@ export interface ConversationSnapshot {
   activeTurn: TurnView | null;
   lastSeq: number;
   epoch: string;
+  /** 仅表示 conversation.json 的保留窗口内还有更早；完整历史走 /history */
   hasMore: boolean;
   nextBefore?: string;
   contextUsage: ContextUsageView;
