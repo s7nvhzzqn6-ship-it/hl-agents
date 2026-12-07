@@ -28,6 +28,7 @@
   },
   "build": {
     "appId": "com.hl.agents",
+    "electronVersion": "45.5.0",
     "productName": "HL Agents",
     "copyright": "Copyright © 2026 haoqihan",
     "compression": "maximum",
@@ -82,7 +83,9 @@
     ],
     "linux": {
       "desktop": {
-        "MimeType": "text/plain;text/markdown;application/json;application/pdf;application/vnd.openxmlformats-officedocument.wordprocessingml.document;application/vnd.openxmlformats-officedocument.spreadsheetml.sheet;application/vnd.tcpdump.pcap;image/png;image/jpeg;image/gif;image/webp;image/svg+xml;video/mp4;video/webm;video/quicktime"
+        "entry": {
+          "MimeType": "text/plain;text/markdown;application/json;application/pdf;application/vnd.openxmlformats-officedocument.wordprocessingml.document;application/vnd.openxmlformats-officedocument.spreadsheetml.sheet;application/vnd.tcpdump.pcap;image/png;image/jpeg;image/gif;image/webp;image/svg+xml;video/mp4;video/webm;video/quicktime"
+        }
       }
     },
     "mac": {

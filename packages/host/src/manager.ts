@@ -3648,7 +3648,8 @@ export class BotManager {
           const entry = await lstat(cursor);
           if (entry.isSymbolicLink()) throw new HttpError(403, "FORBIDDEN", "symlinks are not writable");
         } catch (error) {
-          if (!(error instanceof HttpError) && (error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
+          if (error instanceof HttpError) throw error;
+          if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
         }
         if (cursor === basePath) break;
         cursor = path.dirname(cursor);
