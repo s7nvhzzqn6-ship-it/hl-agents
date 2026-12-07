@@ -587,7 +587,7 @@ function waitForPrompt(
         finish({ kind: "timeout", reason: "total", idleMs, elapsedMs });
       }
     }, pollMs);
-    timer.unref?.();
+    // 这是兜底定时器：即使提示词 Promise 永不 settle，也必须保持事件循环存活以便超时触发。
     prompt.then(
       (result) => finish({ kind: "ok", result }),
       (error) => {
