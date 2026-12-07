@@ -513,12 +513,20 @@ export class BotManager {
     });
   }
 
-  /** MCP 工具集合变化后延迟重建 runtime，避免周期刷新抖动 */
+  /** MCP 工具集合变化后延迟重建 runtime，避免周期刷新抖动。只重建启用了 MCP 的 Bot。 */
   private scheduleMcpRebuild(): void {
     if (this.mcpRebuildTimer) return;
     this.mcpRebuildTimer = setTimeout(() => {
       this.mcpRebuildTimer = null;
-      this.rebuildAllRuntimes();
+      const affected = new Set(this.botsAffectedByMcp());
+      if (affected.size > 0) {
+        this.providerCache.clear();
+        this.metaHarness = this.buildMetaHarness();
+        for (const state of this.states.values()) {
+          if (!affected.has(state.record.botId)) continue;
+          this.replaceRuntime(state);
+        }
+      }
       this.broadcastHost({ type: "mcp.changed", action: "refreshed" });
     }, 1_000);
     this.mcpRebuildTimer.unref?.();
