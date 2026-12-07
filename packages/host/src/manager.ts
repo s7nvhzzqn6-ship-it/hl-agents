@@ -113,6 +113,7 @@ import { knowledgeApi, type KnowledgeApi } from "./manager/knowledge-api.ts";
 import { vaultApi, type VaultApi } from "./manager/vault-api.ts";
 import { skillsApi, type SkillsApi } from "./manager/skills-api.ts";
 import { mcpApi, hasRunningTurn as mcpHasRunningTurn, reloadMcp as mcpReload, type McpApi } from "./manager/mcp-api.ts";
+import { collaborationTools, type CollaborationTools } from "./manager/tools/collaboration-tools.ts";
 import { memoryTools, type MemoryTools } from "./manager/tools/memory-tools.ts";
 import { knowledgeTools, type KnowledgeTools } from "./manager/tools/knowledge-tools.ts";
 import { vaultTools, type VaultTools } from "./manager/tools/vault-tools.ts";
@@ -198,7 +199,7 @@ interface ManagerOptions {
   config: AppConfig;
   provider: Provider;
   allowBash: boolean;
-  /** 生产入口默认开启 destructive 工具审批；测试可关闭 */
+  /** 默认关闭 destructive 工具审批；仅显式传 true 时启用 */
   requireToolApproval?: boolean;
   store: ConversationStore;
   settings: SettingsStore;
@@ -1806,8 +1807,9 @@ export class BotManager {
 
   private collaborationToolsFor(botId: string): Tool[] {
     return [
-      ...this.buildBotTools(botId),
+      ...this.buildDelegateTools(botId),
       ...this.buildNoteTools(botId),
+      ...this.buildHistoryTools(botId),
       ...this.buildKnowledgeTools(botId),
       ...this.buildVaultTools(botId),
       ...(botId === DEFAULT_BOT_ID ? this.buildAdminTools() : []),
@@ -2172,30 +2174,6 @@ export class BotManager {
       turnId: targetTurn.id,
       kind: pending.kind,
     });
-  }
-
-  /** 等待目标 Turn 结束（轮询；超时或中止时尝试取消目标 Turn） */
-  private async waitForTurn(
-    botId: string,
-    turnId: string,
-    signal: AbortSignal,
-  ): Promise<TurnView> {
-    const timeoutAt = Date.now() + 180_000;
-    for (;;) {
-      if (signal.aborted) {
-        await this.cancel(botId).catch(() => undefined);
-        throw new Error("delegation aborted");
-      }
-      const state = await this.ensureState(botId);
-      const turn = state.record.turns.find((entry) => entry.id === turnId);
-      if (!turn) throw new Error("delegated turn disappeared");
-      if (turn.status !== "running") return turn;
-      if (Date.now() > timeoutAt) {
-        await this.cancel(botId).catch(() => undefined);
-        throw new Error("delegation timed out");
-      }
-      await new Promise((resolve) => setTimeout(resolve, 300));
-    }
   }
 
   /** 每个 Bot 只有一条持续线程；没有 session id，也没有多会话 */
@@ -2569,8 +2547,9 @@ export class BotManager {
         : []),
     ];
     const collaboration = [
-      ...this.buildBotTools(botId),
+      ...this.buildDelegateTools(botId),
       ...this.buildNoteTools(botId),
+      ...this.buildHistoryTools(botId),
       ...this.buildKnowledgeTools(botId),
       ...(botId === DEFAULT_BOT_ID ? this.buildAdminTools() : []),
     ];
@@ -4575,6 +4554,7 @@ export interface BotManager
     VaultApi,
     SkillsApi,
     McpApi,
+    CollaborationTools,
     MemoryTools,
     KnowledgeTools,
     VaultTools,
@@ -4597,6 +4577,7 @@ Object.assign(
   vaultApi,
   skillsApi,
   mcpApi,
+  collaborationTools,
   memoryTools,
   knowledgeTools,
   vaultTools,

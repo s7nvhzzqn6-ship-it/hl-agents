@@ -11,10 +11,9 @@ interface Ctx {
   store: ConversationStore;
   episodes: EpisodeStore;
   retrievalCache: RetrievalCache;
-  delegateToBot(fromBotId: string, raw: string, task: string): Promise<string>;
 }
 
-/** 记忆与协作类工具：Bot 私有笔记、Bot 间异步委派、历史检索。 */
+/** 记忆类工具：Bot 私有笔记与历史检索。 */
 export const memoryTools = {
   buildNoteTools(this: Ctx, botId: string): Tool[] {
     const ok = (content: string): ToolResult => ({ ok: true, content });
@@ -88,54 +87,9 @@ export const memoryTools = {
     ];
   },
 
-  /** 专属知识库工具：每个 Bot 只能访问自己的 knowledge/，与 memory 完全分开 */
-
-  buildBotTools(this: Ctx, botId: string): Tool[] {
-    return [
-      {
-        name: "bot_delegate",
-        description:
-          "Start a task on another bot asynchronously and return immediately. " +
-          "The target works in the background; its result appears in this conversation when it finishes. " +
-          "Do not wait, poll, or keep this turn open for the result. Use it when another bot is better suited.",
-        risk: "write",
-        idempotent: false,
-        inputSchema: {
-          type: "object",
-          properties: {
-            to: { type: "string", description: "target bot name or id" },
-            task: { type: "string", description: "the task / message to send" },
-          },
-          required: ["to", "task"],
-          additionalProperties: false,
-        },
-        run: async (raw) => {
-          try {
-            const input = raw as { to?: unknown; task?: unknown };
-            if (typeof input.to !== "string" || !input.to.trim()) {
-              throw new Error("to is required");
-            }
-            if (typeof input.task !== "string" || !input.task.trim()) {
-              throw new Error("task is required");
-            }
-            const result = await this.delegateToBot(
-              botId,
-              input.to.trim(),
-              input.task.trim(),
-            );
-            return { ok: true, content: result };
-          } catch (error) {
-            const message = error instanceof Error ? error.message : String(error);
-            return {
-              ok: false,
-              content: message,
-              error: { code: "DELEGATE_FAILED", message, retryable: false },
-            };
-          }
-        },
-      },
-      createHistorySearchTool(botId, this.store, this.episodes, this.retrievalCache),
-    ];
+  /** 历史检索工具：按关键词与时间窗口检索已完成 Turn 与情景时间线 */
+  buildHistoryTools(this: Ctx, botId: string): Tool[] {
+    return [createHistorySearchTool(botId, this.store, this.episodes, this.retrievalCache)];
   },
 };
 

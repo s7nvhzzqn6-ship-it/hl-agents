@@ -40,7 +40,7 @@ export interface WebServerOptions {
   config: AppConfig;
   provider: Provider;
   allowBash?: boolean;
-  /** 生产入口默认开启 destructive 工具审批；测试可关闭 */
+  /** 默认关闭 destructive 工具审批；仅显式传 true 时启用 */
   requireToolApproval?: boolean;
   /** 对外展示的应用版本；桌面端传 app.getVersion() */
   version?: string;
