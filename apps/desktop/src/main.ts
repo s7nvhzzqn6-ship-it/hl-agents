@@ -623,7 +623,7 @@ ipcMain.on("hl:set-theme", (event, source: unknown) => {
   if (source !== "light" && source !== "dark" && source !== "system") return;
   nativeTheme.themeSource = source;
   const dark = source === "dark" || (source === "system" && nativeTheme.shouldUseDarkColors);
-  mainWindow.setBackgroundColor(dark ? "#101012" : "#fcfcfc");
+  mainWindow.setBackgroundColor(dark ? "#1c1c1e" : "#fbfbfd");
 });
 
 // 无边框主窗口：只允许主窗口自己控制窗口状态

@@ -48,7 +48,7 @@ export function createAppWindow(
     title: WINDOW_TITLE,
     frame: false,
     ...(iconPath ? { icon: iconPath } : {}),
-    backgroundColor: nativeTheme.shouldUseDarkColors ? "#101012" : "#fcfcfc",
+    backgroundColor: nativeTheme.shouldUseDarkColors ? "#1c1c1e" : "#fbfbfd",
     autoHideMenuBar: true,
     webPreferences: {
       preload: preloadPath,
