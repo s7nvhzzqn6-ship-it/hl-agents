@@ -3,7 +3,7 @@ import { mkdtemp, rm } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import test from "node:test";
-import { availableWorkspaceEnv, startWebServer, type RunningWebServer, type WebServerOptions } from "@hl/host";
+import { availableWorkspaceEnv, persistedWorkspaceEnv, startWebServer, type RunningWebServer, type WebServerOptions } from "@hl/host";
 import { FakeProvider } from "../fixtures/fake-provider.ts";
 
 function config(workspace: string) {
@@ -158,4 +158,20 @@ test("workspace env: WSL 不可用时视图回退到本机环境", () => {
     "windows",
     "本机环境保持不变",
   );
+});
+
+test("workspace env: 写入时同样夹紧，WSL 不可用不会把 wsl 落盘", () => {
+  assert.equal(
+    persistedWorkspaceEnv("wsl", "windows", { platform: "win32", wslSupported: false }),
+    "windows",
+  );
+  assert.equal(
+    persistedWorkspaceEnv("wsl", "windows", { platform: "win32", wslSupported: true }),
+    "wsl",
+  );
+  assert.equal(
+    persistedWorkspaceEnv(undefined, "wsl", { platform: "win32", wslSupported: false }),
+    "windows",
+  );
+  assert.equal(persistedWorkspaceEnv("wsl", "wsl", { platform: "linux", wslSupported: false }), "windows");
 });

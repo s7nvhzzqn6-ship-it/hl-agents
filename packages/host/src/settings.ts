@@ -302,6 +302,25 @@ export function availableWorkspaceEnv(
   return value;
 }
 
+/**
+ * 写入磁盘前把环境收成宿主真正可用的值。
+ * normalizeWorkspaceEnv 在 Windows 上会保留 wsl；WSL 不可用时这里再落到 windows。
+ */
+export function persistedWorkspaceEnv(
+  value: unknown,
+  fallback: WorkspaceEnvironment,
+  options: { platform?: string; wslSupported?: boolean } = {},
+): WorkspaceEnvironment {
+  const platform = options.platform ?? process.platform;
+  const normalized =
+    platform !== "win32"
+      ? "windows"
+      : value === "wsl" || value === "windows"
+        ? value
+        : fallback;
+  return availableWorkspaceEnv(normalized, { platform, wslSupported: options.wslSupported });
+}
+
 export async function resolveWorkspace(
   value: unknown,
   environment: WorkspaceEnvironment = "windows",
