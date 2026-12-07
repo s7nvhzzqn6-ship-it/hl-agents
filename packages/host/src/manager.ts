@@ -136,6 +136,12 @@ import { historyApi, type HistoryApi } from "./manager/history-api.ts";
 import { directoryApi, type DirectoryApi } from "./manager/directory-api.ts";
 import { prepareAttachmentContent } from "./manager/attachment-content.ts";
 import { createTurnAdmission, type TurnAdmission } from "./manager/turn-admission.ts";
+import {
+  createDelegationBackfill,
+  type BackfillCtx,
+  type DelegationBackfill,
+  type DelegationBackfillBook,
+} from "./manager/delegation-backfill.ts";
 export { MAX_UPLOAD_BYTES } from "./manager/uploads.ts";
 
 
@@ -197,22 +203,6 @@ export type RuntimeOptions = {
   codeAgentCapabilities?: Partial<Record<CodeAgentProvider, CodeAgentCapabilitySettings>>;
   workspaceEnv?: WorkspaceEnvironment;
   skillRegistry?: SkillRegistry;
-};
-
-/** @ 提及与 bot_delegate 共用的回填记录：目标 Turn 结束后统一写回来源对话 */
-type DelegationBackfill = {
-  kind: "mention" | "tool";
-  fromBotId: string;
-  targetId: string;
-  targetName: string;
-  task: string;
-  startedAt: number;
-  /** @ 提及在发起时就建好的影子 Turn；bot_delegate 在回填时新建结果 Turn */
-  fromTurnId?: string;
-  clientTurnId?: string;
-  /** bot_delegate 专用：超时定时器与防环边 */
-  timer?: NodeJS.Timeout;
-  edge?: string;
 };
 
 export { HttpError } from "./manager/errors.ts";
@@ -370,8 +360,8 @@ export class BotManager {
   private readonly soulCache = new Map<string, string>();
   private readonly memoryCache = new Map<string, string>();
   private readonly knowledgeSummaryCache = new Map<string, string>();
-  /** 进行中的跨 Bot 回填（@ 提及与 bot_delegate 共用）：目标 turnId → 来源与任务 */
-  private readonly pendingBackfills = new Map<string, DelegationBackfill>();
+  /** 进行中的跨 Bot 回填。登记仍在 forward/start，完成在 Turn 结束时。 */
+  private readonly delegationBackfill: DelegationBackfillBook = createDelegationBackfill();
   /** 工具发起的 Bot 间委派边（防 A→B→A 死锁） */
   private readonly activeDelegations = new Set<string>();
   /** destructive 工具待审批请求 */
@@ -2059,7 +2049,7 @@ export class BotManager {
     if (targetState.record.turns.some((turn) => turn.status === "running")) {
       throw new Error("target bot is busy: " + target.name);
     }
-    const pendingForFrom = [...this.pendingBackfills.values()].filter(
+    const pendingForFrom = [...this.delegationBackfill.pending.values()].filter(
       (entry) => entry.kind === "tool" && entry.fromBotId === fromBotId,
     );
     if (pendingForFrom.length >= MAX_PENDING_DELEGATIONS) {
@@ -2098,7 +2088,7 @@ export class BotManager {
     }
 
     const timer = setTimeout(() => {
-      const pending = this.pendingBackfills.get(started.turnId);
+      const pending = this.delegationBackfill.pending.get(started.turnId);
       if (!pending || pending.kind !== "tool") return;
       this.logger?.({
         event: "web.delegate.timeout",
@@ -2110,7 +2100,7 @@ export class BotManager {
     }, DELEGATION_TIMEOUT_MS);
     timer.unref?.();
 
-    this.pendingBackfills.set(started.turnId, {
+    this.delegationBackfill.pending.set(started.turnId, {
       kind: "tool",
       fromBotId,
       targetId: target.id,
@@ -2139,315 +2129,31 @@ export class BotManager {
    * 目标 Turn 终态后统一回填来源对话：@ 提及写回发起时留下的影子 Turn，
    * bot_delegate 新建一条结果 Turn；文件、上下文、落盘与通知共用同一套。
    */
+  /** 目标 Turn 结束后回填。登记留在 forward/start，完成逻辑在 delegation-backfill。 */
   private async completeDelegationBackfill(targetTurn: TurnView): Promise<void> {
-    const pending = this.pendingBackfills.get(targetTurn.id);
-    if (!pending) return;
-    this.pendingBackfills.delete(targetTurn.id);
-    if (pending.timer) clearTimeout(pending.timer);
-    if (pending.edge) this.activeDelegations.delete(pending.edge);
-
-    const done = targetTurn.status === "done";
-    const reply = (targetTurn.assistant?.content ?? "").trim();
-    const now = Date.now();
-    const files = done
-      ? await this.collectDelegationFiles(pending.targetId, targetTurn)
-      : [];
-    if (files.length > 0) {
-      targetTurn.files = files;
-      const targetState = this.states.get(pending.targetId);
-      if (targetState) await this.saveNow(targetState);
-    }
-    // 直接展示目标 Bot 的完整回复；只有对方没给下载链接时才补文件清单。
-    const base = reply || (done ? "（已完成，但没有文字结论）" : "");
-    const needsLinks = done && !linkedWorkspacePaths(base).length && files.length > 0;
-    const summary = needsLinks ? base + turnFilesNote(files) : base;
-    const content = done
-      ? summary
-      : "【" +
-        pending.targetName +
-        " 委派失败" +
-        (targetTurn.errorCode ? "（" + targetTurn.errorCode + "）" : "") +
-        "】" +
-        (summary ? "\n" + summary : "");
-    const status: TurnView["status"] = done
-      ? "done"
-      : targetTurn.status === "aborted"
-        ? "aborted"
-        : targetTurn.status === "interrupted"
-          ? "interrupted"
-          : "failed";
-
-    // 来源可能只是还没加载进内存（懒加载、热更新）：按 id 重新取，不能直接丢结果。
-    let from: ConversationState | null = null;
-    try {
-      from = await this.ensureState(pending.fromBotId);
-    } catch (error) {
-      this.logger?.({
-        event: "web.delegate.backfill.source_unavailable",
-        fromBotId: pending.fromBotId,
-        targetId: pending.targetId,
-        turnId: targetTurn.id,
-        kind: pending.kind,
-        error: error instanceof Error ? error.message : String(error),
-      });
-    }
-    if (!from) {
-      await this.deliverBackfillToInbox(pending, targetTurn, content, done);
-      return;
-    }
-
-    let turn: TurnView;
-    if (pending.kind === "mention" && pending.fromTurnId) {
-      const shadow = from.record.turns.find((entry) => entry.id === pending.fromTurnId);
-      // 懒加载会把旧 running Turn 标成 interrupted；拿到了真实终态就覆盖它。
-      if (!shadow || (shadow.status !== "running" && shadow.status !== "interrupted")) {
-        this.logger?.({
-          event: "web.delegate.backfill.shadow_missing",
-          fromBotId: pending.fromBotId,
-          targetId: pending.targetId,
-          fromTurnId: pending.fromTurnId,
-          status: shadow?.status,
-        });
-        await this.deliverBackfillToInbox(pending, targetTurn, content, done, from);
-        return;
-      }
-      shadow.status = status;
-      shadow.endedAt = targetTurn.endedAt ?? now;
-      if (files.length > 0) shadow.files = files;
-      if (shadow.assistant) {
-        shadow.assistant.content = content;
-        shadow.assistant.deliveryStatus = done ? "delivered" : "failed";
-      }
-      if (targetTurn.errorCode) shadow.errorCode = targetTurn.errorCode;
-      if (targetTurn.retryable !== undefined) shadow.retryable = targetTurn.retryable;
-      turn = shadow;
-    } else {
-      turn = {
-        id: "turn-" + randomUUID(),
-        botId: pending.fromBotId,
-        clientTurnId: "delegate-" + randomUUID(),
-        status,
-        startedAt: pending.startedAt,
-        endedAt: targetTurn.endedAt ?? now,
-        forwardedTo: pending.targetId,
-        ...(targetTurn.errorCode ? { errorCode: targetTurn.errorCode } : {}),
-        user: {
-          id: "msg-" + randomUUID(),
-          role: "user",
-          content: "",
-          createdAt: pending.startedAt,
-        },
-        assistant: {
-          id: "msg-" + randomUUID(),
-          role: "assistant",
-          content,
-          deliveryStatus: done ? "delivered" : "failed",
-          createdAt: now,
-        },
-        tools: [],
-        ...(files.length > 0 ? { files } : {}),
-      };
-      from.record.turns.push(turn);
-    }
-    if (pending.clientTurnId) {
-      from.record.clientTurns[pending.clientTurnId] = {
-        turnId: turn.id,
-        status: turn.status,
-        retryable: turn.retryable,
-      };
-    }
-    // 回填的 Turn 不代表来源 Bot 自己跑完了一轮：只有确实空闲时才收回 idle。
-    if (!this.hasOwnRunningTurn(from)) from.record.status = "idle";
-    from.record.updatedAt = new Date().toISOString();
-
-    // 写回来源上下文，用户追问时来源 Bot 才能引用这次委托结果。
-    const noteText = summary || targetTurn.errorCode || "无结果";
-    const noteFiles = linkedWorkspacePaths(noteText).length > 0 ? "" : turnFilesNote(files);
-    const note: Message = {
-      role: "user",
-      content:
-        "[后台委派结果] " +
-        pending.targetName +
-        (done ? " 完成「" : " 未能完成「") +
-        pending.task +
-        "」：\n" +
-        noteText.slice(0, 3_000) +
-        noteFiles,
-    };
-    from.runtime.appendContextMessage(note);
-    from.record.messages.push(note);
-    await this.saveNow(from);
-    await this.appendTurnEnd(from, turn);
-    await this.appendInboxTurnEnd(from, turn);
-    this.broadcastHost({ type: "bot.changed", id: pending.fromBotId, action: "turn.ended" });
-    this.broadcast(from, (seq) => ({
-      type: "conversation",
-      conversation: this.metaOf(from),
-      activeTurn: this.activeTurnOf(from),
-      lastSeq: from.seq,
+    const ctx: BackfillCtx = {
+      states: this.states,
+      registry: this.registry,
+      inbox: this.inbox,
+      inboxUnread: this.inboxUnread,
+      store: this.store,
+      activeDelegations: this.activeDelegations,
       epoch: this.epoch,
-      seq,
-    }));
-    if (pending.kind === "mention") {
-      // 影子 Turn 客户端已经见过；bot_delegate 的结果 Turn 是新增的，快照刷新即可。
-      this.broadcast(from, (seq) => ({
-        type: "turn.end",
-        turnId: turn.id,
-        status: turn.status,
-        errorCode: turn.errorCode,
-        seq,
-      }));
-    }
-  }
-
-  /**
-   * 来源对话还在，但结果只能进收件箱或死信时，在来源会话里留一条短说明。
-   * 侧栏未读要靠刷新才看得见；这条记录让打开对话的人不用猜结果去了哪。
-   */
-  private async noteBackfillFallback(
-    from: ConversationState,
-    pending: DelegationBackfill,
-    destination: "inbox" | "dead-letter",
-  ): Promise<void> {
-    const text =
-      destination === "inbox"
-        ? "【收件箱】" +
-          pending.targetName +
-          " 的委派结果没能写回原来的委托记录，已作为未读送到收件箱。"
-        : "【未送达】" +
-          pending.targetName +
-          " 的委派结果没能写回对话，收件箱也写入失败，已记入宿主的 delegation-backfill-dead-letter.jsonl。";
-    const now = Date.now();
-    const turn: TurnView = {
-      id: "turn-" + randomUUID(),
-      botId: pending.fromBotId,
-      clientTurnId: "backfill-notice-" + randomUUID(),
-      status: "done",
-      startedAt: now,
-      endedAt: now,
-      user: {
-        id: "msg-" + randomUUID(),
-        role: "user",
-        content: "",
-        createdAt: now,
-      },
-      assistant: {
-        id: "msg-" + randomUUID(),
-        role: "assistant",
-        content: text,
-        deliveryStatus: "delivered",
-        createdAt: now,
-      },
-      tools: [],
+      logger: this.logger,
+      ensureState: (botId) => this.ensureState(botId),
+      saveNow: (state) => this.saveNow(state as ConversationState),
+      collectDelegationFiles: (targetId, turn) => this.collectDelegationFiles(targetId, turn),
+      appendTurnEnd: (state, turn) => this.appendTurnEnd(state as ConversationState, turn),
+      appendInboxTurnEnd: (state, turn) => this.appendInboxTurnEnd(state as ConversationState, turn),
+      broadcastHost: (event) => this.broadcastHost(event),
+      broadcast: (state, make) => this.broadcast(state as ConversationState, make),
+      metaOf: (state) => this.metaOf(state as ConversationState),
+      activeTurnOf: (state) => this.activeTurnOf(state as ConversationState),
+      hasOwnRunningTurn: (state) => this.hasOwnRunningTurn(state as ConversationState),
+      linkedWorkspacePaths,
+      turnFilesNote,
     };
-    from.record.turns.push(turn);
-    const note: Message = { role: "user", content: text };
-    from.runtime.appendContextMessage(note);
-    from.record.messages.push(note);
-    if (!this.hasOwnRunningTurn(from)) from.record.status = "idle";
-    from.record.updatedAt = new Date().toISOString();
-    await this.saveNow(from);
-    await this.appendTurnEnd(from, turn);
-    this.broadcastHost({ type: "bot.changed", id: pending.fromBotId, action: "turn.ended" });
-    this.broadcast(from, (seq) => ({
-      type: "conversation",
-      conversation: this.metaOf(from),
-      activeTurn: this.activeTurnOf(from),
-      lastSeq: from.seq,
-      epoch: this.epoch,
-      seq,
-    }));
-  }
-
-  /** 来源 Bot 已不可用时的兜底：结果写进持久化 Inbox，不再静默丢弃 */
-  private async deliverBackfillToInbox(
-    pending: DelegationBackfill,
-    targetTurn: TurnView,
-    content: string,
-    done: boolean,
-    source: ConversationState | null = null,
-  ): Promise<void> {
-    const definition = await this.registry.get(pending.fromBotId).catch(() => null);
-    if (!definition || definition.status === "retired") {
-      this.logger?.({
-        event: "web.delegate.backfill.source_retired",
-        fromBotId: pending.fromBotId,
-        targetId: pending.targetId,
-        turnId: targetTurn.id,
-        kind: pending.kind,
-        result: content.slice(0, 1_000),
-      });
-    }
-    const firstLine = (content.split("\n")[0] ?? "").slice(0, 60);
-    const headline =
-      (done ? pending.targetName + "：" : pending.targetName + " 委派失败：") +
-      (firstLine || "已回复");
-    try {
-      await this.inbox.append({
-        id: "inbox-backfill-" + targetTurn.id,
-        botId: pending.fromBotId,
-        type: done ? "reply" : "failure",
-        title: "未读 · 未能写回对话，已放进收件箱 · " + headline,
-        turnId: targetTurn.id,
-        createdAt: targetTurn.endedAt ?? Date.now(),
-        read: false,
-      });
-    } catch (error) {
-      const deadLetter = await this.writeBackfillDeadLetter(pending, targetTurn, content, done);
-      if (source) await this.noteBackfillFallback(source, pending, "dead-letter");
-      this.logger?.({
-        event: "web.delegate.backfill.inbox_failed",
-        attention: "dead-letter",
-        fromBotId: pending.fromBotId,
-        targetId: pending.targetId,
-        turnId: targetTurn.id,
-        kind: pending.kind,
-        deadLetter,
-        error: error instanceof Error ? error.message : String(error),
-        result: content.slice(0, 1_000),
-      });
-      return;
-    }
-    this.inboxUnread.set(pending.fromBotId, (this.inboxUnread.get(pending.fromBotId) ?? 0) + 1);
-    this.broadcastHost({ type: "inbox.changed", id: pending.fromBotId, action: "appended" });
-    if (source) await this.noteBackfillFallback(source, pending, "inbox");
-    this.logger?.({
-      event: "web.delegate.backfill.delivered_to_inbox",
-      fromBotId: pending.fromBotId,
-      targetId: pending.targetId,
-      turnId: targetTurn.id,
-      kind: pending.kind,
-    });
-  }
-
-  /** Inbox 也写不进去时，至少把委派结果落到宿主数据目录，便于人工找回 */
-  private async writeBackfillDeadLetter(
-    pending: DelegationBackfill,
-    targetTurn: TurnView,
-    content: string,
-    done: boolean,
-  ): Promise<boolean> {
-    try {
-      await appendFile(
-        path.join(this.store.root, "delegation-backfill-dead-letter.jsonl"),
-        JSON.stringify({
-          at: new Date().toISOString(),
-          fromBotId: pending.fromBotId,
-          targetId: pending.targetId,
-          targetName: pending.targetName,
-          turnId: targetTurn.id,
-          kind: pending.kind,
-          status: done ? "done" : "failed",
-          attention: "dead-letter",
-          notice: "委派结果未能写回对话，收件箱也写入失败",
-          content,
-        }) + "\n",
-        { encoding: "utf8", mode: 0o600 },
-      );
-      return true;
-    } catch {
-      return false;
-    }
+    await this.delegationBackfill.complete(ctx, targetTurn);
   }
 
   /** 每个 Bot 只有一条持续线程；没有 session id，也没有多会话 */
@@ -3304,7 +3010,7 @@ export class BotManager {
         forwardedBy: fromBotId,
       });
       const targetDefinition = await this.registry.get(targetId).catch(() => null);
-      this.pendingBackfills.set(started.turnId, {
+      this.delegationBackfill.pending.set(started.turnId, {
         kind: "mention",
         fromBotId,
         fromTurnId: turnId,
