@@ -62,6 +62,41 @@ async function json<T>(url: string, init?: RequestInit): Promise<{ status: numbe
   return { status: response.status, body };
 }
 
+test("web skills: targeted runtime rebuild only replaces requested bots", async () => {
+  const dataDir = await mkdtemp(path.join(os.tmpdir(), "hl-skills-rebuild-"));
+  const workspace = await mkdtemp(path.join(os.tmpdir(), "hl-skills-rebuild-ws-"));
+  const server = await start(workspace, dataDir);
+  try {
+    const headers = { cookie: await authCookie(server) };
+    const created = await json<{ id: string }>(server.url + "/api/bots", {
+      method: "POST",
+      headers: { ...headers, "content-type": "application/json" },
+      body: JSON.stringify({ name: "Helper" }),
+    });
+    assert.equal(created.status, 201);
+    // 先把两个 Bot 都加载进内存
+    await json(server.url + "/api/bots/main/settings", { headers });
+    await json(server.url + `/api/bots/${created.body.id}/settings`, { headers });
+
+    const manager = server.manager as unknown as {
+      states: Map<string, { runtime: unknown }>;
+      rebuildRuntimesFor(botIds: string[]): Promise<void>;
+    };
+    const mainBefore = manager.states.get("main")?.runtime;
+    const helperBefore = manager.states.get(created.body.id)?.runtime;
+    assert.ok(mainBefore);
+    assert.ok(helperBefore);
+
+    await manager.rebuildRuntimesFor(["main"]);
+    assert.notEqual(manager.states.get("main")?.runtime, mainBefore);
+    assert.equal(manager.states.get(created.body.id)?.runtime, helperBefore);
+  } finally {
+    await server.close();
+    await rm(dataDir, { recursive: true, force: true });
+    await rm(workspace, { recursive: true, force: true });
+  }
+});
+
 test("web skills: auth, list, local dirs, detail, per-bot toggle and guards", async () => {
   const dataDir = await mkdtemp(path.join(os.tmpdir(), "hl-skills-web-"));
   const workspace = await mkdtemp(path.join(os.tmpdir(), "hl-skills-ws-"));

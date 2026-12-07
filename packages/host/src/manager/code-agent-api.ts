@@ -17,6 +17,7 @@ import {
   piFallbackModel,
   probeAdapterBinary,
   releaseWorkspaceAttach,
+  resolveAgentRuntimeEnv,
   resolveExecutorModel,
   resolvePiModelId,
   updateAdapter,
@@ -24,7 +25,7 @@ import {
 } from "@hl/code-agents";
 import { runtimeWorkspace, wslDistro } from "@hl/harness";
 import type { AppConfig, SkillRegistry } from "@hl/harness";
-import { agentRuntimeEnv, type AgentRuntimeEnv } from "@hl/code-agents";
+import type { AgentRuntimeEnv } from "@hl/code-agents";
 import type { WorkspaceEnvironment } from "@hl/protocol";
 import type {
   CodeAgentConfigView,
@@ -109,7 +110,7 @@ export const codeAgentApi = {
   async refreshCodeAgentViews(this: Ctx): Promise<CodeAgentProvidersView> {
     this.codeAgentViews = await listProviderViews();
     this.codeAgentViewsWsl = this.skills.wslSupported()
-      ? await listProviderViews(agentRuntimeEnv("wsl", wslDistro())).catch(() => [])
+      ? await listProviderViews(await resolveAgentRuntimeEnv("wsl")).catch(() => [])
       : [];
     return this.codeAgentProvidersView();
   },
@@ -382,10 +383,7 @@ export const codeAgentApi = {
         },
         agentArgs: launch.args,
         configOptions: this.codeAgentOptionsByProvider[settings.provider],
-        runtime: agentRuntimeEnv(
-          state.profile.workspaceEnv ?? "windows",
-          wslDistro(),
-        ),
+        runtime: await resolveAgentRuntimeEnv(state.profile.workspaceEnv ?? "windows"),
         onEvent: (event) =>
           this.broadcastHost({
             type: "code_agent.attach_event",
@@ -444,7 +442,7 @@ export const codeAgentApi = {
   ): Promise<CodeAgentProviderView> {
     const adapter = adapterFor(provider);
     if (!adapter) throw new HttpError(404, "UNKNOWN_PROVIDER", "code agent provider not found");
-    const runtime: AgentRuntimeEnv = agentRuntimeEnv(environment, wslDistro());
+    const runtime: AgentRuntimeEnv = await resolveAgentRuntimeEnv(environment);
     const probe = await probeAdapterBinary(adapter, runtime);
     const view: CodeAgentProviderView = {
       provider: adapter.provider,
@@ -483,7 +481,7 @@ export const codeAgentApi = {
     const adapter = adapterFor(provider);
     if (!adapter) throw new HttpError(404, "UNKNOWN_PROVIDER", "code agent provider not found");
     if (anyInstalling()) throw new HttpError(409, "INSTALL_BUSY", "已有安装任务在进行中");
-    const runtime: AgentRuntimeEnv = agentRuntimeEnv(environment, wslDistro());
+    const runtime: AgentRuntimeEnv = await resolveAgentRuntimeEnv(environment);
     const result = await installAdapter(
       adapter,
       (progress) => {
@@ -512,7 +510,7 @@ export const codeAgentApi = {
   ): Promise<{ view: CodeAgentProviderView; updated: boolean; message: string }> {
     const adapter = adapterFor(provider);
     if (!adapter) throw new HttpError(404, "UNKNOWN_PROVIDER", "code agent provider not found");
-    const runtime: AgentRuntimeEnv = agentRuntimeEnv(environment, wslDistro());
+    const runtime: AgentRuntimeEnv = await resolveAgentRuntimeEnv(environment);
     const result = await updateAdapter(
       adapter,
       (progress) => {

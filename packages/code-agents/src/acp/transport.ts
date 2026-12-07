@@ -1,6 +1,5 @@
 import { spawn, type ChildProcess } from "node:child_process";
-import { wslEnv } from "@hl/harness";
-import { toLinuxPath, type AgentRuntimeEnv, agentRuntimeEnv } from "../wsl-runtime.ts";
+import { type AgentRuntimeEnv, agentRuntimeEnv, agentSpawnSpec } from "../wsl-runtime.ts";
 
 export interface RpcError {
   code: number;
@@ -61,33 +60,18 @@ export class AcpTransport {
   constructor(options: TransportOptions) {
     this.options = options;
     const runtime = options.runtime ?? agentRuntimeEnv("windows");
-    if (runtime.environment === "wsl") {
-      // WSL 下 exe / cwd 都必须是 Linux 路径，由 wsl.exe 在发行版内启动
-      const linuxExe = toLinuxPath(options.exe);
-      const linuxCwd = toLinuxPath(options.cwd);
-      this.child = spawn(
-        "wsl.exe",
-        ["-d", runtime.distro, "--cd", linuxCwd, "--", linuxExe, ...options.args],
-        {
-          env: wslEnv(options.env, options.envKeys ?? []),
-          stdio: ["pipe", "pipe", "pipe"],
-          windowsHide: true,
-        },
-      );
-    } else {
-      // Windows 走 shell:true，路径含空格时必须手动加引号，否则 cmd 会把路径截断。
-      const exe =
-        process.platform === "win32" && !options.exe.startsWith('"')
-          ? `"${options.exe}"`
-          : options.exe;
-      this.child = spawn(exe, options.args, {
-        cwd: options.cwd,
-        env: options.env ?? process.env,
-        // Windows 上 .cmd 必须走 shell，否则 EINVAL / ENOENT
-        shell: process.platform === "win32",
-        stdio: ["pipe", "pipe", "pipe"],
-      });
-    }
+    const spec = agentSpawnSpec({
+      exe: options.exe,
+      args: options.args,
+      cwd: options.cwd,
+      env: options.env,
+      envKeys: options.envKeys,
+      runtime,
+    });
+    this.child = spawn(spec.command, spec.args, {
+      ...spec.options,
+      stdio: ["pipe", "pipe", "pipe"],
+    });
 
     this.child.stdout?.on("data", (chunk: Buffer) => this.consume(chunk.toString()));
     this.child.stderr?.on("data", (chunk: Buffer) => {

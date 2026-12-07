@@ -16,7 +16,8 @@ import { HttpError } from "./errors.ts";
 interface Ctx {
   skills: SkillLibrary;
   skillsView(): Promise<SkillLibrariesView>;
-  rebuildAllRuntimes(): void;
+  rebuildRuntimesFor(botIds: Iterable<string>): Promise<void>;
+  botsAffectedBySkill(name?: string, env?: WorkspaceEnvironment): string[];
   broadcastHost(event: HostEvent): void;
   withSkillCounts(view: SkillLibraryView, env: WorkspaceEnvironment): SkillLibraryView;
   skillEnabledCounts(env: WorkspaceEnvironment): Map<string, number>;
@@ -84,7 +85,7 @@ export const skillsApi = {
         confirm: input.confirm === true,
       });
       if ("installed" in result) {
-        this.rebuildAllRuntimes();
+        await this.rebuildRuntimesFor(this.botsAffectedBySkill(undefined, "windows"));
         this.broadcastHost({ type: "skill.changed", action: "installed" });
       }
       return result;
@@ -101,7 +102,7 @@ export const skillsApi = {
       const target = normalizeEnv(env);
       if (target === "wsl") await this.skills.addWslLocalDir(value);
       else await this.skills.addLocalDir(value);
-      this.rebuildAllRuntimes();
+      await this.rebuildRuntimesFor(this.botsAffectedBySkill(undefined, target));
       this.broadcastHost({ type: "skill.changed", action: "refreshed" });
       return await this.skillsView();
     } catch (error) {
@@ -117,7 +118,7 @@ export const skillsApi = {
       const target = normalizeEnv(env);
       if (target === "wsl") await this.skills.removeWslLocalDir(value);
       else await this.skills.removeLocalDir(value);
-      this.rebuildAllRuntimes();
+      await this.rebuildRuntimesFor(this.botsAffectedBySkill(undefined, target));
       this.broadcastHost({ type: "skill.changed", action: "refreshed" });
       return await this.skillsView();
     } catch (error) {
@@ -127,7 +128,7 @@ export const skillsApi = {
 
   async skillRefresh(this: Ctx): Promise<SkillLibrariesView> {
     await this.skills.refresh();
-    this.rebuildAllRuntimes();
+    await this.rebuildRuntimesFor(this.botsAffectedBySkill());
     this.broadcastHost({ type: "skill.changed", action: "refreshed" });
     return await this.skillsView();
   },
@@ -143,7 +144,7 @@ export const skillsApi = {
   async skillUpdate(this: Ctx, name: string, force: unknown): Promise<SkillSummaryView> {
     try {
       const skill = await this.skills.update(name, force === true);
-      this.rebuildAllRuntimes();
+      await this.rebuildRuntimesFor(this.botsAffectedBySkill(name, "windows"));
       this.broadcastHost({ type: "skill.changed", id: name, action: "updated" });
       return { ...skill, enabledBots: this.skillEnabledCounts("windows").get(name) ?? 0 };
     } catch (error) {
@@ -154,7 +155,7 @@ export const skillsApi = {
   async skillRollback(this: Ctx, name: string): Promise<SkillSummaryView> {
     try {
       const skill = await this.skills.rollback(name);
-      this.rebuildAllRuntimes();
+      await this.rebuildRuntimesFor(this.botsAffectedBySkill(name, "windows"));
       this.broadcastHost({ type: "skill.changed", id: name, action: "updated" });
       return { ...skill, enabledBots: this.skillEnabledCounts("windows").get(name) ?? 0 };
     } catch (error) {
@@ -165,7 +166,7 @@ export const skillsApi = {
   async skillUninstall(this: Ctx, name: string): Promise<void> {
     try {
       await this.skills.uninstall(name);
-      this.rebuildAllRuntimes();
+      await this.rebuildRuntimesFor(this.botsAffectedBySkill(name, "windows"));
       this.broadcastHost({ type: "skill.changed", id: name, action: "removed" });
     } catch (error) {
       return mapSkillError(error);
@@ -178,7 +179,7 @@ export const skillsApi = {
     }
     try {
       const view = await this.skills.writeContent(name, content);
-      this.rebuildAllRuntimes();
+      await this.rebuildRuntimesFor(this.botsAffectedBySkill(name, "windows"));
       this.broadcastHost({ type: "skill.changed", id: name, action: "updated" });
       return view;
     } catch (error) {

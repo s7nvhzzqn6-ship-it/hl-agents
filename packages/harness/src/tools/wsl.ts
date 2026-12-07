@@ -10,17 +10,19 @@ const UNC_PREFIX = "\\\\wsl$";
 const UNC_PATTERN = String.raw`^\\\\wsl(?:\$|\.localhost)\\[^\\]+`;
 
 let defaultDistroCache: string | undefined;
+let defaultDistroAsyncCache: string | undefined;
 
 const KEEPALIVE_MARKER = "hl-wsl-keepalive";
 const startedKeepalives = new Set<string>();
 
 /**
- * WSL 发行版名：优先 HL_WSL_DISTRO，否则读取系统默认发行版。
- * 用 `wsl.exe -l -v` 里带 * 的行判定；解析失败时回退 Ubuntu。
+ * 同步兜底：给同步 UI / 旧调用点用；异步链路优先 wslDistroAsync()。
+ * 优先 HL_WSL_DISTRO，否则读取系统默认发行版；解析失败时回退 Ubuntu。
  */
 export function wslDistro(): string {
   const configured = process.env.HL_WSL_DISTRO?.trim();
   if (configured) return configured;
+  if (defaultDistroAsyncCache) return defaultDistroAsyncCache;
   if (defaultDistroCache) return defaultDistroCache;
   try {
     const result = spawnSync("wsl.exe", ["-l", "-v"], {
@@ -39,6 +41,71 @@ export function wslDistro(): string {
     defaultDistroCache = "Ubuntu";
   }
   return defaultDistroCache;
+}
+
+/** 把 wsl.exe 的 UTF-16LE 输出（可能被当作 UTF-8 读入）还原成文本 */
+function decodeWslOutput(buffer: Buffer): string {
+  const utf8 = buffer.toString("utf8");
+  return utf8.includes("\0") ? buffer.toString("utf16le") : utf8;
+}
+
+/** 异步执行一次 wsl.exe 并收集 stdout，避免同步枚举发行版阻塞事件循环 */
+function captureWsl(
+  args: string[],
+  timeoutMs = 8_000,
+): Promise<{ code: number | null; stdout: Buffer }> {
+  return new Promise((resolve) => {
+    const child = spawn("wsl.exe", args, {
+      stdio: ["ignore", "pipe", "ignore"],
+      windowsHide: true,
+    });
+    const chunks: Buffer[] = [];
+    let settled = false;
+    let timer: NodeJS.Timeout;
+    const finish = (code: number | null): void => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      resolve({ code, stdout: Buffer.concat(chunks) });
+    };
+    timer = setTimeout(() => {
+      child.kill();
+      finish(null);
+    }, timeoutMs);
+    timer.unref?.();
+    child.stdout?.on("data", (chunk: Buffer) => chunks.push(chunk));
+    child.on("error", () => finish(null));
+    child.on("close", (code) => finish(code));
+  });
+}
+
+/**
+ * 异步解析默认 WSL 发行版。
+ * 执行手等异步链路优先用它；解析结果会回填同步缓存，兼容旧调用点。
+ */
+export async function wslDistroAsync(): Promise<string> {
+  const configured = process.env.HL_WSL_DISTRO?.trim();
+  if (configured) return configured;
+  if (defaultDistroAsyncCache) return defaultDistroAsyncCache;
+  if (process.platform !== "win32") {
+    defaultDistroAsyncCache = defaultDistroCache ?? "Ubuntu";
+    return defaultDistroAsyncCache;
+  }
+  const { code, stdout } = await captureWsl(["-l", "-v"]);
+  if (code === 0) {
+    const lines = decodeWslOutput(stdout)
+      .split(/\r?\n/)
+      .map((line) => line.trim().replace(/\s+/g, " "));
+    const marked = lines.find((line) => /^\*\s+\S+/.test(line));
+    const name = marked?.match(/^\*\s+(\S+)/)?.[1];
+    if (name) {
+      defaultDistroAsyncCache = name;
+      defaultDistroCache = name;
+      return name;
+    }
+  }
+  defaultDistroAsyncCache = defaultDistroCache ?? "Ubuntu";
+  return defaultDistroAsyncCache;
 }
 
 /** 判断路径是否为 WSL 文件系统的 UNC 形式 */

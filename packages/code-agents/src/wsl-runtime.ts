@@ -3,6 +3,7 @@ import os from "node:os";
 import path from "node:path";
 import {
   wslDistro,
+  wslDistroAsync,
   wslEnv,
   wslHome as wslDistroHome,
   wslUncToLinux,
@@ -20,9 +21,19 @@ export interface AgentRuntimeEnv {
 
 export function agentRuntimeEnv(
   environment: WorkspaceEnvironment = "windows",
-  distro = wslDistro(),
+  distro = environment === "wsl" ? wslDistro() : "",
 ): AgentRuntimeEnv {
   return { environment, distro };
+}
+
+/** 异步解析执行手运行环境；WSL 发行版枚举不会阻塞事件循环 */
+export async function resolveAgentRuntimeEnv(
+  environment: WorkspaceEnvironment = "windows",
+): Promise<AgentRuntimeEnv> {
+  return {
+    environment,
+    distro: environment === "wsl" ? await wslDistroAsync() : "",
+  };
 }
 
 /** 执行手家目录：windows 用宿主 home，wsl 用发行版内 home */
@@ -79,6 +90,59 @@ export interface AgentRunResult {
   timedOut: boolean;
 }
 
+export interface AgentSpawnSpec {
+  command: string;
+  args: string[];
+  options: {
+    cwd?: string;
+    env?: NodeJS.ProcessEnv;
+    shell?: boolean;
+    windowsHide?: boolean;
+  };
+}
+
+/**
+ * 宿主 / WSL 统一启动参数：路径转换、wsl.exe 包装与 Windows 引号规则都收在这里。
+ * 调用方只负责给可执行文件、参数和工作目录。
+ */
+export function agentSpawnSpec(input: {
+  exe: string;
+  args: string[];
+  cwd?: string;
+  env?: NodeJS.ProcessEnv;
+  envKeys?: readonly string[];
+  runtime?: AgentRuntimeEnv;
+}): AgentSpawnSpec {
+  const runtime = input.runtime ?? agentRuntimeEnv("windows");
+  if (runtime.environment === "wsl") {
+    return {
+      command: "wsl.exe",
+      args: [
+        "-d",
+        runtime.distro,
+        ...(input.cwd ? ["--cd", toLinuxPath(input.cwd)] : []),
+        "--",
+        toLinuxPath(input.exe),
+        ...input.args,
+      ],
+      options: {
+        env: wslEnv(input.env, input.envKeys ?? []),
+        windowsHide: true,
+      },
+    };
+  }
+  return {
+    command: quoteForShell(input.exe),
+    args: input.args,
+    options: {
+      cwd: input.cwd,
+      env: input.env ?? process.env,
+      shell: process.platform === "win32",
+      windowsHide: true,
+    },
+  };
+}
+
 /** 短命令（版本探测、npm 安装等）按环境执行 */
 export async function runAgentCommand(
   command: string,
@@ -92,32 +156,19 @@ export async function runAgentCommand(
     runtime?: AgentRuntimeEnv;
   } = {},
 ): Promise<AgentRunResult> {
-  const runtime = options.runtime ?? agentRuntimeEnv("windows");
   const timeoutMs = options.timeoutMs ?? 8_000;
-  const child =
-    runtime.environment === "wsl"
-      ? spawn(
-          "wsl.exe",
-          [
-            "-d",
-            runtime.distro,
-            ...(options.cwd ? ["--cd", toLinuxPath(options.cwd)] : []),
-            "--",
-            toLinuxPath(command),
-            ...args,
-          ],
-          {
-            env: wslEnv(options.env, options.envKeys ?? []),
-            stdio: ["ignore", "pipe", "pipe"],
-            windowsHide: true,
-          },
-        )
-      : spawn(quoteForShell(command), args, {
-          cwd: options.cwd,
-          env: options.env ?? process.env,
-          shell: process.platform === "win32",
-          stdio: ["ignore", "pipe", "pipe"],
-        });
+  const spec = agentSpawnSpec({
+    exe: command,
+    args,
+    cwd: options.cwd,
+    env: options.env,
+    envKeys: options.envKeys,
+    runtime: options.runtime,
+  });
+  const child = spawn(spec.command, spec.args, {
+    ...spec.options,
+    stdio: ["ignore", "pipe", "pipe"],
+  });
 
   return await new Promise<AgentRunResult>((resolve) => {
     let stdout = "";

@@ -15,7 +15,8 @@ interface Ctx {
   maxContextChars: number;
   defaults: { workspace: string; maxSteps: number; maxToolCalls: number };
   refreshConnectorPackages(): Promise<void>;
-  rebuildAllRuntimes(): void;
+  rebuildRuntimesFor(botIds: Iterable<string>): Promise<void>;
+  botsAffectedByConnector(id?: string): string[];
   withConnectorBotCounts(views: ConnectorView[]): Promise<ConnectorView[]>;
 }
 
@@ -63,33 +64,38 @@ export const connectorApi = {
     skipped?: Array<{ id: string; reason: string }>;
   }> {
     const result = await this.connectors.install(input);
-    if (input.confirm) await this.refreshConnectorPackages();
+    if (input.confirm) {
+      await this.refreshConnectorPackages();
+      await this.rebuildRuntimesFor(this.botsAffectedByConnector());
+    }
     return { ...result, connectors: await this.withConnectorBotCounts(result.connectors) };
   },
 
   async connectorAddLocalDir(this: Ctx, dir: string): Promise<ConnectorView[]> {
     const views = await this.connectors.addLocalDir(dir);
     await this.refreshConnectorPackages();
+    await this.rebuildRuntimesFor(this.botsAffectedByConnector());
     return await this.withConnectorBotCounts(views);
   },
 
   async connectorRemoveLocalDir(this: Ctx, dir: string): Promise<ConnectorView[]> {
     const views = await this.connectors.removeLocalDir(dir);
     await this.refreshConnectorPackages();
+    await this.rebuildRuntimesFor(this.botsAffectedByConnector());
     return await this.withConnectorBotCounts(views);
   },
 
   async connectorSetEnabled(this: Ctx, id: string, enabled: boolean): Promise<ConnectorView[]> {
     const views = await this.connectors.setEnabled(id, enabled);
     await this.refreshConnectorPackages();
-    this.rebuildAllRuntimes();
+    await this.rebuildRuntimesFor(this.botsAffectedByConnector(id));
     return await this.withConnectorBotCounts(views);
   },
 
   async connectorSetTrusted(this: Ctx, id: string, trusted: boolean): Promise<ConnectorView[]> {
     const views = await this.connectors.setTrusted(id, trusted);
     await this.refreshConnectorPackages();
-    this.rebuildAllRuntimes();
+    await this.rebuildRuntimesFor(this.botsAffectedByConnector(id));
     return await this.withConnectorBotCounts(views);
   },
 
@@ -105,7 +111,7 @@ export const connectorApi = {
   async connectorUpdate(this: Ctx, id: string, force = false): Promise<ConnectorView> {
     const view = await this.connectors.update(id, force);
     await this.refreshConnectorPackages();
-    this.rebuildAllRuntimes();
+    await this.rebuildRuntimesFor(this.botsAffectedByConnector(id));
     const [counted] = await this.withConnectorBotCounts([view]);
     return counted ?? view;
   },
@@ -113,7 +119,7 @@ export const connectorApi = {
   async connectorRollback(this: Ctx, id: string): Promise<ConnectorView> {
     const view = await this.connectors.rollback(id);
     await this.refreshConnectorPackages();
-    this.rebuildAllRuntimes();
+    await this.rebuildRuntimesFor(this.botsAffectedByConnector(id));
     const [counted] = await this.withConnectorBotCounts([view]);
     return counted ?? view;
   },
@@ -121,7 +127,7 @@ export const connectorApi = {
   async connectorUninstall(this: Ctx, id: string): Promise<void> {
     await this.connectors.uninstall(id);
     await this.refreshConnectorPackages();
-    this.rebuildAllRuntimes();
+    await this.rebuildRuntimesFor(this.botsAffectedByConnector(id));
   },
 
   connectorVerifyBridgeToken(this: Ctx, header: string | undefined): boolean {

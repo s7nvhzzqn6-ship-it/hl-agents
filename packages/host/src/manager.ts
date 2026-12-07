@@ -25,6 +25,7 @@ import {
   agentRuntimeEnv,
   ensurePiMcpAdapter,
   piMcpAdapterEntry,
+  resolveAgentRuntimeEnv,
   resolveExecutorModel,
   runtimePath,
   toLinuxPath,
@@ -32,7 +33,7 @@ import {
   type AgentRuntimeEnv,
 } from "@hl/code-agents";
 import { existsSync } from "node:fs";
-import { chmod, copyFile, lstat, mkdir, readFile, realpath, rename, rm, stat, writeFile } from "node:fs/promises";
+import { appendFile, chmod, copyFile, lstat, mkdir, readFile, realpath, rename, rm, stat, writeFile } from "node:fs/promises";
 import { atomicWrite, type AppConfig, type HarnessOptions, type McpServerConfig, type SkillRegistry } from "@hl/harness";
 import type {
   CodeAgentCapabilitySettings,
@@ -769,6 +770,71 @@ export class BotManager {
     }
   }
 
+  /**
+   * 只重建指定 Bot 的 runtime。
+   * 重建前按 Bot 自己的环境预热技能注册表，避免 WSL 专属目录在 createRuntime 里同步扫描。
+   */
+  private async rebuildRuntimesFor(botIds: Iterable<string>): Promise<void> {
+    const ids = [...new Set(botIds)];
+    if (ids.length === 0) return;
+    this.providerCache.clear();
+    this.metaHarness = this.buildMetaHarness();
+    for (const botId of ids) {
+      const state = this.states.get(botId);
+      if (!state) continue;
+      const env = state.profile.workspaceEnv ?? "windows";
+      // 先刷新注册表，再计算 enabledSkills；否则 undefined 的 Bot 会拿到旧的默认技能列表。
+      const skillRegistry = await this.prepareBotSkillRegistry(state.profile, env);
+      const options = this.runtimeOptionsFor(state);
+      options.skillRegistry = skillRegistry;
+      this.replaceRuntime(state, options);
+    }
+  }
+
+  /** 技能库变化后，找出启用了该技能的 Bot；name 省略表示该环境所有可见技能的 Bot */
+  private botsAffectedBySkill(name?: string, env?: WorkspaceEnvironment): string[] {
+    const ids: string[] = [];
+    for (const state of this.states.values()) {
+      const stateEnv = state.profile.workspaceEnv ?? "windows";
+      if (env && stateEnv !== env) continue;
+      const explicit = stateEnv === "wsl" ? state.profile.enabledSkillsWsl : state.profile.enabledSkills;
+      if (name) {
+        if (explicit === undefined || explicit.includes(name)) ids.push(state.record.botId);
+      } else if (this.enabledSkillsFor(state.profile, stateEnv).length > 0) {
+        ids.push(state.record.botId);
+      }
+    }
+    return ids;
+  }
+
+  /** MCP server 变化后，找出启用了该 server 的 Bot；name 省略表示所有启用 MCP 的 Bot */
+  private botsAffectedByMcp(name?: string): string[] {
+    const ids: string[] = [];
+    for (const state of this.states.values()) {
+      const explicit = state.profile.enabledMcpServers;
+      if (name) {
+        if (explicit === undefined || explicit.includes(name)) ids.push(state.record.botId);
+      } else if (this.enabledMcpServersFor(state.profile).length > 0) {
+        ids.push(state.record.botId);
+      }
+    }
+    return ids;
+  }
+
+  /** 连接器变化后，找出启用了该连接器的 Bot；id 省略表示所有启用连接器的 Bot */
+  private botsAffectedByConnector(id?: string): string[] {
+    const ids: string[] = [];
+    for (const state of this.states.values()) {
+      const explicit = state.profile.enabledConnectors;
+      if (id) {
+        if (explicit === undefined || explicit.includes(id)) ids.push(state.record.botId);
+      } else if (this.enabledConnectorsFor(state.profile).length > 0) {
+        ids.push(state.record.botId);
+      }
+    }
+    return ids;
+  }
+
   /** 设置变更后只重建输入真正变化的 Bot，避免「改一处、整表重建」 */
   private rebuildChangedRuntimes(): void {
     this.providerCache.clear();
@@ -825,9 +891,8 @@ export class BotManager {
   ): Promise<BotSettingsView> {
     const state = await this.ensureState(botId);
     if (env === "wsl" && !this.skills.wslSupported()) return this.botSettingsView(botId);
-    const registry = this.skills.registryForProfile(this.skillDirsFor(state.profile, env), env);
-    await registry.refresh();
-    this.rebuildAllRuntimes();
+    // rebuildRuntimesFor 会先刷新该 Bot 的技能注册表，这里不再重复扫描。
+    await this.rebuildRuntimesFor([botId]);
     this.broadcastHost({ type: "skill.changed", action: "refreshed" });
     return this.botSettingsView(botId);
   }
@@ -854,7 +919,7 @@ export class BotManager {
   ): Promise<{ args?: string[]; env?: Record<string, string> }> {
     const root = path.join(this.store.root, "code-agents", "launch");
     const safeId = botId.replace(/[^A-Za-z0-9_-]/g, "_");
-    const runtime: AgentRuntimeEnv = agentRuntimeEnv(workspaceEnv, wslDistro());
+    const runtime: AgentRuntimeEnv = await resolveAgentRuntimeEnv(workspaceEnv);
     const isWsl = workspaceEnv === "wsl";
     // 宿主路径按运行环境转换成执行手可见的路径
     const agentPath = (value: string): string => runtimePath(value, runtime);
@@ -2227,9 +2292,20 @@ export class BotManager {
     content: string,
     done: boolean,
   ): Promise<void> {
+    const definition = await this.registry.get(pending.fromBotId).catch(() => null);
+    if (!definition || definition.status === "retired") {
+      this.logger?.({
+        event: "web.delegate.backfill.source_retired",
+        fromBotId: pending.fromBotId,
+        targetId: pending.targetId,
+        turnId: targetTurn.id,
+        kind: pending.kind,
+        result: content.slice(0, 1_000),
+      });
+    }
     const firstLine = (content.split("\n")[0] ?? "").slice(0, 60);
-    await this.inbox
-      .append({
+    try {
+      await this.inbox.append({
         id: "inbox-backfill-" + targetTurn.id,
         botId: pending.fromBotId,
         type: done ? "reply" : "failure",
@@ -2239,8 +2315,21 @@ export class BotManager {
         turnId: targetTurn.id,
         createdAt: targetTurn.endedAt ?? Date.now(),
         read: false,
-      })
-      .catch(() => undefined);
+      });
+    } catch (error) {
+      const deadLetter = await this.writeBackfillDeadLetter(pending, targetTurn, content, done);
+      this.logger?.({
+        event: "web.delegate.backfill.inbox_failed",
+        fromBotId: pending.fromBotId,
+        targetId: pending.targetId,
+        turnId: targetTurn.id,
+        kind: pending.kind,
+        deadLetter,
+        error: error instanceof Error ? error.message : String(error),
+        result: content.slice(0, 1_000),
+      });
+      return;
+    }
     this.inboxUnread.set(pending.fromBotId, (this.inboxUnread.get(pending.fromBotId) ?? 0) + 1);
     this.broadcastHost({ type: "inbox.changed", id: pending.fromBotId, action: "appended" });
     this.logger?.({
@@ -2250,6 +2339,34 @@ export class BotManager {
       turnId: targetTurn.id,
       kind: pending.kind,
     });
+  }
+
+  /** Inbox 也写不进去时，至少把委派结果落到宿主数据目录，便于人工找回 */
+  private async writeBackfillDeadLetter(
+    pending: DelegationBackfill,
+    targetTurn: TurnView,
+    content: string,
+    done: boolean,
+  ): Promise<boolean> {
+    try {
+      await appendFile(
+        path.join(this.store.root, "delegation-backfill-dead-letter.jsonl"),
+        JSON.stringify({
+          at: new Date().toISOString(),
+          fromBotId: pending.fromBotId,
+          targetId: pending.targetId,
+          targetName: pending.targetName,
+          turnId: targetTurn.id,
+          kind: pending.kind,
+          status: done ? "done" : "failed",
+          content,
+        }) + "\n",
+        { encoding: "utf8", mode: 0o600 },
+      );
+      return true;
+    } catch {
+      return false;
+    }
   }
 
   /** 每个 Bot 只有一条持续线程；没有 session id，也没有多会话 */

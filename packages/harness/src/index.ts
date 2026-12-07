@@ -39,6 +39,7 @@ export {
   wslAvailable,
   wslDirectoryExists,
   wslDistro,
+  wslDistroAsync,
   wslEnv,
   wslHome,
   wslKeepAlive,

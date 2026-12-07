@@ -8,7 +8,7 @@ import {
   wslLinuxToUnc,
   wslUncToLinux,
 } from "@hl/harness";
-import { agentRuntimeEnv, binaryPath, quoteForShell, toLinuxPath } from "@hl/code-agents";
+import { agentRuntimeEnv, agentSpawnSpec, binaryPath, quoteForShell, toLinuxPath } from "@hl/code-agents";
 import { adapterFor } from "@hl/code-agents";
 
 test("wsl paths: Linux 绝对路径转 UNC 并可还原", () => {
@@ -86,6 +86,27 @@ test("wsl env: 未声明的键不进 WSLENV，避免把整个 process.env 带进
 test("wsl env: 重复声明不会产生重复项", () => {
   const env = wslEnv({ WSLENV: "FOO" }, ["FOO", "FOO"]);
   assert.equal(env.WSLENV, "FOO");
+});
+
+test("code agents: WSL 启动参数统一转换路径并包一层 wsl.exe", () => {
+  const spec = agentSpawnSpec({
+    exe: "C:\\Users\\Some User\\.hl\\code-agents\\pi",
+    args: ["--mode", "rpc"],
+    cwd: "C:\\Users\\Some User\\project",
+    runtime: agentRuntimeEnv("wsl", "Ubuntu"),
+  });
+  assert.equal(spec.command, "wsl.exe");
+  assert.deepEqual(spec.args, [
+    "-d",
+    "Ubuntu",
+    "--cd",
+    "/mnt/c/Users/Some User/project",
+    "--",
+    "/mnt/c/Users/Some User/.hl/code-agents/pi",
+    "--mode",
+    "rpc",
+  ]);
+  assert.equal(spec.options.windowsHide, true);
 });
 
 test("code agents: Windows shell 下含路径的命令自动加引号", () => {

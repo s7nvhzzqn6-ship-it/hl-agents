@@ -24,7 +24,8 @@ interface Ctx {
   mcpImportPaths: Array<{ path: string; label: string }>;
   states: Map<string, { record: { turns: Array<{ status: string }> }; profile: BotSettings }>;
   enabledMcpServersFor(profile: BotSettings): string[];
-  rebuildAllRuntimes(): void;
+  rebuildRuntimesFor(botIds: Iterable<string>): Promise<void>;
+  botsAffectedByMcp(name?: string): string[];
   broadcastHost(event: HostEvent): void;
   mcpView(): Promise<McpServerView[]>;
 }
@@ -77,7 +78,7 @@ export async function reloadMcp(
   assertMcpIdle(ctx);
   const effective = await ctx.mcpServers.effective(ctx.mcpFileServers);
   await ctx.mcp.reload(effective);
-  ctx.rebuildAllRuntimes();
+  await ctx.rebuildRuntimesFor(ctx.botsAffectedByMcp(name));
   ctx.broadcastHost({ type: "mcp.changed", id: name, action });
 }
 
@@ -206,7 +207,7 @@ export const mcpApi = {
       throw new HttpError(409, "MCP_DISABLED", "enable the server before restarting it");
     }
     await this.mcp.restart(name);
-    this.rebuildAllRuntimes();
+    await this.rebuildRuntimesFor(this.botsAffectedByMcp(name));
     this.broadcastHost({ type: "mcp.changed", id: name, action: "restarted" });
     return this.mcpView();
   },

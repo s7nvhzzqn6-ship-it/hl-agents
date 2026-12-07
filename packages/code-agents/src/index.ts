@@ -3,14 +3,16 @@ export type { CodeAgentAdapter } from "./adapters.ts";
 
 export {
   agentRuntimeEnv,
+  agentSpawnSpec,
   quoteForShell,
+  resolveAgentRuntimeEnv,
   runAgentCommand,
   runtimePath,
   toLinuxPath,
   wslAgentsHome,
   wslHome,
 } from "./wsl-runtime.ts";
-export type { AgentRunResult, AgentRuntimeEnv } from "./wsl-runtime.ts";
+export type { AgentRunResult, AgentRuntimeEnv, AgentSpawnSpec } from "./wsl-runtime.ts";
 
 export { AuthRequiredError, CodeAgentClient } from "./acp/client.ts";
 export type {
