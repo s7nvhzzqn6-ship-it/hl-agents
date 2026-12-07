@@ -105,7 +105,7 @@ export function Sidebar({
       <aside
         style={{ "--sidebar-width": sidebarWidth + "px" } as React.CSSProperties}
         className={
-          "fixed inset-y-0 left-0 z-40 flex w-[286px] shrink-0 flex-col border-r border-black/[0.07] bg-[#fcfcfc]/90 backdrop-blur-2xl md:relative md:z-auto md:translate-x-0 md:bg-[#fcfcfc]/70 " +
+          "app-sidebar fixed inset-y-0 left-0 z-40 flex w-[286px] shrink-0 flex-col border-r md:relative md:z-auto md:translate-x-0 " +
           (sidebarResizing ? "transition-none" : "transition-all duration-300 ease-out") +
           " " +
           (rail ? "md:w-[60px]" : "md:w-[var(--sidebar-width)]") +
@@ -113,9 +113,9 @@ export function Sidebar({
           (drawerOpen ? "translate-x-0 shadow-2xl" : "-translate-x-full")
         }
       >
-        <div className="desktop-drag flex h-[66px] shrink-0 items-center gap-2 border-b border-black/[0.06] px-3">
+        <div className="titlebar desktop-drag flex shrink-0 items-center gap-2 px-3">
           {!rail ? (
-            <span className="min-w-0 flex-1 truncate text-[12px] font-semibold tracking-[0.16em] text-zinc-500">
+            <span className="sidebar-label min-w-0 flex-1 truncate">
               BOTS
             </span>
           ) : null}
@@ -149,7 +149,10 @@ export function Sidebar({
                   event.preventDefault();
                   onOpenBotSettings(mainBotEntry.id);
                 }}
-                className="relative mx-auto mb-1 flex h-10 w-10 items-center justify-center rounded-2xl border border-black/[0.14] bg-black/[0.05]"
+                className={
+                  "relative mx-auto mb-1 flex h-10 w-10 items-center justify-center rounded-2xl border border-black/[0.14] bg-black/[0.05] " +
+                  (mainBotEntry.id === botId ? "source-rail-active" : "")
+                }
               >
                 <span className="flex h-8 w-8 items-center justify-center rounded-full">
                   <BotAvatar
@@ -164,7 +167,7 @@ export function Sidebar({
                 <span
                   title={presenceLabel(mainPresence)}
                   className={
-                    "absolute bottom-0 right-0 h-2.5 w-2.5 rounded-full ring-2 ring-[#fcfcfc] " +
+                    "presence-ring absolute bottom-0 right-0 h-2.5 w-2.5 rounded-full " +
                     presenceDotClass(mainPresence)
                   }
                 />
@@ -187,8 +190,8 @@ export function Sidebar({
                   onOpenBotSettings(mainBotEntry.id);
                 }}
                 className={
-                  "group relative mb-1 w-full rounded-xl px-2.5 py-2.5 text-left transition " +
-                  (mainBotEntry.id === botId ? "bg-black/[0.06]" : "hover:bg-black/[0.04]")
+                  "source-row group relative mb-1 w-full px-2.5 py-2 text-left transition " +
+                  (mainBotEntry.id === botId ? "source-row-active" : "")
                 }
               >
                 <div className="relative flex items-center gap-2.5">
@@ -209,7 +212,7 @@ export function Sidebar({
                       <span className="truncate text-[14px] font-semibold">
                         {mainBotEntry.name}
                       </span>
-                      <span className="rounded-full bg-black/[0.08] px-1.5 py-px text-[10px] text-zinc-700">
+                      <span className="source-chip rounded-full bg-black/[0.08] px-1.5 py-px text-[11px] text-zinc-700">
                         主
                       </span>
                       <UnreadBadge count={mainBotEntry.unread} />
@@ -239,7 +242,7 @@ export function Sidebar({
                         event.stopPropagation();
                         onOpenBotSettings(mainBotEntry.id);
                       }}
-                      className="flex h-8 w-8 items-center justify-center rounded-md text-zinc-500 transition hover:bg-black/[0.05] hover:text-zinc-700 md:h-6 md:w-6"
+                      className="source-action flex h-8 w-8 items-center justify-center rounded-md text-zinc-500 transition hover:bg-black/[0.05] hover:text-zinc-700 md:h-7 md:w-7"
                       aria-label={"配置 " + mainBotEntry.name}
                       title="Bot 配置（右键）"
                     >
@@ -283,7 +286,7 @@ export function Sidebar({
               <button
                 type="button"
                 onClick={() => onCreateBot()}
-                className="flex h-6 w-6 items-center justify-center rounded-md bg-black/[0.03] text-zinc-500 transition hover:bg-black/[0.07] hover:text-zinc-800"
+                className="flex h-7 w-7 items-center justify-center rounded-md bg-black/[0.03] text-zinc-500 transition hover:bg-black/[0.07] hover:text-zinc-800"
                 aria-label="新建 Bot"
                 title="新建 Bot"
               >
@@ -302,13 +305,13 @@ export function Sidebar({
                 onChange={(event) => setBotSearch(event.target.value)}
                 placeholder="搜索 Bot…"
                 spellCheck={false}
-                className="h-8 w-full rounded-lg border border-black/[0.08] bg-white pl-8 pr-7 text-[12px] text-zinc-800 placeholder:text-zinc-400 focus:border-black/[0.16] focus:outline-none"
+                className="field h-8 w-full rounded-lg border border-black/[0.08] bg-white pl-8 pr-7 text-[12px] text-zinc-800 placeholder:text-zinc-400 focus:outline-none"
               />
               {botSearch ? (
                 <button
                   type="button"
                   onClick={() => setBotSearch("")}
-                  className="absolute right-2.5 top-1/2 flex h-4 w-4 -translate-y-1/2 items-center justify-center rounded text-zinc-400 transition hover:bg-black/[0.05] hover:text-zinc-700"
+                  className="absolute right-1.5 top-1/2 flex h-6 w-6 -translate-y-1/2 items-center justify-center rounded text-zinc-400 transition hover:bg-black/[0.05] hover:text-zinc-700"
                   aria-label="清除搜索"
                 >
                   <XIcon size={10} />
@@ -456,8 +459,8 @@ export function Sidebar({
               className={
                 "pointer-events-none absolute inset-y-0 left-1/2 w-px -translate-x-1/2 transition-colors " +
                 (sidebarResizing
-                  ? "bg-black/30"
-                  : "bg-transparent group-hover:bg-black/20 group-focus-visible:bg-black/20")
+                  ? "bg-[var(--accent)]"
+                  : "bg-transparent group-hover:bg-[var(--accent)] group-focus-visible:bg-[var(--accent)]")
               }
             />
           </div>

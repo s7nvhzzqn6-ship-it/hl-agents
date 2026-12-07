@@ -219,7 +219,7 @@ export function App() {
       document.documentElement.dataset.theme = dark ? "dark" : "light";
       document
         .querySelector('meta[name="theme-color"]')
-        ?.setAttribute("content", dark ? "#101012" : "#fcfcfc");
+        ?.setAttribute("content", dark ? "#1c1c1e" : "#fbfbfd");
     };
     apply();
     // 桌面端：让窗口背景跟随应用内主题，而不是操作系统
@@ -876,7 +876,7 @@ export function App() {
           </div>
         ) : null}
         <div className={knowledgeOpen || memoryOpen || vaultOpen || skillsOpen || mcpOpen || connectorsOpen || scheduledOpen || workflowsOpen ? "hidden" : "flex min-h-0 min-w-0 flex-1 flex-col"}>
-        <header className="desktop-drag flex h-[66px] shrink-0 items-center gap-3 border-b border-black/[0.06] px-3 sm:px-6">
+        <header className="titlebar desktop-drag flex shrink-0 items-center gap-2 px-3 sm:px-5">
           <button
             type="button"
             onClick={() => sidebar.openDrawer()}
@@ -1189,7 +1189,7 @@ export function App() {
             role="dialog"
             aria-modal="true"
             aria-label={approval.source === "workflow" ? "工作流审批" : "危险操作确认"}
-            className="relative w-full max-w-xl rounded-2xl border border-black/[0.08] bg-white p-5 shadow-[0_40px_120px_-24px_rgba(0,0,0,0.35)]"
+            className="sheet relative w-full max-w-xl p-5"
           >
             {approval.source === "workflow" ? (
               <>
