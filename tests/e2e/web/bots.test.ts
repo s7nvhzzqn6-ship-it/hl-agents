@@ -362,15 +362,23 @@ test("web: conversation.json 只保留最近窗口，旧轮次留在 history", a
 
     const recordPath = path.join(dataDir, "bots", "main", "conversation.json");
     const readRecord = async (): Promise<{
-      turns: Array<{ id: string }>;
+      turns: Array<{ id: string; status: string }>;
       messages: Array<{ role: string; content: string }>;
     }> => JSON.parse(await readFile(recordPath, "utf8"));
     let record = await readRecord();
-    for (let attempt = 0; attempt < 50 && record.turns.at(-1)?.id !== expectedLastId; attempt += 1) {
+    // 流式期间落盘的最后一轮仍是 running，trim 会额外保留它（20 + 1）；
+    // 必须等终态落盘再断言长度，否则读到的是中间快照。
+    const lastTurnSettled = (): boolean => {
+      const last = record.turns.at(-1);
+      if (!last || last.id !== expectedLastId) return false;
+      return last.status !== "running";
+    };
+    for (let attempt = 0; attempt < 100 && !lastTurnSettled(); attempt += 1) {
       await new Promise((resolve) => setTimeout(resolve, 20));
       record = await readRecord();
     }
     assert.equal(record.turns.at(-1)?.id, expectedLastId, "最后一轮应已落盘");
+    assert.notEqual(record.turns.at(-1)?.status, "running", "最后一轮应已结束落盘");
     assert.equal(record.turns.length, 20);
 
     const logPath = path.join(dataDir, "bots", "main", "log.jsonl");

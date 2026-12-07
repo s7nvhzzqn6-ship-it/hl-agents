@@ -7,6 +7,7 @@ import type {
   SkillView,
 } from "@hl/protocol";
 import { api, ApiError } from "../core/index.ts";
+import { workspaceEnvOptions, workspaceEnvShortLabel, workspacePathPlaceholder } from "./app/helpers.ts";
 import { readViewCache, writeViewCache } from "./app/view-cache.ts";
 import {
   CheckIcon,
@@ -271,7 +272,11 @@ export function SkillsPage({
     try {
       setLibraries(writeViewCache("skills", await api.skillAddLocalDir(value, env)));
       setLocalPaths((paths) => ({ ...paths, [env]: "" }));
-      setNotice(env === "wsl" ? "已添加 WSL 扫描目录" : "已添加本地目录");
+      setNotice(
+        env === "wsl"
+          ? "已添加 WSL 扫描目录"
+          : `已添加 ${workspaceEnvShortLabel(env, libraries?.hostPlatform)} 扫描目录`,
+      );
     } catch (error) {
       fail(error);
     } finally {
@@ -303,14 +308,21 @@ export function SkillsPage({
     }
   }
 
-  /** 两个环境各一组：Windows 用宿主技能库，WSL 用发行版内目录（只读） */
+  const hostPlatform = libraries?.hostPlatform;
+  const envOptions = useMemo(
+    () => workspaceEnvOptions(hostPlatform, libraries?.wslSupported),
+    [hostPlatform, libraries?.wslSupported],
+  );
+
+  /** 只按宿主可用的环境分组：macOS / Linux 不展示 WSL，Windows 未装 WSL 也不展示 */
   const groups = useMemo(() => {
     const term = query.trim().toLowerCase();
-    const build = (env: "windows" | "wsl") => {
+    const build = (env: "windows" | "wsl", label: string) => {
       const view: SkillLibraryView | undefined = libraries?.[env];
       const all = view?.skills ?? [];
       return {
         env,
+        label,
         view,
         skills: all.filter((skill) => {
           if (origin !== "all" && skill.origin !== origin) return false;
@@ -321,8 +333,8 @@ export function SkillsPage({
         local: all.filter((skill) => skill.origin === "local").length,
       };
     };
-    return [build("windows"), build("wsl")];
-  }, [libraries, query, origin]);
+    return envOptions.map(({ env, label }) => build(env, label));
+  }, [libraries, query, origin, envOptions]);
 
   return (
     <div className="flex h-full min-h-0 flex-col bg-[var(--bg)]" data-testid="skills-page">
@@ -332,7 +344,12 @@ export function SkillsPage({
           <div className="text-[15px] font-medium leading-5">Skills</div>
           <div className="truncate text-[11px] text-zinc-500">
             {libraries
-              ? `Windows ${groups[0]!.total} 个（已安装 ${groups[0]!.managed}）· WSL ${groups[1]!.total} 个（本地 ${groups[1]!.local}）`
+              ? groups
+                  .map(
+                    (group) =>
+                      `${group.label} ${group.total} 个（已安装 ${group.managed} · 本地 ${group.local}）`,
+                  )
+                  .join(" · ")
               : "正在加载…"}
           </div>
         </div>
@@ -481,17 +498,11 @@ export function SkillsPage({
                 <div className="text-[13px] font-medium text-zinc-900">
                   {group.env === "wsl"
                     ? `WSL · Linux 扫描目录${libraries?.wslDistro ? `（${libraries.wslDistro}）` : ""}`
-                    : "Windows 本地扫描目录"}
+                    : `${group.label} 本地扫描目录`}
                 </div>
                 <span className="text-[11px] text-zinc-500">只读，不改动原目录</span>
               </div>
-              {group.env === "wsl" && libraries && !libraries.wslSupported ? (
-                <div className="mt-2.5 text-[11px] text-zinc-500">
-                  当前宿主没有可用的 WSL，无法扫描 Linux 目录。
-                </div>
-              ) : (
-                <>
-                  <div className="mt-2.5 space-y-1.5">
+              <div className="mt-2.5 space-y-1.5">
                     {(group.view?.localDirs ?? []).map((dir) => (
                       <div
                         key={dir}
@@ -521,9 +532,7 @@ export function SkillsPage({
                       onChange={(event) =>
                         setLocalPaths((paths) => ({ ...paths, [group.env]: event.target.value }))
                       }
-                      placeholder={
-                        group.env === "wsl" ? "/home/you/skills" : "D:\\path\\to\\skills"
-                      }
+                      placeholder={workspacePathPlaceholder(group.env, hostPlatform, "skills")}
                       spellCheck={false}
                       className="h-8 min-w-0 flex-1 rounded-lg border border-black/[0.08] bg-white px-2.5 text-[12px] text-zinc-900 placeholder:text-zinc-400 focus:border-black/[0.18] focus:outline-none"
                     />
@@ -537,8 +546,6 @@ export function SkillsPage({
                       添加
                     </button>
                   </div>
-                </>
-              )}
               {group.view?.warnings?.length ? (
                 <div className="mt-2 space-y-1 text-[11px] text-amber-700">
                   {group.view.warnings.slice(0, 3).map((warning) => (
@@ -593,7 +600,7 @@ export function SkillsPage({
             <section key={group.env} className="space-y-2">
               <div className="flex items-center gap-2">
                 <div className="text-[12px] font-medium text-zinc-700">
-                  {group.env === "wsl" ? "WSL · Linux 技能" : "Windows 技能"}
+                  {group.env === "wsl" ? "WSL · Linux 技能" : `${group.label} 技能`}
                 </div>
                 <span className="text-[11px] text-zinc-500">
                   {group.total} 个 · 已安装 {group.managed} · 本地 {group.local}
@@ -640,9 +647,7 @@ export function SkillsPage({
               </div>
               {!loading && group.skills.length === 0 ? (
                 <p className="rounded-xl bg-black/[0.03] px-3 py-6 text-center text-[12px] text-zinc-500">
-                  {group.env === "wsl" && libraries && !libraries.wslSupported
-                    ? "当前宿主没有可用的 WSL"
-                    : "没有匹配的技能"}
+                  没有匹配的技能
                 </p>
               ) : null}
             </section>

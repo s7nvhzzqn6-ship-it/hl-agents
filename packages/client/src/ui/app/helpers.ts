@@ -1,4 +1,10 @@
-import type { AttachmentView, BotSummary, ServerEvent, TurnView } from "@hl/protocol";
+import type {
+  AttachmentView,
+  BotSummary,
+  ServerEvent,
+  TurnView,
+  WorkspaceEnvironment,
+} from "@hl/protocol";
 import type { GrokPhase } from "../bot-avatar.tsx";
 
 export type Connection = "connecting" | "open" | "reconnecting";
@@ -373,6 +379,67 @@ export function presenceLabel(presence: BotPresence): string {
   if (presence === "error") return "异常";
   if (presence === "paused") return "已暂停";
   return "离线";
+}
+
+/** 本机环境的展示名；内部键沿用 windows 以兼容旧配置与已存数据 */
+export function nativeEnvLabel(platform?: string): string {
+  if (platform === "darwin") return "macOS";
+  if (platform === "linux") return "Linux";
+  if (platform === "win32") return "Windows";
+  return "本机";
+}
+
+export function workspaceEnvLabel(env: WorkspaceEnvironment, platform?: string): string {
+  return env === "wsl" ? "WSL · Linux" : nativeEnvLabel(platform);
+}
+
+export function workspaceEnvShortLabel(env: WorkspaceEnvironment, platform?: string): string {
+  return env === "wsl" ? "WSL" : nativeEnvLabel(platform);
+}
+
+export interface WorkspaceEnvOption {
+  env: WorkspaceEnvironment;
+  label: string;
+}
+
+/**
+ * 只返回宿主真正可用的环境：
+ * - 非 Windows 宿主只有本机环境，绝不出现 WSL；
+ * - Windows 宿主在 WSL 可用时才追加 WSL。
+ */
+export function workspaceEnvOptions(
+  platform?: string,
+  wslSupported?: boolean,
+): WorkspaceEnvOption[] {
+  const options: WorkspaceEnvOption[] = [{ env: "windows", label: nativeEnvLabel(platform) }];
+  if (platform === "win32" && wslSupported) options.push({ env: "wsl", label: "WSL · Linux" });
+  return options;
+}
+
+/** 随宿主平台切换的路径占位符，避免 macOS / Linux 上出现 D:\\ 示例 */
+export function workspacePathPlaceholder(
+  env: WorkspaceEnvironment,
+  platform?: string,
+  kind: "project" | "skills" | "directory" = "project",
+): string {
+  if (env === "wsl") return kind === "directory" ? "/home/you" : `/home/you/${kind}`;
+  if (platform === "darwin") return kind === "directory" ? "/Users/you" : `/Users/you/${kind}`;
+  if (platform === "linux") return kind === "directory" ? "/home/you" : `/home/you/${kind}`;
+  if (platform === "win32") {
+    if (kind === "skills") return "D:\\path\\to\\skills";
+    if (kind === "project") return "D:\\path\\to\\workspace";
+    return "D:\\path";
+  }
+  return kind === "directory" ? "/path/to" : `/path/to/${kind}`;
+}
+
+/** 工作区输入框下方的一句话说明，按宿主平台给出真实执行环境 */
+export function workspaceEnvHint(env: WorkspaceEnvironment, platform?: string): string {
+  if (env === "wsl") return "填写或选择 WSL 中的 Linux 绝对路径，命令在 WSL Linux 环境执行。";
+  if (platform === "darwin") return "填写或选择 macOS 绝对路径，命令直接在本机执行。";
+  if (platform === "linux") return "填写或选择 Linux 绝对路径，命令直接在本机执行。";
+  if (platform === "win32") return "填写或选择 Windows 绝对路径，命令使用 Git Bash 执行。";
+  return "填写或选择宿主机上的绝对路径，命令在本机执行。";
 }
 
 

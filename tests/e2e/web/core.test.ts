@@ -1,4 +1,4 @@
-import test from "node:test";
+import test, { describe } from "node:test";
 import assert from "node:assert/strict";
 import { mkdir, mkdtemp, readdir, readFile, rm, symlink, writeFile } from "node:fs/promises";
 import os from "node:os";
@@ -27,7 +27,10 @@ import {
   PrefixProvider,
 } from "../../fixtures/web-harness.ts";
 
-test("web: auth, continuous conversation, streaming and persistence", async () => {
+// 每个用例都自建临时工作区、数据目录和 0 号随机端口，互不共享状态；
+// 串行执行时这个文件约占整套测试的一半时间，因此在这里做文件内并发。
+describe("web e2e", { concurrency: 4 }, () => {
+  test("web: auth, continuous conversation, streaming and persistence", async () => {
   const workspace = await mkdtemp(path.join(os.tmpdir(), "hl-web-ws-"));
   const dataDir = path.join(workspace, "web");
   let server: RunningWebServer | null = null;
@@ -2745,4 +2748,5 @@ test("web: third turn waits in a short queue instead of failing", async () => {
     await server?.close().catch(() => undefined);
     await rm(workspace, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 });
   }
+  });
 });

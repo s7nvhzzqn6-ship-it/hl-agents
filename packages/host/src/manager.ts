@@ -247,6 +247,8 @@ interface ManagerOptions {
   mcpServers?: McpServerStore;
   /** 可导入的其它客户端配置；省略时使用常见默认路径（Claude Desktop / Cursor / CodeBuddy / Codex） */
   mcpImportPaths?: Array<string | { path: string; label?: string }>;
+  /** 测试可注入执行手探测快照；省略时启动时真实探测 */
+  codeAgentViews?: CodeAgentProviderView[];
   /** 连接器包库；省略时按 dataDir 默认创建 */
   connectors?: ConnectorLibrary;
   epoch: string;
@@ -306,6 +308,8 @@ export class BotManager {
   private codeAgentViews: CodeAgentProviderView[] = [];
   /** WSL 环境下的执行手探测快照 */
   private codeAgentViewsWsl: CodeAgentProviderView[] = [];
+  /** 测试注入的探测快照；存在时跳过启动时的真实探测 */
+  private readonly injectedCodeAgentViews?: CodeAgentProviderView[];
   /** 按 provider 注入执行手进程的环境（模型凭据 + 隔离的 pi 配置目录） */
   private codeAgentEnvByProvider: Record<string, Record<string, string>> = {};
   /** 按 provider 注入的会话级配置项（thinking / sandbox 等） */
@@ -418,6 +422,7 @@ export class BotManager {
 
   constructor(options: ManagerOptions) {
     this.config = options.config;
+    this.injectedCodeAgentViews = options.codeAgentViews;
     this.workspace = options.config.workspace;
     this.provider = options.provider;
     this.allowBash = options.allowBash;
@@ -560,7 +565,8 @@ export class BotManager {
     if (!file) return;
     let next: McpServerConfig[];
     try {
-      const loaded = await loadConfig({ path: file });
+      // MCP 热重载只读 mcp.servers，不应被缺少 API Key 阻断（桌面端允许无 key 启动）。
+      const loaded = await loadConfig({ path: file, allowMissingApiKey: true });
       next = loaded.mcp?.servers ?? [];
     } catch (error) {
       this.logger?.({
@@ -618,7 +624,12 @@ export class BotManager {
     await this.mcp.init();
     // 启动时准备执行手环境并探测一次状态；失败不影响 host 启动
     await this.prepareCodeAgentEnv().catch(() => undefined);
-    await this.refreshCodeAgentViews().catch(() => undefined);
+    if (this.injectedCodeAgentViews) {
+      this.codeAgentViews = this.injectedCodeAgentViews;
+      this.codeAgentViewsWsl = [];
+    } else {
+      await this.refreshCodeAgentViews().catch(() => undefined);
+    }
     this.startConfigWatch();
     const bots = await this.registry.list();
     for (const bot of bots) {
@@ -2728,6 +2739,8 @@ export class BotManager {
       maxToolCalls: this.defaults.maxToolCalls,
       defaultWorkspace: this.defaults.workspace,
       defaultWorkspaceEnv: this.defaults.workspaceEnv,
+      hostPlatform: process.platform,
+      wslSupported: this.skills.wslSupported(),
       hostName: this.defaults.hostName,
       fallbackModel: this.fallbackModel,
       uiFontSize: this.defaults.uiFontSize,
@@ -2817,6 +2830,7 @@ export class BotManager {
       groups,
       workspace: state.profile.workspace,
       workspaceEnv: state.profile.workspaceEnv ?? "windows",
+      hostPlatform: process.platform,
       model: state.profile.model,
       models: this.models.map((entry) => entry.name),
       maxSteps: state.profile.maxSteps,
@@ -3665,7 +3679,11 @@ export class BotManager {
     if (info && !info.isFile()) throw new HttpError(400, "NOT_A_FILE", "path is not a file");
     // 符号链接可能把文件指到工作区外，按真实路径再校验一次
     const realBase = await realpath(basePath).catch(() => basePath);
-    const realTarget = await realpath(target).catch(() => target);
+    // 目标还不存在时 realpath 会失败；必须回退到 realBase + 相对路径，
+    // 否则 macOS 上 /var 与 /private/var 不一致会被误判成逃出工作区。
+    const realTarget = await realpath(target).catch(() =>
+      path.join(realBase, path.relative(basePath, target)),
+    );
     if (!isInsidePath(realTarget, realBase)) {
       throw new HttpError(403, "FORBIDDEN", "path escapes workspace");
     }

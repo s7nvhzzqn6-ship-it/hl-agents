@@ -38,7 +38,12 @@ export async function saveSetupConfig(input: SetupInput): Promise<string> {
   if (!PROVIDERS.has(kind)) throw new Error("不支持的模型供应商");
   const model = text(input.model, "模型 ID");
   const baseUrl = text(input.baseUrl, "接口地址");
-  const apiKey = text(input.apiKey, "API Key");
+  const apiKey =
+    typeof input.apiKey === "string"
+      ? input.apiKey.trim()
+      : input.apiKey === undefined || input.apiKey === null
+        ? ""
+        : text(input.apiKey, "API Key");
   const workspace = path.resolve(
     text(input.workspace, "工作目录").replace(/^~(?=$|[\\/])/, os.homedir()),
   );
@@ -51,14 +56,18 @@ export async function saveSetupConfig(input: SetupInput): Promise<string> {
     "  kind: " + JSON.stringify(kind),
     "  base_url: " + JSON.stringify(baseUrl),
     "  model: " + JSON.stringify(model),
-    "  api_key: " + JSON.stringify(apiKey),
+    ...(apiKey ? ["  api_key: " + JSON.stringify(apiKey)] : []),
     "workspace: " + JSON.stringify(workspace),
     "max_steps: 16",
     "",
   ].join("\n");
   await writeFile(temp, body, { mode: 0o600 });
   try {
-    const config = await loadConfig({ path: temp, cwd: path.dirname(target) });
+    const config = await loadConfig({
+      path: temp,
+      cwd: path.dirname(target),
+      allowMissingApiKey: true,
+    });
     await ensureWorkspace(config);
     await rename(temp, target);
     return target;

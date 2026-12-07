@@ -80,7 +80,13 @@ export async function startEmbeddedHost(options: {
   // （host 禁止把 / 或 $HOME 当工作区，从安装目录启动也不能落到程序目录）
   const home = process.env.HL_HOME ?? path.join(os.homedir(), ".hl");
   const baseCwd = process.env.HL_DESKTOP_CWD ?? path.join(home, "workspace");
-  const config = await loadConfig({ path: process.env.HL_DESKTOP_CONFIG, cwd: baseCwd });
+  // 桌面端允许首次启动没有 Key：主界面和本地服务照常启动，
+  // 用户在「全局设置 → 模型」里补上 Key 后即可对话。
+  const config = await loadConfig({
+    path: process.env.HL_DESKTOP_CONFIG,
+    cwd: baseCwd,
+    allowMissingApiKey: true,
+  });
   await ensureWorkspace(config);
   const lanEnabled = config.lan === true || process.env.HL_DESKTOP_LAN === "1";
   const provider = createProvider({

@@ -7,6 +7,7 @@ import os from "node:os";
 import path from "node:path";
 import { promisify } from "node:util";
 import type { CompletionRequest, Provider, ProviderEvent } from "@hl/ai";
+import { listProviderViews } from "@hl/code-agents";
 import { startWebServer } from "@hl/host";
 import type { RunningWebServer } from "@hl/host";
 import type { BotSettingsView, CodeAgentProviderView } from "@hl/protocol";
@@ -76,6 +77,12 @@ async function json<T>(url: string, init?: RequestInit): Promise<{ status: numbe
   return { status: response.status, body };
 }
 
+/** CI 未安装执行手；注入 ready 快照，让 e2e 只测设置接口行为而不依赖本机环境 */
+async function readyCodeAgentViews(): Promise<CodeAgentProviderView[]> {
+  const views = await listProviderViews();
+  return views.map((view) => ({ ...view, status: "ready" as const }));
+}
+
 test("code agents e2e: 主 Bot 与工作 Bot 都能挂执行手，接口暴露安装状态", async () => {
   const dataDir = await mkdtemp(path.join(os.tmpdir(), "hl-code-e2e-"));
   const botsDir = path.join(dataDir, "bots-registry");
@@ -115,6 +122,7 @@ test("code agents e2e: 主 Bot 与工作 Bot 都能挂执行手，接口暴露�
     skillsDir: path.join(dataDir, "skills"),
     skillLocalDirs: [],
     skillsWslSupported: () => false,
+    codeAgentViews: await readyCodeAgentViews(),
     port: 0,
   });
 
@@ -423,6 +431,7 @@ test("code agents e2e: 挂执行手不移除内置工具，只在提示词中引
     skillsDir: path.join(dataDir, "skills"),
     skillLocalDirs: [],
     skillsWslSupported: () => false,
+    codeAgentViews: await readyCodeAgentViews(),
     port: 0,
   });
 

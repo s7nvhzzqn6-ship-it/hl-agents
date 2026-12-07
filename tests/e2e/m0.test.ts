@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { mkdir, mkdtemp, readFile, rm, stat, symlink, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, realpath, rm, stat, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import type { RunEvent, ToolContext } from "@hl/agent-core";
@@ -291,7 +291,8 @@ test("M0 config: loads YAML and rejects a key inside the workspace", async () =>
 
     const config = await loadConfig({ path: configPath, cwd: root });
     assert.equal(config.model, "deepseek-v4-flash");
-    assert.equal(config.workspace, workspace);
+    // macOS 的 /var 是 /private/var 的符号链接，loadConfig 会返回真实路径
+    assert.equal(config.workspace, await realpath(workspace));
     assert.equal(config.maxSteps, 8);
 
     const inside = path.join(workspace, ".hl");

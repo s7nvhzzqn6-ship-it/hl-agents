@@ -1,4 +1,4 @@
-import test from "node:test";
+import test, { describe } from "node:test";
 import assert from "node:assert/strict";
 import { mkdir, mkdtemp, readFile, readdir, rm, writeFile } from "node:fs/promises";
 import os from "node:os";
@@ -156,7 +156,9 @@ async function startTurn(
   });
 }
 
-test("vault: API stores references and never returns the secret", async () => {
+// 每个用例自建临时目录与 0 号随机端口，文件内并发减少串行长尾。
+describe("collaboration e2e", { concurrency: 3 }, () => {
+  test("vault: API stores references and never returns the secret", async () => {
   const workspace = await mkdtemp(path.join(os.tmpdir(), "hl-task-ws-"));
   const dataDir = path.join(workspace, "web");
   let server: RunningWebServer | null = null;
@@ -699,4 +701,5 @@ test("bot_delegate: 中文名能定位目标 Bot", async () => {
     await server?.close().catch(() => undefined);
     await rm(workspace, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 });
   }
+  });
 });

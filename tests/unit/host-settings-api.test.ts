@@ -61,7 +61,7 @@ test("host api: 版本号来自启动参数而不是硬编码", async () => {
     assert.equal(host.version, "9.9.9");
   } finally {
     await server.close();
-    await rm(dir, { recursive: true, force: true });
+    await rm(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 });
   }
 });
 
@@ -96,7 +96,7 @@ test("host api: 局域网开关透传并提示需要重启", async () => {
     assert.equal(applied, true);
   } finally {
     await server.close();
-    await rm(dir, { recursive: true, force: true });
+    await rm(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 });
   }
 });
 
@@ -108,7 +108,7 @@ test("host api: 未注入 updater 时更新接口返回 501", async () => {
     assert.equal(response.status, 501);
   } finally {
     await server.close();
-    await rm(dir, { recursive: true, force: true });
+    await rm(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 });
   }
 });
 
@@ -133,6 +133,6 @@ test("host api: 注入 updater 后透传检查结果和下载结果", async () =
     assert.equal(downloaded.started, true);
   } finally {
     await server.close();
-    await rm(dir, { recursive: true, force: true });
+    await rm(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 });
   }
 });

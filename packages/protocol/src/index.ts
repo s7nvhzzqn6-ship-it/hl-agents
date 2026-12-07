@@ -337,7 +337,11 @@ export interface ModelEntryView {
 export type UiFontSize = "sm" | "md" | "lg";
 /** 界面主题；system 跟随操作系统 */
 export type UiTheme = "light" | "dark" | "system";
-/** 工作目录运行环境：windows 用宿主 Git Bash，wsl 用 Linux 子系统 */
+/**
+ * 工作目录运行环境。
+ * windows = 宿主本机（Windows 用 Git Bash；macOS / Linux 直接用本机 Shell），
+ * wsl = Windows 上的 Linux 子系统。非 Windows 宿主不应出现 wsl。
+ */
 export type WorkspaceEnvironment = "windows" | "wsl";
 
 export interface SettingsView {
@@ -353,6 +357,10 @@ export interface SettingsView {
   defaultWorkspace: string;
   /** 新 Bot 默认运行环境 */
   defaultWorkspaceEnv: WorkspaceEnvironment;
+  /** 宿主操作系统（process.platform）：win32 / darwin / linux */
+  hostPlatform: string;
+  /** 宿主是否可用 WSL；非 Windows 恒为 false */
+  wslSupported: boolean;
   hostName: string;
   /** 备用模型名；空字符串表示不启用降级 */
   fallbackModel: string;
@@ -377,6 +385,8 @@ export interface BotSettingsView {
   workspace: string;
   /** 该 Bot 工作目录的运行环境 */
   workspaceEnv: WorkspaceEnvironment;
+  /** 宿主操作系统（process.platform）：win32 / darwin / linux */
+  hostPlatform: string;
   model: string;
   models: string[];
   maxSteps: number;
@@ -1324,10 +1334,12 @@ export interface SkillLibraryView {
   scannedAt: string;
 }
 
-/** 按运行环境分组的技能库：Windows 用宿主目录，WSL 用发行版内目录 */
+/** 按运行环境分组的技能库：windows 用宿主目录，WSL 用发行版内目录 */
 export interface SkillLibrariesView {
   windows: SkillLibraryView;
   wsl: SkillLibraryView;
+  /** 宿主操作系统（process.platform）：win32 / darwin / linux */
+  hostPlatform: string;
   /** 宿主是否可用 WSL；不可用时 wsl 为空视图 */
   wslSupported: boolean;
   /** 实际使用的发行版名 */
@@ -1338,6 +1350,8 @@ export interface SkillLibrariesView {
 export interface CodeAgentProvidersView {
   windows: CodeAgentProviderView[];
   wsl: CodeAgentProviderView[];
+  /** 宿主操作系统（process.platform）：win32 / darwin / linux */
+  hostPlatform: string;
   /** 宿主是否可用 WSL；不可用时 wsl 为空数组 */
   wslSupported: boolean;
   /** 实际使用的发行版名 */

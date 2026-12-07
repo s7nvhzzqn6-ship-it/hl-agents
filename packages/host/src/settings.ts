@@ -280,11 +280,12 @@ export function expandHome(value: string): string {
   return value;
 }
 
-/** 运行环境只接受 windows / wsl，缺省按 windows 处理 */
+/** 运行环境只接受 windows / wsl；非 Windows 宿主没有 WSL，一律归到本机环境 */
 export function normalizeWorkspaceEnv(
   value: unknown,
   fallback: WorkspaceEnvironment = "windows",
 ): WorkspaceEnvironment {
+  if (process.platform !== "win32") return "windows";
   return value === "wsl" || value === "windows" ? value : fallback;
 }
 

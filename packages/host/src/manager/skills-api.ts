@@ -24,6 +24,7 @@ interface Ctx {
 }
 
 function normalizeEnv(value: unknown): WorkspaceEnvironment {
+  if (process.platform !== "win32") return "windows";
   return value === "wsl" ? "wsl" : "windows";
 }
 
@@ -45,11 +46,12 @@ function mapSkillError(error: unknown): never {
 }
 
 export const skillsApi = {
-  /** 技能库视图（全局 Skills 页）：按 Windows / WSL 分组 */
+  /** 技能库视图（全局 Skills 页）：按宿主本机 / WSL 分组 */
   async skillsView(this: Ctx): Promise<SkillLibrariesView> {
     return {
       windows: this.withSkillCounts(await this.skills.view(), "windows"),
       wsl: this.withSkillCounts(await this.skills.viewWsl(), "wsl"),
+      hostPlatform: process.platform,
       wslSupported: this.skills.wslSupported(),
       wslDistro: this.skills.wslSupported() ? wslDistro() : undefined,
     };

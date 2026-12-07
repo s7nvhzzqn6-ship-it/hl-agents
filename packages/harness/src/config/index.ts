@@ -81,6 +81,8 @@ interface LoadOptions {
   cwd?: string;
   globalPath?: string;
   projectPath?: string;
+  /** 桌面端首启允许暂不配置 API Key，后续在全局设置里补上 */
+  allowMissingApiKey?: boolean;
 }
 
 interface Layer {
@@ -149,7 +151,7 @@ export async function loadConfig(options: LoadOptions = {}): Promise<AppConfig> 
   const envName = stringValue(provider?.api_key_env) ?? providerDefaults.keyEnv;
   const keyFromConfig = stringValue(provider?.api_key);
   const apiKey = keyFromConfig ?? process.env[envName];
-  if (!apiKey && providerKind !== "ollama") {
+  if (!apiKey && providerKind !== "ollama" && !options.allowMissingApiKey) {
     throw new ConfigError(
       `missing ${providerDefaults.label} API key: set ${envName} or provider.api_key`,
     );

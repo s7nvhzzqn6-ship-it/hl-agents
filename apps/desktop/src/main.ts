@@ -64,6 +64,7 @@ const RESOURCE_DIR = app.isPackaged
   ? process.resourcesPath
   : path.join(DIST_DIR, "..", "resources");
 const APP_ICON = path.join(RESOURCE_DIR, "icon.ico");
+const APP_ICON_PNG = path.join(RESOURCE_DIR, "icon.png");
 const TRAY_ICON = path.join(RESOURCE_DIR, "tray.png");
 
 app.setName(WINDOW_TITLE);
@@ -229,7 +230,11 @@ function queueOpenFiles(paths: string[]): void {
 function createTray(): void {
   if (tray) return;
   try {
-    tray = new Tray(nativeImage.createFromPath(TRAY_ICON));
+    const trayImage = nativeImage.createFromPath(TRAY_ICON);
+    // tray.png 是透明背景的白色 H；macOS 浅色菜单栏上会看不见，
+    // 标记为模板图后由系统按外观自动渲染成黑色或白色。
+    if (process.platform === "darwin") trayImage.setTemplateImage(true);
+    tray = new Tray(trayImage);
     tray.setToolTip(WINDOW_TITLE + " " + app.getVersion());
     tray.on("double-click", showMainWindow);
     refreshTrayMenu();
@@ -646,7 +651,7 @@ ipcMain.handle(
   "hl:select-directory",
   async (event, opts: { env?: "windows" | "wsl" } = {}): Promise<{ ok: boolean; canceled: boolean; path: string; error?: string }> => {
     if (!mainWindowSender(event) || !mainWindow) return { ok: false, canceled: true, path: "" };
-    const isWsl = opts.env === "wsl";
+    const isWsl = opts.env === "wsl" && process.platform === "win32";
     let defaultPath: string | undefined;
     if (isWsl) {
       try {
@@ -777,6 +782,8 @@ if (!app.requestSingleInstanceLock()) {
 
   app.whenReady().then(async () => {
     if (process.platform !== "darwin") Menu.setApplicationMenu(null);
+    // 未打包启动会使用 Electron 默认 Dock 图标，这里统一指定项目图标（打包时也一致）。
+    if (process.platform === "darwin" && app.dock) app.dock.setIcon(APP_ICON_PNG);
     createTray();
     setupAutoUpdater();
     try {

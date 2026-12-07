@@ -29,7 +29,7 @@ interface Ctx {
   refreshFactInjection(state: StateRef): Promise<void>;
   refreshRuntimeContext(state: StateRef): void;
   syncMemoryProjection(state: StateRef): Promise<void>;
-  rebuildAllRuntimes(): void;
+  rebuildRuntimesFor(botIds: Iterable<string>): Promise<void>;
   broadcastHost(event: HostEvent): void;
   logger?: (event: Record<string, unknown>) => void;
   proposalView(record: FactProposalRecord): FactProposalView;
@@ -240,7 +240,7 @@ export const memoryApi = {
     await this.registry.writeMemory(botId, next);
     this.memoryCache.set(botId, next);
     await this.memory.commit(botId, "user edit MEMORY.md");
-    this.rebuildAllRuntimes();
+    await this.rebuildRuntimesFor([botId]);
     return stripFactProjection(next);
   },
 

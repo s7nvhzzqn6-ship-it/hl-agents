@@ -1,16 +1,19 @@
 import { useCallback, useEffect, useState } from "react";
 import { api } from "../core/index.ts";
+import { nativeEnvLabel, workspacePathPlaceholder } from "./app/helpers.ts";
 import { DialogShell } from "./dialog-shell.tsx";
 import { FolderIcon } from "./icons.tsx";
 
 /** Web 端目录选择器：通过后端列目录，桌面端优先用原生对话框 */
 export function DirectoryPickerDialog({
   env,
+  platform,
   initialPath,
   onClose,
   onPick,
 }: {
   env: "windows" | "wsl";
+  platform?: string;
   initialPath?: string;
   onClose: () => void;
   onPick: (path: string) => void;
@@ -45,7 +48,7 @@ export function DirectoryPickerDialog({
   return (
     <DialogShell
       title="选择工作目录"
-      subtitle={env === "wsl" ? "WSL Linux 目录" : "Windows 目录"}
+      subtitle={env === "wsl" ? "WSL Linux 目录" : `${nativeEnvLabel(platform)} 目录`}
       onClose={onClose}
       footer={
         <div className="flex items-center justify-between gap-3">
@@ -94,7 +97,7 @@ export function DirectoryPickerDialog({
               }
             }}
             spellCheck={false}
-            placeholder={env === "wsl" ? "/home/you" : "D:\\path"}
+            placeholder={workspacePathPlaceholder(env, platform, "directory")}
             className="h-8 min-w-0 flex-1 rounded-lg border border-black/[0.08] bg-white px-2.5 font-mono text-[12px] text-zinc-900 focus:border-black/[0.18] focus:outline-none"
           />
           <button

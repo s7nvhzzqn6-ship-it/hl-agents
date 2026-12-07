@@ -3,6 +3,12 @@ import type { BotSettingsView, CodeAgentProvider, CodeAgentProviderView, CodeAge
 import { type BotAvatarColor, type BotAvatarShape, type BotAvatarStyle } from "@hl/protocol";
 import { api } from "../core/index.ts";
 import { preloadPage } from "./app/chunk-preload.ts";
+import {
+  workspaceEnvHint,
+  workspaceEnvOptions,
+  workspaceEnvShortLabel,
+  workspacePathPlaceholder,
+} from "./app/helpers.ts";
 import { BotAvatar, defaultAvatar } from "./bot-avatar.tsx";
 import { CheckIcon, FolderIcon } from "./icons.tsx";
 import { SoulTab } from "./bot-settings/soul-tab.tsx";
@@ -68,6 +74,7 @@ export function BotSettingsDialog({
   const [providers, setProviders] = useState<CodeAgentProvidersView>({
     windows: [],
     wsl: [],
+    hostPlatform: "",
     wslSupported: false,
   });
   const [skillEnv, setSkillEnv] = useState<"windows" | "wsl">("windows");
@@ -80,6 +87,7 @@ export function BotSettingsDialog({
   const [configProvider, setConfigProvider] = useState<CodeAgentProviderView | null>(null);
   const [sessionProvider, setSessionProvider] = useState<CodeAgentProviderView | null>(null);
   const { pickDirectory, pickerDialog } = useDirectoryPicker();
+  const envOptions = workspaceEnvOptions(view?.hostPlatform, view?.skillsWslSupported);
 
   const loadSettings = useCallback(() => {
     setLoadError(null);
@@ -329,7 +337,7 @@ export function BotSettingsDialog({
         ),
       }));
       setUpdateNotice(
-        `${result.view.label}（${env === "wsl" ? "WSL" : "Windows"}）：${result.message}`,
+        `${result.view.label}（${workspaceEnvShortLabel(env, providers.hostPlatform)}）：${result.message}`,
       );
     } catch (err) {
       setError(err instanceof Error ? err.message : "更新失败");
@@ -695,29 +703,37 @@ export function BotSettingsDialog({
             <div className="text-[10px] font-medium uppercase tracking-[0.14em] text-zinc-500">
               工作区
             </div>
-            <div className="mt-2 flex gap-1 rounded-xl bg-black/[0.05] p-1">
-              {(["windows", "wsl"] as const).map((env) => {
-                const active = workspaceEnv === env;
-                return (
-                  <button
-                    key={env}
-                    type="button"
-                    onClick={() => {
-                      if (active) return;
-                      setWorkspaceEnv(env);
-                      // 两种环境的路径格式不同，切换后要求重新填写
-                      setWorkspace("");
-                    }}
-                    className={`h-7 flex-1 rounded-lg text-[11px] transition ${
-                      active
-                        ? "bg-white font-medium text-zinc-900 shadow-sm"
-                        : "text-zinc-500 hover:text-zinc-800"
-                    }`}
-                  >
-                    {env === "windows" ? "Windows" : "WSL · Linux"}
-                  </button>
-                );
-              })}
+            <div className="mt-2">
+              {envOptions.length > 1 ? (
+                <div className="flex gap-1 rounded-xl bg-black/[0.05] p-1">
+                  {envOptions.map(({ env, label }) => {
+                    const active = workspaceEnv === env;
+                    return (
+                      <button
+                        key={env}
+                        type="button"
+                        onClick={() => {
+                          if (active) return;
+                          setWorkspaceEnv(env);
+                          // 不同环境的路径格式不同，切换后要求重新填写
+                          setWorkspace("");
+                        }}
+                        className={`h-7 flex-1 rounded-lg text-[11px] transition ${
+                          active
+                            ? "bg-white font-medium text-zinc-900 shadow-sm"
+                            : "text-zinc-500 hover:text-zinc-800"
+                        }`}
+                      >
+                        {label}
+                      </button>
+                    );
+                  })}
+                </div>
+              ) : (
+                <div className="text-[11px] text-zinc-500">
+                  当前宿主：{envOptions[0]?.label ?? "本机"} 本机环境
+                </div>
+              )}
             </div>
             <div className="mt-2 flex gap-2">
               <div className="relative min-w-0 flex-1">
@@ -736,16 +752,14 @@ export function BotSettingsDialog({
                     }
                   }}
                   spellCheck={false}
-                  placeholder={
-                    workspaceEnv === "wsl" ? "/home/you/project" : "D:\\path\\to\\workspace"
-                  }
+                  placeholder={workspacePathPlaceholder(workspaceEnv, view?.hostPlatform)}
                   className="h-9 w-full min-w-0 rounded-lg border border-black/[0.08] bg-white pl-9 pr-3 font-mono text-[12px] text-zinc-900 placeholder:text-zinc-400 focus:border-black/[0.18] focus:outline-none"
                 />
               </div>
               <button
                 type="button"
                 onClick={() => {
-                  void pickDirectory(workspaceEnv, workspace).then((picked) => {
+                  void pickDirectory(workspaceEnv, workspace, view?.hostPlatform).then((picked) => {
                     if (picked) setWorkspace(picked);
                   });
                 }}
@@ -763,9 +777,7 @@ export function BotSettingsDialog({
               </button>
             </div>
             <p className="mt-2 text-[11px] leading-4 text-zinc-500">
-              {workspaceEnv === "wsl"
-                ? "填写或选择 WSL 中的 Linux 绝对路径，命令在 WSL Linux 环境执行。"
-                : "填写或选择 Windows 绝对路径，命令使用 Git Bash 执行。"}
+              {workspaceEnvHint(workspaceEnv, view?.hostPlatform)}
               多个 Bot 可指向同一目录，运行中不可切换。
             </p>
             {pickerDialog}
@@ -860,32 +872,35 @@ export function BotSettingsDialog({
             </div>
           </div>
 
-          {/* 两个环境的技能库不同，扫描目录与开关各存一份 */}
-          <div className="flex gap-1 rounded-xl bg-black/[0.05] p-1">
-            {(["windows", "wsl"] as const).map((env) => {
-              const active = skillEnv === env;
-              // WSL 技能状态来自 Bot 设置自身，不再等编码助手 providers 加载
-              const disabled = env === "wsl" && view !== null && !view.skillsWslSupported;
-              return (
-                <button
-                  key={env}
-                  type="button"
-                  disabled={disabled}
-                  onClick={() => {
-                    setSkillEnv(env);
-                    setSkillDirDraft("");
-                  }}
-                  className={`h-7 flex-1 rounded-lg text-[11px] transition ${
-                    active
-                      ? "bg-white font-medium text-zinc-900 shadow-sm"
-                      : "text-zinc-500 hover:text-zinc-800"
-                  } disabled:cursor-not-allowed disabled:opacity-40`}
-                >
-                  {env === "windows" ? "Windows" : "WSL · Linux"}
-                </button>
-              );
-            })}
-          </div>
+          {/* 各环境的技能库不同，扫描目录与开关各存一份；只展示宿主可用的环境 */}
+          {envOptions.length > 1 ? (
+            <div className="flex gap-1 rounded-xl bg-black/[0.05] p-1">
+              {envOptions.map(({ env, label }) => {
+                const active = skillEnv === env;
+                return (
+                  <button
+                    key={env}
+                    type="button"
+                    onClick={() => {
+                      setSkillEnv(env);
+                      setSkillDirDraft("");
+                    }}
+                    className={`h-7 flex-1 rounded-lg text-[11px] transition ${
+                      active
+                        ? "bg-white font-medium text-zinc-900 shadow-sm"
+                        : "text-zinc-500 hover:text-zinc-800"
+                    }`}
+                  >
+                    {label}
+                  </button>
+                );
+              })}
+            </div>
+          ) : (
+            <div className="text-[11px] text-zinc-500">
+              当前宿主：{envOptions[0]?.label ?? "本机"} 本机环境
+            </div>
+          )}
 
           <section className="rounded-2xl bg-black/[0.04] p-4">
             <div className="flex items-center justify-between gap-2">
@@ -912,7 +927,7 @@ export function BotSettingsDialog({
                     }
                   }}
                   spellCheck={false}
-                  placeholder={skillEnv === "wsl" ? "/home/you/skills" : "D:\\path\\to\\skills"}
+                  placeholder={workspacePathPlaceholder(skillEnv, view?.hostPlatform, "skills")}
                   className="h-9 w-full min-w-0 rounded-lg border border-black/[0.08] bg-white pl-9 pr-3 font-mono text-[12px] text-zinc-900 placeholder:text-zinc-400 focus:border-black/[0.18] focus:outline-none"
                 />
               </div>
@@ -1227,8 +1242,8 @@ export function BotSettingsDialog({
                 <div className="min-w-0">
                   <div className="text-[13px] font-medium text-zinc-900">执行手</div>
                   <div className="mt-0.5 text-[11px] leading-relaxed text-zinc-500">
-                    选择编码任务交给谁；Windows 与 WSL 两个环境分别安装与更新，当前 Bot 用{" "}
-                    {workspaceEnv === "wsl" ? "WSL · Linux" : "Windows"} 环境。
+                    选择编码任务交给谁；宿主可用的环境分别安装与更新，当前 Bot 用{" "}
+                    {workspaceEnvShortLabel(workspaceEnv, providers.hostPlatform)} 环境。
                   </div>
                 </div>
                 <button
@@ -1328,11 +1343,11 @@ export function BotSettingsDialog({
                           <span className="text-[13px] font-medium text-zinc-900">
                             {windowsView.label}
                           </span>
-                          {/* 两个环境的安装状态并列；当前 Bot 用哪个环境就高亮哪个 */}
+                          {/* 各环境的安装状态并列；当前 Bot 用哪个环境就高亮哪个 */}
                           {envs.map(({ env, view: envView }) => (
                             <span
                               key={env}
-                              title={`${env === "wsl" ? "WSL · Linux" : "Windows"}：${
+                              title={`${workspaceEnvShortLabel(env, providers.hostPlatform)}：${
                                 envView.binaryPath ?? envView.hint ?? statusLabel(envView.status)
                               }`}
                               className={
@@ -1343,12 +1358,13 @@ export function BotSettingsDialog({
                                   : " opacity-60")
                               }
                             >
-                              {env === "wsl" ? "WSL" : "Win"} {statusLabel(envView.status)}
+                              {workspaceEnvShortLabel(env, providers.hostPlatform)}{" "}
+                              {statusLabel(envView.status)}
                               {envView.version ? ` ${envView.version}` : ""}
                             </span>
                           ))}
                           <span className="shrink-0 rounded-full bg-black/[0.05] px-1.5 py-0.5 text-[10px] text-zinc-500">
-                            当前：{activeEnv === "wsl" ? "WSL" : "Win"}
+                            当前：{workspaceEnvShortLabel(activeEnv, providers.hostPlatform)}
                           </span>
                         </div>
                         <div className="pointer-events-auto flex flex-wrap items-center gap-1.5 pl-[22px]">
@@ -1359,12 +1375,12 @@ export function BotSettingsDialog({
                                 type="button"
                                 disabled={installing !== null}
                                 onClick={() => void installProvider(windowsView.provider, env)}
-                                title={`安装到 ${env === "wsl" ? "WSL · Linux" : "Windows"}`}
+                                title={`安装到 ${workspaceEnvShortLabel(env, providers.hostPlatform)}`}
                                 className="rounded-lg bg-black/[0.06] px-2 py-1 text-[11px] text-zinc-700 hover:bg-black/[0.1] disabled:opacity-50"
                               >
                                 {installing === windowsView.provider + ":" + env
                                   ? "安装中…"
-                                  : `安装 ${env === "wsl" ? "WSL" : "Win"}`}
+                                  : `安装 ${workspaceEnvShortLabel(env, providers.hostPlatform)}`}
                               </button>
                             ) : (
                               <button
@@ -1372,12 +1388,12 @@ export function BotSettingsDialog({
                                 type="button"
                                 disabled={updatingProvider !== null || installing !== null}
                                 onClick={() => void updateProvider(windowsView.provider, env)}
-                                title={`检查 ${env === "wsl" ? "WSL" : "Windows"} 环境的最新版本并更新`}
+                                title={`检查 ${workspaceEnvShortLabel(env, providers.hostPlatform)} 环境的最新版本并更新`}
                                 className="rounded-lg bg-black/[0.06] px-2 py-1 text-[11px] text-zinc-700 hover:bg-black/[0.1] disabled:opacity-50"
                               >
                                 {updatingProvider === windowsView.provider + ":" + env
                                   ? "检查中…"
-                                  : `更新 ${env === "wsl" ? "WSL" : "Win"}`}
+                                  : `更新 ${workspaceEnvShortLabel(env, providers.hostPlatform)}`}
                               </button>
                             ),
                           )}
@@ -1411,7 +1427,7 @@ export function BotSettingsDialog({
                   (provider) => provider.status !== "ready",
                 ) ? (
                   <p className="px-2.5 pb-1 pt-1 text-[11px] text-zinc-500">
-                    当前环境（{workspaceEnv === "wsl" ? "WSL · Linux" : "Windows"}
+                    当前环境（{workspaceEnvShortLabel(workspaceEnv, providers.hostPlatform)}
                     ）还没有就绪的执行手：先安装并完成登录。
                   </p>
                 ) : null}
@@ -1540,7 +1556,7 @@ export function BotSettingsDialog({
                     <div className="mt-0.5 text-[11px] leading-relaxed text-zinc-500">
                       只约束执行手，不影响 Bot 自己的工具与技能。工具与 MCP 默认跟随「{meta.label}
                       」的全局配置；Skills 默认全部关闭，逐项打开才会注入。当前环境：
-                      {env === "wsl" ? "WSL · Linux" : "Windows"}。
+                      {workspaceEnvShortLabel(env, providers.hostPlatform)}。
                     </div>
                     <div className="mt-2 space-y-2">
                       {groups.map((group) => {

@@ -20,17 +20,20 @@ export async function resolveWorkspacePath(
   input: string,
   options: { forWrite?: boolean; extraRoots?: string[] } = {},
 ): Promise<{ absolute: string; relative: string }> {
-  const workspaceReal = await realpath(workspace).catch(() => path.resolve(workspace));
-  const absolute = path.resolve(workspaceReal, input);
-  const relative = path.relative(workspaceReal, absolute);
+  const workspaceAbs = path.resolve(workspace);
+  const workspaceReal = await realpath(workspaceAbs).catch(() => workspaceAbs);
+  // 用逻辑绝对路径做包含判断：macOS 的 /var 会 realpath 成 /private/var，
+  // 若拿 workspaceReal 去 resolve 一个 /var 开头的绝对路径，会被误判成越界。
+  const absolute = path.resolve(workspaceAbs, input);
+  const relative = path.relative(workspaceAbs, absolute);
 
   if (relative.startsWith("..") || path.isAbsolute(relative)) {
     // 允许宿主层显式授权的额外根目录（如 Bot 记忆目录）
     for (const root of options.extraRoots ?? []) {
-      const rootReal = await realpath(root).catch(() => path.resolve(root));
-      const rel = path.relative(rootReal, path.resolve(input));
+      const rootAbs = path.resolve(root);
+      const rel = path.relative(rootAbs, absolute);
       if (!rel.startsWith("..") && !path.isAbsolute(rel)) {
-        return { absolute: path.resolve(input), relative: rel.split(path.sep).join("/") };
+        return { absolute, relative: rel.split(path.sep).join("/") };
       }
     }
     throw new PathFailure("PATH_OUTSIDE_WORKSPACE", `path escapes workspace: ${input}`);

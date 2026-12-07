@@ -18,6 +18,7 @@ import { extractWorkspaceText } from "./manager/attachment-content.ts";
 import type {
   ApiErrorBody,
   CodeAgentProvider,
+  CodeAgentProviderView,
   HostEvent,
   ServerEvent,
   UpdateStatusView,
@@ -70,6 +71,8 @@ export interface WebServerOptions {
   skillLocalDirs?: string[];
   /** 测试可注入：宿主是否可用 WSL（默认探测 wsl.exe） */
   skillsWslSupported?: () => boolean;
+  /** 测试可注入执行手探测快照；省略时启动时真实探测本机安装状态 */
+  codeAgentViews?: CodeAgentProviderView[];
   // 可导入的其它 MCP 客户端配置；测试可覆盖
   mcpImportPaths?: Array<string | { path: string; label?: string }>;
   port?: number;
@@ -175,6 +178,7 @@ export async function startWebServer(options: WebServerOptions): Promise<Running
       mcpServers,
       connectors,
       mcpImportPaths: options.mcpImportPaths,
+      codeAgentViews: options.codeAgentViews,
       inbox,
       sessionState,
       facts,

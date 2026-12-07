@@ -108,7 +108,7 @@
         <label class="full">
           API Key
           <input id="apiKey" type="password" spellcheck="false" autocomplete="off" placeholder="sk-…" />
-          <div class="hint">只写入本机 ~/.hl/config.yaml，不会上传。</div>
+          <div class="hint">只写入本机 ~/.hl/config.yaml，不会上传。可以留空，稍后在「全局设置 → 模型」里补上。</div>
         </label>
         <label class="full">
           工作目录
@@ -119,6 +119,7 @@
 
       <div id="note" class="note" hidden></div>
       <button id="submit" type="submit">创建配置并启动</button>
+      <button id="skipSetup" class="secondary" type="button">稍后配置，先进入应用</button>
     </form>
 
     <div class="divider">已经有一个运行中的 Host？</div>
@@ -142,6 +143,7 @@
       const note = document.getElementById("note");
       const form = document.getElementById("form");
       const submit = document.getElementById("submit");
+      const skipSetup = document.getElementById("skipSetup");
       const connectExisting = document.getElementById("connectExisting");
 
       for (const [id, preset] of Object.entries(PRESETS)) {
@@ -162,6 +164,7 @@
 
       function setBusy(busy) {
         submit.disabled = busy;
+        skipSetup.disabled = busy;
         connectExisting.disabled = busy;
         submit.textContent = busy ? "启动中…" : "创建配置并启动";
       }
@@ -171,8 +174,7 @@
         note.hidden = false;
       }
 
-      form.addEventListener("submit", async (event) => {
-        event.preventDefault();
+      async function startSetup(key) {
         note.hidden = true;
         setBusy(true);
         try {
@@ -180,7 +182,7 @@
             provider: provider.value,
             model: model.value,
             baseUrl: baseUrl.value,
-            apiKey: apiKey.value,
+            apiKey: key,
             workspace: workspace.value,
           });
           if (!result.ok) {
@@ -193,7 +195,14 @@
           showNote(String(error && error.message ? error.message : error), false);
           setBusy(false);
         }
+      }
+
+      form.addEventListener("submit", async (event) => {
+        event.preventDefault();
+        await startSetup(apiKey.value);
       });
+
+      skipSetup.addEventListener("click", () => startSetup(""));
 
       connectExisting.addEventListener("click", async () => {
         try {

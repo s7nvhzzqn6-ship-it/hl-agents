@@ -1,4 +1,4 @@
-import test from "node:test";
+import test, { describe } from "node:test";
 import assert from "node:assert/strict";
 import { mkdir, mkdtemp, readdir, readFile, rm, writeFile } from "node:fs/promises";
 import os from "node:os";
@@ -27,7 +27,9 @@ import {
   PrefixProvider,
 } from "../../fixtures/web-harness.ts";
 
-test("web: session state is written at the first budget checkpoint", async () => {
+// 与 core 一样：每个用例都有独立工作区与随机端口，文件内并发缩短长尾。
+describe("web memory e2e", { concurrency: 3 }, () => {
+  test("web: session state is written at the first budget checkpoint", async () => {
   const workspace = await mkdtemp(path.join(os.tmpdir(), "hl-web-checkpoint-"));
   const dataDir = path.join(workspace, "web");
   let server: RunningWebServer | null = null;
@@ -703,4 +705,5 @@ test("web: bot knowledge base is independent from memory and usable by tools", a
     await server?.close().catch(() => undefined);
     await rm(workspace, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 });
   }
+  });
 });

@@ -121,6 +121,7 @@ export const codeAgentApi = {
     return {
       windows: this.codeAgentViews,
       wsl: this.codeAgentViewsWsl,
+      hostPlatform: process.platform,
       wslSupported: supported,
       wslDistro: supported ? wslDistro() : undefined,
     };

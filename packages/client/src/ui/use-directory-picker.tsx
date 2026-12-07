@@ -8,13 +8,14 @@ export type PickerEnv = "windows" | "wsl";
 export function useDirectoryPicker() {
   const [webPicker, setWebPicker] = useState<{
     env: PickerEnv;
+    platform?: string;
     initialPath: string;
     onPick: (path: string) => void;
     onCancel: () => void;
   } | null>(null);
 
   const pickDirectory = useCallback(
-    async (env: PickerEnv, initialPath: string): Promise<string | null> => {
+    async (env: PickerEnv, initialPath: string, platform?: string): Promise<string | null> => {
       const bridge = desktopBridge();
       if (bridge?.selectDirectory) {
         try {
@@ -29,6 +30,7 @@ export function useDirectoryPicker() {
       return await new Promise<string | null>((resolve) => {
         setWebPicker({
           env,
+          platform,
           initialPath,
           onPick: (path) => {
             setWebPicker(null);
@@ -47,6 +49,7 @@ export function useDirectoryPicker() {
   const pickerDialog = webPicker ? (
     <DirectoryPickerDialog
       env={webPicker.env}
+      platform={webPicker.platform}
       initialPath={webPicker.initialPath}
       onClose={webPicker.onCancel}
       onPick={webPicker.onPick}

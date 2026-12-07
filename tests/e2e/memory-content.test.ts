@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { mkdtemp, readFile, rm } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { FactStore, startWebServer } from "@hl/host";
@@ -115,6 +115,74 @@ test("memory api: MEMORY.md 读写保留事实投影并暴露提交历史", asyn
 
     const unknownFact = await call(server, cookie, BOT + "/memory/facts/fact-missing", "DELETE");
     assert.equal(unknownFact.status, 404);
+  } finally {
+    await server?.close().catch(() => undefined);
+    await rm(workspace, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 });
+  }
+});
+
+test("memory api: 保存 MEMORY.md 只重建对应 Bot 的 runtime", async () => {
+  const workspace = await mkdtemp(path.join(os.tmpdir(), "hl-memory-rebuild-"));
+  const dataDir = path.join(workspace, "web");
+  const botsDir = path.join(dataDir, "bots-registry");
+  let server: RunningWebServer | null = null;
+  try {
+    for (const id of ["main", "dev"]) {
+      await mkdir(path.join(botsDir, id), { recursive: true });
+      await writeFile(
+        path.join(botsDir, id, "bot.json"),
+        JSON.stringify({
+          schemaVersion: 1,
+          id,
+          name: id === "main" ? "主助手" : "开发助手",
+          status: "active",
+        }),
+        "utf8",
+      );
+    }
+    server = await startWebServer({
+      config: {
+        apiKey: "fake",
+        baseUrl: "http://fake",
+        model: "fake",
+        workspace,
+        maxSteps: 4,
+        maxToolCalls: 4,
+        maxContextChars: 200_000,
+        configPath: null,
+      },
+      provider: new FakeProvider([]),
+      allowBash: false,
+      dataDir,
+      botsDir,
+      port: 0,
+    });
+    const bootstrap = await fetch(server.bootstrapUrl, { redirect: "manual" });
+    const cookie = bootstrap.headers.get("set-cookie")?.split(";")[0] ?? "";
+    assert.ok(cookie);
+
+    const manager = server.manager as unknown as {
+      states: Map<string, { runtime: unknown }>;
+      replaceRuntime: (state: { record: { botId: string } }, options?: unknown) => void;
+    };
+    const rebuilt: string[] = [];
+    const originalReplace = manager.replaceRuntime.bind(manager);
+    manager.replaceRuntime = (state, options) => {
+      rebuilt.push(state.record.botId);
+      originalReplace(state, options);
+    };
+    const mainBefore = manager.states.get("main")?.runtime;
+    const devBefore = manager.states.get("dev")?.runtime;
+    assert.ok(mainBefore && devBefore, "两个 Bot 的 runtime 都应已初始化");
+
+    const written = await call(server, cookie, BOT + "/memory/content", "PUT", {
+      content: "# 新记忆\n\n- 只重建 main",
+    });
+    assert.equal(written.status, 200);
+
+    assert.deepEqual(rebuilt, ["main"], "保存 MEMORY.md 不应重建其他 Bot");
+    assert.notEqual(manager.states.get("main")?.runtime, mainBefore, "main 的 runtime 应被重建");
+    assert.equal(manager.states.get("dev")?.runtime, devBefore, "dev 的 runtime 不应被重建");
   } finally {
     await server?.close().catch(() => undefined);
     await rm(workspace, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 });
