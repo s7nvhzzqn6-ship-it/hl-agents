@@ -176,6 +176,26 @@ type ConnectorToolPackage = {
   tools: ConnectorToolView[];
 };
 
+/** 创建 Bot runtime 所需的全部输入；集中成对象，避免长参数列表和调用点错位 */
+export type RuntimeOptions = {
+  botId: string;
+  workspace: string;
+  model: string;
+  maxSteps: number;
+  maxToolCalls: number;
+  enabledTools?: string[];
+  reasoningEffort?: ReasoningEffort;
+  contextChars?: number;
+  enabledSkills?: string[];
+  enabledMcpServers?: string[];
+  enabledMcpTools?: string[];
+  enabledConnectors?: string[];
+  codeAgent?: CodeAgentSettings;
+  codeAgentCapabilities?: Partial<Record<CodeAgentProvider, CodeAgentCapabilitySettings>>;
+  workspaceEnv?: WorkspaceEnvironment;
+  skillRegistry?: SkillRegistry;
+};
+
 /** @ 提及与 bot_delegate 共用的回填记录：目标 Turn 结束后统一写回来源对话 */
 type DelegationBackfill = {
   kind: "mention" | "tool";
@@ -285,6 +305,11 @@ export class BotManager {
   private codeAgentOptionsByProvider: Record<string, Record<string, string>> = {};
   /** 按 provider 的全局默认模型；Bot 端 codeAgent.model 优先 */
   private codeAgentModelsByProvider: Record<string, string> = {};
+  /** 按 provider 的执行手超时（毫秒）；未配置时用执行手默认值 */
+  private codeAgentTimeoutsByProvider: Record<
+    string,
+    { taskTimeoutMs?: number; idleTimeoutMs?: number }
+  > = {};
   /** 执行手全局配置（默认值，Bot 端可覆盖） */
   private codeAgentConfigs = new CodeAgentConfigStore("");
   /** 配置版本号：任何配置变更都会让 runtime 指纹失效，避免「配了没生效」 */
@@ -324,6 +349,8 @@ export class BotManager {
   /** 后台任务（整合、知识库维护等）：close 必须等它们全部结束 */
   private readonly backgroundTasks = new Set<Promise<unknown>>();
   private readonly states = new Map<string, ConversationState>();
+  /** 每个 Bot 上次创建 runtime 时的输入指纹：设置变更时只重建真正受影响的 Bot */
+  private readonly runtimeFingerprints = new Map<string, string>();
   /** 已占用前台名额的 Turn；用于幂等释放 */
   private readonly foregroundTurns = new Set<string>();
   /** 前台名额计数：包含刚准入、尚未写入 turns 的 Turn */
@@ -677,34 +704,81 @@ export class BotManager {
     });
   }
 
-  /** 模型条目变更后重建所有 Bot 的 runtime（保留消息与摘要） */
+  /** 由 Bot 当前设置生成 runtime 输入；创建与按需重建共用同一份来源 */
+  private runtimeOptionsFor(state: ConversationState): RuntimeOptions {
+    const env = state.profile.workspaceEnv ?? "windows";
+    return {
+      botId: state.record.botId,
+      workspace: state.profile.workspace,
+      model: state.profile.model,
+      maxSteps: state.profile.maxSteps,
+      maxToolCalls: state.profile.maxToolCalls,
+      enabledTools: state.profile.enabledTools,
+      reasoningEffort: this.reasoningEffortFor(state.profile),
+      contextChars: state.profile.contextChars,
+      enabledSkills: this.enabledSkillsFor(state.profile, env),
+      enabledMcpServers: this.enabledMcpServersFor(state.profile),
+      enabledMcpTools: this.enabledMcpToolsFor(state.profile),
+      enabledConnectors: this.enabledConnectorsFor(state.profile),
+      codeAgent: state.profile.codeAgent,
+      codeAgentCapabilities: this.codeAgentCapabilitiesFor(state.profile, env),
+      workspaceEnv: env,
+      skillRegistry: this.skills.registryForProfile(this.skillDirsFor(state.profile, env), env),
+    };
+  }
+
+  /** 指纹只覆盖会影响 runtime 的输入；技能库等全局内容变化时由强制重建处理 */
+  private runtimeFingerprint(options: RuntimeOptions): string {
+    const entry = this.modelEntry(options.model);
+    return JSON.stringify({
+      ...options,
+      skillRegistry: undefined,
+      modelEntry: {
+        name: entry.name,
+        provider: entry.provider,
+        model: entry.model,
+        baseUrl: entry.baseUrl,
+        hasApiKey: Boolean(entry.apiKey),
+      },
+      fallbackModel: this.fallbackModel,
+      ...(options.codeAgent
+        ? {
+            codeAgentRevision: this.codeAgentRevision,
+            codeAgentModels: this.codeAgentModelsByProvider,
+            codeAgentTimeouts: this.codeAgentTimeoutsByProvider[options.codeAgent.provider] ?? {},
+          }
+        : {}),
+    });
+  }
+
+  /** 重建单个 Bot 的 runtime，并记录这次使用的输入指纹 */
+  private replaceRuntime(state: ConversationState, options = this.runtimeOptionsFor(state)): void {
+    const messages = state.record.messages;
+    state.runtime = this.createRuntime(options);
+    this.runtimeFingerprints.set(state.record.botId, this.runtimeFingerprint(options));
+    state.runtime.restoreMessages(messages);
+    this.refreshRuntimeContext(state);
+  }
+
+  /** 全局内容（MCP/连接器/技能库等）变化后重建所有 Bot 的 runtime */
   private rebuildAllRuntimes(): void {
     this.providerCache.clear();
     this.metaHarness = this.buildMetaHarness();
     for (const state of this.states.values()) {
-      const messages = state.record.messages;
-      const env = state.profile.workspaceEnv ?? "windows";
-      const skillRegistry = this.skills.registryForProfile(this.skillDirsFor(state.profile, env), env);
-      state.runtime = this.createRuntime(
-        state.record.botId,
-        state.profile.workspace,
-        state.profile.model,
-        state.profile.maxSteps,
-        state.profile.maxToolCalls,
-        state.profile.enabledTools,
-        this.reasoningEffortFor(state.profile),
-        state.profile.contextChars,
-        this.enabledSkillsFor(state.profile, env),
-        this.enabledMcpServersFor(state.profile),
-        this.enabledMcpToolsFor(state.profile),
-        this.enabledConnectorsFor(state.profile),
-        state.profile.codeAgent,
-        this.codeAgentCapabilitiesFor(state.profile, env),
-        env,
-        skillRegistry,
-      );
-      state.runtime.restoreMessages(messages);
-      this.refreshRuntimeContext(state);
+      this.replaceRuntime(state);
+    }
+  }
+
+  /** 设置变更后只重建输入真正变化的 Bot，避免「改一处、整表重建」 */
+  private rebuildChangedRuntimes(): void {
+    this.providerCache.clear();
+    this.metaHarness = this.buildMetaHarness();
+    for (const state of this.states.values()) {
+      const options = this.runtimeOptionsFor(state);
+      if (this.runtimeFingerprints.get(state.record.botId) === this.runtimeFingerprint(options)) {
+        continue;
+      }
+      this.replaceRuntime(state, options);
     }
   }
 
@@ -997,24 +1071,25 @@ export class BotManager {
     return out;
   }
 
-  private createRuntime(
-    botId: string,
-    workspace: string,
-    model: string,
-    maxSteps: number,
-    maxToolCalls: number,
-    enabledTools?: string[],
-    reasoningEffort?: ReasoningEffort,
-    contextChars: number = this.maxContextChars,
-    enabledSkills?: string[],
-    enabledMcpServers?: string[],
-    enabledMcpTools?: string[],
-    enabledConnectors?: string[],
-    codeAgent?: CodeAgentSettings,
-    codeAgentCapabilities?: Partial<Record<CodeAgentProvider, CodeAgentCapabilitySettings>>,
-    workspaceEnv: WorkspaceEnvironment = "windows",
-    skillRegistry?: SkillRegistry,
-  ): AgentRuntime {
+  private createRuntime(options: RuntimeOptions): AgentRuntime {
+    const {
+      botId,
+      workspace,
+      model,
+      maxSteps,
+      maxToolCalls,
+      enabledTools,
+      reasoningEffort,
+      contextChars = this.maxContextChars,
+      enabledSkills,
+      enabledMcpServers,
+      enabledMcpTools,
+      enabledConnectors,
+      codeAgent,
+      codeAgentCapabilities,
+      workspaceEnv = "windows",
+      skillRegistry,
+    } = options;
     const entry = this.modelEntry(model);
     // WSL 工作目录在宿主侧以 UNC 形式访问，保证文件工具与 bash 指向同一处
     const effectiveWorkspace = runtimeWorkspace(workspace, workspaceEnv);
@@ -1026,6 +1101,9 @@ export class BotManager {
       : this.mcpToolsFor(botId, enabledMcpServers, enabledMcpTools);
     // 编码执行手按 Bot 独立配置：只要是这个 Bot 自己显式选了 provider 才注入；
     // 每个 Bot 都有自己的 workspace，隔离在 Bot 这一层完成。
+    const codeAgentTimeouts = codeAgent
+      ? this.codeAgentTimeoutsByProvider[codeAgent.provider]
+      : undefined;
     const codeTools =
       codeAgent
         ? createCodeAgentTools({
@@ -1045,6 +1123,8 @@ export class BotManager {
             extraEnv: this.codeAgentEnvByProvider[codeAgent.provider],
             configOptions: this.codeAgentOptionsByProvider[codeAgent.provider],
             configRevision: this.codeAgentRevision,
+            taskTimeoutMs: codeAgentTimeouts?.taskTimeoutMs,
+            idleTimeoutMs: codeAgentTimeouts?.idleTimeoutMs,
             prepare: () =>
               this.codeAgentLaunch(
                 botId,
@@ -2225,24 +2305,26 @@ export class BotManager {
     const facts = await this.facts.active(botId).catch(() => [] as FactRecord[]);
     const botEnv = profile.workspaceEnv ?? "windows";
     const skillRegistry = await this.prepareBotSkillRegistry(profile, botEnv);
-    const runtime = this.createRuntime(
+    const runtimeOptions: RuntimeOptions = {
       botId,
-      profile.workspace,
-      profile.model,
-      profile.maxSteps,
-      profile.maxToolCalls,
-      profile.enabledTools,
-      this.reasoningEffortFor(profile),
-      profile.contextChars,
-      this.enabledSkillsFor(profile, profile.workspaceEnv ?? "windows"),
-      this.enabledMcpServersFor(profile),
-      this.enabledMcpToolsFor(profile),
-      this.enabledConnectorsFor(profile),
-      profile.codeAgent,
-      this.codeAgentCapabilitiesFor(profile, botEnv),
-      profile.workspaceEnv,
+      workspace: profile.workspace,
+      model: profile.model,
+      maxSteps: profile.maxSteps,
+      maxToolCalls: profile.maxToolCalls,
+      enabledTools: profile.enabledTools,
+      reasoningEffort: this.reasoningEffortFor(profile),
+      contextChars: profile.contextChars,
+      enabledSkills: this.enabledSkillsFor(profile, botEnv),
+      enabledMcpServers: this.enabledMcpServersFor(profile),
+      enabledMcpTools: this.enabledMcpToolsFor(profile),
+      enabledConnectors: this.enabledConnectorsFor(profile),
+      codeAgent: profile.codeAgent,
+      codeAgentCapabilities: this.codeAgentCapabilitiesFor(profile, botEnv),
+      workspaceEnv: profile.workspaceEnv,
       skillRegistry,
-    );
+    };
+    const runtime = this.createRuntime(runtimeOptions);
+    this.runtimeFingerprints.set(botId, this.runtimeFingerprint(runtimeOptions));
     runtime.restoreMessages(record.messages);
     const state: ConversationState = {
       record,

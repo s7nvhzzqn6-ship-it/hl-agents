@@ -138,6 +138,16 @@ export function normalizeProviderConfig(
   setText("authMethod", 40);
   setText("internetEnvironment", 40);
 
+  // 超时按秒存，落盘前夹到合理区间；0/空/non-number 表示清除，回到执行手默认
+  const setSeconds = (key: "taskTimeoutSeconds" | "idleTimeoutSeconds", min: number, max: number) => {
+    if (!(key in raw)) return;
+    const value = Number(raw[key]);
+    if (!Number.isFinite(value) || value <= 0) delete next[key];
+    else next[key] = Math.min(max, Math.max(min, Math.round(value)));
+  };
+  setSeconds("taskTimeoutSeconds", 30, 7200);
+  setSeconds("idleTimeoutSeconds", 30, 1800);
+
   if (next.thinking && !THINKING_LEVELS.has(next.thinking)) delete next.thinking;
   if (next.authMethod && !AUTH_METHODS.has(next.authMethod)) delete next.authMethod;
   if (next.internetEnvironment && !ENVIRONMENTS.has(next.internetEnvironment)) {

@@ -102,6 +102,8 @@ function signature(config: CodeAgentConfigView, env: string, apiKey: string): st
     config.modelProvider ?? "",
     config.baseUrl ?? "",
     config.defaultModel ?? "",
+    config.taskTimeoutSeconds ?? "",
+    config.idleTimeoutSeconds ?? "",
     config.fallbackModel ?? "",
     config.thinking ?? "",
     config.authMethod ?? "",
@@ -304,6 +306,40 @@ export function CodeAgentConfigDialog({
     );
   }
 
+  function numberField(
+    label: string,
+    key: "taskTimeoutSeconds" | "idleTimeoutSeconds",
+    options: { placeholder: string; hint?: string; min?: number; max?: number },
+  ) {
+    const value = typeof config?.[key] === "number" ? String(config[key]) : "";
+    return (
+      <label className="block min-w-0">
+        <span className="text-[12px] font-medium text-zinc-700">{label}</span>
+        <input
+          type="number"
+          inputMode="numeric"
+          min={options.min}
+          max={options.max}
+          value={value}
+          placeholder={options.placeholder}
+          onChange={(event) => {
+            const raw = event.target.value.trim();
+            const parsed = raw ? Number(raw) : undefined;
+            setConfig((current) =>
+              current
+                ? { ...current, [key]: parsed !== undefined && Number.isFinite(parsed) ? parsed : undefined }
+                : current,
+            );
+          }}
+          className="mt-1 h-10 w-full rounded-xl border border-black/[0.08] bg-white px-3 text-[13px] text-zinc-900 placeholder:text-zinc-400 focus:border-black/[0.18] focus:outline-none"
+        />
+        {options.hint ? (
+          <span className="mt-1 block text-[10.5px] leading-relaxed text-zinc-500">{options.hint}</span>
+        ) : null}
+      </label>
+    );
+  }
+
   function choice(
     label: string,
     key: keyof CodeAgentProviderConfig,
@@ -349,6 +385,8 @@ export function CodeAgentConfigDialog({
         apiKeyRef: config.apiKeyRef,
         baseUrl: config.baseUrl,
         defaultModel: config.defaultModel,
+        taskTimeoutSeconds: config.taskTimeoutSeconds,
+        idleTimeoutSeconds: config.idleTimeoutSeconds,
         extraEnv: parseEnvDraft(envDraft),
         // null 表示清除，回到执行手自身默认
         tools: config.tools ?? null,
@@ -729,6 +767,27 @@ export function CodeAgentConfigDialog({
               </section>
             </>
           )}
+
+          <section className="rounded-xl bg-black/[0.03] p-3.5">
+            <div className="text-[13px] font-medium text-zinc-900">任务超时</div>
+            <div className="mt-0.5 text-[11px] leading-relaxed text-zinc-500">
+              长编译或大仓库任务可以调大；留空使用执行手默认值。
+            </div>
+            <div className="mt-3 grid gap-3 sm:grid-cols-2">
+              {numberField("总时长（秒）", "taskTimeoutSeconds", {
+                placeholder: "600",
+                hint: "默认 600 秒，范围 30–7200",
+                min: 30,
+                max: 7200,
+              })}
+              {numberField("无进展（秒）", "idleTimeoutSeconds", {
+                placeholder: "180",
+                hint: "连续无进展多久判定卡死；默认 180 秒，范围 30–1800",
+                min: 30,
+                max: 1800,
+              })}
+            </div>
+          </section>
 
           <section className="rounded-xl bg-black/[0.03] p-3.5">
             <div className="text-[13px] font-medium text-zinc-900">能力范围（全局默认）</div>

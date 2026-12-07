@@ -463,6 +463,10 @@ export interface CodeAgentProviderConfig {
   baseUrl?: string;
   /** 全局默认模型；Bot 端 codeAgent.model 可覆盖 */
   defaultModel?: string;
+  /** 单个编码任务的总时长上限（秒）；留空用默认 600 */
+  taskTimeoutSeconds?: number;
+  /** 连续无进展多久判定卡死（秒）；留空用默认 180 */
+  idleTimeoutSeconds?: number;
   /** codebuddy 自动切换的备用模型 */
   fallbackModel?: string;
   /** pi: off/minimal/low/medium/high/xhigh/max */

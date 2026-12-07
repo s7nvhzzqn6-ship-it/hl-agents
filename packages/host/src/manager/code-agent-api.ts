@@ -68,6 +68,7 @@ interface Ctx {
   codeAgentEnvByProvider: Record<string, Record<string, string>>;
   codeAgentOptionsByProvider: Record<string, Record<string, string>>;
   codeAgentModelsByProvider: Record<string, string>;
+  codeAgentTimeoutsByProvider: Record<string, { taskTimeoutMs?: number; idleTimeoutMs?: number }>;
   /** 全局模型条目：Bot 保存的是条目名，执行手需要实际模型 ID */
   models: ModelEntry[];
   codeAgentEffective: Map<CodeAgentProvider, number>;
@@ -90,7 +91,7 @@ interface Ctx {
     environment?: WorkspaceEnvironment,
   ): Promise<CodeAgentProviderView>;
   prepareCodeAgentEnv(): Promise<void>;
-  rebuildAllRuntimes(): void;
+  rebuildChangedRuntimes(): void;
   codeAgentConfigView(provider: string): Promise<CodeAgentConfigView>;
   codeAgentLaunch(
     botId: string,
@@ -137,6 +138,7 @@ export const codeAgentApi = {
     const envs: Record<string, Record<string, string>> = {};
     const opts: Record<string, Record<string, string>> = {};
     const models: Record<string, string> = {};
+    const timeouts: Record<string, { taskTimeoutMs?: number; idleTimeoutMs?: number }> = {};
     const effective = new Map<CodeAgentProvider, number>();
 
     for (const adapter of listAdapters()) {
@@ -214,12 +216,21 @@ export const codeAgentApi = {
         models[provider] =
           provider === "pi" ? resolvePiModelId(config.defaultModel) : config.defaultModel;
       }
+      timeouts[provider] = {
+        ...(config?.taskTimeoutSeconds
+          ? { taskTimeoutMs: config.taskTimeoutSeconds * 1000 }
+          : {}),
+        ...(config?.idleTimeoutSeconds
+          ? { idleTimeoutMs: config.idleTimeoutSeconds * 1000 }
+          : {}),
+      };
       if (config?.updatedAt) effective.set(provider, config.updatedAt);
     }
 
     this.codeAgentEnvByProvider = envs;
     this.codeAgentOptionsByProvider = opts;
     this.codeAgentModelsByProvider = models;
+    this.codeAgentTimeoutsByProvider = timeouts;
     this.codeAgentEffective = effective;
   },
 
@@ -286,7 +297,7 @@ export const codeAgentApi = {
     this.codeAgentRevision += 1;
     await this.prepareCodeAgentEnv();
     // 运行时在创建时就捕获了模型与环境，配置变更后必须重建才能生效。
-    this.rebuildAllRuntimes();
+    this.rebuildChangedRuntimes();
     return await this.codeAgentConfigView(adapter.provider);
   },
 
@@ -298,7 +309,7 @@ export const codeAgentApi = {
     await this.codeAgentConfigs.remove(adapter.provider);
     this.codeAgentRevision += 1;
     await this.prepareCodeAgentEnv();
-    this.rebuildAllRuntimes();
+    this.rebuildChangedRuntimes();
     return await this.codeAgentConfigView(adapter.provider);
   },
 

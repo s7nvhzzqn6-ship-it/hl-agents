@@ -729,6 +729,29 @@ test("code agents: 配置规整只保留本家字段，且拒绝明文 key 落�
   assert.doesNotMatch(JSON.stringify(view), /sk-plaintext/);
 });
 
+test("code agents: 执行手超时配置按范围规整", () => {
+  const configured = normalizeProviderConfig("pi", {
+    taskTimeoutSeconds: 1800,
+    idleTimeoutSeconds: 300,
+  });
+  assert.equal(configured.taskTimeoutSeconds, 1800);
+  assert.equal(configured.idleTimeoutSeconds, 300);
+
+  const clamped = normalizeProviderConfig("pi", {
+    taskTimeoutSeconds: 999_999,
+    idleTimeoutSeconds: 1,
+  });
+  assert.equal(clamped.taskTimeoutSeconds, 7200);
+  assert.equal(clamped.idleTimeoutSeconds, 30);
+
+  const cleared = normalizeProviderConfig("pi", {
+    taskTimeoutSeconds: 0,
+    idleTimeoutSeconds: "abc",
+  });
+  assert.equal(cleared.taskTimeoutSeconds, undefined);
+  assert.equal(cleared.idleTimeoutSeconds, undefined);
+});
+
 test("code agents: 配置 store 按 provider 隔离落盘", async () => {
   const dataDir = await mkdtemp(path.join(os.tmpdir(), "hl-code-config-"));
   const store = new CodeAgentConfigStore(dataDir);

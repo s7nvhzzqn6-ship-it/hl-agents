@@ -1,4 +1,3 @@
-import type { AgentRuntime } from "@hl/agent-core";
 import type { ReasoningEffort } from "@hl/ai";
 import {
   createHarness,
@@ -23,7 +22,7 @@ import { isReasoningEffortSetting, MAX_STEPS_LIMIT, normalizeAvatar, normalizeMo
 import { adapterFor, ensureGitRepo, isProvider } from "@hl/code-agents";
 import { SkillLibraryError, type SkillLibrary } from "../skills.ts";
 import { HttpError } from "./errors.ts";
-import type { ConversationState } from "../manager.ts";
+import type { ConversationState, RuntimeOptions } from "../manager.ts";
 
 type ConnectorToolPackage = { id: string };
 
@@ -69,26 +68,10 @@ interface Ctx {
   botSettingsView(botId: string): BotSettingsView;
   settingsView(): SettingsView;
   metaOf(state: ConversationState): ConversationMeta;
-  createRuntime(
-    botId: string,
-    workspace: string,
-    model: string,
-    maxSteps: number,
-    maxToolCalls: number,
-    enabledTools?: string[],
-    reasoningEffort?: ReasoningEffort,
-    contextChars?: number,
-    enabledSkills?: string[],
-    enabledMcpServers?: string[],
-    enabledMcpTools?: string[],
-    enabledConnectors?: string[],
-    codeAgent?: CodeAgentSettings,
-    codeAgentCapabilities?: Partial<Record<CodeAgentProvider, CodeAgentCapabilitySettings>>,
-    workspaceEnv?: import("@hl/protocol").WorkspaceEnvironment,
-    skillRegistry?: SkillRegistry,
-  ): AgentRuntime;
+  replaceRuntime(state: ConversationState, options?: RuntimeOptions): void;
   refreshRuntimeContext(state: ConversationState, query?: string, extraSections?: string[]): void;
   rebuildAllRuntimes(): void;
+  rebuildChangedRuntimes(): void;
   loadIdentity(botId: string): Promise<void>;
   mcpServerNames(): string[];
   broadcast(state: ConversationState, make: (seq: number) => ServerEvent): void;
@@ -227,12 +210,12 @@ export const settingsApi = {
     this.defaults = nextDefaults;
 
     if (modelsChanged) {
-      this.rebuildAllRuntimes();
+      this.rebuildChangedRuntimes();
     } else {
       this.metaHarness.runtime.setModel(this.modelEntry(this.model).model);
     }
 
-    if (fallbackChanged) this.rebuildAllRuntimes();
+    if (fallbackChanged) this.rebuildChangedRuntimes();
 
     if (nextModel !== previousModel) {
       for (const state of this.states.values()) {
@@ -240,7 +223,7 @@ export const settingsApi = {
         state.profile.model = nextModel;
         await state.botSettings.save(state.profile).catch(() => undefined);
       }
-      this.rebuildAllRuntimes();
+      this.rebuildChangedRuntimes();
     }
 
     await this.settings.save({
@@ -716,28 +699,25 @@ export const settingsApi = {
     // 预算变化只改 runtime 上限，不重建 runtime，避免打断正在进行的 Turn
     if (contextChanged) state.runtime.setContextChars(profile.contextChars);
     if (workspaceChanged || environmentChanged || soulChanged || limitsChanged || toolsChanged || skillsChanged || mcpChanged || connectorsChanged || modelChanged || codeAgentChanged || codeAgentCapabilitiesChanged) {
-      const messages = state.record.messages;
       const env = profile.workspaceEnv ?? "windows";
-      state.runtime = this.createRuntime(
+      this.replaceRuntime(state, {
         botId,
-        profile.workspace,
-        profile.model,
-        profile.maxSteps,
-        profile.maxToolCalls,
-        profile.enabledTools,
-        this.reasoningEffortFor(profile),
-        profile.contextChars,
-        this.enabledSkillsFor(profile, env),
-        this.enabledMcpServersFor(profile),
-        this.enabledMcpToolsFor(profile),
-        this.enabledConnectorsFor(profile),
-        profile.codeAgent,
-        this.codeAgentCapabilitiesFor(profile, env),
-        profile.workspaceEnv,
-        skillRegistries[env],
-      );
-      state.runtime.restoreMessages(messages);
-      this.refreshRuntimeContext(state);
+        workspace: profile.workspace,
+        model: profile.model,
+        maxSteps: profile.maxSteps,
+        maxToolCalls: profile.maxToolCalls,
+        enabledTools: profile.enabledTools,
+        reasoningEffort: this.reasoningEffortFor(profile),
+        contextChars: profile.contextChars,
+        enabledSkills: this.enabledSkillsFor(profile, env),
+        enabledMcpServers: this.enabledMcpServersFor(profile),
+        enabledMcpTools: this.enabledMcpToolsFor(profile),
+        enabledConnectors: this.enabledConnectorsFor(profile),
+        codeAgent: profile.codeAgent,
+        codeAgentCapabilities: this.codeAgentCapabilitiesFor(profile, env),
+        workspaceEnv: profile.workspaceEnv,
+        skillRegistry: skillRegistries[env],
+      });
     }
     await state.botSettings.save(profile);
 
