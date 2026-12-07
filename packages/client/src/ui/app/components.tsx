@@ -1371,6 +1371,24 @@ export function TurnDetailsDialog({
   );
 }
 
+/** 侧栏未读数。委派结果落到收件箱时靠它被看见，不另开收件箱页面。 */
+export function UnreadBadge({ count, className = "" }: { count: number; className?: string }) {
+  if (count <= 0) return null;
+  const label = count + " 条未读";
+  return (
+    <span
+      className={
+        "inline-flex min-w-[1.1rem] items-center justify-center rounded-full bg-rose-500 px-1 text-[10px] font-semibold leading-4 text-white " +
+        className
+      }
+      title={label}
+      aria-label={label}
+    >
+      {count > 99 ? "99+" : count}
+    </span>
+  );
+}
+
 export function OtherBotRow({
   item,
   active,
@@ -1422,6 +1440,7 @@ export function OtherBotRow({
             presenceDotClass(presence)
           }
         />
+        <UnreadBadge count={item.unread} className="absolute -right-1 -top-1" />
       </button>
     );
   }
@@ -1461,6 +1480,7 @@ export function OtherBotRow({
         <div className="min-w-0 flex-1 pr-[40px] md:pr-0">
           <div className="flex items-center gap-1.5">
             <span className="truncate text-[14px] font-medium">{item.name}</span>
+            <UnreadBadge count={item.unread} />
           </div>
           <div className="flex items-center gap-1.5 text-[13px] text-zinc-500">
             <span className="min-w-0 flex-1 truncate">{statusLabel(phase)}</span>

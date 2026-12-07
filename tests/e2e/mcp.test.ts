@@ -632,3 +632,44 @@ test("web mcp: directory config, import and catalog need no code changes", async
     await rm(workspace, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
   }
 });
+
+test("web mcp: tool refresh rebuilds only bots that use MCP", async () => {
+  const dataDir = await mkdtemp(path.join(os.tmpdir(), "hl-mcp-rebuild-"));
+  const workspace = await mkdtemp(path.join(os.tmpdir(), "hl-mcp-rebuild-ws-"));
+  const server = await start(workspace, dataDir, [fileEcho]);
+  try {
+    const headers = {
+      cookie: await authCookie(server),
+      "content-type": "application/json",
+    };
+    const created = await json<{ id: string }>(server.url + "/api/bots", {
+      method: "POST",
+      headers,
+      body: JSON.stringify({ name: "NoMcp" }),
+    });
+    assert.equal(created.status, 201);
+    const patched = await json(server.url + "/api/bots/" + created.body.id + "/settings", {
+      method: "PATCH",
+      headers,
+      body: JSON.stringify({ enabledMcpServers: [] }),
+    });
+    assert.equal(patched.status, 200);
+
+    const manager = server.manager as unknown as {
+      states: Map<string, { runtime: object }>;
+      scheduleMcpRebuild: () => void;
+    };
+    const mainBefore = manager.states.get("main")?.runtime;
+    const otherBefore = manager.states.get(created.body.id)?.runtime;
+    assert.ok(mainBefore);
+    assert.ok(otherBefore);
+    manager.scheduleMcpRebuild();
+    await new Promise((resolve) => setTimeout(resolve, 1_200));
+    assert.notEqual(manager.states.get("main")?.runtime, mainBefore);
+    assert.equal(manager.states.get(created.body.id)?.runtime, otherBefore);
+  } finally {
+    await server.close();
+    await rm(dataDir, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
+    await rm(workspace, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
+  }
+});

@@ -18,7 +18,7 @@ import type {
   SettingsView,
 } from "@hl/protocol";
 import type { BotRegistry } from "../bots.ts";
-import { isReasoningEffortSetting, MAX_STEPS_LIMIT, normalizeAvatar, normalizeModelEntries, normalizeName, normalizeToolList, normalizeWorkspaceEnv, resolveWorkspace, type BotSettings, type ModelEntry, type SettingsStore } from "../settings.ts";
+import { isReasoningEffortSetting, MAX_STEPS_LIMIT, normalizeAvatar, normalizeModelEntries, normalizeName, normalizeToolList, persistedWorkspaceEnv, resolveWorkspace, type BotSettings, type ModelEntry, type SettingsStore } from "../settings.ts";
 import { adapterFor, ensureGitRepo, isProvider } from "@hl/code-agents";
 import { SkillLibraryError, type SkillLibrary } from "../skills.ts";
 import { HttpError } from "./errors.ts";
@@ -157,7 +157,9 @@ export const settingsApi = {
       nextDefaults.maxToolCalls = input.defaultMaxToolCalls;
     }
     if (input.defaultWorkspaceEnv !== undefined) {
-      nextDefaults.workspaceEnv = normalizeWorkspaceEnv(input.defaultWorkspaceEnv, "windows");
+      nextDefaults.workspaceEnv = persistedWorkspaceEnv(input.defaultWorkspaceEnv, "windows", {
+        wslSupported: this.skills.wslSupported(),
+      });
     }
     if (input.defaultWorkspace !== undefined) {
       try {
@@ -652,11 +654,13 @@ export const settingsApi = {
     }
 
     const rawWorkspace = input.workspace ?? profile.workspace;
-    // 资源管理器复制出来的 \\wsl$\... 直接按 WSL 环境处理，避免 Windows git/bash 打不开
-    const nextWorkspaceEnv =
-      typeof rawWorkspace === "string" && isWslUncPath(rawWorkspace)
-        ? "wsl"
-        : normalizeWorkspaceEnv(input.workspaceEnv, profile.workspaceEnv ?? "windows");
+    // 资源管理器复制出来的 \\wsl$\... 先按 WSL 处理，再按宿主实际能力夹紧，
+    // 避免 WSL 不可用时把 wsl 写回磁盘。
+    const requestedEnv =
+      typeof rawWorkspace === "string" && isWslUncPath(rawWorkspace) ? "wsl" : input.workspaceEnv;
+    const nextWorkspaceEnv = persistedWorkspaceEnv(requestedEnv, profile.workspaceEnv ?? "windows", {
+      wslSupported: this.skills.wslSupported(),
+    });
     const environmentChanged = nextWorkspaceEnv !== (profile.workspaceEnv ?? "windows");
     if (environmentChanged) profile.workspaceEnv = nextWorkspaceEnv;
 

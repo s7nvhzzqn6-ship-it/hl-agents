@@ -1541,12 +1541,14 @@ async function routeApi(
         }
         if (method === "PUT") {
           const body = await readJson(req);
-          sendJson(res, 200, {
-            content: await ctx.manager.writeMemoryContent(
+          sendJson(
+            res,
+            200,
+            await ctx.manager.writeMemoryContent(
               botId,
               typeof body.content === "string" ? body.content : "",
             ),
-          });
+          );
           return;
         }
         throw new HttpError(405, "METHOD_NOT_ALLOWED", "method not allowed");

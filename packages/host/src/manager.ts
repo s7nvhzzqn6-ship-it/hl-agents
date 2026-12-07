@@ -135,10 +135,41 @@ import { settingsApi, type SettingsApi } from "./manager/settings-api.ts";
 import { historyApi, type HistoryApi } from "./manager/history-api.ts";
 import { directoryApi, type DirectoryApi } from "./manager/directory-api.ts";
 import { prepareAttachmentContent } from "./manager/attachment-content.ts";
+import { createTurnAdmission, type TurnAdmission } from "./manager/turn-admission.ts";
+import {
+  botsAffectedByConnector as botsAffectedByConnectorCtx,
+  botsAffectedByMcp as botsAffectedByMcpCtx,
+  botsAffectedBySkill as botsAffectedBySkillCtx,
+  createRuntime as createRuntimeCtx,
+  rebuildAllRuntimes as rebuildAllRuntimesCtx,
+  rebuildChangedRuntimes as rebuildChangedRuntimesCtx,
+  rebuildRuntimesFor as rebuildRuntimesForCtx,
+  replaceRuntime as replaceRuntimeCtx,
+  runtimeFingerprint as runtimeFingerprintCtx,
+  runtimeOptionsFor as runtimeOptionsForCtx,
+  type RuntimeCtx,
+} from "./manager/runtime.ts";
+import { workspaceFileUrl } from "./manager/conversation-state.ts";
+import {
+  applyEvent as applyEventCtx,
+  broadcast as broadcastCtx,
+  ensureState as ensureStateCtx,
+  resetConversation as resetConversationCtx,
+  saveNow as saveNowCtx,
+  scheduleSave as scheduleSaveCtx,
+  snapshot as snapshotCtx,
+  subscribe as subscribeCtx,
+  type ConversationCtx,
+} from "./manager/conversation-state.ts";
+import {
+  createDelegationBackfill,
+  type BackfillCtx,
+  type DelegationBackfill,
+  type DelegationBackfillBook,
+} from "./manager/delegation-backfill.ts";
 export { MAX_UPLOAD_BYTES } from "./manager/uploads.ts";
 
 
-const MAX_RING = 2000;
 const MAX_INPUT = 32_000;
 const RETRIEVAL_TTL_MS = 5 * 60 * 1000;
 const HISTORY_CUE = /上次|之前|先前|记得|约定|截止|哪天|什么时候|说过|曾经|曾经问|历史|去年|上个月|上周|前几天|早先|此前/;
@@ -165,12 +196,6 @@ function defaultMcpImportPaths(): Array<{ path: string; label: string }> {
   ];
 }
 const MAX_CLIENT_TURN_ID = 120;
-/** 全局同时运行的前台 Turn 上限；后台委派/内部任务不计入 */
-const MAX_RUNNING_TURNS = 2;
-/** 前台 Turn 等待名额的队列长度；满了才直接 429 */
-const MAX_QUEUED_TURNS = 8;
-/** 前台 Turn 排队最长时间；超时仍在排队则 429，避免请求无限悬挂 */
-const TURN_QUEUE_TIMEOUT_MS = 30_000;
 /** 单个 Bot 同时挂起的异步委派上限 */
 const MAX_PENDING_DELEGATIONS = 5;
 /** 异步委派最长等待时间；超时后取消目标 Turn，并把失败结果回填到来源对话 */
@@ -202,22 +227,6 @@ export type RuntimeOptions = {
   codeAgentCapabilities?: Partial<Record<CodeAgentProvider, CodeAgentCapabilitySettings>>;
   workspaceEnv?: WorkspaceEnvironment;
   skillRegistry?: SkillRegistry;
-};
-
-/** @ 提及与 bot_delegate 共用的回填记录：目标 Turn 结束后统一写回来源对话 */
-type DelegationBackfill = {
-  kind: "mention" | "tool";
-  fromBotId: string;
-  targetId: string;
-  targetName: string;
-  task: string;
-  startedAt: number;
-  /** @ 提及在发起时就建好的影子 Turn；bot_delegate 在回填时新建结果 Turn */
-  fromTurnId?: string;
-  clientTurnId?: string;
-  /** bot_delegate 专用：超时定时器与防环边 */
-  timer?: NodeJS.Timeout;
-  edge?: string;
 };
 
 export { HttpError } from "./manager/errors.ts";
@@ -365,16 +374,8 @@ export class BotManager {
   private readonly turnRetention = turnRetention();
   /** 每个 Bot 上次创建 runtime 时的输入指纹：设置变更时只重建真正受影响的 Bot */
   private readonly runtimeFingerprints = new Map<string, string>();
-  /** 已占用前台名额的 Turn；用于幂等释放 */
-  private readonly foregroundTurns = new Set<string>();
-  /** 前台名额计数：包含刚准入、尚未写入 turns 的 Turn */
-  private foregroundRunning = 0;
-  /** 前台 Turn 准入队列：达到上限先排队，而不是直接 429 */
-  private readonly turnQueue: Array<{
-    resolve: () => void;
-    reject: (error: HttpError) => void;
-    timer: NodeJS.Timeout;
-  }> = [];
+  /** 前台 Turn 名额与排队；startTurn 仍然只通过 admit/release 使用它 */
+  private readonly turnAdmission: TurnAdmission = createTurnAdmission();
   private metaHarness: ReturnType<typeof createHarness>;
   private readonly hostSubscribers = new Set<(event: HostEvent) => void>();
   /** 每 Bot 未读 Inbox 计数缓存（botSummaries 同步返回） */
@@ -383,8 +384,8 @@ export class BotManager {
   private readonly soulCache = new Map<string, string>();
   private readonly memoryCache = new Map<string, string>();
   private readonly knowledgeSummaryCache = new Map<string, string>();
-  /** 进行中的跨 Bot 回填（@ 提及与 bot_delegate 共用）：目标 turnId → 来源与任务 */
-  private readonly pendingBackfills = new Map<string, DelegationBackfill>();
+  /** 进行中的跨 Bot 回填。登记仍在 forward/start，完成在 Turn 结束时。 */
+  private readonly delegationBackfill: DelegationBackfillBook = createDelegationBackfill();
   /** 工具发起的 Bot 间委派边（防 A→B→A 死锁） */
   private readonly activeDelegations = new Set<string>();
   /** destructive 工具待审批请求 */
@@ -513,12 +514,20 @@ export class BotManager {
     });
   }
 
-  /** MCP 工具集合变化后延迟重建 runtime，避免周期刷新抖动 */
+  /** MCP 工具集合变化后延迟重建 runtime，避免周期刷新抖动。只重建启用了 MCP 的 Bot。 */
   private scheduleMcpRebuild(): void {
     if (this.mcpRebuildTimer) return;
     this.mcpRebuildTimer = setTimeout(() => {
       this.mcpRebuildTimer = null;
-      this.rebuildAllRuntimes();
+      const affected = new Set(this.botsAffectedByMcp());
+      if (affected.size > 0) {
+        this.providerCache.clear();
+        this.metaHarness = this.buildMetaHarness();
+        for (const state of this.states.values()) {
+          if (!affected.has(state.record.botId)) continue;
+          this.replaceRuntime(state);
+        }
+      }
       this.broadcastHost({ type: "mcp.changed", action: "refreshed" });
     }, 1_000);
     this.mcpRebuildTimer.unref?.();
@@ -727,146 +736,41 @@ export class BotManager {
 
   /** 由 Bot 当前设置生成 runtime 输入；创建与按需重建共用同一份来源 */
   private runtimeOptionsFor(state: ConversationState): RuntimeOptions {
-    const env = state.profile.workspaceEnv ?? "windows";
-    return {
-      botId: state.record.botId,
-      workspace: state.profile.workspace,
-      model: state.profile.model,
-      maxSteps: state.profile.maxSteps,
-      maxToolCalls: state.profile.maxToolCalls,
-      enabledTools: state.profile.enabledTools,
-      reasoningEffort: this.reasoningEffortFor(state.profile),
-      contextChars: state.profile.contextChars,
-      enabledSkills: this.enabledSkillsFor(state.profile, env),
-      enabledMcpServers: this.enabledMcpServersFor(state.profile),
-      enabledMcpTools: this.enabledMcpToolsFor(state.profile),
-      enabledConnectors: this.enabledConnectorsFor(state.profile),
-      codeAgent: state.profile.codeAgent,
-      codeAgentCapabilities: this.codeAgentCapabilitiesFor(state.profile, env),
-      workspaceEnv: env,
-      skillRegistry: this.skills.registryForProfile(this.skillDirsFor(state.profile, env), env),
-    };
+    return runtimeOptionsForCtx(this as unknown as RuntimeCtx, state);
   }
 
-  /** 指纹只覆盖会影响 runtime 的输入；技能库等全局内容变化时由强制重建处理 */
   private runtimeFingerprint(options: RuntimeOptions): string {
-    const entry = this.modelEntry(options.model);
-    return JSON.stringify({
-      ...options,
-      skillRegistry: undefined,
-      modelEntry: {
-        name: entry.name,
-        provider: entry.provider,
-        model: entry.model,
-        baseUrl: entry.baseUrl,
-        hasApiKey: Boolean(entry.apiKey),
-      },
-      fallbackModel: this.fallbackModel,
-      ...(options.codeAgent
-        ? {
-            codeAgentRevision: this.codeAgentRevision,
-            codeAgentModels: this.codeAgentModelsByProvider,
-            codeAgentTimeouts: this.codeAgentTimeoutsByProvider[options.codeAgent.provider] ?? {},
-          }
-        : {}),
-    });
+    return runtimeFingerprintCtx(this as unknown as RuntimeCtx, options);
   }
 
-  /** 重建单个 Bot 的 runtime，并记录这次使用的输入指纹 */
   private replaceRuntime(state: ConversationState, options = this.runtimeOptionsFor(state)): void {
-    const messages = state.record.messages;
-    state.runtime = this.createRuntime(options);
-    this.runtimeFingerprints.set(state.record.botId, this.runtimeFingerprint(options));
-    state.runtime.restoreMessages(messages);
-    this.refreshRuntimeContext(state);
+    replaceRuntimeCtx(this as unknown as RuntimeCtx, state, options);
   }
 
-  /** 全局内容（MCP/连接器/技能库等）变化后重建所有 Bot 的 runtime */
   private rebuildAllRuntimes(): void {
-    this.providerCache.clear();
-    this.metaHarness = this.buildMetaHarness();
-    for (const state of this.states.values()) {
-      this.replaceRuntime(state);
-    }
+    rebuildAllRuntimesCtx(this as unknown as RuntimeCtx);
   }
 
-  /**
-   * 只重建指定 Bot 的 runtime。
-   * 重建前按 Bot 自己的环境预热技能注册表，避免 WSL 专属目录在 createRuntime 里同步扫描。
-   */
   private async rebuildRuntimesFor(botIds: Iterable<string>): Promise<void> {
-    const ids = [...new Set(botIds)];
-    if (ids.length === 0) return;
-    this.providerCache.clear();
-    this.metaHarness = this.buildMetaHarness();
-    for (const botId of ids) {
-      const state = this.states.get(botId);
-      if (!state) continue;
-      const env = state.profile.workspaceEnv ?? "windows";
-      // 先刷新注册表，再计算 enabledSkills；否则 undefined 的 Bot 会拿到旧的默认技能列表。
-      const skillRegistry = await this.prepareBotSkillRegistry(state.profile, env);
-      const options = this.runtimeOptionsFor(state);
-      options.skillRegistry = skillRegistry;
-      this.replaceRuntime(state, options);
-    }
+    await rebuildRuntimesForCtx(this as unknown as RuntimeCtx, botIds);
   }
 
-  /** 技能库变化后，找出启用了该技能的 Bot；name 省略表示该环境所有可见技能的 Bot */
   private botsAffectedBySkill(name?: string, env?: WorkspaceEnvironment): string[] {
-    const ids: string[] = [];
-    for (const state of this.states.values()) {
-      const stateEnv = state.profile.workspaceEnv ?? "windows";
-      if (env && stateEnv !== env) continue;
-      const explicit = stateEnv === "wsl" ? state.profile.enabledSkillsWsl : state.profile.enabledSkills;
-      if (name) {
-        if (explicit === undefined || explicit.includes(name)) ids.push(state.record.botId);
-      } else if (this.enabledSkillsFor(state.profile, stateEnv).length > 0) {
-        ids.push(state.record.botId);
-      }
-    }
-    return ids;
+    return botsAffectedBySkillCtx(this as unknown as RuntimeCtx, name, env);
   }
 
-  /** MCP server 变化后，找出启用了该 server 的 Bot；name 省略表示所有启用 MCP 的 Bot */
   private botsAffectedByMcp(name?: string): string[] {
-    const ids: string[] = [];
-    for (const state of this.states.values()) {
-      const explicit = state.profile.enabledMcpServers;
-      if (name) {
-        if (explicit === undefined || explicit.includes(name)) ids.push(state.record.botId);
-      } else if (this.enabledMcpServersFor(state.profile).length > 0) {
-        ids.push(state.record.botId);
-      }
-    }
-    return ids;
+    return botsAffectedByMcpCtx(this as unknown as RuntimeCtx, name);
   }
 
-  /** 连接器变化后，找出启用了该连接器的 Bot；id 省略表示所有启用连接器的 Bot */
   private botsAffectedByConnector(id?: string): string[] {
-    const ids: string[] = [];
-    for (const state of this.states.values()) {
-      const explicit = state.profile.enabledConnectors;
-      if (id) {
-        if (explicit === undefined || explicit.includes(id)) ids.push(state.record.botId);
-      } else if (this.enabledConnectorsFor(state.profile).length > 0) {
-        ids.push(state.record.botId);
-      }
-    }
-    return ids;
+    return botsAffectedByConnectorCtx(this as unknown as RuntimeCtx, id);
   }
 
-  /** 设置变更后只重建输入真正变化的 Bot，避免「改一处、整表重建」 */
   private rebuildChangedRuntimes(): void {
-    this.providerCache.clear();
-    this.metaHarness = this.buildMetaHarness();
-    for (const state of this.states.values()) {
-      const options = this.runtimeOptionsFor(state);
-      if (this.runtimeFingerprints.get(state.record.botId) === this.runtimeFingerprint(options)) {
-        continue;
-      }
-      this.replaceRuntime(state, options);
-    }
+    rebuildChangedRuntimesCtx(this as unknown as RuntimeCtx);
   }
+
 
   /** 执行手能力白名单按运行环境各存一份 */
   private codeAgentCapabilitiesFor(
@@ -1157,199 +1061,9 @@ export class BotManager {
   }
 
   private createRuntime(options: RuntimeOptions): AgentRuntime {
-    const {
-      botId,
-      workspace,
-      model,
-      maxSteps,
-      maxToolCalls,
-      enabledTools,
-      reasoningEffort,
-      contextChars = this.maxContextChars,
-      enabledSkills,
-      enabledMcpServers,
-      enabledMcpTools,
-      enabledConnectors,
-      codeAgent,
-      codeAgentCapabilities,
-      workspaceEnv = "windows",
-      skillRegistry,
-    } = options;
-    const entry = this.modelEntry(model);
-    // WSL 工作目录在宿主侧以 UNC 形式访问，保证文件工具与 bash 指向同一处
-    const effectiveWorkspace = runtimeWorkspace(workspace, workspaceEnv);
-    const codeOnly = codeAgent?.codeOnly === true;
-    // 全权委托模式：skills/MCP/连接器一律不注入，尽量把事情交给执行手。
-    // read/write/edit/bash 不移除，只靠提示词引导编码任务优先派活。
-    const mcpTools = codeOnly
-      ? []
-      : this.mcpToolsFor(botId, enabledMcpServers, enabledMcpTools);
-    // 编码执行手按 Bot 独立配置：只要是这个 Bot 自己显式选了 provider 才注入；
-    // 每个 Bot 都有自己的 workspace，隔离在 Bot 这一层完成。
-    const codeAgentTimeouts = codeAgent
-      ? this.codeAgentTimeoutsByProvider[codeAgent.provider]
-      : undefined;
-    const codeTools =
-      codeAgent
-        ? createCodeAgentTools({
-            botId,
-            workspace: effectiveWorkspace,
-            settings: {
-              ...codeAgent,
-              // Bot 端没单独填 model 时先跟随该 Bot 自己的模型（用条目的实际模型 ID，
-              // 不是条目的展示名）；再没有才退回执行手全局默认。
-              model: resolveExecutorModel(codeAgent.provider, {
-                configured: codeAgent.model,
-                globalDefault: this.codeAgentModelsByProvider[codeAgent.provider],
-                botModel: entry.model,
-              }),
-            },
-            store: this.codeAgentSessions,
-            extraEnv: this.codeAgentEnvByProvider[codeAgent.provider],
-            configOptions: this.codeAgentOptionsByProvider[codeAgent.provider],
-            configRevision: this.codeAgentRevision,
-            taskTimeoutMs: codeAgentTimeouts?.taskTimeoutMs,
-            idleTimeoutMs: codeAgentTimeouts?.idleTimeoutMs,
-            prepare: () =>
-              this.codeAgentLaunch(
-                botId,
-                codeAgent,
-                codeAgentCapabilities,
-                workspaceEnv,
-                skillRegistry,
-              ),
-            runtime: agentRuntimeEnv(workspaceEnv, wslDistro()),
-            onEvent: (event) =>
-              this.broadcastHost({
-                type: "code_agent.update",
-                botId,
-                taskId: String(event.taskId ?? ""),
-                update: (event.update ?? {}) as Record<string, unknown>,
-              }),
-          })
-        : [];
-    const connectorPackages = this.connectorPackageDefinitions();
-    // 提示词只按该 Bot 实际启用的连接器生成，避免关闭后仍要求调用未注册的工具。
-    const activeConnectorPackages =
-      enabledConnectors === undefined
-        ? connectorPackages
-        : connectorPackages.filter((pkg) => enabledConnectors.includes(pkg.id));
-    // enabledTools 只约束内置/协作工具；MCP 与执行手工具由各自开关单独决定，
-    // 这样历史 Bot 保存的显式工具白名单不会把新加的工具挡掉。
-    // 挂执行手不移除 read/write/edit/bash：是否派活由提示词引导，不靠代码强制。
-    const toolWhitelist =
-      enabledTools === undefined
-        ? undefined
-        : [
-            ...new Set([
-              ...enabledTools,
-              "workspace_file_link",
-              ...mcpTools.map((tool) => tool.name),
-              ...codeTools.map((tool) => tool.name),
-            ]),
-          ];
-    const persona = this.soulCache.get(botId);
-    const memory = this.memoryPrompt(botId);
-    const knowledgeSummary = this.knowledgeSummaryCache.get(botId);
-    const rolePrompt = this.rolePromptFor(botId, codeAgent);
-    const registry = skillRegistry ?? this.skills.registryFor(workspaceEnv);
-    const skillMenu = codeOnly ? "" : registry.menuText(enabledSkills ?? null);
-    const connectorHint = codeOnly ? "" : connectorHintText(activeConnectorPackages);
-    const harnessOptions: HarnessOptions = {
-      config: {
-        ...this.config,
-        model: entry.model,
-        workspace: effectiveWorkspace,
-        maxSteps,
-        maxToolCalls,
-        maxContextChars: contextChars,
-      },
-      provider: this.providerFor(entry),
-      fallbackProvider: this.fallbackFor(entry.name)?.provider,
-      fallbackModel: this.fallbackFor(entry.name)?.model,
-      allowBash: this.allowBash,
-      workspaceEnv,
-      wslDistro: wslDistro(),
-      webSearchBaseUrl: process.env.HL_SEARCH_BASE_URL || undefined,
-      webSearchAllowPrivate: process.env.HL_SEARCH_ALLOW_PRIVATE === "1",
-      imageGenerate: this.imageConfigFor(entry),
-      ...(this.requireToolApproval
-        ? {
-            approveTool: (request: {
-              tool: { name: string; risk: string };
-              input: unknown;
-            }) =>
-              this.requestToolApproval(botId, request.tool.name, request.tool.risk, request.input),
-          }
-        : {}),
-      logger: this.logger
-        ? (event) => this.logger?.({ ...event, botId })
-        : undefined,
-      persona,
-      memory,
-      knowledgeSummary,
-      vaultTools: true,
-      rolePrompt,
-      vaultResolver: async (binding, context) =>
-        await this.resolveVaultForBot(botId, binding, context),
-      extraTools: [
-        this.workspaceFileLinkTool(botId),
-        ...this.collaborationToolsFor(botId),
-        ...mcpTools,
-        ...codeTools,
-      ],
-      enabledTools: toolWhitelist,
-      skillMenu,
-      skillTools: codeOnly
-        ? []
-        : createSkillTools(registry, { enabledIds: enabledSkills ?? null }),
-      connectorTools: codeOnly
-        ? []
-        : createConnectorTools(connectorPackages, async (input) =>
-            await this.connectors.call(input),
-          { enabledIds: enabledConnectors ?? null }),
-      connectorHint,
-      historySearch: true,
-    };
-    const promptKey = promptFingerprint(
-      JSON.stringify({
-        botId,
-        workspace,
-        model: entry.model,
-        maxSteps,
-        maxToolCalls,
-        contextChars,
-        persona,
-        memory,
-        knowledgeSummary,
-        rolePrompt,
-        skillMenu,
-        connectorHint,
-        enabledTools: toolWhitelist,
-        enabledSkills,
-        enabledMcpServers,
-        enabledMcpTools,
-        enabledConnectors,
-        codeAgent: codeAgent ?? null,
-        codeAgentRevision: this.codeAgentRevision,
-      }),
-    );
-    const systemPrompt = this.promptCache.get(promptKey, () => buildSystemPrompt(harnessOptions));
-    const harness = createHarness({ ...harnessOptions, systemPromptOverride: systemPrompt });
-    harness.runtime.setModel(entry.model);
-    harness.runtime.setReasoningEffort(reasoningEffort);
-    harness.runtime.setUserMessageSource(() => this.drainSteer(botId));
-    const toolChars = harness.registry
-      .schemas()
-      .reduce((sum, schema) => sum + JSON.stringify(schema).length + 16, 0);
-    this.runtimeToolChars.set(harness.runtime, toolChars);
-    this.runtimePromptMeta.set(harness.runtime, {
-      system: promptFingerprint(harness.systemPrompt),
-      tools: harness.registry.schemaFingerprint(),
-      systemChars: harness.systemPrompt.length,
-    });
-    return harness.runtime;
+    return createRuntimeCtx(this as unknown as RuntimeCtx, options);
   }
+
 
   /** 当前全局启用且已信任的连接器包（同步缓存；init/变更时刷新） */
   private connectorPackageDefinitions(): ConnectorToolPackage[] {
@@ -2064,7 +1778,7 @@ export class BotManager {
     if (targetState.record.turns.some((turn) => turn.status === "running")) {
       throw new Error("target bot is busy: " + target.name);
     }
-    const pendingForFrom = [...this.pendingBackfills.values()].filter(
+    const pendingForFrom = [...this.delegationBackfill.pending.values()].filter(
       (entry) => entry.kind === "tool" && entry.fromBotId === fromBotId,
     );
     if (pendingForFrom.length >= MAX_PENDING_DELEGATIONS) {
@@ -2103,7 +1817,7 @@ export class BotManager {
     }
 
     const timer = setTimeout(() => {
-      const pending = this.pendingBackfills.get(started.turnId);
+      const pending = this.delegationBackfill.pending.get(started.turnId);
       if (!pending || pending.kind !== "tool") return;
       this.logger?.({
         event: "web.delegate.timeout",
@@ -2115,7 +1829,7 @@ export class BotManager {
     }, DELEGATION_TIMEOUT_MS);
     timer.unref?.();
 
-    this.pendingBackfills.set(started.turnId, {
+    this.delegationBackfill.pending.set(started.turnId, {
       kind: "tool",
       fromBotId,
       targetId: target.id,
@@ -2144,368 +1858,36 @@ export class BotManager {
    * 目标 Turn 终态后统一回填来源对话：@ 提及写回发起时留下的影子 Turn，
    * bot_delegate 新建一条结果 Turn；文件、上下文、落盘与通知共用同一套。
    */
+  /** 目标 Turn 结束后回填。登记留在 forward/start，完成逻辑在 delegation-backfill。 */
   private async completeDelegationBackfill(targetTurn: TurnView): Promise<void> {
-    const pending = this.pendingBackfills.get(targetTurn.id);
-    if (!pending) return;
-    this.pendingBackfills.delete(targetTurn.id);
-    if (pending.timer) clearTimeout(pending.timer);
-    if (pending.edge) this.activeDelegations.delete(pending.edge);
-
-    const done = targetTurn.status === "done";
-    const reply = (targetTurn.assistant?.content ?? "").trim();
-    const now = Date.now();
-    const files = done
-      ? await this.collectDelegationFiles(pending.targetId, targetTurn)
-      : [];
-    if (files.length > 0) {
-      targetTurn.files = files;
-      const targetState = this.states.get(pending.targetId);
-      if (targetState) await this.saveNow(targetState);
-    }
-    // 直接展示目标 Bot 的完整回复；只有对方没给下载链接时才补文件清单。
-    const base = reply || (done ? "（已完成，但没有文字结论）" : "");
-    const needsLinks = done && !linkedWorkspacePaths(base).length && files.length > 0;
-    const summary = needsLinks ? base + turnFilesNote(files) : base;
-    const content = done
-      ? summary
-      : "【" +
-        pending.targetName +
-        " 委派失败" +
-        (targetTurn.errorCode ? "（" + targetTurn.errorCode + "）" : "") +
-        "】" +
-        (summary ? "\n" + summary : "");
-    const status: TurnView["status"] = done
-      ? "done"
-      : targetTurn.status === "aborted"
-        ? "aborted"
-        : targetTurn.status === "interrupted"
-          ? "interrupted"
-          : "failed";
-
-    // 来源可能只是还没加载进内存（懒加载、热更新）：按 id 重新取，不能直接丢结果。
-    let from: ConversationState | null = null;
-    try {
-      from = await this.ensureState(pending.fromBotId);
-    } catch (error) {
-      this.logger?.({
-        event: "web.delegate.backfill.source_unavailable",
-        fromBotId: pending.fromBotId,
-        targetId: pending.targetId,
-        turnId: targetTurn.id,
-        kind: pending.kind,
-        error: error instanceof Error ? error.message : String(error),
-      });
-    }
-    if (!from) {
-      await this.deliverBackfillToInbox(pending, targetTurn, content, done);
-      return;
-    }
-
-    let turn: TurnView;
-    if (pending.kind === "mention" && pending.fromTurnId) {
-      const shadow = from.record.turns.find((entry) => entry.id === pending.fromTurnId);
-      // 懒加载会把旧 running Turn 标成 interrupted；拿到了真实终态就覆盖它。
-      if (!shadow || (shadow.status !== "running" && shadow.status !== "interrupted")) {
-        this.logger?.({
-          event: "web.delegate.backfill.shadow_missing",
-          fromBotId: pending.fromBotId,
-          targetId: pending.targetId,
-          fromTurnId: pending.fromTurnId,
-          status: shadow?.status,
-        });
-        await this.deliverBackfillToInbox(pending, targetTurn, content, done);
-        return;
-      }
-      shadow.status = status;
-      shadow.endedAt = targetTurn.endedAt ?? now;
-      if (files.length > 0) shadow.files = files;
-      if (shadow.assistant) {
-        shadow.assistant.content = content;
-        shadow.assistant.deliveryStatus = done ? "delivered" : "failed";
-      }
-      if (targetTurn.errorCode) shadow.errorCode = targetTurn.errorCode;
-      if (targetTurn.retryable !== undefined) shadow.retryable = targetTurn.retryable;
-      turn = shadow;
-    } else {
-      turn = {
-        id: "turn-" + randomUUID(),
-        botId: pending.fromBotId,
-        clientTurnId: "delegate-" + randomUUID(),
-        status,
-        startedAt: pending.startedAt,
-        endedAt: targetTurn.endedAt ?? now,
-        forwardedTo: pending.targetId,
-        ...(targetTurn.errorCode ? { errorCode: targetTurn.errorCode } : {}),
-        user: {
-          id: "msg-" + randomUUID(),
-          role: "user",
-          content: "",
-          createdAt: pending.startedAt,
-        },
-        assistant: {
-          id: "msg-" + randomUUID(),
-          role: "assistant",
-          content,
-          deliveryStatus: done ? "delivered" : "failed",
-          createdAt: now,
-        },
-        tools: [],
-        ...(files.length > 0 ? { files } : {}),
-      };
-      from.record.turns.push(turn);
-    }
-    if (pending.clientTurnId) {
-      from.record.clientTurns[pending.clientTurnId] = {
-        turnId: turn.id,
-        status: turn.status,
-        retryable: turn.retryable,
-      };
-    }
-    // 回填的 Turn 不代表来源 Bot 自己跑完了一轮：只有确实空闲时才收回 idle。
-    if (!this.hasOwnRunningTurn(from)) from.record.status = "idle";
-    from.record.updatedAt = new Date().toISOString();
-
-    // 写回来源上下文，用户追问时来源 Bot 才能引用这次委托结果。
-    const noteText = summary || targetTurn.errorCode || "无结果";
-    const noteFiles = linkedWorkspacePaths(noteText).length > 0 ? "" : turnFilesNote(files);
-    const note: Message = {
-      role: "user",
-      content:
-        "[后台委派结果] " +
-        pending.targetName +
-        (done ? " 完成「" : " 未能完成「") +
-        pending.task +
-        "」：\n" +
-        noteText.slice(0, 3_000) +
-        noteFiles,
-    };
-    from.runtime.appendContextMessage(note);
-    from.record.messages.push(note);
-    await this.saveNow(from);
-    await this.appendTurnEnd(from, turn);
-    await this.appendInboxTurnEnd(from, turn);
-    this.broadcastHost({ type: "bot.changed", id: pending.fromBotId, action: "turn.ended" });
-    this.broadcast(from, (seq) => ({
-      type: "conversation",
-      conversation: this.metaOf(from),
-      activeTurn: this.activeTurnOf(from),
-      lastSeq: from.seq,
+    const ctx: BackfillCtx = {
+      states: this.states,
+      registry: this.registry,
+      inbox: this.inbox,
+      inboxUnread: this.inboxUnread,
+      store: this.store,
+      activeDelegations: this.activeDelegations,
       epoch: this.epoch,
-      seq,
-    }));
-    if (pending.kind === "mention") {
-      // 影子 Turn 客户端已经见过；bot_delegate 的结果 Turn 是新增的，快照刷新即可。
-      this.broadcast(from, (seq) => ({
-        type: "turn.end",
-        turnId: turn.id,
-        status: turn.status,
-        errorCode: turn.errorCode,
-        seq,
-      }));
-    }
-  }
-
-  /** 来源 Bot 已不可用时的兜底：结果写进持久化 Inbox，不再静默丢弃 */
-  private async deliverBackfillToInbox(
-    pending: DelegationBackfill,
-    targetTurn: TurnView,
-    content: string,
-    done: boolean,
-  ): Promise<void> {
-    const definition = await this.registry.get(pending.fromBotId).catch(() => null);
-    if (!definition || definition.status === "retired") {
-      this.logger?.({
-        event: "web.delegate.backfill.source_retired",
-        fromBotId: pending.fromBotId,
-        targetId: pending.targetId,
-        turnId: targetTurn.id,
-        kind: pending.kind,
-        result: content.slice(0, 1_000),
-      });
-    }
-    const firstLine = (content.split("\n")[0] ?? "").slice(0, 60);
-    try {
-      await this.inbox.append({
-        id: "inbox-backfill-" + targetTurn.id,
-        botId: pending.fromBotId,
-        type: done ? "reply" : "failure",
-        title:
-          (done ? pending.targetName + "：" : pending.targetName + " 委派失败：") +
-          (firstLine || "已回复"),
-        turnId: targetTurn.id,
-        createdAt: targetTurn.endedAt ?? Date.now(),
-        read: false,
-      });
-    } catch (error) {
-      const deadLetter = await this.writeBackfillDeadLetter(pending, targetTurn, content, done);
-      this.logger?.({
-        event: "web.delegate.backfill.inbox_failed",
-        fromBotId: pending.fromBotId,
-        targetId: pending.targetId,
-        turnId: targetTurn.id,
-        kind: pending.kind,
-        deadLetter,
-        error: error instanceof Error ? error.message : String(error),
-        result: content.slice(0, 1_000),
-      });
-      return;
-    }
-    this.inboxUnread.set(pending.fromBotId, (this.inboxUnread.get(pending.fromBotId) ?? 0) + 1);
-    this.broadcastHost({ type: "inbox.changed", id: pending.fromBotId, action: "appended" });
-    this.logger?.({
-      event: "web.delegate.backfill.delivered_to_inbox",
-      fromBotId: pending.fromBotId,
-      targetId: pending.targetId,
-      turnId: targetTurn.id,
-      kind: pending.kind,
-    });
-  }
-
-  /** Inbox 也写不进去时，至少把委派结果落到宿主数据目录，便于人工找回 */
-  private async writeBackfillDeadLetter(
-    pending: DelegationBackfill,
-    targetTurn: TurnView,
-    content: string,
-    done: boolean,
-  ): Promise<boolean> {
-    try {
-      await appendFile(
-        path.join(this.store.root, "delegation-backfill-dead-letter.jsonl"),
-        JSON.stringify({
-          at: new Date().toISOString(),
-          fromBotId: pending.fromBotId,
-          targetId: pending.targetId,
-          targetName: pending.targetName,
-          turnId: targetTurn.id,
-          kind: pending.kind,
-          status: done ? "done" : "failed",
-          content,
-        }) + "\n",
-        { encoding: "utf8", mode: 0o600 },
-      );
-      return true;
-    } catch {
-      return false;
-    }
+      logger: this.logger,
+      ensureState: (botId) => this.ensureState(botId),
+      saveNow: (state) => this.saveNow(state as ConversationState),
+      collectDelegationFiles: (targetId, turn) => this.collectDelegationFiles(targetId, turn),
+      appendTurnEnd: (state, turn) => this.appendTurnEnd(state as ConversationState, turn),
+      appendInboxTurnEnd: (state, turn) => this.appendInboxTurnEnd(state as ConversationState, turn),
+      broadcastHost: (event) => this.broadcastHost(event),
+      broadcast: (state, make) => this.broadcast(state as ConversationState, make),
+      metaOf: (state) => this.metaOf(state as ConversationState),
+      activeTurnOf: (state) => this.activeTurnOf(state as ConversationState),
+      hasOwnRunningTurn: (state) => this.hasOwnRunningTurn(state as ConversationState),
+      linkedWorkspacePaths,
+      turnFilesNote,
+    };
+    await this.delegationBackfill.complete(ctx, targetTurn);
   }
 
   /** 每个 Bot 只有一条持续线程；没有 session id，也没有多会话 */
   private async ensureState(botId: string): Promise<ConversationState> {
-    const definition = await this.registry.get(botId);
-    if (!definition || definition.status === "retired") {
-      throw new HttpError(404, "BOT_NOT_FOUND", "bot not found");
-    }
-    const existing = this.states.get(botId);
-    if (existing) return existing;
-
-    let record = await this.store.read(botId);
-    if (!record) {
-      record = this.createRecord(botId);
-      await this.store.save(record);
-    }
-    let changed = false;
-    // 旧版本可能留下超大的 turns：首次加载就收缩，后续启动才更快
-    if (trimConversationTurns(record, this.turnRetention)) changed = true;
-    for (const turn of record.turns) {
-      if (turn.status !== "running") continue;
-      turn.status = "interrupted";
-      turn.endedAt = Date.now();
-      turn.retryable = true;
-      if (turn.assistant) turn.assistant.deliveryStatus = "failed";
-      const mapping = record.clientTurns[turn.clientTurnId];
-      if (mapping) mapping.status = "interrupted";
-      changed = true;
-      void this.store
-        .appendLog(botId, { type: "turn.end", at: Date.now(), turn })
-        .catch(() => undefined);
-    }
-    if (record.status === "running") {
-      record.status = "idle";
-      changed = true;
-    }
-    if (changed) await this.store.save(record);
-
-    const botSettings = new BotSettingsStore(this.store.root, botId);
-    const profile = await botSettings.load({
-      schemaVersion: 1,
-      name: definition.name,
-      workspace: this.defaults.workspace,
-      workspaceEnv: this.defaults.workspaceEnv,
-      model: this.model,
-      maxSteps: this.defaults.maxSteps,
-      maxToolCalls: this.defaults.maxToolCalls,
-      contextChars: this.maxContextChars,
-      reasoningEffort: "auto",
-    });
-    await this.loadIdentity(botId);
-    await this.memory.ensure(botId).catch(() => undefined);
-    this.memoryCache.set(botId, await this.registry.readMemory(botId));
-    const sessionState = await this.sessionState.read(botId).catch(() => null);
-    const facts = await this.facts.active(botId).catch(() => [] as FactRecord[]);
-    const botEnv = profile.workspaceEnv ?? "windows";
-    const skillRegistry = await this.prepareBotSkillRegistry(profile, botEnv);
-    const runtimeOptions: RuntimeOptions = {
-      botId,
-      workspace: profile.workspace,
-      model: profile.model,
-      maxSteps: profile.maxSteps,
-      maxToolCalls: profile.maxToolCalls,
-      enabledTools: profile.enabledTools,
-      reasoningEffort: this.reasoningEffortFor(profile),
-      contextChars: profile.contextChars,
-      enabledSkills: this.enabledSkillsFor(profile, botEnv),
-      enabledMcpServers: this.enabledMcpServersFor(profile),
-      enabledMcpTools: this.enabledMcpToolsFor(profile),
-      enabledConnectors: this.enabledConnectorsFor(profile),
-      codeAgent: profile.codeAgent,
-      codeAgentCapabilities: this.codeAgentCapabilitiesFor(profile, botEnv),
-      workspaceEnv: profile.workspaceEnv,
-      skillRegistry,
-    };
-    const runtime = this.createRuntime(runtimeOptions);
-    this.runtimeFingerprints.set(botId, this.runtimeFingerprint(runtimeOptions));
-    runtime.restoreMessages(record.messages);
-    const state: ConversationState = {
-      record,
-      group: definition.group,
-      profile,
-      botSettings,
-      runtime,
-      activeController: null,
-      activeTurnId: null,
-      activeRun: null,
-      seq: 0,
-      ring: [],
-      subscribers: new Set(),
-      saveTimer: null,
-      saveChain: Promise.resolve(),
-      sessionState,
-      facts,
-      consolidationTimer: null,
-      consolidation: null,
-      consolidationController: null,
-      consolidationPending: false,
-      pendingSteer: [],
-      steerTurns: new Map(),
-    };
-    this.states.set(botId, state);
-    this.refreshRuntimeContext(state);
-    return state;
-  }
-
-  private createRecord(botId: string): ConversationRecord {
-    const now = new Date().toISOString();
-    return {
-      schemaVersion: 1,
-      botId,
-      createdAt: now,
-      updatedAt: now,
-      status: "idle",
-      usage: { inputTokens: 0, outputTokens: 0 },
-      messages: [],
-      turns: [],
-      clientTurns: {},
-    };
+    return ensureStateCtx(this as unknown as ConversationCtx, botId);
   }
 
   private metaOf(state: ConversationState): ConversationMeta {
@@ -2957,64 +2339,12 @@ export class BotManager {
   }
 
   async snapshot(botId: string, limit = 50, before?: string): Promise<ConversationSnapshot> {
-    const state = await this.ensureState(botId);
-    // 运行中的 @ 委托影子 Turn 不是来源 Bot 的 activeTurn，但要留在 turns 里显示“处理中”卡片。
-    const visible = state.record.turns.filter(
-      (turn) => turn.status !== "running" || Boolean(turn.forwardedTo),
-    );
-    let end = visible.length;
-    if (before) {
-      const index = visible.findIndex((turn) => turn.id === before);
-      // 游标已不在保留窗口：更早历史由 /history 提供，这里返回空页避免重复最新页
-      end = index >= 0 ? index : 0;
-    }
-    const size = Math.max(1, Math.min(limit, 200));
-    const start = Math.max(0, end - size);
-    const turns = visible.slice(start, end);
-    const activeTurn = this.activeTurnOf(state);
-    return {
-      conversation: this.metaOf(state),
-      turns,
-      activeTurn,
-      lastSeq: state.seq,
-      epoch: this.epoch,
-      // 只表示保留窗口内还有更早；完整历史请走 /history
-      hasMore: start > 0,
-      nextBefore: start > 0 ? turns[0]?.id : undefined,
-      contextUsage: this.contextUsageOf(state),
-    };
+    return snapshotCtx(this as unknown as ConversationCtx, botId, limit, before);
   }
 
   /** 新建对话：归档旧对话并清空当前上下文；进行中的 Turn 不允许重置。 */
   async resetConversation(botId: string, archive = true): Promise<ConversationSnapshot> {
-    const state = await this.ensureState(botId);
-    if (state.record.turns.some((turn) => turn.status === "running")) {
-      throw new HttpError(409, "TURN_RUNNING", "conversation has a running turn");
-    }
-    if (archive) await this.store.archive(botId);
-    const now = new Date().toISOString();
-    state.record = {
-      schemaVersion: 1,
-      botId,
-      createdAt: now,
-      updatedAt: now,
-      status: "idle",
-      usage: { inputTokens: 0, outputTokens: 0 },
-      messages: [],
-      turns: [],
-      clientTurns: {},
-    };
-    state.seq += 1;
-    state.ring = [];
-    state.activeTurnId = null;
-    state.activeController = null;
-    state.pendingSteer = [];
-    state.sessionState = null;
-    state.record.summary = undefined;
-    state.runtime.reset();
-    await this.saveNow(state);
-    this.broadcastHost({ type: "bot.changed", id: botId, action: "conversation.reset" });
-    return this.snapshot(botId);
+    return resetConversationCtx(this as unknown as ConversationCtx, botId, archive);
   }
 
   /** 设置页的模型连通性检查；不写设置，只发一次最小请求。 */
@@ -3243,7 +2573,7 @@ export class BotManager {
         forwardedBy: fromBotId,
       });
       const targetDefinition = await this.registry.get(targetId).catch(() => null);
-      this.pendingBackfills.set(started.turnId, {
+      this.delegationBackfill.pending.set(started.turnId, {
         kind: "mention",
         fromBotId,
         fromTurnId: turnId,
@@ -3515,7 +2845,7 @@ export class BotManager {
       state.record.updatedAt = new Date().toISOString();
       state.activeTurnId = turnId;
       if (foreground) {
-        this.foregroundTurns.add(turnId);
+        this.turnAdmission.foregroundTurns.add(turnId);
         slotHeld = false;
       }
       const baseMessages = state.runtime.snapshotMessages();
@@ -3599,23 +2929,7 @@ export class BotManager {
     after: number | undefined,
     send: (event: ServerEvent) => void,
   ): Promise<() => void> {
-    const state = await this.ensureState(botId);
-    send({
-      type: "conversation",
-      conversation: this.metaOf(state),
-      activeTurn: this.activeTurnOf(state),
-      lastSeq: state.seq,
-      epoch: this.epoch,
-    });
-    if (after !== undefined && Number.isFinite(after)) {
-      for (const event of state.ring) {
-        if (eventSeq(event) > after) send(event);
-      }
-    }
-    state.subscribers.add(send);
-    return () => {
-      state.subscribers.delete(send);
-    };
+    return subscribeCtx(this as unknown as ConversationCtx, botId, after, send);
   }
 
   async toolOutput(botId: string, callId: string): Promise<string | null> {
@@ -3778,10 +3092,7 @@ export class BotManager {
     }
     this.workflowApprovals.clear();
     // 排队中的前台请求不能一直挂着：关闭时立即失败。
-    for (const waiter of this.turnQueue.splice(0)) {
-      clearTimeout(waiter.timer);
-      waiter.reject(new HttpError(503, "HOST_CLOSING", "host is shutting down"));
-    }
+    this.turnAdmission.rejectQueued(new HttpError(503, "HOST_CLOSING", "host is shutting down"));
     if (this.schedulerTimer) {
       clearInterval(this.schedulerTimer);
       this.schedulerTimer = null;
@@ -4172,49 +3483,19 @@ export class BotManager {
     });
   }
 
-  /**
-   * 前台 Turn 准入：有空位直接进，满了进短队列等待。
-   * 队列满或等待超时才 429，避免「主 Bot + 工作 Bot」这种正常组合被硬拒。
-   */
+  /** 前台 Turn 准入。逻辑在 turn-admission，startTurn 仍从这里进入。 */
   private async admitTurn(): Promise<void> {
-    if (this.foregroundRunning < MAX_RUNNING_TURNS) {
-      this.foregroundRunning += 1;
-      return;
-    }
-    if (this.turnQueue.length >= MAX_QUEUED_TURNS) {
-      throw new HttpError(429, "RATE_LIMITED", "turn queue is full", true, 5);
-    }
-    await new Promise<void>((resolve, reject) => {
-      const waiter = {
-        resolve,
-        reject,
-        timer: setTimeout(() => {
-          const index = this.turnQueue.indexOf(waiter);
-          if (index >= 0) this.turnQueue.splice(index, 1);
-          reject(new HttpError(429, "RATE_LIMITED", "timed out waiting for a turn slot", true, 5));
-        }, TURN_QUEUE_TIMEOUT_MS),
-      };
-      waiter.timer.unref?.();
-      this.turnQueue.push(waiter);
-    });
+    await this.turnAdmission.admit();
   }
 
   /** 释放一个前台名额；排队中的下一个请求在这里被放行 */
   private releaseForegroundSlot(): void {
-    this.foregroundRunning = Math.max(0, this.foregroundRunning - 1);
-    while (this.foregroundRunning < MAX_RUNNING_TURNS) {
-      const next = this.turnQueue.shift();
-      if (!next) return;
-      clearTimeout(next.timer);
-      this.foregroundRunning += 1;
-      next.resolve();
-    }
+    this.turnAdmission.releaseForegroundSlot();
   }
 
   /** Turn 结束时归还名额；后台 Turn 不在集合里，重复调用安全 */
   private releaseTurnSlot(turnId: string): void {
-    if (!this.foregroundTurns.delete(turnId)) return;
-    this.releaseForegroundSlot();
+    this.turnAdmission.releaseTurnSlot(turnId);
   }
 
   /** 把异步事件写入目标 Bot 会话；忙时走 steer 队列，空闲时触发一次内部 Turn */
@@ -4450,53 +3731,7 @@ export class BotManager {
   }
 
   private applyEvent(state: ConversationState, turn: TurnView, event: RunEvent): void {
-    if (event.type === "text" && turn.assistant) {
-      turn.assistant.content += event.delta;
-    } else if (event.type === "thinking" && turn.assistant) {
-      turn.assistant.thinking = (turn.assistant.thinking ?? "") + event.delta;
-    } else if (event.type === "tool_call") {
-      turn.tools.push({
-        callId: event.call.id,
-        name: event.call.name,
-        state: "running",
-        summary: summarizeTool(event.call.name, event.call.arguments),
-      });
-    } else if (event.type === "tool_result") {
-      const tool = turn.tools.find((entry) => entry.callId === event.call.id);
-      if (tool) {
-        tool.state = event.result.ok ? "done" : "error";
-        tool.preview = preview(event.result.content);
-        tool.errorCode = event.result.error?.code;
-      }
-      // 执行手会返回本轮改动的文件列表；只对委托产生的 Turn 记录，
-      // 委托回填时可直接给下载链接，不依赖目标 Bot 是否主动调用 workspace_file_link。
-      const changed = event.result.meta?.filesChanged;
-      if (turn.forwardedBy && Array.isArray(changed)) {
-        turn.files = mergeTurnFiles(
-          turn.files,
-          changed.filter((item): item is string => typeof item === "string"),
-          turn.botId,
-        );
-      }
-      // 文件类工具（write / edit / image_generate）直接报告产出路径，
-      // 直接对话和委托对话都要记录，页面据此渲染产物卡片与预览入口。
-      const produced = event.result.meta?.path;
-      if (event.result.ok && typeof produced === "string" && produced.trim()) {
-        const rel = produced.trim().replace(/\\/g, "/").replace(/^\.\//, "");
-        turn.files = mergeTurnFiles(turn.files, [rel], turn.botId);
-        const size = event.result.meta?.size ?? event.result.meta?.bytes;
-        if (typeof size === "number" && Number.isFinite(size)) {
-          const entry = turn.files?.find((file) => file.path === rel);
-          if (entry) entry.size = size;
-        }
-      }
-    }
-    this.scheduleSave(state);
-    this.broadcast(state, (seq) => ({ type: "run", turnId: turn.id, event, seq }));
-    if (event.type === "tool_call" || event.type === "tool_result") {
-      // 侧栏所有 Bot 都要在「思考」和「跑工具」之间切换，不能只靠当前对话的 SSE。
-      this.broadcastHost({ type: "bot.changed", id: turn.botId, action: "phase" });
-    }
+    applyEventCtx(this as unknown as ConversationCtx, state, turn, event);
   }
 
   private async failTurn(
@@ -4575,72 +3810,20 @@ export class BotManager {
   }
 
   private broadcast(state: ConversationState, make: (seq: number) => ServerEvent): void {
-    const seq = ++state.seq;
-    const event = make(seq);
-    state.ring.push(event);
-    if (state.ring.length > MAX_RING) state.ring.shift();
-    for (const subscriber of [...state.subscribers]) {
-      try {
-        subscriber(event);
-      } catch {
-        state.subscribers.delete(subscriber);
-      }
-    }
+    broadcastCtx(this as unknown as ConversationCtx, state, make);
   }
 
   private scheduleSave(state: ConversationState): void {
-    if (state.saveTimer) return;
-    state.saveTimer = setTimeout(() => {
-      state.saveTimer = null;
-      void this.saveNow(state);
-    }, 200);
-    state.saveTimer.unref?.();
+    scheduleSaveCtx(this as unknown as ConversationCtx, state);
   }
 
   private saveNow(state: ConversationState): Promise<void> {
-    if (state.saveTimer) {
-      clearTimeout(state.saveTimer);
-      state.saveTimer = null;
-    }
-    // 热数据只留最近窗口，避免流式期间反复重写全量 turns
-    trimConversationTurns(state.record, this.turnRetention);
-    state.saveChain = state.saveChain
-      .then(() => this.store.save(state.record))
-      .catch((error) => {
-        this.logger?.({
-          event: "web.store.error",
-          botId: state.record.botId,
-          error: error instanceof Error ? error.message : String(error),
-        });
-      });
-    return state.saveChain;
+    return saveNowCtx(this as unknown as ConversationCtx, state);
   }
 }
 
-function eventSeq(event: ServerEvent): number {
-  return "seq" in event ? event.seq : 0;
-}
 
-function summarizeTool(name: string, args: string): string {
-  try {
-    const parsed = JSON.parse(args) as Record<string, unknown>;
-    if (name === "bash" && typeof parsed.command === "string") {
-      // 保留命令原始换行与完整内容（前端按代码块渲染）
-      return parsed.command.trim().slice(0, 800);
-    }
-    for (const key of ["path", "query", "url", "name"]) {
-      if (typeof parsed[key] === "string") return String(parsed[key]).slice(0, 300);
-    }
-  } catch {
-    return args.slice(0, 120);
-  }
-  return "";
-}
 
-function preview(content: string): string {
-  const lines = content.trim().split("\n");
-  return lines.slice(0, 12).join("\n").slice(0, 4000);
-}
 
 function isInsidePath(target: string, base: string): boolean {
   const rel = path.relative(base, target);
@@ -4711,16 +3894,6 @@ function parsePitfallProposals(
     .filter((item) => item.title.length > 0 && item.body.length > 0);
 }
 
-/** 工作区文件下载地址；客户端直接点击即可下载 */
-function workspaceFileUrl(botId: string, rel: string): string {
-  return (
-    "/api/bots/" +
-    encodeURIComponent(botId) +
-    "/workspace/file?path=" +
-    encodeURIComponent(rel.replace(/\\/g, "/"))
-  );
-}
-
 /** 从回复或工具输出里提取工作区文件的相对路径（兼容 Markdown 链接与裸链接） */
 function linkedWorkspacePaths(text: string): string[] {
   if (!text) return [];
@@ -4737,27 +3910,6 @@ function linkedWorkspacePaths(text: string): string[] {
     if (rel) paths.push(rel);
   }
   return paths;
-}
-
-/** 把执行手报告的改动文件合并进 Turn（同一路径只保留一次） */
-function mergeTurnFiles(
-  existing: TurnFileView[] | undefined,
-  paths: string[],
-  botId: string,
-): TurnFileView[] {
-  const files = existing ? [...existing] : [];
-  const seen = new Set(files.map((file) => file.path));
-  for (const raw of paths) {
-    const rel = raw.trim().replace(/\\/g, "/").replace(/^\.\//, "");
-    if (!rel || seen.has(rel)) continue;
-    seen.add(rel);
-    files.push({
-      name: rel.split("/").pop() || rel,
-      path: rel,
-      url: workspaceFileUrl(botId, rel),
-    });
-  }
-  return files.slice(0, 12);
 }
 
 /** 写回来源 Bot 上下文的产出文件清单：让它能自己把下载链接转告用户 */

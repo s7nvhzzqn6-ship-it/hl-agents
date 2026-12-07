@@ -1,0 +1,386 @@
+import type { ContextUsageView, BotSummary, TurnView, WebMeta } from "@hl/protocol";
+import { BotAvatar } from "../bot-avatar.tsx";
+import { ArrowUpIcon, MicIcon, PlusIcon, StopIcon } from "../icons.tsx";
+import { AttachmentChip } from "./components.tsx";
+import { displayPhaseOf, speechRecognitionCtor } from "./helpers.ts";
+import { ModelContextPopups } from "./model-context-popups.tsx";
+import type { ComposerController } from "./use-composer.ts";
+import type { ModelContextController } from "./use-model-context.ts";
+
+export function Composer({
+  composer,
+  bot,
+  bots,
+  botId,
+  active,
+  sending,
+  stopping,
+  stop,
+  meta,
+  contextUsage,
+  panels,
+  openSettings,
+}: {
+  composer: ComposerController;
+  bot: BotSummary;
+  bots: BotSummary[];
+  botId: string;
+  active: TurnView | null;
+  sending: boolean;
+  stopping: boolean;
+  stop: () => void;
+  meta: WebMeta;
+  contextUsage: ContextUsageView | undefined;
+  panels: ModelContextController;
+  openSettings: () => void;
+}) {
+  const {
+    input,
+    setInput,
+    inputHistory,
+    historyIndex,
+    setHistoryIndex,
+    attachments,
+    dragging,
+    setDragging,
+    mention,
+    setMention,
+    mentionIndex,
+    setMentionIndex,
+    slashQuery,
+    setSlashQuery,
+    slashIndex,
+    setSlashIndex,
+    voice,
+    listening,
+    inputRef,
+    draftInputRef,
+    fileInputRef,
+    addFiles,
+    removeAttachment,
+    recallInput,
+    onInputChange,
+    mentionToken,
+    applyMention,
+    toggleListening,
+    applyQuickCommand,
+    quickCommands,
+    send,
+  } = composer;
+
+  const mentionCandidates = mention
+    ? bots
+        .filter(
+          (entry) =>
+            entry.id !== botId &&
+            (entry.name.toLowerCase().includes(mention.query) ||
+              entry.id.toLowerCase().includes(mention.query)),
+        )
+        .slice(0, 6)
+    : [];
+  const slashCandidates =
+    slashQuery === null
+      ? []
+      : quickCommands
+          .filter(
+            (command) =>
+              command.name.toLowerCase().includes(slashQuery) ||
+              command.text.toLowerCase().includes(slashQuery),
+          )
+          .slice(0, 6);
+  const canListen = Boolean(speechRecognitionCtor());
+
+  return (
+            <div
+              className={
+                "relative rounded-[24px] bg-[#f6f6f4] ring-1 ring-black/[0.08] transition focus-within:bg-[#f4f4f2] focus-within:ring-black/[0.16]" +
+                (dragging ? " ring-2 ring-zinc-400" : "")
+              }
+              onDragOver={(event) => {
+                event.preventDefault();
+                setDragging(true);
+              }}
+              onDragLeave={(event) => {
+                if (event.currentTarget.contains(event.relatedTarget as Node | null)) return;
+                setDragging(false);
+              }}
+              onDrop={(event) => {
+                event.preventDefault();
+                setDragging(false);
+                void addFiles(Array.from(event.dataTransfer.files));
+              }}
+            >
+              <input
+                ref={fileInputRef}
+                type="file"
+                multiple
+                className="sr-only"
+                onChange={(event) => {
+                  const files = Array.from(event.target.files ?? []);
+                  event.target.value = "";
+                  void addFiles(files);
+                }}
+              />
+              {attachments.length > 0 ? (
+                <div className="flex flex-wrap gap-1.5 px-5 pt-3">
+                  {attachments.map((attachment) => (
+                    <AttachmentChip
+                      key={attachment.id}
+                      botId={botId}
+                      attachment={attachment}
+                      pending={attachment.uploading}
+                      onRemove={() => removeAttachment(attachment.id)}
+                    />
+                  ))}
+                </div>
+              ) : null}
+              {slashQuery !== null && slashCandidates.length > 0 ? (
+                <div className="absolute bottom-full left-0 z-20 mb-2 w-80 overflow-hidden rounded-xl border border-black/[0.1] bg-white shadow-[0_20px_60px_-12px_rgba(0,0,0,0.18)]">
+                  <div className="border-b border-black/[0.07] px-3 py-1.5 text-[11px] tracking-[0.14em] text-zinc-500">
+                    快捷指令 · /{slashQuery}
+                  </div>
+                  {slashCandidates.map((command, index) => (
+                    <button
+                      key={command.id}
+                      type="button"
+                      onClick={() => applyQuickCommand(command)}
+                      className={
+                        "flex w-full items-center gap-2.5 px-3 py-2 text-left transition " +
+                        (index === slashIndex ? "bg-black/[0.07]" : "hover:bg-black/[0.04]")
+                      }
+                    >
+                      <span className="flex h-6 w-6 shrink-0 items-center justify-center rounded-lg bg-black/[0.04] font-mono text-[12px] text-zinc-500">
+                        /
+                      </span>
+                      <span className="min-w-0 flex-1">
+                        <span className="block truncate text-[13px] text-zinc-800">{command.name}</span>
+                        <span className="block truncate text-[11px] text-zinc-500">
+                          {command.text.replace(/\s+/g, " ")}
+                        </span>
+                      </span>
+                    </button>
+                  ))}
+                </div>
+              ) : null}
+              {mention && mentionCandidates.length > 0 ? (
+                <div className="absolute bottom-full left-0 z-20 mb-2 w-72 overflow-hidden rounded-xl border border-black/[0.1] bg-white shadow-[0_20px_60px_-12px_rgba(0,0,0,0.18)]">
+                  <div className="border-b border-black/[0.07] px-3 py-1.5 text-[11px] tracking-[0.14em] text-zinc-500">
+                    发送给其他 BOT
+                  </div>
+                  {mentionCandidates.slice(0, 6).map((candidate, index) => (
+                    <button
+                      key={candidate.id}
+                      type="button"
+                      onClick={() => applyMention(candidate)}
+                      className={
+                        "flex w-full items-center gap-2.5 px-3 py-2 text-left transition " +
+                        (index === mentionIndex ? "bg-black/[0.07]" : "hover:bg-black/[0.04]")
+                      }
+                    >
+                      <span className="flex h-6 w-6 shrink-0 items-center justify-center rounded-full">
+                  <BotAvatar
+                    name={candidate.name}
+                    seed={candidate.id}
+                    avatar={candidate.avatar}
+                    phase={displayPhaseOf(candidate)}
+                    size={24}
+                  />
+                </span>
+                      <span className="min-w-0 flex-1">
+                        <span className="block truncate text-[13px] text-zinc-800">
+                          {candidate.name}
+                        </span>
+                        <span className="block truncate font-mono text-[11px] text-zinc-500">
+                          @{mentionToken(candidate)}
+                        </span>
+                      </span>
+                    </button>
+                  ))}
+                </div>
+              ) : null}
+              <div className="rounded-[24px]">
+                <textarea
+                  ref={inputRef}
+                  value={input}
+                  onChange={(event) => onInputChange(event.target.value)}
+                  onPaste={(event) => {
+                    const files = Array.from(event.clipboardData.files);
+                    if (files.length > 0) {
+                      event.preventDefault();
+                      void addFiles(files);
+                    }
+                  }}
+                  onKeyDown={(event) => {
+                    if (slashQuery !== null && slashCandidates.length > 0) {
+                      if (event.key === "ArrowDown") {
+                        event.preventDefault();
+                        setSlashIndex((index) => (index + 1) % Math.min(slashCandidates.length, 6));
+                        return;
+                      }
+                      if (event.key === "ArrowUp") {
+                        event.preventDefault();
+                        setSlashIndex((index) =>
+                          index === 0 ? Math.min(slashCandidates.length, 6) - 1 : index - 1,
+                        );
+                        return;
+                      }
+                      if (
+                        event.key === "Enter" &&
+                        !event.shiftKey &&
+                        !event.nativeEvent.isComposing
+                      ) {
+                        event.preventDefault();
+                        applyQuickCommand(
+                          slashCandidates[Math.min(slashIndex, slashCandidates.length - 1)]!,
+                        );
+                        return;
+                      }
+                      if (event.key === "Escape") {
+                        event.preventDefault();
+                        setSlashQuery(null);
+                        return;
+                      }
+                    }
+                    if ((event.metaKey || event.ctrlKey) && event.key === "Enter") {
+                      event.preventDefault();
+                      void send();
+                      return;
+                    }
+                    if (mention && mentionCandidates.length > 0) {
+                      if (event.key === "ArrowDown") {
+                        event.preventDefault();
+                        setMentionIndex((index) => (index + 1) % Math.min(mentionCandidates.length, 6));
+                        return;
+                      }
+                      if (event.key === "ArrowUp") {
+                        event.preventDefault();
+                        setMentionIndex((index) =>
+                          index === 0 ? Math.min(mentionCandidates.length, 6) - 1 : index - 1,
+                        );
+                        return;
+                      }
+                      if (event.key === "Enter" && !event.shiftKey) {
+                        event.preventDefault();
+                        applyMention(mentionCandidates[Math.min(mentionIndex, mentionCandidates.length - 1)]);
+                        return;
+                      }
+                      if (event.key === "Escape") {
+                        event.preventDefault();
+                        setMention(null);
+                        return;
+                      }
+                    }
+                    const target = event.currentTarget;
+                    const atStart =
+                      target.selectionStart === 0 && target.selectionEnd === 0;
+                    const singleLine = !input.includes("\n");
+                    if (
+                      event.key === "ArrowUp" &&
+                      !event.shiftKey &&
+                      inputHistory.length > 0 &&
+                      (input.length === 0 || atStart || singleLine)
+                    ) {
+                      event.preventDefault();
+                      recallInput(-1);
+                      return;
+                    }
+                    if (
+                      event.key === "ArrowDown" &&
+                      !event.shiftKey &&
+                      historyIndex >= 0
+                    ) {
+                      event.preventDefault();
+                      recallInput(1);
+                      return;
+                    }
+                    if (event.key === "Escape" && historyIndex >= 0) {
+                      event.preventDefault();
+                      setHistoryIndex(-1);
+                      setInput(draftInputRef.current);
+                      return;
+                    }
+                    if (
+                      event.key === "Enter" &&
+                      !event.shiftKey &&
+                      !event.nativeEvent.isComposing
+                    ) {
+                      event.preventDefault();
+                      void send();
+                    }
+                  }}
+                  rows={1}
+                  placeholder={
+                    active
+                      ? "插话给 " + bot.name + "，当前任务不会中断…"
+                      : "给 " + bot.name + " 发消息…"
+                  }
+                  className="thin-scroll max-h-48 min-h-[52px] w-full resize-none bg-transparent px-5 py-[15px] text-[16px] leading-7 text-zinc-900 placeholder:text-zinc-400 focus:outline-none"
+                />
+                <div className="flex items-center gap-1.5 px-3 pb-2.5">
+                  <button
+                    type="button"
+                    onClick={() => fileInputRef.current?.click()}
+                    className="flex h-9 w-9 shrink-0 items-center justify-center rounded-full text-zinc-600 transition hover:bg-black/[0.06] hover:text-zinc-900"
+                    aria-label="添加附件"
+                    title="添加文件或图片"
+                  >
+                    <PlusIcon size={18} />
+                  </button>
+                  {voice.input && canListen ? (
+                    <button
+                      type="button"
+                      onClick={toggleListening}
+                      aria-label={listening ? "停止语音输入" : "语音输入"}
+                      title={listening ? "停止语音输入" : "语音输入"}
+                      className={
+                        "flex h-9 w-9 shrink-0 items-center justify-center rounded-full transition " +
+                        (listening
+                          ? "bg-rose-500 text-white"
+                          : "text-zinc-600 hover:bg-black/[0.06] hover:text-zinc-900")
+                      }
+                    >
+                      <MicIcon size={17} />
+                    </button>
+                  ) : null}
+
+                  <div className="ml-auto flex min-w-0 items-center gap-1.5">
+                    <ModelContextPopups
+                      model={panels}
+                      meta={meta}
+                      active={active}
+                      contextUsage={contextUsage}
+                      onOpenSettings={openSettings}
+                    />
+
+                    <span
+                      className="mx-0.5 h-5 w-px shrink-0 bg-black/[0.08]"
+                      aria-hidden="true"
+                    />
+                    {active ? (
+                      <button
+                        type="button"
+                        onClick={() => void stop()}
+                        disabled={stopping}
+                        aria-label={stopping ? "停止中" : "停止"}
+                        title={stopping ? "停止中" : "停止"}
+                        className="flex h-9 w-9 shrink-0 items-center justify-center rounded-full border border-black/[0.12] bg-white text-zinc-700 transition hover:bg-black/[0.04] hover:text-zinc-900 disabled:opacity-50"
+                      >
+                        <StopIcon size={12} />
+                      </button>
+                    ) : null}
+                    <button
+                      type="button"
+                      onClick={() => void send()}
+                      disabled={(!input.trim() && attachments.length === 0) || sending || attachments.some((item) => item.uploading)}
+                      className="flex h-9 w-9 shrink-0 items-center justify-center rounded-full bg-zinc-900 text-white shadow-sm transition hover:scale-[1.05] disabled:cursor-not-allowed disabled:opacity-30"
+                      aria-label="发送"
+                      title="发送"
+                    >
+                      <ArrowUpIcon size={17} />
+                    </button>
+                  </div>
+                </div>
+              </div>
+            </div>
+  );
+}

@@ -225,7 +225,11 @@ export const memoryApi = {
   },
 
   /** 保存 MEMORY.md 的手写部分；自动事实投影块由宿主重新拼接，不覆盖。 */
-  async writeMemoryContent(this: Ctx, botId: string, content: string): Promise<string> {
+  async writeMemoryContent(
+    this: Ctx,
+    botId: string,
+    content: string,
+  ): Promise<{ content: string; warning?: string }> {
     await this.ensureState(botId);
     if (typeof content !== "string") {
       throw new HttpError(422, "INVALID_INPUT", "content must be a string");
@@ -240,6 +244,7 @@ export const memoryApi = {
     await this.registry.writeMemory(botId, next);
     this.memoryCache.set(botId, next);
     await this.memory.commit(botId, "user edit MEMORY.md");
+    const saved = stripFactProjection(next);
     // 文件已写入并提交；运行时重建失败不应让保存请求返回 5xx。
     try {
       await this.rebuildRuntimesFor([botId]);
@@ -249,8 +254,12 @@ export const memoryApi = {
         botId,
         error: error instanceof Error ? error.message : String(error),
       });
+      return {
+        content: saved,
+        warning: "MEMORY.md 已保存，但运行时没有刷新。当前对话可能还在用旧记忆，请再保存一次。",
+      };
     }
-    return stripFactProjection(next);
+    return { content: saved };
   },
 
   async memoryLog(this: Ctx, botId: string, limit?: number) {
