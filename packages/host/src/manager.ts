@@ -141,6 +141,8 @@ import {
   botsAffectedByMcp as botsAffectedByMcpCtx,
   botsAffectedBySkill as botsAffectedBySkillCtx,
   createRuntime as createRuntimeCtx,
+  flushPendingRuntime as flushPendingRuntimeCtx,
+  hasOwnRunningTurn as hasOwnRunningTurnCtx,
   rebuildAllRuntimes as rebuildAllRuntimesCtx,
   rebuildChangedRuntimes as rebuildChangedRuntimesCtx,
   rebuildRuntimesFor as rebuildRuntimesForCtx,
@@ -514,7 +516,10 @@ export class BotManager {
     });
   }
 
-  /** MCP 工具集合变化后延迟重建 runtime，避免周期刷新抖动。只重建启用了 MCP 的 Bot。 */
+  /**
+   * MCP 工具集合变化后延迟重建 runtime，避免周期刷新抖动。只重建启用了 MCP 的 Bot。
+   * 正在跑自己 Turn 的 Bot 由 replaceRuntime 延后到该 Turn 结束，不在这里换掉活着的实例。
+   */
   private scheduleMcpRebuild(): void {
     if (this.mcpRebuildTimer) return;
     this.mcpRebuildTimer = setTimeout(() => {
@@ -745,6 +750,22 @@ export class BotManager {
 
   private replaceRuntime(state: ConversationState, options = this.runtimeOptionsFor(state)): void {
     replaceRuntimeCtx(this as unknown as RuntimeCtx, state, options);
+  }
+
+  /**
+   * 应用 Turn 进行中登记的 runtime 重建。失败只记日志：这一轮的消息已经落在跑完的实例上，
+   * 不能因为换 runtime 失败把已经结束的 Turn 打成失败。
+   */
+  private flushPendingRuntime(state: ConversationState): void {
+    try {
+      flushPendingRuntimeCtx(this as unknown as RuntimeCtx, state);
+    } catch (error) {
+      this.logger?.({
+        event: "web.runtime.rebuild_failed",
+        botId: state.record.botId,
+        error: error instanceof Error ? error.message : String(error),
+      });
+    }
   }
 
   private rebuildAllRuntimes(): void {
@@ -1909,9 +1930,7 @@ export class BotManager {
 
   /** 来源 Bot 自己是否有正在执行的 Turn（影子 Turn 不算） */
   private hasOwnRunningTurn(state: ConversationState): boolean {
-    return state.record.turns.some(
-      (turn) => turn.status === "running" && !turn.forwardedTo,
-    );
+    return hasOwnRunningTurnCtx(state);
   }
 
   /**
@@ -2909,6 +2928,8 @@ export class BotManager {
         if (state.activeTurnId === turn.id) state.activeTurnId = null;
         if (state.record.status === "running") state.record.status = "idle";
         this.releaseTurnSlot(turn.id);
+        // runTurn 还没开始才在这里换 runtime；已经跑起来的由 runTurn 结束时用那份实例的消息换。
+        if (!state.activeRun) this.flushPendingRuntime(state);
       }
       throw error;
     }
@@ -3608,6 +3629,8 @@ export class BotManager {
           state.record.clientTurns[turn.clientTurnId] = { turnId: turn.id, status: "done" };
           state.activeTurnId = null;
           this.releaseTurnSlot(turn.id);
+          // 先按跑完的实例换上挂起的 runtime，再落盘；观察者在这次让出之后就能看到新实例。
+          this.flushPendingRuntime(state);
           await this.saveNow(state);
           this.scheduleConsolidation(state);
           await this.appendTurnEnd(state, turn);
@@ -3671,6 +3694,9 @@ export class BotManager {
       this.releaseTurnSlot(turn.id);
       state.activeController = null;
       state.activeRun = null;
+      // 成功/失败路径已经刷过一次；这里兜住中途抛错、挂起重建还没应用的情况。
+      // 插话续跑必须看到换过的 runtime，否则新 Turn 仍绑在旧配置上。
+      this.flushPendingRuntime(state);
       await this.resumeLeftoverSteer(state, turn);
     }
   }
@@ -3781,6 +3807,8 @@ export class BotManager {
     };
     state.activeTurnId = null;
     this.releaseTurnSlot(turn.id);
+    // keptMessages 已经写回当前实例；挂起的重建要基于这份消息，而不是失败前的半截上下文。
+    this.flushPendingRuntime(state);
     await this.saveNow(state);
     await this.appendTurnEnd(state, turn);
     await this.appendInboxTurnEnd(state, turn);

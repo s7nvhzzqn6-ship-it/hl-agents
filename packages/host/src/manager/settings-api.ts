@@ -700,7 +700,10 @@ export const settingsApi = {
     }
     const modelChanged = profile.model !== state.profile.model;
     state.profile = profile;
-    // 预算变化只改 runtime 上限，不重建 runtime，避免打断正在进行的 Turn
+    // 预算变化只改当前 runtime 的上限，不换实例，避免打断正在进行的 Turn。
+    // 模型、步数、工具、技能、MCP、连接器、执行手等走 replaceRuntime：
+    // 本 Bot 自己的 Turn 还在跑时只登记待重建（影子 Turn 不算），
+    // 等该 Turn 结束后用实际跑完的消息换上。
     if (contextChanged) state.runtime.setContextChars(profile.contextChars);
     if (workspaceChanged || environmentChanged || soulChanged || limitsChanged || toolsChanged || skillsChanged || mcpChanged || connectorsChanged || modelChanged || codeAgentChanged || codeAgentCapabilitiesChanged) {
       const env = profile.workspaceEnv ?? "windows";
