@@ -10,10 +10,26 @@ import {
   parsePairs,
   splitList,
 } from "../../packages/client/src/ui/mcp/draft.ts";
+import { topMcpOverlay } from "../../packages/client/src/ui/mcp/overlays.ts";
 import { formatHexDump, hexRows, inspectPacket, parsePcap } from "../../packages/client/src/ui/app/pcap.ts";
 import { botIdFromArtifactUrl, collectArtifacts } from "../../packages/client/src/ui/app/artifacts.ts";
 import { artifactKind, artifactKindLabel } from "../../packages/client/src/ui/app/artifact-kinds.ts";
 import { extractOpenFilePaths } from "../../apps/desktop/src/open-file.ts";
+
+test("mcp overlay: Escape 从草稿、导入、预设再到详情", () => {
+  const none = { draft: false, importOpen: false, catalogOpen: false, detail: false };
+  assert.equal(topMcpOverlay(none), null);
+  assert.equal(topMcpOverlay({ ...none, detail: true }), "detail");
+  assert.equal(topMcpOverlay({ ...none, detail: true, catalogOpen: true }), "catalog");
+  assert.equal(
+    topMcpOverlay({ ...none, detail: true, catalogOpen: true, importOpen: true }),
+    "import",
+  );
+  assert.equal(
+    topMcpOverlay({ draft: true, importOpen: true, catalogOpen: true, detail: true }),
+    "draft",
+  );
+});
 
 test("ui run-log: 合并流式片段、挂载工具结果并过滤协议噪音", () => {
   const raw = [

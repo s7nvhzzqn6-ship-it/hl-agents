@@ -1,8 +1,65 @@
-import { useEffect, useRef } from "react";
+import { useEffect, useRef, type RefObject } from "react";
 import { XIcon, SettingsIcon } from "./icons.tsx";
 
-/** 多个弹窗叠加时只让最上层响应 Escape */
+/** 多个弹窗叠加时只让最上层响应 Escape 与焦点陷阱 */
 const dialogStack: symbol[] = [];
+
+const FOCUSABLE =
+  'button:not([disabled]), [href], input:not([disabled]), select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"])';
+
+/**
+ * 登记一层弹窗。只有栈顶处理 Escape / Tab。
+ * `captureEscape` 用于盖在设置壳上的内层（模型编辑）：捕获阶段先 preventDefault，
+ * 设置壳和页面级监听都不会把整窗关掉。
+ */
+export function useDialogLayer(
+  active: boolean,
+  onClose: () => void,
+  panelRef: RefObject<HTMLElement | null>,
+  captureEscape = false,
+): void {
+  const closeRef = useRef(onClose);
+  closeRef.current = onClose;
+
+  useEffect(() => {
+    if (!active) return;
+    const id = Symbol("dialog");
+    dialogStack.push(id);
+    const previous = document.activeElement instanceof HTMLElement ? document.activeElement : null;
+    panelRef.current?.focus();
+    const onKey = (event: KeyboardEvent): void => {
+      if (dialogStack[dialogStack.length - 1] !== id) return;
+      if (event.key === "Escape") {
+        // 内层详情先在捕获阶段 preventDefault；被拦住的 Escape 不再关这一层
+        if (event.defaultPrevented) return;
+        event.preventDefault();
+        event.stopPropagation();
+        closeRef.current();
+        return;
+      }
+      if (event.key !== "Tab") return;
+      const focusables = panelRef.current?.querySelectorAll<HTMLElement>(FOCUSABLE);
+      if (!focusables || focusables.length === 0) return;
+      const first = focusables[0]!;
+      const last = focusables[focusables.length - 1]!;
+      const current = document.activeElement;
+      if (!event.shiftKey && current === last) {
+        event.preventDefault();
+        first.focus();
+      } else if (event.shiftKey && (current === first || current === panelRef.current)) {
+        event.preventDefault();
+        last.focus();
+      }
+    };
+    window.addEventListener("keydown", onKey, captureEscape);
+    return () => {
+      window.removeEventListener("keydown", onKey, captureEscape);
+      const index = dialogStack.indexOf(id);
+      if (index >= 0) dialogStack.splice(index, 1);
+      previous?.focus();
+    };
+  }, [active, captureEscape, panelRef]);
+}
 
 export function DialogShell({
   title,
@@ -30,48 +87,7 @@ export function DialogShell({
   fill?: boolean;
 }) {
   const panelRef = useRef<HTMLDivElement | null>(null);
-  const closeRef = useRef(onClose);
-  closeRef.current = onClose;
-
-  useEffect(() => {
-    const id = Symbol("dialog");
-    dialogStack.push(id);
-    const previous = document.activeElement instanceof HTMLElement ? document.activeElement : null;
-    panelRef.current?.focus();
-    const onKey = (event: KeyboardEvent): void => {
-      if (dialogStack[dialogStack.length - 1] !== id) return;
-      if (event.key === "Escape") {
-        // 内层详情先用捕获阶段关掉自己；这里只处理没有被拦住的 Escape
-        if (event.defaultPrevented) return;
-        event.stopPropagation();
-        closeRef.current();
-        return;
-      }
-      if (event.key !== "Tab") return;
-      // 焦点陷阱：Tab / Shift+Tab 在弹窗内循环
-      const focusables = panelRef.current?.querySelectorAll<HTMLElement>(
-        'button:not([disabled]), [href], input:not([disabled]), select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"])',
-      );
-      if (!focusables || focusables.length === 0) return;
-      const first = focusables[0]!;
-      const last = focusables[focusables.length - 1]!;
-      const current = document.activeElement;
-      if (!event.shiftKey && current === last) {
-        event.preventDefault();
-        first.focus();
-      } else if (event.shiftKey && (current === first || current === panelRef.current)) {
-        event.preventDefault();
-        last.focus();
-      }
-    };
-    window.addEventListener("keydown", onKey);
-    return () => {
-      window.removeEventListener("keydown", onKey);
-      const index = dialogStack.indexOf(id);
-      if (index >= 0) dialogStack.splice(index, 1);
-      previous?.focus();
-    };
-  }, []);
+  useDialogLayer(true, onClose, panelRef);
 
   return (
     <div className="fixed inset-0 z-50 flex items-center justify-center px-4">
