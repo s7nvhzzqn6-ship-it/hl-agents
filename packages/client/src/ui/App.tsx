@@ -415,7 +415,9 @@ export function App() {
   useEffect(() => {
     if (!settingsOpen) return;
     const onKey = (event: KeyboardEvent): void => {
-      if (event.key === "Escape") setSettingsOpen(false);
+      // 模型编辑、MCP / Skills 详情会在捕获阶段 preventDefault，只关自己那一层
+      if (event.key !== "Escape" || event.defaultPrevented) return;
+      setSettingsOpen(false);
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);

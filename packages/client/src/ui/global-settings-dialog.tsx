@@ -16,7 +16,7 @@ import {
   saveVoiceSettings,
   type VoiceSettings,
 } from "./app/helpers.ts";
-import { DialogShell } from "./dialog-shell.tsx";
+import { DialogShell, useDialogLayer } from "./dialog-shell.tsx";
 import { GeneralSection } from "./global-settings/general-section.tsx";
 import { providerLabel, providerPreset } from "./ui-utils.ts";
 import {
@@ -118,6 +118,9 @@ export function GlobalSettingsDialog({
   const [backupBusy, setBackupBusy] = useState(false);
   const [backupNotice, setBackupNotice] = useState<string | null>(null);
   const backupInputRef = useRef<HTMLInputElement | null>(null);
+  const modelPanelRef = useRef<HTMLDivElement | null>(null);
+  // 捕获阶段登记到弹窗栈顶，Escape 只关模型编辑，焦点陷阱也离开下层设置壳
+  useDialogLayer(modelEditorOpen, () => setModelEditorOpen(false), modelPanelRef, true);
 
   function applyView(next: SettingsView): void {
     setView(next);
@@ -1077,11 +1080,13 @@ export function GlobalSettingsDialog({
           className="absolute inset-0 bg-black/40 backdrop-blur-sm"
         />
         <div
+          ref={modelPanelRef}
+          tabIndex={-1}
           role="dialog"
           aria-modal="true"
           aria-label={editingName ? "编辑模型" : "添加模型"}
           data-testid="model-editor"
-          className="sheet relative flex max-h-[86dvh] w-full max-w-2xl flex-col overflow-hidden"
+          className="sheet relative flex max-h-[86dvh] w-full max-w-2xl flex-col overflow-hidden outline-none"
         >
           <div className="flex shrink-0 items-start gap-3 border-b border-black/[0.07] px-5 py-4">
             <span className="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg bg-black/[0.04] text-zinc-600">

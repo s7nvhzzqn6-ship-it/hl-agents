@@ -81,20 +81,26 @@ export function SkillsPage({
   const [origin, setOrigin] = useState<"all" | "managed" | "local">("all");
   const [updates, setUpdates] = useState<string[]>([]);
   const [selected, setSelected] = useState<SkillView | null>(null);
+  const [selectedEnv, setSelectedEnv] = useState<"windows" | "wsl">("windows");
+  const [editing, setEditing] = useState(false);
+  const [draft, setDraft] = useState("");
+  // 编辑正文是详情上的一层：Escape 先退出编辑，再关详情，避免一次按键丢掉未保存正文并穿透到设置
   useEffect(() => {
     if (!selected) return;
     const onKey = (event: KeyboardEvent): void => {
       if (event.key !== "Escape") return;
       event.preventDefault();
       event.stopPropagation();
+      if (editing) {
+        setDraft(selected.content);
+        setEditing(false);
+        return;
+      }
       setSelected(null);
     };
     window.addEventListener("keydown", onKey, true);
     return () => window.removeEventListener("keydown", onKey, true);
-  }, [selected]);
-  const [selectedEnv, setSelectedEnv] = useState<"windows" | "wsl">("windows");
-  const [editing, setEditing] = useState(false);
-  const [draft, setDraft] = useState("");
+  }, [selected, editing]);
   const [confirmRemove, setConfirmRemove] = useState<string | null>(null);
   const [confirmForce, setConfirmForce] = useState<string | null>(null);
 

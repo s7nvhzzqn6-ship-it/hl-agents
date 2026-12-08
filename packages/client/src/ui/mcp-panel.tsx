@@ -4,6 +4,7 @@ import { api } from "../core/index.ts";
 import { readViewCache, writeViewCache } from "./app/view-cache.ts";
 import { CheckIcon, FolderIcon, SearchIcon, SparkleIcon, TerminalIcon, TrashIcon, XIcon } from "./icons.tsx";
 import { SOURCE_META, STATE_META, buildConfig, commandLine, draftFrom, emptyDraft, formatTime, type Draft } from "./mcp/draft.ts";
+import { topMcpOverlay } from "./mcp/overlays.ts";
 import { Meta, Switch, ToolRows } from "./mcp/parts.tsx";
 import { QuickAddSection } from "./mcp/quick-add.tsx";
 
@@ -81,17 +82,40 @@ export function McpPage({
     () => servers.find((server) => server.name === selectedName) ?? null,
     [servers, selectedName],
   );
+  // 捕获阶段按叠层从上往下消费 Escape：草稿 → 导入 → 预设 → 详情，最后才落到设置壳
   useEffect(() => {
-    if (!selectedName) return;
+    const top = topMcpOverlay({
+      draft: draft !== null,
+      importOpen,
+      catalogOpen,
+      detail: selectedName !== null,
+    });
+    if (!top) return;
     const onKey = (event: KeyboardEvent): void => {
       if (event.key !== "Escape") return;
       event.preventDefault();
       event.stopPropagation();
+      if (top === "draft") {
+        setDraft(null);
+        setEditingName(null);
+        setConfirmStdio(false);
+        setTestResult(null);
+        setTestFor(null);
+        return;
+      }
+      if (top === "import") {
+        setImportOpen(false);
+        return;
+      }
+      if (top === "catalog") {
+        setCatalogOpen(false);
+        return;
+      }
       setSelectedName(null);
     };
     window.addEventListener("keydown", onKey, true);
     return () => window.removeEventListener("keydown", onKey, true);
-  }, [selectedName]);
+  }, [draft, importOpen, catalogOpen, selectedName]);
 
   const filtered = useMemo(() => {
     const term = query.trim().toLowerCase();
@@ -904,7 +928,7 @@ export function McpPage({
       ) : null}
 
       {draft ? (
-        <div className="fixed inset-0 z-[60] flex justify-end bg-black/25">
+        <div className="fixed inset-0 z-[80] flex justify-end bg-black/25">
           <button
             type="button"
             aria-label="关闭编辑"
