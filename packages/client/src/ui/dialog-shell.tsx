@@ -1,6 +1,6 @@
 import { useEffect, useRef, type RefObject } from "react";
 import { ResizeHandles, useDialogResize } from "./dialog-resize.tsx";
-import { XIcon, SettingsIcon } from "./icons.tsx";
+import { SettingsIcon } from "./icons.tsx";
 
 /** 多个弹窗叠加时只让最上层响应 Escape 与焦点陷阱 */
 const dialogStack: symbol[] = [];
@@ -115,7 +115,7 @@ export function DialogShell({
         aria-modal="true"
         aria-label={title}
         className={
-          "sheet relative flex flex-col overflow-hidden " +
+          "sheet desktop-no-drag relative flex flex-col overflow-hidden " +
           (fill ? "max-h-[98dvh] max-w-[min(96vw,1400px)]" : "max-h-[98dvh] max-w-[96vw]")
         }
         style={resize.getStyle()}
@@ -133,10 +133,13 @@ export function DialogShell({
             <button
               type="button"
               onClick={onClose}
-              className="flex h-8 w-8 items-center justify-center rounded-lg text-zinc-500 hover:bg-black/[0.05] hover:text-zinc-800"
               aria-label="关闭"
+              className="dialog-close-icon desktop-no-drag"
+              title="关闭"
             >
-              <XIcon size={15} />
+              <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" aria-hidden="true">
+                <path d="M6 6l12 12M18 6L6 18" />
+              </svg>
             </button>
           </div>
           {tabs && tabs.length > 0 ? (

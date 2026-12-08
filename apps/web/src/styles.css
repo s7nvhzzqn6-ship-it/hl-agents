@@ -927,6 +927,38 @@ button:active:not(:disabled),
   box-shadow: 0 24px 60px rgba(0, 0, 0, 0.18), 0 0 0 0.5px var(--hairline);
 }
 
+/* 弹窗关闭按钮：X 画在背景上，按钮体内没有任何子元素，
+   点框内任意位置（含正中间）都直接落到按钮的 onClick。 */
+/* 弹窗关闭按钮：44px 热区、hover 红底。
+   关键：必须 no-drag，否则 Electron 会把 mousedown 当作窗口拖动截走，导致点不动。 */
+[role="dialog"] button[aria-label^="关闭"],
+[data-sheet-overlay] button[aria-label^="关闭"] {
+  -webkit-app-region: no-drag;
+  position: relative;
+  z-index: 40; /* 高于拖拽手柄 */
+  flex-shrink: 0;
+  width: 44px !important;
+  height: 44px !important;
+  min-width: 44px;
+  min-height: 44px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  border-radius: 8px;
+  color: var(--text-2);
+  background: transparent;
+  transition: background 0.15s ease, color 0.15s ease;
+}
+[role="dialog"] button[aria-label^="关闭"] svg,
+[data-sheet-overlay] button[aria-label^="关闭"] svg {
+  pointer-events: none; /* 图标不拦截指针，点框内任意位置都落到按钮 */
+}
+[role="dialog"] button[aria-label^="关闭"]:hover,
+[data-sheet-overlay] button[aria-label^="关闭"]:hover {
+  background: #ff5f57;
+  color: #1d1d1f;
+}
+
 /* 弹窗拖拽缩放手柄：透明热区贴边，右下角给一个可见的小抓手 */
 .dialog-resize-handle {
   position: absolute;
@@ -1144,5 +1176,14 @@ button:active:not(:disabled),
 .desktop-drag a,
 .desktop-drag input,
 .desktop-no-drag {
+  -webkit-app-region: no-drag;
+}
+/* 所有浮层（弹窗 / sheet / 下拉）都不是窗口拖动区。
+   否则 Electron 会吞掉浮层内的 mousedown，表现为按钮 hover 正常却点不动。 */
+[role="dialog"],
+[role="dialog"] *,
+[data-sheet-overlay],
+[data-sheet-overlay] *,
+.fixed.inset-0 {
   -webkit-app-region: no-drag;
 }

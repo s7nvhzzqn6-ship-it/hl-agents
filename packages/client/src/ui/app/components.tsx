@@ -655,7 +655,6 @@ export function BotPanelDialog({
                 onClick={onToggle}
                 className="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg text-zinc-500 transition hover:bg-black/[0.05] hover:text-zinc-800"
                 aria-label="关闭 Bot 面板"
-                title="关闭"
               >
                 <XIcon size={14} />
               </button>
@@ -690,7 +689,6 @@ export function BotPanelDialog({
                 onClick={onToggle}
                 className="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg text-zinc-500 transition hover:bg-black/[0.05] hover:text-zinc-800"
                 aria-label="关闭 Bot 面板"
-                title="关闭"
               >
                 <XIcon size={14} />
               </button>
