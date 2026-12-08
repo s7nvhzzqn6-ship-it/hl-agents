@@ -74,6 +74,8 @@ interface Ctx {
   codeAgentTimeoutsByProvider: Record<string, { taskTimeoutMs?: number; idleTimeoutMs?: number }>;
   /** 全局模型条目：Bot 保存的是条目名，执行手需要实际模型 ID */
   models: ModelEntry[];
+  /** web 设置里的默认模型名（区别于 config.yaml 的启动模型） */
+  model: string;
   codeAgentEffective: Map<CodeAgentProvider, number>;
   codeAgentRevision: number;
   attachedSessions: Map<string, AttachedSession>;
@@ -204,12 +206,17 @@ export const codeAgentApi = {
             )}\n`,
             "utf8",
           );
-          // baseUrl 写进隔离目录的 models.json；不写 apiKey，避免明文落盘
-          if (config?.baseUrl) {
+          // baseUrl 写进隔离目录的 models.json；不写 apiKey，避免明文落盘。
+          // 执行手没单独填地址时，用宿主默认模型条目的地址兜底——否则内网 key
+          // 会打到模型厂商的官方端点，返回 401 并被当成"空结果"。
+          const baseUrl =
+            config?.baseUrl ??
+            this.models.find((entry) => entry.name === this.model)?.baseUrl;
+          if (baseUrl) {
             await writeFile(
               path.join(piDir, "models.json"),
               `${JSON.stringify(
-                { providers: { [modelProvider]: { baseUrl: config.baseUrl } } },
+                { providers: { [modelProvider]: { baseUrl } } },
                 null,
                 2,
               )}\n`,
