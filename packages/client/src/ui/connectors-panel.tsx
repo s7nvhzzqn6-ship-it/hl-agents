@@ -31,15 +31,15 @@ function Switch({
       disabled={disabled}
       onClick={() => onChange(!checked)}
       className={
-        "relative h-5 w-9 shrink-0 rounded-full transition " +
+        "relative h-7 w-12 shrink-0 rounded-full transition " +
         (checked ? "bg-zinc-900" : "bg-black/[0.18]") +
         (disabled ? " opacity-40" : "")
       }
     >
       <span
         className={
-          "absolute top-0.5 h-4 w-4 rounded-full bg-white shadow transition-all " +
-          (checked ? "left-[18px]" : "left-0.5")
+          "absolute top-1 h-5 w-5 rounded-full bg-white shadow transition-all " +
+          (checked ? "left-6" : "left-1")
         }
       />
     </button>
@@ -75,9 +75,12 @@ function CopyRow({ text, label }: { text: string; label: string }) {
 export function ConnectorsPage({
   onClose,
   onError,
+  embedded = false,
 }: {
   onClose: () => void;
   onError: (message: string) => void;
+  /** 放在设置窗口里时，不再单独提供关闭整页的按钮 */
+  embedded?: boolean;
 }) {
   const cachedView = readViewCache<{ connectors: ConnectorView[]; localDirs: string[] }>("connectors");
   const [connectors, setConnectors] = useState<ConnectorView[]>(cachedView?.connectors ?? []);
@@ -164,16 +167,18 @@ export function ConnectorsPage({
     : "";
 
   return (
-    <div className="flex h-full min-h-0 flex-col bg-[#fbfbfa]" data-testid="connectors-page">
+    <div className="flex h-full min-h-0 flex-1 flex-col bg-[#fbfbfa]" data-testid="connectors-page">
       <header className="flex shrink-0 items-center gap-3 border-b border-black/[0.06] px-5 py-3.5">
-        <button
-          type="button"
-          onClick={onClose}
-          aria-label="关闭 连接器"
-          className="flex h-8 w-8 items-center justify-center rounded-lg text-zinc-500 transition hover:bg-black/[0.05]"
-        >
-          <XIcon size={15} />
-        </button>
+        {embedded ? null : (
+          <button
+            type="button"
+            onClick={onClose}
+            aria-label="关闭 连接器"
+            className="flex h-8 w-8 items-center justify-center rounded-lg text-zinc-500 transition hover:bg-black/[0.05]"
+          >
+            <XIcon size={15} />
+          </button>
+        )}
         <div className="min-w-0 flex-1">
           <h1 className="text-[15px] font-semibold text-zinc-900">连接器</h1>
           <p className="truncate text-[11px] text-zinc-500">
@@ -273,7 +278,7 @@ export function ConnectorsPage({
                       aria-label={"移除目录 " + dir}
                       disabled={busy}
                       onClick={() => void act(() => api.connectorRemoveLocalDir(dir))}
-                      className="text-zinc-400 transition hover:text-rose-500 disabled:opacity-50"
+                      className="flex h-7 w-7 shrink-0 items-center justify-center rounded-md text-zinc-400 transition hover:bg-rose-500/10 hover:text-rose-500 disabled:opacity-50"
                     >
                       <TrashIcon size={12} />
                     </button>

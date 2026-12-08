@@ -47,13 +47,14 @@ export function QuickAddSection({
 }) {
   return (
 <section className="rounded-2xl bg-black/[0.03] p-3.5 ring-1 ring-black/[0.06]">
-  <div className="flex items-center gap-3">
+  <div className="flex flex-col gap-2 sm:flex-row sm:items-center sm:gap-3">
     <div className="min-w-0 flex-1">
       <div className="text-[13px] font-medium text-zinc-900">添加 MCP server</div>
-      <div className="mt-0.5 text-[11px] text-zinc-500">
+      <div className="mt-0.5 text-[11px] leading-4 text-zinc-500">
         stdio 命令或 HTTP endpoint；添加后默认停用，确认无误再启用
       </div>
     </div>
+    <div className="flex flex-wrap gap-2">
     <button
       type="button"
       onClick={() => onCatalog()}
@@ -85,15 +86,16 @@ export function QuickAddSection({
     >
       {open ? "收起" : "展开"}
     </button>
+    </div>
   </div>
   {open ? (
     <div className="mt-3 space-y-2">
       <div className="flex gap-2">
         {(["stdio", "http"] as const).map((option) => (
           <button
-            key={transport}
+            key={option}
             type="button"
-            onClick={() => onTransport(transport)}
+            onClick={() => onTransport(option)}
             className={
               "h-8 flex-1 rounded-lg text-[12px] transition " +
               (transport === option
@@ -101,7 +103,7 @@ export function QuickAddSection({
                 : "bg-white text-zinc-600 ring-1 ring-black/[0.08] hover:bg-black/[0.03]")
             }
           >
-            {transport === "stdio" ? "stdio（本地进程）" : "http（远程）"}
+            {option === "stdio" ? "stdio（本地进程）" : "http（远程）"}
           </button>
         ))}
       </div>

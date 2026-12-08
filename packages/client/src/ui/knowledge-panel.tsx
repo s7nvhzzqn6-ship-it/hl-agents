@@ -983,7 +983,7 @@ export function KnowledgePage({
                   导出
                   <ChevronDownIcon size={11} />
                 </summary>
-                <div className="absolute right-0 top-full z-20 mt-1 w-44 overflow-hidden rounded-xl border border-black/[0.08] bg-white py-1 shadow-[0_16px_40px_-16px_rgba(0,0,0,0.25)]">
+                <div className="menu-popover absolute right-0 top-full z-20 mt-1 w-44 overflow-hidden py-1">
                   <a
                     href={api.knowledgeExportUrl(botId, { format: "zip", scope: "bot" })}
                     download
@@ -1450,7 +1450,7 @@ export function KnowledgePage({
           ref={menuRef}
           role="menu"
           aria-label="文档操作"
-          className="fixed z-[60] w-52 overflow-hidden rounded-xl border border-black/[0.08] bg-white py-1 shadow-[0_18px_50px_-18px_rgba(0,0,0,0.35)]"
+          className="menu-popover fixed z-[60] w-52 overflow-hidden py-1"
           style={{ left: contextMenu.x, top: contextMenu.y }}
           onClick={(event) => event.stopPropagation()}
         >

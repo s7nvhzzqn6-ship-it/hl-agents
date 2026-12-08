@@ -65,9 +65,12 @@ function skillMatches(skill: SkillSummaryView, term: string): boolean {
 export function SkillsPage({
   onClose,
   onError,
+  embedded = false,
 }: {
   onClose: () => void;
   onError: (message: string) => void;
+  /** 放在设置窗口里时，关闭详情不退出设置 */
+  embedded?: boolean;
 }) {
   const cachedView = readViewCache<SkillLibrariesView>("skills");
   const [libraries, setLibraries] = useState<SkillLibrariesView | null>(cachedView);
@@ -78,6 +81,17 @@ export function SkillsPage({
   const [origin, setOrigin] = useState<"all" | "managed" | "local">("all");
   const [updates, setUpdates] = useState<string[]>([]);
   const [selected, setSelected] = useState<SkillView | null>(null);
+  useEffect(() => {
+    if (!selected) return;
+    const onKey = (event: KeyboardEvent): void => {
+      if (event.key !== "Escape") return;
+      event.preventDefault();
+      event.stopPropagation();
+      setSelected(null);
+    };
+    window.addEventListener("keydown", onKey, true);
+    return () => window.removeEventListener("keydown", onKey, true);
+  }, [selected]);
   const [selectedEnv, setSelectedEnv] = useState<"windows" | "wsl">("windows");
   const [editing, setEditing] = useState(false);
   const [draft, setDraft] = useState("");
@@ -337,7 +351,7 @@ export function SkillsPage({
   }, [libraries, query, origin, envOptions]);
 
   return (
-    <div className="flex h-full min-h-0 flex-col bg-[var(--bg)]" data-testid="skills-page">
+    <div className="flex h-full min-h-0 flex-1 flex-col bg-[var(--bg)]" data-testid="skills-page">
       <header className="flex h-14 shrink-0 items-center gap-3 border-b border-black/[0.06] px-4 sm:px-6">
         <SparkleIcon size={17} />
         <div className="min-w-0 flex-1">
@@ -369,14 +383,16 @@ export function SkillsPage({
         >
           {busy === "check" ? "检查中…" : "检查更新"}
         </button>
-        <button
-          type="button"
-          onClick={onClose}
-          aria-label="关闭 Skills"
-          className="flex h-8 w-8 items-center justify-center rounded-lg text-zinc-500 transition hover:bg-black/[0.05] hover:text-zinc-900"
-        >
-          <XIcon size={16} />
-        </button>
+        {embedded ? null : (
+          <button
+            type="button"
+            onClick={onClose}
+            aria-label="关闭 Skills"
+            className="flex h-8 w-8 items-center justify-center rounded-lg text-zinc-500 transition hover:bg-black/[0.05] hover:text-zinc-900"
+          >
+            <XIcon size={16} />
+          </button>
+        )}
       </header>
 
       {notice ? (
@@ -392,7 +408,7 @@ export function SkillsPage({
       <div className="min-h-0 flex-1 overflow-y-auto thin-scroll">
         <div className="mx-auto w-full max-w-[1100px] space-y-4 px-4 py-4 sm:px-6">
           <section className="rounded-2xl bg-black/[0.03] p-3.5 ring-1 ring-black/[0.06]">
-            <div className="flex items-center gap-3">
+            <div className="flex flex-col gap-2 sm:flex-row sm:items-center sm:gap-3">
               <div className="min-w-0 flex-1">
                 <div className="text-[13px] font-medium text-zinc-900">安装技能</div>
                 <div className="mt-0.5 text-[11px] text-zinc-500">
@@ -656,7 +672,7 @@ export function SkillsPage({
       </div>
 
       {selected ? (
-        <div className="fixed inset-0 z-50 flex justify-end bg-black/25">
+        <div className="fixed inset-0 z-[70] flex justify-end bg-black/25" data-sheet-overlay="">
           <button
             type="button"
             aria-label="关闭详情"

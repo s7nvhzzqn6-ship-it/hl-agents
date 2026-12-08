@@ -83,10 +83,13 @@ export function VaultPage({
   onClose,
   onError,
   refreshToken = 0,
+  embedded = false,
 }: {
   onClose: () => void;
   onError: (message: string) => void;
   refreshToken?: number;
+  /** 放在设置窗口右侧时，不再提供回到主对话的按钮 */
+  embedded?: boolean;
 }) {
   const [items, setItems] = useState<VaultItemView[]>([]);
   const [proposals, setProposals] = useState<VaultProposalView[]>([]);
@@ -478,18 +481,20 @@ export function VaultPage({
   const visibleDrafts = fFields.filter((field) => !field.removed);
 
   return (
-    <div className="flex min-h-0 flex-1 flex-col overflow-hidden bg-white" data-testid="vault-page">
+    <div className="flex h-full min-h-0 flex-1 flex-col overflow-hidden bg-white" data-testid="vault-page">
       <header className="shrink-0 border-b border-black/[0.06] px-3 pb-3 pt-3 sm:px-6 sm:pt-4">
         <div className="mx-auto w-full max-w-6xl 2xl:max-w-[1400px]">
           <div className="flex flex-wrap items-start gap-2">
-            <button
-              type="button"
-              onClick={onClose}
-              className="flex h-8 shrink-0 items-center gap-1 rounded-lg border border-black/10 px-2 text-[12px] text-zinc-600 transition hover:bg-black/[0.04]"
-            >
-              <ChevronDownIcon size={12} className="rotate-90" />
-              对话
-            </button>
+            {embedded ? null : (
+              <button
+                type="button"
+                onClick={onClose}
+                className="flex h-8 shrink-0 items-center gap-1 rounded-lg border border-black/10 px-2 text-[12px] text-zinc-600 transition hover:bg-black/[0.04]"
+              >
+                <ChevronDownIcon size={12} className="rotate-90" />
+                对话
+              </button>
+            )}
             <span className="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg bg-zinc-900 text-white">
               <LockIcon size={15} />
             </span>

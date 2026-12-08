@@ -2,6 +2,7 @@ import { execFile } from "node:child_process";
 import { mkdir, readFile, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { promisify } from "node:util";
+import { localGitConfig, transientGitError } from "./local-git.ts";
 
 const exec = promisify(execFile);
 const MAX_DIFF_CHARS = 16_000;
@@ -20,6 +21,8 @@ export interface MemoryCommit {
 export class MemoryStore {
   private readonly registryRoot: string;
   private readonly inFlight = new Map<string, Promise<boolean>>();
+  /** 同一 Bot 的 git init 只跑一次，避免和提交抢 index.lock */
+  private readonly initTasks = new Map<string, Promise<void>>();
 
   constructor(registryRoot: string) {
     this.registryRoot = registryRoot;
@@ -30,11 +33,21 @@ export class MemoryStore {
   }
 
   private async git(botId: string, args: string[]): Promise<string> {
-    const result = await exec("git", ["-C", this.dir(botId), ...args], {
-      timeout: 10_000,
-      maxBuffer: 4 * 1024 * 1024,
-    });
-    return result.stdout;
+    let last: unknown;
+    for (let attempt = 0; attempt < 6; attempt += 1) {
+      try {
+        const result = await exec("git", ["-C", this.dir(botId), ...localGitConfig(), ...args], {
+          timeout: 30_000,
+          maxBuffer: 4 * 1024 * 1024,
+        });
+        return result.stdout;
+      } catch (error) {
+        last = error;
+        if (!transientGitError(error) || attempt === 5) throw error;
+        await new Promise((resolve) => setTimeout(resolve, 40 * (attempt + 1)));
+      }
+    }
+    throw last;
   }
 
   /** 确保仓库已初始化（幂等）：建立 MEMORY.md 基线 commit */
@@ -43,7 +56,17 @@ export class MemoryStore {
   }
 
   /** 仓库缺失时初始化（git init + 初始 commit）；不走提交队列，避免递归死锁 */
-  private async initIfMissing(botId: string): Promise<void> {
+  private initIfMissing(botId: string): Promise<void> {
+    const pending = this.initTasks.get(botId);
+    if (pending) return pending;
+    const task = this.initialize(botId).finally(() => {
+      if (this.initTasks.get(botId) === task) this.initTasks.delete(botId);
+    });
+    this.initTasks.set(botId, task);
+    return task;
+  }
+
+  private async initialize(botId: string): Promise<void> {
     const dir = this.dir(botId);
     await mkdir(dir, { recursive: true, mode: 0o700 });
     const memoryFile = path.join(dir, "MEMORY.md");
@@ -52,11 +75,20 @@ export class MemoryStore {
     } catch {
       await writeFile(memoryFile, "# 核心记忆\n\n", { mode: 0o600 });
     }
+    let inside = false;
     try {
       await this.git(botId, ["rev-parse", "--is-inside-work-tree"]);
-      return;
+      inside = true;
     } catch {
-      await exec("git", ["init", "--quiet"], { cwd: dir, timeout: 10_000 });
+      await exec("git", [...localGitConfig(), "init", "--quiet"], { cwd: dir, timeout: 30_000 });
+    }
+    if (inside) {
+      try {
+        await this.git(botId, ["rev-parse", "--verify", "HEAD"]);
+        return;
+      } catch {
+        // 仓库在，但初始提交还没落地
+      }
     }
     await this.git(botId, ["add", "-A"]);
     await this.git(botId, [

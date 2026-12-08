@@ -93,8 +93,8 @@ export function Composer({
   return (
             <div
               className={
-                "relative rounded-[24px] bg-[#f6f6f4] ring-1 ring-black/[0.08] transition focus-within:bg-[#f4f4f2] focus-within:ring-black/[0.16]" +
-                (dragging ? " ring-2 ring-zinc-400" : "")
+                "composer relative transition" +
+                (dragging ? " composer-drop" : "")
               }
               onDragOver={(event) => {
                 event.preventDefault();
@@ -135,8 +135,8 @@ export function Composer({
                 </div>
               ) : null}
               {slashQuery !== null && slashCandidates.length > 0 ? (
-                <div className="absolute bottom-full left-0 z-20 mb-2 w-80 overflow-hidden rounded-xl border border-black/[0.1] bg-white shadow-[0_20px_60px_-12px_rgba(0,0,0,0.18)]">
-                  <div className="border-b border-black/[0.07] px-3 py-1.5 text-[11px] tracking-[0.14em] text-zinc-500">
+                <div className="menu-popover absolute bottom-full left-0 z-20 mb-2 w-80 overflow-hidden">
+                  <div className="border-b border-black/[0.07] px-3 py-1.5 text-[11px] text-zinc-500">
                     快捷指令 · /{slashQuery}
                   </div>
                   {slashCandidates.map((command, index) => (
@@ -163,9 +163,9 @@ export function Composer({
                 </div>
               ) : null}
               {mention && mentionCandidates.length > 0 ? (
-                <div className="absolute bottom-full left-0 z-20 mb-2 w-72 overflow-hidden rounded-xl border border-black/[0.1] bg-white shadow-[0_20px_60px_-12px_rgba(0,0,0,0.18)]">
-                  <div className="border-b border-black/[0.07] px-3 py-1.5 text-[11px] tracking-[0.14em] text-zinc-500">
-                    发送给其他 BOT
+                <div className="menu-popover absolute bottom-full left-0 z-20 mb-2 w-72 overflow-hidden">
+                  <div className="border-b border-black/[0.07] px-3 py-1.5 text-[11px] text-zinc-500">
+                    发送给其他 Bot
                   </div>
                   {mentionCandidates.slice(0, 6).map((candidate, index) => (
                     <button

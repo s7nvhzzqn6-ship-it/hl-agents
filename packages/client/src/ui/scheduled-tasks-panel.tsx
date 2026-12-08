@@ -66,15 +66,15 @@ function Switch({
       disabled={disabled}
       onClick={() => onChange(!checked)}
       className={
-        "relative h-5 w-9 shrink-0 rounded-full transition " +
-        (checked ? "bg-emerald-500" : "bg-black/[0.18]") +
+        "relative h-7 w-12 shrink-0 rounded-full transition " +
+        (checked ? "bg-zinc-900" : "bg-black/[0.18]") +
         (disabled ? " opacity-40" : "")
       }
     >
       <span
         className={
-          "absolute top-0.5 h-4 w-4 rounded-full bg-white shadow transition-all " +
-          (checked ? "left-[18px]" : "left-0.5")
+          "absolute top-1 h-5 w-5 rounded-full bg-white shadow transition-all " +
+          (checked ? "left-6" : "left-1")
         }
       />
     </button>
@@ -223,7 +223,7 @@ function TaskEditor({
       <div
         role="dialog"
         aria-label={initial ? "编辑定时任务" : "新建定时任务"}
-        className="flex max-h-[92vh] w-full max-w-2xl flex-col overflow-hidden rounded-2xl bg-white shadow-2xl"
+        className="sheet flex max-h-[92vh] w-full max-w-2xl flex-col overflow-hidden"
       >
         <div className="flex shrink-0 items-center gap-2 border-b border-black/[0.06] px-5 py-4">
           <ClockIcon size={16} className="text-zinc-500" />

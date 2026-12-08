@@ -193,7 +193,7 @@ export function ModelContextPopups({
                           " · 点击切换模型 / 悬停查看强度与上下文"
                         }
                       >
-                        <span className="flex h-4 w-4 shrink-0 items-center justify-center rounded-full bg-zinc-900 text-white">
+                        <span className="mark flex h-4 w-4 shrink-0 items-center justify-center rounded-full">
                           <SparkleIcon size={9} />
                         </span>
                         <span className="truncate font-medium">
@@ -222,12 +222,12 @@ export function ModelContextPopups({
                           <div
                             role="dialog"
                             aria-label="模型设置"
-                            className="thin-scroll overflow-y-auto rounded-2xl border border-black/[0.08] bg-white shadow-[0_24px_70px_-18px_rgba(0,0,0,0.35)]"
+                            className="menu-popover thin-scroll overflow-y-auto"
                             style={{ maxHeight: modelPanelPos?.maxHeight ?? 560 }}
                           >
                             <div className="px-3.5 pb-3 pt-3">
                               <div className="flex items-center gap-2">
-                                <span className="flex h-6 w-6 shrink-0 items-center justify-center rounded-lg bg-zinc-900 text-white">
+                                <span className="mark flex h-6 w-6 shrink-0 items-center justify-center rounded-lg">
                                   <SparkleIcon size={12} />
                                 </span>
                                 <span className="min-w-0 flex-1 truncate text-[13px] font-semibold text-zinc-900">
@@ -254,7 +254,7 @@ export function ModelContextPopups({
                               </p>
 
                               <div className="mt-3 border-t border-black/[0.06] pt-2">
-                                <div className="flex items-center justify-between text-[10px] font-medium uppercase tracking-[0.14em] text-zinc-400">
+                                <div className="flex items-center justify-between text-[11px] font-medium text-zinc-500">
                                   <span>切换模型</span>
                                   <span className="tabular-nums">
                                     {modelTerm ? visibleModels.length + " / " : ""}
@@ -298,7 +298,7 @@ export function ModelContextPopups({
                                   ) : null}
                                   {modelGroups.map(([provider, names]) => (
                                     <div key={provider}>
-                                      <div className="sticky top-0 z-10 mb-0.5 flex items-center gap-1.5 bg-white/95 px-1 py-1 text-[10px] font-medium uppercase tracking-[0.12em] text-zinc-400 backdrop-blur">
+                                      <div className="sticky top-0 z-10 mb-0.5 flex items-center gap-1.5 bg-[var(--elevated)] px-1 py-1 text-[11px] font-medium text-zinc-500">
                                         <span className="h-1.5 w-1.5 rounded-full bg-zinc-300" />
                                         {providerLabel(provider)}
                                         <span className="font-normal normal-case tabular-nums text-zinc-300">
@@ -319,7 +319,7 @@ export function ModelContextPopups({
                                               className={
                                                 "flex w-full items-center gap-2 rounded-lg px-2 py-1.5 text-left transition " +
                                                 (current
-                                                  ? "bg-zinc-900/[0.055] ring-1 ring-inset ring-black/[0.05]"
+                                                  ? "menu-item-current"
                                                   : "hover:bg-black/[0.04]")
                                               }
                                             >
@@ -327,7 +327,7 @@ export function ModelContextPopups({
                                                 className={
                                                   "flex h-6 w-6 shrink-0 items-center justify-center rounded-md text-[10px] font-semibold " +
                                                   (current
-                                                    ? "bg-zinc-900 text-white"
+                                                    ? "bg-white/20 text-white"
                                                     : "bg-black/[0.04] text-zinc-500")
                                                 }
                                               >
@@ -391,7 +391,7 @@ export function ModelContextPopups({
                             ref={modelInfoRef}
                             role="dialog"
                             aria-label="模型详情"
-                            className="rounded-2xl border border-black/[0.08] bg-white p-3.5 shadow-[0_24px_70px_-18px_rgba(0,0,0,0.35)]"
+                            className="menu-popover p-3.5"
                           >
                             <div className="text-[13px] font-semibold text-zinc-900">
                               {prettyModel(botModel || meta.model)}
@@ -514,7 +514,7 @@ export function ModelContextPopups({
                         <div
                           role="dialog"
                           aria-label="上下文用量"
-                          className="thin-scroll overflow-y-auto rounded-2xl border border-black/[0.08] bg-white p-3.5 shadow-[0_24px_70px_-18px_rgba(0,0,0,0.35)]"
+                          className="menu-popover thin-scroll overflow-y-auto p-3.5"
                           style={{ maxHeight: contextPanelPos?.maxHeight ?? 470 }}
                         >
                           <div className="flex items-center justify-between">

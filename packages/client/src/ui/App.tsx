@@ -73,6 +73,7 @@ export function App() {
   const [pinned, setPinned] = useState(true);
   const sidebar = useSidebar();
   const [settingsOpen, setSettingsOpen] = useState(false);
+  const [settingsSection, setSettingsSection] = useState<"general" | "mcp" | "connectors">("general");
   const [botSettingsId, setBotSettingsId] = useState<string | null>(null);
   const [botSettingsTab, setBotSettingsTab] = useState<BotSettingsTab>("general");
   const [knowledgeOpen, setKnowledgeOpen] = useState(false);
@@ -219,7 +220,7 @@ export function App() {
       document.documentElement.dataset.theme = dark ? "dark" : "light";
       document
         .querySelector('meta[name="theme-color"]')
-        ?.setAttribute("content", dark ? "#101012" : "#fcfcfc");
+        ?.setAttribute("content", dark ? "#1c1c1e" : "#fbfbfd");
     };
     apply();
     // 桌面端：让窗口背景跟随应用内主题，而不是操作系统
@@ -676,12 +677,14 @@ export function App() {
     else if (hit.kind === "workflow") void openPage("workflows");
   }
 
-  async function openSettings(): Promise<void> {
+  async function openSettings(section: "general" | "mcp" | "connectors" = "general"): Promise<void> {
     const seq = ++navSeqRef.current;
     sidebar.closeDrawer();
     await preloadDialog("settings").catch(() => undefined);
     if (seq !== navSeqRef.current) return;
     closePages();
+    setBotSettingsId(null);
+    setSettingsSection(section);
     setSettingsOpen(true);
   }
 
@@ -876,7 +879,7 @@ export function App() {
           </div>
         ) : null}
         <div className={knowledgeOpen || memoryOpen || vaultOpen || skillsOpen || mcpOpen || connectorsOpen || scheduledOpen || workflowsOpen ? "hidden" : "flex min-h-0 min-w-0 flex-1 flex-col"}>
-        <header className="desktop-drag flex h-[66px] shrink-0 items-center gap-3 border-b border-black/[0.06] px-3 sm:px-6">
+        <header className="titlebar desktop-drag flex shrink-0 items-center gap-2 px-3 sm:px-5">
           <button
             type="button"
             onClick={() => sidebar.openDrawer()}
@@ -899,7 +902,7 @@ export function App() {
             </div>
           </div>
 
-          <div className="min-w-0">
+          <div className="min-w-[4.5rem] shrink-0 sm:min-w-0 sm:shrink">
             <div className="flex items-center gap-2">
               <h1 className="truncate text-[16px] font-semibold tracking-tight">{bot.name}</h1>
               <span className="hidden sm:inline-flex">
@@ -913,7 +916,7 @@ export function App() {
             </p>
           </div>
 
-          <div className="ml-auto flex items-center gap-1">
+          <div className="ml-auto flex min-w-0 items-center gap-0.5 overflow-x-auto sm:gap-1 sm:overflow-visible">
             <button
               type="button"
               onClick={() => setSearchOpen(true)}
@@ -1189,7 +1192,7 @@ export function App() {
             role="dialog"
             aria-modal="true"
             aria-label={approval.source === "workflow" ? "工作流审批" : "危险操作确认"}
-            className="relative w-full max-w-xl rounded-2xl border border-black/[0.08] bg-white p-5 shadow-[0_40px_120px_-24px_rgba(0,0,0,0.35)]"
+            className="sheet relative w-full max-w-xl p-5"
           >
             {approval.source === "workflow" ? (
               <>
@@ -1267,22 +1270,12 @@ export function App() {
       <Suspense fallback={<PageLoading />}>
       {settingsOpen ? (
         <GlobalSettingsDialog
+          key={settingsSection}
           meta={meta}
+          initialSection={settingsSection}
           onClose={() => setSettingsOpen(false)}
           onLogout={() => void logout()}
           onChanged={() => void refreshAfterSettings()}
-          onOpenVault={() => {
-            void openPage("vault");
-          }}
-          onOpenSkills={() => {
-            void openPage("skills");
-          }}
-          onOpenMcp={() => {
-            void openPage("mcp");
-          }}
-          onOpenConnectors={() => {
-            void openPage("connectors");
-          }}
         />
       ) : null}
       {botSettingsId ? (
@@ -1292,10 +1285,10 @@ export function App() {
           onClose={() => setBotSettingsId(null)}
           onSaved={() => void refreshAfterSettings()}
           onOpenMcp={() => {
-            void openPage("mcp");
+            void openSettings("mcp");
           }}
           onOpenConnectors={() => {
-            void openPage("connectors");
+            void openSettings("connectors");
           }}
         />
       ) : null}
