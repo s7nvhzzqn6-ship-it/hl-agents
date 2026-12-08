@@ -279,8 +279,8 @@ export function Sidebar({
                 />
                 <span className="truncate text-[12px] font-medium tracking-[0.08em] text-zinc-500">
                   {hasBotGroups
-                    ? `其他 BOT · ${otherBots.length}（${botGroupCount} 组）`
-                    : `其他 BOT · ${otherBots.length}`}
+                    ? `其他 Bot · ${otherBots.length}（${botGroupCount} 组）`
+                    : `其他 Bot · ${otherBots.length}`}
                 </span>
               </button>
               <button

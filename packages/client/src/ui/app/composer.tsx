@@ -165,7 +165,7 @@ export function Composer({
               {mention && mentionCandidates.length > 0 ? (
                 <div className="menu-popover absolute bottom-full left-0 z-20 mb-2 w-72 overflow-hidden">
                   <div className="border-b border-black/[0.07] px-3 py-1.5 text-[11px] text-zinc-500">
-                    发送给其他 BOT
+                    发送给其他 Bot
                   </div>
                   {mentionCandidates.slice(0, 6).map((candidate, index) => (
                     <button
