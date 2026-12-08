@@ -15,6 +15,7 @@ import type {
   KnowledgeType,
   KnowledgeView,
 } from "@hl/protocol";
+import { localGitConfig, transientGitError } from "./local-git.ts";
 import { assertNoSecret, containsSecret, SecretDetectedError } from "./secrets.ts";
 
 const exec = promisify(execFile);
@@ -221,11 +222,21 @@ export class KnowledgeStore {
   }
 
   private async git(botId: string, args: string[]): Promise<string> {
-    const result = await exec("git", ["-C", this.dir(botId), ...args], {
-      timeout: 10_000,
-      maxBuffer: 8 * 1024 * 1024,
-    });
-    return result.stdout;
+    let last: unknown;
+    for (let attempt = 0; attempt < 6; attempt += 1) {
+      try {
+        const result = await exec("git", ["-C", this.dir(botId), ...localGitConfig(), ...args], {
+          timeout: 30_000,
+          maxBuffer: 8 * 1024 * 1024,
+        });
+        return result.stdout;
+      } catch (error) {
+        last = error;
+        if (!transientGitError(error) || attempt === 5) throw error;
+        await new Promise((resolve) => setTimeout(resolve, 40 * (attempt + 1)));
+      }
+    }
+    throw last;
   }
 
   private relativePath(id: string): string {
@@ -315,7 +326,7 @@ export class KnowledgeStore {
     try {
       await stat(path.join(dir, ".git", "HEAD"));
     } catch {
-      await exec("git", ["init", "--quiet"], { cwd: dir, timeout: 10_000 });
+      await exec("git", [...localGitConfig(), "init", "--quiet"], { cwd: dir, timeout: 30_000 });
     }
     await this.rebuildIndex(botId);
     await this.git(botId, ["add", "-A"]);
