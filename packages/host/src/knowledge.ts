@@ -586,6 +586,11 @@ export class KnowledgeStore {
     this.maintenanceCache.delete(botId);
   }
 
+  /** 外部直接修改知识库文件后清理派生缓存；正文本身始终从磁盘读取。 */
+  invalidateCache(botId: string): void {
+    this.invalidateMaintenance(botId);
+  }
+
   private async totalDocs(botId: string): Promise<number> {
     return (await this.readAll(botId)).length;
   }

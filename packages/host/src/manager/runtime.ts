@@ -132,6 +132,12 @@ export function runtimeFingerprint(ctx: RuntimeCtx, options: RuntimeOptions): st
         hasApiKey: Boolean(entry.apiKey),
       },
       fallbackModel: ctx.fallbackModel,
+      // 这些内容不在 RuntimeOptions 里，但会进入 system prompt；纳入指纹避免设置变更时漏重建。
+      contextIdentity: {
+        soul: promptFingerprint(ctx.soulCache.get(options.botId) ?? ""),
+        memory: promptFingerprint(ctx.memoryPrompt(options.botId).content),
+        knowledge: promptFingerprint(ctx.knowledgeSummaryCache.get(options.botId) ?? ""),
+      },
       ...(options.codeAgent
         ? {
             codeAgentRevision: ctx.codeAgentRevision,

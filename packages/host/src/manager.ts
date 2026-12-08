@@ -294,6 +294,14 @@ export interface ConversationState {
   steerTurns: Map<string, string>;
 }
 
+/** 外部修改 Bot 上下文文件时，只刷新真正变化的部分。 */
+type BotContextPart = "soul" | "memory" | "knowledge";
+const ALL_BOT_CONTEXT_PARTS: ReadonlySet<BotContextPart> = new Set([
+  "soul",
+  "memory",
+  "knowledge",
+]);
+
 export class BotManager {
   /** 事件触发使用的工作区根；同时供 scheduledApi 的 Ctx 读取 */
   readonly workspace: string;
@@ -367,6 +375,12 @@ export class BotManager {
   private mcpRebuildTimer: NodeJS.Timeout | null = null;
   private configWatcher: FSWatcher | null = null;
   private configReloadTimer: NodeJS.Timeout | null = null;
+  /** 监听 bots 目录下的人格、记忆和知识库文件，外部编辑后自动刷新 */
+  private botContextWatcher: FSWatcher | null = null;
+  private botContextReloadTimer: NodeJS.Timeout | null = null;
+  private readonly botContextReloadPending = new Map<string, Set<BotContextPart>>();
+  /** 当前平台是否支持递归 watch；不支持时改为每轮开始前兜底检查 */
+  private botContextWatchRecursive = false;
   private readonly epoch: string;
   private readonly logger?: (event: Record<string, unknown>) => void;
   /** 关闭中：不再安排新的后台任务，避免 close 返回后仍有任务写文件 */
@@ -610,6 +624,189 @@ export class BotManager {
     }
   }
 
+  /** 监听 bots 目录：外部编辑 SOUL/MEMORY/知识库后，自动刷新当前长期会话。 */
+  private startBotContextWatch(): void {
+    // recursive watch 只在 Windows/macOS 稳定支持；其它平台由 startTurn 兜底检查。
+    if (process.platform !== "win32" && process.platform !== "darwin") {
+      this.botContextWatchRecursive = false;
+      return;
+    }
+    try {
+      this.botContextWatcher = watch(
+        this.registry.root,
+        { recursive: true, persistent: false },
+        (_event, filename) => {
+          if (!filename) return;
+          const absolute = path.isAbsolute(String(filename))
+            ? String(filename)
+            : path.join(this.registry.root, String(filename));
+          const relative = path.relative(this.registry.root, absolute);
+          if (!relative || relative.startsWith("..") || path.isAbsolute(relative)) return;
+          const parts = relative.split(/[\\/]+/);
+          if (parts.length < 2) return;
+          const botId = parts[0]!;
+          if (!this.states.has(botId)) return;
+          const file = parts[parts.length - 1]!;
+          let part: BotContextPart | null = null;
+          if (parts.length === 2 && file === "SOUL.md") {
+            part = "soul";
+          } else if (parts.length === 3 && parts[1] === "memory" && file === "MEMORY.md") {
+            part = "memory";
+          } else if (
+            parts.length >= 3 &&
+            parts[1] === "knowledge" &&
+            !file.startsWith(".") &&
+            !parts.slice(2).some((segment) => segment === ".git" || segment === ".hl-embeddings")
+          ) {
+            part = "knowledge";
+          }
+          if (part) this.scheduleBotContextReload(botId, part);
+        },
+      );
+      this.botContextWatcher.on("error", (error) => {
+        this.logger?.({
+          event: "web.bot.context.watch.failed",
+          error: error instanceof Error ? error.message : String(error),
+        });
+        this.stopBotContextWatch();
+        this.botContextWatchRecursive = false;
+      });
+      this.botContextWatcher.unref?.();
+      this.botContextWatchRecursive = true;
+    } catch (error) {
+      this.botContextWatcher = null;
+      this.botContextWatchRecursive = false;
+      this.logger?.({
+        event: "web.bot.context.watch.failed",
+        error: error instanceof Error ? error.message : String(error),
+      });
+    }
+  }
+
+  private stopBotContextWatch(): void {
+    this.botContextWatcher?.close();
+    this.botContextWatcher = null;
+    if (this.botContextReloadTimer) {
+      clearTimeout(this.botContextReloadTimer);
+      this.botContextReloadTimer = null;
+    }
+    this.botContextReloadPending.clear();
+  }
+
+  /** 编辑器保存会连续触发多个事件，合并后每类文件只刷新一次。 */
+  private scheduleBotContextReload(botId: string, part: BotContextPart, delayMs = 400): void {
+    if (this.closing) return;
+    let parts = this.botContextReloadPending.get(botId);
+    if (!parts) {
+      parts = new Set();
+      this.botContextReloadPending.set(botId, parts);
+    }
+    parts.add(part);
+    if (this.botContextReloadTimer) clearTimeout(this.botContextReloadTimer);
+    this.botContextReloadTimer = setTimeout(() => {
+      this.botContextReloadTimer = null;
+      const pending = new Map(this.botContextReloadPending);
+      this.botContextReloadPending.clear();
+      void this.reloadBotContexts(pending);
+    }, delayMs);
+    this.botContextReloadTimer.unref?.();
+  }
+
+  private async reloadBotContexts(pending: Map<string, Set<BotContextPart>>): Promise<void> {
+    for (const [botId, parts] of pending) {
+      if (this.closing) return;
+      try {
+        await this.reloadBotContext(botId, parts);
+      } catch (error) {
+        this.logger?.({
+          event: "web.bot.context.reload.failed",
+          botId,
+          error: error instanceof Error ? error.message : String(error),
+        });
+      }
+    }
+  }
+
+  /**
+   * 从磁盘重新读取指定的上下文部分。只有真正影响 system prompt 的内容变化才重建 runtime；
+   * 知识库正文变化即使不影响摘要，也会清空检索缓存，让 knowledge_search 立即读到新内容。
+   */
+  private async reloadBotContext(
+    botId: string,
+    parts: ReadonlySet<BotContextPart>,
+  ): Promise<boolean> {
+    const state = this.states.get(botId);
+    if (!state) return false;
+    let changed = false;
+
+    if (parts.has("soul")) {
+      try {
+        const before = this.soulCache.get(botId) ?? "";
+        await this.loadIdentity(botId);
+        if ((this.soulCache.get(botId) ?? "") !== before) changed = true;
+      } catch (error) {
+        this.logger?.({
+          event: "web.bot.context.reload.failed",
+          botId,
+          part: "soul",
+          error: error instanceof Error ? error.message : String(error),
+        });
+      }
+    }
+
+    if (parts.has("memory")) {
+      try {
+        const next = await this.registry.readMemory(botId);
+        const before = this.memoryCache.get(botId) ?? "";
+        if (next !== before) {
+          this.memoryCache.set(botId, next);
+          // 自动同步块只给人看；只有手写部分变化才需要重写 system prompt。
+          if (stripFactProjection(next) !== stripFactProjection(before)) changed = true;
+        }
+      } catch (error) {
+        this.logger?.({
+          event: "web.bot.context.reload.failed",
+          botId,
+          part: "memory",
+          error: error instanceof Error ? error.message : String(error),
+        });
+      }
+    }
+
+    if (parts.has("knowledge")) {
+      this.retrievalCache.invalidate();
+      this.knowledge.invalidateCache(botId);
+      try {
+        const before = this.knowledgeSummaryCache.get(botId) ?? "";
+        await this.refreshKnowledgeSummary(botId);
+        if ((this.knowledgeSummaryCache.get(botId) ?? "") !== before) changed = true;
+      } catch (error) {
+        this.logger?.({
+          event: "web.bot.context.reload.failed",
+          botId,
+          part: "knowledge",
+          error: error instanceof Error ? error.message : String(error),
+        });
+      }
+    }
+
+    if (!changed) return false;
+    try {
+      this.replaceRuntime(state);
+      this.broadcastHost({ type: "bot.changed", id: botId, action: "updated" });
+    } catch (error) {
+      this.logger?.({
+        event: "web.bot.context.reload.failed",
+        botId,
+        part: "runtime",
+        error: error instanceof Error ? error.message : String(error),
+      });
+      return false;
+    }
+    this.logger?.({ event: "web.bot.context.reloaded", botId, parts: [...parts] });
+    return true;
+  }
+
   async init(): Promise<void> {
     this.closing = false;
     const saved = await this.settings.load({
@@ -654,6 +851,7 @@ export class BotManager {
       await this.knowledge.ensure(bot.id);
       await this.refreshKnowledgeSummary(bot.id);
     }
+    this.startBotContextWatch();
     await this.startScheduler();
     for (const state of this.states.values()) {
       this.scheduleConsolidation(state);
@@ -1312,8 +1510,13 @@ export class BotManager {
       .filter(([, count]) => count > 0)
       .map(([type, count]) => type + "(" + count + ")");
     // 踩坑标题直接进 system prompt，让 Bot 在动手前就知道有哪些已知的坑可查。
+    // 按标题稳定排序：只改正文时摘要不变，避免列表顺序抖动导致大模型前缀缓存失效。
     const pitfalls = view.docs
       .filter((doc) => doc.type === "pitfall" && doc.status !== "archived")
+      .sort(
+        (a, b) =>
+          a.title.localeCompare(b.title, "zh-CN") || a.id.localeCompare(b.id, "zh-CN"),
+      )
       .slice(0, 8)
       .map((doc) => "「" + doc.title + "」");
     const text =
@@ -2824,6 +3027,12 @@ export class BotManager {
       return { turnId: runningTurn.id, steered: true };
     }
 
+    // 没有递归 watch 的平台（以及 watch 启动失败时）在每轮开始前兜底读一次磁盘，
+    // 保证外部修改的 SOUL/MEMORY/知识库至少在下一次对话生效。
+    if (!this.botContextWatchRecursive) {
+      await this.reloadBotContext(botId, ALL_BOT_CONTEXT_PARTS);
+    }
+
     // 后台委派/内部任务不占前台名额：否则「主 Bot + 工作 Bot」就会把并发打满。
     const foreground = !options.forwardedBy && !options.internal && !options.background;
     if (foreground) await this.admitTurn();
@@ -3105,6 +3314,7 @@ export class BotManager {
   async close(): Promise<void> {
     this.closing = true;
     this.stopConfigWatch();
+    this.stopBotContextWatch();
     for (const [id, pending] of this.pendingApprovals) {
       clearTimeout(pending.timer);
       pending.resolve(false);

@@ -1322,6 +1322,120 @@ test("web: soul persona, git memory and main-bot admin tools", async () => {
   }
 });
 
+test("web: external soul, memory and knowledge changes reload without restart", async () => {
+  const workspace = await mkdtemp(path.join(os.tmpdir(), "hl-web-reload-"));
+  const dataDir = path.join(workspace, "web");
+  const botsDir = path.join(dataDir, "bots-registry");
+  const soulPath = path.join(botsDir, "main", "SOUL.md");
+  const memoryPath = path.join(botsDir, "main", "memory", "MEMORY.md");
+  const knowledgePath = path.join(
+    botsDir,
+    "main",
+    "knowledge",
+    "pitfalls",
+    "external-reload.md",
+  );
+  let server: RunningWebServer | null = null;
+  try {
+    class CaptureProvider implements Provider {
+      readonly id = "capture";
+      readonly systems: string[] = [];
+      readonly turnSystems: string[] = [];
+
+      async *complete(request: CompletionRequest): AsyncIterable<ProviderEvent> {
+        const system =
+          request.messages[0]?.role === "system" ? String(request.messages[0].content) : "";
+        this.systems.push(system);
+        if (system.includes("fact proposals")) {
+          yield { type: "text", delta: '{"facts":[]}' };
+          yield { type: "done", stopReason: "end" };
+          return;
+        }
+        this.turnSystems.push(system);
+        yield { type: "text", delta: "上下文已更新" };
+        yield { type: "done", stopReason: "end" };
+      }
+    }
+
+    const provider = new CaptureProvider();
+    server = await start(workspace, dataDir, provider);
+    const cookie = await authCookie(server);
+    const headers = { "Content-Type": "application/json", Cookie: cookie };
+
+    // 直接写文件，绕过 PATCH /settings，模拟用户用编辑器修改长期上下文。
+    await writeFile(soulPath, "# hl\n外部人格：自动重载测试\n");
+    await writeFile(memoryPath, "# 核心记忆\n\n- 外部记忆：自动重载测试\n");
+    await mkdir(path.dirname(knowledgePath), { recursive: true });
+    await writeFile(
+      knowledgePath,
+      [
+        "---",
+        "id: pitfalls/external-reload",
+        "title: 外部知识自动重载",
+        "type: pitfall",
+        "tags: [reload]",
+        "status: active",
+        "confidence: high",
+        "updatedAt: 2026-01-01T00:00:00.000Z",
+        "---",
+        "",
+        "## 结论",
+        "",
+        "直接改文件也要生效。",
+      ].join("\n"),
+    );
+
+    // 等文件 watch 的 debounce 和异步刷新完成；不支持递归 watch 的平台由 startTurn 兜底。
+    await new Promise((resolve) => setTimeout(resolve, 1_200));
+
+    const turn = await fetch(server.url + BOT + "/turns", {
+      method: "POST",
+      headers,
+      body: JSON.stringify({ input: "读一下最新上下文", clientTurnId: "ct-external-reload" }),
+    });
+    assert.equal(turn.status, 202);
+    await waitForTurns(server, headers, 1);
+
+    const system = provider.turnSystems[0] ?? "";
+    assert.match(system, /外部人格：自动重载测试/);
+    assert.match(system, /外部记忆：自动重载测试/);
+    assert.match(system, /外部知识自动重载/);
+
+    // 只改知识库正文、不改标题/类型：摘要不变，system prompt 必须保持稳定，避免打掉前缀缓存。
+    await writeFile(
+      knowledgePath,
+      [
+        "---",
+        "id: pitfalls/external-reload",
+        "title: 外部知识自动重载",
+        "type: pitfall",
+        "tags: [reload]",
+        "status: active",
+        "confidence: high",
+        "updatedAt: 2026-01-01T00:00:00.000Z",
+        "---",
+        "",
+        "## 结论",
+        "",
+        "正文改了，但摘要不应该变。",
+      ].join("\n"),
+    );
+    await new Promise((resolve) => setTimeout(resolve, 1_200));
+    const secondTurn = await fetch(server.url + BOT + "/turns", {
+      method: "POST",
+      headers,
+      body: JSON.stringify({ input: "再读一次", clientTurnId: "ct-external-reload-2" }),
+    });
+    assert.equal(secondTurn.status, 202);
+    await waitForTurns(server, headers, 2);
+    assert.equal(provider.turnSystems.length, 2);
+    assert.equal(provider.turnSystems[1], system);
+  } finally {
+    await server?.close().catch(() => undefined);
+    await rm(workspace, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 });
+  }
+});
+
 test("web: per-bot turn limits are configurable", async () => {
   const workspace = await mkdtemp(path.join(os.tmpdir(), "hl-web-limits-"));
   const dataDir = path.join(workspace, "web");
