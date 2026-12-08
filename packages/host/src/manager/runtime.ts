@@ -139,14 +139,53 @@ export function runtimeFingerprint(ctx: RuntimeCtx, options: RuntimeOptions): st
     });
   }
 
-  /** 重建单个 Bot 的 runtime，并记录这次使用的输入指纹 */
+/**
+ * 本 Bot 自己正在执行的 Turn。@ 委托写在来源会话上的影子 Turn（forwardedTo）不算。
+ * 与 BotManager.hasOwnRunningTurn 同一规则。
+ */
+export function hasOwnRunningTurn(state: ConversationState): boolean {
+  return state.record.turns.some((turn) => turn.status === "running" && !turn.forwardedTo);
+}
+
+/** 本 Bot 自己的 Turn 尚未结束时，replaceRuntime 先把目标输入放在这里，避免换掉正在跑的实例。 */
+const pendingRuntimeRebuilds = new WeakMap<ConversationState, RuntimeOptions>();
+
+function installRuntime(ctx: RuntimeCtx, state: ConversationState, options: RuntimeOptions): void {
+  const messages = state.record.messages;
+  state.runtime = createRuntime(ctx, options);
+  ctx.runtimeFingerprints.set(state.record.botId, runtimeFingerprint(ctx, options));
+  state.runtime.restoreMessages(messages);
+  ctx.refreshRuntimeContext(state);
+}
+
+/**
+ * 重建单个 Bot 的 runtime，并记录这次使用的输入指纹。
+ * 本 Bot 自己的 Turn 进行中时不换实例：runTurn 还绑在旧 runtime 上，
+ * 本轮消息只存在那里，record.messages 要等 Turn 结束才写回。
+ * 立刻换成从 record.messages 恢复的新实例，结束时再 snapshot 就会丢掉这一轮。
+ * 多次重建只保留最后一次输入，等 Turn 结束后由 flushPendingRuntime 应用。
+ */
 export function replaceRuntime(ctx: RuntimeCtx, state: ConversationState, options = runtimeOptionsFor(ctx, state)): void {
-    const messages = state.record.messages;
-    state.runtime = createRuntime(ctx, options);
-    ctx.runtimeFingerprints.set(state.record.botId, runtimeFingerprint(ctx, options));
-    state.runtime.restoreMessages(messages);
-    ctx.refreshRuntimeContext(state);
+  if (hasOwnRunningTurn(state)) {
+    pendingRuntimeRebuilds.set(state, options);
+    return;
   }
+  pendingRuntimeRebuilds.delete(state);
+  installRuntime(ctx, state, options);
+}
+
+/**
+ * 自己的 Turn 已经结束后，用实际跑完的那份 runtime 的消息重建。
+ * 调用时 state.runtime 必须仍是跑完这一轮的实例。
+ * 若自己的 Turn 还在（例如又开了一轮），继续挂起。
+ */
+export function flushPendingRuntime(ctx: RuntimeCtx, state: ConversationState): void {
+  const pending = pendingRuntimeRebuilds.get(state);
+  if (!pending || hasOwnRunningTurn(state)) return;
+  state.record.messages = state.runtime.snapshotMessages();
+  installRuntime(ctx, state, pending);
+  pendingRuntimeRebuilds.delete(state);
+}
 
   /** 全局内容（MCP/连接器/技能库等）变化后重建所有 Bot 的 runtime */
 export function rebuildAllRuntimes(ctx: RuntimeCtx): void {
