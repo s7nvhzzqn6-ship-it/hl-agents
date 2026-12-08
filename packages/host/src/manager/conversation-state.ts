@@ -67,7 +67,27 @@ export interface ConversationCtx {
   broadcastHost(event: HostEvent): void;
 }
 
-export async function ensureState(ctx: ConversationCtx, botId: string): Promise<ConversationState> {
+const stateLoads = new WeakMap<ConversationCtx, Map<string, Promise<ConversationState>>>();
+
+/** 同一 Bot 同时只有一次冷加载。并行的快照读取和委派回填必须拿到同一个状态对象。 */
+export function ensureState(ctx: ConversationCtx, botId: string): Promise<ConversationState> {
+  const existing = ctx.states.get(botId);
+  if (existing) return Promise.resolve(existing);
+  let loads = stateLoads.get(ctx);
+  if (!loads) {
+    loads = new Map();
+    stateLoads.set(ctx, loads);
+  }
+  const pending = loads.get(botId);
+  if (pending) return pending;
+  const task = loadConversationState(ctx, botId).finally(() => {
+    if (loads.get(botId) === task) loads.delete(botId);
+  });
+  loads.set(botId, task);
+  return task;
+}
+
+async function loadConversationState(ctx: ConversationCtx, botId: string): Promise<ConversationState> {
     const definition = await ctx.registry.get(botId);
     if (!definition || definition.status === "retired") {
       throw new HttpError(404, "BOT_NOT_FOUND", "bot not found");
@@ -344,6 +364,9 @@ export function scheduleSave(ctx: ConversationCtx, state: ConversationState): vo
   }
 
 export function saveNow(ctx: ConversationCtx, state: ConversationState): Promise<void> {
+    // 这个对象已经不在内存表里（被重新加载替换）时，不能再把旧快照写回去。
+    const current = ctx.states.get(state.record.botId);
+    if (current && current !== state) return current.saveChain;
     if (state.saveTimer) {
       clearTimeout(state.saveTimer);
       state.saveTimer = null;
