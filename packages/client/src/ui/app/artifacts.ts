@@ -28,13 +28,16 @@ export function botIdFromArtifactUrl(
   }
 }
 
-/** 从会话快照聚合出全部产物；同一 Bot 的同一路径只保留一次，按时间倒序 */
+/** 从会话快照与已加载的历史聚合产物；同一 Bot 的同一路径只保留一次，按时间倒序 */
 export function collectArtifacts(
   snapshot: ConversationSnapshot | null,
   active: TurnView | null,
+  olderTurns: TurnView[] = [],
 ): ArtifactRef[] {
   const turns = snapshot?.turns ?? [];
-  const all = active && !turns.some((turn) => turn.id === active.id) ? [...turns, active] : turns;
+  const recent = active && !turns.some((turn) => turn.id === active.id) ? [...turns, active] : turns;
+  const seenTurns = new Set(recent.map((turn) => turn.id));
+  const all = [...recent, ...olderTurns.filter((turn) => !seenTurns.has(turn.id))];
   const files: ArtifactRef[] = [];
   for (const turn of all) {
     for (const file of turn.files ?? []) {

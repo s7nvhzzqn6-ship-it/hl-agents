@@ -1,6 +1,7 @@
 import type {
   AttachmentView,
   BotSummary,
+  ConversationHistoryEntry,
   ServerEvent,
   TurnView,
   WorkspaceEnvironment,
@@ -23,6 +24,46 @@ export type PendingAttachment = AttachmentView & { uploading?: boolean; previewU
 export const MAX_ATTACHMENTS = 8;
 export const MAX_ATTACHMENT_BYTES = 50 * 1024 * 1024;
 export const INPUT_HISTORY_LIMIT = 100;
+
+/** 主对话首屏只渲染最近这些轮次，更早的按需向上展开 */
+export const CHAT_RECENT_TURNS = 20;
+/** 每次向上加载的页数大小；与 /history 的单页上限一致 */
+export const CHAT_HISTORY_PAGE_SIZE = 20;
+
+/** 历史日志里只有 turn.start 的轮次没有完整 Turn，补成只读卡片 */
+export function historyTurnOf(entry: ConversationHistoryEntry, botId: string): TurnView | null {
+  if (entry.turn) {
+    if (entry.turn.internal) return null;
+    return entry.turn.status === "running"
+      ? { ...entry.turn, status: "interrupted" }
+      : entry.turn;
+  }
+  return {
+    id: entry.turnId,
+    botId,
+    clientTurnId: entry.turnId,
+    status: "interrupted",
+    startedAt: entry.startedAt,
+    user: entry.user,
+    tools: [],
+  };
+}
+
+/** 把 /history 的倒序条目转成可前置的 Turn；seen 跨页去重 */
+export function collectHistoryTurns(
+  entries: ConversationHistoryEntry[],
+  botId: string,
+  seen: Set<string>,
+): TurnView[] {
+  const added: TurnView[] = [];
+  for (const entry of entries) {
+    const turn = historyTurnOf(entry, botId);
+    if (!turn || seen.has(turn.id)) continue;
+    seen.add(turn.id);
+    added.push(turn);
+  }
+  return added;
+}
 
 export interface QuickCommand {
   id: string;

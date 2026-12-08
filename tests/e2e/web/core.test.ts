@@ -1161,6 +1161,26 @@ test("web: @mention routes the message to the target bot", async () => {
     assert.ok(shadow, "shadow turn should carry the target bot's full reply");
     assert.equal(shadow!.turns[0]?.assistant?.content, "helper ack");
 
+    // 委托结果已回填到主对话：收件箱只留已读记录，不制造未读
+    let delegatedInbox: {
+      entries: Array<{ read: boolean; botId: string }>;
+      unreadTotal: number;
+    } | null = null;
+    for (let attempt = 0; attempt < 50; attempt += 1) {
+      const current = (await (await fetch(server.url + "/api/inbox", { headers })).json()) as {
+        entries: Array<{ read: boolean; botId: string }>;
+        unreadTotal: number;
+      };
+      if (current.entries.length > 0) {
+        delegatedInbox = current;
+        break;
+      }
+      await new Promise((resolve) => setTimeout(resolve, 100));
+    }
+    assert.ok(delegatedInbox, "delegation result should still be recorded in inbox");
+    assert.equal(delegatedInbox!.unreadTotal, 0);
+    assert.ok(delegatedInbox!.entries.every((entry) => entry.read));
+
     // 不匹配的 @ 提及 → 留在当前 Bot 正常执行
     const unrouted = await fetch(server.url + BOT + "/turns", {
       method: "POST",

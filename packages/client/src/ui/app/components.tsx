@@ -6,6 +6,7 @@ import remarkGfm from "remark-gfm";
 import type {
   BotAvatarColor, BotAvatarShape, BotAvatarStyle, BotSummary, TurnView, } from "@hl/protocol";
 import { api, ApiError } from "../../core/index.ts";
+import { ResizablePanel } from "../dialog-resize.tsx";
 import { AvatarPicker } from "../avatar-picker.tsx";
 import { BotAvatar, type GrokPhase } from "../bot-avatar.tsx";
 import {
@@ -611,16 +612,15 @@ export function BotPanelDialog({
         if (event.target === event.currentTarget) onToggle();
       }}
     >
-      <div
-        ref={panelRef}
+      <ResizablePanel
+        storageKey={selected ? "hl.dialog.size.bot-panel-detail" : "hl.dialog.size.bot-panel-list"}
+        defaultWidth={selected ? 768 : 512}
+        panelRef={panelRef}
         tabIndex={-1}
         role="dialog"
         aria-modal="true"
         aria-label={selected ? "与 " + selected.name + " 的对话" : "Bot 面板"}
-        className={
-          "sheet flex max-h-[min(86dvh,720px)] w-full flex-col overflow-hidden outline-none " +
-          (selected ? "max-w-3xl" : "max-w-lg")
-        }
+        className="sheet flex max-h-[98dvh] max-w-[96vw] flex-col overflow-hidden outline-none"
       >
         {selected ? (
           <>
@@ -743,7 +743,7 @@ export function BotPanelDialog({
             </div>
           </>
         )}
-      </div>
+      </ResizablePanel>
     </div>,
     document.body,
   );
@@ -1192,13 +1192,15 @@ export function TurnDetailsDialog({
         if (event.target === event.currentTarget) onClose();
       }}
     >
-      <div
-        ref={panelRef}
+      <ResizablePanel
+        storageKey="hl.dialog.size.turn-details"
+        defaultWidth={672}
+        panelRef={panelRef}
         tabIndex={-1}
         role="dialog"
         aria-modal="true"
         aria-label="执行详情"
-        className="sheet flex max-h-[86dvh] w-full max-w-2xl flex-col overflow-hidden outline-none"
+        className="sheet flex max-h-[98dvh] max-w-[96vw] flex-col overflow-hidden outline-none"
       >
         <header className="flex shrink-0 items-start gap-3 border-b border-black/[0.07] px-5 py-3.5">
           <div className="min-w-0 flex-1">
@@ -1365,7 +1367,7 @@ export function TurnDetailsDialog({
             完整执行记录保存在本机的 conversation.json、log.jsonl 与工具输出目录，便于事后定位。
           </p>
         </div>
-      </div>
+      </ResizablePanel>
     </div>,
     document.body,
   );
@@ -1552,10 +1554,12 @@ export function CopyButton({ text }: { text: string }) {
 export function EmptyState({
   bot,
   onPrompt,
+  onOpenHistory,
   children,
 }: {
   bot: BotSummary;
   onPrompt: (text: string) => void;
+  onOpenHistory?: () => void;
   children: React.ReactNode;
 }) {
   const prompts = ["看看当前目录有什么", "总结一下这个项目", "帮我写一个待办清单"];
@@ -1576,6 +1580,15 @@ export function EmptyState({
         <p className="mt-2 text-[14px] text-zinc-500">
           {bot.name} · 持续对话，历史自动压缩成摘要
         </p>
+        {onOpenHistory ? (
+          <button
+            type="button"
+            onClick={onOpenHistory}
+            className="mt-2 text-[12px] text-[var(--link)] underline-offset-2 hover:underline"
+          >
+            查看完整历史对话 →
+          </button>
+        ) : null}
       </div>
 
       <div className="mt-9 w-full max-w-3xl text-left">{children}</div>

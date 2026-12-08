@@ -7,6 +7,7 @@ import type {
   SkillView,
 } from "@hl/protocol";
 import { api, ApiError } from "../core/index.ts";
+import { useSheetResize } from "./dialog-resize.tsx";
 import { workspaceEnvOptions, workspaceEnvShortLabel, workspacePathPlaceholder } from "./app/helpers.ts";
 import { readViewCache, writeViewCache } from "./app/view-cache.ts";
 import {
@@ -82,6 +83,7 @@ export function SkillsPage({
   const [updates, setUpdates] = useState<string[]>([]);
   const [selected, setSelected] = useState<SkillView | null>(null);
   const [selectedEnv, setSelectedEnv] = useState<"windows" | "wsl">("windows");
+  const sheetResize = useSheetResize({ storageKey: "hl.sheet.skills.detail", defaultWidth: 620 });
   const [editing, setEditing] = useState(false);
   const [draft, setDraft] = useState("");
   // 编辑正文是详情上的一层：Escape 先退出编辑，再关详情，避免一次按键丢掉未保存正文并穿透到设置
@@ -685,7 +687,11 @@ export function SkillsPage({
             onClick={() => setSelected(null)}
             className="min-w-0 flex-1"
           />
-          <aside className="flex h-full w-full max-w-[620px] flex-col bg-white shadow-2xl">
+          <aside
+            className="relative flex h-full max-w-[96vw] shrink-0 flex-col bg-white shadow-2xl"
+            style={{ width: sheetResize.width }}
+          >
+            {sheetResize.handle}
             <header className="flex items-start gap-3 border-b border-black/[0.06] px-4 py-3">
               <div className="min-w-0 flex-1">
                 <div className="flex items-center gap-2">

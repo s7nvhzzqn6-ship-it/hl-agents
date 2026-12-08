@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
 import type { McpCatalogEntry, McpImportSourceView, McpServerView, McpTestResultView } from "@hl/protocol";
 import { api } from "../core/index.ts";
+import { useSheetResize } from "./dialog-resize.tsx";
 import { readViewCache, writeViewCache } from "./app/view-cache.ts";
 import { CheckIcon, FolderIcon, SearchIcon, SparkleIcon, TerminalIcon, TrashIcon, XIcon } from "./icons.tsx";
 import { SOURCE_META, STATE_META, buildConfig, commandLine, draftFrom, emptyDraft, formatTime, type Draft } from "./mcp/draft.ts";
@@ -26,6 +27,10 @@ export function McpPage({
   const [query, setQuery] = useState("");
   const [sourceFilter, setSourceFilter] = useState<"all" | "config" | "dir" | "web">("all");
   const [selectedName, setSelectedName] = useState<string | null>(null);
+  const detailResize = useSheetResize({ storageKey: "hl.sheet.mcp.detail", defaultWidth: 620 });
+  const draftResize = useSheetResize({ storageKey: "hl.sheet.mcp.draft", defaultWidth: 580 });
+  const catalogResize = useSheetResize({ storageKey: "hl.sheet.mcp.catalog", defaultWidth: 560 });
+  const importResize = useSheetResize({ storageKey: "hl.sheet.mcp.import", defaultWidth: 560 });
   const [draft, setDraft] = useState<Draft | null>(null);
   const [editingName, setEditingName] = useState<string | null>(null);
   const [confirmStdio, setConfirmStdio] = useState(false);
@@ -727,7 +732,11 @@ export function McpPage({
             onClick={() => setSelectedName(null)}
             className="min-w-0 flex-1"
           />
-          <aside className="flex h-full w-full max-w-[620px] flex-col bg-white shadow-2xl">
+          <aside
+            className="relative flex h-full max-w-[96vw] shrink-0 flex-col bg-white shadow-2xl"
+            style={{ width: detailResize.width }}
+          >
+            {detailResize.handle}
             <header className="flex items-start gap-3 border-b border-black/[0.06] px-4 py-3">
               <div className="min-w-0 flex-1">
                 <div className="flex flex-wrap items-center gap-2">
@@ -935,7 +944,11 @@ export function McpPage({
             onClick={closeDraft}
             className="min-w-0 flex-1"
           />
-          <aside className="flex h-full w-full max-w-[580px] flex-col bg-white shadow-2xl">
+          <aside
+            className="relative flex h-full max-w-[96vw] shrink-0 flex-col bg-white shadow-2xl"
+            style={{ width: draftResize.width }}
+          >
+            {draftResize.handle}
             <header className="flex items-start gap-3 border-b border-black/[0.06] px-4 py-3">
               <div className="min-w-0 flex-1">
                 <div className="text-[15px] font-medium text-zinc-900">
@@ -1187,7 +1200,11 @@ export function McpPage({
             onClick={() => setCatalogOpen(false)}
             className="min-w-0 flex-1"
           />
-          <aside className="flex h-full w-full max-w-[560px] flex-col bg-white shadow-xl">
+          <aside
+            className="relative flex h-full max-w-[96vw] shrink-0 flex-col bg-white shadow-xl"
+            style={{ width: catalogResize.width }}
+          >
+            {catalogResize.handle}
             <header className="flex shrink-0 items-start gap-3 border-b border-black/[0.06] px-4 py-3">
               <div className="min-w-0 flex-1">
                 <div className="text-[14px] font-medium text-zinc-900">预设</div>
@@ -1325,7 +1342,11 @@ export function McpPage({
             onClick={() => setImportOpen(false)}
             className="min-w-0 flex-1"
           />
-          <aside className="flex h-full w-full max-w-[560px] flex-col bg-white shadow-xl">
+          <aside
+            className="relative flex h-full max-w-[96vw] shrink-0 flex-col bg-white shadow-xl"
+            style={{ width: importResize.width }}
+          >
+            {importResize.handle}
             <header className="flex shrink-0 items-start gap-3 border-b border-black/[0.06] px-4 py-3">
               <div className="min-w-0 flex-1">
                 <div className="text-[14px] font-medium text-zinc-900">导入已有配置</div>

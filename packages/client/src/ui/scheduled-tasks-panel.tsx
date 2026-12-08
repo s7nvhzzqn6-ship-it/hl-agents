@@ -10,6 +10,7 @@ import type {
   WorkflowDefinition,
 } from "@hl/protocol";
 import { api } from "../core/index.ts";
+import { ResizablePanel } from "./dialog-resize.tsx";
 import { readViewCache, writeViewCache } from "./app/view-cache.ts";
 import { ClockIcon, PencilIcon, PlayIcon, PlusIcon, SearchIcon, TrashIcon, XIcon } from "./icons.tsx";
 
@@ -220,10 +221,12 @@ function TaskEditor({
 
   return (
     <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/25 p-4 backdrop-blur-sm">
-      <div
+      <ResizablePanel
+        storageKey="hl.dialog.size.task-editor"
+        defaultWidth={672}
         role="dialog"
         aria-label={initial ? "编辑定时任务" : "新建定时任务"}
-        className="sheet flex max-h-[92vh] w-full max-w-2xl flex-col overflow-hidden"
+        className="sheet flex max-h-[98dvh] max-w-[96vw] flex-col overflow-hidden"
       >
         <div className="flex shrink-0 items-center gap-2 border-b border-black/[0.06] px-5 py-4">
           <ClockIcon size={16} className="text-zinc-500" />
@@ -568,7 +571,7 @@ function TaskEditor({
             {saving ? "保存中…" : "确定"}
           </button>
         </div>
-      </div>
+      </ResizablePanel>
     </div>
   );
 }

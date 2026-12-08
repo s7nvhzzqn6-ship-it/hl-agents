@@ -1894,7 +1894,8 @@ export class BotManager {
       saveNow: (state) => this.saveNow(state as ConversationState),
       collectDelegationFiles: (targetId, turn) => this.collectDelegationFiles(targetId, turn),
       appendTurnEnd: (state, turn) => this.appendTurnEnd(state as ConversationState, turn),
-      appendInboxTurnEnd: (state, turn) => this.appendInboxTurnEnd(state as ConversationState, turn),
+      appendInboxTurnEnd: (state, turn, options) =>
+        this.appendInboxTurnEnd(state as ConversationState, turn, options),
       broadcastHost: (event) => this.broadcastHost(event),
       broadcast: (state, make) => this.broadcast(state as ConversationState, make),
       metaOf: (state) => this.metaOf(state as ConversationState),
@@ -3478,29 +3479,42 @@ export class BotManager {
   }
 
   /** Turn 结束时写入用户 Inbox：完成 → 回复；失败/中断 → 失败送达 */
-  private async appendInboxTurnEnd(state: ConversationState, turn: TurnView): Promise<void> {
-    if (turn.internal) return;
+  private async appendInboxTurnEnd(
+    state: ConversationState,
+    turn: TurnView,
+    options: { read?: boolean } = {},
+  ): Promise<void> {
+    // 内部轮与委托目标轮的结果都会回到发起方对话，不该再制造未读
+    if (turn.internal || turn.forwardedBy) return;
+    const read = options.read ?? false;
     const botName = state.profile.name;
     const isFailure = turn.status !== "done";
     const title = isFailure
       ? `${botName} 未能完成回复（${turn.errorCode ?? turn.status}）`
       : `${botName}：${(turn.assistant?.content ?? "").trim().split("\n")[0].slice(0, 60) || "已回复"}`;
-    await this.inbox
-      .append({
+    let appended = false;
+    try {
+      await this.inbox.append({
         id: "inbox-" + turn.id,
         botId: turn.botId,
         type: isFailure ? "failure" : "reply",
         title,
         turnId: turn.id,
         createdAt: turn.endedAt ?? Date.now(),
-        read: false,
-      })
-      .catch(() => undefined);
-    this.inboxUnread.set(turn.botId, (this.inboxUnread.get(turn.botId) ?? 0) + 1);
+        read,
+      });
+      appended = true;
+    } catch {
+      // Inbox 落盘失败时不能只加内存计数，否则会出现没有条目的“幽灵未读”
+    }
+    if (!appended) return;
+    if (!read) {
+      this.inboxUnread.set(turn.botId, (this.inboxUnread.get(turn.botId) ?? 0) + 1);
+    }
     this.broadcastHost({
       type: "inbox.changed",
       id: turn.botId,
-      action: "appended",
+      action: read ? "read" : "appended",
     });
   }
 

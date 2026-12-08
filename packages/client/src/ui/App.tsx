@@ -1,4 +1,4 @@
-import { Suspense, lazy, useCallback, useEffect, useRef, useState } from "react";
+import { Suspense, lazy, useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
 import type { BotSummary, ConversationSnapshot, SearchHit, TurnView, WebMeta } from "@hl/protocol";
 import { type BotAvatarStyle } from "@hl/protocol";
 import { api, ApiError, openConversationStream } from "../core/index.ts";
@@ -6,10 +6,22 @@ import { BotAvatar } from "./bot-avatar.tsx";
 import { desktopBridge } from "./desktop-bridge.ts";
 import { ArrowDownIcon, ClockIcon, ListChecksIcon, MenuIcon, FileTextIcon, PanelRightIcon, SearchIcon, SparkleIcon } from "./icons.tsx";
 
-import { displayPhaseOf, markCompletionSeen, newClientTurnId, pendingTurn, statusLabel, statusPillClass, type PendingSend } from "./app/helpers.ts";
+import {
+  CHAT_HISTORY_PAGE_SIZE,
+  CHAT_RECENT_TURNS,
+  collectHistoryTurns,
+  displayPhaseOf,
+  markCompletionSeen,
+  newClientTurnId,
+  pendingTurn,
+  statusLabel,
+  statusPillClass,
+  type PendingSend,
+} from "./app/helpers.ts";
 import { dialogChunks, pageChunks, preloadDialog, preloadPage, preloadUiChunks, type DialogKey, type PageKey } from "./app/chunk-preload.ts";
 import { prefetchData } from "./app/prefetch-data.ts";
 import { HistoryDialog } from "./history-dialog.tsx";
+import { ResizablePanel } from "./dialog-resize.tsx";
 import { SearchDialog } from "./search-dialog.tsx";
 import { ShortcutHelpDialog } from "./shortcut-help-dialog.tsx";
 import {
@@ -71,9 +83,13 @@ export function App() {
   const [activeBotId, setActiveBotId] = useState<string>("main");
   const [creatingBot, setCreatingBot] = useState(false);
   const [pinned, setPinned] = useState(true);
+  const [pageVisible, setPageVisible] = useState(
+    () => typeof document === "undefined" || document.visibilityState === "visible",
+  );
+  const autoReadPendingRef = useRef(false);
   const sidebar = useSidebar();
   const [settingsOpen, setSettingsOpen] = useState(false);
-  const [settingsSection, setSettingsSection] = useState<"general" | "mcp" | "connectors">("general");
+  const [settingsSection, setSettingsSection] = useState<"general" | "mcp" | "connectors" | "inbox">("general");
   const [botSettingsId, setBotSettingsId] = useState<string | null>(null);
   const [botSettingsTab, setBotSettingsTab] = useState<BotSettingsTab>("general");
   const [knowledgeOpen, setKnowledgeOpen] = useState(false);
@@ -133,6 +149,17 @@ export function App() {
   const panelBotIdRef = useRef<string | null>(null);
   const panelScrollRef = useRef<HTMLDivElement | null>(null);
   const scrollRef = useRef<HTMLDivElement | null>(null);
+  /** 主对话历史：首屏只显示最近 CHAT_RECENT_TURNS 轮，向上滚动再展开 */
+  const [visibleTurnCount, setVisibleTurnCount] = useState(CHAT_RECENT_TURNS);
+  const [olderTurns, setOlderTurns] = useState<TurnView[]>([]);
+  const [historyCursor, setHistoryCursor] = useState<number | undefined>(undefined);
+  const [historyHasMore, setHistoryHasMore] = useState(true);
+  const [historyLoading, setHistoryLoading] = useState(false);
+  const [historyError, setHistoryError] = useState<string | null>(null);
+  const scrollAnchorRef = useRef<{ top: number; height: number } | null>(null);
+  const historyLoadingRef = useRef(false);
+  const suppressHistoryLoadRef = useRef(false);
+  const lastHistoryLoadAtRef = useRef(0);
   /** 打开页面/弹窗的序号：切换目标后，旧的 chunk 预取结果不再落地 */
   const navSeqRef = useRef(0);
   const botId = bots.some((entry) => entry.id === activeBotId)
@@ -195,6 +222,92 @@ export function App() {
   useEffect(() => {
     botIdRef.current = botId;
   }, [botId]);
+
+  const snapshotTurns = snapshot?.turns ?? [];
+  const hiddenSnapshotCount = Math.max(0, snapshotTurns.length - visibleTurnCount);
+  const canLoadEarlier = hiddenSnapshotCount > 0 || historyHasMore;
+
+  // 换 Bot 或会话重建后，已展开的历史与分页游标都要从头开始
+  useEffect(() => {
+    setVisibleTurnCount(CHAT_RECENT_TURNS);
+    setOlderTurns([]);
+    setHistoryCursor(undefined);
+    setHistoryHasMore(true);
+    setHistoryError(null);
+    historyLoadingRef.current = false;
+    suppressHistoryLoadRef.current = false;
+    scrollAnchorRef.current = null;
+    lastHistoryLoadAtRef.current = 0;
+  }, [botId, snapshot?.epoch]);
+
+  // 从快照最早一轮的时间戳往前翻；+1 是为了让同毫秒的旧轮也能进入历史页
+  useEffect(() => {
+    if (!snapshot || snapshot.conversation.botId !== botId || historyCursor !== undefined) return;
+    const earliest = snapshotTurns[0];
+    setHistoryCursor((earliest?.startedAt ?? Date.now()) + 1);
+  }, [botId, snapshot, snapshotTurns, historyCursor]);
+
+  // 前置内容后把视口锚回原来的消息，避免向上加载时页面跳动
+  useLayoutEffect(() => {
+    if (historyLoading) return;
+    const anchor = scrollAnchorRef.current;
+    const node = scrollRef.current;
+    if (!anchor || !node) return;
+    scrollAnchorRef.current = null;
+    node.scrollTop = anchor.top + (node.scrollHeight - anchor.height);
+    suppressHistoryLoadRef.current = false;
+  }, [visibleTurnCount, olderTurns.length, historyLoading]);
+
+  async function loadOlder(): Promise<void> {
+    if (suppressHistoryLoadRef.current || historyLoadingRef.current) return;
+    // 前置内容后的程序化滚动也会触发 onScroll，短暂冷却避免一次滚动连拉多页
+    if (Date.now() - lastHistoryLoadAtRef.current < 300) return;
+    lastHistoryLoadAtRef.current = Date.now();
+    if (hiddenSnapshotCount > 0) {
+      const node = scrollRef.current;
+      if (node) scrollAnchorRef.current = { top: node.scrollTop, height: node.scrollHeight };
+      suppressHistoryLoadRef.current = true;
+      setVisibleTurnCount((count) => Math.min(count + CHAT_HISTORY_PAGE_SIZE, snapshotTurns.length));
+      return;
+    }
+    if (!historyHasMore || historyCursor === undefined) return;
+    const node = scrollRef.current;
+    if (node) scrollAnchorRef.current = { top: node.scrollTop, height: node.scrollHeight };
+    suppressHistoryLoadRef.current = true;
+    historyLoadingRef.current = true;
+    setHistoryLoading(true);
+    setHistoryError(null);
+    try {
+      const seen = new Set([...snapshotTurns, ...olderTurns].map((turn) => turn.id));
+      let cursor = historyCursor;
+      let next: number | undefined = historyCursor;
+      let more = true;
+      const added: TurnView[] = [];
+      // 时间戳游标可能把同一毫秒的多轮切在页边界；去重后最多再读两页补齐
+      for (let page = 0; page < 3; page += 1) {
+        const view = await api.conversationHistory(botId, CHAT_HISTORY_PAGE_SIZE, cursor);
+        if (botIdRef.current !== botId) return;
+        const batch = collectHistoryTurns(view.entries, botId, seen);
+        added.push(...batch);
+        more = view.hasMore;
+        const last = view.entries[view.entries.length - 1];
+        next = last ? last.startedAt + 1 : undefined;
+        if (batch.length > 0 || !more || next === undefined) break;
+        cursor = next;
+      }
+      if (botIdRef.current !== botId) return;
+      if (added.length > 0) setOlderTurns((current) => [...added, ...current]);
+      setHistoryHasMore(more);
+      setHistoryCursor(next);
+    } catch (caught) {
+      if (botIdRef.current === botId) {
+        setHistoryError(caught instanceof Error ? caught.message : String(caught));
+      }
+    } finally {
+      historyLoadingRef.current = false;
+      setHistoryLoading(false);
+    }
+  }
 
   // 空闲时预热所有面板 chunk：首次点开也能直接命中模块缓存
   useEffect(() => {
@@ -443,6 +556,47 @@ export function App() {
     return () => window.removeEventListener("focus", onFocus);
   }, [authRequired, botId, applySnapshot, refreshBots]);
 
+  useEffect(() => {
+    const onVisibility = (): void => setPageVisible(document.visibilityState === "visible");
+    document.addEventListener("visibilitychange", onVisibility);
+    return () => document.removeEventListener("visibilitychange", onVisibility);
+  }, []);
+
+  // 回复已经显示在当前对话底部时就不该继续算未读；弹窗/其它页面或正在翻旧历史时保留未读
+  const conversationVisible =
+    pageVisible &&
+    pinned &&
+    !authRequired &&
+    !historyOpen &&
+    !searchOpen &&
+    !helpOpen &&
+    !botPanelOpen &&
+    !settingsOpen &&
+    !botSettingsId &&
+    !creatingBot &&
+    !knowledgeOpen &&
+    !memoryOpen &&
+    !vaultOpen &&
+    !skillsOpen &&
+    !mcpOpen &&
+    !connectorsOpen &&
+    !scheduledOpen &&
+    !workflowsOpen &&
+    !approval;
+
+  useEffect(() => {
+    if (!meta || bots.length === 0 || !conversationVisible || autoReadPendingRef.current) return;
+    const current = bots.find((entry) => entry.id === botId);
+    if (!current || current.unread <= 0) return;
+    autoReadPendingRef.current = true;
+    void api
+      .markInboxRead({ botId })
+      .catch(() => undefined)
+      .finally(() => {
+        autoReadPendingRef.current = false;
+      });
+  }, [bots, botId, conversationVisible, meta]);
+
   async function postTurn(pending: PendingSend): Promise<void> {
     if (!botId || pending.botId !== botId) return;
     const targetBotId = pending.botId;
@@ -597,7 +751,7 @@ export function App() {
     setWorkflowsOpen(false);
   }
 
-  const allArtifacts = collectArtifacts(snapshot, active);
+  const allArtifacts = collectArtifacts(snapshot, active, olderTurns);
 
   function openArtifact(file: ArtifactRef): void {
     const key = artifactKey(file);
@@ -679,7 +833,9 @@ export function App() {
     else if (hit.kind === "workflow") void openPage("workflows");
   }
 
-  async function openSettings(section: "general" | "mcp" | "connectors" = "general"): Promise<void> {
+  async function openSettings(
+    section: "general" | "mcp" | "connectors" | "inbox" = "general",
+  ): Promise<void> {
     const seq = ++navSeqRef.current;
     sidebar.closeDrawer();
     await preloadDialog("settings").catch(() => undefined);
@@ -755,6 +911,9 @@ export function App() {
     // 换 Bot 即换对话：快照/序列/滚动状态全部重置（SSE effect 会自动重连）
     setActiveBotId(nextBotId);
     sidebar.closeDrawer();
+    // 打开某 Bot 的对话即视为读完它的收件箱条目：清未读并刷新侧栏徽标。
+    // 异步执行、不阻塞切换；host 也会广播 inbox.changed 触发对账刷新。
+    void api.markInboxRead({ botId: nextBotId }).catch(() => undefined);
   }
 
   /** 设置保存后刷新 Bot 列表与 meta 中的默认模型 */
@@ -802,9 +961,8 @@ export function App() {
         .filter((group): group is string => Boolean(group)),
     ),
   ].sort((a, b) => a.localeCompare(b, "zh-CN"));
-  const turns = snapshot?.turns ?? [];
-
-  const emptyChat = turns.length === 0 && !active;
+  const visibleSnapshotTurns = snapshotTurns.slice(-visibleTurnCount);
+  const emptyChat = snapshotTurns.length === 0 && olderTurns.length === 0 && !active;
   const composerBlock = (
     <Composer
       composer={composer}
@@ -821,6 +979,38 @@ export function App() {
       openSettings={() => void openSettings()}
     />
   );
+
+  function renderTurn(turn: TurnView, readOnly = false) {
+    const editable = !readOnly && turn.status === "done" && !turn.internal && !turn.forwardedTo;
+    return (
+      <TurnBlock
+        key={turn.id}
+        turn={turn}
+        botId={botId}
+        botName={bot.name}
+        botAvatar={bot.avatar}
+        forwardedAvatar={avatarOf(turn.forwardedTo)}
+        forwardedFromAvatar={avatarOf(turn.forwardedBy)}
+        forwardedName={
+          turn.forwardedTo
+            ? (bots.find((entry) => entry.id === turn.forwardedTo)?.name ?? turn.forwardedTo)
+            : undefined
+        }
+        forwardedFromName={
+          turn.forwardedBy
+            ? (bots.find((entry) => entry.id === turn.forwardedBy)?.name ?? turn.forwardedBy)
+            : undefined
+        }
+        onOpenDelegation={openPanel}
+        onOpenArtifact={openArtifact}
+        onOpenAllArtifacts={openAllArtifacts}
+        allArtifactCount={allArtifacts.length}
+        onSpeak={composer.voice.output ? composer.speak : undefined}
+        onEdit={editable ? (target, next) => void replay(target, next) : undefined}
+        onRegenerate={editable ? (target) => void replay(target) : undefined}
+      />
+    );
+  }
 
   return (
     <div className="app-shell relative flex h-[100dvh] w-full overflow-hidden text-zinc-900">
@@ -1010,53 +1200,50 @@ export function App() {
             onScroll={(event) => {
               const el = event.currentTarget;
               setPinned(el.scrollHeight - el.scrollTop - el.clientHeight < 80);
+              if (el.scrollTop <= 120 && canLoadEarlier) void loadOlder();
             }}
             className="chat-scroll h-full overflow-y-auto"
           >
             <div className="mx-auto flex min-h-full w-full max-w-[1040px] flex-col gap-6 px-4 pb-8 pt-6 xl:max-w-[1200px] 2xl:max-w-[1400px] sm:gap-7 sm:px-6 sm:pb-10 sm:pt-10 lg:px-8">
-              {turns.length === 0 && !active ? (
-                <EmptyState bot={bot} onPrompt={(text) => composer.setInput(text)}>
+              {emptyChat ? (
+                <EmptyState
+                  bot={bot}
+                  onPrompt={(text) => composer.setInput(text)}
+                  onOpenHistory={() => openHistory()}
+                >
                   {composerBlock}
                 </EmptyState>
               ) : null}
-              {turns.map((turn) => (
-                <TurnBlock
-                  key={turn.id}
-                  turn={turn}
-                  botId={botId}
-                  botName={bot.name}
-                  botAvatar={bot.avatar}
-                  forwardedAvatar={avatarOf(turn.forwardedTo)}
-                  forwardedFromAvatar={avatarOf(turn.forwardedBy)}
-                  forwardedName={
-                    turn.forwardedTo
-                      ? (bots.find((entry) => entry.id === turn.forwardedTo)?.name ??
-                        turn.forwardedTo)
-                      : undefined
-                  }
-                  forwardedFromName={
-                    turn.forwardedBy
-                      ? (bots.find((entry) => entry.id === turn.forwardedBy)?.name ??
-                        turn.forwardedBy)
-                      : undefined
-                  }
-                  onOpenDelegation={openPanel}
-                  onOpenArtifact={openArtifact}
-                  onOpenAllArtifacts={openAllArtifacts}
-                  allArtifactCount={allArtifacts.length}
-                  onSpeak={composer.voice.output ? composer.speak : undefined}
-                  onEdit={
-                    turn.status === "done" && !turn.internal && !turn.forwardedTo
-                      ? (target, next) => void replay(target, next)
-                      : undefined
-                  }
-                  onRegenerate={
-                    turn.status === "done" && !turn.internal && !turn.forwardedTo
-                      ? (target) => void replay(target)
-                      : undefined
-                  }
-                />
-              ))}
+              {canLoadEarlier ? (
+                <div className="flex justify-center pb-1">
+                  <button
+                    type="button"
+                    data-testid="load-earlier-turns"
+                    onClick={() => void loadOlder()}
+                    disabled={historyLoading}
+                    className="rounded-full border border-black/[0.08] bg-white/70 px-3 py-1 text-[11.5px] text-zinc-500 transition hover:border-black/20 hover:text-zinc-800 disabled:opacity-60"
+                  >
+                    {historyLoading ? "正在加载更早的对话…" : "加载更早的对话"}
+                  </button>
+                </div>
+              ) : null}
+              {historyError ? (
+                <p className="text-center text-[11.5px] text-rose-600">
+                  {historyError}
+                  <button
+                    type="button"
+                    onClick={() => void loadOlder()}
+                    className="ml-2 underline"
+                  >
+                    重试
+                  </button>
+                </p>
+              ) : null}
+              {!canLoadEarlier && historyCursor !== undefined && olderTurns.length > 0 ? (
+                <p className="text-center text-[11px] text-zinc-400">已经到最早的对话了</p>
+              ) : null}
+              {olderTurns.map((turn) => renderTurn(turn, true))}
+              {visibleSnapshotTurns.map((turn) => renderTurn(turn))}
               {active ? (
                 <TurnBlock
                   turn={active}
@@ -1175,7 +1362,7 @@ export function App() {
             setBotPanelOpen(false);
             setPanelBotId(null);
           }}
-          currentTurns={turns}
+          currentTurns={snapshotTurns}
           currentActive={active}
           targetTurns={panelSnapshot?.turns ?? []}
           targetActive={panelActive}
@@ -1190,11 +1377,14 @@ export function App() {
       {approval ? (
         <div className="fixed inset-0 z-[80] flex items-center justify-center px-4">
           <div className="absolute inset-0 bg-black/45 backdrop-blur-sm" />
-          <div
+          <ResizablePanel
+            storageKey="hl.dialog.size.approval"
+            defaultWidth={576}
+            minWidth={400}
             role="dialog"
             aria-modal="true"
             aria-label={approval.source === "workflow" ? "工作流审批" : "危险操作确认"}
-            className="sheet relative w-full max-w-xl p-5"
+            className="sheet max-w-[96vw] p-5"
           >
             {approval.source === "workflow" ? (
               <>
@@ -1265,7 +1455,7 @@ export function App() {
                 </div>
               </>
             )}
-          </div>
+          </ResizablePanel>
         </div>
       ) : null}
 
@@ -1278,6 +1468,12 @@ export function App() {
           onClose={() => setSettingsOpen(false)}
           onLogout={() => void logout()}
           onChanged={() => void refreshAfterSettings()}
+          onOpenInboxTurn={(entryBotId, turnId) => {
+            // 回复正文在 log.jsonl 里（conversation.json 只留最近几轮），
+            // 所以打开历史对话框并定位到该 turn，而不是跳到可能为空的对话页。
+            if (entryBotId !== botId) switchBot(entryBotId);
+            openHistory(turnId);
+          }}
         />
       ) : null}
       {botSettingsId ? (

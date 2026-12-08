@@ -9,6 +9,7 @@ import type {
   WorkflowsView,
 } from "@hl/protocol";
 import { api } from "../core/index.ts";
+import { ResizablePanel } from "./dialog-resize.tsx";
 import { readViewCache, writeViewCache } from "./app/view-cache.ts";
 
 const STEP_LABELS: Record<WorkflowStep["type"], string> = {
@@ -174,7 +175,11 @@ function WorkflowEditor({
 
   return (
     <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/30 p-4 backdrop-blur-sm">
-      <div className="sheet flex max-h-[92vh] w-full max-w-5xl flex-col overflow-hidden">
+      <ResizablePanel
+        storageKey="hl.dialog.size.workflow-editor"
+        defaultWidth={1024}
+        className="sheet flex max-h-[98dvh] max-w-[96vw] flex-col overflow-hidden"
+      >
         <div className="flex shrink-0 items-center gap-3 border-b border-black/[0.06] px-5 py-4">
           <div className="min-w-0 flex-1">
             <h2 className="text-[15px] font-semibold text-zinc-900">
@@ -512,7 +517,7 @@ function WorkflowEditor({
             {saving ? "保存中…" : "保存"}
           </button>
         </div>
-      </div>
+      </ResizablePanel>
     </div>
   );
 }

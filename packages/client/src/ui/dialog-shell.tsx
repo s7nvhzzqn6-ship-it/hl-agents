@@ -1,4 +1,5 @@
 import { useEffect, useRef, type RefObject } from "react";
+import { ResizeHandles, useDialogResize } from "./dialog-resize.tsx";
 import { XIcon, SettingsIcon } from "./icons.tsx";
 
 /** 多个弹窗叠加时只让最上层响应 Escape 与焦点陷阱 */
@@ -72,6 +73,7 @@ export function DialogShell({
   footer,
   wide = false,
   fill = false,
+  resizeKey,
 }: {
   title: string;
   subtitle: string;
@@ -85,9 +87,18 @@ export function DialogShell({
   wide?: boolean;
   /** 子节点自己铺满并滚动，用于带侧栏的设置窗口 */
   fill?: boolean;
+  /** 缩放尺寸的持久化 key；默认按标题区分 */
+  resizeKey?: string;
 }) {
   const panelRef = useRef<HTMLDivElement | null>(null);
   useDialogLayer(true, onClose, panelRef);
+  const resize = useDialogResize({
+    storageKey: "hl.dialog.size." + (resizeKey ?? title),
+    defaultWidth: fill ? 1024 : wide ? 768 : 672,
+    defaultHeight: fill ? Math.min(820, typeof window === "undefined" ? 820 : Math.floor(window.innerHeight * 0.9)) : undefined,
+    minWidth: fill ? 720 : 400,
+    minHeight: fill ? 480 : 260,
+  });
 
   return (
     <div className="fixed inset-0 z-50 flex items-center justify-center px-4">
@@ -104,11 +115,10 @@ export function DialogShell({
         aria-modal="true"
         aria-label={title}
         className={
-          "sheet relative flex w-full flex-col overflow-hidden " +
-          (fill
-            ? "h-[min(820px,90dvh)] max-h-[90dvh] max-w-5xl"
-            : "max-h-[88dvh] " + (wide ? "max-w-3xl" : "max-w-2xl"))
+          "sheet relative flex flex-col overflow-hidden " +
+          (fill ? "max-h-[98dvh] max-w-[min(96vw,1400px)]" : "max-h-[98dvh] max-w-[96vw]")
         }
+        style={resize.getStyle()}
       >
         {/* 固定头部：标题 + Tab + 关闭 */}
         <div className="shrink-0 border-b border-black/[0.07] bg-white/95 px-5 pb-3 pt-4">
@@ -164,6 +174,7 @@ export function DialogShell({
             {footer}
           </div>
         ) : null}
+        <ResizeHandles startResize={resize.startResize} reset={resize.reset} />
       </div>
     </div>
   );

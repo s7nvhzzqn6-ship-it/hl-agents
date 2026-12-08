@@ -140,7 +140,7 @@ function showMainWindow(): void {
     return;
   }
   if (embeddedHost && embeddedUrl) {
-    openMain(embeddedUrl, embeddedUrl + "/");
+    openMain(embeddedUrl, devUiUrl ? devUiUrl + "/" : embeddedUrl + "/", Boolean(devUiUrl));
     return;
   }
   void bootstrap();

@@ -1,5 +1,6 @@
 import type { ContextUsageView, TurnView, WebMeta } from "@hl/protocol";
 import { type ModelProvider } from "@hl/protocol";
+import { ResizablePanel } from "../dialog-resize.tsx";
 import {
   CheckIcon,
   ChevronDownIcon,
@@ -214,16 +215,20 @@ export function ModelContextPopups({
                           style={{
                             right: modelPanelPos?.right ?? 12,
                             bottom: modelPanelPos?.bottom ?? 80,
-                            width: modelPanelPos?.width ?? 380,
                           }}
                           onMouseEnter={cancelModelPanelClose}
                           onMouseLeave={scheduleModelPanelClose}
                         >
-                          <div
+                          <ResizablePanel
+                            storageKey="hl.dialog.size.model-popover"
+                            defaultWidth={modelPanelPos?.width ?? 380}
+                            minWidth={320}
+                            minHeight={240}
+                            anchor="bottom-right"
+                            style={{ maxHeight: modelPanelPos?.maxHeight ?? 560 }}
                             role="dialog"
                             aria-label="模型设置"
                             className="menu-popover thin-scroll overflow-y-auto"
-                            style={{ maxHeight: modelPanelPos?.maxHeight ?? 560 }}
                           >
                             <div className="px-3.5 pb-3 pt-3">
                               <div className="flex items-center gap-2">
@@ -373,7 +378,7 @@ export function ModelContextPopups({
                                 </button>
                               </div>
                             </div>
-                          </div>
+                          </ResizablePanel>
                         </div>
                       ) : null}
                       {modelInfoOpen ? (
@@ -382,13 +387,17 @@ export function ModelContextPopups({
                           style={{
                             right: modelInfoPos?.right ?? 12,
                             bottom: modelInfoPos?.bottom ?? 80,
-                            width: modelInfoPos?.width ?? 320,
                           }}
                           onMouseEnter={cancelModelPanelClose}
                           onMouseLeave={scheduleModelPanelClose}
                         >
-                          <div
-                            ref={modelInfoRef}
+                          <ResizablePanel
+                            storageKey="hl.dialog.size.model-info-popover"
+                            defaultWidth={modelInfoPos?.width ?? 320}
+                            minWidth={280}
+                            minHeight={200}
+                            anchor="bottom-right"
+                            panelRef={modelInfoRef}
                             role="dialog"
                             aria-label="模型详情"
                             className="menu-popover p-3.5"
@@ -496,7 +505,7 @@ export function ModelContextPopups({
                                 <span>1M</span>
                               </div>
                             </div>
-                          </div>
+                          </ResizablePanel>
                         </div>
                       ) : null}
                     </div>
@@ -508,14 +517,18 @@ export function ModelContextPopups({
                         style={{
                           right: contextPanelPos?.right ?? 12,
                           bottom: contextPanelPos?.bottom ?? 80,
-                          width: contextPanelPos?.width ?? 300,
                         }}
                       >
-                        <div
+                        <ResizablePanel
+                          storageKey="hl.dialog.size.context-popover"
+                          defaultWidth={contextPanelPos?.width ?? 300}
+                          minWidth={260}
+                          minHeight={200}
+                          anchor="bottom-right"
+                          style={{ maxHeight: contextPanelPos?.maxHeight ?? 470 }}
                           role="dialog"
                           aria-label="上下文用量"
                           className="menu-popover thin-scroll overflow-y-auto p-3.5"
-                          style={{ maxHeight: contextPanelPos?.maxHeight ?? 470 }}
                         >
                           <div className="flex items-center justify-between">
                             <span className="text-[12.5px] font-semibold text-zinc-900">
@@ -639,7 +652,7 @@ export function ModelContextPopups({
                               到达 70% 自动摘要；预算只影响当前 Bot，圆环显示实时用量。
                             </p>
                           </div>
-                        </div>
+                        </ResizablePanel>
                       </div>
                     ) : null}
     </>

@@ -1,0 +1,206 @@
+import { useCallback, useEffect, useState } from "react";
+import type { InboxEntryView, InboxView } from "@hl/protocol";
+import { api } from "../core/index.ts";
+import { DialogShell } from "./dialog-shell.tsx";
+import { CheckIcon, InboxIcon } from "./icons.tsx";
+
+const TYPE_LABEL: Record<InboxEntryView["type"], string> = {
+  reply: "回复",
+  question: "提问",
+  failure: "失败",
+  notice: "通知",
+};
+
+const TYPE_CLASS: Record<InboxEntryView["type"], string> = {
+  reply: "bg-sky-500/10 text-sky-700",
+  question: "bg-amber-500/10 text-amber-700",
+  failure: "bg-rose-500/10 text-rose-700",
+  notice: "bg-zinc-500/10 text-zinc-600",
+};
+
+function formatTime(ts: number): string {
+  try {
+    return new Date(ts).toLocaleString("zh-CN", {
+      month: "2-digit",
+      day: "2-digit",
+      hour: "2-digit",
+      minute: "2-digit",
+    });
+  } catch {
+    return "";
+  }
+}
+
+export function InboxPanel({
+  onClose,
+  onOpenTurn,
+  onError,
+  embedded = false,
+}: {
+  onClose: () => void;
+  /** 点条目打开对应 Bot 的历史，并定位到那条回复 */
+  onOpenTurn: (botId: string, turnId?: string) => void;
+  onError?: (message: string) => void;
+  /** 放在设置窗口里时，用普通内容区渲染，不套自己的 DialogShell */
+  embedded?: boolean;
+}) {
+  const [view, setView] = useState<InboxView | null>(null);
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+
+  const load = useCallback(async () => {
+    try {
+      setView(await api.inbox());
+      setError(null);
+    } catch (err) {
+      const message = err instanceof Error ? err.message : String(err);
+      setError(message);
+      onError?.(message);
+    }
+  }, [onError]);
+
+  useEffect(() => {
+    void load();
+  }, [load]);
+
+  const markRead = useCallback(
+    async (input: { id?: string; botId?: string }) => {
+      setBusy(true);
+      try {
+        setView(await api.markInboxRead(input));
+        setError(null);
+      } catch (err) {
+        const message = err instanceof Error ? err.message : String(err);
+        setError(message);
+        onError?.(message);
+      } finally {
+        setBusy(false);
+      }
+    },
+    [onError],
+  );
+
+  const entries = view?.entries ?? [];
+  const unreadTotal = view?.unreadTotal ?? 0;
+
+  const header = (
+    <div className="flex items-center justify-between gap-3">
+      <span className="min-w-0 flex-1 truncate text-[11px] text-zinc-500">
+        {unreadTotal > 0 ? `${unreadTotal} 条未读 · ` : ""}
+        看到某个 Bot 的回复（包括当前对话里直接显示的回复）会自动标记为已读。
+      </span>
+      <button
+        type="button"
+        disabled={busy || unreadTotal === 0}
+        onClick={() => void markRead({})}
+        className="h-8 shrink-0 rounded-lg border border-black/10 px-3 text-[12px] text-zinc-700 transition hover:bg-black/[0.04] disabled:cursor-not-allowed disabled:opacity-40"
+      >
+        全部标记已读
+      </button>
+    </div>
+  );
+
+  const body = (
+    <div className="space-y-2">
+        {error ? (
+          <div className="rounded-xl border border-rose-500/25 bg-rose-500/10 px-3 py-2 text-[12px] text-rose-700">
+            {error}
+          </div>
+        ) : null}
+        {!view ? (
+          <div className="px-3 py-8 text-center text-[13px] text-zinc-500">加载中…</div>
+        ) : entries.length === 0 ? (
+          <div className="flex flex-col items-center gap-2 px-3 py-12 text-center">
+            <InboxIcon size={28} />
+            <p className="text-[13px] text-zinc-600">收件箱是空的</p>
+            <p className="text-[11px] text-zinc-500">其他 Bot 完成回复或失败时，结果会出现在这里。</p>
+          </div>
+        ) : (
+          entries.map((entry) => (
+            <div
+              key={entry.id}
+              className={
+                "rounded-xl px-3 py-2.5 ring-1 transition " +
+                (entry.read
+                  ? "bg-white ring-black/[0.06]"
+                  : "bg-sky-500/[0.04] ring-sky-500/20")
+              }
+            >
+              <div className="flex items-start gap-2.5">
+                <span className="min-w-0 flex-1">
+                  <span className="flex flex-wrap items-center gap-1.5">
+                    <span className={"shrink-0 rounded-full px-1.5 py-0.5 text-[10px] " + TYPE_CLASS[entry.type]}>
+                      {TYPE_LABEL[entry.type]}
+                    </span>
+                    <span className="truncate text-[12px] font-medium text-zinc-900">
+                      {entry.botName || entry.botId}
+                    </span>
+                    {!entry.read ? (
+                      <span className="h-1.5 w-1.5 shrink-0 rounded-full bg-sky-500" aria-label="未读" />
+                    ) : null}
+                  </span>
+                  <span className="mt-1 block break-words text-[12px] leading-5 text-zinc-700">
+                    {entry.title}
+                  </span>
+                  <span className="mt-1 block text-[10px] text-zinc-400">
+                    {formatTime(entry.createdAt)}
+                  </span>
+                </span>
+                <span className="flex shrink-0 flex-col gap-1.5">
+                  <button
+                    type="button"
+                    disabled={busy}
+                    onClick={() => {
+                      onOpenTurn(entry.botId, entry.turnId);
+                      onClose();
+                    }}
+                    className="rounded-lg border border-black/10 px-2 py-1 text-[11px] text-zinc-700 transition hover:bg-black/[0.04] disabled:opacity-40"
+                  >
+                    查看回复
+                  </button>
+                  {!entry.read ? (
+                    <button
+                      type="button"
+                      disabled={busy}
+                      onClick={() => void markRead({ id: entry.id })}
+                      className="flex items-center justify-center gap-1 rounded-lg px-2 py-1 text-[11px] text-zinc-500 transition hover:bg-black/[0.04] hover:text-zinc-800 disabled:opacity-40"
+                    >
+                      <CheckIcon size={12} />
+                      已读
+                    </button>
+                  ) : null}
+                </span>
+              </div>
+            </div>
+          ))
+        )}
+    </div>
+  );
+
+  if (embedded) {
+    return (
+      <div className="flex h-full min-h-0 flex-1 flex-col overflow-hidden bg-white">
+        <div className="border-b border-black/[0.06] px-4 sm:px-6">
+          {header}
+        </div>
+        <div className="thin-scroll min-h-0 flex-1 overflow-y-auto p-4 sm:px-6">{body}</div>
+      </div>
+    );
+  }
+
+  return (
+    <DialogShell
+      title="收件箱"
+      subtitle={
+        unreadTotal > 0
+          ? `${unreadTotal} 条未读 · 其他 Bot 的回复与失败通知`
+          : "其他 Bot 的回复与失败通知"
+      }
+      onClose={onClose}
+      wide
+      footer={header}
+    >
+      {body}
+    </DialogShell>
+  );
+}

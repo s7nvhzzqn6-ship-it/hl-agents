@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from "react";
 import type { SearchHit } from "@hl/protocol";
 import { api } from "../core/index.ts";
+import { ResizablePanel } from "./dialog-resize.tsx";
 import {
   ChatIcon,
   ClockIcon,
@@ -139,12 +140,15 @@ export function SearchDialog({
         onClick={onClose}
         className="absolute inset-0 bg-black/30 backdrop-blur-sm"
       />
-      <div
+      <ResizablePanel
+        storageKey="hl.dialog.size.search"
+        defaultWidth={672}
+        defaultHeight={Math.min(560, Math.floor(window.innerHeight * 0.7))}
         role="dialog"
         aria-modal="true"
         aria-label="全局搜索"
         onKeyDown={onKeyDown}
-        className="sheet relative flex max-h-[70vh] w-full max-w-2xl flex-col overflow-hidden"
+        className="sheet flex max-h-[98dvh] max-w-[96vw] flex-col overflow-hidden"
       >
         <div className="flex shrink-0 items-center gap-2.5 border-b border-black/[0.07] px-4 py-3">
           <SearchIcon size={16} className="shrink-0 text-zinc-400" />
@@ -226,7 +230,7 @@ export function SearchDialog({
           <span>Esc 关闭</span>
           <span className="ml-auto">Ctrl / ⌘ K</span>
         </div>
-      </div>
+      </ResizablePanel>
     </div>
   );
 }

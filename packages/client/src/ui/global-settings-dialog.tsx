@@ -17,6 +17,8 @@ import {
   type VoiceSettings,
 } from "./app/helpers.ts";
 import { DialogShell, useDialogLayer } from "./dialog-shell.tsx";
+import { InboxPanel } from "./inbox-panel.tsx";
+import { ResizablePanel } from "./dialog-resize.tsx";
 import { GeneralSection } from "./global-settings/general-section.tsx";
 import { providerLabel, providerPreset } from "./ui-utils.ts";
 import {
@@ -51,23 +53,27 @@ export type SettingsSection =
   | "skills"
   | "mcp"
   | "connectors"
+  | "inbox"
   | "remote"
   | "about";
 
-const RESOURCE_SECTIONS = new Set<SettingsSection>(["vault", "skills", "mcp", "connectors"]);
+const RESOURCE_SECTIONS = new Set<SettingsSection>(["vault", "skills", "mcp", "connectors", "inbox"]);
 
 export function GlobalSettingsDialog({
   meta,
   onClose,
   onLogout,
   onChanged,
+  onOpenInboxTurn,
   initialSection = "general",
 }: {
   meta: WebMeta;
   onClose: () => void;
   onLogout: () => void;
   onChanged: () => void;
-  /** 打开时落在哪一分区。保管库 / Skills / MCP / 连接器留在本窗口右侧。 */
+  /** 收件箱里点「查看回复」：关掉设置并打开对应 Bot 的历史定位到该 turn */
+  onOpenInboxTurn?: (botId: string, turnId?: string) => void;
+  /** 打开时落在哪一分区。保管库 / Skills / MCP / 连接器 / 收件箱留在本窗口右侧。 */
   initialSection?: SettingsSection;
   /** 保留给旧调用方；分区不再跳去主窗口。 */
   onOpenVault?: () => void;
@@ -485,6 +491,7 @@ export function GlobalSettingsDialog({
         { key: "skills", label: "Skills" },
         { key: "mcp", label: "MCP" },
         { key: "connectors", label: "连接器" },
+        { key: "inbox", label: "收件箱" },
       ],
     },
     {
@@ -534,10 +541,11 @@ export function GlobalSettingsDialog({
       onClose={onClose}
       fill
     >
-      <div className="flex min-h-0 flex-1 flex-col sm:flex-row">
+      <div className="flex min-h-0 flex-1 flex-row">
         <nav className="settings-nav thin-scroll" aria-label="设置分区">
-          {navGroups.map((group) => (
-            <div key={group.label} className="contents sm:block">
+          {navGroups.map((group, index) => (
+            <div key={group.label} className="block">
+              {index > 0 ? <div className="settings-nav-divider" aria-hidden="true" /> : null}
               <div className="settings-nav-group">{group.label}</div>
               {group.items.map((item) => (
                 <button
@@ -551,7 +559,7 @@ export function GlobalSettingsDialog({
                   }}
                   aria-current={section === item.key ? "page" : undefined}
                   className={
-                    "source-row shrink-0 whitespace-nowrap px-3 py-2 text-left text-[13px] sm:w-full sm:whitespace-normal " +
+                    "source-row w-full shrink-0 px-3 py-2 text-left text-[13px] " +
                     (section === item.key ? "source-row-active" : "text-zinc-700")
                   }
                 >
@@ -587,6 +595,17 @@ export function GlobalSettingsDialog({
               ) : null}
               {section === "connectors" ? (
                 <ConnectorsPage embedded onClose={() => undefined} onError={setError} />
+              ) : null}
+              {section === "inbox" ? (
+                <InboxPanel
+                  embedded
+                  onClose={onClose}
+                  onError={setError}
+                  onOpenTurn={(botId, turnId) => {
+                    onClose();
+                    onOpenInboxTurn?.(botId, turnId);
+                  }}
+                />
               ) : null}
             </Suspense>
           </div>
@@ -1079,14 +1098,16 @@ export function GlobalSettingsDialog({
           onClick={() => setModelEditorOpen(false)}
           className="absolute inset-0 bg-black/40 backdrop-blur-sm"
         />
-        <div
-          ref={modelPanelRef}
+        <ResizablePanel
+          storageKey="hl.dialog.size.model-editor"
+          defaultWidth={672}
+          panelRef={modelPanelRef}
           tabIndex={-1}
           role="dialog"
           aria-modal="true"
           aria-label={editingName ? "编辑模型" : "添加模型"}
           data-testid="model-editor"
-          className="sheet relative flex max-h-[86dvh] w-full max-w-2xl flex-col overflow-hidden outline-none"
+          className="sheet flex max-h-[98dvh] max-w-[96vw] flex-col overflow-hidden outline-none"
         >
           <div className="flex shrink-0 items-start gap-3 border-b border-black/[0.07] px-5 py-4">
             <span className="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg bg-black/[0.04] text-zinc-600">
@@ -1291,7 +1312,7 @@ export function GlobalSettingsDialog({
               DeepSeek 留空 Key 时使用全局密钥；指向本机的服务无需 Key。
             </p>
           </div>
-        </div>
+        </ResizablePanel>
       </div>
     ) : null}
     </>
