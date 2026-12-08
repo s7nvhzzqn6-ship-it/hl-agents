@@ -324,6 +324,8 @@ export class BotManager {
   private readonly injectedCodeAgentViews?: CodeAgentProviderView[];
   /** 按 provider 注入执行手进程的环境（模型凭据 + 隔离的 pi 配置目录） */
   private codeAgentEnvByProvider: Record<string, Record<string, string>> = {};
+  /** 执行手配置里真正填了 key 的 provider；没填的允许 Bot 模型条目覆盖全局兜底 */
+  private codeAgentOwnKeyProviders = new Set<CodeAgentProvider>();
   /** 按 provider 注入的会话级配置项（thinking / sandbox 等） */
   private codeAgentOptionsByProvider: Record<string, Record<string, string>> = {};
   /** 按 provider 的全局默认模型；Bot 端 codeAgent.model 优先 */

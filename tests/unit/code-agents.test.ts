@@ -820,3 +820,32 @@ test("code agents: 终端接管占用 workspace 时 code_task 返回 BUSY", asyn
     await rm(dataRoot, { recursive: true, force: true });
   }
 });
+
+test("执行手凭据优先级：执行手 > Bot 模型条目 > 全局", async () => {
+  const { codeAgentEnvForBot } = await import(
+    "../../packages/host/src/manager/code-agent-api.ts"
+  );
+  const globalEnv = { PI_CODING_AGENT_DIR: "/tmp/pi", DEEPSEEK_API_KEY: "global-key" };
+  const botModel = { name: "deepseek", provider: "deepseek", model: "deepseek-v3", apiKey: "bot-key" } as never;
+
+  // 执行手自己配了 key：Bot 与全局都不能覆盖
+  assert.deepEqual(
+    codeAgentEnvForBot("pi", botModel, globalEnv, true),
+    globalEnv,
+  );
+  // 执行手没配 key：Bot 模型条目的 key 覆盖全局兜底
+  assert.equal(
+    codeAgentEnvForBot("pi", botModel, globalEnv, false)?.DEEPSEEK_API_KEY,
+    "bot-key",
+  );
+  // Bot 也没 key：保留全局兜底
+  assert.equal(
+    codeAgentEnvForBot("pi", undefined, globalEnv, false)?.DEEPSEEK_API_KEY,
+    "global-key",
+  );
+  // 非 pi 执行手不参与该优先级
+  assert.deepEqual(
+    codeAgentEnvForBot("codebuddy", botModel, globalEnv, false),
+    globalEnv,
+  );
+});

@@ -40,7 +40,7 @@ import type { CredentialVault } from "../vault.ts";
 import { HttpError } from "./errors.ts";
 
 /** pi 各家 provider 对应的 API key 环境变量名 */
-const PI_KEY_ENV: Record<string, string> = {
+export const PI_KEY_ENV: Record<string, string> = {
   deepseek: "DEEPSEEK_API_KEY",
   openai: "OPENAI_API_KEY",
   google: "GOOGLE_API_KEY",
@@ -67,6 +67,8 @@ interface Ctx {
   codeAgentViewsWsl: CodeAgentProviderView[];
   skills: { wslSupported(): boolean };
   codeAgentEnvByProvider: Record<string, Record<string, string>>;
+  /** 执行手配置里真正填了 key 的 provider；没填的才允许 Bot 模型条目/全局兜底 */
+  codeAgentOwnKeyProviders: Set<CodeAgentProvider>;
   codeAgentOptionsByProvider: Record<string, Record<string, string>>;
   codeAgentModelsByProvider: Record<string, string>;
   codeAgentTimeoutsByProvider: Record<string, { taskTimeoutMs?: number; idleTimeoutMs?: number }>;
@@ -103,6 +105,24 @@ interface Ctx {
     workspaceEnv?: WorkspaceEnvironment,
     skillRegistry?: SkillRegistry,
   ): Promise<{ args?: string[]; env?: Record<string, string> }>;
+}
+
+/**
+ * 执行手凭据优先级：执行手(pi)自己的配置 → 该 Bot 选中的模型条目 → 宿主全局。
+ *
+ * prepareCodeAgentEnv 已经把「执行手配置 → 全局」写进 codeAgentEnvByProvider；
+ * 这里只在执行手没单独配置 key 时，用 Bot 的模型条目 key 覆盖掉全局兜底。
+ */
+export function codeAgentEnvForBot(
+  provider: CodeAgentProvider,
+  botModel: ModelEntry | undefined,
+  globalEnv: Record<string, string> | undefined,
+  ownKeyConfigured: boolean,
+): Record<string, string> | undefined {
+  if (!globalEnv || provider !== "pi" || ownKeyConfigured || !botModel?.apiKey) return globalEnv;
+  const modelProvider = (botModel.provider ?? "deepseek").toLowerCase();
+  const envName = PI_KEY_ENV[modelProvider] ?? "DEEPSEEK_API_KEY";
+  return { ...globalEnv, [envName]: botModel.apiKey };
 }
 
 /** 编码执行手：全局配置、安装探测、会话记录与终端接管。 */
@@ -142,6 +162,7 @@ export const codeAgentApi = {
     const models: Record<string, string> = {};
     const timeouts: Record<string, { taskTimeoutMs?: number; idleTimeoutMs?: number }> = {};
     const effective = new Map<CodeAgentProvider, number>();
+    const ownKeys = new Set<CodeAgentProvider>();
 
     for (const adapter of listAdapters()) {
       const provider = adapter.provider;
@@ -155,6 +176,7 @@ export const codeAgentApi = {
         const secret = config?.apiKeyRef
           ? await this.vault.resolve(config.apiKeyRef).catch(() => null)
           : null;
+        if (secret) ownKeys.add(provider);
         env[envName] = secret ?? this.config.apiKey;
 
         try {
@@ -206,7 +228,10 @@ export const codeAgentApi = {
       } else if (provider === "codebuddy") {
         if (config?.apiKeyRef) {
           const secret = await this.vault.resolve(config.apiKeyRef).catch(() => null);
-          if (secret) env.CODEBUDDY_API_KEY = secret;
+          if (secret) {
+            env.CODEBUDDY_API_KEY = secret;
+            ownKeys.add(provider);
+          }
         }
         if (config?.sandbox !== undefined) {
           opts[provider] = { sandbox: config.sandbox ? "true" : "false" };
@@ -230,6 +255,7 @@ export const codeAgentApi = {
     }
 
     this.codeAgentEnvByProvider = envs;
+    this.codeAgentOwnKeyProviders = ownKeys;
     this.codeAgentOptionsByProvider = opts;
     this.codeAgentModelsByProvider = models;
     this.codeAgentTimeoutsByProvider = timeouts;
@@ -379,7 +405,12 @@ export const codeAgentApi = {
           botModel: this.models.find((entry) => entry.name === state.profile.model)?.model,
         }),
         extraEnv: {
-          ...this.codeAgentEnvByProvider[settings.provider],
+          ...codeAgentEnvForBot(
+            settings.provider,
+            this.models.find((entry) => entry.name === state.profile.model),
+            this.codeAgentEnvByProvider[settings.provider],
+            this.codeAgentOwnKeyProviders.has(settings.provider),
+          ),
           ...(launch.env ?? {}),
         },
         agentArgs: launch.args,

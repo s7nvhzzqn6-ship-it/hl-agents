@@ -21,8 +21,9 @@ import {
   resolveExecutorModel,
   type CodeAgentSessionStore,
 } from "@hl/code-agents";
-import type { HostEvent, WorkspaceEnvironment } from "@hl/protocol";
+import type { CodeAgentProvider, HostEvent, WorkspaceEnvironment } from "@hl/protocol";
 import type { ConversationState, RuntimeOptions } from "../manager.ts";
+import { codeAgentEnvForBot } from "./code-agent-api.ts";
 import type { ModelEntry } from "../settings.ts";
 import type { StablePromptCache } from "../context-cache.ts";
 
@@ -44,6 +45,8 @@ export interface RuntimeCtx {
   knowledgeSummaryCache: Map<string, string>;
   codeAgentSessions: CodeAgentSessionStore;
   codeAgentEnvByProvider: Record<string, Record<string, string>>;
+  /** 执行手配置里真正填了 key 的 provider；没填的才用 Bot 模型条目的 key */
+  codeAgentOwnKeyProviders: Set<CodeAgentProvider>;
   codeAgentOptionsByProvider: Record<string, Record<string, string>>;
   codeAgentModelsByProvider: Record<string, string>;
   codeAgentTimeoutsByProvider: Record<string, { taskTimeoutMs?: number; idleTimeoutMs?: number } | undefined>;
@@ -133,6 +136,7 @@ export function runtimeFingerprint(ctx: RuntimeCtx, options: RuntimeOptions): st
         ? {
             codeAgentRevision: ctx.codeAgentRevision,
             codeAgentModels: ctx.codeAgentModelsByProvider,
+            codeAgentOwnKey: ctx.codeAgentOwnKeyProviders.has(options.codeAgent.provider),
             codeAgentTimeouts: ctx.codeAgentTimeoutsByProvider[options.codeAgent.provider] ?? {},
           }
         : {}),
@@ -323,7 +327,12 @@ export function createRuntime(ctx: RuntimeCtx, options: RuntimeOptions): AgentRu
               }),
             },
             store: ctx.codeAgentSessions,
-            extraEnv: ctx.codeAgentEnvByProvider[codeAgent.provider],
+            extraEnv: codeAgentEnvForBot(
+              codeAgent.provider,
+              entry,
+              ctx.codeAgentEnvByProvider[codeAgent.provider],
+              ctx.codeAgentOwnKeyProviders.has(codeAgent.provider),
+            ),
             configOptions: ctx.codeAgentOptionsByProvider[codeAgent.provider],
             configRevision: ctx.codeAgentRevision,
             taskTimeoutMs: codeAgentTimeouts?.taskTimeoutMs,
