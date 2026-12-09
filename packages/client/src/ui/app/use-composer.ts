@@ -27,6 +27,7 @@ export function useComposer({
   setAuthRequired,
   onBindPending,
   onCommitSend,
+  onCommand,
 }: {
   botId: string;
   sending: boolean;
@@ -35,6 +36,8 @@ export function useComposer({
   setAuthRequired: (value: boolean) => void;
   onBindPending: (pending: PendingSend) => void;
   onCommitSend: (pending: PendingSend, steering: boolean) => Promise<void>;
+  /** 整条输入是 /name 时调用；返回 true 表示已处理，不再当消息发送 */
+  onCommand?: (name: string) => Promise<boolean>;
 }) {
   const [input, setInput] = useState("");
   const [inputHistory, setInputHistory] = useState<string[]>([]);
@@ -305,6 +308,16 @@ export function useComposer({
     if (attachments.some((item) => item.uploading)) {
       setError("附件还在上传中，请稍候");
       return;
+    }
+    // 斜杠命令：整条输入就是 /name 时交给命令处理器，不要当普通消息发给模型
+    const command = /^\/([^\s/]{1,24})$/.exec(text);
+    if (command && ready.length === 0 && onCommand) {
+      if (await onCommand(command[1]!.toLowerCase())) {
+        setInput("");
+        setMention(null);
+        setSlashQuery(null);
+        return;
+      }
     }
     const steering = Boolean(active);
     if (steering && ready.length > 0) {

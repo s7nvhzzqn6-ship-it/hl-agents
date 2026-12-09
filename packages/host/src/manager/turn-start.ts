@@ -75,7 +75,10 @@ interface Ctx {
   hasOwnRunningTurn(state: ConversationState): boolean;
   preemptConsolidation(state: ConversationState): void;
   maybeCheckpoint(state: ConversationState): Promise<void>;
-  maybeCompact(state: ConversationState): Promise<void>;
+  maybeCompact(
+    state: ConversationState,
+    force?: boolean,
+  ): Promise<{ before: number; after: number; summaryChars: number } | null>;
   admitTurn(): Promise<void>;
   releaseForegroundSlot(): void;
   releaseTurnSlot(turnId: string): void;

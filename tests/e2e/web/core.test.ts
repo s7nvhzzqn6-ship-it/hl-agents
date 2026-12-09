@@ -853,6 +853,100 @@ test("web: long conversation is compacted into a summary", async () => {
   }
 });
 
+test("web: /compact 接口按需压缩上下文", async () => {
+  const workspace = await mkdtemp(path.join(os.tmpdir(), "hl-web-manual-compact-"));
+  const dataDir = path.join(workspace, "web");
+  let server: RunningWebServer | null = null;
+  try {
+    const turn = (): ProviderEvent[] => [
+      { type: "text", delta: "A".repeat(3000) },
+      { type: "done", stopReason: "end" },
+    ];
+    const provider = new CompactProvider(Array.from({ length: 40 }, () => turn()));
+    server = await start(workspace, dataDir, provider, { maxContextChars: 100_000 });
+    const cookie = await authCookie(server);
+    const headers = { "Content-Type": "application/json", Cookie: cookie };
+    await conversation(server, headers);
+
+    const recordPath = path.join(dataDir, "bots", "main", "conversation.json");
+    const size = async (): Promise<number> => {
+      const record = JSON.parse(await readFile(recordPath, "utf8")) as {
+        messages: Array<{ content?: string }>;
+      };
+      return record.messages.reduce((sum, message) => sum + (message.content?.length ?? 0), 0);
+    };
+
+    // 累积到超过手动压缩的保留阈值（35% × 100k）；若自动压缩先触发，循环会继续补足
+    for (let index = 1; index <= 40; index += 1) {
+      const response = await fetch(server.url + BOT + "/turns", {
+        method: "POST",
+        headers,
+        body: JSON.stringify({ input: "turn " + index, clientTurnId: "ct-manual-" + index }),
+      });
+      assert.equal(response.status, 202);
+      await waitForTurns(server, headers, index);
+      if ((await size()) > 45_000) break;
+    }
+    assert.ok((await size()) > 35_000, "上下文应累积到可压缩的长度");
+
+    const response = await fetch(server.url + BOT + "/conversation/compact", {
+      method: "POST",
+      headers,
+    });
+    assert.equal(response.status, 200);
+    const result = (await response.json()) as {
+      ok: boolean;
+      before?: number;
+      after?: number;
+      summaryChars?: number;
+    };
+    assert.equal(result.ok, true);
+    assert.ok((result.after ?? 0) < (result.before ?? 0), "压缩后字符数应减少");
+    assert.ok((result.summaryChars ?? 0) > 0);
+
+    const record = JSON.parse(await readFile(recordPath, "utf8")) as { summary?: string };
+    assert.equal(record.summary, "compacted summary");
+  } finally {
+    await server?.close().catch(() => undefined);
+    await rm(workspace, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 });
+  }
+});
+
+test("web: 上下文不足时 /compact 给出提示", async () => {
+  const workspace = await mkdtemp(path.join(os.tmpdir(), "hl-web-compact-short-"));
+  const dataDir = path.join(workspace, "web");
+  let server: RunningWebServer | null = null;
+  try {
+    const provider = new CompactProvider([
+      [{ type: "text", delta: "hi" }, { type: "done", stopReason: "end" }],
+    ]);
+    server = await start(workspace, dataDir, provider, { maxContextChars: 200_000 });
+    const cookie = await authCookie(server);
+    const headers = { "Content-Type": "application/json", Cookie: cookie };
+    await conversation(server, headers);
+
+    const turn = await fetch(server.url + BOT + "/turns", {
+      method: "POST",
+      headers,
+      body: JSON.stringify({ input: "hello", clientTurnId: "ct-short-1" }),
+    });
+    assert.equal(turn.status, 202);
+    await waitForTurns(server, headers, 1);
+
+    const response = await fetch(server.url + BOT + "/conversation/compact", {
+      method: "POST",
+      headers,
+    });
+    assert.equal(response.status, 200);
+    const result = (await response.json()) as { ok: boolean; message?: string };
+    assert.equal(result.ok, false);
+    assert.match(result.message ?? "", /无需压缩/);
+  } finally {
+    await server?.close().catch(() => undefined);
+    await rm(workspace, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 });
+  }
+});
+
 test("web: create a second bot and keep conversations isolated", async () => {
   const workspace = await mkdtemp(path.join(os.tmpdir(), "hl-web-multibot-"));
   const dataDir = path.join(workspace, "web");

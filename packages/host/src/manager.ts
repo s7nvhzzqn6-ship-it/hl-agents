@@ -2117,12 +2117,15 @@ export class BotManager {
     }
   }
 
-  /** 超预算时把最早的整轮压成摘要，保留最近 35% 的原文 */
-  private async maybeCompact(state: ConversationState): Promise<void> {
+  /** 超出预算时把最早的整轮压成摘要，保留最近 35% 的原文；force 供 /compact 手动触发 */
+  private async maybeCompact(
+    state: ConversationState,
+    force = false,
+  ): Promise<{ before: number; after: number; summaryChars: number } | null> {
     const before = messagesChars(state.record.messages);
-    if (before < Math.floor(state.profile.contextChars * 0.7)) return;
+    if (!force && before < Math.floor(state.profile.contextChars * 0.7)) return null;
     const plan = planCompaction(state.record.messages, Math.floor(state.profile.contextChars * 0.35));
-    if (!plan) return;
+    if (!plan) return null;
     const system =
       state.record.messages[0]?.role === "system" ? state.record.messages[0] : undefined;
     try {
@@ -2142,19 +2145,44 @@ export class BotManager {
       state.runtime.restoreMessages(state.record.messages);
       this.refreshRuntimeContext(state);
       await this.saveNow(state);
+      const after = messagesChars(state.record.messages);
       this.logger?.({
         event: "web.conversation.compacted",
         botId: state.record.botId,
         before,
-        after: messagesChars(state.record.messages),
+        after,
         summaryChars: summary.length,
       });
+      return { before, after, summaryChars: summary.length };
     } catch (error) {
       this.logger?.({
         event: "web.conversation.compact_error",
         botId: state.record.botId,
         error: error instanceof Error ? error.message : String(error),
       });
+      // 手动触发要能把失败原因回给用户；自动压缩保持静默
+      if (force) throw error;
+      return null;
+    }
+  }
+
+  /** 手动压缩上下文（输入框 /compact）；不按自动阈值判断，消息太少时直接提示 */
+  async compactConversation(botId: string): Promise<{
+    ok: boolean;
+    before?: number;
+    after?: number;
+    summaryChars?: number;
+    message?: string;
+  }> {
+    const state = this.states.get(botId);
+    if (!state) return { ok: false, message: "会话尚未加载" };
+    if (state.activeTurnId) return { ok: false, message: "正在执行回合，等它结束后再压缩" };
+    try {
+      const result = await this.maybeCompact(state, true);
+      if (!result) return { ok: false, message: "当前上下文太短，无需压缩" };
+      return { ok: true, ...result };
+    } catch (error) {
+      return { ok: false, message: error instanceof Error ? error.message : String(error) };
     }
   }
 

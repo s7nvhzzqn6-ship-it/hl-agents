@@ -155,6 +155,13 @@ export const api = {
       method: "POST",
       body: JSON.stringify({ archive }),
     }),
+  compactConversation: (botId: string): Promise<{
+    ok: boolean;
+    before?: number;
+    after?: number;
+    summaryChars?: number;
+    message?: string;
+  }> => request(botPath(botId) + "/conversation/compact", { method: "POST" }),
   conversationHistory: (
     botId: string,
     limit = 50,

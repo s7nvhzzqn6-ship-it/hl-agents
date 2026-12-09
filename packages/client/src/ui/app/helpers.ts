@@ -73,6 +73,7 @@ export interface QuickCommand {
 }
 
 export const BUILTIN_QUICK_COMMANDS: QuickCommand[] = [
+  { id: "compact", name: "压缩上下文", text: "/compact", builtin: true },
   { id: "summarize", name: "总结", text: "请总结下面内容的要点：\n", builtin: true },
   { id: "translate", name: "翻译", text: "请把下面的内容翻译成中文：\n", builtin: true },
   { id: "explain", name: "解释", text: "请用通俗的语言解释下面内容：\n", builtin: true },

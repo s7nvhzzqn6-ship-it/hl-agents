@@ -217,6 +217,28 @@ export function App() {
       }
       await postTurn(pending);
     },
+    onCommand: async (name) => {
+      if (name !== "compact" && name !== "压缩") return false;
+      if (!botId) return false;
+      setError(null);
+      try {
+        const result = await api.compactConversation(botId);
+        if (!result.ok) {
+          setError(result.message ?? "压缩失败");
+          return true;
+        }
+        await refreshSnapshot();
+        await refreshBots();
+        return true;
+      } catch (caught) {
+        if (caught instanceof ApiError && caught.status === 401) {
+          setAuthRequired(true);
+          return true;
+        }
+        setError(caught instanceof Error ? caught.message : String(caught));
+        return true;
+      }
+    },
   });
 
   useEffect(() => {

@@ -1616,6 +1616,12 @@ async function routeApi(
       return;
     }
 
+    if (segments[3] === "conversation" && segments[4] === "compact" && method === "POST") {
+      // 输入框 /compact：手动把早期上下文压成摘要
+      sendJson(res, 200, await ctx.manager.compactConversation(botId));
+      return;
+    }
+
     if (segments[3] === "conversation" && method === "GET") {
       const limit = Number(url.searchParams.get("limit") ?? "50");
       const before = url.searchParams.get("before") ?? undefined;
