@@ -14,6 +14,7 @@ import type { ConversationStore } from "../store.ts";
 import { prepareAttachmentContent } from "./attachment-content.ts";
 import type { DelegationBackfillBook } from "./delegation-backfill.ts";
 import { HttpError } from "./errors.ts";
+import { isCompactCommand } from "./turn-runner.ts";
 
 const MAX_INPUT = 32_000;
 const MAX_CLIENT_TURN_ID = 120;
@@ -381,6 +382,10 @@ export const turnStart = {
       (turn) => turn.status === "running" && !turn.forwardedTo,
     );
     if (runningTurn) {
+      // 压缩命令不能插话：它会改上下文，必须等当前 Turn 真正结束。
+      if (attachments.length === 0 && isCompactCommand(text)) {
+        throw new HttpError(409, "COMPACT_BUSY", "正在执行回合，等它结束后再执行 /compact");
+      }
       // 只有 Bot 自己正在执行的 Turn 可以插话；@ 委托的影子 Turn 不影响来源会话。
       if (state.activeTurnId !== runningTurn.id) {
         throw new HttpError(409, "TURN_BUSY", "bot is already running a turn");

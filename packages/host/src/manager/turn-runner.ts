@@ -18,6 +18,11 @@ import {
   type ConversationCtx,
 } from "./conversation-state.ts";
 
+/** 整条输入为 /compact 或 /压缩 时，作为命令 Turn 执行，不调用模型。 */
+export function isCompactCommand(input: string): boolean {
+  return /^\/(compact|压缩)$/.test(input.trim());
+}
+
 /** Turn 执行需要的 BotManager 能力；不含准入和 startTurn 入口。 */
 interface Ctx {
   states: Map<string, ConversationState>;
@@ -43,6 +48,14 @@ interface Ctx {
   activeTurnOf(state: ConversationState): TurnView | null;
   releaseTurnSlot(turnId: string): void;
   flushPendingRuntime(state: ConversationState): void;
+  maybeCompact(
+    state: ConversationState,
+    force?: boolean,
+  ): Promise<{ before: number; after: number; summaryChars: number } | null>;
+  compactCommandEvents(
+    state: ConversationState,
+    input: string,
+  ): AsyncGenerator<RunEvent>;
   scheduleConsolidation(state: ConversationState): void;
   enqueueConsolidation(state: ConversationState, turn: TurnView): Promise<void>;
   appendInboxTurnEnd(state: ConversationState, turn: TurnView): Promise<void>;
@@ -300,6 +313,35 @@ export const turnRunner = {
     void logContext;
   },
 
+  /** /compact 命令 Turn：不调用模型，把压缩结果作为 Bot 回复发回对话。 */
+  async *compactCommandEvents(
+    this: Ctx,
+    state: ConversationState,
+    input: string,
+  ): AsyncGenerator<RunEvent> {
+    const text = input.trim();
+    const userMessage: Message = { role: "user", content: text };
+    state.runtime.appendContextMessage(userMessage);
+    state.record.messages.push(userMessage);
+    try {
+      const result = await this.maybeCompact(state, true);
+      const saved = result && result.before > 0
+        ? Math.round((1 - result.after / result.before) * 100)
+        : 0;
+      const content = result
+        ? `上下文已压缩：${(result.before / 1000).toFixed(0)}k → ${(result.after / 1000).toFixed(0)}k 字符，释放 ${saved}%。`
+        : "当前上下文太短，无需压缩。";
+      yield { type: "text", delta: content };
+      yield { type: "done", stopReason: "end" };
+    } catch (error) {
+      yield {
+        type: "text",
+        delta: `压缩失败：${error instanceof Error ? error.message : String(error)}`,
+      };
+      yield { type: "done", stopReason: "error" };
+    }
+  },
+
   async runTurn(
     this: Ctx,
     state: ConversationState,
@@ -311,7 +353,10 @@ export const turnRunner = {
   ): Promise<void> {
     let terminal = false;
     try {
-      for await (const event of state.runtime.run(input, controller.signal, images)) {
+      const events = isCompactCommand(input)
+        ? this.compactCommandEvents(state, input)
+        : state.runtime.run(input, controller.signal, images);
+      for await (const event of events) {
         if (event.type === "tool_result" && event.result.content) {
           await this.store
             .writeToolOutput(turn.botId, event.call.id, event.result.content)

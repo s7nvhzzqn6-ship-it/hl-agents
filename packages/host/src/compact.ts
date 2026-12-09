@@ -17,6 +17,23 @@ export function messagesChars(messages: readonly Message[]): number {
   return messages.reduce((sum, message) => sum + messageChars(message), 0);
 }
 
+/** 压缩后保留的原文比例（相对上下文预算） */
+export const COMPACT_KEEP_RATIO = 0.1;
+
+/**
+ * 计算保留多少原文。自动压缩按预算比例；手动压缩还要按当前实际对话长度收窄，
+ * 否则大预算 Bot 的 10% 可能比整段对话还长，找不到切分点而误报“太短”。
+ */
+export function compactKeepChars(
+  contextChars: number,
+  totalChars: number,
+  force = false,
+): number {
+  const target = Math.floor(contextChars * COMPACT_KEEP_RATIO);
+  if (!force) return target;
+  return Math.max(2000, Math.min(target, Math.floor(totalChars * 0.25)));
+}
+
 /**
  * 从最早的整轮开始切出可压缩部分：
  * 只在 user 消息处切，保证 assistant tool_calls 与后续 tool 结果不会被拆开。

@@ -2,6 +2,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import type { Message, Provider, ProviderEvent } from "@hl/ai";
 import {
+  compactKeepChars,
   formatForSummary,
   messageChars,
   messagesChars,
@@ -92,4 +93,19 @@ test("compact: summarizeHistory 合并历史并跳过空历史", async () => {
   const existing = await summarizeHistory(provider, "fake", "旧摘要", []);
   assert.equal(existing, "旧摘要");
   assert.equal(provider.calls.length, 1, "空历史不应调用 provider");
+});
+
+test("compact: 手动压缩按实际对话长度收窄保留目标", () => {
+  // 模拟大预算 Bot：用户消息集中在前段，后段是大量 assistant / tool 结果
+  const userIndexes = new Set([0, 58, 64, 98, 108, 118, 120, 134, 170, 172, 188, 190]);
+  const messages: Message[] = Array.from({ length: 191 }, (_, index) =>
+    userIndexes.has(index) ? user("u" + index) : assistant("a".repeat(600)),
+  );
+  const total = messagesChars(messages);
+  assert.equal(compactKeepChars(1_000_000, total), 100_000, "自动压缩仍按预算比例");
+  assert.equal(planCompaction(messages, 100_000), null, "预算 10% 超过可切分范围");
+
+  const keep = compactKeepChars(1_000_000, total, true);
+  assert.ok(keep < 40_000);
+  assert.ok(planCompaction(messages, keep), "手动压缩应能找到切分点");
 });

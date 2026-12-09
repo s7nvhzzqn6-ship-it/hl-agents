@@ -58,7 +58,13 @@ import type {
   TurnView,
 } from "@hl/protocol";
 import { providerSupportsImages } from "@hl/protocol";
-import { messageChars, messagesChars, planCompaction, summarizeHistory } from "./compact.ts";
+import {
+  compactKeepChars,
+  messageChars,
+  messagesChars,
+  planCompaction,
+  summarizeHistory,
+} from "./compact.ts";
 import { SessionStateStore, formatSessionState, type SessionState } from "./session-state.ts";
 import {
   FactStore,
@@ -166,8 +172,6 @@ export { MAX_UPLOAD_BYTES } from "./manager/uploads.ts";
 
 const RETRIEVAL_TTL_MS = 5 * 60 * 1000;
 const HISTORY_CUE = /上次|之前|先前|记得|约定|截止|哪天|什么时候|说过|曾经|曾经问|历史|去年|上个月|上周|前几天|早先|此前/;
-/** 压缩后保留的原文比例（相对上下文预算）；自动压缩与 /compact 共用 */
-const COMPACT_KEEP_RATIO = 0.1;
 
 /** 从 mcp.<server>.<tool> 中取出 server 名 */
 function mcpServerOf(toolName: string): string {
@@ -2135,7 +2139,7 @@ export class BotManager {
     if (!force && before < Math.floor(state.profile.contextChars * 0.7)) return null;
     const plan = planCompaction(
       state.record.messages,
-      Math.floor(state.profile.contextChars * COMPACT_KEEP_RATIO),
+      compactKeepChars(state.profile.contextChars, before, force),
     );
     if (!plan) return null;
     const system =

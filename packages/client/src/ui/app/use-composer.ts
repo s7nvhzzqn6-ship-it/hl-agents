@@ -309,18 +309,18 @@ export function useComposer({
       setError("附件还在上传中，请稍候");
       return;
     }
-    // 斜杠命令：整条输入就是 /name 时只交给命令处理器，绝不发给模型。
-    // 拼错的命令曾经被当普通消息发送，整段历史被上游内容审核拒掉。
+    // 未知斜杠命令只提示，不再当普通消息发给模型，避免整段历史被上游审核拒掉。
+    // /compact、/压缩 是有效命令：交给处理器返回 false 后，作为正常 Turn 发出，
+    // 由服务端执行压缩并把结果作为 Bot 回复写进对话。
     const command = /^\/([^\s/]{1,24})$/.exec(text);
     if (command && ready.length === 0 && onCommand) {
       const handled = await onCommand(command[1]!.toLowerCase());
-      setInput("");
-      setMention(null);
-      setSlashQuery(null);
-      if (!handled) {
-        setError(`未知命令 /${command[1]}；可用命令：/compact、/压缩`);
+      if (handled) {
+        setInput("");
+        setMention(null);
+        setSlashQuery(null);
+        return;
       }
-      return;
     }
     const steering = Boolean(active);
     if (steering && ready.length > 0) {

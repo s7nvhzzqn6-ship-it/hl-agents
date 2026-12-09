@@ -912,6 +912,68 @@ test("web: /compact 接口按需压缩上下文", async () => {
   }
 });
 
+test("web: /compact 作为对话发出并由 Bot 回复压缩结果", async () => {
+  const workspace = await mkdtemp(path.join(os.tmpdir(), "hl-web-compact-turn-"));
+  const dataDir = path.join(workspace, "web");
+  let server: RunningWebServer | null = null;
+  try {
+    const turn = (): ProviderEvent[] => [
+      { type: "text", delta: "A".repeat(3000) },
+      { type: "done", stopReason: "end" },
+    ];
+    const provider = new CompactProvider(Array.from({ length: 40 }, () => turn()));
+    server = await start(workspace, dataDir, provider, { maxContextChars: 100_000 });
+    const cookie = await authCookie(server);
+    const headers = { "Content-Type": "application/json", Cookie: cookie };
+    await conversation(server, headers);
+
+    const recordPath = path.join(dataDir, "bots", "main", "conversation.json");
+    const size = async (): Promise<number> => {
+      const record = JSON.parse(await readFile(recordPath, "utf8")) as {
+        messages: Array<{ content?: string }>;
+      };
+      return record.messages.reduce((sum, message) => sum + (message.content?.length ?? 0), 0);
+    };
+
+    let normalTurns = 0;
+    for (let index = 1; index <= 40; index += 1) {
+      const response = await fetch(server.url + BOT + "/turns", {
+        method: "POST",
+        headers,
+        body: JSON.stringify({ input: "turn " + index, clientTurnId: "ct-compact-turn-" + index }),
+      });
+      assert.equal(response.status, 202);
+      normalTurns = index;
+      await waitForTurns(server, headers, index);
+      if ((await size()) > 45_000) break;
+    }
+    assert.ok((await size()) > 35_000, "上下文应累积到可压缩的长度");
+
+    const response = await fetch(server.url + BOT + "/turns", {
+      method: "POST",
+      headers,
+      body: JSON.stringify({ input: "/compact", clientTurnId: "ct-compact-turn-command" }),
+    });
+    assert.equal(response.status, 202);
+    await waitForTurns(server, headers, normalTurns + 1);
+
+    const snap = await conversation(server, headers);
+    const turns = snap.turns as Array<{
+      user: { content: string };
+      assistant: { content: string };
+    }>;
+    const last = turns[turns.length - 1];
+    assert.equal(last?.user.content, "/compact", "命令应作为用户消息进入对话");
+    assert.match(last?.assistant.content ?? "", /上下文已压缩/, "Bot 应在对话里回复压缩结果");
+
+    const record = JSON.parse(await readFile(recordPath, "utf8")) as { summary?: string };
+    assert.equal(record.summary, "compacted summary");
+  } finally {
+    await server?.close().catch(() => undefined);
+    await rm(workspace, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 });
+  }
+});
+
 test("web: 上下文不足时 /compact 给出提示", async () => {
   const workspace = await mkdtemp(path.join(os.tmpdir(), "hl-web-compact-short-"));
   const dataDir = path.join(workspace, "web");
