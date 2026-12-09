@@ -17,6 +17,7 @@ export {
   ClaudeProvider,
   createProvider,
   DeepSeekProvider,
+  extractBlockedDetail,
   GoogleProvider,
   KimiProvider,
   MiMoProvider,
@@ -26,3 +27,4 @@ export {
   ProviderError,
   QwenProvider,
 } from "./providers/index.ts";
+export type { ContentBlockDetail } from "./providers/index.ts";

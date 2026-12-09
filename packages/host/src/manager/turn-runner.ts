@@ -1,5 +1,5 @@
 import { randomUUID } from "node:crypto";
-import type { ImageInput, Message } from "@hl/ai";
+import type { ContentBlockDetail, ImageInput, Message } from "@hl/ai";
 import type { AgentRuntime, RunEvent } from "@hl/agent-core";
 import type {
   ConversationMeta,
@@ -233,6 +233,7 @@ async function failTurn(
   retryable: boolean,
   aborted: boolean,
   blockedKeyword?: string,
+  blockedDetail?: ContentBlockDetail,
 ): Promise<void> {
   // Provider 错误原文可能包含密钥特征或审核命中词，脱敏后再写入会话，
   // 避免下一轮把同一段内容发回去，形成 400 自循环。
@@ -319,12 +320,17 @@ async function failTurn(
     seq,
   }));
   if (!aborted) {
+    // 拦截详情只写宿主日志，便于排查到底哪个词/规则触发；不进会话，也不回传模型
     ctx.logger?.({
       event: "web.turn.error",
       botId: state.record.botId,
       turnId: turn.id,
       code,
       message,
+      ...(blockedKeyword ? { blockedKeyword } : {}),
+      ...(blockedDetail?.guardrail ? { blockedGuardrail: blockedDetail.guardrail } : {}),
+      ...(blockedDetail?.mode ? { blockedGuardrailMode: blockedDetail.mode } : {}),
+      ...(blockedDetail?.reason ? { blockedReason: blockedDetail.reason } : {}),
     });
   }
 }
@@ -513,6 +519,7 @@ export const turnRunner = {
             event.retryable ?? false,
             controller.signal.aborted,
             event.blockedKeyword,
+            event.blockedDetail,
           );
           return;
         }

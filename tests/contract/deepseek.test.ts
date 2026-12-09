@@ -2,7 +2,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { createServer } from "node:http";
 import type { AddressInfo } from "node:net";
-import { DeepSeekProvider, ProviderError } from "@hl/ai";
+import { DeepSeekProvider, extractBlockedDetail, ProviderError } from "@hl/ai";
 import type { ProviderEvent, ToolCall } from "@hl/ai";
 
 function sse(events: unknown[]): string {
@@ -238,10 +238,40 @@ test("DeepSeekProvider: 内容审核 400 归类为 CONTENT_BLOCKED 且不回显�
         !error.retryable &&
         // 关键词要能取出，供调用方从历史中清洗
         error.blockedKeyword === "测试词" &&
+        // 规则名/触发时机要能取出，供宿主写本地排查日志
+        error.blockedDetail?.keyword === "测试词" &&
+        error.blockedDetail?.guardrail === "content-block-guard" &&
+        error.blockedDetail?.mode === "pre_call" &&
         // 原文关键词不能回到会话历史，否则下一轮会再次触发
         !error.message.includes("测试词"),
     );
   } finally {
     await new Promise<void>((resolve) => server.close(() => resolve()));
   }
+});
+
+test("extractBlockedDetail: 无 keyword 字段与代理转义格式都能取出原因", () => {
+  // 网关命中策略而不是某个词：没有 keyword，只有规则名和原因
+  const policy = extractBlockedDetail(
+    JSON.stringify({
+      error: {
+        message: "Content blocked by policy",
+        provider_specific_fields: {
+          guardrail_name: "content-block-guard",
+          guardrail_mode: "pre_call",
+        },
+      },
+    }),
+  );
+  assert.equal(policy.keyword, undefined);
+  assert.equal(policy.guardrail, "content-block-guard");
+  assert.equal(policy.mode, "pre_call");
+  assert.match(policy.reason ?? "", /Content blocked by policy/);
+
+  // litellm 等代理把引号转义后整体不再是 JSON，靠正则兜底
+  const escaped = extractBlockedDetail(
+    'litellm.BadRequestError - {"error":{"message":"Content blocked: keyword \\"暴力\\" detected"}}',
+  );
+  assert.equal(escaped.keyword, "暴力");
+  assert.match(escaped.reason ?? "", /Content blocked/);
 });

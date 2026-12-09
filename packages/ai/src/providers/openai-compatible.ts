@@ -1,3 +1,4 @@
+import { appendFileSync } from "node:fs";
 import type {
   CompletionRequest,
   ImageInput,
@@ -10,6 +11,18 @@ import type {
   Usage,
 } from "../types.ts";
 
+/** 上游内容网关的拦截详情；只用于本地日志排查，绝不写进会话或 system prompt */
+export interface ContentBlockDetail {
+  /** 命中的关键词（网关给的时候才有） */
+  keyword?: string;
+  /** 网关规则名，例如 content-block-guard */
+  guardrail?: string;
+  /** 规则触发时机，例如 pre_call */
+  mode?: string;
+  /** 上游给的原始原因（截断），便于定位是哪类策略 */
+  reason?: string;
+}
+
 export class ProviderError extends Error {
   readonly status: number;
   readonly retryable: boolean;
@@ -17,6 +30,8 @@ export class ProviderError extends Error {
   readonly code?: string;
   /** 内容审核命中的关键词；只用于清洗历史，绝不写进 message */
   readonly blockedKeyword?: string;
+  /** 拦截详情；只用于宿主写本地日志 */
+  readonly blockedDetail?: ContentBlockDetail;
 
   constructor(
     message: string,
@@ -24,6 +39,7 @@ export class ProviderError extends Error {
     retryable: boolean,
     code?: string,
     blockedKeyword?: string,
+    blockedDetail?: ContentBlockDetail,
   ) {
     super(message);
     this.name = "ProviderError";
@@ -31,25 +47,79 @@ export class ProviderError extends Error {
     this.retryable = retryable;
     this.code = code;
     this.blockedKeyword = blockedKeyword;
+    this.blockedDetail = blockedDetail;
+  }
+}
+
+/**
+ * 排查用：设置 HL_DUMP_BLOCKED_REQUEST=<文件路径> 后，把被拦截的完整请求体
+ * 以 NDJSON 追加到该文件，便于定位是哪句内容触发了网关规则。
+ * 默认关闭；文件只落在本机，不参与会话。
+ */
+function dumpBlockedRequest(body: unknown, responseText: string): void {
+  const target = process.env.HL_DUMP_BLOCKED_REQUEST?.trim();
+  if (!target) return;
+  try {
+    appendFileSync(
+      target,
+      JSON.stringify({ at: new Date().toISOString(), response: responseText, request: body }) + "\n",
+      { mode: 0o600 },
+    );
+  } catch {
+    // 诊断写入失败不影响主流程
   }
 }
 
 /** 上游内容安全网关的特征：命中后整包 400，模型不会被调用 */
 const CONTENT_BLOCK_PATTERN = /content[\s_-]*(?:blocked|filter|policy)|guardrail/i;
 
-/** 从拦截响应里取出命中的关键词，供调用方从历史中清除 */
-function extractBlockedKeyword(text: string): string | undefined {
+/**
+ * 从拦截响应里取出命中信息，供调用方清洗历史 / 宿主写排查日志。
+ * 网关字段放在 error.provider_specific_fields，但经过 litellm 等代理后
+ * 可能只剩一段带多层转义引号的文本，所以同时保留正则兜底。
+ */
+export function extractBlockedDetail(text: string): ContentBlockDetail {
+  const detail: ContentBlockDetail = {};
   try {
     const parsed = JSON.parse(text) as {
-      error?: { provider_specific_fields?: { keyword?: unknown } };
+      error?: {
+        message?: unknown;
+        provider_specific_fields?: {
+          keyword?: unknown;
+          error?: unknown;
+          description?: unknown;
+          guardrail_name?: unknown;
+          guardrail_mode?: unknown;
+        };
+      };
     };
-    const keyword = parsed.error?.provider_specific_fields?.keyword;
-    if (typeof keyword === "string" && keyword.trim()) return keyword.trim();
+    const fields = parsed.error?.provider_specific_fields ?? {};
+    if (typeof fields.keyword === "string" && fields.keyword.trim()) {
+      detail.keyword = fields.keyword.trim();
+    }
+    if (typeof fields.guardrail_name === "string" && fields.guardrail_name.trim()) {
+      detail.guardrail = fields.guardrail_name.trim();
+    }
+    if (typeof fields.guardrail_mode === "string" && fields.guardrail_mode.trim()) {
+      detail.mode = fields.guardrail_mode.trim();
+    }
+    const reason = fields.error ?? fields.description ?? parsed.error?.message;
+    if (typeof reason === "string" && reason.trim()) {
+      detail.reason = reason.trim().slice(0, 300);
+    }
   } catch {
     // 非 JSON 响应，继续用正则兜底
   }
-  const match = /keyword\s*['"]([^'"]+)['"]/i.exec(text);
-  return match?.[1]?.trim() || undefined;
+  if (!detail.keyword) {
+    // 引号可能被代理转义成 \" 或 \\\"，这里一并吃掉
+    const match = /keyword\s*[\\"']+([^\\"']+)/i.exec(text);
+    if (match?.[1]?.trim()) detail.keyword = match[1].trim();
+  }
+  if (!detail.reason) {
+    const match = /"message"\s*:\s*"([^"]{1,300})"/.exec(text);
+    if (match?.[1]?.trim()) detail.reason = match[1].trim();
+  }
+  return detail;
 }
 
 interface ToolCallAccumulator {
@@ -151,12 +221,15 @@ export abstract class OpenAICompatibleProvider implements Provider {
         // 原文含命中的关键词，回显进会话会让下一轮再次触发，形成 400 自循环，
         // 因此这里只给一句安全文案，且不携带 keyword。
         if (response.status === 400 && CONTENT_BLOCK_PATTERN.test(text)) {
+          dumpBlockedRequest(body, text);
+          const detail = extractBlockedDetail(text);
           throw new ProviderError(
-            `${label} 拒绝本次请求：内容未通过上游安全审核（命中关键词过滤），模型未被调用。`,
+            `${label} 拒绝本次请求：内容未通过上游安全审核（网关规则拦截），模型未被调用。`,
             response.status,
             false,
             "CONTENT_BLOCKED",
-            extractBlockedKeyword(text),
+            detail.keyword,
+            detail,
           );
         }
         throw new ProviderError(

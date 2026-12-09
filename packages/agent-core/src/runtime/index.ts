@@ -2,6 +2,7 @@ import { randomUUID } from "node:crypto";
 import { setTimeout as delay } from "node:timers/promises";
 import { ProviderError } from "@hl/ai";
 import type {
+  ContentBlockDetail,
   ImageInput,
   Message,
   Provider,
@@ -28,6 +29,8 @@ export type RunEvent =
       retryable?: boolean;
       /** 内容审核命中的关键词；调用方据此从历史中清洗 */
       blockedKeyword?: string;
+      /** 拦截详情（规则名/上游原因）；只给宿主写本地排查日志 */
+      blockedDetail?: ContentBlockDetail;
     };
 
 export interface RuntimeOptions {
@@ -330,6 +333,9 @@ export class AgentRuntime {
               retryable,
               ...(error instanceof ProviderError && error.blockedKeyword
                 ? { blockedKeyword: error.blockedKeyword }
+                : {}),
+              ...(error instanceof ProviderError && error.blockedDetail
+                ? { blockedDetail: error.blockedDetail }
                 : {}),
             };
             return;
