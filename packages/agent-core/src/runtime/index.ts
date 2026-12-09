@@ -349,6 +349,10 @@ export class AgentRuntime {
 
       this.messages.push({ role: "assistant", content: text, toolCalls: calls });
 
+      // 图片必须等这一批 tool_calls 的所有 tool 结果都写完后才能插入：
+      // OpenAI 兼容协议（DeepSeek 等）要求 assistant.tool_calls 后面紧跟每个 call_id 的 tool 消息，
+      // 中途插入 user 图片消息会让下一次请求直接 400。
+      const deferredImages: Message[] = [];
       for (let index = 0; index < calls.length; index += 1) {
         const call = calls[index];
         if (signal.aborted) {
@@ -373,7 +377,7 @@ export class AgentRuntime {
         // 工具读到的图片必须放进 user 消息：OpenAI 兼容协议只在 user 消息里
         // 识别 image_url，tool 消息带图片会被丢弃，模型永远看不到。
         if (result.images?.length) {
-          this.messages.push({
+          deferredImages.push({
             role: "user",
             content: IMAGE_TOOL_MESSAGE_PREFIX + `${call.name} 读取的图片`,
             images: result.images,
@@ -381,6 +385,8 @@ export class AgentRuntime {
         }
         yield { type: "tool_result", call, result };
       }
+      // 本批 tool 结果已经连续写完，再把图片作为 user 消息补到后面
+      this.messages.push(...deferredImages);
     }
 
     if (signal.aborted) {

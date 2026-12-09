@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
-import ReactMarkdown from "react-markdown";
+import ReactMarkdown, { type Components } from "react-markdown";
 import rehypeHighlight from "rehype-highlight";
 import remarkGfm from "remark-gfm";
 import type {
@@ -16,12 +16,13 @@ import {
   CopyIcon,
   FileIcon,
   MessageSquareIcon,
+  PlayIcon,
   SettingsIcon,
   XIcon,
 } from "../icons.tsx";
 import { toolLabel, toolStateLabel } from "../bot-settings/tool-labels.ts";
 import { ArtifactCard } from "./artifact-card.tsx";
-import { botIdFromArtifactUrl, type ArtifactRef } from "./artifacts.ts";
+import { botIdFromArtifactUrl, resolveWorkspaceMedia, type ArtifactRef } from "./artifacts.ts";
 import {
   formatBytes,
   formatClock,
@@ -33,6 +34,93 @@ import {
   type BotPresence,
   type PendingAttachment,
 } from "./helpers.ts";
+
+/** 回复正文中的工作区图片/视频：像文章插图一样嵌在文字中间 */
+function InlineMedia({
+  botId,
+  path,
+  name,
+  kind,
+}: {
+  botId: string;
+  path: string;
+  name: string;
+  kind: "image" | "video";
+}) {
+  const [broken, setBroken] = useState(false);
+  const url = api.workspaceContentUrl(botId, path);
+  if (broken) {
+    return (
+      <a
+        href={api.workspaceDownloadUrl(botId, path)}
+        className="my-1 inline-block text-[13px] text-zinc-600 underline decoration-zinc-300 underline-offset-2"
+      >
+        {name}（媒体加载失败，点击查看）
+      </a>
+    );
+  }
+  if (kind === "video") {
+    return (
+      <span className="my-2 block w-fit max-w-full">
+        <video
+          src={url}
+          controls
+          preload="metadata"
+          playsInline
+          onError={() => setBroken(true)}
+          className="block max-h-[420px] max-w-full rounded-xl bg-black shadow-sm"
+        />
+        <span className="mt-1 block truncate text-[11px] text-zinc-500" title={path}>
+          {name}
+        </span>
+      </span>
+    );
+  }
+  return (
+    <img
+      src={url}
+      alt={name}
+      onError={() => setBroken(true)}
+      className="my-2 block max-h-[420px] max-w-full rounded-xl border border-black/[0.07] object-contain shadow-sm"
+    />
+  );
+}
+
+/** Markdown 里的图片与工作区媒体链接都内联渲染，其他链接保持外链 */
+function messageMarkdownComponents(botId: string): Components {
+  return {
+    img: ({ node: _node, src, alt, ...props }) => {
+      const media = resolveWorkspaceMedia(src ?? "", botId);
+      if (!media) return <img {...props} src={src} alt={alt} />;
+      return (
+        <InlineMedia
+          botId={media.botId}
+          path={media.path}
+          name={alt || media.path.split("/").pop() || "图片"}
+          kind={media.kind}
+        />
+      );
+    },
+    a: ({ node: _node, href, children, ...props }) => {
+      const media = resolveWorkspaceMedia(href ?? "", botId);
+      if (media) {
+        return (
+          <InlineMedia
+            botId={media.botId}
+            path={media.path}
+            name={media.path.split("/").pop() || "媒体"}
+            kind={media.kind}
+          />
+        );
+      }
+      return (
+        <a {...props} href={href} target="_blank" rel="noreferrer noopener">
+          {children}
+        </a>
+      );
+    },
+  };
+}
 
 export function CreateBotDialog({
   onClose,
@@ -930,11 +1018,7 @@ export function TurnBlock({
             <div className="markdown mt-2.5 text-[14px] leading-6 text-zinc-800 [overflow-wrap:anywhere]">
               <ReactMarkdown
                 remarkPlugins={[remarkGfm]}
-                components={{
-                  a: ({ node: _node, ...props }) => (
-                    <a {...props} target="_blank" rel="noreferrer noopener" />
-                  ),
-                }}
+                components={messageMarkdownComponents(turn.forwardedTo ?? turn.botId)}
               >
                 {assistant.content}
               </ReactMarkdown>
@@ -1004,11 +1088,7 @@ export function TurnBlock({
               <ReactMarkdown
                 remarkPlugins={[remarkGfm]}
                 rehypePlugins={[[rehypeHighlight, { detect: false, ignoreMissing: true }]]}
-                components={{
-                  a: ({ node: _node, ...props }) => (
-                    <a {...props} target="_blank" rel="noreferrer noopener" />
-                  ),
-                }}
+                components={messageMarkdownComponents(turn.botId)}
               >
                 {assistant.content}
               </ReactMarkdown>
@@ -1685,9 +1765,26 @@ export function AttachmentChip({
   onRemove?: () => void;
 }) {
   const isImage = attachment.mime.startsWith("image/");
+  const isVideo = attachment.mime.startsWith("video/");
   const url =
     attachment.previewUrl ??
     (attachment.path ? api.attachmentUrl(botId, attachment.path) : undefined);
+  if (expanded && isVideo && url) {
+    return (
+      <div className="w-fit max-w-full space-y-1 rounded-xl border border-black/[0.07] bg-white p-1.5 shadow-sm">
+        <video
+          src={url}
+          controls
+          preload="metadata"
+          playsInline
+          className="block max-h-[360px] max-w-full rounded-lg bg-black"
+        />
+        <div className="truncate px-1 pb-0.5 text-[11px] text-zinc-600" title={attachment.name}>
+          {attachment.name}
+        </div>
+      </div>
+    );
+  }
   if (expanded && isImage && url) {
     return (
       <div className="w-fit max-w-full space-y-1 rounded-xl border border-black/[0.07] bg-white p-1.5 shadow-sm">
@@ -1712,7 +1809,7 @@ export function AttachmentChip({
         />
       ) : (
         <span className="flex h-9 w-9 shrink-0 items-center justify-center rounded-lg bg-black/[0.04] text-zinc-500">
-          <FileIcon size={16} />
+          {isVideo ? <PlayIcon size={16} /> : <FileIcon size={16} />}
         </span>
       )}
       <span className="min-w-0 flex-1">

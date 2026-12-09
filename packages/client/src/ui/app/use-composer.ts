@@ -304,7 +304,8 @@ export function useComposer({
   async function send(): Promise<void> {
     const text = input.trim();
     const ready = attachments.filter((item) => !item.uploading && item.path);
-    if ((!text && ready.length === 0) || !botId || sending) return;
+    // 正在执行的回合会让 sending 一直为 true，此时输入框是插话态，必须允许发送。
+    if ((!text && ready.length === 0) || !botId || (sending && !active)) return;
     if (attachments.some((item) => item.uploading)) {
       setError("附件还在上传中，请稍候");
       return;

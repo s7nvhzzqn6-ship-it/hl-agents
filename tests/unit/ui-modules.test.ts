@@ -12,7 +12,7 @@ import {
 } from "../../packages/client/src/ui/mcp/draft.ts";
 import { topMcpOverlay } from "../../packages/client/src/ui/mcp/overlays.ts";
 import { formatHexDump, hexRows, inspectPacket, parsePcap } from "../../packages/client/src/ui/app/pcap.ts";
-import { botIdFromArtifactUrl, collectArtifacts } from "../../packages/client/src/ui/app/artifacts.ts";
+import { botIdFromArtifactUrl, collectArtifacts, resolveWorkspaceMedia } from "../../packages/client/src/ui/app/artifacts.ts";
 import { artifactKind, artifactKindLabel } from "../../packages/client/src/ui/app/artifact-kinds.ts";
 import { extractOpenFilePaths } from "../../apps/desktop/src/open-file.ts";
 
@@ -278,6 +278,30 @@ test("ui artifacts: 委托产物按 URL 中的 Bot 找工作区", () => {
   const [artifact] = collectArtifacts(snapshot, null);
   assert.equal(artifact?.botId, "bot");
   assert.equal(artifact?.path, "signaling-sample.pcap");
+});
+
+test("ui artifacts: 正文里的图片与视频链接解析为工作区媒体", () => {
+  const link = (botId: string, file: string): string =>
+    "/api/bots/" + botId + "/workspace/file?path=" + encodeURIComponent(file);
+
+  assert.deepEqual(resolveWorkspaceMedia(link("bot-a", "images/图 1.png"), "main"), {
+    botId: "bot-a",
+    path: "images/图 1.png",
+    kind: "image",
+  });
+  assert.deepEqual(resolveWorkspaceMedia("videos/demo.mp4", "main"), {
+    botId: "main",
+    path: "videos/demo.mp4",
+    kind: "video",
+  });
+  assert.deepEqual(resolveWorkspaceMedia("workspace:images/a.webp", "main"), {
+    botId: "main",
+    path: "images/a.webp",
+    kind: "image",
+  });
+  assert.deepEqual(resolveWorkspaceMedia(link("bot-b", "docs/report.pdf"), "main"), null);
+  assert.deepEqual(resolveWorkspaceMedia("https://example.com/a.png", "main"), null);
+  assert.deepEqual(resolveWorkspaceMedia("/api/other", "main"), null);
 });
 
 test("desktop open-file: 从 argv 中提取真实文件路径", () => {

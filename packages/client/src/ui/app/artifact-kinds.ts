@@ -17,6 +17,14 @@ function extensionOf(file: Pick<TurnFileView, "name" | "path">): string {
   return source.split(".").pop()?.toLowerCase() ?? "";
 }
 
+/** 回复正文里可直接内联的媒体：图片与视频 */
+export function inlineMediaKindOfPath(path: string): "image" | "video" | null {
+  const ext = path.split(/[?#]/)[0]!.split(".").pop()?.toLowerCase() ?? "";
+  if (IMAGE_EXT.has(ext)) return "image";
+  if (VIDEO_EXT.has(ext)) return "video";
+  return null;
+}
+
 export function artifactKind(file: Pick<TurnFileView, "name" | "path">): ArtifactKind {
   const ext = extensionOf(file);
   if (IMAGE_EXT.has(ext)) return "image";

@@ -90,6 +90,77 @@ class ImageToolProvider implements Provider {
   }
 }
 
+test("runtime: 多工具调用时图片消息排在所有 tool 结果之后", async () => {
+  class MultiToolProvider implements Provider {
+    readonly id = "multi-tool";
+    requests: CompletionRequest[] = [];
+    async *complete(request: CompletionRequest): AsyncIterable<ProviderEvent> {
+      this.requests.push(request);
+      if (this.requests.length === 1) {
+        yield {
+          type: "tool_call",
+          call: { id: "call-image", name: "image_view", arguments: "{}" },
+        };
+        yield {
+          type: "tool_call",
+          call: { id: "call-bash", name: "bash", arguments: "{}" },
+        };
+        yield { type: "done", stopReason: "tool_use" };
+        return;
+      }
+      yield { type: "text", delta: "看到了" };
+      yield { type: "done", stopReason: "end" };
+    }
+  }
+
+  const provider = new MultiToolProvider();
+  const tools = new ToolRegistry();
+  tools.register({
+    name: "image_view",
+    description: "view image",
+    inputSchema: { type: "object" },
+    risk: "read",
+    idempotent: true,
+    async run() {
+      return {
+        ok: true,
+        content: "image loaded",
+        images: [{ url: "data:image/png;base64,AAAA", detail: "auto" }],
+      };
+    },
+  });
+  tools.register({
+    name: "bash",
+    description: "run command",
+    inputSchema: { type: "object" },
+    risk: "read",
+    idempotent: true,
+    async run() {
+      return { ok: true, content: "done" };
+    },
+  });
+  const runtime = new AgentRuntime({
+    provider,
+    model: "primary",
+    tools,
+    systemPrompt: "test",
+    workspace: os.tmpdir(),
+    maxSteps: 3,
+  });
+  for await (const _event of runtime.run("看张图并执行命令", new AbortController().signal)) {
+    // consume
+  }
+  const messages = provider.requests[1]!.messages;
+  const assistantIndex = messages.findIndex((message) => message.toolCalls?.length === 2);
+  assert.ok(assistantIndex >= 0, "第一次回复应包含两条 tool_calls");
+  assert.equal(messages[assistantIndex + 1]?.role, "tool");
+  assert.equal(messages[assistantIndex + 1]?.toolCallId, "call-image");
+  assert.equal(messages[assistantIndex + 2]?.role, "tool");
+  assert.equal(messages[assistantIndex + 2]?.toolCallId, "call-bash");
+  assert.equal(messages[assistantIndex + 3]?.role, "user", "图片消息必须在所有 tool 结果之后");
+  assert.ok(messages[assistantIndex + 3]?.images?.length);
+});
+
 test("runtime: 工具返回的图片会作为 user 消息的图像部分发给模型", async () => {
   const provider = new ImageToolProvider();
   const tools = new ToolRegistry();

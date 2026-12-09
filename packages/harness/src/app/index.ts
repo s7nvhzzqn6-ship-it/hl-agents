@@ -195,6 +195,7 @@ export function buildSystemPromptSections(options: HarnessOptions): PromptSectio
         "Never claim success without checking the result.",
         "不要为了发现产品能力去读取、抓取或逆向宿主程序、前端 bundle、日志或本地 API；系统提示和工具说明里没有的能力，直接说明限制或询问用户。",
         "交付给用户查看或下载的文件（报告、脚本、数据、图片等最终结果），用 workspace_file_link 生成链接并写进回复；只为完成任务写的中间脚本、临时文件不要链接，也不要当作交付物。",
+        "回复正文要像文章一样插图或视频时，用 Markdown 写工作区相对路径：![说明](images/a.png) 或 [视频说明](videos/demo.mp4)；图片会直接显示，视频可以在对话里点击播放。workspace_file_link 生成的工作区链接同样可以直接内联。",
       ],
     },
   ];

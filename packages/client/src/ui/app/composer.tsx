@@ -385,7 +385,7 @@ export function Composer({
                     <button
                       type="button"
                       onClick={() => void send()}
-                      disabled={(!input.trim() && attachments.length === 0) || sending || attachments.some((item) => item.uploading)}
+                      disabled={(!input.trim() && attachments.length === 0) || (sending && !active) || attachments.some((item) => item.uploading)}
                       className="flex h-9 w-9 shrink-0 items-center justify-center rounded-full bg-zinc-900 text-white shadow-sm transition hover:scale-[1.05] disabled:cursor-not-allowed disabled:opacity-30"
                       aria-label="发送"
                       title="发送"

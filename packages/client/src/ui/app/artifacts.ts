@@ -1,4 +1,5 @@
 import type { ConversationSnapshot, TurnFileView, TurnView } from "@hl/protocol";
+import { inlineMediaKindOfPath } from "./artifact-kinds.ts";
 
 /** 产物引用：在 TurnFileView 上补上所属 Bot / Turn，供浮窗打开预览与下载 */
 export interface ArtifactRef extends TurnFileView {
@@ -9,6 +10,42 @@ export interface ArtifactRef extends TurnFileView {
 
 export function artifactKey(file: ArtifactRef): string {
   return file.botId + "\u0000" + file.path;
+}
+
+/**
+ * 把回复正文里的媒体链接解析成工作区文件。
+ * 支持 workspace_file_link 生成的下载链接、内联预览链接、相对路径和 `workspace:` 前缀。
+ * 外部 http 链接保持原样，由 Markdown 自己渲染。
+ */
+export function resolveWorkspaceMedia(
+  url: string,
+  fallbackBotId: string,
+): { botId: string; path: string; kind: "image" | "video" } | null {
+  const raw = (url ?? "").trim();
+  if (!raw) return null;
+  let botId = fallbackBotId;
+  let path = "";
+  const match = /^\/api\/bots\/([^/]+)\/workspace\/(?:file|content)\?path=([^&]+)/.exec(raw);
+  if (match) {
+    try {
+      botId = decodeURIComponent(match[1]!);
+    } catch {
+      botId = match[1]!;
+    }
+    try {
+      path = decodeURIComponent(match[2]!);
+    } catch {
+      path = match[2]!;
+    }
+  } else if (raw.startsWith("workspace:")) {
+    path = raw.slice("workspace:".length);
+  } else if (/^https?:\/\//i.test(raw) || raw.startsWith("/") || raw.startsWith("#")) {
+    return null;
+  } else {
+    path = raw;
+  }
+  const kind = inlineMediaKindOfPath(path);
+  return kind ? { botId, path, kind } : null;
 }
 
 /**

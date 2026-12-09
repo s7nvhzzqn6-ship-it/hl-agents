@@ -1,6 +1,6 @@
 import { useState } from "react";
 import { api } from "../../core/index.ts";
-import { DownloadIcon, EyeIcon, FileTextIcon } from "../icons.tsx";
+import { DownloadIcon, EyeIcon, FileTextIcon, PlayIcon } from "../icons.tsx";
 import { artifactCanPreview, artifactKind, artifactKindLabel } from "./artifact-kinds.ts";
 import type { ArtifactRef } from "./artifacts.ts";
 import { formatBytes } from "./helpers.ts";
@@ -15,10 +15,41 @@ export function ArtifactCard({
 }) {
   const kind = artifactKind(file);
   const [imageBroken, setImageBroken] = useState(false);
+  const [videoBroken, setVideoBroken] = useState(false);
   const actionClass =
     "inline-flex h-7 items-center gap-1 rounded-lg border border-black/[0.07] px-2 text-[11px] text-zinc-600 transition hover:border-black/15 hover:bg-black/[0.04] hover:text-zinc-900";
   const imageUrl = api.workspaceContentUrl(file.botId, file.path);
   const inlineImage = kind === "image" && !imageBroken;
+  const inlineVideo = kind === "video" && !videoBroken;
+
+  if (inlineVideo) {
+    return (
+      <div className="w-fit max-w-full space-y-1.5 rounded-xl border border-black/[0.07] bg-white p-1.5 shadow-sm">
+        <video
+          src={imageUrl}
+          controls
+          preload="metadata"
+          playsInline
+          onError={() => setVideoBroken(true)}
+          className="block max-h-[360px] max-w-full rounded-lg bg-black"
+        />
+        <div className="flex items-center gap-2 px-1 pb-0.5">
+          <span className="min-w-0 flex-1 truncate text-[11px] text-zinc-600" title={file.path}>
+            {file.name}
+            {file.size !== undefined ? " · " + formatBytes(file.size) : ""}
+          </span>
+          <button type="button" className={actionClass} onClick={() => onPreview(file)} title="在预览窗口打开">
+            <EyeIcon size={13} />
+            预览
+          </button>
+          <a className={actionClass} href={file.url} download={file.name} title="下载文件">
+            <DownloadIcon size={13} />
+            下载
+          </a>
+        </div>
+      </div>
+    );
+  }
 
   if (inlineImage) {
     // 图片直接在对话里显示，不需要先点预览或下载
@@ -58,7 +89,7 @@ export function ArtifactCard({
   return (
     <div className="flex items-center gap-3 rounded-xl border border-black/[0.07] bg-black/[0.02] px-3 py-2.5">
       <div className="flex h-9 w-9 shrink-0 items-center justify-center overflow-hidden rounded-lg bg-white text-zinc-500 shadow-sm">
-        <FileTextIcon size={17} />
+        {kind === "video" ? <PlayIcon size={17} /> : <FileTextIcon size={17} />}
       </div>
       <div className="min-w-0 flex-1">
         <div className="truncate text-[12px] font-medium text-zinc-800" title={file.path}>
