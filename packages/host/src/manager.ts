@@ -81,6 +81,14 @@ import { searchHistory } from "./history.ts";
 import { ConsolidationStore } from "./consolidation.ts";
 import { LearningStore, type LearningRecallHit } from "./learning.ts";
 import { recallLessons } from "./learning-recall.ts";
+import { LearningConfigStore, LearningRuleStore, type LearningConfig } from "./learning-rules.ts";
+import { SkillPromotionStore } from "./learning-skills.ts";
+import {
+  parseLearnedRules,
+  rollbackLearnedSoul,
+  soulSnapshotDir,
+  listSoulSnapshots,
+} from "./learning-soul.ts";
 import { CHECKPOINT_RATIOS, updateSessionState } from "./session-writer.ts";
 import { BotRegistry, DEFAULT_BOT_ID, type BotDefinition } from "./bots.ts";
 import { MemoryStore } from "./memory.ts";
@@ -307,6 +315,8 @@ export interface ConversationState {
   queuedLaunching: boolean;
   /** Turn id → 本轮开始前主动召回的经验；Turn 结束时写进轨迹并清理 */
   recallByTurn: Map<string, LearningRecallHit[]>;
+  /** Turn id → 本轮注入的试用规则；用于效果统计 */
+  rulesByTurn: Map<string, string[]>;
 }
 
 /** 排队等待执行的新任务。attachments 已上传完毕，attachmentContent 已预处理。 */
@@ -340,6 +350,10 @@ export class BotManager {
   private readonly consolidation: ConsolidationStore;
   /** 回合轨迹与显式反馈；只采集，不参与对话 */
   private readonly learning: LearningStore;
+  /** 试用期规则、自动技能升级与学习开关 */
+  private readonly learningRules: LearningRuleStore;
+  private readonly learningSkills: SkillPromotionStore;
+  private readonly learningConfig: LearningConfigStore;
   /** 执行手会话与运行记录，落在 <home>/web/code-agents/<botId> */
   private codeAgentSessions = new CodeAgentSessionStore("");
   /** 执行手安装状态快照；由 refreshCodeAgentViews 刷新，视图读取缓存避免每次探测 */
@@ -484,6 +498,9 @@ export class BotManager {
     this.episodes = options.episodes;
     this.consolidation = options.consolidation;
     this.learning = options.learning ?? new LearningStore(this.registry.root);
+    this.learningRules = new LearningRuleStore(this.registry.root);
+    this.learningSkills = new SkillPromotionStore(this.registry.root);
+    this.learningConfig = new LearningConfigStore(this.registry.root);
     this.scheduledTasks = options.scheduledTasks;
     this.workflows = options.workflows ?? new WorkflowStore(this.store.root);
     this.factProposals = options.factProposals;
@@ -1320,16 +1337,16 @@ export class BotManager {
   }
 
   /**
-   * 回合开始前主动召回自动沉淀的 pitfall / runbook。
+   * 回合开始前主动召回自动沉淀的 pitfall / runbook，以及试用期规则。
    * 只进当前轮动态块，不改历史消息，也不破坏稳定前缀缓存。
    */
   private async prefetchLessonsFor(
     state: ConversationState,
     query: string,
-  ): Promise<{ text: string; hits: LearningRecallHit[] }> {
+  ): Promise<{ text: string; hits: LearningRecallHit[]; rules: string[] }> {
     const search = query.trim().slice(0, 500);
-    if (!search) return { text: "", hits: [] };
-    return await this.retrievalCache.get(
+    if (!search) return { text: "", hits: [], rules: [] };
+    const lessons = await this.retrievalCache.get(
       `lessons|${state.record.botId}|${search}`,
       60_000,
       () =>
@@ -1339,6 +1356,93 @@ export class BotManager {
           limit: 2,
         }),
     );
+    const config = await this.learningConfig.read(state.record.botId).catch(() => null);
+    const trial = config?.rules
+      ? await this.learningRules.injectionFor(state.record.botId).catch(() => ({ text: "", ids: [] }))
+      : { text: "", ids: [] };
+    const text = [lessons.text, trial.text].filter(Boolean).join("\n\n");
+    return { text, hits: lessons.hits, rules: trial.ids };
+  }
+
+  /** 学习状态：试用规则、自动升级的技能、SOUL 受管区块；只读，供排查和回滚。 */
+  async learningView(botId: string): Promise<{
+    config: LearningConfig;
+    rules: Array<{
+      id: string;
+      trigger: string;
+      action: string;
+      evidence: number;
+      successes: number;
+      failures: number;
+      status: string;
+      lastAt: string;
+    }>;
+    promotions: Array<{ docId: string; skill: string; revisions: number; at: string }>;
+    soul: { managed: number; malformed: boolean; snapshots: number };
+  }> {
+    const [config, rules, promotions, snapshots] = await Promise.all([
+      this.learningConfig.read(botId),
+      this.learningRules.list(botId).catch(() => []),
+      this.learningSkills.list(botId).catch(() => []),
+      listSoulSnapshots(soulSnapshotDir(this.registry.root, botId), 100).catch(() => []),
+    ]);
+    const parsed = parseLearnedRules(this.soulCache.get(botId) ?? "");
+    return {
+      config,
+      rules: rules.map((rule) => ({
+        id: rule.id,
+        trigger: rule.trigger,
+        action: rule.action,
+        evidence: rule.evidence,
+        successes: rule.successes,
+        failures: rule.failures,
+        status: rule.status,
+        lastAt: rule.lastAt,
+      })),
+      promotions: promotions.map((promotion) => ({
+        docId: promotion.docId,
+        skill: promotion.skill,
+        revisions: promotion.revisions,
+        at: promotion.at,
+      })),
+      soul: {
+        managed: parsed.rules.length,
+        malformed: parsed.malformed,
+        snapshots: snapshots.length,
+      },
+    };
+  }
+
+  async updateLearningConfig(botId: string, patch: Partial<LearningConfig>): Promise<LearningConfig> {
+    const config = await this.learningConfig.write(botId, patch);
+    this.logger?.({ event: "web.learning.config", botId, config });
+    return config;
+  }
+
+  /** 显式回滚最近一次 SOUL 学习写入；被淘汰的规则不会自动写回。 */
+  async rollbackLearnedSoul(botId: string): Promise<{ restored: string; retired: number } | null> {
+    const result = await rollbackLearnedSoul({
+      botId,
+      soulDir: soulSnapshotDir(this.registry.root, botId),
+      writeSoul: (content) => this.registry.writeSoul(botId, content),
+      reload: async () => undefined,
+      rules: this.learningRules,
+    });
+    if (!result) return null;
+    await this.reloadLearnedContext(botId);
+    this.broadcastHost({ type: "bot.changed", id: botId, action: "updated" });
+    this.logger?.({
+      event: "web.learning.soul.rollback",
+      botId,
+      restored: result.restored,
+      retired: result.retired,
+    });
+    return result;
+  }
+
+  /** 学习写入 SOUL 后刷新人格缓存并重建 runtime；下一轮生效。 */
+  async reloadLearnedContext(botId: string): Promise<void> {
+    await this.botContextReloader.reloadAll(botId);
   }
 
   private refreshRuntimeContext(
@@ -1740,7 +1844,7 @@ export class BotManager {
    * 自建技能的写入入口：只允许当前 Bot 改自己创建的技能。
    * 工具在 Turn 内调用；重建 runtime 会挂起，等本轮结束后生效。
    */
-  private skillAuthorFor(botId: string): SkillAuthor {
+  skillAuthorFor(botId: string): SkillAuthor {
     return async (input) => {
       try {
         if (input.action === "list") {

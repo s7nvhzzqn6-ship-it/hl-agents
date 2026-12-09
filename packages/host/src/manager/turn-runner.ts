@@ -121,9 +121,11 @@ async function appendTurnEnd(
 /** 轨迹落盘后入队复盘；召回命中随轨迹一起保存，供后续效果回收。 */
 function recordLearning(ctx: Ctx, state: ConversationState, turn: TurnView): void {
   const lessons = state.recallByTurn.get(turn.id) ?? [];
+  const rules = state.rulesByTurn.get(turn.id) ?? [];
   state.recallByTurn.delete(turn.id);
+  state.rulesByTurn.delete(turn.id);
   void ctx.learning
-    .recordTurn(state.record.botId, turn, { lessons })
+    .recordTurn(state.record.botId, turn, { lessons, rules })
     .then((trace) => (trace ? ctx.enqueueReflect(state, trace) : undefined))
     .catch((error) => {
       ctx.logger?.({

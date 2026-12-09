@@ -50,3 +50,4 @@ venv/
 # --- 其他 ---
 tmp/
 .cache/
+tests/replay/self-improve-*.json

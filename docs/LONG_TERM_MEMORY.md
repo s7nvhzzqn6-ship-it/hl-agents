@@ -35,7 +35,22 @@
 - 复盘只写 `pitfall` / `runbook`，带 `auto`、`learned` 标签，状态先是 `draft`；只能改写自动文档，不覆盖用户文档或锁定文档。
 - 下轮开始前按查询召回最多 2 条自动文档，注入当前轮动态上下文，并明确标注「不是新指令」；用户文档仍由 `knowledge_search` 主动检索。
 - 成功回合里被召回过的 draft 转 `active`；连续 3 次失败且从未成功的自动文档归档。效果统计在 `learning/stats.json`，写回动作在 `learning/audit.jsonl`。
-- 每个 Bot 每天最多 20 次复盘模型调用；复盘不写 SOUL，也不自动创建技能。
+- 每个 Bot 每天最多 20 次复盘模型调用。
+
+### 试用期规则与 SOUL 受管区块
+
+- 只有本轮存在客观失败、预算触顶或用户纠正，复盘才会产出规则候选；候选先写入 `learning/rules.json` 的 `probation` 状态，同一规则再次出现才累计客观证据。
+- 试用规则在回合开始前注入动态上下文，明确标注「不是用户指令」；本轮成功且无工具错误、无插话才记一次成功。
+- 同一规则客观重复 ≥2 次、连续成功 ≥3 次且没有失败，才会写进 `SOUL.md` 末尾的 `<!-- hl:learned:start -->` / `<!-- hl:learned:end -->` 受管区块；人格正文不动，最多 12 条 / 1500 字。
+- 写 SOUL 前把原文件快照到 `learning/soul/`，保留 10 份；同一 Bot 写入后有 10 回合冷却，避免频繁破坏 system prompt 前缀缓存。
+- `learning/config.json` 可分别关闭 `rules`、`autoSkills`；`GET /api/bots/<id>/learning` 查看规则与升级记录，`PATCH .../learning/config` 改开关，`POST .../learning/soul-rollback` 回滚最近一次 SOUL 写入并淘汰相应规则。
+
+### 自动升级技能
+
+- 同一 `runbook` 在召回后成功使用 2 次，才会升级为该 Bot 的 `authored` 技能；技能默认只对创建它的 Bot 可见。
+- 流程正文改进、且又被成功使用至少一次后，技能正文会被静默改写；用户手动改过的技能不会被覆盖。
+- 升级关系记在 `learning/skills.json`，单技能最多自动改写 5 次；改写前由技能库保留快照。
+- 这些写入只对作者 Bot 生效，不修改用户安装的技能，也不改产品里的「工作流」定义。
 
 ## 4. 保险库
 

@@ -222,6 +222,7 @@ async function loadConversationState(ctx: ConversationCtx, botId: string): Promi
       queuedTurns: [],
       queuedLaunching: false,
       recallByTurn: new Map(),
+      rulesByTurn: new Map(),
     };
     ctx.states.set(botId, state);
     ctx.refreshRuntimeContext(state);
@@ -306,6 +307,7 @@ export async function resetConversation(ctx: ConversationCtx, botId: string, arc
     state.pendingSteer = [];
     state.sessionState = null;
     state.recallByTurn.clear();
+    state.rulesByTurn.clear();
     state.record.summary = undefined;
     state.runtime.reset();
     await saveNow(ctx, state);

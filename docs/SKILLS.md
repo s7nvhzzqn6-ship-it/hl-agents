@@ -37,6 +37,8 @@ Bot 可以用 `skill_author` 创建、改写、删除自己创建的技能：
 
 `skill_author` 只允许操作 `authored` 技能；从 GitHub / 本地目录安装的技能仍然只读。页面 Skills 列表会把这些技能标为「自建」。
 
+自学习也可以沉淀技能：`runbook` 召回成功 2 次后会升级为 `authored` 技能；流程正文改进且再次成功后会继续改写同一个技能。升级与改写只发生在作者 Bot 名下，用户手动改过的技能不会被覆盖，关系记录在 `~/.hl/bots/<id>/learning/skills.json`。用 `PATCH /api/bots/<id>/learning/config` 的 `autoSkills: false` 可关闭自动升级。
+
 ## 5. Bot 专属扫描目录
 
 Bot 配置 → Skills → 专属扫描目录可添加 `skillDirs`（Windows 绝对路径）与 `skillDirsWsl`（WSL Linux 绝对路径），两个环境各存一份，保存在 `~/.hl/web/bots/<id>/settings.json`。目录只对当前 Bot 生效，并与全局扫描目录叠加；同名技能沿用全局优先（first-wins），Bot 目录里的同名 `SKILL.md` 会被跳过并记 warning。新增目录中的技能需在同一个 Skills Tab 里手动开启；修改后对新 Turn 生效。

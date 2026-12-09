@@ -1,0 +1,325 @@
+import { createHash } from "node:crypto";
+import { readFile } from "node:fs/promises";
+import path from "node:path";
+import type { SkillAuthor } from "@hl/harness";
+import type { KnowledgeDocView } from "@hl/protocol";
+import type { LearningDocStat, LearningStore, TurnTrace } from "./learning.ts";
+import { hasInstructionOverride } from "./learning-guard.ts";
+import type { KnowledgeStore } from "./knowledge.ts";
+import { atomicWriteJson } from "./settings.ts";
+
+/**
+ * runbook → 自建技能：同一份流程在召回后成功用满 2 次才升级，
+ * 之后流程正文改进、并且又被成功用过一次，才继续改写技能。
+ * 用户手动改过的技能不会被静默覆盖。
+ */
+
+export interface SkillPromotion {
+  docId: string;
+  skill: string;
+  at: string;
+  /** 上次写入技能时的成功次数基线 */
+  successesAt: number;
+  bodyHash: string;
+  revisions: number;
+}
+
+export interface SkillPromotionsFile {
+  version: 1;
+  docs: Record<string, SkillPromotion>;
+  updatedAt: string;
+}
+
+const MIN_PROMOTE_SUCCESSES = 2;
+/** 升级技能至少要比上次多一次成功使用，避免每次复盘都改技能 */
+const MIN_UPGRADE_SUCCESSES = 1;
+const MAX_REVISIONS = 5;
+const MAX_SKILL_BODY = 8_000;
+const RUNBOOK_SECTIONS = ["触发条件", "前置检查", "步骤", "验证", "已知坑"] as const;
+
+function hashBody(body: string): string {
+  return "sha256:" + createHash("sha256").update(body).digest("hex");
+}
+
+function emptyFile(now: Date): SkillPromotionsFile {
+  return { version: 1, docs: {}, updatedAt: now.toISOString() };
+}
+
+function validSkillName(value: string): boolean {
+  return /^[a-z0-9][a-z0-9._-]{2,63}$/.test(value);
+}
+
+/** 从知识文档推导 ASCII 技能名；优先用复盘时给出的英文短名。 */
+export function skillNameForDoc(doc: Pick<KnowledgeDocView, "id" | "title" | "tags">): string {
+  const tagged = doc.tags
+    .find((tag) => tag.startsWith("skill:"))
+    ?.slice("skill:".length)
+    .trim();
+  if (tagged && validSkillName(tagged)) return tagged;
+  const base = doc.title
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, "-")
+    .replace(/^-+|-+$/g, "")
+    .slice(0, 40);
+  const suffix = createHash("sha256").update(doc.id).digest("hex").slice(0, 6);
+  return (base.length >= 3 ? "learned-" + base : "learned-runbook") + "-" + suffix;
+}
+
+function hasSections(body: string): boolean {
+  return RUNBOOK_SECTIONS.every((section) =>
+    new RegExp("(^|\\n)\\s*(?:#{1,6}\\s*|[-*]\\s*)?(?:\\*\\*)?" + section).test(body),
+  );
+}
+
+function triggersFor(doc: KnowledgeDocView): string[] {
+  const extra = doc.tags
+    .filter((tag) => !tag.startsWith("skill:"))
+    .filter((tag) => !["auto", "learned", "runbook", "pitfall"].includes(tag))
+    .slice(0, 3);
+  return [doc.title.slice(0, 60), ...extra];
+}
+
+/** 技能是跨任务流程，不带复盘时追加的 ## 证据 / turn id。 */
+function skillBodyOf(body: string): string {
+  const marker = "\n## 证据";
+  const index = body.indexOf(marker);
+  return (index >= 0 ? body.slice(0, index) : body).trim();
+}
+
+export class SkillPromotionStore {
+  private readonly botsRoot: string;
+  private readonly now: () => Date;
+  private readonly chains = new Map<string, Promise<unknown>>();
+
+  constructor(botsRoot: string, options: { now?: () => Date } = {}) {
+    this.botsRoot = botsRoot;
+    this.now = options.now ?? (() => new Date());
+  }
+
+  file(botId: string): string {
+    return path.join(this.botsRoot, botId, "learning", "skills.json");
+  }
+
+  async read(botId: string): Promise<SkillPromotionsFile> {
+    try {
+      const raw = JSON.parse(await readFile(this.file(botId), "utf8")) as Partial<SkillPromotionsFile>;
+      if (raw && raw.version === 1 && raw.docs && typeof raw.docs === "object" && !Array.isArray(raw.docs)) {
+        return {
+          version: 1,
+          docs: raw.docs as SkillPromotionsFile["docs"],
+          updatedAt: typeof raw.updatedAt === "string" ? raw.updatedAt : this.now().toISOString(),
+        };
+      }
+    } catch {
+      // 首次使用或文件损坏：从空记录开始
+    }
+    return emptyFile(this.now());
+  }
+
+  async list(botId: string): Promise<SkillPromotion[]> {
+    return Object.values((await this.read(botId)).docs);
+  }
+
+  async record(botId: string, promotion: SkillPromotion): Promise<void> {
+    await this.serial(botId, async () => {
+      const file = await this.read(botId);
+      file.docs[promotion.docId] = promotion;
+      file.updatedAt = this.now().toISOString();
+      await atomicWriteJson(this.file(botId), file);
+    });
+  }
+
+  private serial<T>(botId: string, run: () => Promise<T>): Promise<T> {
+    const previous = this.chains.get(botId) ?? Promise.resolve();
+    const task = previous.then(run, run);
+    this.chains.set(botId, task.catch(() => undefined));
+    return task;
+  }
+}
+
+export interface PromoteDeps {
+  botId: string;
+  knowledge: KnowledgeStore;
+  learning: Pick<LearningStore, "readStats">;
+  promotions: SkillPromotionStore;
+  author: SkillAuthor;
+  audit: (record: {
+    action: "skill.promote" | "skill.upgrade" | "skill.skip";
+    target?: string;
+    title?: string;
+    reason?: string;
+  }) => Promise<void>;
+  logger?: (event: Record<string, unknown>) => void;
+  now?: () => Date;
+}
+
+export interface PromoteResult {
+  created: string[];
+  updated: string[];
+  skipped: Array<{ docId: string; reason: string }>;
+}
+
+function outcomeStat(stats: { docs: Record<string, LearningDocStat> }, docId: string): LearningDocStat | null {
+  return stats.docs[docId] ?? null;
+}
+
+/**
+ * 召回成功的 runbook 达到 2 次后升级为自建技能。
+ * 只处理本轮实际召回的文档，避免把无关知识也变成技能。
+ */
+export async function promoteRunbookSkills(
+  deps: PromoteDeps,
+  trace: TurnTrace,
+): Promise<PromoteResult> {
+  const result: PromoteResult = { created: [], updated: [], skipped: [] };
+  const hits = (trace.lessons ?? []).filter((hit) => hit.type === "runbook");
+  if (hits.length === 0) return result;
+  const stats = await deps.learning.readStats(deps.botId).catch(() => null);
+  if (!stats) return result;
+  const known = await deps.promotions.read(deps.botId).catch(() => emptyFile(new Date()));
+
+  for (const hit of hits) {
+    if (known.docs[hit.id]) continue;
+    const stat = outcomeStat(stats, hit.id);
+    if (!stat || stat.successes < MIN_PROMOTE_SUCCESSES) {
+      result.skipped.push({ docId: hit.id, reason: "not enough successful recalls" });
+      continue;
+    }
+    const doc = await deps.knowledge.read(deps.botId, hit.id).catch(() => null);
+    if (!doc || doc.status !== "active" || doc.lockedByUser) {
+      result.skipped.push({ docId: hit.id, reason: "document not promotable" });
+      continue;
+    }
+    if (!doc.tags.includes("auto") || doc.userEdited) {
+      result.skipped.push({ docId: hit.id, reason: "document is not an automatic runbook" });
+      continue;
+    }
+    const body = skillBodyOf(doc.body);
+    if (body.length < 80 || body.length > MAX_SKILL_BODY || !hasSections(body)) {
+      result.skipped.push({ docId: hit.id, reason: "runbook body is not skill-ready" });
+      continue;
+    }
+    if (hasInstructionOverride(body)) {
+      result.skipped.push({ docId: hit.id, reason: "instruction-override text" });
+      continue;
+    }
+    const name = skillNameForDoc(doc);
+    const response = await deps.author({
+      action: "create",
+      name,
+      description: doc.title.slice(0, 200),
+      triggers: triggersFor(doc),
+      body,
+    }).catch((error: unknown) => ({
+      ok: false,
+      message: error instanceof Error ? error.message : String(error),
+      name: undefined,
+    }));
+    if (!response.ok) {
+      result.skipped.push({ docId: hit.id, reason: response.message });
+      await deps.audit({
+        action: "skill.skip",
+        target: hit.id,
+        title: doc.title,
+        reason: response.message,
+      }).catch(() => undefined);
+      continue;
+    }
+    await deps.promotions.record(deps.botId, {
+      docId: doc.id,
+      skill: response.name ?? name,
+      at: (deps.now ?? (() => new Date()))().toISOString(),
+      successesAt: stat.successes,
+      bodyHash: hashBody(body),
+      revisions: 1,
+    });
+    result.created.push(response.name ?? name);
+    await deps.audit({
+      action: "skill.promote",
+      target: doc.id,
+      title: doc.title,
+      reason: "runbook recalled and succeeded " + stat.successes + " times",
+    }).catch(() => undefined);
+    deps.logger?.({
+      event: "web.learning.skill.promoted",
+      botId: deps.botId,
+      docId: doc.id,
+      skill: response.name ?? name,
+    });
+  }
+  return result;
+}
+
+/**
+ * 已经升级为技能的流程，在正文改进且再次成功使用后同步改写技能。
+ * 只有作者自己的自建技能能被改写；用户手改过的技能会被宿主拒绝。
+ */
+export async function syncPromotedSkills(deps: PromoteDeps): Promise<PromoteResult> {
+  const result: PromoteResult = { created: [], updated: [], skipped: [] };
+  const file = await deps.promotions.read(deps.botId).catch(() => emptyFile(new Date()));
+  const promotions = Object.values(file.docs);
+  if (promotions.length === 0) return result;
+  const stats = await deps.learning.readStats(deps.botId).catch(() => null);
+  if (!stats) return result;
+
+  for (const promotion of promotions) {
+    const doc = await deps.knowledge.read(deps.botId, promotion.docId).catch(() => null);
+    if (!doc || doc.status === "archived" || doc.lockedByUser) continue;
+    const body = skillBodyOf(doc.body);
+    if (hasInstructionOverride(body) || !hasSections(body)) continue;
+    const stat = outcomeStat(stats, doc.id);
+    if (!stat) continue;
+    const hash = hashBody(body);
+    if (hash === promotion.bodyHash) continue;
+    if (stat.successes < promotion.successesAt + MIN_UPGRADE_SUCCESSES) continue;
+    if (promotion.revisions >= MAX_REVISIONS) {
+      result.skipped.push({ docId: doc.id, reason: "revision limit reached" });
+      continue;
+    }
+    const response = await deps.author({
+      action: "update",
+      name: promotion.skill,
+      description: doc.title.slice(0, 200),
+      triggers: triggersFor(doc),
+      body,
+    }).catch((error: unknown) => ({
+      ok: false,
+      message: error instanceof Error ? error.message : String(error),
+      name: undefined,
+    }));
+    if (!response.ok) {
+      result.skipped.push({ docId: doc.id, reason: response.message });
+      await deps.audit({
+        action: "skill.skip",
+        target: promotion.skill,
+        title: doc.title,
+        reason: response.message,
+      }).catch(() => undefined);
+      continue;
+    }
+    await deps.promotions.record(deps.botId, {
+      ...promotion,
+      at: (deps.now ?? (() => new Date()))().toISOString(),
+      successesAt: stat.successes,
+      bodyHash: hash,
+      revisions: promotion.revisions + 1,
+    });
+    result.updated.push(promotion.skill);
+    await deps.audit({
+      action: "skill.upgrade",
+      target: promotion.skill,
+      title: doc.title,
+      reason: "runbook body improved after successful reuse",
+    }).catch(() => undefined);
+    deps.logger?.({
+      event: "web.learning.skill.upgraded",
+      botId: deps.botId,
+      docId: doc.id,
+      skill: promotion.skill,
+      revision: promotion.revisions + 1,
+    });
+  }
+  return result;
+}
+
+export { hashBody as promotionBodyHash };

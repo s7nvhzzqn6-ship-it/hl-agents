@@ -277,6 +277,122 @@ test("recall: only auto pitfall/runbook above the score threshold is injected", 
   }
 });
 
+test("reflect: trial rule needs objective failure; runbook carries an ASCII skill name", async () => {
+  const root = await mkdtemp(path.join(os.tmpdir(), "hl-reflect-rules-"));
+  try {
+    const knowledge = new KnowledgeStore(root);
+    const signal = new AbortController().signal;
+    const rule = {
+      trigger: "在 Windows 工作区执行 Node 脚本",
+      action: "先用 `where node` 确认解释器，再用完整路径运行 node。",
+    };
+    const failed = await reflectTrace(
+      {
+        botId: "main",
+        provider: reflectProvider({
+          kind: "pitfall",
+          title: "Node 脚本找不到模块",
+          confidence: "high",
+          body: PITFALL_BODY,
+        }),
+        model: "fake",
+        knowledge,
+        signal,
+        toolOutput: async () => "Cannot find module",
+      },
+      trace(),
+    );
+    // FakeProvider 按队列消费，这里单独构造带 rules 的输出。
+    const withRule = new FakeProvider([
+      [
+        {
+          type: "text",
+          delta: JSON.stringify({
+            selfAssessment: { outcome: "failure", issues: [] },
+            lessons: [],
+            rules: [rule],
+          }),
+        },
+        { type: "done", stopReason: "end" },
+      ],
+    ]);
+    const ruleOutcome = await reflectTrace(
+      {
+        botId: "main",
+        provider: withRule,
+        model: "fake",
+        knowledge,
+        signal,
+        toolOutput: async () => null,
+      },
+      trace(),
+    );
+    assert.deepEqual(ruleOutcome.rules, [rule]);
+    assert.equal(failed.rules.length, 0);
+
+    const runbookBody = [
+      "## 触发条件",
+      "需要在 Windows 工作区运行 Node 脚本时。",
+      "## 前置检查",
+      "先用 `where node` 确认解释器路径。",
+      "## 步骤",
+      "1. 运行 `pnpm install`。",
+      "2. 执行 `node app.js`。",
+      "## 验证",
+      "确认退出码为 0。",
+      "## 已知坑",
+      "Git Bash 的解释器版本可能不同。",
+    ].join("\n");
+    const withRunbook = new FakeProvider([
+      [
+        {
+          type: "text",
+          delta: JSON.stringify({
+            selfAssessment: { outcome: "success", issues: [] },
+            lessons: [
+              {
+                kind: "runbook",
+                title: "在 Windows 运行 Node 脚本",
+                skillName: "run-node-windows",
+                confidence: "high",
+                body: runbookBody,
+              },
+            ],
+            rules: [rule],
+          }),
+        },
+        { type: "done", stopReason: "end" },
+      ],
+    ]);
+    const success = await reflectTrace(
+      {
+        botId: "main",
+        provider: withRunbook,
+        model: "fake",
+        knowledge,
+        signal,
+        toolOutput: async () => null,
+      },
+      trace({
+        turnId: "turn-success",
+        status: "done",
+        toolErrors: 0,
+        toolCalls: 5,
+        steps: 5,
+        signals: ["complex"],
+        tools: [],
+      }),
+    );
+    assert.equal(success.written.length, 1);
+    // 没有客观失败时，即使模型输出 rules 也不能进入试用期。
+    assert.equal(success.rules.length, 0);
+    const doc = await knowledge.read("main", success.written[0]!.id);
+    assert.ok(doc?.tags.includes("skill:run-node-windows"));
+  } finally {
+    await rm(root, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 });
+  }
+});
+
 test("shouldReflect: chat is skipped, failures and complex tasks are not", () => {
   assert.equal(shouldReflect(trace({ toolCalls: 0, toolErrors: 0, signals: [] })), false);
   assert.equal(shouldReflect(trace()), true);

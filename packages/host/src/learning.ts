@@ -57,10 +57,13 @@ export interface TurnTrace {
   files: string[];
   /** 本轮开始前主动召回的经验；用于统计“召回后是否变好” */
   lessons: LearningRecallHit[];
+  /** 本轮注入的试用规则 id；用于试用期效果统计 */
+  rules?: string[];
 }
 
 export interface TurnTraceOptions {
   lessons?: LearningRecallHit[];
+  rules?: string[];
 }
 
 export type LearningAuditAction =
@@ -68,7 +71,13 @@ export type LearningAuditAction =
   | "knowledge.promote"
   | "knowledge.archive"
   | "reflect.skip"
-  | "reflect.error";
+  | "reflect.error"
+  | "rule.proposed"
+  | "rule.materialize"
+  | "rule.retire"
+  | "skill.promote"
+  | "skill.upgrade"
+  | "skill.skip";
 
 export interface LearningAuditRecord {
   at: string;
@@ -242,6 +251,7 @@ export class LearningStore {
       })),
       files: (turn.files ?? []).slice(0, MAX_FILES).map((file) => file.path),
       lessons: (options.lessons ?? []).slice(0, 5).map((hit) => ({ ...hit })),
+      rules: (options.rules ?? []).slice(0, 5),
     };
     await atomicWriteJson(this.tracePath(botId, turn.id), trace);
     // 剪枝不阻塞 Turn 收尾；失败只影响存储体积，不影响会话。

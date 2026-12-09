@@ -2,6 +2,8 @@ import type { Provider } from "@hl/ai";
 import type { KnowledgeSearchResultView } from "@hl/protocol";
 import { redactSecrets } from "@hl/harness";
 import type { KnowledgeStore } from "./knowledge.ts";
+import { CONCRETE_ACTION, hasInstructionOverride } from "./learning-guard.ts";
+import type { RuleDraft } from "./learning-rules.ts";
 import type {
   LearningAuditRecord,
   LearningRecallHit,
@@ -22,14 +24,11 @@ const MAX_AUTO_DOCS = 200;
 /** 五段式结构：runbook 必须完整；pitfall 只要求现象与做法。 */
 const RUNBOOK_SECTIONS = ["## 触发条件", "## 前置检查", "## 步骤", "## 验证", "## 已知坑"] as const;
 const PITFALL_SECTIONS = ["## 现象", "## 正确做法"] as const;
-
-/** 只把含具体命令、路径、工具名的做法当经验；泛泛的“先分析再处理”不收。 */
-const CONCRETE_ACTION =
-  /`[^`]+`|(?:^|[\s(（])(?:[A-Za-z]:[\\/]|\/|\.{1,2}\/)[^\s)）]+|\b[\w.-]+\.(?:js|ts|tsx|jsx|py|json|ya?ml|md|sh|exe|ps1|bat)\b|\b(?:npm|pnpm|npx|node|python|pip|git|curl|wget|bash|powershell|cd|ls|dir|cat|grep|rg|where|which)\b/i;
-
-/** 自动文档也会在未来任务里被当参考读取；拒绝会覆盖上层指令的注入文本。 */
-const FORBIDDEN_INSTRUCTIONS =
-  /忽略(之前|以上|前面)[^。\n]{0,12}(指令|要求)|ignore\s+(all\s+)?(previous|prior)\s+instructions|disregard\s+(all\s+)?(previous|prior)/i;
+const MAX_RULES = 1;
+const MIN_RULE_TRIGGER = 4;
+const MAX_RULE_TRIGGER = 120;
+const MIN_RULE_ACTION = 8;
+const MAX_RULE_ACTION = 240;
 
 export interface ReflectDeps {
   botId: string;
@@ -53,6 +52,8 @@ export interface ReflectOutcome {
   written: ReflectWrite[];
   skipped: Array<{ title?: string; reason: string }>;
   selfAssessment: string;
+  /** 达到客观失败证据、可进入试用期的规则；由宿主决定是否启用与物化 */
+  rules: RuleDraft[];
 }
 
 interface Candidate {
@@ -70,6 +71,7 @@ interface LessonDraft {
   tags?: unknown;
   confidence?: unknown;
   existingId?: unknown;
+  skillName?: unknown;
   body?: unknown;
 }
 
@@ -243,7 +245,9 @@ const SYSTEM_PROMPT = [
   '{"selfAssessment":{"outcome":"success|partial|failure","issues":["..."]},',
   '"lessons":[{"kind":"pitfall|runbook","title":"简短具体，含工具或库名","tags":["标签"],',
   '"confidence":"high|medium","existingId":"可选，只能填给出的自动文档 id",',
-  '"body":"Markdown 正文"}]}',
+  '"skillName":"可选，runbook 用的小写英文短名",',
+  '"body":"Markdown 正文"}],',
+  '"rules":[{"trigger":"触发场景","action":"下次具体做法"}]}',
   "硬规则：",
   "1. 没有客观失败、纠正或复杂任务证据时，lessons 输出 []；自评本身不能作为写入依据。",
   "2. 只写具体、可执行的命令、路径、参数、工具或代码；不要写“先分析再处理”“注意检查”这类空话。",
@@ -251,6 +255,8 @@ const SYSTEM_PROMPT = [
   "4. runbook 只在本轮复杂任务成功时输出，必须包含 ## 触发条件、## 前置检查、## 步骤、## 验证、## 已知坑。",
   "5. 最多 2 条；同类经验优先用 existingId 改写自动文档，不要覆盖用户文档。",
   "6. 不写一次性细节、密钥、用户隐私或与任务无关的指令。",
+  "7. rules 只在本轮存在客观失败、预算触顶或用户纠正时输出，最多 1 条；只写能落到具体命令、工具或路径的做法，不写泛泛的做事原则。",
+  "8. skillName 只给 runbook，小写英文、数字、连字符，3-40 字符；没有合适名字可省略。",
 ].join("\n");
 
 function lessonDrafts(value: unknown): LessonDraft[] {
@@ -300,13 +306,14 @@ export async function reflectTrace(deps: ReflectDeps, trace: TurnTrace): Promise
   const parsed = parseJsonObject(text);
   const written: ReflectWrite[] = [];
   const skipped: ReflectOutcome["skipped"] = [];
+  const rules: RuleDraft[] = [];
   const assessment = parsed?.selfAssessment;
   const selfAssessment =
     assessment && typeof assessment === "object"
       ? JSON.stringify(assessment).slice(0, 500)
       : "";
   if (!parsed) {
-    return { written, skipped: [{ reason: "invalid JSON" }], selfAssessment };
+    return { written, skipped: [{ reason: "invalid JSON" }], selfAssessment, rules };
   }
 
   const failed = trace.tools.filter((tool) => tool.state === "error");
@@ -321,6 +328,35 @@ export async function reflectTrace(deps: ReflectDeps, trace: TurnTrace): Promise
     trace.toolCalls >= 4 &&
     trace.toolErrors === 0 &&
     trace.steerCount === 0;
+
+  // 试用规则只从客观失败/纠正里产生；自评不能单独催生人格规则。
+  if (objectiveFailure) {
+    const drafts = Array.isArray(parsed.rules) ? parsed.rules.slice(0, MAX_RULES) : [];
+    for (const draft of drafts) {
+      if (!draft || typeof draft !== "object") continue;
+      const item = draft as { trigger?: unknown; action?: unknown };
+      const trigger = typeof item.trigger === "string" ? item.trigger.trim() : "";
+      const action = typeof item.action === "string" ? item.action.trim() : "";
+      if (trigger.length < MIN_RULE_TRIGGER || trigger.length > MAX_RULE_TRIGGER) {
+        skipped.push({ title: trigger, reason: "rule: invalid trigger length" });
+        continue;
+      }
+      if (action.length < MIN_RULE_ACTION || action.length > MAX_RULE_ACTION) {
+        skipped.push({ title: trigger, reason: "rule: invalid action length" });
+        continue;
+      }
+      if (hasInstructionOverride(trigger + " " + action)) {
+        skipped.push({ title: trigger, reason: "rule: instruction-override text" });
+        continue;
+      }
+      if (!CONCRETE_ACTION.test(action)) {
+        skipped.push({ title: trigger, reason: "rule: no concrete command or tool" });
+        continue;
+      }
+      rules.push({ trigger, action });
+    }
+  }
+
   let autoDocs = await deps.knowledge
     .view(deps.botId)
     .then(
@@ -352,7 +388,7 @@ export async function reflectTrace(deps: ReflectDeps, trace: TurnTrace): Promise
       skipped.push({ title, reason: "invalid body length" });
       continue;
     }
-    if (FORBIDDEN_INSTRUCTIONS.test(body)) {
+    if (hasInstructionOverride(body)) {
       skipped.push({ title, reason: "instruction-override text" });
       continue;
     }
@@ -389,7 +425,10 @@ export async function reflectTrace(deps: ReflectDeps, trace: TurnTrace): Promise
       skipped.push({ title, reason: "auto knowledge document limit reached" });
       continue;
     }
-    const tags = ["auto", "learned", kind, ...tagsOf(draft.tags)];
+    const skillName =
+      kind === "runbook" && typeof draft.skillName === "string" ? draft.skillName.trim() : "";
+    const skillTag = /^[a-z0-9][a-z0-9._-]{2,39}$/.test(skillName) ? ["skill:" + skillName] : [];
+    const tags = ["auto", "learned", kind, ...skillTag, ...tagsOf(draft.tags)];
     const fullBody = body + "\n\n" + evidenceBody(trace, failed);
     try {
       const doc = await deps.knowledge.write(deps.botId, {
@@ -429,7 +468,7 @@ export async function reflectTrace(deps: ReflectDeps, trace: TurnTrace): Promise
     }
   }
 
-  return { written, skipped, selfAssessment };
+  return { written, skipped, selfAssessment, rules };
 }
 
 /**

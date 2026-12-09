@@ -1571,6 +1571,27 @@ async function routeApi(
       throw new HttpError(404, "NOT_FOUND", "not found");
     }
 
+    if (segments[3] === "learning") {
+      // 自学习状态（只读）+ 开关 + SOUL 回滚；对话里不展示学习过程。
+      if (segments.length === 4 && method === "GET") {
+        sendJson(res, 200, await ctx.manager.learningView(botId));
+        return;
+      }
+      if (segments.length === 5 && segments[4] === "config" && method === "PATCH") {
+        const body = await readJson(req);
+        sendJson(res, 200, await ctx.manager.updateLearningConfig(botId, {
+          rules: typeof body.rules === "boolean" ? body.rules : undefined,
+          autoSkills: typeof body.autoSkills === "boolean" ? body.autoSkills : undefined,
+        }));
+        return;
+      }
+      if (segments.length === 5 && segments[4] === "soul-rollback" && method === "POST") {
+        sendJson(res, 200, { result: await ctx.manager.rollbackLearnedSoul(botId) });
+        return;
+      }
+      throw new HttpError(404, "NOT_FOUND", "not found");
+    }
+
     if (segments[3] === "memory") {
       // /api/bots/:id/memory/facts            → 事实列表 + 待整合数量
       // /api/bots/:id/memory/facts/:id        → PATCH 修改 / DELETE 遗忘

@@ -63,7 +63,7 @@ interface Ctx {
   prefetchLessonsFor(
     state: ConversationState,
     query: string,
-  ): Promise<{ text: string; hits: LearningRecallHit[] }>;
+  ): Promise<{ text: string; hits: LearningRecallHit[]; rules: string[] }>;
   refreshRuntimeContext(
     state: ConversationState,
     query?: string,
@@ -652,8 +652,10 @@ export const turnStart = {
       const lessons = await this.prefetchLessonsFor(state, text).catch(() => ({
         text: "",
         hits: [] as LearningRecallHit[],
+        rules: [] as string[],
       }));
       if (lessons.hits.length > 0) state.recallByTurn.set(turnId, lessons.hits);
+      if (lessons.rules.length > 0) state.rulesByTurn.set(turnId, lessons.rules);
       this.refreshRuntimeContext(
         state,
         text,

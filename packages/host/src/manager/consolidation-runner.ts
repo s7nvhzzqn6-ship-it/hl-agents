@@ -1,4 +1,5 @@
 import type { Provider } from "@hl/ai";
+import type { SkillAuthor } from "@hl/harness";
 import type { TurnView } from "@hl/protocol";
 import type { BotRegistry } from "../bots.ts";
 import type { ConsolidationItem, ConsolidationStore } from "../consolidation.ts";
@@ -9,6 +10,14 @@ import { applyFactProjection, type FactStore } from "../facts.ts";
 import type { KnowledgeStore } from "../knowledge.ts";
 import type { LearningStore, TurnTrace } from "../learning.ts";
 import { applyRecallOutcome, reflectTrace, shouldReflect } from "../learning-reflect.ts";
+import {
+  DEFAULT_LEARNING_CONFIG,
+  type LearningConfig,
+  type LearningConfigStore,
+  type LearningRuleStore,
+} from "../learning-rules.ts";
+import { materializeLearnedRules, soulSnapshotDir } from "../learning-soul.ts";
+import { promoteRunbookSkills, syncPromotedSkills, type SkillPromotionStore } from "../learning-skills.ts";
 import type { ConversationState } from "../manager.ts";
 import type { MemoryStore } from "../memory.ts";
 import type { ModelEntry } from "../settings.ts";
@@ -23,6 +32,9 @@ interface Ctx {
   facts: FactStore;
   episodes: EpisodeStore;
   learning: LearningStore;
+  learningRules: LearningRuleStore;
+  learningSkills: SkillPromotionStore;
+  learningConfig: LearningConfigStore;
   memoryCache: Map<string, string>;
   retrievalCache: RetrievalCache;
   logger?: (event: Record<string, unknown>) => void;
@@ -33,6 +45,8 @@ interface Ctx {
   toolOutput(botId: string, callId: string): Promise<string | null>;
   refreshKnowledgeSummary(botId: string): Promise<void>;
   refreshRuntimeContext(state: ConversationState): void;
+  reloadLearnedContext(botId: string): Promise<void>;
+  skillAuthorFor(botId: string): SkillAuthor;
   hasOwnRunningTurn(state: ConversationState): boolean;
   scheduleConsolidation(state: ConversationState): void;
   syncMemoryProjection(state: ConversationState): Promise<void>;
@@ -224,6 +238,83 @@ async function applyReflectItem(
     ctx.retrievalCache.invalidate();
   }
 
+  const config: LearningConfig = await ctx.learningConfig
+    .read(botId)
+    .catch(() => ({ ...DEFAULT_LEARNING_CONFIG }));
+  const auditLearning = (
+    record: {
+      action:
+        | "rule.proposed"
+        | "rule.materialize"
+        | "rule.retire"
+        | "skill.promote"
+        | "skill.upgrade"
+        | "skill.skip";
+      target?: string;
+      title?: string;
+      reason?: string;
+    },
+  ): Promise<void> =>
+    ctx.learning.audit(botId, { ...record, turnId }).catch(() => undefined);
+  const materializeRules = (): Promise<unknown> =>
+    materializeLearnedRules({
+      botId,
+      rules: ctx.learningRules,
+      soulDir: soulSnapshotDir(ctx.registry.root, botId),
+      readSoul: () => ctx.registry.readSoul(botId, { name: state.profile.name || botId }),
+      writeSoul: (content) => ctx.registry.writeSoul(botId, content),
+      reload: () => ctx.reloadLearnedContext(botId),
+      audit: auditLearning,
+      logger: ctx.logger,
+    }).catch((error) => {
+      ctx.logger?.({
+        event: "web.learning.soul.error",
+        botId,
+        turnId,
+        error: error instanceof Error ? error.message : String(error),
+      });
+    });
+
+  // 自动技能升级只依赖召回统计，即使这轮不跑模型也要结算。
+  if (config.autoSkills) {
+    const promoteDeps = {
+      botId,
+      knowledge: ctx.knowledge,
+      learning: ctx.learning,
+      promotions: ctx.learningSkills,
+      author: ctx.skillAuthorFor(botId),
+      audit: auditLearning,
+      logger: ctx.logger,
+    };
+    const promoted = await promoteRunbookSkills(promoteDeps, trace).catch(() => null);
+    const upgraded = await syncPromotedSkills(promoteDeps).catch(() => null);
+    const changed =
+      (promoted?.created.length ?? 0) +
+      (promoted?.updated.length ?? 0) +
+      (upgraded?.created.length ?? 0) +
+      (upgraded?.updated.length ?? 0);
+    if (changed > 0) ctx.retrievalCache.invalidate();
+  }
+
+  // 试用期规则：每次复盘推进一次冷却；本轮注入过的规则按客观结果结算。
+  if (config.rules) {
+    const outcome =
+      trace.status === "done" && trace.toolErrors === 0 && trace.steerCount === 0
+        ? "success"
+        : "failure";
+    await ctx.learningRules
+      .recordOutcome(botId, turnId, trace.rules ?? [], outcome)
+      .catch((error) => {
+        ctx.logger?.({
+          event: "web.learning.rule.outcome_error",
+          botId,
+          turnId,
+          error: error instanceof Error ? error.message : String(error),
+        });
+      });
+    await materializeRules();
+  }
+
   if (!shouldReflect(trace)) return;
   if (!(await ctx.learning.consumeReflectBudget(botId))) {
     await ctx.learning
@@ -271,6 +362,21 @@ async function applyReflectItem(
         title: skipped.title,
         reason: skipped.reason,
       });
+    }
+    if (config.rules && result.rules.length > 0) {
+      const upsert = await ctx.learningRules.upsert(botId, result.rules, turnId).catch(() => null);
+      if (upsert) {
+        for (const rule of [...upsert.created, ...upsert.reinforced]) {
+          await auditLearning({
+            action: "rule.proposed",
+            target: rule.id,
+            title: rule.trigger,
+            reason: "objective evidence " + rule.evidence,
+          });
+        }
+        // 已处于试用期的规则可能在这次复盘中累计到第二次证据，立即尝试物化。
+        await materializeRules();
+      }
     }
     if (result.written.length > 0) {
       await ctx.refreshKnowledgeSummary(botId);
@@ -361,7 +467,13 @@ export const consolidationRunner = {
     trace: TurnTrace,
   ): Promise<void> {
     if (this.isClosing()) return;
-    if ((trace.lessons?.length ?? 0) === 0 && !shouldReflect(trace)) return;
+    if (
+      (trace.lessons?.length ?? 0) === 0 &&
+      (trace.rules?.length ?? 0) === 0 &&
+      !shouldReflect(trace)
+    ) {
+      return;
+    }
     try {
       await this.consolidation.enqueue(state.record.botId, {
         type: "reflect",

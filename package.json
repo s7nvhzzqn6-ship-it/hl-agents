@@ -15,6 +15,7 @@
     "check": "tsc --noEmit",
     "check:web": "tsc --noEmit -p packages/client/tsconfig.json && tsc --noEmit -p apps/web/tsconfig.json",
     "eval:memory": "node --import ./scripts/workspace-ts-loader.mjs scripts/memory-eval.mjs",
+    "eval:self-improve": "node --import ./scripts/workspace-ts-loader.mjs scripts/eval-self-improve.ts",
     "demo:mcp": "node examples/mcp-demo-server.mjs --selftest",
     "test": "node ./scripts/run-tests.mjs",
     "test:serial": "HL_TEST_CONCURRENCY=1 node ./scripts/run-tests.mjs",

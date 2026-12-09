@@ -196,3 +196,47 @@ test("web learning: failed turn is reflected into knowledge and recalled next tu
     await rm(workspace, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 });
   }
 });
+
+test("web learning: exposes state, config switch and SOUL rollback API", async () => {
+  const workspace = await mkdtemp(path.join(os.tmpdir(), "hl-web-learning-api-"));
+  let server: RunningWebServer | null = null;
+  try {
+    server = await start(workspace, path.join(workspace, "web"), new FakeProvider([reply("ok")]));
+    const cookie = await authCookie(server);
+    const headers = { "Content-Type": "application/json", Cookie: cookie };
+
+    const viewResponse = await fetch(server.url + BOT + "/learning", { headers });
+    assert.equal(viewResponse.status, 200);
+    const view = (await viewResponse.json()) as {
+      config: { rules: boolean; autoSkills: boolean };
+      rules: unknown[];
+      promotions: unknown[];
+      soul: { managed: number; snapshots: number };
+    };
+    assert.deepEqual(view.config, { rules: true, autoSkills: true });
+    assert.deepEqual(view.rules, []);
+    assert.deepEqual(view.promotions, []);
+    assert.equal(view.soul.managed, 0);
+
+    const patched = await fetch(server.url + BOT + "/learning/config", {
+      method: "PATCH",
+      headers,
+      body: JSON.stringify({ rules: false }),
+    });
+    assert.equal(patched.status, 200);
+    const config = (await patched.json()) as { rules: boolean; autoSkills: boolean };
+    assert.deepEqual(config, { rules: false, autoSkills: true });
+    const reread = await fetch(server.url + BOT + "/learning", { headers });
+    assert.deepEqual(((await reread.json()) as { config: unknown }).config, config);
+
+    const rollback = await fetch(server.url + BOT + "/learning/soul-rollback", {
+      method: "POST",
+      headers,
+    });
+    assert.equal(rollback.status, 200);
+    assert.equal(((await rollback.json()) as { result: unknown }).result, null);
+  } finally {
+    await server?.close().catch(() => undefined);
+    await rm(workspace, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 });
+  }
+});

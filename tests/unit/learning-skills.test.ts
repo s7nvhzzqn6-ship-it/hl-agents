@@ -1,0 +1,167 @@
+import test from "node:test";
+import assert from "node:assert/strict";
+import { readFile, mkdtemp, rm } from "node:fs/promises";
+import os from "node:os";
+import path from "node:path";
+import type { SkillAuthor } from "@hl/harness";
+import {
+  KnowledgeStore,
+  LearningStore,
+  SkillLibrary,
+  SkillPromotionStore,
+  promoteRunbookSkills,
+  syncPromotedSkills,
+  type LearningRecallHit,
+  type TurnTrace,
+} from "@hl/host";
+
+const RUNBOOK = [
+  "## 触发条件",
+  "需要在 Windows 工作区运行 Node 脚本时。",
+  "## 前置检查",
+  "先用 `where node` 确认解释器路径，检查 package.json 是否存在。",
+  "## 步骤",
+  "1. 在 PowerShell 里运行 `pnpm install`。",
+  "2. 用 `node app.js` 执行目标脚本。",
+  "## 验证",
+  "确认退出码为 0，输出符合预期。",
+  "## 已知坑",
+  "Git Bash 里 node 可能是另一个版本，必要时使用完整路径。",
+].join("\n");
+
+const HIT: LearningRecallHit = {
+  id: "",
+  title: "在 Windows 运行 Node 脚本",
+  type: "runbook",
+  score: 8,
+};
+
+function trace(hits: LearningRecallHit[]): TurnTrace {
+  const now = Date.now();
+  return {
+    version: 1,
+    turnId: "turn-promote",
+    botId: "main",
+    status: "done",
+    source: "user",
+    startedAt: now - 1_000,
+    endedAt: now,
+    durationMs: 1_000,
+    steps: 4,
+    toolCalls: 5,
+    toolErrors: 0,
+    steerCount: 0,
+    signals: ["complex"],
+    user: "运行 Node 脚本",
+    assistant: "已完成",
+    tools: [],
+    files: [],
+    lessons: hits,
+  };
+}
+
+test("runbook 召回成功两次才升级技能，之后随流程改进继续改写", async () => {
+  const root = await mkdtemp(path.join(os.tmpdir(), "hl-skill-promote-"));
+  try {
+    const knowledge = new KnowledgeStore(root);
+    const learning = new LearningStore(root);
+    const promotions = new SkillPromotionStore(root);
+    const skills = new SkillLibrary({ root, localDirs: [], wslSupported: () => false });
+    const author: SkillAuthor = async (input) => {
+      if (input.action === "create") {
+        const view = await skills.createAuthored({
+          botId: "main",
+          name: input.name ?? "",
+          description: input.description ?? "",
+          triggers: input.triggers ?? [],
+          body: input.body ?? "",
+        });
+        return { ok: true, message: "created", name: view.name };
+      }
+      if (input.action === "update") {
+        const view = await skills.updateAuthored({
+          botId: "main",
+          name: input.name ?? "",
+          description: input.description,
+          triggers: input.triggers,
+          body: input.body,
+        });
+        return { ok: true, message: "updated", name: view.name };
+      }
+      return { ok: true, message: "noop" };
+    };
+    const deps = {
+      botId: "main",
+      knowledge,
+      learning,
+      promotions,
+      author,
+      audit: async () => undefined,
+    };
+
+    const doc = await knowledge.write("main", {
+      title: HIT.title,
+      type: "runbook",
+      tags: ["auto", "learned", "runbook", "skill:run-node-windows"],
+      body: RUNBOOK,
+      mode: "create",
+      actor: "bot",
+      status: "active",
+      confidence: "high",
+    });
+    assert.match(doc.id, /^runbooks\//);
+    const hit = { ...HIT, id: doc.id };
+
+    await learning.recordRecallOutcome("main", "t1", [hit], "success");
+    const early = await promoteRunbookSkills(deps, trace([hit]));
+    assert.equal(early.created.length, 0);
+
+    await learning.recordRecallOutcome("main", "t2", [hit], "success");
+    const promoted = await promoteRunbookSkills(deps, trace([hit]));
+    assert.deepEqual(promoted.created, ["run-node-windows"]);
+    assert.equal(skills.authoredByOf("run-node-windows"), "main");
+    assert.match((await skills.detail("run-node-windows")).body, /where node/);
+
+    const improved = RUNBOOK.replace("用 `node app.js` 执行目标脚本。", "用 `node --version` 记录版本，再用完整路径执行 `node app.js`。");
+    await knowledge.write("main", {
+      id: doc.id,
+      title: HIT.title,
+      type: "runbook",
+      tags: doc.tags,
+      body: improved,
+      mode: "replace",
+      actor: "bot",
+      status: "active",
+      confidence: "high",
+    });
+    await learning.recordRecallOutcome("main", "t3", [hit], "success");
+    const upgraded = await syncPromotedSkills(deps);
+    assert.deepEqual(upgraded.updated, ["run-node-windows"]);
+    assert.match((await skills.detail("run-node-windows")).body, /完整路径执行/);
+
+    // 用户手动编辑后，自动升级必须让位。
+    const skillFile = path.join(root, "installed", "run-node-windows", "SKILL.md");
+    const raw = await readFile(skillFile, "utf8");
+    await skills.writeContent("run-node-windows", raw + "\n用户补充：不要改这一段。\n");
+
+    const improvedAgain = improved + "\n## 补充\n再用 `pnpm test` 验证输出。";
+    await knowledge.write("main", {
+      id: doc.id,
+      title: HIT.title,
+      type: "runbook",
+      tags: doc.tags,
+      body: improvedAgain,
+      mode: "replace",
+      actor: "bot",
+      status: "active",
+      confidence: "high",
+    });
+    await learning.recordRecallOutcome("main", "t4", [hit], "success");
+    const skipped = await syncPromotedSkills(deps);
+    assert.equal(skipped.updated.length, 0);
+    assert.ok(skipped.skipped.some((entry) => /user edits/i.test(entry.reason)));
+    assert.match((await skills.detail("run-node-windows")).body, /用户补充：不要改这一段/);
+  } finally {
+    await rm(root, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 });
+  }
+});
