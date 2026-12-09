@@ -90,6 +90,8 @@ import type { ModelEntry } from "./settings.ts";
 import {
   ConversationStore,
   InboxStore,
+  isArtifactTarget,
+  normalizeArtifactPath,
   trimConversationTurns,
   turnRetention,
   type ConversationRecord,
@@ -1370,6 +1372,11 @@ export class BotManager {
       "- 用户上传的图片会作为视觉输入随消息送达；不要声称自己没有视觉通道或去找 OCR 服务。",
       "- 图片若由脚本下载、image_generate 生成或其它工具落到工作区，不会自动送达，需调用 image_view 传入路径，图片内容会直接作为视觉输入提供给你。",
     ];
+    const workspaceLines = [
+      "## 工作区路径",
+      "- 工作区根目录就是配置的工作区；不要凭空假设根目录下还有一层与工作区同名的子目录，也不要拼接未经确认的绝对路径。",
+      "- 写路径前先用 ls / pwd -P 确认真实结构；命令用相对路径，不要臆造 /d/... 之类的绝对路径。",
+    ];
     const automationLines = [
       "## 定时任务与工作流",
       "- 创建定时任务用 schedule_create，创建工作流用 workflow_create；两者都已有专用工具，不要尝试用 http_request 调宿主 API（会被拒绝）。",
@@ -1382,6 +1389,7 @@ export class BotManager {
       // 工作 Bot：所有 Bot 都可被用户直接对话，也都可以 @ 提及或委派给其他 Bot。
       return [
         ...imageLines,
+        ...workspaceLines,
         ...automationLines,
         "## 工作助手职责",
         "- 你可以直接和用户沟通；用户找你聊这一类事情时自己处理，不需要转给其他 Bot。",
@@ -1393,6 +1401,7 @@ export class BotManager {
     }
     return [
       ...imageLines,
+      ...workspaceLines,
       ...automationLines,
       "## 主助手职责",
       "- 用户只面对你。能一句话答清的短问直接回答，不为了用工具而派活。",
@@ -2021,6 +2030,37 @@ export class BotManager {
     const target = await this.resolveWorkspaceTarget(botId, rawPath, true);
     await atomicWrite(target.path, content, target.mode === undefined ? undefined : target.mode & 0o777);
     return { path: path.basename(target.path), bytes };
+  }
+
+  /**
+   * 从会话记录与历史日志里移除产物引用，不删除工作区文件。
+   * 同一路径可能被多轮引用，全部清掉，避免翻历史或重启后又出现。
+   */
+  async removeArtifact(
+    botId: string,
+    ownerBotId: string,
+    rawPath: string,
+  ): Promise<{ removed: number }> {
+    const target = normalizeArtifactPath(rawPath);
+    if (!target) throw new HttpError(422, "INVALID_INPUT", "path is required");
+    const state = this.states.get(botId);
+    let removed = 0;
+    if (state) {
+      for (const turn of state.record.turns) {
+        if (!turn.files?.length) continue;
+        const kept = turn.files.filter((file) => {
+          if (isArtifactTarget(file, ownerBotId, target)) {
+            removed += 1;
+            return false;
+          }
+          return true;
+        });
+        if (kept.length !== turn.files.length) turn.files = kept;
+      }
+    }
+    removed += await this.store.removeArtifactRefs(botId, ownerBotId, target);
+    if (state && removed > 0) await this.saveNow(state);
+    return { removed };
   }
 
   /** Git Memory：commit 历史 */

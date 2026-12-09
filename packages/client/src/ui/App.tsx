@@ -35,7 +35,7 @@ import {
 } from "./app/components.tsx";
 import type { BotSettingsTab } from "./bot-settings-dialog.tsx";
 import { ArtifactPanel } from "./ArtifactPanel.tsx";
-import { artifactKey, collectArtifacts, type ArtifactRef } from "./app/artifacts.ts";
+import { artifactKey, botIdFromArtifactUrl, collectArtifacts, type ArtifactRef } from "./app/artifacts.ts";
 import { Composer } from "./app/composer.tsx";
 import { Sidebar } from "./app/sidebar.tsx";
 import { useComposer } from "./app/use-composer.ts";
@@ -107,6 +107,8 @@ export function App() {
   const [artifactWindowOpen, setArtifactWindowOpen] = useState(false);
   const [artifactTabs, setArtifactTabs] = useState<ArtifactRef[]>([]);
   const [activeArtifactKey, setActiveArtifactKey] = useState<string | null>(null);
+  // 面板默认展示产物清单，只有点具体文件时才打开预览 Tab
+  const [artifactListView, setArtifactListView] = useState(false);
 
   useEffect(() => {
     if (new URLSearchParams(window.location.search).has("workflowRun")) {
@@ -764,25 +766,50 @@ export function App() {
       current.some((entry) => artifactKey(entry) === key) ? current : [...current, file],
     );
     setActiveArtifactKey(key);
+    setArtifactListView(false);
     setArtifactWindowOpen(true);
   }
 
   function openAllArtifacts(): void {
-    setArtifactTabs(allArtifacts);
-    setActiveArtifactKey(allArtifacts.length > 0 ? artifactKey(allArtifacts[0]) : null);
+    setArtifactListView(true);
     setArtifactWindowOpen(true);
   }
 
-  /** 顶栏预览面板开关：关闭时收起分栏，打开时自动装入当前会话产物 */
+  async function deleteArtifact(file: ArtifactRef): Promise<void> {
+    const key = artifactKey(file);
+    const pathKey = (value: string): string =>
+      value.trim().replace(/\\/g, "/").replace(/^\.\//, "");
+    const matches = (entry: { path?: string; url?: string }, owner: string): boolean =>
+      pathKey(entry.path ?? "") === pathKey(file.path) &&
+      botIdFromArtifactUrl({ url: entry.url ?? "" }, owner) === file.botId;
+    try {
+      await api.deleteWorkspaceArtifact(botId, file.botId, file.path);
+      setArtifactTabs((current) => current.filter((entry) => artifactKey(entry) !== key));
+      setActiveArtifactKey((current) => (current === key ? null : current));
+      setOlderTurns((current) =>
+        current.map((turn) => ({
+          ...turn,
+          files: turn.files?.filter((entry) => !matches(entry, turn.botId)),
+        })),
+      );
+      setActive((current) =>
+        current
+          ? { ...current, files: current.files?.filter((entry) => !matches(entry, current.botId)) }
+          : current,
+      );
+      await refreshSnapshot();
+    } catch (caught) {
+      setError(caught instanceof Error ? caught.message : String(caught));
+    }
+  }
+
+  /** 顶栏预览面板开关：关闭时收起分栏，打开时先看清单，已有预览则恢复上次视图 */
   function toggleArtifactPanel(): void {
     if (artifactWindowOpen) {
       setArtifactWindowOpen(false);
       return;
     }
-    if (artifactTabs.length === 0 && allArtifacts.length > 0) {
-      setArtifactTabs(allArtifacts);
-      setActiveArtifactKey(artifactKey(allArtifacts[0]!));
-    }
+    if (artifactTabs.length === 0) setArtifactListView(true);
     setArtifactWindowOpen(true);
   }
 
@@ -905,6 +932,7 @@ export function App() {
     setArtifactWindowOpen(false);
     setArtifactTabs([]);
     setActiveArtifactKey(null);
+    setArtifactListView(false);
     composer.discardDraft();
     modelContext.dismiss();
     pendingRef.current = null;
@@ -1535,21 +1563,23 @@ export function App() {
           files={artifactTabs}
           allFiles={allArtifacts}
           activeKey={activeArtifactKey}
-          onSelect={setActiveArtifactKey}
+          listView={artifactListView}
+          onShowList={() => setArtifactListView(true)}
+          onOpenFile={openArtifact}
+          onDelete={deleteArtifact}
+          onSelect={(key) => {
+            setActiveArtifactKey(key);
+            setArtifactListView(false);
+          }}
           onCloseTab={(key) => {
             const next = artifactTabs.filter((entry) => artifactKey(entry) !== key);
             setArtifactTabs(next);
             if (key === activeArtifactKey) {
               setActiveArtifactKey(next.length > 0 ? artifactKey(next[0]) : null);
             }
+            if (next.length === 0) setArtifactListView(true);
           }}
-          onAdd={(file) => {
-            const key = artifactKey(file);
-            setArtifactTabs((current) =>
-              current.some((entry) => artifactKey(entry) === key) ? current : [...current, file],
-            );
-            setActiveArtifactKey(key);
-          }}
+          onAdd={openArtifact}
           onClose={() => setArtifactWindowOpen(false)}
           onSaved={() => void refreshSnapshot()}
           onAgentEdit={(file) =>

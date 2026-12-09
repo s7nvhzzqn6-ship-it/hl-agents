@@ -250,6 +250,20 @@ export const api = {
       botPath(botId) + "/workspace/content?path=" + encodeURIComponent(path.replace(/\\/g, "/")),
       { method: "PUT", body: JSON.stringify({ content }) },
     ),
+  /** 从会话记录里移除产物引用（不删除工作区文件） */
+  deleteWorkspaceArtifact: (
+    botId: string,
+    ownerBotId: string,
+    path: string,
+  ): Promise<{ removed: number }> =>
+    request<{ removed: number }>(
+      botPath(botId) +
+        "/workspace/artifact?path=" +
+        encodeURIComponent(path.replace(/\\/g, "/")) +
+        "&owner=" +
+        encodeURIComponent(ownerBotId),
+      { method: "DELETE" },
+    ),
   /** 提取工作区产物的正文（docx / xlsx / PDF 等二进制格式） */
   workspaceExtractText: async (botId: string, path: string): Promise<string> => {
     const response = await fetch(

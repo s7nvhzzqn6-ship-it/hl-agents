@@ -133,6 +133,28 @@ async function atomicWrite(file: string, content: string): Promise<void> {
   await rename(temp, file);
 }
 
+/** 规范化产物路径，与写入 TurnFileView 时的规则保持一致 */
+export function normalizeArtifactPath(value: string): string {
+  return value.trim().replace(/\\/g, "/").replace(/^\.\//, "");
+}
+
+/** 一条产物引用是否指向目标 Bot 工作区里的指定文件 */
+export function isArtifactTarget(
+  file: { path?: string; url?: string },
+  ownerBotId: string,
+  targetPath: string,
+): boolean {
+  if (normalizeArtifactPath(file.path ?? "") !== targetPath) return false;
+  if (!file.url) return true;
+  const match = /^\/api\/bots\/([^/]+)\/workspace\//.exec(file.url);
+  if (!match) return true;
+  try {
+    return decodeURIComponent(match[1]!) === ownerBotId;
+  } catch {
+    return match[1] === ownerBotId;
+  }
+}
+
 /**
  * 每个 Bot 只有一份 conversation.json，没有 session 目录/多会话。
  * 交流日志另有 append-only 的 log.jsonl，后续统计与回放都以日志为准。
@@ -271,6 +293,53 @@ export class ConversationStore {
       }
     }
     await atomicWrite(file, lines.join("\n"));
+  }
+
+  /**
+   * 从落盘历史里移除产物引用（不动工作区文件）。
+   * 只改 conversation.json 不够：翻更早对话时 log.jsonl 会把文件又带回来。
+   */
+  async removeArtifactRefs(botId: string, ownerBotId: string, rawPath: string): Promise<number> {
+    const target = normalizeArtifactPath(rawPath);
+    if (!target) return 0;
+    const file = this.logPath(botId);
+    let raw: string;
+    try {
+      raw = await readFile(file, "utf8");
+    } catch {
+      return 0;
+    }
+    if (!raw.includes(target)) return 0;
+    let removed = 0;
+    const lines: string[] = [];
+    for (const line of raw.split("\n")) {
+      if (!line.trim()) {
+        lines.push(line);
+        continue;
+      }
+      try {
+        const parsed = JSON.parse(line) as ConversationLogEntry;
+        if (parsed.type === "turn.end" && Array.isArray(parsed.turn.files)) {
+          const kept = parsed.turn.files.filter((entry) => {
+            if (isArtifactTarget(entry, ownerBotId, target)) {
+              removed += 1;
+              return false;
+            }
+            return true;
+          });
+          if (kept.length !== parsed.turn.files.length) {
+            lines.push(JSON.stringify({ ...parsed, turn: { ...parsed.turn, files: kept } }));
+            continue;
+          }
+        }
+        lines.push(line);
+      } catch {
+        // 损坏行原样保留
+        lines.push(line);
+      }
+    }
+    if (removed > 0) await atomicWrite(file, lines.join("\n"));
+    return removed;
   }
 
   /** 读取完整历史日志（只追加）；损坏行跳过，供历史检索与审计使用 */

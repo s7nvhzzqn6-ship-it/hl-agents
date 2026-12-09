@@ -19,7 +19,7 @@ function turn(
   at: string,
   user: string,
   assistant = "",
-): ConversationLogEntry {
+): Extract<ConversationLogEntry, { type: "turn.end" }> {
   const time = Date.parse(at);
   return {
     type: "turn.end",
@@ -194,6 +194,32 @@ test("conversation store: redacts blocked keyword from persisted log", async () 
     assert.match(raw, /\[已过滤\]/);
     const history = await store.history("main", 10);
     assert.equal(history.entries.length, 1);
+  } finally {
+    await rm(root, { recursive: true, force: true });
+  }
+});
+
+test("conversation store: removes artifact refs from persisted log by owner", async () => {
+  const root = await mkdtemp(path.join(os.tmpdir(), "hl-store-artifact-"));
+  try {
+    const store = new ConversationStore(root);
+    const entry = turn("1", "2026-01-01T00:00:00.000Z", "生成文件", "完成");
+    entry.turn.files = [
+      { path: "docs/a.md", name: "a.md", url: "/api/bots/main/workspace/docs/a.md", size: 10 },
+      { path: "docs/b.md", name: "b.md", url: "/api/bots/other/workspace/docs/b.md", size: 10 },
+    ];
+    await store.appendLog("main", entry);
+    await store.appendLog("main", turn("2", "2026-01-01T00:01:00.000Z", "继续", "好"));
+
+    // owner 不匹配时不能误删另一个 Bot 工作区里的同名文件
+    assert.equal(await store.removeArtifactRefs("main", "other", "docs/a.md"), 0);
+    assert.equal(await store.removeArtifactRefs("main", "main", "docs/a.md"), 1);
+    assert.equal(await store.removeArtifactRefs("main", "other", "docs/b.md"), 1);
+
+    const history = await store.history("main", 10);
+    assert.equal(history.entries.length, 2, "普通日志行不应被改写掉");
+    const target = history.entries.find((item) => item.turnId === "turn-1");
+    assert.deepEqual(target?.turn?.files, [], "历史里不再出现被移除的产物");
   } finally {
     await rm(root, { recursive: true, force: true });
   }

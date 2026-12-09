@@ -1736,6 +1736,13 @@ async function routeApi(
       return;
     }
 
+    // 只移除会话里的产物引用，磁盘文件保留
+    if (segments[3] === "workspace" && segments[4] === "artifact" && method === "DELETE") {
+      const owner = url.searchParams.get("owner") ?? botId;
+      sendJson(res, 200, await ctx.manager.removeArtifact(botId, owner, url.searchParams.get("path") ?? ""));
+      return;
+    }
+
     if (segments[3] === "events" && method === "GET") {
       await subscribeSse(req, res, botId, url, ctx.manager);
       return;

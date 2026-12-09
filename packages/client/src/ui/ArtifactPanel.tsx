@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from "react";
-import { CheckIcon, CopyIcon, DownloadIcon, FileTextIcon, PencilIcon, PlusIcon, XIcon } from "./icons.tsx";
+import { CheckIcon, CopyIcon, DownloadIcon, FileTextIcon, FolderIcon, PencilIcon, PlusIcon, TrashIcon, XIcon } from "./icons.tsx";
 import { artifactKind, artifactKindLabel } from "./app/artifact-kinds.ts";
 import { artifactRenderers } from "./app/artifact-renderers.tsx";
 import { artifactKey, type ArtifactRef } from "./app/artifacts.ts";
@@ -100,6 +100,10 @@ export function ArtifactPanel({
   files,
   allFiles,
   activeKey,
+  listView,
+  onShowList,
+  onOpenFile,
+  onDelete,
   onSelect,
   onCloseTab,
   onAdd,
@@ -111,6 +115,12 @@ export function ArtifactPanel({
   files: ArtifactRef[];
   allFiles: ArtifactRef[];
   activeKey: string | null;
+  /** true 时先展示全部产物清单，点具体文件才打开预览 */
+  listView: boolean;
+  onShowList: () => void;
+  onOpenFile: (file: ArtifactRef) => void;
+  /** 从会话记录中移除产物引用，磁盘文件保留 */
+  onDelete: (file: ArtifactRef) => void | Promise<void>;
   onSelect: (key: string) => void;
   onCloseTab: (key: string) => void;
   onAdd: (file: ArtifactRef) => void;
@@ -135,6 +145,7 @@ export function ArtifactPanel({
   const [saving, setSaving] = useState(false);
   const [saveError, setSaveError] = useState<string | null>(null);
   const [reloadSeq, setReloadSeq] = useState(0);
+  const [deletingKey, setDeletingKey] = useState<string | null>(null);
   const widthRef = useRef(width);
   widthRef.current = width;
   const reservedRef = useRef(reservedWidth);
@@ -228,7 +239,7 @@ export function ArtifactPanel({
     setZoom(clampZoom(value));
   }
 
-  const activeFile = files.find((file) => artifactKey(file) === activeKey) ?? files[0] ?? null;
+  const activeFile = listView ? null : files.find((file) => artifactKey(file) === activeKey) ?? files[0] ?? null;
   const activeKind = activeFile ? artifactKind(activeFile) : null;
   const renderer = activeKind ? artifactRenderers[activeKind] : null;
   const showZoom = renderer?.zoomable ?? false;
@@ -249,8 +260,34 @@ export function ArtifactPanel({
     onCloseTab(key);
   }
 
+  function handleShowList(): void {
+    if (!confirmLeave()) return;
+    setEditing(false);
+    setSaveError(null);
+    onShowList();
+  }
+
+  function handleOpenFile(file: ArtifactRef): void {
+    if (!confirmLeave()) return;
+    setEditing(false);
+    setSaveError(null);
+    onOpenFile(file);
+  }
+
+  async function handleDelete(file: ArtifactRef): Promise<void> {
+    if (deletingKey) return;
+    if (!window.confirm(`从界面移除产物「${file.name}」？工作区里的文件本身不会删除。`)) return;
+    setDeletingKey(artifactKey(file));
+    try {
+      await onDelete(file);
+    } finally {
+      setDeletingKey(null);
+    }
+  }
+
   function handleSelect(key: string): void {
-    if (key === activeKey) return;
+    // 清单视图下点当前 Tab 也要退回预览，不能被早退拦住
+    if (key === activeKey && !listView) return;
     if (!confirmLeave()) return;
     setEditing(false);
     setSaveError(null);
@@ -359,6 +396,20 @@ export function ArtifactPanel({
 
       <header className="shrink-0 border-b border-black/[0.06] bg-[#fbfbfa]">
         <div className="flex items-center gap-1 px-2 pt-1.5">
+          <button
+            type="button"
+            onClick={handleShowList}
+            title="查看全部产物清单"
+            className={
+              "flex h-7 shrink-0 items-center gap-1 rounded-t-lg border-b-2 px-2 text-[11px] " +
+              (listView
+                ? "border-zinc-800 bg-white font-medium text-zinc-900"
+                : "border-transparent text-zinc-500 hover:bg-black/[0.04]")
+            }
+          >
+            <FolderIcon size={13} />
+            全部产物
+          </button>
           <div className="thin-scroll flex min-w-0 flex-1 items-center gap-1 overflow-x-auto">
             {files.map((file) => {
               const key = artifactKey(file);
@@ -435,7 +486,11 @@ export function ArtifactPanel({
         </div>
         <div className="flex items-center gap-2 px-4 py-2 text-[11px] text-zinc-600">
           <span className="min-w-0 flex-1 truncate" title={activeFile?.path}>
-            {activeFile ? activeFile.name : "未选择产物"}
+            {listView
+              ? `共 ${allFiles.length} 个产物 · 点击文件打开预览`
+              : activeFile
+                ? activeFile.name
+                : "未选择产物"}
           </span>
           {activeFile && renderer?.editable && !editing ? (
             <button
@@ -513,6 +568,18 @@ export function ArtifactPanel({
               下载
             </a>
           ) : null}
+          {activeFile && !editing ? (
+            <button
+              type="button"
+              onClick={() => void handleDelete(activeFile)}
+              disabled={deletingKey === artifactKey(activeFile)}
+              className="inline-flex items-center gap-1 rounded-lg px-2 py-1 text-[11px] text-zinc-600 hover:bg-rose-50 hover:text-rose-700 disabled:opacity-40"
+              title="从界面移除此产物（不删除磁盘文件）"
+            >
+              <TrashIcon size={12} />
+              {deletingKey === artifactKey(activeFile) ? "移除中" : "移除"}
+            </button>
+          ) : null}
           <span className="shrink-0 text-[10px] text-zinc-400">
             {activeFile && activeFile.size !== undefined ? formatBytes(activeFile.size) : ""}
           </span>
@@ -525,7 +592,62 @@ export function ArtifactPanel({
       </header>
 
       <div ref={contentRef} className="min-h-0 flex-1 overflow-hidden">
-        {activeFile && renderer ? (
+        {listView ? (
+          <div className="thin-scroll h-full overflow-auto px-3 py-3">
+            {allFiles.length === 0 ? (
+              <div className="flex h-full items-center justify-center text-center text-[12px] text-zinc-400">
+                当前会话还没有产物
+              </div>
+            ) : (
+              <div className="space-y-1.5">
+                {allFiles.map((file) => {
+                  const key = artifactKey(file);
+                  const opened = files.some((entry) => artifactKey(entry) === key);
+                  return (
+                    <div
+                      key={key}
+                      className="flex items-center gap-1 rounded-xl border border-black/[0.06] px-3 py-2 hover:border-black/15 hover:bg-black/[0.03]"
+                    >
+                      <button
+                        type="button"
+                        onClick={() => handleOpenFile(file)}
+                        title={`打开 ${file.path}`}
+                        className="flex min-w-0 flex-1 items-center gap-3 text-left"
+                      >
+                        <FileTextIcon size={15} />
+                        <span className="min-w-0 flex-1">
+                          <span className="block truncate text-[12px] text-zinc-800">{file.name}</span>
+                          <span className="block truncate text-[10px] text-zinc-400" title={file.path}>
+                            {file.path}
+                          </span>
+                        </span>
+                        <span className="shrink-0 text-right text-[10px] text-zinc-400">
+                          {artifactKindLabel[artifactKind(file)]}
+                          {file.size !== undefined ? " · " + formatBytes(file.size) : ""}
+                        </span>
+                      </button>
+                      {opened ? (
+                        <span className="shrink-0 rounded bg-black/[0.05] px-1.5 py-0.5 text-[10px] text-zinc-500">
+                          已打开
+                        </span>
+                      ) : null}
+                      <button
+                        type="button"
+                        aria-label={`移除 ${file.name}`}
+                        title="从界面移除此产物（不删除磁盘文件）"
+                        disabled={deletingKey === key}
+                        onClick={() => void handleDelete(file)}
+                        className="shrink-0 rounded-lg p-1.5 text-zinc-400 hover:bg-rose-50 hover:text-rose-700 disabled:opacity-40"
+                      >
+                        <TrashIcon size={13} />
+                      </button>
+                    </div>
+                  );
+                })}
+              </div>
+            )}
+          </div>
+        ) : activeFile && renderer ? (
           <renderer.Component
             file={activeFile}
             zoom={zoom}
@@ -541,7 +663,7 @@ export function ArtifactPanel({
           />
         ) : (
           <div className="flex h-full items-center justify-center px-6 text-center text-[12px] text-zinc-400">
-            点击消息中的产物卡片，或点 “+” 选择文件
+            点击消息中的产物卡片，或点 “全部产物” 选择文件
           </div>
         )}
       </div>

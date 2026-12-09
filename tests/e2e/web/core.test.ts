@@ -2422,6 +2422,99 @@ test("web: only explicitly requested or delivered files become artifacts", async
   }
 });
 
+test("web: removing an artifact clears history but keeps the workspace file", async () => {
+  const workspace = await mkdtemp(path.join(os.tmpdir(), "hl-web-artifact-remove-"));
+  const dataDir = path.join(workspace, "web");
+  let server: RunningWebServer | null = null;
+  try {
+    class RemoveArtifactProvider implements Provider {
+      readonly id = "remove-artifact";
+      private step = 0;
+
+      async *complete(request: CompletionRequest): AsyncIterable<ProviderEvent> {
+        const system =
+          request.messages[0]?.role === "system" ? String(request.messages[0].content) : "";
+        if (system.includes("fact proposals")) {
+          yield { type: "text", delta: '{"facts":[]}' };
+          yield { type: "done", stopReason: "end" };
+          return;
+        }
+        this.step += 1;
+        if (this.step === 1) {
+          yield {
+            type: "tool_call",
+            call: {
+              id: "call_remove_write",
+              name: "write",
+              arguments: JSON.stringify({ path: "note.txt", content: "hello" }),
+            },
+          };
+          yield { type: "done", stopReason: "tool_use" };
+          return;
+        }
+        if (this.step === 2) {
+          yield {
+            type: "tool_call",
+            call: {
+              id: "call_remove_link",
+              name: "workspace_file_link",
+              arguments: JSON.stringify({ path: "note.txt" }),
+            },
+          };
+          yield { type: "done", stopReason: "tool_use" };
+          return;
+        }
+        yield { type: "text", delta: "已生成 note.txt" };
+        yield { type: "done", stopReason: "end" };
+      }
+    }
+
+    server = await start(workspace, dataDir, new RemoveArtifactProvider());
+    const cookie = await authCookie(server);
+    const headers = { "Content-Type": "application/json", Cookie: cookie };
+    const sent = await fetch(server.url + BOT + "/turns", {
+      method: "POST",
+      headers,
+      body: JSON.stringify({ input: "生成文件", clientTurnId: "ct-artifact-remove" }),
+    });
+    assert.equal(sent.status, 202);
+
+    let found = false;
+    for (let attempt = 0; attempt < 120; attempt += 1) {
+      const snap = await conversation(server, headers);
+      const turns = snap.turns as unknown as Array<{ files?: Array<{ path: string }> }>;
+      if (turns.some((entry) => entry.files?.some((file) => file.path === "note.txt"))) {
+        found = true;
+        break;
+      }
+      await new Promise((resolve) => setTimeout(resolve, 50));
+    }
+    assert.ok(found, "artifact should appear before removal");
+
+    const removed = await fetch(
+      server.url + BOT + "/workspace/artifact?path=note.txt&owner=main",
+      { method: "DELETE", headers },
+    );
+    assert.equal(removed.status, 200);
+    assert.ok(((await removed.json()) as { removed: number }).removed > 0);
+
+    const snap = await conversation(server, headers);
+    const turns = snap.turns as unknown as Array<{ files?: Array<{ path: string }> }>;
+    assert.ok(turns.every((entry) => !entry.files?.some((file) => file.path === "note.txt")));
+    const history = (await (
+      await fetch(server.url + BOT + "/history?limit=50", { headers })
+    ).json()) as { entries: Array<{ turn?: { files?: Array<{ path: string }> } }> };
+    assert.ok(
+      history.entries.every((entry) => !entry.turn?.files?.some((file) => file.path === "note.txt")),
+      "artifact must not come back from history",
+    );
+    assert.equal(await readFile(path.join(workspace, "note.txt"), "utf8"), "hello");
+  } finally {
+    await server?.close().catch(() => undefined);
+    await rm(workspace, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 });
+  }
+});
+
 test("web: workspace content can be saved and video supports byte ranges", async () => {
   const workspace = await mkdtemp(path.join(os.tmpdir(), "hl-web-save-"));
   const dataDir = path.join(workspace, "web");
