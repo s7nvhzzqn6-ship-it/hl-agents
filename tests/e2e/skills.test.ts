@@ -314,3 +314,94 @@ test("web skills: auth, list, local dirs, detail, per-bot toggle and guards", as
     await rm(botFixture, { recursive: true, force: true });
   }
 });
+
+test("web skills: self-authored skill is visible only to its author", async () => {
+  const dataDir = await mkdtemp(path.join(os.tmpdir(), "hl-skills-authored-"));
+  const workspace = await mkdtemp(path.join(os.tmpdir(), "hl-skills-authored-ws-"));
+  const server = await start(workspace, dataDir);
+  try {
+    const headers = { cookie: await authCookie(server) };
+    const created = await json<{ id: string }>(server.url + "/api/bots", {
+      method: "POST",
+      headers: { ...headers, "content-type": "application/json" },
+      body: JSON.stringify({ name: "Helper" }),
+    });
+    assert.equal(created.status, 201);
+    // 先把两个 Bot 都加载进内存，再写入技能，才能验证默认可见集
+    await json(server.url + "/api/bots/main/settings", { headers });
+    await json(server.url + `/api/bots/${created.body.id}/settings`, { headers });
+
+    const manager = server.manager as unknown as {
+      skills: {
+        createAuthored(input: {
+          botId: string;
+          name: string;
+          description: string;
+          triggers: string[];
+          body: string;
+        }): Promise<unknown>;
+      };
+      skillAuthorFor(botId: string): (input: {
+        action: "create" | "update" | "delete" | "list";
+        name?: string;
+      }) => Promise<{ ok: boolean; message: string; skills?: Array<{ name: string }> }>;
+      states: Map<string, { runtime: unknown }>;
+    };
+    await manager.skills.createAuthored({
+      botId: "main",
+      name: "run-node",
+      description: "运行 Node 脚本",
+      triggers: ["跑 node"],
+      body: [
+        "## 触发条件",
+        "用户要求运行 Node 脚本时。",
+        "## 前置检查",
+        "确认 node 路径。",
+        "## 步骤",
+        "用完整路径执行。",
+        "## 验证",
+        "检查退出码。",
+        "## 已知坑",
+        "Git Bash 别名。",
+      ].join("\n"),
+    });
+
+    const main = await json<{
+      availableSkills: Array<{ name: string; authoredBy?: string }>;
+      enabledSkills: string[];
+    }>(server.url + "/api/bots/main/settings", { headers });
+    assert.equal(main.status, 200);
+    assert.deepEqual(main.body.availableSkills.map((skill) => skill.name), ["run-node"]);
+    assert.equal(main.body.availableSkills[0]?.authoredBy, "main");
+    assert.deepEqual(main.body.enabledSkills, ["run-node"]);
+
+    // 运行时确实注册了 skill_author；宿主回调能列出自己创建的技能。
+    const runtime = manager.states.get("main")?.runtime as
+      | { tools?: { list(): Array<{ name: string }> } }
+      | undefined;
+    assert.ok(runtime?.tools?.list().some((tool) => tool.name === "skill_author"));
+    const listed = await manager.skillAuthorFor("main")({ action: "list" });
+    assert.equal(listed.ok, true);
+    assert.match(listed.message, /run-node/);
+
+    const helper = await json<{
+      availableSkills: Array<{ name: string }>;
+      enabledSkills: string[];
+    }>(server.url + `/api/bots/${created.body.id}/settings`, { headers });
+    assert.equal(helper.status, 200);
+    assert.deepEqual(helper.body.availableSkills.map((skill) => skill.name), []);
+    assert.deepEqual(helper.body.enabledSkills, []);
+
+    const global = await json<{
+      windows: { skills: Array<{ name: string; source?: { kind: string }; authoredBy?: string }> };
+    }>(server.url + "/api/skills", { headers });
+    const skill = global.body.windows.skills.find((entry) => entry.name === "run-node");
+    assert.ok(skill);
+    assert.equal(skill.source?.kind, "authored");
+    assert.equal(skill.authoredBy, "main");
+  } finally {
+    await server.close();
+    await rm(dataDir, { recursive: true, force: true });
+    await rm(workspace, { recursive: true, force: true });
+  }
+});

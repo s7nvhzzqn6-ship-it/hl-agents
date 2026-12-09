@@ -23,6 +23,8 @@ export interface SkillMeta {
   /** 菜单里的一行触发说明（≤20 字） */
   whenToUse: string;
   origin: SkillOrigin;
+  /** 自建技能的作者 Bot id；只有作者默认可见 */
+  authoredBy?: string;
   /** 技能目录绝对路径 */
   dir: string;
   /** SKILL.md 绝对路径 */
@@ -42,6 +44,7 @@ export interface ParsedSkillMeta {
   description: string;
   triggers: string[];
   userInvocable: boolean;
+  authoredBy?: string;
 }
 
 export interface ParsedSkill {
@@ -117,8 +120,20 @@ export function parseSkillMarkdown(raw: string): ParsedSkill | null {
     typeof meta.description === "string" ? meta.description.trim().slice(0, MAX_DESCRIPTION) : "";
   const triggers = stringList(meta.triggers, MAX_TRIGGERS);
   const userInvocable = meta["user-invocable"] !== false && meta.userInvocable !== false;
+  const authoredBy =
+    typeof meta["authored-by"] === "string"
+      ? meta["authored-by"].trim()
+      : typeof meta.authoredBy === "string"
+        ? meta.authoredBy.trim()
+        : "";
   return {
-    meta: { name, description, triggers, userInvocable },
+    meta: {
+      name,
+      description,
+      triggers,
+      userInvocable,
+      ...(authoredBy ? { authoredBy } : {}),
+    },
     body: (match[2] ?? "").trim(),
   };
 }
@@ -328,9 +343,28 @@ function scoreSkill(skill: SkillMeta, terms: string[]): number {
   return score;
 }
 
+export interface SkillAuthorInput {
+  action: "create" | "update" | "delete" | "list";
+  name?: string;
+  description?: string;
+  triggers?: string[];
+  body?: string;
+}
+
+export interface SkillAuthorResult {
+  ok: boolean;
+  message: string;
+  name?: string;
+  skills?: Array<{ name: string; description?: string }>;
+}
+
+export type SkillAuthor = (input: SkillAuthorInput) => Promise<SkillAuthorResult>;
+
 export interface SkillToolsOptions {
   /** 当前 Bot 启用的技能名；undefined / null 表示全部 */
   enabledIds?: string[] | null;
+  /** 宿主注入的自建技能写入能力；省略时不注册 skill_author */
+  author?: SkillAuthor;
 }
 
 function skillToolFailure(error: unknown): ToolResult {
@@ -419,5 +453,101 @@ export function createSkillTools(
     },
   };
 
-  return [loadTool, searchTool];
+  const authorTool: Tool | null = options.author
+    ? {
+        name: "skill_author",
+        description:
+          "Create, rewrite or remove a self-authored skill. Only skills authored by this bot can be changed; user-installed skills are read-only. Body must include sections: 触发条件 / 前置检查 / 步骤 / 验证 / 已知坑.",
+        risk: "write",
+        idempotent: false,
+        inputSchema: {
+          type: "object",
+          properties: {
+            action: {
+              type: "string",
+              enum: ["create", "update", "delete", "list"],
+              description: "create/update/delete a self-authored skill, or list them",
+            },
+            name: { type: "string", description: "Skill name (a-z, 0-9, dot, underscore, hyphen)" },
+            description: { type: "string", description: "One-line purpose (≤200 chars)" },
+            triggers: {
+              type: "array",
+              items: { type: "string" },
+              description: "When to use this skill (1-8 short phrases)",
+            },
+            body: {
+              type: "string",
+              description:
+                "Markdown body with 触发条件 / 前置检查 / 步骤 / 验证 / 已知坑 sections",
+            },
+          },
+          required: ["action"],
+          additionalProperties: false,
+        },
+        async run(raw): Promise<ToolResult> {
+          try {
+            const input = asObject(raw);
+            const action = requiredString(input, "action").trim();
+            if (!["create", "update", "delete", "list"].includes(action)) {
+              return fail("INVALID_ARGS", "action must be create, update, delete or list");
+            }
+            if (action === "list") {
+              const result = await options.author!({ action: "list" });
+              return {
+                ok: result.ok,
+                content: result.message,
+                ...(result.ok ? {} : { error: { code: "SKILL_AUTHOR_FAILED", message: result.message, retryable: false } }),
+                meta: result.skills ? { skills: result.skills } : undefined,
+              };
+            }
+            const name = requiredString(input, "name").trim();
+            const description =
+              typeof input.description === "string" ? input.description.trim() : undefined;
+            const body = typeof input.body === "string" ? input.body : undefined;
+            const triggers = Array.isArray(input.triggers)
+              ? input.triggers
+                  .filter((item): item is string => typeof item === "string")
+                  .map((item) => item.trim())
+                  .filter(Boolean)
+                  .slice(0, 8)
+              : undefined;
+            if (action === "create") {
+              if (!description) return fail("INVALID_ARGS", "description is required for create");
+              if (!body) return fail("INVALID_ARGS", "body is required for create");
+              if (!triggers || triggers.length === 0) {
+                return fail("INVALID_ARGS", "triggers is required for create");
+              }
+            }
+            if (action === "update" && !description && !triggers && !body) {
+              return fail("INVALID_ARGS", "update needs description, triggers or body");
+            }
+            const result = await options.author!({
+              action: action as "create" | "update" | "delete",
+              name,
+              description,
+              triggers,
+              body,
+            });
+            return {
+              ok: result.ok,
+              content: result.message,
+              ...(result.ok
+                ? {}
+                : {
+                    error: {
+                      code: "SKILL_AUTHOR_FAILED",
+                      message: result.message,
+                      retryable: false,
+                    },
+                  }),
+              meta: result.name ? { skill: result.name } : undefined,
+            };
+          } catch (error) {
+            return skillToolFailure(error);
+          }
+        },
+      }
+    : null;
+
+  return authorTool ? [loadTool, searchTool, authorTool] : [loadTool, searchTool];
 }

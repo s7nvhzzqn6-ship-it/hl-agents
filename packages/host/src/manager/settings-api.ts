@@ -52,7 +52,7 @@ interface Ctx {
   ensureState(botId: string): Promise<ConversationState>;
   modelEntry(name: string): ModelEntry;
   reasoningEffortFor(settings: BotSettings): ReasoningEffort | undefined;
-  enabledSkillsFor(profile: BotSettings, env?: import("@hl/protocol").WorkspaceEnvironment): string[];
+  enabledSkillsFor(profile: BotSettings, env?: import("@hl/protocol").WorkspaceEnvironment, botId?: string): string[];
   prepareBotSkillRegistry(
     profile: BotSettings,
     env: import("@hl/protocol").WorkspaceEnvironment,
@@ -452,7 +452,7 @@ export const settingsApi = {
       }
       const available = new Set(skillRegistries[env].list().map((skill) => skill.name));
       const next = [...new Set(value.filter((name): name is string => available.has(name)))];
-      const current = this.enabledSkillsFor(profile, env);
+      const current = this.enabledSkillsFor(profile, env, botId);
       if (next.length !== current.length || next.some((name) => !current.includes(name))) {
         skillsChanged = true;
       }
@@ -716,7 +716,7 @@ export const settingsApi = {
         enabledTools: profile.enabledTools,
         reasoningEffort: this.reasoningEffortFor(profile),
         contextChars: profile.contextChars,
-        enabledSkills: this.enabledSkillsFor(profile, env),
+        enabledSkills: this.enabledSkillsFor(profile, env, botId),
         enabledMcpServers: this.enabledMcpServersFor(profile),
         enabledMcpTools: this.enabledMcpToolsFor(profile),
         enabledConnectors: this.enabledConnectorsFor(profile),

@@ -60,8 +60,8 @@ interface Ctx {
   allowBash: boolean;
   activeTurnOf(state: ConversationState): TurnView | null;
   modelEntry(name: string): ModelEntry;
-  availableSkillsFor(profile: BotSettings, env?: WorkspaceEnvironment): SkillSummaryView[];
-  enabledSkillsFor(profile: BotSettings, env?: WorkspaceEnvironment): string[];
+  availableSkillsFor(botId: string, profile: BotSettings, env?: WorkspaceEnvironment): SkillSummaryView[];
+  enabledSkillsFor(profile: BotSettings, env?: WorkspaceEnvironment, botId?: string): string[];
   enabledMcpServersFor(profile: BotSettings): string[];
   enabledMcpToolsFor(profile: BotSettings): string[];
   enabledConnectorsFor(profile: BotSettings): string[];
@@ -332,14 +332,14 @@ export const botViews = {
       soul: this.soulCache.get(botId) ?? "",
       availableTools: availableToolsFor(this, botId),
       enabledTools: state.profile.enabledTools ?? availableToolsFor(this, botId).map((t) => t.name),
-      availableSkills: this.availableSkillsFor(state.profile, "windows"),
-      enabledSkills: this.enabledSkillsFor(state.profile, "windows"),
+      availableSkills: this.availableSkillsFor(botId, state.profile, "windows"),
+      enabledSkills: this.enabledSkillsFor(state.profile, "windows", botId),
       skillDirs: state.profile.skillDirs ?? [],
       skillsWslSupported,
       availableSkillsWsl: skillsWslSupported
-        ? this.availableSkillsFor(state.profile, "wsl")
+        ? this.availableSkillsFor(botId, state.profile, "wsl")
         : [],
-      enabledSkillsWsl: this.enabledSkillsFor(state.profile, "wsl"),
+      enabledSkillsWsl: this.enabledSkillsFor(state.profile, "wsl", botId),
       skillDirsWsl: state.profile.skillDirsWsl ?? [],
       availableMcpServers: this.mcp.status().map((status) => ({
         name: status.name,

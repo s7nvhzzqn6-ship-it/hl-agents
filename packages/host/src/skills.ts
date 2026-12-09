@@ -35,6 +35,15 @@ const MAX_EXTRACTED_BYTES = 50 * 1024 * 1024;
 const MAX_EXTRACTED_FILES = 2_000;
 const MAX_CANDIDATES = 50;
 const MAX_SNAPSHOTS_PER_SKILL = 5;
+const MAX_AUTHORED_PER_BOT = 20;
+const MAX_AUTHORED_BODY = 8_000;
+const MIN_AUTHORED_BODY = 80;
+const AUTHORED_NAME_RE = /^[a-z0-9][a-z0-9._-]{0,63}$/;
+/** 自建技能必须写清这五段，避免只沉淀一句泛泛的经验。 */
+const AUTHORED_SECTIONS = ["触发条件", "前置检查", "步骤", "验证", "已知坑"] as const;
+/** 技能会在未来任务里当指令读取；拒绝把“覆盖上层指令”的注入写进去。 */
+const AUTHORED_FORBIDDEN =
+  /忽略(之前|以上|前面)[^。\n]{0,12}(指令|要求)|ignore\s+(all\s+)?(previous|prior)\s+instructions|disregard\s+(all\s+)?(previous|prior)/i;
 const DOWNLOAD_TIMEOUT_MS = 30_000;
 
 export type SkillLibraryErrorCode =
@@ -62,6 +71,8 @@ export interface ManagedSkillRecord {
   triggers: string[];
   userInvocable: boolean;
   source: SkillSourceView;
+  /** 自建技能的作者 Bot id；只有作者默认可见 */
+  authoredBy?: string;
   /** 安装时的版本锚点；本地编辑不会改写它 */
   version: SkillVersionView;
   installedAt: string;
@@ -302,7 +313,8 @@ function isSourceKind(value: unknown): value is SkillSourceView["kind"] {
     value === "git" ||
     value === "archive" ||
     value === "file" ||
-    value === "local"
+    value === "local" ||
+    value === "authored"
   );
 }
 
@@ -325,6 +337,10 @@ function normalizeRecord(raw: unknown): ManagedSkillRecord | null {
       ref: typeof source.ref === "string" ? source.ref : undefined,
       subdir: typeof source.subdir === "string" ? source.subdir : undefined,
     },
+    authoredBy:
+      typeof input.authoredBy === "string" && input.authoredBy.trim()
+        ? input.authoredBy.trim()
+        : undefined,
     version: normalizeVersion(input.version),
     installedAt: typeof input.installedAt === "string" ? input.installedAt : now,
     updatedAt: typeof input.updatedAt === "string" ? input.updatedAt : now,
@@ -433,6 +449,80 @@ function versionChanged(current: SkillVersionView, latest: SkillVersionView): bo
   return false;
 }
 
+function validateAuthored(input: {
+  name: string;
+  description: string;
+  triggers: string[];
+  body: string;
+}): void {
+  if (!AUTHORED_NAME_RE.test(input.name)) {
+    throw new SkillLibraryError(
+      "SKILL_INVALID",
+      "skill name must be 1-64 chars: a-z, 0-9, dot, underscore or hyphen",
+    );
+  }
+  const description = input.description.trim();
+  if (!description) throw new SkillLibraryError("SKILL_INVALID", "description is required");
+  if (description.length > 200) {
+    throw new SkillLibraryError("SKILL_INVALID", "description must be at most 200 chars");
+  }
+  if (input.triggers.length < 1 || input.triggers.length > 8) {
+    throw new SkillLibraryError("SKILL_INVALID", "triggers must contain 1-8 items");
+  }
+  for (const trigger of input.triggers) {
+    const text = trigger.trim();
+    if (!text || text.length > 40) {
+      throw new SkillLibraryError("SKILL_INVALID", "each trigger must be 1-40 chars");
+    }
+  }
+  const body = input.body.trim();
+  if (body.length < MIN_AUTHORED_BODY || body.length > MAX_AUTHORED_BODY) {
+    throw new SkillLibraryError(
+      "SKILL_INVALID",
+      `skill body must be ${MIN_AUTHORED_BODY}-${MAX_AUTHORED_BODY} chars`,
+    );
+  }
+  if (AUTHORED_FORBIDDEN.test(body)) {
+    throw new SkillLibraryError(
+      "SKILL_INVALID",
+      "skill body contains instruction-override text; keep it as reference material",
+    );
+  }
+  const missing = AUTHORED_SECTIONS.filter((section) => !body.includes(section));
+  if (missing.length > 0) {
+    throw new SkillLibraryError(
+      "SKILL_INVALID",
+      "skill body must include sections: " + missing.join(" / "),
+    );
+  }
+}
+
+/** 用 JSON 字符串作为 YAML 标量，避免中文、引号和冒号破坏 frontmatter。 */
+function composeAuthoredMarkdown(input: {
+  botId: string;
+  name: string;
+  description: string;
+  triggers: string[];
+  body: string;
+}): string {
+  const lines = [
+    "---",
+    "name: " + JSON.stringify(input.name),
+    "description: " + JSON.stringify(input.description.trim()),
+    "triggers:",
+  ];
+  for (const trigger of input.triggers) {
+    lines.push("  - " + JSON.stringify(trigger.trim()));
+  }
+  lines.push('authored-by: ' + JSON.stringify(input.botId));
+  lines.push("user-invocable: true");
+  lines.push("---");
+  lines.push("");
+  lines.push(input.body.trim());
+  lines.push("");
+  return lines.join("\n");
+}
+
 export class SkillLibrary {
   readonly root: string;
   readonly registry: SkillRegistry;
@@ -452,6 +542,8 @@ export class SkillLibrary {
   private manifest: SkillManifest | null = null;
   /** 按环境 + 目录集合缓存的 Bot 专属注册表；无专属目录时直接复用全局注册表 */
   private readonly profileRegistries = new Map<string, SkillRegistry>();
+  /** 同一技能的写入串行化，避免 agent 与页面并发改写互相覆盖 */
+  private readonly writeChains = new Map<string, Promise<unknown>>();
   private scannedAt = new Date().toISOString();
 
   constructor(options: SkillLibraryOptions = {}) {
@@ -740,6 +832,8 @@ export class SkillLibrary {
     const manifest = await this.loadManifest();
     const out: SkillUpdateView[] = [];
     for (const record of manifest.skills) {
+      // 自建技能没有远端来源，不参与更新检查。
+      if (record.source.kind === "authored") continue;
       try {
         const latest = await this.latestVersion(record);
         out.push({
@@ -764,6 +858,12 @@ export class SkillLibrary {
     const manifest = await this.loadManifest();
     const record = manifest.skills.find((entry) => entry.name === name);
     if (!record) throw new SkillLibraryError("SKILL_NOT_FOUND", `skill is not managed: ${name}`);
+    if (record.source.kind === "authored") {
+      throw new SkillLibraryError(
+        "SKILL_READONLY",
+        "self-authored skills are updated through skill_author, not a remote source",
+      );
+    }
     const localHash = await this.hashInstalled(name);
     if (!force && (record.userEdited || (localHash && localHash !== record.version.contentHash))) {
       throw new SkillLibraryError(
@@ -882,9 +982,19 @@ export class SkillLibrary {
     if (parsed.meta.name !== name) {
       throw new SkillLibraryError("SKILL_INVALID", "frontmatter name must not change");
     }
-    await writeFile(meta.path, content, { mode: 0o600 });
     const manifest = await this.loadManifest();
     const record = manifest.skills.find((entry) => entry.name === name);
+    // 自建技能的归属写在 frontmatter 里；页面编辑不能把它改丢，否则可见性会变化。
+    if (record?.source.kind === "authored") {
+      if (!record.authoredBy || parsed.meta.authoredBy !== record.authoredBy) {
+        throw new SkillLibraryError(
+          "SKILL_INVALID",
+          "authored-by must stay unchanged for a self-authored skill",
+        );
+      }
+      await this.snapshot(manifest, record);
+    }
+    await writeFile(meta.path, content, { mode: 0o600 });
     if (record) {
       record.description = parsed.meta.description;
       record.triggers = parsed.meta.triggers;
@@ -895,6 +1005,164 @@ export class SkillLibrary {
     }
     await this.refreshWindowsRegistries();
     return await this.detail(name);
+  }
+
+  /** 自建技能归属；过滤其他 Bot 的私有技能时用，读的是 frontmatter，不依赖 manifest。 */
+  authoredByOf(name: string): string | undefined {
+    return this.registry.list().find((skill) => skill.name === name)?.authoredBy;
+  }
+
+  async listAuthored(botId: string): Promise<SkillSummaryView[]> {
+    await this.refreshWindowsRegistries();
+    const manifest = await this.loadManifest();
+    return this.registry
+      .list()
+      .filter((meta) => meta.authoredBy === botId)
+      .map((meta) => this.summaryFor(meta, manifest))
+      .map((view) => ({ ...view, enabledBots: 0 }));
+  }
+
+  /**
+   * 创建一个受管的自建技能。与远程安装共用 installed 目录和 manifest，
+   * 但来源是 authored，且 frontmatter 记录作者 Bot，默认只对作者可见。
+   */
+  async createAuthored(input: {
+    botId: string;
+    name: string;
+    description: string;
+    triggers: string[];
+    body: string;
+  }): Promise<SkillSummaryView> {
+    const name = input.name.trim();
+    return await this.serialWrite(name, async () => {
+      await this.refreshWindowsRegistries();
+      validateAuthored({
+        name,
+        description: input.description,
+        triggers: input.triggers,
+        body: input.body,
+      });
+      const manifest = await this.loadManifest();
+      if (
+        manifest.skills.some((entry) => entry.name === name) ||
+        this.registry.list().some((meta) => meta.name === name)
+      ) {
+        throw new SkillLibraryError("SKILL_CONFLICT", `skill already exists: ${name}`);
+      }
+      const authored = manifest.skills.filter((entry) => entry.authoredBy === input.botId).length;
+      if (authored >= MAX_AUTHORED_PER_BOT) {
+        throw new SkillLibraryError(
+          "SKILL_INVALID",
+          `each bot can author at most ${MAX_AUTHORED_PER_BOT} skills`,
+        );
+      }
+      const content = composeAuthoredMarkdown({ ...input, name });
+      const dir = path.join(this.installedRoot(), name);
+      const file = path.join(dir, "SKILL.md");
+      await mkdir(dir, { recursive: true, mode: 0o700 });
+      await writeFile(file, content, { mode: 0o600 });
+      const now = this.now().toISOString();
+      manifest.skills.push({
+        name,
+        description: input.description.trim(),
+        triggers: input.triggers.map((trigger) => trigger.trim()),
+        userInvocable: true,
+        source: { kind: "authored", url: "authored://" + input.botId + "/" + name },
+        authoredBy: input.botId,
+        version: { contentHash: hashContent(content) },
+        installedAt: now,
+        updatedAt: now,
+        userEdited: false,
+      });
+      await this.saveManifest();
+      await this.refreshWindowsRegistries();
+      const meta = this.registry.list().find((entry) => entry.name === name);
+      if (!meta) throw new SkillLibraryError("SKILL_UPDATE_FAILED", `skill missing after create: ${name}`);
+      return this.summaryFor(meta, manifest);
+    });
+  }
+
+  /** 改写自建技能；先快照再写，用户手动改过的正文不会被静默覆盖。 */
+  async updateAuthored(input: {
+    botId: string;
+    name: string;
+    description?: string;
+    triggers?: string[];
+    body?: string;
+    force?: boolean;
+  }): Promise<SkillSummaryView> {
+    return await this.serialWrite(input.name, async () => {
+      const manifest = await this.loadManifest();
+      const record = manifest.skills.find((entry) => entry.name === input.name);
+      if (!record) throw new SkillLibraryError("SKILL_NOT_FOUND", `skill not found: ${input.name}`);
+      if (record.source.kind !== "authored") {
+        throw new SkillLibraryError("SKILL_READONLY", "only self-authored skills can be rewritten");
+      }
+      if (record.authoredBy !== input.botId) {
+        throw new SkillLibraryError("SKILL_READONLY", "skill belongs to another bot");
+      }
+      if (record.userEdited && input.force !== true) {
+        throw new SkillLibraryError(
+          "SKILL_LOCAL_CHANGES",
+          "skill has user edits; confirm force to overwrite",
+        );
+      }
+      const current = await this.detail(input.name);
+      const description = input.description?.trim() || record.description;
+      const triggers =
+        input.triggers && input.triggers.length > 0 ? input.triggers : record.triggers;
+      const body = input.body ?? current.body;
+      const next = { botId: input.botId, name: input.name, description, triggers, body };
+      validateAuthored(next);
+      await this.snapshot(manifest, record);
+      const content = composeAuthoredMarkdown(next);
+      const file = path.join(this.installedRoot(), input.name, "SKILL.md");
+      await mkdir(path.dirname(file), { recursive: true, mode: 0o700 });
+      await writeFile(file, content, { mode: 0o600 });
+      record.description = description;
+      record.triggers = triggers.map((trigger) => trigger.trim());
+      record.version = { contentHash: hashContent(content) };
+      record.updatedAt = this.now().toISOString();
+      record.userEdited = false;
+      await this.saveManifest();
+      await this.refreshWindowsRegistries();
+      const meta = this.registry.list().find((entry) => entry.name === input.name);
+      if (!meta) throw new SkillLibraryError("SKILL_UPDATE_FAILED", `skill missing after update: ${input.name}`);
+      return this.summaryFor(meta, manifest);
+    });
+  }
+
+  /** 只允许创建者删除自己创建、且未被用户手动改过的技能。 */
+  async deleteAuthored(input: { botId: string; name: string }): Promise<void> {
+    await this.serialWrite(input.name, async () => {
+      const manifest = await this.loadManifest();
+      const record = manifest.skills.find((entry) => entry.name === input.name);
+      if (!record) throw new SkillLibraryError("SKILL_NOT_FOUND", `skill not found: ${input.name}`);
+      if (record.source.kind !== "authored" || record.authoredBy !== input.botId) {
+        throw new SkillLibraryError("SKILL_READONLY", "only your own self-authored skills can be deleted");
+      }
+      if (record.userEdited) {
+        throw new SkillLibraryError("SKILL_LOCAL_CHANGES", "skill has user edits; delete it from the page");
+      }
+      await rm(path.join(this.installedRoot(), input.name), { recursive: true, force: true });
+      manifest.skills = manifest.skills.filter((entry) => entry.name !== input.name);
+      const stale = manifest.snapshots.filter((entry) => entry.name === input.name);
+      for (const entry of stale) {
+        await rm(path.join(this.root, entry.path), { recursive: true, force: true }).catch(
+          () => undefined,
+        );
+      }
+      manifest.snapshots = manifest.snapshots.filter((entry) => entry.name !== input.name);
+      await this.saveManifest();
+      await this.refreshWindowsRegistries();
+    });
+  }
+
+  private serialWrite<T>(name: string, run: () => Promise<T>): Promise<T> {
+    const previous = this.writeChains.get(name) ?? Promise.resolve();
+    const task = previous.then(run, run);
+    this.writeChains.set(name, task.catch(() => undefined));
+    return task;
   }
 
   private installedRoot(): string {
@@ -1024,6 +1292,7 @@ export class SkillLibrary {
       whenToUse: meta.whenToUse,
       origin: meta.origin,
       source: record?.source,
+      authoredBy: record?.authoredBy ?? meta.authoredBy,
       version: record?.version,
       installedAt: record?.installedAt,
       updatedAt: record?.updatedAt,

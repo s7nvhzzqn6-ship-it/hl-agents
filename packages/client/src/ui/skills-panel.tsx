@@ -47,6 +47,7 @@ function sourceLabel(kind?: string): string {
   if (kind === "archive") return "压缩包";
   if (kind === "file") return "SKILL.md";
   if (kind === "local") return "本地目录";
+  if (kind === "authored") return "自建";
   return "未知来源";
 }
 
@@ -719,7 +720,9 @@ export function SkillsPage({
                   <span>{selected.enabledBots} 个 Bot 启用</span>
                   {selected.source ? (
                     <span className="truncate">
-                      {sourceLabel(selected.source.kind)} · {selected.source.url}
+                      {selected.source.kind === "authored"
+                        ? `自建 · ${selected.authoredBy ?? "未知作者"}`
+                        : `${sourceLabel(selected.source.kind)} · ${selected.source.url}`}
                     </span>
                   ) : null}
                 </div>

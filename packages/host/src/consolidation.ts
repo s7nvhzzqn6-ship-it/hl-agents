@@ -1,6 +1,23 @@
 import { randomUUID } from "node:crypto";
 import { appendFile, mkdir, readFile, rename, writeFile } from "node:fs/promises";
 import path from "node:path";
+import { setTimeout as delay } from "node:timers/promises";
+
+/** Windows 上文件可能被杀软/索引短暂占用；rename 失败时重试几次再放弃。 */
+async function replaceFile(temp: string, file: string): Promise<void> {
+  for (let attempt = 0; attempt < 6; attempt += 1) {
+    try {
+      await rename(temp, file);
+      return;
+    } catch (error) {
+      const code = (error as NodeJS.ErrnoException).code;
+      if (!code || !["EPERM", "EBUSY", "EACCES"].includes(code) || attempt === 5) {
+        throw error;
+      }
+      await delay(20 * (attempt + 1));
+    }
+  }
+}
 
 export type ConsolidationItemType = "turn" | "remember";
 
@@ -99,7 +116,7 @@ export class ConsolidationStore {
         .slice(-MAX_ITEMS);
       const temp = file + "." + process.pid + "." + randomUUID() + ".tmp";
       await writeFile(temp, kept.length ? kept.join("\n") + "\n" : "", { mode: 0o600 });
-      await rename(temp, file);
+      await replaceFile(temp, file);
     };
     await this.serial(botId, run);
   }

@@ -1,0 +1,119 @@
+import test from "node:test";
+import assert from "node:assert/strict";
+import { mkdtemp, readFile, rm } from "node:fs/promises";
+import os from "node:os";
+import path from "node:path";
+import { LearningStore, listTraces } from "@hl/host";
+import type { TurnView } from "@hl/protocol";
+
+function turn(overrides: Partial<TurnView> = {}): TurnView {
+  const now = Date.now();
+  return {
+    id: "turn-test",
+    botId: "main",
+    clientTurnId: "client-1",
+    status: "done",
+    startedAt: now - 1_000,
+    endedAt: now,
+    steps: 3,
+    user: {
+      id: "msg-user",
+      role: "user",
+      content: "跑一下脚本",
+      createdAt: now - 1_000,
+    },
+    assistant: {
+      id: "msg-assistant",
+      role: "assistant",
+      content: "已完成",
+      createdAt: now,
+    },
+    tools: [],
+    ...overrides,
+  };
+}
+
+test("learning store: redacts secrets, records signals and skips internal turns", async () => {
+  const root = await mkdtemp(path.join(os.tmpdir(), "hl-learning-"));
+  try {
+    const store = new LearningStore(root);
+    const trace = await store.recordTurn(
+      "main",
+      turn({
+        steps: 9,
+        errorCode: "MAX_STEPS",
+        user: {
+          id: "msg-user",
+          role: "user",
+          content: "key 是 sk-abcdefghijklmnopqrstuvwxyz012345",
+          createdAt: Date.now() - 1_000,
+        },
+        assistant: {
+          id: "msg-assistant",
+          role: "assistant",
+          content: "token: sk-abcdefghijklmnopqrstuvwxyz012345",
+          createdAt: Date.now(),
+        },
+        tools: [
+          {
+            callId: "call-1",
+            name: "bash",
+            state: "error",
+            summary: "node app.js",
+            errorCode: "EXIT_1",
+            preview: "failed with sk-abcdefghijklmnopqrstuvwxyz012345",
+          },
+        ],
+        userMessages: [
+          { id: "steer-1", role: "user", content: "改成 npm", createdAt: Date.now() },
+        ],
+      }),
+    );
+    assert.ok(trace);
+    assert.equal(trace.steps, 9);
+    assert.equal(trace.toolErrors, 1);
+    assert.equal(trace.steerCount, 1);
+    assert.deepEqual(
+      [...trace.signals].sort(),
+      ["budget_steps", "tool_error", "user_steer"].sort(),
+    );
+    assert.ok(!trace.user.includes("sk-abcdef"));
+    assert.ok(!trace.assistant.includes("sk-abcdef"));
+    assert.ok(!trace.tools[0]?.preview?.includes("sk-abcdef"));
+
+    const internal = await store.recordTurn(
+      "main",
+      turn({ id: "turn-internal", internal: true }),
+    );
+    assert.equal(internal, null);
+
+    await store.feedback("main", {
+      turnId: "turn-test",
+      type: "replayed",
+      text: "重新做，token sk-abcdefghijklmnopqrstuvwxyz012345",
+    });
+    const feedback = await readFile(store.feedbackPath("main"), "utf8");
+    assert.match(feedback, /"type":"replayed"/);
+    assert.ok(!feedback.includes("sk-abcdef"));
+
+    const traces = await listTraces(store, "main");
+    assert.equal(traces.length, 1);
+    assert.equal(traces[0]?.turnId, "turn-test");
+  } finally {
+    await rm(root, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 });
+  }
+});
+
+test("learning store: prunes traces by count", async () => {
+  const root = await mkdtemp(path.join(os.tmpdir(), "hl-learning-prune-"));
+  try {
+    const store = new LearningStore(root, { maxTraces: 1, retentionDays: 30 });
+    await store.recordTurn("main", turn({ id: "turn-1" }));
+    await store.recordTurn("main", turn({ id: "turn-2" }));
+    await store.prune("main");
+    const traces = await listTraces(store, "main", 10);
+    assert.equal(traces.length, 1);
+  } finally {
+    await rm(root, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 });
+  }
+});

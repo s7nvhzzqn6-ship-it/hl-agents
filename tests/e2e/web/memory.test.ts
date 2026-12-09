@@ -39,9 +39,9 @@ describe("web memory e2e", { concurrency: 3 }, () => {
       { type: "done", stopReason: "end" },
     ];
     // 预算按「system prompt + 对话消息」总字符计算；prompt 随功能增长，
-    // 这里留出余量，让两轮对话稳定落在 45%~70% 之间。
+    // 这里留出余量，让两轮对话稳定落在 45%~70% 之间（自建技能提示词也会抬高基线）。
     server = await start(workspace, dataDir, new CheckpointProvider([turn(), turn()]), {
-      maxContextChars: 5000,
+      maxContextChars: 6200,
     });
     const cookie = await authCookie(server);
     const headers = { "Content-Type": "application/json", Cookie: cookie };

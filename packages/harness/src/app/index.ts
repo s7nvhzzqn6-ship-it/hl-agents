@@ -71,6 +71,8 @@ export interface HarnessOptions {
   enabledTools?: string[];
   /** 可用技能菜单（名称 + 触发条件）；注入 system prompt，正文由 skill_load 按需读取 */
   skillMenu?: string;
+  /** 是否注册了 skill_author；启用时注入自建技能规则 */
+  skillAuthoring?: boolean;
   /** 技能工具；可见性由每 Bot 的 enabledSkills 决定，不受 enabledTools 过滤 */
   skillTools?: import("@hl/agent-core").Tool[];
   /** 连接器工具；可见性由每 Bot 的 enabledConnectors 决定，不受 enabledTools 过滤 */
@@ -242,6 +244,17 @@ export function buildSystemPromptSections(options: HarnessOptions): PromptSectio
       "菜单只给名称与触发条件；需要按关键词找技能时用 skill_search（`*` 可列出全部已启用技能）。",
       "读取技能正文用 skill_load；不要用 bash 或 read 直接翻技能目录来绕过工作区限制。",
       options.skillMenu.trim().slice(0, 4_000),
+    );
+  }
+  if (options.skillAuthoring) {
+    add(
+      "skill-authoring",
+      "## 自建技能（skill_author）",
+      "只有反复出现的多步流程才值得固化成技能：先 skill_search 查重，单次任务不要建。",
+      "正在解决一个以后还会遇到的流程时，用 skill_author 的 create 写入；已有同类技能且做法需要改进时用 update。",
+      "技能正文必须包含：触发条件、前置检查、步骤、验证、已知坑；步骤要写可执行动作，验证要写怎么确认成功。",
+      "只能改自己创建的技能；用户安装的技能是只读的。改写前先 skill_load 读正文，再提交完整的新正文。",
+      "技能是给以后的任务看的参考，不要把这次任务的一次性细节、密钥或用户隐私写进去。",
     );
   }
   if (options.connectorHint?.trim()) {

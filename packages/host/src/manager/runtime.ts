@@ -14,6 +14,7 @@ import {
   type ConnectorPackageDefinition,
   type HarnessOptions,
   type SkillRegistry,
+  type SkillAuthor,
 } from "@hl/harness";
 import {
   createCodeAgentTools,
@@ -59,7 +60,9 @@ export interface RuntimeCtx {
   logger?: (event: Record<string, unknown>) => void;
   modelEntry(name: string): ModelEntry;
   reasoningEffortFor(settings: ConversationState["profile"]): ReasoningEffort | undefined;
-  enabledSkillsFor(profile: ConversationState["profile"], env?: WorkspaceEnvironment): string[];
+  enabledSkillsFor(profile: ConversationState["profile"], env?: WorkspaceEnvironment, botId?: string): string[];
+  /** 自建技能写入能力；只有 Bot 自己能改自己的技能 */
+  skillAuthorFor(botId: string): SkillAuthor;
   codeAgentCapabilitiesFor(profile: ConversationState["profile"], env: WorkspaceEnvironment): RuntimeOptions["codeAgentCapabilities"];
   skillDirsFor(profile: ConversationState["profile"], env: WorkspaceEnvironment): string[];
   enabledMcpServersFor(profile: ConversationState["profile"]): string[];
@@ -107,7 +110,7 @@ export function runtimeOptionsFor(ctx: RuntimeCtx, state: ConversationState): Ru
       enabledTools: state.profile.enabledTools,
       reasoningEffort: ctx.reasoningEffortFor(state.profile),
       contextChars: state.profile.contextChars,
-      enabledSkills: ctx.enabledSkillsFor(state.profile, env),
+      enabledSkills: ctx.enabledSkillsFor(state.profile, env, state.record.botId),
       enabledMcpServers: ctx.enabledMcpServersFor(state.profile),
       enabledMcpTools: ctx.enabledMcpToolsFor(state.profile),
       enabledConnectors: ctx.enabledConnectorsFor(state.profile),
@@ -237,8 +240,16 @@ export function botsAffectedBySkill(ctx: RuntimeCtx, name?: string, env?: Worksp
       if (env && stateEnv !== env) continue;
       const explicit = stateEnv === "wsl" ? state.profile.enabledSkillsWsl : state.profile.enabledSkills;
       if (name) {
-        if (explicit === undefined || explicit.includes(name)) ids.push(state.record.botId);
-      } else if (ctx.enabledSkillsFor(state.profile, stateEnv).length > 0) {
+        const authoredBy = ctx.skills
+          .registryFor(stateEnv)
+          .list()
+          .find((skill) => skill.name === name)?.authoredBy;
+        // 自建技能默认只重建作者；其他 Bot 只有在显式启用时才需要重建。
+        if (authoredBy && authoredBy !== state.record.botId && !explicit?.includes(name)) continue;
+        if (explicit === undefined || explicit.includes(name) || authoredBy === state.record.botId) {
+          ids.push(state.record.botId);
+        }
+      } else if (ctx.enabledSkillsFor(state.profile, stateEnv, state.record.botId).length > 0) {
         ids.push(state.record.botId);
       }
     }
@@ -388,7 +399,14 @@ export function createRuntime(ctx: RuntimeCtx, options: RuntimeOptions): AgentRu
     const knowledgeSummary = ctx.knowledgeSummaryCache.get(botId);
     const rolePrompt = ctx.rolePromptFor(botId, codeAgent);
     const registry = skillRegistry ?? ctx.skills.registryFor(workspaceEnv);
-    const skillMenu = codeOnly ? "" : registry.menuText(enabledSkills ?? null);
+    // options 里没给显式列表时，按作者过滤自建技能，避免其他 Bot 继承别人的人格化流程。
+    const effectiveSkills =
+      enabledSkills ??
+      registry
+        .list()
+        .filter((skill) => !skill.authoredBy || skill.authoredBy === botId)
+        .map((skill) => skill.name);
+    const skillMenu = codeOnly ? "" : registry.menuText(effectiveSkills);
     const connectorHint = codeOnly ? "" : connectorHintText(activeConnectorPackages);
     const harnessOptions: HarnessOptions = {
       config: {
@@ -435,9 +453,13 @@ export function createRuntime(ctx: RuntimeCtx, options: RuntimeOptions): AgentRu
       ],
       enabledTools: toolWhitelist,
       skillMenu,
+      skillAuthoring: !codeOnly,
       skillTools: codeOnly
         ? []
-        : createSkillTools(registry, { enabledIds: enabledSkills ?? null }),
+        : createSkillTools(registry, {
+            enabledIds: effectiveSkills,
+            author: ctx.skillAuthorFor(botId),
+          }),
       connectorTools: codeOnly
         ? []
         : createConnectorTools(connectorPackages, async (input) =>
@@ -459,9 +481,10 @@ export function createRuntime(ctx: RuntimeCtx, options: RuntimeOptions): AgentRu
         knowledgeSummary,
         rolePrompt,
         skillMenu,
+        skillAuthoring: !codeOnly,
         connectorHint,
         enabledTools: toolWhitelist,
-        enabledSkills,
+        enabledSkills: effectiveSkills,
         enabledMcpServers,
         enabledMcpTools,
         enabledConnectors,

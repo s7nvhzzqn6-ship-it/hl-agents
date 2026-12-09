@@ -12,6 +12,7 @@ import { redactKeyword, redactSecrets } from "@hl/harness";
 import { messagesChars } from "../compact.ts";
 import type { RetrievalCache } from "../context-cache.ts";
 import type { ConversationState } from "../manager.ts";
+import type { LearningStore } from "../learning.ts";
 import type { ConversationStore } from "../store.ts";
 import {
   applyEvent as applyEventCtx,
@@ -27,6 +28,7 @@ export function isCompactCommand(input: string): boolean {
 interface Ctx {
   states: Map<string, ConversationState>;
   store: ConversationStore;
+  learning: LearningStore;
   retrievalCache: RetrievalCache;
   runtimePromptMeta: WeakMap<
     AgentRuntime,
@@ -304,6 +306,13 @@ async function failTurn(
     await ctx.store.redactLogKeyword(turn.botId, blockedKeyword).catch(() => undefined);
   }
   await appendTurnEnd(ctx, state, turn);
+  // 只采集，不阻塞用户侧；写入失败不影响失败收尾。
+  void ctx.learning.recordTurn(state.record.botId, turn).catch(() => undefined);
+  if (aborted) {
+    void ctx.learning
+      .feedback(state.record.botId, { turnId: turn.id, type: "aborted", code })
+      .catch(() => undefined);
+  }
   await ctx.appendInboxTurnEnd(state, turn);
   await ctx.completeDelegationBackfill(turn);
   await ctx.capturePitfalls(state, turn);
@@ -487,6 +496,7 @@ export const turnRunner = {
           await this.saveNow(state);
           this.scheduleConsolidation(state);
           await appendTurnEnd(this, state, turn);
+          void this.learning.recordTurn(state.record.botId, turn).catch(() => undefined);
           await this.appendInboxTurnEnd(state, turn);
           await this.completeDelegationBackfill(turn);
           // Bot 可能在本 Turn 中更新了记忆文件

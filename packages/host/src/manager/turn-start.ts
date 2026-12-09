@@ -11,6 +11,7 @@ import type {
 } from "@hl/protocol";
 import type { BotDefinition, BotRegistry } from "../bots.ts";
 import type { ConversationState } from "../manager.ts";
+import type { LearningStore } from "../learning.ts";
 import type { ConversationStore } from "../store.ts";
 import { prepareAttachmentContent } from "./attachment-content.ts";
 import type { DelegationBackfillBook } from "./delegation-backfill.ts";
@@ -45,6 +46,7 @@ interface Ctx {
   states: Map<string, ConversationState>;
   registry: BotRegistry;
   store: ConversationStore;
+  learning: LearningStore;
   delegationBackfill: DelegationBackfillBook;
   botContextReloader: {
     readonly hasRecursiveWatch: boolean;
@@ -301,6 +303,11 @@ export const turnStart = {
     if (state.record.clientTurns[clientTurnId]) {
       throw new HttpError(409, "TURN_CLIENT_ID_CONFLICT", "clientTurnId already used");
     }
+
+    // 用户重跑是“这次没做好”的最强信号；必须在删除该轮之前落盘。
+    await this.learning
+      .feedback(botId, { turnId, type: "replayed", text })
+      .catch(() => undefined);
 
     // TurnView 没有 message id 关联；从消息尾部数目标轮之后的 user 消息，
     // 切点只依赖仍在保留窗口内的后续轮次，不受更早 Turn 被裁剪影响。

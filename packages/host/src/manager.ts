@@ -17,6 +17,7 @@ import {
   redactSecrets,
   runtimeWorkspace,
   wslDistro,
+  type SkillAuthor,
 } from "@hl/harness";
 import {
   CodeAgentConfigStore,
@@ -78,6 +79,7 @@ import { ConnectorLibrary } from "./connector-library.ts";
 import { StablePromptCache, RetrievalCache } from "./context-cache.ts";
 import { searchHistory } from "./history.ts";
 import { ConsolidationStore } from "./consolidation.ts";
+import { LearningStore } from "./learning.ts";
 import { CHECKPOINT_RATIOS, updateSessionState } from "./session-writer.ts";
 import { BotRegistry, DEFAULT_BOT_ID, type BotDefinition } from "./bots.ts";
 import { MemoryStore } from "./memory.ts";
@@ -251,6 +253,8 @@ interface ManagerOptions {
   facts: FactStore;
   episodes: EpisodeStore;
   consolidation: ConsolidationStore;
+  /** 学习轨迹存储；省略时落在 bots 根目录 */
+  learning?: LearningStore;
   scheduledTasks: ScheduledTaskStore;
   workflows?: WorkflowStore;
   factProposals: FactProposalStore;
@@ -331,6 +335,8 @@ export class BotManager {
   private readonly facts: FactStore;
   private readonly episodes: EpisodeStore;
   private readonly consolidation: ConsolidationStore;
+  /** 回合轨迹与显式反馈；只采集，不参与对话 */
+  private readonly learning: LearningStore;
   /** 执行手会话与运行记录，落在 <home>/web/code-agents/<botId> */
   private codeAgentSessions = new CodeAgentSessionStore("");
   /** 执行手安装状态快照；由 refreshCodeAgentViews 刷新，视图读取缓存避免每次探测 */
@@ -474,6 +480,7 @@ export class BotManager {
     this.facts = options.facts;
     this.episodes = options.episodes;
     this.consolidation = options.consolidation;
+    this.learning = options.learning ?? new LearningStore(this.registry.root);
     this.scheduledTasks = options.scheduledTasks;
     this.workflows = options.workflows ?? new WorkflowStore(this.store.root);
     this.factProposals = options.factProposals;
@@ -963,6 +970,8 @@ export class BotManager {
         const dirs = new Map(
           (skillRegistry ?? this.skills.registryFor(workspaceEnv))
             .list()
+            // 自建技能默认只给作者；执行手也不能绕过这层隔离。
+            .filter((skill) => !skill.authoredBy || skill.authoredBy === botId)
             .map((skill) => [skill.name, skill.dir] as const),
         );
         const chosen = skills
@@ -1000,6 +1009,8 @@ export class BotManager {
         const dirs = new Map(
           (skillRegistry ?? this.skills.registryFor(workspaceEnv))
             .list()
+            // 自建技能默认只给作者；执行手也不能绕过这层隔离。
+            .filter((skill) => !skill.authoredBy || skill.authoredBy === botId)
             .map((skill) => [skill.name, skill.dir] as const),
         );
         for (const name of skills) {
@@ -1700,55 +1711,152 @@ export class BotManager {
     return hasOwnRunningTurnCtx(state);
   }
 
-  /** 刷新执行手安装状态；安装/卸载后调用，视图读取缓存 */
-  /** 未显式设置时，默认只启用已安装（managed）技能；本地目录技能需手动开启 */
+  /**
+   * 自建技能的写入入口：只允许当前 Bot 改自己创建的技能。
+   * 工具在 Turn 内调用；重建 runtime 会挂起，等本轮结束后生效。
+   */
+  private skillAuthorFor(botId: string): SkillAuthor {
+    return async (input) => {
+      try {
+        if (input.action === "list") {
+          const skills = await this.skills.listAuthored(botId);
+          return {
+            ok: true,
+            message:
+              skills.length > 0
+                ? "自建技能：\n" +
+                  skills
+                    .map((skill) => `- ${skill.name}：${skill.description || skill.whenToUse}`)
+                    .join("\n")
+                : "当前没有自建技能。",
+            skills: skills.map((skill) => ({
+              name: skill.name,
+              description: skill.description,
+            })),
+          };
+        }
+        const name = input.name?.trim() ?? "";
+        if (!name) return { ok: false, message: "name is required" };
+        if (input.action === "delete") {
+          await this.skills.deleteAuthored({ botId, name });
+          await this.rebuildRuntimesFor(this.botsAffectedBySkill(name, "windows"));
+          this.broadcastHost({ type: "skill.changed", id: name, action: "removed" });
+          return { ok: true, message: `已删除自建技能「${name}」。`, name };
+        }
+        if (input.action === "create") {
+          const view = await this.skills.createAuthored({
+            botId,
+            name,
+            description: input.description ?? "",
+            triggers: input.triggers ?? [],
+            body: input.body ?? "",
+          });
+          await this.enableAuthoredSkill(botId, view.name);
+          await this.rebuildRuntimesFor(this.botsAffectedBySkill(view.name, "windows"));
+          this.broadcastHost({ type: "skill.changed", id: view.name, action: "installed" });
+          return {
+            ok: true,
+            message: `已创建自建技能「${view.name}」。同类任务下次可以从技能菜单直接调用。`,
+            name: view.name,
+          };
+        }
+        const view = await this.skills.updateAuthored({
+          botId,
+          name,
+          description: input.description,
+          triggers: input.triggers,
+          body: input.body,
+        });
+        await this.rebuildRuntimesFor(this.botsAffectedBySkill(name, "windows"));
+        this.broadcastHost({ type: "skill.changed", id: name, action: "updated" });
+        return {
+          ok: true,
+          message: `已更新自建技能「${view.name}」，旧版本已保留快照。`,
+          name: view.name,
+        };
+      } catch (error) {
+        return {
+          ok: false,
+          message: error instanceof Error ? error.message : String(error),
+        };
+      }
+    };
+  }
+
+  /** 显式启用列表的 Bot 需要把新技能加进去；undefined 表示默认全部可见，不用物化。 */
+  private async enableAuthoredSkill(botId: string, name: string): Promise<void> {
+    const state = this.states.get(botId);
+    if (!state) return;
+    const env = state.profile.workspaceEnv ?? "windows";
+    const explicit = env === "wsl" ? state.profile.enabledSkillsWsl : state.profile.enabledSkills;
+    if (explicit === undefined || explicit.includes(name)) return;
+    if (env === "wsl") state.profile.enabledSkillsWsl = [...explicit, name];
+    else state.profile.enabledSkills = [...explicit, name];
+    await state.botSettings.save(state.profile);
+  }
+
+  /** 未显式设置时默认启用受管技能；自建技能只对作者默认可见 */
   private enabledSkillsFor(
     profile: BotSettings,
     env: WorkspaceEnvironment = "windows",
+    botId?: string,
   ): string[] {
     const explicit = env === "wsl" ? profile.enabledSkillsWsl : profile.enabledSkills;
     if (explicit !== undefined) return explicit;
     return this.skills
       .registryForProfile(this.skillDirsFor(profile, env), env)
       .list()
-      .filter((skill) => skill.origin === "managed")
+      .filter(
+        (skill) =>
+          skill.origin === "managed" &&
+          // 自建技能默认只对作者可见，避免其他 Bot 被动继承别人的人格化流程。
+          (!skill.authoredBy || !botId || skill.authoredBy === botId),
+      )
       .map((skill) => skill.name);
   }
 
   /** 该 Bot 可见的技能（全局 + 专属目录；不含版本细节） */
   private availableSkillsFor(
+    botId: string,
     profile: BotSettings,
     env: WorkspaceEnvironment = "windows",
   ): SkillSummaryView[] {
     const counts = this.skillEnabledCounts(env);
-    return this.skills.registryForProfile(this.skillDirsFor(profile, env), env).list().map((meta) => ({
-      name: meta.name,
-      description: meta.description,
-      triggers: meta.triggers,
-      userInvocable: meta.userInvocable,
-      whenToUse: meta.whenToUse,
-      origin: meta.origin,
-      userEdited: false,
-      editable: meta.origin === "managed",
-      removable: meta.origin === "managed",
-      enabledBots: counts.get(meta.name) ?? 0,
-    }));
+    return this.skills
+      .registryForProfile(this.skillDirsFor(profile, env), env)
+      .list()
+      .filter((meta) => !meta.authoredBy || meta.authoredBy === botId)
+      .map((meta) => ({
+        name: meta.name,
+        description: meta.description,
+        triggers: meta.triggers,
+        userInvocable: meta.userInvocable,
+        whenToUse: meta.whenToUse,
+        origin: meta.origin,
+        authoredBy: meta.authoredBy,
+        userEdited: false,
+        editable: meta.origin === "managed",
+        removable: meta.origin === "managed",
+        enabledBots: counts.get(meta.name) ?? 0,
+      }));
   }
 
-  /** 每个技能被多少个 Bot 启用；启用列表为 undefined 表示该 Bot 全部启用 */
+  /** 每个技能被多少个 Bot 启用；启用列表为 undefined 表示该 Bot 的全部可见技能 */
   private skillEnabledCounts(env: WorkspaceEnvironment = "windows"): Map<string, number> {
     const registry = this.skills.registryFor(env);
     const available = new Set(registry.list().map((skill) => skill.name));
-    const managed = registry
-      .list()
-      .filter((skill) => skill.origin === "managed")
-      .map((skill) => skill.name);
+    const managed = registry.list().filter((skill) => skill.origin === "managed");
     const counts = new Map<string, number>();
     for (const state of this.states.values()) {
       // 只统计跑在该环境的 Bot，另一环境的开关互不干扰
       if ((state.profile.workspaceEnv ?? "windows") !== env) continue;
       const enabled = env === "wsl" ? state.profile.enabledSkillsWsl : state.profile.enabledSkills;
-      const list = enabled === undefined ? managed : enabled.filter((name) => available.has(name));
+      const list =
+        enabled === undefined
+          ? managed
+              .filter((skill) => !skill.authoredBy || skill.authoredBy === state.record.botId)
+              .map((skill) => skill.name)
+          : enabled.filter((name) => available.has(name));
       for (const name of list) counts.set(name, (counts.get(name) ?? 0) + 1);
     }
     return counts;

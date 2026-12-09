@@ -81,7 +81,7 @@ export interface ConversationCtx {
   loadIdentity(botId: string): Promise<void>;
   prepareBotSkillRegistry(profile: BotSettings, env: WorkspaceEnvironment): Promise<SkillRegistry>;
   reasoningEffortFor(settings: BotSettings): ReasoningEffort | undefined;
-  enabledSkillsFor(profile: BotSettings, env?: WorkspaceEnvironment): string[];
+  enabledSkillsFor(profile: BotSettings, env?: WorkspaceEnvironment, botId?: string): string[];
   enabledMcpServersFor(profile: BotSettings): string[];
   enabledMcpToolsFor(profile: BotSettings): string[];
   enabledConnectorsFor(profile: BotSettings): string[];
@@ -184,7 +184,7 @@ async function loadConversationState(ctx: ConversationCtx, botId: string): Promi
       enabledTools: profile.enabledTools,
       reasoningEffort: ctx.reasoningEffortFor(profile),
       contextChars: profile.contextChars,
-      enabledSkills: ctx.enabledSkillsFor(profile, botEnv),
+      enabledSkills: ctx.enabledSkillsFor(profile, botEnv, botId),
       enabledMcpServers: ctx.enabledMcpServersFor(profile),
       enabledMcpTools: ctx.enabledMcpToolsFor(profile),
       enabledConnectors: ctx.enabledConnectorsFor(profile),
@@ -337,7 +337,9 @@ export async function subscribe(ctx: ConversationCtx,
   }
 
 export function applyEvent(ctx: ConversationCtx, state: ConversationState, turn: TurnView, event: RunEvent): void {
-    if (event.type === "text" && turn.assistant) {
+    if (event.type === "step") {
+      turn.steps = (turn.steps ?? 0) + 1;
+    } else if (event.type === "text" && turn.assistant) {
       turn.assistant.content += event.delta;
     } else if (event.type === "thinking" && turn.assistant) {
       turn.assistant.thinking = (turn.assistant.thinking ?? "") + event.delta;

@@ -65,6 +65,15 @@ async function walk(
     if (SKIP_NAMES.has(entry.name)) continue;
     const full = path.join(dir, entry.name);
     if (entry.isDirectory()) {
+      // 只跳过 bots/<id>/learning；技能或知识库里同名的子目录仍然要备份。
+      const relativeDir = path.relative(base, dir).replaceAll("\\", "/");
+      if (
+        rootName === "bots" &&
+        entry.name === "learning" &&
+        relativeDir.split("/").filter(Boolean).length === 1
+      ) {
+        continue;
+      }
       await walk(full, base, rootName, files);
       continue;
     }

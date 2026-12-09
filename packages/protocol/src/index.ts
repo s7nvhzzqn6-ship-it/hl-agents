@@ -157,6 +157,8 @@ export interface TurnView {
   forwardedBy?: string;
   /** 内部 Turn；不写用户 Inbox、不出现在用户对话入口 */
   internal?: boolean;
+  /** 本轮模型步数；用于学习和效率统计，旧记录可能没有 */
+  steps?: number;
   /** 运行中追加的插话；UI 在首个用户消息之后按时间顺序展示 */
   userMessages?: MessageView[];
   /** 已接收但排在前面 Turn 之后执行；界面显示独立卡片与「排队中」状态 */
@@ -1298,7 +1300,7 @@ export interface KnowledgeCommitView {
 
 /** 技能来源：受管安装 / 本地只读 / 内置 */
 export type SkillOrigin = "managed" | "local" | "builtin";
-export type SkillSourceKind = "github" | "git" | "archive" | "file" | "local";
+export type SkillSourceKind = "github" | "git" | "archive" | "file" | "local" | "authored";
 
 export interface SkillSourceView {
   kind: SkillSourceKind;
@@ -1335,6 +1337,8 @@ export interface SkillSummaryView {
   removable: boolean;
   /** 启用该技能的 Bot 数 */
   enabledBots: number;
+  /** 自建技能的作者 Bot id；只有作者默认可见 */
+  authoredBy?: string;
   /** 已探测到远端有更新 */
   updateAvailable?: boolean;
 }

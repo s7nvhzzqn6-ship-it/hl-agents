@@ -60,6 +60,9 @@ export {
 export type {
   ParsedSkill,
   ParsedSkillMeta,
+  SkillAuthor,
+  SkillAuthorInput,
+  SkillAuthorResult,
   SkillBody,
   SkillMeta,
   SkillOrigin,

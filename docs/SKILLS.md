@@ -25,7 +25,19 @@
 
 Bot 配置 → Skills 设置 `enabledSkills`：省略时只启用 `installed/` 中的受管技能；空数组全部关闭；本地目录技能需手动开启。修改后对新 Turn 生效。
 
-## 4. Bot 专属扫描目录
+## 4. 自建技能
+
+Bot 可以用 `skill_author` 创建、改写、删除自己创建的技能：
+
+- 写入 `installed/<name>/SKILL.md`，`source.kind` 为 `authored`，frontmatter 记录 `authored-by: <botId>`；
+- 默认只对作者 Bot 可见；其他 Bot 即使启用列表为空（默认全部）也看不到，需要在 Bot 配置里显式启用；
+- 正文必须包含「触发条件 / 前置检查 / 步骤 / 验证 / 已知坑」五段；
+- 改写前自动快照，保留最近 5 份；用户手动改过的正文不会被静默覆盖，需要确认强制覆盖；
+- 每个 Bot 最多 20 个自建技能；名字全局唯一，冲突时返回错误。
+
+`skill_author` 只允许操作 `authored` 技能；从 GitHub / 本地目录安装的技能仍然只读。页面 Skills 列表会把这些技能标为「自建」。
+
+## 5. Bot 专属扫描目录
 
 Bot 配置 → Skills → 专属扫描目录可添加 `skillDirs`（Windows 绝对路径）与 `skillDirsWsl`（WSL Linux 绝对路径），两个环境各存一份，保存在 `~/.hl/web/bots/<id>/settings.json`。目录只对当前 Bot 生效，并与全局扫描目录叠加；同名技能沿用全局优先（first-wins），Bot 目录里的同名 `SKILL.md` 会被跳过并记 warning。新增目录中的技能需在同一个 Skills Tab 里手动开启；修改后对新 Turn 生效。
 
