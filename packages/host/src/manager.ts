@@ -166,6 +166,8 @@ export { MAX_UPLOAD_BYTES } from "./manager/uploads.ts";
 
 const RETRIEVAL_TTL_MS = 5 * 60 * 1000;
 const HISTORY_CUE = /上次|之前|先前|记得|约定|截止|哪天|什么时候|说过|曾经|曾经问|历史|去年|上个月|上周|前几天|早先|此前/;
+/** 压缩后保留的原文比例（相对上下文预算）；自动压缩与 /compact 共用 */
+const COMPACT_KEEP_RATIO = 0.1;
 
 /** 从 mcp.<server>.<tool> 中取出 server 名 */
 function mcpServerOf(toolName: string): string {
@@ -2117,14 +2119,17 @@ export class BotManager {
     }
   }
 
-  /** 超出预算时把最早的整轮压成摘要，保留最近 35% 的原文；force 供 /compact 手动触发 */
+  /** 超出预算时把最早的整轮压成摘要，保留最近 10% 的原文；force 供 /compact 手动触发 */
   private async maybeCompact(
     state: ConversationState,
     force = false,
   ): Promise<{ before: number; after: number; summaryChars: number } | null> {
     const before = messagesChars(state.record.messages);
     if (!force && before < Math.floor(state.profile.contextChars * 0.7)) return null;
-    const plan = planCompaction(state.record.messages, Math.floor(state.profile.contextChars * 0.35));
+    const plan = planCompaction(
+      state.record.messages,
+      Math.floor(state.profile.contextChars * COMPACT_KEEP_RATIO),
+    );
     if (!plan) return null;
     const system =
       state.record.messages[0]?.role === "system" ? state.record.messages[0] : undefined;

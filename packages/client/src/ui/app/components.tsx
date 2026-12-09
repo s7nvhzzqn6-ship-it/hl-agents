@@ -870,7 +870,12 @@ export function TurnBlock({
             {turn.user.attachments && turn.user.attachments.length > 0 ? (
               <div className="flex max-w-[85%] flex-wrap justify-end gap-1.5">
                 {turn.user.attachments.map((attachment) => (
-                  <AttachmentChip key={attachment.id} botId={turn.botId} attachment={attachment} />
+                  <AttachmentChip
+                    key={attachment.id}
+                    botId={turn.botId}
+                    attachment={attachment}
+                    expanded
+                  />
                 ))}
               </div>
             ) : null}
@@ -1669,17 +1674,34 @@ export function AttachmentChip({
   botId,
   attachment,
   pending = false,
+  expanded = false,
   onRemove,
 }: {
   botId: string;
   attachment: PendingAttachment;
   pending?: boolean;
+  /** 消息里的图片直接大图展示；输入框草稿仍用紧凑样式 */
+  expanded?: boolean;
   onRemove?: () => void;
 }) {
   const isImage = attachment.mime.startsWith("image/");
   const url =
     attachment.previewUrl ??
     (attachment.path ? api.attachmentUrl(botId, attachment.path) : undefined);
+  if (expanded && isImage && url) {
+    return (
+      <div className="w-fit max-w-full space-y-1 rounded-xl border border-black/[0.07] bg-white p-1.5 shadow-sm">
+        <img
+          src={url}
+          alt={attachment.name}
+          className="max-h-[420px] max-w-full rounded-lg object-contain"
+        />
+        <div className="truncate px-1 pb-0.5 text-[11px] text-zinc-600" title={attachment.name}>
+          {attachment.name}
+        </div>
+      </div>
+    );
+  }
   return (
     <div className="flex max-w-[220px] items-center gap-2 rounded-xl border border-black/[0.08] bg-white p-1 pr-1.5 shadow-sm">
       {isImage && url ? (

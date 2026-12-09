@@ -79,6 +79,7 @@ export function App() {
   const [meta, setMeta] = useState<WebMeta | null>(null);
   const [bots, setBots] = useState<BotSummary[]>([]);
   const [error, setError] = useState<string | null>(null);
+  const [notice, setNotice] = useState<string | null>(null);
   const [authRequired, setAuthRequired] = useState(false);
   const [activeBotId, setActiveBotId] = useState<string>("main");
   const [creatingBot, setCreatingBot] = useState(false);
@@ -227,6 +228,12 @@ export function App() {
           setError(result.message ?? "压缩失败");
           return true;
         }
+        const before = result.before ?? 0;
+        const after = result.after ?? 0;
+        const saved = before > 0 ? Math.round((1 - after / before) * 100) : 0;
+        setNotice(
+          `上下文已压缩：${(before / 1000).toFixed(0)}k → ${(after / 1000).toFixed(0)}k 字符，释放 ${saved}%`,
+        );
         await refreshSnapshot();
         await refreshBots();
         return true;
@@ -240,6 +247,12 @@ export function App() {
       }
     },
   });
+
+  useEffect(() => {
+    if (!notice) return;
+    const timer = window.setTimeout(() => setNotice(null), 6000);
+    return () => window.clearTimeout(timer);
+  }, [notice]);
 
   useEffect(() => {
     botIdRef.current = botId;
@@ -1089,6 +1102,25 @@ export function App() {
                   </button>
                 </>
               )}
+            </div>
+          </div>
+        ) : null}
+        {notice ? (
+          <div className="pointer-events-none absolute inset-x-0 top-2 z-[90] flex justify-center px-3 sm:px-6">
+            <div
+              role="status"
+              aria-live="polite"
+              className="pointer-events-auto flex w-full max-w-2xl items-center gap-3 rounded-xl border border-emerald-500/25 bg-emerald-50/95 px-3 py-2 text-[12px] text-emerald-700 shadow-[0_16px_40px_-16px_rgba(0,0,0,0.28)] backdrop-blur"
+            >
+              <span className="h-1.5 w-1.5 shrink-0 rounded-full bg-emerald-500" />
+              <span className="min-w-0 flex-1 break-words">{notice}</span>
+              <button
+                type="button"
+                onClick={() => setNotice(null)}
+                className="shrink-0 rounded-md border border-emerald-300/20 px-2 py-1 text-[12px] hover:bg-emerald-500/10"
+              >
+                关闭
+              </button>
             </div>
           </div>
         ) : null}

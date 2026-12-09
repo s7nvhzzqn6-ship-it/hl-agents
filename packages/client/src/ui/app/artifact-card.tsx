@@ -14,23 +14,51 @@ export function ArtifactCard({
   onPreview: (file: ArtifactRef) => void;
 }) {
   const kind = artifactKind(file);
-  const [thumbBroken, setThumbBroken] = useState(false);
+  const [imageBroken, setImageBroken] = useState(false);
   const actionClass =
     "inline-flex h-7 items-center gap-1 rounded-lg border border-black/[0.07] px-2 text-[11px] text-zinc-600 transition hover:border-black/15 hover:bg-black/[0.04] hover:text-zinc-900";
+  const imageUrl = api.workspaceContentUrl(file.botId, file.path);
+  const inlineImage = kind === "image" && !imageBroken;
+
+  if (inlineImage) {
+    // 图片直接在对话里显示，不需要先点预览或下载
+    return (
+      <div className="w-fit max-w-full space-y-1.5 rounded-xl border border-black/[0.07] bg-white p-1.5 shadow-sm">
+        <button
+          type="button"
+          onClick={() => onPreview(file)}
+          title="在预览窗口打开"
+          className="block overflow-hidden rounded-lg"
+        >
+          <img
+            src={imageUrl}
+            alt={file.name}
+            className="max-h-[420px] max-w-full rounded-lg object-contain"
+            onError={() => setImageBroken(true)}
+          />
+        </button>
+        <div className="flex items-center gap-2 px-1 pb-0.5">
+          <span className="min-w-0 flex-1 truncate text-[11px] text-zinc-600" title={file.path}>
+            {file.name}
+            {file.size !== undefined ? " · " + formatBytes(file.size) : ""}
+          </span>
+          <button type="button" className={actionClass} onClick={() => onPreview(file)} title="放大预览">
+            <EyeIcon size={13} />
+            预览
+          </button>
+          <a className={actionClass} href={file.url} download={file.name} title="下载文件">
+            <DownloadIcon size={13} />
+            下载
+          </a>
+        </div>
+      </div>
+    );
+  }
 
   return (
     <div className="flex items-center gap-3 rounded-xl border border-black/[0.07] bg-black/[0.02] px-3 py-2.5">
       <div className="flex h-9 w-9 shrink-0 items-center justify-center overflow-hidden rounded-lg bg-white text-zinc-500 shadow-sm">
-        {kind === "image" && !thumbBroken ? (
-          <img
-            src={api.workspaceContentUrl(file.botId, file.path)}
-            alt=""
-            className="h-full w-full object-cover"
-            onError={() => setThumbBroken(true)}
-          />
-        ) : (
-          <FileTextIcon size={17} />
-        )}
+        <FileTextIcon size={17} />
       </div>
       <div className="min-w-0 flex-1">
         <div className="truncate text-[12px] font-medium text-zinc-800" title={file.path}>

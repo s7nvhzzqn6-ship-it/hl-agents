@@ -876,7 +876,7 @@ test("web: /compact 接口按需压缩上下文", async () => {
       return record.messages.reduce((sum, message) => sum + (message.content?.length ?? 0), 0);
     };
 
-    // 累积到超过手动压缩的保留阈值（35% × 100k）；若自动压缩先触发，循环会继续补足
+    // 累积到明显超过压缩保留阈值（10% × 100k）；若自动压缩先触发，循环会继续补足
     for (let index = 1; index <= 40; index += 1) {
       const response = await fetch(server.url + BOT + "/turns", {
         method: "POST",
@@ -920,7 +920,7 @@ test("web: 上下文不足时 /compact 给出提示", async () => {
     const provider = new CompactProvider([
       [{ type: "text", delta: "hi" }, { type: "done", stopReason: "end" }],
     ]);
-    server = await start(workspace, dataDir, provider, { maxContextChars: 200_000 });
+    server = await start(workspace, dataDir, provider, { maxContextChars: 1_000_000 });
     const cookie = await authCookie(server);
     const headers = { "Content-Type": "application/json", Cookie: cookie };
     await conversation(server, headers);
