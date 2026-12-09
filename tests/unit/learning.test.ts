@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { mkdtemp, readFile, rm } from "node:fs/promises";
+import { mkdtemp, readFile, rm, utimes } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { LearningStore, listTraces } from "@hl/host";
@@ -99,6 +99,30 @@ test("learning store: redacts secrets, records signals and skips internal turns"
     const traces = await listTraces(store, "main");
     assert.equal(traces.length, 1);
     assert.equal(traces[0]?.turnId, "turn-test");
+  } finally {
+    await rm(root, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 });
+  }
+});
+
+test("learning store: prune keeps traces still pending in the reflect queue", async () => {
+  const root = await mkdtemp(path.join(os.tmpdir(), "hl-learning-prune-pending-"));
+  try {
+    const now = Date.parse("2026-01-02T00:00:00.000Z");
+    const store = new LearningStore(root, {
+      maxTraces: 1,
+      retentionDays: 30,
+      now: () => new Date(now),
+    });
+    for (let index = 1; index <= 3; index += 1) {
+      const id = "turn-" + index;
+      await store.recordTurn("main", turn({ id }));
+      const at = new Date(now - 10_000 + index * 1_000);
+      await utimes(store.tracePath("main", id), at, at);
+    }
+    // turn-1 虽是最旧的轨迹，但复盘队列还在等它，不能被剪掉。
+    await store.prune("main", ["turn-1"]);
+    const traces = await listTraces(store, "main", 10);
+    assert.deepEqual(traces.map((trace) => trace.turnId).sort(), ["turn-1", "turn-3"]);
   } finally {
     await rm(root, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 });
   }

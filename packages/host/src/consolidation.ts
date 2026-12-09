@@ -30,6 +30,14 @@ export interface ConsolidationItem {
   type: ConsolidationItemType;
   createdAt: string;
   payload: Record<string, unknown>;
+  /** 已尝试处理次数；旧队列条目默认 0 */
+  attempts?: number;
+  /** 最近一次失败原因，供排查与死信保留 */
+  lastError?: string;
+  /** 下一次可重试时间（ISO）；未到期不消费 */
+  nextAttemptAt?: string;
+  /** 超过重试上限后保留但不再消费 */
+  status?: "pending" | "dead";
 }
 
 export interface ConsolidationItemInput {
@@ -37,15 +45,24 @@ export interface ConsolidationItemInput {
   payload: Record<string, unknown>;
 }
 
+export interface ConsolidationStoreOptions {
+  now?: () => Date;
+}
+
 const MAX_ITEMS = 2_000;
+const MAX_ATTEMPTS = 5;
+/** 1~4 次失败的退避：30 秒、2 分钟、10 分钟、1 小时 */
+const RETRY_DELAYS_MS = [30_000, 120_000, 600_000, 3_600_000];
 const SAFE_ID = /^[A-Za-z0-9._:-]+$/;
 
 export class ConsolidationStore {
   private readonly botsRoot: string;
+  private readonly now: () => Date;
   private readonly chains = new Map<string, Promise<unknown>>();
 
-  constructor(botsRoot: string) {
+  constructor(botsRoot: string, options: ConsolidationStoreOptions = {}) {
     this.botsRoot = botsRoot;
+    this.now = options.now ?? (() => new Date());
   }
 
   filePath(botId: string): string {
@@ -79,7 +96,7 @@ export class ConsolidationStore {
       const item: ConsolidationItem = {
         id: "pending-" + randomUUID(),
         type: input.type,
-        createdAt: new Date().toISOString(),
+        createdAt: this.now().toISOString(),
         payload: input.payload,
       };
       const file = this.filePath(botId);
@@ -121,6 +138,55 @@ export class ConsolidationStore {
     await this.serial(botId, run);
   }
 
+  /**
+   * 处理失败：保留条目，记录尝试次数与退避时间；超过上限转死信，不再自动消费。
+   * 这里不删除条目，避免一次模型/网络抖动永久丢失学习信号。
+   */
+  async markFailed(botId: string, item: ConsolidationItem, error: unknown): Promise<ConsolidationItem> {
+    const attempts = (item.attempts ?? 0) + 1;
+    const exhausted = attempts >= MAX_ATTEMPTS;
+    const message = error instanceof Error ? error.message : String(error);
+    const failed: ConsolidationItem = {
+      ...item,
+      attempts,
+      lastError: message.slice(0, 500),
+      ...(exhausted
+        ? { status: "dead" as const, nextAttemptAt: undefined }
+        : {
+            status: "pending" as const,
+            nextAttemptAt: new Date(
+              this.now().getTime() + RETRY_DELAYS_MS[attempts - 1]!,
+            ).toISOString(),
+          }),
+    };
+    await this.serial(botId, async () => {
+      const file = this.filePath(botId);
+      let raw: string;
+      try {
+        raw = await readFile(file, "utf8");
+      } catch {
+        return;
+      }
+      const lines = raw
+        .split("\n")
+        .map((line) => {
+          if (!line.trim()) return "";
+          try {
+            const parsed = JSON.parse(line) as { id?: unknown };
+            return parsed.id === item.id ? JSON.stringify(failed) : line;
+          } catch {
+            return "";
+          }
+        })
+        .filter(Boolean)
+        .slice(-MAX_ITEMS);
+      const temp = file + "." + process.pid + "." + randomUUID() + ".tmp";
+      await writeFile(temp, lines.length ? lines.join("\n") + "\n" : "", { mode: 0o600 });
+      await replaceFile(temp, file);
+    });
+    return failed;
+  }
+
   private serial<T>(botId: string, run: () => Promise<T>): Promise<T> {
     const previous = this.chains.get(botId) ?? Promise.resolve();
     const task = previous.then(run, run);
@@ -143,7 +209,20 @@ function normalizeItem(raw: unknown): ConsolidationItem | null {
       ? (value.payload as Record<string, unknown>)
       : null;
   if (!id || !type || !createdAt || !payload) return null;
-  return { id, type, createdAt, payload };
+  const attempts =
+    typeof value.attempts === "number" && Number.isFinite(value.attempts)
+      ? Math.max(0, Math.floor(value.attempts))
+      : 0;
+  return {
+    id,
+    type,
+    createdAt,
+    payload,
+    attempts,
+    ...(typeof value.lastError === "string" ? { lastError: value.lastError.slice(0, 500) } : {}),
+    ...(typeof value.nextAttemptAt === "string" ? { nextAttemptAt: value.nextAttemptAt } : {}),
+    status: value.status === "dead" ? "dead" : "pending",
+  };
 }
 
 function assertSafe(value: string, label: string): void {

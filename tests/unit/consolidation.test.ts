@@ -3,7 +3,80 @@ import assert from "node:assert/strict";
 import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
-import { ConsolidationStore } from "@hl/host";
+import { ConsolidationStore, type ConsolidationItem } from "@hl/host";
+import {
+  dueConsolidationItems,
+  pendingReflectTurnIds,
+} from "../../packages/host/src/manager/consolidation-runner.ts";
+
+test("consolidation queue: failed items back off and become dead letters", async () => {
+  const root = await mkdtemp(path.join(os.tmpdir(), "hl-consolidation-retry-"));
+  try {
+    const start = Date.parse("2026-01-01T00:00:00.000Z");
+    const now = start;
+    const store = new ConsolidationStore(root, { now: () => new Date(now) });
+    const created = await store.enqueue("main", {
+      type: "reflect",
+      payload: { turnId: "turn-1" },
+    });
+    assert.equal(created.attempts, undefined);
+
+    let current = (await store.list("main"))[0]!;
+    const delays = [30_000, 120_000, 600_000, 3_600_000];
+    for (let attempt = 1; attempt <= 4; attempt += 1) {
+      const failed = await store.markFailed("main", current, new Error("模型失败 " + attempt));
+      assert.equal(failed.attempts, attempt);
+      assert.equal(failed.status, "pending");
+      assert.equal(failed.nextAttemptAt, new Date(start + delays[attempt - 1]!).toISOString());
+      current = (await store.list("main"))[0]!;
+      assert.equal(current.attempts, attempt);
+      assert.equal(current.lastError, "模型失败 " + attempt);
+    }
+
+    const dead = await store.markFailed("main", current, new Error("最后一次失败"));
+    assert.equal(dead.attempts, 5);
+    assert.equal(dead.status, "dead");
+    assert.equal(dead.nextAttemptAt, undefined);
+    const persisted = (await store.list("main"))[0]!;
+    assert.equal(persisted.status, "dead");
+    assert.equal(persisted.lastError, "最后一次失败");
+  } finally {
+    await rm(root, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 });
+  }
+});
+
+test("consolidation worker: backoff items are skipped but their traces stay protected", () => {
+  const now = Date.parse("2026-01-01T00:00:00.000Z");
+  const base: ConsolidationItem = {
+    id: "item-1",
+    type: "reflect",
+    createdAt: new Date(now).toISOString(),
+    payload: { turnId: "turn-backoff" },
+    attempts: 1,
+    status: "pending",
+    nextAttemptAt: new Date(now + 60_000).toISOString(),
+  };
+  const dead: ConsolidationItem = {
+    ...base,
+    id: "item-2",
+    payload: { turnId: "turn-dead" },
+    status: "dead",
+    nextAttemptAt: undefined,
+  };
+  const ready: ConsolidationItem = {
+    ...base,
+    id: "item-3",
+    payload: { turnId: "turn-ready" },
+    nextAttemptAt: undefined,
+  };
+  const items = [base, dead, ready];
+
+  assert.deepEqual(
+    dueConsolidationItems(items, now).map((item) => item.id),
+    ["item-3"],
+  );
+  assert.deepEqual(pendingReflectTurnIds(items).sort(), ["turn-backoff", "turn-ready"]);
+});
 
 test("consolidation queue: keeps order, removes only processed items, ignores corrupt lines", async () => {
   const root = await mkdtemp(path.join(os.tmpdir(), "hl-consolidation-"));

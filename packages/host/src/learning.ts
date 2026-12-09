@@ -254,12 +254,7 @@ export class LearningStore {
       rules: (options.rules ?? []).slice(0, 5),
     };
     await atomicWriteJson(this.tracePath(botId, turn.id), trace);
-    // 剪枝不阻塞 Turn 收尾；失败只影响存储体积，不影响会话。
-    const nowMs = this.now().getTime();
-    if ((this.prunedAt.get(botId) ?? 0) + 30_000 <= nowMs) {
-      this.prunedAt.set(botId, nowMs);
-      void this.prune(botId).catch(() => undefined);
-    }
+    // 剪枝由整合 Worker 统一触发，因为它知道哪些轨迹还在复盘队列里。
     return trace;
   }
 
@@ -291,20 +286,32 @@ export class LearningStore {
     });
   }
 
-  /** 按数量和天数裁剪；只动 traces 目录，不碰 feedback。 */
-  async prune(botId: string): Promise<void> {
+  /**
+   * 按数量和天数裁剪；只动 traces 目录，不碰 feedback。
+   * protectedTurnIds 来自尚未处理的复盘队列，避免删掉待学习轨迹。
+   * 每 Bot 30 秒内最多扫描一次，避免每个回合都做 O(n) 遍历。
+   */
+  async prune(botId: string, protectedTurnIds: readonly string[] = []): Promise<void> {
+    const nowMs = this.now().getTime();
+    if ((this.prunedAt.get(botId) ?? 0) + 30_000 > nowMs) return;
+    this.prunedAt.set(botId, nowMs);
     const dir = path.join(this.learningDir(botId), "traces");
     const entries = await readdir(dir, { withFileTypes: true }).catch(() => []);
-    const files: Array<{ file: string; at: number }> = [];
+    const protectedIds = new Set(protectedTurnIds);
+    const files: Array<{ file: string; turnId: string; at: number }> = [];
     for (const entry of entries) {
       if (!entry.isFile() || !entry.name.endsWith(".json")) continue;
+      const turnId = entry.name.slice(0, -".json".length);
       const file = path.join(dir, entry.name);
       const info = await stat(file).catch(() => null);
-      if (info) files.push({ file, at: info.mtimeMs });
+      if (info) files.push({ file, turnId, at: info.mtimeMs });
     }
-    const cutoff = this.now().getTime() - this.retentionDays * 24 * 60 * 60 * 1000;
+    const cutoff = nowMs - this.retentionDays * 24 * 60 * 60 * 1000;
     const sorted = files.sort((left, right) => right.at - left.at);
-    const stale = sorted.filter((entry, index) => index >= this.maxTraces || entry.at < cutoff);
+    const stale = sorted.filter(
+      (entry, index) =>
+        !protectedIds.has(entry.turnId) && (index >= this.maxTraces || entry.at < cutoff),
+    );
     await Promise.all(stale.map((entry) => rm(entry.file, { force: true }).catch(() => undefined)));
   }
 

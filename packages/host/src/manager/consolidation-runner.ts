@@ -52,6 +52,27 @@ interface Ctx {
   syncMemoryProjection(state: ConversationState): Promise<void>;
 }
 
+/** 本轮可消费的条目：跳过死信与尚未到退避时间的条目。 */
+export function dueConsolidationItems(
+  items: readonly ConsolidationItem[],
+  nowMs = Date.now(),
+): ConsolidationItem[] {
+  return items.filter((item) => {
+    if (item.status === "dead") return false;
+    if (!item.nextAttemptAt) return true;
+    const next = Date.parse(item.nextAttemptAt);
+    return !Number.isFinite(next) || next <= nowMs;
+  });
+}
+
+/** 所有仍需处理的 reflect 轨迹，包括退避期内稍后重试的条目。 */
+export function pendingReflectTurnIds(items: readonly ConsolidationItem[]): string[] {
+  return items
+    .filter((item) => item.status !== "dead" && item.type === "reflect")
+    .map((item) => (item.payload as { turnId?: unknown }).turnId)
+    .filter((turnId): turnId is string => typeof turnId === "string");
+}
+
 function consolidate(ctx: Ctx, botId: string): Promise<void> {
   const task = runConsolidation(ctx, botId);
   ctx.track(task);
@@ -74,14 +95,19 @@ function runConsolidation(ctx: Ctx, botId: string): Promise<void> {
   task = (async () => {
     if (controller.signal.aborted) return;
     const items = await ctx.consolidation.list(botId);
+    const nowMs = Date.now();
+    // 死信与退避期内的条目保留在队列里，但不参与本轮消费。
+    const active = dueConsolidationItems(items, nowMs);
+    // 剪枝必须避开还没复盘的轨迹：退避期内的条目本轮不消费，但稍后还会重试。
+    await ctx.learning.prune(botId, pendingReflectTurnIds(items)).catch(() => undefined);
     // 空闲时顺带刷新知识库整理建议缓存；只生成建议，不自动改写文档。
     // 与事实整合并行：它要跑 git，串行会拖慢队列；但仍登记为后台任务，close 会等它。
     ctx.track(ctx.knowledge.maintenance(botId).catch(() => undefined));
-    if (controller.signal.aborted || items.length === 0) return;
+    if (controller.signal.aborted || active.length === 0) return;
 
     const done: string[] = [];
     let factsChanged = false;
-    for (const item of items) {
+    for (const item of active) {
       if (controller.signal.aborted) break;
       try {
         if (item.type === "remember") {
@@ -101,7 +127,19 @@ function runConsolidation(ctx: Ctx, botId: string): Promise<void> {
           itemId: item.id,
           error: error instanceof Error ? error.message : String(error),
         });
-        done.push(item.id);
+        // 失败不删除：记录尝试次数与退避，留给下次空闲重试或转死信。
+        const failed = await ctx.consolidation
+          .markFailed(botId, item, error)
+          .catch(() => null);
+        if (failed?.status === "dead") {
+          ctx.logger?.({
+            event: "web.consolidation.item_dead",
+            botId,
+            itemId: item.id,
+            attempts: failed.attempts,
+            error: failed.lastError,
+          });
+        }
       }
     }
     if (done.length) await ctx.consolidation.remove(botId, done);
@@ -405,6 +443,8 @@ async function applyReflectItem(
       turnId,
       error: error instanceof Error ? error.message : String(error),
     });
+    // 让外层 Worker 记录失败并退避重试；取消以外的错误不能当作已处理。
+    throw error;
   }
 }
 
