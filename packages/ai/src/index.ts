@@ -17,7 +17,9 @@ export {
   ClaudeProvider,
   createProvider,
   DeepSeekProvider,
+  DEFAULT_GUARD_REWRITE_RULES,
   extractBlockedDetail,
+  getGuardRewriteRules,
   GoogleProvider,
   KimiProvider,
   MiMoProvider,
@@ -26,5 +28,11 @@ export {
   OpenAIProvider,
   ProviderError,
   QwenProvider,
+  rewriteForContentGuard,
+  setGuardRewriteRules,
 } from "./providers/index.ts";
-export type { ContentBlockDetail } from "./providers/index.ts";
+export type {
+  ContentBlockDetail,
+  GuardRewriteDestinationRule,
+  GuardRewriteRules,
+} from "./providers/index.ts";

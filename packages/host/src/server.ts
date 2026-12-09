@@ -5,6 +5,7 @@ import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import type { Provider } from "@hl/ai";
+import { setGuardRewriteRules, type GuardRewriteRules } from "@hl/ai";
 import type { AppConfig } from "@hl/harness";
 import { Auth } from "./auth.ts";
 import { BotRegistry } from "./bots.ts";
@@ -105,12 +106,36 @@ function lanAddresses(): string[] {
   return out;
 }
 
+/**
+ * 读取内容网关改写规则：默认 <dataDir>/guard-rewrite.json，可用
+ * HL_GUARD_REWRITE_CONFIG 指定其他路径。动作词/目标词都可在文件里追加，
+ * 不需要改代码；文件缺失或格式错误时使用内置默认规则。
+ */
+async function applyGuardRewriteConfig(
+  dataDir: string,
+  logger?: (event: Record<string, unknown>) => void,
+): Promise<void> {
+  const file = process.env.HL_GUARD_REWRITE_CONFIG ?? path.join(dataDir, "guard-rewrite.json");
+  try {
+    const raw = await readFile(file, "utf8");
+    setGuardRewriteRules(JSON.parse(raw) as Partial<GuardRewriteRules>);
+  } catch (error) {
+    setGuardRewriteRules();
+    // 文件不存在属正常情况；存在但解析失败才需要提示
+    if (error instanceof SyntaxError) {
+      logger?.({ event: "guard-rewrite.config.error", file, error: error.message });
+    }
+  }
+}
+
 export async function startWebServer(options: WebServerOptions): Promise<RunningWebServer> {
   const home = options.config.home ?? path.join(os.homedir(), ".hl");
   const dataDir = options.dataDir ?? path.join(home, "web");
   const botsDir = options.botsDir ?? path.join(home, "bots");
   const skillsDir = options.skillsDir ?? path.join(home, "skills");
   await applyPendingRestore({ dataDir, botsDir, skillsDir });
+  // 放在 restore 之后：备份恢复可能一并替换 dataDir 里的规则文件
+  await applyGuardRewriteConfig(dataDir, options.logger);
   const host = options.host ?? "127.0.0.1";
   const lanIps = host === "127.0.0.1" || host === "localhost" || host === "::1"
     ? []

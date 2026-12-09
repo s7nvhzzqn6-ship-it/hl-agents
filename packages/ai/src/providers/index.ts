@@ -9,8 +9,20 @@ import { OpenAIProvider } from "./openai.ts";
 import { OpenAICompatibleProvider, ProviderError } from "./openai-compatible.ts";
 import { QwenProvider } from "./qwen.ts";
 
-export { OpenAICompatibleProvider, ProviderError, extractBlockedDetail } from "./openai-compatible.ts";
-export type { ContentBlockDetail } from "./openai-compatible.ts";
+export {
+  DEFAULT_GUARD_REWRITE_RULES,
+  OpenAICompatibleProvider,
+  ProviderError,
+  extractBlockedDetail,
+  getGuardRewriteRules,
+  rewriteForContentGuard,
+  setGuardRewriteRules,
+} from "./openai-compatible.ts";
+export type {
+  ContentBlockDetail,
+  GuardRewriteDestinationRule,
+  GuardRewriteRules,
+} from "./openai-compatible.ts";
 export { ClaudeProvider } from "./claude.ts";
 export { DeepSeekProvider } from "./deepseek.ts";
 export { GoogleProvider } from "./google.ts";

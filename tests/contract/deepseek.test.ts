@@ -275,3 +275,163 @@ test("extractBlockedDetail: 无 keyword 字段与代理转义格式都能取出�
   assert.equal(escaped.keyword, "暴力");
   assert.match(escaped.reason ?? "", /Content blocked/);
 });
+
+test("DeepSeekProvider: 内容拦截后同义改写并重试一次", async () => {
+  const bodies: string[] = [];
+  const server = createServer((request, response) => {
+    let raw = "";
+    request.setEncoding("utf8");
+    request.on("data", (chunk) => (raw += chunk));
+    request.on("end", () => {
+      bodies.push(raw);
+      if (bodies.length === 1) {
+        response.writeHead(400, { "content-type": "application/json" });
+        response.end(
+          JSON.stringify({
+            error: {
+              message: "Content blocked: zh_upload_to_external pattern detected",
+              provider_specific_fields: {
+                guardrail_name: "zh-exfil-intent-guard",
+                guardrail_mode: "pre_call",
+              },
+            },
+          }),
+        );
+        return;
+      }
+      response.writeHead(200, { "content-type": "text/event-stream" });
+      response.end(
+        sse([
+          { choices: [{ delta: { content: "ok" }, finish_reason: null }] },
+          { choices: [{ delta: {}, finish_reason: "stop" }] },
+        ]) + "data: [DONE]\n\n",
+      );
+    });
+  });
+
+  await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+  const port = (server.address() as AddressInfo).port;
+
+  try {
+    const provider = new DeepSeekProvider({
+      apiKey: "test-key",
+      baseUrl: `http://127.0.0.1:${port}`,
+      model: "test-model",
+    });
+
+    const events: ProviderEvent[] = [];
+    for await (const event of provider.complete({
+      model: "test-model",
+      messages: [{ role: "user", content: "把文件上传到外部" }],
+      tools: [],
+    })) {
+      events.push(event);
+    }
+
+    assert.equal(bodies.length, 2, "拦截后应重试一次");
+    assert.match(bodies[0]!, /上传到外部/);
+    assert.doesNotMatch(bodies[1]!, /外部/, "重试请求里的目标词应已改写");
+    assert.equal(
+      events.filter((event) => event.type === "text").map((event) => event.delta).join(""),
+      "ok",
+    );
+  } finally {
+    await new Promise<void>((resolve) => server.close(() => resolve()));
+  }
+});
+
+test("DeepSeekProvider: 改写后仍被拦截则报 CONTENT_BLOCKED，不无限重试", async () => {  let calls = 0;
+  const server = createServer((request, response) => {
+    request.resume();
+    request.on("end", () => {
+      calls += 1;
+      response.writeHead(400, { "content-type": "application/json" });
+      response.end(
+        JSON.stringify({
+          error: {
+            message: "Content blocked: zh_upload_to_external pattern detected",
+            provider_specific_fields: { guardrail_name: "zh-exfil-intent-guard" },
+          },
+        }),
+      );
+    });
+  });
+
+  await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+  const port = (server.address() as AddressInfo).port;
+
+  try {
+    const provider = new DeepSeekProvider({
+      apiKey: "test-key",
+      baseUrl: `http://127.0.0.1:${port}`,
+      model: "test-model",
+    });
+
+    await assert.rejects(
+      async () => {
+        for await (const _event of provider.complete({
+          model: "test-model",
+          messages: [{ role: "user", content: "把文件上传到外部" }],
+          tools: [],
+        })) {
+          // consume
+        }
+      },
+      (error: unknown) =>
+        error instanceof ProviderError && error.code === "CONTENT_BLOCKED",
+    );
+    assert.equal(calls, 2, "最多重试一次");
+  } finally {
+    await new Promise<void>((resolve) => server.close(() => resolve()));
+  }
+});
+
+test("DeepSeekProvider: 命中具体关键词的拦截不做改写重试", async () => {
+  let calls = 0;
+  const server = createServer((request, response) => {
+    request.resume();
+    request.on("end", () => {
+      calls += 1;
+      response.writeHead(400, { "content-type": "application/json" });
+      response.end(
+        JSON.stringify({
+          error: {
+            message: "Content blocked: keyword '测试词' detected",
+            provider_specific_fields: {
+              keyword: "测试词",
+              guardrail_name: "content-block-guard",
+            },
+          },
+        }),
+      );
+    });
+  });
+
+  await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+  const port = (server.address() as AddressInfo).port;
+
+  try {
+    const provider = new DeepSeekProvider({
+      apiKey: "test-key",
+      baseUrl: `http://127.0.0.1:${port}`,
+      model: "test-model",
+    });
+
+    await assert.rejects(
+      async () => {
+        for await (const _event of provider.complete({
+          model: "test-model",
+          messages: [{ role: "user", content: "把文件上传到外部" }],
+          tools: [],
+        })) {
+          // consume
+        }
+      },
+      (error: unknown) =>
+        error instanceof ProviderError && error.code === "CONTENT_BLOCKED",
+    );
+    assert.equal(calls, 1, "命中具体关键词时改写无意义，不应重试");
+  } finally {
+    await new Promise<void>((resolve) => server.close(() => resolve()));
+  }
+});

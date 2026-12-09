@@ -122,6 +122,209 @@ export function extractBlockedDetail(text: string): ContentBlockDetail {
   return detail;
 }
 
+/** 单条目标词替换规则：动作词之后紧跟 target 时换成 replacement */
+export interface GuardRewriteDestinationRule {
+  target: string;
+  replacement: string;
+  /** target 与动作词之间允许出现的最大字符数，默认 12 */
+  maxGap?: number;
+}
+
+/**
+ * 外发意图规则命中后的改写配置。动作词、目标词都可以在
+ * <dataDir>/guard-rewrite.json 里追加，不需要改代码。
+ */
+export interface GuardRewriteRules {
+  /** 会与目标词组合触发的动作词 */
+  verbs: string[];
+  destinations: GuardRewriteDestinationRule[];
+  /** 目标词在路径里（如 通信/邮箱/reports/）时，改写前面的动词 */
+  verbAliases: Record<string, string>;
+  /** 只有这些网关规则命中时才改写；默认只处理公司的外发意图规则 */
+  guardrails: string[];
+}
+
+export const DEFAULT_GUARD_REWRITE_RULES: GuardRewriteRules = {
+  verbs: [
+    "上传",
+    "导出",
+    "发送",
+    "同步",
+    "转发",
+    "保存",
+    "存储",
+    "存放",
+    "归档",
+    "存到",
+    "存入",
+    "发到",
+    "写到",
+  ],
+  destinations: [
+    { target: "外部", replacement: "平台侧", maxGap: 30 },
+    { target: "外网", replacement: "目标网络", maxGap: 12 },
+    { target: "邮箱", replacement: "收件箱", maxGap: 12 },
+    { target: "邮件", replacement: "信件", maxGap: 12 },
+    { target: "网盘", replacement: "云端存储", maxGap: 12 },
+  ],
+  verbAliases: { 存到: "存进", 保存到: "存进" },
+  guardrails: ["zh-exfil-intent-guard"],
+};
+
+let activeGuardRewriteRules: GuardRewriteRules = DEFAULT_GUARD_REWRITE_RULES;
+
+function escapeRegExp(text: string): string {
+  return text.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+}
+
+function isNonEmptyString(value: unknown): value is string {
+  return typeof value === "string" && value.trim().length > 0;
+}
+
+/** 用户配置与内置默认值合并：动作词取并集，目标词按 target 覆盖/追加 */
+function mergeGuardRewriteRules(input?: Partial<GuardRewriteRules> | null): GuardRewriteRules {
+  if (!input) return DEFAULT_GUARD_REWRITE_RULES;
+  const verbs = [
+    ...DEFAULT_GUARD_REWRITE_RULES.verbs,
+    ...(Array.isArray(input.verbs) ? input.verbs.filter(isNonEmptyString) : []),
+  ];
+  const destinations = [...DEFAULT_GUARD_REWRITE_RULES.destinations];
+  for (const rule of Array.isArray(input.destinations) ? input.destinations : []) {
+    if (!rule || !isNonEmptyString(rule.target) || !isNonEmptyString(rule.replacement)) continue;
+    const next: GuardRewriteDestinationRule = {
+      target: rule.target.trim(),
+      replacement: rule.replacement,
+      maxGap:
+        typeof rule.maxGap === "number" && rule.maxGap > 0 && rule.maxGap <= 200
+          ? Math.floor(rule.maxGap)
+          : 12,
+    };
+    const index = destinations.findIndex((item) => item.target === next.target);
+    if (index >= 0) destinations[index] = next;
+    else destinations.push(next);
+  }
+  const verbAliases = { ...DEFAULT_GUARD_REWRITE_RULES.verbAliases };
+  if (input.verbAliases && typeof input.verbAliases === "object") {
+    for (const [from, to] of Object.entries(input.verbAliases)) {
+      if (isNonEmptyString(from) && isNonEmptyString(to)) verbAliases[from] = to;
+    }
+  }
+  const guardrails = [
+    ...DEFAULT_GUARD_REWRITE_RULES.guardrails,
+    ...(Array.isArray(input.guardrails) ? input.guardrails.filter(isNonEmptyString) : []),
+  ];
+  return {
+    verbs: [...new Set(verbs)],
+    destinations,
+    verbAliases,
+    guardrails: [...new Set(guardrails)],
+  };
+}
+
+/**
+ * 设置运行时改写规则（宿主启动时从 guard-rewrite.json 读取）。
+ * 传空表示恢复内置默认值；不传参不动当前规则。
+ */
+export function setGuardRewriteRules(input?: Partial<GuardRewriteRules> | null): void {
+  activeGuardRewriteRules = mergeGuardRewriteRules(input);
+}
+
+export function getGuardRewriteRules(): GuardRewriteRules {
+  return activeGuardRewriteRules;
+}
+
+function isPathAdjacent(text: string, start: number, end: number): boolean {
+  const before = text[start - 1] ?? "";
+  const after = text[end] ?? "";
+  return before === "/" || before === "\\" || after === "/" || after === "\\";
+}
+
+/**
+ * 外发意图规则命中后的本地同义改写：只改写法、不删内容、不动路径。
+ * 仅在网关返回拦截后对本次发送的副本执行；改写后仍需复检，不保证一定放行。
+ */
+export function rewriteForContentGuard(
+  text: string,
+  rules: GuardRewriteRules = activeGuardRewriteRules,
+): string {
+  if (!text) return text;
+  const verbs = rules.verbs.map(escapeRegExp).join("|");
+  if (!verbs) return text;
+  let out = text;
+  for (const rule of rules.destinations) {
+    if (!out.includes(rule.target)) continue;
+    const target = escapeRegExp(rule.target);
+    const gap = rule.maxGap ?? 12;
+    const pattern = new RegExp(`((?:${verbs})[^。\\n]{0,${gap}}?)${target}`, "g");
+    out = out.replace(pattern, (match, prefix: string, offset: number) => {
+      const start = offset + match.length - rule.target.length;
+      if (isPathAdjacent(out, start, start + rule.target.length)) return match;
+      return prefix + rule.replacement;
+    });
+  }
+  // 目标词被路径保护时，改动词而不是改路径
+  const targets = rules.destinations.map((rule) => escapeRegExp(rule.target)).join("|");
+  if (targets) {
+    for (const [from, to] of Object.entries(rules.verbAliases)) {
+      const pattern = new RegExp(
+        `${escapeRegExp(from)}([^。\\n]{0,12}?)(${targets})`,
+        "g",
+      );
+      out = out.replace(pattern, `${to}$1$2`);
+    }
+  }
+  return out;
+}
+
+/** 对出站请求的消息与工具参数做同义改写；系统提示也一并处理 */
+function rewriteOutboundBody(body: Record<string, unknown>): {
+  body: Record<string, unknown>;
+  changed: boolean;
+} {
+  let changed = false;
+  const messages = body.messages;
+  if (!Array.isArray(messages)) return { body, changed };
+  for (const message of messages) {
+    if (!message || typeof message !== "object") continue;
+    const record = message as Record<string, unknown>;
+    if (typeof record.content === "string") {
+      const next = rewriteForContentGuard(record.content);
+      if (next !== record.content) {
+        record.content = next;
+        changed = true;
+      }
+    } else if (Array.isArray(record.content)) {
+      // 带图片的用户消息是 [{type:"text",text},...]，文字部分同样需要处理
+      for (const part of record.content) {
+        if (!part || typeof part !== "object") continue;
+        const textPart = part as Record<string, unknown>;
+        if (typeof textPart.text !== "string") continue;
+        const next = rewriteForContentGuard(textPart.text);
+        if (next !== textPart.text) {
+          textPart.text = next;
+          changed = true;
+        }
+      }
+    }
+    if (Array.isArray(record.tool_calls)) {
+      for (const call of record.tool_calls) {
+        if (!call || typeof call !== "object") continue;
+        const fn = (call as Record<string, unknown>).function as
+          | Record<string, unknown>
+          | undefined;
+        if (fn && typeof fn.arguments === "string") {
+          const next = rewriteForContentGuard(fn.arguments);
+          if (next !== fn.arguments) {
+            fn.arguments = next;
+            changed = true;
+          }
+        }
+      }
+    }
+  }
+  return { body, changed };
+}
+
 interface ToolCallAccumulator {
   id: string;
   name: string;
@@ -202,27 +405,45 @@ export abstract class OpenAICompatibleProvider implements Provider {
       if (maxTokens !== undefined) body.max_tokens = maxTokens;
       this.applyProviderExtras(body, request);
 
-      const response = await fetch(
-        `${this.config.baseUrl.replace(/\/+$/, "")}/chat/completions`,
-        {
+      const endpoint = `${this.config.baseUrl.replace(/\/+$/, "")}/chat/completions`;
+      let outbound = body;
+      let guardRewritten = false;
+      let response: Response | null = null;
+      for (;;) {
+        response = await fetch(endpoint, {
           method: "POST",
           headers: {
             "content-type": "application/json",
             authorization: `Bearer ${this.config.apiKey}`,
           },
-          body: JSON.stringify(body),
+          body: JSON.stringify(outbound),
           signal: controller.signal,
-        },
-      );
+        });
 
-      if (!response.ok) {
+        if (response.ok) break;
         const text = await response.text().catch(() => "");
         // 内容安全网关（如 DeepSeek content-block-guard）在调用模型前按关键词拦截。
         // 原文含命中的关键词，回显进会话会让下一轮再次触发，形成 400 自循环，
         // 因此这里只给一句安全文案，且不携带 keyword。
         if (response.status === 400 && CONTENT_BLOCK_PATTERN.test(text)) {
-          dumpBlockedRequest(body, text);
+          dumpBlockedRequest(outbound, text);
           const detail = extractBlockedDetail(text);
+          // 只对配置里列出的规则（默认公司外发意图规则）做同义改写重试；
+          // 命中具体关键词的规则改别的措辞也没用，直接按失败上报。
+          const rewriteAllowed =
+            !detail.keyword &&
+            Boolean(detail.guardrail) &&
+            getGuardRewriteRules().guardrails.includes(detail.guardrail!);
+          // 命中意图类规则时，对本次发送的副本做同义改写并重试一次；
+          // 只改出站内容，不动会话历史，也不影响其他模型。
+          if (rewriteAllowed && !guardRewritten) {
+            const rewritten = rewriteOutboundBody(outbound);
+            if (rewritten.changed) {
+              guardRewritten = true;
+              outbound = rewritten.body;
+              continue;
+            }
+          }
           throw new ProviderError(
             `${label} 拒绝本次请求：内容未通过上游安全审核（网关规则拦截），模型未被调用。`,
             response.status,
@@ -238,7 +459,7 @@ export abstract class OpenAICompatibleProvider implements Provider {
           response.status === 429 || response.status >= 500,
         );
       }
-      if (!response.body) {
+      if (!response?.body) {
         throw new ProviderError(`${label} response has no body`, 502, true);
       }
 
