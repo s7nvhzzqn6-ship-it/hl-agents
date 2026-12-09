@@ -36,6 +36,8 @@ export { fail, InputError, PathFailure, assertAllowedUrl } from "./tools/index.t
 export { atomicWrite, resolveWorkspacePath } from "./tools/index.ts";
 export {
   isWslUncPath,
+  isWslBashLauncher,
+  resolveWindowsBash,
   runtimeWorkspace,
   wslAvailable,
   wslDirectoryExists,

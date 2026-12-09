@@ -18,6 +18,8 @@ export { redactKeyword, redactSecrets } from "./redact.ts";
 export { PathFailure, resolveWorkspacePath, atomicWrite } from "./paths.ts";
 export {
   isWslUncPath,
+  isWslBashLauncher,
+  resolveWindowsBash,
   runtimeWorkspace,
   wslAvailable,
   wslDirectoryExists,

@@ -287,3 +287,52 @@ export function runtimeWorkspace(
   if (environment !== "wsl" || isWslUncPath(workspace)) return workspace;
   return wslLinuxToUnc(workspace, distro);
 }
+
+/** System32 与 WindowsApps 下的 bash.exe 是 WSL 启动器，不是 Git Bash */
+const WSL_BASH_LAUNCHER =
+  /(?:^|[\\/])windows[\\/]system32[\\/]bash\.exe$|(?:^|[\\/])windowsapps[\\/]bash\.exe$/i;
+
+export function isWslBashLauncher(file: string): boolean {
+  return WSL_BASH_LAUNCHER.test(file.trim());
+}
+
+/**
+ * 解析宿主 Git Bash 路径（仅 Windows 有意义，其他平台直接用 PATH 里的 bash）。
+ *
+ * Windows 的 PATH 里通常只有 <git>\cmd，直接 spawn("bash") 会命中 System32 的
+ * WSL 启动器：命令被悄悄送进 WSL，路径变成 /mnt/...，Windows 工具链全部不可用。
+ * 这里跳过 WSL 启动器，再从 git.exe 反推 <git>\bin\bash.exe。
+ * 找不到时返回 undefined，由调用方给出明确提示，避免静默跑错环境。
+ */
+export function resolveWindowsBash(): string | undefined {
+  if (process.platform !== "win32") return "bash";
+  const explicit = process.env.HL_BASH_PATH?.trim();
+  if (explicit && existsSync(explicit)) return explicit;
+  const dirs = (process.env.PATH ?? "").split(path.delimiter).filter(Boolean);
+  for (const dir of dirs) {
+    const candidate = path.join(dir, "bash.exe");
+    if (existsSync(candidate) && !isWslBashLauncher(candidate)) return candidate;
+  }
+  for (const dir of dirs) {
+    if (!existsSync(path.join(dir, "git.exe"))) continue;
+    const root = path.dirname(dir);
+    for (const candidate of [
+      path.join(root, "bin", "bash.exe"),
+      path.join(root, "usr", "bin", "bash.exe"),
+    ]) {
+      if (existsSync(candidate)) return candidate;
+    }
+  }
+  // 从 Explorer / GUI 启动时 PATH 可能不含 Git，再试常见安装位置
+  const fallbacks = [
+    "C:\\Program Files\\Git\\bin\\bash.exe",
+    "C:\\Program Files (x86)\\Git\\bin\\bash.exe",
+  ];
+  if (process.env.LOCALAPPDATA) {
+    fallbacks.push(path.join(process.env.LOCALAPPDATA, "Programs", "Git", "bin", "bash.exe"));
+  }
+  for (const candidate of fallbacks) {
+    if (existsSync(candidate)) return candidate;
+  }
+  return undefined;
+}

@@ -82,7 +82,7 @@ pnpm desktop
 ```
 
 - 全局配置：`C:\Users\<你>\.hl\config.yaml`；项目内 `.hl\config.yaml` 覆盖它。
-- `bash` 工具使用 PATH 中的 Git Bash；不可用时桌面内嵌模式自动关闭，也可用 `HL_DESKTOP_BASH=0` 强制关闭。
+- `bash` 工具使用 Git Bash（Windows 宿主环境）；会跳过 `C:\Windows\System32\bash.exe` 这类 WSL 启动器，找不到 `bash.exe` 时从 PATH 里的 `git.exe` 反推 `<Git>\bin\bash.exe`。仍无法定位时用 `HL_BASH_PATH` 指定完整路径；`HL_DESKTOP_BASH=0` 可强制关闭。
 - 工作目录支持选择运行环境：Windows（Git Bash）或 WSL（Linux 环境）。在「Bot 设置 → 工作区」或「全局设置 → 通用 → 默认工作区」切换；WSL 下需填写发行版内的 Linux 绝对路径（如 `/home/you/project`）。默认使用系统默认 WSL 发行版（自动检测），可用 `HL_WSL_DISTRO` 指定其它发行版。
   - `bash` 工具通过 `wsl.exe -d <发行版>` 在 Linux 里执行；文件工具经 `\\wsl$\<发行版>\...` UNC 路径访问同一目录。
   - 编码执行手（pi / CodeBuddy）也按 Bot 的环境切换：WSL 下 pi-acp 与 pi 在 WSL 里启动，MCP 配置、技能目录、`PI_ACP_PI_COMMAND` 脚本全部使用 Linux 路径。首次使用需在 WSL 内安装执行手：打开 Bot 设置 → 执行手，切到该 Bot 的 WSL 环境后点「安装」（会装到 WSL 的 `~/.hl/code-agents`）。WSL 里需有 `node`/`npm`；pi 本体可用 `npm i -g @earendil-works/pi-coding-agent` 安装。

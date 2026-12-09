@@ -2,7 +2,7 @@ import { spawn } from "node:child_process";
 import type { Tool, ToolResult } from "@hl/agent-core";
 import { asObject, fail, InputError, optionalNumber, requiredString, truncateUtf8 } from "./input.ts";
 import { redactSecrets } from "./redact.ts";
-import { wslDistro, wslEnv, wslUncToLinux, type WorkspaceEnvironment } from "./wsl.ts";
+import { resolveWindowsBash, wslDistro, wslEnv, wslUncToLinux, type WorkspaceEnvironment } from "./wsl.ts";
 
 const MAX_CAPTURE_BYTES = 1024 * 1024;
 const MAX_CONTENT_BYTES = 64 * 1024;
@@ -195,6 +195,16 @@ async function runCommand(
       `WSL 工作目录必须是 Linux 绝对路径或 \\\\wsl$\\ UNC 路径：${workspace}`,
     );
   }
+  // 宿主环境必须用 Git Bash：直接 spawn("bash") 在 Windows 上会命中
+  // System32 的 WSL 启动器，命令被悄悄送进 WSL，路径和工具链全变。
+  const bashPath = environment === "wsl" ? "bash" : resolveWindowsBash();
+  if (!bashPath) {
+    return fail(
+      "BASH_NOT_FOUND",
+      "未找到 Git Bash。请安装 Git for Windows，或用 HL_BASH_PATH 指定 Git Bash 的 bash.exe " +
+        "（不要指向 C:\\Windows\\System32\\bash.exe，那是 WSL 启动器）。",
+    );
+  }
   const env: NodeJS.ProcessEnv = {
     ...process.env,
     HOME: linuxCwd,
@@ -220,11 +230,13 @@ async function runCommand(
               windowsHide: true,
             },
           )
-        : spawn("bash", ["--noprofile", "--norc", "-c", command], {
+        : spawn(bashPath, ["--noprofile", "--norc", "-c", command], {
             cwd: workspace,
             env,
-            detached: true,
+            // Windows 上 detached 会脱离父控制台并新建窗口，且不能用进程组信号收尾
+            detached: process.platform !== "win32",
             stdio: ["ignore", "pipe", "pipe"],
+            windowsHide: true,
           });
 
     let stdout = "";
@@ -236,6 +248,18 @@ async function runCommand(
 
     const killGroup = (): void => {
       if (!child.pid) return;
+      // Windows 没有进程组信号，用 taskkill /T 结束整棵进程树
+      if (process.platform === "win32") {
+        try {
+          spawn("taskkill", ["/pid", String(child.pid), "/T", "/F"], {
+            stdio: "ignore",
+            windowsHide: true,
+          });
+        } catch {
+          child.kill();
+        }
+        return;
+      }
       try {
         process.kill(-child.pid, "SIGKILL");
       } catch {
