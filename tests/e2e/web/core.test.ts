@@ -997,7 +997,7 @@ test("web: create a second bot and keep conversations isolated", async () => {
   }
 });
 
-test("web: user inbox records replies and failures with unread counts", async () => {
+test("web: user inbox records failures but not normal replies", async () => {
   const workspace = await mkdtemp(path.join(os.tmpdir(), "hl-web-inbox-"));
   const dataDir = path.join(workspace, "web");
   let server: RunningWebServer | null = null;
@@ -1024,6 +1024,7 @@ test("web: user inbox records replies and failures with unread counts", async ()
       return response.status;
     };
 
+    // 第一个 turn 正常完成：只留在历史里，不进收件箱
     assert.equal(await send("ct-inbox-ok"), 202);
     await waitForTurns(server, headers, 1);
 
@@ -1031,7 +1032,7 @@ test("web: user inbox records replies and failures with unread counts", async ()
     assert.equal(await send("ct-inbox-fail"), 202);
     await waitForTurns(server, headers, 2);
 
-    // inbox 写入与 turn 落盘异步完成，轮询等待两条条目
+    // inbox 写入与 turn 落盘异步完成，轮询等待失败条目
     let view: {
       entries: Array<{ type: string; read: boolean; title: string; botId: string }>;
       unreadTotal: number;
@@ -1041,25 +1042,31 @@ test("web: user inbox records replies and failures with unread counts", async ()
         entries: Array<{ type: string; read: boolean; title: string; botId: string }>;
         unreadTotal: number;
       };
-      if (current.unreadTotal >= 2) {
+      if (current.unreadTotal >= 1) {
         view = current;
         break;
       }
       await new Promise((resolve) => setTimeout(resolve, 100));
     }
-    assert.ok(view, "inbox should have two entries");
-    assert.equal(view!.unreadTotal, 2);
+    assert.ok(view, "failure should produce one inbox entry");
+    // 给可能迟到的写入留时间，确认成功回复确实没有重复入箱
+    await new Promise((resolve) => setTimeout(resolve, 200));
+    const settled = (await (await fetch(server.url + "/api/inbox", { headers })).json()) as {
+      entries: Array<{ type: string; read: boolean; title: string; botId: string }>;
+      unreadTotal: number;
+    };
+    assert.equal(settled.unreadTotal, 1);
     assert.deepEqual(
-      view!.entries.map((entry) => entry.type).sort(),
-      ["failure", "reply"],
+      settled.entries.map((entry) => entry.type),
+      ["failure"],
     );
-    assert.ok(view!.entries.some((entry) => entry.title.includes("inbox reply body")));
+    assert.ok(!settled.entries.some((entry) => entry.title.includes("inbox reply body")));
 
     const bots = (await (await fetch(server.url + "/api/bots", { headers })).json()) as Array<{
       id: string;
       unread: number;
     }>;
-    assert.equal(bots[0]?.unread, 2);
+    assert.equal(bots[0]?.unread, 1);
 
     const marked = (await (
       await fetch(server.url + "/api/inbox/read", {
@@ -1069,6 +1076,70 @@ test("web: user inbox records replies and failures with unread counts", async ()
       })
     ).json()) as { unreadTotal: number };
     assert.equal(marked.unreadTotal, 0);
+  } finally {
+    await server?.close().catch(() => undefined);
+    await rm(workspace, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 });
+  }
+});
+
+test("web: inbox prunes legacy duplicate replies on startup", async () => {
+  const workspace = await mkdtemp(path.join(os.tmpdir(), "hl-web-inbox-prune-"));
+  const dataDir = path.join(workspace, "web");
+  let server: RunningWebServer | null = null;
+  try {
+    await mkdir(dataDir, { recursive: true });
+    const inboxFile = path.join(dataDir, "inbox.json");
+    const legacyEntries = [
+      {
+        id: "inbox-turn-legacy",
+        botId: "main",
+        type: "reply",
+        title: "main：旧的重复回复",
+        turnId: "turn-legacy",
+        createdAt: 1,
+        read: false,
+      },
+      {
+        id: "inbox-backfill-keep",
+        botId: "main",
+        type: "reply",
+        title: "未读 · 未能写回对话，已放进收件箱 · 兜底结果",
+        turnId: "turn-keep",
+        createdAt: 2,
+        read: true,
+      },
+      {
+        id: "inbox-turn-failure",
+        botId: "main",
+        type: "failure",
+        title: "main 未能完成回复（failed）",
+        turnId: "turn-failure",
+        createdAt: 3,
+        read: true,
+      },
+    ];
+    await writeFile(inboxFile, JSON.stringify(legacyEntries, null, 2));
+
+    server = await start(workspace, dataDir, new FakeProvider([]));
+    const cookie = await authCookie(server);
+    const headers = { "Content-Type": "application/json", Cookie: cookie };
+
+    const view = (await (await fetch(server.url + "/api/inbox", { headers })).json()) as {
+      entries: Array<{ id: string }>;
+      unreadTotal: number;
+    };
+    assert.deepEqual(
+      view.entries.map((entry) => entry.id),
+      ["inbox-backfill-keep", "inbox-turn-failure"],
+    );
+    assert.equal(view.unreadTotal, 0);
+
+    // 旧条目不仅不再展示，也从 inbox.json 里删掉了
+    const persisted = JSON.parse(await readFile(inboxFile, "utf8")) as Array<{ id: string }>;
+    assert.deepEqual(
+      persisted.map((entry) => entry.id),
+      ["inbox-backfill-keep", "inbox-turn-failure"],
+    );
   } finally {
     await server?.close().catch(() => undefined);
     await rm(workspace, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 });
@@ -1161,25 +1232,13 @@ test("web: @mention routes the message to the target bot", async () => {
     assert.ok(shadow, "shadow turn should carry the target bot's full reply");
     assert.equal(shadow!.turns[0]?.assistant?.content, "helper ack");
 
-    // 委托结果已回填到主对话：收件箱只留已读记录，不制造未读
-    let delegatedInbox: {
+    // 委托结果已回填到主对话，历史里可见，收件箱不再重复记录
+    const delegatedInbox = (await (await fetch(server.url + "/api/inbox", { headers })).json()) as {
       entries: Array<{ read: boolean; botId: string }>;
       unreadTotal: number;
-    } | null = null;
-    for (let attempt = 0; attempt < 50; attempt += 1) {
-      const current = (await (await fetch(server.url + "/api/inbox", { headers })).json()) as {
-        entries: Array<{ read: boolean; botId: string }>;
-        unreadTotal: number;
-      };
-      if (current.entries.length > 0) {
-        delegatedInbox = current;
-        break;
-      }
-      await new Promise((resolve) => setTimeout(resolve, 100));
-    }
-    assert.ok(delegatedInbox, "delegation result should still be recorded in inbox");
-    assert.equal(delegatedInbox!.unreadTotal, 0);
-    assert.ok(delegatedInbox!.entries.every((entry) => entry.read));
+    };
+    assert.equal(delegatedInbox.unreadTotal, 0);
+    assert.equal(delegatedInbox.entries.length, 0);
 
     // 不匹配的 @ 提及 → 留在当前 Bot 正常执行
     const unrouted = await fetch(server.url + BOT + "/turns", {

@@ -87,7 +87,7 @@ export function InboxPanel({
     <div className="flex items-center justify-between gap-3">
       <span className="min-w-0 flex-1 truncate text-[11px] text-zinc-500">
         {unreadTotal > 0 ? `${unreadTotal} 条未读 · ` : ""}
-        看到某个 Bot 的回复（包括当前对话里直接显示的回复）会自动标记为已读。
+        这里只收无法写回对话的结果和需要你处理的失败，普通回复在对话历史里看。
       </span>
       <button
         type="button"
@@ -113,7 +113,9 @@ export function InboxPanel({
           <div className="flex flex-col items-center gap-2 px-3 py-12 text-center">
             <InboxIcon size={28} />
             <p className="text-[13px] text-zinc-600">收件箱是空的</p>
-            <p className="text-[11px] text-zinc-500">其他 Bot 完成回复或失败时，结果会出现在这里。</p>
+            <p className="text-[11px] text-zinc-500">
+              后台结果无法写回对话、或回复失败需要处理时才会出现在这里。
+            </p>
           </div>
         ) : (
           entries.map((entry) => (
@@ -156,7 +158,7 @@ export function InboxPanel({
                     }}
                     className="rounded-lg border border-black/10 px-2 py-1 text-[11px] text-zinc-700 transition hover:bg-black/[0.04] disabled:opacity-40"
                   >
-                    查看回复
+                    查看
                   </button>
                   {!entry.read ? (
                     <button
@@ -193,8 +195,8 @@ export function InboxPanel({
       title="收件箱"
       subtitle={
         unreadTotal > 0
-          ? `${unreadTotal} 条未读 · 其他 Bot 的回复与失败通知`
-          : "其他 Bot 的回复与失败通知"
+          ? `${unreadTotal} 条未读 · 无法写回对话的结果与失败`
+          : "无法写回对话的结果与失败"
       }
       onClose={onClose}
       wide

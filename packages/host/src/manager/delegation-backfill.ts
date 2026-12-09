@@ -42,11 +42,6 @@ export interface BackfillCtx {
   saveNow(state: BackfillState): Promise<void>;
   collectDelegationFiles(targetId: string, targetTurn: TurnView): Promise<TurnFileView[]>;
   appendTurnEnd(state: BackfillState, turn: TurnView): Promise<void>;
-  appendInboxTurnEnd(
-    state: BackfillState,
-    turn: TurnView,
-    options?: { read?: boolean },
-  ): Promise<void>;
   broadcastHost(event: HostEvent): void;
   broadcast(state: BackfillState, make: (seq: number) => ServerEvent): void;
   metaOf(state: BackfillState): ConversationMeta;
@@ -203,8 +198,7 @@ export function createDelegationBackfill(): DelegationBackfillBook {
     from.record.messages.push(note);
     await ctx.saveNow(from);
     await ctx.appendTurnEnd(from, turn);
-    // 回填结果已经显示在发起方对话里，写进 Inbox 只作回看，不算未读
-    await ctx.appendInboxTurnEnd(from, turn, { read: true });
+    // 结果已经写回发起方对话，历史里可见，不再重复写进 Inbox
     ctx.broadcastHost({ type: "bot.changed", id: pending.fromBotId, action: "turn.ended" });
     ctx.broadcast(from, (seq) => ({
       type: "conversation",

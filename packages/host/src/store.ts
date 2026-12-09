@@ -102,6 +102,18 @@ export interface InboxEntry {
   read: boolean;
 }
 
+/**
+ * 旧版本把每个成功回复都写进 Inbox（id 为 `inbox-<turnId>`），内容与对话历史重复。
+ * 委派兜底的 `inbox-backfill-*` 是真正需要保留的回复条目。
+ */
+export function isLegacyInboxReply(entry: InboxEntry): boolean {
+  return (
+    entry.type === "reply" &&
+    entry.id.startsWith("inbox-") &&
+    !entry.id.startsWith("inbox-backfill-")
+  );
+}
+
 const SAFE_ID = /^[A-Za-z0-9._:-]+$/;
 
 function assertSafe(value: string, label: string): void {
@@ -385,6 +397,14 @@ export class InboxStore {
 
   async list(): Promise<InboxEntry[]> {
     return this.chain.then(() => this.load()).catch(() => [] as InboxEntry[]);
+  }
+
+  /** 一次性清理旧版本遗留的重复回复条目；没有可清理项时不重写文件 */
+  async pruneLegacyTurnReplies(): Promise<InboxEntry[]> {
+    const entries = await this.chain.then(() => this.load()).catch(() => [] as InboxEntry[]);
+    const kept = entries.filter((entry) => !isLegacyInboxReply(entry));
+    if (kept.length === entries.length) return entries;
+    return this.write(kept);
   }
 
   async markRead(id: string): Promise<InboxEntry[]> {

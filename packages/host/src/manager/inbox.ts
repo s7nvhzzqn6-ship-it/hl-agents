@@ -1,5 +1,6 @@
 import type { HostEvent, InboxEntryView, InboxView, TurnView } from "@hl/protocol";
 import type { ConversationState } from "../manager.ts";
+import { isLegacyInboxReply } from "../store.ts";
 import type { InboxStore } from "../store.ts";
 
 /** 收件箱视图与未读计数需要的 BotManager 能力。 */
@@ -14,7 +15,7 @@ interface Ctx {
 
 export const inboxApi = {
   async inboxView(this: Ctx): Promise<InboxView> {
-    const entries = await this.inbox.list();
+    const entries = (await this.inbox.list()).filter((entry) => !isLegacyInboxReply(entry));
     const unread: Record<string, number> = {};
     let unreadTotal = 0;
     for (const entry of entries) {
@@ -40,44 +41,39 @@ export const inboxApi = {
     return this.inboxView();
   },
 
-  /** Turn 结束时写入用户 Inbox：完成 → 回复；失败/中断 → 失败送达 */
+  /**
+   * Turn 结束时只把失败/中断写进 Inbox：这些需要用户处理。
+   * 正常回复已在对话历史里，不再复制一份到收件箱。
+   */
   async appendInboxTurnEnd(
     this: Ctx,
     state: ConversationState,
     turn: TurnView,
-    options: { read?: boolean } = {},
   ): Promise<void> {
     // 内部轮与委托目标轮的结果都会回到发起方对话，不该再制造未读
     if (turn.internal || turn.forwardedBy) return;
-    const read = options.read ?? false;
+    if (turn.status === "done") return;
     const botName = state.profile.name;
-    const isFailure = turn.status !== "done";
-    const title = isFailure
-      ? `${botName} 未能完成回复（${turn.errorCode ?? turn.status}）`
-      : `${botName}：${(turn.assistant?.content ?? "").trim().split("\n")[0].slice(0, 60) || "已回复"}`;
-    let appended = false;
+    const title = `${botName} 未能完成回复（${turn.errorCode ?? turn.status}）`;
     try {
       await this.inbox.append({
         id: "inbox-" + turn.id,
         botId: turn.botId,
-        type: isFailure ? "failure" : "reply",
+        type: "failure",
         title,
         turnId: turn.id,
         createdAt: turn.endedAt ?? Date.now(),
-        read,
+        read: false,
       });
-      appended = true;
     } catch {
       // Inbox 落盘失败时不能只加内存计数，否则会出现没有条目的“幽灵未读”
+      return;
     }
-    if (!appended) return;
-    if (!read) {
-      this.inboxUnread.set(turn.botId, (this.inboxUnread.get(turn.botId) ?? 0) + 1);
-    }
+    this.inboxUnread.set(turn.botId, (this.inboxUnread.get(turn.botId) ?? 0) + 1);
     this.broadcastHost({
       type: "inbox.changed",
       id: turn.botId,
-      action: read ? "read" : "appended",
+      action: "appended",
     });
   },
 

@@ -650,6 +650,7 @@ export class BotManager {
     for (const state of this.states.values()) {
       this.scheduleConsolidation(state);
     }
+    await this.inbox.pruneLegacyTurnReplies();
     await this.recomputeUnread();
   }
 
@@ -1561,8 +1562,6 @@ export class BotManager {
       saveNow: (state) => this.saveNow(state as ConversationState),
       collectDelegationFiles: (targetId, turn) => this.collectDelegationFiles(targetId, turn),
       appendTurnEnd: (state, turn) => this.appendTurnEnd(state as ConversationState, turn),
-      appendInboxTurnEnd: (state, turn, options) =>
-        this.appendInboxTurnEnd(state as ConversationState, turn, options),
       broadcastHost: (event) => this.broadcastHost(event),
       broadcast: (state, make) => this.broadcast(state as ConversationState, make),
       metaOf: (state) => this.metaOf(state as ConversationState),
