@@ -1347,20 +1347,24 @@ export class BotManager {
   ): Promise<{ text: string; hits: LearningRecallHit[]; rules: string[] }> {
     const search = query.trim().slice(0, 500);
     if (!search) return { text: "", hits: [], rules: [] };
-    const lessons = await this.retrievalCache.get(
-      `lessons|${state.record.botId}|${search}`,
-      60_000,
-      () =>
-        recallLessons(this.knowledge, {
-          botId: state.record.botId,
-          query: search,
-          limit: 2,
-        }),
-    );
     const config = await this.learningConfig.read(state.record.botId).catch(() => null);
     const trial = config?.rules
       ? await this.learningRules.injectionFor(state.record.botId).catch(() => ({ text: "", ids: [] }))
       : { text: "", ids: [] };
+    const emptyLessons: Awaited<ReturnType<typeof recallLessons>> = { text: "", hits: [] };
+    const lessons =
+      config?.knowledge === false
+        ? emptyLessons
+        : await this.retrievalCache.get(
+            `lessons|${state.record.botId}|${search}`,
+            60_000,
+            () =>
+              recallLessons(this.knowledge, {
+                botId: state.record.botId,
+                query: search,
+                limit: 2,
+              }),
+          );
     const text = [lessons.text, trial.text].filter(Boolean).join("\n\n");
     return { text, hits: lessons.hits, rules: trial.ids };
   }
@@ -1435,6 +1439,8 @@ export class BotManager {
 
   async updateLearningConfig(botId: string, patch: Partial<LearningConfig>): Promise<LearningConfig> {
     const config = await this.learningConfig.write(botId, patch);
+    // 开关变化后立刻丢掉旧的召回缓存，避免下一轮仍注入切换前的经验。
+    this.retrievalCache.invalidate();
     this.logger?.({ event: "web.learning.config", botId, config });
     return config;
   }

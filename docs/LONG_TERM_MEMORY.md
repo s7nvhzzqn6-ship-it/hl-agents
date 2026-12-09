@@ -45,7 +45,7 @@
 - 试用规则在回合开始前注入动态上下文，明确标注「不是用户指令」；本轮成功且无工具错误、无插话才记一次成功。
 - 同一规则客观重复 ≥2 次、连续成功 ≥3 次且没有失败，才会写进 `SOUL.md` 末尾的 `<!-- hl:learned:start -->` / `<!-- hl:learned:end -->` 受管区块；人格正文不动，最多 12 条 / 1500 字。
 - 写 SOUL 前把原文件快照到 `learning/soul/`，保留 10 份；同一 Bot 写入后有 10 回合冷却，避免频繁破坏 system prompt 前缀缓存。
-- `learning/config.json` 可分别关闭 `rules`、`autoSkills`；`GET /api/bots/<id>/learning` 查看规则与升级记录，`PATCH .../learning/config` 改开关，`POST .../learning/soul-rollback` 回滚最近一次 SOUL 写入并淘汰相应规则。
+- `learning/config.json` 可分别关闭 `knowledge`、`rules`、`autoSkills`；关闭 `knowledge` 会同时停止复盘沉淀和回合前召回，用于做「学习开 / 关」对照。`GET /api/bots/<id>/learning` 查看规则与升级记录，`PATCH .../learning/config` 改开关，`POST .../learning/soul-rollback` 回滚最近一次 SOUL 写入并淘汰相应规则。
 
 ### 自动升级技能
 

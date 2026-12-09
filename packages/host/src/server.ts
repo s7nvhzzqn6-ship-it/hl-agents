@@ -1580,6 +1580,7 @@ async function routeApi(
       if (segments.length === 5 && segments[4] === "config" && method === "PATCH") {
         const body = await readJson(req);
         sendJson(res, 200, await ctx.manager.updateLearningConfig(botId, {
+          knowledge: typeof body.knowledge === "boolean" ? body.knowledge : undefined,
           rules: typeof body.rules === "boolean" ? body.rules : undefined,
           autoSkills: typeof body.autoSkills === "boolean" ? body.autoSkills : undefined,
         }));

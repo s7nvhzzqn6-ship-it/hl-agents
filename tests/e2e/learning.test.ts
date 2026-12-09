@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { mkdtemp, rm } from "node:fs/promises";
+import { mkdtemp, readFile, rm } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import type { CompletionRequest, Provider, ProviderEvent } from "@hl/ai";
@@ -197,6 +197,85 @@ test("web learning: failed turn is reflected into knowledge and recalled next tu
   }
 });
 
+test("web learning: knowledge switch disables reflection and recall", async () => {
+  const workspace = await mkdtemp(path.join(os.tmpdir(), "hl-web-learning-off-"));
+  const dataDir = path.join(workspace, "web");
+  let server: RunningWebServer | null = null;
+  try {
+    const provider = new ScriptedProvider([
+      [
+        {
+          type: "tool_call",
+          call: {
+            id: "call-off",
+            name: "bash",
+            arguments: JSON.stringify({ command: "node missing.js" }),
+          },
+        },
+        { type: "done", stopReason: "tool_use" },
+      ],
+      reply("第一次完成"),
+      reply("第二次完成"),
+    ]);
+    server = await start(workspace, dataDir, provider);
+    const cookie = await authCookie(server);
+    const headers = { "Content-Type": "application/json", Cookie: cookie };
+    const patched = await fetch(server.url + BOT + "/learning/config", {
+      method: "PATCH",
+      headers,
+      body: JSON.stringify({ knowledge: false }),
+    });
+    assert.equal(patched.status, 200);
+
+    const first = await fetch(server.url + BOT + "/turns", {
+      method: "POST",
+      headers,
+      body: JSON.stringify({ input: "跑一下 missing.js", clientTurnId: "ct-off-1" }),
+    });
+    assert.equal(first.status, 202);
+    const started = (await first.json()) as { turnId: string };
+    await waitForTurns(server, headers, 1);
+    await waitForFile(
+      path.join(
+        dataDir,
+        "bots-registry",
+        "main",
+        "learning",
+        "traces",
+        started.turnId + ".json",
+      ),
+      "turn trace",
+      (text) => text.includes('"turnId"'),
+    );
+    await new Promise((resolve) => setTimeout(resolve, 1_500));
+
+    const view = (await (await fetch(server.url + BOT + "/learning", { headers })).json()) as {
+      audit: unknown[];
+    };
+    assert.deepEqual(view.audit, []);
+    const index = await readFile(
+      path.join(dataDir, "bots-registry", "main", "knowledge", "INDEX.md"),
+      "utf8",
+    ).catch(() => "");
+    assert.doesNotMatch(index, /missing\.js/);
+
+    const second = await fetch(server.url + BOT + "/turns", {
+      method: "POST",
+      headers,
+      body: JSON.stringify({ input: "再跑一下 missing.js", clientTurnId: "ct-off-2" }),
+    });
+    assert.equal(second.status, 202);
+    await waitForTurns(server, headers, 2);
+    const userMessage = provider.requests.at(-1)?.messages
+      .filter((message) => message.role === "user")
+      .at(-1);
+    assert.doesNotMatch(userMessage?.content ?? "", /自动召回的经验/);
+  } finally {
+    await server?.close().catch(() => undefined);
+    await rm(workspace, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 });
+  }
+});
+
 test("web learning: exposes state, config switch and SOUL rollback API", async () => {
   const workspace = await mkdtemp(path.join(os.tmpdir(), "hl-web-learning-api-"));
   let server: RunningWebServer | null = null;
@@ -215,7 +294,7 @@ test("web learning: exposes state, config switch and SOUL rollback API", async (
       deadLetters: unknown[];
       soul: { managed: number; snapshots: number };
     };
-    assert.deepEqual(view.config, { rules: true, autoSkills: true });
+    assert.deepEqual(view.config, { knowledge: true, rules: true, autoSkills: true });
     assert.deepEqual(view.rules, []);
     assert.deepEqual(view.promotions, []);
     assert.deepEqual(view.audit, []);
@@ -272,11 +351,15 @@ test("web learning: exposes state, config switch and SOUL rollback API", async (
     const patched = await fetch(server.url + BOT + "/learning/config", {
       method: "PATCH",
       headers,
-      body: JSON.stringify({ rules: false }),
+      body: JSON.stringify({ rules: false, knowledge: false }),
     });
     assert.equal(patched.status, 200);
-    const config = (await patched.json()) as { rules: boolean; autoSkills: boolean };
-    assert.deepEqual(config, { rules: false, autoSkills: true });
+    const config = (await patched.json()) as {
+      knowledge: boolean;
+      rules: boolean;
+      autoSkills: boolean;
+    };
+    assert.deepEqual(config, { knowledge: false, rules: false, autoSkills: true });
     const reread = await fetch(server.url + BOT + "/learning", { headers });
     assert.deepEqual(((await reread.json()) as { config: unknown }).config, config);
 

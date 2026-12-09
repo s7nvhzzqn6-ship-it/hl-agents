@@ -93,6 +93,7 @@ export function LearningTab({
             <div className="space-y-2">
               {(
                 [
+                  ["knowledge", "经验沉淀", "复盘失败并召回 pitfall / runbook；关闭后不再积累或召回经验"],
                   ["rules", "行为规则", "客观重复失败后才进入试用，验证通过才写入人格"],
                   ["autoSkills", "技能自动升级", "成功复用的 runbook 可升级为自建技能并继续改写"],
                 ] as const

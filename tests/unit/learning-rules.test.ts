@@ -86,15 +86,23 @@ test("试用规则：泛化做法与注入文本被拒绝，连续失败自动�
   }
 });
 
-test("学习开关：默认开启，可分别关闭规则与自动技能", async () => {
+test("学习开关：默认开启，可分别关闭经验沉淀、规则与自动技能", async () => {
   const root = await mkdtemp(path.join(os.tmpdir(), "hl-learning-config-"));
   try {
     const store = new LearningConfigStore(root);
-    assert.deepEqual(await store.read("main"), { rules: true, autoSkills: true });
-    const updated = await store.write("main", { rules: false });
-    assert.deepEqual(updated, { rules: false, autoSkills: true });
-    assert.deepEqual(await store.read("main"), { rules: false, autoSkills: true });
-    assert.deepEqual(await store.read("other"), { rules: true, autoSkills: true });
+    assert.deepEqual(await store.read("main"), {
+      knowledge: true,
+      rules: true,
+      autoSkills: true,
+    });
+    const updated = await store.write("main", { knowledge: false, rules: false });
+    assert.deepEqual(updated, { knowledge: false, rules: false, autoSkills: true });
+    assert.deepEqual(await store.read("main"), { knowledge: false, rules: false, autoSkills: true });
+    assert.deepEqual(await store.read("other"), {
+      knowledge: true,
+      rules: true,
+      autoSkills: true,
+    });
   } finally {
     await rm(root, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 });
   }

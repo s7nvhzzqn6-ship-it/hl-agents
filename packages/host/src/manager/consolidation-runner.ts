@@ -250,6 +250,10 @@ async function applyReflectItem(
   if (!turnId) return;
   if (signal.aborted) throw new Error("aborted");
   const botId = state.record.botId;
+  const config: LearningConfig = await ctx.learningConfig
+    .read(botId)
+    .catch(() => ({ ...DEFAULT_LEARNING_CONFIG }));
+  if (!config.knowledge) return;
   const trace: TurnTrace | null = await ctx.learning.readTrace(botId, turnId);
   if (!trace) return;
 
@@ -276,9 +280,6 @@ async function applyReflectItem(
     ctx.retrievalCache.invalidate();
   }
 
-  const config: LearningConfig = await ctx.learningConfig
-    .read(botId)
-    .catch(() => ({ ...DEFAULT_LEARNING_CONFIG }));
   const auditLearning = (
     record: {
       action:
@@ -507,6 +508,10 @@ export const consolidationRunner = {
     trace: TurnTrace,
   ): Promise<void> {
     if (this.isClosing()) return;
+    const config: LearningConfig = await this.learningConfig
+      .read(state.record.botId)
+      .catch(() => ({ ...DEFAULT_LEARNING_CONFIG }));
+    if (!config.knowledge) return;
     if (
       (trace.lessons?.length ?? 0) === 0 &&
       (trace.rules?.length ?? 0) === 0 &&

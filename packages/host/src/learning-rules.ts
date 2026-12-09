@@ -49,13 +49,19 @@ export interface RuleUpsertResult {
 }
 
 export interface LearningConfig {
+  /** 是否允许沉淀 pitfall / runbook，并在后续回合召回 */
+  knowledge: boolean;
   /** 是否允许生成、注入、物化试用规则 */
   rules: boolean;
   /** 是否允许把成功的 runbook 升级为自建技能，并继续改写该技能 */
   autoSkills: boolean;
 }
 
-export const DEFAULT_LEARNING_CONFIG: LearningConfig = { rules: true, autoSkills: true };
+export const DEFAULT_LEARNING_CONFIG: LearningConfig = {
+  knowledge: true,
+  rules: true,
+  autoSkills: true,
+};
 
 const MIN_TRIGGER = 4;
 const MAX_TRIGGER = 120;
@@ -362,6 +368,10 @@ export class LearningConfigStore {
     try {
       const raw = JSON.parse(await readFile(this.file(botId), "utf8")) as Partial<LearningConfig>;
       return {
+        knowledge:
+          typeof raw?.knowledge === "boolean"
+            ? raw.knowledge
+            : DEFAULT_LEARNING_CONFIG.knowledge,
         rules: typeof raw?.rules === "boolean" ? raw.rules : DEFAULT_LEARNING_CONFIG.rules,
         autoSkills:
           typeof raw?.autoSkills === "boolean"
@@ -377,6 +387,8 @@ export class LearningConfigStore {
     return await this.serial(botId, async () => {
       const current = await this.read(botId);
       const next: LearningConfig = {
+        knowledge:
+          typeof patch.knowledge === "boolean" ? patch.knowledge : current.knowledge,
         rules: typeof patch.rules === "boolean" ? patch.rules : current.rules,
         autoSkills:
           typeof patch.autoSkills === "boolean" ? patch.autoSkills : current.autoSkills,

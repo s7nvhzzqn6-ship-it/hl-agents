@@ -1499,6 +1499,8 @@ export interface McpImportResultView {
 
 /** 自学习状态：单个 Bot 维度，供 Bot 设置页排查和回滚 */
 export interface LearningConfigView {
+  /** 是否允许沉淀 pitfall / runbook，并在后续回合召回 */
+  knowledge: boolean;
   /** 是否允许生成、注入、物化试用规则 */
   rules: boolean;
   /** 是否允许把成功的 runbook 升级为自建技能，并继续改写该技能 */
