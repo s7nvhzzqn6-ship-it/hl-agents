@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { mkdtemp, readFile, rm, utimes } from "node:fs/promises";
+import { appendFile, mkdtemp, readFile, rm, utimes } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { LearningStore, listTraces } from "@hl/host";
@@ -137,6 +137,30 @@ test("learning store: prunes traces by count", async () => {
     await store.prune("main");
     const traces = await listTraces(store, "main", 10);
     assert.equal(traces.length, 1);
+  } finally {
+    await rm(root, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 });
+  }
+});
+
+test("learning store: reads audit newest first and skips corrupt lines", async () => {
+  const root = await mkdtemp(path.join(os.tmpdir(), "hl-learning-audit-"));
+  try {
+    const store = new LearningStore(root);
+    await store.audit("main", {
+      turnId: "turn-1",
+      action: "knowledge.write",
+      kind: "pitfall",
+      title: "旧记录",
+    });
+    await store.audit("main", {
+      turnId: "turn-2",
+      action: "rule.materialize",
+      title: "新记录",
+    });
+    await appendFile(store.auditPath("main"), "not json\n", { mode: 0o600 });
+    const all = await store.readAudit("main", 10);
+    assert.deepEqual(all.map((entry) => entry.turnId), ["turn-2", "turn-1"]);
+    assert.equal((await store.readAudit("main", 1))[0]?.turnId, "turn-2");
   } finally {
     await rm(root, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 });
   }

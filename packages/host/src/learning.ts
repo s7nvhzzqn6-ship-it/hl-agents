@@ -354,6 +354,34 @@ export class LearningStore {
     });
   }
 
+  /** 最近若干条学习审计；倒序返回，只供设置页排查。 */
+  async readAudit(botId: string, limit = 30): Promise<LearningAuditRecord[]> {
+    try {
+      const raw = await readFile(this.auditPath(botId), "utf8");
+      const records: LearningAuditRecord[] = [];
+      for (const line of raw.split("\n").reverse()) {
+        if (!line.trim()) continue;
+        try {
+          const parsed = JSON.parse(line) as LearningAuditRecord;
+          if (
+            parsed &&
+            typeof parsed === "object" &&
+            typeof parsed.at === "string" &&
+            typeof parsed.action === "string"
+          ) {
+            records.push(parsed);
+          }
+        } catch {
+          // 损坏的一行不影响其他审计记录
+        }
+        if (records.length >= Math.max(1, limit)) break;
+      }
+      return records;
+    } catch {
+      return [];
+    }
+  }
+
   async readStats(botId: string): Promise<LearningStats> {
     try {
       const raw = JSON.parse(await readFile(this.statsPath(botId), "utf8")) as Partial<LearningStats>;

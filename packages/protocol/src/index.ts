@@ -1496,3 +1496,71 @@ export interface McpImportResultView {
   imported: string[];
   skipped: Array<{ name: string; reason: string }>;
 }
+
+/** 自学习状态：单个 Bot 维度，供 Bot 设置页排查和回滚 */
+export interface LearningConfigView {
+  /** 是否允许生成、注入、物化试用规则 */
+  rules: boolean;
+  /** 是否允许把成功的 runbook 升级为自建技能，并继续改写该技能 */
+  autoSkills: boolean;
+}
+
+export interface LearningRuleView {
+  id: string;
+  trigger: string;
+  action: string;
+  evidence: number;
+  successes: number;
+  failures: number;
+  status: string;
+  lastAt: string;
+}
+
+export interface LearningPromotionView {
+  docId: string;
+  skill: string;
+  revisions: number;
+  at: string;
+}
+
+export interface LearningSoulView {
+  /** SOUL 受管区块内已物化的规则数 */
+  managed: number;
+  /** 受管区块标记是否损坏 */
+  malformed: boolean;
+  /** 可回滚快照数 */
+  snapshots: number;
+}
+
+export interface LearningAuditView {
+  at: string;
+  turnId: string;
+  action: string;
+  kind?: string;
+  target?: string;
+  title?: string;
+  confidence?: string;
+  reason?: string;
+  evidence?: string[];
+}
+
+export interface LearningDeadLetterView {
+  id: string;
+  type: string;
+  createdAt: string;
+  status: string;
+  attempts: number;
+  lastError?: string;
+  nextAttemptAt?: string;
+  /** 只含 Turn / 消息 id 的摘要；不含队列原始 payload 里的用户原话 */
+  detail?: string;
+}
+
+export interface LearningView {
+  config: LearningConfigView;
+  rules: LearningRuleView[];
+  promotions: LearningPromotionView[];
+  soul: LearningSoulView;
+  audit: LearningAuditView[];
+  deadLetters: LearningDeadLetterView[];
+}

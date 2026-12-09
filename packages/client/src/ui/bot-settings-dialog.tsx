@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useState } from "react";
-import type { BotSettingsView, CodeAgentProvider, CodeAgentProviderView, CodeAgentProvidersView, CodeAgentSettings } from "@hl/protocol";
+import type { BotSettingsView, CodeAgentProvider, CodeAgentProviderView, CodeAgentProvidersView, CodeAgentSettings, LearningConfigView, LearningView } from "@hl/protocol";
 import { type BotAvatarColor, type BotAvatarShape, type BotAvatarStyle } from "@hl/protocol";
 import { api } from "../core/index.ts";
 import { preloadPage } from "./app/chunk-preload.ts";
@@ -13,6 +13,7 @@ import { BotAvatar, defaultAvatar } from "./bot-avatar.tsx";
 import { CheckIcon, FolderIcon } from "./icons.tsx";
 import { SoulTab } from "./bot-settings/soul-tab.tsx";
 import { ToolsTab } from "./bot-settings/tools-tab.tsx";
+import { LearningTab } from "./bot-settings/learning-tab.tsx";
 import { DialogShell, Toggle } from "./dialog-shell.tsx";
 import { useDirectoryPicker } from "./use-directory-picker.tsx";
 import { CodeAgentSessionDialog } from "./code-agent-panel.tsx";
@@ -26,7 +27,8 @@ export type BotSettingsTab =
   | "connectors"
   | "mcp"
   | "codeAgent"
-  | "soul";
+  | "soul"
+  | "learning";
 
 function mcpServerOf(toolName: string): string {
   const rest = toolName.startsWith("mcp.") ? toolName.slice(4) : toolName;
@@ -89,6 +91,10 @@ export function BotSettingsDialog({
   const [updateNotice, setUpdateNotice] = useState<string | null>(null);
   const [configProvider, setConfigProvider] = useState<CodeAgentProviderView | null>(null);
   const [sessionProvider, setSessionProvider] = useState<CodeAgentProviderView | null>(null);
+  const [learning, setLearning] = useState<LearningView | null>(null);
+  const [learningLoading, setLearningLoading] = useState(false);
+  const [learningError, setLearningError] = useState<string | null>(null);
+  const [learningBusy, setLearningBusy] = useState(false);
   const { pickDirectory, pickerDialog } = useDirectoryPicker();
   const envOptions = workspaceEnvOptions(view?.hostPlatform, view?.skillsWslSupported);
 
@@ -117,6 +123,22 @@ export function BotSettingsDialog({
   useEffect(() => {
     loadSettings();
   }, [loadSettings]);
+
+  const loadLearning = useCallback(() => {
+    setLearningLoading(true);
+    setLearningError(null);
+    api
+      .learning(botId)
+      .then(setLearning)
+      .catch((caught) => {
+        setLearningError(caught instanceof Error ? caught.message : String(caught));
+      })
+      .finally(() => setLearningLoading(false));
+  }, [botId]);
+
+  useEffect(() => {
+    if (tab === "learning") loadLearning();
+  }, [tab, loadLearning]);
 
   useEffect(() => {
     if (!view) return;
@@ -465,6 +487,33 @@ export function BotSettingsDialog({
     setCodeAgentField(field, next, env);
   }
 
+  function updateLearningConfig(patch: Partial<LearningConfigView>): void {
+    setLearningBusy(true);
+    setLearningError(null);
+    api
+      .updateLearningConfig(botId, patch)
+      .then((config) => setLearning((current) => (current ? { ...current, config } : current)))
+      .catch((caught) => {
+        setLearningError(caught instanceof Error ? caught.message : String(caught));
+      })
+      .finally(() => setLearningBusy(false));
+  }
+
+  function rollbackLearningSoul(): void {
+    setLearningBusy(true);
+    setLearningError(null);
+    api
+      .rollbackLearningSoul(botId)
+      .then(() => {
+        loadLearning();
+        loadSettings();
+      })
+      .catch((caught) => {
+        setLearningError(caught instanceof Error ? caught.message : String(caught));
+      })
+      .finally(() => setLearningBusy(false));
+  }
+
   return (
     <DialogShell
       title="Bot 配置"
@@ -478,6 +527,7 @@ export function BotSettingsDialog({
         { key: "connectors", label: "连接器" },
         { key: "codeAgent", label: "编码助手" },
         { key: "soul", label: "人格" },
+        { key: "learning", label: "自学习" },
       ]}
       activeTab={tab}
       onTab={(key) => setTab(key as typeof tab)}
@@ -1783,6 +1833,18 @@ export function BotSettingsDialog({
           onSoul={setSoul}
           onSave={() => void patch({ soul })}
           onInsertBlock={insertSoulBlock}
+        />
+      ) : null}
+
+      {tab === "learning" ? (
+        <LearningTab
+          view={learning}
+          loading={learningLoading}
+          busy={learningBusy}
+          error={learningError}
+          onRefresh={loadLearning}
+          onConfig={updateLearningConfig}
+          onRollback={rollbackLearningSoul}
         />
       ) : null}
 

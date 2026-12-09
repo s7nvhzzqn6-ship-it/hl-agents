@@ -49,6 +49,7 @@ import type {
   ConversationSnapshot,
   ContextUsageView,
   HostEvent,
+  LearningView,
   ConnectorToolView,
   ConnectorView,
   MessageView,
@@ -1364,29 +1365,20 @@ export class BotManager {
     return { text, hits: lessons.hits, rules: trial.ids };
   }
 
-  /** 学习状态：试用规则、自动升级的技能、SOUL 受管区块；只读，供排查和回滚。 */
-  async learningView(botId: string): Promise<{
-    config: LearningConfig;
-    rules: Array<{
-      id: string;
-      trigger: string;
-      action: string;
-      evidence: number;
-      successes: number;
-      failures: number;
-      status: string;
-      lastAt: string;
-    }>;
-    promotions: Array<{ docId: string; skill: string; revisions: number; at: string }>;
-    soul: { managed: number; malformed: boolean; snapshots: number };
-  }> {
-    const [config, rules, promotions, snapshots] = await Promise.all([
+  /** 学习状态：试用规则、技能升级、SOUL、审计和死信；只读，供排查和回滚。 */
+  async learningView(botId: string): Promise<LearningView> {
+    const [config, rules, promotions, snapshots, audit, queue] = await Promise.all([
       this.learningConfig.read(botId),
       this.learningRules.list(botId).catch(() => []),
       this.learningSkills.list(botId).catch(() => []),
       listSoulSnapshots(soulSnapshotDir(this.registry.root, botId), 100).catch(() => []),
+      this.learning.readAudit(botId, 30).catch(() => []),
+      this.consolidation.list(botId).catch(() => []),
     ]);
     const parsed = parseLearnedRules(this.soulCache.get(botId) ?? "");
+    // 队列 payload 可能含用户原话；视图只暴露 Turn / 消息 id。
+    const safeId = (value: unknown): string =>
+      typeof value === "string" ? value.replace(/[^\w.:-]/g, "").slice(0, 80) : "";
     return {
       config,
       rules: rules.map((rule) => ({
@@ -1410,6 +1402,34 @@ export class BotManager {
         malformed: parsed.malformed,
         snapshots: snapshots.length,
       },
+      audit: audit.map((entry) => ({
+        at: entry.at,
+        turnId: entry.turnId,
+        action: entry.action,
+        ...(entry.kind ? { kind: entry.kind } : {}),
+        ...(entry.target ? { target: entry.target } : {}),
+        ...(entry.title ? { title: entry.title } : {}),
+        ...(entry.confidence ? { confidence: entry.confidence } : {}),
+        ...(entry.reason ? { reason: entry.reason } : {}),
+        ...(entry.evidence ? { evidence: entry.evidence } : {}),
+      })),
+      deadLetters: queue
+        .filter((item) => item.status === "dead")
+        .slice(0, 20)
+        .map((item) => {
+          const turnId = safeId(item.payload.turnId);
+          const messageId = safeId(item.payload.userMessageId);
+          return {
+            id: item.id,
+            type: item.type,
+            createdAt: item.createdAt,
+            status: item.status ?? "pending",
+            attempts: item.attempts ?? 0,
+            ...(item.lastError ? { lastError: item.lastError } : {}),
+            ...(item.nextAttemptAt ? { nextAttemptAt: item.nextAttemptAt } : {}),
+            ...(turnId ? { detail: `Turn ${turnId}` } : messageId ? { detail: `消息 ${messageId}` } : {}),
+          };
+        }),
     };
   }
 

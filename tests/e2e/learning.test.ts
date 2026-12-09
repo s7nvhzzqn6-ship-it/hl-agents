@@ -211,12 +211,63 @@ test("web learning: exposes state, config switch and SOUL rollback API", async (
       config: { rules: boolean; autoSkills: boolean };
       rules: unknown[];
       promotions: unknown[];
+      audit: unknown[];
+      deadLetters: unknown[];
       soul: { managed: number; snapshots: number };
     };
     assert.deepEqual(view.config, { rules: true, autoSkills: true });
     assert.deepEqual(view.rules, []);
     assert.deepEqual(view.promotions, []);
+    assert.deepEqual(view.audit, []);
+    assert.deepEqual(view.deadLetters, []);
     assert.equal(view.soul.managed, 0);
+
+    // 死信条目来自整合队列，其 payload 可能含用户原话；视图只能暴露 id 摘要。
+    interface QueueItem {
+      id: string;
+      type: string;
+      createdAt: string;
+      payload: Record<string, unknown>;
+      attempts?: number;
+      lastError?: string;
+      nextAttemptAt?: string;
+      status?: string;
+    }
+    const manager = server.manager as unknown as {
+      consolidation: {
+        enqueue(
+          botId: string,
+          input: { type: string; payload: Record<string, unknown> },
+        ): Promise<QueueItem>;
+        markFailed(botId: string, item: QueueItem, error: unknown): Promise<QueueItem>;
+      };
+    };
+    const secret = "只应留在队列里的用户原话-设置页不应显示";
+    let dead = await manager.consolidation.enqueue("main", {
+      type: "turn",
+      payload: {
+        userContent: secret,
+        userMessageId: "msg-dead-letter",
+        occurredAt: new Date().toISOString(),
+        topic: "",
+      },
+    });
+    for (let attempt = 0; attempt < 5; attempt += 1) {
+      dead = await manager.consolidation.markFailed("main", dead, new Error("boom"));
+    }
+    const withDeadResponse = await fetch(server.url + BOT + "/learning", { headers });
+    assert.equal(withDeadResponse.status, 200);
+    const withDeadText = await withDeadResponse.text();
+    assert.ok(!withDeadText.includes(secret), "死信视图不得返回用户原话");
+    assert.ok(!withDeadText.includes('"payload"'), "死信视图不得返回队列原始 payload");
+    const withDead = JSON.parse(withDeadText) as {
+      deadLetters: Array<{ type: string; detail?: string }>;
+    };
+    assert.ok(
+      withDead.deadLetters.some(
+        (item) => item.type === "turn" && item.detail === "消息 msg-dead-letter",
+      ),
+    );
 
     const patched = await fetch(server.url + BOT + "/learning/config", {
       method: "PATCH",

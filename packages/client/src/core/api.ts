@@ -19,6 +19,8 @@ import type {
   KnowledgeSearchResultView,
   KnowledgeSuggestionView,
   KnowledgeView,
+  LearningConfigView,
+  LearningView,
   HomeInfo,
   LanInfo,
   MemoryEpisodesView,
@@ -405,6 +407,23 @@ export const api = {
       method: "PATCH",
       body: JSON.stringify(input),
     }),
+  learning: (botId: string): Promise<LearningView> =>
+    request<LearningView>(botPath(botId) + "/learning"),
+  updateLearningConfig: (
+    botId: string,
+    input: Partial<LearningConfigView>,
+  ): Promise<LearningConfigView> =>
+    request<LearningConfigView>(botPath(botId) + "/learning/config", {
+      method: "PATCH",
+      body: JSON.stringify(input),
+    }),
+  rollbackLearningSoul: (
+    botId: string,
+  ): Promise<{ result: { restored: string; retired: number } | null }> =>
+    request<{ result: { restored: string; retired: number } | null }>(
+      botPath(botId) + "/learning/soul-rollback",
+      { method: "POST" },
+    ),
   codeAgents: (): Promise<CodeAgentProvidersView> =>
     request<CodeAgentProvidersView>("/api/code-agents"),
   warmWsl: (): Promise<{ ok: boolean }> =>
