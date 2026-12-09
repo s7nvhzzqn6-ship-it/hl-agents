@@ -21,3 +21,13 @@ export function redactSecrets(text: string, secrets: readonly string[] = []): st
     .replace(/provider_api_key/gi, "[REDACTED]");
   return out;
 }
+
+/**
+ * 抹掉上游内容审核命中的关键词。
+ * 失败轮会把用户原话写回会话历史，若保留该词，下一轮请求会再次被整包拦截，
+ * 形成永久自循环，因此持久化前必须替换掉。
+ */
+export function redactKeyword(text: string, keyword?: string): string {
+  if (!keyword || !text) return text;
+  return text.split(keyword).join("[REDACTED]");
+}

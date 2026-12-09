@@ -22,6 +22,15 @@ class FallbackProvider implements Provider {
   }
 }
 
+class BlockedProvider implements Provider {
+  readonly id = "blocked";
+  calls = 0;
+  async *complete(): AsyncIterable<ProviderEvent> {
+    this.calls += 1;
+    throw new ProviderError("blocked", 400, false, "CONTENT_BLOCKED", "敏感词");
+  }
+}
+
 test("runtime: 主模型失败且未输出时自动切到备用模型", async () => {
   const fallback = new FallbackProvider();
   const runtime = new AgentRuntime({
@@ -41,4 +50,24 @@ test("runtime: 主模型失败且未输出时自动切到备用模型", async ()
   assert.equal(fallback.requests.length, 1);
   assert.equal(fallback.requests[0]?.model, "backup");
   assert.ok(texts.includes("from-fallback"), "应输出备用模型的文本");
+});
+
+test("runtime: CONTENT_BLOCKED 透传错误码与命中词，且不重试", async () => {
+  const provider = new BlockedProvider();
+  const runtime = new AgentRuntime({
+    provider,
+    model: "primary",
+    tools: new ToolRegistry(),
+    systemPrompt: "test",
+    workspace: os.tmpdir(),
+    maxSteps: 2,
+  });
+  const events: Array<{ type: string; code?: string; blockedKeyword?: string }> = [];
+  for await (const event of runtime.run("hello", new AbortController().signal)) {
+    events.push(event);
+  }
+  const error = events.find((event) => event.type === "error");
+  assert.equal(error?.code, "CONTENT_BLOCKED");
+  assert.equal(error?.blockedKeyword, "敏感词");
+  assert.equal(provider.calls, 1, "不可重试的错误只应请求一次");
 });

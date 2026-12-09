@@ -13,7 +13,7 @@ import {
   assertNoSecret,
   detectSecret,
 } from "@hl/host";
-import { redactSecrets } from "@hl/harness";
+import { redactKeyword, redactSecrets } from "@hl/harness";
 
 test("secrets: detects common credential forms without matching vault refs", () => {
   assert.equal(detectSecret("密码：hunter2"), "password");
@@ -134,4 +134,14 @@ test("secrets: vault stores ciphertext and never lists the secret", async () => 
   } finally {
     await rm(dir, { recursive: true, force: true });
   }
+});
+
+test("secrets: 审核命中词从历史文本中清除", () => {
+  const text = "keep foobar in one place, foobar again, foobar twice";
+  const out = redactKeyword(text, "foobar");
+  assert.equal(out.includes("foobar"), false);
+  assert.match(out, /\[REDACTED\]/);
+  // 没给关键词时保持原文，避免误删
+  assert.equal(redactKeyword(text), text);
+  assert.equal(redactKeyword(text, ""), text);
 });

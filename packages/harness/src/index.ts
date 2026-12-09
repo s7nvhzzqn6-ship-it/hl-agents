@@ -29,6 +29,7 @@ export {
   createWorkspaceSearchTool,
   createWriteTool,
   extractReadableText,
+  redactKeyword,
   redactSecrets,
 } from "./tools/index.ts";
 export { fail, InputError, PathFailure, assertAllowedUrl } from "./tools/index.ts";

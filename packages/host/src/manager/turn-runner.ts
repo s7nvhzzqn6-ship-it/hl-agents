@@ -8,7 +8,7 @@ import type {
   StartTurnResult,
   TurnView,
 } from "@hl/protocol";
-import { redactSecrets } from "@hl/harness";
+import { redactKeyword, redactSecrets } from "@hl/harness";
 import { messagesChars } from "../compact.ts";
 import type { RetrievalCache } from "../context-cache.ts";
 import type { ConversationState } from "../manager.ts";
@@ -156,6 +156,7 @@ async function failTurn(
   message: string,
   retryable: boolean,
   aborted: boolean,
+  blockedKeyword?: string,
 ): Promise<void> {
   // Provider 错误原文可能包含密钥特征或审核命中词，脱敏后再写入会话，
   // 避免下一轮把同一段内容发回去，形成 400 自循环。
@@ -169,20 +170,44 @@ async function failTurn(
   // 上一轮尝试过什么、工作区里可能留下了哪些产物。否则 Bot 会重复探索，
   // 甚至把上一轮自己写的文件当成别人创建的。
   const partial = turn.assistant?.content?.trim() ?? "";
-  const note = failureContextNote(turn, code, safeMessage, aborted);
-  const userText = turn.user.content.trim()
+  // 内容审核拦截时，命中的关键词必须从历史里抹掉：失败轮会保留原话，
+  // 下一轮整包重发会再次触发同一个 400，用户不改写就永久卡死。
+  const scrub =
+    code === "CONTENT_BLOCKED" && blockedKeyword
+      ? (text: string) => redactKeyword(text, blockedKeyword)
+      : (text: string) => text;
+  const note = scrub(failureContextNote(turn, code, safeMessage, aborted));
+  const rawUserText = turn.user.content.trim()
     ? turn.user.content
     : turn.user.attachments?.length
       ? "（本轮输入为附件：" + turn.user.attachments.map((item) => item.name).join("、") + "）"
       : "（空输入）";
+  // 拿不到命中词时无法精确替换，只能把原话整体换成安全说明，同样避免自循环
+  const userText =
+    code === "CONTENT_BLOCKED"
+      ? blockedKeyword
+        ? scrub(rawUserText)
+        : "（本轮输入未通过上游内容审核，原文已从历史中移除；如需继续，请换一种表述重新输入。）"
+      : rawUserText;
+  const keptBase =
+    code === "CONTENT_BLOCKED" && blockedKeyword
+      ? baseMessages.map((item) => ({ ...item, content: scrub(item.content) }))
+      : baseMessages;
   const keptMessages: Message[] = [
-    ...baseMessages,
+    ...keptBase,
     { role: "user", content: userText },
-    { role: "assistant", content: partial ? `${partial}\n\n${note}` : note },
+    { role: "assistant", content: partial ? `${scrub(partial)}\n\n${note}` : note },
   ];
   // 没有收尾总结时也给界面一个可读说明，避免只显示“（无回复）”和错误码
   if (!partial && turn.assistant) {
-    turn.assistant.content = `本轮未完成：${code}（${safeMessage}）`;
+    turn.assistant.content =
+      code === "CONTENT_BLOCKED"
+        ? `本轮未完成：${code}（${safeMessage}）\n\n${
+            blockedKeyword
+              ? "命中的词已从会话历史中清除，下一轮不会再发送，直接换其他措辞继续即可。"
+              : "已移除本轮原话；若后续仍被拦截，请新开一个会话。"
+          }`
+        : `本轮未完成：${code}（${safeMessage}）`;
   }
   state.record.messages = keptMessages;
   state.runtime.restoreMessages(keptMessages);
@@ -374,6 +399,7 @@ export const turnRunner = {
             event.message,
             event.retryable ?? false,
             controller.signal.aborted,
+            event.blockedKeyword,
           );
           return;
         }

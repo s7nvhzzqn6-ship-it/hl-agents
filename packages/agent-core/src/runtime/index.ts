@@ -21,7 +21,14 @@ export type RunEvent =
   | { type: "tool_call"; call: ToolCall }
   | { type: "tool_result"; call: ToolCall; result: ToolResult }
   | { type: "done"; stopReason: StopReason; usage?: Usage }
-  | { type: "error"; message: string; code?: string; retryable?: boolean };
+  | {
+      type: "error";
+      message: string;
+      code?: string;
+      retryable?: boolean;
+      /** 内容审核命中的关键词；调用方据此从历史中清洗 */
+      blockedKeyword?: string;
+    };
 
 export interface RuntimeOptions {
   provider: Provider;
@@ -308,12 +315,18 @@ export class AgentRuntime {
           }
           attempt += 1;
           const retryable = error instanceof ProviderError ? error.retryable : false;
+          // Provider 已归类的错误（如 CONTENT_BLOCKED）透传，其余统一为 PROVIDER_ERROR
+          const code =
+            error instanceof ProviderError && error.code ? error.code : "PROVIDER_ERROR";
           if (sawOutput || attempt >= 3 || signal.aborted || !retryable) {
             yield {
               type: "error",
               message: error instanceof Error ? error.message : String(error),
-              code: "PROVIDER_ERROR",
+              code,
               retryable,
+              ...(error instanceof ProviderError && error.blockedKeyword
+                ? { blockedKeyword: error.blockedKeyword }
+                : {}),
             };
             return;
           }

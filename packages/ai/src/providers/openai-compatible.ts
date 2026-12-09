@@ -13,13 +13,43 @@ import type {
 export class ProviderError extends Error {
   readonly status: number;
   readonly retryable: boolean;
+  /** 归一化后的错误类别（如 CONTENT_BLOCKED）；未归类时为空 */
+  readonly code?: string;
+  /** 内容审核命中的关键词；只用于清洗历史，绝不写进 message */
+  readonly blockedKeyword?: string;
 
-  constructor(message: string, status: number, retryable: boolean) {
+  constructor(
+    message: string,
+    status: number,
+    retryable: boolean,
+    code?: string,
+    blockedKeyword?: string,
+  ) {
     super(message);
     this.name = "ProviderError";
     this.status = status;
     this.retryable = retryable;
+    this.code = code;
+    this.blockedKeyword = blockedKeyword;
   }
+}
+
+/** 上游内容安全网关的特征：命中后整包 400，模型不会被调用 */
+const CONTENT_BLOCK_PATTERN = /content[\s_-]*(?:blocked|filter|policy)|guardrail/i;
+
+/** 从拦截响应里取出命中的关键词，供调用方从历史中清除 */
+function extractBlockedKeyword(text: string): string | undefined {
+  try {
+    const parsed = JSON.parse(text) as {
+      error?: { provider_specific_fields?: { keyword?: unknown } };
+    };
+    const keyword = parsed.error?.provider_specific_fields?.keyword;
+    if (typeof keyword === "string" && keyword.trim()) return keyword.trim();
+  } catch {
+    // 非 JSON 响应，继续用正则兜底
+  }
+  const match = /keyword\s*['"]([^'"]+)['"]/i.exec(text);
+  return match?.[1]?.trim() || undefined;
 }
 
 interface ToolCallAccumulator {
@@ -117,6 +147,18 @@ export abstract class OpenAICompatibleProvider implements Provider {
 
       if (!response.ok) {
         const text = await response.text().catch(() => "");
+        // 内容安全网关（如 DeepSeek content-block-guard）在调用模型前按关键词拦截。
+        // 原文含命中的关键词，回显进会话会让下一轮再次触发，形成 400 自循环，
+        // 因此这里只给一句安全文案，且不携带 keyword。
+        if (response.status === 400 && CONTENT_BLOCK_PATTERN.test(text)) {
+          throw new ProviderError(
+            `${label} 拒绝本次请求：内容未通过上游安全审核（命中关键词过滤），模型未被调用。`,
+            response.status,
+            false,
+            "CONTENT_BLOCKED",
+            extractBlockedKeyword(text),
+          );
+        }
         throw new ProviderError(
           `${label} ${response.status}: ${text.slice(0, 500)}`,
           response.status,

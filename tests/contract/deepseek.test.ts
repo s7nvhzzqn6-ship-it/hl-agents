@@ -189,3 +189,59 @@ test("DeepSeekProvider: 401 is fatal, not retryable", async () => {
     await new Promise<void>((resolve) => server.close(() => resolve()));
   }
 });
+
+test("DeepSeekProvider: 内容审核 400 归类为 CONTENT_BLOCKED 且不回显关键词", async () => {
+  const server = createServer((request, response) => {
+    request.resume();
+    response.writeHead(400, { "content-type": "application/json" });
+    response.end(
+      JSON.stringify({
+        error: {
+          message: "Content blocked: keyword '测试词' detected",
+          type: "invalid_request_error",
+          code: "400",
+          provider_specific_fields: {
+            error: "Content blocked: keyword '测试词' detected",
+            keyword: "测试词",
+            guardrail_name: "content-block-guard",
+            guardrail_mode: "pre_call",
+          },
+        },
+      }),
+    );
+  });
+
+  await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+  const port = (server.address() as AddressInfo).port;
+
+  try {
+    const provider = new DeepSeekProvider({
+      apiKey: "key",
+      baseUrl: `http://127.0.0.1:${port}`,
+      model: "test-model",
+    });
+
+    await assert.rejects(
+      async () => {
+        for await (const _event of provider.complete({
+          model: "test-model",
+          messages: [{ role: "user", content: "测试词" }],
+          tools: [],
+        })) {
+          // consume
+        }
+      },
+      (error: unknown) =>
+        error instanceof ProviderError &&
+        error.status === 400 &&
+        error.code === "CONTENT_BLOCKED" &&
+        !error.retryable &&
+        // 关键词要能取出，供调用方从历史中清洗
+        error.blockedKeyword === "测试词" &&
+        // 原文关键词不能回到会话历史，否则下一轮会再次触发
+        !error.message.includes("测试词"),
+    );
+  } finally {
+    await new Promise<void>((resolve) => server.close(() => resolve()));
+  }
+});
