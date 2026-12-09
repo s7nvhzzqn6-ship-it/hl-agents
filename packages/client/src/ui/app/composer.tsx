@@ -225,7 +225,7 @@ export function Composer({
                         return;
                       }
                       if (
-                        event.key === "Enter" &&
+                        (event.key === "Tab" || event.key === "Enter") &&
                         !event.shiftKey &&
                         !event.nativeEvent.isComposing
                       ) {
@@ -259,9 +259,15 @@ export function Composer({
                         );
                         return;
                       }
-                      if (event.key === "Enter" && !event.shiftKey) {
+                      if (
+                        (event.key === "Tab" || event.key === "Enter") &&
+                        !event.shiftKey &&
+                        !event.nativeEvent.isComposing
+                      ) {
                         event.preventDefault();
-                        applyMention(mentionCandidates[Math.min(mentionIndex, mentionCandidates.length - 1)]);
+                        applyMention(
+                          mentionCandidates[Math.min(mentionIndex, mentionCandidates.length - 1)],
+                        );
                         return;
                       }
                       if (event.key === "Escape") {

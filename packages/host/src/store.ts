@@ -232,6 +232,47 @@ export class ConversationStore {
     await appendFile(this.logPath(botId), JSON.stringify(entry) + "\n", { mode: 0o600 });
   }
 
+  /**
+   * 上游内容审核拦到命中词后，把已落盘的历史一并清洗。
+   * 只改内存不够：重启后日志会通过 history_search 重新把关键词带回提示词。
+   */
+  async redactLogKeyword(botId: string, keyword: string): Promise<void> {
+    const needle = keyword.trim();
+    if (!needle) return;
+    const file = this.logPath(botId);
+    let raw: string;
+    try {
+      raw = await readFile(file, "utf8");
+    } catch {
+      return;
+    }
+    if (!raw.includes(needle)) return;
+    const scrub = (value: unknown): unknown => {
+      if (typeof value === "string") return value.split(needle).join("[已过滤]");
+      if (Array.isArray(value)) return value.map(scrub);
+      if (value && typeof value === "object") {
+        return Object.fromEntries(
+          Object.entries(value).map(([key, item]) => [key, scrub(item)]),
+        );
+      }
+      return value;
+    };
+    const lines: string[] = [];
+    for (const line of raw.split("\n")) {
+      if (!line.trim()) {
+        lines.push(line);
+        continue;
+      }
+      try {
+        lines.push(JSON.stringify(scrub(JSON.parse(line))));
+      } catch {
+        // 损坏行原样保留
+        lines.push(line);
+      }
+    }
+    await atomicWrite(file, lines.join("\n"));
+  }
+
   /** 读取完整历史日志（只追加）；损坏行跳过，供历史检索与审计使用 */
   async readLog(botId: string): Promise<ConversationLogEntry[]> {
     let raw: string;

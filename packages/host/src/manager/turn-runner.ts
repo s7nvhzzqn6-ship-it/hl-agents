@@ -223,6 +223,9 @@ async function failTurn(
   // keptMessages 已经写回当前实例；挂起的重建要基于这份消息，而不是失败前的半截上下文。
   ctx.flushPendingRuntime(state);
   await ctx.saveNow(state);
+  if (code === "CONTENT_BLOCKED" && blockedKeyword) {
+    await ctx.store.redactLogKeyword(turn.botId, blockedKeyword).catch(() => undefined);
+  }
   await appendTurnEnd(ctx, state, turn);
   await ctx.appendInboxTurnEnd(state, turn);
   await ctx.completeDelegationBackfill(turn);

@@ -180,6 +180,25 @@ test("conversation store: trim tolerates malformed turns", () => {
   assert.equal(trimConversationTurns(record, 20), false);
 });
 
+test("conversation store: redacts blocked keyword from persisted log", async () => {
+  const root = await mkdtemp(path.join(os.tmpdir(), "hl-store-redact-"));
+  try {
+    const store = new ConversationStore(root);
+    await store.appendLog(
+      "main",
+      turn("1", "2026-01-01T00:00:00.000Z", "请介绍敏感词暴力", "已记录暴力内容"),
+    );
+    await store.redactLogKeyword("main", "暴力");
+    const raw = await readFile(path.join(root, "bots", "main", "log.jsonl"), "utf8");
+    assert.doesNotMatch(raw, /暴力/);
+    assert.match(raw, /\[已过滤\]/);
+    const history = await store.history("main", 10);
+    assert.equal(history.entries.length, 1);
+  } finally {
+    await rm(root, { recursive: true, force: true });
+  }
+});
+
 test("conversation store: compact save round-trips and log keeps old turns", async () => {
   const root = await mkdtemp(path.join(os.tmpdir(), "hl-store-"));
   try {

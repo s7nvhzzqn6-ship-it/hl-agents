@@ -309,15 +309,18 @@ export function useComposer({
       setError("附件还在上传中，请稍候");
       return;
     }
-    // 斜杠命令：整条输入就是 /name 时交给命令处理器，不要当普通消息发给模型
+    // 斜杠命令：整条输入就是 /name 时只交给命令处理器，绝不发给模型。
+    // 拼错的命令曾经被当普通消息发送，整段历史被上游内容审核拒掉。
     const command = /^\/([^\s/]{1,24})$/.exec(text);
     if (command && ready.length === 0 && onCommand) {
-      if (await onCommand(command[1]!.toLowerCase())) {
-        setInput("");
-        setMention(null);
-        setSlashQuery(null);
-        return;
+      const handled = await onCommand(command[1]!.toLowerCase());
+      setInput("");
+      setMention(null);
+      setSlashQuery(null);
+      if (!handled) {
+        setError(`未知命令 /${command[1]}；可用命令：/compact、/压缩`);
       }
+      return;
     }
     const steering = Boolean(active);
     if (steering && ready.length > 0) {
