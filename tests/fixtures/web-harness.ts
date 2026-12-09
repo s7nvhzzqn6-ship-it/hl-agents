@@ -74,6 +74,12 @@ export async function conversation(
       assistant?: { content: string };
       userMessages?: Array<{ id: string; content: string }>;
     } | null;
+    activeTurns?: Array<{
+      id: string;
+      queued?: boolean;
+      user: { content: string };
+      userMessages?: Array<{ id: string; content: string }>;
+    }>;
     lastSeq: number;
   };
 }

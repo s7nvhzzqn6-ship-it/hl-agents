@@ -12,7 +12,7 @@ import {
 } from "../../packages/client/src/ui/mcp/draft.ts";
 import { topMcpOverlay } from "../../packages/client/src/ui/mcp/overlays.ts";
 import { formatHexDump, hexRows, inspectPacket, parsePcap } from "../../packages/client/src/ui/app/pcap.ts";
-import { botIdFromArtifactUrl, collectArtifacts, resolveWorkspaceMedia } from "../../packages/client/src/ui/app/artifacts.ts";
+import { botIdFromArtifactUrl, cleanAssistantMarkdown, collectArtifacts, resolveWorkspaceMedia } from "../../packages/client/src/ui/app/artifacts.ts";
 import { artifactKind, artifactKindLabel } from "../../packages/client/src/ui/app/artifact-kinds.ts";
 import { extractOpenFilePaths } from "../../apps/desktop/src/open-file.ts";
 
@@ -313,4 +313,21 @@ test("desktop open-file: 从 argv 中提取真实文件路径", () => {
     (candidate) => files.has(candidate),
   );
   assert.deepEqual(picked, [report, clip]);
+});
+
+test("ui markdown: 清理 workspace_file_link 占位文本但保留代码块内容", () => {
+  const raw = [
+    "[下载 math_demo.py](workspace_file_link 生成中)——文件在工作区根目录。",
+    "",
+    "```python",
+    "[下载 x.py](workspace_file_link 生成中)",
+    "```",
+    "",
+    "[下载 math_demo.py](/api/bots/demo/workspace/file?path=math_demo.py)",
+  ].join("\n");
+  const cleaned = cleanAssistantMarkdown(raw);
+  assert.match(cleaned, /——文件在工作区根目录。/);
+  assert.doesNotMatch(cleaned.split("```python")[0], /workspace_file_link 生成中/);
+  assert.match(cleaned, /```python\n\[下载 x\.py\]\(workspace_file_link 生成中\)\n```/);
+  assert.match(cleaned, /\/api\/bots\/demo\/workspace\/file\?path=math_demo\.py/);
 });

@@ -134,6 +134,19 @@ export interface MemoryCommit {
 export const api = {
   meta: (): Promise<WebMeta> => request<WebMeta>("/api/meta"),
   bots: (): Promise<BotSummary[]> => request<BotSummary[]>("/api/bots"),
+  archivedBots: (): Promise<BotSummary[]> => request<BotSummary[]>("/api/bots/archived"),
+  archiveBot: (botId: string): Promise<{ id: string; status: string; disabledScheduledTasks: number; disabledWorkflows: number }> =>
+    request(`/api/bots/${encodeURIComponent(botId)}/archive`, { method: "POST" }),
+  restoreBot: (botId: string): Promise<{ id: string; status: string }> =>
+    request(`/api/bots/${encodeURIComponent(botId)}/restore`, { method: "POST" }),
+  deleteBot: (botId: string): Promise<{
+    id: string;
+    deletedScheduledTasks: number;
+    deletedWorkflows: number;
+    deletedVaultItems: number;
+    discardedProposals: number;
+    workspaceUntouched: string | null;
+  }> => request(`/api/bots/${encodeURIComponent(botId)}/delete`, { method: "POST" }),
   createBot: (input: {
     name: string;
     id?: string;
@@ -181,10 +194,17 @@ export const api = {
     input: string,
     clientTurnId: string,
     attachments?: AttachmentView[],
+    options?: { steerTurnId?: string; forceNew?: boolean },
   ): Promise<StartTurnResult> =>
     request<StartTurnResult>(botPath(botId) + "/turns", {
       method: "POST",
-      body: JSON.stringify({ input, clientTurnId, attachments }),
+      body: JSON.stringify({
+        input,
+        clientTurnId,
+        attachments,
+        steerTurnId: options?.steerTurnId,
+        forceNew: options?.forceNew,
+      }),
     }),
   replayTurn: (
     botId: string,
@@ -275,8 +295,11 @@ export const api = {
     }
     return await response.text();
   },
-  cancel: (botId: string): Promise<{ turnId: string }> =>
-    request<{ turnId: string }>(botPath(botId) + "/cancel", { method: "POST" }),
+  cancel: (botId: string, turnId?: string): Promise<{ turnId: string }> =>
+    request<{ turnId: string }>(botPath(botId) + "/cancel", {
+      method: "POST",
+      body: turnId ? JSON.stringify({ turnId }) : undefined,
+    }),
   toolOutput: async (botId: string, callId: string): Promise<string> => {
     const response = await fetch(
       botPath(botId) + "/tools/" + encodeURIComponent(callId),

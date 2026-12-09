@@ -40,6 +40,7 @@ export function BotSettingsDialog({
   initialTab = "general",
   onClose,
   onSaved,
+  onLifecycleChange,
   onOpenMcp,
   onOpenConnectors,
 }: {
@@ -47,6 +48,7 @@ export function BotSettingsDialog({
   initialTab?: BotSettingsTab;
   onClose: () => void;
   onSaved: () => void;
+  onLifecycleChange?: (botId: string, status: string) => void;
   onOpenMcp: () => void;
   onOpenConnectors: () => void;
 }) {
@@ -66,6 +68,7 @@ export function BotSettingsDialog({
   const [soul, setSoul] = useState("");
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [confirmArchive, setConfirmArchive] = useState(false);
   const [tab, setTab] = useState<BotSettingsTab>(initialTab);
   const [loadError, setLoadError] = useState<string | null>(null);
   const [toolQuery, setToolQuery] = useState("");
@@ -279,6 +282,23 @@ export function BotSettingsDialog({
       setError(caught instanceof Error ? caught.message : String(caught));
     } finally {
       setSaving(false);
+    }
+  }
+
+  async function changeLifecycle(action: "archive" | "restore"): Promise<void> {
+    setSaving(true);
+    setError(null);
+    try {
+      const result = action === "archive"
+        ? await api.archiveBot(botId)
+        : await api.restoreBot(botId);
+      onLifecycleChange?.(botId, result.status);
+      onClose();
+    } catch (caught) {
+      setError(caught instanceof Error ? caught.message : String(caught));
+    } finally {
+      setSaving(false);
+      setConfirmArchive(false);
     }
   }
 
@@ -831,6 +851,65 @@ export function BotSettingsDialog({
               </label>
             </div>
           </section>
+
+          {botId !== "main" ? (
+            <section className="rounded-2xl border border-rose-500/20 bg-rose-500/[0.03] p-4">
+              <div className="text-[10px] font-medium uppercase tracking-[0.14em] text-rose-700/70">
+                生命周期
+              </div>
+              {view?.status === "retired" ? (
+                <div className="mt-3">
+                  <p className="text-[12px] text-zinc-600">
+                    该 Bot 已归档，不在对话列表中，也不会参与调度。所有数据仍完整保留。
+                  </p>
+                  <button
+                    type="button"
+                    disabled={saving}
+                    onClick={() => void changeLifecycle("restore")}
+                    className="mt-3 rounded-lg border border-emerald-500/30 px-3 py-1.5 text-[12px] text-emerald-700 transition hover:bg-emerald-500/10 disabled:opacity-50"
+                  >
+                    恢复 Bot
+                  </button>
+                </div>
+              ) : (
+                <div className="mt-3">
+                  <p className="text-[12px] text-zinc-600">
+                    归档后该 Bot 不再出现在对话列表、无法被委派，名下启用的定时任务与工作流会被禁用。数据保留，可随时恢复。
+                  </p>
+                  {confirmArchive ? (
+                    <div className="mt-3 flex flex-wrap items-center gap-2">
+                      <span className="text-[12px] text-rose-700">确认归档？此操作可恢复。</span>
+                      <button
+                        type="button"
+                        disabled={saving}
+                        onClick={() => void changeLifecycle("archive")}
+                        className="rounded-lg bg-rose-600 px-3 py-1.5 text-[12px] text-white transition hover:bg-rose-700 disabled:opacity-50"
+                      >
+                        确认归档
+                      </button>
+                      <button
+                        type="button"
+                        disabled={saving}
+                        onClick={() => setConfirmArchive(false)}
+                        className="rounded-lg border border-black/10 px-3 py-1.5 text-[12px] text-zinc-600 transition hover:bg-black/5 disabled:opacity-50"
+                      >
+                        取消
+                      </button>
+                    </div>
+                  ) : (
+                    <button
+                      type="button"
+                      disabled={saving}
+                      onClick={() => setConfirmArchive(true)}
+                      className="mt-3 rounded-lg border border-rose-500/30 px-3 py-1.5 text-[12px] text-rose-700 transition hover:bg-rose-500/10 disabled:opacity-50"
+                    >
+                      归档 Bot
+                    </button>
+                  )}
+                </div>
+              )}
+            </section>
+          ) : null}
         </div>
       ) : null}
 

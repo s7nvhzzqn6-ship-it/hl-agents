@@ -330,6 +330,16 @@ export class CredentialVault {
     return field ? this.decrypt(field, key) : null;
   }
 
+  /** Bot 被彻底删除时清理其专属凭证条目 */
+  async removeByOwnerBotId(botId: string): Promise<number> {
+    const items = await this.list();
+    let removed = 0;
+    for (const item of items) {
+      if (item.ownerBotId === botId && (await this.remove(item.ref))) removed += 1;
+    }
+    return removed;
+  }
+
   async remove(refOrId: string): Promise<boolean> {
     const parsed = this.parseRef(refOrId);
     if (!parsed) return false;

@@ -299,7 +299,7 @@ test("web: workspace_file_link tool returns a page download url", async () => {
     assert.equal(snapshot.turns[0]?.tools[0]?.state, "done");
     assert.match(preview, /\/api\/bots\/main\/workspace\/file\?path=artifacts%2Fdemo\.hex/);
 
-    const url = preview.match(/\/api\/bots\/main\/workspace\/file\?path=[^\s]+/)?.[0];
+    const url = preview.match(/\/api\/bots\/main\/workspace\/file\?path=[^\s)]+/)?.[0];
     assert.ok(url);
     const download = await fetch(server.url + url, { headers: { Cookie: cookie } });
     assert.equal(download.status, 200);
@@ -2885,6 +2885,116 @@ test("web: steering injects a user message into the running turn", async () => {
   }
 });
 
+test("web: new tasks queue as separate turns and accept targeted steering", async () => {
+  const workspace = await mkdtemp(path.join(os.tmpdir(), "hl-web-multi-"));
+  const dataDir = path.join(workspace, "web");
+  let server: RunningWebServer | null = null;
+  try {
+    class MultiProvider implements Provider {
+      readonly id = "multi";
+      private calls = 0;
+      private startedResolve: (() => void) | null = null;
+      private gateResolve: (() => void) | null = null;
+      readonly started = new Promise<void>((resolve) => {
+        this.startedResolve = resolve;
+      });
+      private readonly gate = new Promise<void>((resolve) => {
+        this.gateResolve = resolve;
+      });
+
+      release(): void {
+        this.gateResolve?.();
+      }
+
+      async *complete(request: CompletionRequest): AsyncIterable<ProviderEvent> {
+        const system =
+          request.messages[0]?.role === "system" ? String(request.messages[0].content) : "";
+        if (system.includes("fact proposals")) {
+          yield { type: "text", delta: '{"facts":[]}' };
+          yield { type: "done", stopReason: "end" };
+          return;
+        }
+        this.calls += 1;
+        if (this.calls === 1) {
+          this.startedResolve?.();
+          await this.gate;
+          yield { type: "text", delta: "第一条任务的回复" };
+          yield { type: "done", stopReason: "end" };
+          return;
+        }
+        const sawSteer = request.messages.some(
+          (message) =>
+            typeof message.content === "string" && message.content.includes("第二条插话"),
+        );
+        yield {
+          type: "text",
+          delta: sawSteer ? "第二条任务的回复（含插话）" : "第二条任务的回复",
+        };
+        yield { type: "done", stopReason: "end" };
+      }
+    }
+
+    const provider = new MultiProvider();
+    server = await start(workspace, dataDir, provider);
+    const cookie = await authCookie(server);
+    const headers = { "Content-Type": "application/json", Cookie: cookie };
+
+    const first = await fetch(server.url + BOT + "/turns", {
+      method: "POST",
+      headers,
+      body: JSON.stringify({ input: "开始第一个任务", clientTurnId: "ct-multi-1" }),
+    });
+    assert.equal(first.status, 202);
+    await provider.started;
+
+    const second = await fetch(server.url + BOT + "/turns", {
+      method: "POST",
+      headers,
+      body: JSON.stringify({
+        input: "开始第二个任务",
+        clientTurnId: "ct-multi-2",
+        forceNew: true,
+      }),
+    });
+    assert.equal(second.status, 202);
+    const secondResult = (await second.json()) as { turnId: string; queued?: boolean };
+    assert.equal(secondResult.queued, true);
+
+    let snap = await conversation(server, headers);
+    assert.equal(snap.activeTurns?.length, 2, "两个任务都应作为独立任务块出现");
+    const queued = snap.activeTurns?.find((turn) => turn.id === secondResult.turnId);
+    assert.equal(queued?.queued, true);
+
+    const steer = await fetch(server.url + BOT + "/turns", {
+      method: "POST",
+      headers,
+      body: JSON.stringify({
+        input: "第二条插话",
+        clientTurnId: "ct-multi-3",
+        steerTurnId: secondResult.turnId,
+      }),
+    });
+    assert.equal(steer.status, 202);
+    assert.equal(((await steer.json()) as { steered?: boolean }).steered, true);
+    snap = await conversation(server, headers);
+    assert.equal(
+      snap.activeTurns?.find((turn) => turn.id === secondResult.turnId)?.userMessages?.length,
+      1,
+      "插话应落在指定的排队任务上",
+    );
+
+    provider.release();
+    const done = await waitForTurns(server, headers, 2);
+    assert.equal(done.turns.length, 2);
+    assert.match(done.turns[0]?.assistant?.content ?? "", /第一条任务/);
+    assert.match(done.turns[1]?.assistant?.content ?? "", /第二条任务.*含插话/);
+    assert.equal(done.activeTurns?.length ?? 0, 0);
+  } finally {
+    await server?.close().catch(() => undefined);
+    await rm(workspace, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 });
+  }
+});
+
 test("web: per-bot tool toggles restrict the runtime toolset", async () => {
   const workspace = await mkdtemp(path.join(os.tmpdir(), "hl-web-tools-"));
   const dataDir = path.join(workspace, "web");
@@ -3374,4 +3484,131 @@ test("web: third turn waits in a short queue instead of failing", async () => {
     await rm(workspace, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 });
   }
   });
+
+test("web: 归档 Bot 从列表消失、无法对话、可恢复，main 不可归档", async () => {
+  const workspace = await mkdtemp(path.join(os.tmpdir(), "hl-web-archive-"));
+  const dataDir = path.join(workspace, "web");
+  let server: RunningWebServer | null = null;
+  try {
+    server = await start(workspace, dataDir, new FakeProvider([]));
+    const cookie = await authCookie(server);
+    const headers = { "Content-Type": "application/json", Cookie: cookie };
+
+    const created = await fetch(server.url + "/api/bots", {
+      method: "POST",
+      headers,
+      body: JSON.stringify({ name: "Temp" }),
+    });
+    assert.equal(created.status, 201);
+    const bot = (await created.json()) as { id: string };
+    const botPath = "/api/bots/" + bot.id;
+
+    // main 不可归档
+    const mainArchive = await fetch(server.url + "/api/bots/main/archive", {
+      method: "POST",
+      headers,
+    });
+    assert.equal(mainArchive.status, 422);
+
+    const archived = await fetch(server.url + botPath + "/archive", { method: "POST", headers });
+    assert.equal(archived.status, 200);
+    const archivedBody = (await archived.json()) as { status: string };
+    assert.equal(archivedBody.status, "retired");
+
+    // 常规列表不再包含它，归档列表包含它
+    const listed = (await (await fetch(server.url + "/api/bots", { headers })).json()) as Array<{ id: string }>;
+    assert.equal(listed.some((entry) => entry.id === bot.id), false);
+    const archivedList = (await (await fetch(server.url + "/api/bots/archived", { headers })).json()) as Array<{ id: string }>;
+    assert.ok(archivedList.some((entry) => entry.id === bot.id));
+
+    // 对话接口 404
+    const turn = await fetch(server.url + botPath + "/turns", {
+      method: "POST",
+      headers,
+      body: JSON.stringify({ input: "hi", clientTurnId: "ct-archive-1" }),
+    });
+    assert.equal(turn.status, 404);
+
+    // 重启后仍为归档，不会因启动循环崩溃
+    await server.close();
+    server = null;
+    server = await start(workspace, dataDir, new FakeProvider([]));
+    const afterRestart = (await (await fetch(server.url + "/api/bots/archived", { headers })).json()) as Array<{ id: string }>;
+    assert.ok(afterRestart.some((entry) => entry.id === bot.id));
+
+    // 恢复后立即回到对话列表，并可对话
+    const restored = await fetch(server.url + botPath + "/restore", { method: "POST", headers });
+    assert.equal(restored.status, 200);
+    const afterRestore = (await (await fetch(server.url + "/api/bots", { headers })).json()) as Array<{ id: string }>;
+    assert.ok(afterRestore.some((entry) => entry.id === bot.id), "恢复后应重新出现在 Bot 列表");
+    const restoredTurn = await fetch(server.url + botPath + "/turns", {
+      method: "POST",
+      headers,
+      body: JSON.stringify({ input: "hi", clientTurnId: "ct-archive-2" }),
+    });
+    assert.equal(restoredTurn.status, 202);
+  } finally {
+    await server?.close().catch(() => undefined);
+    await rm(workspace, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 });
+  }
+});
+
+test("web: 彻底删除已归档 Bot 不碰工作区文件，且同名可重建", async () => {
+  const workspace = await mkdtemp(path.join(os.tmpdir(), "hl-web-delete-bot-"));
+  const dataDir = path.join(workspace, "web");
+  let server: RunningWebServer | null = null;
+  try {
+    server = await start(workspace, dataDir, new FakeProvider([]));
+    const cookie = await authCookie(server);
+    const headers = { "Content-Type": "application/json", Cookie: cookie };
+
+    // 工作区里放一个用户文件，删除 Bot 后必须还在
+    const userFile = path.join(workspace, "user-keep.txt");
+    await writeFile(userFile, "keep me", "utf8");
+
+    const created = await fetch(server.url + "/api/bots", {
+      method: "POST",
+      headers,
+      body: JSON.stringify({ name: "Doomed" }),
+    });
+    assert.equal(created.status, 201);
+    const bot = (await created.json()) as { id: string };
+    const botPath = "/api/bots/" + bot.id;
+
+    // 未归档时不能彻底删除
+    const premature = await fetch(server.url + botPath + "/delete", { method: "POST", headers });
+    assert.equal(premature.status, 409);
+
+    // 归档后彻底删除
+    assert.equal((await fetch(server.url + botPath + "/archive", { method: "POST", headers })).status, 200);
+    const deleted = await fetch(server.url + botPath + "/delete", { method: "POST", headers });
+    assert.equal(deleted.status, 200);
+    const result = (await deleted.json()) as { id: string; workspaceUntouched: string | null };
+    assert.equal(result.id, bot.id);
+
+    // 归档列表不再包含它
+    const archived = (await (await fetch(server.url + "/api/bots/archived", { headers })).json()) as Array<{ id: string }>;
+    assert.equal(archived.some((entry) => entry.id === bot.id), false);
+
+    // 用户工作区文件仍在
+    assert.equal(await readFile(userFile, "utf8"), "keep me");
+
+    // 重启后不会复活，同名 Bot 可以重建
+    await server.close();
+    server = null;
+    server = await start(workspace, dataDir, new FakeProvider([]));
+    const afterRestart = (await (await fetch(server.url + "/api/bots", { headers })).json()) as Array<{ id: string }>;
+    assert.equal(afterRestart.some((entry) => entry.id === bot.id), false);
+
+    const recreated = await fetch(server.url + "/api/bots", {
+      method: "POST",
+      headers,
+      body: JSON.stringify({ name: "Doomed", id: bot.id }),
+    });
+    assert.equal(recreated.status, 201);
+  } finally {
+    await server?.close().catch(() => undefined);
+    await rm(workspace, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 });
+  }
+});
 });

@@ -172,7 +172,8 @@ export function App() {
   const {
     snapshot,
     active,
-    setActive,
+    activeTurns,
+    setActiveTurns,
     sending,
     setSending,
     stopping,
@@ -206,17 +207,14 @@ export function App() {
     botId,
     sending,
     active,
+    activeTurns,
     setError,
     setAuthRequired,
     onBindPending: (pending) => {
       pendingRef.current = pending;
     },
-    onCommitSend: async (pending, steering) => {
-      if (!steering) {
-        setActive(
-          pendingTurn(pending.clientTurnId, pending.input, pending.botId, pending.attachments),
-        );
-      }
+    onCommitSend: async (pending, mode) => {
+      if (!mode.steerTurnId) addPendingTurn(pending);
       await postTurn(pending);
     },
     onCommand: async (name) => {
@@ -376,12 +374,25 @@ export function App() {
     setError,
   });
 
+  // 多个任务块的内容/工具状态变化都要触发跟随滚动，避免长任务停在上半屏。
+  const streamSignature = activeTurns
+    .map(
+      (turn) =>
+        turn.id +
+        ":" +
+        (turn.assistant?.content?.length ?? 0) +
+        ":" +
+        (turn.assistant?.thinking?.length ?? 0) +
+        ":" +
+        turn.tools.map((tool) => tool.state).join(","),
+    )
+    .join("|");
   useEffect(() => {
     if (!pinned) return;
     const node = scrollRef.current;
     if (!node) return;
     node.scrollTop = node.scrollHeight;
-  }, [pinned, active?.assistant?.content, snapshot?.turns.length, active?.tools.length]);
+  }, [pinned, streamSignature, snapshot?.turns.length]);
 
   /** 面板数据：拉快照 + 订阅目标 Bot 的事件（Turn 起止时刷新） */
   async function refreshPanel(target: string): Promise<void> {
@@ -604,6 +615,20 @@ export function App() {
       });
   }, [bots, botId, conversationVisible, meta]);
 
+  /** 本地 pending 任务块只在服务端 turn.start 前存在；按 clientTurnId 精准增删，避免误删其他任务块 */
+  function addPendingTurn(pending: PendingSend): void {
+    const next = pendingTurn(pending.clientTurnId, pending.input, pending.botId, pending.attachments);
+    setActiveTurns((current) =>
+      current.some((turn) => turn.clientTurnId === pending.clientTurnId)
+        ? current.map((turn) => (turn.clientTurnId === pending.clientTurnId ? next : turn))
+        : [...current, next],
+    );
+  }
+
+  function removePendingTurn(clientTurnId: string): void {
+    setActiveTurns((current) => current.filter((turn) => turn.clientTurnId !== clientTurnId));
+  }
+
   async function postTurn(pending: PendingSend): Promise<void> {
     if (!botId || pending.botId !== botId) return;
     const targetBotId = pending.botId;
@@ -623,7 +648,14 @@ export function App() {
             pending.input,
             pending.clientTurnId,
             pending.attachments,
+            { steerTurnId: pending.steerTurnId, forceNew: pending.forceNew },
           );
+      if (result.queued) {
+        // 任务已入队：turn.start 事件会把本地 pending 块换成真实任务块。
+        pendingRef.current = null;
+        setSending(false);
+        return;
+      }
       if (result.steered) {
         // 插话不产生 turn.start，发送状态在这里收尾
         pendingRef.current = null;
@@ -642,9 +674,7 @@ export function App() {
         // @ 其他 Bot：主对话只留委托卡片，来源 Bot 保持空闲，可以继续发消息。
         pendingRef.current = null;
         setSending(false);
-        setActive((current) =>
-          current && current.clientTurnId === pending.clientTurnId ? null : current,
-        );
+        removePendingTurn(pending.clientTurnId);
         void refreshBots();
         void refreshSnapshot();
       }
@@ -660,7 +690,7 @@ export function App() {
         (caught.code === "TURN_INTERRUPTED" || caught.code === "TURN_FAILED")
       ) {
         pendingRef.current = null;
-        setActive(null);
+        removePendingTurn(pending.clientTurnId);
         setSending(false);
         composer.setInput(pending.input);
         composer.restoreAttachments(pending);
@@ -669,7 +699,7 @@ export function App() {
       }
       if (caught instanceof ApiError && caught.code === "TURN_BUSY") {
         pendingRef.current = null;
-        setActive(null);
+        removePendingTurn(pending.clientTurnId);
         setSending(false);
         composer.setInput(pending.input);
         composer.restoreAttachments(pending);
@@ -691,11 +721,7 @@ export function App() {
   async function retry(): Promise<void> {
     const pending = pendingRef.current;
     if (!pending || !botId || pending.botId !== botId) return;
-    if (!pending.steering) {
-      setActive(
-        pendingTurn(pending.clientTurnId, pending.input, pending.botId, pending.attachments),
-      );
-    }
+    if (!pending.steerTurnId) addPendingTurn(pending);
     await postTurn(pending);
   }
 
@@ -715,17 +741,17 @@ export function App() {
       replayTurnId: turn.id,
     };
     pendingRef.current = pending;
-    setActive(pendingTurn(clientTurnId, text, botId, attachments));
+    addPendingTurn(pending);
     composer.setInput("");
     setError(null);
     await postTurn(pending);
   }
 
-  async function stop(): Promise<void> {
-    if (!botId || !active || stopping) return;
+  async function stop(turnId?: string): Promise<void> {
+    if (!botId || activeTurns.length === 0 || stopping) return;
     setStopping(true);
     try {
-      await api.cancel(botId);
+      await api.cancel(botId, turnId ?? active?.id);
     } catch (caught) {
       setStopping(false);
       setError(caught instanceof Error ? caught.message : String(caught));
@@ -758,7 +784,7 @@ export function App() {
     setWorkflowsOpen(false);
   }
 
-  const allArtifacts = collectArtifacts(snapshot, active, olderTurns);
+  const allArtifacts = collectArtifacts(snapshot, activeTurns, olderTurns);
 
   function openArtifact(file: ArtifactRef): void {
     const key = artifactKey(file);
@@ -792,10 +818,11 @@ export function App() {
           files: turn.files?.filter((entry) => !matches(entry, turn.botId)),
         })),
       );
-      setActive((current) =>
-        current
-          ? { ...current, files: current.files?.filter((entry) => !matches(entry, current.botId)) }
-          : current,
+      setActiveTurns((current) =>
+        current.map((turn) => ({
+          ...turn,
+          files: turn.files?.filter((entry) => !matches(entry, turn.botId)),
+        })),
       );
       await refreshSnapshot();
     } catch (caught) {
@@ -995,7 +1022,7 @@ export function App() {
     ),
   ].sort((a, b) => a.localeCompare(b, "zh-CN"));
   const visibleSnapshotTurns = snapshotTurns.slice(-visibleTurnCount);
-  const emptyChat = snapshotTurns.length === 0 && olderTurns.length === 0 && !active;
+  const emptyChat = snapshotTurns.length === 0 && olderTurns.length === 0 && activeTurns.length === 0;
   const composerBlock = (
     <Composer
       composer={composer}
@@ -1277,34 +1304,37 @@ export function App() {
               ) : null}
               {olderTurns.map((turn) => renderTurn(turn, true))}
               {visibleSnapshotTurns.map((turn) => renderTurn(turn))}
-              {active ? (
-                <TurnBlock
-                  turn={active}
-                  botId={botId}
-                  botName={bot.name}
-                  botAvatar={bot.avatar}
-                  forwardedAvatar={avatarOf(active.forwardedTo)}
-                  forwardedFromAvatar={avatarOf(active.forwardedBy)}
-                  forwardedName={
-                    active.forwardedTo
-                      ? (bots.find((entry) => entry.id === active.forwardedTo)?.name ??
-                        active.forwardedTo)
-                      : undefined
-                  }
-                  forwardedFromName={
-                    active.forwardedBy
-                      ? (bots.find((entry) => entry.id === active.forwardedBy)?.name ??
-                        active.forwardedBy)
-                      : undefined
-                  }
-                  onOpenDelegation={openPanel}
-                  onOpenArtifact={openArtifact}
-                  onOpenAllArtifacts={openAllArtifacts}
-                  allArtifactCount={allArtifacts.length}
-                  active
-                  onStop={() => void stop()}
-                />
-              ) : null}
+              {activeTurns
+                .filter((turn) => !snapshotTurns.some((entry) => entry.id === turn.id))
+                .map((turn) => (
+                  <TurnBlock
+                    key={turn.id}
+                    turn={turn}
+                    botId={botId}
+                    botName={bot.name}
+                    botAvatar={bot.avatar}
+                    forwardedAvatar={avatarOf(turn.forwardedTo)}
+                    forwardedFromAvatar={avatarOf(turn.forwardedBy)}
+                    forwardedName={
+                      turn.forwardedTo
+                        ? (bots.find((entry) => entry.id === turn.forwardedTo)?.name ??
+                          turn.forwardedTo)
+                        : undefined
+                    }
+                    forwardedFromName={
+                      turn.forwardedBy
+                        ? (bots.find((entry) => entry.id === turn.forwardedBy)?.name ??
+                          turn.forwardedBy)
+                        : undefined
+                    }
+                    onOpenDelegation={openPanel}
+                    onOpenArtifact={openArtifact}
+                    onOpenAllArtifacts={openAllArtifacts}
+                    allArtifactCount={allArtifacts.length}
+                    active
+                    onStop={() => void stop(turn.id)}
+                  />
+                ))}
             </div>
           </div>
 
@@ -1515,6 +1545,13 @@ export function App() {
           initialTab={botSettingsTab}
           onClose={() => setBotSettingsId(null)}
           onSaved={() => void refreshAfterSettings()}
+          onLifecycleChange={(changedId, status) => {
+            void refreshAfterSettings();
+            if (status === "retired" && changedId === botId) {
+              // 当前 Bot 被归档：切回主 Bot，避免后续请求全部 404
+              switchBot("main");
+            }
+          }}
           onOpenMcp={() => {
             void openSettings("mcp");
           }}

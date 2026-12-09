@@ -1,6 +1,7 @@
 import { lazy, Suspense, useEffect, useRef, useState } from "react";
 import QRCode from "qrcode";
 import type {
+  BotSummary,
   HomeInfo,
   LanInfo,
   RemoteInfo,
@@ -16,6 +17,7 @@ import {
   saveVoiceSettings,
   type VoiceSettings,
 } from "./app/helpers.ts";
+import { BotAvatar } from "./bot-avatar.tsx";
 import { DialogShell, useDialogLayer } from "./dialog-shell.tsx";
 import { InboxPanel } from "./inbox-panel.tsx";
 import { ResizablePanel } from "./dialog-resize.tsx";
@@ -54,6 +56,7 @@ export type SettingsSection =
   | "mcp"
   | "connectors"
   | "inbox"
+  | "archived"
   | "remote"
   | "about";
 
@@ -85,6 +88,11 @@ export function GlobalSettingsDialog({
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [section, setSection] = useState<SettingsSection>(initialSection);
+  const [archivedBots, setArchivedBots] = useState<BotSummary[]>([]);
+  const [deletingBotId, setDeletingBotId] = useState<string | null>(null);
+  const [deleteConfirm, setDeleteConfirm] = useState("");
+  const [deleteBusy, setDeleteBusy] = useState(false);
+  const [deleteNotice, setDeleteNotice] = useState<string | null>(null);
   const [modelEditorOpen, setModelEditorOpen] = useState(false);
   const [modelDropdownOpen, setModelDropdownOpen] = useState(false);
 
@@ -287,6 +295,9 @@ export function GlobalSettingsDialog({
 
   useEffect(() => {
     if (section === "remote") void loadRemote();
+    if (section === "archived") {
+      void api.archivedBots().then(setArchivedBots).catch(() => undefined);
+    }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [section]);
 
@@ -496,6 +507,7 @@ export function GlobalSettingsDialog({
         { key: "mcp", label: "MCP" },
         { key: "connectors", label: "连接器" },
         { key: "inbox", label: "收件箱" },
+        { key: "archived", label: "已归档 Bot" },
       ],
     },
     {
@@ -853,6 +865,131 @@ export function GlobalSettingsDialog({
                 </div>
               ) : null}
             </>
+          ) : null}
+
+          {/* 已归档 Bot */}
+          {section === "archived" ? (
+            <div className="space-y-3">
+              <section className="rounded-xl bg-black/[0.03] p-4">
+                <div className="text-[10px] font-medium uppercase tracking-[0.14em] text-zinc-500">
+                  已归档 Bot
+                </div>
+                <p className="mt-1.5 text-[12px] leading-5 text-zinc-600">
+                  归档的 Bot 不再出现在对话列表、不会被委派或调度，所有数据仍完整保留。恢复后可继续对话。
+                </p>
+              </section>
+              {archivedBots.length === 0 ? (
+                <p className="rounded-xl bg-black/[0.03] py-10 text-center text-[12px] text-zinc-500">
+                  暂无已归档 Bot
+                </p>
+              ) : (
+                archivedBots.map((bot) => (
+                  <div
+                    key={bot.id}
+                    className="flex items-center gap-3 rounded-xl bg-black/[0.03] px-4 py-3"
+                  >
+                    <BotAvatar name={bot.name} seed={bot.id} avatar={bot.avatar} size={30} />
+                    <div className="min-w-0 flex-1">
+                      <div className="truncate text-[13px] font-medium text-zinc-900">
+                        {bot.name}
+                      </div>
+                      <div className="mt-0.5 truncate font-mono text-[11px] text-zinc-500">
+                        {bot.id}
+                      </div>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        void api.restoreBot(bot.id).then(() => {
+                          void api.archivedBots().then(setArchivedBots).catch(() => undefined);
+                          onChanged();
+                        }).catch((caught) => {
+                          setError(caught instanceof Error ? caught.message : String(caught));
+                        });
+                      }}
+                      className="h-8 shrink-0 rounded-lg border border-emerald-500/30 px-3 text-[12px] text-emerald-700 transition hover:bg-emerald-500/10"
+                    >
+                      恢复
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setDeletingBotId(bot.id);
+                        setDeleteConfirm("");
+                        setDeleteNotice(null);
+                      }}
+                      className="h-8 shrink-0 rounded-lg border border-rose-500/30 px-3 text-[12px] text-rose-700 transition hover:bg-rose-500/10"
+                    >
+                      彻底删除
+                    </button>
+                  </div>
+                ))
+              )}
+
+              {deletingBotId ? (
+                <section className="rounded-xl border border-rose-500/25 bg-rose-500/[0.04] p-4">
+                  <div className="text-[13px] font-medium text-rose-800">
+                    彻底删除 {deletingBotId}
+                  </div>
+                  <p className="mt-1.5 text-[12px] leading-5 text-zinc-600">
+                    这会永久删除该 Bot 的人格、记忆、知识库、笔记、对话记录、定时任务与工作流，<strong>不可恢复</strong>。
+                    用户工作区里的文件不会被删除。
+                  </p>
+                  <label className="mt-3 block">
+                    <span className="text-[11px] text-zinc-600">
+                      请输入 Bot id <code className="font-mono text-zinc-900">{deletingBotId}</code> 以确认
+                    </span>
+                    <input
+                      value={deleteConfirm}
+                      onChange={(event) => setDeleteConfirm(event.target.value)}
+                      disabled={deleteBusy}
+                      className="mt-1.5 h-8 w-full rounded-lg border border-black/10 bg-white px-2 font-mono text-[12px] text-zinc-900 focus:border-rose-400 focus:outline-none"
+                    />
+                  </label>
+                  {deleteNotice ? (
+                    <p className="mt-2 text-[12px] text-emerald-700">{deleteNotice}</p>
+                  ) : null}
+                  <div className="mt-3 flex items-center gap-2">
+                    <button
+                      type="button"
+                      disabled={deleteBusy || deleteConfirm !== deletingBotId}
+                      onClick={() => {
+                        setDeleteBusy(true);
+                        setError(null);
+                        void api.deleteBot(deletingBotId).then((result) => {
+                          setDeleteNotice(
+                            `已彻底删除 ${result.id}；用户工作区文件未改动。` +
+                            (result.deletedScheduledTasks ? ` 清理定时任务 ${result.deletedScheduledTasks} 个。` : "") +
+                            (result.deletedWorkflows ? ` 清理工作流 ${result.deletedWorkflows} 个。` : "") +
+                            (result.deletedVaultItems ? ` 清理凭证 ${result.deletedVaultItems} 项。` : ""),
+                          );
+                          void api.archivedBots().then(setArchivedBots).catch(() => undefined);
+                          onChanged();
+                          setDeletingBotId(null);
+                          setDeleteConfirm("");
+                        }).catch((caught) => {
+                          setError(caught instanceof Error ? caught.message : String(caught));
+                        }).finally(() => setDeleteBusy(false));
+                      }}
+                      className="h-8 rounded-lg bg-rose-600 px-3 text-[12px] font-medium text-white transition hover:bg-rose-700 disabled:opacity-40"
+                    >
+                      {deleteBusy ? "删除中…" : "确认彻底删除"}
+                    </button>
+                    <button
+                      type="button"
+                      disabled={deleteBusy}
+                      onClick={() => {
+                        setDeletingBotId(null);
+                        setDeleteConfirm("");
+                      }}
+                      className="h-8 rounded-lg border border-black/10 px-3 text-[12px] text-zinc-600 transition hover:bg-black/5"
+                    >
+                      取消
+                    </button>
+                  </div>
+                </section>
+              ) : null}
+            </div>
           ) : null}
 
           {/* 远程连接 */}

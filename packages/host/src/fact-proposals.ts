@@ -167,6 +167,27 @@ export class FactProposalStore {
     });
   }
 
+  /** Bot 被彻底删除时，把它名下的待审提案标记为 rejected，保留审计记录 */
+  async discardByTargetBotId(botId: string): Promise<number> {
+    return this.serial(async () => {
+      const all = [...(await this.readLatest()).values()];
+      const pending = all.filter(
+        (record) => record.targetBotId === botId && record.status === "pending",
+      );
+      const now = new Date().toISOString();
+      for (const record of pending) {
+        await this.append({
+          ...record,
+          status: "rejected",
+          updatedAt: now,
+          reviewedAt: now,
+          reviewNote: "target bot deleted",
+        });
+      }
+      return pending.length;
+    });
+  }
+
   private async requirePending(id: string): Promise<FactProposalRecord> {
     const safe = safeId(id, "proposal id");
     const record = (await this.readLatest()).get(safe);

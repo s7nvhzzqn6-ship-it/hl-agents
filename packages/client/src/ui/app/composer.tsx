@@ -198,6 +198,58 @@ export function Composer({
                   ))}
                 </div>
               ) : null}
+              {composer.sendChoiceOpen ? (
+                <div className="menu-popover absolute bottom-full left-0 z-30 mb-2 w-[min(30rem,calc(100vw-2rem))] overflow-hidden p-2">
+                  <div className="px-2 pb-1.5 pt-1 text-[12px] font-medium text-zinc-800">
+                    这条内容要怎么处理？
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => void send({ forceNew: true })}
+                    className="flex w-full items-center gap-2 rounded-xl px-2.5 py-2 text-left transition hover:bg-black/[0.05]"
+                  >
+                    <span className="flex h-7 w-7 shrink-0 items-center justify-center rounded-lg bg-zinc-900 text-[12px] text-white">
+                      新
+                    </span>
+                    <span className="min-w-0 flex-1">
+                      <span className="block text-[13px] text-zinc-900">作为新任务</span>
+                      <span className="block text-[11px] text-zinc-500">
+                        排队执行，完成后显示独立回复
+                      </span>
+                    </span>
+                  </button>
+                  <div className="px-2 pb-1 pt-2 text-[11px] text-zinc-500">或追加到</div>
+                  <div className="thin-scroll max-h-48 overflow-y-auto">
+                    {composer.activeTurns.map((turn, index) => (
+                      <button
+                        key={turn.id}
+                        type="button"
+                        onClick={() => void send({ steerTurnId: turn.id })}
+                        className="flex w-full items-center gap-2 rounded-xl px-2.5 py-2 text-left transition hover:bg-black/[0.05]"
+                      >
+                        <span className="flex h-7 w-7 shrink-0 items-center justify-center rounded-lg bg-black/[0.05] font-mono text-[12px] text-zinc-600">
+                          {index + 1}
+                        </span>
+                        <span className="min-w-0 flex-1">
+                          <span className="block truncate text-[13px] text-zinc-900">
+                            {turn.user.content.slice(0, 40) || "（空消息）"}
+                          </span>
+                          <span className="block text-[11px] text-zinc-500">
+                            {turn.queued ? "排队中" : "执行中"} · 追加到这条任务
+                          </span>
+                        </span>
+                      </button>
+                    ))}
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => composer.setSendChoiceOpen(false)}
+                    className="mt-1 w-full rounded-xl px-2.5 py-1.5 text-[12px] text-zinc-500 transition hover:bg-black/[0.04]"
+                  >
+                    取消
+                  </button>
+                </div>
+              ) : null}
               <div className="rounded-[24px]">
                 <textarea
                   ref={inputRef}

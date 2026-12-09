@@ -306,6 +306,40 @@ details summary::-webkit-details-marker {
   color: #26262a;
 }
 
+.code-block {
+  position: relative;
+  margin: 0.8rem 0;
+}
+
+.code-block > pre {
+  margin: 0;
+  padding-right: 4.6rem;
+}
+
+.code-block-copy {
+  position: absolute;
+  top: 0.45rem;
+  right: 0.5rem;
+  z-index: 1;
+  display: inline-flex;
+  height: 1.75rem;
+  align-items: center;
+  gap: 0.25rem;
+  border: 1px solid rgba(0, 0, 0, 0.07);
+  border-radius: 0.5rem;
+  background: rgba(255, 255, 255, 0.9);
+  padding: 0 0.5rem;
+  color: #52525b;
+  font-size: 11px;
+  opacity: 1;
+  transition: background 0.15s ease, border-color 0.15s ease;
+}
+
+.code-block-copy:hover {
+  border-color: rgba(0, 0, 0, 0.16);
+  background: #fff;
+}
+
 .markdown blockquote {
   margin: 0.8rem 0;
   border-left: 2px solid rgba(0, 0, 0, 0.2);

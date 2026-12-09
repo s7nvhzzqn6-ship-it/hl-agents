@@ -12,6 +12,27 @@ export function artifactKey(file: ArtifactRef): string {
   return file.botId + "\u0000" + file.path;
 }
 
+/** 去掉模型在工具返回前写出的占位链接，代码块内部保持不变 */
+export function cleanAssistantMarkdown(text: string): string {
+  let fence: string | null = null;
+  return text
+    .split("\n")
+    .map((line) => {
+      const marker = line.trim().match(/^(```|~~~)/)?.[1];
+      if (marker) {
+        if (!fence) fence = marker;
+        else if (fence === marker) fence = null;
+        return line;
+      }
+      if (fence) return line;
+      return line
+        .replace(/\[[^\]]*\]\(\s*workspace_file_link[^)]*\)/gi, "")
+        .replace(/workspace_file_link\s*生成中/gi, "");
+    })
+    .join("\n")
+    .replace(/\n{3,}/g, "\n\n");
+}
+
 /**
  * 把回复正文里的媒体链接解析成工作区文件。
  * 支持 workspace_file_link 生成的下载链接、内联预览链接、相对路径和 `workspace:` 前缀。
@@ -68,11 +89,12 @@ export function botIdFromArtifactUrl(
 /** 从会话快照与已加载的历史聚合产物；同一 Bot 的同一路径只保留一次，按时间倒序 */
 export function collectArtifacts(
   snapshot: ConversationSnapshot | null,
-  active: TurnView | null,
+  active: TurnView | TurnView[] | null,
   olderTurns: TurnView[] = [],
 ): ArtifactRef[] {
   const turns = snapshot?.turns ?? [];
-  const recent = active && !turns.some((turn) => turn.id === active.id) ? [...turns, active] : turns;
+  const extras = Array.isArray(active) ? active : active ? [active] : [];
+  const recent = [...turns, ...extras.filter((turn) => !turns.some((entry) => entry.id === turn.id))];
   const seenTurns = new Set(recent.map((turn) => turn.id));
   const all = [...recent, ...olderTurns.filter((turn) => !seenTurns.has(turn.id))];
   const files: ArtifactRef[] = [];

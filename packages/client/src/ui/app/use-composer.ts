@@ -18,11 +18,14 @@ import {
   type SpeechRecognitionLike,
 } from "./helpers.ts";
 
+export type SendMode = { steerTurnId?: string; forceNew?: boolean };
+
 /** 输入框、附件、@ / 斜杠、语音。真正发到宿主的提交仍由 App 的回调完成。 */
 export function useComposer({
   botId,
   sending,
   active,
+  activeTurns,
   setError,
   setAuthRequired,
   onBindPending,
@@ -32,10 +35,11 @@ export function useComposer({
   botId: string;
   sending: boolean;
   active: TurnView | null;
+  activeTurns: TurnView[];
   setError: (message: string | null) => void;
   setAuthRequired: (value: boolean) => void;
   onBindPending: (pending: PendingSend) => void;
-  onCommitSend: (pending: PendingSend, steering: boolean) => Promise<void>;
+  onCommitSend: (pending: PendingSend, mode: SendMode) => Promise<void>;
   /** 整条输入是 /name 时调用；返回 true 表示已处理，不再当消息发送 */
   onCommand?: (name: string) => Promise<boolean>;
 }) {
@@ -50,6 +54,7 @@ export function useComposer({
   const [slashQuery, setSlashQuery] = useState<string | null>(null);
   const [slashIndex, setSlashIndex] = useState(0);
   const [voice, setVoiceState] = useState({ input: false, output: false });
+  const [sendChoiceOpen, setSendChoiceOpen] = useState(false);
   const [listening, setListening] = useState(false);
   const recognitionRef = useRef<SpeechRecognitionLike | null>(null);
   const inputRef = useRef<HTMLTextAreaElement | null>(null);
@@ -301,11 +306,11 @@ export function useComposer({
     setMention(null);
   }
 
-  async function send(): Promise<void> {
+  async function send(mode?: SendMode): Promise<void> {
     const text = input.trim();
     const ready = attachments.filter((item) => !item.uploading && item.path);
-    // 正在执行的回合会让 sending 一直为 true，此时输入框是插话态，必须允许发送。
-    if ((!text && ready.length === 0) || !botId || (sending && !active)) return;
+    // 正在执行的回合会让 sending 一直为 true，此时必须允许发送新任务或插话。
+    if ((!text && ready.length === 0) || !botId || (sending && !active && activeTurns.length === 0)) return;
     if (attachments.some((item) => item.uploading)) {
       setError("附件还在上传中，请稍候");
       return;
@@ -323,23 +328,39 @@ export function useComposer({
         return;
       }
     }
-    const steering = Boolean(active);
-    if (steering && ready.length > 0) {
+    // 有任务在跑时先问清楚：新开一个排队任务，还是追加到某个任务里。
+    if (activeTurns.length > 0 && !mode) {
+      setSendChoiceOpen(true);
+      return;
+    }
+    const steerTurnId = mode?.steerTurnId;
+    const forceNew = mode?.forceNew === true;
+    if (steerTurnId && ready.length > 0) {
       setError("执行中暂不支持附件，请等本轮结束或先发文字");
       return;
     }
+    const steering = Boolean(steerTurnId);
     const clientTurnId = newClientTurnId();
     const sent = ready.map(({ uploading: _uploading, previewUrl: _preview, ...item }) => item);
-    const pending: PendingSend = { clientTurnId, input: text, attachments: sent, botId, steering };
+    const pending: PendingSend = {
+      clientTurnId,
+      input: text,
+      attachments: sent,
+      botId,
+      steering,
+      steerTurnId,
+      forceNew,
+    };
     onBindPending(pending);
     rememberInput(text);
     setInput("");
     setMention(null);
+    setSendChoiceOpen(false);
     for (const item of attachments) {
       if (item.previewUrl) URL.revokeObjectURL(item.previewUrl);
     }
     setAttachments([]);
-    await onCommitSend(pending, steering);
+    await onCommitSend(pending, mode ?? {});
   }
 
   return {
@@ -363,6 +384,9 @@ export function useComposer({
     setSlashIndex,
     voice,
     listening,
+    sendChoiceOpen,
+    setSendChoiceOpen,
+    activeTurns,
     inputRef,
     draftInputRef,
     fileInputRef,

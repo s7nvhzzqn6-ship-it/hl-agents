@@ -35,6 +35,7 @@ import {
 import { appendFile, chmod, copyFile, lstat, mkdir, readFile, realpath, rename, rm, stat, writeFile } from "node:fs/promises";
 import { atomicWrite, type AppConfig, type HarnessOptions, type McpServerConfig, type SkillRegistry } from "@hl/harness";
 import type {
+  AttachmentView,
   CodeAgentCapabilitySettings,
   CodeAgentProvider,
   CodeAgentProviderView,
@@ -57,7 +58,7 @@ import type {
   TurnFileView,
   TurnView,
 } from "@hl/protocol";
-import { providerSupportsImages } from "@hl/protocol";
+import { providerSupportsImages, type BotStatus } from "@hl/protocol";
 import {
   compactKeepChars,
   messageChars,
@@ -152,11 +153,14 @@ import { approvals, type Approvals } from "./manager/approvals.ts";
 import { workflowGlue, type WorkflowGlue } from "./manager/workflow-glue.ts";
 import { turnRunner, type TurnRunner } from "./manager/turn-runner.ts";
 import { botAdmin, type BotAdmin } from "./manager/bot-admin.ts";
+import { botLifecycle, type BotLifecycle } from "./manager/bot-lifecycle.ts";
 import { turnStart, type TurnStart } from "./manager/turn-start.ts";
+import type { prepareAttachmentContent } from "./manager/attachment-content.ts";
 import { workspaceFileUrl } from "./manager/conversation-state.ts";
 import {
   broadcast as broadcastCtx,
   ensureState as ensureStateCtx,
+  activeTurnsOf as activeTurnsOfCtx,
   resetConversation as resetConversationCtx,
   saveNow as saveNowCtx,
   scheduleSave as scheduleSaveCtx,
@@ -269,6 +273,8 @@ export interface ConversationState {
   record: ConversationRecord;
   /** 侧栏展示分组；空表示未分组 */
   group?: string;
+  /** 生命周期状态；retired Bot 不会驻留在 states 中 */
+  status: BotStatus;
   profile: BotSettings;
   botSettings: BotSettingsStore;
   runtime: AgentRuntime;
@@ -290,6 +296,19 @@ export interface ConversationState {
   pendingSteer: MessageView[];
   /** 插话 clientTurnId → 目标 Turn id，防止重试重复插入 */
   steerTurns: Map<string, string>;
+  /** 同一 Bot 已接收但等待前面 Turn 结束的新任务；每个都有独立结果块 */
+  queuedTurns: QueuedTurn[];
+  /** 正在把队首任务交给 runtime，避免重复启动 */
+  queuedLaunching: boolean;
+}
+
+/** 排队等待执行的新任务。attachments 已上传完毕，attachmentContent 已预处理。 */
+export interface QueuedTurn {
+  turn: TurnView;
+  clientTurnId: string;
+  text: string;
+  attachments: AttachmentView[];
+  attachmentContent: Awaited<ReturnType<typeof prepareAttachmentContent>>;
 }
 
 export class BotManager {
@@ -651,9 +670,9 @@ export class BotManager {
     this.startConfigWatch();
     const bots = await this.registry.list();
     for (const bot of bots) {
-      await this.ensureState(bot.id);
-      await this.knowledge.ensure(bot.id);
-      await this.refreshKnowledgeSummary(bot.id);
+      // 归档 Bot 不加载运行时；其数据保留在磁盘上，恢复后可重新加载
+      if (bot.status === "retired") continue;
+      await this.loadBotRuntime(bot.id);
     }
     this.botContextReloader.start();
     await this.startScheduler();
@@ -1415,6 +1434,34 @@ export class BotManager {
     ].join("\n");
   }
 
+  /** 把 Bot 的运行时、知识库索引和摘要加载进内存；启动与「恢复归档」共用 */
+  private async loadBotRuntime(botId: string): Promise<void> {
+    await this.ensureState(botId);
+    await this.knowledge.ensure(botId);
+    await this.refreshKnowledgeSummary(botId);
+  }
+
+  /** 删除 Bot 对话数据目录；仅彻底删除流程调用 */
+  private async deleteConversationBot(botId: string): Promise<boolean> {
+    return await this.store.removeBot(botId);
+  }
+
+  /** 删除 Bot 的收件箱条目并重算未读；仅彻底删除流程调用 */
+  private async deleteInboxForBot(botId: string): Promise<void> {
+    await this.inbox.removeByBotId(botId);
+    await this.recomputeUnread();
+  }
+
+  /** 把目标 Bot 的待审事实提案标记为 rejected，保留审计 */
+  private async discardFactProposalsForBot(botId: string): Promise<number> {
+    return await this.factProposals.discardByTargetBotId(botId);
+  }
+
+  /** 删除 Bot 专属凭证条目；仅彻底删除流程调用 */
+  private async deleteVaultForBot(botId: string): Promise<number> {
+    return await this.vault.removeByOwnerBotId(botId);
+  }
+
   private collaborationToolsFor(botId: string): Tool[] {
     return [
       ...this.buildDelegateTools(botId),
@@ -1456,9 +1503,11 @@ export class BotManager {
           return {
             ok: true,
             content:
-              "下载链接（在页面点击即可）：" +
+              "下载链接（在页面点击即可，直接写进回复，不要写占位文本）：[" +
+              file.name +
+              "](" +
               url +
-              "\n文件：" +
+              ")\n文件：" +
               file.name +
               "（" +
               formatBytes(file.size) +
@@ -1640,6 +1689,10 @@ export class BotManager {
     if (!state.activeTurnId) return null;
     const turn = state.record.turns.find((entry) => entry.id === state.activeTurnId);
     return turn && turn.status === "running" ? turn : null;
+  }
+
+  private activeTurnsOf(state: ConversationState): TurnView[] {
+    return activeTurnsOfCtx(state);
   }
 
   /** 来源 Bot 自己是否有正在执行的 Turn（影子 Turn 不算） */
@@ -1876,10 +1929,46 @@ export class BotManager {
   }
 
 
-  async cancel(botId: string): Promise<string> {
+  async cancel(botId: string, turnId?: string): Promise<string> {
     const state = await this.ensureState(botId);
-    const turn = this.activeTurnOf(state);
-    if (!turn || !state.activeController) {
+    // 排队中的任务直接撤下，不进 runtime，也不占执行名额。
+    const queuedIndex = turnId
+      ? state.queuedTurns.findIndex((entry) => entry.turn.id === turnId)
+      : -1;
+    if (queuedIndex >= 0) {
+      const [queued] = state.queuedTurns.splice(queuedIndex, 1);
+      const turn = queued!.turn;
+      turn.status = "interrupted";
+      turn.endedAt = Date.now();
+      delete turn.queued;
+      state.record.clientTurns[turn.clientTurnId] = {
+        turnId: turn.id,
+        status: "interrupted",
+        retryable: true,
+      };
+      if (
+        !state.record.turns.some(
+          (entry) => entry.status === "running" && !entry.forwardedTo,
+        ) &&
+        state.queuedTurns.length === 0
+      ) {
+        state.record.status = "idle";
+      }
+      await this.saveNow(state);
+      this.broadcast(state, (seq) => ({
+        type: "turn.end",
+        turnId: turn.id,
+        status: "interrupted",
+        seq,
+      }));
+      return turn.id;
+    }
+    const turn = turnId
+      ? state.record.turns.find(
+          (entry) => entry.id === turnId && entry.status === "running" && !entry.forwardedTo,
+        ) ?? null
+      : this.activeTurnOf(state);
+    if (!turn || !state.activeController || state.activeTurnId !== turn.id) {
       throw new HttpError(409, "TURN_BUSY", "no running turn");
     }
     state.activeController.abort();
@@ -2358,6 +2447,7 @@ export interface BotManager
     WorkflowGlue,
     TurnRunner,
     BotAdmin,
+    BotLifecycle,
     TurnStart,
     CollaborationTools,
     MemoryTools,
@@ -2390,6 +2480,7 @@ Object.assign(
   workflowGlue,
   turnRunner,
   botAdmin,
+  botLifecycle,
   turnStart,
   collaborationTools,
   memoryTools,

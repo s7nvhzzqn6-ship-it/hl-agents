@@ -40,12 +40,13 @@ interface Ctx {
     botId: string,
     input: string,
     clientTurnId: string,
-    options?: { background?: boolean },
+    options?: { background?: boolean; resumeQueuedTurnId?: string },
   ): Promise<StartTurnResult>;
   saveNow(state: ConversationState): Promise<void>;
   broadcast(state: ConversationState, make: (seq: number) => ServerEvent): void;
   metaOf(state: ConversationState): ConversationMeta;
   activeTurnOf(state: ConversationState): TurnView | null;
+  activeTurnsOf(state: ConversationState): TurnView[];
   releaseTurnSlot(turnId: string): void;
   flushPendingRuntime(state: ConversationState): void;
   maybeCompact(
@@ -136,6 +137,7 @@ async function resumeLeftoverSteer(
     type: "conversation",
     conversation: ctx.metaOf(state),
     activeTurn: null,
+    activeTurns: ctx.activeTurnsOf(state),
     lastSeq: state.seq,
     epoch: ctx.epoch,
     seq,
@@ -158,6 +160,67 @@ async function resumeLeftoverSteer(
         });
       });
   }, 0);
+}
+
+/** 当前执行轮结束后，按顺序把排队任务交给 runtime；同一 Bot 始终只有一个 run 在跑。 */
+async function launchNextQueued(ctx: Ctx, state: ConversationState): Promise<void> {
+  // 队首启动失败时移除它并继续尝试下一个，避免整个队列卡死
+  for (;;) {
+    if (state.queuedLaunching) return;
+    if (
+      state.record.turns.some(
+        (turn) => turn.status === "running" && !turn.forwardedTo && !turn.queued,
+      )
+    ) {
+      return;
+    }
+    const next = state.queuedTurns[0];
+    if (!next) return;
+    state.queuedLaunching = true;
+    let failed = false;
+    try {
+      await ctx.startTurn(state.record.botId, next.text, next.clientTurnId, {
+        resumeQueuedTurnId: next.turn.id,
+      });
+    } catch (error) {
+      failed = true;
+      const index = state.queuedTurns.findIndex((entry) => entry.turn.id === next.turn.id);
+      if (index >= 0) {
+        state.queuedTurns.splice(index, 1);
+        const turn = next.turn;
+        turn.status = "failed";
+        turn.endedAt = Date.now();
+        turn.errorCode = "START_FAILED";
+        delete turn.queued;
+        if (turn.assistant) turn.assistant.deliveryStatus = "failed";
+        state.record.clientTurns[turn.clientTurnId] = {
+          turnId: turn.id,
+          status: "failed",
+          retryable: true,
+        };
+        state.record.status = state.queuedTurns.length > 0 ? "running" : "idle";
+        state.record.updatedAt = new Date().toISOString();
+        await ctx.saveNow(state);
+        ctx.broadcast(state, (seq) => ({
+          type: "turn.end",
+          turnId: turn.id,
+          status: "failed",
+          errorCode: "START_FAILED",
+          seq,
+        }));
+      }
+      ctx.logger?.({
+        event: "web.queued.start.error",
+        botId: state.record.botId,
+        error: error instanceof Error ? error.message : String(error),
+      });
+      // 队首已被消费（启动阶段抛错导致状态不一致），交给 onTurnEnd 或下一轮事件兜底
+      if (index < 0) return;
+    } finally {
+      state.queuedLaunching = false;
+    }
+    if (!failed) return;
+  }
 }
 
 async function failTurn(
@@ -224,7 +287,7 @@ async function failTurn(
   }
   state.record.messages = keptMessages;
   state.runtime.restoreMessages(keptMessages);
-  state.record.status = aborted ? "interrupted" : "failed";
+  state.record.status = state.queuedTurns.length > 0 ? "running" : aborted ? "interrupted" : "failed";
   state.record.updatedAt = new Date().toISOString();
   state.record.clientTurns[turn.clientTurnId] = {
     turnId: turn.id,
@@ -289,6 +352,7 @@ export const turnRunner = {
         type: "conversation",
         conversation: this.metaOf(state),
         activeTurn: this.activeTurnOf(state),
+        activeTurns: this.activeTurnsOf(state),
         lastSeq: seq,
         seq,
         epoch: this.epoch,
@@ -303,6 +367,7 @@ export const turnRunner = {
       type: "conversation",
       conversation: this.metaOf(state),
       activeTurn: null,
+      activeTurns: this.activeTurnsOf(state),
       lastSeq: seq,
       seq,
       epoch: this.epoch,
@@ -406,7 +471,7 @@ export const turnRunner = {
           turn.status = "done";
           turn.endedAt = Date.now();
           turn.usage = usage;
-          state.record.status = "idle";
+          state.record.status = state.queuedTurns.length > 0 ? "running" : "idle";
           state.record.updatedAt = new Date().toISOString();
           state.record.clientTurns[turn.clientTurnId] = { turnId: turn.id, status: "done" };
           state.activeTurnId = null;
@@ -484,6 +549,7 @@ export const turnRunner = {
       // 插话续跑必须看到换过的 runtime，否则新 Turn 仍绑在旧配置上。
       this.flushPendingRuntime(state);
       await resumeLeftoverSteer(this, state, turn);
+      await launchNextQueued(this, state);
     }
   },
 

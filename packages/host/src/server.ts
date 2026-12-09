@@ -1113,6 +1113,12 @@ async function routeApi(
     throw new HttpError(404, "NOT_FOUND", "unknown workflow route");
   }
 
+  if (url.pathname === "/api/bots/archived") {
+    if (method !== "GET") throw new HttpError(405, "METHOD_NOT_ALLOWED", "method not allowed");
+    sendJson(res, 200, await ctx.manager.archivedBots());
+    return;
+  }
+
   if (url.pathname === "/api/bots") {
     if (method === "GET") {
       sendJson(res, 200, ctx.manager.botSummaries());
@@ -1293,6 +1299,18 @@ async function routeApi(
     const botId = resolveBotId(decodeURIComponent(segments[2]));
     if (method === "GET" && segments.length === 3) {
       sendJson(res, 200, ctx.manager.botDetail(botId));
+      return;
+    }
+
+    if (segments.length === 4 && (segments[3] === "archive" || segments[3] === "restore" || segments[3] === "delete")) {
+      if (method !== "POST") throw new HttpError(405, "METHOD_NOT_ALLOWED", "method not allowed");
+      const result =
+        segments[3] === "archive"
+          ? await ctx.manager.archiveBot(botId)
+          : segments[3] === "restore"
+            ? await ctx.manager.restoreBot(botId)
+            : await ctx.manager.deleteBot(botId);
+      sendJson(res, 200, result);
       return;
     }
 
@@ -1663,6 +1681,8 @@ async function routeApi(
       const input = typeof body.input === "string" ? body.input : "";
       const clientTurnId = typeof body.clientTurnId === "string" ? body.clientTurnId : "";
       const attachments = body.attachments;
+      const steerTurnId = typeof body.steerTurnId === "string" ? body.steerTurnId : undefined;
+      const forceNew = body.forceNew === true;
       if (attachments !== undefined && !Array.isArray(attachments)) {
         throw new HttpError(422, "INVALID_INPUT", "attachments must be an array");
       }
@@ -1671,18 +1691,24 @@ async function routeApi(
       const mentioned =
         attachments && attachments.length > 0
           ? null
-          : ctx.manager.hasSteerableTurn(botId)
+          : steerTurnId || forceNew || ctx.manager.hasSteerableTurn(botId)
             ? null
             : await ctx.manager.resolveMention(botId, input);
       const result = mentioned
         ? await ctx.manager.forwardTurn(botId, mentioned.id, input, clientTurnId)
-        : await ctx.manager.startTurn(botId, input, clientTurnId, { attachments });
+        : await ctx.manager.startTurn(botId, input, clientTurnId, {
+            attachments,
+            steerTurnId,
+            forceNew,
+          });
       sendJson(res, 202, result);
       return;
     }
 
     if (segments[3] === "cancel" && method === "POST") {
-      const turnId = await ctx.manager.cancel(botId);
+      const body = await readJson(req).catch(() => ({}) as Record<string, unknown>);
+      const targetTurnId = typeof body.turnId === "string" ? body.turnId : undefined;
+      const turnId = await ctx.manager.cancel(botId, targetTurnId);
       sendJson(res, 200, { turnId });
       return;
     }

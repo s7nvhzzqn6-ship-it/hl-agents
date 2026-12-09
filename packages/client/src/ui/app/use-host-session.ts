@@ -33,8 +33,14 @@ export function useHostSession({
   setWorkflowsVersion: (value: number | ((current: number) => number)) => void;
 }) {
   const [snapshot, setSnapshot] = useState<ConversationSnapshot | null>(null);
-  const [active, setActive] = useState<TurnView | null>(null);
-  const [sending, setSending] = useState(false);
+  const [activeTurns, setActiveTurns] = useState<TurnView[]>([]);
+  const [sending, setSendingState] = useState(false);
+  const sendingCountRef = useRef(0);
+  /** 多次并发发送时只在最后一个收尾后放开发送状态 */
+  const setSending = useCallback((value: boolean) => {
+    sendingCountRef.current = Math.max(0, sendingCountRef.current + (value ? 1 : -1));
+    setSendingState(sendingCountRef.current > 0);
+  }, []);
   const [stopping, setStopping] = useState(false);
   const [approvalQueue, setApprovalQueue] = useState<
     Array<{
@@ -50,18 +56,65 @@ export function useHostSession({
       context?: string;
     }>
   >([]);
+  /** 兼容旧调用：取最近一个正在执行的任务（排队任务排在后面） */
+  const active =
+    [...activeTurns].reverse().find((turn) => !turn.queued) ?? activeTurns[0] ?? null;
   const approval = approvalQueue[0] ?? null;
   const [approvalBusy, setApprovalBusy] = useState(false);
   const [connection, setConnection] = useState<"connecting" | "open" | "reconnecting">("connecting");
   const pendingRef = useRef<PendingSend | null>(null);
   const lastSeqRef = useRef(0);
   const epochRef = useRef("");
+  /** 逐字事件按帧合并，避免每个 delta 都重解析 Markdown 造成闪烁 */
+  const runBatchRef = useRef<{ text: Map<string, string>; thinking: Map<string, string> }>({
+    text: new Map(),
+    thinking: new Map(),
+  });
+  const runFrameRef = useRef<number | null>(null);
+
+  const flushRunBatch = useCallback(() => {
+    if (runFrameRef.current !== null) {
+      cancelAnimationFrame(runFrameRef.current);
+      runFrameRef.current = null;
+    }
+    const { text, thinking } = runBatchRef.current;
+    if (text.size === 0 && thinking.size === 0) return;
+    runBatchRef.current = { text: new Map(), thinking: new Map() };
+    setActiveTurns((current) =>
+      current.map((turn) => {
+        const delta = text.get(turn.id) ?? "";
+        const thought = thinking.get(turn.id) ?? "";
+        if (!delta && !thought) return turn;
+        if (!turn.assistant) return turn;
+        return {
+          ...turn,
+          assistant: {
+            ...turn.assistant,
+            content: (turn.assistant.content ?? "") + delta,
+            thinking: (turn.assistant.thinking ?? "") + thought,
+          },
+        };
+      }),
+    );
+  }, []);
 
   const applySnapshot = useCallback((snap: ConversationSnapshot, targetBotId = botIdRef.current) => {
     // 迟到的旧请求不能覆盖当前 Bot；序号也必须按 Bot 归属，否则 SSE 会从错误的 after 续传
     if (targetBotId !== botIdRef.current) return;
     setSnapshot(snap);
-    setActive(snap.activeTurn);
+    // 回合刚结束时服务端会把 Turn 从 activeTurns 移到 turns；
+    // 先让快照落地再移除本地任务块，避免中间出现一帧空白。
+    setActiveTurns((current) => {
+      const finished = new Set(snap.turns.map((turn) => turn.id));
+      return (snap.activeTurns ?? (snap.activeTurn ? [snap.activeTurn] : [])).map((turn) =>
+        current.find((entry) => entry.id === turn.id && entry.queued)?.userMessages
+          ? {
+              ...turn,
+              userMessages: current.find((entry) => entry.id === turn.id)!.userMessages,
+            }
+          : turn,
+      ).filter((turn) => !finished.has(turn.id));
+    });
     lastSeqRef.current = snap.lastSeq;
     epochRef.current = snap.epoch;
   }, []);
@@ -245,6 +298,7 @@ export function useHostSession({
 
     function handleEvent(event: ServerEvent): void {
       if (event.type === "conversation") {
+        flushRunBatch();
         if (epochRef.current && event.epoch !== epochRef.current) {
           void resync();
           return;
@@ -262,8 +316,21 @@ export function useHostSession({
               }
             : current,
         );
-        setActive(event.activeTurn);
-        if (event.activeTurn) {
+        setActiveTurns((current) => {
+          const merged = (event.activeTurns ?? (event.activeTurn ? [event.activeTurn] : [])).map(
+            (turn) => {
+              const local = current.find((entry) => entry.id === turn.id);
+              return local?.userMessages?.length
+                ? { ...turn, userMessages: local.userMessages }
+                : turn;
+            },
+          );
+          // 设置变更、委托回填等广播可能不带 activeTurns，不能因此清掉本地排队任务块
+          if (event.activeTurns !== undefined) return merged;
+          const ids = new Set(merged.map((turn) => turn.id));
+          return [...merged, ...current.filter((turn) => turn.queued && !ids.has(turn.id))];
+        });
+        if (event.activeTurns?.length || event.activeTurn) {
           pendingRef.current = null;
           setSending(false);
         }
@@ -271,6 +338,8 @@ export function useHostSession({
       }
 
       if (event.type === "turn.start") {
+        if (event.seq <= lastSeqRef.current) return;
+        lastSeqRef.current = Math.max(lastSeqRef.current, event.seq);
         pendingRef.current = null;
         setSending(false);
         if (event.forwardedTo) {
@@ -299,8 +368,8 @@ export function useHostSession({
             },
             tools: [],
           };
-          setActive((current) =>
-            current && current.clientTurnId === event.clientTurnId ? null : current,
+          setActiveTurns((current) =>
+            current.filter((turn) => turn.clientTurnId !== event.clientTurnId),
           );
           setSnapshot((current) => {
             if (!current) return current;
@@ -309,13 +378,14 @@ export function useHostSession({
           });
           return;
         }
-        setActive((current) => {
-          if (current && current.id === event.turnId) return current;
-          return {
+        setActiveTurns((current) => {
+          if (current.some((turn) => turn.id === event.turnId)) return current;
+          const next: TurnView = {
             id: event.turnId,
             botId,
             clientTurnId: event.clientTurnId,
             status: "running",
+            queued: event.queued,
             startedAt: event.ts,
             user: {
               id: "user-" + event.turnId,
@@ -329,22 +399,49 @@ export function useHostSession({
               role: "assistant",
               content: "",
               thinking: "",
-              deliveryStatus: "streaming",
+              deliveryStatus: event.queued ? "pending" : "streaming",
               createdAt: event.ts,
             },
             tools: [],
           };
+          // 用服务端 turnId 替换本地 pending 占位，保持任务块在原位置。
+          const index = current.findIndex((turn) => turn.clientTurnId === event.clientTurnId);
+          if (index >= 0) {
+            const copy = [...current];
+            copy[index] = next;
+            return copy;
+          }
+          return [...current, next];
         });
         return;
       }
 
       if (event.type === "run") {
+        if (event.seq <= lastSeqRef.current) return;
         lastSeqRef.current = Math.max(lastSeqRef.current, event.seq);
-        setActive((current) => (current ? applyRun(current, event.event) : current));
+        if (event.event.type === "text" || event.event.type === "thinking") {
+          const bucket =
+            event.event.type === "text" ? runBatchRef.current.text : runBatchRef.current.thinking;
+          bucket.set(event.turnId, (bucket.get(event.turnId) ?? "") + event.event.delta);
+          if (runFrameRef.current === null) {
+            runFrameRef.current = requestAnimationFrame(() => {
+              runFrameRef.current = null;
+              flushRunBatch();
+            });
+          }
+          return;
+        }
+        // 工具事件必须按事件顺序落地，先把尚未刷出的文字合并进去。
+        flushRunBatch();
+        setActiveTurns((current) =>
+          current.map((turn) => (turn.id === event.turnId ? applyRun(turn, event.event) : turn)),
+        );
         return;
       }
 
       if (event.type === "steer") {
+        flushRunBatch();
+        if (event.seq <= lastSeqRef.current) return;
         lastSeqRef.current = Math.max(lastSeqRef.current, event.seq);
         const applySteer = (turn: TurnView): TurnView => {
           if (turn.id !== event.turnId) return turn;
@@ -356,7 +453,7 @@ export function useHostSession({
             userMessages: [...(turn.userMessages ?? []), event.message],
           };
         };
-        setActive((current) => (current ? applySteer(current) : current));
+        setActiveTurns((current) => current.map(applySteer));
         setSnapshot((current) =>
           current ? { ...current, turns: current.turns.map(applySteer) } : current,
         );
@@ -364,8 +461,9 @@ export function useHostSession({
       }
 
       if (event.type === "turn.replaced") {
+        if (event.seq <= lastSeqRef.current) return;
         lastSeqRef.current = Math.max(lastSeqRef.current, event.seq);
-        setActive(null);
+        setActiveTurns((current) => current.filter((turn) => turn.id !== event.turnId));
         setSnapshot((current) => {
           if (!current) return current;
           const index = current.turns.findIndex((turn) => turn.id === event.turnId);
@@ -376,9 +474,26 @@ export function useHostSession({
       }
 
       if (event.type === "turn.end") {
+        flushRunBatch();
+        if (event.seq <= lastSeqRef.current) return;
         lastSeqRef.current = Math.max(lastSeqRef.current, event.seq);
-        // 影子 Turn 结束时用户可能正在跑另一轮，不能顺手把真正的 activeTurn 清掉。
-        setActive((current) => (current && current.id === event.turnId ? null : current));
+        // 先落成终态留在原位，等快照把 Turn 移进 turns 时再一起撤掉，避免闪一下空白。
+        setActiveTurns((current) =>
+          current.map((turn) =>
+            turn.id === event.turnId
+              ? {
+                  ...turn,
+                  status: event.status,
+                  queued: false,
+                  endedAt: Date.now(),
+                  errorCode: event.errorCode,
+                  assistant: turn.assistant
+                    ? { ...turn.assistant, deliveryStatus: "delivered" }
+                    : turn.assistant,
+                }
+              : turn,
+          ),
+        );
         setSending(false);
         setStopping(false);
         pendingRef.current = null;
@@ -414,12 +529,16 @@ export function useHostSession({
 
     setConnection("connecting");
     setSnapshot(null);
-    setActive(null);
+    setActiveTurns([]);
     setPinned(true);
     void resync();
 
     return () => {
       cancelled = true;
+      if (runFrameRef.current !== null) {
+        cancelAnimationFrame(runFrameRef.current);
+        runFrameRef.current = null;
+      }
       stop?.();
       if (retryTimer) clearTimeout(retryTimer);
       if (botsRefreshTimer) clearTimeout(botsRefreshTimer);
@@ -428,7 +547,7 @@ export function useHostSession({
       document.removeEventListener("visibilitychange", onVisible);
       window.removeEventListener("online", onVisible);
     };
-  }, [botId, authRequired, applySnapshot, refreshSnapshot]);
+  }, [botId, authRequired, applySnapshot, refreshSnapshot, flushRunBatch]);
 
 
   const refreshBots = useCallback(async () => {
@@ -443,7 +562,8 @@ export function useHostSession({
   return {
     snapshot,
     active,
-    setActive,
+    activeTurns,
+    setActiveTurns,
     sending,
     setSending,
     stopping,

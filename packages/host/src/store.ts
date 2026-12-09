@@ -6,6 +6,7 @@ import {
   readFile,
   readdir,
   rename,
+  rm,
   stat,
   unlink,
   writeFile,
@@ -181,6 +182,18 @@ export class ConversationStore {
 
   private toolDir(botId: string): string {
     return path.join(this.botDir(botId), "tool-output");
+  }
+
+  /** 彻底删除该 Bot 的对话数据目录。不涉及用户工作区。 */
+  async removeBot(botId: string): Promise<boolean> {
+    const dir = this.botDir(botId); // 内含 assertSafe
+    try {
+      await stat(dir);
+    } catch {
+      return false;
+    }
+    await rm(dir, { recursive: true, force: true });
+    return true;
   }
 
   async read(botId: string): Promise<ConversationRecord | null> {
@@ -507,6 +520,14 @@ export class InboxStore {
 
   async list(): Promise<InboxEntry[]> {
     return this.chain.then(() => this.load()).catch(() => [] as InboxEntry[]);
+  }
+
+  /** 删除某个 Bot 的全部收件箱条目 */
+  async removeByBotId(botId: string): Promise<InboxEntry[]> {
+    const entries = await this.chain.then(() => this.load()).catch(() => [] as InboxEntry[]);
+    const kept = entries.filter((entry) => entry.botId !== botId);
+    if (kept.length === entries.length) return entries;
+    return this.write(kept);
   }
 
   /** 一次性清理旧版本遗留的重复回复条目；没有可清理项时不重写文件 */

@@ -1,5 +1,6 @@
-import { mkdir, readFile, readdir, writeFile } from "node:fs/promises";
+import { mkdir, readFile, readdir, rm, writeFile } from "node:fs/promises";
 import path from "node:path";
+import type { BotStatus } from "@hl/protocol";
 
 export interface BotDefinition {
   schemaVersion: 1;
@@ -178,6 +179,7 @@ export class BotRegistry {
     alias?: string;
     purpose?: string;
     group?: string;
+    status?: BotStatus;
   }): Promise<BotDefinition> {
     assertSafeId(input.id);
     const existing = await this.get(input.id);
@@ -192,7 +194,7 @@ export class BotRegistry {
       alias: input.alias?.slice(0, 64) ?? existing?.alias,
       purpose,
       group: normalizeGroup(input.group ?? existing?.group),
-      status: existing?.status ?? "active",
+      status: input.status ?? existing?.status ?? "active",
     };
     await mkdir(path.dirname(this.botFile(input.id)), { recursive: true, mode: 0o700 });
     await writeFile(
@@ -218,5 +220,28 @@ export class BotRegistry {
       purpose: existing.purpose,
       group: group ?? "",
     });
+  }
+
+  /** 只更新生命周期状态（active / paused / retired），其余字段原样保留 */
+  async setStatus(id: string, status: BotStatus): Promise<BotDefinition> {
+    const existing = await this.get(id);
+    if (!existing) throw new Error("bot not found: " + id);
+    return await this.upsert({
+      id,
+      name: existing.name,
+      alias: existing.alias,
+      purpose: existing.purpose,
+      group: existing.group,
+      status,
+    });
+  }
+
+  /** 彻底删除 Bot 元数据目录（含 SOUL / 记忆 / 知识库 / 笔记）。不涉及用户工作区。 */
+  async remove(id: string): Promise<boolean> {
+    const dir = this.botDir(id); // 内含 assertSafeId
+    const existed = await this.get(id);
+    if (!existed) return false;
+    await rm(dir, { recursive: true, force: true });
+    return true;
   }
 }

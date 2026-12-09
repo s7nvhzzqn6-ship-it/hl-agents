@@ -17,6 +17,10 @@ export type PendingSend = {
   attachments: AttachmentView[];
   botId: string;
   steering: boolean;
+  /** 插话目标；不传时插到当前执行中的任务 */
+  steerTurnId?: string;
+  /** 显式新开任务（排队执行），即使已有任务在跑 */
+  forceNew?: boolean;
   /** 从这一轮重新生成；不传则是普通新消息 */
   replayTurnId?: string;
 };
@@ -262,6 +266,7 @@ export function applyRun(turn: TurnView, event: RunPayload): TurnView {
     };
   }
   if (event.type === "tool_call") {
+    if (turn.tools.some((tool) => tool.callId === event.call.id)) return turn;
     return {
       ...turn,
       tools: [

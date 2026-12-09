@@ -14,6 +14,23 @@ interface Ctx {
 }
 
 export const botAdmin = {
+  /** 列出已归档 Bot；供前端提供恢复入口，不参与常规对话列表 */
+  async archivedBots(this: Ctx): Promise<BotSummary[]> {
+    const definitions = await this.registry.list();
+    return definitions
+      .filter((definition) => definition.status === "retired")
+      .map((definition) => ({
+        id: definition.id,
+        name: definition.name,
+        ...(definition.alias ? { alias: definition.alias } : {}),
+        status: "retired" as const,
+        runtime: "sleeping" as const,
+        phase: "idle" as const,
+        unread: 0,
+        lastActiveAt: new Date(0).toISOString(),
+      }));
+  },
+
   /**
    * 创建 Bot。内部 id 规则（统一约定）：
    * 1. 显式传 id 时优先使用，必须匹配 /^[a-z0-9][a-z0-9._-]*$/，重复直接 409；

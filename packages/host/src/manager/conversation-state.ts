@@ -93,6 +93,7 @@ export interface ConversationCtx {
   runtimeFingerprint(options: RuntimeOptions): string;
   refreshRuntimeContext(state: ConversationState, query?: string, extraSections?: string[]): void;
   activeTurnOf(state: ConversationState): TurnView | null;
+  activeTurnsOf(state: ConversationState): TurnView[];
   metaOf(state: ConversationState): ConversationMeta;
   contextUsageOf(state: ConversationState): ContextUsageView;
   broadcastHost(event: HostEvent): void;
@@ -139,6 +140,8 @@ async function loadConversationState(ctx: ConversationCtx, botId: string): Promi
       turn.status = "interrupted";
       turn.endedAt = Date.now();
       turn.retryable = true;
+      // 排队标记随进程丢失，不能再让客户端显示“排队中”等待一个不存在的队列
+      delete turn.queued;
       if (turn.assistant) turn.assistant.deliveryStatus = "failed";
       const mapping = record.clientTurns[turn.clientTurnId];
       if (mapping) mapping.status = "interrupted";
@@ -196,6 +199,7 @@ async function loadConversationState(ctx: ConversationCtx, botId: string): Promi
     const state: ConversationState = {
       record,
       group: definition.group,
+      status: definition.status,
       profile,
       botSettings,
       runtime,
@@ -215,6 +219,8 @@ async function loadConversationState(ctx: ConversationCtx, botId: string): Promi
       consolidationPending: false,
       pendingSteer: [],
       steerTurns: new Map(),
+      queuedTurns: [],
+      queuedLaunching: false,
     };
     ctx.states.set(botId, state);
     ctx.refreshRuntimeContext(state);
@@ -236,6 +242,13 @@ export function createRecord(botId: string): ConversationRecord {
     };
   }
 
+/** 同一 Bot 当前可见的任务块：真正执行的 + 排队的；@ 委托影子 Turn 不算 */
+export function activeTurnsOf(state: ConversationState): TurnView[] {
+  return state.record.turns
+    .filter((turn) => turn.status === "running" && !turn.forwardedTo)
+    .sort((a, b) => a.startedAt - b.startedAt);
+}
+
 export async function snapshot(ctx: ConversationCtx, botId: string, limit = 50, before?: string): Promise<ConversationSnapshot> {
     const state = await ensureState(ctx, botId);
     // 运行中的 @ 委托影子 Turn 不是来源 Bot 的 activeTurn，但要留在 turns 里显示“处理中”卡片。
@@ -256,6 +269,7 @@ export async function snapshot(ctx: ConversationCtx, botId: string, limit = 50, 
       conversation: ctx.metaOf(state),
       turns,
       activeTurn,
+      activeTurns: ctx.activeTurnsOf(state),
       lastSeq: state.seq,
       epoch: ctx.epoch,
       // 只表示保留窗口内还有更早；完整历史请走 /history
@@ -307,6 +321,7 @@ export async function subscribe(ctx: ConversationCtx,
       type: "conversation",
       conversation: ctx.metaOf(state),
       activeTurn: ctx.activeTurnOf(state),
+      activeTurns: ctx.activeTurnsOf(state),
       lastSeq: state.seq,
       epoch: ctx.epoch,
     });

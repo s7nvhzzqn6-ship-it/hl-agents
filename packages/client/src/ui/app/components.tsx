@@ -1,4 +1,11 @@
-import { useEffect, useRef, useState } from "react";
+import {
+  isValidElement,
+  useEffect,
+  useRef,
+  useState,
+  type ComponentPropsWithoutRef,
+  type ReactNode,
+} from "react";
 import { createPortal } from "react-dom";
 import ReactMarkdown, { type Components } from "react-markdown";
 import rehypeHighlight from "rehype-highlight";
@@ -22,7 +29,12 @@ import {
 } from "../icons.tsx";
 import { toolLabel, toolStateLabel } from "../bot-settings/tool-labels.ts";
 import { ArtifactCard } from "./artifact-card.tsx";
-import { botIdFromArtifactUrl, resolveWorkspaceMedia, type ArtifactRef } from "./artifacts.ts";
+import {
+  botIdFromArtifactUrl,
+  cleanAssistantMarkdown,
+  resolveWorkspaceMedia,
+  type ArtifactRef,
+} from "./artifacts.ts";
 import {
   formatBytes,
   formatClock,
@@ -86,9 +98,72 @@ function InlineMedia({
   );
 }
 
+/** 从高亮后的 code 节点里取回原始代码文本 */
+function codeBlockText(node: ReactNode): string {
+  if (typeof node === "string" || typeof node === "number") return String(node);
+  if (Array.isArray(node)) return node.map(codeBlockText).join("");
+  if (isValidElement<{ children?: ReactNode }>(node)) return codeBlockText(node.props.children);
+  return "";
+}
+
+/** 代码块右上角复制按钮；pre 本身保留，语法高亮和换行都不受影响 */
+function CodeBlock({
+  children,
+  preProps,
+}: {
+  children: ReactNode;
+  preProps: ComponentPropsWithoutRef<"pre">;
+}) {
+  const [copied, setCopied] = useState(false);
+  const timerRef = useRef<number | null>(null);
+
+  useEffect(() => {
+    return () => {
+      if (timerRef.current !== null) window.clearTimeout(timerRef.current);
+    };
+  }, []);
+
+  return (
+    <div className="code-block">
+      <button
+        type="button"
+        onClick={() => {
+          const clipboard = navigator.clipboard;
+          if (!clipboard) return;
+          const code = codeBlockText(children).replace(/\n$/, "");
+          void clipboard
+            .writeText(code)
+            .then(() => {
+              setCopied(true);
+              if (timerRef.current !== null) window.clearTimeout(timerRef.current);
+              timerRef.current = window.setTimeout(() => {
+                timerRef.current = null;
+                setCopied(false);
+              }, 1500);
+            })
+            .catch(() => undefined);
+        }}
+        className="code-block-copy"
+        aria-label="复制代码"
+        title="复制代码"
+      >
+        {copied ? <CheckIcon size={12} className="text-emerald-600" /> : <CopyIcon size={12} />}
+        {copied ? "已复制" : "复制"}
+      </button>
+      <pre {...preProps}>{children}</pre>
+    </div>
+  );
+}
+
+/** 稳定的组件类型，避免父组件重渲染时把代码块连同复制状态一起重置 */
+const MarkdownPre: NonNullable<Components["pre"]> = ({ node: _node, children, ...preProps }) => (
+  <CodeBlock preProps={preProps}>{children}</CodeBlock>
+);
+
 /** Markdown 里的图片与工作区媒体链接都内联渲染，其他链接保持外链 */
 function messageMarkdownComponents(botId: string): Components {
   return {
+    pre: MarkdownPre,
     img: ({ node: _node, src, alt, ...props }) => {
       const media = resolveWorkspaceMedia(src ?? "", botId);
       if (!media) return <img {...props} src={src} alt={alt} />;
@@ -885,6 +960,7 @@ export function TurnBlock({
     setEditing(false);
   }, [turn.id, turn.user.content]);
   const assistant = turn.assistant;
+  const replyText = assistant?.content ? cleanAssistantMarkdown(assistant.content) : "";
   const failed = turn.status === "failed" || turn.status === "aborted" || turn.status === "interrupted";
   const streaming = active || turn.status === "running";
   const duration = turnDurationText(turn);
@@ -1014,13 +1090,13 @@ export function TurnBlock({
               {failed ? (turn.errorCode ?? "失败") : streaming ? "处理中" : "已完成"}
             </span>
           </div>
-          {assistant?.content?.trim() ? (
+          {replyText.trim() ? (
             <div className="markdown mt-2.5 text-[14px] leading-6 text-zinc-800 [overflow-wrap:anywhere]">
               <ReactMarkdown
                 remarkPlugins={[remarkGfm]}
                 components={messageMarkdownComponents(turn.forwardedTo ?? turn.botId)}
               >
-                {assistant.content}
+                {replyText}
               </ReactMarkdown>
             </div>
           ) : (
@@ -1060,13 +1136,18 @@ export function TurnBlock({
             <span className="font-medium text-zinc-800">{replyName}</span>
             <span className="text-zinc-700">·</span>
             <span>{formatClock(turn.startedAt)}</span>
-            {assistant?.content ? (
-              <CopyButton text={assistant.content} />
+            {turn.queued ? (
+              <span className="rounded-full bg-black/[0.06] px-1.5 py-0.5 text-[11px] text-zinc-600">
+                排队中
+              </span>
             ) : null}
-            {assistant?.content && onSpeak ? (
+            {replyText ? (
+              <CopyButton text={replyText} />
+            ) : null}
+            {replyText && onSpeak ? (
               <button
                 type="button"
-                onClick={() => onSpeak(assistant.content ?? "")}
+                onClick={() => onSpeak(replyText)}
                 className="flex h-5 items-center rounded px-1.5 text-[11px] text-zinc-500 transition hover:bg-black/[0.045] hover:text-zinc-700"
               >
                 朗读
@@ -1083,14 +1164,14 @@ export function TurnBlock({
             ) : null}
           </div>
 
-          {assistant?.content ? (
+          {replyText ? (
             <div className="markdown text-[16px] leading-7 text-zinc-900">
               <ReactMarkdown
                 remarkPlugins={[remarkGfm]}
                 rehypePlugins={[[rehypeHighlight, { detect: false, ignoreMissing: true }]]}
                 components={messageMarkdownComponents(turn.botId)}
               >
-                {assistant.content}
+                {replyText}
               </ReactMarkdown>
             </div>
           ) : streaming ? (
@@ -1101,10 +1182,45 @@ export function TurnBlock({
                 <i />
               </span>
               <span className="pulse-soft">
-                {turn.tools.some((tool) => tool.state === "running")
-                  ? "正在执行任务…"
-                  : "正在思考"}
+                {turn.queued
+                  ? "排队中，等待前面的任务结束…"
+                  : turn.tools.some((tool) => tool.state === "running")
+                    ? "正在执行任务…"
+                    : "正在思考"}
               </span>
+            </div>
+          ) : null}
+
+          {streaming && turn.tools.length > 0 && !turn.queued ? (
+            <div className="mt-2 space-y-1.5" aria-label="执行进度">
+              {turn.tools.slice(-5).map((tool) => (
+                <div
+                  key={tool.callId}
+                  className="flex items-center gap-2 rounded-lg border border-black/[0.06] bg-black/[0.02] px-2.5 py-1.5 text-[11px]"
+                >
+                  <span
+                    className={
+                      "shrink-0 font-mono " +
+                      (tool.state === "running"
+                        ? "text-[#c2410c]"
+                        : tool.state === "error"
+                          ? "text-rose-600"
+                          : "text-emerald-600")
+                    }
+                  >
+                    {tool.state === "running" ? "…" : tool.state === "error" ? "×" : "✓"}
+                  </span>
+                  <span className="shrink-0 font-medium text-zinc-800">{tool.name}</span>
+                  <span
+                    className="min-w-0 flex-1 truncate text-zinc-500"
+                    title={tool.preview || tool.summary}
+                  >
+                    {tool.state === "done" && tool.preview
+                      ? tool.preview.split("\n")[0]
+                      : tool.summary || (tool.state === "running" ? "执行中" : "")}
+                  </span>
+                </div>
+              ))}
             </div>
           ) : null}
 

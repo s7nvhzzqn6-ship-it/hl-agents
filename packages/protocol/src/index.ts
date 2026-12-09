@@ -159,6 +159,8 @@ export interface TurnView {
   internal?: boolean;
   /** 运行中追加的插话；UI 在首个用户消息之后按时间顺序展示 */
   userMessages?: MessageView[];
+  /** 已接收但排在前面 Turn 之后执行；界面显示独立卡片与「排队中」状态 */
+  queued?: boolean;
   user: MessageView;
   assistant?: MessageView;
   tools: ToolView[];
@@ -195,6 +197,8 @@ export interface ConversationSnapshot {
   conversation: ConversationMeta;
   turns: TurnView[];
   activeTurn: TurnView | null;
+  /** 同一 Bot 同时可见的多个任务块：运行中的 + 排队中的；旧客户端忽略 */
+  activeTurns?: TurnView[];
   lastSeq: number;
   epoch: string;
   /** 仅表示 conversation.json 的保留窗口内还有更早；完整历史走 /history */
@@ -386,6 +390,8 @@ export type ReasoningEffortSetting = "auto" | "off" | "low" | "medium" | "high";
 export interface BotSettingsView {
   botId: string;
   name: string;
+  /** 生命周期状态：retired 的 Bot 不可对话、不参与调度 */
+  status: BotStatus;
   /** 自定义头像；缺省时前端按 Bot id 生成 */
   avatar?: BotAvatarStyle;
   /** 侧栏展示分组；空表示未分组 */
@@ -632,6 +638,7 @@ export type ServerEvent =
       type: "conversation";
       conversation: ConversationMeta;
       activeTurn: TurnView | null;
+      activeTurns?: TurnView[];
       lastSeq: number;
       epoch: string;
     }
@@ -641,6 +648,8 @@ export type ServerEvent =
       clientTurnId: string;
       userContent: string;
       userAttachments?: AttachmentView[];
+      /** 已接收但尚未开始执行；界面显示独立的排队任务块 */
+      queued?: boolean;
       /** @ 委托产生的影子 Turn；值为目标 Bot id，客户端不应把它当成来源会话的 activeTurn */
       forwardedTo?: string;
       ts: number;
@@ -669,6 +678,8 @@ export interface StartTurnResult {
   reused?: boolean;
   /** 消息已插入正在运行的 Turn，不新建 Turn */
   steered?: boolean;
+  /** 已接收但排队等待前一轮结束；界面显示独立任务块 */
+  queued?: boolean;
   /** 消息里 @ 了其他 Bot 时，实际接收消息的 Bot id */
   deliveredTo?: string;
 }
