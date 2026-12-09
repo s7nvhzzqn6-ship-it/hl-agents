@@ -2034,6 +2034,18 @@ test("web: direct write exposes artifact files and inline preview content", asyn
           yield { type: "done", stopReason: "tool_use" };
           return;
         }
+        if (this.step === 2) {
+          yield {
+            type: "tool_call",
+            call: {
+              id: "call_link_artifact",
+              name: "workspace_file_link",
+              arguments: JSON.stringify({ path: "report.txt" }),
+            },
+          };
+          yield { type: "done", stopReason: "tool_use" };
+          return;
+        }
         yield { type: "text", delta: "报文已生成 report.txt" };
         yield { type: "done", stopReason: "end" };
       }
@@ -2094,6 +2106,160 @@ test("web: direct write exposes artifact files and inline preview content", asyn
     const extracted = await fetch(server.url + BOT + "/workspace/extract?path=contract.docx", { headers });
     assert.equal(extracted.status, 200);
     assert.match(await extracted.text(), /合同正文/);
+  } finally {
+    await server?.close().catch(() => undefined);
+    await rm(workspace, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 });
+  }
+});
+
+test("web: reading a file does not turn it into an artifact", async () => {
+  const workspace = await mkdtemp(path.join(os.tmpdir(), "hl-web-read-artifact-"));
+  const dataDir = path.join(workspace, "web");
+  let server: RunningWebServer | null = null;
+  try {
+    await writeFile(path.join(workspace, "notes.txt"), "已有内容\n");
+    class ReadOnlyProvider implements Provider {
+      readonly id = "read-only";
+      private step = 0;
+
+      async *complete(request: CompletionRequest): AsyncIterable<ProviderEvent> {
+        const system =
+          request.messages[0]?.role === "system" ? String(request.messages[0].content) : "";
+        if (system.includes("fact proposals")) {
+          yield { type: "text", delta: '{"facts":[]}' };
+          yield { type: "done", stopReason: "end" };
+          return;
+        }
+        this.step += 1;
+        if (this.step === 1) {
+          yield {
+            type: "tool_call",
+            call: {
+              id: "call_read_notes",
+              name: "read",
+              arguments: JSON.stringify({ path: "notes.txt" }),
+            },
+          };
+          yield { type: "done", stopReason: "tool_use" };
+          return;
+        }
+        yield { type: "text", delta: "已经看过 notes.txt" };
+        yield { type: "done", stopReason: "end" };
+      }
+    }
+
+    server = await start(workspace, dataDir, new ReadOnlyProvider());
+    const headers = { "Content-Type": "application/json", Cookie: await authCookie(server) };
+    const sent = await fetch(server.url + BOT + "/turns", {
+      method: "POST",
+      headers,
+      body: JSON.stringify({ input: "看下 notes.txt", clientTurnId: "ct-read-artifact-1" }),
+    });
+    assert.equal(sent.status, 202);
+
+    let files: unknown[] | null = null;
+    for (let attempt = 0; attempt < 120; attempt += 1) {
+      const snap = await conversation(server, headers);
+      const turn = snap.turns[0] as { status: string; files?: unknown[] } | undefined;
+      if (turn?.status === "done") {
+        files = turn.files ?? [];
+        break;
+      }
+      await new Promise((resolve) => setTimeout(resolve, 50));
+    }
+    assert.ok(files, "read turn should finish");
+    assert.deepEqual(files, [], "read must not be recorded as an artifact");
+  } finally {
+    await server?.close().catch(() => undefined);
+    await rm(workspace, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 });
+  }
+});
+
+test("web: only explicitly requested or delivered files become artifacts", async () => {
+  const workspace = await mkdtemp(path.join(os.tmpdir(), "hl-web-explicit-artifact-"));
+  const dataDir = path.join(workspace, "web");
+  let server: RunningWebServer | null = null;
+  try {
+    class ScriptProvider implements Provider {
+      readonly id = "script";
+      private step = 0;
+
+      async *complete(request: CompletionRequest): AsyncIterable<ProviderEvent> {
+        const system =
+          request.messages[0]?.role === "system" ? String(request.messages[0].content) : "";
+        if (system.includes("fact proposals")) {
+          yield { type: "text", delta: '{"facts":[]}' };
+          yield { type: "done", stopReason: "end" };
+          return;
+        }
+        this.step += 1;
+        if (this.step === 1) {
+          yield {
+            type: "tool_call",
+            call: {
+              id: "call_write_helper",
+              name: "write",
+              arguments: JSON.stringify({ path: "scripts/helper.py", content: "print('hi')\n" }),
+            },
+          };
+          yield { type: "done", stopReason: "tool_use" };
+          return;
+        }
+        if (this.step === 2) {
+          yield { type: "text", delta: "邮箱已经整理好了" };
+          yield { type: "done", stopReason: "end" };
+          return;
+        }
+        if (this.step === 3) {
+          yield {
+            type: "tool_call",
+            call: {
+              id: "call_write_result",
+              name: "write",
+              arguments: JSON.stringify({ path: "result.md", content: "# 结果\n" }),
+            },
+          };
+          yield { type: "done", stopReason: "tool_use" };
+          return;
+        }
+        yield { type: "text", delta: "结果已保存到 result.md" };
+        yield { type: "done", stopReason: "end" };
+      }
+    }
+
+    server = await start(workspace, dataDir, new ScriptProvider());
+    const headers = { "Content-Type": "application/json", Cookie: await authCookie(server) };
+
+    // 第一轮：用户没点名文件，Bot 写的辅助脚本不应成为产物
+    const first = await fetch(server.url + BOT + "/turns", {
+      method: "POST",
+      headers,
+      body: JSON.stringify({ input: "帮我整理一下邮箱", clientTurnId: "ct-explicit-1" }),
+    });
+    assert.equal(first.status, 202);
+    await waitForTurns(server, headers, 1);
+
+    // 第二轮：用户点名 result.md，应成为产物
+    const second = await fetch(server.url + BOT + "/turns", {
+      method: "POST",
+      headers,
+      body: JSON.stringify({ input: "把结果保存到 result.md", clientTurnId: "ct-explicit-2" }),
+    });
+    assert.equal(second.status, 202);
+    await waitForTurns(server, headers, 2);
+
+    const snap = await conversation(server, headers);
+    const turns = snap.turns as Array<{ files?: Array<{ path: string }> }>;
+    assert.deepEqual(
+      turns[0]?.files ?? [],
+      [],
+      "intermediate script must not be an artifact",
+    );
+    assert.deepEqual(
+      (turns[1]?.files ?? []).map((file) => file.path),
+      ["result.md"],
+      "file named by the user must be an artifact",
+    );
   } finally {
     await server?.close().catch(() => undefined);
     await rm(workspace, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 });

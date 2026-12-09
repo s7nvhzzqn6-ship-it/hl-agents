@@ -192,7 +192,7 @@ export function buildSystemPromptSections(options: HarnessOptions): PromptSectio
         "Keep replies concise. After tool results, continue until the task is complete.",
         "Never claim success without checking the result.",
         "不要为了发现产品能力去读取、抓取或逆向宿主程序、前端 bundle、日志或本地 API；系统提示和工具说明里没有的能力，直接说明限制或询问用户。",
-        "需要让用户在页面下载工作区文件时，调用 workspace_file_link 生成链接；不要反复探测本地端口或接口来寻找下载入口。",
+        "交付给用户查看或下载的文件（报告、脚本、数据、图片等最终结果），用 workspace_file_link 生成链接并写进回复；只为完成任务写的中间脚本、临时文件不要链接，也不要当作交付物。",
       ],
     },
   ];

@@ -27,6 +27,37 @@ import type { ConversationState, RuntimeOptions } from "../manager.ts";
 
 const MAX_RING = 2000;
 
+/** 会真正写工作区文件的工具；是否有资格算产物还要看用户是否点名或是否生成了下载链接 */
+const WRITE_TOOL_NAMES = new Set(["write", "edit", "image_generate"]);
+
+/** Bot 主动交付文件时才调用的工具：调用即视为本轮产物 */
+const DELIVERY_TOOL_NAME = "workspace_file_link";
+
+function normalizeArtifactPath(value: string): string {
+  return value.trim().replace(/\\/g, "/").replace(/^\.\//, "");
+}
+
+/** 用户在本轮输入里点名了该文件（全路径或文件名） */
+function requestedByUser(rel: string, text: string): boolean {
+  if (!text.trim()) return false;
+  const haystack = text.replace(/\\/g, "/").toLowerCase();
+  const target = rel.toLowerCase();
+  if (haystack.includes(target)) return true;
+  const name = target.split("/").pop() ?? "";
+  return name.length >= 3 && haystack.includes(name);
+}
+
+/**
+ * 产物只收用户明确要的东西：
+ * - workspace_file_link 成功生成链接，说明 Bot 在把它当交付物；
+ * - 用户在本轮输入里点名了该文件。
+ * 为了完成任务顺手写的脚本、配置、中间文件不算产物。
+ */
+function isExplicitArtifact(toolName: string, rel: string, userText: string): boolean {
+  if (toolName === DELIVERY_TOOL_NAME) return true;
+  return WRITE_TOOL_NAMES.has(toolName) && requestedByUser(rel, userText);
+}
+
 export interface ConversationCtx {
   registry: BotRegistry;
   states: Map<string, ConversationState>;
@@ -319,16 +350,18 @@ export function applyEvent(ctx: ConversationCtx, state: ConversationState, turn:
           turn.botId,
         );
       }
-      // 文件类工具（write / edit / image_generate）直接报告产出路径，
-      // 直接对话和委托对话都要记录，页面据此渲染产物卡片与预览入口。
+      // 只有「明确交付」的文件才算产物：本轮生了下载链接，或用户点名要它。
+      // read 的 meta.path 只是读取；write 出来的中间脚本如果不交付也不展示。
       const produced = event.result.meta?.path;
       if (event.result.ok && typeof produced === "string" && produced.trim()) {
-        const rel = produced.trim().replace(/\\/g, "/").replace(/^\.\//, "");
-        turn.files = mergeTurnFiles(turn.files, [rel], turn.botId);
-        const size = event.result.meta?.size ?? event.result.meta?.bytes;
-        if (typeof size === "number" && Number.isFinite(size)) {
-          const entry = turn.files?.find((file) => file.path === rel);
-          if (entry) entry.size = size;
+        const rel = normalizeArtifactPath(produced);
+        if (isExplicitArtifact(event.call.name, rel, turn.user.content)) {
+          turn.files = mergeTurnFiles(turn.files, [rel], turn.botId);
+          const size = event.result.meta?.size ?? event.result.meta?.bytes;
+          if (typeof size === "number" && Number.isFinite(size)) {
+            const entry = turn.files?.find((file) => file.path === rel);
+            if (entry) entry.size = size;
+          }
         }
       }
     }
