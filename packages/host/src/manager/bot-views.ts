@@ -73,6 +73,7 @@ interface Ctx {
   buildNoteTools(botId: string): Tool[];
   buildHistoryTools(botId: string): Tool[];
   buildKnowledgeTools(botId: string): Tool[];
+  buildAutomationTools(botId: string): Tool[];
   buildAdminTools(): Tool[];
 }
 
@@ -118,6 +119,7 @@ function availableToolsFor(ctx: Ctx, botId: string): ToolSummary[] {
     ...ctx.buildNoteTools(botId),
     ...ctx.buildHistoryTools(botId),
     ...ctx.buildKnowledgeTools(botId),
+    ...ctx.buildAutomationTools(botId),
     ...(botId === DEFAULT_BOT_ID ? ctx.buildAdminTools() : []),
   ];
   const extra = collaboration.map((tool) => ({

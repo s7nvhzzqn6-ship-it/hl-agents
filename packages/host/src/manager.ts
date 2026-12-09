@@ -113,6 +113,7 @@ import { memoryTools, type MemoryTools } from "./manager/tools/memory-tools.ts";
 import { knowledgeTools, type KnowledgeTools } from "./manager/tools/knowledge-tools.ts";
 import { vaultTools, type VaultTools } from "./manager/tools/vault-tools.ts";
 import { adminTools, type AdminTools } from "./manager/tools/admin-tools.ts";
+import { automationTools, type AutomationTools } from "./manager/tools/automation-tools.ts";
 import { scheduledApi, type ScheduledApi } from "./manager/scheduled-api.ts";
 import { workflowApi, type WorkflowApi } from "./manager/workflow-api.ts";
 import { connectorApi, type ConnectorApi } from "./manager/connector-api.ts";
@@ -1369,10 +1370,19 @@ export class BotManager {
       "- 用户上传的图片会作为视觉输入随消息送达；不要声称自己没有视觉通道或去找 OCR 服务。",
       "- 图片若由脚本下载、image_generate 生成或其它工具落到工作区，不会自动送达，需调用 image_view 传入路径，图片内容会直接作为视觉输入提供给你。",
     ];
+    const automationLines = [
+      "## 定时任务与工作流",
+      "- 创建定时任务用 schedule_create，创建工作流用 workflow_create；两者都已有专用工具，不要尝试用 http_request 调宿主 API（会被拒绝）。",
+      "- 定时任务用 repeat=cron + cron 五段表达式，或 repeat=once/daily/weekly + time=HH:mm；带 prompt 是普通任务，带 workflowId 是执行工作流。",
+      "- 工作流的 steps 是有序步骤数组：agent / condition / approval / notify / wait；agent 步骤可指定其它 botId 来委派，省略则默认本 Bot。",
+      "- 查改删启用分别用 schedule_list/update/toggle/delete 与 workflow_list/update/toggle/run/delete；只能管理本 Bot 名下创建的对象。",
+      "- 用户只说「设置每天提醒我」这类需求时，直接调用工具创建，不要回答「我无法创建」。",
+    ];
     if (botId !== DEFAULT_BOT_ID) {
       // 工作 Bot：所有 Bot 都可被用户直接对话，也都可以 @ 提及或委派给其他 Bot。
       return [
         ...imageLines,
+        ...automationLines,
         "## 工作助手职责",
         "- 你可以直接和用户沟通；用户找你聊这一类事情时自己处理，不需要转给其他 Bot。",
         "- 需要其他 Bot 的专长时用 @提及 或 bot_delegate 委派；对方在后台处理，完成后结果会自动回到本对话。",
@@ -1383,6 +1393,7 @@ export class BotManager {
     }
     return [
       ...imageLines,
+      ...automationLines,
       "## 主助手职责",
       "- 用户只面对你。能一句话答清的短问直接回答，不为了用工具而派活。",
       "- 需要其他 Bot 的专长时用 @提及 或 bot_delegate 轻量委派；对方完成后结果会自动回到当前对话，期间可以继续处理其他请求。",
@@ -1402,6 +1413,7 @@ export class BotManager {
       ...this.buildHistoryTools(botId),
       ...this.buildKnowledgeTools(botId),
       ...this.buildVaultTools(botId),
+      ...this.buildAutomationTools(botId),
       ...(botId === DEFAULT_BOT_ID ? this.buildAdminTools() : []),
     ];
   }
@@ -2312,6 +2324,7 @@ export interface BotManager
     KnowledgeTools,
     VaultTools,
     AdminTools,
+    AutomationTools,
     ScheduledApi,
     WorkflowApi,
     ConnectorApi,
@@ -2343,6 +2356,7 @@ Object.assign(
   knowledgeTools,
   vaultTools,
   adminTools,
+  automationTools,
   scheduledApi,
   workflowApi,
   connectorApi,

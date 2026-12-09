@@ -9,6 +9,7 @@ import {
   nextRunAfter,
   ScheduledTaskStore,
 } from "@hl/host";
+import { automationTools } from "../../packages/host/src/manager/tools/automation-tools.ts";
 
 const REFERENCE = new Date(2026, 0, 2, 13, 30, 0, 0); // 周五
 
@@ -226,4 +227,104 @@ test("scheduled: file trigger watcher debounces and reports changes", async () =
   } finally {
     await rm(root, { recursive: true, force: true, maxRetries: 8, retryDelay: 50 });
   }
+});
+
+test("automation tools: 创建时强制归属当前 Bot，且拒绝跨 Bot 操作", async () => {
+  const calls: Array<{ method: string; input: unknown }> = [];
+  const ownedTask = {
+    id: "sched-own",
+    name: "own",
+    repeat: "daily" as const,
+    enabled: true,
+    nextRunAt: 0,
+    createdAt: 0,
+    updatedAt: 0,
+  };
+  const ownedWorkflow = {
+    id: "wf-own",
+    name: "wf",
+    steps: [],
+    enabled: true,
+    draft: false,
+    createdAt: 0,
+    updatedAt: 0,
+  };
+  const ctx = {
+    scheduledTasksView: async () => ({ tasks: [ownedTask] }),
+    createScheduledTask: async (raw: unknown) => {
+      calls.push({ method: "createScheduledTask", input: raw });
+      return ownedTask;
+    },
+    updateScheduledTask: async () => ownedTask,
+    setScheduledTaskEnabled: async () => ownedTask,
+    deleteScheduledTask: async () => undefined,
+    workflowsView: async () => ({ workflows: [ownedWorkflow] }),
+    createWorkflow: async (raw: unknown) => {
+      calls.push({ method: "createWorkflow", input: raw });
+      return ownedWorkflow;
+    },
+    updateWorkflow: async () => ownedWorkflow,
+    setWorkflowEnabled: async () => ownedWorkflow,
+    deleteWorkflow: async () => undefined,
+    runWorkflow: async () => "run-1",
+  };
+  const tools = automationTools.buildAutomationTools.call(ctx, "bot-1");
+  assert.equal(
+    tools.filter((tool) => tool.name.startsWith("schedule_") || tool.name.startsWith("workflow_"))
+      .length,
+    11,
+  );
+
+  const toolCtx = {
+    turnId: "t",
+    runId: "r",
+    workspace: os.tmpdir(),
+    signal: new AbortController().signal,
+    log: () => undefined,
+    budget: { maxSteps: 1, maxToolCalls: 1 },
+    callId: "c",
+  };
+  const byName = (name: string) => tools.find((tool) => tool.name === name)!;
+  const created = await byName("schedule_create").run(
+    {
+      name: "日报",
+      prompt: "汇总",
+      repeat: "daily",
+      time: "09:00",
+      botId: "other-bot",
+    },
+    toolCtx,
+  );
+  assert.equal(created.ok, true);
+  assert.deepEqual(calls[0]?.input, {
+    name: "日报",
+    prompt: "汇总",
+    repeat: "daily",
+    time: "09:00",
+    botId: "bot-1",
+  });
+
+  const wfCreated = await byName("workflow_create").run(
+    {
+      name: "流程",
+      steps: [
+        { id: "a", type: "agent", prompt: "做事" },
+        { id: "b", type: "agent", botId: "other-bot", prompt: "委派" },
+      ],
+    },
+    toolCtx,
+  );
+  assert.equal(wfCreated.ok, true);
+  const wfInput = calls[1]?.input as { steps: Array<{ botId?: string }>; botId: string };
+  assert.equal(wfInput.botId, "bot-1");
+  assert.equal(wfInput.steps[0]?.botId, "bot-1", "agent 步骤默认继承当前 Bot");
+  assert.equal(wfInput.steps[1]?.botId, "other-bot", "显式 botId 保留以支持委派");
+
+  const denied = await byName("schedule_delete").run({ id: "sched-other" }, toolCtx);
+  assert.equal(denied.ok, false);
+  assert.match(denied.content, /not owned by this bot/);
+
+  const wfDenied = await byName("workflow_run").run({ id: "wf-other" }, toolCtx);
+  assert.equal(wfDenied.ok, false);
+  assert.match(wfDenied.content, /not owned by this bot/);
 });
