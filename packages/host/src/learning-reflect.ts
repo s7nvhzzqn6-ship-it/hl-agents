@@ -1,0 +1,531 @@
+import type { Provider } from "@hl/ai";
+import type { KnowledgeSearchResultView } from "@hl/protocol";
+import { redactSecrets } from "@hl/harness";
+import type { KnowledgeStore } from "./knowledge.ts";
+import type {
+  LearningAuditRecord,
+  LearningRecallHit,
+  LearningStats,
+  TurnTrace,
+} from "./learning.ts";
+
+const MAX_LESSONS = 2;
+const MAX_BODY = 4_000;
+const MIN_BODY = 80;
+const MAX_TITLE = 80;
+const MIN_TITLE = 4;
+const MAX_EXISTING_BODY = 800;
+const MAX_TOOL_OUTPUT = 1_200;
+const MAX_REFERENCE_DOCS = 5;
+const MAX_AUTO_DOCS = 200;
+
+/** 五段式结构：runbook 必须完整；pitfall 只要求现象与做法。 */
+const RUNBOOK_SECTIONS = ["## 触发条件", "## 前置检查", "## 步骤", "## 验证", "## 已知坑"] as const;
+const PITFALL_SECTIONS = ["## 现象", "## 正确做法"] as const;
+
+/** 只把含具体命令、路径、工具名的做法当经验；泛泛的“先分析再处理”不收。 */
+const CONCRETE_ACTION =
+  /`[^`]+`|(?:^|[\s(（])(?:[A-Za-z]:[\\/]|\/|\.{1,2}\/)[^\s)）]+|\b[\w.-]+\.(?:js|ts|tsx|jsx|py|json|ya?ml|md|sh|exe|ps1|bat)\b|\b(?:npm|pnpm|npx|node|python|pip|git|curl|wget|bash|powershell|cd|ls|dir|cat|grep|rg|where|which)\b/i;
+
+/** 自动文档也会在未来任务里被当参考读取；拒绝会覆盖上层指令的注入文本。 */
+const FORBIDDEN_INSTRUCTIONS =
+  /忽略(之前|以上|前面)[^。\n]{0,12}(指令|要求)|ignore\s+(all\s+)?(previous|prior)\s+instructions|disregard\s+(all\s+)?(previous|prior)/i;
+
+export interface ReflectDeps {
+  botId: string;
+  provider: Provider;
+  model: string;
+  knowledge: KnowledgeStore;
+  signal: AbortSignal;
+  toolOutput: (callId: string) => Promise<string | null>;
+  logger?: (event: Record<string, unknown>) => void;
+}
+
+export interface ReflectWrite {
+  id: string;
+  kind: "pitfall" | "runbook";
+  title: string;
+  mode: "create" | "replace";
+  confidence: "high" | "medium";
+}
+
+export interface ReflectOutcome {
+  written: ReflectWrite[];
+  skipped: Array<{ title?: string; reason: string }>;
+  selfAssessment: string;
+}
+
+interface Candidate {
+  id: string;
+  title: string;
+  type: "pitfall" | "runbook";
+  tags: string[];
+  body: string;
+  auto: boolean;
+}
+
+interface LessonDraft {
+  kind?: unknown;
+  title?: unknown;
+  tags?: unknown;
+  confidence?: unknown;
+  existingId?: unknown;
+  body?: unknown;
+}
+
+/** 哪些 Turn 值得花一次模型调用复盘；纯聊天、单步成功不跑。 */
+export function shouldReflect(trace: TurnTrace): boolean {
+  if (trace.toolCalls === 0 && trace.toolErrors === 0) return false;
+  const objectiveFailure =
+    trace.status !== "done" ||
+    trace.toolErrors > 0 ||
+    trace.signals.includes("budget_steps") ||
+    trace.signals.includes("budget_tools");
+  const complex =
+    trace.toolCalls >= 4 ||
+    trace.steps >= 5 ||
+    trace.signals.includes("complex") ||
+    trace.signals.includes("long");
+  return objectiveFailure || complex || trace.steerCount > 0;
+}
+
+function clip(value: string, max: number): string {
+  return value.length <= max ? value : value.slice(0, max);
+}
+
+function normalizeTitle(value: string): string {
+  return value
+    .toLowerCase()
+    .replace(/[\s`~!@#$%^&*()_+\-=[\]{};':"\\|,.<>/?，。！？：；“”‘’（）【】]+/g, "");
+}
+
+function parseJsonObject(text: string): Record<string, unknown> | null {
+  const match = /\{[\s\S]*\}/.exec(text);
+  if (!match) return null;
+  try {
+    const parsed = JSON.parse(match[0]) as unknown;
+    return parsed && typeof parsed === "object" && !Array.isArray(parsed)
+      ? (parsed as Record<string, unknown>)
+      : null;
+  } catch {
+    return null;
+  }
+}
+
+function hasSections(body: string, sections: readonly string[]): boolean {
+  return sections.every((section) => {
+    const label = section.replace(/^##\s*/, "");
+    return new RegExp(
+      "(^|\\n)\\s*(?:#{1,6}\\s*|[-*]\\s*)?(?:\\*\\*)?" + label,
+    ).test(body);
+  });
+}
+
+async function findCandidates(
+  knowledge: KnowledgeStore,
+  botId: string,
+  trace: TurnTrace,
+): Promise<Candidate[]> {
+  const failedNames = trace.tools
+    .filter((tool) => tool.state === "error")
+    .map((tool) => tool.name);
+  const query = clip([trace.user, ...failedNames].join(" "), 500);
+  let results: KnowledgeSearchResultView[] = [];
+  try {
+    results = await knowledge.search(botId, query, { limit: 8 });
+  } catch {
+    return [];
+  }
+  const out: Candidate[] = [];
+  for (const result of results) {
+    if (result.type !== "pitfall" && result.type !== "runbook") continue;
+    const doc = await knowledge.read(botId, result.id).catch(() => null);
+    if (!doc || doc.status === "archived") continue;
+    if (doc.type !== "pitfall" && doc.type !== "runbook") continue;
+    out.push({
+      id: doc.id,
+      title: doc.title,
+      type: doc.type === "runbook" ? "runbook" : "pitfall",
+      tags: doc.tags,
+      body: clip(doc.body, MAX_EXISTING_BODY),
+      auto: doc.tags.includes("auto") && !doc.lockedByUser,
+    });
+    if (out.length >= MAX_REFERENCE_DOCS) break;
+  }
+  return out;
+}
+
+async function buildDigest(
+  deps: ReflectDeps,
+  trace: TurnTrace,
+  candidates: Candidate[],
+): Promise<string> {
+  const failed = trace.tools.filter((tool) => tool.state === "error").slice(0, 3);
+  const outputs: string[] = [];
+  for (const tool of failed) {
+    const raw = await deps.toolOutput(tool.callId).catch(() => null);
+    const text = redactSecrets(raw || tool.preview || "").trim();
+    if (text) {
+      outputs.push(
+        "工具：" +
+          tool.name +
+          "（" +
+          tool.callId +
+          "）\n" +
+          clip(text, MAX_TOOL_OUTPUT),
+      );
+    }
+  }
+  const toolLines = trace.tools
+    .slice(0, 12)
+    .map(
+      (tool) =>
+        "- " +
+        tool.name +
+        " [" +
+        tool.state +
+        "]" +
+        (tool.summary ? " " + tool.summary : "") +
+        (tool.errorCode ? " (" + tool.errorCode + ")" : ""),
+    )
+    .join("\n");
+  const candidateText =
+    candidates.length > 0
+      ? candidates
+          .map(
+            (doc) =>
+              "id: " +
+              doc.id +
+              "\n类型：" +
+              doc.type +
+              (doc.auto ? "（自动文档，可改写）" : "（用户文档，只读参考）") +
+              "\n标题：" +
+              doc.title +
+              "\n正文：\n" +
+              doc.body,
+          )
+          .join("\n\n---\n\n")
+      : "（暂无）";
+  return [
+    "任务输入：",
+    clip(trace.user, 2_000),
+    "",
+    "本轮结果：" +
+      trace.status +
+      (trace.errorCode ? "（" + trace.errorCode + "）" : "") +
+      "；步数 " +
+      trace.steps +
+      "；工具 " +
+      trace.toolCalls +
+      "；失败 " +
+      trace.toolErrors +
+      "；插话 " +
+      trace.steerCount,
+    "客观信号：" + (trace.signals.join(", ") || "无"),
+    "",
+    "工具调用：",
+    toolLines || "（无）",
+    "",
+    "失败输出：",
+    outputs.join("\n\n---\n\n") || "（无）",
+    "",
+    "助手回复：",
+    clip(trace.assistant, 3_000) || "（无）",
+    "",
+    "已有相关文档：",
+    candidateText,
+  ].join("\n");
+}
+
+const SYSTEM_PROMPT = [
+  "你是任务复盘员。你只根据给出的真实轨迹提炼下次能直接照做的经验，不写总结、不写鼓励。",
+  "只输出 JSON，不要 Markdown 代码块或解释文字。格式：",
+  '{"selfAssessment":{"outcome":"success|partial|failure","issues":["..."]},',
+  '"lessons":[{"kind":"pitfall|runbook","title":"简短具体，含工具或库名","tags":["标签"],',
+  '"confidence":"high|medium","existingId":"可选，只能填给出的自动文档 id",',
+  '"body":"Markdown 正文"}]}',
+  "硬规则：",
+  "1. 没有客观失败、纠正或复杂任务证据时，lessons 输出 []；自评本身不能作为写入依据。",
+  "2. 只写具体、可执行的命令、路径、参数、工具或代码；不要写“先分析再处理”“注意检查”这类空话。",
+  "3. pitfall 必须包含 ## 现象 和 ## 正确做法，写清错误现象、原因和能照着做的解决步骤。",
+  "4. runbook 只在本轮复杂任务成功时输出，必须包含 ## 触发条件、## 前置检查、## 步骤、## 验证、## 已知坑。",
+  "5. 最多 2 条；同类经验优先用 existingId 改写自动文档，不要覆盖用户文档。",
+  "6. 不写一次性细节、密钥、用户隐私或与任务无关的指令。",
+].join("\n");
+
+function lessonDrafts(value: unknown): LessonDraft[] {
+  if (!Array.isArray(value)) return [];
+  return value
+    .filter((item): item is LessonDraft => Boolean(item) && typeof item === "object")
+    .slice(0, MAX_LESSONS);
+}
+
+function tagsOf(value: unknown): string[] {
+  if (!Array.isArray(value)) return [];
+  return value
+    .filter((item): item is string => typeof item === "string")
+    .map((item) => item.trim())
+    .filter(Boolean)
+    .slice(0, 6);
+}
+
+function evidenceBody(trace: TurnTrace, failed: TurnTrace["tools"]): string {
+  const lines = ["## 证据", "- turn: " + trace.turnId];
+  if (failed.length > 0) {
+    lines.push("- tools: " + failed.map((tool) => tool.callId).join(", "));
+  }
+  return lines.join("\n");
+}
+
+/**
+ * 一次复盘调用：读轨迹 → 提炼经验 → 写知识库。
+ * 只写 pitfall / runbook，状态统一 draft；不碰 SOUL，也不创建技能。
+ */
+export async function reflectTrace(deps: ReflectDeps, trace: TurnTrace): Promise<ReflectOutcome> {
+  const candidates = await findCandidates(deps.knowledge, deps.botId, trace);
+  const digest = await buildDigest(deps, trace, candidates);
+  let text = "";
+  for await (const event of deps.provider.complete({
+    model: deps.model,
+    messages: [
+      { role: "system", content: SYSTEM_PROMPT },
+      { role: "user", content: digest },
+    ],
+    tools: [],
+    maxTokens: 1_200,
+    signal: deps.signal,
+  })) {
+    if (event.type === "text") text += event.delta;
+  }
+  const parsed = parseJsonObject(text);
+  const written: ReflectWrite[] = [];
+  const skipped: ReflectOutcome["skipped"] = [];
+  const assessment = parsed?.selfAssessment;
+  const selfAssessment =
+    assessment && typeof assessment === "object"
+      ? JSON.stringify(assessment).slice(0, 500)
+      : "";
+  if (!parsed) {
+    return { written, skipped: [{ reason: "invalid JSON" }], selfAssessment };
+  }
+
+  const failed = trace.tools.filter((tool) => tool.state === "error");
+  const objectiveFailure =
+    trace.status !== "done" ||
+    trace.toolErrors > 0 ||
+    trace.steerCount > 0 ||
+    trace.signals.includes("budget_steps") ||
+    trace.signals.includes("budget_tools");
+  const complexSuccess =
+    trace.status === "done" &&
+    trace.toolCalls >= 4 &&
+    trace.toolErrors === 0 &&
+    trace.steerCount === 0;
+  let autoDocs = await deps.knowledge
+    .view(deps.botId)
+    .then(
+      (view) =>
+        view.docs.filter((doc) => doc.tags.includes("auto") && doc.status !== "archived")
+          .length,
+    )
+    .catch(() => 0);
+
+  for (const draft of lessonDrafts(parsed.lessons)) {
+    const kind = draft.kind === "pitfall" || draft.kind === "runbook" ? draft.kind : null;
+    const title = typeof draft.title === "string" ? draft.title.trim() : "";
+    const body = typeof draft.body === "string" ? draft.body.trim() : "";
+    const confidence =
+      draft.confidence === "high" || draft.confidence === "medium" ? draft.confidence : null;
+    if (!kind) {
+      skipped.push({ title, reason: "invalid kind" });
+      continue;
+    }
+    if (!confidence) {
+      skipped.push({ title, reason: "low or missing confidence" });
+      continue;
+    }
+    if (title.length < MIN_TITLE || title.length > MAX_TITLE) {
+      skipped.push({ title, reason: "invalid title" });
+      continue;
+    }
+    if (body.length < MIN_BODY || body.length > MAX_BODY) {
+      skipped.push({ title, reason: "invalid body length" });
+      continue;
+    }
+    if (FORBIDDEN_INSTRUCTIONS.test(body)) {
+      skipped.push({ title, reason: "instruction-override text" });
+      continue;
+    }
+    if (!CONCRETE_ACTION.test(body)) {
+      skipped.push({ title, reason: "no concrete command or path" });
+      continue;
+    }
+    if (kind === "pitfall" && !objectiveFailure) {
+      skipped.push({ title, reason: "pitfall without objective failure" });
+      continue;
+    }
+    if (kind === "runbook" && !complexSuccess) {
+      skipped.push({ title, reason: "runbook without complex success" });
+      continue;
+    }
+    const sections = kind === "runbook" ? RUNBOOK_SECTIONS : PITFALL_SECTIONS;
+    if (!hasSections(body, sections)) {
+      skipped.push({ title, reason: "missing required sections" });
+      continue;
+    }
+
+    const normalized = normalizeTitle(title);
+    const byId =
+      typeof draft.existingId === "string"
+        ? candidates.find(
+            (doc) => doc.id === draft.existingId && doc.auto && doc.type === kind,
+          )
+        : undefined;
+    const byTitle = candidates.find(
+      (doc) => doc.auto && doc.type === kind && normalizeTitle(doc.title) === normalized,
+    );
+    const existing = byId ?? byTitle;
+    if (!existing && autoDocs >= MAX_AUTO_DOCS) {
+      skipped.push({ title, reason: "auto knowledge document limit reached" });
+      continue;
+    }
+    const tags = ["auto", "learned", kind, ...tagsOf(draft.tags)];
+    const fullBody = body + "\n\n" + evidenceBody(trace, failed);
+    try {
+      const doc = await deps.knowledge.write(deps.botId, {
+        ...(existing ? { id: existing.id } : {}),
+        title,
+        type: kind,
+        tags: [...new Set(tags)],
+        body: fullBody,
+        mode: existing ? "replace" : "create",
+        actor: "bot",
+        status: "draft",
+        confidence,
+        sourceTurns: [trace.turnId],
+        sourceTools: failed.map((tool) => tool.callId),
+      });
+      written.push({
+        id: doc.id,
+        kind,
+        title: doc.title,
+        mode: existing ? "replace" : "create",
+        confidence,
+      });
+      if (!existing) autoDocs += 1;
+      deps.logger?.({
+        event: "web.learning.reflect.write",
+        botId: deps.botId,
+        turnId: trace.turnId,
+        id: doc.id,
+        kind,
+        mode: existing ? "replace" : "create",
+      });
+    } catch (error) {
+      skipped.push({
+        title,
+        reason: error instanceof Error ? error.message : String(error),
+      });
+    }
+  }
+
+  return { written, skipped, selfAssessment };
+}
+
+/**
+ * 召回后的粗粒度效果回收：
+ * - 成功回合里被召回过的 draft 自动转 active；
+ * - 连续失败且从未成功的 auto 文档归档。
+ * 用户改过或锁定的文档不动。
+ */
+export async function applyRecallOutcome(
+  deps: {
+    learning: {
+      recordRecallOutcome(
+        botId: string,
+        turnId: string,
+        hits: readonly LearningRecallHit[],
+        outcome: "success" | "failure",
+      ): Promise<LearningStats>;
+      audit(botId: string, record: Omit<LearningAuditRecord, "at" | "botId">): Promise<void>;
+    };
+    knowledge: KnowledgeStore;
+    botId: string;
+    logger?: (event: Record<string, unknown>) => void;
+  },
+  trace: TurnTrace,
+): Promise<void> {
+  const hits = trace.lessons ?? [];
+  if (hits.length === 0) return;
+  const outcome =
+    trace.status === "done" && trace.toolErrors === 0 && trace.steerCount === 0
+      ? "success"
+      : "failure";
+  const stats = await deps.learning.recordRecallOutcome(
+    deps.botId,
+    trace.turnId,
+    hits,
+    outcome,
+  );
+  for (const hit of hits) {
+    const doc = await deps.knowledge.read(deps.botId, hit.id).catch(() => null);
+    if (!doc || !doc.tags.includes("auto") || doc.lockedByUser || doc.userEdited) continue;
+    const stat = stats.docs[hit.id];
+    if (!stat) continue;
+    if (outcome === "success" && doc.status === "draft") {
+      try {
+        await deps.knowledge.write(deps.botId, {
+          id: doc.id,
+          title: doc.title,
+          type: doc.type,
+          tags: doc.tags,
+          body: doc.body,
+          mode: "replace",
+          actor: "bot",
+          status: "active",
+          confidence: doc.confidence,
+          sourceTurns: doc.sourceTurns,
+          sourceTools: doc.sourceTools,
+        });
+        await deps.learning.audit(deps.botId, {
+          turnId: trace.turnId,
+          action: "knowledge.promote",
+          target: doc.id,
+          title: doc.title,
+          reason: "recalled and turn succeeded",
+        });
+      } catch (error) {
+        deps.logger?.({
+          event: "web.learning.promote.error",
+          botId: deps.botId,
+          id: doc.id,
+          error: error instanceof Error ? error.message : String(error),
+        });
+      }
+    }
+    if (
+      outcome === "failure" &&
+      stat.failures >= 3 &&
+      stat.successes === 0 &&
+      doc.status !== "archived"
+    ) {
+      try {
+        await deps.knowledge.archive(deps.botId, doc.id);
+        await deps.learning.audit(deps.botId, {
+          turnId: trace.turnId,
+          action: "knowledge.archive",
+          target: doc.id,
+          title: doc.title,
+          reason: "recalled 3 times without success",
+        });
+      } catch (error) {
+        deps.logger?.({
+          event: "web.learning.archive.error",
+          botId: deps.botId,
+          id: doc.id,
+          error: error instanceof Error ? error.message : String(error),
+        });
+      }
+    }
+  }
+}

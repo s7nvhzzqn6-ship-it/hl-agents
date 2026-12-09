@@ -28,6 +28,13 @@ export interface LearningToolTrace {
   preview?: string;
 }
 
+export type LearningRecallHit = {
+  id: string;
+  title: string;
+  type: "pitfall" | "runbook";
+  score: number;
+};
+
 /** 一轮 Turn 的脱敏轨迹；只用于后续学习，不回到对话上下文。 */
 export interface TurnTrace {
   version: 1;
@@ -48,6 +55,45 @@ export interface TurnTrace {
   assistant: string;
   tools: LearningToolTrace[];
   files: string[];
+  /** 本轮开始前主动召回的经验；用于统计“召回后是否变好” */
+  lessons: LearningRecallHit[];
+}
+
+export interface TurnTraceOptions {
+  lessons?: LearningRecallHit[];
+}
+
+export type LearningAuditAction =
+  | "knowledge.write"
+  | "knowledge.promote"
+  | "knowledge.archive"
+  | "reflect.skip"
+  | "reflect.error";
+
+export interface LearningAuditRecord {
+  at: string;
+  botId: string;
+  turnId: string;
+  action: LearningAuditAction;
+  kind?: "pitfall" | "runbook";
+  target?: string;
+  title?: string;
+  confidence?: "high" | "medium";
+  reason?: string;
+  evidence?: string[];
+}
+
+export interface LearningDocStat {
+  recalls: number;
+  successes: number;
+  failures: number;
+  lastTurnId?: string;
+  lastAt?: string;
+}
+
+export interface LearningStats {
+  version: 1;
+  docs: Record<string, LearningDocStat>;
 }
 
 export type LearningFeedbackType = "replayed" | "aborted";
@@ -79,6 +125,12 @@ const MAX_FILES = 20;
 /** 超过这个工具调用数视为复杂任务，供后续复盘使用 */
 const COMPLEX_TOOL_CALLS = 8;
 const LONG_TURN_MS = 90_000;
+
+function localDay(date: Date): string {
+  const month = String(date.getMonth() + 1).padStart(2, "0");
+  const day = String(date.getDate()).padStart(2, "0");
+  return date.getFullYear() + "-" + month + "-" + day;
+}
 
 function assertSafe(value: string, label: string): void {
   if (!SAFE_ID.test(value) || value === "." || value === "..") {
@@ -152,8 +204,14 @@ export class LearningStore {
   }
 
   /** 记录一轮已结束的 Turn；内部 Turn、影子 Turn 和排队占位不产生轨迹。 */
-  async recordTurn(botId: string, turn: TurnView): Promise<TurnTrace | null> {
+  async recordTurn(
+    botId: string,
+    turn: TurnView,
+    options: TurnTraceOptions = {},
+  ): Promise<TurnTrace | null> {
     if (turn.internal || turn.forwardedTo || turn.queued) return null;
+    // 压缩命令不是任务，不产生学习轨迹。
+    if (/^\/(compact|压缩)$/.test(turn.user.content.trim())) return null;
     assertSafe(botId, "bot id");
     assertSafe(turn.id, "turn id");
     const toolErrors = turn.tools.filter((tool) => tool.state === "error").length;
@@ -183,6 +241,7 @@ export class LearningStore {
         preview: tool.preview ? safeClip(tool.preview, MAX_TOOL_PREVIEW_CHARS) : undefined,
       })),
       files: (turn.files ?? []).slice(0, MAX_FILES).map((file) => file.path),
+      lessons: (options.lessons ?? []).slice(0, 5).map((hit) => ({ ...hit })),
     };
     await atomicWriteJson(this.tracePath(botId, turn.id), trace);
     // 剪枝不阻塞 Turn 收尾；失败只影响存储体积，不影响会话。
@@ -237,6 +296,120 @@ export class LearningStore {
     const sorted = files.sort((left, right) => right.at - left.at);
     const stale = sorted.filter((entry, index) => index >= this.maxTraces || entry.at < cutoff);
     await Promise.all(stale.map((entry) => rm(entry.file, { force: true }).catch(() => undefined)));
+  }
+
+  async readTrace(botId: string, turnId: string): Promise<TurnTrace | null> {
+    try {
+      const raw = await readFile(this.tracePath(botId, turnId), "utf8");
+      return JSON.parse(raw) as TurnTrace;
+    } catch {
+      return null;
+    }
+  }
+
+  statsPath(botId: string): string {
+    return path.join(this.learningDir(botId), "stats.json");
+  }
+
+  auditPath(botId: string): string {
+    return path.join(this.learningDir(botId), "audit.jsonl");
+  }
+
+  budgetPath(botId: string): string {
+    return path.join(this.learningDir(botId), "budget.json");
+  }
+
+  /** 学习审计：只记动作和证据，不记正文；用于排查坏经验。 */
+  async audit(
+    botId: string,
+    record: Omit<LearningAuditRecord, "at" | "botId">,
+  ): Promise<void> {
+    assertSafe(botId, "bot id");
+    assertSafe(record.turnId, "turn id");
+    const line: LearningAuditRecord = {
+      ...record,
+      at: this.now().toISOString(),
+      botId,
+    };
+    await this.serial(botId, async () => {
+      await mkdir(this.learningDir(botId), { recursive: true, mode: 0o700 });
+      await appendFile(this.auditPath(botId), JSON.stringify(line) + "\n", { mode: 0o600 });
+    });
+  }
+
+  async readStats(botId: string): Promise<LearningStats> {
+    try {
+      const raw = JSON.parse(await readFile(this.statsPath(botId), "utf8")) as Partial<LearningStats>;
+      if (
+        raw &&
+        raw.version === 1 &&
+        raw.docs &&
+        typeof raw.docs === "object" &&
+        !Array.isArray(raw.docs)
+      ) {
+        return { version: 1, docs: raw.docs as LearningStats["docs"] };
+      }
+    } catch {
+      // 首次使用或文件损坏：从空统计开始
+    }
+    return { version: 1, docs: {} };
+  }
+
+  /**
+   * 记录一次主动召回之后的结果。同一 Turn 对同一文档只计一次；
+   * 这是粗粒度的“召回是否伴随成功”，不是因果证明。
+   */
+  async recordRecallOutcome(
+    botId: string,
+    turnId: string,
+    hits: readonly LearningRecallHit[],
+    outcome: "success" | "failure",
+  ): Promise<LearningStats> {
+    if (hits.length === 0) return await this.readStats(botId);
+    return await this.serial(botId, async () => {
+      const stats = await this.readStats(botId);
+      const at = this.now().toISOString();
+      for (const hit of hits) {
+        const current = stats.docs[hit.id] ?? { recalls: 0, successes: 0, failures: 0 };
+        if (current.lastTurnId === turnId) continue;
+        const next: LearningDocStat = {
+          recalls: current.recalls + 1,
+          successes: current.successes + (outcome === "success" ? 1 : 0),
+          failures: current.failures + (outcome === "failure" ? 1 : 0),
+          lastTurnId: turnId,
+          lastAt: at,
+        };
+        stats.docs[hit.id] = next;
+      }
+      await atomicWriteJson(this.statsPath(botId), stats);
+      return stats;
+    });
+  }
+
+  /** 每 Bot 每天最多跑多少次复盘模型调用；超出后顺延到次日。 */
+  async consumeReflectBudget(botId: string, limit = 20): Promise<boolean> {
+    return await this.serial(botId, async () => {
+      const today = localDay(this.now());
+      let date = today;
+      let count = 0;
+      try {
+        const raw = JSON.parse(await readFile(this.budgetPath(botId), "utf8")) as {
+          date?: unknown;
+          count?: unknown;
+        };
+        if (typeof raw.date === "string") date = raw.date;
+        if (typeof raw.count === "number" && Number.isFinite(raw.count)) count = raw.count;
+      } catch {
+        // 首次使用
+      }
+      if (date !== today) {
+        date = today;
+        count = 0;
+      }
+      if (count >= limit) return false;
+      await atomicWriteJson(this.budgetPath(botId), { date, count: count + 1 });
+      return true;
+    });
   }
 
   private serial<T>(botId: string, run: () => Promise<T>): Promise<T> {

@@ -12,7 +12,7 @@ import { redactKeyword, redactSecrets } from "@hl/harness";
 import { messagesChars } from "../compact.ts";
 import type { RetrievalCache } from "../context-cache.ts";
 import type { ConversationState } from "../manager.ts";
-import type { LearningStore } from "../learning.ts";
+import type { LearningStore, TurnTrace } from "../learning.ts";
 import type { ConversationStore } from "../store.ts";
 import {
   applyEvent as applyEventCtx,
@@ -64,7 +64,7 @@ interface Ctx {
   appendInboxTurnEnd(state: ConversationState, turn: TurnView): Promise<void>;
   completeDelegationBackfill(turn: TurnView): Promise<void>;
   afterTurnMemory(state: ConversationState, turn: TurnView): Promise<void>;
-  capturePitfalls(state: ConversationState, turn: TurnView): Promise<void>;
+  enqueueReflect(state: ConversationState, trace: TurnTrace): Promise<void>;
   broadcastHost(event: HostEvent): void;
 }
 
@@ -113,6 +113,23 @@ async function appendTurnEnd(
       ctx.logger?.({
         event: "web.log.error",
         botId: state.record.botId,
+        error: error instanceof Error ? error.message : String(error),
+      });
+    });
+}
+
+/** 轨迹落盘后入队复盘；召回命中随轨迹一起保存，供后续效果回收。 */
+function recordLearning(ctx: Ctx, state: ConversationState, turn: TurnView): void {
+  const lessons = state.recallByTurn.get(turn.id) ?? [];
+  state.recallByTurn.delete(turn.id);
+  void ctx.learning
+    .recordTurn(state.record.botId, turn, { lessons })
+    .then((trace) => (trace ? ctx.enqueueReflect(state, trace) : undefined))
+    .catch((error) => {
+      ctx.logger?.({
+        event: "web.learning.trace_error",
+        botId: state.record.botId,
+        turnId: turn.id,
         error: error instanceof Error ? error.message : String(error),
       });
     });
@@ -306,8 +323,7 @@ async function failTurn(
     await ctx.store.redactLogKeyword(turn.botId, blockedKeyword).catch(() => undefined);
   }
   await appendTurnEnd(ctx, state, turn);
-  // 只采集，不阻塞用户侧；写入失败不影响失败收尾。
-  void ctx.learning.recordTurn(state.record.botId, turn).catch(() => undefined);
+  recordLearning(ctx, state, turn);
   if (aborted) {
     void ctx.learning
       .feedback(state.record.botId, { turnId: turn.id, type: "aborted", code })
@@ -315,7 +331,6 @@ async function failTurn(
   }
   await ctx.appendInboxTurnEnd(state, turn);
   await ctx.completeDelegationBackfill(turn);
-  await ctx.capturePitfalls(state, turn);
   ctx.broadcastHost({
     type: "bot.changed",
     id: turn.botId,
@@ -496,13 +511,11 @@ export const turnRunner = {
           await this.saveNow(state);
           this.scheduleConsolidation(state);
           await appendTurnEnd(this, state, turn);
-          void this.learning.recordTurn(state.record.botId, turn).catch(() => undefined);
+          recordLearning(this, state, turn);
           await this.appendInboxTurnEnd(state, turn);
           await this.completeDelegationBackfill(turn);
           // Bot 可能在本 Turn 中更新了记忆文件
           await this.afterTurnMemory(state, turn);
-          // 失败工具的教训自动进知识库，下次同类任务前能被检索到
-          await this.capturePitfalls(state, turn);
           this.broadcastHost({
             type: "bot.changed",
             id: turn.botId,

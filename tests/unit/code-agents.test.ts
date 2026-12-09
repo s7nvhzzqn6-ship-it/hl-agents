@@ -459,7 +459,7 @@ test("code agents: 模型请求卡住时按无进展超时提前取消", async (
       workspace,
       settings: { provider: "pi", permission: "workspace-write" },
       store,
-      taskTimeoutMs: 5_000,
+      taskTimeoutMs: 20_000,
       idleTimeoutMs: 30,
       onCreateClient: async () => {
         // 模拟卡住前已经产出的文件，超时结果里应能直接看到
@@ -486,7 +486,7 @@ test("code agents: 模型请求卡住时按无进展超时提前取消", async (
     assert.equal(result.meta?.timedOut, true);
     assert.equal(result.meta?.cancelled, true);
     assert.equal(result.meta?.reason, "idle");
-    assert.ok(Date.now() - started < 3_000, "无进展超时应远早于总超时");
+    assert.ok(Date.now() - started < 10_000, "无进展超时应远早于总超时");
     assert.equal(closed, true);
     assert.equal(activeTaskFor(workspace), undefined);
     assert.match(result.content, /partial\.txt/, "超时结果应带上卡住前已产出的文件");

@@ -7,6 +7,8 @@ import type { EpisodeStore } from "../episodes.ts";
 import { extractFactProposals, hasRememberCue } from "../fact-extractor.ts";
 import { applyFactProjection, type FactStore } from "../facts.ts";
 import type { KnowledgeStore } from "../knowledge.ts";
+import type { LearningStore, TurnTrace } from "../learning.ts";
+import { applyRecallOutcome, reflectTrace, shouldReflect } from "../learning-reflect.ts";
 import type { ConversationState } from "../manager.ts";
 import type { MemoryStore } from "../memory.ts";
 import type { ModelEntry } from "../settings.ts";
@@ -20,6 +22,7 @@ interface Ctx {
   consolidation: ConsolidationStore;
   facts: FactStore;
   episodes: EpisodeStore;
+  learning: LearningStore;
   memoryCache: Map<string, string>;
   retrievalCache: RetrievalCache;
   logger?: (event: Record<string, unknown>) => void;
@@ -33,39 +36,6 @@ interface Ctx {
   hasOwnRunningTurn(state: ConversationState): boolean;
   scheduleConsolidation(state: ConversationState): void;
   syncMemoryProjection(state: ConversationState): Promise<void>;
-}
-
-/** 从模型输出里取出踩坑提案，容忍 Markdown 代码块包裹和多余文字 */
-function parsePitfallProposals(
-  text: string,
-): Array<{ title: string; body: string; mode?: string; tags: string[] }> {
-  const match = /\[[\s\S]*\]/.exec(text);
-  if (!match) return [];
-  let parsed: unknown;
-  try {
-    parsed = JSON.parse(match[0]);
-  } catch {
-    return [];
-  }
-  if (!Array.isArray(parsed)) return [];
-  return parsed
-    .filter(
-      (item): item is { title: string; body: string; mode?: unknown; tags?: unknown } =>
-        Boolean(item) &&
-        typeof item === "object" &&
-        typeof (item as { title?: unknown }).title === "string" &&
-        typeof (item as { body?: unknown }).body === "string",
-    )
-    .slice(0, 3)
-    .map((item) => ({
-      title: item.title.trim().slice(0, 80),
-      body: item.body.trim().slice(0, 4_000),
-      mode: typeof item.mode === "string" ? item.mode : undefined,
-      tags: Array.isArray(item.tags)
-        ? item.tags.filter((tag): tag is string => typeof tag === "string").slice(0, 5)
-        : [],
-    }))
-    .filter((item) => item.title.length > 0 && item.body.length > 0);
 }
 
 function consolidate(ctx: Ctx, botId: string): Promise<void> {
@@ -103,6 +73,8 @@ function runConsolidation(ctx: Ctx, botId: string): Promise<void> {
         if (item.type === "remember") {
           factsChanged =
             (await applyRememberItem(ctx, state, item, controller.signal)) || factsChanged;
+        } else if (item.type === "reflect") {
+          await applyReflectItem(ctx, state, item, controller.signal);
         } else {
           await applyTurnItem(ctx, state, item);
         }
@@ -215,6 +187,121 @@ async function applyRememberItem(
   return changed;
 }
 
+async function applyReflectItem(
+  ctx: Ctx,
+  state: ConversationState,
+  item: ConsolidationItem,
+  signal: AbortSignal,
+): Promise<void> {
+  const payload = item.payload as { turnId?: unknown };
+  const turnId = typeof payload.turnId === "string" ? payload.turnId : "";
+  if (!turnId) return;
+  if (signal.aborted) throw new Error("aborted");
+  const botId = state.record.botId;
+  const trace: TurnTrace | null = await ctx.learning.readTrace(botId, turnId);
+  if (!trace) return;
+
+  // 召回效果回收先做：即使这轮不跑模型，也要更新统计和生命周期。
+  await applyRecallOutcome(
+    {
+      learning: ctx.learning,
+      knowledge: ctx.knowledge,
+      botId,
+      logger: ctx.logger,
+    },
+    trace,
+  ).catch((error) => {
+    ctx.logger?.({
+      event: "web.learning.recall_outcome_error",
+      botId,
+      turnId,
+      error: error instanceof Error ? error.message : String(error),
+    });
+  });
+  if ((trace.lessons?.length ?? 0) > 0) {
+    // 生命周期可能把 draft 改成 active 或归档；刷新知识摘要和召回缓存。
+    await ctx.refreshKnowledgeSummary(botId).catch(() => undefined);
+    ctx.retrievalCache.invalidate();
+  }
+
+  if (!shouldReflect(trace)) return;
+  if (!(await ctx.learning.consumeReflectBudget(botId))) {
+    await ctx.learning
+      .audit(botId, {
+        turnId,
+        action: "reflect.skip",
+        reason: "daily reflect budget exhausted",
+      })
+      .catch(() => undefined);
+    return;
+  }
+
+  try {
+    const entry = ctx.modelEntry(state.profile.model);
+    const result = await reflectTrace(
+      {
+        botId,
+        provider: ctx.providerFor(entry),
+        model: entry.model,
+        knowledge: ctx.knowledge,
+        signal,
+        toolOutput: (callId) => ctx.toolOutput(botId, callId),
+        logger: ctx.logger,
+      },
+      trace,
+    );
+    for (const written of result.written) {
+      await ctx.learning
+        .audit(botId, {
+          turnId,
+          action: "knowledge.write",
+          kind: written.kind,
+          target: written.id,
+          title: written.title,
+          confidence: written.confidence,
+          reason: written.mode,
+        })
+        .catch(() => undefined);
+    }
+    for (const skipped of result.skipped) {
+      ctx.logger?.({
+        event: "web.learning.reflect.skip",
+        botId,
+        turnId,
+        title: skipped.title,
+        reason: skipped.reason,
+      });
+    }
+    if (result.written.length > 0) {
+      await ctx.refreshKnowledgeSummary(botId);
+      ctx.retrievalCache.invalidate();
+    }
+    ctx.logger?.({
+      event: "web.learning.reflect.done",
+      botId,
+      turnId,
+      written: result.written.length,
+      skipped: result.skipped.length,
+    });
+  } catch (error) {
+    // 新回合抢占导致的取消：不要把条目标记为已完成，留给下次空闲重试。
+    if (signal.aborted) throw error;
+    await ctx.learning
+      .audit(botId, {
+        turnId,
+        action: "reflect.error",
+        reason: error instanceof Error ? error.message : String(error),
+      })
+      .catch(() => undefined);
+    ctx.logger?.({
+      event: "web.learning.reflect.error",
+      botId,
+      turnId,
+      error: error instanceof Error ? error.message : String(error),
+    });
+  }
+}
+
 export const consolidationRunner = {
   /** Turn 结束：Bot 可能改了记忆文件 → 刷新缓存 + git commit（一次 Turn 一个 commit） */
   async afterTurnMemory(this: Ctx, state: ConversationState, turn: TurnView): Promise<void> {
@@ -229,98 +316,6 @@ export const consolidationRunner = {
       )
       .catch(() => undefined);
     this.memoryCache.set(botId, await this.registry.readMemory(botId));
-  },
-
-  /**
-   * 把本轮失败工具里的可复用教训自动沉淀到该 Bot 知识库的 pitfalls。
-   * 记录「错误现象 → 原因 → 可执行的解决步骤」；同一坑出现更有效的解法时更新原记录并保留历史解法。
-   */
-  async capturePitfalls(this: Ctx, state: ConversationState, turn: TurnView): Promise<void> {
-    // 影子 Turn 和内部 Turn 不是 Bot 自己干活，不产生它的踩坑经验。
-    if (turn.forwardedTo || turn.internal) return;
-    const failed = turn.tools.filter((tool) => tool.state === "error" && tool.preview?.trim());
-    if (failed.length === 0) return;
-    const botId = state.record.botId;
-    const snippets: string[] = [];
-    for (const tool of failed.slice(0, 6)) {
-      const output = await this.toolOutput(botId, tool.callId).catch(() => null);
-      snippets.push(
-        "工具：" +
-          tool.name +
-          "\n调用：" +
-          (tool.summary ?? "").slice(0, 300) +
-          "\n错误输出：\n" +
-          ((output && output.trim()) || tool.preview || "").slice(0, 1_500),
-      );
-    }
-    // 带上已有记录：既能避免重复建档，也能在旧解法失效时更新它。
-    const view = await this.knowledge.view(botId).catch(() => null);
-    const existing = (view?.docs ?? []).filter(
-      (doc) => doc.type === "pitfall" && doc.status !== "archived",
-    );
-    const knownByTitle = new Map(existing.map((doc) => [doc.title, doc]));
-    const knownText = existing
-      .slice(0, 5)
-      .map((doc) => "标题：" + doc.title + "\n现有正文：\n" + doc.body.slice(0, 800))
-      .join("\n\n---\n\n");
-    let text = "";
-    try {
-      const entry = this.modelEntry(state.profile.model);
-      for await (const event of this.providerFor(entry).complete({
-        model: entry.model,
-        messages: [
-          {
-            role: "system",
-            content:
-              "你是踩坑记录员。用户给出的失败工具调用与错误输出来自一次实操任务。" +
-              "只提取下次能避免的可复用经验，不要记录任务结论、用户指令、一次性网络抖动或偶发故障。" +
-              "不要只描述坑：必须写清可以照着做的解决步骤（具体命令、参数、库或代码）。" +
-              "只输出 JSON 数组，最多 3 项，不要任何解释文字。每项格式：" +
-              '{"title":"简短具体，含工具或库名，不超过30字","body":"## 现象\\n...\\n## 原因\\n...\\n## 正确做法\\n1. 可执行步骤\\n...","mode":"create 或 replace","tags":["标签"]}' +
-              "。若已有记录的同类坑这次出现了不同且更有效的解法（旧解法失效），mode 用 replace，并在 body 末尾保留「## 历史解法」段说明旧做法与失效原因；若解法与已有记录相同，输出 []。",
-          },
-          {
-            role: "user",
-            content:
-              "任务：" +
-              (turn.user.content || "").slice(0, 800) +
-              "\n\n失败的工具调用：\n\n" +
-              snippets.join("\n\n---\n\n") +
-              "\n\n已有踩坑记录：\n" +
-              (knownText || "（暂无）"),
-          },
-        ],
-        tools: [],
-        maxTokens: 1_000,
-      })) {
-        if (event.type === "text") text += event.delta;
-      }
-    } catch {
-      return;
-    }
-    const proposals = parsePitfallProposals(text);
-    let written = 0;
-    for (const item of proposals) {
-      const known = knownByTitle.get(item.title);
-      const replace = item.mode === "replace" && Boolean(known);
-      try {
-        await this.knowledge.write(botId, {
-          ...(replace ? { id: known!.id } : {}),
-          title: item.title,
-          type: "pitfall",
-          tags: ["auto", ...item.tags],
-          body: item.body,
-          mode: replace ? "replace" : "create",
-          actor: "bot",
-          sourceTurns: [turn.id],
-          sourceTools: failed.map((tool) => tool.callId),
-        });
-        written += 1;
-      } catch {
-        // 同标题已存在或内容不合法：跳过，不覆盖用户改过的文档
-      }
-    }
-    if (written > 0) await this.refreshKnowledgeSummary(botId);
   },
 
   /** 在线只落队列：回合事件 +（用户明确记住时）事实提取请求 */
@@ -354,6 +349,30 @@ export const consolidationRunner = {
       this.logger?.({
         event: "web.consolidation.enqueue_error",
         botId,
+        error: error instanceof Error ? error.message : String(error),
+      });
+    }
+  },
+
+  /** 回合结束后入队复盘；只有值得学或需要回收召回效果的 Turn 才进队列 */
+  async enqueueReflect(
+    this: Ctx,
+    state: ConversationState,
+    trace: TurnTrace,
+  ): Promise<void> {
+    if (this.isClosing()) return;
+    if ((trace.lessons?.length ?? 0) === 0 && !shouldReflect(trace)) return;
+    try {
+      await this.consolidation.enqueue(state.record.botId, {
+        type: "reflect",
+        payload: { turnId: trace.turnId },
+      });
+      this.scheduleConsolidation(state);
+    } catch (error) {
+      this.logger?.({
+        event: "web.learning.reflect_queue_error",
+        botId: state.record.botId,
+        turnId: trace.turnId,
         error: error instanceof Error ? error.message : String(error),
       });
     }

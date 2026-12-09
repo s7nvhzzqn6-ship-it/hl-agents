@@ -11,7 +11,7 @@ import type {
 } from "@hl/protocol";
 import type { BotDefinition, BotRegistry } from "../bots.ts";
 import type { ConversationState } from "../manager.ts";
-import type { LearningStore } from "../learning.ts";
+import type { LearningStore, LearningRecallHit } from "../learning.ts";
 import type { ConversationStore } from "../store.ts";
 import { prepareAttachmentContent } from "./attachment-content.ts";
 import type { DelegationBackfillBook } from "./delegation-backfill.ts";
@@ -60,6 +60,10 @@ interface Ctx {
   normalizeAttachments(botId: string, raw: unknown): Promise<AttachmentView[]>;
   readUpload(botId: string, relative: string): Promise<{ data: Buffer; mime: string }>;
   prefetchHistoryFor(state: ConversationState, query: string): Promise<string[]>;
+  prefetchLessonsFor(
+    state: ConversationState,
+    query: string,
+  ): Promise<{ text: string; hits: LearningRecallHit[] }>;
   refreshRuntimeContext(
     state: ConversationState,
     query?: string,
@@ -328,6 +332,7 @@ export const turnStart = {
     if (cut === 0) cut = Math.min(state.record.messages.length, 1);
 
     const removed = state.record.turns.slice(index);
+    for (const turn of removed) state.recallByTurn.delete(turn.id);
     state.record.turns = state.record.turns.slice(0, index);
     for (const turn of removed) delete state.record.clientTurns[turn.clientTurnId];
     state.record.messages = state.record.messages.slice(0, cut);
@@ -644,7 +649,16 @@ export const turnStart = {
       }
 
       const prefetched = await this.prefetchHistoryFor(state, text);
-      this.refreshRuntimeContext(state, text, prefetched);
+      const lessons = await this.prefetchLessonsFor(state, text).catch(() => ({
+        text: "",
+        hits: [] as LearningRecallHit[],
+      }));
+      if (lessons.hits.length > 0) state.recallByTurn.set(turnId, lessons.hits);
+      this.refreshRuntimeContext(
+        state,
+        text,
+        lessons.text ? [...prefetched, lessons.text] : prefetched,
+      );
       state.activeRun = this.runTurn(
         state,
         turn,
@@ -666,6 +680,7 @@ export const turnStart = {
         turn.status = "failed";
         turn.endedAt = Date.now();
         turn.errorCode = "START_FAILED";
+        state.recallByTurn.delete(turn.id);
         if (turn.assistant) turn.assistant.deliveryStatus = "failed";
         state.record.clientTurns[turn.clientTurnId] = {
           turnId: turn.id,

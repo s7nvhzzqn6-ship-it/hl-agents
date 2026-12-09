@@ -237,9 +237,20 @@ test("web: failed turn keeps user message and failure summary", async () => {
     assert.equal(first.turns[0]?.status, "failed");
     assert.match(first.turns[0]?.assistant?.content ?? "", /已写入 a.txt/);
 
-    const record = JSON.parse(
-      await readFile(path.join(dataDir, "bots", "main", "conversation.json"), "utf8"),
-    ) as {
+    const conversationFile = path.join(dataDir, "bots", "main", "conversation.json");
+    const rawRecord = await waitForFile(
+      conversationFile,
+      "failed turn saved",
+      (text) => {
+        try {
+          const value = JSON.parse(text) as { turns?: Array<{ errorCode?: string }> };
+          return value.turns?.[0]?.errorCode === "MAX_STEPS";
+        } catch {
+          return false;
+        }
+      },
+    );
+    const record = JSON.parse(rawRecord) as {
       messages: Array<{ role: string; content: string }>;
       turns: Array<{ errorCode?: string }>;
     };
@@ -3136,10 +3147,52 @@ test("web: failed tools are captured as pitfall knowledge", async () => {
   const dataDir = path.join(workspace, "web");
   let server: RunningWebServer | null = null;
   try {
-    const pitfall =
-      '[{"title":"读取文件前先用 ls 确认路径","body":"## 现象\\nread missing.txt 报 FILE_NOT_FOUND。\\n## 原因\\n文件名写错。\\n## 正确做法\\n1. 先用 ls 列出目录。\\n2. 用确认过的文件名再 read。","mode":"create","tags":["read"]}]';
-    const updatedPitfall =
-      '[{"title":"读取文件前先用 ls 确认路径","body":"## 现象\\nread missing.txt 报 FILE_NOT_FOUND，ls 里也没这个文件。\\n## 原因\\n文件实际在子目录。\\n## 正确做法\\n1. 先 grep -r 文件名定位真实路径。\\n2. 再 read 绝对路径。\\n## 历史解法\\n旧做法是 ls 当前目录，文件被移到子目录后失效。","mode":"replace","tags":["read"]}]';
+    const pitfall = JSON.stringify({
+      selfAssessment: { outcome: "partial", issues: ["文件不存在"] },
+      lessons: [
+        {
+          kind: "pitfall",
+          title: "读取文件前先用 ls 确认路径",
+          confidence: "high",
+          tags: ["read"],
+          body: [
+            "## 现象",
+            "read missing.txt 报 FILE_NOT_FOUND。",
+            "## 原因",
+            "文件名写错。",
+            "## 正确做法",
+            "1. 先用 `ls` 列出目录。",
+            "2. 用确认过的文件名再 read。",
+            "## 验证",
+            "确认文件存在且退出码为 0。",
+          ].join("\n"),
+        },
+      ],
+    });
+    const updatedPitfall = JSON.stringify({
+      selfAssessment: { outcome: "partial", issues: ["文件在子目录"] },
+      lessons: [
+        {
+          kind: "pitfall",
+          title: "读取文件前先用 ls 确认路径",
+          confidence: "high",
+          tags: ["read"],
+          body: [
+            "## 现象",
+            "read missing.txt 报 FILE_NOT_FOUND，ls 里也没这个文件。",
+            "## 原因",
+            "文件实际在子目录。",
+            "## 正确做法",
+            "1. 先 `grep -r` 文件名定位真实路径。",
+            "2. 再 read 绝对路径。",
+            "## 验证",
+            "确认读到的内容符合预期。",
+            "## 历史解法",
+            "旧做法是 ls 当前目录，文件被移到子目录后失效。",
+          ].join("\n"),
+        },
+      ],
+    });
     const provider = new FakeProvider([
       [
         {
@@ -3196,7 +3249,7 @@ test("web: failed tools are captured as pitfall knowledge", async () => {
 
     type KnowledgeView = { docs: Array<{ type: string; title: string; body: string }> };
     let view: KnowledgeView | null = null;
-    for (let attempt = 0; attempt < 60; attempt += 1) {
+    for (let attempt = 0; attempt < 200; attempt += 1) {
       const response = await fetch(server.url + BOT + "/knowledge", { headers });
       if (response.ok) {
         view = (await response.json()) as KnowledgeView;
@@ -3219,7 +3272,7 @@ test("web: failed tools are captured as pitfall knowledge", async () => {
     assert.equal(second.status, 202);
     await waitForTurns(server, headers, 2);
     let after: KnowledgeView | null = null;
-    for (let attempt = 0; attempt < 60; attempt += 1) {
+    for (let attempt = 0; attempt < 200; attempt += 1) {
       const response = await fetch(server.url + BOT + "/knowledge", { headers });
       if (response.ok) {
         after = (await response.json()) as KnowledgeView;

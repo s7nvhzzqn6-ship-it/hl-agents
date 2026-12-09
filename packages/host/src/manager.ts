@@ -79,7 +79,8 @@ import { ConnectorLibrary } from "./connector-library.ts";
 import { StablePromptCache, RetrievalCache } from "./context-cache.ts";
 import { searchHistory } from "./history.ts";
 import { ConsolidationStore } from "./consolidation.ts";
-import { LearningStore } from "./learning.ts";
+import { LearningStore, type LearningRecallHit } from "./learning.ts";
+import { recallLessons } from "./learning-recall.ts";
 import { CHECKPOINT_RATIOS, updateSessionState } from "./session-writer.ts";
 import { BotRegistry, DEFAULT_BOT_ID, type BotDefinition } from "./bots.ts";
 import { MemoryStore } from "./memory.ts";
@@ -304,6 +305,8 @@ export interface ConversationState {
   queuedTurns: QueuedTurn[];
   /** 正在把队首任务交给 runtime，避免重复启动 */
   queuedLaunching: boolean;
+  /** Turn id → 本轮开始前主动召回的经验；Turn 结束时写进轨迹并清理 */
+  recallByTurn: Map<string, LearningRecallHit[]>;
 }
 
 /** 排队等待执行的新任务。attachments 已上传完毕，attachmentContent 已预处理。 */
@@ -1314,6 +1317,28 @@ export class BotManager {
       lines.push(line);
     }
     return lines.length > 1 ? [lines.join("\n")] : [];
+  }
+
+  /**
+   * 回合开始前主动召回自动沉淀的 pitfall / runbook。
+   * 只进当前轮动态块，不改历史消息，也不破坏稳定前缀缓存。
+   */
+  private async prefetchLessonsFor(
+    state: ConversationState,
+    query: string,
+  ): Promise<{ text: string; hits: LearningRecallHit[] }> {
+    const search = query.trim().slice(0, 500);
+    if (!search) return { text: "", hits: [] };
+    return await this.retrievalCache.get(
+      `lessons|${state.record.botId}|${search}`,
+      60_000,
+      () =>
+        recallLessons(this.knowledge, {
+          botId: state.record.botId,
+          query: search,
+          limit: 2,
+        }),
+    );
   }
 
   private refreshRuntimeContext(

@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import { mkdtemp, rm } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
-import type { ProviderEvent } from "@hl/ai";
+import type { CompletionRequest, Provider, ProviderEvent } from "@hl/ai";
 import type { RunningWebServer } from "@hl/host";
 import {
   authCookie,
@@ -20,6 +20,23 @@ function reply(text: string): ProviderEvent[] {
     { type: "text", delta: text },
     { type: "done", stopReason: "end" },
   ];
+}
+
+class ScriptedProvider implements Provider {
+  readonly id = "scripted";
+  readonly requests: CompletionRequest[] = [];
+  private readonly script: ProviderEvent[][];
+
+  constructor(script: ProviderEvent[][]) {
+    this.script = script.map((turn) => [...turn]);
+  }
+
+  async *complete(request: CompletionRequest): AsyncIterable<ProviderEvent> {
+    this.requests.push(request);
+    const next = this.script.shift();
+    if (!next) throw new Error("ScriptedProvider: no scripted turn left");
+    for (const event of next) yield event;
+  }
 }
 
 test("web learning: writes a redacted trace and records replay feedback", async () => {
@@ -89,6 +106,91 @@ test("web learning: writes a redacted trace and records replay feedback", async 
       text.includes('"type":"replayed"'),
     );
     assert.match(feedback, new RegExp(started.turnId));
+  } finally {
+    await server?.close().catch(() => undefined);
+    await rm(workspace, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 });
+  }
+});
+
+test("web learning: failed turn is reflected into knowledge and recalled next turn", async () => {
+  const workspace = await mkdtemp(path.join(os.tmpdir(), "hl-web-reflect-"));
+  const dataDir = path.join(workspace, "web");
+  let server: RunningWebServer | null = null;
+  try {
+    const provider = new ScriptedProvider([
+      [
+        {
+          type: "tool_call",
+          call: {
+            id: "call_missing",
+            name: "read",
+            arguments: JSON.stringify({ path: "missing.txt" }),
+          },
+        },
+        { type: "done", stopReason: "tool_use" },
+      ],
+      reply("读取失败，需要先确认文件存在。"),
+      reply(
+        JSON.stringify({
+          selfAssessment: { outcome: "partial", issues: ["文件不存在"] },
+          lessons: [
+            {
+              kind: "pitfall",
+              title: "读取 missing.txt 失败",
+              confidence: "high",
+              tags: ["read"],
+              body: [
+                "## 现象",
+                "读取 `missing.txt` 时报 ENOENT。",
+                "## 原因",
+                "工作区里没有这个文件。",
+                "## 正确做法",
+                "先运行 `ls` 确认文件存在，或用 `cat missing.txt` 前先创建文件。",
+                "## 验证",
+                "确认命令退出码为 0。",
+              ].join("\n"),
+            },
+          ],
+        }),
+      ),
+      reply("先确认文件存在再读取。"),
+    ]);
+    server = await start(workspace, dataDir, provider);
+    const cookie = await authCookie(server);
+    const headers = { "Content-Type": "application/json", Cookie: cookie };
+    await conversation(server, headers);
+
+    const first = await fetch(server.url + BOT + "/turns", {
+      method: "POST",
+      headers,
+      body: JSON.stringify({ input: "读取 missing.txt 并处理", clientTurnId: "ct-reflect-1" }),
+    });
+    assert.equal(first.status, 202);
+    await waitForTurns(server, headers, 1);
+
+    const indexFile = path.join(
+      dataDir,
+      "bots-registry",
+      "main",
+      "knowledge",
+      "INDEX.md",
+    );
+    await waitForFile(indexFile, "knowledge index", (text) =>
+      text.includes("读取 missing.txt 失败"),
+    );
+
+    const second = await fetch(server.url + BOT + "/turns", {
+      method: "POST",
+      headers,
+      body: JSON.stringify({ input: "读取 missing.txt 失败了怎么办", clientTurnId: "ct-reflect-2" }),
+    });
+    assert.equal(second.status, 202);
+    await waitForTurns(server, headers, 2);
+
+    const last = provider.requests.at(-1);
+    const userMessage = last?.messages.filter((message) => message.role === "user").at(-1);
+    assert.match(userMessage?.content ?? "", /自动召回的经验/);
+    assert.match(userMessage?.content ?? "", /读取 missing\.txt 失败/);
   } finally {
     await server?.close().catch(() => undefined);
     await rm(workspace, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 });

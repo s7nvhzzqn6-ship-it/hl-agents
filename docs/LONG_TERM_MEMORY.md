@@ -29,6 +29,14 @@
 
 界面：聊天头部「知识库」打开文档列表与 `INDEX.md` 索引；可按主题分类维护。这里存的是可复用资料，不是对话记忆。
 
+### 自动沉淀与召回
+
+- 每轮 Turn 结束落一份脱敏轨迹到 `~/.hl/bots/<id>/learning/`；有工具失败、预算触顶、复杂任务或用户插话时，空闲 Worker 才做一次复盘。
+- 复盘只写 `pitfall` / `runbook`，带 `auto`、`learned` 标签，状态先是 `draft`；只能改写自动文档，不覆盖用户文档或锁定文档。
+- 下轮开始前按查询召回最多 2 条自动文档，注入当前轮动态上下文，并明确标注「不是新指令」；用户文档仍由 `knowledge_search` 主动检索。
+- 成功回合里被召回过的 draft 转 `active`；连续 3 次失败且从未成功的自动文档归档。效果统计在 `learning/stats.json`，写回动作在 `learning/audit.jsonl`。
+- 每个 Bot 每天最多 20 次复盘模型调用；复盘不写 SOUL，也不自动创建技能。
+
 ## 4. 保险库
 
 代码模块：`packages/host/src/vault.ts`、`secrets.ts`。数据目录：`~/.hl/web/vault/`。

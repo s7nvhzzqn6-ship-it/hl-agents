@@ -19,7 +19,7 @@ async function replaceFile(temp: string, file: string): Promise<void> {
   }
 }
 
-export type ConsolidationItemType = "turn" | "remember";
+export type ConsolidationItemType = "turn" | "remember" | "reflect";
 
 /**
  * 待整合队列：在线回合只落队列，空闲时由后台 Worker 提升事实、落情景事件。
@@ -133,7 +133,10 @@ function normalizeItem(raw: unknown): ConsolidationItem | null {
   if (!raw || typeof raw !== "object" || Array.isArray(raw)) return null;
   const value = raw as Record<string, unknown>;
   const id = typeof value.id === "string" ? value.id : "";
-  const type = value.type === "turn" || value.type === "remember" ? value.type : null;
+  const type =
+    value.type === "turn" || value.type === "remember" || value.type === "reflect"
+      ? value.type
+      : null;
   const createdAt = typeof value.createdAt === "string" ? value.createdAt : "";
   const payload =
     value.payload && typeof value.payload === "object" && !Array.isArray(value.payload)
