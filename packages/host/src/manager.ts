@@ -57,6 +57,7 @@ import type {
   TurnFileView,
   TurnView,
 } from "@hl/protocol";
+import { providerSupportsImages } from "@hl/protocol";
 import { messageChars, messagesChars, planCompaction, summarizeHistory } from "./compact.ts";
 import { SessionStateStore, formatSessionState, type SessionState } from "./session-state.ts";
 import {
@@ -689,8 +690,19 @@ export class BotManager {
 
   private providerFor(entry: ModelEntry): Provider {
     // 使用默认接口地址且未单独配置密钥的条目，沿用启动时注入的 provider
-    // （保留调用方自定义实现与全局鉴权配置；模型由请求参数决定）
-    if (entry.baseUrl === this.config.baseUrl && !entry.apiKey) {
+    // （保留调用方自定义实现与全局鉴权配置；模型由请求参数决定）。
+    // 图片输入能力与注入的 provider 不一致时必须重建，否则会继续丢弃图片。
+    const supportsImages =
+      entry.supportsImages ?? providerSupportsImages(entry.provider, entry.model);
+    const injectedSupportsImages = providerSupportsImages(
+      this.config.provider ?? "deepseek",
+      this.config.model,
+    );
+    if (
+      entry.baseUrl === this.config.baseUrl &&
+      !entry.apiKey &&
+      supportsImages === injectedSupportsImages
+    ) {
       return this.provider;
     }
     const key = JSON.stringify(entry);
@@ -702,6 +714,7 @@ export class BotManager {
       baseUrl: entry.baseUrl,
       model: entry.model,
       provider: entry.provider,
+      supportsImages,
       temperature: this.config.temperature,
       maxTokens: this.config.maxOutputTokens,
       timeoutMs: this.config.timeoutMs,

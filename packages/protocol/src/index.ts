@@ -259,6 +259,14 @@ export type ModelProvider =
   | "google"
   | "ollama";
 
+/** 供应商默认是否支持图片输入；自建网关可在模型条目里单独覆盖 */
+export function providerSupportsImages(provider: ModelProvider, model?: string): boolean {
+  if (provider === "openai" || provider === "claude" || provider === "google") return true;
+  // DeepSeek V4.1 Flash 起原生支持视觉；旧文本模型（chat / reasoner）仍按纯文本处理
+  if (provider === "deepseek") return /flash|vision/i.test(model ?? "");
+  return false;
+}
+
 /** 设置页的供应商预设：选择后自动带出端点与可选模型 */
 export const MODEL_PROVIDER_PRESETS: Array<{
   id: ModelProvider;
@@ -332,6 +340,8 @@ export interface ModelEntryView {
   model: string;
   baseUrl: string;
   hasApiKey: boolean;
+  /** 生效中的图片输入能力（条目显式设置优先，否则取供应商默认） */
+  supportsImages: boolean;
 }
 
 export type UiFontSize = "sm" | "md" | "lg";

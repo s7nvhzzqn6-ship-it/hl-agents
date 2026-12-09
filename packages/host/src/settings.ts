@@ -35,6 +35,12 @@ export interface ModelEntry {
   baseUrl: string;
   /** 可选；为空时 deepseek 复用全局配置里的 key */
   apiKey?: string;
+  /**
+   * 是否把图片作为多模态输入发给模型。
+   * 省略时按供应商与模型判断（OpenAI / Claude / Google，以及 DeepSeek 的 flash / vision 模型开启）；
+   * 自建网关或其它支持视觉的模型可在这里显式覆盖。
+   */
+  supportsImages?: boolean;
 }
 
 /** 全局配置（左下角设置）：模型条目 + 默认模型 + 通用默认值 */
@@ -498,7 +504,16 @@ export function normalizeModelEntries(
     if (!name || name.length > 80 || !model || model.length > 120 || !/^https?:\/\//.test(baseUrl)) continue;
     if (out.some((entry) => entry.name === name)) continue;
     const apiKey = typeof raw.apiKey === "string" && raw.apiKey.trim() ? raw.apiKey.trim() : undefined;
-    out.push({ name, provider, model, baseUrl, apiKey });
+    const supportsImages =
+      typeof raw.supportsImages === "boolean" ? raw.supportsImages : undefined;
+    out.push({
+      name,
+      provider,
+      model,
+      baseUrl,
+      apiKey,
+      ...(supportsImages === undefined ? {} : { supportsImages }),
+    });
   }
   return out.length ? out : fallback;
 }

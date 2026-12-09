@@ -8,7 +8,7 @@ import type {
   UpdateStatusView,
   WebMeta,
 } from "@hl/protocol";
-import { MODEL_PROVIDER_PRESETS, type ModelProvider } from "@hl/protocol";
+import { MODEL_PROVIDER_PRESETS, providerSupportsImages, type ModelProvider } from "@hl/protocol";
 import { api } from "../core/index.ts";
 import { preloadPage, type PageKey } from "./app/chunk-preload.ts";
 import {
@@ -94,6 +94,7 @@ export function GlobalSettingsDialog({
   const [mProvider, setMProvider] = useState<ModelProvider>("deepseek");
   const [mModel, setMModel] = useState("");
   const [mBaseUrl, setMBaseUrl] = useState("https://api.deepseek.com");
+  const [mSupportsImages, setMSupportsImages] = useState(false);
   const [mApiKey, setMApiKey] = useState("");
   const [mTesting, setMTesting] = useState(false);
   const [mTestResult, setMTestResult] = useState<{ ok: boolean; message: string } | null>(null);
@@ -305,6 +306,7 @@ export function GlobalSettingsDialog({
     setMProvider("deepseek");
     setMModel("");
     setMBaseUrl("https://api.deepseek.com");
+    setMSupportsImages(providerSupportsImages("deepseek"));
     setMApiKey("");
     setMTestResult(null);
   }
@@ -315,6 +317,7 @@ export function GlobalSettingsDialog({
     setMProvider(entry.provider);
     setMModel(entry.model);
     setMBaseUrl(entry.baseUrl);
+    setMSupportsImages(entry.supportsImages);
     setMApiKey("");
     setMTestResult(null);
     setError(null);
@@ -380,6 +383,7 @@ export function GlobalSettingsDialog({
       provider: mProvider,
       model,
       baseUrl,
+      supportsImages: mSupportsImages,
       ...(mApiKey.trim() ? { apiKey: mApiKey.trim() } : {}),
     };
     const nextModels = editingName
@@ -1149,6 +1153,9 @@ export function GlobalSettingsDialog({
                     const preset = providerPreset(provider);
                     setMProvider(provider);
                     setMBaseUrl(preset.baseUrl);
+                    setMSupportsImages(
+                      providerSupportsImages(provider, mModel.trim() || preset.models[0] || ""),
+                    );
                     setMModel((current) =>
                       current.trim() ? current : (preset.models[0] ?? current),
                     );
@@ -1189,7 +1196,11 @@ export function GlobalSettingsDialog({
                 <div className="relative mt-1">
                   <input
                     value={mModel}
-                    onChange={(event) => setMModel(event.target.value)}
+                    onChange={(event) => {
+                      const next = event.target.value;
+                      setMModel(next);
+                      setMSupportsImages(providerSupportsImages(mProvider, next));
+                    }}
                     spellCheck={false}
                     aria-label="模型 ID"
                     placeholder={providerPreset(mProvider).models[0] ?? "model-id"}
@@ -1215,6 +1226,7 @@ export function GlobalSettingsDialog({
                           type="button"
                           onClick={() => {
                             setMModel(model);
+                            setMSupportsImages(providerSupportsImages(mProvider, model));
                             setModelDropdownOpen(false);
                           }}
                           className={
@@ -1259,6 +1271,20 @@ export function GlobalSettingsDialog({
                   placeholder="sk-…"
                   className="mt-1 h-9 w-full rounded-lg border border-black/[0.08] bg-white px-2.5 font-mono text-[13px] text-zinc-900 placeholder:text-zinc-400 focus:border-black/[0.18] focus:outline-none"
                 />
+              </label>
+
+              <label className="flex items-start gap-2 rounded-lg border border-black/[0.08] px-3 py-2 sm:col-span-2">
+                <input
+                  type="checkbox"
+                  className="mt-0.5"
+                  checked={mSupportsImages}
+                  onChange={(event) => setMSupportsImages(event.target.checked)}
+                  aria-label="支持图片输入"
+                />
+                <span className="text-[11px] leading-4 text-zinc-600">
+                  <span className="block text-[12px] text-zinc-800">支持图片输入</span>
+                  勾选后会把图片作为多模态内容发给模型；模型或网关不支持视觉时请关闭，否则请求会失败。
+                </span>
               </label>
 
               {error ? (

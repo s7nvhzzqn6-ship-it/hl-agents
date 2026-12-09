@@ -18,7 +18,7 @@ import {
 import type { ProviderEvent } from "@hl/ai";
 import { loadConfig } from "@hl/harness";
 import { normalizeModelEntries } from "@hl/host";
-import type { ModelProvider } from "@hl/protocol";
+import { providerSupportsImages, type ModelProvider } from "@hl/protocol";
 
 const STREAM = [
   'data: {"choices":[{"delta":{"content":"ok"},"finish_reason":null}]}\n\n',
@@ -84,6 +84,39 @@ test("providers: settings accept every supported provider and reject unknown one
     entries.map((entry) => entry.provider),
     ["qwen", "kimi", "mimo", "claude", "google", "deepseek"],
   );
+});
+
+test("providers: 模型条目保留图片输入开关", () => {
+  const entries = normalizeModelEntries(
+    [
+      {
+        name: "gateway",
+        provider: "deepseek",
+        model: "deepseek-flash",
+        baseUrl: "http://10.0.0.1:4000",
+        supportsImages: true,
+      },
+      {
+        name: "legacy",
+        provider: "deepseek",
+        model: "deepseek-chat",
+        baseUrl: "http://10.0.0.1:4000",
+      },
+    ],
+    [],
+    { baseUrl: "https://api.deepseek.com", model: "deepseek-chat" },
+  );
+  assert.equal(entries[0]?.supportsImages, true);
+  assert.equal(entries[1]?.supportsImages, undefined);
+});
+
+test("providers: 图片输入的默认能力按供应商与模型判断", () => {
+  assert.equal(providerSupportsImages("openai"), true);
+  assert.equal(providerSupportsImages("claude"), true);
+  assert.equal(providerSupportsImages("deepseek", "deepseek-flash"), true);
+  assert.equal(providerSupportsImages("deepseek", "deepseek-v4-flash"), true);
+  assert.equal(providerSupportsImages("deepseek", "deepseek-chat"), false);
+  assert.equal(providerSupportsImages("qwen", "qwen4-max"), false);
 });
 
 test("providers: qwen/kimi/mimo/google skip thinking params but keep usage stream option", async () => {
@@ -160,7 +193,7 @@ test("providers: 本地配置接受所有供应商并应用默认端点", async 
   }
 });
 
-test("providers: 只有支持视觉的供应商才下发 image_url parts", async () => {
+test("providers: 只有支持视觉的模型条目才下发 image_url parts", async () => {
   const bodies: Array<Record<string, unknown>> = [];
   const server = createServer((request, response) => {
     const chunks: Buffer[] = [];
@@ -174,12 +207,18 @@ test("providers: 只有支持视觉的供应商才下发 image_url parts", async
   await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
   const port = (server.address() as AddressInfo).port;
   try {
-    for (const provider of ["openai", "deepseek"] as const) {
+    const cases = [
+      { provider: "openai" as const, supportsImages: undefined },
+      { provider: "deepseek" as const, supportsImages: undefined },
+      { provider: "deepseek" as const, supportsImages: true },
+    ];
+    for (const item of cases) {
       const client = createProvider({
         apiKey: "test-key",
         baseUrl: "http://127.0.0.1:" + port,
         model: "test-model",
-        provider,
+        provider: item.provider,
+        ...(item.supportsImages === undefined ? {} : { supportsImages: item.supportsImages }),
       });
       for await (const _event of client.complete({
         model: "test-model",
@@ -206,9 +245,18 @@ test("providers: 只有支持视觉的供应商才下发 image_url parts", async
   assert.equal(parts[1]?.type, "image_url");
   assert.match(parts[1]?.image_url?.url ?? "", /^data:image\/png;base64,/);
 
+  // DeepSeek 默认不下发图片，提示用户去模型设置开启
   const deepseekMessages = bodies[1]?.messages as Array<{ content: string }>;
   assert.equal(typeof deepseekMessages?.[0]?.content, "string");
-  assert.match(deepseekMessages![0]!.content, /图片附件已忽略/);
+  assert.match(deepseekMessages![0]!.content, /图片附件未发送/);
+  assert.match(deepseekMessages![0]!.content, /设置 → 模型/);
+
+  // 模型条目显式开启后，DeepSeek 也走多模态 parts
+  const deepseekVision = bodies[2]?.messages as Array<{ content: unknown }>;
+  const visionParts = deepseekVision?.[0]?.content as Array<{ type: string }>;
+  assert.ok(Array.isArray(visionParts));
+  assert.equal(visionParts[0]?.type, "text");
+  assert.equal(visionParts[1]?.type, "image_url");
 });
 
 test("providers: 支持本机 Ollama 预设且不需要密钥", () => {

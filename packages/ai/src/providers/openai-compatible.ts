@@ -257,7 +257,8 @@ export abstract class OpenAICompatibleProvider implements Provider {
         return {
           role: message.role,
           content:
-            message.content + "\n[图片附件已忽略：当前模型供应商未开启图片输入]",
+            message.content +
+            "\n[图片附件未发送：当前模型条目没有开启图片输入。请到「设置 → 模型」勾选「支持图片输入」，或改用支持视觉的模型。]",
         };
       }
       const parts: ChatPart[] = [];

@@ -2,6 +2,7 @@ import { createRequire } from "node:module";
 import { createProvider } from "@hl/ai";
 import { ConfigError, createFileLogger, createStderrLogger, ensureWorkspace, loadConfig } from "@hl/harness";
 import type { Logger } from "@hl/harness";
+import { providerSupportsImages } from "@hl/protocol";
 import { startWebServer } from "./server.ts";
 
 const require = createRequire(import.meta.url);
@@ -32,6 +33,7 @@ export async function main(argv: string[] = process.argv.slice(2)): Promise<void
     apiKey: config.apiKey,
     baseUrl: config.baseUrl,
     model: config.model,
+    supportsImages: providerSupportsImages(config.provider ?? "deepseek", config.model),
     temperature: config.temperature,
     maxTokens: config.maxOutputTokens,
     timeoutMs: config.timeoutMs,

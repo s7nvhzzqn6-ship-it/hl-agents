@@ -130,6 +130,8 @@ export function runtimeFingerprint(ctx: RuntimeCtx, options: RuntimeOptions): st
         model: entry.model,
         baseUrl: entry.baseUrl,
         hasApiKey: Boolean(entry.apiKey),
+        // 图片输入开关会改变 provider 行为，必须参与指纹，否则设置里打开后不会重建
+        supportsImages: entry.supportsImages,
       },
       fallbackModel: ctx.fallbackModel,
       // 这些内容不在 RuntimeOptions 里，但会进入 system prompt；纳入指纹避免设置变更时漏重建。

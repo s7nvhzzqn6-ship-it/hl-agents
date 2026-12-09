@@ -9,6 +9,7 @@ import { parse as parseYaml, stringify as stringifyYaml } from "yaml";
 import { createProvider } from "@hl/ai";
 import { createFileLogger, ensureWorkspace, loadConfig } from "@hl/harness";
 import { startWebServer, type RunningWebServer, type WebServerOptions } from "@hl/host";
+import { providerSupportsImages } from "@hl/protocol";
 
 const PACKAGE_DIR = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const REPO_ROOT = path.resolve(PACKAGE_DIR, "../..");
@@ -94,6 +95,7 @@ export async function startEmbeddedHost(options: {
     apiKey: config.apiKey,
     baseUrl: config.baseUrl,
     model: config.model,
+    supportsImages: providerSupportsImages(config.provider ?? "deepseek", config.model),
     temperature: config.temperature,
     maxTokens: config.maxOutputTokens,
     timeoutMs: config.timeoutMs,

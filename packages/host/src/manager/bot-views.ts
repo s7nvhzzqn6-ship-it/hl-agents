@@ -3,6 +3,7 @@ import path from "node:path";
 import type { Tool } from "@hl/agent-core";
 import type { AppConfig } from "@hl/harness";
 import { runtimeWorkspace } from "@hl/harness";
+import { providerSupportsImages } from "@hl/protocol";
 import type {
   BotDetail,
   BotLastTurn,
@@ -264,6 +265,7 @@ export const botViews = {
         hasApiKey:
           model.provider === "ollama" ||
           Boolean(model.apiKey ?? (model.provider === "deepseek" ? this.config.apiKey : "")),
+        supportsImages: model.supportsImages ?? providerSupportsImages(model.provider, model.model),
       })),
       model: this.model,
       provider: entry.provider,
