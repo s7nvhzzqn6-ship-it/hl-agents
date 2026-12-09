@@ -230,9 +230,17 @@ export function Composer({
                         !event.nativeEvent.isComposing
                       ) {
                         event.preventDefault();
-                        applyQuickCommand(
-                          slashCandidates[Math.min(slashIndex, slashCandidates.length - 1)]!,
-                        );
+                        const selected = slashCandidates[
+                          Math.min(slashIndex, slashCandidates.length - 1)
+                        ]!;
+                        // 输入已经和候选完全一致（例如 /compact）时，Enter 应直接执行，
+                        // 否则菜单会把“补全”当第一次 Enter 吞掉，命令不会发出。
+                        if (event.key === "Enter" && input.trim() === selected.text) {
+                          setSlashQuery(null);
+                          void send();
+                        } else {
+                          applyQuickCommand(selected);
+                        }
                         return;
                       }
                       if (event.key === "Escape") {
