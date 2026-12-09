@@ -1,0 +1,539 @@
+import { randomUUID } from "node:crypto";
+import type { ImageInput, Message } from "@hl/ai";
+import type {
+  AttachmentView,
+  HostEvent,
+  MessageView,
+  ServerEvent,
+  StartTurnResult,
+  TurnView,
+} from "@hl/protocol";
+import type { BotDefinition, BotRegistry } from "../bots.ts";
+import type { ConversationState } from "../manager.ts";
+import type { ConversationStore } from "../store.ts";
+import { prepareAttachmentContent } from "./attachment-content.ts";
+import type { DelegationBackfillBook } from "./delegation-backfill.ts";
+import { HttpError } from "./errors.ts";
+
+const MAX_INPUT = 32_000;
+const MAX_CLIENT_TURN_ID = 120;
+
+function formatBytes(size: number): string {
+  if (size < 1024) return size + " B";
+  if (size < 1024 * 1024) return (size / 1024).toFixed(1) + " KB";
+  return (size / (1024 * 1024)).toFixed(1) + " MB";
+}
+
+/** 附件以 manifest 形式进入模型输入；文件本身留在 workspace，由工具按需读取 */
+function attachmentManifest(attachments: AttachmentView[]): string {
+  if (attachments.length === 0) return "";
+  const lines = attachments.map(
+    (item, index) =>
+      `${index + 1}. ${item.name} (${item.mime}, ${formatBytes(item.size)}) → ${item.path}`,
+  );
+  return (
+    "\n\n[附件]\n" +
+    lines.join("\n") +
+    "\n请按相对 workspace 路径读取这些文件（必要时交给编码执行手）。"
+  );
+}
+
+/** Turn 入口需要的 BotManager 能力；不包含 Turn 执行细节。 */
+interface Ctx {
+  states: Map<string, ConversationState>;
+  registry: BotRegistry;
+  store: ConversationStore;
+  delegationBackfill: DelegationBackfillBook;
+  botContextReloader: {
+    readonly hasRecursiveWatch: boolean;
+    reloadAll(botId: string): Promise<void>;
+  };
+  turnAdmission: { foregroundTurns: Set<string> };
+  epoch: string;
+  logger?: (event: Record<string, unknown>) => void;
+  isClosing(): boolean;
+  ensureState(botId: string): Promise<ConversationState>;
+  normalizeAttachments(botId: string, raw: unknown): Promise<AttachmentView[]>;
+  readUpload(botId: string, relative: string): Promise<{ data: Buffer; mime: string }>;
+  prefetchHistoryFor(state: ConversationState, query: string): Promise<string[]>;
+  refreshRuntimeContext(
+    state: ConversationState,
+    query?: string,
+    extraSections?: string[],
+  ): void;
+  runTurn(
+    state: ConversationState,
+    turn: TurnView,
+    input: string,
+    baseMessages: Message[],
+    controller: AbortController,
+    images?: ImageInput[],
+  ): Promise<void>;
+  saveNow(state: ConversationState): Promise<void>;
+  broadcast(state: ConversationState, make: (seq: number) => ServerEvent): void;
+  displayName(definition: BotDefinition): string;
+  hasOwnRunningTurn(state: ConversationState): boolean;
+  preemptConsolidation(state: ConversationState): void;
+  maybeCheckpoint(state: ConversationState): Promise<void>;
+  maybeCompact(state: ConversationState): Promise<void>;
+  admitTurn(): Promise<void>;
+  releaseForegroundSlot(): void;
+  releaseTurnSlot(turnId: string): void;
+  flushPendingRuntime(state: ConversationState): void;
+  appendTurnEnd(state: ConversationState, turn: TurnView): Promise<void>;
+  broadcastHost(event: HostEvent): void;
+  startTurn(
+    botId: string,
+    input: string,
+    clientTurnId: string,
+    options?: {
+      forwardedBy?: string;
+      attachments?: unknown;
+      internal?: boolean;
+      background?: boolean;
+    },
+  ): Promise<StartTurnResult>;
+}
+
+export const turnStart = {
+  /** 解析消息里的 @提及：按名字/id/别名匹配其他 Bot；无匹配返回 null */
+  async resolveMention(
+    this: Ctx,
+    botId: string,
+    text: string,
+  ): Promise<BotDefinition | null> {
+    const mention = /(?:^|\s)@([^\s@]+)/.exec(text);
+    if (!mention) return null;
+    const token = mention[1].toLowerCase();
+    for (const state of this.states.values()) {
+      if (state.record.botId === botId) continue;
+      const definition = await this.registry.get(state.record.botId);
+      if (!definition || definition.status !== "active") continue;
+      const name = this.displayName(definition).toLowerCase();
+      const alias = definition.alias?.toLowerCase();
+      if (name === token || definition.id.toLowerCase() === token || alias === token) {
+        return definition;
+      }
+    }
+    return null;
+  },
+
+  /**
+   * @ 提及转发：消息在发起方对话里留一条影子 Turn（用户界面可见），
+   * 实际由目标 Bot 执行；目标完成后回复回填到影子 Turn。
+   */
+  async forwardTurn(
+    this: Ctx,
+    fromBotId: string,
+    targetId: string,
+    input: string,
+    clientTurnId: string,
+  ): Promise<StartTurnResult> {
+    const from = await this.ensureState(fromBotId);
+    const target = await this.ensureState(targetId);
+
+    const existing = from.record.clientTurns[clientTurnId];
+    if (existing) {
+      if (existing.status === "running" || existing.status === "done") {
+        return { turnId: existing.turnId, reused: true, deliveredTo: targetId };
+      }
+      if (existing.status === "failed") {
+        throw new HttpError(
+          409,
+          "TURN_FAILED",
+          "previous turn failed; retry with a new clientTurnId",
+          existing.retryable ?? false,
+        );
+      }
+      throw new HttpError(
+        409,
+        "TURN_INTERRUPTED",
+        "previous turn was interrupted; retry with a new clientTurnId",
+        true,
+      );
+    }
+    if (this.hasOwnRunningTurn(from)) {
+      throw new HttpError(409, "TURN_BUSY", "bot is already running a turn");
+    }
+    if (target.record.turns.some((turn) => turn.status === "running")) {
+      throw new HttpError(409, "TURN_BUSY", "target bot is already running a turn");
+    }
+    this.preemptConsolidation(target);
+    await this.maybeCheckpoint(target);
+    await this.maybeCompact(target);
+
+    const now = Date.now();
+    const turnId = "turn-" + randomUUID();
+    const shadow: TurnView = {
+      id: turnId,
+      botId: fromBotId,
+      clientTurnId,
+      status: "running",
+      startedAt: now,
+      forwardedTo: targetId,
+      user: {
+        id: "msg-" + randomUUID(),
+        role: "user",
+        content: input,
+        createdAt: now,
+      },
+      assistant: {
+        id: "msg-" + randomUUID(),
+        role: "assistant",
+        content: "",
+        deliveryStatus: "pending",
+        createdAt: now,
+      },
+      tools: [],
+    };
+    from.record.turns.push(shadow);
+    from.record.clientTurns[clientTurnId] = { turnId, status: "running" };
+    // 影子 Turn 只是在来源对话里留一张委托卡片，来源 Bot 本身并没有执行，
+    // 所以不能把会话状态设为 running，否则用户会被锁在“等待/只能插话”里。
+    from.record.status = "idle";
+    from.record.updatedAt = new Date().toISOString();
+    await this.store
+      .appendLog(fromBotId, {
+        type: "turn.start",
+        at: now,
+        turnId,
+        clientTurnId,
+        user: shadow.user,
+      })
+      .catch(() => undefined);
+    await this.saveNow(from);
+    this.broadcast(from, (seq) => ({
+      type: "turn.start",
+      turnId,
+      clientTurnId,
+      userContent: input,
+      forwardedTo: targetId,
+      ts: now,
+      seq,
+    }));
+    this.broadcastHost({ type: "bot.changed", id: fromBotId, action: "turn.started" });
+
+    try {
+      const started = await this.startTurn(targetId, input, clientTurnId, {
+        forwardedBy: fromBotId,
+      });
+      const targetDefinition = await this.registry.get(targetId).catch(() => null);
+      this.delegationBackfill.pending.set(started.turnId, {
+        kind: "mention",
+        fromBotId,
+        fromTurnId: turnId,
+        clientTurnId,
+        targetId,
+        targetName: targetDefinition ? this.displayName(targetDefinition) : targetId,
+        task: input,
+        startedAt: now,
+      });
+      return { turnId, deliveredTo: targetId };
+    } catch (error) {
+      shadow.status = "failed";
+      shadow.endedAt = Date.now();
+      shadow.errorCode = "FORWARD_FAILED";
+      if (shadow.assistant) shadow.assistant.deliveryStatus = "failed";
+      from.record.clientTurns[clientTurnId] = { turnId, status: "failed", retryable: false };
+      from.record.status = "idle";
+      from.record.updatedAt = new Date().toISOString();
+      await this.saveNow(from);
+      await this.appendTurnEnd(from, shadow);
+      this.broadcast(from, (seq) => ({
+        type: "turn.end",
+        turnId,
+        status: "failed",
+        errorCode: "FORWARD_FAILED",
+        seq,
+      }));
+      throw error;
+    }
+  },
+
+  /**
+   * 编辑/重新生成某一轮：把该轮及其之后的 Turn 从当前上下文移除，
+   * 再用新文本重跑。一个 Bot 仍只有一条会话，log.jsonl 的完整记录不删除。
+   */
+  async replayTurn(
+    this: Ctx,
+    botId: string,
+    turnId: string,
+    input: string,
+    clientTurnId: string,
+    options: { attachments?: unknown } = {},
+  ): Promise<StartTurnResult> {
+    if (this.isClosing()) {
+      throw new HttpError(503, "HOST_CLOSING", "host is shutting down");
+    }
+    const state = await this.ensureState(botId);
+    if (state.record.turns.some((turn) => turn.status === "running")) {
+      throw new HttpError(409, "TURN_BUSY", "bot is already running a turn");
+    }
+    const index = state.record.turns.findIndex((turn) => turn.id === turnId);
+    if (index < 0) {
+      throw new HttpError(404, "TURN_NOT_FOUND", "turn not found");
+    }
+    const target = state.record.turns[index]!;
+    if (target.internal || target.forwardedTo || target.forwardedBy) {
+      throw new HttpError(409, "TURN_NOT_REPLAYABLE", "this turn cannot be replayed");
+    }
+    const text = typeof input === "string" ? input.trim() : "";
+    if (!text || text.length > MAX_INPUT) {
+      throw new HttpError(422, "INVALID_INPUT", "input must be 1.." + MAX_INPUT + " characters");
+    }
+    if (!clientTurnId || clientTurnId.length > MAX_CLIENT_TURN_ID) {
+      throw new HttpError(422, "INVALID_INPUT", "clientTurnId is required");
+    }
+    if (state.record.clientTurns[clientTurnId]) {
+      throw new HttpError(409, "TURN_CLIENT_ID_CONFLICT", "clientTurnId already used");
+    }
+
+    // TurnView 没有 message id 关联；从消息尾部数目标轮之后的 user 消息，
+    // 切点只依赖仍在保留窗口内的后续轮次，不受更早 Turn 被裁剪影响。
+    const afterTarget = state.record.turns
+      .slice(index + 1)
+      .reduce((sum, turn) => sum + 1 + (turn.userMessages?.length ?? 0), 0);
+    let seenAfter = 0;
+    let cut = 0;
+    for (let i = state.record.messages.length - 1; i >= 0; i -= 1) {
+      if (state.record.messages[i]!.role !== "user") continue;
+      if (seenAfter === afterTarget) {
+        cut = i;
+        break;
+      }
+      seenAfter += 1;
+    }
+    // 压缩可能已经把早期 user 消息换成摘要：此时只保留 system 上下文。
+    if (cut === 0) cut = Math.min(state.record.messages.length, 1);
+
+    const removed = state.record.turns.slice(index);
+    state.record.turns = state.record.turns.slice(0, index);
+    for (const turn of removed) delete state.record.clientTurns[turn.clientTurnId];
+    state.record.messages = state.record.messages.slice(0, cut);
+    state.record.checkpoint = { covered: 0, fired: [] };
+    state.record.status = "idle";
+    state.record.updatedAt = new Date().toISOString();
+    state.activeTurnId = null;
+    state.activeController = null;
+    state.pendingSteer = [];
+    state.sessionState = null;
+    state.runtime.restoreMessages(state.record.messages);
+    await this.saveNow(state);
+    this.broadcast(state, (seq) => ({ type: "turn.replaced", turnId, seq }));
+
+    return await this.startTurn(botId, text, clientTurnId, options);
+  },
+
+  async startTurn(
+    this: Ctx,
+    botId: string,
+    input: string,
+    clientTurnId: string,
+    options: {
+      forwardedBy?: string;
+      attachments?: unknown;
+      internal?: boolean;
+      /** 后台任务：不占前台配额，也不进入排队 */
+      background?: boolean;
+    } = {},
+  ): Promise<StartTurnResult> {
+    if (this.isClosing()) {
+      throw new HttpError(503, "HOST_CLOSING", "host is shutting down");
+    }
+    const state = await this.ensureState(botId);
+    const text = typeof input === "string" ? input.trim() : "";
+    const attachments = await this.normalizeAttachments(botId, options.attachments);
+    const attachmentContent = await prepareAttachmentContent(attachments, (relative) =>
+      this.readUpload(botId, relative),
+    );
+    if ((!text && attachments.length === 0) || text.length > MAX_INPUT) {
+      throw new HttpError(422, "INVALID_INPUT", "input must be 1.." + MAX_INPUT + " characters");
+    }
+    if (!clientTurnId || clientTurnId.length > MAX_CLIENT_TURN_ID) {
+      throw new HttpError(422, "INVALID_INPUT", "clientTurnId is required");
+    }
+
+    const existing = state.record.clientTurns[clientTurnId];
+    if (existing) {
+      if (existing.status === "running" || existing.status === "done") {
+        return { turnId: existing.turnId, reused: true };
+      }
+      if (existing.status === "failed") {
+        throw new HttpError(
+          409,
+          "TURN_FAILED",
+          "previous turn failed; retry with a new clientTurnId",
+          existing.retryable ?? false,
+        );
+      }
+      throw new HttpError(
+        409,
+        "TURN_INTERRUPTED",
+        "previous turn was interrupted; retry with a new clientTurnId",
+        true,
+      );
+    }
+
+    const runningTurn = state.record.turns.find(
+      (turn) => turn.status === "running" && !turn.forwardedTo,
+    );
+    if (runningTurn) {
+      // 只有 Bot 自己正在执行的 Turn 可以插话；@ 委托的影子 Turn 不影响来源会话。
+      if (state.activeTurnId !== runningTurn.id) {
+        throw new HttpError(409, "TURN_BUSY", "bot is already running a turn");
+      }
+      if (attachments.length > 0) {
+        throw new HttpError(
+          409,
+          "STEER_ATTACHMENTS_UNSUPPORTED",
+          "执行中暂不支持附件，请等本轮结束或先发文字",
+        );
+      }
+      const prior = state.steerTurns.get(clientTurnId);
+      if (prior) return { turnId: prior, steered: true };
+      const message: MessageView = {
+        id: "msg-" + randomUUID(),
+        role: "user",
+        content: text,
+        createdAt: Date.now(),
+      };
+      runningTurn.userMessages = [...(runningTurn.userMessages ?? []), message];
+      state.pendingSteer.push(message);
+      state.steerTurns.set(clientTurnId, runningTurn.id);
+      state.record.updatedAt = new Date().toISOString();
+      await this.saveNow(state);
+      this.broadcast(state, (seq) => ({
+        type: "steer",
+        turnId: runningTurn.id,
+        message,
+        seq,
+      }));
+      return { turnId: runningTurn.id, steered: true };
+    }
+
+    // 没有递归 watch 的平台（以及 watch 启动失败时）在每轮开始前兜底读一次磁盘，
+    // 保证外部修改的 SOUL/MEMORY/知识库至少在下一次对话生效。
+    if (!this.botContextReloader.hasRecursiveWatch) {
+      await this.botContextReloader.reloadAll(botId);
+    }
+
+    // 后台委派/内部任务不占前台名额：否则「主 Bot + 工作 Bot」就会把并发打满。
+    const foreground = !options.forwardedBy && !options.internal && !options.background;
+    if (foreground) await this.admitTurn();
+    let slotHeld = foreground;
+    let turn: TurnView | null = null;
+    try {
+      this.preemptConsolidation(state);
+      await this.maybeCheckpoint(state);
+      await this.maybeCompact(state);
+
+      const now = Date.now();
+      const turnId = "turn-" + randomUUID();
+      turn = {
+        id: turnId,
+        botId,
+        clientTurnId,
+        status: "running",
+        forwardedBy: options.forwardedBy,
+        internal: options.internal,
+        startedAt: now,
+        user: {
+          id: "msg-" + randomUUID(),
+          role: "user",
+          content: text,
+          attachments: attachments.length ? attachments : undefined,
+          createdAt: now,
+        },
+        assistant: {
+          id: "msg-" + randomUUID(),
+          role: "assistant",
+          content: "",
+          thinking: "",
+          deliveryStatus: "streaming",
+          createdAt: now,
+        },
+        tools: [],
+      };
+      state.record.turns.push(turn);
+      state.record.clientTurns[clientTurnId] = { turnId, status: "running" };
+      state.record.status = "running";
+      state.record.updatedAt = new Date().toISOString();
+      state.activeTurnId = turnId;
+      if (foreground) {
+        this.turnAdmission.foregroundTurns.add(turnId);
+        slotHeld = false;
+      }
+      const baseMessages = state.runtime.snapshotMessages();
+      const controller = new AbortController();
+      state.activeController = controller;
+      await this.store
+        .appendLog(botId, {
+          type: "turn.start",
+          at: now,
+          turnId,
+          clientTurnId,
+          user: turn.user,
+        })
+        .catch((error) => {
+          this.logger?.({
+            event: "web.log.error",
+            botId,
+            error: error instanceof Error ? error.message : String(error),
+          });
+        });
+      await this.saveNow(state);
+      this.broadcast(state, (seq) => ({
+        type: "turn.start",
+        turnId,
+        clientTurnId,
+        userContent: text,
+        userAttachments: attachments.length ? attachments : undefined,
+        ts: now,
+        seq,
+      }));
+
+      const prefetched = await this.prefetchHistoryFor(state, text);
+      this.refreshRuntimeContext(state, text, prefetched);
+      state.activeRun = this.runTurn(
+        state,
+        turn,
+        text + attachmentManifest(attachments) + attachmentContent.text,
+        baseMessages,
+        controller,
+        attachmentContent.images,
+      );
+      this.broadcastHost({
+        type: "bot.changed",
+        id: botId,
+        action: "turn.started",
+      });
+      return { turnId };
+    } catch (error) {
+      // 名额已拿到但 Turn 没跑起来：必须归还，否则队列会永久卡住。
+      if (slotHeld) this.releaseForegroundSlot();
+      if (turn) {
+        turn.status = "failed";
+        turn.endedAt = Date.now();
+        turn.errorCode = "START_FAILED";
+        if (turn.assistant) turn.assistant.deliveryStatus = "failed";
+        state.record.clientTurns[turn.clientTurnId] = {
+          turnId: turn.id,
+          status: "failed",
+          retryable: true,
+        };
+        if (state.activeTurnId === turn.id) state.activeTurnId = null;
+        if (state.record.status === "running") state.record.status = "idle";
+        this.releaseTurnSlot(turn.id);
+        // runTurn 还没开始才在这里换 runtime；已经跑起来的由 runTurn 结束时用那份实例的消息换。
+        if (!state.activeRun) this.flushPendingRuntime(state);
+      }
+      throw error;
+    }
+  },
+};
+
+export type TurnStart = {
+  [K in keyof typeof turnStart]: (
+    ...args: Parameters<(typeof turnStart)[K]>
+  ) => ReturnType<(typeof turnStart)[K]>;
+};

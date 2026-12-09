@@ -1359,8 +1359,21 @@ test("web: external soul, memory and knowledge changes reload without restart", 
 
     const provider = new CaptureProvider();
     server = await start(workspace, dataDir, provider);
+    const running = server;
     const cookie = await authCookie(server);
     const headers = { "Content-Type": "application/json", Cookie: cookie };
+
+    async function waitForSoul(marker: string): Promise<void> {
+      for (let attempt = 0; attempt < 100; attempt += 1) {
+        const response = await fetch(running.url + BOT + "/settings", { headers });
+        if (response.ok) {
+          const view = (await response.json()) as { soul: string };
+          if (view.soul.includes(marker)) return;
+        }
+        await new Promise((resolve) => setTimeout(resolve, 100));
+      }
+      assert.fail("soul reload timeout");
+    }
 
     // 直接写文件，绕过 PATCH /settings，模拟用户用编辑器修改长期上下文。
     await writeFile(soulPath, "# hl\n外部人格：自动重载测试\n");
@@ -1385,7 +1398,9 @@ test("web: external soul, memory and knowledge changes reload without restart", 
       ].join("\n"),
     );
 
-    // 等文件 watch 的 debounce 和异步刷新完成；不支持递归 watch 的平台由 startTurn 兜底。
+    // 等 watcher 真正刷新 SOUL；不支持递归 watch 的平台由 startTurn 兜底。
+    await waitForSoul("外部人格：自动重载测试");
+    // SOUL 先更新，同一批 MEMORY/知识库刷新随后完成；并行跑测试时留足窗口。
     await new Promise((resolve) => setTimeout(resolve, 1_200));
 
     const turn = await fetch(server.url + BOT + "/turns", {

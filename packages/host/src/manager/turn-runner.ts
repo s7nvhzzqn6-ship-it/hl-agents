@@ -1,0 +1,429 @@
+import { randomUUID } from "node:crypto";
+import type { ImageInput, Message } from "@hl/ai";
+import type { AgentRuntime, RunEvent } from "@hl/agent-core";
+import type {
+  ConversationMeta,
+  HostEvent,
+  ServerEvent,
+  StartTurnResult,
+  TurnView,
+} from "@hl/protocol";
+import { redactSecrets } from "@hl/harness";
+import { messagesChars } from "../compact.ts";
+import type { RetrievalCache } from "../context-cache.ts";
+import type { ConversationState } from "../manager.ts";
+import type { ConversationStore } from "../store.ts";
+import {
+  applyEvent as applyEventCtx,
+  type ConversationCtx,
+} from "./conversation-state.ts";
+
+/** Turn 执行需要的 BotManager 能力；不含准入和 startTurn 入口。 */
+interface Ctx {
+  states: Map<string, ConversationState>;
+  store: ConversationStore;
+  retrievalCache: RetrievalCache;
+  runtimePromptMeta: WeakMap<
+    AgentRuntime,
+    { system: string; tools: string; systemChars: number }
+  >;
+  runtimeToolChars: WeakMap<AgentRuntime, number>;
+  epoch: string;
+  logger?: (event: Record<string, unknown>) => void;
+  ensureState(botId: string): Promise<ConversationState>;
+  startTurn(
+    botId: string,
+    input: string,
+    clientTurnId: string,
+    options?: { background?: boolean },
+  ): Promise<StartTurnResult>;
+  saveNow(state: ConversationState): Promise<void>;
+  broadcast(state: ConversationState, make: (seq: number) => ServerEvent): void;
+  metaOf(state: ConversationState): ConversationMeta;
+  activeTurnOf(state: ConversationState): TurnView | null;
+  releaseTurnSlot(turnId: string): void;
+  flushPendingRuntime(state: ConversationState): void;
+  scheduleConsolidation(state: ConversationState): void;
+  enqueueConsolidation(state: ConversationState, turn: TurnView): Promise<void>;
+  appendInboxTurnEnd(state: ConversationState, turn: TurnView): Promise<void>;
+  completeDelegationBackfill(turn: TurnView): Promise<void>;
+  afterTurnMemory(state: ConversationState, turn: TurnView): Promise<void>;
+  capturePitfalls(state: ConversationState, turn: TurnView): Promise<void>;
+  broadcastHost(event: HostEvent): void;
+}
+
+/** 失败轮次的工具摘要：只保留次数和最后一步，避免把 33 条记录全量塞回上下文 */
+function failureContextNote(
+  turn: TurnView,
+  code: string,
+  message: string,
+  aborted: boolean,
+): string {
+  const counts = new Map<string, number>();
+  for (const tool of turn.tools) {
+    counts.set(tool.name, (counts.get(tool.name) ?? 0) + 1);
+  }
+  const toolLine = [...counts.entries()]
+    .sort((a, b) => b[1] - a[1])
+    .map(([name, count]) => `${name}×${count}`)
+    .join("、");
+  const last = turn.tools[turn.tools.length - 1];
+  const lines = [
+    `[上一轮未完成] ${aborted ? "已中止" : "失败"}：${code}（${message}）`,
+    toolLine ? `已执行工具：${toolLine}` : "",
+    last ? `最后一步：${last.name} ${(last.summary ?? "").slice(0, 200)}` : "",
+    "本轮的工作区改动可能仍然存在；继续前先用 git status / ls 核对，不要假设这些文件是其他人创建的。",
+  ];
+  return lines.filter(Boolean).join("\n");
+}
+
+function applyEvent(
+  ctx: Ctx,
+  state: ConversationState,
+  turn: TurnView,
+  event: RunEvent,
+): void {
+  applyEventCtx(ctx as unknown as ConversationCtx, state, turn, event);
+}
+
+async function appendTurnEnd(
+  ctx: Ctx,
+  state: ConversationState,
+  turn: TurnView,
+): Promise<void> {
+  await ctx.store
+    .appendLog(state.record.botId, { type: "turn.end", at: Date.now(), turn })
+    .catch((error) => {
+      ctx.logger?.({
+        event: "web.log.error",
+        botId: state.record.botId,
+        error: error instanceof Error ? error.message : String(error),
+      });
+    });
+}
+
+async function resumeLeftoverSteer(
+  ctx: Ctx,
+  state: ConversationState,
+  turn: TurnView,
+): Promise<void> {
+  for (const [clientTurnId, turnId] of state.steerTurns) {
+    if (turnId === turn.id) state.steerTurns.delete(clientTurnId);
+  }
+  if (state.pendingSteer.length === 0) return;
+  const leftovers = state.pendingSteer.splice(0);
+  const ids = new Set(leftovers.map((message) => message.id));
+  if (turn.userMessages) {
+    turn.userMessages = turn.userMessages.filter((message) => !ids.has(message.id));
+    if (turn.userMessages.length === 0) delete turn.userMessages;
+  }
+  state.record.updatedAt = new Date().toISOString();
+  await ctx.saveNow(state);
+  ctx.broadcast(state, (seq) => ({
+    type: "conversation",
+    conversation: ctx.metaOf(state),
+    activeTurn: null,
+    lastSeq: state.seq,
+    epoch: ctx.epoch,
+    seq,
+  }));
+  const text = leftovers
+    .map((message) => message.content.trim())
+    .filter(Boolean)
+    .join("\n\n");
+  if (!text) return;
+  setTimeout(() => {
+    void ctx
+      .startTurn(state.record.botId, text, "steer-" + randomUUID(), {
+        background: true,
+      })
+      .catch((error) => {
+        ctx.logger?.({
+          event: "web.steer.resume.error",
+          botId: state.record.botId,
+          error: error instanceof Error ? error.message : String(error),
+        });
+      });
+  }, 0);
+}
+
+async function failTurn(
+  ctx: Ctx,
+  state: ConversationState,
+  turn: TurnView,
+  baseMessages: Message[],
+  code: string,
+  message: string,
+  retryable: boolean,
+  aborted: boolean,
+): Promise<void> {
+  // Provider 错误原文可能包含密钥特征或审核命中词，脱敏后再写入会话，
+  // 避免下一轮把同一段内容发回去，形成 400 自循环。
+  const safeMessage = redactSecrets(message);
+  turn.status = aborted ? "aborted" : "failed";
+  turn.endedAt = Date.now();
+  turn.errorCode = code;
+  turn.retryable = retryable;
+  if (turn.assistant) turn.assistant.deliveryStatus = "failed";
+  // 失败/中止不再把整轮抹掉：保留用户原话和一条失败摘要，让下一轮知道
+  // 上一轮尝试过什么、工作区里可能留下了哪些产物。否则 Bot 会重复探索，
+  // 甚至把上一轮自己写的文件当成别人创建的。
+  const partial = turn.assistant?.content?.trim() ?? "";
+  const note = failureContextNote(turn, code, safeMessage, aborted);
+  const userText = turn.user.content.trim()
+    ? turn.user.content
+    : turn.user.attachments?.length
+      ? "（本轮输入为附件：" + turn.user.attachments.map((item) => item.name).join("、") + "）"
+      : "（空输入）";
+  const keptMessages: Message[] = [
+    ...baseMessages,
+    { role: "user", content: userText },
+    { role: "assistant", content: partial ? `${partial}\n\n${note}` : note },
+  ];
+  // 没有收尾总结时也给界面一个可读说明，避免只显示“（无回复）”和错误码
+  if (!partial && turn.assistant) {
+    turn.assistant.content = `本轮未完成：${code}（${safeMessage}）`;
+  }
+  state.record.messages = keptMessages;
+  state.runtime.restoreMessages(keptMessages);
+  state.record.status = aborted ? "interrupted" : "failed";
+  state.record.updatedAt = new Date().toISOString();
+  state.record.clientTurns[turn.clientTurnId] = {
+    turnId: turn.id,
+    status: turn.status,
+    retryable,
+  };
+  state.activeTurnId = null;
+  ctx.releaseTurnSlot(turn.id);
+  // keptMessages 已经写回当前实例；挂起的重建要基于这份消息，而不是失败前的半截上下文。
+  ctx.flushPendingRuntime(state);
+  await ctx.saveNow(state);
+  await appendTurnEnd(ctx, state, turn);
+  await ctx.appendInboxTurnEnd(state, turn);
+  await ctx.completeDelegationBackfill(turn);
+  await ctx.capturePitfalls(state, turn);
+  ctx.broadcastHost({
+    type: "bot.changed",
+    id: turn.botId,
+    action: "turn.ended",
+  });
+  ctx.broadcast(state, (seq) => ({
+    type: "turn.end",
+    turnId: turn.id,
+    status: turn.status,
+    errorCode: code,
+    seq,
+  }));
+  if (!aborted) {
+    ctx.logger?.({
+      event: "web.turn.error",
+      botId: state.record.botId,
+      turnId: turn.id,
+      code,
+      message,
+    });
+  }
+}
+
+export const turnRunner = {
+  /** 把异步事件写入目标 Bot 会话；忙时走 steer 队列，空闲时只记入上下文。 */
+  async deliverAsyncNote(
+    this: Ctx,
+    botId: string,
+    content: string,
+    triggerPrompt: string,
+    logContext: Record<string, unknown> = {},
+  ): Promise<void> {
+    const state =
+      this.states.get(botId) ?? (await this.ensureState(botId).catch(() => null));
+    if (!state) return;
+    const eventContent = "[ASYNC_EVENT]\n" + content;
+    if (state.activeTurnId) {
+      // 目标正在和用户对话：写入 runtime 与落库，但不新开 Turn、不阻塞沟通。
+      state.runtime.appendContextMessage({ role: "user", content: eventContent });
+      state.record.messages.push({ role: "user", content: eventContent });
+      state.record.updatedAt = new Date().toISOString();
+      await this.saveNow(state);
+      this.broadcast(state, (seq) => ({
+        type: "conversation",
+        conversation: this.metaOf(state),
+        activeTurn: this.activeTurnOf(state),
+        lastSeq: seq,
+        seq,
+        epoch: this.epoch,
+      }));
+      return;
+    }
+    state.runtime.appendContextMessage({ role: "user", content: eventContent });
+    state.record.messages.push({ role: "user", content: eventContent });
+    state.record.updatedAt = new Date().toISOString();
+    await this.saveNow(state);
+    this.broadcast(state, (seq) => ({
+      type: "conversation",
+      conversation: this.metaOf(state),
+      activeTurn: null,
+      lastSeq: seq,
+      seq,
+      epoch: this.epoch,
+    }));
+    // 不自动开启新的主 Bot Turn：结果只作为事件进入会话，等下一次用户对话时转告，
+    // 避免打扰用户当前沟通。triggerPrompt/logContext 保留给未来可配置的主动转告策略。
+    void triggerPrompt;
+    void logContext;
+  },
+
+  async runTurn(
+    this: Ctx,
+    state: ConversationState,
+    turn: TurnView,
+    input: string,
+    baseMessages: Message[],
+    controller: AbortController,
+    images: ImageInput[] = [],
+  ): Promise<void> {
+    let terminal = false;
+    try {
+      for await (const event of state.runtime.run(input, controller.signal, images)) {
+        if (event.type === "tool_result" && event.result.content) {
+          await this.store
+            .writeToolOutput(turn.botId, event.call.id, event.result.content)
+            .catch(() => undefined);
+        }
+        applyEvent(this, state, turn, event);
+        if (event.type === "done") {
+          terminal = true;
+          const usage = event.usage;
+          if (turn.assistant) turn.assistant.deliveryStatus = "delivered";
+          if (usage) {
+            state.record.usage.inputTokens += usage.inputTokens;
+            state.record.usage.outputTokens += usage.outputTokens;
+            if (usage.cacheReadTokens !== undefined) {
+              state.record.usage.cacheReadTokens =
+                (state.record.usage.cacheReadTokens ?? 0) + usage.cacheReadTokens;
+            }
+            if (usage.promptCacheMissTokens !== undefined) {
+              state.record.usage.promptCacheMissTokens =
+                (state.record.usage.promptCacheMissTokens ?? 0) + usage.promptCacheMissTokens;
+            }
+          }
+          const meta = this.runtimePromptMeta.get(state.runtime);
+          const runtimeMessages = state.runtime.getMessages();
+          this.logger?.({
+            event: "web.request.context",
+            botId: state.record.botId,
+            turnId: turn.id,
+            systemChars: meta?.systemChars ?? 0,
+            dynamicChars: state.runtime.contextOverheadChars(),
+            toolsChars: this.runtimeToolChars.get(state.runtime) ?? 0,
+            historyChars: messagesChars(runtimeMessages.slice(1)),
+            messages: runtimeMessages.length,
+            systemFingerprint: meta?.system ?? "",
+            toolsFingerprint: meta?.tools ?? "",
+            cacheReadTokens: usage?.cacheReadTokens ?? 0,
+            promptCacheMissTokens: usage?.promptCacheMissTokens ?? 0,
+            cacheHitRatio:
+              usage && usage.cacheReadTokens !== undefined && usage.inputTokens > 0
+                ? usage.cacheReadTokens / usage.inputTokens
+                : 0,
+          });
+          state.record.messages = state.runtime.snapshotMessages();
+          this.retrievalCache.invalidate();
+          // 在线只落待整合队列；提升事实与情景写入交给空闲 Worker
+          await this.enqueueConsolidation(state, turn);
+          turn.status = "done";
+          turn.endedAt = Date.now();
+          turn.usage = usage;
+          state.record.status = "idle";
+          state.record.updatedAt = new Date().toISOString();
+          state.record.clientTurns[turn.clientTurnId] = { turnId: turn.id, status: "done" };
+          state.activeTurnId = null;
+          this.releaseTurnSlot(turn.id);
+          // 先按跑完的实例换上挂起的 runtime，再落盘；观察者在这次让出之后就能看到新实例。
+          this.flushPendingRuntime(state);
+          await this.saveNow(state);
+          this.scheduleConsolidation(state);
+          await appendTurnEnd(this, state, turn);
+          await this.appendInboxTurnEnd(state, turn);
+          await this.completeDelegationBackfill(turn);
+          // Bot 可能在本 Turn 中更新了记忆文件
+          await this.afterTurnMemory(state, turn);
+          // 失败工具的教训自动进知识库，下次同类任务前能被检索到
+          await this.capturePitfalls(state, turn);
+          this.broadcastHost({
+            type: "bot.changed",
+            id: turn.botId,
+            action: "turn.ended",
+          });
+          this.broadcast(state, (seq) => ({
+            type: "turn.end",
+            turnId: turn.id,
+            status: "done",
+            usage,
+            seq,
+          }));
+          return;
+        }
+        if (event.type === "error") {
+          terminal = true;
+          await failTurn(
+            this,
+            state,
+            turn,
+            baseMessages,
+            event.code ?? "PROVIDER_ERROR",
+            event.message,
+            event.retryable ?? false,
+            controller.signal.aborted,
+          );
+          return;
+        }
+      }
+      if (!terminal) {
+        await failTurn(
+          this,
+          state,
+          turn,
+          baseMessages,
+          "INTERNAL",
+          "turn ended without a terminal event",
+          false,
+          controller.signal.aborted,
+        );
+      }
+    } catch (error) {
+      await failTurn(
+        this,
+        state,
+        turn,
+        baseMessages,
+        controller.signal.aborted ? "ABORTED" : "INTERNAL",
+        error instanceof Error ? error.message : String(error),
+        false,
+        controller.signal.aborted,
+      );
+    } finally {
+      if (state.activeTurnId === turn.id) state.activeTurnId = null;
+      this.releaseTurnSlot(turn.id);
+      state.activeController = null;
+      state.activeRun = null;
+      // 成功/失败路径已经刷过一次；这里兜住中途抛错、挂起重建还没应用的情况。
+      // 插话续跑必须看到换过的 runtime，否则新 Turn 仍绑在旧配置上。
+      this.flushPendingRuntime(state);
+      await resumeLeftoverSteer(this, state, turn);
+    }
+  },
+
+  async appendTurnEnd(
+    this: Ctx,
+    state: ConversationState,
+    turn: TurnView,
+  ): Promise<void> {
+    await appendTurnEnd(this, state, turn);
+  },
+};
+
+export type TurnRunner = {
+  [K in keyof typeof turnRunner]: (
+    ...args: Parameters<(typeof turnRunner)[K]>
+  ) => ReturnType<(typeof turnRunner)[K]>;
+};

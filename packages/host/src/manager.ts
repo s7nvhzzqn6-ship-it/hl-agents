@@ -1,10 +1,10 @@
-import { createHash, randomUUID } from "node:crypto";
+import { randomUUID } from "node:crypto";
 import os from "node:os";
 import { watch, type FSWatcher } from "node:fs";
 import path from "node:path";
 import { createProvider, ProviderError } from "@hl/ai";
-import type { ImageInput, Message, Provider, ReasoningEffort } from "@hl/ai";
-import type { AgentRuntime, RunEvent, Tool } from "@hl/agent-core";
+import type { Provider, ReasoningEffort } from "@hl/ai";
+import type { AgentRuntime, Tool } from "@hl/agent-core";
 import {
   buildSystemPrompt,
   connectorHintText,
@@ -32,7 +32,6 @@ import {
   wslHome,
   type AgentRuntimeEnv,
 } from "@hl/code-agents";
-import { existsSync } from "node:fs";
 import { appendFile, chmod, copyFile, lstat, mkdir, readFile, realpath, rename, rm, stat, writeFile } from "node:fs/promises";
 import { atomicWrite, type AppConfig, type HarnessOptions, type McpServerConfig, type SkillRegistry } from "@hl/harness";
 import type {
@@ -43,56 +42,40 @@ import type {
   WorkspaceEnvironment,
 } from "@hl/protocol";
 import type {
-  AttachmentView,
-  BotDetail,
-  BotLastTurn,
-  BotPhase,
   BotSettingsView,
-  BotSummary,
   ConversationMeta,
   ConversationSnapshot,
   ContextUsageView,
   HostEvent,
-  InboxEntryView,
-  InboxView,
   ConnectorToolView,
   ConnectorView,
   MessageView,
-  NotificationChannel,
-  NotificationDeliveryView,
-  ScheduledTaskRunView,
   ServerEvent,
-  SettingsView,
   SkillLibraryView,
   SkillSummaryView,
   StartTurnResult,
   TurnFileView,
   TurnView,
-  WebMeta,
 } from "@hl/protocol";
 import { messageChars, messagesChars, planCompaction, summarizeHistory } from "./compact.ts";
 import { SessionStateStore, formatSessionState, type SessionState } from "./session-state.ts";
 import {
   FactStore,
-  applyFactProjection,
   rankFactsForQuery,
   stripFactProjection,
   type FactRecord,
 } from "./facts.ts";
-import { extractFactProposals, hasRememberCue } from "./fact-extractor.ts";
 import { EpisodeStore } from "./episodes.ts";
 import { ConnectorLibrary } from "./connector-library.ts";
 import { StablePromptCache, RetrievalCache } from "./context-cache.ts";
 import { searchHistory } from "./history.ts";
-import { ConsolidationStore, type ConsolidationItem } from "./consolidation.ts";
+import { ConsolidationStore } from "./consolidation.ts";
 import { CHECKPOINT_RATIOS, updateSessionState } from "./session-writer.ts";
 import { BotRegistry, DEFAULT_BOT_ID, type BotDefinition } from "./bots.ts";
 import { MemoryStore } from "./memory.ts";
 import {
-  availableWorkspaceEnv,
   BotSettingsStore,
   isModelProvider,
-  normalizeAvatar,
   SettingsStore,
   type BotSettings,
 } from "./settings.ts";
@@ -104,10 +87,9 @@ import {
   turnRetention,
   type ConversationRecord,
 } from "./store.ts";
-import { ScheduledTaskStore, type ScheduledTaskRecord } from "./scheduled-tasks.ts";
+import { ScheduledTaskStore } from "./scheduled-tasks.ts";
 import { WorkflowStore } from "./workflows.ts";
 import { FileTriggerWatcher } from "./triggers/file-watcher.ts";
-import { NotificationDispatcher } from "./notifications.ts";
 import { FactProposalStore } from "./fact-proposals.ts";
 import { PrivateNotesStore } from "./notes.ts";
 import { KnowledgeStore } from "./knowledge.ts";
@@ -115,7 +97,6 @@ import { CredentialVault, hostAllowed } from "./vault.ts";
 import { SkillLibrary } from "./skills.ts";
 import { McpServerStore } from "./mcp-servers.ts";
 import { HttpError } from "./manager/errors.ts";
-import type { ConnectorCallInput } from "./connector-library.ts";
 import { knowledgeApi, type KnowledgeApi } from "./manager/knowledge-api.ts";
 import { vaultApi, type VaultApi } from "./manager/vault-api.ts";
 import { skillsApi, type SkillsApi } from "./manager/skills-api.ts";
@@ -134,7 +115,6 @@ import { uploadsApi, type UploadsApi } from "./manager/uploads.ts";
 import { settingsApi, type SettingsApi } from "./manager/settings-api.ts";
 import { historyApi, type HistoryApi } from "./manager/history-api.ts";
 import { directoryApi, type DirectoryApi } from "./manager/directory-api.ts";
-import { prepareAttachmentContent } from "./manager/attachment-content.ts";
 import { createTurnAdmission, type TurnAdmission } from "./manager/turn-admission.ts";
 import {
   botsAffectedByConnector as botsAffectedByConnectorCtx,
@@ -151,9 +131,20 @@ import {
   runtimeOptionsFor as runtimeOptionsForCtx,
   type RuntimeCtx,
 } from "./manager/runtime.ts";
+import { BotContextReloader, type BotContextReloadCtx } from "./manager/context-reload.ts";
+import { botViews, type BotViews } from "./manager/bot-views.ts";
+import {
+  consolidationRunner,
+  type ConsolidationRunner,
+} from "./manager/consolidation-runner.ts";
+import { inboxApi, type InboxApi } from "./manager/inbox.ts";
+import { approvals, type Approvals } from "./manager/approvals.ts";
+import { workflowGlue, type WorkflowGlue } from "./manager/workflow-glue.ts";
+import { turnRunner, type TurnRunner } from "./manager/turn-runner.ts";
+import { botAdmin, type BotAdmin } from "./manager/bot-admin.ts";
+import { turnStart, type TurnStart } from "./manager/turn-start.ts";
 import { workspaceFileUrl } from "./manager/conversation-state.ts";
 import {
-  applyEvent as applyEventCtx,
   broadcast as broadcastCtx,
   ensureState as ensureStateCtx,
   resetConversation as resetConversationCtx,
@@ -172,7 +163,6 @@ import {
 export { MAX_UPLOAD_BYTES } from "./manager/uploads.ts";
 
 
-const MAX_INPUT = 32_000;
 const RETRIEVAL_TTL_MS = 5 * 60 * 1000;
 const HISTORY_CUE = /上次|之前|先前|记得|约定|截止|哪天|什么时候|说过|曾经|曾经问|历史|去年|上个月|上周|前几天|早先|此前/;
 
@@ -197,12 +187,10 @@ function defaultMcpImportPaths(): Array<{ path: string; label: string }> {
     { path: path.join(home, ".codex", "mcp.json"), label: "Codex" },
   ];
 }
-const MAX_CLIENT_TURN_ID = 120;
 /** 单个 Bot 同时挂起的异步委派上限 */
 const MAX_PENDING_DELEGATIONS = 5;
 /** 异步委派最长等待时间；超时后取消目标 Turn，并把失败结果回填到来源对话 */
 const DELEGATION_TIMEOUT_MS = 10 * 60 * 1000;
-const notificationDispatcher = new NotificationDispatcher();
 
 type ConnectorToolPackage = {
   id: string;
@@ -294,14 +282,6 @@ export interface ConversationState {
   steerTurns: Map<string, string>;
 }
 
-/** 外部修改 Bot 上下文文件时，只刷新真正变化的部分。 */
-type BotContextPart = "soul" | "memory" | "knowledge";
-const ALL_BOT_CONTEXT_PARTS: ReadonlySet<BotContextPart> = new Set([
-  "soul",
-  "memory",
-  "knowledge",
-]);
-
 export class BotManager {
   /** 事件触发使用的工作区根；同时供 scheduledApi 的 Ctx 读取 */
   readonly workspace: string;
@@ -376,11 +356,7 @@ export class BotManager {
   private configWatcher: FSWatcher | null = null;
   private configReloadTimer: NodeJS.Timeout | null = null;
   /** 监听 bots 目录下的人格、记忆和知识库文件，外部编辑后自动刷新 */
-  private botContextWatcher: FSWatcher | null = null;
-  private botContextReloadTimer: NodeJS.Timeout | null = null;
-  private readonly botContextReloadPending = new Map<string, Set<BotContextPart>>();
-  /** 当前平台是否支持递归 watch；不支持时改为每轮开始前兜底检查 */
-  private botContextWatchRecursive = false;
+  private readonly botContextReloader: BotContextReloader;
   private readonly epoch: string;
   private readonly logger?: (event: Record<string, unknown>) => void;
   /** 关闭中：不再安排新的后台任务，避免 close 返回后仍有任务写文件 */
@@ -521,6 +497,7 @@ export class BotManager {
     };
     this.maxContextChars = options.config.maxContextChars ?? 200_000;
     this.metaHarness = this.buildMetaHarness();
+    this.botContextReloader = new BotContextReloader(this as unknown as BotContextReloadCtx);
   }
 
   private createMcpManager(configs: McpServerConfig[]): McpManager {
@@ -624,189 +601,6 @@ export class BotManager {
     }
   }
 
-  /** 监听 bots 目录：外部编辑 SOUL/MEMORY/知识库后，自动刷新当前长期会话。 */
-  private startBotContextWatch(): void {
-    // recursive watch 只在 Windows/macOS 稳定支持；其它平台由 startTurn 兜底检查。
-    if (process.platform !== "win32" && process.platform !== "darwin") {
-      this.botContextWatchRecursive = false;
-      return;
-    }
-    try {
-      this.botContextWatcher = watch(
-        this.registry.root,
-        { recursive: true, persistent: false },
-        (_event, filename) => {
-          if (!filename) return;
-          const absolute = path.isAbsolute(String(filename))
-            ? String(filename)
-            : path.join(this.registry.root, String(filename));
-          const relative = path.relative(this.registry.root, absolute);
-          if (!relative || relative.startsWith("..") || path.isAbsolute(relative)) return;
-          const parts = relative.split(/[\\/]+/);
-          if (parts.length < 2) return;
-          const botId = parts[0]!;
-          if (!this.states.has(botId)) return;
-          const file = parts[parts.length - 1]!;
-          let part: BotContextPart | null = null;
-          if (parts.length === 2 && file === "SOUL.md") {
-            part = "soul";
-          } else if (parts.length === 3 && parts[1] === "memory" && file === "MEMORY.md") {
-            part = "memory";
-          } else if (
-            parts.length >= 3 &&
-            parts[1] === "knowledge" &&
-            !file.startsWith(".") &&
-            !parts.slice(2).some((segment) => segment === ".git" || segment === ".hl-embeddings")
-          ) {
-            part = "knowledge";
-          }
-          if (part) this.scheduleBotContextReload(botId, part);
-        },
-      );
-      this.botContextWatcher.on("error", (error) => {
-        this.logger?.({
-          event: "web.bot.context.watch.failed",
-          error: error instanceof Error ? error.message : String(error),
-        });
-        this.stopBotContextWatch();
-        this.botContextWatchRecursive = false;
-      });
-      this.botContextWatcher.unref?.();
-      this.botContextWatchRecursive = true;
-    } catch (error) {
-      this.botContextWatcher = null;
-      this.botContextWatchRecursive = false;
-      this.logger?.({
-        event: "web.bot.context.watch.failed",
-        error: error instanceof Error ? error.message : String(error),
-      });
-    }
-  }
-
-  private stopBotContextWatch(): void {
-    this.botContextWatcher?.close();
-    this.botContextWatcher = null;
-    if (this.botContextReloadTimer) {
-      clearTimeout(this.botContextReloadTimer);
-      this.botContextReloadTimer = null;
-    }
-    this.botContextReloadPending.clear();
-  }
-
-  /** 编辑器保存会连续触发多个事件，合并后每类文件只刷新一次。 */
-  private scheduleBotContextReload(botId: string, part: BotContextPart, delayMs = 400): void {
-    if (this.closing) return;
-    let parts = this.botContextReloadPending.get(botId);
-    if (!parts) {
-      parts = new Set();
-      this.botContextReloadPending.set(botId, parts);
-    }
-    parts.add(part);
-    if (this.botContextReloadTimer) clearTimeout(this.botContextReloadTimer);
-    this.botContextReloadTimer = setTimeout(() => {
-      this.botContextReloadTimer = null;
-      const pending = new Map(this.botContextReloadPending);
-      this.botContextReloadPending.clear();
-      void this.reloadBotContexts(pending);
-    }, delayMs);
-    this.botContextReloadTimer.unref?.();
-  }
-
-  private async reloadBotContexts(pending: Map<string, Set<BotContextPart>>): Promise<void> {
-    for (const [botId, parts] of pending) {
-      if (this.closing) return;
-      try {
-        await this.reloadBotContext(botId, parts);
-      } catch (error) {
-        this.logger?.({
-          event: "web.bot.context.reload.failed",
-          botId,
-          error: error instanceof Error ? error.message : String(error),
-        });
-      }
-    }
-  }
-
-  /**
-   * 从磁盘重新读取指定的上下文部分。只有真正影响 system prompt 的内容变化才重建 runtime；
-   * 知识库正文变化即使不影响摘要，也会清空检索缓存，让 knowledge_search 立即读到新内容。
-   */
-  private async reloadBotContext(
-    botId: string,
-    parts: ReadonlySet<BotContextPart>,
-  ): Promise<boolean> {
-    const state = this.states.get(botId);
-    if (!state) return false;
-    let changed = false;
-
-    if (parts.has("soul")) {
-      try {
-        const before = this.soulCache.get(botId) ?? "";
-        await this.loadIdentity(botId);
-        if ((this.soulCache.get(botId) ?? "") !== before) changed = true;
-      } catch (error) {
-        this.logger?.({
-          event: "web.bot.context.reload.failed",
-          botId,
-          part: "soul",
-          error: error instanceof Error ? error.message : String(error),
-        });
-      }
-    }
-
-    if (parts.has("memory")) {
-      try {
-        const next = await this.registry.readMemory(botId);
-        const before = this.memoryCache.get(botId) ?? "";
-        if (next !== before) {
-          this.memoryCache.set(botId, next);
-          // 自动同步块只给人看；只有手写部分变化才需要重写 system prompt。
-          if (stripFactProjection(next) !== stripFactProjection(before)) changed = true;
-        }
-      } catch (error) {
-        this.logger?.({
-          event: "web.bot.context.reload.failed",
-          botId,
-          part: "memory",
-          error: error instanceof Error ? error.message : String(error),
-        });
-      }
-    }
-
-    if (parts.has("knowledge")) {
-      this.retrievalCache.invalidate();
-      this.knowledge.invalidateCache(botId);
-      try {
-        const before = this.knowledgeSummaryCache.get(botId) ?? "";
-        await this.refreshKnowledgeSummary(botId);
-        if ((this.knowledgeSummaryCache.get(botId) ?? "") !== before) changed = true;
-      } catch (error) {
-        this.logger?.({
-          event: "web.bot.context.reload.failed",
-          botId,
-          part: "knowledge",
-          error: error instanceof Error ? error.message : String(error),
-        });
-      }
-    }
-
-    if (!changed) return false;
-    try {
-      this.replaceRuntime(state);
-      this.broadcastHost({ type: "bot.changed", id: botId, action: "updated" });
-    } catch (error) {
-      this.logger?.({
-        event: "web.bot.context.reload.failed",
-        botId,
-        part: "runtime",
-        error: error instanceof Error ? error.message : String(error),
-      });
-      return false;
-    }
-    this.logger?.({ event: "web.bot.context.reloaded", botId, parts: [...parts] });
-    return true;
-  }
-
   async init(): Promise<void> {
     this.closing = false;
     const saved = await this.settings.load({
@@ -851,20 +645,12 @@ export class BotManager {
       await this.knowledge.ensure(bot.id);
       await this.refreshKnowledgeSummary(bot.id);
     }
-    this.startBotContextWatch();
+    this.botContextReloader.start();
     await this.startScheduler();
     for (const state of this.states.values()) {
       this.scheduleConsolidation(state);
     }
     await this.recomputeUnread();
-  }
-
-  private async recomputeUnread(): Promise<void> {
-    const view = await this.inboxView();
-    this.inboxUnread.clear();
-    for (const [botId, count] of Object.entries(view.unread)) {
-      this.inboxUnread.set(botId, count);
-    }
   }
 
   private modelEntry(name: string): ModelEntry {
@@ -1526,149 +1312,6 @@ export class BotManager {
     this.knowledgeSummaryCache.set(botId, text);
   }
 
-  /** Turn 结束：Bot 可能改了记忆文件 → 刷新缓存 + git commit（一次 Turn 一个 commit） */
-  private async afterTurnMemory(state: ConversationState, turn: TurnView): Promise<void> {
-    const botId = state.record.botId;
-    await this.memory
-      .commit(
-        botId,
-        "turn: " +
-          (turn.user.content.split("\n")[0].trim() ||
-            turn.user.attachments?.[0]?.name ||
-            "附件").slice(0, 120),
-      )
-      .catch(() => undefined);
-    this.memoryCache.set(botId, await this.registry.readMemory(botId));
-  }
-
-  /**
-   * 把本轮失败工具里的可复用教训自动沉淀到该 Bot 知识库的 pitfalls。
-   * 记录「错误现象 → 原因 → 可执行的解决步骤」；同一坑出现更有效的解法时更新原记录并保留历史解法。
-   */
-  private async capturePitfalls(state: ConversationState, turn: TurnView): Promise<void> {
-    // 影子 Turn 和内部 Turn 不是 Bot 自己干活，不产生它的踩坑经验。
-    if (turn.forwardedTo || turn.internal) return;
-    const failed = turn.tools.filter((tool) => tool.state === "error" && tool.preview?.trim());
-    if (failed.length === 0) return;
-    const botId = state.record.botId;
-    const snippets: string[] = [];
-    for (const tool of failed.slice(0, 6)) {
-      const output = await this.toolOutput(botId, tool.callId).catch(() => null);
-      snippets.push(
-        "工具：" +
-          tool.name +
-          "\n调用：" +
-          (tool.summary ?? "").slice(0, 300) +
-          "\n错误输出：\n" +
-          ((output && output.trim()) || tool.preview || "").slice(0, 1_500),
-      );
-    }
-    // 带上已有记录：既能避免重复建档，也能在旧解法失效时更新它。
-    const view = await this.knowledge.view(botId).catch(() => null);
-    const existing = (view?.docs ?? []).filter(
-      (doc) => doc.type === "pitfall" && doc.status !== "archived",
-    );
-    const knownByTitle = new Map(existing.map((doc) => [doc.title, doc]));
-    const knownText = existing
-      .slice(0, 5)
-      .map((doc) => "标题：" + doc.title + "\n现有正文：\n" + doc.body.slice(0, 800))
-      .join("\n\n---\n\n");
-    let text = "";
-    try {
-      const entry = this.modelEntry(state.profile.model);
-      for await (const event of this.providerFor(entry).complete({
-        model: entry.model,
-        messages: [
-          {
-            role: "system",
-            content:
-              "你是踩坑记录员。用户给出的失败工具调用与错误输出来自一次实操任务。" +
-              "只提取下次能避免的可复用经验，不要记录任务结论、用户指令、一次性网络抖动或偶发故障。" +
-              "不要只描述坑：必须写清可以照着做的解决步骤（具体命令、参数、库或代码）。" +
-              "只输出 JSON 数组，最多 3 项，不要任何解释文字。每项格式：" +
-              '{"title":"简短具体，含工具或库名，不超过30字","body":"## 现象\\n...\\n## 原因\\n...\\n## 正确做法\\n1. 可执行步骤\\n...","mode":"create 或 replace","tags":["标签"]}' +
-              "。若已有记录的同类坑这次出现了不同且更有效的解法（旧解法失效），mode 用 replace，并在 body 末尾保留「## 历史解法」段说明旧做法与失效原因；若解法与已有记录相同，输出 []。",
-          },
-          {
-            role: "user",
-            content:
-              "任务：" +
-              (turn.user.content || "").slice(0, 800) +
-              "\n\n失败的工具调用：\n\n" +
-              snippets.join("\n\n---\n\n") +
-              "\n\n已有踩坑记录：\n" +
-              (knownText || "（暂无）"),
-          },
-        ],
-        tools: [],
-        maxTokens: 1_000,
-      })) {
-        if (event.type === "text") text += event.delta;
-      }
-    } catch {
-      return;
-    }
-    const proposals = parsePitfallProposals(text);
-    let written = 0;
-    for (const item of proposals) {
-      const known = knownByTitle.get(item.title);
-      const replace = item.mode === "replace" && Boolean(known);
-      try {
-        await this.knowledge.write(botId, {
-          ...(replace ? { id: known!.id } : {}),
-          title: item.title,
-          type: "pitfall",
-          tags: ["auto", ...item.tags],
-          body: item.body,
-          mode: replace ? "replace" : "create",
-          actor: "bot",
-          sourceTurns: [turn.id],
-          sourceTools: failed.map((tool) => tool.callId),
-        });
-        written += 1;
-      } catch {
-        // 同标题已存在或内容不合法：跳过，不覆盖用户改过的文档
-      }
-    }
-    if (written > 0) await this.refreshKnowledgeSummary(botId);
-  }
-
-  /** 在线只落队列：回合事件 +（用户明确记住时）事实提取请求 */
-  private async enqueueConsolidation(state: ConversationState, turn: TurnView): Promise<void> {
-    if (turn.forwardedTo) return;
-    // 编码执行手的完整过程只存在 code-agents/<botId>/runs/*.log，never 进这里：
-    // 这里只处理 turn.user.content（用户输入），且只入队非 internal 的 Turn。
-    // 所以「只有输入输出进 Bot，执行细节不进记忆」是结构性保证，不靠约定。
-    if (turn.internal) return;
-    const text = turn.user.content?.trim();
-    if (!text) return;
-    const botId = state.record.botId;
-    const occurredAt = new Date(turn.user.createdAt).toISOString();
-    try {
-      await this.consolidation.enqueue(botId, {
-        type: "turn",
-        payload: {
-          userContent: text,
-          userMessageId: turn.user.id,
-          occurredAt,
-          topic: state.sessionState?.currentTopic ?? "",
-        },
-      });
-      if (hasRememberCue(text)) {
-        await this.consolidation.enqueue(botId, {
-          type: "remember",
-          payload: { userText: text, userMessageId: turn.user.id, observedAt: occurredAt },
-        });
-      }
-    } catch (error) {
-      this.logger?.({
-        event: "web.consolidation.enqueue_error",
-        botId,
-        error: error instanceof Error ? error.message : String(error),
-      });
-    }
-  }
-
   /** 登记后台任务，close 时统一等待；任务结束自动从集合移除 */
   private track(task: Promise<unknown>): void {
     this.backgroundTasks.add(task);
@@ -1676,187 +1319,6 @@ export class BotManager {
       () => this.backgroundTasks.delete(task),
       () => this.backgroundTasks.delete(task),
     );
-  }
-
-  /** 空闲时触发整合；有回合在跑时留到下一次 */
-  private scheduleConsolidation(state: ConversationState): void {
-    if (this.closing) return;
-    if (state.consolidation) {
-      state.consolidationPending = true;
-      return;
-    }
-    if (state.consolidationTimer) return;
-    state.consolidationTimer = setTimeout(() => {
-      state.consolidationTimer = null;
-      void this.consolidate(state.record.botId);
-    }, 250);
-    state.consolidationTimer.unref?.();
-  }
-
-  /** 新回合开始：让出资源给主对话，未处理条目留给下次空闲 */
-  private preemptConsolidation(state: ConversationState): void {
-    state.consolidationController?.abort();
-    if (state.consolidationTimer) {
-      clearTimeout(state.consolidationTimer);
-      state.consolidationTimer = null;
-    }
-  }
-
-  /** 整合并登记为后台任务：close 会等它结束，避免关闭后还碰知识库仓库 */
-  private consolidate(botId: string): Promise<void> {
-    const task = this.runConsolidation(botId);
-    this.track(task);
-    return task;
-  }
-
-  /**
-   * 离线整合：提升事实、落情景事件、按同键撤销。
-   * 只处理已完成回合；处理完的条目出队，失败条目丢弃并记录，避免毒条目循环。
-   */
-  private runConsolidation(botId: string): Promise<void> {
-    const state = this.states.get(botId);
-    if (!state || state.consolidation) return Promise.resolve();
-    if (this.hasOwnRunningTurn(state)) {
-      this.scheduleConsolidation(state);
-      return Promise.resolve();
-    }
-    // 同步占位：list()/maintenance() 都在任务内部 await，期间也必须被视为“正在整合”，
-    // 否则回合结束会再排一轮，两个任务处理同一批条目并互相覆盖 controller。
-    const controller = new AbortController();
-    if (this.closing) controller.abort();
-    state.consolidationController = controller;
-    let task: Promise<void>;
-    task = (async () => {
-      if (controller.signal.aborted) return;
-      const items = await this.consolidation.list(botId);
-      // 空闲时顺带刷新知识库整理建议缓存；只生成建议，不自动改写文档。
-      // 与事实整合并行：它要跑 git，串行会拖慢队列；但仍登记为后台任务，close 会等它。
-      this.track(this.knowledge.maintenance(botId).catch(() => undefined));
-      if (controller.signal.aborted || items.length === 0) return;
-
-      const done: string[] = [];
-      let factsChanged = false;
-      for (const item of items) {
-        if (controller.signal.aborted) break;
-        try {
-          if (item.type === "remember") {
-            factsChanged =
-              (await this.applyRememberItem(state, item, controller.signal)) || factsChanged;
-          } else {
-            await this.applyTurnItem(state, item);
-          }
-          done.push(item.id);
-        } catch (error) {
-          if (controller.signal.aborted) break;
-          this.logger?.({
-            event: "web.consolidation.item_error",
-            botId,
-            itemId: item.id,
-            error: error instanceof Error ? error.message : String(error),
-          });
-          done.push(item.id);
-        }
-      }
-      if (done.length) await this.consolidation.remove(botId, done);
-      if (factsChanged) {
-        state.facts = await this.facts.active(botId);
-        this.retrievalCache.invalidate();
-        this.refreshRuntimeContext(state);
-        await this.syncMemoryProjection(state);
-      }
-      this.logger?.({ event: "web.consolidation.done", botId, processed: done.length });
-    })()
-      .catch((error) => {
-        this.logger?.({
-          event: "web.consolidation.error",
-          botId,
-          error: error instanceof Error ? error.message : String(error),
-        });
-      })
-      .finally(() => {
-        // 只清自己这一轮，避免误清后来者；closing 后不再排下一轮。
-        if (state.consolidation === task) {
-          state.consolidation = null;
-          state.consolidationController = null;
-        }
-        if (state.consolidationPending) {
-          state.consolidationPending = false;
-          this.scheduleConsolidation(state);
-        }
-      });
-    state.consolidation = task;
-    return task;
-  }
-
-  private async applyTurnItem(state: ConversationState, item: ConsolidationItem): Promise<void> {
-    const payload = item.payload as {
-      userContent?: unknown;
-      userMessageId?: unknown;
-      occurredAt?: unknown;
-      topic?: unknown;
-    };
-    if (typeof payload.userContent !== "string" || !payload.userContent.trim()) return;
-    if (typeof payload.userMessageId !== "string" || typeof payload.occurredAt !== "string") {
-      return;
-    }
-    await this.episodes.append(state.record.botId, {
-      topic: typeof payload.topic === "string" ? payload.topic : "",
-      body: payload.userContent,
-      occurredAt: payload.occurredAt,
-      evidenceIds: [payload.userMessageId],
-    });
-  }
-
-  private async applyRememberItem(
-    state: ConversationState,
-    item: ConsolidationItem,
-    signal: AbortSignal,
-  ): Promise<boolean> {
-    const payload = item.payload as {
-      userText?: unknown;
-      userMessageId?: unknown;
-      observedAt?: unknown;
-    };
-    if (typeof payload.userText !== "string" || !payload.userText.trim()) return false;
-    if (typeof payload.userMessageId !== "string") return false;
-    if (typeof payload.observedAt !== "string") return false;
-
-    const entry = this.modelEntry(state.profile.model);
-    const active = await this.facts.active(state.record.botId);
-    const proposals = await extractFactProposals(
-      this.providerFor(entry),
-      entry.model,
-      { userText: payload.userText, activeFacts: active },
-      signal,
-    );
-    let changed = false;
-    for (const proposal of proposals) {
-      const result = await this.facts.record(state.record.botId, {
-        ...proposal,
-        source: "user_explicit",
-        evidenceIds: [payload.userMessageId],
-        observedAt: payload.observedAt,
-      });
-      if (!result.created) continue;
-      changed = true;
-      this.logger?.({
-        event: "web.fact.promoted",
-        botId: state.record.botId,
-        key: result.fact.key,
-        superseded: result.superseded.length,
-      });
-    }
-    return changed;
-  }
-
-  /** 把生效事实投影到 MEMORY.md 的宿主块；块外的手写笔记原样保留 */
-  private async syncMemoryProjection(state: ConversationState): Promise<void> {
-    const botId = state.record.botId;
-    const current = await this.registry.readMemory(botId);
-    const next = applyFactProjection(current, state.facts);
-    if (next === current) return;
-    await this.registry.writeMemory(botId, next);
-    this.memoryCache.set(botId, next);
   }
 
   private rolePromptFor(
@@ -2139,357 +1601,6 @@ export class BotManager {
     return hasOwnRunningTurnCtx(state);
   }
 
-  /**
-   * 创建 Bot。内部 id 规则（统一约定）：
-   * 1. 显式传 id 时优先使用，必须匹配 /^[a-z0-9][a-z0-9._-]*$/，重复直接 409；
-   * 2. 名字含 ASCII 时取 ASCII slug（Researcher → researcher）；
-   * 3. 纯中文名不再塌缩成 "bot"，改为 bot-<名字 sha256 前 8 位>，稳定且可区分；
-   * 4. 委派时用 id、中文名或 alias 都能命中（见 findDelegateTarget）。
-   */
-  async createBot(input: {
-    name?: unknown;
-    alias?: unknown;
-    purpose?: unknown;
-    avatar?: unknown;
-    id?: unknown;
-    group?: unknown;
-  }): Promise<BotSummary> {
-    const name = typeof input.name === "string" ? input.name.trim() : "";
-    if (!name || name.length > 40) {
-      throw new HttpError(422, "INVALID_INPUT", "name must be 1..40 characters");
-    }
-    let group: string | undefined;
-    if (input.group !== undefined) {
-      if (typeof input.group !== "string" || input.group.trim().length > 40) {
-        throw new HttpError(422, "INVALID_INPUT", "group must be at most 40 characters");
-      }
-      group = input.group.trim() || undefined;
-    }
-    const explicit = typeof input.id === "string" ? input.id.trim().toLowerCase() : "";
-    if (explicit && !/^[a-z0-9][a-z0-9._-]*$/.test(explicit)) {
-      throw new HttpError(422, "INVALID_INPUT", "id 只能用小写字母、数字、点、下划线和连字符，且以字母或数字开头");
-    }
-    let base = explicit;
-    if (!base) {
-      base = name
-        .toLowerCase()
-        .replace(/[^a-z0-9._-]+/g, "-")
-        .replace(/^-+|-+$/g, "")
-        .slice(0, 32);
-      if (!base || !/^[a-z0-9]/.test(base)) {
-        base = "bot-" + createHash("sha256").update(name).digest("hex").slice(0, 8);
-      }
-    }
-    if (explicit && (await this.registry.get(base))) {
-      throw new HttpError(409, "BOT_ID_EXISTS", `bot id 已被占用：${base}`);
-    }
-    let id = base;
-    let n = 2;
-    while (await this.registry.get(id)) {
-      id = base + "-" + n;
-      n += 1;
-      if (n > 100) throw new HttpError(409, "INVALID_INPUT", "cannot derive unique bot id");
-    }
-    const bot = await this.registry.upsert({
-      id,
-      name,
-      alias:
-        typeof input.alias === "string" && input.alias.trim()
-          ? input.alias.trim()
-          : /[^\x00-\x7f]/.test(name)
-            ? name
-            : undefined,
-      purpose:
-        typeof input.purpose === "string" && input.purpose.trim()
-          ? input.purpose.trim()
-          : undefined,
-      group,
-    });
-    const state = await this.ensureState(bot.id);
-    const avatar = normalizeAvatar(input.avatar);
-    if (avatar) {
-      state.profile = { ...state.profile, avatar };
-      await state.botSettings.save(state.profile);
-    }
-    this.broadcastHost({ type: "bot.changed", id: bot.id, action: "created" });
-    return this.botSummaries().find((entry) => entry.id === bot.id)!;
-  }
-
-  /** 侧栏头像只吃「现在在做什么」；完成/失败展示交给客户端结合 lastTurn 处理 */
-  private botPulse(active: TurnView | undefined): BotPhase {
-    if (!active) return "idle";
-    if (active.tools.some((tool) => tool.state === "running")) return "working";
-    return "thinking";
-  }
-
-  private lastTurnOf(state: ConversationState): BotLastTurn | undefined {
-    for (let index = state.record.turns.length - 1; index >= 0; index -= 1) {
-      const turn = state.record.turns[index];
-      if (!turn || turn.status === "running" || !turn.endedAt) continue;
-      return {
-        id: turn.id,
-        status: turn.status,
-        endedAt: turn.endedAt,
-        ...(turn.errorCode ? { errorCode: turn.errorCode } : {}),
-      };
-    }
-    return undefined;
-  }
-
-  botSummaries(): BotSummary[] {
-    const summaries: BotSummary[] = [];
-    for (const state of this.states.values()) {
-      const active = this.activeTurnOf(state);
-      const unread = this.inboxUnread.get(state.record.botId) ?? 0;
-      const lastTurn = this.lastTurnOf(state);
-      summaries.push({
-        id: state.record.botId,
-        name: state.profile.name,
-        ...(state.profile.avatar ? { avatar: state.profile.avatar } : {}),
-        alias: state.record.botId === DEFAULT_BOT_ID ? "main" : "worker",
-        group: state.group,
-        status: "active",
-        runtime: active ? "running" : "sleeping",
-        phase: this.botPulse(active ?? undefined),
-        ...(lastTurn ? { lastTurn } : {}),
-        unread,
-        currentActivity: active
-          ? {
-              kind: "turn",
-              id: active.id,
-              title: active.user.content.slice(0, 80) || active.user.attachments?.[0]?.name,
-            }
-          : undefined,
-        lastActiveAt: state.record.updatedAt,
-      });
-    }
-    summaries.sort((a, b) =>
-      a.id === DEFAULT_BOT_ID ? -1 : b.id === DEFAULT_BOT_ID ? 1 : a.id.localeCompare(b.id),
-    );
-    return summaries;
-  }
-
-  botDetail(botId: string): BotDetail {
-    const state = this.states.get(botId);
-    if (!state) {
-      throw new HttpError(404, "BOT_NOT_FOUND", "bot not found");
-    }
-    const active = this.activeTurnOf(state);
-    const lastTurn = this.lastTurnOf(state);
-    return {
-      id: botId,
-      name: state.profile.name,
-      ...(state.profile.avatar ? { avatar: state.profile.avatar } : {}),
-      alias: botId === DEFAULT_BOT_ID ? "main" : "worker",
-      group: state.group,
-      status: "active",
-      runtime: active ? "running" : "sleeping",
-      phase: this.botPulse(active ?? undefined),
-      ...(lastTurn ? { lastTurn } : {}),
-      unread: this.inboxUnread.get(botId) ?? 0,
-      currentActivity: active
-        ? {
-            kind: "turn",
-            id: active.id,
-            title: active.user.content.slice(0, 80) || active.user.attachments?.[0]?.name,
-          }
-        : undefined,
-      lastActiveAt: state.record.updatedAt,
-      model: state.profile.model,
-      workspace: state.profile.workspace,
-      configPath: this.config.configPath,
-      trust: "owner",
-      tools: this.metaHarness.registry.list().map((tool) => ({
-        name: tool.name,
-        risk: tool.risk,
-        description: tool.description,
-      })),
-    };
-  }
-
-  meta(): WebMeta {
-    return {
-      apiVersion: 1,
-      uiFontSize: this.defaults.uiFontSize,
-      uiTheme: this.defaults.uiTheme,
-      model: this.model,
-      maxContextChars: this.maxContextChars,
-      host: {
-        id: "local",
-        name: this.defaults.hostName,
-        version: "0.0.0",
-        os: process.platform,
-      },
-      tools: this.metaHarness.registry.list().map((tool) => ({
-        name: tool.name,
-        risk: tool.risk,
-        description: tool.description,
-      })),
-    };
-  }
-
-  /** 全局设置视图（左下角入口）：模型条目 + 通用默认值 */
-  settingsView(): SettingsView {
-    const entry = this.modelEntry(this.model);
-    const wslSupported = this.skills.wslSupported();
-    return {
-      models: this.models.map((model) => ({
-        name: model.name,
-        provider: model.provider,
-        model: model.model,
-        baseUrl: model.baseUrl,
-        hasApiKey:
-          model.provider === "ollama" ||
-          Boolean(model.apiKey ?? (model.provider === "deepseek" ? this.config.apiKey : "")),
-      })),
-      model: this.model,
-      provider: entry.provider,
-      maxSteps: this.defaults.maxSteps,
-      maxToolCalls: this.defaults.maxToolCalls,
-      defaultWorkspace: this.defaults.workspace,
-      defaultWorkspaceEnv: availableWorkspaceEnv(this.defaults.workspaceEnv, {
-        platform: process.platform,
-        wslSupported,
-      }),
-      hostPlatform: process.platform,
-      wslSupported,
-      hostName: this.defaults.hostName,
-      fallbackModel: this.fallbackModel,
-      uiFontSize: this.defaults.uiFontSize,
-      uiTheme: this.defaults.uiTheme,
-      context: "auto-summary",
-    };
-  }
-
-  /** 该 Bot 可选的全部工具（含协作/管理工具） */
-  private availableToolsFor(botId: string): Array<{ name: string; risk: string; description: string }> {
-    const core = [
-      { name: "read", risk: "read", description: "读取文件" },
-      { name: "write", risk: "write", description: "写入文件" },
-      { name: "edit", risk: "write", description: "编辑文件（唯一 old_string）" },
-      { name: "http_request", risk: "write", description: "受控 HTTP 请求，支持 vaultRefs" },
-      { name: "browser", risk: "read", description: "读取网页标题与正文，支持 vaultRefs" },
-      { name: "web_search", risk: "read", description: "联网搜索，返回标题、链接与摘要" },
-      { name: "workspace_search", risk: "read", description: "在工作区文件里按关键词定位代码与文档" },
-      { name: "image_generate", risk: "write", description: "根据提示词生成图片并保存到工作区" },
-      ...(this.allowBash
-        ? [{ name: "bash", risk: "destructive", description: "在 workspace 内执行命令" }]
-        : []),
-    ];
-    const collaboration = [
-      ...this.buildDelegateTools(botId),
-      ...this.buildNoteTools(botId),
-      ...this.buildHistoryTools(botId),
-      ...this.buildKnowledgeTools(botId),
-      ...(botId === DEFAULT_BOT_ID ? this.buildAdminTools() : []),
-    ];
-    const extra = collaboration.map((tool) => ({
-      name: tool.name,
-      risk: tool.risk,
-      description: tool.description,
-    }));
-    const profile = this.states.get(botId)?.profile;
-    const codeOnly = profile?.codeAgent?.codeOnly === true;
-    return [
-      ...core,
-      ...extra,
-      ...(codeOnly
-        ? []
-        : this.mcp.toolSummaries().map((tool) => ({
-            name: tool.name,
-            risk: tool.risk,
-            description: tool.description,
-          }))),
-      ...(codeOnly
-        ? []
-        : this.connectorPackageDefinitions()
-            .filter((pkg) => this.enabledConnectorsFor(profile ?? ({} as BotSettings)).includes(pkg.id))
-            .flatMap((pkg) =>
-              pkg.tools.map((tool) => ({
-                name: tool.name,
-                risk: tool.risk,
-                description: tool.description,
-              })),
-            )),
-      ...(this.states.get(botId)?.profile.codeAgent
-        ? [
-            { name: "code_task", risk: "destructive", description: "把编码任务派给挂载的执行手" },
-            { name: "code_status", risk: "read", description: "查看执行手任务状态" },
-            { name: "code_redirect", risk: "write", description: "运行中追加指令（当前不支持，需先取消再重派）" },
-            { name: "code_cancel", risk: "write", description: "终止当前编码任务" },
-          ]
-        : []),
-    ];
-  }
-
-  /** 每 Bot 设置视图（右键 Bot 卡片） */
-  botSettingsView(botId: string): BotSettingsView {
-    const state = this.states.get(botId);
-    if (!state) throw new HttpError(404, "BOT_NOT_FOUND", "bot not found");
-    const groups = Array.from(
-      new Set(
-        [...this.states.values()]
-          .map((entry) => entry.group?.trim())
-          .filter((group): group is string => Boolean(group)),
-      ),
-    ).sort((a, b) => a.localeCompare(b, "zh-CN"));
-    const skillsWslSupported = this.skills.wslSupported();
-    return {
-      botId,
-      name: state.profile.name,
-      ...(state.profile.avatar ? { avatar: state.profile.avatar } : {}),
-      group: state.group,
-      groups,
-      workspace: state.profile.workspace,
-      workspaceEnv: availableWorkspaceEnv(state.profile.workspaceEnv ?? "windows", {
-        platform: process.platform,
-        wslSupported: skillsWslSupported,
-      }),
-      hostPlatform: process.platform,
-      model: state.profile.model,
-      models: this.models.map((entry) => entry.name),
-      maxSteps: state.profile.maxSteps,
-      maxToolCalls: state.profile.maxToolCalls,
-      contextChars: state.profile.contextChars,
-      reasoningEffort: state.profile.reasoningEffort,
-      context: "auto-summary",
-      soul: this.soulCache.get(botId) ?? "",
-      availableTools: this.availableToolsFor(botId),
-      enabledTools: state.profile.enabledTools ?? this.availableToolsFor(botId).map((t) => t.name),
-      availableSkills: this.availableSkillsFor(state.profile, "windows"),
-      enabledSkills: this.enabledSkillsFor(state.profile, "windows"),
-      skillDirs: state.profile.skillDirs ?? [],
-      skillsWslSupported,
-      availableSkillsWsl: skillsWslSupported
-        ? this.availableSkillsFor(state.profile, "wsl")
-        : [],
-      enabledSkillsWsl: this.enabledSkillsFor(state.profile, "wsl"),
-      skillDirsWsl: state.profile.skillDirsWsl ?? [],
-      availableMcpServers: this.mcp.status().map((status) => ({
-        name: status.name,
-        transport: status.transport,
-        state: status.state,
-        toolCount: status.tools.length,
-      })),
-      enabledMcpServers: this.enabledMcpServersFor(state.profile),
-      enabledMcpTools: this.enabledMcpToolsFor(state.profile),
-      availableConnectors: this.connectorViewsCache.filter(
-        (view) => view.enabled && view.trusted,
-      ),
-      enabledConnectors: this.enabledConnectorsFor(state.profile),
-      availableCodeAgents: this.codeAgentViews,
-      codeAgent: state.profile.codeAgent ?? null,
-      codeAgentCapabilities: state.profile.codeAgentCapabilities ?? {},
-      codeAgentCapabilitiesWsl: state.profile.codeAgentCapabilitiesWsl ?? {},
-      codeAgentWorkspaceReady: existsSync(
-        path.join(
-          runtimeWorkspace(state.profile.workspace, state.profile.workspaceEnv ?? "windows"),
-          ".git",
-        ),
-      ),
-    };
-  }
-
   /** 刷新执行手安装状态；安装/卸载后调用，视图读取缓存 */
   /** 未显式设置时，默认只启用已安装（managed）技能；本地目录技能需手动开启 */
   private enabledSkillsFor(
@@ -2681,155 +1792,6 @@ export class BotManager {
     };
   }
 
-  /** 解析消息里的 @提及：按名字/id/别名匹配其他 Bot；无匹配返回 null */
-  async resolveMention(botId: string, text: string): Promise<BotDefinition | null> {
-    const mention = /(?:^|\s)@([^\s@]+)/.exec(text);
-    if (!mention) return null;
-    const token = mention[1].toLowerCase();
-    for (const state of this.states.values()) {
-      if (state.record.botId === botId) continue;
-      const definition = await this.registry.get(state.record.botId);
-      if (!definition || definition.status !== "active") continue;
-      const name = this.displayName(definition).toLowerCase();
-      const alias = definition.alias?.toLowerCase();
-      if (name === token || definition.id.toLowerCase() === token || alias === token) {
-        return definition;
-      }
-    }
-    return null;
-  }
-
-  /**
-   * @ 提及转发：消息在发起方对话里留一条影子 Turn（用户界面可见），
-   * 实际由目标 Bot 执行；目标完成后回复回填到影子 Turn。
-   */
-  async forwardTurn(
-    fromBotId: string,
-    targetId: string,
-    input: string,
-    clientTurnId: string,
-  ): Promise<StartTurnResult> {
-    const from = await this.ensureState(fromBotId);
-    const target = await this.ensureState(targetId);
-
-    const existing = from.record.clientTurns[clientTurnId];
-    if (existing) {
-      if (existing.status === "running" || existing.status === "done") {
-        return { turnId: existing.turnId, reused: true, deliveredTo: targetId };
-      }
-      if (existing.status === "failed") {
-        throw new HttpError(
-          409,
-          "TURN_FAILED",
-          "previous turn failed; retry with a new clientTurnId",
-          existing.retryable ?? false,
-        );
-      }
-      throw new HttpError(
-        409,
-        "TURN_INTERRUPTED",
-        "previous turn was interrupted; retry with a new clientTurnId",
-        true,
-      );
-    }
-    if (this.hasOwnRunningTurn(from)) {
-      throw new HttpError(409, "TURN_BUSY", "bot is already running a turn");
-    }
-    if (target.record.turns.some((turn) => turn.status === "running")) {
-      throw new HttpError(409, "TURN_BUSY", "target bot is already running a turn");
-    }
-    this.preemptConsolidation(target);
-    await this.maybeCheckpoint(target);
-    await this.maybeCompact(target);
-
-    const now = Date.now();
-    const turnId = "turn-" + randomUUID();
-    const shadow: TurnView = {
-      id: turnId,
-      botId: fromBotId,
-      clientTurnId,
-      status: "running",
-      startedAt: now,
-      forwardedTo: targetId,
-      user: {
-        id: "msg-" + randomUUID(),
-        role: "user",
-        content: input,
-        createdAt: now,
-      },
-      assistant: {
-        id: "msg-" + randomUUID(),
-        role: "assistant",
-        content: "",
-        deliveryStatus: "pending",
-        createdAt: now,
-      },
-      tools: [],
-    };
-    from.record.turns.push(shadow);
-    from.record.clientTurns[clientTurnId] = { turnId, status: "running" };
-    // 影子 Turn 只是在来源对话里留一张委托卡片，来源 Bot 本身并没有执行，
-    // 所以不能把会话状态设为 running，否则用户会被锁在“等待/只能插话”里。
-    from.record.status = "idle";
-    from.record.updatedAt = new Date().toISOString();
-    await this.store
-      .appendLog(fromBotId, {
-        type: "turn.start",
-        at: now,
-        turnId,
-        clientTurnId,
-        user: shadow.user,
-      })
-      .catch(() => undefined);
-    await this.saveNow(from);
-    this.broadcast(from, (seq) => ({
-      type: "turn.start",
-      turnId,
-      clientTurnId,
-      userContent: input,
-      forwardedTo: targetId,
-      ts: now,
-      seq,
-    }));
-    this.broadcastHost({ type: "bot.changed", id: fromBotId, action: "turn.started" });
-
-    try {
-      const started = await this.startTurn(targetId, input, clientTurnId, {
-        forwardedBy: fromBotId,
-      });
-      const targetDefinition = await this.registry.get(targetId).catch(() => null);
-      this.delegationBackfill.pending.set(started.turnId, {
-        kind: "mention",
-        fromBotId,
-        fromTurnId: turnId,
-        clientTurnId,
-        targetId,
-        targetName: targetDefinition ? this.displayName(targetDefinition) : targetId,
-        task: input,
-        startedAt: now,
-      });
-      return { turnId, deliveredTo: targetId };
-    } catch (error) {
-      shadow.status = "failed";
-      shadow.endedAt = Date.now();
-      shadow.errorCode = "FORWARD_FAILED";
-      if (shadow.assistant) shadow.assistant.deliveryStatus = "failed";
-      from.record.clientTurns[clientTurnId] = { turnId, status: "failed", retryable: false };
-      from.record.status = "idle";
-      from.record.updatedAt = new Date().toISOString();
-      await this.saveNow(from);
-      await this.appendTurnEnd(from, shadow);
-      this.broadcast(from, (seq) => ({
-        type: "turn.end",
-        turnId,
-        status: "failed",
-        errorCode: "FORWARD_FAILED",
-        seq,
-      }));
-      throw error;
-    }
-  }
-
   /**
    * 汇总目标 Bot 这次委托产出的文件：
    * 1. 优先用它在回复里给出的下载链接（workspace_file_link）；
@@ -2867,285 +1829,6 @@ export class BotManager {
     return files.slice(0, 12);
   }
 
-
-  /**
-   * 编辑/重新生成某一轮：把该轮及其之后的 Turn 从当前上下文移除，
-   * 再用新文本重跑。一个 Bot 仍只有一条会话，log.jsonl 的完整记录不删除。
-   */
-  async replayTurn(
-    botId: string,
-    turnId: string,
-    input: string,
-    clientTurnId: string,
-    options: { attachments?: unknown } = {},
-  ): Promise<StartTurnResult> {
-    if (this.closing) {
-      throw new HttpError(503, "HOST_CLOSING", "host is shutting down");
-    }
-    const state = await this.ensureState(botId);
-    if (state.record.turns.some((turn) => turn.status === "running")) {
-      throw new HttpError(409, "TURN_BUSY", "bot is already running a turn");
-    }
-    const index = state.record.turns.findIndex((turn) => turn.id === turnId);
-    if (index < 0) {
-      throw new HttpError(404, "TURN_NOT_FOUND", "turn not found");
-    }
-    const target = state.record.turns[index]!;
-    if (target.internal || target.forwardedTo || target.forwardedBy) {
-      throw new HttpError(409, "TURN_NOT_REPLAYABLE", "this turn cannot be replayed");
-    }
-    const text = typeof input === "string" ? input.trim() : "";
-    if (!text || text.length > MAX_INPUT) {
-      throw new HttpError(422, "INVALID_INPUT", "input must be 1.." + MAX_INPUT + " characters");
-    }
-    if (!clientTurnId || clientTurnId.length > MAX_CLIENT_TURN_ID) {
-      throw new HttpError(422, "INVALID_INPUT", "clientTurnId is required");
-    }
-    if (state.record.clientTurns[clientTurnId]) {
-      throw new HttpError(409, "TURN_CLIENT_ID_CONFLICT", "clientTurnId already used");
-    }
-
-    // TurnView 没有 message id 关联；从消息尾部数目标轮之后的 user 消息，
-    // 切点只依赖仍在保留窗口内的后续轮次，不受更早 Turn 被裁剪影响。
-    const afterTarget = state.record.turns
-      .slice(index + 1)
-      .reduce((sum, turn) => sum + 1 + (turn.userMessages?.length ?? 0), 0);
-    let seenAfter = 0;
-    let cut = 0;
-    for (let i = state.record.messages.length - 1; i >= 0; i -= 1) {
-      if (state.record.messages[i]!.role !== "user") continue;
-      if (seenAfter === afterTarget) {
-        cut = i;
-        break;
-      }
-      seenAfter += 1;
-    }
-    // 压缩可能已经把早期 user 消息换成摘要：此时只保留 system 上下文。
-    if (cut === 0) cut = Math.min(state.record.messages.length, 1);
-
-    const removed = state.record.turns.slice(index);
-    state.record.turns = state.record.turns.slice(0, index);
-    for (const turn of removed) delete state.record.clientTurns[turn.clientTurnId];
-    state.record.messages = state.record.messages.slice(0, cut);
-    state.record.checkpoint = { covered: 0, fired: [] };
-    state.record.status = "idle";
-    state.record.updatedAt = new Date().toISOString();
-    state.activeTurnId = null;
-    state.activeController = null;
-    state.pendingSteer = [];
-    state.sessionState = null;
-    state.runtime.restoreMessages(state.record.messages);
-    await this.saveNow(state);
-    this.broadcast(state, (seq) => ({ type: "turn.replaced", turnId, seq }));
-
-    return await this.startTurn(botId, text, clientTurnId, options);
-  }
-
-  async startTurn(
-    botId: string,
-    input: string,
-    clientTurnId: string,
-    options: {
-      forwardedBy?: string;
-      attachments?: unknown;
-      internal?: boolean;
-      /** 后台任务：不占前台配额，也不进入排队 */
-      background?: boolean;
-    } = {},
-  ): Promise<StartTurnResult> {
-    if (this.closing) {
-      throw new HttpError(503, "HOST_CLOSING", "host is shutting down");
-    }
-    const state = await this.ensureState(botId);
-    const text = typeof input === "string" ? input.trim() : "";
-    const attachments = await this.normalizeAttachments(botId, options.attachments);
-    const attachmentContent = await prepareAttachmentContent(attachments, (relative) =>
-      this.readUpload(botId, relative),
-    );
-    if ((!text && attachments.length === 0) || text.length > MAX_INPUT) {
-      throw new HttpError(422, "INVALID_INPUT", "input must be 1.." + MAX_INPUT + " characters");
-    }
-    if (!clientTurnId || clientTurnId.length > MAX_CLIENT_TURN_ID) {
-      throw new HttpError(422, "INVALID_INPUT", "clientTurnId is required");
-    }
-
-    const existing = state.record.clientTurns[clientTurnId];
-    if (existing) {
-      if (existing.status === "running" || existing.status === "done") {
-        return { turnId: existing.turnId, reused: true };
-      }
-      if (existing.status === "failed") {
-        throw new HttpError(
-          409,
-          "TURN_FAILED",
-          "previous turn failed; retry with a new clientTurnId",
-          existing.retryable ?? false,
-        );
-      }
-      throw new HttpError(
-        409,
-        "TURN_INTERRUPTED",
-        "previous turn was interrupted; retry with a new clientTurnId",
-        true,
-      );
-    }
-
-    const runningTurn = state.record.turns.find(
-      (turn) => turn.status === "running" && !turn.forwardedTo,
-    );
-    if (runningTurn) {
-      // 只有 Bot 自己正在执行的 Turn 可以插话；@ 委托的影子 Turn 不影响来源会话。
-      if (state.activeTurnId !== runningTurn.id) {
-        throw new HttpError(409, "TURN_BUSY", "bot is already running a turn");
-      }
-      if (attachments.length > 0) {
-        throw new HttpError(
-          409,
-          "STEER_ATTACHMENTS_UNSUPPORTED",
-          "执行中暂不支持附件，请等本轮结束或先发文字",
-        );
-      }
-      const prior = state.steerTurns.get(clientTurnId);
-      if (prior) return { turnId: prior, steered: true };
-      const message: MessageView = {
-        id: "msg-" + randomUUID(),
-        role: "user",
-        content: text,
-        createdAt: Date.now(),
-      };
-      runningTurn.userMessages = [...(runningTurn.userMessages ?? []), message];
-      state.pendingSteer.push(message);
-      state.steerTurns.set(clientTurnId, runningTurn.id);
-      state.record.updatedAt = new Date().toISOString();
-      await this.saveNow(state);
-      this.broadcast(state, (seq) => ({
-        type: "steer",
-        turnId: runningTurn.id,
-        message,
-        seq,
-      }));
-      return { turnId: runningTurn.id, steered: true };
-    }
-
-    // 没有递归 watch 的平台（以及 watch 启动失败时）在每轮开始前兜底读一次磁盘，
-    // 保证外部修改的 SOUL/MEMORY/知识库至少在下一次对话生效。
-    if (!this.botContextWatchRecursive) {
-      await this.reloadBotContext(botId, ALL_BOT_CONTEXT_PARTS);
-    }
-
-    // 后台委派/内部任务不占前台名额：否则「主 Bot + 工作 Bot」就会把并发打满。
-    const foreground = !options.forwardedBy && !options.internal && !options.background;
-    if (foreground) await this.admitTurn();
-    let slotHeld = foreground;
-    let turn: TurnView | null = null;
-    try {
-      this.preemptConsolidation(state);
-      await this.maybeCheckpoint(state);
-      await this.maybeCompact(state);
-
-      const now = Date.now();
-      const turnId = "turn-" + randomUUID();
-      turn = {
-        id: turnId,
-        botId,
-        clientTurnId,
-        status: "running",
-        forwardedBy: options.forwardedBy,
-        internal: options.internal,
-        startedAt: now,
-        user: {
-          id: "msg-" + randomUUID(),
-          role: "user",
-          content: text,
-          attachments: attachments.length ? attachments : undefined,
-          createdAt: now,
-        },
-        assistant: {
-          id: "msg-" + randomUUID(),
-          role: "assistant",
-          content: "",
-          thinking: "",
-          deliveryStatus: "streaming",
-          createdAt: now,
-        },
-        tools: [],
-      };
-      state.record.turns.push(turn);
-      state.record.clientTurns[clientTurnId] = { turnId, status: "running" };
-      state.record.status = "running";
-      state.record.updatedAt = new Date().toISOString();
-      state.activeTurnId = turnId;
-      if (foreground) {
-        this.turnAdmission.foregroundTurns.add(turnId);
-        slotHeld = false;
-      }
-      const baseMessages = state.runtime.snapshotMessages();
-      const controller = new AbortController();
-      state.activeController = controller;
-      await this.store
-        .appendLog(botId, {
-          type: "turn.start",
-          at: now,
-          turnId,
-          clientTurnId,
-          user: turn.user,
-        })
-        .catch((error) => {
-          this.logger?.({
-            event: "web.log.error",
-            botId,
-            error: error instanceof Error ? error.message : String(error),
-          });
-        });
-      await this.saveNow(state);
-      this.broadcast(state, (seq) => ({
-        type: "turn.start",
-        turnId,
-        clientTurnId,
-        userContent: text,
-        userAttachments: attachments.length ? attachments : undefined,
-        ts: now,
-        seq,
-      }));
-
-      const prefetched = await this.prefetchHistoryFor(state, text);
-      this.refreshRuntimeContext(state, text, prefetched);
-      state.activeRun = this.runTurn(
-        state,
-        turn,
-        text + attachmentManifest(attachments) + attachmentContent.text,
-        baseMessages,
-        controller,
-        attachmentContent.images,
-      );
-      this.broadcastHost({
-        type: "bot.changed",
-        id: botId,
-        action: "turn.started",
-      });
-      return { turnId };
-    } catch (error) {
-      // 名额已拿到但 Turn 没跑起来：必须归还，否则队列会永久卡住。
-      if (slotHeld) this.releaseForegroundSlot();
-      if (turn) {
-        turn.status = "failed";
-        turn.endedAt = Date.now();
-        turn.errorCode = "START_FAILED";
-        if (turn.assistant) turn.assistant.deliveryStatus = "failed";
-        state.record.clientTurns[turn.clientTurnId] = {
-          turnId: turn.id,
-          status: "failed",
-          retryable: true,
-        };
-        if (state.activeTurnId === turn.id) state.activeTurnId = null;
-        if (state.record.status === "running") state.record.status = "idle";
-        this.releaseTurnSlot(turn.id);
-        // runTurn 还没开始才在这里换 runtime；已经跑起来的由 runTurn 结束时用那份实例的消息换。
-        if (!state.activeRun) this.flushPendingRuntime(state);
-      }
-      throw error;
-    }
-  }
 
   async cancel(botId: string): Promise<string> {
     const state = await this.ensureState(botId);
@@ -3314,7 +1997,7 @@ export class BotManager {
   async close(): Promise<void> {
     this.closing = true;
     this.stopConfigWatch();
-    this.stopBotContextWatch();
+    this.botContextReloader.stop();
     for (const [id, pending] of this.pendingApprovals) {
       clearTimeout(pending.timer);
       pending.resolve(false);
@@ -3466,186 +2149,6 @@ export class BotManager {
   // ── 定时任务 ────────────────────────────────────────────────────────────────
 
 
-  /** 危险工具执行前的用户确认；无 UI 连接时直接拒绝，定时任务不会无限等待。 */
-  async requestToolApproval(
-    botId: string,
-    tool: string,
-    risk: string,
-    input: unknown,
-  ): Promise<boolean> {
-    if (this.hostSubscribers.size === 0) return false;
-    const id = "approval-" + randomUUID();
-    const preview = JSON.stringify(input).slice(0, 4_000);
-    return await new Promise<boolean>((resolve) => {
-      const timer = setTimeout(() => {
-        this.pendingApprovals.delete(id);
-        this.broadcastHost({ type: "approval.resolved", id, approved: false });
-        resolve(false);
-      }, 120_000);
-      timer.unref?.();
-      this.pendingApprovals.set(id, { resolve, timer, botId });
-      this.broadcastHost({
-        type: "approval.requested",
-        id,
-        botId,
-        tool,
-        risk,
-        input: preview,
-        createdAt: Date.now(),
-      });
-    });
-  }
-
-  resolveApproval(id: string, approved: boolean): void {
-    const workflow = this.workflowApprovals.get(id);
-    if (workflow) {
-      clearTimeout(workflow.timer);
-      this.workflowApprovals.delete(id);
-      workflow.resolve(approved);
-      this.broadcastHost({ type: "approval.resolved", id, approved });
-      return;
-    }
-    const pending = this.pendingApprovals.get(id);
-    if (!pending) throw new HttpError(404, "APPROVAL_NOT_FOUND", "approval not found");
-    clearTimeout(pending.timer);
-    this.pendingApprovals.delete(id);
-    pending.resolve(approved);
-    this.broadcastHost({ type: "approval.resolved", id, approved });
-  }
-
-  /** 定时/事件触发器启动工作流；返回运行 id 供运行记录关联。 */
-  async runWorkflowForTrigger(
-    workflowId: string,
-    trigger?: import("@hl/protocol").ScheduledTaskRunView["trigger"],
-    source?: { taskId: string; runId: string },
-  ): Promise<string> {
-    return await this.runWorkflow(workflowId, trigger, source);
-  }
-
-  async patchScheduledRun(
-    taskId: string,
-    runId: string,
-    patch: Partial<ScheduledTaskRunView>,
-  ): Promise<ScheduledTaskRunView | null> {
-    return await this.scheduledTasks.patchRun(taskId, runId, patch);
-  }
-
-  /** 工作流 agent 步骤复用定时任务的 Bot 执行路径，但不写定时任务运行记录。 */
-  async runWorkflowAgent(
-    botId: string,
-    prompt: string,
-    stepId: string,
-  ): Promise<{ status: "succeeded" | "failed"; summary?: string; error?: string }> {
-    const now = Date.now();
-    const task: ScheduledTaskRecord = {
-      id: "wf-" + stepId,
-      name: "工作流步骤",
-      prompt,
-      botId,
-      repeat: "once",
-      time: "00:00",
-      enabled: true,
-      nextRunAt: 0,
-      createdAt: now,
-      updatedAt: now,
-      runs: [],
-    };
-    const result = await this.executeScheduledTask(task, now, undefined, {
-      internal: true,
-      idPrefix: "wf",
-    });
-    return {
-      status: result.status === "succeeded" ? "succeeded" : "failed",
-      summary: result.summary,
-      error: result.error,
-    };
-  }
-
-  /** 人工卡点：复用审批事件与 API，但保留独立 id 与超时。 */
-  async requestWorkflowApproval(input: {
-    id: string;
-    runId: string;
-    stepId: string;
-    botId: string;
-    title: string;
-    context: string;
-    timeoutMs: number;
-  }): Promise<boolean> {
-    return await new Promise<boolean>((resolve) => {
-      const timer = setTimeout(() => {
-        this.workflowApprovals.delete(input.id);
-        this.broadcastHost({ type: "approval.resolved", id: input.id, approved: false });
-        resolve(false);
-      }, Math.min(Math.max(input.timeoutMs, 1_000), 2_147_000_000));
-      timer.unref?.();
-      this.workflowApprovals.set(input.id, {
-        runId: input.runId,
-        stepId: input.stepId,
-        resolve,
-        timer,
-      });
-      this.broadcastHost({
-        type: "approval.requested",
-        id: input.id,
-        botId: input.botId,
-        tool: input.title,
-        risk: "workflow",
-        input: input.context,
-        createdAt: Date.now(),
-        source: "workflow",
-        title: input.title,
-        workflowRunId: input.runId,
-        stepId: input.stepId,
-        context: input.context,
-      });
-    });
-  }
-
-  async dispatchWorkflowNotification(
-    event: {
-      kind: "workflow.finished" | "approval.requested";
-      title: string;
-      message: string;
-      status?: string;
-      workflowName: string;
-      stepLabel?: string;
-      summary?: string;
-      error?: string;
-      createdAt: number;
-    },
-    channels: NotificationChannel[] | undefined,
-  ): Promise<NotificationDeliveryView[]> {
-    return await notificationDispatcher.dispatch(event, channels, {
-      callConnector: (input) => this.notificationCallConnector(input),
-      resolveSecret: (ref) => this.notificationResolveSecret(ref),
-      startSkill: (botId, prompt) => this.notificationStartSkill(botId, prompt),
-      logger: this.logger,
-    });
-  }
-
-  /** 通知通道的执行边界：连接器调用、保险库解析与技能触发都从这里进入。 */
-  async notificationCallConnector(
-    input: ConnectorCallInput,
-  ): Promise<{ ok: boolean; error?: { message: string } }> {
-    return await this.connectors.call(input);
-  }
-
-  async notificationResolveSecret(ref: string): Promise<string | null> {
-    const value = await this.vault.resolve(ref);
-    if (value === null) return null;
-    const itemId = ref.startsWith("vault://") ? ref.slice("vault://".length).split("/")[0] ?? "" : "";
-    if (itemId) {
-      await this.vault
-        .recordUse({ itemId, botId: "automation", purpose: "notification" })
-        .catch(() => undefined);
-    }
-    return value;
-  }
-
-  async notificationStartSkill(botId: string, prompt: string): Promise<unknown> {
-    return await this.startTurn(botId, prompt, "notify-" + randomUUID(), { internal: true });
-  }
-
   private broadcastHost(event: HostEvent): void {
     for (const subscriber of [...this.hostSubscribers]) {
       try {
@@ -3663,73 +2166,6 @@ export class BotManager {
     };
   }
 
-  async inboxView(): Promise<InboxView> {
-    const entries = await this.inbox.list();
-    const unread: Record<string, number> = {};
-    let unreadTotal = 0;
-    for (const entry of entries) {
-      if (entry.read) continue;
-      unread[entry.botId] = (unread[entry.botId] ?? 0) + 1;
-      unreadTotal += 1;
-    }
-    const views: InboxEntryView[] = entries.map((entry) => ({
-      ...entry,
-      botName: this.states.get(entry.botId)?.profile.name,
-    }));
-    return { entries: views, unread, unreadTotal };
-  }
-
-  async markInboxRead(id?: string, botId?: string): Promise<InboxView> {
-    if (id) {
-      await this.inbox.markRead(id);
-    } else {
-      await this.inbox.markAllRead(botId);
-    }
-    await this.recomputeUnread();
-    this.broadcastHost({ type: "inbox.changed", id: id ?? botId ?? "*", action: "read" });
-    return this.inboxView();
-  }
-
-  /** Turn 结束时写入用户 Inbox：完成 → 回复；失败/中断 → 失败送达 */
-  private async appendInboxTurnEnd(
-    state: ConversationState,
-    turn: TurnView,
-    options: { read?: boolean } = {},
-  ): Promise<void> {
-    // 内部轮与委托目标轮的结果都会回到发起方对话，不该再制造未读
-    if (turn.internal || turn.forwardedBy) return;
-    const read = options.read ?? false;
-    const botName = state.profile.name;
-    const isFailure = turn.status !== "done";
-    const title = isFailure
-      ? `${botName} 未能完成回复（${turn.errorCode ?? turn.status}）`
-      : `${botName}：${(turn.assistant?.content ?? "").trim().split("\n")[0].slice(0, 60) || "已回复"}`;
-    let appended = false;
-    try {
-      await this.inbox.append({
-        id: "inbox-" + turn.id,
-        botId: turn.botId,
-        type: isFailure ? "failure" : "reply",
-        title,
-        turnId: turn.id,
-        createdAt: turn.endedAt ?? Date.now(),
-        read,
-      });
-      appended = true;
-    } catch {
-      // Inbox 落盘失败时不能只加内存计数，否则会出现没有条目的“幽灵未读”
-    }
-    if (!appended) return;
-    if (!read) {
-      this.inboxUnread.set(turn.botId, (this.inboxUnread.get(turn.botId) ?? 0) + 1);
-    }
-    this.broadcastHost({
-      type: "inbox.changed",
-      id: turn.botId,
-      action: read ? "read" : "appended",
-    });
-  }
-
   /** 前台 Turn 准入。逻辑在 turn-admission，startTurn 仍从这里进入。 */
   private async admitTurn(): Promise<void> {
     await this.turnAdmission.admit();
@@ -3743,324 +2179,6 @@ export class BotManager {
   /** Turn 结束时归还名额；后台 Turn 不在集合里，重复调用安全 */
   private releaseTurnSlot(turnId: string): void {
     this.turnAdmission.releaseTurnSlot(turnId);
-  }
-
-  /** 把异步事件写入目标 Bot 会话；忙时走 steer 队列，空闲时触发一次内部 Turn */
-  private async deliverAsyncNote(
-    botId: string,
-    content: string,
-    triggerPrompt: string,
-    logContext: Record<string, unknown> = {},
-  ): Promise<void> {
-    const state =
-      this.states.get(botId) ?? (await this.ensureState(botId).catch(() => null));
-    if (!state) return;
-    const eventContent = "[ASYNC_EVENT]\n" + content;
-    if (state.activeTurnId) {
-      // 目标正在和用户对话：写入 runtime 与落库，但不新开 Turn、不阻塞沟通。
-      state.runtime.appendContextMessage({ role: "user", content: eventContent });
-      state.record.messages.push({ role: "user", content: eventContent });
-      state.record.updatedAt = new Date().toISOString();
-      await this.saveNow(state);
-      this.broadcast(state, (seq) => ({
-        type: "conversation",
-        conversation: this.metaOf(state),
-        activeTurn: this.activeTurnOf(state),
-        lastSeq: seq,
-        seq,
-        epoch: this.epoch,
-      }));
-      return;
-    }
-    state.runtime.appendContextMessage({ role: "user", content: eventContent });
-    state.record.messages.push({ role: "user", content: eventContent });
-    state.record.updatedAt = new Date().toISOString();
-    await this.saveNow(state);
-    this.broadcast(state, (seq) => ({
-      type: "conversation",
-      conversation: this.metaOf(state),
-      activeTurn: null,
-      lastSeq: seq,
-      seq,
-      epoch: this.epoch,
-    }));
-    // 不自动开启新的主 Bot Turn：结果只作为事件进入会话，等下一次用户对话时转告，
-    // 避免打扰用户当前沟通。triggerPrompt/logContext 保留给未来可配置的主动转告策略。
-    void triggerPrompt;
-    void logContext;
-  }
-
-  private async runTurn(
-    state: ConversationState,
-    turn: TurnView,
-    input: string,
-    baseMessages: Message[],
-    controller: AbortController,
-    images: ImageInput[] = [],
-  ): Promise<void> {
-    let terminal = false;
-    try {
-      for await (const event of state.runtime.run(input, controller.signal, images)) {
-        if (event.type === "tool_result" && event.result.content) {
-          await this.store
-            .writeToolOutput(turn.botId, event.call.id, event.result.content)
-            .catch(() => undefined);
-        }
-        this.applyEvent(state, turn, event);
-        if (event.type === "done") {
-          terminal = true;
-          const usage = event.usage;
-          if (turn.assistant) turn.assistant.deliveryStatus = "delivered";
-          if (usage) {
-            state.record.usage.inputTokens += usage.inputTokens;
-            state.record.usage.outputTokens += usage.outputTokens;
-            if (usage.cacheReadTokens !== undefined) {
-              state.record.usage.cacheReadTokens =
-                (state.record.usage.cacheReadTokens ?? 0) + usage.cacheReadTokens;
-            }
-            if (usage.promptCacheMissTokens !== undefined) {
-              state.record.usage.promptCacheMissTokens =
-                (state.record.usage.promptCacheMissTokens ?? 0) + usage.promptCacheMissTokens;
-            }
-          }
-          const meta = this.runtimePromptMeta.get(state.runtime);
-          const runtimeMessages = state.runtime.getMessages();
-          this.logger?.({
-            event: "web.request.context",
-            botId: state.record.botId,
-            turnId: turn.id,
-            systemChars: meta?.systemChars ?? 0,
-            dynamicChars: state.runtime.contextOverheadChars(),
-            toolsChars: this.runtimeToolChars.get(state.runtime) ?? 0,
-            historyChars: messagesChars(runtimeMessages.slice(1)),
-            messages: runtimeMessages.length,
-            systemFingerprint: meta?.system ?? "",
-            toolsFingerprint: meta?.tools ?? "",
-            cacheReadTokens: usage?.cacheReadTokens ?? 0,
-            promptCacheMissTokens: usage?.promptCacheMissTokens ?? 0,
-            cacheHitRatio:
-              usage && usage.cacheReadTokens !== undefined && usage.inputTokens > 0
-                ? usage.cacheReadTokens / usage.inputTokens
-                : 0,
-          });
-          state.record.messages = state.runtime.snapshotMessages();
-          this.retrievalCache.invalidate();
-          // 在线只落待整合队列；提升事实与情景写入交给空闲 Worker
-          await this.enqueueConsolidation(state, turn);
-          turn.status = "done";
-          turn.endedAt = Date.now();
-          turn.usage = usage;
-          state.record.status = "idle";
-          state.record.updatedAt = new Date().toISOString();
-          state.record.clientTurns[turn.clientTurnId] = { turnId: turn.id, status: "done" };
-          state.activeTurnId = null;
-          this.releaseTurnSlot(turn.id);
-          // 先按跑完的实例换上挂起的 runtime，再落盘；观察者在这次让出之后就能看到新实例。
-          this.flushPendingRuntime(state);
-          await this.saveNow(state);
-          this.scheduleConsolidation(state);
-          await this.appendTurnEnd(state, turn);
-          await this.appendInboxTurnEnd(state, turn);
-          await this.completeDelegationBackfill(turn);
-          // Bot 可能在本 Turn 中更新了记忆文件
-          await this.afterTurnMemory(state, turn);
-          // 失败工具的教训自动进知识库，下次同类任务前能被检索到
-          await this.capturePitfalls(state, turn);
-          this.broadcastHost({
-            type: "bot.changed",
-            id: turn.botId,
-            action: "turn.ended",
-          });
-          this.broadcast(state, (seq) => ({
-            type: "turn.end",
-            turnId: turn.id,
-            status: "done",
-            usage,
-            seq,
-          }));
-          return;
-        }
-        if (event.type === "error") {
-          terminal = true;
-          await this.failTurn(
-            state,
-            turn,
-            baseMessages,
-            event.code ?? "PROVIDER_ERROR",
-            event.message,
-            event.retryable ?? false,
-            controller.signal.aborted,
-          );
-          return;
-        }
-      }
-      if (!terminal) {
-        await this.failTurn(
-          state,
-          turn,
-          baseMessages,
-          "INTERNAL",
-          "turn ended without a terminal event",
-          false,
-          controller.signal.aborted,
-        );
-      }
-    } catch (error) {
-      await this.failTurn(
-        state,
-        turn,
-        baseMessages,
-        controller.signal.aborted ? "ABORTED" : "INTERNAL",
-        error instanceof Error ? error.message : String(error),
-        false,
-        controller.signal.aborted,
-      );
-    } finally {
-      if (state.activeTurnId === turn.id) state.activeTurnId = null;
-      this.releaseTurnSlot(turn.id);
-      state.activeController = null;
-      state.activeRun = null;
-      // 成功/失败路径已经刷过一次；这里兜住中途抛错、挂起重建还没应用的情况。
-      // 插话续跑必须看到换过的 runtime，否则新 Turn 仍绑在旧配置上。
-      this.flushPendingRuntime(state);
-      await this.resumeLeftoverSteer(state, turn);
-    }
-  }
-
-  /** Turn 结束前仍未被 runtime 拉取的插话：从旧 Turn 移出，自动开一轮新 Turn */
-  private async resumeLeftoverSteer(
-    state: ConversationState,
-    turn: TurnView,
-  ): Promise<void> {
-    for (const [clientTurnId, turnId] of state.steerTurns) {
-      if (turnId === turn.id) state.steerTurns.delete(clientTurnId);
-    }
-    if (state.pendingSteer.length === 0) return;
-    const leftovers = state.pendingSteer.splice(0);
-    const ids = new Set(leftovers.map((message) => message.id));
-    if (turn.userMessages) {
-      turn.userMessages = turn.userMessages.filter((message) => !ids.has(message.id));
-      if (turn.userMessages.length === 0) delete turn.userMessages;
-    }
-    state.record.updatedAt = new Date().toISOString();
-    await this.saveNow(state);
-    this.broadcast(state, (seq) => ({
-      type: "conversation",
-      conversation: this.metaOf(state),
-      activeTurn: null,
-      lastSeq: state.seq,
-      epoch: this.epoch,
-      seq,
-    }));
-    const text = leftovers
-      .map((message) => message.content.trim())
-      .filter(Boolean)
-      .join("\n\n");
-    if (!text) return;
-    setTimeout(() => {
-      void this.startTurn(state.record.botId, text, "steer-" + randomUUID(), {
-        background: true,
-      }).catch((error) => {
-        this.logger?.({
-          event: "web.steer.resume.error",
-          botId: state.record.botId,
-          error: error instanceof Error ? error.message : String(error),
-        });
-      });
-    }, 0);
-  }
-
-  private async appendTurnEnd(state: ConversationState, turn: TurnView): Promise<void> {
-    await this.store
-      .appendLog(state.record.botId, { type: "turn.end", at: Date.now(), turn })
-      .catch((error) => {
-        this.logger?.({
-          event: "web.log.error",
-          botId: state.record.botId,
-          error: error instanceof Error ? error.message : String(error),
-        });
-      });
-  }
-
-  private applyEvent(state: ConversationState, turn: TurnView, event: RunEvent): void {
-    applyEventCtx(this as unknown as ConversationCtx, state, turn, event);
-  }
-
-  private async failTurn(
-    state: ConversationState,
-    turn: TurnView,
-    baseMessages: Message[],
-    code: string,
-    message: string,
-    retryable: boolean,
-    aborted: boolean,
-  ): Promise<void> {
-    // Provider 错误原文可能包含密钥特征或审核命中词，脱敏后再写入会话，
-    // 避免下一轮把同一段内容发回去，形成 400 自循环。
-    const safeMessage = redactSecrets(message);
-    turn.status = aborted ? "aborted" : "failed";
-    turn.endedAt = Date.now();
-    turn.errorCode = code;
-    turn.retryable = retryable;
-    if (turn.assistant) turn.assistant.deliveryStatus = "failed";
-    // 失败/中止不再把整轮抹掉：保留用户原话和一条失败摘要，让下一轮知道
-    // 上一轮尝试过什么、工作区里可能留下了哪些产物。否则 Bot 会重复探索，
-    // 甚至把上一轮自己写的文件当成别人创建的。
-    const partial = turn.assistant?.content?.trim() ?? "";
-    const note = failureContextNote(turn, code, safeMessage, aborted);
-    const userText = turn.user.content.trim()
-      ? turn.user.content
-      : turn.user.attachments?.length
-        ? "（本轮输入为附件：" + turn.user.attachments.map((item) => item.name).join("、") + "）"
-        : "（空输入）";
-    const keptMessages: Message[] = [
-      ...baseMessages,
-      { role: "user", content: userText },
-      { role: "assistant", content: partial ? `${partial}\n\n${note}` : note },
-    ];
-    // 没有收尾总结时也给界面一个可读说明，避免只显示“（无回复）”和错误码
-    if (!partial && turn.assistant) {
-      turn.assistant.content = `本轮未完成：${code}（${safeMessage}）`;
-    }
-    state.record.messages = keptMessages;
-    state.runtime.restoreMessages(keptMessages);
-    state.record.status = aborted ? "interrupted" : "failed";
-    state.record.updatedAt = new Date().toISOString();
-    state.record.clientTurns[turn.clientTurnId] = {
-      turnId: turn.id,
-      status: turn.status,
-      retryable,
-    };
-    state.activeTurnId = null;
-    this.releaseTurnSlot(turn.id);
-    // keptMessages 已经写回当前实例；挂起的重建要基于这份消息，而不是失败前的半截上下文。
-    this.flushPendingRuntime(state);
-    await this.saveNow(state);
-    await this.appendTurnEnd(state, turn);
-    await this.appendInboxTurnEnd(state, turn);
-    await this.completeDelegationBackfill(turn);
-    await this.capturePitfalls(state, turn);
-    this.broadcastHost({
-      type: "bot.changed",
-      id: turn.botId,
-      action: "turn.ended",
-    });
-    this.broadcast(state, (seq) => ({
-      type: "turn.end",
-      turnId: turn.id,
-      status: turn.status,
-      errorCode: code,
-      seq,
-    }));
-    if (!aborted) {
-      this.logger?.({
-        event: "web.turn.error",
-        botId: state.record.botId,
-        turnId: turn.id,
-        code,
-        message,
-      });
-    }
   }
 
   private broadcast(state: ConversationState, make: (seq: number) => ServerEvent): void {
@@ -4084,68 +2202,10 @@ function isInsidePath(target: string, base: string): boolean {
   return rel === "" || (!rel.startsWith("..") && !path.isAbsolute(rel));
 }
 
-/** 失败轮次的工具摘要：只保留次数和最后一步，避免把 33 条记录全量塞回上下文 */
-function failureContextNote(
-  turn: TurnView,
-  code: string,
-  message: string,
-  aborted: boolean,
-): string {
-  const counts = new Map<string, number>();
-  for (const tool of turn.tools) {
-    counts.set(tool.name, (counts.get(tool.name) ?? 0) + 1);
-  }
-  const toolLine = [...counts.entries()]
-    .sort((a, b) => b[1] - a[1])
-    .map(([name, count]) => `${name}×${count}`)
-    .join("、");
-  const last = turn.tools[turn.tools.length - 1];
-  const lines = [
-    `[上一轮未完成] ${aborted ? "已中止" : "失败"}：${code}（${message}）`,
-    toolLine ? `已执行工具：${toolLine}` : "",
-    last ? `最后一步：${last.name} ${(last.summary ?? "").slice(0, 200)}` : "",
-    "本轮的工作区改动可能仍然存在；继续前先用 git status / ls 核对，不要假设这些文件是其他人创建的。",
-  ];
-  return lines.filter(Boolean).join("\n");
-}
-
 function formatBytes(size: number): string {
   if (size < 1024) return size + " B";
   if (size < 1024 * 1024) return (size / 1024).toFixed(1) + " KB";
   return (size / (1024 * 1024)).toFixed(1) + " MB";
-}
-
-/** 从模型输出里取出踩坑提案，容忍 Markdown 代码块包裹和多余文字 */
-function parsePitfallProposals(
-  text: string,
-): Array<{ title: string; body: string; mode?: string; tags: string[] }> {
-  const match = /\[[\s\S]*\]/.exec(text);
-  if (!match) return [];
-  let parsed: unknown;
-  try {
-    parsed = JSON.parse(match[0]);
-  } catch {
-    return [];
-  }
-  if (!Array.isArray(parsed)) return [];
-  return parsed
-    .filter(
-      (item): item is { title: string; body: string; mode?: unknown; tags?: unknown } =>
-        Boolean(item) &&
-        typeof item === "object" &&
-        typeof (item as { title?: unknown }).title === "string" &&
-        typeof (item as { body?: unknown }).body === "string",
-    )
-    .slice(0, 3)
-    .map((item) => ({
-      title: item.title.trim().slice(0, 80),
-      body: item.body.trim().slice(0, 4_000),
-      mode: typeof item.mode === "string" ? item.mode : undefined,
-      tags: Array.isArray(item.tags)
-        ? item.tags.filter((tag): tag is string => typeof tag === "string").slice(0, 5)
-        : [],
-    }))
-    .filter((item) => item.title.length > 0 && item.body.length > 0);
 }
 
 /** 从回复或工具输出里提取工作区文件的相对路径（兼容 Markdown 链接与裸链接） */
@@ -4175,20 +2235,6 @@ function turnFilesNote(files: TurnFileView[] | undefined): string {
   return "\n\n产出文件（可直接下载）：\n" + lines.join("\n");
 }
 
-/** 附件以 manifest 形式进入模型输入；文件本身留在 workspace，由工具按需读取 */
-function attachmentManifest(attachments: AttachmentView[]): string {
-  if (attachments.length === 0) return "";
-  const lines = attachments.map(
-    (item, index) =>
-      `${index + 1}. ${item.name} (${item.mime}, ${formatBytes(item.size)}) → ${item.path}`,
-  );
-  return (
-    "\n\n[附件]\n" +
-    lines.join("\n") +
-    "\n请按相对 workspace 路径读取这些文件（必要时交给编码执行手）。"
-  );
-}
-
 
 // 分层门面：知识库 / Vault / 技能 / MCP 等 API 分散在 manager/ 下，
 // 这里通过原型装配挂回 BotManager，保持对外调用方式不变。
@@ -4197,6 +2243,14 @@ export interface BotManager
     VaultApi,
     SkillsApi,
     McpApi,
+    BotViews,
+    ConsolidationRunner,
+    InboxApi,
+    Approvals,
+    WorkflowGlue,
+    TurnRunner,
+    BotAdmin,
+    TurnStart,
     CollaborationTools,
     MemoryTools,
     KnowledgeTools,
@@ -4220,6 +2274,14 @@ Object.assign(
   vaultApi,
   skillsApi,
   mcpApi,
+  botViews,
+  consolidationRunner,
+  inboxApi,
+  approvals,
+  workflowGlue,
+  turnRunner,
+  botAdmin,
+  turnStart,
   collaborationTools,
   memoryTools,
   knowledgeTools,

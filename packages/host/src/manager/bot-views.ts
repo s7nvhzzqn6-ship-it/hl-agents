@@ -1,0 +1,368 @@
+import { existsSync } from "node:fs";
+import path from "node:path";
+import type { Tool } from "@hl/agent-core";
+import type { AppConfig } from "@hl/harness";
+import { runtimeWorkspace } from "@hl/harness";
+import type {
+  BotDetail,
+  BotLastTurn,
+  BotPhase,
+  BotSettingsView,
+  BotSummary,
+  CodeAgentProviderView,
+  ConnectorView,
+  SettingsView,
+  SkillSummaryView,
+  TurnView,
+  WebMeta,
+  WorkspaceEnvironment,
+} from "@hl/protocol";
+import { DEFAULT_BOT_ID } from "../bots.ts";
+import type { ConversationState } from "../manager.ts";
+import { availableWorkspaceEnv, type BotSettings, type ModelEntry } from "../settings.ts";
+import { HttpError } from "./errors.ts";
+
+type ToolSummary = { name: string; risk: string; description: string };
+
+/** 只读视图需要的 BotManager 能力；不包含任何写操作。 */
+interface Ctx {
+  config: AppConfig;
+  states: Map<string, ConversationState>;
+  inboxUnread: Map<string, number>;
+  defaults: {
+    maxSteps: number;
+    maxToolCalls: number;
+    workspace: string;
+    workspaceEnv: WorkspaceEnvironment;
+    hostName: string;
+    uiFontSize: "sm" | "md" | "lg";
+    uiTheme: "light" | "dark" | "system";
+  };
+  model: string;
+  models: ModelEntry[];
+  fallbackModel: string;
+  maxContextChars: number;
+  metaHarness: { registry: { list(): Tool[] } };
+  skills: { wslSupported(): boolean };
+  soulCache: Map<string, string>;
+  connectorViewsCache: ConnectorView[];
+  codeAgentViews: CodeAgentProviderView[];
+  mcp: {
+    status(): Array<{
+      name: string;
+      transport: "http" | "stdio";
+      state: "connected" | "connecting" | "error";
+      tools: unknown[];
+    }>;
+    toolSummaries(): Tool[];
+  };
+  allowBash: boolean;
+  activeTurnOf(state: ConversationState): TurnView | null;
+  modelEntry(name: string): ModelEntry;
+  availableSkillsFor(profile: BotSettings, env?: WorkspaceEnvironment): SkillSummaryView[];
+  enabledSkillsFor(profile: BotSettings, env?: WorkspaceEnvironment): string[];
+  enabledMcpServersFor(profile: BotSettings): string[];
+  enabledMcpToolsFor(profile: BotSettings): string[];
+  enabledConnectorsFor(profile: BotSettings): string[];
+  connectorPackageDefinitions(): Array<{
+    id: string;
+    tools: Array<{ name: string; risk: string; description?: string }>;
+  }>;
+  buildDelegateTools(botId: string): Tool[];
+  buildNoteTools(botId: string): Tool[];
+  buildHistoryTools(botId: string): Tool[];
+  buildKnowledgeTools(botId: string): Tool[];
+  buildAdminTools(): Tool[];
+}
+
+/** 侧栏头像只吃「现在在做什么」；完成/失败展示交给客户端结合 lastTurn 处理 */
+function botPulse(active: TurnView | undefined): BotPhase {
+  if (!active) return "idle";
+  if (active.tools.some((tool) => tool.state === "running")) return "working";
+  return "thinking";
+}
+
+function lastTurnOf(state: ConversationState): BotLastTurn | undefined {
+  for (let index = state.record.turns.length - 1; index >= 0; index -= 1) {
+    const turn = state.record.turns[index];
+    if (!turn || turn.status === "running" || !turn.endedAt) continue;
+    return {
+      id: turn.id,
+      status: turn.status,
+      endedAt: turn.endedAt,
+      ...(turn.errorCode ? { errorCode: turn.errorCode } : {}),
+    };
+  }
+  return undefined;
+}
+
+/** 该 Bot 可选的全部工具（含协作/管理工具） */
+function availableToolsFor(ctx: Ctx, botId: string): ToolSummary[] {
+  const core = [
+    { name: "read", risk: "read", description: "读取文件" },
+    { name: "write", risk: "write", description: "写入文件" },
+    { name: "edit", risk: "write", description: "编辑文件（唯一 old_string）" },
+    { name: "http_request", risk: "write", description: "受控 HTTP 请求，支持 vaultRefs" },
+    { name: "browser", risk: "read", description: "读取网页标题与正文，支持 vaultRefs" },
+    { name: "web_search", risk: "read", description: "联网搜索，返回标题、链接与摘要" },
+    { name: "workspace_search", risk: "read", description: "在工作区文件里按关键词定位代码与文档" },
+    { name: "image_generate", risk: "write", description: "根据提示词生成图片并保存到工作区" },
+    ...(ctx.allowBash
+      ? [{ name: "bash", risk: "destructive", description: "在 workspace 内执行命令" }]
+      : []),
+  ];
+  const collaboration = [
+    ...ctx.buildDelegateTools(botId),
+    ...ctx.buildNoteTools(botId),
+    ...ctx.buildHistoryTools(botId),
+    ...ctx.buildKnowledgeTools(botId),
+    ...(botId === DEFAULT_BOT_ID ? ctx.buildAdminTools() : []),
+  ];
+  const extra = collaboration.map((tool) => ({
+    name: tool.name,
+    risk: tool.risk,
+    description: tool.description ?? "",
+  }));
+  const profile = ctx.states.get(botId)?.profile;
+  const codeOnly = profile?.codeAgent?.codeOnly === true;
+  return [
+    ...core,
+    ...extra,
+    ...(codeOnly
+      ? []
+      : ctx.mcp.toolSummaries().map((tool) => ({
+          name: tool.name,
+          risk: tool.risk,
+          description: tool.description ?? "",
+        }))),
+    ...(codeOnly
+      ? []
+      : ctx
+          .connectorPackageDefinitions()
+          .filter((pkg) => ctx.enabledConnectorsFor(profile ?? ({} as BotSettings)).includes(pkg.id))
+          .flatMap((pkg) =>
+            pkg.tools.map((tool) => ({
+              name: tool.name,
+              risk: tool.risk,
+              description: tool.description ?? "",
+            })),
+          )),
+    ...(ctx.states.get(botId)?.profile.codeAgent
+      ? [
+          { name: "code_task", risk: "destructive", description: "把编码任务派给挂载的执行手" },
+          { name: "code_status", risk: "read", description: "查看执行手任务状态" },
+          { name: "code_redirect", risk: "write", description: "运行中追加指令（当前不支持，需先取消再重派）" },
+          { name: "code_cancel", risk: "write", description: "终止当前编码任务" },
+        ]
+      : []),
+  ];
+}
+
+export const botViews = {
+  botSummaries(this: Ctx): BotSummary[] {
+    const summaries: BotSummary[] = [];
+    for (const state of this.states.values()) {
+      const active = this.activeTurnOf(state);
+      const unread = this.inboxUnread.get(state.record.botId) ?? 0;
+      const lastTurn = lastTurnOf(state);
+      summaries.push({
+        id: state.record.botId,
+        name: state.profile.name,
+        ...(state.profile.avatar ? { avatar: state.profile.avatar } : {}),
+        alias: state.record.botId === DEFAULT_BOT_ID ? "main" : "worker",
+        group: state.group,
+        status: "active",
+        runtime: active ? "running" : "sleeping",
+        phase: botPulse(active ?? undefined),
+        ...(lastTurn ? { lastTurn } : {}),
+        unread,
+        currentActivity: active
+          ? {
+              kind: "turn",
+              id: active.id,
+              title: active.user.content.slice(0, 80) || active.user.attachments?.[0]?.name,
+            }
+          : undefined,
+        lastActiveAt: state.record.updatedAt,
+      });
+    }
+    summaries.sort((a, b) =>
+      a.id === DEFAULT_BOT_ID ? -1 : b.id === DEFAULT_BOT_ID ? 1 : a.id.localeCompare(b.id),
+    );
+    return summaries;
+  },
+
+  botDetail(this: Ctx, botId: string): BotDetail {
+    const state = this.states.get(botId);
+    if (!state) {
+      throw new HttpError(404, "BOT_NOT_FOUND", "bot not found");
+    }
+    const active = this.activeTurnOf(state);
+    const lastTurn = lastTurnOf(state);
+    return {
+      id: botId,
+      name: state.profile.name,
+      ...(state.profile.avatar ? { avatar: state.profile.avatar } : {}),
+      alias: botId === DEFAULT_BOT_ID ? "main" : "worker",
+      group: state.group,
+      status: "active",
+      runtime: active ? "running" : "sleeping",
+      phase: botPulse(active ?? undefined),
+      ...(lastTurn ? { lastTurn } : {}),
+      unread: this.inboxUnread.get(botId) ?? 0,
+      currentActivity: active
+        ? {
+            kind: "turn",
+            id: active.id,
+            title: active.user.content.slice(0, 80) || active.user.attachments?.[0]?.name,
+          }
+        : undefined,
+      lastActiveAt: state.record.updatedAt,
+      model: state.profile.model,
+      workspace: state.profile.workspace,
+      configPath: this.config.configPath,
+      trust: "owner",
+      tools: this.metaHarness.registry.list().map((tool) => ({
+        name: tool.name,
+        risk: tool.risk,
+        description: tool.description,
+      })),
+    };
+  },
+
+  meta(this: Ctx): WebMeta {
+    return {
+      apiVersion: 1,
+      uiFontSize: this.defaults.uiFontSize,
+      uiTheme: this.defaults.uiTheme,
+      model: this.model,
+      maxContextChars: this.maxContextChars,
+      host: {
+        id: "local",
+        name: this.defaults.hostName,
+        version: "0.0.0",
+        os: process.platform,
+      },
+      tools: this.metaHarness.registry.list().map((tool) => ({
+        name: tool.name,
+        risk: tool.risk,
+        description: tool.description,
+      })),
+    };
+  },
+
+  /** 全局设置视图（左下角入口）：模型条目 + 通用默认值 */
+  settingsView(this: Ctx): SettingsView {
+    const entry = this.modelEntry(this.model);
+    const wslSupported = this.skills.wslSupported();
+    return {
+      models: this.models.map((model) => ({
+        name: model.name,
+        provider: model.provider,
+        model: model.model,
+        baseUrl: model.baseUrl,
+        hasApiKey:
+          model.provider === "ollama" ||
+          Boolean(model.apiKey ?? (model.provider === "deepseek" ? this.config.apiKey : "")),
+      })),
+      model: this.model,
+      provider: entry.provider,
+      maxSteps: this.defaults.maxSteps,
+      maxToolCalls: this.defaults.maxToolCalls,
+      defaultWorkspace: this.defaults.workspace,
+      defaultWorkspaceEnv: availableWorkspaceEnv(this.defaults.workspaceEnv, {
+        platform: process.platform,
+        wslSupported,
+      }),
+      hostPlatform: process.platform,
+      wslSupported,
+      hostName: this.defaults.hostName,
+      fallbackModel: this.fallbackModel,
+      uiFontSize: this.defaults.uiFontSize,
+      uiTheme: this.defaults.uiTheme,
+      context: "auto-summary",
+    };
+  },
+
+  /** 该 Bot 可选工具；设置 API 过滤无效工具时复用。 */
+  availableToolsFor(
+    this: Ctx,
+    botId: string,
+  ): Array<{ name: string; risk: string; description: string }> {
+    return availableToolsFor(this, botId);
+  },
+
+  /** 每 Bot 设置视图（右键 Bot 卡片） */
+  botSettingsView(this: Ctx, botId: string): BotSettingsView {
+    const state = this.states.get(botId);
+    if (!state) throw new HttpError(404, "BOT_NOT_FOUND", "bot not found");
+    const groups = Array.from(
+      new Set(
+        [...this.states.values()]
+          .map((entry) => entry.group?.trim())
+          .filter((group): group is string => Boolean(group)),
+      ),
+    ).sort((a, b) => a.localeCompare(b, "zh-CN"));
+    const skillsWslSupported = this.skills.wslSupported();
+    return {
+      botId,
+      name: state.profile.name,
+      ...(state.profile.avatar ? { avatar: state.profile.avatar } : {}),
+      group: state.group,
+      groups,
+      workspace: state.profile.workspace,
+      workspaceEnv: availableWorkspaceEnv(state.profile.workspaceEnv ?? "windows", {
+        platform: process.platform,
+        wslSupported: skillsWslSupported,
+      }),
+      hostPlatform: process.platform,
+      model: state.profile.model,
+      models: this.models.map((entry) => entry.name),
+      maxSteps: state.profile.maxSteps,
+      maxToolCalls: state.profile.maxToolCalls,
+      contextChars: state.profile.contextChars,
+      reasoningEffort: state.profile.reasoningEffort,
+      context: "auto-summary",
+      soul: this.soulCache.get(botId) ?? "",
+      availableTools: availableToolsFor(this, botId),
+      enabledTools: state.profile.enabledTools ?? availableToolsFor(this, botId).map((t) => t.name),
+      availableSkills: this.availableSkillsFor(state.profile, "windows"),
+      enabledSkills: this.enabledSkillsFor(state.profile, "windows"),
+      skillDirs: state.profile.skillDirs ?? [],
+      skillsWslSupported,
+      availableSkillsWsl: skillsWslSupported
+        ? this.availableSkillsFor(state.profile, "wsl")
+        : [],
+      enabledSkillsWsl: this.enabledSkillsFor(state.profile, "wsl"),
+      skillDirsWsl: state.profile.skillDirsWsl ?? [],
+      availableMcpServers: this.mcp.status().map((status) => ({
+        name: status.name,
+        transport: status.transport,
+        state: status.state,
+        toolCount: status.tools.length,
+      })),
+      enabledMcpServers: this.enabledMcpServersFor(state.profile),
+      enabledMcpTools: this.enabledMcpToolsFor(state.profile),
+      availableConnectors: this.connectorViewsCache.filter(
+        (view) => view.enabled && view.trusted,
+      ),
+      enabledConnectors: this.enabledConnectorsFor(state.profile),
+      availableCodeAgents: this.codeAgentViews,
+      codeAgent: state.profile.codeAgent ?? null,
+      codeAgentCapabilities: state.profile.codeAgentCapabilities ?? {},
+      codeAgentCapabilitiesWsl: state.profile.codeAgentCapabilitiesWsl ?? {},
+      codeAgentWorkspaceReady: existsSync(
+        path.join(
+          runtimeWorkspace(state.profile.workspace, state.profile.workspaceEnv ?? "windows"),
+          ".git",
+        ),
+      ),
+    };
+  },
+};
+
+export type BotViews = {
+  [K in keyof typeof botViews]: (
+    ...args: Parameters<(typeof botViews)[K]>
+  ) => ReturnType<(typeof botViews)[K]>;
+};

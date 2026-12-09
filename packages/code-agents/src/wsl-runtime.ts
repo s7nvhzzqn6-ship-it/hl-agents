@@ -131,13 +131,29 @@ export function agentSpawnSpec(input: {
       },
     };
   }
+  const command = quoteForShell(input.exe);
+  // Windows 上 .cmd 包装脚本必须过 shell 才能启动。shell 模式下 child_process 本就会把
+  // command 与 args 用空格拼成一条命令行，但「带 args 数组」会触发 Node 22+ 的 DEP0190；
+  // 这里提前拼好，实际传给 cmd.exe 的内容完全一致。
+  if (process.platform === "win32") {
+    return {
+      command: [command, ...input.args].join(" "),
+      args: [],
+      options: {
+        cwd: input.cwd,
+        env: input.env ?? process.env,
+        shell: true,
+        windowsHide: true,
+      },
+    };
+  }
   return {
-    command: quoteForShell(input.exe),
+    command,
     args: input.args,
     options: {
       cwd: input.cwd,
       env: input.env ?? process.env,
-      shell: process.platform === "win32",
+      shell: false,
       windowsHide: true,
     },
   };

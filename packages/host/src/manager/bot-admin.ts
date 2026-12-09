@@ -1,0 +1,101 @@
+import { createHash } from "node:crypto";
+import type { BotSummary, HostEvent } from "@hl/protocol";
+import type { BotRegistry } from "../bots.ts";
+import type { ConversationState } from "../manager.ts";
+import { normalizeAvatar } from "../settings.ts";
+import { HttpError } from "./errors.ts";
+
+/** Bot 创建需要的 BotManager 能力。 */
+interface Ctx {
+  registry: BotRegistry;
+  ensureState(botId: string): Promise<ConversationState>;
+  broadcastHost(event: HostEvent): void;
+  botSummaries(): BotSummary[];
+}
+
+export const botAdmin = {
+  /**
+   * 创建 Bot。内部 id 规则（统一约定）：
+   * 1. 显式传 id 时优先使用，必须匹配 /^[a-z0-9][a-z0-9._-]*$/，重复直接 409；
+   * 2. 名字含 ASCII 时取 ASCII slug（Researcher → researcher）；
+   * 3. 纯中文名不再塌缩成 "bot"，改为 bot-<名字 sha256 前 8 位>，稳定且可区分；
+   * 4. 委派时用 id、中文名或 alias 都能命中（见 findDelegateTarget）。
+   */
+  async createBot(
+    this: Ctx,
+    input: {
+      name?: unknown;
+      alias?: unknown;
+      purpose?: unknown;
+      avatar?: unknown;
+      id?: unknown;
+      group?: unknown;
+    },
+  ): Promise<BotSummary> {
+    const name = typeof input.name === "string" ? input.name.trim() : "";
+    if (!name || name.length > 40) {
+      throw new HttpError(422, "INVALID_INPUT", "name must be 1..40 characters");
+    }
+    let group: string | undefined;
+    if (input.group !== undefined) {
+      if (typeof input.group !== "string" || input.group.trim().length > 40) {
+        throw new HttpError(422, "INVALID_INPUT", "group must be at most 40 characters");
+      }
+      group = input.group.trim() || undefined;
+    }
+    const explicit = typeof input.id === "string" ? input.id.trim().toLowerCase() : "";
+    if (explicit && !/^[a-z0-9][a-z0-9._-]*$/.test(explicit)) {
+      throw new HttpError(422, "INVALID_INPUT", "id 只能用小写字母、数字、点、下划线和连字符，且以字母或数字开头");
+    }
+    let base = explicit;
+    if (!base) {
+      base = name
+        .toLowerCase()
+        .replace(/[^a-z0-9._-]+/g, "-")
+        .replace(/^-+|-+$/g, "")
+        .slice(0, 32);
+      if (!base || !/^[a-z0-9]/.test(base)) {
+        base = "bot-" + createHash("sha256").update(name).digest("hex").slice(0, 8);
+      }
+    }
+    if (explicit && (await this.registry.get(base))) {
+      throw new HttpError(409, "BOT_ID_EXISTS", `bot id 已被占用：${base}`);
+    }
+    let id = base;
+    let n = 2;
+    while (await this.registry.get(id)) {
+      id = base + "-" + n;
+      n += 1;
+      if (n > 100) throw new HttpError(409, "INVALID_INPUT", "cannot derive unique bot id");
+    }
+    const bot = await this.registry.upsert({
+      id,
+      name,
+      alias:
+        typeof input.alias === "string" && input.alias.trim()
+          ? input.alias.trim()
+          : /[^\x00-\x7f]/.test(name)
+            ? name
+            : undefined,
+      purpose:
+        typeof input.purpose === "string" && input.purpose.trim()
+          ? input.purpose.trim()
+          : undefined,
+      group,
+    });
+    const state = await this.ensureState(bot.id);
+    const avatar = normalizeAvatar(input.avatar);
+    if (avatar) {
+      state.profile = { ...state.profile, avatar };
+      await state.botSettings.save(state.profile);
+    }
+    this.broadcastHost({ type: "bot.changed", id: bot.id, action: "created" });
+    return this.botSummaries().find((entry) => entry.id === bot.id)!;
+  },
+};
+
+export type BotAdmin = {
+  [K in keyof typeof botAdmin]: (
+    ...args: Parameters<(typeof botAdmin)[K]>
+  ) => ReturnType<(typeof botAdmin)[K]>;
+};

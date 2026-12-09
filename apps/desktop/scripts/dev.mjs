@@ -29,14 +29,21 @@ async function waitFor(url, timeoutMs = 30_000) {
   }
 }
 
-const vite = spawn(PNPM, ["--dir", "apps/web", "dev", "--host", "127.0.0.1", "--port", "5173", "--strictPort"], {
-  cwd: REPO_ROOT,
-  stdio: "inherit",
-  env: process.env,
-  detached: process.platform !== "win32",
-  // Node 22+ 不再允许直接 spawn .cmd，Windows 下交给 shell 解析
-  shell: process.platform === "win32",
-});
+// Node 22+ 不再允许直接 spawn .cmd，Windows 下必须交给 shell 解析；
+// 而 shell 模式下再传 args 数组会触发 DEP0190，所以自己拼成一条命令（等价于 Node 内部拼接）。
+const VITE_ARGS = ["--dir", "apps/web", "dev", "--host", "127.0.0.1", "--port", "5173", "--strictPort"];
+const VITE_VIA_SHELL = process.platform === "win32";
+const vite = spawn(
+  VITE_VIA_SHELL ? [PNPM, ...VITE_ARGS].join(" ") : PNPM,
+  VITE_VIA_SHELL ? [] : VITE_ARGS,
+  {
+    cwd: REPO_ROOT,
+    stdio: "inherit",
+    env: process.env,
+    detached: !VITE_VIA_SHELL,
+    shell: VITE_VIA_SHELL,
+  },
+);
 
 let exiting = false;
 function stopVite() {
@@ -96,9 +103,37 @@ if (existsSync(path.join(REPO_ROOT, ".hl", "config.yaml"))) {
   childEnv.HL_DESKTOP_CWD ??= REPO_ROOT;
 }
 
+/**
+ * Chromium 在 Windows 上枚举 NS_NLA（网络位置感知）命名空间失败时会刷
+ * `WSALookupServiceBegin failed with: 10108`——本机 NlaSvc 未运行时必然出现，
+ * 之后 Chromium 自动回落到轮询，功能不受影响，属于纯噪音，这里直接过滤掉。
+ * 想从根上消掉，需要用管理员权限启动 NlaSvc（网络位置感知）服务。
+ */
+const CHROMIUM_NOISE = /WSALookupServiceBegin failed with: 10108/;
+
+function forwardFiltered(stream, target) {
+  if (!stream) return;
+  let pending = "";
+  stream.setEncoding("utf8");
+  stream.on("data", (chunk) => {
+    pending += chunk;
+    const lines = pending.split(/\r?\n/);
+    pending = lines.pop() ?? "";
+    for (const line of lines) {
+      if (!CHROMIUM_NOISE.test(line)) target.write(line + "\n");
+    }
+  });
+  stream.on("end", () => {
+    if (pending && !CHROMIUM_NOISE.test(pending)) target.write(pending);
+  });
+}
+
 const child = spawn(electronPath, electronArgs, {
   cwd: PACKAGE_DIR,
-  stdio: "inherit",
+  stdio: ["inherit", "pipe", "pipe"],
   env: childEnv,
 });
-child.on("exit", (code) => shutdown(code ?? 0));
+forwardFiltered(child.stdout, process.stdout);
+forwardFiltered(child.stderr, process.stderr);
+// 用 close 而非 exit：保证管道里的日志先转发完再退出
+child.on("close", (code) => shutdown(code ?? 0));
