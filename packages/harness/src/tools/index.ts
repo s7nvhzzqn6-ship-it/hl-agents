@@ -15,6 +15,7 @@ export type {
 } from "./bash.ts";
 export { InputError, asObject, fail, truncateUtf8 } from "./input.ts";
 export { redactKeyword, redactSecrets } from "./redact.ts";
+export { createImageViewTool } from "./image-view.ts";
 export { PathFailure, resolveWorkspacePath, atomicWrite } from "./paths.ts";
 export {
   isWslUncPath,

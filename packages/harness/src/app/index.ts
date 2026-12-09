@@ -9,6 +9,7 @@ import {
   createEditTool,
   createHttpTool,
   createImageGenerateTool,
+  createImageViewTool,
   createReadTool,
   createWebSearchTool,
   createWorkspaceSearchTool,
@@ -98,6 +99,7 @@ export function createHarness(options: HarnessOptions): Harness {
     ? [options.memory.path.slice(0, options.memory.path.lastIndexOf("/"))]
     : [];
   register(createReadTool({ extraRoots }));
+  register(createImageViewTool({ extraRoots }));
   register(createWriteTool({ extraRoots }));
   register(createEditTool({ extraRoots }));
   register(

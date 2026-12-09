@@ -57,6 +57,8 @@ export interface RuntimeOptions {
 }
 
 const MAX_CONTEXT_BYTES = 64 * 1024;
+/** 工具图片注入消息的标记；快照时跳过，避免历史里留下无图占位 */
+const IMAGE_TOOL_MESSAGE_PREFIX = "[tool-image] ";
 
 export class AgentRuntime {
   private readonly provider: Provider;
@@ -190,10 +192,12 @@ export class AgentRuntime {
 
   snapshotMessages(): Message[] {
     // 图片是 base64 data URL，不写进会话快照；历史只保留文本与工具调用
-    return this.messages.map(({ images: _images, ...message }) => ({
-      ...message,
-      toolCalls: message.toolCalls?.map((call) => ({ ...call })),
-    }));
+    return this.messages
+      .filter((message) => !(message.role === "user" && message.content.startsWith(IMAGE_TOOL_MESSAGE_PREFIX)))
+      .map(({ images: _images, ...message }) => ({
+        ...message,
+        toolCalls: message.toolCalls?.map((call) => ({ ...call })),
+      }));
   }
 
   /** 后台事件注入：让下一轮模型能看到异步委派结果，不触发模型调用 */
@@ -366,6 +370,15 @@ export class AgentRuntime {
           toolCallId: call.id,
           content: formatToolMessage(result),
         });
+        // 工具读到的图片必须放进 user 消息：OpenAI 兼容协议只在 user 消息里
+        // 识别 image_url，tool 消息带图片会被丢弃，模型永远看不到。
+        if (result.images?.length) {
+          this.messages.push({
+            role: "user",
+            content: IMAGE_TOOL_MESSAGE_PREFIX + `${call.name} 读取的图片`,
+            images: result.images,
+          });
+        }
         yield { type: "tool_result", call, result };
       }
     }

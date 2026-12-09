@@ -1,4 +1,4 @@
-import type { ToolSchema } from "@hl/ai";
+import type { ImageInput, ToolSchema } from "@hl/ai";
 
 export type ToolRisk = "read" | "write" | "destructive";
 
@@ -8,6 +8,8 @@ export interface ToolResult {
   error?: { code: string; message: string; retryable: boolean };
   meta?: Record<string, unknown>;
   truncated?: boolean;
+  /** 工具读到的图片：runtime 会以 user 消息注入，让模型直接看到 */
+  images?: ImageInput[];
 }
 
 export interface ToolContext {

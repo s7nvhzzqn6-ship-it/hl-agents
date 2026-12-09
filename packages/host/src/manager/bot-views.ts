@@ -108,6 +108,7 @@ function availableToolsFor(ctx: Ctx, botId: string): ToolSummary[] {
     { name: "web_search", risk: "read", description: "联网搜索，返回标题、链接与摘要" },
     { name: "workspace_search", risk: "read", description: "在工作区文件里按关键词定位代码与文档" },
     { name: "image_generate", risk: "write", description: "根据提示词生成图片并保存到工作区" },
+    { name: "image_view", risk: "read", description: "查看工作区图片文件，把图片交给模型识别" },
     ...(ctx.allowBash
       ? [{ name: "bash", risk: "destructive", description: "在 workspace 内执行命令" }]
       : []),

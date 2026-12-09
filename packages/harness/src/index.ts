@@ -23,6 +23,7 @@ export {
   createBrowserTool,
   createEditTool,
   createImageGenerateTool,
+  createImageViewTool,
   createHttpTool,
   createReadTool,
   createWebSearchTool,
