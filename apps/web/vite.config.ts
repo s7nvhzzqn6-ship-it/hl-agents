@@ -10,11 +10,15 @@ export default defineConfig({
   plugins: [react(), tailwindcss()],
   resolve: {
     alias: [
-      // @hl/client 在 node_modules 里是 pnpm 安装时的陈旧副本，
-      // 开发时统一指向 workspace 源码，避免热更新读到旧代码。
+      // workspace 包一律指向源码：node_modules 里是 pnpm 安装时的陈旧副本，
+      // 新增导出后 Vite 预构建缓存也不会失效，按需加载会 import 到不存在的导出并整页白屏。
       {
         find: "@hl/client",
         replacement: fileURLToPath(new URL("../../packages/client/src", import.meta.url)),
+      },
+      {
+        find: "@hl/protocol",
+        replacement: fileURLToPath(new URL("../../packages/protocol/src", import.meta.url)),
       },
     ],
   },

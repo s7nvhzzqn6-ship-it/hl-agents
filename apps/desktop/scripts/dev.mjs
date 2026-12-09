@@ -128,12 +128,29 @@ function forwardFiltered(stream, target) {
   });
 }
 
-const child = spawn(electronPath, electronArgs, {
-  cwd: PACKAGE_DIR,
-  stdio: ["inherit", "pipe", "pipe"],
-  env: childEnv,
-});
-forwardFiltered(child.stdout, process.stdout);
-forwardFiltered(child.stderr, process.stderr);
-// 用 close 而非 exit：保证管道里的日志先转发完再退出
-child.on("close", (code) => shutdown(code ?? 0));
+// 主进程的「立即重启」用这个退出码请脚本重新拉起 Electron（见 apps/desktop/src/main.ts）：
+// 走 app.relaunch() 会脱离本脚本，导致脚本停掉 Vite、新窗口连不上前端。
+const SUPERVISED_RESTART_CODE = 75;
+childEnv.HL_DESKTOP_SUPERVISED = "1";
+
+function startElectron() {
+  const child = spawn(electronPath, electronArgs, {
+    cwd: PACKAGE_DIR,
+    stdio: ["inherit", "pipe", "pipe"],
+    env: childEnv,
+  });
+  forwardFiltered(child.stdout, process.stdout);
+  forwardFiltered(child.stderr, process.stderr);
+  // 用 close 而非 exit：保证管道里的日志先转发完再处理退出
+  child.on("close", (code) => {
+    if (exiting) return;
+    if (code === SUPERVISED_RESTART_CODE) {
+      log("桌面壳请求重启，重新拉起 Electron（Vite 保持运行）");
+      startElectron();
+      return;
+    }
+    shutdown(code ?? 0);
+  });
+}
+
+startElectron();

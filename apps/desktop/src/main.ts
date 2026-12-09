@@ -42,6 +42,14 @@ const WINDOW_TITLE = "HL Agents";
 /** 开发模式：界面走 Vite（热更新），仅内嵌模式有效 */
 const devUiUrl = process.env.HL_DESKTOP_UI_URL?.replace(/\/$/, "");
 
+/**
+ * 由 dev 脚本托管（scripts/dev.mjs 会设置该变量）。
+ * 这种模式下不能用 app.relaunch()：新进程会脱离脚本，脚本还会把 Vite 一起停掉。
+ * 改成用约定退出码请脚本重新拉起 Electron（见 hardQuit）。
+ */
+const supervisedByDevScript = process.env.HL_DESKTOP_SUPERVISED === "1";
+const SUPERVISED_RESTART_CODE = 75;
+
 let embeddedHost: RunningWebServer | null = null;
 let mainWindow: BrowserWindow | null = null;
 let connectWindow: BrowserWindow | null = null;
@@ -288,6 +296,11 @@ function hardQuit(relaunch: boolean): void {
   const closing = embeddedHost;
   embeddedHost = null;
   const finish = (): void => {
+    if (relaunch && supervisedByDevScript) {
+      // 开发模式下自己 relaunch 会丢掉 Vite 连接，交给 dev 脚本重新拉起
+      app.exit(SUPERVISED_RESTART_CODE);
+      return;
+    }
     if (relaunch) {
       // portable 版进程跑在临时解压目录，默认 relaunch 会指向会被清理的临时 exe；
       // 指定 PORTABLE_EXECUTABLE_FILE 让 Electron 在退出后启动原始便携包
