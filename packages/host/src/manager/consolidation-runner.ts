@@ -1,6 +1,6 @@
 import type { Provider } from "@hl/ai";
 import type { SkillAuthor } from "@hl/harness";
-import type { TurnView } from "@hl/protocol";
+import type { HostEvent, TurnView } from "@hl/protocol";
 import type { BotRegistry } from "../bots.ts";
 import type { ConsolidationItem, ConsolidationStore } from "../consolidation.ts";
 import type { RetrievalCache } from "../context-cache.ts";
@@ -28,6 +28,9 @@ import { promoteRunbookSkills, syncPromotedSkills, type SkillPromotionStore } fr
 import type { ConversationState } from "../manager.ts";
 import type { MemoryStore } from "../memory.ts";
 import type { ModelEntry } from "../settings.ts";
+import { applyProactiveItem, enqueueProactiveIfDue } from "../proactive-engine.ts";
+import type { ProactiveStore } from "../proactive.ts";
+import type { InboxStore } from "../store.ts";
 
 /** 整合任务需要的 BotManager 能力；只声明本模块实际使用的部分。 */
 interface Ctx {
@@ -44,8 +47,12 @@ interface Ctx {
   learningSkills: SkillPromotionStore;
   learningSkillOutcomes: SkillOutcomeStore;
   learningConfig: LearningConfigStore;
+  proactive: ProactiveStore;
+  inbox: InboxStore;
   memoryCache: Map<string, string>;
   retrievalCache: RetrievalCache;
+  broadcastHost(event: HostEvent): void;
+  recomputeUnread(): Promise<void>;
   logger?: (event: Record<string, unknown>) => void;
   isClosing(): boolean;
   track(task: Promise<unknown>): void;
@@ -125,6 +132,8 @@ function runConsolidation(ctx: Ctx, botId: string): Promise<void> {
             (await applyRememberItem(ctx, state, item, controller.signal)) || factsChanged;
         } else if (item.type === "reflect") {
           await applyReflectItem(ctx, state, item, controller.signal);
+        } else if (item.type === "suggest") {
+          await applyProactiveItem(ctx, state);
         } else {
           await applyTurnItem(ctx, state, item);
         }
@@ -615,7 +624,16 @@ export const consolidationRunner = {
     if (state.consolidationTimer) return;
     state.consolidationTimer = setTimeout(() => {
       state.consolidationTimer = null;
-      void consolidate(this, state.record.botId);
+      const botId = state.record.botId;
+      // 先消费既有队列（复盘优先），再入队主动思考，避免抢走同一个模型回复。
+      void consolidate(this, botId).finally(() => {
+        if (this.isClosing()) return;
+        void enqueueProactiveIfDue(this, state)
+          .then((added) => {
+            if (added) this.scheduleConsolidation(state);
+          })
+          .catch(() => undefined);
+      });
     }, 250);
     state.consolidationTimer.unref?.();
   },

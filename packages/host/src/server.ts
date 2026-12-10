@@ -1571,6 +1571,44 @@ async function routeApi(
       throw new HttpError(404, "NOT_FOUND", "not found");
     }
 
+    if (segments[3] === "proactive") {
+      // 主动建议：收件箱卡片读取、配置、采纳与忽略。
+      if (segments.length === 4 && method === "GET") {
+        sendJson(res, 200, await ctx.manager.proactiveView(botId));
+        return;
+      }
+      if (segments.length === 5 && segments[4] === "config" && method === "PATCH") {
+        const body = await readJson(req);
+        sendJson(
+          res,
+          200,
+          await ctx.manager.updateProactiveConfig(botId, {
+            enabled: typeof body.enabled === "boolean" ? body.enabled : undefined,
+            intervalMinutes:
+              typeof body.intervalMinutes === "number" ? body.intervalMinutes : undefined,
+            maxPerDay: typeof body.maxPerDay === "number" ? body.maxPerDay : undefined,
+          }),
+        );
+        return;
+      }
+      if (
+        segments.length === 6 &&
+        (segments[5] === "accept" || segments[5] === "dismiss") &&
+        method === "POST"
+      ) {
+        const id = decodeURIComponent(segments[4] ?? "");
+        sendJson(
+          res,
+          200,
+          segments[5] === "accept"
+            ? await ctx.manager.acceptProactiveSuggestion(botId, id)
+            : await ctx.manager.dismissProactiveSuggestion(botId, id),
+        );
+        return;
+      }
+      throw new HttpError(404, "NOT_FOUND", "not found");
+    }
+
     if (segments[3] === "learning") {
       // 自学习状态（只读）+ 开关 + SOUL 回滚；对话里不展示学习过程。
       if (segments.length === 4 && method === "GET") {

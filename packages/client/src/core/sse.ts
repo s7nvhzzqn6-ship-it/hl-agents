@@ -3,6 +3,7 @@ import type { HostEvent, ServerEvent } from "@hl/protocol";
 const HOST_EVENT_TYPES: ReadonlySet<HostEvent["type"]> = new Set([
   "bot.changed",
   "inbox.changed",
+  "proactive.changed",
   "work.changed",
   "proposal.changed",
   "vault.changed",

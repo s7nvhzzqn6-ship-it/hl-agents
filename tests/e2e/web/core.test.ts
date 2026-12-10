@@ -3117,7 +3117,11 @@ test("web: attachments upload into workspace and enter the model input", async (
     assert.equal(snap.turns[0]?.user.attachments?.[0]?.name, "hello.txt");
 
     const record = JSON.parse(
-      await readFile(path.join(dataDir, "bots", "main", "conversation.json"), "utf8"),
+      await waitForFile(
+        path.join(dataDir, "bots", "main", "conversation.json"),
+        "attachment conversation",
+        (text) => text.includes("[附件]"),
+      ),
     ) as { messages: Array<{ role: string; content: string }> };
     const userMessage = record.messages.find((message) => message.role === "user");
     assert.ok(userMessage);

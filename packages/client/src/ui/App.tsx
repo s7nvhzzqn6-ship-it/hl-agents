@@ -103,6 +103,7 @@ export function App() {
   const [workflowsOpen, setWorkflowsOpen] = useState(false);
   const [scheduledVersion, setScheduledVersion] = useState(0);
   const [workflowsVersion, setWorkflowsVersion] = useState(0);
+  const [proactiveVersion, setProactiveVersion] = useState(0);
   // 产物预览分栏面板
   const [artifactWindowOpen, setArtifactWindowOpen] = useState(false);
   const [artifactTabs, setArtifactTabs] = useState<ArtifactRef[]>([]);
@@ -201,6 +202,7 @@ export function App() {
     setVaultVersion,
     setScheduledVersion,
     setWorkflowsVersion,
+    setProactiveVersion,
   });
 
   const composer = useComposer({
@@ -1531,6 +1533,8 @@ export function App() {
           onClose={() => setSettingsOpen(false)}
           onLogout={() => void logout()}
           onChanged={() => void refreshAfterSettings()}
+          proactiveVersion={proactiveVersion}
+          currentBotId={botId}
           onOpenInboxTurn={(entryBotId, turnId) => {
             // 回复正文在 log.jsonl 里（conversation.json 只留最近几轮），
             // 所以打开历史对话框并定位到该 turn，而不是跳到可能为空的对话页。

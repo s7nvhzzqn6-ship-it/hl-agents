@@ -1,0 +1,137 @@
+import test from "node:test";
+import assert from "node:assert/strict";
+import { mkdtemp, readFile, rm } from "node:fs/promises";
+import os from "node:os";
+import path from "node:path";
+import {
+  LearningRuleStore,
+  LearningStore,
+  ProactiveStore,
+  collectProactiveSignals,
+  emptySessionState,
+  normalizeProactiveConfig,
+} from "@hl/host";
+
+test("proactive config normalizes limits and unlimited budgets", () => {
+  assert.deepEqual(normalizeProactiveConfig(null), {
+    enabled: true,
+    intervalMinutes: 30,
+    maxPerDay: 4,
+  });
+  assert.deepEqual(
+    normalizeProactiveConfig({ enabled: false, intervalMinutes: 1, maxPerDay: 0 }),
+    { enabled: false, intervalMinutes: 5, maxPerDay: 1 },
+  );
+  assert.deepEqual(normalizeProactiveConfig({ maxPerDay: -1 }), {
+    enabled: true,
+    intervalMinutes: 30,
+    maxPerDay: -1,
+  });
+});
+
+test("proactive signals observe other bots without acting on them", async () => {
+  const root = await mkdtemp(path.join(os.tmpdir(), "hl-proactive-bots-"));
+  try {
+    const inbox = {
+      list: async () => [
+        {
+          id: "inbox-comm-1",
+          botId: "comm",
+          type: "notice" as const,
+          title: "季度报告相关邮件已到",
+          createdAt: Date.now(),
+          read: false,
+        },
+      ],
+    };
+    const otherSession = emptySessionState();
+    otherSession.currentTopic = "季度报告";
+    const current = {
+      record: {
+        botId: "main",
+        turns: [
+          {
+            id: "turn-1",
+            botId: "main",
+            user: { content: "季度报告进展如何" },
+            status: "done",
+            startedAt: Date.now(),
+            endedAt: Date.now(),
+            tools: [],
+          },
+        ],
+      },
+      profile: { name: "主助手" },
+      sessionState: emptySessionState(),
+    };
+    const other = {
+      record: { botId: "comm", turns: [] },
+      profile: { name: "通信Bot" },
+      sessionState: otherSession,
+    };
+    const ctx = {
+      states: new Map([
+        ["main", current],
+        ["comm", other],
+      ]),
+      inbox,
+      learning: new LearningStore(root),
+      learningRules: new LearningRuleStore(root),
+      proactive: new ProactiveStore(root),
+    };
+    const signals = await collectProactiveSignals(
+      ctx as unknown as Parameters<typeof collectProactiveSignals>[0],
+      current as never,
+    );
+    const cross = signals.find((signal) => signal.id === "cross-bot");
+    assert.ok(cross);
+    assert.equal(cross.source, "bot");
+    assert.match(cross.text, /通信Bot/);
+    assert.match(cross.text, /只观察，不代为执行/);
+  } finally {
+    await rm(root, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 });
+  }
+});
+
+test("proactive store dedupes suggestions and reserves daily budget", async () => {
+  const root = await mkdtemp(path.join(os.tmpdir(), "hl-proactive-"));
+  try {
+    let now = Date.now();
+    const store = new ProactiveStore(root, () => new Date(now));
+    const draft = {
+      title: "整理季度报告",
+      detail: "汇总当前未完成事项并给出摘要",
+      reason: "会话状态里有明确下一步",
+      confidence: "high" as const,
+      source: "session" as const,
+      prompt: "整理季度报告并给出摘要",
+    };
+
+    const first = await store.add("main", [draft, { ...draft, title: " 整理季度报告 " }]);
+    assert.equal(first.length, 1);
+    const duplicate = await store.add("main", [draft]);
+    assert.equal(duplicate.length, 0);
+    assert.equal((await store.list("main")).length, 1);
+
+    assert.equal(await store.reserve("main", 1), true);
+    assert.equal(await store.reserve("main", 1), false);
+    assert.equal(await store.reserve("main", -1), true);
+    await store.finish("main", 120);
+    const budget = await store.readBudget("main");
+    assert.equal(budget.tokens, 120);
+    assert.ok(budget.calls >= 2);
+    assert.equal(await store.isDue("main", 30), false);
+    now += 31 * 60_000;
+    assert.equal(await store.isDue("main", 30), true);
+
+    const accepted = await store.setStatus("main", first[0]!.id, "accepted");
+    assert.equal(accepted?.status, "accepted");
+    assert.equal(await store.setStatus("main", first[0]!.id, "dismissed"), null);
+
+    const audit = await readFile(path.join(store.dir("main"), "audit.jsonl"), "utf8");
+    assert.match(audit, /"action":"created"/);
+    assert.match(audit, /"action":"accepted"/);
+  } finally {
+    await rm(root, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 });
+  }
+});

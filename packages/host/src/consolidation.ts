@@ -19,7 +19,7 @@ async function replaceFile(temp: string, file: string): Promise<void> {
   }
 }
 
-export type ConsolidationItemType = "turn" | "remember" | "reflect";
+export type ConsolidationItemType = "turn" | "remember" | "reflect" | "suggest";
 
 /**
  * 待整合队列：在线回合只落队列，空闲时由后台 Worker 提升事实、落情景事件。
@@ -242,7 +242,10 @@ function normalizeItem(raw: unknown): ConsolidationItem | null {
   const value = raw as Record<string, unknown>;
   const id = typeof value.id === "string" ? value.id : "";
   const type =
-    value.type === "turn" || value.type === "remember" || value.type === "reflect"
+    value.type === "turn" ||
+    value.type === "remember" ||
+    value.type === "reflect" ||
+    value.type === "suggest"
       ? value.type
       : null;
   const createdAt = typeof value.createdAt === "string" ? value.createdAt : "";

@@ -19,6 +19,7 @@ export function useHostSession({
   setVaultVersion,
   setScheduledVersion,
   setWorkflowsVersion,
+  setProactiveVersion,
 }: {
   botId: string;
   botIdRef: { current: string };
@@ -31,6 +32,7 @@ export function useHostSession({
   setVaultVersion: (value: number | ((current: number) => number)) => void;
   setScheduledVersion: (value: number | ((current: number) => number)) => void;
   setWorkflowsVersion: (value: number | ((current: number) => number)) => void;
+  setProactiveVersion: (value: number | ((current: number) => number)) => void;
 }) {
   const [snapshot, setSnapshot] = useState<ConversationSnapshot | null>(null);
   const [activeTurns, setActiveTurns] = useState<TurnView[]>([]);
@@ -228,6 +230,9 @@ export function useHostSession({
             }
           } else if (event.type === "inbox.changed") {
             refreshBotsSoon();
+            setProactiveVersion((value) => value + 1);
+          } else if (event.type === "proactive.changed") {
+            setProactiveVersion((value) => value + 1);
           } else if (event.type === "vault.changed") {
             setVaultVersion((value) => value + 1);
           } else if (event.type === "mcp.changed") {

@@ -69,6 +69,8 @@ export function GlobalSettingsDialog({
   onChanged,
   onOpenInboxTurn,
   initialSection = "general",
+  proactiveVersion = 0,
+  currentBotId = "",
 }: {
   meta: WebMeta;
   onClose: () => void;
@@ -78,6 +80,10 @@ export function GlobalSettingsDialog({
   onOpenInboxTurn?: (botId: string, turnId?: string) => void;
   /** 打开时落在哪一分区。保管库 / Skills / MCP / 连接器 / 收件箱留在本窗口右侧。 */
   initialSection?: SettingsSection;
+  /** 主动建议版本号；变化时刷新收件箱里的建议卡片。 */
+  proactiveVersion?: number;
+  /** 当前对话 Bot；收件箱里的主动思考开关作用于它。 */
+  currentBotId?: string;
   /** 保留给旧调用方；分区不再跳去主窗口。 */
   onOpenVault?: () => void;
   onOpenSkills?: () => void;
@@ -615,6 +621,8 @@ export function GlobalSettingsDialog({
               {section === "inbox" ? (
                 <InboxPanel
                   embedded
+                  refreshToken={proactiveVersion}
+                  currentBotId={currentBotId}
                   onClose={onClose}
                   onError={setError}
                   onOpenTurn={(botId, turnId) => {

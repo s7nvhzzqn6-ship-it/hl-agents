@@ -1,5 +1,10 @@
 import { useCallback, useEffect, useState } from "react";
-import type { InboxEntryView, InboxView } from "@hl/protocol";
+import type {
+  InboxEntryView,
+  InboxView,
+  ProactiveConfigView,
+  ProactiveSuggestionView,
+} from "@hl/protocol";
 import { api } from "../core/index.ts";
 import { DialogShell } from "./dialog-shell.tsx";
 import { CheckIcon, InboxIcon } from "./icons.tsx";
@@ -16,6 +21,20 @@ const TYPE_CLASS: Record<InboxEntryView["type"], string> = {
   question: "bg-amber-500/10 text-amber-700",
   failure: "bg-rose-500/10 text-rose-700",
   notice: "bg-zinc-500/10 text-zinc-600",
+};
+
+const SOURCE_LABEL: Record<ProactiveSuggestionView["source"], string> = {
+  session: "当前事务",
+  learning: "自我学习",
+  knowledge: "知识库",
+  skill: "技能",
+  bot: "其他 Bot",
+};
+
+const CONFIDENCE_LABEL: Record<ProactiveSuggestionView["confidence"], string> = {
+  high: "证据充分",
+  medium: "可参考",
+  low: "仅供参考",
 };
 
 function formatTime(ts: number): string {
@@ -36,6 +55,8 @@ export function InboxPanel({
   onOpenTurn,
   onError,
   embedded = false,
+  refreshToken = 0,
+  currentBotId = "",
 }: {
   onClose: () => void;
   /** 点条目打开对应 Bot 的历史，并定位到那条回复 */
@@ -43,8 +64,14 @@ export function InboxPanel({
   onError?: (message: string) => void;
   /** 放在设置窗口里时，用普通内容区渲染，不套自己的 DialogShell */
   embedded?: boolean;
+  /** 主动建议变化时由外部递增，刷新卡片内容 */
+  refreshToken?: number;
+  /** 当前 Bot；主动思考开关作用于它 */
+  currentBotId?: string;
 }) {
   const [view, setView] = useState<InboxView | null>(null);
+  const [suggestions, setSuggestions] = useState<Record<string, ProactiveSuggestionView>>({});
+  const [proactiveConfig, setProactiveConfig] = useState<ProactiveConfigView | null>(null);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
@@ -80,6 +107,101 @@ export function InboxPanel({
     [onError],
   );
 
+  const loadSuggestions = useCallback(async (entries: InboxEntryView[]) => {
+    const wanted = new Set(
+      entries.map((entry) => entry.suggestionId).filter((value): value is string => Boolean(value)),
+    );
+    if (wanted.size === 0) {
+      setSuggestions({});
+      return;
+    }
+    const byBot = new Map<string, InboxEntryView[]>();
+    for (const entry of entries) {
+      if (!entry.suggestionId) continue;
+      const list = byBot.get(entry.botId) ?? [];
+      list.push(entry);
+      byBot.set(entry.botId, list);
+    }
+    const next: Record<string, ProactiveSuggestionView> = {};
+    await Promise.all(
+      [...byBot.entries()].map(async ([botId, list]) => {
+        try {
+          const loaded = await api.proactive(botId);
+          for (const suggestion of loaded.suggestions) {
+            if (wanted.has(suggestion.id) && suggestion.status === "pending") {
+              next[suggestion.id] = suggestion;
+            }
+          }
+        } catch {
+          // 单个 Bot 的建议读取失败不影响收件箱其余条目
+        }
+      }),
+    );
+    setSuggestions(next);
+  }, []);
+
+  useEffect(() => {
+    void loadSuggestions(view?.entries ?? []);
+  }, [view, refreshToken, loadSuggestions]);
+
+  const actOnSuggestion = useCallback(
+    async (botId: string, id: string, action: "accept" | "dismiss") => {
+      setBusy(true);
+      try {
+        if (action === "accept") {
+          await api.acceptProactiveSuggestion(botId, id);
+          setView(await api.inbox());
+          onOpenTurn(botId);
+          onClose();
+        } else {
+          await api.dismissProactiveSuggestion(botId, id);
+          setView(await api.inbox());
+        }
+        setError(null);
+      } catch (err) {
+        const message = err instanceof Error ? err.message : String(err);
+        setError(message);
+        onError?.(message);
+      } finally {
+        setBusy(false);
+      }
+    },
+    [onClose, onError, onOpenTurn],
+  );
+
+  const loadProactiveConfig = useCallback(async () => {
+    if (!currentBotId) {
+      setProactiveConfig(null);
+      return;
+    }
+    try {
+      const loaded = await api.proactive(currentBotId);
+      setProactiveConfig(loaded.config);
+    } catch {
+      setProactiveConfig(null);
+    }
+  }, [currentBotId]);
+
+  useEffect(() => {
+    void loadProactiveConfig();
+  }, [loadProactiveConfig, refreshToken]);
+
+  const toggleProactive = useCallback(async () => {
+    if (!currentBotId || !proactiveConfig) return;
+    setBusy(true);
+    try {
+      setProactiveConfig(
+        await api.updateProactiveConfig(currentBotId, { enabled: !proactiveConfig.enabled }),
+      );
+    } catch (err) {
+      const message = err instanceof Error ? err.message : String(err);
+      setError(message);
+      onError?.(message);
+    } finally {
+      setBusy(false);
+    }
+  }, [currentBotId, onError, proactiveConfig]);
+
   const entries = view?.entries ?? [];
   const unreadTotal = view?.unreadTotal ?? 0;
 
@@ -87,8 +209,18 @@ export function InboxPanel({
     <div className="flex items-center justify-between gap-3">
       <span className="min-w-0 flex-1 truncate text-[11px] text-zinc-500">
         {unreadTotal > 0 ? `${unreadTotal} 条未读 · ` : ""}
-        这里只收无法写回对话的结果和需要你处理的失败，普通回复在对话历史里看。
+        需要你处理的失败，以及 Bot 主动发现的建议；普通回复仍在对话历史里。
       </span>
+      {currentBotId && proactiveConfig ? (
+        <button
+          type="button"
+          disabled={busy}
+          onClick={() => void toggleProactive()}
+          className="h-8 shrink-0 rounded-lg border border-black/10 px-3 text-[12px] text-zinc-700 transition hover:bg-black/[0.04] disabled:cursor-not-allowed disabled:opacity-40"
+        >
+          主动思考：{proactiveConfig.enabled ? "开启" : "暂停"}
+        </button>
+      ) : null}
       <button
         type="button"
         disabled={busy || unreadTotal === 0}
@@ -118,7 +250,9 @@ export function InboxPanel({
             </p>
           </div>
         ) : (
-          entries.map((entry) => (
+          entries.map((entry) => {
+            const suggestion = entry.suggestionId ? suggestions[entry.suggestionId] : undefined;
+            return (
             <div
               key={entry.id}
               className={
@@ -131,8 +265,8 @@ export function InboxPanel({
               <div className="flex items-start gap-2.5">
                 <span className="min-w-0 flex-1">
                   <span className="flex flex-wrap items-center gap-1.5">
-                    <span className={"shrink-0 rounded-full px-1.5 py-0.5 text-[10px] " + TYPE_CLASS[entry.type]}>
-                      {TYPE_LABEL[entry.type]}
+                    <span className={"shrink-0 rounded-full px-1.5 py-0.5 text-[10px] " + (suggestion ? "bg-violet-500/10 text-violet-700" : TYPE_CLASS[entry.type])}>
+                      {suggestion ? "主动建议" : TYPE_LABEL[entry.type]}
                     </span>
                     <span className="truncate text-[12px] font-medium text-zinc-900">
                       {entry.botName || entry.botId}
@@ -144,23 +278,57 @@ export function InboxPanel({
                   <span className="mt-1 block break-words text-[12px] leading-5 text-zinc-700">
                     {entry.title}
                   </span>
+                  {suggestion ? (
+                    <>
+                      <span className="mt-1 block break-words text-[11.5px] leading-5 text-zinc-600">
+                        {suggestion.detail}
+                      </span>
+                      <span className="mt-1 block break-words text-[10.5px] leading-4 text-zinc-500">
+                        理由：{suggestion.reason}
+                      </span>
+                      <span className="mt-1 block text-[10px] text-zinc-400">
+                        {SOURCE_LABEL[suggestion.source]} · {CONFIDENCE_LABEL[suggestion.confidence]} · 只有你点采纳才会执行
+                      </span>
+                    </>
+                  ) : null}
                   <span className="mt-1 block text-[10px] text-zinc-400">
                     {formatTime(entry.createdAt)}
                   </span>
                 </span>
                 <span className="flex shrink-0 flex-col gap-1.5">
-                  <button
-                    type="button"
-                    disabled={busy}
-                    onClick={() => {
-                      onOpenTurn(entry.botId, entry.turnId);
-                      onClose();
-                    }}
-                    className="rounded-lg border border-black/10 px-2 py-1 text-[11px] text-zinc-700 transition hover:bg-black/[0.04] disabled:opacity-40"
-                  >
-                    查看
-                  </button>
-                  {!entry.read ? (
+                  {suggestion ? (
+                    <>
+                      <button
+                        type="button"
+                        disabled={busy}
+                        onClick={() => void actOnSuggestion(entry.botId, suggestion.id, "accept")}
+                        className="rounded-lg bg-zinc-900 px-2 py-1 text-[11px] text-white transition hover:bg-zinc-700 disabled:opacity-40"
+                      >
+                        采纳并运行
+                      </button>
+                      <button
+                        type="button"
+                        disabled={busy}
+                        onClick={() => void actOnSuggestion(entry.botId, suggestion.id, "dismiss")}
+                        className="rounded-lg border border-black/10 px-2 py-1 text-[11px] text-zinc-600 transition hover:bg-black/[0.04] disabled:opacity-40"
+                      >
+                        忽略
+                      </button>
+                    </>
+                  ) : (
+                    <button
+                      type="button"
+                      disabled={busy}
+                      onClick={() => {
+                        onOpenTurn(entry.botId, entry.turnId);
+                        onClose();
+                      }}
+                      className="rounded-lg border border-black/10 px-2 py-1 text-[11px] text-zinc-700 transition hover:bg-black/[0.04] disabled:opacity-40"
+                    >
+                      查看
+                    </button>
+                  )}
+                  {!entry.read && !suggestion ? (
                     <button
                       type="button"
                       disabled={busy}
@@ -174,7 +342,8 @@ export function InboxPanel({
                 </span>
               </div>
             </div>
-          ))
+            );
+          })
         )}
     </div>
   );

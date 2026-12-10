@@ -26,6 +26,9 @@ import type {
   LanInfo,
   MemoryEpisodesView,
   MemoryFactsView,
+  ProactiveConfigView,
+  ProactiveSuggestionView,
+  ProactiveView,
   McpCatalogEntry,
   McpImportResultView,
   McpImportSourceView,
@@ -783,6 +786,40 @@ export const api = {
       method: "POST",
       body: JSON.stringify(input),
     }),
+  proactive: (botId: string): Promise<ProactiveView> =>
+    request<ProactiveView>("/api/bots/" + encodeURIComponent(botId) + "/proactive"),
+  updateProactiveConfig: (
+    botId: string,
+    patch: Partial<ProactiveConfigView>,
+  ): Promise<ProactiveConfigView> =>
+    request<ProactiveConfigView>(
+      "/api/bots/" + encodeURIComponent(botId) + "/proactive/config",
+      { method: "PATCH", body: JSON.stringify(patch) },
+    ),
+  acceptProactiveSuggestion: (
+    botId: string,
+    id: string,
+  ): Promise<ProactiveSuggestionView> =>
+    request<ProactiveSuggestionView>(
+      "/api/bots/" +
+        encodeURIComponent(botId) +
+        "/proactive/" +
+        encodeURIComponent(id) +
+        "/accept",
+      { method: "POST" },
+    ),
+  dismissProactiveSuggestion: (
+    botId: string,
+    id: string,
+  ): Promise<ProactiveSuggestionView> =>
+    request<ProactiveSuggestionView>(
+      "/api/bots/" +
+        encodeURIComponent(botId) +
+        "/proactive/" +
+        encodeURIComponent(id) +
+        "/dismiss",
+      { method: "POST" },
+    ),
   logout: (): Promise<void> => request<void>("/api/auth/logout", { method: "POST" }),
   connectors: (): Promise<{ connectors: ConnectorView[]; localDirs: string[] }> =>
     request<{ connectors: ConnectorView[]; localDirs: string[] }>("/api/connectors"),

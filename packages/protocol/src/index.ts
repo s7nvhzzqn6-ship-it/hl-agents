@@ -702,6 +702,11 @@ export type HostEvent =
         | "conversation.reset";
     }
   | { type: "inbox.changed"; id: string; action: "appended" | "read" }
+  | {
+      type: "proactive.changed";
+      id: string;
+      action: "created" | "accepted" | "dismissed" | "config";
+    }
   | { type: "work.changed"; id: string; action: string }
   | {
       type: "code_agent.update";
@@ -856,8 +861,46 @@ export interface InboxEntryView {
   type: "reply" | "question" | "failure" | "notice";
   title: string;
   turnId?: string;
+  /** 主动建议 id；有值时收件箱卡片展示采纳/忽略操作 */
+  suggestionId?: string;
   createdAt: number;
   read: boolean;
+}
+
+export interface ProactiveConfigView {
+  enabled: boolean;
+  /** 两次主动思考的最小间隔（分钟） */
+  intervalMinutes: number;
+  /** 每日最多产生多少条建议；-1 表示不限 */
+  maxPerDay: number;
+}
+
+export interface ProactiveBudgetView {
+  date: string;
+  calls: number;
+  tokens: number;
+  callLimit: number;
+}
+
+export interface ProactiveSuggestionView {
+  id: string;
+  botId: string;
+  title: string;
+  detail: string;
+  reason: string;
+  confidence: "high" | "medium" | "low";
+  source: "session" | "learning" | "knowledge" | "skill" | "bot";
+  status: "pending" | "accepted" | "dismissed";
+  /** 采纳后交给 Bot 的输入；无可执行动作时为空 */
+  prompt?: string;
+  createdAt: number;
+  updatedAt: number;
+}
+
+export interface ProactiveView {
+  config: ProactiveConfigView;
+  budget: ProactiveBudgetView;
+  suggestions: ProactiveSuggestionView[];
 }
 
 export interface ApiErrorBody {

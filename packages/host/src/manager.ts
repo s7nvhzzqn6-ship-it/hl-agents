@@ -82,6 +82,7 @@ import { StablePromptCache, RetrievalCache } from "./context-cache.ts";
 import { searchHistory } from "./history.ts";
 import { ConsolidationStore } from "./consolidation.ts";
 import { LearningStore, listTraces, type LearningRecallHit } from "./learning.ts";
+import { ProactiveStore } from "./proactive.ts";
 import { recallLessons } from "./learning-recall.ts";
 import { LearningPreferenceStore } from "./learning-preferences.ts";
 import { LearningConfigStore, LearningRuleStore, type LearningConfig } from "./learning-rules.ts";
@@ -164,6 +165,7 @@ import {
   type ConsolidationRunner,
 } from "./manager/consolidation-runner.ts";
 import { inboxApi, type InboxApi } from "./manager/inbox.ts";
+import { proactiveApi, type ProactiveApi } from "./manager/proactive-api.ts";
 import { approvals, type Approvals } from "./manager/approvals.ts";
 import { workflowGlue, type WorkflowGlue } from "./manager/workflow-glue.ts";
 import { turnRunner, type TurnRunner } from "./manager/turn-runner.ts";
@@ -268,6 +270,8 @@ interface ManagerOptions {
   consolidation: ConsolidationStore;
   /** 学习轨迹存储；省略时落在 bots 根目录 */
   learning?: LearningStore;
+  /** 主动建议存储；省略时落在 bots 根目录 */
+  proactive?: ProactiveStore;
   scheduledTasks: ScheduledTaskStore;
   workflows?: WorkflowStore;
   factProposals: FactProposalStore;
@@ -356,6 +360,8 @@ export class BotManager {
   private readonly consolidation: ConsolidationStore;
   /** 回合轨迹与显式反馈；只采集，不参与对话 */
   private readonly learning: LearningStore;
+  /** 主动思考产生的建议；与学习轨迹分开存储 */
+  private readonly proactive: ProactiveStore;
   /** 试用期规则、自动技能升级与学习开关 */
   private readonly learningRules: LearningRuleStore;
   private readonly learningPreferences: LearningPreferenceStore;
@@ -506,6 +512,7 @@ export class BotManager {
     this.episodes = options.episodes;
     this.consolidation = options.consolidation;
     this.learning = options.learning ?? new LearningStore(this.registry.root);
+    this.proactive = options.proactive ?? new ProactiveStore(this.registry.root);
     this.learningRules = new LearningRuleStore(this.registry.root);
     this.learningPreferences = new LearningPreferenceStore(this.registry.root);
     this.learningSkillOutcomes = new SkillOutcomeStore(this.registry.root);
@@ -2863,6 +2870,7 @@ export interface BotManager
     BotViews,
     ConsolidationRunner,
     InboxApi,
+    ProactiveApi,
     Approvals,
     WorkflowGlue,
     TurnRunner,
@@ -2896,6 +2904,7 @@ Object.assign(
   botViews,
   consolidationRunner,
   inboxApi,
+  proactiveApi,
   approvals,
   workflowGlue,
   turnRunner,

@@ -99,6 +99,8 @@ export interface InboxEntry {
   type: "reply" | "question" | "failure" | "notice";
   title: string;
   turnId?: string;
+  /** 关联的主动建议；收件箱卡片据此显示采纳/忽略 */
+  suggestionId?: string;
   createdAt: number;
   read: boolean;
 }
