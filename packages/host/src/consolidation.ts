@@ -138,6 +138,48 @@ export class ConsolidationStore {
     await this.serial(botId, run);
   }
 
+  /** 用户显式重试死信条目：清空失败状态，立刻回到待处理队列。 */
+  async retryDead(botId: string, ids: readonly string[]): Promise<number> {
+    if (ids.length === 0) return 0;
+    const retry = new Set(ids);
+    let changed = 0;
+    await this.serial(botId, async () => {
+      const file = this.filePath(botId);
+      let raw: string;
+      try {
+        raw = await readFile(file, "utf8");
+      } catch {
+        return;
+      }
+      const lines = raw
+        .split("\n")
+        .map((line) => {
+          if (!line.trim()) return "";
+          try {
+            const parsed = JSON.parse(line) as ConsolidationItem;
+            if (parsed.id && retry.has(parsed.id) && parsed.status === "dead") {
+              changed += 1;
+              return JSON.stringify({
+                ...parsed,
+                status: "pending",
+                attempts: 0,
+                lastError: undefined,
+                nextAttemptAt: undefined,
+              });
+            }
+            return line;
+          } catch {
+            return line;
+          }
+        })
+        .filter(Boolean);
+      const temp = file + "." + process.pid + "." + randomUUID() + ".tmp";
+      await writeFile(temp, lines.length ? lines.join("\n") + "\n" : "", { mode: 0o600 });
+      await replaceFile(temp, file);
+    });
+    return changed;
+  }
+
   /**
    * 处理失败：保留条目，记录尝试次数与退避时间；超过上限转死信，不再自动消费。
    * 这里不删除条目，避免一次模型/网络抖动永久丢失学习信号。

@@ -349,6 +349,20 @@ export class LearningRuleStore {
     });
   }
 
+  /** 用户显式淘汰单条规则；已物化到 SOUL 的规则需要走 SOUL 回滚一起处理。 */
+  async retire(botId: string, id: string): Promise<boolean> {
+    return await this.serial(botId, async () => {
+      const file = await this.read(botId);
+      const rule = file.rules.find((entry) => entry.id === id);
+      if (!rule || rule.status === "retired") return false;
+      rule.status = "retired";
+      rule.lastAt = this.now().toISOString();
+      file.updatedAt = rule.lastAt;
+      await atomicWriteJson(this.file(botId), file);
+      return true;
+    });
+  }
+
   /** 试用规则注入：只进当前轮动态上下文，带固定免责声明。 */
   async injectionFor(
     botId: string,

@@ -1593,6 +1593,39 @@ async function routeApi(
         sendJson(res, 200, { result: await ctx.manager.rollbackLearnedSoul(botId) });
         return;
       }
+      if (segments.length === 6 && segments[4] === "traces" && method === "GET") {
+        sendJson(res, 200, {
+          trace: await ctx.manager.learningTrace(botId, decodeURIComponent(segments[5]!)),
+        });
+        return;
+      }
+      if (
+        segments.length === 7 &&
+        segments[4] === "dead-letters" &&
+        segments[6] === "retry" &&
+        method === "POST"
+      ) {
+        sendJson(res, 200, {
+          result: await ctx.manager.retryLearningDeadLetter(botId, decodeURIComponent(segments[5]!)),
+        });
+        return;
+      }
+      if (segments.length === 6 && segments[4] === "dead-letters" && method === "DELETE") {
+        await ctx.manager.deleteLearningDeadLetter(botId, decodeURIComponent(segments[5]!));
+        sendJson(res, 200, { removed: true });
+        return;
+      }
+      if (
+        segments.length === 7 &&
+        segments[4] === "rules" &&
+        segments[6] === "retire" &&
+        method === "POST"
+      ) {
+        sendJson(res, 200, {
+          result: await ctx.manager.retireLearningRule(botId, decodeURIComponent(segments[5]!)),
+        });
+        return;
+      }
       throw new HttpError(404, "NOT_FOUND", "not found");
     }
 

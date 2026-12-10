@@ -84,6 +84,17 @@ test("web learning: writes a redacted trace and records replay feedback", async 
     assert.ok(trace.steps >= 1);
     assert.ok(!traceText.includes("sk-abcdef"));
 
+    const detailResponse = await fetch(
+      server.url + BOT + "/learning/traces/" + encodeURIComponent(started.turnId),
+      { headers },
+    );
+    assert.equal(detailResponse.status, 200);
+    const detail = (await detailResponse.json()) as {
+      trace: { turnId: string; user: string; tools: unknown[] } | null;
+    };
+    assert.equal(detail.trace?.turnId, started.turnId);
+    assert.ok(!detail.trace?.user.includes("sk-abcdef"));
+
     const replay = await fetch(
       server.url + BOT + "/turns/" + encodeURIComponent(started.turnId) + "/replay",
       {
@@ -307,11 +318,20 @@ test("web learning: exposes state, config switch and SOUL rollback API", async (
         model: string;
       };
       budget: { count: number; tokens: number; callLimit: number; tokenLimit: number };
+      effect: {
+        docs: number;
+        active: number;
+        draft: number;
+        recalls: number;
+        successes: number;
+        failures: number;
+      };
       rules: unknown[];
       promotions: unknown[];
+      traces: unknown[];
       audit: unknown[];
       deadLetters: unknown[];
-      soul: { managed: number; snapshots: number };
+      soul: { managed: number; snapshots: number; rules: unknown[] };
     };
     assert.deepEqual(view.config, {
       knowledge: true,
@@ -325,6 +345,16 @@ test("web learning: exposes state, config switch and SOUL rollback API", async (
     assert.equal(view.budget.tokens, 0);
     assert.equal(view.budget.callLimit, 20);
     assert.equal(view.budget.tokenLimit, 100_000);
+    assert.deepEqual(view.effect, {
+      docs: 0,
+      active: 0,
+      draft: 0,
+      recalls: 0,
+      successes: 0,
+      failures: 0,
+    });
+    assert.deepEqual(view.soul.rules, []);
+    assert.deepEqual(view.traces, []);
     assert.deepEqual(view.rules, []);
     assert.deepEqual(view.promotions, []);
     assert.deepEqual(view.audit, []);
@@ -349,6 +379,13 @@ test("web learning: exposes state, config switch and SOUL rollback API", async (
           input: { type: string; payload: Record<string, unknown> },
         ): Promise<QueueItem>;
         markFailed(botId: string, item: QueueItem, error: unknown): Promise<QueueItem>;
+      };
+      learningRules: {
+        upsert(
+          botId: string,
+          drafts: Array<{ trigger: string; action: string }>,
+          turnId: string,
+        ): Promise<{ created: Array<{ id: string }> }>;
       };
     };
     const secret = "只应留在队列里的用户原话-设置页不应显示";
@@ -377,6 +414,50 @@ test("web learning: exposes state, config switch and SOUL rollback API", async (
         (item) => item.type === "turn" && item.detail === "消息 msg-dead-letter",
       ),
     );
+
+    const retried = await fetch(
+      server.url + BOT + "/learning/dead-letters/" + encodeURIComponent(dead.id) + "/retry",
+      { method: "POST", headers },
+    );
+    assert.equal(retried.status, 200);
+    const afterRetry = (await (
+      await fetch(server.url + BOT + "/learning", { headers })
+    ).json()) as { deadLetters: unknown[] };
+    assert.deepEqual(afterRetry.deadLetters, []);
+
+    let doomed = await manager.consolidation.enqueue("main", {
+      type: "reflect",
+      payload: { turnId: "turn-dead-delete" },
+    });
+    for (let attempt = 0; attempt < 5; attempt += 1) {
+      doomed = await manager.consolidation.markFailed("main", doomed, new Error("boom"));
+    }
+    const deleted = await fetch(
+      server.url + BOT + "/learning/dead-letters/" + encodeURIComponent(doomed.id),
+      { method: "DELETE", headers },
+    );
+    assert.equal(deleted.status, 200);
+    const afterDelete = (await (
+      await fetch(server.url + BOT + "/learning", { headers })
+    ).json()) as { deadLetters: unknown[] };
+    assert.deepEqual(afterDelete.deadLetters, []);
+
+    const createdRule = await manager.learningRules.upsert(
+      "main",
+      [{ trigger: "处理测试任务", action: "先用 `ls` 查看工作区再继续。" }],
+      "turn-rule-api",
+    );
+    const ruleId = createdRule.created[0]?.id;
+    assert.ok(ruleId);
+    const retired = await fetch(
+      server.url + BOT + "/learning/rules/" + encodeURIComponent(ruleId!) + "/retire",
+      { method: "POST", headers },
+    );
+    assert.equal(retired.status, 200);
+    const afterRetire = (await (
+      await fetch(server.url + BOT + "/learning", { headers })
+    ).json()) as { rules: Array<{ id: string; status: string }> };
+    assert.equal(afterRetire.rules.find((rule) => rule.id === ruleId)?.status, "retired");
 
     const patched = await fetch(server.url + BOT + "/learning/config", {
       method: "PATCH",

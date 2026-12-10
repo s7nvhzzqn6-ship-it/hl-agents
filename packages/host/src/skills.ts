@@ -917,6 +917,12 @@ export class SkillLibrary {
     return this.summaryFor(meta, manifest);
   }
 
+  /** 技能快照数；设置页用于判断自建技能能否回滚。 */
+  async snapshotCount(name: string): Promise<number> {
+    const manifest = await this.loadManifest();
+    return manifest.snapshots.filter((entry) => entry.name === name).length;
+  }
+
   async rollback(name: string): Promise<SkillSummaryView> {
     const manifest = await this.loadManifest();
     const record = manifest.skills.find((entry) => entry.name === name);

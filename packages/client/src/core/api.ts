@@ -20,6 +20,7 @@ import type {
   KnowledgeSuggestionView,
   KnowledgeView,
   LearningConfigView,
+  LearningTraceDetailView,
   LearningView,
   HomeInfo,
   LanInfo,
@@ -409,6 +410,33 @@ export const api = {
     }),
   learning: (botId: string): Promise<LearningView> =>
     request<LearningView>(botPath(botId) + "/learning"),
+  learningTrace: (
+    botId: string,
+    turnId: string,
+  ): Promise<{ trace: LearningTraceDetailView | null }> =>
+    request<{ trace: LearningTraceDetailView | null }>(
+      botPath(botId) + "/learning/traces/" + encodeURIComponent(turnId),
+    ),
+  retryLearningDeadLetter: (
+    botId: string,
+    id: string,
+  ): Promise<{ result: { retried: number } }> =>
+    request<{ result: { retried: number } }>(
+      botPath(botId) + "/learning/dead-letters/" + encodeURIComponent(id) + "/retry",
+      { method: "POST" },
+    ),
+  deleteLearningDeadLetter: (botId: string, id: string): Promise<void> =>
+    request<void>(botPath(botId) + "/learning/dead-letters/" + encodeURIComponent(id), {
+      method: "DELETE",
+    }),
+  retireLearningRule: (
+    botId: string,
+    id: string,
+  ): Promise<{ result: { retired: boolean } }> =>
+    request<{ result: { retired: boolean } }>(
+      botPath(botId) + "/learning/rules/" + encodeURIComponent(id) + "/retire",
+      { method: "POST" },
+    ),
   updateLearningConfig: (
     botId: string,
     input: Partial<LearningConfigView>,

@@ -50,6 +50,7 @@ import type {
   ContextUsageView,
   HostEvent,
   LearningView,
+  LearningTraceDetailView,
   ConnectorToolView,
   ConnectorView,
   MessageView,
@@ -80,7 +81,7 @@ import { ConnectorLibrary } from "./connector-library.ts";
 import { StablePromptCache, RetrievalCache } from "./context-cache.ts";
 import { searchHistory } from "./history.ts";
 import { ConsolidationStore } from "./consolidation.ts";
-import { LearningStore, type LearningRecallHit } from "./learning.ts";
+import { LearningStore, listTraces, type LearningRecallHit } from "./learning.ts";
 import { recallLessons } from "./learning-recall.ts";
 import { LearningConfigStore, LearningRuleStore, type LearningConfig } from "./learning-rules.ts";
 import { SkillPromotionStore } from "./learning-skills.ts";
@@ -1372,27 +1373,50 @@ export class BotManager {
   /** 学习状态：试用规则、技能升级、SOUL、审计和死信；只读，供排查和回滚。 */
   async learningView(botId: string): Promise<LearningView> {
     const config = await this.learningConfig.read(botId);
-    const [rules, promotions, snapshots, audit, queue, budget] = await Promise.all([
-      this.learningRules.list(botId).catch(() => []),
-      this.learningSkills.list(botId).catch(() => []),
-      listSoulSnapshots(soulSnapshotDir(this.registry.root, botId), 100).catch(() => []),
-      this.learning.readAudit(botId, 30).catch(() => []),
-      this.consolidation.list(botId).catch(() => []),
-      this.learning.readBudget(botId, config.callBudget, config.tokenBudget).catch(() => ({
-        date: "",
-        count: 0,
-        tokens: 0,
-        callLimit: config.callBudget,
-        tokenLimit: config.tokenBudget,
-      })),
-    ]);
+    const [rules, promotions, snapshots, audit, queue, budget, stats, knowledgeView, traces] =
+      await Promise.all([
+        this.learningRules.list(botId).catch(() => []),
+        this.learningSkills.list(botId).catch(() => []),
+        listSoulSnapshots(soulSnapshotDir(this.registry.root, botId), 100).catch(() => []),
+        this.learning.readAudit(botId, 30).catch(() => []),
+        this.consolidation.list(botId).catch(() => []),
+        this.learning.readBudget(botId, config.callBudget, config.tokenBudget).catch(() => ({
+          date: "",
+          count: 0,
+          tokens: 0,
+          callLimit: config.callBudget,
+          tokenLimit: config.tokenBudget,
+        })),
+        this.learning.readStats(botId).catch(() => ({ version: 1 as const, docs: {} })),
+        this.knowledge.view(botId).catch(() => null),
+        listTraces(this.learning, botId, 10).catch(() => []),
+      ]);
     const parsed = parseLearnedRules(this.soulCache.get(botId) ?? "");
     // 队列 payload 可能含用户原话；视图只暴露 Turn / 消息 id。
     const safeId = (value: unknown): string =>
       typeof value === "string" ? value.replace(/[^\w.:-]/g, "").slice(0, 80) : "";
+    const skillSnapshots = new Map<string, number>();
+    await Promise.all(
+      promotions.map(async (promotion) => {
+        skillSnapshots.set(
+          promotion.skill,
+          await this.skills.snapshotCount(promotion.skill).catch(() => 0),
+        );
+      }),
+    );
+    const autoDocs = (knowledgeView?.docs ?? []).filter((doc) => doc.tags.includes("auto"));
+    const docStats = Object.values(stats.docs);
     return {
       config,
       budget,
+      effect: {
+        docs: autoDocs.length,
+        active: autoDocs.filter((doc) => doc.status === "active").length,
+        draft: autoDocs.filter((doc) => doc.status === "draft").length,
+        recalls: docStats.reduce((sum, entry) => sum + (entry.recalls ?? 0), 0),
+        successes: docStats.reduce((sum, entry) => sum + (entry.successes ?? 0), 0),
+        failures: docStats.reduce((sum, entry) => sum + (entry.failures ?? 0), 0),
+      },
       rules: rules.map((rule) => ({
         id: rule.id,
         trigger: rule.trigger,
@@ -1408,12 +1432,31 @@ export class BotManager {
         skill: promotion.skill,
         revisions: promotion.revisions,
         at: promotion.at,
+        snapshots: skillSnapshots.get(promotion.skill) ?? 0,
       })),
       soul: {
         managed: parsed.rules.length,
         malformed: parsed.malformed,
         snapshots: snapshots.length,
+        rules: parsed.rules.map((rule) => ({
+          trigger: rule.trigger,
+          action: rule.action,
+          evidence: rule.evidence,
+        })),
       },
+      traces: traces.map((trace) => ({
+        turnId: trace.turnId,
+        at: trace.endedAt ?? trace.startedAt,
+        status: trace.status,
+        source: trace.source,
+        steps: trace.steps,
+        toolCalls: trace.toolCalls,
+        toolErrors: trace.toolErrors,
+        steerCount: trace.steerCount,
+        signals: [...trace.signals],
+        recallHits: trace.lessons?.length ?? 0,
+        ruleHits: trace.rules?.length ?? 0,
+      })),
       audit: audit.map((entry) => ({
         at: entry.at,
         turnId: entry.turnId,
@@ -1443,6 +1486,68 @@ export class BotManager {
           };
         }),
     };
+  }
+
+  /** 单轮脱敏轨迹详情，只供设置页排查。 */
+  async learningTrace(botId: string, turnId: string): Promise<LearningTraceDetailView | null> {
+    if (!/^[A-Za-z0-9._:-]+$/.test(turnId)) {
+      throw new HttpError(400, "INVALID_TURN_ID", "invalid turn id");
+    }
+    const trace = await this.learning.readTrace(botId, turnId);
+    if (!trace) return null;
+    return {
+      turnId: trace.turnId,
+      at: trace.endedAt ?? trace.startedAt,
+      status: trace.status,
+      source: trace.source,
+      steps: trace.steps,
+      toolCalls: trace.toolCalls,
+      toolErrors: trace.toolErrors,
+      steerCount: trace.steerCount,
+      signals: [...trace.signals],
+      recallHits: trace.lessons?.length ?? 0,
+      ruleHits: trace.rules?.length ?? 0,
+      user: trace.user,
+      assistant: trace.assistant,
+      durationMs: trace.durationMs,
+      tools: trace.tools.slice(0, 20).map((tool) => ({
+        name: tool.name,
+        state: tool.state,
+        ...(tool.summary ? { summary: tool.summary } : {}),
+        ...(tool.errorCode ? { errorCode: tool.errorCode } : {}),
+      })),
+    };
+  }
+
+  /** 用户显式重试死信条目；不会自动重试已超过次数上限的条目。 */
+  async retryLearningDeadLetter(botId: string, id: string): Promise<{ retried: number }> {
+    if (!/^[A-Za-z0-9._:-]+$/.test(id)) {
+      throw new HttpError(400, "INVALID_ITEM_ID", "invalid queue item id");
+    }
+    const retried = await this.consolidation.retryDead(botId, [id]);
+    if (retried === 0) throw new HttpError(404, "DEAD_LETTER_NOT_FOUND", "dead letter not found");
+    this.logger?.({ event: "web.learning.dead_letter.retry", botId, id });
+    return { retried };
+  }
+
+  async deleteLearningDeadLetter(botId: string, id: string): Promise<void> {
+    if (!/^[A-Za-z0-9._:-]+$/.test(id)) {
+      throw new HttpError(400, "INVALID_ITEM_ID", "invalid queue item id");
+    }
+    await this.consolidation.remove(botId, [id]);
+    this.logger?.({ event: "web.learning.dead_letter.delete", botId, id });
+  }
+
+  /** 淘汰一条试用规则；SOUL 里已物化的规则需要走 SOUL 回滚。 */
+  async retireLearningRule(botId: string, id: string): Promise<{ retired: boolean }> {
+    if (!/^[A-Za-z0-9._:-]+$/.test(id)) {
+      throw new HttpError(400, "INVALID_RULE_ID", "invalid rule id");
+    }
+    const retired = await this.learningRules.retire(botId, id);
+    if (!retired) throw new HttpError(404, "RULE_NOT_FOUND", "rule not found or already retired");
+    this.retrievalCache.invalidate();
+    this.logger?.({ event: "web.learning.rule.retire", botId, id });
+    return { retired };
   }
 
   async updateLearningConfig(botId: string, patch: Partial<LearningConfig>): Promise<LearningConfig> {

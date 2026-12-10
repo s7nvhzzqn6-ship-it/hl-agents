@@ -1,10 +1,15 @@
 /** Bot 自学习状态：规则、技能升级、SOUL、审计与死信；不在对话里展示学习过程。 */
 import { useEffect, useState, type ReactNode } from "react";
-import type { LearningConfigView, LearningView } from "@hl/protocol";
+import type {
+  LearningConfigView,
+  LearningTraceDetailView,
+  LearningView,
+} from "@hl/protocol";
 import { Toggle } from "../dialog-shell.tsx";
 
 function formatAt(value: string): string {
-  const at = new Date(value);
+  const numeric = /^\d+$/.test(value) ? Number(value) : null;
+  const at = numeric === null ? new Date(value) : new Date(numeric);
   return Number.isFinite(at.getTime()) ? at.toLocaleString("zh-CN", { hour12: false }) : value;
 }
 
@@ -42,21 +47,33 @@ function Section({
 export function LearningTab({
   view,
   models,
+  trace,
   loading,
   busy,
   error,
   onRefresh,
   onConfig,
   onRollback,
+  onTrace,
+  onRetireRule,
+  onRetryDead,
+  onDeleteDead,
+  onRollbackSkill,
 }: {
   view: LearningView | null;
   models: string[];
+  trace: LearningTraceDetailView | null;
   loading: boolean;
   busy: boolean;
   error: string | null;
   onRefresh: () => void;
   onConfig: (patch: Partial<LearningConfigView>) => void;
   onRollback: () => void;
+  onTrace: (turnId: string) => void;
+  onRetireRule: (id: string) => void;
+  onRetryDead: (id: string) => void;
+  onDeleteDead: (id: string) => void;
+  onRollbackSkill: (name: string) => void;
 }) {
   const [confirmRollback, setConfirmRollback] = useState(false);
   const [callDraft, setCallDraft] = useState("");
@@ -252,6 +269,27 @@ export function LearningTab({
             ))}
           </div>
 
+          <Section title="效果统计" hint="召回后的粗粒度回收，不代表严格因果">
+            <div className="grid grid-cols-2 gap-2 sm:grid-cols-3">
+              {[
+                ["自动文档", view.effect.docs],
+                ["已转正", view.effect.active],
+                ["草稿", view.effect.draft],
+                ["召回次数", view.effect.recalls],
+                ["伴随成功", view.effect.successes],
+                ["伴随失败", view.effect.failures],
+              ].map(([label, value]) => (
+                <div
+                  key={String(label)}
+                  className="rounded-xl bg-white/60 px-3 py-2 ring-1 ring-black/[0.05]"
+                >
+                  <div className="text-[10px] text-zinc-500">{label}</div>
+                  <div className="mt-0.5 text-[15px] tabular-nums text-zinc-900">{value}</div>
+                </div>
+              ))}
+            </div>
+          </Section>
+
           <Section title="试用规则" hint="写入人格前必须满足客观重复与连续成功" count={view.rules.length}>
             {view.rules.length === 0 ? (
               <Empty text="暂无规则。规则只从客观失败或纠正中产生，自评不会单独触发。" />
@@ -271,9 +309,21 @@ export function LearningTab({
                     <div className="mt-1 whitespace-pre-wrap break-words text-[11.5px] leading-5 text-zinc-700">
                       {rule.action}
                     </div>
-                    <div className="mt-1.5 text-[10.5px] tabular-nums text-zinc-500">
-                      证据 {rule.evidence} · 成功 {rule.successes} · 失败 {rule.failures} · 更新于{" "}
-                      {formatAt(rule.lastAt)}
+                    <div className="mt-1.5 flex flex-wrap items-center justify-between gap-2">
+                      <div className="text-[10.5px] tabular-nums text-zinc-500">
+                        证据 {rule.evidence} · 成功 {rule.successes} · 失败 {rule.failures} · 更新于{" "}
+                        {formatAt(rule.lastAt)}
+                      </div>
+                      {rule.status !== "retired" ? (
+                        <button
+                          type="button"
+                          disabled={busy}
+                          onClick={() => onRetireRule(rule.id)}
+                          className="h-7 rounded-lg bg-white px-2.5 text-[10.5px] text-zinc-600 ring-1 ring-black/[0.08] transition hover:text-rose-700 disabled:opacity-40"
+                        >
+                          淘汰
+                        </button>
+                      ) : null}
                     </div>
                   </div>
                 ))}
@@ -294,9 +344,21 @@ export function LearningTab({
                     <span className="min-w-0 truncate text-[12px] text-zinc-800">
                       {promotion.skill}
                     </span>
-                    <span className="text-[10.5px] tabular-nums text-zinc-500">
-                      改写 {promotion.revisions} 次 · {formatAt(promotion.at)}
-                    </span>
+                    <div className="flex items-center gap-2">
+                      <span className="text-[10.5px] tabular-nums text-zinc-500">
+                        改写 {promotion.revisions} 次 · {formatAt(promotion.at)}
+                      </span>
+                      {promotion.snapshots > 0 ? (
+                        <button
+                          type="button"
+                          disabled={busy}
+                          onClick={() => onRollbackSkill(promotion.skill)}
+                          className="h-7 rounded-lg bg-white px-2.5 text-[10.5px] text-zinc-600 ring-1 ring-black/[0.08] transition hover:text-rose-700 disabled:opacity-40"
+                        >
+                          回滚快照
+                        </button>
+                      ) : null}
+                    </div>
                   </div>
                 ))}
               </div>
@@ -344,6 +406,75 @@ export function LearningTab({
                 </button>
               )}
             </div>
+            {view.soul.rules.length > 0 ? (
+              <div className="mt-2 space-y-1.5">
+                {view.soul.rules.map((rule, index) => (
+                  <div
+                    key={`${rule.trigger}-${index}`}
+                    className="rounded-xl bg-white/60 px-3 py-2 ring-1 ring-black/[0.05]"
+                  >
+                    <div className="text-[11.5px] text-zinc-800">{rule.trigger}</div>
+                    <div className="mt-0.5 break-words text-[11px] text-zinc-600">{rule.action}</div>
+                    <div className="mt-0.5 text-[10px] tabular-nums text-zinc-500">
+                      证据 {rule.evidence}
+                    </div>
+                  </div>
+                ))}
+              </div>
+            ) : (
+              <Empty text="受管区块暂无已物化规则。" />
+            )}
+          </Section>
+
+          <Section title="学习轨迹" hint="最近 10 轮脱敏轨迹；点击查看详情" count={view.traces.length}>
+            {view.traces.length === 0 ? (
+              <Empty text="暂无轨迹。" />
+            ) : (
+              <div className="space-y-1.5">
+                {view.traces.map((item) => (
+                  <button
+                    key={item.turnId}
+                    type="button"
+                    disabled={busy}
+                    onClick={() => onTrace(item.turnId)}
+                    className="w-full rounded-xl bg-white/60 px-3 py-2 text-left ring-1 ring-black/[0.05] transition hover:bg-white disabled:opacity-40"
+                  >
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <span className="font-mono text-[10.5px] text-zinc-700">
+                        {item.status} · {item.steps} 步 · {item.toolErrors} 错
+                      </span>
+                      <span className="text-[10px] tabular-nums text-zinc-500">
+                        {formatAt(String(item.at))}
+                      </span>
+                    </div>
+                    <div className="mt-0.5 text-[10.5px] text-zinc-500">
+                      工具 {item.toolCalls} · 召回 {item.recallHits} · 规则 {item.ruleHits} ·{" "}
+                      {item.signals.join(" / ") || "无信号"}
+                    </div>
+                  </button>
+                ))}
+              </div>
+            )}
+            {trace ? (
+              <div className="mt-3 rounded-xl bg-white/70 p-3 ring-1 ring-black/[0.06]">
+                <div className="text-[11px] font-medium text-zinc-800">{trace.turnId}</div>
+                <div className="mt-1 whitespace-pre-wrap break-words text-[11px] leading-5 text-zinc-700">
+                  用户：{trace.user || "（空）"}
+                </div>
+                <div className="mt-1 whitespace-pre-wrap break-words text-[11px] leading-5 text-zinc-700">
+                  回复：{trace.assistant || "（空）"}
+                </div>
+                {trace.tools.length > 0 ? (
+                  <div className="mt-2 space-y-1">
+                    {trace.tools.map((tool, index) => (
+                      <div key={index} className="text-[10.5px] text-zinc-600">
+                        {tool.state} · {tool.name} · {tool.summary ?? tool.errorCode ?? "-"}
+                      </div>
+                    ))}
+                  </div>
+                ) : null}
+              </div>
+            ) : null}
           </Section>
 
           <Section title="学习审计" hint="只记动作与证据，不记正文" count={view.audit.length}>
@@ -395,6 +526,24 @@ export function LearningTab({
                         {item.lastError}
                       </div>
                     ) : null}
+                    <div className="mt-1.5 flex gap-2">
+                      <button
+                        type="button"
+                        disabled={busy}
+                        onClick={() => onRetryDead(item.id)}
+                        className="h-7 rounded-lg bg-white px-2.5 text-[10.5px] text-zinc-600 ring-1 ring-black/[0.08] transition hover:text-zinc-900 disabled:opacity-40"
+                      >
+                        重试
+                      </button>
+                      <button
+                        type="button"
+                        disabled={busy}
+                        onClick={() => onDeleteDead(item.id)}
+                        className="h-7 rounded-lg bg-white px-2.5 text-[10.5px] text-zinc-600 ring-1 ring-black/[0.08] transition hover:text-rose-700 disabled:opacity-40"
+                      >
+                        删除
+                      </button>
+                    </div>
                   </div>
                 ))}
               </div>

@@ -1539,6 +1539,14 @@ export interface LearningPromotionView {
   skill: string;
   revisions: number;
   at: string;
+  /** 该自建技能可用的快照数 */
+  snapshots: number;
+}
+
+export interface LearningSoulRuleView {
+  trigger: string;
+  action: string;
+  evidence: number;
 }
 
 export interface LearningSoulView {
@@ -1548,6 +1556,39 @@ export interface LearningSoulView {
   malformed: boolean;
   /** 可回滚快照数 */
   snapshots: number;
+  /** 受管区块内的规则正文 */
+  rules: LearningSoulRuleView[];
+}
+
+export interface LearningEffectView {
+  /** 自动文档总数 */
+  docs: number;
+  active: number;
+  draft: number;
+  recalls: number;
+  successes: number;
+  failures: number;
+}
+
+export interface LearningTraceView {
+  turnId: string;
+  at: number;
+  status: string;
+  source: string;
+  steps: number;
+  toolCalls: number;
+  toolErrors: number;
+  steerCount: number;
+  signals: string[];
+  recallHits: number;
+  ruleHits: number;
+}
+
+export interface LearningTraceDetailView extends LearningTraceView {
+  user: string;
+  assistant: string;
+  durationMs: number;
+  tools: Array<{ name: string; state: string; summary?: string; errorCode?: string }>;
 }
 
 export interface LearningAuditView {
@@ -1577,9 +1618,11 @@ export interface LearningDeadLetterView {
 export interface LearningView {
   config: LearningConfigView;
   budget: LearningBudgetView;
+  effect: LearningEffectView;
   rules: LearningRuleView[];
   promotions: LearningPromotionView[];
   soul: LearningSoulView;
+  traces: LearningTraceView[];
   audit: LearningAuditView[];
   deadLetters: LearningDeadLetterView[];
 }

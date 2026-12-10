@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useState } from "react";
-import type { BotSettingsView, CodeAgentProvider, CodeAgentProviderView, CodeAgentProvidersView, CodeAgentSettings, LearningConfigView, LearningView } from "@hl/protocol";
+import type { BotSettingsView, CodeAgentProvider, CodeAgentProviderView, CodeAgentProvidersView, CodeAgentSettings, LearningConfigView, LearningTraceDetailView, LearningView } from "@hl/protocol";
 import { type BotAvatarColor, type BotAvatarShape, type BotAvatarStyle } from "@hl/protocol";
 import { api } from "../core/index.ts";
 import { preloadPage } from "./app/chunk-preload.ts";
@@ -92,6 +92,7 @@ export function BotSettingsDialog({
   const [configProvider, setConfigProvider] = useState<CodeAgentProviderView | null>(null);
   const [sessionProvider, setSessionProvider] = useState<CodeAgentProviderView | null>(null);
   const [learning, setLearning] = useState<LearningView | null>(null);
+  const [learningTrace, setLearningTrace] = useState<LearningTraceDetailView | null>(null);
   const [learningLoading, setLearningLoading] = useState(false);
   const [learningError, setLearningError] = useState<string | null>(null);
   const [learningBusy, setLearningBusy] = useState(false);
@@ -126,6 +127,7 @@ export function BotSettingsDialog({
 
   const loadLearning = useCallback(() => {
     setLearningLoading(true);
+    setLearningTrace(null);
     setLearningError(null);
     api
       .learning(botId)
@@ -507,6 +509,19 @@ export function BotSettingsDialog({
       .then(() => {
         loadLearning();
         loadSettings();
+      })
+      .catch((caught) => {
+        setLearningError(caught instanceof Error ? caught.message : String(caught));
+      })
+      .finally(() => setLearningBusy(false));
+  }
+
+  function runLearningAction(task: () => Promise<unknown>, refresh = false): void {
+    setLearningBusy(true);
+    setLearningError(null);
+    task()
+      .then(() => {
+        if (refresh) loadLearning();
       })
       .catch((caught) => {
         setLearningError(caught instanceof Error ? caught.message : String(caught));
@@ -1840,12 +1855,30 @@ export function BotSettingsDialog({
         <LearningTab
           view={learning}
           models={view?.models ?? []}
+          trace={learningTrace}
           loading={learningLoading}
           busy={learningBusy}
           error={learningError}
           onRefresh={loadLearning}
           onConfig={updateLearningConfig}
           onRollback={rollbackLearningSoul}
+          onTrace={(turnId) =>
+            runLearningAction(() =>
+              api.learningTrace(botId, turnId).then((result) => setLearningTrace(result.trace)),
+            )
+          }
+          onRetireRule={(id) =>
+            runLearningAction(() => api.retireLearningRule(botId, id), true)
+          }
+          onRetryDead={(id) =>
+            runLearningAction(() => api.retryLearningDeadLetter(botId, id), true)
+          }
+          onDeleteDead={(id) =>
+            runLearningAction(() => api.deleteLearningDeadLetter(botId, id), true)
+          }
+          onRollbackSkill={(name) =>
+            runLearningAction(() => api.skillRollback(name), true)
+          }
         />
       ) : null}
 
