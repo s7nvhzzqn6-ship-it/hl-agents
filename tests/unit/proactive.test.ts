@@ -17,16 +17,16 @@ import {
 test("proactive config normalizes limits and unlimited budgets", () => {
   assert.deepEqual(normalizeProactiveConfig(null), {
     enabled: true,
-    intervalMinutes: 30,
+    intervalMinutes: 0,
     maxPerDay: 4,
   });
   assert.deepEqual(
     normalizeProactiveConfig({ enabled: false, intervalMinutes: 1, maxPerDay: 0 }),
-    { enabled: false, intervalMinutes: 5, maxPerDay: 1 },
+    { enabled: false, intervalMinutes: 1, maxPerDay: 1 },
   );
   assert.deepEqual(normalizeProactiveConfig({ maxPerDay: -1 }), {
     enabled: true,
-    intervalMinutes: 30,
+    intervalMinutes: 0,
     maxPerDay: -1,
   });
 });
@@ -95,7 +95,7 @@ test("proactive signals observe other bots without acting on them", async () => 
   }
 });
 
-test("only the main bot enqueues proactive thinking after all bots go quiet", async () => {
+test("idle main bot enqueues proactive thinking from worker signals immediately", async () => {
   const root = await mkdtemp(path.join(os.tmpdir(), "hl-proactive-main-"));
   try {
     const queued: Array<{ type: string; status?: string }> = [];
@@ -124,6 +124,7 @@ test("only the main bot enqueues proactive thinking after all bots go quiet", as
       sessionState: emptySessionState(),
       consolidation: null,
     };
+    let mainBusy = false;
     const ctx = {
       states: new Map([
         [main.record.botId, main],
@@ -138,7 +139,7 @@ test("only the main bot enqueues proactive thinking after all bots go quiet", as
         },
       },
       isClosing: () => false,
-      hasOwnRunningTurn: () => false,
+      hasOwnRunningTurn: () => mainBusy,
     };
     const castCtx = ctx as unknown as Parameters<typeof enqueueProactiveIfDue>[0];
 
@@ -146,8 +147,15 @@ test("only the main bot enqueues proactive thinking after all bots go quiet", as
     assert.equal(queued.length, 1);
     assert.equal(queued[0]?.type, "suggest");
 
+    // 子 Bot 刚结束的 Turn 也能立刻触发，不再等固定静默期。
     queued.length = 0;
     worker.record.turns[0]!.endedAt = Date.now();
+    assert.equal(await enqueueProactiveIfDue(castCtx, main as never), true);
+    assert.equal(queued.length, 1);
+
+    // 主 Bot 自己正在跑 Turn 时不打扰。
+    queued.length = 0;
+    mainBusy = true;
     assert.equal(await enqueueProactiveIfDue(castCtx, main as never), false);
     assert.equal(queued.length, 0);
   } finally {

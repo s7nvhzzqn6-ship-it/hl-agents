@@ -18,7 +18,8 @@ export interface ProactiveConfig {
 
 export const DEFAULT_PROACTIVE_CONFIG: ProactiveConfig = {
   enabled: true,
-  intervalMinutes: 30,
+  /** 默认不设冷却；主 Bot 空闲即可审核并推送 */
+  intervalMinutes: 0,
   maxPerDay: 4,
 };
 
@@ -70,7 +71,7 @@ export function normalizeProactiveConfig(
   const interval =
     typeof value?.intervalMinutes === "number" &&
     Number.isFinite(value.intervalMinutes)
-      ? Math.min(1440, Math.max(5, Math.floor(value.intervalMinutes)))
+      ? Math.min(1440, Math.max(0, Math.floor(value.intervalMinutes)))
       : fallback.intervalMinutes;
   const max =
     typeof value?.maxPerDay === "number" && Number.isFinite(value.maxPerDay)
@@ -254,7 +255,7 @@ export class ProactiveStore {
   async isDue(botId: string, intervalMinutes: number): Promise<boolean> {
     const budget = await this.readBudget(botId);
     if (!budget.lastRunAt) return true;
-    const minutes = Math.min(1440, Math.max(1, intervalMinutes));
+    const minutes = Math.min(1440, Math.max(0, intervalMinutes));
     return this.now().getTime() - budget.lastRunAt >= minutes * 60_000;
   }
 

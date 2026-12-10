@@ -42,11 +42,11 @@
 ### 主动思考与收件箱
 
 - 整体结构是「一个主 Bot + 多个子 Bot」：只有主 Bot（`main`，本机名称为 `hl`）承担主动思考，子 Bot 只提供线索，不会各自生成建议。
-- 任意 Bot 完成 Turn 都可能唤醒检查，但要等所有 Bot 都已安静 5 分钟。主 Bot 默认间隔 30 分钟、每天最多 4 条建议，配置在 `proactive/config.json`。
+- 子 Bot 的线索可以随时交给主 Bot；只要主 Bot 当前没有正在跑的 Turn 就会进入审核，不再要求固定静默期。默认冷却为 0，每天最多 4 条建议；间隔和上限可在 `proactive/config.json` 调整。
 - 信号只来自已有事实：会话承诺/待确认问题、近 7 天重复工具错误或用户纠正、达到验证门槛但尚未物化的规则，以及子 Bot 近期与当前事务相关的事项。只读观察，不替用户给子 Bot 发消息。
-- 一次模型调用最多产出 2 条建议，统一写入主 Bot 的 `proactive/suggestions.json`，并以 `notice` 推到主 Bot 收件箱；桌面端会按收件箱未读提醒。收件箱卡片展示理由、来源和证据强度。
+- 主 Bot 在一次调用里逐条审核线索，`notify=false` 的建议直接丢弃；最多保留 2 条确实需要让你知道的建议，写入主 Bot 的 `proactive/suggestions.json` 并以 `notice` 推到主 Bot 收件箱。没有必要的就不推。
 - **最终决定权在用户**：点「采纳并运行」才会把建议的 prompt 变成一轮新的对话；「忽略」只关闭该条建议。Bot 不会自行执行建议。
-- 收件箱顶部可暂停/恢复当前 Bot 的主动思考；`GET/PATCH /api/bots/<id>/proactive` 与 `.../accept`、`.../dismiss` 提供同样的能力。
+- 收件箱顶部可暂停/恢复主 Bot 的主动思考；`GET/PATCH /api/bots/main/proactive` 与 `.../accept`、`.../dismiss` 提供同样的能力。
 
 ### 试用期规则与 SOUL 受管区块
 

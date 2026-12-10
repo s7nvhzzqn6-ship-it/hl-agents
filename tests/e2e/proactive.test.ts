@@ -13,17 +13,16 @@ const SUGGESTION = {
   reason: "会话状态里记录了明确的下一步",
   confidence: "high",
   source: "session",
+  notify: true,
   prompt: "整理季度报告，列出待办和一页摘要",
 };
 
 class ProactiveProvider implements Provider {
   readonly id = "proactive-eval";
-  readonly calls: string[] = [];
 
   async *complete(request: CompletionRequest): AsyncIterable<ProviderEvent> {
     const system = String(request.messages[0]?.content ?? "");
-    this.calls.push(system.slice(0, 60));
-    if (system.includes("主动思考引擎")) {
+    if (system.includes("主动审核环节")) {
       yield {
         type: "text",
         delta: JSON.stringify({ suggestions: [SUGGESTION] }),
