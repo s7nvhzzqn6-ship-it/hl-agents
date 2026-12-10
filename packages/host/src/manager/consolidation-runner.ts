@@ -553,6 +553,18 @@ async function applyReflectItemInner(
   }
 }
 
+/**
+ * 新用户回合进入时，撤销尚未执行的主动建议条目。
+ * 主动思考是机会型任务，不能跨用户回合排队，否则会抢到旧上下文里的模型调用。
+ */
+async function dropPendingSuggestions(ctx: Ctx, botId: string): Promise<void> {
+  const items = await ctx.consolidation.list(botId).catch(() => []);
+  const ids = items
+    .filter((item) => item.type === "suggest" && item.status !== "dead")
+    .map((item) => item.id);
+  if (ids.length > 0) await ctx.consolidation.remove(botId, ids);
+}
+
 export const consolidationRunner = {
   /** Turn 结束：Bot 可能改了记忆文件 → 刷新缓存 + git commit（一次 Turn 一个 commit） */
   async afterTurnMemory(this: Ctx, state: ConversationState, turn: TurnView): Promise<void> {
@@ -673,6 +685,9 @@ export const consolidationRunner = {
       clearTimeout(state.consolidationTimer);
       state.consolidationTimer = null;
     }
+    // 任意 Bot 开始新回合都撤销主 Bot 的待执行主动建议；旧上下文不该再触发通知。
+    const botIds = new Set([state.record.botId, DEFAULT_BOT_ID]);
+    for (const id of botIds) void dropPendingSuggestions(this, id).catch(() => undefined);
   },
 
   /** 把生效事实投影到 MEMORY.md 的宿主块；块外的手写笔记原样保留 */

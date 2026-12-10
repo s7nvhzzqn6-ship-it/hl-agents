@@ -120,6 +120,7 @@ test("idle main bot enqueues proactive thinking from worker signals immediately"
       sessionState: emptySessionState(),
       consolidation: null,
       learningPhases: new Map(),
+      queuedTurns: [],
     };
     const worker = {
       record: {
@@ -140,6 +141,7 @@ test("idle main bot enqueues proactive thinking from worker signals immediately"
       sessionState: emptySessionState(),
       consolidation: null,
       learningPhases: new Map(),
+      queuedTurns: [],
     };
     let mainBusy = false;
     const ctx = {

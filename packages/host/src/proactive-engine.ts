@@ -408,6 +408,14 @@ export async function enqueueProactiveIfDue(
   if (ctx.isClosing()) return false;
   if (state.record.botId !== DEFAULT_BOT_ID) return false;
   if (ctx.hasOwnRunningTurn(state) || state.consolidation) return false;
+  // 任意 Bot 有在跑或排队的回合时，主动思考不进入队列。
+  if (
+    [...ctx.states.values()].some(
+      (candidate) => ctx.hasOwnRunningTurn(candidate) || candidate.queuedTurns.length > 0,
+    )
+  ) {
+    return false;
+  }
   // 复盘状态机未清空时不抢模型调用；这是显式状态，不依赖任何时间窗口。
   if ([...ctx.states.values()].some((candidate) => candidate.learningPhases.size > 0)) {
     return false;
