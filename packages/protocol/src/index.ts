@@ -1509,6 +1509,8 @@ export interface LearningConfigView {
   callBudget: number;
   /** 每个 Bot 每天允许外环复盘消耗的最大 token 数；-1 表示不限 */
   tokenBudget: number;
+  /** 外环复盘使用的模型名；空字符串表示跟随 Bot 当前模型 */
+  model: string;
 }
 
 export interface LearningBudgetView {

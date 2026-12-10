@@ -159,6 +159,14 @@ test("web learning: failed turn is reflected into knowledge and recalled next tu
     const cookie = await authCookie(server);
     const headers = { "Content-Type": "application/json", Cookie: cookie };
     await conversation(server, headers);
+    const manager = server.manager as unknown as { models: Array<{ name: string }> };
+    const learningModel = manager.models[0]?.name ?? "fake";
+    const configured = await fetch(server.url + BOT + "/learning/config", {
+      method: "PATCH",
+      headers,
+      body: JSON.stringify({ model: learningModel }),
+    });
+    assert.equal(configured.status, 200);
 
     const first = await fetch(server.url + BOT + "/turns", {
       method: "POST",
@@ -178,6 +186,10 @@ test("web learning: failed turn is reflected into knowledge and recalled next tu
     await waitForFile(indexFile, "knowledge index", (text) =>
       text.includes("读取 missing.txt 失败"),
     );
+    const reflectRequest = provider.requests.find((request) =>
+      String(request.messages[0]?.content ?? "").includes("任务复盘员"),
+    );
+    assert.equal(reflectRequest?.model, learningModel);
 
     const second = await fetch(server.url + BOT + "/turns", {
       method: "POST",
@@ -287,7 +299,13 @@ test("web learning: exposes state, config switch and SOUL rollback API", async (
     const viewResponse = await fetch(server.url + BOT + "/learning", { headers });
     assert.equal(viewResponse.status, 200);
     const view = (await viewResponse.json()) as {
-      config: { rules: boolean; autoSkills: boolean; callBudget: number; tokenBudget: number };
+      config: {
+        rules: boolean;
+        autoSkills: boolean;
+        callBudget: number;
+        tokenBudget: number;
+        model: string;
+      };
       budget: { count: number; tokens: number; callLimit: number; tokenLimit: number };
       rules: unknown[];
       promotions: unknown[];
@@ -301,6 +319,7 @@ test("web learning: exposes state, config switch and SOUL rollback API", async (
       autoSkills: true,
       callBudget: 20,
       tokenBudget: 100_000,
+      model: "",
     });
     assert.equal(view.budget.count, 0);
     assert.equal(view.budget.tokens, 0);
@@ -367,6 +386,7 @@ test("web learning: exposes state, config switch and SOUL rollback API", async (
         knowledge: false,
         callBudget: -1,
         tokenBudget: -1,
+        model: "fake",
       }),
     });
     assert.equal(patched.status, 200);
@@ -376,6 +396,7 @@ test("web learning: exposes state, config switch and SOUL rollback API", async (
       autoSkills: boolean;
       callBudget: number;
       tokenBudget: number;
+      model: string;
     };
     assert.deepEqual(config, {
       knowledge: false,
@@ -383,6 +404,7 @@ test("web learning: exposes state, config switch and SOUL rollback API", async (
       autoSkills: true,
       callBudget: -1,
       tokenBudget: -1,
+      model: "fake",
     });
     const reread = await fetch(server.url + BOT + "/learning", { headers });
     assert.deepEqual(((await reread.json()) as { config: unknown }).config, config);

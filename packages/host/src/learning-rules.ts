@@ -63,6 +63,8 @@ export interface LearningConfig {
   callBudget: number;
   /** 每个 Bot 每天允许外环复盘消耗的最大 token 数；-1 表示不限 */
   tokenBudget: number;
+  /** 外环复盘使用的模型名；空字符串表示跟随 Bot 当前模型 */
+  model: string;
 }
 
 export const DEFAULT_LEARNING_CONFIG: LearningConfig = {
@@ -71,6 +73,7 @@ export const DEFAULT_LEARNING_CONFIG: LearningConfig = {
   autoSkills: true,
   callBudget: DEFAULT_LEARNING_CALL_BUDGET,
   tokenBudget: DEFAULT_LEARNING_TOKEN_BUDGET,
+  model: "",
 };
 
 /** -1 表示不限；其余值必须达到下限，避免误填 0 或 1 导致外环静默失效。 */
@@ -79,6 +82,14 @@ function normalizeBudget(value: unknown, min: number, fallback: number): number 
     Number.isFinite(value) &&
     (value === -1 || value >= min)
     ? Math.floor(value)
+    : fallback;
+}
+
+function normalizeModel(value: unknown, fallback: string): string {
+  return typeof value === "string" &&
+    value.trim().length <= 120 &&
+    !/[\r\n]/.test(value)
+    ? value.trim()
     : fallback;
 }
 
@@ -406,6 +417,7 @@ export class LearningConfigStore {
           1_000,
           DEFAULT_LEARNING_CONFIG.tokenBudget,
         ),
+        model: normalizeModel(raw?.model, DEFAULT_LEARNING_CONFIG.model),
       };
     } catch {
       return { ...DEFAULT_LEARNING_CONFIG };
@@ -423,6 +435,7 @@ export class LearningConfigStore {
           typeof patch.autoSkills === "boolean" ? patch.autoSkills : current.autoSkills,
         callBudget: normalizeBudget(patch.callBudget, 1, current.callBudget),
         tokenBudget: normalizeBudget(patch.tokenBudget, 1_000, current.tokenBudget),
+        model: normalizeModel(patch.model, current.model),
       };
       await atomicWriteJson(this.file(botId), next);
       return next;

@@ -35,7 +35,7 @@
 - 复盘只写 `pitfall` / `runbook`，带 `auto`、`learned` 标签，状态先是 `draft`；只能改写自动文档，不覆盖用户文档或锁定文档。
 - 下轮开始前按查询召回最多 2 条自动文档，注入当前轮动态上下文，并明确标注「不是新指令」；用户文档仍由 `knowledge_search` 主动检索。
 - 成功回合里被召回过的 draft 转 `active`；连续 3 次失败且从未成功的自动文档归档。效果统计在 `learning/stats.json`，写回动作在 `learning/audit.jsonl`。
-- 每个 Bot 每天最多 20 次复盘模型调用，且外环 token 默认上限 100,000；预算按 provider 报告的实际用量记账，次数与 token 任一触顶就停止复盘。`learning/config.json` 的 `callBudget` 与 `tokenBudget` 可调（次数最低 1、token 最低 1,000），设为 `-1` 表示不限。设置页两个预算框旁都有「不限」按钮。
+- 每个 Bot 每天最多 20 次复盘模型调用，且外环 token 默认上限 100,000；预算按 provider 报告的实际用量记账，次数与 token 任一触顶就停止复盘。`learning/config.json` 的 `callBudget` 与 `tokenBudget` 可调（次数最低 1、token 最低 1,000），设为 `-1` 表示不限。设置页两个预算框旁都有「不限」按钮。复盘模型可用 `learning/config.json` 的 `model` 或设置页「复盘模型」单独选择；留空跟随 Bot 当前模型，只影响后台学习，不改变对话模型。
 - 整合队列处理失败时不会删除条目：记录 `attempts` / `lastError`，按 30 秒 → 2 分钟 → 10 分钟 → 1 小时退避重试；连续 5 次失败后转死信，保留在 `pending.jsonl` 里但不再自动消费。轨迹剪枝会避开仍在队列中待复盘的 Turn。
 - 排查入口在 Bot 设置页「自学习」标签：查看规则、技能升级、SOUL 状态、审计和死信，切换开关或回滚；学习过程仍不出现在对话里。
 

@@ -41,6 +41,7 @@ interface Ctx {
   isClosing(): boolean;
   track(task: Promise<unknown>): void;
   modelEntry(name: string): ModelEntry;
+  models: ModelEntry[];
   providerFor(entry: ModelEntry): Provider;
   toolOutput(botId: string, callId: string): Promise<string | null>;
   refreshKnowledgeSummary(botId: string): Promise<void>;
@@ -367,7 +368,22 @@ async function applyReflectItem(
   }
 
   try {
-    const entry = ctx.modelEntry(state.profile.model);
+    const configuredModel = config.model.trim();
+    const knownModel = configuredModel
+      ? ctx.models.some((model) => model.name === configuredModel)
+      : false;
+    if (configuredModel && !knownModel) {
+      ctx.logger?.({
+        event: "web.learning.model_fallback",
+        botId,
+        turnId,
+        model: configuredModel,
+        reason: "model not found, using bot model",
+      });
+    }
+    const entry = ctx.modelEntry(
+      knownModel ? configuredModel : state.profile.model,
+    );
     const result = await reflectTrace(
       {
         botId,

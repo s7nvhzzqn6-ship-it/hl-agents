@@ -1839,6 +1839,7 @@ export function BotSettingsDialog({
       {tab === "learning" ? (
         <LearningTab
           view={learning}
+          models={view?.models ?? []}
           loading={learningLoading}
           busy={learningBusy}
           error={learningError}

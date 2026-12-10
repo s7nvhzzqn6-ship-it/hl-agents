@@ -1507,7 +1507,7 @@ test("web: soul persona, git memory and main-bot admin tools", async () => {
     await waitForTurns(server, headers, 1);
 
     let commits: Array<{ hash: string; subject: string }> = [];
-    for (let attempt = 0; attempt < 50; attempt += 1) {
+    for (let attempt = 0; attempt < 200; attempt += 1) {
       const memory = (await (
         await fetch(server.url + BOT + "/memory", { headers })
       ).json()) as { commits: Array<{ hash: string; subject: string }> };

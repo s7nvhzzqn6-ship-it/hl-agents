@@ -41,6 +41,7 @@ function Section({
 
 export function LearningTab({
   view,
+  models,
   loading,
   busy,
   error,
@@ -49,6 +50,7 @@ export function LearningTab({
   onRollback,
 }: {
   view: LearningView | null;
+  models: string[];
   loading: boolean;
   busy: boolean;
   error: string | null;
@@ -210,6 +212,28 @@ export function LearningTab({
                     </button>
                   </div>
                 </div>
+              </div>
+              <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl bg-white/60 px-3 py-2.5 ring-1 ring-black/[0.05]">
+                <div className="min-w-0">
+                  <div className="text-[12px] text-zinc-800">复盘模型</div>
+                  <div className="mt-0.5 text-[10.5px] text-zinc-500">
+                    留空表示跟随该 Bot 当前模型；只影响后台学习，不改变对话模型
+                  </div>
+                </div>
+                <select
+                  aria-label="复盘模型"
+                  value={view.config.model}
+                  onChange={(event) => onConfig({ model: event.target.value })}
+                  disabled={busy}
+                  className="h-8 max-w-[220px] rounded-lg bg-white px-2.5 text-[12px] text-zinc-800 ring-1 ring-black/[0.08] focus:outline-none disabled:opacity-40"
+                >
+                  <option value="">跟随 Bot 模型</option>
+                  {models.map((name) => (
+                    <option key={name} value={name}>
+                      {name}
+                    </option>
+                  ))}
+                </select>
               </div>
             </div>
           </Section>

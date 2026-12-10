@@ -1585,6 +1585,7 @@ async function routeApi(
           autoSkills: typeof body.autoSkills === "boolean" ? body.autoSkills : undefined,
           callBudget: typeof body.callBudget === "number" ? body.callBudget : undefined,
           tokenBudget: typeof body.tokenBudget === "number" ? body.tokenBudget : undefined,
+          model: typeof body.model === "string" ? body.model : undefined,
         }));
         return;
       }

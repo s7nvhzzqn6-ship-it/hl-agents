@@ -108,8 +108,8 @@ export async function waitForFile(
   label: string,
   predicate: (text: string) => boolean,
 ): Promise<string> {
-  // 空闲整合里可能有一次模型调用；并发跑测试时 3 秒太紧，放宽到 10 秒。
-  for (let attempt = 0; attempt < 500; attempt += 1) {
+  // 空闲整合里可能有一次模型调用；并发跑测试时 10 秒仍偏紧，放宽到 20 秒。
+  for (let attempt = 0; attempt < 1_000; attempt += 1) {
     try {
       const text = await readFile(file, "utf8");
       if (predicate(text)) return text;

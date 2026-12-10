@@ -96,6 +96,7 @@ test("学习开关：默认开启，可分别关闭经验沉淀、规则与自�
       autoSkills: true,
       callBudget: 20,
       tokenBudget: 100_000,
+      model: "",
     };
     assert.deepEqual(await store.read("main"), defaults);
     const updated = await store.write("main", {
@@ -103,6 +104,7 @@ test("学习开关：默认开启，可分别关闭经验沉淀、规则与自�
       rules: false,
       callBudget: -1,
       tokenBudget: -1,
+      model: "cheap-model",
     });
     assert.deepEqual(updated, {
       knowledge: false,
@@ -110,6 +112,7 @@ test("学习开关：默认开启，可分别关闭经验沉淀、规则与自�
       autoSkills: true,
       callBudget: -1,
       tokenBudget: -1,
+      model: "cheap-model",
     });
     assert.deepEqual(await store.read("main"), updated);
     assert.deepEqual(await store.read("other"), defaults);
@@ -118,6 +121,8 @@ test("学习开关：默认开启，可分别关闭经验沉淀、规则与自�
       await store.write("main", { callBudget: 0, tokenBudget: 10 }),
       { ...updated },
     );
+    // 模型名不允许换行，避免污染配置结构
+    assert.deepEqual(await store.write("main", { model: "bad\nmodel" }), { ...updated });
   } finally {
     await rm(root, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 });
   }
