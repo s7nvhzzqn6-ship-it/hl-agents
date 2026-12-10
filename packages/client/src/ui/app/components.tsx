@@ -1192,35 +1192,68 @@ export function TurnBlock({
           ) : null}
 
           {streaming && turn.tools.length > 0 && !turn.queued ? (
-            <div className="mt-2 space-y-1.5" aria-label="执行进度">
-              {turn.tools.slice(-5).map((tool) => (
-                <div
-                  key={tool.callId}
-                  className="flex items-center gap-2 rounded-lg border border-black/[0.06] bg-black/[0.02] px-2.5 py-1.5 text-[11px]"
-                >
-                  <span
-                    className={
-                      "shrink-0 font-mono " +
-                      (tool.state === "running"
-                        ? "text-[#c2410c]"
-                        : tool.state === "error"
-                          ? "text-rose-600"
-                          : "text-emerald-600")
-                    }
+            <div className="mt-2" aria-label="执行进度">
+              <div className="mb-1.5 flex items-center justify-between gap-3">
+                <span className="text-[10px] uppercase tracking-[0.12em] text-zinc-400">
+                  执行进度 · {turn.tools.length} 次调用
+                </span>
+                {active && onStop ? (
+                  <button
+                    type="button"
+                    onClick={onStop}
+                    className="rounded-full border border-black/[0.08] px-2 py-0.5 text-[11px] text-zinc-500 transition hover:border-black/20 hover:text-zinc-800"
                   >
-                    {tool.state === "running" ? "…" : tool.state === "error" ? "×" : "✓"}
-                  </span>
-                  <span className="shrink-0 font-medium text-zinc-800">{tool.name}</span>
-                  <span
-                    className="min-w-0 flex-1 truncate text-zinc-500"
-                    title={tool.preview || tool.summary}
-                  >
-                    {tool.state === "done" && tool.preview
-                      ? tool.preview.split("\n")[0]
-                      : tool.summary || (tool.state === "running" ? "执行中" : "")}
-                  </span>
-                </div>
-              ))}
+                    停止本轮
+                  </button>
+                ) : null}
+              </div>
+              <div className="space-y-1.5">
+                {turn.tools.slice(-5).map((tool) => {
+                  const running = tool.state === "running";
+                  const resultLine = tool.preview ? tool.preview.trim().split("\n")[0] : "";
+                  return (
+                    <div
+                      key={tool.callId}
+                      className={
+                        "rounded-lg border px-2.5 py-1.5 text-[11px] " +
+                        (running
+                          ? "border-amber-500/30 bg-amber-500/[0.05]"
+                          : "border-black/[0.06] bg-black/[0.02]")
+                      }
+                    >
+                      <div className="flex items-center gap-2">
+                        <span
+                          className={
+                            "shrink-0 font-mono " +
+                            (running
+                              ? "animate-pulse text-[#c2410c]"
+                              : tool.state === "error"
+                                ? "text-rose-600"
+                                : "text-emerald-600")
+                          }
+                        >
+                          {running ? "…" : tool.state === "error" ? "×" : "✓"}
+                        </span>
+                        <span className="shrink-0 font-medium text-zinc-800">{tool.name}</span>
+                        <span
+                          className="min-w-0 flex-1 truncate font-mono text-zinc-500"
+                          title={tool.summary || tool.name}
+                        >
+                          {tool.summary || (running ? "正在准备参数…" : "（无参数摘要）")}
+                        </span>
+                      </div>
+                      {resultLine && !running ? (
+                        <div className="mt-1 flex items-start gap-1.5 pl-5 text-[10.5px] leading-4 text-zinc-400">
+                          <span className="shrink-0">↳</span>
+                          <span className="min-w-0 flex-1 truncate" title={tool.preview}>
+                            {resultLine}
+                          </span>
+                        </div>
+                      ) : null}
+                    </div>
+                  );
+                })}
+              </div>
             </div>
           ) : null}
 
@@ -1248,7 +1281,7 @@ export function TurnBlock({
                 编辑并重发
               </button>
             ) : null}
-            {active && onStop ? (
+            {active && onStop && !(streaming && turn.tools.length > 0 && !turn.queued) ? (
               <button
                 type="button"
                 onClick={onStop}
@@ -1493,14 +1526,19 @@ export function TurnDetailsDialog({
                       ) : null}
                     </div>
                     {tool.summary ? (
-                      <p className="mt-1.5 break-words text-[12px] leading-5 text-zinc-500">
-                        {tool.summary}
-                      </p>
+                      <div className="mt-1.5">
+                        <p className="mb-1 text-[10px] uppercase tracking-[0.1em] text-zinc-400">
+                          参数
+                        </p>
+                        <pre className="thin-scroll max-h-24 overflow-y-auto whitespace-pre-wrap break-words rounded-lg bg-black/[0.03] px-2.5 py-1.5 font-mono text-[11px] leading-5 text-zinc-600">
+                          {tool.summary}
+                        </pre>
+                      </div>
                     ) : null}
                     {tool.preview ? (
                       <div className="mt-2">
                         <p className="mb-1 text-[10px] uppercase tracking-[0.1em] text-zinc-400">
-                          参数
+                          输出预览
                         </p>
                         <pre className="thin-scroll max-h-40 overflow-y-auto whitespace-pre-wrap break-words rounded-lg bg-black/[0.03] px-2.5 py-2 font-mono text-[11px] leading-5 text-zinc-600">
                           {tool.preview}
