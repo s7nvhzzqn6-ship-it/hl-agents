@@ -14,6 +14,7 @@ import type { RetrievalCache } from "../context-cache.ts";
 import type { ConversationState } from "../manager.ts";
 import type { LearningStore, TurnTrace } from "../learning.ts";
 import type { ConversationStore } from "../store.ts";
+import type { UsageStore } from "../usage.ts";
 import {
   applyEvent as applyEventCtx,
   type ConversationCtx,
@@ -29,6 +30,7 @@ interface Ctx {
   states: Map<string, ConversationState>;
   store: ConversationStore;
   learning: LearningStore;
+  usage: UsageStore;
   retrievalCache: RetrievalCache;
   runtimePromptMeta: WeakMap<
     AgentRuntime,
@@ -491,6 +493,17 @@ export const turnRunner = {
               state.record.usage.promptCacheMissTokens =
                 (state.record.usage.promptCacheMissTokens ?? 0) + usage.promptCacheMissTokens;
             }
+            await this.usage
+              .record({
+                at: Date.now(),
+                botId: turn.botId,
+                model: state.profile.model,
+                source: "turn",
+                inputTokens: usage.inputTokens,
+                outputTokens: usage.outputTokens,
+                cacheReadTokens: usage.cacheReadTokens ?? 0,
+              })
+              .catch(() => undefined);
           }
           const meta = this.runtimePromptMeta.get(state.runtime);
           const runtimeMessages = state.runtime.getMessages();

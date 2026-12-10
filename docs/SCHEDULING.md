@@ -42,11 +42,12 @@ GET    /api/scheduled-tasks/bots
 ## 执行
 
 1. `BotManager` 每 15 秒扫描 `enabled && nextRunAt <= now` 的任务。
-2. 先把 `nextRunAt` 推进到下一次并持久化，再执行；重启或重复 tick 不会重复触发。
-3. 错过的历史时刻不补跑，只排下一次未来触发；一次性任务触发后停用。
-4. 对目标 Bot 调用 `startTurn`，结果写入其对话与运行记录。
-5. Bot 忙或执行失败记为一次失败运行，不阻断后续调度。
-6. 终态后按 `notifications` 派发桌面 / connector / skill 通道；投递结果写入运行记录，通道失败不影响任务终态。详见 `CONNECTORS.md`。
+2. 先把 `nextRunAt` 按「现在」推进到下一次未来触发并持久化，再执行；重启或重复 tick 不会重复触发，也不会一次补跑多个历史触发点。
+3. 错过的触发点：24 小时内补跑一次，运行记录带 `delayedByMs` 并在界面显示延迟；超过窗口只记一条 `missed`（`MISSED_WINDOW`），不调用模型。一次性任务触发后停用。
+4. 加载时把仍在窗口内的过期 `nextRunAt` 保留给 tick 补跑；窗口外的直接排下一次并记 `missed`。
+5. 对目标 Bot 调用 `startTurn`，结果写入其对话与运行记录。
+6. Bot 忙或执行失败记为一次失败运行，不阻断后续调度。
+7. 终态后按 `notifications` 派发桌面 / connector / skill 通道；投递结果写入运行记录，通道失败不影响任务终态。详见 `CONNECTORS.md`。
 
 加载时重算未来 `nextRunAt`；残留的 `running` 记录标为 `interrupted`。有运行中记录时禁止删除任务；写操作串行化，避免并发 PATCH 覆盖。
 

@@ -41,6 +41,8 @@ export interface ModelEntry {
    * 自建网关或其它支持视觉的模型可在这里显式覆盖。
    */
   supportsImages?: boolean;
+  /** 每百万 token 单价；用于用量页估算费用，币种与填写值一致 */
+  pricing?: { inputPerMillion: number; outputPerMillion: number };
 }
 
 /** 全局配置（左下角设置）：模型条目 + 默认模型 + 通用默认值 */
@@ -480,6 +482,23 @@ export function isModelProvider(value: unknown): value is ModelProvider {
   return MODEL_PROVIDERS.includes(value as ModelProvider);
 }
 
+/** 模型单价：非负有限数；0 表示免费，超过 1e6 视为无效。 */
+export function normalizeModelPricing(
+  value: unknown,
+): { inputPerMillion: number; outputPerMillion: number } | undefined {
+  if (!value || typeof value !== "object" || Array.isArray(value)) return undefined;
+  const raw = value as Record<string, unknown>;
+  const read = (input: unknown): number | undefined =>
+    typeof input === "number" && Number.isFinite(input) && input >= 0 && input <= 1_000_000
+      ? input
+      : undefined;
+  const inputPerMillion = read(raw.inputPerMillion);
+  const outputPerMillion = read(raw.outputPerMillion);
+  if (inputPerMillion === undefined || outputPerMillion === undefined) return undefined;
+  if (inputPerMillion === 0 && outputPerMillion === 0) return undefined;
+  return { inputPerMillion, outputPerMillion };
+}
+
 export function normalizeModelEntries(
   value: unknown,
   fallback: ModelEntry[],
@@ -506,6 +525,7 @@ export function normalizeModelEntries(
     const apiKey = typeof raw.apiKey === "string" && raw.apiKey.trim() ? raw.apiKey.trim() : undefined;
     const supportsImages =
       typeof raw.supportsImages === "boolean" ? raw.supportsImages : undefined;
+    const pricing = normalizeModelPricing(raw.pricing);
     out.push({
       name,
       provider,
@@ -513,6 +533,7 @@ export function normalizeModelEntries(
       baseUrl,
       apiKey,
       ...(supportsImages === undefined ? {} : { supportsImages }),
+      ...(pricing ? { pricing } : {}),
     });
   }
   return out.length ? out : fallback;

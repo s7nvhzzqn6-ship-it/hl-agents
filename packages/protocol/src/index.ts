@@ -350,6 +350,53 @@ export interface ModelEntryView {
   hasApiKey: boolean;
   /** 生效中的图片输入能力（条目显式设置优先，否则取供应商默认） */
   supportsImages: boolean;
+  /** 每百万 token 单价；用于用量页估算费用，币种与填写值一致 */
+  pricing?: { inputPerMillion: number; outputPerMillion: number };
+}
+
+/** 用量账本里的一次模型调用汇总 */
+export interface UsageDayView {
+  /** 本地日期 YYYY-MM-DD */
+  date: string;
+  inputTokens: number;
+  outputTokens: number;
+  cacheReadTokens: number;
+  totalTokens: number;
+  /** 仅统计已配置单价的模型；没有可计价记录时为 null */
+  cost: number | null;
+  calls: number;
+}
+
+export interface UsageBreakdownView {
+  key: string;
+  label: string;
+  inputTokens: number;
+  outputTokens: number;
+  totalTokens: number;
+  cost: number | null;
+  calls: number;
+}
+
+export interface UsageTotalsView {
+  inputTokens: number;
+  outputTokens: number;
+  cacheReadTokens: number;
+  totalTokens: number;
+  /** 已配置单价部分的费用合计；没有可计价记录时为 null */
+  cost: number | null;
+  calls: number;
+}
+
+export interface UsageView {
+  days: number;
+  since: number;
+  until: number;
+  totals: UsageTotalsView;
+  daily: UsageDayView[];
+  byModel: UsageBreakdownView[];
+  byBot: UsageBreakdownView[];
+  /** 有 token 消耗但没有填写单价的模型 */
+  unpricedModels: string[];
 }
 
 export type UiFontSize = "sm" | "md" | "lg";
@@ -1110,7 +1157,7 @@ export interface ScheduledTaskView extends ScheduledTaskInput {
   webhookToken?: string;
 }
 
-export type ScheduledTaskRunStatus = "running" | "succeeded" | "failed" | "interrupted";
+export type ScheduledTaskRunStatus = "running" | "succeeded" | "failed" | "interrupted" | "missed";
 
 export interface ScheduledTaskRunView {
   id: string;
@@ -1125,6 +1172,8 @@ export interface ScheduledTaskRunView {
   turnId?: string;
   summary?: string;
   error?: string;
+  /** 宿主休眠/离线后补跑时，实际启动时间比计划时间晚多少毫秒 */
+  delayedByMs?: number;
   trigger?: { kind: "file" | "webhook"; summary: string; at: number };
   workflowRunId?: string;
   notifications?: NotificationDeliveryView[];

@@ -23,6 +23,8 @@ interface Persisted {
 const SCHEMA_VERSION = 2;
 const SUPPORTED_SCHEMA_VERSIONS = new Set([1, 2]);
 const MAX_RUNS = 100;
+/** 错过的触发点在这段时间内补跑一次；更早的只记 missed，不补跑，避免开机风暴 */
+export const SCHEDULED_CATCH_UP_WINDOW_MS = 24 * 60 * 60 * 1000;
 const MAX_NAME = 40;
 const MAX_PROMPT = 2_000;
 const SAFE_ID = /^[A-Za-z0-9._:-]{1,80}$/;
@@ -387,14 +389,35 @@ export class ScheduledTaskStore {
         }
       }
       if (task.enabled && !task.trigger) {
-        const next = nextRunAfter(task, now);
-        if (next === null) {
-          task.enabled = false;
-          task.nextRunAt = 0;
-          changed = true;
-        } else if (next !== task.nextRunAt) {
-          task.nextRunAt = next;
-          changed = true;
+        const dueAt = task.nextRunAt;
+        // 窗口内的错过保留原 nextRunAt，交给 tick 补跑一次。
+        const waitingCatchUp =
+          dueAt > 0 && dueAt <= now && now - dueAt <= SCHEDULED_CATCH_UP_WINDOW_MS;
+        if (!waitingCatchUp) {
+          if (dueAt > 0 && dueAt < now - SCHEDULED_CATCH_UP_WINDOW_MS) {
+            const missedRun: ScheduledTaskRunView = {
+              id: "missed-" + randomUUID(),
+              taskId: task.id,
+              taskName: task.name,
+              botId: task.botId ?? "",
+              scheduledAt: dueAt,
+              startedAt: now,
+              endedAt: now,
+              status: "missed",
+              error: "MISSED_WINDOW",
+            };
+            task.runs = [missedRun, ...task.runs].slice(0, MAX_RUNS);
+            changed = true;
+          }
+          const next = nextRunAfter(task, now);
+          if (next === null) {
+            task.enabled = false;
+            task.nextRunAt = 0;
+            changed = true;
+          } else if (next !== task.nextRunAt) {
+            task.nextRunAt = next;
+            changed = true;
+          }
         }
       }
     }

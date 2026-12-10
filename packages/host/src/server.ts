@@ -1184,6 +1184,18 @@ async function routeApi(
     return;
   }
 
+  if (url.pathname === "/api/usage") {
+    if (method !== "GET") throw new HttpError(405, "METHOD_NOT_ALLOWED", "method not allowed");
+    const days = Number(url.searchParams.get("days") ?? "30");
+    const botId = url.searchParams.get("botId") ?? "";
+    sendJson(
+      res,
+      200,
+      await ctx.manager.usageView(Number.isFinite(days) ? days : 30, botId || undefined),
+    );
+    return;
+  }
+
   if (url.pathname === "/api/settings/models/test") {
     if (method !== "POST") throw new HttpError(405, "METHOD_NOT_ALLOWED", "method not allowed");
     const body = await readJson(req);

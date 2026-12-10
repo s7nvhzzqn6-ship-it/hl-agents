@@ -18,7 +18,8 @@
 - 扩展能力：MCP、Skills、Connectors 可在界面安装与配置，并按 Bot 选择启用；敏感信息通过 `vault://` 引用注入。内置工具含 `web_search`（联网搜索）、`workspace_search`（工作区全文检索）与 `image_generate`（图片生成）。
 - 知识检索：关键词检索始终可用；配置 embeddings 后自动对文档分块建向量缓存，语义命中参与排序，缓存不进知识库 Git 历史。
 - 模型：支持 Ollama 本机模型预设；全局设置可指定备用模型，主模型失败且未输出内容时自动降级。语音输入与回复朗读可在通用设置中开启。
-- 定时任务：聊天头部「知识库」旁的「定时任务」入口支持一次 / 每天 / 每周 / cron 表达式，以及文件变化与 webhook 事件触发；执行内容可选 Bot 指令或工作流，自动归属当前 Bot，列表与搜索只显示当前 Bot 的任务，保留运行记录并支持远程通知通道。
+- 定时任务：聊天头部「知识库」旁的「定时任务」入口支持一次 / 每天 / 每周 / cron 表达式，以及文件变化与 webhook 事件触发；执行内容可选 Bot 指令或工作流，自动归属当前 Bot，列表与搜索只显示当前 Bot 的任务，保留运行记录并支持远程通知通道。宿主休眠或关机错过触发点时，24 小时内会补跑一次并标记延迟；更早的触发点记为「已错过」，不会在开机时集中补跑。
+- 用量看板：全局设置「用量」按天、模型和 Bot 聚合输入/输出/缓存 token 与调用次数；在「模型」里填写每百万 token 单价后显示预估费用，未填单价的模型单独列出，不混入费用合计。
 - 工作流：独立于 Bot 会话的固定步骤流程，支持 Bot 步骤、条件分支、人工卡点、通知与等待；从定时任务页的「工作流」按钮进入，自动归属当前 Bot，列表与搜索只显示当前 Bot 的流程，运行实例使用定义快照。
 - 首次启动：桌面端可填写 provider、模型、API Key 与工作目录，直接创建本地配置并启动。
 - 会话与数据：一个 Bot 只有一条持续会话，上下文压缩不会删除历史；「历史对话」可回看全部交流，`Ctrl/⌘K` 全局搜索对话、记忆、知识库、任务与 Bot；全局设置「数据」支持导出/导入 JSON 备份。
@@ -97,7 +98,7 @@ pnpm desktop
 |---|---|
 | `~/.hl/config.yaml` | host / 桌面端初始配置：provider、workspace、max_steps |
 | `<project>/.hl/config.yaml` | 项目覆盖配置 |
-| `~/.hl/web/` | host 数据：settings、bots、tasks、scheduled-tasks、vault、inbox |
+| `~/.hl/web/` | host 数据：settings、bots、tasks、scheduled-tasks、vault、inbox、`usage/` 用量账本 |
 | `~/.hl/bots/<id>/` | Bot 身份、SOUL.md、memory、knowledge、notes |
 | `~/.hl/skills/` | 已安装技能、本地扫描目录与快照 |
 | `~/.hl/logs/` | host / 桌面端运行日志 |
@@ -145,8 +146,9 @@ git tag v0.0.2 && git push origin v0.0.2
 
 ### 已知限制
 
-- 仅提供 Windows x64 产物；未做代码签名，SmartScreen 会提示「未知发布者」。
-- 暂无自动更新，升级需重新下载安装包。
+- Windows 提供 x64 的 Setup（NSIS）与 Portable；macOS 提供 x64 / arm64 的 dmg 与 zip。均未做代码签名，Windows SmartScreen 会提示「未知发布者」，macOS 首次打开需右键「打开」或在隐私与安全性里放行。
+- NSIS 安装版支持应用内检查更新并在重启后安装；Portable 免安装版不参与自动更新，需要手动下载新版本替换。
+- 应用内自动更新依赖 Release 里的 `latest*.yml` 与安装包同时上传；只上传 exe 不会触发更新提示。
 
 ## 文档
 

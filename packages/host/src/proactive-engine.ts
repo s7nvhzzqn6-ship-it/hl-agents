@@ -1,5 +1,6 @@
 import type { Provider, ProviderEvent, Usage } from "@hl/ai";
 import type { HostEvent } from "@hl/protocol";
+import type { UsageStore } from "./usage.ts";
 import type { ConnectorCallInput } from "./connector-library.ts";
 import { hasInstructionOverride, clipText } from "./learning-guard.ts";
 import type { KnowledgeStore } from "./knowledge.ts";
@@ -34,6 +35,7 @@ interface EngineCtx {
   learningRules: LearningRuleStore;
   knowledge: KnowledgeStore;
   proactive: ProactiveStore;
+  usage: UsageStore;
   inbox: InboxStore;
   consolidation: ConsolidationStoreLike;
   broadcastHost(event: HostEvent): void;
@@ -252,13 +254,23 @@ function draftFrom(value: unknown): ProactiveDraft | null {
 export async function thinkProactively(
   ctx: EngineCtx,
   state: ConversationState,
-): Promise<{ drafts: ProactiveDraft[]; tokens: number; signals: number }> {
+): Promise<{
+  drafts: ProactiveDraft[];
+  tokens: number;
+  signals: number;
+  model: string;
+  inputTokens: number;
+  outputTokens: number;
+}> {
   const signals = await collectProactiveSignals(ctx, state);
-  if (signals.length === 0) return { drafts: [], tokens: 0, signals: 0 };
+  const empty = { drafts: [], tokens: 0, signals: 0, model: "", inputTokens: 0, outputTokens: 0 };
+  if (signals.length === 0) return empty;
   const entry = ctx.modelEntry("");
   const provider = ctx.providerFor(entry);
   let text = "";
   let tokens = 0;
+  let inputTokens = 0;
+  let outputTokens = 0;
   for await (const event of provider.complete({
     model: entry.model,
     messages: [
@@ -274,17 +286,22 @@ export async function thinkProactively(
     maxTokens: 900,
   })) {
     if (event.type === "text") text += event.delta;
-    else if (event.type === "usage") tokens += usageTokens(event.usage as Usage | undefined);
+    else if (event.type === "usage") {
+      const usage = event.usage as Usage | undefined;
+      tokens += usageTokens(usage);
+      inputTokens += usage?.inputTokens ?? 0;
+      outputTokens += usage?.outputTokens ?? 0;
+    }
   }
   const parsed = parseJsonObject(text);
   if (!parsed || !Array.isArray(parsed.suggestions)) {
-    return { drafts: [], tokens, signals: signals.length };
+    return { drafts: [], tokens, signals: signals.length, model: entry.name, inputTokens, outputTokens };
   }
   const drafts = parsed.suggestions
     .map(draftFrom)
     .filter((draft): draft is ProactiveDraft => Boolean(draft))
     .slice(0, MAX_SUGGESTIONS);
-  return { drafts, tokens, signals: signals.length };
+  return { drafts, tokens, signals: signals.length, model: entry.name, inputTokens, outputTokens };
 }
 
 /** 空闲队列消费入口：生成建议并推送到收件箱。 */
@@ -307,6 +324,18 @@ export async function applyProactiveItem(
   try {
     const result = await thinkProactively(ctx, state);
     await ctx.proactive.finish(botId, result.tokens).catch(() => undefined);
+    if (result.model && result.tokens > 0) {
+      void ctx.usage
+        .record({
+          at: Date.now(),
+          botId,
+          model: result.model,
+          source: "proactive",
+          inputTokens: result.inputTokens,
+          outputTokens: result.outputTokens,
+        })
+        .catch(() => undefined);
+    }
     const added = await ctx.proactive.add(botId, result.drafts);
     if (added.length === 0) return 0;
     const botName = state.profile.name || botId;

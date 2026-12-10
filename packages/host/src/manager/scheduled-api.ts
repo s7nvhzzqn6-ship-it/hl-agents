@@ -11,6 +11,7 @@ import type {
 import {
   hashWebhookToken,
   nextRunAfter,
+  SCHEDULED_CATCH_UP_WINDOW_MS,
   ScheduledTaskError,
   ScheduledTaskStore,
   type ScheduledTaskRecord,
@@ -100,7 +101,7 @@ interface Ctx {
     task: ScheduledTaskRecord,
     scheduledAt: number,
     trigger?: ScheduledTaskRunView["trigger"],
-    options?: { internal?: boolean; idPrefix?: string },
+    options?: { internal?: boolean; idPrefix?: string; delayedByMs?: number },
   ): Promise<ScheduledTaskRunView>;
   runWorkflowForTrigger(
     workflowId: string,
@@ -164,9 +165,30 @@ export const scheduledApi = {
     for (const task of tasks) {
       if (!task.enabled || task.nextRunAt <= 0 || task.nextRunAt > now) continue;
       const scheduledAt = task.nextRunAt;
-      const next = nextRunAfter(task, scheduledAt + 1);
+      const late = Math.max(0, now - scheduledAt);
+      // 从“现在”而不是“上次计划时间”往后排，避免一次补跑多个错过的触发点。
+      const next = nextRunAfter(task, now);
       await this.scheduledTasks.advance(task.id, scheduledAt, next, now);
-      await this.executeScheduledTask(task, scheduledAt).catch((error) => {
+      if (late > SCHEDULED_CATCH_UP_WINDOW_MS) {
+        await this.scheduledTasks
+          .addRun(task.id, {
+            id: randomUUID(),
+            taskId: task.id,
+            taskName: task.name,
+            botId: task.botId ?? "",
+            scheduledAt,
+            startedAt: now,
+            endedAt: now,
+            status: "missed",
+            error: "MISSED_WINDOW",
+          })
+          .catch(() => null);
+        this.broadcastHost({ type: "scheduled.changed", id: task.id, action: "run.finished" });
+        continue;
+      }
+      await this.executeScheduledTask(task, scheduledAt, undefined, {
+        ...(late > 0 ? { delayedByMs: late } : {}),
+      }).catch((error) => {
         this.logger?.({
           event: "web.scheduled.execute.error",
           taskId: task.id,
@@ -313,9 +335,10 @@ export const scheduledApi = {
     task: ScheduledTaskRecord,
     scheduledAt: number,
     trigger?: ScheduledTaskRunView["trigger"],
-    options?: { internal?: boolean; idPrefix?: string },
+    options?: { internal?: boolean; idPrefix?: string; delayedByMs?: number },
   ): Promise<ScheduledTaskRunView> {
     const internal = options?.internal === true;
+    const delayedByMs = options?.delayedByMs ?? 0;
     const botId = task.botId ?? "";
     const prompt = task.prompt ?? "";
     if (task.workflowId) {
@@ -328,6 +351,7 @@ export const scheduledApi = {
         startedAt: Date.now(),
         status: "running",
         ...(trigger ? { trigger } : {}),
+        ...(delayedByMs > 0 ? { delayedByMs } : {}),
       };
       if (!internal) {
         await this.scheduledTasks.addRun(task.id, dispatched);
@@ -352,6 +376,7 @@ export const scheduledApi = {
       startedAt: Date.now(),
       status: "running",
       ...(trigger ? { trigger } : {}),
+      ...(delayedByMs > 0 ? { delayedByMs } : {}),
     };
     let finalRun = run;
     let resolveCompletion: (() => void) | null = null;

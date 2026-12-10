@@ -220,15 +220,37 @@ test("scheduled: CRUD, bot options, run-now and tick execution", async () => {
     const before = (await view(server, cookie)).tasks.find((task) => task.id === tickId)!;
     const [hour, minute] = tickTime.split(":").map(Number);
     const due = new Date(new Date(before.nextRunAt).setHours(hour!, minute!, 0, 0)).getTime();
-    await (server as RunningWebServer).manager.runSchedulerTick(due + 1_000);
+    // 模拟宿主休眠 10 分钟后醒来：应补跑一次，并标记延迟。
+    const lateBy = 10 * 60_000 + 1_000;
+    await (server as RunningWebServer).manager.runSchedulerTick(due + lateBy);
     const after = (await view(server, cookie)).tasks.find((task) => task.id === tickId)!;
     assert.ok(after.nextRunAt > before.nextRunAt, "触发后计划应推进");
-    assert.equal((await waitRun(server, cookie, tickId)).status, "succeeded");
-    await (server as RunningWebServer).manager.runSchedulerTick(due + 1_000);
+    const caughtUp = await waitRun(server, cookie, tickId);
+    assert.equal(caughtUp.status, "succeeded");
+    assert.equal(caughtUp.delayedByMs, lateBy);
+    await (server as RunningWebServer).manager.runSchedulerTick(due + lateBy);
     const runsAfterSecondTick = (await view(server, cookie)).runs.filter(
       (run) => run.taskId === tickId,
     );
     assert.equal(runsAfterSecondTick.length, 1, "同一时刻不应重复触发");
+
+    // 超过 24 小时补跑窗口：只记 missed，不再补执行。
+    const missedTime = futureTime(3);
+    const missedTask = await call(server, cookie, "/api/scheduled-tasks", "POST", {
+      name: "长时间离线任务",
+      prompt: "不应补执行",
+      botId: "main",
+      repeat: "daily",
+      time: missedTime,
+    });
+    const missedId = missedTask.json.id as string;
+    const missedBefore = (await view(server, cookie)).tasks.find((task) => task.id === missedId)!;
+    await (server as RunningWebServer).manager.runSchedulerTick(
+      missedBefore.nextRunAt + 25 * 60 * 60 * 1000,
+    );
+    const missedRun = await waitRun(server, cookie, missedId);
+    assert.equal(missedRun.status, "missed");
+    assert.equal(missedRun.error, "MISSED_WINDOW");
 
     const invalid = await call(server, cookie, "/api/scheduled-tasks", "POST", {
       name: "坏任务",
@@ -243,7 +265,12 @@ test("scheduled: CRUD, bot options, run-now and tick execution", async () => {
     await server.close();
     server = await start(workspace, dataDir, new ScheduleProvider());
     const restarted = await view(server, await authCookie(server));
-    assert.equal(restarted.tasks.length, 3);
+    assert.equal(restarted.tasks.length, 4);
+    assert.equal(
+      restarted.runs.filter((run) => run.taskId === missedId && run.status === "missed").length,
+      1,
+      "补跑窗口外的错过记录应跨重启保留",
+    );
     assert.ok(restarted.runs.every((run) => run.status !== "running"));
   } finally {
     if (server) await server.close().catch(() => undefined);

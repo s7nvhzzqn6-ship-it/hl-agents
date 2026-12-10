@@ -76,6 +76,22 @@ describe("web e2e", { concurrency: 4 }, () => {
     assert.equal(snapshot.turns[0]?.usage?.inputTokens, 10);
     assert.equal(snapshot.activeTurn, null);
 
+    // 全局用量：前台回合的 token 会落到账本，并可经 API 聚合。
+    const usageResponse = await fetch(server.url + "/api/usage?days=7", { headers });
+    assert.equal(usageResponse.status, 200);
+    const usage = (await usageResponse.json()) as {
+      totals: { inputTokens: number; outputTokens: number; calls: number; cost: number | null };
+      daily: unknown[];
+      byBot: Array<{ key: string }>;
+      unpricedModels: string[];
+    };
+    assert.ok(usage.totals.inputTokens >= 10);
+    assert.ok(usage.totals.outputTokens >= 5);
+    assert.equal(usage.daily.length, 7);
+    assert.ok(usage.byBot.some((entry) => entry.key === "main"));
+    assert.equal(usage.totals.cost, null);
+    assert.ok(usage.unpricedModels.length > 0);
+
     const log = (await readFile(path.join(dataDir, "bots", "main", "log.jsonl"), "utf8"))
       .trim()
       .split("\n")

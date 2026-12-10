@@ -32,6 +32,7 @@ import type { ModelEntry } from "../settings.ts";
 import { applyProactiveItem, enqueueProactiveIfDue } from "../proactive-engine.ts";
 import type { ProactiveStore } from "../proactive.ts";
 import type { InboxStore } from "../store.ts";
+import type { UsageStore } from "../usage.ts";
 
 /** 整合任务需要的 BotManager 能力；只声明本模块实际使用的部分。 */
 interface Ctx {
@@ -43,6 +44,7 @@ interface Ctx {
   facts: FactStore;
   episodes: EpisodeStore;
   learning: LearningStore;
+  usage: UsageStore;
   learningRules: LearningRuleStore;
   learningPreferences: LearningPreferenceStore;
   learningSkills: SkillPromotionStore;
@@ -459,6 +461,16 @@ async function applyReflectItemInner(
       },
       trace,
     );
+    await ctx.usage
+      .record({
+        at: Date.now(),
+        botId,
+        model: entry.name,
+        source: "reflect",
+        inputTokens: result.usage.inputTokens,
+        outputTokens: result.usage.outputTokens,
+      })
+      .catch(() => undefined);
     await ctx.learning
       .recordReflectUsage(botId, result.usage)
       .catch((error) => {

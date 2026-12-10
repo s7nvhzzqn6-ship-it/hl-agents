@@ -24,7 +24,16 @@ const RUN_META: Record<
   succeeded: { label: "成功", chip: "bg-emerald-500/10 text-emerald-700" },
   failed: { label: "失败", chip: "bg-rose-500/10 text-rose-700" },
   interrupted: { label: "已中断", chip: "bg-black/[0.05] text-zinc-500" },
+  missed: { label: "已错过", chip: "bg-amber-500/10 text-amber-700" },
 };
+
+/** 补跑延迟的简短说明 */
+function delayLabel(ms: number): string {
+  const minutes = Math.round(ms / 60_000);
+  if (minutes < 60) return `延迟 ${minutes} 分钟补跑`;
+  const hours = Math.floor(minutes / 60);
+  return `延迟 ${hours} 小时${minutes % 60 ? ` ${minutes % 60} 分钟` : ""}补跑`;
+}
 
 function repeatLabel(task: ScheduledTaskView): string {
   if (task.repeat === "cron") return `Cron ${task.cron ?? ""}`;
@@ -947,6 +956,7 @@ export function ScheduledTasksPage({
                     <p className="mt-1 text-[11px] text-zinc-400">
                       {new Date(run.startedAt).toLocaleString("zh-CN")}
                       {run.endedAt ? ` · 耗时 ${Math.max(0, Math.round((run.endedAt - run.startedAt) / 1000))} 秒` : ""}
+                      {run.delayedByMs ? ` · ${delayLabel(run.delayedByMs)}` : ""}
                     </p>
                     {run.summary ? (
                       <p className="mt-2 line-clamp-3 whitespace-pre-wrap text-[12px] leading-5 text-zinc-600">
@@ -954,7 +964,11 @@ export function ScheduledTasksPage({
                       </p>
                     ) : null}
                     {run.error ? (
-                      <p className="mt-1.5 text-[11px] text-rose-600">{run.error}</p>
+                      <p className="mt-1.5 text-[11px] text-rose-600">
+                        {run.error === "MISSED_WINDOW"
+                          ? "超过 24 小时补跑窗口，本次触发未执行"
+                          : run.error}
+                      </p>
                     ) : null}
                   </article>
                 );

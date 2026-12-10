@@ -22,6 +22,7 @@ import { DialogShell, useDialogLayer } from "./dialog-shell.tsx";
 import { InboxPanel } from "./inbox-panel.tsx";
 import { ResizablePanel } from "./dialog-resize.tsx";
 import { GeneralSection } from "./global-settings/general-section.tsx";
+import { UsageSection } from "./global-settings/usage-section.tsx";
 import { providerLabel, providerPreset } from "./ui-utils.ts";
 import {
   CheckIcon,
@@ -50,6 +51,7 @@ const ConnectorsPage = lazy(() =>
 export type SettingsSection =
   | "general"
   | "models"
+  | "usage"
   | "data"
   | "vault"
   | "skills"
@@ -109,6 +111,8 @@ export function GlobalSettingsDialog({
   const [mModel, setMModel] = useState("");
   const [mBaseUrl, setMBaseUrl] = useState("https://api.deepseek.com");
   const [mSupportsImages, setMSupportsImages] = useState(false);
+  const [mInputPrice, setMInputPrice] = useState("");
+  const [mOutputPrice, setMOutputPrice] = useState("");
   const [mApiKey, setMApiKey] = useState("");
   const [mTesting, setMTesting] = useState(false);
   const [mTestResult, setMTestResult] = useState<{ ok: boolean; message: string } | null>(null);
@@ -324,6 +328,8 @@ export function GlobalSettingsDialog({
     setMModel("");
     setMBaseUrl("https://api.deepseek.com");
     setMSupportsImages(providerSupportsImages("deepseek"));
+    setMInputPrice("");
+    setMOutputPrice("");
     setMApiKey("");
     setMTestResult(null);
   }
@@ -335,6 +341,8 @@ export function GlobalSettingsDialog({
     setMModel(entry.model);
     setMBaseUrl(entry.baseUrl);
     setMSupportsImages(entry.supportsImages);
+    setMInputPrice(entry.pricing ? String(entry.pricing.inputPerMillion) : "");
+    setMOutputPrice(entry.pricing ? String(entry.pricing.outputPerMillion) : "");
     setMApiKey("");
     setMTestResult(null);
     setError(null);
@@ -395,6 +403,27 @@ export function GlobalSettingsDialog({
       setError("请填写模型名字、模型 ID 与合法接口地址（http/https）");
       return;
     }
+    const inputPrice = mInputPrice.trim();
+    const outputPrice = mOutputPrice.trim();
+    if (Boolean(inputPrice) !== Boolean(outputPrice)) {
+      setError("输入与输出单价需要同时填写，或都留空");
+      return;
+    }
+    let pricing: { inputPerMillion: number; outputPerMillion: number } | undefined;
+    if (inputPrice && outputPrice) {
+      const inputValue = Number(inputPrice);
+      const outputValue = Number(outputPrice);
+      if (
+        !Number.isFinite(inputValue) ||
+        !Number.isFinite(outputValue) ||
+        inputValue < 0 ||
+        outputValue < 0
+      ) {
+        setError("单价需要是非负数字（每百万 token）");
+        return;
+      }
+      pricing = { inputPerMillion: inputValue, outputPerMillion: outputValue };
+    }
     const entry = {
       name,
       provider: mProvider,
@@ -402,6 +431,7 @@ export function GlobalSettingsDialog({
       baseUrl,
       supportsImages: mSupportsImages,
       ...(mApiKey.trim() ? { apiKey: mApiKey.trim() } : {}),
+      ...(pricing ? { pricing } : {}),
     };
     const nextModels = editingName
       ? view.models.map((item) => (item.name === editingName ? entry : item))
@@ -502,6 +532,7 @@ export function GlobalSettingsDialog({
       items: [
         { key: "general", label: "通用" },
         { key: "models", label: "模型" },
+        { key: "usage", label: "用量" },
         { key: "data", label: "数据" },
       ],
     },
@@ -819,6 +850,9 @@ export function GlobalSettingsDialog({
               onRelaunch={() => void relaunchApp()}
             />
           ) : null}
+
+          {/* 用量与费用 */}
+          {section === "usage" ? <UsageSection /> : null}
 
           {/* 数据备份 */}
           {section === "data" ? (
@@ -1414,6 +1448,30 @@ export function GlobalSettingsDialog({
                   type="password"
                   spellCheck={false}
                   placeholder="sk-…"
+                  className="mt-1 h-9 w-full rounded-lg border border-black/[0.08] bg-white px-2.5 font-mono text-[13px] text-zinc-900 placeholder:text-zinc-400 focus:border-black/[0.18] focus:outline-none"
+                />
+              </label>
+
+              <label className="block">
+                <span className="text-[11px] text-zinc-500">输入单价（每百万 token）</span>
+                <input
+                  value={mInputPrice}
+                  onChange={(event) => setMInputPrice(event.target.value)}
+                  inputMode="decimal"
+                  placeholder="留空表示不计费用"
+                  aria-label="输入单价"
+                  className="mt-1 h-9 w-full rounded-lg border border-black/[0.08] bg-white px-2.5 font-mono text-[13px] text-zinc-900 placeholder:text-zinc-400 focus:border-black/[0.18] focus:outline-none"
+                />
+              </label>
+
+              <label className="block">
+                <span className="text-[11px] text-zinc-500">输出单价（每百万 token）</span>
+                <input
+                  value={mOutputPrice}
+                  onChange={(event) => setMOutputPrice(event.target.value)}
+                  inputMode="decimal"
+                  placeholder="留空表示不计费用"
+                  aria-label="输出单价"
                   className="mt-1 h-9 w-full rounded-lg border border-black/[0.08] bg-white px-2.5 font-mono text-[13px] text-zinc-900 placeholder:text-zinc-400 focus:border-black/[0.18] focus:outline-none"
                 />
               </label>

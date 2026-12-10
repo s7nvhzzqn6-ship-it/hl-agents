@@ -45,6 +45,7 @@ import type {
   SettingsView,
   SkillInstallPreviewView,
   UpdateStatusView,
+  UsageView,
   SkillInstallResultView,
   SkillLibrariesView,
   SkillLibraryView,
@@ -322,6 +323,9 @@ export const api = {
     return result.thinking;
   },
   settings: (): Promise<SettingsView> => request<SettingsView>("/api/settings"),
+  /** 全局用量看板：按天、模型和 Bot 聚合 token 与预估费用 */
+  usage: (days = 30): Promise<UsageView> =>
+    request<UsageView>("/api/usage?days=" + encodeURIComponent(String(days))),
   /** 列出指定目录下的子目录，供 Web 端目录选择弹窗使用 */
   directories: (
     target: string,
@@ -340,6 +344,8 @@ export const api = {
       model: string;
       baseUrl: string;
       apiKey?: string;
+      supportsImages?: boolean;
+      pricing?: { inputPerMillion: number; outputPerMillion: number };
     }>;
     model?: string;
     fallbackModel?: string;

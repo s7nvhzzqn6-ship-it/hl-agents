@@ -65,6 +65,50 @@ test("scheduled: nextRunAfter handles cron expressions", () => {
   );
 });
 
+test("scheduled: 启动时保留窗口内的错过，窗口外记为 missed", async () => {
+  const root = await mkdtemp(path.join(os.tmpdir(), "hl-catch-up-"));
+  try {
+    const now = Date.now();
+    const makeTask = (id: string, nextRunAt: number) => ({
+      id,
+      botId: "main",
+      name: "补跑任务 " + id,
+      prompt: "执行",
+      repeat: "daily",
+      time: "09:00",
+      enabled: true,
+      nextRunAt,
+      createdAt: now - 7 * 24 * 60 * 60 * 1000,
+      updatedAt: now - 7 * 24 * 60 * 60 * 1000,
+      runs: [],
+    });
+    await writeFile(
+      path.join(root, "scheduled-tasks.json"),
+      JSON.stringify({
+        schemaVersion: 2,
+        tasks: [
+          makeTask("recent", now - 2 * 60 * 60 * 1000),
+          makeTask("stale", now - 30 * 60 * 60 * 1000),
+        ],
+      }),
+      "utf8",
+    );
+    const store = new ScheduledTaskStore(root);
+    const tasks = await store.list();
+    const recent = tasks.find((task) => task.id === "recent")!;
+    // 窗口内保持原计划时间，交给 tick 补跑一次。
+    assert.equal(recent.nextRunAt, now - 2 * 60 * 60 * 1000);
+    assert.equal(recent.runs.length, 0);
+
+    const stale = tasks.find((task) => task.id === "stale")!;
+    assert.ok(stale.nextRunAt > Date.now(), "窗口外应直接排到下一次未来触发");
+    assert.equal(stale.runs[0]?.status, "missed");
+    assert.equal(stale.runs[0]?.error, "MISSED_WINDOW");
+  } finally {
+    await rm(root, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 });
+  }
+});
+
 test("scheduled: event triggers validate and keep webhook token hashed", async () => {
   const root = await mkdtemp(path.join(os.tmpdir(), "hl-trigger-store-"));
   try {
