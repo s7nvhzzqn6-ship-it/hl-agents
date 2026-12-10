@@ -72,12 +72,14 @@ export function useHostSession({
     text: new Map(),
     thinking: new Map(),
   });
-  const runFrameRef = useRef<number | null>(null);
+  /** 逐字输出按约 30fps 合并；每个 delta 都触发整页渲染会让长对话越来越卡 */
+  const RUN_FLUSH_MS = 32;
+  const runFlushTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
   const flushRunBatch = useCallback(() => {
-    if (runFrameRef.current !== null) {
-      cancelAnimationFrame(runFrameRef.current);
-      runFrameRef.current = null;
+    if (runFlushTimerRef.current !== null) {
+      clearTimeout(runFlushTimerRef.current);
+      runFlushTimerRef.current = null;
     }
     const { text, thinking } = runBatchRef.current;
     if (text.size === 0 && thinking.size === 0) return;
@@ -121,7 +123,7 @@ export function useHostSession({
     epochRef.current = snap.epoch;
   }, []);
 
-  const refreshSnapshot = useCallback(async () => {
+  const runSnapshotRefresh = useCallback(async () => {
     const targetBotId = botId;
     try {
       const snap = await api.conversation(targetBotId, 50);
@@ -134,6 +136,36 @@ export function useHostSession({
       }
     }
   }, [applySnapshot, botId]);
+
+  /**
+   * 一次 Turn 结束会同时触发 turn.end 与 bot.changed，原本会并发拉两份完整快照；
+   * 这里合并 250ms 内的多次请求。合并的是触发时机，请求本身仍读最新状态，不会读到旧数据。
+   */
+  const refreshTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const refreshWaitersRef = useRef<Array<() => void>>([]);
+  const refreshSnapshot = useCallback((): Promise<void> => {
+    return new Promise<void>((resolve) => {
+      refreshWaitersRef.current.push(resolve);
+      if (refreshTimerRef.current !== null) return;
+      refreshTimerRef.current = setTimeout(() => {
+        refreshTimerRef.current = null;
+        void runSnapshotRefresh().finally(() => {
+          for (const done of refreshWaitersRef.current.splice(0)) done();
+        });
+      }, 250);
+    });
+  }, [runSnapshotRefresh]);
+
+  useEffect(
+    () => () => {
+      if (refreshTimerRef.current !== null) {
+        clearTimeout(refreshTimerRef.current);
+        refreshTimerRef.current = null;
+      }
+      for (const done of refreshWaitersRef.current.splice(0)) done();
+    },
+    [],
+  );
 
   const loadInitial = useCallback(async () => {
     setError(null);
@@ -233,6 +265,14 @@ export function useHostSession({
             setProactiveVersion((value) => value + 1);
           } else if (event.type === "proactive.changed") {
             setProactiveVersion((value) => value + 1);
+          } else if (event.type === "proactive.notification") {
+            if (typeof Notification !== "undefined" && Notification.permission === "granted") {
+              try {
+                new Notification(event.title, { body: event.message });
+              } catch {
+                // 浏览器拒绝时静默忽略；桌面端另有原生通知
+              }
+            }
           } else if (event.type === "vault.changed") {
             setVaultVersion((value) => value + 1);
           } else if (event.type === "mcp.changed") {
@@ -428,11 +468,11 @@ export function useHostSession({
           const bucket =
             event.event.type === "text" ? runBatchRef.current.text : runBatchRef.current.thinking;
           bucket.set(event.turnId, (bucket.get(event.turnId) ?? "") + event.event.delta);
-          if (runFrameRef.current === null) {
-            runFrameRef.current = requestAnimationFrame(() => {
-              runFrameRef.current = null;
+          if (runFlushTimerRef.current === null) {
+            runFlushTimerRef.current = setTimeout(() => {
+              runFlushTimerRef.current = null;
               flushRunBatch();
-            });
+            }, RUN_FLUSH_MS);
           }
           return;
         }
@@ -540,9 +580,9 @@ export function useHostSession({
 
     return () => {
       cancelled = true;
-      if (runFrameRef.current !== null) {
-        cancelAnimationFrame(runFrameRef.current);
-        runFrameRef.current = null;
+      if (runFlushTimerRef.current !== null) {
+        clearTimeout(runFlushTimerRef.current);
+        runFlushTimerRef.current = null;
       }
       stop?.();
       if (retryTimer) clearTimeout(retryTimer);

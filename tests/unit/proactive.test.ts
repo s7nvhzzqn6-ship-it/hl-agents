@@ -19,16 +19,31 @@ test("proactive config normalizes limits and unlimited budgets", () => {
     enabled: true,
     intervalMinutes: 0,
     maxPerDay: 4,
+    channels: [{ type: "inbox" }],
   });
   assert.deepEqual(
     normalizeProactiveConfig({ enabled: false, intervalMinutes: 1, maxPerDay: 0 }),
-    { enabled: false, intervalMinutes: 1, maxPerDay: 1 },
+    { enabled: false, intervalMinutes: 1, maxPerDay: 1, channels: [{ type: "inbox" }] },
   );
   assert.deepEqual(normalizeProactiveConfig({ maxPerDay: -1 }), {
     enabled: true,
     intervalMinutes: 0,
     maxPerDay: -1,
+    channels: [{ type: "inbox" }],
   });
+  assert.deepEqual(
+    normalizeProactiveConfig({
+      channels: [
+        { type: "windows" },
+        { type: "connector", connectorId: "mail", tool: "send", label: "邮件" },
+        { type: "connector", connectorId: "bad id", tool: "send" },
+      ],
+    }).channels,
+    [
+      { type: "windows" },
+      { type: "connector", connectorId: "mail", tool: "send", label: "邮件" },
+    ],
+  );
 });
 
 test("proactive signals observe other bots without acting on them", async () => {
@@ -104,6 +119,7 @@ test("idle main bot enqueues proactive thinking from worker signals immediately"
       profile: { name: "hl" },
       sessionState: emptySessionState(),
       consolidation: null,
+      learningPhases: new Map(),
     };
     const worker = {
       record: {
@@ -123,6 +139,7 @@ test("idle main bot enqueues proactive thinking from worker signals immediately"
       profile: { name: "通信助手" },
       sessionState: emptySessionState(),
       consolidation: null,
+      learningPhases: new Map(),
     };
     let mainBusy = false;
     const ctx = {
@@ -156,6 +173,12 @@ test("idle main bot enqueues proactive thinking from worker signals immediately"
     // 主 Bot 自己正在跑 Turn 时不打扰。
     queued.length = 0;
     mainBusy = true;
+    assert.equal(await enqueueProactiveIfDue(castCtx, main as never), false);
+    assert.equal(queued.length, 0);
+
+    // 轨迹还在落盘、复盘尚未入队时也不打扰。
+    mainBusy = false;
+    worker.learningPhases.set("turn-worker", "queued");
     assert.equal(await enqueueProactiveIfDue(castCtx, main as never), false);
     assert.equal(queued.length, 0);
   } finally {

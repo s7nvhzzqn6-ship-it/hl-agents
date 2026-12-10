@@ -4,7 +4,6 @@ import { mkdir, readFile, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
-import { app } from "electron";
 import { parse as parseYaml, stringify as stringifyYaml } from "yaml";
 import { createProvider } from "@hl/ai";
 import { createFileLogger, ensureWorkspace, loadConfig } from "@hl/harness";
@@ -16,12 +15,18 @@ const REPO_ROOT = path.resolve(PACKAGE_DIR, "../..");
 const DEFAULT_PORT = 8787;
 
 function resolveUiDist(): string {
-  const candidates = app.isPackaged
+  // utilityProcess 里没有 app 对象；主进程通过环境变量传入已解析好的路径与打包信息
+  const explicit = process.env.HL_DESKTOP_UI_DIST;
+  if (explicit && existsSync(path.join(explicit, "index.html"))) return explicit;
+  const packaged = process.env.HL_DESKTOP_PACKAGED === "1";
+  const resources = process.env.HL_DESKTOP_RESOURCES ?? process.resourcesPath ?? "";
+  const appPath = process.env.HL_DESKTOP_APP_PATH ?? REPO_ROOT;
+  const candidates = packaged
     ? [
         // electron-builder extraResources: resources/apps/web/dist
-        path.join(process.resourcesPath, "apps/web/dist"),
+        path.join(resources, "apps/web/dist"),
         // asar 内布局，兼容把界面直接打进 app 的打包方式
-        path.join(app.getAppPath(), "apps/web/dist"),
+        path.join(appPath, "apps/web/dist"),
       ]
     : [path.join(REPO_ROOT, "apps/web/dist")];
   for (const candidate of candidates) {
@@ -70,7 +75,7 @@ async function writeConfigValue(patch: Record<string, unknown>): Promise<void> {
   await writeFile(target, stringifyYaml(raw), { mode: 0o600 });
 }
 
-/** 内嵌模式：Electron 主进程内直接跑 host，窗口加载它托管的同一份 UI */
+/** 内嵌模式：在 utilityProcess 中跑 host，窗口加载它托管的同一份 UI */
 export async function startEmbeddedHost(options: {
   devUiUrl?: string;
   version?: string;
@@ -125,12 +130,8 @@ export async function startEmbeddedHost(options: {
       set: async (enabled: boolean) => {
         await writeConfigValue({ lan: enabled });
       },
-      relaunch:
-        options.relaunch ??
-        (() => {
-          app.relaunch();
-          app.exit(0);
-        }),
+      // 重启必须回到主进程执行；utilityProcess 启动时总会传入该回调
+      relaunch: options.relaunch ?? (() => undefined),
     },
     home: {
       current: config.home ?? home,

@@ -26,7 +26,14 @@ export function createBot(options: {
 
 export function runBot(
   instance: BotInstance,
-  options?: { reduced?: boolean; transitionMs?: number },
+  options?: {
+    reduced?: boolean;
+    transitionMs?: number;
+    /** 最小绘制间隔（毫秒）；不传则每次 rAF 都绘制 */
+    frameMs?: number;
+    raf?: (cb: (time: number) => void) => number;
+    cancelRaf?: (id: number) => void;
+  },
 ): BotRunner;
 
 export function setBotState(instance: BotInstance, state: string): void;

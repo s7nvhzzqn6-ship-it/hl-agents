@@ -81,7 +81,12 @@ import { ConnectorLibrary } from "./connector-library.ts";
 import { StablePromptCache, RetrievalCache } from "./context-cache.ts";
 import { searchHistory } from "./history.ts";
 import { ConsolidationStore } from "./consolidation.ts";
-import { LearningStore, listTraces, type LearningRecallHit } from "./learning.ts";
+import {
+  LearningStore,
+  listTraces,
+  type LearningPhase,
+  type LearningRecallHit,
+} from "./learning.ts";
 import { ProactiveStore } from "./proactive.ts";
 import { recallLessons } from "./learning-recall.ts";
 import { LearningPreferenceStore } from "./learning-preferences.ts";
@@ -313,6 +318,8 @@ export interface ConversationState {
   consolidation: Promise<void> | null;
   consolidationController: AbortController | null;
   consolidationPending: boolean;
+  /** turnId → 复盘状态；主动思考必须等这张表清空 */
+  learningPhases: Map<string, LearningPhase>;
   /** 当前 Turn 已接受、尚未被 runtime 拉取的插话 */
   pendingSteer: MessageView[];
   /** 插话 clientTurnId → 目标 Turn id，防止重试重复插入 */
@@ -2413,6 +2420,13 @@ export class BotManager {
   async toolOutput(botId: string, callId: string): Promise<string | null> {
     const state = await this.ensureState(botId);
     return this.store.readToolOutput(state.record.botId, callId);
+  }
+
+  /** 执行详情按需读取思考过程：日志（含归档）优先，运行中则读当前会话 */
+  async turnThinking(botId: string, turnId: string): Promise<string | null> {
+    if (!/^[A-Za-z0-9._:-]+$/.test(turnId)) return null;
+    await this.ensureState(botId);
+    return this.store.readThinking(botId, turnId);
   }
 
   /**

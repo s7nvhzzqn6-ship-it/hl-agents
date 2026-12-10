@@ -1587,6 +1587,7 @@ async function routeApi(
             intervalMinutes:
               typeof body.intervalMinutes === "number" ? body.intervalMinutes : undefined,
             maxPerDay: typeof body.maxPerDay === "number" ? body.maxPerDay : undefined,
+            channels: Array.isArray(body.channels) ? body.channels : undefined,
           }),
         );
         return;
@@ -1783,6 +1784,20 @@ async function routeApi(
         200,
         await ctx.manager.snapshot(botId, Number.isFinite(limit) ? limit : 50, before),
       );
+      return;
+    }
+
+    // 快照不携带 thinking；执行详情打开时才按需读取，避免每轮拉几百 KB 思考过程
+    if (
+      segments[3] === "turns" &&
+      segments[4] &&
+      segments[5] === "thinking" &&
+      segments.length === 6 &&
+      method === "GET"
+    ) {
+      const thinking = await ctx.manager.turnThinking(botId, decodeURIComponent(segments[4]));
+      if (thinking === null) throw new HttpError(404, "TURN_NOT_FOUND", "turn not found");
+      sendJson(res, 200, { thinking });
       return;
     }
 

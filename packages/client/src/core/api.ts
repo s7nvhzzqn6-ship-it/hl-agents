@@ -314,6 +314,13 @@ export const api = {
     if (!response.ok) throw new ApiError(response.status, "TOOL_OUTPUT", "tool output not found");
     return await response.text();
   },
+  /** 执行详情按需读取思考过程：快照和历史页都不再携带这段内容 */
+  turnThinking: async (botId: string, turnId: string): Promise<string> => {
+    const result = await request<{ thinking: string }>(
+      botPath(botId) + "/turns/" + encodeURIComponent(turnId) + "/thinking",
+    );
+    return result.thinking;
+  },
   settings: (): Promise<SettingsView> => request<SettingsView>("/api/settings"),
   /** 列出指定目录下的子目录，供 Web 端目录选择弹窗使用 */
   directories: (

@@ -1,12 +1,16 @@
 import { randomUUID } from "node:crypto";
 import { appendFile, mkdir, readFile, rename, writeFile } from "node:fs/promises";
 import path from "node:path";
+import type { ProactiveChannelView } from "@hl/protocol";
 import { atomicWriteJson } from "./settings.ts";
 
 const SAFE_ID = /^[A-Za-z0-9._:-]+$/;
 const MAX_SUGGESTIONS = 80;
 const RETENTION_DAYS = 30;
 const MAX_AUDIT = 200;
+const MAX_CHANNELS = 8;
+
+export type ProactiveChannel = ProactiveChannelView;
 
 export interface ProactiveConfig {
   enabled: boolean;
@@ -14,6 +18,8 @@ export interface ProactiveConfig {
   intervalMinutes: number;
   /** 每日最多建议条数；-1 表示不限 */
   maxPerDay: number;
+  /** 通知方式；邮件与未来 IM 通过 connector 通道接入 */
+  channels: ProactiveChannel[];
 }
 
 export const DEFAULT_PROACTIVE_CONFIG: ProactiveConfig = {
@@ -21,6 +27,7 @@ export const DEFAULT_PROACTIVE_CONFIG: ProactiveConfig = {
   /** 默认不设冷却；主 Bot 空闲即可审核并推送 */
   intervalMinutes: 0,
   maxPerDay: 4,
+  channels: [{ type: "inbox" }],
 };
 
 export type ProactiveStatus = "pending" | "accepted" | "dismissed";
@@ -62,6 +69,58 @@ function assertSafe(value: string, label: string): void {
   }
 }
 
+function normalizeChannels(raw: unknown, fallback: readonly ProactiveChannel[]): ProactiveChannel[] {
+  if (!Array.isArray(raw)) return fallback.map((channel) => ({ ...channel }));
+  const seen = new Set<string>();
+  const channels: ProactiveChannel[] = [];
+  for (const item of raw.slice(0, MAX_CHANNELS)) {
+    if (!item || typeof item !== "object" || Array.isArray(item)) continue;
+    const value = item as Record<string, unknown>;
+    const type = value.type;
+    if (type === "inbox" || type === "windows") {
+      if (seen.has(type)) continue;
+      seen.add(type);
+      channels.push({ type });
+      continue;
+    }
+    if (type === "connector") {
+      const connectorId = typeof value.connectorId === "string" ? value.connectorId.trim() : "";
+      const tool = typeof value.tool === "string" ? value.tool.trim() : "";
+      if (!connectorId || !tool || !SAFE_ID.test(connectorId) || !SAFE_ID.test(tool)) continue;
+      const key = connectorId + "/" + tool;
+      if (seen.has(key)) continue;
+      seen.add(key);
+      const input: Record<string, string> = {};
+      if (value.input && typeof value.input === "object" && !Array.isArray(value.input)) {
+        for (const [key, entry] of Object.entries(value.input as Record<string, unknown>)) {
+          if (typeof entry === "string" && SAFE_ID.test(key)) {
+            input[key] = entry.slice(0, 2_000);
+          }
+        }
+      }
+      const secrets = Array.isArray(value.secrets)
+        ? value.secrets
+            .filter(
+              (entry): entry is string =>
+                typeof entry === "string" && entry.startsWith("vault://"),
+            )
+            .slice(0, 20)
+        : [];
+      channels.push({
+        type,
+        connectorId,
+        tool,
+        ...(Object.keys(input).length ? { input } : {}),
+        ...(secrets.length ? { secrets } : {}),
+        ...(typeof value.label === "string" && value.label.trim()
+          ? { label: value.label.trim().slice(0, 120) }
+          : {}),
+      });
+    }
+  }
+  return channels;
+}
+
 export function normalizeProactiveConfig(
   value: Partial<ProactiveConfig> | null | undefined,
   fallback: ProactiveConfig = DEFAULT_PROACTIVE_CONFIG,
@@ -79,7 +138,12 @@ export function normalizeProactiveConfig(
         ? -1
         : Math.min(50, Math.max(1, Math.floor(value.maxPerDay)))
       : fallback.maxPerDay;
-  return { enabled, intervalMinutes: interval, maxPerDay: max };
+  return {
+    enabled,
+    intervalMinutes: interval,
+    maxPerDay: max,
+    channels: normalizeChannels(value?.channels, fallback.channels),
+  };
 }
 
 function normalizeSuggestion(value: unknown): ProactiveSuggestion | null {

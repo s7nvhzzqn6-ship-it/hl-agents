@@ -9,9 +9,10 @@ export default defineConfig({
   root: fileURLToPath(new URL(".", import.meta.url)),
   plugins: [react(), tailwindcss()],
   resolve: {
+    // packages/client 自带一份 node_modules 时会出现两份 React：
+    // 打包后 hooks dispatcher 对不上，整页白屏，同时白白多算一份运行时。
+    dedupe: ["react", "react-dom"],
     alias: [
-      // workspace 包一律指向源码：node_modules 里是 pnpm 安装时的陈旧副本，
-      // 新增导出后 Vite 预构建缓存也不会失效，按需加载会 import 到不存在的导出并整页白屏。
       {
         find: "@hl/client",
         replacement: fileURLToPath(new URL("../../packages/client/src", import.meta.url)),

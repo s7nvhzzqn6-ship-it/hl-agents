@@ -1,6 +1,8 @@
 import {
   isValidElement,
+  memo,
   useEffect,
+  useMemo,
   useRef,
   useState,
   type ComponentPropsWithoutRef,
@@ -160,7 +162,52 @@ const MarkdownPre: NonNullable<Components["pre"]> = ({ node: _node, children, ..
   <CodeBlock preProps={preProps}>{children}</CodeBlock>
 );
 
-/** Markdown 里的图片与工作区媒体链接都内联渲染，其他链接保持外链 */
+/**
+ * 只依赖正文内容的 Markdown 块。
+ * 流式输出时只有正在追加的那一轮正文变化，历史轮次命中缓存，不再重复解析与代码高亮。
+ */
+const MarkdownBody = memo(function MarkdownBody({
+  text,
+  botId,
+  className,
+  highlight = false,
+}: {
+  text: string;
+  botId: string;
+  className: string;
+  highlight?: boolean;
+}) {
+  if (!text) return null;
+  return (
+    <div className={className}>
+      <ReactMarkdown
+        remarkPlugins={[remarkGfm]}
+        {...(highlight
+          ? { rehypePlugins: [[rehypeHighlight, { detect: false, ignoreMissing: true }]] }
+          : {})}
+        components={markdownComponentsFor(botId)}
+      >
+        {text}
+      </ReactMarkdown>
+    </div>
+  );
+});
+
+/**
+ * Markdown 里的图片与工作区媒体链接都内联渲染，其他链接保持外链。
+ * 按 Bot 缓存整套 components，避免每次渲染都新建对象。
+ */
+const markdownComponentsCache = new Map<string, Components>();
+
+function markdownComponentsFor(botId: string): Components {
+  let cached = markdownComponentsCache.get(botId);
+  if (!cached) {
+    cached = messageMarkdownComponents(botId);
+    markdownComponentsCache.set(botId, cached);
+  }
+  return cached;
+}
+
 function messageMarkdownComponents(botId: string): Components {
   return {
     pre: MarkdownPre,
@@ -910,7 +957,7 @@ export function BotPanelDialog({
   );
 }
 
-export function TurnBlock({
+function TurnBlockView({
   turn,
   botId,
   botName,
@@ -960,7 +1007,9 @@ export function TurnBlock({
     setEditing(false);
   }, [turn.id, turn.user.content]);
   const assistant = turn.assistant;
-  const replyText = assistant?.content ? cleanAssistantMarkdown(assistant.content) : "";
+  const rawReply = assistant?.content ?? "";
+  // 只有正文变化时才重新清洗；流式帧里历史轮次直接复用上次结果
+  const replyText = useMemo(() => (rawReply ? cleanAssistantMarkdown(rawReply) : ""), [rawReply]);
   const failed = turn.status === "failed" || turn.status === "aborted" || turn.status === "interrupted";
   const streaming = active || turn.status === "running";
   const duration = turnDurationText(turn);
@@ -1091,14 +1140,11 @@ export function TurnBlock({
             </span>
           </div>
           {replyText.trim() ? (
-            <div className="markdown mt-2.5 text-[14px] leading-6 text-zinc-800 [overflow-wrap:anywhere]">
-              <ReactMarkdown
-                remarkPlugins={[remarkGfm]}
-                components={messageMarkdownComponents(turn.forwardedTo ?? turn.botId)}
-              >
-                {replyText}
-              </ReactMarkdown>
-            </div>
+            <MarkdownBody
+              text={replyText}
+              botId={turn.forwardedTo ?? turn.botId}
+              className="markdown mt-2.5 text-[14px] leading-6 text-zinc-800 [overflow-wrap:anywhere]"
+            />
           ) : (
             <p className="mt-2.5 text-[14px] leading-6 text-zinc-500">
               {streaming ? "正在处理…" : "（暂无结论）"}
@@ -1153,7 +1199,8 @@ export function TurnBlock({
                 朗读
               </button>
             ) : null}
-            {assistant?.thinking || turn.tools.length > 0 ? (
+            {/* thinking 已从快照剥离，不能再用它判断入口是否显示 */}
+            {!turn.queued ? (
               <button
                 type="button"
                 onClick={() => setDetailsOpen(true)}
@@ -1165,15 +1212,12 @@ export function TurnBlock({
           </div>
 
           {replyText ? (
-            <div className="markdown text-[16px] leading-7 text-zinc-900">
-              <ReactMarkdown
-                remarkPlugins={[remarkGfm]}
-                rehypePlugins={[[rehypeHighlight, { detect: false, ignoreMissing: true }]]}
-                components={messageMarkdownComponents(turn.botId)}
-              >
-                {replyText}
-              </ReactMarkdown>
-            </div>
+            <MarkdownBody
+              text={replyText}
+              botId={turn.botId}
+              className="markdown text-[16px] leading-7 text-zinc-900"
+              highlight
+            />
           ) : streaming ? (
             <div className="flex items-center gap-2 py-1 text-[13px] text-zinc-500">
               <span className="typing-dots">
@@ -1326,6 +1370,39 @@ export function TurnBlock({
   );
 }
 
+export const TurnBlock = memo(TurnBlockView, turnBlockPropsEqual);
+
+/**
+ * 同一轮的数据没变就跳过重渲染。流式输出时每帧只有正在追加的 Turn 对象会变化，
+ * 历史轮次不再跟着做一次整树 diff。
+ * onEdit / onRegenerate 由 App 提供稳定引用；其余点击类回调只比较「是否存在」，
+ * 调用时由最新一次真实渲染绑定的处理函数执行。
+ */
+function turnBlockPropsEqual(
+  prev: ComponentPropsWithoutRef<typeof TurnBlockView>,
+  next: ComponentPropsWithoutRef<typeof TurnBlockView>,
+): boolean {
+  return (
+    prev.turn === next.turn &&
+    prev.active === next.active &&
+    prev.botId === next.botId &&
+    prev.botName === next.botName &&
+    prev.botAvatar === next.botAvatar &&
+    prev.forwardedName === next.forwardedName &&
+    prev.forwardedAvatar === next.forwardedAvatar &&
+    prev.forwardedFromName === next.forwardedFromName &&
+    prev.forwardedFromAvatar === next.forwardedFromAvatar &&
+    prev.allArtifactCount === next.allArtifactCount &&
+    prev.onEdit === next.onEdit &&
+    prev.onRegenerate === next.onRegenerate &&
+    Boolean(prev.onStop) === Boolean(next.onStop) &&
+    Boolean(prev.onSpeak) === Boolean(next.onSpeak) &&
+    Boolean(prev.onOpenArtifact) === Boolean(next.onOpenArtifact) &&
+    Boolean(prev.onOpenAllArtifacts) === Boolean(next.onOpenAllArtifacts) &&
+    Boolean(prev.onOpenDelegation) === Boolean(next.onOpenDelegation)
+  );
+}
+
 const TURN_STATUS_LABELS: Record<string, string> = {
   running: "进行中",
   done: "已完成",
@@ -1384,7 +1461,31 @@ export function TurnDetailsDialog({
   const [errors, setErrors] = useState<Record<string, string>>({});
   const [collapsed, setCollapsed] = useState<Record<string, boolean>>({});
   const panelRef = useModalChrome(onClose);
-  const thinking = turn.assistant?.thinking?.trim() ?? "";
+  // 流式中的 Turn 自带 thinking；历史 Turn 的快照已剥离，打开详情时再按需读取
+  const inlineThinking = turn.assistant?.thinking?.trim() ?? "";
+  const [remoteThinking, setRemoteThinking] = useState("");
+  const [thinkingLoading, setThinkingLoading] = useState(false);
+  useEffect(() => {
+    if (inlineThinking) {
+      setThinkingLoading(false);
+      return;
+    }
+    let cancelled = false;
+    setThinkingLoading(true);
+    void api
+      .turnThinking(turn.botId, turn.id)
+      .then((value) => {
+        if (!cancelled) setRemoteThinking(value);
+      })
+      .catch(() => undefined)
+      .finally(() => {
+        if (!cancelled) setThinkingLoading(false);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [turn.botId, turn.id, inlineThinking]);
+  const thinking = (inlineThinking || remoteThinking).trim();
   const duration = turnDurationText(turn);
   const status = TURN_STATUS_LABELS[turn.status] ?? turn.status;
 
@@ -1471,6 +1572,9 @@ export function TurnDetailsDialog({
         </header>
 
         <div className="thin-scroll min-h-0 flex-1 overflow-y-auto px-5 py-4">
+          {thinkingLoading && !thinking ? (
+            <p className="mb-5 text-[12px] text-zinc-500">正在读取思考过程…</p>
+          ) : null}
           {thinking ? (
             <section className="mb-5">
               <div className="mb-1.5 flex items-baseline justify-between gap-3">

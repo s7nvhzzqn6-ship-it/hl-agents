@@ -126,17 +126,31 @@ function recordLearning(ctx: Ctx, state: ConversationState, turn: TurnView): voi
   state.recallByTurn.delete(turn.id);
   state.rulesByTurn.delete(turn.id);
   state.preferencesByTurn.delete(turn.id);
-  void ctx.learning
-    .recordTurn(state.record.botId, turn, { lessons, rules, preferences })
-    .then((trace) => (trace ? ctx.enqueueReflect(state, trace) : undefined))
-    .catch((error) => {
+  state.learningPhases.set(turn.id, "writing");
+  void (async () => {
+    try {
+      const trace = await ctx.learning.recordTurn(state.record.botId, turn, {
+        lessons,
+        rules,
+        preferences,
+      });
+      if (!trace) {
+        state.learningPhases.delete(turn.id);
+        return;
+      }
+      await ctx.enqueueReflect(state, trace);
+      state.learningPhases.set(turn.id, "queued");
+    } catch (error) {
+      // 状态机不能卡死：落盘或入队失败时移除该轮，允许后续主动思考继续。
+      state.learningPhases.delete(turn.id);
       ctx.logger?.({
         event: "web.learning.trace_error",
         botId: state.record.botId,
         turnId: turn.id,
         error: error instanceof Error ? error.message : String(error),
       });
-    });
+    }
+  })();
 }
 
 async function resumeLeftoverSteer(

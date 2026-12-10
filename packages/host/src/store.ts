@@ -3,6 +3,7 @@ import {
   appendFile,
   copyFile,
   mkdir,
+  open,
   readFile,
   readdir,
   rename,
@@ -162,11 +163,53 @@ export function isArtifactTarget(
  * 每个 Bot 只有一份 conversation.json，没有 session 目录/多会话。
  * 交流日志另有 append-only 的 log.jsonl，后续统计与回放都以日志为准。
  */
+/** 主日志超过该大小就归档，保证单次读取的开销不随使用时长增长 */
+const MAX_LOG_BYTES = 8 * 1024 * 1024;
+/** 历史分页/检索只读文件尾部这一窗口 */
+const LOG_TAIL_BYTES = 2 * 1024 * 1024;
+/** readLog 合并后最多返回的条目数；足够覆盖历史检索与审计，避免把全部归档读进内存 */
+const MAX_LOG_ENTRIES = 2000;
+const LOG_ARCHIVE = /^log-(\d{4}-\d{2})-(\d+)\.jsonl$/;
+
+/** 解析日志行；损坏行跳过，只保留 turn.start / turn.end */
+function parseConversationLog(raw: string): ConversationLogEntry[] {
+  const entries: ConversationLogEntry[] = [];
+  for (const line of raw.split("\n")) {
+    if (!line.trim()) continue;
+    try {
+      const parsed = JSON.parse(line) as unknown;
+      if (!parsed || typeof parsed !== "object") continue;
+      const type = (parsed as { type?: unknown }).type;
+      if (type === "turn.start" || type === "turn.end") {
+        entries.push(parsed as ConversationLogEntry);
+      }
+    } catch {
+      // skip corrupt line
+    }
+  }
+  return entries;
+}
+
+/** 历史页不展示思考过程，返回前剥掉；详情通过 readThinking 按需取 */
+function withoutThinking(turn: TurnView): TurnView {
+  if (!turn.assistant?.thinking) return turn;
+  return { ...turn, assistant: { ...turn.assistant, thinking: undefined } };
+}
+
 export class ConversationStore {
   readonly root: string;
+  private readonly maxLogBytes: number;
+  /** 每个日志文件单独缓存解析结果，key 含 size + mtime，写入后立即失效 */
+  private readonly logCache = new Map<string, { key: string; entries: ConversationLogEntry[] }>();
+  /** 尾部窗口的解析结果与全量分开缓存，避免两种读法互相顶掉 */
+  private readonly logTailCache = new Map<
+    string,
+    { key: string; entries: ConversationLogEntry[] }
+  >();
 
-  constructor(root: string) {
+  constructor(root: string, options: { maxLogBytes?: number } = {}) {
     this.root = root;
+    this.maxLogBytes = options.maxLogBytes ?? MAX_LOG_BYTES;
   }
 
   private botDir(botId: string): string {
@@ -182,6 +225,91 @@ export class ConversationStore {
     return path.join(this.botDir(botId), "log.jsonl");
   }
 
+  /** 清掉某个 Bot 的日志解析缓存（主文件与归档） */
+  private clearLogCache(botId: string): void {
+    const prefix = this.botDir(botId) + path.sep;
+    for (const cache of [this.logCache, this.logTailCache]) {
+      for (const file of cache.keys()) {
+        if (file.startsWith(prefix)) cache.delete(file);
+      }
+    }
+  }
+
+  /**
+   * 日志文件顺序：当前文件最新，归档按文件名倒序（月份 + 序号均为定宽/零填充）。
+   * 只有 log.jsonl 存在时才把它放进列表，历史测试与空 Bot 不受影响。
+   */
+  private async logFiles(botId: string): Promise<string[]> {
+    const dir = this.botDir(botId);
+    let names: string[];
+    try {
+      names = await readdir(dir);
+    } catch {
+      return [];
+    }
+    const archives = names
+      .filter((name) => LOG_ARCHIVE.test(name))
+      .sort()
+      .reverse()
+      .map((name) => path.join(dir, name));
+    return names.includes("log.jsonl") ? [this.logPath(botId), ...archives] : archives;
+  }
+
+  /** 主日志达到上限时改名归档；序号按月份递增，避免覆盖同月的旧归档 */
+  private async rotateLog(botId: string, file: string, size: number): Promise<void> {
+    if (size === 0) return;
+    const dir = this.botDir(botId);
+    const month = new Date().toISOString().slice(0, 7);
+    let sequence = 1;
+    while (true) {
+      const target = path.join(dir, `log-${month}-${String(sequence).padStart(4, "0")}.jsonl`);
+      try {
+        await stat(target);
+        sequence += 1;
+      } catch {
+        await rename(file, target);
+        break;
+      }
+    }
+    this.clearLogCache(botId);
+  }
+
+  /**
+   * 解析单个日志文件。tailBytes 传入时只读文件末尾，跳过被截断的第一行；
+   * 历史分页与检索只需要最近的条目，不必把整份日志读进来。
+   */
+  private async readLogFile(file: string, tailBytes = 0): Promise<ConversationLogEntry[] | null> {
+    let info;
+    try {
+      info = await stat(file);
+    } catch {
+      this.logCache.delete(file);
+      return null;
+    }
+    const key = `${info.size}:${info.mtimeMs}`;
+    const cache = tailBytes > 0 ? this.logTailCache : this.logCache;
+    const cached = cache.get(file);
+    if (cached?.key === key) return cached.entries;
+    let raw: string;
+    if (tailBytes > 0 && info.size > tailBytes) {
+      const handle = await open(file, "r");
+      try {
+        const buffer = Buffer.alloc(tailBytes);
+        await handle.read(buffer, 0, tailBytes, info.size - tailBytes);
+        raw = buffer.toString("utf8");
+        const firstNewline = raw.indexOf("\n");
+        raw = firstNewline >= 0 ? raw.slice(firstNewline + 1) : "";
+      } finally {
+        await handle.close();
+      }
+    } else {
+      raw = await readFile(file, "utf8");
+    }
+    const entries = parseConversationLog(raw);
+    cache.set(file, { key, entries });
+    return entries;
+  }
+
   private toolDir(botId: string): string {
     return path.join(this.botDir(botId), "tool-output");
   }
@@ -195,6 +323,7 @@ export class ConversationStore {
       return false;
     }
     await rm(dir, { recursive: true, force: true });
+    this.clearLogCache(botId);
     return true;
   }
 
@@ -236,37 +365,60 @@ export class ConversationStore {
     before?: number,
   ): Promise<ConversationHistoryView> {
     const size = Math.max(1, Math.min(Math.trunc(limit) || 50, 1000));
-    const byTurn = new Map<string, ConversationHistoryEntry>();
-    for (const entry of await this.readLog(botId)) {
-      if (entry.type === "turn.start") {
-        byTurn.set(entry.turnId, {
-          turnId: entry.turnId,
-          startedAt: entry.at,
-          user: entry.user,
-        });
-      } else {
-        const previous = byTurn.get(entry.turn.id);
-        byTurn.set(entry.turn.id, {
-          turnId: entry.turn.id,
-          startedAt: previous?.startedAt ?? entry.turn.startedAt,
-          user: previous?.user ?? entry.turn.user,
-          turn: entry.turn,
-        });
+    const collected: ConversationHistoryEntry[] = [];
+    const completed = new Set<string>();
+    let hasMore = false;
+    // 从最新文件往前扫，每个文件只读尾部窗口；倒序遍历时先遇到 turn.end，
+    // 因此同一轮的 turn.start 可以直接跳过；只有 start 的轮次仍显示为未完成卡片。
+    // 扫到 limit + 1 条即可停，历史翻页的开销与日志总长度无关。
+    outer: for (const file of await this.logFiles(botId)) {
+      const entries = await this.readLogFile(file, LOG_TAIL_BYTES);
+      if (!entries) continue;
+      for (let index = entries.length - 1; index >= 0; index -= 1) {
+        const entry = entries[index]!;
+        const startedAt =
+          entry.type === "turn.start" ? entry.at : (entry.turn.startedAt ?? entry.at);
+        if (before !== undefined && startedAt >= before) continue;
+        if (entry.type === "turn.start") {
+          if (completed.has(entry.turnId)) continue;
+          collected.push({ turnId: entry.turnId, startedAt, user: entry.user });
+        } else {
+          completed.add(entry.turn.id);
+          collected.push({
+            turnId: entry.turn.id,
+            startedAt,
+            user: entry.turn.user,
+            turn: withoutThinking(entry.turn),
+          });
+        }
+        if (collected.length > size) {
+          hasMore = true;
+          break outer;
+        }
       }
     }
-    const all = [...byTurn.values()]
-      .filter((entry) => before === undefined || entry.startedAt < before)
-      .sort((left, right) => right.startedAt - left.startedAt);
     return {
-      entries: all.slice(0, size),
-      hasMore: all.length > size,
-      nextBefore: all.length > size ? all[size - 1]?.startedAt : undefined,
+      entries: collected.slice(0, size),
+      hasMore,
+      nextBefore: collected[size - 1]?.startedAt,
     };
   }
 
   async appendLog(botId: string, entry: ConversationLogEntry): Promise<void> {
-    await ensureDir(this.botDir(botId));
-    await appendFile(this.logPath(botId), JSON.stringify(entry) + "\n", { mode: 0o600 });
+    const dir = this.botDir(botId);
+    await ensureDir(dir);
+    const file = this.logPath(botId);
+    const line = JSON.stringify(entry) + "\n";
+    try {
+      const info = await stat(file);
+      if (info.size > 0 && info.size + Buffer.byteLength(line) > this.maxLogBytes) {
+        await this.rotateLog(botId, file, info.size);
+      }
+    } catch {
+      // 主日志不存在或刚被轮转，直接追加即可
+    }
+    await appendFile(file, line, { mode: 0o600 });
+    this.clearLogCache(botId);
   }
 
   /**
@@ -308,6 +460,7 @@ export class ConversationStore {
       }
     }
     await atomicWrite(file, lines.join("\n"));
+    this.clearLogCache(botId);
   }
 
   /**
@@ -353,33 +506,54 @@ export class ConversationStore {
         lines.push(line);
       }
     }
-    if (removed > 0) await atomicWrite(file, lines.join("\n"));
+    if (removed > 0) {
+      await atomicWrite(file, lines.join("\n"));
+      this.clearLogCache(botId);
+    }
     return removed;
   }
 
-  /** 读取完整历史日志（只追加）；损坏行跳过，供历史检索与审计使用 */
+  /**
+   * 供历史检索与审计使用的近期日志：按时间从旧到新，最多 MAX_LOG_ENTRIES 条。
+   * 每个文件只读尾部窗口，开销不随归档总量增长。
+   */
   async readLog(botId: string): Promise<ConversationLogEntry[]> {
-    let raw: string;
-    try {
-      raw = await readFile(this.logPath(botId), "utf8");
-    } catch {
-      return [];
-    }
-    const entries: ConversationLogEntry[] = [];
-    for (const line of raw.split("\n")) {
-      if (!line.trim()) continue;
-      try {
-        const parsed = JSON.parse(line) as unknown;
-        if (!parsed || typeof parsed !== "object") continue;
-        const type = (parsed as { type?: unknown }).type;
-        if (type === "turn.start" || type === "turn.end") {
-          entries.push(parsed as ConversationLogEntry);
+    const files = await this.logFiles(botId);
+    const recent: ConversationLogEntry[] = [];
+    for (let fileIndex = files.length - 1; fileIndex >= 0; fileIndex -= 1) {
+      const entries = await this.readLogFile(files[fileIndex]!, LOG_TAIL_BYTES);
+      if (!entries) continue;
+      for (let index = entries.length - 1; index >= 0; index -= 1) {
+        recent.push(entries[index]!);
+        if (recent.length >= MAX_LOG_ENTRIES) {
+          recent.reverse();
+          return recent;
         }
-      } catch {
-        // skip corrupt line
       }
     }
-    return entries;
+    recent.reverse();
+    return recent;
+  }
+
+  /**
+   * 按 turn id 读取思考过程。先查 append-only 日志（含归档），
+   * 查不到再读 conversation.json —— 运行中的 Turn 还没写 turn.end。
+   * 返回 null 表示该 Turn 不存在。
+   */
+  async readThinking(botId: string, turnId: string): Promise<string | null> {
+    for (const file of await this.logFiles(botId)) {
+      const entries = await this.readLogFile(file, LOG_TAIL_BYTES);
+      if (!entries) continue;
+      for (let index = entries.length - 1; index >= 0; index -= 1) {
+        const entry = entries[index]!;
+        if (entry.type === "turn.end" && entry.turn.id === turnId) {
+          return entry.turn.assistant?.thinking ?? "";
+        }
+      }
+    }
+    const record = await this.read(botId);
+    const turn = record?.turns.find((item) => item.id === turnId);
+    return turn ? (turn.assistant?.thinking ?? "") : null;
   }
 
   async writeToolOutput(botId: string, callId: string, content: string): Promise<void> {

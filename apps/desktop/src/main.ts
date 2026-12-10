@@ -19,7 +19,6 @@ import {
 } from "electron";
 import { autoUpdater } from "electron-updater";
 import type { NsisUpdater } from "electron-updater";
-import type { RunningWebServer } from "@hl/host";
 import type { HostEvent } from "@hl/protocol";
 import {
   connectToHost,
@@ -28,7 +27,7 @@ import {
   readClientConfig,
   writeClientConfig,
 } from "./client.ts";
-import { startEmbeddedHost } from "./host.ts";
+import { startEmbeddedHostProcess, type EmbeddedHostClient } from "./embedded-client.ts";
 import { saveSetupConfig } from "./setup.ts";
 import { createAppWindow, createConnectWindow, createSetupWindow } from "./windows.ts";
 import { extractOpenFilePaths } from "./open-file.ts";
@@ -50,7 +49,7 @@ const devUiUrl = process.env.HL_DESKTOP_UI_URL?.replace(/\/$/, "");
 const supervisedByDevScript = process.env.HL_DESKTOP_SUPERVISED === "1";
 const SUPERVISED_RESTART_CODE = 75;
 
-let embeddedHost: RunningWebServer | null = null;
+let embeddedHost: EmbeddedHostClient | null = null;
 let mainWindow: BrowserWindow | null = null;
 let connectWindow: BrowserWindow | null = null;
 let setupWindow: BrowserWindow | null = null;
@@ -320,10 +319,10 @@ function hardQuit(relaunch: boolean): void {
   ]).then(finish);
 }
 
-async function notifyNewInbox(host: RunningWebServer): Promise<void> {
+async function notifyNewInbox(host: EmbeddedHostClient): Promise<void> {
   if (!Notification.isSupported()) return;
   try {
-    const view = await host.manager.inboxView();
+    const view = await host.inboxView();
     const entry = view.entries.find((item) => !item.read);
     if (!entry || entry.id === lastInboxId) return;
     lastInboxId = entry.id;
@@ -335,6 +334,20 @@ async function notifyNewInbox(host: RunningWebServer): Promise<void> {
     notification.show();
   } catch {
     // 通知失败不阻塞 host
+  }
+}
+
+function notifyProactive(event: Extract<HostEvent, { type: "proactive.notification" }>): void {
+  if (!Notification.isSupported()) return;
+  try {
+    const notification = new Notification({
+      title: event.title,
+      body: event.message,
+    });
+    notification.on("click", showMainWindow);
+    notification.show();
+  } catch {
+    // 系统通知失败不影响主流程
   }
 }
 
@@ -354,7 +367,7 @@ function showWorkflowRun(runId: string): void {
 }
 
 /** 定时任务 / 工作流完成或需要人工卡点时给出桌面提示，点击唤起窗口。 */
-async function notifyAutomation(host: RunningWebServer, event: HostEvent): Promise<void> {
+async function notifyAutomation(host: EmbeddedHostClient, event: HostEvent): Promise<void> {
   if (!Notification.isSupported()) return;
   try {
     if (event.type === "approval.requested") {
@@ -370,7 +383,7 @@ async function notifyAutomation(host: RunningWebServer, event: HostEvent): Promi
       return;
     }
     if (event.type === "workflow.changed" && event.action === "run.finished" && event.runId) {
-      const view = await host.manager.workflowsView();
+      const view = await host.workflowsView();
       const run = view.runs.find((entry) => entry.id === event.runId);
       if (!run) return;
       const notification = new Notification({
@@ -382,7 +395,7 @@ async function notifyAutomation(host: RunningWebServer, event: HostEvent): Promi
       return;
     }
     if (event.type !== "scheduled.changed" || event.action !== "run.finished") return;
-    const view = await host.manager.scheduledTasksView();
+    const view = await host.scheduledTasksView();
     const run = view.runs.find((entry) => entry.status !== "running");
     if (!run || run.id === lastAutomationRunId) return;
     lastAutomationRunId = run.id;
@@ -543,7 +556,7 @@ async function finishConnect(baseUrl: string): Promise<void> {
 }
 
 async function runEmbedded(): Promise<void> {
-  const host = await startEmbeddedHost({
+  const host = await startEmbeddedHostProcess({
     devUiUrl,
     version: app.getVersion(),
     relaunch: () => hardQuit(true),
@@ -580,8 +593,9 @@ async function runEmbedded(): Promise<void> {
   const status = await ensureSession(localUrl, host.bootstrapUrl);
   if (status !== "ok") throw new Error("本地会话建立失败（bootstrap 未生效）");
   unsubscribeNotifications?.();
-  unsubscribeNotifications = host.manager.subscribeHostEvents((event) => {
+  unsubscribeNotifications = host.subscribeHostEvents((event) => {
     if (event.type === "inbox.changed") void notifyNewInbox(host);
+    if (event.type === "proactive.notification") notifyProactive(event);
     void notifyAutomation(host, event);
   });
   openMain(localUrl, devUiUrl ? devUiUrl + "/" : localUrl + "/", true);

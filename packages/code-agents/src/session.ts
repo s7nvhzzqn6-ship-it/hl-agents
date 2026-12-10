@@ -1,7 +1,13 @@
-import { readFile, readdir, stat, unlink } from "node:fs/promises";
+import { mkdir, open, readFile, readdir, rename, stat, unlink } from "node:fs/promises";
 import path from "node:path";
 import { atomicWrite } from "@hl/harness";
 import type { CodeAgentProvider } from "@hl/protocol";
+
+/** 单个 run 日志达到上限就轮转，避免反复整份读写导致 O(n²) 写放大 */
+const MAX_RUN_LOG_BYTES = 5 * 1024 * 1024;
+/** 轮转分片保留数；再旧的按时间倒序丢弃 */
+const RUN_LOG_KEEP = 3;
+const RUN_LOG_ROTATED = /^(?:pi|codebuddy)\.\d+\.log$/;
 
 export interface StoredUsage {
   used: number;
@@ -30,9 +36,11 @@ export interface StoredSession {
  */
 export class CodeAgentSessionStore {
   private readonly root: string;
+  private readonly maxRunLogBytes: number;
 
-  constructor(root: string) {
+  constructor(root: string, options: { maxRunLogBytes?: number } = {}) {
     this.root = root;
+    this.maxRunLogBytes = options.maxRunLogBytes ?? MAX_RUN_LOG_BYTES;
   }
 
   private botDir(botId: string): string {
@@ -74,14 +82,56 @@ export class CodeAgentSessionStore {
     provider?: CodeAgentProvider,
   ): Promise<void> {
     const name = provider ?? "unknown";
-    const file = path.join(this.botDir(botId), "runs", `${name}.log`);
-    let previous = "";
+    const dir = path.join(this.botDir(botId), "runs");
+    await mkdir(dir, { recursive: true });
+    const file = path.join(dir, `${name}.log`);
     try {
-      previous = await readFile(file, "utf8");
+      const info = await stat(file);
+      if (info.size > 0 && info.size + Buffer.byteLength(text) > this.maxRunLogBytes) {
+        await this.rotateRunLog(name, dir, file);
+      }
     } catch {
-      previous = "";
+      // 文件不存在或刚轮转，直接追加
     }
-    await atomicWrite(file, previous + text, 0o600);
+    const handle = await open(file, "a", 0o600);
+    try {
+      await handle.writeFile(text);
+    } finally {
+      await handle.close();
+    }
+  }
+
+  /** 主日志改名为 .1.log，旧分片依次后移；新文件保留 provider 标记供识别 */
+  private async rotateRunLog(name: string, dir: string, file: string): Promise<void> {
+    await unlink(path.join(dir, `${name}.${RUN_LOG_KEEP}.log`)).catch(() => undefined);
+    for (let index = RUN_LOG_KEEP - 1; index >= 1; index -= 1) {
+      const from = path.join(dir, `${name}.${index}.log`);
+      try {
+        await stat(from);
+      } catch {
+        continue;
+      }
+      await rename(from, path.join(dir, `${name}.${index + 1}.log`));
+    }
+    await rename(file, path.join(dir, `${name}.1.log`));
+    await atomicWrite(file, `# provider=${name}\n`, 0o600);
+  }
+
+  /** 同一个执行手的日志分片：从旧到新返回，最后一项是当前主文件 */
+  private async runLogFiles(botId: string, taskId: string): Promise<string[]> {
+    const dir = path.join(this.botDir(botId), "runs");
+    const files: string[] = [];
+    for (let index = RUN_LOG_KEEP; index >= 1; index -= 1) {
+      const file = path.join(dir, `${taskId}.${index}.log`);
+      try {
+        await stat(file);
+        files.push(file);
+      } catch {
+        // 该分片不存在
+      }
+    }
+    files.push(path.join(dir, `${taskId}.log`));
+    return files;
   }
 
   /** 从日志内容推断 provider：新日志读首行标记，旧日志按 ACP _meta 探测 */
@@ -112,7 +162,11 @@ export class CodeAgentSessionStore {
       return;
     }
     const legacy = names.filter(
-      (name) => name.endsWith(".log") && name !== "pi.log" && name !== "codebuddy.log",
+      (name) =>
+        name.endsWith(".log") &&
+        name !== "pi.log" &&
+        name !== "codebuddy.log" &&
+        !RUN_LOG_ROTATED.test(name),
     );
     if (legacy.length === 0) return;
     // 按修改时间正序，保证合并后的时间线正确
@@ -146,7 +200,9 @@ export class CodeAgentSessionStore {
     await this.migrateLegacyRuns(botId);
     let names: string[];
     try {
-      names = (await readdir(dir)).filter((name) => name.endsWith(".log"));
+      names = (await readdir(dir)).filter(
+        (name) => name.endsWith(".log") && !RUN_LOG_ROTATED.test(name),
+      );
     } catch {
       return [];
     }
@@ -158,10 +214,19 @@ export class CodeAgentSessionStore {
         // 新格式：文件名就是 provider（pi.log / codebuddy.log）
         const direct: CodeAgentProvider | undefined =
           stem === "pi" || stem === "codebuddy" ? stem : undefined;
+        let bytes = info?.size ?? 0;
+        if (direct) {
+          for (let index = 1; index <= RUN_LOG_KEEP; index += 1) {
+            const rotated = await stat(
+              path.join(dir, name.replace(/\.log$/, `.${index}.log`)),
+            ).catch(() => null);
+            bytes += rotated?.size ?? 0;
+          }
+        }
         return {
           taskId: stem,
           updatedAt: info?.mtimeMs ?? 0,
-          bytes: info?.size ?? 0,
+          bytes,
           provider: direct ?? (await this.providerOf(file)),
         };
       }),
@@ -170,16 +235,17 @@ export class CodeAgentSessionStore {
     return filtered.sort((a, b) => b.updatedAt - a.updatedAt);
   }
 
-  /** 读取一条会话的完整日志（JSONL 的 session/update + stderr + 结束标记） */
+  /** 读取一条会话的完整日志（含轮转分片；单个 provider 的标记行只保留一处） */
   async readRun(botId: string, taskId: string): Promise<string | null> {
     // 防目录穿越：只允许 provider 名或 code-xxxxxxxx 形式
     if (!/^[A-Za-z0-9_-]+$/.test(taskId)) return null;
-    try {
-      const raw = await readFile(path.join(this.botDir(botId), "runs", `${taskId}.log`), "utf8");
-      return raw.replace(/^# provider=\w+\n/, "");
-    } catch {
-      return null;
+    const chunks: string[] = [];
+    for (const file of await this.runLogFiles(botId, taskId)) {
+      const raw = await readFile(file, "utf8").catch(() => null);
+      if (raw === null) continue;
+      chunks.push(raw.replace(/^# provider=\w+\n/, ""));
     }
+    return chunks.length > 0 ? chunks.join("") : null;
   }
 
   async appendApproval(botId: string, taskId: string, entry: Record<string, unknown>): Promise<void> {

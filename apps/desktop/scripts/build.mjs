@@ -55,6 +55,20 @@ export async function buildMain() {
     },
   });
 
+  // 内嵌 host 单独打成 utilityProcess 入口；与主进程分离，避免写盘/Agent 计算卡住窗口
+  await build({
+    ...common,
+    entryPoints: ["src/embedded-host.ts"],
+    outfile: "dist/embedded-host.mjs",
+    format: "esm",
+    banner: {
+      js: [
+        'import { createRequire as __hlCreateRequire } from "node:module";',
+        "const require = __hlCreateRequire(import.meta.url);",
+      ].join("\n"),
+    },
+  });
+
   // sandbox: true 的 preload 必须是 CommonJS
   await build({
     ...common,

@@ -9,6 +9,9 @@ import { atomicWriteJson } from "./settings.ts";
 export const DEFAULT_LEARNING_CALL_BUDGET = 20;
 export const DEFAULT_LEARNING_TOKEN_BUDGET = 100_000;
 
+/** 复盘状态机的显式阶段；主动思考必须等所有轨迹离开这些阶段。 */
+export type LearningPhase = "writing" | "queued" | "running";
+
 /** 学习信号：只记录客观事实，不在这里做判断。 */
 export type LearningSignal =
   | "failed"

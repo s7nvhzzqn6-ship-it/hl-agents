@@ -145,6 +145,8 @@ export function BotAvatar({
 
     const runner = runBot(instance, {
       reduced: !animated || prefersReducedMotion(),
+      // 侧栏/顶栏同时有多个头像：限制到约 30fps，避免持续 60fps 修改 SVG 拖慢长对话
+      frameMs: 33,
     }) as unknown as AvatarRunner;
     runnerRef.current = runner;
 

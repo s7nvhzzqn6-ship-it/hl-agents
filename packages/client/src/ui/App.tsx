@@ -997,6 +997,17 @@ export function App() {
     setBotSettingsId(null);
   }
 
+  // TurnBlock 已 memo：编辑/重发回调保持稳定引用，历史轮次才能真正跳过重渲染；
+  // 实际执行始终取最新的 replay 实现，避免闭包停留在旧的 botId / sending 状态。
+  const replayRef = useRef(replay);
+  replayRef.current = replay;
+  const editTurn = useCallback((target: TurnView, nextInput: string) => {
+    void replayRef.current(target, nextInput);
+  }, []);
+  const regenerateTurn = useCallback((target: TurnView) => {
+    void replayRef.current(target);
+  }, []);
+
   if (authRequired) {
     return (
       <AuthRequired
@@ -1068,8 +1079,8 @@ export function App() {
         onOpenAllArtifacts={openAllArtifacts}
         allArtifactCount={allArtifacts.length}
         onSpeak={composer.voice.output ? composer.speak : undefined}
-        onEdit={editable ? (target, next) => void replay(target, next) : undefined}
-        onRegenerate={editable ? (target) => void replay(target) : undefined}
+        onEdit={editable ? editTurn : undefined}
+        onRegenerate={editable ? regenerateTurn : undefined}
       />
     );
   }

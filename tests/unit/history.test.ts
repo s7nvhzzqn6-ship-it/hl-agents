@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { mkdtemp, readFile, rm } from "node:fs/promises";
+import { mkdtemp, readFile, readdir, rm } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import type { TurnView } from "@hl/protocol";
@@ -242,6 +242,102 @@ test("conversation store: compact save round-trips and log keeps old turns", asy
     }
     const history = await store.history("main", 10);
     assert.equal(history.entries.length, 3);
+  } finally {
+    await rm(root, { recursive: true, force: true });
+  }
+});
+
+test("conversation store: readThinking finds persisted and running turns", async () => {
+  const root = await mkdtemp(path.join(os.tmpdir(), "hl-thinking-"));
+  try {
+    const store = new ConversationStore(root);
+    const entry = turn("1", "2026-01-01T00:00:00.000Z", "问题", "回答");
+    if (entry.type === "turn.end") {
+      entry.turn.assistant = {
+        ...entry.turn.assistant!,
+        thinking: "Persisted-Thinking",
+      };
+    }
+    await store.appendLog("main", entry);
+    assert.equal(await store.readThinking("main", "turn-1"), "Persisted-Thinking");
+
+    // 还没写 turn.end 的运行中 Turn 从 conversation.json 读取
+    const record = conversationWith(1);
+    record.turns[0]!.assistant = {
+      id: "assistant-running",
+      role: "assistant",
+      content: "",
+      thinking: "Live-Thinking",
+      createdAt: Date.now(),
+    };
+    await store.save(record);
+    assert.equal(await store.readThinking("main", "turn-0"), "Live-Thinking");
+    assert.equal(await store.readThinking("main", "turn-missing"), null);
+  } finally {
+    await rm(root, { recursive: true, force: true });
+  }
+});
+
+test("conversation store: log rotation keeps history across shards", async () => {
+  const root = await mkdtemp(path.join(os.tmpdir(), "hl-rotate-"));
+  try {
+    const store = new ConversationStore(root, { maxLogBytes: 240 });
+    for (let index = 0; index < 4; index += 1) {
+      await store.appendLog(
+        "main",
+        turn(String(index), `2026-01-01T00:0${index}:00.000Z`, `u${index}`, `a${index}`),
+      );
+    }
+    const dir = path.join(root, "bots", "main");
+    const archives = (await readdir(dir)).filter(
+      (name) => name.startsWith("log-") && name.endsWith(".jsonl"),
+    );
+    assert.ok(archives.length >= 1, "超出阈值的主日志应归档");
+
+    const all = await store.history("main", 10);
+    assert.equal(all.entries.length, 4, "归档后仍应读回全部回合");
+    assert.deepEqual(
+      all.entries.map((entry) => entry.turnId),
+      ["turn-3", "turn-2", "turn-1", "turn-0"],
+    );
+
+    const older = await store.history("main", 2, all.entries[1]!.startedAt);
+    assert.deepEqual(
+      older.entries.map((entry) => entry.turnId),
+      ["turn-1", "turn-0"],
+      "游标分页应能跨分片继续向前",
+    );
+    assert.equal(older.hasMore, false);
+  } finally {
+    await rm(root, { recursive: true, force: true });
+  }
+});
+
+test("conversation store: history keeps unfinished turns that only have turn.start", async () => {
+  const root = await mkdtemp(path.join(os.tmpdir(), "hl-history-start-"));
+  try {
+    const store = new ConversationStore(root);
+    await store.appendLog(
+      "main",
+      turn("1", "2026-01-01T00:00:00.000Z", "已完成", "回答"),
+    );
+    const at = Date.parse("2026-01-01T00:01:00.000Z");
+    await store.appendLog("main", {
+      type: "turn.start",
+      at,
+      turnId: "turn-2",
+      clientTurnId: "ct-2",
+      user: { id: "msg-2", role: "user", content: "未完成", createdAt: at },
+    });
+
+    const history = await store.history("main", 10);
+    assert.equal(history.entries.length, 2);
+    assert.deepEqual(
+      history.entries.map((entry) => entry.turnId),
+      ["turn-2", "turn-1"],
+    );
+    assert.equal(history.entries[0]?.turn, undefined, "未完成的轮次没有 Turn 详情");
+    assert.ok(history.entries[1]?.turn, "已完成的轮次仍带 Turn 详情");
   } finally {
     await rm(root, { recursive: true, force: true });
   }

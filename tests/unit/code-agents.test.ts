@@ -849,3 +849,30 @@ test("执行手凭据优先级：执行手 > Bot 模型条目 > 全局", async (
     globalEnv,
   );
 });
+
+test("code agents: run log rotates and readRun merges shards", async () => {
+  const root = await mkdtemp(path.join(os.tmpdir(), "hl-runlog-"));
+  try {
+    const store = new CodeAgentSessionStore(root, { maxRunLogBytes: 200 });
+    await store.appendRunLog("main", "task-1", "# provider=pi\nfirst-chunk\n", "pi");
+    await store.appendRunLog("main", "task-1", "x".repeat(180), "pi");
+    await store.appendRunLog("main", "task-1", "last-chunk\n", "pi");
+
+    const dir = path.join(root, "main", "runs");
+    assert.ok(existsSync(path.join(dir, "pi.1.log")), "超出阈值的旧日志应归档");
+    const log = await store.readRun("main", "pi");
+    assert.match(log ?? "", /first-chunk/);
+    assert.match(log ?? "", /last-chunk/);
+    assert.equal(
+      (log ?? "").match(/# provider=/g)?.length ?? 0,
+      0,
+      "分片开头的 provider 标记应被剥离",
+    );
+
+    const runs = await store.listRuns("main");
+    assert.equal(runs.length, 1, "轮转分片不应被当成独立会话");
+    assert.ok((runs[0]?.bytes ?? 0) > 180, "会话大小应包含归档分片");
+  } finally {
+    await rm(root, { recursive: true, force: true });
+  }
+});

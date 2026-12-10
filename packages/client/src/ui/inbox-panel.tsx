@@ -1,7 +1,9 @@
 import { useCallback, useEffect, useState } from "react";
 import type {
+  ConnectorView,
   InboxEntryView,
   InboxView,
+  ProactiveChannelView,
   ProactiveConfigView,
   ProactiveSuggestionView,
 } from "@hl/protocol";
@@ -36,6 +38,13 @@ const CONFIDENCE_LABEL: Record<ProactiveSuggestionView["confidence"], string> = 
   medium: "可参考",
   low: "仅供参考",
 };
+
+const CHANNEL_LABEL: Record<"inbox" | "windows", string> = {
+  inbox: "收件箱",
+  windows: "Windows 弹窗",
+};
+
+const CONNECTOR_TOOL_HINT = /mail|email|smtp|notify|send|message|飞书|微信|feishu|wechat|lark/i;
 
 function formatTime(ts: number): string {
   try {
@@ -72,6 +81,10 @@ export function InboxPanel({
   const [view, setView] = useState<InboxView | null>(null);
   const [suggestions, setSuggestions] = useState<Record<string, ProactiveSuggestionView>>({});
   const [proactiveConfig, setProactiveConfig] = useState<ProactiveConfigView | null>(null);
+  const [showChannels, setShowChannels] = useState(false);
+  const [connectorOptions, setConnectorOptions] = useState<
+    Array<{ connectorId: string; tool: string; label: string }>
+  >([]);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
@@ -186,6 +199,85 @@ export function InboxPanel({
     void loadProactiveConfig();
   }, [loadProactiveConfig, refreshToken]);
 
+  useEffect(() => {
+    let alive = true;
+    void api
+      .connectors()
+      .then((view: { connectors: ConnectorView[] }) => {
+        if (!alive) return;
+        const options: Array<{ connectorId: string; tool: string; label: string }> = [];
+        for (const connector of view.connectors) {
+          if (!connector.enabled) continue;
+          for (const tool of connector.tools) {
+            if (!CONNECTOR_TOOL_HINT.test(tool.name + " " + tool.description)) continue;
+            options.push({
+              connectorId: connector.id,
+              tool: tool.name,
+              label: `${connector.title} · ${tool.name}`,
+            });
+          }
+        }
+        setConnectorOptions(options.slice(0, 12));
+      })
+      .catch(() => setConnectorOptions([]));
+    return () => {
+      alive = false;
+    };
+  }, []);
+
+  const toggleChannel = useCallback(
+    async (channel: ProactiveChannelView) => {
+      if (!proactiveBotId || !proactiveConfig) return;
+      const current = proactiveConfig.channels;
+      const exists = current.some((entry) =>
+        entry.type === "connector"
+          ? channel.type === "connector" &&
+            entry.connectorId === channel.connectorId &&
+            entry.tool === channel.tool
+          : entry.type === channel.type,
+      );
+      const next = exists
+        ? current.filter((entry) =>
+            entry.type === "connector"
+              ? !(channel.type === "connector" &&
+                  entry.connectorId === channel.connectorId &&
+                  entry.tool === channel.tool)
+              : entry.type !== channel.type,
+          )
+        : [...current, channel];
+      setBusy(true);
+      try {
+        setProactiveConfig(
+          await api.updateProactiveConfig(proactiveBotId, { channels: next }),
+        );
+      } catch (err) {
+        const message = err instanceof Error ? err.message : String(err);
+        setError(message);
+        onError?.(message);
+      } finally {
+        setBusy(false);
+      }
+    },
+    [onError, proactiveBotId, proactiveConfig],
+  );
+
+  const channelLabel = useCallback(
+    (channel: ProactiveChannelView): string => {
+      if (channel.type === "connector") {
+        return (
+          channel.label ??
+          connectorOptions.find(
+            (option) =>
+              option.connectorId === channel.connectorId && option.tool === channel.tool,
+          )?.label ??
+          `${channel.connectorId}/${channel.tool}`
+        );
+      }
+      return CHANNEL_LABEL[channel.type];
+    },
+    [connectorOptions],
+  );
+
   const toggleProactive = useCallback(async () => {
     if (!proactiveBotId || !proactiveConfig) return;
     setBusy(true);
@@ -212,14 +304,24 @@ export function InboxPanel({
         需要你处理的失败，以及 Bot 主动发现的建议；普通回复仍在对话历史里。
       </span>
       {proactiveBotId && proactiveConfig ? (
-        <button
-          type="button"
-          disabled={busy}
-          onClick={() => void toggleProactive()}
-          className="h-8 shrink-0 rounded-lg border border-black/10 px-3 text-[12px] text-zinc-700 transition hover:bg-black/[0.04] disabled:cursor-not-allowed disabled:opacity-40"
-        >
-          主动思考：{proactiveConfig.enabled ? "开启" : "暂停"}
-        </button>
+        <>
+          <button
+            type="button"
+            disabled={busy}
+            onClick={() => setShowChannels((value) => !value)}
+            className="h-8 shrink-0 rounded-lg border border-black/10 px-3 text-[12px] text-zinc-700 transition hover:bg-black/[0.04] disabled:opacity-40"
+          >
+            通知方式
+          </button>
+          <button
+            type="button"
+            disabled={busy}
+            onClick={() => void toggleProactive()}
+            className="h-8 shrink-0 rounded-lg border border-black/10 px-3 text-[12px] text-zinc-700 transition hover:bg-black/[0.04] disabled:cursor-not-allowed disabled:opacity-40"
+          >
+            主动思考：{proactiveConfig.enabled ? "开启" : "暂停"}
+          </button>
+        </>
       ) : null}
       <button
         type="button"
@@ -234,6 +336,61 @@ export function InboxPanel({
 
   const body = (
     <div className="space-y-2">
+        {showChannels && proactiveConfig ? (
+          <div className="rounded-xl border border-black/[0.06] bg-zinc-50/80 px-3 py-2.5">
+            <div className="mb-2 text-[11px] text-zinc-500">
+              选择主 Bot 发现问题时要用的通知方式；邮件和后续 IM 走连接器，可多选。
+            </div>
+            <div className="flex flex-wrap gap-1.5">
+              {([
+                { type: "inbox" as const },
+                { type: "windows" as const },
+                ...connectorOptions.map((option) => ({
+                  type: "connector" as const,
+                  connectorId: option.connectorId,
+                  tool: option.tool,
+                  label: option.label,
+                })),
+              ] as ProactiveChannelView[]).map((channel) => {
+                const key =
+                  channel.type === "connector"
+                    ? `${channel.connectorId}/${channel.tool}`
+                    : channel.type;
+                const selected = proactiveConfig.channels.some((entry) =>
+                  entry.type === "connector"
+                    ? channel.type === "connector" &&
+                      entry.connectorId === channel.connectorId &&
+                      entry.tool === channel.tool
+                    : entry.type === channel.type,
+                );
+                return (
+                  <button
+                    key={key}
+                    type="button"
+                    disabled={busy}
+                    onClick={() => void toggleChannel(channel)}
+                    className={
+                      "rounded-full border px-2.5 py-1 text-[11px] transition disabled:opacity-40 " +
+                      (selected
+                        ? "border-zinc-900 bg-zinc-900 text-white"
+                        : "border-black/10 bg-white text-zinc-700 hover:bg-black/[0.04]")
+                    }
+                  >
+                    {channelLabel(channel)}
+                  </button>
+                );
+              })}
+              {connectorOptions.length === 0 ? (
+                <span className="text-[11px] text-zinc-400">
+                  暂无邮件/IM 连接器，可在「连接器」中添加。
+                </span>
+              ) : null}
+            </div>
+            <div className="mt-2 text-[10px] text-zinc-400">
+              当前：{proactiveConfig.channels.length ? proactiveConfig.channels.map(channelLabel).join("、") : "仅保存建议，不通知"}
+            </div>
+          </div>
+        ) : null}
         {error ? (
           <div className="rounded-xl border border-rose-500/25 bg-rose-500/10 px-3 py-2 text-[12px] text-rose-700">
             {error}

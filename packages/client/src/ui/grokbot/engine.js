@@ -602,6 +602,11 @@ export function runBot(inst, deps) {
   const cancelRaf = typeof opts.cancelRaf === 'function'
     ? opts.cancelRaf
     : (id) => cancelAnimationFrame(id)
+  /**
+   * 最小绘制间隔（毫秒）。多个头像同时播放时，60fps 的 SVG 属性变更会持续占用主线程；
+   * 默认 0 表示不限制（保持既有行为与测试的逐帧语义）。
+   */
+  const frameMs = typeof opts.frameMs === 'number' && opts.frameMs > 0 ? opts.frameMs : 0
 
   let alive = true
   let paused = false
@@ -614,6 +619,8 @@ export function runBot(inst, deps) {
   let transitionMs = 0
   let currentToken = inst.token
   let hiddenAt = 0
+  /** 上一次真正绘制的时间戳；用于按 frameMs 节流。 */
+  let lastPaintAt = -Infinity
 
   const paintStatic = () => {
     paintFrame(inst, sampleFrame(activeMotion(), 0, { static: true, size: inst.size }))
@@ -670,6 +677,11 @@ export function runBot(inst, deps) {
   const tick = (ts) => {
     if (!alive) return
     const stamp = typeof ts === 'number' && Number.isFinite(ts) ? ts : now()
+    if (frameMs > 0 && stamp - lastPaintAt < frameMs) {
+      rafId = raf(tick)
+      return
+    }
+    lastPaintAt = stamp
     render(stamp)
     if (!alive || paused) return
     rafId = raf(tick)
@@ -702,6 +714,7 @@ export function runBot(inst, deps) {
       const gap = Math.max(now() - hiddenAt, 0)
       motionStart += gap
       transitionFrom += gap
+      lastPaintAt = -Infinity
       paused = false
       inst.running = true
       rafId = raf(tick)

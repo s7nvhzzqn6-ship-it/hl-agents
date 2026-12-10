@@ -217,6 +217,7 @@ async function loadConversationState(ctx: ConversationCtx, botId: string): Promi
       consolidation: null,
       consolidationController: null,
       consolidationPending: false,
+      learningPhases: new Map(),
       pendingSteer: [],
       steerTurns: new Map(),
       queuedTurns: [],
@@ -252,6 +253,15 @@ export function activeTurnsOf(state: ConversationState): TurnView[] {
     .sort((a, b) => a.startedAt - b.startedAt);
 }
 
+/**
+ * 快照里不携带 thinking：它是历史体积的主要来源，而执行详情默认不展示。
+ * 详情弹窗打开时走 /turns/:id/thinking 按需读取。
+ */
+function withoutThinking(turn: TurnView | null): TurnView | null {
+  if (!turn?.assistant?.thinking) return turn;
+  return { ...turn, assistant: { ...turn.assistant, thinking: undefined } };
+}
+
 export async function snapshot(ctx: ConversationCtx, botId: string, limit = 50, before?: string): Promise<ConversationSnapshot> {
     const state = await ensureState(ctx, botId);
     // 运行中的 @ 委托影子 Turn 不是来源 Bot 的 activeTurn，但要留在 turns 里显示“处理中”卡片。
@@ -266,13 +276,13 @@ export async function snapshot(ctx: ConversationCtx, botId: string, limit = 50, 
     }
     const size = Math.max(1, Math.min(limit, 200));
     const start = Math.max(0, end - size);
-    const turns = visible.slice(start, end);
-    const activeTurn = ctx.activeTurnOf(state);
+    const turns = visible.slice(start, end).map((turn) => withoutThinking(turn)!);
+    const activeTurn = withoutThinking(ctx.activeTurnOf(state));
     return {
       conversation: ctx.metaOf(state),
       turns,
       activeTurn,
-      activeTurns: ctx.activeTurnsOf(state),
+      activeTurns: ctx.activeTurnsOf(state).map((turn) => withoutThinking(turn)!),
       lastSeq: state.seq,
       epoch: ctx.epoch,
       // 只表示保留窗口内还有更早；完整历史请走 /history
@@ -419,7 +429,7 @@ export function scheduleSave(ctx: ConversationCtx, state: ConversationState): vo
     state.saveTimer = setTimeout(() => {
       state.saveTimer = null;
       void saveNow(ctx, state);
-    }, 200);
+    }, 1000);
     state.saveTimer.unref?.();
   }
 

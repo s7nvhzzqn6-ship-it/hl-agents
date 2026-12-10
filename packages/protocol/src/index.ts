@@ -707,6 +707,13 @@ export type HostEvent =
       id: string;
       action: "created" | "accepted" | "dismissed" | "config";
     }
+  | {
+      type: "proactive.notification";
+      botId: string;
+      title: string;
+      message: string;
+      createdAt: number;
+    }
   | { type: "work.changed"; id: string; action: string }
   | {
       type: "code_agent.update";
@@ -867,12 +874,29 @@ export interface InboxEntryView {
   read: boolean;
 }
 
+export type ProactiveChannelType = "inbox" | "windows" | "connector";
+
+export interface ProactiveChannelView {
+  type: ProactiveChannelType;
+  /** connector 通道的连接器 id 与工具名 */
+  connectorId?: string;
+  tool?: string;
+  /** 展示用名称，内置通道可省略 */
+  label?: string;
+  /** 连接器工具固定输入；title/message 由主动建议注入 */
+  input?: Record<string, string>;
+  /** 需要从保险库解析的字段名，值必须是 vault:// 引用 */
+  secrets?: string[];
+}
+
 export interface ProactiveConfigView {
   enabled: boolean;
-  /** 两次主动思考的最小间隔（分钟） */
+  /** 两次主动思考的最小间隔（分钟）；0 表示不冷却 */
   intervalMinutes: number;
   /** 每日最多产生多少条建议；-1 表示不限 */
   maxPerDay: number;
+  /** 通知方式，可多选；邮件与未来 IM 都是 connector 通道 */
+  channels: ProactiveChannelView[];
 }
 
 export interface ProactiveBudgetView {
@@ -1018,7 +1042,7 @@ export type NotificationChannel =
   | { type: "skill"; botId: string; skillName: string; promptTemplate: string };
 
 export interface NotificationEvent {
-  kind: "run.finished" | "workflow.finished" | "approval.requested";
+  kind: "run.finished" | "workflow.finished" | "approval.requested" | "proactive.suggestion";
   title: string;
   message: string;
   status?: string;

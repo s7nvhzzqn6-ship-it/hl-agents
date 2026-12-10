@@ -2,6 +2,7 @@ import type { Provider } from "@hl/ai";
 import type { SkillAuthor } from "@hl/harness";
 import type { HostEvent, TurnView } from "@hl/protocol";
 import { DEFAULT_BOT_ID, type BotRegistry } from "../bots.ts";
+import type { ConnectorCallInput } from "../connector-library.ts";
 import type { ConsolidationItem, ConsolidationStore } from "../consolidation.ts";
 import type { RetrievalCache } from "../context-cache.ts";
 import type { EpisodeStore } from "../episodes.ts";
@@ -53,6 +54,10 @@ interface Ctx {
   retrievalCache: RetrievalCache;
   broadcastHost(event: HostEvent): void;
   recomputeUnread(): Promise<void>;
+  notificationCallConnector(
+    input: ConnectorCallInput,
+  ): Promise<{ ok: boolean; error?: { message: string } }>;
+  notificationResolveSecret(ref: string): Promise<string | null>;
   logger?: (event: Record<string, unknown>) => void;
   isClosing(): boolean;
   track(task: Promise<unknown>): void;
@@ -158,6 +163,10 @@ function runConsolidation(ctx: Ctx, botId: string): Promise<void> {
             attempts: failed.attempts,
             error: failed.lastError,
           });
+          if (item.type === "reflect") {
+            const turnId = (item.payload as { turnId?: unknown }).turnId;
+            if (typeof turnId === "string") state.learningPhases.delete(turnId);
+          }
         }
       }
     }
@@ -267,6 +276,22 @@ async function applyReflectItem(
   const payload = item.payload as { turnId?: unknown };
   const turnId = typeof payload.turnId === "string" ? payload.turnId : "";
   if (!turnId) return;
+  state.learningPhases.set(turnId, "running");
+  try {
+    await applyReflectItemInner(ctx, state, item, signal, turnId);
+  } finally {
+    // 成功、失败或被抢占都必须释放状态机，避免永久阻塞主动思考。
+    state.learningPhases.delete(turnId);
+  }
+}
+
+async function applyReflectItemInner(
+  ctx: Ctx,
+  state: ConversationState,
+  item: ConsolidationItem,
+  signal: AbortSignal,
+  turnId: string,
+): Promise<void> {
   if (signal.aborted) throw new Error("aborted");
   const botId = state.record.botId;
   const config: LearningConfig = await ctx.learningConfig

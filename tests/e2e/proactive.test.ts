@@ -130,3 +130,85 @@ test("web proactive: ideas land in inbox and are executed only after acceptance"
     await rm(workspace, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 });
   }
 });
+
+test("web proactive: windows and connector channels notify without an inbox entry", async () => {
+  const workspace = await mkdtemp(path.join(os.tmpdir(), "hl-web-proactive-channels-"));
+  const dataDir = path.join(workspace, "web");
+  let server: RunningWebServer | null = null;
+  let unsubscribe: (() => void) | null = null;
+  try {
+    const provider = new ProactiveProvider();
+    server = await start(workspace, dataDir, provider);
+    const cookie = await authCookie(server);
+    const headers = { "Content-Type": "application/json", Cookie: cookie };
+    await conversation(server, headers);
+
+    const manager = server.manager as unknown as ManagerProbe & {
+      notificationCallConnector: (input: unknown) => Promise<{ ok: boolean }>;
+      notificationResolveSecret: (ref: string) => Promise<string | null>;
+    };
+    const connectorCalls: unknown[] = [];
+    manager.notificationCallConnector = async (input) => {
+      connectorCalls.push(input);
+      return { ok: true };
+    };
+    manager.notificationResolveSecret = async () => null;
+
+    const events: Array<{ type?: string }> = [];
+    unsubscribe = server.manager.subscribeHostEvents((event) => {
+      events.push(event as { type?: string });
+    });
+
+    const patched = await fetch(server.url + BOT + "/proactive/config", {
+      method: "PATCH",
+      headers,
+      body: JSON.stringify({
+        channels: [
+          { type: "windows" },
+          { type: "connector", connectorId: "mail", tool: "send", label: "邮件" },
+        ],
+      }),
+    });
+    assert.equal(patched.status, 200);
+
+    const state = manager.states.get("main");
+    assert.ok(state);
+    const session = emptySessionState();
+    session.currentTopic = "季度报告";
+    session.nextAction = "整理季度报告并发出摘要";
+    await manager.sessionState.write("main", session);
+    state.sessionState = session;
+    await manager.consolidation.enqueue("main", { type: "suggest", payload: {} });
+    manager.scheduleConsolidation(state);
+
+    const suggestionsFile = path.join(
+      dataDir,
+      "bots-registry",
+      "main",
+      "proactive",
+      "suggestions.json",
+    );
+    await waitForFile(suggestionsFile, "proactive suggestions", (text) =>
+      text.includes(SUGGESTION.title),
+    );
+
+    const deadline = Date.now() + 8_000;
+    while (
+      Date.now() < deadline &&
+      (connectorCalls.length === 0 || !events.some((event) => event.type === "proactive.notification"))
+    ) {
+      await new Promise((resolve) => setTimeout(resolve, 100));
+    }
+    assert.equal(connectorCalls.length, 1);
+    assert.ok(events.some((event) => event.type === "proactive.notification"));
+
+    const inbox = (await (await fetch(server.url + "/api/inbox", { headers })).json()) as {
+      entries: Array<{ suggestionId?: string }>;
+    };
+    assert.ok(!inbox.entries.some((entry) => entry.suggestionId));
+  } finally {
+    unsubscribe?.();
+    await server?.close().catch(() => undefined);
+    await rm(workspace, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 });
+  }
+});

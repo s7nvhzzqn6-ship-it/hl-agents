@@ -1,5 +1,6 @@
 import type { Provider, ProviderEvent, Usage } from "@hl/ai";
 import type { HostEvent } from "@hl/protocol";
+import type { ConnectorCallInput } from "./connector-library.ts";
 import { hasInstructionOverride, clipText } from "./learning-guard.ts";
 import type { KnowledgeStore } from "./knowledge.ts";
 import { listTraces, type LearningStore } from "./learning.ts";
@@ -43,6 +44,10 @@ interface EngineCtx {
   logger?: (event: Record<string, unknown>) => void;
   isClosing(): boolean;
   hasOwnRunningTurn(state: ConversationState): boolean;
+  notificationCallConnector(
+    input: ConnectorCallInput,
+  ): Promise<{ ok: boolean; error?: { message: string } }>;
+  notificationResolveSecret(ref: string): Promise<string | null>;
 }
 
 interface ConsolidationStoreLike {
@@ -292,6 +297,7 @@ export async function applyProactiveItem(
     enabled: true,
     intervalMinutes: 0,
     maxPerDay: 4,
+    channels: [{ type: "inbox" }],
   }));
   if (!config.enabled) return 0;
   if (!(await ctx.proactive.reserve(botId, config.maxPerDay))) {
@@ -304,23 +310,70 @@ export async function applyProactiveItem(
     const added = await ctx.proactive.add(botId, result.drafts);
     if (added.length === 0) return 0;
     const botName = state.profile.name || botId;
+    let inboxChanged = false;
     for (const suggestion of added) {
-      await ctx.inbox.append({
-        id: "proactive-" + suggestion.id,
-        botId,
-        type: "notice",
-        title: `${botName} 主动建议：${suggestion.title}`,
-        suggestionId: suggestion.id,
-        createdAt: suggestion.createdAt,
-        read: false,
-      });
+      const title = clipText(`${botName} 主动建议：${suggestion.title}`, 120);
+      const message = clipText(
+        [suggestion.detail, "理由：" + suggestion.reason].filter(Boolean).join("\n"),
+        2_000,
+      );
+      for (const channel of config.channels) {
+        if (channel.type === "inbox") {
+          await ctx.inbox.append({
+            id: "proactive-" + suggestion.id,
+            botId,
+            type: "notice",
+            title,
+            suggestionId: suggestion.id,
+            createdAt: suggestion.createdAt,
+            read: false,
+          });
+          inboxChanged = true;
+          continue;
+        }
+        if (channel.type === "windows") {
+          ctx.broadcastHost({
+            type: "proactive.notification",
+            botId,
+            title,
+            message,
+            createdAt: suggestion.createdAt,
+          });
+          continue;
+        }
+        if (!channel.connectorId || !channel.tool) continue;
+        const label = `connector:${channel.connectorId}/${channel.tool}`;
+        try {
+          const input: Record<string, unknown> = { ...(channel.input ?? {}) };
+          for (const key of channel.secrets ?? []) {
+            const ref = input[key];
+            if (typeof ref !== "string" || !ref.startsWith("vault://")) continue;
+            const resolved = await ctx.notificationResolveSecret(ref);
+            if (resolved === null) throw new Error("SECRET_RESOLUTION_FAILED: " + key);
+            input[key] = resolved;
+          }
+          const result = await ctx.notificationCallConnector({
+            connectorId: channel.connectorId,
+            tool: channel.tool,
+            input: { ...input, title, message },
+          });
+          if (!result.ok) throw new Error(result.error?.message ?? "CONNECTOR_FAILED");
+          ctx.logger?.({ event: "web.proactive.notify", botId, channel: label, ok: true });
+        } catch (error) {
+          ctx.logger?.({
+            event: "web.proactive.notify",
+            botId,
+            channel: label,
+            ok: false,
+            error: error instanceof Error ? error.message.slice(0, 200) : String(error).slice(0, 200),
+          });
+        }
+      }
     }
-    await ctx.recomputeUnread().catch(() => undefined);
-    ctx.broadcastHost({
-      type: "inbox.changed",
-      id: botId,
-      action: "appended",
-    });
+    if (inboxChanged) {
+      await ctx.recomputeUnread().catch(() => undefined);
+      ctx.broadcastHost({ type: "inbox.changed", id: botId, action: "appended" });
+    }
     ctx.broadcastHost({
       type: "proactive.changed",
       id: botId,
@@ -355,6 +408,10 @@ export async function enqueueProactiveIfDue(
   if (ctx.isClosing()) return false;
   if (state.record.botId !== DEFAULT_BOT_ID) return false;
   if (ctx.hasOwnRunningTurn(state) || state.consolidation) return false;
+  // 复盘状态机未清空时不抢模型调用；这是显式状态，不依赖任何时间窗口。
+  if ([...ctx.states.values()].some((candidate) => candidate.learningPhases.size > 0)) {
+    return false;
+  }
 
   // 全新系统没有可观察轨迹时不凭空主动；有轨迹后不再要求固定安静时长。
   const hasTurn = [...ctx.states.values()].some((candidate) =>
@@ -365,6 +422,7 @@ export async function enqueueProactiveIfDue(
   const config = await ctx.proactive.readConfig(state.record.botId).catch(() => null);
   if (!config?.enabled) return false;
   const items = await ctx.consolidation.list(state.record.botId).catch(() => []);
+  if (items.some((item) => item.type === "reflect" && item.status !== "dead")) return false;
   if (items.some((item) => item.type === "suggest" && item.status !== "dead")) return false;
   if (!(await ctx.proactive.isDue(state.record.botId, config.intervalMinutes))) return false;
   await ctx.consolidation.enqueue(state.record.botId, {
