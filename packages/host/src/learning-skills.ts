@@ -5,6 +5,7 @@ import type { SkillAuthor } from "@hl/harness";
 import type { KnowledgeDocView } from "@hl/protocol";
 import type { LearningDocStat, LearningStore, TurnTrace } from "./learning.ts";
 import { hasInstructionOverride } from "./learning-guard.ts";
+import { canAutoUpgrade, type SkillOutcome } from "./learning-skill-outcomes.ts";
 import type { KnowledgeStore } from "./knowledge.ts";
 import { atomicWriteJson } from "./settings.ts";
 
@@ -142,6 +143,8 @@ export interface PromoteDeps {
   knowledge: KnowledgeStore;
   learning: Pick<LearningStore, "readStats">;
   promotions: SkillPromotionStore;
+  /** 技能使用结果；有记录时失败技能不自动升级 */
+  skillOutcomes?: Readonly<Record<string, SkillOutcome>>;
   author: SkillAuthor;
   audit: (record: {
     action: "skill.promote" | "skill.upgrade" | "skill.skip";
@@ -271,6 +274,16 @@ export async function syncPromotedSkills(deps: PromoteDeps): Promise<PromoteResu
     if (!stat) continue;
     const hash = hashBody(body);
     if (hash === promotion.bodyHash) continue;
+    if (deps.skillOutcomes && !canAutoUpgrade(deps.skillOutcomes[promotion.skill])) {
+      result.skipped.push({ docId: doc.id, reason: "skill has repeated failures" });
+      await deps.audit({
+        action: "skill.skip",
+        target: promotion.skill,
+        title: doc.title,
+        reason: "skill outcome history blocks automatic upgrade",
+      }).catch(() => undefined);
+      continue;
+    }
     if (stat.successes < promotion.successesAt + MIN_UPGRADE_SUCCESSES) continue;
     if (promotion.revisions >= MAX_REVISIONS) {
       result.skipped.push({ docId: doc.id, reason: "revision limit reached" });

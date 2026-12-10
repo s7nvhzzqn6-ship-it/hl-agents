@@ -51,6 +51,7 @@ function trace(hits: LearningRecallHit[]): TurnTrace {
     toolCalls: 5,
     toolErrors: 0,
     steerCount: 0,
+    corrections: [],
     signals: ["complex"],
     user: "运行 Node 脚本",
     assistant: "已完成",

@@ -6,6 +6,7 @@ import {
   DEFAULT_LEARNING_TOKEN_BUDGET,
 } from "./learning.ts";
 import { CONCRETE_ACTION, clipText, hasInstructionOverride, normalizeRuleText } from "./learning-guard.ts";
+import { learningRelevance, learningTokens } from "./learning-relevance.ts";
 import { atomicWriteJson } from "./settings.ts";
 
 /**
@@ -125,34 +126,6 @@ function oneLine(value: unknown): string {
 
 function ruleKey(rule: Pick<LearningRule, "trigger" | "action">): string {
   return normalizeRuleText(rule.trigger) + "|" + normalizeRuleText(rule.action);
-}
-
-/**
- * 规则文本分词：英文词 + 中文相邻双字。
- * 和 facts.ts 不同，这里不收中文单字：「在」「用」这类高频字会让无关任务误命中触发词。
- */
-function ruleTokens(text: string): Set<string> {
-  const tokens = new Set<string>();
-  const lower = text.toLowerCase();
-  for (const word of lower.match(/[a-z][a-z0-9_]{2,}/g) ?? []) tokens.add(word);
-  for (const run of text.match(/[\u4e00-\u9fff]+/g) ?? []) {
-    for (let index = 0; index + 1 < run.length; index += 1) {
-      tokens.add(run.slice(index, index + 2));
-    }
-  }
-  return tokens;
-}
-
-/** 触发词命中优先于做法词：说明这条规则适用于当前任务，而不只是正文里碰巧提到。 */
-function ruleRelevance(rule: LearningRule, queryTokens: ReadonlySet<string>): number {
-  const trigger = ruleTokens(rule.trigger);
-  const action = ruleTokens(rule.action);
-  let score = 0;
-  for (const token of queryTokens) {
-    if (trigger.has(token)) score += 3;
-    if (action.has(token)) score += 1;
-  }
-  return score;
 }
 
 function normalizeRule(raw: unknown): LearningRule | null {
@@ -404,10 +377,13 @@ export class LearningRuleStore {
     limit = MAX_INJECT,
   ): Promise<{ text: string; ids: string[] }> {
     const file = await this.read(botId);
-    const queryTokens = query.trim() ? ruleTokens(query) : null;
+    const queryTokens = query.trim() ? learningTokens(query) : null;
     const scored = file.rules
       .filter((rule) => rule.status === "probation")
-      .map((rule) => ({ rule, score: queryTokens ? ruleRelevance(rule, queryTokens) : 0 }))
+      .map((rule) => ({
+        rule,
+        score: queryTokens ? learningRelevance(rule.trigger, rule.action, queryTokens) : 0,
+      }))
       .filter((entry) => queryTokens === null || entry.score >= MIN_RELEVANCE_SCORE)
       .sort(
         (left, right) =>
