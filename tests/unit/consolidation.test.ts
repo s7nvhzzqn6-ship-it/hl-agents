@@ -5,6 +5,7 @@ import os from "node:os";
 import path from "node:path";
 import { ConsolidationStore, type ConsolidationItem } from "@hl/host";
 import {
+  consolidationRunner,
   dueConsolidationItems,
   pendingReflectTurnIds,
 } from "../../packages/host/src/manager/consolidation-runner.ts";
@@ -117,4 +118,39 @@ test("consolidation queue: keeps order, removes only processed items, ignores co
   } finally {
     await rm(root, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 });
   }
+});
+
+test("新回合作废待执行建议，但保留复盘与死信条目", async () => {
+  const items = [
+    { id: "suggest-pending", type: "suggest", status: "pending" },
+    { id: "suggest-dead", type: "suggest", status: "dead" },
+    { id: "reflect-pending", type: "reflect", status: "pending" },
+  ];
+  const removed: string[] = [];
+  const consolidation = {
+    async list(botId: string) {
+      return botId === "main" ? items : [];
+    },
+    async remove(_botId: string, ids: readonly string[]) {
+      removed.push(...ids);
+    },
+  };
+  let aborted = 0;
+  const timer = setTimeout(() => undefined, 60_000);
+  timer.unref?.();
+  const state = {
+    record: { botId: "bot-child" },
+    consolidation: null,
+    consolidationTimer: timer,
+    consolidationController: { abort: () => (aborted += 1) },
+  };
+  const ctx = { consolidation, isClosing: () => false };
+
+  consolidationRunner.preemptConsolidation.call(ctx as never, state as never);
+  await new Promise((resolve) => setImmediate(resolve));
+
+  assert.equal(aborted, 1);
+  assert.equal(state.consolidationTimer, null);
+  // 只撤掉还没执行的建议；复盘条目和死信保持原样。
+  assert.deepEqual(removed, ["suggest-pending"]);
 });
