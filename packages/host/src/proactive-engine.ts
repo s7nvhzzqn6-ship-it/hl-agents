@@ -4,6 +4,7 @@ import { hasInstructionOverride, clipText } from "./learning-guard.ts";
 import type { KnowledgeStore } from "./knowledge.ts";
 import { listTraces, type LearningStore } from "./learning.ts";
 import type { LearningRuleStore } from "./learning-rules.ts";
+import { DEFAULT_BOT_ID } from "./bots.ts";
 import type { InboxStore } from "./store.ts";
 import { formatSessionState, isEmptySessionState, type SessionState } from "./session-state.ts";
 import type { ModelEntry } from "./settings.ts";
@@ -43,6 +44,7 @@ interface EngineCtx {
   providerFor(entry: ModelEntry): Provider;
   logger?: (event: Record<string, unknown>) => void;
   isClosing(): boolean;
+  hasOwnRunningTurn(state: ConversationState): boolean;
 }
 
 interface ConsolidationStoreLike {
@@ -134,7 +136,7 @@ async function collectCrossBotSignal(
   return {
     id: "cross-bot",
     source: "bot",
-    text: `其他 Bot 近期线索（只观察，不代为执行）：${lines.slice(0, 4).join("；")}`,
+    text: `子 Bot 近期线索（只观察，不代为执行）：${lines.slice(0, 4).join("；")}`,
   };
 }
 
@@ -341,26 +343,35 @@ export async function applyProactiveItem(
   }
 }
 
-/** 新 Turn / 启动时空闲检查：只入队，不做模型调用。 */
+/**
+ * 空闲检查：只有主 Bot 承担主动思考，子 Bot 的轨迹只作为线索来源。
+ * 任意 Bot 的 Turn 都可能触发检查，但必须等整体安静下来才入队。
+ */
 export async function enqueueProactiveIfDue(
   ctx: EngineCtx,
   state: ConversationState,
 ): Promise<boolean> {
   if (ctx.isClosing()) return false;
-  // 全新 Bot 还没有可观察的做事轨迹，不在启动时凭空主动。
-  const realTurns = state.record.turns.filter((turn) => !turn.internal && !turn.queued);
-  if (realTurns.length === 0) return false;
-  const latest = realTurns.at(-1);
-  if (latest && Date.now() - (latest.endedAt ?? latest.startedAt) < MIN_TURN_AGE_MS) {
-    return false;
+  if (state.record.botId !== DEFAULT_BOT_ID) return false;
+  if (ctx.hasOwnRunningTurn(state) || state.consolidation) return false;
+
+  let latestAt = 0;
+  for (const candidate of ctx.states.values()) {
+    for (const turn of candidate.record.turns) {
+      if (turn.internal || turn.queued) continue;
+      const at = turn.endedAt ?? turn.startedAt;
+      if (at > latestAt) latestAt = at;
+    }
   }
-  const botId = state.record.botId;
-  const config = await ctx.proactive.readConfig(botId).catch(() => null);
+  // 全新系统没有可观察轨迹；或还有 Bot 刚干完活，都不打断。
+  if (!latestAt || Date.now() - latestAt < MIN_TURN_AGE_MS) return false;
+
+  const config = await ctx.proactive.readConfig(state.record.botId).catch(() => null);
   if (!config?.enabled) return false;
-  const items = await ctx.consolidation.list(botId).catch(() => []);
+  const items = await ctx.consolidation.list(state.record.botId).catch(() => []);
   if (items.some((item) => item.type === "suggest" && item.status !== "dead")) return false;
-  if (!(await ctx.proactive.isDue(botId, config.intervalMinutes))) return false;
-  await ctx.consolidation.enqueue(botId, {
+  if (!(await ctx.proactive.isDue(state.record.botId, config.intervalMinutes))) return false;
+  await ctx.consolidation.enqueue(state.record.botId, {
     type: "suggest",
     payload: { at: Date.now() },
   });

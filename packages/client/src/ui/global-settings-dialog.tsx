@@ -70,7 +70,7 @@ export function GlobalSettingsDialog({
   onOpenInboxTurn,
   initialSection = "general",
   proactiveVersion = 0,
-  currentBotId = "",
+  proactiveBotId = "main",
 }: {
   meta: WebMeta;
   onClose: () => void;
@@ -82,8 +82,8 @@ export function GlobalSettingsDialog({
   initialSection?: SettingsSection;
   /** 主动建议版本号；变化时刷新收件箱里的建议卡片。 */
   proactiveVersion?: number;
-  /** 当前对话 Bot；收件箱里的主动思考开关作用于它。 */
-  currentBotId?: string;
+  /** 主 Bot；收件箱里的主动思考开关作用于它。 */
+  proactiveBotId?: string;
   /** 保留给旧调用方；分区不再跳去主窗口。 */
   onOpenVault?: () => void;
   onOpenSkills?: () => void;
@@ -622,7 +622,7 @@ export function GlobalSettingsDialog({
                 <InboxPanel
                   embedded
                   refreshToken={proactiveVersion}
-                  currentBotId={currentBotId}
+                  proactiveBotId={proactiveBotId}
                   onClose={onClose}
                   onError={setError}
                   onOpenTurn={(botId, turnId) => {

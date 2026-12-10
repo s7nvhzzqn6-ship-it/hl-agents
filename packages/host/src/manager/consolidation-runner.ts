@@ -1,7 +1,7 @@
 import type { Provider } from "@hl/ai";
 import type { SkillAuthor } from "@hl/harness";
 import type { HostEvent, TurnView } from "@hl/protocol";
-import type { BotRegistry } from "../bots.ts";
+import { DEFAULT_BOT_ID, type BotRegistry } from "../bots.ts";
 import type { ConsolidationItem, ConsolidationStore } from "../consolidation.ts";
 import type { RetrievalCache } from "../context-cache.ts";
 import type { EpisodeStore } from "../episodes.ts";
@@ -628,9 +628,12 @@ export const consolidationRunner = {
       // 先消费既有队列（复盘优先），再入队主动思考，避免抢走同一个模型回复。
       void consolidate(this, botId).finally(() => {
         if (this.isClosing()) return;
-        void enqueueProactiveIfDue(this, state)
+        // 主 Bot 是思考中心：子 Bot 的回合结束后也只唤醒主 Bot 的主动思考。
+        const main = this.states.get(DEFAULT_BOT_ID);
+        if (!main) return;
+        void enqueueProactiveIfDue(this, main)
           .then((added) => {
-            if (added) this.scheduleConsolidation(state);
+            if (added) this.scheduleConsolidation(main);
           })
           .catch(() => undefined);
       });

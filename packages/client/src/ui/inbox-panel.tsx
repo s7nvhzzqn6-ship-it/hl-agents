@@ -28,7 +28,7 @@ const SOURCE_LABEL: Record<ProactiveSuggestionView["source"], string> = {
   learning: "自我学习",
   knowledge: "知识库",
   skill: "技能",
-  bot: "其他 Bot",
+  bot: "子 Bot",
 };
 
 const CONFIDENCE_LABEL: Record<ProactiveSuggestionView["confidence"], string> = {
@@ -56,7 +56,7 @@ export function InboxPanel({
   onError,
   embedded = false,
   refreshToken = 0,
-  currentBotId = "",
+  proactiveBotId = "",
 }: {
   onClose: () => void;
   /** 点条目打开对应 Bot 的历史，并定位到那条回复 */
@@ -66,8 +66,8 @@ export function InboxPanel({
   embedded?: boolean;
   /** 主动建议变化时由外部递增，刷新卡片内容 */
   refreshToken?: number;
-  /** 当前 Bot；主动思考开关作用于它 */
-  currentBotId?: string;
+  /** 主 Bot；主动思考开关作用于它 */
+  proactiveBotId?: string;
 }) {
   const [view, setView] = useState<InboxView | null>(null);
   const [suggestions, setSuggestions] = useState<Record<string, ProactiveSuggestionView>>({});
@@ -170,28 +170,28 @@ export function InboxPanel({
   );
 
   const loadProactiveConfig = useCallback(async () => {
-    if (!currentBotId) {
+    if (!proactiveBotId) {
       setProactiveConfig(null);
       return;
     }
     try {
-      const loaded = await api.proactive(currentBotId);
+      const loaded = await api.proactive(proactiveBotId);
       setProactiveConfig(loaded.config);
     } catch {
       setProactiveConfig(null);
     }
-  }, [currentBotId]);
+  }, [proactiveBotId]);
 
   useEffect(() => {
     void loadProactiveConfig();
   }, [loadProactiveConfig, refreshToken]);
 
   const toggleProactive = useCallback(async () => {
-    if (!currentBotId || !proactiveConfig) return;
+    if (!proactiveBotId || !proactiveConfig) return;
     setBusy(true);
     try {
       setProactiveConfig(
-        await api.updateProactiveConfig(currentBotId, { enabled: !proactiveConfig.enabled }),
+        await api.updateProactiveConfig(proactiveBotId, { enabled: !proactiveConfig.enabled }),
       );
     } catch (err) {
       const message = err instanceof Error ? err.message : String(err);
@@ -200,7 +200,7 @@ export function InboxPanel({
     } finally {
       setBusy(false);
     }
-  }, [currentBotId, onError, proactiveConfig]);
+  }, [proactiveBotId, onError, proactiveConfig]);
 
   const entries = view?.entries ?? [];
   const unreadTotal = view?.unreadTotal ?? 0;
@@ -211,7 +211,7 @@ export function InboxPanel({
         {unreadTotal > 0 ? `${unreadTotal} 条未读 · ` : ""}
         需要你处理的失败，以及 Bot 主动发现的建议；普通回复仍在对话历史里。
       </span>
-      {currentBotId && proactiveConfig ? (
+      {proactiveBotId && proactiveConfig ? (
         <button
           type="button"
           disabled={busy}

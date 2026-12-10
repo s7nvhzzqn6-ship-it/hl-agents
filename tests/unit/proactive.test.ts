@@ -8,6 +8,8 @@ import {
   LearningStore,
   ProactiveStore,
   collectProactiveSignals,
+  DEFAULT_BOT_ID,
+  enqueueProactiveIfDue,
   emptySessionState,
   normalizeProactiveConfig,
 } from "@hl/host";
@@ -88,6 +90,66 @@ test("proactive signals observe other bots without acting on them", async () => 
     assert.equal(cross.source, "bot");
     assert.match(cross.text, /通信Bot/);
     assert.match(cross.text, /只观察，不代为执行/);
+  } finally {
+    await rm(root, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 });
+  }
+});
+
+test("only the main bot enqueues proactive thinking after all bots go quiet", async () => {
+  const root = await mkdtemp(path.join(os.tmpdir(), "hl-proactive-main-"));
+  try {
+    const queued: Array<{ type: string; status?: string }> = [];
+    const main = {
+      record: { botId: DEFAULT_BOT_ID, turns: [] },
+      profile: { name: "hl" },
+      sessionState: emptySessionState(),
+      consolidation: null,
+    };
+    const worker = {
+      record: {
+        botId: "bot-8db8a44c",
+        turns: [
+          {
+            id: "turn-worker",
+            botId: "bot-8db8a44c",
+            user: { content: "通信助手刚处理完一封邮件" },
+            status: "done",
+            startedAt: Date.now() - 11 * 60_000,
+            endedAt: Date.now() - 10 * 60_000,
+            tools: [],
+          },
+        ],
+      },
+      profile: { name: "通信助手" },
+      sessionState: emptySessionState(),
+      consolidation: null,
+    };
+    const ctx = {
+      states: new Map([
+        [main.record.botId, main],
+        [worker.record.botId, worker],
+      ]),
+      proactive: new ProactiveStore(root),
+      consolidation: {
+        list: async () => queued,
+        enqueue: async (_botId: string, input: { type: string }) => {
+          queued.push({ ...input, status: "pending" });
+          return input;
+        },
+      },
+      isClosing: () => false,
+      hasOwnRunningTurn: () => false,
+    };
+    const castCtx = ctx as unknown as Parameters<typeof enqueueProactiveIfDue>[0];
+
+    assert.equal(await enqueueProactiveIfDue(castCtx, main as never), true);
+    assert.equal(queued.length, 1);
+    assert.equal(queued[0]?.type, "suggest");
+
+    queued.length = 0;
+    worker.record.turns[0]!.endedAt = Date.now();
+    assert.equal(await enqueueProactiveIfDue(castCtx, main as never), false);
+    assert.equal(queued.length, 0);
   } finally {
     await rm(root, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 });
   }
