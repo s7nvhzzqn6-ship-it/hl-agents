@@ -355,7 +355,7 @@ async function applyReflectItem(
   }
 
   if (!shouldReflect(trace)) return;
-  if (!(await ctx.learning.consumeReflectBudget(botId))) {
+  if (!(await ctx.learning.consumeReflectBudget(botId, 20, config.tokenBudget))) {
     await ctx.learning
       .audit(botId, {
         turnId,
@@ -380,6 +380,16 @@ async function applyReflectItem(
       },
       trace,
     );
+    await ctx.learning
+      .recordReflectUsage(botId, result.usage)
+      .catch((error) => {
+        ctx.logger?.({
+          event: "web.learning.budget_error",
+          botId,
+          turnId,
+          error: error instanceof Error ? error.message : String(error),
+        });
+      });
     for (const written of result.written) {
       await ctx.learning
         .audit(botId, {

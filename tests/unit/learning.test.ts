@@ -142,6 +142,26 @@ test("learning store: prunes traces by count", async () => {
   }
 });
 
+test("learning store: reflect budget enforces token cap and records usage", async () => {
+  const root = await mkdtemp(path.join(os.tmpdir(), "hl-learning-budget-"));
+  try {
+    const now = Date.parse("2026-01-02T00:00:00.000Z");
+    const store = new LearningStore(root, { now: () => new Date(now) });
+    assert.equal(await store.consumeReflectBudget("main", 20, 100), true);
+    await store.recordReflectUsage("main", { inputTokens: 60, outputTokens: 20 });
+    assert.equal((await store.readBudget("main", 20)).tokens, 80);
+
+    assert.equal(await store.consumeReflectBudget("main", 20, 100), true);
+    await store.recordReflectUsage("main", { inputTokens: 25, outputTokens: 0 });
+    const budget = await store.readBudget("main", 20);
+    assert.equal(budget.count, 2);
+    assert.equal(budget.tokens, 105);
+    assert.equal(await store.consumeReflectBudget("main", 20, 100), false);
+  } finally {
+    await rm(root, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 });
+  }
+});
+
 test("learning store: reads audit newest first and skips corrupt lines", async () => {
   const root = await mkdtemp(path.join(os.tmpdir(), "hl-learning-audit-"));
   try {

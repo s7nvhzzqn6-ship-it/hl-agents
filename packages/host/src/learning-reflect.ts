@@ -54,6 +54,8 @@ export interface ReflectOutcome {
   selfAssessment: string;
   /** 达到客观失败证据、可进入试用期的规则；由宿主决定是否启用与物化 */
   rules: RuleDraft[];
+  /** provider 实际报告的 token 用量，用于外环预算记账 */
+  usage: { inputTokens: number; outputTokens: number };
 }
 
 interface Candidate {
@@ -291,6 +293,8 @@ export async function reflectTrace(deps: ReflectDeps, trace: TurnTrace): Promise
   const candidates = await findCandidates(deps.knowledge, deps.botId, trace);
   const digest = await buildDigest(deps, trace, candidates);
   let text = "";
+  let inputTokens = 0;
+  let outputTokens = 0;
   for await (const event of deps.provider.complete({
     model: deps.model,
     messages: [
@@ -302,7 +306,12 @@ export async function reflectTrace(deps: ReflectDeps, trace: TurnTrace): Promise
     signal: deps.signal,
   })) {
     if (event.type === "text") text += event.delta;
+    if (event.type === "usage") {
+      inputTokens += event.usage.inputTokens || 0;
+      outputTokens += event.usage.outputTokens || 0;
+    }
   }
+  const usage = { inputTokens, outputTokens };
   const parsed = parseJsonObject(text);
   const written: ReflectWrite[] = [];
   const skipped: ReflectOutcome["skipped"] = [];
@@ -313,7 +322,7 @@ export async function reflectTrace(deps: ReflectDeps, trace: TurnTrace): Promise
       ? JSON.stringify(assessment).slice(0, 500)
       : "";
   if (!parsed) {
-    return { written, skipped: [{ reason: "invalid JSON" }], selfAssessment, rules };
+    return { written, skipped: [{ reason: "invalid JSON" }], selfAssessment, rules, usage };
   }
 
   const failed = trace.tools.filter((tool) => tool.state === "error");
@@ -468,7 +477,7 @@ export async function reflectTrace(deps: ReflectDeps, trace: TurnTrace): Promise
     }
   }
 
-  return { written, skipped, selfAssessment, rules };
+  return { written, skipped, selfAssessment, rules, usage };
 }
 
 /**

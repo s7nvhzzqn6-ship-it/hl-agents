@@ -1,6 +1,7 @@
 import { randomUUID } from "node:crypto";
 import { readFile } from "node:fs/promises";
 import path from "node:path";
+import { DEFAULT_LEARNING_TOKEN_BUDGET } from "./learning.ts";
 import { CONCRETE_ACTION, clipText, hasInstructionOverride, normalizeRuleText } from "./learning-guard.ts";
 import { atomicWriteJson } from "./settings.ts";
 
@@ -55,12 +56,15 @@ export interface LearningConfig {
   rules: boolean;
   /** 是否允许把成功的 runbook 升级为自建技能，并继续改写该技能 */
   autoSkills: boolean;
+  /** 每个 Bot 每天允许外环复盘消耗的最大 token 数 */
+  tokenBudget: number;
 }
 
 export const DEFAULT_LEARNING_CONFIG: LearningConfig = {
   knowledge: true,
   rules: true,
   autoSkills: true,
+  tokenBudget: DEFAULT_LEARNING_TOKEN_BUDGET,
 };
 
 const MIN_TRIGGER = 4;
@@ -377,6 +381,12 @@ export class LearningConfigStore {
           typeof raw?.autoSkills === "boolean"
             ? raw.autoSkills
             : DEFAULT_LEARNING_CONFIG.autoSkills,
+        tokenBudget:
+          typeof raw?.tokenBudget === "number" &&
+          Number.isFinite(raw.tokenBudget) &&
+          raw.tokenBudget >= 1_000
+            ? Math.floor(raw.tokenBudget)
+            : DEFAULT_LEARNING_CONFIG.tokenBudget,
       };
     } catch {
       return { ...DEFAULT_LEARNING_CONFIG };
@@ -392,6 +402,12 @@ export class LearningConfigStore {
         rules: typeof patch.rules === "boolean" ? patch.rules : current.rules,
         autoSkills:
           typeof patch.autoSkills === "boolean" ? patch.autoSkills : current.autoSkills,
+        tokenBudget:
+          typeof patch.tokenBudget === "number" &&
+          Number.isFinite(patch.tokenBudget) &&
+          patch.tokenBudget >= 1_000
+            ? Math.floor(patch.tokenBudget)
+            : current.tokenBudget,
       };
       await atomicWriteJson(this.file(botId), next);
       return next;

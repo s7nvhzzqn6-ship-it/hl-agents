@@ -287,14 +287,23 @@ test("web learning: exposes state, config switch and SOUL rollback API", async (
     const viewResponse = await fetch(server.url + BOT + "/learning", { headers });
     assert.equal(viewResponse.status, 200);
     const view = (await viewResponse.json()) as {
-      config: { rules: boolean; autoSkills: boolean };
+      config: { rules: boolean; autoSkills: boolean; tokenBudget: number };
+      budget: { count: number; tokens: number; limit: number };
       rules: unknown[];
       promotions: unknown[];
       audit: unknown[];
       deadLetters: unknown[];
       soul: { managed: number; snapshots: number };
     };
-    assert.deepEqual(view.config, { knowledge: true, rules: true, autoSkills: true });
+    assert.deepEqual(view.config, {
+      knowledge: true,
+      rules: true,
+      autoSkills: true,
+      tokenBudget: 100_000,
+    });
+    assert.equal(view.budget.count, 0);
+    assert.equal(view.budget.tokens, 0);
+    assert.equal(view.budget.limit, 100_000);
     assert.deepEqual(view.rules, []);
     assert.deepEqual(view.promotions, []);
     assert.deepEqual(view.audit, []);
@@ -351,15 +360,21 @@ test("web learning: exposes state, config switch and SOUL rollback API", async (
     const patched = await fetch(server.url + BOT + "/learning/config", {
       method: "PATCH",
       headers,
-      body: JSON.stringify({ rules: false, knowledge: false }),
+      body: JSON.stringify({ rules: false, knowledge: false, tokenBudget: 2_000 }),
     });
     assert.equal(patched.status, 200);
     const config = (await patched.json()) as {
       knowledge: boolean;
       rules: boolean;
       autoSkills: boolean;
+      tokenBudget: number;
     };
-    assert.deepEqual(config, { knowledge: false, rules: false, autoSkills: true });
+    assert.deepEqual(config, {
+      knowledge: false,
+      rules: false,
+      autoSkills: true,
+      tokenBudget: 2_000,
+    });
     const reread = await fetch(server.url + BOT + "/learning", { headers });
     assert.deepEqual(((await reread.json()) as { config: unknown }).config, config);
 

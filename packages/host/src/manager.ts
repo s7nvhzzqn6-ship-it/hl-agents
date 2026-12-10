@@ -1371,13 +1371,19 @@ export class BotManager {
 
   /** 学习状态：试用规则、技能升级、SOUL、审计和死信；只读，供排查和回滚。 */
   async learningView(botId: string): Promise<LearningView> {
-    const [config, rules, promotions, snapshots, audit, queue] = await Promise.all([
-      this.learningConfig.read(botId),
+    const config = await this.learningConfig.read(botId);
+    const [rules, promotions, snapshots, audit, queue, budget] = await Promise.all([
       this.learningRules.list(botId).catch(() => []),
       this.learningSkills.list(botId).catch(() => []),
       listSoulSnapshots(soulSnapshotDir(this.registry.root, botId), 100).catch(() => []),
       this.learning.readAudit(botId, 30).catch(() => []),
       this.consolidation.list(botId).catch(() => []),
+      this.learning.readBudget(botId, config.tokenBudget).catch(() => ({
+        date: "",
+        count: 0,
+        tokens: 0,
+        limit: config.tokenBudget,
+      })),
     ]);
     const parsed = parseLearnedRules(this.soulCache.get(botId) ?? "");
     // 队列 payload 可能含用户原话；视图只暴露 Turn / 消息 id。
@@ -1385,6 +1391,7 @@ export class BotManager {
       typeof value === "string" ? value.replace(/[^\w.:-]/g, "").slice(0, 80) : "";
     return {
       config,
+      budget,
       rules: rules.map((rule) => ({
         id: rule.id,
         trigger: rule.trigger,

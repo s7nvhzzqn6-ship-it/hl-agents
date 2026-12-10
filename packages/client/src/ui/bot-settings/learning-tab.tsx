@@ -1,5 +1,5 @@
 /** Bot 自学习状态：规则、技能升级、SOUL、审计与死信；不在对话里展示学习过程。 */
-import { useState, type ReactNode } from "react";
+import { useEffect, useState, type ReactNode } from "react";
 import type { LearningConfigView, LearningView } from "@hl/protocol";
 import { Toggle } from "../dialog-shell.tsx";
 
@@ -57,6 +57,21 @@ export function LearningTab({
   onRollback: () => void;
 }) {
   const [confirmRollback, setConfirmRollback] = useState(false);
+  const [budgetDraft, setBudgetDraft] = useState("");
+
+  useEffect(() => {
+    if (view) setBudgetDraft(String(view.config.tokenBudget));
+  }, [view?.config.tokenBudget]);
+
+  function commitBudget(): void {
+    const parsed = Number.parseInt(budgetDraft, 10);
+    const fallback = String(view?.config.tokenBudget ?? 100_000);
+    if (!Number.isFinite(parsed) || parsed < 1_000) {
+      setBudgetDraft(fallback);
+      return;
+    }
+    if (view && parsed !== view.config.tokenBudget) onConfig({ tokenBudget: parsed });
+  }
 
   return (
     <div className="space-y-3">
@@ -114,6 +129,26 @@ export function LearningTab({
                   />
                 </div>
               ))}
+              <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl bg-white/60 px-3 py-2.5 ring-1 ring-black/[0.05]">
+                <div className="min-w-0">
+                  <div className="text-[12px] text-zinc-800">每日 token 预算</div>
+                  <div className="mt-0.5 text-[10.5px] text-zinc-500">
+                    今日已用 {view.budget.tokens.toLocaleString("zh-CN")} /{" "}
+                    {view.budget.limit.toLocaleString("zh-CN")} · 复盘 {view.budget.count} 次
+                  </div>
+                </div>
+                <input
+                  aria-label="每日 token 预算"
+                  value={budgetDraft}
+                  onChange={(event) => setBudgetDraft(event.target.value)}
+                  onBlur={commitBudget}
+                  onKeyDown={(event) => {
+                    if (event.key === "Enter") event.currentTarget.blur();
+                  }}
+                  disabled={busy}
+                  className="h-8 w-28 rounded-lg bg-white px-2.5 text-right text-[12px] tabular-nums text-zinc-800 ring-1 ring-black/[0.08] focus:outline-none disabled:opacity-40"
+                />
+              </div>
             </div>
           </Section>
 

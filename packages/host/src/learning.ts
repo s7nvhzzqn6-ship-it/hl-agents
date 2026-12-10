@@ -4,6 +4,9 @@ import { redactSecrets } from "@hl/harness";
 import type { TurnView } from "@hl/protocol";
 import { atomicWriteJson } from "./settings.ts";
 
+/** 每个 Bot 每天允许外环复盘消耗的默认 token 上限。 */
+export const DEFAULT_LEARNING_TOKEN_BUDGET = 100_000;
+
 /** 学习信号：只记录客观事实，不在这里做判断。 */
 export type LearningSignal =
   | "failed"
@@ -103,6 +106,14 @@ export interface LearningDocStat {
 export interface LearningStats {
   version: 1;
   docs: Record<string, LearningDocStat>;
+}
+
+/** 外环预算：次数与 token 双上限，按自然日归零。 */
+export interface LearningBudget {
+  date: string;
+  count: number;
+  tokens: number;
+  limit: number;
 }
 
 export type LearningFeedbackType = "replayed" | "aborted";
@@ -431,29 +442,60 @@ export class LearningStore {
     });
   }
 
-  /** 每 Bot 每天最多跑多少次复盘模型调用；超出后顺延到次日。 */
-  async consumeReflectBudget(botId: string, limit = 20): Promise<boolean> {
+  /** 当天外环预算；跨天自动归零，limit 由调用方按配置覆盖。 */
+  async readBudget(botId: string, limit = 20): Promise<LearningBudget> {
+    const today = localDay(this.now());
+    try {
+      const raw = JSON.parse(await readFile(this.budgetPath(botId), "utf8")) as {
+        date?: unknown;
+        count?: unknown;
+        tokens?: unknown;
+      };
+      const fresh = raw.date === today;
+      return {
+        date: today,
+        count:
+          fresh && typeof raw.count === "number" && Number.isFinite(raw.count) ? raw.count : 0,
+        tokens:
+          fresh && typeof raw.tokens === "number" && Number.isFinite(raw.tokens) ? raw.tokens : 0,
+        limit,
+      };
+    } catch {
+      return { date: today, count: 0, tokens: 0, limit };
+    }
+  }
+
+  /** 复盘前检查次数与 token 双预算；次数在这里先占用，token 等调用结束后按实际用量补记。 */
+  async consumeReflectBudget(
+    botId: string,
+    limit = 20,
+    tokenLimit = DEFAULT_LEARNING_TOKEN_BUDGET,
+  ): Promise<boolean> {
     return await this.serial(botId, async () => {
-      const today = localDay(this.now());
-      let date = today;
-      let count = 0;
-      try {
-        const raw = JSON.parse(await readFile(this.budgetPath(botId), "utf8")) as {
-          date?: unknown;
-          count?: unknown;
-        };
-        if (typeof raw.date === "string") date = raw.date;
-        if (typeof raw.count === "number" && Number.isFinite(raw.count)) count = raw.count;
-      } catch {
-        // 首次使用
-      }
-      if (date !== today) {
-        date = today;
-        count = 0;
-      }
-      if (count >= limit) return false;
-      await atomicWriteJson(this.budgetPath(botId), { date, count: count + 1 });
+      const budget = await this.readBudget(botId, limit);
+      if (budget.count >= limit || budget.tokens >= tokenLimit) return false;
+      await atomicWriteJson(this.budgetPath(botId), {
+        date: budget.date,
+        count: budget.count + 1,
+        tokens: budget.tokens,
+      });
       return true;
+    });
+  }
+
+  /** 复盘调用结束后按 provider 报告的实际 token 记账。 */
+  async recordReflectUsage(
+    botId: string,
+    usage: { inputTokens: number; outputTokens: number },
+  ): Promise<void> {
+    return await this.serial(botId, async () => {
+      const budget = await this.readBudget(botId);
+      const delta = Math.max(0, (usage.inputTokens || 0) + (usage.outputTokens || 0));
+      await atomicWriteJson(this.budgetPath(botId), {
+        date: budget.date,
+        count: budget.count,
+        tokens: budget.tokens + delta,
+      });
     });
   }
 

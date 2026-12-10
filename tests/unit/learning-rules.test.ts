@@ -90,19 +90,31 @@ test("学习开关：默认开启，可分别关闭经验沉淀、规则与自�
   const root = await mkdtemp(path.join(os.tmpdir(), "hl-learning-config-"));
   try {
     const store = new LearningConfigStore(root);
-    assert.deepEqual(await store.read("main"), {
+    const defaults = {
       knowledge: true,
       rules: true,
       autoSkills: true,
+      tokenBudget: 100_000,
+    };
+    assert.deepEqual(await store.read("main"), defaults);
+    const updated = await store.write("main", {
+      knowledge: false,
+      rules: false,
+      tokenBudget: 2_000,
     });
-    const updated = await store.write("main", { knowledge: false, rules: false });
-    assert.deepEqual(updated, { knowledge: false, rules: false, autoSkills: true });
-    assert.deepEqual(await store.read("main"), { knowledge: false, rules: false, autoSkills: true });
-    assert.deepEqual(await store.read("other"), {
-      knowledge: true,
-      rules: true,
+    assert.deepEqual(updated, {
+      knowledge: false,
+      rules: false,
       autoSkills: true,
+      tokenBudget: 2_000,
     });
+    assert.deepEqual(await store.read("main"), updated);
+    assert.deepEqual(await store.read("other"), defaults);
+    // 低于下限的预算被忽略，不会污染已有配置
+    assert.deepEqual(
+      await store.write("main", { tokenBudget: 10 }),
+      { ...updated },
+    );
   } finally {
     await rm(root, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 });
   }
