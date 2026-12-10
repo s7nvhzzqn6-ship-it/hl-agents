@@ -1640,10 +1640,13 @@ test("web: external soul, memory and knowledge changes reload without restart", 
       ].join("\n"),
     );
 
-    // 等 watcher 真正刷新 SOUL；不支持递归 watch 的平台由 startTurn 兜底。
-    await waitForSoul("外部人格：自动重载测试");
-    // SOUL 先更新，同一批 MEMORY/知识库刷新随后完成；并行跑测试时留足窗口。
-    await new Promise((resolve) => setTimeout(resolve, 1_200));
+    // Windows / macOS 用递归 watch 立即刷新；其它平台按设计在下一轮开始前兜底读取。
+    const recursiveWatch = process.platform === "win32" || process.platform === "darwin";
+    if (recursiveWatch) {
+      await waitForSoul("外部人格：自动重载测试");
+      // SOUL 先更新，同一批 MEMORY/知识库刷新随后完成；并行跑测试时留足窗口。
+      await new Promise((resolve) => setTimeout(resolve, 1_200));
+    }
 
     const turn = await fetch(server.url + BOT + "/turns", {
       method: "POST",
@@ -1652,6 +1655,10 @@ test("web: external soul, memory and knowledge changes reload without restart", 
     });
     assert.equal(turn.status, 202);
     await waitForTurns(server, headers, 1);
+    if (!recursiveWatch) {
+      // 兜底刷新发生在回合开始前；回合结束后设置页应能看到新人格。
+      await waitForSoul("外部人格：自动重载测试");
+    }
 
     const system = provider.turnSystems[0] ?? "";
     assert.match(system, /外部人格：自动重载测试/);
