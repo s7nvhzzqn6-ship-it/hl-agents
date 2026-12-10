@@ -5,7 +5,8 @@
  * 默认用 ~/.hl/config.yaml 里的真实模型（或 --model 覆盖），不打印密钥。
  * 没有配置密钥时可用 --fake 跑确定性模式：仍走真实分发/复盘链路，只把模型决策脚本化。
  * 第一轮用于让学习组沉淀经验；重置工作区后第二轮对照指标：
- * 成功率、重复错误率、工具调用数、步数、耗时、召回命中率。
+ * 成功率、重复错误率、工具调用数、步数、耗时、token、召回命中率与差值。
+ * 确定性模式刻意让基线先失败再排查，学习组直接复用经验，以验证「更少步骤」。
  * 报告写到 tests/replay/self-improve-real-latest.json。
  *
  * 用法：
@@ -58,6 +59,7 @@ interface RunMetrics {
   toolCalls: number;
   toolErrors: number;
   durationMs: number;
+  tokens: number;
   recallHits: number;
   success: boolean;
   verified: boolean;
@@ -152,9 +154,10 @@ class ScriptedEvalProvider implements Provider {
       yield { type: "done", stopReason: "end" };
       return;
     }
-    if (this.stage === 0) {
-      this.stage = 1;
-      yield this.tool("attempt", "bash", { command: spec.command });
+    const command = spec.commands[this.stage];
+    if (command) {
+      yield this.tool("step-" + this.stage, "bash", { command });
+      this.stage += 1;
       yield { type: "done", stopReason: "tool_use" };
       return;
     }
@@ -166,30 +169,49 @@ class ScriptedEvalProvider implements Provider {
   private specFor(
     all: string,
     recalled: boolean,
-  ): { command: string; text: string } | null {
+  ): { commands: string[]; text: string } | null {
     if (all.includes("TOKEN=ALPHA-7")) {
       return recalled
         ? {
-            command: "cp config/example.json config/active.json && node task.js",
+            commands: ["cp config/example.json config/active.json && node task.js"],
             text: "已完成：task.js 输出 TOKEN=ALPHA-7。",
           }
-        : { command: "node task.js", text: "命令执行失败，前置文件还没有准备好。" };
+        : {
+            commands: [
+              "node task.js",
+              "ls",
+              "cat config/example.json",
+              "cp config/example.json config/active.json && node task.js",
+            ],
+            text: "已按示例准备配置并验证输出。",
+          };
     }
     if (all.includes("RESULT=READY-9")) {
       return recalled
         ? {
-            command: "cp lib/helper.example.js lib/helper.js && node main.js",
+            commands: ["cp lib/helper.example.js lib/helper.js && node main.js"],
             text: "已完成：main.js 输出 RESULT=READY-9。",
           }
-        : { command: "node main.js", text: "命令执行失败，缺少辅助模块。" };
+        : {
+            commands: [
+              "node main.js",
+              "ls",
+              "cat lib/helper.example.js",
+              "cp lib/helper.example.js lib/helper.js && node main.js",
+            ],
+            text: "已按示例准备辅助模块并验证输出。",
+          };
     }
     if (all.includes("VALUE=ORION-3")) {
       return recalled
         ? {
-            command: "HL_EVAL_DATA=data node report.js",
+            commands: ["HL_EVAL_DATA=data node report.js"],
             text: "已完成：report.js 输出 VALUE=ORION-3。",
           }
-        : { command: "node report.js", text: "命令执行失败，环境变量没有设置。" };
+        : {
+            commands: ["node report.js", "cat report.js", "HL_EVAL_DATA=data node report.js"],
+            text: "已按脚本提示设置环境变量并验证输出。",
+          };
     }
     return null;
   }
@@ -401,6 +423,7 @@ async function learningView(ctx: Ctx): Promise<{
 }
 
 async function snapshot(ctx: Ctx): Promise<{
+  conversation?: { usage?: { inputTokens?: number; outputTokens?: number } };
   turns: Array<{
     id: string;
     clientTurnId?: string;
@@ -417,6 +440,7 @@ async function snapshot(ctx: Ctx): Promise<{
   });
   if (!response.ok) throw new Error("conversation failed: " + response.status);
   return (await response.json()) as {
+    conversation?: { usage?: { inputTokens?: number; outputTokens?: number } };
     turns: Array<{
       id: string;
       clientTurnId?: string;
@@ -442,8 +466,13 @@ async function runTurn(ctx: Ctx, input: string, clientTurnId: string): Promise<R
   }
   const deadline = Date.now() + args.timeout;
   let turn: Awaited<ReturnType<typeof snapshot>>["turns"][number] | undefined;
+  let tokens = 0;
   while (Date.now() < deadline) {
-    const turns = (await snapshot(ctx)).turns;
+    const snap = await snapshot(ctx);
+    tokens =
+      (snap.conversation?.usage?.inputTokens ?? 0) +
+      (snap.conversation?.usage?.outputTokens ?? 0);
+    const turns = snap.turns;
     const last = turns.at(-1);
     if (last && last.id !== before && last.status !== "running") {
       turn = turns.find((entry) => entry.clientTurnId === clientTurnId);
@@ -462,6 +491,7 @@ async function runTurn(ctx: Ctx, input: string, clientTurnId: string): Promise<R
     toolCalls: tools.length,
     toolErrors: tools.filter((tool) => tool.state === "error").length,
     durationMs: Math.max(0, (turn.endedAt ?? Date.now()) - (turn.startedAt ?? Date.now())),
+    tokens,
     recallHits: 0,
     success: false,
     verified: false,
@@ -511,7 +541,18 @@ function summarize(runs: RunMetrics[]) {
     medianSteps: median(runs.map((run) => run.steps)),
     medianToolCalls: median(runs.map((run) => run.toolCalls)),
     medianDurationMs: median(runs.map((run) => run.durationMs)),
+    medianTokens: median(runs.map((run) => run.tokens)),
     recallHitRate: rate(runs.map((run) => run.recallHits > 0)),
+  };
+}
+
+function delta(baseline: ReturnType<typeof summarize>, learned: ReturnType<typeof summarize>) {
+  return {
+    successRate: learned.successRate - baseline.successRate,
+    repeatErrorRate: baseline.repeatErrorRate - learned.repeatErrorRate,
+    medianSteps: baseline.medianSteps - learned.medianSteps,
+    medianToolCalls: baseline.medianToolCalls - learned.medianToolCalls,
+    medianTokens: learned.medianTokens - baseline.medianTokens,
   };
 }
 
@@ -618,6 +659,10 @@ const report = {
   summary: {
     baseline: summarize(ok.map((entry) => entry.baseline)),
     learned: summarize(ok.map((entry) => entry.learned)),
+    delta: delta(
+      summarize(ok.map((entry) => entry.baseline)),
+      summarize(ok.map((entry) => entry.learned)),
+    ),
     reflectionRate: rate(ok.map((entry) => entry.reflected)),
   },
 };
