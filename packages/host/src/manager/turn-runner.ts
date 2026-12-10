@@ -122,10 +122,12 @@ async function appendTurnEnd(
 function recordLearning(ctx: Ctx, state: ConversationState, turn: TurnView): void {
   const lessons = state.recallByTurn.get(turn.id) ?? [];
   const rules = state.rulesByTurn.get(turn.id) ?? [];
+  const preferences = state.preferencesByTurn.get(turn.id) ?? [];
   state.recallByTurn.delete(turn.id);
   state.rulesByTurn.delete(turn.id);
+  state.preferencesByTurn.delete(turn.id);
   void ctx.learning
-    .recordTurn(state.record.botId, turn, { lessons, rules })
+    .recordTurn(state.record.botId, turn, { lessons, rules, preferences })
     .then((trace) => (trace ? ctx.enqueueReflect(state, trace) : undefined))
     .catch((error) => {
       ctx.logger?.({

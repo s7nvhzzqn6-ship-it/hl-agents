@@ -223,6 +223,7 @@ async function loadConversationState(ctx: ConversationCtx, botId: string): Promi
       queuedLaunching: false,
       recallByTurn: new Map(),
       rulesByTurn: new Map(),
+      preferencesByTurn: new Map(),
     };
     ctx.states.set(botId, state);
     ctx.refreshRuntimeContext(state);
@@ -308,6 +309,7 @@ export async function resetConversation(ctx: ConversationCtx, botId: string, arc
     state.sessionState = null;
     state.recallByTurn.clear();
     state.rulesByTurn.clear();
+    state.preferencesByTurn.clear();
     state.record.summary = undefined;
     state.runtime.reset();
     await saveNow(ctx, state);
@@ -360,6 +362,10 @@ export function applyEvent(ctx: ConversationCtx, state: ConversationState, turn:
         tool.state = event.result.ok ? "done" : "error";
         tool.preview = preview(event.result.content);
         tool.errorCode = event.result.error?.code;
+        const loadedSkill = event.result.meta?.skill;
+        if (typeof loadedSkill === "string" && /^[A-Za-z0-9][A-Za-z0-9._-]{1,63}$/.test(loadedSkill)) {
+          tool.skill = loadedSkill;
+        }
       }
       // 执行手会返回本轮改动的文件列表；只对委托产生的 Turn 记录，
       // 委托回填时可直接给下载链接，不依赖目标 Bot 是否主动调用 workspace_file_link。

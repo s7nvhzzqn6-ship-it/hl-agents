@@ -83,7 +83,9 @@ import { searchHistory } from "./history.ts";
 import { ConsolidationStore } from "./consolidation.ts";
 import { LearningStore, listTraces, type LearningRecallHit } from "./learning.ts";
 import { recallLessons } from "./learning-recall.ts";
+import { LearningPreferenceStore } from "./learning-preferences.ts";
 import { LearningConfigStore, LearningRuleStore, type LearningConfig } from "./learning-rules.ts";
+import { SkillOutcomeStore } from "./learning-skill-outcomes.ts";
 import { SkillPromotionStore } from "./learning-skills.ts";
 import {
   parseLearnedRules,
@@ -319,6 +321,8 @@ export interface ConversationState {
   recallByTurn: Map<string, LearningRecallHit[]>;
   /** Turn id → 本轮注入的试用规则；用于效果统计 */
   rulesByTurn: Map<string, string[]>;
+  /** Turn id → 本轮注入的偏好/禁忌；用于效果统计 */
+  preferencesByTurn: Map<string, string[]>;
 }
 
 /** 排队等待执行的新任务。attachments 已上传完毕，attachmentContent 已预处理。 */
@@ -354,6 +358,8 @@ export class BotManager {
   private readonly learning: LearningStore;
   /** 试用期规则、自动技能升级与学习开关 */
   private readonly learningRules: LearningRuleStore;
+  private readonly learningPreferences: LearningPreferenceStore;
+  private readonly learningSkillOutcomes: SkillOutcomeStore;
   private readonly learningSkills: SkillPromotionStore;
   private readonly learningConfig: LearningConfigStore;
   /** 执行手会话与运行记录，落在 <home>/web/code-agents/<botId> */
@@ -501,6 +507,8 @@ export class BotManager {
     this.consolidation = options.consolidation;
     this.learning = options.learning ?? new LearningStore(this.registry.root);
     this.learningRules = new LearningRuleStore(this.registry.root);
+    this.learningPreferences = new LearningPreferenceStore(this.registry.root);
+    this.learningSkillOutcomes = new SkillOutcomeStore(this.registry.root);
     this.learningSkills = new SkillPromotionStore(this.registry.root);
     this.learningConfig = new LearningConfigStore(this.registry.root);
     this.scheduledTasks = options.scheduledTasks;
@@ -1345,12 +1353,15 @@ export class BotManager {
   private async prefetchLessonsFor(
     state: ConversationState,
     query: string,
-  ): Promise<{ text: string; hits: LearningRecallHit[]; rules: string[] }> {
+  ): Promise<{ text: string; hits: LearningRecallHit[]; rules: string[]; preferences: string[] }> {
     const search = query.trim().slice(0, 500);
-    if (!search) return { text: "", hits: [], rules: [] };
+    if (!search) return { text: "", hits: [], rules: [], preferences: [] };
     const config = await this.learningConfig.read(state.record.botId).catch(() => null);
     const trial = config?.rules
       ? await this.learningRules.injectionFor(state.record.botId, search).catch(() => ({ text: "", ids: [] }))
+      : { text: "", ids: [] };
+    const preference = config?.rules
+      ? await this.learningPreferences.injectionFor(state.record.botId, search).catch(() => ({ text: "", ids: [] }))
       : { text: "", ids: [] };
     const emptyLessons: Awaited<ReturnType<typeof recallLessons>> = { text: "", hits: [] };
     const lessons =
@@ -1366,16 +1377,18 @@ export class BotManager {
                 limit: 2,
               }),
           );
-    const text = [lessons.text, trial.text].filter(Boolean).join("\n\n");
-    return { text, hits: lessons.hits, rules: trial.ids };
+    const text = [lessons.text, trial.text, preference.text].filter(Boolean).join("\n\n");
+    return { text, hits: lessons.hits, rules: trial.ids, preferences: preference.ids };
   }
 
   /** 学习状态：试用规则、技能升级、SOUL、审计和死信；只读，供排查和回滚。 */
   async learningView(botId: string): Promise<LearningView> {
     const config = await this.learningConfig.read(botId);
-    const [rules, promotions, snapshots, audit, queue, budget, stats, knowledgeView, traces] =
+    const [rules, preferences, skillOutcomes, promotions, snapshots, audit, queue, budget, stats, knowledgeView, traces] =
       await Promise.all([
         this.learningRules.list(botId).catch(() => []),
+        this.learningPreferences.list(botId).catch(() => []),
+        this.learningSkillOutcomes.list(botId).catch(() => []),
         this.learningSkills.list(botId).catch(() => []),
         listSoulSnapshots(soulSnapshotDir(this.registry.root, botId), 100).catch(() => []),
         this.learning.readAudit(botId, 30).catch(() => []),
@@ -1426,6 +1439,23 @@ export class BotManager {
         failures: rule.failures,
         status: rule.status,
         lastAt: rule.lastAt,
+      })),
+      preferences: preferences.map((preference) => ({
+        id: preference.id,
+        kind: preference.kind,
+        text: preference.text,
+        evidence: preference.evidence,
+        successes: preference.successes,
+        failures: preference.failures,
+        status: preference.status,
+        lastAt: preference.lastAt,
+      })),
+      skillOutcomes: skillOutcomes.map((outcome) => ({
+        skill: outcome.skill,
+        successes: outcome.successes,
+        failures: outcome.failures,
+        status: outcome.status,
+        lastAt: outcome.lastAt,
       })),
       promotions: promotions.map((promotion) => ({
         docId: promotion.docId,
@@ -1547,6 +1577,20 @@ export class BotManager {
     if (!retired) throw new HttpError(404, "RULE_NOT_FOUND", "rule not found or already retired");
     this.retrievalCache.invalidate();
     this.logger?.({ event: "web.learning.rule.retire", botId, id });
+    return { retired };
+  }
+
+  /** 淘汰一条偏好/禁忌；淘汰后不再注入，自动学习也不会把它重新写回。 */
+  async retireLearningPreference(botId: string, id: string): Promise<{ retired: boolean }> {
+    if (!/^[A-Za-z0-9._:-]+$/.test(id)) {
+      throw new HttpError(400, "INVALID_PREFERENCE_ID", "invalid preference id");
+    }
+    const retired = await this.learningPreferences.retire(botId, id);
+    if (!retired) {
+      throw new HttpError(404, "PREFERENCE_NOT_FOUND", "preference not found or already retired");
+    }
+    this.retrievalCache.invalidate();
+    this.logger?.({ event: "web.learning.preference.retire", botId, id });
     return { retired };
   }
 

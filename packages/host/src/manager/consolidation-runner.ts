@@ -9,6 +9,13 @@ import { extractFactProposals, hasRememberCue } from "../fact-extractor.ts";
 import { applyFactProjection, type FactStore } from "../facts.ts";
 import type { KnowledgeStore } from "../knowledge.ts";
 import type { LearningStore, TurnTrace } from "../learning.ts";
+import type { LearningPreferenceStore } from "../learning-preferences.ts";
+import {
+  skillTurnOutcome,
+  skillUsageDigest,
+  type SkillOutcome,
+  type SkillOutcomeStore,
+} from "../learning-skill-outcomes.ts";
 import { applyRecallOutcome, reflectTrace, shouldReflect } from "../learning-reflect.ts";
 import {
   DEFAULT_LEARNING_CONFIG,
@@ -33,7 +40,9 @@ interface Ctx {
   episodes: EpisodeStore;
   learning: LearningStore;
   learningRules: LearningRuleStore;
+  learningPreferences: LearningPreferenceStore;
   learningSkills: SkillPromotionStore;
+  learningSkillOutcomes: SkillOutcomeStore;
   learningConfig: LearningConfigStore;
   memoryCache: Map<string, string>;
   retrievalCache: RetrievalCache;
@@ -257,6 +266,12 @@ async function applyReflectItem(
   if (!config.knowledge) return;
   const trace: TurnTrace | null = await ctx.learning.readTrace(botId, turnId);
   if (!trace) return;
+  const usedSkills = ctx.learningSkillOutcomes.skillsUsed(trace);
+  const skillOutcomeFile = await ctx.learningSkillOutcomes
+    .recordOutcome(botId, turnId, usedSkills, skillTurnOutcome(trace))
+    .catch(() => null);
+  const skillOutcomes: Readonly<Record<string, SkillOutcome>> = skillOutcomeFile?.skills ?? {};
+  const skillUsage = usedSkills.length > 0 ? skillUsageDigest(trace, skillOutcomes) : "";
 
   // 召回效果回收先做：即使这轮不跑模型，也要更新统计和生命周期。
   await applyRecallOutcome(
@@ -287,6 +302,8 @@ async function applyReflectItem(
         | "rule.proposed"
         | "rule.materialize"
         | "rule.retire"
+        | "preference.proposed"
+        | "preference.retire"
         | "skill.promote"
         | "skill.upgrade"
         | "skill.skip";
@@ -322,6 +339,7 @@ async function applyReflectItem(
       knowledge: ctx.knowledge,
       learning: ctx.learning,
       promotions: ctx.learningSkills,
+      skillOutcomes,
       author: ctx.skillAuthorFor(botId),
       audit: auditLearning,
       logger: ctx.logger,
@@ -336,12 +354,22 @@ async function applyReflectItem(
     if (changed > 0) ctx.retrievalCache.invalidate();
   }
 
-  // 试用期规则：每次复盘推进一次冷却；本轮注入过的规则按客观结果结算。
+  // 试用期规则与偏好：每次复盘按客观结果结算注入过的条目。
   if (config.rules) {
     const outcome =
       trace.status === "done" && trace.toolErrors === 0 && trace.steerCount === 0
         ? "success"
         : "failure";
+    await ctx.learningPreferences
+      .recordOutcome(botId, turnId, trace.preferences ?? [], outcome)
+      .catch((error) => {
+        ctx.logger?.({
+          event: "web.learning.preference.outcome_error",
+          botId,
+          turnId,
+          error: error instanceof Error ? error.message : String(error),
+        });
+      });
     await ctx.learningRules
       .recordOutcome(botId, turnId, trace.rules ?? [], outcome)
       .catch((error) => {
@@ -392,6 +420,7 @@ async function applyReflectItem(
         knowledge: ctx.knowledge,
         signal,
         toolOutput: (callId) => ctx.toolOutput(botId, callId),
+        ...(skillUsage ? { skillUsage } : {}),
         logger: ctx.logger,
       },
       trace,
@@ -441,6 +470,21 @@ async function applyReflectItem(
         }
         // 已处于试用期的规则可能在这次复盘中累计到第二次证据，立即尝试物化。
         await materializeRules();
+      }
+    }
+    if (config.rules && result.preferences.length > 0) {
+      const upsert = await ctx.learningPreferences
+        .upsert(botId, result.preferences, turnId)
+        .catch(() => null);
+      if (upsert) {
+        for (const preference of [...upsert.created, ...upsert.reinforced]) {
+          await auditLearning({
+            action: "preference.proposed",
+            target: preference.id,
+            title: preference.text,
+            reason: "user correction " + preference.evidence,
+          });
+        }
       }
     }
     if (result.written.length > 0) {

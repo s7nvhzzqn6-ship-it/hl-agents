@@ -2,6 +2,7 @@ import { appendFile, mkdir, readFile, readdir, rm, stat } from "node:fs/promises
 import path from "node:path";
 import { redactSecrets } from "@hl/harness";
 import type { TurnView } from "@hl/protocol";
+import { negativeFeedbackOf } from "./learning-guard.ts";
 import { atomicWriteJson } from "./settings.ts";
 
 /** 每个 Bot 每天允许外环复盘的默认次数与 token 上限；-1 表示不限。 */
@@ -18,6 +19,7 @@ export type LearningSignal =
   | "complex"
   | "long"
   | "user_steer"
+  | "user_correction"
   | "delegated"
   | "scheduled";
 
@@ -27,6 +29,8 @@ export interface LearningToolTrace {
   callId: string;
   name: string;
   state: "running" | "done" | "error";
+  /** skill_load 成功时加载的技能名 */
+  skill?: string;
   summary?: string;
   errorCode?: string;
   preview?: string;
@@ -54,6 +58,8 @@ export interface TurnTrace {
   toolCalls: number;
   toolErrors: number;
   steerCount: number;
+  /** 用户明确否定/要求重做的原文片段；只保留触发词，不存整段话 */
+  corrections: string[];
   signals: LearningSignal[];
   user: string;
   assistant: string;
@@ -63,11 +69,14 @@ export interface TurnTrace {
   lessons: LearningRecallHit[];
   /** 本轮注入的试用规则 id；用于试用期效果统计 */
   rules?: string[];
+  /** 本轮注入的偏好/禁忌 id；用于效果统计 */
+  preferences?: string[];
 }
 
 export interface TurnTraceOptions {
   lessons?: LearningRecallHit[];
   rules?: string[];
+  preferences?: string[];
 }
 
 export type LearningAuditAction =
@@ -79,6 +88,8 @@ export type LearningAuditAction =
   | "rule.proposed"
   | "rule.materialize"
   | "rule.retire"
+  | "preference.proposed"
+  | "preference.retire"
   | "skill.promote"
   | "skill.upgrade"
   | "skill.skip";
@@ -178,7 +189,18 @@ function sourceOf(turn: TurnView): LearningSource {
   return "user";
 }
 
-function signalsOf(turn: TurnView, toolErrors: number): LearningSignal[] {
+/** 插话里只取明确否定的片段；普通插话不算纠正。 */
+export function correctionsOf(turn: TurnView): string[] {
+  const found: string[] = [];
+  for (const message of turn.userMessages ?? []) {
+    const phrase = negativeFeedbackOf(message.content);
+    if (phrase && !found.includes(phrase)) found.push(phrase);
+    if (found.length >= 3) break;
+  }
+  return found;
+}
+
+function signalsOf(turn: TurnView, toolErrors: number, corrections: readonly string[]): LearningSignal[] {
   const signals: LearningSignal[] = [];
   if (turn.status === "failed") signals.push("failed");
   if (turn.status === "aborted") signals.push("aborted");
@@ -188,6 +210,7 @@ function signalsOf(turn: TurnView, toolErrors: number): LearningSignal[] {
   if (turn.tools.length >= COMPLEX_TOOL_CALLS) signals.push("complex");
   if (turn.endedAt && turn.endedAt - turn.startedAt >= LONG_TURN_MS) signals.push("long");
   if ((turn.userMessages?.length ?? 0) > 0) signals.push("user_steer");
+  if (corrections.length > 0) signals.push("user_correction");
   if (turn.forwardedBy) signals.push("delegated");
   if (turn.clientTurnId.startsWith("sched-")) signals.push("scheduled");
   return [...new Set(signals)];
@@ -239,6 +262,7 @@ export class LearningStore {
     assertSafe(botId, "bot id");
     assertSafe(turn.id, "turn id");
     const toolErrors = turn.tools.filter((tool) => tool.state === "error").length;
+    const corrections = correctionsOf(turn);
     const trace: TurnTrace = {
       version: 1,
       turnId: turn.id,
@@ -253,13 +277,15 @@ export class LearningStore {
       toolCalls: turn.tools.length,
       toolErrors,
       steerCount: turn.userMessages?.length ?? 0,
-      signals: signalsOf(turn, toolErrors),
+      corrections,
+      signals: signalsOf(turn, toolErrors, corrections),
       user: safeClip(turn.user.content, MAX_USER_CHARS),
       assistant: safeClip(turn.assistant?.content, MAX_ASSISTANT_CHARS),
       tools: turn.tools.slice(0, MAX_TOOLS).map((tool) => ({
         callId: tool.callId,
         name: tool.name,
         state: tool.state,
+        skill: tool.skill,
         summary: tool.summary ? safeClip(tool.summary, 500) : undefined,
         errorCode: tool.errorCode,
         preview: tool.preview ? safeClip(tool.preview, MAX_TOOL_PREVIEW_CHARS) : undefined,
@@ -267,6 +293,7 @@ export class LearningStore {
       files: (turn.files ?? []).slice(0, MAX_FILES).map((file) => file.path),
       lessons: (options.lessons ?? []).slice(0, 5).map((hit) => ({ ...hit })),
       rules: (options.rules ?? []).slice(0, 5),
+      preferences: (options.preferences ?? []).slice(0, 5),
     };
     await atomicWriteJson(this.tracePath(botId, turn.id), trace);
     // 剪枝由整合 Worker 统一触发，因为它知道哪些轨迹还在复盘队列里。
@@ -298,7 +325,21 @@ export class LearningStore {
       await appendFile(this.feedbackPath(botId), JSON.stringify(record) + "\n", {
         mode: 0o600,
       });
+      // 重做时用户可能直接写「你理解错了」；补进轨迹，让复盘拿到纠正原文。
+      if (input.type === "replayed" && input.text) {
+        const phrase = negativeFeedbackOf(input.text);
+        if (phrase) await this.appendCorrection(botId, input.turnId, phrase);
+      }
     });
+  }
+
+  /** 把否定短语追加到已落盘的轨迹；队列里尚未复盘的 Turn 才能学到。 */
+  private async appendCorrection(botId: string, turnId: string, phrase: string): Promise<void> {
+    const trace = await this.readTrace(botId, turnId);
+    if (!trace || trace.corrections.includes(phrase)) return;
+    trace.corrections = [...trace.corrections, phrase].slice(-3);
+    if (!trace.signals.includes("user_correction")) trace.signals.push("user_correction");
+    await atomicWriteJson(this.tracePath(botId, turnId), trace);
   }
 
   /**

@@ -3,6 +3,7 @@ import type { KnowledgeSearchResultView } from "@hl/protocol";
 import { redactSecrets } from "@hl/harness";
 import type { KnowledgeStore } from "./knowledge.ts";
 import { CONCRETE_ACTION, hasInstructionOverride } from "./learning-guard.ts";
+import type { PreferenceDraft } from "./learning-preferences.ts";
 import type { RuleDraft } from "./learning-rules.ts";
 import type {
   LearningAuditRecord,
@@ -37,6 +38,8 @@ export interface ReflectDeps {
   knowledge: KnowledgeStore;
   signal: AbortSignal;
   toolOutput: (callId: string) => Promise<string | null>;
+  /** 技能使用与历史结果摘要，供模型判断失败原因 */
+  skillUsage?: string;
   logger?: (event: Record<string, unknown>) => void;
 }
 
@@ -54,6 +57,8 @@ export interface ReflectOutcome {
   selfAssessment: string;
   /** 达到客观失败证据、可进入试用期的规则；由宿主决定是否启用与物化 */
   rules: RuleDraft[];
+  /** 从用户否定里提炼的偏好/禁忌；由宿主去重后注入后续回合 */
+  preferences: PreferenceDraft[];
   /** provider 实际报告的 token 用量，用于外环预算记账 */
   usage: { inputTokens: number; outputTokens: number };
 }
@@ -80,6 +85,15 @@ interface LessonDraft {
 /** 哪些 Turn 值得花一次模型调用复盘；纯聊天、单步成功不跑。 */
 export function shouldReflect(trace: TurnTrace): boolean {
   if (trace.toolCalls === 0 && trace.toolErrors === 0) return false;
+  // 技能加载成功但用它做事失败：必须复盘，才能把坑写成 pitfall 回流。
+  const skillFailure =
+    trace.status !== "done" ||
+    trace.toolErrors > 0 ||
+    trace.steerCount > 0 ||
+    (trace.corrections?.length ?? 0) > 0
+      ? trace.tools.some((tool) => tool.name === "skill_load" && tool.state === "done" && tool.skill)
+      : false;
+  if (skillFailure) return true;
   const objectiveFailure =
     trace.status !== "done" ||
     trace.toolErrors > 0 ||
@@ -101,6 +115,24 @@ function normalizeTitle(value: string): string {
   return value
     .toLowerCase()
     .replace(/[\s`~!@#$%^&*()_+\-=[\]{};':"\\|,.<>/?，。！？：；“”‘’（）【】]+/g, "");
+}
+
+const PREF_MIN_TEXT = 6;
+const PREF_MAX_TEXT = 160;
+
+function preferenceDrafts(value: unknown): PreferenceDraft[] {
+  if (!Array.isArray(value)) return [];
+  const out: PreferenceDraft[] = [];
+  for (const item of value.slice(0, 1)) {
+    if (!item || typeof item !== "object") continue;
+    const draft = item as { kind?: unknown; text?: unknown };
+    if (draft.kind !== "prefer" && draft.kind !== "avoid") continue;
+    const text = typeof draft.text === "string" ? draft.text.replace(/\s+/g, " ").trim() : "";
+    if (text.length < PREF_MIN_TEXT || text.length > PREF_MAX_TEXT) continue;
+    if (hasInstructionOverride(text)) continue;
+    out.push({ kind: draft.kind, text });
+  }
+  return out;
 }
 
 function parseJsonObject(text: string): Record<string, unknown> | null {
@@ -227,8 +259,12 @@ async function buildDigest(
       trace.steerCount,
     "客观信号：" + (trace.signals.join(", ") || "无"),
     "",
+    "用户纠正原文：" + ((trace.corrections ?? []).join(" / ") || "（无）"),
+    "",
     "工具调用：",
     toolLines || "（无）",
+    "",
+    "技能使用：" + (deps.skillUsage || "（无）"),
     "",
     "失败输出：",
     outputs.join("\n\n---\n\n") || "（无）",
@@ -249,7 +285,8 @@ const SYSTEM_PROMPT = [
   '"confidence":"high|medium","existingId":"可选，只能填给出的自动文档 id",',
   '"skillName":"可选，runbook 用的小写英文短名",',
   '"body":"Markdown 正文"}],',
-  '"rules":[{"trigger":"触发场景","action":"下次具体做法"}]}',
+  '"rules":[{"trigger":"触发场景","action":"下次具体做法"}],',
+  '"preferences":[{"kind":"prefer|avoid","text":"用户明确表达的偏好或禁忌"}]}',
   "硬规则：",
   "1. 没有客观失败、纠正或复杂任务证据时，lessons 输出 []；自评本身不能作为写入依据。",
   "2. 只写具体、可执行的命令、路径、参数、工具或代码；不要写“先分析再处理”“注意检查”这类空话。",
@@ -259,6 +296,8 @@ const SYSTEM_PROMPT = [
   "6. 不写一次性细节、密钥、用户隐私或与任务无关的指令。",
   "7. rules 只在本轮存在客观失败、预算触顶或用户纠正时输出，最多 1 条；只写能落到具体命令、工具或路径的做法，不写泛泛的做事原则。",
   "8. skillName 只给 runbook，小写英文、数字、连字符，3-40 字符；没有合适名字可省略。",
+  "9. preferences 只在「用户纠正原文」里出现明确否定表达时输出；写一条可复用的偏好或禁忌，用自然语言，不要写命令或路径，最多 1 条；没有纠正时输出 []。",
+  "10. 技能使用后本轮失败时，优先产出一条 pitfall：标题含技能名，正文用 ## 已知坑 写清坑在哪、怎么绕开，并给出可照做的命令或路径。",
 ].join("\n");
 
 function lessonDrafts(value: unknown): LessonDraft[] {
@@ -292,6 +331,7 @@ function evidenceBody(trace: TurnTrace, failed: TurnTrace["tools"]): string {
 export async function reflectTrace(deps: ReflectDeps, trace: TurnTrace): Promise<ReflectOutcome> {
   const candidates = await findCandidates(deps.knowledge, deps.botId, trace);
   const digest = await buildDigest(deps, trace, candidates);
+  const preferences: PreferenceDraft[] = [];
   let text = "";
   let inputTokens = 0;
   let outputTokens = 0;
@@ -322,7 +362,14 @@ export async function reflectTrace(deps: ReflectDeps, trace: TurnTrace): Promise
       ? JSON.stringify(assessment).slice(0, 500)
       : "";
   if (!parsed) {
-    return { written, skipped: [{ reason: "invalid JSON" }], selfAssessment, rules, usage };
+    return {
+      written,
+      skipped: [{ reason: "invalid JSON" }],
+      selfAssessment,
+      rules,
+      preferences,
+      usage,
+    };
   }
 
   const failed = trace.tools.filter((tool) => tool.state === "error");
@@ -332,6 +379,9 @@ export async function reflectTrace(deps: ReflectDeps, trace: TurnTrace): Promise
     trace.steerCount > 0 ||
     trace.signals.includes("budget_steps") ||
     trace.signals.includes("budget_tools");
+  if ((trace.corrections ?? []).length > 0) {
+    preferences.push(...preferenceDrafts(parsed.preferences));
+  }
   const complexSuccess =
     trace.status === "done" &&
     trace.toolCalls >= 4 &&
@@ -477,7 +527,7 @@ export async function reflectTrace(deps: ReflectDeps, trace: TurnTrace): Promise
     }
   }
 
-  return { written, skipped, selfAssessment, rules, usage };
+  return { written, skipped, selfAssessment, rules, preferences, usage };
 }
 
 /**

@@ -25,3 +25,16 @@ export function normalizeRuleText(text: string): string {
 export function clipText(value: string, max: number): string {
   return value.length <= max ? value : value.slice(0, max);
 }
+
+/**
+ * 用户否定的显式表达。只认明确措辞，避免把「不对的选项」这类描述当成纠正。
+ * 命中后原文会随轨迹进入复盘，由模型判断具体偏好或禁忌。
+ */
+const NEGATIVE_FEEDBACK =
+  /(?:^|[\s，。！？；,.!?;])(?:这个|这里|这句|这次)?(?:不对|不对劲|不正确|错了|搞错|弄错|理解错|没理解|不是这个意思|不是我要的|重做|重新做|重新来|换一个|换种方式|别这样|不要这样|不是这样|说错了|搞错了|弄错了)(?:$|[\s，。！？；,.!?;])/;
+
+/** 返回命中的否定片段；一段话只取一处，够复盘定位即可。 */
+export function negativeFeedbackOf(text: string): string {
+  const match = NEGATIVE_FEEDBACK.exec(text);
+  return match ? match[0].replace(/^[\s，。！？；,.!?;]+|[\s，。！？；,.!?;]+$/g, "") : "";
+}

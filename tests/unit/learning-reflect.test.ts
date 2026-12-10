@@ -42,6 +42,7 @@ function trace(overrides: Partial<TurnTrace> = {}): TurnTrace {
     toolCalls: 2,
     toolErrors: 1,
     steerCount: 0,
+    corrections: [],
     signals: ["tool_error"],
     user: "跑 node 脚本失败",
     assistant: "依赖没装，已处理",

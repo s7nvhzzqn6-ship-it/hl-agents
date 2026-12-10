@@ -123,6 +123,8 @@ export interface ToolView {
   callId: string;
   name: string;
   state: "running" | "done" | "error";
+  /** skill_load 成功时加载的技能名；用于技能使用效果归因 */
+  skill?: string;
   summary?: string;
   preview?: string;
   contentRef?: string;
@@ -1534,6 +1536,25 @@ export interface LearningRuleView {
   lastAt: string;
 }
 
+export interface LearningSkillOutcomeView {
+  skill: string;
+  successes: number;
+  failures: number;
+  status: string;
+  lastAt: string;
+}
+
+export interface LearningPreferenceView {
+  id: string;
+  kind: "prefer" | "avoid";
+  text: string;
+  evidence: number;
+  successes: number;
+  failures: number;
+  status: string;
+  lastAt: string;
+}
+
 export interface LearningPromotionView {
   docId: string;
   skill: string;
@@ -1620,6 +1641,8 @@ export interface LearningView {
   budget: LearningBudgetView;
   effect: LearningEffectView;
   rules: LearningRuleView[];
+  preferences: LearningPreferenceView[];
+  skillOutcomes: LearningSkillOutcomeView[];
   promotions: LearningPromotionView[];
   soul: LearningSoulView;
   traces: LearningTraceView[];

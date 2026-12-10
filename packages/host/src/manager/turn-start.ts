@@ -12,6 +12,7 @@ import type {
 import type { BotDefinition, BotRegistry } from "../bots.ts";
 import type { ConversationState } from "../manager.ts";
 import type { LearningStore, LearningRecallHit } from "../learning.ts";
+import type { LearningPreferenceStore } from "../learning-preferences.ts";
 import type { ConversationStore } from "../store.ts";
 import { prepareAttachmentContent } from "./attachment-content.ts";
 import type { DelegationBackfillBook } from "./delegation-backfill.ts";
@@ -47,6 +48,7 @@ interface Ctx {
   registry: BotRegistry;
   store: ConversationStore;
   learning: LearningStore;
+  learningPreferences: LearningPreferenceStore;
   delegationBackfill: DelegationBackfillBook;
   botContextReloader: {
     readonly hasRecursiveWatch: boolean;
@@ -63,7 +65,7 @@ interface Ctx {
   prefetchLessonsFor(
     state: ConversationState,
     query: string,
-  ): Promise<{ text: string; hits: LearningRecallHit[]; rules: string[] }>;
+  ): Promise<{ text: string; hits: LearningRecallHit[]; rules: string[]; preferences: string[] }>;
   refreshRuntimeContext(
     state: ConversationState,
     query?: string,
@@ -332,7 +334,10 @@ export const turnStart = {
     if (cut === 0) cut = Math.min(state.record.messages.length, 1);
 
     const removed = state.record.turns.slice(index);
-    for (const turn of removed) state.recallByTurn.delete(turn.id);
+    for (const turn of removed) {
+      state.recallByTurn.delete(turn.id);
+      state.preferencesByTurn.delete(turn.id);
+    }
     state.record.turns = state.record.turns.slice(0, index);
     for (const turn of removed) delete state.record.clientTurns[turn.clientTurnId];
     state.record.messages = state.record.messages.slice(0, cut);
@@ -653,9 +658,11 @@ export const turnStart = {
         text: "",
         hits: [] as LearningRecallHit[],
         rules: [] as string[],
+        preferences: [] as string[],
       }));
       if (lessons.hits.length > 0) state.recallByTurn.set(turnId, lessons.hits);
       if (lessons.rules.length > 0) state.rulesByTurn.set(turnId, lessons.rules);
+      if (lessons.preferences.length > 0) state.preferencesByTurn.set(turnId, lessons.preferences);
       this.refreshRuntimeContext(
         state,
         text,
@@ -683,6 +690,7 @@ export const turnStart = {
         turn.endedAt = Date.now();
         turn.errorCode = "START_FAILED";
         state.recallByTurn.delete(turn.id);
+        state.preferencesByTurn.delete(turn.id);
         if (turn.assistant) turn.assistant.deliveryStatus = "failed";
         state.record.clientTurns[turn.clientTurnId] = {
           turnId: turn.id,

@@ -1626,6 +1626,20 @@ async function routeApi(
         });
         return;
       }
+      if (
+        segments.length === 7 &&
+        segments[4] === "preferences" &&
+        segments[6] === "retire" &&
+        method === "POST"
+      ) {
+        sendJson(res, 200, {
+          result: await ctx.manager.retireLearningPreference(
+            botId,
+            decodeURIComponent(segments[5]!),
+          ),
+        });
+        return;
+      }
       throw new HttpError(404, "NOT_FOUND", "not found");
     }
 
