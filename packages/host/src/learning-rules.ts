@@ -1,7 +1,10 @@
 import { randomUUID } from "node:crypto";
 import { readFile } from "node:fs/promises";
 import path from "node:path";
-import { DEFAULT_LEARNING_TOKEN_BUDGET } from "./learning.ts";
+import {
+  DEFAULT_LEARNING_CALL_BUDGET,
+  DEFAULT_LEARNING_TOKEN_BUDGET,
+} from "./learning.ts";
 import { CONCRETE_ACTION, clipText, hasInstructionOverride, normalizeRuleText } from "./learning-guard.ts";
 import { atomicWriteJson } from "./settings.ts";
 
@@ -56,7 +59,9 @@ export interface LearningConfig {
   rules: boolean;
   /** 是否允许把成功的 runbook 升级为自建技能，并继续改写该技能 */
   autoSkills: boolean;
-  /** 每个 Bot 每天允许外环复盘消耗的最大 token 数 */
+  /** 每个 Bot 每天允许外环复盘的次数；-1 表示不限 */
+  callBudget: number;
+  /** 每个 Bot 每天允许外环复盘消耗的最大 token 数；-1 表示不限 */
   tokenBudget: number;
 }
 
@@ -64,8 +69,18 @@ export const DEFAULT_LEARNING_CONFIG: LearningConfig = {
   knowledge: true,
   rules: true,
   autoSkills: true,
+  callBudget: DEFAULT_LEARNING_CALL_BUDGET,
   tokenBudget: DEFAULT_LEARNING_TOKEN_BUDGET,
 };
+
+/** -1 表示不限；其余值必须达到下限，避免误填 0 或 1 导致外环静默失效。 */
+function normalizeBudget(value: unknown, min: number, fallback: number): number {
+  return typeof value === "number" &&
+    Number.isFinite(value) &&
+    (value === -1 || value >= min)
+    ? Math.floor(value)
+    : fallback;
+}
 
 const MIN_TRIGGER = 4;
 const MAX_TRIGGER = 120;
@@ -381,12 +396,16 @@ export class LearningConfigStore {
           typeof raw?.autoSkills === "boolean"
             ? raw.autoSkills
             : DEFAULT_LEARNING_CONFIG.autoSkills,
-        tokenBudget:
-          typeof raw?.tokenBudget === "number" &&
-          Number.isFinite(raw.tokenBudget) &&
-          raw.tokenBudget >= 1_000
-            ? Math.floor(raw.tokenBudget)
-            : DEFAULT_LEARNING_CONFIG.tokenBudget,
+        callBudget: normalizeBudget(
+          raw?.callBudget,
+          1,
+          DEFAULT_LEARNING_CONFIG.callBudget,
+        ),
+        tokenBudget: normalizeBudget(
+          raw?.tokenBudget,
+          1_000,
+          DEFAULT_LEARNING_CONFIG.tokenBudget,
+        ),
       };
     } catch {
       return { ...DEFAULT_LEARNING_CONFIG };
@@ -402,12 +421,8 @@ export class LearningConfigStore {
         rules: typeof patch.rules === "boolean" ? patch.rules : current.rules,
         autoSkills:
           typeof patch.autoSkills === "boolean" ? patch.autoSkills : current.autoSkills,
-        tokenBudget:
-          typeof patch.tokenBudget === "number" &&
-          Number.isFinite(patch.tokenBudget) &&
-          patch.tokenBudget >= 1_000
-            ? Math.floor(patch.tokenBudget)
-            : current.tokenBudget,
+        callBudget: normalizeBudget(patch.callBudget, 1, current.callBudget),
+        tokenBudget: normalizeBudget(patch.tokenBudget, 1_000, current.tokenBudget),
       };
       await atomicWriteJson(this.file(botId), next);
       return next;

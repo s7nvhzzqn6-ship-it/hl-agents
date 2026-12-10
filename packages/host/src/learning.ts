@@ -4,7 +4,8 @@ import { redactSecrets } from "@hl/harness";
 import type { TurnView } from "@hl/protocol";
 import { atomicWriteJson } from "./settings.ts";
 
-/** 每个 Bot 每天允许外环复盘消耗的默认 token 上限。 */
+/** 每个 Bot 每天允许外环复盘的默认次数与 token 上限；-1 表示不限。 */
+export const DEFAULT_LEARNING_CALL_BUDGET = 20;
 export const DEFAULT_LEARNING_TOKEN_BUDGET = 100_000;
 
 /** 学习信号：只记录客观事实，不在这里做判断。 */
@@ -113,7 +114,10 @@ export interface LearningBudget {
   date: string;
   count: number;
   tokens: number;
-  limit: number;
+  /** -1 表示不限次数 */
+  callLimit: number;
+  /** -1 表示不限 token */
+  tokenLimit: number;
 }
 
 export type LearningFeedbackType = "replayed" | "aborted";
@@ -442,8 +446,12 @@ export class LearningStore {
     });
   }
 
-  /** 当天外环预算；跨天自动归零，limit 由调用方按配置覆盖。 */
-  async readBudget(botId: string, limit = 20): Promise<LearningBudget> {
+  /** 当天外环预算；跨天自动归零，两个上限由调用方按配置覆盖。 */
+  async readBudget(
+    botId: string,
+    callLimit = DEFAULT_LEARNING_CALL_BUDGET,
+    tokenLimit = DEFAULT_LEARNING_TOKEN_BUDGET,
+  ): Promise<LearningBudget> {
     const today = localDay(this.now());
     try {
       const raw = JSON.parse(await readFile(this.budgetPath(botId), "utf8")) as {
@@ -458,22 +466,25 @@ export class LearningStore {
           fresh && typeof raw.count === "number" && Number.isFinite(raw.count) ? raw.count : 0,
         tokens:
           fresh && typeof raw.tokens === "number" && Number.isFinite(raw.tokens) ? raw.tokens : 0,
-        limit,
+        callLimit,
+        tokenLimit,
       };
     } catch {
-      return { date: today, count: 0, tokens: 0, limit };
+      return { date: today, count: 0, tokens: 0, callLimit, tokenLimit };
     }
   }
 
   /** 复盘前检查次数与 token 双预算；次数在这里先占用，token 等调用结束后按实际用量补记。 */
   async consumeReflectBudget(
     botId: string,
-    limit = 20,
+    callLimit = DEFAULT_LEARNING_CALL_BUDGET,
     tokenLimit = DEFAULT_LEARNING_TOKEN_BUDGET,
   ): Promise<boolean> {
     return await this.serial(botId, async () => {
-      const budget = await this.readBudget(botId, limit);
-      if (budget.count >= limit || budget.tokens >= tokenLimit) return false;
+      const budget = await this.readBudget(botId, callLimit, tokenLimit);
+      const callsExceeded = callLimit >= 0 && budget.count >= callLimit;
+      const tokensExceeded = tokenLimit >= 0 && budget.tokens >= tokenLimit;
+      if (callsExceeded || tokensExceeded) return false;
       await atomicWriteJson(this.budgetPath(botId), {
         date: budget.date,
         count: budget.count + 1,

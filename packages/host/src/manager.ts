@@ -1378,11 +1378,12 @@ export class BotManager {
       listSoulSnapshots(soulSnapshotDir(this.registry.root, botId), 100).catch(() => []),
       this.learning.readAudit(botId, 30).catch(() => []),
       this.consolidation.list(botId).catch(() => []),
-      this.learning.readBudget(botId, config.tokenBudget).catch(() => ({
+      this.learning.readBudget(botId, config.callBudget, config.tokenBudget).catch(() => ({
         date: "",
         count: 0,
         tokens: 0,
-        limit: config.tokenBudget,
+        callLimit: config.callBudget,
+        tokenLimit: config.tokenBudget,
       })),
     ]);
     const parsed = parseLearnedRules(this.soulCache.get(botId) ?? "");

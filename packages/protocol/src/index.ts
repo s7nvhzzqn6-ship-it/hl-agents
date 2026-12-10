@@ -1505,7 +1505,9 @@ export interface LearningConfigView {
   rules: boolean;
   /** 是否允许把成功的 runbook 升级为自建技能，并继续改写该技能 */
   autoSkills: boolean;
-  /** 每个 Bot 每天允许外环复盘消耗的最大 token 数 */
+  /** 每个 Bot 每天允许外环复盘的次数；-1 表示不限 */
+  callBudget: number;
+  /** 每个 Bot 每天允许外环复盘消耗的最大 token 数；-1 表示不限 */
   tokenBudget: number;
 }
 
@@ -1513,7 +1515,10 @@ export interface LearningBudgetView {
   date: string;
   count: number;
   tokens: number;
-  limit: number;
+  /** -1 表示不限次数 */
+  callLimit: number;
+  /** -1 表示不限 token */
+  tokenLimit: number;
 }
 
 export interface LearningRuleView {

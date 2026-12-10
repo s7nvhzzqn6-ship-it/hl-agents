@@ -94,25 +94,28 @@ test("学习开关：默认开启，可分别关闭经验沉淀、规则与自�
       knowledge: true,
       rules: true,
       autoSkills: true,
+      callBudget: 20,
       tokenBudget: 100_000,
     };
     assert.deepEqual(await store.read("main"), defaults);
     const updated = await store.write("main", {
       knowledge: false,
       rules: false,
-      tokenBudget: 2_000,
+      callBudget: -1,
+      tokenBudget: -1,
     });
     assert.deepEqual(updated, {
       knowledge: false,
       rules: false,
       autoSkills: true,
-      tokenBudget: 2_000,
+      callBudget: -1,
+      tokenBudget: -1,
     });
     assert.deepEqual(await store.read("main"), updated);
     assert.deepEqual(await store.read("other"), defaults);
     // 低于下限的预算被忽略，不会污染已有配置
     assert.deepEqual(
-      await store.write("main", { tokenBudget: 10 }),
+      await store.write("main", { callBudget: 0, tokenBudget: 10 }),
       { ...updated },
     );
   } finally {

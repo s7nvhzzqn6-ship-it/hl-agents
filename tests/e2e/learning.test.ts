@@ -287,8 +287,8 @@ test("web learning: exposes state, config switch and SOUL rollback API", async (
     const viewResponse = await fetch(server.url + BOT + "/learning", { headers });
     assert.equal(viewResponse.status, 200);
     const view = (await viewResponse.json()) as {
-      config: { rules: boolean; autoSkills: boolean; tokenBudget: number };
-      budget: { count: number; tokens: number; limit: number };
+      config: { rules: boolean; autoSkills: boolean; callBudget: number; tokenBudget: number };
+      budget: { count: number; tokens: number; callLimit: number; tokenLimit: number };
       rules: unknown[];
       promotions: unknown[];
       audit: unknown[];
@@ -299,11 +299,13 @@ test("web learning: exposes state, config switch and SOUL rollback API", async (
       knowledge: true,
       rules: true,
       autoSkills: true,
+      callBudget: 20,
       tokenBudget: 100_000,
     });
     assert.equal(view.budget.count, 0);
     assert.equal(view.budget.tokens, 0);
-    assert.equal(view.budget.limit, 100_000);
+    assert.equal(view.budget.callLimit, 20);
+    assert.equal(view.budget.tokenLimit, 100_000);
     assert.deepEqual(view.rules, []);
     assert.deepEqual(view.promotions, []);
     assert.deepEqual(view.audit, []);
@@ -360,20 +362,27 @@ test("web learning: exposes state, config switch and SOUL rollback API", async (
     const patched = await fetch(server.url + BOT + "/learning/config", {
       method: "PATCH",
       headers,
-      body: JSON.stringify({ rules: false, knowledge: false, tokenBudget: 2_000 }),
+      body: JSON.stringify({
+        rules: false,
+        knowledge: false,
+        callBudget: -1,
+        tokenBudget: -1,
+      }),
     });
     assert.equal(patched.status, 200);
     const config = (await patched.json()) as {
       knowledge: boolean;
       rules: boolean;
       autoSkills: boolean;
+      callBudget: number;
       tokenBudget: number;
     };
     assert.deepEqual(config, {
       knowledge: false,
       rules: false,
       autoSkills: true,
-      tokenBudget: 2_000,
+      callBudget: -1,
+      tokenBudget: -1,
     });
     const reread = await fetch(server.url + BOT + "/learning", { headers });
     assert.deepEqual(((await reread.json()) as { config: unknown }).config, config);

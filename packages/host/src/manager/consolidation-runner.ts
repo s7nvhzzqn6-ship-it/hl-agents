@@ -355,7 +355,7 @@ async function applyReflectItem(
   }
 
   if (!shouldReflect(trace)) return;
-  if (!(await ctx.learning.consumeReflectBudget(botId, 20, config.tokenBudget))) {
+  if (!(await ctx.learning.consumeReflectBudget(botId, config.callBudget, config.tokenBudget))) {
     await ctx.learning
       .audit(botId, {
         turnId,

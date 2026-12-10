@@ -57,20 +57,39 @@ export function LearningTab({
   onRollback: () => void;
 }) {
   const [confirmRollback, setConfirmRollback] = useState(false);
-  const [budgetDraft, setBudgetDraft] = useState("");
+  const [callDraft, setCallDraft] = useState("");
+  const [tokenDraft, setTokenDraft] = useState("");
 
   useEffect(() => {
-    if (view) setBudgetDraft(String(view.config.tokenBudget));
-  }, [view?.config.tokenBudget]);
+    if (view) {
+      setCallDraft(String(view.config.callBudget));
+      setTokenDraft(String(view.config.tokenBudget));
+    }
+  }, [view?.config.callBudget, view?.config.tokenBudget]);
 
-  function commitBudget(): void {
-    const parsed = Number.parseInt(budgetDraft, 10);
-    const fallback = String(view?.config.tokenBudget ?? 100_000);
-    if (!Number.isFinite(parsed) || parsed < 1_000) {
-      setBudgetDraft(fallback);
+  function commitBudget(kind: "call" | "token"): void {
+    const draft = kind === "call" ? callDraft : tokenDraft;
+    const parsed = Number.parseInt(draft, 10);
+    const current = view
+      ? kind === "call"
+        ? view.config.callBudget
+        : view.config.tokenBudget
+      : kind === "call"
+        ? 20
+        : 100_000;
+    const min = kind === "call" ? 1 : 1_000;
+    const setDraft = kind === "call" ? setCallDraft : setTokenDraft;
+    if (!Number.isFinite(parsed) || (parsed !== -1 && parsed < min)) {
+      setDraft(String(current));
       return;
     }
-    if (view && parsed !== view.config.tokenBudget) onConfig({ tokenBudget: parsed });
+    if (view && parsed !== current) {
+      onConfig(kind === "call" ? { callBudget: parsed } : { tokenBudget: parsed });
+    }
+  }
+
+  function limitText(value: number): string {
+    return value < 0 ? "不限" : value.toLocaleString("zh-CN");
   }
 
   return (
@@ -129,25 +148,68 @@ export function LearningTab({
                   />
                 </div>
               ))}
-              <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl bg-white/60 px-3 py-2.5 ring-1 ring-black/[0.05]">
+              <div className="grid gap-3 rounded-xl bg-white/60 px-3 py-2.5 ring-1 ring-black/[0.05] sm:grid-cols-2">
+                <div className="min-w-0">
+                  <div className="text-[12px] text-zinc-800">每日复盘次数</div>
+                  <div className="mt-0.5 text-[10.5px] text-zinc-500">
+                    今日 {view.budget.count} / {limitText(view.budget.callLimit)}
+                  </div>
+                  <div className="mt-1.5 flex items-center gap-2">
+                    <input
+                      aria-label="每日复盘次数"
+                      value={callDraft}
+                      onChange={(event) => setCallDraft(event.target.value)}
+                      onBlur={() => commitBudget("call")}
+                      onKeyDown={(event) => {
+                        if (event.key === "Enter") event.currentTarget.blur();
+                      }}
+                      disabled={busy}
+                      className="h-8 w-24 rounded-lg bg-white px-2.5 text-right text-[12px] tabular-nums text-zinc-800 ring-1 ring-black/[0.08] focus:outline-none disabled:opacity-40"
+                    />
+                    <button
+                      type="button"
+                      disabled={busy || view.config.callBudget === -1}
+                      onClick={() => {
+                        setCallDraft("-1");
+                        if (view.config.callBudget !== -1) onConfig({ callBudget: -1 });
+                      }}
+                      className="h-8 rounded-lg bg-white px-2.5 text-[11px] text-zinc-700 ring-1 ring-black/[0.08] transition hover:bg-zinc-50 disabled:cursor-not-allowed disabled:opacity-40"
+                    >
+                      不限
+                    </button>
+                  </div>
+                </div>
                 <div className="min-w-0">
                   <div className="text-[12px] text-zinc-800">每日 token 预算</div>
                   <div className="mt-0.5 text-[10.5px] text-zinc-500">
                     今日已用 {view.budget.tokens.toLocaleString("zh-CN")} /{" "}
-                    {view.budget.limit.toLocaleString("zh-CN")} · 复盘 {view.budget.count} 次
+                    {limitText(view.budget.tokenLimit)}
+                  </div>
+                  <div className="mt-1.5 flex items-center gap-2">
+                    <input
+                      aria-label="每日 token 预算"
+                      value={tokenDraft}
+                      onChange={(event) => setTokenDraft(event.target.value)}
+                      onBlur={() => commitBudget("token")}
+                      onKeyDown={(event) => {
+                        if (event.key === "Enter") event.currentTarget.blur();
+                      }}
+                      disabled={busy}
+                      className="h-8 w-24 rounded-lg bg-white px-2.5 text-right text-[12px] tabular-nums text-zinc-800 ring-1 ring-black/[0.08] focus:outline-none disabled:opacity-40"
+                    />
+                    <button
+                      type="button"
+                      disabled={busy || view.config.tokenBudget === -1}
+                      onClick={() => {
+                        setTokenDraft("-1");
+                        if (view.config.tokenBudget !== -1) onConfig({ tokenBudget: -1 });
+                      }}
+                      className="h-8 rounded-lg bg-white px-2.5 text-[11px] text-zinc-700 ring-1 ring-black/[0.08] transition hover:bg-zinc-50 disabled:cursor-not-allowed disabled:opacity-40"
+                    >
+                      不限
+                    </button>
                   </div>
                 </div>
-                <input
-                  aria-label="每日 token 预算"
-                  value={budgetDraft}
-                  onChange={(event) => setBudgetDraft(event.target.value)}
-                  onBlur={commitBudget}
-                  onKeyDown={(event) => {
-                    if (event.key === "Enter") event.currentTarget.blur();
-                  }}
-                  disabled={busy}
-                  className="h-8 w-28 rounded-lg bg-white px-2.5 text-right text-[12px] tabular-nums text-zinc-800 ring-1 ring-black/[0.08] focus:outline-none disabled:opacity-40"
-                />
               </div>
             </div>
           </Section>

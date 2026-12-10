@@ -157,6 +157,13 @@ test("learning store: reflect budget enforces token cap and records usage", asyn
     assert.equal(budget.count, 2);
     assert.equal(budget.tokens, 105);
     assert.equal(await store.consumeReflectBudget("main", 20, 100), false);
+
+    // -1 表示不限：次数超上限、token 超上限仍允许继续复盘
+    for (let index = 0; index < 25; index += 1) {
+      assert.equal(await store.consumeReflectBudget("other", -1, -1), true);
+    }
+    await store.recordReflectUsage("other", { inputTokens: 1_000_000, outputTokens: 0 });
+    assert.equal(await store.consumeReflectBudget("other", -1, -1), true);
   } finally {
     await rm(root, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 });
   }
