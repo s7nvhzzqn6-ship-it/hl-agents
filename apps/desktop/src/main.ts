@@ -630,7 +630,12 @@ async function runClient(): Promise<void> {
   );
 }
 
+let bootstrapStarted = false;
+
 async function bootstrap(): Promise<void> {
+  // 托盘双击、activate 与 whenReady 可能同时触发；内嵌 host 有进程锁，重复启动会报错
+  if (bootstrapStarted) return;
+  bootstrapStarted = true;
   const mode = await resolveMode();
   if (mode === "setup") openSetup();
   else if (mode === "client") await runClient();
