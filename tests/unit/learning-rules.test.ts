@@ -86,6 +86,76 @@ test("试用规则：泛化做法与注入文本被拒绝，连续失败自动�
   }
 });
 
+test("试用规则：按当前任务相关性排序，证据数只在同分时回退", async () => {
+  const root = await mkdtemp(path.join(os.tmpdir(), "hl-rules-relevance-"));
+  try {
+    const store = new LearningRuleStore(root);
+    const nodeRule = {
+      trigger: "在 Windows 工作区执行 Node 脚本",
+      action: "先用 `where node` 确认解释器，再用完整路径运行 node。",
+    };
+    const gitRule = {
+      trigger: "处理 Git 提交历史",
+      action: "用 `git log --oneline` 查看最近提交。",
+    };
+    // git 规则证据更多，但与当前任务无关。
+    for (let index = 0; index < 5; index += 1) {
+      await store.upsert("main", [gitRule], "git-" + index);
+    }
+    await store.upsert("main", [nodeRule], "node-1");
+    const rules = await store.list("main");
+    const git = rules.find((rule) => rule.trigger === gitRule.trigger)!;
+    const node = rules.find((rule) => rule.trigger === nodeRule.trigger)!;
+    assert.equal(git.evidence, 5);
+    assert.equal(node.evidence, 1);
+
+    // 有任务上下文：只注入相关规则，证据数不再主导。
+    assert.deepEqual((await store.injectionFor("main", "帮我跑一下 node 脚本")).ids, [node.id]);
+    // 完全不相关、以及只共享「在」这类高频单字时都不注入。
+    assert.deepEqual((await store.injectionFor("main", "查一下今天的天气")).ids, []);
+    assert.deepEqual((await store.injectionFor("main", "现在天气怎么样")).ids, []);
+    // 无任务上下文：保持旧行为，按证据数排序。
+    assert.deepEqual((await store.injectionFor("main")).ids, [git.id, node.id]);
+  } finally {
+    await rm(root, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 });
+  }
+});
+
+test("试用规则：仅命中做法词不算相关，同分时证据数决定顺序", async () => {
+  const root = await mkdtemp(path.join(os.tmpdir(), "hl-rules-tie-"));
+  try {
+    const store = new LearningRuleStore(root);
+    const weak = {
+      trigger: "处理 Git 提交历史",
+      action: "运行 `git log` 时先看 node 信息。",
+    };
+    const first = {
+      trigger: "处理 Node 脚本任务",
+      action: "用 `git status` 检查工作区。",
+    };
+    const second = {
+      trigger: "处理 Node 脚本请求",
+      action: "用 `git log` 查看历史。",
+    };
+    await store.upsert("main", [weak], "weak-1");
+    await store.upsert("main", [first], "first-1");
+    await store.upsert("main", [second], "second-1");
+    await store.upsert("main", [second], "second-2");
+    const rules = await store.list("main");
+    const weakId = rules.find((rule) => rule.trigger === weak.trigger)!.id;
+    const firstId = rules.find((rule) => rule.trigger === first.trigger)!.id;
+    const secondId = rules.find((rule) => rule.trigger === second.trigger)!.id;
+
+    const injection = await store.injectionFor("main", "node");
+    assert.equal(injection.ids.length, 2);
+    // 两条规则都命中触发词、得分相同，证据多的排在前面。
+    assert.deepEqual(injection.ids, [secondId, firstId]);
+    assert.ok(!injection.ids.includes(weakId));
+  } finally {
+    await rm(root, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 });
+  }
+});
+
 test("学习开关：默认开启，可分别关闭经验沉淀、规则与自动技能", async () => {
   const root = await mkdtemp(path.join(os.tmpdir(), "hl-learning-config-"));
   try {

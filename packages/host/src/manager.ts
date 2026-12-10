@@ -1350,7 +1350,7 @@ export class BotManager {
     if (!search) return { text: "", hits: [], rules: [] };
     const config = await this.learningConfig.read(state.record.botId).catch(() => null);
     const trial = config?.rules
-      ? await this.learningRules.injectionFor(state.record.botId).catch(() => ({ text: "", ids: [] }))
+      ? await this.learningRules.injectionFor(state.record.botId, search).catch(() => ({ text: "", ids: [] }))
       : { text: "", ids: [] };
     const emptyLessons: Awaited<ReturnType<typeof recallLessons>> = { text: "", hits: [] };
     const lessons =

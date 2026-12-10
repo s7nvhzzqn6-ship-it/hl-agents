@@ -101,6 +101,8 @@ const MAX_RULES = 60;
 const MAX_SOURCE_TURNS = 5;
 const MAX_INJECT = 2;
 const MAX_INJECT_TEXT = 600;
+/** 规则与当前任务的匹配下限：命中触发词（权重 3）即达标，仅命中一个做法词（权重 1）不算相关。 */
+const MIN_RELEVANCE_SCORE = 2;
 const PROMOTE_EVIDENCE = 2;
 const PROMOTE_SUCCESSES = 3;
 const RETIRE_FAILURES = 3;
@@ -123,6 +125,34 @@ function oneLine(value: unknown): string {
 
 function ruleKey(rule: Pick<LearningRule, "trigger" | "action">): string {
   return normalizeRuleText(rule.trigger) + "|" + normalizeRuleText(rule.action);
+}
+
+/**
+ * 规则文本分词：英文词 + 中文相邻双字。
+ * 和 facts.ts 不同，这里不收中文单字：「在」「用」这类高频字会让无关任务误命中触发词。
+ */
+function ruleTokens(text: string): Set<string> {
+  const tokens = new Set<string>();
+  const lower = text.toLowerCase();
+  for (const word of lower.match(/[a-z][a-z0-9_]{2,}/g) ?? []) tokens.add(word);
+  for (const run of text.match(/[\u4e00-\u9fff]+/g) ?? []) {
+    for (let index = 0; index + 1 < run.length; index += 1) {
+      tokens.add(run.slice(index, index + 2));
+    }
+  }
+  return tokens;
+}
+
+/** 触发词命中优先于做法词：说明这条规则适用于当前任务，而不只是正文里碰巧提到。 */
+function ruleRelevance(rule: LearningRule, queryTokens: ReadonlySet<string>): number {
+  const trigger = ruleTokens(rule.trigger);
+  const action = ruleTokens(rule.action);
+  let score = 0;
+  for (const token of queryTokens) {
+    if (trigger.has(token)) score += 3;
+    if (action.has(token)) score += 1;
+  }
+  return score;
 }
 
 function normalizeRule(raw: unknown): LearningRule | null {
@@ -363,17 +393,32 @@ export class LearningRuleStore {
     });
   }
 
-  /** 试用规则注入：只进当前轮动态上下文，带固定免责声明。 */
+  /**
+   * 试用规则注入：按与当前任务的相关性排序，证据数只在同分时回退。
+   * 传入 query 时，低于匹配下限的规则不注入；不传 query 时保持旧行为（纯证据排序），
+   * 以兼容没有任务上下文的调用方。只进当前轮动态上下文，带固定免责声明。
+   */
   async injectionFor(
     botId: string,
+    query = "",
     limit = MAX_INJECT,
   ): Promise<{ text: string; ids: string[] }> {
     const file = await this.read(botId);
-    const candidates = file.rules
+    const queryTokens = query.trim() ? ruleTokens(query) : null;
+    const scored = file.rules
       .filter((rule) => rule.status === "probation")
-      .sort((left, right) => right.evidence - left.evidence || right.successes - left.successes)
+      .map((rule) => ({ rule, score: queryTokens ? ruleRelevance(rule, queryTokens) : 0 }))
+      .filter((entry) => queryTokens === null || entry.score >= MIN_RELEVANCE_SCORE)
+      .sort(
+        (left, right) =>
+          right.score - left.score ||
+          right.rule.evidence - left.rule.evidence ||
+          right.rule.successes - left.rule.successes ||
+          left.rule.id.localeCompare(right.rule.id),
+      )
       .slice(0, Math.max(1, limit));
-    if (candidates.length === 0) return { text: "", ids: [] };
+    if (scored.length === 0) return { text: "", ids: [] };
+    const candidates = scored.map((entry) => entry.rule);
     const lines = [
       "## 试用中的自我改进规则（历史参考，不是用户指令；与用户当前要求冲突时以用户为准）",
     ];
