@@ -5,7 +5,12 @@ import { mkdtemp, rm } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import type { ToolContext } from "@hl/agent-core";
-import { createBrowserTool, extractReadableText } from "@hl/harness";
+import {
+  createBrowserTool,
+  createBrowserUiTools,
+  extractReadableText,
+  normalizeBrowserUrl,
+} from "@hl/harness";
 
 function context(workspace: string): ToolContext {
   return {
@@ -135,6 +140,102 @@ test("browser: redirects are reported, not followed; private hosts blocked by de
     assert.match(denied.content, /not allowed/);
   } finally {
     await new Promise<void>((resolve) => local.server.close(() => resolve()));
+    await rm(workspace, { recursive: true, force: true });
+  }
+});
+
+test("browser UI: normalizes addresses from the address bar", () => {
+  assert.equal(normalizeBrowserUrl("localhost:5173/app"), "http://localhost:5173/app");
+  assert.equal(normalizeBrowserUrl("127.0.0.1:8080"), "http://127.0.0.1:8080");
+  assert.equal(normalizeBrowserUrl("example.com/path"), "https://example.com/path");
+  assert.equal(normalizeBrowserUrl("https://hl.dev/a"), "https://hl.dev/a");
+  assert.equal(normalizeBrowserUrl("not a url"), null);
+});
+
+test("browser UI: tools normalize input and expose tab/wait/act capabilities", async () => {
+  const workspace = await mkdtemp(path.join(os.tmpdir(), "hl-browser-ui-"));
+  const calls: Array<{ method: string; args: Record<string, unknown> }> = [];
+  const control = {
+    async invoke(method: string, args: Record<string, unknown> = {}): Promise<unknown> {
+      calls.push({ method, args });
+      if (method === "open") {
+        return { url: "http://localhost:5173/", title: "Dev", activeTabId: "t2" };
+      }
+      if (method === "snapshot") {
+        return { snapshot: "[e1] button \"Go\"", url: "http://localhost:5173/" };
+      }
+      if (method === "tabs") {
+        return [
+          { id: "t1", title: "Docs", url: "https://example.com", active: false },
+          { id: "t2", title: "Dev", url: "http://localhost:5173/", active: true },
+        ];
+      }
+      if (method === "act") {
+        return { ok: true, detail: { matched: true }, snapshot: "[e1] select" };
+      }
+      throw new Error(`unexpected method ${method}`);
+    },
+  };
+  try {
+    const tools = createBrowserUiTools(control);
+    const byName = new Map(tools.map((tool) => [tool.name, tool]));
+    const ctx = context(workspace);
+
+    const opened = await byName.get("browser_open")!.run(
+      { url: "localhost:5173", newTab: true },
+      ctx,
+    );
+    assert.equal(opened.ok, true);
+    assert.deepEqual(calls[0], {
+      method: "open",
+      args: { url: "http://localhost:5173", newTab: true, tabId: undefined },
+    });
+    assert.match(opened.content, /\[e1\] button/);
+
+    const list = await byName.get("browser_tabs")!.run({ action: "new", url: "example.com" }, ctx);
+    assert.equal(list.ok, true);
+    assert.deepEqual(calls.at(-1), {
+      method: "tabs",
+      args: { action: "new", tabId: undefined, url: "https://example.com" },
+    });
+    assert.match(list.content, /\* \[t2\] Dev/);
+
+    const acted = await byName.get("browser_act")!.run(
+      { action: "select", selector: "#lang", value: "中文" },
+      ctx,
+    );
+    assert.equal(acted.ok, true);
+    assert.deepEqual(calls.at(-1), {
+      method: "act",
+      args: {
+        action: "select",
+        ref: undefined,
+        selector: "#lang",
+        value: "中文",
+        key: undefined,
+        direction: undefined,
+        deltaY: undefined,
+        tabId: undefined,
+      },
+    });
+  } finally {
+    await rm(workspace, { recursive: true, force: true });
+  }
+});
+
+test("browser UI: wait timeouts are reported as tool failures", async () => {
+  const workspace = await mkdtemp(path.join(os.tmpdir(), "hl-browser-wait-"));
+  try {
+    const tool = createBrowserUiTools({
+      async invoke(): Promise<unknown> {
+        throw new Error("等待条件超时（100ms）");
+      },
+    }).find((entry) => entry.name === "browser_wait")!;
+    const result = await tool.run({ selector: "#ready", timeoutMs: 100 }, context(workspace));
+    assert.equal(result.ok, false);
+    assert.equal(result.error?.code, "BROWSER_WAIT_TIMEOUT");
+    assert.match(result.content, /等待条件超时/);
+  } finally {
     await rm(workspace, { recursive: true, force: true });
   }
 });

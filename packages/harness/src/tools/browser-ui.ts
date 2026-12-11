@@ -1,5 +1,13 @@
 import type { Tool, ToolContext, ToolResult } from "@hl/agent-core";
-import { asObject, fail, InputError, optionalNumber, requiredString, truncateUtf8 } from "./input.ts";
+import {
+  asObject,
+  fail,
+  InputError,
+  optionalBoolean,
+  optionalNumber,
+  requiredString,
+  truncateUtf8,
+} from "./input.ts";
 
 /** 桌面壳提供的浏览器控制入口；Web 端没有该依赖，工具组不会被注册。 */
 export interface BrowserControl {
@@ -10,12 +18,21 @@ type BrowserStateView = {
   url?: string;
   title?: string;
   loading?: boolean;
+  activeTabId?: string;
+  tabs?: BrowserTabView[];
 };
 
 type SnapshotView = {
   snapshot?: string;
   url?: string;
   title?: string;
+};
+
+type BrowserTabView = {
+  id?: string;
+  title?: string;
+  url?: string;
+  active?: boolean;
 };
 
 function redactText(value: string): string {
@@ -32,13 +49,48 @@ function okResult(text: string, meta?: Record<string, unknown>): ToolResult {
   return { ok: true, content: capped.text, truncated: capped.truncated, meta };
 }
 
+/**
+ * 把域名、localhost 或完整 URL 规范化为可导航地址。
+ * 桌面端内置浏览器明确支持本地开发服务预览，因此这里允许 loopback；这是与 fetch 型 browser 工具不同的信任边界。
+ */
+export function normalizeBrowserUrl(raw: string): string | null {
+  const value = raw.trim();
+  if (!value) return null;
+  if (/^(localhost|127\.0\.0\.1|\[::1\])(:\d+)?(\/|$)/i.test(value)) return `http://${value}`;
+  try {
+    const parsed = new URL(value);
+    return ["http:", "https:"].includes(parsed.protocol) ? parsed.toString() : null;
+  } catch {
+    if (/^[^\s/?#]+\.[^\s/?#]+/.test(value)) return `https://${value}`;
+    return null;
+  }
+}
+
+function optionalString(input: Record<string, unknown>, key: string): string | undefined {
+  const value = input[key];
+  if (value === undefined) return undefined;
+  const text = requiredString(input, key);
+  return text || undefined;
+}
+
+function formatTabs(tabs: BrowserTabView[]): string {
+  if (tabs.length === 0) return "(没有标签页)";
+  return tabs
+    .map(
+      (tab, index) =>
+        `${tab.active ? "*" : " "} [${tab.id ?? `t${index + 1}`}] ${tab.title || "新标签页"} — ${tab.url || "about:blank"}`,
+    )
+    .join("\n");
+}
+
 export function createBrowserUiTools(control: BrowserControl): Tool[] {
   const call = async <T>(
     method: string,
     args: Record<string, unknown>,
     ctx?: ToolContext,
   ): Promise<T> => {
-    const timeoutMs = method === "handoff" ? 5 * 60 * 1000 : 30_000;
+    const timeoutMs =
+      method === "handoff" ? 5 * 60 * 1000 : method === "wait" ? 40_000 : 30_000;
     return await new Promise<T>((resolve, reject) => {
       let settled = false;
       const finish = (callback: () => void): void => {
@@ -48,8 +100,11 @@ export function createBrowserUiTools(control: BrowserControl): Tool[] {
         ctx?.signal.removeEventListener("abort", onAbort);
         callback();
       };
-      const timer = setTimeout(() => finish(() => reject(new Error(`${method} timed out`))), timeoutMs);
-      const onAbort = (): void => finish(() => reject(new Error(`${method} aborted`)));
+      const timer = setTimeout(
+        () => finish(() => reject(new Error(`浏览器方法 ${method} 超时`))),
+        timeoutMs,
+      );
+      const onAbort = (): void => finish(() => reject(new Error(`${method} 已取消`)));
       ctx?.signal.addEventListener("abort", onAbort, { once: true });
       void control.invoke(method, args).then(
         (value) => finish(() => resolve(value as T)),
@@ -61,26 +116,34 @@ export function createBrowserUiTools(control: BrowserControl): Tool[] {
 
   const open: Tool = {
     name: "browser_open",
-    description:
-      "在桌面端右侧浏览器面板打开一个网页，返回带编号的语义快照。使用 http/https 地址；登录、验证码和支付步骤应交给用户完成。",
     risk: "read",
     idempotent: false,
+    description:
+      "在桌面端右侧共享浏览器打开网页，返回当前页面的语义快照；可用 newTab 保留原页面。",
     inputSchema: {
       type: "object",
-      properties: { url: { type: "string" } },
+      properties: {
+        url: { type: "string", description: "目标网址，支持裸域名和 localhost" },
+        newTab: { type: "boolean", description: "是否在新标签页打开" },
+        tabId: { type: "string", description: "在指定标签页打开" },
+      },
       required: ["url"],
       additionalProperties: false,
     },
     async run(raw, ctx: ToolContext): Promise<ToolResult> {
       try {
         const input = asObject(raw);
-        const url = requiredString(input, "url");
-        if (!/^https?:\/\//i.test(url)) return fail("INVALID_ARGS", "url must start with http:// or https://");
-        const state = await call<BrowserStateView>("open", { url }, ctx);
-        const snap = await call<SnapshotView>("snapshot", {}, ctx);
+        const url = normalizeBrowserUrl(requiredString(input, "url"));
+        if (!url) throw new InputError("url 必须是有效的 http/https 地址或域名");
+        const state = await call<BrowserStateView>(
+          "open",
+          { url, newTab: optionalBoolean(input, "newTab"), tabId: optionalString(input, "tabId") },
+          ctx,
+        );
+        const snap = await call<SnapshotView>("snapshot", { tabId: state.activeTabId }, ctx);
         return okResult(
-          `已打开 ${state.url ?? url}\n标题：${state.title ?? ""}\n\n${snap.snapshot ?? ""}`,
-          { url: state.url ?? url, title: state.title ?? "" },
+          `已打开 ${state.url ?? url}\n标题：${state.title ?? ""}\n标签页：${state.activeTabId ?? ""}\n\n${snap.snapshot ?? ""}`,
+          { url: state.url ?? url, activeTabId: state.activeTabId },
         );
       } catch (error) {
         return fail("BROWSER_ERROR", error instanceof Error ? error.message : String(error));
@@ -91,16 +154,22 @@ export function createBrowserUiTools(control: BrowserControl): Tool[] {
   const snapshot: Tool = {
     name: "browser_snapshot",
     description:
-      "读取当前网页的紧凑语义快照：可交互元素带 [e1]/[e2] 编号，并附可见文本。点击和填写应优先使用这里的 ref。",
+      "读取当前（或指定）标签页的可交互元素、状态与可见文本，返回可用于操作的 e 编号。",
     risk: "read",
     idempotent: true,
-    inputSchema: { type: "object", properties: {}, additionalProperties: false },
-    async run(_raw: unknown, ctx: ToolContext): Promise<ToolResult> {
+    inputSchema: {
+      type: "object",
+      properties: { tabId: { type: "string", description: "可选：指定标签页 ID" } },
+      additionalProperties: false,
+    },
+    async run(raw, ctx: ToolContext): Promise<ToolResult> {
       try {
-        const snap = await call<SnapshotView>("snapshot", {}, ctx);
-        return okResult(snap.snapshot ?? "(empty snapshot)", {
-          url: snap.url ?? "",
-          title: snap.title ?? "",
+        const input = asObject(raw);
+        const tabId = optionalString(input, "tabId");
+        const result = await call<SnapshotView>("snapshot", { tabId }, ctx);
+        return okResult(result.snapshot ?? "", {
+          url: result.url ?? "",
+          title: result.title ?? "",
         });
       } catch (error) {
         return fail("BROWSER_ERROR", error instanceof Error ? error.message : String(error));
@@ -111,17 +180,23 @@ export function createBrowserUiTools(control: BrowserControl): Tool[] {
   const act: Tool = {
     name: "browser_act",
     description:
-      "在右侧浏览器中执行一步操作。优先用 browser_snapshot 给出的 ref；ref 失效时可用 selector。fill 不要用于密码或验证码。",
+      "在共享浏览器上执行点击、输入、按键、滚动、选择或悬停；优先使用 snapshot 返回的 e 编号。",
     risk: "write",
     idempotent: false,
     inputSchema: {
       type: "object",
       properties: {
-        action: { type: "string", enum: ["click", "fill", "press", "scroll"] },
-        ref: { type: "string" },
-        selector: { type: "string" },
-        value: { type: "string" },
-        key: { type: "string", enum: ["Enter", "Tab"] },
+        action: {
+          type: "string",
+          enum: ["click", "fill", "press", "scroll", "select", "hover"],
+        },
+        ref: { type: "string", description: "snapshot 返回的 e 编号" },
+        selector: { type: "string", description: "CSS 选择器，作为 ref 的备选" },
+        value: { type: "string", description: "fill/select 的值" },
+        key: { type: "string", description: "press 的键名，如 Enter、Tab、Escape、Ctrl+Enter" },
+        direction: { type: "string", enum: ["up", "down"], description: "scroll 方向" },
+        deltaY: { type: "number", description: "scroll 像素，默认 600" },
+        tabId: { type: "string", description: "可选：指定标签页 ID" },
       },
       required: ["action"],
       additionalProperties: false,
@@ -130,22 +205,32 @@ export function createBrowserUiTools(control: BrowserControl): Tool[] {
       try {
         const input = asObject(raw);
         const action = requiredString(input, "action");
-        if (!["click", "fill", "press", "scroll"].includes(action)) {
-          throw new InputError("action must be click / fill / press / scroll");
+        if (!["click", "fill", "press", "scroll", "select", "hover"].includes(action)) {
+          throw new InputError("action must be click / fill / press / scroll / select / hover");
         }
-        const ref = input.ref === undefined ? undefined : requiredString(input, "ref");
-        const selector = input.selector === undefined ? undefined : requiredString(input, "selector");
+        const ref = optionalString(input, "ref");
+        const selector = optionalString(input, "selector");
         const value = input.value === undefined ? undefined : requiredString(input, "value");
-        const key = input.key === undefined ? undefined : requiredString(input, "key");
-        if (!ref && !selector && action !== "press") {
+        const key = optionalString(input, "key");
+        const tabId = optionalString(input, "tabId");
+        const direction = optionalString(input, "direction");
+        const deltaY = optionalNumber(input, "deltaY");
+        if (!ref && !selector && !["press", "scroll"].includes(action)) {
           throw new InputError("provide ref or selector for this action");
         }
-        if (action === "fill" && value === undefined) {
-          throw new InputError("fill requires value");
+        if (["fill", "select"].includes(action) && value === undefined) {
+          throw new InputError(`${action} requires value`);
         }
-        const result = await call<{ ok?: boolean; detail?: Record<string, unknown>; snapshot?: string }>(
+        if (direction !== undefined && !["up", "down"].includes(direction)) {
+          throw new InputError("direction must be up or down");
+        }
+        const result = await call<{
+          ok?: boolean;
+          detail?: Record<string, unknown>;
+          snapshot?: string;
+        }>(
           "act",
-          { action, ref, selector, value, key },
+          { action, ref, selector, value, key, direction, deltaY, tabId },
           ctx,
         );
         if (result.ok === false || result.detail?.blocked === true) {
@@ -166,7 +251,8 @@ export function createBrowserUiTools(control: BrowserControl): Tool[] {
 
   const read: Tool = {
     name: "browser_read",
-    description: "读取当前网页或指定元素的可见文本，用于提取结果和验证页面状态。",
+    description:
+      "读取当前（或指定）标签页或指定元素的可见文本，用于提取结果和验证页面状态。",
     risk: "read",
     idempotent: true,
     inputSchema: {
@@ -174,18 +260,23 @@ export function createBrowserUiTools(control: BrowserControl): Tool[] {
       properties: {
         selector: { type: "string" },
         maxChars: { type: "number" },
+        tabId: { type: "string" },
       },
       additionalProperties: false,
     },
     async run(raw, ctx: ToolContext): Promise<ToolResult> {
       try {
         const input = asObject(raw);
-        const selector = input.selector === undefined ? undefined : requiredString(input, "selector");
+        const selector = optionalString(input, "selector");
+        const tabId = optionalString(input, "tabId");
         const requested = optionalNumber(input, "maxChars");
-        const maxChars = requested === undefined ? 8000 : Math.min(Math.max(Math.floor(requested), 200), 50_000);
+        const maxChars =
+          requested === undefined
+            ? 8000
+            : Math.min(Math.max(Math.floor(requested), 200), 50_000);
         const result = await call<{ text?: string; url?: string; title?: string }>(
           "read",
-          { selector, maxChars },
+          { selector, maxChars, tabId },
           ctx,
         );
         return okResult(
@@ -204,14 +295,107 @@ export function createBrowserUiTools(control: BrowserControl): Tool[] {
       "读取自上次调用以来的浏览器 console 日志和网络响应（凭据已按名称脱敏，但不保证绝不出现敏感值）。适合验证前端生成结果。",
     risk: "read",
     idempotent: false,
-    inputSchema: { type: "object", properties: {}, additionalProperties: false },
-    async run(_raw: unknown, ctx: ToolContext): Promise<ToolResult> {
+    inputSchema: {
+      type: "object",
+      properties: { tabId: { type: "string" } },
+      additionalProperties: false,
+    },
+    async run(raw, ctx: ToolContext): Promise<ToolResult> {
       try {
-        const result = await call<{ console?: string[]; network?: string[] }>("observe", {}, ctx);
+        const input = asObject(raw);
+        const tabId = optionalString(input, "tabId");
+        const result = await call<{ console?: string[]; network?: string[] }>(
+          "observe",
+          { tabId },
+          ctx,
+        );
         return okResult(
           `console:\n${(result.console ?? []).join("\n") || "(none)"}\n\nnetwork:\n${(result.network ?? []).join("\n") || "(none)"}`,
-          { consoleCount: result.console?.length ?? 0, networkCount: result.network?.length ?? 0 },
+          {
+            consoleCount: result.console?.length ?? 0,
+            networkCount: result.network?.length ?? 0,
+          },
         );
+      } catch (error) {
+        return fail("BROWSER_ERROR", error instanceof Error ? error.message : String(error));
+      }
+    },
+  };
+
+  const wait: Tool = {
+    name: "browser_wait",
+    description:
+      "等待页面加载完成、某个元素出现，或元素包含指定文本；避免用固定 sleep 猜测时机。",
+    risk: "read",
+    idempotent: false,
+    inputSchema: {
+      type: "object",
+      properties: {
+        selector: { type: "string", description: "要等待的 CSS 选择器" },
+        text: { type: "string", description: "元素需要包含的文本" },
+        timeoutMs: { type: "number", description: "超时毫秒，默认 8000，最大 30000" },
+        tabId: { type: "string" },
+      },
+      additionalProperties: false,
+    },
+    async run(raw, ctx: ToolContext): Promise<ToolResult> {
+      try {
+        const input = asObject(raw);
+        const selector = optionalString(input, "selector");
+        const text = optionalString(input, "text");
+        const requested = optionalNumber(input, "timeoutMs");
+        const timeoutMs =
+          requested === undefined
+            ? undefined
+            : Math.min(Math.max(Math.floor(requested), 100), 30_000);
+        const tabId = optionalString(input, "tabId");
+        const result = await call<{ ok?: boolean; snapshot?: string }>(
+          "wait",
+          { selector, text, timeoutMs, tabId },
+          ctx,
+        );
+        return okResult(result.snapshot ?? "等待完成", { ok: result.ok ?? true });
+      } catch (error) {
+        const message = error instanceof Error ? error.message : String(error);
+        return fail(/超时|timeout/i.test(message) ? "BROWSER_WAIT_TIMEOUT" : "BROWSER_ERROR", message);
+      }
+    },
+  };
+
+  const tabs: Tool = {
+    name: "browser_tabs",
+    description:
+      "列出、新建、切换或关闭内置浏览器的标签页，用户与 Agent 操作的是同一组标签页。",
+    risk: "write",
+    idempotent: false,
+    inputSchema: {
+      type: "object",
+      properties: {
+        action: { type: "string", enum: ["list", "new", "select", "close"] },
+        tabId: { type: "string", description: "select/close 的目标标签页 ID" },
+        url: { type: "string", description: "new 时可选：要打开的 http/https 地址" },
+      },
+      required: ["action"],
+      additionalProperties: false,
+    },
+    async run(raw, ctx: ToolContext): Promise<ToolResult> {
+      try {
+        const input = asObject(raw);
+        const action = requiredString(input, "action");
+        if (!["list", "new", "select", "close"].includes(action)) {
+          throw new InputError("action must be list / new / select / close");
+        }
+        const tabId = optionalString(input, "tabId");
+        if ((action === "select" || action === "close") && !tabId) {
+          throw new InputError("select / close requires tabId");
+        }
+        let url: string | undefined;
+        if (action === "new" && input.url !== undefined) {
+          url = normalizeBrowserUrl(requiredString(input, "url")) ?? undefined;
+          if (!url) throw new InputError("url must be an http/https address");
+        }
+        const result = await call<BrowserTabView[]>("tabs", { action, tabId, url }, ctx);
+        return okResult(`标签页：\n${formatTabs(result ?? [])}`, { tabs: result ?? [], action });
       } catch (error) {
         return fail("BROWSER_ERROR", error instanceof Error ? error.message : String(error));
       }
@@ -221,7 +405,7 @@ export function createBrowserUiTools(control: BrowserControl): Tool[] {
   const handoff: Tool = {
     name: "browser_handoff",
     description:
-      "把浏览器交给用户完成登录、2FA、支付、验证码等只有人能做的步骤。用户点击『完成后继续』后工具才返回；不要自己猜测验证码。",
+      "把共享浏览器交给用户完成登录、2FA、支付、验证码等只有人能做的步骤。用户点击『完成后继续』或『取消』后工具才返回；不要自己猜测验证码。",
     risk: "write",
     idempotent: false,
     inputSchema: {
@@ -235,7 +419,7 @@ export function createBrowserUiTools(control: BrowserControl): Tool[] {
         const input = asObject(raw);
         const reason = requiredString(input, "reason");
         const result = await call<{ ok?: boolean; reason?: string }>("handoff", { reason }, ctx);
-        if (!result.ok) return fail("HANDOFF_TIMEOUT", result.reason ?? "交接超时");
+        if (!result.ok) return fail("HANDOFF_TIMEOUT", result.reason ?? "交接超时或取消");
         return okResult(`用户已完成人工步骤：${reason}`, { reason });
       } catch (error) {
         return fail("BROWSER_ERROR", error instanceof Error ? error.message : String(error));
@@ -243,5 +427,5 @@ export function createBrowserUiTools(control: BrowserControl): Tool[] {
     },
   };
 
-  return [open, snapshot, act, read, observe, handoff];
+  return [open, snapshot, act, read, observe, wait, tabs, handoff];
 }

@@ -22,6 +22,7 @@ export {
   createBashTool,
   createBrowserTool,
   createBrowserUiTools,
+  normalizeBrowserUrl,
   createEditTool,
   createImageGenerateTool,
   createImageViewTool,

@@ -716,6 +716,20 @@ ipcMain.handle("hl:browser-forward", (event) =>
 ipcMain.handle("hl:browser-reload", (event) =>
   mainWindowSender(event) ? browserController.reload() : null,
 );
+ipcMain.handle("hl:browser-new-tab", (event, url: unknown) =>
+  mainWindowSender(event)
+    ? browserController.newTab(typeof url === "string" && url ? url : undefined)
+    : null,
+);
+ipcMain.handle("hl:browser-select-tab", (event, id: unknown) =>
+  mainWindowSender(event) ? browserController.selectTab(String(id ?? "")) : null,
+);
+ipcMain.handle("hl:browser-close-tab", (event, id: unknown) =>
+  mainWindowSender(event) ? browserController.closeTab(String(id ?? "")) : null,
+);
+ipcMain.handle("hl:browser-open-external", async (event, url: unknown) =>
+  mainWindowSender(event) ? await browserController.openExternal(String(url ?? "")) : false,
+);
 ipcMain.handle("hl:browser-set-bounds", (event, value: unknown) => {
   if (!mainWindowSender(event)) return false;
   const bounds = parseBrowserBounds(value);
@@ -725,6 +739,11 @@ ipcMain.handle("hl:browser-set-bounds", (event, value: unknown) => {
 });
 ipcMain.handle("hl:browser-handoff-resolve", (event, id: unknown) =>
   mainWindowSender(event) ? browserController.resolveHandoff(String(id ?? "")) : false,
+);
+ipcMain.handle("hl:browser-handoff-cancel", (event, id: unknown) =>
+  mainWindowSender(event)
+    ? browserController.cancelHandoff(typeof id === "string" && id ? id : undefined)
+    : false,
 );
 
 /** 目录选择：WSL 环境用 wsl.exe 读取发行版与 home，选中后把 UNC 转回 Linux 路径 */

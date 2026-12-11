@@ -127,13 +127,48 @@ export function App() {
   const [browserOpen, setBrowserOpen] = useState(false);
 
   function closeBrowserPanel(): void {
+    // 嵌入工作区标签下的浏览器不由此函数关闭：切产物/收起面板不应让共享视图变空白。
+    if (!browserOpen) return;
     setBrowserOpen(false);
     void browserBridge?.close();
   }
 
+  const openNativeBrowser = useCallback(
+    (url?: string) => {
+      setWorkspaceOpen(false);
+      setArtifactWindowOpen(false);
+      if (!browserBridge) return;
+      setBrowserOpen(true);
+      void browserBridge.open().then(() => {
+        if (url) void browserBridge.navigate(url);
+      });
+    },
+    [browserBridge],
+  );
+
+  const workspaceTabsRef = useRef(workspaceTabs);
+  const activeWorkspaceTabRef = useRef(activeWorkspaceTabId);
+  const workspaceOpenRef = useRef(workspaceOpen);
+  workspaceTabsRef.current = workspaceTabs;
+  activeWorkspaceTabRef.current = activeWorkspaceTabId;
+  workspaceOpenRef.current = workspaceOpen;
+
+  useEffect(() => {
+    const active = workspaceTabs.find((tab) => tab.id === activeWorkspaceTabId);
+    if (active?.kind === "browser") setBrowserOpen(false);
+  }, [activeWorkspaceTabId, workspaceTabs]);
+
   useEffect(() => {
     if (!browserBridge) return;
     return browserBridge.onOpened(() => {
+      const active = workspaceTabsRef.current.find(
+        (tab) => tab.id === activeWorkspaceTabRef.current,
+      );
+      // 工作区面板可见且正显示浏览器标签时，事件来自嵌入面板自己，不再切到独立面板。
+      if (workspaceOpenRef.current && active?.kind === "browser") {
+        setBrowserOpen(false);
+        return;
+      }
       setWorkspaceMode(false);
       setWorkspaceOpen(false);
       setArtifactWindowOpen(false);
@@ -1812,14 +1847,8 @@ export function App() {
           onReview={() =>
             composer.setInput("请审查当前工作区最近的代码改动，指出问题并给出修复建议。")
           }
-          onOpenBrowser={(url) => {
-            setWorkspaceOpen(false);
-            if (!browserBridge) return;
-            setBrowserOpen(true);
-            void browserBridge.open().then(() => {
-              if (url) void browserBridge.navigate(url);
-            });
-          }}
+          onOpenBrowser={openNativeBrowser}
+          browserBridge={browserBridge}
           onSaved={() => void refreshSnapshot()}
         />
       ) : null}

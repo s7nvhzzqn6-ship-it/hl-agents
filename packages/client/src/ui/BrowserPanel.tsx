@@ -20,13 +20,22 @@ function readWidth(reserved: number): number {
   }
 }
 
+function displayError(caught: unknown): string {
+  const text = caught instanceof Error ? caught.message : String(caught);
+  return text
+    .replace(/^Error invoking remote method ['"][^'"]+['"]:\s*/i, "")
+    .replace(/^Error:\s*/i, "");
+}
+
 const EMPTY_STATE: BrowserState = {
-  url: "",
+  url: "about:blank",
   title: "新标签页",
   loading: false,
   canGoBack: false,
   canGoForward: false,
   open: true,
+  tabs: [],
+  activeTabId: "",
 };
 
 /** 桌面端右侧原生浏览器面板：React 只画工具栏，网页由主进程 WebContentsView 渲染在占位区 */
@@ -34,10 +43,13 @@ export function BrowserPanel({
   bridge,
   onClose,
   reservedWidth = 0,
+  embedded = false,
 }: {
   bridge: BrowserBridge;
   onClose: () => void;
   reservedWidth?: number;
+  /** 嵌入工作区“浏览器”标签时使用：占满容器，不再自己管宽度和面板关闭。 */
+  embedded?: boolean;
 }) {
   const [width, setWidth] = useState<number>(() => readWidth(reservedWidth));
   const [state, setState] = useState<BrowserState>(EMPTY_STATE);
@@ -73,7 +85,7 @@ export function BrowserPanel({
         if (alive && value) setState(value);
       },
       (caught: unknown) => {
-        if (alive) setError(caught instanceof Error ? caught.message : String(caught));
+        if (alive) setError(displayError(caught));
       },
     );
     const offState = bridge.onState((value) => setState(value));
@@ -158,8 +170,16 @@ export function BrowserPanel({
 
   function run<T>(task: () => Promise<T | null>): void {
     setError(null);
-    void task().catch((caught: unknown) =>
-      setError(caught instanceof Error ? caught.message : String(caught)),
+    void task().catch((caught: unknown) => setError(displayError(caught)));
+  }
+
+  function runState(task: () => Promise<BrowserState | null>): void {
+    setError(null);
+    void task().then(
+      (value) => {
+        if (value) setState(value);
+      },
+      (caught: unknown) => setError(displayError(caught)),
     );
   }
 
@@ -169,49 +189,99 @@ export function BrowserPanel({
     if (!value || value === state.url) return;
     const normalized = /^https?:\/\//i.test(value)
       ? value
-      : /^(localhost|127\.0\.0\.1)(:\d+)?(\/|$)/i.test(value)
+      : /^(localhost|127\.0\.0\.1|\[::1\])(:\d+)?(\/|$)/i.test(value)
         ? `http://${value}`
         : `https://${value}`;
-    run(() => bridge.navigate(normalized));
+    runState(() => bridge.navigate(normalized));
   }
 
   return (
-    <div className="flex h-full shrink-0 items-stretch" style={{ width }}>
-      <div
-        role="separator"
-        aria-orientation="vertical"
-        aria-label="调整浏览器面板宽度"
-        aria-valuenow={width}
-        aria-valuemin={MIN_WIDTH}
-        tabIndex={0}
-        onPointerDown={startResize}
-        onKeyDown={(event) => {
-          if (event.key === "ArrowLeft") {
-            event.preventDefault();
-            nudgeWidth(24);
-          } else if (event.key === "ArrowRight") {
-            event.preventDefault();
-            nudgeWidth(-24);
-          }
-        }}
-        className="w-1 shrink-0 cursor-col-resize bg-black/[0.06] transition hover:bg-black/[0.16]"
-      />
+    <div
+      className={embedded ? "flex h-full w-full min-w-0" : "flex h-full shrink-0 items-stretch"}
+      style={embedded ? undefined : { width }}
+    >
+      {!embedded ? (
+        <div
+          role="separator"
+          aria-orientation="vertical"
+          aria-label="调整浏览器面板宽度"
+          aria-valuenow={width}
+          aria-valuemin={MIN_WIDTH}
+          tabIndex={0}
+          onPointerDown={startResize}
+          onKeyDown={(event) => {
+            if (event.key === "ArrowLeft") {
+              event.preventDefault();
+              nudgeWidth(24);
+            } else if (event.key === "ArrowRight") {
+              event.preventDefault();
+              nudgeWidth(-24);
+            }
+          }}
+          className="w-1 shrink-0 cursor-col-resize bg-black/[0.06] transition hover:bg-black/[0.16]"
+        />
+      ) : null}
       <section className="flex min-w-0 flex-1 flex-col border-l border-black/[0.08] bg-white text-zinc-900 dark:border-white/[0.08] dark:bg-zinc-900 dark:text-zinc-100">
-        <header className="flex h-10 shrink-0 items-center gap-1 border-b border-black/[0.06] px-2 dark:border-white/[0.06]">
-          <div className="flex min-w-0 flex-1 items-center gap-1 rounded-t-md bg-black/[0.04] px-2 py-1 dark:bg-white/[0.06]">
-            <span className="h-2 w-2 shrink-0 rounded-full bg-emerald-500" aria-hidden="true" />
-            <span className="truncate text-[11px]" title={state.title}>
-              {state.title || "新标签页"}
-            </span>
+        <header className="flex h-9 shrink-0 items-center gap-1 border-b border-black/[0.06] px-1 dark:border-white/[0.06]">
+          <div className="flex min-w-0 flex-1 items-center gap-1 overflow-x-auto">
+            {state.tabs.map((tab) => (
+              <div
+                key={tab.id}
+                className={`flex h-7 max-w-[190px] min-w-0 shrink-0 items-center gap-1 rounded px-1.5 ${
+                  tab.active
+                    ? "bg-black/[0.08] text-zinc-900 dark:bg-white/[0.12] dark:text-zinc-50"
+                    : "text-zinc-500 hover:bg-black/[0.04] dark:text-zinc-400 dark:hover:bg-white/[0.06]"
+                }`}
+              >
+                <button
+                  type="button"
+                  title={tab.url}
+                  aria-label={`切换到标签 ${tab.title || "新标签页"}`}
+                  onClick={() => runState(() => bridge.selectTab(tab.id))}
+                  className="min-w-0 flex-1 truncate text-left text-[11px]"
+                >
+                  {tab.title || "新标签页"}
+                </button>
+                <button
+                  type="button"
+                  aria-label={`关闭标签 ${tab.title || "新标签页"}`}
+                  onClick={() => runState(() => bridge.closeTab(tab.id))}
+                  className="flex h-4 w-4 shrink-0 items-center justify-center rounded text-[12px] opacity-60 hover:bg-black/[0.08] hover:opacity-100 dark:hover:bg-white/[0.12]"
+                >
+                  ×
+                </button>
+              </div>
+            ))}
+            <button
+              type="button"
+              aria-label="新建标签页"
+              title="新建标签页"
+              onClick={() => runState(() => bridge.newTab())}
+              className="flex h-6 w-6 shrink-0 items-center justify-center rounded text-[15px] text-zinc-500 hover:bg-black/[0.06] dark:text-zinc-300 dark:hover:bg-white/[0.08]"
+            >
+              +
+            </button>
           </div>
           <button
             type="button"
-            aria-label="关闭浏览器面板"
-            onClick={onClose}
-            className="flex h-6 w-6 items-center justify-center rounded text-[14px] text-zinc-500 hover:bg-black/[0.06] dark:hover:bg-white/[0.08]"
+            aria-label="在系统浏览器打开当前页面"
+            title="在系统浏览器打开"
+            disabled={!state.url || state.url === "about:blank"}
+            onClick={() => run(() => bridge.openExternal(state.url))}
+            className="flex h-6 w-6 shrink-0 items-center justify-center rounded text-[12px] text-zinc-500 disabled:opacity-30 hover:bg-black/[0.06] dark:text-zinc-300 dark:hover:bg-white/[0.08]"
           >
-            ×
+            ↗
           </button>
+          {!embedded ? (
+            <button
+              type="button"
+              aria-label="关闭浏览器面板"
+              onClick={onClose}
+              className="flex h-6 w-6 shrink-0 items-center justify-center rounded text-[14px] text-zinc-500 hover:bg-black/[0.06] dark:hover:bg-white/[0.08]"
+            >
+              ×
+            </button>
+          ) : null}
         </header>
 
         <div className="flex h-10 shrink-0 items-center gap-1 border-b border-black/[0.06] px-2 dark:border-white/[0.06]">
@@ -219,7 +289,7 @@ export function BrowserPanel({
             type="button"
             aria-label="后退"
             disabled={!state.canGoBack}
-            onClick={() => run(() => bridge.back())}
+            onClick={() => runState(() => bridge.back())}
             className="h-6 w-6 rounded text-[15px] text-zinc-600 disabled:opacity-30 hover:bg-black/[0.06] dark:text-zinc-300 dark:hover:bg-white/[0.08]"
           >
             ←
@@ -228,7 +298,7 @@ export function BrowserPanel({
             type="button"
             aria-label="前进"
             disabled={!state.canGoForward}
-            onClick={() => run(() => bridge.forward())}
+            onClick={() => runState(() => bridge.forward())}
             className="h-6 w-6 rounded text-[15px] text-zinc-600 disabled:opacity-30 hover:bg-black/[0.06] dark:text-zinc-300 dark:hover:bg-white/[0.08]"
           >
             →
@@ -236,7 +306,7 @@ export function BrowserPanel({
           <button
             type="button"
             aria-label="刷新"
-            onClick={() => run(() => bridge.reload())}
+            onClick={() => runState(() => bridge.reload())}
             className="h-6 w-6 rounded text-[13px] text-zinc-600 hover:bg-black/[0.06] dark:text-zinc-300 dark:hover:bg-white/[0.08]"
           >
             ⟳
@@ -260,41 +330,57 @@ export function BrowserPanel({
           ) : null}
         </div>
 
-        {error ? (
+        {error || state.error ? (
           <div className="shrink-0 border-b border-red-200 bg-red-50 px-3 py-1 text-[11px] text-red-700 dark:border-red-900 dark:bg-red-950 dark:text-red-300">
-            {error}
+            {error || state.error}
           </div>
         ) : null}
 
-        <div className="relative min-h-0 flex-1">
-          <div ref={hostRef} className="h-full w-full" aria-label="浏览器页面区域" />
+        <div className="flex min-h-0 flex-1 flex-col">
+          <div ref={hostRef} className="min-h-0 w-full flex-1" aria-label="浏览器页面区域" />
           {handoff ? (
             <div
               role="alert"
               aria-live="assertive"
-              className="absolute bottom-3 left-3 right-3 rounded-xl border border-amber-300 bg-amber-50 p-3 shadow-lg dark:border-amber-800 dark:bg-amber-950"
+              className="shrink-0 border-t border-amber-300 bg-amber-50 p-3 dark:border-amber-800 dark:bg-amber-950"
             >
               <div className="text-[12px] font-medium text-amber-900 dark:text-amber-200">
                 需要你操作浏览器
               </div>
               <div className="mt-1 text-[11px] text-amber-800 dark:text-amber-300">{handoff.reason}</div>
-              <button
-                type="button"
-                onClick={() => {
-                  const id = handoff.id;
-                  void bridge.resolveHandoff(id).then(
-                    (resolved) => {
-                      if (resolved) setHandoff(null);
-                      else setError("交接已结束，请等待新的提示");
-                    },
-                    (caught: unknown) =>
-                      setError(caught instanceof Error ? caught.message : String(caught)),
-                  );
-                }}
-                className="mt-2 rounded-md bg-amber-600 px-3 py-1 text-[11px] font-medium text-white hover:bg-amber-700"
-              >
-                完成后继续
-              </button>
+              <div className="mt-2 flex items-center gap-2">
+                <button
+                  type="button"
+                  onClick={() => {
+                    const id = handoff.id;
+                    void bridge.resolveHandoff(id).then(
+                      (resolved) => {
+                        if (resolved) setHandoff(null);
+                        else setError("交接已结束，请等待新的提示");
+                      },
+                      (caught: unknown) =>
+                        setError(displayError(caught)),
+                    );
+                  }}
+                  className="rounded-md bg-amber-600 px-3 py-1 text-[11px] font-medium text-white hover:bg-amber-700"
+                >
+                  完成后继续
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    const id = handoff.id;
+                    void bridge.cancelHandoff(id).then(
+                      () => setHandoff(null),
+                      (caught: unknown) =>
+                        setError(displayError(caught)),
+                    );
+                  }}
+                  className="rounded-md border border-amber-300 px-3 py-1 text-[11px] text-amber-800 dark:border-amber-700 dark:text-amber-200"
+                >
+                  取消
+                </button>
+              </div>
             </div>
           ) : null}
         </div>

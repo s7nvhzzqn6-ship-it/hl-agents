@@ -6,6 +6,16 @@ export interface BrowserBounds {
   height: number;
 }
 
+export interface BrowserTabView {
+  id: string;
+  title: string;
+  url: string;
+  loading: boolean;
+  canGoBack: boolean;
+  canGoForward: boolean;
+  active: boolean;
+}
+
 export interface BrowserState {
   url: string;
   title: string;
@@ -13,6 +23,9 @@ export interface BrowserState {
   canGoBack: boolean;
   canGoForward: boolean;
   open: boolean;
+  tabs: BrowserTabView[];
+  activeTabId: string;
+  error?: string;
 }
 
 export interface BrowserBridge {
@@ -23,8 +36,13 @@ export interface BrowserBridge {
   back: () => Promise<BrowserState | null>;
   forward: () => Promise<BrowserState | null>;
   reload: () => Promise<BrowserState | null>;
+  newTab: (url?: string) => Promise<BrowserState | null>;
+  selectTab: (id: string) => Promise<BrowserState | null>;
+  closeTab: (id: string) => Promise<BrowserState | null>;
+  openExternal: (url: string) => Promise<boolean>;
   setBounds: (bounds: BrowserBounds) => Promise<boolean>;
   resolveHandoff: (id: string) => Promise<boolean>;
+  cancelHandoff: (id?: string) => Promise<boolean>;
   onOpened: (callback: () => void) => () => void;
   onState: (callback: (state: BrowserState) => void) => () => void;
   onHandoff: (callback: (handoff: { id: string; reason: string }) => void) => () => void;

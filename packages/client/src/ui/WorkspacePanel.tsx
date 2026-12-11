@@ -24,6 +24,8 @@ import {
   XIcon,
 } from "./icons.tsx";
 import { WindowControls } from "./app/window-controls.tsx";
+import { BrowserPanel } from "./BrowserPanel.tsx";
+import type { BrowserBridge } from "./desktop-bridge.ts";
 
 const WIDTH_KEY = "hl.workspace.panel.width";
 const MIN_WIDTH = 380;
@@ -1164,6 +1166,7 @@ export function WorkspacePanel({
   onReview,
   onOpenBrowser,
   onSaved,
+  browserBridge,
   reservedWidth = 0,
 }: {
   botId: string;
@@ -1181,6 +1184,7 @@ export function WorkspacePanel({
   onReview: () => void;
   onOpenBrowser: (url?: string) => void;
   onSaved?: () => void;
+  browserBridge?: BrowserBridge;
   reservedWidth?: number;
 }) {
   const [width, setWidth] = useState<number>(() => readWidth(reservedWidth));
@@ -1313,7 +1317,18 @@ export function WorkspacePanel({
         {activeTab?.kind === "review" ? (
           <ReviewPane botId={botId} onReview={onReview} panelWidth={panelWidth} />
         ) : null}
-        {activeTab?.kind === "browser" ? <BrowserPlaceholder onOpen={onOpenBrowser} /> : null}
+        {activeTab?.kind === "browser" ? (
+          browserBridge ? (
+            <BrowserPanel
+              bridge={browserBridge}
+              onClose={onClosePanel}
+              reservedWidth={reservedWidth}
+              embedded
+            />
+          ) : (
+            <BrowserPlaceholder onOpen={onOpenBrowser} />
+          )
+        ) : null}
         {activeTab?.kind === "files" ? (
           <FileManagerPane botId={botId} onSaved={onSaved} />
         ) : null}

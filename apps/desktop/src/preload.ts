@@ -39,10 +39,16 @@ contextBridge.exposeInMainWorld("hlDesktop", {
     back: (): Promise<unknown> => ipcRenderer.invoke("hl:browser-back"),
     forward: (): Promise<unknown> => ipcRenderer.invoke("hl:browser-forward"),
     reload: (): Promise<unknown> => ipcRenderer.invoke("hl:browser-reload"),
+    newTab: (url?: string): Promise<unknown> => ipcRenderer.invoke("hl:browser-new-tab", url),
+    selectTab: (id: string): Promise<unknown> => ipcRenderer.invoke("hl:browser-select-tab", id),
+    closeTab: (id: string): Promise<unknown> => ipcRenderer.invoke("hl:browser-close-tab", id),
+    openExternal: (url: string): Promise<boolean> => ipcRenderer.invoke("hl:browser-open-external", url),
     setBounds: (bounds: { x: number; y: number; width: number; height: number }): Promise<boolean> =>
       ipcRenderer.invoke("hl:browser-set-bounds", bounds),
     resolveHandoff: (id: string): Promise<boolean> =>
       ipcRenderer.invoke("hl:browser-handoff-resolve", id),
+    cancelHandoff: (id?: string): Promise<boolean> =>
+      ipcRenderer.invoke("hl:browser-handoff-cancel", id),
     onOpened: (callback: () => void): (() => void) => {
       const listener = (): void => callback();
       ipcRenderer.on("hl:browser-opened", listener);
