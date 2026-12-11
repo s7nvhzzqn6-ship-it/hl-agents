@@ -1,5 +1,8 @@
+import { PLAN_TOOL_NAME } from "@hl/protocol";
+
 export const TOOL_LABELS_CLIENT: Record<string, string> = {
   read: "读取文件",
+  [PLAN_TOOL_NAME]: "更新任务计划",
   write: "写入文件",
   edit: "编辑文件",
   bash: "执行命令",
@@ -21,6 +24,7 @@ export const TOOL_LABELS_CLIENT: Record<string, string> = {
 
 export const TOOL_DESCRIPTIONS_CLIENT: Record<string, string> = {
   read: "读取工作区内的文件",
+  [PLAN_TOOL_NAME]: "维护复杂任务的步骤清单与完成进度",
   write: "写入或覆盖文件",
   edit: "按唯一原文片段修改文件",
   bash: "在工作区内执行终端命令",

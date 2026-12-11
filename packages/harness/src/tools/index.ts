@@ -1,4 +1,5 @@
 export { createReadTool } from "./read.ts";
+export { createPlanTool, type PlanStep, type PlanStepStatus } from "./plan.ts";
 export { createWriteTool } from "./write.ts";
 export { createEditTool } from "./edit.ts";
 export { createBashTool } from "./bash.ts";

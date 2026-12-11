@@ -23,6 +23,7 @@ import {
   type CodeAgentSessionStore,
 } from "@hl/code-agents";
 import type { CodeAgentProvider, HostEvent, WorkspaceEnvironment } from "@hl/protocol";
+import { PLAN_TOOL_NAME } from "@hl/protocol";
 import type { ConversationState, RuntimeOptions } from "../manager.ts";
 import { codeAgentEnvForBot } from "./code-agent-api.ts";
 import type { ModelEntry } from "../settings.ts";
@@ -390,6 +391,9 @@ export function createRuntime(ctx: RuntimeCtx, options: RuntimeOptions): AgentRu
             ...new Set([
               ...enabledTools,
               "workspace_file_link",
+              // 计划工具是复杂任务的执行基础设施，与 workspace_file_link 一样常驻，
+              // 避免历史 Bot 保存的显式白名单把它静默挡掉（设置页可开关其余工具）。
+              PLAN_TOOL_NAME,
               ...mcpTools.map((tool) => tool.name),
               ...codeTools.map((tool) => tool.name),
             ]),

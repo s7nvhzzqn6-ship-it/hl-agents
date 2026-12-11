@@ -11,6 +11,7 @@ import type {
   TurnView,
   WorkspaceEnvironment,
 } from "@hl/protocol";
+import { normalizePlan, summarizePlanArgs } from "@hl/protocol";
 import type { BotRegistry } from "../bots.ts";
 import { HttpError } from "./errors.ts";
 import { BotSettingsStore, type BotSettings } from "../settings.ts";
@@ -376,6 +377,9 @@ export function applyEvent(ctx: ConversationCtx, state: ConversationState, turn:
         if (typeof loadedSkill === "string" && /^[A-Za-z0-9][A-Za-z0-9._-]{1,63}$/.test(loadedSkill)) {
           tool.skill = loadedSkill;
         }
+        // update_plan 写入的计划快照：整体覆盖，界面据此展示分步进度
+        const plan = normalizePlan(event.result.meta?.plan);
+        if (plan) turn.plan = plan;
       }
       // 执行手会返回本轮改动的文件列表；只对委托产生的 Turn 记录，
       // 委托回填时可直接给下载链接，不依赖目标 Bot 是否主动调用 workspace_file_link。
@@ -465,6 +469,8 @@ function summarizeTool(name: string, args: string): string {
       // 保留命令原始换行与完整内容（前端按代码块渲染）
       return parsed.command.trim().slice(0, 800);
     }
+    const planSummary = summarizePlanArgs(name, args);
+    if (planSummary !== undefined) return planSummary;
     for (const key of ["path", "query", "url", "name"]) {
       if (typeof parsed[key] === "string") return String(parsed[key]).slice(0, 300);
     }

@@ -13,7 +13,7 @@ import ReactMarkdown, { type Components } from "react-markdown";
 import rehypeHighlight from "rehype-highlight";
 import remarkGfm from "remark-gfm";
 import type {
-  BotAvatarColor, BotAvatarShape, BotAvatarStyle, BotSummary, TurnView, } from "@hl/protocol";
+  BotAvatarColor, BotAvatarShape, BotAvatarStyle, BotSummary, PlanView, TurnView, } from "@hl/protocol";
 import { api, ApiError } from "../../core/index.ts";
 import { ResizablePanel } from "../dialog-resize.tsx";
 import { AvatarPicker } from "../avatar-picker.tsx";
@@ -976,6 +976,54 @@ export function BotPanelDialog({
   );
 }
 
+function PlanBlock({ plan }: { plan: PlanView }) {
+  const total = plan.steps.length;
+  const done = plan.steps.filter((step) => step.status === "done").length;
+  return (
+    <div className="mb-2 rounded-xl border border-black/[0.07] bg-black/[0.015] px-3 py-2.5">
+      <div className="mb-1.5 flex items-center justify-between gap-3 text-[11.5px] text-zinc-500">
+        <span>执行计划</span>
+        <span className="tabular-nums">
+          {done}/{total} 完成
+        </span>
+      </div>
+      <ol className="flex flex-col gap-1">
+        {plan.steps.map((step, index) => (
+          <li key={index} className="flex items-start gap-2 text-[13px] leading-5">
+            <span
+              className={
+                "mt-[3px] flex h-3.5 w-3.5 shrink-0 items-center justify-center rounded-full border text-[10px] " +
+                (step.status === "done"
+                  ? "border-emerald-500/50 bg-emerald-500/15 text-emerald-700"
+                  : step.status === "in_progress"
+                    ? "border-amber-500/60 bg-amber-500/15 text-amber-700"
+                    : "border-black/[0.14] text-transparent")
+              }
+              aria-hidden="true"
+            >
+              {step.status === "done" ? "✓" : step.status === "in_progress" ? "…" : ""}
+            </span>
+            <span
+              className={
+                step.status === "done"
+                  ? "text-zinc-400 line-through"
+                  : step.status === "in_progress"
+                    ? "font-medium text-zinc-900"
+                    : "text-zinc-700"
+              }
+            >
+              {step.text}
+              <span className="sr-only">
+                {step.status === "done" ? "（已完成）" : step.status === "in_progress" ? "（进行中）" : "（待办）"}
+              </span>
+            </span>
+          </li>
+        ))}
+      </ol>
+    </div>
+  );
+}
+
 function TurnBlockView({
   turn,
   botId,
@@ -1229,6 +1277,8 @@ function TurnBlockView({
               </button>
             ) : null}
           </div>
+
+          {turn.plan && turn.plan.steps.length > 0 ? <PlanBlock plan={turn.plan} /> : null}
 
           {replyText ? (
             <MarkdownBody
@@ -1591,6 +1641,11 @@ export function TurnDetailsDialog({
         </header>
 
         <div className="thin-scroll min-h-0 flex-1 overflow-y-auto px-5 py-4">
+          {turn.plan && turn.plan.steps.length > 0 ? (
+            <div className="mb-5">
+              <PlanBlock plan={turn.plan} />
+            </div>
+          ) : null}
           {thinkingLoading && !thinking ? (
             <p className="mb-5 text-[12px] text-zinc-500">正在读取思考过程…</p>
           ) : null}

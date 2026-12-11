@@ -6,7 +6,7 @@ import path from "node:path";
 import type { CompletionRequest, Provider, ProviderEvent } from "@hl/ai";
 import { FactStore, startWebServer } from "@hl/host";
 import type { RunningWebServer } from "@hl/host";
-import type { ServerEvent } from "@hl/protocol";
+import type { ConversationSnapshot, ServerEvent } from "@hl/protocol";
 import { FakeProvider } from "../../fixtures/fake-provider.ts";
 import {
   BOT,
@@ -116,6 +116,59 @@ describe("web e2e", { concurrency: 4 }, () => {
     server = await start(workspace, dataDir, new FakeProvider([]));
     const restored = await conversation(server, headers);
     assert.equal(restored.turns[0]?.status, "done");
+  } finally {
+    await server?.close().catch(() => undefined);
+    await rm(workspace, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 });
+  }
+});
+
+test("web: update_plan progress is stored on the turn", async () => {
+  const workspace = await mkdtemp(path.join(os.tmpdir(), "hl-web-plan-"));
+  const dataDir = path.join(workspace, "web");
+  let server: RunningWebServer | null = null;
+  try {
+    const provider = new FakeProvider([
+      [
+        {
+          type: "tool_call",
+          call: {
+            id: "call_plan",
+            name: "update_plan",
+            arguments: JSON.stringify({
+              steps: [
+                { text: "读取文件", status: "done" },
+                { text: "写报告", status: "in_progress" },
+              ],
+            }),
+          },
+        },
+        { type: "done", stopReason: "tool_use" },
+      ],
+      [{ type: "text", delta: "计划已更新" }, { type: "done", stopReason: "end" }],
+    ]);
+    server = await start(workspace, dataDir, provider);
+    const cookie = await authCookie(server);
+    const headers = { "Content-Type": "application/json", Cookie: cookie };
+    await fetch(server.url + BOT + "/turns", {
+      method: "POST",
+      headers,
+      body: JSON.stringify({ input: "列个计划", clientTurnId: "ct-plan" }),
+    });
+    await collectUntilTurnEnd(server.url + BOT + "/events?after=0", cookie);
+    const response = await fetch(server.url + BOT + "/conversation", { headers });
+    assert.equal(response.status, 200);
+    const snapshot = (await response.json()) as ConversationSnapshot;
+    const turn = snapshot.turns[0];
+    assert.equal(turn?.tools[0]?.name, "update_plan");
+    assert.equal(turn?.tools[0]?.state, "done");
+    assert.match(turn?.tools[0]?.preview ?? "", /1\/2 完成/);
+    assert.match(turn?.tools[0]?.summary ?? "", /进行中：写报告/);
+    assert.deepEqual(turn?.plan, {
+      steps: [
+        { text: "读取文件", status: "done" },
+        { text: "写报告", status: "in_progress" },
+      ],
+    });
   } finally {
     await server?.close().catch(() => undefined);
     await rm(workspace, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 });

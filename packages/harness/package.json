@@ -13,6 +13,7 @@
   "dependencies": {
     "@hl/agent-core": "workspace:*",
     "@hl/ai": "workspace:*",
+    "@hl/protocol": "workspace:*",
     "yaml": "^2.9.1"
   }
 }

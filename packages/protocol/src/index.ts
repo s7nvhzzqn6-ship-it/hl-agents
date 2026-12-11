@@ -143,6 +143,75 @@ export interface TurnFileView {
 
 export type TurnStatus = "running" | "done" | "interrupted" | "failed" | "aborted";
 
+/** update_plan 工具名：工具注册、宿主白名单与客户端标签共用 */
+export const PLAN_TOOL_NAME = "update_plan";
+
+/** 计划步数与单步文本上限：工具校验与展示层解析共用，避免两边漂移 */
+export const PLAN_MAX_STEPS = 12;
+export const PLAN_MAX_STEP_CHARS = 200;
+
+/** 任务计划中的单步状态 */
+export type PlanStepStatus = "pending" | "in_progress" | "done";
+
+export interface PlanStepView {
+  text: string;
+  status: PlanStepStatus;
+}
+
+/** 复杂任务的分步计划；由 update_plan 工具写入，随 Turn 持久化 */
+export interface PlanView {
+  steps: PlanStepView[];
+}
+
+/**
+ * 从工具 meta.plan 解析可展示的计划快照。
+ * 服务端与客户端共用，避免两边对 status 的容错规则漂移；结构不合法时返回 undefined。
+ */
+export function normalizePlan(value: unknown): PlanView | undefined {
+  if (!value || typeof value !== "object") return undefined;
+  const raw = (value as { steps?: unknown }).steps;
+  if (!Array.isArray(raw)) return undefined;
+  const steps: PlanStepView[] = [];
+  for (const item of raw.slice(0, PLAN_MAX_STEPS)) {
+    if (typeof item !== "object" || item === null) continue;
+    const step = item as { text?: unknown; status?: unknown };
+    const text = typeof step.text === "string" ? step.text.trim().slice(0, PLAN_MAX_STEP_CHARS) : "";
+    if (!text) continue;
+    steps.push({
+      text,
+      status: step.status === "done" || step.status === "in_progress" ? step.status : "pending",
+    });
+  }
+  return steps.length > 0 ? { steps } : undefined;
+}
+
+/**
+ * 从 update_plan 的原始参数生成工具摘要；不属于该工具或参数不可用时返回 undefined。
+ * 宿主与客户端共用，避免两处摘要规则漂移。
+ */
+export function summarizePlanArgs(name: string, args: string): string | undefined {
+  if (name !== PLAN_TOOL_NAME) return undefined;
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(args);
+  } catch {
+    return undefined;
+  }
+  if (typeof parsed !== "object" || parsed === null) return undefined;
+  const raw = (parsed as { steps?: unknown }).steps;
+  if (!Array.isArray(raw)) return undefined;
+  const steps = raw.slice(0, PLAN_MAX_STEPS);
+  const at = (step: unknown, key: string): unknown =>
+    typeof step === "object" && step !== null ? (step as Record<string, unknown>)[key] : undefined;
+  const done = steps.filter((step) => at(step, "status") === "done").length;
+  const current = steps.find((step) => at(step, "status") === "in_progress");
+  const currentText = at(current, "text");
+  if (typeof currentText === "string" && currentText.trim()) {
+    return `${done}/${steps.length} 完成 · 进行中：${currentText.trim().slice(0, 60)}`;
+  }
+  return `${done}/${steps.length} 完成`;
+}
+
 export interface TurnView {
   id: string;
   botId: string;
@@ -168,6 +237,8 @@ export interface TurnView {
   user: MessageView;
   assistant?: MessageView;
   tools: ToolView[];
+  /** 本轮的分步计划；update_plan 每次调用覆盖最近一次快照 */
+  plan?: PlanView;
   /** 本轮产出、可在页面上直接下载的文件（@ 委托结果会带上） */
   files?: TurnFileView[];
 }

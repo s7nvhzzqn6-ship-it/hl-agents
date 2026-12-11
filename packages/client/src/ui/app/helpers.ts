@@ -6,6 +6,7 @@ import type {
   TurnView,
   WorkspaceEnvironment,
 } from "@hl/protocol";
+import { normalizePlan, summarizePlanArgs } from "@hl/protocol";
 import type { GrokPhase } from "../bot-avatar.tsx";
 
 export type Connection = "connecting" | "open" | "reconnecting";
@@ -281,8 +282,10 @@ export function applyRun(turn: TurnView, event: RunPayload): TurnView {
     };
   }
   if (event.type === "tool_result") {
+    const plan = normalizePlan(event.result.meta?.plan);
     return {
       ...turn,
+      plan: plan ?? turn.plan,
       tools: turn.tools.map((tool) =>
         tool.callId === event.call.id
           ? {
@@ -343,6 +346,8 @@ export function summarize(name: string, args: string): string {
     if (name === "bash" && typeof parsed.command === "string") {
       return parsed.command.replace(/\s+/g, " ").slice(0, 100);
     }
+    const planSummary = summarizePlanArgs(name, args);
+    if (planSummary !== undefined) return planSummary;
     if (typeof parsed.title === "string" && typeof parsed.message === "string") {
       return (parsed.title + "：" + parsed.message).slice(0, 100);
     }

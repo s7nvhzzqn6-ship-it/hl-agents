@@ -98,7 +98,10 @@ function lastTurnOf(state: ConversationState): BotLastTurn | undefined {
   return undefined;
 }
 
-/** 该 Bot 可选的全部工具（含协作/管理工具） */
+/**
+ * 该 Bot 可选的全部工具（含协作/管理工具）。
+ * update_plan 由 runtime 白名单常驻启用、不提供开关，因此不列入这里。
+ */
 function availableToolsFor(ctx: Ctx, botId: string): ToolSummary[] {
   const core = [
     { name: "read", risk: "read", description: "读取文件" },
