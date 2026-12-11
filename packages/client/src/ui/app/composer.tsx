@@ -254,6 +254,7 @@ export function Composer({
               ) : null}
               <div className="rounded-[24px]">
                 <textarea
+                  data-testid="composer-input"
                   ref={inputRef}
                   value={input}
                   aria-label={active ? "插话内容" : "给 " + bot.name + " 发消息"}

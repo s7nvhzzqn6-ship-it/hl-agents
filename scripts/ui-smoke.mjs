@@ -69,9 +69,9 @@ page.on("console", (message) => {
 });
 try {
   await page.goto(server.bootstrapUrl, { waitUntil: "domcontentloaded" });
-  await page.locator("textarea").waitFor({ timeout: 10_000 });
-  await page.locator("textarea").fill("hi");
-  await page.locator("textarea").press("Enter");
+  await page.getByTestId("composer-input").waitFor({ timeout: 10_000 });
+  await page.getByTestId("composer-input").fill("hi");
+  await page.getByTestId("composer-input").press("Enter");
   await page.waitForFunction(
     () => document.body.innerText.includes("hello from fake UI"),
     undefined,
@@ -141,10 +141,10 @@ try {
   await page.waitForTimeout(150);
 
   // —— 输入历史：↑ 召回上一条，↓ 回到草稿 ——
-  await page.locator("textarea").press("ArrowUp");
-  const recalled = await page.locator("textarea").inputValue();
-  await page.locator("textarea").press("ArrowDown");
-  const restored = await page.locator("textarea").inputValue();
+  await page.getByTestId("composer-input").press("ArrowUp");
+  const recalled = await page.getByTestId("composer-input").inputValue();
+  await page.getByTestId("composer-input").press("ArrowDown");
+  const restored = await page.getByTestId("composer-input").inputValue();
   const history = { up: recalled, down: restored };
 
   // —— 长期记忆：从主界面「更多」入口打开，确认事实与时间线面板可用 ——
@@ -153,7 +153,7 @@ try {
   await page.locator('[data-testid="memory-page"]').waitFor({ timeout: 10_000 });
   const memory = {
     stats: await page.getByText("待整合").first().isVisible(),
-    timeline: await page.getByRole("button", { name: "情景时间线" }).isVisible(),
+    timeline: await page.getByRole("tab", { name: "情景时间线" }).isVisible(),
     hint: await page.getByText("还没有长期事实").first().isVisible().catch(() => false),
     content: false,
   };
@@ -161,7 +161,7 @@ try {
   memory.content = await page.getByText("渲染预览").isVisible();
   await page.screenshot({ path: "/tmp/hl-web-memory.png" });
   await page.getByRole("button", { name: "对话", exact: true }).click();
-  await page.locator("textarea").waitFor({ timeout: 10_000 });
+  await page.getByTestId("composer-input").waitFor({ timeout: 10_000 });
 
   // —— 附件上传：真实点击回形针，确认文件选择器、上传与图片预览 ——
   const chooserPromise = page.waitForEvent("filechooser", { timeout: 5_000 });
@@ -180,8 +180,8 @@ try {
   await page.getByRole("button", { name: "移除 smoke.png" }).click();
   await page.screenshot({ path: "/tmp/hl-web-upload.png" });
 
-  await page.locator("textarea").fill("xss");
-  await page.locator("textarea").press("Enter");
+  await page.getByTestId("composer-input").fill("xss");
+  await page.getByTestId("composer-input").press("Enter");
   await page.waitForFunction(() => document.body.innerText.includes("safe"), undefined, {
     timeout: 10_000,
   });
@@ -221,10 +221,12 @@ try {
   await page.waitForFunction(() => document.body.innerText.includes("调研一下竞品"), undefined, {
     timeout: 10_000,
   });
-  // 等正向委托完成（主 Bot 生成结论）后再发反向，避免 TURN_BUSY
-  await page.waitForFunction(() => document.body.innerText.includes("委托结论：已完成"), undefined, {
-    timeout: 15_000,
-  });
+  // 等正向委托完成：结果回填的是目标 Bot 的完整回复，不再有二次摘要模型调用。
+  await page.waitForFunction(
+    () => document.body.innerText.includes("研究结论：竞品 A 领先"),
+    undefined,
+    { timeout: 15_000 },
+  );
   // 反向：研究助手 @ 主 Bot，主 Bot 侧应出现 forwardedBy 记录
   await page.evaluate(async (botId) => {
     await fetch("/api/bots/" + botId + "/turns", {
@@ -282,10 +284,10 @@ try {
   await page.waitForTimeout(150);
   sidebar.groupCollapsed = (await aside.getByText("研究助手").count()) === 0;
   await aside.getByRole("button", { name: /研究组/ }).click();
-  await aside.getByRole("button", { name: /其他 BOT/ }).click();
+  await aside.getByRole("button", { name: /其他 Bot/i }).click();
   await page.waitForTimeout(150);
   sidebar.otherCollapsed = !(await searchBox.isVisible().catch(() => false));
-  await aside.getByRole("button", { name: /其他 BOT/ }).click();
+  await aside.getByRole("button", { name: /其他 Bot/i }).click();
   await page.waitForTimeout(150);
 
   // —— 知识库独立页面：入口、说明、导出、新建与注入索引 ——
@@ -329,31 +331,32 @@ try {
   await page.waitForTimeout(500);
   vault.created = await page.getByText("smoke 登录").first().isVisible();
   vault.masked = await page.getByText("••••••••").first().isVisible();
-  await page.getByRole("button", { name: "对话", exact: true }).click();
-  vault.back = await page.locator("textarea").isVisible();
+  // 保管库嵌在设置弹窗里，返回对话要点弹窗头部的关闭按钮（遮罩也叫「关闭设置」）
+  await page.locator('[role="dialog"][aria-label="设置"] button.dialog-close-icon').click();
+  vault.back = await page.getByTestId("composer-input").isVisible();
   await page.screenshot({ path: "/tmp/hl-web-vault.png" });
 
   // —— Skills：全局设置入口、安装区与本地目录 ——
   await page.getByText("全局设置", { exact: true }).click();
   await page.getByRole("button", { name: "Skills", exact: true }).click();
   await page.locator('[data-testid="skills-page"]').waitFor({ timeout: 10_000 });
-  await page.getByText("本地扫描目录", { exact: true }).waitFor({ timeout: 10_000 });
+  await page.getByText(/本地扫描目录/).first().waitFor({ timeout: 10_000 });
   const skills = {
     page: true,
     install: await page.getByText("安装技能", { exact: true }).isVisible(),
-    localDirs: await page.getByText("本地扫描目录", { exact: true }).isVisible(),
+    localDirs: await page.getByText(/本地扫描目录/).first().isVisible(),
     empty: await page.getByText("没有匹配的技能").isVisible(),
   };
   await page.screenshot({ path: "/tmp/hl-web-skills.png" });
 
-  // 回归：从 Skills 直接切到连接器，整屏页面必须互斥，不能两层堆叠
-  await page.getByText("全局设置", { exact: true }).click();
+  // 回归：从 Skills 直接切到连接器，整屏页面必须互斥，不能两层同时可见
   await page.getByRole("button", { name: "连接器", exact: true }).click();
   await page.locator('[data-testid="connectors-page"]').waitFor({ timeout: 10_000 });
-  const stackedSkills = await page.locator('[data-testid="skills-page"]').count();
-  if (stackedSkills !== 0) throw new Error("页面堆叠：切换到连接器后 Skills 仍然存在");
-  await page.locator('button[aria-label="关闭 连接器"]').click();
-  const skillsBack = await page.locator("textarea").isVisible();
+  const stackedSkills = await page.locator('[data-testid="skills-page"]').isVisible();
+  if (stackedSkills) throw new Error("页面堆叠：切换到连接器后 Skills 仍然可见");
+  // 资源分区嵌在设置弹窗里，返回对话要关掉弹窗
+  await page.locator('[role="dialog"][aria-label="设置"] button.dialog-close-icon').click();
+  const skillsBack = await page.getByTestId("composer-input").isVisible();
 
   // —— 全局设置 → MCP：管理页（添加卡、配置来源、server 卡片） ——
   await page.getByText("全局设置", { exact: true }).click();
@@ -376,14 +379,14 @@ try {
   await page.getByRole("button", { name: "添加示例", exact: true }).click();
   await page.getByText("已添加并启用示例 server demo", { exact: false }).waitFor({ timeout: 20_000 });
   const mcpDemo = await page.getByText("demo", { exact: true }).first().isVisible();
-  await page.locator('button[aria-label="关闭 MCP"]').click();
-  const mcpPageBack = await page.locator("textarea").isVisible();
+  await page.locator('[role="dialog"][aria-label="设置"] button.dialog-close-icon').click();
+  const mcpPageBack = await page.getByTestId("composer-input").isVisible();
 
   // —— Bot 配置 → MCP：按 server 选择与工具开关 ——
   await page.locator('button[aria-label^="配置 "]').first().click({ force: true });
   const mcpDialog = page.getByRole("dialog", { name: "Bot 配置" });
   await mcpDialog.waitFor({ timeout: 10_000 });
-  await mcpDialog.getByRole("button", { name: "MCP", exact: true }).click();
+  await mcpDialog.getByRole("tab", { name: "MCP", exact: true }).click();
   await mcpDialog.getByText("MCP server", { exact: true }).waitFor({ timeout: 10_000 });
   const mcp = {
     tab: await mcpDialog.getByText("MCP server", { exact: true }).isVisible(),
@@ -397,7 +400,7 @@ try {
   };
   await page.screenshot({ path: "/tmp/hl-web-mcp.png" });
   await mcpDialog.getByRole("button", { name: "关闭", exact: true }).click();
-  const mcpBack = await page.locator("textarea").isVisible();
+  const mcpBack = await page.getByTestId("composer-input").isVisible();
 
   // —— 全局设置 → 连接器：管理页 ——
   await page.getByText("全局设置", { exact: true }).click();
@@ -417,8 +420,8 @@ try {
     bridgeId: connectorText.includes("-ConnectorId windows-notify"),
   };
   await page.screenshot({ path: "/tmp/hl-web-connectors.png" });
-  await page.locator('button[aria-label="关闭 连接器"]').click();
-  const connectorsBack = await page.locator("textarea").isVisible();
+  await page.locator('[role="dialog"][aria-label="设置"] button.dialog-close-icon').click();
+  const connectorsBack = await page.getByTestId("composer-input").isVisible();
 
   // —— 定时任务页 → 工作流：无侧栏入口、模板空状态、返回定时任务 ——
   await page.getByRole("button", { name: "更多", exact: true }).click();
@@ -468,7 +471,7 @@ try {
       await page.locator('[data-testid="scheduled-task-bot-auto"]').innerText()
     ).includes("当前 Bot");
     await page.locator('[data-testid="scheduled-task-name"]').fill("UI 冒烟任务");
-    await page.locator("textarea").last().fill("定时看看今日股票");
+    await page.getByRole("dialog", { name: "新建定时任务" }).locator("textarea").fill("定时看看今日股票");
     const nowPlus = new Date(Date.now() + 60_000);
     const pad = (value) => String(value).padStart(2, "0");
     await page.locator('input[type="time"]').fill(
@@ -487,7 +490,7 @@ try {
   scheduled.runsTab = await page.getByText("还没有运行记录").isVisible();
   await page.screenshot({ path: "/tmp/hl-web-scheduled.png" });
   await page.locator('button[aria-label="关闭 定时任务"]').click();
-  scheduled.back = await page.locator("textarea").isVisible();
+  scheduled.back = await page.getByTestId("composer-input").isVisible();
 
   // —— 全局设置 → 模型：分组列表、弹窗添加、供应商自动填充 ——
   await page.getByText("全局设置", { exact: true }).click();
@@ -529,7 +532,7 @@ try {
   await page.locator('button[aria-label^="配置 "]').first().click({ force: true });
   const connectorDialog = page.getByRole("dialog", { name: "Bot 配置" });
   await connectorDialog.waitFor({ timeout: 10_000 });
-  await connectorDialog.getByRole("button", { name: "连接器", exact: true }).click();
+  await connectorDialog.getByRole("tab", { name: "连接器", exact: true }).click();
   const connectorBotTab = await connectorDialog
     .getByText("选择该 Bot 可用的连接器", { exact: false })
     .isVisible();
@@ -636,7 +639,7 @@ try {
     return res.status;
   });
   await page.reload({ waitUntil: "domcontentloaded" });
-  await page.locator("textarea").waitFor({ timeout: 10_000 });
+  await page.getByTestId("composer-input").waitFor({ timeout: 10_000 });
   const modelChip = page.locator('button[aria-label="模型与思考强度"]');
   await modelChip.hover();
   const modelInfo = page.getByRole("dialog", { name: "模型详情" });
@@ -692,7 +695,7 @@ try {
 
   await page.setViewportSize({ width: 390, height: 844 });
   await page.reload({ waitUntil: "domcontentloaded" });
-  await page.locator("textarea").waitFor({ timeout: 10_000 });
+  await page.getByTestId("composer-input").waitFor({ timeout: 10_000 });
   const mobile = await page.evaluate(() => ({
     overflowX: document.documentElement.scrollWidth > window.innerWidth + 1,
     textareaVisible: !!document.querySelector("textarea")?.getBoundingClientRect().height,
