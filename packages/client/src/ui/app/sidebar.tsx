@@ -115,9 +115,12 @@ export function Sidebar({
       >
         <div className="titlebar desktop-drag flex shrink-0 items-center gap-2 px-3">
           {!rail ? (
-            <span className="sidebar-label min-w-0 flex-1 truncate">
-              Bots
-            </span>
+            <div className="flex min-w-0 flex-1 items-center gap-2">
+              <span className="flex h-5 w-5 shrink-0 items-center justify-center rounded-md border border-black/[0.08] bg-black/[0.04] text-[10px] font-semibold text-zinc-700">
+                hl
+              </span>
+              <span className="sidebar-label min-w-0 truncate">HL Agents</span>
+            </div>
           ) : null}
           <button
             type="button"

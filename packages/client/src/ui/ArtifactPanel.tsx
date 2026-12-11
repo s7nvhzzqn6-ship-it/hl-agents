@@ -395,6 +395,24 @@ export function ArtifactPanel({
       ) : null}
 
       <header className="shrink-0 border-b border-black/[0.06] bg-[#fbfbfa]">
+        <div className="flex h-[52px] items-center justify-between gap-2 px-3">
+          <div className="flex min-w-0 items-center gap-2">
+            <FolderIcon size={14} className="shrink-0 text-zinc-500" />
+            <span className="truncate text-[13px] font-semibold text-zinc-900">产物</span>
+            <span className="shrink-0 rounded-full bg-black/[0.05] px-1.5 text-[11px] leading-5 tabular-nums text-zinc-500">
+              {allFiles.length}
+            </span>
+          </div>
+          <button
+            type="button"
+            className={iconButton + " shrink-0"}
+            title="关闭产物预览"
+            aria-label="关闭产物预览"
+            onClick={handleClose}
+          >
+            <XIcon size={14} />
+          </button>
+        </div>
         <div className="flex items-center gap-1 px-2 pt-1.5">
           <button
             type="button"
@@ -440,18 +458,16 @@ export function ArtifactPanel({
               );
             })}
           </div>
-          <button
-            type="button"
-            className={iconButton + " shrink-0"}
-            title="添加产物"
-            aria-label="添加产物"
-            onClick={() => setPickerOpen((value) => !value)}
-          >
-            <PlusIcon size={13} />
-          </button>
           <div className="relative shrink-0">
-            <button type="button" className={iconButton} title="关闭产物预览" aria-label="关闭产物预览" onClick={handleClose}>
-              <XIcon size={14} />
+            <button
+              type="button"
+              className={iconButton + " shrink-0"}
+              title="添加产物"
+              aria-label="添加产物"
+              aria-expanded={pickerOpen}
+              onClick={() => setPickerOpen((value) => !value)}
+            >
+              <PlusIcon size={13} />
             </button>
             {pickerOpen ? (
               <div className="thin-scroll absolute right-0 top-full z-10 mt-1 max-h-64 w-72 overflow-auto rounded-xl border border-black/[0.08] bg-white p-1.5 shadow-xl">

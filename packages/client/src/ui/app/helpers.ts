@@ -398,6 +398,16 @@ export function statusPillClass(phase: string): string {
   return "border-black/[0.08] bg-black/[0.03] text-zinc-500";
 }
 
+/** 标题栏的状态圆点：语义与状态胶囊一致，但只用一个小色点，不抢身份信息的视觉权重 */
+export function statusDotClass(phase: string): string {
+  if (phase === "thinking") return "bg-sky-500";
+  if (phase === "waiting") return "bg-amber-500";
+  if (phase === "blocked") return "bg-rose-500";
+  if (phase === "done") return "bg-emerald-500";
+  if (phase === "working") return "bg-zinc-500";
+  return "bg-zinc-400";
+}
+
 export type BotPresence = "online" | "busy" | "paused" | "offline" | "error";
 
 /** Bot 的在线状态：与服务断开即离线；其余按运行态区分忙碌 / 暂停 / 异常 */

@@ -15,7 +15,7 @@ import {
   newClientTurnId,
   pendingTurn,
   statusLabel,
-  statusPillClass,
+  statusDotClass,
   type PendingSend,
 } from "./app/helpers.ts";
 import { dialogChunks, pageChunks, preloadDialog, preloadPage, preloadUiChunks, type DialogKey, type PageKey } from "./app/chunk-preload.ts";
@@ -1157,31 +1157,27 @@ export function App() {
             <MenuIcon size={17} />
           </button>
 
-          <div className="relative shrink-0">
-            <div className="flex h-9 w-9 items-center justify-center rounded-full">
-              <BotAvatar
-                name={bot.name}
-                seed={bot.id}
-                avatar={bot.avatar}
-                phase={botPhase}
-                size={36}
-                animated
-              />
-            </div>
+          <div className="relative flex h-7 w-7 shrink-0 items-center justify-center rounded-full">
+            <BotAvatar
+              name={bot.name}
+              seed={bot.id}
+              avatar={bot.avatar}
+              phase={botPhase}
+              size={26}
+              animated
+            />
           </div>
 
-          <div className="min-w-[4.5rem] shrink-0 sm:min-w-0 sm:shrink">
-            <div className="flex items-center gap-2">
-              <h1 className="truncate text-[16px] font-semibold tracking-tight">{bot.name}</h1>
-              <span className="hidden sm:inline-flex">
-                <span className={"status-pill " + statusPillClass(botPhase)}>
-                  {statusLabel(botPhase)}
-                </span>
-              </span>
-            </div>
-            <p className="hidden truncate text-[13px] text-zinc-500 sm:block">
-              持续对话
-            </p>
+          <div className="flex min-w-0 shrink items-center gap-2">
+            <h1 className="truncate text-[13.5px] font-semibold tracking-tight text-zinc-900">
+              {bot.name}
+            </h1>
+            <span
+              role="img"
+              className={"status-dot shrink-0 " + statusDotClass(botPhase)}
+              title={statusLabel(botPhase)}
+              aria-label={statusLabel(botPhase)}
+            />
           </div>
 
           <div
@@ -1196,7 +1192,7 @@ export function App() {
               onClick={() => setSearchOpen(true)}
               aria-label="全局搜索"
               title="全局搜索（Ctrl / ⌘ K）"
-              className="flex h-8 w-8 items-center justify-center rounded-lg text-zinc-500 transition hover:bg-black/[0.05] hover:text-zinc-800 max-sm:h-10 max-sm:w-10"
+              className="flex h-7 w-7 items-center justify-center rounded-lg text-zinc-500 transition hover:bg-black/[0.05] hover:text-zinc-900 max-sm:h-9 max-sm:w-9"
             >
               <SearchIcon size={15} />
             </button>
@@ -1205,40 +1201,25 @@ export function App() {
               onClick={() => openHistory()}
               aria-label="历史对话"
               title="历史对话"
-              className="flex h-8 w-8 items-center justify-center rounded-lg text-zinc-500 transition hover:bg-black/[0.05] hover:text-zinc-800 max-sm:h-10 max-sm:w-10"
+              className="flex h-7 w-7 items-center justify-center rounded-lg text-zinc-500 transition hover:bg-black/[0.05] hover:text-zinc-900 max-sm:h-9 max-sm:w-9"
             >
               <ClockIcon size={15} />
             </button>
-            <span className="mx-0.5 h-5 w-px shrink-0 bg-black/[0.08]" aria-hidden="true" />
-            <button
-              type="button"
-              data-testid="toggle-artifact-panel"
-              onClick={toggleArtifactPanel}
-              aria-label={artifactWindowOpen ? "关闭产物预览面板" : "打开产物预览面板"}
-              aria-pressed={artifactWindowOpen}
-              title={artifactWindowOpen ? "关闭产物预览面板" : "打开产物预览面板"}
-              className={
-                "flex h-8 w-8 items-center justify-center rounded-lg transition max-sm:h-10 max-sm:w-10 " +
-                (artifactWindowOpen
-                  ? "bg-black/[0.07] text-zinc-900"
-                  : "text-zinc-500 hover:bg-black/[0.05] hover:text-zinc-800")
-              }
-            >
-              <PanelRightIcon size={16} />
-            </button>
+            <span className="mx-1 h-5 w-px shrink-0 bg-black/[0.08]" aria-hidden="true" />
             <button
               type="button"
               onClick={toggleBotPanel}
               aria-label="Bot 面板"
+              aria-pressed={botPanelOpen}
               title="Bot 面板"
               className={
-                "flex h-8 w-8 items-center justify-center rounded-lg transition max-sm:h-10 max-sm:w-10 " +
+                "flex h-7 w-7 items-center justify-center rounded-lg transition max-sm:h-9 max-sm:w-9 " +
                 (botPanelOpen
                   ? "bg-black/[0.07] text-zinc-900"
-                  : "text-zinc-500 hover:bg-black/[0.05] hover:text-zinc-800")
+                  : "text-zinc-500 hover:bg-black/[0.05] hover:text-zinc-900")
               }
             >
-              <ListChecksIcon size={16} />
+              <ListChecksIcon size={15} />
             </button>
             <div className="relative" ref={moreMenuRef}>
               <button
@@ -1251,7 +1232,7 @@ export function App() {
                 aria-expanded={moreOpen}
                 aria-controls={moreOpen ? "app-more-menu" : undefined}
                 className={
-                  "flex h-8 w-8 items-center justify-center rounded-lg transition max-sm:h-10 max-sm:w-10 " +
+                  "flex h-7 w-7 items-center justify-center rounded-lg transition max-sm:h-9 max-sm:w-9 " +
                   (moreOpen
                     ? "bg-black/[0.07] text-zinc-900"
                     : "text-zinc-500 hover:bg-black/[0.05] hover:text-zinc-800")
@@ -1314,7 +1295,24 @@ export function App() {
                 </div>
               ) : null}
             </div>
+            <button
+              type="button"
+              data-testid="toggle-artifact-panel"
+              onClick={toggleArtifactPanel}
+              aria-label={artifactWindowOpen ? "关闭产物预览面板" : "打开产物预览面板"}
+              aria-pressed={artifactWindowOpen}
+              title={artifactWindowOpen ? "关闭产物预览面板" : "打开产物预览面板"}
+              className={
+                "flex h-7 w-7 items-center justify-center rounded-lg transition max-sm:h-9 max-sm:w-9 " +
+                (artifactWindowOpen
+                  ? "bg-black/[0.07] text-zinc-900"
+                  : "text-zinc-500 hover:bg-black/[0.05] hover:text-zinc-900")
+              }
+            >
+              <PanelRightIcon size={15} />
+            </button>
           </div>
+          <span className="mx-1 h-5 w-px shrink-0 bg-black/[0.08]" aria-hidden="true" />
           <WindowControls />
         </header>
 
