@@ -1968,11 +1968,13 @@ export function CopyButton({ text }: { text: string }) {
 
 export function EmptyState({
   bot,
+  workspaceName,
   onPrompt,
   onOpenHistory,
   children,
 }: {
   bot: BotSummary;
+  workspaceName?: string;
   onPrompt: (text: string) => void;
   onOpenHistory?: () => void;
   children: React.ReactNode;
@@ -1981,25 +1983,45 @@ export function EmptyState({
   return (
     <div className="flex min-h-0 flex-1 flex-col items-center justify-center px-4 pb-8 pt-4 text-center sm:pb-12 sm:pt-6">
       <div className="flex flex-col items-center">
-        <BotAvatar
-          name={bot.name}
-          seed={bot.id}
-          avatar={bot.avatar}
-          phase={displayPhaseOf(bot)}
-          size={56}
-          animated
-        />
-        <h2 className="mt-6 text-[28px] font-semibold leading-tight tracking-[-0.02em] text-zinc-900 sm:text-[32px]">
-          有什么可以帮你？
+        <svg
+          viewBox="0 0 120 92"
+          aria-hidden="true"
+          className="h-[92px] w-[120px] text-zinc-700"
+          fill="none"
+        >
+          <path
+            d="M31 70c-12 0-21-9-21-20 0-10 8-18 18-19 4-13 16-21 30-21 15 0 27 10 30 23 10 0 18 8 18 18 0 11-9 19-20 19H31z"
+            stroke="currentColor"
+            strokeWidth="2.6"
+            strokeLinejoin="round"
+          />
+          <circle cx="48" cy="47" r="2.8" fill="currentColor" />
+          <circle cx="70" cy="47" r="2.8" fill="currentColor" />
+          <path
+            d="M46 70c-1 5-4 7-8 6M70 70c1 5 4 7 8 6"
+            stroke="currentColor"
+            strokeWidth="2.2"
+            strokeLinecap="round"
+          />
+          <path
+            d="M93 24l6-4M96 33l7-2M94 16l3-6"
+            stroke="currentColor"
+            strokeWidth="2.2"
+            strokeLinecap="round"
+          />
+        </svg>
+        <h2 className="mt-7 text-[28px] font-medium leading-tight tracking-[-0.02em] text-zinc-900 sm:text-[34px]">
+          今天想在{" "}
+          <span className="border-b border-dotted border-zinc-500 pb-0.5">
+            {workspaceName ?? bot.name}
+          </span>{" "}
+          里做点什么？
         </h2>
-        <p className="mt-2 text-[14px] text-zinc-500">
-          {bot.name} · 持续对话，历史自动压缩成摘要
-        </p>
         {onOpenHistory ? (
           <button
             type="button"
             onClick={onOpenHistory}
-            className="mt-2 text-[12px] text-[var(--link)] underline-offset-2 hover:underline"
+            className="mt-3 text-[12px] text-[var(--link)] underline-offset-2 hover:underline"
           >
             查看完整历史对话 →
           </button>

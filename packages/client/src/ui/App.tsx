@@ -1,5 +1,5 @@
 import { Suspense, lazy, memo, useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
-import type { BotSummary, ConversationSnapshot, SearchHit, TurnView, WebMeta } from "@hl/protocol";
+import type { BotSummary, ConversationSnapshot, SearchHit, TurnView, WebMeta, WorkspaceTreeView } from "@hl/protocol";
 import { type BotAvatarStyle } from "@hl/protocol";
 import { api, ApiError, openConversationStream } from "../core/index.ts";
 import { BotAvatar } from "./bot-avatar.tsx";
@@ -36,6 +36,12 @@ import {
 import type { BotSettingsTab } from "./bot-settings-dialog.tsx";
 import { ArtifactPanel } from "./ArtifactPanel.tsx";
 import { BrowserPanel } from "./BrowserPanel.tsx";
+import {
+  INITIAL_WORKSPACE_TABS,
+  WorkspacePanel,
+  type TabKind,
+  type WorkspaceTab,
+} from "./WorkspacePanel.tsx";
 import { artifactKey, botIdFromArtifactUrl, collectArtifacts, type ArtifactRef } from "./app/artifacts.ts";
 import { Composer } from "./app/composer.tsx";
 import { Sidebar } from "./app/sidebar.tsx";
@@ -108,6 +114,15 @@ export function App() {
   const [activeArtifactKey, setActiveArtifactKey] = useState<string | null>(null);
   // 面板默认展示产物清单，只有点具体文件时才打开预览 Tab
   const [artifactListView, setArtifactListView] = useState(false);
+  // 右侧工作区多标签面板：宽屏默认展开，窄屏保持收起
+  const [workspaceMode, setWorkspaceMode] = useState(() => window.innerWidth >= 1100);
+  const [workspaceOpen, setWorkspaceOpen] = useState(() => window.innerWidth >= 1100);
+  const [workspaceTabs, setWorkspaceTabs] = useState<WorkspaceTab[]>(INITIAL_WORKSPACE_TABS);
+  const [activeWorkspaceTabId, setActiveWorkspaceTabId] = useState<string | null>(null);
+  const [workspaceMaximized, setWorkspaceMaximized] = useState(false);
+  // 工作面板的真实文件树（宿主扫描工作区得到），宽屏面板可见时加载
+  const [workspaceTree, setWorkspaceTree] = useState<WorkspaceTreeView | null>(null);
+  const [workspaceTreeSeq, setWorkspaceTreeSeq] = useState(0);
   // 右侧原生浏览器面板（仅桌面端提供）
   const browserBridge = desktopBridge()?.browser;
   const [browserOpen, setBrowserOpen] = useState(false);
@@ -120,6 +135,8 @@ export function App() {
   useEffect(() => {
     if (!browserBridge) return;
     return browserBridge.onOpened(() => {
+      setWorkspaceMode(false);
+      setWorkspaceOpen(false);
       setArtifactWindowOpen(false);
       setBrowserOpen(true);
     });
@@ -819,6 +836,24 @@ export function App() {
 
   const allArtifacts = collectArtifacts(snapshot, activeTurns, olderTurns);
 
+  // 工作面板打开时拉取真实文件树；产物编辑保存后 refreshSnapshot 会间接刷新页面数据，
+  // 这里额外依赖 workspaceOpen，保证从收起态展开时拿到最新目录。
+  useEffect(() => {
+    if (!workspaceOpen) return;
+    let alive = true;
+    void api
+      .workspaceTree(botId)
+      .then((value) => {
+        if (alive) setWorkspaceTree(value);
+      })
+      .catch(() => {
+        if (alive) setWorkspaceTree(null);
+      });
+    return () => {
+      alive = false;
+    };
+  }, [botId, workspaceOpen, workspaceTreeSeq]);
+
   function openArtifact(file: ArtifactRef): void {
     const key = artifactKey(file);
     setArtifactTabs((current) =>
@@ -865,15 +900,71 @@ export function App() {
     }
   }
 
-  /** 顶栏预览面板开关：关闭时收起分栏，打开时先看清单，已有预览则恢复上次视图 */
-  function toggleArtifactPanel(): void {
-    if (artifactWindowOpen) {
-      setArtifactWindowOpen(false);
+  const workspaceTabSeq = useRef(1);
+
+  function newWorkspaceTabId(prefix: string): string {
+    workspaceTabSeq.current += 1;
+    return prefix + "-" + workspaceTabSeq.current;
+  }
+
+  /** 从「新建」标签里选择面板：就地把当前 new 标签转成目标面板。 */
+  function addWorkspaceTab(kind: TabKind, title: string): void {
+    const active = workspaceTabs.find((tab) => tab.id === activeWorkspaceTabId);
+    if (active?.kind === "new") {
+      setWorkspaceTabs((current) =>
+        current.map((tab) => (tab.id === active.id ? { ...tab, kind, title } : tab)),
+      );
       return;
     }
-    if (artifactTabs.length === 0) setArtifactListView(true);
+    const id = newWorkspaceTabId(kind);
+    setWorkspaceTabs((current) => [...current, { id, kind, title }]);
+    setActiveWorkspaceTabId(id);
+  }
+
+  function openWorkspaceFile(file: ArtifactRef): void {
+    const path = file.path;
+    const existing = workspaceTabs.find((tab) => tab.kind === "file" && tab.path === path);
+    if (existing) {
+      setActiveWorkspaceTabId(existing.id);
+      return;
+    }
+    const title = file.name || path.split("/").at(-1) || path;
+    const active = workspaceTabs.find((tab) => tab.id === activeWorkspaceTabId);
+    if (active?.kind === "new") {
+      setWorkspaceTabs((current) =>
+        current.map((tab) =>
+          tab.id === active.id ? { ...tab, kind: "file" as const, title, path } : tab,
+        ),
+      );
+      return;
+    }
+    const id = newWorkspaceTabId("file");
+    setWorkspaceTabs((current) => [...current, { id, kind: "file", title, path }]);
+    setActiveWorkspaceTabId(id);
+  }
+
+  function newWorkspaceTab(): void {
+    const id = newWorkspaceTabId("new");
+    setWorkspaceTabs((current) => [...current, { id, kind: "new", title: "新建" }]);
+    setActiveWorkspaceTabId(id);
+  }
+
+  function closeWorkspaceTab(id: string): void {
+    const next = workspaceTabs.filter((tab) => tab.id !== id);
+    setWorkspaceTabs(next);
+    if (id === activeWorkspaceTabId) setActiveWorkspaceTabId(next[0]?.id ?? null);
+  }
+
+  /** 顶栏工作区面板开关：与产物、原生浏览器面板互斥，避免右侧叠两层。 */
+  function toggleWorkspacePanel(): void {
+    if (workspaceOpen) {
+      setWorkspaceOpen(false);
+      return;
+    }
+    setWorkspaceMode(true);
+    setArtifactWindowOpen(false);
     closeBrowserPanel();
-    setArtifactWindowOpen(true);
+    setWorkspaceOpen(true);
   }
 
   /**
@@ -890,6 +981,8 @@ export function App() {
     setSettingsOpen(false);
     setBotSettingsId(null);
   }
+
+  const reservedSidebarWidth = sidebar.rail ? 60 : sidebar.sidebarWidth;
 
   /** 常驻页面的回调保持稳定，避免父级无关状态变化把整页重新渲染 */
   const closeActivePage = useCallback(() => setActivePage(null), []);
@@ -1073,6 +1166,7 @@ export function App() {
       contextUsage={snapshot?.contextUsage}
       panels={modelContext}
       openSettings={() => void openSettings()}
+      workspaceMode={workspaceMode}
     />
   );
 
@@ -1315,51 +1409,25 @@ export function App() {
                 </div>
               ) : null}
             </div>
-            <button
-              type="button"
-              data-testid="toggle-artifact-panel"
-              onClick={toggleArtifactPanel}
-              aria-label={artifactWindowOpen ? "关闭产物预览面板" : "打开产物预览面板"}
-              aria-pressed={artifactWindowOpen}
-              title={artifactWindowOpen ? "关闭产物预览面板" : "打开产物预览面板"}
-              className={
-                "flex h-7 w-7 items-center justify-center rounded-lg transition max-sm:h-9 max-sm:w-9 " +
-                (artifactWindowOpen
-                  ? "bg-black/[0.07] text-zinc-900"
-                  : "text-zinc-500 hover:bg-black/[0.05] hover:text-zinc-900")
-              }
-            >
-              <PanelRightIcon size={15} />
-            </button>
-            {browserBridge ? (
+            {workspaceOpen ? null : (
               <button
                 type="button"
-                data-testid="toggle-browser-panel"
-                onClick={() => {
-                  if (browserOpen) {
-                    closeBrowserPanel();
-                    return;
-                  }
-                  setArtifactWindowOpen(false);
-                  setBrowserOpen(true);
-                  void browserBridge.open();
-                }}
-                aria-label={browserOpen ? "关闭浏览器面板" : "打开浏览器面板"}
-                aria-pressed={browserOpen}
-                title={browserOpen ? "关闭浏览器面板" : "打开浏览器面板"}
-                className={
-                  "flex h-7 w-7 items-center justify-center rounded-lg text-[13px] transition max-sm:h-9 max-sm:w-9 " +
-                  (browserOpen
-                    ? "bg-black/[0.07] text-zinc-900"
-                    : "text-zinc-500 hover:bg-black/[0.05] hover:text-zinc-900")
-                }
+                data-testid="toggle-workspace-panel"
+                onClick={toggleWorkspacePanel}
+                aria-label="打开工作区面板"
+                title="打开工作区面板"
+                className="flex h-7 w-7 items-center justify-center rounded-lg text-zinc-500 transition hover:bg-black/[0.05] hover:text-zinc-900 max-sm:h-9 max-sm:w-9"
               >
-                ◉
+                <PanelRightIcon size={15} />
               </button>
-            ) : null}
+            )}
           </div>
-          <span className="mx-1 h-5 w-px shrink-0 bg-black/[0.08]" aria-hidden="true" />
-          <WindowControls />
+          {workspaceOpen ? null : (
+            <>
+              <span className="mx-1 h-5 w-px shrink-0 bg-black/[0.08]" aria-hidden="true" />
+              <WindowControls />
+            </>
+          )}
         </header>
 
         <div className="relative min-h-0 flex-1">
@@ -1376,6 +1444,9 @@ export function App() {
               {emptyChat ? (
                 <EmptyState
                   bot={bot}
+                  workspaceName={
+                    workspaceMode && workspaceTree?.root ? workspaceTree.root : bot.name
+                  }
                   onPrompt={(text) => composer.setInput(text)}
                   onOpenHistory={() => openHistory()}
                 >
@@ -1726,6 +1797,39 @@ export function App() {
         commands={composer.quickCommands}
         onChange={composer.updateQuickCommands}
       />
+      {workspaceOpen ? (
+        <WorkspacePanel
+          botId={botId}
+          files={allArtifacts}
+          tree={workspaceTree}
+          tabs={workspaceTabs}
+          activeId={activeWorkspaceTabId}
+          maximized={workspaceMaximized}
+          onOpenTab={addWorkspaceTab}
+          onOpenFile={openWorkspaceFile}
+          onSelectTab={setActiveWorkspaceTabId}
+          onNewTab={newWorkspaceTab}
+          onCloseTab={closeWorkspaceTab}
+          onToggleMaximized={() => setWorkspaceMaximized((value) => !value)}
+          onClosePanel={() => setWorkspaceOpen(false)}
+          reservedWidth={reservedSidebarWidth}
+          onReview={() =>
+            composer.setInput("请审查当前工作区最近的代码改动，指出问题并给出修复建议。")
+          }
+          onOpenBrowser={(url) => {
+            setWorkspaceOpen(false);
+            if (!browserBridge) return;
+            setBrowserOpen(true);
+            void browserBridge.open().then(() => {
+              if (url) void browserBridge.navigate(url);
+            });
+          }}
+          onSaved={() => {
+            setWorkspaceTreeSeq((value) => value + 1);
+            void refreshSnapshot();
+          }}
+        />
+      ) : null}
       {artifactWindowOpen ? (
         <ArtifactPanel
           files={artifactTabs}

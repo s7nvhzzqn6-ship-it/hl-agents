@@ -69,7 +69,7 @@ test("settings api: 全局设置校验、更新并落盘", async () => {
     assert.equal(baseline.status, 200);
     const before = baseline.json as SettingsView;
     assert.equal(before.model, "fake");
-    assert.equal(before.uiTheme, "light");
+    assert.equal(before.uiTheme, "dark");
     assert.ok(before.models.some((entry) => entry.name === "fake"));
 
     const invalid: Array<Record<string, unknown>> = [

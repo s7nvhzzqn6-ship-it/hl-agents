@@ -20,6 +20,7 @@ export function Composer({
   contextUsage,
   panels,
   openSettings,
+  workspaceMode = false,
 }: {
   composer: ComposerController;
   bot: BotSummary;
@@ -33,6 +34,7 @@ export function Composer({
   contextUsage: ContextUsageView | undefined;
   panels: ModelContextController;
   openSettings: () => void;
+  workspaceMode?: boolean;
 }) {
   const {
     input,
@@ -382,7 +384,9 @@ export function Composer({
                   placeholder={
                     active
                       ? "插话给 " + bot.name + "，当前任务不会中断…"
-                      : "给 " + bot.name + " 发消息…"
+                      : workspaceMode
+                        ? "随便问问"
+                        : "给 " + bot.name + " 发消息…"
                   }
                   className="thin-scroll max-h-48 min-h-[52px] w-full resize-none bg-transparent px-5 py-[15px] text-[16px] leading-7 text-zinc-900 placeholder:text-zinc-400 focus:outline-none"
                 />
@@ -411,6 +415,12 @@ export function Composer({
                     >
                       <MicIcon size={17} />
                     </button>
+                  ) : null}
+                  {workspaceMode ? (
+                    <div className="flex shrink-0 items-center gap-1.5 text-[12px] text-zinc-500">
+                      <span className="rounded-full bg-black/[0.04] px-2.5 py-1">智能体</span>
+                      <span className="rounded-full bg-black/[0.04] px-2.5 py-1">每次询问</span>
+                    </div>
                   ) : null}
 
                   <div className="ml-auto flex min-w-0 items-center gap-1.5">

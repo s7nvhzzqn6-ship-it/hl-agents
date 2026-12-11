@@ -51,8 +51,8 @@ export {
 } from "./install.ts";
 export type { InstallProgress, InstallResult, ProbeResult, UpdateProgress, UpdateResult } from "./install.ts";
 
-export { collectChanges, ensureGitRepo, isGitRepo, snapshotRepo } from "./git.ts";
-export type { RepoChanges, RepoSnapshot } from "./git.ts";
+export { collectChanges, ensureGitRepo, gitDiff, gitStatus, isGitRepo, snapshotRepo } from "./git.ts";
+export type { GitStatusChange, GitStatusResult, RepoChanges, RepoSnapshot } from "./git.ts";
 
 export { CodeAgentSessionStore } from "./session.ts";
 export type { StoredSession, StoredUsage } from "./session.ts";

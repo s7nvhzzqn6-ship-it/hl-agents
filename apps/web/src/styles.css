@@ -127,6 +127,14 @@ body {
   background: transparent;
 }
 
+/* 工作面板标签条：可横向滚动但不显示滚动条 */
+.no-scrollbar {
+  scrollbar-width: none;
+}
+.no-scrollbar::-webkit-scrollbar {
+  display: none;
+}
+
 .fade-in {
   animation: fade-up 200ms ease-out both;
 }

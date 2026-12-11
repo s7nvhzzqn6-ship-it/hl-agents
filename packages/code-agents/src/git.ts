@@ -157,3 +157,119 @@ export async function collectChanges(
   }
   return { files, stat: lines.length > 0 ? `${files.length} file(s) changed\n${lines.join("\n")}` : "" };
 }
+
+/** 工作区 Git 状态：当前分支 + 未提交改动（含未跟踪文件） */
+export interface GitStatusChange {
+  path: string;
+  mark: "M" | "A" | "D" | "R" | "?";
+  added: number;
+  removed: number;
+}
+
+export interface GitStatusResult {
+  branch: string;
+  changes: GitStatusChange[];
+}
+
+/** porcelain v1 的状态字：取 X/Y 中更「新增/删除」的一侧作为展示标记 */
+function statusMark(xy: string): GitStatusChange["mark"] {
+  const x = xy[0] ?? " ";
+  const y = xy[1] ?? " ";
+  if (x === "?" || y === "?") return "?";
+  if (x === "R" || y === "R") return "R";
+  if (x === "A" || y === "A") return "A";
+  if (x === "D" || y === "D") return "D";
+  return "M";
+}
+
+function parseNumstat(stdout: string): Map<string, { added: number; removed: number }> {
+  const result = new Map<string, { added: number; removed: number }>();
+  for (const line of stdout.split("\n")) {
+    if (!line.trim()) continue;
+    const parts = line.split("\t");
+    if (parts.length < 3) continue;
+    const added = parts[0] === "-" ? 0 : Number(parts[0]);
+    const removed = parts[1] === "-" ? 0 : Number(parts[1]);
+    if (!Number.isFinite(added) || !Number.isFinite(removed)) continue;
+    result.set(parts.slice(2).join("\t"), { added, removed });
+  }
+  return result;
+}
+
+/**
+ * 读取工作区的实时 Git 状态，供工作面板展示。
+ * 非 Git 仓库返回 null；全部数据只读，不触碰 index 或工作区文件。
+ */
+export async function gitStatus(
+  cwd: string,
+  runtime?: AgentRuntimeEnv,
+): Promise<GitStatusResult | null> {
+  if (!(await isGitRepo(cwd, runtime))) return null;
+  const [branchResult, statusResult, numstatResult, stagedNumstatResult] = await Promise.all([
+    execGit(cwd, ["branch", "--show-current"], 15_000, runtime),
+    execGit(cwd, ["status", "--porcelain=v1", "--untracked-files=normal"], 15_000, runtime),
+    execGit(cwd, ["diff", "--numstat", "--", "."], 15_000, runtime),
+    execGit(cwd, ["diff", "--cached", "--numstat", "--", "."], 15_000, runtime),
+  ]);
+
+  const branch = branchResult.code === 0 && branchResult.stdout.trim()
+    ? branchResult.stdout.trim()
+    : "HEAD";
+
+  const numstat = parseNumstat(numstatResult.stdout);
+  for (const [file, counts] of parseNumstat(stagedNumstatResult.stdout)) {
+    const prev = numstat.get(file) ?? { added: 0, removed: 0 };
+    numstat.set(file, { added: prev.added + counts.added, removed: prev.removed + counts.removed });
+  }
+
+  const changes: GitStatusChange[] = [];
+  const seen = new Set<string>();
+  for (const line of statusResult.stdout.split("\n")) {
+    if (!line.trim() || line.length < 4) continue;
+    const xy = line.slice(0, 2);
+    const raw = line.slice(3).trim();
+    const arrow = raw.indexOf(" -> ");
+    const file = arrow >= 0 ? raw.slice(arrow + 4).trim() : raw;
+    if (!file || seen.has(file)) continue;
+    seen.add(file);
+    const counts = numstat.get(file);
+    changes.push({
+      path: file,
+      mark: statusMark(xy),
+      added: counts?.added ?? 0,
+      removed: counts?.removed ?? 0,
+    });
+  }
+  return { branch, changes };
+}
+
+const MAX_DIFF_CHARS = 20000;
+
+/**
+ * 单个文件的 diff：已跟踪文件用 git diff HEAD，未跟踪文件按新文件内容生成。
+ * 只读，不修改 index 或工作区；返回给审阅面板展示。
+ */
+export async function gitDiff(
+  cwd: string,
+  file: string,
+  runtime?: AgentRuntimeEnv,
+): Promise<{ patch: string; truncated: boolean } | null> {
+  if (!(await isGitRepo(cwd, runtime))) return null;
+  const tracked = await execGit(cwd, ["diff", "HEAD", "--", file], 15_000, runtime);
+  let patch = tracked.code === 0 ? tracked.stdout : "";
+  if (!patch.trim()) {
+    // 未跟踪文件：git diff HEAD 为空，直接把内容作为新文件展示
+    try {
+      const content = await readFile(path.join(cwd, file), "utf8");
+      const lines = content.split("\n");
+      const body = lines.map((line) => "+" + line).join("\n");
+      patch = `diff --git a/${file} b/${file}\nnew file\n--- /dev/null\n+++ b/${file}\n@@ -0,0 +1,${lines.length} @@\n${body}`;
+    } catch {
+      patch = "";
+    }
+  }
+  if (patch.length > MAX_DIFF_CHARS) {
+    return { patch: patch.slice(0, MAX_DIFF_CHARS) + "\n…（diff 已截断）", truncated: true };
+  }
+  return { patch, truncated: false };
+}

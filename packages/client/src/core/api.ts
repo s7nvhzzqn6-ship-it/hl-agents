@@ -46,6 +46,9 @@ import type {
   SkillInstallPreviewView,
   UpdateStatusView,
   UsageView,
+  WorkspaceGitDiffView,
+  WorkspaceGitStatusView,
+  WorkspaceTreeView,
   SkillInstallResultView,
   SkillLibrariesView,
   SkillLibraryView,
@@ -276,6 +279,17 @@ export const api = {
     request<{ path: string; bytes: number }>(
       botPath(botId) + "/workspace/content?path=" + encodeURIComponent(path.replace(/\\/g, "/")),
       { method: "PUT", body: JSON.stringify({ content }) },
+    ),
+  /** 工作面板：递归列出工作区真实文件树 */
+  workspaceTree: (botId: string): Promise<WorkspaceTreeView> =>
+    request<WorkspaceTreeView>(botPath(botId) + "/workspace/tree"),
+  /** 工作面板：工作区 Git 分支与未提交改动 */
+  workspaceGitStatus: (botId: string): Promise<WorkspaceGitStatusView> =>
+    request<WorkspaceGitStatusView>(botPath(botId) + "/workspace/git-status"),
+  /** 审阅面板：单个文件的真实 diff */
+  workspaceGitDiff: (botId: string, path: string): Promise<WorkspaceGitDiffView> =>
+    request<WorkspaceGitDiffView>(
+      botPath(botId) + "/workspace/git-diff?path=" + encodeURIComponent(path.replace(/\\/g, "/")),
     ),
   /** 从会话记录里移除产物引用（不删除工作区文件） */
   deleteWorkspaceArtifact: (

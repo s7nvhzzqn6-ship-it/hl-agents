@@ -973,6 +973,52 @@ export interface DirectoryListingView {
   error?: string;
 }
 
+/** 工作区文件树里的单个文件（只列文件，目录由前端按 path 推导） */
+export interface WorkspaceFileView {
+  /** workspace 相对路径，用 / 分隔 */
+  path: string;
+  name: string;
+  size: number;
+}
+
+/** 工作面板文件管理器 / 新建标签的真实文件树 */
+export interface WorkspaceTreeView {
+  /** 工作区根目录名（basename），用于空状态展示 */
+  root: string;
+  files: WorkspaceFileView[];
+  /** 达到扫描上限时为 true，前端可提示结果不完整 */
+  truncated: boolean;
+  error?: string;
+}
+
+/** 工作区 Git 状态里的一条改动 */
+export interface WorkspaceGitChangeView {
+  path: string;
+  /** M=修改 A=新增 D=删除 R=重命名 ?=未跟踪 */
+  mark: "M" | "A" | "D" | "R" | "?";
+  added: number;
+  removed: number;
+}
+
+/** 工作面板审阅 / 文件管理器顶部的真实 Git 状态 */
+export interface WorkspaceGitStatusView {
+  /** 工作区是否由 Git 管理；false 时 changes 为空 */
+  available: boolean;
+  /** 当前分支；分离头时为 HEAD */
+  branch: string;
+  changes: WorkspaceGitChangeView[];
+  error?: string;
+}
+
+/** 单个文件的 diff 文本（审阅面板展开用） */
+export interface WorkspaceGitDiffView {
+  path: string;
+  patch: string;
+  /** 超过上限时为 true，patch 已截断 */
+  truncated: boolean;
+  error?: string;
+}
+
 export interface InboxView {
   entries: InboxEntryView[];
   unread: Record<string, number>;

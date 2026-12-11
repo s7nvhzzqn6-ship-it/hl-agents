@@ -149,6 +149,7 @@ import { uploadsApi, type UploadsApi } from "./manager/uploads.ts";
 import { settingsApi, type SettingsApi } from "./manager/settings-api.ts";
 import { historyApi, type HistoryApi } from "./manager/history-api.ts";
 import { directoryApi, type DirectoryApi } from "./manager/directory-api.ts";
+import { workspaceApi, type WorkspaceApi } from "./manager/workspace-api.ts";
 import { createTurnAdmission, type TurnAdmission } from "./manager/turn-admission.ts";
 import {
   botsAffectedByConnector as botsAffectedByConnectorCtx,
@@ -2918,7 +2919,8 @@ export interface BotManager
     UploadsApi,
     SettingsApi,
     HistoryApi,
-    DirectoryApi {
+    DirectoryApi,
+    WorkspaceApi {
   hasRunningTurn(): boolean;
   reloadMcp(action: "created" | "updated" | "removed" | "toggled" | "restarted" | "refreshed", name?: string): Promise<void>;
 }
@@ -2954,6 +2956,7 @@ Object.assign(
   settingsApi,
   historyApi,
   directoryApi,
+  workspaceApi,
 );
 
 // MCP 热更新仍需要在配置监听里复用这两个内部动作。

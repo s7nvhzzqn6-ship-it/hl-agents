@@ -420,7 +420,7 @@ export class SettingsStore {
       hostName: "hl",
       fallbackModel: "",
       uiFontSize: "md",
-      uiTheme: "light",
+      uiTheme: "dark",
     };
     try {
       const raw = JSON.parse(await readFile(this.file, "utf8")) as Record<string, unknown>;

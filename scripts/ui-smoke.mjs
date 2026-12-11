@@ -70,6 +70,10 @@ page.on("console", (message) => {
 try {
   await page.goto(server.bootstrapUrl, { waitUntil: "domcontentloaded" });
   await page.getByTestId("composer-input").waitFor({ timeout: 10_000 });
+  // 宽屏默认展开右侧工作面板；先收起，再跑原有聊天/侧栏断言。
+  const panelClose = page.getByRole("button", { name: "收起工作面板" });
+  if (await panelClose.count()) await panelClose.first().click();
+  await page.getByRole("button", { name: "更多", exact: true }).waitFor({ timeout: 10_000 });
   await page.getByTestId("composer-input").fill("hi");
   await page.getByTestId("composer-input").press("Enter");
   await page.waitForFunction(
