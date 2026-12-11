@@ -292,3 +292,72 @@ test("browser UI: vaultRef injects a form value without exposing the secret", as
     await rm(workspace, { recursive: true, force: true });
   }
 });
+
+test("browser UI: browser_open resolves a login URL from the vault", async () => {
+  const workspace = await mkdtemp(path.join(os.tmpdir(), "hl-browser-open-vault-"));
+  const calls: Array<{ method: string; args: Record<string, unknown> }> = [];
+  const control = {
+    async invoke(method: string, args: Record<string, unknown> = {}): Promise<unknown> {
+      calls.push({ method, args });
+      if (method === "open") {
+        return { url: "https://oa.example.com/login", title: "OA", activeTabId: "t1" };
+      }
+      if (method === "snapshot") return { snapshot: "[e1] textbox \"用户名\"" };
+      throw new Error(`unexpected method ${method}`);
+    },
+  };
+  try {
+    const tool = createBrowserUiTools(control, {
+      async resolveVault(binding, vaultContext) {
+        assert.equal(binding.ref, "vault://cred-oa/url");
+        if (vaultContext.purpose === "browserUrl") {
+          assert.equal(vaultContext.target, "");
+          return { ok: true, value: "https://oa.example.com/login?ticket=secret" };
+        }
+        assert.equal(vaultContext.purpose, "browser");
+        assert.equal(vaultContext.target, "https://oa.example.com/login?ticket=secret");
+        return { ok: true, value: "https://oa.example.com/login?ticket=secret" };
+      },
+    }).find((entry) => entry.name === "browser_open")!;
+    const result = await tool.run({ vaultRef: "vault://cred-oa/url" }, context(workspace));
+    assert.equal(result.ok, true);
+    assert.equal(calls[0]?.args.url, "https://oa.example.com/login?ticket=secret");
+    assert.match(result.content, /https:\/\/oa\.example\.com/);
+    assert.doesNotMatch(result.content, /ticket=secret/);
+  } finally {
+    await rm(workspace, { recursive: true, force: true });
+  }
+});
+
+test("browser UI: screenshot returns the captured image as visual input", async () => {
+  const workspace = await mkdtemp(path.join(os.tmpdir(), "hl-browser-shot-"));
+  const calls: Array<{ method: string; args: Record<string, unknown> }> = [];
+  const data = Buffer.from("fake-png").toString("base64");
+  try {
+    const tools = createBrowserUiTools({
+      async invoke(method: string, args: Record<string, unknown> = {}): Promise<unknown> {
+        calls.push({ method, args });
+        if (method === "screenshot") {
+          return {
+            data,
+            url: "https://example.com/dashboard",
+            title: "报表",
+            width: 1280,
+            height: 720,
+          };
+        }
+        throw new Error(`unexpected method ${method}`);
+      },
+    });
+    assert.equal(tools.some((entry) => entry.name === "browser_handoff"), false);
+    const tool = tools.find((entry) => entry.name === "browser_screenshot")!;
+    const result = await tool.run({ tabId: "t1", fullPage: true }, context(workspace));
+    assert.equal(result.ok, true);
+    assert.deepEqual(calls, [{ method: "screenshot", args: { tabId: "t1", fullPage: true } }]);
+    assert.equal(result.images?.[0]?.url, `data:image/png;base64,${data}`);
+    assert.match(result.content, /1280×720/);
+    assert.equal(result.meta?.bytes, Buffer.from("fake-png").length);
+  } finally {
+    await rm(workspace, { recursive: true, force: true });
+  }
+});

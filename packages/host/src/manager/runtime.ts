@@ -96,7 +96,7 @@ export interface RuntimeCtx {
   resolveVaultForBot(
     botId: string,
     binding: { ref: string; env?: string; header?: string },
-    context: { purpose: "bash" | "http" | "browser" | "mcp"; target: string },
+    context: { purpose: "bash" | "http" | "browser" | "browserUrl" | "mcp"; target: string },
   ): Promise<{ ok: true; value: string } | { ok: false; code: string; message: string }>;
   requestToolApproval(botId: string, name: string, risk: string, input: unknown): Promise<boolean>;
   broadcastHost(event: HostEvent): void;

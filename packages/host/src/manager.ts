@@ -1268,7 +1268,7 @@ export class BotManager {
   private async resolveVaultForBot(
     botId: string,
     binding: { ref: string; env?: string; header?: string },
-    context: { purpose: "bash" | "http" | "browser" | "mcp"; target: string },
+    context: { purpose: "bash" | "http" | "browser" | "browserUrl" | "mcp"; target: string },
   ): Promise<{ ok: true; value: string } | { ok: false; code: string; message: string }> {
     const ref = binding.ref;
     const item = await this.vault.get(ref);
@@ -1284,7 +1284,8 @@ export class BotManager {
     }
     // 目标域 allowlist：http/browser 按 URL host 校验；bash/mcp 拿不到可信目标，一律拒绝
     let targetHost: string | undefined;
-    if (item.allowedHosts?.length) {
+    // browserUrl 只读取保管库里的地址本身，调用方拿到后会再用 browser 目的校验目标域。
+    if (item.allowedHosts?.length && context.purpose !== "browserUrl") {
       if (context.purpose === "http" || context.purpose === "browser") {
         try {
           targetHost = new URL(context.target).hostname;

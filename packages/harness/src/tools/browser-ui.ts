@@ -36,6 +36,16 @@ type BrowserTabView = {
   active?: boolean;
 };
 
+type ScreenshotView = {
+  data?: string;
+  url?: string;
+  title?: string;
+  width?: number;
+  height?: number;
+};
+
+const MAX_SCREENSHOT_BYTES = 8 * 1024 * 1024;
+
 function redactText(value: string): string {
   return value
     .replace(
@@ -88,14 +98,27 @@ export function createBrowserUiTools(
   control: BrowserControl,
   options: { resolveVault?: VaultResolver } = {},
 ): Tool[] {
-  const resolveVaultValue = async (ref: string, target: string): Promise<string> => {
+  const resolveVaultValue = async (
+    ref: string,
+    target: string,
+    purpose: "browser" | "browserUrl" = "browser",
+  ): Promise<string> => {
     if (!/^vault:\/\/cred-[A-Za-z0-9_-]+(?:\/[a-z][a-z0-9_]{0,39})?$/.test(ref)) {
       throw new InputError("vaultRef must look like vault://cred-<id>/<field>");
     }
     if (!options.resolveVault) throw new InputError("此环境未启用保管库注入");
-    const resolved = await options.resolveVault({ ref }, { purpose: "browser", target });
+    const resolved = await options.resolveVault({ ref }, { purpose, target });
     if (!resolved.ok) throw new InputError(`${resolved.code}: ${resolved.message}`);
     return resolved.value;
+  };
+
+  const resolveVaultUrl = async (ref: string): Promise<string> => {
+    const raw = (await resolveVaultValue(ref, "", "browserUrl")).trim();
+    const url = normalizeBrowserUrl(raw);
+    if (!url) throw new InputError("保管库里的地址字段不是有效的 http/https 地址");
+    // 地址来自保管库先取出，再用真实 URL 复核 allowedHosts。
+    await resolveVaultValue(ref, url, "browser");
+    return url;
   };
 
   const call = async <T>(
@@ -103,8 +126,7 @@ export function createBrowserUiTools(
     args: Record<string, unknown>,
     ctx?: ToolContext,
   ): Promise<T> => {
-    const timeoutMs =
-      method === "handoff" ? 5 * 60 * 1000 : method === "wait" ? 40_000 : 30_000;
+    const timeoutMs = method === "wait" ? 40_000 : 30_000;
     return await new Promise<T>((resolve, reject) => {
       let settled = false;
       const finish = (callback: () => void): void => {
@@ -133,21 +155,27 @@ export function createBrowserUiTools(
     risk: "read",
     idempotent: false,
     description:
-      "在桌面端右侧共享浏览器打开网页，返回当前页面的语义快照；可用 newTab 保留原页面。",
+      "在共享浏览器打开网页，返回当前页面的语义快照；可用 newTab 保留原页面。url 可直接给，或用 vaultRef 从保管库解析登录地址。",
     inputSchema: {
       type: "object",
       properties: {
         url: { type: "string", description: "目标网址，支持裸域名和 localhost" },
+        vaultRef: { type: "string", description: "vault://<id>/<field>；从保管库读取目标地址" },
         newTab: { type: "boolean", description: "是否在新标签页打开" },
         tabId: { type: "string", description: "在指定标签页打开" },
       },
-      required: ["url"],
       additionalProperties: false,
     },
     async run(raw, ctx: ToolContext): Promise<ToolResult> {
       try {
         const input = asObject(raw);
-        const url = normalizeBrowserUrl(requiredString(input, "url"));
+        const rawUrl = optionalString(input, "url");
+        const vaultRef = optionalString(input, "vaultRef");
+        if (rawUrl && vaultRef) throw new InputError("use either url or vaultRef, not both");
+        if (!rawUrl && !vaultRef) throw new InputError("url or vaultRef is required");
+        const url = vaultRef
+          ? await resolveVaultUrl(vaultRef)
+          : normalizeBrowserUrl(rawUrl ?? "");
         if (!url) throw new InputError("url 必须是有效的 http/https 地址或域名");
         const state = await call<BrowserStateView>(
           "open",
@@ -155,9 +183,18 @@ export function createBrowserUiTools(
           ctx,
         );
         const snap = await call<SnapshotView>("snapshot", { tabId: state.activeTabId }, ctx);
+        let displayUrl = state.url ?? url;
+        if (vaultRef) {
+          try {
+            const parsed = new URL(displayUrl);
+            displayUrl = `${parsed.protocol}//${parsed.hostname}`;
+          } catch {
+            displayUrl = "(保管库地址)";
+          }
+        }
         return okResult(
-          `已打开 ${state.url ?? url}\n标题：${state.title ?? ""}\n标签页：${state.activeTabId ?? ""}\n\n${snap.snapshot ?? ""}`,
-          { url: state.url ?? url, activeTabId: state.activeTabId },
+          `已打开 ${displayUrl}\n标题：${state.title ?? ""}\n标签页：${state.activeTabId ?? ""}\n\n${snap.snapshot ?? ""}`,
+          { url: displayUrl, activeTabId: state.activeTabId },
         );
       } catch (error) {
         return fail("BROWSER_ERROR", error instanceof Error ? error.message : String(error));
@@ -185,6 +222,53 @@ export function createBrowserUiTools(
           url: result.url ?? "",
           title: result.title ?? "",
         });
+      } catch (error) {
+        return fail("BROWSER_ERROR", error instanceof Error ? error.message : String(error));
+      }
+    },
+  };
+
+  const screenshot: Tool = {
+    name: "browser_screenshot",
+    description:
+      "截取当前（或指定）标签页的可见画面并作为图像返回，用于分析图表、布局、报错和页面状态；不要用于识别或绕过图形验证码、滑块等访问控制。",
+    risk: "read",
+    idempotent: true,
+    inputSchema: {
+      type: "object",
+      properties: {
+        tabId: { type: "string", description: "可选：指定标签页 ID" },
+        fullPage: { type: "boolean", description: "是否截取整页，默认只截可视区域" },
+      },
+      additionalProperties: false,
+    },
+    async run(raw, ctx: ToolContext): Promise<ToolResult> {
+      try {
+        const input = asObject(raw);
+        const tabId = optionalString(input, "tabId");
+        const fullPage = optionalBoolean(input, "fullPage") ?? false;
+        const result = await call<ScreenshotView>("screenshot", { tabId, fullPage }, ctx);
+        const bytes = Buffer.from(result.data ?? "", "base64").length;
+        if (bytes === 0) return fail("BROWSER_ERROR", "截图为空");
+        if (bytes > MAX_SCREENSHOT_BYTES) {
+          return fail(
+            "TOO_LARGE",
+            `截图超过 8MB（${bytes} 字节），请改用可视区域截图或缩小窗口后再试`,
+          );
+        }
+        return {
+          ok: true,
+          content: `已截取页面图像：${result.title ?? ""} ${redactText(result.url ?? "")}（${result.width ?? 0}×${result.height ?? 0}，${bytes} 字节）。`,
+          images: [{ url: `data:image/png;base64,${result.data}`, detail: "auto" }],
+          meta: {
+            url: redactText(result.url ?? ""),
+            title: result.title ?? "",
+            width: result.width ?? 0,
+            height: result.height ?? 0,
+            bytes,
+            fullPage,
+          },
+        };
       } catch (error) {
         return fail("BROWSER_ERROR", error instanceof Error ? error.message : String(error));
       }
@@ -449,30 +533,5 @@ export function createBrowserUiTools(
     },
   };
 
-  const handoff: Tool = {
-    name: "browser_handoff",
-    description:
-      "把共享浏览器交给用户完成登录、2FA、支付、验证码等只有人能做的步骤。用户点击『完成后继续』或『取消』后工具才返回；不要自己猜测验证码。",
-    risk: "write",
-    idempotent: false,
-    inputSchema: {
-      type: "object",
-      properties: { reason: { type: "string" } },
-      required: ["reason"],
-      additionalProperties: false,
-    },
-    async run(raw, ctx: ToolContext): Promise<ToolResult> {
-      try {
-        const input = asObject(raw);
-        const reason = requiredString(input, "reason");
-        const result = await call<{ ok?: boolean; reason?: string }>("handoff", { reason }, ctx);
-        if (!result.ok) return fail("HANDOFF_TIMEOUT", result.reason ?? "交接超时或取消");
-        return okResult(`用户已完成人工步骤：${reason}`, { reason });
-      } catch (error) {
-        return fail("BROWSER_ERROR", error instanceof Error ? error.message : String(error));
-      }
-    },
-  };
-
-  return [open, snapshot, act, read, observe, wait, tabs, handoff];
+  return [open, snapshot, screenshot, act, read, observe, wait, tabs];
 }

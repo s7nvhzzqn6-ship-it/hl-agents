@@ -449,6 +449,7 @@ class BrowserController {
         api.sendCommand("DOM.enable"),
         api.sendCommand("Accessibility.enable"),
         api.sendCommand("Network.enable"),
+        api.sendCommand("Page.enable"),
       ]);
       const requiredNames = ["Runtime", "DOM"];
       const failed = results
@@ -935,7 +936,7 @@ class BrowserController {
       const prepared = await this.callOn(
         tab,
         object.objectId,
-        `function(allowSensitive){ var el=this; var sensitive=el.type==='password' || String(el.autocomplete||'').indexOf('one-time-code')>=0; if(sensitive && !allowSensitive) return { blocked:true, reason:'password or one-time-code field; use browser_handoff or browser_act.vaultRef', tag:el.tagName }; if(el.focus) el.focus(); if(el.isContentEditable){ if(document.execCommand) document.execCommand('selectAll'); } else if(el.select) el.select(); else if(el.setSelectionRange && typeof el.value==='string') el.setSelectionRange(0, el.value.length); return { tag:el.tagName, contentEditable: !!el.isContentEditable }; }`,
+        `function(allowSensitive){ var el=this; var sensitive=el.type==='password' || String(el.autocomplete||'').indexOf('one-time-code')>=0; if(sensitive && !allowSensitive) return { blocked:true, reason:'password or one-time-code field; use browser_act.vaultRef or ask the user to enter it manually', tag:el.tagName }; if(el.focus) el.focus(); if(el.isContentEditable){ if(document.execCommand) document.execCommand('selectAll'); } else if(el.select) el.select(); else if(el.setSelectionRange && typeof el.value==='string') el.setSelectionRange(0, el.value.length); return { tag:el.tagName, contentEditable: !!el.isContentEditable }; }`,
         [{ value: input.secret === true }],
       );
       if (prepared.blocked === true) {
@@ -1012,6 +1013,45 @@ class BrowserController {
       text: redact(result.result?.value ?? ""),
       url: redact(state.url),
       title: state.title,
+    };
+  }
+
+  async screenshot(input: {
+    tabId?: string;
+    fullPage?: boolean;
+  }): Promise<{ data: string; url: string; title: string; width: number; height: number }> {
+    const tab = this.requireTab(input.tabId);
+    const viewport = await this.send<{ result?: { value?: number[] } }>(tab, "Runtime.evaluate", {
+      expression: "[window.innerWidth, window.innerHeight]",
+      returnByValue: true,
+    });
+    let width = Number(viewport.result?.value?.[0] ?? 0);
+    let height = Number(viewport.result?.value?.[1] ?? 0);
+    let clip: Record<string, number> | undefined;
+    if (input.fullPage) {
+      const metrics = await this.send<{
+        cssContentSize?: { width?: number; height?: number };
+        contentSize?: { width?: number; height?: number };
+      }>(tab, "Page.getLayoutMetrics");
+      const size = metrics.cssContentSize ?? metrics.contentSize;
+      width = Math.max(1, Math.min(Math.round(size?.width ?? width), 8000));
+      height = Math.max(1, Math.min(Math.round(size?.height ?? height), 8000));
+      clip = { x: 0, y: 0, width, height, scale: 1 };
+    }
+    const captured = await this.send<{ data?: string }>(tab, "Page.captureScreenshot", {
+      format: "png",
+      fromSurface: true,
+      captureBeyondViewport: Boolean(input.fullPage),
+      ...(clip ? { clip } : {}),
+    });
+    if (!captured.data) throw new Error("浏览器截图失败：没有返回图片数据");
+    const state = this.state(tab.id);
+    return {
+      data: captured.data,
+      url: redact(state.url),
+      title: state.title,
+      width,
+      height,
     };
   }
 
@@ -1123,6 +1163,8 @@ class BrowserController {
         return await this.snapshot(tabId);
       case "act":
         return await this.act(args as Parameters<BrowserController["act"]>[0]);
+      case "screenshot":
+        return await this.screenshot(args as Parameters<BrowserController["screenshot"]>[0]);
       case "read":
         return await this.read(args as Parameters<BrowserController["read"]>[0]);
       case "wait":
