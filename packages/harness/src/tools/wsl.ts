@@ -224,21 +224,74 @@ export function wslKeepAlive(distro = wslDistro()): void {
   if (startKeepAliveHidden(distro, keepAlivePidFile(distro))) startedKeepalives.add(distro);
 }
 
-/** 通过 wsl.exe 判断 Linux 路径是否为已存在的目录 */
+const DIRECTORY_CACHE_TTL_MS = 15_000;
+const directoryCache = new Map<string, { ok: boolean; at: number }>();
+const directoryInflight = new Map<string, Promise<boolean>>();
+
+function directoryCacheKey(linuxPath: string, distro: string): string {
+  return distro + "\0" + linuxPath;
+}
+
+function readDirectoryCache(key: string): boolean | undefined {
+  const hit = directoryCache.get(key);
+  if (!hit) return undefined;
+  if (Date.now() - hit.at > DIRECTORY_CACHE_TTL_MS) {
+    directoryCache.delete(key);
+    return undefined;
+  }
+  return hit.ok;
+}
+
+/**
+ * 通过 wsl.exe 判断 Linux 路径是否为已存在的目录（同步版本）。
+ * 每次调用都会 spawnSync 一个 wsl.exe（几百毫秒且阻塞事件循环），
+ * 结果按路径缓存一小段时间，异步链路请用 wslDirectoryExistsAsync。
+ */
 export function wslDirectoryExists(linuxPath: string, distro = wslDistro()): boolean {
+  const key = directoryCacheKey(linuxPath, distro);
+  const cached = readDirectoryCache(key);
+  if (cached !== undefined) return cached;
   const result = spawnSync(
     "wsl.exe",
     ["-d", distro, "--", "test", "-d", linuxPath],
     { stdio: "ignore", windowsHide: true, timeout: 8_000 },
   );
-  return result.error === undefined && result.status === 0;
+  const ok = result.error === undefined && result.status === 0;
+  directoryCache.set(key, { ok, at: Date.now() });
+  return ok;
 }
+
+/** 异步判断 WSL 目录是否存在：不阻塞事件循环，并发调用同一路径会合并成一次 wsl.exe */
+export async function wslDirectoryExistsAsync(
+  linuxPath: string,
+  distro = wslDistro(),
+): Promise<boolean> {
+  const key = directoryCacheKey(linuxPath, distro);
+  const cached = readDirectoryCache(key);
+  if (cached !== undefined) return cached;
+  const pending = directoryInflight.get(key);
+  if (pending) return await pending;
+  const task = (async (): Promise<boolean> => {
+    const { code } = await captureWsl(["-d", distro, "--", "test", "-d", linuxPath]);
+    const ok = code === 0;
+    directoryCache.set(key, { ok, at: Date.now() });
+    return ok;
+  })().finally(() => directoryInflight.delete(key));
+  directoryInflight.set(key, task);
+  return await task;
+}
+
+const homeCache = new Map<string, string>();
+const homeInflight = new Map<string, Promise<string>>();
 
 /**
  * 通过 wsl.exe 取得该发行版中 ~ 对应的 Linux 路径。
- * 探测失败时回退到 /home/<Windows 用户名>，避免调用方拿到 null 后误用根目录。
+ * 探测成功的结果按发行版缓存（$HOME 不会变），避免每次读设置都拉起一次 wsl.exe。
+ * 探测失败时回退到 /home/<Windows 用户名>，且不缓存，下次仍会重试。
  */
 export function wslHome(distro = wslDistro()): string {
+  const cached = homeCache.get(distro);
+  if (cached) return cached;
   const fallback = `/home/${os.userInfo().username}`;
   try {
     const result = spawnSync("wsl.exe", ["-d", distro, "--", "sh", "-c", "printf %s \"$HOME\""], {
@@ -247,12 +300,41 @@ export function wslHome(distro = wslDistro()): string {
       timeout: 8_000,
     });
     const value = result.stdout?.trim();
-    return result.error === undefined && result.status === 0 && value?.startsWith("/")
-      ? value
-      : fallback;
+    if (result.error === undefined && result.status === 0 && value?.startsWith("/")) {
+      homeCache.set(distro, value);
+      return value;
+    }
+    return fallback;
   } catch {
     return fallback;
   }
+}
+
+/** 异步版的 wslHome：不阻塞事件循环，并发调用同一发行版会合并成一次 wsl.exe */
+export async function wslHomeAsync(distro = wslDistro()): Promise<string> {
+  const cached = homeCache.get(distro);
+  if (cached) return cached;
+  const pending = homeInflight.get(distro);
+  if (pending) return await pending;
+  const fallback = `/home/${os.userInfo().username}`;
+  const task = (async (): Promise<string> => {
+    const { code, stdout } = await captureWsl([
+      "-d",
+      distro,
+      "--",
+      "sh",
+      "-c",
+      "printf %s \"$HOME\"",
+    ]);
+    const value = decodeWslOutput(stdout).trim();
+    if (code === 0 && value.startsWith("/")) {
+      homeCache.set(distro, value);
+      return value;
+    }
+    return fallback;
+  })().finally(() => homeInflight.delete(distro));
+  homeInflight.set(distro, task);
+  return await task;
 }
 
 /**

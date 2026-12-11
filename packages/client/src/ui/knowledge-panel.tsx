@@ -16,11 +16,14 @@ export function KnowledgePage({
   botName,
   onClose,
   onError,
+  active = true,
 }: {
   botId: string;
   botName: string;
   onClose: () => void;
   onError: (message: string) => void;
+  /** 页面被切走后置 false：关闭右键菜单，避免隐藏页面残留全局监听 */
+  active?: boolean;
 }) {
   const cachedView = readViewCache<KnowledgeSnapshot>("knowledge:" + botId);
   const [view, setView] = useState<KnowledgeSnapshot | null>(cachedView);
@@ -472,6 +475,11 @@ export function KnowledgePage({
       window.removeEventListener("keydown", onKey);
     };
   }, [contextMenu]);
+
+  // 页面被切走后收起右键菜单，避免隐藏页面继续占用全局监听
+  useEffect(() => {
+    if (!active) setContextMenu(null);
+  }, [active]);
 
   function openContextMenuAt(
     x: number,

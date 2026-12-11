@@ -68,11 +68,14 @@ export function SkillsPage({
   onClose,
   onError,
   embedded = false,
+  active = true,
 }: {
   onClose: () => void;
   onError: (message: string) => void;
   /** 放在设置窗口里时，关闭详情不退出设置 */
   embedded?: boolean;
+  /** 页面被切走后置 false：关闭详情层，避免隐藏页面继续拦截 Escape */
+  active?: boolean;
 }) {
   const cachedView = readViewCache<SkillLibrariesView>("skills");
   const [libraries, setLibraries] = useState<SkillLibrariesView | null>(cachedView);
@@ -104,6 +107,13 @@ export function SkillsPage({
     window.addEventListener("keydown", onKey, true);
     return () => window.removeEventListener("keydown", onKey, true);
   }, [selected, editing]);
+
+  // 页面被切走（仍挂载但隐藏）时收起详情与编辑，避免隐藏层继续吞掉 Escape
+  useEffect(() => {
+    if (active) return;
+    setSelected(null);
+    setEditing(false);
+  }, [active]);
   const [confirmRemove, setConfirmRemove] = useState<string | null>(null);
   const [confirmForce, setConfirmForce] = useState<string | null>(null);
 

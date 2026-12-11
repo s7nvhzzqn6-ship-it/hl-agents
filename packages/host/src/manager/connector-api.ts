@@ -26,20 +26,16 @@ export const connectorApi = {
     const available = new Set(this.connectorPackagesCache.map((pkg) => pkg.id));
     const counts = new Map<string, number>();
     for (const definition of await this.registry.list()) {
-      const profile = await new BotSettingsStore(this.store.root, definition.id).load({
-        schemaVersion: 1,
-        name: definition.name,
-        workspace: this.defaults.workspace,
-        model: this.model,
-        maxSteps: this.defaults.maxSteps,
-        maxToolCalls: this.defaults.maxToolCalls,
-        contextChars: this.maxContextChars,
-        reasoningEffort: "auto",
-      });
+      // 只读 enabledConnectors：完整 load() 会校验工作区，WSL 路径要同步调 wsl.exe，
+      // 每个 Bot 几百毫秒，打开连接器面板会被拖慢到秒级。
+      const enabledConnectors = await new BotSettingsStore(
+        this.store.root,
+        definition.id,
+      ).loadEnabledConnectors();
       const enabled =
-        profile.enabledConnectors === undefined
+        enabledConnectors === undefined
           ? available
-          : new Set(profile.enabledConnectors.filter((id) => available.has(id)));
+          : new Set(enabledConnectors.filter((id) => available.has(id)));
       for (const id of enabled) counts.set(id, (counts.get(id) ?? 0) + 1);
     }
     return views.map((view) => ({ ...view, botCount: counts.get(view.id) ?? 0 }));

@@ -1,4 +1,4 @@
-import { Suspense, lazy, useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
+import { Suspense, lazy, memo, useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
 import type { BotSummary, ConversationSnapshot, SearchHit, TurnView, WebMeta } from "@hl/protocol";
 import { type BotAvatarStyle } from "@hl/protocol";
 import { api, ApiError, openConversationStream } from "../core/index.ts";
@@ -44,30 +44,31 @@ import { useModelContext } from "./app/use-model-context.ts";
 import { useSidebar } from "./app/use-sidebar.ts";
 import { WindowControls } from "./app/window-controls.tsx";
 
-const KnowledgePage = lazy(() =>
+// 页面挂载后常驻：切换只切显隐，避免每次点开都重新挂载、重新拉数据。
+const KnowledgePage = memo(lazy(() =>
   pageChunks.knowledge().then((module) => ({ default: module.KnowledgePage })),
-);
-const MemoryPage = lazy(() =>
+));
+const MemoryPage = memo(lazy(() =>
   pageChunks.memory().then((module) => ({ default: module.MemoryPage })),
-);
-const VaultPage = lazy(() =>
+));
+const VaultPage = memo(lazy(() =>
   pageChunks.vault().then((module) => ({ default: module.VaultPage })),
-);
-const SkillsPage = lazy(() =>
+));
+const SkillsPage = memo(lazy(() =>
   pageChunks.skills().then((module) => ({ default: module.SkillsPage })),
-);
-const McpPage = lazy(() =>
+));
+const McpPage = memo(lazy(() =>
   pageChunks.mcp().then((module) => ({ default: module.McpPage })),
-);
-const ConnectorsPage = lazy(() =>
+));
+const ConnectorsPage = memo(lazy(() =>
   pageChunks.connectors().then((module) => ({ default: module.ConnectorsPage })),
-);
-const ScheduledTasksPage = lazy(() =>
+));
+const ScheduledTasksPage = memo(lazy(() =>
   pageChunks.scheduled().then((module) => ({ default: module.ScheduledTasksPage })),
-);
-const WorkflowsPage = lazy(() =>
+));
+const WorkflowsPage = memo(lazy(() =>
   pageChunks.workflows().then((module) => ({ default: module.WorkflowsPage })),
-);
+));
 const GlobalSettingsDialog = lazy(() =>
   dialogChunks.settings().then((module) => ({ default: module.GlobalSettingsDialog })),
 );
@@ -92,15 +93,11 @@ export function App() {
   const [settingsSection, setSettingsSection] = useState<"general" | "mcp" | "connectors" | "inbox">("general");
   const [botSettingsId, setBotSettingsId] = useState<string | null>(null);
   const [botSettingsTab, setBotSettingsTab] = useState<BotSettingsTab>("general");
-  const [knowledgeOpen, setKnowledgeOpen] = useState(false);
-  const [memoryOpen, setMemoryOpen] = useState(false);
-  const [vaultOpen, setVaultOpen] = useState(false);
+  /** 当前整屏页面；null 表示显示对话 */
+  const [activePage, setActivePage] = useState<PageKey | null>(null);
+  /** 打开过的页面常驻挂载，再次切换只切显隐，保留滚动位置与页内状态 */
+  const [visitedPages, setVisitedPages] = useState<ReadonlySet<PageKey>>(() => new Set<PageKey>());
   const [vaultVersion, setVaultVersion] = useState(0);
-  const [skillsOpen, setSkillsOpen] = useState(false);
-  const [mcpOpen, setMcpOpen] = useState(false);
-  const [connectorsOpen, setConnectorsOpen] = useState(false);
-  const [scheduledOpen, setScheduledOpen] = useState(false);
-  const [workflowsOpen, setWorkflowsOpen] = useState(false);
   const [scheduledVersion, setScheduledVersion] = useState(0);
   const [workflowsVersion, setWorkflowsVersion] = useState(0);
   const [proactiveVersion, setProactiveVersion] = useState(0);
@@ -594,14 +591,7 @@ export function App() {
     !settingsOpen &&
     !botSettingsId &&
     !creatingBot &&
-    !knowledgeOpen &&
-    !memoryOpen &&
-    !vaultOpen &&
-    !skillsOpen &&
-    !mcpOpen &&
-    !connectorsOpen &&
-    !scheduledOpen &&
-    !workflowsOpen &&
+    activePage === null &&
     !approval;
 
   useEffect(() => {
@@ -773,17 +763,10 @@ export function App() {
     }
   }
 
-  // 这些页面都是整屏覆盖层，互斥：打开一个必须先关掉其余的，否则会堆叠。
+  // 这些页面都是整屏覆盖层，互斥：同一时刻只有一个可见。
   function closePages(): void {
     navSeqRef.current += 1;
-    setKnowledgeOpen(false);
-    setMemoryOpen(false);
-    setVaultOpen(false);
-    setSkillsOpen(false);
-    setMcpOpen(false);
-    setConnectorsOpen(false);
-    setScheduledOpen(false);
-    setWorkflowsOpen(false);
+    setActivePage(null);
   }
 
   const allArtifacts = collectArtifacts(snapshot, activeTurns, olderTurns);
@@ -850,25 +833,20 @@ export function App() {
     const seq = ++navSeqRef.current;
     await preloadPage(page).catch(() => undefined);
     if (seq !== navSeqRef.current) return;
-    setKnowledgeOpen(false);
-    setMemoryOpen(false);
-    setVaultOpen(false);
-    setSkillsOpen(false);
-    setMcpOpen(false);
-    setConnectorsOpen(false);
-    setScheduledOpen(false);
-    setWorkflowsOpen(false);
+    setVisitedPages((current) => (current.has(page) ? current : new Set(current).add(page)));
+    setActivePage(page);
     setSettingsOpen(false);
     setBotSettingsId(null);
-    if (page === "knowledge") setKnowledgeOpen(true);
-    if (page === "memory") setMemoryOpen(true);
-    if (page === "vault") setVaultOpen(true);
-    if (page === "skills") setSkillsOpen(true);
-    if (page === "mcp") setMcpOpen(true);
-    if (page === "connectors") setConnectorsOpen(true);
-    if (page === "scheduled") setScheduledOpen(true);
-    if (page === "workflows") setWorkflowsOpen(true);
   }
+
+  /** 常驻页面的回调保持稳定，避免父级无关状态变化把整页重新渲染 */
+  const closeActivePage = useCallback(() => setActivePage(null), []);
+  const openWorkflowsFromPage = useCallback(() => {
+    void openPage("workflows");
+  }, []);
+  const openScheduledFromPage = useCallback(() => {
+    void openPage("scheduled");
+  }, []);
 
   function openHistory(turnId?: string): void {
     setHistoryFocusId(turnId ?? null);
@@ -915,14 +893,7 @@ export function App() {
     sidebar.closeDrawer();
     await preloadDialog("botSettings").catch(() => undefined);
     if (seq !== navSeqRef.current) return;
-    setKnowledgeOpen(false);
-    setMemoryOpen(false);
-    setSkillsOpen(false);
-    setMcpOpen(false);
-    setConnectorsOpen(false);
-    setScheduledOpen(false);
-    setWorkflowsOpen(false);
-    setVaultOpen(false);
+    setActivePage(null);
     setSettingsOpen(false);
     setBotSettingsTab(tab);
     setBotSettingsId(botSettingsBotId);
@@ -1143,7 +1114,7 @@ export function App() {
             </div>
           </div>
         ) : null}
-        <div className={knowledgeOpen || memoryOpen || vaultOpen || skillsOpen || mcpOpen || connectorsOpen || scheduledOpen || workflowsOpen ? "hidden" : "flex min-h-0 min-w-0 flex-1 flex-col"}>
+        <div className={activePage !== null ? "hidden" : "flex min-h-0 min-w-0 flex-1 flex-col"}>
         <header className="titlebar desktop-drag flex shrink-0 items-center gap-2 px-3 sm:px-5">
           <button
             type="button"
@@ -1370,59 +1341,81 @@ export function App() {
         )}
         </div>
         <Suspense fallback={<PageLoading />}>
-        {knowledgeOpen ? (
-          <KnowledgePage
-            botId={botId}
-            botName={bot.name}
-            onClose={() => setKnowledgeOpen(false)}
-            onError={setError}
-          />
+        {visitedPages.has("knowledge") ? (
+          <div className={activePage === "knowledge" ? "flex min-h-0 min-w-0 flex-1 flex-col" : "hidden"}>
+            <KnowledgePage
+              botId={botId}
+              botName={bot.name}
+              onClose={closeActivePage}
+              onError={setError}
+              active={activePage === "knowledge"}
+            />
+          </div>
         ) : null}
-        {memoryOpen ? (
-          <MemoryPage
-            botId={botId}
-            botName={bot.name}
-            onClose={() => setMemoryOpen(false)}
-            onError={setError}
-          />
+        {visitedPages.has("memory") ? (
+          <div className={activePage === "memory" ? "flex min-h-0 min-w-0 flex-1 flex-col" : "hidden"}>
+            <MemoryPage
+              botId={botId}
+              botName={bot.name}
+              onClose={closeActivePage}
+              onError={setError}
+            />
+          </div>
         ) : null}
-        {vaultOpen ? (
-          <VaultPage
-            onClose={() => setVaultOpen(false)}
-            onError={setError}
-            refreshToken={vaultVersion}
-          />
+        {visitedPages.has("vault") ? (
+          <div className={activePage === "vault" ? "flex min-h-0 min-w-0 flex-1 flex-col" : "hidden"}>
+            <VaultPage
+              onClose={closeActivePage}
+              onError={setError}
+              refreshToken={vaultVersion}
+            />
+          </div>
         ) : null}
-        {skillsOpen ? (
-          <SkillsPage onClose={() => setSkillsOpen(false)} onError={setError} />
+        {visitedPages.has("skills") ? (
+          <div className={activePage === "skills" ? "flex min-h-0 min-w-0 flex-1 flex-col" : "hidden"}>
+            <SkillsPage
+              onClose={closeActivePage}
+              onError={setError}
+              active={activePage === "skills"}
+            />
+          </div>
         ) : null}
-        {mcpOpen ? (
-          <McpPage onClose={() => setMcpOpen(false)} onError={setError} />
+        {visitedPages.has("mcp") ? (
+          <div className={activePage === "mcp" ? "flex min-h-0 min-w-0 flex-1 flex-col" : "hidden"}>
+            <McpPage
+              onClose={closeActivePage}
+              onError={setError}
+              active={activePage === "mcp"}
+            />
+          </div>
         ) : null}
-        {connectorsOpen ? (
-          <ConnectorsPage
-            onClose={() => setConnectorsOpen(false)}
-            onError={setError}
-          />
+        {visitedPages.has("connectors") ? (
+          <div className={activePage === "connectors" ? "flex min-h-0 min-w-0 flex-1 flex-col" : "hidden"}>
+            <ConnectorsPage onClose={closeActivePage} onError={setError} />
+          </div>
         ) : null}
-        {scheduledOpen ? (
-          <ScheduledTasksPage
-            onClose={() => setScheduledOpen(false)}
-            onError={setError}
-            refreshToken={scheduledVersion}
-            onOpenWorkflows={() => void openPage("workflows")}
-            currentBotId={botId}
-          />
+        {visitedPages.has("scheduled") ? (
+          <div className={activePage === "scheduled" ? "flex min-h-0 min-w-0 flex-1 flex-col" : "hidden"}>
+            <ScheduledTasksPage
+              onClose={closeActivePage}
+              onError={setError}
+              refreshToken={scheduledVersion}
+              onOpenWorkflows={openWorkflowsFromPage}
+              currentBotId={botId}
+            />
+          </div>
         ) : null}
-        {workflowsOpen ? (
-          <WorkflowsPage
-            onClose={() => setWorkflowsOpen(false)}
-            onError={setError}
-            refreshToken={workflowsVersion}
-            focusRunId={new URLSearchParams(window.location.search).get("workflowRun")}
-            onOpenScheduled={() => void openPage("scheduled")}
-            currentBotId={botId}
-          />
+        {visitedPages.has("workflows") ? (
+          <div className={activePage === "workflows" ? "flex min-h-0 min-w-0 flex-1 flex-col" : "hidden"}>
+            <WorkflowsPage
+              onClose={closeActivePage}
+              onError={setError}
+              refreshToken={workflowsVersion}
+              focusRunId={new URLSearchParams(window.location.search).get("workflowRun")}
+              onOpenScheduled={openScheduledFromPage}
+              currentBotId={botId}
+            />
+          </div>
         ) : null}
         </Suspense>
       </main>
@@ -1538,7 +1531,6 @@ export function App() {
       <Suspense fallback={<PageLoading />}>
       {settingsOpen ? (
         <GlobalSettingsDialog
-          key={settingsSection}
           meta={meta}
           initialSection={settingsSection}
           onClose={() => setSettingsOpen(false)}

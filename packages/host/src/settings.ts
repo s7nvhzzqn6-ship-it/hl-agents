@@ -17,9 +17,10 @@ import {
 } from "@hl/protocol";
 import {
   isWslUncPath,
-  wslDirectoryExists,
-  wslDistro,
+  wslDirectoryExistsAsync,
+  wslDistroAsync,
   wslHome,
+  wslHomeAsync,
   wslUncToLinux,
 } from "@hl/harness";
 
@@ -341,15 +342,16 @@ export async function resolveWorkspace(
     // 允许直接粘贴资源管理器里的 \\wsl$\... UNC 路径，统一转回 Linux 路径
     const unc = isWslUncPath(trimmed) ? wslUncToLinux(trimmed) : null;
     const source = unc ?? trimmed;
+    const distro = await wslDistroAsync();
     // WSL 下 ~ 是该发行版用户的 home，不能用 Windows 的 os.homedir()
     const expanded =
       source === "~" || source.startsWith("~/")
-        ? `${wslHome()}${source === "~" ? "" : source.slice(1)}`
+        ? `${await wslHomeAsync(distro)}${source === "~" ? "" : source.slice(1)}`
         : source;
     if (!expanded.startsWith("/")) {
       throw new Error("WSL workspace must be an absolute Linux path, e.g. /home/you/project");
     }
-    if (!wslDirectoryExists(expanded, wslDistro())) {
+    if (!(await wslDirectoryExistsAsync(expanded, distro))) {
       throw new Error("workspace must be an existing directory in WSL");
     }
     return expanded;
@@ -592,6 +594,22 @@ export class BotSettingsStore {
       };
     } catch {
       return { ...fallback, schemaVersion: 1 };
+    }
+  }
+
+  /**
+   * 只读取 Bot 启用的连接器列表，用于统计「几个 Bot 可用」。
+   * 刻意跳过工作区校验：校验 WSL 路径会同步调用 wsl.exe，一个 Bot 就要几百毫秒。
+   * 文件缺失或损坏时返回 undefined，与完整 load() 的兜底语义一致（表示全部可用）。
+   */
+  async loadEnabledConnectors(): Promise<string[] | undefined> {
+    try {
+      const raw = JSON.parse(await readFile(this.file, "utf8")) as {
+        enabledConnectors?: unknown;
+      };
+      return normalizeToolList(raw.enabledConnectors);
+    } catch {
+      return undefined;
     }
   }
 

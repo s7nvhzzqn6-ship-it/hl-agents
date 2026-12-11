@@ -1,4 +1,4 @@
-import { lazy, Suspense, useEffect, useRef, useState } from "react";
+import { lazy, memo, Suspense, useEffect, useRef, useState } from "react";
 import QRCode from "qrcode";
 import type {
   BotSummary,
@@ -35,18 +35,21 @@ import {
   XIcon,
 } from "./icons.tsx";
 
-const VaultPage = lazy(() =>
+// 资源分区常驻挂载后用 memo 挡住表单输入引起的父级重渲染。
+const VaultPage = memo(lazy(() =>
   import("./vault-panel.tsx").then((module) => ({ default: module.VaultPage })),
-);
-const SkillsPage = lazy(() =>
+));
+const SkillsPage = memo(lazy(() =>
   import("./skills-panel.tsx").then((module) => ({ default: module.SkillsPage })),
-);
-const McpPage = lazy(() =>
+));
+const McpPage = memo(lazy(() =>
   import("./mcp-panel.tsx").then((module) => ({ default: module.McpPage })),
-);
-const ConnectorsPage = lazy(() =>
+));
+const ConnectorsPage = memo(lazy(() =>
   import("./connectors-panel.tsx").then((module) => ({ default: module.ConnectorsPage })),
-);
+));
+
+const NOOP = (): void => undefined;
 
 export type SettingsSection =
   | "general"
@@ -96,6 +99,10 @@ export function GlobalSettingsDialog({
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [section, setSection] = useState<SettingsSection>(initialSection);
+  /** 打开过的分区常驻挂载：切回来时保留滚动位置、已加载数据与页内状态 */
+  const [visitedSections, setVisitedSections] = useState<ReadonlySet<SettingsSection>>(
+    () => new Set<SettingsSection>([initialSection]),
+  );
   const [archivedBots, setArchivedBots] = useState<BotSummary[]>([]);
   const [deletingBotId, setDeletingBotId] = useState<string | null>(null);
   const [deleteConfirm, setDeleteConfirm] = useState("");
@@ -173,6 +180,20 @@ export function GlobalSettingsDialog({
       .catch(() => undefined);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
+
+  // 外部再次指定分区（例如从 Bot 设置跳「连接器」）时切过去，并标记为已访问
+  useEffect(() => {
+    setSection(initialSection);
+    setVisitedSections((current) =>
+      current.has(initialSection) ? current : new Set(current).add(initialSection),
+    );
+  }, [initialSection]);
+
+  function goSection(next: SettingsSection): void {
+    setSection(next);
+    setError(null);
+    setVisitedSections((current) => (current.has(next) ? current : new Set(current).add(next)));
+  }
 
   async function patch(input: Parameters<typeof api.updateSettings>[0]): Promise<boolean> {
     if (saving) return false;
@@ -607,8 +628,7 @@ export function GlobalSettingsDialog({
                   onPointerEnter={() => warm(item.key)}
                   onFocus={() => warm(item.key)}
                   onClick={() => {
-                    setSection(item.key);
-                    setError(null);
+                    goSection(item.key);
                   }}
                   aria-current={section === item.key ? "page" : undefined}
                   className={
@@ -623,49 +643,67 @@ export function GlobalSettingsDialog({
           ))}
         </nav>
 
-        {RESOURCE_SECTIONS.has(section) ? (
-          <div className="flex min-h-0 min-w-0 flex-1 flex-col">
-            {error ? (
-              <div className="shrink-0 border-b border-rose-500/25 bg-rose-500/10 px-4 py-2 text-[12px] text-rose-700">
-                {error}
+        <div
+          className={
+            RESOURCE_SECTIONS.has(section)
+              ? "flex min-h-0 min-w-0 flex-1 flex-col"
+              : "hidden"
+          }
+        >
+          {error ? (
+            <div className="shrink-0 border-b border-rose-500/25 bg-rose-500/10 px-4 py-2 text-[12px] text-rose-700">
+              {error}
+            </div>
+          ) : null}
+          <Suspense
+            fallback={
+              <div className="flex flex-1 items-center justify-center text-[13px] text-zinc-500">
+                正在打开…
+              </div>
+            }
+          >
+            {visitedSections.has("vault") ? (
+              <div className={section === "vault" ? "flex min-h-0 min-w-0 flex-1 flex-col" : "hidden"}>
+                <VaultPage embedded onClose={NOOP} onError={setError} />
               </div>
             ) : null}
-            <Suspense
-              fallback={
-                <div className="flex flex-1 items-center justify-center text-[13px] text-zinc-500">
-                  正在打开…
-                </div>
-              }
-            >
-              {section === "vault" ? (
-                <VaultPage embedded onClose={() => undefined} onError={setError} />
-              ) : null}
-              {section === "skills" ? (
-                <SkillsPage embedded onClose={() => undefined} onError={setError} />
-              ) : null}
-              {section === "mcp" ? (
-                <McpPage embedded onClose={() => undefined} onError={setError} />
-              ) : null}
-              {section === "connectors" ? (
-                <ConnectorsPage embedded onClose={() => undefined} onError={setError} />
-              ) : null}
-              {section === "inbox" ? (
-                <InboxPanel
-                  embedded
-                  refreshToken={proactiveVersion}
-                  proactiveBotId={proactiveBotId}
-                  onClose={onClose}
-                  onError={setError}
-                  onOpenTurn={(botId, turnId) => {
-                    onClose();
-                    onOpenInboxTurn?.(botId, turnId);
-                  }}
-                />
-              ) : null}
-            </Suspense>
-          </div>
-        ) : (
-        <div className="thin-scroll min-h-0 min-w-0 flex-1 space-y-4 overflow-y-auto p-4 sm:p-5">
+            {visitedSections.has("skills") ? (
+              <div className={section === "skills" ? "flex min-h-0 min-w-0 flex-1 flex-col" : "hidden"}>
+                <SkillsPage embedded onClose={NOOP} onError={setError} active={section === "skills"} />
+              </div>
+            ) : null}
+            {visitedSections.has("mcp") ? (
+              <div className={section === "mcp" ? "flex min-h-0 min-w-0 flex-1 flex-col" : "hidden"}>
+                <McpPage embedded onClose={NOOP} onError={setError} active={section === "mcp"} />
+              </div>
+            ) : null}
+            {visitedSections.has("connectors") ? (
+              <div className={section === "connectors" ? "flex min-h-0 min-w-0 flex-1 flex-col" : "hidden"}>
+                <ConnectorsPage embedded onClose={NOOP} onError={setError} />
+              </div>
+            ) : null}
+            {section === "inbox" ? (
+              <InboxPanel
+                embedded
+                refreshToken={proactiveVersion}
+                proactiveBotId={proactiveBotId}
+                onClose={onClose}
+                onError={setError}
+                onOpenTurn={(botId, turnId) => {
+                  onClose();
+                  onOpenInboxTurn?.(botId, turnId);
+                }}
+              />
+            ) : null}
+          </Suspense>
+        </div>
+        <div
+          className={
+            RESOURCE_SECTIONS.has(section)
+              ? "hidden"
+              : "thin-scroll min-h-0 min-w-0 flex-1 space-y-4 overflow-y-auto p-4 sm:p-5"
+          }
+        >
           {/* 模型：多供应商条目 */}
           {section === "models" ? (
             <>
@@ -1270,7 +1308,6 @@ export function GlobalSettingsDialog({
             </div>
           ) : null}
         </div>
-        )}
       </div>
     </DialogShell>
     {modelEditorOpen ? (

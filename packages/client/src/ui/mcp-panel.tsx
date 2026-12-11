@@ -13,11 +13,14 @@ export function McpPage({
   onClose,
   onError,
   embedded = false,
+  active = true,
 }: {
   onClose: () => void;
   onError: (message: string) => void;
   /** 放在设置窗口里时，关闭详情不退出设置 */
   embedded?: boolean;
+  /** 页面被切走后置 false：关闭详情层，避免隐藏页面继续拦截 Escape */
+  active?: boolean;
 }) {
   const cachedServers = readViewCache<McpServerView[]>("mcp");
   const [servers, setServers] = useState<McpServerView[]>(cachedServers ?? []);
@@ -121,6 +124,19 @@ export function McpPage({
     window.addEventListener("keydown", onKey, true);
     return () => window.removeEventListener("keydown", onKey, true);
   }, [draft, importOpen, catalogOpen, selectedName]);
+
+  // 页面被切走（仍挂载但隐藏）时收起所有叠层，避免隐藏层继续吞掉 Escape
+  useEffect(() => {
+    if (active) return;
+    setDraft(null);
+    setEditingName(null);
+    setConfirmStdio(false);
+    setTestResult(null);
+    setTestFor(null);
+    setImportOpen(false);
+    setCatalogOpen(false);
+    setSelectedName(null);
+  }, [active]);
 
   const filtered = useMemo(() => {
     const term = query.trim().toLowerCase();

@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import type { ConnectorView } from "@hl/protocol";
 import { api } from "../core/index.ts";
 import { readViewCache, writeViewCache } from "./app/view-cache.ts";
@@ -86,6 +86,8 @@ export function ConnectorsPage({
   const [connectors, setConnectors] = useState<ConnectorView[]>(cachedView?.connectors ?? []);
   const [localDirs, setLocalDirs] = useState<string[]>(cachedView?.localDirs ?? []);
   const [loading, setLoading] = useState(cachedView === null);
+  /** 有缓存时刷新不切回「加载中」，避免每次进面板先空一屏 */
+  const hasDataRef = useRef(cachedView !== null);
   const [url, setUrl] = useState("");
   /** 安装确认与预览绑定；URL 改动后必须重新预览并重新勾选 */
   const [confirmed, setConfirmed] = useState(false);
@@ -103,12 +105,13 @@ export function ConnectorsPage({
   );
 
   const load = useCallback(async (): Promise<void> => {
-    setLoading(true);
+    if (!hasDataRef.current) setLoading(true);
     try {
       const result = await api.connectors();
       writeViewCache("connectors", result);
       setConnectors(result.connectors);
       setLocalDirs(result.localDirs);
+      hasDataRef.current = true;
     } catch (error) {
       fail(error);
     } finally {
@@ -306,7 +309,7 @@ export function ConnectorsPage({
             </div>
           </div>
 
-          {loading ? (
+          {loading && connectors.length === 0 ? (
             <div className="py-10 text-center text-[12px] text-zinc-400">加载中…</div>
           ) : connectors.length === 0 ? (
             <div className="rounded-2xl border border-dashed border-black/[0.1] bg-white py-12 text-center text-[12px] text-zinc-500">
