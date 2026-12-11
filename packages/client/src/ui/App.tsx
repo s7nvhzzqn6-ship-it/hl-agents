@@ -125,10 +125,27 @@ export function App() {
   // 右侧原生浏览器面板（仅桌面端提供）
   const browserBridge = desktopBridge()?.browser;
   const [browserOpen, setBrowserOpen] = useState(false);
+  const workspaceTabsRef = useRef(workspaceTabs);
+  const activeWorkspaceTabRef = useRef(activeWorkspaceTabId);
+  const workspaceOpenRef = useRef(workspaceOpen);
+  const browserOpenRef = useRef(browserOpen);
+  const responsiveCollapsedRef = useRef<"workspace" | "browser" | null>(null);
+  const wasNarrowRef = useRef(window.innerWidth < 1100);
+  const workspaceTabSeq = useRef(1);
+  workspaceTabsRef.current = workspaceTabs;
+  activeWorkspaceTabRef.current = activeWorkspaceTabId;
+  workspaceOpenRef.current = workspaceOpen;
+  browserOpenRef.current = browserOpen;
+
+  function closeWorkspacePanel(): void {
+    responsiveCollapsedRef.current = null;
+    setWorkspaceOpen(false);
+  }
 
   function closeBrowserPanel(): void {
     // 嵌入工作区标签下的浏览器不由此函数关闭：切产物/收起面板不应让共享视图变空白。
     if (!browserOpen) return;
+    responsiveCollapsedRef.current = null;
     setBrowserOpen(false);
     void browserBridge?.close();
   }
@@ -137,6 +154,7 @@ export function App() {
     (url?: string) => {
       setWorkspaceOpen(false);
       setArtifactWindowOpen(false);
+      responsiveCollapsedRef.current = null;
       if (!browserBridge) return;
       setBrowserOpen(true);
       void browserBridge.open().then(() => {
@@ -146,12 +164,21 @@ export function App() {
     [browserBridge],
   );
 
-  const workspaceTabsRef = useRef(workspaceTabs);
-  const activeWorkspaceTabRef = useRef(activeWorkspaceTabId);
-  const workspaceOpenRef = useRef(workspaceOpen);
-  workspaceTabsRef.current = workspaceTabs;
-  activeWorkspaceTabRef.current = activeWorkspaceTabId;
-  workspaceOpenRef.current = workspaceOpen;
+  /** Agent 打开浏览器时，统一落到工作区的“浏览器”标签，不再另开右侧面板。 */
+  const showWorkspaceBrowser = useCallback(() => {
+    const existing = workspaceTabsRef.current.find((tab) => tab.kind === "browser");
+    if (existing) {
+      setActiveWorkspaceTabId(existing.id);
+      return;
+    }
+    workspaceTabSeq.current += 1;
+    const id = `browser-${workspaceTabSeq.current}`;
+    setWorkspaceTabs((current) => [
+      ...current,
+      { id, kind: "browser" as const, title: "浏览器" },
+    ]);
+    setActiveWorkspaceTabId(id);
+  }, []);
 
   useEffect(() => {
     const active = workspaceTabs.find((tab) => tab.id === activeWorkspaceTabId);
@@ -161,19 +188,58 @@ export function App() {
   useEffect(() => {
     if (!browserBridge) return;
     return browserBridge.onOpened(() => {
+      // 独立面板自己挂载时的 open 事件，不当作 Agent 请求处理。
+      if (browserOpenRef.current) return;
       const active = workspaceTabsRef.current.find(
         (tab) => tab.id === activeWorkspaceTabRef.current,
       );
-      // 工作区面板可见且正显示浏览器标签时，事件来自嵌入面板自己，不再切到独立面板。
+      // 嵌入面板自己挂载时发出的事件，直接忽略，避免循环切换。
       if (workspaceOpenRef.current && active?.kind === "browser") {
         setBrowserOpen(false);
         return;
       }
-      setWorkspaceMode(false);
-      setWorkspaceOpen(false);
+      // Agent 请求打开浏览器：在工作区“浏览器”标签里显示，保持与聊天同屏。
+      setBrowserOpen(false);
       setArtifactWindowOpen(false);
-      setBrowserOpen(true);
+      responsiveCollapsedRef.current = null;
+      setWorkspaceMode(true);
+      setWorkspaceOpen(true);
+      showWorkspaceBrowser();
     });
+  }, [browserBridge, showWorkspaceBrowser]);
+
+  // 窄窗口自动收起工作区/独立浏览器；变宽后恢复被自动收起的那一侧。
+  useEffect(() => {
+    const onResize = (): void => {
+      const narrow = window.innerWidth < 1100;
+      if (narrow && !wasNarrowRef.current) {
+        wasNarrowRef.current = true;
+        if (workspaceOpenRef.current) {
+          setWorkspaceOpen(false);
+          responsiveCollapsedRef.current = "workspace";
+        }
+        if (browserOpenRef.current) {
+          setBrowserOpen(false);
+          void browserBridge?.close();
+          responsiveCollapsedRef.current = "browser";
+        }
+        return;
+      }
+      if (!narrow && wasNarrowRef.current && window.innerWidth >= 1180) {
+        wasNarrowRef.current = false;
+        if (responsiveCollapsedRef.current) {
+          if (responsiveCollapsedRef.current === "browser") {
+            setBrowserOpen(true);
+          } else {
+            setWorkspaceOpen(true);
+          }
+          responsiveCollapsedRef.current = null;
+        }
+      }
+    };
+    onResize();
+    window.addEventListener("resize", onResize);
+    return () => window.removeEventListener("resize", onResize);
   }, [browserBridge]);
 
   useEffect(() => {
@@ -932,8 +998,6 @@ export function App() {
     }
   }
 
-  const workspaceTabSeq = useRef(1);
-
   function newWorkspaceTabId(prefix: string): string {
     workspaceTabSeq.current += 1;
     return prefix + "-" + workspaceTabSeq.current;
@@ -990,12 +1054,13 @@ export function App() {
   /** 顶栏工作区面板开关：与产物、原生浏览器面板互斥，避免右侧叠两层。 */
   function toggleWorkspacePanel(): void {
     if (workspaceOpen) {
-      setWorkspaceOpen(false);
+      closeWorkspacePanel();
       return;
     }
     setWorkspaceMode(true);
     setArtifactWindowOpen(false);
     closeBrowserPanel();
+    responsiveCollapsedRef.current = null;
     setWorkspaceOpen(true);
   }
 
@@ -1842,7 +1907,7 @@ export function App() {
           onNewTab={newWorkspaceTab}
           onCloseTab={closeWorkspaceTab}
           onToggleMaximized={() => setWorkspaceMaximized((value) => !value)}
-          onClosePanel={() => setWorkspaceOpen(false)}
+          onClosePanel={closeWorkspacePanel}
           reservedWidth={reservedSidebarWidth}
           onReview={() =>
             composer.setInput("请审查当前工作区最近的代码改动，指出问题并给出修复建议。")

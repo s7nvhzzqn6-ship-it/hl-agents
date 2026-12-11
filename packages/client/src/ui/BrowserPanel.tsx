@@ -1,22 +1,54 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import type { BrowserBridge, BrowserBounds, BrowserState } from "./desktop-bridge.ts";
 
-const WIDTH_KEY = "hl.browser.panel.width";
+const WIDTH_RATIO_KEY = "hl.browser.panel.widthRatio";
+const LEGACY_WIDTH_KEY = "hl.browser.panel.width";
+const DEFAULT_RATIO = 0.45;
 const MIN_WIDTH = 360;
 const MIN_CHAT_WIDTH = 380;
 
+function availableWidth(reserved: number): number {
+  return Math.max(MIN_WIDTH + MIN_CHAT_WIDTH, window.innerWidth - reserved);
+}
+
 function clampWidth(value: number, reserved: number): number {
-  const max = Math.max(MIN_WIDTH, window.innerWidth - reserved - MIN_CHAT_WIDTH);
+  const max = Math.max(MIN_WIDTH, availableWidth(reserved) - MIN_CHAT_WIDTH);
   return Math.max(MIN_WIDTH, Math.min(value, max));
 }
 
-function readWidth(reserved: number): number {
+function clampRatio(ratio: number): number {
+  return Math.max(0.15, Math.min(0.85, ratio));
+}
+
+function readRatio(reserved: number): number {
   try {
-    const raw = localStorage.getItem(WIDTH_KEY);
-    const parsed = raw ? Number(raw) : NaN;
-    return Number.isFinite(parsed) ? clampWidth(parsed, reserved) : clampWidth(560, reserved);
+    const raw = localStorage.getItem(WIDTH_RATIO_KEY);
+    if (raw) {
+      const parsed = Number(raw);
+      if (Number.isFinite(parsed) && parsed > 0) return clampRatio(parsed);
+    }
+    const legacy = localStorage.getItem(LEGACY_WIDTH_KEY);
+    if (legacy) {
+      const parsed = Number(legacy);
+      if (Number.isFinite(parsed) && parsed > 0) {
+        return clampRatio(parsed / Math.max(1, window.innerWidth - reserved));
+      }
+    }
   } catch {
-    return clampWidth(560, reserved);
+    // 存储不可用时用默认比例
+  }
+  return DEFAULT_RATIO;
+}
+
+function widthFromRatio(ratio: number, reserved: number): number {
+  return clampWidth(Math.round(availableWidth(reserved) * ratio), reserved);
+}
+
+function persistRatio(ratio: number): void {
+  try {
+    localStorage.setItem(WIDTH_RATIO_KEY, String(clampRatio(ratio)));
+  } catch {
+    // 存储不可用时只在本次会话生效
   }
 }
 
@@ -51,7 +83,8 @@ export function BrowserPanel({
   /** 嵌入工作区“浏览器”标签时使用：占满容器，不再自己管宽度和面板关闭。 */
   embedded?: boolean;
 }) {
-  const [width, setWidth] = useState<number>(() => readWidth(reservedWidth));
+  const ratioRef = useRef(readRatio(reservedWidth));
+  const [width, setWidth] = useState<number>(() => widthFromRatio(ratioRef.current, reservedWidth));
   const [state, setState] = useState<BrowserState>(EMPTY_STATE);
   const [draft, setDraft] = useState("");
   const [editing, setEditing] = useState(false);
@@ -108,7 +141,7 @@ export function BrowserPanel({
 
   useEffect(() => {
     const onResize = (): void => {
-      setWidth((current) => clampWidth(current, reservedRef.current));
+      setWidth(widthFromRatio(ratioRef.current, reservedRef.current));
       syncBounds();
     };
     window.addEventListener("resize", onResize);
@@ -121,7 +154,7 @@ export function BrowserPanel({
   }, [syncBounds]);
 
   useEffect(() => {
-    setWidth((current) => clampWidth(current, reservedWidth));
+    setWidth(widthFromRatio(ratioRef.current, reservedWidth));
   }, [reservedWidth]);
 
   function startResize(event: React.PointerEvent<HTMLDivElement>): void {
@@ -144,11 +177,9 @@ export function BrowserPanel({
     };
     const onUp = (): void => {
       cleanup();
-      try {
-        localStorage.setItem(WIDTH_KEY, String(next));
-      } catch {
-        // 忽略存储失败
-      }
+      const ratio = next / availableWidth(reservedRef.current);
+      ratioRef.current = clampRatio(ratio);
+      persistRatio(ratio);
     };
     cleanupResizeRef.current = cleanup;
     document.body.style.userSelect = "none";
@@ -161,11 +192,9 @@ export function BrowserPanel({
     const next = clampWidth(widthRef.current + delta, reservedRef.current);
     widthRef.current = next;
     setWidth(next);
-    try {
-      localStorage.setItem(WIDTH_KEY, String(next));
-    } catch {
-      // 忽略存储失败
-    }
+    const ratio = next / availableWidth(reservedRef.current);
+    ratioRef.current = clampRatio(ratio);
+    persistRatio(ratio);
   }
 
   function run<T>(task: () => Promise<T | null>): void {

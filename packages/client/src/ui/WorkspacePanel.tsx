@@ -27,7 +27,9 @@ import { WindowControls } from "./app/window-controls.tsx";
 import { BrowserPanel } from "./BrowserPanel.tsx";
 import type { BrowserBridge } from "./desktop-bridge.ts";
 
-const WIDTH_KEY = "hl.workspace.panel.width";
+const WIDTH_RATIO_KEY = "hl.workspace.panel.widthRatio";
+const LEGACY_WIDTH_KEY = "hl.workspace.panel.width";
+const DEFAULT_RATIO = 0.58;
 const MIN_WIDTH = 380;
 const MIN_CHAT_WIDTH = 320;
 
@@ -50,32 +52,50 @@ export const WORKSPACE_TAB_KINDS: Array<{ kind: TabKind; title: string }> = [
   { kind: "files", title: "文件管理器" },
 ];
 
+function availableWidth(reserved: number): number {
+  return Math.max(MIN_WIDTH + MIN_CHAT_WIDTH, window.innerWidth - reserved);
+}
+
 function maxPanelWidth(reserved: number): number {
-  return Math.max(MIN_WIDTH, window.innerWidth - reserved - MIN_CHAT_WIDTH);
+  return Math.max(MIN_WIDTH, availableWidth(reserved) - MIN_CHAT_WIDTH);
 }
 
 function clampWidth(value: number, reserved: number): number {
   return Math.max(MIN_WIDTH, Math.min(value, maxPanelWidth(reserved)));
 }
 
-function defaultWidth(reserved: number): number {
-  return clampWidth(Math.round((window.innerWidth - reserved) * 0.58), reserved);
+function clampRatio(ratio: number): number {
+  return Math.max(0.15, Math.min(0.85, ratio));
 }
 
-function readWidth(reserved: number): number {
+function readRatio(reserved: number): number {
   try {
-    const raw = localStorage.getItem(WIDTH_KEY);
-    if (!raw) return defaultWidth(reserved);
-    const parsed = Number(raw);
-    return Number.isFinite(parsed) ? clampWidth(parsed, reserved) : defaultWidth(reserved);
+    const raw = localStorage.getItem(WIDTH_RATIO_KEY);
+    if (raw) {
+      const parsed = Number(raw);
+      if (Number.isFinite(parsed) && parsed > 0) return clampRatio(parsed);
+    }
+    // 迁移旧版保存的固定像素宽度。
+    const legacy = localStorage.getItem(LEGACY_WIDTH_KEY);
+    if (legacy) {
+      const parsed = Number(legacy);
+      if (Number.isFinite(parsed) && parsed > 0) {
+        return clampRatio(parsed / Math.max(1, window.innerWidth - reserved));
+      }
+    }
   } catch {
-    return defaultWidth(reserved);
+    // 存储不可用时用默认比例
   }
+  return DEFAULT_RATIO;
 }
 
-function persistWidth(value: number): void {
+function widthFromRatio(ratio: number, reserved: number): number {
+  return clampWidth(Math.round(availableWidth(reserved) * ratio), reserved);
+}
+
+function persistRatio(ratio: number): void {
   try {
-    localStorage.setItem(WIDTH_KEY, String(value));
+    localStorage.setItem(WIDTH_RATIO_KEY, String(clampRatio(ratio)));
   } catch {
     // 存储不可用时只在本次会话生效
   }
@@ -1187,12 +1207,25 @@ export function WorkspacePanel({
   browserBridge?: BrowserBridge;
   reservedWidth?: number;
 }) {
-  const [width, setWidth] = useState<number>(() => readWidth(reservedWidth));
+  const ratioRef = useRef(readRatio(reservedWidth));
+  const [width, setWidth] = useState<number>(() => widthFromRatio(ratioRef.current, reservedWidth));
   const [resizing, setResizing] = useState(false);
   const widthRef = useRef(width);
   const reservedRef = useRef(reservedWidth);
   widthRef.current = width;
   reservedRef.current = reservedWidth;
+
+  useEffect(() => {
+    const onResize = (): void => {
+      setWidth(widthFromRatio(ratioRef.current, reservedRef.current));
+    };
+    window.addEventListener("resize", onResize);
+    return () => window.removeEventListener("resize", onResize);
+  }, []);
+
+  useEffect(() => {
+    setWidth(widthFromRatio(ratioRef.current, reservedWidth));
+  }, [reservedWidth]);
 
   function startResize(event: React.PointerEvent<HTMLDivElement>): void {
     if (event.button !== 0) return;
@@ -1212,7 +1245,9 @@ export function WorkspacePanel({
       window.removeEventListener("pointercancel", onUp);
       document.body.style.userSelect = "";
       setResizing(false);
-      persistWidth(next);
+      const ratio = next / availableWidth(reservedRef.current);
+      ratioRef.current = clampRatio(ratio);
+      persistRatio(ratio);
     };
     document.body.style.userSelect = "none";
     window.addEventListener("pointermove", onMove);

@@ -212,6 +212,8 @@ test("browser UI: tools normalize input and expose tab/wait/act capabilities", a
         ref: undefined,
         selector: "#lang",
         value: "中文",
+        secret: false,
+        expectedHost: undefined,
         key: undefined,
         direction: undefined,
         deltaY: undefined,
@@ -235,6 +237,57 @@ test("browser UI: wait timeouts are reported as tool failures", async () => {
     assert.equal(result.ok, false);
     assert.equal(result.error?.code, "BROWSER_WAIT_TIMEOUT");
     assert.match(result.content, /等待条件超时/);
+  } finally {
+    await rm(workspace, { recursive: true, force: true });
+  }
+});
+
+test("browser UI: vaultRef injects a form value without exposing the secret", async () => {
+  const workspace = await mkdtemp(path.join(os.tmpdir(), "hl-browser-vault-"));
+  const calls: Array<{ method: string; args: Record<string, unknown> }> = [];
+  const control = {
+    async invoke(method: string, args: Record<string, unknown> = {}): Promise<unknown> {
+      calls.push({ method, args });
+      if (method === "state") {
+        assert.deepEqual(args, { tabId: "t9" });
+        return { url: "https://oa.example.com/login" };
+      }
+      if (method === "act") {
+        return {
+          ok: true,
+          detail: { tag: "INPUT", filled: true },
+          snapshot: "[e1] button super-secret-password",
+        };
+      }
+      throw new Error(`unexpected method ${method}`);
+    },
+  };
+  try {
+    const tool = createBrowserUiTools(control, {
+      async resolveVault(binding, vaultContext) {
+        assert.equal(binding.ref, "vault://cred-oa/password");
+        assert.equal(vaultContext.purpose, "browser");
+        assert.equal(vaultContext.target, "https://oa.example.com/login");
+        return { ok: true, value: "super-secret-password" };
+      },
+    }).find((entry) => entry.name === "browser_act")!;
+    const result = await tool.run(
+      {
+        action: "fill",
+        selector: "#password",
+        vaultRef: "vault://cred-oa/password",
+        tabId: "t9",
+      },
+      context(workspace),
+    );
+    assert.equal(result.ok, true);
+    assert.doesNotMatch(result.content, /super-secret-password/);
+    assert.equal(JSON.stringify(result.meta ?? {}).includes("super-secret-password"), false);
+    const actCall = calls.find((call) => call.method === "act");
+    assert.equal(actCall?.args.value, "super-secret-password");
+    assert.equal(actCall?.args.secret, true);
+    assert.equal(actCall?.args.expectedHost, "oa.example.com");
+    assert.equal(actCall?.args.tabId, "t9");
   } finally {
     await rm(workspace, { recursive: true, force: true });
   }

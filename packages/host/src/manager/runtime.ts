@@ -379,7 +379,11 @@ export function createRuntime(ctx: RuntimeCtx, options: RuntimeOptions): AgentRu
           })
         : [];
     // 桌面端才有浏览器控制面板；Web 端 ctx.browserControl 为空，工具组不注册。
-    const browserTools = ctx.browserControl ? createBrowserUiTools(ctx.browserControl) : [];
+    const browserTools = ctx.browserControl
+      ? createBrowserUiTools(ctx.browserControl, {
+          resolveVault: (binding, context) => ctx.resolveVaultForBot(botId, binding, context),
+        })
+      : [];
     const connectorPackages = ctx.connectorPackageDefinitions();
     // 提示词只按该 Bot 实际启用的连接器生成，避免关闭后仍要求调用未注册的工具。
     const activeConnectorPackages =

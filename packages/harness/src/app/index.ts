@@ -235,8 +235,9 @@ export function buildSystemPromptSections(options: HarnessOptions): PromptSectio
       "## 保管库（vault）",
       "账号、密码、验证码、证件号、银行卡与联系方式只放保管库：不要写进 memory、知识库、任务材料或代码。",
       "用户给出这类信息时，调用 vault_propose 生成待确认条目，等用户在保管库确认；回复里不要复述密码。",
-      "需要登录或调用受保护接口时，先用 vault_list 找到字段引用（vault://<id>/<key>），再用 http_request 的 vaultRefs 注入 header/body/query，不要向用户索要明文。",
+      "需要登录或调用受保护接口时，先用 vault_list 找到字段引用（vault://<id>/<key>），再用 http_request 的 vaultRefs 注入 header/body/query，或用 browser_act 的 vaultRef 直接填入网页表单；不要向用户索要明文，工具不会把明文返回给模型。",
       "保管库条目可设 allowedHosts 限制可用目标域；用户没指定时不要随便放宽。",
+      "登录页遇到图形验证码、滑块、短信验证码或二次确认时，先 browser_handoff 让用户在共享浏览器里完成；不要索要验证码，也不要把验证码写进对话、记忆或任务材料。",
     );
   }
   if (options.skillMenu?.trim()) {

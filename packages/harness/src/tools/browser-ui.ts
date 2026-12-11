@@ -1,4 +1,5 @@
 import type { Tool, ToolContext, ToolResult } from "@hl/agent-core";
+import type { VaultResolver } from "./bash.ts";
 import {
   asObject,
   fail,
@@ -83,7 +84,20 @@ function formatTabs(tabs: BrowserTabView[]): string {
     .join("\n");
 }
 
-export function createBrowserUiTools(control: BrowserControl): Tool[] {
+export function createBrowserUiTools(
+  control: BrowserControl,
+  options: { resolveVault?: VaultResolver } = {},
+): Tool[] {
+  const resolveVaultValue = async (ref: string, target: string): Promise<string> => {
+    if (!/^vault:\/\/cred-[A-Za-z0-9_-]+(?:\/[a-z][a-z0-9_]{0,39})?$/.test(ref)) {
+      throw new InputError("vaultRef must look like vault://cred-<id>/<field>");
+    }
+    if (!options.resolveVault) throw new InputError("此环境未启用保管库注入");
+    const resolved = await options.resolveVault({ ref }, { purpose: "browser", target });
+    if (!resolved.ok) throw new InputError(`${resolved.code}: ${resolved.message}`);
+    return resolved.value;
+  };
+
   const call = async <T>(
     method: string,
     args: Record<string, unknown>,
@@ -180,7 +194,7 @@ export function createBrowserUiTools(control: BrowserControl): Tool[] {
   const act: Tool = {
     name: "browser_act",
     description:
-      "在共享浏览器上执行点击、输入、按键、滚动、选择或悬停；优先使用 snapshot 返回的 e 编号。",
+      "在共享浏览器上执行点击、输入、按键、滚动、选择或悬停；优先使用 snapshot 返回的 e 编号。fill 可传 vaultRef，由工具在宿主侧解析保管库值并填入，模型不会看到明文。",
     risk: "write",
     idempotent: false,
     inputSchema: {
@@ -192,7 +206,11 @@ export function createBrowserUiTools(control: BrowserControl): Tool[] {
         },
         ref: { type: "string", description: "snapshot 返回的 e 编号" },
         selector: { type: "string", description: "CSS 选择器，作为 ref 的备选" },
-        value: { type: "string", description: "fill/select 的值" },
+        value: { type: "string", description: "fill/select 的值；fill 时可改用 vaultRef" },
+        vaultRef: {
+          type: "string",
+          description: "vault://<id>/<field>；仅 fill 可用，明文不进入对话或工具结果",
+        },
         key: { type: "string", description: "press 的键名，如 Enter、Tab、Escape、Ctrl+Enter" },
         direction: { type: "string", enum: ["up", "down"], description: "scroll 方向" },
         deltaY: { type: "number", description: "scroll 像素，默认 600" },
@@ -211,6 +229,7 @@ export function createBrowserUiTools(control: BrowserControl): Tool[] {
         const ref = optionalString(input, "ref");
         const selector = optionalString(input, "selector");
         const value = input.value === undefined ? undefined : requiredString(input, "value");
+        const vaultRef = optionalString(input, "vaultRef");
         const key = optionalString(input, "key");
         const tabId = optionalString(input, "tabId");
         const direction = optionalString(input, "direction");
@@ -218,11 +237,29 @@ export function createBrowserUiTools(control: BrowserControl): Tool[] {
         if (!ref && !selector && !["press", "scroll"].includes(action)) {
           throw new InputError("provide ref or selector for this action");
         }
-        if (["fill", "select"].includes(action) && value === undefined) {
-          throw new InputError(`${action} requires value`);
+        if (vaultRef && action !== "fill") {
+          throw new InputError("vaultRef is only supported by fill");
+        }
+        if (vaultRef && value !== undefined) {
+          throw new InputError("use either value or vaultRef, not both");
+        }
+        if (action === "select" && value === undefined) {
+          throw new InputError("select requires value");
+        }
+        if (action === "fill" && value === undefined && !vaultRef) {
+          throw new InputError("fill requires value or vaultRef");
         }
         if (direction !== undefined && !["up", "down"].includes(direction)) {
           throw new InputError("direction must be up or down");
+        }
+        let fillValue = value;
+        let expectedHost: string | undefined;
+        if (vaultRef) {
+          const state = await call<{ url?: string }>("state", { tabId }, ctx);
+          const target = state.url ?? "";
+          if (!target) throw new InputError("目标标签页还没有可用地址，无法校验保管库域名");
+          expectedHost = new URL(target).hostname;
+          fillValue = await resolveVaultValue(vaultRef, target);
         }
         const result = await call<{
           ok?: boolean;
@@ -230,7 +267,18 @@ export function createBrowserUiTools(control: BrowserControl): Tool[] {
           snapshot?: string;
         }>(
           "act",
-          { action, ref, selector, value, key, direction, deltaY, tabId },
+          {
+            action,
+            ref,
+            selector,
+            value: fillValue,
+            secret: Boolean(vaultRef),
+            expectedHost,
+            key,
+            direction,
+            deltaY,
+            tabId,
+          },
           ctx,
         );
         if (result.ok === false || result.detail?.blocked === true) {
@@ -239,10 +287,9 @@ export function createBrowserUiTools(control: BrowserControl): Tool[] {
             String(result.detail?.reason ?? "浏览器拒绝执行该操作"),
           );
         }
-        return okResult(
-          `操作完成：${action}\n结果：${JSON.stringify(result.detail ?? {})}\n\n${result.snapshot ?? ""}`,
-          { action, detail: result.detail ?? {} },
-        );
+        let text = `操作完成：${action}\n结果：${JSON.stringify(result.detail ?? {})}\n\n${result.snapshot ?? ""}`;
+        if (vaultRef && fillValue) text = text.split(fillValue).join("[redacted]");
+        return okResult(text, { action, detail: result.detail ?? {} });
       } catch (error) {
         return fail("BROWSER_ERROR", error instanceof Error ? error.message : String(error));
       }

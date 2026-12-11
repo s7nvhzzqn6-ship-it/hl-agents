@@ -503,8 +503,8 @@ class BrowserController {
     this.window?.webContents.send("hl:browser-state-changed", state);
   }
 
-  state(): BrowserState {
-    const tab = this.activeTab();
+  state(tabId?: string): BrowserState {
+    const tab = tabId ? this.tabs.get(tabId) ?? null : this.activeTab();
     return {
       url: tab?.url ?? "",
       title: tab?.title ?? "新标签页",
@@ -871,8 +871,23 @@ class BrowserController {
     direction?: "up" | "down";
     deltaY?: number;
     tabId?: string;
+    /** 由保管库解析出的值：允许填入敏感字段，且结果中不回显。 */
+    secret?: boolean;
+    /** 注入前复核目标域名，避免解析后标签页已被导航到其它站点。 */
+    expectedHost?: string;
   }): Promise<{ ok: boolean; detail: Record<string, unknown>; snapshot: string }> {
     const tab = this.requireTab(input.tabId);
+    if (input.secret && input.expectedHost) {
+      let currentHost = "";
+      try {
+        currentHost = new URL(tab.view.webContents.getURL()).hostname;
+      } catch {
+        currentHost = "";
+      }
+      if (currentHost !== input.expectedHost) {
+        throw new Error(`目标标签页已离开 ${input.expectedHost}，拒绝注入凭证`);
+      }
+    }
     const object = await this.resolveObject(tab, input.ref, input.selector);
     let detail: Record<string, unknown> = {};
 
@@ -920,7 +935,8 @@ class BrowserController {
       const prepared = await this.callOn(
         tab,
         object.objectId,
-        `function(){ var el=this; var sensitive=el.type==='password' || String(el.autocomplete||'').indexOf('one-time-code')>=0; if(sensitive) return { blocked:true, reason:'password or one-time-code field; use browser_handoff', tag:el.tagName }; if(el.focus) el.focus(); if(el.isContentEditable){ if(document.execCommand) document.execCommand('selectAll'); } else if(el.select) el.select(); else if(el.setSelectionRange && typeof el.value==='string') el.setSelectionRange(0, el.value.length); return { tag:el.tagName, contentEditable: !!el.isContentEditable }; }`,
+        `function(allowSensitive){ var el=this; var sensitive=el.type==='password' || String(el.autocomplete||'').indexOf('one-time-code')>=0; if(sensitive && !allowSensitive) return { blocked:true, reason:'password or one-time-code field; use browser_handoff or browser_act.vaultRef', tag:el.tagName }; if(el.focus) el.focus(); if(el.isContentEditable){ if(document.execCommand) document.execCommand('selectAll'); } else if(el.select) el.select(); else if(el.setSelectionRange && typeof el.value==='string') el.setSelectionRange(0, el.value.length); return { tag:el.tagName, contentEditable: !!el.isContentEditable }; }`,
+        [{ value: input.secret === true }],
       );
       if (prepared.blocked === true) {
         detail = prepared;
@@ -929,7 +945,8 @@ class BrowserController {
         detail = await this.callOn(
           tab,
           object.objectId,
-          `function(){ var el=this; el.dispatchEvent(new Event('input',{bubbles:true})); el.dispatchEvent(new Event('change',{bubbles:true})); return { tag:el.tagName, value:String(el.value||el.textContent||'').slice(0,120) }; }`,
+          `function(hideValue){ var el=this; el.dispatchEvent(new Event('input',{bubbles:true})); el.dispatchEvent(new Event('change',{bubbles:true})); return hideValue ? { tag:el.tagName, filled:true } : { tag:el.tagName, value:String(el.value||el.textContent||'').slice(0,120) }; }`,
+          [{ value: input.secret === true }],
         );
       }
     } else if (input.action === "select") {
@@ -966,7 +983,11 @@ class BrowserController {
     }
 
     const snap = await this.snapshot(tab.id);
-    return { ok: detail.blocked !== true, detail, snapshot: snap.snapshot };
+    let snapshot = snap.snapshot;
+    if (input.secret && input.value) {
+      snapshot = snapshot.split(input.value).join("[redacted]");
+    }
+    return { ok: detail.blocked !== true, detail, snapshot };
   }
 
   async read(input: {
@@ -1096,6 +1117,8 @@ class BrowserController {
         return this.reload(tabId);
       case "openExternal":
         return await this.openExternal(String(args.url ?? ""));
+      case "state":
+        return this.state(tabId);
       case "snapshot":
         return await this.snapshot(tabId);
       case "act":
