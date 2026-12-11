@@ -421,39 +421,76 @@ details summary::-webkit-details-marker {
   border: 1px solid rgba(0, 0, 0, 0.08);
 }
 
-.markdown .hljs-comment,
-.markdown .hljs-quote {
+.hljs-comment,
+.hljs-quote {
   color: #8f8f8f;
 }
 
-.markdown .hljs-keyword,
-.markdown .hljs-selector-tag,
-.markdown .hljs-literal {
+.hljs-keyword,
+.hljs-selector-tag,
+.hljs-literal {
   color: #7c3aed;
 }
 
-.markdown .hljs-string,
-.markdown .hljs-attr {
+.hljs-string,
+.hljs-attr {
   color: #047857;
 }
 
-.markdown .hljs-number,
-.markdown .hljs-built_in {
+.hljs-number,
+.hljs-built_in {
   color: #b45309;
 }
 
-.markdown .hljs-title,
-.markdown .hljs-function {
+.hljs-title,
+.hljs-function {
   color: #be185d;
 }
 
-.markdown .hljs-strong {
+.hljs-strong {
   font-weight: 600;
 }
 
-.markdown .hljs-link {
+.hljs-link {
   color: var(--link);
   text-decoration: underline;
+}
+
+/* 代码文件语法高亮：深色主题配色 */
+:root[data-theme="dark"] .hljs {
+  color: #d4d4d8;
+  background: transparent;
+}
+:root[data-theme="dark"] .hljs-comment,
+:root[data-theme="dark"] .hljs-quote {
+  color: #6b7280;
+}
+:root[data-theme="dark"] .hljs-keyword,
+:root[data-theme="dark"] .hljs-selector-tag,
+:root[data-theme="dark"] .hljs-literal {
+  color: #c084fc;
+}
+:root[data-theme="dark"] .hljs-string,
+:root[data-theme="dark"] .hljs-attr {
+  color: #6ee7b7;
+}
+:root[data-theme="dark"] .hljs-number,
+:root[data-theme="dark"] .hljs-built_in {
+  color: #fbbf24;
+}
+:root[data-theme="dark"] .hljs-title,
+:root[data-theme="dark"] .hljs-function {
+  color: #f472b6;
+}
+:root[data-theme="dark"] .hljs-type,
+:root[data-theme="dark"] .hljs-class .hljs-title,
+:root[data-theme="dark"] .hljs-params {
+  color: #93c5fd;
+}
+:root[data-theme="dark"] .hljs-meta,
+:root[data-theme="dark"] .hljs-variable,
+:root[data-theme="dark"] .hljs-template-variable {
+  color: #7dd3fc;
 }
 
 /* GrokBot 头像：画布比身体大一圈，尾迹可以伸出槽位但不参与布局。 */

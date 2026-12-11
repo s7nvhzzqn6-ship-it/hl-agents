@@ -1,4 +1,5 @@
-import { useState, type ComponentType } from "react";
+import { useMemo, useState, type ComponentType } from "react";
+import hljs from "highlight.js/lib/common";
 import ReactMarkdown from "react-markdown";
 import rehypeHighlight from "rehype-highlight";
 import remarkGfm from "remark-gfm";
@@ -6,7 +7,7 @@ import { api } from "../../core/index.ts";
 import { DownloadIcon, FileTextIcon } from "../icons.tsx";
 import type { ArtifactRef } from "./artifacts.ts";
 import type { ArtifactRendererProps } from "./artifact-renderer-types.ts";
-import { artifactIsJson, artifactIsMarkdown, type ArtifactKind } from "./artifact-kinds.ts";
+import { artifactIsJson, artifactIsMarkdown, artifactLanguage, type ArtifactKind } from "./artifact-kinds.ts";
 import { PcapRenderer } from "./pcap-renderer.tsx";
 
 export type { ArtifactRendererProps } from "./artifact-renderer-types.ts";
@@ -71,39 +72,58 @@ function TextEditor({ zoom, wrap, draft, onDraftChange }: Pick<ArtifactRendererP
 }
 
 function TextRenderer({ file, zoom, wrap, text, error, editing, draft, onDraftChange }: ArtifactRendererProps) {
+  const markdown = file ? artifactIsMarkdown(file) : false;
+  const language = file ? artifactLanguage(file) : null;
+  const isJson = file ? artifactIsJson(file) : false;
+
+  // 代码/配置类文件：语法高亮；结果缓存，避免每次渲染重复解析
+  const highlighted = useMemo(() => {
+    if (markdown || editing || text === null || text === undefined) return null;
+    let source = text;
+    if (isJson) {
+      try {
+        source = JSON.stringify(JSON.parse(text), null, 2);
+      } catch {
+        // 非法 JSON 保持原样展示
+      }
+    }
+    if (!language || !hljs.getLanguage(language)) return { html: null, source };
+    try {
+      return { html: hljs.highlight(source, { language, ignoreIllegals: true }).value, source: null };
+    } catch {
+      return { html: null, source };
+    }
+  }, [markdown, editing, text, isJson, language]);
+
   if (editing) return <TextEditor zoom={zoom} wrap={wrap} draft={draft} onDraftChange={onDraftChange} />;
   if (error) return <ReadError file={file} error={error} />;
   if (text === null || text === undefined) return <Loading />;
-  let body = text;
-  if (artifactIsJson(file)) {
-    try {
-      body = JSON.stringify(JSON.parse(text), null, 2);
-    } catch {
-      // 非法 JSON 保持原样展示
-    }
-  }
-  if (artifactIsMarkdown(file)) {
+  if (markdown) {
     return (
       <div className="markdown thin-scroll h-full overflow-auto px-6 py-5" style={{ fontSize: `${13 * zoom}px` }}>
         <ReactMarkdown
           remarkPlugins={[remarkGfm]}
           rehypePlugins={[[rehypeHighlight, { detect: false, ignoreMissing: true }]]}
         >
-          {body}
+          {text}
         </ReactMarkdown>
       </div>
     );
   }
   return (
     <pre
-      className="thin-scroll h-full overflow-auto px-5 py-4 font-mono leading-7 text-zinc-800"
+      className="thin-scroll hljs h-full overflow-auto px-5 py-4 font-mono leading-7"
       style={{
         fontSize: `${12 * zoom}px`,
         whiteSpace: wrap ? "pre-wrap" : "pre",
         overflowWrap: wrap ? "anywhere" : "normal",
       }}
     >
-      {body}
+      {highlighted?.html ? (
+        <code dangerouslySetInnerHTML={{ __html: highlighted.html }} />
+      ) : (
+        highlighted?.source ?? text
+      )}
     </pre>
   );
 }
@@ -196,7 +216,8 @@ function ImageRenderer({ file, zoom }: ArtifactRendererProps) {
   );
 }
 
-function HtmlRenderer({ file }: ArtifactRendererProps) {
+function HtmlRenderer({ file, zoom, wrap, editing, draft, onDraftChange }: ArtifactRendererProps) {
+  if (editing) return <TextEditor zoom={zoom} wrap={wrap} draft={draft} onDraftChange={onDraftChange} />;
   return (
     <iframe
       src={api.workspaceContentUrl(file.botId, file.path)}
@@ -241,7 +262,16 @@ function OtherRenderer({ file }: ArtifactRendererProps) {
 
 export const artifactRenderers: Record<ArtifactKind, ArtifactRenderer> = {
   image: { label: "图片", Component: ImageRenderer, zoomable: true, wrap: false },
-  html: { label: "网页", Component: HtmlRenderer, zoomable: false, wrap: false },
+  html: {
+    label: "网页",
+    Component: HtmlRenderer,
+    zoomable: false,
+    wrap: true,
+    editable: true,
+    loadText: loadWorkspaceText,
+    saveText: saveWorkspaceText,
+    copy: loadWorkspaceText,
+  },
   text: {
     label: "文本",
     Component: TextRenderer,

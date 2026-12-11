@@ -20,6 +20,7 @@
   },
   "dependencies": {
     "@hl/protocol": "workspace:*",
+    "highlight.js": "^11.11.2",
     "qrcode": "^1.5.4",
     "react": "^19.0.0",
     "react-dom": "^19.0.0",

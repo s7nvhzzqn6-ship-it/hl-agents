@@ -5,36 +5,100 @@ import { mkdir, mkdtemp, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import type { RunningWebServer } from "@hl/host";
-import type { WorkspaceGitDiffView, WorkspaceGitStatusView, WorkspaceTreeView } from "@hl/protocol";
+import type {
+  WorkspaceGitDiffView,
+  WorkspaceGitStatusView,
+  WorkspaceInfoView,
+  WorkspaceSearchResultView,
+  WorkspaceTreeView,
+} from "@hl/protocol";
 import { FakeProvider } from "../../fixtures/fake-provider.ts";
 import { authCookie, BOT, start } from "../../fixtures/web-harness.ts";
 
 describe("workspace panel api", () => {
-  test("tree lists real workspace files and skips noisy directories", async () => {
+  test("tree lists one directory on demand and skips noisy entries", async () => {
     const root = await mkdtemp(path.join(os.tmpdir(), "hl-ws-tree-"));
     const workspace = path.join(root, "workspace");
     const dataDir = path.join(root, "data");
     await mkdir(path.join(workspace, "docs"), { recursive: true });
     await mkdir(path.join(workspace, "node_modules"), { recursive: true });
+    await mkdir(path.join(workspace, "release"), { recursive: true });
     await writeFile(path.join(workspace, "README.md"), "# readme\n");
     await writeFile(path.join(workspace, "docs", "guide.md"), "# guide\n");
     await writeFile(path.join(workspace, "node_modules", "ignored.js"), "module.exports = {};\n");
+    await writeFile(path.join(workspace, "release", "huge.dll"), "binary");
+    await writeFile(path.join(workspace, "app.exe"), "binary");
 
     let server: RunningWebServer | null = null;
     try {
       server = await start(workspace, dataDir, new FakeProvider([]));
       const cookie = await authCookie(server);
-      const response = await fetch(server.url + BOT + "/workspace/tree", {
-        headers: { Cookie: cookie },
-      });
-      assert.equal(response.status, 200);
-      const tree = (await response.json()) as WorkspaceTreeView;
-      assert.equal(tree.root, path.basename(workspace));
-      const paths = tree.files.map((file) => file.path);
-      assert.ok(paths.includes("README.md"), "应包含 README.md");
-      assert.ok(paths.includes("docs/guide.md"), "应包含 docs/guide.md");
-      assert.ok(!paths.some((entry) => entry.startsWith("node_modules/")), "应跳过 node_modules");
-      assert.ok(!tree.truncated);
+      const headers = { Cookie: cookie };
+
+      // 工作区概要返回真实目录名
+      const infoRes = await fetch(server.url + BOT + "/workspace/info", { headers });
+      assert.equal(infoRes.status, 200);
+      const info = (await infoRes.json()) as WorkspaceInfoView;
+      assert.equal(info.available, true);
+      assert.equal(info.root, path.basename(workspace));
+
+      const rootRes = await fetch(server.url + BOT + "/workspace/tree", { headers });
+      assert.equal(rootRes.status, 200);
+      const rootTree = (await rootRes.json()) as WorkspaceTreeView;
+      assert.equal(rootTree.root, path.basename(workspace));
+      assert.equal(rootTree.path, "");
+      const names = rootTree.entries.map((entry) => entry.name);
+      assert.ok(names.includes("README.md"), "应包含 README.md");
+      assert.ok(names.includes("docs"), "应包含 docs 目录");
+      assert.ok(!names.includes("node_modules"), "应跳过 node_modules");
+      assert.ok(!names.includes("release"), "应跳过 release 构建目录");
+      assert.ok(!names.includes("app.exe"), "应跳过二进制文件");
+      const docs = rootTree.entries.find((entry) => entry.name === "docs");
+      assert.equal(docs?.kind, "dir");
+
+      // 点开 docs 才加载下一层
+      const docsRes = await fetch(
+        server.url + BOT + "/workspace/tree?path=" + encodeURIComponent("docs"),
+        { headers },
+      );
+      assert.equal(docsRes.status, 200);
+      const docsTree = (await docsRes.json()) as WorkspaceTreeView;
+      assert.equal(docsTree.path, "docs");
+      assert.ok(
+        docsTree.entries.some((entry) => entry.path === "docs/guide.md"),
+        "docs 目录应包含 guide.md",
+      );
+
+      // 搜索跨目录
+      const searchRes = await fetch(
+        server.url + BOT + "/workspace/search?q=" + encodeURIComponent("guide"),
+        { headers },
+      );
+      assert.equal(searchRes.status, 200);
+      const search = (await searchRes.json()) as WorkspaceSearchResultView;
+      assert.ok(search.results.some((entry) => entry.path === "docs/guide.md"));
+      assert.equal(search.truncated, false);
+
+      // 空查询直接返回空结果，不扫描工作区
+      const emptyRes = await fetch(server.url + BOT + "/workspace/search?q=", { headers });
+      assert.equal(emptyRes.status, 200);
+      const empty = (await emptyRes.json()) as WorkspaceSearchResultView;
+      assert.deepEqual(empty.results, []);
+      assert.equal(empty.truncated, false);
+
+      // 越界路径被拒绝，不泄露工作区外文件
+      const escapeRes = await fetch(
+        server.url + BOT + "/workspace/tree?path=" + encodeURIComponent("../"),
+        { headers },
+      );
+      assert.equal(escapeRes.status, 403);
+
+      // 指向文件的 path 不是目录
+      const fileAsDirRes = await fetch(
+        server.url + BOT + "/workspace/tree?path=" + encodeURIComponent("README.md"),
+        { headers },
+      );
+      assert.equal(fileAsDirRes.status, 404);
     } finally {
       await server?.close();
     }

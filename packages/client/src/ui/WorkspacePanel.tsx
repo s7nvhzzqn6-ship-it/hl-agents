@@ -1,9 +1,12 @@
-import { useEffect, useMemo, useRef, useState } from "react";
-import ReactMarkdown from "react-markdown";
-import rehypeHighlight from "rehype-highlight";
-import remarkGfm from "remark-gfm";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { api } from "../core/index.ts";
-import type { WorkspaceGitDiffView, WorkspaceGitStatusView, WorkspaceTreeView } from "@hl/protocol";
+import type {
+  WorkspaceEntryView,
+  WorkspaceGitDiffView,
+  WorkspaceGitStatusView,
+  WorkspaceSearchEntryView,
+  WorkspaceTreeView,
+} from "@hl/protocol";
 import { artifactKey, type ArtifactRef } from "./app/artifacts.ts";
 import { artifactKind, artifactKindLabel } from "./app/artifact-kinds.ts";
 import { artifactRenderers } from "./app/artifact-renderers.tsx";
@@ -138,15 +141,15 @@ function WorkPanelEmpty({
   onOpenFile: (file: ArtifactRef) => void;
 }) {
   return (
-    <div className="h-full overflow-y-auto px-5 py-6">
+    <div className="h-full w-full overflow-y-auto px-5 py-6">
       <h2 className="mb-4 text-[12px] font-medium text-zinc-400">新建</h2>
-      <div className="flex flex-col gap-1">
+      <div className="flex w-full flex-col gap-1">
         {WORKSPACE_TAB_KINDS.map((item) => (
           <button
             key={item.kind}
             type="button"
             onClick={() => onOpen(item.kind, item.title)}
-            className="flex h-10 items-center gap-3 rounded-lg px-2 text-left text-[13px] text-zinc-700 transition hover:bg-black/[0.05] hover:text-zinc-900"
+            className="flex h-10 w-full items-center gap-3 rounded-lg px-2 text-left text-[13px] text-zinc-700 transition hover:bg-black/[0.05] hover:text-zinc-900"
           >
             <TabIcon kind={item.kind} />
             <span>{item.title}</span>
@@ -218,7 +221,7 @@ function ReviewPane({ botId, onReview }: { botId: string; onReview: () => void }
   const removed = changes.reduce((sum, change) => sum + change.removed, 0);
 
   return (
-    <div className="flex h-full flex-col">
+    <div className="flex h-full w-full flex-col">
       <div className="flex h-10 shrink-0 items-center justify-between border-b border-black/[0.06] px-3">
         <span className="text-[12px] font-medium text-zinc-700">
           审阅
@@ -279,7 +282,7 @@ function ReviewPane({ botId, onReview }: { botId: string; onReview: () => void }
 function BrowserPlaceholder({ onOpen }: { onOpen: (url?: string) => void }) {
   const [url, setUrl] = useState("");
   return (
-    <div className="flex h-full flex-col">
+    <div className="flex h-full w-full flex-col">
       <form
         className="flex h-10 shrink-0 items-center gap-2 border-b border-black/[0.06] px-3"
         onSubmit={(event) => {
@@ -313,157 +316,93 @@ function BrowserPlaceholder({ onOpen }: { onOpen: (url?: string) => void }) {
   );
 }
 
-function MarkdownPane({
-  botId,
-  file,
-  onSaved,
-}: {
-  botId: string;
-  file: ArtifactRef;
-  onSaved?: () => void;
-}) {
-  const [text, setText] = useState("");
-  const [dirty, setDirty] = useState(false);
-  const [saving, setSaving] = useState(false);
-  const [error, setError] = useState<string | null>(null);
-  const [mode, setMode] = useState<"edit" | "preview">("preview");
-  const [scrollTop, setScrollTop] = useState(0);
-  const textareaRef = useRef<HTMLTextAreaElement>(null);
-
-  useEffect(() => {
-    let alive = true;
-    setError(null);
-    setDirty(false);
-    setMode("preview");
-    void api
-      .workspaceText(botId, file.path)
-      .then((value) => {
-        if (!alive) return;
-        setText(value);
-      })
-      .catch((cause: unknown) => {
-        if (!alive) return;
-        setError(cause instanceof Error ? cause.message : String(cause));
-      });
-    return () => {
-      alive = false;
-    };
-  }, [botId, file.path]);
-
-  async function save(): Promise<void> {
-    if (!dirty || saving) return;
-    setSaving(true);
-    setError(null);
-    try {
-      await api.saveWorkspaceText(botId, file.path, text);
-      setDirty(false);
-      onSaved?.();
-    } catch (cause) {
-      setError(cause instanceof Error ? cause.message : String(cause));
-    } finally {
-      setSaving(false);
-    }
-  }
-
-  useEffect(() => {
-    const onKeyDown = (event: KeyboardEvent): void => {
-      if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === "s") {
-        event.preventDefault();
-        void save();
-      }
-    };
-    window.addEventListener("keydown", onKeyDown);
-    return () => window.removeEventListener("keydown", onKeyDown);
-  });
-
-  const lineCount = Math.max(1, text.split("\n").length);
-
-  return (
-    <div className="flex min-h-0 flex-1 flex-col">
-      <div className="flex h-10 shrink-0 items-center gap-2 border-b border-black/[0.06] px-3">
-        <FileTextIcon size={13} className="shrink-0 text-zinc-500" />
-        <span className="min-w-0 flex-1 truncate text-[12px] font-medium text-zinc-700">
-          {file.name}
-        </span>
-        <span className="shrink-0 text-[11px] text-zinc-400">
-          {saving ? "保存中…" : dirty ? "未保存" : "已保存"}
-        </span>
-        <div className="flex shrink-0 rounded-md border border-black/[0.08] p-0.5 text-[11px]">
-          <button
-            type="button"
-            onClick={() => setMode("edit")}
-            className={mode === "edit" ? "rounded bg-black/[0.08] px-2 py-0.5 text-zinc-800" : "px-2 py-0.5 text-zinc-500"}
-          >
-            编辑
-          </button>
-          <button
-            type="button"
-            onClick={() => setMode("preview")}
-            className={mode === "preview" ? "rounded bg-black/[0.08] px-2 py-0.5 text-zinc-800" : "px-2 py-0.5 text-zinc-500"}
-          >
-            预览
-          </button>
-        </div>
-        <button
-          type="button"
-          onClick={() => void save()}
-          disabled={!dirty || saving}
-          className="shrink-0 rounded-md bg-black/[0.06] px-2.5 py-1 text-[11px] text-zinc-700 transition hover:bg-black/[0.1] disabled:opacity-40"
-        >
-          保存
-        </button>
-      </div>
-      {error ? (
-        <p className="shrink-0 border-b border-black/[0.06] px-3 py-1.5 text-[11px] text-red-600">{error}</p>
-      ) : null}
-      {mode === "edit" ? (
-        <div className="relative flex min-h-0 flex-1 overflow-hidden font-mono text-[12px] leading-5">
-          <div className="w-11 shrink-0 overflow-hidden border-r border-black/[0.06] bg-black/[0.02] text-right text-zinc-400">
-            <div style={{ transform: `translateY(${-scrollTop}px)` }}>
-              {Array.from({ length: lineCount }, (_, index) => (
-                <div key={index} className="h-5 pr-2">
-                  {index + 1}
-                </div>
-              ))}
-            </div>
-          </div>
-          <textarea
-            ref={textareaRef}
-            value={text}
-            spellCheck={false}
-            onScroll={(event) => setScrollTop(event.currentTarget.scrollTop)}
-            onChange={(event) => {
-              setText(event.target.value);
-              setDirty(true);
-            }}
-            className="min-h-0 flex-1 resize-none bg-transparent px-3 py-0 text-zinc-800 outline-none"
-          />
-        </div>
-      ) : (
-        <div className="min-h-0 flex-1 overflow-y-auto px-5 py-4 text-[13px] leading-6 text-zinc-700">
-          <ReactMarkdown remarkPlugins={[remarkGfm]} rehypePlugins={[rehypeHighlight]}>
-            {text}
-          </ReactMarkdown>
-        </div>
-      )}
-    </div>
-  );
-}
-
 function FileManagerPane({
   botId,
-  tree,
   onSaved,
 }: {
   botId: string;
-  tree: WorkspaceTreeView | null;
   onSaved?: () => void;
 }) {
   const [query, setQuery] = useState("");
-  const [selectedKey, setSelectedKey] = useState<string | null>(null);
-  const [collapsed, setCollapsed] = useState<ReadonlySet<string>>(() => new Set<string>());
+  const [searching, setSearching] = useState(false);
+  const [searchResults, setSearchResults] = useState<WorkspaceSearchEntryView[]>([]);
+  const [searchTruncated, setSearchTruncated] = useState(false);
+  // dirs[relative path]: undefined=未加载, null=加载失败, 对象=已加载
+  const [dirs, setDirs] = useState<Record<string, WorkspaceTreeView | null>>({});
+  const [expanded, setExpanded] = useState<ReadonlySet<string>>(() => new Set<string>());
+  const [rootName, setRootName] = useState("");
+  const [activeFile, setActiveFile] = useState<ArtifactRef | null>(null);
   const [git, setGit] = useState<WorkspaceGitStatusView | null>(null);
   const [listError, setListError] = useState<string | null>(null);
+  const [gitError, setGitError] = useState<string | null>(null);
+  // 每个目录独立序号，避免并发展开两个目录时先返回的那个被误判为过期
+  const seqRef = useRef(new Map<string, number>());
+  // 文件树宽度（百分比），可拖拽调整；容器 ref 用于把像素位移换算成百分比
+  const [treeRatio, setTreeRatio] = useState(0.42);
+  const containerRef = useRef<HTMLDivElement>(null);
+  const resizeCleanupRef = useRef<(() => void) | null>(null);
+
+  // 拖拽中切换 tab 会卸载组件，这里兜底移除 window 监听，避免泄漏与卸载后 setState
+  useEffect(() => () => resizeCleanupRef.current?.(), []);
+
+  function startResize(event: React.PointerEvent<HTMLDivElement>): void {
+    if (event.button !== 0) return;
+    event.preventDefault();
+    const container = containerRef.current;
+    if (!container) return;
+    const total = container.getBoundingClientRect().width;
+    if (total <= 0) return;
+    const startX = event.clientX;
+    const startRatio = treeRatio;
+    const handle = event.currentTarget;
+    handle.setPointerCapture?.(event.pointerId);
+
+    const onMove = (move: PointerEvent): void => {
+      const next = startRatio + (move.clientX - startX) / total;
+      setTreeRatio(Math.min(0.75, Math.max(0.18, next)));
+    };
+    const cleanup = (): void => {
+      window.removeEventListener("pointermove", onMove);
+      window.removeEventListener("pointerup", cleanup);
+      window.removeEventListener("pointercancel", cleanup);
+      if (handle.hasPointerCapture?.(event.pointerId)) handle.releasePointerCapture(event.pointerId);
+      resizeCleanupRef.current = null;
+    };
+    resizeCleanupRef.current = cleanup;
+    window.addEventListener("pointermove", onMove);
+    window.addEventListener("pointerup", cleanup);
+    window.addEventListener("pointercancel", cleanup);
+  }
+
+  const loadDir = useCallback(
+    async (dirPath: string): Promise<void> => {
+      const seq = (seqRef.current.get(dirPath) ?? 0) + 1;
+      seqRef.current.set(dirPath, seq);
+      try {
+        const view = await api.workspaceTree(botId, dirPath);
+        if (seq !== seqRef.current.get(dirPath)) return;
+        setRootName(view.root);
+        setDirs((current) => ({ ...current, [dirPath]: view }));
+        setListError(null);
+      } catch (cause) {
+        if (seq !== seqRef.current.get(dirPath)) return;
+        setDirs((current) => ({ ...current, [dirPath]: null }));
+        setListError(cause instanceof Error ? cause.message : String(cause));
+      }
+    },
+    [botId],
+  );
+
+  useEffect(() => {
+    seqRef.current.clear();
+    setDirs({});
+    setExpanded(new Set<string>());
+    setActiveFile(null);
+    setQuery("");
+    setListError(null);
+    setGitError(null);
+    void loadDir("");
+  }, [botId, loadDir]);
 
   useEffect(() => {
     let alive = true;
@@ -473,144 +412,226 @@ function FileManagerPane({
         if (alive) setGit(value);
       })
       .catch((cause: unknown) => {
-        if (alive) setListError(cause instanceof Error ? cause.message : String(cause));
+        if (alive) setGitError(cause instanceof Error ? cause.message : String(cause));
       });
     return () => {
       alive = false;
     };
   }, [botId]);
 
-  // 真实工作区文件 → ArtifactRef，复用现有的查看/编辑/保存能力
-  const source = useMemo<ArtifactRef[]>(
-    () =>
-      (tree?.files ?? []).map((file) => ({
-        botId,
-        path: file.path,
-        name: file.name,
-        size: file.size,
-        url: api.workspaceContentUrl(botId, file.path),
-      })),
-    [tree, botId],
-  );
+  // filename search across directories, debounced
+  useEffect(() => {
+    const needle = query.trim();
+    if (!needle) {
+      setSearchResults([]);
+      setSearchTruncated(false);
+      setSearching(false);
+      return;
+    }
+    setSearching(true);
+    let alive = true;
+    const timer = setTimeout(() => {
+      void api
+        .workspaceSearch(botId, needle)
+        .then((result) => {
+          if (alive) {
+            setSearchResults(result.results);
+            setSearchTruncated(result.truncated);
+            setSearching(false);
+          }
+        })
+        .catch(() => {
+          if (alive) {
+            setSearchResults([]);
+            setSearchTruncated(false);
+            setSearching(false);
+          }
+        });
+    }, 250);
+    return () => {
+      alive = false;
+      clearTimeout(timer);
+    };
+  }, [botId, query]);
+
+  function toggleDir(path: string): void {
+    setExpanded((current) => {
+      const next = new Set(current);
+      if (next.has(path)) next.delete(path);
+      else next.add(path);
+      return next;
+    });
+    // 首次展开或上次加载失败（null）时才重新请求
+    if (!expanded.has(path) && !dirs[path]) void loadDir(path);
+  }
+
+  function openFile(entry: WorkspaceEntryView): void {
+    setActiveFile({
+      botId,
+      path: entry.path,
+      name: entry.name,
+      size: entry.size,
+      url: api.workspaceContentUrl(botId, entry.path),
+    });
+  }
+
   const changes = git?.changes ?? [];
 
-  const filtered = useMemo(() => {
-    const needle = query.trim().toLowerCase();
-    return needle ? source.filter((file) => file.path.toLowerCase().includes(needle)) : source;
-  }, [source, query]);
-
-  const activeKey = filtered.some((file) => artifactKey(file) === selectedKey)
-    ? selectedKey
-    : (filtered[0] ? artifactKey(filtered[0]) : null);
-  const activeFile = filtered.find((file) => artifactKey(file) === activeKey) ?? null;
-
-  const folders = useMemo(() => {
-    const found = new Set<string>();
-    for (const file of filtered) {
-      const parts = file.path.split("/");
-      for (let index = 1; index < parts.length; index += 1) {
-        found.add(parts.slice(0, index).join("/"));
+  function renderDir(dirPath: string, depth: number): React.ReactNode {
+    const view = dirs[dirPath];
+    if (!view) {
+      if (view === null) {
+        return (
+          <button
+            type="button"
+            key={dirPath + ":error"}
+            onClick={() => void loadDir(dirPath)}
+            title="点击重试"
+            className="flex h-7 w-full items-center gap-1.5 pr-2 text-left text-[11px] text-rose-600 transition hover:bg-black/[0.03]"
+            style={{ paddingLeft: 12 + depth * 14 }}
+          >
+            无法读取目录，点击重试
+          </button>
+        );
       }
+      return (
+        <div className="file-tree-note" style={{ paddingLeft: 12 + depth * 14 }} key={dirPath + ":loading"}>
+          加载中…
+        </div>
+      );
     }
-    return [...found].sort();
-  }, [filtered]);
+    return (
+      <div key={dirPath + ":entries"}>
+        {view.entries.map((entry) => {
+          const isOpen = expanded.has(entry.path);
+          if (entry.kind === "dir") {
+            return (
+              <div key={entry.path}>
+                <button
+                  type="button"
+                  onClick={() => toggleDir(entry.path)}
+                  className="flex h-7 w-full items-center gap-1.5 pr-2 text-left text-[12px] text-zinc-600 transition hover:bg-black/[0.03]"
+                  style={{ paddingLeft: 12 + depth * 14 }}
+                  title={entry.path}
+                >
+                  <span className="w-3 shrink-0 text-[10px] text-zinc-400">{isOpen ? "▾" : "▸"}</span>
+                  <FolderIcon size={13} className="shrink-0 text-zinc-400" />
+                  <span className="truncate">{entry.name}</span>
+                </button>
+                {isOpen ? renderDir(entry.path, depth + 1) : null}
+              </div>
+            );
+          }
+          return (
+            <FileRow
+              key={entry.path}
+              file={{
+                botId,
+                path: entry.path,
+                name: entry.name,
+                size: entry.size,
+                url: api.workspaceContentUrl(botId, entry.path),
+              }}
+              active={activeFile?.path === entry.path}
+              depth={depth + 1}
+              onSelect={() => openFile(entry)}
+            />
+          );
+        })}
+        {view.truncated ? (
+          <div className="file-tree-note" style={{ paddingLeft: 12 + depth * 14 }}>
+            仅显示前 500 项
+          </div>
+        ) : null}
+      </div>
+    );
+  }
 
   return (
-    <div className="flex min-h-0 flex-1">
-      <div className="flex w-[42%] min-w-[170px] shrink-0 flex-col border-r border-black/[0.06]">
+    <div ref={containerRef} className="flex min-h-0 flex-1">
+      <div
+        className="flex min-w-[160px] shrink-0 flex-col"
+        style={{ width: (treeRatio * 100).toFixed(2) + "%" }}
+      >
         <div className="shrink-0 border-b border-black/[0.06] px-3 py-2.5">
           <div className="flex items-center gap-2 text-[12px] font-medium text-zinc-800">
             <FolderIcon size={14} className="shrink-0 text-zinc-500" />
-            <span className="truncate" title={tree?.root ?? botId}>
-              {tree?.root ?? botId}
-            </span>
-            {tree?.truncated ? (
-              <span
-                className="ml-auto shrink-0 rounded-full bg-black/[0.06] px-1.5 text-[10px] text-zinc-500"
-                title="文件过多，仅显示部分"
-              >
-                部分
-              </span>
-            ) : null}
+            <span className="truncate" title={rootName || botId}>{rootName || botId}</span>
           </div>
           <div className="mt-1.5 text-[11px] text-zinc-400">
-            {git?.available
-              ? `${git.branch} · ${changes.length} 个已修改`
-              : git
-                ? "非 Git 工作区"
-                : "正在读取状态…"}
+            {gitError
+              ? "Git 状态不可用"
+              : git?.available
+                ? `${git.branch} · ${changes.length} 个已修改`
+                : git ? "非 Git 工作区" : "正在读取状态…"}
           </div>
-          {listError ? <p className="mt-1 text-[11px] text-rose-600">{listError}</p> : null}
           <input
             value={query}
             onChange={(event) => setQuery(event.target.value)}
-            placeholder="按文件名搜索…"
+            placeholder="搜索文件名…"
             className="mt-2 h-7 w-full rounded-md border border-black/[0.08] bg-black/[0.02] px-2 text-[12px] text-zinc-700 outline-none placeholder:text-zinc-400"
           />
+          {listError ? <p className="mt-1 text-[11px] text-rose-600">{listError}</p> : null}
+          {gitError ? <p className="mt-1 text-[11px] text-zinc-400" title={gitError}>无法读取 Git 状态</p> : null}
         </div>
-        <div className="min-h-0 flex-1 overflow-y-auto py-1">
-          {folders.map((folder) => {
-            const depth = folder.split("/").length - 1;
-            const isCollapsed = collapsed.has(folder);
-            const children = filtered.filter(
-              (file) => file.path.startsWith(folder + "/") && file.path.slice(folder.length + 1).indexOf("/") === -1,
-            );
-            return (
-              <div key={folder}>
-                <button
-                  type="button"
-                  onClick={() =>
-                    setCollapsed((current) => {
-                      const next = new Set(current);
-                      if (next.has(folder)) next.delete(folder);
-                      else next.add(folder);
-                      return next;
+        <div className="thin-scroll min-h-0 flex-1 overflow-y-auto py-1">
+          {query.trim() ? (
+            <>
+              <p className="px-3 py-1 text-[11px] text-zinc-400">
+                {searching
+                  ? "搜索中…"
+                  : `找到 ${searchResults.length} 个文件${searchTruncated ? "（结果过多，已截断）" : ""}`}
+              </p>
+              {searchResults.map((entry) => (
+                <FileRow
+                  key={entry.path}
+                  file={{
+                    botId,
+                    path: entry.path,
+                    name: entry.name,
+                    size: entry.size,
+                    url: api.workspaceContentUrl(botId, entry.path),
+                  }}
+                  active={activeFile?.path === entry.path}
+                  depth={0}
+                  onSelect={() =>
+                    setActiveFile({
+                      botId,
+                      path: entry.path,
+                      name: entry.name,
+                      size: entry.size,
+                      url: api.workspaceContentUrl(botId, entry.path),
                     })
                   }
-                  className="flex h-7 w-full items-center gap-1.5 pr-2 text-left text-[12px] text-zinc-600 hover:bg-black/[0.03]"
-                  style={{ paddingLeft: 8 + depth * 12 }}
-                >
-                  <span className="w-3 text-[10px] text-zinc-400">{isCollapsed ? "▸" : "▾"}</span>
-                  <FolderIcon size={12} className="shrink-0 text-zinc-400" />
-                  <span className="truncate">{folder.split("/").at(-1)}</span>
-                </button>
-                {!isCollapsed
-                  ? children.map((file) => (
-                      <FileRow
-                        key={artifactKey(file)}
-                        file={file}
-                        active={artifactKey(file) === activeKey}
-                        depth={depth + 1}
-                        onSelect={() => setSelectedKey(artifactKey(file))}
-                      />
-                    ))
-                  : null}
-              </div>
-            );
-          })}
-          {filtered
-            .filter((file) => !file.path.includes("/"))
-            .map((file) => (
-              <FileRow
-                key={artifactKey(file)}
-                file={file}
-                active={artifactKey(file) === activeKey}
-                depth={0}
-                onSelect={() => setSelectedKey(artifactKey(file))}
-              />
-            ))}
-          {filtered.length === 0 ? (
-            <p className="px-3 py-6 text-center text-[12px] leading-5 text-zinc-400">
-              {query ? "没有匹配的文件" : "工作区里没有可展示的文件"}
-            </p>
-          ) : null}
+                />
+              ))}
+            </>
+          ) : (
+            renderDir("", 0)
+          )}
         </div>
       </div>
+      <div
+        role="separator"
+        aria-orientation="vertical"
+        title="拖拽调整文件树宽度"
+        onPointerDown={startResize}
+        className="desktop-no-drag group relative w-1 shrink-0 cursor-col-resize bg-black/[0.04] transition hover:bg-black/[0.12]"
+      >
+        <span className="pointer-events-none absolute inset-y-0 -left-1 -right-1" />
+      </div>
       {activeFile ? (
-        <MarkdownPane botId={botId} file={activeFile} onSaved={onSaved} />
+        <FileViewer
+          file={activeFile}
+          emptyText="文件不可用"
+          onSaved={onSaved}
+          onBack={() => setActiveFile(null)}
+        />
       ) : (
-        <div className="flex min-h-0 flex-1 items-center justify-center px-6 text-center text-[12px] text-zinc-400">
-          选择左侧文件查看或编辑
+        <div className="flex min-h-0 flex-1 flex-col items-center justify-center gap-2 px-6 text-center">
+          <FileTextIcon size={28} className="text-zinc-300" />
+          <p className="text-[13px] text-zinc-500">选择左侧文件查看或编辑</p>
+          <p className="text-[11px] text-zinc-400">点击文件夹展开，点击文件打开</p>
         </div>
       )}
     </div>
@@ -645,14 +666,18 @@ function FileRow({
 }
 
 /** 从「生成的产物」打开的单个文件标签：按类型复用产物渲染器，文本仍可编辑保存。 */
-function FileTabPane({
-  files,
-  path,
+/** 通用文件查看器：按类型复用产物渲染器（代码带行号样式、Markdown 预览、图片直显）。 */
+function FileViewer({
+  file,
+  emptyText,
+  onSaved,
+  onBack,
 }: {
-  files: ArtifactRef[];
-  path: string;
+  file: ArtifactRef | null;
+  emptyText: string;
+  onSaved?: () => void;
+  onBack?: () => void;
 }) {
-  const file = files.find((entry) => entry.path === path);
   const [zoom, setZoom] = useState(1);
   const [wrap, setWrap] = useState(true);
   const [editing, setEditing] = useState(false);
@@ -660,9 +685,24 @@ function FileTabPane({
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [reloadSeq, setReloadSeq] = useState(0);
+  const saveRef = useRef<() => void>(() => {});
 
-  const kind = file ? artifactKind(file) : null;
-  const renderer = kind ? artifactRenderers[kind] : null;
+  // Ctrl/Cmd+S 保存当前文件；用 ref 持有最新 save，避免把 dirty/saving 放进依赖反复注册
+  useEffect(() => {
+    const onKeyDown = (event: KeyboardEvent): void => {
+      if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === "s") {
+        event.preventDefault();
+        saveRef.current();
+      }
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, []);
+
+  const detectedKind = file ? artifactKind(file) : null;
+  // 文件管理器里展示的文件都按文本兜底：未知后缀也尝试以纯文本打开，能看能改
+  const kind = detectedKind && detectedKind !== "other" ? detectedKind : "text";
+  const renderer = artifactRenderers[kind];
   const fileKey = file ? artifactKey(file) : "";
 
   useEffect(() => {
@@ -678,7 +718,7 @@ function FileTabPane({
   if (!file || !kind || !renderer) {
     return (
       <div className="flex h-full items-center justify-center px-6 text-center text-[12px] text-zinc-400">
-        产物已不存在于当前对话
+        {emptyText}
       </div>
     );
   }
@@ -704,16 +744,31 @@ function FileTabPane({
       await renderer.saveText(file, draft);
       setEditing(false);
       setReloadSeq((value) => value + 1);
+      onSaved?.();
     } catch (cause) {
       setError(cause instanceof Error ? cause.message : String(cause));
     } finally {
       setSaving(false);
     }
   }
+  saveRef.current = () => {
+    void save();
+  };
 
   return (
     <div className="flex min-h-0 flex-1 flex-col">
       <div className="flex h-10 shrink-0 items-center gap-2 border-b border-black/[0.06] px-3">
+        {onBack ? (
+          <button
+            type="button"
+            onClick={onBack}
+            title="返回文件列表"
+            aria-label="返回文件列表"
+            className="flex h-6 w-6 shrink-0 items-center justify-center rounded text-zinc-500 transition hover:bg-black/[0.05]"
+          >
+            ←
+          </button>
+        ) : null}
         <ArtifactTypeIcon file={file} size={13} />
         <span className="min-w-0 flex-1 truncate text-[12px] font-medium text-zinc-800" title={file.path}>
           {file.name}
@@ -841,7 +896,6 @@ function useRendererText(
 export function WorkspacePanel({
   botId,
   files,
-  tree,
   tabs,
   activeId,
   maximized,
@@ -859,7 +913,6 @@ export function WorkspacePanel({
 }: {
   botId: string;
   files: ArtifactRef[];
-  tree: WorkspaceTreeView | null;
   tabs: WorkspaceTab[];
   activeId: string | null;
   maximized: boolean;
@@ -1001,14 +1054,18 @@ export function WorkspacePanel({
         </div>
       ) : null}
 
-      <div className="min-h-0 flex-1 overflow-hidden">
+      <div className="flex min-h-0 flex-1 overflow-hidden">
         {activeTab?.kind === "review" ? <ReviewPane botId={botId} onReview={onReview} /> : null}
         {activeTab?.kind === "browser" ? <BrowserPlaceholder onOpen={onOpenBrowser} /> : null}
         {activeTab?.kind === "files" ? (
-          <FileManagerPane botId={botId} tree={tree} onSaved={onSaved} />
+          <FileManagerPane botId={botId} onSaved={onSaved} />
         ) : null}
         {activeTab?.kind === "file" && activeTab.path ? (
-          <FileTabPane files={files} path={activeTab.path} />
+          <FileViewer
+            file={files.find((entry) => entry.path === activeTab.path) ?? null}
+            emptyText="产物已不存在于当前对话"
+            onSaved={onSaved}
+          />
         ) : null}
         {activeTab?.kind === "new" ? (
           <WorkPanelEmpty onOpen={onOpenTab} files={files} onOpenFile={onOpenFile} />

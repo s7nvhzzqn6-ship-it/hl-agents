@@ -113,6 +113,9 @@ importers:
       '@hl/protocol':
         specifier: workspace:*
         version: link:../protocol
+      highlight.js:
+        specifier: ^11.11.2
+        version: 11.11.2
       qrcode:
         specifier: ^1.5.4
         version: 1.5.4

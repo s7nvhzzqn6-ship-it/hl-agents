@@ -973,22 +973,45 @@ export interface DirectoryListingView {
   error?: string;
 }
 
-/** 工作区文件树里的单个文件（只列文件，目录由前端按 path 推导） */
-export interface WorkspaceFileView {
+/** 工作区目录浏览：单个条目（目录或文件） */
+export interface WorkspaceEntryView {
+  name: string;
   /** workspace 相对路径，用 / 分隔 */
+  path: string;
+  kind: "dir" | "file";
+  /** kind === "file" 时给出字节数 */
+  size?: number;
+}
+
+/** 工作区概要：给空状态展示真实工作区名 */
+export interface WorkspaceInfoView {
+  root: string;
+  available: boolean;
+}
+
+/** 工作面板文件管理器：某个目录下的一页条目（按需加载，不一次扫全树） */
+export interface WorkspaceTreeView {
+  /** 工作区根目录名（basename），用于空状态展示 */
+  root: string;
+  /** 当前列出的目录相对路径，"" 表示工作区根 */
+  path: string;
+  entries: WorkspaceEntryView[];
+  /** 达到单页上限时为 true */
+  truncated: boolean;
+  error?: string;
+}
+
+/** 工作区文件名搜索结果条目 */
+export interface WorkspaceSearchEntryView {
   path: string;
   name: string;
   size: number;
 }
 
-/** 工作面板文件管理器 / 新建标签的真实文件树 */
-export interface WorkspaceTreeView {
-  /** 工作区根目录名（basename），用于空状态展示 */
-  root: string;
-  files: WorkspaceFileView[];
-  /** 达到扫描上限时为 true，前端可提示结果不完整 */
+/** 工作区文件名搜索结果：达到上限时 truncated 为 true，提示用户结果不完整 */
+export interface WorkspaceSearchResultView {
+  results: WorkspaceSearchEntryView[];
   truncated: boolean;
-  error?: string;
 }
 
 /** 工作区 Git 状态里的一条改动 */

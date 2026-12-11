@@ -48,6 +48,8 @@ import type {
   UsageView,
   WorkspaceGitDiffView,
   WorkspaceGitStatusView,
+  WorkspaceInfoView,
+  WorkspaceSearchResultView,
   WorkspaceTreeView,
   SkillInstallResultView,
   SkillLibrariesView,
@@ -280,9 +282,19 @@ export const api = {
       botPath(botId) + "/workspace/content?path=" + encodeURIComponent(path.replace(/\\/g, "/")),
       { method: "PUT", body: JSON.stringify({ content }) },
     ),
-  /** 工作面板：递归列出工作区真实文件树 */
-  workspaceTree: (botId: string): Promise<WorkspaceTreeView> =>
-    request<WorkspaceTreeView>(botPath(botId) + "/workspace/tree"),
+  /** 工作面板：工作区概要（名称），供空状态展示 */
+  workspaceInfo: (botId: string): Promise<WorkspaceInfoView> =>
+    request<WorkspaceInfoView>(botPath(botId) + "/workspace/info"),
+  /** 工作面板：列出指定目录下的真实条目（按需加载） */
+  workspaceTree: (botId: string, dirPath = ""): Promise<WorkspaceTreeView> =>
+    request<WorkspaceTreeView>(
+      botPath(botId) + "/workspace/tree?path=" + encodeURIComponent(dirPath),
+    ),
+  /** 工作面板：按文件名跨目录搜索 */
+  workspaceSearch: (botId: string, query: string): Promise<WorkspaceSearchResultView> =>
+    request<WorkspaceSearchResultView>(
+      botPath(botId) + "/workspace/search?q=" + encodeURIComponent(query),
+    ),
   /** 工作面板：工作区 Git 分支与未提交改动 */
   workspaceGitStatus: (botId: string): Promise<WorkspaceGitStatusView> =>
     request<WorkspaceGitStatusView>(botPath(botId) + "/workspace/git-status"),

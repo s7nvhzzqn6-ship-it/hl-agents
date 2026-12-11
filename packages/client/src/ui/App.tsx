@@ -1,5 +1,5 @@
 import { Suspense, lazy, memo, useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
-import type { BotSummary, ConversationSnapshot, SearchHit, TurnView, WebMeta, WorkspaceTreeView } from "@hl/protocol";
+import type { BotSummary, ConversationSnapshot, SearchHit, TurnView, WebMeta, WorkspaceInfoView } from "@hl/protocol";
 import { type BotAvatarStyle } from "@hl/protocol";
 import { api, ApiError, openConversationStream } from "../core/index.ts";
 import { BotAvatar } from "./bot-avatar.tsx";
@@ -120,9 +120,8 @@ export function App() {
   const [workspaceTabs, setWorkspaceTabs] = useState<WorkspaceTab[]>(INITIAL_WORKSPACE_TABS);
   const [activeWorkspaceTabId, setActiveWorkspaceTabId] = useState<string | null>(null);
   const [workspaceMaximized, setWorkspaceMaximized] = useState(false);
-  // 工作面板的真实文件树（宿主扫描工作区得到），宽屏面板可见时加载
-  const [workspaceTree, setWorkspaceTree] = useState<WorkspaceTreeView | null>(null);
-  const [workspaceTreeSeq, setWorkspaceTreeSeq] = useState(0);
+  // 工作区概要（真实名称），给空状态展示
+  const [workspaceInfo, setWorkspaceInfo] = useState<WorkspaceInfoView | null>(null);
   // 右侧原生浏览器面板（仅桌面端提供）
   const browserBridge = desktopBridge()?.browser;
   const [browserOpen, setBrowserOpen] = useState(false);
@@ -836,23 +835,21 @@ export function App() {
 
   const allArtifacts = collectArtifacts(snapshot, activeTurns, olderTurns);
 
-  // 工作面板打开时拉取真实文件树；产物编辑保存后 refreshSnapshot 会间接刷新页面数据，
-  // 这里额外依赖 workspaceOpen，保证从收起态展开时拿到最新目录。
+  // 拉取工作区概要（真实名称），给空状态与面板头部展示
   useEffect(() => {
-    if (!workspaceOpen) return;
     let alive = true;
     void api
-      .workspaceTree(botId)
+      .workspaceInfo(botId)
       .then((value) => {
-        if (alive) setWorkspaceTree(value);
+        if (alive) setWorkspaceInfo(value);
       })
       .catch(() => {
-        if (alive) setWorkspaceTree(null);
+        if (alive) setWorkspaceInfo(null);
       });
     return () => {
       alive = false;
     };
-  }, [botId, workspaceOpen, workspaceTreeSeq]);
+  }, [botId]);
 
   function openArtifact(file: ArtifactRef): void {
     const key = artifactKey(file);
@@ -1445,7 +1442,7 @@ export function App() {
                 <EmptyState
                   bot={bot}
                   workspaceName={
-                    workspaceMode && workspaceTree?.root ? workspaceTree.root : bot.name
+                    workspaceMode && workspaceInfo?.available ? workspaceInfo.root : bot.name
                   }
                   onPrompt={(text) => composer.setInput(text)}
                   onOpenHistory={() => openHistory()}
@@ -1801,7 +1798,6 @@ export function App() {
         <WorkspacePanel
           botId={botId}
           files={allArtifacts}
-          tree={workspaceTree}
           tabs={workspaceTabs}
           activeId={activeWorkspaceTabId}
           maximized={workspaceMaximized}
@@ -1824,10 +1820,7 @@ export function App() {
               if (url) void browserBridge.navigate(url);
             });
           }}
-          onSaved={() => {
-            setWorkspaceTreeSeq((value) => value + 1);
-            void refreshSnapshot();
-          }}
+          onSaved={() => void refreshSnapshot()}
         />
       ) : null}
       {artifactWindowOpen ? (

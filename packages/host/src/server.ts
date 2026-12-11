@@ -1935,8 +1935,16 @@ async function routeApi(
     }
 
     // 工作面板：真实文件树、Git 状态与单文件 diff（审阅用）
+    if (segments[3] === "workspace" && segments[4] === "info" && method === "GET") {
+      sendJson(res, 200, await ctx.manager.workspaceInfo(botId));
+      return;
+    }
     if (segments[3] === "workspace" && segments[4] === "tree" && method === "GET") {
-      sendJson(res, 200, await ctx.manager.workspaceTree(botId));
+      sendJson(res, 200, await ctx.manager.workspaceTree(botId, url.searchParams.get("path") ?? ""));
+      return;
+    }
+    if (segments[3] === "workspace" && segments[4] === "search" && method === "GET") {
+      sendJson(res, 200, await ctx.manager.workspaceSearch(botId, url.searchParams.get("q") ?? ""));
       return;
     }
     if (segments[3] === "workspace" && segments[4] === "git-status" && method === "GET") {

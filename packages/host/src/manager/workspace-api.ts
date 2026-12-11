@@ -5,13 +5,18 @@ import { gitDiff, gitStatus } from "@hl/code-agents";
 import type {
   WorkspaceGitDiffView,
   WorkspaceGitStatusView,
+  WorkspaceInfoView,
   WorkspaceTreeView,
+  WorkspaceSearchResultView,
   WorkspaceEnvironment,
 } from "@hl/protocol";
 import { HttpError } from "./errors.ts";
 
-const MAX_FILES = 2000;
-const MAX_DEPTH = 12;
+const MAX_ENTRIES = 500;
+const MAX_SEARCH_RESULTS = 300;
+const SEARCH_DEPTH = 12;
+/** 搜索时的总扫描预算（目录数 + 文件数），防止浅而宽的目录树拖慢单次请求 */
+const MAX_SEARCH_VISITS = 20_000;
 /** 与 harness workspace_search 一致：跳过版本控制与依赖目录，避免把 node_modules 塞进面板 */
 const SKIP_DIRS = new Set([
   ".git",
@@ -21,12 +26,31 @@ const SKIP_DIRS = new Set([
   ".hl",
   "dist",
   "build",
+  "out",
+  "release",
+  "coverage",
+  "target",
   ".next",
+  ".nuxt",
   ".cache",
+  ".turbo",
   "__pycache__",
   ".venv",
   "venv",
 ]);
+
+/** 不可在面板里浏览的二进制/打包产物；图片、PDF 等可预览类型保留 */
+const SKIP_EXT = new Set([
+  "dll", "exe", "so", "dylib", "pdb", "pak", "bin", "dat", "node", "wasm",
+  "zip", "tar", "gz", "7z", "rar", "jar", "class", "o", "a", "lib", "obj",
+  "woff", "woff2", "ttf", "eot", "map",
+]);
+
+function isBrowsable(name: string): boolean {
+  const dot = name.lastIndexOf(".");
+  if (dot <= 0) return true;
+  return !SKIP_EXT.has(name.slice(dot + 1).toLowerCase());
+}
 
 interface Ctx {
   ensureState(botId: string): Promise<{
@@ -63,51 +87,115 @@ async function workspaceRoot(ctx: Ctx, botId: string): Promise<string> {
   return resolved;
 }
 
-/** 工作面板：递归列出工作区文件 + 真实 Git 状态。 */
+/** 把工作区相对路径解析成宿主绝对路径，并做防逃逸校验 */
+async function safeDir(workspace: string, rawPath: string): Promise<{ absolute: string; relative: string }> {
+  const rel = typeof rawPath === "string" ? rawPath.trim().replace(/\\/g, "/") : "";
+  try {
+    const resolved = await resolveWorkspacePath(workspace, rel || ".", {});
+    // 用解析后的规范化相对路径，避免 "docs/../src" 之类输入产生重复的状态 key
+    return { absolute: resolved.absolute, relative: resolved.relative };
+  } catch {
+    throw new HttpError(403, "FORBIDDEN", "path escapes workspace");
+  }
+}
+
+/** 工作面板：按目录列出条目（按需加载，点目录才请求下一层）。 */
 export const workspaceApi = {
-  async workspaceTree(this: Ctx, botId: string): Promise<WorkspaceTreeView> {
+  async workspaceInfo(this: Ctx, botId: string): Promise<WorkspaceInfoView> {
+    try {
+      const root = await workspaceRoot(this, botId);
+      return { root: path.basename(root), available: true };
+    } catch {
+      return { root: botId, available: false };
+    }
+  },
+
+  async workspaceTree(this: Ctx, botId: string, rawPath: string): Promise<WorkspaceTreeView> {
     const root = await workspaceRoot(this, botId);
-    const files: WorkspaceTreeView["files"] = [];
+    const dir = await safeDir(root, rawPath);
+    const info = await stat(dir.absolute).catch(() => null);
+    if (!info?.isDirectory()) throw new HttpError(404, "NOT_A_DIRECTORY", "目录不存在");
+
+    let listed;
+    try {
+      listed = await readdir(dir.absolute, { withFileTypes: true });
+    } catch {
+      throw new HttpError(422, "LIST_FAILED", "无法读取目录");
+    }
+    listed.sort((a, b) => {
+      // 目录排在文件前，同级再按名称排序，贴近文件管理器习惯
+      if (a.isDirectory() !== b.isDirectory()) return a.isDirectory() ? -1 : 1;
+      return a.name.localeCompare(b.name);
+    });
+
+    const entries: WorkspaceTreeView["entries"] = [];
+    let truncated = false;
+    for (const entry of listed) {
+      if (entry.isSymbolicLink() || entry.name.startsWith(".")) continue;
+      const isDir = entry.isDirectory() && !SKIP_DIRS.has(entry.name);
+      const isFile = entry.isFile() && isBrowsable(entry.name);
+      if (!isDir && !isFile) continue;
+      // 只对真正可浏览的条目计数；隐藏文件/符号链接/构建目录不应触发截断提示
+      if (entries.length >= MAX_ENTRIES) {
+        truncated = true;
+        continue;
+      }
+      const rel = dir.relative ? dir.relative + "/" + entry.name : entry.name;
+      if (isDir) {
+        entries.push({ name: entry.name, path: rel, kind: "dir" });
+      } else {
+        const fileInfo = await stat(path.join(dir.absolute, entry.name)).catch(() => null);
+        entries.push({ name: entry.name, path: rel, kind: "file", size: fileInfo?.size ?? 0 });
+      }
+    }
+    return {
+      root: path.basename(root),
+      path: dir.relative,
+      entries,
+      truncated,
+    };
+  },
+
+  /** 按文件名跨目录搜索（面板搜索框用），跳过不可浏览文件与构建目录。 */
+  async workspaceSearch(this: Ctx, botId: string, query: string): Promise<WorkspaceSearchResultView> {
+    const needle = query.trim().toLowerCase();
+    if (!needle) return { results: [], truncated: false };
+    const root = await workspaceRoot(this, botId);
+    const results: WorkspaceSearchResultView["results"] = [];
+    let visits = 0;
     let truncated = false;
 
     async function walk(dir: string, relative: string, depth: number): Promise<void> {
-      if (truncated || depth > MAX_DEPTH) {
+      if (results.length >= MAX_SEARCH_RESULTS || depth > SEARCH_DEPTH) {
         truncated = true;
         return;
       }
-      let entries;
+      let listed;
       try {
-        entries = await readdir(dir, { withFileTypes: true });
+        listed = await readdir(dir, { withFileTypes: true });
       } catch {
         return;
       }
-      entries.sort((a, b) => a.name.localeCompare(b.name));
-      for (const entry of entries) {
-        if (truncated) return;
-        if (entry.isSymbolicLink()) continue;
+      for (const entry of listed) {
+        if (results.length >= MAX_SEARCH_RESULTS || visits >= MAX_SEARCH_VISITS) {
+          truncated = true;
+          return;
+        }
+        if (entry.isSymbolicLink() || entry.name.startsWith(".")) continue;
+        visits += 1;
         const rel = relative ? relative + "/" + entry.name : entry.name;
         if (entry.isDirectory()) {
-          if (SKIP_DIRS.has(entry.name) || entry.name.startsWith(".")) continue;
+          if (SKIP_DIRS.has(entry.name)) continue;
           await walk(path.join(dir, entry.name), rel, depth + 1);
-        } else if (entry.isFile()) {
-          if (entry.name.startsWith(".")) continue;
+        } else if (entry.isFile() && isBrowsable(entry.name) && entry.name.toLowerCase().includes(needle)) {
           const info = await stat(path.join(dir, entry.name)).catch(() => null);
-          files.push({
-            path: rel,
-            name: entry.name,
-            size: info?.size ?? 0,
-          });
-          if (files.length >= MAX_FILES) truncated = true;
+          results.push({ path: rel, name: entry.name, size: info?.size ?? 0 });
         }
       }
     }
 
     await walk(root, "", 0);
-    return {
-      root: path.basename(root),
-      files,
-      truncated,
-    };
+    return { results, truncated };
   },
 
   async workspaceGitStatus(this: Ctx, botId: string): Promise<WorkspaceGitStatusView> {
