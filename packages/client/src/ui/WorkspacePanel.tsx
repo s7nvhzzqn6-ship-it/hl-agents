@@ -13,6 +13,7 @@ import { artifactRenderers } from "./app/artifact-renderers.tsx";
 import { formatBytes } from "./app/helpers.ts";
 import {
   ArrowUpRightIcon,
+  ChevronDownIcon,
   DownloadIcon,
   FileTextIcon,
   FolderIcon,
@@ -172,18 +173,193 @@ function WorkPanelEmpty({
   );
 }
 
-/** 审阅面板：读取工作区真实 Git 改动，点击文件展开 diff。 */
-function ReviewPane({ botId, onReview }: { botId: string; onReview: () => void }) {
+type DiffLineKind = "add" | "remove" | "context" | "meta";
+
+interface DiffLine {
+  kind: DiffLineKind;
+  oldNo: number | null;
+  newNo: number | null;
+  text: string;
+}
+
+interface DiffHunk {
+  header: string;
+  lines: DiffLine[];
+}
+
+interface SplitRow {
+  left: DiffLine | null;
+  right: DiffLine | null;
+}
+
+/** 把 unified diff 解析成 hunk + 逐行数据，供逐行着色与并排视图复用。 */
+function parseDiffPatch(patch: string): DiffHunk[] {
+  const hunks: DiffHunk[] = [];
+  let current: DiffHunk | null = null;
+  let oldNo = 0;
+  let newNo = 0;
+  for (const raw of patch.split("\n")) {
+    if (raw.startsWith("@@")) {
+      const match = /@@ -(\d+)(?:,\d+)? \+(\d+)(?:,\d+)? @@/.exec(raw);
+      oldNo = match ? Number(match[1]) : 1;
+      newNo = match ? Number(match[2]) : 1;
+      current = { header: raw, lines: [] };
+      hunks.push(current);
+      continue;
+    }
+    if (!current) continue;
+    if (
+      raw.startsWith("diff --git") ||
+      raw.startsWith("index ") ||
+      raw.startsWith("--- ") ||
+      raw.startsWith("+++ ") ||
+      raw.startsWith("new file") ||
+      raw.startsWith("deleted file") ||
+      raw.startsWith("similarity index") ||
+      raw.startsWith("rename ")
+    ) {
+      continue;
+    }
+    if (raw.startsWith("\\") || raw.startsWith("…")) {
+      current.lines.push({ kind: "meta", oldNo: null, newNo: null, text: raw });
+      continue;
+    }
+    const marker = raw[0];
+    if (marker === "+") {
+      current.lines.push({ kind: "add", oldNo: null, newNo: newNo++, text: raw.slice(1) });
+    } else if (marker === "-") {
+      current.lines.push({ kind: "remove", oldNo: oldNo++, newNo: null, text: raw.slice(1) });
+    } else {
+      current.lines.push({ kind: "context", oldNo: oldNo++, newNo: newNo++, text: raw.slice(1) });
+    }
+  }
+  return hunks;
+}
+
+/** 把同一个 hunk 内的增删行两两配对成并排行，上下文行左右各占一列。 */
+function toSplitRows(lines: DiffLine[]): SplitRow[] {
+  const rows: SplitRow[] = [];
+  let index = 0;
+  while (index < lines.length) {
+    const line = lines[index];
+    if (line.kind === "context" || line.kind === "meta") {
+      rows.push({ left: line, right: line.kind === "context" ? line : null });
+      index += 1;
+      continue;
+    }
+    const removed: DiffLine[] = [];
+    const added: DiffLine[] = [];
+    while (index < lines.length && (lines[index].kind === "add" || lines[index].kind === "remove")) {
+      if (lines[index].kind === "add") added.push(lines[index]);
+      else removed.push(lines[index]);
+      index += 1;
+    }
+    const count = Math.max(removed.length, added.length);
+    for (let slot = 0; slot < count; slot += 1) {
+      rows.push({ left: removed[slot] ?? null, right: added[slot] ?? null });
+    }
+  }
+  return rows;
+}
+
+function diffLineClass(kind: DiffLineKind): string {
+  if (kind === "add") return "review-diff-add";
+  if (kind === "remove") return "review-diff-remove";
+  return "";
+}
+
+function UnifiedLine({ line }: { line: DiffLine }) {
+  const sign = line.kind === "add" ? "+" : line.kind === "remove" ? "−" : " ";
+  return (
+    <div className={"review-diff-row " + diffLineClass(line.kind)}>
+      <span className="review-diff-gutter">{line.oldNo ?? ""}</span>
+      <span className="review-diff-gutter">{line.newNo ?? ""}</span>
+      <span className="review-diff-code">{sign}{line.text}</span>
+    </div>
+  );
+}
+
+function SplitLine({ row }: { row: SplitRow }) {
+  const leftSign = row.left?.kind === "remove" ? "−" : " ";
+  const rightSign = row.right?.kind === "add" ? "+" : " ";
+  return (
+    <div className="review-diff-row">
+      <div className={"review-diff-half " + (row.left ? diffLineClass(row.left.kind) : "")}>
+        <span className="review-diff-gutter">{row.left?.oldNo ?? ""}</span>
+        <span className="review-diff-code">{row.left ? leftSign + row.left.text : ""}</span>
+      </div>
+      <div className={"review-diff-half " + (row.right ? diffLineClass(row.right.kind) : "")}>
+        <span className="review-diff-gutter">{row.right?.newNo ?? ""}</span>
+        <span className="review-diff-code">{row.right ? rightSign + row.right.text : ""}</span>
+      </div>
+    </div>
+  );
+}
+
+const FILE_BADGES: Record<string, { label: string; cls: string }> = {
+  ts: { label: "TS", cls: "review-badge-blue" },
+  tsx: { label: "TSX", cls: "review-badge-blue" },
+  js: { label: "JS", cls: "review-badge-amber" },
+  mjs: { label: "MJS", cls: "review-badge-amber" },
+  cjs: { label: "CJS", cls: "review-badge-amber" },
+  jsx: { label: "JSX", cls: "review-badge-amber" },
+  json: { label: "{}", cls: "review-badge-amber" },
+  md: { label: "MD", cls: "review-badge-violet" },
+  css: { label: "CSS", cls: "review-badge-rose" },
+  scss: { label: "SCSS", cls: "review-badge-rose" },
+  html: { label: "HTML", cls: "review-badge-rose" },
+  py: { label: "PY", cls: "review-badge-blue" },
+  yaml: { label: "YML", cls: "review-badge-green" },
+  yml: { label: "YML", cls: "review-badge-green" },
+  sh: { label: "SH", cls: "review-badge-green" },
+};
+
+function FileTypeBadge({ path }: { path: string }) {
+  const name = path.split("/").pop() ?? path;
+  const dot = name.lastIndexOf(".");
+  const ext = dot >= 0 ? name.slice(dot + 1).toLowerCase() : "";
+  const badge = FILE_BADGES[ext] ?? {
+    label: (ext || "FILE").slice(0, 3).toUpperCase(),
+    cls: "review-badge-gray",
+  };
+  return <span className={"review-badge " + badge.cls}>{badge.label}</span>;
+}
+
+const MARK_TITLES: Record<string, string> = {
+  M: "已修改",
+  A: "已新增",
+  D: "已删除",
+  R: "已重命名",
+  "?": "未跟踪",
+};
+
+/** 审阅面板：读取工作区真实 Git 改动，点击文件展开逐行着色的 diff。 */
+function ReviewPane({
+  botId,
+  onReview,
+  panelWidth,
+}: {
+  botId: string;
+  onReview: () => void;
+  panelWidth: number;
+}) {
   const [status, setStatus] = useState<WorkspaceGitStatusView | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [expanded, setExpanded] = useState<string | null>(null);
   const [diff, setDiff] = useState<WorkspaceGitDiffView | null>(null);
   const [diffLoading, setDiffLoading] = useState(false);
+  const [wide, setWide] = useState(() => panelWidth >= 720);
+  // 只接受最后一次 diff 请求的结果，避免快速切换文件时旧请求覆盖新文件的内容
+  const diffSeq = useRef(0);
 
   useEffect(() => {
     let alive = true;
+    diffSeq.current += 1;
     setStatus(null);
     setError(null);
+    setExpanded(null);
+    setDiff(null);
+    setDiffLoading(false);
     void api
       .workspaceGitStatus(botId)
       .then((value) => {
@@ -199,77 +375,156 @@ function ReviewPane({ botId, onReview }: { botId: string; onReview: () => void }
 
   async function toggleDiff(file: string): Promise<void> {
     if (expanded === file) {
+      diffSeq.current += 1;
       setExpanded(null);
       setDiff(null);
       return;
     }
+    const seq = ++diffSeq.current;
     setExpanded(file);
     setDiff(null);
     setError(null);
     setDiffLoading(true);
     try {
-      setDiff(await api.workspaceGitDiff(botId, file));
+      const result = await api.workspaceGitDiff(botId, file);
+      if (seq === diffSeq.current) setDiff(result);
     } catch (cause) {
-      setError(cause instanceof Error ? cause.message : String(cause));
+      if (seq === diffSeq.current) setError(cause instanceof Error ? cause.message : String(cause));
     } finally {
-      setDiffLoading(false);
+      if (seq === diffSeq.current) setDiffLoading(false);
     }
   }
 
   const changes = status?.changes ?? [];
   const added = changes.reduce((sum, change) => sum + change.added, 0);
   const removed = changes.reduce((sum, change) => sum + change.removed, 0);
+  const hunks = useMemo(() => (diff ? parseDiffPatch(diff.patch) : []), [diff]);
 
   return (
     <div className="flex h-full w-full flex-col">
       <div className="flex h-10 shrink-0 items-center justify-between border-b border-black/[0.06] px-3">
-        <span className="text-[12px] font-medium text-zinc-700">
-          审阅
+        <span className="flex min-w-0 items-center gap-2 text-[12px] font-medium text-zinc-700">
+          <ListChecksIcon size={13} />
+          <span>审阅</span>
           {status?.available ? (
-            <span className="ml-2 font-normal text-zinc-400">{status.branch}</span>
+            <span className="truncate rounded bg-black/[0.04] px-1.5 py-0.5 font-mono text-[10px] font-normal text-zinc-500">
+              {status.branch}
+            </span>
           ) : null}
         </span>
-        <span className="text-[11px] tabular-nums text-zinc-500">
+        <span className="shrink-0 text-[11px] tabular-nums text-zinc-500">
           <span className="text-emerald-600">+{added}</span> <span className="text-rose-600">−{removed}</span>
         </span>
       </div>
       {error ? (
         <p className="shrink-0 border-b border-black/[0.06] px-3 py-1.5 text-[11px] text-rose-600">{error}</p>
       ) : null}
+      {status && changes.length > 0 ? (
+        <div className="flex h-8 shrink-0 items-center justify-between border-b border-black/[0.06] px-3">
+          <span className="text-[11px] text-zinc-500">
+            <span className="font-medium text-zinc-700">{changes.length}</span> 个文件改动
+          </span>
+          <button
+            type="button"
+            onClick={() => setWide((value) => !value)}
+            title={wide ? "切换为逐行视图" : "切换为并排视图"}
+            aria-label={wide ? "切换为逐行视图" : "切换为并排视图"}
+            className="flex h-6 items-center gap-1 rounded-md border border-black/[0.07] px-2 text-[11px] text-zinc-500 transition hover:bg-black/[0.04] hover:text-zinc-800"
+          >
+            <span className="flex items-center gap-[2px]">
+              <span className="inline-block h-2.5 w-[3px] rounded-sm bg-current opacity-60" />
+              <span className="inline-block h-2.5 w-[3px] rounded-sm bg-current opacity-60" />
+            </span>
+            {wide ? "并排" : "逐行"}
+          </button>
+        </div>
+      ) : null}
       <div className="min-h-0 flex-1 overflow-y-auto px-2 py-2">
         {status && changes.length === 0 ? (
-          <p className="px-1 py-6 text-center text-[12px] leading-5 text-zinc-400">
-            {status.available ? "工作区没有未提交的改动" : "当前工作区不是 Git 仓库"}
-          </p>
+          <div className="flex flex-col items-center px-4 py-12 text-center">
+            <span className="mb-3 flex h-10 w-10 items-center justify-center rounded-full bg-black/[0.04] text-zinc-400">
+              <ListChecksIcon size={18} />
+            </span>
+            <p className="text-[12px] font-medium text-zinc-600">
+              {status.available ? "工作区没有未提交的改动" : "当前工作区不是 Git 仓库"}
+            </p>
+            <p className="mt-1 text-[11px] leading-5 text-zinc-400">
+              {status.available ? "文件发生改动后会在这里逐行展示" : "在设置中为 Bot 指定一个 Git 工作区"}
+            </p>
+          </div>
         ) : null}
         {!status && !error ? <p className="px-1 py-6 text-center text-[12px] text-zinc-400">正在读取改动…</p> : null}
-        <div className="flex flex-col gap-0.5">
-          {changes.map((change) => (
-            <div key={change.path}>
-              <button
-                type="button"
-                onClick={() => void toggleDiff(change.path)}
-                className="flex h-8 w-full items-center gap-2 rounded-md px-2 text-left text-[12px] text-zinc-700 transition hover:bg-black/[0.04]"
-              >
-                <span className="w-3 shrink-0 font-mono text-[11px] text-zinc-500">{change.mark}</span>
-                <span className="min-w-0 flex-1 truncate">{change.path}</span>
-                <span className="shrink-0 tabular-nums text-emerald-600">+{change.added}</span>
-                <span className="shrink-0 tabular-nums text-rose-600">−{change.removed}</span>
-              </button>
-              {expanded === change.path ? (
-                <pre className="thin-scroll mx-1 mb-2 max-h-64 overflow-auto rounded-md bg-black/[0.03] p-2 font-mono text-[11px] leading-4 text-zinc-600">
-                  {diffLoading ? "正在读取 diff…" : (diff?.patch || "（无 diff 内容）")}
-                </pre>
-              ) : null}
-            </div>
-          ))}
+        {changes.length > 0 ? <p className="mb-1.5 px-2 text-[10px] font-medium uppercase tracking-[0.08em] text-zinc-400">未暂存的改动</p> : null}
+        <div className="flex flex-col gap-1">
+          {changes.map((change) => {
+            const normalized = change.path.replace(/\\/g, "/");
+            const slash = normalized.lastIndexOf("/");
+            const name = slash >= 0 ? normalized.slice(slash + 1) : normalized;
+            const dir = slash >= 0 ? normalized.slice(0, slash) : "";
+            const open = expanded === change.path;
+            return (
+              <div key={change.path} className="overflow-hidden rounded-lg border border-black/[0.07] bg-black/[0.015]">
+                <button
+                  type="button"
+                  onClick={() => void toggleDiff(change.path)}
+                  title={MARK_TITLES[change.mark] ?? change.path}
+                  className="flex h-9 w-full items-center gap-2 px-2 text-left text-[12px] text-zinc-700 transition hover:bg-black/[0.04]"
+                >
+                  <ChevronDownIcon
+                    size={12}
+                    className={"shrink-0 text-zinc-400 transition-transform " + (open ? "" : "-rotate-90")}
+                  />
+                  <FileTypeBadge path={change.path} />
+                  <span className="min-w-0 flex-1 truncate font-medium">{name}</span>
+                  {dir ? <span className="max-w-[38%] shrink-0 truncate text-[11px] text-zinc-400">{dir}</span> : null}
+                  <span className="flex shrink-0 items-center gap-2 tabular-nums text-[11px]">
+                    {change.added > 0 ? <span className="text-emerald-600">+{change.added}</span> : null}
+                    {change.removed > 0 ? <span className="text-rose-600">−{change.removed}</span> : null}
+                  </span>
+                </button>
+                {open ? (
+                  <div className="border-t border-black/[0.06] bg-white">
+                    <div className="flex h-7 items-center justify-between border-b border-black/[0.05] px-2">
+                      <span className="truncate font-mono text-[10px] text-zinc-400">{change.path}</span>
+                      {hunks.length > 0 ? (
+                        <span className="ml-2 shrink-0 text-[10px] text-zinc-400">{hunks.length} 段改动</span>
+                      ) : null}
+                    </div>
+                    {diffLoading ? (
+                      <p className="px-3 py-4 text-center text-[11px] text-zinc-400">正在读取 diff…</p>
+                    ) : hunks.length === 0 ? (
+                      <p className="px-3 py-4 text-center text-[11px] text-zinc-400">（无 diff 内容）</p>
+                    ) : (
+                      <div className="review-diff thin-scroll max-h-[420px] overflow-auto py-1">
+                        {hunks.map((hunk, hunkIndex) => (
+                          <div key={hunkIndex}>
+                            <div className="review-diff-hunk">{hunk.header}</div>
+                            {wide
+                              ? toSplitRows(hunk.lines).map((row, rowIndex) => (
+                                  <SplitLine key={rowIndex} row={row} />
+                                ))
+                              : hunk.lines.map((line, lineIndex) => (
+                                  <UnifiedLine key={lineIndex} line={line} />
+                                ))}
+                          </div>
+                        ))}
+                        {diff?.truncated ? (
+                          <p className="px-2 py-1 text-[10px] text-amber-600">diff 内容过长，已截断</p>
+                        ) : null}
+                      </div>
+                    )}
+                  </div>
+                ) : null}
+              </div>
+            );
+          })}
         </div>
       </div>
       <div className="shrink-0 border-t border-black/[0.06] p-3">
         <button
           type="button"
           onClick={onReview}
-          className="w-full rounded-lg bg-black/[0.06] py-1.5 text-[12px] text-zinc-700 transition hover:bg-black/[0.1]"
+          className="w-full rounded-lg bg-black/[0.06] py-1.5 text-[12px] font-medium text-zinc-700 transition hover:bg-black/[0.1]"
         >
           发起代码审查
         </button>
@@ -1055,7 +1310,9 @@ export function WorkspacePanel({
       ) : null}
 
       <div className="flex min-h-0 flex-1 overflow-hidden">
-        {activeTab?.kind === "review" ? <ReviewPane botId={botId} onReview={onReview} /> : null}
+        {activeTab?.kind === "review" ? (
+          <ReviewPane botId={botId} onReview={onReview} panelWidth={panelWidth} />
+        ) : null}
         {activeTab?.kind === "browser" ? <BrowserPlaceholder onOpen={onOpenBrowser} /> : null}
         {activeTab?.kind === "files" ? (
           <FileManagerPane botId={botId} onSaved={onSaved} />

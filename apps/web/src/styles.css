@@ -1261,6 +1261,123 @@ button:active:not(:disabled),
   }
 }
 
+/* 审阅面板 diff：逐行着色 + 并排视图（参考 pi Desktop 的 Review） */
+.review-diff {
+  --review-code: var(--text-2);
+  --review-gutter: var(--text-3);
+  --review-hunk-bg: rgba(79, 70, 229, 0.07);
+  --review-hunk-fg: #4f46e5;
+  --review-add-bg: rgba(16, 185, 129, 0.13);
+  --review-add-fg: #047857;
+  --review-add-sign: rgba(4, 120, 87, 0.55);
+  --review-del-bg: rgba(244, 63, 94, 0.12);
+  --review-del-fg: #be123c;
+  --review-del-sign: rgba(190, 18, 60, 0.55);
+  font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, "Liberation Mono", monospace;
+  font-size: 11px;
+  line-height: 17px;
+  color: var(--review-code);
+}
+.review-diff-row {
+  display: flex;
+  align-items: stretch;
+  min-width: 0;
+}
+.review-diff-gutter {
+  flex: 0 0 34px;
+  width: 34px;
+  padding-right: 6px;
+  text-align: right;
+  color: var(--review-gutter);
+  opacity: 0.65;
+  user-select: none;
+  border-right: 1px solid var(--hairline);
+}
+.review-diff-code {
+  flex: 1 1 auto;
+  min-width: 0;
+  padding: 0 8px;
+  white-space: pre;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.review-diff-add {
+  background: var(--review-add-bg);
+  color: var(--review-add-fg);
+}
+.review-diff-remove {
+  background: var(--review-del-bg);
+  color: var(--review-del-fg);
+}
+.review-diff-add .review-diff-gutter {
+  color: var(--review-add-sign);
+  border-right-color: rgba(16, 185, 129, 0.25);
+}
+.review-diff-remove .review-diff-gutter {
+  color: var(--review-del-sign);
+  border-right-color: rgba(244, 63, 94, 0.22);
+}
+.review-diff-half {
+  flex: 1 1 50%;
+  min-width: 0;
+  display: flex;
+  align-items: stretch;
+}
+.review-diff-half + .review-diff-half {
+  border-left: 1px solid var(--hairline-strong);
+}
+.review-diff-hunk {
+  padding: 2px 8px 2px 10px;
+  margin: 3px 0;
+  background: var(--review-hunk-bg);
+  color: var(--review-hunk-fg);
+  font-weight: 500;
+  white-space: pre;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+/* 文件类型徽标 */
+.review-badge {
+  flex: 0 0 auto;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  height: 16px;
+  min-width: 22px;
+  padding: 0 3px;
+  border-radius: 3px;
+  font-size: 9px;
+  font-weight: 600;
+  line-height: 1;
+  letter-spacing: 0.02em;
+}
+.review-badge-blue { background: rgba(59, 130, 246, 0.12); color: #1d4ed8; }
+.review-badge-amber { background: rgba(217, 119, 6, 0.12); color: #b45309; }
+.review-badge-violet { background: rgba(139, 92, 246, 0.12); color: #6d28d9; }
+.review-badge-rose { background: rgba(244, 63, 94, 0.12); color: #be123c; }
+.review-badge-green { background: rgba(16, 185, 129, 0.13); color: #047857; }
+.review-badge-gray { background: rgba(113, 113, 122, 0.13); color: #52525b; }
+
+:root[data-theme="dark"] .review-diff {
+  --review-code: #d4d4d8;
+  --review-gutter: #a1a1aa;
+  --review-hunk-bg: rgba(129, 140, 248, 0.13);
+  --review-hunk-fg: #a5b4fc;
+  --review-add-bg: rgba(16, 185, 129, 0.16);
+  --review-add-fg: #6ee7b7;
+  --review-add-sign: rgba(110, 231, 183, 0.6);
+  --review-del-bg: rgba(244, 63, 94, 0.16);
+  --review-del-fg: #fda4af;
+  --review-del-sign: rgba(253, 164, 175, 0.6);
+}
+:root[data-theme="dark"] .review-badge-blue { color: #93c5fd; }
+:root[data-theme="dark"] .review-badge-amber { color: #fcd34d; }
+:root[data-theme="dark"] .review-badge-violet { color: #c4b5fd; }
+:root[data-theme="dark"] .review-badge-rose { color: #fda4af; }
+:root[data-theme="dark"] .review-badge-green { color: #6ee7b7; }
+:root[data-theme="dark"] .review-badge-gray { color: #a1a1aa; }
+
 @media (prefers-reduced-motion: reduce) {
   *,
   *::before,
