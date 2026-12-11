@@ -416,13 +416,6 @@ export function Composer({
                       <MicIcon size={17} />
                     </button>
                   ) : null}
-                  {workspaceMode ? (
-                    <div className="flex shrink-0 items-center gap-1.5 text-[12px] text-zinc-500">
-                      <span className="rounded-full bg-black/[0.04] px-2.5 py-1">智能体</span>
-                      <span className="rounded-full bg-black/[0.04] px-2.5 py-1">每次询问</span>
-                    </div>
-                  ) : null}
-
                   <div className="ml-auto flex min-w-0 items-center gap-1.5">
                     <ModelContextPopups
                       model={panels}
