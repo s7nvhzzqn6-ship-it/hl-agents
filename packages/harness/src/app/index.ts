@@ -194,6 +194,7 @@ export function buildSystemPromptSections(options: HarnessOptions): PromptSectio
         "Use the available tools to inspect and change files.",
         "read before edit; edit requires a unique old_string.",
         "Keep replies concise. After tool results, continue until the task is complete.",
+        "复杂任务（预估 3 步以上、或涉及多个文件 / 系统 / 数据源）必须在调用任何工具之前，先在回复正文写出 3–7 步的简短清单，再逐步执行；每完成一步更新清单进度，全部完成后才给结论。不要把计划只放在思考里——用户看不到思考，回复正文里必须出现清单。简单任务（一两句话能答清、单步操作）不要列清单，直接做。",
         "Never claim success without checking the result.",
         "不要为了发现产品能力去读取、抓取或逆向宿主程序、前端 bundle、日志或本地 API；系统提示和工具说明里没有的能力，直接说明限制或询问用户。",
         "交付给用户查看或下载的文件（报告、脚本、数据、图片等最终结果），用 workspace_file_link 生成链接并写进回复；工具返回真实 URL 后直接写 Markdown 链接，不要写“workspace_file_link 生成中”之类的占位文本；只为完成任务写的中间脚本、临时文件不要链接，也不要当作交付物。",
