@@ -35,6 +35,7 @@ import {
 } from "./app/components.tsx";
 import type { BotSettingsTab } from "./bot-settings-dialog.tsx";
 import { ArtifactPanel } from "./ArtifactPanel.tsx";
+import { BrowserPanel } from "./BrowserPanel.tsx";
 import { artifactKey, botIdFromArtifactUrl, collectArtifacts, type ArtifactRef } from "./app/artifacts.ts";
 import { Composer } from "./app/composer.tsx";
 import { Sidebar } from "./app/sidebar.tsx";
@@ -107,6 +108,22 @@ export function App() {
   const [activeArtifactKey, setActiveArtifactKey] = useState<string | null>(null);
   // 面板默认展示产物清单，只有点具体文件时才打开预览 Tab
   const [artifactListView, setArtifactListView] = useState(false);
+  // 右侧原生浏览器面板（仅桌面端提供）
+  const browserBridge = desktopBridge()?.browser;
+  const [browserOpen, setBrowserOpen] = useState(false);
+
+  function closeBrowserPanel(): void {
+    setBrowserOpen(false);
+    void browserBridge?.close();
+  }
+
+  useEffect(() => {
+    if (!browserBridge) return;
+    return browserBridge.onOpened(() => {
+      setArtifactWindowOpen(false);
+      setBrowserOpen(true);
+    });
+  }, [browserBridge]);
 
   useEffect(() => {
     if (new URLSearchParams(window.location.search).has("workflowRun")) {
@@ -809,11 +826,13 @@ export function App() {
     );
     setActiveArtifactKey(key);
     setArtifactListView(false);
+    closeBrowserPanel();
     setArtifactWindowOpen(true);
   }
 
   function openAllArtifacts(): void {
     setArtifactListView(true);
+    closeBrowserPanel();
     setArtifactWindowOpen(true);
   }
 
@@ -853,6 +872,7 @@ export function App() {
       return;
     }
     if (artifactTabs.length === 0) setArtifactListView(true);
+    closeBrowserPanel();
     setArtifactWindowOpen(true);
   }
 
@@ -1311,6 +1331,32 @@ export function App() {
             >
               <PanelRightIcon size={15} />
             </button>
+            {browserBridge ? (
+              <button
+                type="button"
+                data-testid="toggle-browser-panel"
+                onClick={() => {
+                  if (browserOpen) {
+                    closeBrowserPanel();
+                    return;
+                  }
+                  setArtifactWindowOpen(false);
+                  setBrowserOpen(true);
+                  void browserBridge.open();
+                }}
+                aria-label={browserOpen ? "关闭浏览器面板" : "打开浏览器面板"}
+                aria-pressed={browserOpen}
+                title={browserOpen ? "关闭浏览器面板" : "打开浏览器面板"}
+                className={
+                  "flex h-7 w-7 items-center justify-center rounded-lg text-[13px] transition max-sm:h-9 max-sm:w-9 " +
+                  (browserOpen
+                    ? "bg-black/[0.07] text-zinc-900"
+                    : "text-zinc-500 hover:bg-black/[0.05] hover:text-zinc-900")
+                }
+              >
+                ◉
+              </button>
+            ) : null}
           </div>
           <span className="mx-1 h-5 w-px shrink-0 bg-black/[0.08]" aria-hidden="true" />
           <WindowControls />
@@ -1707,6 +1753,13 @@ export function App() {
           onAgentEdit={(file) =>
             composer.setInput(`请修改工作区文件 \`${file.path}\`：`)
           }
+          reservedWidth={sidebar.rail ? 60 : sidebar.sidebarWidth}
+        />
+      ) : null}
+      {browserOpen && browserBridge ? (
+        <BrowserPanel
+          bridge={browserBridge}
+          onClose={closeBrowserPanel}
           reservedWidth={sidebar.rail ? 60 : sidebar.sidebarWidth}
         />
       ) : null}

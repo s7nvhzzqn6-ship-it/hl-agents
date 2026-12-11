@@ -21,6 +21,7 @@ export type {
 export {
   createBashTool,
   createBrowserTool,
+  createBrowserUiTools,
   createEditTool,
   createImageGenerateTool,
   createImageViewTool,
@@ -72,6 +73,7 @@ export type {
   SkillRoot,
   SkillToolsOptions,
 } from "./skills/index.ts";
+export type { BrowserControl } from "./tools/index.ts";
 export type {
   VaultBinding,
   VaultRequestContext,

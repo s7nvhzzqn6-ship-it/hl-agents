@@ -1,7 +1,7 @@
 import { existsSync } from "node:fs";
 import path from "node:path";
 import type { Tool } from "@hl/agent-core";
-import type { AppConfig } from "@hl/harness";
+import type { AppConfig, BrowserControl } from "@hl/harness";
 import { runtimeWorkspace } from "@hl/harness";
 import { providerSupportsImages } from "@hl/protocol";
 import type {
@@ -44,6 +44,7 @@ interface Ctx {
   fallbackModel: string;
   maxContextChars: number;
   metaHarness: { registry: { list(): Tool[] } };
+  browserControl?: BrowserControl;
   skills: { wslSupported(): boolean };
   soulCache: Map<string, string>;
   connectorViewsCache: ConnectorView[];
@@ -109,6 +110,16 @@ function availableToolsFor(ctx: Ctx, botId: string): ToolSummary[] {
     { name: "edit", risk: "write", description: "编辑文件（唯一 old_string）" },
     { name: "http_request", risk: "write", description: "受控 HTTP 请求，支持 vaultRefs" },
     { name: "browser", risk: "read", description: "读取网页标题与正文，支持 vaultRefs" },
+    ...(ctx.browserControl
+      ? [
+          { name: "browser_open", risk: "read", description: "在右侧浏览器打开网页并生成语义快照" },
+          { name: "browser_snapshot", risk: "read", description: "读取当前页面的可交互元素与可见文本" },
+          { name: "browser_act", risk: "write", description: "按 ref 点击、填写、按键或滚动右侧浏览器" },
+          { name: "browser_read", risk: "read", description: "读取右侧浏览器当前页面的文本" },
+          { name: "browser_observe", risk: "read", description: "读取浏览器 console 与网络响应" },
+          { name: "browser_handoff", risk: "write", description: "把登录/验证码等步骤交还给用户" },
+        ]
+      : []),
     { name: "web_search", risk: "read", description: "联网搜索，返回标题、链接与摘要" },
     { name: "workspace_search", risk: "read", description: "在工作区文件里按关键词定位代码与文档" },
     { name: "image_generate", risk: "write", description: "根据提示词生成图片并保存到工作区" },

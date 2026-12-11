@@ -31,6 +31,7 @@ import { startEmbeddedHostProcess, type EmbeddedHostClient } from "./embedded-cl
 import { saveSetupConfig } from "./setup.ts";
 import { createAppWindow, createConnectWindow, createSetupWindow } from "./windows.ts";
 import { extractOpenFilePaths } from "./open-file.ts";
+import { browserController, type BrowserBounds } from "./browser-view.ts";
 
 const DIST_DIR = path.dirname(fileURLToPath(import.meta.url));
 const CONNECT_PAGE = path.join(DIST_DIR, "connect.html");
@@ -157,6 +158,7 @@ function openMain(baseUrl: string, targetUrl: string, allowDevOrigin = false): v
   activeHostUrl = baseUrl;
   const win = createAppWindow(baseUrl, allowDevOrigin ? devUiUrl : undefined, PRELOAD, APP_ICON);
   mainWindow = win;
+  browserController.bindWindow(win);
   win.on("close", (event) => {
     if (!quitting && tray && embeddedHost) {
       event.preventDefault();
@@ -164,6 +166,7 @@ function openMain(baseUrl: string, targetUrl: string, allowDevOrigin = false): v
     }
   });
   win.on("closed", () => {
+    browserController.unbindWindow(win);
     mainWindow = null;
   });
   void win.loadURL(targetUrl);
@@ -676,6 +679,52 @@ ipcMain.on("hl:window-close", (event) => {
 });
 ipcMain.handle("hl:window-is-maximized", (event) =>
   mainWindowSender(event) ? (mainWindow?.isMaximized() ?? false) : false,
+);
+
+/** 右侧浏览器面板：只有主窗口能控制，页面区域坐标由 React 占位元素计算后传入 */
+function parseBrowserBounds(value: unknown): BrowserBounds | null {
+  if (!value || typeof value !== "object") return null;
+  const input = value as Record<string, unknown>;
+  const numbers = ["x", "y", "width", "height"].map((key) => input[key]);
+  if (numbers.some((item) => typeof item !== "number" || !Number.isFinite(item))) return null;
+  return {
+    x: numbers[0] as number,
+    y: numbers[1] as number,
+    width: numbers[2] as number,
+    height: numbers[3] as number,
+  };
+}
+
+ipcMain.handle("hl:browser-open", (event) =>
+  mainWindowSender(event) ? browserController.show() : null,
+);
+ipcMain.handle("hl:browser-close", (event) =>
+  mainWindowSender(event) ? browserController.hide() : null,
+);
+ipcMain.handle("hl:browser-state", (event) =>
+  mainWindowSender(event) ? browserController.state() : null,
+);
+ipcMain.handle("hl:browser-navigate", async (event, url: unknown) =>
+  mainWindowSender(event) ? await browserController.navigate(String(url ?? "")) : null,
+);
+ipcMain.handle("hl:browser-back", (event) =>
+  mainWindowSender(event) ? browserController.back() : null,
+);
+ipcMain.handle("hl:browser-forward", (event) =>
+  mainWindowSender(event) ? browserController.forward() : null,
+);
+ipcMain.handle("hl:browser-reload", (event) =>
+  mainWindowSender(event) ? browserController.reload() : null,
+);
+ipcMain.handle("hl:browser-set-bounds", (event, value: unknown) => {
+  if (!mainWindowSender(event)) return false;
+  const bounds = parseBrowserBounds(value);
+  if (!bounds) return false;
+  browserController.setBounds(bounds);
+  return true;
+});
+ipcMain.handle("hl:browser-handoff-resolve", (event, id: unknown) =>
+  mainWindowSender(event) ? browserController.resolveHandoff(String(id ?? "")) : false,
 );
 
 /** 目录选择：WSL 环境用 wsl.exe 读取发行版与 home，选中后把 UNC 转回 Linux 路径 */

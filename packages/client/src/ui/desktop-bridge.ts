@@ -1,4 +1,35 @@
 /** 桌面壳注入到页面的 bridge；浏览器中不存在 */
+export interface BrowserBounds {
+  x: number;
+  y: number;
+  width: number;
+  height: number;
+}
+
+export interface BrowserState {
+  url: string;
+  title: string;
+  loading: boolean;
+  canGoBack: boolean;
+  canGoForward: boolean;
+  open: boolean;
+}
+
+export interface BrowserBridge {
+  open: () => Promise<BrowserState | null>;
+  close: () => Promise<BrowserState | null>;
+  state: () => Promise<BrowserState | null>;
+  navigate: (url: string) => Promise<BrowserState | null>;
+  back: () => Promise<BrowserState | null>;
+  forward: () => Promise<BrowserState | null>;
+  reload: () => Promise<BrowserState | null>;
+  setBounds: (bounds: BrowserBounds) => Promise<boolean>;
+  resolveHandoff: (id: string) => Promise<boolean>;
+  onOpened: (callback: () => void) => () => void;
+  onState: (callback: (state: BrowserState) => void) => () => void;
+  onHandoff: (callback: (handoff: { id: string; reason: string }) => void) => () => void;
+}
+
 export interface DesktopBridge {
   setTheme?: (source: "light" | "dark" | "system") => void;
   windowControls?: {
@@ -14,6 +45,8 @@ export interface DesktopBridge {
   onOpenFile?: (callback: (file: { path: string; name: string; bytes: number }) => void) => void;
   /** 页面就绪后通知主进程推送排队文件 */
   notifyFileReady?: () => void;
+  /** 右侧原生浏览器面板（仅 Electron 桌面端提供） */
+  browser?: BrowserBridge;
 }
 
 export function desktopBridge(): DesktopBridge | undefined {

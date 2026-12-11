@@ -92,6 +92,9 @@ void (async () => {
     server = await startEmbeddedHost({
       devUiUrl: process.env.HL_DESKTOP_UI_URL || undefined,
       version: process.env.HL_DESKTOP_VERSION,
+      browserControl: {
+        invoke: (method, args) => callMain("browser.invoke", { method, args }),
+      },
       relaunch: () => {
         void callMain("relaunch").catch(() => undefined);
       },

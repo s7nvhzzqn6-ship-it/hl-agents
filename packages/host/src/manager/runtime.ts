@@ -3,6 +3,7 @@ import type { AgentRuntime, Tool } from "@hl/agent-core";
 import {
   buildSystemPrompt,
   connectorHintText,
+  createBrowserUiTools,
   createConnectorTools,
   createHarness,
   createSkillTools,
@@ -10,6 +11,7 @@ import {
   runtimeWorkspace,
   wslDistro,
   type AppConfig,
+  type BrowserControl,
   type ConnectorExecutor,
   type ConnectorPackageDefinition,
   type HarnessOptions,
@@ -33,6 +35,7 @@ import type { StablePromptCache } from "../context-cache.ts";
 export interface RuntimeCtx {
   allowBash: boolean;
   requireToolApproval: boolean;
+  browserControl?: BrowserControl;
   config: AppConfig;
   maxContextChars: number;
   fallbackModel: string;
@@ -375,6 +378,8 @@ export function createRuntime(ctx: RuntimeCtx, options: RuntimeOptions): AgentRu
               }),
           })
         : [];
+    // 桌面端才有浏览器控制面板；Web 端 ctx.browserControl 为空，工具组不注册。
+    const browserTools = ctx.browserControl ? createBrowserUiTools(ctx.browserControl) : [];
     const connectorPackages = ctx.connectorPackageDefinitions();
     // 提示词只按该 Bot 实际启用的连接器生成，避免关闭后仍要求调用未注册的工具。
     const activeConnectorPackages =
@@ -396,6 +401,7 @@ export function createRuntime(ctx: RuntimeCtx, options: RuntimeOptions): AgentRu
               PLAN_TOOL_NAME,
               ...mcpTools.map((tool) => tool.name),
               ...codeTools.map((tool) => tool.name),
+              ...browserTools.map((tool) => tool.name),
             ]),
           ];
     const persona = ctx.soulCache.get(botId);
@@ -454,6 +460,7 @@ export function createRuntime(ctx: RuntimeCtx, options: RuntimeOptions): AgentRu
         ...ctx.collaborationToolsFor(botId),
         ...mcpTools,
         ...codeTools,
+        ...browserTools,
       ],
       enabledTools: toolWhitelist,
       skillMenu,

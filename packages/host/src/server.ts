@@ -6,7 +6,7 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 import type { Provider } from "@hl/ai";
 import { setGuardRewriteRules, type GuardRewriteRules } from "@hl/ai";
-import type { AppConfig } from "@hl/harness";
+import type { AppConfig, BrowserControl } from "@hl/harness";
 import { Auth } from "./auth.ts";
 import { BotRegistry } from "./bots.ts";
 import { MemoryStore } from "./memory.ts";
@@ -44,6 +44,8 @@ export interface WebServerOptions {
   allowBash?: boolean;
   /** 默认关闭 destructive 工具审批；仅显式传 true 时启用 */
   requireToolApproval?: boolean;
+  /** 桌面端注入的浏览器控制入口；Web 端没有该能力 */
+  browserControl?: BrowserControl;
   /** 对外展示的应用版本；桌面端传 app.getVersion() */
   version?: string;
   /** 桌面端注入的自动更新实现；Web 版不提供时接口返回 unsupported */
@@ -194,6 +196,7 @@ export async function startWebServer(options: WebServerOptions): Promise<Running
       provider: options.provider,
       allowBash: options.allowBash ?? true,
       requireToolApproval: options.requireToolApproval === true,
+      browserControl: options.browserControl,
       store,
       settings,
       registry,

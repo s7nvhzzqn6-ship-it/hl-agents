@@ -17,6 +17,7 @@ import {
   redactSecrets,
   runtimeWorkspace,
   wslDistro,
+  type BrowserControl,
   type SkillAuthor,
 } from "@hl/harness";
 import {
@@ -265,6 +266,8 @@ interface ManagerOptions {
   allowBash: boolean;
   /** 默认关闭 destructive 工具审批；仅显式传 true 时启用 */
   requireToolApproval?: boolean;
+  /** 桌面端浏览器控制入口；Web 端没有该能力 */
+  browserControl?: BrowserControl;
   store: ConversationStore;
   settings: SettingsStore;
   registry: BotRegistry;
@@ -358,6 +361,7 @@ export class BotManager {
   private readonly provider: Provider;
   private readonly allowBash: boolean;
   private readonly requireToolApproval: boolean;
+  readonly browserControl?: BrowserControl;
   private readonly store: ConversationStore;
   private readonly settings: SettingsStore;
   private readonly registry: BotRegistry;
@@ -501,6 +505,7 @@ export class BotManager {
     this.provider = options.provider;
     this.allowBash = options.allowBash;
     this.requireToolApproval = options.requireToolApproval === true;
+    this.browserControl = options.browserControl;
     this.store = options.store;
     this.settings = options.settings;
     this.registry = options.registry;

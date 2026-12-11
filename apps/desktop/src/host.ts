@@ -6,7 +6,7 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { parse as parseYaml, stringify as stringifyYaml } from "yaml";
 import { createProvider } from "@hl/ai";
-import { createFileLogger, ensureWorkspace, loadConfig } from "@hl/harness";
+import { createFileLogger, ensureWorkspace, loadConfig, type BrowserControl } from "@hl/harness";
 import { startWebServer, type RunningWebServer, type WebServerOptions } from "@hl/host";
 import { providerSupportsImages } from "@hl/protocol";
 
@@ -79,6 +79,7 @@ async function writeConfigValue(patch: Record<string, unknown>): Promise<void> {
 export async function startEmbeddedHost(options: {
   devUiUrl?: string;
   version?: string;
+  browserControl?: BrowserControl;
   updater?: WebServerOptions["updater"];
   relaunch?: () => void;
 }): Promise<RunningWebServer> {
@@ -113,6 +114,7 @@ export async function startEmbeddedHost(options: {
     allowBash: process.env.HL_DESKTOP_BASH === "0" ? false : bashAvailable(),
     // 用户要求默认直接执行，不再逐次弹危险操作确认。
     requireToolApproval: false,
+    browserControl: options.browserControl,
     port: parsePort(),
     // 手机扫码连接需要 host 监听局域网；默认仍只绑 loopback，显式 opt-in 才开放
     ...(lanEnabled ? { host: "0.0.0.0" } : {}),

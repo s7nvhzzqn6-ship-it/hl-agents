@@ -1,5 +1,6 @@
 import { fileURLToPath } from "node:url";
 import { app, utilityProcess, type UtilityProcess } from "electron";
+import { browserController } from "./browser-view.ts";
 import type {
   HostEvent,
   InboxView,
@@ -127,6 +128,17 @@ export function startEmbeddedHostProcess(options: {
             case "updater.download":
               value = await options.updater.download();
               break;
+            case "browser.invoke": {
+              const payload = ((message.args?.[0] ?? {}) as {
+                method?: string;
+                args?: Record<string, unknown>;
+              });
+              value = await browserController.invoke(
+                String(payload.method ?? ""),
+                payload.args ?? {},
+              );
+              break;
+            }
             default:
               throw new Error(`未知的主进程方法：${message.method}`);
           }

@@ -1,6 +1,6 @@
 import { contextBridge, ipcRenderer } from "electron";
 
-// 只挂给壳内的「连接到 Host」页；主窗口（远端 host UI）不加载 preload
+// 桌面壳注入页面的最小桥接；主窗口和连接/设置页都使用这份 preload
 contextBridge.exposeInMainWorld("hlDesktop", {
   connect: (input: string): Promise<{ ok: boolean; message?: string }> =>
     ipcRenderer.invoke("hl:connect", input),
@@ -29,5 +29,35 @@ contextBridge.exposeInMainWorld("hlDesktop", {
     maximize: (): void => ipcRenderer.send("hl:window-maximize"),
     close: (): void => ipcRenderer.send("hl:window-close"),
     isMaximized: (): Promise<boolean> => ipcRenderer.invoke("hl:window-is-maximized"),
+  },
+  /** 右侧原生浏览器面板；页面只画工具栏，真实网页由主进程的 WebContentsView 渲染 */
+  browser: {
+    open: (): Promise<unknown> => ipcRenderer.invoke("hl:browser-open"),
+    close: (): Promise<unknown> => ipcRenderer.invoke("hl:browser-close"),
+    state: (): Promise<unknown> => ipcRenderer.invoke("hl:browser-state"),
+    navigate: (url: string): Promise<unknown> => ipcRenderer.invoke("hl:browser-navigate", url),
+    back: (): Promise<unknown> => ipcRenderer.invoke("hl:browser-back"),
+    forward: (): Promise<unknown> => ipcRenderer.invoke("hl:browser-forward"),
+    reload: (): Promise<unknown> => ipcRenderer.invoke("hl:browser-reload"),
+    setBounds: (bounds: { x: number; y: number; width: number; height: number }): Promise<boolean> =>
+      ipcRenderer.invoke("hl:browser-set-bounds", bounds),
+    resolveHandoff: (id: string): Promise<boolean> =>
+      ipcRenderer.invoke("hl:browser-handoff-resolve", id),
+    onOpened: (callback: () => void): (() => void) => {
+      const listener = (): void => callback();
+      ipcRenderer.on("hl:browser-opened", listener);
+      return () => ipcRenderer.removeListener("hl:browser-opened", listener);
+    },
+    onState: (callback: (state: unknown) => void): (() => void) => {
+      const listener = (_event: unknown, state: unknown): void => callback(state);
+      ipcRenderer.on("hl:browser-state-changed", listener);
+      return () => ipcRenderer.removeListener("hl:browser-state-changed", listener);
+    },
+    onHandoff: (callback: (handoff: { id: string; reason: string }) => void): (() => void) => {
+      const listener = (_event: unknown, handoff: { id: string; reason: string }): void =>
+        callback(handoff);
+      ipcRenderer.on("hl:browser-handoff", listener);
+      return () => ipcRenderer.removeListener("hl:browser-handoff", listener);
+    },
   },
 });

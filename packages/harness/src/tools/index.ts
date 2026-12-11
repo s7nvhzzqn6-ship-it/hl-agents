@@ -5,6 +5,7 @@ export { createEditTool } from "./edit.ts";
 export { createBashTool } from "./bash.ts";
 export { createHttpTool, assertAllowedUrl } from "./http.ts";
 export { createBrowserTool, extractReadableText } from "./browser.ts";
+export { createBrowserUiTools, type BrowserControl } from "./browser-ui.ts";
 export { createWebSearchTool } from "./web-search.ts";
 export { createWorkspaceSearchTool } from "./workspace-search.ts";
 export { createImageGenerateTool } from "./image-generate.ts";
