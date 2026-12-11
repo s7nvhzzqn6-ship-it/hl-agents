@@ -1,5 +1,6 @@
 import {
   useCallback,
+  useEffect,
   useRef,
   useState,
   type CSSProperties,
@@ -53,6 +54,118 @@ function persist(key: string | undefined, size: ResizeSize): void {
 
 function clamp(value: number, min: number, max: number): number {
   return Math.max(min, Math.min(max, value));
+}
+
+export type DialogDragOffset = { x: number; y: number };
+
+function readOffset(key: string): DialogDragOffset {
+  try {
+    const raw = localStorage.getItem(key);
+    if (!raw) return { x: 0, y: 0 };
+    const value = JSON.parse(raw) as Partial<DialogDragOffset>;
+    return {
+      x: typeof value.x === "number" && Number.isFinite(value.x) ? value.x : 0,
+      y: typeof value.y === "number" && Number.isFinite(value.y) ? value.y : 0,
+    };
+  } catch {
+    return { x: 0, y: 0 };
+  }
+}
+
+/**
+ * 居中弹窗的位置拖拽：把返回的 startDrag 绑到标题栏，style 传给 ResizablePanel。
+ * 位移是独立的 transform，和缩放的居中补偿叠加，互不覆盖；双击把手恢复居中。
+ */
+export function useDialogDrag(options: { storageKey: string }): {
+  offset: DialogDragOffset;
+  style: CSSProperties;
+  startDrag: (event: ReactPointerEvent<HTMLElement>) => void;
+  reset: () => void;
+} {
+  const { storageKey } = options;
+  const [offset, setOffset] = useState<DialogDragOffset>(() => readOffset(storageKey));
+  const offsetRef = useRef(offset);
+  offsetRef.current = offset;
+  // 拖拽途中弹窗被关掉时也要收掉 window 监听器和 body 上的抓取光标
+  const cleanupRef = useRef<(() => void) | null>(null);
+  useEffect(() => () => cleanupRef.current?.(), []);
+
+  const startDrag = useCallback(
+    (event: ReactPointerEvent<HTMLElement>) => {
+      if (event.button !== 0) return;
+      // 标题栏里的按钮、输入框保持原交互，不把它们当成拖拽把手
+      if (
+        (event.target as HTMLElement).closest(
+          "button, input, textarea, a, select, [role=button]",
+        )
+      )
+        return;
+      // 嵌套弹窗时只拖最内层，避免冒泡把外层弹窗一起带走
+      event.preventDefault();
+      event.stopPropagation();
+
+      const startX = event.clientX;
+      const startY = event.clientY;
+      const start = { ...offsetRef.current };
+      let next = start;
+      document.body.style.userSelect = "none";
+      document.body.style.cursor = "grabbing";
+
+      function onMove(move: PointerEvent): void {
+        // 留一点余量，避免把整个弹窗拖出屏幕后找不回来
+        const limitX = Math.max(0, window.innerWidth / 2 - 80);
+        const limitY = Math.max(0, window.innerHeight / 2 - 80);
+        next = {
+          x: clamp(start.x + move.clientX - startX, -limitX, limitX),
+          y: clamp(start.y + move.clientY - startY, -limitY, limitY),
+        };
+        offsetRef.current = next;
+        setOffset(next);
+      }
+      function finish(persist: boolean): void {
+        window.removeEventListener("pointermove", onMove);
+        window.removeEventListener("pointerup", onUp);
+        window.removeEventListener("pointercancel", onUp);
+        document.body.style.userSelect = "";
+        document.body.style.cursor = "";
+        cleanupRef.current = null;
+        if (persist) {
+          try {
+            localStorage.setItem(storageKey, JSON.stringify(next));
+          } catch {
+            // 隐私模式：本次会话内仍可拖动
+          }
+        }
+      }
+      function onUp(): void {
+        finish(true);
+      }
+
+      cleanupRef.current = () => finish(false);
+      window.addEventListener("pointermove", onMove);
+      window.addEventListener("pointerup", onUp);
+      window.addEventListener("pointercancel", onUp);
+    },
+    [storageKey],
+  );
+
+  const reset = useCallback(() => {
+    const next = { x: 0, y: 0 };
+    offsetRef.current = next;
+    setOffset(next);
+    try {
+      localStorage.removeItem(storageKey);
+    } catch {
+      // ignore
+    }
+  }, [storageKey]);
+
+  return {
+    offset,
+    style: { transform: `translate(${offset.x}px, ${offset.y}px)` },
+    startDrag,
+    reset,
+  };
 }
 
 /** 右侧滑出 sheet 的宽度拖拽：拖左边缘，宽度越大左边界越往左。 */
@@ -316,6 +429,9 @@ export function ResizablePanel({
   className = "",
   style,
   panelRef,
+  draggable = true,
+  onPointerDown,
+  onDoubleClick,
   children,
   ...rest
 }: {
@@ -328,6 +444,8 @@ export function ResizablePanel({
   className?: string;
   style?: CSSProperties;
   panelRef?: React.Ref<HTMLDivElement>;
+  /** 是否允许按住标题栏区域拖动位置；默认开启 */
+  draggable?: boolean;
   children: React.ReactNode;
 } & Omit<React.HTMLAttributes<HTMLDivElement>, "style" | "children">) {
   const resize = useDialogResize({
@@ -338,6 +456,7 @@ export function ResizablePanel({
     minHeight,
     anchor,
   });
+  const drag = useDialogDrag({ storageKey: storageKey + ".pos" });
   const ownRef = useRef<HTMLDivElement | null>(null);
 
   const setRefs = useCallback(
@@ -349,12 +468,38 @@ export function ResizablePanel({
     [panelRef],
   );
 
+  // 只认标题栏一带，避免拖正文时把整个弹窗带走；按钮/输入框仍保留原交互
+  const isDragHandle = (event: React.MouseEvent<HTMLDivElement>): boolean => {
+    if (event.clientY - event.currentTarget.getBoundingClientRect().top > 64) return false;
+    return !(event.target as HTMLElement).closest(
+      "button, input, textarea, a, select, [role=button]",
+    );
+  };
+  const handlePointerDown = (event: ReactPointerEvent<HTMLDivElement>): void => {
+    if (draggable && isDragHandle(event)) drag.startDrag(event);
+    onPointerDown?.(event);
+  };
+  const handleDoubleClick = (event: React.MouseEvent<HTMLDivElement>): void => {
+    if (draggable && isDragHandle(event)) {
+      event.stopPropagation();
+      drag.reset();
+    }
+    onDoubleClick?.(event);
+  };
+
+  const resizeStyle = resize.getStyle();
+  // 位置拖拽、外部传入的 transform 与缩放的居中补偿都是 transform，串起来避免互相覆盖
+  const transform = [style?.transform, drag.style.transform, resizeStyle.transform]
+    .filter(Boolean)
+    .join(" ");
   return (
     <div
       {...rest}
       ref={setRefs}
       className={"relative " + className}
-      style={{ ...style, ...resize.getStyle() }}
+      style={{ ...style, ...resizeStyle, ...(transform ? { transform } : {}) }}
+      onPointerDown={handlePointerDown}
+      onDoubleClick={handleDoubleClick}
     >
       {children}
       <ResizeHandles startResize={resize.startResize} reset={resize.reset} />

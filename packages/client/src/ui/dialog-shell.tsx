@@ -1,5 +1,5 @@
 import { useEffect, useRef, type RefObject } from "react";
-import { ResizeHandles, useDialogResize } from "./dialog-resize.tsx";
+import { ResizeHandles, useDialogDrag, useDialogResize } from "./dialog-resize.tsx";
 import { SettingsIcon } from "./icons.tsx";
 
 /** 多个弹窗叠加时只让最上层响应 Escape 与焦点陷阱 */
@@ -99,6 +99,15 @@ export function DialogShell({
     minWidth: fill ? 720 : 400,
     minHeight: fill ? 480 : 260,
   });
+  const drag = useDialogDrag({ storageKey: "hl.dialog.pos." + (resizeKey ?? title) });
+
+  // 标题栏一带可拖动；按钮、Tab 和输入框保持原交互
+  const isDragHandle = (event: React.MouseEvent<HTMLDivElement>): boolean => {
+    if (event.clientY - event.currentTarget.getBoundingClientRect().top > 100) return false;
+    return !(event.target as HTMLElement).closest("button, input, textarea, a, select, [role=button]");
+  };
+  const resizeStyle = resize.getStyle();
+  const transform = [resizeStyle.transform, drag.style.transform].filter(Boolean).join(" ");
 
   return (
     <div className="fixed inset-0 z-50 flex items-center justify-center px-4">
@@ -118,7 +127,16 @@ export function DialogShell({
           "sheet desktop-no-drag relative flex flex-col overflow-hidden " +
           (fill ? "max-h-[98dvh] max-w-[min(96vw,1400px)]" : "max-h-[98dvh] max-w-[96vw]")
         }
-        style={resize.getStyle()}
+        style={{ ...resizeStyle, ...drag.style, ...(transform ? { transform } : {}) }}
+        onPointerDown={(event) => {
+          if (isDragHandle(event)) drag.startDrag(event);
+        }}
+        onDoubleClick={(event) => {
+          if (isDragHandle(event)) {
+            event.stopPropagation();
+            drag.reset();
+          }
+        }}
       >
         {/* 固定头部：标题 + Tab + 关闭 */}
         <div className="shrink-0 border-b border-black/[0.07] bg-white/95 px-5 pb-3 pt-4">

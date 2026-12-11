@@ -597,6 +597,8 @@ function DelegationThread({
             turn.status === "interrupted";
           if (kind === "out") {
             const reply = replyFor(turn.clientTurnId);
+            const replyText =
+              reply?.assistant?.content?.trim() || turn.assistant?.content?.trim() || "";
             const message = stripDelegationMention(turn.user.content, [
               target.name,
               target.id,
@@ -636,10 +638,18 @@ function DelegationThread({
                         </span>
                       ) : null}
                     </div>
-                    <div className="whitespace-pre-wrap [overflow-wrap:anywhere] rounded-xl bg-black/[0.03] px-3 py-2 text-[13px] leading-5 text-zinc-800">
-                      {reply?.assistant?.content?.trim() ||
-                        turn.assistant?.content?.trim() ||
-                        (turn.status === "running" ? "正在处理…" : "（无回复）")}
+                    <div className="[overflow-wrap:anywhere] rounded-xl bg-black/[0.03] px-3 py-2 text-[13px] leading-5 text-zinc-800">
+                      {replyText ? (
+                        <MarkdownBody
+                          text={cleanAssistantMarkdown(replyText)}
+                          botId={target.id}
+                          className="markdown text-[13px] leading-5 text-zinc-800"
+                        />
+                      ) : (
+                        <span className="text-zinc-500">
+                          {turn.status === "running" ? "正在处理…" : "（无回复）"}
+                        </span>
+                      )}
                     </div>
                   </div>
                 </div>
@@ -650,6 +660,7 @@ function DelegationThread({
             currentBot?.name,
             currentBot?.id,
           ]);
+          const myReplyText = turn.assistant?.content?.trim() ?? "";
           return (
             <div key={turn.id} className="space-y-1.5">
               <div className="flex items-start gap-2">
@@ -679,8 +690,15 @@ function DelegationThread({
               </div>
               <div className="flex justify-end">
                 <div className={"max-w-[88%] " + bubble}>
-                  {turn.assistant?.content?.trim() ||
-                    (turn.status === "running" ? "正在处理…" : "（无回复）")}
+                  {myReplyText ? (
+                    <MarkdownBody
+                      text={cleanAssistantMarkdown(myReplyText)}
+                      botId={currentBot?.id ?? target.id}
+                      className="markdown text-[13px] leading-5 text-zinc-800"
+                    />
+                  ) : (
+                    turn.status === "running" ? "正在处理…" : "（无回复）"
+                  )}
                 </div>
               </div>
             </div>
