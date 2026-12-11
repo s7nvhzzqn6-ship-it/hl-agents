@@ -1,4 +1,4 @@
-import { spawn } from "node:child_process";
+import { spawn, spawnSync } from "node:child_process";
 import { existsSync } from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
@@ -6,7 +6,8 @@ import { buildMain } from "./build.mjs";
 
 const PACKAGE_DIR = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const REPO_ROOT = path.resolve(PACKAGE_DIR, "../..");
-const VITE_URL = "http://127.0.0.1:5173";
+const UI_PORT = 5173;
+const VITE_URL = "http://127.0.0.1:" + UI_PORT;
 // Windows 下 Node 不会自动补 .cmd；pnpm 的启动器是 pnpm.cmd
 const PNPM = process.platform === "win32" ? "pnpm.cmd" : "pnpm";
 const electronPath = (await import("electron")).default;
@@ -31,8 +32,40 @@ async function waitFor(url, timeoutMs = 30_000) {
 
 // Node 22+ 不再允许直接 spawn .cmd，Windows 下必须交给 shell 解析；
 // 而 shell 模式下再传 args 数组会触发 DEP0190，所以自己拼成一条命令（等价于 Node 内部拼接）。
-const VITE_ARGS = ["--dir", "apps/web", "dev", "--host", "127.0.0.1", "--port", "5173", "--strictPort"];
+const VITE_ARGS = ["--dir", "apps/web", "dev", "--host", "127.0.0.1", "--port", String(UI_PORT), "--strictPort"];
 const VITE_VIA_SHELL = process.platform === "win32";
+
+/**
+ * Windows 上 pnpm.cmd 会再拉一层 cmd → node(pnpm) → node(vite)，而 spawn 返回的 shell
+ * 进程往往在关停前就已退出：此时 taskkill /T 找不到这棵树，vite 的 node 进程会整棵存活，
+ * 继续占着 5173，下次 --strictPort 直接启动失败。
+ * 所以除了按 pid 杀树，再按端口定位真正监听 5173 的进程补一刀；用 spawnSync 保证在
+ * process.exit 之前真正杀完。
+ */
+function listenerPidOnPort(port) {
+  try {
+    const result = spawnSync("netstat", ["-ano", "-p", "TCP"], { encoding: "utf8", windowsHide: true });
+    for (const line of (result.stdout ?? "").split(/\r?\n/)) {
+      const cols = line.trim().split(/\s+/);
+      if (cols.length >= 5 && /^LISTENING$/i.test(cols[3]) && cols[1].endsWith(":" + port)) {
+        const pid = Number(cols[4]);
+        if (Number.isInteger(pid) && pid > 0) return pid;
+      }
+    }
+  } catch {
+    // netstat 不可用时只能靠进程树
+  }
+  return null;
+}
+
+function killProcessTree(pid) {
+  spawnSync("taskkill", ["/pid", String(pid), "/T", "/F"], { stdio: "ignore", windowsHide: true });
+}
+
+// 启动前 5173 可能已被别的进程占着（例如单独跑了 pnpm web:ui）：这时本项目的 Vite 起不来，
+// 关停时绝不能按端口把它误杀，所以先把占用者记下来。
+const preexistingListener = VITE_VIA_SHELL ? listenerPidOnPort(UI_PORT) : null;
+
 const vite = spawn(
   VITE_VIA_SHELL ? [PNPM, ...VITE_ARGS].join(" ") : PNPM,
   VITE_VIA_SHELL ? [] : VITE_ARGS,
@@ -48,13 +81,18 @@ const vite = spawn(
 let exiting = false;
 function stopVite() {
   if (!vite.pid) return;
-  try {
-    if (process.platform === "win32") {
-      spawn("taskkill", ["/pid", String(vite.pid), "/T", "/F"], { stdio: "ignore" });
-    } else {
-      // pnpm 会再拉一层子进程，整组结束避免残留 Vite 占着 5173
-      process.kill(-vite.pid, "SIGTERM");
+  if (process.platform === "win32") {
+    killProcessTree(vite.pid);
+    // 启动前端口是空的，现在还在监听的进程一定出自本次启动，才允许按端口兜底
+    if (!preexistingListener) {
+      const listener = listenerPidOnPort(UI_PORT);
+      if (listener && listener !== vite.pid) killProcessTree(listener);
     }
+    return;
+  }
+  try {
+    // pnpm 会再拉一层子进程，整组结束避免残留 Vite 占着 5173
+    process.kill(-vite.pid, "SIGTERM");
   } catch {
     // 已经退出
   }
