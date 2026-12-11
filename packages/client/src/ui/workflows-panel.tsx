@@ -185,7 +185,7 @@ function WorkflowEditor({
             <h2 className="text-[15px] font-semibold text-zinc-900">
               {initial && initial !== "new" ? "编辑工作流" : "新建工作流"}
             </h2>
-            <p className="mt-0.5 text-[11px] text-zinc-500">拓扑固定；Bot 只参与 Bot 步骤，分支由宿主判定</p>
+            <p className="mt-0.5 text-[12px] text-zinc-500">拓扑固定；Bot 只参与 Bot 步骤，分支由宿主判定</p>
           </div>
           <button type="button" onClick={onClose} className="rounded-lg px-2 py-1 text-[13px] text-zinc-500 hover:bg-black/[0.05]">
             ×
@@ -227,7 +227,7 @@ function WorkflowEditor({
                       ]);
                       setSelected(steps.length);
                     }}
-                    className="rounded-lg bg-white px-2 py-1 text-[11px] text-zinc-700 ring-1 ring-black/10"
+                    className="rounded-lg bg-white px-2 py-1 text-[12px] text-zinc-700 ring-1 ring-black/10"
                   >
                     + {STEP_LABELS[type]}
                   </button>
@@ -244,10 +244,10 @@ function WorkflowEditor({
                         (index === selected ? "bg-zinc-900 text-white" : "bg-white text-zinc-700 hover:bg-zinc-100")
                       }
                     >
-                      <span className="font-mono text-[10px] opacity-60">{index + 1}</span>
+                      <span className="font-mono text-[11.5px] opacity-60">{index + 1}</span>
                       <span className="min-w-0 flex-1 truncate">{entry.label || entry.id}</span>
                     </button>
-                    <div className="mt-1 flex justify-end gap-2 text-[10px] text-zinc-400">
+                    <div className="mt-1 flex justify-end gap-2 text-[11.5px] text-zinc-400">
                       <button
                         type="button"
                         disabled={index === 0}
@@ -440,7 +440,7 @@ function WorkflowEditor({
             <div className="text-[12px] font-medium text-zinc-600">触发器</div>
             {workflowId ? (
               <>
-                <ul className="mt-2 space-y-1 text-[11px] text-zinc-600">
+                <ul className="mt-2 space-y-1 text-[12px] text-zinc-600">
                   {triggers.length === 0 ? <li className="text-zinc-400">尚未配置触发器，可手动运行</li> : null}
                   {triggers.map((trigger) => (
                     <li key={trigger.id} className="flex items-center gap-2">
@@ -454,7 +454,7 @@ function WorkflowEditor({
                   <select
                     value={triggerMode}
                     onChange={(event) => setTriggerMode(event.target.value as typeof triggerMode)}
-                    className="h-8 rounded-lg border border-black/[0.09] bg-white px-2 text-[11px]"
+                    className="h-8 rounded-lg border border-black/[0.09] bg-white px-2 text-[12px]"
                   >
                     <option value="cron">Cron 触发</option>
                     <option value="file">文件变化</option>
@@ -463,17 +463,19 @@ function WorkflowEditor({
                   {triggerMode === "cron" ? (
                     <input
                       value={cronExpression}
+                      aria-label="Cron 表达式"
                       onChange={(event) => setCronExpression(event.target.value)}
                       placeholder="0 9 * * 1-5"
-                      className="h-8 w-40 rounded-lg border border-black/[0.09] bg-white px-2 font-mono text-[11px]"
+                      className="h-8 w-40 rounded-lg border border-black/[0.09] bg-white px-2 font-mono text-[12px]"
                     />
                   ) : null}
                   {triggerMode === "file" ? (
                     <input
                       value={triggerPath}
+                      aria-label="监听目录"
                       onChange={(event) => setTriggerPath(event.target.value)}
                       placeholder="绝对路径，例如 D:\\work\\reports"
-                      className="h-8 min-w-[220px] flex-1 rounded-lg border border-black/[0.09] bg-white px-2 font-mono text-[11px]"
+                      className="h-8 min-w-[220px] flex-1 rounded-lg border border-black/[0.09] bg-white px-2 font-mono text-[12px]"
                     />
                   ) : null}
                   <button
@@ -492,14 +494,14 @@ function WorkflowEditor({
                         path: triggerPath.trim(),
                       }).catch(onError);
                     }}
-                    className="h-8 rounded-lg bg-zinc-900 px-3 text-[11px] text-white"
+                    className="h-8 rounded-lg bg-zinc-900 px-3 text-[12px] text-white"
                   >
                     添加触发器
                   </button>
                 </div>
               </>
             ) : (
-              <p className="mt-1 text-[11px] text-zinc-400">保存后可添加定时 / 文件 / Webhook 触发器</p>
+              <p className="mt-1 text-[12px] text-zinc-400">保存后可添加定时 / 文件 / Webhook 触发器</p>
             )}
           </div>
         </div>
@@ -630,13 +632,13 @@ export function WorkflowsPage({
       <article key={run.id} className="rounded-xl border border-black/[0.06] bg-white px-4 py-3">
         <div className="flex flex-wrap items-center gap-2">
           <span className="min-w-0 flex-1 truncate text-[13px] font-medium">{run.workflowName}</span>
-          <span className="rounded-full bg-black/[0.05] px-2 py-px text-[10px] text-zinc-600">
+          <span className="rounded-full bg-black/[0.05] px-2 py-px text-[11.5px] text-zinc-600">
             {RUN_LABELS[run.status]}
           </span>
-          <span className="text-[11px] text-zinc-400">{new Date(run.startedAt).toLocaleString("zh-CN")}</span>
+          <span className="text-[12px] text-zinc-400">{new Date(run.startedAt).toLocaleString("zh-CN")}</span>
         </div>
-        {run.error ? <p className="mt-1 text-[11px] text-rose-600">{run.error}</p> : null}
-        <ol className="mt-2 space-y-1 border-l border-black/[0.08] pl-3 text-[11px] text-zinc-600">
+        {run.error ? <p className="mt-1 text-[12px] text-rose-600">{run.error}</p> : null}
+        <ol className="mt-2 space-y-1 border-l border-black/[0.08] pl-3 text-[12px] text-zinc-600">
           {run.stepRecords.map((record) => (
             <li key={record.stepId}>
               {record.label} · {record.status}
@@ -651,7 +653,7 @@ export function WorkflowsPage({
               type="button"
               disabled={busy}
               onClick={() => void act(() => api.resolveApproval(run.pendingApprovalId!, false))}
-              className="rounded-lg border border-black/10 px-3 py-1.5 text-[11px] text-zinc-700 disabled:opacity-40"
+              className="rounded-lg border border-black/10 px-3 py-1.5 text-[12px] text-zinc-700 disabled:opacity-40"
             >
               拒绝
             </button>
@@ -659,7 +661,7 @@ export function WorkflowsPage({
               type="button"
               disabled={busy}
               onClick={() => void act(() => api.resolveApproval(run.pendingApprovalId!, true))}
-              className="rounded-lg bg-zinc-900 px-3 py-1.5 text-[11px] text-white disabled:opacity-40"
+              className="rounded-lg bg-zinc-900 px-3 py-1.5 text-[12px] text-white disabled:opacity-40"
             >
               批准
             </button>
@@ -670,7 +672,7 @@ export function WorkflowsPage({
             type="button"
             disabled={busy}
             onClick={() => void act(() => api.workflowRetry(run.id))}
-            className="mt-2 rounded-lg border border-black/10 px-3 py-1.5 text-[11px] text-zinc-700 disabled:opacity-40"
+            className="mt-2 rounded-lg border border-black/10 px-3 py-1.5 text-[12px] text-zinc-700 disabled:opacity-40"
           >
             重试
           </button>
@@ -687,7 +689,7 @@ export function WorkflowsPage({
         </button>
         <div className="min-w-0 flex-1">
           <h1 className="text-[15px] font-semibold text-zinc-900">工作流</h1>
-          <p className="truncate text-[11px] text-zinc-500">固定步骤流程：Bot 步骤、条件分支、人工卡点与通知</p>
+          <p className="truncate text-[12px] text-zinc-500">固定步骤流程：Bot 步骤、条件分支、人工卡点与通知</p>
         </div>
         <button
           type="button"
@@ -711,7 +713,7 @@ export function WorkflowsPage({
       </header>
 
       {webhookToken ? (
-        <div className="mx-5 mt-3 rounded-xl border border-amber-200 bg-amber-50 px-3 py-2 text-[11px] text-amber-900">
+        <div className="mx-5 mt-3 rounded-xl border border-amber-200 bg-amber-50 px-3 py-2 text-[12px] text-amber-900">
           Webhook token（仅显示一次）：<code className="font-mono">{webhookToken}</code>
           <button type="button" onClick={() => setWebhookToken(null)} className="ml-2 underline">知道了</button>
         </div>
@@ -745,7 +747,7 @@ export function WorkflowsPage({
             {(view?.workflows ?? []).length === 0 ? (
               <div className="rounded-2xl border border-dashed border-black/10 bg-white px-4 py-10 text-center">
                 <p className="text-[13px] text-zinc-600">还没有工作流</p>
-                <p className="mt-1 text-[11px] text-zinc-400">从模板开始，或新建后逐步添加步骤</p>
+                <p className="mt-1 text-[12px] text-zinc-400">从模板开始，或新建后逐步添加步骤</p>
                 <div className="mt-4 flex flex-wrap justify-center gap-2">
                   {TEMPLATES.map((template) => (
                     <button
@@ -764,8 +766,8 @@ export function WorkflowsPage({
               <article key={workflow.id} className="rounded-2xl border border-black/[0.06] bg-white px-4 py-3.5">
                 <div className="flex items-center gap-2">
                   <h2 className="min-w-0 flex-1 truncate text-[14px] font-semibold">{workflow.name}</h2>
-                  <span className="text-[11px] text-zinc-400">{workflow.steps.length} 步</span>
-                  <label className="flex items-center gap-1 text-[11px] text-zinc-600">
+                  <span className="text-[12px] text-zinc-400">{workflow.steps.length} 步</span>
+                  <label className="flex items-center gap-1 text-[12px] text-zinc-600">
                     <input
                       type="checkbox"
                       checked={workflow.enabled}
@@ -774,12 +776,12 @@ export function WorkflowsPage({
                     启用
                   </label>
                 </div>
-                <p className="mt-1 text-[11px] text-zinc-500">
+                <p className="mt-1 text-[12px] text-zinc-500">
                   所属 Bot：{view?.bots.find((bot) => bot.id === workflow.botId)?.name ?? workflow.botId ?? "当前 Bot"}
                   <span className="mx-1 text-zinc-300">·</span>
                   {workflow.steps.map((step) => step.label || step.id).join(" → ")}
                 </p>
-                <div className="mt-3 flex justify-end gap-2 text-[11px]">
+                <div className="mt-3 flex justify-end gap-2 text-[12px]">
                   <button
                     type="button"
                     disabled={busy}

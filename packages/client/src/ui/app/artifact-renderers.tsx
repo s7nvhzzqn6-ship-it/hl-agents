@@ -40,7 +40,7 @@ function ReadError({ file, error }: { file: ArtifactRef; error: string }) {
   return (
     <div className="flex h-full flex-col items-center justify-center gap-2 px-6 text-center">
       <p className="text-[12px] text-rose-600">读取失败：{error}</p>
-      <a href={file.url} download={file.name} className="rounded-lg border border-black/10 px-3 py-1.5 text-[11px] text-zinc-600 hover:bg-black/[0.04]">
+      <a href={file.url} download={file.name} className="rounded-lg border border-black/10 px-3 py-1.5 text-[12px] text-zinc-600 hover:bg-black/[0.04]">
         改为下载
       </a>
     </div>
@@ -114,7 +114,7 @@ function ExtractedTextRenderer({ file, zoom, wrap, text, error, note }: Artifact
   if (text === null || text === undefined) return <Loading text="正在提取文档正文…" />;
   return (
     <div className="flex h-full min-h-0 flex-col">
-      <p className="shrink-0 border-b bg-[#fbfbfa] px-4 py-1.5 text-[10px] text-zinc-500">
+      <p className="shrink-0 border-b bg-[#fbfbfa] px-4 py-1.5 text-[11.5px] text-zinc-500">
         {note ?? "文档"} · 正文提取预览，完整排版请下载原文件
       </p>
       <pre
@@ -143,7 +143,7 @@ function PdfRenderer({ file, zoom, wrap, text, error }: ArtifactRendererProps) {
   const [showText, setShowText] = useState(false);
   return (
     <div className="flex h-full min-h-0 flex-col">
-      <div className="flex shrink-0 items-center gap-2 border-b bg-[#fbfbfa] px-3 py-1.5 text-[10px] text-zinc-500">
+      <div className="flex shrink-0 items-center gap-2 border-b bg-[#fbfbfa] px-3 py-1.5 text-[11.5px] text-zinc-500">
         <button
           type="button"
           onClick={() => setShowText(false)}
@@ -230,7 +230,7 @@ function OtherRenderer({ file }: ArtifactRendererProps) {
       <a
         href={file.url}
         download={file.name}
-        className="inline-flex items-center gap-1.5 rounded-lg bg-zinc-900 px-3 py-1.5 text-[11px] text-white hover:bg-zinc-700"
+        className="inline-flex items-center gap-1.5 rounded-lg bg-zinc-900 px-3 py-1.5 text-[12px] text-white hover:bg-zinc-700"
       >
         <DownloadIcon size={12} />
         下载文件

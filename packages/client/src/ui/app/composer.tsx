@@ -114,7 +114,9 @@ export function Composer({
                 ref={fileInputRef}
                 type="file"
                 multiple
-                className="sr-only"
+                className="hidden"
+                aria-hidden="true"
+                tabIndex={-1}
                 onChange={(event) => {
                   const files = Array.from(event.target.files ?? []);
                   event.target.value = "";
@@ -136,7 +138,7 @@ export function Composer({
               ) : null}
               {slashQuery !== null && slashCandidates.length > 0 ? (
                 <div className="menu-popover absolute bottom-full left-0 z-20 mb-2 w-80 overflow-hidden">
-                  <div className="border-b border-black/[0.07] px-3 py-1.5 text-[11px] text-zinc-500">
+                  <div className="border-b border-black/[0.07] px-3 py-1.5 text-[12px] text-zinc-500">
                     快捷指令 · /{slashQuery}
                   </div>
                   {slashCandidates.map((command, index) => (
@@ -154,7 +156,7 @@ export function Composer({
                       </span>
                       <span className="min-w-0 flex-1">
                         <span className="block truncate text-[13px] text-zinc-800">{command.name}</span>
-                        <span className="block truncate text-[11px] text-zinc-500">
+                        <span className="block truncate text-[12px] text-zinc-500">
                           {command.text.replace(/\s+/g, " ")}
                         </span>
                       </span>
@@ -164,7 +166,7 @@ export function Composer({
               ) : null}
               {mention && mentionCandidates.length > 0 ? (
                 <div className="menu-popover absolute bottom-full left-0 z-20 mb-2 w-72 overflow-hidden">
-                  <div className="border-b border-black/[0.07] px-3 py-1.5 text-[11px] text-zinc-500">
+                  <div className="border-b border-black/[0.07] px-3 py-1.5 text-[12px] text-zinc-500">
                     发送给其他 Bot
                   </div>
                   {mentionCandidates.slice(0, 6).map((candidate, index) => (
@@ -190,7 +192,7 @@ export function Composer({
                         <span className="block truncate text-[13px] text-zinc-800">
                           {candidate.name}
                         </span>
-                        <span className="block truncate font-mono text-[11px] text-zinc-500">
+                        <span className="block truncate font-mono text-[12px] text-zinc-500">
                           @{mentionToken(candidate)}
                         </span>
                       </span>
@@ -213,12 +215,12 @@ export function Composer({
                     </span>
                     <span className="min-w-0 flex-1">
                       <span className="block text-[13px] text-zinc-900">作为新任务</span>
-                      <span className="block text-[11px] text-zinc-500">
+                      <span className="block text-[12px] text-zinc-500">
                         排队执行，完成后显示独立回复
                       </span>
                     </span>
                   </button>
-                  <div className="px-2 pb-1 pt-2 text-[11px] text-zinc-500">或追加到</div>
+                  <div className="px-2 pb-1 pt-2 text-[12px] text-zinc-500">或追加到</div>
                   <div className="thin-scroll max-h-48 overflow-y-auto">
                     {composer.activeTurns.map((turn, index) => (
                       <button
@@ -234,7 +236,7 @@ export function Composer({
                           <span className="block truncate text-[13px] text-zinc-900">
                             {turn.user.content.slice(0, 40) || "（空消息）"}
                           </span>
-                          <span className="block text-[11px] text-zinc-500">
+                          <span className="block text-[12px] text-zinc-500">
                             {turn.queued ? "排队中" : "执行中"} · 追加到这条任务
                           </span>
                         </span>
@@ -254,6 +256,7 @@ export function Composer({
                 <textarea
                   ref={inputRef}
                   value={input}
+                  aria-label={active ? "插话内容" : "给 " + bot.name + " 发消息"}
                   onChange={(event) => onInputChange(event.target.value)}
                   onPaste={(event) => {
                     const files = Array.from(event.clipboardData.files);
@@ -438,7 +441,7 @@ export function Composer({
                       type="button"
                       onClick={() => void send()}
                       disabled={(!input.trim() && attachments.length === 0) || (sending && !active) || attachments.some((item) => item.uploading)}
-                      className="flex h-9 w-9 shrink-0 items-center justify-center rounded-full bg-zinc-900 text-white shadow-sm transition hover:scale-[1.05] disabled:cursor-not-allowed disabled:opacity-30"
+                      className="flex h-9 w-9 shrink-0 items-center justify-center rounded-full bg-zinc-900 text-white shadow-sm transition-colors hover:bg-zinc-800 disabled:cursor-not-allowed disabled:opacity-30"
                       aria-label="发送"
                       title="发送"
                     >

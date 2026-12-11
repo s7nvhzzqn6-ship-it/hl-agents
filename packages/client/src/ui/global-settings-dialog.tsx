@@ -594,13 +594,13 @@ export function GlobalSettingsDialog({
       key={text}
       className="flex items-center gap-2 rounded-lg bg-white px-2.5 py-1.5 ring-1 ring-black/[0.07]"
     >
-      <span className="min-w-0 flex-1 truncate font-mono text-[11px] text-zinc-700" title={text}>
+      <span className="min-w-0 flex-1 truncate font-mono text-[12px] text-zinc-700" title={text}>
         {text}
       </span>
       <button
         type="button"
         onClick={() => void copy(text)}
-        className="shrink-0 rounded-md bg-black/[0.05] px-2 py-1 text-[11px] text-zinc-600 transition hover:bg-black/[0.09] hover:text-zinc-900"
+        className="shrink-0 rounded-md bg-black/[0.05] px-2 py-1 text-[12px] text-zinc-600 transition hover:bg-black/[0.09] hover:text-zinc-900"
       >
         {copied === text ? "已复制" : "复制"}
       </button>
@@ -611,11 +611,11 @@ export function GlobalSettingsDialog({
     <>
     <DialogShell
       title="设置"
-      subtitle="分区都在这个窗口里"
+      subtitle="模型、能力、远程连接与本机数据"
       onClose={onClose}
       fill
     >
-      <div className="flex min-h-0 flex-1 flex-row">
+      <div className="settings-body flex min-h-0 flex-1 flex-row">
         <nav className="settings-nav thin-scroll" aria-label="设置分区">
           {navGroups.map((group, index) => (
             <div key={group.label} className="block">
@@ -709,10 +709,10 @@ export function GlobalSettingsDialog({
             <>
               <div className="flex items-start justify-between gap-3">
                 <div className="min-w-0">
-                  <div className="text-[10px] font-medium uppercase tracking-[0.14em] text-zinc-500">
+                  <div className="text-[11.5px] font-medium text-zinc-500">
                     模型
                   </div>
-                  <p className="mt-1 text-[11px] text-zinc-500">
+                  <p className="mt-1 text-[12px] text-zinc-500">
                     {view?.models.length ?? 0} 个模型 · 默认 {view?.model ?? "…"}
                   </p>
                 </div>
@@ -733,10 +733,10 @@ export function GlobalSettingsDialog({
                       <span className="flex h-5 w-5 items-center justify-center rounded-md bg-zinc-900 text-[9px] font-semibold text-white">
                         {providerLabel(provider).charAt(0)}
                       </span>
-                      <span className="text-[11px] font-medium uppercase tracking-[0.12em] text-zinc-500">
+                      <span className="text-[12px] font-medium text-zinc-500">
                         {providerLabel(provider)}
                       </span>
-                      <span className="text-[10px] tabular-nums text-zinc-400">{entries.length}</span>
+                      <span className="text-[11.5px] tabular-nums text-zinc-400">{entries.length}</span>
                     </div>
                     <div className="space-y-1.5">
                       {entries.map((entry) => {
@@ -779,7 +779,7 @@ export function GlobalSettingsDialog({
                                     </button>
                                   )}
                                 </div>
-                                <div className="mt-1 truncate font-mono text-[10.5px] text-zinc-500">
+                                <div className="mt-1 truncate font-mono text-[11.5px] text-zinc-500">
                                   {entry.model} · {entry.baseUrl}
                                 </div>
                               </div>
@@ -789,7 +789,7 @@ export function GlobalSettingsDialog({
                                     type="button"
                                     onClick={() => void patch({ model: entry.name })}
                                     disabled={saving}
-                                    className="rounded-md px-1.5 py-1 text-[10.5px] text-zinc-500 transition hover:bg-black/[0.05] hover:text-zinc-800 disabled:opacity-40"
+                                    className="rounded-md px-1.5 py-1 text-[11.5px] text-zinc-500 transition hover:bg-black/[0.05] hover:text-zinc-800 disabled:opacity-40"
                                   >
                                     设为默认
                                   </button>
@@ -824,7 +824,7 @@ export function GlobalSettingsDialog({
 
               <section className="mt-4 rounded-xl bg-black/[0.03] p-4">
                 <div className="text-[13px] font-medium text-zinc-900">备用模型</div>
-                <div className="mt-0.5 text-[11px] text-zinc-500">
+                <div className="mt-0.5 text-[12px] text-zinc-500">
                   主模型请求失败且还没输出内容时，自动切换到备用模型；留空表示不降级。
                 </div>
                 <select
@@ -896,7 +896,7 @@ export function GlobalSettingsDialog({
           {section === "data" ? (
             <>
               <section className="rounded-xl bg-black/[0.03] p-4">
-                <div className="text-[10px] font-medium uppercase tracking-[0.14em] text-zinc-500">
+                <div className="text-[11.5px] font-medium text-zinc-500">
                   导出备份
                 </div>
                 <p className="mt-1.5 text-[12px] leading-5 text-zinc-600">
@@ -913,7 +913,7 @@ export function GlobalSettingsDialog({
               </section>
 
               <section className="rounded-xl bg-black/[0.03] p-4">
-                <div className="text-[10px] font-medium uppercase tracking-[0.14em] text-zinc-500">
+                <div className="text-[11.5px] font-medium text-zinc-500">
                   导入备份
                 </div>
                 <p className="mt-1.5 text-[12px] leading-5 text-zinc-600">
@@ -951,7 +951,7 @@ export function GlobalSettingsDialog({
           {section === "archived" ? (
             <div className="space-y-3">
               <section className="rounded-xl bg-black/[0.03] p-4">
-                <div className="text-[10px] font-medium uppercase tracking-[0.14em] text-zinc-500">
+                <div className="text-[11.5px] font-medium text-zinc-500">
                   已归档 Bot
                 </div>
                 <p className="mt-1.5 text-[12px] leading-5 text-zinc-600">
@@ -973,7 +973,7 @@ export function GlobalSettingsDialog({
                       <div className="truncate text-[13px] font-medium text-zinc-900">
                         {bot.name}
                       </div>
-                      <div className="mt-0.5 truncate font-mono text-[11px] text-zinc-500">
+                      <div className="mt-0.5 truncate font-mono text-[12px] text-zinc-500">
                         {bot.id}
                       </div>
                     </div>
@@ -1016,7 +1016,7 @@ export function GlobalSettingsDialog({
                     用户工作区里的文件不会被删除。
                   </p>
                   <label className="mt-3 block">
-                    <span className="text-[11px] text-zinc-600">
+                    <span className="text-[12px] text-zinc-600">
                       请输入 Bot id <code className="font-mono text-zinc-900">{deletingBotId}</code> 以确认
                     </span>
                     <input
@@ -1084,7 +1084,7 @@ export function GlobalSettingsDialog({
               {remote && !remote.enabled ? (
                 <div className="rounded-xl border border-amber-500/30 bg-amber-400/10 p-4">
                   <div className="flex items-start gap-2.5">
-                    <span className="mt-0.5 flex h-4 w-4 shrink-0 items-center justify-center rounded-full border border-amber-600/50 text-[10px] text-amber-700">
+                    <span className="mt-0.5 flex h-4 w-4 shrink-0 items-center justify-center rounded-full border border-amber-600/50 text-[11.5px] text-amber-700">
                       !
                     </span>
                     <div className="min-w-0">
@@ -1160,7 +1160,7 @@ export function GlobalSettingsDialog({
                   </div>
 
                   <section className="rounded-xl bg-black/[0.03] p-4">
-                    <div className="text-[10px] font-medium uppercase tracking-[0.14em] text-zinc-500">
+                    <div className="text-[11.5px] font-medium text-zinc-500">
                       扫码连接
                     </div>
                     <div className="mt-3 flex flex-col gap-4 sm:flex-row sm:items-start">
@@ -1177,11 +1177,11 @@ export function GlobalSettingsDialog({
                         <p className="text-[12px] leading-5 text-zinc-600">
                           手机扫码后自动完成一次性登录，链接 10 分钟内有效。
                         </p>
-                        <p className="mt-1.5 text-[11px] leading-5 text-zinc-500">
+                        <p className="mt-1.5 text-[12px] leading-5 text-zinc-500">
                           也可以直接在手机浏览器打开下面的「配对链接」。
                         </p>
                         {remote.expiresAt ? (
-                          <p className="mt-2 text-[11px] text-zinc-500">
+                          <p className="mt-2 text-[12px] text-zinc-500">
                             过期时间 {new Date(remote.expiresAt).toLocaleTimeString()}
                           </p>
                         ) : null}
@@ -1190,11 +1190,11 @@ export function GlobalSettingsDialog({
                   </section>
 
                   <section className="rounded-xl bg-black/[0.03] p-4">
-                    <div className="text-[10px] font-medium uppercase tracking-[0.14em] text-zinc-500">
+                    <div className="text-[11.5px] font-medium text-zinc-500">
                       访问地址
                     </div>
                     <div className="mt-2 space-y-1.5">{remote.urls.map((url) => urlRow(url))}</div>
-                    <div className="mt-3 text-[10px] font-medium uppercase tracking-[0.14em] text-zinc-500">
+                    <div className="mt-3 text-[11.5px] font-medium text-zinc-500">
                       配对链接（一次性）
                     </div>
                     <div className="mt-2 space-y-1.5">
@@ -1203,7 +1203,7 @@ export function GlobalSettingsDialog({
                   </section>
 
                   <section className="rounded-xl bg-black/[0.03] p-4">
-                    <div className="text-[10px] font-medium uppercase tracking-[0.14em] text-zinc-500">
+                    <div className="text-[11.5px] font-medium text-zinc-500">
                       配对说明
                     </div>
                     <p className="mt-1.5 text-[12px] leading-5 text-zinc-600">
@@ -1235,7 +1235,7 @@ export function GlobalSettingsDialog({
                 </p>
               </section>
 
-              <p className="-mt-1 text-[11px] leading-4 text-zinc-500">
+              <p className="-mt-1 text-[12px] leading-4 text-zinc-500">
                 主机名称、默认模型、每轮步数、工具上限与工作区请在「通用」页修改。
               </p>
 
@@ -1243,7 +1243,7 @@ export function GlobalSettingsDialog({
                 <div className="flex items-center justify-between gap-2">
                   <div>
                     <div className="text-[12px] text-zinc-700">版本与更新</div>
-                    <p className="mt-0.5 text-[11px] text-zinc-500">
+                    <p className="mt-0.5 text-[12px] text-zinc-500">
                       当前 v{meta.host?.version ?? "0.0.0"}
                     </p>
                   </div>
@@ -1257,7 +1257,7 @@ export function GlobalSettingsDialog({
                   </button>
                 </div>
                 {updateState ? (
-                  <div className="mt-2.5 flex flex-wrap items-center gap-2 text-[11px] leading-5 text-zinc-500">
+                  <div className="mt-2.5 flex flex-wrap items-center gap-2 text-[12px] leading-5 text-zinc-500">
                     {updateState.status === "latest" ? <span>已是最新版本</span> : null}
                     {updateState.status === "available" ? (
                       <span>发现新版本 v{updateState.latest ?? ""}</span>
@@ -1276,7 +1276,7 @@ export function GlobalSettingsDialog({
                         type="button"
                         onClick={() => void downloadUpdate()}
                         disabled={updateBusy}
-                        className="rounded-lg bg-zinc-900 px-2.5 py-1 text-[11px] text-white transition hover:bg-zinc-700 disabled:opacity-50"
+                        className="rounded-lg bg-zinc-900 px-2.5 py-1 text-[12px] text-white transition hover:bg-zinc-700 disabled:opacity-50"
                       >
                         下载更新
                       </button>
@@ -1288,7 +1288,7 @@ export function GlobalSettingsDialog({
               <section className="flex items-center justify-between rounded-xl bg-black/[0.03] p-4">
                 <div>
                   <div className="text-[12px] text-zinc-700">本机认证</div>
-                  <p className="mt-0.5 text-[11px] text-zinc-500">退出后需要重新打开 bootstrap URL</p>
+                  <p className="mt-0.5 text-[12px] text-zinc-500">退出后需要重新打开 bootstrap URL</p>
                 </div>
                 <button
                   type="button"
@@ -1337,7 +1337,7 @@ export function GlobalSettingsDialog({
               <h3 className="text-[15px] font-semibold text-zinc-900">
                 {editingName ? "编辑模型" : "添加模型"}
               </h3>
-              <p className="mt-0.5 text-[11px] leading-4 text-zinc-500">
+              <p className="mt-0.5 text-[12px] leading-4 text-zinc-500">
                 选择供应商会自动填入接口地址与常用模型，只需补全 API Key
               </p>
             </div>
@@ -1351,6 +1351,7 @@ export function GlobalSettingsDialog({
             </button>
           </div>
 
+          {/* unslop-anything-ignore clickable-div */}
           <div
             className="thin-scroll min-h-0 flex-1 overflow-y-auto px-5 py-4"
             onClick={(event) => {
@@ -1361,7 +1362,7 @@ export function GlobalSettingsDialog({
           >
             <div className="grid gap-4 sm:grid-cols-2">
               <label className="block">
-                <span className="text-[11px] text-zinc-500">提供商</span>
+                <span className="text-[12px] text-zinc-500">提供商</span>
                 <select
                   value={mProvider}
                   onChange={(event) => {
@@ -1387,7 +1388,7 @@ export function GlobalSettingsDialog({
                   ))}
                 </select>
                 <span
-                  className="mt-1 block truncate text-[10.5px] leading-4 text-zinc-400"
+                  className="mt-1 block truncate text-[11.5px] leading-4 text-zinc-400"
                   title={providerPreset(mProvider).hint}
                 >
                   {providerPreset(mProvider).hint}
@@ -1395,7 +1396,7 @@ export function GlobalSettingsDialog({
               </label>
 
               <label className="block">
-                <span className="text-[11px] text-zinc-500">名字（Bot 选用时的标识）</span>
+                <span className="text-[12px] text-zinc-500">名字（Bot 选用时的标识）</span>
                 <input
                   value={mName}
                   onChange={(event) => setMName(event.target.value)}
@@ -1406,7 +1407,7 @@ export function GlobalSettingsDialog({
               </label>
 
               <label className="block sm:col-span-2" data-model-combo>
-                <span className="text-[11px] text-zinc-500">
+                <span className="text-[12px] text-zinc-500">
                   模型 ID（下拉选预设，或直接输入供应商最新 ID）
                 </span>
                 <div className="relative mt-1">
@@ -1446,7 +1447,7 @@ export function GlobalSettingsDialog({
                             setModelDropdownOpen(false);
                           }}
                           className={
-                            "flex w-full items-center gap-2 rounded-md px-2 py-1.5 text-left font-mono text-[11px] transition " +
+                            "flex w-full items-center gap-2 rounded-md px-2 py-1.5 text-left font-mono text-[12px] transition " +
                             (mModel === model
                               ? "bg-black/[0.05] text-zinc-900"
                               : "text-zinc-600 hover:bg-black/[0.03]")
@@ -1464,7 +1465,7 @@ export function GlobalSettingsDialog({
               </label>
 
               <label className="block sm:col-span-2">
-                <span className="text-[11px] text-zinc-500">接口地址</span>
+                <span className="text-[12px] text-zinc-500">接口地址</span>
                 <input
                   value={mBaseUrl}
                   onChange={(event) => setMBaseUrl(event.target.value)}
@@ -1476,7 +1477,7 @@ export function GlobalSettingsDialog({
               </label>
 
               <label className="block sm:col-span-2">
-                <span className="text-[11px] text-zinc-500">
+                <span className="text-[12px] text-zinc-500">
                   API Key{editingName ? "（留空保持原密钥）" : ""}
                 </span>
                 <input
@@ -1490,7 +1491,7 @@ export function GlobalSettingsDialog({
               </label>
 
               <label className="block">
-                <span className="text-[11px] text-zinc-500">输入单价（每百万 token）</span>
+                <span className="text-[12px] text-zinc-500">输入单价（每百万 token）</span>
                 <input
                   value={mInputPrice}
                   onChange={(event) => setMInputPrice(event.target.value)}
@@ -1502,7 +1503,7 @@ export function GlobalSettingsDialog({
               </label>
 
               <label className="block">
-                <span className="text-[11px] text-zinc-500">输出单价（每百万 token）</span>
+                <span className="text-[12px] text-zinc-500">输出单价（每百万 token）</span>
                 <input
                   value={mOutputPrice}
                   onChange={(event) => setMOutputPrice(event.target.value)}
@@ -1521,21 +1522,21 @@ export function GlobalSettingsDialog({
                   onChange={(event) => setMSupportsImages(event.target.checked)}
                   aria-label="支持图片输入"
                 />
-                <span className="text-[11px] leading-4 text-zinc-600">
+                <span className="text-[12px] leading-4 text-zinc-600">
                   <span className="block text-[12px] text-zinc-800">支持图片输入</span>
                   勾选后会把图片作为多模态内容发给模型；模型或网关不支持视觉时请关闭，否则请求会失败。
                 </span>
               </label>
 
               {error ? (
-                <div className="sm:col-span-2 rounded-lg bg-rose-500/10 px-3 py-2 text-[11px] text-rose-700">
+                <div className="sm:col-span-2 rounded-lg bg-rose-500/10 px-3 py-2 text-[12px] text-rose-700">
                   {error}
                 </div>
               ) : null}
               {mTestResult ? (
                 <div
                   className={
-                    "sm:col-span-2 rounded-lg px-3 py-2 text-[11px] " +
+                    "sm:col-span-2 rounded-lg px-3 py-2 text-[12px] " +
                     (mTestResult.ok
                       ? "bg-emerald-500/10 text-emerald-700"
                       : "bg-rose-500/10 text-rose-700")
@@ -1574,7 +1575,7 @@ export function GlobalSettingsDialog({
             >
               {editingName ? "保存修改" : "添加模型"}
             </button>
-            <p className="min-w-0 flex-1 text-[10.5px] leading-4 text-zinc-400">
+            <p className="min-w-0 flex-1 text-[11.5px] leading-4 text-zinc-400">
               DeepSeek 留空 Key 时使用全局密钥；指向本机的服务无需 Key。
             </p>
           </div>
@@ -1605,7 +1606,7 @@ function InfoTile({
         (wide ? "col-span-2" : "")
       }
     >
-      <div className="text-[10px] uppercase tracking-[0.12em] text-zinc-500">{label}</div>
+      <div className="text-[11.5px] text-zinc-500">{label}</div>
       <div
         className={
           "mt-0.5 truncate text-[12px] text-zinc-600 " + (mono ? "font-mono" : "")

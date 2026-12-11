@@ -17,7 +17,7 @@ export function ArtifactCard({
   const [imageBroken, setImageBroken] = useState(false);
   const [videoBroken, setVideoBroken] = useState(false);
   const actionClass =
-    "inline-flex h-7 items-center gap-1 rounded-lg border border-black/[0.07] px-2 text-[11px] text-zinc-600 transition hover:border-black/15 hover:bg-black/[0.04] hover:text-zinc-900";
+    "inline-flex h-7 items-center gap-1 rounded-lg border border-black/[0.07] px-2 text-[12px] text-zinc-600 transition hover:border-black/15 hover:bg-black/[0.04] hover:text-zinc-900";
   const imageUrl = api.workspaceContentUrl(file.botId, file.path);
   const inlineImage = kind === "image" && !imageBroken;
   const inlineVideo = kind === "video" && !videoBroken;
@@ -34,7 +34,7 @@ export function ArtifactCard({
           className="block max-h-[360px] max-w-full rounded-lg bg-black"
         />
         <div className="flex items-center gap-2 px-1 pb-0.5">
-          <span className="min-w-0 flex-1 truncate text-[11px] text-zinc-600" title={file.path}>
+          <span className="min-w-0 flex-1 truncate text-[12px] text-zinc-600" title={file.path}>
             {file.name}
             {file.size !== undefined ? " · " + formatBytes(file.size) : ""}
           </span>
@@ -69,7 +69,7 @@ export function ArtifactCard({
           />
         </button>
         <div className="flex items-center gap-2 px-1 pb-0.5">
-          <span className="min-w-0 flex-1 truncate text-[11px] text-zinc-600" title={file.path}>
+          <span className="min-w-0 flex-1 truncate text-[12px] text-zinc-600" title={file.path}>
             {file.name}
             {file.size !== undefined ? " · " + formatBytes(file.size) : ""}
           </span>
@@ -95,7 +95,7 @@ export function ArtifactCard({
         <div className="truncate text-[12px] font-medium text-zinc-800" title={file.path}>
           {file.name}
         </div>
-        <div className="mt-0.5 text-[10px] text-zinc-500">
+        <div className="mt-0.5 text-[11.5px] text-zinc-500">
           {artifactKindLabel[kind]}
           {file.size !== undefined ? " · " + formatBytes(file.size) : ""}
         </div>

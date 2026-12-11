@@ -162,7 +162,7 @@ export function HistoryDialog({
                 >
                   {titleOf(entry)}
                 </span>
-                <span className="mt-0.5 block text-[10.5px] text-zinc-500">
+                <span className="mt-0.5 block text-[11.5px] text-zinc-500">
                   {formatTime(entry.startedAt)}
                   {entry.turn ? "" : " · 未完成"}
                 </span>
@@ -195,7 +195,7 @@ export function HistoryDialog({
               />
             ) : (
               <div className="flex flex-col items-end gap-1.5">
-                <span className="text-[10px] text-zinc-500">
+                <span className="text-[11.5px] text-zinc-500">
                   {formatTime(selected.startedAt)} · 未完成
                 </span>
                 <div className="max-w-[85%] whitespace-pre-wrap rounded-[24px] rounded-br-lg bg-black/[0.07] px-4 py-2.5 text-[15px] leading-7 text-zinc-900">
@@ -210,7 +210,7 @@ export function HistoryDialog({
       </div>
 
       {error && state !== "error" ? <p className="mt-2 text-[11.5px] text-rose-600">{error}</p> : null}
-      <div className="mt-3 border-t border-black/[0.06] pt-3 text-[11px] leading-relaxed text-zinc-500">
+      <div className="mt-3 border-t border-black/[0.06] pt-3 text-[12px] leading-relaxed text-zinc-500">
         已显示 {entries.length} 轮
         {hasMore ? "，可继续加载更早的记录" : "，这是全部记录"}。这里是只读回放，不会改变当前对话。
       </div>

@@ -238,7 +238,7 @@ export function ModelContextPopups({
                                 <span className="min-w-0 flex-1 truncate text-[13px] font-semibold text-zinc-900">
                                   {prettyModel(botModel || meta.model)}
                                 </span>
-                                <span className="flex shrink-0 items-center gap-1 text-[10.5px] text-zinc-500">
+                                <span className="flex shrink-0 items-center gap-1 text-[11.5px] text-zinc-500">
                                   <span
                                     className={
                                       "h-1.5 w-1.5 rounded-full " +
@@ -249,7 +249,7 @@ export function ModelContextPopups({
                                 </span>
                               </div>
 
-                              <p className="mt-1 truncate text-[10.5px] text-zinc-500">
+                              <p className="mt-1 truncate text-[11.5px] text-zinc-500">
                                 {providerLabel(modelCatalog[botModel || meta.model]?.provider ?? "")}{" "}
                                 ·{" "}
                                 <span className="font-mono">
@@ -259,7 +259,7 @@ export function ModelContextPopups({
                               </p>
 
                               <div className="mt-3 border-t border-black/[0.06] pt-2">
-                                <div className="flex items-center justify-between text-[11px] font-medium text-zinc-500">
+                                <div className="flex items-center justify-between text-[12px] font-medium text-zinc-500">
                                   <span>切换模型</span>
                                   <span className="tabular-nums">
                                     {modelTerm ? visibleModels.length + " / " : ""}
@@ -292,18 +292,18 @@ export function ModelContextPopups({
                                   className="thin-scroll mt-1.5 max-h-72 space-y-2 overflow-y-auto pr-0.5"
                                 >
                                   {modelOptions.length === 0 ? (
-                                    <p className="px-1 py-1.5 text-[11px] text-zinc-500">
+                                    <p className="px-1 py-1.5 text-[12px] text-zinc-500">
                                       模型池为空，请到全局设置里添加
                                     </p>
                                   ) : null}
                                   {modelOptions.length > 0 && visibleModels.length === 0 ? (
-                                    <p className="px-1 py-1.5 text-[11px] text-zinc-500">
+                                    <p className="px-1 py-1.5 text-[12px] text-zinc-500">
                                       没有匹配的模型
                                     </p>
                                   ) : null}
                                   {modelGroups.map(([provider, names]) => (
                                     <div key={provider}>
-                                      <div className="sticky top-0 z-10 mb-0.5 flex items-center gap-1.5 bg-[var(--elevated)] px-1 py-1 text-[11px] font-medium text-zinc-500">
+                                      <div className="sticky top-0 z-10 mb-0.5 flex items-center gap-1.5 bg-[var(--elevated)] px-1 py-1 text-[12px] font-medium text-zinc-500">
                                         <span className="h-1.5 w-1.5 rounded-full bg-zinc-300" />
                                         {providerLabel(provider)}
                                         <span className="font-normal normal-case tabular-nums text-zinc-300">
@@ -330,7 +330,7 @@ export function ModelContextPopups({
                                             >
                                               <span
                                                 className={
-                                                  "flex h-6 w-6 shrink-0 items-center justify-center rounded-md text-[10px] font-semibold " +
+                                                  "flex h-6 w-6 shrink-0 items-center justify-center rounded-md text-[11.5px] font-semibold " +
                                                   (current
                                                     ? "bg-white/20 text-white"
                                                     : "bg-black/[0.04] text-zinc-500")
@@ -347,7 +347,7 @@ export function ModelContextPopups({
                                                 </span>
                                               </span>
                                               {current ? (
-                                                <span className="flex shrink-0 items-center gap-0.5 text-[10px] font-medium text-emerald-600">
+                                                <span className="flex shrink-0 items-center gap-0.5 text-[11.5px] font-medium text-emerald-600">
                                                   <CheckIcon size={11} /> 当前
                                                 </span>
                                               ) : null}
@@ -359,7 +359,7 @@ export function ModelContextPopups({
                                   ))}
                                 </div>
                                 {modelOverflow > 0 ? (
-                                  <p className="mt-1 px-1 text-[10px] text-zinc-400">
+                                  <p className="mt-1 px-1 text-[11.5px] text-zinc-400">
                                     还有 {modelOverflow} 个模型未显示，输入关键词筛选
                                   </p>
                                 ) : null}
@@ -370,7 +370,7 @@ export function ModelContextPopups({
                                     setModelInfoOpen(false);
                                     openSettings();
                                   }}
-                                  className="mt-2 flex w-full items-center gap-1.5 border-t border-black/[0.06] pt-2 text-[11px] text-zinc-500 transition hover:text-zinc-900"
+                                  className="mt-2 flex w-full items-center gap-1.5 border-t border-black/[0.06] pt-2 text-[12px] text-zinc-500 transition hover:text-zinc-900"
                                 >
                                   <WrenchIcon size={12} />
                                   <span className="flex-1 text-left">配置自定义模型</span>
@@ -405,7 +405,7 @@ export function ModelContextPopups({
                             <div className="text-[13px] font-semibold text-zinc-900">
                               {prettyModel(botModel || meta.model)}
                             </div>
-                            <div className="mt-2.5 space-y-1.5 text-[11px]">
+                            <div className="mt-2.5 space-y-1.5 text-[12px]">
                               <div className="flex items-center justify-between gap-3">
                                 <span className="shrink-0 text-zinc-400">供应商</span>
                                 <span className="truncate text-zinc-700">
@@ -443,7 +443,7 @@ export function ModelContextPopups({
                                         void commitEffort(level.value);
                                       }}
                                       className={
-                                        "h-7 rounded-lg text-[11px] transition disabled:opacity-50 " +
+                                        "h-7 rounded-lg text-[12px] transition disabled:opacity-50 " +
                                         (selected
                                           ? "bg-zinc-900 font-medium text-white"
                                           : "bg-black/[0.04] text-zinc-600 hover:bg-black/[0.08]")
@@ -460,7 +460,7 @@ export function ModelContextPopups({
                                   return null;
                                 }
                                 return (
-                                  <p className="mt-1.5 text-[10px] leading-4 text-zinc-400">
+                                  <p className="mt-1.5 text-[11.5px] leading-4 text-zinc-400">
                                     {providerPreset(provider as ModelProvider).label} 暂未映射思考参数。
                                   </p>
                                 );
@@ -499,7 +499,7 @@ export function ModelContextPopups({
                                   } as React.CSSProperties
                                 }
                               />
-                              <div className="mt-1 flex justify-between text-[10px] text-zinc-400">
+                              <div className="mt-1 flex justify-between text-[11.5px] text-zinc-400">
                                 <span>128K</span>
                                 <span>400K</span>
                                 <span>1M</span>
@@ -534,7 +534,7 @@ export function ModelContextPopups({
                             <span className="text-[12.5px] font-semibold text-zinc-900">
                               上下文用量
                             </span>
-                            <span className="text-[10.5px] tabular-nums text-zinc-500">
+                            <span className="text-[11.5px] tabular-nums text-zinc-500">
                               {formatChars(contextUsed)} / {formatChars(contextLimit)}
                             </span>
                           </div>
@@ -542,7 +542,7 @@ export function ModelContextPopups({
                             <span className="text-[22px] font-semibold tabular-nums text-zinc-900">
                               {(contextRatio * 100).toFixed(1)}%
                             </span>
-                            <span className="text-[10.5px] text-zinc-500">已使用</span>
+                            <span className="text-[11.5px] text-zinc-500">已使用</span>
                           </div>
                           <div className="mt-2 flex h-2 overflow-hidden rounded-full bg-black/[0.06]">
                             {contextRows.map((row) => (
@@ -556,7 +556,7 @@ export function ModelContextPopups({
                           </div>
                           <div className="mt-2.5 space-y-1.5">
                             {contextRows.map((row) => (
-                              <div key={row.label} className="flex items-center gap-1.5 text-[11px]">
+                              <div key={row.label} className="flex items-center gap-1.5 text-[12px]">
                                 <span
                                   className={"h-1.5 w-1.5 shrink-0 rounded-full " + row.color}
                                 />
@@ -575,7 +575,7 @@ export function ModelContextPopups({
                               <span className="font-medium tabular-nums text-zinc-900">
                                 {formatChars(contextLimit)} 字
                                 {contextCustom ? (
-                                  <span className="ml-1 text-[10px] font-normal text-zinc-400">
+                                  <span className="ml-1 text-[11.5px] font-normal text-zinc-400">
                                     自定义
                                   </span>
                                 ) : null}
@@ -607,13 +607,13 @@ export function ModelContextPopups({
                                 } as React.CSSProperties
                               }
                             />
-                            <div className="mt-1 flex justify-between text-[10px] text-zinc-400">
+                            <div className="mt-1 flex justify-between text-[11.5px] text-zinc-400">
                               <span>128K</span>
                               <span>400K</span>
                               <span>1M</span>
                             </div>
                             <div className="mt-2 flex items-center gap-1.5">
-                              <span className="shrink-0 text-[10.5px] text-zinc-400">自定义</span>
+                              <span className="shrink-0 text-[11.5px] text-zinc-400">自定义</span>
                               <input
                                 type="number"
                                 min={32}
@@ -634,21 +634,21 @@ export function ModelContextPopups({
                                 aria-label="自定义上下文预算（K 字）"
                                 className="h-7 min-w-0 flex-1 rounded-lg border border-black/[0.1] bg-white px-2 text-[11.5px] tabular-nums text-zinc-800 focus:outline-none focus:ring-1 focus:ring-zinc-300"
                               />
-                              <span className="shrink-0 text-[10.5px] text-zinc-400">K 字</span>
+                              <span className="shrink-0 text-[11.5px] text-zinc-400">K 字</span>
                               <button
                                 type="button"
                                 onClick={applyCustomContext}
-                                className="h-7 shrink-0 rounded-lg bg-zinc-900 px-2.5 text-[10.5px] text-white transition hover:bg-zinc-700"
+                                className="h-7 shrink-0 rounded-lg bg-zinc-900 px-2.5 text-[11.5px] text-white transition hover:bg-zinc-700"
                               >
                                 应用
                               </button>
                             </div>
                             {contextDraftError ? (
-                              <p className="mt-1 text-[10px] text-rose-500">
+                              <p className="mt-1 text-[11.5px] text-rose-500">
                                 {contextDraftError}
                               </p>
                             ) : null}
-                            <p className="mt-1.5 text-[10px] leading-4 text-zinc-400">
+                            <p className="mt-1.5 text-[11.5px] leading-4 text-zinc-400">
                               到达 70% 自动摘要；预算只影响当前 Bot，圆环显示实时用量。
                             </p>
                           </div>

@@ -50,7 +50,7 @@ export function QuickAddSection({
   <div className="flex flex-col gap-2 sm:flex-row sm:items-center sm:gap-3">
     <div className="min-w-0 flex-1">
       <div className="text-[13px] font-medium text-zinc-900">添加 MCP server</div>
-      <div className="mt-0.5 text-[11px] leading-4 text-zinc-500">
+      <div className="mt-0.5 text-[12px] leading-4 text-zinc-500">
         stdio 命令或 HTTP endpoint；添加后默认停用，确认无误再启用
       </div>
     </div>
@@ -110,6 +110,7 @@ export function QuickAddSection({
       <div className="grid gap-2 sm:grid-cols-2">
         <input
           value={name}
+          aria-label="MCP server 名称"
           onChange={(event) => onName(event.target.value)}
           placeholder="名称，例如 filesystem"
           spellCheck={false}
@@ -118,6 +119,7 @@ export function QuickAddSection({
         {transport === "stdio" ? (
           <input
             value={command}
+            aria-label="启动命令"
             onChange={(event) => onCommand(event.target.value)}
             placeholder="命令，例如 npx"
             spellCheck={false}
@@ -126,6 +128,7 @@ export function QuickAddSection({
         ) : (
           <input
             value={url}
+            aria-label="MCP endpoint URL"
             onChange={(event) => onUrl(event.target.value)}
             placeholder="https://example.com/mcp"
             spellCheck={false}
@@ -134,7 +137,7 @@ export function QuickAddSection({
         )}
       </div>
       {transport === "stdio" ? (
-        <label className="flex items-start gap-2 rounded-xl bg-amber-400/10 p-2.5 text-[11px] leading-5 text-amber-800">
+        <label className="flex items-start gap-2 rounded-xl bg-amber-400/10 p-2.5 text-[12px] leading-5 text-amber-800">
           <input
             type="checkbox"
             checked={confirm}
@@ -173,7 +176,7 @@ export function QuickAddSection({
       {result ? (
         <div
           className={
-            "rounded-xl px-3 py-2 text-[11px] " +
+            "rounded-xl px-3 py-2 text-[12px] " +
             (result.ok
               ? "bg-emerald-500/10 text-emerald-800"
               : "bg-rose-500/10 text-rose-700")

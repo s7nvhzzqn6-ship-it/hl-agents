@@ -375,7 +375,7 @@ export function SkillsPage({
         <SparkleIcon size={17} />
         <div className="min-w-0 flex-1">
           <div className="text-[15px] font-medium leading-5">Skills</div>
-          <div className="truncate text-[11px] text-zinc-500">
+          <div className="truncate text-[12px] text-zinc-500">
             {libraries
               ? groups
                   .map(
@@ -430,7 +430,7 @@ export function SkillsPage({
             <div className="flex flex-col gap-2 sm:flex-row sm:items-center sm:gap-3">
               <div className="min-w-0 flex-1">
                 <div className="text-[13px] font-medium text-zinc-900">安装技能</div>
-                <div className="mt-0.5 text-[11px] text-zinc-500">
+                <div className="mt-0.5 text-[12px] text-zinc-500">
                   GitHub 仓库 / tree 子目录、通用 Git、zip/tar.gz 直链，或单个 SKILL.md
                 </div>
               </div>
@@ -446,6 +446,7 @@ export function SkillsPage({
               <div className="mt-3 space-y-2">
                 <input
                   value={installUrl}
+                  aria-label="技能来源地址"
                   onChange={(event) => {
                     setInstallUrl(event.target.value);
                     setPreview(null);
@@ -457,6 +458,7 @@ export function SkillsPage({
                 <div className="grid gap-2 sm:grid-cols-2">
                   <input
                     value={installRef}
+                    aria-label="分支、tag 或 commit"
                     onChange={(event) => {
                       setInstallRef(event.target.value);
                       setPreview(null);
@@ -467,6 +469,7 @@ export function SkillsPage({
                   />
                   <input
                     value={installSubdir}
+                    aria-label="子目录"
                     onChange={(event) => {
                       setInstallSubdir(event.target.value);
                       setPreview(null);
@@ -486,7 +489,7 @@ export function SkillsPage({
                     {busy === "preview" ? "解析中…" : "预览"}
                   </button>
                   {preview ? (
-                    <span className="text-[11px] text-zinc-500">
+                    <span className="text-[12px] text-zinc-500">
                       识别到 {preview.skills.length} 个技能
                     </span>
                   ) : null}
@@ -501,13 +504,13 @@ export function SkillsPage({
                           <FileTextIcon size={13} className="mt-0.5 shrink-0 text-zinc-400" />
                           <div className="min-w-0 flex-1">
                             <div className="text-[12px] font-medium text-zinc-900">{skill.name}</div>
-                            <div className="truncate text-[11px] text-zinc-500">{skill.description}</div>
+                            <div className="truncate text-[12px] text-zinc-500">{skill.description}</div>
                           </div>
                         </div>
                       ))
                     )}
                     {preview.warnings.length > 0 ? (
-                      <div className="text-[11px] text-amber-700">{preview.warnings.join("；")}</div>
+                      <div className="text-[12px] text-amber-700">{preview.warnings.join("；")}</div>
                     ) : null}
                     <button
                       type="button"
@@ -535,13 +538,13 @@ export function SkillsPage({
                     ? `WSL · Linux 扫描目录${libraries?.wslDistro ? `（${libraries.wslDistro}）` : ""}`
                     : `${group.label} 本地扫描目录`}
                 </div>
-                <span className="text-[11px] text-zinc-500">只读，不改动原目录</span>
+                <span className="text-[12px] text-zinc-500">只读，不改动原目录</span>
               </div>
               <div className="mt-2.5 space-y-1.5">
                     {(group.view?.localDirs ?? []).map((dir) => (
                       <div
                         key={dir}
-                        className="flex items-center gap-2 rounded-lg bg-white px-2.5 py-1.5 text-[11px] text-zinc-600 ring-1 ring-black/[0.06]"
+                        className="flex items-center gap-2 rounded-lg bg-white px-2.5 py-1.5 text-[12px] text-zinc-600 ring-1 ring-black/[0.06]"
                       >
                         <span className="min-w-0 flex-1 truncate font-mono" title={dir}>
                           {dir}
@@ -558,7 +561,7 @@ export function SkillsPage({
                       </div>
                     ))}
                     {(group.view?.localDirs ?? []).length === 0 ? (
-                      <div className="text-[11px] text-zinc-500">还没有配置扫描目录</div>
+                      <div className="text-[12px] text-zinc-500">还没有配置扫描目录</div>
                     ) : null}
                   </div>
                   <div className="mt-2 flex gap-2">
@@ -582,7 +585,7 @@ export function SkillsPage({
                     </button>
                   </div>
               {group.view?.warnings?.length ? (
-                <div className="mt-2 space-y-1 text-[11px] text-amber-700">
+                <div className="mt-2 space-y-1 text-[12px] text-amber-700">
                   {group.view.warnings.slice(0, 3).map((warning) => (
                     <div key={warning} className="truncate" title={warning}>
                       {warning}
@@ -637,11 +640,11 @@ export function SkillsPage({
                 <div className="text-[12px] font-medium text-zinc-700">
                   {group.env === "wsl" ? "WSL · Linux 技能" : `${group.label} 技能`}
                 </div>
-                <span className="text-[11px] text-zinc-500">
+                <span className="text-[12px] text-zinc-500">
                   {group.total} 个 · 已安装 {group.managed} · 本地 {group.local}
                 </span>
                 {group.env === "wsl" ? (
-                  <span className="text-[11px] text-zinc-400">只读，仅检测与开关</span>
+                  <span className="text-[12px] text-zinc-400">只读，仅检测与开关</span>
                 ) : null}
               </div>
               <div className="grid gap-2 sm:grid-cols-2">
@@ -661,18 +664,18 @@ export function SkillsPage({
                           {skill.name}
                         </span>
                         {hasUpdate ? (
-                          <span className="shrink-0 rounded-full bg-amber-400/20 px-1.5 py-0.5 text-[10px] text-amber-800">
+                          <span className="shrink-0 rounded-full bg-amber-400/20 px-1.5 py-0.5 text-[11.5px] text-amber-800">
                             有更新
                           </span>
                         ) : null}
-                        <span className={"shrink-0 rounded-full px-1.5 py-0.5 text-[10px] " + meta.chip}>
+                        <span className={"shrink-0 rounded-full px-1.5 py-0.5 text-[11.5px] " + meta.chip}>
                           {meta.label}
                         </span>
                       </div>
-                      <div className="line-clamp-2 text-[11px] leading-4 text-zinc-600">
+                      <div className="line-clamp-2 text-[12px] leading-4 text-zinc-600">
                         {skill.description || "（无描述）"}
                       </div>
-                      <div className="mt-auto flex items-center gap-2 text-[10px] text-zinc-400">
+                      <div className="mt-auto flex items-center gap-2 text-[11.5px] text-zinc-400">
                         <span className="truncate">{skill.whenToUse}</span>
                         <span className="ml-auto shrink-0">{versionLabel(skill)}</span>
                       </div>
@@ -711,20 +714,20 @@ export function SkillsPage({
                   </span>
                   <span
                     className={
-                      "shrink-0 rounded-full px-1.5 py-0.5 text-[10px] " +
+                      "shrink-0 rounded-full px-1.5 py-0.5 text-[11.5px] " +
                       (ORIGIN_META[selected.origin] ?? ORIGIN_META.local!).chip
                     }
                   >
                     {(ORIGIN_META[selected.origin] ?? ORIGIN_META.local!).label}
                   </span>
                   {selected.userEdited ? (
-                    <span className="shrink-0 rounded-full bg-amber-400/20 px-1.5 py-0.5 text-[10px] text-amber-800">
+                    <span className="shrink-0 rounded-full bg-amber-400/20 px-1.5 py-0.5 text-[11.5px] text-amber-800">
                       本地已修改
                     </span>
                   ) : null}
                 </div>
-                <div className="mt-1 text-[11px] leading-4 text-zinc-500">{selected.description}</div>
-                <div className="mt-1.5 flex flex-wrap gap-x-3 gap-y-1 text-[10px] text-zinc-400">
+                <div className="mt-1 text-[12px] leading-4 text-zinc-500">{selected.description}</div>
+                <div className="mt-1.5 flex flex-wrap gap-x-3 gap-y-1 text-[11.5px] text-zinc-400">
                   <span>{versionLabel(selected)}</span>
                   <span>更新于 {formatTime(selected.updatedAt)}</span>
                   <span>{selected.enabledBots} 个 Bot 启用</span>
@@ -753,7 +756,7 @@ export function SkillsPage({
                   type="button"
                   onClick={() => void doUpdate(selected.name)}
                   disabled={busy !== null}
-                  className="h-7 rounded-lg bg-zinc-900 px-2.5 text-[11px] font-medium text-white transition hover:bg-zinc-700 disabled:opacity-40"
+                  className="h-7 rounded-lg bg-zinc-900 px-2.5 text-[12px] font-medium text-white transition hover:bg-zinc-700 disabled:opacity-40"
                 >
                   {busy === "update:" + selected.name ? "更新中…" : "检查并更新"}
                 </button>
@@ -763,7 +766,7 @@ export function SkillsPage({
                   type="button"
                   onClick={() => void doRollback(selected.name)}
                   disabled={busy !== null}
-                  className="h-7 rounded-lg bg-black/[0.05] px-2.5 text-[11px] text-zinc-700 transition hover:bg-black/[0.09] disabled:opacity-40"
+                  className="h-7 rounded-lg bg-black/[0.05] px-2.5 text-[12px] text-zinc-700 transition hover:bg-black/[0.09] disabled:opacity-40"
                 >
                   回滚到上一版
                 </button>
@@ -772,7 +775,7 @@ export function SkillsPage({
                 <button
                   type="button"
                   onClick={() => setEditing((value) => !value)}
-                  className="h-7 rounded-lg bg-black/[0.05] px-2.5 text-[11px] text-zinc-700 transition hover:bg-black/[0.09]"
+                  className="h-7 rounded-lg bg-black/[0.05] px-2.5 text-[12px] text-zinc-700 transition hover:bg-black/[0.09]"
                 >
                   {editing ? "取消编辑" : "编辑正文"}
                 </button>
@@ -781,7 +784,7 @@ export function SkillsPage({
                 <button
                   type="button"
                   onClick={() => setConfirmRemove(selected.name)}
-                  className="ml-auto flex h-7 items-center gap-1 rounded-lg px-2 text-[11px] text-rose-600 transition hover:bg-rose-500/10"
+                  className="ml-auto flex h-7 items-center gap-1 rounded-lg px-2 text-[12px] text-rose-600 transition hover:bg-rose-500/10"
                 >
                   <TrashIcon size={12} />
                   卸载
@@ -790,13 +793,13 @@ export function SkillsPage({
             </div>
 
             {confirmForce === selected.name ? (
-              <div className="flex items-center gap-3 border-b border-amber-500/20 bg-amber-400/10 px-4 py-2 text-[11px] text-amber-800">
+              <div className="flex items-center gap-3 border-b border-amber-500/20 bg-amber-400/10 px-4 py-2 text-[12px] text-amber-800">
                 <span className="min-w-0 flex-1">检测到本地修改，更新会覆盖当前正文。</span>
                 <button
                   type="button"
                   onClick={() => void doUpdate(selected.name, true)}
                   disabled={busy !== null}
-                  className="shrink-0 rounded-lg bg-amber-600 px-2.5 py-1 text-[11px] font-medium text-white disabled:opacity-40"
+                  className="shrink-0 rounded-lg bg-amber-600 px-2.5 py-1 text-[12px] font-medium text-white disabled:opacity-40"
                 >
                   强制更新
                 </button>
@@ -811,13 +814,13 @@ export function SkillsPage({
             ) : null}
 
             {confirmRemove === selected.name ? (
-              <div className="flex items-center gap-3 border-b border-rose-500/20 bg-rose-500/10 px-4 py-2 text-[11px] text-rose-700">
+              <div className="flex items-center gap-3 border-b border-rose-500/20 bg-rose-500/10 px-4 py-2 text-[12px] text-rose-700">
                 <span className="min-w-0 flex-1">卸载后从技能库移除，目录与清单都会清理。</span>
                 <button
                   type="button"
                   onClick={() => void doRemove(selected.name)}
                   disabled={busy !== null}
-                  className="shrink-0 rounded-lg bg-rose-600 px-2.5 py-1 text-[11px] font-medium text-white disabled:opacity-40"
+                  className="shrink-0 rounded-lg bg-rose-600 px-2.5 py-1 text-[12px] font-medium text-white disabled:opacity-40"
                 >
                   确认卸载
                 </button>

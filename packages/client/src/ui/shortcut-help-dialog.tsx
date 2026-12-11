@@ -58,14 +58,14 @@ export function ShortcutHelpDialog({
       onClose={onClose}
     >
       <section className="rounded-xl bg-black/[0.03] p-4">
-        <div className="text-[10px] font-medium uppercase tracking-[0.14em] text-zinc-500">
+        <div className="text-[11.5px] font-medium text-zinc-500">
           键盘快捷键
         </div>
         <div className="mt-3 divide-y divide-black/[0.06]">
           {SHORTCUTS.map((item) => (
             <div key={item.keys} className="flex items-center justify-between gap-3 py-2">
               <span className="text-[12.5px] text-zinc-700">{item.description}</span>
-              <kbd className="shrink-0 rounded-md border border-black/[0.08] bg-white px-2 py-0.5 font-sans text-[11px] text-zinc-600">
+              <kbd className="shrink-0 rounded-md border border-black/[0.08] bg-white px-2 py-0.5 font-sans text-[12px] text-zinc-600">
                 {item.keys}
               </kbd>
             </div>
@@ -74,7 +74,7 @@ export function ShortcutHelpDialog({
       </section>
 
       <section className="mt-4 rounded-xl bg-black/[0.03] p-4">
-        <div className="text-[10px] font-medium uppercase tracking-[0.14em] text-zinc-500">
+        <div className="text-[11.5px] font-medium text-zinc-500">
           快捷指令
         </div>
         <div className="mt-3 flex flex-wrap gap-2">
@@ -86,7 +86,7 @@ export function ShortcutHelpDialog({
               <span className="font-mono text-zinc-500">/</span>
               {command.name}
               {command.builtin ? (
-                <span className="text-[10px] text-zinc-400">内置</span>
+                <span className="text-[11.5px] text-zinc-400">内置</span>
               ) : (
                 <button
                   type="button"
@@ -124,8 +124,8 @@ export function ShortcutHelpDialog({
             添加
           </button>
         </div>
-        {error ? <p className="mt-2 text-[11px] text-rose-600">{error}</p> : null}
-        <p className="mt-2 text-[11px] leading-4 text-zinc-500">
+        {error ? <p className="mt-2 text-[12px] text-rose-600">{error}</p> : null}
+        <p className="mt-2 text-[12px] leading-4 text-zinc-500">
           模板会插入到输入框，你可以在发送前继续编辑。
         </p>
       </section>

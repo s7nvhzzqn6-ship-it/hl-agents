@@ -23,6 +23,7 @@ export function ToolsTab({
     <div className="flex flex-wrap items-center gap-2">
       <input
         value={query}
+        aria-label="搜索工具"
         onChange={(event) => onQuery(event.target.value)}
         spellCheck={false}
         placeholder="搜索工具名或说明…"
@@ -98,7 +99,7 @@ export function ToolsTab({
       ];
       return (
         <>
-          <div className="flex items-center justify-between px-0.5 text-[11px] text-zinc-500">
+          <div className="flex items-center justify-between px-0.5 text-[12px] text-zinc-500">
             <span>
               已启用 {enabledCount} / {all.length}
             </span>
@@ -113,10 +114,10 @@ export function ToolsTab({
           {groups.filter((group) => group.tools.length > 0).map((group) => (
             <section key={group.title} className="overflow-hidden rounded-xl bg-black/[0.03]">
               <div className="flex items-center justify-between px-3.5 pb-1.5 pt-2.5">
-                <span className="text-[10px] font-medium uppercase tracking-[0.14em] text-zinc-500">
+                <span className="text-[11.5px] font-medium text-zinc-500">
                   {group.title}
                 </span>
-                <span className="text-[10px] text-zinc-500">
+                <span className="text-[11.5px] text-zinc-500">
                   {group.tools.filter((tool) => enabledNames.has(tool.name)).length}/
                   {group.tools.length}
                 </span>
@@ -130,7 +131,7 @@ export function ToolsTab({
                     <span className="w-[104px] shrink-0 truncate text-[13px] text-zinc-900">
                       {toolLabel(tool.name)}
                     </span>
-                    <span className="hidden min-w-0 flex-1 truncate text-[11px] text-zinc-500 sm:block">
+                    <span className="hidden min-w-0 flex-1 truncate text-[12px] text-zinc-500 sm:block">
                       {toolDescription(tool.name, tool.description)}
                     </span>
                     <Toggle

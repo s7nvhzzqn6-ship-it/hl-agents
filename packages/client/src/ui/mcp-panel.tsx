@@ -497,7 +497,7 @@ export function McpPage({
         <TerminalIcon size={17} />
         <div className="min-w-0 flex-1">
           <div className="text-[15px] font-medium leading-5">MCP</div>
-          <div className="truncate text-[11px] text-zinc-500">
+          <div className="truncate text-[12px] text-zinc-500">
             {loading
               ? "正在加载…"
               : `${servers.length} 个 server · ${connected} 个已连接 · 工具名 mcp.<server>.<tool>`}
@@ -570,25 +570,25 @@ export function McpPage({
             <div className="flex items-center gap-2">
               <FolderIcon size={14} className="text-zinc-500" />
               <div className="text-[13px] font-medium text-zinc-900">配置来源</div>
-              <span className="text-[11px] text-zinc-500">同名时页面覆盖</span>
+              <span className="text-[12px] text-zinc-500">同名时页面覆盖</span>
             </div>
             <div className="mt-2.5 space-y-1.5">
-              <div className="flex items-center gap-2 rounded-lg bg-white px-2.5 py-1.5 text-[11px] text-zinc-600 ring-1 ring-black/[0.06]">
+              <div className="flex items-center gap-2 rounded-lg bg-white px-2.5 py-1.5 text-[12px] text-zinc-600 ring-1 ring-black/[0.06]">
                 <span className="min-w-0 flex-1 truncate font-mono">
                   ~/.hl/config.yaml · mcp.servers
                 </span>
                 <span className="shrink-0">{configCount} 个 · 只读</span>
               </div>
-              <div className="flex items-center gap-2 rounded-lg bg-white px-2.5 py-1.5 text-[11px] text-zinc-600 ring-1 ring-black/[0.06]">
+              <div className="flex items-center gap-2 rounded-lg bg-white px-2.5 py-1.5 text-[12px] text-zinc-600 ring-1 ring-black/[0.06]">
                 <span className="min-w-0 flex-1 truncate font-mono">~/.hl/web/mcp.d/*.json</span>
                 <span className="shrink-0">{dirCount} 个 · 只读</span>
               </div>
-              <div className="flex items-center gap-2 rounded-lg bg-white px-2.5 py-1.5 text-[11px] text-zinc-600 ring-1 ring-black/[0.06]">
+              <div className="flex items-center gap-2 rounded-lg bg-white px-2.5 py-1.5 text-[12px] text-zinc-600 ring-1 ring-black/[0.06]">
                 <span className="min-w-0 flex-1 truncate font-mono">~/.hl/web/mcp.json</span>
                 <span className="shrink-0">{webCount} 个 · 页面</span>
               </div>
             </div>
-            <div className="mt-2 text-[11px] text-zinc-500">
+            <div className="mt-2 text-[12px] text-zinc-500">
               优先级：config.yaml &lt; mcp.d 目录 &lt; 页面。目录与配置条目只读、可停用；删除页面覆盖后下层条目恢复但保持停用。
             </div>
           </section>
@@ -636,7 +636,7 @@ export function McpPage({
             <div className="rounded-2xl bg-black/[0.03] px-4 py-10 text-center">
               <SparkleIcon size={20} className="mx-auto text-zinc-400" />
               <p className="mt-2 text-[13px] text-zinc-700">还没有 MCP server</p>
-              <p className="mt-1 text-[11px] text-zinc-500">
+              <p className="mt-1 text-[12px] text-zinc-500">
                 添加一个 stdio 命令或 HTTP endpoint；也可以继续使用 config.yaml 的 mcp.servers。
               </p>
               <button
@@ -672,20 +672,20 @@ export function McpPage({
                     <span className="min-w-0 shrink-0 truncate text-[13px] font-medium text-zinc-900">
                       {server.name}
                     </span>
-                    <span className="shrink-0 rounded-full bg-black/[0.05] px-1.5 py-0.5 font-mono text-[10px] text-zinc-500">
+                    <span className="shrink-0 rounded-full bg-black/[0.05] px-1.5 py-0.5 font-mono text-[11.5px] text-zinc-500">
                       {server.transport}
                     </span>
-                    <span className={"shrink-0 rounded-full px-1.5 py-0.5 text-[10px] " + source.chip}>
+                    <span className={"shrink-0 rounded-full px-1.5 py-0.5 text-[11.5px] " + source.chip}>
                       {source.label}
                     </span>
                     {server.overridden ? (
-                      <span className="shrink-0 rounded-full bg-amber-400/20 px-1.5 py-0.5 text-[10px] text-amber-800">
+                      <span className="shrink-0 rounded-full bg-amber-400/20 px-1.5 py-0.5 text-[11.5px] text-amber-800">
                         已覆盖
                       </span>
                     ) : null}
                     <span
                       className={
-                        "ml-auto shrink-0 rounded-full px-1.5 py-0.5 text-[10px] " + state.chip
+                        "ml-auto shrink-0 rounded-full px-1.5 py-0.5 text-[11.5px] " + state.chip
                       }
                     >
                       {state.label}
@@ -702,25 +702,25 @@ export function McpPage({
 
                   {server.lastError ? (
                     <div
-                      className="line-clamp-2 text-[11px] leading-4 text-rose-600"
+                      className="line-clamp-2 text-[12px] leading-4 text-rose-600"
                       title={server.lastError}
                     >
                       {server.lastError}
                     </div>
                   ) : (
-                    <div className="line-clamp-2 font-mono text-[10px] leading-4 text-zinc-400">
+                    <div className="line-clamp-2 font-mono text-[11.5px] leading-4 text-zinc-400">
                       {commandLine(server)}
                     </div>
                   )}
 
-                  <div className="mt-auto flex items-center gap-2 text-[10px] text-zinc-400">
+                  <div className="mt-auto flex items-center gap-2 text-[11.5px] text-zinc-400">
                     <button
                       type="button"
                       onClick={(event) => {
                         event.stopPropagation();
                         setSelectedName(server.name);
                       }}
-                      className="rounded-full bg-black/[0.05] px-1.5 py-0.5 text-[10px] text-zinc-600 transition hover:bg-black/[0.09]"
+                      className="rounded-full bg-black/[0.05] px-1.5 py-0.5 text-[11.5px] text-zinc-600 transition hover:bg-black/[0.09]"
                     >
                       工具 {server.toolCount}
                     </button>
@@ -759,32 +759,32 @@ export function McpPage({
                   <span className="truncate text-[15px] font-medium text-zinc-900">
                     {selected.name}
                   </span>
-                  <span className="rounded-full bg-black/[0.05] px-1.5 py-0.5 font-mono text-[10px] text-zinc-500">
+                  <span className="rounded-full bg-black/[0.05] px-1.5 py-0.5 font-mono text-[11.5px] text-zinc-500">
                     {selected.transport}
                   </span>
                   <span
                     className={
-                      "rounded-full px-1.5 py-0.5 text-[10px] " +
+                      "rounded-full px-1.5 py-0.5 text-[11.5px] " +
                       (SOURCE_META[selected.source] ?? SOURCE_META.web!).chip
                     }
                   >
                     {(SOURCE_META[selected.source] ?? SOURCE_META.web!).label}
                   </span>
                   {selected.overridden ? (
-                    <span className="rounded-full bg-amber-400/20 px-1.5 py-0.5 text-[10px] text-amber-800">
+                    <span className="rounded-full bg-amber-400/20 px-1.5 py-0.5 text-[11.5px] text-amber-800">
                       已覆盖
                     </span>
                   ) : null}
                   <span
                     className={
-                      "rounded-full px-1.5 py-0.5 text-[10px] " +
+                      "rounded-full px-1.5 py-0.5 text-[11.5px] " +
                       (STATE_META[selected.state] ?? STATE_META.disabled!).chip
                     }
                   >
                     {(STATE_META[selected.state] ?? STATE_META.disabled!).label}
                   </span>
                 </div>
-                <div className="mt-1 truncate font-mono text-[11px] text-zinc-500" title={commandLine(selected)}>
+                <div className="mt-1 truncate font-mono text-[12px] text-zinc-500" title={commandLine(selected)}>
                   {commandLine(selected)}
                 </div>
               </div>
@@ -805,14 +805,14 @@ export function McpPage({
                 label={"启用 " + selected.name}
                 onChange={(next) => void toggle(selected, next)}
               />
-              <span className="text-[11px] text-zinc-600">
+              <span className="text-[12px] text-zinc-600">
                 {selected.enabled ? "已启用" : "已停用"}
               </span>
               {selected.source === "web" ? (
                 <button
                   type="button"
                   onClick={() => openEdit(selected)}
-                  className="h-7 rounded-lg bg-black/[0.05] px-2.5 text-[11px] text-zinc-700 transition hover:bg-black/[0.09]"
+                  className="h-7 rounded-lg bg-black/[0.05] px-2.5 text-[12px] text-zinc-700 transition hover:bg-black/[0.09]"
                 >
                   编辑
                 </button>
@@ -821,7 +821,7 @@ export function McpPage({
                 type="button"
                 onClick={() => void testServer(selected)}
                 disabled={busy !== null}
-                className="h-7 rounded-lg bg-black/[0.05] px-2.5 text-[11px] text-zinc-700 transition hover:bg-black/[0.09] disabled:opacity-40"
+                className="h-7 rounded-lg bg-black/[0.05] px-2.5 text-[12px] text-zinc-700 transition hover:bg-black/[0.09] disabled:opacity-40"
               >
                 {busy === "test:" + selected.name ? "测试中…" : "测试连接"}
               </button>
@@ -829,7 +829,7 @@ export function McpPage({
                 type="button"
                 onClick={() => void restart(selected)}
                 disabled={busy !== null || !selected.enabled}
-                className="h-7 rounded-lg bg-black/[0.05] px-2.5 text-[11px] text-zinc-700 transition hover:bg-black/[0.09] disabled:opacity-40"
+                className="h-7 rounded-lg bg-black/[0.05] px-2.5 text-[12px] text-zinc-700 transition hover:bg-black/[0.09] disabled:opacity-40"
               >
                 重启
               </button>
@@ -837,7 +837,7 @@ export function McpPage({
                 <button
                   type="button"
                   onClick={() => setConfirmRemove(selected.name)}
-                  className="ml-auto flex h-7 items-center gap-1 rounded-lg px-2 text-[11px] text-rose-600 transition hover:bg-rose-500/10"
+                  className="ml-auto flex h-7 items-center gap-1 rounded-lg px-2 text-[12px] text-rose-600 transition hover:bg-rose-500/10"
                 >
                   <TrashIcon size={12} />
                   删除
@@ -846,7 +846,7 @@ export function McpPage({
             </div>
 
             {confirmRemove === selected.name ? (
-              <div className="flex items-center gap-3 border-b border-rose-500/20 bg-rose-500/10 px-4 py-2 text-[11px] text-rose-700">
+              <div className="flex items-center gap-3 border-b border-rose-500/20 bg-rose-500/10 px-4 py-2 text-[12px] text-rose-700">
                 <span className="min-w-0 flex-1">
                   删除页面配置；若 config.yaml 有同名条目，会恢复但保持停用。
                 </span>
@@ -854,7 +854,7 @@ export function McpPage({
                   type="button"
                   onClick={() => void remove(selected.name)}
                   disabled={busy !== null}
-                  className="shrink-0 rounded-lg bg-rose-600 px-2.5 py-1 text-[11px] font-medium text-white disabled:opacity-40"
+                  className="shrink-0 rounded-lg bg-rose-600 px-2.5 py-1 text-[12px] font-medium text-white disabled:opacity-40"
                 >
                   确认删除
                 </button>
@@ -871,7 +871,7 @@ export function McpPage({
             {testFor === selected.name && testResult ? (
               <div
                 className={
-                  "border-b px-4 py-2 text-[11px] " +
+                  "border-b px-4 py-2 text-[12px] " +
                   (testResult.ok
                     ? "border-emerald-500/20 bg-emerald-500/10 text-emerald-800"
                     : "border-rose-500/20 bg-rose-500/10 text-rose-700")
@@ -885,13 +885,13 @@ export function McpPage({
 
             <div className="min-h-0 flex-1 overflow-y-auto thin-scroll p-4">
               {selected.lastError ? (
-                <div className="mb-3 rounded-xl bg-rose-500/10 px-3 py-2 text-[11px] text-rose-700">
+                <div className="mb-3 rounded-xl bg-rose-500/10 px-3 py-2 text-[12px] text-rose-700">
                   {selected.lastError}
                 </div>
               ) : null}
 
               <section className="space-y-2">
-                <div className="text-[10px] font-medium uppercase tracking-[0.14em] text-zinc-500">
+                <div className="text-[11.5px] font-medium text-zinc-500">
                   配置
                 </div>
                 <div className="grid gap-2 sm:grid-cols-2">
@@ -940,10 +940,10 @@ export function McpPage({
 
               <section className="mt-4 space-y-2">
                 <div className="flex items-center justify-between">
-                  <div className="text-[10px] font-medium uppercase tracking-[0.14em] text-zinc-500">
+                  <div className="text-[11.5px] font-medium text-zinc-500">
                     工具
                   </div>
-                  <span className="text-[10px] text-zinc-400">{selected.toolCount} 个</span>
+                  <span className="text-[11.5px] text-zinc-400">{selected.toolCount} 个</span>
                 </div>
                 <ToolRows tools={selected.tools} />
               </section>
@@ -970,7 +970,7 @@ export function McpPage({
                 <div className="text-[15px] font-medium text-zinc-900">
                   {editingName ? "编辑 " + editingName : "添加 MCP server"}
                 </div>
-                <div className="mt-0.5 text-[11px] text-zinc-500">
+                <div className="mt-0.5 text-[12px] text-zinc-500">
                   stdio 在本机执行命令；HTTP 走 Streamable HTTP
                 </div>
               </div>
@@ -1141,7 +1141,7 @@ export function McpPage({
               </div>
 
               {draft.transport === "stdio" ? (
-                <label className="flex items-start gap-2 rounded-xl bg-amber-400/10 p-3 text-[11px] leading-5 text-amber-800">
+                <label className="flex items-start gap-2 rounded-xl bg-amber-400/10 p-3 text-[12px] leading-5 text-amber-800">
                   <input
                     type="checkbox"
                     checked={confirmStdio}
@@ -1155,7 +1155,7 @@ export function McpPage({
               {testResult ? (
                 <div
                   className={
-                    "rounded-xl px-3 py-2 text-[11px] " +
+                    "rounded-xl px-3 py-2 text-[12px] " +
                     (testResult.ok
                       ? "bg-emerald-500/10 text-emerald-800"
                       : "bg-rose-500/10 text-rose-700")
@@ -1224,7 +1224,7 @@ export function McpPage({
             <header className="flex shrink-0 items-start gap-3 border-b border-black/[0.06] px-4 py-3">
               <div className="min-w-0 flex-1">
                 <div className="text-[14px] font-medium text-zinc-900">预设</div>
-                <div className="mt-0.5 text-[11px] text-zinc-500">
+                <div className="mt-0.5 text-[12px] text-zinc-500">
                   填参数即可添加并启用；来自内置目录与 ~/.hl/web/mcp-catalog.json
                 </div>
               </div>
@@ -1265,21 +1265,21 @@ export function McpPage({
                         <span className="min-w-0 truncate text-[13px] font-medium text-zinc-900">
                           {entry.title}
                         </span>
-                        <span className="shrink-0 rounded-full bg-black/[0.05] px-1.5 py-0.5 font-mono text-[10px] text-zinc-500">
+                        <span className="shrink-0 rounded-full bg-black/[0.05] px-1.5 py-0.5 font-mono text-[11.5px] text-zinc-500">
                           {entry.transport}
                         </span>
-                        <span className="ml-auto shrink-0 font-mono text-[10px] text-zinc-400">
+                        <span className="ml-auto shrink-0 font-mono text-[11.5px] text-zinc-400">
                           {entry.name}
                         </span>
                       </div>
-                      <div className="mt-0.5 text-[11px] text-zinc-500">{entry.description}</div>
+                      <div className="mt-0.5 text-[12px] text-zinc-500">{entry.description}</div>
                     </button>
 
                     {active ? (
                       <div className="mt-2.5 space-y-2 border-t border-black/[0.06] pt-2.5">
                         {entry.fields.map((field) => (
                           <label key={field.key} className="block">
-                            <span className="text-[11px] text-zinc-600">
+                            <span className="text-[12px] text-zinc-600">
                               {field.label}
                               {field.required ? " *" : ""}
                             </span>
@@ -1302,13 +1302,13 @@ export function McpPage({
                             href={entry.docs}
                             target="_blank"
                             rel="noreferrer"
-                            className="inline-block text-[11px] text-sky-700 underline"
+                            className="inline-block text-[12px] text-sky-700 underline"
                           >
                             查看文档
                           </a>
                         ) : null}
                         {entry.transport === "stdio" ? (
-                          <label className="flex items-start gap-2 rounded-xl bg-amber-400/10 p-2.5 text-[11px] leading-5 text-amber-800">
+                          <label className="flex items-start gap-2 rounded-xl bg-amber-400/10 p-2.5 text-[12px] leading-5 text-amber-800">
                             <input
                               type="checkbox"
                               checked={presetConfirm}
@@ -1319,7 +1319,7 @@ export function McpPage({
                           </label>
                         ) : null}
                         {presetError ? (
-                          <div className="rounded-xl bg-rose-500/10 px-3 py-2 text-[11px] text-rose-700">
+                          <div className="rounded-xl bg-rose-500/10 px-3 py-2 text-[12px] text-rose-700">
                             {presetError}
                           </div>
                         ) : null}
@@ -1366,7 +1366,7 @@ export function McpPage({
             <header className="flex shrink-0 items-start gap-3 border-b border-black/[0.06] px-4 py-3">
               <div className="min-w-0 flex-1">
                 <div className="text-[14px] font-medium text-zinc-900">导入已有配置</div>
-                <div className="mt-0.5 text-[11px] text-zinc-500">
+                <div className="mt-0.5 text-[12px] text-zinc-500">
                   从 Claude Desktop / Cursor / CodeBuddy / Codex 配置读取，导入后启用
                 </div>
               </div>
@@ -1397,15 +1397,15 @@ export function McpPage({
                     <span className="min-w-0 truncate text-[12px] font-medium text-zinc-900">
                       {source.label}
                     </span>
-                    <span className="ml-auto shrink-0 text-[10px] text-zinc-400">
+                    <span className="ml-auto shrink-0 text-[11.5px] text-zinc-400">
                       {source.servers.length} 个
                     </span>
                   </div>
-                  <div className="mt-0.5 truncate font-mono text-[10px] text-zinc-400">
+                  <div className="mt-0.5 truncate font-mono text-[11.5px] text-zinc-400">
                     {source.path}
                   </div>
                   {source.error ? (
-                    <div className="mt-1 text-[11px] text-amber-700">{source.error}</div>
+                    <div className="mt-1 text-[12px] text-amber-700">{source.error}</div>
                   ) : null}
                   <div className="mt-2 space-y-1">
                     {source.servers.map((server) => {
@@ -1413,7 +1413,7 @@ export function McpPage({
                       return (
                         <label
                           key={key}
-                          className="flex items-start gap-2 rounded-lg bg-white px-2 py-1.5 text-[11px] ring-1 ring-black/[0.05]"
+                          className="flex items-start gap-2 rounded-lg bg-white px-2 py-1.5 text-[12px] ring-1 ring-black/[0.05]"
                         >
                           <input
                             type="checkbox"
@@ -1431,16 +1431,16 @@ export function McpPage({
                               <span className="truncate font-mono text-[12px] text-zinc-900">
                                 {server.name}
                               </span>
-                              <span className="shrink-0 rounded-full bg-black/[0.05] px-1.5 py-0.5 text-[10px] text-zinc-500">
+                              <span className="shrink-0 rounded-full bg-black/[0.05] px-1.5 py-0.5 text-[11.5px] text-zinc-500">
                                 {server.transport}
                               </span>
                               {server.exists ? (
-                                <span className="shrink-0 rounded-full bg-amber-400/20 px-1.5 py-0.5 text-[10px] text-amber-800">
+                                <span className="shrink-0 rounded-full bg-amber-400/20 px-1.5 py-0.5 text-[11.5px] text-amber-800">
                                   已存在
                                 </span>
                               ) : null}
                             </span>
-                            <span className="mt-0.5 block truncate font-mono text-[10px] text-zinc-400">
+                            <span className="mt-0.5 block truncate font-mono text-[11.5px] text-zinc-400">
                               {server.command ?? server.url ?? "—"}
                               {server.envKeys.length > 0
                                 ? " · env: " + server.envKeys.join(",")
@@ -1455,7 +1455,7 @@ export function McpPage({
               ))}
             </div>
             <footer className="shrink-0 space-y-2 border-t border-black/[0.06] px-4 py-2.5">
-              <label className="flex items-start gap-2 text-[11px] leading-5 text-zinc-600">
+              <label className="flex items-start gap-2 text-[12px] leading-5 text-zinc-600">
                 <input
                   type="checkbox"
                   checked={importConfirm}
@@ -1465,7 +1465,7 @@ export function McpPage({
                 <span>我理解导入的 stdio server 会在本机执行命令，并确认来源可信。</span>
               </label>
               <div className="flex items-center justify-end gap-2">
-                <span className="mr-auto text-[11px] text-zinc-500">已选 {importCount} 个</span>
+                <span className="mr-auto text-[12px] text-zinc-500">已选 {importCount} 个</span>
                 <button
                   type="button"
                   onClick={() => setImportOpen(false)}

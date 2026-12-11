@@ -106,7 +106,7 @@ export function Sidebar({
         style={{ "--sidebar-width": sidebarWidth + "px" } as React.CSSProperties}
         className={
           "app-sidebar fixed inset-y-0 left-0 z-40 flex w-[286px] shrink-0 flex-col border-r md:relative md:z-auto md:translate-x-0 " +
-          (sidebarResizing ? "transition-none" : "transition-all duration-300 ease-out") +
+          (sidebarResizing ? "transition-none" : "transition-[width,transform] duration-300 ease-out") +
           " " +
           (rail ? "md:w-[60px]" : "md:w-[var(--sidebar-width)]") +
           " " +
@@ -212,7 +212,7 @@ export function Sidebar({
                       <span className="truncate text-[14px] font-semibold">
                         {mainBotEntry.name}
                       </span>
-                      <span className="source-chip rounded-full bg-black/[0.08] px-1.5 py-px text-[11px] text-zinc-700">
+                      <span className="source-chip rounded-full bg-black/[0.08] px-1.5 py-px text-[12px] text-zinc-700">
                         主
                       </span>
                       <UnreadBadge count={mainBotEntry.unread} />
@@ -224,7 +224,7 @@ export function Sidebar({
                       </span>
                       <span
                         title={presenceLabel(mainPresence)}
-                        className="ml-auto flex shrink-0 items-center gap-1 text-[10px] text-zinc-400 transition-opacity md:group-hover:opacity-0 md:group-focus-within:opacity-0"
+                        className="ml-auto flex shrink-0 items-center gap-1 text-[11.5px] text-zinc-500 transition-opacity md:group-hover:opacity-0 md:group-focus-within:opacity-0"
                       >
                         <span
                           className={
@@ -250,7 +250,7 @@ export function Sidebar({
                     </button>
                   </div>
                 </div>
-                <div className="mt-2 flex items-center gap-2 text-[11px] text-zinc-500">
+                <div className="mt-2 flex items-center gap-2 text-[12px] text-zinc-500">
                   {mainBotEntry.currentActivity ? (
                     <span className="min-w-0 flex-1 truncate text-zinc-600">
                       · {mainBotEntry.currentActivity.title}
@@ -277,7 +277,7 @@ export function Sidebar({
                     (otherCollapsed ? "-rotate-90" : "")
                   }
                 />
-                <span className="truncate text-[12px] font-medium tracking-[0.08em] text-zinc-500">
+                <span className="truncate text-[12px] font-medium text-zinc-500">
                   {hasBotGroups
                     ? `其他 Bot · ${otherBots.length}（${botGroupCount} 组）`
                     : `其他 Bot · ${otherBots.length}`}
@@ -304,6 +304,7 @@ export function Sidebar({
                 value={botSearch}
                 onChange={(event) => setBotSearch(event.target.value)}
                 placeholder="搜索 Bot…"
+                aria-label="搜索 Bot"
                 spellCheck={false}
                 className="field h-8 w-full rounded-lg border border-black/[0.08] bg-white pl-8 pr-7 text-[12px] text-zinc-800 placeholder:text-zinc-400 focus:outline-none"
               />
@@ -361,10 +362,10 @@ export function Sidebar({
                                 (groupCollapsed ? "-rotate-90" : "")
                               }
                             />
-                            <span className="min-w-0 flex-1 truncate text-[11px] font-medium text-zinc-600">
+                            <span className="min-w-0 flex-1 truncate text-[12px] font-medium text-zinc-600">
                               {group}
                             </span>
-                            <span className="shrink-0 rounded-full bg-black/[0.04] px-1.5 py-px text-[10px] text-zinc-500">
+                            <span className="shrink-0 rounded-full bg-black/[0.04] px-1.5 py-px text-[11.5px] text-zinc-500">
                               {items.length} 个
                             </span>
                           </button>
@@ -427,7 +428,7 @@ export function Sidebar({
                 <SettingsIcon size={14} />
               </span>
               <span className="min-w-0 flex-1 truncate text-[13px] text-zinc-700">全局设置</span>
-              <span className="text-[11px] text-zinc-500">›</span>
+              <span className="text-[12px] text-zinc-500">›</span>
             </button>
           )}
         </div>

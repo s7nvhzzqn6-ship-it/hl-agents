@@ -82,10 +82,7 @@ function Switch({
       }
     >
       <span
-        className={
-          "absolute top-1 h-5 w-5 rounded-full bg-white shadow transition-all " +
-          (checked ? "left-6" : "left-1")
-        }
+        className="absolute top-1 h-5 w-5 rounded-full bg-white shadow"
       />
     </button>
   );
@@ -302,7 +299,7 @@ function TaskEditor({
               placeholder="到点后发给 Bot 的指令…"
               className="w-full resize-y rounded-xl border border-black/[0.09] p-3 text-[13px] leading-6 focus:border-black/20 focus:outline-none"
             />
-            <span className="mt-1 block text-right text-[10px] text-zinc-400">{prompt.length}/2000</span>
+            <span className="mt-1 block text-right text-[11.5px] text-zinc-400">{prompt.length}/2000</span>
           </label>
           )}
 
@@ -315,7 +312,7 @@ function TaskEditor({
                 {initial?.botId && initial.botId !== botId ? "（沿用原 Bot）" : "（当前 Bot）"}
               </span>
             </p>
-            <span className="mt-1.5 block text-[11px] text-zinc-400">
+            <span className="mt-1.5 block text-[12px] text-zinc-400">
               模型：{model || "未配置"} · 跟随 Bot 配置，任务不单独覆盖模型
             </span>
           </div>
@@ -334,7 +331,7 @@ function TaskEditor({
                         : [...current, { type: "desktop" }],
                     )
                   }
-                  className="rounded-lg bg-white px-2 py-1 text-[11px] text-zinc-700 ring-1 ring-black/10"
+                  className="rounded-lg bg-white px-2 py-1 text-[12px] text-zinc-700 ring-1 ring-black/10"
                 >
                   + 桌面通知
                 </button>
@@ -352,20 +349,20 @@ function TaskEditor({
                     ])
                   }
                   disabled={!connectorId.trim() || !connectorTool.trim()}
-                  className="rounded-lg bg-white px-2 py-1 text-[11px] text-zinc-700 ring-1 ring-black/10 disabled:opacity-40"
+                  className="rounded-lg bg-white px-2 py-1 text-[12px] text-zinc-700 ring-1 ring-black/10 disabled:opacity-40"
                 >
                   + 连接器推送
                 </button>
               </div>
             </div>
             {channels.length === 0 ? (
-              <p className="text-[11px] text-zinc-400">未配置时只保留应用内运行记录</p>
+              <p className="text-[12px] text-zinc-400">未配置时只保留应用内运行记录</p>
             ) : (
               <ul className="space-y-1.5">
                 {channels.map((channel, index) => (
                   <li
                     key={index}
-                    className="flex items-center gap-2 rounded-lg bg-white px-2.5 py-1.5 text-[11px] text-zinc-600"
+                    className="flex items-center gap-2 rounded-lg bg-white px-2.5 py-1.5 text-[12px] text-zinc-600"
                   >
                     <span className="min-w-0 flex-1 truncate">
                       {channel.type === "desktop"
@@ -388,24 +385,27 @@ function TaskEditor({
             <div className="mt-2 grid grid-cols-1 gap-2 sm:grid-cols-3">
               <input
                 value={connectorId}
+                aria-label="连接器 id"
                 onChange={(event) => setConnectorId(event.target.value)}
                 placeholder="连接器 id"
-                className="h-8 rounded-lg border border-black/[0.09] bg-white px-2 text-[11px]"
+                className="h-8 rounded-lg border border-black/[0.09] bg-white px-2 text-[12px]"
               />
               <input
                 value={connectorTool}
+                aria-label="工具名"
                 onChange={(event) => setConnectorTool(event.target.value)}
                 placeholder="工具名"
-                className="h-8 rounded-lg border border-black/[0.09] bg-white px-2 text-[11px]"
+                className="h-8 rounded-lg border border-black/[0.09] bg-white px-2 text-[12px]"
               />
               <input
                 value={connectorMessage}
+                aria-label="消息模板"
                 onChange={(event) => setConnectorMessage(event.target.value)}
                 placeholder="消息模板"
-                className="h-8 rounded-lg border border-black/[0.09] bg-white px-2 text-[11px]"
+                className="h-8 rounded-lg border border-black/[0.09] bg-white px-2 text-[12px]"
               />
             </div>
-            <p className="mt-1.5 text-[10px] text-zinc-400">
+            <p className="mt-1.5 text-[11.5px] text-zinc-400">
               支持变量：{'{{task.name}}'}、{'{{run.status}}'}、{'{{run.summary}}'}、{'{{run.error}}'}；密钥请存在保险库，并在连接器通道的 secrets 中声明字段。
             </p>
           </div>
@@ -468,7 +468,7 @@ function TaskEditor({
                   />
                 </label>
               </div>
-              <p className="text-[11px] text-zinc-400">
+              <p className="text-[12px] text-zinc-400">
                 路径需在 Bot 工作区内；Windows/macOS 支持目录递归，Linux 仅监视指定目录本身。
               </p>
             </div>
@@ -514,7 +514,7 @@ function TaskEditor({
                   placeholder="0 9 * * 1-5"
                   className="h-10 w-full rounded-xl border border-black/[0.09] px-3 font-mono text-[13px] focus:border-black/20 focus:outline-none"
                 />
-                <span className="mt-1 block text-[11px] text-zinc-400">
+                <span className="mt-1 block text-[12px] text-zinc-400">
                   {preview.length > 0
                     ? "接下来：" + preview.map((value) => new Date(value).toLocaleString("zh-CN")).join("、")
                     : "例如 0 9 * * 1-5 表示工作日每天 09:00"}
@@ -556,7 +556,7 @@ function TaskEditor({
                 onChange={(event) => setEndDate(event.target.value)}
                 className="h-10 w-full rounded-xl border border-black/[0.09] px-2 text-[13px] focus:outline-none"
               />
-              <span className="mt-1 block text-[10px] text-zinc-400">留空表示长期有效</span>
+              <span className="mt-1 block text-[11.5px] text-zinc-400">留空表示长期有效</span>
             </label>
           </div>
           ) : null}
@@ -693,7 +693,7 @@ export function ScheduledTasksPage({
         </button>
         <div className="min-w-0 flex-1">
           <h1 className="text-[15px] font-semibold text-zinc-900">定时任务</h1>
-          <p className="truncate text-[11px] text-zinc-500">到点自动交给主助手执行，支持 cron、文件变化与 webhook 触发</p>
+          <p className="truncate text-[12px] text-zinc-500">到点自动交给主助手执行，支持 cron、文件变化与 webhook 触发</p>
         </div>
         <button
           type="button"
@@ -752,7 +752,7 @@ export function ScheduledTasksPage({
       {webhookHint ? (
         <div className="mx-5 mt-3 flex flex-wrap items-center gap-2 rounded-xl border border-amber-200 bg-amber-50 px-3 py-2 text-[12px] text-amber-900">
           <span className="font-medium">Webhook 地址（token 仅显示一次，请立即复制）：</span>
-          <code className="min-w-0 flex-1 truncate font-mono text-[11px]">
+          <code className="min-w-0 flex-1 truncate font-mono text-[12px]">
             {window.location.origin}/api/triggers/webhook/{webhookHint.id}?token={webhookHint.token}
           </code>
           <button
@@ -765,7 +765,7 @@ export function ScheduledTasksPage({
                 .catch(() => undefined);
               setWebhookHint(null);
             }}
-            className="rounded-lg bg-amber-900 px-2.5 py-1 text-[11px] text-white"
+            className="rounded-lg bg-amber-900 px-2.5 py-1 text-[12px] text-white"
           >
             复制并关闭
           </button>
@@ -810,6 +810,7 @@ export function ScheduledTasksPage({
                 />
                 <input
                   value={search}
+                  aria-label="搜索任务"
                   onChange={(event) => setSearch(event.target.value)}
                   placeholder="搜索任务…"
                   className="h-8 w-full rounded-lg border border-black/[0.08] bg-white pl-7 pr-2 text-[12px] focus:border-black/20 focus:outline-none"
@@ -821,7 +822,7 @@ export function ScheduledTasksPage({
               <div className="rounded-2xl border border-dashed border-black/10 bg-white px-4 py-14 text-center">
                 <ClockIcon size={24} className="mx-auto text-zinc-300" />
                 <p className="mt-3 text-[13px] text-zinc-600">还没有定时任务</p>
-                <p className="mt-1 text-[11px] text-zinc-400">新建一个任务，让它到点自动执行</p>
+                <p className="mt-1 text-[12px] text-zinc-400">新建一个任务，让它到点自动执行</p>
               </div>
             ) : (
               filtered.map((task) => (
@@ -834,13 +835,13 @@ export function ScheduledTasksPage({
                     <div className="min-w-0 flex-1">
                       <div className="flex items-center gap-2">
                         <h2 className="truncate text-[14px] font-semibold text-zinc-900">{task.name}</h2>
-                        <span className="shrink-0 rounded-full bg-black/[0.05] px-2 py-px text-[10px] text-zinc-600">
+                        <span className="shrink-0 rounded-full bg-black/[0.05] px-2 py-px text-[11.5px] text-zinc-600">
                           {task.workflowId
                             ? "工作流"
                             : botNames.get(task.botId ?? "") ?? task.botId ?? "未知 Bot"}
                         </span>
                         {runningIds.has(task.id) ? (
-                          <span className="shrink-0 rounded-full bg-sky-500/10 px-2 py-px text-[10px] text-sky-700">
+                          <span className="shrink-0 rounded-full bg-sky-500/10 px-2 py-px text-[11.5px] text-sky-700">
                             运行中
                           </span>
                         ) : null}
@@ -848,7 +849,7 @@ export function ScheduledTasksPage({
                       <p className="mt-1 line-clamp-2 text-[12px] leading-5 text-zinc-500">
                         {task.prompt ?? (task.workflowId ? "触发工作流：" + task.workflowId : "")}
                       </p>
-                      <div className="mt-3 flex flex-wrap items-center gap-x-4 gap-y-1 text-[11px] text-zinc-500">
+                      <div className="mt-3 flex flex-wrap items-center gap-x-4 gap-y-1 text-[12px] text-zinc-500">
                         {task.trigger ? (
                           <span className="inline-flex items-center gap-1">
                             <ClockIcon size={12} />
@@ -890,7 +891,7 @@ export function ScheduledTasksPage({
                             }
                           })
                         }
-                        className="inline-flex h-7 items-center gap-1 rounded-lg px-2 text-[11px] text-zinc-600 hover:bg-black/[0.05] disabled:opacity-40"
+                        className="inline-flex h-7 items-center gap-1 rounded-lg px-2 text-[12px] text-zinc-600 hover:bg-black/[0.05] disabled:opacity-40"
                       >
                         轮换 Token
                       </button>
@@ -900,7 +901,7 @@ export function ScheduledTasksPage({
                       disabled={busy}
                       onClick={() => void act(() => api.scheduledTaskRunNow(task.id))}
                       data-testid="scheduled-task-run-now"
-                      className="inline-flex h-7 items-center gap-1 rounded-lg px-2 text-[11px] text-zinc-600 hover:bg-black/[0.05] disabled:opacity-40"
+                      className="inline-flex h-7 items-center gap-1 rounded-lg px-2 text-[12px] text-zinc-600 hover:bg-black/[0.05] disabled:opacity-40"
                     >
                       <PlayIcon size={11} />
                       立即运行
@@ -909,7 +910,7 @@ export function ScheduledTasksPage({
                       type="button"
                       disabled={busy}
                       onClick={() => setEditing(task)}
-                      className="inline-flex h-7 items-center gap-1 rounded-lg px-2 text-[11px] text-zinc-600 hover:bg-black/[0.05] disabled:opacity-40"
+                      className="inline-flex h-7 items-center gap-1 rounded-lg px-2 text-[12px] text-zinc-600 hover:bg-black/[0.05] disabled:opacity-40"
                     >
                       <PencilIcon size={11} />
                       编辑
@@ -922,7 +923,7 @@ export function ScheduledTasksPage({
                           void act(() => api.scheduledTaskDelete(task.id));
                         }
                       }}
-                      className="inline-flex h-7 items-center gap-1 rounded-lg px-2 text-[11px] text-zinc-500 hover:bg-rose-500/10 hover:text-rose-700 disabled:opacity-40"
+                      className="inline-flex h-7 items-center gap-1 rounded-lg px-2 text-[12px] text-zinc-500 hover:bg-rose-500/10 hover:text-rose-700 disabled:opacity-40"
                     >
                       <TrashIcon size={11} />
                       删除
@@ -937,7 +938,7 @@ export function ScheduledTasksPage({
             {(view?.runs ?? []).length === 0 ? (
               <div className="rounded-2xl border border-dashed border-black/10 bg-white px-4 py-14 text-center">
                 <p className="text-[13px] text-zinc-600">还没有运行记录</p>
-                <p className="mt-1 text-[11px] text-zinc-400">任务到点执行或点击「立即运行」后会出现在这里</p>
+                <p className="mt-1 text-[12px] text-zinc-400">任务到点执行或点击「立即运行」后会出现在这里</p>
               </div>
             ) : (
               (view?.runs ?? []).map((run) => {
@@ -946,14 +947,14 @@ export function ScheduledTasksPage({
                   <article key={run.id} className="rounded-xl border border-black/[0.06] bg-white px-4 py-3">
                     <div className="flex items-center gap-2">
                       <span className="min-w-0 flex-1 truncate text-[13px] font-medium">{run.taskName}</span>
-                      <span className="shrink-0 text-[11px] text-zinc-400">
+                      <span className="shrink-0 text-[12px] text-zinc-400">
                         {botNames.get(run.botId) ?? run.botId}
                       </span>
-                      <span className={`shrink-0 rounded-full px-2 py-px text-[10px] ${meta.chip}`}>
+                      <span className={`shrink-0 rounded-full px-2 py-px text-[11.5px] ${meta.chip}`}>
                         {meta.label}
                       </span>
                     </div>
-                    <p className="mt-1 text-[11px] text-zinc-400">
+                    <p className="mt-1 text-[12px] text-zinc-400">
                       {new Date(run.startedAt).toLocaleString("zh-CN")}
                       {run.endedAt ? ` · 耗时 ${Math.max(0, Math.round((run.endedAt - run.startedAt) / 1000))} 秒` : ""}
                       {run.delayedByMs ? ` · ${delayLabel(run.delayedByMs)}` : ""}
@@ -964,7 +965,7 @@ export function ScheduledTasksPage({
                       </p>
                     ) : null}
                     {run.error ? (
-                      <p className="mt-1.5 text-[11px] text-rose-600">
+                      <p className="mt-1.5 text-[12px] text-rose-600">
                         {run.error === "MISSED_WINDOW"
                           ? "超过 24 小时补跑窗口，本次触发未执行"
                           : run.error}

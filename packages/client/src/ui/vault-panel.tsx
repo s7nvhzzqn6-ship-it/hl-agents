@@ -501,7 +501,7 @@ export function VaultPage({
             <div className="min-w-0 flex-1 basis-full sm:basis-auto">
               <div className="flex flex-wrap items-center gap-2">
                 <h1 className="text-[18px] font-semibold tracking-tight text-zinc-900">保管库</h1>
-                <span className="rounded-full bg-black/[0.05] px-2 py-0.5 text-[11px] text-zinc-600">
+                <span className="rounded-full bg-black/[0.05] px-2 py-0.5 text-[12px] text-zinc-600">
                   {items.length} 条
                 </span>
                 {proposals.length > 0 ? (
@@ -513,7 +513,7 @@ export function VaultPage({
                       setSelectedId(null);
                       setMobilePane("list");
                     }}
-                    className="rounded-full bg-amber-500/10 px-2 py-0.5 text-[11px] text-amber-700 transition hover:bg-amber-500/15"
+                    className="rounded-full bg-amber-500/10 px-2 py-0.5 text-[12px] text-amber-700 transition hover:bg-amber-500/15"
                   >
                     {proposals.length} 条待确认
                   </button>
@@ -548,7 +548,7 @@ export function VaultPage({
               type="button"
               onClick={() => setKindFilter("all")}
               className={
-                "rounded-full border px-2.5 py-1 text-[11px] transition " +
+                "rounded-full border px-2.5 py-1 text-[12px] transition " +
                 (kindFilter === "all"
                   ? "border-black/15 bg-black/[0.07] font-medium text-zinc-900"
                   : "border-black/[0.07] text-zinc-600 hover:bg-black/[0.03]")
@@ -563,7 +563,7 @@ export function VaultPage({
                 title={KIND_META[kind].hint}
                 onClick={() => setKindFilter(kind)}
                 className={
-                  "flex items-center gap-1.5 rounded-full border px-2.5 py-1 text-[11px] transition " +
+                  "flex items-center gap-1.5 rounded-full border px-2.5 py-1 text-[12px] transition " +
                   (kindFilter === kind
                     ? "border-black/15 bg-black/[0.07] font-medium text-zinc-900"
                     : "border-black/[0.07] text-zinc-600 hover:bg-black/[0.03]")
@@ -574,7 +574,7 @@ export function VaultPage({
                 <span className="tabular-nums opacity-60">{counts[kind]}</span>
               </button>
             ))}
-            <span className="ml-auto text-[11px] text-zinc-500">
+            <span className="ml-auto text-[12px] text-zinc-500">
               敏感字段需点「显示」才会解密，取用会记审计
             </span>
           </div>
@@ -614,7 +614,7 @@ export function VaultPage({
                     </button>
                   ) : null}
                 </div>
-                <label className="flex items-center gap-1.5 text-[10.5px] text-zinc-500">
+                <label className="flex items-center gap-1.5 text-[11.5px] text-zinc-500">
                   共 {filtered.length} 条
                   {kindFilter === "all" ? "" : " · " + KIND_META[kindFilter].label}
                 </label>
@@ -652,13 +652,13 @@ export function VaultPage({
                             <span className="min-w-0 flex-1 truncate text-[12px] font-medium text-zinc-900">
                               {proposal.title}
                             </span>
-                            <span className="shrink-0 text-[10px] text-zinc-400">
+                            <span className="shrink-0 text-[11.5px] text-zinc-400">
                               {KIND_META[proposal.kind].label}
                             </span>
                           </div>
                           <div className="mt-1 space-y-0.5">
                             {proposal.fields.map((field) => (
-                              <div key={field.key} className="flex gap-1.5 text-[10.5px]">
+                              <div key={field.key} className="flex gap-1.5 text-[11.5px]">
                                 <span className="w-14 shrink-0 truncate text-zinc-400">
                                   {field.label}
                                 </span>
@@ -673,7 +673,7 @@ export function VaultPage({
                               type="button"
                               onClick={() => void acceptProposal(proposal.id)}
                               disabled={busy}
-                              className="flex h-7 flex-1 items-center justify-center gap-1 rounded-md bg-zinc-900 text-[11px] font-medium text-white transition hover:bg-zinc-700 disabled:opacity-40"
+                              className="flex h-7 flex-1 items-center justify-center gap-1 rounded-md bg-zinc-900 text-[12px] font-medium text-white transition hover:bg-zinc-700 disabled:opacity-40"
                             >
                               <CheckIcon size={11} />
                               确认保存
@@ -682,7 +682,7 @@ export function VaultPage({
                               type="button"
                               onClick={() => void rejectProposal(proposal.id)}
                               disabled={busy}
-                              className="h-7 rounded-md border border-black/10 bg-white px-2 text-[11px] text-zinc-600 transition hover:bg-black/[0.04] disabled:opacity-40"
+                              className="h-7 rounded-md border border-black/10 bg-white px-2 text-[12px] text-zinc-600 transition hover:bg-black/[0.04] disabled:opacity-40"
                             >
                               忽略
                             </button>
@@ -740,12 +740,12 @@ export function VaultPage({
                       <div className="mt-1 flex items-center gap-1.5">
                         <span
                           className={
-                            "rounded-full px-1.5 py-px text-[10px] " + KIND_META[item.kind].chip
+                            "rounded-full px-1.5 py-px text-[11.5px] " + KIND_META[item.kind].chip
                           }
                         >
                           {KIND_META[item.kind].label}
                         </span>
-                        <span className="min-w-0 flex-1 truncate text-[10px] text-zinc-500">
+                        <span className="min-w-0 flex-1 truncate text-[11.5px] text-zinc-500">
                           {item.fields
                             .filter((field) => !field.secret && field.value)
                             .map((field) => field.value)
@@ -798,7 +798,7 @@ export function VaultPage({
                     </button>
                     <span
                       className={
-                        "flex items-center gap-1 rounded-full px-1.5 py-px text-[10px] " +
+                        "flex items-center gap-1 rounded-full px-1.5 py-px text-[11.5px] " +
                         KIND_META[selected.kind].chip
                       }
                     >
@@ -808,7 +808,7 @@ export function VaultPage({
                     {selected.tags?.map((tag) => (
                       <span
                         key={tag}
-                        className="rounded-md bg-black/[0.04] px-1.5 py-0.5 text-[10.5px] text-zinc-600"
+                        className="rounded-md bg-black/[0.04] px-1.5 py-0.5 text-[11.5px] text-zinc-600"
                       >
                         # {tag}
                       </span>
@@ -817,14 +817,14 @@ export function VaultPage({
                       <button
                         type="button"
                         onClick={() => void copy("ref", selected.ref)}
-                        className="h-7 rounded-lg border border-black/10 px-2 text-[11px] text-zinc-700 transition hover:bg-black/[0.04]"
+                        className="h-7 rounded-lg border border-black/10 px-2 text-[12px] text-zinc-700 transition hover:bg-black/[0.04]"
                       >
                         {copied === "ref" ? "已复制" : "复制引用"}
                       </button>
                       <button
                         type="button"
                         onClick={startEdit}
-                        className="h-7 rounded-lg border border-black/10 px-2 text-[11px] text-zinc-700 transition hover:bg-black/[0.04]"
+                        className="h-7 rounded-lg border border-black/10 px-2 text-[12px] text-zinc-700 transition hover:bg-black/[0.04]"
                       >
                         编辑
                       </button>
@@ -832,7 +832,7 @@ export function VaultPage({
                         type="button"
                         onClick={() => void remove()}
                         disabled={busy}
-                        className="h-7 rounded-lg border border-black/10 px-2 text-[11px] text-rose-600 transition hover:bg-rose-500/10 disabled:opacity-40"
+                        className="h-7 rounded-lg border border-black/10 px-2 text-[12px] text-rose-600 transition hover:bg-rose-500/10 disabled:opacity-40"
                       >
                         删除
                       </button>
@@ -844,7 +844,7 @@ export function VaultPage({
                       <h2 className="text-[20px] font-semibold tracking-tight text-zinc-900">
                         {selected.title}
                       </h2>
-                      <div className="mt-1 flex flex-wrap items-center gap-x-2 gap-y-1 text-[10.5px] text-zinc-500">
+                      <div className="mt-1 flex flex-wrap items-center gap-x-2 gap-y-1 text-[11.5px] text-zinc-500">
                         <code className="font-mono">{selected.id}</code>
                         <span>·</span>
                         <span>{formatFull(selected.updatedAt)} 更新</span>
@@ -866,7 +866,7 @@ export function VaultPage({
                               className="flex items-start gap-2 rounded-xl bg-black/[0.025] px-3 py-2"
                             >
                               <div className="min-w-0 flex-1">
-                                <div className="flex items-center gap-1 text-[10.5px] text-zinc-400">
+                                <div className="flex items-center gap-1 text-[11.5px] text-zinc-400">
                                   {field.secret ? <LockIcon size={9} /> : null}
                                   {field.label}
                                 </div>
@@ -909,11 +909,11 @@ export function VaultPage({
 
                       {selected.allowedHosts?.length ? (
                         <div className="mt-4 flex flex-wrap items-center gap-1.5 border-t border-black/[0.06] pt-3">
-                          <span className="text-[10.5px] text-zinc-400">可用目标域</span>
+                          <span className="text-[11.5px] text-zinc-400">可用目标域</span>
                           {selected.allowedHosts.map((host) => (
                             <code
                               key={host}
-                              className="rounded bg-black/[0.04] px-1.5 py-0.5 font-mono text-[10px] text-zinc-600"
+                              className="rounded bg-black/[0.04] px-1.5 py-0.5 font-mono text-[11.5px] text-zinc-600"
                             >
                               {host}
                             </code>
@@ -922,11 +922,11 @@ export function VaultPage({
                       ) : null}
 
                       <div className="mt-4 rounded-xl border border-black/[0.06] bg-black/[0.02] px-3 py-2.5">
-                        <div className="flex items-center gap-1.5 text-[11px] font-medium text-zinc-700">
+                        <div className="flex items-center gap-1.5 text-[12px] font-medium text-zinc-700">
                           <SparkleIcon size={11} className="text-zinc-500" />
                           在对话里怎么用
                         </div>
-                        <p className="mt-1 text-[10.5px] leading-4 text-zinc-500">
+                        <p className="mt-1 text-[11.5px] leading-4 text-zinc-500">
                           直接说「用保管库里的『{selected.title}』登录」，Bot 会先用 vault_list 找到字段引用，
                           再用 http_request 注入 header/body/query；它看不到明文，也不会把密码写进记忆。
                         </p>
@@ -949,7 +949,7 @@ export function VaultPage({
                         key={kind}
                         type="button"
                         onClick={() => startNew(kind)}
-                        className="flex items-center gap-1 rounded-full border border-black/10 px-2.5 py-1 text-[11px] text-zinc-600 transition hover:bg-black/[0.04]"
+                        className="flex items-center gap-1 rounded-full border border-black/10 px-2.5 py-1 text-[12px] text-zinc-600 transition hover:bg-black/[0.04]"
                       >
                         <PlusIcon size={10} />
                         {KIND_META[kind].label}

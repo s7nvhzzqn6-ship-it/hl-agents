@@ -84,7 +84,7 @@ function InlineMedia({
           onError={() => setBroken(true)}
           className="block max-h-[420px] max-w-full rounded-xl bg-black shadow-sm"
         />
-        <span className="mt-1 block truncate text-[11px] text-zinc-500" title={path}>
+        <span className="mt-1 block truncate text-[12px] text-zinc-500" title={path}>
           {name}
         </span>
       </span>
@@ -420,7 +420,7 @@ export function CreateBotDialog({
                 </div>
               ) : null}
             </div>
-            <p className="mt-1.5 text-center text-[11px] leading-4 text-zinc-500">
+            <p className="mt-1.5 text-center text-[12px] leading-4 text-zinc-500">
               选择已有分组，或输入新名字；留空则未分组。
             </p>
           </div>
@@ -607,7 +607,7 @@ function DelegationThread({
                   {message ? (
                     <div className={"max-w-[88%] " + bubble}>{message}</div>
                   ) : (
-                    <span className="rounded-full bg-black/[0.04] px-2 py-0.5 text-[10px] text-zinc-500">
+                    <span className="rounded-full bg-black/[0.04] px-2 py-0.5 text-[11.5px] text-zinc-500">
                       后台委派
                     </span>
                   )}
@@ -621,17 +621,17 @@ function DelegationThread({
                     working={turn.status === "running"}
                   />
                   <div className="min-w-0 flex-1">
-                    <div className="mb-1 flex flex-wrap items-center gap-1.5 text-[10px] text-zinc-500">
+                    <div className="mb-1 flex flex-wrap items-center gap-1.5 text-[11.5px] text-zinc-500">
                       <span>{target.name}</span>
                       <span>·</span>
                       <span>{formatClock(turn.startedAt)}</span>
                       {turn.status === "running" ? (
-                        <span className="rounded-full bg-amber-500/10 px-1.5 py-px text-[10px] text-amber-700">
+                        <span className="rounded-full bg-amber-500/10 px-1.5 py-px text-[11.5px] text-amber-700">
                           处理中
                         </span>
                       ) : null}
                       {failed ? (
-                        <span className="rounded-full bg-rose-500/10 px-1.5 py-px text-[10px] text-rose-600">
+                        <span className="rounded-full bg-rose-500/10 px-1.5 py-px text-[11.5px] text-rose-600">
                           {turn.errorCode ?? "失败"}
                         </span>
                       ) : null}
@@ -660,14 +660,14 @@ function DelegationThread({
                   size={20}
                 />
                 <div className="min-w-0 flex-1">
-                  <div className="mb-1 flex flex-wrap items-center gap-1.5 text-[10px] text-zinc-500">
+                  <div className="mb-1 flex flex-wrap items-center gap-1.5 text-[11.5px] text-zinc-500">
                     <span>{target.name}</span>
                     <span>·</span>
                     <span>委托给我</span>
                     <span>·</span>
                     <span>{formatClock(turn.startedAt)}</span>
                     {failed ? (
-                      <span className="rounded-full bg-rose-500/10 px-1.5 py-px text-[10px] text-rose-600">
+                      <span className="rounded-full bg-rose-500/10 px-1.5 py-px text-[11.5px] text-rose-600">
                         {turn.errorCode ?? "失败"}
                       </span>
                     ) : null}
@@ -692,7 +692,7 @@ function DelegationThread({
               {activeText ? (
                 <div className={"max-w-[88%] " + bubble}>{activeText}</div>
               ) : (
-                <span className="rounded-full bg-black/[0.04] px-2 py-0.5 text-[10px] text-zinc-500">
+                <span className="rounded-full bg-black/[0.04] px-2 py-0.5 text-[11.5px] text-zinc-500">
                   后台委派
                 </span>
               )}
@@ -706,7 +706,7 @@ function DelegationThread({
                 working
               />
               <div className="min-w-0 flex-1">
-                <div className="mb-1 text-[10px] text-zinc-500">{target.name} · 正在处理</div>
+                <div className="mb-1 text-[11.5px] text-zinc-500">{target.name} · 正在处理</div>
                 <div className="rounded-xl bg-black/[0.03] px-3 py-2 text-[13px] leading-5 text-zinc-500">
                   正在处理新的委托…
                 </div>
@@ -725,6 +725,7 @@ function DelegationThread({
         <div className="rounded-xl bg-black/[0.03] ring-1 ring-black/[0.06] transition focus-within:ring-black/[0.16]">
           <textarea
             value={input}
+            aria-label={"继续委托给 " + target.name + " 的内容"}
             onChange={(event) => onInput(event.target.value)}
             onKeyDown={(event) => {
               if (event.key === "Enter" && !event.shiftKey && !event.nativeEvent.isComposing) {
@@ -737,12 +738,12 @@ function DelegationThread({
             className="thin-scroll max-h-24 min-h-[40px] w-full resize-none bg-transparent px-3 py-[11px] text-[13px] leading-5 text-zinc-900 placeholder:text-zinc-400 focus:outline-none"
           />
           <div className="flex items-center justify-between px-2 pb-2">
-            <span className="text-[10px] text-zinc-400">Enter 发送 · Shift+Enter 换行</span>
+            <span className="text-[11.5px] text-zinc-400">Enter 发送 · Shift+Enter 换行</span>
             <button
               type="button"
               onClick={onSend}
               disabled={!input.trim() || sending}
-              className="flex h-8 w-8 items-center justify-center rounded-full bg-zinc-900 text-white transition hover:scale-105 disabled:cursor-not-allowed disabled:opacity-30"
+              className="flex h-8 w-8 items-center justify-center rounded-full bg-zinc-900 text-white transition-colors hover:bg-zinc-800 disabled:cursor-not-allowed disabled:opacity-30"
               aria-label="发送"
             >
               <ArrowUpIcon size={13} />
@@ -856,7 +857,7 @@ export function BotPanelDialog({
                 <h3 className="truncate text-[14px] font-semibold text-zinc-900">
                   {selected.name}
                 </h3>
-                <p className="truncate text-[11px] text-zinc-500">
+                <p className="truncate text-[12px] text-zinc-500">
                   {statusLabel(selectedPhase)} · {countFor(selected.id)} 次往来
                 </p>
               </div>
@@ -890,7 +891,7 @@ export function BotPanelDialog({
             <header className="flex shrink-0 items-center justify-between gap-3 border-b border-black/[0.07] px-4 py-3 sm:px-5">
               <div className="min-w-0">
                 <h3 className="text-[15px] font-semibold text-zinc-900">Bot 面板</h3>
-                <p className="mt-0.5 truncate text-[11px] text-zinc-500">
+                <p className="mt-0.5 truncate text-[12px] text-zinc-500">
                   与其它 Bot 的委托往来 · {others.length} 个
                 </p>
               </div>
@@ -935,11 +936,11 @@ export function BotPanelDialog({
                         <span className="min-w-0 flex-1 truncate text-[13px] font-medium text-zinc-900">
                           {bot.name}
                         </span>
-                        <span className="shrink-0 text-[10px] text-zinc-400">
+                        <span className="shrink-0 text-[11.5px] text-zinc-400">
                           {lastAtOf(bot.id)}
                         </span>
                       </span>
-                      <span className="mt-0.5 block truncate text-[11px] text-zinc-500">
+                      <span className="mt-0.5 block truncate text-[12px] text-zinc-500">
                         {statusLabel(phase)}
                         {count > 0 ? " · " + count + " 次往来" : ""}
                       </span>
@@ -1062,7 +1063,7 @@ function TurnBlockView({
                   <button
                     type="button"
                     onClick={() => setEditing(false)}
-                    className="h-7 rounded-lg bg-black/[0.05] px-2.5 text-[11px] text-zinc-600 transition hover:bg-black/[0.09]"
+                    className="h-7 rounded-lg bg-black/[0.05] px-2.5 text-[12px] text-zinc-600 transition hover:bg-black/[0.09]"
                   >
                     取消
                   </button>
@@ -1073,7 +1074,7 @@ function TurnBlockView({
                       onEdit(turn, editDraft.trim());
                       setEditing(false);
                     }}
-                    className="h-7 rounded-lg bg-zinc-900 px-2.5 text-[11px] font-medium text-white transition hover:bg-zinc-800 disabled:opacity-40"
+                    className="h-7 rounded-lg bg-zinc-900 px-2.5 text-[12px] font-medium text-white transition hover:bg-zinc-800 disabled:opacity-40"
                   >
                     重新发送
                   </button>
@@ -1093,14 +1094,14 @@ function TurnBlockView({
               </div>
             ) : null}
             {turn.forwardedTo ? (
-              <span className="rounded-full border border-black/[0.14] bg-black/[0.07] px-2 py-0.5 text-[11px] text-zinc-800">
+              <span className="rounded-full border border-black/[0.14] bg-black/[0.07] px-2 py-0.5 text-[12px] text-zinc-800">
                 转发给 {forwardedName ?? turn.forwardedTo}
               </span>
             ) : null}
           </div>
           {(turn.userMessages ?? []).map((message) => (
             <div key={message.id} className="flex flex-col items-end gap-1">
-              <span className="text-[10px] text-zinc-500">
+              <span className="text-[11.5px] text-zinc-500">
                 插话 · {formatClock(message.createdAt)}
               </span>
               <div className="user-bubble max-w-[85%] whitespace-pre-wrap px-4 py-2.5 text-[16px] leading-7 ring-1 ring-black/[0.05]">
@@ -1128,7 +1129,7 @@ function TurnBlockView({
             </div>
             <span
               className={
-                "shrink-0 rounded-full px-2 py-0.5 text-[11px] " +
+                "shrink-0 rounded-full px-2 py-0.5 text-[12px] " +
                 (failed
                   ? "bg-rose-500/10 text-rose-600"
                   : streaming
@@ -1151,7 +1152,7 @@ function TurnBlockView({
             </p>
           )}
           <div className="mt-2 flex items-center justify-between gap-3">
-            <span className="truncate text-[10.5px] text-zinc-400">
+            <span className="truncate text-[11.5px] text-zinc-400">
               {formatClock(turn.startedAt)}
               {duration ? ` · 用时 ${duration}` : ""}
             </span>
@@ -1183,7 +1184,7 @@ function TurnBlockView({
             <span className="text-zinc-700">·</span>
             <span>{formatClock(turn.startedAt)}</span>
             {turn.queued ? (
-              <span className="rounded-full bg-black/[0.06] px-1.5 py-0.5 text-[11px] text-zinc-600">
+              <span className="rounded-full bg-black/[0.06] px-1.5 py-0.5 text-[12px] text-zinc-600">
                 排队中
               </span>
             ) : null}
@@ -1194,7 +1195,7 @@ function TurnBlockView({
               <button
                 type="button"
                 onClick={() => onSpeak(replyText)}
-                className="flex h-5 items-center rounded px-1.5 text-[11px] text-zinc-500 transition hover:bg-black/[0.045] hover:text-zinc-700"
+                className="flex h-6 items-center rounded px-2 text-[12px] text-zinc-600 transition hover:bg-black/[0.045] hover:text-zinc-800"
               >
                 朗读
               </button>
@@ -1204,7 +1205,7 @@ function TurnBlockView({
               <button
                 type="button"
                 onClick={() => setDetailsOpen(true)}
-                className="flex h-5 items-center rounded px-1.5 text-[11px] text-zinc-500 transition hover:bg-black/[0.045] hover:text-zinc-700"
+                className="flex h-6 items-center rounded px-2 text-[12px] text-zinc-600 transition hover:bg-black/[0.045] hover:text-zinc-800"
               >
                 执行详情
               </button>
@@ -1238,14 +1239,14 @@ function TurnBlockView({
           {streaming && turn.tools.length > 0 && !turn.queued ? (
             <div className="mt-2" aria-label="执行进度">
               <div className="mb-1.5 flex items-center justify-between gap-3">
-                <span className="text-[10px] uppercase tracking-[0.12em] text-zinc-400">
+                <span className="text-[11.5px] text-zinc-400">
                   执行进度 · {turn.tools.length} 次调用
                 </span>
                 {active && onStop ? (
                   <button
                     type="button"
                     onClick={onStop}
-                    className="rounded-full border border-black/[0.08] px-2 py-0.5 text-[11px] text-zinc-500 transition hover:border-black/20 hover:text-zinc-800"
+                    className="rounded-full border border-black/[0.08] px-2 py-0.5 text-[12px] text-zinc-500 transition hover:border-black/20 hover:text-zinc-800"
                   >
                     停止本轮
                   </button>
@@ -1259,7 +1260,7 @@ function TurnBlockView({
                     <div
                       key={tool.callId}
                       className={
-                        "rounded-lg border px-2.5 py-1.5 text-[11px] " +
+                        "rounded-lg border px-2.5 py-1.5 text-[12px] " +
                         (running
                           ? "border-amber-500/30 bg-amber-500/[0.05]"
                           : "border-black/[0.06] bg-black/[0.02]")
@@ -1287,7 +1288,7 @@ function TurnBlockView({
                         </span>
                       </div>
                       {resultLine && !running ? (
-                        <div className="mt-1 flex items-start gap-1.5 pl-5 text-[10.5px] leading-4 text-zinc-400">
+                        <div className="mt-1 flex items-start gap-1.5 pl-5 text-[11.5px] leading-4 text-zinc-400">
                           <span className="shrink-0">↳</span>
                           <span className="min-w-0 flex-1 truncate" title={tool.preview}>
                             {resultLine}
@@ -1301,7 +1302,7 @@ function TurnBlockView({
             </div>
           ) : null}
 
-          <div className="mt-2.5 flex flex-wrap items-center gap-x-2 gap-y-1 text-[11px] text-zinc-500">
+          <div className="mt-2.5 flex flex-wrap items-center gap-x-2 gap-y-1 text-[12px] text-zinc-500">
             {turn.status !== "running" && turn.status !== "done" ? (
               <span className={failed ? "text-rose-600" : "text-zinc-500"}>
                 {failed ? turn.errorCode ?? turn.status : turn.status}
@@ -1311,7 +1312,7 @@ function TurnBlockView({
               <button
                 type="button"
                 onClick={() => onRegenerate(turn)}
-                className="rounded-full border border-black/[0.08] px-2 py-0.5 text-[11px] text-zinc-500 transition hover:bg-black/[0.045] hover:text-zinc-800"
+                className="rounded-full border border-black/[0.08] px-2.5 py-1 text-[12px] text-zinc-600 transition hover:bg-black/[0.045] hover:text-zinc-800"
               >
                 重新生成
               </button>
@@ -1320,7 +1321,7 @@ function TurnBlockView({
               <button
                 type="button"
                 onClick={() => setEditing((current) => !current)}
-                className="rounded-full border border-black/[0.08] px-2 py-0.5 text-[11px] text-zinc-500 transition hover:bg-black/[0.045] hover:text-zinc-800"
+                className="rounded-full border border-black/[0.08] px-2.5 py-1 text-[12px] text-zinc-600 transition hover:bg-black/[0.045] hover:text-zinc-800"
               >
                 编辑并重发
               </button>
@@ -1329,7 +1330,7 @@ function TurnBlockView({
               <button
                 type="button"
                 onClick={onStop}
-                className="ml-auto rounded-full border border-black/[0.08] px-2 py-0.5 text-[11px] text-zinc-500 transition hover:border-black/20 hover:text-zinc-800"
+                className="ml-auto rounded-full border border-black/[0.08] px-2.5 py-1 text-[12px] text-zinc-600 transition hover:border-black/20 hover:text-zinc-800"
               >
                 停止本轮
               </button>
@@ -1356,7 +1357,7 @@ function TurnBlockView({
             <button
               type="button"
               onClick={onOpenAllArtifacts}
-              className="text-[11px] text-zinc-500 transition hover:text-zinc-900 hover:underline"
+              className="text-[12px] text-zinc-500 transition hover:text-zinc-900 hover:underline"
             >
               查看所有产物（{allArtifactCount ?? turn.files.length}）
             </button>
@@ -1541,7 +1542,7 @@ export function TurnDetailsDialog({
               <h3 className="text-[15px] font-semibold text-zinc-900">执行详情</h3>
               <span
                 className={
-                  "rounded-full px-2 py-0.5 text-[10px] " +
+                  "rounded-full px-2 py-0.5 text-[11.5px] " +
                   (turn.status === "done"
                     ? "bg-emerald-500/10 text-emerald-700"
                     : turn.status === "running"
@@ -1552,7 +1553,7 @@ export function TurnDetailsDialog({
                 {status}
               </span>
               {turn.errorCode ? (
-                <code className="font-mono text-[11px] text-rose-600">{turn.errorCode}</code>
+                <code className="font-mono text-[12px] text-rose-600">{turn.errorCode}</code>
               ) : null}
             </div>
             <p className="mt-0.5 text-[12px] text-zinc-500">
@@ -1578,10 +1579,10 @@ export function TurnDetailsDialog({
           {thinking ? (
             <section className="mb-5">
               <div className="mb-1.5 flex items-baseline justify-between gap-3">
-                <h4 className="text-[11px] uppercase tracking-[0.12em] text-zinc-500">
+                <h4 className="text-[12px] text-zinc-500">
                   思考过程
                 </h4>
-                <span className="text-[11px] text-zinc-400">{thinking.length} 字</span>
+                <span className="text-[12px] text-zinc-400">{thinking.length} 字</span>
               </div>
               <pre className="thin-scroll max-h-64 overflow-y-auto whitespace-pre-wrap break-words rounded-xl bg-black/[0.03] px-3 py-2.5 text-[13px] leading-6 text-zinc-700">
                 {thinking}
@@ -1590,7 +1591,7 @@ export function TurnDetailsDialog({
           ) : null}
 
           <section>
-            <h4 className="mb-1.5 text-[11px] uppercase tracking-[0.12em] text-zinc-500">
+            <h4 className="mb-1.5 text-[12px] text-zinc-500">
               工具调用 · {turn.tools.length}
             </h4>
             {turn.tools.length === 0 ? (
@@ -1613,7 +1614,7 @@ export function TurnDetailsDialog({
                       </code>
                       <span
                         className={
-                          "rounded-full px-2 py-0.5 text-[10px] " +
+                          "rounded-full px-2 py-0.5 text-[11.5px] " +
                           (tool.state === "done"
                             ? "bg-emerald-500/10 text-emerald-700"
                             : tool.state === "running"
@@ -1624,27 +1625,27 @@ export function TurnDetailsDialog({
                         {toolStateLabel(tool.state)}
                       </span>
                       {tool.errorCode ? (
-                        <span className="font-mono text-[11px] text-rose-600">
+                        <span className="font-mono text-[12px] text-rose-600">
                           {tool.errorCode}
                         </span>
                       ) : null}
                     </div>
                     {tool.summary ? (
                       <div className="mt-1.5">
-                        <p className="mb-1 text-[10px] uppercase tracking-[0.1em] text-zinc-400">
+                        <p className="mb-1 text-[11.5px] text-zinc-400">
                           参数
                         </p>
-                        <pre className="thin-scroll max-h-24 overflow-y-auto whitespace-pre-wrap break-words rounded-lg bg-black/[0.03] px-2.5 py-1.5 font-mono text-[11px] leading-5 text-zinc-600">
+                        <pre className="thin-scroll max-h-24 overflow-y-auto whitespace-pre-wrap break-words rounded-lg bg-black/[0.03] px-2.5 py-1.5 font-mono text-[12px] leading-5 text-zinc-600">
                           {tool.summary}
                         </pre>
                       </div>
                     ) : null}
                     {tool.preview ? (
                       <div className="mt-2">
-                        <p className="mb-1 text-[10px] uppercase tracking-[0.1em] text-zinc-400">
+                        <p className="mb-1 text-[11.5px] text-zinc-400">
                           输出预览
                         </p>
-                        <pre className="thin-scroll max-h-40 overflow-y-auto whitespace-pre-wrap break-words rounded-lg bg-black/[0.03] px-2.5 py-2 font-mono text-[11px] leading-5 text-zinc-600">
+                        <pre className="thin-scroll max-h-40 overflow-y-auto whitespace-pre-wrap break-words rounded-lg bg-black/[0.03] px-2.5 py-2 font-mono text-[12px] leading-5 text-zinc-600">
                           {tool.preview}
                         </pre>
                       </div>
@@ -1657,7 +1658,7 @@ export function TurnDetailsDialog({
                               type="button"
                               onClick={() => void loadOutput(tool.callId)}
                               disabled={loading[tool.callId]}
-                              className="rounded-lg border border-black/[0.08] px-2.5 py-1 text-[11px] text-zinc-600 transition hover:bg-black/[0.04] disabled:cursor-default disabled:opacity-50"
+                              className="rounded-lg border border-black/[0.08] px-2.5 py-1 text-[12px] text-zinc-600 transition hover:bg-black/[0.04] disabled:cursor-default disabled:opacity-50"
                             >
                               {loading[tool.callId]
                                 ? "读取中…"
@@ -1666,7 +1667,7 @@ export function TurnDetailsDialog({
                                   : "查看完整输出"}
                             </button>
                             {errors[tool.callId] ? (
-                              <p className="mt-1.5 text-[11px] text-rose-600">
+                              <p className="mt-1.5 text-[12px] text-rose-600">
                                 {errors[tool.callId]}
                               </p>
                             ) : null}
@@ -1674,7 +1675,7 @@ export function TurnDetailsDialog({
                         ) : (
                           <div>
                             <div className="mb-1 flex items-center justify-between gap-3">
-                              <p className="text-[10px] uppercase tracking-[0.1em] text-zinc-400">
+                              <p className="text-[11.5px] text-zinc-400">
                                 完整输出 · {outputs[tool.callId].length} 字
                               </p>
                               <button
@@ -1685,13 +1686,13 @@ export function TurnDetailsDialog({
                                     [tool.callId]: !current[tool.callId],
                                   }))
                                 }
-                                className="text-[11px] text-zinc-500 transition hover:text-zinc-800"
+                                className="text-[12px] text-zinc-500 transition hover:text-zinc-800"
                               >
                                 {collapsed[tool.callId] ? "展开" : "收起"}
                               </button>
                             </div>
                             {collapsed[tool.callId] ? null : (
-                              <pre className="thin-scroll max-h-80 overflow-y-auto whitespace-pre-wrap break-words rounded-lg bg-black/[0.03] px-2.5 py-2 font-mono text-[11px] leading-5 text-zinc-600">
+                              <pre className="thin-scroll max-h-80 overflow-y-auto whitespace-pre-wrap break-words rounded-lg bg-black/[0.03] px-2.5 py-2 font-mono text-[12px] leading-5 text-zinc-600">
                                 {outputs[tool.callId] || "（空输出）"}
                               </pre>
                             )}
@@ -1704,7 +1705,7 @@ export function TurnDetailsDialog({
               </div>
             )}
           </section>
-          <p className="mt-4 rounded-xl bg-black/[0.02] px-3 py-2 text-[11px] leading-5 text-zinc-400">
+          <p className="mt-4 rounded-xl bg-black/[0.02] px-3 py-2 text-[12px] leading-5 text-zinc-400">
             完整执行记录保存在本机的 conversation.json、log.jsonl 与工具输出目录，便于事后定位。
           </p>
         </div>
@@ -1721,7 +1722,7 @@ export function UnreadBadge({ count, className = "" }: { count: number; classNam
   return (
     <span
       className={
-        "inline-flex min-w-[1.1rem] items-center justify-center rounded-full bg-rose-500 px-1 text-[10px] font-semibold leading-4 text-white " +
+        "inline-flex min-w-[1.1rem] items-center justify-center rounded-full bg-rose-500 px-1 text-[11.5px] font-semibold leading-4 text-white " +
         className
       }
       title={label}
@@ -1829,7 +1830,7 @@ export function OtherBotRow({
             <span className="min-w-0 flex-1 truncate">{statusLabel(phase)}</span>
             <span
               title={presenceLabel(presence)}
-              className="ml-auto flex shrink-0 items-center gap-1 text-[10px] text-zinc-400 transition-opacity md:group-hover:opacity-0 md:group-focus-within:opacity-0"
+              className="ml-auto flex shrink-0 items-center gap-1 text-[11.5px] text-zinc-500 transition-opacity md:group-hover:opacity-0 md:group-focus-within:opacity-0"
             >
               <span className={"h-1.5 w-1.5 rounded-full " + presenceDotClass(presence)} />
               {presenceLabel(presence)}
@@ -1883,7 +1884,7 @@ export function CopyButton({ text }: { text: string }) {
           })
           .catch(() => undefined);
       }}
-      className="ml-1 flex h-7 w-7 items-center justify-center rounded text-zinc-500 opacity-60 transition hover:bg-black/[0.045] hover:text-zinc-700 sm:opacity-0 sm:group-hover:opacity-100"
+      className="ml-1 flex h-7 w-7 items-center justify-center rounded text-zinc-500 opacity-60 transition hover:bg-black/[0.045] hover:text-zinc-700 focus-visible:opacity-100 sm:opacity-0 sm:group-hover:opacity-100 sm:focus-visible:opacity-100"
       aria-label="复制回复"
       title="复制回复"
     >
@@ -1958,7 +1959,7 @@ export function AuthRequired({ onRetry }: { onRetry: () => void }) {
           hl
         </div>
         <div className="sheet mt-7 p-6">
-          <div className="text-[11px] font-medium uppercase tracking-[0.22em] text-zinc-500">
+          <div className="text-[12px] font-medium text-zinc-500">
             hl web
           </div>
           <h1 className="mt-2 text-xl font-semibold tracking-tight text-zinc-900">
@@ -1985,7 +1986,7 @@ export function AuthRequired({ onRetry }: { onRetry: () => void }) {
           >
             我已打开，重试
           </button>
-          <p className="mt-3 text-center text-[11px] text-zinc-500">
+          <p className="mt-3 text-center text-[12px] text-zinc-500">
             token 只能用一次，10 分钟内有效
           </p>
         </div>
@@ -2001,7 +2002,7 @@ export function BootScreen() {
         <div className="flex h-12 w-12 animate-pulse items-center justify-center rounded-2xl bg-black/[0.04] text-xs font-semibold text-zinc-700">
           hl
         </div>
-        <p className="text-[12px] tracking-[0.18em] text-zinc-500">正在连接 hl host…</p>
+        <p className="text-[12px] text-zinc-500">正在连接 hl host…</p>
       </div>
     </div>
   );
@@ -2037,7 +2038,7 @@ export function AttachmentChip({
           playsInline
           className="block max-h-[360px] max-w-full rounded-lg bg-black"
         />
-        <div className="truncate px-1 pb-0.5 text-[11px] text-zinc-600" title={attachment.name}>
+        <div className="truncate px-1 pb-0.5 text-[12px] text-zinc-600" title={attachment.name}>
           {attachment.name}
         </div>
       </div>
@@ -2051,7 +2052,7 @@ export function AttachmentChip({
           alt={attachment.name}
           className="max-h-[420px] max-w-full rounded-lg object-contain"
         />
-        <div className="truncate px-1 pb-0.5 text-[11px] text-zinc-600" title={attachment.name}>
+        <div className="truncate px-1 pb-0.5 text-[12px] text-zinc-600" title={attachment.name}>
           {attachment.name}
         </div>
       </div>
@@ -2072,12 +2073,12 @@ export function AttachmentChip({
       )}
       <span className="min-w-0 flex-1">
         <span
-          className="block truncate text-[11px] leading-4 text-zinc-700"
+          className="block truncate text-[12px] leading-4 text-zinc-700"
           title={attachment.name}
         >
           {attachment.name}
         </span>
-        <span className="block text-[10px] leading-4 text-zinc-400">
+        <span className="block text-[11.5px] leading-4 text-zinc-400">
           {pending || attachment.uploading ? "上传中…" : formatBytes(attachment.size)}
         </span>
       </span>

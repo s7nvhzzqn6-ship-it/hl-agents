@@ -60,7 +60,7 @@ export function VaultEntryForm({
     {mode === "new" ? "新增条目" : "编辑条目"}
   </span>
   {currentId ? (
-    <span className="rounded-full bg-black/[0.04] px-2 py-0.5 font-mono text-[10px] text-zinc-500">
+    <span className="rounded-full bg-black/[0.04] px-2 py-0.5 font-mono text-[11.5px] text-zinc-500">
       {currentId}
     </span>
   ) : null}
@@ -68,7 +68,7 @@ export function VaultEntryForm({
     <button
       type="button"
       onClick={onCancel}
-      className="h-7 rounded-lg px-2 text-[11px] text-zinc-500 transition hover:bg-black/[0.04] hover:text-zinc-800"
+      className="h-7 rounded-lg px-2 text-[12px] text-zinc-500 transition hover:bg-black/[0.04] hover:text-zinc-800"
     >
       取消
     </button>
@@ -76,7 +76,7 @@ export function VaultEntryForm({
       type="button"
       onClick={() => void onSave()}
       disabled={busy || !title.trim()}
-      className="h-7 rounded-lg bg-zinc-900 px-2.5 text-[11px] font-medium text-white transition hover:bg-zinc-700 disabled:opacity-40"
+      className="h-7 rounded-lg bg-zinc-900 px-2.5 text-[12px] font-medium text-white transition hover:bg-zinc-700 disabled:opacity-40"
     >
       {busy ? "保存中…" : mode === "new" ? "创建" : "保存"}
     </button>
@@ -92,7 +92,7 @@ export function VaultEntryForm({
     ) : null}
     <div className="grid gap-2.5 sm:grid-cols-2">
       <label className="block sm:col-span-2">
-        <span className="text-[11px] text-zinc-500">标题</span>
+        <span className="text-[12px] text-zinc-500">标题</span>
         <input
           value={title}
           maxLength={200}
@@ -108,7 +108,7 @@ export function VaultEntryForm({
         />
       </label>
       <label className="block">
-        <span className="text-[11px] text-zinc-500">类型</span>
+        <span className="text-[12px] text-zinc-500">类型</span>
         <select
           value={kind}
           onChange={(event) => onKind(event.target.value as VaultKind)}
@@ -123,7 +123,7 @@ export function VaultEntryForm({
         </select>
       </label>
       <label className="block">
-        <span className="text-[11px] text-zinc-500">标签（逗号分隔）</span>
+        <span className="text-[12px] text-zinc-500">标签（逗号分隔）</span>
         <input
           value={tags}
           onChange={(event) => onTags(event.target.value)}
@@ -135,11 +135,11 @@ export function VaultEntryForm({
 
     <div>
       <div className="mb-1.5 flex items-center justify-between">
-        <span className="text-[11px] text-zinc-500">字段</span>
+        <span className="text-[12px] text-zinc-500">字段</span>
         <button
           type="button"
           onClick={onAddField}
-          className="flex items-center gap-1 text-[11px] text-zinc-500 transition hover:text-zinc-800"
+          className="flex items-center gap-1 text-[12px] text-zinc-500 transition hover:text-zinc-800"
         >
           <PlusIcon size={11} />
           添加字段
@@ -169,7 +169,7 @@ export function VaultEntryForm({
                   placeholder="字段名，如 用户名"
                   className="h-8 min-w-0 flex-1 rounded-lg border border-black/[0.08] bg-white px-2 text-[12px] focus:outline-none"
                 />
-                <label className="flex shrink-0 items-center gap-1 text-[10.5px] text-zinc-500">
+                <label className="flex shrink-0 items-center gap-1 text-[11.5px] text-zinc-500">
                   <input
                     type="checkbox"
                     checked={draft.secret}
@@ -218,7 +218,7 @@ export function VaultEntryForm({
           );
         })}
         {visibleDrafts.length === 0 ? (
-          <p className="rounded-lg bg-black/[0.03] px-3 py-4 text-center text-[11px] text-zinc-500">
+          <p className="rounded-lg bg-black/[0.03] px-3 py-4 text-center text-[12px] text-zinc-500">
             至少添加一个字段
           </p>
         ) : null}
@@ -226,7 +226,7 @@ export function VaultEntryForm({
     </div>
 
     <label className="block">
-      <span className="text-[11px] text-zinc-500">
+      <span className="text-[12px] text-zinc-500">
         可用目标域（可选，逗号分隔）
       </span>
       <input
@@ -235,11 +235,11 @@ export function VaultEntryForm({
         placeholder="github.com, *.example.com"
         className="mt-1 h-9 w-full rounded-lg border border-black/[0.08] px-2.5 font-mono text-[12px] focus:outline-none"
       />
-      <span className="mt-1 block text-[10.5px] leading-4 text-zinc-400">
+      <span className="mt-1 block text-[11.5px] leading-4 text-zinc-400">
         设置后只有命中这些域名的 http/browser 请求能用它；bash 与 MCP 将无法取用。
       </span>
     </label>
-    <p className="text-[10.5px] leading-4 text-zinc-400">
+    <p className="text-[11.5px] leading-4 text-zinc-400">
       「加密」字段以 AES-256-GCM 落盘，Bot 只能拿到 vault:// 引用；保存与取用都会写审计。
     </p>
   </div>

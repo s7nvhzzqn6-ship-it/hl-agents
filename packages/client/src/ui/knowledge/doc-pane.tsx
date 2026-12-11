@@ -143,19 +143,19 @@ export function KnowledgeDocPane({
       type="button"
       onClick={() => onMobilePane("files")}
       aria-label="返回文件列表"
-      className="flex shrink-0 items-center gap-1 px-2 text-[11px] text-zinc-500 lg:hidden"
+      className="flex shrink-0 items-center gap-1 px-2 text-[12px] text-zinc-500 lg:hidden"
     >
       <ChevronDownIcon size={12} className="rotate-90" />
       文件
     </button>
     {openTabs.length === 0 ? (
-      <span className="flex items-center px-2 text-[11px] text-zinc-400">未打开文档</span>
+      <span className="flex items-center px-2 text-[12px] text-zinc-400">未打开文档</span>
     ) : null}
     {openTabs.map((id) => (
       <div
         key={id}
         className={
-          "group flex max-w-[180px] items-center gap-1 rounded-t-md border-b-2 px-2 text-[11px] transition " +
+          "group flex max-w-[180px] items-center gap-1 rounded-t-md border-b-2 px-2 text-[12px] transition " +
           (selectedId === id
             ? "border-zinc-800 bg-white text-zinc-900"
             : "border-transparent text-zinc-500 hover:bg-black/[0.03]")
@@ -180,7 +180,7 @@ export function KnowledgeDocPane({
     ))}
   </div>
 
-  <div className="flex shrink-0 flex-wrap items-center gap-1 border-b border-black/[0.06] px-3 py-1.5 text-[11px] text-zinc-500">
+  <div className="flex shrink-0 flex-wrap items-center gap-1 border-b border-black/[0.06] px-3 py-1.5 text-[12px] text-zinc-500">
     <FileTextIcon size={11} className="shrink-0 text-zinc-400" />
     <span className="min-w-0 truncate">
       {selected ? selected.id.split("/").join(" / ") : "知识库"}
@@ -211,7 +211,7 @@ export function KnowledgeDocPane({
 
   {moveOpen && selected ? (
     <div className="shrink-0 border-b border-black/[0.06] bg-black/[0.02] px-3 py-2">
-      <div className="mb-1 text-[10px] text-zinc-500">
+      <div className="mb-1 text-[11.5px] text-zinc-500">
         移动到目录 · 当前：{docFolder(selected.id) || "根目录"}
       </div>
       <div className="thin-scroll flex max-h-24 flex-wrap gap-1 overflow-y-auto">
@@ -226,7 +226,7 @@ export function KnowledgeDocPane({
             type="button"
             onClick={() => void onMoveDoc(folderId)}
             disabled={busy || folderId === selected.id.slice(0, selected.id.lastIndexOf("/"))}
-            className="rounded-md border border-black/10 bg-white px-1.5 py-0.5 font-mono text-[10px] text-zinc-600 hover:bg-black/[0.04] disabled:opacity-40"
+            className="rounded-md border border-black/10 bg-white px-1.5 py-0.5 font-mono text-[11.5px] text-zinc-600 hover:bg-black/[0.04] disabled:opacity-40"
           >
             {folderId}
           </button>
@@ -243,7 +243,7 @@ export function KnowledgeDocPane({
             {mode === "new" ? "新建知识文档" : "编辑知识文档"}
           </span>
           {selected ? (
-            <code className="rounded bg-black/[0.04] px-1.5 py-0.5 font-mono text-[10px] text-zinc-500">
+            <code className="rounded bg-black/[0.04] px-1.5 py-0.5 font-mono text-[11.5px] text-zinc-500">
               {selected.id}
             </code>
           ) : null}
@@ -251,7 +251,7 @@ export function KnowledgeDocPane({
             <button
               type="button"
               onClick={onCancelEdit}
-              className="h-7 rounded-lg px-2 text-[11px] text-zinc-500 hover:bg-black/[0.04]"
+              className="h-7 rounded-lg px-2 text-[12px] text-zinc-500 hover:bg-black/[0.04]"
             >
               取消
             </button>
@@ -259,7 +259,7 @@ export function KnowledgeDocPane({
               type="button"
               onClick={() => void onSave()}
               disabled={busy || !dTitle.trim() || !dBody.trim()}
-              className="h-7 rounded-lg bg-zinc-900 px-2.5 text-[11px] font-medium text-white hover:bg-zinc-700 disabled:opacity-40"
+              className="h-7 rounded-lg bg-zinc-900 px-2.5 text-[12px] font-medium text-white hover:bg-zinc-700 disabled:opacity-40"
             >
               {busy ? "保存中…" : mode === "new" ? "创建" : "保存"}
             </button>
@@ -267,7 +267,7 @@ export function KnowledgeDocPane({
         </div>
         <div className="grid gap-2.5 sm:grid-cols-2">
           <label className="block sm:col-span-2">
-            <span className="text-[11px] text-zinc-500">标题</span>
+            <span className="text-[12px] text-zinc-500">标题</span>
             <input
               value={dTitle}
               onChange={(event) => onTitle(event.target.value)}
@@ -276,7 +276,7 @@ export function KnowledgeDocPane({
             />
           </label>
           <label className="block">
-            <span className="text-[11px] text-zinc-500">类型</span>
+            <span className="text-[12px] text-zinc-500">类型</span>
             <select
               value={dType}
               onChange={(event) => onType(event.target.value as KnowledgeType)}
@@ -288,7 +288,7 @@ export function KnowledgeDocPane({
             </select>
           </label>
           <label className="block">
-            <span className="text-[11px] text-zinc-500">标签（逗号分隔）</span>
+            <span className="text-[12px] text-zinc-500">标签（逗号分隔）</span>
             <input
               value={dTags}
               onChange={(event) => onTags(event.target.value)}
@@ -297,7 +297,7 @@ export function KnowledgeDocPane({
             />
           </label>
           <label className="block">
-            <span className="text-[11px] text-zinc-500">状态</span>
+            <span className="text-[12px] text-zinc-500">状态</span>
             <select
               value={dStatus}
               onChange={(event) => onStatus(event.target.value as KnowledgeStatus)}
@@ -309,7 +309,7 @@ export function KnowledgeDocPane({
             </select>
           </label>
           <label className="block">
-            <span className="text-[11px] text-zinc-500">置信度</span>
+            <span className="text-[12px] text-zinc-500">置信度</span>
             <select
               value={dConfidence}
               onChange={(event) => onConfidence(event.target.value as KnowledgeConfidence)}
@@ -321,7 +321,7 @@ export function KnowledgeDocPane({
             </select>
           </label>
         </div>
-        <label className="flex items-center gap-2 text-[11px] text-zinc-600">
+        <label className="flex items-center gap-2 text-[12px] text-zinc-600">
           <input
             type="checkbox"
             checked={dLocked}
@@ -331,13 +331,13 @@ export function KnowledgeDocPane({
         </label>
         <div>
           <div className="mb-1 flex items-center justify-between">
-            <span className="text-[11px] text-zinc-500">
+            <span className="text-[12px] text-zinc-500">
               Markdown 正文 · 保存到 {dFolder || TYPE_DIR[dType]}
             </span>
             <button
               type="button"
               onClick={() => onPreviewChange(!preview)}
-              className="text-[11px] text-zinc-500 hover:text-zinc-800"
+              className="text-[12px] text-zinc-500 hover:text-zinc-800"
             >
               {preview ? "编辑" : "预览"}
             </button>
@@ -358,7 +358,7 @@ export function KnowledgeDocPane({
             />
           )}
         </div>
-        <p className="text-[10.5px] text-zinc-500">
+        <p className="text-[11.5px] text-zinc-500">
           建议保留「结论 / 做法 / 验证」三段；每次保存都会在这个知识库自己的 Git 仓库留一条提交。
         </p>
       </div>
@@ -368,14 +368,14 @@ export function KnowledgeDocPane({
       <article className="mx-auto w-full max-w-[720px] px-6 py-7 sm:px-8">
         <div className="flex flex-wrap items-center gap-1.5">
           <TypeChip type={selected.type} />
-          <span className={"rounded-full px-1.5 py-px text-[10px] " + STATUS_META[selected.status].chip}>
+          <span className={"rounded-full px-1.5 py-px text-[11.5px] " + STATUS_META[selected.status].chip}>
             {STATUS_META[selected.status].label}
           </span>
-          <span className="rounded-full bg-black/[0.04] px-1.5 py-px text-[10px] text-zinc-600">
+          <span className="rounded-full bg-black/[0.04] px-1.5 py-px text-[11.5px] text-zinc-600">
             置信 {CONFIDENCE_LABEL[selected.confidence]}
           </span>
           {selected.lockedByUser ? (
-            <span className="flex items-center gap-1 rounded-full bg-amber-500/10 px-1.5 py-px text-[10px] text-amber-700">
+            <span className="flex items-center gap-1 rounded-full bg-amber-500/10 px-1.5 py-px text-[11.5px] text-amber-700">
               <LockIcon size={9} /> 用户锁定
             </span>
           ) : null}
@@ -383,7 +383,7 @@ export function KnowledgeDocPane({
         <h1 className="mt-3 text-[24px] font-semibold leading-tight tracking-tight text-zinc-900">
           {selected.title}
         </h1>
-        <div className="mt-2 flex flex-wrap items-center gap-x-2 gap-y-1 text-[10.5px] text-zinc-400">
+        <div className="mt-2 flex flex-wrap items-center gap-x-2 gap-y-1 text-[11.5px] text-zinc-400">
           <code className="font-mono">{selected.id}</code>
           <span>·</span>
           <span>更新于 {formatFull(selected.updatedAt)}</span>
@@ -394,7 +394,7 @@ export function KnowledgeDocPane({
         {selected.tags.length > 0 ? (
           <div className="mt-3 flex flex-wrap gap-1">
             {selected.tags.map((tag) => (
-              <span key={tag} className="rounded-md bg-black/[0.04] px-1.5 py-0.5 text-[10.5px] text-zinc-600">
+              <span key={tag} className="rounded-md bg-black/[0.04] px-1.5 py-0.5 text-[11.5px] text-zinc-600">
                 # {tag}
               </span>
             ))}
@@ -410,13 +410,13 @@ export function KnowledgeDocPane({
         </div>
 
         {selected.sourceTurns.length > 0 || selected.sourceTools.length > 0 ? (
-          <div className="mt-8 flex flex-wrap items-center gap-1.5 border-t border-black/[0.06] pt-3 text-[10.5px] text-zinc-400">
+          <div className="mt-8 flex flex-wrap items-center gap-1.5 border-t border-black/[0.06] pt-3 text-[11.5px] text-zinc-400">
             <span>来源</span>
             {selected.sourceTurns.slice(0, 4).map((turn) => (
-              <code key={turn} className="rounded bg-black/[0.04] px-1 py-0.5 font-mono text-[10px]">{turn.slice(0, 16)}</code>
+              <code key={turn} className="rounded bg-black/[0.04] px-1 py-0.5 font-mono text-[11.5px]">{turn.slice(0, 16)}</code>
             ))}
             {selected.sourceTools.slice(0, 4).map((tool) => (
-              <code key={tool} className="rounded bg-black/[0.04] px-1 py-0.5 font-mono text-[10px]">{tool.slice(0, 16)}</code>
+              <code key={tool} className="rounded bg-black/[0.04] px-1 py-0.5 font-mono text-[11.5px]">{tool.slice(0, 16)}</code>
             ))}
           </div>
         ) : null}
@@ -428,13 +428,13 @@ export function KnowledgeDocPane({
             className="flex w-full items-center gap-2 text-left"
           >
             <span className="text-[12px] font-medium text-zinc-700">变更历史</span>
-            <span className="text-[10.5px] text-zinc-400">{commits.length} 次提交</span>
-            <span className="ml-auto text-[11px] text-zinc-400">{historyOpen ? "收起" : "展开"}</span>
+            <span className="text-[11.5px] text-zinc-400">{commits.length} 次提交</span>
+            <span className="ml-auto text-[12px] text-zinc-400">{historyOpen ? "收起" : "展开"}</span>
           </button>
           {historyOpen ? (
             <div className="mt-2 space-y-1">
               {commits.length === 0 ? (
-                <p className="text-[11px] text-zinc-500">暂无提交</p>
+                <p className="text-[12px] text-zinc-500">暂无提交</p>
               ) : null}
               {commits.map((commit) => (
                 <div key={commit.hash}>
@@ -451,24 +451,24 @@ export function KnowledgeDocPane({
                         .catch(onError);
                     }}
                     className={
-                      "flex w-full items-center gap-2 rounded-lg px-2 py-1.5 text-left text-[11px] hover:bg-black/[0.035] " +
+                      "flex w-full items-center gap-2 rounded-lg px-2 py-1.5 text-left text-[12px] hover:bg-black/[0.035] " +
                       (diff?.hash === commit.hash ? "bg-black/[0.04]" : "")
                     }
                   >
-                    <span className="shrink-0 font-mono text-[10px] text-zinc-500">{commit.hash.slice(0, 7)}</span>
+                    <span className="shrink-0 font-mono text-[11.5px] text-zinc-500">{commit.hash.slice(0, 7)}</span>
                     <span className="min-w-0 flex-1 truncate text-zinc-700">{commit.subject}</span>
-                    <span className="shrink-0 text-[10px] text-zinc-400">{formatWhen(commit.date)}</span>
+                    <span className="shrink-0 text-[11.5px] text-zinc-400">{formatWhen(commit.date)}</span>
                   </button>
                   {diff?.hash === commit.hash ? (
                     <div className="relative">
                       <button
                         type="button"
                         onClick={() => void onCopy("diff", diff.text)}
-                        className="absolute right-2 top-2 rounded bg-white/80 px-1.5 py-0.5 text-[10px] text-zinc-500 hover:text-zinc-800"
+                        className="absolute right-2 top-2 rounded bg-white/80 px-1.5 py-0.5 text-[11.5px] text-zinc-500 hover:text-zinc-800"
                       >
                         {copied === "diff" ? "已复制" : "复制"}
                       </button>
-                      <pre className="thin-scroll max-h-64 overflow-auto rounded-lg bg-black/[0.03] p-2.5 pr-14 font-mono text-[10.5px] leading-4 text-zinc-600">{diff.text}</pre>
+                      <pre className="thin-scroll max-h-64 overflow-auto rounded-lg bg-black/[0.03] p-2.5 pr-14 font-mono text-[11.5px] leading-4 text-zinc-600">{diff.text}</pre>
                     </div>
                   ) : null}
                 </div>
@@ -489,7 +489,7 @@ export function KnowledgeDocPane({
       </p>
       {displayed.length > 0 ? (
         <div className="mt-5 w-full max-w-md space-y-1 text-left">
-          <div className="px-2 pb-1 text-[10px] uppercase tracking-[0.12em] text-zinc-400">最近文档</div>
+          <div className="px-2 pb-1 text-[11.5px] text-zinc-400">最近文档</div>
           {folderDocs.slice(0, 5).map((doc) => (
             <button
               key={doc.id}
@@ -499,7 +499,7 @@ export function KnowledgeDocPane({
             >
               <FileTextIcon size={11} className="shrink-0 text-zinc-400" />
               <span className="min-w-0 flex-1 truncate">{doc.title}</span>
-              <span className="shrink-0 text-[10px] text-zinc-400">{formatWhen(doc.updatedAt)}</span>
+              <span className="shrink-0 text-[11.5px] text-zinc-400">{formatWhen(doc.updatedAt)}</span>
             </button>
           ))}
         </div>
@@ -510,7 +510,7 @@ export function KnowledgeDocPane({
               key={type}
               type="button"
               onClick={() => onStartNew(type)}
-              className="rounded-full border border-black/10 px-2.5 py-1 text-[11px] text-zinc-600 hover:bg-black/[0.04]"
+              className="rounded-full border border-black/10 px-2.5 py-1 text-[12px] text-zinc-600 hover:bg-black/[0.04]"
             >
               + {TYPE_META[type].label}
             </button>

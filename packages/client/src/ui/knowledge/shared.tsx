@@ -154,7 +154,7 @@ export function MenuItem({
       }
     >
       <span className="min-w-0 flex-1 truncate">{label}</span>
-      {hint ? <span className="shrink-0 text-[10px] text-zinc-400">{hint}</span> : null}
+      {hint ? <span className="shrink-0 text-[11.5px] text-zinc-400">{hint}</span> : null}
     </button>
   );
 }
@@ -162,6 +162,6 @@ export function MenuItem({
 export function TypeChip({ type }: { type: KnowledgeType }) {
   const meta = TYPE_META[type];
   return (
-    <span className={"rounded-full px-1.5 py-px text-[10px] " + meta.chip}>{meta.label}</span>
+    <span className={"rounded-full px-1.5 py-px text-[11.5px] " + meta.chip}>{meta.label}</span>
   );
 }

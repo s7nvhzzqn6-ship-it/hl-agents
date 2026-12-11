@@ -33,10 +33,10 @@ function Section({
       <div className="flex flex-wrap items-baseline justify-between gap-2">
         <div className="min-w-0">
           <div className="text-[13px] font-medium text-zinc-900">{title}</div>
-          {hint ? <div className="mt-0.5 text-[11px] text-zinc-500">{hint}</div> : null}
+          {hint ? <div className="mt-0.5 text-[12px] text-zinc-500">{hint}</div> : null}
         </div>
         {count !== undefined ? (
-          <span className="text-[11px] tabular-nums text-zinc-500">{count} 条</span>
+          <span className="text-[12px] tabular-nums text-zinc-500">{count} 条</span>
         ) : null}
       </div>
       <div className="mt-3">{children}</div>
@@ -116,7 +116,7 @@ export function LearningTab({
       <div className="flex flex-wrap items-center justify-between gap-2">
         <div className="min-w-0">
           <div className="text-[13px] font-medium text-zinc-900">自学习（Bot 级）</div>
-          <div className="mt-0.5 text-[11px] text-zinc-500">
+          <div className="mt-0.5 text-[12px] text-zinc-500">
             学习过程不会出现在对话里；这里只用于查看和回滚。
           </div>
         </div>
@@ -157,7 +157,7 @@ export function LearningTab({
                 >
                   <div className="min-w-0">
                     <div className="text-[12px] text-zinc-800">{label}</div>
-                    <div className="mt-0.5 text-[10.5px] text-zinc-500">{hint}</div>
+                    <div className="mt-0.5 text-[11.5px] text-zinc-500">{hint}</div>
                   </div>
                   <Toggle
                     checked={view.config[key]}
@@ -170,7 +170,7 @@ export function LearningTab({
               <div className="grid gap-3 rounded-xl bg-white/60 px-3 py-2.5 ring-1 ring-black/[0.05] sm:grid-cols-2">
                 <div className="min-w-0">
                   <div className="text-[12px] text-zinc-800">每日复盘次数</div>
-                  <div className="mt-0.5 text-[10.5px] text-zinc-500">
+                  <div className="mt-0.5 text-[11.5px] text-zinc-500">
                     今日 {view.budget.count} / {limitText(view.budget.callLimit)}
                   </div>
                   <div className="mt-1.5 flex items-center gap-2">
@@ -192,7 +192,7 @@ export function LearningTab({
                         setCallDraft("-1");
                         if (view.config.callBudget !== -1) onConfig({ callBudget: -1 });
                       }}
-                      className="h-8 rounded-lg bg-white px-2.5 text-[11px] text-zinc-700 ring-1 ring-black/[0.08] transition hover:bg-zinc-50 disabled:cursor-not-allowed disabled:opacity-40"
+                      className="h-8 rounded-lg bg-white px-2.5 text-[12px] text-zinc-700 ring-1 ring-black/[0.08] transition hover:bg-zinc-50 disabled:cursor-not-allowed disabled:opacity-40"
                     >
                       不限
                     </button>
@@ -200,7 +200,7 @@ export function LearningTab({
                 </div>
                 <div className="min-w-0">
                   <div className="text-[12px] text-zinc-800">每日 token 预算</div>
-                  <div className="mt-0.5 text-[10.5px] text-zinc-500">
+                  <div className="mt-0.5 text-[11.5px] text-zinc-500">
                     今日已用 {view.budget.tokens.toLocaleString("zh-CN")} /{" "}
                     {limitText(view.budget.tokenLimit)}
                   </div>
@@ -223,7 +223,7 @@ export function LearningTab({
                         setTokenDraft("-1");
                         if (view.config.tokenBudget !== -1) onConfig({ tokenBudget: -1 });
                       }}
-                      className="h-8 rounded-lg bg-white px-2.5 text-[11px] text-zinc-700 ring-1 ring-black/[0.08] transition hover:bg-zinc-50 disabled:cursor-not-allowed disabled:opacity-40"
+                      className="h-8 rounded-lg bg-white px-2.5 text-[12px] text-zinc-700 ring-1 ring-black/[0.08] transition hover:bg-zinc-50 disabled:cursor-not-allowed disabled:opacity-40"
                     >
                       不限
                     </button>
@@ -233,7 +233,7 @@ export function LearningTab({
               <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl bg-white/60 px-3 py-2.5 ring-1 ring-black/[0.05]">
                 <div className="min-w-0">
                   <div className="text-[12px] text-zinc-800">复盘模型</div>
-                  <div className="mt-0.5 text-[10.5px] text-zinc-500">
+                  <div className="mt-0.5 text-[11.5px] text-zinc-500">
                     留空表示跟随该 Bot 当前模型；只影响后台学习，不改变对话模型
                   </div>
                 </div>
@@ -263,7 +263,7 @@ export function LearningTab({
               ["死信条目", view.deadLetters.length],
             ].map(([label, value]) => (
               <div key={String(label)} className="rounded-xl bg-black/[0.04] p-3 ring-1 ring-black/[0.05]">
-                <div className="text-[10px] text-zinc-500">{label}</div>
+                <div className="text-[11.5px] text-zinc-500">{label}</div>
                 <div className="mt-1 text-[17px] font-medium tabular-nums text-zinc-900">{value}</div>
               </div>
             ))}
@@ -283,7 +283,7 @@ export function LearningTab({
                   key={String(label)}
                   className="rounded-xl bg-white/60 px-3 py-2 ring-1 ring-black/[0.05]"
                 >
-                  <div className="text-[10px] text-zinc-500">{label}</div>
+                  <div className="text-[11.5px] text-zinc-500">{label}</div>
                   <div className="mt-0.5 text-[15px] tabular-nums text-zinc-900">{value}</div>
                 </div>
               ))}
@@ -302,7 +302,7 @@ export function LearningTab({
                   >
                     <div className="flex flex-wrap items-center justify-between gap-2">
                       <div className="text-[12px] font-medium text-zinc-800">{rule.trigger}</div>
-                      <span className="rounded-full bg-zinc-900/[0.06] px-2 py-0.5 text-[10px] text-zinc-600">
+                      <span className="rounded-full bg-zinc-900/[0.06] px-2 py-0.5 text-[11.5px] text-zinc-600">
                         {rule.status}
                       </span>
                     </div>
@@ -310,7 +310,7 @@ export function LearningTab({
                       {rule.action}
                     </div>
                     <div className="mt-1.5 flex flex-wrap items-center justify-between gap-2">
-                      <div className="text-[10.5px] tabular-nums text-zinc-500">
+                      <div className="text-[11.5px] tabular-nums text-zinc-500">
                         证据 {rule.evidence} · 成功 {rule.successes} · 失败 {rule.failures} · 更新于{" "}
                         {formatAt(rule.lastAt)}
                       </div>
@@ -319,7 +319,7 @@ export function LearningTab({
                           type="button"
                           disabled={busy}
                           onClick={() => onRetireRule(rule.id)}
-                          className="h-7 rounded-lg bg-white px-2.5 text-[10.5px] text-zinc-600 ring-1 ring-black/[0.08] transition hover:text-rose-700 disabled:opacity-40"
+                          className="h-7 rounded-lg bg-white px-2.5 text-[11.5px] text-zinc-600 ring-1 ring-black/[0.08] transition hover:text-rose-700 disabled:opacity-40"
                         >
                           淘汰
                         </button>
@@ -345,7 +345,7 @@ export function LearningTab({
                       {promotion.skill}
                     </span>
                     <div className="flex items-center gap-2">
-                      <span className="text-[10.5px] tabular-nums text-zinc-500">
+                      <span className="text-[11.5px] tabular-nums text-zinc-500">
                         改写 {promotion.revisions} 次 · {formatAt(promotion.at)}
                       </span>
                       {promotion.snapshots > 0 ? (
@@ -353,7 +353,7 @@ export function LearningTab({
                           type="button"
                           disabled={busy}
                           onClick={() => onRollbackSkill(promotion.skill)}
-                          className="h-7 rounded-lg bg-white px-2.5 text-[10.5px] text-zinc-600 ring-1 ring-black/[0.08] transition hover:text-rose-700 disabled:opacity-40"
+                          className="h-7 rounded-lg bg-white px-2.5 text-[11.5px] text-zinc-600 ring-1 ring-black/[0.08] transition hover:text-rose-700 disabled:opacity-40"
                         >
                           回滚快照
                         </button>
@@ -375,7 +375,7 @@ export function LearningTab({
               </div>
               {confirmRollback ? (
                 <div className="flex items-center gap-2">
-                  <span className="text-[11px] text-zinc-600">确认回滚？</span>
+                  <span className="text-[12px] text-zinc-600">确认回滚？</span>
                   <button
                     type="button"
                     onClick={() => {
@@ -383,14 +383,14 @@ export function LearningTab({
                       onRollback();
                     }}
                     disabled={busy}
-                    className="h-7 rounded-lg bg-zinc-900 px-2.5 text-[11px] text-white disabled:opacity-40"
+                    className="h-7 rounded-lg bg-zinc-900 px-2.5 text-[12px] text-white disabled:opacity-40"
                   >
                     确认
                   </button>
                   <button
                     type="button"
                     onClick={() => setConfirmRollback(false)}
-                    className="h-7 rounded-lg px-2 text-[11px] text-zinc-600 hover:text-zinc-900"
+                    className="h-7 rounded-lg px-2 text-[12px] text-zinc-600 hover:text-zinc-900"
                   >
                     取消
                   </button>
@@ -400,7 +400,7 @@ export function LearningTab({
                   type="button"
                   onClick={() => setConfirmRollback(true)}
                   disabled={busy || view.soul.snapshots === 0}
-                  className="h-7 rounded-lg bg-white px-2.5 text-[11px] text-zinc-700 ring-1 ring-black/[0.08] transition hover:bg-zinc-50 disabled:cursor-not-allowed disabled:opacity-40"
+                  className="h-7 rounded-lg bg-white px-2.5 text-[12px] text-zinc-700 ring-1 ring-black/[0.08] transition hover:bg-zinc-50 disabled:cursor-not-allowed disabled:opacity-40"
                 >
                   回滚最近一次
                 </button>
@@ -414,8 +414,8 @@ export function LearningTab({
                     className="rounded-xl bg-white/60 px-3 py-2 ring-1 ring-black/[0.05]"
                   >
                     <div className="text-[11.5px] text-zinc-800">{rule.trigger}</div>
-                    <div className="mt-0.5 break-words text-[11px] text-zinc-600">{rule.action}</div>
-                    <div className="mt-0.5 text-[10px] tabular-nums text-zinc-500">
+                    <div className="mt-0.5 break-words text-[12px] text-zinc-600">{rule.action}</div>
+                    <div className="mt-0.5 text-[11.5px] tabular-nums text-zinc-500">
                       证据 {rule.evidence}
                     </div>
                   </div>
@@ -440,14 +440,14 @@ export function LearningTab({
                     className="w-full rounded-xl bg-white/60 px-3 py-2 text-left ring-1 ring-black/[0.05] transition hover:bg-white disabled:opacity-40"
                   >
                     <div className="flex flex-wrap items-center justify-between gap-2">
-                      <span className="font-mono text-[10.5px] text-zinc-700">
+                      <span className="font-mono text-[11.5px] text-zinc-700">
                         {item.status} · {item.steps} 步 · {item.toolErrors} 错
                       </span>
-                      <span className="text-[10px] tabular-nums text-zinc-500">
+                      <span className="text-[11.5px] tabular-nums text-zinc-500">
                         {formatAt(String(item.at))}
                       </span>
                     </div>
-                    <div className="mt-0.5 text-[10.5px] text-zinc-500">
+                    <div className="mt-0.5 text-[11.5px] text-zinc-500">
                       工具 {item.toolCalls} · 召回 {item.recallHits} · 规则 {item.ruleHits} ·{" "}
                       {item.signals.join(" / ") || "无信号"}
                     </div>
@@ -457,17 +457,17 @@ export function LearningTab({
             )}
             {trace ? (
               <div className="mt-3 rounded-xl bg-white/70 p-3 ring-1 ring-black/[0.06]">
-                <div className="text-[11px] font-medium text-zinc-800">{trace.turnId}</div>
-                <div className="mt-1 whitespace-pre-wrap break-words text-[11px] leading-5 text-zinc-700">
+                <div className="text-[12px] font-medium text-zinc-800">{trace.turnId}</div>
+                <div className="mt-1 whitespace-pre-wrap break-words text-[12px] leading-5 text-zinc-700">
                   用户：{trace.user || "（空）"}
                 </div>
-                <div className="mt-1 whitespace-pre-wrap break-words text-[11px] leading-5 text-zinc-700">
+                <div className="mt-1 whitespace-pre-wrap break-words text-[12px] leading-5 text-zinc-700">
                   回复：{trace.assistant || "（空）"}
                 </div>
                 {trace.tools.length > 0 ? (
                   <div className="mt-2 space-y-1">
                     {trace.tools.map((tool, index) => (
-                      <div key={index} className="text-[10.5px] text-zinc-600">
+                      <div key={index} className="text-[11.5px] text-zinc-600">
                         {tool.state} · {tool.name} · {tool.summary ?? tool.errorCode ?? "-"}
                       </div>
                     ))}
@@ -488,14 +488,14 @@ export function LearningTab({
                     className="rounded-xl bg-white/60 px-3 py-2 ring-1 ring-black/[0.05]"
                   >
                     <div className="flex flex-wrap items-center justify-between gap-2">
-                      <span className="font-mono text-[10.5px] text-zinc-700">{entry.action}</span>
-                      <span className="text-[10px] tabular-nums text-zinc-500">{formatAt(entry.at)}</span>
+                      <span className="font-mono text-[11.5px] text-zinc-700">{entry.action}</span>
+                      <span className="text-[11.5px] tabular-nums text-zinc-500">{formatAt(entry.at)}</span>
                     </div>
-                    <div className="mt-0.5 text-[11px] text-zinc-600">
+                    <div className="mt-0.5 text-[12px] text-zinc-600">
                       {entry.title ?? entry.target ?? entry.reason ?? entry.turnId}
                     </div>
                     {entry.reason && (entry.title || entry.target) ? (
-                      <div className="mt-0.5 text-[10.5px] text-zinc-500">{entry.reason}</div>
+                      <div className="mt-0.5 text-[11.5px] text-zinc-500">{entry.reason}</div>
                     ) : null}
                   </div>
                 ))}
@@ -514,15 +514,15 @@ export function LearningTab({
                     className="rounded-xl bg-white/60 px-3 py-2 ring-1 ring-black/[0.05]"
                   >
                     <div className="flex flex-wrap items-center justify-between gap-2">
-                      <span className="font-mono text-[10.5px] text-zinc-700">
+                      <span className="font-mono text-[11.5px] text-zinc-700">
                         {item.type} · {item.detail ?? "-"}
                       </span>
-                      <span className="text-[10px] tabular-nums text-zinc-500">
+                      <span className="text-[11.5px] tabular-nums text-zinc-500">
                         尝试 {item.attempts} 次 · {formatAt(item.createdAt)}
                       </span>
                     </div>
                     {item.lastError ? (
-                      <div className="mt-0.5 break-words text-[10.5px] text-rose-700">
+                      <div className="mt-0.5 break-words text-[11.5px] text-rose-700">
                         {item.lastError}
                       </div>
                     ) : null}
@@ -531,7 +531,7 @@ export function LearningTab({
                         type="button"
                         disabled={busy}
                         onClick={() => onRetryDead(item.id)}
-                        className="h-7 rounded-lg bg-white px-2.5 text-[10.5px] text-zinc-600 ring-1 ring-black/[0.08] transition hover:text-zinc-900 disabled:opacity-40"
+                        className="h-7 rounded-lg bg-white px-2.5 text-[11.5px] text-zinc-600 ring-1 ring-black/[0.08] transition hover:text-zinc-900 disabled:opacity-40"
                       >
                         重试
                       </button>
@@ -539,7 +539,7 @@ export function LearningTab({
                         type="button"
                         disabled={busy}
                         onClick={() => onDeleteDead(item.id)}
-                        className="h-7 rounded-lg bg-white px-2.5 text-[10.5px] text-zinc-600 ring-1 ring-black/[0.08] transition hover:text-rose-700 disabled:opacity-40"
+                        className="h-7 rounded-lg bg-white px-2.5 text-[11.5px] text-zinc-600 ring-1 ring-black/[0.08] transition hover:text-rose-700 disabled:opacity-40"
                       >
                         删除
                       </button>

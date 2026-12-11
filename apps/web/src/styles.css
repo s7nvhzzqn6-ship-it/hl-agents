@@ -3,25 +3,25 @@
 
 :root {
   color-scheme: light;
-  /* 语义色按角色命名，浅色 / 深色成对。正文对比按 WCAG AA：小字 ≥ 4.5:1。 */
-  --canvas: #fbfbfd;
+  /* 单色灰阶：页面、表面、文字与分隔线全部走中性色；品牌橙只做选中/焦点/链接。 */
+  --canvas: #ffffff;
   --bg: var(--canvas);
-  --sidebar: #e7e7ec;
+  --sidebar: #f5f5f5;
   --surface-1: #ffffff;
-  --surface-2: #f2f2f4;
-  --surface-3: #e6e6ea;
+  --surface-2: #f4f4f5;
+  --surface-3: #e5e5e5;
   --elevated: #ffffff;
-  --hairline: rgba(0, 0, 0, 0.12);
-  --hairline-strong: rgba(0, 0, 0, 0.22);
-  --text-1: #1d1d1f; /* 16.3:1 on canvas */
-  --text-2: #424245; /* 9.7:1 on canvas, 8.1:1 on sidebar */
-  --text-3: #5c5c61; /* 6.4:1 on canvas, 5.4:1 on sidebar */
+  --hairline: #e5e5e5;
+  --hairline-strong: #d4d4d4;
+  --text-1: #0a0a0a; /* 19.8:1 on canvas */
+  --text-2: #525252; /* 7.8:1 */
+  --text-3: #666666; /* 5.7:1 on white, 4.6:1 最浅灰底 */
   --accent: #c2410c; /* 白字 5.2:1 */
   --accent-hover: #9a3412; /* 白字 7.3:1 */
   --accent-text: #ffffff;
-  --focus: #0a84ff;
-  --fill-strong: #1d1d1f;
-  --link: #0a5bd3;
+  --focus: #c2410c;
+  --fill-strong: #0a0a0a;
+  --link: #9a3412;
 }
 
 html,
@@ -330,7 +330,7 @@ details summary::-webkit-details-marker {
   background: rgba(255, 255, 255, 0.9);
   padding: 0 0.5rem;
   color: #52525b;
-  font-size: 11px;
+  font-size: 12px;
   opacity: 1;
   transition: background 0.15s ease, border-color 0.15s ease;
 }
@@ -654,24 +654,24 @@ html {
 /* 深色：背景压暗，前景提亮，浮层比窗口更亮一层。强调色保持同一填充，白字对比不掉到 4.5 以下。 */
 :root[data-theme="dark"] {
   color-scheme: dark;
-  --canvas: #1c1c1e;
+  --canvas: #0a0a0a;
   --bg: var(--canvas);
-  --sidebar: #242426;
-  --surface-1: #2c2c2e;
-  --surface-2: #3a3a3c;
-  --surface-3: #48484a;
-  --elevated: #3a3a3c;
-  --hairline: rgba(255, 255, 255, 0.14);
-  --hairline-strong: rgba(255, 255, 255, 0.24);
-  --text-1: #f5f5f7; /* 15.6:1 on canvas */
-  --text-2: #d1d1d6; /* 11.2:1 */
-  --text-3: #aeaeb2; /* 7.7:1 */
+  --sidebar: #141414;
+  --surface-1: #171717;
+  --surface-2: #262626;
+  --surface-3: #333333;
+  --elevated: #1f1f1f;
+  --hairline: #262626;
+  --hairline-strong: #3f3f3f;
+  --text-1: #ededed; /* 16.9:1 on canvas */
+  --text-2: #a3a3a3; /* 7.9:1 */
+  --text-3: #8f8f8f; /* 6.1:1 */
   --accent: #c2410c;
   --accent-hover: #9a3412;
   --accent-text: #ffffff;
-  --focus: #409cff;
-  --fill-strong: #f5f5f7;
-  --link: #8ab4ff;
+  --focus: #fb923c;
+  --fill-strong: #ededed;
+  --link: #fdba74;
 }
 
 :root[data-theme="dark"] .bg-white { background-color: var(--surface-1); }
@@ -795,10 +795,10 @@ button.bg-zinc-900:disabled {
   height: 20px;
   border-radius: 9999px;
   background-color: #fff;
-  transition: left 0.2s ease;
+  transition: transform 0.2s ease;
 }
 [role="switch"][aria-checked="true"] > * {
-  left: 24px;
+  transform: translateX(20px);
 }
 :root[data-theme="dark"] [role="switch"] {
   background-color: rgba(255, 255, 255, 0.18);
@@ -847,6 +847,9 @@ button:active:not(:disabled),
 }
 
 .titlebar {
+  /* backdrop-filter 会生成层叠上下文：不抬高层级，顶栏里的「更多」弹层会被下方正文盖住。 */
+  position: relative;
+  z-index: 20;
   height: 52px;
   border-bottom: 1px solid var(--hairline);
   background: color-mix(in srgb, var(--canvas) 88%, transparent);
@@ -862,7 +865,7 @@ button:active:not(:disabled),
 }
 
 .sidebar-label {
-  font-size: 11px;
+  font-size: 12px;
   font-weight: 600;
   letter-spacing: 0.01em;
   color: var(--text-2);
@@ -875,27 +878,9 @@ button:active:not(:disabled),
   background: color-mix(in srgb, var(--text-1) 5%, transparent);
 }
 .source-row-active {
-  background: var(--accent);
-  color: var(--accent-text);
-}
-:root .source-row-active .text-zinc-400,
-:root .source-row-active .text-zinc-500,
-:root .source-row-active .text-zinc-600,
-:root .source-row-active .text-zinc-700,
-:root .source-row-active .text-zinc-800,
-:root .source-row-active .text-zinc-900,
-:root[data-theme="dark"] .source-row-active .text-zinc-400,
-:root[data-theme="dark"] .source-row-active .text-zinc-500,
-:root[data-theme="dark"] .source-row-active .text-zinc-600,
-:root[data-theme="dark"] .source-row-active .text-zinc-700,
-:root[data-theme="dark"] .source-row-active .text-zinc-800,
-:root[data-theme="dark"] .source-row-active .text-zinc-900 {
-  color: var(--accent-text);
-}
-.source-row-active .source-chip,
-.source-row-active .source-action:hover {
-  background: rgba(255, 255, 255, 0.2);
-  color: var(--accent-text);
+  background: color-mix(in srgb, var(--text-1) 7%, transparent);
+  color: var(--text-1);
+  box-shadow: inset 2px 0 0 var(--accent);
 }
 .source-rail-active {
   box-shadow: 0 0 0 2px var(--accent);
@@ -1091,7 +1076,7 @@ button:active:not(:disabled),
   width: 28px;
   height: 28px;
   border-radius: 6px;
-  color: var(--text-2);
+  color: var(--text-1);
 }
 .window-controls button:hover {
   background: color-mix(in srgb, var(--text-1) 6%, transparent);
@@ -1121,12 +1106,44 @@ button:active:not(:disabled),
 .settings-nav-group {
   display: block;
   padding: 10px 8px 4px;
-  font-size: 11px;
+  font-size: 12px;
   font-weight: 600;
-  color: var(--text-3);
+  color: var(--text-2);
 }
 .settings-nav-group:first-child {
   padding-top: 2px;
+}
+
+/* 窄屏：竖栏改为横向可滚动分区条，把内容区还给表单本身 */
+@media (max-width: 640px) {
+  .settings-body {
+    flex-direction: column;
+  }
+  .settings-nav {
+    flex: 0 0 auto;
+    width: 100%;
+    flex-direction: row;
+    align-items: center;
+    gap: 4px;
+    overflow-x: auto;
+    overflow-y: hidden;
+    border-right: 0;
+    border-bottom: 1px solid var(--hairline);
+    padding: 8px;
+  }
+  .settings-nav > div.block {
+    display: contents;
+  }
+  .settings-nav-group,
+  .settings-nav-divider {
+    display: none;
+  }
+  .settings-nav .source-row {
+    width: auto;
+    flex: 0 0 auto;
+    padding: 6px 10px;
+    white-space: nowrap;
+  }
 }
 /* 分组之间的细分隔线，和侧栏底边同色 */
 .settings-nav-divider {

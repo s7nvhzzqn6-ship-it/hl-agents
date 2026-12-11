@@ -198,7 +198,7 @@ function PcapContent({ file, zoom }: { file: ArtifactRef; zoom: number }) {
     return (
       <div className="flex h-full flex-col items-center justify-center gap-2 px-6 text-center">
         <p className="text-[12px] text-rose-600">读取失败：{error}</p>
-        <a href={file.url} download={file.name} className="rounded-lg border border-black/10 px-3 py-1.5 text-[11px] text-zinc-600 hover:bg-black/[0.04]">
+        <a href={file.url} download={file.name} className="rounded-lg border border-black/10 px-3 py-1.5 text-[12px] text-zinc-600 hover:bg-black/[0.04]">
           改为下载
         </a>
       </div>
@@ -211,7 +211,7 @@ function PcapContent({ file, zoom }: { file: ArtifactRef; zoom: number }) {
   if (!info || info.format !== "pcap") {
     return (
       <div className="flex h-full min-h-0 flex-col">
-        <p className="shrink-0 border-b px-3 py-2 text-[11px] text-zinc-500">
+        <p className="shrink-0 border-b px-3 py-2 text-[12px] text-zinc-500">
           {info?.format === "pcapng"
             ? "pcapng 格式暂只提供十六进制视图"
             : "未识别的报文格式，以下为十六进制视图"}
@@ -231,7 +231,7 @@ function PcapContent({ file, zoom }: { file: ArtifactRef; zoom: number }) {
   const inspection = inspections[visibleSelected] ?? null;
   return (
     <div className="flex h-full min-h-0 flex-col">
-      <div className="flex shrink-0 flex-wrap items-center gap-x-4 gap-y-1 border-b bg-[#fbfbfa] px-4 py-2 text-[11px] text-zinc-600">
+      <div className="flex shrink-0 flex-wrap items-center gap-x-4 gap-y-1 border-b bg-[#fbfbfa] px-4 py-2 text-[12px] text-zinc-600">
         <span className="font-medium text-zinc-800">PCAP{info.version ? " " + info.version : ""}</span>
         <span>链路：{link}</span>
         <span>
@@ -245,9 +245,9 @@ function PcapContent({ file, zoom }: { file: ArtifactRef; zoom: number }) {
           onChange={(event) => setFilter(event.target.value)}
           placeholder="显示过滤器：协议 / 地址 / 端口 / 摘要"
           aria-label="显示过滤器"
-          className="min-w-0 flex-1 rounded-lg border border-black/10 px-2 py-1 text-[11px] text-zinc-700 outline-none placeholder:text-zinc-400 focus:border-zinc-400"
+          className="min-w-0 flex-1 rounded-lg border border-black/10 px-2 py-1 text-[12px] text-zinc-700 outline-none placeholder:text-zinc-400 focus:border-zinc-400"
         />
-        <span className="shrink-0 text-[10px] tabular-nums text-zinc-400">
+        <span className="shrink-0 text-[11.5px] tabular-nums text-zinc-400">
           {filtered.length}/{info.packets.length}
         </span>
       </div>
@@ -280,14 +280,22 @@ function PcapContent({ file, zoom }: { file: ArtifactRef; zoom: number }) {
                   const item = info.packets[index]!;
                   const entry = inspections[index]!;
                   return (
+                    // unslop-anything-ignore clickable-div
                     <tr
                       key={index}
+                      tabIndex={0}
+                      aria-current={index === visibleSelected ? "true" : undefined}
                       onClick={() => setSelected(index)}
+                      onKeyDown={(event) => {
+                        if (event.key !== "Enter" && event.key !== " ") return;
+                        event.preventDefault();
+                        setSelected(index);
+                      }}
                       className={
                         "cursor-pointer border-t border-black/[0.04] " +
                         (index === visibleSelected
                           ? "bg-zinc-900/[0.07] text-zinc-900"
-                          : "text-zinc-600 hover:bg-black/[0.03]")
+                          : "text-zinc-600 hover:bg-black/[0.03] focus-visible:bg-black/[0.05]")
                       }
                     >
                       <td className="px-2 py-1 tabular-nums">{item.index}</td>
@@ -304,7 +312,7 @@ function PcapContent({ file, zoom }: { file: ArtifactRef; zoom: number }) {
             </table>
           </div>
           <div className="flex min-h-0 flex-[1.3] flex-col border-b">
-            <div className="flex shrink-0 items-center gap-2 border-b bg-[#fbfbfa] px-3 py-1 text-[10px] text-zinc-500">
+            <div className="flex shrink-0 items-center gap-2 border-b bg-[#fbfbfa] px-3 py-1 text-[11.5px] text-zinc-500">
               <span>协议详情</span>
               <span className="ml-auto">{highlight ? `已选 ${highlight.length} 字节` : "点击字段高亮字节"}</span>
             </div>
@@ -329,7 +337,7 @@ function PcapContent({ file, zoom }: { file: ArtifactRef; zoom: number }) {
             </div>
           </div>
           <div className="flex min-h-0 flex-1 flex-col">
-            <div className="flex shrink-0 items-center gap-2 border-b bg-[#fbfbfa] px-3 py-1 text-[10px] text-zinc-500">
+            <div className="flex shrink-0 items-center gap-2 border-b bg-[#fbfbfa] px-3 py-1 text-[11.5px] text-zinc-500">
               <span>第 {packet?.index} 个包 · 十六进制 / ASCII</span>
               <span className="ml-auto tabular-nums">
                 捕获 {packet?.capturedLength} B / 原始 {packet?.originalLength} B

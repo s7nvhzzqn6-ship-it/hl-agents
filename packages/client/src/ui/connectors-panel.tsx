@@ -37,10 +37,7 @@ function Switch({
       }
     >
       <span
-        className={
-          "absolute top-1 h-5 w-5 rounded-full bg-white shadow transition-all " +
-          (checked ? "left-6" : "left-1")
-        }
+        className="absolute top-1 h-5 w-5 rounded-full bg-white shadow"
       />
     </button>
   );
@@ -50,7 +47,7 @@ function CopyRow({ text, label }: { text: string; label: string }) {
   const [copied, setCopied] = useState(false);
   return (
     <div className="flex items-start gap-2 rounded-lg bg-white px-2.5 py-2 ring-1 ring-black/[0.07]">
-      <span className="min-w-0 flex-1 break-all font-mono text-[11px] text-zinc-700">{text}</span>
+      <span className="min-w-0 flex-1 break-all font-mono text-[12px] text-zinc-700">{text}</span>
       <button
         type="button"
         onClick={() => {
@@ -64,7 +61,7 @@ function CopyRow({ text, label }: { text: string; label: string }) {
             }
           })();
         }}
-        className="shrink-0 rounded-md bg-black/[0.05] px-2 py-1 text-[11px] text-zinc-600 transition hover:bg-black/[0.09]"
+        className="shrink-0 rounded-md bg-black/[0.05] px-2 py-1 text-[12px] text-zinc-600 transition hover:bg-black/[0.09]"
       >
         {copied ? "已复制" : label}
       </button>
@@ -184,7 +181,7 @@ export function ConnectorsPage({
         )}
         <div className="min-w-0 flex-1">
           <h1 className="text-[15px] font-semibold text-zinc-900">连接器</h1>
-          <p className="truncate text-[11px] text-zinc-500">
+          <p className="truncate text-[12px] text-zinc-500" title="从 GitHub 或本地目录安装外部能力包，按 Bot 决定谁可以使用">
             从 GitHub 或本地目录安装外部能力包，按 Bot 决定谁可以使用
           </p>
         </div>
@@ -203,11 +200,12 @@ export function ConnectorsPage({
           <div className="rounded-2xl border border-black/[0.06] bg-white p-4">
             <div className="flex items-center justify-between">
               <div className="text-[12px] font-medium text-zinc-800">安装连接器</div>
-              <span className="text-[10.5px] text-zinc-400">GitHub / Git / zip / connector.json</span>
+              <span className="text-[11.5px] text-zinc-400">GitHub / Git / zip / connector.json</span>
             </div>
             <div className="mt-2 flex gap-2">
               <input
                 value={url}
+                aria-label="连接器来源地址"
                 onChange={(event) => {
                   setUrl(event.target.value);
                   setPreview(null);
@@ -227,22 +225,22 @@ export function ConnectorsPage({
             </div>
             {preview ? (
               <div className="mt-3 rounded-xl bg-black/[0.03] p-3">
-                <div className="text-[11px] font-medium text-zinc-700">安装预览（不会执行任何代码）</div>
+                <div className="text-[12px] font-medium text-zinc-700">安装预览（不会执行任何代码）</div>
                 <div className="mt-1.5 space-y-1.5">
                   {preview.map((item) => (
-                    <div key={item.id} className="flex items-center gap-2 text-[11px] text-zinc-600">
+                    <div key={item.id} className="flex items-center gap-2 text-[12px] text-zinc-600">
                       <span className="font-medium text-zinc-900">{item.title}</span>
-                      <span className="font-mono text-[10px] text-zinc-400">{item.id}</span>
+                      <span className="font-mono text-[11.5px] text-zinc-400">{item.id}</span>
                       <span className="text-zinc-400">{item.tools.length} 个工具</span>
                       {item.runtime ? (
-                        <span className="truncate font-mono text-[10px] text-zinc-400">
+                        <span className="truncate font-mono text-[11.5px] text-zinc-400">
                           {[item.runtime.command, ...item.runtime.args].join(" ")}
                         </span>
                       ) : null}
                     </div>
                   ))}
                 </div>
-                <label className="mt-3 flex items-start gap-2 text-[11px] leading-4 text-zinc-600">
+                <label className="mt-3 flex items-start gap-2 text-[12px] leading-4 text-zinc-600">
                   <input
                     type="checkbox"
                     className="mt-0.5"
@@ -267,13 +265,13 @@ export function ConnectorsPage({
                 </button>
               </div>
             ) : null}
-            {notice ? <p className="mt-2 text-[11px] text-zinc-500">{notice}</p> : null}
+            {notice ? <p className="mt-2 text-[12px] text-zinc-500">{notice}</p> : null}
             <div className="mt-3 border-t border-black/[0.06] pt-3">
-              <div className="text-[11px] font-medium text-zinc-700">本地扫描目录</div>
+              <div className="text-[12px] font-medium text-zinc-700">本地扫描目录</div>
               <div className="mt-1.5 space-y-1.5">
                 {localDirs.map((dir) => (
                   <div key={dir} className="flex items-center gap-2">
-                    <div className="min-w-0 flex-1 truncate font-mono text-[10.5px] text-zinc-600" title={dir}>
+                    <div className="min-w-0 flex-1 truncate font-mono text-[11.5px] text-zinc-600" title={dir}>
                       {dir}
                     </div>
                     <button
@@ -291,9 +289,10 @@ export function ConnectorsPage({
               <div className="mt-2 flex gap-2">
                 <input
                   value={dirInput}
+                  aria-label="本地扫描目录"
                   onChange={(event) => setDirInput(event.target.value)}
                   placeholder="/绝对路径/connectors"
-                  className="h-8 min-w-0 flex-1 rounded-lg border border-black/[0.08] px-2 text-[11px] text-zinc-800 placeholder:text-zinc-400 focus:outline-none"
+                  className="h-8 min-w-0 flex-1 rounded-lg border border-black/[0.08] px-2 text-[12px] text-zinc-800 placeholder:text-zinc-400 focus:outline-none"
                 />
                 <button
                   type="button"
@@ -301,7 +300,7 @@ export function ConnectorsPage({
                   onClick={() => {
                     void act(() => api.connectorAddLocalDir(dirInput.trim())).then(() => setDirInput(""));
                   }}
-                  className="h-8 rounded-lg bg-black/[0.06] px-2.5 text-[11px] text-zinc-700 transition hover:bg-black/[0.1] disabled:opacity-40"
+                  className="h-8 rounded-lg bg-black/[0.06] px-2.5 text-[12px] text-zinc-700 transition hover:bg-black/[0.1] disabled:opacity-40"
                 >
                   添加
                 </button>
@@ -324,16 +323,16 @@ export function ConnectorsPage({
                     <div className="min-w-0 flex-1">
                       <div className="flex flex-wrap items-center gap-2">
                         <span className="text-[13px] font-semibold text-zinc-900">{connector.title}</span>
-                        <span className={"rounded-full px-2 py-0.5 text-[10px] " + meta.chip}>
+                        <span className={"rounded-full px-2 py-0.5 text-[11.5px] " + meta.chip}>
                           {meta.label}
                         </span>
-                        <span className="rounded-full bg-black/[0.04] px-2 py-0.5 font-mono text-[10px] text-zinc-500">
+                        <span className="rounded-full bg-black/[0.04] px-2 py-0.5 font-mono text-[11.5px] text-zinc-500">
                           {connector.kind}
                         </span>
-                        <span className="text-[10px] text-zinc-400">v{connector.version}</span>
+                        <span className="text-[11.5px] text-zinc-400">v{connector.version}</span>
                       </div>
                       <p className="mt-1 text-[11.5px] leading-5 text-zinc-600">{connector.description}</p>
-                      <div className="mt-1 flex flex-wrap gap-2 text-[10px] text-zinc-400">
+                      <div className="mt-1 flex flex-wrap gap-2 text-[11.5px] text-zinc-400">
                         <span>来源：{connector.source.kind}</span>
                         <span className="max-w-[420px] truncate" title={connector.source.url}>
                           {connector.source.url}
@@ -343,8 +342,8 @@ export function ConnectorsPage({
                     </div>
                     <div className="flex shrink-0 items-center gap-3">
                       <div className="text-right">
-                        <div className="text-[10px] text-zinc-400">信任并启用</div>
-                        <div className="text-[10px] text-zinc-400">{connector.trusted ? "已信任" : "未信任"}</div>
+                        <div className="text-[11.5px] text-zinc-400">信任并启用</div>
+                        <div className="text-[11.5px] text-zinc-400">{connector.trusted ? "已信任" : "未信任"}</div>
                       </div>
                       <Switch
                         checked={connector.enabled}
@@ -356,7 +355,7 @@ export function ConnectorsPage({
                   </div>
 
                   {connector.lastError ? (
-                    <div className="mt-3 rounded-lg bg-amber-500/[0.08] px-2.5 py-2 text-[11px] text-amber-700">
+                    <div className="mt-3 rounded-lg bg-amber-500/[0.08] px-2.5 py-2 text-[12px] text-amber-700">
                       {connector.lastError}
                     </div>
                   ) : null}
@@ -424,21 +423,26 @@ export function ConnectorsPage({
 
                   <div className="mt-3 grid gap-3 sm:grid-cols-2">
                     <div>
-                      <div className="text-[10.5px] font-medium uppercase tracking-wider text-zinc-400">
+                      <div className="text-[11.5px] font-medium text-zinc-400">
                         工具（{connector.tools.length}）
                       </div>
                       <div className="mt-1 space-y-1">
                         {connector.tools.map((tool) => (
                           <div key={tool.name} className="rounded-lg bg-black/[0.03] px-2 py-1.5">
-                            <div className="font-mono text-[10.5px] text-zinc-800">{tool.name}</div>
-                            <div className="mt-0.5 text-[10.5px] leading-4 text-zinc-500">{tool.description}</div>
+                            <div className="font-mono text-[11.5px] text-zinc-800">{tool.name}</div>
+                            <div
+                              className="mt-0.5 line-clamp-2 text-[11.5px] leading-4 text-zinc-500"
+                              title={tool.description}
+                            >
+                              {tool.description}
+                            </div>
                           </div>
                         ))}
                       </div>
                     </div>
                     {connector.runtime ? (
                       <div>
-                        <div className="text-[10.5px] font-medium uppercase tracking-wider text-zinc-400">
+                        <div className="text-[11.5px] font-medium text-zinc-400">
                           执行命令
                         </div>
                         <div className="mt-1">
@@ -453,8 +457,8 @@ export function ConnectorsPage({
 
                   {notify && connector.id === notify.id && token ? (
                     <div className="mt-3 rounded-xl border border-black/[0.06] bg-black/[0.02] p-3">
-                      <div className="text-[11px] font-medium text-zinc-700">Windows 通知助手</div>
-                      <p className="mt-1 text-[10.5px] leading-4 text-zinc-500">
+                      <div className="text-[12px] font-medium text-zinc-700">Windows 通知助手</div>
+                      <p className="mt-1 text-[11.5px] leading-4 text-zinc-500">
                         在 Windows 上运行下面这条命令，助手会保持连接并在收到通知时弹出系统 Toast。
                         页面打开且授权后，助手未连接时会自动改用浏览器通知。
                       </p>
@@ -483,7 +487,7 @@ export function ConnectorsPage({
                           浏览器通知：{permission === "unsupported" ? "不支持" : permission}
                         </button>
                         {connector.machine ? (
-                          <span className="text-[10.5px] text-zinc-500">助手机器：{connector.machine}</span>
+                          <span className="text-[11.5px] text-zinc-500">助手机器：{connector.machine}</span>
                         ) : null}
                       </div>
                     </div>
@@ -495,7 +499,7 @@ export function ConnectorsPage({
         </section>
       </div>
 
-      <footer className="shrink-0 border-t border-black/[0.06] px-5 py-3 text-[10.5px] text-zinc-400">
+      <footer className="shrink-0 border-t border-black/[0.06] px-5 py-3 text-[11.5px] text-zinc-400">
         <span className="inline-flex items-center gap-1">
           <XIcon size={11} /> 包内代码只在信任启用后执行；通知正文仅作为数据显示，不会被当作指令。
         </span>

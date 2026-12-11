@@ -52,7 +52,7 @@ export function DirectoryPickerDialog({
       onClose={onClose}
       footer={
         <div className="flex items-center justify-between gap-3">
-          <span className="min-w-0 flex-1 truncate font-mono text-[11px] text-zinc-500" title={current}>
+          <span className="min-w-0 flex-1 truncate font-mono text-[12px] text-zinc-500" title={current}>
             {current || "—"}
           </span>
           <div className="flex shrink-0 gap-2">
@@ -89,6 +89,7 @@ export function DirectoryPickerDialog({
           </button>
           <input
             value={current}
+            aria-label="目录路径"
             onChange={(event) => setCurrent(event.target.value)}
             onKeyDown={(event) => {
               if (event.key === "Enter") {

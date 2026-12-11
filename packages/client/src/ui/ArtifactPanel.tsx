@@ -401,7 +401,7 @@ export function ArtifactPanel({
             onClick={handleShowList}
             title="查看全部产物清单"
             className={
-              "flex h-7 shrink-0 items-center gap-1 rounded-t-lg border-b-2 px-2 text-[11px] " +
+              "flex h-7 shrink-0 items-center gap-1 rounded-t-lg border-b-2 px-2 text-[12px] " +
               (listView
                 ? "border-zinc-800 bg-white font-medium text-zinc-900"
                 : "border-transparent text-zinc-500 hover:bg-black/[0.04]")
@@ -418,7 +418,7 @@ export function ArtifactPanel({
                 <div
                   key={key}
                   className={
-                    "group flex h-7 shrink-0 items-center gap-1 rounded-t-lg border-b-2 px-2 text-[11px] " +
+                    "group flex h-7 shrink-0 items-center gap-1 rounded-t-lg border-b-2 px-2 text-[12px] " +
                     (active
                       ? "border-zinc-800 bg-white font-medium text-zinc-900"
                       : "border-transparent text-zinc-500 hover:bg-black/[0.04]")
@@ -456,7 +456,7 @@ export function ArtifactPanel({
             {pickerOpen ? (
               <div className="thin-scroll absolute right-0 top-full z-10 mt-1 max-h-64 w-72 overflow-auto rounded-xl border border-black/[0.08] bg-white p-1.5 shadow-xl">
                 {allFiles.length === 0 ? (
-                  <p className="px-2 py-3 text-center text-[11px] text-zinc-400">当前会话还没有产物</p>
+                  <p className="px-2 py-3 text-center text-[12px] text-zinc-400">当前会话还没有产物</p>
                 ) : (
                   allFiles.map((file) => {
                     const key = artifactKey(file);
@@ -471,8 +471,8 @@ export function ArtifactPanel({
                         className="flex w-full items-center gap-2 rounded-lg px-2 py-1.5 text-left hover:bg-black/[0.04]"
                       >
                         <FileTextIcon size={13} />
-                        <span className="min-w-0 flex-1 truncate text-[11px] text-zinc-700">{file.path}</span>
-                        <span className="shrink-0 text-[10px] text-zinc-400">
+                        <span className="min-w-0 flex-1 truncate text-[12px] text-zinc-700">{file.path}</span>
+                        <span className="shrink-0 text-[11.5px] text-zinc-400">
                           {artifactKindLabel[artifactKind(file)]}
                           {file.size !== undefined ? " · " + formatBytes(file.size) : ""}
                         </span>
@@ -484,7 +484,7 @@ export function ArtifactPanel({
             ) : null}
           </div>
         </div>
-        <div className="flex items-center gap-2 px-4 py-2 text-[11px] text-zinc-600">
+        <div className="flex items-center gap-2 px-4 py-2 text-[12px] text-zinc-600">
           <span className="min-w-0 flex-1 truncate" title={activeFile?.path}>
             {listView
               ? `共 ${allFiles.length} 个产物 · 点击文件打开预览`
@@ -496,7 +496,7 @@ export function ArtifactPanel({
             <button
               type="button"
               onClick={startEdit}
-              className="inline-flex items-center gap-1 rounded-lg px-2 py-1 text-[11px] text-zinc-600 hover:bg-black/[0.05]"
+              className="inline-flex items-center gap-1 rounded-lg px-2 py-1 text-[12px] text-zinc-600 hover:bg-black/[0.05]"
               title="编辑文件正文"
             >
               <PencilIcon size={12} />
@@ -509,7 +509,7 @@ export function ArtifactPanel({
                 type="button"
                 onClick={() => void saveEdit()}
                 disabled={!dirty || saving}
-                className="inline-flex items-center gap-1 rounded-lg bg-zinc-900 px-2 py-1 text-[11px] text-white hover:bg-zinc-700 disabled:cursor-not-allowed disabled:opacity-40"
+                className="inline-flex items-center gap-1 rounded-lg bg-zinc-900 px-2 py-1 text-[12px] text-white hover:bg-zinc-700 disabled:cursor-not-allowed disabled:opacity-40"
                 title="保存（Ctrl+S）"
               >
                 {saving ? "保存中…" : dirty ? "保存*" : "已保存"}
@@ -517,7 +517,7 @@ export function ArtifactPanel({
               <button
                 type="button"
                 onClick={cancelEdit}
-                className="rounded-lg px-2 py-1 text-[11px] text-zinc-600 hover:bg-black/[0.05]"
+                className="rounded-lg px-2 py-1 text-[12px] text-zinc-600 hover:bg-black/[0.05]"
               >
                 取消
               </button>
@@ -527,7 +527,7 @@ export function ArtifactPanel({
             <button
               type="button"
               onClick={() => onAgentEdit(activeFile)}
-              className="rounded-lg px-2 py-1 text-[11px] text-zinc-600 hover:bg-black/[0.05]"
+              className="rounded-lg px-2 py-1 text-[12px] text-zinc-600 hover:bg-black/[0.05]"
               title="在对话中让 Agent 修改这个文件"
             >
               让 Agent 修改
@@ -537,7 +537,7 @@ export function ArtifactPanel({
             <button
               type="button"
               onClick={() => void copyText()}
-              className="inline-flex items-center gap-1 rounded-lg px-2 py-1 text-[11px] text-zinc-600 hover:bg-black/[0.05]"
+              className="inline-flex items-center gap-1 rounded-lg px-2 py-1 text-[12px] text-zinc-600 hover:bg-black/[0.05]"
               title="复制文件正文"
             >
               {copied ? <CheckIcon size={12} /> : <CopyIcon size={12} />}
@@ -549,7 +549,7 @@ export function ArtifactPanel({
               type="button"
               onClick={() => setWrap((value) => !value)}
               className={
-                "rounded-lg px-2 py-1 text-[11px] hover:bg-black/[0.05] " +
+                "rounded-lg px-2 py-1 text-[12px] hover:bg-black/[0.05] " +
                 (wrap ? "bg-black/[0.06] text-zinc-900" : "text-zinc-600")
               }
               title="切换自动换行"
@@ -561,7 +561,7 @@ export function ArtifactPanel({
             <a
               href={activeFile.url}
               download={activeFile.name}
-              className="inline-flex items-center gap-1 rounded-lg px-2 py-1 text-[11px] text-zinc-600 hover:bg-black/[0.05]"
+              className="inline-flex items-center gap-1 rounded-lg px-2 py-1 text-[12px] text-zinc-600 hover:bg-black/[0.05]"
               title="下载当前文件"
             >
               <DownloadIcon size={12} />
@@ -573,19 +573,19 @@ export function ArtifactPanel({
               type="button"
               onClick={() => void handleDelete(activeFile)}
               disabled={deletingKey === artifactKey(activeFile)}
-              className="inline-flex items-center gap-1 rounded-lg px-2 py-1 text-[11px] text-zinc-600 hover:bg-rose-50 hover:text-rose-700 disabled:opacity-40"
+              className="inline-flex items-center gap-1 rounded-lg px-2 py-1 text-[12px] text-zinc-600 hover:bg-rose-50 hover:text-rose-700 disabled:opacity-40"
               title="从界面移除此产物（不删除磁盘文件）"
             >
               <TrashIcon size={12} />
               {deletingKey === artifactKey(activeFile) ? "移除中" : "移除"}
             </button>
           ) : null}
-          <span className="shrink-0 text-[10px] text-zinc-400">
+          <span className="shrink-0 text-[11.5px] text-zinc-400">
             {activeFile && activeFile.size !== undefined ? formatBytes(activeFile.size) : ""}
           </span>
         </div>
         {saveError ? (
-          <p className="border-t border-rose-100 bg-rose-50 px-4 py-1.5 text-[10px] text-rose-700">
+          <p className="border-t border-rose-100 bg-rose-50 px-4 py-1.5 text-[11.5px] text-rose-700">
             保存失败：{saveError}
           </p>
         ) : null}
@@ -617,17 +617,17 @@ export function ArtifactPanel({
                         <FileTextIcon size={15} />
                         <span className="min-w-0 flex-1">
                           <span className="block truncate text-[12px] text-zinc-800">{file.name}</span>
-                          <span className="block truncate text-[10px] text-zinc-400" title={file.path}>
+                          <span className="block truncate text-[11.5px] text-zinc-400" title={file.path}>
                             {file.path}
                           </span>
                         </span>
-                        <span className="shrink-0 text-right text-[10px] text-zinc-400">
+                        <span className="shrink-0 text-right text-[11.5px] text-zinc-400">
                           {artifactKindLabel[artifactKind(file)]}
                           {file.size !== undefined ? " · " + formatBytes(file.size) : ""}
                         </span>
                       </button>
                       {opened ? (
-                        <span className="shrink-0 rounded bg-black/[0.05] px-1.5 py-0.5 text-[10px] text-zinc-500">
+                        <span className="shrink-0 rounded bg-black/[0.05] px-1.5 py-0.5 text-[11.5px] text-zinc-500">
                           已打开
                         </span>
                       ) : null}
@@ -669,7 +669,7 @@ export function ArtifactPanel({
       </div>
 
       {showZoom ? (
-        <footer className="flex shrink-0 items-center justify-end gap-2 border-t border-black/[0.06] bg-[#fbfbfa] px-4 py-1.5 text-[10px] text-zinc-500">
+        <footer className="flex shrink-0 items-center justify-end gap-2 border-t border-black/[0.06] bg-[#fbfbfa] px-4 py-1.5 text-[11.5px] text-zinc-500">
           <button
             type="button"
             onClick={() => changeZoom(zoom - 0.1)}

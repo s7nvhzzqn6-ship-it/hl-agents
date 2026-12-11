@@ -671,13 +671,13 @@ export function KnowledgePage({
           }}
           placeholder="子目录名"
           aria-label="新目录名"
-          className="h-7 min-w-0 flex-1 rounded border border-black/10 bg-white px-2 text-[11px] focus:outline-none"
+          className="h-7 min-w-0 flex-1 rounded border border-black/10 bg-white px-2 text-[12px] focus:outline-none"
         />
         <button
           type="button"
           onClick={() => void createFolder()}
           disabled={busy || !folderForm.name.trim()}
-          className="h-7 rounded bg-zinc-900 px-2 text-[10px] text-white disabled:opacity-40"
+          className="h-7 rounded bg-zinc-900 px-2 text-[11.5px] text-white disabled:opacity-40"
         >
           建
         </button>
@@ -832,7 +832,7 @@ export function KnowledgePage({
             >
               <FolderIcon size={11} className="mr-1 shrink-0 text-zinc-400" />
               <span className="truncate">{folder.path.split("/").pop()}</span>
-              <span className="ml-auto pl-1 text-[10px] text-zinc-400">{folder.docCount}</span>
+              <span className="ml-auto pl-1 text-[11.5px] text-zinc-400">{folder.docCount}</span>
             </button>
           )}
           {type ? (
@@ -942,10 +942,10 @@ export function KnowledgePage({
             <div className="min-w-0 flex-1 basis-full sm:basis-auto">
               <div className="flex flex-wrap items-center gap-2">
                 <h1 className="text-[18px] font-semibold tracking-tight text-zinc-900">知识库</h1>
-                <span className="rounded-full bg-black/[0.05] px-2 py-0.5 text-[11px] text-zinc-600">
+                <span className="rounded-full bg-black/[0.05] px-2 py-0.5 text-[12px] text-zinc-600">
                   {botName}
                 </span>
-                <div className="flex rounded-lg bg-black/[0.04] p-0.5 text-[11px]">
+                <div className="flex rounded-lg bg-black/[0.04] p-0.5 text-[12px]">
                   <button
                     type="button"
                     onClick={() => setTab("docs")}
@@ -1042,7 +1042,7 @@ export function KnowledgePage({
               type="button"
               onClick={() => setFilter("all")}
               className={
-                "flex items-center gap-1.5 rounded-full border px-2.5 py-1 text-[11px] transition " +
+                "flex items-center gap-1.5 rounded-full border px-2.5 py-1 text-[12px] transition " +
                 (filter === "all"
                   ? "border-black/15 bg-black/[0.07] font-medium text-zinc-900"
                   : "border-black/[0.07] text-zinc-600 hover:bg-black/[0.03]")
@@ -1057,7 +1057,7 @@ export function KnowledgePage({
                 title={TYPE_META[type].hint}
                 onClick={() => setFilter(type)}
                 className={
-                  "flex items-center gap-1.5 rounded-full border px-2.5 py-1 text-[11px] transition " +
+                  "flex items-center gap-1.5 rounded-full border px-2.5 py-1 text-[12px] transition " +
                   (filter === type
                     ? "border-black/15 bg-black/[0.07] font-medium text-zinc-900"
                     : "border-black/[0.07] text-zinc-600 hover:bg-black/[0.03]")
@@ -1068,7 +1068,7 @@ export function KnowledgePage({
                 <span className="tabular-nums opacity-60">{summary?.byType[type] ?? 0}</span>
               </button>
             ))}
-            <span className="ml-auto text-[11px] text-zinc-500">
+            <span className="ml-auto text-[12px] text-zinc-500">
               生效 {summary?.active ?? 0} · 草稿 {summary?.draft ?? 0} · 归档 {summary?.archived ?? 0}
               {summary?.updatedAt ? " · 更新于 " + formatWhen(summary.updatedAt) : ""}
             </span>
@@ -1107,10 +1107,10 @@ export function KnowledgePage({
                 >
                   <SparkleIcon size={13} className="shrink-0 text-zinc-500" />
                   <span className="shrink-0 text-[12px] font-medium text-zinc-700">Bot 怎么用知识库</span>
-                  <span className="min-w-0 flex-1 truncate text-[11px] text-zinc-500">
+                  <span className="min-w-0 flex-1 truncate text-[12px] text-zinc-500">
                     先查自己的经验，没命中再去外部查找；有复用价值才写回来
                   </span>
-                  <span className="shrink-0 text-[11px] text-zinc-500">{guideOpen ? "收起" : "展开"}</span>
+                  <span className="shrink-0 text-[12px] text-zinc-500">{guideOpen ? "收起" : "展开"}</span>
                 </button>
                 {guideOpen ? (
                   <div className="mt-2 grid gap-2 border-t border-black/[0.05] pt-2 sm:grid-cols-2 xl:grid-cols-4">
@@ -1121,10 +1121,10 @@ export function KnowledgePage({
                       { n: "04", title: "写回经验", body: "验证过的做法写回知识库；只注入索引，正文不会全量进上下文。" },
                     ].map((step) => (
                       <div key={step.n} className="flex gap-2">
-                        <span className="mt-0.5 font-mono text-[10px] text-zinc-400">{step.n}</span>
+                        <span className="mt-0.5 font-mono text-[11.5px] text-zinc-400">{step.n}</span>
                         <div className="min-w-0">
                           <div className="text-[11.5px] font-medium text-zinc-800">{step.title}</div>
-                          <div className="mt-0.5 text-[10.5px] leading-4 text-zinc-500">{step.body}</div>
+                          <div className="mt-0.5 text-[11.5px] leading-4 text-zinc-500">{step.body}</div>
                         </div>
                       </div>
                     ))}
@@ -1142,7 +1142,7 @@ export function KnowledgePage({
                 >
                   <div className="shrink-0 border-b border-black/[0.06] px-3 py-2">
                     <div className="flex items-center justify-between">
-                      <span className="text-[10px] font-medium uppercase tracking-[0.14em] text-zinc-500">
+                      <span className="text-[11.5px] font-medium text-zinc-500">
                         文件
                       </span>
                       <button
@@ -1171,18 +1171,18 @@ export function KnowledgePage({
                         }}
                         placeholder="搜索文件…"
                         aria-label="搜索知识库"
-                        className="h-7 w-full rounded-lg border border-black/[0.08] bg-white pl-7 pr-2 text-[11px] focus:outline-none"
+                        className="h-7 w-full rounded-lg border border-black/[0.08] bg-white pl-7 pr-2 text-[12px] focus:outline-none"
                       />
                     </div>
                     {results ? (
-                      <div className="mt-1 flex items-center text-[10px] text-zinc-500">
+                      <div className="mt-1 flex items-center text-[11.5px] text-zinc-500">
                         <span className="min-w-0 flex-1 truncate">命中 {results.length} 篇</span>
                         <button type="button" onClick={clearSearch} className="hover:text-zinc-800">
                           清除
                         </button>
                       </div>
                     ) : (
-                      <label className="mt-1 flex items-center gap-1 text-[10px] text-zinc-500">
+                      <label className="mt-1 flex items-center gap-1 text-[11.5px] text-zinc-500">
                         <input
                           type="checkbox"
                           checked={showArchived}
@@ -1198,7 +1198,7 @@ export function KnowledgePage({
                     {results ? (
                       <div className="space-y-0.5">
                         {results.length === 0 ? (
-                          <p className="px-2 py-6 text-center text-[11px] text-zinc-500">没有匹配的知识</p>
+                          <p className="px-2 py-6 text-center text-[12px] text-zinc-500">没有匹配的知识</p>
                         ) : null}
                         {results.map((result) => (
                           <button
@@ -1277,7 +1277,7 @@ export function KnowledgePage({
                                 >
                                   <span className={"mr-1.5 h-1.5 w-1.5 shrink-0 rounded-full " + TYPE_META[type].dot} />
                                   <span className="truncate">{TYPE_META[type].label}</span>
-                                  <span className="ml-auto pl-1 text-[10px] text-zinc-400">
+                                  <span className="ml-auto pl-1 text-[11.5px] text-zinc-400">
                                     {docs.filter((doc) => doc.type === type).length}
                                   </span>
                                 </button>
@@ -1312,7 +1312,7 @@ export function KnowledgePage({
                         })}
                         {showArchived && filter === "all" ? (
                           <div className="mt-2 border-t border-black/[0.06] pt-2">
-                            <div className="px-2 py-1 text-[10px] uppercase tracking-[0.12em] text-zinc-400">
+                            <div className="px-2 py-1 text-[11.5px] text-zinc-400">
                               归档
                             </div>
                             {docs
@@ -1323,7 +1323,7 @@ export function KnowledgePage({
                       </>
                     )}
                   </div>
-                  <div className="shrink-0 border-t border-black/[0.06] px-3 py-1.5 text-[10px] leading-4 text-zinc-400">
+                  <div className="shrink-0 border-t border-black/[0.06] px-3 py-1.5 text-[11.5px] leading-4 text-zinc-400">
                     {displayed.length} 篇文档 · {folders.length} 个目录
                     <span className="hidden sm:block">拖动文档或目录到其他目录即可移动</span>
                   </div>
@@ -1389,13 +1389,13 @@ export function KnowledgePage({
 
                 {/* 属性与大纲 */}
                 <aside className="hidden min-h-0 flex-col overflow-hidden rounded-xl border border-black/[0.07] bg-white xl:flex">
-                  <div className="shrink-0 border-b border-black/[0.06] px-3 py-2 text-[10px] font-medium uppercase tracking-[0.14em] text-zinc-500">
+                  <div className="shrink-0 border-b border-black/[0.06] px-3 py-2 text-[11.5px] font-medium text-zinc-500">
                     属性 / 大纲
                   </div>
                   <div className="thin-scroll min-h-0 flex-1 overflow-y-auto px-3 py-3">
                     {selected ? (
                       <>
-                        <div className="space-y-2 text-[11px]">
+                        <div className="space-y-2 text-[12px]">
                           {[
                             { label: "类型", value: TYPE_META[selected.type].label },
                             { label: "状态", value: STATUS_META[selected.status].label },
@@ -1412,11 +1412,11 @@ export function KnowledgePage({
                           ))}
                         </div>
                         <div className="mt-4 border-t border-black/[0.06] pt-3">
-                          <div className="mb-1.5 text-[10px] font-medium uppercase tracking-[0.12em] text-zinc-400">
+                          <div className="mb-1.5 text-[11.5px] font-medium text-zinc-400">
                             大纲
                           </div>
                           {outline.length === 0 ? (
-                            <p className="text-[11px] text-zinc-400">正文没有标题</p>
+                            <p className="text-[12px] text-zinc-400">正文没有标题</p>
                           ) : (
                             <div className="space-y-0.5">
                               {outline.map((item, index) => (
@@ -1430,7 +1430,7 @@ export function KnowledgePage({
                                       ?.scrollIntoView({ behavior: "smooth", block: "start" });
                                   }}
                                   className={
-                                    "block w-full truncate rounded px-1.5 py-1 text-left text-[11px] text-zinc-600 hover:bg-black/[0.04] " +
+                                    "block w-full truncate rounded px-1.5 py-1 text-left text-[12px] text-zinc-600 hover:bg-black/[0.04] " +
                                     (item.level === 2 ? "pl-3" : item.level === 3 ? "pl-5" : "")
                                   }
                                 >
@@ -1442,7 +1442,7 @@ export function KnowledgePage({
                         </div>
                       </>
                     ) : (
-                      <p className="text-[11px] leading-5 text-zinc-400">
+                      <p className="text-[12px] leading-5 text-zinc-400">
                         打开文档后显示属性与标题大纲。
                       </p>
                     )}
@@ -1454,6 +1454,7 @@ export function KnowledgePage({
         </div>
       </div>
       {contextMenu ? (
+        // unslop-anything-ignore clickable-div
         <div
           ref={menuRef}
           role="menu"

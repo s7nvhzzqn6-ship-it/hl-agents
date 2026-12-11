@@ -297,7 +297,7 @@ export function CodeAgentSessionDialog({
           <div className="flex min-h-0 flex-1 flex-col bg-zinc-50/60 px-5 py-4">
             {runs.length > 1 ? (
               <div className="thin-scroll mb-3 flex shrink-0 gap-1.5 overflow-x-auto border-b border-zinc-200 pb-2">
-                <span className="shrink-0 py-1 text-[10px] text-zinc-400">历史</span>
+                <span className="shrink-0 py-1 text-[11.5px] text-zinc-400">历史</span>
                 {runs.slice(0, 12).map((run) => (
                   <button
                     key={run.taskId}
@@ -312,7 +312,7 @@ export function CodeAgentSessionDialog({
                         ]);
                       }).catch(() => undefined);
                     }}
-                    className={`shrink-0 rounded-md px-2 py-1 text-[10px] ${
+                    className={`shrink-0 rounded-md px-2 py-1 text-[11.5px] ${
                       selected === run.taskId
                         ? "bg-zinc-800 text-white"
                         : "bg-white text-zinc-500 hover:bg-zinc-100"
@@ -333,6 +333,7 @@ export function CodeAgentSessionDialog({
               <span className="text-zinc-400">❯</span>
               <input
                 value={input}
+                aria-label="给执行手的指令"
                 onChange={(event) => setInput(event.target.value)}
                 onKeyDown={(event) => {
                   if (event.key === "Enter") void send();
@@ -344,7 +345,7 @@ export function CodeAgentSessionDialog({
                 type="button"
                 disabled={busy || !input.trim()}
                 onClick={() => void send()}
-                className="rounded-lg bg-zinc-900 px-3 py-1.5 text-[11px] text-white disabled:opacity-40"
+                className="rounded-lg bg-zinc-900 px-3 py-1.5 text-[12px] text-white disabled:opacity-40"
               >
                 发送
               </button>
@@ -353,11 +354,11 @@ export function CodeAgentSessionDialog({
         ) : (
           <div className="flex min-h-0 flex-1 bg-white">
             <aside className="thin-scroll w-52 shrink-0 overflow-y-auto border-r border-zinc-200 bg-zinc-50/60 p-2">
-              <div className="px-2 py-1 text-[10px] font-medium uppercase tracking-wider text-zinc-400">
+              <div className="px-2 py-1 text-[11.5px] font-medium text-zinc-400">
                 {provider.label} · 会话记录
               </div>
               {runs.length === 0 ? (
-                <p className="px-2 py-4 text-[11px] text-zinc-400">还没有执行记录</p>
+                <p className="px-2 py-4 text-[12px] text-zinc-400">还没有执行记录</p>
               ) : (
                 runs.map((run) => (
                   <button
@@ -370,12 +371,12 @@ export function CodeAgentSessionDialog({
                         : "hover:bg-white"
                     }`}
                   >
-                    <span className="truncate text-[11px] text-zinc-700">
+                    <span className="truncate text-[12px] text-zinc-700">
                       {run.taskId === "pi" || run.taskId === "codebuddy"
                         ? `${run.taskId} 会话`
                         : run.taskId.replace("code-", "")}
                     </span>
-                    <span className="mt-0.5 text-[10px] text-zinc-400">
+                    <span className="mt-0.5 text-[11.5px] text-zinc-400">
                       {new Date(run.updatedAt).toLocaleString()}
                     </span>
                   </button>

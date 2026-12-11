@@ -147,8 +147,9 @@ try {
   const restored = await page.locator("textarea").inputValue();
   const history = { up: recalled, down: restored };
 
-  // —— 长期记忆：从主界面入口打开，确认事实与时间线面板可用 ——
-  await page.locator('button[title="长期记忆"]').click();
+  // —— 长期记忆：从主界面「更多」入口打开，确认事实与时间线面板可用 ——
+  await page.getByRole("button", { name: "更多", exact: true }).click();
+  await page.getByRole("menuitem", { name: "长期记忆" }).click();
   await page.locator('[data-testid="memory-page"]').waitFor({ timeout: 10_000 });
   const memory = {
     stats: await page.getByText("待整合").first().isVisible(),
@@ -156,7 +157,7 @@ try {
     hint: await page.getByText("还没有长期事实").first().isVisible().catch(() => false),
     content: false,
   };
-  await page.getByRole("button", { name: "MEMORY.md", exact: true }).click();
+  await page.getByRole("tab", { name: "MEMORY.md", exact: true }).click();
   memory.content = await page.getByText("渲染预览").isVisible();
   await page.screenshot({ path: "/tmp/hl-web-memory.png" });
   await page.getByRole("button", { name: "对话", exact: true }).click();
@@ -288,7 +289,8 @@ try {
   await page.waitForTimeout(150);
 
   // —— 知识库独立页面：入口、说明、导出、新建与注入索引 ——
-  await page.locator('button[aria-label="知识库"]').click();
+  await page.getByRole("button", { name: "更多", exact: true }).click();
+  await page.getByRole("menuitem", { name: "知识库" }).click();
   await page.locator('[data-testid="knowledge-page"]').waitFor({ timeout: 10_000 });
   const knowledge = {
     panel: await page.locator('[data-testid="knowledge-page"]').isVisible(),
@@ -419,6 +421,7 @@ try {
   const connectorsBack = await page.locator("textarea").isVisible();
 
   // —— 定时任务页 → 工作流：无侧栏入口、模板空状态、返回定时任务 ——
+  await page.getByRole("button", { name: "更多", exact: true }).click();
   await page.locator('[data-testid="open-scheduled-tasks"]').click();
   await page.locator('[data-testid="scheduled-tasks-page"]').waitFor({ timeout: 10_000 });
   await page

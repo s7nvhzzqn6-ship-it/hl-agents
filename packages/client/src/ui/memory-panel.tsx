@@ -232,10 +232,10 @@ export function MemoryPage({
             <div className="min-w-0 flex-1 basis-full sm:basis-auto">
               <div className="flex flex-wrap items-center gap-2">
                 <h1 className="text-[18px] font-semibold tracking-tight text-zinc-900">记忆</h1>
-                <span className="rounded-full bg-black/[0.05] px-2 py-0.5 text-[11px] text-zinc-600">
+                <span className="rounded-full bg-black/[0.05] px-2 py-0.5 text-[12px] text-zinc-600">
                   {botName}
                 </span>
-                <div className="segmented flex-wrap text-[11px]" role="tablist" aria-label="记忆分区">
+                <div className="segmented flex-wrap text-[12px]" role="tablist" aria-label="记忆分区">
                   {SECTIONS.map((item) => (
                     <button
                       key={item.key}
@@ -272,7 +272,7 @@ export function MemoryPage({
           <div className="mt-3 grid grid-cols-2 gap-2 sm:grid-cols-4">
             {stats.map((item) => (
               <div key={item.label} className="rounded-xl bg-black/[0.03] px-3 py-2">
-                <div className="text-[11px] font-medium text-zinc-500">
+                <div className="text-[12px] font-medium text-zinc-500">
                   {item.label}
                 </div>
                 <div className="mt-1 text-[18px] font-semibold tabular-nums text-zinc-900">
@@ -290,7 +290,7 @@ export function MemoryPage({
             <div className="flex items-center gap-2">
               <SparkleIcon size={13} className="shrink-0 text-zinc-500" />
               <span className="text-[12px] font-medium text-zinc-700">记忆怎么工作</span>
-              <span className="min-w-0 flex-1 truncate text-[11px] text-zinc-500">
+              <span className="min-w-0 flex-1 truncate text-[12px] text-zinc-500">
                 MEMORY.md 给人读，facts 注入上下文，episodes 回答“什么时候”，session-state 只管当前事务
               </span>
             </div>
@@ -303,7 +303,7 @@ export function MemoryPage({
               ].map((step) => (
                 <div key={step.title} className="min-w-0">
                   <div className="text-[12px] font-medium text-zinc-800">{step.title}</div>
-                  <div className="mt-0.5 text-[11px] leading-4 text-zinc-500">{step.body}</div>
+                  <div className="mt-0.5 text-[12px] leading-4 text-zinc-500">{step.body}</div>
                 </div>
               ))}
             </div>
@@ -315,7 +315,7 @@ export function MemoryPage({
                 <div className="flex flex-wrap items-center justify-between gap-2">
                   <div className="min-w-0">
                     <div className="text-[13px] font-medium text-zinc-900">生效事实</div>
-                    <div className="mt-0.5 text-[11px] text-zinc-500">
+                    <div className="mt-0.5 text-[12px] text-zinc-500">
                       助手回答时会注入这些事实；已遗忘的不会再用。
                     </div>
                   </div>
@@ -334,7 +334,7 @@ export function MemoryPage({
                         aria-label="搜索长期事实"
                         className="h-8 min-w-0 flex-1 rounded-lg border border-black/[0.08] bg-white px-2.5 text-[12px] focus:outline-none"
                       />
-                      <span className="shrink-0 text-[10.5px] text-zinc-400">
+                      <span className="shrink-0 text-[11.5px] text-zinc-400">
                         {filteredActive.length}/{active.length}
                       </span>
                     </div>
@@ -350,13 +350,13 @@ export function MemoryPage({
                         className="rounded-xl bg-white px-3 py-2.5 ring-1 ring-black/[0.05]"
                       >
                         <div className="flex flex-wrap items-center gap-2">
-                          <code className="rounded-md bg-black/[0.04] px-1.5 py-0.5 font-mono text-[11px] text-zinc-700">
+                          <code className="rounded-md bg-black/[0.04] px-1.5 py-0.5 font-mono text-[12px] text-zinc-700">
                             {fact.key}
                           </code>
-                          <span className="rounded-full bg-black/[0.04] px-1.5 py-px text-[10px] text-zinc-500">
+                          <span className="rounded-full bg-black/[0.04] px-1.5 py-px text-[11.5px] text-zinc-500">
                             {volatilityLabel(fact.volatility)}
                           </span>
-                          <span className="text-[10.5px] text-zinc-400">
+                          <span className="text-[11.5px] text-zinc-400">
                             {formatDate(fact.validFrom ?? fact.observedAt)} 起
                           </span>
                           <span className="ml-auto flex items-center gap-1">
@@ -366,7 +366,7 @@ export function MemoryPage({
                                   type="button"
                                   onClick={() => void saveFact(fact.id)}
                                   disabled={busyId === fact.id || !draft.trim()}
-                                  className="flex h-7 items-center gap-1 rounded-md bg-zinc-900 px-2 text-[11px] text-white transition hover:bg-zinc-700 disabled:opacity-40"
+                                  className="flex h-7 items-center gap-1 rounded-md bg-zinc-900 px-2 text-[12px] text-white transition hover:bg-zinc-700 disabled:opacity-40"
                                 >
                                   <CheckIcon size={11} />
                                   保存
@@ -377,7 +377,7 @@ export function MemoryPage({
                                     setEditingId(null);
                                     setDraft("");
                                   }}
-                                  className="flex h-7 items-center gap-1 rounded-md px-2 text-[11px] text-zinc-500 transition hover:bg-black/[0.05]"
+                                  className="flex h-7 items-center gap-1 rounded-md px-2 text-[12px] text-zinc-500 transition hover:bg-black/[0.05]"
                                 >
                                   <XIcon size={11} />
                                   取消
@@ -391,7 +391,7 @@ export function MemoryPage({
                                     setEditingId(fact.id);
                                     setDraft(fact.body);
                                   }}
-                                  className="h-7 rounded-md px-2 text-[11px] text-zinc-600 transition hover:bg-black/[0.05]"
+                                  className="h-7 rounded-md px-2 text-[12px] text-zinc-600 transition hover:bg-black/[0.05]"
                                 >
                                   编辑
                                 </button>
@@ -420,7 +420,7 @@ export function MemoryPage({
                         ) : (
                           <p className="mt-1.5 text-[12.5px] leading-5 text-zinc-800">{fact.body}</p>
                         )}
-                        <div className="mt-1 text-[10.5px] text-zinc-400">
+                        <div className="mt-1 text-[11.5px] text-zinc-400">
                           来源 {fact.source === "user_explicit" ? "用户明确" : fact.source} · 更新{" "}
                           {formatDate(fact.updatedAt, true)}
                         </div>
@@ -441,17 +441,17 @@ export function MemoryPage({
                     <span className="text-[12px] font-medium text-zinc-700">
                       已遗忘 / 已撤销 {superseded.length} 条
                     </span>
-                    <span className="text-[11px] text-zinc-500">{showSuperseded ? "收起" : "展开"}</span>
+                    <span className="text-[12px] text-zinc-500">{showSuperseded ? "收起" : "展开"}</span>
                   </button>
                   {showSuperseded ? (
                     <div className="mt-2 space-y-1.5">
                       {superseded.map((fact) => (
                         <div key={fact.id} className="rounded-lg bg-black/[0.03] px-3 py-2">
                           <div className="flex items-center gap-2">
-                            <code className="font-mono text-[11px] text-zinc-500 line-through">
+                            <code className="font-mono text-[12px] text-zinc-500 line-through">
                               {fact.key}
                             </code>
-                            <span className="ml-auto text-[10px] text-zinc-400">
+                            <span className="ml-auto text-[11.5px] text-zinc-400">
                               {fact.validTo ? "至 " + formatDate(fact.validTo, true) : ""}
                             </span>
                           </div>
@@ -468,7 +468,7 @@ export function MemoryPage({
           {section === "episodes" ? (
             <section className="rounded-2xl bg-black/[0.04] p-3 sm:p-4">
               <div className="text-[13px] font-medium text-zinc-900">情景时间线</div>
-              <div className="mt-0.5 text-[11px] text-zinc-500">
+              <div className="mt-0.5 text-[12px] text-zinc-500">
                 最近 {episodes.length} 条带时间戳的经历，供助手回答「什么时候」「先后顺序」。
               </div>
               {episodes.length === 0 ? (
@@ -485,7 +485,7 @@ export function MemoryPage({
                     aria-label="搜索情景时间线"
                     className="h-8 min-w-0 flex-1 rounded-lg border border-black/[0.08] bg-white px-2.5 text-[12px] focus:outline-none"
                   />
-                  <span className="shrink-0 text-[10.5px] text-zinc-400">
+                  <span className="shrink-0 text-[11.5px] text-zinc-400">
                     {filteredEpisodes.length}/{episodes.length}
                   </span>
                 </div>
@@ -499,7 +499,7 @@ export function MemoryPage({
                     <li key={episode.id} className="flex gap-2.5">
                       <span className="mt-1.5 h-1.5 w-1.5 shrink-0 rounded-full bg-zinc-300" />
                       <div className="min-w-0 flex-1">
-                        <div className="flex flex-wrap items-center gap-2 text-[10.5px] text-zinc-400">
+                        <div className="flex flex-wrap items-center gap-2 text-[11.5px] text-zinc-400">
                           <span>{formatDate(episode.occurredAt, true)}</span>
                           {episode.topic ? (
                             <span className="rounded-full bg-black/[0.04] px-1.5 py-px text-zinc-500">
@@ -525,16 +525,16 @@ export function MemoryPage({
               <div className="flex flex-wrap items-center gap-2 border-b border-black/[0.06] px-4 py-3">
                 <div className="min-w-0 flex-1">
                   <div className="text-[13px] font-medium text-zinc-900">MEMORY.md</div>
-                  <div className="mt-0.5 text-[11px] leading-5 text-zinc-500">
+                  <div className="mt-0.5 text-[12px] leading-5 text-zinc-500">
                     手写记忆与结论；自动事实投影块由系统维护，这里只显示手写部分。事实请在「长期事实」里编辑或遗忘。
                   </div>
                   {memoryWarning ? (
-                    <p className="mt-1 text-[11px] leading-5 text-amber-700" role="status">
+                    <p className="mt-1 text-[12px] leading-5 text-amber-700" role="status">
                       {memoryWarning}
                     </p>
                   ) : null}
                 </div>
-                <span className="rounded-full bg-black/[0.04] px-2 py-1 font-mono text-[11px] text-zinc-600">
+                <span className="rounded-full bg-black/[0.04] px-2 py-1 font-mono text-[12px] text-zinc-600">
                   {editingMemory ? memoryDraft.length : content.length} 字
                 </span>
                 {editingMemory ? (
@@ -542,7 +542,7 @@ export function MemoryPage({
                     <button
                       type="button"
                       onClick={() => setEditingMemory(false)}
-                      className="flex h-8 items-center gap-1 rounded-lg border border-black/10 px-2.5 text-[11px] text-zinc-700 transition hover:bg-black/[0.04]"
+                      className="flex h-8 items-center gap-1 rounded-lg border border-black/10 px-2.5 text-[12px] text-zinc-700 transition hover:bg-black/[0.04]"
                     >
                       <XIcon size={11} />
                       取消
@@ -551,7 +551,7 @@ export function MemoryPage({
                       type="button"
                       onClick={() => void saveMemory()}
                       disabled={savingMemory}
-                      className="flex h-8 items-center gap-1 rounded-lg bg-zinc-900 px-2.5 text-[11px] font-medium text-white transition hover:bg-zinc-700 disabled:opacity-40"
+                      className="flex h-8 items-center gap-1 rounded-lg bg-zinc-900 px-2.5 text-[12px] font-medium text-white transition hover:bg-zinc-700 disabled:opacity-40"
                     >
                       <CheckIcon size={11} />
                       {savingMemory ? "保存中…" : "保存"}
@@ -562,7 +562,7 @@ export function MemoryPage({
                     <button
                       type="button"
                       onClick={() => void copy("memory", content)}
-                      className="flex h-8 items-center gap-1 rounded-lg border border-black/10 px-2.5 text-[11px] text-zinc-700 transition hover:bg-black/[0.04]"
+                      className="flex h-8 items-center gap-1 rounded-lg border border-black/10 px-2.5 text-[12px] text-zinc-700 transition hover:bg-black/[0.04]"
                     >
                       <CopyIcon size={11} />
                       {copied === "memory" ? "已复制" : "复制"}
@@ -570,7 +570,7 @@ export function MemoryPage({
                     <button
                       type="button"
                       onClick={startMemoryEdit}
-                      className="h-8 rounded-lg border border-black/10 px-2.5 text-[11px] text-zinc-700 transition hover:bg-black/[0.04]"
+                      className="h-8 rounded-lg border border-black/10 px-2.5 text-[12px] text-zinc-700 transition hover:bg-black/[0.04]"
                     >
                       编辑
                     </button>
@@ -586,7 +586,7 @@ export function MemoryPage({
                     placeholder={"# 核心记忆\n\n## 手写笔记\n\n- …"}
                     className="thin-scroll min-h-[260px] w-full resize-y rounded-lg border border-black/[0.1] bg-[#fcfcfc] px-3 py-2.5 font-mono text-[12px] leading-5 text-zinc-800 focus:border-black/20 focus:outline-none"
                   />
-                  <p className="mt-1.5 text-[10.5px] leading-4 text-zinc-400">
+                  <p className="mt-1.5 text-[11.5px] leading-4 text-zinc-400">
                     自动事实投影块由系统维护：这里看不到它，保存时也不会覆盖它。事实本身请到「长期事实」里改。
                   </p>
                 </div>
@@ -596,7 +596,7 @@ export function MemoryPage({
                     {content || "# 核心记忆\n\n（空）"}
                   </pre>
                   <div className="border-t border-black/[0.06] px-4 py-3">
-                    <div className="mb-1 text-[11px] text-zinc-500">渲染预览</div>
+                    <div className="mb-1 text-[12px] text-zinc-500">渲染预览</div>
                     <div className="markdown markdown-doc rounded-lg bg-[#fcfcfc] px-3 py-2">
                       <ReactMarkdown remarkPlugins={[remarkGfm]}>{content || "_空_"}</ReactMarkdown>
                     </div>
@@ -611,7 +611,7 @@ export function MemoryPage({
               <div className="flex flex-wrap items-center justify-between gap-2">
                 <div className="min-w-0">
                   <div className="text-[13px] font-medium text-zinc-900">MEMORY.md 提交历史</div>
-                  <div className="mt-0.5 text-[11px] text-zinc-500">
+                  <div className="mt-0.5 text-[12px] text-zinc-500">
                     手写记忆与自动投影的变更记录 · 共 {commits.length} 次
                   </div>
                 </div>
@@ -631,7 +631,7 @@ export function MemoryPage({
               ) : commits.length === 0 ? (
                 <div className="mt-3 rounded-xl bg-black/[0.03] px-4 py-10 text-center">
                   <p className="text-[13px] text-zinc-700">还没有记忆提交</p>
-                  <p className="mt-1 text-[11px] leading-5 text-zinc-500">
+                  <p className="mt-1 text-[12px] leading-5 text-zinc-500">
                     Bot 在对话中更新 MEMORY.md 后，每个 Turn 会自动留下一条记录。
                   </p>
                 </div>
@@ -675,7 +675,7 @@ export function MemoryPage({
                                 </span>
                               ) : null}
                             </span>
-                            <span className="mt-0.5 flex items-center gap-1.5 font-mono text-[10.5px] text-zinc-500">
+                            <span className="mt-0.5 flex items-center gap-1.5 font-mono text-[11.5px] text-zinc-500">
                               <span>{commit.hash.slice(0, 7)}</span>
                               <span>·</span>
                               <span>{new Date(commit.date).toLocaleString()}</span>
@@ -690,10 +690,10 @@ export function MemoryPage({
                     {diff ? (
                       <>
                         <div className="flex shrink-0 items-center gap-2 border-b border-black/[0.06] px-3 py-2">
-                          <span className="font-mono text-[11px] text-zinc-600">
+                          <span className="font-mono text-[12px] text-zinc-600">
                             {diff.hash.slice(0, 7)}
                           </span>
-                          <span className="text-[11px] text-zinc-500">
+                          <span className="text-[12px] text-zinc-500">
                             {(() => {
                               const commit = commits.find((entry) => entry.hash === diff.hash);
                               return commit ? new Date(commit.date).toLocaleString() : "";
@@ -702,13 +702,13 @@ export function MemoryPage({
                           <button
                             type="button"
                             onClick={() => void copy("diff", diff.text)}
-                            className="ml-auto flex h-7 items-center gap-1 rounded-lg border border-black/10 px-2 text-[10.5px] text-zinc-600 transition hover:bg-black/[0.04]"
+                            className="ml-auto flex h-7 items-center gap-1 rounded-lg border border-black/10 px-2 text-[11.5px] text-zinc-600 transition hover:bg-black/[0.04]"
                           >
                             <CopyIcon size={10} />
                             {copied === "diff" ? "已复制" : "复制"}
                           </button>
                         </div>
-                        <pre className="thin-scroll max-h-[400px] flex-1 overflow-auto whitespace-pre-wrap break-words px-3 py-2.5 font-mono text-[11px] leading-5 text-zinc-600">
+                        <pre className="thin-scroll max-h-[400px] flex-1 overflow-auto whitespace-pre-wrap break-words px-3 py-2.5 font-mono text-[12px] leading-5 text-zinc-600">
                           {diff.text}
                         </pre>
                       </>

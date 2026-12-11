@@ -574,7 +574,7 @@ export function BotSettingsDialog({
                 size={56}
               />
               <div className="min-w-0 flex-1">
-                <div className="text-[10px] font-medium uppercase tracking-[0.14em] text-zinc-500">
+                <div className="text-[11.5px] font-medium text-zinc-500">
                   头像
                 </div>
                 <div className="mt-1 truncate text-[12px] text-zinc-500">
@@ -639,7 +639,7 @@ export function BotSettingsDialog({
           </section>
 
           <section className="rounded-2xl bg-black/[0.04] p-4">
-            <div className="text-[10px] font-medium uppercase tracking-[0.14em] text-zinc-500">
+            <div className="text-[11.5px] font-medium text-zinc-500">
               身份
             </div>
             <div className="mt-3 grid gap-3 sm:grid-cols-2">
@@ -772,12 +772,12 @@ export function BotSettingsDialog({
                     保存
                   </button>
                 </div>
-                <p className="mt-1 text-[11px] leading-4 text-zinc-400">
+                <p className="mt-1 text-[12px] leading-4 text-zinc-400">
                   选择已有分组会立即保存；输入新名字后按回车或点保存。
                 </p>
               </label>
             </div>
-            <div className="mt-3 flex items-center gap-2 rounded-lg bg-black/[0.03] px-3 py-2 text-[11px] text-zinc-500">
+            <div className="mt-3 flex items-center gap-2 rounded-lg bg-black/[0.03] px-3 py-2 text-[12px] text-zinc-500">
               <span className="font-mono text-zinc-600">{botId}</span>
               <span>·</span>
               <span>上下文自动摘要</span>
@@ -785,7 +785,7 @@ export function BotSettingsDialog({
           </section>
 
           <section className="rounded-2xl bg-black/[0.04] p-4">
-            <div className="text-[10px] font-medium uppercase tracking-[0.14em] text-zinc-500">
+            <div className="text-[11.5px] font-medium text-zinc-500">
               工作区
             </div>
             <div className="mt-2">
@@ -803,7 +803,7 @@ export function BotSettingsDialog({
                           // 不同环境的路径格式不同，切换后要求重新填写
                           setWorkspace("");
                         }}
-                        className={`h-7 flex-1 rounded-lg text-[11px] transition ${
+                        className={`h-7 flex-1 rounded-lg text-[12px] transition ${
                           active
                             ? "bg-white font-medium text-zinc-900 shadow-sm"
                             : "text-zinc-500 hover:text-zinc-800"
@@ -815,7 +815,7 @@ export function BotSettingsDialog({
                   })}
                 </div>
               ) : (
-                <div className="text-[11px] text-zinc-500">
+                <div className="text-[12px] text-zinc-500">
                   当前宿主：{envOptions[0]?.label ?? "本机"} 本机环境
                 </div>
               )}
@@ -828,6 +828,7 @@ export function BotSettingsDialog({
                 />
                 <input
                   id="bot-workspace-input"
+                  aria-label="工作目录"
                   value={workspace}
                   onChange={(event) => setWorkspace(event.target.value)}
                   onKeyDown={(event) => {
@@ -861,7 +862,7 @@ export function BotSettingsDialog({
                 保存
               </button>
             </div>
-            <p className="mt-2 text-[11px] leading-4 text-zinc-500">
+            <p className="mt-2 text-[12px] leading-4 text-zinc-500">
               {workspaceEnvHint(workspaceEnv, view?.hostPlatform)}
               多个 Bot 可指向同一目录，运行中不可切换。
             </p>
@@ -870,10 +871,10 @@ export function BotSettingsDialog({
 
           <section className="rounded-2xl bg-black/[0.04] p-4">
             <div className="flex items-center justify-between">
-              <span className="text-[10px] font-medium uppercase tracking-[0.14em] text-zinc-500">
+              <span className="text-[11.5px] font-medium text-zinc-500">
                 运行限制
               </span>
-              <span className="text-[11px] text-zinc-500">修改后对新 Turn 生效</span>
+              <span className="text-[12px] text-zinc-500">修改后对新 Turn 生效</span>
             </div>
             <div className="mt-3 grid grid-cols-2 gap-3">
               <label className="block rounded-xl bg-black/[0.03] px-3 py-2.5">
@@ -892,7 +893,7 @@ export function BotSettingsDialog({
                     }}
                     className="h-8 w-full min-w-0 border-0 bg-transparent p-0 font-mono text-[18px] text-zinc-900 focus:outline-none disabled:opacity-50"
                   />
-                  <span className="shrink-0 text-[10px] text-zinc-500">1–999</span>
+                  <span className="shrink-0 text-[11.5px] text-zinc-500">1–999</span>
                 </div>
               </label>
               <label className="block rounded-xl bg-black/[0.03] px-3 py-2.5">
@@ -911,7 +912,7 @@ export function BotSettingsDialog({
                     }}
                     className="h-8 w-full min-w-0 border-0 bg-transparent p-0 font-mono text-[18px] text-zinc-900 focus:outline-none disabled:opacity-50"
                   />
-                  <span className="shrink-0 text-[10px] text-zinc-500">0–200</span>
+                  <span className="shrink-0 text-[11.5px] text-zinc-500">0–200</span>
                 </div>
               </label>
             </div>
@@ -919,7 +920,7 @@ export function BotSettingsDialog({
 
           {botId !== "main" ? (
             <section className="rounded-2xl border border-rose-500/20 bg-rose-500/[0.03] p-4">
-              <div className="text-[10px] font-medium uppercase tracking-[0.14em] text-rose-700/70">
+              <div className="text-[11.5px] font-medium text-rose-700/70">
                 生命周期
               </div>
               {view?.status === "retired" ? (
@@ -994,12 +995,12 @@ export function BotSettingsDialog({
           <div className="flex flex-wrap items-center justify-between gap-2">
             <div className="min-w-0">
               <div className="text-[13px] font-medium text-zinc-900">启用技能</div>
-              <div className="mt-0.5 text-[11px] text-zinc-500">
+              <div className="mt-0.5 text-[12px] text-zinc-500">
                 启用后「名称 + 触发条件」进入 system prompt，正文由 Bot 用 skill_load 按需读取
               </div>
             </div>
             <div className="flex shrink-0 items-center gap-2">
-              <span className="text-[11px] text-zinc-500">
+              <span className="text-[12px] text-zinc-500">
                 已启用{" "}
                 {(skillEnv === "wsl" ? view?.enabledSkillsWsl : view?.enabledSkills)?.length ?? 0} /{" "}
                 {(skillEnv === "wsl" ? view?.availableSkillsWsl : view?.availableSkills)?.length ?? 0}
@@ -1009,7 +1010,7 @@ export function BotSettingsDialog({
                 onClick={() => void refreshSkills()}
                 disabled={saving || refreshingSkills || !view}
                 title="重新扫描当前环境的 Skills 目录"
-                className="h-7 shrink-0 rounded-lg border border-black/10 px-2.5 text-[11px] text-zinc-700 transition hover:bg-black/[0.05] disabled:cursor-not-allowed disabled:opacity-40"
+                className="h-7 shrink-0 rounded-lg border border-black/10 px-2.5 text-[12px] text-zinc-700 transition hover:bg-black/[0.05] disabled:cursor-not-allowed disabled:opacity-40"
               >
                 {refreshingSkills ? "刷新中…" : "刷新"}
               </button>
@@ -1029,7 +1030,7 @@ export function BotSettingsDialog({
                       setSkillEnv(env);
                       setSkillDirDraft("");
                     }}
-                    className={`h-7 flex-1 rounded-lg text-[11px] transition ${
+                    className={`h-7 flex-1 rounded-lg text-[12px] transition ${
                       active
                         ? "bg-white font-medium text-zinc-900 shadow-sm"
                         : "text-zinc-500 hover:text-zinc-800"
@@ -1041,7 +1042,7 @@ export function BotSettingsDialog({
               })}
             </div>
           ) : (
-            <div className="text-[11px] text-zinc-500">
+            <div className="text-[12px] text-zinc-500">
               当前宿主：{envOptions[0]?.label ?? "本机"} 本机环境
             </div>
           )}
@@ -1050,11 +1051,11 @@ export function BotSettingsDialog({
             <div className="flex items-center justify-between gap-2">
               <div className="min-w-0">
                 <div className="text-[13px] font-medium text-zinc-900">专属扫描目录</div>
-                <div className="mt-0.5 text-[11px] text-zinc-500">
+                <div className="mt-0.5 text-[12px] text-zinc-500">
                   只对当前 Bot 生效，与全局 Skills 扫描目录叠加；同名技能仍以全局为准
                 </div>
               </div>
-              <span className="shrink-0 text-[11px] text-zinc-500">
+              <span className="shrink-0 text-[12px] text-zinc-500">
                 {currentSkillDirs().length} 个目录
               </span>
             </div>
@@ -1062,6 +1063,7 @@ export function BotSettingsDialog({
               <div className="relative min-w-0 flex-1">
                 <FolderIcon className="pointer-events-none absolute left-3 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-zinc-400" />
                 <input
+                  aria-label="添加技能目录"
                   value={skillDirDraft}
                   onChange={(event) => setSkillDirDraft(event.target.value)}
                   onKeyDown={(event) => {
@@ -1105,7 +1107,7 @@ export function BotSettingsDialog({
                     className="flex items-center gap-2 rounded-lg bg-white px-2.5 py-1.5"
                   >
                     <span
-                      className="min-w-0 flex-1 truncate font-mono text-[11px] text-zinc-700"
+                      className="min-w-0 flex-1 truncate font-mono text-[12px] text-zinc-700"
                       title={dir}
                     >
                       {dir}
@@ -1114,7 +1116,7 @@ export function BotSettingsDialog({
                       type="button"
                       onClick={() => removeSkillDir(dir)}
                       disabled={saving || refreshingSkills}
-                      className="shrink-0 text-[11px] text-zinc-500 transition hover:text-zinc-900 disabled:opacity-40"
+                      className="shrink-0 text-[12px] text-zinc-500 transition hover:text-zinc-900 disabled:opacity-40"
                     >
                       移除
                     </button>
@@ -1126,7 +1128,7 @@ export function BotSettingsDialog({
           </section>
 
           {skillEnv === "wsl" ? (
-            <p className="text-[11px] text-zinc-500">
+            <p className="text-[12px] text-zinc-500">
               WSL 技能从发行版内目录检测（只读）；上面是本 Bot 专属目录，全局目录在「全局设置 → Skills → WSL 扫描目录」里添加。
             </p>
           ) : null}
@@ -1152,10 +1154,10 @@ export function BotSettingsDialog({
                       >
                         {skill.name}
                       </span>
-                      <span className="hidden min-w-0 flex-1 truncate text-[11px] text-zinc-500 sm:block">
+                      <span className="hidden min-w-0 flex-1 truncate text-[12px] text-zinc-500 sm:block">
                         {skill.description || skill.whenToUse}
                       </span>
-                      <span className="shrink-0 rounded-full bg-black/[0.05] px-1.5 py-0.5 text-[10px] text-zinc-500">
+                      <span className="shrink-0 rounded-full bg-black/[0.05] px-1.5 py-0.5 text-[11.5px] text-zinc-500">
                         {skill.origin === "managed"
                           ? "已安装"
                           : skill.origin === "local"
@@ -1201,12 +1203,12 @@ export function BotSettingsDialog({
                 <div className="flex flex-wrap items-start justify-between gap-2">
                   <div className="min-w-0">
                     <div className="text-[13px] font-medium text-zinc-900">MCP server</div>
-                    <div className="mt-0.5 text-[11px] text-zinc-500">
+                    <div className="mt-0.5 text-[12px] text-zinc-500">
                       选择该 Bot 可用的 MCP server；关闭后其工具不注入 runtime
                     </div>
                   </div>
                   <div className="flex items-center gap-2">
-                    <span className="text-[11px] text-zinc-500">
+                    <span className="text-[12px] text-zinc-500">
                       已启用 {enabledCount} / {servers.length}
                     </span>
                     <button
@@ -1214,7 +1216,7 @@ export function BotSettingsDialog({
                       onClick={onOpenMcp}
                       onPointerEnter={() => void preloadPage("mcp")}
                       onFocus={() => void preloadPage("mcp")}
-                      className="rounded-lg bg-black/[0.05] px-2.5 py-1 text-[11px] text-zinc-700 transition hover:bg-black/[0.09]"
+                      className="rounded-lg bg-black/[0.05] px-2.5 py-1 text-[12px] text-zinc-700 transition hover:bg-black/[0.09]"
                     >
                       全局管理
                     </button>
@@ -1247,13 +1249,13 @@ export function BotSettingsDialog({
                             <span className="min-w-0 truncate font-mono text-[12px] text-zinc-900">
                               {server.name}
                             </span>
-                            <span className="shrink-0 rounded-full bg-black/[0.05] px-1.5 py-0.5 font-mono text-[10px] text-zinc-500">
+                            <span className="shrink-0 rounded-full bg-black/[0.05] px-1.5 py-0.5 font-mono text-[11.5px] text-zinc-500">
                               {server.transport}
                             </span>
-                            <span className="shrink-0 text-[10px] text-zinc-500">
+                            <span className="shrink-0 text-[11.5px] text-zinc-500">
                               {server.toolCount} 个工具
                             </span>
-                            <span className="min-w-0 flex-1 truncate text-[10px] text-zinc-400">
+                            <span className="min-w-0 flex-1 truncate text-[11.5px] text-zinc-400">
                               {on ? "已注入该 Bot" : "已关闭"}
                             </span>
                             <Toggle
@@ -1276,11 +1278,11 @@ export function BotSettingsDialog({
                                   >
                                     {tool.name.slice(("mcp." + server.name + ".").length)}
                                   </span>
-                                  <span className="hidden min-w-0 flex-1 truncate text-[11px] text-zinc-500 sm:block">
+                                  <span className="hidden min-w-0 flex-1 truncate text-[12px] text-zinc-500 sm:block">
                                     {tool.description}
                                   </span>
                                   {tool.risk === "destructive" ? (
-                                    <span className="shrink-0 rounded-full bg-rose-500/10 px-1.5 py-0.5 text-[10px] text-rose-700">
+                                    <span className="shrink-0 rounded-full bg-rose-500/10 px-1.5 py-0.5 text-[11.5px] text-rose-700">
                                       destructive
                                     </span>
                                   ) : null}
@@ -1310,7 +1312,7 @@ export function BotSettingsDialog({
           <div className="flex flex-wrap items-start justify-between gap-2">
             <div className="min-w-0">
               <div className="text-[13px] font-medium text-zinc-900">连接器</div>
-              <div className="mt-0.5 text-[11px] text-zinc-500">
+              <div className="mt-0.5 text-[12px] text-zinc-500">
                 选择该 Bot 可用的连接器；关闭后其工具不注入该 Bot 的 runtime
               </div>
             </div>
@@ -1321,7 +1323,7 @@ export function BotSettingsDialog({
               }}
               onPointerEnter={() => void preloadPage("connectors")}
               onFocus={() => void preloadPage("connectors")}
-              className="rounded-lg bg-black/[0.05] px-2.5 py-1 text-[11px] text-zinc-700 transition hover:bg-black/[0.09]"
+              className="rounded-lg bg-black/[0.05] px-2.5 py-1 text-[12px] text-zinc-700 transition hover:bg-black/[0.09]"
             >
               全局管理
             </button>
@@ -1344,7 +1346,7 @@ export function BotSettingsDialog({
                       <div className="truncate text-[12px] font-medium text-zinc-800">
                         {connector.title}
                       </div>
-                      <div className="mt-0.5 truncate text-[10.5px] text-zinc-500">
+                      <div className="mt-0.5 truncate text-[11.5px] text-zinc-500">
                         {connector.description} · {connector.tools.length} 个工具
                       </div>
                     </div>
@@ -1370,7 +1372,7 @@ export function BotSettingsDialog({
                 <button
                   type="button"
                   onClick={() => void reloadProviders()}
-                  className="mt-2 rounded-lg border border-black/10 px-3 py-1 text-[11px] text-zinc-700 hover:bg-black/[0.04]"
+                  className="mt-2 rounded-lg border border-black/10 px-3 py-1 text-[12px] text-zinc-700 hover:bg-black/[0.04]"
                 >
                   重试
                 </button>
@@ -1385,7 +1387,7 @@ export function BotSettingsDialog({
               <div className="flex items-start justify-between gap-3">
                 <div className="min-w-0">
                   <div className="text-[13px] font-medium text-zinc-900">执行手</div>
-                  <div className="mt-0.5 text-[11px] leading-relaxed text-zinc-500">
+                  <div className="mt-0.5 text-[12px] leading-relaxed text-zinc-500">
                     选择编码任务交给谁；宿主可用的环境分别安装与更新，当前 Bot 用{" "}
                     {workspaceEnvShortLabel(workspaceEnv, providers.hostPlatform)} 环境。
                   </div>
@@ -1495,7 +1497,7 @@ export function BotSettingsDialog({
                                 envView.binaryPath ?? envView.hint ?? statusLabel(envView.status)
                               }`}
                               className={
-                                "shrink-0 rounded-full px-1.5 py-0.5 text-[10px] " +
+                                "shrink-0 rounded-full px-1.5 py-0.5 text-[11.5px] " +
                                 statusChip(envView.status) +
                                 (env === activeEnv
                                   ? " font-medium ring-2 ring-zinc-900/25"
@@ -1507,7 +1509,7 @@ export function BotSettingsDialog({
                               {envView.version ? ` ${envView.version}` : ""}
                             </span>
                           ))}
-                          <span className="shrink-0 rounded-full bg-black/[0.05] px-1.5 py-0.5 text-[10px] text-zinc-500">
+                          <span className="shrink-0 rounded-full bg-black/[0.05] px-1.5 py-0.5 text-[11.5px] text-zinc-500">
                             当前：{workspaceEnvShortLabel(activeEnv, providers.hostPlatform)}
                           </span>
                         </div>
@@ -1520,7 +1522,7 @@ export function BotSettingsDialog({
                                 disabled={installing !== null}
                                 onClick={() => void installProvider(windowsView.provider, env)}
                                 title={`安装到 ${workspaceEnvShortLabel(env, providers.hostPlatform)}`}
-                                className="rounded-lg bg-black/[0.06] px-2 py-1 text-[11px] text-zinc-700 hover:bg-black/[0.1] disabled:opacity-50"
+                                className="rounded-lg bg-black/[0.06] px-2 py-1 text-[12px] text-zinc-700 hover:bg-black/[0.1] disabled:opacity-50"
                               >
                                 {installing === windowsView.provider + ":" + env
                                   ? "安装中…"
@@ -1533,7 +1535,7 @@ export function BotSettingsDialog({
                                 disabled={updatingProvider !== null || installing !== null}
                                 onClick={() => void updateProvider(windowsView.provider, env)}
                                 title={`检查 ${workspaceEnvShortLabel(env, providers.hostPlatform)} 环境的最新版本并更新`}
-                                className="rounded-lg bg-black/[0.06] px-2 py-1 text-[11px] text-zinc-700 hover:bg-black/[0.1] disabled:opacity-50"
+                                className="rounded-lg bg-black/[0.06] px-2 py-1 text-[12px] text-zinc-700 hover:bg-black/[0.1] disabled:opacity-50"
                               >
                                 {updatingProvider === windowsView.provider + ":" + env
                                   ? "检查中…"
@@ -1545,7 +1547,7 @@ export function BotSettingsDialog({
                             type="button"
                             onClick={() => setConfigProvider(windowsView)}
                             title="凭据、模型与能力默认值（全局生效）"
-                            className="rounded-lg bg-black/[0.06] px-2 py-1 text-[11px] text-zinc-700 hover:bg-black/[0.1]"
+                            className="rounded-lg bg-black/[0.06] px-2 py-1 text-[12px] text-zinc-700 hover:bg-black/[0.1]"
                           >
                             配置默认值
                           </button>
@@ -1553,7 +1555,7 @@ export function BotSettingsDialog({
                             type="button"
                             onClick={() => setSessionProvider(windowsView)}
                             title="查看进行中的执行手会话"
-                            className="rounded-lg bg-black/[0.06] px-2 py-1 text-[11px] text-zinc-700 hover:bg-black/[0.1]"
+                            className="rounded-lg bg-black/[0.06] px-2 py-1 text-[12px] text-zinc-700 hover:bg-black/[0.1]"
                           >
                             会话
                           </button>
@@ -1563,14 +1565,14 @@ export function BotSettingsDialog({
                   );
                 })}
                 {updateNotice ? (
-                  <p className="px-2.5 pb-1 pt-1 text-[11px] text-emerald-700" role="status">
+                  <p className="px-2.5 pb-1 pt-1 text-[12px] text-emerald-700" role="status">
                     {updateNotice}
                   </p>
                 ) : null}
                 {(workspaceEnv === "wsl" ? providers.wsl : providers.windows).every(
                   (provider) => provider.status !== "ready",
                 ) ? (
-                  <p className="px-2.5 pb-1 pt-1 text-[11px] text-zinc-500">
+                  <p className="px-2.5 pb-1 pt-1 text-[12px] text-zinc-500">
                     当前环境（{workspaceEnvShortLabel(workspaceEnv, providers.hostPlatform)}
                     ）还没有就绪的执行手：先安装并完成登录。
                   </p>
@@ -1582,7 +1584,7 @@ export function BotSettingsDialog({
               {view?.codeAgent ? (
                 <div className="rounded-xl bg-black/[0.03] p-3">
                   <div className="text-[13px] font-medium text-zinc-900">权限</div>
-                  <div className="mt-0.5 text-[11px] text-zinc-500">
+                  <div className="mt-0.5 text-[12px] text-zinc-500">
                     只读档需执行手自身支持。
                   </div>
                   <div className="mt-2 flex gap-2">
@@ -1619,7 +1621,7 @@ export function BotSettingsDialog({
                   <div className="flex items-center justify-between gap-3">
                     <div className="min-w-0">
                       <div className="text-[13px] font-medium text-zinc-900">全权委托给执行手</div>
-                      <div className="mt-0.5 text-[11px] leading-relaxed text-zinc-500">
+                      <div className="mt-0.5 text-[12px] leading-relaxed text-zinc-500">
                         打开后 Skills、MCP、连接器不再注入，任务尽量派给执行手；read / write /
                         edit / bash 仍保留，供查看与确认。
                       </div>
@@ -1697,7 +1699,7 @@ export function BotSettingsDialog({
                 return (
                   <div className="rounded-xl bg-black/[0.03] p-3">
                     <div className="text-[13px] font-medium text-zinc-900">能力范围</div>
-                    <div className="mt-0.5 text-[11px] leading-relaxed text-zinc-500">
+                    <div className="mt-0.5 text-[12px] leading-relaxed text-zinc-500">
                       只约束执行手，不影响 Bot 自己的工具与技能。工具与 MCP 默认跟随「{meta.label}
                       」的全局配置；Skills 默认全部关闭，逐项打开才会注入。当前环境：
                       {workspaceEnvShortLabel(env, providers.hostPlatform)}。
@@ -1717,13 +1719,13 @@ export function BotSettingsDialog({
                                 <div className="text-[12px] font-medium text-zinc-800">
                                   {group.title}
                                 </div>
-                                <div className="mt-0.5 text-[10.5px] leading-relaxed text-zinc-500">
+                                <div className="mt-0.5 text-[11.5px] leading-relaxed text-zinc-500">
                                   {group.supported ? group.hint : group.reason}
                                 </div>
                               </div>
                               {group.supported ? (
                                 group.field === "skills" ? (
-                                  <span className="shrink-0 rounded-full bg-black/[0.05] px-1.5 py-0.5 text-[10px] text-zinc-500">
+                                  <span className="shrink-0 rounded-full bg-black/[0.05] px-1.5 py-0.5 text-[11.5px] text-zinc-500">
                                     默认关闭
                                   </span>
                                 ) : (
@@ -1737,7 +1739,7 @@ export function BotSettingsDialog({
                                   />
                                 )
                               ) : (
-                                <span className="shrink-0 rounded-full bg-black/[0.05] px-1.5 py-0.5 text-[10px] text-zinc-500">
+                                <span className="shrink-0 rounded-full bg-black/[0.05] px-1.5 py-0.5 text-[11.5px] text-zinc-500">
                                   不支持
                                 </span>
                               )}
@@ -1745,7 +1747,7 @@ export function BotSettingsDialog({
                             {group.supported && group.field === "skills" ? (
                               <div className="thin-scroll mt-2 max-h-80 space-y-0.5 overflow-y-auto border-t border-black/[0.06] pt-2 pr-1">
                                 {group.options.length === 0 ? (
-                                  <span className="text-[11px] text-zinc-500">
+                                  <span className="text-[12px] text-zinc-500">
                                     暂无技能：当前 Bot 的 skills 目录里没有可选项
                                   </span>
                                 ) : null}
@@ -1763,13 +1765,13 @@ export function BotSettingsDialog({
                                         {option.name}
                                       </span>
                                       <span
-                                        className="min-w-0 flex-1 truncate text-[11px] text-zinc-500"
+                                        className="min-w-0 flex-1 truncate text-[12px] text-zinc-500"
                                         title={option.note}
                                       >
                                         {option.note || "—"}
                                       </span>
                                       {option.badge ? (
-                                        <span className="shrink-0 rounded-full bg-black/[0.05] px-1.5 py-0.5 text-[10px] text-zinc-500">
+                                        <span className="shrink-0 rounded-full bg-black/[0.05] px-1.5 py-0.5 text-[11.5px] text-zinc-500">
                                           {option.badge}
                                         </span>
                                       ) : null}
@@ -1795,7 +1797,7 @@ export function BotSettingsDialog({
                             {group.supported && strict && group.field !== "skills" ? (
                               <div className="thin-scroll mt-2 flex max-h-32 flex-wrap gap-1.5 overflow-y-auto border-t border-black/[0.06] pt-2 pr-1">
                                 {group.options.length === 0 ? (
-                                  <span className="text-[11px] text-zinc-500">
+                                  <span className="text-[12px] text-zinc-500">
                                     暂无可选项：打开后执行手将完全不使用{group.title}
                                   </span>
                                 ) : null}

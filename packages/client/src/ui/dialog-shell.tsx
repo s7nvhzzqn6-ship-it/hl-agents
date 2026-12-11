@@ -210,10 +210,7 @@ export function Toggle({
       }
     >
       <span
-        className={
-          "absolute top-1 h-5 w-5 rounded-full bg-white shadow-sm transition-all " +
-          (checked ? "left-6" : "left-1")
-        }
+        className="absolute top-1 h-5 w-5 rounded-full bg-white shadow-sm"
       />
     </button>
   );

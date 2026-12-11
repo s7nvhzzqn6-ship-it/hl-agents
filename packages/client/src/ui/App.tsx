@@ -4,7 +4,7 @@ import { type BotAvatarStyle } from "@hl/protocol";
 import { api, ApiError, openConversationStream } from "../core/index.ts";
 import { BotAvatar } from "./bot-avatar.tsx";
 import { desktopBridge } from "./desktop-bridge.ts";
-import { ArrowDownIcon, ClockIcon, ListChecksIcon, MenuIcon, FileTextIcon, PanelRightIcon, SearchIcon, SparkleIcon } from "./icons.tsx";
+import { ArrowDownIcon, ClockIcon, ListChecksIcon, MenuIcon, FileTextIcon, MoreIcon, PanelRightIcon, SearchIcon, SparkleIcon } from "./icons.tsx";
 
 import {
   CHAT_HISTORY_PAGE_SIZE,
@@ -135,6 +135,10 @@ export function App() {
   const [historyFocusId, setHistoryFocusId] = useState<string | null>(null);
   const [searchOpen, setSearchOpen] = useState(false);
   const [helpOpen, setHelpOpen] = useState(false);
+  /** 顶栏「更多」菜单：收纳记忆/知识库/定时任务，保持顶栏只有五个动作 */
+  const [moreOpen, setMoreOpen] = useState(false);
+  const moreMenuRef = useRef<HTMLDivElement | null>(null);
+  const moreButtonRef = useRef<HTMLButtonElement | null>(null);
   // Bot 面板弹窗（@ 委托 / 点击 Bot 头像打开）
   const [botPanelOpen, setBotPanelOpen] = useState(false);
   const [panelBotId, setPanelBotId] = useState<string | null>(null);
@@ -553,6 +557,33 @@ export function App() {
     return () => window.removeEventListener("keydown", onKey);
   }, [settingsOpen]);
 
+  // 「更多」菜单：点外部或 Escape 关闭，Escape 后焦点回到触发按钮
+  useEffect(() => {
+    if (!moreOpen) return;
+    const onPointerDown = (event: PointerEvent): void => {
+      if (moreMenuRef.current?.contains(event.target as Node)) return;
+      setMoreOpen(false);
+    };
+    const onKey = (event: KeyboardEvent): void => {
+      if (event.key !== "Escape") return;
+      event.preventDefault();
+      setMoreOpen(false);
+      moreButtonRef.current?.focus();
+    };
+    document.addEventListener("pointerdown", onPointerDown, true);
+    window.addEventListener("keydown", onKey);
+    return () => {
+      document.removeEventListener("pointerdown", onPointerDown, true);
+      window.removeEventListener("keydown", onKey);
+    };
+  }, [moreOpen]);
+
+  // 打开后把焦点交给第一项，键盘用户可直接用上下键选择
+  useEffect(() => {
+    if (!moreOpen) return;
+    moreMenuRef.current?.querySelector<HTMLButtonElement>('[role="menuitem"]')?.focus();
+  }, [moreOpen]);
+
   function scrollToBottom(): void {
     const node = scrollRef.current;
     if (node) node.scrollTop = node.scrollHeight;
@@ -835,6 +866,7 @@ export function App() {
     if (seq !== navSeqRef.current) return;
     setVisitedPages((current) => (current.has(page) ? current : new Set(current).add(page)));
     setActivePage(page);
+    setMoreOpen(false);
     setSettingsOpen(false);
     setBotSettingsId(null);
   }
@@ -1152,13 +1184,19 @@ export function App() {
             </p>
           </div>
 
-          <div className="ml-auto flex min-w-0 items-center gap-0.5 overflow-x-auto sm:gap-1 sm:overflow-visible">
+          <div
+            className={
+              "ml-auto flex min-w-0 items-center gap-0.5 sm:gap-1 " +
+              // 菜单展开时必须放开窄屏的横向滚动容器，否则绝对定位弹层会被裁掉。
+              (moreOpen ? "overflow-visible" : "overflow-x-auto sm:overflow-visible")
+            }
+          >
             <button
               type="button"
               onClick={() => setSearchOpen(true)}
               aria-label="全局搜索"
               title="全局搜索（Ctrl / ⌘ K）"
-              className="flex h-8 w-8 items-center justify-center rounded-lg text-zinc-500 transition hover:bg-black/[0.05] hover:text-zinc-800"
+              className="flex h-8 w-8 items-center justify-center rounded-lg text-zinc-500 transition hover:bg-black/[0.05] hover:text-zinc-800 max-sm:h-10 max-sm:w-10"
             >
               <SearchIcon size={15} />
             </button>
@@ -1167,39 +1205,7 @@ export function App() {
               onClick={() => openHistory()}
               aria-label="历史对话"
               title="历史对话"
-              className="flex h-8 w-8 items-center justify-center rounded-lg text-zinc-500 transition hover:bg-black/[0.05] hover:text-zinc-800"
-            >
-              <ClockIcon size={15} />
-            </button>
-            <span className="mx-0.5 h-5 w-px shrink-0 bg-black/[0.08]" aria-hidden="true" />
-            <button
-              type="button"
-              onClick={() => void openPage("memory")}
-              {...warmPage("memory")}
-              aria-label="长期记忆"
-              title="长期记忆"
-              className="flex h-8 w-8 items-center justify-center rounded-lg text-zinc-500 transition hover:bg-black/[0.05] hover:text-zinc-800"
-            >
-              <SparkleIcon size={15} />
-            </button>
-            <button
-              type="button"
-              onClick={() => void openPage("knowledge")}
-              {...warmPage("knowledge")}
-              aria-label="知识库"
-              title="知识库"
-              className="flex h-8 w-8 items-center justify-center rounded-lg text-zinc-500 transition hover:bg-black/[0.05] hover:text-zinc-800"
-            >
-              <FileTextIcon size={15} />
-            </button>
-            <button
-              type="button"
-              data-testid="open-scheduled-tasks"
-              onClick={() => void openPage("scheduled")}
-              {...warmPage("scheduled")}
-              aria-label="定时任务"
-              title="定时任务"
-              className="flex h-8 w-8 items-center justify-center rounded-lg text-zinc-500 transition hover:bg-black/[0.05] hover:text-zinc-800"
+              className="flex h-8 w-8 items-center justify-center rounded-lg text-zinc-500 transition hover:bg-black/[0.05] hover:text-zinc-800 max-sm:h-10 max-sm:w-10"
             >
               <ClockIcon size={15} />
             </button>
@@ -1212,7 +1218,7 @@ export function App() {
               aria-pressed={artifactWindowOpen}
               title={artifactWindowOpen ? "关闭产物预览面板" : "打开产物预览面板"}
               className={
-                "flex h-8 w-8 items-center justify-center rounded-lg transition " +
+                "flex h-8 w-8 items-center justify-center rounded-lg transition max-sm:h-10 max-sm:w-10 " +
                 (artifactWindowOpen
                   ? "bg-black/[0.07] text-zinc-900"
                   : "text-zinc-500 hover:bg-black/[0.05] hover:text-zinc-800")
@@ -1226,7 +1232,7 @@ export function App() {
               aria-label="Bot 面板"
               title="Bot 面板"
               className={
-                "flex h-8 w-8 items-center justify-center rounded-lg transition " +
+                "flex h-8 w-8 items-center justify-center rounded-lg transition max-sm:h-10 max-sm:w-10 " +
                 (botPanelOpen
                   ? "bg-black/[0.07] text-zinc-900"
                   : "text-zinc-500 hover:bg-black/[0.05] hover:text-zinc-800")
@@ -1234,6 +1240,80 @@ export function App() {
             >
               <ListChecksIcon size={16} />
             </button>
+            <div className="relative" ref={moreMenuRef}>
+              <button
+                ref={moreButtonRef}
+                type="button"
+                onClick={() => setMoreOpen((value) => !value)}
+                aria-label="更多"
+                title="更多"
+                aria-haspopup="menu"
+                aria-expanded={moreOpen}
+                aria-controls={moreOpen ? "app-more-menu" : undefined}
+                className={
+                  "flex h-8 w-8 items-center justify-center rounded-lg transition max-sm:h-10 max-sm:w-10 " +
+                  (moreOpen
+                    ? "bg-black/[0.07] text-zinc-900"
+                    : "text-zinc-500 hover:bg-black/[0.05] hover:text-zinc-800")
+                }
+              >
+                <MoreIcon size={16} />
+              </button>
+              {moreOpen ? (
+                <div
+                  id="app-more-menu"
+                  role="menu"
+                  aria-label="更多入口"
+                  className="menu-popover absolute right-0 top-full z-50 mt-1 w-44 overflow-hidden py-1"
+                  onKeyDown={(event) => {
+                    if (event.key !== "ArrowDown" && event.key !== "ArrowUp") return;
+                    const items = Array.from(
+                      event.currentTarget.querySelectorAll<HTMLButtonElement>('[role="menuitem"]'),
+                    );
+                    if (items.length === 0) return;
+                    event.preventDefault();
+                    const index = items.indexOf(document.activeElement as HTMLButtonElement);
+                    const next =
+                      event.key === "ArrowDown"
+                        ? (index + 1 + items.length) % items.length
+                        : (index - 1 + items.length) % items.length;
+                    items[next]?.focus();
+                  }}
+                >
+                  <button
+                    type="button"
+                    role="menuitem"
+                    onClick={() => void openPage("memory")}
+                    {...warmPage("memory")}
+                    className="flex w-full items-center gap-2 px-3 py-2 text-left text-[12px] text-zinc-700 transition hover:bg-black/[0.05]"
+                  >
+                    <SparkleIcon size={14} className="text-zinc-400" />
+                    长期记忆
+                  </button>
+                  <button
+                    type="button"
+                    role="menuitem"
+                    onClick={() => void openPage("knowledge")}
+                    {...warmPage("knowledge")}
+                    className="flex w-full items-center gap-2 px-3 py-2 text-left text-[12px] text-zinc-700 transition hover:bg-black/[0.05]"
+                  >
+                    <FileTextIcon size={14} className="text-zinc-400" />
+                    知识库
+                  </button>
+                  <button
+                    type="button"
+                    role="menuitem"
+                    data-testid="open-scheduled-tasks"
+                    onClick={() => void openPage("scheduled")}
+                    {...warmPage("scheduled")}
+                    className="flex w-full items-center gap-2 px-3 py-2 text-left text-[12px] text-zinc-700 transition hover:bg-black/[0.05]"
+                  >
+                    <ClockIcon size={14} className="text-zinc-400" />
+                    定时任务
+                  </button>
+                </div>
+              ) : null}
+            </div>
           </div>
           <WindowControls />
         </header>
@@ -1284,7 +1364,7 @@ export function App() {
                 </p>
               ) : null}
               {!canLoadEarlier && historyCursor !== undefined && olderTurns.length > 0 ? (
-                <p className="text-center text-[11px] text-zinc-400">已经到最早的对话了</p>
+                <p className="text-center text-[12px] text-zinc-400">已经到最早的对话了</p>
               ) : null}
               {olderTurns.map((turn) => renderTurn(turn, true))}
               {visibleSnapshotTurns.map((turn) => renderTurn(turn))}
@@ -1460,7 +1540,7 @@ export function App() {
                 <div className="flex items-center gap-2">
                   <div className="text-[15px] font-semibold text-zinc-900">工作流需要你的确认</div>
                   {approvalQueue.length > 1 ? (
-                    <span className="rounded-full bg-black/[0.05] px-2 py-px text-[10px] text-zinc-600">
+                    <span className="rounded-full bg-black/[0.05] px-2 py-px text-[11.5px] text-zinc-600">
                       还有 {approvalQueue.length - 1} 项等待
                     </span>
                   ) : null}
@@ -1469,7 +1549,7 @@ export function App() {
                   步骤 <span className="font-mono text-zinc-800">{approval.stepId ?? approval.tool}</span>
                   ：{approval.title ?? approval.tool}
                 </p>
-                <pre className="thin-scroll mt-3 max-h-52 overflow-auto rounded-xl bg-zinc-50 p-3 text-[11px] leading-5 text-zinc-600">
+                <pre className="thin-scroll mt-3 max-h-52 overflow-auto rounded-xl bg-zinc-50 p-3 text-[12px] leading-5 text-zinc-600">
                   {approval.context || approval.input || "{}"}
                 </pre>
                 <div className="mt-4 flex justify-end gap-2">
@@ -1501,7 +1581,7 @@ export function App() {
                   Bot 请求执行 <span className="font-mono text-zinc-800">{approval.tool}</span>
                   （风险：{approval.risk}）。确认后本次调用才会执行。
                 </p>
-                <pre className="thin-scroll mt-3 max-h-52 overflow-auto rounded-xl bg-zinc-950 p-3 font-mono text-[11px] leading-5 text-zinc-100">
+                <pre className="thin-scroll mt-3 max-h-52 overflow-auto rounded-xl bg-zinc-950 p-3 font-mono text-[12px] leading-5 text-zinc-100">
                   {approval.input || "{}"}
                 </pre>
                 <div className="mt-4 flex justify-end gap-2">

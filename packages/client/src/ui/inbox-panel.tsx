@@ -299,7 +299,7 @@ export function InboxPanel({
 
   const header = (
     <div className="flex items-center justify-between gap-3">
-      <span className="min-w-0 flex-1 truncate text-[11px] text-zinc-500">
+      <span className="min-w-0 flex-1 truncate text-[12px] text-zinc-500">
         {unreadTotal > 0 ? `${unreadTotal} 条未读 · ` : ""}
         需要你处理的失败，以及 Bot 主动发现的建议；普通回复仍在对话历史里。
       </span>
@@ -338,7 +338,7 @@ export function InboxPanel({
     <div className="space-y-2">
         {showChannels && proactiveConfig ? (
           <div className="rounded-xl border border-black/[0.06] bg-zinc-50/80 px-3 py-2.5">
-            <div className="mb-2 text-[11px] text-zinc-500">
+            <div className="mb-2 text-[12px] text-zinc-500">
               选择主 Bot 发现问题时要用的通知方式；邮件和后续 IM 走连接器，可多选。
             </div>
             <div className="flex flex-wrap gap-1.5">
@@ -370,7 +370,7 @@ export function InboxPanel({
                     disabled={busy}
                     onClick={() => void toggleChannel(channel)}
                     className={
-                      "rounded-full border px-2.5 py-1 text-[11px] transition disabled:opacity-40 " +
+                      "rounded-full border px-2.5 py-1 text-[12px] transition disabled:opacity-40 " +
                       (selected
                         ? "border-zinc-900 bg-zinc-900 text-white"
                         : "border-black/10 bg-white text-zinc-700 hover:bg-black/[0.04]")
@@ -381,12 +381,12 @@ export function InboxPanel({
                 );
               })}
               {connectorOptions.length === 0 ? (
-                <span className="text-[11px] text-zinc-400">
+                <span className="text-[12px] text-zinc-400">
                   暂无邮件/IM 连接器，可在「连接器」中添加。
                 </span>
               ) : null}
             </div>
-            <div className="mt-2 text-[10px] text-zinc-400">
+            <div className="mt-2 text-[11.5px] text-zinc-400">
               当前：{proactiveConfig.channels.length ? proactiveConfig.channels.map(channelLabel).join("、") : "仅保存建议，不通知"}
             </div>
           </div>
@@ -402,7 +402,7 @@ export function InboxPanel({
           <div className="flex flex-col items-center gap-2 px-3 py-12 text-center">
             <InboxIcon size={28} />
             <p className="text-[13px] text-zinc-600">收件箱是空的</p>
-            <p className="text-[11px] text-zinc-500">
+            <p className="text-[12px] text-zinc-500">
               后台结果无法写回对话、或回复失败需要处理时才会出现在这里。
             </p>
           </div>
@@ -422,7 +422,7 @@ export function InboxPanel({
               <div className="flex items-start gap-2.5">
                 <span className="min-w-0 flex-1">
                   <span className="flex flex-wrap items-center gap-1.5">
-                    <span className={"shrink-0 rounded-full px-1.5 py-0.5 text-[10px] " + (suggestion ? "bg-violet-500/10 text-violet-700" : TYPE_CLASS[entry.type])}>
+                    <span className={"shrink-0 rounded-full px-1.5 py-0.5 text-[11.5px] " + (suggestion ? "bg-violet-500/10 text-violet-700" : TYPE_CLASS[entry.type])}>
                       {suggestion ? "主动建议" : TYPE_LABEL[entry.type]}
                     </span>
                     <span className="truncate text-[12px] font-medium text-zinc-900">
@@ -440,15 +440,15 @@ export function InboxPanel({
                       <span className="mt-1 block break-words text-[11.5px] leading-5 text-zinc-600">
                         {suggestion.detail}
                       </span>
-                      <span className="mt-1 block break-words text-[10.5px] leading-4 text-zinc-500">
+                      <span className="mt-1 block break-words text-[11.5px] leading-4 text-zinc-500">
                         理由：{suggestion.reason}
                       </span>
-                      <span className="mt-1 block text-[10px] text-zinc-400">
+                      <span className="mt-1 block text-[11.5px] text-zinc-400">
                         {SOURCE_LABEL[suggestion.source]} · {CONFIDENCE_LABEL[suggestion.confidence]} · 只有你点采纳才会执行
                       </span>
                     </>
                   ) : null}
-                  <span className="mt-1 block text-[10px] text-zinc-400">
+                  <span className="mt-1 block text-[11.5px] text-zinc-400">
                     {formatTime(entry.createdAt)}
                   </span>
                 </span>
@@ -459,7 +459,7 @@ export function InboxPanel({
                         type="button"
                         disabled={busy}
                         onClick={() => void actOnSuggestion(entry.botId, suggestion.id, "accept")}
-                        className="rounded-lg bg-zinc-900 px-2 py-1 text-[11px] text-white transition hover:bg-zinc-700 disabled:opacity-40"
+                        className="rounded-lg bg-zinc-900 px-2 py-1 text-[12px] text-white transition hover:bg-zinc-700 disabled:opacity-40"
                       >
                         采纳并运行
                       </button>
@@ -467,7 +467,7 @@ export function InboxPanel({
                         type="button"
                         disabled={busy}
                         onClick={() => void actOnSuggestion(entry.botId, suggestion.id, "dismiss")}
-                        className="rounded-lg border border-black/10 px-2 py-1 text-[11px] text-zinc-600 transition hover:bg-black/[0.04] disabled:opacity-40"
+                        className="rounded-lg border border-black/10 px-2 py-1 text-[12px] text-zinc-600 transition hover:bg-black/[0.04] disabled:opacity-40"
                       >
                         忽略
                       </button>
@@ -480,7 +480,7 @@ export function InboxPanel({
                         onOpenTurn(entry.botId, entry.turnId);
                         onClose();
                       }}
-                      className="rounded-lg border border-black/10 px-2 py-1 text-[11px] text-zinc-700 transition hover:bg-black/[0.04] disabled:opacity-40"
+                      className="rounded-lg border border-black/10 px-2 py-1 text-[12px] text-zinc-700 transition hover:bg-black/[0.04] disabled:opacity-40"
                     >
                       查看
                     </button>
@@ -490,7 +490,7 @@ export function InboxPanel({
                       type="button"
                       disabled={busy}
                       onClick={() => void markRead({ id: entry.id })}
-                      className="flex items-center justify-center gap-1 rounded-lg px-2 py-1 text-[11px] text-zinc-500 transition hover:bg-black/[0.04] hover:text-zinc-800 disabled:opacity-40"
+                      className="flex items-center justify-center gap-1 rounded-lg px-2 py-1 text-[12px] text-zinc-500 transition hover:bg-black/[0.04] hover:text-zinc-800 disabled:opacity-40"
                     >
                       <CheckIcon size={12} />
                       已读

@@ -73,7 +73,7 @@ export function GeneralSection({
   return (
   <>
     <section className="rounded-xl bg-black/[0.03] p-4">
-      <div className="text-[10px] font-medium uppercase tracking-[0.14em] text-zinc-500">
+      <div className="text-[11.5px] font-medium text-zinc-500">
         默认模型
       </div>
       <select
@@ -88,18 +88,18 @@ export function GeneralSection({
           </option>
         ))}
       </select>
-      <p className="mt-1.5 text-[11px] leading-4 text-zinc-500">
+      <p className="mt-1.5 text-[12px] leading-4 text-zinc-500">
         新 Bot 默认使用；已有 Bot 在各自配置里选择。
       </p>
     </section>
 
     <section className="rounded-xl bg-black/[0.03] p-4">
-      <div className="text-[10px] font-medium uppercase tracking-[0.14em] text-zinc-500">
+      <div className="text-[11.5px] font-medium text-zinc-500">
         运行默认值（新 Bot 继承）
       </div>
       <div className="mt-3 grid grid-cols-2 gap-3">
         <label className="block rounded-xl bg-white px-3 py-2.5 ring-1 ring-black/[0.07]">
-          <span className="text-[11px] text-zinc-500">每轮步数</span>
+          <span className="text-[12px] text-zinc-500">每轮步数</span>
           <input
             type="number"
             min={1}
@@ -110,7 +110,7 @@ export function GeneralSection({
           />
         </label>
         <label className="block rounded-xl bg-white px-3 py-2.5 ring-1 ring-black/[0.07]">
-          <span className="text-[11px] text-zinc-500">工具调用上限</span>
+          <span className="text-[12px] text-zinc-500">工具调用上限</span>
           <input
             type="number"
             min={0}
@@ -124,7 +124,7 @@ export function GeneralSection({
     </section>
 
     <section className="rounded-xl bg-black/[0.03] p-4">
-      <div className="text-[10px] font-medium uppercase tracking-[0.14em] text-zinc-500">
+      <div className="text-[11.5px] font-medium text-zinc-500">
         默认工作区
       </div>
       <div className="mt-2">
@@ -141,7 +141,7 @@ export function GeneralSection({
                     onWorkspaceEnv(env);
                     onWorkspace("");
                   }}
-                  className={`h-7 flex-1 rounded-md text-[11px] transition ${
+                  className={`h-7 flex-1 rounded-md text-[12px] transition ${
                     active
                       ? "bg-white font-medium text-zinc-900 shadow-sm"
                       : "text-zinc-500 hover:text-zinc-800"
@@ -153,7 +153,7 @@ export function GeneralSection({
             })}
           </div>
         ) : (
-          <div className="text-[11px] text-zinc-500">
+          <div className="text-[12px] text-zinc-500">
             当前宿主：{envOptions[0]?.label ?? nativeEnvLabel(view?.hostPlatform)} 本机环境
           </div>
         )}
@@ -161,6 +161,7 @@ export function GeneralSection({
       <div className="mt-2 flex gap-2">
         <input
           value={workspace}
+          aria-label="默认工作目录"
           onChange={(event) => onWorkspace(event.target.value)}
           spellCheck={false}
           placeholder={workspacePathPlaceholder(workspaceEnv, view?.hostPlatform)}
@@ -178,7 +179,7 @@ export function GeneralSection({
           浏览
         </button>
       </div>
-      <p className="mt-1.5 text-[11px] leading-4 text-zinc-500">
+      <p className="mt-1.5 text-[12px] leading-4 text-zinc-500">
         {workspaceEnvHint(workspaceEnv, view?.hostPlatform)}
         新 Bot 的初始目录，可填写或选择；切换环境后请重新选择。
       </p>
@@ -186,12 +187,13 @@ export function GeneralSection({
     </section>
 
     <section className="rounded-xl bg-black/[0.03] p-4">
-      <div className="text-[10px] font-medium uppercase tracking-[0.14em] text-zinc-500">
+      <div className="text-[11.5px] font-medium text-zinc-500">
         配置目录
       </div>
       <div className="mt-2 flex items-center gap-2">
         <input
           value={home}
+          aria-label="配置目录"
           onChange={(event) => onHome(event.target.value)}
           spellCheck={false}
           disabled={!homeInfo?.supported}
@@ -207,18 +209,18 @@ export function GeneralSection({
           {homeBusy ? "保存中…" : "保存"}
         </button>
       </div>
-      <p className="mt-1.5 text-[11px] leading-4 text-zinc-500">
+      <p className="mt-1.5 text-[12px] leading-4 text-zinc-500">
         配置与数据根目录（web/、bots/、skills/、logs/），默认 ~/.hl，支持 ~
         和相对路径。修改后需重启应用生效。
         {homeInfo?.supported ? null : " Web 版请用环境变量 HL_HOME 修改。"}
       </p>
       {homeNotice ? (
-        <div className="mt-2 flex items-center gap-2 text-[11px] text-sky-700">
+        <div className="mt-2 flex items-center gap-2 text-[12px] text-sky-700">
           <span>{homeNotice}</span>
           <button
             type="button"
             onClick={onRelaunch}
-            className="rounded-lg border border-sky-700/30 bg-white/70 px-2 py-1 text-[11px] text-sky-800 transition hover:bg-white"
+            className="rounded-lg border border-sky-700/30 bg-white/70 px-2 py-1 text-[12px] text-sky-800 transition hover:bg-white"
           >
             立即重启
           </button>
@@ -227,7 +229,7 @@ export function GeneralSection({
     </section>
 
     <section className="rounded-xl bg-black/[0.03] p-4">
-      <div className="text-[10px] font-medium uppercase tracking-[0.14em] text-zinc-500">
+      <div className="text-[11.5px] font-medium text-zinc-500">
         主机名称
       </div>
       <input
@@ -236,13 +238,13 @@ export function GeneralSection({
         maxLength={40}
         className="mt-2 h-9 w-full rounded-lg border border-black/[0.08] bg-white px-2.5 text-[13px] text-zinc-900 focus:border-black/[0.18] focus:outline-none"
       />
-      <p className="mt-1.5 text-[11px] leading-4 text-zinc-500">
+      <p className="mt-1.5 text-[12px] leading-4 text-zinc-500">
         显示在「关于」与 API 元信息里。
       </p>
     </section>
 
     <section className="rounded-xl bg-black/[0.03] p-4">
-      <div className="text-[10px] font-medium uppercase tracking-[0.14em] text-zinc-500">
+      <div className="text-[11.5px] font-medium text-zinc-500">
         界面字号
       </div>
       <div className="mt-3 grid grid-cols-3 gap-2">
@@ -270,13 +272,13 @@ export function GeneralSection({
           </button>
         ))}
       </div>
-      <p className="mt-2 text-[11px] leading-4 text-zinc-500">
+      <p className="mt-2 text-[12px] leading-4 text-zinc-500">
         同时作用于电脑和手机，选中即保存。标准为当前大小，较大约 +8%，特大 约 +16%。
       </p>
     </section>
 
     <section className="rounded-xl bg-black/[0.03] p-4">
-      <div className="text-[10px] font-medium uppercase tracking-[0.14em] text-zinc-500">
+      <div className="text-[11.5px] font-medium text-zinc-500">
         界面主题
       </div>
       <div className="mt-3 grid grid-cols-3 gap-2">
@@ -301,20 +303,20 @@ export function GeneralSection({
           </button>
         ))}
       </div>
-      <p className="mt-2 text-[11px] leading-4 text-zinc-500">
+      <p className="mt-2 text-[12px] leading-4 text-zinc-500">
         选中即保存。深色模式会同时调整桌面端标题栏；跟随系统会随操作系统切换。
       </p>
     </section>
 
     <section className="rounded-xl bg-black/[0.03] p-4">
-      <div className="text-[10px] font-medium uppercase tracking-[0.14em] text-zinc-500">
+      <div className="text-[11.5px] font-medium text-zinc-500">
         语音
       </div>
       <div className="mt-3 space-y-3">
         <label className="flex items-center justify-between gap-3 rounded-xl bg-white px-3 py-2.5 ring-1 ring-black/[0.06]">
           <span>
             <span className="block text-[12px] font-medium text-zinc-700">语音输入</span>
-            <span className="mt-0.5 block text-[10.5px] text-zinc-500">
+            <span className="mt-0.5 block text-[11.5px] text-zinc-500">
               在输入框显示麦克风按钮，使用浏览器语音识别
             </span>
           </span>
@@ -327,7 +329,7 @@ export function GeneralSection({
         <label className="flex items-center justify-between gap-3 rounded-xl bg-white px-3 py-2.5 ring-1 ring-black/[0.06]">
           <span>
             <span className="block text-[12px] font-medium text-zinc-700">朗读回复</span>
-            <span className="mt-0.5 block text-[10.5px] text-zinc-500">
+            <span className="mt-0.5 block text-[11.5px] text-zinc-500">
               在每条助手回复上显示朗读按钮
             </span>
           </span>
@@ -338,7 +340,7 @@ export function GeneralSection({
           />
         </label>
       </div>
-      <p className="mt-2 text-[11px] leading-4 text-zinc-500">
+      <p className="mt-2 text-[12px] leading-4 text-zinc-500">
         语音功能依赖浏览器支持；设置只保存在本机。
       </p>
     </section>

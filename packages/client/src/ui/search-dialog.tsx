@@ -160,7 +160,7 @@ export function SearchDialog({
             aria-label="搜索关键词"
             className="h-7 min-w-0 flex-1 bg-transparent text-[14px] text-zinc-900 outline-none placeholder:text-zinc-400"
           />
-          <kbd className="shrink-0 rounded border border-black/[0.08] bg-black/[0.03] px-1.5 py-0.5 text-[10px] text-zinc-500">
+          <kbd className="shrink-0 rounded border border-black/[0.08] bg-black/[0.03] px-1.5 py-0.5 text-[11.5px] text-zinc-500">
             ESC
           </kbd>
         </div>
@@ -182,7 +182,7 @@ export function SearchDialog({
             if (group.length === 0) return null;
             return (
               <div key={kind} className="mb-1">
-                <div className="px-2.5 py-1.5 text-[10.5px] font-medium tracking-wide text-zinc-400">
+                <div className="px-2.5 py-1.5 text-[11.5px] font-medium tracking-wide text-zinc-400">
                   {GROUP_LABEL[kind]}
                 </div>
                 {group.map((hit) => {
@@ -212,7 +212,7 @@ export function SearchDialog({
                         ) : null}
                       </span>
                       {hit.meta ? (
-                        <span className="mt-0.5 shrink-0 text-[10.5px] text-zinc-400">
+                        <span className="mt-0.5 shrink-0 text-[11.5px] text-zinc-400">
                           {hit.meta}
                         </span>
                       ) : null}
@@ -224,7 +224,7 @@ export function SearchDialog({
           })}
         </div>
 
-        <div className="flex shrink-0 items-center gap-3 border-t border-black/[0.07] px-4 py-2 text-[10.5px] text-zinc-400">
+        <div className="flex shrink-0 items-center gap-3 border-t border-black/[0.07] px-4 py-2 text-[11.5px] text-zinc-400">
           <span>↑↓ 选择</span>
           <span>Enter 打开</span>
           <span>Esc 关闭</span>

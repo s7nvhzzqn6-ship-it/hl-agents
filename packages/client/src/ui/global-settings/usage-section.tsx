@@ -31,11 +31,11 @@ function StatCard({
 }) {
   return (
     <div className="rounded-xl bg-black/[0.03] px-3.5 py-3">
-      <div className="text-[10px] font-medium uppercase tracking-[0.14em] text-zinc-500">
+      <div className="text-[11.5px] font-medium text-zinc-500">
         {label}
       </div>
       <div className="mt-1 truncate text-[20px] font-semibold text-zinc-900">{value}</div>
-      {hint ? <div className="mt-0.5 text-[10px] text-zinc-400">{hint}</div> : null}
+      {hint ? <div className="mt-0.5 text-[11.5px] text-zinc-400">{hint}</div> : null}
     </div>
   );
 }
@@ -53,7 +53,7 @@ function Breakdown({
   const max = rows.reduce((peak, row) => Math.max(peak, row.totalTokens), 0);
   return (
     <section className="rounded-xl bg-black/[0.03] p-4">
-      <div className="text-[10px] font-medium uppercase tracking-[0.14em] text-zinc-500">
+      <div className="text-[11.5px] font-medium text-zinc-500">
         {title}
       </div>
       {rows.length === 0 ? (
@@ -69,7 +69,7 @@ function Breakdown({
                 <span className="shrink-0 tabular-nums text-zinc-600">
                   {formatTokens(row.totalTokens)} tokens
                 </span>
-                <span className="w-16 shrink-0 text-right tabular-nums text-[11px] text-zinc-400">
+                <span className="w-16 shrink-0 text-right tabular-nums text-[12px] text-zinc-400">
                   {formatCost(row.cost)}
                 </span>
               </div>
@@ -127,7 +127,7 @@ export function UsageSection() {
               type="button"
               onClick={() => setDays(range)}
               className={
-                "rounded-md px-2.5 py-1 text-[11px] transition " +
+                "rounded-md px-2.5 py-1 text-[12px] transition " +
                 (range === days
                   ? "bg-white text-zinc-900 shadow-sm"
                   : "text-zinc-500 hover:text-zinc-800")
@@ -170,10 +170,10 @@ export function UsageSection() {
 
       <section className="rounded-xl bg-black/[0.03] p-4">
         <div className="flex items-center gap-2">
-          <div className="min-w-0 flex-1 text-[10px] font-medium uppercase tracking-[0.14em] text-zinc-500">
+          <div className="min-w-0 flex-1 text-[11.5px] font-medium text-zinc-500">
             每日用量
           </div>
-          {loading ? <span className="text-[10px] text-zinc-400">加载中…</span> : null}
+          {loading ? <span className="text-[11.5px] text-zinc-400">加载中…</span> : null}
         </div>
         {chart.length === 0 || peak === 0 ? (
           <p className="mt-3 text-[12px] text-zinc-500">
@@ -194,7 +194,7 @@ export function UsageSection() {
             ))}
           </div>
         )}
-        <div className="mt-1.5 flex justify-between text-[10px] text-zinc-400">
+        <div className="mt-1.5 flex justify-between text-[11.5px] text-zinc-400">
           <span>{chart[0]?.date ?? ""}</span>
           <span>{chart[chart.length - 1]?.date ?? ""}</span>
         </div>
@@ -212,7 +212,7 @@ export function UsageSection() {
       />
 
       {view && view.unpricedModels.length > 0 ? (
-        <p className="px-1 text-[11px] leading-5 text-zinc-500">
+        <p className="px-1 text-[12px] leading-5 text-zinc-500">
           这些模型还没有填写单价，未计入费用：{view.unpricedModels.join("、")}。可在「模型」编辑里填写每百万 token 的输入/输出单价。
         </p>
       ) : null}

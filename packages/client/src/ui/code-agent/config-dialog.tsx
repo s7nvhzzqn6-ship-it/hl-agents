@@ -300,7 +300,7 @@ export function CodeAgentConfigDialog({
           }
         />
         {options.hint ? (
-          <span className="mt-1 block text-[10.5px] leading-relaxed text-zinc-500">{options.hint}</span>
+          <span className="mt-1 block text-[11.5px] leading-relaxed text-zinc-500">{options.hint}</span>
         ) : null}
       </label>
     );
@@ -334,7 +334,7 @@ export function CodeAgentConfigDialog({
           className="mt-1 h-10 w-full rounded-xl border border-black/[0.08] bg-white px-3 text-[13px] text-zinc-900 placeholder:text-zinc-400 focus:border-black/[0.18] focus:outline-none"
         />
         {options.hint ? (
-          <span className="mt-1 block text-[10.5px] leading-relaxed text-zinc-500">{options.hint}</span>
+          <span className="mt-1 block text-[11.5px] leading-relaxed text-zinc-500">{options.hint}</span>
         ) : null}
       </label>
     );
@@ -361,7 +361,7 @@ export function CodeAgentConfigDialog({
           ))}
         </select>
         {hint ? (
-          <span className="mt-1 block text-[10.5px] leading-relaxed text-zinc-500">{hint}</span>
+          <span className="mt-1 block text-[11.5px] leading-relaxed text-zinc-500">{hint}</span>
         ) : null}
       </label>
     );
@@ -514,7 +514,7 @@ export function CodeAgentConfigDialog({
                 </button>
               )}
             </div>
-            <div className="flex flex-wrap items-center justify-between gap-2 text-[10.5px] text-zinc-500">
+            <div className="flex flex-wrap items-center justify-between gap-2 text-[11.5px] text-zinc-500">
               <span>保存后对新启动的执行手会话生效，进行中的会话不受影响。</span>
               <span>
                 {config.updatedAt
@@ -523,7 +523,7 @@ export function CodeAgentConfigDialog({
               </span>
             </div>
             {config.updatedAt && !config.effective ? (
-              <p className="text-[10.5px] text-amber-700">
+              <p className="text-[11.5px] text-amber-700">
                 配置已落盘但尚未在运行实例中生效，重启 Host 或重新保存一次即可。
               </p>
             ) : null}
@@ -575,13 +575,13 @@ export function CodeAgentConfigDialog({
           ) : null}
 
           <div className="flex flex-wrap items-center gap-2 rounded-xl bg-black/[0.03] px-3 py-2.5">
-            <span className={"shrink-0 rounded-full px-2 py-0.5 text-[10px] " + statusMeta.chip}>
+            <span className={"shrink-0 rounded-full px-2 py-0.5 text-[11.5px] " + statusMeta.chip}>
               {statusMeta.label}
             </span>
             {provider.version ? (
-              <span className="shrink-0 font-mono text-[10.5px] text-zinc-500">v{provider.version}</span>
+              <span className="shrink-0 font-mono text-[11.5px] text-zinc-500">v{provider.version}</span>
             ) : null}
-            <span className="min-w-0 flex-1 truncate text-[11px] text-zinc-500" title={provider.hint}>
+            <span className="min-w-0 flex-1 truncate text-[12px] text-zinc-500" title={provider.hint}>
               {provider.hint ?? "配置会写入本机，密钥加密存进保管库，不落明文"}
             </span>
           </div>
@@ -601,7 +601,7 @@ export function CodeAgentConfigDialog({
               <span className="text-[13px] font-medium text-zinc-900">凭据</span>
               <span
                 className={
-                  "rounded-full px-1.5 py-0.5 text-[10px] " +
+                  "rounded-full px-1.5 py-0.5 text-[11.5px] " +
                   (config.hasApiKey
                     ? "bg-emerald-500/10 text-emerald-700"
                     : "bg-black/[0.06] text-zinc-500")
@@ -611,13 +611,14 @@ export function CodeAgentConfigDialog({
               </span>
             </div>
             {config.apiKeyLabel ? (
-              <div className="mt-1.5 text-[10.5px] text-zinc-500">
+              <div className="mt-1.5 text-[11.5px] text-zinc-500">
                 保管库条目：{config.apiKeyLabel}
               </div>
             ) : null}
             <div className="relative mt-2">
               <input
                 type={showKey ? "text" : "password"}
+                aria-label="API key"
                 value={apiKey}
                 placeholder={config.hasApiKey ? "留空表示保持不变" : "填入 API key，加密存进保管库"}
                 spellCheck={false}
@@ -634,27 +635,27 @@ export function CodeAgentConfigDialog({
                 {showKey ? <EyeOffIcon size={14} /> : <EyeIcon size={14} />}
               </button>
             </div>
-            <p className="mt-1.5 text-[10.5px] leading-relaxed text-zinc-500">
+            <p className="mt-1.5 text-[11.5px] leading-relaxed text-zinc-500">
               {isPi
                 ? "留空则沿用 pi 自己的登录态；填入后由宿主注入到对应 provider 的环境变量。"
                 : "也可在终端运行 codebuddy 扫码登录；API key 与登录态二选一。"}
             </p>
             {config.hasApiKey ? (
               confirmClear ? (
-                <div className="mt-2 flex flex-wrap items-center gap-2 text-[11px]">
+                <div className="mt-2 flex flex-wrap items-center gap-2 text-[12px]">
                   <span className="text-rose-700">确认移除保管库里的密钥？</span>
                   <button
                     type="button"
                     disabled={saving}
                     onClick={() => void clearKey()}
-                    className="rounded-lg bg-rose-600 px-2.5 py-1 text-[11px] text-white disabled:opacity-50"
+                    className="rounded-lg bg-rose-600 px-2.5 py-1 text-[12px] text-white disabled:opacity-50"
                   >
                     确认移除
                   </button>
                   <button
                     type="button"
                     onClick={() => setConfirmClear(false)}
-                    className="rounded-lg bg-black/[0.06] px-2.5 py-1 text-[11px] text-zinc-700"
+                    className="rounded-lg bg-black/[0.06] px-2.5 py-1 text-[12px] text-zinc-700"
                   >
                     取消
                   </button>
@@ -663,7 +664,7 @@ export function CodeAgentConfigDialog({
                 <button
                   type="button"
                   onClick={() => setConfirmClear(true)}
-                  className="mt-2 text-[11px] text-rose-600 transition hover:text-rose-700 hover:underline"
+                  className="mt-2 text-[12px] text-rose-600 transition hover:text-rose-700 hover:underline"
                 >
                   移除已保存的密钥
                 </button>
@@ -675,7 +676,7 @@ export function CodeAgentConfigDialog({
             <>
               <section className="rounded-xl bg-black/[0.03] p-3.5">
                 <div className="text-[13px] font-medium text-zinc-900">模型与推理</div>
-                <div className="mt-0.5 text-[11px] leading-relaxed text-zinc-500">
+                <div className="mt-0.5 text-[12px] leading-relaxed text-zinc-500">
                   pi 按 Provider 读取对应厂商的密钥。只是换个模型的话，改「默认模型」即可。
                 </div>
                 <div className="mt-3 grid gap-3 sm:grid-cols-2">
@@ -701,7 +702,7 @@ export function CodeAgentConfigDialog({
                   </div>
                 </div>
                 {modelProvider && !PI_KEY_ENV[modelProvider] ? (
-                  <p className="mt-2 rounded-lg bg-amber-50 px-2.5 py-1.5 text-[10.5px] leading-relaxed text-amber-800">
+                  <p className="mt-2 rounded-lg bg-amber-50 px-2.5 py-1.5 text-[11.5px] leading-relaxed text-amber-800">
                     未识别的 Provider：密钥会按 DeepSeek 注入，建议重新选择。
                   </p>
                 ) : null}
@@ -711,7 +712,7 @@ export function CodeAgentConfigDialog({
             <>
               <section className="rounded-xl bg-black/[0.03] p-3.5">
                 <div className="text-[13px] font-medium text-zinc-900">登录与网络</div>
-                <div className="mt-0.5 text-[11px] leading-relaxed text-zinc-500">
+                <div className="mt-0.5 text-[12px] leading-relaxed text-zinc-500">
                   CodeBuddy 用 CLI 登录态或 API key 二选一；网络环境决定连国内版还是海外版。
                 </div>
                 <div className="mt-3 grid gap-3 sm:grid-cols-2">
@@ -732,7 +733,7 @@ export function CodeAgentConfigDialog({
 
               <section className="rounded-xl bg-black/[0.03] p-3.5">
                 <div className="text-[13px] font-medium text-zinc-900">模型</div>
-                <div className="mt-0.5 text-[11px] leading-relaxed text-zinc-500">
+                <div className="mt-0.5 text-[12px] leading-relaxed text-zinc-500">
                   主模型不可用时会自动切到备用模型；两者都可留空。
                 </div>
                 <div className="mt-3 grid gap-3 sm:grid-cols-2">
@@ -753,7 +754,7 @@ export function CodeAgentConfigDialog({
                   <label className="flex items-center justify-between gap-3 rounded-xl bg-white px-3 py-2.5 ring-1 ring-black/[0.06]">
                     <span className="min-w-0">
                       <span className="block text-[12px] font-medium text-zinc-700">命令隔离沙箱</span>
-                      <span className="mt-0.5 block text-[10.5px] text-zinc-500">
+                      <span className="mt-0.5 block text-[11.5px] text-zinc-500">
                         让执行手的命令跑在隔离层（session 选项 sandbox）
                       </span>
                     </span>
@@ -770,7 +771,7 @@ export function CodeAgentConfigDialog({
 
           <section className="rounded-xl bg-black/[0.03] p-3.5">
             <div className="text-[13px] font-medium text-zinc-900">任务超时</div>
-            <div className="mt-0.5 text-[11px] leading-relaxed text-zinc-500">
+            <div className="mt-0.5 text-[12px] leading-relaxed text-zinc-500">
               长编译或大仓库任务可以调大；留空使用执行手默认值。
             </div>
             <div className="mt-3 grid gap-3 sm:grid-cols-2">
@@ -791,7 +792,7 @@ export function CodeAgentConfigDialog({
 
           <section className="rounded-xl bg-black/[0.03] p-3.5">
             <div className="text-[13px] font-medium text-zinc-900">能力范围（全局默认）</div>
-            <div className="mt-0.5 text-[11px] leading-relaxed text-zinc-500">
+            <div className="mt-0.5 text-[12px] leading-relaxed text-zinc-500">
               所有挂 {provider.label} 的 Bot 默认使用这里的范围；单个 Bot 可以在「编码助手」
               Tab 里覆盖。
             </div>
@@ -807,7 +808,7 @@ export function CodeAgentConfigDialog({
                     <div className="flex items-start justify-between gap-3">
                       <div className="min-w-0">
                         <div className="text-[12px] font-medium text-zinc-800">{group.title}</div>
-                        <div className="mt-0.5 text-[10.5px] leading-relaxed text-zinc-500">
+                        <div className="mt-0.5 text-[11.5px] leading-relaxed text-zinc-500">
                           {group.supported ? group.hint : group.reason}
                         </div>
                       </div>
@@ -819,7 +820,7 @@ export function CodeAgentConfigDialog({
                           onChange={(next) => setCapability(group.field, next ? group.options : undefined)}
                         />
                       ) : (
-                        <span className="shrink-0 rounded-full bg-black/[0.05] px-1.5 py-0.5 text-[10px] text-zinc-500">
+                        <span className="shrink-0 rounded-full bg-black/[0.05] px-1.5 py-0.5 text-[11.5px] text-zinc-500">
                           不支持
                         </span>
                       )}
@@ -827,7 +828,7 @@ export function CodeAgentConfigDialog({
                     {group.supported && strict ? (
                       <div className="mt-2 flex flex-wrap gap-1.5 border-t border-black/[0.06] pt-2">
                         {group.options.length === 0 ? (
-                          <span className="text-[11px] text-zinc-500">
+                          <span className="text-[12px] text-zinc-500">
                             暂无可选项：打开后执行手将完全不使用{group.title}
                           </span>
                         ) : null}
@@ -873,7 +874,7 @@ export function CodeAgentConfigDialog({
                 {envCount > 0 ? `（${envCount} 个）` : ""}
               </span>
             </div>
-            <div className="mt-0.5 text-[11px] leading-relaxed text-zinc-500">
+            <div className="mt-0.5 text-[12px] leading-relaxed text-zinc-500">
               {isPi
                 ? "追加给 pi 的进程环境变量，例如打开内嵌上下文。"
                 : "追加给 CodeBuddy 的进程环境变量，例如代理或企业网关。"}
@@ -897,9 +898,9 @@ export function CodeAgentConfigDialog({
                 }
               />
               {problems.length > 0 ? (
-                <span className="mt-1 block text-[10.5px] text-rose-600">{problems[0]}</span>
+                <span className="mt-1 block text-[11.5px] text-rose-600">{problems[0]}</span>
               ) : (
-                <span className="mt-1 block text-[10.5px] text-zinc-500">
+                <span className="mt-1 block text-[11.5px] text-zinc-500">
                   每行一个 KEY=value；变量名只能是字母、数字、下划线，不要在这里放密钥。
                 </span>
               )}

@@ -24,7 +24,7 @@ export function AvatarPicker({
     <>
       <div className="mb-2 flex items-center justify-between px-1">
         <span className="text-[12px] font-medium text-zinc-700">选择图形</span>
-        <span className="text-[10.5px] text-zinc-400">{BOT_AVATAR_SHAPES.length} 种</span>
+        <span className="text-[11.5px] text-zinc-400">{BOT_AVATAR_SHAPES.length} 种</span>
       </div>
       <div className="grid grid-cols-5 gap-1.5">
         {BOT_AVATAR_SHAPES.map((item) => (
@@ -52,7 +52,7 @@ export function AvatarPicker({
       </div>
       <div className="mb-2 mt-4 flex items-center justify-between px-1">
         <span className="text-[12px] font-medium text-zinc-700">选择颜色</span>
-        <span className="font-mono text-[10.5px] uppercase text-zinc-400">{color}</span>
+        <span className="font-mono text-[11.5px] text-zinc-400">{color}</span>
       </div>
       <div className="grid grid-cols-6 justify-items-center gap-2.5">
         {BOT_AVATAR_COLORS.map((item) => (
@@ -66,7 +66,7 @@ export function AvatarPicker({
               "h-7 w-7 rounded-full transition " +
               (color === item
                 ? "ring-2 ring-zinc-400 ring-offset-2 ring-offset-[#fbfbfa]"
-                : "ring-1 ring-black/10 hover:scale-105")
+                : "ring-1 ring-black/10 hover:ring-black/25")
             }
             style={{ backgroundColor: item }}
           />
