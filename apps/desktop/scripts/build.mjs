@@ -32,7 +32,7 @@ export async function buildMain() {
     bundle: true,
     platform: "node",
     target: "node22",
-    external: ["electron"],
+    external: ["electron", "playwright", "playwright-core"],
     sourcemap: true,
     logLevel: "info",
   };
@@ -50,7 +50,11 @@ export async function buildMain() {
     banner: {
       js: [
         'import { createRequire as __hlCreateRequire } from "node:module";',
+        'import { fileURLToPath as __hlFileURLToPath } from "node:url";',
+        'import { dirname as __hlDirname } from "node:path";',
         "const require = __hlCreateRequire(import.meta.url);",
+        'const __filename = __hlFileURLToPath(import.meta.url);',
+        "const __dirname = __hlDirname(__filename);",
       ].join("\n"),
     },
   });
@@ -64,7 +68,11 @@ export async function buildMain() {
     banner: {
       js: [
         'import { createRequire as __hlCreateRequire } from "node:module";',
+        'import { fileURLToPath as __hlFileURLToPath } from "node:url";',
+        'import { dirname as __hlDirname } from "node:path";',
         "const require = __hlCreateRequire(import.meta.url);",
+        'const __filename = __hlFileURLToPath(import.meta.url);',
+        "const __dirname = __hlDirname(__filename);",
       ].join("\n"),
     },
   });
