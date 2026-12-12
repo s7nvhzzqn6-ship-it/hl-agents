@@ -51,7 +51,6 @@ import {
 } from "./helpers.ts";
 import {
   markdownTablesToOpenUI,
-  openuiDataLibrary,
   OpenUIBlock,
   OpenUIStreamingContext,
   ToolDataBlock,
@@ -172,13 +171,7 @@ const MarkdownPre: NonNullable<Components["pre"]> = ({ node: _node, children, ..
       isValidElement<{ className?: string; children?: ReactNode }>(child) &&
       /language-openui\b/.test(child.props.className ?? ""),
   );
-  if (openui) {
-    const source = codeBlockText(openui.props.children);
-    if (/\broot\s*=\s*DataTable\s*\(/.test(source)) {
-      return <OpenUIBlock code={source} library={openuiDataLibrary} label="OpenUI 数据列表" />;
-    }
-    return <OpenUIBlock code={source} />;
-  }
+  if (openui) return <OpenUIBlock code={codeBlockText(openui.props.children)} />;
   return <CodeBlock preProps={preProps}>{children}</CodeBlock>;
 };
 

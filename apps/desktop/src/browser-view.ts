@@ -7,6 +7,15 @@ import {
   type WebContents,
 } from "electron";
 import { redactSecrets } from "@hl/harness";
+import type {
+  BrowserEvent,
+  BrowserPageView,
+  BrowserSnapshotRef,
+  BrowserSnapshotView,
+  BrowserSpaceStatus,
+  BrowserSpaceView,
+  BrowserStorageState,
+} from "@hl/protocol";
 
 export interface BrowserBounds {
   x: number;
@@ -176,6 +185,7 @@ function keyDescriptor(raw: string): {
 
 interface BrowserTab {
   id: string;
+  spaceId: string;
   view: WebContentsView;
   title: string;
   url: string;
@@ -191,6 +201,33 @@ interface BrowserTab {
   refSelectors: Map<string, string>;
   consoleLines: string[];
   networkLines: string[];
+}
+
+interface BrowserSpace {
+  id: string;
+  name?: string;
+  ownerBotId: string;
+  ownerTurnId?: string;
+  status: BrowserSpaceStatus;
+  persistent: boolean;
+  profileId?: string;
+  tabs: Map<string, BrowserTab>;
+  tabOrder: string[];
+  activeTabId: string;
+  createdAt: number;
+  updatedAt: number;
+}
+
+const DEFAULT_SPACE_ID = "s-default";
+
+function callerOf(args: Record<string, unknown>): { botId?: string; turnId?: string } {
+  const raw = args.caller;
+  if (!raw || typeof raw !== "object") return {};
+  const value = raw as { botId?: unknown; turnId?: unknown };
+  return {
+    ...(typeof value.botId === "string" ? { botId: value.botId } : {}),
+    ...(typeof value.turnId === "string" ? { turnId: value.turnId } : {}),
+  };
 }
 
 function delay(ms: number): Promise<void> {
@@ -230,19 +267,64 @@ class BrowserController {
   private proxyReady: Promise<void> | null = null;
   private proxyKey = "";
   private window: BrowserWindow | null = null;
-  private tabs = new Map<string, BrowserTab>();
-  private tabOrder: string[] = [];
-  private activeTabId = "";
+  private spaces = new Map<string, BrowserSpace>();
+  private currentSpaceId = DEFAULT_SPACE_ID;
+  private spaceSeq = 0;
   private attachedTab: BrowserTab | null = null;
   private tabSeq = 0;
   private bounds: BrowserBounds = { x: 0, y: 0, width: 0, height: 0 };
   private open = false;
+  private snapshotVersion = 0;
   private pendingHandoff: {
     id: string;
+    spaceId: string;
     resolve: (result: { ok: boolean; id: string; reason: string }) => void;
     timer: NodeJS.Timeout;
   } | null = null;
   private handoffSeq = 0;
+
+  constructor() {
+    this.ensureDefaultSpace();
+  }
+
+  private ensureDefaultSpace(): BrowserSpace {
+    const existing = this.spaces.get(DEFAULT_SPACE_ID);
+    if (existing) return existing;
+    const space: BrowserSpace = {
+      id: DEFAULT_SPACE_ID,
+      ownerBotId: "default",
+      status: "idle",
+      persistent: true,
+      tabs: new Map(),
+      tabOrder: [],
+      activeTabId: "",
+      createdAt: Date.now(),
+      updatedAt: Date.now(),
+    };
+    this.spaces.set(space.id, space);
+    return space;
+  }
+
+  private get currentSpace(): BrowserSpace {
+    return this.spaces.get(this.currentSpaceId) ?? this.ensureDefaultSpace();
+  }
+
+  private get tabs(): Map<string, BrowserTab> {
+    return this.currentSpace.tabs;
+  }
+
+  private get tabOrder(): string[] {
+    return this.currentSpace.tabOrder;
+  }
+
+  private get activeTabId(): string {
+    return this.currentSpace.activeTabId;
+  }
+
+  private set activeTabId(value: string) {
+    this.currentSpace.activeTabId = value;
+    this.currentSpace.updatedAt = Date.now();
+  }
 
   private get browserSession(): ReturnType<typeof session.fromPartition> {
     if (!this.browserSessionRef) {
@@ -274,10 +356,15 @@ class BrowserController {
 
   unbindWindow(win: BrowserWindow): void {
     if (this.window === win) this.window = null;
-    for (const tab of [...this.tabs.values()]) this.destroyTab(tab);
-    this.tabs.clear();
-    this.tabOrder = [];
-    this.activeTabId = "";
+    for (const space of this.spaces.values()) {
+      for (const tab of [...space.tabs.values()]) this.destroyTab(tab);
+      space.tabs.clear();
+      space.tabOrder = [];
+      space.activeTabId = "";
+    }
+    this.spaces.clear();
+    this.currentSpaceId = DEFAULT_SPACE_ID;
+    this.ensureDefaultSpace();
     this.attachedTab = null;
     this.open = false;
     const pending = this.pendingHandoff;
@@ -338,6 +425,7 @@ class BrowserController {
     });
     const tab: BrowserTab = {
       id: `t${++this.tabSeq}`,
+      spaceId: this.currentSpaceId,
       view,
       title: "新标签页",
       url: "about:blank",
@@ -356,6 +444,8 @@ class BrowserController {
     this.wire(tab);
     this.tabs.set(tab.id, tab);
     this.tabOrder.push(tab.id);
+    this.currentSpace.updatedAt = Date.now();
+    this.currentSpace.status = "running";
     this.selectTab(tab.id);
     if (url) void this.loadTab(tab, url).catch((caught: unknown) => this.setTabError(tab, caught));
     return tab;
@@ -371,13 +461,91 @@ class BrowserController {
     return (this.activeTabId && this.tabs.get(this.activeTabId)) || null;
   }
 
+  private findTab(tabId: string): { space: BrowserSpace; tab: BrowserTab } | null {
+    for (const space of this.spaces.values()) {
+      const tab = space.tabs.get(tabId);
+      if (tab) return { space, tab };
+    }
+    return null;
+  }
+
+  private spaceOfTab(tabId: string): BrowserSpace | null {
+    return this.findTab(tabId)?.space ?? null;
+  }
+
   private requireTab(tabId?: string): BrowserTab {
     if (tabId) {
-      const tab = this.tabs.get(tabId);
-      if (!tab) throw new Error(`找不到标签页 ${tabId}`);
-      return tab;
+      const found = this.findTab(tabId);
+      if (!found) throw new Error(`找不到标签页 ${tabId}`);
+      return found.tab;
     }
     return this.ensureTab();
+  }
+
+  private activateSpace(spaceId: string): BrowserSpace {
+    const space = this.spaces.get(spaceId);
+    if (!space) throw new Error(`找不到浏览器 Space：${spaceId}`);
+    if (this.currentSpaceId === spaceId) return space;
+    const attached = this.attachedTab;
+    if (attached && attached.spaceId !== spaceId && this.window && !this.window.isDestroyed()) {
+      try {
+        this.window.contentView.removeChildView(attached.view);
+      } catch {
+        // 窗口正在销毁时忽略
+      }
+      attached.attached = false;
+      this.attachedTab = null;
+    }
+    this.currentSpaceId = spaceId;
+    const active = space.tabs.get(space.activeTabId);
+    if (active) this.attachTab(active);
+    else this.createTab();
+    this.applyBounds();
+    this.pushState();
+    return space;
+  }
+
+  private attachTab(tab: BrowserTab): void {
+    if (this.attachedTab === tab) return;
+    const attached = this.attachedTab;
+    if (attached && this.window && !this.window.isDestroyed()) {
+      try {
+        this.window.contentView.removeChildView(attached.view);
+      } catch {
+        // 窗口正在销毁时忽略
+      }
+      attached.attached = false;
+    }
+    if (!this.window || this.window.isDestroyed()) return;
+    this.window.contentView.addChildView(tab.view);
+    tab.attached = true;
+    this.attachedTab = tab;
+  }
+
+  private spaceView(space: BrowserSpace = this.currentSpace): BrowserSpaceView {
+    return {
+      id: space.id,
+      ownerBotId: space.ownerBotId,
+      ...(space.name ? { name: space.name } : {}),
+      status: space.status,
+      ...(space.profileId ? { profileId: space.profileId } : {}),
+      pageIds: [...space.tabOrder],
+      ...(space.tabs.has(space.activeTabId) ? { activePageId: space.activeTabId } : {}),
+      ...(space.ownerTurnId ? { ownerTurnId: space.ownerTurnId } : {}),
+      createdAt: space.createdAt,
+      updatedAt: space.updatedAt,
+    };
+  }
+
+  private pageView(tab: BrowserTab): BrowserPageView {
+    return {
+      id: tab.id,
+      spaceId: tab.spaceId,
+      url: tab.url,
+      title: tab.title,
+      loading: tab.loading,
+      frameIds: [],
+    };
   }
 
   private reveal(): void {
@@ -546,7 +714,9 @@ class BrowserController {
   }
 
   state(tabId?: string): BrowserState {
-    const tab = tabId ? this.tabs.get(tabId) ?? null : this.activeTab();
+    const found = tabId ? this.findTab(tabId) : null;
+    const space = found?.space ?? this.currentSpace;
+    const tab = found?.tab ?? (tabId ? null : this.activeTab());
     return {
       url: tab?.url ?? "",
       title: tab?.title ?? "新标签页",
@@ -554,8 +724,8 @@ class BrowserController {
       canGoBack: tab?.canGoBack ?? false,
       canGoForward: tab?.canGoForward ?? false,
       open: this.open,
-      tabs: this.tabOrder
-        .map((id) => this.tabs.get(id))
+      tabs: space.tabOrder
+        .map((id) => space.tabs.get(id))
         .filter((item): item is BrowserTab => Boolean(item))
         .map((item) => ({
           id: item.id,
@@ -564,9 +734,9 @@ class BrowserController {
           loading: item.loading,
           canGoBack: item.canGoBack,
           canGoForward: item.canGoForward,
-          active: item.id === this.activeTabId,
+          active: item.id === space.activeTabId,
         })),
-      activeTabId: this.activeTabId,
+      activeTabId: space.activeTabId,
       ...(tab?.error ? { error: tab.error } : {}),
     };
   }
@@ -613,23 +783,13 @@ class BrowserController {
   }
 
   selectTab(id: string): BrowserState {
-    const tab = this.tabs.get(id);
-    if (!tab) throw new Error(`找不到标签页 ${id}`);
+    const found = this.findTab(id);
+    if (!found) throw new Error(`找不到标签页 ${id}`);
     if (!this.window || this.window.isDestroyed()) throw new Error("主窗口尚未就绪");
-    if (this.attachedTab !== tab) {
-      if (this.attachedTab) {
-        try {
-          this.window.contentView.removeChildView(this.attachedTab.view);
-        } catch {
-          // 窗口正在销毁时忽略
-        }
-        this.attachedTab.attached = false;
-      }
-      this.window.contentView.addChildView(tab.view);
-      tab.attached = true;
-      this.attachedTab = tab;
-    }
-    this.activeTabId = id;
+    if (found.space.id !== this.currentSpaceId) this.currentSpaceId = found.space.id;
+    this.attachTab(found.tab);
+    found.space.activeTabId = id;
+    found.space.updatedAt = Date.now();
     this.reveal();
     this.applyBounds();
     this.pushState();
@@ -643,16 +803,22 @@ class BrowserController {
   }
 
   closeTab(id: string): BrowserState {
-    const tab = this.tabs.get(id);
-    if (!tab) throw new Error(`找不到标签页 ${id}`);
-    this.destroyTab(tab);
-    this.tabs.delete(id);
-    this.tabOrder = this.tabOrder.filter((item) => item !== id);
-    if (this.activeTabId === id) {
-      this.activeTabId = "";
-      const next = this.tabOrder[0];
+    const found = this.findTab(id);
+    if (!found) throw new Error(`找不到标签页 ${id}`);
+    const space = found.space;
+    this.destroyTab(found.tab);
+    space.tabs.delete(id);
+    space.tabOrder = space.tabOrder.filter((item) => item !== id);
+    space.updatedAt = Date.now();
+    if (space.activeTabId === id) {
+      space.activeTabId = "";
+      const next = space.tabOrder[0];
       if (next) this.selectTab(next);
-      else this.createTab();
+      else if (this.currentSpaceId === space.id) this.createTab();
+      else {
+        this.activateSpace(space.id);
+        this.createTab();
+      }
     }
     this.pushState();
     return this.state();
@@ -811,7 +977,7 @@ class BrowserController {
       expression: "document.body ? document.body.innerText.slice(0, 6000) : ''",
       returnByValue: true,
     });
-    const state = this.state();
+    const state = this.state(tab.id);
     return {
       snapshot: redactSecrets(
         `url: ${state.url}\ntitle: ${state.title}\n\n` +
@@ -1055,7 +1221,7 @@ class BrowserController {
       expression,
       returnByValue: true,
     });
-    const state = this.state();
+    const state = this.state(tab.id);
     return {
       text: redactSecrets(result.result?.value ?? ""),
       url: redactSecrets(state.url),
@@ -1138,19 +1304,151 @@ class BrowserController {
     };
   }
 
-  async handoff(reason: string): Promise<{ ok: boolean; id: string; reason: string }> {
+  private snapshotRefsFromText(snapshot: string): BrowserSnapshotRef[] {
+    const refs: BrowserSnapshotRef[] = [];
+    const linePattern = /^\[(e\d+)\]\s+([a-z]+)((?:\s+[a-z]+)*)\s+"([^"]*)"/i;
+    for (const line of snapshot.split("\n")) {
+      const match = linePattern.exec(line.trim());
+      if (!match) continue;
+      refs.push({
+        ref: match[1] ?? "",
+        role: match[2] ?? "",
+        name: match[4] ?? "",
+        flags: (match[3] ?? "").trim().split(/\s+/).filter(Boolean),
+      });
+    }
+    return refs.filter((item) => item.ref && item.role);
+  }
+
+  async snapshotV2(tabId?: string): Promise<BrowserSnapshotView> {
+    const tab = this.requireTab(tabId);
+    const snapshot = await this.snapshot(tab.id);
+    return {
+      version: ++this.snapshotVersion,
+      pageId: tab.id,
+      url: snapshot.url,
+      title: snapshot.title,
+      text: snapshot.snapshot,
+      refs: this.snapshotRefsFromText(snapshot.snapshot),
+      truncated: snapshot.snapshot.length >= 16_000,
+    };
+  }
+
+  eventsForTab(tabId?: string): BrowserEvent[] {
+    const tab = this.requireTab(tabId);
+    const observed = this.observe(tab.id);
+    return [
+      ...observed.console.map((message) => ({
+        type: "console" as const,
+        pageId: tab.id,
+        level: message.startsWith("[") ? (message.slice(1, message.indexOf("]")) || "info") : "info",
+        message,
+      })),
+      ...observed.network.map((line) => ({
+        type: "network" as const,
+        pageId: tab.id,
+        status: Number.parseInt(line, 10) || 0,
+        url: line,
+      })),
+    ];
+  }
+
+  createSpace(input: { name?: string; persistent?: boolean; profileId?: string }, caller: { botId?: string; turnId?: string }): BrowserSpaceView {
+    const space: BrowserSpace = {
+      id: `s${++this.spaceSeq}`,
+      name: input.name,
+      ownerBotId: caller.botId ?? "default",
+      ...(caller.turnId ? { ownerTurnId: caller.turnId } : {}),
+      status: "idle",
+      persistent: input.persistent === true,
+      ...(input.profileId ? { profileId: input.profileId } : {}),
+      tabs: new Map(),
+      tabOrder: [],
+      activeTabId: "",
+      createdAt: Date.now(),
+      updatedAt: Date.now(),
+    };
+    this.spaces.set(space.id, space);
+    this.activateSpace(space.id);
+    this.pushState();
+    return this.spaceView(space);
+  }
+
+  listSpaces(caller: { botId?: string }): BrowserSpaceView[] {
+    return [...this.spaces.values()]
+      .filter((space) => !caller.botId || space.ownerBotId === "default" || space.ownerBotId === caller.botId)
+      .map((space) => this.spaceView(space));
+  }
+
+  closeSpace(spaceId: string, caller: { botId?: string }): boolean {
+    const space = this.spaces.get(spaceId);
+    if (!space) throw new Error(`找不到浏览器 Space：${spaceId}`);
+    if (spaceId === DEFAULT_SPACE_ID) throw new Error("默认 Space 不能关闭");
+    if (caller.botId && space.ownerBotId !== caller.botId && space.ownerBotId !== "default") {
+      throw new Error(`无权关闭其他 Bot 的 Space：${spaceId}`);
+    }
+    for (const tab of [...space.tabs.values()]) this.destroyTab(tab);
+    space.tabs.clear();
+    space.tabOrder = [];
+    space.activeTabId = "";
+    space.status = "closed";
+    this.spaces.delete(spaceId);
+    if (this.currentSpaceId === spaceId) {
+      this.currentSpaceId = DEFAULT_SPACE_ID;
+      const fallback = this.ensureDefaultSpace();
+      if (!fallback.activeTabId) this.createTab();
+      else this.selectTab(fallback.activeTabId);
+    }
+    this.pushState();
+    return true;
+  }
+
+  private setSpaceStatus(spaceId: string, status: BrowserSpaceStatus): BrowserSpaceView {
+    const space = this.spaces.get(spaceId);
+    if (!space) throw new Error(`找不到浏览器 Space：${spaceId}`);
+    space.status = status;
+    space.updatedAt = Date.now();
+    this.pushState();
+    return this.spaceView(space);
+  }
+
+  async exportStorage(tabId?: string): Promise<BrowserStorageState> {
+    const tab = this.requireTab(tabId);
+    const result = await this.send<{ cookies?: Array<Record<string, unknown>> }>(tab, "Storage.getCookies", {});
+    return { cookies: result.cookies ?? [] };
+  }
+
+  async importStorage(state: BrowserStorageState, tabId?: string): Promise<boolean> {
+    const tab = this.requireTab(tabId);
+    const cookies = Array.isArray(state.cookies) ? state.cookies : [];
+    if (cookies.length > 0) {
+      await this.send(tab, "Storage.setCookies", { cookies });
+    }
+    return true;
+  }
+
+  async handoff(reason: string, spaceId?: string): Promise<{ ok: boolean; id: string; reason: string }> {
     if (!this.window || this.window.isDestroyed()) throw new Error("主窗口尚未就绪");
+    const space = spaceId ? this.spaces.get(spaceId) : this.currentSpace;
+    if (!space) throw new Error(`找不到浏览器 Space：${spaceId}`);
+    if (space.id !== this.currentSpaceId) this.activateSpace(space.id);
     if (!this.open) this.show();
     if (!this.activeTab()) throw new Error("浏览器面板未打开，无法交接");
     if (this.pendingHandoff) throw new Error("已有等待中的交接，请先完成或取消");
     const id = `h${++this.handoffSeq}`;
+    space.status = "waiting_human";
+    space.updatedAt = Date.now();
+    this.pushState();
     this.window.webContents.send("hl:browser-handoff", { id, reason } satisfies BrowserHandoff);
     return await new Promise((resolve) => {
       const timer = setTimeout(() => {
         this.pendingHandoff = null;
+        space.status = "running";
+        space.updatedAt = Date.now();
+        this.pushState();
         resolve({ ok: false, id, reason: "交接超时（5 分钟）" });
       }, 5 * 60 * 1000);
-      this.pendingHandoff = { id, resolve, timer };
+      this.pendingHandoff = { id, spaceId: space.id, resolve, timer };
     });
   }
 
@@ -1159,6 +1457,12 @@ class BrowserController {
     if (!pending || (id && pending.id !== id)) return false;
     clearTimeout(pending.timer);
     this.pendingHandoff = null;
+    const space = this.spaces.get(pending.spaceId);
+    if (space) {
+      space.status = ok ? "running" : "paused";
+      space.updatedAt = Date.now();
+    }
+    this.pushState();
     pending.resolve({ ok, id: pending.id, reason });
     return true;
   }
@@ -1173,8 +1477,53 @@ class BrowserController {
 
   async invoke(method: string, args: Record<string, unknown> = {}): Promise<unknown> {
     const tabId = typeof args.tabId === "string" ? args.tabId : undefined;
+    const pageId = typeof args.pageId === "string" ? args.pageId : undefined;
+    const spaceId = typeof args.spaceId === "string" ? args.spaceId : undefined;
     const idArg = typeof args.id === "string" ? args.id : tabId;
+    const caller = callerOf(args);
     switch (method) {
+      case "space.create":
+        return this.createSpace(
+          {
+            ...(typeof args.name === "string" ? { name: args.name } : {}),
+            persistent: args.persistent === true,
+            ...(typeof args.profileId === "string" ? { profileId: args.profileId } : {}),
+          },
+          caller,
+        );
+      case "space.list":
+        return this.listSpaces(caller);
+      case "space.close":
+        return this.closeSpace(String(args.spaceId ?? ""), caller);
+      case "space.pause":
+        return this.setSpaceStatus(String(args.spaceId ?? ""), "paused");
+      case "space.resume":
+        return this.setSpaceStatus(String(args.spaceId ?? ""), "running");
+      case "space.takeover": {
+        const space = this.activateSpace(String(args.spaceId ?? ""));
+        if (!this.open) this.show();
+        return this.setSpaceStatus(space.id, "waiting_human");
+      }
+      case "page.open": {
+        if (spaceId) this.activateSpace(spaceId);
+        const url = String(args.url ?? "");
+        if (args.newTab === true && pageId) throw new Error("newTab 和 pageId 不能同时使用");
+        const tab = args.newTab === true ? this.createTab() : pageId ? this.requireTab(pageId) : this.ensureTab();
+        if (tab.spaceId !== this.currentSpaceId) this.activateSpace(tab.spaceId);
+        await this.navigate(url, tab.id);
+        return this.pageView(tab);
+      }
+      case "snapshot.v2":
+        return await this.snapshotV2(pageId);
+      case "events.read": {
+        let targetId = pageId;
+        if (!targetId && spaceId) targetId = this.spaces.get(spaceId)?.activeTabId;
+        return this.eventsForTab(targetId);
+      }
+      case "storage.export":
+        return await this.exportStorage(pageId);
+      case "storage.import":
+        return await this.importStorage((args.state ?? {}) as BrowserStorageState, pageId);
       case "open": {
         const url = String(args.url ?? "");
         if (args.newTab === true && tabId) throw new Error("newTab 和 tabId 不能同时使用");
@@ -1220,8 +1569,11 @@ class BrowserController {
       case "observe":
         return this.observe(tabId);
       case "handoff":
-        return await this.handoff(String(args.reason ?? "需要人工操作"));
+        return await this.handoff(String(args.reason ?? "需要人工操作"), spaceId);
+      case "handoff.resolve":
+        return this.resolveHandoff(String(idArg ?? ""));
       case "handoffCancel":
+      case "handoff.cancel":
         return this.cancelHandoff(idArg);
       default:
         throw new Error(`未知的浏览器方法：${method}`);

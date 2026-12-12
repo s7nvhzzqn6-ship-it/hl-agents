@@ -1,5 +1,6 @@
 import { createContext, useContext, useState } from "react";
 import { createLibrary, defineComponent, Renderer, type Library } from "@openuidev/react-lang";
+import { openuiChatLibrary } from "@openuidev/react-ui/genui-lib";
 import type { ToolDataView } from "@hl/protocol";
 import { z } from "zod/v4";
 
@@ -227,23 +228,47 @@ function openuiString(value: string): string {
   return JSON.stringify(value);
 }
 
+function officialCell(value: string): string {
+  if (value.startsWith("✅")) return `Tag(${openuiString(value.slice(1).trim() || "完成")}, null, "sm", "success")`;
+  if (value.startsWith("⚠")) return `Tag(${openuiString(value.replace(/^⚠️?\s*/, "") || "注意")}, null, "sm", "warning")`;
+  if (value.startsWith("❌")) return `Tag(${openuiString(value.slice(1).trim() || "失败")}, null, "sm", "danger")`;
+  return openuiString(value);
+}
+
+/** 用官方聊天组件库生成 Card + CardHeader + Table 程序。 */
+function officialTableLang(title: string, description: string, columns: string[], rows: string[][]): string {
+  const columnVars = columns.map((_, index) => `col${index}`);
+  return [
+    "root = Card([header, table])",
+    `header = CardHeader(${openuiString(title)}, ${openuiString(description)})`,
+    `table = Table([${columnVars.join(", ")}])`,
+    ...columns.map(
+      (column, index) =>
+        `col${index} = Col(${openuiString(column)}, [${rows
+          .map((row) => officialCell(row[index] ?? ""))
+          .join(", ")}])`,
+    ),
+  ].join("\n");
+}
+
 /** 把工具结果解析出的表格数据序列化成 OpenUI Lang，交给 Renderer 渲染。 */
 export function openuiLangForData(title: string, data: ToolDataView): string {
   const description = data.truncated
     ? `共 ${data.total} 条，显示前 ${data.rows.length} 条`
     : `共 ${data.total} 条`;
-  const columns = data.columns.map(openuiString).join(", ");
-  const rows = data.rows
-    .map((row) => `[${row.map(openuiString).join(", ")}]`)
-    .join(", ");
-  return `root = DataTable(${openuiString(title)}, ${openuiString(description)}, [${columns}], [${rows}])`;
+  return officialTableLang(
+    title,
+    description,
+    data.columns,
+    data.rows.map((row) => row.map((cell) => String(cell ?? ""))),
+  );
 }
 
 /** 工具返回的 JSON 数组：在聊天消息里直接渲染成 OpenUI 数据列表。 */
 export function ToolDataBlock({ title, data }: { title: string; data: ToolDataView }) {
   const code = openuiLangForData(title, data);
   if (!code) return null;
-  return <OpenUIBlock code={code} library={openuiDataLibrary} label="工具数据列表" />;
+  return <OpenUIBlock code={code} label="工具数据列表" />;
 }
 
 /**
@@ -320,15 +345,9 @@ export function markdownTablesToOpenUI(text: string): string {
         cursor += 1;
       }
       if (rows.length > 0) {
-        const columnList = columns.map((value) => JSON.stringify(value)).join(", ");
-        const rowList = rows
-          .map((row) => `[${row.map((value) => JSON.stringify(value)).join(", ")}]`)
-          .join(", ");
         out.push("```openui");
         out.push(
-          `root = DataTable(${JSON.stringify(`${columns[0]}列表`)}, ${JSON.stringify(
-            `共 ${rows.length} 条`,
-          )}, [${columnList}], [${rowList}])`,
+          officialTableLang(`${columns[0]}列表`, `共 ${rows.length} 条`, columns, rows),
         );
         out.push("```");
         index = cursor;
@@ -344,7 +363,7 @@ export function markdownTablesToOpenUI(text: string): string {
 /** 聊天正文里的 OpenUI 代码块：实时渲染，保留“查看源码”以便核对模型输出。 */
 export function OpenUIBlock({
   code,
-  library = openuiShowcaseLibrary,
+  library,
   label = "OpenUI 实时界面",
 }: {
   code: string;
@@ -355,7 +374,16 @@ export function OpenUIBlock({
   const [showSource, setShowSource] = useState(false);
   const source = code.trim();
   if (!source) return null;
-  const compact = label === "OpenUI 数据列表";
+  const legacyRoot = source.match(/^\s*root\s*=\s*([A-Za-z0-9_]+)\s*\(/m)?.[1];
+  const resolvedLibrary =
+    library ??
+    (legacyRoot === "DataTable"
+      ? openuiDataLibrary
+      : legacyRoot === "Showcase"
+        ? openuiShowcaseLibrary
+        : openuiChatLibrary);
+  const compact =
+    label === "OpenUI 数据列表" || label === "工具数据列表" || /\bTable\s*\(/.test(source);
   const sourceButton = (
     <button
       type="button"
@@ -371,7 +399,7 @@ export function OpenUIBlock({
       <div className="my-3">
         <Renderer
           response={source}
-          library={library}
+          library={resolvedLibrary}
           isStreaming={isStreaming}
           onError={() => undefined}
         />
@@ -413,7 +441,7 @@ export function OpenUIBlock({
       <div className="px-3.5 py-3">
         <Renderer
           response={source}
-          library={library}
+          library={resolvedLibrary}
           isStreaming={isStreaming}
           onError={() => undefined}
         />

@@ -32,14 +32,38 @@ import type { ConversationState, RuntimeOptions } from "../manager.ts";
 import { codeAgentEnvForBot } from "./code-agent-api.ts";
 import type { ModelEntry } from "../settings.ts";
 import type { StablePromptCache } from "../context-cache.ts";
+import { generateSystemPrompt, type LibrarySpec } from "@openuidev/lang-core";
+import openuiChatSpec from "../openui-chat.spec.json";
 
-const OPENUI_PROMPT = [
-  "普通对话仍用简洁 Markdown；只有用户要求可视化、看板、指标卡、进度、对比或表格展示时才使用 OpenUI。",
-  "表格 / 清单优先直接写 GFM Markdown 表格，前端会自动渲染成 OpenUI 数据表；也可以输出 ```openui 代码块，根节点写 root = DataTable(标题, 说明, [列名...], [[行...], ...])。",
-  "需要指标卡 / 进度 / 结论组合面板时，输出 ```openui 代码块，以 root = Showcase(小标题, 标题, 摘要, [指标], [进度], [结论]) 开始；只用 Showcase、MetricTile、ProgressBar、Insight。",
-  "MetricTile(名称, 数值, 变化)，ProgressBar(名称, 0-100 数字, 说明)，Insight(标题, 正文)；先定义变量再放进 root 数组。",
-  "OpenUI 代码块前后最多一句说明，不要在块外重复源码；流式输出时保持代码块闭合。",
-].join("\n");
+const OPENUI_PROMPT = generateSystemPrompt({
+  library: openuiChatSpec as LibrarySpec,
+  promptOptions: {
+    inlineMode: true,
+    preamble:
+      "普通回答用简洁 Markdown；用户要求可视化、看板、图表、可交互表格或组件式界面时，输出 ```openui 代码块，代码块外最多一句引导语。",
+    examples: [
+      [
+        "root = Card([title, tbl])",
+        'title = CardHeader("样本文件", "共 2 条")',
+        'tbl = Table([Col("文件", files), Col("状态", statuses)])',
+        'files = ["http-sample.pcap", "mpls-sample.pcap"]',
+        'statuses = [Tag("完整", null, "sm", "success"), Tag("完整", null, "sm", "success")]',
+      ].join("\n"),
+      [
+        "root = Stack([title, kpis])",
+        'title = TextContent("本周概览", "large-heavy")',
+        'kpi1 = Card([CardHeader("新增用户"), TextContent("1,284", "large-heavy")])',
+        'kpi2 = Card([CardHeader("转化率"), TextContent("18.6%", "large-heavy")])',
+        "kpis = Stack([kpi1, kpi2], \"row\", \"m\", \"stretch\", \"start\", true)",
+      ].join("\n"),
+    ],
+    additionalRules: [
+      "简单表格/清单优先直接输出 GFM Markdown 表格，前端会自动渲染成 OpenUI Table；不要同时用 Markdown 表格和 OpenUI 代码块表达同一份数据。",
+      "只有需要卡片、图表、表单、标签、交互、数值列右对齐等 Markdown 做不到的效果时，才输出 ```openui 代码块。",
+      "OpenUI 代码块必须完整闭合；代码块前后不要重复源码或解释组件语法。",
+    ],
+  },
+});
 
 /** 创建和按需重建 runtime 时从 BotManager 读到的那一小部分。 */
 export interface RuntimeCtx {
