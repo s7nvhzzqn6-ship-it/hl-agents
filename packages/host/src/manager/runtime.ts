@@ -35,8 +35,42 @@ import type { StablePromptCache } from "../context-cache.ts";
 import { generateSystemPrompt, type LibrarySpec } from "@openuidev/lang-core";
 import openuiChatSpec from "../openui-chat.spec.json" with { type: "json" };
 
+/**
+ * 聊天场景高频组件白名单。前端仍注册官方全量库，模型输出白名单外的合法组件照样能渲染；
+ * 这里只决定「模型知道哪些组件」，避免把 84 个组件的完整签名塞进每轮 system prompt。
+ * 完整库文档约 24k 字符，裁剪后约 14k，覆盖表格 / 看板 / KPI / 常用图表 / 交互。
+ */
+const OPENUI_CHAT_COMPONENTS = new Set([
+  // 内容
+  "Card", "CardHeader", "TextContent", "Text", "BoldText", "InlineHeader",
+  "Callout", "TextCallout", "MarkDownRenderer", "Separator", "CodeBlock", "Image",
+  // 表格
+  "Table", "Col", "Tag",
+  // 图表
+  "BarChart", "LineChart", "AreaChart", "PieChart", "Series",
+  // KPI / 卡片
+  "OverviewCardBlock", "OverviewCardItem", "MetricIndicatorInline", "EntityList",
+  // 按钮 / 交互
+  "Buttons", "Button", "Icon",
+  // 列表 / 追问
+  "ListBlock", "ListItem", "FollowUpBlock", "FollowUpItem",
+  // 布局
+  "Tabs", "TabItem", "Accordion", "AccordionItem", "Steps", "StepsItem",
+  "SectionBlock", "SectionItem",
+]);
+
+const openuiChatPromptSpec = {
+  ...openuiChatSpec,
+  components: Object.fromEntries(
+    Object.entries(openuiChatSpec.components).filter(([name]) => OPENUI_CHAT_COMPONENTS.has(name)),
+  ),
+  componentGroups: openuiChatSpec.componentGroups
+    .map((group) => ({ ...group, components: group.components.filter((name) => OPENUI_CHAT_COMPONENTS.has(name)) }))
+    .filter((group) => group.components.length > 0),
+} as LibrarySpec;
+
 const OPENUI_PROMPT = generateSystemPrompt({
-  library: openuiChatSpec as LibrarySpec,
+  library: openuiChatPromptSpec,
   promptOptions: {
     inlineMode: true,
     preamble:
