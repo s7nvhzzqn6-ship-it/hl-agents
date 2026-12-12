@@ -89,7 +89,7 @@ import {
   type LearningRecallHit,
 } from "./learning.ts";
 import { ProactiveStore } from "./proactive.ts";
-import { UsageStore } from "./usage.ts";
+import { formatTurnMeter, UsageStore } from "./usage.ts";
 import { recallLessons } from "./learning-recall.ts";
 import { LearningPreferenceStore } from "./learning-preferences.ts";
 import { LearningConfigStore, LearningRuleStore, type LearningConfig } from "./learning-rules.ts";
@@ -1655,6 +1655,23 @@ export class BotManager {
     await this.botContextReloader.reloadAll(botId);
   }
 
+  /** 每轮给模型一行资源计量，帮助它自行判断是否需要收敛或精简上下文。 */
+  private turnMeterSection(state: ConversationState): string {
+    const turns = state.record.turns;
+    const previous = turns.length > 1 ? turns[turns.length - 2] : undefined;
+    const lastTurnMs =
+      previous?.endedAt !== undefined && previous.startedAt !== undefined
+        ? Math.max(0, previous.endedAt - previous.startedAt)
+        : undefined;
+    return formatTurnMeter({
+      turn: turns.length,
+      usage: state.record.usage,
+      context: this.contextUsageOf(state),
+      pricing: this.modelEntry(state.profile.model).pricing,
+      ...(lastTurnMs !== undefined ? { lastTurnMs } : {}),
+    });
+  }
+
   private refreshRuntimeContext(
     state: ConversationState,
     query = "",
@@ -1670,6 +1687,7 @@ export class BotManager {
     const session = state.sessionState ? formatSessionState(state.sessionState) : "";
     if (session) sections.push("Current session state (structured):\n" + session);
     sections.push(...extraSections);
+    sections.push(this.turnMeterSection(state));
     state.runtime.setDynamicContext(sections.join("\n\n"));
   }
 

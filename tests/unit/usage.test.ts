@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import { mkdtemp, readFile, rm } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
-import { UsageStore } from "@hl/host";
+import { formatTurnMeter, UsageStore } from "@hl/host";
 
 test("usage store aggregates by day, model and bot with optional pricing", async () => {
   const root = await mkdtemp(path.join(os.tmpdir(), "hl-usage-"));
@@ -91,6 +91,46 @@ test("usage store aggregates by day, model and bot with optional pricing", async
   } finally {
     await rm(root, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 });
   }
+});
+
+test("turn meter reports context, tokens, cache, cost and last-turn duration", () => {
+  const meter = formatTurnMeter({
+    turn: 3,
+    usage: { inputTokens: 12345, outputTokens: 678, cacheReadTokens: 9000 },
+    context: { used: 45678, limit: 100000, ratio: 0.45678 },
+    pricing: { inputPerMillion: 2, outputPerMillion: 5 },
+    lastTurnMs: 92_000,
+  });
+  assert.match(meter, /^\[meter\] 第 3 轮 \|/);
+  assert.match(meter, /上下文 45,678\/100,000 字符 \(46%\)/);
+  assert.match(meter, /累计 12,345 输入 \/ 678 输出/);
+  assert.match(meter, /缓存命中 9,000/);
+  // 12345×2 + 678×5 = 28080 / 1e6 = 0.02808
+  assert.match(meter, /费用约 0\.0281/);
+  assert.match(meter, /上轮耗时 1min32s/);
+});
+
+test("turn meter rounds last-turn duration without a 60-second overflow", () => {
+  const meter = formatTurnMeter({
+    turn: 2,
+    usage: { inputTokens: 0, outputTokens: 0 },
+    context: { used: 1, limit: 100, ratio: 0.01 },
+    lastTurnMs: 3_599_900,
+  });
+  assert.match(meter, /上轮耗时 60min/);
+  assert.doesNotMatch(meter, /59min60s/);
+});
+
+test("turn meter tolerates missing pricing, cache and duration", () => {
+  const meter = formatTurnMeter({
+    turn: 0,
+    usage: { inputTokens: 0, outputTokens: 0 },
+    context: { used: 10, limit: 100, ratio: 0.1 },
+  });
+  assert.match(meter, /^\[meter\] 第 1 轮/);
+  assert.match(meter, /费用 未配置单价/);
+  assert.doesNotMatch(meter, /缓存命中/);
+  assert.doesNotMatch(meter, /上轮耗时/);
 });
 
 test("usage store ignores corrupt lines and empty ranges", async () => {

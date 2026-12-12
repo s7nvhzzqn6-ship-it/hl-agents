@@ -1,6 +1,7 @@
 import { appendFile, mkdir, readFile } from "node:fs/promises";
 import path from "node:path";
-import type { UsageBreakdownView, UsageDayView, UsageView } from "@hl/protocol";
+import type { Usage } from "@hl/ai";
+import type { ContextUsageView, UsageBreakdownView, UsageDayView, UsageView } from "@hl/protocol";
 
 /** 用量来源：前台回合、复盘、主动思考 */
 export type UsageSource = "turn" | "reflect" | "proactive";
@@ -60,6 +61,51 @@ function costOf(inputTokens: number, outputTokens: number, pricing?: UsagePricin
   return (
     (inputTokens * pricing.inputPerMillion + outputTokens * pricing.outputPerMillion) / 1_000_000
   );
+}
+
+function groupDigits(value: number): string {
+  return Math.round(value).toLocaleString("en-US");
+}
+
+function compactDuration(ms: number): string {
+  if (ms < 1000) return `${Math.max(0, Math.round(ms))}ms`;
+  const seconds = ms / 1000;
+  if (seconds < 60) return `${Math.round(seconds)}s`;
+  let minutes = Math.floor(seconds / 60);
+  let rest = Math.round(seconds % 60);
+  if (rest >= 60) {
+    minutes += 1;
+    rest = 0;
+  }
+  return rest === 0 ? `${minutes}min` : `${minutes}min${rest}s`;
+}
+
+/**
+ * FreeHand 风格的单行资源计量：轮次、上下文占用、累计 token（含缓存命中）、
+ * 按当前模型单价估算的费用、上一轮耗时。只给模型参考，不写进历史消息。
+ */
+export function formatTurnMeter(input: {
+  turn: number;
+  usage: Usage;
+  context: Pick<ContextUsageView, "used" | "limit" | "ratio">;
+  pricing?: UsagePricing;
+  lastTurnMs?: number;
+}): string {
+  const { usage, context } = input;
+  const parts = [
+    `第 ${Math.max(1, input.turn)} 轮`,
+    `上下文 ${groupDigits(context.used)}/${groupDigits(context.limit)} 字符 (${Math.round(context.ratio * 100)}%)`,
+    `累计 ${groupDigits(usage.inputTokens)} 输入 / ${groupDigits(usage.outputTokens)} 输出`,
+  ];
+  if (usage.cacheReadTokens !== undefined) {
+    parts.push(`缓存命中 ${groupDigits(usage.cacheReadTokens)}`);
+  }
+  const cost = costOf(usage.inputTokens, usage.outputTokens, input.pricing);
+  parts.push(cost === null ? "费用 未配置单价" : `费用约 ${cost.toFixed(4)}`);
+  if (input.lastTurnMs !== undefined) {
+    parts.push(`上轮耗时 ${compactDuration(input.lastTurnMs)}`);
+  }
+  return `[meter] ${parts.join(" | ")}`;
 }
 
 function parseLine(line: string): StoredUsage | null {
