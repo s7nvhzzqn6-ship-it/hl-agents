@@ -18,7 +18,12 @@ import { prepareAttachmentContent } from "./attachment-content.ts";
 import type { DelegationBackfillBook } from "./delegation-backfill.ts";
 import { HttpError } from "./errors.ts";
 import { isCompactCommand } from "./turn-runner.ts";
-import { contextNeedQuery, contextPlanSections, shouldHonorCompact } from "../context-plan.ts";
+import {
+  contextNeedQuery,
+  contextPlanSections,
+  mergeContextPlans,
+  shouldHonorCompact,
+} from "../context-plan.ts";
 
 const MAX_INPUT = 32_000;
 const MAX_CLIENT_TURN_ID = 120;
@@ -566,8 +571,10 @@ export const turnStart = {
       this.preemptConsolidation(state);
       // 消费上一轮模型顺带写下的上下文决策：keep 进摘要器、compact 作为压缩信号，
       // focus/need 稍后并入本轮动态上下文。消费后清空，避免跨轮重复注入。
-      const plan = state.contextPlan;
+      // 主环 context_manage 优先；外环主动审核写入独立槽位，合并时补空字段。
+      const plan = mergeContextPlans(state.contextPlan, state.outerContextPlan);
       state.contextPlan = undefined;
+      state.outerContextPlan = undefined;
       const planSections = plan ? contextPlanSections(plan) : [];
       const needQuery = plan ? contextNeedQuery(plan) : "";
       await this.maybeCheckpoint(state);

@@ -115,6 +115,51 @@ test("proactive signals observe other bots without acting on them", async () => 
   }
 });
 
+test("proactive signals include a real context state signal only when worth reviewing", async () => {
+  const root = await mkdtemp(path.join(os.tmpdir(), "hl-proactive-ctx-"));
+  try {
+    const current = {
+      record: {
+        botId: "main",
+        turns: [
+          { id: "t1", botId: "main", user: { content: "任务" }, status: "done", tools: [] },
+        ],
+        summary: "长期摘要".repeat(50),
+        lastCompactTurn: 1,
+      },
+      profile: { name: "主助手" },
+      sessionState: emptySessionState(),
+    };
+    const ctx = {
+      states: new Map([["main", current]]),
+      inbox: { list: async () => [] },
+      learning: new LearningStore(root),
+      learningRules: new LearningRuleStore(root),
+      proactive: new ProactiveStore(root),
+      contextUsageOf: () => ({ ratio: 0.7 }),
+    };
+    const signals = await collectProactiveSignals(
+      ctx as unknown as Parameters<typeof collectProactiveSignals>[0],
+      current as never,
+    );
+    const contextSignal = signals.find((signal) => signal.id === "context-state");
+    assert.ok(contextSignal);
+    assert.equal(contextSignal.source, "session");
+    assert.match(contextSignal.text, /70%/);
+    assert.match(contextSignal.text, /长期摘要/);
+
+    // 占用低且距上次压缩很近时，不加入上下文信号，避免无谓唤醒模型。
+    const quietCtx = { ...ctx, contextUsageOf: () => ({ ratio: 0.1 }) };
+    const quiet = await collectProactiveSignals(
+      quietCtx as unknown as Parameters<typeof collectProactiveSignals>[0],
+      { ...current, record: { ...current.record, turns: current.record.turns.slice(0, 1) } } as never,
+    );
+    assert.equal(quiet.find((signal) => signal.id === "context-state"), undefined);
+  } finally {
+    await rm(root, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 });
+  }
+});
+
 test("idle main bot enqueues proactive thinking from worker signals immediately", async () => {
   const root = await mkdtemp(path.join(os.tmpdir(), "hl-proactive-main-"));
   try {

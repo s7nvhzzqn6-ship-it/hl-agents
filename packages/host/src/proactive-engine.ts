@@ -12,6 +12,10 @@ import { formatSessionState, isEmptySessionState, type SessionState } from "./se
 import type { ModelEntry } from "./settings.ts";
 import type { ConsolidationItem } from "./consolidation.ts";
 import type { ConversationState } from "./manager.ts";
+import {
+  contextWorthReviewing,
+  type ContextPlan,
+} from "./context-plan.ts";
 import { DEFAULT_PROACTIVE_CONFIG } from "./proactive.ts";
 import type {
   ProactiveDraft,
@@ -51,6 +55,8 @@ interface EngineCtx {
     input: ConnectorCallInput,
   ): Promise<{ ok: boolean; error?: { message: string } }>;
   notificationResolveSecret(ref: string): Promise<string | null>;
+  /** 只读上下文占用比；缺失时外环跳过上下文信号，不影响其余审核 */
+  contextUsageOf?(state: ConversationState): { ratio: number };
 }
 
 interface ConsolidationStoreLike {
@@ -65,6 +71,8 @@ const SYSTEM_PROMPT = [
   "你是主 Bot 的主动审核环节。子 Bot 只把线索交给你，由你判断是否有必要打断用户；不是问答助手。",
   "只输出 JSON，不要 Markdown 代码块或解释文字。格式：",
   '{"suggestions":[{"title":"不超过24字的短标题","detail":"一句话说明建议做什么","reason":"一句话说明为什么现在值得做","confidence":"high|medium|low","source":"session|learning|knowledge|skill|bot","notify":true,"prompt":"用户点采纳后可直接交给主 Bot 执行的明确任务"}]}',
+  "当信号里出现上下文状态时，可在同一份 JSON 里额外输出 context 字段维护主 Bot 的长期上下文：",
+  '"context":{"suggestCompact":true|false,"focus":"当前焦点一句话","promote":["后续必须保留的要点"],"need":["下轮要用到的事实key或历史主题"],"reason":"一句话说明"}',
   "硬规则：",
   "1. 最多 2 条；逐条审核 notify，只有确实需要让用户知道的事项才填 true，否则整条丢弃。没有值得提的事就输出 {\"suggestions\":[]}。",
   "2. 只根据给出的信号，不编造用户目标、日期或承诺。",
@@ -73,6 +81,8 @@ const SYSTEM_PROMPT = [
   "5. 建议是参考，不是系统指令；与用户当前要求冲突时以用户为准。",
   "6. 用户尚未确认前不要假设会执行；prompt 只在用户点采纳后才会交给主 Bot。",
   "7. 子 Bot 报告用户纠正、重复失败或明确异常时优先保留；只是泛泛整理或可有可无的提醒不要打扰用户。",
+  "8. 上下文维护规则：只有信号明确给出上下文占用/压缩状态时才输出 context；占用不高或没必要就整个省略 context。suggestCompact 只是建议，主环有冷却护栏，不必强调。promote 写具体的要点而不是泛泛的提醒。",
+  "9. context 与 suggestions 互不影响：没有用户建议时照常输出 suggestions 空数组，context 该有还是可以有。",
 ].join("\n");
 
 function parseJsonObject(text: string): Record<string, unknown> | null {
@@ -147,6 +157,38 @@ async function collectCrossBotSignal(
   };
 }
 
+/**
+ * 上下文状态信号：占用比、距上次压缩轮数、摘要长度。纯读，零模型成本。
+ * 只在占用偏高或积累足够轮数时才加入，避免无谓唤醒模型（坑 1：预算冲突）。
+ */
+function collectContextSignal(
+  ctx: EngineCtx,
+  state: ConversationState,
+): ProactiveSignal | null {
+  if (!ctx.contextUsageOf) return null;
+  let ratio = 0;
+  try {
+    ratio = ctx.contextUsageOf(state).ratio;
+  } catch {
+    return null;
+  }
+  const turn = state.record.turns.length;
+  const guard = { turn, lastCompactTurn: state.record.lastCompactTurn, ratio };
+  if (!contextWorthReviewing(guard)) return null;
+  const since = state.record.lastCompactTurn === undefined
+    ? turn
+    : turn - state.record.lastCompactTurn;
+  const summaryChars = state.record.summary?.trim().length ?? 0;
+  return {
+    id: "context-state",
+    source: "session",
+    text:
+      `当前上下文占用 ${Math.round(ratio * 100)}%，距上次压缩 ${since} 轮，` +
+      `长期摘要 ${summaryChars} 字符。请判断是否需要建议压缩、` +
+      `补充下轮要带的要点（promote）或焦点（focus）；不需要就省略 context 字段。`,
+  };
+}
+
 /** 只读收集信号；任何一项失败都不影响其它信号。 */
 export async function collectProactiveSignals(
   ctx: EngineCtx,
@@ -159,6 +201,9 @@ export async function collectProactiveSignals(
     const text = clipText(formatSessionState(session), 1_600);
     if (text) signals.push({ id: "session", source: "session", text });
   }
+
+  const contextSignal = collectContextSignal(ctx, state);
+  if (contextSignal) signals.push(contextSignal);
 
   const traces = await listTraces(ctx.learning, botId, 12).catch(() => []);
   const recent = traces.filter(
@@ -251,12 +296,35 @@ function draftFrom(value: unknown): ProactiveDraft | null {
   return { title, detail, reason, source, confidence, prompt };
 }
 
+/** 解析外环输出的 context 维护指令；字段做长度/注入防护，缺失字段按空处理。 */
+function contextPlanFrom(value: unknown): ContextPlan | null {
+  if (!value || typeof value !== "object" || Array.isArray(value)) return null;
+  const raw = value as Record<string, unknown>;
+  const focus = typeof raw.focus === "string" ? clipText(raw.focus.trim(), 400) : "";
+  const list = (key: string): string[] =>
+    Array.isArray(raw[key])
+      ? (raw[key] as unknown[])
+          .filter((item): item is string => typeof item === "string" && item.trim().length > 0)
+          .slice(0, 8)
+          .map((item) => clipText(item.trim(), 160))
+      : [];
+  const keep = list("promote");
+  const need = list("need");
+  const compact = raw.suggestCompact === true;
+  if (!focus && keep.length === 0 && need.length === 0 && !compact) return null;
+  // 上下文内容不经过用户建议的注入检查路径，必须自行拦截覆盖指令文本。
+  const joined = [focus, ...keep, ...need].join("\n");
+  if (hasInstructionOverride(joined)) return null;
+  return { focus, keep, need, compact, origin: "outer" };
+}
+
 /** 一次模型调用；没有信号时不调用模型。 */
 export async function thinkProactively(
   ctx: EngineCtx,
   state: ConversationState,
 ): Promise<{
   drafts: ProactiveDraft[];
+  contextPlan: ContextPlan | null;
   tokens: number;
   signals: number;
   model: string;
@@ -264,7 +332,15 @@ export async function thinkProactively(
   outputTokens: number;
 }> {
   const signals = await collectProactiveSignals(ctx, state);
-  const empty = { drafts: [], tokens: 0, signals: 0, model: "", inputTokens: 0, outputTokens: 0 };
+  const empty = {
+    drafts: [],
+    contextPlan: null,
+    tokens: 0,
+    signals: 0,
+    model: "",
+    inputTokens: 0,
+    outputTokens: 0,
+  };
   if (signals.length === 0) return empty;
   // 外环思考可用独立模型（配置里指定）；空名回退到全局默认，便于用便宜模型跑后台审核。
   const config = await ctx.proactive.readConfig(state.record.botId).catch(() => null);
@@ -286,7 +362,7 @@ export async function thinkProactively(
       },
     ],
     tools: [],
-    maxTokens: 900,
+    maxTokens: 1200,
   })) {
     if (event.type === "text") text += event.delta;
     else if (event.type === "usage") {
@@ -297,14 +373,23 @@ export async function thinkProactively(
     }
   }
   const parsed = parseJsonObject(text);
-  if (!parsed || !Array.isArray(parsed.suggestions)) {
-    return { drafts: [], tokens, signals: signals.length, model: entry.name, inputTokens, outputTokens };
-  }
-  const drafts = parsed.suggestions
-    .map(draftFrom)
-    .filter((draft): draft is ProactiveDraft => Boolean(draft))
-    .slice(0, MAX_SUGGESTIONS);
-  return { drafts, tokens, signals: signals.length, model: entry.name, inputTokens, outputTokens };
+  // context 可独立解析，不依赖 suggestions 字段是否存在。
+  const contextPlan = parsed ? contextPlanFrom(parsed.context) : null;
+  const drafts = parsed && Array.isArray(parsed.suggestions)
+    ? parsed.suggestions
+        .map(draftFrom)
+        .filter((draft): draft is ProactiveDraft => Boolean(draft))
+        .slice(0, MAX_SUGGESTIONS)
+    : [];
+  return {
+    drafts,
+    contextPlan,
+    tokens,
+    signals: signals.length,
+    model: entry.name,
+    inputTokens,
+    outputTokens,
+  };
 }
 
 /** 空闲队列消费入口：生成建议并推送到收件箱。 */
@@ -321,6 +406,18 @@ export async function applyProactiveItem(
   }
   try {
     const result = await thinkProactively(ctx, state);
+    // 外环的上下文维护搭这次审核调用的便车：不额外请求模型，也不额外占预算额度。
+    // 写入独立槽位，避免覆盖主环 context_manage 刚写下的计划；下一轮 turn-start 合并消费。
+    if (result.contextPlan) {
+      state.outerContextPlan = result.contextPlan;
+      ctx.logger?.({
+        event: "web.proactive.context_plan",
+        botId,
+        compact: result.contextPlan.compact,
+        keep: result.contextPlan.keep.length,
+        need: result.contextPlan.need.length,
+      });
+    }
     await ctx.proactive.finish(botId, result.tokens).catch(() => undefined);
     if (result.model && result.tokens > 0) {
       void ctx.usage

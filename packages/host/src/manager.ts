@@ -346,6 +346,8 @@ export interface ConversationState {
   preferencesByTurn: Map<string, string[]>;
   /** 模型在上一轮写下的上下文管理决策；下一轮 turn-start 消费后清空 */
   contextPlan?: ContextPlan;
+  /** 外环主动审核写下的上下文决策；与主环分开存放避免互相覆盖，消费时合并 */
+  outerContextPlan?: ContextPlan;
 }
 
 /** 排队等待执行的新任务。attachments 已上传完毕，attachmentContent 已预处理。 */

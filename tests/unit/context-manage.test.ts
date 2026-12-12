@@ -4,6 +4,8 @@ import {
   contextKeepInstruction,
   contextNeedQuery,
   contextPlanSections,
+  contextWorthReviewing,
+  mergeContextPlans,
   shouldHonorCompact,
   COMPACT_COOLDOWN_TURNS,
   COMPACT_SOFT_RATIO,
@@ -100,6 +102,45 @@ test("context need becomes a retrieval query", () => {
   assert.equal(
     contextNeedQuery({ focus: "", need: [], keep: [], compact: false }),
     "",
+  );
+});
+
+test("mergeContextPlans prefers main and fills gaps from outer", () => {
+  const main: ContextPlan = {
+    focus: "主环焦点",
+    need: ["a"],
+    keep: ["k1"],
+    compact: false,
+    origin: "main",
+  };
+  const outer: ContextPlan = {
+    focus: "外环焦点",
+    need: ["a", "b"],
+    keep: ["k2"],
+    compact: true,
+    origin: "outer",
+  };
+  const merged = mergeContextPlans(main, outer)!;
+  assert.equal(merged.focus, "主环焦点");
+  assert.deepEqual(merged.need, ["a", "b"]);
+  assert.deepEqual(merged.keep, ["k1", "k2"]);
+  assert.equal(merged.compact, true);
+  assert.equal(merged.origin, "main");
+
+  assert.equal(mergeContextPlans(undefined, undefined), undefined);
+  assert.equal(mergeContextPlans(undefined, outer)?.origin, "outer");
+  assert.equal(mergeContextPlans(main, undefined)?.focus, "主环焦点");
+});
+
+test("contextWorthReviewing only fires when context is notable", () => {
+  assert.equal(contextWorthReviewing({ turn: 3, ratio: 0.2 }), false);
+  assert.equal(
+    contextWorthReviewing({ turn: 3, ratio: COMPACT_SOFT_RATIO }),
+    true,
+  );
+  assert.equal(
+    contextWorthReviewing({ turn: 8, lastCompactTurn: 1, ratio: 0.1 }),
+    true,
   );
 });
 
