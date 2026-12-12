@@ -163,6 +163,7 @@ test("web proactive: windows and connector channels notify without an inbox entr
       method: "PATCH",
       headers,
       body: JSON.stringify({
+        model: "deepseek-flash",
         channels: [
           { type: "windows" },
           { type: "connector", connectorId: "mail", tool: "send", label: "邮件" },
@@ -170,6 +171,9 @@ test("web proactive: windows and connector channels notify without an inbox entr
       }),
     });
     assert.equal(patched.status, 200);
+    // PATCH 路由必须转发 model；否则后端回退到旧值，前端输入框与真实配置脱节。
+    const patchedView = (await patched.json()) as { model: string };
+    assert.equal(patchedView.model, "deepseek-flash");
 
     const state = manager.states.get("main");
     assert.ok(state);

@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useId, useRef, useState } from "react";
 import type {
   ConnectorView,
   InboxEntryView,
@@ -10,6 +10,7 @@ import type {
 import { api } from "../core/index.ts";
 import { DialogShell } from "./dialog-shell.tsx";
 import { CheckIcon, InboxIcon } from "./icons.tsx";
+import { normalizeModelDraft, PROACTIVE_MODEL_MAX_LENGTH } from "./proactive-model.ts";
 
 const TYPE_LABEL: Record<InboxEntryView["type"], string> = {
   reply: "回复",
@@ -86,8 +87,29 @@ export function InboxPanel({
   const [connectorOptions, setConnectorOptions] = useState<
     Array<{ connectorId: string; tool: string; label: string }>
   >([]);
-  const [busy, setBusy] = useState(false);
+  // 用计数而非布尔：并发的配置写入各自持有一次 busy，避免先完成者提前解锁。
+  const [busyCount, setBusyCount] = useState(0);
+  const busy = busyCount > 0;
   const [error, setError] = useState<string | null>(null);
+
+  const modelInputId = useId();
+  // 配置写入串行化，避免并发 PATCH 的响应乱序覆盖彼此。
+  const configWriteQueue = useRef<Promise<unknown>>(Promise.resolve());
+  // 用 ref 保存最新配置，让连续操作（如快速切换开关）基于最新值计算，而非陈旧闭包。
+  const configRef = useRef<ProactiveConfigView | null>(null);
+  // 标记用户是否正在编辑模型名：加载配置时不覆盖正在编辑的内容。
+  const modelEditing = useRef(false);
+  // 配置加载序号：切换 Bot 时让旧请求作废，避免晚到的响应覆盖新 Bot 的配置。
+  const configLoadSeq = useRef(0);
+  const loadedBotId = useRef<string | null>(null);
+
+  const applyConfig = useCallback((next: ProactiveConfigView | null) => {
+    configRef.current = next;
+    setProactiveConfig(next);
+  }, []);
+
+  const beginBusy = useCallback(() => setBusyCount((n) => n + 1), []);
+  const endBusy = useCallback(() => setBusyCount((n) => Math.max(0, n - 1)), []);
 
   const load = useCallback(async () => {
     try {
@@ -106,7 +128,7 @@ export function InboxPanel({
 
   const markRead = useCallback(
     async (input: { id?: string; botId?: string }) => {
-      setBusy(true);
+      beginBusy();
       try {
         setView(await api.markInboxRead(input));
         setError(null);
@@ -115,10 +137,10 @@ export function InboxPanel({
         setError(message);
         onError?.(message);
       } finally {
-        setBusy(false);
+        endBusy();
       }
     },
-    [onError],
+    [onError, beginBusy, endBusy],
   );
 
   const loadSuggestions = useCallback(async (entries: InboxEntryView[]) => {
@@ -160,7 +182,7 @@ export function InboxPanel({
 
   const actOnSuggestion = useCallback(
     async (botId: string, id: string, action: "accept" | "dismiss") => {
-      setBusy(true);
+      beginBusy();
       try {
         if (action === "accept") {
           await api.acceptProactiveSuggestion(botId, id);
@@ -177,25 +199,38 @@ export function InboxPanel({
         setError(message);
         onError?.(message);
       } finally {
-        setBusy(false);
+        endBusy();
       }
     },
-    [onClose, onError, onOpenTurn],
+    [onClose, onError, onOpenTurn, beginBusy, endBusy],
   );
 
   const loadProactiveConfig = useCallback(async () => {
     if (!proactiveBotId) {
-      setProactiveConfig(null);
+      configLoadSeq.current += 1;
+      loadedBotId.current = null;
+      modelEditing.current = false;
+      applyConfig(null);
+      setModelDraft("");
       return;
     }
+    // 切换 Bot 时结束编辑态（旧 Bot 的草稿不应带到新 Bot）。
+    if (loadedBotId.current !== proactiveBotId) {
+      loadedBotId.current = proactiveBotId;
+      modelEditing.current = false;
+    }
+    const seq = ++configLoadSeq.current;
     try {
       const loaded = await api.proactive(proactiveBotId);
-      setProactiveConfig(loaded.config);
-      setModelDraft(loaded.config.model ?? "");
+      if (seq !== configLoadSeq.current) return; // 过期响应，丢弃
+      applyConfig(loaded.config);
+      // refreshToken 变化可能随时到达；用户正在编辑时不要把输入框重置回服务端值。
+      if (!modelEditing.current) setModelDraft(loaded.config.model ?? "");
     } catch {
-      setProactiveConfig(null);
+      if (seq !== configLoadSeq.current) return;
+      applyConfig(null);
     }
-  }, [proactiveBotId]);
+  }, [proactiveBotId, applyConfig]);
 
   useEffect(() => {
     void loadProactiveConfig();
@@ -227,59 +262,75 @@ export function InboxPanel({
     };
   }, []);
 
-  const toggleChannel = useCallback(
-    async (channel: ProactiveChannelView) => {
-      if (!proactiveBotId || !proactiveConfig) return;
-      const current = proactiveConfig.channels;
-      const exists = current.some((entry) =>
-        entry.type === "connector"
-          ? channel.type === "connector" &&
-            entry.connectorId === channel.connectorId &&
-            entry.tool === channel.tool
-          : entry.type === channel.type,
-      );
-      const next = exists
-        ? current.filter((entry) =>
-            entry.type === "connector"
-              ? !(channel.type === "connector" &&
-                  entry.connectorId === channel.connectorId &&
-                  entry.tool === channel.tool)
-              : entry.type !== channel.type,
-          )
-        : [...current, channel];
-      setBusy(true);
-      try {
-        setProactiveConfig(
-          await api.updateProactiveConfig(proactiveBotId, { channels: next }),
-        );
-      } catch (err) {
-        const message = err instanceof Error ? err.message : String(err);
-        setError(message);
-        onError?.(message);
-      } finally {
-        setBusy(false);
-      }
+  // 串行化配置写入：基于 configRef 的最新快照构造 patch，响应按序应用，
+  // 避免并发 PATCH 的乱序响应覆盖彼此，也避免 toggle 基于陈旧 enabled 反向切换。
+  const writeConfig = useCallback(
+    async (build: (current: ProactiveConfigView) => Partial<ProactiveConfigView>) => {
+      const botId = proactiveBotId;
+      const current = configRef.current;
+      if (!botId || !current) return;
+      beginBusy();
+      const task = configWriteQueue.current.then(async () => {
+        // 队列真正执行时再读一次快照，确保基于最新配置构造 patch。
+        const latest = configRef.current;
+        if (!latest) return;
+        try {
+          const updated = await api.updateProactiveConfig(botId, build(latest));
+          // 写入期间切换了 Bot：丢弃过期响应，避免把旧 Bot 配置显示到新 Bot。
+          if (loadedBotId.current !== botId) return;
+          applyConfig(updated);
+          // 后端可能 trim 或回退；用返回值校正输入框，避免 UI 与真实配置脱节。
+          if (!modelEditing.current) setModelDraft(updated.model ?? "");
+          setError(null);
+        } catch (err) {
+          if (loadedBotId.current !== botId) return;
+          const message = err instanceof Error ? err.message : String(err);
+          setError(message);
+          onError?.(message);
+          // 失败时把输入框回滚到真实配置值，不显示未落库的草稿。
+          setModelDraft(configRef.current?.model ?? "");
+        } finally {
+          endBusy();
+        }
+      });
+      // 让队列无论成功失败都继续，避免一次失败卡死后续写入。
+      configWriteQueue.current = task.catch(() => undefined);
+      await task;
     },
-    [onError, proactiveBotId, proactiveConfig],
+    [proactiveBotId, applyConfig, beginBusy, endBusy, onError],
+  );
+
+  const toggleChannel = useCallback(
+    (channel: ProactiveChannelView) => {
+      void writeConfig((current) => {
+        const entries = current.channels;
+        const exists = entries.some((entry) =>
+          entry.type === "connector"
+            ? channel.type === "connector" &&
+              entry.connectorId === channel.connectorId &&
+              entry.tool === channel.tool
+            : entry.type === channel.type,
+        );
+        const next = exists
+          ? entries.filter((entry) =>
+              entry.type === "connector"
+                ? !(channel.type === "connector" &&
+                    entry.connectorId === channel.connectorId &&
+                    entry.tool === channel.tool)
+                : entry.type !== channel.type,
+            )
+          : [...entries, channel];
+        return { channels: next };
+      });
+    },
+    [writeConfig],
   );
 
   const saveModel = useCallback(
-    async (model: string) => {
-      if (!proactiveBotId || !proactiveConfig) return;
-      setBusy(true);
-      try {
-        setProactiveConfig(
-          await api.updateProactiveConfig(proactiveBotId, { model }),
-        );
-      } catch (err) {
-        const message = err instanceof Error ? err.message : String(err);
-        setError(message);
-        onError?.(message);
-      } finally {
-        setBusy(false);
-      }
+    (model: string) => {
+      void writeConfig(() => ({ model }));
     },
-    [onError, proactiveBotId, proactiveConfig],
+    [writeConfig],
   );
 
   const channelLabel = useCallback(
@@ -299,21 +350,9 @@ export function InboxPanel({
     [connectorOptions],
   );
 
-  const toggleProactive = useCallback(async () => {
-    if (!proactiveBotId || !proactiveConfig) return;
-    setBusy(true);
-    try {
-      setProactiveConfig(
-        await api.updateProactiveConfig(proactiveBotId, { enabled: !proactiveConfig.enabled }),
-      );
-    } catch (err) {
-      const message = err instanceof Error ? err.message : String(err);
-      setError(message);
-      onError?.(message);
-    } finally {
-      setBusy(false);
-    }
-  }, [proactiveBotId, onError, proactiveConfig]);
+  const toggleProactive = useCallback(() => {
+    void writeConfig((current) => ({ enabled: !current.enabled }));
+  }, [writeConfig]);
 
   const entries = view?.entries ?? [];
   const unreadTotal = view?.unreadTotal ?? 0;
@@ -411,18 +450,29 @@ export function InboxPanel({
               当前：{proactiveConfig.channels.length ? proactiveConfig.channels.map(channelLabel).join("、") : "仅保存建议，不通知"}
             </div>
             <div className="mt-3 border-t border-black/[0.06] pt-2.5">
-              <label className="mb-1 block text-[11.5px] text-zinc-500">
+              <label htmlFor={modelInputId} className="mb-1 block text-[11.5px] text-zinc-500">
                 外环思考模型（留空跟随全局默认；可用便宜模型跑后台审核）
               </label>
               <input
+                id={modelInputId}
                 type="text"
                 value={modelDraft}
                 disabled={busy}
+                maxLength={PROACTIVE_MODEL_MAX_LENGTH}
                 placeholder="例如 deepseek-flash"
-                onChange={(event) => setModelDraft(event.target.value)}
+                onChange={(event) => {
+                  modelEditing.current = true;
+                  setModelDraft(event.target.value);
+                }}
                 onBlur={() => {
-                  const next = modelDraft.trim();
-                  if (next !== (proactiveConfig.model ?? "")) void saveModel(next);
+                  // 与后端 normalizeModel 规则一致：非法值回滚，不提交也不会显示未落库的草稿。
+                  const next = normalizeModelDraft(modelDraft);
+                  modelEditing.current = false;
+                  if (next === null) {
+                    setModelDraft(proactiveConfig.model ?? "");
+                    return;
+                  }
+                  if (next !== (proactiveConfig.model ?? "")) saveModel(next);
                 }}
                 className="h-8 w-full rounded-lg border border-black/10 bg-white px-2.5 text-[12px] text-zinc-800 outline-none focus:border-zinc-400 disabled:opacity-40"
               />

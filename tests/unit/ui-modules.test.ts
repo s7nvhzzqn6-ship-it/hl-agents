@@ -14,6 +14,7 @@ import { topMcpOverlay } from "../../packages/client/src/ui/mcp/overlays.ts";
 import { formatHexDump, hexRows, inspectPacket, parsePcap } from "../../packages/client/src/ui/app/pcap.ts";
 import { botIdFromArtifactUrl, cleanAssistantMarkdown, collectArtifacts, resolveWorkspaceMedia } from "../../packages/client/src/ui/app/artifacts.ts";
 import { artifactKind, artifactKindLabel } from "../../packages/client/src/ui/app/artifact-kinds.ts";
+import { normalizeModelDraft, PROACTIVE_MODEL_MAX_LENGTH } from "../../packages/client/src/ui/proactive-model.ts";
 import { extractOpenFilePaths } from "../../apps/desktop/src/open-file.ts";
 import { parseToolData } from "@hl/protocol";
 
@@ -355,4 +356,13 @@ test("ui tool data: 支持 bugs/data 包装对象并忽略普通文本", () => {
   assert.deepEqual(wrapped.columns, ["ID", "标题", "状态"]);
   assert.equal(wrapped.rows[0][0], "BUG-9");
   assert.equal(parseToolData("工具执行完成"), undefined);
+});
+
+test("ui proactive model: 校验与后端归一化规则一致", () => {
+  assert.equal(normalizeModelDraft("  deepseek-flash  "), "deepseek-flash");
+  assert.equal(normalizeModelDraft(""), "");
+  assert.equal(normalizeModelDraft("a".repeat(PROACTIVE_MODEL_MAX_LENGTH)), "a".repeat(PROACTIVE_MODEL_MAX_LENGTH));
+  assert.equal(normalizeModelDraft("a".repeat(PROACTIVE_MODEL_MAX_LENGTH + 1)), null);
+  assert.equal(normalizeModelDraft("deep\nseek"), null);
+  assert.equal(normalizeModelDraft("deep\rseek"), null);
 });

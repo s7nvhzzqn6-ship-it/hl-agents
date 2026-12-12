@@ -1603,6 +1603,7 @@ async function routeApi(
               typeof body.intervalMinutes === "number" ? body.intervalMinutes : undefined,
             maxPerDay: typeof body.maxPerDay === "number" ? body.maxPerDay : undefined,
             channels: Array.isArray(body.channels) ? body.channels : undefined,
+            model: typeof body.model === "string" ? body.model : undefined,
           }),
         );
         return;
