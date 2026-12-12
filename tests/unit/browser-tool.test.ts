@@ -149,6 +149,8 @@ test("browser UI: normalizes addresses from the address bar", () => {
   assert.equal(normalizeBrowserUrl("127.0.0.1:8080"), "http://127.0.0.1:8080");
   assert.equal(normalizeBrowserUrl("example.com/path"), "https://example.com/path");
   assert.equal(normalizeBrowserUrl("https://hl.dev/a"), "https://hl.dev/a");
+  assert.equal(normalizeBrowserUrl("[::1]:5173/app"), "http://[::1]:5173/app");
+  assert.equal(normalizeBrowserUrl("ftp://example.com"), null);
   assert.equal(normalizeBrowserUrl("not a url"), null);
 });
 
@@ -371,6 +373,7 @@ test("browser UI: handoff waits for the user and reports the result", async () =
         return { ok: true, id: "h1", reason: "用户已确认" };
       },
     }).find((entry) => entry.name === "browser_handoff")!;
+    assert.equal(tool.risk, "write");
     const result = await tool.run({ reason: "请先完成登录" }, context(workspace));
     assert.equal(result.ok, true);
     assert.deepEqual(calls, [{ method: "handoff", args: { reason: "请先完成登录" } }]);
@@ -401,6 +404,121 @@ test("browser UI: handoff timeout and user cancellation are distinguishable", as
     const cancelResult = await cancelled.run({}, context(workspace));
     assert.equal(cancelResult.ok, false);
     assert.equal(cancelResult.error?.code, "BROWSER_HANDOFF_FAILED");
+  } finally {
+    await rm(workspace, { recursive: true, force: true });
+  }
+});
+
+test("browser UI: snapshot/read/observe wrappers return content and metadata", async () => {
+  const workspace = await mkdtemp(path.join(os.tmpdir(), "hl-browser-read-"));
+  try {
+    const tools = createBrowserUiTools({
+      async invoke(method: string): Promise<unknown> {
+        if (method === "snapshot") {
+          return {
+            snapshot: '[e1] button "OK" sk-abcdefghijklmnop',
+            url: "https://example.com/?token=abcdef",
+            title: "页面",
+          };
+        }
+        if (method === "read") {
+          return { text: "正文", url: "https://example.com/read?api_key=abcdefgh", title: "读取" };
+        }
+        if (method === "observe") {
+          return { console: ["info ready"], network: ["200 https://example.com/app"] };
+        }
+        throw new Error(`unexpected method ${method}`);
+      },
+    });
+    const byName = new Map(tools.map((tool) => [tool.name, tool]));
+    const ctx = context(workspace);
+
+    const snapshot = await byName.get("browser_snapshot")!.run({}, ctx);
+    assert.equal(snapshot.ok, true);
+    assert.match(snapshot.content, /\[e1\] button/);
+    assert.equal(snapshot.meta?.title, "页面");
+    assert.doesNotMatch(snapshot.content, /sk-abcdefghijklmnop/);
+
+    const read = await byName.get("browser_read")!.run({}, ctx);
+    assert.equal(read.ok, true);
+    assert.match(read.content, /正文/);
+    assert.equal(read.meta?.title, "读取");
+
+    const observe = await byName.get("browser_observe")!.run({}, ctx);
+    assert.equal(observe.ok, true);
+    assert.match(observe.content, /console:/);
+    assert.match(observe.content, /200 https:\/\/example\.com\/app/);
+    assert.equal(observe.meta?.consoleCount, 1);
+    assert.equal(observe.meta?.networkCount, 1);
+  } finally {
+    await rm(workspace, { recursive: true, force: true });
+  }
+});
+
+test("browser UI: screenshot rejects malformed and oversized base64", async () => {
+  const workspace = await mkdtemp(path.join(os.tmpdir(), "hl-browser-shot-guard-"));
+  try {
+    const malformed = createBrowserUiTools({
+      async invoke(): Promise<unknown> {
+        return { data: "not base64!!", url: "https://example.com", title: "报表" };
+      },
+    }).find((entry) => entry.name === "browser_screenshot")!;
+    const malformedResult = await malformed.run({}, context(workspace));
+    assert.equal(malformedResult.ok, false);
+    assert.match(malformedResult.content, /有效的 base64/);
+
+    const data = Buffer.alloc(8 * 1024 * 1024 + 1, 7).toString("base64");
+    const oversized = createBrowserUiTools({
+      async invoke(): Promise<unknown> {
+        return { data, url: "https://example.com", title: "报表" };
+      },
+    }).find((entry) => entry.name === "browser_screenshot")!;
+    const oversizedResult = await oversized.run({}, context(workspace));
+    assert.equal(oversizedResult.ok, false);
+    assert.equal(oversizedResult.error?.code, "TOO_LARGE");
+  } finally {
+    await rm(workspace, { recursive: true, force: true });
+  }
+});
+
+test("browser UI: an already aborted turn does not invoke the browser", async () => {
+  const workspace = await mkdtemp(path.join(os.tmpdir(), "hl-browser-abort-"));
+  const controller = new AbortController();
+  controller.abort();
+  let invoked = false;
+  try {
+    const tool = createBrowserUiTools({
+      async invoke(): Promise<unknown> {
+        invoked = true;
+        return { snapshot: "" };
+      },
+    }).find((entry) => entry.name === "browser_snapshot")!;
+    const result = await tool.run({}, { ...context(workspace), signal: controller.signal });
+    assert.equal(result.ok, false);
+    assert.match(result.content, /已取消/);
+    assert.equal(invoked, false);
+  } finally {
+    await rm(workspace, { recursive: true, force: true });
+  }
+});
+
+test("browser UI: browser_open rejects newTab together with tabId", async () => {
+  const workspace = await mkdtemp(path.join(os.tmpdir(), "hl-browser-open-conflict-"));
+  let invoked = false;
+  try {
+    const tool = createBrowserUiTools({
+      async invoke(): Promise<unknown> {
+        invoked = true;
+        return {};
+      },
+    }).find((entry) => entry.name === "browser_open")!;
+    const result = await tool.run(
+      { url: "example.com", newTab: true, tabId: "t1" },
+      context(workspace),
+    );
+    assert.equal(result.ok, false);
+    assert.match(result.content, /不能同时使用/);
+    assert.equal(invoked, false);
   } finally {
     await rm(workspace, { recursive: true, force: true });
   }

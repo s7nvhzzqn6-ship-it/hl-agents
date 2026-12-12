@@ -15,7 +15,7 @@
 - Web / 桌面端：HttpOnly cookie 认证、SSE 流式输出、附件上传、多 Bot 管理、侧栏分组、记忆 / 知识库面板。
 - 多 Bot 协作：所有 Bot 均可直接对话，通过 `@` 提及或 `bot_delegate` 后台委派协作。
 - 记忆分层：`MEMORY.md` 手写笔记、结构化事实、情景时间线与会话状态；事实提案需审核；知识库与记忆独立。
-- 扩展能力：MCP、Skills、Connectors 可在界面安装与配置，并按 Bot 选择启用；敏感信息通过 `vault://` 引用注入。内置工具含 `web_search`（联网搜索）、`workspace_search`（工作区全文检索）与 `image_generate`（图片生成）。
+- 扩展能力：MCP、Skills、Connectors 可在界面安装与配置，并按 Bot 选择启用；敏感信息通过 `vault://` 引用注入。内置工具含 `web_search`（联网搜索）、`workspace_search`（工作区全文检索）与 `image_generate`（图片生成）；桌面端另有共享浏览器工具组。
 - 知识检索：关键词检索始终可用；配置 embeddings 后自动对文档分块建向量缓存，语义命中参与排序，缓存不进知识库 Git 历史。
 - 模型：支持 Ollama 本机模型预设；全局设置可指定备用模型，主模型失败且未输出内容时自动降级。语音输入与回复朗读可在通用设置中开启。
 - 定时任务：聊天头部「知识库」旁的「定时任务」入口支持一次 / 每天 / 每周 / cron 表达式，以及文件变化与 webhook 事件触发；执行内容可选 Bot 指令或工作流，自动归属当前 Bot，列表与搜索只显示当前 Bot 的任务，保留运行记录并支持远程通知通道。宿主休眠或关机错过触发点时，24 小时内会补跑一次并标记延迟；更早的触发点记为「已错过」，不会在开机时集中补跑。
@@ -49,6 +49,27 @@ pnpm desktop             # Electron 桌面端；有配置时内嵌 host
 ```
 
 未配置 `workspace` 时，工具作用域就是当前目录；项目内的 `.hl/config.yaml` 覆盖全局配置。
+
+### 桌面内置浏览器（仅 Electron）
+
+桌面端提供与 Agent 共享的内置浏览器：工作区「浏览器」标签或 Agent 调用 `browser_open` 时显示，用户和 Agent 操作同一组标签页。
+
+工具组包括 `browser`（抓取网页正文）、`browser_open`、`browser_snapshot`、`browser_screenshot`、`browser_act`、`browser_read`、`browser_observe`、`browser_wait`、`browser_tabs` 与 `browser_handoff`。`browser_open.vaultRef` 与 `browser_act.vaultRef` 从保管库注入凭据，按完整 origin 复核来源，拒绝明文 http（本地开发地址 `localhost` / `127.0.0.1` / `::1` 除外）。自动化多次失败后可用 `browser_handoff` 请求用户接手。
+
+代理默认直连。需要走系统或自定义代理时，在启动桌面端前设置环境变量：
+
+```bash
+# Git Bash
+HL_BROWSER_PROXY=system pnpm desktop
+HL_BROWSER_PROXY=http://127.0.0.1:7890 pnpm desktop
+```
+
+```powershell
+# PowerShell
+$env:HL_BROWSER_PROXY = "system"; pnpm desktop
+```
+
+取值支持 `direct`（默认）、`system`、`auto`、代理 URL（`http` / `https` / `socks4` / `socks5`）以及 Chromium 规则串（如 `http=127.0.0.1:7890;https=127.0.0.1:7890`）。`HL_BROWSER_PROXY_BYPASS` 可追加绕过规则；本地地址默认绕过。下次导航即生效，无需重启。
 
 ## 常用命令
 

@@ -25,7 +25,7 @@ export function WindowControls() {
   const cls = "flex items-center justify-center";
   return (
     <div className="window-controls desktop-no-drag flex items-center gap-0.5">
-      <button type="button" aria-label="最小化窗口" title="最小化" onClick={controls.minimize} className={cls}>
+      <button type="button" aria-label="最小化窗口" title="最小化" onClick={() => controls.minimize?.()} className={cls}>
         <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8">
           <path d="M5 12h14" />
         </svg>
@@ -48,7 +48,7 @@ export function WindowControls() {
           )}
         </svg>
       </button>
-      <button type="button" aria-label="关闭窗口" title="关闭" onClick={controls.close} className={cls + " window-close"}>
+      <button type="button" aria-label="关闭窗口" title="关闭" onClick={() => controls.close?.()} className={cls + " window-close"}>
         <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8">
           <path d="M6 6l12 12M18 6L6 18" />
         </svg>

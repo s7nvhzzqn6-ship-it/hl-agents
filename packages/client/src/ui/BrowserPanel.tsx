@@ -1,3 +1,4 @@
+import { normalizeBrowserUrl } from "@hl/protocol";
 import { useCallback, useEffect, useRef, useState } from "react";
 import type { BrowserBridge, BrowserBounds, BrowserState } from "./desktop-bridge.ts";
 
@@ -216,11 +217,11 @@ export function BrowserPanel({
     const value = draft.trim();
     setEditing(false);
     if (!value || value === state.url) return;
-    const normalized = /^https?:\/\//i.test(value)
-      ? value
-      : /^(localhost|127\.0\.0\.1|\[::1\])(:\d+)?(\/|$)/i.test(value)
-        ? `http://${value}`
-        : `https://${value}`;
+    const normalized = normalizeBrowserUrl(value);
+    if (!normalized) {
+      setError("请输入有效的 http/https 地址或域名");
+      return;
+    }
     runState(() => bridge.navigate(normalized));
   }
 

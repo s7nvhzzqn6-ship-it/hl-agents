@@ -120,7 +120,7 @@ function availableToolsFor(ctx: Ctx, botId: string): ToolSummary[] {
           { name: "browser_observe", risk: "read", description: "读取浏览器 console 与网络响应" },
           { name: "browser_wait", risk: "read", description: "等待页面、元素或文本出现后再继续" },
           { name: "browser_tabs", risk: "write", description: "列出、新建、切换和关闭共享浏览器标签页" },
-          { name: "browser_handoff", risk: "read", description: "请求用户亲自操作浏览器并等待确认" },
+          { name: "browser_handoff", risk: "write", description: "当自动化验证超过3次都无法成功之后，请求用户亲自操作共享浏览器，等待用户确认后继续。" },
         ]
       : []),
     { name: "web_search", risk: "read", description: "联网搜索，返回标题、链接与摘要" },

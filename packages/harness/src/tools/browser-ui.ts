@@ -1,4 +1,5 @@
 import type { Tool, ToolContext, ToolResult } from "@hl/agent-core";
+import { normalizeBrowserUrl } from "@hl/protocol";
 import type { VaultResolver } from "./bash.ts";
 import {
   asObject,
@@ -9,6 +10,9 @@ import {
   requiredString,
   truncateUtf8,
 } from "./input.ts";
+import { redactSecrets } from "./redact.ts";
+
+export { normalizeBrowserUrl };
 
 /** 桌面壳提供的浏览器控制入口；Web 端没有该依赖，工具组不会被注册。 */
 export interface BrowserControl {
@@ -52,35 +56,15 @@ type HandoffResultView = {
 
 const MAX_SCREENSHOT_BYTES = 8 * 1024 * 1024;
 
-function redactText(value: string): string {
-  return value
-    .replace(
-      /(authorization|api[-_]?key|token|password|passwd|secret|otp|one[-_]?time[-_]?code)([=:]\s*)([^\s&,;"']+)/gi,
-      (_match, key: string, separator: string) => `${key}${separator}[redacted]`,
-    )
-    .replace(/Bearer\s+[A-Za-z0-9._~+/=-]+/gi, "Bearer [redacted]");
-}
-
 function okResult(text: string, meta?: Record<string, unknown>): ToolResult {
-  const capped = truncateUtf8(redactText(text), 16_000);
+  const capped = truncateUtf8(redactSecrets(text), 16_000);
   return { ok: true, content: capped.text, truncated: capped.truncated, meta };
 }
 
-/**
- * 把域名、localhost 或完整 URL 规范化为可导航地址。
- * 桌面端内置浏览器明确支持本地开发服务预览，因此这里允许 loopback；这是与 fetch 型 browser 工具不同的信任边界。
- */
-export function normalizeBrowserUrl(raw: string): string | null {
-  const value = raw.trim();
-  if (!value) return null;
-  if (/^(localhost|127\.0\.0\.1|\[::1\])(:\d+)?(\/|$)/i.test(value)) return `http://${value}`;
-  try {
-    const parsed = new URL(value);
-    return ["http:", "https:"].includes(parsed.protocol) ? parsed.toString() : null;
-  } catch {
-    if (/^[^\s/?#]+\.[^\s/?#]+/.test(value)) return `https://${value}`;
-    return null;
-  }
+function decodeScreenshot(data: string): Buffer | null {
+  if (!data || data.length % 4 !== 0 || !/^[A-Za-z0-9+/]+={0,2}$/.test(data)) return null;
+  const bytes = Buffer.from(data, "base64");
+  return bytes.length > 0 && bytes.toString("base64") === data ? bytes : null;
 }
 
 function optionalString(input: Record<string, unknown>, key: string): string | undefined {
@@ -184,13 +168,16 @@ export function createBrowserUiTools(
         const vaultRef = optionalString(input, "vaultRef");
         if (rawUrl && vaultRef) throw new InputError("use either url or vaultRef, not both");
         if (!rawUrl && !vaultRef) throw new InputError("url or vaultRef is required");
+        const newTab = optionalBoolean(input, "newTab");
+        const tabId = optionalString(input, "tabId");
+        if (newTab && tabId) throw new InputError("newTab 和 tabId 不能同时使用");
         const url = vaultRef
           ? await resolveVaultUrl(vaultRef)
           : normalizeBrowserUrl(rawUrl ?? "");
         if (!url) throw new InputError("url 必须是有效的 http/https 地址或域名");
         const state = await call<BrowserStateView>(
           "open",
-          { url, newTab: optionalBoolean(input, "newTab"), tabId: optionalString(input, "tabId") },
+          { url, newTab, tabId },
           ctx,
         );
         const snap = await call<SnapshotView>("snapshot", { tabId: state.activeTabId }, ctx);
@@ -259,20 +246,22 @@ export function createBrowserUiTools(
         const tabId = optionalString(input, "tabId");
         const fullPage = optionalBoolean(input, "fullPage") ?? false;
         const result = await call<ScreenshotView>("screenshot", { tabId, fullPage }, ctx);
-        const bytes = Buffer.from(result.data ?? "", "base64").length;
-        if (bytes === 0) return fail("BROWSER_ERROR", "截图为空");
+        const decoded = decodeScreenshot(result.data ?? "");
+        if (!decoded) return fail("BROWSER_ERROR", "截图数据不是有效的 base64 PNG");
+        const bytes = decoded.length;
         if (bytes > MAX_SCREENSHOT_BYTES) {
           return fail(
             "TOO_LARGE",
             `截图超过 8MB（${bytes} 字节），请改用可视区域截图或缩小窗口后再试`,
           );
         }
+        const data = decoded.toString("base64");
         return {
           ok: true,
-          content: `已截取页面图像：${result.title ?? ""} ${redactText(result.url ?? "")}（${result.width ?? 0}×${result.height ?? 0}，${bytes} 字节）。`,
-          images: [{ url: `data:image/png;base64,${result.data}`, detail: "auto" }],
+          content: `已截取页面图像：${result.title ?? ""} ${redactSecrets(result.url ?? "")}（${result.width ?? 0}×${result.height ?? 0}，${bytes} 字节）。`,
+          images: [{ url: `data:image/png;base64,${data}`, detail: "auto" }],
           meta: {
-            url: redactText(result.url ?? ""),
+            url: redactSecrets(result.url ?? ""),
             title: result.title ?? "",
             width: result.width ?? 0,
             height: result.height ?? 0,
@@ -443,7 +432,7 @@ export function createBrowserUiTools(
   const observe: Tool = {
     name: "browser_observe",
     description:
-      "读取自上次调用以来的浏览器 console 日志和网络响应（凭据已按名称脱敏，但不保证绝不出现敏感值）。适合验证前端生成结果。",
+      "读取自上次调用以来的浏览器 console 日志和网络请求记录（状态码 + URL，不含响应体；凭据已按名称脱敏，但不保证绝不出现敏感值）。适合验证前端生成结果。",
     risk: "read",
     idempotent: false,
     inputSchema: {
@@ -555,7 +544,7 @@ export function createBrowserUiTools(
 
   const handoff: Tool = {
     name: "browser_handoff",
-    risk: "read",
+    risk: "write",
     idempotent: false,
     description:
       "当自动化验证超过3次都无法成功之后，请求用户亲自操作共享浏览器，等待用户确认后继续。",

@@ -160,6 +160,23 @@ export const PLAN_TOOL_NAME = "update_plan";
 export const PLAN_MAX_STEPS = 12;
 export const PLAN_MAX_STEP_CHARS = 200;
 
+/**
+ * 把域名、localhost 或完整 URL 规范化为可导航地址。
+ * 桌面端内置浏览器明确支持本地开发服务预览；fetch 型工具另有私网检查。
+ */
+export function normalizeBrowserUrl(raw: string): string | null {
+  const value = raw.trim();
+  if (!value) return null;
+  if (/^(localhost|127\.0\.0\.1|\[::1\])(:\d+)?(\/|$)/i.test(value)) return `http://${value}`;
+  try {
+    const parsed = new URL(value);
+    return ["http:", "https:"].includes(parsed.protocol) ? parsed.toString() : null;
+  } catch {
+    if (/^[^\s/?#]+\.[^\s/?#]+/.test(value)) return `https://${value}`;
+    return null;
+  }
+}
+
 /** 任务计划中的单步状态 */
 export type PlanStepStatus = "pending" | "in_progress" | "done";
 

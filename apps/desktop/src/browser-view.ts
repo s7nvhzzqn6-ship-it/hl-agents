@@ -6,6 +6,7 @@ import {
   type ProxyConfig,
   type WebContents,
 } from "electron";
+import { redactSecrets } from "@hl/harness";
 
 export interface BrowserBounds {
   x: number;
@@ -115,15 +116,6 @@ function isAllowedUrl(url: string): boolean {
 
 function compact(value: string, limit = 90): string {
   return value.replace(/\s+/g, " ").trim().slice(0, limit);
-}
-
-const SENSITIVE_PATTERN =
-  /(authorization|api[-_]?key|token|password|passwd|secret|otp|one[-_]?time[-_]?code)([=:]\s*)([^\s&,;"']+)/gi;
-
-function redact(value: string): string {
-  return value
-    .replace(SENSITIVE_PATTERN, (_match, key: string, separator: string) => `${key}${separator}[redacted]`)
-    .replace(/Bearer\s+[A-Za-z0-9._~+/=-]+/gi, "Bearer [redacted]");
 }
 
 const KEY_MAP: Record<string, { key: string; code: string; vk: number; text?: string }> = {
@@ -236,6 +228,7 @@ function friendlyNavigationError(url: string, error: unknown): string {
 class BrowserController {
   private browserSessionRef: ReturnType<typeof session.fromPartition> | null = null;
   private proxyReady: Promise<void> | null = null;
+  private proxyKey = "";
   private window: BrowserWindow | null = null;
   private tabs = new Map<string, BrowserTab>();
   private tabOrder: string[] = [];
@@ -258,15 +251,20 @@ class BrowserController {
     return this.browserSessionRef;
   }
 
-  /** 默认直连以保持原有行为；HL_BROWSER_PROXY 可切到系统代理或指定代理服务器。 */
+  /** 默认直连；HL_BROWSER_PROXY 变化时下一次导航即重新应用，无需重启。 */
   private async ensureProxyConfigured(): Promise<void> {
-    if (!this.proxyReady) {
-      const config = browserProxyConfig();
-      this.proxyReady = this.browserSession.setProxy(config).catch((caught: unknown) => {
-        this.proxyReady = null;
-        throw caught;
-      });
+    const config = browserProxyConfig();
+    const key = JSON.stringify(config);
+    if (this.proxyReady && this.proxyKey === key) {
+      await this.proxyReady;
+      return;
     }
+    this.proxyKey = key;
+    this.proxyReady = this.browserSession.setProxy(config).catch((caught: unknown) => {
+      this.proxyReady = null;
+      this.proxyKey = "";
+      throw caught;
+    });
     await this.proxyReady;
   }
 
@@ -443,7 +441,7 @@ class BrowserController {
     );
     webContents.on("console-message", (_event, level, message, line, source) => {
       if (tab.consoleLines.length >= 200) tab.consoleLines.shift();
-      tab.consoleLines.push(`[${level}] ${redact(compact(message, 300))} (${compact(source)}:${line})`);
+      tab.consoleLines.push(`[${level}] ${redactSecrets(compact(message, 300))} (${compact(source)}:${line})`);
     });
   }
 
@@ -476,12 +474,12 @@ class BrowserController {
           if (method === "Network.responseReceived" && data.response) {
             if (tab.networkLines.length >= 300) tab.networkLines.shift();
             tab.networkLines.push(
-              `${data.response.status ?? 0} ${redact(compact(data.response.url ?? "", 180))}`,
+              `${data.response.status ?? 0} ${redactSecrets(compact(data.response.url ?? "", 180))}`,
             );
           }
           if (method === "Network.loadingFailed") {
             if (tab.networkLines.length >= 300) tab.networkLines.shift();
-            tab.networkLines.push(`FAILED ${redact(compact(JSON.stringify(data), 180))}`);
+            tab.networkLines.push(`FAILED ${redactSecrets(compact(JSON.stringify(data), 180))}`);
           }
         };
         tab.debuggerListener = listener;
@@ -815,12 +813,12 @@ class BrowserController {
     });
     const state = this.state();
     return {
-      snapshot: redact(
+      snapshot: redactSecrets(
         `url: ${state.url}\ntitle: ${state.title}\n\n` +
           (lines.length > 0 ? `可交互元素：\n${lines.join("\n")}\n\n` : "未识别到可交互元素（可直接用 selector 操作）\n\n") +
           `可见文本：\n${textResult.result?.value ?? ""}`,
       ),
-      url: redact(state.url),
+      url: redactSecrets(state.url),
       title: state.title,
     };
   }
@@ -1059,8 +1057,8 @@ class BrowserController {
     });
     const state = this.state();
     return {
-      text: redact(result.result?.value ?? ""),
-      url: redact(state.url),
+      text: redactSecrets(result.result?.value ?? ""),
+      url: redactSecrets(state.url),
       title: state.title,
     };
   }
@@ -1097,7 +1095,7 @@ class BrowserController {
     const state = this.state(tab.id);
     return {
       data: captured.data,
-      url: redact(state.url),
+      url: redactSecrets(state.url),
       title: state.title,
       width,
       height,
@@ -1179,6 +1177,7 @@ class BrowserController {
     switch (method) {
       case "open": {
         const url = String(args.url ?? "");
+        if (args.newTab === true && tabId) throw new Error("newTab 和 tabId 不能同时使用");
         if (args.newTab === true) {
           const tab = this.createTab();
           return await this.navigate(url, tab.id);
