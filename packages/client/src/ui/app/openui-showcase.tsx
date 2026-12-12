@@ -447,7 +447,7 @@ export function OpenUIBlock({
         />
       </div>
       {showSource ? (
-        <pre className="max-h-72 overflow-auto border-t border-[#ff6b35]/15 bg-white px-3.5 py-3 text-[12px] leading-5 text-zinc-600">
+        <pre className="max-h-72 overflow-auto border-t border-black/[0.06] bg-white px-3.5 py-3 text-[12px] leading-5 text-zinc-600 dark:border-white/[0.08] dark:bg-zinc-900 dark:text-zinc-300">
           <code>{source}</code>
         </pre>
       ) : null}

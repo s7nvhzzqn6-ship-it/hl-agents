@@ -1498,6 +1498,21 @@ button:active:not(:disabled),
   box-shadow: none;
   padding: 16px;
 }
+/* 图表统一到主题强调色，避免官方默认色跳出整体色系。 */
+.hl-openui .openui-bar-chart-bar,
+.hl-openui .openui-bar-chart-bar--animated,
+.hl-openui .openui-horizontal-bar-chart-bar,
+.hl-openui .openui-horizontal-bar-chart-bar--animated,
+.hl-openui .openui-radial-chart-bar,
+.hl-openui .openui-radial-chart-bar--animated {
+  fill: var(--hl-accent) !important;
+}
+.hl-openui .openui-chart-legend-item-indicator {
+  background-color: var(--hl-accent) !important;
+}
+.hl-openui .openui-bar-chart-grid line {
+  stroke: var(--hl-line) !important;
+}
 /* 状态标签：低饱和语义色。 */
 .hl-openui .openui-tag {
   border-radius: 6px;
