@@ -12,8 +12,10 @@ import { formatSessionState, isEmptySessionState, type SessionState } from "./se
 import type { ModelEntry } from "./settings.ts";
 import type { ConsolidationItem } from "./consolidation.ts";
 import type { ConversationState } from "./manager.ts";
+import { redactSecrets } from "@hl/harness";
 import {
   contextWorthReviewing,
+  mergeContextPlans,
   type ContextPlan,
 } from "./context-plan.ts";
 import { DEFAULT_PROACTIVE_CONFIG } from "./proactive.ts";
@@ -172,7 +174,8 @@ function collectContextSignal(
   } catch {
     return null;
   }
-  const turn = state.record.turns.length;
+  // turns 会被裁剪，轮数判断用单调序号。
+  const turn = state.record.contextTurnSeq ?? state.record.turns.length;
   const guard = { turn, lastCompactTurn: state.record.lastCompactTurn, ratio };
   if (!contextWorthReviewing(guard)) return null;
   const since = state.record.lastCompactTurn === undefined
@@ -300,13 +303,14 @@ function draftFrom(value: unknown): ProactiveDraft | null {
 function contextPlanFrom(value: unknown): ContextPlan | null {
   if (!value || typeof value !== "object" || Array.isArray(value)) return null;
   const raw = value as Record<string, unknown>;
-  const focus = typeof raw.focus === "string" ? clipText(raw.focus.trim(), 400) : "";
+  // 与外环用户建议同口径：进长期上下文前先脱敏。
+  const focus = typeof raw.focus === "string" ? redactSecrets(clipText(raw.focus.trim(), 400)) : "";
   const list = (key: string): string[] =>
     Array.isArray(raw[key])
       ? (raw[key] as unknown[])
           .filter((item): item is string => typeof item === "string" && item.trim().length > 0)
           .slice(0, 8)
-          .map((item) => clipText(item.trim(), 160))
+          .map((item) => redactSecrets(clipText(item.trim(), 160)))
       : [];
   const keep = list("promote");
   const need = list("need");
@@ -409,7 +413,8 @@ export async function applyProactiveItem(
     // 外环的上下文维护搭这次审核调用的便车：不额外请求模型，也不额外占预算额度。
     // 写入独立槽位，避免覆盖主环 context_manage 刚写下的计划；下一轮 turn-start 合并消费。
     if (result.contextPlan) {
-      state.outerContextPlan = result.contextPlan;
+      // 多次外环审核之间合并而非覆盖，避免前一次未消费的 keep/focus 被静默丢弃。
+      state.outerContextPlan = mergeContextPlans(state.outerContextPlan, result.contextPlan);
       ctx.logger?.({
         event: "web.proactive.context_plan",
         botId,

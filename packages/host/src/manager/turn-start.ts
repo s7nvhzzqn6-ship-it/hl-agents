@@ -67,7 +67,12 @@ interface Ctx {
   ensureState(botId: string): Promise<ConversationState>;
   normalizeAttachments(botId: string, raw: unknown): Promise<AttachmentView[]>;
   readUpload(botId: string, relative: string): Promise<{ data: Buffer; mime: string }>;
-  prefetchHistoryFor(state: ConversationState, query: string, force?: boolean): Promise<string[]>;
+  prefetchHistoryFor(
+    state: ConversationState,
+    query: string,
+    force?: boolean,
+    needQuery?: string,
+  ): Promise<string[]>;
   contextUsageOf(state: ConversationState): { ratio: number };
   prefetchLessonsFor(
     state: ConversationState,
@@ -573,17 +578,21 @@ export const turnStart = {
       // focus/need 稍后并入本轮动态上下文。消费后清空，避免跨轮重复注入。
       // 主环 context_manage 优先；外环主动审核写入独立槽位，合并时补空字段。
       const plan = mergeContextPlans(state.contextPlan, state.outerContextPlan);
-      state.contextPlan = undefined;
-      state.outerContextPlan = undefined;
       const planSections = plan ? contextPlanSections(plan) : [];
       const needQuery = plan ? contextNeedQuery(plan) : "";
+      const mainPlan = state.contextPlan;
+      const outerPlan = state.outerContextPlan;
+      state.contextPlan = undefined;
+      state.outerContextPlan = undefined;
+      // turns 会被裁剪封顶，轮次判断改用单调递增的 contextTurnSeq。
+      const turnSeq = (state.record.contextTurnSeq ?? state.record.turns.length) + 1;
       await this.maybeCheckpoint(state);
       // 模型建议的压缩要过护栏（冷却轮数 + 上下文占比），防止过度压缩；
       // 失败不能拖垮本轮（手动 /compact 才需要把错误抛给用户）。
       const honorCompact =
         plan !== undefined &&
         shouldHonorCompact(plan, {
-          turn: state.record.turns.length,
+          turn: turnSeq,
           lastCompactTurn: state.record.lastCompactTurn,
           ratio: this.contextUsageOf(state).ratio,
         });
@@ -591,7 +600,9 @@ export const turnStart = {
         try {
           await this.maybeCompact(state, true, plan.keep);
         } catch {
-          // 静默回退：本轮继续，阈值兜底压缩会在后续轮次再试。
+          // 压缩失败：把决策写回槽位，下一轮重试，避免 keep/compact 永久丢失。
+          if (mainPlan) state.contextPlan = mainPlan;
+          if (outerPlan) state.outerContextPlan = outerPlan;
         }
       } else {
         await this.maybeCompact(state);
@@ -633,6 +644,7 @@ export const turnStart = {
           tools: [],
         };
         state.record.turns.push(turn);
+        state.record.contextTurnSeq = turnSeq;
         state.record.clientTurns[clientTurnId] = { turnId, status: "running" };
       }
       state.record.status = "running";
@@ -686,9 +698,8 @@ export const turnStart = {
         }));
       }
 
-      // 模型点名的 need 强制触发历史检索，让“下轮带什么”不只是提示词，而是真正召回。
-      const historyQuery = needQuery ? `${text} ${needQuery}` : text;
-      const prefetched = await this.prefetchHistoryFor(state, historyQuery, needQuery.length > 0);
+      // 模型点名的 need 强制触发历史检索，作为独立线索传入，避免被长 text 截断。
+      const prefetched = await this.prefetchHistoryFor(state, text, needQuery.length > 0, needQuery);
       const lessons = await this.prefetchLessonsFor(state, text).catch(() => ({
         text: "",
         hits: [] as LearningRecallHit[],

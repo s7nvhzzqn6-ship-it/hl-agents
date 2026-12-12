@@ -1,6 +1,8 @@
 import type { Tool } from "@hl/agent-core";
+import { redactSecrets } from "@hl/harness";
 import type { ConversationState } from "../../manager.ts";
 import type { ContextPlan } from "../../context-plan.ts";
+import { hasInstructionOverride } from "../../learning-guard.ts";
 
 interface Ctx {
   states: Map<string, ConversationState>;
@@ -56,6 +58,22 @@ export const contextTools = {
         const need = asStringList(input.need, MAX_LIST);
         const keep = asStringList(input.keep, MAX_LIST);
         const compact = input.compact === true;
+        // 这些字段会进下一轮动态块与长期摘要，必须与外环同口径脱敏并拦截覆盖指令。
+        const clean = (items: string[]): string[] => items.map((item) => redactSecrets(item));
+        const safeFocus = redactSecrets(focus);
+        const safeNeed = clean(need);
+        const safeKeep = clean(keep);
+        if (hasInstructionOverride([safeFocus, ...safeNeed, ...safeKeep].join("\n"))) {
+          return {
+            ok: false,
+            content: "上下文决策包含不合法内容",
+            error: {
+              code: "INVALID_CONTEXT_PLAN",
+              message: "上下文决策包含不合法内容",
+              retryable: false,
+            },
+          };
+        }
         const state = this.states.get(botId);
         if (!state) {
           return {
@@ -64,14 +82,14 @@ export const contextTools = {
             error: { code: "NO_STATE", message: "会话状态不可用", retryable: false },
           };
         }
-        if (!focus && need.length === 0 && keep.length === 0 && !compact) {
+        if (!safeFocus && safeNeed.length === 0 && safeKeep.length === 0 && !compact) {
           return {
             ok: false,
             content: "没有需要记录的上下文决策",
             error: { code: "EMPTY_PLAN", message: "没有需要记录的上下文决策", retryable: false },
           };
         }
-        state.contextPlan = { focus, keep, need, compact };
+        state.contextPlan = { focus: safeFocus, keep: safeKeep, need: safeNeed, compact };
         return { ok: true, content: "已记录上下文决策，下一轮生效" };
       },
     };

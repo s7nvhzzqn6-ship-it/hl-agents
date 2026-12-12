@@ -28,7 +28,9 @@ export interface ConversationRecord {
   summary?: string;
   /** 会话状态检查点：已覆盖的消息数（不含 system）与已触发的预算阈值 */
   checkpoint?: { covered: number; fired: number[] };
-  /** 上次压缩发生在第几轮（turns.length），用于给模型建议的压缩加冷却护栏 */
+  /** 单调递增的轮次序号；turns 会被裁剪，不能用 turns.length 判断冷却 */
+  contextTurnSeq?: number;
+  /** 上次压缩发生在第几轮（contextTurnSeq），用于给模型建议的压缩加冷却护栏 */
   lastCompactTurn?: number;
   messages: Message[];
   /** 最近保留的交流日志（UI 读取）；更早记录只在 log.jsonl */

@@ -1360,9 +1360,12 @@ export class BotManager {
     state: ConversationState,
     query: string,
     force = false,
+    needQuery = "",
   ): Promise<string[]> {
-    if (!force && !HISTORY_CUE.test(query)) return [];
-    const search = { query: query.slice(0, 500), limit: 5 };
+    if (!force && !HISTORY_CUE.test(query) && !needQuery) return [];
+    // need 是模型点名的短线索，放在截断之后并计入缓存键，避免长消息把它截掉或串用缓存。
+    const effectiveQuery = (query.slice(0, 500) + (needQuery ? " " + needQuery : "")).slice(0, 700);
+    const search = { query: effectiveQuery, limit: 5 };
     const hits = await this.retrievalCache.get(
       `history|${state.record.botId}|${JSON.stringify(search)}`,
       RETRIEVAL_TTL_MS,
@@ -2778,8 +2781,9 @@ export class BotManager {
       );
       state.record.summary = summary;
       state.record.messages = system ? [system, ...plan.tail] : [...plan.tail];
-      // 记录压缩时的轮次，供模型建议压缩的冷却护栏使用。
-      state.record.lastCompactTurn = state.record.turns.length;
+      // 记录压缩时的单调轮次，供模型建议压缩的冷却护栏使用（turns.length 会裁剪封顶）。
+      state.record.lastCompactTurn =
+        state.record.contextTurnSeq ?? state.record.turns.length;
       this.retrievalCache.invalidate();
       // 窗口换了，检查点游标从新窗口重新计数；会话状态本身保留
       state.record.checkpoint = { covered: 0, fired: [] };
