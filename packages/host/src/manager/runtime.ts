@@ -3,6 +3,7 @@ import type { AgentRuntime, Tool } from "@hl/agent-core";
 import {
   buildSystemPrompt,
   connectorHintText,
+  createBrowserRuntime,
   createBrowserUiTools,
   createConnectorTools,
   createHarness,
@@ -12,6 +13,7 @@ import {
   wslDistro,
   type AppConfig,
   type BrowserControl,
+  type BrowserRuntime,
   type ConnectorExecutor,
   type ConnectorPackageDefinition,
   type HarnessOptions,
@@ -31,11 +33,20 @@ import { codeAgentEnvForBot } from "./code-agent-api.ts";
 import type { ModelEntry } from "../settings.ts";
 import type { StablePromptCache } from "../context-cache.ts";
 
+const OPENUI_PROMPT = [
+  "普通对话仍用简洁 Markdown；只有用户要求可视化、看板、指标卡、进度、对比或表格展示时才使用 OpenUI。",
+  "表格 / 清单优先直接写 GFM Markdown 表格，前端会自动渲染成 OpenUI 数据表；也可以输出 ```openui 代码块，根节点写 root = DataTable(标题, 说明, [列名...], [[行...], ...])。",
+  "需要指标卡 / 进度 / 结论组合面板时，输出 ```openui 代码块，以 root = Showcase(小标题, 标题, 摘要, [指标], [进度], [结论]) 开始；只用 Showcase、MetricTile、ProgressBar、Insight。",
+  "MetricTile(名称, 数值, 变化)，ProgressBar(名称, 0-100 数字, 说明)，Insight(标题, 正文)；先定义变量再放进 root 数组。",
+  "OpenUI 代码块前后最多一句说明，不要在块外重复源码；流式输出时保持代码块闭合。",
+].join("\n");
+
 /** 创建和按需重建 runtime 时从 BotManager 读到的那一小部分。 */
 export interface RuntimeCtx {
   allowBash: boolean;
   requireToolApproval: boolean;
   browserControl?: BrowserControl;
+  browserRuntime?: BrowserRuntime;
   config: AppConfig;
   maxContextChars: number;
   fallbackModel: string;
@@ -379,9 +390,12 @@ export function createRuntime(ctx: RuntimeCtx, options: RuntimeOptions): AgentRu
               }),
           })
         : [];
-    // 桌面端才有浏览器控制面板；Web 端 ctx.browserControl 为空，工具组不注册。
-    const browserTools = ctx.browserControl
-      ? createBrowserUiTools(ctx.browserControl, {
+    // 优先使用注入的 BrowserRuntime；仅桌面壳时从 browserControl 适配出一个 runtime。
+    const browserRuntime =
+      ctx.browserRuntime ??
+      (ctx.browserControl ? createBrowserRuntime(ctx.browserControl) : undefined);
+    const browserTools = browserRuntime
+      ? createBrowserUiTools(browserRuntime, {
           resolveVault: (binding, context) => ctx.resolveVaultForBot(botId, binding, context),
         })
       : [];
@@ -414,6 +428,7 @@ export function createRuntime(ctx: RuntimeCtx, options: RuntimeOptions): AgentRu
     const memory = ctx.memoryPrompt(botId);
     const knowledgeSummary = ctx.knowledgeSummaryCache.get(botId);
     const rolePrompt = ctx.rolePromptFor(botId, codeAgent);
+    const uiPrompt = codeOnly ? undefined : OPENUI_PROMPT;
     const registry = skillRegistry ?? ctx.skills.registryFor(workspaceEnv);
     // options 里没给显式列表时，按作者过滤自建技能，避免其他 Bot 继承别人的人格化流程。
     const effectiveSkills =
@@ -459,6 +474,7 @@ export function createRuntime(ctx: RuntimeCtx, options: RuntimeOptions): AgentRu
       knowledgeSummary,
       vaultTools: true,
       rolePrompt,
+      uiPrompt,
       vaultResolver: async (binding, context) =>
         await ctx.resolveVaultForBot(botId, binding, context),
       extraTools: [
@@ -498,6 +514,7 @@ export function createRuntime(ctx: RuntimeCtx, options: RuntimeOptions): AgentRu
         memory,
         knowledgeSummary,
         rolePrompt,
+        uiPrompt,
         skillMenu,
         skillAuthoring: !codeOnly,
         connectorHint,

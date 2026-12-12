@@ -114,9 +114,9 @@ export function App() {
   const [activeArtifactKey, setActiveArtifactKey] = useState<string | null>(null);
   // 面板默认展示产物清单，只有点具体文件时才打开预览 Tab
   const [artifactListView, setArtifactListView] = useState(false);
-  // 右侧工作区多标签面板：宽屏默认展开，窄屏保持收起
-  const [workspaceMode, setWorkspaceMode] = useState(() => window.innerWidth >= 1100);
-  const [workspaceOpen, setWorkspaceOpen] = useState(() => window.innerWidth >= 1100);
+  // 右侧工作区多标签面板：启动时默认收起，由用户主动打开
+  const [workspaceMode, setWorkspaceMode] = useState(false);
+  const [workspaceOpen, setWorkspaceOpen] = useState(false);
   const [workspaceTabs, setWorkspaceTabs] = useState<WorkspaceTab[]>(INITIAL_WORKSPACE_TABS);
   const [activeWorkspaceTabId, setActiveWorkspaceTabId] = useState<string | null>(null);
   const [workspaceMaximized, setWorkspaceMaximized] = useState(false);

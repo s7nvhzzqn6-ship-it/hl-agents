@@ -49,7 +49,13 @@ import {
   type BotPresence,
   type PendingAttachment,
 } from "./helpers.ts";
-import { OpenUIBlock, OpenUIStreamingContext, ToolDataBlock } from "./openui-showcase.tsx";
+import {
+  markdownTablesToOpenUI,
+  openuiDataLibrary,
+  OpenUIBlock,
+  OpenUIStreamingContext,
+  ToolDataBlock,
+} from "./openui-showcase.tsx";
 
 /** 回复正文中的工作区图片/视频：像文章插图一样嵌在文字中间 */
 function InlineMedia({
@@ -166,7 +172,13 @@ const MarkdownPre: NonNullable<Components["pre"]> = ({ node: _node, children, ..
       isValidElement<{ className?: string; children?: ReactNode }>(child) &&
       /language-openui\b/.test(child.props.className ?? ""),
   );
-  if (openui) return <OpenUIBlock code={codeBlockText(openui.props.children)} />;
+  if (openui) {
+    const source = codeBlockText(openui.props.children);
+    if (/\broot\s*=\s*DataTable\s*\(/.test(source)) {
+      return <OpenUIBlock code={source} library={openuiDataLibrary} label="OpenUI 数据列表" />;
+    }
+    return <OpenUIBlock code={source} />;
+  }
   return <CodeBlock preProps={preProps}>{children}</CodeBlock>;
 };
 
@@ -188,6 +200,7 @@ const MarkdownBody = memo(function MarkdownBody({
   streaming?: boolean;
 }) {
   if (!text) return null;
+  const source = markdownTablesToOpenUI(text);
   return (
     <OpenUIStreamingContext.Provider value={streaming}>
       <div className={className}>
@@ -198,7 +211,7 @@ const MarkdownBody = memo(function MarkdownBody({
             : {})}
           components={markdownComponentsFor(botId)}
         >
-          {text}
+          {source}
         </ReactMarkdown>
       </div>
     </OpenUIStreamingContext.Provider>

@@ -10,6 +10,31 @@ export {
   normalizeBrowserUrl,
   type BrowserControl,
 } from "./browser-ui.ts";
+export {
+  createBrowserRuntime,
+  browserAuditEvent,
+  type BrowserRuntime,
+  type BrowserRuntimeAdapter,
+} from "../browser-runtime.ts";
+export type {
+  BrowserAuditEvent,
+  BrowserEvent,
+  BrowserHandoffResult,
+  BrowserPageOpenInput,
+  BrowserPageView,
+  BrowserRisk,
+  BrowserRuntimeContext,
+  BrowserRuntimePolicy,
+  BrowserScriptRequest,
+  BrowserScriptResult,
+  BrowserSnapshotOptions,
+  BrowserSnapshotRef,
+  BrowserSnapshotView,
+  BrowserSpaceCreateInput,
+  BrowserSpaceStatus,
+  BrowserSpaceView,
+  BrowserStorageState,
+} from "@hl/protocol";
 export { createWebSearchTool } from "./web-search.ts";
 export { createWorkspaceSearchTool } from "./workspace-search.ts";
 export { createImageGenerateTool } from "./image-generate.ts";

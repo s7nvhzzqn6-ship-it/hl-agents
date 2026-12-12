@@ -2068,3 +2068,5 @@ export interface LearningView {
   audit: LearningAuditView[];
   deadLetters: LearningDeadLetterView[];
 }
+
+export * from "./browser.ts";

@@ -20,8 +20,10 @@ export type {
 } from "./connectors/index.ts";
 export {
   createBashTool,
+  createBrowserRuntime,
   createBrowserTool,
   createBrowserUiTools,
+  browserAuditEvent,
   normalizeBrowserUrl,
   createEditTool,
   createImageGenerateTool,
@@ -74,7 +76,28 @@ export type {
   SkillRoot,
   SkillToolsOptions,
 } from "./skills/index.ts";
-export type { BrowserControl } from "./tools/index.ts";
+export type {
+  BrowserControl,
+  BrowserRuntime,
+  BrowserRuntimeAdapter,
+  BrowserRuntimeContext,
+  BrowserRuntimePolicy,
+  BrowserRisk,
+  BrowserAuditEvent,
+  BrowserEvent,
+  BrowserHandoffResult,
+  BrowserPageOpenInput,
+  BrowserPageView,
+  BrowserScriptRequest,
+  BrowserScriptResult,
+  BrowserSnapshotOptions,
+  BrowserSnapshotRef,
+  BrowserSnapshotView,
+  BrowserSpaceCreateInput,
+  BrowserSpaceStatus,
+  BrowserSpaceView,
+  BrowserStorageState,
+} from "./tools/index.ts";
 export type {
   VaultBinding,
   VaultRequestContext,

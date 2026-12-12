@@ -56,6 +56,8 @@ export interface HarnessOptions {
   vaultTools?: boolean;
   /** Bot 职责说明；注入 system prompt */
   rolePrompt?: string;
+  /** 回复呈现规则（OpenUI 等）；由宿主按界面能力注入 */
+  uiPrompt?: string;
   /** bash/http 的 vault:// 引用解析；由宿主按 Bot/任务权限决定是否放行 */
   vaultResolver?: VaultResolver;
   /** 测试/内网部署时允许 http_request 访问回环与私有地址 */
@@ -265,6 +267,9 @@ export function buildSystemPromptSections(options: HarnessOptions): PromptSectio
   }
   if (options.connectorHint?.trim()) {
     add("connectors", "## 连接器（connectors）", options.connectorHint.trim().slice(0, 2_000));
+  }
+  if (options.uiPrompt?.trim()) {
+    add("ui", "## 回复呈现（OpenUI）", options.uiPrompt.trim());
   }
   if (options.persona?.trim()) {
     add("persona", "## 你的人格（SOUL.md）", options.persona.trim().slice(0, MAX_PERSONA_CHARS));

@@ -134,47 +134,88 @@ const DataTable = defineComponent({
     columns: z.array(z.string()).describe("列名"),
     rows: z.array(z.array(z.string())).describe("行数据，按列顺序排列"),
   }),
-  component: ({ props }) => (
-    <section className="my-2 overflow-hidden rounded-xl border border-black/[0.08] bg-white shadow-[0_1px_4px_rgba(0,0,0,0.04)]">
-      <header className="flex flex-wrap items-baseline justify-between gap-2 border-b border-black/[0.06] bg-[#fafafa] px-3.5 py-2.5">
-        <h3 className="text-[14px] font-semibold text-zinc-900">{props.title}</h3>
-        {props.description ? (
-          <span className="text-[11.5px] text-zinc-500">{props.description}</span>
-        ) : null}
-      </header>
-      <div className="max-h-[420px] overflow-auto">
-        <table className="w-full min-w-[520px] border-collapse text-left text-[12.5px] leading-5">
-          <thead className="sticky top-0 z-10 bg-white text-[11.5px] uppercase tracking-wide text-zinc-500">
-            <tr>
-              {props.columns.map((column, index) => (
-                <th
-                  key={`${column}-${index}`}
-                  className="whitespace-nowrap border-b border-black/[0.08] px-3 py-2 font-medium"
-                >
-                  {column}
-                </th>
-              ))}
-            </tr>
-          </thead>
-          <tbody>
-            {props.rows.map((row, rowIndex) => (
-              <tr key={rowIndex} className="odd:bg-white even:bg-black/[0.015]">
-                {row.map((cell, cellIndex) => (
-                  <td
-                    key={`${rowIndex}-${cellIndex}`}
-                    className="max-w-[280px] truncate border-b border-black/[0.05] px-3 py-2 text-zinc-700"
-                    title={cell}
+  component: ({ props }) => {
+    const toneOf = (cell: string): "ok" | "warn" | "bad" | undefined => {
+      if (cell.startsWith("✅")) return "ok";
+      if (cell.startsWith("⚠")) return "warn";
+      if (cell.startsWith("❌")) return "bad";
+      return undefined;
+    };
+    const toneClass: Record<"ok" | "warn" | "bad", string> = {
+      ok: "bg-emerald-50 text-emerald-700 ring-emerald-600/15 dark:bg-emerald-950 dark:text-emerald-300 dark:ring-emerald-400/20",
+      warn: "bg-amber-50 text-amber-700 ring-amber-600/15 dark:bg-amber-950 dark:text-amber-300 dark:ring-amber-400/20",
+      bad: "bg-rose-50 text-rose-700 ring-rose-600/15 dark:bg-rose-950 dark:text-rose-300 dark:ring-rose-400/20",
+    };
+    return (
+      <section className="my-3 overflow-hidden rounded-2xl border border-black/[0.07] bg-gradient-to-b from-white to-[#fbfbfc] shadow-[0_14px_36px_-24px_rgba(0,0,0,0.45)] dark:border-white/[0.08] dark:from-zinc-900 dark:to-zinc-950">
+        <header className="flex items-center justify-between gap-3 border-b border-black/[0.06] bg-white/80 px-4 py-2.5 backdrop-blur dark:border-white/[0.08] dark:bg-zinc-900/80">
+          <div className="flex min-w-0 items-center gap-2">
+            <span className="flex h-6 w-6 shrink-0 items-center justify-center rounded-md bg-[#fff1e8] text-[#e2601b] dark:bg-[#e2601b]/15 dark:text-[#ff9a6b]">
+              <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8">
+                <rect x="3" y="4" width="18" height="16" rx="2" />
+                <path d="M3 10h18M9 10v10" />
+              </svg>
+            </span>
+            <div className="min-w-0">
+              <h3 className="truncate text-[14px] font-semibold tracking-tight text-zinc-900 dark:text-zinc-100">{props.title}</h3>
+              {props.description ? (
+                <p className="mt-0.5 truncate text-[11.5px] text-zinc-500 dark:text-zinc-400">{props.description}</p>
+              ) : null}
+            </div>
+          </div>
+          <span className="shrink-0 rounded-full bg-black/[0.04] px-2.5 py-1 text-[11px] font-medium tabular-nums text-zinc-500 dark:bg-white/[0.06] dark:text-zinc-400">
+            {props.rows.length} 行
+          </span>
+        </header>
+        <div className="thin-scroll max-h-[460px] overflow-auto">
+          <table className="w-full min-w-[560px] border-collapse text-left text-[12.5px] leading-5">
+            <thead className="sticky top-0 z-10 bg-[#fafafa]/95 text-[11px] font-semibold uppercase tracking-[0.08em] text-zinc-500 backdrop-blur dark:bg-zinc-900/95 dark:text-zinc-400">
+              <tr>
+                {props.columns.map((column, index) => (
+                  <th
+                    key={`${column}-${index}`}
+                    className={`whitespace-nowrap border-b border-black/[0.07] px-4 py-2 dark:border-white/[0.08] ${
+                      index === 0 ? "w-[24%]" : ""
+                    }`}
                   >
-                    {cellIndex === 0 ? <span className="font-medium text-zinc-900">{cell}</span> : cell}
-                  </td>
+                    {column}
+                  </th>
                 ))}
               </tr>
-            ))}
-          </tbody>
-        </table>
-      </div>
-    </section>
-  ),
+            </thead>
+            <tbody className="divide-y divide-black/[0.05] dark:divide-white/[0.06]">
+              {props.rows.map((row, rowIndex) => (
+                <tr key={rowIndex} className="transition-colors hover:bg-[#fff8f3] dark:hover:bg-white/[0.03]">
+                  {row.map((cell, cellIndex) => {
+                    const tone = toneOf(cell);
+                    return (
+                      <td
+                        key={`${rowIndex}-${cellIndex}`}
+                        className={`max-w-[320px] px-4 py-2 align-top ${
+                          cellIndex === 0
+                            ? "font-medium text-zinc-900 dark:text-zinc-100"
+                            : "text-zinc-700 dark:text-zinc-300"
+                        }`}
+                        title={cell}
+                      >
+                        {tone ? (
+                          <span className={`inline-flex items-center gap-1 rounded-full px-2 py-0.5 text-[11px] font-medium ring-1 ring-inset ${toneClass[tone]}`}>
+                            {cell}
+                          </span>
+                        ) : (
+                          <span className="line-clamp-2 block min-w-0">{cell}</span>
+                        )}
+                      </td>
+                    );
+                  })}
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
+      </section>
+    );
+  },
 });
 
 export const openuiDataLibrary = createLibrary({
@@ -212,9 +253,10 @@ export function ToolDataBlock({ title, data }: { title: string; data: ToolDataVi
 export const openuiShowcasePrompt = openuiShowcaseLibrary.prompt({
   preamble: "你是数据可视化助手。普通回答使用 Markdown；需要可视化时输出 OpenUI Lang。",
   additionalRules: [
-    "只有用户明确要求图表、看板、卡片或可视化展示时才输出 OpenUI Lang。",
+    "只有用户明确要求图表、看板、卡片、表格或可视化展示时才输出 OpenUI Lang；普通回答仍用 Markdown。",
     "OpenUI Lang 必须放在 ```openui 代码块里，代码块前后可以有简短 Markdown 说明。",
-    "只使用 Showcase、MetricTile、ProgressBar、Insight 四个组件。",
+    "看板类输出以 root = Showcase(...) 开始，只用 Showcase、MetricTile、ProgressBar、Insight 四个组件。",
+    "表格 / 清单类输出以 root = DataTable(标题, 说明, [列名...], [[行...], ...]) 开始，不要再输出 Markdown 表格。",
     "不要在代码块外重复输出 OpenUI Lang 源码。",
   ],
   examples: [
@@ -224,8 +266,80 @@ export const openuiShowcasePrompt = openuiShowcaseLibrary.prompt({
       "b1 = ProgressBar(\"移动端\", 78, \"主要增长来源\")",
       "i1 = Insight(\"建议\", \"把预算向高转化时段倾斜\")",
     ].join("\n"),
+    [
+      "root = DataTable(\"样本文件\", \"共 6 条\", [\"文件\", \"类型\", \"大小\"], [[\"http-sample.pcap\", \"HTTP 会话\", \"1,147 B\"], [\"mpls-sample.pcap\", \"MPLS 双层标签\", \"195 B\"]])",
+    ].join("\n"),
   ],
 });
+
+const TABLE_SEPARATOR = /^\s*\|?\s*:?-{3,}:?\s*(?:\|\s*:?-{3,}:?\s*)+\|?\s*$/;
+
+function tableCells(line: string): string[] {
+  return line
+    .trim()
+    .replace(/^\|/, "")
+    .replace(/\|$/, "")
+    .split(/(?<!\\)\|/)
+    .map((cell) =>
+      cell
+        .replace(/\\\|/g, "|")
+        .replace(/`([^`]+)`/g, "$1")
+        .replace(/\*\*([^*]+)\*\*/g, "$1")
+        .replace(/\*([^*]+)\*/g, "$1")
+        .trim(),
+    );
+}
+
+/** 把正文里的 GFM 表格自动转成 OpenUI DataTable；代码块内的表格原样保留。 */
+export function markdownTablesToOpenUI(text: string): string {
+  const lines = text.split("\n");
+  const out: string[] = [];
+  let inFence = false;
+  let index = 0;
+  while (index < lines.length) {
+    const line = lines[index] ?? "";
+    if (/^\s*(```|~~~)/.test(line)) {
+      inFence = !inFence;
+      out.push(line);
+      index += 1;
+      continue;
+    }
+    const separator = lines[index + 1] ?? "";
+    if (
+      !inFence &&
+      line.includes("|") &&
+      TABLE_SEPARATOR.test(separator) &&
+      tableCells(line).length >= 2
+    ) {
+      const columns = tableCells(line);
+      const rows: string[][] = [];
+      let cursor = index + 2;
+      while (cursor < lines.length && (lines[cursor] ?? "").trim().startsWith("|")) {
+        const cells = tableCells(lines[cursor] ?? "");
+        rows.push(columns.map((_, column) => cells[column] ?? ""));
+        cursor += 1;
+      }
+      if (rows.length > 0) {
+        const columnList = columns.map((value) => JSON.stringify(value)).join(", ");
+        const rowList = rows
+          .map((row) => `[${row.map((value) => JSON.stringify(value)).join(", ")}]`)
+          .join(", ");
+        out.push("```openui");
+        out.push(
+          `root = DataTable(${JSON.stringify(`${columns[0]}列表`)}, ${JSON.stringify(
+            `共 ${rows.length} 条`,
+          )}, [${columnList}], [${rowList}])`,
+        );
+        out.push("```");
+        index = cursor;
+        continue;
+      }
+    }
+    out.push(line);
+    index += 1;
+  }
+  return out.join("\n");
+}
 
 /** 聊天正文里的 OpenUI 代码块：实时渲染，保留“查看源码”以便核对模型输出。 */
 export function OpenUIBlock({
@@ -241,6 +355,40 @@ export function OpenUIBlock({
   const [showSource, setShowSource] = useState(false);
   const source = code.trim();
   if (!source) return null;
+  const compact = label === "OpenUI 数据列表";
+  const sourceButton = (
+    <button
+      type="button"
+      onClick={() => setShowSource((value) => !value)}
+      className="rounded px-2 py-0.5 text-[11.5px] text-zinc-500 transition hover:bg-black/[0.04] hover:text-zinc-800 dark:text-zinc-400 dark:hover:bg-white/[0.06]"
+    >
+      {showSource ? "隐藏源码" : "查看源码"}
+    </button>
+  );
+
+  if (compact) {
+    return (
+      <div className="my-3">
+        <Renderer
+          response={source}
+          library={library}
+          isStreaming={isStreaming}
+          onError={() => undefined}
+        />
+        <div className="mt-1.5 flex h-6 items-center justify-between px-1">
+          <span className="text-[11px] text-zinc-400">
+            {isStreaming ? "生成中…" : ""}
+          </span>
+          {sourceButton}
+        </div>
+        {showSource ? (
+          <pre className="mt-2 max-h-72 overflow-auto rounded-xl border border-black/[0.07] bg-white px-3.5 py-3 text-[12px] leading-5 text-zinc-600 dark:border-white/[0.08] dark:bg-zinc-900 dark:text-zinc-300">
+            <code>{source}</code>
+          </pre>
+        ) : null}
+      </div>
+    );
+  }
 
   return (
     <div className="my-3 overflow-hidden rounded-2xl border border-[#ff6b35]/25 bg-[#fffaf7]">

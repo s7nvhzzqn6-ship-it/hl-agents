@@ -18,6 +18,7 @@ import {
   runtimeWorkspace,
   wslDistro,
   type BrowserControl,
+  type BrowserRuntime,
   type SkillAuthor,
 } from "@hl/harness";
 import {
@@ -271,6 +272,8 @@ interface ManagerOptions {
   requireToolApproval?: boolean;
   /** 桌面端浏览器控制入口；Web 端没有该能力 */
   browserControl?: BrowserControl;
+  /** Agent-first 浏览器运行时；提供时优先于 browserControl */
+  browserRuntime?: BrowserRuntime;
   store: ConversationStore;
   settings: SettingsStore;
   registry: BotRegistry;
@@ -369,6 +372,7 @@ export class BotManager {
   private readonly allowBash: boolean;
   private readonly requireToolApproval: boolean;
   readonly browserControl?: BrowserControl;
+  readonly browserRuntime?: BrowserRuntime;
   private readonly store: ConversationStore;
   private readonly settings: SettingsStore;
   private readonly registry: BotRegistry;
@@ -513,6 +517,7 @@ export class BotManager {
     this.allowBash = options.allowBash;
     this.requireToolApproval = options.requireToolApproval === true;
     this.browserControl = options.browserControl;
+    this.browserRuntime = options.browserRuntime;
     this.store = options.store;
     this.settings = options.settings;
     this.registry = options.registry;
