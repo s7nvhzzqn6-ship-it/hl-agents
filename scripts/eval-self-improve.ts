@@ -89,6 +89,7 @@ function trace(overrides: Partial<TurnTrace> = {}): TurnTrace {
     ],
     files: [],
     lessons: [],
+    corrections: [],
     ...overrides,
   };
 }

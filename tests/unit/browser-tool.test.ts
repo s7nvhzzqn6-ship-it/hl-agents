@@ -213,7 +213,7 @@ test("browser UI: tools normalize input and expose tab/wait/act capabilities", a
         selector: "#lang",
         value: "中文",
         secret: false,
-        expectedHost: undefined,
+        expectedOrigin: undefined,
         key: undefined,
         direction: undefined,
         deltaY: undefined,
@@ -286,7 +286,7 @@ test("browser UI: vaultRef injects a form value without exposing the secret", as
     const actCall = calls.find((call) => call.method === "act");
     assert.equal(actCall?.args.value, "super-secret-password");
     assert.equal(actCall?.args.secret, true);
-    assert.equal(actCall?.args.expectedHost, "oa.example.com");
+    assert.equal(actCall?.args.expectedOrigin, "https://oa.example.com");
     assert.equal(actCall?.args.tabId, "t9");
   } finally {
     await rm(workspace, { recursive: true, force: true });
@@ -349,7 +349,6 @@ test("browser UI: screenshot returns the captured image as visual input", async 
         throw new Error(`unexpected method ${method}`);
       },
     });
-    assert.equal(tools.some((entry) => entry.name === "browser_handoff"), false);
     const tool = tools.find((entry) => entry.name === "browser_screenshot")!;
     const result = await tool.run({ tabId: "t1", fullPage: true }, context(workspace));
     assert.equal(result.ok, true);
@@ -357,6 +356,51 @@ test("browser UI: screenshot returns the captured image as visual input", async 
     assert.equal(result.images?.[0]?.url, `data:image/png;base64,${data}`);
     assert.match(result.content, /1280×720/);
     assert.equal(result.meta?.bytes, Buffer.from("fake-png").length);
+  } finally {
+    await rm(workspace, { recursive: true, force: true });
+  }
+});
+
+test("browser UI: handoff waits for the user and reports the result", async () => {
+  const workspace = await mkdtemp(path.join(os.tmpdir(), "hl-browser-handoff-"));
+  const calls: Array<{ method: string; args: Record<string, unknown> }> = [];
+  try {
+    const tool = createBrowserUiTools({
+      async invoke(method: string, args: Record<string, unknown> = {}): Promise<unknown> {
+        calls.push({ method, args });
+        return { ok: true, id: "h1", reason: "用户已确认" };
+      },
+    }).find((entry) => entry.name === "browser_handoff")!;
+    const result = await tool.run({ reason: "请先完成登录" }, context(workspace));
+    assert.equal(result.ok, true);
+    assert.deepEqual(calls, [{ method: "handoff", args: { reason: "请先完成登录" } }]);
+    assert.match(result.content, /用户已确认/);
+    assert.equal(result.meta?.handoffId, "h1");
+  } finally {
+    await rm(workspace, { recursive: true, force: true });
+  }
+});
+
+test("browser UI: handoff timeout and user cancellation are distinguishable", async () => {
+  const workspace = await mkdtemp(path.join(os.tmpdir(), "hl-browser-handoff-fail-"));
+  try {
+    const timedOut = createBrowserUiTools({
+      async invoke(): Promise<unknown> {
+        return { ok: false, id: "h2", reason: "交接超时（5 分钟）" };
+      },
+    }).find((entry) => entry.name === "browser_handoff")!;
+    const timeoutResult = await timedOut.run({}, context(workspace));
+    assert.equal(timeoutResult.ok, false);
+    assert.equal(timeoutResult.error?.code, "BROWSER_HANDOFF_TIMEOUT");
+
+    const cancelled = createBrowserUiTools({
+      async invoke(): Promise<unknown> {
+        return { ok: false, id: "h3", reason: "用户已取消" };
+      },
+    }).find((entry) => entry.name === "browser_handoff")!;
+    const cancelResult = await cancelled.run({}, context(workspace));
+    assert.equal(cancelResult.ok, false);
+    assert.equal(cancelResult.error?.code, "BROWSER_HANDOFF_FAILED");
   } finally {
     await rm(workspace, { recursive: true, force: true });
   }

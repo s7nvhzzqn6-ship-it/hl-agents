@@ -1,4 +1,11 @@
-import { session, shell, WebContentsView, type BrowserWindow, type WebContents } from "electron";
+import {
+  session,
+  shell,
+  WebContentsView,
+  type BrowserWindow,
+  type ProxyConfig,
+  type WebContents,
+} from "electron";
 
 export interface BrowserBounds {
   x: number;
@@ -64,6 +71,41 @@ function isHttpUrl(url: string): boolean {
   } catch {
     return false;
   }
+}
+
+function isLocalOrigin(origin: string): boolean {
+  try {
+    const url = new URL(origin);
+    const host = url.hostname.toLowerCase().replace(/^\[|\]$/g, "");
+    return url.protocol === "http:" && ["localhost", "127.0.0.1", "::1"].includes(host);
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * HL_BROWSER_PROXY：direct（默认，保持原有直连行为）/ system / auto / http(s) 或 socks 代理地址 / Chromium 规则串。
+ * 本地开发地址始终绕过代理。
+ */
+function browserProxyConfig(): ProxyConfig {
+  const raw = (process.env.HL_BROWSER_PROXY ?? "direct").trim();
+  if (!raw || raw.toLowerCase() === "direct") return { mode: "direct" };
+  const extra = process.env.HL_BROWSER_PROXY_BYPASS?.trim();
+  const proxyBypassRules = extra ? `<local>,127.0.0.1,${extra}` : "<local>,127.0.0.1";
+  const lower = raw.toLowerCase();
+  if (lower === "system") return { mode: "system", proxyBypassRules };
+  if (lower === "auto" || lower === "autodetect") return { mode: "auto_detect", proxyBypassRules };
+  if (/[=;]/.test(raw)) return { mode: "fixed_servers", proxyRules: raw, proxyBypassRules };
+  let parsed: URL;
+  try {
+    parsed = new URL(raw);
+  } catch {
+    throw new Error(`HL_BROWSER_PROXY 不是有效地址：${raw}`);
+  }
+  if (!["http:", "https:", "socks4:", "socks5:"].includes(parsed.protocol)) {
+    throw new Error(`HL_BROWSER_PROXY 不支持的协议：${parsed.protocol}`);
+  }
+  return { mode: "fixed_servers", proxyRules: raw, proxyBypassRules };
 }
 
 /** WebContents 自己允许的导航；工具层仍只允许 http/https。 */
@@ -216,10 +258,11 @@ class BrowserController {
     return this.browserSessionRef;
   }
 
-  /** 系统代理会掐断部分站点的连接；内置浏览器统一直连，避免先失败再重试。 */
-  private async ensureDirectProxy(): Promise<void> {
+  /** 默认直连以保持原有行为；HL_BROWSER_PROXY 可切到系统代理或指定代理服务器。 */
+  private async ensureProxyConfigured(): Promise<void> {
     if (!this.proxyReady) {
-      this.proxyReady = this.browserSession.setProxy({ mode: "direct" }).catch((caught: unknown) => {
+      const config = browserProxyConfig();
+      this.proxyReady = this.browserSession.setProxy(config).catch((caught: unknown) => {
         this.proxyReady = null;
         throw caught;
       });
@@ -627,7 +670,7 @@ class BrowserController {
     tab.refSelectors.clear();
     this.pushState();
     try {
-      await this.ensureDirectProxy();
+      await this.ensureProxyConfigured();
       await tab.view.webContents.loadURL(url);
       tab.url = tab.view.webContents.getURL() || url;
     } catch (caught) {
@@ -874,19 +917,25 @@ class BrowserController {
     tabId?: string;
     /** 由保管库解析出的值：允许填入敏感字段，且结果中不回显。 */
     secret?: boolean;
-    /** 注入前复核目标域名，避免解析后标签页已被导航到其它站点。 */
-    expectedHost?: string;
+    /** 注入前复核目标来源（协议+主机+端口），避免解析后标签页已被导航到其它站点。 */
+    expectedOrigin?: string;
   }): Promise<{ ok: boolean; detail: Record<string, unknown>; snapshot: string }> {
     const tab = this.requireTab(input.tabId);
-    if (input.secret && input.expectedHost) {
-      let currentHost = "";
-      try {
-        currentHost = new URL(tab.view.webContents.getURL()).hostname;
-      } catch {
-        currentHost = "";
+    if (input.secret) {
+      if (!input.expectedOrigin || !isHttpUrl(`${input.expectedOrigin}/`)) {
+        throw new Error("缺少有效的凭证注入目标来源，拒绝注入");
       }
-      if (currentHost !== input.expectedHost) {
-        throw new Error(`目标标签页已离开 ${input.expectedHost}，拒绝注入凭证`);
+      let currentOrigin = "";
+      try {
+        currentOrigin = new URL(tab.view.webContents.getURL()).origin;
+      } catch {
+        currentOrigin = "";
+      }
+      if (currentOrigin !== input.expectedOrigin) {
+        throw new Error(`目标标签页已离开 ${input.expectedOrigin}，拒绝注入凭证`);
+      }
+      if (currentOrigin.startsWith("http://") && !isLocalOrigin(currentOrigin)) {
+        throw new Error("拒绝向 http 页面注入凭证，请使用 https 或本地开发地址");
       }
     }
     const object = await this.resolveObject(tab, input.ref, input.selector);

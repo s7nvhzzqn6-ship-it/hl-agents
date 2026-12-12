@@ -44,6 +44,12 @@ type ScreenshotView = {
   height?: number;
 };
 
+type HandoffResultView = {
+  ok?: boolean;
+  id?: string;
+  reason?: string;
+};
+
 const MAX_SCREENSHOT_BYTES = 8 * 1024 * 1024;
 
 function redactText(value: string): string {
@@ -126,7 +132,8 @@ export function createBrowserUiTools(
     args: Record<string, unknown>,
     ctx?: ToolContext,
   ): Promise<T> => {
-    const timeoutMs = method === "wait" ? 40_000 : 30_000;
+    const timeoutMs =
+      method === "handoff" ? 5 * 60_000 + 10_000 : method === "wait" ? 40_000 : 30_000;
     return await new Promise<T>((resolve, reject) => {
       let settled = false;
       const finish = (callback: () => void): void => {
@@ -142,6 +149,10 @@ export function createBrowserUiTools(
       );
       const onAbort = (): void => finish(() => reject(new Error(`${method} 已取消`)));
       ctx?.signal.addEventListener("abort", onAbort, { once: true });
+      if (ctx?.signal.aborted) {
+        onAbort();
+        return;
+      }
       void control.invoke(method, args).then(
         (value) => finish(() => resolve(value as T)),
         (error: unknown) =>
@@ -337,12 +348,21 @@ export function createBrowserUiTools(
           throw new InputError("direction must be up or down");
         }
         let fillValue = value;
-        let expectedHost: string | undefined;
+        let expectedOrigin: string | undefined;
         if (vaultRef) {
           const state = await call<{ url?: string }>("state", { tabId }, ctx);
           const target = state.url ?? "";
-          if (!target) throw new InputError("目标标签页还没有可用地址，无法校验保管库域名");
-          expectedHost = new URL(target).hostname;
+          if (!target) throw new InputError("目标标签页还没有可用地址，无法校验保管库来源");
+          let parsedTarget: URL;
+          try {
+            parsedTarget = new URL(target);
+          } catch {
+            throw new InputError("目标标签页地址无效，无法校验保管库来源");
+          }
+          if (!["http:", "https:"].includes(parsedTarget.protocol)) {
+            throw new InputError("保管库凭证只能注入 http/https 页面");
+          }
+          expectedOrigin = parsedTarget.origin;
           fillValue = await resolveVaultValue(vaultRef, target);
         }
         const result = await call<{
@@ -357,7 +377,7 @@ export function createBrowserUiTools(
             selector,
             value: fillValue,
             secret: Boolean(vaultRef),
-            expectedHost,
+            expectedOrigin,
             key,
             direction,
             deltaY,
@@ -533,5 +553,38 @@ export function createBrowserUiTools(
     },
   };
 
-  return [open, snapshot, screenshot, act, read, observe, wait, tabs];
+  const handoff: Tool = {
+    name: "browser_handoff",
+    risk: "read",
+    idempotent: false,
+    description:
+      "当自动化验证超过3次都无法成功之后，请求用户亲自操作共享浏览器，等待用户确认后继续。",
+    inputSchema: {
+      type: "object",
+      properties: {
+        reason: { type: "string", description: "告诉用户需要做什么，例如“请先完成登录”" },
+      },
+      additionalProperties: false,
+    },
+    async run(raw, ctx: ToolContext): Promise<ToolResult> {
+      try {
+        const input = asObject(raw);
+        const reason = optionalString(input, "reason") ?? "需要人工操作浏览器";
+        const result = await call<HandoffResultView>("handoff", { reason }, ctx);
+        if (result.ok === false) {
+          const detail = result.reason ?? "人工交接未完成";
+          return fail(/超时|timeout/i.test(detail) ? "BROWSER_HANDOFF_TIMEOUT" : "BROWSER_HANDOFF_FAILED", detail);
+        }
+        return okResult(`用户已完成浏览器操作：${result.reason ?? reason}`, {
+          handoffId: result.id ?? "",
+          ok: true,
+        });
+      } catch (error) {
+        const message = error instanceof Error ? error.message : String(error);
+        return fail(/超时|timeout/i.test(message) ? "BROWSER_HANDOFF_TIMEOUT" : "BROWSER_ERROR", message);
+      }
+    },
+  };
+
+  return [open, snapshot, screenshot, act, read, observe, wait, tabs, handoff];
 }
