@@ -18,6 +18,7 @@ import { prepareAttachmentContent } from "./attachment-content.ts";
 import type { DelegationBackfillBook } from "./delegation-backfill.ts";
 import { HttpError } from "./errors.ts";
 import { isCompactCommand } from "./turn-runner.ts";
+import { contextPlanSections } from "../context-plan.ts";
 
 const MAX_INPUT = 32_000;
 const MAX_CLIENT_TURN_ID = 120;
@@ -91,6 +92,7 @@ interface Ctx {
   maybeCompact(
     state: ConversationState,
     force?: boolean,
+    mustKeep?: readonly string[],
   ): Promise<{ before: number; after: number; summaryChars: number } | null>;
   admitTurn(): Promise<void>;
   releaseForegroundSlot(): void;
@@ -561,8 +563,22 @@ export const turnStart = {
     let turn: TurnView | null = null;
     try {
       this.preemptConsolidation(state);
+      // 消费上一轮模型顺带写下的上下文决策：keep 进摘要器、compact 作为压缩信号，
+      // focus/need 稍后并入本轮动态上下文。消费后清空，避免跨轮重复注入。
+      const plan = state.contextPlan;
+      state.contextPlan = undefined;
+      const planSections = plan ? contextPlanSections(plan) : [];
       await this.maybeCheckpoint(state);
-      await this.maybeCompact(state);
+      // 模型建议的压缩失败不能拖垮本轮（手动 /compact 才需要把错误抛给用户）。
+      if (plan?.compact) {
+        try {
+          await this.maybeCompact(state, true, plan.keep);
+        } catch {
+          // 静默回退：本轮继续，阈值兜底压缩会在后续轮次再试。
+        }
+      } else {
+        await this.maybeCompact(state);
+      }
 
       const now = Date.now();
       let turnId: string;
@@ -663,11 +679,12 @@ export const turnStart = {
       if (lessons.hits.length > 0) state.recallByTurn.set(turnId, lessons.hits);
       if (lessons.rules.length > 0) state.rulesByTurn.set(turnId, lessons.rules);
       if (lessons.preferences.length > 0) state.preferencesByTurn.set(turnId, lessons.preferences);
-      this.refreshRuntimeContext(
-        state,
-        text,
-        lessons.text ? [...prefetched, lessons.text] : prefetched,
-      );
+      const extra = [
+        ...prefetched,
+        ...(lessons.text ? [lessons.text] : []),
+        ...planSections,
+      ];
+      this.refreshRuntimeContext(state, text, extra);
       state.activeRun = this.runTurn(
         state,
         turn,

@@ -196,6 +196,8 @@ export function buildSystemPromptSections(options: HarnessOptions): PromptSectio
         "Use the available tools to inspect and change files.",
         "read before edit; edit requires a unique old_string.",
         "Keep replies concise. After tool results, continue until the task is complete.",
+        "把彼此没有依赖的工具调用放在同一条消息里一次性发出，不要一个一个来：例如同时读多个文件、并行查询不同系统（浏览器 / 技能 / MCP / 邮件 / 知识库）、互不影响的写入，都应在同一批调用里完成。只有后一步依赖前一步结果时才分批发；批量能显著减少往返与耗时。",
+        "上下文由你自己管理：当任务进入新阶段、对话变长、或某些信息后续还要用时，在同一次工具调用里顺带调用 context_manage，写下 focus（当前焦点）、need（下轮要用的事实 key 或历史主题）、keep（压缩时必须保留的要点）；确实需要压缩时把 compact 设为 true。简单任务不必调用，系统也有兜底压缩。",
         "复杂任务（预估 3 步以上、或涉及多个文件 / 系统 / 数据源）必须先建立步骤清单再逐步执行：有 update_plan 工具就用它维护进度（每完成一步更新状态，界面会展示给用户）；没有该工具时改用回复正文里的 3–7 步清单。简单任务（一两句话能答清、单步操作）不要建清单，直接做。",
         "Never claim success without checking the result.",
         "不要为了发现产品能力去读取、抓取或逆向宿主程序、前端 bundle、日志或本地 API；系统提示和工具说明里没有的能力，直接说明限制或询问用户。",

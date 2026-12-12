@@ -135,6 +135,8 @@ import { vaultApi, type VaultApi } from "./manager/vault-api.ts";
 import { skillsApi, type SkillsApi } from "./manager/skills-api.ts";
 import { mcpApi, hasRunningTurn as mcpHasRunningTurn, reloadMcp as mcpReload, type McpApi } from "./manager/mcp-api.ts";
 import { collaborationTools, type CollaborationTools } from "./manager/tools/collaboration-tools.ts";
+import { contextTools, type ContextTools } from "./manager/tools/context-tools.ts";
+import type { ContextPlan } from "./context-plan.ts";
 import { memoryTools, type MemoryTools } from "./manager/tools/memory-tools.ts";
 import { knowledgeTools, type KnowledgeTools } from "./manager/tools/knowledge-tools.ts";
 import { vaultTools, type VaultTools } from "./manager/tools/vault-tools.ts";
@@ -342,6 +344,8 @@ export interface ConversationState {
   rulesByTurn: Map<string, string[]>;
   /** Turn id → 本轮注入的偏好/禁忌；用于效果统计 */
   preferencesByTurn: Map<string, string[]>;
+  /** 模型在上一轮写下的上下文管理决策；下一轮 turn-start 消费后清空 */
+  contextPlan?: ContextPlan;
 }
 
 /** 排队等待执行的新任务。attachments 已上传完毕，attachmentContent 已预处理。 */
@@ -2748,6 +2752,7 @@ export class BotManager {
   private async maybeCompact(
     state: ConversationState,
     force = false,
+    mustKeep: readonly string[] = [],
   ): Promise<{ before: number; after: number; summaryChars: number } | null> {
     const before = messagesChars(state.record.messages);
     if (!force && before < Math.floor(state.profile.contextChars * 0.7)) return null;
@@ -2766,6 +2771,7 @@ export class BotManager {
         state.record.summary ?? "",
         plan.head,
         AbortSignal.timeout(60_000),
+        mustKeep,
       );
       state.record.summary = summary;
       state.record.messages = system ? [system, ...plan.tail] : [...plan.tail];
@@ -2925,6 +2931,7 @@ export interface BotManager
     BotLifecycle,
     TurnStart,
     CollaborationTools,
+    ContextTools,
     MemoryTools,
     KnowledgeTools,
     VaultTools,
@@ -2961,6 +2968,7 @@ Object.assign(
   botLifecycle,
   turnStart,
   collaborationTools,
+  contextTools,
   memoryTools,
   knowledgeTools,
   vaultTools,

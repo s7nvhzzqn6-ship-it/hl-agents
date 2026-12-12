@@ -4,6 +4,7 @@ export * from "./session-state.ts";
 export * from "./compact.ts";
 export * from "./facts.ts";
 export * from "./context-cache.ts";
+export * from "./context-plan.ts";
 export * from "./episodes.ts";
 export * from "./learning.ts";
 export * from "./proactive.ts";

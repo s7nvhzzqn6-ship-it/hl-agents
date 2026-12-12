@@ -56,6 +56,7 @@ interface Ctx {
   maybeCompact(
     state: ConversationState,
     force?: boolean,
+    mustKeep?: readonly string[],
   ): Promise<{ before: number; after: number; summaryChars: number } | null>;
   compactCommandEvents(
     state: ConversationState,

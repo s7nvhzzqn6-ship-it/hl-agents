@@ -1,4 +1,5 @@
 import type { Message, Provider } from "@hl/ai";
+import { contextKeepInstruction } from "./context-plan.ts";
 
 export interface CompactionPlan {
   head: Message[];
@@ -94,6 +95,7 @@ export async function summarizeHistory(
   existingSummary: string,
   head: readonly Message[],
   signal?: AbortSignal,
+  mustKeep: readonly string[] = [],
 ): Promise<string> {
   const history = formatForSummary(head);
   if (!history.trim()) return existingSummary;
@@ -107,6 +109,7 @@ export async function summarizeHistory(
         "UPDATE Progress (move completed items from In Progress to Done) and Next Steps. " +
         "Remove items that are no longer relevant."
       : "Create the complete summary from the history above.",
+    contextKeepInstruction(mustKeep),
     "Return only the complete summary, with these exact sections:\n" +
       "## Goal\n## Constraints & Preferences\n## Progress\n### Done\n### In Progress\n### Blocked\n" +
       "## Key Decisions\n## Next Steps\n## Critical Context",

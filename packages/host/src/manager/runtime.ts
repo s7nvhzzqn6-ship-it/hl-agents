@@ -92,6 +92,7 @@ export interface RuntimeCtx {
   drainSteer(botId: string): string[];
   workspaceFileLinkTool(botId: string): Tool;
   collaborationToolsFor(botId: string): Tool[];
+  buildContextTool(botId: string): Tool;
   connectorPackageDefinitions(): ConnectorPackageDefinition[];
   resolveVaultForBot(
     botId: string,
@@ -400,6 +401,7 @@ export function createRuntime(ctx: RuntimeCtx, options: RuntimeOptions): AgentRu
             ...new Set([
               ...enabledTools,
               "workspace_file_link",
+              "context_manage",
               // 计划工具是复杂任务的执行基础设施，与 workspace_file_link 一样常驻，
               // 避免历史 Bot 保存的显式白名单把它静默挡掉（设置页可开关其余工具）。
               PLAN_TOOL_NAME,
@@ -461,6 +463,7 @@ export function createRuntime(ctx: RuntimeCtx, options: RuntimeOptions): AgentRu
         await ctx.resolveVaultForBot(botId, binding, context),
       extraTools: [
         ctx.workspaceFileLinkTool(botId),
+        ctx.buildContextTool(botId),
         ...ctx.collaborationToolsFor(botId),
         ...mcpTools,
         ...codeTools,
