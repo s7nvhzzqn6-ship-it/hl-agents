@@ -1357,8 +1357,9 @@ export class BotManager {
   private async prefetchHistoryFor(
     state: ConversationState,
     query: string,
+    force = false,
   ): Promise<string[]> {
-    if (!HISTORY_CUE.test(query)) return [];
+    if (!force && !HISTORY_CUE.test(query)) return [];
     const search = { query: query.slice(0, 500), limit: 5 };
     const hits = await this.retrievalCache.get(
       `history|${state.record.botId}|${JSON.stringify(search)}`,
@@ -2336,7 +2337,7 @@ export class BotManager {
   }
 
   /** 上下文用量：system 提示词 + 工具 schema + 对话消息，按 Bot 自己的预算计算 */
-  private contextUsageOf(state: ConversationState): ContextUsageView {
+  contextUsageOf(state: ConversationState): ContextUsageView {
     const messages = state.runtime.getMessages();
     const systemMessage = messages[0]?.role === "system" ? messages[0] : undefined;
     const system =
@@ -2775,6 +2776,8 @@ export class BotManager {
       );
       state.record.summary = summary;
       state.record.messages = system ? [system, ...plan.tail] : [...plan.tail];
+      // 记录压缩时的轮次，供模型建议压缩的冷却护栏使用。
+      state.record.lastCompactTurn = state.record.turns.length;
       this.retrievalCache.invalidate();
       // 窗口换了，检查点游标从新窗口重新计数；会话状态本身保留
       state.record.checkpoint = { covered: 0, fired: [] };

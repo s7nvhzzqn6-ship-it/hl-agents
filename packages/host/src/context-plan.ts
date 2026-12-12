@@ -33,3 +33,35 @@ export function contextKeepInstruction(keep: readonly string[]): string {
     keep.map((item) => "- " + item).join("\n")
   );
 }
+
+/** 模型点名要带回来的线索，拼进检索 query，让 need 真正驱动召回。 */
+export function contextNeedQuery(plan: ContextPlan): string {
+  return plan.need.join(" ");
+}
+
+/** 压缩冷却判断所需的运行时状态。 */
+export interface CompactGuardInput {
+  /** 当前轮次（turns.length） */
+  turn: number;
+  /** 上次压缩时的轮次；从未压缩为 undefined */
+  lastCompactTurn?: number;
+  /** 当前上下文占用比例 0–1 */
+  ratio: number;
+}
+
+/**
+ * 模型建议压缩时，只有满足护栏才 honor，防止它一点风吹草动就强制压缩、把对话压没：
+ * 1. 距上次压缩至少 3 轮；
+ * 2. 上下文占用达到软阈值 40%（太短就压缩没有意义，还会丢信息）。
+ */
+export const COMPACT_COOLDOWN_TURNS = 3;
+export const COMPACT_SOFT_RATIO = 0.4;
+
+export function shouldHonorCompact(plan: ContextPlan, state: CompactGuardInput): boolean {
+  if (!plan.compact) return false;
+  const since = state.lastCompactTurn === undefined
+    ? state.turn
+    : state.turn - state.lastCompactTurn;
+  if (since < COMPACT_COOLDOWN_TURNS) return false;
+  return state.ratio >= COMPACT_SOFT_RATIO;
+}

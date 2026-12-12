@@ -18,7 +18,7 @@ import { prepareAttachmentContent } from "./attachment-content.ts";
 import type { DelegationBackfillBook } from "./delegation-backfill.ts";
 import { HttpError } from "./errors.ts";
 import { isCompactCommand } from "./turn-runner.ts";
-import { contextPlanSections } from "../context-plan.ts";
+import { contextNeedQuery, contextPlanSections, shouldHonorCompact } from "../context-plan.ts";
 
 const MAX_INPUT = 32_000;
 const MAX_CLIENT_TURN_ID = 120;
@@ -62,7 +62,8 @@ interface Ctx {
   ensureState(botId: string): Promise<ConversationState>;
   normalizeAttachments(botId: string, raw: unknown): Promise<AttachmentView[]>;
   readUpload(botId: string, relative: string): Promise<{ data: Buffer; mime: string }>;
-  prefetchHistoryFor(state: ConversationState, query: string): Promise<string[]>;
+  prefetchHistoryFor(state: ConversationState, query: string, force?: boolean): Promise<string[]>;
+  contextUsageOf(state: ConversationState): { ratio: number };
   prefetchLessonsFor(
     state: ConversationState,
     query: string,
@@ -568,9 +569,18 @@ export const turnStart = {
       const plan = state.contextPlan;
       state.contextPlan = undefined;
       const planSections = plan ? contextPlanSections(plan) : [];
+      const needQuery = plan ? contextNeedQuery(plan) : "";
       await this.maybeCheckpoint(state);
-      // 模型建议的压缩失败不能拖垮本轮（手动 /compact 才需要把错误抛给用户）。
-      if (plan?.compact) {
+      // 模型建议的压缩要过护栏（冷却轮数 + 上下文占比），防止过度压缩；
+      // 失败不能拖垮本轮（手动 /compact 才需要把错误抛给用户）。
+      const honorCompact =
+        plan !== undefined &&
+        shouldHonorCompact(plan, {
+          turn: state.record.turns.length,
+          lastCompactTurn: state.record.lastCompactTurn,
+          ratio: this.contextUsageOf(state).ratio,
+        });
+      if (honorCompact && plan) {
         try {
           await this.maybeCompact(state, true, plan.keep);
         } catch {
@@ -669,7 +679,9 @@ export const turnStart = {
         }));
       }
 
-      const prefetched = await this.prefetchHistoryFor(state, text);
+      // 模型点名的 need 强制触发历史检索，让“下轮带什么”不只是提示词，而是真正召回。
+      const historyQuery = needQuery ? `${text} ${needQuery}` : text;
+      const prefetched = await this.prefetchHistoryFor(state, historyQuery, needQuery.length > 0);
       const lessons = await this.prefetchLessonsFor(state, text).catch(() => ({
         text: "",
         hits: [] as LearningRecallHit[],

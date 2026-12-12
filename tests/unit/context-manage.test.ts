@@ -2,7 +2,11 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import {
   contextKeepInstruction,
+  contextNeedQuery,
   contextPlanSections,
+  shouldHonorCompact,
+  COMPACT_COOLDOWN_TURNS,
+  COMPACT_SOFT_RATIO,
   type ContextPlan,
 } from "@hl/host";
 import { contextTools } from "../../packages/host/src/manager/tools/context-tools.ts";
@@ -33,6 +37,70 @@ test("context keep instruction is empty when nothing to keep", () => {
   assert.match(text, /preserve these points verbatim/);
   assert.match(text, /- OA 地址/);
   assert.match(text, /- 列名约定/);
+});
+
+test("compact suggestion passes the cooldown and soft-ratio guard", () => {
+  const plan: ContextPlan = {
+    focus: "",
+    need: [],
+    keep: [],
+    compact: true,
+  };
+  // 未压缩过：turn 达到冷却轮数且占比够，honor
+  assert.equal(
+    shouldHonorCompact(plan, {
+      turn: COMPACT_COOLDOWN_TURNS,
+      lastCompactTurn: undefined,
+      ratio: COMPACT_SOFT_RATIO,
+    }),
+    true,
+  );
+  // 距上次压缩太近：拒绝
+  assert.equal(
+    shouldHonorCompact(plan, {
+      turn: 2,
+      lastCompactTurn: 1,
+      ratio: 0.9,
+    }),
+    false,
+  );
+  // 上下文太短：拒绝
+  assert.equal(
+    shouldHonorCompact(plan, {
+      turn: 10,
+      lastCompactTurn: 1,
+      ratio: COMPACT_SOFT_RATIO - 0.01,
+    }),
+    false,
+  );
+  // 冷却已过且占比够：honor
+  assert.equal(
+    shouldHonorCompact(plan, {
+      turn: 1 + COMPACT_COOLDOWN_TURNS,
+      lastCompactTurn: 1,
+      ratio: 0.8,
+    }),
+    true,
+  );
+  // 模型没建议压缩：一律拒绝
+  assert.equal(
+    shouldHonorCompact({ ...plan, compact: false }, { turn: 10, ratio: 0.9 }),
+    false,
+  );
+});
+
+test("context need becomes a retrieval query", () => {
+  const plan: ContextPlan = {
+    focus: "",
+    need: ["上周报表", "vault:oa"],
+    keep: [],
+    compact: false,
+  };
+  assert.equal(contextNeedQuery(plan), "上周报表 vault:oa");
+  assert.equal(
+    contextNeedQuery({ focus: "", need: [], keep: [], compact: false }),
+    "",
+  );
 });
 
 test("context_manage tool writes a bounded plan into state and rejects empty input", async () => {
