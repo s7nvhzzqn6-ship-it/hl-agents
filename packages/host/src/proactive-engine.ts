@@ -12,6 +12,7 @@ import { formatSessionState, isEmptySessionState, type SessionState } from "./se
 import type { ModelEntry } from "./settings.ts";
 import type { ConsolidationItem } from "./consolidation.ts";
 import type { ConversationState } from "./manager.ts";
+import { DEFAULT_PROACTIVE_CONFIG } from "./proactive.ts";
 import type {
   ProactiveDraft,
   ProactiveSource,
@@ -265,7 +266,9 @@ export async function thinkProactively(
   const signals = await collectProactiveSignals(ctx, state);
   const empty = { drafts: [], tokens: 0, signals: 0, model: "", inputTokens: 0, outputTokens: 0 };
   if (signals.length === 0) return empty;
-  const entry = ctx.modelEntry("");
+  // 外环思考可用独立模型（配置里指定）；空名回退到全局默认，便于用便宜模型跑后台审核。
+  const config = await ctx.proactive.readConfig(state.record.botId).catch(() => null);
+  const entry = ctx.modelEntry(config?.model ?? "");
   const provider = ctx.providerFor(entry);
   let text = "";
   let tokens = 0;
@@ -310,12 +313,7 @@ export async function applyProactiveItem(
   state: ConversationState,
 ): Promise<number> {
   const botId = state.record.botId;
-  const config = await ctx.proactive.readConfig(botId).catch((): ProactiveConfig => ({
-    enabled: true,
-    intervalMinutes: 0,
-    maxPerDay: 4,
-    channels: [{ type: "inbox" }],
-  }));
+  const config = await ctx.proactive.readConfig(botId).catch((): ProactiveConfig => DEFAULT_PROACTIVE_CONFIG);
   if (!config.enabled) return 0;
   if (!(await ctx.proactive.reserve(botId, config.maxPerDay))) {
     ctx.logger?.({ event: "web.proactive.budget", botId });

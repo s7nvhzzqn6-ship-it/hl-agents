@@ -20,6 +20,8 @@ export interface ProactiveConfig {
   maxPerDay: number;
   /** 通知方式；邮件与未来 IM 通过 connector 通道接入 */
   channels: ProactiveChannel[];
+  /** 外环思考使用的模型名；空字符串表示跟随全局默认模型 */
+  model: string;
 }
 
 export const DEFAULT_PROACTIVE_CONFIG: ProactiveConfig = {
@@ -28,6 +30,7 @@ export const DEFAULT_PROACTIVE_CONFIG: ProactiveConfig = {
   intervalMinutes: 0,
   maxPerDay: 4,
   channels: [{ type: "inbox" }],
+  model: "",
 };
 
 export type ProactiveStatus = "pending" | "accepted" | "dismissed";
@@ -138,11 +141,18 @@ export function normalizeProactiveConfig(
         ? -1
         : Math.min(50, Math.max(1, Math.floor(value.maxPerDay)))
       : fallback.maxPerDay;
+  const model =
+    typeof value?.model === "string" &&
+    value.model.trim().length <= 120 &&
+    !/[\r\n]/.test(value.model)
+      ? value.model.trim()
+      : fallback.model;
   return {
     enabled,
     intervalMinutes: interval,
     maxPerDay: max,
     channels: normalizeChannels(value?.channels, fallback.channels),
+    model,
   };
 }
 

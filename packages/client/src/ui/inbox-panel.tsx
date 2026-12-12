@@ -82,6 +82,7 @@ export function InboxPanel({
   const [suggestions, setSuggestions] = useState<Record<string, ProactiveSuggestionView>>({});
   const [proactiveConfig, setProactiveConfig] = useState<ProactiveConfigView | null>(null);
   const [showChannels, setShowChannels] = useState(false);
+  const [modelDraft, setModelDraft] = useState("");
   const [connectorOptions, setConnectorOptions] = useState<
     Array<{ connectorId: string; tool: string; label: string }>
   >([]);
@@ -190,6 +191,7 @@ export function InboxPanel({
     try {
       const loaded = await api.proactive(proactiveBotId);
       setProactiveConfig(loaded.config);
+      setModelDraft(loaded.config.model ?? "");
     } catch {
       setProactiveConfig(null);
     }
@@ -249,6 +251,25 @@ export function InboxPanel({
       try {
         setProactiveConfig(
           await api.updateProactiveConfig(proactiveBotId, { channels: next }),
+        );
+      } catch (err) {
+        const message = err instanceof Error ? err.message : String(err);
+        setError(message);
+        onError?.(message);
+      } finally {
+        setBusy(false);
+      }
+    },
+    [onError, proactiveBotId, proactiveConfig],
+  );
+
+  const saveModel = useCallback(
+    async (model: string) => {
+      if (!proactiveBotId || !proactiveConfig) return;
+      setBusy(true);
+      try {
+        setProactiveConfig(
+          await api.updateProactiveConfig(proactiveBotId, { model }),
         );
       } catch (err) {
         const message = err instanceof Error ? err.message : String(err);
@@ -388,6 +409,23 @@ export function InboxPanel({
             </div>
             <div className="mt-2 text-[11.5px] text-zinc-400">
               当前：{proactiveConfig.channels.length ? proactiveConfig.channels.map(channelLabel).join("、") : "仅保存建议，不通知"}
+            </div>
+            <div className="mt-3 border-t border-black/[0.06] pt-2.5">
+              <label className="mb-1 block text-[11.5px] text-zinc-500">
+                外环思考模型（留空跟随全局默认；可用便宜模型跑后台审核）
+              </label>
+              <input
+                type="text"
+                value={modelDraft}
+                disabled={busy}
+                placeholder="例如 deepseek-flash"
+                onChange={(event) => setModelDraft(event.target.value)}
+                onBlur={() => {
+                  const next = modelDraft.trim();
+                  if (next !== (proactiveConfig.model ?? "")) void saveModel(next);
+                }}
+                className="h-8 w-full rounded-lg border border-black/10 bg-white px-2.5 text-[12px] text-zinc-800 outline-none focus:border-zinc-400 disabled:opacity-40"
+              />
             </div>
           </div>
         ) : null}

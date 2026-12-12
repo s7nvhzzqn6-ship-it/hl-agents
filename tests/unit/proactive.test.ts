@@ -20,17 +20,22 @@ test("proactive config normalizes limits and unlimited budgets", () => {
     intervalMinutes: 0,
     maxPerDay: 4,
     channels: [{ type: "inbox" }],
+    model: "",
   });
   assert.deepEqual(
     normalizeProactiveConfig({ enabled: false, intervalMinutes: 1, maxPerDay: 0 }),
-    { enabled: false, intervalMinutes: 1, maxPerDay: 1, channels: [{ type: "inbox" }] },
+    { enabled: false, intervalMinutes: 1, maxPerDay: 1, channels: [{ type: "inbox" }], model: "" },
   );
   assert.deepEqual(normalizeProactiveConfig({ maxPerDay: -1 }), {
     enabled: true,
     intervalMinutes: 0,
     maxPerDay: -1,
     channels: [{ type: "inbox" }],
+    model: "",
   });
+  // model 被保留并裁剪，非法值回退为空串
+  assert.equal(normalizeProactiveConfig({ model: "  deepseek-flash  " }).model, "deepseek-flash");
+  assert.equal(normalizeProactiveConfig({ model: "bad\nname" }).model, "");
   assert.deepEqual(
     normalizeProactiveConfig({
       channels: [

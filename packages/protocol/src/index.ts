@@ -1228,6 +1228,8 @@ export interface ProactiveConfigView {
   maxPerDay: number;
   /** 通知方式，可多选；邮件与未来 IM 都是 connector 通道 */
   channels: ProactiveChannelView[];
+  /** 外环思考使用的模型名；空字符串表示跟随全局默认模型 */
+  model: string;
 }
 
 export interface ProactiveBudgetView {
