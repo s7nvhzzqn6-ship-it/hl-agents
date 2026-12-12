@@ -6,7 +6,7 @@ import type {
   TurnView,
   WorkspaceEnvironment,
 } from "@hl/protocol";
-import { normalizePlan, summarizePlanArgs } from "@hl/protocol";
+import { normalizePlan, parseToolData, summarizePlanArgs } from "@hl/protocol";
 import type { GrokPhase } from "../bot-avatar.tsx";
 
 export type Connection = "connecting" | "open" | "reconnecting";
@@ -79,6 +79,7 @@ export interface QuickCommand {
 
 export const BUILTIN_QUICK_COMMANDS: QuickCommand[] = [
   { id: "compact", name: "压缩上下文", text: "/compact", builtin: true },
+  { id: "openui", name: "OpenUI 效果展示", text: "/openui", builtin: true },
   { id: "summarize", name: "总结", text: "请总结下面内容的要点：\n", builtin: true },
   { id: "translate", name: "翻译", text: "请把下面的内容翻译成中文：\n", builtin: true },
   { id: "explain", name: "解释", text: "请用通俗的语言解释下面内容：\n", builtin: true },
@@ -293,6 +294,7 @@ export function applyRun(turn: TurnView, event: RunPayload): TurnView {
               state: event.result.ok ? "done" : "error",
               preview: preview(event.result.content),
               errorCode: event.result.error?.code,
+              data: event.result.ok ? parseToolData(event.result.content) : undefined,
             }
           : tool,
       ),

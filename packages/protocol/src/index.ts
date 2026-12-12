@@ -119,6 +119,14 @@ export interface MessageView {
   createdAt: number;
 }
 
+/** 工具结果里可结构化展示的列表数据；宿主与客户端共用，避免快照和实时流解析漂移 */
+export interface ToolDataView {
+  columns: string[];
+  rows: string[][];
+  total: number;
+  truncated: boolean;
+}
+
 export interface ToolView {
   callId: string;
   name: string;
@@ -129,6 +137,8 @@ export interface ToolView {
   preview?: string;
   contentRef?: string;
   errorCode?: string;
+  /** JSON 数组类工具结果（bug 单、清单等），供聊天内结构化列表直接渲染 */
+  data?: ToolDataView;
 }
 
 /** 本轮产出的、可直接下载的工作区文件 */
@@ -210,6 +220,140 @@ export function summarizePlanArgs(name: string, args: string): string | undefine
     return `${done}/${steps.length} 完成 · 进行中：${currentText.trim().slice(0, 60)}`;
   }
   return `${done}/${steps.length} 完成`;
+}
+
+/** 列表展示上限：避免把整份工具输出塞进快照，影响长对话加载速度 */
+const TOOL_DATA_MAX_ROWS = 50;
+const TOOL_DATA_MAX_COLS = 10;
+const TOOL_DATA_MAX_CELL_CHARS = 120;
+const TOOL_DATA_MAX_CONTENT_CHARS = 200_000;
+
+const TOOL_DATA_LABELS: Record<string, string> = {
+  id: "ID",
+  bug_id: "ID",
+  issue_id: "ID",
+  key: "编号",
+  title: "标题",
+  name: "名称",
+  subject: "标题",
+  status: "状态",
+  state: "状态",
+  priority: "优先级",
+  severity: "严重程度",
+  assignee: "负责人",
+  owner: "负责人",
+  reporter: "报告人",
+  created_at: "创建时间",
+  createdAt: "创建时间",
+  updated_at: "更新时间",
+  updatedAt: "更新时间",
+  description: "描述",
+  summary: "摘要",
+  tags: "标签",
+  type: "类型",
+};
+
+function toolDataLabel(key: string): string {
+  return TOOL_DATA_LABELS[key] ?? key.replace(/[_-]+/g, " ").replace(/\b\w/g, (c) => c.toUpperCase());
+}
+
+function toolDataText(value: unknown): string {
+  if (value === null || value === undefined) return "—";
+  if (typeof value === "string") return value.trim().slice(0, TOOL_DATA_MAX_CELL_CHARS) || "—";
+  if (typeof value === "number" || typeof value === "boolean") return String(value);
+  if (Array.isArray(value)) {
+    return value.map(toolDataText).join("、").slice(0, TOOL_DATA_MAX_CELL_CHARS) || "—";
+  }
+  if (typeof value === "object") {
+    const record = value as Record<string, unknown>;
+    for (const key of ["title", "name", "label", "status", "id"]) {
+      if (record[key] !== undefined) return toolDataText(record[key]);
+    }
+    try {
+      return JSON.stringify(value).slice(0, TOOL_DATA_MAX_CELL_CHARS);
+    } catch {
+      return "—";
+    }
+  }
+  return String(value).slice(0, TOOL_DATA_MAX_CELL_CHARS);
+}
+
+function toolDataArray(value: unknown): unknown[] | undefined {
+  if (Array.isArray(value)) return value;
+  if (!value || typeof value !== "object") return undefined;
+  const record = value as Record<string, unknown>;
+  for (const key of ["data", "items", "bugs", "issues", "results", "rows", "records", "list"]) {
+    if (Array.isArray(record[key])) return record[key] as unknown[];
+  }
+  for (const item of Object.values(record)) {
+    if (Array.isArray(item)) return item;
+  }
+  return undefined;
+}
+
+/**
+ * 把工具输出的 JSON 数组解析成可展示的表格数据。
+ * 支持顶层数组，也支持 `{ data: [...] }` / `{ bugs: [...] }` 这类常见包装。
+ */
+export function parseToolData(content: string): ToolDataView | undefined {
+  if (!content || content.length > TOOL_DATA_MAX_CONTENT_CHARS) return undefined;
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(content);
+  } catch {
+    const fenced = /```(?:json)?\s*([\s\S]*?)```/.exec(content);
+    if (!fenced) return undefined;
+    try {
+      parsed = JSON.parse(fenced[1] ?? "");
+    } catch {
+      return undefined;
+    }
+  }
+  const rawRows = toolDataArray(parsed);
+  if (!rawRows || rawRows.length === 0) return undefined;
+
+  const objectRows = rawRows.filter(
+    (row): row is Record<string, unknown> => !!row && typeof row === "object" && !Array.isArray(row),
+  );
+  let columns: string[];
+  let rows: string[][];
+  if (objectRows.length > 0) {
+    const keys: string[] = [];
+    for (const row of objectRows.slice(0, 20)) {
+      for (const key of Object.keys(row)) {
+        if (!keys.includes(key)) keys.push(key);
+        if (keys.length >= TOOL_DATA_MAX_COLS) break;
+      }
+      if (keys.length >= TOOL_DATA_MAX_COLS) break;
+    }
+    if (keys.length === 0) return undefined;
+    columns = keys.map(toolDataLabel);
+    rows = rawRows.slice(0, TOOL_DATA_MAX_ROWS).map((row) => {
+      const record = row && typeof row === "object" && !Array.isArray(row)
+        ? (row as Record<string, unknown>)
+        : {};
+      return keys.map((key) => toolDataText(record[key]));
+    });
+  } else {
+    const width = rawRows.reduce<number>(
+      (max, row) => (Array.isArray(row) ? Math.max(max, row.length) : max),
+      0,
+    );
+    if (width === 0) return undefined;
+    const size = Math.min(width, TOOL_DATA_MAX_COLS);
+    columns = Array.from({ length: size }, (_, index) => `列 ${index + 1}`);
+    rows = rawRows.slice(0, TOOL_DATA_MAX_ROWS).map((row) =>
+      Array.isArray(row)
+        ? row.slice(0, size).map(toolDataText)
+        : Array.from({ length: size }, () => "—"),
+    );
+  }
+  return {
+    columns,
+    rows,
+    total: rawRows.length,
+    truncated: rawRows.length > TOOL_DATA_MAX_ROWS,
+  };
 }
 
 export interface TurnView {

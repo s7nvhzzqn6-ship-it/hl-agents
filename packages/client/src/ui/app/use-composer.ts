@@ -316,8 +316,8 @@ export function useComposer({
       return;
     }
     // 未知斜杠命令只提示，不再当普通消息发给模型，避免整段历史被上游审核拒掉。
-    // /compact、/压缩 是有效命令：交给处理器返回 false 后，作为正常 Turn 发出，
-    // 由服务端执行压缩并把结果作为 Bot 回复写进对话。
+    // /compact、/压缩 与 /openui 系列是有效命令：交给处理器返回 false 后，作为正常 Turn 发出，
+    // 由服务端执行对应命令并把结果作为 Bot 回复写进对话。
     const command = /^\/([^\s/]{1,24})$/.exec(text);
     if (command && ready.length === 0 && onCommand) {
       const handled = await onCommand(command[1]!.toLowerCase());

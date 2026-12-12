@@ -25,6 +25,43 @@ export function isCompactCommand(input: string): boolean {
   return /^\/(compact|压缩)$/.test(input.trim());
 }
 
+/** 整条输入为 OpenUI 演示命令时，直接流式吐出工具 JSON 数组，用于展示数据列表渲染效果。 */
+export function isOpenUIDemoCommand(input: string): boolean {
+  return /^\/(openui|openui-demo|ui-demo|界面演示)$/i.test(input.trim());
+}
+
+const OPENUI_DEMO_BUGS = JSON.stringify([
+  {
+    id: "BUG-1421",
+    title: "登录页偶发 500",
+    status: "待修复",
+    priority: "高",
+    assignee: "张三",
+    createdAt: "2026-12-11",
+  },
+  {
+    id: "BUG-1418",
+    title: "导出报表缺少最后一页",
+    status: "处理中",
+    priority: "中",
+    assignee: "李娜",
+    createdAt: "2026-12-10",
+  },
+  {
+    id: "BUG-1409",
+    title: "移动端筛选器无法折叠",
+    status: "已修复",
+    priority: "低",
+    assignee: "王强",
+    createdAt: "2026-12-08",
+  },
+]);
+
+const OPENUI_DEMO_TEXT = [
+  "已把工具返回的 bug 单渲染成 OpenUI 数据列表。",
+  "每一行都来自工具结果里的 JSON 对象，不是 Markdown 表格，也不是截图。",
+].join("\n");
+
 /** Turn 执行需要的 BotManager 能力；不含准入和 startTurn 入口。 */
 interface Ctx {
   states: Map<string, ConversationState>;
@@ -59,6 +96,10 @@ interface Ctx {
     mustKeep?: readonly string[],
   ): Promise<{ before: number; after: number; summaryChars: number } | null>;
   compactCommandEvents(
+    state: ConversationState,
+    input: string,
+  ): AsyncGenerator<RunEvent>;
+  openuiDemoEvents(
     state: ConversationState,
     input: string,
   ): AsyncGenerator<RunEvent>;
@@ -458,6 +499,28 @@ export const turnRunner = {
     }
   },
 
+  /** OpenUI 演示 Turn：吐出工具返回的 JSON 数组，验证到前端数据列表组件的完整链路。 */
+  async *openuiDemoEvents(
+    this: Ctx,
+    state: ConversationState,
+    input: string,
+  ): AsyncGenerator<RunEvent> {
+    const text = input.trim();
+    state.runtime.appendContextMessage({ role: "user", content: text });
+    state.record.messages.push({ role: "user", content: text });
+    const call = { id: "openui-demo-" + randomUUID(), name: "bug_list", arguments: "{}" };
+    yield { type: "tool_call", call };
+    yield { type: "tool_result", call, result: { ok: true, content: OPENUI_DEMO_BUGS } };
+    let offset = 0;
+    while (offset < OPENUI_DEMO_TEXT.length) {
+      const size = 32;
+      yield { type: "text", delta: OPENUI_DEMO_TEXT.slice(offset, offset + size) };
+      offset += size;
+      await new Promise((resolve) => setTimeout(resolve, 12));
+    }
+    yield { type: "done", stopReason: "end" };
+  },
+
   async runTurn(
     this: Ctx,
     state: ConversationState,
@@ -471,7 +534,9 @@ export const turnRunner = {
     try {
       const events = isCompactCommand(input)
         ? this.compactCommandEvents(state, input)
-        : state.runtime.run(input, controller.signal, images);
+        : isOpenUIDemoCommand(input)
+          ? this.openuiDemoEvents(state, input)
+          : state.runtime.run(input, controller.signal, images);
       for await (const event of events) {
         if (event.type === "tool_result" && event.result.content) {
           await this.store

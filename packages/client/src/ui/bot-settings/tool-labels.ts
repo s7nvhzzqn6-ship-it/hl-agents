@@ -16,6 +16,8 @@ export const TOOL_LABELS_CLIENT: Record<string, string> = {
   note_write: "写入私有笔记",
   note_read: "读取私有笔记",
   note_list: "列出私有笔记",
+  bug_list: "Bug 单列表",
+  issue_list: "问题列表",
   bot_delegate: "委派其他 Bot",
   bot_list: "列出 Bot",
   bot_create: "创建 Bot",

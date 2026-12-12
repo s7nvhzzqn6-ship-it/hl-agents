@@ -35,10 +35,11 @@ export default defineConfig({
     emptyOutDir: true,
     rollupOptions: {
       output: {
-        // 把 Markdown 渲染链路与二维码库拆出去，避免主 chunk 过大
+        // 把 Markdown、OpenUI 渲染链路与二维码库拆出去，避免主 chunk 过大
         manualChunks: (id) => {
           if (!id.includes("node_modules")) return undefined;
           if (id.includes("qrcode")) return "qrcode";
+          if (/@openuidev|\/zod@|\/zod\//.test(id)) return "openui";
           if (/react-markdown|remark-|rehype-|micromark|mdast|hast|unified|highlight\.js/.test(id)) {
             return "markdown";
           }

@@ -70,6 +70,33 @@ pnpm desktop             # Electron 桌面端；有配置时内嵌 host
 
 Web host 的参数见 `pnpm web --help`（`--config`、`--no-bash`、`--lan` 等）；桌面端通过环境变量配置。
 
+## OpenUI 效果展示
+
+聊天框输入 `/openui`（或 `/界面演示`）可以直接播放一段示例：工具返回 bug 单 JSON 数组，前端把它自动渲染成 OpenUI 数据列表，而不是 Markdown 表格或原始 `<pre>`。
+
+工具只要返回以下内容之一，聊天消息里就会出现结构化列表：
+
+```json
+[{ "id": "BUG-1421", "title": "登录页偶发 500", "status": "待修复", "priority": "高" }]
+```
+
+```json
+{ "bugs": [{ "id": "BUG-1421", "title": "登录页偶发 500", "status": "待修复" }] }
+```
+
+也支持 `data`、`items`、`issues`、`results`、`rows`、`records`、`list` 作为数组字段名。列表最多展示 50 行、10 列，单元格过长会截断；原始完整输出仍可在「执行详情 → 查看完整输出」里查看。
+
+模型也可以自己生成自定义面板：在回复里输出 `openui` 代码块，前端会在气泡内渲染成 React 组件。当前展示组件：`Showcase`（根节点）、`MetricTile`、`ProgressBar`、`Insight`：
+
+````openui
+root = Showcase("实时看板", "渠道增长周报", "过去 7 天新增用户与转化率同步提升。", [m1], [b1], [i1])
+m1 = MetricTile("新增用户", "1,284", "+18.6%")
+b1 = ProgressBar("移动端", 78, "主要增长来源")
+i1 = Insight("建议", "把预算向高转化时段倾斜")
+````
+
+想让某个 Bot 自动使用自定义面板，把上述规则和组件说明加入它的 `SOUL.md`；完整提示词由 `packages/client/src/ui/app/openui-showcase.tsx` 中的 `openuiShowcasePrompt` 生成。工具数据列表不需要模型配合，自动生效。
+
 ## Windows
 
 PowerShell 中可直接运行完整栈：

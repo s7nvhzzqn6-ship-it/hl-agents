@@ -355,8 +355,17 @@ export function App() {
       await postTurn(pending);
     },
     onCommand: async (name) => {
-      if (name === "compact" || name === "压缩") return false;
-      setError(`未知命令 /${name}；可用命令：/compact、/压缩`);
+      if (
+        name === "compact" ||
+        name === "压缩" ||
+        name === "openui" ||
+        name === "openui-demo" ||
+        name === "ui-demo" ||
+        name === "界面演示"
+      ) {
+        return false;
+      }
+      setError(`未知命令 /${name}；可用命令：/compact、/压缩、/openui`);
       return true;
     },
   });

@@ -15,6 +15,7 @@ import { formatHexDump, hexRows, inspectPacket, parsePcap } from "../../packages
 import { botIdFromArtifactUrl, cleanAssistantMarkdown, collectArtifacts, resolveWorkspaceMedia } from "../../packages/client/src/ui/app/artifacts.ts";
 import { artifactKind, artifactKindLabel } from "../../packages/client/src/ui/app/artifact-kinds.ts";
 import { extractOpenFilePaths } from "../../apps/desktop/src/open-file.ts";
+import { parseToolData } from "@hl/protocol";
 
 test("mcp overlay: Escape 从草稿、导入、预设再到详情", () => {
   const none = { draft: false, importOpen: false, catalogOpen: false, detail: false };
@@ -330,4 +331,28 @@ test("ui markdown: 清理 workspace_file_link 占位文本但保留代码块内�
   assert.doesNotMatch(cleaned.split("```python")[0], /workspace_file_link 生成中/);
   assert.match(cleaned, /```python\n\[下载 x\.py\]\(workspace_file_link 生成中\)\n```/);
   assert.match(cleaned, /\/api\/bots\/demo\/workspace\/file\?path=math_demo\.py/);
+});
+
+test("ui tool data: 顶层 JSON 数组生成可展示列与行", () => {
+  const data = parseToolData(
+    JSON.stringify([
+      { id: "BUG-1", title: "登录报错", status: "待修复", priority: "高" },
+      { id: "BUG-2", title: "导出失败", status: "处理中", priority: "中" },
+    ]),
+  );
+  assert.ok(data);
+  assert.deepEqual(data.columns, ["ID", "标题", "状态", "优先级"]);
+  assert.deepEqual(data.rows[0], ["BUG-1", "登录报错", "待修复", "高"]);
+  assert.equal(data.total, 2);
+  assert.equal(data.truncated, false);
+});
+
+test("ui tool data: 支持 bugs/data 包装对象并忽略普通文本", () => {
+  const wrapped = parseToolData(
+    JSON.stringify({ bugs: [{ bug_id: "BUG-9", title: "筛选器失效", status: "已修复" }] }),
+  );
+  assert.ok(wrapped);
+  assert.deepEqual(wrapped.columns, ["ID", "标题", "状态"]);
+  assert.equal(wrapped.rows[0][0], "BUG-9");
+  assert.equal(parseToolData("工具执行完成"), undefined);
 });

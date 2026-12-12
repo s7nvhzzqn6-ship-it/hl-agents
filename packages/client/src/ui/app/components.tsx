@@ -6,6 +6,7 @@ import {
   useRef,
   useState,
   type ComponentPropsWithoutRef,
+  type ReactElement,
   type ReactNode,
 } from "react";
 import { createPortal } from "react-dom";
@@ -13,7 +14,7 @@ import ReactMarkdown, { type Components } from "react-markdown";
 import rehypeHighlight from "rehype-highlight";
 import remarkGfm from "remark-gfm";
 import type {
-  BotAvatarColor, BotAvatarShape, BotAvatarStyle, BotSummary, PlanView, TurnView, } from "@hl/protocol";
+  BotAvatarColor, BotAvatarShape, BotAvatarStyle, BotSummary, PlanView, ToolDataView, TurnView, } from "@hl/protocol";
 import { api, ApiError } from "../../core/index.ts";
 import { ResizablePanel } from "../dialog-resize.tsx";
 import { AvatarPicker } from "../avatar-picker.tsx";
@@ -48,6 +49,7 @@ import {
   type BotPresence,
   type PendingAttachment,
 } from "./helpers.ts";
+import { OpenUIBlock, OpenUIStreamingContext, ToolDataBlock } from "./openui-showcase.tsx";
 
 /** 回复正文中的工作区图片/视频：像文章插图一样嵌在文字中间 */
 function InlineMedia({
@@ -158,9 +160,15 @@ function CodeBlock({
 }
 
 /** 稳定的组件类型，避免父组件重渲染时把代码块连同复制状态一起重置 */
-const MarkdownPre: NonNullable<Components["pre"]> = ({ node: _node, children, ...preProps }) => (
-  <CodeBlock preProps={preProps}>{children}</CodeBlock>
-);
+const MarkdownPre: NonNullable<Components["pre"]> = ({ node: _node, children, ...preProps }) => {
+  const openui = (Array.isArray(children) ? children : [children]).find(
+    (child): child is ReactElement<{ className?: string; children?: ReactNode }> =>
+      isValidElement<{ className?: string; children?: ReactNode }>(child) &&
+      /language-openui\b/.test(child.props.className ?? ""),
+  );
+  if (openui) return <OpenUIBlock code={codeBlockText(openui.props.children)} />;
+  return <CodeBlock preProps={preProps}>{children}</CodeBlock>;
+};
 
 /**
  * 只依赖正文内容的 Markdown 块。
@@ -171,25 +179,29 @@ const MarkdownBody = memo(function MarkdownBody({
   botId,
   className,
   highlight = false,
+  streaming = false,
 }: {
   text: string;
   botId: string;
   className: string;
   highlight?: boolean;
+  streaming?: boolean;
 }) {
   if (!text) return null;
   return (
-    <div className={className}>
-      <ReactMarkdown
-        remarkPlugins={[remarkGfm]}
-        {...(highlight
-          ? { rehypePlugins: [[rehypeHighlight, { detect: false, ignoreMissing: true }]] }
-          : {})}
-        components={markdownComponentsFor(botId)}
-      >
-        {text}
-      </ReactMarkdown>
-    </div>
+    <OpenUIStreamingContext.Provider value={streaming}>
+      <div className={className}>
+        <ReactMarkdown
+          remarkPlugins={[remarkGfm]}
+          {...(highlight
+            ? { rehypePlugins: [[rehypeHighlight, { detect: false, ignoreMissing: true }]] }
+            : {})}
+          components={markdownComponentsFor(botId)}
+        >
+          {text}
+        </ReactMarkdown>
+      </div>
+    </OpenUIStreamingContext.Provider>
   );
 });
 
@@ -644,6 +656,7 @@ function DelegationThread({
                           text={cleanAssistantMarkdown(replyText)}
                           botId={target.id}
                           className="markdown text-[13px] leading-5 text-zinc-800"
+                          streaming={turn.status === "running"}
                         />
                       ) : (
                         <span className="text-zinc-500">
@@ -695,6 +708,7 @@ function DelegationThread({
                       text={cleanAssistantMarkdown(myReplyText)}
                       botId={currentBot?.id ?? target.id}
                       className="markdown text-[13px] leading-5 text-zinc-800"
+                      streaming={turn.status === "running"}
                     />
                   ) : (
                     turn.status === "running" ? "正在处理…" : "（无回复）"
@@ -1211,6 +1225,7 @@ function TurnBlockView({
               text={replyText}
               botId={turn.forwardedTo ?? turn.botId}
               className="markdown mt-2.5 text-[14px] leading-6 text-zinc-800 [overflow-wrap:anywhere]"
+              streaming={streaming}
             />
           ) : (
             <p className="mt-2.5 text-[14px] leading-6 text-zinc-500">
@@ -1280,12 +1295,26 @@ function TurnBlockView({
 
           {turn.plan && turn.plan.steps.length > 0 ? <PlanBlock plan={turn.plan} /> : null}
 
+          {turn.tools
+            .filter(
+              (tool): tool is TurnView["tools"][number] & { data: ToolDataView } => Boolean(tool.data),
+            )
+            .slice(-2)
+            .map((tool) => (
+              <ToolDataBlock
+                key={tool.callId}
+                title={`${toolLabel(tool.name)} · 数据列表`}
+                data={tool.data}
+              />
+            ))}
+
           {replyText ? (
             <MarkdownBody
               text={replyText}
               botId={turn.botId}
               className="markdown text-[16px] leading-7 text-zinc-900"
               highlight
+              streaming={streaming}
             />
           ) : streaming ? (
             <div className="flex items-center gap-2 py-1 text-[13px] text-zinc-500">
