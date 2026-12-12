@@ -1408,3 +1408,133 @@ button:active:not(:disabled),
 .fixed.inset-0 {
   -webkit-app-region: no-drag;
 }
+
+/* OpenUI 主题 — Quiet Ledger。
+   方向：纸白底、单一靛蓝强调、sentence case、横向分隔。
+   遵循 frontend-design + design-taste：避开暖米+赤陶、近黑+荧光、报纸发丝线、
+   全大写 eyebrow、等宽小标签、统一灰阴影卡片套件；一个焦点、一档圆角、靠边框定层级。 */
+.hl-openui {
+  --hl-bg: #fbfaf8;
+  --hl-surface: #ffffff;
+  --hl-ink: #1c1b1a;
+  --hl-muted: #6b6660;
+  --hl-line: #e9e5df;
+  --hl-line-strong: #d3cdc5;
+  --hl-accent: #1d4ed8;
+  --hl-accent-soft: #eff4ff;
+  --hl-ok: #15803d;
+  --hl-warn: #b45309;
+  --hl-bad: #b91c1c;
+  --hl-sans: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif;
+  --hl-radius: 10px;
+  --openui-border-default: var(--hl-line);
+  --openui-highlight-subtle: var(--hl-surface);
+  --openui-radius-2xl: var(--hl-radius);
+  --openui-radius-3xl: var(--hl-radius);
+  --openui-shadow-m: none;
+}
+.hl-openui-frame {
+  border: 1px solid var(--hl-line);
+  background: var(--hl-surface);
+}
+/* 卡片：边框 + 纸白定义层级，不靠投影；顶部靛蓝短线是唯一强调。 */
+.hl-openui .openui-card-card {
+  border: 1px solid var(--hl-line);
+  border-top: 2px solid var(--hl-accent);
+  border-radius: var(--hl-radius);
+  background: var(--hl-surface);
+  box-shadow: none;
+  padding: 20px;
+}
+.hl-openui .openui-card {
+  gap: 20px;
+}
+.hl-openui .openui-header {
+  padding-bottom: 10px;
+  border-bottom: 1px solid var(--hl-line-strong);
+  color: var(--hl-ink);
+}
+/* 表格：横向分隔、sentence case 表头、舒适行高、数值右对齐。 */
+.hl-openui .openui-table-container {
+  border: 1px solid var(--hl-line);
+  border-radius: var(--hl-radius);
+  background: var(--hl-surface);
+  box-shadow: none;
+  overflow: hidden;
+}
+.hl-openui .openui-table-head {
+  background: var(--hl-bg);
+  border-bottom: 1px solid var(--hl-line-strong) !important;
+}
+.hl-openui .openui-table-head .openui-table-head-label {
+  color: var(--hl-muted);
+  font: 500 12px/1.5 var(--hl-sans);
+  letter-spacing: 0;
+  text-transform: none;
+}
+.hl-openui .openui-table-cell {
+  color: var(--hl-ink);
+  font: 13px/1.6 var(--hl-sans);
+  font-variant-numeric: tabular-nums;
+  white-space: normal;
+}
+.hl-openui .openui-table-row {
+  border-bottom: 1px solid var(--hl-line);
+  transition: background-color 140ms ease-out;
+}
+.hl-openui .openui-table-row:last-child {
+  border-bottom: 0;
+}
+.hl-openui .openui-table-row:hover {
+  background: var(--hl-accent-soft);
+}
+/* 图表：干净纸白，无装饰性网格底纹。 */
+.hl-openui .openui-bar-chart-container,
+.hl-openui .openui-line-chart-container,
+.hl-openui .openui-area-chart-container {
+  border: 1px solid var(--hl-line);
+  border-radius: var(--hl-radius);
+  background: var(--hl-surface);
+  box-shadow: none;
+  padding: 16px;
+}
+/* 状态标签：低饱和语义色。 */
+.hl-openui .openui-tag {
+  border-radius: 6px;
+  font: 600 11.5px/1.4 var(--hl-sans);
+}
+/* KPI 概览卡：与卡片同一视觉语言。 */
+.hl-openui .openui-overview-card {
+  border: 1px solid var(--hl-line);
+  border-top: 2px solid var(--hl-accent);
+  border-radius: var(--hl-radius);
+  background: var(--hl-surface);
+  box-shadow: none;
+}
+.hl-openui button:focus-visible,
+.hl-openui a:focus-visible,
+.hl-openui input:focus-visible {
+  outline: 2px solid var(--hl-accent);
+  outline-offset: 2px;
+}
+:root[data-theme="dark"] .hl-openui {
+  --hl-bg: #14161a;
+  --hl-surface: #1c1f24;
+  --hl-ink: #f2f1ef;
+  --hl-muted: #a8a49e;
+  --hl-line: #2e3239;
+  --hl-line-strong: #414750;
+  --hl-accent: #8ab0ff;
+  --hl-accent-soft: rgba(138, 176, 255, 0.1);
+  --hl-ok: #4ade80;
+  --hl-warn: #fbbf24;
+  --hl-bad: #f87171;
+}
+@media (prefers-reduced-motion: reduce) {
+  .hl-openui *,
+  .hl-openui *::before,
+  .hl-openui *::after {
+    transition-duration: 0.01ms !important;
+    animation-duration: 0.01ms !important;
+  }
+}

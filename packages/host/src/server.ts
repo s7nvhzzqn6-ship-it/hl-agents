@@ -6,9 +6,11 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 import type { Provider } from "@hl/ai";
 import { setGuardRewriteRules, type GuardRewriteRules } from "@hl/ai";
+import { createBrowserRuntime } from "@hl/harness";
 import type { AppConfig, BrowserControl, BrowserRuntime } from "@hl/harness";
 import { Auth } from "./auth.ts";
-import { BotRegistry } from "./bots.ts";
+import { BotRegistry, DEFAULT_BOT_ID } from "./bots.ts";
+import { createHeadlessBrowserControl } from "./browser-runtime-headless.ts";
 import { MemoryStore } from "./memory.ts";
 import { KnowledgeStore } from "./knowledge.ts";
 import { SkillLibrary } from "./skills.ts";
@@ -37,6 +39,11 @@ import { CredentialVault } from "./vault.ts";
 import { applyPendingRestore, createBackup, stageRestore, type BackupRoots } from "./backup.ts";
 
 const DEFAULT_PORT = 8787;
+
+function headlessBrowserEnabled(): boolean {
+  const raw = (process.env.HL_HEADLESS_BROWSER ?? "").toLowerCase();
+  return raw === "1" || raw === "true" || raw === "yes";
+}
 
 export interface WebServerOptions {
   config: AppConfig;
@@ -191,6 +198,15 @@ export async function startWebServer(options: WebServerOptions): Promise<Running
   const lock = new HostLock(dataDir);
   await lock.acquire();
 
+  const headlessBrowser =
+    headlessBrowserEnabled() && !options.browserRuntime && !options.browserControl
+      ? createHeadlessBrowserControl({
+          profileDir: process.env.HL_HEADLESS_BROWSER_PROFILE || undefined,
+        })
+      : null;
+  const browserRuntime =
+    options.browserRuntime ?? (headlessBrowser ? createBrowserRuntime(headlessBrowser.control) : undefined);
+
   let manager: BotManager;
   try {
     manager = new BotManager({
@@ -199,7 +215,7 @@ export async function startWebServer(options: WebServerOptions): Promise<Running
       allowBash: options.allowBash ?? true,
       requireToolApproval: options.requireToolApproval === true,
       browserControl: options.browserControl,
-      browserRuntime: options.browserRuntime,
+      browserRuntime,
       store,
       settings,
       registry,
@@ -246,6 +262,7 @@ export async function startWebServer(options: WebServerOptions): Promise<Running
       publicUrl: options.publicUrl,
       remote: remoteInfo,
       backupRoots: { dataDir, botsDir, skillsDir },
+      browserRuntime,
       version: options.version ?? process.env.HL_VERSION ?? "0.0.0",
       updater: options.updater,
       lan: options.lan,
@@ -296,6 +313,7 @@ export async function startWebServer(options: WebServerOptions): Promise<Running
           server.close(() => resolve());
           server.closeAllConnections();
         });
+        await headlessBrowser?.close();
         await lock.release();
       }
     },
@@ -340,6 +358,7 @@ interface HandlerContext {
   publicUrl?: string;
   remote: () => { enabled: boolean; urls: string[] };
   backupRoots: BackupRoots;
+  browserRuntime?: BrowserRuntime;
   version: string;
   updater?: WebServerOptions["updater"];
   lan?: WebServerOptions["lan"];
@@ -500,6 +519,31 @@ async function routeApi(
   if (method === "GET" && url.pathname === "/api/meta") {
     const meta = ctx.manager.meta();
     sendJson(res, 200, { ...meta, host: { ...meta.host, version: ctx.version } });
+    return;
+  }
+  if (method === "GET" && url.pathname === "/api/browser/spaces") {
+    if (!ctx.browserRuntime) throw new HttpError(404, "NOT_FOUND", "browser runtime is not enabled");
+    const botId = url.searchParams.get("botId") || DEFAULT_BOT_ID;
+    sendJson(res, 200, await ctx.browserRuntime.listSpaces({ botId, turnId: `http-${Date.now()}` }));
+    return;
+  }
+  if (method === "POST" && url.pathname === "/api/browser/invoke") {
+    if (!ctx.browserRuntime) throw new HttpError(404, "NOT_FOUND", "browser runtime is not enabled");
+    const body = await readJson(req, 2_000_000);
+    const browserMethod = String(body.method ?? "");
+    if (!browserMethod) throw new HttpError(400, "INVALID_ARGS", "method is required");
+    const botId = String(body.botId ?? DEFAULT_BOT_ID);
+    const turnId = String(body.turnId ?? `http-${Date.now()}`);
+    const rawArgs = body.args;
+    const args =
+      rawArgs && typeof rawArgs === "object" && !Array.isArray(rawArgs)
+        ? (rawArgs as Record<string, unknown>)
+        : {};
+    const result = await ctx.browserRuntime.invoke(browserMethod, {
+      ...args,
+      caller: { botId, turnId },
+    });
+    sendJson(res, 200, { ok: true, result });
     return;
   }
   if (method === "GET" && url.pathname === "/api/search") {

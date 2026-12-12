@@ -1,4 +1,4 @@
-import { normalizeBrowserUrl } from "@hl/protocol";
+import { normalizeBrowserUrl, type BrowserSpaceView } from "@hl/protocol";
 import { useCallback, useEffect, useRef, useState } from "react";
 import type { BrowserBridge, BrowserBounds, BrowserState } from "./desktop-bridge.ts";
 
@@ -53,6 +53,21 @@ function persistRatio(ratio: number): void {
   }
 }
 
+function spaceStatusLabel(status: BrowserSpaceView["status"]): string {
+  switch (status) {
+    case "idle":
+      return "空闲";
+    case "running":
+      return "运行中";
+    case "waiting_human":
+      return "待接管";
+    case "paused":
+      return "已暂停";
+    case "closed":
+      return "已关闭";
+  }
+}
+
 function displayError(caught: unknown): string {
   const text = caught instanceof Error ? caught.message : String(caught);
   return text
@@ -87,6 +102,7 @@ export function BrowserPanel({
   const ratioRef = useRef(readRatio(reservedWidth));
   const [width, setWidth] = useState<number>(() => widthFromRatio(ratioRef.current, reservedWidth));
   const [state, setState] = useState<BrowserState>(EMPTY_STATE);
+  const [spaces, setSpaces] = useState<BrowserSpaceView[]>([]);
   const [draft, setDraft] = useState("");
   const [editing, setEditing] = useState(false);
   const [handoff, setHandoff] = useState<{ id: string; reason: string } | null>(null);
@@ -122,11 +138,21 @@ export function BrowserPanel({
         if (alive) setError(displayError(caught));
       },
     );
+    void bridge.listSpaces().then(
+      (value) => {
+        if (alive) setSpaces(value);
+      },
+      (caught: unknown) => {
+        if (alive) setError(displayError(caught));
+      },
+    );
     const offState = bridge.onState((value) => setState(value));
+    const offSpaces = bridge.onSpaces((value) => setSpaces(value));
     const offHandoff = bridge.onHandoff((value) => setHandoff(value));
     return () => {
       alive = false;
       offState();
+      offSpaces();
       offHandoff();
       cleanupResizeRef.current();
       void bridge.close();
@@ -225,6 +251,11 @@ export function BrowserPanel({
     runState(() => bridge.navigate(normalized));
   }
 
+  const activeSpace =
+    spaces.find((space) => space.id === state.spaceId) ??
+    spaces.find((space) => space.id === "s-default") ??
+    spaces[0];
+
   return (
     <div
       className={embedded ? "flex h-full w-full min-w-0" : "flex h-full shrink-0 items-stretch"}
@@ -252,6 +283,78 @@ export function BrowserPanel({
         />
       ) : null}
       <section className="flex min-w-0 flex-1 flex-col border-l border-black/[0.08] bg-white text-zinc-900 dark:border-white/[0.08] dark:bg-zinc-900 dark:text-zinc-100">
+        <div className="flex h-9 shrink-0 items-center gap-1 border-b border-black/[0.06] bg-black/[0.015] px-2 dark:border-white/[0.06] dark:bg-white/[0.02]">
+          <span className="shrink-0 text-[10px] font-semibold uppercase tracking-wide text-zinc-400">
+            Space
+          </span>
+          <div className="flex min-w-0 flex-1 items-center gap-1 overflow-x-auto">
+            {spaces.length === 0 ? (
+              <span className="text-[11px] text-zinc-400">暂无任务空间</span>
+            ) : (
+              spaces.map((space) => {
+                const active = space.id === activeSpace?.id;
+                return (
+                  <div
+                    key={space.id}
+                    className={`flex h-6 max-w-[160px] shrink-0 items-center gap-1 rounded px-1.5 text-[11px] ${
+                      active
+                        ? "bg-black/[0.09] text-zinc-900 dark:bg-white/[0.12] dark:text-zinc-50"
+                        : "text-zinc-500 hover:bg-black/[0.04] dark:text-zinc-400 dark:hover:bg-white/[0.06]"
+                    }`}
+                  >
+                    <button
+                      type="button"
+                      title={`${space.id} · ${spaceStatusLabel(space.status)}`}
+                      onClick={() => runState(() => bridge.selectSpace(space.id))}
+                      className="min-w-0 truncate"
+                    >
+                      {space.name || space.id}
+                      <span className="ml-1 text-[10px] text-zinc-400">
+                        {spaceStatusLabel(space.status)}
+                      </span>
+                    </button>
+                    {space.id === "s-default" ? null : (
+                      <button
+                        type="button"
+                        aria-label={`关闭 Space ${space.name || space.id}`}
+                        onClick={() => run(() => bridge.closeSpace(space.id))}
+                        className="text-[12px] opacity-60 hover:opacity-100"
+                      >
+                        ×
+                      </button>
+                    )}
+                  </div>
+                );
+              })
+            )}
+          </div>
+          {activeSpace ? (
+            <>
+              <button
+                type="button"
+                title="我来操作这个 Space"
+                onClick={() => run(() => bridge.takeoverSpace(activeSpace.id))}
+                className="shrink-0 rounded px-2 py-1 text-[11px] text-zinc-600 hover:bg-black/[0.06] dark:text-zinc-300 dark:hover:bg-white/[0.08]"
+              >
+                我来操作
+              </button>
+              <button
+                type="button"
+                title={activeSpace.status === "paused" || activeSpace.status === "waiting_human" ? "继续" : "暂停"}
+                onClick={() =>
+                  run(() =>
+                    activeSpace.status === "paused" || activeSpace.status === "waiting_human"
+                      ? bridge.resumeSpace(activeSpace.id)
+                      : bridge.pauseSpace(activeSpace.id),
+                  )
+                }
+                className="shrink-0 rounded px-2 py-1 text-[11px] text-zinc-600 hover:bg-black/[0.06] dark:text-zinc-300 dark:hover:bg-white/[0.08]"
+              >
+                {activeSpace.status === "paused" || activeSpace.status === "waiting_human" ? "继续" : "暂停"}
+              </button>
+            </>
+          ) : null}
+        </div>
         <header className="flex h-9 shrink-0 items-center gap-1 border-b border-black/[0.06] px-1 dark:border-white/[0.06]">
           <div className="flex min-w-0 flex-1 items-center gap-1 overflow-x-auto">
             {state.tabs.map((tab) => (

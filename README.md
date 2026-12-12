@@ -54,7 +54,7 @@ pnpm desktop             # Electron 桌面端；有配置时内嵌 host
 
 桌面端提供与 Agent 共享的内置浏览器：工作区「浏览器」标签或 Agent 调用 `browser_open` 时显示，用户和 Agent 操作同一组标签页。
 
-工具组包括 `browser`（抓取网页正文）、`browser_open`、`browser_snapshot`、`browser_screenshot`、`browser_act`、`browser_read`、`browser_observe`、`browser_wait`、`browser_tabs` 与 `browser_handoff`。`browser_open.vaultRef` 与 `browser_act.vaultRef` 从保管库注入凭据，按完整 origin 复核来源，拒绝明文 http（本地开发地址 `localhost` / `127.0.0.1` / `::1` 除外）。自动化多次失败后可用 `browser_handoff` 请求用户接手。
+工具组包括 `browser`（抓取网页正文）、`browser_open`、`browser_snapshot`、`browser_screenshot`、`browser_act`、`browser_read`、`browser_observe`、`browser_wait`、`browser_tabs`、`browser_handoff`、`browser_script`，以及 `browser_space_create/list/select/close/control`。`browser_open.vaultRef`、`browser_act.vaultRef` 与 `browser_script.vaultRefs` 从保管库注入凭据，按完整 origin 复核来源；脚本里用占位符注入，明文不进入对话。`browser_space_control` 可暂停、继续或请求人工接管 Space，暂停/接管会阻止后续脚本操作。自动化多次失败后可用 `browser_handoff` 请求用户接手。
 
 代理默认直连。需要走系统或自定义代理时，在启动桌面端前设置环境变量：
 
@@ -70,6 +70,28 @@ $env:HL_BROWSER_PROXY = "system"; pnpm desktop
 ```
 
 取值支持 `direct`（默认）、`system`、`auto`、代理 URL（`http` / `https` / `socks4` / `socks5`）以及 Chromium 规则串（如 `http=127.0.0.1:7890;https=127.0.0.1:7890`）。`HL_BROWSER_PROXY_BYPASS` 可追加绕过规则；本地地址默认绕过。下次导航即生效，无需重启。
+
+### 无头浏览器运行时（Web / API）
+
+桌面浏览器依赖 Electron；Web 端或外部程序可通过无头运行时使用同一套 `BrowserRuntime`。默认关闭，显式开启：
+
+```bash
+pnpm exec playwright install chromium
+HL_HEADLESS_BROWSER=1 pnpm web
+```
+
+`HL_HEADLESS_BROWSER_PROFILE` 可指定持久化 profile 目录。无头模式的 Space 使用独立 BrowserContext，创建时复制当前登录态；它不提供可见界面，`browser_handoff` 会明确返回不支持人工交接。
+
+启用后浏览器工具会注册到 Web Bot；外部程序也可以调用 host API（需要认证）：
+
+```bash
+curl -b cookies.txt http://127.0.0.1:8787/api/browser/spaces?botId=main
+curl -b cookies.txt -H 'content-type: application/json' \
+  -d '{"method":"script.run","botId":"main","args":{"script":"return await page.title()"}}' \
+  http://127.0.0.1:8787/api/browser/invoke
+```
+
+`method` 与 `BrowserRuntime` 一致，例如 `space.create`、`page.open`、`snapshot.v2`、`script.run`。
 
 ## 常用命令
 

@@ -1,5 +1,5 @@
 import type { Tool, ToolContext, ToolResult } from "@hl/agent-core";
-import { normalizeBrowserUrl } from "@hl/protocol";
+import { normalizeBrowserUrl, type BrowserSpaceView } from "@hl/protocol";
 import type { VaultResolver } from "./bash.ts";
 import {
   asObject,
@@ -54,6 +54,15 @@ type HandoffResultView = {
   reason?: string;
 };
 
+type ScriptResultView = {
+  ok?: boolean;
+  content?: string;
+  data?: unknown;
+  snapshot?: { version?: number; text?: string };
+  error?: { code?: string; message?: string };
+  meta?: Record<string, unknown>;
+};
+
 const MAX_SCREENSHOT_BYTES = 8 * 1024 * 1024;
 
 function okResult(text: string, meta?: Record<string, unknown>): ToolResult {
@@ -80,6 +89,16 @@ function formatTabs(tabs: BrowserTabView[]): string {
     .map(
       (tab, index) =>
         `${tab.active ? "*" : " "} [${tab.id ?? `t${index + 1}`}] ${tab.title || "新标签页"} — ${tab.url || "about:blank"}`,
+    )
+    .join("\n");
+}
+
+function formatSpaces(spaces: BrowserSpaceView[]): string {
+  if (spaces.length === 0) return "(没有 Space)";
+  return spaces
+    .map(
+      (space, index) =>
+        `${space.id === "s-default" ? "*" : " "} [${index + 1}] ${space.name || space.id} (${space.id}) — ${space.status} — ${space.pageIds.length} 个页面`,
     )
     .join("\n");
 }
@@ -116,8 +135,15 @@ export function createBrowserUiTools(
     args: Record<string, unknown>,
     ctx?: ToolContext,
   ): Promise<T> => {
+    const scriptTimeout = Math.min(310_000, Math.max(10_000, Number(args.timeoutMs ?? 60_000) + 10_000));
     const timeoutMs =
-      method === "handoff" ? 5 * 60_000 + 10_000 : method === "wait" ? 40_000 : 30_000;
+      method === "handoff"
+        ? 5 * 60_000 + 10_000
+        : method === "script.run"
+          ? scriptTimeout
+          : method === "wait"
+            ? 40_000
+            : 30_000;
     return await new Promise<T>((resolve, reject) => {
       let settled = false;
       const finish = (callback: () => void): void => {
@@ -575,5 +601,289 @@ export function createBrowserUiTools(
     },
   };
 
-  return [open, snapshot, screenshot, act, read, observe, wait, tabs, handoff];
+  const script: Tool = {
+    name: "browser_script",
+    risk: "write",
+    idempotent: false,
+    description:
+      "在共享浏览器中一次执行多步脚本。默认在 isolated world 中运行并只能调用 page/browser helpers；evaluate 与 cdp 需显式开启。vaultRefs 解析为占位符，用 page.fillVault(ref, placeholder) 注入，明文不进入脚本。",
+    inputSchema: {
+      type: "object",
+      properties: {
+        script: { type: "string", description: "JavaScript 脚本；可调用 page.click/fill/wait/snapshot 等 helper" },
+        spaceId: { type: "string", description: "可选：目标 Space" },
+        pageId: { type: "string", description: "可选：目标标签页" },
+        timeoutMs: { type: "number", description: "脚本超时，默认 60000，最大 300000" },
+        risk: { type: "string", enum: ["read", "write"], description: "read 时禁止写操作 helper" },
+        allowMainWorld: { type: "boolean", description: "允许进入页面主世界执行；默认 false" },
+        allowCdp: { type: "boolean", description: "允许 page.cdp；默认 false" },
+        cdpMethods: { type: "array", items: { type: "string" }, description: "额外开放的 CDP 方法白名单" },
+        vaultRefs: {
+          type: "array",
+          description: "vault:// 引用；解析后用占位符传给脚本，配合 page.fillVault 使用",
+          items: {
+            type: "object",
+            properties: {
+              ref: { type: "string" },
+              field: { type: "string" },
+            },
+            required: ["ref"],
+            additionalProperties: false,
+          },
+        },
+      },
+      required: ["script"],
+      additionalProperties: false,
+    },
+    async run(raw, ctx: ToolContext): Promise<ToolResult> {
+      let onAbort: (() => void) | undefined;
+      try {
+        const input = asObject(raw);
+        const scriptText = requiredString(input, "script");
+        if (!scriptText.trim()) throw new InputError("script 不能为空");
+        const requested = optionalNumber(input, "timeoutMs");
+        const timeoutMs = Math.min(Math.max(Math.floor(requested ?? 60_000), 1_000), 300_000);
+        const risk = optionalString(input, "risk") ?? "write";
+        if (risk !== "read" && risk !== "write") throw new InputError("risk 只能是 read 或 write");
+        const spaceId = optionalString(input, "spaceId");
+        const pageId = optionalString(input, "pageId");
+        const allowMainWorld = optionalBoolean(input, "allowMainWorld") === true;
+        const allowCdp = optionalBoolean(input, "allowCdp") === true;
+        const cdpMethods = Array.isArray(input.cdpMethods)
+          ? input.cdpMethods.filter((item): item is string => typeof item === "string")
+          : [];
+        const rawRefs = input.vaultRefs;
+        if (rawRefs !== undefined && !Array.isArray(rawRefs)) {
+          throw new InputError("vaultRefs 必须是数组");
+        }
+
+        const state = await call<BrowserStateView>("state", { tabId: pageId }, ctx);
+        const target = state.url ?? "";
+        const vaultValues: Array<{ placeholder: string; value: string }> = [];
+        for (const [index, entry] of (rawRefs ?? []).entries()) {
+          if (!entry || typeof entry !== "object" || Array.isArray(entry)) {
+            throw new InputError("vaultRefs[] 必须是对象");
+          }
+          const ref = requiredString(entry as Record<string, unknown>, "ref");
+          const value = await resolveVaultValue(ref, target);
+          vaultValues.push({ placeholder: `__HL_VAULT_${index}__`, value });
+        }
+
+        const scriptId = `js-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 8)}`;
+        onAbort = (): void => {
+          void control.invoke("script.cancel", { scriptId }).catch(() => undefined);
+        };
+        ctx?.signal.addEventListener("abort", onAbort, { once: true });
+
+        const result = await call<ScriptResultView>(
+          "script.run",
+          {
+            scriptId,
+            script: scriptText,
+            spaceId,
+            pageId,
+            timeoutMs,
+            risk,
+            allowMainWorld,
+            allowCdp,
+            cdpMethods,
+            vaultValues,
+          },
+          ctx,
+        );
+        if (result.ok === false) {
+          const detail = result.error?.message ?? result.content ?? result.error?.code ?? "脚本执行失败";
+          return fail(result.error?.code ?? "BROWSER_SCRIPT_FAILED", detail);
+        }
+
+        const secrets = vaultValues.map((item) => item.value);
+        let dataText = "";
+        if (result.data !== undefined) {
+          try {
+            dataText = JSON.stringify(result.data, null, 2);
+          } catch {
+            dataText = String(result.data);
+          }
+          if (dataText.length > 12_000) dataText = `${dataText.slice(0, 12_000)}\n[truncated]`;
+        }
+        const content = [
+          result.content ?? "脚本执行完成",
+          result.snapshot?.text ? `快照 v${result.snapshot.version ?? 0}：\n${result.snapshot.text}` : "",
+          dataText ? `返回数据：\n${dataText}` : "",
+        ]
+          .filter(Boolean)
+          .join("\n\n");
+        const capped = truncateUtf8(redactSecrets(content, secrets), 16_000);
+        return {
+          ok: true,
+          content: capped.text,
+          truncated: capped.truncated || result.meta?.truncated === true,
+          meta: {
+            scriptId: result.meta?.scriptId ?? scriptId,
+            durationMs: result.meta?.durationMs ?? 0,
+            truncated: capped.truncated || result.meta?.truncated === true,
+            snapshotVersion: result.snapshot?.version,
+            ...(spaceId ? { spaceId } : {}),
+            ...(pageId ? { pageId } : {}),
+          },
+        };
+      } catch (error) {
+        const message = error instanceof Error ? error.message : String(error);
+        const code = /已取消/.test(message) ? "BROWSER_SCRIPT_CANCELLED" : "BROWSER_ERROR";
+        return fail(code, message);
+      } finally {
+        if (onAbort && ctx) ctx.signal.removeEventListener("abort", onAbort);
+      }
+    },
+  };
+
+  const spaceCreate: Tool = {
+    name: "browser_space_create",
+    risk: "write",
+    idempotent: false,
+    description: "创建独立的浏览器任务 Space；Space 隔离页面与焦点，但共享当前浏览器登录态。",
+    inputSchema: {
+      type: "object",
+      properties: {
+        name: { type: "string", description: "Space 名称" },
+        persistent: { type: "boolean", description: "是否保留该 Space；默认临时 Space" },
+      },
+      additionalProperties: false,
+    },
+    async run(raw, ctx: ToolContext): Promise<ToolResult> {
+      try {
+        const input = asObject(raw);
+        const result = await call<BrowserSpaceView>(
+          "space.create",
+          {
+            ...(optionalString(input, "name") ? { name: optionalString(input, "name") } : {}),
+            persistent: optionalBoolean(input, "persistent") === true,
+          },
+          ctx,
+        );
+        return okResult(`已创建 Space ${result.name || result.id}（${result.id}）`, { space: result });
+      } catch (error) {
+        return fail("BROWSER_ERROR", error instanceof Error ? error.message : String(error));
+      }
+    },
+  };
+
+  const spaceList: Tool = {
+    name: "browser_space_list",
+    risk: "read",
+    idempotent: true,
+    description: "列出当前可用的浏览器 Space、状态与页面数量。",
+    inputSchema: { type: "object", properties: {}, additionalProperties: false },
+    async run(_raw, ctx: ToolContext): Promise<ToolResult> {
+      try {
+        const result = await call<BrowserSpaceView[]>("space.list", {}, ctx);
+        return okResult(`Space：\n${formatSpaces(result ?? [])}`, { spaces: result ?? [] });
+      } catch (error) {
+        return fail("BROWSER_ERROR", error instanceof Error ? error.message : String(error));
+      }
+    },
+  };
+
+  const spaceSelect: Tool = {
+    name: "browser_space_select",
+    risk: "write",
+    idempotent: false,
+    description: "切换 Agent 当前操作的浏览器 Space。",
+    inputSchema: {
+      type: "object",
+      properties: { spaceId: { type: "string", description: "目标 Space ID" } },
+      required: ["spaceId"],
+      additionalProperties: false,
+    },
+    async run(raw, ctx: ToolContext): Promise<ToolResult> {
+      try {
+        const input = asObject(raw);
+        const spaceId = requiredString(input, "spaceId");
+        const result = await call<BrowserStateView>("space.select", { spaceId }, ctx);
+        return okResult(`已切换到 Space ${spaceId}\n标题：${result.title ?? ""}`, {
+          spaceId,
+          activeTabId: result.activeTabId ?? "",
+        });
+      } catch (error) {
+        return fail("BROWSER_ERROR", error instanceof Error ? error.message : String(error));
+      }
+    },
+  };
+
+  const spaceClose: Tool = {
+    name: "browser_space_close",
+    risk: "write",
+    idempotent: false,
+    description: "关闭一个非默认浏览器 Space，并释放其页面。",
+    inputSchema: {
+      type: "object",
+      properties: { spaceId: { type: "string", description: "要关闭的 Space ID" } },
+      required: ["spaceId"],
+      additionalProperties: false,
+    },
+    async run(raw, ctx: ToolContext): Promise<ToolResult> {
+      try {
+        const input = asObject(raw);
+        const spaceId = requiredString(input, "spaceId");
+        const result = await call<boolean>("space.close", { spaceId }, ctx);
+        return okResult(result ? `已关闭 Space ${spaceId}` : `Space ${spaceId} 未关闭`, {
+          spaceId,
+          closed: result === true,
+        });
+      } catch (error) {
+        return fail("BROWSER_ERROR", error instanceof Error ? error.message : String(error));
+      }
+    },
+  };
+
+  const spaceControl: Tool = {
+    name: "browser_space_control",
+    risk: "write",
+    idempotent: false,
+    description: "暂停、继续或请求用户接管指定 Space；暂停/接管会阻止后续脚本 helper 继续执行。",
+    inputSchema: {
+      type: "object",
+      properties: {
+        action: { type: "string", enum: ["pause", "resume", "takeover"] },
+        spaceId: { type: "string", description: "目标 Space ID" },
+      },
+      required: ["action", "spaceId"],
+      additionalProperties: false,
+    },
+    async run(raw, ctx: ToolContext): Promise<ToolResult> {
+      try {
+        const input = asObject(raw);
+        const action = requiredString(input, "action");
+        if (!["pause", "resume", "takeover"].includes(action)) {
+          throw new InputError("action 只能是 pause / resume / takeover");
+        }
+        const spaceId = requiredString(input, "spaceId");
+        const result = await call<BrowserSpaceView>(`space.${action}`, { spaceId }, ctx);
+        return okResult(`Space ${spaceId} 已${action === "pause" ? "暂停" : action === "resume" ? "继续" : "进入人工接管"}`, {
+          space: result,
+          action,
+        });
+      } catch (error) {
+        return fail("BROWSER_ERROR", error instanceof Error ? error.message : String(error));
+      }
+    },
+  };
+
+  return [
+    open,
+    snapshot,
+    screenshot,
+    act,
+    read,
+    observe,
+    wait,
+    tabs,
+    handoff,
+    script,
+    spaceCreate,
+    spaceList,
+    spaceSelect,
+    spaceClose,
+    spaceControl,
+  ];
 }

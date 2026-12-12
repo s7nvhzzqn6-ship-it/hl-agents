@@ -76,6 +76,7 @@ test("browser runtime: typed methods map to the planned method names", async () 
   });
 
   await runtime.listSpaces(ctx);
+  await runtime.selectSpace(ctx, "s1");
   await runtime.events(ctx, "s1");
   await runtime.pause(ctx, "s1");
   await runtime.resume(ctx, "s1");
@@ -87,6 +88,7 @@ test("browser runtime: typed methods map to the planned method names", async () 
 
   assert.deepEqual(methods, [
     "space.list",
+    "space.select",
     "events.read",
     "space.pause",
     "space.resume",

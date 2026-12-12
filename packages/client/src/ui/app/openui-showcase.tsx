@@ -396,7 +396,7 @@ export function OpenUIBlock({
 
   if (compact) {
     return (
-      <div className="my-3">
+      <div className="hl-openui my-3">
         <Renderer
           response={source}
           library={resolvedLibrary}
@@ -419,13 +419,13 @@ export function OpenUIBlock({
   }
 
   return (
-    <div className="my-3 overflow-hidden rounded-2xl border border-[#ff6b35]/25 bg-[#fffaf7]">
-      <div className="flex items-center justify-between gap-3 border-b border-[#ff6b35]/15 px-3.5 py-2">
-        <div className="flex items-center gap-2 text-[12px] font-medium text-[#9a3412]">
-          <span className="h-2 w-2 rounded-full bg-[#ff6b35]" />
+    <div className="hl-openui hl-openui-frame my-3 overflow-hidden rounded-xl">
+      <div className="flex items-center justify-between gap-3 border-b border-black/[0.06] px-3.5 py-2 dark:border-white/[0.08]">
+        <div className="flex items-center gap-2 text-[12px] font-semibold tracking-tight text-zinc-800 dark:text-zinc-100">
+          <span className="h-1.5 w-1.5 rounded-full bg-[#1d4ed8]" />
           {label}
           {isStreaming ? (
-            <span className="rounded-full bg-[#ff6b35]/10 px-2 py-0.5 text-[11px] font-normal text-[#c2410c]">
+            <span className="rounded bg-[#1d4ed8]/10 px-2 py-0.5 text-[11px] font-normal text-[#1d4ed8]">
               生成中
             </span>
           ) : null}

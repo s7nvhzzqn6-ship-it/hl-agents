@@ -45,6 +45,13 @@ contextBridge.exposeInMainWorld("hlDesktop", {
     openExternal: (url: string): Promise<boolean> => ipcRenderer.invoke("hl:browser-open-external", url),
     setBounds: (bounds: { x: number; y: number; width: number; height: number }): Promise<boolean> =>
       ipcRenderer.invoke("hl:browser-set-bounds", bounds),
+    listSpaces: (): Promise<unknown> => ipcRenderer.invoke("hl:browser-spaces"),
+    selectSpace: (id: string): Promise<unknown> => ipcRenderer.invoke("hl:browser-space-select", id),
+    pauseSpace: (id: string): Promise<boolean> => ipcRenderer.invoke("hl:browser-space-pause", id),
+    resumeSpace: (id: string): Promise<boolean> => ipcRenderer.invoke("hl:browser-space-resume", id),
+    takeoverSpace: (id: string): Promise<boolean> =>
+      ipcRenderer.invoke("hl:browser-space-takeover", id),
+    closeSpace: (id: string): Promise<boolean> => ipcRenderer.invoke("hl:browser-space-close", id),
     resolveHandoff: (id: string): Promise<boolean> =>
       ipcRenderer.invoke("hl:browser-handoff-resolve", id),
     cancelHandoff: (id?: string): Promise<boolean> =>
@@ -58,6 +65,11 @@ contextBridge.exposeInMainWorld("hlDesktop", {
       const listener = (_event: unknown, state: unknown): void => callback(state);
       ipcRenderer.on("hl:browser-state-changed", listener);
       return () => ipcRenderer.removeListener("hl:browser-state-changed", listener);
+    },
+    onSpaces: (callback: (spaces: unknown) => void): (() => void) => {
+      const listener = (_event: unknown, spaces: unknown): void => callback(spaces);
+      ipcRenderer.on("hl:browser-spaces-changed", listener);
+      return () => ipcRenderer.removeListener("hl:browser-spaces-changed", listener);
     },
     onHandoff: (callback: (handoff: { id: string; reason: string }) => void): (() => void) => {
       const listener = (_event: unknown, handoff: { id: string; reason: string }): void =>

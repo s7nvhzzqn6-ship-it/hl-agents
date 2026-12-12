@@ -64,6 +64,10 @@ export function createBrowserRuntime(control: BrowserControl): BrowserRuntimeAda
       return call("space.list", {}, ctx);
     },
 
+    selectSpace(ctx, spaceId): Promise<BrowserSpaceView> {
+      return call("space.select", { spaceId }, ctx);
+    },
+
     closeSpace(ctx, spaceId): Promise<boolean> {
       return call("space.close", { spaceId }, ctx);
     },

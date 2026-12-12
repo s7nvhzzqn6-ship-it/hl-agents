@@ -1,7 +1,7 @@
 import { existsSync } from "node:fs";
 import path from "node:path";
 import type { Tool } from "@hl/agent-core";
-import type { AppConfig, BrowserControl } from "@hl/harness";
+import type { AppConfig, BrowserControl, BrowserRuntime } from "@hl/harness";
 import { runtimeWorkspace } from "@hl/harness";
 import { providerSupportsImages } from "@hl/protocol";
 import type {
@@ -45,6 +45,7 @@ interface Ctx {
   maxContextChars: number;
   metaHarness: { registry: { list(): Tool[] } };
   browserControl?: BrowserControl;
+  browserRuntime?: BrowserRuntime;
   skills: { wslSupported(): boolean };
   soulCache: Map<string, string>;
   connectorViewsCache: ConnectorView[];
@@ -110,7 +111,7 @@ function availableToolsFor(ctx: Ctx, botId: string): ToolSummary[] {
     { name: "edit", risk: "write", description: "编辑文件（唯一 old_string）" },
     { name: "http_request", risk: "write", description: "受控 HTTP 请求，支持 vaultRefs" },
     { name: "browser", risk: "read", description: "读取网页标题与正文，支持 vaultRefs" },
-    ...(ctx.browserControl
+    ...(ctx.browserControl || ctx.browserRuntime
       ? [
           { name: "browser_open", risk: "read", description: "在右侧浏览器打开网页并生成语义快照" },
           { name: "browser_snapshot", risk: "read", description: "读取当前页面的可交互元素与可见文本" },
@@ -121,6 +122,12 @@ function availableToolsFor(ctx: Ctx, botId: string): ToolSummary[] {
           { name: "browser_wait", risk: "read", description: "等待页面、元素或文本出现后再继续" },
           { name: "browser_tabs", risk: "write", description: "列出、新建、切换和关闭共享浏览器标签页" },
           { name: "browser_handoff", risk: "write", description: "当自动化验证超过3次都无法成功之后，请求用户亲自操作共享浏览器，等待用户确认后继续。" },
+          { name: "browser_script", risk: "write", description: "在共享浏览器中一次执行多步脚本；默认只能调用受控 helper，evaluate/cdp 需显式开启" },
+          { name: "browser_space_create", risk: "write", description: "创建独立的浏览器任务 Space" },
+          { name: "browser_space_list", risk: "read", description: "列出浏览器 Space 与运行状态" },
+          { name: "browser_space_select", risk: "write", description: "切换当前操作的浏览器 Space" },
+          { name: "browser_space_close", risk: "write", description: "关闭非默认浏览器 Space" },
+          { name: "browser_space_control", risk: "write", description: "暂停、继续或请求人工接管 Space" },
         ]
       : []),
     { name: "web_search", risk: "read", description: "联网搜索，返回标题、链接与摘要" },

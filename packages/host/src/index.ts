@@ -1,5 +1,7 @@
 export { startWebServer } from "./server.ts";
 export type { RunningWebServer, WebServerOptions } from "./server.ts";
+export { createHeadlessBrowserControl } from "./browser-runtime-headless.ts";
+export type { HeadlessBrowserHandle, HeadlessBrowserOptions } from "./browser-runtime-headless.ts";
 export * from "./session-state.ts";
 export * from "./compact.ts";
 export * from "./facts.ts";

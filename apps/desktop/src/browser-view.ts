@@ -43,6 +43,7 @@ export interface BrowserState {
   open: boolean;
   tabs: BrowserTabView[];
   activeTabId: string;
+  spaceId?: string;
   error?: string;
 }
 
@@ -230,6 +231,104 @@ function callerOf(args: Record<string, unknown>): { botId?: string; turnId?: str
   };
 }
 
+const SCRIPT_CDP_ALLOWLIST = new Set([
+  "DOM.getDocument",
+  "DOM.querySelectorAll",
+  "DOM.resolveNode",
+  "DOM.getBoxModel",
+  "Page.captureScreenshot",
+  "Page.getFrameTree",
+  "Runtime.evaluate",
+]);
+
+function redactScriptValue(value: unknown, secrets: readonly string[], depth = 0): unknown {
+  if (depth > 8) return "[truncated]";
+  if (typeof value === "string") return redactSecrets(value, secrets);
+  if (Array.isArray(value)) return value.map((item) => redactScriptValue(item, secrets, depth + 1));
+  if (value && typeof value === "object") {
+    return Object.fromEntries(
+      Object.entries(value as Record<string, unknown>).map(([key, item]) => [
+        key,
+        redactScriptValue(item, secrets, depth + 1),
+      ]),
+    );
+  }
+  return value;
+}
+
+function scriptHelperSource(bindingName: string, scriptId: string): string {
+  return `
+(() => {
+  const pending = new Map();
+  let seq = 0;
+  const invoke = (action, payload) => new Promise((resolve, reject) => {
+    const id = ${JSON.stringify(scriptId)} + ':c' + (++seq);
+    pending.set(id, { resolve, reject });
+    ${bindingName}(JSON.stringify({ callId: id, action, payload: payload || {} }));
+  });
+  globalThis.__hlResolve = (id, json) => {
+    const item = pending.get(id);
+    if (!item) return;
+    pending.delete(id);
+    try { item.resolve(JSON.parse(json)); } catch (error) { item.reject(error); }
+  };
+  globalThis.__hlReject = (id, message) => {
+    const item = pending.get(id);
+    if (!item) return;
+    pending.delete(id);
+    item.reject(new Error(String(message || 'browser helper failed')));
+  };
+  const target = (value) => typeof value === 'string' && /^e\\d+$/.test(value) ? { ref: value } : { selector: String(value) };
+  const page = {
+    goto: (url, opts) => invoke('goto', { url: String(url), ...(opts || {}) }),
+    snapshot: (opts) => invoke('snapshot', opts || {}),
+    read: (opts) => invoke('read', opts || {}),
+    click: (value, opts) => invoke('click', { ...target(value), ...(opts || {}) }),
+    fill: (value, text) => invoke('fill', { ...target(value), value: String(text ?? '') }),
+    fillVault: (value, placeholder) => invoke('fillVault', { ...target(value), placeholder: String(placeholder) }),
+    press: (key, opts) => invoke('press', { key: String(key), ...(opts || {}) }),
+    select: (value, text) => invoke('select', { ...target(value), value: String(text ?? '') }),
+    scroll: (deltaY, opts) => invoke('scroll', { deltaY: Number(deltaY) || 600, ...(opts || {}) }),
+    hover: (value) => invoke('hover', target(value)),
+    wait: (condition) => invoke('wait', condition || {}),
+    capture: (opts) => invoke('capture', opts || {}),
+    evaluate: (expression) => invoke('evaluate', { expression: String(expression) }),
+    cdp: (method, params) => invoke('cdp', { method: String(method), params: params || {} }),
+    title: () => invoke('title', {}),
+    url: () => invoke('url', {}),
+  };
+  const browser = {
+    handoff: (reason) => invoke('handoff', { reason: String(reason || '需要人工操作') }),
+    space: async (idOrName) => {
+      const info = await invoke('space', { space: String(idOrName) });
+      return {
+        id: info.id,
+        open: (url, opts) => invoke('goto', { url: String(url), spaceId: info.id, ...(opts || {}) }),
+        snapshot: (opts) => invoke('snapshot', { spaceId: info.id, ...(opts || {}) }),
+      };
+    },
+  };
+  globalThis.page = page;
+  globalThis.browser = browser;
+})();
+`;
+}
+
+interface ScriptSession {
+  scriptId: string;
+  tabId: string;
+  spaceId: string;
+  timeoutMs: number;
+  executionContextId?: number;
+  bindingName: string;
+  risk: "read" | "write";
+  allowMainWorld: boolean;
+  allowCdp: boolean;
+  cdpMethods: Set<string>;
+  vaultValues: Array<{ placeholder: string; value: string }>;
+  listener: (event: unknown, method: string, params: unknown) => void;
+}
+
 function delay(ms: number): Promise<void> {
   return new Promise((resolve) => setTimeout(resolve, ms));
 }
@@ -275,6 +374,7 @@ class BrowserController {
   private bounds: BrowserBounds = { x: 0, y: 0, width: 0, height: 0 };
   private open = false;
   private snapshotVersion = 0;
+  private scriptSessions = new Map<string, ScriptSession>();
   private pendingHandoff: {
     id: string;
     spaceId: string;
@@ -711,6 +811,7 @@ class BrowserController {
   private pushState(): void {
     const state = this.state();
     this.window?.webContents.send("hl:browser-state-changed", state);
+    this.window?.webContents.send("hl:browser-spaces-changed", this.listSpaces({}));
   }
 
   state(tabId?: string): BrowserState {
@@ -737,6 +838,7 @@ class BrowserController {
           active: item.id === space.activeTabId,
         })),
       activeTabId: space.activeTabId,
+      spaceId: space.id,
       ...(tab?.error ? { error: tab.error } : {}),
     };
   }
@@ -1380,6 +1482,28 @@ class BrowserController {
       .map((space) => this.spaceView(space));
   }
 
+  selectSpace(spaceId: string): BrowserState {
+    this.activateSpace(spaceId);
+    return this.state();
+  }
+
+  pauseSpace(spaceId: string): boolean {
+    this.setSpaceStatus(spaceId, "paused");
+    return true;
+  }
+
+  resumeSpace(spaceId: string): boolean {
+    this.setSpaceStatus(spaceId, "running");
+    return true;
+  }
+
+  takeoverSpace(spaceId: string): boolean {
+    const space = this.activateSpace(spaceId);
+    if (!this.open) this.show();
+    this.setSpaceStatus(space.id, "waiting_human");
+    return true;
+  }
+
   closeSpace(spaceId: string, caller: { botId?: string }): boolean {
     const space = this.spaces.get(spaceId);
     if (!space) throw new Error(`找不到浏览器 Space：${spaceId}`);
@@ -1412,6 +1536,24 @@ class BrowserController {
     return this.spaceView(space);
   }
 
+  private async waitForSpaceRunnable(spaceId: string, timeoutMs: number): Promise<BrowserSpace> {
+    const deadline = Date.now() + timeoutMs;
+    while (Date.now() < deadline) {
+      const space = this.spaces.get(spaceId);
+      if (!space || space.status === "closed") throw new Error(`Space ${spaceId} 已关闭`);
+      if (space.status === "idle" || space.status === "running") {
+        if (space.status === "idle") {
+          space.status = "running";
+          space.updatedAt = Date.now();
+          this.pushState();
+        }
+        return space;
+      }
+      await delay(200);
+    }
+    throw new Error(`Space ${spaceId} 等待继续执行超时`);
+  }
+
   async exportStorage(tabId?: string): Promise<BrowserStorageState> {
     const tab = this.requireTab(tabId);
     const result = await this.send<{ cookies?: Array<Record<string, unknown>> }>(tab, "Storage.getCookies", {});
@@ -1425,6 +1567,371 @@ class BrowserController {
       await this.send(tab, "Storage.setCookies", { cookies });
     }
     return true;
+  }
+
+  private scriptTarget(payload: Record<string, unknown>): { ref?: string; selector?: string } {
+    const raw = payload.ref ?? payload.selector;
+    if (typeof raw !== "string") return {};
+    return /^e\d+$/.test(raw) ? { ref: raw } : { selector: raw };
+  }
+
+  private async answerScriptBinding(
+    tab: BrowserTab,
+    session: ScriptSession,
+    callId: string,
+    ok: boolean,
+    value: unknown,
+  ): Promise<void> {
+    const expression = ok
+      ? `globalThis.__hlResolve(${JSON.stringify(callId)}, ${JSON.stringify(JSON.stringify(value ?? null))})`
+      : `globalThis.__hlReject(${JSON.stringify(callId)}, ${JSON.stringify(String(value ?? "browser helper failed"))})`;
+    await this.send(tab, "Runtime.evaluate", {
+      expression,
+      returnByValue: true,
+      ...(session.executionContextId ? { executionContextId: session.executionContextId } : {}),
+    });
+  }
+
+  private async runScriptHelper(
+    tab: BrowserTab,
+    session: ScriptSession,
+    action: string,
+    payload: Record<string, unknown>,
+  ): Promise<unknown> {
+    await this.waitForSpaceRunnable(session.spaceId, session.timeoutMs);
+    const target = this.scriptTarget(payload);
+    const requireWrite = (): void => {
+      if (session.risk === "read") throw new Error("read 风险脚本禁止写操作");
+    };
+    switch (action) {
+      case "goto": {
+        const url = String(payload.url ?? "");
+        const targetSpaceId = typeof payload.spaceId === "string" ? payload.spaceId : undefined;
+        if (targetSpaceId && targetSpaceId !== tab.spaceId) {
+          const space = this.spaces.get(targetSpaceId);
+          if (!space) throw new Error(`找不到浏览器 Space：${targetSpaceId}`);
+          const targetTab = space.tabs.get(space.activeTabId) ?? tab;
+          await this.navigate(url, targetTab.id);
+          return this.pageView(targetTab);
+        }
+        await this.navigate(url, tab.id);
+        return this.pageView(tab);
+      }
+      case "snapshot":
+        return await this.snapshotV2(tab.id);
+      case "read":
+        return await this.read({
+          ...(typeof payload.selector === "string" ? { selector: payload.selector } : {}),
+          ...(typeof payload.maxChars === "number" ? { maxChars: payload.maxChars } : {}),
+          tabId: tab.id,
+        });
+      case "click":
+        requireWrite();
+        return await this.act({ action: "click", ...target, tabId: tab.id });
+      case "fill":
+        requireWrite();
+        return await this.act({ action: "fill", ...target, value: String(payload.value ?? ""), tabId: tab.id });
+      case "fillVault": {
+        requireWrite();
+        const placeholder = String(payload.placeholder ?? "");
+        const binding = session.vaultValues.find((item) => item.placeholder === placeholder);
+        if (!binding) throw new Error("未知的 vault 占位符");
+        return await this.act({ action: "fill", ...target, value: binding.value, secret: true, tabId: tab.id });
+      }
+      case "press":
+        requireWrite();
+        return await this.act({ action: "press", ...target, key: String(payload.key ?? "Enter"), tabId: tab.id });
+      case "select":
+        requireWrite();
+        return await this.act({ action: "select", ...target, value: String(payload.value ?? ""), tabId: tab.id });
+      case "scroll":
+        requireWrite();
+        return await this.act({
+          action: "scroll",
+          ...(payload.direction === "up" ? { direction: "up" as const } : {}),
+          ...(typeof payload.deltaY === "number" ? { deltaY: payload.deltaY } : {}),
+          tabId: tab.id,
+        });
+      case "hover":
+        requireWrite();
+        return await this.act({ action: "hover", ...target, tabId: tab.id });
+      case "wait":
+        return await this.wait({
+          ...(typeof payload.selector === "string" ? { selector: payload.selector } : {}),
+          ...(typeof payload.text === "string" ? { text: payload.text } : {}),
+          ...(typeof payload.timeoutMs === "number" ? { timeoutMs: payload.timeoutMs } : {}),
+          tabId: tab.id,
+        });
+      case "capture": {
+        const shot = await this.screenshot({
+          tabId: tab.id,
+          fullPage: payload.fullPage === true,
+        });
+        return {
+          width: shot.width,
+          height: shot.height,
+          bytes: Buffer.from(shot.data, "base64").length,
+        };
+      }
+      case "evaluate": {
+        if (!session.allowMainWorld) throw new Error("page.evaluate 需要 allowMainWorld=true");
+        const evaluated = await this.send<{
+          result?: { value?: unknown };
+          exceptionDetails?: { text?: string; exception?: { description?: string } };
+        }>(tab, "Runtime.evaluate", {
+          expression: String(payload.expression ?? ""),
+          awaitPromise: true,
+          returnByValue: true,
+        });
+        if (evaluated.exceptionDetails) {
+          throw new Error(
+            evaluated.exceptionDetails.exception?.description ??
+              evaluated.exceptionDetails.text ??
+              "evaluate 执行失败",
+          );
+        }
+        return evaluated.result?.value ?? null;
+      }
+      case "cdp": {
+        if (!session.allowCdp) throw new Error("page.cdp 需要 allowCdp=true");
+        const method = String(payload.method ?? "");
+        if (!SCRIPT_CDP_ALLOWLIST.has(method) && !session.cdpMethods.has(method)) {
+          throw new Error(`CDP 方法未授权：${method}`);
+        }
+        return await this.send(tab, method, (payload.params ?? {}) as Record<string, unknown>);
+      }
+      case "space": {
+        const wanted = String(payload.space ?? "");
+        const found =
+          this.spaces.get(wanted) ?? [...this.spaces.values()].find((space) => space.name === wanted);
+        if (!found) throw new Error(`找不到浏览器 Space：${wanted}`);
+        this.activateSpace(found.id);
+        return this.spaceView(found);
+      }
+      case "handoff":
+        return await this.handoff(String(payload.reason ?? "需要人工操作"), session.spaceId);
+      case "title":
+        return this.state(tab.id).title;
+      case "url":
+        return this.state(tab.id).url;
+      default:
+        throw new Error(`未知的脚本 helper：${action}`);
+    }
+  }
+
+  async runScript(input: {
+    scriptId?: string;
+    script?: string;
+    spaceId?: string;
+    pageId?: string;
+    timeoutMs?: number;
+    risk?: string;
+    allowMainWorld?: boolean;
+    allowCdp?: boolean;
+    cdpMethods?: string[];
+    vaultValues?: Array<{ placeholder: string; value: string }>;
+  }): Promise<{
+    ok: boolean;
+    content: string;
+    data?: unknown;
+    snapshot?: BrowserSnapshotView;
+    error?: { code: string; message: string };
+    meta?: Record<string, unknown>;
+  }> {
+    const scriptId = String(input.scriptId ?? `js-${Date.now()}`);
+    const scriptText = String(input.script ?? "");
+    const timeoutMs = Math.min(Math.max(Number(input.timeoutMs ?? 60_000) || 60_000, 1_000), 300_000);
+    const risk: "read" | "write" = input.risk === "read" ? "read" : "write";
+    const allowMainWorld = input.allowMainWorld === true;
+    const allowCdp = input.allowCdp === true;
+    const cdpMethods = new Set(
+      Array.isArray(input.cdpMethods) ? input.cdpMethods.filter((item) => typeof item === "string") : [],
+    );
+    const vaultValues = Array.isArray(input.vaultValues)
+      ? input.vaultValues.filter(
+          (item): item is { placeholder: string; value: string } =>
+            Boolean(item && typeof item.placeholder === "string" && typeof item.value === "string"),
+        )
+      : [];
+    let session: ScriptSession | null = null;
+    let timer: NodeJS.Timeout | undefined;
+    try {
+      if (input.spaceId) this.activateSpace(input.spaceId);
+      const tab = input.pageId ? this.requireTab(input.pageId) : this.ensureTab();
+      if (tab.spaceId !== this.currentSpaceId) this.activateSpace(tab.spaceId);
+      await this.waitForSpaceRunnable(tab.spaceId, timeoutMs);
+
+      const frameTree = await this.send<{ frameTree?: { frame?: { id?: string } } }>(
+        tab,
+        "Page.getFrameTree",
+        {},
+      );
+      const frameId = frameTree.frameTree?.frame?.id;
+      let executionContextId: number | undefined;
+      if (!allowMainWorld) {
+        if (!frameId) throw new Error("无法创建 isolated world：找不到主 frame");
+        const world = await this.send<{ executionContextId?: number }>(tab, "Page.createIsolatedWorld", {
+          frameId,
+          worldName: `hl-script-${scriptId}`,
+          grantUniversalAccess: false,
+        });
+        executionContextId = world.executionContextId;
+        if (!executionContextId) throw new Error("无法创建 isolated world：缺少执行上下文");
+      }
+
+      const bindingName = `__hlInvoke_${scriptId.replace(/[^A-Za-z0-9_]/g, "_")}`;
+      await this.send(tab, "Runtime.addBinding", {
+        name: bindingName,
+        ...(executionContextId ? { executionContextId } : {}),
+      });
+
+      const currentSession: ScriptSession = {
+        scriptId,
+        tabId: tab.id,
+        spaceId: tab.spaceId,
+        timeoutMs,
+        executionContextId,
+        bindingName,
+        risk,
+        allowMainWorld,
+        allowCdp,
+        cdpMethods,
+        vaultValues,
+        listener: () => undefined,
+      };
+      currentSession.listener = (_event: unknown, method: string, params: unknown): void => {
+        if (method !== "Runtime.bindingCalled") return;
+        const data = (params ?? {}) as { name?: string; payload?: string };
+        if (data.name !== bindingName || typeof data.payload !== "string") return;
+        let callId = "";
+        let action = "";
+        let payload: Record<string, unknown> = {};
+        try {
+          const decoded = JSON.parse(data.payload) as unknown;
+          const parsed = (Array.isArray(decoded) ? decoded[0] : decoded) as {
+            callId?: string;
+            action?: string;
+            payload?: unknown;
+          };
+          callId = String(parsed.callId ?? "");
+          action = String(parsed.action ?? "");
+          if (parsed.payload && typeof parsed.payload === "object" && !Array.isArray(parsed.payload)) {
+            payload = parsed.payload as Record<string, unknown>;
+          }
+        } catch {
+          return;
+        }
+        if (!callId || !action) return;
+        void this.runScriptHelper(tab, currentSession, action, payload).then(
+          (value) => void this.answerScriptBinding(tab, currentSession, callId, true, value).catch(() => undefined),
+          (error: unknown) =>
+            void this.answerScriptBinding(tab, currentSession, callId, false, errorMessage(error)).catch(
+              () => undefined,
+            ),
+        );
+      };
+      session = currentSession;
+      this.scriptSessions.set(scriptId, currentSession);
+      tab.view.webContents.debugger.on("message", currentSession.listener);
+
+      const secrets = vaultValues.map((item) => item.value);
+      const expression = `${scriptHelperSource(bindingName, scriptId)}\n(async () => {\n${scriptText}\n})()`;
+      const startedAt = Date.now();
+      const evaluatePromise = this.send<{
+        result?: { value?: unknown };
+        exceptionDetails?: { text?: string; exception?: { description?: string } };
+      }>(tab, "Runtime.evaluate", {
+        expression,
+        awaitPromise: true,
+        returnByValue: true,
+        userGesture: true,
+        timeout: timeoutMs,
+        ...(executionContextId ? { executionContextId } : {}),
+      });
+      const timeoutPromise = new Promise<never>((_resolve, reject) => {
+        timer = setTimeout(() => {
+          void this.send(tab, "Runtime.terminateExecution", {}).catch(() => undefined);
+          reject(new Error(`脚本执行超时（${timeoutMs}ms）`));
+        }, timeoutMs);
+      });
+      const evaluated = await Promise.race([evaluatePromise, timeoutPromise]);
+      if (evaluated.exceptionDetails) {
+        throw new Error(
+          evaluated.exceptionDetails.exception?.description ??
+            evaluated.exceptionDetails.text ??
+            "脚本执行异常",
+        );
+      }
+      const redacted = redactScriptValue(evaluated.result?.value ?? null, secrets);
+      let data = redacted;
+      let truncated = false;
+      try {
+        const serialized = JSON.stringify(redacted);
+        if (serialized.length > 50_000) {
+          data = serialized.slice(0, 50_000);
+          truncated = true;
+        }
+      } catch {
+        data = "[unserializable result]";
+      }
+      let snapshot: BrowserSnapshotView | undefined;
+      try {
+        snapshot = await this.snapshotV2(tab.id);
+      } catch {
+        snapshot = undefined;
+      }
+      return {
+        ok: true,
+        content: "脚本执行完成",
+        data,
+        ...(snapshot ? { snapshot } : {}),
+        meta: {
+          scriptId,
+          durationMs: Date.now() - startedAt,
+          truncated,
+          spaceId: tab.spaceId,
+          pageId: tab.id,
+        },
+      };
+    } catch (caught) {
+      const message = errorMessage(caught);
+      return {
+        ok: false,
+        content: message,
+        error: { code: "BROWSER_SCRIPT_FAILED", message },
+      };
+    } finally {
+      if (timer) clearTimeout(timer);
+      if (session) {
+        const tab = this.tabs.get(session.tabId) ?? this.findTab(session.tabId)?.tab;
+        if (tab) {
+          try {
+            tab.view.webContents.debugger.removeListener("message", session.listener);
+          } catch {
+            // renderer 已销毁时忽略
+          }
+          try {
+            await this.send(tab, "Runtime.removeBinding", { name: session.bindingName });
+          } catch {
+            // renderer 已销毁时忽略
+          }
+        }
+        this.scriptSessions.delete(scriptId);
+      }
+    }
+  }
+
+  async cancelScript(scriptId: string): Promise<boolean> {
+    const session = this.scriptSessions.get(scriptId);
+    if (!session) return false;
+    const tab = this.tabs.get(session.tabId) ?? this.findTab(session.tabId)?.tab;
+    if (!tab) return false;
+    try {
+      await this.send(tab, "Runtime.terminateExecution", {});
+      return true;
+    } catch {
+      return false;
+    }
   }
 
   async handoff(reason: string, spaceId?: string): Promise<{ ok: boolean; id: string; reason: string }> {
@@ -1493,6 +2000,8 @@ class BrowserController {
         );
       case "space.list":
         return this.listSpaces(caller);
+      case "space.select":
+        return this.selectSpace(String(args.spaceId ?? ""));
       case "space.close":
         return this.closeSpace(String(args.spaceId ?? ""), caller);
       case "space.pause":
@@ -1524,6 +2033,10 @@ class BrowserController {
         return await this.exportStorage(pageId);
       case "storage.import":
         return await this.importStorage((args.state ?? {}) as BrowserStorageState, pageId);
+      case "script.run":
+        return await this.runScript(args as Parameters<BrowserController["runScript"]>[0]);
+      case "script.cancel":
+        return await this.cancelScript(String(args.scriptId ?? ""));
       case "open": {
         const url = String(args.url ?? "");
         if (args.newTab === true && tabId) throw new Error("newTab 和 tabId 不能同时使用");

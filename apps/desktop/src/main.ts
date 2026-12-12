@@ -737,6 +737,24 @@ ipcMain.handle("hl:browser-set-bounds", (event, value: unknown) => {
   browserController.setBounds(bounds);
   return true;
 });
+ipcMain.handle("hl:browser-spaces", (event) =>
+  mainWindowSender(event) ? browserController.listSpaces({}) : [],
+);
+ipcMain.handle("hl:browser-space-select", (event, id: unknown) =>
+  mainWindowSender(event) ? browserController.selectSpace(String(id ?? "")) : null,
+);
+ipcMain.handle("hl:browser-space-pause", (event, id: unknown) =>
+  mainWindowSender(event) ? browserController.pauseSpace(String(id ?? "")) : false,
+);
+ipcMain.handle("hl:browser-space-resume", (event, id: unknown) =>
+  mainWindowSender(event) ? browserController.resumeSpace(String(id ?? "")) : false,
+);
+ipcMain.handle("hl:browser-space-takeover", (event, id: unknown) =>
+  mainWindowSender(event) ? browserController.takeoverSpace(String(id ?? "")) : false,
+);
+ipcMain.handle("hl:browser-space-close", (event, id: unknown) =>
+  mainWindowSender(event) ? browserController.closeSpace(String(id ?? ""), {}) : false,
+);
 ipcMain.handle("hl:browser-handoff-resolve", (event, id: unknown) =>
   mainWindowSender(event) ? browserController.resolveHandoff(String(id ?? "")) : false,
 );

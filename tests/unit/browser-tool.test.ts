@@ -523,3 +523,157 @@ test("browser UI: browser_open rejects newTab together with tabId", async () => 
     await rm(workspace, { recursive: true, force: true });
   }
 });
+
+test("browser UI: browser_script runs helper script with vault placeholders", async () => {
+  const workspace = await mkdtemp(path.join(os.tmpdir(), "hl-browser-script-"));
+  const calls: Array<{ method: string; args: Record<string, unknown> }> = [];
+  try {
+    const tool = createBrowserUiTools(
+      {
+        async invoke(method: string, args: Record<string, unknown> = {}): Promise<unknown> {
+          calls.push({ method, args });
+          if (method === "state") return { url: "https://example.com/login" };
+          if (method === "script.run") {
+            return {
+              ok: true,
+              content: "脚本执行完成",
+              data: { title: "标题" },
+              snapshot: { version: 3, text: "页面快照" },
+              meta: { durationMs: 12, truncated: false },
+            };
+          }
+          throw new Error(`unexpected method ${method}`);
+        },
+      },
+      {
+        async resolveVault() {
+          return { ok: true, value: "super-secret" };
+        },
+      },
+    ).find((entry) => entry.name === "browser_script")!;
+
+    const result = await tool.run(
+      {
+        script: "return await page.title()",
+        vaultRefs: [{ ref: "vault://cred-x/password" }],
+        allowMainWorld: true,
+        allowCdp: true,
+        cdpMethods: ["DOM.getDocument"],
+        timeoutMs: 1234,
+      },
+      context(workspace),
+    );
+
+    assert.equal(result.ok, true);
+    assert.match(result.content, /脚本执行完成/);
+    assert.match(result.content, /标题/);
+    assert.match(result.content, /页面快照/);
+    assert.doesNotMatch(result.content, /super-secret/);
+    assert.equal(JSON.stringify(result.meta ?? {}).includes("super-secret"), false);
+
+    assert.equal(calls[0]?.method, "state");
+    assert.equal(calls[1]?.method, "script.run");
+    const args = calls[1]?.args ?? {};
+    assert.equal(args.script, "return await page.title()");
+    assert.equal(args.allowMainWorld, true);
+    assert.equal(args.allowCdp, true);
+    assert.deepEqual(args.cdpMethods, ["DOM.getDocument"]);
+    assert.deepEqual(args.vaultValues, [{ placeholder: "__HL_VAULT_0__", value: "super-secret" }]);
+    assert.equal(typeof args.scriptId, "string");
+  } finally {
+    await rm(workspace, { recursive: true, force: true });
+  }
+});
+
+test("browser UI: browser_script abort cancels the running script", async () => {
+  const workspace = await mkdtemp(path.join(os.tmpdir(), "hl-browser-script-abort-"));
+  const controller = new AbortController();
+  const methods: string[] = [];
+  try {
+    const tool = createBrowserUiTools({
+      async invoke(method: string): Promise<unknown> {
+        methods.push(method);
+        if (method === "state") return { url: "https://example.com" };
+        if (method === "script.run") return await new Promise<unknown>(() => undefined);
+        if (method === "script.cancel") return true;
+        throw new Error(`unexpected method ${method}`);
+      },
+    }).find((entry) => entry.name === "browser_script")!;
+
+    const pending = tool.run({ script: "await page.wait({ text: 'never' })" }, {
+      ...context(workspace),
+      signal: controller.signal,
+    });
+    setTimeout(() => controller.abort(), 0);
+    const result = await pending;
+
+    assert.equal(result.ok, false);
+    assert.equal(result.error?.code, "BROWSER_SCRIPT_CANCELLED");
+    assert.equal(methods.includes("script.cancel"), true);
+  } finally {
+    await rm(workspace, { recursive: true, force: true });
+  }
+});
+
+test("browser UI: space tools map to runtime methods", async () => {
+  const workspace = await mkdtemp(path.join(os.tmpdir(), "hl-browser-space-tools-"));
+  const calls: Array<{ method: string; args: Record<string, unknown> }> = [];
+  const view = {
+    id: "s1",
+    ownerBotId: "main",
+    name: "任务空间",
+    status: "idle",
+    pageIds: [],
+    createdAt: 1,
+    updatedAt: 1,
+  };
+  try {
+    const tools = createBrowserUiTools({
+      async invoke(method: string, args: Record<string, unknown> = {}): Promise<unknown> {
+        calls.push({ method, args });
+        if (method === "space.create") return view;
+        if (method === "space.list") return [view];
+        if (method === "space.select") return { url: "https://example.com", title: "页面", activeTabId: "t1" };
+        if (method === "space.close") return true;
+        if (method === "space.pause" || method === "space.resume" || method === "space.takeover") {
+          return { ...view, status: "paused" };
+        }
+        throw new Error(`unexpected method ${method}`);
+      },
+    });
+    const byName = new Map(tools.map((tool) => [tool.name, tool]));
+
+    const created = await byName.get("browser_space_create")!.run(
+      { name: "任务空间", persistent: true },
+      context(workspace),
+    );
+    assert.equal(created.ok, true);
+    assert.match(created.content, /s1/);
+    assert.deepEqual(calls[0], {
+      method: "space.create",
+      args: { name: "任务空间", persistent: true },
+    });
+
+    const listed = await byName.get("browser_space_list")!.run({}, context(workspace));
+    assert.equal(listed.ok, true);
+    assert.match(listed.content, /任务空间/);
+    assert.equal(calls[1]?.method, "space.list");
+
+    const selected = await byName.get("browser_space_select")!.run({ spaceId: "s1" }, context(workspace));
+    assert.equal(selected.ok, true);
+    assert.deepEqual(calls[2], { method: "space.select", args: { spaceId: "s1" } });
+
+    const closed = await byName.get("browser_space_close")!.run({ spaceId: "s1" }, context(workspace));
+    assert.equal(closed.ok, true);
+    assert.equal(calls[3]?.method, "space.close");
+
+    const controlled = await byName.get("browser_space_control")!.run(
+      { action: "pause", spaceId: "s1" },
+      context(workspace),
+    );
+    assert.equal(controlled.ok, true);
+    assert.deepEqual(calls[4], { method: "space.pause", args: { spaceId: "s1" } });
+  } finally {
+    await rm(workspace, { recursive: true, force: true });
+  }
+});

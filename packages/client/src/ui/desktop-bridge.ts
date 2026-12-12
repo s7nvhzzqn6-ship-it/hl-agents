@@ -1,4 +1,6 @@
 /** 桌面壳注入到页面的 bridge；浏览器中不存在 */
+import type { BrowserSpaceView } from "@hl/protocol";
+
 export interface BrowserBounds {
   x: number;
   y: number;
@@ -25,6 +27,7 @@ export interface BrowserState {
   open: boolean;
   tabs: BrowserTabView[];
   activeTabId: string;
+  spaceId?: string;
   error?: string;
 }
 
@@ -41,10 +44,17 @@ export interface BrowserBridge {
   closeTab: (id: string) => Promise<BrowserState | null>;
   openExternal: (url: string) => Promise<boolean>;
   setBounds: (bounds: BrowserBounds) => Promise<boolean>;
+  listSpaces: () => Promise<BrowserSpaceView[]>;
+  selectSpace: (id: string) => Promise<BrowserState | null>;
+  pauseSpace: (id: string) => Promise<boolean>;
+  resumeSpace: (id: string) => Promise<boolean>;
+  takeoverSpace: (id: string) => Promise<boolean>;
+  closeSpace: (id: string) => Promise<boolean>;
   resolveHandoff: (id: string) => Promise<boolean>;
   cancelHandoff: (id?: string) => Promise<boolean>;
   onOpened: (callback: () => void) => () => void;
   onState: (callback: (state: BrowserState) => void) => () => void;
+  onSpaces: (callback: (spaces: BrowserSpaceView[]) => void) => () => void;
   onHandoff: (callback: (handoff: { id: string; reason: string }) => void) => () => void;
 }
 

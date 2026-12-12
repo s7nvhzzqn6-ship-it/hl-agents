@@ -171,6 +171,7 @@ export interface BrowserRuntime {
 
   createSpace(ctx: BrowserRuntimeContext, input?: BrowserSpaceCreateInput): Promise<BrowserSpaceView>;
   listSpaces(ctx: BrowserRuntimeContext): Promise<BrowserSpaceView[]>;
+  selectSpace(ctx: BrowserRuntimeContext, spaceId: string): Promise<BrowserSpaceView>;
   closeSpace(ctx: BrowserRuntimeContext, spaceId: string): Promise<boolean>;
 
   openPage(
