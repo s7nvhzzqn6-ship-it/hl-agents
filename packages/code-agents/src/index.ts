@@ -32,6 +32,7 @@ export type {
 export { createWorkspaceFs } from "./acp/fs.ts";
 
 export {
+  agentsHome,
   anyInstalling,
   binaryPath,
   CODE_AGENTS_HOME,

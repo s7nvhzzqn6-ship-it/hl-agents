@@ -192,6 +192,7 @@ async function loadConversationState(ctx: ConversationCtx, botId: string): Promi
       codeAgent: profile.codeAgent,
       codeAgentCapabilities: ctx.codeAgentCapabilitiesFor(profile, botEnv),
       workspaceEnv: profile.workspaceEnv,
+      workspaceConnectionId: profile.workspaceConnectionId,
       skillRegistry,
     };
     const runtime = ctx.createRuntime(runtimeOptions);

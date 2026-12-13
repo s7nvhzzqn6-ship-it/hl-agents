@@ -72,10 +72,15 @@ export const skillsApi = {
     };
   },
 
-  async skillDetail(this: Ctx, name: string, env: unknown = "windows"): Promise<SkillView> {
+  async skillDetail(
+    this: Ctx,
+    name: string,
+    env: unknown = "windows",
+    connectionId?: string,
+  ): Promise<SkillView> {
     try {
       const normalized = normalizeEnv(env);
-      if (normalized === "remote") return await this.skills.detailRemote(name);
+      if (normalized === "remote") return await this.skills.detailRemote(name, connectionId);
       return normalized === "wsl"
         ? await this.skills.detailWsl(name)
         : await this.skills.detail(name);

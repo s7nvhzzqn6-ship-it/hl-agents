@@ -4,7 +4,17 @@ import { SftpWorkspaceFs } from "./fs.ts";
 import { localWorkspaceFs } from "./local.ts";
 import type { WorkspaceFs } from "./types.ts";
 
-export { RemoteConnectionManager, getRemoteConnections, setRemoteConnections, shellQuote } from "./connection.ts";
+export {
+  RemoteConnectionManager,
+  getRemoteConnections,
+  setRemoteConnections,
+  shellQuote,
+  expandRemoteHome,
+  REMOTE_PATH_PREFIX,
+  NPM_BIN_PROBE,
+  type RemoteClientFactory,
+  type RemoteConnectionManagerOptions,
+} from "./connection.ts";
 export type { ExecResult, ResolvedRemoteConnection } from "./connection.ts";
 export { SftpWorkspaceFs } from "./fs.ts";
 export { LocalWorkspaceFs, localWorkspaceFs } from "./local.ts";

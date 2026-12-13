@@ -523,6 +523,14 @@ function composeAuthoredMarkdown(input: {
   return lines.join("\n");
 }
 
+/** 单个远端连接的技能上下文：fs / 扫描目录 / 注册表彼此隔离 */
+interface RemoteSkillContext {
+  fs: import("@hl/harness").WorkspaceFs;
+  rootsProvider: () => Promise<import("@hl/harness").SkillRoot[]>;
+  roots: import("@hl/harness").SkillRoot[];
+  registry: SkillRegistry;
+}
+
 export class SkillLibrary {
   readonly root: string;
   readonly registry: SkillRegistry;
@@ -540,7 +548,7 @@ export class SkillLibrary {
   private wslDirsConfigured = false;
   private wslDefaultsCache?: string[];
   private manifest: SkillManifest | null = null;
-  /** 按环境 + 目录集合缓存的 Bot 专属注册表；无专属目录时直接复用全局注册表 */
+  /** 按环境 + 连接 + 目录集合缓存的 Bot 专属注册表；无专属目录时直接复用全局注册表 */
   private readonly profileRegistries = new Map<string, SkillRegistry>();
   /** 同一技能的写入串行化，避免 agent 与页面并发改写互相覆盖 */
   private readonly writeChains = new Map<string, Promise<unknown>>();
@@ -558,38 +566,101 @@ export class SkillLibrary {
     this.wslSupportedProbe = options.wslSupported ?? wslAvailable;
     this.registry = new SkillRegistry({ roots: async () => this.roots() });
     this.wslRegistry = new SkillRegistry({ roots: async () => this.wslRoots() });
-    this.remoteRegistry = new SkillRegistry({ roots: async () => this.remoteRegistryRoots() });
   }
 
-  /** 刷新已配置的远端技能注册表 */
-  async refreshRemoteRegistry(): Promise<void> {
-    await this.remoteRegistry.refresh();
+  /** 按 connectionId 隔离的远端技能上下文 */
+  private readonly remoteContexts = new Map<string, RemoteSkillContext>();
+  /** 最近一次配置的默认连接；全局技能页在未指定连接时用它 */
+  private activeRemoteId?: string;
+
+  /** 刷新指定连接的远端技能注册表；省略 connectionId 时用默认连接 */
+  async refreshRemoteRegistry(connectionId?: string): Promise<void> {
+    const ctx = this.remoteContextFor(connectionId);
+    if (!ctx) return;
+    // 先解析扫描目录再刷新，避免 registry 读到尚未回填的空 roots
+    const resolved = await ctx.rootsProvider();
+    ctx.roots.splice(0, ctx.roots.length, ...resolved);
+    await ctx.registry.refresh();
   }
 
   /**
-   * 配置远端技能扫描：由宿主在连接变化后调用。
-   * 切到没有连接时传 undefined，远端注册表返回的空视图。
+   * 配置某个远端连接的技能扫描：由宿主在连接扫描后调用。
+   * 传 undefined 表示清空全部远端上下文（连接被删除/无连接时）。
+   * 不同连接拥有独立的 fs、roots 与 registry，切换 Bot 的连接不会再串台。
    */
-  configureRemote(config: {
-    fs: import("@hl/harness").WorkspaceFs;
-    roots: () => Promise<import("@hl/harness").SkillRoot[]>;
-  } | undefined): void {
-    this.remoteFs = config?.fs;
-    this.remoteRootsProvider = config?.roots;
-    this.remoteRegistry = new SkillRegistry({
-      ...(config ? { fs: config.fs } : {}),
-      roots: async () => (config ? await config.roots() : []),
+  configureRemote(
+    connectionId: string,
+    config: {
+      fs: import("@hl/harness").WorkspaceFs;
+      roots: () => Promise<import("@hl/harness").SkillRoot[]>;
+    },
+  ): void;
+  configureRemote(connectionId: undefined, config: undefined): void;
+  configureRemote(
+    connectionId: string | undefined,
+    config:
+      | {
+          fs: import("@hl/harness").WorkspaceFs;
+          roots: () => Promise<import("@hl/harness").SkillRoot[]>;
+        }
+      | undefined,
+  ): void {
+    if (!connectionId || !config) {
+      this.remoteContexts.clear();
+      this.activeRemoteId = undefined;
+      this.clearRemoteProfileRegistries();
+      return;
+    }
+    const roots: import("@hl/harness").SkillRoot[] = [];
+    // registry 的 roots 回调按引用读取共享数组：refreshRemoteRegistry 先解析再替换内容，
+    // 回填后无需重建 registry；Bot 专属注册表也复用同一份 roots。
+    const rootsNow = async (): Promise<import("@hl/harness").SkillRoot[]> => roots;
+    const registry = new SkillRegistry({ fs: config.fs, roots: rootsNow });
+    this.remoteContexts.set(connectionId, {
+      fs: config.fs,
+      rootsProvider: config.roots,
+      roots,
+      registry,
     });
-    this.profileRegistries.clear();
+    this.activeRemoteId = connectionId;
+    this.clearRemoteProfileRegistries(connectionId);
   }
 
-  private remoteFs?: import("@hl/harness").WorkspaceFs;
-  private remoteRootsProvider?: () => Promise<import("@hl/harness").SkillRoot[]>;
-  private remoteRegistry: SkillRegistry = new SkillRegistry({ roots: async () => [] });
+  /** 移除某个连接的远端上下文（连接删除时） */
+  removeRemote(connectionId: string): void {
+    this.remoteContexts.delete(connectionId);
+    if (this.activeRemoteId === connectionId) {
+      this.activeRemoteId = [...this.remoteContexts.keys()][0];
+    }
+    this.clearRemoteProfileRegistries(connectionId);
+  }
 
-  /** 远端扫描根目录（由 configureRemote 注入的 roots 决定） */
-  private async remoteRegistryRoots(): Promise<import("@hl/harness").SkillRoot[]> {
-    return this.remoteRootsProvider ? await this.remoteRootsProvider() : [];
+  /** 是否已有该连接的远端技能上下文 */
+  hasRemote(connectionId: string | undefined): boolean {
+    return Boolean(connectionId && this.remoteContexts.has(connectionId));
+  }
+
+  /** 当前默认连接 id（全局技能页展示用） */
+  remoteDefaultId(): string | undefined {
+    return this.activeRemoteId;
+  }
+
+  private remoteContextFor(connectionId?: string): RemoteSkillContext | undefined {
+    if (connectionId) return this.remoteContexts.get(connectionId);
+    return this.activeRemoteId ? this.remoteContexts.get(this.activeRemoteId) : undefined;
+  }
+
+  private clearRemoteProfileRegistries(connectionId?: string): void {
+    if (!connectionId) {
+      for (const key of [...this.profileRegistries.keys()]) {
+        if (key.startsWith("remote\u0000")) this.profileRegistries.delete(key);
+      }
+      return;
+    }
+    const prefix = `remote\u0000${connectionId}\u0000`;
+    for (const key of [...this.profileRegistries.keys()]) {
+      if (key.startsWith(prefix)) this.profileRegistries.delete(key);
+    }
   }
 
   /** 当前生效的 WSL 扫描目录；默认值只在第一次真正访问 WSL 时计算 */
@@ -609,34 +680,48 @@ export class SkillLibrary {
     await this.refreshProfileRegistries();
   }
 
-  /** 按运行环境取对应注册表 */
-  registryFor(environment: WorkspaceEnvironment): SkillRegistry {
-    if (environment === "remote") return this.remoteRegistry;
+  /** 按运行环境取对应注册表；remote 时按 connectionId 隔离 */
+  registryFor(environment: WorkspaceEnvironment, connectionId?: string): SkillRegistry {
+    if (environment === "remote") {
+      return this.remoteContextFor(connectionId)?.registry ?? this.emptyRemoteRegistry();
+    }
     return environment === "wsl" ? this.wslRegistry : this.registry;
+  }
+
+  /** 空远端注册表：无连接或连接尚未扫描时返回，不重复创建 */
+  private readonly emptyRemote = new SkillRegistry({ roots: async () => [] });
+  private emptyRemoteRegistry(): SkillRegistry {
+    return this.emptyRemote;
   }
 
   /**
    * Bot 专属注册表：全局目录在前，专属目录追加在后。
    * 同名技能沿用 first-wins，保证受管 / 全局技能优先，Bot 目录只做补充。
+   * remote 环境必须带 connectionId，专属目录才会落在对应连接的 fs 上。
    */
   registryForProfile(
     dirs: readonly string[],
     environment: WorkspaceEnvironment,
+    connectionId?: string,
   ): SkillRegistry {
-    if (dirs.length === 0) return this.registryFor(environment);
-    const key = `${environment}\u0000${dirs.join("\u0000")}`;
+    if (dirs.length === 0) return this.registryFor(environment, connectionId);
+    const key =
+      environment === "remote"
+        ? `remote\u0000${connectionId ?? ""}\u0000${dirs.join("\u0000")}`
+        : `${environment}\u0000${dirs.join("\u0000")}`;
     const cached = this.profileRegistries.get(key);
     if (cached) return cached;
-    const fs = environment === "remote" ? this.remoteFs : undefined;
+    const context = environment === "remote" ? this.remoteContextFor(connectionId) : undefined;
     const registry = new SkillRegistry({
-      ...(fs ? { fs } : {}),
+      ...(context ? { fs: context.fs } : {}),
       roots: async () => {
-        const base =
-          environment === "wsl"
-            ? await this.wslRoots()
-            : environment === "remote"
-              ? await this.remoteRegistryRoots()
-              : await this.roots();
+        const base = await (() => {
+          if (environment === "wsl") return this.wslRoots();
+          if (environment === "remote") {
+            return context ? context.roots : [];
+          }
+          return this.roots();
+        })();
         const seen = new Set(base.map((root) => root.dir));
         const extra: SkillRoot[] = [];
         for (const dir of dirs) {
@@ -760,14 +845,15 @@ export class SkillLibrary {
     };
   }
 
-  /** remote 侧技能详情：经远端 fs 读取 SKILL.md，只读 */
-  async detailRemote(name: string): Promise<SkillView> {
-    const meta = this.remoteRegistry.list().find((skill) => skill.name === name);
+  /** remote 侧技能详情：经指定连接的远端 fs 读取 SKILL.md，只读 */
+  async detailRemote(name: string, connectionId?: string): Promise<SkillView> {
+    const context = this.remoteContextFor(connectionId);
+    const meta = context?.registry.list().find((skill) => skill.name === name);
     if (!meta) throw new SkillLibraryError("SKILL_NOT_FOUND", `skill not found: ${name}`);
-    if (!this.remoteFs) throw new SkillLibraryError("SKILL_NOT_FOUND", "remote is not configured");
+    if (!context) throw new SkillLibraryError("SKILL_NOT_FOUND", "remote is not configured");
     let content: string;
     try {
-      content = await this.remoteFs.readFile(meta.path, "utf8");
+      content = await context.fs.readFile(meta.path, "utf8");
     } catch {
       throw new SkillLibraryError("SKILL_NOT_FOUND", `skill file is missing: ${name}`);
     }
@@ -781,16 +867,17 @@ export class SkillLibrary {
     };
   }
 
-  /** remote 侧视图：技能只读，目录为远端绝对路径 */
-  async viewRemote(): Promise<SkillLibraryView> {
-    const [roots, data] = await Promise.all([
-      this.remoteRootsProvider ? this.remoteRootsProvider() : Promise.resolve([]),
-      this.loadManifest(),
-    ]);
+  /** remote 侧视图：技能只读，目录为远端绝对路径；省略 connectionId 用默认连接 */
+  async viewRemote(connectionId?: string): Promise<SkillLibraryView> {
+    const context = this.remoteContextFor(connectionId);
+    if (!context) {
+      return { skills: [], localDirs: [], warnings: [], scannedAt: this.scannedAt };
+    }
+    const data = await this.loadManifest();
     return {
-      skills: this.remoteRegistry.list().map((meta) => this.summaryFor(meta, data)),
-      localDirs: roots.map((root) => root.dir),
-      warnings: this.remoteRegistry.warningList(),
+      skills: context.registry.list().map((meta) => this.summaryFor(meta, data)),
+      localDirs: context.roots.map((root) => root.dir),
+      warnings: context.registry.warningList(),
       scannedAt: this.scannedAt,
     };
   }

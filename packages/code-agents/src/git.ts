@@ -9,6 +9,13 @@ interface ExecResult {
   stderr: string;
 }
 
+/** remote 下读取远端文件内容（只读）；失败返回 null */
+async function readRemoteText(cwd: string, file: string, runtime: AgentRuntimeEnv): Promise<string | null> {
+  const target = path.posix.join(cwd, file);
+  const result = await runAgentCommand("cat", [target], { timeoutMs: 15_000, runtime });
+  return result.code === 0 ? result.stdout : null;
+}
+
 async function execGit(
   cwd: string,
   args: string[],
@@ -21,6 +28,11 @@ async function execGit(
       timeoutMs,
       runtime,
     });
+    return { code: result.code, stdout: result.stdout, stderr: result.stderr };
+  }
+  if (runtime?.environment === "remote" && runtime.remote) {
+    // 远端仓库用远端 git：cwd 是远端绝对路径，经 SSH exec 执行，不碰宿主 git。
+    const result = await runAgentCommand("git", ["-C", cwd, ...args], { timeoutMs, runtime });
     return { code: result.code, stdout: result.stdout, stderr: result.stderr };
   }
   return new Promise((resolve) => {
@@ -73,7 +85,27 @@ export async function ensureGitRepo(cwd: string, runtime?: AgentRuntimeEnv): Pro
   return result.code === 0 && (await isGitRepo(cwd, runtime));
 }
 
-async function fingerprint(cwd: string, file: string): Promise<string> {
+async function fingerprint(
+  cwd: string,
+  file: string,
+  runtime?: AgentRuntimeEnv,
+): Promise<string> {
+  if (runtime?.environment === "remote" && runtime.remote) {
+    // 远端文件在宿主 fs 不存在，用远端 stat 取「大小:修改时间」指纹。
+    // GNU stat 用 %y（纳秒精度，避免同一秒同大小的改动漏检），BSD/macOS 退回 %m（秒）。
+    // 目标路径用 shellQuote 嵌入，避免空格/引号破坏命令。
+    const target = path.posix.join(cwd, file);
+    const quoted = target.replace(/'/g, "'\\''");
+    const script =
+      `if stat -c '%s:%y' '${quoted}' 2>/dev/null; then :; ` +
+      `else stat -f '%z:%m' '${quoted}' 2>/dev/null; fi`;
+    const result = await runAgentCommand("sh", ["-c", script], {
+      timeoutMs: 15_000,
+      runtime,
+    });
+    const value = result.stdout.trim().split("\n")[0] ?? "";
+    return result.code === 0 && value ? value : "missing";
+  }
   try {
     const info = await stat(path.join(cwd, file));
     return `${info.size}:${info.mtimeMs}`;
@@ -108,7 +140,7 @@ export async function snapshotRepo(
   const fingerprints: Record<string, string> = {};
   await Promise.all(
     [...paths].map(async (file) => {
-      fingerprints[file] = await fingerprint(cwd, file);
+      fingerprints[file] = await fingerprint(cwd, file, runtime);
     }),
   );
   return {
@@ -147,13 +179,13 @@ export async function collectChanges(
   // 全是新建文件时 git diff --stat 是空的，用行数兜底，避免返回一个空统计
   const lines: string[] = [];
   for (const file of files) {
-    try {
-      const content = await readFile(path.join(cwd, file), "utf8");
-      const count = content.length === 0 ? 0 : content.split("\n").length - 1;
-      lines.push(` ${file} | ${count} +`);
-    } catch {
-      // 被删除的文件读不到，跳过
-    }
+    const content =
+      runtime?.environment === "remote" && runtime.remote
+        ? await readRemoteText(cwd, file, runtime)
+        : await readFile(path.join(cwd, file), "utf8").catch(() => null);
+    if (content === null) continue; // 被删除的文件读不到，跳过
+    const count = content.length === 0 ? 0 : content.split("\n").length - 1;
+    lines.push(` ${file} | ${count} +`);
   }
   return { files, stat: lines.length > 0 ? `${files.length} file(s) changed\n${lines.join("\n")}` : "" };
 }
@@ -259,13 +291,16 @@ export async function gitDiff(
   let patch = tracked.code === 0 ? tracked.stdout : "";
   if (!patch.trim()) {
     // 未跟踪文件：git diff HEAD 为空，直接把内容作为新文件展示
-    try {
-      const content = await readFile(path.join(cwd, file), "utf8");
+    const content =
+      runtime?.environment === "remote" && runtime.remote
+        ? await readRemoteText(cwd, file, runtime)
+        : await readFile(path.join(cwd, file), "utf8").catch(() => null);
+    if (content === null) {
+      patch = "";
+    } else {
       const lines = content.split("\n");
       const body = lines.map((line) => "+" + line).join("\n");
       patch = `diff --git a/${file} b/${file}\nnew file\n--- /dev/null\n+++ b/${file}\n@@ -0,0 +1,${lines.length} @@\n${body}`;
-    } catch {
-      patch = "";
     }
   }
   if (patch.length > MAX_DIFF_CHARS) {

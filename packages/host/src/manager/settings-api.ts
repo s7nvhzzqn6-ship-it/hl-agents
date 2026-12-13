@@ -696,20 +696,24 @@ export const settingsApi = {
     const environmentChanged = nextWorkspaceEnv !== (profile.workspaceEnv ?? "windows");
     if (environmentChanged) profile.workspaceEnv = nextWorkspaceEnv;
 
-    // remote 环境必须绑定一个已保存的远端连接
+    // remote 环境必须绑定一个已保存的远端连接。
+    // 记录连接是否变化：切换连接时技能注册表与运行时都必须跟着换，否则仍用旧连接的技能。
+    let connectionChanged = false;
     if (input.workspaceConnectionId !== undefined) {
       if (input.workspaceConnectionId !== null && typeof input.workspaceConnectionId !== "string") {
         throw new HttpError(422, "INVALID_INPUT", "workspaceConnectionId must be a string");
       }
-      if (input.workspaceConnectionId) {
-        const exists = this.remoteRegistry().get(String(input.workspaceConnectionId));
+      const nextId = input.workspaceConnectionId ? String(input.workspaceConnectionId) : undefined;
+      if (nextId) {
+        const exists = this.remoteRegistry().get(nextId);
         if (!exists) {
           throw new HttpError(422, "INVALID_INPUT", "所选远端连接不存在，请重新选择");
         }
-        profile.workspaceConnectionId = String(input.workspaceConnectionId);
+        profile.workspaceConnectionId = nextId;
       } else {
         delete profile.workspaceConnectionId;
       }
+      connectionChanged = (state.profile.workspaceConnectionId ?? "") !== (nextId ?? "");
     }
     // 只在提交工作区相关字段时校验；否则一个不完整的旧配置会卡住技能/模型等无关设置
     const workspaceTouched =
@@ -766,8 +770,13 @@ export const settingsApi = {
     // 本 Bot 自己的 Turn 还在跑时只登记待重建（影子 Turn 不算），
     // 等该 Turn 结束后用实际跑完的消息换上。
     if (contextChanged) state.runtime.setContextChars(profile.contextChars);
-    if (workspaceChanged || environmentChanged || soulChanged || limitsChanged || toolsChanged || skillsChanged || mcpChanged || connectorsChanged || modelChanged || codeAgentChanged || codeAgentCapabilitiesChanged) {
+    if (workspaceChanged || environmentChanged || connectionChanged || soulChanged || limitsChanged || toolsChanged || skillsChanged || mcpChanged || connectorsChanged || modelChanged || codeAgentChanged || codeAgentCapabilitiesChanged) {
       const env = profile.workspaceEnv ?? "windows";
+      // 切换远端连接后，注册表必须按新 connectionId 重建（含按需扫描），
+      // 否则 skillRegistries.remote 仍指向旧连接，bot 看到的技能不会变。
+      if (env === "remote" && connectionChanged) {
+        skillRegistries.remote = await this.prepareBotSkillRegistry(profile, "remote");
+      }
       this.replaceRuntime(state, {
         botId,
         workspace: profile.workspace,

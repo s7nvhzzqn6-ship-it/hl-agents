@@ -1,14 +1,23 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import {
+  expandRemoteHome,
   isWslUncPath,
   runtimeWorkspace,
+  shellQuote,
   wslEnv,
   wslKeepAlive,
   wslLinuxToUnc,
   wslUncToLinux,
 } from "@hl/harness";
-import { agentRuntimeEnv, agentSpawnSpec, binaryPath, quoteForShell, toLinuxPath } from "@hl/code-agents";
+import {
+  agentRuntimeEnv,
+  agentSpawnSpec,
+  agentsHome,
+  binaryPath,
+  quoteForShell,
+  toLinuxPath,
+} from "@hl/code-agents";
 import { adapterFor } from "@hl/code-agents";
 
 test("wsl paths: Linux 绝对路径转 UNC 并可还原", () => {
@@ -120,6 +129,43 @@ test("code agents: Windows shell 下含路径的命令自动加引号", () => {
   } else {
     assert.equal(quoted, spaced);
   }
+});
+
+test("remote home: agentsHome 优先复用探测到的真实 home，避免 $HOME 字面量", () => {
+  const remote = {
+    id: "r1",
+    host: "example.com",
+    port: 22,
+    user: "u",
+    auth: "agent" as const,
+    home: "/home/alice",
+  };
+  const runtime = agentRuntimeEnv("remote", "", remote);
+  assert.equal(agentsHome(runtime), "/home/alice/.hl/code-agents");
+  const adapter = adapterFor("pi");
+  assert.ok(adapter);
+  assert.equal(binaryPath(adapter!, runtime), "/home/alice/.hl/code-agents/node_modules/.bin/pi-acp");
+  assert.equal(agentsHome(runtime).includes("$HOME"), false);
+
+  // 探测失败时保留 $HOME 占位，交给连接管理器执行前展开
+  const withoutHome = agentRuntimeEnv("remote", "", { ...remote, home: undefined });
+  assert.equal(agentsHome(withoutHome), "$HOME/.hl/code-agents");
+});
+
+test("remote home: expandRemoteHome 覆盖 $HOME 与 ${HOME} 且 home 为空时保持原样", () => {
+  assert.equal(expandRemoteHome("$HOME/.hl/code-agents", "/home/alice"), "/home/alice/.hl/code-agents");
+  assert.equal(expandRemoteHome("${HOME}/.claude/skills", "/home/bob"), "/home/bob/.claude/skills");
+  assert.equal(
+    expandRemoteHome("cd '$HOME/a' && echo $HOME/b", "/home/alice"),
+    "cd '/home/alice/a' && echo /home/alice/b",
+  );
+  assert.equal(expandRemoteHome("$HOME/a", ""), "$HOME/a");
+  assert.equal(expandRemoteHome("/opt/app", "/home/alice"), "/opt/app");
+});
+
+test("remote shell: shellQuote 始终用 POSIX 单引号，不随宿主平台变化", () => {
+  assert.equal(shellQuote("$HOME/a b"), "'$HOME/a b'");
+  assert.equal(shellQuote("it's"), "'it'\\''s'");
 });
 
 test("wsl keepalive: HL_WSL_KEEPALIVE=0 时不启动保活进程", () => {

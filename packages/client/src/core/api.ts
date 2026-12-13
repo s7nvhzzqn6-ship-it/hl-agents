@@ -940,9 +940,17 @@ export const api = {
     request("/api/connectors/" + encodeURIComponent(id), { method: "DELETE" }),
   /** 技能库：按 Windows / WSL 分组 */
   skills: (): Promise<SkillLibrariesView> => request<SkillLibrariesView>("/api/skills"),
-  skill: (name: string, env: "windows" | "wsl" | "remote" = "windows"): Promise<SkillView> =>
+  skill: (
+    name: string,
+    env: "windows" | "wsl" | "remote" = "windows",
+    connectionId?: string,
+  ): Promise<SkillView> =>
     request<SkillView>(
-      "/api/skills/" + encodeURIComponent(name) + "?env=" + env,
+      "/api/skills/" +
+        encodeURIComponent(name) +
+        "?env=" +
+        env +
+        (connectionId ? "&connectionId=" + encodeURIComponent(connectionId) : ""),
     ),
   skillInstall: (input: {
     url: string;

@@ -127,8 +127,8 @@ export interface RuntimeCtx {
   codeAgentModelsByProvider: Record<string, string>;
   codeAgentTimeoutsByProvider: Record<string, { taskTimeoutMs?: number; idleTimeoutMs?: number } | undefined>;
   skills: {
-    registryForProfile(dirs: string[], env: WorkspaceEnvironment): SkillRegistry;
-    registryFor(env: WorkspaceEnvironment): SkillRegistry;
+    registryForProfile(dirs: string[], env: WorkspaceEnvironment, connectionId?: string): SkillRegistry;
+    registryFor(env: WorkspaceEnvironment, connectionId?: string): SkillRegistry;
   };
   connectors: { call: ConnectorExecutor };
   promptCache: StablePromptCache;
@@ -196,7 +196,11 @@ export function runtimeOptionsFor(ctx: RuntimeCtx, state: ConversationState): Ru
       codeAgentCapabilities: ctx.codeAgentCapabilitiesFor(state.profile, env),
       workspaceEnv: env,
       workspaceConnectionId: state.profile.workspaceConnectionId,
-      skillRegistry: ctx.skills.registryForProfile(ctx.skillDirsFor(state.profile, env), env),
+      skillRegistry: ctx.skills.registryForProfile(
+        ctx.skillDirsFor(state.profile, env),
+        env,
+        env === "remote" ? state.profile.workspaceConnectionId : undefined,
+      ),
     };
   }
 
@@ -320,7 +324,10 @@ export function botsAffectedBySkill(ctx: RuntimeCtx, name?: string, env?: Worksp
       const explicit = stateEnv === "wsl" ? state.profile.enabledSkillsWsl : state.profile.enabledSkills;
       if (name) {
         const authoredBy = ctx.skills
-          .registryFor(stateEnv)
+          .registryFor(
+            stateEnv,
+            stateEnv === "remote" ? state.profile.workspaceConnectionId : undefined,
+          )
           .list()
           .find((skill) => skill.name === name)?.authoredBy;
         // 自建技能默认只重建作者；其他 Bot 只有在显式启用时才需要重建。
@@ -508,7 +515,12 @@ export function createRuntime(ctx: RuntimeCtx, options: RuntimeOptions): AgentRu
     const knowledgeSummary = ctx.knowledgeSummaryCache.get(botId);
     const rolePrompt = ctx.rolePromptFor(botId, codeAgent);
     const uiPrompt = codeOnly ? undefined : OPENUI_PROMPT;
-    const registry = skillRegistry ?? ctx.skills.registryFor(workspaceEnv);
+    const registry =
+      skillRegistry ??
+      ctx.skills.registryFor(
+        workspaceEnv,
+        workspaceEnv === "remote" ? workspaceConnectionId : undefined,
+      );
     // options 里没给显式列表时，按作者过滤自建技能，避免其他 Bot 继承别人的人格化流程。
     const effectiveSkills =
       enabledSkills ??

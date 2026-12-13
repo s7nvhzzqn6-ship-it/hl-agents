@@ -1,4 +1,5 @@
 import { gitDiff, gitStatus } from "@hl/code-agents";
+import type { AgentRuntimeEnv } from "@hl/code-agents";
 import {
   resolveWorkspacePath,
   runtimeWorkspace,
@@ -60,6 +61,8 @@ interface Ctx {
   }>;
   /** 与该 bot 工作区环境匹配的文件系统：本地 fs 或远端 SFTP */
   workspaceFs(botId: string): Promise<WorkspaceFs>;
+  /** 与该 bot 工作区环境匹配的操作运行时（remote 时带已解析连接） */
+  workspaceRuntime(botId: string): Promise<AgentRuntimeEnv>;
 }
 
 /** 校验审阅请求的文件路径，只允许工作区内的相对路径 */
@@ -210,12 +213,10 @@ export const workspaceApi = {
   },
 
   async workspaceGitStatus(this: Ctx, botId: string): Promise<WorkspaceGitStatusView> {
-    const { fs, root } = await workspaceRoot(this, botId);
-    if (fs.kind === "remote") {
-      // gitStatus 走本机 git；远端环境由执行手自身处理，这里明确不可用而非误报
-      return { available: false, branch: "—", changes: [] };
-    }
-    const result = await gitStatus(root);
+    // root 经 realpath 校验，远端为远端绝对路径、WSL 为 UNC，git 命令可直接用
+    const { root } = await workspaceRoot(this, botId);
+    const runtime = await this.workspaceRuntime(botId);
+    const result = await gitStatus(root, runtime);
     if (!result) return { available: false, branch: "—", changes: [] };
     return {
       available: true,
@@ -227,15 +228,11 @@ export const workspaceApi = {
   async workspaceGitDiff(this: Ctx, botId: string, rawPath: string): Promise<WorkspaceGitDiffView> {
     const state = await this.ensureState(botId);
     const fs = await this.workspaceFs(botId);
-    const workspace = runtimeWorkspace(
-      state.profile.workspace,
-      state.profile.workspaceEnv ?? "windows",
-    );
+    const env = state.profile.workspaceEnv ?? "windows";
+    const workspace = runtimeWorkspace(state.profile.workspace, env);
     const rel = await safeRelativePath(fs, workspace, rawPath);
-    if (fs.kind === "remote") {
-      return { path: rel, patch: "", truncated: false, error: "远端工作区暂不支持本地 Git diff" };
-    }
-    const result = await gitDiff(workspace, rel);
+    const runtime = await this.workspaceRuntime(botId);
+    const result = await gitDiff(workspace, rel, runtime);
     if (!result) {
       return { path: rel, patch: "", truncated: false, error: "工作区不是 Git 仓库" };
     }

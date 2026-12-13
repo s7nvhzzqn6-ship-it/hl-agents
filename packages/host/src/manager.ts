@@ -411,13 +411,8 @@ export class BotManager {
   private codeAgentViewsWsl: CodeAgentProviderView[] = [];
   /** remote 环境下的执行手探测快照（按连接缓存） */
   private codeAgentViewsRemote: CodeAgentProviderView[] = [];
-  /** remote 技能库视图缓存（按连接刷新） */
-  private remoteSkillsCache: SkillLibraryView = {
-    skills: [],
-    localDirs: [],
-    warnings: [],
-    scannedAt: new Date(0).toISOString(),
-  };
+  /** remote 技能库视图缓存：按 connectionId 隔离，避免多连接串台 */
+  private readonly remoteSkillsCache = new Map<string, SkillLibraryView>();
   /** 测试注入的探测快照；存在时跳过启动时的真实探测 */
   private readonly injectedCodeAgentViews?: CodeAgentProviderView[];
   /** 按 provider 注入执行手进程的环境（模型凭据 + 隔离的 pi 配置目录） */
@@ -803,6 +798,26 @@ export class BotManager {
     return this.remote;
   }
 
+  /** 连接删除后：清理该连接的技能上下文/缓存，并重建引用它的 Bot 运行时 */
+  async onRemoteConnectionRemoved(connectionId: string): Promise<void> {
+    this.skills.removeRemote(connectionId);
+    this.remoteSkillsCache.delete(connectionId);
+    this.remoteSkillsScans.delete(connectionId);
+    const affected = [...this.states.values()]
+      .filter(
+        (state) =>
+          state.profile.workspaceEnv === "remote" &&
+          state.profile.workspaceConnectionId === connectionId,
+      )
+      .map((state) => state.record.botId);
+    if (affected.length) await this.rebuildRuntimesFor(affected);
+    // 若删除的是全局默认连接，补扫剩余的连接，避免全局技能页空白
+    const remaining = this.remote.list();
+    if (remaining.length && !this.skills.hasRemote(this.skills.remoteDefaultId())) {
+      await this.refreshRemoteSkills(remaining[0]!.id).catch(() => undefined);
+    }
+  }
+
   /** 工作面板用的文件系统：按 Bot 工作区环境选择本地 fs 或远端 SFTP */
   async workspaceFs(botId: string): Promise<WorkspaceFs> {
     const state = await this.ensureState(botId);
@@ -815,64 +830,100 @@ export class BotManager {
     return workspaceFsFor(env, remote);
   }
 
-  /** remote 技能库视图（缓存）；由 refreshRemoteSkills 更新 */
-  remoteSkillsView(): SkillLibraryView {
-    return this.remoteSkillsCache;
+  /** 工作区对应环境的操作运行时：remote 时带上已解析连接与探测到的 home */
+  async workspaceRuntime(botId: string): Promise<AgentRuntimeEnv> {
+    const state = await this.ensureState(botId);
+    const env = state.profile.workspaceEnv ?? "windows";
+    if (env !== "remote") return resolveAgentRuntimeEnv(env);
+    const remote = await this.remote.resolve(state.profile.workspaceConnectionId);
+    if (!remote) {
+      throw new HttpError(422, "CONNECTION_REQUIRED", "远端工作区需要先选择一个远端连接");
+    }
+    const { getRemoteConnections } = await import("@hl/harness");
+    try {
+      remote.home = await getRemoteConnections().home(remote);
+    } catch {
+      // 探测失败时保留占位，exec 会再试一次
+    }
+    return resolveAgentRuntimeEnv("remote", remote);
+  }
+
+  private emptyRemoteSkillsView(warnings?: string[]): SkillLibraryView {
+    return {
+      skills: [],
+      localDirs: [],
+      warnings: warnings ?? [],
+      scannedAt: new Date().toISOString(),
+    };
   }
 
   /**
-   * 配置并刷新 remote 技能注册表。
-   * connectionId 省略时取第一个已保存的连接。没有连接时清空远端技能。
+   * remote 技能库视图（缓存）。
+   * 指定 connectionId 时返回该连接的视图；省略时回退到默认连接（全局技能页用）。
+   */
+  remoteSkillsView(connectionId?: string): SkillLibraryView {
+    const id = connectionId ?? this.skills.remoteDefaultId();
+    if (!id) return this.emptyRemoteSkillsView();
+    return this.remoteSkillsCache.get(id) ?? this.emptyRemoteSkillsView();
+  }
+
+  /**
+   * 配置并刷新指定连接的 remote 技能注册表，写入按连接隔离的缓存。
+   * connectionId 省略时刷新第一个已保存的连接（全局技能页 / 启动预热用）。
+   * 没有连接时清空远端技能上下文。
    */
   async refreshRemoteSkills(connectionId?: string): Promise<void> {
     const id = connectionId ?? this.remote.list()[0]?.id;
     if (!id) {
-      this.skills.configureRemote(undefined);
-      this.remoteSkillsCache = {
-        skills: [],
-        localDirs: [],
-        warnings: [],
-        scannedAt: new Date().toISOString(),
-      };
+      this.skills.configureRemote(undefined, undefined);
+      this.remoteSkillsCache.clear();
       return;
     }
+    // 所有入口（PUT 路由 / 启动预热 / ensureRemoteSkills）共享同一在途扫描，
+    // 避免 configureRemote 之后、roots 回填之前被并发读到空注册表。
+    let scan = this.remoteSkillsScans.get(id);
+    if (!scan) {
+      scan = this.doRefreshRemoteSkills(id).finally(() => {
+        this.remoteSkillsScans.delete(id);
+      });
+      this.remoteSkillsScans.set(id, scan);
+    }
+    return await scan;
+  }
+
+  private async doRefreshRemoteSkills(id: string): Promise<void> {
     try {
       const resolved = await this.remote.resolve(id);
       if (!resolved) {
-        this.remoteSkillsCache = {
-          skills: [],
-          localDirs: [],
-          warnings: [],
-          scannedAt: new Date().toISOString(),
-        };
+        this.skills.removeRemote(id);
+        this.remoteSkillsCache.set(id, this.emptyRemoteSkillsView());
         return;
       }
       const { getRemoteConnections, remoteFsFromResolver } = await import("@hl/harness");
-      // 远端技能根目录：默认 home/.claude/skills 与 home/.hl/skills，遵循 pi/agent 约定
-      const probe = await getRemoteConnections().exec(resolved, `printf '%s' "$HOME"`);
-      const home = probe.code === 0 ? probe.stdout.trim() : "/root";
+      // 远端技能根目录：默认 home/.claude/skills、home/.hl/skills 与 home/.agents/skills，
+      // 遵循 pi/agent 约定。用探测到的真实 home 拼绝对路径，不写 $HOME 占位。
+      const home = await getRemoteConnections().home(resolved);
+      const base = home || "/root";
       const defaultDirs = [
-        `${home}/.claude/skills`,
-        `${home}/.hl/skills`,
-        `${home}/.agents/skills`,
+        `${base}/.claude/skills`,
+        `${base}/.hl/skills`,
+        `${base}/.agents/skills`,
       ];
-      this.skills.configureRemote({
+      this.skills.configureRemote(id, {
         fs: remoteFsFromResolver(() => Promise.resolve(resolved)),
         roots: async () => defaultDirs.map((dir) => ({ dir, origin: "local" as const })),
       });
-      await this.skills.refreshRemoteRegistry();
-      this.remoteSkillsCache = await this.skills.viewRemote();
+      await this.skills.refreshRemoteRegistry(id);
+      this.remoteSkillsCache.set(id, await this.skills.viewRemote(id));
     } catch (error) {
       this.logger?.({
         event: "web.remote.skills.refresh.failed",
         error: error instanceof Error ? error.message : String(error),
+        connectionId: id,
       });
-      this.remoteSkillsCache = {
-        skills: [],
-        localDirs: [],
-        warnings: [error instanceof Error ? error.message : String(error)],
-        scannedAt: new Date().toISOString(),
-      };
+      this.remoteSkillsCache.set(id, this.emptyRemoteSkillsView([
+        error instanceof Error ? error.message : String(error),
+      ]));
     }
   }
 
@@ -1031,17 +1082,38 @@ export class BotManager {
   }
 
   /**
+   * 确保指定连接的远端技能已扫描。按 connectionId 去重，避免多 Bot 并发重复连接；
+   * 扫描失败会被 refreshRemoteSkills 内部吞掉并写入空视图，不阻塞 runtime 构造。
+   */
+  private readonly remoteSkillsScans = new Map<string, Promise<void>>();
+  private async ensureRemoteSkills(connectionId: string | undefined): Promise<void> {
+    if (!connectionId || !this.remote.get(connectionId)) return;
+    // 先等待在途扫描（可能由 PUT 路由 / 启动预热发起），确保 roots 已回填再返回。
+    // refreshRemoteSkills 自身已登记去重，这里不再重复包装。
+    const inFlight = this.remoteSkillsScans.get(connectionId);
+    if (inFlight) {
+      await inFlight;
+      return;
+    }
+    if (this.skills.hasRemote(connectionId)) return;
+    await this.refreshRemoteSkills(connectionId);
+  }
+
+  /**
    * 构造并刷新该 Bot 在该环境下的 skills 注册表。
    * createRuntime 是同步的，所以所有调用点在构造 runtime 前先经过这里预热。
+   * remote 环境按该 Bot 绑定的 workspaceConnectionId 取对应连接的注册表。
    */
   async prepareBotSkillRegistry(
     profile: BotSettings,
     env: WorkspaceEnvironment,
   ): Promise<SkillRegistry> {
     if (env === "wsl" && !this.skills.wslSupported()) return this.skills.wslRegistry;
+    const connectionId = env === "remote" ? profile.workspaceConnectionId : undefined;
+    if (env === "remote") await this.ensureRemoteSkills(connectionId);
     const dirs = this.skillDirsFor(profile, env);
-    if (dirs.length === 0) return this.skills.registryFor(env);
-    const registry = this.skills.registryForProfile(dirs, env);
+    if (dirs.length === 0) return this.skills.registryFor(env, connectionId);
+    const registry = this.skills.registryForProfile(dirs, env, connectionId);
     await registry.refresh();
     return registry;
   }
@@ -1171,6 +1243,7 @@ export class BotManager {
             await copyFile(settingsPath, path.join(home, "settings.json")).catch(() => undefined);
           }
         }
+        // 此处只在 windows / wsl 分支可达（remote 已在函数开头返回）
         const dirs = new Map(
           (skillRegistry ?? this.skills.registryFor(workspaceEnv))
             .list()
@@ -1210,6 +1283,7 @@ export class BotManager {
       if (skills !== undefined) {
         // --no-skills 关掉自动发现，--skill 显式加载勾选的目录
         flags.push("--no-skills");
+        // 此处只在 windows / wsl 分支可达（remote 已在函数开头返回）
         const dirs = new Map(
           (skillRegistry ?? this.skills.registryFor(workspaceEnv))
             .list()
@@ -2319,7 +2393,11 @@ export class BotManager {
           : profile.enabledSkills;
     if (explicit !== undefined) return explicit;
     return this.skills
-      .registryForProfile(this.skillDirsFor(profile, env), env)
+      .registryForProfile(
+        this.skillDirsFor(profile, env),
+        env,
+        env === "remote" ? profile.workspaceConnectionId : undefined,
+      )
       .list()
       .filter(
         (skill) =>
@@ -2338,7 +2416,11 @@ export class BotManager {
   ): SkillSummaryView[] {
     const counts = this.skillEnabledCounts(env);
     return this.skills
-      .registryForProfile(this.skillDirsFor(profile, env), env)
+      .registryForProfile(
+        this.skillDirsFor(profile, env),
+        env,
+        env === "remote" ? profile.workspaceConnectionId : undefined,
+      )
       .list()
       .filter((meta) => !meta.authoredBy || meta.authoredBy === botId)
       .map((meta) => ({

@@ -33,6 +33,19 @@ interface ManagedConnection {
   fingerprint: string;
   /** $HOME 探测 Promise（去重并缓存） */
   homePromise?: Promise<string>;
+  /** npm bin 目录：空串表示探测失败、永久走通用前缀；undefined 表示尚未探测 */
+  npmBin?: string;
+  npmBinPromise?: Promise<string | undefined>;
+  /** 正在执行的命令数；>0 时空闲回收器不得关闭连接，避免长命令/ACP 流被误杀 */
+  activeExecs: number;
+}
+
+/** 注入 SSH Client 工厂，测试时可用 fake 模拟 ssh2 的 ready/error/close/exec 事件流 */
+export type RemoteClientFactory = () => Client;
+
+export interface RemoteConnectionManagerOptions {
+  idleMs?: number;
+  clientFactory?: RemoteClientFactory;
 }
 
 export interface ExecResult {
@@ -67,9 +80,9 @@ export class RemoteConnectionManager {
   /** 空闲连接回收定时器 */
   private readonly reaper: NodeJS.Timeout;
 
-  private readonly options: { idleMs?: number };
-  constructor(options: { idleMs?: number } = {}) {
-    this.options = options;
+  private readonly clientFactory: RemoteClientFactory;
+  constructor(options: RemoteConnectionManagerOptions = {}) {
+    this.clientFactory = options.clientFactory ?? (() => new Client());
     const idleMs = options.idleMs ?? 10 * 60 * 1000;
     this.reaper = setInterval(() => void this.reap(idleMs), Math.min(idleMs, 60_000));
     this.reaper.unref?.();
@@ -103,6 +116,8 @@ export class RemoteConnectionManager {
     const now = Date.now();
     for (const [id, conn] of this.connections) {
       if (now - conn.lastUsed <= idleMs) continue;
+      // 有命令正在执行（含 ACP 长流）时绝不回收，否则会直接掐断任务
+      if (conn.activeExecs > 0) continue;
       try {
         conn.client.end();
       } catch {
@@ -135,13 +150,14 @@ export class RemoteConnectionManager {
       this.connections.delete(config.id);
     }
 
-    const client = new Client();
+    const client = this.clientFactory();
     const managed: ManagedConnection = {
       config,
       client,
       ready: Promise.resolve(undefined as unknown as ManagedConnection),
       lastUsed: Date.now(),
       fingerprint,
+      activeExecs: 0,
     };
     // 先占位再握手：并发的 connect(同一 id) 会命中上面的 in-flight 分支复用该连接，
     // 避免各自 new Client() 导致前者泄漏。
@@ -238,67 +254,19 @@ export class RemoteConnectionManager {
   }
 
   /**
-   * 执行远端命令。cwd 通过 `cd` 前缀实现；环境变量用 `export KEY='...'` 注入。
-   * 返回 stdout / stderr / 退出码；超时后 kill 远端进程。
+   * 真正把脚本交给 SSH exec 执行：维护活跃命令数、超时中断与取消。
+   * 这是 exec / execStream / home / npmBin 共用的底层通道，不注入 PATH 前缀。
    */
-  /**
-   * 探测并缓存远端真实 home。上层路径里用 $HOME 占位，命令执行前替换为真实绝对路径，
-   * 避免 shellQuote 单引号把 $HOME 当字面量（否则 '$HOME/.hl/...' 根本不存在）。
-   */
-  async home(config: ResolvedRemoteConnection): Promise<string> {
-    if (config.home) return config.home;
-    const conn = await this.connect(config);
-    if (!conn.homePromise) {
-      conn.homePromise = new Promise<string>((resolve) => {
-        conn.client.exec('printf "%s" "$HOME"', (error, stream) => {
-          if (error) {
-            conn.homePromise = undefined;
-            resolve("");
-            return;
-          }
-          let out = "";
-          stream.on("data", (chunk: Buffer) => (out += chunk.toString()));
-          stream.on("close", () => {
-            const home = out.trim();
-            if (!home) conn.homePromise = undefined;
-            resolve(home);
-          });
-        });
-      });
-    }
-    return await conn.homePromise;
-  }
-
-  /** 把 $HOME（含 $HOME/ 形式）替换为真实绝对路径 */
-  private async expandHome(config: ResolvedRemoteConnection, value: string): Promise<string> {
-    if (!value.includes("$HOME")) return value;
-    const home = await this.home(config);
-    if (!home) return value;
-    return value.split("$HOME").join(home);
-  }
-
-  async exec(
-    config: ResolvedRemoteConnection,
-    command: string,
-    options: { cwd?: string; env?: Record<string, string>; timeoutMs?: number; signal?: AbortSignal } = {},
+  private runCommand(
+    conn: ManagedConnection,
+    script: string,
+    options: { timeoutMs?: number; signal?: AbortSignal } = {},
   ): Promise<ExecResult> {
-    const conn = await this.connect(config);
-    conn.lastUsed = Date.now();
-
-    const parts: string[] = [];
-    if (options.cwd) {
-      parts.push(`cd ${shellQuote(await this.expandHome(config, options.cwd))} 2>/dev/null || exit 127`);
-    }
-    for (const [key, value] of Object.entries(options.env ?? {})) {
-      if (!/^[A-Za-z_][A-Za-z0-9_]*$/.test(key)) continue;
-      parts.push(`export ${key}=${shellQuote(value)}`);
-    }
-    parts.push(await this.expandHome(config, command));
-    const script = PATH_PREFIX + parts.join("\n");
-
-    return await new Promise<ExecResult>((resolve) => {
+    conn.activeExecs += 1;
+    return new Promise<ExecResult>((resolve) => {
       conn.client.exec(script, (error, stream) => {
         if (error) {
+          conn.activeExecs -= 1;
           resolve({ code: null, stdout: "", stderr: error.message, timedOut: false });
           return;
         }
@@ -309,6 +277,7 @@ export class RemoteConnectionManager {
         const finish = (code: number | null, signal?: string): void => {
           if (finished) return;
           finished = true;
+          conn.activeExecs -= 1;
           clearTimeout(timer);
           options.signal?.removeEventListener("abort", onAbort);
           resolve({
@@ -319,7 +288,7 @@ export class RemoteConnectionManager {
             timedOut,
           });
         };
-        const timeoutMs = options.timeoutMs ?? (config.timeoutSeconds ?? 15) * 1000;
+        const timeoutMs = options.timeoutMs ?? (conn.config.timeoutSeconds ?? 15) * 1000;
         const timer = setTimeout(() => {
           timedOut = true;
           stream.write("\u0003"); // 尝试中断
@@ -346,6 +315,93 @@ export class RemoteConnectionManager {
   }
 
   /**
+   * 探测并缓存远端真实 home。上层路径里用 $HOME 占位，命令执行前替换为真实绝对路径，
+   * 避免 shellQuote 单引号把 $HOME 当字面量（否则 '$HOME/.hl/...' 根本不存在）。
+   */
+  async home(config: ResolvedRemoteConnection): Promise<string> {
+    if (config.home) return config.home;
+    const conn = await this.connect(config);
+    if (!conn.homePromise) {
+      conn.homePromise = (async () => {
+        const result = await this.runCommand(conn, 'printf "%s" "$HOME"', {
+          timeoutMs: PROBE_TIMEOUT_MS,
+        });
+        const home = result.stdout.trim();
+        if (!home) conn.homePromise = undefined;
+        return home;
+      })();
+    }
+    return await conn.homePromise;
+  }
+
+  /**
+   * 探测 npm 所在 bin 目录并缓存到连接上。
+   * SSH exec 是非登录 shell，nvm 等常不在 PATH：用登录 shell 探测一次，失败退回非登录 PATH。
+   * 结果缓存后，后续每条命令只做一次极轻的 `export PATH='...':$PATH`，不再全盘 find。
+   */
+  private async npmBin(config: ResolvedRemoteConnection): Promise<string | undefined> {
+    const conn = await this.connect(config);
+    if (conn.npmBin !== undefined) return conn.npmBin || undefined;
+    if (!conn.npmBinPromise) {
+      conn.npmBinPromise = (async () => {
+        const result = await this.runCommand(conn, NPM_BIN_PROBE, {
+          timeoutMs: PROBE_TIMEOUT_MS,
+        });
+        const found = result.stdout
+          .trim()
+          .split("\n")
+          .map((line) => line.trim())
+          // command -v 在 bash 可能输出别名/函数文本（如 "npm is aliased to ..."），
+          // 只接受绝对路径，避免把非路径文本当成 bin 目录永久缓存
+          .find((line) => line.startsWith("/"));
+        // 空串表示"探测过但没有"，永久走通用前缀，避免每条命令重试登录 shell
+        conn.npmBin = found ? found.replace(/\/[^/]+$/, "") : "";
+        return conn.npmBin || undefined;
+      })().catch(() => {
+        conn.npmBin = "";
+        return undefined;
+      });
+    }
+    return await conn.npmBinPromise;
+  }
+
+  /** 命令执行前的 PATH 初始化：优先用缓存的 npm bin，否则退回通用目录 + find 前缀 */
+  private async commandPrefix(config: ResolvedRemoteConnection): Promise<string> {
+    const bin = await this.npmBin(config);
+    if (bin) return `export PATH=${shellQuote(bin)}:$PATH;\n`;
+    return PATH_PREFIX;
+  }
+
+  /** 把 $HOME（含 ${HOME}/$HOME/ 形式）替换为真实绝对路径 */
+  private async expandHome(config: ResolvedRemoteConnection, value: string): Promise<string> {
+    if (!value.includes("$HOME") && !value.includes("${HOME}")) return value;
+    const home = await this.home(config);
+    return expandRemoteHome(value, home);
+  }
+
+  async exec(
+    config: ResolvedRemoteConnection,
+    command: string,
+    options: { cwd?: string; env?: Record<string, string>; timeoutMs?: number; signal?: AbortSignal } = {},
+  ): Promise<ExecResult> {
+    const conn = await this.connect(config);
+    conn.lastUsed = Date.now();
+
+    const parts: string[] = [];
+    if (options.cwd) {
+      parts.push(`cd ${shellQuote(await this.expandHome(config, options.cwd))} 2>/dev/null || exit 127`);
+    }
+    for (const [key, value] of Object.entries(options.env ?? {})) {
+      if (!/^[A-Za-z_][A-Za-z0-9_]*$/.test(key)) continue;
+      parts.push(`export ${key}=${shellQuote(value)}`);
+    }
+    parts.push(await this.expandHome(config, command));
+    const script = (await this.commandPrefix(config)) + parts.join("\n");
+
+    return await this.runCommand(conn, script, options);
+  }
+
+  /**
    * 打开一个双工 exec 流（stdin/stdout/stderr），用于 ACP 的 JSONL 双向通信。
    * 写入即远端 stdin，data 即远端 stdout，stderr 为独立流。
    */
@@ -355,11 +411,30 @@ export class RemoteConnectionManager {
   ): Promise<RemoteExecStream> {
     const conn = await this.connect(config);
     conn.lastUsed = Date.now();
-    const script = PATH_PREFIX + (await this.expandHome(config, command));
+    const script = (await this.commandPrefix(config)) + (await this.expandHome(config, command));
+    // ACP 长流会长时间存活：计入活跃命令，流关闭时释放，期间空闲回收器不得掐断连接
+    conn.activeExecs += 1;
     return await new Promise<RemoteExecStream>((resolve, reject) => {
       conn.client.exec(script, (error, stream) => {
-        if (error) reject(error);
-        else resolve(stream as unknown as RemoteExecStream);
+        if (error) {
+          conn.activeExecs -= 1;
+          reject(error);
+          return;
+        }
+        const wrapped = stream as unknown as RemoteExecStream;
+        const originalClose = wrapped.close.bind(wrapped);
+        let released = false;
+        const release = (): void => {
+          if (released) return;
+          released = true;
+          conn.activeExecs -= 1;
+        };
+        wrapped.on("close", release);
+        wrapped.close = () => {
+          release();
+          originalClose();
+        };
+        resolve(wrapped);
       });
     });
   }
@@ -395,22 +470,51 @@ export class RemoteConnectionManager {
   }
 }
 
+/**
+ * 把远端路径占位符 $HOME / ${HOME} 展开为探测到的真实绝对路径。
+ * 导出为纯函数以便单测覆盖；home 为空（探测失败）时保持原样，由调用方决定是否报错。
+ * 注意：这个替换在 shellQuote 之前进行，所以被单引号包裹的占位符同样能被展开。
+ */
+export function expandRemoteHome(value: string, home: string): string {
+  if (!home || (!value.includes("$HOME") && !value.includes("${HOME}"))) return value;
+  const normalized = home.replace(/\/+$/, "");
+  return value.replace(/\$\{HOME\}|\$HOME/g, normalized);
+}
+
 /** POSIX shell 单引号转义 */
 export function shellQuote(value: string): string {
   return `'${value.replace(/'/g, "'\\''")}'`;
 }
 
+/** 轻量探测超时：登录 shell 探测失败时快速退回通用前缀，不拖慢真正的命令 */
+const PROBE_TIMEOUT_MS = 8_000;
+
 /**
- * SSH exec 默认是非登录 shell，nvm / 自定义安装的 node 不在 PATH 里，
- * 导致 `npm` 找不到。用一行前缀把常见 node bin 目录前置到 PATH（存在才加，幂等）。
+ * 探测 npm 可执行文件并返回绝对路径（只取第一行）。
+ * 依次尝试：登录 shell 的 PATH → 当前非登录 shell 的 PATH → 显式 source nvm.sh。
+ * 第三步是关键：Ubuntu 的 .bashrc 对非交互 shell 提前 return，`sh -lc` / `bash -lc`
+ * 都加载不到 nvm，必须显式 source "$HOME/.nvm/nvm.sh" 才能拿到 npm。
+ * 找到后取 dirname 作为 npm bin 缓存；全找不到时返回空，退回通用 PATH_PREFIX。
  */
-const PATH_PREFIX =
-  // 先补常见 node bin 目录（nvm / 系统 / 自定义前缀），再在仍找不到 npm 时才兜底 find。
+export const NPM_BIN_PROBE =
+  "{ sh -lc 'command -v npm' 2>/dev/null; command -v npm 2>/dev/null; " +
+  '[ -s "$HOME/.nvm/nvm.sh" ] && . "$HOME/.nvm/nvm.sh" 2>/dev/null && command -v npm 2>/dev/null; ' +
+  "} | grep -m1 . || true";
+
+/**
+ * SSH exec 默认是非登录 shell，nvm / 自定义安装的 node 不在 PATH 里，导致 `npm` 找不到。
+ * 这是 npm bin 探测失败时的兜底前缀：先把常见 node bin 目录前置（存在才加，幂等），
+ * 仍找不到才在有限范围内 find。现在只在每条连接的首次探测失败时使用，不再是每条命令都跑。
+ */
+export const REMOTE_PATH_PREFIX =
   'for d in "$HOME/.nvm/versions/node/"*/bin "$HOME/.local/bin" /usr/local/bin /opt/node/bin ' +
   '/usr/local/node/bin; do [ -d "$d" ] && PATH="$d:$PATH"; done; ' +
-  'command -v npm >/dev/null 2>&1 || for n in $(find "$HOME/.nvm" /usr/local /opt -maxdepth 5 -type f -name npm 2>/dev/null | head -5); do ' +
+  'command -v npm >/dev/null 2>&1 || for n in $(find "$HOME/.nvm" /usr/local "$HOME/.local" -maxdepth 4 -type f -name npm 2>/dev/null | head -5); do ' +
   'd=$(dirname "$n"); PATH="$d:$PATH"; done; ' +
   'export PATH; ';
+
+/** 内部别名，保持既有引用不变 */
+const PATH_PREFIX = REMOTE_PATH_PREFIX;
 
 /** 进程内共享单例：宿主创建一次，所有子系统复用 */
 let sharedManager: RemoteConnectionManager | undefined;

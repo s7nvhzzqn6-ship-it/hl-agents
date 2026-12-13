@@ -62,6 +62,9 @@ export {
   getRemoteConnections,
   setRemoteConnections,
   shellQuote,
+  expandRemoteHome,
+  REMOTE_PATH_PREFIX,
+  NPM_BIN_PROBE,
   workspaceFsFor,
   remoteFsFromResolver,
   SftpWorkspaceFs,
@@ -70,6 +73,8 @@ export {
 } from "./remote/index.ts";
 export type {
   ExecResult,
+  RemoteClientFactory,
+  RemoteConnectionManagerOptions,
   ResolvedRemoteConnection,
   WorkspaceFs,
   FsDirent,

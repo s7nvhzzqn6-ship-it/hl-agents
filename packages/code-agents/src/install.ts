@@ -2,7 +2,7 @@ import { existsSync } from "node:fs";
 import { readFile } from "node:fs/promises";
 import { homedir } from "node:os";
 import path from "node:path";
-import { wslLinuxToUnc } from "@hl/harness";
+import { shellQuote, wslLinuxToUnc } from "@hl/harness";
 import type { CodeAgentProvider, CodeAgentProviderView, CodeAgentStatus } from "@hl/protocol";
 import { listAdapters, type CodeAgentAdapter } from "./adapters.ts";
 import {
@@ -20,8 +20,13 @@ const PROBE_TIMEOUT_MS = 8_000;
 
 /** 执行手安装目录：windows 用宿主 home，wsl 用发行版内 home，remote 用远端 home */
 export function agentsHome(runtime: AgentRuntimeEnv = agentRuntimeEnv("windows")): string {
-  if (runtime.environment === "remote") return path.posix.join("$HOME", ".hl", "code-agents");
-  return runtime.environment === "wsl" ? wslAgentsHome(runtime) : CODE_AGENTS_HOME;
+  // remote 复用 wslAgentsHome：它会优先用已探测到的 runtime.remote.home 真实绝对路径，
+  // 仅在探测失败时才退回 $HOME 占位（由连接管理器 exec 前展开）。绝不在这里写死 $HOME，
+  // 否则 shellQuote 单引号包裹后 $HOME 变字面量，一键安装/探测路径全部失效。
+  if (runtime.environment === "wsl" || runtime.environment === "remote") {
+    return wslAgentsHome(runtime);
+  }
+  return CODE_AGENTS_HOME;
 }
 
 function isPosix(runtime: AgentRuntimeEnv): boolean {
@@ -52,13 +57,6 @@ async function remotePathExists(target: string, runtime: AgentRuntimeEnv): Promi
     timeoutMs: PROBE_TIMEOUT_MS,
   });
   return result.code === 0;
-}
-
-function shellQuote(value: string): string {
-  if (process.platform !== "win32") {
-    return `'${value.replace(/'/g, "'\\''")}'`;
-  }
-  return `"${value.replace(/"/g, '\\"')}"`;
 }
 
 /** 本地路径存在性：remote 只能异步检测，这里同步调用仅用于非远端 */

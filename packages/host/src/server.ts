@@ -914,7 +914,8 @@ async function routeApi(
         // WSL / 远端侧技能只读，env 走 query
         const envParam = url.searchParams.get("env");
         const env = envParam === "wsl" || envParam === "remote" ? envParam : "windows";
-        sendJson(res, 200, await ctx.manager.skillDetail(name, env));
+        const connectionId = url.searchParams.get("connectionId") ?? undefined;
+        sendJson(res, 200, await ctx.manager.skillDetail(name, env, connectionId));
         return;
       }
       if (method === "DELETE") {
@@ -1271,7 +1272,8 @@ async function routeApi(
     if (method === "PUT") {
       const body = await readJson(req);
       const saved = await registry.upsert(remoteConnectionFromBody(body));
-      void ctx.manager.refreshRemoteSkills().catch(() => undefined);
+      // 只重扫被改动的连接，避免多连接时把技能缓存刷成第一个连接
+      void ctx.manager.refreshRemoteSkills(saved.id).catch(() => undefined);
       sendJson(res, 200, saved);
       return;
     }
@@ -1282,7 +1284,7 @@ async function routeApi(
     const registry = ctx.manager.remoteRegistry();
     if (method === "DELETE") {
       const removed = await registry.remove(id);
-      void ctx.manager.refreshRemoteSkills().catch(() => undefined);
+      if (removed) void ctx.manager.onRemoteConnectionRemoved(id).catch(() => undefined);
       sendJson(res, 200, { ok: removed });
       return;
     }

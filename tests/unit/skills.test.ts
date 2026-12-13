@@ -4,7 +4,7 @@ import { createServer } from "node:http";
 import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
-import { parseSkillMarkdown, SkillRegistry } from "@hl/harness";
+import { LocalWorkspaceFs, parseSkillMarkdown, SkillRegistry } from "@hl/harness";
 import { SkillLibrary, SkillLibraryError, parseSkillSource } from "@hl/host";
 
 function skillMarkdown(name: string, body: string, triggers = "演示"): string {
@@ -272,6 +272,68 @@ test("skills: bot profile registry adds private dirs without leaking them global
       () => library.resolveBotSkillDirs([path.join(root, "missing")], "windows"),
       /不存在/,
     );
+  } finally {
+    await rm(root, { recursive: true, force: true });
+  }
+});
+
+test("skills: remote 注册表按 connectionId 隔离，切换连接看到各自的技能", async () => {
+  const root = await tempRoot();
+  try {
+    const connA = path.join(root, "conn-a");
+    const connB = path.join(root, "conn-b");
+    for (const [dir, name] of [
+      [connA, "skill-a"],
+      [connB, "skill-b"],
+    ] as const) {
+      await mkdir(path.join(dir, name), { recursive: true });
+      await writeFile(path.join(dir, name, "SKILL.md"), skillMarkdown(name, name + " 正文"));
+    }
+
+    const library = new SkillLibrary({ root: path.join(root, "library") });
+    const fs = new LocalWorkspaceFs();
+    for (const [id, dir, name] of [
+      ["conn-a", connA, "skill-a"],
+      ["conn-b", connB, "skill-b"],
+    ] as const) {
+      library.configureRemote(id, {
+        fs,
+        roots: async () => [{ dir, origin: "local" }],
+      });
+      await library.refreshRemoteRegistry(id);
+      assert.equal(library.hasRemote(id), true);
+      assert.deepEqual(
+        (await library.viewRemote(id)).skills.map((skill) => skill.name),
+        [name],
+      );
+    }
+
+    // 两个连接的注册表互不影响：各自只看到自己的技能
+    const regA = library.registryFor("remote", "conn-a");
+    const regB = library.registryFor("remote", "conn-b");
+    assert.notEqual(regA, regB);
+    assert.deepEqual(regA.list().map((skill) => skill.name), ["skill-a"]);
+    assert.deepEqual(regB.list().map((skill) => skill.name), ["skill-b"]);
+
+    // 带专属目录的 Bot 注册表也按连接缓存隔离
+    const profileA = library.registryForProfile([connA], "remote", "conn-a");
+    const profileB = library.registryForProfile([connA], "remote", "conn-b");
+    assert.notEqual(profileA, profileB);
+    await profileA.refresh();
+    await profileB.refresh();
+    assert.deepEqual(profileA.list().map((skill) => skill.name), ["skill-a"]);
+    assert.deepEqual(profileB.list().map((skill) => skill.name), ["skill-a", "skill-b"]);
+
+    // 详情也按连接读取：同一技能名若存在，取对应连接的内容
+    const detailA = await library.detailRemote("skill-a", "conn-a");
+    assert.equal(detailA.body.includes("skill-a 正文"), true);
+    await assert.rejects(() => library.detailRemote("skill-a", "conn-b"));
+
+    // 删除连接后该连接变为空，其它连接不受影响
+    library.removeRemote("conn-a");
+    assert.equal(library.hasRemote("conn-a"), false);
+    assert.deepEqual((await library.viewRemote("conn-a")).skills, []);
+    assert.deepEqual(regB.list().map((skill) => skill.name), ["skill-b"]);
   } finally {
     await rm(root, { recursive: true, force: true });
   }
