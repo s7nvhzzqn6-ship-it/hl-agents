@@ -123,6 +123,14 @@ async function runtimeForEnv(
     const id = connectionId ?? ctx.remoteRegistry().list()[0]?.id;
     const remote = id ? await ctx.remoteRegistry().resolve(id) : undefined;
     if (!remote) throw new HttpError(422, "CONNECTION_REQUIRED", "remote environment needs a connection");
+    // 探测一次真实 home，供 binaryPath 显示与命令拼接用；失败则保留 $HOME 占位，
+    // 连接管理器的 exec 会在执行前展开。
+    try {
+      const { getRemoteConnections } = await import("@hl/harness");
+      remote.home = await getRemoteConnections().home(remote);
+    } catch {
+      // ignore
+    }
     return resolveAgentRuntimeEnv("remote", remote);
   }
   return resolveAgentRuntimeEnv(environment);
@@ -153,6 +161,16 @@ export const codeAgentApi = {
     this.codeAgentViewsWsl = this.skills.wslSupported()
       ? await listProviderViews(await resolveAgentRuntimeEnv("wsl")).catch(() => [])
       : [];
+    // remote：用第一个已保存连接探测一次，避免远端标签页初始为空。
+    // 多连接场景下用户可在该连接下点单项「重新检测」刷新（走 refreshCodeAgentProvider）。
+    const firstRemote = this.remoteRegistry().list()[0]?.id;
+    this.codeAgentViewsRemote = [];
+    if (firstRemote) {
+      const remoteRuntime = await runtimeForEnv(this, "remote", firstRemote).catch(() => undefined);
+      if (remoteRuntime) {
+        this.codeAgentViewsRemote = await listProviderViews(remoteRuntime).catch(() => []);
+      }
+    }
     return this.codeAgentProvidersView();
   },
 

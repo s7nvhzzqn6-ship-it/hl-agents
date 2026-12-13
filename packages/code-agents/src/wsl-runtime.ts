@@ -46,8 +46,9 @@ export async function resolveAgentRuntimeEnv(
 /** 执行手家目录：windows 用宿主 home，wsl 用发行版内 home，remote 用远端 home */
 export function wslHome(runtime: AgentRuntimeEnv): string {
   if (runtime.environment === "remote") {
-    // 远端将用 $HOME 展开；这里只做占位，实际路径在远端 shell 里确定
-    return "$HOME";
+    // 优先用探测到的真实 home 显示与拼接；没探测到时退回 $HOME 占位，
+    // 连接管理器的 exec/execStream 会在执行前把 $HOME 展开为真实路径。
+    return runtime.remote?.home || "$HOME";
   }
   if (runtime.environment !== "wsl") return os.homedir().replace(/\\/g, "/");
   return wslDistroHome(runtime.distro);

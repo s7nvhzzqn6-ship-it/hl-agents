@@ -19,6 +19,8 @@ export interface ResolvedRemoteConnection {
   /** 私钥口令（auth=privateKey 且密钥加密） */
   passphrase?: string;
   timeoutSeconds?: number;
+  /** 远端真实 home 绝对路径；由管理器首次探测后缓存，用于展开 $HOME 占位符 */
+  home?: string;
 }
 
 interface ManagedConnection {
@@ -29,6 +31,8 @@ interface ManagedConnection {
   lastUsed: number;
   /** 配置项指纹；变化时旧连接失效 */
   fingerprint: string;
+  /** $HOME 探测 Promise（去重并缓存） */
+  homePromise?: Promise<string>;
 }
 
 export interface ExecResult {
@@ -237,6 +241,42 @@ export class RemoteConnectionManager {
    * 执行远端命令。cwd 通过 `cd` 前缀实现；环境变量用 `export KEY='...'` 注入。
    * 返回 stdout / stderr / 退出码；超时后 kill 远端进程。
    */
+  /**
+   * 探测并缓存远端真实 home。上层路径里用 $HOME 占位，命令执行前替换为真实绝对路径，
+   * 避免 shellQuote 单引号把 $HOME 当字面量（否则 '$HOME/.hl/...' 根本不存在）。
+   */
+  async home(config: ResolvedRemoteConnection): Promise<string> {
+    if (config.home) return config.home;
+    const conn = await this.connect(config);
+    if (!conn.homePromise) {
+      conn.homePromise = new Promise<string>((resolve) => {
+        conn.client.exec('printf "%s" "$HOME"', (error, stream) => {
+          if (error) {
+            conn.homePromise = undefined;
+            resolve("");
+            return;
+          }
+          let out = "";
+          stream.on("data", (chunk: Buffer) => (out += chunk.toString()));
+          stream.on("close", () => {
+            const home = out.trim();
+            if (!home) conn.homePromise = undefined;
+            resolve(home);
+          });
+        });
+      });
+    }
+    return await conn.homePromise;
+  }
+
+  /** 把 $HOME（含 $HOME/ 形式）替换为真实绝对路径 */
+  private async expandHome(config: ResolvedRemoteConnection, value: string): Promise<string> {
+    if (!value.includes("$HOME")) return value;
+    const home = await this.home(config);
+    if (!home) return value;
+    return value.split("$HOME").join(home);
+  }
+
   async exec(
     config: ResolvedRemoteConnection,
     command: string,
@@ -247,14 +287,14 @@ export class RemoteConnectionManager {
 
     const parts: string[] = [];
     if (options.cwd) {
-      parts.push(`cd ${shellQuote(options.cwd)} 2>/dev/null || exit 127`);
+      parts.push(`cd ${shellQuote(await this.expandHome(config, options.cwd))} 2>/dev/null || exit 127`);
     }
     for (const [key, value] of Object.entries(options.env ?? {})) {
       if (!/^[A-Za-z_][A-Za-z0-9_]*$/.test(key)) continue;
       parts.push(`export ${key}=${shellQuote(value)}`);
     }
-    parts.push(command);
-    const script = parts.join("\n");
+    parts.push(await this.expandHome(config, command));
+    const script = PATH_PREFIX + parts.join("\n");
 
     return await new Promise<ExecResult>((resolve) => {
       conn.client.exec(script, (error, stream) => {
@@ -315,8 +355,9 @@ export class RemoteConnectionManager {
   ): Promise<RemoteExecStream> {
     const conn = await this.connect(config);
     conn.lastUsed = Date.now();
+    const script = PATH_PREFIX + (await this.expandHome(config, command));
     return await new Promise<RemoteExecStream>((resolve, reject) => {
-      conn.client.exec(command, (error, stream) => {
+      conn.client.exec(script, (error, stream) => {
         if (error) reject(error);
         else resolve(stream as unknown as RemoteExecStream);
       });
@@ -358,6 +399,18 @@ export class RemoteConnectionManager {
 export function shellQuote(value: string): string {
   return `'${value.replace(/'/g, "'\\''")}'`;
 }
+
+/**
+ * SSH exec 默认是非登录 shell，nvm / 自定义安装的 node 不在 PATH 里，
+ * 导致 `npm` 找不到。用一行前缀把常见 node bin 目录前置到 PATH（存在才加，幂等）。
+ */
+const PATH_PREFIX =
+  // 先补常见 node bin 目录（nvm / 系统 / 自定义前缀），再在仍找不到 npm 时才兜底 find。
+  'for d in "$HOME/.nvm/versions/node/"*/bin "$HOME/.local/bin" /usr/local/bin /opt/node/bin ' +
+  '/usr/local/node/bin; do [ -d "$d" ] && PATH="$d:$PATH"; done; ' +
+  'command -v npm >/dev/null 2>&1 || for n in $(find "$HOME/.nvm" /usr/local /opt -maxdepth 5 -type f -name npm 2>/dev/null | head -5); do ' +
+  'd=$(dirname "$n"); PATH="$d:$PATH"; done; ' +
+  'export PATH; ';
 
 /** 进程内共享单例：宿主创建一次，所有子系统复用 */
 let sharedManager: RemoteConnectionManager | undefined;

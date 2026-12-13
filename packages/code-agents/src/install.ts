@@ -71,7 +71,8 @@ export function binaryPath(
   adapter: CodeAgentAdapter,
   runtime: AgentRuntimeEnv = agentRuntimeEnv("windows"),
 ): string {
-  if (runtime.environment === "wsl") {
+  // wsl / remote 都是 Linux shell：posix 路径、无 .cmd 后缀
+  if (isPosix(runtime)) {
     return path.posix.join(binDir(runtime), adapter.bin);
   }
   // 只有 Windows 宿主才需要 .cmd 垫片；Linux / macOS 宿主装的是无后缀可执行文件
@@ -315,6 +316,10 @@ export async function installAdapter(
   try {
     onProgress({ phase: "download", message: `准备安装 ${adapter.packageName}` });
 
+    // 先确保安装根目录存在。远端 shell 会先 cd 到该目录，不存在会直接导致 cd 失败；
+    // 本地/WSL 下 npm --prefix 虽会自动建，但提前建好对三者都安全且幂等。
+    await ensureInstallHome(runtime);
+
     const result = await run(
       "npm",
       [
@@ -339,7 +344,23 @@ export async function installAdapter(
     }
     if (result.code !== 0) {
       onProgress({ phase: "failed", message: "npm install 失败" });
-      return { ok: false, message: "npm install 失败", log };
+      // 远端常见失败原因：目标机没装 Node.js/npm，或 npm 不在非登录 shell 的 PATH 里。
+      // 附一段环境诊断，便于用户判断是代码问题还是远端前置条件缺失。
+      let diagnostic = "";
+      if (runtime.environment === "remote" && runtime.remote) {
+        try {
+          const { getRemoteConnections } = await import("@hl/harness");
+          const probe = await getRemoteConnections().exec(
+            runtime.remote,
+            'command -v npm || echo NO_NPM; command -v node || echo NO_NODE; ls -d "$HOME/.nvm/versions/node/"*/bin 2>/dev/null || echo NO_NVM_DIR',
+            { timeoutMs: PROBE_TIMEOUT_MS },
+          );
+          diagnostic = `\n[远端环境诊断]\n${probe.stdout.trim()}`;
+        } catch {
+          // ignore
+        }
+      }
+      return { ok: false, message: "npm install 失败", log: log + diagnostic };
     }
 
     onProgress({ phase: "verify", message: "校验安装结果" });
