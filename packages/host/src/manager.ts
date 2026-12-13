@@ -94,6 +94,7 @@ import {
   type LearningRecallHit,
 } from "./learning.ts";
 import { ProactiveStore } from "./proactive.ts";
+import { NotificationPreferenceStore } from "./notification-preferences.ts";
 import { formatTurnMeter, UsageStore } from "./usage.ts";
 import { recallLessons } from "./learning-recall.ts";
 import { LearningPreferenceStore } from "./learning-preferences.ts";
@@ -396,6 +397,8 @@ export class BotManager {
   private readonly learning: LearningStore;
   /** 主动思考产生的建议；与学习轨迹分开存储 */
   private readonly proactive: ProactiveStore;
+  /** 用户通过主 Bot 反馈形成的全局提醒偏好 */
+  private readonly notificationPreferences: NotificationPreferenceStore;
   private readonly usage: UsageStore;
   /** 试用期规则、自动技能升级与学习开关 */
   private readonly learningRules: LearningRuleStore;
@@ -553,6 +556,7 @@ export class BotManager {
       },
     );
     this.registry = options.registry;
+    this.notificationPreferences = new NotificationPreferenceStore(this.registry.root);
     this.memory = options.memory;
     this.knowledge =
       options.knowledge ??
@@ -2145,6 +2149,25 @@ export class BotManager {
       }
     }
     return null;
+  }
+
+  private async addNotificationMute(input: {
+    keywords: unknown;
+    reason?: unknown;
+  }): Promise<unknown> {
+    return await this.notificationPreferences.add({ ...input, createdBy: DEFAULT_BOT_ID });
+  }
+
+  private async listNotificationMutes(): Promise<unknown> {
+    return await this.notificationPreferences.list();
+  }
+
+  private async removeNotificationMute(id: string): Promise<boolean> {
+    return await this.notificationPreferences.remove(id);
+  }
+
+  private async isNotificationMuted(text: string): Promise<boolean> {
+    return await this.notificationPreferences.isMuted(text);
   }
 
   /** Bot→Bot 异步委派：启动目标 Turn 后立即返回，目标结束后回填来源对话 */

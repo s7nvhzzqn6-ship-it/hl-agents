@@ -7,7 +7,7 @@ interface Ctx {
     title: string;
     detail?: string;
     dedupeKey?: string;
-  }): Promise<{ id: string; deduped: boolean }>;
+  }): Promise<{ id: string; deduped: boolean; muted?: boolean }>;
 }
 
 /** Bot 间协作工具：异步委派给其他 Bot。 */
@@ -20,7 +20,8 @@ export const collaborationTools = {
         description:
           "Publish an important notice to the main bot's inbox. The main bot shows it as an unread notice and the desktop app pops a notification. " +
           "Use only for information that needs immediate user attention; ordinary replies stay in this conversation. " +
-          "Pass the same dedupeKey on repeated checks to avoid spamming the inbox.",
+          "Pass the same dedupeKey on repeated checks to avoid spamming the inbox. " +
+          "User notification preferences are applied automatically; muted notices are silently skipped.",
         risk: "write",
         idempotent: false,
         inputSchema: {

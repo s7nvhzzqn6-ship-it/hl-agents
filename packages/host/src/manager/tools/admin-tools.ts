@@ -11,6 +11,9 @@ interface Ctx {
     id?: unknown;
   }): Promise<BotSummary>;
   updateBotSettings(botId: string, input: Record<string, unknown>): Promise<BotSettingsView>;
+  addNotificationMute(input: { keywords: unknown; reason?: unknown }): Promise<unknown>;
+  listNotificationMutes(): Promise<unknown>;
+  removeNotificationMute(id: string): Promise<boolean>;
 }
 
 /** 仅默认主 Bot 注入：对话式管理其他 Bot。 */
@@ -122,6 +125,59 @@ export const adminTools = {
               maxToolCalls: input.maxToolCalls,
             });
             return ok(JSON.stringify(updated, null, 2));
+          } catch (error) {
+            return toolError(error);
+          }
+        },
+      },
+      {
+        name: "notification_mute",
+        description:
+          "Manage user notification preferences learned from main-bot feedback. " +
+          "When the user says a category is unimportant or should not be pushed anymore, call action=add with its keywords. " +
+          "All sub-bots consult these rules before reporting to the main bot.",
+        risk: "write",
+        idempotent: false,
+        inputSchema: {
+          type: "object",
+          properties: {
+            action: { type: "string", enum: ["add", "list", "remove"] },
+            keywords: {
+              type: "array",
+              items: { type: "string" },
+              description: "1..8 keywords; every keyword must match to mute a notice",
+            },
+            reason: { type: "string", description: "why the user said this is not important" },
+            id: { type: "string", description: "rule id for action=remove" },
+          },
+          required: ["action"],
+          additionalProperties: false,
+        },
+        run: async (raw) => {
+          try {
+            const input = raw as {
+              action?: unknown;
+              keywords?: unknown;
+              reason?: unknown;
+              id?: unknown;
+            };
+            if (input.action === "list") {
+              return ok(JSON.stringify(await this.listNotificationMutes(), null, 2));
+            }
+            if (input.action === "remove") {
+              if (typeof input.id !== "string" || !input.id.trim()) {
+                throw new Error("id is required for remove");
+              }
+              return ok(JSON.stringify({ removed: await this.removeNotificationMute(input.id) }));
+            }
+            if (input.action === "add") {
+              const rule = await this.addNotificationMute({
+                keywords: input.keywords,
+                reason: input.reason,
+              });
+              return ok(JSON.stringify(rule, null, 2));
+            }
+            throw new Error("action must be add, list or remove");
           } catch (error) {
             return toolError(error);
           }
