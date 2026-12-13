@@ -9,6 +9,7 @@ import {
   createHarness,
   createSkillTools,
   promptFingerprint,
+  remoteFsFromResolver,
   runtimeWorkspace,
   wslDistro,
   type AppConfig,
@@ -138,6 +139,7 @@ export interface RuntimeCtx {
   /** 自建技能写入能力；只有 Bot 自己能改自己的技能 */
   skillAuthorFor(botId: string): SkillAuthor;
   codeAgentCapabilitiesFor(profile: ConversationState["profile"], env: WorkspaceEnvironment): RuntimeOptions["codeAgentCapabilities"];
+  remoteRegistry(): import("../remote-registry.ts").RemoteRegistry;
   skillDirsFor(profile: ConversationState["profile"], env: WorkspaceEnvironment): string[];
   enabledMcpServersFor(profile: ConversationState["profile"]): string[];
   enabledMcpToolsFor(profile: ConversationState["profile"]): string[];
@@ -158,6 +160,7 @@ export interface RuntimeCtx {
     capabilities: RuntimeOptions["codeAgentCapabilities"],
     workspaceEnv: WorkspaceEnvironment,
     skillRegistry?: SkillRegistry,
+    connectionId?: string,
   ): Promise<{ args?: string[]; env?: Record<string, string> }>;
   drainSteer(botId: string): string[];
   workspaceFileLinkTool(botId: string): Tool;
@@ -192,6 +195,7 @@ export function runtimeOptionsFor(ctx: RuntimeCtx, state: ConversationState): Ru
       codeAgent: state.profile.codeAgent,
       codeAgentCapabilities: ctx.codeAgentCapabilitiesFor(state.profile, env),
       workspaceEnv: env,
+      workspaceConnectionId: state.profile.workspaceConnectionId,
       skillRegistry: ctx.skills.registryForProfile(ctx.skillDirsFor(state.profile, env), env),
     };
   }
@@ -389,11 +393,18 @@ export function createRuntime(ctx: RuntimeCtx, options: RuntimeOptions): AgentRu
       codeAgent,
       codeAgentCapabilities,
       workspaceEnv = "windows",
+      workspaceConnectionId,
       skillRegistry,
     } = options;
     const entry = ctx.modelEntry(model);
-    // WSL 工作目录在宿主侧以 UNC 形式访问，保证文件工具与 bash 指向同一处
+    // WSL 工作目录在宿主侧以 UNC 形式访问，保证文件工具与 bash 指向同一处。
+    // remote 环境保留远端绝对路径（文件工具改走 SFTP）。
     const effectiveWorkspace = runtimeWorkspace(workspace, workspaceEnv);
+    // 远端连接的按需解析器：凭证只在首次使用时从 vault 解析，明文不进 runtime 快照。
+    const resolveRemote =
+      workspaceEnv === "remote" && workspaceConnectionId
+        ? () => ctx.remoteRegistry().resolve(workspaceConnectionId)
+        : undefined;
     const codeOnly = codeAgent?.codeOnly === true;
     // 全权委托模式：skills/MCP/连接器一律不注入，尽量把事情交给执行手。
     // read/write/edit/bash 不移除，只靠提示词引导编码任务优先派活。
@@ -438,8 +449,17 @@ export function createRuntime(ctx: RuntimeCtx, options: RuntimeOptions): AgentRu
                 codeAgentCapabilities,
                 workspaceEnv,
                 skillRegistry,
+                workspaceConnectionId,
               ),
             runtime: agentRuntimeEnv(workspaceEnv, wslDistro()),
+            ...(resolveRemote
+              ? {
+                  resolveRuntime: async () => {
+                    const remote = await resolveRemote();
+                    return remote ? agentRuntimeEnv("remote", "", remote) : undefined;
+                  },
+                }
+              : {}),
             onEvent: (event) =>
               ctx.broadcastHost({
                 type: "code_agent.update",
@@ -513,6 +533,12 @@ export function createRuntime(ctx: RuntimeCtx, options: RuntimeOptions): AgentRu
       allowBash: ctx.allowBash,
       workspaceEnv,
       wslDistro: wslDistro(),
+      ...(resolveRemote
+        ? {
+            workspaceFs: remoteFsFromResolver(resolveRemote),
+            resolveRemote,
+          }
+        : {}),
       webSearchBaseUrl: process.env.HL_SEARCH_BASE_URL || undefined,
       webSearchAllowPrivate: process.env.HL_SEARCH_ALLOW_PRIVATE === "1",
       imageGenerate: ctx.imageConfigFor(entry),

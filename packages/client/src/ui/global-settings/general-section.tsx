@@ -69,7 +69,7 @@ export function GeneralSection({
   onRelaunch: () => void;
 }) {
   const { pickDirectory, pickerDialog } = useDirectoryPicker();
-  const envOptions = workspaceEnvOptions(view?.hostPlatform, view?.wslSupported);
+  const envOptions = workspaceEnvOptions(view?.hostPlatform, view?.wslSupported, view?.remoteSupported);
   return (
   <>
     <section className="rounded-xl bg-black/[0.03] p-4">

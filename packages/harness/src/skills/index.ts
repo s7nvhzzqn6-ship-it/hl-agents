@@ -1,9 +1,7 @@
-import type { Dirent, Stats } from "node:fs";
-import { readFile, readdir, stat } from "node:fs/promises";
-import path from "node:path";
 import type { Tool, ToolResult } from "@hl/agent-core";
 import { parse as parseYaml } from "yaml";
 import { asObject, fail, InputError, optionalNumber, requiredString, truncateUtf8 } from "../tools/input.ts";
+import { localWorkspaceFs, type FsDirent, type FsStats, type WorkspaceFs } from "../remote/index.ts";
 
 /** 技能来源：受管安装 / 本地只读目录 / 内置预设（预留） */
 export type SkillOrigin = "managed" | "local" | "builtin";
@@ -57,6 +55,8 @@ export interface SkillRegistryOptions {
   roots: () => Promise<SkillRoot[]>;
   /** 单次 load 返回的正文上限（字节） */
   maxBodyBytes?: number;
+  /** 文件系统；缺省本地。remote 环境注入 SFTP fs */
+  fs?: WorkspaceFs;
 }
 
 const NAME_RE = /^[a-z0-9][a-z0-9._-]*$/;
@@ -149,11 +149,13 @@ function whenToUseOf(meta: ParsedSkillMeta): string {
  */
 export class SkillRegistry {
   private readonly options: SkillRegistryOptions;
+  private readonly fs: WorkspaceFs;
   private skills = new Map<string, SkillMeta>();
   private warnings: string[] = [];
 
   constructor(options: SkillRegistryOptions) {
     this.options = options;
+    this.fs = options.fs ?? localWorkspaceFs;
   }
 
   /** 重新扫描根目录；同名技能先到先得，重复项记 warning */
@@ -215,7 +217,7 @@ export class SkillRegistry {
     if (!meta) throw new SkillError("SKILL_NOT_FOUND", `skill not found: ${normalized}`);
     let raw: string;
     try {
-      raw = await readFile(meta.path, "utf8");
+      raw = await this.fs.readFile(meta.path, "utf8");
     } catch {
       throw new SkillError("SKILL_NOT_FOUND", `skill file is missing: ${meta.name}`);
     }
@@ -261,9 +263,9 @@ export class SkillRegistry {
     out: Map<string, SkillMeta>,
     warnings: string[],
   ): Promise<void> {
-    let entries: Dirent[];
+    let entries: FsDirent[];
     try {
-      entries = await readdir(root.dir, { withFileTypes: true });
+      entries = await this.fs.readdir(root.dir, { withFileTypes: true });
     } catch {
       return;
     }
@@ -275,7 +277,7 @@ export class SkillRegistry {
     for (const entry of entries) {
       if (entry.name.startsWith(".")) continue;
       if (!entry.isDirectory() && !entry.isSymbolicLink()) continue;
-      await this.addSkill(path.join(root.dir, entry.name), root.origin, out, warnings);
+      await this.addSkill(this.fs.path.join(root.dir, entry.name), root.origin, out, warnings);
       if (out.size >= MAX_SKILLS) return;
     }
   }
@@ -286,13 +288,13 @@ export class SkillRegistry {
     out: Map<string, SkillMeta>,
     warnings: string[],
   ): Promise<void> {
-    const file = path.join(dir, "SKILL.md");
-    let info: Stats;
+    const file = this.fs.path.join(dir, "SKILL.md");
+    let info: FsStats;
     try {
-      info = await stat(file);
+      info = await this.fs.stat(file);
     } catch (error) {
       // 目录里没有 SKILL.md 属于正常情况，不刷告警
-      if ((error as NodeJS.ErrnoException).code === "ENOENT") return;
+      if ((error as NodeJS.ErrnoException).code === "ENOENT" || /ENOENT|no such file/i.test(String(error))) return;
       warnings.push("stat skill failed: " + file);
       return;
     }
@@ -303,7 +305,7 @@ export class SkillRegistry {
     }
     let raw: string;
     try {
-      raw = await readFile(file, "utf8");
+      raw = await this.fs.readFile(file, "utf8");
     } catch {
       warnings.push("read skill failed: " + file);
       return;

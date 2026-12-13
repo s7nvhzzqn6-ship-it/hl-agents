@@ -76,6 +76,7 @@ interface Ctx {
   mcpServerNames(): string[];
   broadcast(state: ConversationState, make: (seq: number) => ServerEvent): void;
   broadcastHost(event: HostEvent): void;
+  remoteRegistry(): import("../remote-registry.ts").RemoteRegistry;
 }
 
 /** 全局设置与单 Bot 设置：校验、落盘、重建 runtime。 */
@@ -237,6 +238,7 @@ export const settingsApi = {
       defaultMaxToolCalls: this.defaults.maxToolCalls,
       defaultWorkspace: this.defaults.workspace,
       defaultWorkspaceEnv: this.defaults.workspaceEnv,
+      remoteConnections: this.remoteRegistry().toPersisted(),
       hostName: this.defaults.hostName,
       uiFontSize: this.defaults.uiFontSize,
       uiTheme: this.defaults.uiTheme,
@@ -261,8 +263,11 @@ export const settingsApi = {
       enabledTools?: unknown;
       enabledSkills?: unknown;
       enabledSkillsWsl?: unknown;
+      enabledSkillsRemote?: unknown;
       skillDirs?: unknown;
       skillDirsWsl?: unknown;
+      skillDirsRemote?: unknown;
+      workspaceConnectionId?: unknown;
       enabledConnectors?: unknown;
       enabledMcpServers?: unknown;
       enabledMcpTools?: unknown;
@@ -271,6 +276,7 @@ export const settingsApi = {
       codeAgent?: unknown;
       codeAgentCapabilities?: unknown;
       codeAgentCapabilitiesWsl?: unknown;
+      codeAgentCapabilitiesRemote?: unknown;
     },
   ): Promise<BotSettingsView> {
     const state = await this.ensureState(botId);
@@ -410,20 +416,28 @@ export const settingsApi = {
 
     // Bot 专属扫描目录先校验并写入 profile，后面的技能开关才能看到新目录里的技能
     let skillsChanged = false;
-    const skillDirInputs: Array<[unknown, "windows" | "wsl"]> = [
+    const skillDirInputs: Array<[unknown, "windows" | "wsl" | "remote"]> = [
       [input.skillDirs, "windows"],
       [input.skillDirsWsl, "wsl"],
+      [input.skillDirsRemote, "remote"],
     ];
     for (const [value, env] of skillDirInputs) {
       if (value === undefined) continue;
       try {
         const next = await this.skills.resolveBotSkillDirs(value === null ? [] : value, env);
         const current =
-          env === "wsl" ? profile.skillDirsWsl ?? [] : profile.skillDirs ?? [];
+          env === "wsl"
+            ? profile.skillDirsWsl ?? []
+            : env === "remote"
+              ? profile.skillDirsRemote ?? []
+              : profile.skillDirs ?? [];
         if (JSON.stringify(next) !== JSON.stringify(current)) skillsChanged = true;
         if (env === "wsl") {
           if (next.length) profile.skillDirsWsl = next;
           else delete profile.skillDirsWsl;
+        } else if (env === "remote") {
+          if (next.length) profile.skillDirsRemote = next;
+          else delete profile.skillDirsRemote;
         } else if (next.length) profile.skillDirs = next;
         else delete profile.skillDirs;
       } catch (error) {
@@ -437,12 +451,14 @@ export const settingsApi = {
     const skillRegistries = {
       windows: await this.prepareBotSkillRegistry(profile, "windows"),
       wsl: await this.prepareBotSkillRegistry(profile, "wsl"),
+      remote: await this.prepareBotSkillRegistry(profile, "remote"),
     };
 
-    // 技能开关按环境各存一份：Windows 与 WSL 的技能库不同，互不干扰
-    const skillInputs: Array<[unknown, "windows" | "wsl"]> = [
+    // 技能开关按环境各存一份：Windows / WSL / Remote 的技能库不同，互不干扰
+    const skillInputs: Array<[unknown, "windows" | "wsl" | "remote"]> = [
       [input.enabledSkills, "windows"],
       [input.enabledSkillsWsl, "wsl"],
+      [input.enabledSkillsRemote, "remote"],
     ];
     for (const [value, env] of skillInputs) {
       if (value === undefined) continue;
@@ -457,6 +473,7 @@ export const settingsApi = {
         skillsChanged = true;
       }
       if (env === "wsl") profile.enabledSkillsWsl = next;
+      else if (env === "remote") profile.enabledSkillsRemote = next;
       else profile.enabledSkills = next;
     }
 
@@ -527,17 +544,29 @@ export const settingsApi = {
 
     // 执行手能力白名单同样按环境各存一份
     let codeAgentCapabilitiesChanged = false;
-    const capabilityInputs: Array<[unknown, "windows" | "wsl"]> = [
+    const capabilityInputs: Array<[unknown, "windows" | "wsl" | "remote"]> = [
       [input.codeAgentCapabilities, "windows"],
       [input.codeAgentCapabilitiesWsl, "wsl"],
+      [input.codeAgentCapabilitiesRemote, "remote"],
     ];
     for (const [value, env] of capabilityInputs) {
       if (value === undefined) continue;
-      const field = env === "wsl" ? "codeAgentCapabilitiesWsl" : "codeAgentCapabilities";
-      const current = env === "wsl" ? profile.codeAgentCapabilitiesWsl : profile.codeAgentCapabilities;
+      const field =
+        env === "wsl"
+          ? "codeAgentCapabilitiesWsl"
+          : env === "remote"
+            ? "codeAgentCapabilitiesRemote"
+            : "codeAgentCapabilities";
+      const current =
+        env === "wsl"
+          ? profile.codeAgentCapabilitiesWsl
+          : env === "remote"
+            ? profile.codeAgentCapabilitiesRemote
+            : profile.codeAgentCapabilities;
       if (value === null) {
         if (current !== undefined) codeAgentCapabilitiesChanged = true;
         if (env === "wsl") delete profile.codeAgentCapabilitiesWsl;
+        else if (env === "remote") delete profile.codeAgentCapabilitiesRemote;
         else delete profile.codeAgentCapabilities;
         continue;
       }
@@ -596,6 +625,9 @@ export const settingsApi = {
       if (env === "wsl") {
         if (normalized) profile.codeAgentCapabilitiesWsl = normalized;
         else delete profile.codeAgentCapabilitiesWsl;
+      } else if (env === "remote") {
+        if (normalized) profile.codeAgentCapabilitiesRemote = normalized;
+        else delete profile.codeAgentCapabilitiesRemote;
       } else if (normalized) profile.codeAgentCapabilities = normalized;
       else delete profile.codeAgentCapabilities;
     }
@@ -664,6 +696,30 @@ export const settingsApi = {
     const environmentChanged = nextWorkspaceEnv !== (profile.workspaceEnv ?? "windows");
     if (environmentChanged) profile.workspaceEnv = nextWorkspaceEnv;
 
+    // remote 环境必须绑定一个已保存的远端连接
+    if (input.workspaceConnectionId !== undefined) {
+      if (input.workspaceConnectionId !== null && typeof input.workspaceConnectionId !== "string") {
+        throw new HttpError(422, "INVALID_INPUT", "workspaceConnectionId must be a string");
+      }
+      if (input.workspaceConnectionId) {
+        const exists = this.remoteRegistry().get(String(input.workspaceConnectionId));
+        if (!exists) {
+          throw new HttpError(422, "INVALID_INPUT", "所选远端连接不存在，请重新选择");
+        }
+        profile.workspaceConnectionId = String(input.workspaceConnectionId);
+      } else {
+        delete profile.workspaceConnectionId;
+      }
+    }
+    // 只在提交工作区相关字段时校验；否则一个不完整的旧配置会卡住技能/模型等无关设置
+    const workspaceTouched =
+      input.workspace !== undefined ||
+      input.workspaceEnv !== undefined ||
+      input.workspaceConnectionId !== undefined;
+    if (workspaceTouched && nextWorkspaceEnv === "remote" && !profile.workspaceConnectionId) {
+      throw new HttpError(422, "CONNECTION_REQUIRED", "远端工作区需要先选择一个远端连接");
+    }
+
     let workspaceChanged = false;
     if (input.workspace !== undefined || environmentChanged) {
       let nextWorkspace: string;
@@ -684,8 +740,13 @@ export const settingsApi = {
     }
 
     // 挂了执行手的 workspace 一律由 git 管理；不是仓库就自动 init，不再要求用户手动处理。
-    // WSL 目录由 Linux 侧工具管理，Windows 侧无法直接 git init，跳过。
-    if (profile.codeAgent && nextWorkspaceEnv !== "wsl" && !(await ensureGitRepo(profile.workspace))) {
+    // WSL / remote 目录由各自环境侧的工具管理，宿主侧无法直接 git init，跳过。
+    if (
+      profile.codeAgent &&
+      nextWorkspaceEnv !== "wsl" &&
+      nextWorkspaceEnv !== "remote" &&
+      !(await ensureGitRepo(profile.workspace))
+    ) {
       throw new HttpError(
         422,
         "GIT_INIT_FAILED",
@@ -723,6 +784,7 @@ export const settingsApi = {
         codeAgent: profile.codeAgent,
         codeAgentCapabilities: this.codeAgentCapabilitiesFor(profile, env),
         workspaceEnv: profile.workspaceEnv,
+        workspaceConnectionId: profile.workspaceConnectionId,
         skillRegistry: skillRegistries[env],
       });
     }

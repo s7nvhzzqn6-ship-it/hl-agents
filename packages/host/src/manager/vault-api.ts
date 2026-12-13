@@ -5,6 +5,8 @@ import { HttpError } from "./errors.ts";
 interface Ctx {
   vault: CredentialVault;
   broadcastHost(event: HostEvent): void;
+  /** 可选：远端连接注册表，用于删除前检查凭证是否仍被引用 */
+  remoteRegistry?(): { list(): Array<{ name: string; credentialRef?: string; passphraseRef?: string }> };
 }
 
 /** 保管库字段入参校验：只接受 { key, label?, value, secret? } */
@@ -122,6 +124,24 @@ export const vaultApi = {
   },
 
   async vaultRemove(this: Ctx, id: string): Promise<{ removed: true }> {
+    // 防止删掉仍被远端连接引用的凭证——否则连接会在解析时报 credential not found
+    const refs = [`vault://${id}`];
+    const connections = this.remoteRegistry?.().list() ?? [];
+    const usedBy = connections.filter((conn) =>
+      [conn.credentialRef, conn.passphraseRef].some(
+        (ref) =>
+          typeof ref === "string" &&
+          refs.some((prefix) => ref === prefix || ref.startsWith(prefix + "/")),
+      ),
+    );
+    if (usedBy.length > 0) {
+      const names = usedBy.map((conn) => conn.name).join("、");
+      throw new HttpError(
+        409,
+        "VAULT_IN_USE",
+        `该凭证仍被远端连接「${names}」使用，请先在「全局设置 → 远端主机 (SSH)」修改或删除该连接`,
+      );
+    }
     const removed = await this.vault.remove(id);
     if (!removed) throw new HttpError(404, "VAULT_NOT_FOUND", "vault item not found");
     this.broadcastHost({ type: "vault.changed", id, action: "deleted" });

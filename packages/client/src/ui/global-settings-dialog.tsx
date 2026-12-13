@@ -22,6 +22,7 @@ import { DialogShell, useDialogLayer } from "./dialog-shell.tsx";
 import { InboxPanel } from "./inbox-panel.tsx";
 import { ResizablePanel } from "./dialog-resize.tsx";
 import { GeneralSection } from "./global-settings/general-section.tsx";
+import { RemoteConnectionsSection } from "./global-settings/remote-connections-section.tsx";
 import { UsageSection } from "./global-settings/usage-section.tsx";
 import { providerLabel, providerPreset } from "./ui-utils.ts";
 import {
@@ -63,6 +64,7 @@ export type SettingsSection =
   | "inbox"
   | "archived"
   | "remote"
+  | "remoteHosts"
   | "about";
 
 const RESOURCE_SECTIONS = new Set<SettingsSection>(["vault", "skills", "mcp", "connectors", "inbox"]);
@@ -571,6 +573,7 @@ export function GlobalSettingsDialog({
     {
       label: "本机",
       items: [
+        { key: "remoteHosts", label: "远端主机 (SSH)" },
         { key: "remote", label: "远程连接" },
         { key: "about", label: "关于" },
       ],
@@ -1071,6 +1074,9 @@ export function GlobalSettingsDialog({
               ) : null}
             </div>
           ) : null}
+
+          {/* 远端主机 (SSH) */}
+          {section === "remoteHosts" ? <RemoteConnectionsSection /> : null}
 
           {/* 远程连接 */}
           {section === "remote" ? (

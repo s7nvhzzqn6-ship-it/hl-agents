@@ -454,10 +454,12 @@ export function nativeEnvLabel(platform?: string): string {
 }
 
 export function workspaceEnvLabel(env: WorkspaceEnvironment, platform?: string): string {
+  if (env === "remote") return "远端 · SSH";
   return env === "wsl" ? "WSL · Linux" : nativeEnvLabel(platform);
 }
 
 export function workspaceEnvShortLabel(env: WorkspaceEnvironment, platform?: string): string {
+  if (env === "remote") return "远端";
   return env === "wsl" ? "WSL" : nativeEnvLabel(platform);
 }
 
@@ -474,9 +476,11 @@ export interface WorkspaceEnvOption {
 export function workspaceEnvOptions(
   platform?: string,
   wslSupported?: boolean,
+  remoteSupported?: boolean,
 ): WorkspaceEnvOption[] {
   const options: WorkspaceEnvOption[] = [{ env: "windows", label: nativeEnvLabel(platform) }];
   if (platform === "win32" && wslSupported) options.push({ env: "wsl", label: "WSL · Linux" });
+  if (remoteSupported !== false) options.push({ env: "remote", label: "远端 · SSH" });
   return options;
 }
 
@@ -486,7 +490,7 @@ export function workspacePathPlaceholder(
   platform?: string,
   kind: "project" | "skills" | "directory" = "project",
 ): string {
-  if (env === "wsl") return kind === "directory" ? "/home/you" : `/home/you/${kind}`;
+  if (env === "wsl" || env === "remote") return kind === "directory" ? "/home/you" : `/home/you/${kind}`;
   if (platform === "darwin") return kind === "directory" ? "/Users/you" : `/Users/you/${kind}`;
   if (platform === "linux") return kind === "directory" ? "/home/you" : `/home/you/${kind}`;
   if (platform === "win32") {
@@ -499,6 +503,7 @@ export function workspacePathPlaceholder(
 
 /** 工作区输入框下方的一句话说明，按宿主平台给出真实执行环境 */
 export function workspaceEnvHint(env: WorkspaceEnvironment, platform?: string): string {
+  if (env === "remote") return "填写远端服务器上的绝对路径；工作目录、技能与执行手都在远端，命令经 SSH 执行。";
   if (env === "wsl") return "填写或选择 WSL 中的 Linux 绝对路径，命令在 WSL Linux 环境执行。";
   if (platform === "darwin") return "填写或选择 macOS 绝对路径，命令直接在本机执行。";
   if (platform === "linux") return "填写或选择 Linux 绝对路径，命令直接在本机执行。";

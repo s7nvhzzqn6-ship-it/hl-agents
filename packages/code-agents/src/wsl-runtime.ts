@@ -14,30 +14,41 @@ import {
  * 编码执行手的运行环境。
  * windows = 在宿主上启动 pi-acp.cmd；wsl = 在 WSL 的 Linux 里启动 pi-acp。
  */
+import type { ResolvedRemoteConnection } from "@hl/harness";
+
 export interface AgentRuntimeEnv {
   environment: WorkspaceEnvironment;
   distro: string;
+  /** remote 环境的已解析 SSH 连接（凭证明文只在内存） */
+  remote?: ResolvedRemoteConnection;
 }
 
 export function agentRuntimeEnv(
   environment: WorkspaceEnvironment = "windows",
   distro = environment === "wsl" ? wslDistro() : "",
+  remote?: ResolvedRemoteConnection,
 ): AgentRuntimeEnv {
-  return { environment, distro };
+  return { environment, distro, ...(remote ? { remote } : {}) };
 }
 
 /** 异步解析执行手运行环境；WSL 发行版枚举不会阻塞事件循环 */
 export async function resolveAgentRuntimeEnv(
   environment: WorkspaceEnvironment = "windows",
+  remote?: ResolvedRemoteConnection,
 ): Promise<AgentRuntimeEnv> {
   return {
     environment,
     distro: environment === "wsl" ? await wslDistroAsync() : "",
+    ...(remote ? { remote } : {}),
   };
 }
 
-/** 执行手家目录：windows 用宿主 home，wsl 用发行版内 home */
+/** 执行手家目录：windows 用宿主 home，wsl 用发行版内 home，remote 用远端 home */
 export function wslHome(runtime: AgentRuntimeEnv): string {
+  if (runtime.environment === "remote") {
+    // 远端将用 $HOME 展开；这里只做占位，实际路径在远端 shell 里确定
+    return "$HOME";
+  }
   if (runtime.environment !== "wsl") return os.homedir().replace(/\\/g, "/");
   return wslDistroHome(runtime.distro);
 }
@@ -173,13 +184,37 @@ export async function runAgentCommand(
   } = {},
 ): Promise<AgentRunResult> {
   const timeoutMs = options.timeoutMs ?? 8_000;
+  const runtime = options.runtime ?? agentRuntimeEnv("windows");
+
+  // remote：经 SSH exec 执行短命令（安装、版本探测等）
+  if (runtime.environment === "remote" && runtime.remote) {
+    const { getRemoteConnections, shellQuote } = await import("@hl/harness");
+    const envParts = Object.entries(options.env ?? {})
+      .filter(([key]) => /^[A-Za-z_][A-Za-z0-9_]*$/.test(key))
+      .map(([key, value]) => `export ${key}=${shellQuote(String(value ?? ""))}`);
+    const parts = [
+      ...(options.cwd ? [`cd ${shellQuote(options.cwd)}`] : []),
+      ...envParts,
+      [shellQuote(command), ...args.map(shellQuote)].join(" "),
+    ];
+    const result = await getRemoteConnections().exec(runtime.remote, parts.join(" && "), {
+      timeoutMs,
+    });
+    return {
+      code: result.code,
+      stdout: result.stdout,
+      stderr: result.stderr,
+      timedOut: result.timedOut,
+    };
+  }
+
   const spec = agentSpawnSpec({
     exe: command,
     args,
     cwd: options.cwd,
     env: options.env,
     envKeys: options.envKeys,
-    runtime: options.runtime,
+    runtime,
   });
   const child = spawn(spec.command, spec.args, {
     ...spec.options,

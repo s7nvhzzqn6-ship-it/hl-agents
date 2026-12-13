@@ -9,12 +9,15 @@ export function DirectoryPickerDialog({
   env,
   platform,
   initialPath,
+  connectionId,
   onClose,
   onPick,
 }: {
-  env: "windows" | "wsl";
+  env: "windows" | "wsl" | "remote";
   platform?: string;
   initialPath?: string;
+  /** remote 环境使用的连接 id */
+  connectionId?: string;
   onClose: () => void;
   onPick: (path: string) => void;
 }) {
@@ -28,7 +31,7 @@ export function DirectoryPickerDialog({
       setBusy(true);
       setError(null);
       try {
-        const view = await api.directories(target, env);
+        const view = await api.directories(target, env, connectionId);
         setListing(view);
         setCurrent(view.path);
         if (!view.supported) setError(view.error ?? "当前环境不支持目录浏览");
@@ -38,7 +41,7 @@ export function DirectoryPickerDialog({
         setBusy(false);
       }
     },
-    [env],
+    [env, connectionId],
   );
 
   useEffect(() => {
@@ -48,7 +51,7 @@ export function DirectoryPickerDialog({
   return (
     <DialogShell
       title="选择工作目录"
-      subtitle={env === "wsl" ? "WSL Linux 目录" : `${nativeEnvLabel(platform)} 目录`}
+      subtitle={env === "remote" ? "远端服务器目录（SSH）" : env === "wsl" ? "WSL Linux 目录" : `${nativeEnvLabel(platform)} 目录`}
       onClose={onClose}
       footer={
         <div className="flex items-center justify-between gap-3">

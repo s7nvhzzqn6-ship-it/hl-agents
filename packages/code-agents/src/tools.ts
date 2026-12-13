@@ -47,6 +47,8 @@ export interface CodeAgentToolsOptions {
   now?: () => number;
   /** 执行手运行环境；wsl 时在 WSL Linux 中启动 */
   runtime?: import("./wsl-runtime.ts").AgentRuntimeEnv;
+  /** remote 环境按需解析运行时（凭证在派活时才从 vault 解析） */
+  resolveRuntime?: () => Promise<import("./wsl-runtime.ts").AgentRuntimeEnv | undefined>;
 }
 
 interface ActiveTask {
@@ -223,12 +225,16 @@ export function createCodeAgentTools(options: CodeAgentToolsOptions): Tool[] {
         activeByWorkspace.delete(workspace);
       }
 
-      if (!(await ensureGitRepo(workspace, options.runtime))) {
+      // remote 环境的运行时（含已解析凭证）只在派活时解析，避免明文进入 runtime 快照
+      const runtime =
+        (options.resolveRuntime ? await options.resolveRuntime() : undefined) ?? options.runtime;
+
+      if (!(await ensureGitRepo(workspace, runtime))) {
         return failResult("GIT_INIT_FAILED", `无法初始化 git 仓库：${workspace}`);
       }
 
       const taskId = `code-${randomUUID().slice(0, 8)}`;
-      const before = await snapshotRepo(workspace, options.runtime);
+      const before = await snapshotRepo(workspace, runtime);
       const task: ActiveTask = {
         taskId,
         botId,
@@ -274,7 +280,7 @@ export function createCodeAgentTools(options: CodeAgentToolsOptions): Tool[] {
           extraEnv: { ...(options.extraEnv ?? {}), ...(launch.env ?? {}) },
           agentArgs: launch.args,
           configOptions: options.configOptions,
-          runtime: options.runtime,
+          runtime,
           onUpdate: (update) => {
             lastActivityAt = now();
             logLines.push(JSON.stringify(update));
@@ -342,7 +348,7 @@ export function createCodeAgentTools(options: CodeAgentToolsOptions): Tool[] {
               ? `idle ${outcome.idleMs}ms`
               : `total ${timeoutMs}ms`;
           // 卡住前可能已经产出了文件：把改动一起返回，避免上层再反复探索验证。
-          const partial = await collectChanges(workspace, before, options.runtime).catch(
+          const partial = await collectChanges(workspace, before, runtime).catch(
             () => null,
           );
           task.files = partial?.files ?? [];
@@ -380,7 +386,7 @@ export function createCodeAgentTools(options: CodeAgentToolsOptions): Tool[] {
         }
         const result = outcome.result;
 
-        const changes = await collectChanges(workspace, before, options.runtime);
+        const changes = await collectChanges(workspace, before, runtime);
         task.files = changes?.files ?? [];
         task.stat = changes?.stat ?? "";
 

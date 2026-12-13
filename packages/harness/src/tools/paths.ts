@@ -1,7 +1,6 @@
-import { existsSync } from "node:fs";
-import { chmod, lstat, mkdir, realpath, rename, rm, writeFile } from "node:fs/promises";
 import { randomUUID } from "node:crypto";
-import path from "node:path";
+import { localWorkspaceFs } from "../remote/local.ts";
+import type { WorkspaceFs } from "../remote/types.ts";
 
 export class PathFailure extends Error {
   readonly code: string;
@@ -18,99 +17,123 @@ const DENIED_PATHS = new Set([".hl/config.yaml", ".hl/config.yml"]);
 export async function resolveWorkspacePath(
   workspace: string,
   input: string,
-  options: { forWrite?: boolean; extraRoots?: string[] } = {},
+  options: {
+    forWrite?: boolean;
+    extraRoots?: string[];
+    /** 文件系统；缺省本地（保持既有调用点不变） */
+    fs?: WorkspaceFs;
+  } = {},
 ): Promise<{ absolute: string; relative: string }> {
-  const workspaceAbs = path.resolve(workspace);
-  const workspaceReal = await realpath(workspaceAbs).catch(() => workspaceAbs);
+  const fs = options.fs ?? localWorkspaceFs;
+  const p = fs.path;
+  const workspaceAbs = p.resolve(workspace);
+  const workspaceReal = await fs.realpath(workspaceAbs).catch(() => workspaceAbs);
   // 用逻辑绝对路径做包含判断：macOS 的 /var 会 realpath 成 /private/var，
   // 若拿 workspaceReal 去 resolve 一个 /var 开头的绝对路径，会被误判成越界。
-  const absolute = path.resolve(workspaceAbs, input);
-  const relative = path.relative(workspaceAbs, absolute);
+  const absolute = p.resolve(workspaceAbs, input);
+  const relative = p.relative(workspaceAbs, absolute);
 
-  if (relative.startsWith("..") || path.isAbsolute(relative)) {
+  if (relative.startsWith("..") || p.isAbsolute(relative)) {
     // 允许宿主层显式授权的额外根目录（如 Bot 记忆目录）
     for (const root of options.extraRoots ?? []) {
-      const rootAbs = path.resolve(root);
-      const rel = path.relative(rootAbs, absolute);
-      if (!rel.startsWith("..") && !path.isAbsolute(rel)) {
-        return { absolute, relative: rel.split(path.sep).join("/") };
+      const rootAbs = p.resolve(root);
+      const rel = p.relative(rootAbs, absolute);
+      if (!rel.startsWith("..") && !p.isAbsolute(rel)) {
+        return { absolute, relative: rel.split(p.sep).join("/") };
       }
     }
     throw new PathFailure("PATH_OUTSIDE_WORKSPACE", `path escapes workspace: ${input}`);
   }
 
-  const normalized = relative.split(path.sep).join("/");
-  if (DENIED_PATHS.has(normalized) || path.posix.basename(normalized) === ".env") {
+  const normalized = relative.split(p.sep).join("/");
+  if (DENIED_PATHS.has(normalized) || p.posix.basename(normalized) === ".env") {
     throw new PathFailure("PERMISSION", `path is denied by policy: ${normalized}`);
   }
 
   if (options.forWrite) {
-    await assertWritableTarget(workspaceReal, absolute);
+    await assertWritableTarget(fs, workspaceReal, absolute);
   } else {
-    await assertReadableTarget(workspaceReal, absolute);
+    await assertReadableTarget(fs, workspaceReal, absolute);
   }
 
   return { absolute, relative: normalized };
 }
 
-async function assertReadableTarget(workspaceReal: string, absolute: string): Promise<void> {
+async function assertReadableTarget(
+  fs: WorkspaceFs,
+  workspaceReal: string,
+  absolute: string,
+): Promise<void> {
   try {
-    const info = await lstat(absolute);
+    const info = await fs.lstat(absolute);
     if (info.isSymbolicLink()) {
       throw new PathFailure("PERMISSION", "symbolic links are not allowed");
     }
-    const real = await realpath(absolute);
-    assertInside(workspaceReal, real);
+    const real = await fs.realpath(absolute);
+    assertInside(fs, workspaceReal, real);
   } catch (error) {
     if (error instanceof PathFailure) throw error;
-    if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
+    if (isNotFound(error)) return;
+    throw error;
   }
 }
 
-async function assertWritableTarget(workspaceReal: string, absolute: string): Promise<void> {
+async function assertWritableTarget(
+  fs: WorkspaceFs,
+  workspaceReal: string,
+  absolute: string,
+): Promise<void> {
   try {
-    const info = await lstat(absolute);
+    const info = await fs.lstat(absolute);
     if (info.isSymbolicLink()) {
       throw new PathFailure("PERMISSION", "symbolic links are not allowed");
     }
-    const real = await realpath(absolute);
-    assertInside(workspaceReal, real);
+    const real = await fs.realpath(absolute);
+    assertInside(fs, workspaceReal, real);
     return;
   } catch (error) {
     if (error instanceof PathFailure) throw error;
-    if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
+    if (!isNotFound(error)) throw error;
   }
 
-  let parent = path.dirname(absolute);
-  while (!existsSync(parent)) {
-    const next = path.dirname(parent);
+  let parent = fs.path.dirname(absolute);
+  while (!(await fs.isDirectory(parent))) {
+    const next = fs.path.dirname(parent);
     if (next === parent) break;
     parent = next;
   }
-  const parentReal = await realpath(parent);
-  assertInside(workspaceReal, parentReal);
+  const parentReal = await fs.realpath(parent);
+  assertInside(fs, workspaceReal, parentReal);
 }
 
-function assertInside(workspaceReal: string, target: string): void {
-  const rel = path.relative(workspaceReal, target);
-  if (rel.startsWith("..") || path.isAbsolute(rel)) {
+function assertInside(fs: WorkspaceFs, workspaceReal: string, target: string): void {
+  const rel = fs.path.relative(workspaceReal, target);
+  if (rel.startsWith("..") || fs.path.isAbsolute(rel)) {
     throw new PathFailure("PATH_OUTSIDE_WORKSPACE", "resolved path escapes workspace");
   }
+}
+
+function isNotFound(error: unknown): boolean {
+  return (
+    error instanceof Error &&
+    ((error as NodeJS.ErrnoException).code === "ENOENT" || /ENOENT|no such file/i.test(error.message))
+  );
 }
 
 export async function atomicWrite(
   absolute: string,
   content: string,
   mode?: number,
+  fs: WorkspaceFs = localWorkspaceFs,
 ): Promise<void> {
-  const dir = path.dirname(absolute);
-  await mkdir(dir, { recursive: true });
-  const temp = path.join(dir, `.${path.basename(absolute)}.${randomUUID()}.tmp`);
+  const dir = fs.path.dirname(absolute);
+  await fs.mkdir(dir, { recursive: true });
+  const temp = fs.path.join(dir, `.${fs.path.basename(absolute)}.${randomUUID()}.tmp`);
   try {
-    await writeFile(temp, content, { encoding: "utf8", mode: mode ?? 0o644 });
-    if (mode !== undefined) await chmod(temp, mode);
-    await rename(temp, absolute);
+    await fs.writeFile(temp, content, { mode: mode ?? 0o644 });
+    if (mode !== undefined) await fs.chmod(temp, mode);
+    await fs.rename(temp, absolute);
   } finally {
-    await rm(temp, { force: true });
+    await fs.rm(temp, { force: true });
   }
 }

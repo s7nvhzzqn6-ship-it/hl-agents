@@ -15,6 +15,8 @@ import { HttpError } from "./errors.ts";
 
 interface Ctx {
   skills: SkillLibrary;
+  /** 远端技能库视图（按连接缓存，未配置连接时为空视图） */
+  remoteSkillsView(): SkillLibraryView;
   skillsView(): Promise<SkillLibrariesView>;
   rebuildRuntimesFor(botIds: Iterable<string>): Promise<void>;
   botsAffectedBySkill(name?: string, env?: WorkspaceEnvironment): string[];
@@ -24,8 +26,19 @@ interface Ctx {
 }
 
 function normalizeEnv(value: unknown): WorkspaceEnvironment {
+  if (value === "remote") return "remote";
   if (process.platform !== "win32") return "windows";
   return value === "wsl" ? "wsl" : "windows";
+}
+
+/** 空技能库视图：远端未配置或扫描失败时返回 */
+export function emptySkillLibraryView(): SkillLibraryView {
+  return {
+    skills: [],
+    localDirs: [],
+    warnings: [],
+    scannedAt: new Date(0).toISOString(),
+  };
 }
 
 function mapSkillError(error: unknown): never {
@@ -51,15 +64,19 @@ export const skillsApi = {
     return {
       windows: this.withSkillCounts(await this.skills.view(), "windows"),
       wsl: this.withSkillCounts(await this.skills.viewWsl(), "wsl"),
+      remote: this.remoteSkillsView(),
       hostPlatform: process.platform,
       wslSupported: this.skills.wslSupported(),
       wslDistro: this.skills.wslSupported() ? wslDistro() : undefined,
+      remoteSupported: true,
     };
   },
 
   async skillDetail(this: Ctx, name: string, env: unknown = "windows"): Promise<SkillView> {
     try {
-      return normalizeEnv(env) === "wsl"
+      const normalized = normalizeEnv(env);
+      if (normalized === "remote") return await this.skills.detailRemote(name);
+      return normalized === "wsl"
         ? await this.skills.detailWsl(name)
         : await this.skills.detail(name);
     } catch (error) {

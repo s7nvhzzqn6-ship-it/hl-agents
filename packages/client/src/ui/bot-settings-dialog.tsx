@@ -79,10 +79,13 @@ export function BotSettingsDialog({
   const [providers, setProviders] = useState<CodeAgentProvidersView>({
     windows: [],
     wsl: [],
+    remote: [],
     hostPlatform: "",
     wslSupported: false,
+    remoteSupported: true,
   });
-  const [skillEnv, setSkillEnv] = useState<"windows" | "wsl">("windows");
+  const [connections, setConnections] = useState<import("@hl/protocol").RemoteConnectionView[]>([]);
+  const [skillEnv, setSkillEnv] = useState<"windows" | "wsl" | "remote">("windows");
   const [skillDirDraft, setSkillDirDraft] = useState("");
   const [refreshingSkills, setRefreshingSkills] = useState(false);
   const [providerError, setProviderError] = useState<string | null>(null);
@@ -97,7 +100,15 @@ export function BotSettingsDialog({
   const [learningError, setLearningError] = useState<string | null>(null);
   const [learningBusy, setLearningBusy] = useState(false);
   const { pickDirectory, pickerDialog } = useDirectoryPicker();
-  const envOptions = workspaceEnvOptions(view?.hostPlatform, view?.skillsWslSupported);
+  const envOptions = workspaceEnvOptions(
+    view?.hostPlatform,
+    view?.skillsWslSupported,
+    view?.remoteSupported,
+  );
+  const [connectionId, setConnectionId] = useState<string>("");
+
+  /** 当前工作区环境选中的远端连接 id */
+  const activeConnectionId = connectionId || view?.workspaceConnectionId || connections[0]?.id || "";
 
   const loadSettings = useCallback(() => {
     setLoadError(null);
@@ -114,7 +125,9 @@ export function BotSettingsDialog({
         setGroup(loaded.group ?? "");
         setWorkspace(loaded.workspace);
         setWorkspaceEnv(loaded.workspaceEnv ?? "windows");
+        setConnectionId(loaded.workspaceConnectionId ?? "");
         setSoul(loaded.soul);
+        void api.remoteConnections().then((r) => setConnections(r.connections)).catch(() => undefined);
       })
       .catch((caught) => {
         setLoadError(caught instanceof Error ? caught.message : String(caught));
@@ -184,20 +197,59 @@ export function BotSettingsDialog({
     void patch({ enabledTools: next });
   }
 
-  function toggleSkill(name: string, enabled: boolean, env: "windows" | "wsl" = "windows"): void {
+  function availableSkillsFor(env: "windows" | "wsl" | "remote") {
+    if (!view) return [];
+    return env === "wsl"
+      ? view.availableSkillsWsl
+      : env === "remote"
+        ? view.availableSkillsRemote
+        : view.availableSkills;
+  }
+
+  function enabledSkillNamesFor(env: "windows" | "wsl" | "remote"): string[] {
+    if (!view) return [];
+    const explicit =
+      env === "wsl"
+        ? view.enabledSkillsWsl
+        : env === "remote"
+          ? view.enabledSkillsRemote
+          : view.enabledSkills;
+    return explicit ?? availableSkillsFor(env).map((skill) => skill.name);
+  }
+
+  function toggleSkill(name: string, enabled: boolean, env: "windows" | "wsl" | "remote" = "windows"): void {
     if (!view) return;
-    const available = env === "wsl" ? view.availableSkillsWsl : view.availableSkills;
+    const available = availableSkillsFor(env);
     const current =
-      (env === "wsl" ? view.enabledSkillsWsl : view.enabledSkills) ??
-      available.map((skill) => skill.name);
+      (env === "wsl"
+        ? view.enabledSkillsWsl
+        : env === "remote"
+          ? view.enabledSkillsRemote
+          : view.enabledSkills) ?? available.map((skill) => skill.name);
     const next = enabled
       ? Array.from(new Set([...current, name]))
       : current.filter((entry) => entry !== name);
-    void patch(env === "wsl" ? { enabledSkillsWsl: next } : { enabledSkills: next });
+    void patch(
+      env === "wsl"
+        ? { enabledSkillsWsl: next }
+        : env === "remote"
+          ? { enabledSkillsRemote: next }
+          : { enabledSkills: next },
+    );
   }
 
   function currentSkillDirs(): string[] {
-    return skillEnv === "wsl" ? view?.skillDirsWsl ?? [] : view?.skillDirs ?? [];
+    if (skillEnv === "wsl") return view?.skillDirsWsl ?? [];
+    if (skillEnv === "remote") return view?.skillDirsRemote ?? [];
+    return view?.skillDirs ?? [];
+  }
+
+  function skillDirPatch(next: string[]) {
+    return skillEnv === "wsl"
+      ? { skillDirsWsl: next }
+      : skillEnv === "remote"
+        ? { skillDirsRemote: next }
+        : { skillDirs: next };
   }
 
   function addSkillDir(): void {
@@ -206,16 +258,14 @@ export function BotSettingsDialog({
       setSkillDirDraft("");
       return;
     }
-    const next = [...currentSkillDirs(), dir];
-    void patch(skillEnv === "wsl" ? { skillDirsWsl: next } : { skillDirs: next });
+    void patch(skillDirPatch([...currentSkillDirs(), dir]));
   }
 
   function removeSkillDir(dir: string): void {
-    const next = currentSkillDirs().filter((entry) => entry !== dir);
-    void patch(skillEnv === "wsl" ? { skillDirsWsl: next } : { skillDirs: next });
+    void patch(skillDirPatch(currentSkillDirs().filter((entry) => entry !== dir)));
   }
 
-  async function refreshSkills(env: "windows" | "wsl" = skillEnv): Promise<void> {
+  async function refreshSkills(env: "windows" | "wsl" | "remote" = skillEnv): Promise<void> {
     setRefreshingSkills(true);
     setError(null);
     try {
@@ -261,6 +311,7 @@ export function BotSettingsDialog({
     group?: string;
     workspace?: string;
     workspaceEnv?: BotSettingsView["workspaceEnv"];
+    workspaceConnectionId?: string | null;
     model?: string;
     soul?: string;
     maxSteps?: number;
@@ -268,8 +319,10 @@ export function BotSettingsDialog({
     enabledTools?: string[];
     enabledSkills?: string[];
     enabledSkillsWsl?: string[];
+    enabledSkillsRemote?: string[];
     skillDirs?: string[];
     skillDirsWsl?: string[];
+    skillDirsRemote?: string[];
     enabledConnectors?: string[];
     enabledMcpServers?: string[];
     enabledMcpTools?: string[];
@@ -277,6 +330,7 @@ export function BotSettingsDialog({
     codeAgent?: CodeAgentSettings | null;
     codeAgentCapabilities?: BotSettingsView["codeAgentCapabilities"];
     codeAgentCapabilitiesWsl?: BotSettingsView["codeAgentCapabilitiesWsl"];
+    codeAgentCapabilitiesRemote?: BotSettingsView["codeAgentCapabilitiesRemote"];
   }): Promise<void> {
     if (saving) return;
     setSaving(true);
@@ -284,10 +338,20 @@ export function BotSettingsDialog({
     try {
       const updated = await api.updateBotSettings(botId, input);
       setView(updated);
-      if (input.skillDirs !== undefined || input.skillDirsWsl !== undefined) {
+      if (
+        input.skillDirs !== undefined ||
+        input.skillDirsWsl !== undefined ||
+        input.skillDirsRemote !== undefined
+      ) {
         setSkillDirDraft("");
         // 目录变化后立即重扫，技能列表无需重新打开弹窗
-        await refreshSkills(input.skillDirsWsl !== undefined ? "wsl" : "windows");
+        await refreshSkills(
+          input.skillDirsWsl !== undefined
+            ? "wsl"
+            : input.skillDirsRemote !== undefined
+              ? "remote"
+              : "windows",
+        );
       }
       // 只回填本次提交的字段，避免把其他 Tab 正在编辑的草稿覆盖掉。
       if (input.name !== undefined) setName(updated.name);
@@ -300,6 +364,9 @@ export function BotSettingsDialog({
       if (input.group !== undefined) setGroup(updated.group ?? "");
       if (input.workspace !== undefined) setWorkspace(updated.workspace);
       if (input.workspaceEnv !== undefined) setWorkspaceEnv(updated.workspaceEnv);
+      if (input.workspaceConnectionId !== undefined) {
+        setConnectionId(updated.workspaceConnectionId ?? "");
+      }
       if (input.soul !== undefined) setSoul(updated.soul);
       onSaved();
     } catch (caught) {
@@ -307,6 +374,25 @@ export function BotSettingsDialog({
     } finally {
       setSaving(false);
     }
+  }
+
+  /** 工作区保存统一走这里：按钮和 Enter 共用，避免绕过远端连接校验 */
+  async function saveWorkspace(): Promise<void> {
+    if (!workspace.trim()) {
+      setError("请填写工作目录");
+      return;
+    }
+    if (workspaceEnv === "remote") {
+      if (!activeConnectionId) {
+        setError("请先选择远端连接；若还没有，到「全局设置 → 远端主机 (SSH)」添加");
+        return;
+      }
+    }
+    await patch({
+      workspace,
+      workspaceEnv,
+      ...(workspaceEnv === "remote" ? { workspaceConnectionId: activeConnectionId } : {}),
+    });
   }
 
   async function changeLifecycle(action: "archive" | "restore"): Promise<void> {
@@ -350,15 +436,42 @@ export function BotSettingsDialog({
     };
   }, [tab]);
 
+  /** 各环境的 provider 列表 / 能力配置统一取值 */
+  function providersFor(env: "windows" | "wsl" | "remote") {
+    return env === "wsl" ? providers.wsl : env === "remote" ? providers.remote : providers.windows;
+  }
+  function capabilitiesFor(env: "windows" | "wsl" | "remote") {
+    if (!view) return {};
+    return env === "wsl"
+      ? view.codeAgentCapabilitiesWsl
+      : env === "remote"
+        ? view.codeAgentCapabilitiesRemote
+        : view.codeAgentCapabilities;
+  }
+  function capabilitiesPatch(
+    env: "windows" | "wsl" | "remote",
+    next: BotSettingsView["codeAgentCapabilities"],
+  ) {
+    return env === "wsl"
+      ? { codeAgentCapabilitiesWsl: next }
+      : env === "remote"
+        ? { codeAgentCapabilitiesRemote: next }
+        : { codeAgentCapabilities: next };
+  }
+
   /** 重新检测：逐个 provider 按环境重测，再拉一次合并后的视图 */
   async function reloadProviders(): Promise<void> {
     setProviderError(null);
     try {
       const base = await api.codeAgents();
-      const envs: Array<"windows" | "wsl"> = base.wslSupported ? ["windows", "wsl"] : ["windows"];
+      const envs: Array<"windows" | "wsl" | "remote"> = ["windows"];
+      if (base.wslSupported) envs.push("wsl");
+      if (base.remoteSupported) envs.push("remote");
       await Promise.all(
         envs.flatMap((env) =>
-          base[env].map((item) => api.refreshCodeAgent(item.provider, env)),
+          base[env].map((item) =>
+            api.refreshCodeAgent(item.provider, env, env === "remote" ? activeConnectionId : undefined),
+          ),
         ),
       );
       setProviders(await api.codeAgents());
@@ -368,12 +481,16 @@ export function BotSettingsDialog({
   }
 
   /** 「检测更新」：对比 npm 最新版，有新版本就升级（pi 同时更新本体与桥接器） */
-  async function updateProvider(provider: string, env: "windows" | "wsl"): Promise<void> {
+  async function updateProvider(provider: string, env: "windows" | "wsl" | "remote"): Promise<void> {
     setUpdatingProvider(provider + ":" + env);
     setUpdateNotice(null);
     setError(null);
     try {
-      const result = await api.updateCodeAgent(provider, env);
+      const result = await api.updateCodeAgent(
+        provider,
+        env,
+        env === "remote" ? activeConnectionId : undefined,
+      );
       setProviders((current) => ({
         ...current,
         [env]: current[env].map((item) =>
@@ -390,13 +507,14 @@ export function BotSettingsDialog({
     }
   }
 
-  async function installProvider(provider: string, env: "windows" | "wsl"): Promise<void> {
+  async function installProvider(provider: string, env: "windows" | "wsl" | "remote"): Promise<void> {
     setInstalling(provider + ":" + env);
     setError(null);
     try {
-      const result = await api.installCodeAgent(provider, env);
+      const connId = env === "remote" ? activeConnectionId : undefined;
+      const result = await api.installCodeAgent(provider, env, connId);
       if (!result.ok) setError(result.message ?? "安装失败");
-      const refreshed = await api.refreshCodeAgent(provider, env);
+      const refreshed = await api.refreshCodeAgent(provider, env, connId);
       setProviders((current) => ({
         ...current,
         [env]: current[env].map((item) =>
@@ -417,9 +535,7 @@ export function BotSettingsDialog({
       return;
     }
     const current = view.codeAgent;
-    const providerView = (workspaceEnv === "wsl" ? providers.wsl : providers.windows).find(
-      (item) => item.provider === provider,
-    );
+    const providerView = providersFor(workspaceEnv).find((item) => item.provider === provider);
     void patch({
       codeAgent: {
         provider,
@@ -451,12 +567,11 @@ export function BotSettingsDialog({
   function setCodeAgentField(
     field: "tools" | "mcpServers" | "skills",
     value: string[] | undefined,
-    env: "windows" | "wsl" = "windows",
+    env: "windows" | "wsl" | "remote" = "windows",
   ): void {
     const current = view?.codeAgent;
     if (!current) return;
-    const all =
-      (env === "wsl" ? view?.codeAgentCapabilitiesWsl : view?.codeAgentCapabilities) ?? {};
+    const all = capabilitiesFor(env) ?? {};
     const entry = { ...(all[current.provider] ?? {}) };
     if (value === undefined) delete entry[field];
     else entry[field] = value;
@@ -466,9 +581,7 @@ export function BotSettingsDialog({
     } else {
       next[current.provider] = entry;
     }
-    void patch(
-      env === "wsl" ? { codeAgentCapabilitiesWsl: next } : { codeAgentCapabilities: next },
-    );
+    void patch(capabilitiesPatch(env, next));
   }
 
   function toggleCodeAgentField(
@@ -476,13 +589,11 @@ export function BotSettingsDialog({
     name: string,
     enabled: boolean,
     all: string[],
-    env: "windows" | "wsl" = "windows",
+    env: "windows" | "wsl" | "remote" = "windows",
   ): void {
     const provider = view?.codeAgent?.provider;
     if (!provider) return;
-    const capabilities =
-      env === "wsl" ? view?.codeAgentCapabilitiesWsl : view?.codeAgentCapabilities;
-    const existing = capabilities?.[provider]?.[field] ?? all;
+    const existing = capabilitiesFor(env)?.[provider]?.[field] ?? all;
     const next = enabled
       ? Array.from(new Set([...existing, name]))
       : existing.filter((entry) => entry !== name);
@@ -820,6 +931,35 @@ export function BotSettingsDialog({
                 </div>
               )}
             </div>
+            {workspaceEnv === "remote" ? (
+              <div className="mt-2">
+                <label className="text-[12px] text-zinc-500" htmlFor="bot-remote-connection">
+                  远端连接
+                </label>
+                <select
+                  id="bot-remote-connection"
+                  value={activeConnectionId}
+                  onChange={(event) => {
+                    setConnectionId(event.target.value);
+                    setWorkspace("");
+                  }}
+                  className="mt-1 h-9 w-full rounded-lg border border-black/[0.08] bg-white px-2 text-[12px] text-zinc-900"
+                >
+                  {connections.length === 0 ? (
+                    <option value="">请先在全局设置添加远端连接</option>
+                  ) : (
+                    connections.map((conn) => (
+                      <option key={conn.id} value={conn.id}>
+                        {conn.name} · {conn.user}@{conn.host}:{conn.port}
+                      </option>
+                    ))
+                  )}
+                </select>
+                <p className="mt-1 text-[11px] text-zinc-400">
+                  服务器在「全局设置 → 远端主机 (SSH)」里增删。
+                </p>
+              </div>
+            ) : null}
             <div className="mt-2 flex gap-2">
               <div className="relative min-w-0 flex-1">
                 <FolderIcon
@@ -834,7 +974,7 @@ export function BotSettingsDialog({
                   onKeyDown={(event) => {
                     if (event.key === "Enter") {
                       event.preventDefault();
-                      void patch({ workspace, workspaceEnv });
+                      void saveWorkspace();
                     }
                   }}
                   spellCheck={false}
@@ -844,19 +984,26 @@ export function BotSettingsDialog({
               </div>
               <button
                 type="button"
+                disabled={workspaceEnv === "remote" && !activeConnectionId}
+                title={workspaceEnv === "remote" && !activeConnectionId ? "请先选择远端连接" : undefined}
                 onClick={() => {
-                  void pickDirectory(workspaceEnv, workspace, view?.hostPlatform).then((picked) => {
+                  void pickDirectory(
+                    workspaceEnv,
+                    workspace,
+                    view?.hostPlatform,
+                    activeConnectionId,
+                  ).then((picked) => {
                     if (picked) setWorkspace(picked);
                   });
                 }}
-                className="h-9 shrink-0 rounded-lg border border-black/10 px-3 text-[12px] text-zinc-700 transition hover:bg-black/[0.05]"
+                className="h-9 shrink-0 rounded-lg border border-black/10 px-3 text-[12px] text-zinc-700 transition hover:bg-black/[0.05] disabled:cursor-not-allowed disabled:opacity-40"
               >
                 浏览
               </button>
               <button
                 type="button"
-                onClick={() => void patch({ workspace, workspaceEnv })}
-                disabled={saving || !workspace.trim()}
+                onClick={() => void saveWorkspace()}
+                disabled={saving || !workspace.trim() || (workspaceEnv === "remote" && !activeConnectionId)}
                 className="h-9 shrink-0 rounded-lg border border-black/10 px-3 text-[12px] text-zinc-700 transition hover:bg-black/[0.05] disabled:cursor-not-allowed disabled:opacity-40"
               >
                 保存
@@ -1002,8 +1149,11 @@ export function BotSettingsDialog({
             <div className="flex shrink-0 items-center gap-2">
               <span className="text-[12px] text-zinc-500">
                 已启用{" "}
-                {(skillEnv === "wsl" ? view?.enabledSkillsWsl : view?.enabledSkills)?.length ?? 0} /{" "}
-                {(skillEnv === "wsl" ? view?.availableSkillsWsl : view?.availableSkills)?.length ?? 0}
+                {(skillEnv === "wsl"
+                  ? view?.enabledSkillsWsl
+                  : skillEnv === "remote"
+                    ? view?.enabledSkillsRemote
+                    : view?.enabledSkills)?.length ?? 0} / {availableSkillsFor(skillEnv).length}
               </span>
               <button
                 type="button"
@@ -1080,11 +1230,14 @@ export function BotSettingsDialog({
               <button
                 type="button"
                 onClick={() => {
-                  void pickDirectory(skillEnv, skillDirDraft || view?.workspace || "").then(
-                    (picked) => {
-                      if (picked) setSkillDirDraft(picked);
-                    },
-                  );
+                  void pickDirectory(
+                    skillEnv,
+                    skillDirDraft || view?.workspace || "",
+                    view?.hostPlatform,
+                    activeConnectionId,
+                  ).then((picked) => {
+                    if (picked) setSkillDirDraft(picked);
+                  });
                 }}
                 className="h-9 shrink-0 rounded-lg border border-black/10 px-3 text-[12px] text-zinc-700 transition hover:bg-black/[0.05]"
               >
@@ -1127,54 +1280,54 @@ export function BotSettingsDialog({
             {pickerDialog}
           </section>
 
-          {skillEnv === "wsl" ? (
+          {skillEnv === "wsl" || skillEnv === "remote" ? (
             <p className="text-[12px] text-zinc-500">
-              WSL 技能从发行版内目录检测（只读）；上面是本 Bot 专属目录，全局目录在「全局设置 → Skills → WSL 扫描目录」里添加。
+              {skillEnv === "remote"
+                ? "远端技能从 SSH 服务器上的目录检测（只读）；在上面添加本 Bot 专属的远端目录，或把技能放到远端 home/.claude/skills。安装前请确认连接已配置。"
+                : "WSL 技能从发行版内目录检测（只读）；上面是本 Bot 专属目录，全局目录在「全局设置 → Skills → WSL 扫描目录」里添加。"}
             </p>
           ) : null}
 
-          {(skillEnv === "wsl" ? view?.availableSkillsWsl : view?.availableSkills)?.length === 0 ? (
+          {availableSkillsFor(skillEnv).length === 0 ? (
             <p className="rounded-xl bg-black/[0.03] px-3 py-6 text-center text-[12px] text-zinc-500">
-              {skillEnv === "wsl"
-                ? "WSL 里还没有检测到技能，请在上面添加本 Bot 专属目录，或到「全局设置 → Skills」添加 WSL 扫描目录"
-                : "技能库为空，请在上面添加本 Bot 专属目录，或到「全局设置 → Skills」安装技能 / 添加本地目录"}
+              {skillEnv === "remote"
+                ? "远端还没有检测到技能，请确认连接可用，或在上面添加本 Bot 专属的远端目录"
+                : skillEnv === "wsl"
+                  ? "WSL 里还没有检测到技能，请在上面添加本 Bot 专属目录，或到「全局设置 → Skills」添加 WSL 扫描目录"
+                  : "技能库为空，请在上面添加本 Bot 专属目录，或到「全局设置 → Skills」安装技能 / 添加本地目录"}
             </p>
           ) : (
             <section className="overflow-hidden rounded-xl bg-black/[0.03]">
               <div className="p-1.5">
-                {(skillEnv === "wsl" ? view?.availableSkillsWsl : view?.availableSkills)?.map(
-                  (skill) => (
-                    <div
-                      key={skill.name}
-                      className="flex h-10 items-center gap-3 rounded-lg px-2 transition hover:bg-black/[0.04]"
+                {availableSkillsFor(skillEnv).map((skill) => (
+                  <div
+                    key={skill.name}
+                    className="flex h-10 items-center gap-3 rounded-lg px-2 transition hover:bg-black/[0.04]"
+                  >
+                    <span
+                      className="w-[128px] shrink-0 truncate text-[13px] text-zinc-900"
+                      title={skill.name}
                     >
-                      <span
-                        className="w-[128px] shrink-0 truncate text-[13px] text-zinc-900"
-                        title={skill.name}
-                      >
-                        {skill.name}
-                      </span>
-                      <span className="hidden min-w-0 flex-1 truncate text-[12px] text-zinc-500 sm:block">
-                        {skill.description || skill.whenToUse}
-                      </span>
-                      <span className="shrink-0 rounded-full bg-black/[0.05] px-1.5 py-0.5 text-[11.5px] text-zinc-500">
-                        {skill.origin === "managed"
-                          ? "已安装"
-                          : skill.origin === "local"
-                            ? "本地"
-                            : "内置"}
-                      </span>
-                      <Toggle
-                        checked={(
-                          (skillEnv === "wsl" ? view?.enabledSkillsWsl : view?.enabledSkills) ?? []
-                        ).includes(skill.name)}
-                        disabled={saving || !view}
-                        label={skill.name}
-                        onChange={(next) => toggleSkill(skill.name, next, skillEnv)}
-                      />
-                    </div>
-                  ),
-                )}
+                      {skill.name}
+                    </span>
+                    <span className="hidden min-w-0 flex-1 truncate text-[12px] text-zinc-500 sm:block">
+                      {skill.description || skill.whenToUse}
+                    </span>
+                    <span className="shrink-0 rounded-full bg-black/[0.05] px-1.5 py-0.5 text-[11.5px] text-zinc-500">
+                      {skill.origin === "managed"
+                        ? "已安装"
+                        : skill.origin === "local"
+                          ? "本地"
+                          : "内置"}
+                    </span>
+                    <Toggle
+                      checked={enabledSkillNamesFor(skillEnv).includes(skill.name)}
+                      disabled={saving || !view}
+                      label={skill.name}
+                      onChange={(next) => toggleSkill(skill.name, next, skillEnv)}
+                    />
+                  </div>
+                ))}
               </div>
             </section>
           )}
@@ -1432,14 +1585,20 @@ export function BotSettingsDialog({
                   const wslView = providers.wsl.find(
                     (item) => item.provider === windowsView.provider,
                   );
-                  const activeEnv: "windows" | "wsl" = workspaceEnv === "wsl" ? "wsl" : "windows";
-                  const current = activeEnv === "wsl" ? (wslView ?? windowsView) : windowsView;
+                  const remoteView = providers.remote.find(
+                    (item) => item.provider === windowsView.provider,
+                  );
+                  const activeEnv: "windows" | "wsl" | "remote" = workspaceEnv;
+                  const current = providersFor(activeEnv).find(
+                    (item) => item.provider === windowsView.provider,
+                  ) ?? windowsView;
                   const envs: Array<{
-                    env: "windows" | "wsl";
+                    env: "windows" | "wsl" | "remote";
                     view: CodeAgentProviderView;
                   }> = [
                     { env: "windows", view: windowsView },
                     ...(wslView ? [{ env: "wsl" as const, view: wslView }] : []),
+                    ...(remoteView ? [{ env: "remote" as const, view: remoteView }] : []),
                   ];
                   const active = view?.codeAgent?.provider === windowsView.provider;
                   const selectable = current.status === "ready";
@@ -1569,7 +1728,7 @@ export function BotSettingsDialog({
                     {updateNotice}
                   </p>
                 ) : null}
-                {(workspaceEnv === "wsl" ? providers.wsl : providers.windows).every(
+                {providersFor(workspaceEnv).every(
                   (provider) => provider.status !== "ready",
                 ) ? (
                   <p className="px-2.5 pb-1 pt-1 text-[12px] text-zinc-500">
@@ -1591,7 +1750,7 @@ export function BotSettingsDialog({
                     {(["workspace-write", "read-only"] as const).map((mode) => {
                       const supported =
                         mode === "workspace-write" ||
-                        ((workspaceEnv === "wsl" ? providers.wsl : providers.windows).find(
+                        (providersFor(workspaceEnv).find(
                           (item) => item.provider === view.codeAgent?.provider,
                         )?.supportsReadOnly ??
                           false);
@@ -1638,13 +1797,12 @@ export function BotSettingsDialog({
               {(() => {
                 const agent = view?.codeAgent;
                 if (!agent) return null;
-                const env: "windows" | "wsl" = workspaceEnv === "wsl" ? "wsl" : "windows";
-                const meta = (env === "wsl" ? providers.wsl : providers.windows).find(
+                const env = workspaceEnv;
+                const meta = providersFor(env).find(
                   (entry) => entry.provider === agent.provider,
                 );
                 if (!meta) return null;
-                const capabilities =
-                  env === "wsl" ? view?.codeAgentCapabilitiesWsl : view?.codeAgentCapabilities;
+                const capabilities = capabilitiesFor(env);
                 const groups: Array<{
                   field: "tools" | "mcpServers" | "skills";
                   title: string;
@@ -1682,9 +1840,7 @@ export function BotSettingsDialog({
                       meta.skillsUnsupportedReason ??
                       "该执行手没有技能白名单开关，只能沿用自身配置",
                     // 技能按当前环境的技能库给选项（含该 Bot 的专属扫描目录）
-                    options: (
-                      (env === "wsl" ? view?.availableSkillsWsl : view?.availableSkills) ?? []
-                    ).map((skill) => ({
+                    options: availableSkillsFor(env).map((skill) => ({
                       name: skill.name,
                       note: skill.description || skill.whenToUse,
                       badge:

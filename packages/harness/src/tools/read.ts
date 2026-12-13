@@ -1,14 +1,15 @@
-import { readFile, stat } from "node:fs/promises";
 import type { Tool, ToolResult } from "@hl/agent-core";
 import { asObject, fail, InputError, optionalNumber, requiredString, truncateUtf8 } from "./input.ts";
 import { PathFailure, resolveWorkspacePath } from "./paths.ts";
+import { localWorkspaceFs, type WorkspaceFs } from "../remote/index.ts";
 
 const MAX_FILE_BYTES = 10 * 1024 * 1024;
 const MAX_CONTENT_BYTES = 64 * 1024;
 
 export function createReadTool(
-  options: { extraRoots?: string[] } = {},
+  options: { extraRoots?: string[]; fs?: WorkspaceFs } = {},
 ): Tool {
+  const fs = options.fs ?? localWorkspaceFs;
   return {
     name: "read",
     description: "Read a UTF-8 file inside the workspace. Use offset/limit to page through large files.",
@@ -30,18 +31,21 @@ export function createReadTool(
       try {
         input = asObject(raw);
         const file = requiredString(input, "path");
-        target = await resolveWorkspacePath(ctx.workspace, file, { extraRoots: options.extraRoots });
+        target = await resolveWorkspacePath(ctx.workspace, file, {
+          extraRoots: options.extraRoots,
+          fs,
+        });
       } catch (error) {
         return failure(error);
       }
 
       try {
-        const info = await stat(target.absolute);
+        const info = await fs.stat(target.absolute);
         if (!info.isFile()) return fail("INVALID_ARGS", `not a file: ${target.relative}`);
         if (info.size > MAX_FILE_BYTES) {
           return fail("TOO_LARGE", `file too large: ${info.size} bytes`);
         }
-        const content = await readFile(target.absolute, "utf8");
+        const content = await fs.readFile(target.absolute, "utf8");
         const lines = content.split("\n");
         const offset = Math.max(1, Math.floor(optionalNumber(input, "offset") ?? 1));
         const limit = Math.max(1, Math.floor(optionalNumber(input, "limit") ?? 2000));
@@ -59,13 +63,20 @@ export function createReadTool(
           },
         };
       } catch (error) {
-        if ((error as NodeJS.ErrnoException).code === "ENOENT") {
+        if (isNotFound(error)) {
           return fail("NOT_FOUND", `file not found: ${target.relative}`);
         }
         return fail("INTERNAL", error instanceof Error ? error.message : String(error));
       }
     },
   };
+}
+
+function isNotFound(error: unknown): boolean {
+  return (
+    error instanceof Error &&
+    ((error as NodeJS.ErrnoException).code === "ENOENT" || /ENOENT|no such file/i.test(error.message))
+  );
 }
 
 function failure(error: unknown): ToolResult {

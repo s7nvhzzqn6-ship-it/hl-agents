@@ -29,10 +29,14 @@ export interface HarnessOptions {
   fallbackProvider?: Provider;
   fallbackModel?: string;
   allowBash: boolean;
-  /** workspace 运行环境；wsl 时 bash 在 WSL Linux 中执行 */
+  /** workspace 运行环境；wsl 时 bash 在 WSL Linux 中执行；remote 时走 SSH/SFTP */
   workspaceEnv?: WorkspaceEnvironment;
   /** WSL 发行版名；缺省读取 HL_WSL_DISTRO 或 Ubuntu */
   wslDistro?: string;
+  /** 文件工具使用的文件系统；缺省本地。remote 环境由宿主注入 SFTP fs */
+  workspaceFs?: import("../remote/index.ts").WorkspaceFs;
+  /** remote 环境的连接解析；bash 工具据此经 SSH 执行命令 */
+  resolveRemote?: () => Promise<import("../remote/index.ts").ResolvedRemoteConnection | undefined>;
   /** destructive 工具执行前的宿主审批 */
   approveTool?: (request: {
     tool: import("@hl/agent-core").Tool;
@@ -103,17 +107,19 @@ export function createHarness(options: HarnessOptions): Harness {
   const extraRoots = options.memory
     ? [options.memory.path.slice(0, options.memory.path.lastIndexOf("/"))]
     : [];
-  register(createReadTool({ extraRoots }));
+  const fs = options.workspaceFs;
+  register(createReadTool({ extraRoots, fs }));
   register(createPlanTool());
-  register(createImageViewTool({ extraRoots }));
-  register(createWriteTool({ extraRoots }));
-  register(createEditTool({ extraRoots }));
+  register(createImageViewTool({ extraRoots, fs }));
+  register(createWriteTool({ extraRoots, fs }));
+  register(createEditTool({ extraRoots, fs }));
   register(
     createBashTool({
       allowed: options.allowBash,
       resolveVault: options.vaultResolver,
       workspaceEnv: options.workspaceEnv,
       wslDistro: options.wslDistro,
+      resolveRemote: options.resolveRemote,
     }),
   );
   register(
@@ -134,7 +140,7 @@ export function createHarness(options: HarnessOptions): Harness {
       allowPrivateNetwork: options.webSearchAllowPrivate,
     }),
   );
-  register(createWorkspaceSearchTool({ extraRoots }));
+  register(createWorkspaceSearchTool({ extraRoots, fs }));
   if (options.imageGenerate) {
     register(createImageGenerateTool(options.imageGenerate));
   }

@@ -15,12 +15,15 @@ import {
   McpManager,
   promptFingerprint,
   redactSecrets,
+  resolveWorkspacePath,
   runtimeWorkspace,
   wslDistro,
   type BrowserControl,
   type BrowserRuntime,
   type SkillAuthor,
+  type WorkspaceFs,
 } from "@hl/harness";
+import { workspaceFsFor } from "@hl/harness";
 import {
   CodeAgentConfigStore,
   CodeAgentSessionStore,
@@ -37,6 +40,7 @@ import {
 } from "@hl/code-agents";
 import { appendFile, chmod, copyFile, lstat, mkdir, readFile, realpath, rename, rm, stat, writeFile } from "node:fs/promises";
 import { atomicWrite, type AppConfig, type HarnessOptions, type McpServerConfig, type SkillRegistry } from "@hl/harness";
+import { RemoteRegistry } from "./remote-registry.ts";
 import type {
   AttachmentView,
   CodeAgentCapabilitySettings,
@@ -259,6 +263,8 @@ export type RuntimeOptions = {
   codeAgent?: CodeAgentSettings;
   codeAgentCapabilities?: Partial<Record<CodeAgentProvider, CodeAgentCapabilitySettings>>;
   workspaceEnv?: WorkspaceEnvironment;
+  /** remote 环境使用的远端连接 id */
+  workspaceConnectionId?: string;
   skillRegistry?: SkillRegistry;
 };
 
@@ -375,6 +381,8 @@ export class BotManager {
   readonly browserRuntime?: BrowserRuntime;
   private readonly store: ConversationStore;
   private readonly settings: SettingsStore;
+  /** 远端 SSH 连接注册表（凭证以 vault:// 引用落盘） */
+  private readonly remote: RemoteRegistry;
   private readonly registry: BotRegistry;
   private readonly memory: MemoryStore;
   private readonly knowledge: KnowledgeStore;
@@ -401,6 +409,15 @@ export class BotManager {
   private codeAgentViews: CodeAgentProviderView[] = [];
   /** WSL 环境下的执行手探测快照 */
   private codeAgentViewsWsl: CodeAgentProviderView[] = [];
+  /** remote 环境下的执行手探测快照（按连接缓存） */
+  private codeAgentViewsRemote: CodeAgentProviderView[] = [];
+  /** remote 技能库视图缓存（按连接刷新） */
+  private remoteSkillsCache: SkillLibraryView = {
+    skills: [],
+    localDirs: [],
+    warnings: [],
+    scannedAt: new Date(0).toISOString(),
+  };
   /** 测试注入的探测快照；存在时跳过启动时的真实探测 */
   private readonly injectedCodeAgentViews?: CodeAgentProviderView[];
   /** 按 provider 注入执行手进程的环境（模型凭据 + 隔离的 pi 配置目录） */
@@ -520,6 +537,26 @@ export class BotManager {
     this.browserRuntime = options.browserRuntime;
     this.store = options.store;
     this.settings = options.settings;
+    this.remote = new RemoteRegistry(
+      async (ref) => {
+        const value = await this.vault.resolve(ref);
+        return value === null
+          ? { ok: false, code: "VAULT_NOT_FOUND", message: "credential not found" }
+          : { ok: true, value };
+      },
+      async (connections) => {
+        // 读写合并：只更新 remoteConnections 字段，保留其它设置
+        const current = await this.settings.load({
+          provider: this.config.provider ?? "deepseek",
+          model: this.config.model,
+          baseUrl: this.config.baseUrl,
+          maxSteps: this.config.maxSteps,
+          maxToolCalls: this.config.maxToolCalls,
+          workspace: this.config.workspace,
+        });
+        await this.settings.save({ ...current, remoteConnections: connections });
+      },
+    );
     this.registry = options.registry;
     this.memory = options.memory;
     this.knowledge =
@@ -717,6 +754,7 @@ export class BotManager {
     this.models = saved.models;
     this.model = saved.model;
     this.fallbackModel = saved.fallbackModel;
+    this.remote.load(saved.remoteConnections);
     this.defaults = {
       maxSteps: saved.defaultMaxSteps,
       maxToolCalls: saved.defaultMaxToolCalls,
@@ -728,6 +766,8 @@ export class BotManager {
     };
     this.metaHarness = this.buildMetaHarness();
     await this.skills.init();
+    // 远端技能依赖连接配置，失败不影响启动；连接变化时再按需刷新
+    await this.refreshRemoteSkills().catch(() => undefined);
     await this.connectors.init();
     await this.refreshConnectorPackages();
     const effective = await this.mcpServers.effective(this.mcpFileServers);
@@ -738,6 +778,7 @@ export class BotManager {
     if (this.injectedCodeAgentViews) {
       this.codeAgentViews = this.injectedCodeAgentViews;
       this.codeAgentViewsWsl = [];
+      this.codeAgentViewsRemote = [];
     } else {
       await this.refreshCodeAgentViews().catch(() => undefined);
     }
@@ -755,6 +796,84 @@ export class BotManager {
     }
     await this.inbox.pruneLegacyTurnReplies();
     await this.recomputeUnread();
+  }
+
+  /** 远端连接注册表（供各 API/视图门面按 this 访问） */
+  remoteRegistry(): RemoteRegistry {
+    return this.remote;
+  }
+
+  /** 工作面板用的文件系统：按 Bot 工作区环境选择本地 fs 或远端 SFTP */
+  async workspaceFs(botId: string): Promise<WorkspaceFs> {
+    const state = await this.ensureState(botId);
+    const env = state.profile.workspaceEnv ?? "windows";
+    if (env !== "remote") return workspaceFsFor(env);
+    const remote = await this.remote.resolve(state.profile.workspaceConnectionId);
+    if (!remote) {
+      throw new HttpError(422, "CONNECTION_REQUIRED", "远端工作区需要先选择一个远端连接");
+    }
+    return workspaceFsFor(env, remote);
+  }
+
+  /** remote 技能库视图（缓存）；由 refreshRemoteSkills 更新 */
+  remoteSkillsView(): SkillLibraryView {
+    return this.remoteSkillsCache;
+  }
+
+  /**
+   * 配置并刷新 remote 技能注册表。
+   * connectionId 省略时取第一个已保存的连接。没有连接时清空远端技能。
+   */
+  async refreshRemoteSkills(connectionId?: string): Promise<void> {
+    const id = connectionId ?? this.remote.list()[0]?.id;
+    if (!id) {
+      this.skills.configureRemote(undefined);
+      this.remoteSkillsCache = {
+        skills: [],
+        localDirs: [],
+        warnings: [],
+        scannedAt: new Date().toISOString(),
+      };
+      return;
+    }
+    try {
+      const resolved = await this.remote.resolve(id);
+      if (!resolved) {
+        this.remoteSkillsCache = {
+          skills: [],
+          localDirs: [],
+          warnings: [],
+          scannedAt: new Date().toISOString(),
+        };
+        return;
+      }
+      const { getRemoteConnections, remoteFsFromResolver } = await import("@hl/harness");
+      // 远端技能根目录：默认 home/.claude/skills 与 home/.hl/skills，遵循 pi/agent 约定
+      const probe = await getRemoteConnections().exec(resolved, `printf '%s' "$HOME"`);
+      const home = probe.code === 0 ? probe.stdout.trim() : "/root";
+      const defaultDirs = [
+        `${home}/.claude/skills`,
+        `${home}/.hl/skills`,
+        `${home}/.agents/skills`,
+      ];
+      this.skills.configureRemote({
+        fs: remoteFsFromResolver(() => Promise.resolve(resolved)),
+        roots: async () => defaultDirs.map((dir) => ({ dir, origin: "local" as const })),
+      });
+      await this.skills.refreshRemoteRegistry();
+      this.remoteSkillsCache = await this.skills.viewRemote();
+    } catch (error) {
+      this.logger?.({
+        event: "web.remote.skills.refresh.failed",
+        error: error instanceof Error ? error.message : String(error),
+      });
+      this.remoteSkillsCache = {
+        skills: [],
+        localDirs: [],
+        warnings: [error instanceof Error ? error.message : String(error)],
+        scannedAt: new Date().toISOString(),
+      };
+    }
   }
 
   private modelEntry(name: string): ModelEntry {
@@ -900,12 +1019,15 @@ export class BotManager {
     profile: BotSettings,
     env: WorkspaceEnvironment,
   ): Partial<Record<CodeAgentProvider, CodeAgentCapabilitySettings>> | undefined {
+    if (env === "remote") return profile.codeAgentCapabilitiesRemote;
     return env === "wsl" ? profile.codeAgentCapabilitiesWsl : profile.codeAgentCapabilities;
   }
 
   /** Bot 专属 skills 扫描目录按运行环境各存一份 */
   private skillDirsFor(profile: BotSettings, env: WorkspaceEnvironment): string[] {
-    return env === "wsl" ? profile.skillDirsWsl ?? [] : profile.skillDirs ?? [];
+    if (env === "wsl") return profile.skillDirsWsl ?? [];
+    if (env === "remote") return profile.skillDirsRemote ?? [];
+    return profile.skillDirs ?? [];
   }
 
   /**
@@ -963,9 +1085,24 @@ export class BotManager {
     capabilities?: Partial<Record<CodeAgentProvider, CodeAgentCapabilitySettings>>,
     workspaceEnv: WorkspaceEnvironment = "windows",
     skillRegistry?: SkillRegistry,
+    connectionId?: string,
   ): Promise<{ args?: string[]; env?: Record<string, string> }> {
     const root = path.join(this.store.root, "code-agents", "launch");
     const safeId = botId.replace(/[^A-Za-z0-9_-]/g, "_");
+
+    // remote：执行手跑在远端，只下发与本机路径无关的启动参数；
+    // MCP / 技能隔离目录沿用远端执行手自身的配置（远端的 SKILL.md 由远端发现）。
+    if (workspaceEnv === "remote") {
+      const args: string[] = [];
+      const global = await this.codeAgentConfigs.read(settings.provider).catch(() => null);
+      const override = capabilities?.[settings.provider];
+      const tools = override?.tools ?? global?.tools;
+      if (settings.provider === "codebuddy" && tools !== undefined) {
+        args.push("--tools", tools.join(","));
+      }
+      return { args };
+    }
+
     const runtime: AgentRuntimeEnv = await resolveAgentRuntimeEnv(workspaceEnv);
     const isWsl = workspaceEnv === "wsl";
     // 宿主路径按运行环境转换成执行手可见的路径
@@ -2174,7 +2311,12 @@ export class BotManager {
     env: WorkspaceEnvironment = "windows",
     botId?: string,
   ): string[] {
-    const explicit = env === "wsl" ? profile.enabledSkillsWsl : profile.enabledSkills;
+    const explicit =
+      env === "wsl"
+        ? profile.enabledSkillsWsl
+        : env === "remote"
+          ? profile.enabledSkillsRemote
+          : profile.enabledSkills;
     if (explicit !== undefined) return explicit;
     return this.skills
       .registryForProfile(this.skillDirsFor(profile, env), env)
@@ -2223,7 +2365,12 @@ export class BotManager {
     for (const state of this.states.values()) {
       // 只统计跑在该环境的 Bot，另一环境的开关互不干扰
       if ((state.profile.workspaceEnv ?? "windows") !== env) continue;
-      const enabled = env === "wsl" ? state.profile.enabledSkillsWsl : state.profile.enabledSkills;
+      const enabled =
+        env === "wsl"
+          ? state.profile.enabledSkillsWsl
+          : env === "remote"
+            ? state.profile.enabledSkillsRemote
+            : state.profile.enabledSkills;
       const list =
         enabled === undefined
           ? managed
@@ -2557,11 +2704,29 @@ export class BotManager {
     };
   }
 
-  /** 把工作区内的文件解析成可下载的宿主路径。 */
+  /** 把工作区内的文件解析成可下载内容；远端走 SFTP 返回 bytes，本地仍返回路径。 */
   async workspaceDownload(
     botId: string,
     rawPath: string,
-  ): Promise<{ path: string; name: string; size: number }> {
+  ): Promise<{ path: string; name: string; size: number; bytes?: Buffer }> {
+    const state = await this.ensureState(botId);
+    const env = state.profile.workspaceEnv ?? "windows";
+    if (env === "remote") {
+      const fs = await this.workspaceFs(botId);
+      const rel = typeof rawPath === "string" ? rawPath.trim() : "";
+      if (!rel) throw new HttpError(422, "INVALID_INPUT", "path is required");
+      let resolved;
+      try {
+        resolved = await resolveWorkspacePath(state.profile.workspace, rel, { fs });
+      } catch {
+        throw new HttpError(403, "FORBIDDEN", "path escapes workspace");
+      }
+      const info = await fs.stat(resolved.absolute).catch(() => null);
+      if (!info?.isFile()) throw new HttpError(404, "FILE_NOT_FOUND", "file not found");
+      if (info.size > 64 * 1024 * 1024) throw new HttpError(413, "TOO_LARGE", "file too large");
+      const bytes = await fs.readFileBuffer(resolved.absolute);
+      return { path: resolved.absolute, name: fs.path.basename(resolved.absolute), size: bytes.length, bytes };
+    }
     const target = await this.resolveWorkspaceTarget(botId, rawPath, false);
     return { path: target.path, name: target.name, size: target.size };
   }
@@ -2582,6 +2747,20 @@ export class BotManager {
       throw new HttpError(413, "TOO_LARGE", "file too large to import");
     }
     const relative = "opened/" + Date.now() + "-" + randomUUID().slice(0, 8) + "-" + name;
+    const state = await this.ensureState(botId);
+    const env = state.profile.workspaceEnv ?? "windows";
+    if (env === "remote") {
+      const fs = await this.workspaceFs(botId);
+      let resolved;
+      try {
+        resolved = await resolveWorkspacePath(state.profile.workspace, relative, { fs, forWrite: true });
+      } catch {
+        throw new HttpError(403, "FORBIDDEN", "path escapes workspace");
+      }
+      await fs.mkdir(fs.path.dirname(resolved.absolute), { recursive: true });
+      await fs.writeFile(resolved.absolute, data, { mode: 0o644 });
+      return { path: relative, name, bytes: data.length };
+    }
     const target = await this.resolveWorkspaceTarget(botId, relative, true);
     const dir = path.dirname(target.path);
     await mkdir(dir, { recursive: true });
@@ -2595,7 +2774,7 @@ export class BotManager {
     return { path: relative, name, bytes: data.length };
   }
 
-  /** 保存文本到工作区文件：原子覆盖，保留原权限位。 */
+  /** 保存文本到工作区文件：本地原子覆盖，远端经 SFTP 写入。 */
   async workspaceSave(
     botId: string,
     rawPath: string,
@@ -2604,6 +2783,31 @@ export class BotManager {
     if (typeof content !== "string") throw new HttpError(422, "INVALID_INPUT", "content must be a string");
     const bytes = Buffer.byteLength(content, "utf8");
     if (bytes > 1024 * 1024) throw new HttpError(413, "TOO_LARGE", "content too large");
+    const state = await this.ensureState(botId);
+    const env = state.profile.workspaceEnv ?? "windows";
+    if (env === "remote") {
+      const fs = await this.workspaceFs(botId);
+      const rel = typeof rawPath === "string" ? rawPath.trim() : "";
+      if (!rel) throw new HttpError(422, "INVALID_INPUT", "path is required");
+      let resolved;
+      try {
+        resolved = await resolveWorkspacePath(state.profile.workspace, rel, { fs, forWrite: true });
+      } catch {
+        throw new HttpError(403, "FORBIDDEN", "path escapes workspace");
+      }
+      // 写入路径不能经过符号链接
+      const parent = fs.path.dirname(resolved.absolute);
+      let cursor = resolved.absolute;
+      while (true) {
+        const info = await fs.lstat(cursor).catch(() => null);
+        if (info?.isSymbolicLink()) throw new HttpError(403, "FORBIDDEN", "symlinks are not writable");
+        if (cursor === parent) break;
+        cursor = parent;
+      }
+      const existing = await fs.stat(resolved.absolute).catch(() => null);
+      await fs.writeFile(resolved.absolute, content, existing ? { mode: existing.mode & 0o777 } : undefined);
+      return { path: fs.path.basename(resolved.absolute), bytes };
+    }
     const target = await this.resolveWorkspaceTarget(botId, rawPath, true);
     await atomicWrite(target.path, content, target.mode === undefined ? undefined : target.mode & 0o777);
     return { path: path.basename(target.path), bytes };

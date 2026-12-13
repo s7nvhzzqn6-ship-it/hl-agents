@@ -86,7 +86,7 @@ export function SkillsPage({
   const [origin, setOrigin] = useState<"all" | "managed" | "local">("all");
   const [updates, setUpdates] = useState<string[]>([]);
   const [selected, setSelected] = useState<SkillView | null>(null);
-  const [selectedEnv, setSelectedEnv] = useState<"windows" | "wsl">("windows");
+  const [selectedEnv, setSelectedEnv] = useState<"windows" | "wsl" | "remote">("windows");
   const sheetResize = useSheetResize({ storageKey: "hl.sheet.skills.detail", defaultWidth: 620 });
   const [editing, setEditing] = useState(false);
   const [draft, setDraft] = useState("");
@@ -122,9 +122,10 @@ export function SkillsPage({
   const [installRef, setInstallRef] = useState("");
   const [installSubdir, setInstallSubdir] = useState("");
   const [preview, setPreview] = useState<SkillInstallPreviewView | null>(null);
-  const [localPaths, setLocalPaths] = useState<{ windows: string; wsl: string }>({
+  const [localPaths, setLocalPaths] = useState<{ windows: string; wsl: string; remote: string }>({
     windows: "",
     wsl: "",
+    remote: "",
   });
 
   const fail = useCallback(
@@ -148,7 +149,7 @@ export function SkillsPage({
   }, [load]);
 
   const openDetail = useCallback(
-    async (name: string, env: "windows" | "wsl" = "windows"): Promise<void> => {
+    async (name: string, env: "windows" | "wsl" | "remote" = "windows"): Promise<void> => {
       try {
         const detail = await api.skill(name, env);
         setSelected(detail);
@@ -298,7 +299,8 @@ export function SkillsPage({
     }
   }
 
-  async function addLocalDir(env: "windows" | "wsl"): Promise<void> {
+  async function addLocalDir(env: "windows" | "wsl" | "remote"): Promise<void> {
+    if (env === "remote") return; // 远端扫描目录在 Bot 设置里单独管理
     const value = localPaths[env].trim();
     if (!value) return;
     setBusy("local-dir");
@@ -317,7 +319,8 @@ export function SkillsPage({
     }
   }
 
-  async function removeLocalDir(dir: string, env: "windows" | "wsl"): Promise<void> {
+  async function removeLocalDir(dir: string, env: "windows" | "wsl" | "remote"): Promise<void> {
+    if (env === "remote") return;
     setBusy("local-dir");
     try {
       setLibraries(writeViewCache("skills", await api.skillRemoveLocalDir(dir, env)));
@@ -343,14 +346,14 @@ export function SkillsPage({
 
   const hostPlatform = libraries?.hostPlatform;
   const envOptions = useMemo(
-    () => workspaceEnvOptions(hostPlatform, libraries?.wslSupported),
-    [hostPlatform, libraries?.wslSupported],
+    () => workspaceEnvOptions(hostPlatform, libraries?.wslSupported, libraries?.remoteSupported),
+    [hostPlatform, libraries?.wslSupported, libraries?.remoteSupported],
   );
 
   /** 只按宿主可用的环境分组：macOS / Linux 不展示 WSL，Windows 未装 WSL 也不展示 */
   const groups = useMemo(() => {
     const term = query.trim().toLowerCase();
-    const build = (env: "windows" | "wsl", label: string) => {
+    const build = (env: "windows" | "wsl" | "remote", label: string) => {
       const view: SkillLibraryView | undefined = libraries?.[env];
       const all = view?.skills ?? [];
       return {

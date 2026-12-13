@@ -1,8 +1,7 @@
-import { readdir, readFile, stat } from "node:fs/promises";
-import path from "node:path";
 import type { Tool, ToolContext, ToolResult } from "@hl/agent-core";
 import { asObject, fail, InputError, optionalNumber, requiredString, truncateUtf8 } from "./input.ts";
 import { PathFailure, resolveWorkspacePath } from "./paths.ts";
+import { localWorkspaceFs, type WorkspaceFs } from "../remote/index.ts";
 
 const SKIP_DIRS = new Set([".git", "node_modules", "dist", "build", "release", "coverage", ".next"]);
 const TEXT_EXT = new Set([
@@ -26,16 +25,17 @@ function globToRegExp(glob: string): RegExp {
 }
 
 async function collectFiles(
+  fs: WorkspaceFs,
   root: string,
   relative: string,
   matcher: RegExp | null,
   files: string[],
 ): Promise<void> {
   if (files.length >= MAX_SCAN_FILES) return;
-  const absolute = path.join(root, relative);
+  const absolute = fs.path.join(root, relative);
   let entries;
   try {
-    entries = await readdir(absolute, { withFileTypes: true });
+    entries = await fs.readdir(absolute, { withFileTypes: true });
   } catch {
     return;
   }
@@ -44,11 +44,11 @@ async function collectFiles(
     const rel = relative ? relative + "/" + entry.name : entry.name;
     if (entry.isDirectory()) {
       if (SKIP_DIRS.has(entry.name) || entry.name.startsWith(".")) continue;
-      await collectFiles(root, rel, matcher, files);
+      await collectFiles(fs, root, rel, matcher, files);
       continue;
     }
     if (!entry.isFile()) continue;
-    if (!TEXT_EXT.has(path.extname(entry.name).toLowerCase())) continue;
+    if (!TEXT_EXT.has(fs.path.extname(entry.name).toLowerCase())) continue;
     if (matcher && !matcher.test(rel.replace(/\\/g, "/"))) continue;
     files.push(rel);
   }
@@ -56,8 +56,9 @@ async function collectFiles(
 
 /** 工作区全文检索：让 Agent 能在大项目里先定位文件，再精确 read */
 export function createWorkspaceSearchTool(
-  options: { extraRoots?: string[] } = {},
+  options: { extraRoots?: string[]; fs?: WorkspaceFs } = {},
 ): Tool {
+  const fs = options.fs ?? localWorkspaceFs;
   return {
     name: "workspace_search",
     description:
@@ -96,27 +97,28 @@ export function createWorkspaceSearchTool(
       try {
         const target = await resolveWorkspacePath(ctx.workspace, subPath, {
           extraRoots: options.extraRoots,
+          fs,
         });
-        const info = await stat(target.absolute).catch(() => null);
+        const info = await fs.stat(target.absolute).catch(() => null);
         if (!info) return { ok: true, content: "目录不存在或不可读。", meta: { count: 0 } };
-        const root = info.isDirectory() ? target.absolute : path.dirname(target.absolute);
-        const base = info.isDirectory() ? "" : path.basename(target.absolute);
+        const root = info.isDirectory() ? target.absolute : fs.path.dirname(target.absolute);
+        const base = info.isDirectory() ? "" : fs.path.basename(target.absolute);
         const matcher = glob ? globToRegExp(glob) : null;
         const files: string[] = [];
         if (info.isFile()) files.push(base);
-        else await collectFiles(root, "", matcher, files);
+        else await collectFiles(fs, root, "", matcher, files);
 
         const needle = query.toLowerCase();
         const lines: string[] = [];
         let scanned = 0;
         for (const rel of files) {
           if (lines.length >= limit) break;
-          const file = path.join(root, rel);
-          const size = await stat(file).catch(() => null);
+          const file = fs.path.join(root, rel);
+          const size = await fs.stat(file).catch(() => null);
           if (!size || size.size > MAX_FILE_BYTES) continue;
           scanned += size.size;
           if (scanned > 20 * 1024 * 1024) break;
-          const text = await readFile(file, "utf8").catch(() => "");
+          const text = await fs.readFile(file, "utf8").catch(() => "");
           const rows = text.split(/\r?\n/);
           for (let i = 0; i < rows.length; i += 1) {
             if (!rows[i]!.toLowerCase().includes(needle)) continue;

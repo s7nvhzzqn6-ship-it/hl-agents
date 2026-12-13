@@ -65,6 +65,7 @@ interface Ctx {
   codeAgentConfigs: CodeAgentConfigStore;
   codeAgentViews: CodeAgentProviderView[];
   codeAgentViewsWsl: CodeAgentProviderView[];
+  codeAgentViewsRemote: CodeAgentProviderView[];
   skills: { wslSupported(): boolean };
   codeAgentEnvByProvider: Record<string, Record<string, string>>;
   /** 执行手配置里真正填了 key 的 provider；没填的才允许 Bot 模型条目/全局兜底 */
@@ -89,11 +90,13 @@ interface Ctx {
     env: WorkspaceEnvironment,
   ): Partial<Record<import("@hl/protocol").CodeAgentProvider, import("@hl/protocol").CodeAgentCapabilitySettings>> | undefined;
   broadcastHost(event: import("@hl/protocol").HostEvent): void;
+  remoteRegistry(): import("../remote-registry.ts").RemoteRegistry;
   refreshCodeAgentViews(): Promise<CodeAgentProvidersView>;
   codeAgentProvidersView(): CodeAgentProvidersView;
   refreshCodeAgentProvider(
     provider: string,
     environment?: WorkspaceEnvironment,
+    connectionId?: string,
   ): Promise<CodeAgentProviderView>;
   prepareCodeAgentEnv(): Promise<void>;
   rebuildChangedRuntimes(): void;
@@ -106,7 +109,23 @@ interface Ctx {
     >,
     workspaceEnv?: WorkspaceEnvironment,
     skillRegistry?: SkillRegistry,
+    connectionId?: string,
   ): Promise<{ args?: string[]; env?: Record<string, string> }>;
+}
+
+/** 按环境解析执行手运行时；remote 时从注册表解析已保存的连接（默认取第一个） */
+async function runtimeForEnv(
+  ctx: Pick<Ctx, "remoteRegistry">,
+  environment: WorkspaceEnvironment,
+  connectionId?: string,
+): Promise<AgentRuntimeEnv> {
+  if (environment === "remote") {
+    const id = connectionId ?? ctx.remoteRegistry().list()[0]?.id;
+    const remote = id ? await ctx.remoteRegistry().resolve(id) : undefined;
+    if (!remote) throw new HttpError(422, "CONNECTION_REQUIRED", "remote environment needs a connection");
+    return resolveAgentRuntimeEnv("remote", remote);
+  }
+  return resolveAgentRuntimeEnv(environment);
 }
 
 /**
@@ -143,9 +162,11 @@ export const codeAgentApi = {
     return {
       windows: this.codeAgentViews,
       wsl: this.codeAgentViewsWsl,
+      remote: this.codeAgentViewsRemote,
       hostPlatform: process.platform,
       wslSupported: supported,
       wslDistro: supported ? wslDistro() : undefined,
+      remoteSupported: true,
     };
   },
 
@@ -478,10 +499,11 @@ export const codeAgentApi = {
     this: Ctx,
     provider: string,
     environment: WorkspaceEnvironment = "windows",
+    connectionId?: string,
   ): Promise<CodeAgentProviderView> {
     const adapter = adapterFor(provider);
     if (!adapter) throw new HttpError(404, "UNKNOWN_PROVIDER", "code agent provider not found");
-    const runtime: AgentRuntimeEnv = await resolveAgentRuntimeEnv(environment);
+    const runtime: AgentRuntimeEnv = await runtimeForEnv(this, environment, connectionId);
     const probe = await probeAdapterBinary(adapter, runtime);
     const view: CodeAgentProviderView = {
       provider: adapter.provider,
@@ -498,12 +520,16 @@ export const codeAgentApi = {
       skillsUnsupportedReason: adapter.skillsUnsupportedReason,
       hint: probe.hint,
     };
-    const index = (environment === "wsl" ? this.codeAgentViewsWsl : this.codeAgentViews).findIndex(
-      (entry) => entry.provider === provider,
-    );
-    const target = environment === "wsl" ? this.codeAgentViewsWsl : this.codeAgentViews;
+    const target =
+      environment === "wsl"
+        ? this.codeAgentViewsWsl
+        : environment === "remote"
+          ? this.codeAgentViewsRemote
+          : this.codeAgentViews;
+    const index = target.findIndex((entry) => entry.provider === provider);
     if (index >= 0) target[index] = view;
     else if (environment === "wsl") this.codeAgentViewsWsl = [...target, view];
+    else if (environment === "remote") this.codeAgentViewsRemote = [...target, view];
     else this.codeAgentViews = [...target, view];
     return view;
   },
@@ -516,11 +542,12 @@ export const codeAgentApi = {
     this: Ctx,
     provider: string,
     environment: WorkspaceEnvironment = "windows",
+    connectionId?: string,
   ): Promise<{ ok: boolean; version?: string; message?: string }> {
     const adapter = adapterFor(provider);
     if (!adapter) throw new HttpError(404, "UNKNOWN_PROVIDER", "code agent provider not found");
     if (anyInstalling()) throw new HttpError(409, "INSTALL_BUSY", "已有安装任务在进行中");
-    const runtime: AgentRuntimeEnv = await resolveAgentRuntimeEnv(environment);
+    const runtime: AgentRuntimeEnv = await runtimeForEnv(this, environment, connectionId);
     const result = await installAdapter(
       adapter,
       (progress) => {
@@ -534,7 +561,11 @@ export const codeAgentApi = {
       },
       runtime,
     );
-    await this.refreshCodeAgentViews();
+    if (environment === "remote") {
+      await this.refreshCodeAgentProvider(provider, "remote", connectionId).catch(() => undefined);
+    } else {
+      await this.refreshCodeAgentViews();
+    }
     return result;
   },
 
@@ -546,10 +577,11 @@ export const codeAgentApi = {
     this: Ctx,
     provider: string,
     environment: WorkspaceEnvironment = "windows",
+    connectionId?: string,
   ): Promise<{ view: CodeAgentProviderView; updated: boolean; message: string }> {
     const adapter = adapterFor(provider);
     if (!adapter) throw new HttpError(404, "UNKNOWN_PROVIDER", "code agent provider not found");
-    const runtime: AgentRuntimeEnv = await resolveAgentRuntimeEnv(environment);
+    const runtime: AgentRuntimeEnv = await runtimeForEnv(this, environment, connectionId);
     const result = await updateAdapter(
       adapter,
       (progress) => {

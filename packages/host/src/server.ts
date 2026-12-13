@@ -644,8 +644,15 @@ async function routeApi(
   if (url.pathname === "/api/directories") {
     if (method !== "GET") throw new HttpError(405, "METHOD_NOT_ALLOWED", "method not allowed");
     const target = url.searchParams.get("path") ?? "";
-    const env = url.searchParams.get("env") === "wsl" ? "wsl" : "windows";
-    sendJson(res, 200, await ctx.manager.listDirectories(target, env));
+    const envParam = url.searchParams.get("env");
+    const env = envParam === "wsl" || envParam === "remote" ? envParam : "windows";
+    const connectionId = url.searchParams.get("connectionId") ?? undefined;
+    const resolveRemote =
+      env === "remote"
+        ? () => ctx.manager.remoteRegistry().resolve(connectionId)
+        : undefined;
+    // 第三个参数仅 remote 用到；DirectoryApi 的方法通过 Object.assign 挂到 manager 上
+    sendJson(res, 200, await ctx.manager.listDirectories(target, env, resolveRemote));
     return;
   }
 
@@ -904,8 +911,9 @@ async function routeApi(
     const name = decodeURIComponent(segments[2]);
     if (segments.length === 3) {
       if (method === "GET") {
-        // WSL 侧技能只读，env 走 query
-        const env = url.searchParams.get("env") === "wsl" ? "wsl" : "windows";
+        // WSL / 远端侧技能只读，env 走 query
+        const envParam = url.searchParams.get("env");
+        const env = envParam === "wsl" || envParam === "remote" ? envParam : "windows";
         sendJson(res, 200, await ctx.manager.skillDetail(name, env));
         return;
       }
@@ -1253,6 +1261,39 @@ async function routeApi(
     return;
   }
 
+  // 远端连接管理：列表 / 新增或更新 / 删除 / 测试连接
+  if (url.pathname === "/api/remote-connections") {
+    const registry = ctx.manager.remoteRegistry();
+    if (method === "GET") {
+      sendJson(res, 200, { connections: registry.views() });
+      return;
+    }
+    if (method === "PUT") {
+      const body = await readJson(req);
+      const saved = await registry.upsert(remoteConnectionFromBody(body));
+      void ctx.manager.refreshRemoteSkills().catch(() => undefined);
+      sendJson(res, 200, saved);
+      return;
+    }
+    throw new HttpError(405, "METHOD_NOT_ALLOWED", "method not allowed");
+  }
+  if (url.pathname.startsWith("/api/remote-connections/")) {
+    const id = decodeURIComponent(url.pathname.slice("/api/remote-connections/".length));
+    const registry = ctx.manager.remoteRegistry();
+    if (method === "DELETE") {
+      const removed = await registry.remove(id);
+      void ctx.manager.refreshRemoteSkills().catch(() => undefined);
+      sendJson(res, 200, { ok: removed });
+      return;
+    }
+    if (method === "POST" && url.searchParams.get("action") === "test") {
+      const body = await readJson(req);
+      sendJson(res, 200, await registry.test({ ...remoteConnectionFromBody(body), id }));
+      return;
+    }
+    throw new HttpError(405, "METHOD_NOT_ALLOWED", "method not allowed");
+  }
+
   if (url.pathname === "/api/settings") {
     if (method === "GET") {
       sendJson(res, 200, ctx.manager.settingsView());
@@ -1291,21 +1332,23 @@ async function routeApi(
       );
       return;
     }
-    const agentEnv = url.searchParams.get("env") === "wsl" ? "wsl" : "windows";
+    const envParam = url.searchParams.get("env");
+    const agentEnv = envParam === "wsl" || envParam === "remote" ? envParam : "windows";
+    const agentConnectionId = url.searchParams.get("connectionId") ?? undefined;
     if (method === "POST" && segments[2] && segments[3] === "refresh" && segments.length === 4) {
       const provider = decodeURIComponent(segments[2]);
-      sendJson(res, 200, await ctx.manager.refreshCodeAgentProvider(provider, agentEnv));
+      sendJson(res, 200, await ctx.manager.refreshCodeAgentProvider(provider, agentEnv, agentConnectionId));
       return;
     }
     if (method === "POST" && segments[2] && segments[3] === "install" && segments.length === 4) {
       const provider = decodeURIComponent(segments[2]);
-      const result = await ctx.manager.installCodeAgent(provider, agentEnv);
+      const result = await ctx.manager.installCodeAgent(provider, agentEnv, agentConnectionId);
       sendJson(res, result.ok ? 200 : 500, result);
       return;
     }
     if (method === "POST" && segments[2] && segments[3] === "update" && segments.length === 4) {
       const provider = decodeURIComponent(segments[2]);
-      sendJson(res, 200, await ctx.manager.updateCodeAgent(provider, agentEnv));
+      sendJson(res, 200, await ctx.manager.updateCodeAgent(provider, agentEnv, agentConnectionId));
       return;
     }
     if (
@@ -1417,6 +1460,7 @@ async function routeApi(
             group: body.group,
             workspace: body.workspace,
             workspaceEnv: body.workspaceEnv,
+            workspaceConnectionId: body.workspaceConnectionId,
             model: body.model,
             soul: body.soul,
             maxSteps: body.maxSteps,
@@ -1424,8 +1468,10 @@ async function routeApi(
             enabledTools: body.enabledTools,
             enabledSkills: body.enabledSkills,
             enabledSkillsWsl: body.enabledSkillsWsl,
+            enabledSkillsRemote: body.enabledSkillsRemote,
             skillDirs: body.skillDirs,
             skillDirsWsl: body.skillDirsWsl,
+            skillDirsRemote: body.skillDirsRemote,
             enabledConnectors: body.enabledConnectors,
             enabledMcpServers: body.enabledMcpServers,
             enabledMcpTools: body.enabledMcpTools,
@@ -1434,6 +1480,7 @@ async function routeApi(
             codeAgent: body.codeAgent,
             codeAgentCapabilities: body.codeAgentCapabilities,
             codeAgentCapabilitiesWsl: body.codeAgentCapabilitiesWsl,
+            codeAgentCapabilitiesRemote: body.codeAgentCapabilitiesRemote,
           }),
         );
         return;
@@ -1443,7 +1490,8 @@ async function routeApi(
 
     if (segments[3] === "skills" && segments[4] === "refresh" && segments.length === 5) {
       if (method !== "POST") throw new HttpError(405, "METHOD_NOT_ALLOWED", "method not allowed");
-      const env = url.searchParams.get("env") === "wsl" ? "wsl" : "windows";
+      const envParam = url.searchParams.get("env");
+      const env = envParam === "wsl" || envParam === "remote" ? envParam : "windows";
       sendJson(res, 200, await ctx.manager.refreshBotSkills(botId, env));
       return;
     }
@@ -2021,6 +2069,27 @@ function resolveBotId(raw: string): string {
   return botId;
 }
 
+/** 从请求体构造远端连接；注册表 sanitize 会进一步校验 */
+function remoteConnectionFromBody(body: Record<string, unknown>): import("@hl/protocol").RemoteConnection {
+  const str = (key: string): string => (typeof body[key] === "string" ? (body[key] as string) : "");
+  const auth = str("auth");
+  const port = typeof body.port === "number" ? body.port : Number(body.port);
+  return {
+    id: str("id"),
+    name: str("name"),
+    host: str("host"),
+    port: Number.isFinite(port) ? port : 22,
+    user: str("user"),
+    auth: auth === "privateKey" || auth === "agent" ? auth : "password",
+    ...(str("credentialRef") ? { credentialRef: str("credentialRef") } : {}),
+    ...(str("passphraseRef") ? { passphraseRef: str("passphraseRef") } : {}),
+    ...(typeof body.timeoutSeconds === "number"
+      ? { timeoutSeconds: body.timeoutSeconds }
+      : {}),
+    ...(typeof body.createdAt === "number" ? { createdAt: body.createdAt } : {}),
+  };
+}
+
 async function subscribeSse(
   req: http.IncomingMessage,
   res: http.ServerResponse,
@@ -2241,15 +2310,19 @@ async function sendFile(
 /** 工作区文件下载：同名文件直接以附件返回，避免浏览器预览二进制 */
 async function sendWorkspaceDownload(
   res: http.ServerResponse,
-  file: { path: string; name: string; size: number },
+  file: { path: string; name: string; size: number; bytes?: Buffer },
 ): Promise<void> {
   const ascii = file.name.replace(/[^\x20-\x7e]/g, "_").replace(/["\\]/g, "_");
   res.writeHead(200, {
     "Content-Type": mimeType(file.path),
-    "Content-Length": file.size,
+    "Content-Length": file.bytes?.length ?? file.size,
     "Content-Disposition": `attachment; filename="${ascii}"; filename*=UTF-8''${encodeURIComponent(file.name)}`,
     "Cache-Control": "no-store",
   });
+  if (file.bytes) {
+    res.end(file.bytes);
+    return;
+  }
   const stream = createReadStream(file.path);
   stream.on("error", () => res.destroy());
   stream.pipe(res);
@@ -2258,10 +2331,10 @@ async function sendWorkspaceDownload(
 /** 从工作区文件提取正文（docx / xlsx / PDF / 文本），供不支持直接内嵌的格式预览 */
 async function sendWorkspaceExtractedText(
   res: http.ServerResponse,
-  file: { path: string; name: string; size: number },
+  file: { path: string; name: string; size: number; bytes?: Buffer },
 ): Promise<void> {
   if (file.size > 16 * 1024 * 1024) throw new HttpError(413, "PAYLOAD_TOO_LARGE", "file too large to preview");
-  const data = await readFile(file.path);
+  const data = file.bytes ?? await readFile(file.path);
   const text = extractWorkspaceText(data, file.path);
   res.writeHead(200, {
     "Content-Type": "text/plain; charset=utf-8",
@@ -2276,12 +2349,12 @@ async function sendWorkspaceExtractedText(
 async function sendWorkspaceContent(
   req: http.IncomingMessage,
   res: http.ServerResponse,
-  file: { path: string; name: string; size: number },
+  file: { path: string; name: string; size: number; bytes?: Buffer },
 ): Promise<void> {
   const contentType = mimeType(file.path);
   const headers: Record<string, string | number> = {
     "Content-Type": contentType,
-    "Content-Length": file.size,
+    "Content-Length": file.bytes?.length ?? file.size,
     "Content-Disposition": "inline",
     "Accept-Ranges": "bytes",
     "X-Content-Type-Options": "nosniff",
@@ -2293,17 +2366,22 @@ async function sendWorkspaceContent(
   } else if (contentType.startsWith("image/svg+xml")) {
     headers["Content-Security-Policy"] = "sandbox";
   }
-  const range = parseByteRange(req.headers.range, file.size);
+  const size = file.bytes?.length ?? file.size;
+  const range = parseByteRange(req.headers.range, size);
   let start = 0;
-  let end = Math.max(0, file.size - 1);
+  let end = Math.max(0, size - 1);
   if (range) {
     start = range.start;
     end = range.end;
     headers["Content-Length"] = end - start + 1;
-    headers["Content-Range"] = `bytes ${start}-${end}/${file.size}`;
+    headers["Content-Range"] = `bytes ${start}-${end}/${size}`;
     res.writeHead(206, headers);
   } else {
     res.writeHead(200, headers);
+  }
+  if (file.bytes) {
+    res.end(size > 0 ? file.bytes.subarray(start, end + 1) : file.bytes);
+    return;
   }
   const stream = createReadStream(file.path, file.size > 0 ? { start, end } : {});
   stream.on("error", () => res.destroy());

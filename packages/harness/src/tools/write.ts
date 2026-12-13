@@ -1,13 +1,14 @@
-import { stat } from "node:fs/promises";
 import type { Tool, ToolResult } from "@hl/agent-core";
 import { asObject, fail, InputError, requiredString } from "./input.ts";
 import { atomicWrite, PathFailure, resolveWorkspacePath } from "./paths.ts";
+import { localWorkspaceFs, type WorkspaceFs } from "../remote/index.ts";
 
 const MAX_WRITE_BYTES = 1024 * 1024;
 
 export function createWriteTool(
-  options: { extraRoots?: string[] } = {},
+  options: { extraRoots?: string[]; fs?: WorkspaceFs } = {},
 ): Tool {
+  const fs = options.fs ?? localWorkspaceFs;
   return {
     name: "write",
     description: "Write a UTF-8 file inside the workspace. Creates parent directories and overwrites atomically.",
@@ -34,15 +35,16 @@ export function createWriteTool(
         const target = await resolveWorkspacePath(ctx.workspace, file, {
           forWrite: true,
           extraRoots: options.extraRoots,
+          fs,
         });
         let mode: number | undefined;
         try {
-          const info = await stat(target.absolute);
+          const info = await fs.stat(target.absolute);
           if (info.isFile()) mode = info.mode & 0o777;
         } catch (error) {
-          if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
+          if (!isNotFound(error)) throw error;
         }
-        await atomicWrite(target.absolute, content, mode);
+        await atomicWrite(target.absolute, content, mode, fs);
         return {
           ok: true,
           content: `wrote ${bytes} bytes to ${target.relative}`,
@@ -53,6 +55,13 @@ export function createWriteTool(
       }
     },
   };
+}
+
+function isNotFound(error: unknown): boolean {
+  return (
+    error instanceof Error &&
+    ((error as NodeJS.ErrnoException).code === "ENOENT" || /ENOENT|no such file/i.test(error.message))
+  );
 }
 
 function failure(error: unknown): ToolResult {

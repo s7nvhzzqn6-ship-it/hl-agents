@@ -18,33 +18,53 @@ export const CODE_AGENTS_HOME = path.join(homedir(), ".hl", "code-agents");
 const INSTALL_TIMEOUT_MS = 5 * 60_000;
 const PROBE_TIMEOUT_MS = 8_000;
 
-/** 执行手安装目录：windows 用宿主 home，wsl 用发行版内 home */
+/** 执行手安装目录：windows 用宿主 home，wsl 用发行版内 home，remote 用远端 home */
 export function agentsHome(runtime: AgentRuntimeEnv = agentRuntimeEnv("windows")): string {
+  if (runtime.environment === "remote") return path.posix.join("$HOME", ".hl", "code-agents");
   return runtime.environment === "wsl" ? wslAgentsHome(runtime) : CODE_AGENTS_HOME;
 }
 
+function isPosix(runtime: AgentRuntimeEnv): boolean {
+  return runtime.environment === "wsl" || runtime.environment === "remote";
+}
+
 function binDir(runtime: AgentRuntimeEnv): string {
-  return runtime.environment === "wsl"
-    ? path.posix.join(agentsHome(runtime), "node_modules", ".bin")
-    : path.join(agentsHome(runtime), "node_modules", ".bin");
+  const join = isPosix(runtime) ? path.posix.join : path.join;
+  return join(agentsHome(runtime), "node_modules", ".bin");
 }
 
 function nodeModules(runtime: AgentRuntimeEnv): string {
-  return runtime.environment === "wsl"
-    ? path.posix.join(agentsHome(runtime), "node_modules")
-    : path.join(agentsHome(runtime), "node_modules");
+  const join = isPosix(runtime) ? path.posix.join : path.join;
+  return join(agentsHome(runtime), "node_modules");
 }
 
-/** Linux 路径 → 宿主 fs 可访问路径（WSL 文件系统通过 UNC 访问） */
+/** 逻辑路径 → 宿主 fs 可访问路径（WSL 走 UNC；remote 保持远端路径不转换） */
 function hostPath(value: string, runtime: AgentRuntimeEnv): string {
+  if (runtime.environment === "remote") return value;
   return runtime.environment === "wsl" ? wslLinuxToUnc(value, runtime.distro) : value;
 }
 
-/** Node 的 existsSync 对 \\wsl$\ UNC 不可靠，WSL 下改用 wsl.exe 检测 */
+/** remote 下经 SSH 检测路径是否存在 */
+async function remotePathExists(target: string, runtime: AgentRuntimeEnv): Promise<boolean> {
+  if (!runtime.remote) return false;
+  const { getRemoteConnections } = await import("@hl/harness");
+  const result = await getRemoteConnections().exec(runtime.remote, `test -e ${shellQuote(target)}`, {
+    timeoutMs: PROBE_TIMEOUT_MS,
+  });
+  return result.code === 0;
+}
+
+function shellQuote(value: string): string {
+  if (process.platform !== "win32") {
+    return `'${value.replace(/'/g, "'\\''")}'`;
+  }
+  return `"${value.replace(/"/g, '\\"')}"`;
+}
+
+/** 本地路径存在性：remote 只能异步检测，这里同步调用仅用于非远端 */
 function pathExists(target: string, runtime: AgentRuntimeEnv): boolean {
-  return runtime.environment === "wsl"
-    ? wslPathExists(target, runtime)
-    : existsSync(target);
+  if (runtime.environment === "remote") return false;
+  return runtime.environment === "wsl" ? wslPathExists(target, runtime) : existsSync(target);
 }
 
 export function binaryPath(
@@ -106,9 +126,21 @@ async function readPackageVersion(
   runtime: AgentRuntimeEnv = agentRuntimeEnv("windows"),
 ): Promise<string | undefined> {
   try {
-    const join = runtime.environment === "wsl" ? path.posix.join : path.join;
+    const join = isPosix(runtime) ? path.posix.join : path.join;
     const file = hostPath(join(nodeModules(runtime), packageName, "package.json"), runtime);
-    const raw = await readFile(file, "utf8");
+    let raw: string;
+    if (runtime.environment === "remote" && runtime.remote) {
+      const { getRemoteConnections } = await import("@hl/harness");
+      const result = await getRemoteConnections().exec(
+        runtime.remote,
+        `cat ${shellQuote(file)}`,
+        { timeoutMs: PROBE_TIMEOUT_MS },
+      );
+      if (result.code !== 0) return undefined;
+      raw = result.stdout;
+    } else {
+      raw = await readFile(file, "utf8");
+    }
     const parsed = JSON.parse(raw) as { version?: unknown };
     return typeof parsed.version === "string" ? parsed.version : undefined;
   } catch {
@@ -134,7 +166,11 @@ export async function probeAdapter(
   runtime: AgentRuntimeEnv = agentRuntimeEnv("windows"),
 ): Promise<ProbeResult> {
   const binary = binaryPath(adapter, runtime);
-  if (!pathExists(binary, runtime)) {
+  const exists =
+    runtime.environment === "remote"
+      ? await remotePathExists(binary, runtime)
+      : pathExists(binary, runtime);
+  if (!exists) {
     return {
       status: "not-installed",
       binaryPath: binary,
@@ -157,7 +193,11 @@ export async function probeAdapterBinary(
   runtime: AgentRuntimeEnv = agentRuntimeEnv("windows"),
 ): Promise<ProbeResult> {
   const binary = binaryPath(adapter, runtime);
-  if (!pathExists(binary, runtime)) {
+  const exists =
+    runtime.environment === "remote"
+      ? await remotePathExists(binary, runtime)
+      : pathExists(binary, runtime);
+  if (!exists) {
     return {
       status: "not-installed",
       binaryPath: binary,
@@ -319,13 +359,23 @@ export async function installAdapter(
 export async function ensureInstallHome(
   runtime: AgentRuntimeEnv = agentRuntimeEnv("windows"),
 ): Promise<void> {
+  const body = `${JSON.stringify({ name: "hl-code-agents", private: true, version: "0.0.0" }, null, 2)}\n`;
+  const home = agentsHome(runtime);
+  if (runtime.environment === "remote" && runtime.remote) {
+    const { getRemoteConnections } = await import("@hl/harness");
+    await getRemoteConnections().exec(
+      runtime.remote,
+      `mkdir -p ${shellQuote(home)} && [ -f ${shellQuote(path.posix.join(home, "package.json"))} ] || printf '%s' ${shellQuote(body)} > ${shellQuote(path.posix.join(home, "package.json"))}`,
+      { timeoutMs: PROBE_TIMEOUT_MS },
+    );
+    return;
+  }
   const { mkdir, writeFile } = await import("node:fs/promises");
-  const home = hostPath(agentsHome(runtime), runtime);
-  await mkdir(home, { recursive: true });
-  const pkgPath = path.join(home, "package.json");
+  const fsHome = hostPath(home, runtime);
+  await mkdir(fsHome, { recursive: true });
+  const pkgPath = (isPosix(runtime) ? path.posix : path).join(fsHome, "package.json");
   if (!pathExists(pkgPath, runtime)) {
-    const body = JSON.stringify({ name: "hl-code-agents", private: true, version: "0.0.0" }, null, 2);
-    await writeFile(pkgPath, `${body}\n`, "utf8");
+    await writeFile(pkgPath, body, "utf8");
   }
 }
 
@@ -336,7 +386,7 @@ export const PI_MCP_ADAPTER_PACKAGE = "pi-mcp-adapter";
 export function piMcpAdapterEntry(
   runtime: AgentRuntimeEnv = agentRuntimeEnv("windows"),
 ): string {
-  const join = runtime.environment === "wsl" ? path.posix.join : path.join;
+  const join = isPosix(runtime) ? path.posix.join : path.join;
   return join(nodeModules(runtime), PI_MCP_ADAPTER_PACKAGE, "index.ts");
 }
 
@@ -348,7 +398,11 @@ export async function ensurePiMcpAdapter(
   onProgress: (message: string) => void = () => undefined,
   runtime: AgentRuntimeEnv = agentRuntimeEnv("windows"),
 ): Promise<{ ok: boolean; message?: string }> {
-  if (pathExists(piMcpAdapterEntry(runtime), runtime)) return { ok: true };
+  const entryExists = async (): Promise<boolean> =>
+    runtime.environment === "remote"
+      ? await remotePathExists(piMcpAdapterEntry(runtime), runtime)
+      : pathExists(piMcpAdapterEntry(runtime), runtime);
+  if (await entryExists()) return { ok: true };
   onProgress(`正在安装 ${PI_MCP_ADAPTER_PACKAGE}…`);
   await ensureInstallHome(runtime);
   const result = await run(
@@ -357,7 +411,7 @@ export async function ensurePiMcpAdapter(
     { cwd: agentsHome(runtime), timeoutMs: INSTALL_TIMEOUT_MS, runtime },
   );
   if (result.timedOut) return { ok: false, message: `${PI_MCP_ADAPTER_PACKAGE} 安装超时` };
-  if (result.code !== 0 || !pathExists(piMcpAdapterEntry(runtime), runtime)) {
+  if (result.code !== 0 || !(await entryExists())) {
     const log = `${result.stdout}\n${result.stderr}`.trim().split("\n").slice(-10).join("\n");
     return { ok: false, message: `${PI_MCP_ADAPTER_PACKAGE} 安装失败：${log || "未知错误"}` };
   }

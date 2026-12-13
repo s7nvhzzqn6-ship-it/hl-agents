@@ -1,8 +1,7 @@
-import { readFile, stat } from "node:fs/promises";
-import path from "node:path";
 import type { Tool, ToolResult } from "@hl/agent-core";
 import { asObject, fail, InputError, requiredString } from "./input.ts";
 import { PathFailure, resolveWorkspacePath } from "./paths.ts";
+import { localWorkspaceFs, type WorkspaceFs } from "../remote/index.ts";
 
 /** 单张图片上限：和附件视觉输入保持一致，避免请求体暴涨 */
 const MAX_IMAGE_BYTES = 8 * 1024 * 1024;
@@ -28,8 +27,9 @@ function failure(error: unknown): ToolResult {
  * 不会自动进入模型上下文，必须显式调用本工具查看。
  */
 export function createImageViewTool(
-  options: { extraRoots?: string[] } = {},
+  options: { extraRoots?: string[]; fs?: WorkspaceFs } = {},
 ): Tool {
+  const fs = options.fs ?? localWorkspaceFs;
   return {
     name: "image_view",
     description:
@@ -53,12 +53,13 @@ export function createImageViewTool(
         const file = requiredString(input, "path");
         target = await resolveWorkspacePath(ctx.workspace, file, {
           extraRoots: options.extraRoots,
+          fs,
         });
       } catch (error) {
         return failure(error);
       }
 
-      const ext = path.extname(target.absolute).toLowerCase();
+      const ext = fs.path.extname(target.absolute).toLowerCase();
       if (!IMAGE_EXT.has(ext)) {
         return fail(
           "INVALID_ARGS",
@@ -67,12 +68,12 @@ export function createImageViewTool(
       }
 
       try {
-        const info = await stat(target.absolute);
+        const info = await fs.stat(target.absolute);
         if (!info.isFile()) return fail("INVALID_ARGS", `not a file: ${target.relative}`);
         if (info.size > MAX_IMAGE_BYTES) {
           return fail("TOO_LARGE", `image exceeds 8MB: ${info.size} bytes`);
         }
-        const data = await readFile(target.absolute);
+        const data = await fs.readFileBuffer(target.absolute);
         const mime = MIME[ext] ?? "image/png";
         return {
           ok: true,
@@ -81,7 +82,10 @@ export function createImageViewTool(
           meta: { path: target.relative, mime, bytes: info.size },
         };
       } catch (error) {
-        if ((error as NodeJS.ErrnoException).code === "ENOENT") {
+        if (
+          (error as NodeJS.ErrnoException).code === "ENOENT" ||
+          (error instanceof Error && /ENOENT|no such file/i.test(error.message))
+        ) {
           return fail("NOT_FOUND", `file not found: ${target.relative}`);
         }
         return failure(error);

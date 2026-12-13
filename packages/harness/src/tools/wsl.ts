@@ -2,9 +2,10 @@ import { spawn, spawnSync } from "node:child_process";
 import { existsSync, readFileSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
+import type { WorkspaceEnvironment } from "@hl/protocol";
 
-/** 工作目录所在环境：windows = 宿主 Git Bash；wsl = Linux 子系统 */
-export type WorkspaceEnvironment = "windows" | "wsl";
+/** 工作目录所在环境：windows = 宿主；wsl = Linux 子系统；remote = SSH 远端 */
+export type { WorkspaceEnvironment } from "@hl/protocol";
 
 const UNC_PREFIX = "\\\\wsl$";
 const UNC_PATTERN = String.raw`^\\\\wsl(?:\$|\.localhost)\\[^\\]+`;

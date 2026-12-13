@@ -35,6 +35,9 @@ import type {
   McpServerView,
   McpTestResultView,
   RemoteInfo,
+  RemoteConnection,
+  RemoteConnectionTestResult,
+  RemoteConnectionView,
   ReasoningEffortSetting,
   ScheduledTaskInput,
   ScheduledTaskRunView,
@@ -355,13 +358,15 @@ export const api = {
   /** 列出指定目录下的子目录，供 Web 端目录选择弹窗使用 */
   directories: (
     target: string,
-    env: "windows" | "wsl" = "windows",
+    env: "windows" | "wsl" | "remote" = "windows",
+    connectionId?: string,
   ): Promise<DirectoryListingView> =>
     request<DirectoryListingView>(
       "/api/directories?path=" +
         encodeURIComponent(target) +
         "&env=" +
-        env,
+        env +
+        (connectionId ? "&connectionId=" + encodeURIComponent(connectionId) : ""),
     ),
   updateSettings: (input: {
     models?: Array<{
@@ -378,7 +383,8 @@ export const api = {
     defaultMaxSteps?: number;
     defaultMaxToolCalls?: number;
     defaultWorkspace?: string;
-    defaultWorkspaceEnv?: "windows" | "wsl";
+    defaultWorkspaceEnv?: "windows" | "wsl" | "remote";
+    defaultWorkspaceConnectionId?: string;
     hostName?: string;
     uiFontSize?: "sm" | "md" | "lg";
     uiTheme?: "light" | "dark" | "system";
@@ -426,7 +432,8 @@ export const api = {
       avatar?: BotAvatarStyle | null;
       group?: string;
       workspace?: string;
-      workspaceEnv?: "windows" | "wsl";
+      workspaceEnv?: "windows" | "wsl" | "remote";
+      workspaceConnectionId?: string | null;
       model?: string;
       soul?: string;
       maxSteps?: number;
@@ -434,8 +441,10 @@ export const api = {
       enabledTools?: string[];
       enabledSkills?: string[];
       enabledSkillsWsl?: string[];
+      enabledSkillsRemote?: string[];
       skillDirs?: string[];
       skillDirsWsl?: string[];
+      skillDirsRemote?: string[];
       enabledConnectors?: string[];
       enabledMcpServers?: string[];
       enabledMcpTools?: string[];
@@ -444,6 +453,7 @@ export const api = {
       codeAgent?: CodeAgentSettings | null;
       codeAgentCapabilities?: BotSettingsView["codeAgentCapabilities"];
       codeAgentCapabilitiesWsl?: BotSettingsView["codeAgentCapabilitiesWsl"];
+      codeAgentCapabilitiesRemote?: BotSettingsView["codeAgentCapabilitiesRemote"];
     },
   ): Promise<BotSettingsView> =>
     request<BotSettingsView>(botPath(botId) + "/settings", {
@@ -496,37 +506,62 @@ export const api = {
     ),
   codeAgents: (): Promise<CodeAgentProvidersView> =>
     request<CodeAgentProvidersView>("/api/code-agents"),
+  /** 远端 SSH 连接管理 */
+  remoteConnections: (): Promise<{ connections: RemoteConnectionView[] }> =>
+    request<{ connections: RemoteConnectionView[] }>("/api/remote-connections"),
+  saveRemoteConnection: (connection: RemoteConnection): Promise<RemoteConnection> =>
+    request<RemoteConnection>("/api/remote-connections", {
+      method: "PUT",
+      body: JSON.stringify(connection),
+    }),
+  deleteRemoteConnection: (id: string): Promise<{ ok: boolean }> =>
+    request<{ ok: boolean }>("/api/remote-connections/" + encodeURIComponent(id), {
+      method: "DELETE",
+    }),
+  testRemoteConnection: (connection: RemoteConnection): Promise<RemoteConnectionTestResult> =>
+    request<RemoteConnectionTestResult>(
+      "/api/remote-connections/" +
+        encodeURIComponent(connection.id || "new") +
+        "?action=test",
+      { method: "POST", body: JSON.stringify(connection) },
+    ),
   warmWsl: (): Promise<{ ok: boolean }> =>
     request<{ ok: boolean }>("/api/wsl/warm", { method: "POST" }),
   refreshBotSkills: (
     botId: string,
-    env: "windows" | "wsl" = "windows",
+    env: "windows" | "wsl" | "remote" = "windows",
   ): Promise<BotSettingsView> =>
     request<BotSettingsView>(botPath(botId) + `/skills/refresh?env=${env}`, {
       method: "POST",
     }),
   refreshCodeAgent: (
     provider: string,
-    environment: "windows" | "wsl" = "windows",
+    environment: "windows" | "wsl" | "remote" = "windows",
+    connectionId?: string,
   ): Promise<CodeAgentProviderView> =>
     request<CodeAgentProviderView>(
-      `/api/code-agents/${encodeURIComponent(provider)}/refresh?env=${environment}`,
+      `/api/code-agents/${encodeURIComponent(provider)}/refresh?env=${environment}` +
+        (connectionId ? "&connectionId=" + encodeURIComponent(connectionId) : ""),
       { method: "POST" },
     ),
   installCodeAgent: (
     provider: string,
-    environment: "windows" | "wsl" = "windows",
+    environment: "windows" | "wsl" | "remote" = "windows",
+    connectionId?: string,
   ): Promise<{ ok: boolean; version?: string; message?: string }> =>
     request<{ ok: boolean; version?: string; message?: string }>(
-      `/api/code-agents/${encodeURIComponent(provider)}/install?env=${environment}`,
+      `/api/code-agents/${encodeURIComponent(provider)}/install?env=${environment}` +
+        (connectionId ? "&connectionId=" + encodeURIComponent(connectionId) : ""),
       { method: "POST" },
     ),
   updateCodeAgent: (
     provider: string,
-    environment: "windows" | "wsl" = "windows",
+    environment: "windows" | "wsl" | "remote" = "windows",
+    connectionId?: string,
   ): Promise<{ view: CodeAgentProviderView; updated: boolean; message: string }> =>
     request<{ view: CodeAgentProviderView; updated: boolean; message: string }>(
-      `/api/code-agents/${encodeURIComponent(provider)}/update?env=${environment}`,
+      `/api/code-agents/${encodeURIComponent(provider)}/update?env=${environment}` +
+        (connectionId ? "&connectionId=" + encodeURIComponent(connectionId) : ""),
       { method: "POST" },
     ),
   codeAgentConfig: (provider: string): Promise<CodeAgentConfigView> =>
@@ -905,7 +940,7 @@ export const api = {
     request("/api/connectors/" + encodeURIComponent(id), { method: "DELETE" }),
   /** 技能库：按 Windows / WSL 分组 */
   skills: (): Promise<SkillLibrariesView> => request<SkillLibrariesView>("/api/skills"),
-  skill: (name: string, env: "windows" | "wsl" = "windows"): Promise<SkillView> =>
+  skill: (name: string, env: "windows" | "wsl" | "remote" = "windows"): Promise<SkillView> =>
     request<SkillView>(
       "/api/skills/" + encodeURIComponent(name) + "?env=" + env,
     ),

@@ -53,10 +53,12 @@ export function createBashTool(options: {
   allowed: boolean;
   defaultTimeoutMs?: number;
   resolveVault?: VaultResolver;
-  /** 工作目录运行环境；wsl 时命令在 WSL 的 Linux shell 中执行 */
+  /** 工作目录运行环境；wsl 时命令在 WSL 的 Linux shell 中执行；remote 时经 SSH */
   workspaceEnv?: WorkspaceEnvironment;
   /** WSL 发行版名；缺省读取 HL_WSL_DISTRO 或 Ubuntu */
   wslDistro?: string;
+  /** remote 环境按需解析连接配置 */
+  resolveRemote?: () => Promise<import("../remote/index.ts").ResolvedRemoteConnection | undefined>;
 }): Tool {
   const environment = options.workspaceEnv ?? "windows";
   return {
@@ -132,6 +134,7 @@ export function createBashTool(options: {
           secrets,
           environment,
           options.wslDistro ?? wslDistro(),
+          options.resolveRemote,
         );
       } catch (error) {
         if (error instanceof InputError) return fail("INVALID_ARGS", error.message);
@@ -181,7 +184,56 @@ async function runCommand(
   secrets: readonly string[] = [],
   environment: WorkspaceEnvironment = "windows",
   distro = wslDistro(),
+  resolveRemote?: () => Promise<import("../remote/index.ts").ResolvedRemoteConnection | undefined>,
 ): Promise<ToolResult> {
+  // remote 环境：经 SSH 在远端执行命令，cwd 用远端绝对路径
+  if (environment === "remote") {
+    if (!resolveRemote) {
+      return fail("REMOTE_UNAVAILABLE", "remote execution is not configured in this runtime");
+    }
+    let config: import("../remote/index.ts").ResolvedRemoteConnection | undefined;
+    try {
+      config = await resolveRemote();
+    } catch (error) {
+      return fail("REMOTE_CONNECT_FAILED", error instanceof Error ? error.message : String(error));
+    }
+    if (!config) {
+      return fail("REMOTE_UNAVAILABLE", "remote connection is not configured");
+    }
+    try {
+      const { getRemoteConnections } = await import("../remote/index.ts");
+      const result = await getRemoteConnections().exec(config, command, {
+        cwd: workspace,
+        env: extraEnv,
+        timeoutMs,
+        signal,
+      });
+      const content = (result.stderr ? result.stderr + "\n" : "") + result.stdout;
+      const clipped = truncateUtf8(content || "(no output)", 64 * 1024);
+      if (result.timedOut) {
+        return {
+          ok: false,
+          content: clipped.text,
+          error: { code: "TIMEOUT", message: "remote command timed out", retryable: true },
+        };
+      }
+      if (result.code !== 0) {
+        return {
+          ok: false,
+          content: clipped.text,
+          error: {
+            code: `EXIT_${result.code ?? "UNKNOWN"}`,
+            message: `remote command exited with ${result.code ?? result.signal ?? "unknown"}`,
+            retryable: false,
+          },
+          meta: { exitCode: result.code, truncated: clipped.truncated },
+        };
+      }
+      return { ok: true, content: clipped.text, truncated: clipped.truncated, meta: { exitCode: 0 } };
+    } catch (error) {
+      return fail("REMOTE_EXEC_FAILED", error instanceof Error ? error.message : String(error));
+    }
+  }
   // wsl 环境：ctx.workspace 是 UNC 路径，命令里的 cwd/HOME/PWD 必须是 Linux 路径
   const linuxCwd =
     environment === "wsl"

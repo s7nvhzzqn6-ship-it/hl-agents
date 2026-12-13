@@ -558,6 +558,38 @@ export class SkillLibrary {
     this.wslSupportedProbe = options.wslSupported ?? wslAvailable;
     this.registry = new SkillRegistry({ roots: async () => this.roots() });
     this.wslRegistry = new SkillRegistry({ roots: async () => this.wslRoots() });
+    this.remoteRegistry = new SkillRegistry({ roots: async () => this.remoteRegistryRoots() });
+  }
+
+  /** 刷新已配置的远端技能注册表 */
+  async refreshRemoteRegistry(): Promise<void> {
+    await this.remoteRegistry.refresh();
+  }
+
+  /**
+   * 配置远端技能扫描：由宿主在连接变化后调用。
+   * 切到没有连接时传 undefined，远端注册表返回的空视图。
+   */
+  configureRemote(config: {
+    fs: import("@hl/harness").WorkspaceFs;
+    roots: () => Promise<import("@hl/harness").SkillRoot[]>;
+  } | undefined): void {
+    this.remoteFs = config?.fs;
+    this.remoteRootsProvider = config?.roots;
+    this.remoteRegistry = new SkillRegistry({
+      ...(config ? { fs: config.fs } : {}),
+      roots: async () => (config ? await config.roots() : []),
+    });
+    this.profileRegistries.clear();
+  }
+
+  private remoteFs?: import("@hl/harness").WorkspaceFs;
+  private remoteRootsProvider?: () => Promise<import("@hl/harness").SkillRoot[]>;
+  private remoteRegistry: SkillRegistry = new SkillRegistry({ roots: async () => [] });
+
+  /** 远端扫描根目录（由 configureRemote 注入的 roots 决定） */
+  private async remoteRegistryRoots(): Promise<import("@hl/harness").SkillRoot[]> {
+    return this.remoteRootsProvider ? await this.remoteRootsProvider() : [];
   }
 
   /** 当前生效的 WSL 扫描目录；默认值只在第一次真正访问 WSL 时计算 */
@@ -579,6 +611,7 @@ export class SkillLibrary {
 
   /** 按运行环境取对应注册表 */
   registryFor(environment: WorkspaceEnvironment): SkillRegistry {
+    if (environment === "remote") return this.remoteRegistry;
     return environment === "wsl" ? this.wslRegistry : this.registry;
   }
 
@@ -594,9 +627,16 @@ export class SkillLibrary {
     const key = `${environment}\u0000${dirs.join("\u0000")}`;
     const cached = this.profileRegistries.get(key);
     if (cached) return cached;
+    const fs = environment === "remote" ? this.remoteFs : undefined;
     const registry = new SkillRegistry({
+      ...(fs ? { fs } : {}),
       roots: async () => {
-        const base = environment === "wsl" ? await this.wslRoots() : await this.roots();
+        const base =
+          environment === "wsl"
+            ? await this.wslRoots()
+            : environment === "remote"
+              ? await this.remoteRegistryRoots()
+              : await this.roots();
         const seen = new Set(base.map((root) => root.dir));
         const extra: SkillRoot[] = [];
         for (const dir of dirs) {
@@ -716,6 +756,41 @@ export class SkillLibrary {
       skills: this.wslRegistry.list().map((meta) => this.summaryFor(meta, data)),
       localDirs: this.wslSupported() ? this.wslLocalDirs() : [...data.wslLocalDirs],
       warnings: this.wslRegistry.warningList(),
+      scannedAt: this.scannedAt,
+    };
+  }
+
+  /** remote 侧技能详情：经远端 fs 读取 SKILL.md，只读 */
+  async detailRemote(name: string): Promise<SkillView> {
+    const meta = this.remoteRegistry.list().find((skill) => skill.name === name);
+    if (!meta) throw new SkillLibraryError("SKILL_NOT_FOUND", `skill not found: ${name}`);
+    if (!this.remoteFs) throw new SkillLibraryError("SKILL_NOT_FOUND", "remote is not configured");
+    let content: string;
+    try {
+      content = await this.remoteFs.readFile(meta.path, "utf8");
+    } catch {
+      throw new SkillLibraryError("SKILL_NOT_FOUND", `skill file is missing: ${name}`);
+    }
+    const parsed = parseSkillMarkdown(content);
+    const body = parsed?.body ?? content;
+    return {
+      ...this.summaryFor(meta, await this.loadManifest()),
+      content,
+      body,
+      dir: meta.dir,
+    };
+  }
+
+  /** remote 侧视图：技能只读，目录为远端绝对路径 */
+  async viewRemote(): Promise<SkillLibraryView> {
+    const [roots, data] = await Promise.all([
+      this.remoteRootsProvider ? this.remoteRootsProvider() : Promise.resolve([]),
+      this.loadManifest(),
+    ]);
+    return {
+      skills: this.remoteRegistry.list().map((meta) => this.summaryFor(meta, data)),
+      localDirs: roots.map((root) => root.dir),
+      warnings: this.remoteRegistry.warningList(),
       scannedAt: this.scannedAt,
     };
   }

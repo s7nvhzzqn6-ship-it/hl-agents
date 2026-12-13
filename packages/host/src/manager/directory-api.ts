@@ -3,11 +3,13 @@ import os from "node:os";
 import path from "node:path";
 import { spawnSync } from "node:child_process";
 import {
+  remoteFsFromResolver,
   isWslUncPath,
   runtimeWorkspace,
   wslDistro,
   wslHome,
   wslUncToLinux,
+  type ResolvedRemoteConnection,
   type WorkspaceEnvironment,
 } from "@hl/harness";
 import type { DirectoryEntryView, DirectoryListingView } from "@hl/protocol";
@@ -68,7 +70,37 @@ export const directoryApi = {
   async listDirectories(
     rawPath: string,
     env: WorkspaceEnvironment = "windows",
+    resolveRemote?: () => Promise<ResolvedRemoteConnection | undefined>,
   ): Promise<DirectoryListingView> {
+    if (env === "remote") {
+      if (!resolveRemote) {
+        return { path: rawPath, parent: null, entries: [], supported: false, error: "未配置远端连接" };
+      }
+      const config = await resolveRemote().catch(() => undefined);
+      if (!config) {
+        return { path: rawPath, parent: null, entries: [], supported: false, error: "远端连接不可用" };
+      }
+      const fs = remoteFsFromResolver(() => Promise.resolve(config));
+      const current = rawPath.trim() || "/";
+      if (!current.startsWith("/")) {
+        throw new HttpError(422, "INVALID_PATH", "远端目录必须是绝对路径");
+      }
+      const normalized = fs.path.normalize(current);
+      if (!(await fs.isDirectory(normalized))) {
+        throw new HttpError(422, "INVALID_PATH", "目录不存在或不是文件夹：" + normalized);
+      }
+      const names = (await fs.readdir(normalized))
+        .filter((name) => !name.startsWith("."))
+        .sort((a, b) => a.localeCompare(b))
+        .slice(0, MAX_ENTRIES);
+      const entries: DirectoryEntryView[] = names.map((name) => ({
+        name,
+        path: fs.path.join(normalized, name),
+      }));
+      const parentRaw = fs.path.dirname(normalized);
+      const parent = parentRaw !== normalized ? parentRaw : null;
+      return { path: normalized, parent, entries, supported: true };
+    }
     if (env === "wsl" && process.platform !== "win32") {
       return { path: rawPath, parent: null, entries: [], supported: false, error: "当前 host 不在 Windows 上，无法使用 WSL" };
     }

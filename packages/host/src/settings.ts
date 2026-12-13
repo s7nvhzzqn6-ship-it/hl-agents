@@ -11,6 +11,7 @@ import {
   type CodeAgentSettings,
   type ModelProvider,
   type ReasoningEffortSetting,
+  type RemoteConnection,
   type UiFontSize,
   type UiTheme,
   type WorkspaceEnvironment,
@@ -55,6 +56,10 @@ export interface GlobalSettings {
   defaultMaxToolCalls: number;
   defaultWorkspace: string;
   defaultWorkspaceEnv: WorkspaceEnvironment;
+  /** 默认远端连接 id；defaultWorkspaceEnv=remote 时使用 */
+  defaultWorkspaceConnectionId?: string;
+  /** 已保存的远端 SSH 连接（凭证以 vault:// 引用存放） */
+  remoteConnections?: RemoteConnection[];
   hostName: string;
   fallbackModel: string;
   uiFontSize: UiFontSize;
@@ -101,6 +106,14 @@ export interface BotSettings {
   codeAgentCapabilities?: Partial<Record<CodeAgentProvider, CodeAgentCapabilitySettings>>;
   /** WSL 环境下每个执行手的能力白名单 */
   codeAgentCapabilitiesWsl?: Partial<Record<CodeAgentProvider, CodeAgentCapabilitySettings>>;
+  /** remote 环境使用的远端连接 id */
+  workspaceConnectionId?: string;
+  /** 启用的技能名（remote 环境） */
+  enabledSkillsRemote?: string[];
+  /** 该 Bot 专属 skills 扫描目录（remote 环境，远端绝对路径） */
+  skillDirsRemote?: string[];
+  /** remote 环境下每个执行手的能力白名单 */
+  codeAgentCapabilitiesRemote?: Partial<Record<CodeAgentProvider, CodeAgentCapabilitySettings>>;
 }
 
 export const MAX_STEPS_LIMIT = 999;
@@ -173,6 +186,14 @@ export function normalizeSkillDirEntry(
     const expanded =
       trimmed === "~" || trimmed.startsWith("~/")
         ? `${wslHome()}${trimmed === "~" ? "" : trimmed.slice(1)}`
+        : trimmed;
+    return expanded.startsWith("/") ? path.posix.normalize(expanded) : null;
+  }
+  // 远端目录是 SSH 另一侧的 POSIX 路径，绝不能用宿主 path.resolve 本地化
+  if (environment === "remote") {
+    const expanded =
+      trimmed === "~" || trimmed.startsWith("~/")
+        ? `/root${trimmed === "~" ? "" : trimmed.slice(1)}`
         : trimmed;
     return expanded.startsWith("/") ? path.posix.normalize(expanded) : null;
   }
@@ -289,13 +310,49 @@ export function expandHome(value: string): string {
   return value;
 }
 
-/** 运行环境只接受 windows / wsl；非 Windows 宿主没有 WSL，一律归到本机环境 */
+/** 归一化落盘的远端连接：只保留结构合法的条目，凭证引用原样保留 */
+function normalizeRemoteConnections(value: unknown[]): import("@hl/protocol").RemoteConnection[] {
+  const out: import("@hl/protocol").RemoteConnection[] = [];
+  for (const item of value) {
+    if (!item || typeof item !== "object") continue;
+    const c = item as Record<string, unknown>;
+    const id = typeof c.id === "string" ? c.id.trim() : "";
+    const host = typeof c.host === "string" ? c.host.trim() : "";
+    if (!id || !host) continue;
+    const port = typeof c.port === "number" ? Math.trunc(c.port) : Number(c.port);
+    const auth =
+      c.auth === "privateKey" || c.auth === "agent" ? c.auth : "password";
+    out.push({
+      id,
+      host,
+      port: Number.isFinite(port) && port > 0 && port <= 65535 ? port : 22,
+      user: typeof c.user === "string" ? c.user.trim() : "root",
+      name: typeof c.name === "string" && c.name.trim() ? c.name.trim() : host,
+      auth,
+      ...(typeof c.credentialRef === "string" && c.credentialRef.trim()
+        ? { credentialRef: c.credentialRef.trim() }
+        : {}),
+      ...(typeof c.passphraseRef === "string" && c.passphraseRef.trim()
+        ? { passphraseRef: c.passphraseRef.trim() }
+        : {}),
+      ...(typeof c.timeoutSeconds === "number" && c.timeoutSeconds > 0
+        ? { timeoutSeconds: Math.min(300, Math.trunc(c.timeoutSeconds)) }
+        : {}),
+      ...(typeof c.createdAt === "number" ? { createdAt: c.createdAt } : {}),
+      ...(typeof c.updatedAt === "number" ? { updatedAt: c.updatedAt } : {}),
+    });
+  }
+  return out;
+}
+
+/** 运行环境只接受 windows / wsl / remote；非 Windows 宿主没有 WSL，一律归到本机环境 */
 export function normalizeWorkspaceEnv(
   value: unknown,
   fallback: WorkspaceEnvironment = "windows",
 ): WorkspaceEnvironment {
+  if (value === "remote") return "remote";
   if (process.platform !== "win32") return "windows";
-  return value === "wsl" || value === "windows" ? value : fallback;
+  return value === "wsl" || value === "windows" || value === "remote" ? value : fallback;
 }
 
 /**
@@ -321,12 +378,16 @@ export function persistedWorkspaceEnv(
   options: { platform?: string; wslSupported?: boolean } = {},
 ): WorkspaceEnvironment {
   const platform = options.platform ?? process.platform;
-  const normalized =
-    platform !== "win32"
-      ? "windows"
-      : value === "wsl" || value === "windows"
-        ? value
-        : fallback;
+  // remote 与宿主平台无关，任何平台都保留
+  if (value === "remote") return "remote";
+  // value 明确指定时尊重它（允许从 remote 切回 windows）；未指定时才沿用 fallback，
+  // 否则非 Windows 宿主上任何局部设置保存都会把 remote 夹成 windows。
+  const requested = value === "wsl" || value === "windows" ? value : undefined;
+  const chosen =
+    requested ??
+    (fallback === "wsl" || fallback === "windows" || fallback === "remote" ? fallback : "windows");
+  // WSL 只在 Windows 宿主可用
+  const normalized = platform !== "win32" && chosen === "wsl" ? "windows" : chosen;
   return availableWorkspaceEnv(normalized, { platform, wslSupported: options.wslSupported });
 }
 
@@ -338,6 +399,14 @@ export async function resolveWorkspace(
     throw new Error("workspace is required");
   }
   const trimmed = value.trim();
+  if (environment === "remote") {
+    // 远端目录在 SSH 另一侧，宿主侧无法校验存在性；只接受绝对路径（POSIX 风格）。
+    // 真正的存在性在创建连接、列目录与运行时校验。
+    if (!trimmed.startsWith("/")) {
+      throw new Error("Remote workspace must be an absolute path, e.g. /home/you/project");
+    }
+    return path.posix.normalize(trimmed);
+  }
   if (environment === "wsl") {
     // 允许直接粘贴资源管理器里的 \\wsl$\... UNC 路径，统一转回 Linux 路径
     const unc = isWslUncPath(trimmed) ? wslUncToLinux(trimmed) : null;
@@ -458,6 +527,12 @@ export class SettingsStore {
           typeof raw.fallbackModel === "string" ? raw.fallbackModel.trim().slice(0, 80) : "",
         uiFontSize: normalizeFontSize(raw.uiFontSize),
         uiTheme: normalizeTheme(raw.uiTheme),
+        ...(typeof raw.defaultWorkspaceConnectionId === "string" && raw.defaultWorkspaceConnectionId.trim()
+          ? { defaultWorkspaceConnectionId: raw.defaultWorkspaceConnectionId.trim() }
+          : {}),
+        ...(Array.isArray(raw.remoteConnections)
+          ? { remoteConnections: normalizeRemoteConnections(raw.remoteConnections) }
+          : {}),
       };
     } catch {
       return base;
@@ -591,6 +666,18 @@ export class BotSettingsStore {
         codeAgentCapabilitiesWsl:
           normalizeCodeAgentCapabilities(parsed.codeAgentCapabilitiesWsl) ??
           fallback.codeAgentCapabilitiesWsl,
+        ...(typeof parsed.workspaceConnectionId === "string" && parsed.workspaceConnectionId.trim()
+          ? { workspaceConnectionId: parsed.workspaceConnectionId.trim() }
+          : fallback.workspaceConnectionId
+            ? { workspaceConnectionId: fallback.workspaceConnectionId }
+            : {}),
+        enabledSkillsRemote:
+          normalizeToolList(parsed.enabledSkillsRemote) ?? fallback.enabledSkillsRemote,
+        skillDirsRemote:
+          normalizeSkillDirs(parsed.skillDirsRemote, "remote") ?? fallback.skillDirsRemote,
+        codeAgentCapabilitiesRemote:
+          normalizeCodeAgentCapabilities(parsed.codeAgentCapabilitiesRemote) ??
+          fallback.codeAgentCapabilitiesRemote,
       };
     } catch {
       return { ...fallback, schemaVersion: 1 };

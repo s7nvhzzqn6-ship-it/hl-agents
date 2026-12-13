@@ -638,8 +638,64 @@ export type UiTheme = "light" | "dark" | "system";
  * 工作目录运行环境。
  * windows = 宿主本机（Windows 用 Git Bash；macOS / Linux 直接用本机 Shell），
  * wsl = Windows 上的 Linux 子系统。非 Windows 宿主不应出现 wsl。
+ * remote = 通过 SSH 连接的远端服务器目录（工作目录、技能、执行手都在远端）。
  */
-export type WorkspaceEnvironment = "windows" | "wsl";
+export type WorkspaceEnvironment = "windows" | "wsl" | "remote";
+
+/** 远端连接的认证方式 */
+export type RemoteAuthMethod = "password" | "privateKey" | "agent";
+
+/**
+ * 远端 SSH 连接配置（落盘结构）。
+ * 凭证不落明文：password / privateKey 的内容以 vault:// 引用存放，明文只在建立连接时解析。
+ * agent 方式使用本机 ssh-agent（SSH_AUTH_SOCK），不需要 credentialRef。
+ */
+export interface RemoteConnection {
+  id: string;
+  name: string;
+  host: string;
+  port: number;
+  user: string;
+  auth: RemoteAuthMethod;
+  /** vault:// 引用：密码或私钥 PEM 文本；agent 方式留空 */
+  credentialRef?: string;
+  /** vault:// 引用：私钥口令（可选） */
+  passphraseRef?: string;
+  /** 连接与命令超时（秒）；留空用默认 15 秒 */
+  timeoutSeconds?: number;
+  createdAt?: number;
+  updatedAt?: number;
+}
+
+/**
+ * 给前端的远端连接视图：绝不含凭证明文。
+ * credentialRef / passphraseRef 是 vault:// 引用（非明文），仅用于编辑表单回填下拉框。
+ */
+export interface RemoteConnectionView {
+  id: string;
+  name: string;
+  host: string;
+  port: number;
+  user: string;
+  auth: RemoteAuthMethod;
+  hasCredential: boolean;
+  hasPassphrase: boolean;
+  credentialRef?: string;
+  passphraseRef?: string;
+  timeoutSeconds?: number;
+}
+
+/** 「测试连接」结果：返回远端基本环境，便于目录/技能扫描 */
+export interface RemoteConnectionTestResult {
+  ok: boolean;
+  message?: string;
+  /** 远端 uname -s，如 Linux / Darwin */
+  platform?: string;
+  /** 远端 home 绝对路径 */
+  home?: string;
+  /** 远端默认 shell 的绝对路径 */
+  shell?: string;
+}
 
 export interface SettingsView {
   models: ModelEntryView[];
@@ -658,6 +714,10 @@ export interface SettingsView {
   hostPlatform: string;
   /** 宿主是否可用 WSL；非 Windows 恒为 false */
   wslSupported: boolean;
+  /** 是否可用远端（remote）工作区环境；当前恒为 true（基于 ssh2） */
+  remoteSupported: boolean;
+  /** 已保存的远端连接（不含凭证明文），供全局管理与 Bot 选择 */
+  remoteConnections: RemoteConnectionView[];
   hostName: string;
   /** 备用模型名；空字符串表示不启用降级 */
   fallbackModel: string;
@@ -715,6 +775,14 @@ export interface BotSettingsView {
   enabledSkillsWsl: string[];
   /** 该 Bot 专属 skills 扫描目录（WSL 环境） */
   skillDirsWsl: string[];
+  /** 是否可用远端（remote）工作区环境 */
+  remoteSupported: boolean;
+  /** remote 环境可用技能；未选连接或无远端连接时为空视图 */
+  availableSkillsRemote: SkillSummaryView[];
+  /** remote 环境已启用技能名 */
+  enabledSkillsRemote: string[];
+  /** remote 环境专属 skills 扫描目录（远端绝对路径） */
+  skillDirsRemote: string[];
   /** 全局已启用的 MCP server，用于每 Bot 选择 */
   availableMcpServers: BotMcpServerView[];
   /** 该 Bot 启用的 MCP server 名；空数组表示全部关闭 */
@@ -733,6 +801,10 @@ export interface BotSettingsView {
   codeAgentCapabilities: Partial<Record<CodeAgentProvider, CodeAgentCapabilitySettings>>;
   /** WSL 环境下每个执行手的能力配置 */
   codeAgentCapabilitiesWsl: Partial<Record<CodeAgentProvider, CodeAgentCapabilitySettings>>;
+  /** remote 环境下每个执行手的能力配置 */
+  codeAgentCapabilitiesRemote: Partial<Record<CodeAgentProvider, CodeAgentCapabilitySettings>>;
+  /** remote 环境使用的远端连接 id；workspaceEnv=remote 时必填 */
+  workspaceConnectionId?: string;
   /** workspace 是否已由 git 管理（挂载时会自动 init，仅用于展示） */
   codeAgentWorkspaceReady: boolean;
 }
@@ -1780,28 +1852,36 @@ export interface SkillLibraryView {
   scannedAt: string;
 }
 
-/** 按运行环境分组的技能库：windows 用宿主目录，WSL 用发行版内目录 */
+/** 按运行环境分组的技能库：windows 用宿主目录，wsl 用发行版内目录，remote 用远端目录 */
 export interface SkillLibrariesView {
   windows: SkillLibraryView;
   wsl: SkillLibraryView;
+  /** remote 环境技能库；未选远端连接时为空视图 */
+  remote: SkillLibraryView;
   /** 宿主操作系统（process.platform）：win32 / darwin / linux */
   hostPlatform: string;
   /** 宿主是否可用 WSL；不可用时 wsl 为空视图 */
   wslSupported: boolean;
   /** 实际使用的发行版名 */
   wslDistro?: string;
+  /** 是否可用远端环境 */
+  remoteSupported: boolean;
 }
 
 /** 按运行环境分组的执行手探测结果 */
 export interface CodeAgentProvidersView {
   windows: CodeAgentProviderView[];
   wsl: CodeAgentProviderView[];
+  /** remote 环境执行手探测结果；未选远端连接时为空数组 */
+  remote: CodeAgentProviderView[];
   /** 宿主操作系统（process.platform）：win32 / darwin / linux */
   hostPlatform: string;
   /** 宿主是否可用 WSL；不可用时 wsl 为空数组 */
   wslSupported: boolean;
   /** 实际使用的发行版名 */
   wslDistro?: string;
+  /** 是否可用远端环境 */
+  remoteSupported: boolean;
 }
 
 export interface SkillUpdateView {

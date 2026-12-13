@@ -1,5 +1,15 @@
-import { spawn, type ChildProcess } from "node:child_process";
+import { spawn } from "node:child_process";
 import { type AgentRuntimeEnv, agentRuntimeEnv, agentSpawnSpec } from "../wsl-runtime.ts";
+import { getRemoteConnections, shellQuote, type RemoteExecStream } from "@hl/harness";
+
+/** 统一的可读写通道：本地为 ChildProcess 的三条流，远端为 ssh2 exec 流 */
+interface Channel {
+  stdin: { write(data: string): boolean; writable: boolean };
+  stdout: { on(event: "data", cb: (chunk: Buffer) => void): unknown };
+  stderr: { on(event: "data", cb: (chunk: Buffer) => void): unknown };
+  pid?: number;
+  kill(signal?: NodeJS.Signals): void;
+}
 
 export interface RpcError {
   code: number;
@@ -49,7 +59,7 @@ export interface TransportOptions {
  * U+2028 / U+2029 切分，而这两个字符在 JSON 字符串里是合法的。
  */
 export class AcpTransport {
-  private readonly child: ChildProcess;
+  private readonly child: Channel;
   private readonly options: TransportOptions;
   private buffer = "";
   private nextId = 1;
@@ -60,29 +70,97 @@ export class AcpTransport {
   constructor(options: TransportOptions) {
     this.options = options;
     const runtime = options.runtime ?? agentRuntimeEnv("windows");
-    const spec = agentSpawnSpec({
-      exe: options.exe,
-      args: options.args,
-      cwd: options.cwd,
-      env: options.env,
-      envKeys: options.envKeys,
-      runtime,
-    });
-    this.child = spawn(spec.command, spec.args, {
-      ...spec.options,
-      stdio: ["pipe", "pipe", "pipe"],
-    });
+    if (runtime.environment === "remote" && runtime.remote) {
+      this.child = this.openRemoteChannel(options, runtime.remote);
+    } else {
+      const spec = agentSpawnSpec({
+        exe: options.exe,
+        args: options.args,
+        cwd: options.cwd,
+        env: options.env,
+        envKeys: options.envKeys,
+        runtime,
+      });
+      const child = spawn(spec.command, spec.args, {
+        ...spec.options,
+        stdio: ["pipe", "pipe", "pipe"],
+      });
+      // 在原始 ChildProcess 上订阅：包装后的 channel 没有 on()，挂上去会静默失效。
+      child.on("error", (error) => this.failAll(error));
+      child.on("close", (code) => this.onClosed(code));
+      this.child = {
+        stdin: child.stdin!,
+        stdout: child.stdout!,
+        stderr: child.stderr!,
+        get pid() { return child.pid; },
+        kill: (signal) => child.kill(signal),
+      };
+    }
 
-    this.child.stdout?.on("data", (chunk: Buffer) => this.consume(chunk.toString()));
-    this.child.stderr?.on("data", (chunk: Buffer) => {
+    this.child.stdout.on("data", (chunk: Buffer) => this.consume(chunk.toString()));
+    this.child.stderr.on("data", (chunk: Buffer) => {
       options.onStderr?.(chunk.toString());
     });
-    this.child.on("error", (error) => this.failAll(error as Error));
-    this.child.on("close", (code) => {
-      this.closed = true;
-      this.failAll(new Error(`agent process exited (code=${code})`));
-      for (const listener of this.exitListeners) listener(code);
-    });
+  }
+
+  private onClosed(code: number | null): void {
+    this.closed = true;
+    this.failAll(new Error(`agent process exited (code=${code})`));
+    for (const listener of this.exitListeners) listener(code);
+  }
+
+  /** 远端：用 ssh2 exec 起 ACP 进程，把流适配成统一通道 */
+  private openRemoteChannel(
+    options: TransportOptions,
+    remote: import("@hl/harness").ResolvedRemoteConnection,
+  ): Channel {
+    const envParts = Object.entries(options.env ?? {})
+      .filter(([key]) => /^[A-Za-z_][A-Za-z0-9_]*$/.test(key))
+      .map(([key, value]) => `export ${key}=${shellQuote(String(value ?? ""))}`);
+    const cmdParts = [
+      ...(options.cwd ? [`cd ${shellQuote(options.cwd)}`] : []),
+      ...envParts,
+      `exec ${shellQuote(options.exe)} ${options.args.map(shellQuote).join(" ")}`,
+    ];
+    const command = cmdParts.join(" && ");
+
+    // exec 返回 Promise，构造期间无法 await；用一个就绪队列缓存 stdin 写入。
+    const pendingWrites: string[] = [];
+    let stream: RemoteExecStream | undefined;
+    let writable = false;
+    const channel: Channel = {
+      stdin: {
+        // 未就绪时也要报告可写：write 内部会缓存到 pendingWrites，
+        // 若这里返回 false，request()/send() 会把 initialize 等首帧消息直接丢弃。
+        get writable() { return true; },
+        write: (data: string) => {
+          if (stream && writable) return stream.write(data);
+          pendingWrites.push(data);
+          return true;
+        },
+      },
+      stdout: { on: (_event, cb) => { void ready.then((s) => s.on("data", (c: Buffer) => cb(c))).catch(() => undefined); } },
+      stderr: { on: (_event, cb) => { void ready.then((s) => s.stderr?.on("data", (c: Buffer) => cb(c))).catch(() => undefined); } },
+      kill: () => { stream?.close(); },
+    };
+    const ready = getRemoteConnections()
+      .execStream(remote, command)
+      .then((s) => {
+        stream = s;
+        writable = true;
+        for (const data of pendingWrites) s.write(data);
+        pendingWrites.length = 0;
+        s.on("error", (error: Error) => this.failAll(error));
+        s.on("close", () => this.onClosed(null));
+        return s;
+      })
+      .catch((error) => {
+        this.failAll(error instanceof Error ? error : new Error(String(error)));
+        throw error;
+      });
+    // 构造期无法 await；订阅方可能不 catch，兜底吞掉 rejection，避免 unhandled rejection
+    void ready.catch(() => undefined);
+    return channel;
   }
 
   onExit(listener: (code: number | null) => void): void {
@@ -180,16 +258,12 @@ export class AcpTransport {
         spawn("taskkill", ["/pid", String(this.child.pid), "/T", "/F"], {
           stdio: "ignore",
           windowsHide: true,
-        }).on(
-          "error",
-          () => this.child.kill(),
-        );
+        }).on("error", () => this.child.kill());
       } else {
         this.child.kill("SIGTERM");
       }
     } catch {
       this.child.kill();
     }
-    setTimeout(() => this.child.kill("SIGKILL"), 2_000).unref?.();
   }
 }

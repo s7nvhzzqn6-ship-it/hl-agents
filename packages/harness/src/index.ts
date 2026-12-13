@@ -58,6 +58,25 @@ export {
 } from "./tools/index.ts";
 export type { WorkspaceEnvironment } from "./tools/index.ts";
 export {
+  RemoteConnectionManager,
+  getRemoteConnections,
+  setRemoteConnections,
+  shellQuote,
+  workspaceFsFor,
+  remoteFsFromResolver,
+  SftpWorkspaceFs,
+  LocalWorkspaceFs,
+  localWorkspaceFs,
+} from "./remote/index.ts";
+export type {
+  ExecResult,
+  ResolvedRemoteConnection,
+  WorkspaceFs,
+  FsDirent,
+  FsStats,
+  RemoteExecStream,
+} from "./remote/index.ts";
+export {
   createSkillTools,
   parseSkillMarkdown,
   SkillError,

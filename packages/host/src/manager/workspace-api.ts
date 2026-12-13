@@ -1,14 +1,16 @@
-import { readdir, realpath, stat } from "node:fs/promises";
-import path from "node:path";
-import { resolveWorkspacePath, runtimeWorkspace } from "@hl/harness";
 import { gitDiff, gitStatus } from "@hl/code-agents";
+import {
+  resolveWorkspacePath,
+  runtimeWorkspace,
+  type WorkspaceEnvironment,
+  type WorkspaceFs,
+} from "@hl/harness";
 import type {
   WorkspaceGitDiffView,
   WorkspaceGitStatusView,
   WorkspaceInfoView,
   WorkspaceTreeView,
   WorkspaceSearchResultView,
-  WorkspaceEnvironment,
 } from "@hl/protocol";
 import { HttpError } from "./errors.ts";
 
@@ -56,43 +58,53 @@ interface Ctx {
   ensureState(botId: string): Promise<{
     profile: { workspace: string; workspaceEnv?: WorkspaceEnvironment };
   }>;
+  /** 与该 bot 工作区环境匹配的文件系统：本地 fs 或远端 SFTP */
+  workspaceFs(botId: string): Promise<WorkspaceFs>;
 }
 
 /** 校验审阅请求的文件路径，只允许工作区内的相对路径 */
-async function safeRelativePath(workspace: string, rawPath: string): Promise<string> {
+async function safeRelativePath(
+  fs: WorkspaceFs,
+  workspace: string,
+  rawPath: string,
+): Promise<string> {
   const rel = typeof rawPath === "string" ? rawPath.trim() : "";
   if (!rel) throw new HttpError(422, "INVALID_INPUT", "path is required");
   try {
-    const resolved = await resolveWorkspacePath(workspace, rel, {});
+    const resolved = await resolveWorkspacePath(workspace, rel, { fs });
     return resolved.relative;
   } catch {
     throw new HttpError(403, "FORBIDDEN", "path escapes workspace");
   }
 }
 
-/** 拿到 Bot 工作区在宿主侧的真实路径，并做一次 realpath 防逃逸校验 */
-async function workspaceRoot(ctx: Ctx, botId: string): Promise<string> {
+/** 拿到 Bot 工作区根目录，并做一次 realpath 防逃逸校验 */
+async function workspaceRoot(ctx: Ctx, botId: string): Promise<{ fs: WorkspaceFs; root: string }> {
   const state = await ctx.ensureState(botId);
+  const fs = await ctx.workspaceFs(botId);
   const base = runtimeWorkspace(
     state.profile.workspace,
     state.profile.workspaceEnv ?? "windows",
   );
-  const resolved = await realpath(base).catch(() => {
+  const resolved = await fs.realpath(base).catch(() => {
     throw new HttpError(404, "WORKSPACE_NOT_FOUND", "工作区目录不存在");
   });
-  const info = await stat(resolved).catch(() => null);
+  const info = await fs.stat(resolved).catch(() => null);
   if (!info?.isDirectory()) {
     throw new HttpError(404, "WORKSPACE_NOT_FOUND", "工作区目录不存在");
   }
-  return resolved;
+  return { fs, root: resolved };
 }
 
-/** 把工作区相对路径解析成宿主绝对路径，并做防逃逸校验 */
-async function safeDir(workspace: string, rawPath: string): Promise<{ absolute: string; relative: string }> {
+/** 把工作区相对路径解析成绝对路径，并做防逃逸校验 */
+async function safeDir(
+  fs: WorkspaceFs,
+  workspace: string,
+  rawPath: string,
+): Promise<{ absolute: string; relative: string }> {
   const rel = typeof rawPath === "string" ? rawPath.trim().replace(/\\/g, "/") : "";
   try {
-    const resolved = await resolveWorkspacePath(workspace, rel || ".", {});
-    // 用解析后的规范化相对路径，避免 "docs/../src" 之类输入产生重复的状态 key
+    const resolved = await resolveWorkspacePath(workspace, rel || ".", { fs });
     return { absolute: resolved.absolute, relative: resolved.relative };
   } catch {
     throw new HttpError(403, "FORBIDDEN", "path escapes workspace");
@@ -103,22 +115,22 @@ async function safeDir(workspace: string, rawPath: string): Promise<{ absolute: 
 export const workspaceApi = {
   async workspaceInfo(this: Ctx, botId: string): Promise<WorkspaceInfoView> {
     try {
-      const root = await workspaceRoot(this, botId);
-      return { root: path.basename(root), available: true };
+      const { fs, root } = await workspaceRoot(this, botId);
+      return { root: fs.path.basename(root), available: true };
     } catch {
       return { root: botId, available: false };
     }
   },
 
   async workspaceTree(this: Ctx, botId: string, rawPath: string): Promise<WorkspaceTreeView> {
-    const root = await workspaceRoot(this, botId);
-    const dir = await safeDir(root, rawPath);
-    const info = await stat(dir.absolute).catch(() => null);
+    const { fs, root } = await workspaceRoot(this, botId);
+    const dir = await safeDir(fs, root, rawPath);
+    const info = await fs.stat(dir.absolute).catch(() => null);
     if (!info?.isDirectory()) throw new HttpError(404, "NOT_A_DIRECTORY", "目录不存在");
 
     let listed;
     try {
-      listed = await readdir(dir.absolute, { withFileTypes: true });
+      listed = await fs.readdir(dir.absolute, { withFileTypes: true });
     } catch {
       throw new HttpError(422, "LIST_FAILED", "无法读取目录");
     }
@@ -135,7 +147,6 @@ export const workspaceApi = {
       const isDir = entry.isDirectory() && !SKIP_DIRS.has(entry.name);
       const isFile = entry.isFile() && isBrowsable(entry.name);
       if (!isDir && !isFile) continue;
-      // 只对真正可浏览的条目计数；隐藏文件/符号链接/构建目录不应触发截断提示
       if (entries.length >= MAX_ENTRIES) {
         truncated = true;
         continue;
@@ -144,12 +155,12 @@ export const workspaceApi = {
       if (isDir) {
         entries.push({ name: entry.name, path: rel, kind: "dir" });
       } else {
-        const fileInfo = await stat(path.join(dir.absolute, entry.name)).catch(() => null);
+        const fileInfo = await fs.stat(fs.path.join(dir.absolute, entry.name)).catch(() => null);
         entries.push({ name: entry.name, path: rel, kind: "file", size: fileInfo?.size ?? 0 });
       }
     }
     return {
-      root: path.basename(root),
+      root: fs.path.basename(root),
       path: dir.relative,
       entries,
       truncated,
@@ -160,7 +171,7 @@ export const workspaceApi = {
   async workspaceSearch(this: Ctx, botId: string, query: string): Promise<WorkspaceSearchResultView> {
     const needle = query.trim().toLowerCase();
     if (!needle) return { results: [], truncated: false };
-    const root = await workspaceRoot(this, botId);
+    const { fs, root } = await workspaceRoot(this, botId);
     const results: WorkspaceSearchResultView["results"] = [];
     let visits = 0;
     let truncated = false;
@@ -172,7 +183,7 @@ export const workspaceApi = {
       }
       let listed;
       try {
-        listed = await readdir(dir, { withFileTypes: true });
+        listed = await fs.readdir(dir, { withFileTypes: true });
       } catch {
         return;
       }
@@ -186,9 +197,9 @@ export const workspaceApi = {
         const rel = relative ? relative + "/" + entry.name : entry.name;
         if (entry.isDirectory()) {
           if (SKIP_DIRS.has(entry.name)) continue;
-          await walk(path.join(dir, entry.name), rel, depth + 1);
+          await walk(fs.path.join(dir, entry.name), rel, depth + 1);
         } else if (entry.isFile() && isBrowsable(entry.name) && entry.name.toLowerCase().includes(needle)) {
-          const info = await stat(path.join(dir, entry.name)).catch(() => null);
+          const info = await fs.stat(fs.path.join(dir, entry.name)).catch(() => null);
           results.push({ path: rel, name: entry.name, size: info?.size ?? 0 });
         }
       }
@@ -199,7 +210,11 @@ export const workspaceApi = {
   },
 
   async workspaceGitStatus(this: Ctx, botId: string): Promise<WorkspaceGitStatusView> {
-    const root = await workspaceRoot(this, botId);
+    const { fs, root } = await workspaceRoot(this, botId);
+    if (fs.kind === "remote") {
+      // gitStatus 走本机 git；远端环境由执行手自身处理，这里明确不可用而非误报
+      return { available: false, branch: "—", changes: [] };
+    }
     const result = await gitStatus(root);
     if (!result) return { available: false, branch: "—", changes: [] };
     return {
@@ -211,11 +226,15 @@ export const workspaceApi = {
 
   async workspaceGitDiff(this: Ctx, botId: string, rawPath: string): Promise<WorkspaceGitDiffView> {
     const state = await this.ensureState(botId);
+    const fs = await this.workspaceFs(botId);
     const workspace = runtimeWorkspace(
       state.profile.workspace,
       state.profile.workspaceEnv ?? "windows",
     );
-    const rel = await safeRelativePath(workspace, rawPath);
+    const rel = await safeRelativePath(fs, workspace, rawPath);
+    if (fs.kind === "remote") {
+      return { path: rel, patch: "", truncated: false, error: "远端工作区暂不支持本地 Git diff" };
+    }
     const result = await gitDiff(workspace, rel);
     if (!result) {
       return { path: rel, patch: "", truncated: false, error: "工作区不是 Git 仓库" };

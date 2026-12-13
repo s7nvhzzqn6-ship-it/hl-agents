@@ -47,6 +47,7 @@ interface Ctx {
   browserControl?: BrowserControl;
   browserRuntime?: BrowserRuntime;
   skills: { wslSupported(): boolean };
+  remoteRegistry(): import("../remote-registry.ts").RemoteRegistry;
   soulCache: Map<string, string>;
   connectorViewsCache: ConnectorView[];
   codeAgentViews: CodeAgentProviderView[];
@@ -306,6 +307,8 @@ export const botViews = {
       }),
       hostPlatform: process.platform,
       wslSupported,
+      remoteSupported: true,
+      remoteConnections: this.remoteRegistry().views(),
       hostName: this.defaults.hostName,
       fallbackModel: this.fallbackModel,
       uiFontSize: this.defaults.uiFontSize,
@@ -366,6 +369,11 @@ export const botViews = {
         : [],
       enabledSkillsWsl: this.enabledSkillsFor(state.profile, "wsl", botId),
       skillDirsWsl: state.profile.skillDirsWsl ?? [],
+      remoteSupported: true,
+      availableSkillsRemote: this.availableSkillsFor(botId, state.profile, "remote"),
+      enabledSkillsRemote: this.enabledSkillsFor(state.profile, "remote", botId),
+      skillDirsRemote: state.profile.skillDirsRemote ?? [],
+      workspaceConnectionId: state.profile.workspaceConnectionId,
       availableMcpServers: this.mcp.status().map((status) => ({
         name: status.name,
         transport: status.transport,
@@ -382,6 +390,7 @@ export const botViews = {
       codeAgent: state.profile.codeAgent ?? null,
       codeAgentCapabilities: state.profile.codeAgentCapabilities ?? {},
       codeAgentCapabilitiesWsl: state.profile.codeAgentCapabilitiesWsl ?? {},
+      codeAgentCapabilitiesRemote: state.profile.codeAgentCapabilitiesRemote ?? {},
       codeAgentWorkspaceReady: existsSync(
         path.join(
           runtimeWorkspace(state.profile.workspace, state.profile.workspaceEnv ?? "windows"),
