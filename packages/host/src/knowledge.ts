@@ -36,6 +36,13 @@ const EMBEDDING_QUERY_TTL = 5 * 60 * 1000;
 const EMBEDDING_BATCH = 32;
 const CHUNK_CHARS = 900;
 
+/** 容量上限；测试可注入更小值，生产使用模块默认值。 */
+interface KnowledgeLimits {
+  maxDocs?: number;
+  maxDocChars?: number;
+  maxTotalBytes?: number;
+}
+
 /** OpenAI 兼容的 embeddings 配置；未配置时自动回落到关键词检索 */
 export interface KnowledgeEmbeddingOptions {
   apiKey: string;
@@ -210,13 +217,19 @@ export class KnowledgeStore {
   >();
   private readonly embedding?: KnowledgeEmbeddingOptions;
   private readonly queryEmbeddings = new Map<string, { at: number; vector: number[] }>();
+  private readonly maxDocs: number;
+  private readonly maxDocChars: number;
+  private readonly maxTotalBytes: number;
 
   constructor(
     registryRoot: string,
-    options: { embedding?: KnowledgeEmbeddingOptions } = {},
+    options: { embedding?: KnowledgeEmbeddingOptions; limits?: KnowledgeLimits } = {},
   ) {
     this.registryRoot = registryRoot;
     this.embedding = options.embedding;
+    this.maxDocs = options.limits?.maxDocs ?? MAX_DOCS;
+    this.maxDocChars = options.limits?.maxDocChars ?? MAX_DOC_CHARS;
+    this.maxTotalBytes = options.limits?.maxTotalBytes ?? MAX_TOTAL_BYTES;
   }
 
   dir(botId: string): string {
@@ -524,8 +537,8 @@ export class KnowledgeStore {
     if (dirFromId !== "_archive" && DIR_TYPE[dirFromId] !== input.type) {
       throw new KnowledgeError("TYPE_MISMATCH", "id prefix does not match type");
     }
-    if (input.body.length > MAX_DOC_CHARS) {
-      throw new KnowledgeError("TOO_LARGE", "knowledge body exceeds 64 KB");
+    if (input.body.length > this.maxDocChars) {
+      throw new KnowledgeError("TOO_LARGE", "knowledge body exceeds size limit");
     }
 
     const existing = await this.read(botId, id);
@@ -538,26 +551,35 @@ export class KnowledgeStore {
     if (existing?.lockedByUser && input.actor === "bot") {
       throw new KnowledgeError("LOCKED", "document is locked by user");
     }
-    // 只有「新建」才增加文档数，更新已有文档不应被数量上限拦住。
-    // 原判断写成 `existing && ...`，导致新建永远绕过上限、而更新反而可能失败。
-    if (!existing) {
-      const usage = await this.kbUsage(botId);
-      if (usage.count >= MAX_DOCS) {
-        throw new KnowledgeError("TOO_MANY", "knowledge document limit reached");
-      }
-      // 容量上限此前定义了却从未使用：按全库正文总字节兜底，防止磁盘无限膨胀。
-      if (usage.bytes > MAX_TOTAL_BYTES) {
-        throw new KnowledgeError("TOO_MANY", "knowledge storage limit reached");
-      }
+    const now = new Date().toISOString();
+    const note =
+      existing && input.mode === "append"
+        ? "\n\n## 更新记录\n\n- " + now + "（" + input.actor + "）" + input.body.trim() + "\n"
+        : "";
+    const nextBody =
+      existing && input.mode === "append" ? existing.body.trimEnd() + note : input.body.trim();
+    if (nextBody.length > this.maxDocChars) {
+      throw new KnowledgeError("TOO_LARGE", "knowledge body exceeds size limit");
     }
 
-    const now = new Date().toISOString();
+    // 数量只在新建时校验；容量按「写入后的状态」校验，append 也不能绕过。
+    const usage = await this.kbUsage(botId);
+    if (!existing && usage.count >= this.maxDocs) {
+      throw new KnowledgeError("TOO_MANY", "knowledge document limit reached");
+    }
+    const projectedBytes =
+      usage.bytes -
+      (existing ? Buffer.byteLength(existing.body, "utf8") : 0) +
+      Buffer.byteLength(nextBody, "utf8");
+    if (projectedBytes > this.maxTotalBytes) {
+      throw new KnowledgeError("TOO_MANY", "knowledge storage limit reached");
+    }
+
     let doc: KnowledgeDocView;
     if (existing && input.mode === "append") {
-      const note = "\n\n## 更新记录\n\n- " + now + "（" + input.actor + "）" + input.body.trim() + "\n";
       doc = {
         ...existing,
-        body: existing.body.trimEnd() + note,
+        body: nextBody,
         updatedAt: now,
         updatedBy: input.actor,
       };
@@ -578,7 +600,7 @@ export class KnowledgeStore {
         sourceTurns: input.sourceTurns?.slice(0, 50) ?? existing?.sourceTurns ?? [],
         sourceTools: input.sourceTools?.slice(0, 50) ?? existing?.sourceTools ?? [],
         supersedes: existing?.supersedes ?? [],
-        body: input.body.trim(),
+        body: nextBody,
       };
     }
 
@@ -607,7 +629,7 @@ export class KnowledgeStore {
     const docs = await this.readAll(botId);
     return {
       count: docs.length,
-      bytes: docs.reduce((sum, doc) => sum + doc.body.length, 0),
+      bytes: docs.reduce((sum, doc) => sum + Buffer.byteLength(doc.body, "utf8"), 0),
     };
   }
 
@@ -920,9 +942,18 @@ export class KnowledgeStore {
       )
       .sort((a, b) => Date.parse(a.updatedAt) - Date.parse(b.updatedAt))
       .slice(0, max);
+    const stillStale = (doc: KnowledgeDocView | null): boolean =>
+      !!doc &&
+      doc.status === "draft" &&
+      doc.tags.includes("auto") &&
+      !doc.lockedByUser &&
+      !doc.userEdited &&
+      Date.parse(doc.updatedAt) < cutoff + 1000;
     const archived: string[] = [];
-    for (const doc of candidates) {
-      if (await this.archive(botId, doc.id)) archived.push(doc.id);
+    for (const candidate of candidates) {
+      // 候选筛选与归档之间用户可能刚好转正或编辑文档；重读并复核，避免误归档。
+      if (!stillStale(await this.read(botId, candidate.id))) continue;
+      if (await this.archive(botId, candidate.id)) archived.push(candidate.id);
     }
     if (archived.length) this.invalidateMaintenance(botId);
     return archived;

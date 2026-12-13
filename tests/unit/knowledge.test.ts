@@ -412,3 +412,132 @@ test("knowledge: autoArchiveStaleDrafts 只归档陈旧的自动草稿，保留�
     await rm(root, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 });
   }
 });
+
+test("knowledge: 容量上限按 UTF-8 字节统计，而非字符数", async () => {
+  const root = await tempRoot();
+  try {
+    const store = new KnowledgeStore(root, { limits: { maxTotalBytes: 100 } });
+    await store.write("main", {
+      title: "中文样例",
+      type: "pitfall",
+      body: "中文中文中文中文", // 8 字符 / 24 字节
+      mode: "create",
+      actor: "bot",
+    });
+    await assert.rejects(
+      store.write("main", {
+        title: "超大中文",
+        type: "pitfall",
+        body: "中文".repeat(20), // 40 字符 / 120 字节；字符数累加仍远低于 100
+        mode: "create",
+        actor: "bot",
+      }),
+      (error) => error instanceof KnowledgeError && error.code === "TOO_MANY",
+      "按字节统计应拒绝超出总容量的中文正文",
+    );
+  } finally {
+    await rm(root, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 });
+  }
+});
+
+test("knowledge: 追加写入也受单文档长度与总容量上限约束", async () => {
+  const root = await tempRoot();
+  try {
+    const charsStore = new KnowledgeStore(path.join(root, "chars"), {
+      limits: { maxDocChars: 64, maxTotalBytes: 1_000 },
+    });
+    const doc = await charsStore.write("main", {
+      title: "单文档上限",
+      type: "pitfall",
+      body: "abc",
+      mode: "create",
+      actor: "bot",
+    });
+    await assert.rejects(
+      charsStore.write("main", {
+        id: doc.id,
+        title: doc.title,
+        type: "pitfall",
+        body: "x".repeat(70),
+        mode: "append",
+        actor: "bot",
+      }),
+      (error) => error instanceof KnowledgeError && error.code === "TOO_LARGE",
+      "追加后的最终正文超过单文档上限应被拒绝",
+    );
+
+    const bytesStore = new KnowledgeStore(path.join(root, "bytes"), {
+      limits: { maxTotalBytes: 100, maxDocChars: 1_000 },
+    });
+    const growing = await bytesStore.write("main", {
+      title: "总容量上限",
+      type: "pitfall",
+      body: "一二三四五", // 15 字节
+      mode: "create",
+      actor: "bot",
+    });
+    await bytesStore.write("main", {
+      id: growing.id,
+      title: growing.title,
+      type: "pitfall",
+      body: "六七八九十", // 追加后仍在 100 字节内
+      mode: "append",
+      actor: "bot",
+    });
+    await assert.rejects(
+      bytesStore.write("main", {
+        id: growing.id,
+        title: growing.title,
+        type: "pitfall",
+        body: "中文中文中文中文中文中文", // 追加后超过 100 字节
+        mode: "append",
+        actor: "bot",
+      }),
+      (error) => error instanceof KnowledgeError && error.code === "TOO_MANY",
+      "追加后的全库字节数超限应被拒绝",
+    );
+  } finally {
+    await rm(root, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 });
+  }
+});
+
+test("knowledge: 自动归档前重读校验，跳过刚被用户转正的草稿", async () => {
+  const root = await tempRoot();
+  try {
+    const store = new KnowledgeStore(root);
+    const stale = await store.write("main", {
+      title: "待归档草稿",
+      type: "pitfall",
+      tags: ["auto"],
+      body: "## 现象\n旧坑\n\n## 正确做法\n旧做法",
+      mode: "create",
+      actor: "bot",
+      status: "draft",
+    });
+    const originalRead = store.read.bind(store);
+    let simulated = false;
+    store.read = async (botId, id) => {
+      if (!simulated && botId === "main" && id === stale.id) {
+        simulated = true;
+        // 恢复原方法，避免 write 内部再次触发模拟逻辑
+        store.read = originalRead;
+        // 模拟候选筛选完成后、重读校验之前，用户把草稿转正
+        await store.write(botId, {
+          id,
+          title: stale.title,
+          type: "pitfall",
+          body: "## 现象\n用户复核后转正\n\n## 正确做法\n新做法",
+          mode: "replace",
+          actor: "user",
+          status: "active",
+        });
+      }
+      return originalRead(botId, id);
+    };
+    const archived = await store.autoArchiveStaleDrafts("main", { days: 0, max: 5 });
+    assert.deepEqual(archived, [], "已转正文档不应被归档");
+    assert.equal((await store.read("main", stale.id))?.status, "active", "用户更新应保留");
+  } finally {
+    await rm(root, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 });
+  }
+});
