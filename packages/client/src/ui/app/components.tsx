@@ -1100,6 +1100,7 @@ function TurnBlockView({
   const failed = turn.status === "failed" || turn.status === "aborted" || turn.status === "interrupted";
   const streaming = active || turn.status === "running";
   const duration = turnDurationText(turn);
+  const usageText = turnUsageText(turn);
   const name = botName ?? "hl";
   const replyName = turn.forwardedTo ? (forwardedName ?? turn.forwardedTo) : name;
   return (
@@ -1360,6 +1361,12 @@ function TurnBlockView({
             </div>
           ) : null}
 
+          {usageText ? (
+            <div className="mt-2 text-[11.5px] leading-5 text-zinc-400" aria-label="本轮用量">
+              {usageText}
+            </div>
+          ) : null}
+
           {streaming && turn.tools.length > 0 && !turn.queued ? (
             <div className="mt-2" aria-label="执行进度">
               <div className="mb-1.5 flex items-center justify-between gap-3">
@@ -1545,6 +1552,26 @@ function turnDurationText(turn: TurnView): string | null {
   const minutes = Math.floor(seconds / 60);
   const rest = seconds % 60;
   return rest > 0 ? `${minutes} 分 ${rest} 秒` : `${minutes} 分`;
+}
+
+/** 单轮用量脚注：费用由服务端按当前模型单价算好，前端只负责展示。 */
+function turnUsageText(turn: TurnView): string | null {
+  const usage = turn.usage;
+  if (!usage || turn.status === "running") return null;
+  const digits = (value: number): string => Math.round(value).toLocaleString("zh-CN");
+  const parts = [`输入 ${digits(usage.inputTokens)}`, `输出 ${digits(usage.outputTokens)}`];
+  if (usage.cacheReadTokens !== undefined) {
+    parts.push(`缓存命中 ${digits(usage.cacheReadTokens)}`);
+  }
+  // undefined 表示旧记录没有单价信息；null 才是明确未配置单价。
+  parts.push(
+    turn.cost === undefined
+      ? "费用 —"
+      : turn.cost === null
+        ? "费用 未配置单价"
+        : `费用约 ${turn.cost.toFixed(4)}`,
+  );
+  return `本轮 ${parts.join(" · ")}`;
 }
 
 /** 弹窗通用行为：锁定页面滚动、Esc 关闭、打开时聚焦、关闭后恢复焦点 */

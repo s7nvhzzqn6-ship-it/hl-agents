@@ -381,6 +381,8 @@ export interface TurnView {
   startedAt: number;
   endedAt?: number;
   usage?: Usage;
+  /** 本轮按当前模型单价估算的费用；null 表示未配置单价，币种与设置页一致 */
+  cost?: number | null;
   errorCode?: string;
   retryable?: boolean;
   /** 该 Turn 由 @ 提及转发给其他 Bot 执行；值为目标 Bot id */
@@ -1016,6 +1018,7 @@ export type ServerEvent =
       turnId: string;
       status: TurnStatus;
       usage?: Usage;
+      cost?: number | null;
       errorCode?: string;
       seq: number;
     }

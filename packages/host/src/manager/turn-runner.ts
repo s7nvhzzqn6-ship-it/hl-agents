@@ -14,7 +14,7 @@ import type { RetrievalCache } from "../context-cache.ts";
 import type { ConversationState } from "../manager.ts";
 import type { LearningStore, TurnTrace } from "../learning.ts";
 import type { ConversationStore } from "../store.ts";
-import type { UsageStore } from "../usage.ts";
+import { costOf, type UsagePricing, type UsageStore } from "../usage.ts";
 import {
   applyEvent as applyEventCtx,
   type ConversationCtx,
@@ -86,6 +86,7 @@ interface Ctx {
   saveNow(state: ConversationState): Promise<void>;
   broadcast(state: ConversationState, make: (seq: number) => ServerEvent): void;
   metaOf(state: ConversationState): ConversationMeta;
+  pricingOfModel(name: string): UsagePricing | undefined;
   activeTurnOf(state: ConversationState): TurnView | null;
   activeTurnsOf(state: ConversationState): TurnView[];
   releaseTurnSlot(turnId: string): void;
@@ -596,6 +597,13 @@ export const turnRunner = {
           turn.status = "done";
           turn.endedAt = Date.now();
           turn.usage = usage;
+          turn.cost = usage
+            ? costOf(
+                usage.inputTokens,
+                usage.outputTokens,
+                this.pricingOfModel(state.profile.model),
+              )
+            : undefined;
           state.record.status = state.queuedTurns.length > 0 ? "running" : "idle";
           state.record.updatedAt = new Date().toISOString();
           state.record.clientTurns[turn.clientTurnId] = { turnId: turn.id, status: "done" };
@@ -620,6 +628,7 @@ export const turnRunner = {
             turnId: turn.id,
             status: "done",
             usage,
+            cost: turn.cost,
             seq,
           }));
           return;

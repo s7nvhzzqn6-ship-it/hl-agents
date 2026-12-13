@@ -122,6 +122,57 @@ describe("web e2e", { concurrency: 4 }, () => {
   }
 });
 
+test("web: turn.end and snapshot carry per-turn cost from model pricing", async () => {
+  const workspace = await mkdtemp(path.join(os.tmpdir(), "hl-web-cost-"));
+  const dataDir = path.join(workspace, "web");
+  let server: RunningWebServer | null = null;
+  try {
+    const provider = new FakeProvider([
+      [
+        { type: "text", delta: "priced" },
+        { type: "usage", usage: { inputTokens: 1_000_000, outputTokens: 500_000 } },
+        { type: "done", stopReason: "end" },
+      ],
+    ]);
+    server = await start(workspace, dataDir, provider);
+    const cookie = await authCookie(server);
+    const headers = { "Content-Type": "application/json", Cookie: cookie };
+    const configured = await fetch(server.url + "/api/settings", {
+      method: "PATCH",
+      headers,
+      body: JSON.stringify({
+        models: [
+          {
+            name: "fake",
+            provider: "deepseek",
+            model: "fake",
+            baseUrl: "http://fake",
+            pricing: { inputPerMillion: 2, outputPerMillion: 8 },
+          },
+        ],
+        model: "fake",
+      }),
+    });
+    assert.equal(configured.status, 200);
+
+    await fetch(server.url + BOT + "/turns", {
+      method: "POST",
+      headers,
+      body: JSON.stringify({ input: "hi", clientTurnId: "ct-cost" }),
+    });
+    const events = await collectUntilTurnEnd(server.url + BOT + "/events?after=0", cookie);
+    const end = events.find((event) => event.type === "turn.end");
+    assert.ok(end && end.type === "turn.end");
+    assert.equal(end.cost, 6);
+
+    const snapshot = await conversation(server, headers);
+    assert.equal(snapshot.turns[0]?.cost, 6);
+  } finally {
+    await server?.close().catch(() => undefined);
+    await rm(workspace, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 });
+  }
+});
+
 test("web: update_plan progress is stored on the turn", async () => {
   const workspace = await mkdtemp(path.join(os.tmpdir(), "hl-web-plan-"));
   const dataDir = path.join(workspace, "web");

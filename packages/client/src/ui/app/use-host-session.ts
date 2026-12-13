@@ -531,6 +531,8 @@ export function useHostSession({
                   status: event.status,
                   queued: false,
                   endedAt: Date.now(),
+                  usage: event.usage,
+                  cost: event.cost,
                   errorCode: event.errorCode,
                   assistant: turn.assistant
                     ? { ...turn.assistant, deliveryStatus: "delivered" }

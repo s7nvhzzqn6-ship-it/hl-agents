@@ -68,6 +68,7 @@ export async function conversation(
       userMessages?: Array<{ id: string; content: string }>;
       assistant?: { content: string; deliveryStatus: string };
       usage?: { inputTokens: number };
+      cost?: number | null;
       tools: Array<{ state: string; preview?: string }>;
     }>;
     activeTurn: {

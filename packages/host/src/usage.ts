@@ -56,7 +56,12 @@ function finite(value: unknown): number {
   return typeof value === "number" && Number.isFinite(value) && value > 0 ? value : 0;
 }
 
-function costOf(inputTokens: number, outputTokens: number, pricing?: UsagePricing): number | null {
+/** 单轮费用估算：未配置单价返回 null，不把 0 当成免费。 */
+export function costOf(
+  inputTokens: number,
+  outputTokens: number,
+  pricing?: UsagePricing,
+): number | null {
   if (!pricing) return null;
   return (
     (inputTokens * pricing.inputPerMillion + outputTokens * pricing.outputPerMillion) / 1_000_000
