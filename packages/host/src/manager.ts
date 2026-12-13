@@ -2060,6 +2060,7 @@ export class BotManager {
   private collaborationToolsFor(botId: string): Tool[] {
     return [
       ...this.buildDelegateTools(botId),
+      ...this.buildNoticeTools(botId),
       ...this.buildNoteTools(botId),
       ...this.buildHistoryTools(botId),
       ...this.buildKnowledgeTools(botId),

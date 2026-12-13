@@ -103,6 +103,7 @@ export interface InboxEntry {
   botId: string;
   type: "reply" | "question" | "failure" | "notice";
   title: string;
+  detail?: string;
   turnId?: string;
   /** 关联的主动建议；收件箱卡片据此显示采纳/忽略 */
   suggestionId?: string;

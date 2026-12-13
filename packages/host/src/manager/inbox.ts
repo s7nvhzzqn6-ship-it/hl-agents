@@ -1,4 +1,7 @@
+import { createHash, randomUUID } from "node:crypto";
+import { redactSecrets } from "@hl/harness";
 import type { HostEvent, InboxEntryView, InboxView, TurnView } from "@hl/protocol";
+import { DEFAULT_BOT_ID } from "../bots.ts";
 import type { ConversationState } from "../manager.ts";
 import { isLegacyInboxReply } from "../store.ts";
 import type { InboxStore } from "../store.ts";
@@ -89,6 +92,40 @@ export const inboxApi = {
       id: turn.botId,
       action: "appended",
     });
+  },
+
+  /**
+   * 统一通知总线：任意 Bot 把需要用户知道的信息发布到主 Bot 收件箱。
+   * 写入主 Bot 会 broadcast inbox.changed，桌面端据此弹窗；主 Bot 收件箱同时展示来源与详情。
+   * dedupeKey 相同则只入箱一次，避免轮询任务每轮刷屏。
+   */
+  async publishNotice(
+    this: Ctx,
+    input: { fromBotId: string; title: string; detail?: string; dedupeKey?: string },
+  ): Promise<{ id: string; deduped: boolean }> {
+    const rawTitle = redactSecrets(input.title.trim()).slice(0, 120);
+    if (!rawTitle) throw new Error("title is required");
+    const detail = redactSecrets((input.detail ?? "").trim()).slice(0, 2_000);
+    const source = this.states.get(input.fromBotId)?.profile.name?.trim() || input.fromBotId;
+    const title = (source + "：" + rawTitle).slice(0, 120);
+    const key = input.dedupeKey?.trim();
+    const id = key
+      ? "notice-" + createHash("sha256").update(key).digest("hex").slice(0, 24)
+      : "notice-" + randomUUID();
+    const existing = await this.inbox.list();
+    if (existing.some((entry) => entry.id === id)) return { id, deduped: true };
+    await this.inbox.append({
+      id,
+      botId: DEFAULT_BOT_ID,
+      type: "notice",
+      title,
+      ...(detail ? { detail } : {}),
+      createdAt: Date.now(),
+      read: false,
+    });
+    await this.recomputeUnread();
+    this.broadcastHost({ type: "inbox.changed", id: DEFAULT_BOT_ID, action: "appended" });
+    return { id, deduped: false };
   },
 
   async recomputeUnread(this: Ctx): Promise<void> {

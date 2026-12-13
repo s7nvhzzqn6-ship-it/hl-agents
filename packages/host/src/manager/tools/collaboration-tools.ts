@@ -2,10 +2,67 @@ import type { Tool } from "@hl/agent-core";
 
 interface Ctx {
   delegateToBot(fromBotId: string, raw: string, task: string): Promise<string>;
+  publishNotice(input: {
+    fromBotId: string;
+    title: string;
+    detail?: string;
+    dedupeKey?: string;
+  }): Promise<{ id: string; deduped: boolean }>;
 }
 
 /** Bot 间协作工具：异步委派给其他 Bot。 */
 export const collaborationTools = {
+  /** 所有 Bot 共用：把重要信息发布到主 Bot 收件箱，触发桌面通知与未读。 */
+  buildNoticeTools(this: Ctx, botId: string): Tool[] {
+    return [
+      {
+        name: "bot_notify_main",
+        description:
+          "Publish an important notice to the main bot's inbox. The main bot shows it as an unread notice and the desktop app pops a notification. " +
+          "Use only for information that needs immediate user attention; ordinary replies stay in this conversation. " +
+          "Pass the same dedupeKey on repeated checks to avoid spamming the inbox.",
+        risk: "write",
+        idempotent: false,
+        inputSchema: {
+          type: "object",
+          properties: {
+            title: { type: "string", description: "short notice title" },
+            detail: { type: "string", description: "one to three sentences with the key facts" },
+            dedupeKey: { type: "string", description: "stable key; same key enters the inbox only once" },
+          },
+          required: ["title"],
+          additionalProperties: false,
+        },
+        run: async (raw) => {
+          try {
+            const input = raw as { title?: unknown; detail?: unknown; dedupeKey?: unknown };
+            if (typeof input.title !== "string" || !input.title.trim()) {
+              throw new Error("title is required");
+            }
+            const result = await this.publishNotice({
+              fromBotId: botId,
+              title: input.title.trim(),
+              ...(typeof input.detail === "string" && input.detail.trim()
+                ? { detail: input.detail.trim() }
+                : {}),
+              ...(typeof input.dedupeKey === "string" && input.dedupeKey.trim()
+                ? { dedupeKey: input.dedupeKey.trim() }
+                : {}),
+            });
+            return { ok: true, content: JSON.stringify(result) };
+          } catch (error) {
+            const message = error instanceof Error ? error.message : String(error);
+            return {
+              ok: false,
+              content: message,
+              error: { code: "NOTIFY_FAILED", message, retryable: false },
+            };
+          }
+        },
+      },
+    ];
+  },
+
   buildDelegateTools(this: Ctx, botId: string): Tool[] {
     return [
       {

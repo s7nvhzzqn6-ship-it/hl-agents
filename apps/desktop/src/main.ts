@@ -331,7 +331,7 @@ async function notifyNewInbox(host: EmbeddedHostClient): Promise<void> {
     lastInboxId = entry.id;
     const notification = new Notification({
       title: WINDOW_TITLE,
-      body: entry.title || "有新的回复",
+      body: entry.detail || entry.title || "有新的回复",
     });
     notification.on("click", showMainWindow);
     notification.show();

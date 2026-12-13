@@ -1287,6 +1287,8 @@ export interface InboxEntryView {
   botName?: string;
   type: "reply" | "question" | "failure" | "notice";
   title: string;
+  /** 通知正文；收件箱卡片与桌面通知都会展示 */
+  detail?: string;
   turnId?: string;
   /** 主动建议 id；有值时收件箱卡片展示采纳/忽略操作 */
   suggestionId?: string;

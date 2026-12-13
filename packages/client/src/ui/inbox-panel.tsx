@@ -523,6 +523,11 @@ export function InboxPanel({
                   <span className="mt-1 block break-words text-[12px] leading-5 text-zinc-700">
                     {entry.title}
                   </span>
+                  {!suggestion && entry.detail ? (
+                    <span className="mt-1 block whitespace-pre-wrap break-words text-[11.5px] leading-5 text-zinc-600">
+                      {entry.detail}
+                    </span>
+                  ) : null}
                   {suggestion ? (
                     <>
                       <span className="mt-1 block break-words text-[11.5px] leading-5 text-zinc-600">
