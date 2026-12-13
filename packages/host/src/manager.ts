@@ -95,7 +95,7 @@ import {
 } from "./learning.ts";
 import { ProactiveStore } from "./proactive.ts";
 import { NotificationPreferenceStore } from "./notification-preferences.ts";
-import { formatTurnMeter, UsageStore } from "./usage.ts";
+import { formatTurnMeter, type UsagePricing, UsageStore } from "./usage.ts";
 import { recallLessons } from "./learning-recall.ts";
 import { LearningPreferenceStore } from "./learning-preferences.ts";
 import { LearningConfigStore, LearningRuleStore, type LearningConfig } from "./learning-rules.ts";
@@ -389,6 +389,8 @@ export class BotManager {
   private readonly knowledge: KnowledgeStore;
   private readonly skills: SkillLibrary;
   private readonly inbox: InboxStore;
+  /** 远端工作区文件内容的短 TTL 缓存，避免重复 SFTP 往返 */
+  private readonly workspaceFileCache = new Map<string, { at: number; bytes: Buffer }>();
   private readonly sessionState: SessionStateStore;
   private readonly facts: FactStore;
   private readonly episodes: EpisodeStore;
@@ -941,6 +943,11 @@ export class BotManager {
         baseUrl: this.config.baseUrl,
       }
     );
+  }
+
+  /** 按模型名取当前单价，供单轮费用估算使用。 */
+  pricingOfModel(name: string): UsagePricing | undefined {
+    return this.modelEntry(name).pricing;
   }
 
   /** 图像生成复用当前模型条目的接口配置；全局 key 只给默认供应商 */
@@ -2811,6 +2818,10 @@ export class BotManager {
   }
 
   /** 把工作区内的文件解析成可下载内容；远端走 SFTP 返回 bytes，本地仍返回路径。 */
+  private forgetWorkspaceFileCache(botId: string, rawPath: string): void {
+    this.workspaceFileCache.delete(botId + "\u0000" + rawPath.trim());
+  }
+
   async workspaceDownload(
     botId: string,
     rawPath: string,
@@ -2821,6 +2832,16 @@ export class BotManager {
       const fs = await this.workspaceFs(botId);
       const rel = typeof rawPath === "string" ? rawPath.trim() : "";
       if (!rel) throw new HttpError(422, "INVALID_INPUT", "path is required");
+      const cacheKey = botId + "\u0000" + rel;
+      const cached = this.workspaceFileCache.get(cacheKey);
+      if (cached && Date.now() - cached.at < 15_000) {
+        return {
+          path: rel,
+          name: path.posix.basename(rel.replace(/\\/g, "/")),
+          size: cached.bytes.length,
+          bytes: cached.bytes,
+        };
+      }
       let resolved;
       try {
         resolved = await resolveWorkspacePath(state.profile.workspace, rel, { fs });
@@ -2831,6 +2852,7 @@ export class BotManager {
       if (!info?.isFile()) throw new HttpError(404, "FILE_NOT_FOUND", "file not found");
       if (info.size > 64 * 1024 * 1024) throw new HttpError(413, "TOO_LARGE", "file too large");
       const bytes = await fs.readFileBuffer(resolved.absolute);
+      this.workspaceFileCache.set(cacheKey, { at: Date.now(), bytes });
       return { path: resolved.absolute, name: fs.path.basename(resolved.absolute), size: bytes.length, bytes };
     }
     const target = await this.resolveWorkspaceTarget(botId, rawPath, false);
@@ -2912,10 +2934,12 @@ export class BotManager {
       }
       const existing = await fs.stat(resolved.absolute).catch(() => null);
       await fs.writeFile(resolved.absolute, content, existing ? { mode: existing.mode & 0o777 } : undefined);
+      this.forgetWorkspaceFileCache(botId, rawPath);
       return { path: fs.path.basename(resolved.absolute), bytes };
     }
     const target = await this.resolveWorkspaceTarget(botId, rawPath, true);
     await atomicWrite(target.path, content, target.mode === undefined ? undefined : target.mode & 0o777);
+    this.forgetWorkspaceFileCache(botId, rawPath);
     return { path: path.basename(target.path), bytes };
   }
 

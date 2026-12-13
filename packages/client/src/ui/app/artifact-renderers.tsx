@@ -310,3 +310,9 @@ export const artifactRenderers: Record<ArtifactKind, ArtifactRenderer> = {
   video: { label: "视频", Component: VideoRenderer, zoomable: false, wrap: false },
   other: { label: "文件", Component: OtherRenderer, zoomable: false, wrap: false },
 };
+
+/** 悬停文件行时预热正文；只对配置了正文读取器的类型生效。 */
+export function prefetchArtifactText(file: ArtifactRef): void {
+  const loader = artifactRenderers[artifactKind(file)].loadText;
+  if (loader) void loader(file).catch(() => undefined);
+}

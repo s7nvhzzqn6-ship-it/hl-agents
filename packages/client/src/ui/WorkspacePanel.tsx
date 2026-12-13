@@ -9,7 +9,7 @@ import type {
 } from "@hl/protocol";
 import { artifactKey, type ArtifactRef } from "./app/artifacts.ts";
 import { artifactKind, artifactKindLabel } from "./app/artifact-kinds.ts";
-import { artifactRenderers } from "./app/artifact-renderers.tsx";
+import { artifactRenderers, prefetchArtifactText } from "./app/artifact-renderers.tsx";
 import { formatBytes } from "./app/helpers.ts";
 import {
   ArrowUpRightIcon,
@@ -787,6 +787,7 @@ function FileManagerPane({
                 <button
                   type="button"
                   onClick={() => toggleDir(entry.path)}
+                  onMouseEnter={() => api.prefetchWorkspaceTree(botId, entry.path)}
                   className="flex h-7 w-full items-center gap-1.5 pr-2 text-left text-[12px] text-zinc-600 transition hover:bg-black/[0.03]"
                   style={{ paddingLeft: 12 + depth * 14 }}
                   title={entry.path}
@@ -930,6 +931,7 @@ function FileRow({
     <button
       type="button"
       onClick={onSelect}
+      onMouseEnter={() => prefetchArtifactText(file)}
       className={
         "flex h-7 w-full items-center gap-1.5 pr-2 text-left text-[12px] transition " +
         (active ? "bg-black/[0.07] text-zinc-900" : "text-zinc-600 hover:bg-black/[0.03]")

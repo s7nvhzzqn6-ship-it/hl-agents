@@ -146,6 +146,48 @@ export interface MemoryCommit {
   date: string;
 }
 
+/** 工作面板的轻量缓存：SWR 语义 + 请求去重，远端文件/目录打开后二次访问即时显示。 */
+const WORKSPACE_CACHE_TTL = 20_000;
+interface WorkspaceCacheEntry<T> {
+  at: number;
+  value?: T;
+  pending?: Promise<T>;
+}
+const workspaceCache = new Map<string, WorkspaceCacheEntry<unknown>>();
+const workspaceCacheKey = (ns: string, ...parts: string[]): string =>
+  ns + "\u0000" + parts.join("\u0000");
+
+async function cachedWorkspaceValue<T>(key: string, loader: () => Promise<T>): Promise<T> {
+  const entry = workspaceCache.get(key) as WorkspaceCacheEntry<T> | undefined;
+  if (entry?.value !== undefined && Date.now() - entry.at < WORKSPACE_CACHE_TTL) {
+    return entry.value;
+  }
+  if (entry?.pending) return entry.pending;
+  const pending = loader().then(
+    (value) => {
+      workspaceCache.set(key, { at: Date.now(), value });
+      return value;
+    },
+    (error: unknown) => {
+      if (entry?.value !== undefined) workspaceCache.set(key, entry);
+      else workspaceCache.delete(key);
+      throw error;
+    },
+  );
+  workspaceCache.set(key, {
+    at: entry?.at ?? 0,
+    ...(entry?.value !== undefined ? { value: entry.value } : {}),
+    pending,
+  });
+  return pending;
+}
+
+function invalidateWorkspaceCache(prefix: string): void {
+  for (const key of workspaceCache.keys()) {
+    if (key.startsWith(prefix)) workspaceCache.delete(key);
+  }
+}
+
 export const api = {
   meta: (): Promise<WebMeta> => request<WebMeta>("/api/meta"),
   bots: (): Promise<BotSummary[]> => request<BotSummary[]>("/api/bots"),
@@ -257,14 +299,19 @@ export const api = {
   workspaceContentUrl: (botId: string, path: string): string =>
     botPath(botId) + "/workspace/content?path=" + encodeURIComponent(path.replace(/\\/g, "/")),
   /** 读取工作区产物的文本内容（txt / md / json / log 等） */
-  workspaceText: async (botId: string, path: string): Promise<string> => {
-    const response = await fetch(api.workspaceContentUrl(botId, path), {
-      credentials: "same-origin",
-    });
-    if (!response.ok) {
-      throw new ApiError(response.status, "WORKSPACE_CONTENT", "workspace file not found");
-    }
-    return await response.text();
+  workspaceText: (botId: string, path: string): Promise<string> =>
+    cachedWorkspaceValue(workspaceCacheKey("text", botId, path), async () => {
+      const response = await fetch(api.workspaceContentUrl(botId, path), {
+        credentials: "same-origin",
+      });
+      if (!response.ok) {
+        throw new ApiError(response.status, "WORKSPACE_CONTENT", "workspace file not found");
+      }
+      return await response.text();
+    }),
+  /** 悬停文件行时后台预热，点击时直接从缓存显示 */
+  prefetchWorkspaceText: (botId: string, path: string): void => {
+    void api.workspaceText(botId, path).catch(() => undefined);
   },
   /** 工作区产物下载地址 */
   workspaceDownloadUrl: (botId: string, path: string): string =>
@@ -280,19 +327,33 @@ export const api = {
       { method: "POST", body: JSON.stringify({ name, content }) },
     ),
   /** 保存文本到工作区产物文件 */
-  saveWorkspaceText: (botId: string, path: string, content: string): Promise<{ path: string; bytes: number }> =>
-    request<{ path: string; bytes: number }>(
+  saveWorkspaceText: async (
+    botId: string,
+    path: string,
+    content: string,
+  ): Promise<{ path: string; bytes: number }> => {
+    const saved = await request<{ path: string; bytes: number }>(
       botPath(botId) + "/workspace/content?path=" + encodeURIComponent(path.replace(/\\/g, "/")),
       { method: "PUT", body: JSON.stringify({ content }) },
-    ),
+    );
+    invalidateWorkspaceCache(workspaceCacheKey("text", botId, path));
+    invalidateWorkspaceCache(workspaceCacheKey("extract", botId, path));
+    return saved;
+  },
   /** 工作面板：工作区概要（名称），供空状态展示 */
   workspaceInfo: (botId: string): Promise<WorkspaceInfoView> =>
     request<WorkspaceInfoView>(botPath(botId) + "/workspace/info"),
-  /** 工作面板：列出指定目录下的真实条目（按需加载） */
+  /** 工作面板：列出指定目录下的真实条目（按需加载，缓存 20s） */
   workspaceTree: (botId: string, dirPath = ""): Promise<WorkspaceTreeView> =>
-    request<WorkspaceTreeView>(
-      botPath(botId) + "/workspace/tree?path=" + encodeURIComponent(dirPath),
+    cachedWorkspaceValue(workspaceCacheKey("tree", botId, dirPath), () =>
+      request<WorkspaceTreeView>(
+        botPath(botId) + "/workspace/tree?path=" + encodeURIComponent(dirPath),
+      ),
     ),
+  /** 悬停目录时后台预热，展开时直接显示 */
+  prefetchWorkspaceTree: (botId: string, dirPath: string): void => {
+    void api.workspaceTree(botId, dirPath).catch(() => undefined);
+  },
   /** 工作面板：按文件名跨目录搜索 */
   workspaceSearch: (botId: string, query: string): Promise<WorkspaceSearchResultView> =>
     request<WorkspaceSearchResultView>(
@@ -321,16 +382,17 @@ export const api = {
       { method: "DELETE" },
     ),
   /** 提取工作区产物的正文（docx / xlsx / PDF 等二进制格式） */
-  workspaceExtractText: async (botId: string, path: string): Promise<string> => {
-    const response = await fetch(
-      botPath(botId) + "/workspace/extract?path=" + encodeURIComponent(path.replace(/\\/g, "/")),
-      { credentials: "same-origin" },
-    );
-    if (!response.ok) {
-      throw new ApiError(response.status, "WORKSPACE_EXTRACT", "workspace file not found");
-    }
-    return await response.text();
-  },
+  workspaceExtractText: (botId: string, path: string): Promise<string> =>
+    cachedWorkspaceValue(workspaceCacheKey("extract", botId, path), async () => {
+      const response = await fetch(
+        botPath(botId) + "/workspace/extract?path=" + encodeURIComponent(path.replace(/\\/g, "/")),
+        { credentials: "same-origin" },
+      );
+      if (!response.ok) {
+        throw new ApiError(response.status, "WORKSPACE_EXTRACT", "workspace file not found");
+      }
+      return await response.text();
+    }),
   cancel: (botId: string, turnId?: string): Promise<{ turnId: string }> =>
     request<{ turnId: string }>(botPath(botId) + "/cancel", {
       method: "POST",
