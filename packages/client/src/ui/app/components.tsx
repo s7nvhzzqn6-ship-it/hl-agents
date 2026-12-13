@@ -1123,8 +1123,15 @@ function TurnBlockView({
               <span>·</span>
               <span>{formatClock(turn.startedAt)}</span>
             </div>
-            <div className="user-bubble max-w-[85%] whitespace-pre-wrap px-4 py-2.5 text-[15px] leading-7">
-              {stripDelegationMention(turn.user.content, [name, botId])}
+            <div className="flex max-w-[85%] items-end gap-1">
+              <div className="user-bubble min-w-0 whitespace-pre-wrap px-4 py-2.5 text-[15px] leading-7">
+                {stripDelegationMention(turn.user.content, [name, botId])}
+              </div>
+              <CopyButton
+                text={stripDelegationMention(turn.user.content, [name, botId])}
+                label="复制消息"
+                className="flex h-7 w-7 shrink-0 items-center justify-center rounded text-zinc-400 transition hover:bg-black/[0.045] hover:text-zinc-700"
+              />
             </div>
           </div>
         </div>
@@ -1132,8 +1139,15 @@ function TurnBlockView({
         <>
           <div className="flex flex-col items-end gap-1.5">
             {turn.user.content ? (
-              <div className="user-bubble max-w-[85%] px-4 py-2.5 text-[16px] leading-7">
-                {turn.user.content}
+              <div className="flex max-w-[85%] items-end gap-1">
+                <CopyButton
+                  text={turn.user.content}
+                  label="复制消息"
+                  className="flex h-7 w-7 shrink-0 items-center justify-center rounded text-zinc-400 transition hover:bg-black/[0.045] hover:text-zinc-700"
+                />
+                <div className="user-bubble min-w-0 px-4 py-2.5 text-[16px] leading-7">
+                  {turn.user.content}
+                </div>
               </div>
             ) : null}
             {editing && onEdit ? (
@@ -1190,8 +1204,15 @@ function TurnBlockView({
               <span className="text-[11.5px] text-zinc-500">
                 插话 · {formatClock(message.createdAt)}
               </span>
-              <div className="user-bubble max-w-[85%] whitespace-pre-wrap px-4 py-2.5 text-[16px] leading-7 ring-1 ring-black/[0.05]">
-                {message.content}
+              <div className="flex max-w-[85%] items-end gap-1">
+                <CopyButton
+                  text={message.content}
+                  label="复制消息"
+                  className="flex h-7 w-7 shrink-0 items-center justify-center rounded text-zinc-400 transition hover:bg-black/[0.045] hover:text-zinc-700"
+                />
+                <div className="user-bubble min-w-0 whitespace-pre-wrap px-4 py-2.5 text-[16px] leading-7 ring-1 ring-black/[0.05]">
+                  {message.content}
+                </div>
               </div>
             </div>
           ))}
@@ -1964,7 +1985,15 @@ export function OtherBotRow({
   );
 }
 
-export function CopyButton({ text }: { text: string }) {
+export function CopyButton({
+  text,
+  label = "复制回复",
+  className = "ml-1 flex h-7 w-7 items-center justify-center rounded text-zinc-500 opacity-60 transition hover:bg-black/[0.045] hover:text-zinc-700 focus-visible:opacity-100 sm:opacity-0 sm:group-hover:opacity-100 sm:focus-visible:opacity-100",
+}: {
+  text: string;
+  label?: string;
+  className?: string;
+}) {
   const [copied, setCopied] = useState(false);
   const timerRef = useRef<number | null>(null);
 
@@ -1992,9 +2021,9 @@ export function CopyButton({ text }: { text: string }) {
           })
           .catch(() => undefined);
       }}
-      className="ml-1 flex h-7 w-7 items-center justify-center rounded text-zinc-500 opacity-60 transition hover:bg-black/[0.045] hover:text-zinc-700 focus-visible:opacity-100 sm:opacity-0 sm:group-hover:opacity-100 sm:focus-visible:opacity-100"
-      aria-label="复制回复"
-      title="复制回复"
+      className={className}
+      aria-label={label}
+      title={label}
     >
       {copied ? <CheckIcon size={11} className="text-emerald-400" /> : <CopyIcon size={11} />}
     </button>
