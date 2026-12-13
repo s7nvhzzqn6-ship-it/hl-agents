@@ -34,6 +34,10 @@ import type { ProactiveStore } from "../proactive.ts";
 import type { InboxStore } from "../store.ts";
 import type { UsageStore } from "../usage.ts";
 
+/** 自动归档的内存节流：每 Bot 最多每 24h 触发一次，重启后重置可接受。 */
+const AUTO_ARCHIVE_INTERVAL_MS = 24 * 60 * 60 * 1000;
+const autoArchiveAt = new Map<string, number>();
+
 /** 整合任务需要的 BotManager 能力；只声明本模块实际使用的部分。 */
 interface Ctx {
   states: Map<string, ConversationState>;
@@ -127,6 +131,26 @@ function runConsolidation(ctx: Ctx, botId: string): Promise<void> {
     // 空闲时顺带刷新知识库整理建议缓存；只生成建议，不自动改写文档。
     // 与事实整合并行：它要跑 git，串行会拖慢队列；但仍登记为后台任务，close 会等它。
     ctx.track(ctx.knowledge.maintenance(botId).catch(() => undefined));
+    // 定期整理：归档长期未转正的自动草稿，防止知识库只增不减。
+    // 用内存时间戳节流（每 Bot 每 24h 一次），重启后重置是可接受的。
+    const now = Date.now();
+    if (now - (autoArchiveAt.get(botId) ?? 0) >= AUTO_ARCHIVE_INTERVAL_MS) {
+      autoArchiveAt.set(botId, now);
+      ctx.track(
+        ctx.knowledge
+          .autoArchiveStaleDrafts(botId)
+          .then((ids) => {
+            for (const id of ids) {
+              ctx.logger?.({
+                event: "web.knowledge.auto_archived",
+                botId,
+                id,
+              });
+            }
+          })
+          .catch(() => undefined),
+      );
+    }
     if (controller.signal.aborted || active.length === 0) return;
 
     const done: string[] = [];

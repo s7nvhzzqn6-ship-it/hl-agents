@@ -2,10 +2,12 @@ import type { KnowledgeDocView, KnowledgeSearchResultView } from "@hl/protocol";
 import type { LearningRecallHit } from "./learning.ts";
 
 const MIN_QUERY_CHARS = 4;
-const MIN_SCORE = 5;
-const MAX_DOCS = 2;
-const MAX_DOC_BODY = 700;
-const MAX_TEXT = 1_400;
+// 门槛从 5 降到 3：默认纯关键词检索下，同一类错误换个说法时往往只命中 1~2 个词，
+// 旧门槛会把这些本该召回的经验过滤掉，导致「同一个坑反复踩」。正文命中计分同步提高。
+const MIN_SCORE = 3;
+const MAX_DOCS = 3;
+const MAX_DOC_BODY = 900;
+const MAX_TEXT = 2_800;
 
 export interface RecallKnowledge {
   search(
@@ -43,7 +45,7 @@ export async function recallLessons(
   if (query.length < MIN_QUERY_CHARS) return EMPTY();
   let results: KnowledgeSearchResultView[] = [];
   try {
-    results = await source.search(input.botId, clip(query, 500), { limit: 8 });
+    results = await source.search(input.botId, clip(query, 500), { limit: 12 });
   } catch {
     return EMPTY();
   }

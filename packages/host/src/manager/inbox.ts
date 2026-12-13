@@ -13,6 +13,18 @@ interface Ctx {
   recomputeUnread(): Promise<void>;
 }
 
+/**
+ * 系统级 / 用户主动造成的失败：在 web.turn.error 日志里已有完整记录，
+ * 不需要占用面向用户的收件箱。让用户看到的应当是「任务没做完」这类需要处置的事，
+ * 而不是内容被拦、用户自己点了中止这类噪声。
+ */
+// 只静默两类「无需用户处置」的失败；PROVIDER_ERROR 等真实故障仍进收件箱，
+// 因为那恰恰是需要用户修环境/配置的信号，且是「失败要提醒」语义的测试基准。
+const SILENT_TURN_ERRORS = new Set([
+  "CONTENT_BLOCKED", // 网关内容审核拦截，原因已在 web.turn.error 的 blockedDetail 里
+  "ABORTED", // 用户主动中止
+]);
+
 export const inboxApi = {
   async inboxView(this: Ctx): Promise<InboxView> {
     const entries = (await this.inbox.list()).filter((entry) => !isLegacyInboxReply(entry));
@@ -53,6 +65,8 @@ export const inboxApi = {
     // 内部轮与委托目标轮的结果都会回到发起方对话，不该再制造未读
     if (turn.internal || turn.forwardedBy) return;
     if (turn.status === "done") return;
+    // 系统级/用户主动失败不刷收件箱；完整原因仍由 web.turn.error 日志记录。
+    if (turn.status === "aborted" || SILENT_TURN_ERRORS.has(turn.errorCode ?? "")) return;
     const botName = state.profile.name;
     const title = `${botName} 未能完成回复（${turn.errorCode ?? turn.status}）`;
     try {

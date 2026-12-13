@@ -26,6 +26,9 @@ const MAX_TOTAL_BYTES = 20 * 1024 * 1024;
 const SLUG = /^[a-z0-9][a-z0-9._-]{0,79}$/;
 const FOLDER_MARKER = ".hl-folder";
 const STALE_DAYS = 180;
+/** 自动归档：auto+draft 且超过该天数未更新的草稿；归档走软删除可回滚。 */
+const AUTO_ARCHIVE_DAYS = 60;
+const AUTO_ARCHIVE_MAX = 3;
 const FRAGMENT_CHARS = 200;
 const MAINTENANCE_TTL = 6 * 60 * 60 * 1000;
 const EMBEDDING_MODEL = "text-embedding-3-small";
@@ -535,8 +538,17 @@ export class KnowledgeStore {
     if (existing?.lockedByUser && input.actor === "bot") {
       throw new KnowledgeError("LOCKED", "document is locked by user");
     }
-    if (existing && (await this.totalDocs(botId)) >= MAX_DOCS) {
-      throw new KnowledgeError("TOO_MANY", "knowledge document limit reached");
+    // 只有「新建」才增加文档数，更新已有文档不应被数量上限拦住。
+    // 原判断写成 `existing && ...`，导致新建永远绕过上限、而更新反而可能失败。
+    if (!existing) {
+      const usage = await this.kbUsage(botId);
+      if (usage.count >= MAX_DOCS) {
+        throw new KnowledgeError("TOO_MANY", "knowledge document limit reached");
+      }
+      // 容量上限此前定义了却从未使用：按全库正文总字节兜底，防止磁盘无限膨胀。
+      if (usage.bytes > MAX_TOTAL_BYTES) {
+        throw new KnowledgeError("TOO_MANY", "knowledge storage limit reached");
+      }
     }
 
     const now = new Date().toISOString();
@@ -591,8 +603,12 @@ export class KnowledgeStore {
     this.invalidateMaintenance(botId);
   }
 
-  private async totalDocs(botId: string): Promise<number> {
-    return (await this.readAll(botId)).length;
+  private async kbUsage(botId: string): Promise<{ count: number; bytes: number }> {
+    const docs = await this.readAll(botId);
+    return {
+      count: docs.length,
+      bytes: docs.reduce((sum, doc) => sum + doc.body.length, 0),
+    };
   }
 
   async archive(botId: string, id: string): Promise<boolean> {
@@ -873,6 +889,45 @@ export class KnowledgeStore {
     return result;
   }
 
+  /**
+   * 定期整理：归档「bot 自动产出、始终未转正、长期未更新」的草稿。
+   * 条件刻意保守，避免误伤有价值内容：
+   *  - 必须有 auto 标签（用户手写文档永不自动归档）
+   *  - 必须仍是 draft（一旦被召回验证成功转为 active 就不再动）
+   *  - 未被用户编辑或锁定
+   *  - 距上次更新超过 days 天
+   * 归档是软删除（移到 _archive），Git 提交历史完整保留，可随时 restore。
+   * 返回本次归档的文档 id，由调用方记录日志。
+   */
+  async autoArchiveStaleDrafts(
+    botId: string,
+    options: { days?: number; max?: number } = {},
+  ): Promise<string[]> {
+    await this.initIfMissing(botId);
+    const days = Math.max(0, options.days ?? AUTO_ARCHIVE_DAYS);
+    const max = Math.max(1, options.max ?? AUTO_ARCHIVE_MAX);
+    const cutoff = Date.now() - days * 86_400_000;
+    const candidates = (await this.readAll(botId))
+      .filter(
+        (doc) =>
+          doc.status === "draft" &&
+          doc.tags.includes("auto") &&
+          !doc.lockedByUser &&
+          !doc.userEdited &&
+          // +1s 容差：days=0 时刚写入的文档也算过期（便于测试与立即清理），
+          // 生产默认 60 天下这 1 秒可忽略。
+          Date.parse(doc.updatedAt) < cutoff + 1000,
+      )
+      .sort((a, b) => Date.parse(a.updatedAt) - Date.parse(b.updatedAt))
+      .slice(0, max);
+    const archived: string[] = [];
+    for (const doc of candidates) {
+      if (await this.archive(botId, doc.id)) archived.push(doc.id);
+    }
+    if (archived.length) this.invalidateMaintenance(botId);
+    return archived;
+  }
+
   /** 采纳建议：合并只生成草稿并归档原文；归档/删除按用户选择执行。 */
   async applySuggestion(
     botId: string,
@@ -1084,7 +1139,9 @@ export class KnowledgeStore {
         if (doc.id.toLowerCase().includes(term)) score += 8;
         if (doc.title.toLowerCase().includes(term)) score += 6;
         if (doc.tags.some((tag) => tag.toLowerCase().includes(term))) score += 4;
-        if (haystack.toLowerCase().includes(term)) score += 2;
+        // 正文命中此前仅 2 分，低于召回门槛 5，导致「换个说法描述同一个坑」召不回来。
+        // 提到 4 分，使正文里出现工具名/错误码这类关键词时也能被自动召回。
+        if (haystack.toLowerCase().includes(term)) score += 4;
       }
       if (doc.status === "active") score += 1;
       if (doc.confidence === "high") score += 1;

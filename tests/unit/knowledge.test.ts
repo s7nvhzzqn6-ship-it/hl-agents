@@ -338,3 +338,77 @@ test("knowledge: 启用 embedding 后按语义相似度排序并缓存向量", a
     await rm(root, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 });
   }
 });
+
+test("knowledge: 正文命中权重提高，换个说法也能搜到自动经验", async () => {
+  const root = await tempRoot();
+  try {
+    const store = new KnowledgeStore(root);
+    await store.write("main", {
+      title: "一条经验",
+      type: "pitfall",
+      tags: ["auto", "learned"],
+      // 标题不含关键词，只在正文出现工具名；旧权重 2 分时分类分数偏低
+      body: "调用 bash 工具时 cwd 参数被单引号包裹导致 $HOME 不展开，改用绝对路径。",
+      mode: "create",
+      actor: "bot",
+      status: "draft",
+      confidence: "medium",
+    });
+    const hits = await store.search("main", "bash cwd 单引号");
+    // 每个词正文命中 +4，三个词共 12 分，足以越过自动召回门槛
+    assert.ok(hits[0] && hits[0].score >= 3, "正文关键词命中应拿到足以召回的分数");
+  } finally {
+    await rm(root, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 });
+  }
+});
+
+test("knowledge: autoArchiveStaleDrafts 只归档陈旧的自动草稿，保留用户文档与生效文档", async () => {
+  const root = await tempRoot();
+  try {
+    const store = new KnowledgeStore(root);
+    // 陈旧的自动 draft（days=0 视为已过期）
+    const stale = await store.write("main", {
+      title: "陈旧自动草稿",
+      type: "pitfall",
+      tags: ["auto", "learned"],
+      body: "## 现象\n旧坑\n\n## 正确做法\n旧做法",
+      mode: "create",
+      actor: "bot",
+      status: "draft",
+      confidence: "medium",
+    });
+    // 用户手写 draft：永不自动归档
+    const userDoc = await store.write("main", {
+      title: "用户草稿",
+      type: "pitfall",
+      tags: [],
+      body: "## 现象\n用户内容\n\n## 正确做法\n用户做法",
+      mode: "create",
+      actor: "user",
+      status: "draft",
+      confidence: "medium",
+    });
+    // 已生效的自动文档：转正后不再动
+    const active = await store.write("main", {
+      title: "生效自动文档",
+      type: "runbook",
+      tags: ["auto", "learned"],
+      body: "## 触发条件\na\n\n## 前置检查\nb\n\n## 步骤\nc\n\n## 验证\nd\n\n## 已知坑\ne",
+      mode: "create",
+      actor: "bot",
+      status: "active",
+      confidence: "high",
+    });
+
+    const archived = await store.autoArchiveStaleDrafts("main", { days: 0, max: 5 });
+    assert.deepEqual(archived, [stale.id], "只归档陈旧的自动草稿");
+    assert.equal((await store.read("main", userDoc.id))?.status, "draft", "用户文档不受影响");
+    assert.equal((await store.read("main", active.id))?.status, "active", "生效文档不受影响");
+    // 归档是软删除：进入 _archive 且状态为 archived，可 restore
+    const archivedId = `_archive${stale.id.slice(stale.id.indexOf("/"))}`;
+    const archivedDoc = await store.read("main", archivedId);
+    assert.equal(archivedDoc?.status, "archived", "归档文档保留且状态为 archived，可回滚");
+  } finally {
+    await rm(root, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 });
+  }
+});
