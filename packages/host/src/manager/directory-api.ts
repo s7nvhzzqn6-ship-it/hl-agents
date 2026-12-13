@@ -86,11 +86,16 @@ export const directoryApi = {
         throw new HttpError(422, "INVALID_PATH", "远端目录必须是绝对路径");
       }
       const normalized = fs.path.normalize(current);
-      if (!(await fs.isDirectory(normalized))) {
+      let dirents;
+      try {
+        // 一次 readdir 同时完成「目录校验 + 子目录筛选」，省去远端额外一次 stat 往返。
+        dirents = await fs.readdir(normalized, { withFileTypes: true });
+      } catch {
         throw new HttpError(422, "INVALID_PATH", "目录不存在或不是文件夹：" + normalized);
       }
-      const names = (await fs.readdir(normalized))
-        .filter((name) => !name.startsWith("."))
+      const names = dirents
+        .filter((entry) => entry.isDirectory() && !entry.name.startsWith("."))
+        .map((entry) => entry.name)
         .sort((a, b) => a.localeCompare(b))
         .slice(0, MAX_ENTRIES);
       const entries: DirectoryEntryView[] = names.map((name) => ({

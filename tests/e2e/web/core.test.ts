@@ -1233,7 +1233,7 @@ test("web: create a second bot and keep conversations isolated", async () => {
   }
 });
 
-test("web: user inbox records failures but not normal replies", async () => {
+test("web: turn failures and normal replies stay out of inbox", async () => {
   const workspace = await mkdtemp(path.join(os.tmpdir(), "hl-web-inbox-"));
   const dataDir = path.join(workspace, "web");
   let server: RunningWebServer | null = null;
@@ -1264,45 +1264,41 @@ test("web: user inbox records failures but not normal replies", async () => {
     assert.equal(await send("ct-inbox-ok"), 202);
     await waitForTurns(server, headers, 1);
 
-    // 第二个 turn：provider 无输出 → 失败送达
+    // 第二个 turn：provider 无输出 → 失败。原因只在 web.turn.error 日志里，不刷收件箱
     assert.equal(await send("ct-inbox-fail"), 202);
     await waitForTurns(server, headers, 2);
 
-    // inbox 写入与 turn 落盘异步完成，轮询等待失败条目
-    let view: {
-      entries: Array<{ type: string; read: boolean; title: string; botId: string }>;
-      unreadTotal: number;
-    } | null = null;
-    for (let attempt = 0; attempt < 50; attempt += 1) {
-      const current = (await (await fetch(server.url + "/api/inbox", { headers })).json()) as {
-        entries: Array<{ type: string; read: boolean; title: string; botId: string }>;
-        unreadTotal: number;
-      };
-      if (current.unreadTotal >= 1) {
-        view = current;
-        break;
-      }
-      await new Promise((resolve) => setTimeout(resolve, 100));
-    }
-    assert.ok(view, "failure should produce one inbox entry");
-    // 给可能迟到的写入留时间，确认成功回复确实没有重复入箱
-    await new Promise((resolve) => setTimeout(resolve, 200));
+    // 给异步落盘留时间，确认两种 turn 都没有制造收件箱条目
+    await new Promise((resolve) => setTimeout(resolve, 300));
     const settled = (await (await fetch(server.url + "/api/inbox", { headers })).json()) as {
-      entries: Array<{ type: string; read: boolean; title: string; botId: string }>;
+      entries: Array<{ type: string; title: string }>;
       unreadTotal: number;
     };
-    assert.equal(settled.unreadTotal, 1);
-    assert.deepEqual(
-      settled.entries.map((entry) => entry.type),
-      ["failure"],
-    );
-    assert.ok(!settled.entries.some((entry) => entry.title.includes("inbox reply body")));
+    assert.equal(settled.unreadTotal, 0);
+    assert.deepEqual(settled.entries, []);
 
-    const bots = (await (await fetch(server.url + "/api/bots", { headers })).json()) as Array<{
-      id: string;
-      unread: number;
-    }>;
-    assert.equal(bots[0]?.unread, 1);
+    // 标记已读能力仍需覆盖：构造一条通知，确认读后未读清零
+    await writeFile(
+      path.join(dataDir, "inbox.json"),
+      JSON.stringify(
+        [
+          {
+            id: "notice-mark-read",
+            botId: "main",
+            type: "notice",
+            title: "待读通知",
+            createdAt: Date.now(),
+            read: false,
+          },
+        ],
+        null,
+        2,
+      ),
+    );
+    const before = (await (await fetch(server.url + "/api/inbox", { headers })).json()) as {
+      unreadTotal: number;
+    };
+    assert.equal(before.unreadTotal, 1);
 
     const marked = (await (
       await fetch(server.url + "/api/inbox/read", {

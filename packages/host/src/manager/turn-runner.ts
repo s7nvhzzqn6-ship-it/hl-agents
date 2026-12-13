@@ -105,7 +105,6 @@ interface Ctx {
   ): AsyncGenerator<RunEvent>;
   scheduleConsolidation(state: ConversationState): void;
   enqueueConsolidation(state: ConversationState, turn: TurnView): Promise<void>;
-  appendInboxTurnEnd(state: ConversationState, turn: TurnView): Promise<void>;
   completeDelegationBackfill(turn: TurnView): Promise<void>;
   afterTurnMemory(state: ConversationState, turn: TurnView): Promise<void>;
   enqueueReflect(state: ConversationState, trace: TurnTrace): Promise<void>;
@@ -391,7 +390,6 @@ async function failTurn(
       .feedback(state.record.botId, { turnId: turn.id, type: "aborted", code })
       .catch(() => undefined);
   }
-  await ctx.appendInboxTurnEnd(state, turn);
   await ctx.completeDelegationBackfill(turn);
   ctx.broadcastHost({
     type: "bot.changed",
@@ -609,7 +607,6 @@ export const turnRunner = {
           this.scheduleConsolidation(state);
           await appendTurnEnd(this, state, turn);
           recordLearning(this, state, turn);
-          await this.appendInboxTurnEnd(state, turn);
           await this.completeDelegationBackfill(turn);
           // Bot 可能在本 Turn 中更新了记忆文件
           await this.afterTurnMemory(state, turn);

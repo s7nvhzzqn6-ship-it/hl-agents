@@ -158,8 +158,14 @@ export const workspaceApi = {
       if (isDir) {
         entries.push({ name: entry.name, path: rel, kind: "dir" });
       } else {
-        const fileInfo = await fs.stat(fs.path.join(dir.absolute, entry.name)).catch(() => null);
-        entries.push({ name: entry.name, path: rel, kind: "file", size: fileInfo?.size ?? 0 });
+        // 远端 readdir 已随 attrs 带回 size，直接用可省去每个文件一次 SFTP 往返；
+        // 本地 fs 的 Dirent 无 size，才回退到 stat（本地调用，无网络开销）。
+        let size = entry.size;
+        if (size === undefined) {
+          const fileInfo = await fs.stat(fs.path.join(dir.absolute, entry.name)).catch(() => null);
+          size = fileInfo?.size ?? 0;
+        }
+        entries.push({ name: entry.name, path: rel, kind: "file", size });
       }
     }
     return {
@@ -202,8 +208,12 @@ export const workspaceApi = {
           if (SKIP_DIRS.has(entry.name)) continue;
           await walk(fs.path.join(dir, entry.name), rel, depth + 1);
         } else if (entry.isFile() && isBrowsable(entry.name) && entry.name.toLowerCase().includes(needle)) {
-          const info = await fs.stat(fs.path.join(dir, entry.name)).catch(() => null);
-          results.push({ path: rel, name: entry.name, size: info?.size ?? 0 });
+          let size = entry.size;
+          if (size === undefined) {
+            const info = await fs.stat(fs.path.join(dir, entry.name)).catch(() => null);
+            size = info?.size ?? 0;
+          }
+          results.push({ path: rel, name: entry.name, size });
         }
       }
     }

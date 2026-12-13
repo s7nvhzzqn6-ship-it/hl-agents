@@ -44,6 +44,8 @@ export interface FsDirent {
   isFile(): boolean;
   isDirectory(): boolean;
   isSymbolicLink(): boolean;
+  /** 条目字节数；SFTP readdir 的 attrs 自带，本地 fs 的 Dirent 无此字段 */
+  size?: number;
 }
 
 /** 远端 exec 的双工流（ssh2 ClientChannel 的结构子集，避免向调用方泄漏 ssh2 类型） */

@@ -22,6 +22,7 @@ function toDirent(entry: RawDirent): FsDirent {
     isFile: () => attrs?.isFile?.() ?? false,
     isDirectory: () => attrs?.isDirectory?.() ?? false,
     isSymbolicLink: () => attrs?.isSymbolicLink?.() ?? false,
+    size: attrs?.size,
   };
 }
 

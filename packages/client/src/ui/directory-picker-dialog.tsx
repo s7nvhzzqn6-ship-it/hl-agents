@@ -25,6 +25,7 @@ export function DirectoryPickerDialog({
   const [listing, setListing] = useState<{ path: string; parent: string | null; entries: Array<{ name: string; path: string }> } | null>(null);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [selected, setSelected] = useState<string | null>(null);
 
   const load = useCallback(
     async (target: string) => {
@@ -123,9 +124,15 @@ export function DirectoryPickerDialog({
                 <li key={entry.path}>
                   <button
                     type="button"
-                    onClick={() => void load(entry.path)}
-                    onDoubleClick={() => onPick(entry.path)}
-                    className="flex w-full items-center gap-2 border-b border-black/[0.04] px-3 py-2 text-left text-[12px] text-zinc-800 last:border-0 hover:bg-black/[0.04]"
+                    onClick={() => {
+                      setSelected(entry.path);
+                      setCurrent(entry.path);
+                    }}
+                    onDoubleClick={() => void load(entry.path)}
+                    className={
+                      "flex w-full items-center gap-2 border-b border-black/[0.04] px-3 py-2 text-left text-[12px] text-zinc-800 last:border-0 hover:bg-black/[0.04]" +
+                      (selected === entry.path ? " bg-black/[0.06]" : "")
+                    }
                   >
                     <FolderIcon size={13} className="shrink-0 text-zinc-500" />
                     <span className="truncate">{entry.name}</span>
