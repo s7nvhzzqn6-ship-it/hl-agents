@@ -1252,6 +1252,42 @@ export interface HomeInfo {
   restartRequired?: boolean;
 }
 
+/**
+ * 云端映射（frp）配置。用户在桌面端「远程连接」界面填写，
+ * 由 Electron 主进程保存到 desktop.json，不写入任何用户可编辑的配置文件。
+ */
+export interface FrpConfig {
+  /** 是否启用云端映射 */
+  enabled: boolean;
+  /** frps 服务器地址（IP 或域名） */
+  serverAddr: string;
+  /** frps 控制端口 */
+  serverPort: number;
+  /** 连接令牌，与服务端 auth.token 一致 */
+  token: string;
+  /** 映射到云端的远程端口 */
+  remotePort: number;
+  /**
+   * 云端对外访问地址，用于生成手机扫码的配对链接并加入 host 的 Host 白名单。
+   * 例如 http://111.228.50.55:1996 或 https://hl.example.com
+   */
+  publicUrl: string;
+}
+
+/** 云端映射（frp）运行状态 */
+export interface FrpStatus {
+  /** 当前形态是否支持（Web 端为 false） */
+  supported: boolean;
+  /** 是否已配置并启用 */
+  enabled: boolean;
+  /** stopped=未连接 / starting=连接中 / running=已连接 / error=出错 */
+  state: "stopped" | "starting" | "running" | "error";
+  /** 状态说明或错误原因 */
+  message?: string;
+  /** 当前使用的配置（令牌以脱敏形式返回） */
+  config?: FrpConfig;
+}
+
 /** 目录选择器：单个子目录条目，path 可直接回填到工作区输入框 */
 export interface DirectoryEntryView {
   name: string;

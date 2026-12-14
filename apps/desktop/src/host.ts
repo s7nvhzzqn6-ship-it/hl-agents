@@ -127,6 +127,10 @@ export async function startEmbeddedHost(options: {
     autoStartBridge: process.platform === "win32",
     version: options.version,
     updater: options.updater,
+    // 云端映射地址：加入 Host 白名单并用于配对链接（不改变内部 bootstrap）
+    ...(process.env.HL_DESKTOP_REMOTE_URL
+      ? { remoteBaseUrl: process.env.HL_DESKTOP_REMOTE_URL }
+      : {}),
     lan: {
       enabled: lanEnabled,
       set: async (enabled: boolean) => {

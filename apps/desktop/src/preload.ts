@@ -7,6 +7,23 @@ contextBridge.exposeInMainWorld("hlDesktop", {
   saveSetup: (input: unknown): Promise<{ ok: boolean; message?: string }> =>
     ipcRenderer.invoke("hl:save-setup", input),
   connectExisting: (): Promise<{ ok: boolean }> => ipcRenderer.invoke("hl:connect-existing"),
+  /** 云端映射（frp）：配置保存在主进程 desktop.json，界面不接触配置文件 */
+  frp: {
+    status: (): Promise<unknown> => ipcRenderer.invoke("hl:frp-status"),
+    save: (config: unknown): Promise<{ ok: boolean; message?: string }> =>
+      ipcRenderer.invoke("hl:frp-save", config),
+    reconnect: (): Promise<{ ok: boolean }> => ipcRenderer.invoke("hl:frp-reconnect"),
+    disconnect: (): Promise<{ ok: boolean }> => ipcRenderer.invoke("hl:frp-disconnect"),
+    subscribe: (callback: (status: unknown) => void): (() => void) => {
+      const listener = (_event: unknown, status: unknown): void => callback(status);
+      ipcRenderer.on("hl:frp-status-changed", listener);
+      ipcRenderer.send("hl:frp-subscribe");
+      return () => {
+        ipcRenderer.removeListener("hl:frp-status-changed", listener);
+        ipcRenderer.send("hl:frp-unsubscribe");
+      };
+    },
+  },
   /** 让窗口边框与页面内主题保持一致 */
   setTheme: (source: "light" | "dark" | "system"): void =>
     ipcRenderer.send("hl:set-theme", source),

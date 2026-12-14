@@ -91,6 +91,11 @@ export interface WebServerOptions {
   port?: number;
   host?: string;
   publicUrl?: string;
+  /**
+   * 云端映射（frp）对外地址。加入 Host 白名单，并出现在 /api/remote 的配对链接里。
+   * 与 publicUrl 不同：不改变 bootstrapUrl，桌面内部会话仍走 loopback。
+   */
+  remoteBaseUrl?: string;
   staticDir?: string;
   logger?: (event: Record<string, unknown>) => void;
   /** 启动时自动拉起已信任启用的 Windows 通知助手 */
@@ -105,6 +110,8 @@ export interface RunningWebServer {
   lanUrls: string[];
   /** 宿主管理器；测试可调用 runSchedulerTick 等确定性接口 */
   manager: BotManager;
+  /** 运行时更新云端映射地址（加入 Host 白名单并用于配对链接） */
+  setRemoteBaseUrl: (url: string) => void;
   close: () => Promise<void>;
 }
 
@@ -161,6 +168,11 @@ export async function startWebServer(options: WebServerOptions): Promise<Running
     extraHosts: lanIps,
   });
   await auth.init();
+  // 云端映射地址加入 Host 白名单（配好后运行时可再更新）
+  let remoteBaseUrl = options.remoteBaseUrl?.trim().replace(/\/$/, "") ?? "";
+  if (remoteBaseUrl) {
+    auth.addAllowedHost(remoteBaseUrl.replace(/^https?:\/\//i, ""));
+  }
   const store = new ConversationStore(dataDir);
   const settings = new SettingsStore(dataDir);
   const inbox = new InboxStore(dataDir);
@@ -251,8 +263,11 @@ export async function startWebServer(options: WebServerOptions): Promise<Running
 
   let actualPort = options.port ?? DEFAULT_PORT;
   const remoteInfo = (): { enabled: boolean; urls: string[] } => ({
-    enabled: lanIps.length > 0,
-    urls: lanIps.map((ip) => "http://" + ip + ":" + actualPort),
+    enabled: lanIps.length > 0 || remoteBaseUrl.length > 0,
+    urls: [
+      ...lanIps.map((ip) => "http://" + ip + ":" + actualPort),
+      ...(remoteBaseUrl ? [remoteBaseUrl] : []),
+    ],
   });
 
   const server = http.createServer((req, res) => {
@@ -311,6 +326,13 @@ export async function startWebServer(options: WebServerOptions): Promise<Running
     bootstrapUrl: auth.bootstrapUrl(actualPort),
     lanUrls: remoteInfo().urls,
     manager,
+    setRemoteBaseUrl: (url: string) => {
+      const next = url.trim().replace(/\/$/, "");
+      if (remoteBaseUrl === next) return;
+      // 从白名单移除旧地址、加入新地址：简单做法是只增不删（旧地址留在白名单无害）
+      if (next) auth.addAllowedHost(next.replace(/^https?:\/\//i, ""));
+      remoteBaseUrl = next;
+    },
     close: async () => {
       connectors.stopBridgeHelper();
       for (const client of shellWss.clients) client.terminate();

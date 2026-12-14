@@ -1,5 +1,5 @@
 /** 桌面壳注入到页面的 bridge；浏览器中不存在 */
-import type { BrowserSpaceView } from "@hl/protocol";
+import type { BrowserSpaceView, FrpConfig, FrpStatus } from "@hl/protocol";
 
 export interface BrowserBounds {
   x: number;
@@ -75,6 +75,14 @@ export interface DesktopBridge {
   notifyFileReady?: () => void;
   /** 右侧原生浏览器面板（仅 Electron 桌面端提供） */
   browser?: BrowserBridge;
+  /** 云端映射（frp）：配置走 IPC 存到主进程，用户不接触配置文件 */
+  frp?: {
+    status: () => Promise<FrpStatus>;
+    save: (config: FrpConfig) => Promise<{ ok: boolean; message?: string }>;
+    reconnect: () => Promise<{ ok: boolean }>;
+    disconnect: () => Promise<{ ok: boolean }>;
+    subscribe: (callback: (status: FrpStatus) => void) => () => void;
+  };
 }
 
 export function desktopBridge(): DesktopBridge | undefined {

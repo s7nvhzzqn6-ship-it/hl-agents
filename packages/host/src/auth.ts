@@ -23,6 +23,11 @@ export class Auth {
   private code = "";
   private codeExpiresAt = 0;
   private codeUsed = false;
+  /** 扫码配对码：可同时存在多个，各自一次性；避免刷新二维码让旧码立即失效 */
+  private readonly pairingCodes = new Map<string, number>();
+  /** 最近已消费的配对码：短时间内重复校验视为成功，容忍浏览器预取/重放 */
+  private readonly recentlyUsed = new Map<string, number>();
+  private static readonly REUSE_WINDOW_MS = 60_000;
 
   constructor(options: AuthOptions) {
     this.dataDir = options.dataDir;
@@ -58,12 +63,30 @@ export class Auth {
     this.codeExpiresAt = Date.now() + 10 * 60 * 1000;
   }
 
-  /** 重新签发一次性配对码（用于手机扫码/打开配对链接） */
+  /** 运行时追加允许的 Host（云端映射地址配置后动态加入白名单） */
+  addAllowedHost(host: string): void {
+    if (!host) return;
+    try {
+      this.allowedHosts.add(new URL(`http://${host}`).hostname);
+    } catch {
+      // 忽略非法地址
+    }
+  }
+
+  /** 签发一次性配对码（用于手机扫码/打开配对链接）。多个配对码可并存，互不覆盖。 */
   issuePairing(): { token: string; expiresAt: number } {
-    this.code = randomBytes(16).toString("hex");
-    this.codeExpiresAt = Date.now() + 10 * 60 * 1000;
-    this.codeUsed = false;
-    return { token: this.code, expiresAt: this.codeExpiresAt };
+    const token = randomBytes(16).toString("hex");
+    const expiresAt = Date.now() + 10 * 60 * 1000;
+    // 清理过期项，避免无限增长
+    const now = Date.now();
+    for (const [key, expiry] of this.pairingCodes) {
+      if (expiry <= now) this.pairingCodes.delete(key);
+    }
+    for (const [key, usedAt] of this.recentlyUsed) {
+      if (now - usedAt > Auth.REUSE_WINDOW_MS) this.recentlyUsed.delete(key);
+    }
+    this.pairingCodes.set(token, expiresAt);
+    return { token, expiresAt };
   }
 
   bootstrapUrl(port: number): string {
@@ -72,7 +95,25 @@ export class Auth {
   }
 
   verifyBootstrap(code: string | null): boolean {
-    if (!code || this.codeUsed || Date.now() > this.codeExpiresAt) return false;
+    if (!code) return false;
+    // 扫码配对码：独立、可并存、一次性
+    const pairingExpiry = this.pairingCodes.get(code);
+    if (pairingExpiry !== undefined) {
+      if (Date.now() > pairingExpiry) {
+        this.pairingCodes.delete(code);
+        return false;
+      }
+      this.pairingCodes.delete(code);
+      this.recentlyUsed.set(code, Date.now());
+      return true;
+    }
+    // 已消费过的码在短时间内重放仍视为有效，避免浏览器重复请求导致误报失效
+    const usedAt = this.recentlyUsed.get(code);
+    if (usedAt !== undefined && Date.now() - usedAt <= Auth.REUSE_WINDOW_MS) {
+      return true;
+    }
+    // 启动 bootstrap 码（桌面建会话/CLI 首次登录用）
+    if (this.codeUsed || Date.now() > this.codeExpiresAt) return false;
     if (!safeEqual(code, this.code)) return false;
     this.codeUsed = true;
     return true;

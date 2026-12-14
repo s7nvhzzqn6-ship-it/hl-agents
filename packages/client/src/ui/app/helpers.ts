@@ -9,7 +9,8 @@ import type {
 import { normalizePlan, parseToolData, summarizePlanArgs } from "@hl/protocol";
 import type { GrokPhase } from "../bot-avatar.tsx";
 
-export type Connection = "connecting" | "open" | "reconnecting";
+/** degraded = SSE 长连不通但 HTTP 会话可用（例如移动网络/第三方浏览器缓冲 SSE） */
+export type Connection = "connecting" | "open" | "degraded" | "reconnecting";
 
 export type RunPayload = Extract<ServerEvent, { type: "run" }>["event"];
 export type PendingSend = {
@@ -419,7 +420,8 @@ export type BotPresence = "online" | "busy" | "paused" | "offline" | "error";
 
 /** Bot 的在线状态：与服务断开即离线；其余按运行态区分忙碌 / 暂停 / 异常 */
 export function botPresence(bot: BotSummary, connection: Connection): BotPresence {
-  if (connection !== "open") return "offline";
+  // degraded：HTTP 能通信、只是实时推送弱，仍视为在线
+  if (connection !== "open" && connection !== "degraded") return "offline";
   if (bot.status === "retired") return "offline";
   if (bot.status === "paused") return "paused";
   if (bot.runtime === "error") return "error";

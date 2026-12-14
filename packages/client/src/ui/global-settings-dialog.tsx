@@ -21,6 +21,7 @@ import { BotAvatar } from "./bot-avatar.tsx";
 import { DialogShell, useDialogLayer } from "./dialog-shell.tsx";
 import { InboxPanel } from "./inbox-panel.tsx";
 import { ResizablePanel } from "./dialog-resize.tsx";
+import { FrpSection } from "./global-settings/frp-section.tsx";
 import { GeneralSection } from "./global-settings/general-section.tsx";
 import { RemoteConnectionsSection } from "./global-settings/remote-connections-section.tsx";
 import { UsageSection } from "./global-settings/usage-section.tsx";
@@ -233,8 +234,10 @@ export function GlobalSettingsDialog({
       const [info, lan] = await Promise.all([api.remote(), api.lan().catch(() => null)]);
       setRemote(info);
       setLanInfo(lan);
-      if (info.pairingUrls[0]) {
-        const data = await QRCode.toDataURL(info.pairingUrls[0], {
+      // 优先用云端地址做二维码（任意网络可达）；没有云端映射时退回局域网地址
+      const pairingUrl = info.pairingUrls[info.pairingUrls.length - 1] ?? info.pairingUrls[0];
+      if (pairingUrl) {
+        const data = await QRCode.toDataURL(pairingUrl, {
           margin: 1,
           width: 220,
           color: { dark: "#141414", light: "#ffffff" },
@@ -1116,6 +1119,8 @@ export function GlobalSettingsDialog({
           {/* 远程连接 */}
           {section === "remote" ? (
             <div className="space-y-3">
+              <FrpSection />
+
               {remoteLoading && !remote ? (
                 <p className="rounded-xl bg-black/[0.03] py-10 text-center text-[12px] text-zinc-500">
                   正在检测网络状态…
@@ -1179,17 +1184,21 @@ export function GlobalSettingsDialog({
                   <div className="flex items-center justify-between gap-2">
                     <div className="flex items-center gap-2 text-[12px] text-zinc-600">
                       <span className="h-1.5 w-1.5 rounded-full bg-emerald-500" />
-                      已开启局域网访问 · 仅同一网络可用
+                      {lanInfo?.enabled
+                        ? "已开启局域网访问 · 同一网络可扫码"
+                        : "云端映射已开启 · 任意网络可扫码"}
                     </div>
                     <div className="flex items-center gap-2">
-                      <button
-                        type="button"
-                        onClick={() => void enableLan(false)}
-                        disabled={lanBusy}
-                        className="h-8 rounded-lg border border-black/10 px-3 text-[12px] text-zinc-600 transition hover:bg-black/[0.04] disabled:opacity-50"
-                      >
-                        {lanBusy ? "处理中…" : "关闭局域网访问"}
-                      </button>
+                      {lanInfo?.enabled ? (
+                        <button
+                          type="button"
+                          onClick={() => void enableLan(false)}
+                          disabled={lanBusy}
+                          className="h-8 rounded-lg border border-black/10 px-3 text-[12px] text-zinc-600 transition hover:bg-black/[0.04] disabled:opacity-50"
+                        >
+                          {lanBusy ? "处理中…" : "关闭局域网访问"}
+                        </button>
+                      ) : null}
                       <button
                         type="button"
                         onClick={() => void loadRemote()}

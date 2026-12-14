@@ -65,6 +65,10 @@ parent.on("message", (received) => {
         case "scheduledTasksView":
           reply(message.id, true, await server?.manager.scheduledTasksView());
           break;
+        case "setRemoteBaseUrl":
+          server?.setRemoteBaseUrl(typeof message.args?.[0] === "string" ? message.args[0] : "");
+          reply(message.id, true);
+          break;
         case "close": {
           const closing = server;
           server = null;

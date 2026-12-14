@@ -1,9 +1,12 @@
 import { mkdir, readFile, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { app, session } from "electron";
+import type { FrpConfig } from "@hl/protocol";
 
 export interface ClientConfig {
   hostUrl?: string;
+  /** 云端映射（frp）配置，用户在界面填写，由主进程持久化 */
+  frp?: FrpConfig;
 }
 
 export type ProbeResult = "ok" | "unauthorized" | "offline";
@@ -22,17 +25,23 @@ export async function readClientConfig(): Promise<ClientConfig> {
   try {
     const raw = await readFile(configPath(), "utf8");
     const parsed = JSON.parse(raw) as ClientConfig;
-    return typeof parsed?.hostUrl === "string" ? parsed : {};
+    const out: ClientConfig = {};
+    if (typeof parsed?.hostUrl === "string") out.hostUrl = parsed.hostUrl;
+    if (parsed?.frp && typeof parsed.frp === "object") out.frp = parsed.frp;
+    return out;
   } catch {
     return {};
   }
 }
 
-export async function writeClientConfig(config: ClientConfig): Promise<void> {
+/** 合并写入：只更新传入字段，保留 frp 等其它配置 */
+export async function writeClientConfig(patch: ClientConfig): Promise<void> {
   try {
     const file = configPath();
+    const current = await readClientConfig();
+    const merged: ClientConfig = { ...current, ...patch };
     await mkdir(path.dirname(file), { recursive: true });
-    await writeFile(file, JSON.stringify(config, null, 2) + "\n", { mode: 0o600 });
+    await writeFile(file, JSON.stringify(merged, null, 2) + "\n", { mode: 0o600 });
   } catch {
     // 记住地址失败不影响本次连接
   }

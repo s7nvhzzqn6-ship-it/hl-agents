@@ -7,7 +7,7 @@ import { api } from "../../core/index.ts";
 import { DownloadIcon, FileTextIcon } from "../icons.tsx";
 import type { ArtifactRef } from "./artifacts.ts";
 import type { ArtifactRendererProps } from "./artifact-renderer-types.ts";
-import { artifactIsJson, artifactIsMarkdown, artifactLanguage, type ArtifactKind } from "./artifact-kinds.ts";
+import { artifactIsJson, artifactIsMarkdown, artifactKind, artifactLanguage, type ArtifactKind } from "./artifact-kinds.ts";
 import { PcapRenderer } from "./pcap-renderer.tsx";
 
 export type { ArtifactRendererProps } from "./artifact-renderer-types.ts";

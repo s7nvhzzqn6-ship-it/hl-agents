@@ -63,7 +63,9 @@ export function useHostSession({
     [...activeTurns].reverse().find((turn) => !turn.queued) ?? activeTurns[0] ?? null;
   const approval = approvalQueue[0] ?? null;
   const [approvalBusy, setApprovalBusy] = useState(false);
-  const [connection, setConnection] = useState<"connecting" | "open" | "reconnecting">("connecting");
+  const [connection, setConnection] = useState<
+    "connecting" | "open" | "degraded" | "reconnecting"
+  >("connecting");
   const pendingRef = useRef<PendingSend | null>(null);
   const lastSeqRef = useRef(0);
   const epochRef = useRef("");
@@ -218,6 +220,12 @@ export function useHostSession({
     let stop: (() => void) | null = null;
     let retryTimer: ReturnType<typeof setTimeout> | null = null;
     let lastEventAt = Date.now();
+    // SSE 是否成功连过；移动网络/第三方浏览器可能始终连不上，用 HTTP 兜底显示在线
+    let sseOpen = false;
+    let httpOk = false;
+    const markDegraded = (): void => {
+      if (!cancelled && httpOk && !sseOpen) setConnection("degraded");
+    };
 
     let botsRefreshTimer: ReturnType<typeof setTimeout> | null = null;
     function refreshBotsSoon(): void {
@@ -230,7 +238,8 @@ export function useHostSession({
 
     function scheduleResync(): void {
       if (cancelled) return;
-      setConnection("reconnecting");
+      // 已确认 HTTP 可用时保留 degraded，不因 SSE 反复失败退回离线
+      setConnection(sseOpen ? "reconnecting" : httpOk ? "degraded" : "reconnecting");
       stop?.();
       stop = null;
       if (retryTimer) clearTimeout(retryTimer);
@@ -244,6 +253,7 @@ export function useHostSession({
       stop = openConversationStream(botId, lastSeqRef.current, {
         onOpen: () => {
           if (cancelled) return;
+          sseOpen = true;
           setConnection("open");
           lastEventAt = Date.now();
           // 断线期间可能漏掉 bot.changed：重连后主动对账，避免侧栏一直停在“处理中”。
@@ -329,8 +339,11 @@ export function useHostSession({
       try {
         const snap = await api.conversation(botId, 50);
         if (cancelled) return;
+        httpOk = true;
         applySnapshot(snap);
         refreshBotsSoon();
+        // HTTP 已确认可用：即便 SSE 连不上也显示在线，靠轮询维持基本刷新
+        markDegraded();
         connect();
       } catch (caught) {
         if (caught instanceof ApiError && caught.status === 401) {
