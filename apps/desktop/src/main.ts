@@ -9,6 +9,7 @@ import {
   BrowserWindow,
   Menu,
   dialog,
+  desktopCapturer,
   ipcMain,
   nativeImage,
   nativeTheme,
@@ -998,6 +999,30 @@ if (!app.requestSingleInstanceLock()) {
   });
 
   app.whenReady().then(async () => {
+    // 渲染层的截图按钮走 getDisplayMedia，Electron 需要主进程提供捕获源。
+    // 只授权应用自身页面且由用户手势发起的请求，避免内嵌浏览器里的第三方页面静默截屏。
+    session.defaultSession.setDisplayMediaRequestHandler((request, callback) => {
+      const origin = request.frame?.origin ?? request.securityOrigin;
+      const originOf = (url: string): string => {
+        try { return new URL(url).origin; } catch { return ""; }
+      };
+      const allowed = new Set(
+        [mainWindow?.webContents.getURL() ?? "", devUiUrl ?? ""]
+          .map(originOf)
+          .filter(Boolean),
+      );
+      if (!request.userGesture || !allowed.has(origin)) {
+        callback(null);
+        return;
+      }
+      void desktopCapturer
+        .getSources({ types: ["screen", "window"] })
+        .then((sources) => {
+          const source = sources.find((entry) => entry.id.startsWith("screen")) ?? sources[0];
+          callback(source ? { video: source } : null);
+        })
+        .catch(() => callback(null));
+    });
     if (process.platform !== "darwin") Menu.setApplicationMenu(null);
     // 未打包启动会使用 Electron 默认 Dock 图标，这里统一指定项目图标（打包时也一致）。
     if (process.platform === "darwin" && app.dock) app.dock.setIcon(APP_ICON_PNG);

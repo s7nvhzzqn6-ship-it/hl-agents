@@ -1,9 +1,10 @@
 import type { ContextUsageView, BotSummary, TurnView, WebMeta } from "@hl/protocol";
 import { BotAvatar } from "../bot-avatar.tsx";
-import { ArrowUpIcon, MicIcon, PlusIcon, StopIcon } from "../icons.tsx";
+import { ArrowUpIcon, MicIcon, PlusIcon, ScreenshotIcon, StopIcon } from "../icons.tsx";
 import { AttachmentChip } from "./components.tsx";
 import { displayPhaseOf, speechRecognitionCtor } from "./helpers.ts";
 import { ModelContextPopups } from "./model-context-popups.tsx";
+import { useScreenCapture } from "./screen-capture.tsx";
 import type { ComposerController } from "./use-composer.ts";
 import type { ModelContextController } from "./use-model-context.ts";
 
@@ -69,6 +70,9 @@ export function Composer({
     quickCommands,
     send,
   } = composer;
+  const capture = useScreenCapture((file) => {
+    void addFiles([file]);
+  });
 
   const mentionCandidates = mention
     ? bots
@@ -112,6 +116,7 @@ export function Composer({
                 void addFiles(Array.from(event.dataTransfer.files));
               }}
             >
+              {capture.overlay}
               <input
                 ref={fileInputRef}
                 type="file"
@@ -399,6 +404,16 @@ export function Composer({
                     title="添加文件或图片"
                   >
                     <PlusIcon size={18} />
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => void capture.start()}
+                    disabled={capture.busy}
+                    className="flex h-9 w-9 shrink-0 items-center justify-center rounded-full max-sm:h-11 max-sm:w-11 text-zinc-600 transition hover:bg-black/[0.06] hover:text-zinc-900 disabled:opacity-50"
+                    aria-label="截图"
+                    title="截图（框选、标注后作为图片发送）"
+                  >
+                    <ScreenshotIcon size={18} />
                   </button>
                   {voice.input && canListen ? (
                     <button
