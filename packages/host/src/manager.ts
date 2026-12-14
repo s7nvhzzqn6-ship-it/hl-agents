@@ -1279,8 +1279,27 @@ export class BotManager {
     }
 
     if (settings.provider === "pi") {
+      // Bot 模型条目自带 key / 换了 provider / baseUrl 时，pi 只读 PI_CODING_AGENT_DIR
+      // 里的配置，而全局目录不随 Bot 切换。按 Bot 生成隔离目录，经优先级最高的
+      // launch.env 下发，避免 bot 的 key 被全局 DEEPSEEK_API_KEY 吃掉。
+      const profile = await this.ensureState(botId);
+      const botModel = profile.profile.model
+        ? this.models.find((entry) => entry.name === profile.profile.model)
+        : undefined;
+      const piEnv = await this.prepareBotPiEnv(
+        botId,
+        botModel,
+        resolveExecutorModel("pi", {
+          configured: settings.model,
+          globalDefault: this.codeAgentModelsByProvider.pi,
+          botModel: botModel?.model,
+        }),
+        agentPath,
+      );
       const mcpEnabled = mcpServers !== undefined;
-      if (tools === undefined && skills === undefined && !mcpEnabled) return {};
+      if (tools === undefined && skills === undefined && !mcpEnabled) {
+        return Object.keys(piEnv).length > 0 ? { env: piEnv } : {};
+      }
       const flags: string[] = [];
       if (tools !== undefined) {
         if (tools.length === 0) {
@@ -1326,10 +1345,11 @@ export class BotManager {
         flags.push("--mcp-config", agentPath(file));
       }
       const env: Record<string, string> = {
+        ...piEnv,
         PI_ACP_PI_COMMAND: await this.writePiShim(root, safeId, flags, isWsl),
       };
-      if (isWsl) {
-        // pi 的配置目录在 WSL 里要用 Linux 路径；全局准备阶段写的是宿主路径
+      if (isWsl && !env.PI_CODING_AGENT_DIR) {
+        // 没有 per-bot 目录时沿用全局配置目录；WSL 里要用 Linux 路径
         const piConfigDir = this.codeAgentEnvByProvider["pi"]?.PI_CODING_AGENT_DIR;
         if (piConfigDir) env.PI_CODING_AGENT_DIR = agentPath(piConfigDir);
       }
@@ -3190,6 +3210,11 @@ export class BotManager {
     return () => {
       this.hostSubscribers.delete(send);
     };
+  }
+
+  /** 供 host 层（如微信网关 API）对外广播 host 级事件。 */
+  emitHostEvent(event: HostEvent): void {
+    this.broadcastHost(event);
   }
 
   /** 前台 Turn 准入。逻辑在 turn-admission，startTurn 仍从这里进入。 */

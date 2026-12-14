@@ -1,4 +1,4 @@
-import { mkdir, writeFile } from "node:fs/promises";
+import { mkdir, readFile, writeFile } from "node:fs/promises";
 import path from "node:path";
 import {
   acquireWorkspaceAttach,
@@ -154,6 +154,38 @@ export function codeAgentEnvForBot(
   return { ...globalEnv, [envName]: botModel.apiKey };
 }
 
+/**
+ * 判断 Bot 模型条目是否需要覆盖 pi 的 provider/baseUrl。
+ *
+ * pi 的 provider 与 baseUrl 只能从 PI_CODING_AGENT_DIR 里的 settings.json / models.json
+ * 读取，而全局配置目录只在启动时生成一次。只有条目显式改了 provider / baseUrl / key
+ * 时才需要单独的目录，避免给每个 Bot 都落盘一份配置。
+ */
+export function resolveBotPiConfig(options: {
+  botModel: ModelEntry | undefined;
+  globalProvider: string;
+  globalBaseUrl?: string;
+  ownKeyConfigured: boolean;
+}): { provider: string; baseUrl?: string; apiKey?: string } | undefined {
+  const { botModel, globalProvider, globalBaseUrl, ownKeyConfigured } = options;
+  if (!botModel || ownKeyConfigured) return undefined;
+  const provider = (botModel.provider ?? globalProvider).toLowerCase();
+  const baseUrl = botModel.baseUrl?.trim() || undefined;
+  const apiKey = botModel.apiKey?.trim() || undefined;
+  if (
+    !apiKey &&
+    provider === globalProvider.toLowerCase() &&
+    (!baseUrl || baseUrl === globalBaseUrl)
+  ) {
+    return undefined;
+  }
+  return {
+    provider,
+    ...(baseUrl && baseUrl !== globalBaseUrl ? { baseUrl } : {}),
+    ...(apiKey ? { apiKey } : {}),
+  };
+}
+
 /** 编码执行手：全局配置、安装探测、会话记录与终端接管。 */
 export const codeAgentApi = {
   async refreshCodeAgentViews(this: Ctx): Promise<CodeAgentProvidersView> {
@@ -306,6 +338,86 @@ export const codeAgentApi = {
     this.codeAgentModelsByProvider = models;
     this.codeAgentTimeoutsByProvider = timeouts;
     this.codeAgentEffective = effective;
+  },
+
+  /**
+   * 为单个 Bot 生成隔离的 pi 配置目录，让 provider / baseUrl / 凭据三者对齐。
+   *
+   * 全局 pi-config 在启动时生成，不随 Bot 切换；若 Bot 模型条目自带 key、或换了
+   * provider / baseUrl，只靠环境变量改 key 会让 pi 仍按全局 defaultProvider 读错变量
+   * （例如 bot 配 qwen 写 DASHSCOPE_API_KEY，pi 却读 DEEPSEEK_API_KEY）。这里按 Bot
+   * 生成一份 settings.json / models.json，并把 key 写到匹配 defaultProvider 的变量。
+   * 密钥只走环境变量，不落盘。
+   */
+  async prepareBotPiEnv(
+    this: Ctx,
+    botId: string,
+    botModel: ModelEntry | undefined,
+    model: string | undefined,
+    toAgentPath: (value: string) => string,
+  ): Promise<Record<string, string>> {
+    const config = (await this.codeAgentConfigs.read("pi")) ?? undefined;
+    const globalProvider = config?.modelProvider ?? this.config.provider ?? "deepseek";
+    const globalBaseUrl =
+      config?.baseUrl ?? this.models.find((entry) => entry.name === this.model)?.baseUrl;
+    const override = resolveBotPiConfig({
+      botModel,
+      globalProvider,
+      globalBaseUrl,
+      ownKeyConfigured: this.codeAgentOwnKeyProviders.has("pi"),
+    });
+    if (!override) return {};
+
+    const piDir = path.join(this.store.root, "..", "code-agents", "pi-config");
+    const dir = path.join(piDir, "bots", botId.replace(/[^A-Za-z0-9_-]/g, "_"));
+    await mkdir(dir, { recursive: true });
+
+    const fallbackSettings = {
+      quietStartup: true,
+      httpIdleTimeoutMs: PI_HTTP_IDLE_TIMEOUT_MS,
+      retry: {
+        maxRetries: PI_RETRY_MAX,
+        provider: { timeoutMs: PI_HTTP_IDLE_TIMEOUT_MS, maxRetries: 0 },
+      },
+    };
+    let settings: Record<string, unknown> = fallbackSettings;
+    try {
+      const raw = JSON.parse(await readFile(path.join(piDir, "settings.json"), "utf8")) as Record<
+        string,
+        unknown
+      >;
+      if (raw && typeof raw === "object") settings = raw;
+    } catch {
+      // 全局目录不可写时仍保留执行手默认超时设置
+    }
+    await writeFile(
+      path.join(dir, "settings.json"),
+      `${JSON.stringify(
+        {
+          ...settings,
+          defaultProvider: override.provider,
+          ...(model ? { defaultModel: resolvePiModelId(model) } : {}),
+        },
+        null,
+        2,
+      )}\n`,
+      "utf8",
+    );
+    await writeFile(
+      path.join(dir, "models.json"),
+      `${JSON.stringify(
+        { providers: { [override.provider]: { baseUrl: override.baseUrl ?? globalBaseUrl } } },
+        null,
+        2,
+      )}\n`,
+      "utf8",
+    );
+
+    const env: Record<string, string> = { PI_CODING_AGENT_DIR: toAgentPath(dir) };
+    const envName = PI_KEY_ENV[override.provider] ?? "DEEPSEEK_API_KEY";
+    // Bot 条目没写 key 时沿用宿主全局 key，避免换了 provider 却拿不到任何凭据
+    env[envName] = override.apiKey ?? this.config.apiKey;
+    return env;
   },
 
   /** 读取某家的配置视图；密钥只回布尔，不回明文 */

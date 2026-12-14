@@ -26,6 +26,9 @@ importers:
       '@hl/protocol':
         specifier: workspace:*
         version: link:packages/protocol
+      '@hl/wechat-ilink':
+        specifier: workspace:*
+        version: link:packages/wechat-ilink
       '@types/node':
         specifier: ^26.6.11
         version: 26.6.11
@@ -248,6 +251,8 @@ importers:
         version: 8.18.2
 
   packages/protocol: {}
+
+  packages/wechat-ilink: {}
 
 packages:
 

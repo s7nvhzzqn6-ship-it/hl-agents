@@ -10,6 +10,7 @@
 | `packages/agent-core` | Agent 循环、工具与事件类型 |
 | `packages/harness` | 共享 Agent 运行时、配置解析、内置工具 `read/write/edit/bash` |
 | `packages/protocol` | host 与 client 共享的 Bot、Memory、Schedule 等类型 |
+| `packages/wechat-ilink` | 微信 iLink Bot API 协议层：扫码登录、长轮询、发送、媒体加解密，零宿主依赖 |
 | `packages/host` | HTTP/SSE 服务、BotManager、记忆、MCP、Skills、Connectors、定时任务与各类 JSON 存储；`src/manager/` 存放按领域拆出的 API 门面层 |
 | `packages/code-agents` | pi / CodeBuddy 执行手适配、`code_task` 等工具与会话日志存储 |
 | `packages/client` | React UI：App、聊天、设置、记忆、知识库、技能、MCP、连接器与定时任务面板 |

@@ -5,6 +5,8 @@ import type {
   BotOptionView,
   BotSettingsView,
   BotSummary,
+  WechatQrStart,
+  WechatStatusView,
   CodeAgentConfigView,
   CodeAgentProviderView,
   CodeAgentProvidersView,
@@ -904,6 +906,25 @@ export const api = {
       { method: "POST" },
     ),
   inbox: (): Promise<InboxView> => request<InboxView>("/api/inbox"),
+  wechatStatus: (): Promise<WechatStatusView> => request<WechatStatusView>("/api/wechat/status"),
+  wechatConfigure: (input: {
+    enabled?: boolean;
+    botId?: string;
+    attachments?: boolean;
+  }): Promise<WechatStatusView> =>
+    request<WechatStatusView>("/api/wechat/config", {
+      method: "POST",
+      body: JSON.stringify(input),
+    }),
+  wechatLogin: (): Promise<WechatQrStart> =>
+    request<WechatQrStart>("/api/wechat/login", { method: "POST" }),
+  wechatPollLogin: (qrcode: string): Promise<{ status: string }> =>
+    request<{ status: string }>("/api/wechat/login/poll", {
+      method: "POST",
+      body: JSON.stringify({ qrcode }),
+    }),
+  wechatLogout: (): Promise<WechatStatusView> =>
+    request<WechatStatusView>("/api/wechat/logout", { method: "POST" }),
   remote: (): Promise<RemoteInfo> => request<RemoteInfo>("/api/remote"),
   updateCheck: (): Promise<UpdateStatusView> =>
     request<UpdateStatusView>("/api/update/check", { method: "POST" }),

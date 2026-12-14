@@ -12,6 +12,7 @@ const paths = {
   "@hl/client": "client/src/index.ts",
   "@hl/client/core": "client/src/core/index.ts",
   "@hl/client/ui": "client/src/ui/index.ts",
+  "@hl/wechat-ilink": "wechat-ilink/src/index.ts",
 };
 
 const packagesRoot = new URL("../packages/", import.meta.url);

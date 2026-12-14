@@ -850,6 +850,99 @@ test("执行手凭据优先级：执行手 > Bot 模型条目 > 全局", async (
   );
 });
 
+test("pi per-bot 配置：只在 Bot 条目改了 provider/baseUrl/key 时覆盖", async () => {
+  const { resolveBotPiConfig } = await import(
+    "../../packages/host/src/manager/code-agent-api.ts"
+  );
+  const base = {
+    globalProvider: "deepseek",
+    globalBaseUrl: "https://api.deepseek.com",
+    ownKeyConfigured: false,
+  };
+  assert.equal(resolveBotPiConfig({ ...base, botModel: undefined }), undefined);
+  const plain = {
+    name: "main",
+    provider: "deepseek",
+    model: "deepseek-v3",
+    baseUrl: "https://api.deepseek.com",
+  };
+  assert.equal(resolveBotPiConfig({ ...base, botModel: plain as never }), undefined);
+  const withKey = { ...plain, apiKey: "bot-key" } as never;
+  assert.deepEqual(resolveBotPiConfig({ ...base, botModel: withKey }), {
+    provider: "deepseek",
+    apiKey: "bot-key",
+  });
+  const qwen = {
+    ...plain,
+    provider: "qwen",
+    baseUrl: "https://dashscope.example.com",
+  } as never;
+  assert.deepEqual(resolveBotPiConfig({ ...base, botModel: qwen }), {
+    provider: "qwen",
+    baseUrl: "https://dashscope.example.com",
+  });
+  // 执行手自己配了 key：Bot 条目不能再覆盖
+  assert.equal(resolveBotPiConfig({ ...base, botModel: withKey, ownKeyConfigured: true }), undefined);
+});
+
+test("pi per-bot 配置目录：provider/baseUrl/key 三者对齐且不落盘密钥", async () => {
+  const root = await mkdtemp(path.join(os.tmpdir(), "hl-pi-bot-"));
+  const botId = path.basename(root);
+  try {
+    const { codeAgentApi } = await import(
+      "../../packages/host/src/manager/code-agent-api.ts"
+    );
+    const ctx = {
+      store: { root },
+      codeAgentConfigs: { read: async () => null },
+      config: { provider: "deepseek", apiKey: "global-key" },
+      models: [],
+      model: "main",
+      codeAgentOwnKeyProviders: new Set(),
+    } as never;
+    const botModel = {
+      name: "gateway",
+      provider: "qwen",
+      model: "qwen-plus",
+      baseUrl: "https://dashscope.example.com",
+      apiKey: "bot-key",
+    };
+    const env = await codeAgentApi.prepareBotPiEnv.call(
+      ctx,
+      botId,
+      botModel as never,
+      "deepseek-v4-flash",
+      (value: string) => value,
+    );
+    const dir = path.resolve(root, "..", "code-agents", "pi-config", "bots", botId);
+    assert.equal(env.PI_CODING_AGENT_DIR, dir);
+    assert.equal(env.DASHSCOPE_API_KEY, "bot-key");
+
+    const settings = JSON.parse(await readFile(path.join(dir, "settings.json"), "utf8"));
+    assert.equal(settings.defaultProvider, "qwen");
+    assert.equal(settings.defaultModel, "deepseek-flash");
+    const models = JSON.parse(await readFile(path.join(dir, "models.json"), "utf8"));
+    assert.equal(models.providers.qwen.baseUrl, "https://dashscope.example.com");
+    for (const file of ["settings.json", "models.json"]) {
+      assert.equal((await readFile(path.join(dir, file), "utf8")).includes("bot-key"), false);
+    }
+
+    // Bot 条目没写 key 时沿用宿主全局 key，避免换了 provider 拿不到凭据
+    const noKey = await codeAgentApi.prepareBotPiEnv.call(
+      ctx,
+      botId,
+      { ...botModel, apiKey: undefined } as never,
+      undefined,
+      (value: string) => value,
+    );
+    assert.equal(noKey.DASHSCOPE_API_KEY, "global-key");
+    assert.equal(noKey.DEEPSEEK_API_KEY, undefined);
+  } finally {
+    await rm(path.resolve(root, "..", "code-agents"), { recursive: true, force: true });
+    await rm(root, { recursive: true, force: true });
+  }
+});
+
 test("code agents: run log rotates and readRun merges shards", async () => {
   const root = await mkdtemp(path.join(os.tmpdir(), "hl-runlog-"));
   try {

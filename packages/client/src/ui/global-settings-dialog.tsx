@@ -25,6 +25,7 @@ import { FrpSection } from "./global-settings/frp-section.tsx";
 import { GeneralSection } from "./global-settings/general-section.tsx";
 import { RemoteConnectionsSection } from "./global-settings/remote-connections-section.tsx";
 import { UsageSection } from "./global-settings/usage-section.tsx";
+import { WechatSection } from "./global-settings/wechat-section.tsx";
 import { providerLabel, providerPreset } from "./ui-utils.ts";
 import {
   CheckIcon,
@@ -62,6 +63,7 @@ export type SettingsSection =
   | "skills"
   | "mcp"
   | "connectors"
+  | "wechat"
   | "inbox"
   | "archived"
   | "remote"
@@ -604,6 +606,7 @@ export function GlobalSettingsDialog({
         { key: "skills", label: "Skills" },
         { key: "mcp", label: "MCP" },
         { key: "connectors", label: "连接器" },
+        { key: "wechat", label: "个人微信" },
         { key: "inbox", label: "收件箱" },
         { key: "archived", label: "已归档 Bot" },
       ],
@@ -932,6 +935,9 @@ export function GlobalSettingsDialog({
 
           {/* 用量与费用 */}
           {section === "usage" ? <UsageSection /> : null}
+
+          {/* 个人微信（iLink）通道 */}
+          {section === "wechat" ? <WechatSection active={section === "wechat"} /> : null}
 
           {/* 数据备份 */}
           {section === "data" ? (

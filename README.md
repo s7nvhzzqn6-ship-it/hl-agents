@@ -16,6 +16,7 @@
 - 多 Bot 协作：所有 Bot 均可直接对话，通过 `@` 提及或 `bot_delegate` 后台委派协作。
 - 记忆分层：`MEMORY.md` 手写笔记、结构化事实、情景时间线与会话状态；事实提案需审核；知识库与记忆独立。
 - 扩展能力：MCP、Skills、Connectors 可在界面安装与配置，并按 Bot 选择启用；敏感信息通过 `vault://` 引用注入。内置工具含 `web_search`（联网搜索）、`workspace_search`（工作区全文检索）与 `image_generate`（图片生成）；桌面端另有共享浏览器工具组。
+- 个人微信（微信官方 iLink / ClawBot）：「全局设置 → 能力 → 个人微信」扫码把手机上的「微信ClawBot」会话绑到指定 Bot，私聊消息交给该 Bot 处理并回投回复；走微信官方网关、不用公网 IP、凭证只存本机。仅一对一私聊，不能进群，详见 [docs/WECHAT.md](docs/WECHAT.md)。
 - 知识检索：关键词检索始终可用；配置 embeddings 后自动对文档分块建向量缓存，语义命中参与排序，缓存不进知识库 Git 历史。
 - 模型：支持 Ollama 本机模型预设；全局设置可指定备用模型，主模型失败且未输出内容时自动降级。语音输入与回复朗读可在通用设置中开启。
 - 定时任务：聊天头部「知识库」旁的「定时任务」入口支持一次 / 每天 / 每周 / cron 表达式，以及文件变化与 webhook 事件触发；执行内容可选 Bot 指令或工作流，自动归属当前 Bot，列表与搜索只显示当前 Bot 的任务，保留运行记录并支持远程通知通道。宿主休眠或关机错过触发点时，24 小时内会补跑一次并标记延迟；更早的触发点记为「已错过」，不会在开机时集中补跑。
@@ -256,6 +257,7 @@ git tag v0.0.2 && git push origin v0.0.2
 | [MCP.md](docs/MCP.md) | MCP server 配置、工具选择与热加载 |
 | [SKILLS.md](docs/SKILLS.md) | 技能安装、更新、回滚与 Bot 启用 |
 | [CONNECTORS.md](docs/CONNECTORS.md) | 连接器安装、信任与启用 |
+| [WECHAT.md](docs/WECHAT.md) | 个人微信（iLink / ClawBot）通道的接入、边界与数据 |
 | [CODE_AGENTS.md](docs/CODE_AGENTS.md) | 编码执行手挂载、派活提示词与全权委托 |
 | [MEMORY_EVAL.md](docs/MEMORY_EVAL.md) | C1–C8 记忆评测快照 |
 | [THIRD_PARTY.md](docs/THIRD_PARTY.md) | 第三方组件与许可 |

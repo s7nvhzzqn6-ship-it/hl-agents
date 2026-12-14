@@ -1095,6 +1095,31 @@ export interface BotMcpServerView {
   toolCount: number;
 }
 
+/** 微信 iLink（个人微信私聊）通道状态 */
+export type WechatStateStatus =
+  | "disabled"
+  | "unbound"
+  | "connecting"
+  | "connected"
+  | "expired"
+  | "error";
+
+export interface WechatStatusView {
+  enabled: boolean;
+  botId: string;
+  attachments: boolean;
+  status: WechatStateStatus;
+  botName?: string;
+  accountId?: string;
+  userId?: string;
+  lastError?: string;
+}
+
+export interface WechatQrStart {
+  qrcode: string;
+  qrcodeImgContent: string;
+}
+
 export interface WebMeta {
   apiVersion: number;
   uiFontSize?: UiFontSize;
@@ -1235,6 +1260,7 @@ export type HostEvent =
       id?: string;
       action: "enabled" | "disabled" | "token" | "status";
     }
+  | { type: "wechat.changed"; action: "status" | "configured" | "login" | "logout" }
   | {
       type: "connector.notify";
       id: string;

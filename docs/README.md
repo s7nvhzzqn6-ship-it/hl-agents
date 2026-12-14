@@ -16,6 +16,7 @@
 - [MCP.md](MCP.md) — MCP server 配置与热加载
 - [SKILLS.md](SKILLS.md) — 技能安装、更新与启用
 - [CONNECTORS.md](CONNECTORS.md) — 连接器安装、信任与启用
+- [WECHAT.md](WECHAT.md) — 个人微信（iLink / ClawBot）通道的接入、边界与数据
 - [SCHEDULING.md](SCHEDULING.md) — 定时任务存储与执行路径
 
 ## 评测与其他

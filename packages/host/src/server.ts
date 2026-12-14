@@ -38,6 +38,7 @@ import { WorkflowStore } from "./workflows.ts";
 import { FactProposalStore } from "./fact-proposals.ts";
 import { CredentialVault } from "./vault.ts";
 import { applyPendingRestore, createBackup, stageRestore, type BackupRoots } from "./backup.ts";
+import { WechatGateway } from "./wechat-gateway.ts";
 
 const DEFAULT_PORT = 8787;
 
@@ -257,6 +258,18 @@ export async function startWebServer(options: WebServerOptions): Promise<Running
     throw error;
   }
 
+  // 微信 iLink 网关：只读配置，启用且已绑定时自动恢复长轮询。失败不影响 host 主流程。
+  const wechat = new WechatGateway({
+    dataDir,
+    manager,
+    logger: options.logger,
+    defaultBotId: DEFAULT_BOT_ID,
+  });
+  await wechat.init();
+  await wechat.restore().catch((error) => {
+    options.logger?.({ channel: "wechat", event: "restore.failed", error: String(error) });
+  });
+
   const staticDir =
     options.staticDir ??
     path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../../../apps/web/dist");
@@ -274,6 +287,7 @@ export async function startWebServer(options: WebServerOptions): Promise<Running
     void handleRequest(req, res, {
       auth,
       manager,
+      wechat,
       staticDir,
       publicUrl: options.publicUrl,
       remote: remoteInfo,
@@ -335,6 +349,7 @@ export async function startWebServer(options: WebServerOptions): Promise<Running
     },
     close: async () => {
       connectors.stopBridgeHelper();
+      await wechat.close().catch(() => undefined);
       for (const client of shellWss.clients) client.terminate();
       shellWss.close();
       try {
@@ -385,6 +400,7 @@ async function routeConnectorBridge(
 interface HandlerContext {
   auth: Auth;
   manager: BotManager;
+  wechat: WechatGateway;
   staticDir: string;
   publicUrl?: string;
   remote: () => { enabled: boolean; urls: string[] };
@@ -726,6 +742,52 @@ async function routeApi(
       return;
     }
     throw new HttpError(405, "METHOD_NOT_ALLOWED", "method not allowed");
+  }
+
+  // ---- 微信 iLink（个人微信私聊）通道 ----
+  if (url.pathname === "/api/wechat/status") {
+    if (method !== "GET") throw new HttpError(405, "METHOD_NOT_ALLOWED", "method not allowed");
+    sendJson(res, 200, ctx.wechat.view());
+    return;
+  }
+  if (url.pathname === "/api/wechat/config") {
+    if (method !== "POST") throw new HttpError(405, "METHOD_NOT_ALLOWED", "method not allowed");
+    const body = await readJson(req);
+    const input: { enabled?: boolean; botId?: string; attachments?: boolean } = {};
+    if (typeof body.enabled === "boolean") input.enabled = body.enabled;
+    if (typeof body.botId === "string") input.botId = body.botId;
+    if (typeof body.attachments === "boolean") input.attachments = body.attachments;
+    const result = await ctx.wechat.configure(input);
+    ctx.manager.emitHostEvent({ type: "wechat.changed", action: "configured" });
+    sendJson(res, 200, result);
+    return;
+  }
+  if (url.pathname === "/api/wechat/login") {
+    if (method !== "POST") throw new HttpError(405, "METHOD_NOT_ALLOWED", "method not allowed");
+    const qr = await ctx.wechat.startLogin();
+    ctx.manager.emitHostEvent({ type: "wechat.changed", action: "login" });
+    sendJson(res, 200, qr);
+    return;
+  }
+  if (url.pathname === "/api/wechat/login/poll") {
+    if (method !== "POST") throw new HttpError(405, "METHOD_NOT_ALLOWED", "method not allowed");
+    const body = await readJson(req);
+    if (typeof body.qrcode !== "string" || !body.qrcode) {
+      throw new HttpError(422, "INVALID_INPUT", "qrcode is required");
+    }
+    const result = await ctx.wechat.pollLogin(body.qrcode);
+    if (result.status === "confirmed") {
+      ctx.manager.emitHostEvent({ type: "wechat.changed", action: "login" });
+    }
+    sendJson(res, 200, result);
+    return;
+  }
+  if (url.pathname === "/api/wechat/logout") {
+    if (method !== "POST") throw new HttpError(405, "METHOD_NOT_ALLOWED", "method not allowed");
+    await ctx.wechat.logout();
+    ctx.manager.emitHostEvent({ type: "wechat.changed", action: "logout" });
+    sendJson(res, 200, ctx.wechat.view());
+    return;
   }
 
   if (url.pathname === "/api/remote") {
