@@ -269,6 +269,8 @@ export async function startWebServer(options: WebServerOptions): Promise<Running
   await wechat.restore().catch((error) => {
     options.logger?.({ channel: "wechat", event: "restore.failed", error: String(error) });
   });
+  // 委派回填的 Turn 不发 run/turn.end 事件，网关靠这个钩子把结果投回微信
+  manager.setBackfillDeliveryHook((botId, text, status) => wechat.deliverBackfill(botId, text, status));
 
   const staticDir =
     options.staticDir ??
@@ -349,6 +351,7 @@ export async function startWebServer(options: WebServerOptions): Promise<Running
     },
     close: async () => {
       connectors.stopBridgeHelper();
+      manager.setBackfillDeliveryHook(null);
       await wechat.close().catch(() => undefined);
       for (const client of shellWss.clients) client.terminate();
       shellWss.close();
@@ -753,10 +756,12 @@ async function routeApi(
   if (url.pathname === "/api/wechat/config") {
     if (method !== "POST") throw new HttpError(405, "METHOD_NOT_ALLOWED", "method not allowed");
     const body = await readJson(req);
-    const input: { enabled?: boolean; botId?: string; attachments?: boolean } = {};
+    const input: { enabled?: boolean; botId?: string; attachments?: boolean; splitReplies?: boolean } =
+      {};
     if (typeof body.enabled === "boolean") input.enabled = body.enabled;
     if (typeof body.botId === "string") input.botId = body.botId;
     if (typeof body.attachments === "boolean") input.attachments = body.attachments;
+    if (typeof body.splitReplies === "boolean") input.splitReplies = body.splitReplies;
     const result = await ctx.wechat.configure(input);
     ctx.manager.emitHostEvent({ type: "wechat.changed", action: "configured" });
     sendJson(res, 200, result);

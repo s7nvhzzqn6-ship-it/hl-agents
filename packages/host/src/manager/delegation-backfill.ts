@@ -43,6 +43,8 @@ export interface BackfillCtx {
   collectDelegationFiles(targetId: string, targetTurn: TurnView): Promise<TurnFileView[]>;
   appendTurnEnd(state: BackfillState, turn: TurnView): Promise<void>;
   broadcastHost(event: HostEvent): void;
+  /** 回填结果投递到外部通道（如个人微信）；仅在该 Bot 绑定了外部通道时由宿主实现 */
+  onBackfillDelivered?: (botId: string, text: string, status: string) => void;
   broadcast(state: BackfillState, make: (seq: number) => ServerEvent): void;
   metaOf(state: BackfillState): ConversationMeta;
   activeTurnOf(state: BackfillState): TurnView | null;
@@ -218,6 +220,9 @@ export function createDelegationBackfill(): DelegationBackfillBook {
         seq,
       }));
     }
+    // 外部通道（如个人微信）订阅的是 run/turn.end 事件流，回填的 Turn 不发这些事件，
+    // 单独通知它把结果投给来源用户；没有绑定通道时这是空操作。
+    ctx.onBackfillDelivered?.(pending.fromBotId, content, turn.status);
   }
 
   /**

@@ -38,6 +38,7 @@ export function WechatSection({ active }: { active?: boolean }): React.JSX.Eleme
   const [bots, setBots] = useState<BotSummary[]>([]);
   const [botId, setBotId] = useState("");
   const [attachments, setAttachments] = useState(true);
+  const [splitReplies, setSplitReplies] = useState(true);
   const [qrDataUrl, setQrDataUrl] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const [notice, setNotice] = useState<string | null>(null);
@@ -54,6 +55,7 @@ export function WechatSection({ active }: { active?: boolean }): React.JSX.Eleme
       const effectiveBot = nextStatus.botId || nextBots[0]?.id || "main";
       setBotId(effectiveBot);
       setAttachments(nextStatus.attachments);
+      setSplitReplies(nextStatus.splitReplies);
     } catch (caught) {
       setError(caught instanceof Error ? caught.message : String(caught));
     }
@@ -69,7 +71,9 @@ export function WechatSection({ active }: { active?: boolean }): React.JSX.Eleme
     };
   }, [active, load]);
 
-  async function configure(patch: Partial<{ enabled: boolean; botId: string; attachments: boolean }>) {
+  async function configure(
+    patch: Partial<{ enabled: boolean; botId: string; attachments: boolean; splitReplies: boolean }>,
+  ) {
     if (busy) return;
     setBusy(true);
     setError(null);
@@ -215,6 +219,24 @@ export function WechatSection({ active }: { active?: boolean }): React.JSX.Eleme
               const value = event.target.checked;
               setAttachments(value);
               void configure({ attachments: value });
+            }}
+            className="h-4 w-4 accent-emerald-600"
+          />
+        </label>
+
+        <label className="mb-4 flex items-center justify-between gap-3 rounded-lg bg-zinc-50 px-3 py-2.5">
+          <span>
+            <span className="font-medium">回复分段发送</span>
+            <span className="ml-2 text-[12px] text-zinc-500">按段落分多条发，不再挤成一条</span>
+          </span>
+          <input
+            type="checkbox"
+            checked={splitReplies}
+            disabled={busy}
+            onChange={(event) => {
+              const value = event.target.checked;
+              setSplitReplies(value);
+              void configure({ splitReplies: value });
             }}
             className="h-4 w-4 accent-emerald-600"
           />

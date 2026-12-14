@@ -23,6 +23,8 @@ export interface WechatSettings {
   botId: string;
   /** 是否在文本里给 Bot 附加图片/文件占位提示（默认 true） */
   attachments: boolean;
+  /** 是否把一个 Turn 的回复按段落拆成多条微信消息（默认 true） */
+  splitReplies: boolean;
 }
 
 const DEFAULT_SETTINGS: WechatSettings = {
@@ -30,7 +32,47 @@ const DEFAULT_SETTINGS: WechatSettings = {
   enabled: false,
   botId: "",
   attachments: true,
+  splitReplies: true,
 };
+
+/** 一次回复最多拆成几条：iLink 对一个上下文窗口 24 小时最多回 10 条，留余量。 */
+const MAX_REPLY_PIECES = 6;
+
+/**
+ * 把 Turn 的完整回复拆成多条微信消息：按空行分段，``` 代码块内不拆；
+ * 段数超过上限时反复合并最短的相邻段，保证不超过 MAX_REPLY_PIECES。
+ */
+export function splitReplyIntoMessages(text: string, maxPieces = MAX_REPLY_PIECES): string[] {
+  const trimmed = text.trim();
+  if (!trimmed) return [];
+  const limit = Math.max(1, maxPieces);
+  const paragraphs: string[] = [];
+  let buffer: string[] = [];
+  let inFence = false;
+  for (const line of trimmed.split("\n")) {
+    if (/^\s*```/.test(line)) inFence = !inFence;
+    if (!inFence && line.trim() === "" && buffer.length > 0) {
+      paragraphs.push(buffer.join("\n").trim());
+      buffer = [];
+    } else {
+      buffer.push(line);
+    }
+  }
+  if (buffer.length > 0) paragraphs.push(buffer.join("\n").trim());
+  while (paragraphs.length > limit) {
+    let mergeAt = 0;
+    let shortest = Infinity;
+    for (let i = 0; i < paragraphs.length - 1; i += 1) {
+      const combined = paragraphs[i].length + paragraphs[i + 1].length;
+      if (combined < shortest) {
+        shortest = combined;
+        mergeAt = i;
+      }
+    }
+    paragraphs.splice(mergeAt, 2, `${paragraphs[mergeAt]}\n\n${paragraphs[mergeAt + 1]}`);
+  }
+  return paragraphs;
+}
 
 interface PendingTurn {
   userId: string;
@@ -120,6 +162,7 @@ export class WechatGateway {
         enabled: raw.enabled === true,
         botId: typeof raw.botId === "string" ? raw.botId : "",
         attachments: raw.attachments !== false,
+        splitReplies: raw.splitReplies !== false,
       };
     } catch {
       return { ...DEFAULT_SETTINGS };
@@ -136,6 +179,7 @@ export class WechatGateway {
       enabled: this.settings.enabled,
       botId: this.effectiveBotId(),
       attachments: this.settings.attachments,
+      splitReplies: this.settings.splitReplies,
       status: this.status,
       ...(creds ? { accountId: creds.accountId, userId: creds.userId } : {}),
       ...(this.lastError ? { lastError: this.lastError } : {}),
@@ -177,12 +221,14 @@ export class WechatGateway {
     enabled?: boolean;
     botId?: string;
     attachments?: boolean;
+    splitReplies?: boolean;
   }): Promise<WechatStatusView> {
     const prevBotId = this.effectiveBotId();
     if (typeof input.enabled === "boolean") this.settings.enabled = input.enabled;
     if (typeof input.botId === "string") this.settings.botId = input.botId.trim();
     if (!this.settings.botId) this.settings.botId = this.defaultBotId;
     if (typeof input.attachments === "boolean") this.settings.attachments = input.attachments;
+    if (typeof input.splitReplies === "boolean") this.settings.splitReplies = input.splitReplies;
     await this.saveSettings();
 
     const nextBotId = this.effectiveBotId();
@@ -303,13 +349,42 @@ export class WechatGateway {
     if (!text) {
       text = status === "failed" ? "抱歉，这次处理出错了，请稍后重试。" : "（本次没有生成回复）";
     }
+    await this.sendReply(pending.userId, pending.contextToken, text, status, "reply.sent");
+  }
+
+  /** 分段发送一段文本到微信；deliver 与委托回填共用。 */
+  private async sendReply(
+    userId: string,
+    contextToken: string,
+    text: string,
+    status: string,
+    eventName: "reply.sent" | "backfill.sent",
+  ): Promise<void> {
+    const pieces = this.settings.splitReplies ? splitReplyIntoMessages(text) : [text];
     try {
-      await this.client.sendText(pending.userId, pending.contextToken, text);
-      this.log({ event: "reply.sent", chars: text.length, status });
+      for (let index = 0; index < pieces.length; index += 1) {
+        // 分片之间留一点间隔，降低微信端乱序/限流的概率
+        if (index > 0) await new Promise((resolve) => setTimeout(resolve, 250));
+        await this.client.sendText(userId, contextToken, pieces[index]);
+      }
+      this.log({ event: eventName, chars: text.length, pieces: pieces.length, status });
     } catch (error) {
       this.lastError = String(error instanceof Error ? error.message : error).slice(0, 200);
       this.log({ event: "reply.failed", error: this.lastError });
     }
+  }
+
+  /**
+   * 由 BotManager 的委派回填钩子调用：把目标 Bot 的结果投给微信绑定用户。
+   * 只处理路由到本网关 Bot 的回填；个人微信一对一，用绑定用户的 contextToken。
+   */
+  deliverBackfill(botId: string, text: string, status: string): void {
+    if (!this.settings.enabled || botId !== this.effectiveBotId()) return;
+    const creds = this.client.getCredentials();
+    const userId = creds?.userId;
+    const contextToken = userId ? this.client.contextTokenFor(userId) : undefined;
+    if (!userId || !contextToken || !text.trim()) return;
+    void this.sendReply(userId, contextToken, text.trim(), status, "backfill.sent");
   }
 
   private async onInbound(msg: WeixinMessage): Promise<void> {

@@ -491,6 +491,13 @@ export class BotManager {
   private readonly knowledgeSummaryCache = new Map<string, string>();
   /** 进行中的跨 Bot 回填。登记仍在 forward/start，完成在 Turn 结束时。 */
   private readonly delegationBackfill: DelegationBackfillBook = createDelegationBackfill();
+  /** 外部通道（如个人微信）注册的回填结果投递回调，由 server 装配 */
+  private backfillDeliveryHook: ((botId: string, text: string, status: string) => void) | null = null;
+
+  /** 注册回填结果到外部通道的投递回调；同一时刻只有一个消费者。 */
+  setBackfillDeliveryHook(hook: ((botId: string, text: string, status: string) => void) | null): void {
+    this.backfillDeliveryHook = hook;
+  }
   /** 工具发起的 Bot 间委派边（防 A→B→A 死锁） */
   private readonly activeDelegations = new Set<string>();
   /** destructive 工具待审批请求 */
@@ -2307,6 +2314,7 @@ export class BotManager {
       collectDelegationFiles: (targetId, turn) => this.collectDelegationFiles(targetId, turn),
       appendTurnEnd: (state, turn) => this.appendTurnEnd(state as ConversationState, turn),
       broadcastHost: (event) => this.broadcastHost(event),
+      onBackfillDelivered: (botId, text, status) => this.backfillDeliveryHook?.(botId, text, status),
       broadcast: (state, make) => this.broadcast(state as ConversationState, make),
       metaOf: (state) => this.metaOf(state as ConversationState),
       activeTurnOf: (state) => this.activeTurnOf(state as ConversationState),

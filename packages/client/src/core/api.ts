@@ -911,6 +911,7 @@ export const api = {
     enabled?: boolean;
     botId?: string;
     attachments?: boolean;
+    splitReplies?: boolean;
   }): Promise<WechatStatusView> =>
     request<WechatStatusView>("/api/wechat/config", {
       method: "POST",

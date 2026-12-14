@@ -1108,6 +1108,8 @@ export interface WechatStatusView {
   enabled: boolean;
   botId: string;
   attachments: boolean;
+  /** 是否把一个 Turn 的回复按段落拆成多条消息 */
+  splitReplies: boolean;
   status: WechatStateStatus;
   botName?: string;
   accountId?: string;
