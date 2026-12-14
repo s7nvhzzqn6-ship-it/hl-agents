@@ -32,6 +32,11 @@ export function TerminalPanel({ botId }: { botId: string }) {
   const connect = useCallback(() => {
     const term = termRef.current;
     if (!term || closingRef.current) return;
+    // 只有一个待触发的重连：清掉旧的，避免多次 onclose 堆积出多个连接
+    if (reconnectTimerRef.current) {
+      clearTimeout(reconnectTimerRef.current);
+      reconnectTimerRef.current = null;
+    }
     const protocol = window.location.protocol === "https:" ? "wss:" : "ws:";
     const url =
       protocol +
@@ -84,9 +89,10 @@ export function TerminalPanel({ botId }: { botId: string }) {
     };
 
     ws.onclose = () => {
-      if (wsRef.current === ws) wsRef.current = null;
+      // 已被更新连接取代 / 组件正在卸载：不要重连，避免连接到旧会话或堆积连接
+      if (wsRef.current !== ws || closingRef.current) return;
+      wsRef.current = null;
       readyRef.current = false;
-      if (closingRef.current) return;
       reconnectTimerRef.current = setTimeout(connect, RECONNECT_DELAY_MS);
     };
     ws.onerror = () => {
@@ -174,7 +180,10 @@ export function TerminalPanel({ botId }: { botId: string }) {
 
     return () => {
       closingRef.current = true;
-      if (reconnectTimerRef.current) clearTimeout(reconnectTimerRef.current);
+      if (reconnectTimerRef.current) {
+        clearTimeout(reconnectTimerRef.current);
+        reconnectTimerRef.current = null;
+      }
       const ws = wsRef.current;
       if (ws) {
         ws.onclose = null;

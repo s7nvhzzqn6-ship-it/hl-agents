@@ -67,6 +67,23 @@ interface Ctx {
 }
 
 const sessions = new Map<string, ShellSession>();
+/** 每个 bot 的会话创建/重建串行锁，避免并发 attach/restart 造出多个 PTY 进程 */
+const sessionLocks = new Map<string, Promise<unknown>>();
+
+/** 同一 bot 的会话变更串行执行；前一个失败也不阻断后一个 */
+function withSessionLock<T>(botId: string, task: () => Promise<T>): Promise<T> {
+  const prev = sessionLocks.get(botId) ?? Promise.resolve();
+  const run = prev.then(task, task);
+  const settled = run.then(
+    () => undefined,
+    () => undefined,
+  );
+  sessionLocks.set(botId, settled);
+  void settled.then(() => {
+    if (sessionLocks.get(botId) === settled) sessionLocks.delete(botId);
+  });
+  return run;
+}
 
 /** 动态加载 node-pty；加载失败返回 null，由调用方降级 */
 async function loadPty(): Promise<PtyModule | null> {
@@ -387,19 +404,54 @@ export const shellApi = {
   /**
    * 打开（或复用）会话并注册一个订阅者；返回会话视图与回放。
    * 供 WS upgrade 处理调用：先注册订阅者，再返回回放，避免这之间的输出丢失。
+   * 会话创建走串行锁，避免同一 bot 并发 attach 造出多个 PTY。
    */
-  async attachShell(
+  attachShell(
     this: Ctx,
     botId: string,
     cols: number,
     rows: number,
     subscriber: (message: ShellServerMessage) => void,
   ): Promise<ShellSessionView> {
-    let session = sessions.get(botId);
-    if (!session?.alive) session = await createSession(this, botId, cols, rows);
-    else if (cols && rows) session.resize(cols, rows);
-    session.subscribers.add(subscriber);
-    return { ...session.view };
+    return withSessionLock(botId, async () => {
+      let session = sessions.get(botId);
+      if (!session?.alive) session = await createSession(this, botId, cols, rows);
+      else if (cols && rows) session.resize(cols, rows);
+      session.subscribers.add(subscriber);
+      return { ...session.view };
+    });
+  },
+
+  /**
+   * 重建会话：把当前所有订阅者迁移到新会话，并给每个订阅者发 opened。
+   * 用串行锁与 attach 互斥，避免并发重建泄漏 PTY；旧进程 kill 时 alive=false，
+   * 其 onExit 不会广播 exited，因此其他订阅者不会看到误报的"进程退出"。
+   */
+  restartShell(
+    this: Ctx,
+    botId: string,
+    cols: number,
+    rows: number,
+  ): Promise<void> {
+    return withSessionLock(botId, async () => {
+      const old = sessions.get(botId);
+      const subscribers = old ? [...old.subscribers] : [];
+      if (old) {
+        old.kill();
+        sessions.delete(botId);
+      }
+      const fresh = await createSession(this, botId, cols, rows);
+      for (const subscriber of subscribers) fresh.subscribers.add(subscriber);
+      const view = { ...fresh.view };
+      const replay = fresh.replay;
+      for (const subscriber of subscribers) {
+        try {
+          subscriber({ type: "opened", session: view, replay });
+        } catch {
+          fresh.subscribers.delete(subscriber);
+        }
+      }
+    });
   },
 
   /** 取消订阅（WS 断开时调用）；不销毁会话 */
@@ -424,7 +476,7 @@ export const shellApi = {
     session.resize(safeCols, safeRows);
   },
 
-  /** 结束会话（restart 按钮 / 清理） */
+  /** 结束会话（清理用） */
   closeShell(this: Ctx, botId: string): void {
     const session = sessions.get(botId);
     if (session) {

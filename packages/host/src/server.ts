@@ -2155,9 +2155,7 @@ async function runShellSocket(
     }
     send(message);
   };
-  /** 建立会话并发 opened；restart 时先销毁旧会话再复用同一订阅者 */
-  const establish = async (restart: boolean): Promise<boolean> => {
-    if (restart) manager.closeShell(botId);
+  const establish = async (): Promise<boolean> => {
     opened = false;
     pending.length = 0;
     try {
@@ -2174,11 +2172,13 @@ async function runShellSocket(
     }
   };
 
-  if (!(await establish(false))) {
+  if (!(await establish())) {
     ws.close();
     return;
   }
 
+  // restart 由会话层广播 opened 给所有订阅者；此标志用于重建期间挡掉本连接的输入。
+  // 每个 bot 的重建在会话层串行，多订阅者同时点 restart 只会重建一次。
   let restarting = false;
   ws.on("message", (raw) => {
     let message: import("@hl/protocol").ShellClientMessage;
@@ -2190,12 +2190,14 @@ async function runShellSocket(
     if (message.type === "restart") {
       if (restarting) return;
       restarting = true;
-      void establish(true).finally(() => {
+      void manager.restartShell(botId, cols, rows).catch((error) => {
+        send({ type: "error", message: error instanceof Error ? error.message : String(error) });
+      }).finally(() => {
         restarting = false;
       });
       return;
     }
-    if (!opened) return;
+    if (!opened || restarting) return;
     try {
       if (message.type === "data") manager.writeShell(botId, message.data);
       else if (message.type === "resize") manager.resizeShell(botId, message.cols, message.rows);
