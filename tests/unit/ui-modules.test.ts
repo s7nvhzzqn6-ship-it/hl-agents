@@ -369,17 +369,33 @@ test("ui proactive model: 校验与后端归一化规则一致", () => {
   assert.equal(normalizeModelDraft("deep\rseek"), null);
 });
 
-test("错误显示：上游原始错误不进对话正文，错误码映射为中文", () => {
+test("错误显示：所有错误码都有中文文案，上游原始错误不进对话正文", () => {
   const raw = 'DeepSeek 400: {"error":{"message":"litellm.BadRequestError: insufficient tool messages"}}';
   const shown = userFacingError("PROVIDER_ERROR", raw);
   assert.ok(!shown.includes("400"), "不应回显上游状态码");
   assert.ok(!shown.includes("{"), "不应回显 JSON 原文");
   assert.match(shown, /模型服务/);
-  // 其他错误码保留原文，避免掩盖可排查的信息
+
+  // 所有已知错误码都换成中文，对话正文不再出现裸英文码
+  for (const code of [
+    "TOOL_BUDGET",
+    "MAX_STEPS",
+    "ABORTED",
+    "DELEGATE_FAILED",
+    "TURN_BUSY",
+    "VAULT_NOT_FOUND",
+    "MCP_TOOL_ERROR",
+  ]) {
+    const label = errorLabel(code);
+    assert.ok(!/^[A-Z_]+$/.test(label), `${code} 应有中文文案，实际为 ${label}`);
+    assert.match(userFacingError(code, "some raw reason"), new RegExp(label));
+  }
+  // 具体原因仍附上，便于定位
   assert.equal(
     userFacingError("TOOL_BUDGET", "tool call budget exceeded"),
-    "tool call budget exceeded",
+    "工具调用次数超限：tool call budget exceeded",
   );
-  assert.equal(errorLabel("PROVIDER_ERROR"), "模型服务异常");
-  assert.equal(errorLabel("TOOL_BUDGET"), "TOOL_BUDGET");
+  // 未知码保留原码，便于反馈与排查
+  assert.equal(errorLabel("SOME_FUTURE_CODE"), "执行失败（SOME_FUTURE_CODE）");
+  assert.equal(userFacingError("SOME_FUTURE_CODE", ""), "执行失败");
 });

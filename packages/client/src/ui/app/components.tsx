@@ -1827,8 +1827,8 @@ export function TurnDetailsDialog({
                         {toolStateLabel(tool.state)}
                       </span>
                       {tool.errorCode ? (
-                        <span className="font-mono text-[12px] text-rose-600">
-                          {tool.errorCode}
+                        <span className="text-[12px] text-rose-600">
+                          {errorLabel(tool.errorCode)}
                         </span>
                       ) : null}
                     </div>

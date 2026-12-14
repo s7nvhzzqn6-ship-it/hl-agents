@@ -8,6 +8,7 @@ import type {
   StartTurnResult,
   TurnView,
 } from "@hl/protocol";
+import { errorLabelOf } from "@hl/protocol";
 import { redactKeyword, redactSecrets } from "@hl/harness";
 import { messagesChars } from "../compact.ts";
 import type { RetrievalCache } from "../context-cache.ts";
@@ -113,15 +114,18 @@ interface Ctx {
 }
 
 /**
- * 上游错误原文常含整段 JSON、网关路径与供应商内部细节，直接显示在对话里
- * 既读不懂，也容易被误当成 Bot 自己的话。这里只给一句人话；完整原文仍由
- * failureContextNote 写进历史、由事件日志保留，排查信息不丢。
+ * 把错误变成对话正文里的一句人话。所有错误码都换成中文标签，裸英文码不再直接显示；
+ * 上游原文（尤其 provider 的整段 JSON、网关路径）不进正文，只由 failureContextNote
+ * 写进历史、由事件日志保留，排查信息不丢。
  */
 export function userFacingError(code: string, message: string): string {
+  const label = errorLabelOf(code) || "执行失败";
   if (code === "PROVIDER_ERROR") {
-    return "模型服务暂时无法响应，请重试；若反复出现，请检查模型配置或稍后再试。";
+    return `${label}：模型服务暂时无法响应，请重试；若反复出现，请检查模型配置或稍后再试。`;
   }
-  return message;
+  // 具体原因由上游给出时附上；内容审核有专门的处置文案，这里不重复原因。
+  const detail = message.trim();
+  return code === "CONTENT_BLOCKED" || !detail ? label : `${label}：${detail}`;
 }
 
 /** 失败轮次的工具摘要：只保留次数和最后一步，避免把 33 条记录全量塞回上下文 */
@@ -374,14 +378,12 @@ async function failTurn(
     const shown = userFacingError(code, safeMessage);
     turn.assistant.content =
       code === "CONTENT_BLOCKED"
-        ? `本轮未完成：${code}（${shown}）\n\n${
+        ? `本轮未完成：${shown}\n\n${
             blockedKeyword
               ? "命中的词已从会话历史中清除，下一轮不会再发送，直接换其他措辞继续即可。"
               : "已移除本轮原话；若后续仍被拦截，请新开一个会话。"
           }`
-        : code === "PROVIDER_ERROR"
-          ? `本轮未完成：${shown}`
-          : `本轮未完成：${code}（${shown}）`;
+        : `本轮未完成：${shown}`;
   }
   state.record.messages = keptMessages;
   state.runtime.restoreMessages(keptMessages);

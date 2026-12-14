@@ -1,4 +1,4 @@
-import { PLAN_TOOL_NAME } from "@hl/protocol";
+import { errorLabelOf, PLAN_TOOL_NAME } from "@hl/protocol";
 
 export const TOOL_LABELS_CLIENT: Record<string, string> = {
   read: "读取文件",
@@ -98,8 +98,10 @@ export function toolStateLabel(state: string): string {
   return TOOL_STATE_LABELS[state] ?? state;
 }
 
-/** 上游协议错误码对用户无意义，界面统一换成可读文案；其余错误码保持原样便于排查。 */
+/**
+ * 错误码换成中文文案；未收录的码降级为「执行失败（原码）」，既不显示裸英文码，
+ * 也保留原码便于反馈与排查。宿主与前端共用 @hl/protocol 的同一份映射。
+ */
 export function errorLabel(code: string): string {
-  if (code === "PROVIDER_ERROR") return "模型服务异常";
-  return code;
+  return errorLabelOf(code) || `执行失败（${code}）`;
 }

@@ -6,6 +6,7 @@ import type {
   LearningView,
 } from "@hl/protocol";
 import { Toggle } from "../dialog-shell.tsx";
+import { errorLabel } from "./tool-labels.ts";
 
 function formatAt(value: string): string {
   const numeric = /^\d+$/.test(value) ? Number(value) : null;
@@ -468,7 +469,8 @@ export function LearningTab({
                   <div className="mt-2 space-y-1">
                     {trace.tools.map((tool, index) => (
                       <div key={index} className="text-[11.5px] text-zinc-600">
-                        {tool.state} · {tool.name} · {tool.summary ?? tool.errorCode ?? "-"}
+                        {tool.state} · {tool.name} ·{" "}
+                        {tool.errorCode ? errorLabel(tool.errorCode) : (tool.summary ?? "-")}
                       </div>
                     ))}
                   </div>

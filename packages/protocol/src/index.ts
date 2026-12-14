@@ -274,6 +274,69 @@ function toolDataLabel(key: string): string {
   return TOOL_DATA_LABELS[key] ?? key.replace(/[_-]+/g, " ").replace(/\b\w/g, (c) => c.toUpperCase());
 }
 
+/**
+ * 运行期错误码的中文显示文案。宿主与前端共用同一份，保证对话正文和界面角标说法一致。
+ * key 是实际 emit 过的错误码；未收录的码返回空串，由调用方决定兜底（保留原码便于排查）。
+ */
+export const ERROR_LABELS: Record<string, string> = {
+  // 模型 / 回合级
+  PROVIDER_ERROR: "模型服务异常",
+  CONTENT_BLOCKED: "内容未通过安全审核",
+  ABORTED: "已中止",
+  INTERNAL: "内部错误",
+  START_FAILED: "启动失败",
+  FORWARD_FAILED: "委派转发失败",
+  TIMEOUT: "执行超时",
+  MAX_STEPS: "执行步数超限",
+  TOOL_BUDGET: "工具调用次数超限",
+  RATE_LIMITED: "请求过于频繁",
+  HOST_CLOSING: "服务正在关闭",
+  HOST_RESTARTED: "服务已重启",
+  INVALID_INPUT: "输入无效",
+  INVALID_ARGS: "参数无效",
+  TURN_BUSY: "目标正忙",
+  TURN_FAILED: "上一轮失败",
+  TURN_INTERRUPTED: "上一轮被中断",
+  TURN_NOT_FOUND: "任务不存在",
+  TURN_NOT_REPLAYABLE: "该任务不可重跑",
+  TURN_CLIENT_ID_CONFLICT: "请求重复",
+  COMPACT_BUSY: "正在执行，暂不能压缩",
+  STEER_ATTACHMENTS_UNSUPPORTED: "执行中暂不支持附件",
+  EXIT_NONZERO: "命令执行失败",
+  HTTP_STATUS: "网络请求失败",
+  HTTP_REDIRECT: "请求被重定向",
+  EMPTY_OUTPUT: "没有输出",
+  // 工具 / 协作
+  DELEGATE_FAILED: "委派失败",
+  NOTIFY_FAILED: "通知发送失败",
+  TOOL_DENIED: "工具调用被拒绝",
+  UNKNOWN_TOOL: "未知工具",
+  NOT_FOUND: "未找到",
+  NO_STATE: "会话状态不可用",
+  EMPTY_PLAN: "没有待记录的内容",
+  INVALID_CONTEXT_PLAN: "上下文计划无效",
+  ADMIN_ERROR: "管理操作失败",
+  DOWNLOAD_LINK_FAILED: "下载链接生成失败",
+  KNOWLEDGE_FAILED: "知识库操作失败",
+  MCP_ERROR: "MCP 调用失败",
+  MCP_TOOL_ERROR: "MCP 工具执行失败",
+  SKILL_AUTHOR_FAILED: "技能操作失败",
+  SKILL_NOT_FOUND: "技能不存在",
+  AUTH_REQUIRED: "需要认证",
+  CONNECTOR_CALL_FAILED: "连接器调用失败",
+  CONNECTOR_DISABLED: "连接器已禁用",
+  CONNECTOR_NOT_FOUND: "连接器不存在",
+  VAULT_DECRYPT_FAILED: "凭据解密失败",
+  VAULT_FORBIDDEN: "无权访问凭据",
+  VAULT_HOST_FORBIDDEN: "目标主机未获授权",
+  VAULT_NOT_FOUND: "凭据不存在",
+};
+
+/** 把错误码换成中文文案；未知码返回空串，让调用方保留原码便于排查。 */
+export function errorLabelOf(code: string): string {
+  return ERROR_LABELS[code] ?? "";
+}
+
 function toolDataText(value: unknown): string {
   if (value === null || value === undefined) return "—";
   if (typeof value === "string") return value.trim().slice(0, TOOL_DATA_MAX_CELL_CHARS) || "—";
