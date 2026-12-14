@@ -121,7 +121,12 @@ export function GlobalSettingsDialog({
   const [mBaseUrl, setMBaseUrl] = useState("https://api.deepseek.com");
   const [mSupportsImages, setMSupportsImages] = useState(false);
   const [mInputPrice, setMInputPrice] = useState("");
+  const [mCachePrice, setMCachePrice] = useState("");
   const [mOutputPrice, setMOutputPrice] = useState("");
+  const [mPeakEnabled, setMPeakEnabled] = useState(false);
+  const [mPeakInputPrice, setMPeakInputPrice] = useState("");
+  const [mPeakCachePrice, setMPeakCachePrice] = useState("");
+  const [mPeakOutputPrice, setMPeakOutputPrice] = useState("");
   const [mApiKey, setMApiKey] = useState("");
   const [mTesting, setMTesting] = useState(false);
   const [mTestResult, setMTestResult] = useState<{ ok: boolean; message: string } | null>(null);
@@ -352,7 +357,12 @@ export function GlobalSettingsDialog({
     setMBaseUrl("https://api.deepseek.com");
     setMSupportsImages(providerSupportsImages("deepseek"));
     setMInputPrice("");
+    setMCachePrice("");
     setMOutputPrice("");
+    setMPeakEnabled(false);
+    setMPeakInputPrice("");
+    setMPeakCachePrice("");
+    setMPeakOutputPrice("");
     setMApiKey("");
     setMTestResult(null);
   }
@@ -365,7 +375,12 @@ export function GlobalSettingsDialog({
     setMBaseUrl(entry.baseUrl);
     setMSupportsImages(entry.supportsImages);
     setMInputPrice(entry.pricing ? String(entry.pricing.inputPerMillion) : "");
+    setMCachePrice(entry.pricing?.cacheReadPerMillion !== undefined ? String(entry.pricing.cacheReadPerMillion) : "");
     setMOutputPrice(entry.pricing ? String(entry.pricing.outputPerMillion) : "");
+    setMPeakEnabled(Boolean(entry.pricing?.peak));
+    setMPeakInputPrice(entry.pricing?.peak ? String(entry.pricing.peak.inputPerMillion) : "");
+    setMPeakCachePrice(entry.pricing?.peak?.cacheReadPerMillion !== undefined ? String(entry.pricing.peak.cacheReadPerMillion) : "");
+    setMPeakOutputPrice(entry.pricing?.peak ? String(entry.pricing.peak.outputPerMillion) : "");
     setMApiKey("");
     setMTestResult(null);
     setError(null);
@@ -428,24 +443,44 @@ export function GlobalSettingsDialog({
     }
     const inputPrice = mInputPrice.trim();
     const outputPrice = mOutputPrice.trim();
+    const cachePrice = mCachePrice.trim();
     if (Boolean(inputPrice) !== Boolean(outputPrice)) {
       setError("输入与输出单价需要同时填写，或都留空");
       return;
     }
-    let pricing: { inputPerMillion: number; outputPerMillion: number } | undefined;
-    if (inputPrice && outputPrice) {
-      const inputValue = Number(inputPrice);
-      const outputValue = Number(outputPrice);
-      if (
-        !Number.isFinite(inputValue) ||
-        !Number.isFinite(outputValue) ||
-        inputValue < 0 ||
-        outputValue < 0
-      ) {
-        setError("单价需要是非负数字（每百万 token）");
-        return;
+    const readPrice = (raw: string, label: string): number | undefined => {
+      if (!raw) return undefined;
+      const value = Number(raw);
+      if (!Number.isFinite(value) || value < 0) {
+        throw new Error(label + "需要是非负数字（每百万 token）");
       }
-      pricing = { inputPerMillion: inputValue, outputPerMillion: outputValue };
+      return value;
+    };
+    let pricing: import("@hl/protocol").UsagePricing | undefined;
+    try {
+      if (inputPrice && outputPrice) {
+        pricing = {
+          inputPerMillion: readPrice(inputPrice, "输入单价")!,
+          outputPerMillion: readPrice(outputPrice, "输出单价")!,
+          ...(cachePrice ? { cacheReadPerMillion: readPrice(cachePrice, "缓存命中单价")! } : {}),
+        };
+        if (mPeakEnabled) {
+          const peakInput = mPeakInputPrice.trim();
+          const peakOutput = mPeakOutputPrice.trim();
+          if (!peakInput || !peakOutput) {
+            throw new Error("已开启高峰时段，请填写高峰的输入与输出单价");
+          }
+          const peakCache = mPeakCachePrice.trim();
+          pricing.peak = {
+            inputPerMillion: readPrice(peakInput, "高峰输入单价")!,
+            outputPerMillion: readPrice(peakOutput, "高峰输出单价")!,
+            ...(peakCache ? { cacheReadPerMillion: readPrice(peakCache, "高峰缓存命中单价")! } : {}),
+          };
+        }
+      }
+    } catch (caught) {
+      setError(caught instanceof Error ? caught.message : String(caught));
+      return;
     }
     const entry = {
       name,
@@ -1509,6 +1544,18 @@ export function GlobalSettingsDialog({
               </label>
 
               <label className="block">
+                <span className="text-[12px] text-zinc-500">缓存命中单价（每百万 token）</span>
+                <input
+                  value={mCachePrice}
+                  onChange={(event) => setMCachePrice(event.target.value)}
+                  inputMode="decimal"
+                  placeholder="留空则按输入单价计"
+                  aria-label="缓存命中单价"
+                  className="mt-1 h-9 w-full rounded-lg border border-black/[0.08] bg-white px-2.5 font-mono text-[13px] text-zinc-900 placeholder:text-zinc-400 focus:border-black/[0.18] focus:outline-none"
+                />
+              </label>
+
+              <label className="block">
                 <span className="text-[12px] text-zinc-500">输出单价（每百万 token）</span>
                 <input
                   value={mOutputPrice}
@@ -1519,6 +1566,57 @@ export function GlobalSettingsDialog({
                   className="mt-1 h-9 w-full rounded-lg border border-black/[0.08] bg-white px-2.5 font-mono text-[13px] text-zinc-900 placeholder:text-zinc-400 focus:border-black/[0.18] focus:outline-none"
                 />
               </label>
+
+              <div className="sm:col-span-2 rounded-lg border border-black/[0.08] px-3 py-2.5">
+                <label className="flex items-start gap-2">
+                  <input
+                    type="checkbox"
+                    className="mt-0.5"
+                    checked={mPeakEnabled}
+                    onChange={(event) => setMPeakEnabled(event.target.checked)}
+                    aria-label="启用高峰时段单价"
+                  />
+                  <span className="text-[12px] leading-4 text-zinc-600">
+                    <span className="block text-[12px] text-zinc-800">高峰时段使用不同单价</span>
+                    按调用时间自动选档：北京时间工作日 9:00-12:00、14:00-18:00 为高峰，其余为空闲。DeepSeek 高峰价通常为空闲价的两倍。
+                  </span>
+                </label>
+                {mPeakEnabled ? (
+                  <div className="mt-3 grid grid-cols-1 gap-3 sm:grid-cols-3">
+                    <label className="block">
+                      <span className="text-[12px] text-zinc-500">高峰输入单价</span>
+                      <input
+                        value={mPeakInputPrice}
+                        onChange={(event) => setMPeakInputPrice(event.target.value)}
+                        inputMode="decimal"
+                        aria-label="高峰输入单价"
+                        className="mt-1 h-9 w-full rounded-lg border border-black/[0.08] bg-white px-2.5 font-mono text-[13px] text-zinc-900 placeholder:text-zinc-400 focus:border-black/[0.18] focus:outline-none"
+                      />
+                    </label>
+                    <label className="block">
+                      <span className="text-[12px] text-zinc-500">高峰缓存命中单价</span>
+                      <input
+                        value={mPeakCachePrice}
+                        onChange={(event) => setMPeakCachePrice(event.target.value)}
+                        inputMode="decimal"
+                        placeholder="留空同高峰输入价"
+                        aria-label="高峰缓存命中单价"
+                        className="mt-1 h-9 w-full rounded-lg border border-black/[0.08] bg-white px-2.5 font-mono text-[13px] text-zinc-900 placeholder:text-zinc-400 focus:border-black/[0.18] focus:outline-none"
+                      />
+                    </label>
+                    <label className="block">
+                      <span className="text-[12px] text-zinc-500">高峰输出单价</span>
+                      <input
+                        value={mPeakOutputPrice}
+                        onChange={(event) => setMPeakOutputPrice(event.target.value)}
+                        inputMode="decimal"
+                        aria-label="高峰输出单价"
+                        className="mt-1 h-9 w-full rounded-lg border border-black/[0.08] bg-white px-2.5 font-mono text-[13px] text-zinc-900 placeholder:text-zinc-400 focus:border-black/[0.18] focus:outline-none"
+                      />
+                    </label>
+                  </div>
+                ) : null}
+              </div>
 
               <label className="flex items-start gap-2 rounded-lg border border-black/[0.08] px-3 py-2 sm:col-span-2">
                 <input

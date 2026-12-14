@@ -1,7 +1,14 @@
 import { appendFile, mkdir, readFile } from "node:fs/promises";
 import path from "node:path";
 import type { Usage } from "@hl/ai";
-import type { ContextUsageView, UsageBreakdownView, UsageDayView, UsageView } from "@hl/protocol";
+import type {
+  ContextUsageView,
+  UsageBreakdownView,
+  UsageDayView,
+  UsagePricing,
+  UsageView,
+} from "@hl/protocol";
+export type { UsagePricing } from "@hl/protocol";
 
 /** 用量来源：前台回合、复盘、主动思考 */
 export type UsageSource = "turn" | "reflect" | "proactive";
@@ -14,12 +21,8 @@ export interface UsageRecordInput {
   inputTokens: number;
   outputTokens: number;
   cacheReadTokens?: number;
-}
-
-/** 每百万 token 单价；币种由用户填写，看板只做同币种累加 */
-export interface UsagePricing {
-  inputPerMillion: number;
-  outputPerMillion: number;
+  /** 供应商报告的未命中输入 token；优先于 input-cacheRead 推导 */
+  promptCacheMissTokens?: number;
 }
 
 type StoredUsage = UsageRecordInput;
@@ -56,16 +59,60 @@ function finite(value: unknown): number {
   return typeof value === "number" && Number.isFinite(value) && value > 0 ? value : 0;
 }
 
-/** 单轮费用估算：未配置单价返回 null，不把 0 当成免费。 */
-export function costOf(
+/**
+ * DeepSeek 高峰时段：北京时间周一至周五 9:00-12:00、14:00-18:00（不含法定节假日）。
+ * 法定节假日无法在本地可靠判断，这里按工作日时段估算；其余为空闲时段。
+ * 用 at（毫秒时间戳）转换到北京时间后判断，避免依赖运行机器的时区。
+ */
+export function isPeakHour(at: number): boolean {
+  const d = new Date(at + 8 * 60 * 60 * 1000);
+  const day = d.getUTCDay();
+  if (day === 0 || day === 6) return false;
+  const hour = d.getUTCHours() + d.getUTCMinutes() / 60;
+  return (hour >= 9 && hour < 12) || (hour >= 14 && hour < 18);
+}
+
+/** 按输入/输出 token 与单价档计算费用（单位：填写的币种）。 */
+function tierCost(
   inputTokens: number,
   outputTokens: number,
-  pricing?: UsagePricing,
-): number | null {
-  if (!pricing) return null;
+  cacheReadTokens: number,
+  cacheMissTokens: number,
+  tier: UsagePricing,
+): number {
+  const readPrice = tier.cacheReadPerMillion ?? tier.inputPerMillion;
   return (
-    (inputTokens * pricing.inputPerMillion + outputTokens * pricing.outputPerMillion) / 1_000_000
+    (cacheMissTokens * tier.inputPerMillion +
+      cacheReadTokens * readPrice +
+      outputTokens * tier.outputPerMillion) /
+    1_000_000
   );
+}
+
+/**
+ * 单轮费用估算：未配置单价返回 null，不把 0 当成免费。
+ * 命中部分按命中价计（缺省回落到未命中价）；填了 peak 档时按 at 自动选高峰/空闲价。
+ */
+export function costOf(input: {
+  inputTokens: number;
+  outputTokens: number;
+  cacheReadTokens?: number;
+  promptCacheMissTokens?: number;
+  at?: number;
+  pricing?: UsagePricing;
+}): number | null {
+  const { inputTokens, outputTokens, pricing } = input;
+  if (!pricing) return null;
+  const cacheRead = Math.min(finite(input.cacheReadTokens), finite(input.inputTokens));
+  // 优先使用供应商直接报告的未命中数；否则用总量减去命中数推导。
+  const reportedMiss = finite(input.promptCacheMissTokens);
+  const cacheMiss = reportedMiss > 0
+    ? Math.min(reportedMiss, Math.max(0, inputTokens - cacheRead))
+    : Math.max(0, inputTokens - cacheRead);
+  const tier = pricing.peak && input.at !== undefined && isPeakHour(input.at)
+    ? pricing.peak
+    : pricing;
+  return tierCost(inputTokens, outputTokens, cacheRead, cacheMiss, tier);
 }
 
 function groupDigits(value: number): string {
@@ -95,6 +142,8 @@ export function formatTurnMeter(input: {
   context: Pick<ContextUsageView, "used" | "limit" | "ratio">;
   pricing?: UsagePricing;
   lastTurnMs?: number;
+  /** 调用时间；用于按高峰/空闲档估算费用 */
+  at?: number;
 }): string {
   const { usage, context } = input;
   const parts = [
@@ -105,7 +154,14 @@ export function formatTurnMeter(input: {
   if (usage.cacheReadTokens !== undefined) {
     parts.push(`缓存命中 ${groupDigits(usage.cacheReadTokens)}`);
   }
-  const cost = costOf(usage.inputTokens, usage.outputTokens, input.pricing);
+  const cost = costOf({
+    inputTokens: usage.inputTokens,
+    outputTokens: usage.outputTokens,
+    cacheReadTokens: usage.cacheReadTokens,
+    promptCacheMissTokens: usage.promptCacheMissTokens,
+    ...(input.at !== undefined ? { at: input.at } : {}),
+    pricing: input.pricing,
+  });
   parts.push(cost === null ? "费用 未配置单价" : `费用约 ${cost.toFixed(4)}`);
   if (input.lastTurnMs !== undefined) {
     parts.push(`上轮耗时 ${compactDuration(input.lastTurnMs)}`);
@@ -135,6 +191,9 @@ function parseLine(line: string): StoredUsage | null {
       ...(raw.cacheReadTokens === undefined
         ? {}
         : { cacheReadTokens: finite(raw.cacheReadTokens) }),
+      ...(raw.promptCacheMissTokens === undefined
+        ? {}
+        : { promptCacheMissTokens: finite(raw.promptCacheMissTokens) }),
     };
   } catch {
     return null;
@@ -168,6 +227,7 @@ export class UsageStore {
     const inputTokens = Math.max(0, Math.floor(input.inputTokens || 0));
     const outputTokens = Math.max(0, Math.floor(input.outputTokens || 0));
     const cacheReadTokens = Math.max(0, Math.floor(input.cacheReadTokens || 0));
+    const promptCacheMissTokens = Math.max(0, Math.floor(input.promptCacheMissTokens || 0));
     if (!botId || inputTokens + outputTokens === 0) return Promise.resolve();
     const line = JSON.stringify({
       at,
@@ -177,6 +237,7 @@ export class UsageStore {
       inputTokens,
       outputTokens,
       ...(cacheReadTokens > 0 ? { cacheReadTokens } : {}),
+      ...(promptCacheMissTokens > 0 ? { promptCacheMissTokens } : {}),
     });
     this.chain = this.chain
       .then(async () => {
@@ -280,7 +341,14 @@ export class UsageStore {
       const day = dayMap.get(dayKey(record.at));
       if (!day) continue;
       const pricing = prices[record.model];
-      const cost = costOf(record.inputTokens, record.outputTokens, pricing);
+      const cost = costOf({
+        inputTokens: record.inputTokens,
+        outputTokens: record.outputTokens,
+        cacheReadTokens: record.cacheReadTokens,
+        promptCacheMissTokens: record.promptCacheMissTokens,
+        at: record.at,
+        pricing,
+      });
       if (cost === null && total > 0) unpriced.add(record.model);
 
       day.inputTokens += record.inputTokens;

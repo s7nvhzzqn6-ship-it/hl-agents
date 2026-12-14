@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import { mkdtemp, readFile, rm } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
-import { formatTurnMeter, UsageStore } from "@hl/host";
+import { costOf, formatTurnMeter, isPeakHour, UsageStore } from "@hl/host";
 
 test("usage store aggregates by day, model and bot with optional pricing", async () => {
   const root = await mkdtemp(path.join(os.tmpdir(), "hl-usage-"));
@@ -146,4 +146,46 @@ test("usage store ignores corrupt lines and empty ranges", async () => {
   } finally {
     await rm(root, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 });
   }
+});
+
+
+test("costOf prices cache hits separately and selects peak tier by call time", () => {
+  // 北京时间 2026-01-12 10:00 周一 = 高峰；01:00 = 空闲
+  const peakAt = new Date("2026-01-12T02:00:00Z").getTime();
+  const offAt = new Date("2026-01-12T17:00:00Z").getTime();
+  assert.equal(isPeakHour(peakAt), true);
+  assert.equal(isPeakHour(offAt), false);
+  // 周末不算高峰
+  assert.equal(isPeakHour(new Date("2026-01-11T02:00:00Z").getTime()), false);
+
+  const pricing = {
+    inputPerMillion: 1,
+    cacheReadPerMillion: 0.02,
+    outputPerMillion: 4,
+    peak: { inputPerMillion: 2, cacheReadPerMillion: 0.04, outputPerMillion: 8 },
+  };
+  // 输入 1000，其中命中 800、未命中 200，输出 100
+  const base = { inputTokens: 1000, outputTokens: 100, cacheReadTokens: 800 };
+  // 空闲：200×1 + 800×0.02 + 100×4 = 616 / 1e6
+  const off = costOf({ ...base, at: offAt, pricing })!;
+  assert.ok(Math.abs(off - 0.000616) < 1e-12, "空闲档=" + off);
+  // 高峰：200×2 + 800×0.04 + 100×8 = 1232 / 1e6
+  const peak = costOf({ ...base, at: peakAt, pricing })!;
+  assert.ok(Math.abs(peak - 0.001232) < 1e-12, "高峰档=" + peak);
+
+  // 供应商直接报告的未命中数优先
+  const reported = costOf({ ...base, promptCacheMissTokens: 200, at: offAt, pricing })!;
+  assert.ok(Math.abs(reported - off) < 1e-12);
+});
+
+test("costOf falls back to miss price when cache-hit price is absent", () => {
+  const cost = costOf({
+    inputTokens: 1000,
+    outputTokens: 0,
+    cacheReadTokens: 800,
+    pricing: { inputPerMillion: 1, outputPerMillion: 4 },
+  })!;
+  // 无命中价：全部输入按未命中价 = 1000×1 / 1e6
+  assert.ok(Math.abs(cost - 0.001) < 1e-12, "回落价=" + cost);
+  assert.equal(costOf({ inputTokens: 10, outputTokens: 10 }), null);
 });

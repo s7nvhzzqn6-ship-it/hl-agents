@@ -1906,6 +1906,7 @@ export class BotManager {
       usage: state.record.usage,
       context: this.contextUsageOf(state),
       pricing: this.modelEntry(state.profile.model).pricing,
+      at: Date.now(),
       ...(lastTurnMs !== undefined ? { lastTurnMs } : {}),
     });
   }

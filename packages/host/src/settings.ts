@@ -13,6 +13,8 @@ import {
   type ReasoningEffortSetting,
   type RemoteConnection,
   type UiFontSize,
+  type UsagePricing,
+  type UsagePriceTier,
   type UiTheme,
   type WorkspaceEnvironment,
 } from "@hl/protocol";
@@ -43,8 +45,8 @@ export interface ModelEntry {
    * 自建网关或其它支持视觉的模型可在这里显式覆盖。
    */
   supportsImages?: boolean;
-  /** 每百万 token 单价；用于用量页估算费用，币种与填写值一致 */
-  pricing?: { inputPerMillion: number; outputPerMillion: number };
+  /** 每百万 token 单价（含缓存命中价与可选高峰档）；用于用量页估算费用 */
+  pricing?: UsagePricing;
 }
 
 /** 全局配置（左下角设置）：模型条目 + 默认模型 + 通用默认值 */
@@ -560,20 +562,37 @@ export function isModelProvider(value: unknown): value is ModelProvider {
 }
 
 /** 模型单价：非负有限数；0 表示免费，超过 1e6 视为无效。 */
-export function normalizeModelPricing(
-  value: unknown,
-): { inputPerMillion: number; outputPerMillion: number } | undefined {
+function readUnitPrice(input: unknown): number | undefined {
+  return typeof input === "number" && Number.isFinite(input) && input >= 0 && input <= 1_000_000
+    ? input
+    : undefined;
+}
+
+/** 校验并归一化单个价格档：input/output 必填，命中价可选（缺省回落到未命中价） */
+function normalizePriceTier(value: unknown): UsagePriceTier | undefined {
   if (!value || typeof value !== "object" || Array.isArray(value)) return undefined;
   const raw = value as Record<string, unknown>;
-  const read = (input: unknown): number | undefined =>
-    typeof input === "number" && Number.isFinite(input) && input >= 0 && input <= 1_000_000
-      ? input
-      : undefined;
-  const inputPerMillion = read(raw.inputPerMillion);
-  const outputPerMillion = read(raw.outputPerMillion);
+  const inputPerMillion = readUnitPrice(raw.inputPerMillion);
+  const outputPerMillion = readUnitPrice(raw.outputPerMillion);
   if (inputPerMillion === undefined || outputPerMillion === undefined) return undefined;
-  if (inputPerMillion === 0 && outputPerMillion === 0) return undefined;
-  return { inputPerMillion, outputPerMillion };
+  const cacheReadPerMillion = readUnitPrice(raw.cacheReadPerMillion);
+  return {
+    inputPerMillion,
+    ...(cacheReadPerMillion === undefined ? {} : { cacheReadPerMillion }),
+    outputPerMillion,
+  };
+}
+
+export function normalizeModelPricing(value: unknown): UsagePricing | undefined {
+  const offPeak = normalizePriceTier(value);
+  if (!offPeak) return undefined;
+  if (offPeak.inputPerMillion === 0 && offPeak.outputPerMillion === 0) return undefined;
+  const raw = value as Record<string, unknown>;
+  const peak = normalizePriceTier(raw.peak);
+  return {
+    ...offPeak,
+    ...(peak ? { peak } : {}),
+  };
 }
 
 export function normalizeModelEntries(

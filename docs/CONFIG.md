@@ -44,7 +44,11 @@ max_steps: 16
 界面：左下角「全局设置」。落盘：`~/.hl/web/settings.json`。
 
 - `models` / `model`：可用模型条目与默认模型；每条含 name、provider、model、baseUrl、可选 apiKey、`supportsImages` 与可选 `pricing`。
-- `pricing`：`{ inputPerMillion, outputPerMillion }`，单位为每百万 token 的输入/输出单价，币种与填写值一致；只用于全局设置「用量」页估算费用，不影响模型调用。未填或填 0 的模型在用量页会列为「未配置单价」。
+- `pricing`：每百万 token 单价，币种与填写值一致；只用于全局设置「用量」页估算费用，不影响模型调用。未填或单价全为 0 的模型会列为「未配置单价」。结构：
+  - `inputPerMillion`：输入·缓存未命中价（必填）。
+  - `cacheReadPerMillion`：输入·缓存命中价；省略时按未命中价计。模型的 `inputTokens` 已包含命中 token，计价时会拆成命中/未命中分别算。
+  - `outputPerMillion`：输出价（必填）。
+  - `peak`（可选）：高峰时段单价档，结构同上。填了之后按调用时间自动选档——北京时间工作日 9:00-12:00、14:00-18:00 为高峰，其余为空闲；法定节假日无法在本地判断，按工作日估算。以 DeepSeek Flash 为例（人民币）：空闲档 `{ inputPerMillion: 1, cacheReadPerMillion: 0.02, outputPerMillion: 4 }`，高峰档 `{ inputPerMillion: 2, cacheReadPerMillion: 0.04, outputPerMillion: 8 }`。
 - `defaultMaxSteps`：默认单轮步数，上限 999。
 - `defaultMaxToolCalls`：默认单轮工具调用上限，上限 200。
 - `defaultWorkspace`：新 Bot 默认工作目录。

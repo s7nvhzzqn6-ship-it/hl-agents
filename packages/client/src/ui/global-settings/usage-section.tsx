@@ -16,7 +16,9 @@ function formatTokens(value: number): string {
 function formatCost(value: number | null): string {
   if (value === null) return "—";
   if (value >= 100) return value.toFixed(0);
-  return value.toFixed(2);
+  if (value >= 1) return value.toFixed(2);
+  // 单次调用常低于 1 元币种单位，保留 4 位避免显示为 0.00
+  return value > 0 ? value.toFixed(4) : "0";
 }
 
 /** 时间序列折线：平滑曲线 + 渐变面积 + 悬停读数，对齐主流模型平台的时间趋势呈现 */
@@ -282,7 +284,7 @@ export function UsageSection() {
         <div className="min-w-0">
           <h2 className="text-[15px] font-semibold text-zinc-900">用量与费用</h2>
           <p className="mt-1 max-w-[520px] text-[12px] leading-5 text-zinc-500">
-            对话、复盘与主动思考的模型用量都会记入这里；费用按「模型」里填写的每百万 token 单价估算。
+            对话、复盘与主动思考的模型用量都会记入这里；费用按「模型」里填写的每百万 token 单价估算，缓存命中按命中价、高峰时段按高峰价分别计算。
           </p>
         </div>
         <div className="flex shrink-0 rounded-lg bg-black/[0.04] p-0.5">
@@ -321,7 +323,7 @@ export function UsageSection() {
           primary
           label="预估费用"
           value={totals ? formatCost(totals.cost) : "…"}
-          hint={totals?.cost === null ? "在「模型」里填写单价" : "按配置单价累加"}
+          hint={totals?.cost === null ? "在「模型」里填写单价" : "含缓存命中价与高峰分档"}
         />
         <StatCard label="日均 tokens" value={formatTokens(avg)} hint={`峰值 ${formatTokens(peak)}`} />
         <StatCard
@@ -396,7 +398,7 @@ export function UsageSection() {
         <div className="flex gap-2 rounded-lg bg-black/[0.03] px-3 py-2 text-[12px] leading-5 text-zinc-600">
           <span className="shrink-0 font-medium text-zinc-800">提示</span>
           <span>
-            这些模型还没有填写单价，未计入费用：{view.unpricedModels.join("、")}。可在「模型」编辑里填写每百万 token 的输入/输出单价。
+            这些模型还没有填写单价，未计入费用：{view.unpricedModels.join("、")}。可在「模型」编辑里填写每百万 token 的输入/缓存命中/输出单价，按需设置高峰分档。
           </span>
         </div>
       ) : null}

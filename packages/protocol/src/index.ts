@@ -575,6 +575,29 @@ export const MODEL_PROVIDER_PRESETS: Array<{
   },
 ];
 
+/**
+ * 每百万 token 单价档位。币种与填写值一致，看板只做同币种累加。
+ * 输入总量 = 缓存命中 + 缓存未命中；命中价通常远低于未命中价。
+ */
+export interface UsagePriceTier {
+  /** 输入·缓存未命中单价（必填） */
+  inputPerMillion: number;
+  /** 输入·缓存命中单价；省略时按未命中价计（兼容旧配置） */
+  cacheReadPerMillion?: number;
+  /** 输出单价（必填） */
+  outputPerMillion: number;
+}
+
+/**
+ * 模型单价：常态档 + 可选高峰档。
+ * 未填 peak 时全天按常态档计；填了则按调用时间自动选档。
+ * 兼容旧格式：仅有 inputPerMillion / outputPerMillion 时视为常态档、无命中价。
+ */
+export interface UsagePricing extends UsagePriceTier {
+  /** 高峰时段单价；省略时全天用常态档 */
+  peak?: UsagePriceTier;
+}
+
 /** 全局设置（左下角入口）：模型池 + 默认模型 + 基本信息 */
 export interface ModelEntryView {
   name: string;
@@ -584,8 +607,8 @@ export interface ModelEntryView {
   hasApiKey: boolean;
   /** 生效中的图片输入能力（条目显式设置优先，否则取供应商默认） */
   supportsImages: boolean;
-  /** 每百万 token 单价；用于用量页估算费用，币种与填写值一致 */
-  pricing?: { inputPerMillion: number; outputPerMillion: number };
+  /** 每百万 token 单价（含缓存命中价与可选高峰档）；用于用量页估算费用 */
+  pricing?: UsagePricing;
 }
 
 /** 用量账本里的一次模型调用汇总 */

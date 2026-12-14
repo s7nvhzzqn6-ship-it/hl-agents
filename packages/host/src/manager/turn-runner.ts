@@ -567,6 +567,9 @@ export const turnRunner = {
                 inputTokens: usage.inputTokens,
                 outputTokens: usage.outputTokens,
                 cacheReadTokens: usage.cacheReadTokens ?? 0,
+                ...(usage.promptCacheMissTokens !== undefined
+                  ? { promptCacheMissTokens: usage.promptCacheMissTokens }
+                  : {}),
               })
               .catch(() => undefined);
           }
@@ -598,11 +601,14 @@ export const turnRunner = {
           turn.endedAt = Date.now();
           turn.usage = usage;
           turn.cost = usage
-            ? costOf(
-                usage.inputTokens,
-                usage.outputTokens,
-                this.pricingOfModel(state.profile.model),
-              )
+            ? costOf({
+                inputTokens: usage.inputTokens,
+                outputTokens: usage.outputTokens,
+                cacheReadTokens: usage.cacheReadTokens,
+                promptCacheMissTokens: usage.promptCacheMissTokens,
+                at: turn.endedAt,
+                pricing: this.pricingOfModel(state.profile.model),
+              })
             : undefined;
           state.record.status = state.queuedTurns.length > 0 ? "running" : "idle";
           state.record.updatedAt = new Date().toISOString();
