@@ -80,6 +80,7 @@ export type {
   FsDirent,
   FsStats,
   RemoteExecStream,
+  RemoteShellStream,
 } from "./remote/index.ts";
 export {
   createSkillTools,

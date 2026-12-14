@@ -34,7 +34,7 @@ export async function buildMain() {
     target: "node22",
     // cpu-features 是 ssh2 的可选原生加速模块，ssh2 内部用 try/catch 包裹，拿不到也能工作。
     // 它未编译出 .node 时 esbuild 无法静态解析，标为 external 让运行时按可选依赖处理。
-    external: ["electron", "playwright", "playwright-core", "cpu-features"],
+    external: ["electron", "playwright", "playwright-core", "cpu-features", "node-pty"],
     sourcemap: true,
     logLevel: "info",
   };

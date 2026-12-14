@@ -59,3 +59,12 @@ export interface RemoteExecStream {
   };
   close(): void;
 }
+
+/**
+ * 远端交互式 shell 流（ssh2 ClientChannel 的结构子集）。
+ * 相比 exec 流多了窗口尺寸同步与信号发送，供浏览器终端的 resize / Ctrl-C 使用。
+ */
+export interface RemoteShellStream extends RemoteExecStream {
+  setWindow(rows: number, cols: number, heightPx?: number, widthPx?: number): boolean;
+  signal(name: string): boolean;
+}

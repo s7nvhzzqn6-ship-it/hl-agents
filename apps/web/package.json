@@ -10,6 +10,7 @@
   "dependencies": {
     "@hl/client": "workspace:*",
     "@openuidev/react-ui": "^0.20.3",
+    "@xterm/xterm": "^5.5.0",
     "react": "^19.0.0",
     "react-dom": "^19.0.0"
   },

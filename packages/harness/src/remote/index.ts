@@ -18,7 +18,7 @@ export {
 export type { ExecResult, ResolvedRemoteConnection } from "./connection.ts";
 export { SftpWorkspaceFs } from "./fs.ts";
 export { LocalWorkspaceFs, localWorkspaceFs } from "./local.ts";
-export type { FsDirent, FsStats, RemoteExecStream, WorkspaceFs } from "./types.ts";
+export type { FsDirent, FsStats, RemoteExecStream, RemoteShellStream, WorkspaceFs } from "./types.ts";
 
 /**
  * 按运行环境解析出工具应使用的文件系统。

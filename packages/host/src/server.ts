@@ -2,6 +2,7 @@ import { createReadStream } from "node:fs";
 import { readFile, stat } from "node:fs/promises";
 import http from "node:http";
 import os from "node:os";
+import { WebSocketServer, type WebSocket } from "ws";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import type { Provider } from "@hl/ai";
@@ -274,6 +275,12 @@ export async function startWebServer(options: WebServerOptions): Promise<Running
   server.keepAliveTimeout = 72_000;
   server.headersTimeout = 75_000;
 
+  // 交互式终端 WebSocket：同源 upgrade，复用 cookie + origin 认证
+  const shellWss = new WebSocketServer({ noServer: true, maxPayload: 256 * 1024 });
+  server.on("upgrade", (req, socket, head) => {
+    void handleShellUpgrade(req, socket, head, shellWss, auth, manager);
+  });
+
   const port = options.port ?? DEFAULT_PORT;
   await new Promise<void>((resolve, reject) => {
     const onError = (error: Error): void => reject(error);
@@ -306,6 +313,8 @@ export async function startWebServer(options: WebServerOptions): Promise<Running
     manager,
     close: async () => {
       connectors.stopBridgeHelper();
+      for (const client of shellWss.clients) client.terminate();
+      shellWss.close();
       try {
         await manager.close();
       } finally {
@@ -2069,6 +2078,133 @@ function resolveBotId(raw: string): string {
     throw new HttpError(404, "BOT_NOT_FOUND", "bot not found");
   }
   return botId;
+}
+
+/**
+ * 终端 WebSocket 握手与消息循环。
+ * 只接管 /api/shell/ws，其余 upgrade 请求直接关闭（本项目没有别的 WS 端点）。
+ * 认证与 HTTP 一致：cookie 校验 + origin 校验。
+ */
+async function handleShellUpgrade(
+  req: http.IncomingMessage,
+  socket: import("node:stream").Duplex,
+  head: Buffer,
+  wss: WebSocketServer,
+  auth: Auth,
+  manager: BotManager,
+): Promise<void> {
+  let url: URL;
+  try {
+    url = new URL(req.url ?? "/", "http://localhost");
+  } catch {
+    socket.destroy();
+    return;
+  }
+  if (url.pathname !== "/api/shell/ws") {
+    socket.destroy();
+    return;
+  }
+  const reject = (code: number, reason: string): void => {
+    socket.write(
+      `HTTP/1.1 ${code} ${reason}\r\nConnection: close\r\nContent-Length: 0\r\n\r\n`,
+    );
+    socket.destroy();
+  };
+  if (!auth.isAuthorized(req.headers.cookie)) {
+    reject(401, "Unauthorized");
+    return;
+  }
+  if (!auth.originAllowed(req.headers.origin)) {
+    reject(403, "Forbidden");
+    return;
+  }
+  let botId: string;
+  try {
+    botId = resolveBotId(url.searchParams.get("botId") ?? "");
+  } catch {
+    reject(404, "Not Found");
+    return;
+  }
+  const cols = Math.min(400, Math.max(20, Number(url.searchParams.get("cols")) || 100));
+  const rows = Math.min(200, Math.max(5, Number(url.searchParams.get("rows")) || 26));
+
+  wss.handleUpgrade(req, socket, head, (ws) => {
+    void runShellSocket(ws, manager, botId, cols, rows);
+  });
+}
+
+/** WS 连接生命周期：发 opened + 回放，转发 data/resize/restart，断开时退订 */
+async function runShellSocket(
+  ws: WebSocket,
+  manager: BotManager,
+  botId: string,
+  cols: number,
+  rows: number,
+): Promise<void> {
+  const send = (message: import("@hl/protocol").ShellServerMessage): void => {
+    if (ws.readyState === ws.OPEN) ws.send(JSON.stringify(message));
+  };
+  // attachShell 先注册订阅者：这之后到 opened 发出前的实时输出先缓存，
+  // 避免 data 抢在 opened 之前到达导致前端还没建好会话就被写入。
+  const pending: import("@hl/protocol").ShellServerMessage[] = [];
+  let opened = false;
+  const subscriber = (message: import("@hl/protocol").ShellServerMessage): void => {
+    if (!opened) {
+      pending.push(message);
+      return;
+    }
+    send(message);
+  };
+  /** 建立会话并发 opened；restart 时先销毁旧会话再复用同一订阅者 */
+  const establish = async (restart: boolean): Promise<boolean> => {
+    if (restart) manager.closeShell(botId);
+    opened = false;
+    pending.length = 0;
+    try {
+      const session = await manager.attachShell(botId, cols, rows, subscriber);
+      const replay = manager.shellReplay(botId);
+      send({ type: "opened", session, replay });
+      opened = true;
+      for (const message of pending) send(message);
+      pending.length = 0;
+      return true;
+    } catch (error) {
+      send({ type: "error", message: error instanceof Error ? error.message : String(error) });
+      return false;
+    }
+  };
+
+  if (!(await establish(false))) {
+    ws.close();
+    return;
+  }
+
+  let restarting = false;
+  ws.on("message", (raw) => {
+    let message: import("@hl/protocol").ShellClientMessage;
+    try {
+      message = JSON.parse(raw.toString()) as import("@hl/protocol").ShellClientMessage;
+    } catch {
+      return;
+    }
+    if (message.type === "restart") {
+      if (restarting) return;
+      restarting = true;
+      void establish(true).finally(() => {
+        restarting = false;
+      });
+      return;
+    }
+    if (!opened) return;
+    try {
+      if (message.type === "data") manager.writeShell(botId, message.data);
+      else if (message.type === "resize") manager.resizeShell(botId, message.cols, message.rows);
+    } catch (error) {
+      send({ type: "error", message: error instanceof Error ? error.message : String(error) });
+    }
+  });
+  ws.on("close", () => manager.detachShell(botId, subscriber));
+  ws.on("error", () => manager.detachShell(botId, subscriber));
 }
 
 /** 从请求体构造远端连接；注册表 sanitize 会进一步校验 */

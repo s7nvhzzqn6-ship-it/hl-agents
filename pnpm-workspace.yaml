@@ -6,3 +6,6 @@ packages:
 onlyBuiltDependencies:
   - electron
   - esbuild
+  # node-pty 的 build 脚本准备 ConPTY 预编译产物（conpty.dll/OpenConsole.exe），
+  # 不让它在 Windows 上现场编译 C++（需要 Visual Studio Spectre 库）
+  - node-pty

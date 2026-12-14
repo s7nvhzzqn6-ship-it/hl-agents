@@ -1,6 +1,6 @@
 import { Client, type ConnectConfig, type SFTPWrapper } from "ssh2";
 import type { RemoteAuthMethod } from "@hl/protocol";
-import type { RemoteExecStream } from "./types.ts";
+import type { RemoteExecStream, RemoteShellStream } from "./types.ts";
 
 /**
  * 已解析凭证的远端连接配置。
@@ -436,6 +436,58 @@ export class RemoteConnectionManager {
         };
         resolve(wrapped);
       });
+    });
+  }
+
+  /**
+   * 打开一个交互式 shell 会话（带 PTY），用于浏览器终端。
+   * 与 execStream 的区别：这里走 conn.shell()，远端分配伪终端，
+   * 因此 vim / htop / Tab 补全 / Ctrl-C 等 tty 语义都可用。
+   * 流关闭时释放 activeExecs，空闲回收器不会掐断存活的终端。
+   */
+  async openShell(
+    config: ResolvedRemoteConnection,
+    options: { cols?: number; rows?: number; term?: string; cwd?: string } = {},
+  ): Promise<RemoteShellStream> {
+    const conn = await this.connect(config);
+    conn.lastUsed = Date.now();
+    // cwd 里的 $HOME 占位符要在回调外展开（expandHome 是 async）
+    const cdCommand = options.cwd
+      ? `cd ${shellQuote(await this.expandHome(config, options.cwd))}\n`
+      : undefined;
+    conn.activeExecs += 1;
+    return await new Promise<RemoteShellStream>((resolve, reject) => {
+      conn.client.shell(
+        {
+          term: options.term ?? "xterm-256color",
+          cols: options.cols ?? 80,
+          rows: options.rows ?? 24,
+        },
+        (error, stream) => {
+          if (error) {
+            conn.activeExecs -= 1;
+            reject(error);
+            return;
+          }
+          const wrapped = stream as unknown as RemoteShellStream;
+          const originalClose = wrapped.close.bind(wrapped);
+          let released = false;
+          const release = (): void => {
+            if (released) return;
+            released = true;
+            conn.activeExecs -= 1;
+          };
+          wrapped.on("close", release);
+          wrapped.close = () => {
+            release();
+            originalClose();
+          };
+          // 切到目标目录：交互式 shell 的 PTY 已经起来，用 cd 命令即可，
+          // 失败（远端无该目录）时保留默认 home，不阻断会话。
+          if (cdCommand) wrapped.write(cdCommand);
+          resolve(wrapped);
+        },
+      );
     });
   }
 

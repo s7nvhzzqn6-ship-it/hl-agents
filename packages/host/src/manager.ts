@@ -152,6 +152,7 @@ import { scheduledApi, type ScheduledApi } from "./manager/scheduled-api.ts";
 import { workflowApi, type WorkflowApi } from "./manager/workflow-api.ts";
 import { connectorApi, type ConnectorApi } from "./manager/connector-api.ts";
 import { codeAgentApi, type CodeAgentApi } from "./manager/code-agent-api.ts";
+import { shellApi, type ShellApi } from "./manager/shell-api.ts";
 import { memoryApi, type MemoryApi } from "./manager/memory-api.ts";
 import { uploadsApi, type UploadsApi } from "./manager/uploads.ts";
 import { settingsApi, type SettingsApi } from "./manager/settings-api.ts";
@@ -3289,6 +3290,7 @@ export interface BotManager
     WorkflowApi,
     ConnectorApi,
     CodeAgentApi,
+    ShellApi,
     MemoryApi,
     UploadsApi,
     SettingsApi,
@@ -3326,6 +3328,7 @@ Object.assign(
   workflowApi,
   connectorApi,
   codeAgentApi,
+  shellApi,
   memoryApi,
   uploadsApi,
   settingsApi,

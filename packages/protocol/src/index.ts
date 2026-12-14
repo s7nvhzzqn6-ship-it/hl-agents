@@ -687,6 +687,38 @@ export interface RemoteConnectionView {
   timeoutSeconds?: number;
 }
 
+/** 交互终端会话视图：打开终端后返回给前端，说明它实际连到了哪种环境 */
+export interface ShellSessionView {
+  /** 会话 id（等于 botId：每个 Bot 同时只有一个终端会话） */
+  id: string;
+  botId: string;
+  env: WorkspaceEnvironment;
+  /** 终端实际的工作目录（wsl 已转成 Linux 路径，remote 为远端绝对路径） */
+  cwd: string;
+  /** 启动的 shell 标识，如 bash / powershell.exe / ssh */
+  shell: string;
+  /** 当前是否存活 */
+  alive: boolean;
+  /** remote 环境对应的连接名（仅展示用，不含凭证） */
+  connectionName?: string;
+}
+
+/**
+ * 终端 WebSocket 协议（/api/shell/ws?botId=xxx）。
+ * 连接建立后服务端先发 opened（含回放），随后是双向 data / resize；
+ * 前端重连只需重新建立连接，回放由服务端缓存补发。
+ */
+export type ShellClientMessage =
+  | { type: "data"; data: string }
+  | { type: "resize"; cols: number; rows: number }
+  | { type: "restart" };
+
+export type ShellServerMessage =
+  | { type: "opened"; session: ShellSessionView; replay: string }
+  | { type: "data"; data: string }
+  | { type: "exited"; code: number | null; signal: string | null }
+  | { type: "error"; message: string };
+
 /** 「测试连接」结果：返回远端基本环境，便于目录/技能扫描 */
 export interface RemoteConnectionTestResult {
   ok: boolean;
