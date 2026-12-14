@@ -399,7 +399,13 @@ async function notifyAutomation(host: EmbeddedHostClient, event: HostEvent): Pro
     }
     if (event.type !== "scheduled.changed" || event.action !== "run.finished") return;
     const view = await host.scheduledTasksView();
-    const run = view.runs.find((entry) => entry.status !== "running");
+    // 只有显式勾选「桌面」通知通道的任务才弹运行完成提示；没配就不打扰。
+    // 有新消息时的提醒走 bot_notify_main → inbox.changed → notifyNewInbox，不受这里影响。
+    const task = view.tasks.find((entry) => entry.id === event.id);
+    if (!task?.notifications?.some((channel) => channel.type === "desktop")) return;
+    const run = view.runs.find(
+      (entry) => entry.taskId === event.id && entry.status !== "running",
+    );
     if (!run || run.id === lastAutomationRunId) return;
     lastAutomationRunId = run.id;
     const status = run.status === "succeeded" ? "完成" : "失败";
