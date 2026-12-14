@@ -139,7 +139,7 @@ export function Composer({
                 </div>
               ) : null}
               {slashQuery !== null && slashCandidates.length > 0 ? (
-                <div className="menu-popover absolute bottom-full left-0 z-20 mb-2 w-80 overflow-hidden">
+                <div className="menu-popover absolute bottom-full left-0 z-20 mb-2 w-[min(20rem,calc(100vw-2rem))] overflow-hidden">
                   <div className="border-b border-black/[0.07] px-3 py-1.5 text-[12px] text-zinc-500">
                     快捷指令 · /{slashQuery}
                   </div>
@@ -167,7 +167,7 @@ export function Composer({
                 </div>
               ) : null}
               {mention && mentionCandidates.length > 0 ? (
-                <div className="menu-popover absolute bottom-full left-0 z-20 mb-2 w-72 overflow-hidden">
+                <div className="menu-popover absolute bottom-full left-0 z-20 mb-2 w-[min(18rem,calc(100vw-2rem))] overflow-hidden">
                   <div className="border-b border-black/[0.07] px-3 py-1.5 text-[12px] text-zinc-500">
                     发送给其他 Bot
                   </div>
@@ -394,7 +394,7 @@ export function Composer({
                   <button
                     type="button"
                     onClick={() => fileInputRef.current?.click()}
-                    className="flex h-9 w-9 shrink-0 items-center justify-center rounded-full text-zinc-600 transition hover:bg-black/[0.06] hover:text-zinc-900"
+                    className="flex h-9 w-9 shrink-0 items-center justify-center rounded-full max-sm:h-11 max-sm:w-11 text-zinc-600 transition hover:bg-black/[0.06] hover:text-zinc-900"
                     aria-label="添加附件"
                     title="添加文件或图片"
                   >
@@ -407,7 +407,7 @@ export function Composer({
                       aria-label={listening ? "停止语音输入" : "语音输入"}
                       title={listening ? "停止语音输入" : "语音输入"}
                       className={
-                        "flex h-9 w-9 shrink-0 items-center justify-center rounded-full transition " +
+                        "flex h-9 w-9 shrink-0 items-center justify-center rounded-full max-sm:h-11 max-sm:w-11 transition " +
                         (listening
                           ? "bg-rose-500 text-white"
                           : "text-zinc-600 hover:bg-black/[0.06] hover:text-zinc-900")
@@ -436,7 +436,7 @@ export function Composer({
                         disabled={stopping}
                         aria-label={stopping ? "停止中" : "停止"}
                         title={stopping ? "停止中" : "停止"}
-                        className="flex h-9 w-9 shrink-0 items-center justify-center rounded-full border border-black/[0.12] bg-white text-zinc-700 transition hover:bg-black/[0.04] hover:text-zinc-900 disabled:opacity-50"
+                        className="flex h-9 w-9 shrink-0 items-center justify-center rounded-full max-sm:h-11 max-sm:w-11 border border-black/[0.12] bg-white text-zinc-700 transition hover:bg-black/[0.04] hover:text-zinc-900 disabled:opacity-50"
                       >
                         <StopIcon size={12} />
                       </button>
@@ -445,7 +445,7 @@ export function Composer({
                       type="button"
                       onClick={() => void send()}
                       disabled={(!input.trim() && attachments.length === 0) || (sending && !active) || attachments.some((item) => item.uploading)}
-                      className="flex h-9 w-9 shrink-0 items-center justify-center rounded-full bg-zinc-900 text-white shadow-sm transition-colors hover:bg-zinc-800 disabled:cursor-not-allowed disabled:opacity-30"
+                      className="flex h-9 w-9 shrink-0 items-center justify-center rounded-full max-sm:h-11 max-sm:w-11 bg-zinc-900 text-white shadow-sm transition-colors hover:bg-zinc-800 disabled:cursor-not-allowed disabled:opacity-30"
                       aria-label="发送"
                       title="发送"
                     >

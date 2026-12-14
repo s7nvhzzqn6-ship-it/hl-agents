@@ -205,9 +205,9 @@ function BreakdownTable({
           {rows.slice(0, 8).map((row, index) => (
             <div
               key={row.key}
-              className="grid grid-cols-[minmax(0,1fr)_72px_44px_64px] items-center gap-2 px-4 py-2.5"
+              className="grid grid-cols-3 items-center gap-x-2 gap-y-1 px-4 py-2.5 sm:grid-cols-[minmax(0,1fr)_72px_44px_64px] sm:gap-2"
             >
-              <div className="min-w-0">
+              <div className="col-span-3 min-w-0 sm:col-span-1">
                 <div className="truncate text-[12.5px] text-zinc-800" title={row.label}>
                   {row.label}
                 </div>

@@ -129,7 +129,8 @@ export function DialogShell({
         }
         style={{ ...resizeStyle, ...drag.style, ...(transform ? { transform } : {}) }}
         onPointerDown={(event) => {
-          if (isDragHandle(event)) drag.startDrag(event);
+          // 窄屏禁用标题栏拖拽：触摸拖动会吞掉滚动手势，且没有桌面那样的大屏空间。
+          if (window.innerWidth > 640 && isDragHandle(event)) drag.startDrag(event);
         }}
         onDoubleClick={(event) => {
           if (isDragHandle(event)) {

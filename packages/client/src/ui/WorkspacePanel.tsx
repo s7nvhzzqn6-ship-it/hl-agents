@@ -1270,7 +1270,7 @@ export function WorkspacePanel({
     <section
       data-testid="workspace-panel"
       aria-label="工作区"
-      className="relative flex h-full shrink-0 flex-col border-l border-black/[0.08] bg-white"
+      className="mobile-fullscreen relative flex h-full shrink-0 flex-col border-l border-black/[0.08] bg-white"
       style={{ width: panelWidth }}
     >
       <header className="titlebar desktop-drag flex h-10 shrink-0 items-center gap-1 border-b border-black/[0.08] px-2">

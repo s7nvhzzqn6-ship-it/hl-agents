@@ -63,10 +63,13 @@ function readOffset(key: string): DialogDragOffset {
     const raw = localStorage.getItem(key);
     if (!raw) return { x: 0, y: 0 };
     const value = JSON.parse(raw) as Partial<DialogDragOffset>;
-    return {
-      x: typeof value.x === "number" && Number.isFinite(value.x) ? value.x : 0,
-      y: typeof value.y === "number" && Number.isFinite(value.y) ? value.y : 0,
-    };
+    const x = typeof value.x === "number" && Number.isFinite(value.x) ? value.x : 0;
+    const y = typeof value.y === "number" && Number.isFinite(value.y) ? value.y : 0;
+    // 手机视口不适合沿用桌面拖拽出的位移；其余按当前视口重新钳制，避免弹窗被移出屏幕。
+    if (window.innerWidth <= 640) return { x: 0, y: 0 };
+    const limitX = Math.max(0, window.innerWidth / 2 - 80);
+    const limitY = Math.max(0, window.innerHeight / 2 - 80);
+    return { x: clamp(x, -limitX, limitX), y: clamp(y, -limitY, limitY) };
   } catch {
     return { x: 0, y: 0 };
   }

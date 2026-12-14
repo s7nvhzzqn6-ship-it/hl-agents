@@ -1023,7 +1023,7 @@ export function BotSettingsDialog({
               </span>
               <span className="text-[12px] text-zinc-500">修改后对新 Turn 生效</span>
             </div>
-            <div className="mt-3 grid grid-cols-2 gap-3">
+            <div className="mt-3 grid grid-cols-1 gap-3 sm:grid-cols-2">
               <label className="block rounded-xl bg-black/[0.03] px-3 py-2.5">
                 <span className="text-[12px] text-zinc-600">每轮步数</span>
                 <div className="mt-1 flex items-baseline gap-2">

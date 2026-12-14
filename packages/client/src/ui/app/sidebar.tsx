@@ -105,7 +105,7 @@ export function Sidebar({
       <aside
         style={{ "--sidebar-width": sidebarWidth + "px" } as React.CSSProperties}
         className={
-          "app-sidebar fixed inset-y-0 left-0 z-40 flex w-[286px] shrink-0 flex-col border-r md:relative md:z-auto md:translate-x-0 " +
+          "app-sidebar fixed inset-y-0 left-0 z-40 flex w-[min(286px,85vw)] shrink-0 flex-col border-r md:relative md:z-auto md:translate-x-0 " +
           (sidebarResizing ? "transition-none" : "transition-[width,transform] duration-300 ease-out") +
           " " +
           (rail ? "md:w-[60px]" : "md:w-[var(--sidebar-width)]") +

@@ -1553,3 +1553,39 @@ button:active:not(:disabled),
     animation-duration: 0.01ms !important;
   }
 }
+
+/* ---------- 移动端布局修复 ---------- */
+@media (max-width: 640px) {
+  /* 横屏刘海机两侧内容避开安全区 */
+  .app-shell {
+    padding-left: env(safe-area-inset-left);
+    padding-right: env(safe-area-inset-right);
+  }
+
+  /* 并排面板在窄屏改为全屏覆盖层：组件按桌面算出的 inline width 会把聊天区挤到 0，
+     这里用 !important 覆盖，让面板独占屏幕、关闭后回到聊天。 */
+  .mobile-fullscreen {
+    position: fixed !important;
+    inset: 0 !important;
+    width: 100% !important;
+    max-width: 100% !important;
+    height: 100% !important;
+    z-index: 40 !important;
+    border-left: 0 !important;
+  }
+
+  /* 长 URL / 无空格串不撑破气泡 */
+  .markdown {
+    overflow-wrap: anywhere;
+    word-break: break-word;
+    /* 覆盖上方按 ui-font-scale 设的字号，窄屏用稍小的基准值 */
+    font-size: calc(15.5px * var(--ui-font-scale));
+    line-height: calc(26px * var(--ui-font-scale));
+  }
+
+  /* 弹窗的透明缩放热区在触屏上是贯穿边缘的不可滚动带，直接移除 */
+  .dialog-resize-handle,
+  .dialog-sheet-resize-handle {
+    display: none !important;
+  }
+}

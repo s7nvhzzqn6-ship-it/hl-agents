@@ -258,7 +258,11 @@ export function BrowserPanel({
 
   return (
     <div
-      className={embedded ? "flex h-full w-full min-w-0" : "flex h-full shrink-0 items-stretch"}
+      className={
+        embedded
+          ? "flex h-full w-full min-w-0"
+          : "mobile-fullscreen flex h-full shrink-0 items-stretch"
+      }
       style={embedded ? undefined : { width }}
     >
       {!embedded ? (

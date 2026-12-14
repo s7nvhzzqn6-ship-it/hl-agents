@@ -116,8 +116,8 @@ export function FrpSection(): React.JSX.Element | null {
         配置后桌面端会自动连接云服务器；手机扫码即可从任意网络访问。配置只保存在本机，无需编辑文件。
       </p>
 
-      <div className="mt-3 grid grid-cols-2 gap-3">
-        <label className="col-span-2 block rounded-xl bg-white px-3 py-2.5 ring-1 ring-black/[0.07]">
+      <div className="mt-3 grid grid-cols-1 gap-3 sm:grid-cols-2">
+        <label className="block rounded-xl bg-white px-3 py-2.5 ring-1 ring-black/[0.07] sm:col-span-2">
           <span className="text-[12px] text-zinc-500">云服务器地址</span>
           <input
             value={serverAddr}

@@ -359,7 +359,7 @@ export function ArtifactPanel({
     <section
       data-testid="artifact-window"
       aria-label="产物预览"
-      className="relative flex h-full shrink-0 flex-col border-l border-black/[0.08] bg-white"
+      className="mobile-fullscreen relative flex h-full shrink-0 flex-col border-l border-black/[0.08] bg-white"
       style={{ width: narrow ? "100%" : width }}
     >
       {!narrow ? (

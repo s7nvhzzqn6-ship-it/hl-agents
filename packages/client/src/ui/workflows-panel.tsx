@@ -334,7 +334,7 @@ function WorkflowEditor({
                           className="h-9 w-full rounded-lg border border-black/[0.09] px-3 font-mono text-[12px]"
                         />
                       </label>
-                      <div className="grid grid-cols-2 gap-3">
+                      <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
                         {(["onTrue", "onFalse"] as const).map((key) => (
                           <label key={key} className="block">
                             <span className="mb-1 block text-[12px] text-zinc-600">
@@ -364,7 +364,7 @@ function WorkflowEditor({
                           className="h-9 w-full rounded-lg border border-black/[0.09] px-3 text-[13px]"
                         />
                       </label>
-                      <div className="grid grid-cols-2 gap-3">
+                      <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
                         <label className="block">
                           <span className="mb-1 block text-[12px] text-zinc-600">超时（毫秒）</span>
                           <input

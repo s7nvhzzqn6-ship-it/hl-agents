@@ -588,7 +588,7 @@ export function RemoteConnectionsSection() {
             {editing ? "编辑远端主机" : "新增远端主机"}
           </div>
 
-          <div className="grid grid-cols-3 gap-3">
+          <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
             <label className="space-y-1">
               <span className={label}>用户名</span>
               <input
@@ -599,7 +599,7 @@ export function RemoteConnectionsSection() {
                 spellCheck={false}
               />
             </label>
-            <label className="col-span-2 space-y-1">
+            <label className="space-y-1 sm:col-span-2">
               <span className={label}>主机 IP / 域名</span>
               <input
                 className={`${input} font-mono`}
@@ -610,7 +610,7 @@ export function RemoteConnectionsSection() {
               />
             </label>
           </div>
-          <div className="grid grid-cols-3 gap-3">
+          <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
             <label className="space-y-1">
               <span className={label}>端口</span>
               <input
@@ -622,7 +622,7 @@ export function RemoteConnectionsSection() {
                 onChange={(e) => setForm({ ...form, port: Number(e.target.value) })}
               />
             </label>
-            <label className="col-span-2 space-y-1">
+            <label className="space-y-1 sm:col-span-2">
               <span className={label}>
                 名称 <span className="font-normal text-zinc-400">（可选，默认用 用户名@主机）</span>
               </span>
@@ -783,7 +783,7 @@ export function RemoteConnectionsSection() {
               {showAdvanced ? "▾ 高级选项" : "▸ 高级选项"}
             </button>
             {showAdvanced ? (
-              <div className="mt-2 grid grid-cols-2 gap-3">
+              <div className="mt-2 grid grid-cols-1 gap-3 sm:grid-cols-2">
                 <label className="space-y-1">
                   <span className={label}>超时（秒）</span>
                   <input

@@ -353,7 +353,7 @@ export function CodeAgentSessionDialog({
           </div>
         ) : (
           <div className="flex min-h-0 flex-1 bg-white">
-            <aside className="thin-scroll w-52 shrink-0 overflow-y-auto border-r border-zinc-200 bg-zinc-50/60 p-2">
+            <aside className="thin-scroll hidden w-52 shrink-0 overflow-y-auto border-r border-zinc-200 bg-zinc-50/60 p-2 sm:block">
               <div className="px-2 py-1 text-[11.5px] font-medium text-zinc-400">
                 {provider.label} · 会话记录
               </div>

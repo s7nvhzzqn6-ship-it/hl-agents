@@ -319,7 +319,7 @@ export function ConnectorsPage({
               const meta = STATE_META[connector.state] ?? STATE_META.disconnected;
               return (
                 <div key={connector.id} className="rounded-2xl border border-black/[0.06] bg-white p-4">
-                  <div className="flex items-start gap-3">
+                  <div className="flex flex-col gap-3 sm:flex-row sm:items-start">
                     <div className="min-w-0 flex-1">
                       <div className="flex flex-wrap items-center gap-2">
                         <span className="text-[13px] font-semibold text-zinc-900">{connector.title}</span>
@@ -340,7 +340,7 @@ export function ConnectorsPage({
                         <span>{connector.botCount} 个 Bot 可用</span>
                       </div>
                     </div>
-                    <div className="flex shrink-0 items-center gap-3">
+                    <div className="flex items-center justify-between gap-3 sm:shrink-0">
                       <div className="text-right">
                         <div className="text-[11.5px] text-zinc-400">信任并启用</div>
                         <div className="text-[11.5px] text-zinc-400">{connector.trusted ? "已信任" : "未信任"}</div>

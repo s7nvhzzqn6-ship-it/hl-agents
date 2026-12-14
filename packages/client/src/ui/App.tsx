@@ -1421,7 +1421,7 @@ export function App() {
               onClick={() => openHistory()}
               aria-label="历史对话"
               title="历史对话"
-              className="flex h-7 w-7 items-center justify-center rounded-lg text-zinc-500 transition hover:bg-black/[0.05] hover:text-zinc-900 max-sm:h-9 max-sm:w-9"
+              className="flex h-7 w-7 items-center justify-center rounded-lg text-zinc-500 transition hover:bg-black/[0.05] hover:text-zinc-900 max-sm:hidden"
             >
               <ClockIcon size={15} />
             </button>
@@ -1433,7 +1433,7 @@ export function App() {
               aria-pressed={botPanelOpen}
               title="Bot 面板"
               className={
-                "flex h-7 w-7 items-center justify-center rounded-lg transition max-sm:h-9 max-sm:w-9 " +
+                "flex h-7 w-7 items-center justify-center rounded-lg transition max-sm:hidden " +
                 (botPanelOpen
                   ? "bg-black/[0.07] text-zinc-900"
                   : "text-zinc-500 hover:bg-black/[0.05] hover:text-zinc-900")
@@ -1481,6 +1481,31 @@ export function App() {
                     items[next]?.focus();
                   }}
                 >
+                  {/* 窄屏顶栏收起的历史与 Bot 入口，避免按钮溢出被裁切 */}
+                  <button
+                    type="button"
+                    role="menuitem"
+                    onClick={() => {
+                      setMoreOpen(false);
+                      void openHistory();
+                    }}
+                    className="flex w-full items-center gap-2 px-3 py-2 text-left text-[12px] text-zinc-700 transition hover:bg-black/[0.05] sm:hidden"
+                  >
+                    <ClockIcon size={14} className="text-zinc-400" />
+                    历史对话
+                  </button>
+                  <button
+                    type="button"
+                    role="menuitem"
+                    onClick={() => {
+                      setMoreOpen(false);
+                      toggleBotPanel();
+                    }}
+                    className="flex w-full items-center gap-2 px-3 py-2 text-left text-[12px] text-zinc-700 transition hover:bg-black/[0.05] sm:hidden"
+                  >
+                    <ListChecksIcon size={14} className="text-zinc-400" />
+                    Bot 面板
+                  </button>
                   <button
                     type="button"
                     role="menuitem"
@@ -1750,7 +1775,7 @@ export function App() {
           <ResizablePanel
             storageKey="hl.dialog.size.approval"
             defaultWidth={576}
-            minWidth={400}
+            minWidth={320}
             role="dialog"
             aria-modal="true"
             aria-label={approval.source === "workflow" ? "工作流审批" : "危险操作确认"}
@@ -1773,12 +1798,12 @@ export function App() {
                 <pre className="thin-scroll mt-3 max-h-52 overflow-auto rounded-xl bg-zinc-50 p-3 text-[12px] leading-5 text-zinc-600">
                   {approval.context || approval.input || "{}"}
                 </pre>
-                <div className="mt-4 flex justify-end gap-2">
+                <div className="mt-4 flex justify-end gap-2 max-sm:flex-col-reverse max-sm:items-stretch">
                   <button
                     type="button"
                     onClick={() => void decideApproval(false)}
                     disabled={approvalBusy}
-                    className="h-9 rounded-lg border border-black/10 px-3 text-[12px] text-zinc-700 transition hover:bg-black/[0.04] disabled:opacity-40"
+                    className="h-9 rounded-lg border border-black/10 px-3 text-[12px] text-zinc-700 transition hover:bg-black/[0.04] disabled:opacity-40 max-sm:h-11"
                   >
                     拒绝
                   </button>
@@ -1789,7 +1814,7 @@ export function App() {
                       void openPage("workflows");
                     }}
                     disabled={approvalBusy}
-                    className="h-9 rounded-lg bg-zinc-900 px-3.5 text-[12px] font-medium text-white transition hover:bg-zinc-700 disabled:opacity-40"
+                    className="h-9 rounded-lg bg-zinc-900 px-3.5 text-[12px] font-medium text-white transition hover:bg-zinc-700 disabled:opacity-40 max-sm:h-11"
                   >
                     {approvalBusy ? "处理中…" : "批准并查看工作流"}
                   </button>
@@ -1805,12 +1830,12 @@ export function App() {
                 <pre className="thin-scroll mt-3 max-h-52 overflow-auto rounded-xl bg-zinc-950 p-3 font-mono text-[12px] leading-5 text-zinc-100">
                   {approval.input || "{}"}
                 </pre>
-                <div className="mt-4 flex justify-end gap-2">
+                <div className="mt-4 flex justify-end gap-2 max-sm:flex-col-reverse max-sm:items-stretch">
                   <button
                     type="button"
                     onClick={() => void decideApproval(false)}
                     disabled={approvalBusy}
-                    className="h-9 rounded-lg border border-black/10 px-3 text-[12px] text-zinc-700 transition hover:bg-black/[0.04] disabled:opacity-40"
+                    className="h-9 rounded-lg border border-black/10 px-3 text-[12px] text-zinc-700 transition hover:bg-black/[0.04] disabled:opacity-40 max-sm:h-11"
                   >
                     拒绝
                   </button>

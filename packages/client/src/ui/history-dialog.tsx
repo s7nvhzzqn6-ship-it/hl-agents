@@ -129,7 +129,7 @@ export function HistoryDialog({
       onClose={onClose}
       wide
     >
-      <div className="flex h-[58vh] min-h-[320px] flex-col gap-3 sm:flex-row" data-testid="history-dialog">
+      <div className="flex h-[min(58dvh,360px)] flex-col gap-3 sm:h-[58vh] sm:min-h-[320px] sm:flex-row" data-testid="history-dialog">
         <div className="thin-scroll flex w-full shrink-0 flex-col gap-1.5 overflow-y-auto rounded-xl bg-black/[0.03] p-1.5 sm:w-56">
           {state === "loading" ? (
             <p className="px-2 py-3 text-[12px] text-zinc-500">加载中…</p>
