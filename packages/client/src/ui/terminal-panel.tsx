@@ -213,20 +213,27 @@ export function TerminalPanel({ botId }: { botId: string }) {
         ? "WSL Linux"
         : "Windows";
 
+  // 终端用自带深色配色；不复用 Tailwind 的 bg-zinc-900（全局样式会把该类染成品牌橙）
+  const BG = "#18181b";
+  const FG = "#a1a1aa";
   return (
-    <div className="flex h-full w-full flex-col bg-zinc-900">
-      <div className="flex h-9 shrink-0 items-center gap-2 border-b border-white/10 bg-zinc-900 px-3 text-[11px] text-zinc-400">
+    <div className="flex h-full w-full flex-col" style={{ backgroundColor: BG }}>
+      <div
+        className="flex h-9 shrink-0 items-center gap-2 border-b px-3 text-[11px]"
+        style={{ backgroundColor: BG, borderColor: "rgba(255,255,255,0.1)", color: FG }}
+      >
         <span className="flex items-center gap-1.5">
           <span
-            className={"h-1.5 w-1.5 rounded-full " + (view?.alive ? "bg-emerald-400" : "bg-zinc-500")}
+            className="h-1.5 w-1.5 rounded-full"
+            style={{ backgroundColor: view?.alive ? "#4ade80" : "#71717a" }}
           />
-          <span className="font-medium text-zinc-300">终端</span>
+          <span className="font-medium" style={{ color: "#e4e4e7" }}>终端</span>
         </span>
-        <span className="text-zinc-600">·</span>
+        <span style={{ color: "#71717a" }}>·</span>
         <span>{envLabel}</span>
         {view?.cwd ? (
           <>
-            <span className="text-zinc-600">·</span>
+            <span style={{ color: "#71717a" }}>·</span>
             <span className="min-w-0 truncate font-mono" title={view.cwd}>
               {view.cwd}
             </span>
@@ -237,7 +244,8 @@ export function TerminalPanel({ botId }: { botId: string }) {
           title="新建会话（结束当前进程并重新打开）"
           aria-label="新建终端会话"
           onClick={restart}
-          className="ml-auto shrink-0 rounded px-2 py-0.5 text-zinc-400 transition hover:bg-white/10 hover:text-zinc-100"
+          className="ml-auto shrink-0 rounded px-2 py-0.5 transition hover:bg-white/10"
+          style={{ color: FG }}
         >
           新建会话
         </button>
@@ -245,11 +253,15 @@ export function TerminalPanel({ botId }: { botId: string }) {
       <div
         ref={hostRef}
         data-testid="terminal-host"
-        className="min-h-0 flex-1 overflow-hidden bg-zinc-900 px-2 py-1.5"
+        className="min-h-0 flex-1 overflow-hidden px-2 py-1.5"
+        style={{ backgroundColor: BG }}
         onClick={() => termRef.current?.focus()}
       />
       {error ? (
-        <div className="shrink-0 border-t border-red-500/30 bg-red-500/10 px-3 py-1.5 text-[11px] text-red-300">
+        <div
+          className="shrink-0 border-t px-3 py-1.5 text-[11px]"
+          style={{ borderColor: "rgba(248,113,113,0.3)", backgroundColor: "rgba(248,113,113,0.1)", color: "#fca5a5" }}
+        >
           {error}
         </div>
       ) : null}

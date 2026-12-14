@@ -26,7 +26,8 @@ export default defineConfig({
   server: {
     port: 5173,
     proxy: {
-      "/api": { target, changeOrigin: true },
+      // 终端 WebSocket 走同源 /api/shell/ws，需开启 ws 升级转发到内嵌 host
+      "/api": { target, changeOrigin: true, ws: true },
       "/auth": { target, changeOrigin: true },
     },
   },
