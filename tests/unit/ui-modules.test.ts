@@ -17,6 +17,8 @@ import { artifactKind, artifactKindLabel } from "../../packages/client/src/ui/ap
 import { normalizeModelDraft, PROACTIVE_MODEL_MAX_LENGTH } from "../../packages/client/src/ui/proactive-model.ts";
 import { extractOpenFilePaths } from "../../apps/desktop/src/open-file.ts";
 import { parseToolData } from "@hl/protocol";
+import { errorLabel } from "../../packages/client/src/ui/bot-settings/tool-labels.ts";
+import { userFacingError } from "../../packages/host/src/manager/turn-runner.ts";
 
 test("mcp overlay: Escape 从草稿、导入、预设再到详情", () => {
   const none = { draft: false, importOpen: false, catalogOpen: false, detail: false };
@@ -365,4 +367,19 @@ test("ui proactive model: 校验与后端归一化规则一致", () => {
   assert.equal(normalizeModelDraft("a".repeat(PROACTIVE_MODEL_MAX_LENGTH + 1)), null);
   assert.equal(normalizeModelDraft("deep\nseek"), null);
   assert.equal(normalizeModelDraft("deep\rseek"), null);
+});
+
+test("错误显示：上游原始错误不进对话正文，错误码映射为中文", () => {
+  const raw = 'DeepSeek 400: {"error":{"message":"litellm.BadRequestError: insufficient tool messages"}}';
+  const shown = userFacingError("PROVIDER_ERROR", raw);
+  assert.ok(!shown.includes("400"), "不应回显上游状态码");
+  assert.ok(!shown.includes("{"), "不应回显 JSON 原文");
+  assert.match(shown, /模型服务/);
+  // 其他错误码保留原文，避免掩盖可排查的信息
+  assert.equal(
+    userFacingError("TOOL_BUDGET", "tool call budget exceeded"),
+    "tool call budget exceeded",
+  );
+  assert.equal(errorLabel("PROVIDER_ERROR"), "模型服务异常");
+  assert.equal(errorLabel("TOOL_BUDGET"), "TOOL_BUDGET");
 });

@@ -30,7 +30,7 @@ import {
   SettingsIcon,
   XIcon,
 } from "../icons.tsx";
-import { toolLabel, toolStateLabel } from "../bot-settings/tool-labels.ts";
+import { errorLabel, toolLabel, toolStateLabel } from "../bot-settings/tool-labels.ts";
 import { ArtifactCard } from "./artifact-card.tsx";
 import {
   botIdFromArtifactUrl,
@@ -652,7 +652,7 @@ function DelegationThread({
                       ) : null}
                       {failed ? (
                         <span className="rounded-full bg-rose-500/10 px-1.5 py-px text-[11.5px] text-rose-600">
-                          {turn.errorCode ?? "失败"}
+                          {errorLabel(turn.errorCode ?? "失败")}
                         </span>
                       ) : null}
                     </div>
@@ -698,7 +698,7 @@ function DelegationThread({
                     <span>{formatClock(turn.startedAt)}</span>
                     {failed ? (
                       <span className="rounded-full bg-rose-500/10 px-1.5 py-px text-[11.5px] text-rose-600">
-                        {turn.errorCode ?? "失败"}
+                        {errorLabel(turn.errorCode ?? "失败")}
                       </span>
                     ) : null}
                   </div>
@@ -1129,7 +1129,7 @@ function TurnBlockView({
             <span>{formatClock(turn.startedAt)}</span>
             {turn.status !== "running" && turn.status !== "done" ? (
               <span className={failed ? "text-rose-600" : "text-zinc-500"}>
-                {failed ? turn.errorCode ?? turn.status : turn.status}
+                {failed ? errorLabel(turn.errorCode ?? turn.status) : turn.status}
               </span>
             ) : null}
             {replyText ? <CopyButton text={replyText} /> : null}
@@ -1291,7 +1291,7 @@ function TurnBlockView({
                     : "bg-black/[0.05] text-zinc-600")
               }
             >
-              {failed ? (turn.errorCode ?? "失败") : streaming ? "处理中" : "已完成"}
+              {failed ? errorLabel(turn.errorCode ?? "失败") : streaming ? "处理中" : "已完成"}
             </span>
           </div>
           {replyText.trim() ? (
@@ -1482,7 +1482,7 @@ function TurnBlockView({
           <div className="mt-2.5 flex flex-wrap items-center gap-x-2 gap-y-1 text-[12px] text-zinc-500">
             {turn.status !== "running" && turn.status !== "done" ? (
               <span className={failed ? "text-rose-600" : "text-zinc-500"}>
-                {failed ? turn.errorCode ?? turn.status : turn.status}
+                {failed ? errorLabel(turn.errorCode ?? turn.status) : turn.status}
               </span>
             ) : null}
             {onRegenerate ? (
@@ -1750,7 +1750,7 @@ export function TurnDetailsDialog({
                 {status}
               </span>
               {turn.errorCode ? (
-                <code className="font-mono text-[12px] text-rose-600">{turn.errorCode}</code>
+                <code className="font-mono text-[12px] text-rose-600">{errorLabel(turn.errorCode)}</code>
               ) : null}
             </div>
             <p className="mt-0.5 text-[12px] text-zinc-500">

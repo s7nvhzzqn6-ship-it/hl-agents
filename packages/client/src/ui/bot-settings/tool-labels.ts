@@ -97,3 +97,9 @@ export function toolDescription(name: string, fallback: string): string {
 export function toolStateLabel(state: string): string {
   return TOOL_STATE_LABELS[state] ?? state;
 }
+
+/** 上游协议错误码对用户无意义，界面统一换成可读文案；其余错误码保持原样便于排查。 */
+export function errorLabel(code: string): string {
+  if (code === "PROVIDER_ERROR") return "模型服务异常";
+  return code;
+}

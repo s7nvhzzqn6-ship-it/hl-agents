@@ -112,6 +112,18 @@ interface Ctx {
   broadcastHost(event: HostEvent): void;
 }
 
+/**
+ * 上游错误原文常含整段 JSON、网关路径与供应商内部细节，直接显示在对话里
+ * 既读不懂，也容易被误当成 Bot 自己的话。这里只给一句人话；完整原文仍由
+ * failureContextNote 写进历史、由事件日志保留，排查信息不丢。
+ */
+export function userFacingError(code: string, message: string): string {
+  if (code === "PROVIDER_ERROR") {
+    return "模型服务暂时无法响应，请重试；若反复出现，请检查模型配置或稍后再试。";
+  }
+  return message;
+}
+
 /** 失败轮次的工具摘要：只保留次数和最后一步，避免把 33 条记录全量塞回上下文 */
 function failureContextNote(
   turn: TurnView,
@@ -356,16 +368,20 @@ async function failTurn(
     { role: "user", content: userText },
     { role: "assistant", content: partial ? `${scrub(partial)}\n\n${note}` : note },
   ];
-  // 没有收尾总结时也给界面一个可读说明，避免只显示“（无回复）”和错误码
+  // 没有收尾总结时也给界面一个可读说明，避免只显示“（无回复）”和错误码。
+  // 上游原始错误不进对话正文，只留在日志和上面的历史摘要里供排查。
   if (!partial && turn.assistant) {
+    const shown = userFacingError(code, safeMessage);
     turn.assistant.content =
       code === "CONTENT_BLOCKED"
-        ? `本轮未完成：${code}（${safeMessage}）\n\n${
+        ? `本轮未完成：${code}（${shown}）\n\n${
             blockedKeyword
               ? "命中的词已从会话历史中清除，下一轮不会再发送，直接换其他措辞继续即可。"
               : "已移除本轮原话；若后续仍被拦截，请新开一个会话。"
           }`
-        : `本轮未完成：${code}（${safeMessage}）`;
+        : code === "PROVIDER_ERROR"
+          ? `本轮未完成：${shown}`
+          : `本轮未完成：${code}（${shown}）`;
   }
   state.record.messages = keptMessages;
   state.runtime.restoreMessages(keptMessages);
