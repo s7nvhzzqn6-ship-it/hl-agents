@@ -89,6 +89,12 @@ export class AgentRuntime {
   private messages: Message[];
   /** 宿主注入：返回当前排队的用户插话；每次模型步前拉取 */
   private userMessageSource: (() => string[]) | undefined;
+  /**
+   * 后台事件（委派回填、异步事件、通知）到达时可能正卡在一批 tool_calls 中间。
+   * 这类 user 消息要等本批 tool 结果全部写完再插入，否则 OpenAI 兼容协议会
+   * 以「tool_calls 后面的 tool 消息数量不足」直接返回 400。
+   */
+  private deferredContextMessages: Message[] = [];
   private contextSummary = "";
   /** 结构化会话状态（当前事务/约定/下一步）；由宿主写入，只注入请求不改历史 */
   private contextState = "";
@@ -121,6 +127,7 @@ export class AgentRuntime {
 
   reset(): void {
     this.messages = [{ role: "system", content: this.systemPrompt }];
+    this.deferredContextMessages = [];
     this.contextSummary = "";
     this.contextState = "";
     this.contextFacts = "";
@@ -205,11 +212,44 @@ export class AgentRuntime {
 
   /** 后台事件注入：让下一轮模型能看到异步委派结果，不触发模型调用 */
   appendContextMessage(message: Message): void {
+    // 一批工具调用尚未回填完时，先挂起：直接插 user 消息会切断
+    // assistant.tool_calls 与 tool 结果的相邻关系，下一轮请求必被上游 400。
+    if (this.hasOpenToolCallGroup()) {
+      this.deferredContextMessages.push({ ...message });
+      return;
+    }
     this.messages.push({ ...message });
+  }
+
+  /** 末尾是否还有未回填完的 assistant.tool_calls 批 */
+  private hasOpenToolCallGroup(): boolean {
+    for (let index = this.messages.length - 1; index >= 0; index -= 1) {
+      const message = this.messages[index];
+      if (!message) continue;
+      if (message.role === "tool") continue;
+      if (message.role !== "assistant" || !message.toolCalls?.length) return false;
+      const ids = new Set(message.toolCalls.map((call) => call.id));
+      for (let next = index + 1; next < this.messages.length; next += 1) {
+        const result = this.messages[next];
+        if (result?.role !== "tool") break;
+        if (result.toolCallId) ids.delete(result.toolCallId);
+      }
+      return ids.size > 0;
+    }
+    return false;
+  }
+
+  private flushDeferredContextMessages(): void {
+    if (this.deferredContextMessages.length === 0) return;
+    this.messages.push(...this.deferredContextMessages);
+    this.deferredContextMessages = [];
   }
 
   /** 用持久化消息恢复上下文；system prompt 始终以当前实例为准，避免重复 */
   restoreMessages(messages: readonly Message[]): void {
+    // 恢复上下文意味着 discard 中断轮次的挂起注入：它们属于旧会话，
+    // 不清空会在下一轮开头突然冒出，且位置已经失去 tool 批次上下文。
+    this.deferredContextMessages = [];
     const system = this.messages[0];
     const restored = messages
       .filter((message) => message.role !== "system")
@@ -262,6 +302,7 @@ export class AgentRuntime {
         yield { type: "error", message: "aborted", code: "ABORTED" };
         return;
       }
+      this.flushDeferredContextMessages();
       this.drainQueuedUserMessages();
       yield { type: "step", index: step };
       if (this.trimEnabled) this.trimHistory();
@@ -393,6 +434,8 @@ export class AgentRuntime {
       }
       // 本批 tool 结果已经连续写完，再把图片作为 user 消息补到后面
       this.messages.push(...deferredImages);
+      // 工具执行期间到达的后台事件现在插入才不会破坏 tool_calls/tool 配对
+      this.flushDeferredContextMessages();
     }
 
     if (signal.aborted) {
@@ -473,37 +516,40 @@ export class AgentRuntime {
   }
 
   private requestMessages(): Message[] {
+    let messages: Message[];
     if (this.dynamicContext) {
       const index = this.turnUserIndex;
       const message = this.messages[index];
-      if (index < 0 || !message || message.role !== "user") return this.messages;
-      const derived = [...this.messages];
-      derived[index] = {
-        ...message,
-        content:
-          "以下是系统注入的上下文（非用户原话，仅用于本轮参考）：\n" +
-          this.dynamicContext +
-          "\n\n用户问题：\n" +
-          message.content,
-      };
-      return derived;
+      messages = this.messages;
+      if (index >= 0 && message?.role === "user") {
+        messages = [...this.messages];
+        messages[index] = {
+          ...message,
+          content:
+            "以下是系统注入的上下文（非用户原话，仅用于本轮参考）：\n" +
+            this.dynamicContext +
+            "\n\n用户问题：\n" +
+            message.content,
+        };
+      }
+    } else if (this.contextSummary || this.contextState || this.contextFacts) {
+      const [system, ...rest] = this.messages;
+      const sections: string[] = [];
+      if (this.contextFacts) sections.push(this.contextFacts);
+      if (this.contextState) sections.push("Current session state (structured):\n" + this.contextState);
+      if (this.contextSummary) {
+        sections.push(
+          "Conversation summary so far (compacted from earlier turns):\n" + this.contextSummary,
+        );
+      }
+      const extra = sections.join("\n\n");
+      messages = [{ role: "system", content: system ? system.content + "\n\n" + extra : extra }, ...rest];
+    } else {
+      messages = this.messages;
     }
-    if (!this.contextSummary && !this.contextState && !this.contextFacts) return this.messages;
-    const [system, ...rest] = this.messages;
-    const sections: string[] = [];
-    if (this.contextFacts) {
-      sections.push(this.contextFacts);
-    }
-    if (this.contextState) {
-      sections.push("Current session state (structured):\n" + this.contextState);
-    }
-    if (this.contextSummary) {
-      sections.push(
-        "Conversation summary so far (compacted from earlier turns):\n" + this.contextSummary,
-      );
-    }
-    const extra = sections.join("\n\n");
-    return [{ role: "system", content: system ? system.content + "\n\n" + extra : extra }, ...rest];
+    // 历史可能来自旧版本落盘数据：发出前兜底修复 tool_calls/tool 错位，
+    // 保证上游看到的每一条 tool_call 都紧跟对应结果。
+    return normalizeToolMessageOrder(messages);
   }
 
   private trimHistory(): void {
@@ -609,6 +655,51 @@ export class AgentRuntime {
       };
     }
   }
+}
+
+/**
+ * 兜底修复消息序列：assistant.tool_calls 后面必须紧跟每个 call_id 的 tool 消息。
+ * 历史里若被后台事件插入了 user/assistant 消息，把它们移到本批结果之后；
+ * 真正丢失的结果用一条明确的 tool 消息补齐，避免上游整轮 400。
+ */
+function normalizeToolMessageOrder(messages: readonly Message[]): Message[] {
+  const output: Message[] = [];
+  let index = 0;
+  while (index < messages.length) {
+    const message = messages[index]!;
+    if (message.role !== "assistant" || !message.toolCalls?.length) {
+      output.push(message);
+      index += 1;
+      continue;
+    }
+    output.push(message);
+    index += 1;
+    const expected = new Set(message.toolCalls.map((call) => call.id));
+    const results: Message[] = [];
+    const moved: Message[] = [];
+    while (index < messages.length && expected.size > 0) {
+      const next = messages[index]!;
+      if (next.role === "tool" && next.toolCallId && expected.has(next.toolCallId)) {
+        results.push(next);
+        expected.delete(next.toolCallId);
+      } else if (next.role !== "tool") {
+        moved.push(next);
+      } else {
+        results.push(next);
+      }
+      index += 1;
+    }
+    output.push(...results);
+    for (const id of expected) {
+      output.push({
+        role: "tool",
+        toolCallId: id,
+        content: "ERROR TOOL_RESULT_MISSING: 该工具调用的结果未回填，本条为宿主补齐的占位结果。",
+      });
+    }
+    output.push(...moved);
+  }
+  return output;
 }
 
 function formatToolMessage(result: ToolResult): string {

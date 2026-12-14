@@ -203,3 +203,194 @@ test("runtime: 工具返回的图片会作为 user 消息的图像部分发给�
     false,
   );
 });
+
+test("runtime: 工具执行期间注入的后台消息排在本批 tool 结果之后", async () => {
+  class TwoToolProvider implements Provider {
+    readonly id = "two-tool";
+    requests: CompletionRequest[] = [];
+    async *complete(request: CompletionRequest): AsyncIterable<ProviderEvent> {
+      this.requests.push(request);
+      if (this.requests.length === 1) {
+        yield {
+          type: "tool_call",
+          call: { id: "call-first", name: "inject", arguments: "{}" },
+        };
+        yield {
+          type: "tool_call",
+          call: { id: "call-second", name: "plain", arguments: "{}" },
+        };
+        yield { type: "done", stopReason: "tool_use" };
+        return;
+      }
+      yield { type: "text", delta: "完成" };
+      yield { type: "done", stopReason: "end" };
+    }
+  }
+
+  const provider = new TwoToolProvider();
+  const tools = new ToolRegistry();
+  let runtime: AgentRuntime;
+  tools.register({
+    name: "inject",
+    description: "inject background note",
+    inputSchema: { type: "object" },
+    risk: "read",
+    idempotent: true,
+    async run() {
+      runtime.appendContextMessage({ role: "user", content: "[后台委派结果] 已完成" });
+      return { ok: true, content: "first done" };
+    },
+  });
+  tools.register({
+    name: "plain",
+    description: "plain tool",
+    inputSchema: { type: "object" },
+    risk: "read",
+    idempotent: true,
+    async run() {
+      return { ok: true, content: "second done" };
+    },
+  });
+  runtime = new AgentRuntime({
+    provider,
+    model: "primary",
+    tools,
+    systemPrompt: "test",
+    workspace: os.tmpdir(),
+    maxSteps: 3,
+  });
+  for await (const _event of runtime.run("委派两个任务", new AbortController().signal)) {
+    // consume
+  }
+  const messages = provider.requests[1]!.messages;
+  const assistantIndex = messages.findIndex((message) => message.toolCalls?.length === 2);
+  assert.ok(assistantIndex >= 0);
+  assert.deepEqual(
+    messages.slice(assistantIndex + 1, assistantIndex + 3).map((message) => message.toolCallId),
+    ["call-first", "call-second"],
+    "后台消息不得插在 assistant.tool_calls 与 tool 结果之间",
+  );
+  assert.match(
+    messages[assistantIndex + 3]?.content ?? "",
+    /后台委派结果/,
+    "后台消息应在本批 tool 结果之后",
+  );
+});
+
+test("runtime: 旧历史中错位的 tool 结果会在请求前修复", async () => {
+  class EchoProvider implements Provider {
+    readonly id = "echo";
+    requests: CompletionRequest[] = [];
+    async *complete(request: CompletionRequest): AsyncIterable<ProviderEvent> {
+      this.requests.push(request);
+      yield { type: "text", delta: "ok" };
+      yield { type: "done", stopReason: "end" };
+    }
+  }
+  const provider = new EchoProvider();
+  const runtime = new AgentRuntime({
+    provider,
+    model: "primary",
+    tools: new ToolRegistry(),
+    systemPrompt: "test",
+    workspace: os.tmpdir(),
+    maxSteps: 2,
+  });
+  runtime.restoreMessages([
+    { role: "user", content: "委派两个任务" },
+    {
+      role: "assistant",
+      content: "",
+      toolCalls: [
+        { id: "call-a", name: "first", arguments: "{}" },
+        { id: "call-b", name: "second", arguments: "{}" },
+      ],
+    },
+    { role: "tool", toolCallId: "call-a", content: "a done" },
+    { role: "user", content: "[后台委派结果] 错位插入" },
+    { role: "tool", toolCallId: "call-b", content: "b done" },
+  ]);
+  for await (const _event of runtime.run("继续", new AbortController().signal)) {
+    // consume
+  }
+  const messages = provider.requests[0]!.messages;
+  const assistantIndex = messages.findIndex((message) => message.toolCalls?.length === 2);
+  assert.deepEqual(
+    messages.slice(assistantIndex + 1, assistantIndex + 3).map((message) => message.toolCallId),
+    ["call-a", "call-b"],
+  );
+  assert.match(messages[assistantIndex + 3]?.content ?? "", /错位插入/);
+});
+
+test("runtime: 中断后恢复上下文会丢弃上一轮挂起的后台注入", async () => {
+  class AbortInToolProvider implements Provider {
+    readonly id = "abort-tool";
+    requests: CompletionRequest[] = [];
+    async *complete(request: CompletionRequest): AsyncIterable<ProviderEvent> {
+      this.requests.push(request);
+      if (this.requests.length === 1) {
+        yield {
+          type: "tool_call",
+          call: { id: "call-inject", name: "inject", arguments: "{}" },
+        };
+        yield {
+          type: "tool_call",
+          call: { id: "call-rest", name: "plain", arguments: "{}" },
+        };
+        yield { type: "done", stopReason: "tool_use" };
+        return;
+      }
+      yield { type: "text", delta: "第二轮完成" };
+      yield { type: "done", stopReason: "end" };
+    }
+  }
+
+  const provider = new AbortInToolProvider();
+  const tools = new ToolRegistry();
+  const firstController = new AbortController();
+  let runtime: AgentRuntime;
+  tools.register({
+    name: "inject",
+    description: "inject then abort",
+    inputSchema: { type: "object" },
+    risk: "read",
+    idempotent: true,
+    async run() {
+      runtime.appendContextMessage({ role: "user", content: "[挂起] 旧轮次后台结果" });
+      firstController.abort();
+      return { ok: true, content: "done" };
+    },
+  });
+  tools.register({
+    name: "plain",
+    description: "plain tool",
+    inputSchema: { type: "object" },
+    risk: "read",
+    idempotent: true,
+    async run() {
+      return { ok: true, content: "done" };
+    },
+  });
+  runtime = new AgentRuntime({
+    provider,
+    model: "primary",
+    tools,
+    systemPrompt: "test",
+    workspace: os.tmpdir(),
+    maxSteps: 3,
+  });
+  for await (const _event of runtime.run("第一轮", firstController.signal)) {
+    // consume
+  }
+  // 模拟 failTurn：中断后恢复上下文
+  runtime.restoreMessages([{ role: "user", content: "第一轮" }]);
+  for await (const _event of runtime.run("第二轮", new AbortController().signal)) {
+    // consume
+  }
+  const messages = provider.requests[1]!.messages;
+  assert.equal(
+    messages.some((message) => (message.content ?? "").includes("[挂起] 旧轮次后台结果")),
+    false,
+    "恢复上下文后，上一轮挂起的注入不得串到新一轮",
+  );
+});
