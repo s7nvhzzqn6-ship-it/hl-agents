@@ -63,7 +63,8 @@ export const inboxApi = {
   /**
    * 统一通知总线：任意 Bot 把需要用户知道的信息发布到主 Bot 收件箱。
    * 写入主 Bot 会 broadcast inbox.changed，桌面端据此弹窗；主 Bot 收件箱同时展示来源与详情。
-   * dedupeKey 相同则只入箱一次，避免轮询任务每轮刷屏。
+   * dedupeKey 只划定去重范围：同一 key 且标题/详情完全相同才去重；内容有变化（出现新信息）
+   * 仍会生成新通知。这样固定 key 的轮询任务不会因为首条占位而把后续批次全部吞掉。
    */
   async publishNotice(
     this: Ctx,
@@ -78,11 +79,17 @@ export const inboxApi = {
       return { id: "muted", deduped: true, muted: true };
     }
     const key = input.dedupeKey?.trim();
+    // 去重身份 = dedupeKey + 实际内容。内容完全相同才命中旧条目；出现新信息则换 ID 正常弹窗。
     const id = key
-      ? "notice-" + createHash("sha256").update(key).digest("hex").slice(0, 24)
+      ? "notice-" +
+        createHash("sha256")
+          .update(key + "\n" + title + "\n" + detail)
+          .digest("hex")
+          .slice(0, 24)
       : "notice-" + randomUUID();
     const existing = await this.inbox.list();
     if (existing.some((entry) => entry.id === id)) return { id, deduped: true };
+    const noticeTurnId = "turn-" + randomUUID();
     await this.inbox.append({
       id,
       botId: DEFAULT_BOT_ID,
@@ -91,17 +98,20 @@ export const inboxApi = {
       ...(detail ? { detail } : {}),
       createdAt: Date.now(),
       read: false,
+      turnId: noticeTurnId,
     });
 
     // 同一条通知也落进主 Bot 对话：用户能直接在聊天界面看到，并针对它给出反馈。
     const main = this.states.get(DEFAULT_BOT_ID);
     if (main) {
       const now = Date.now();
-      const text = "[" + source + " 上报] " + title + (detail ? "\n" + detail : "");
+      // 标题已带来源 Bot 名，正文不再重复「[xx 上报]」前缀，避免聊天里出现双重来源。
+      const text = title + (detail ? "\n" + detail : "");
       const turn: TurnView = {
-        id: "turn-" + randomUUID(),
+        id: noticeTurnId,
         botId: DEFAULT_BOT_ID,
         clientTurnId: "notice-" + randomUUID(),
+        kind: "notice",
         status: "done",
         startedAt: now,
         endedAt: now,

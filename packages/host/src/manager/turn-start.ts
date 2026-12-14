@@ -120,6 +120,10 @@ interface Ctx {
       attachments?: unknown;
       internal?: boolean;
       background?: boolean;
+      /** 自动通知 / 定时任务：UI 用紧凑卡片展示，不按普通对话轮次渲染 */
+      kind?: "notice" | "scheduled";
+      /** 定时任务名称；配合 kind="scheduled" 展示 */
+      taskName?: string;
       /** 显式新开一个任务：占用独立任务块，排队等前一轮结束后执行 */
       forceNew?: boolean;
       /** 插话到指定 Turn（可以是排队中的任务）；不传则沿用旧的「插到当前执行轮」行为 */
@@ -379,6 +383,10 @@ export const turnStart = {
       internal?: boolean;
       /** 后台任务：不占前台配额，也不进入排队 */
       background?: boolean;
+      /** 自动通知 / 定时任务：UI 用紧凑卡片展示 */
+      kind?: "notice" | "scheduled";
+      /** 定时任务名称；配合 kind="scheduled" 展示 */
+      taskName?: string;
       forceNew?: boolean;
       steerTurnId?: string;
       resumeQueuedTurnId?: string;
@@ -625,6 +633,8 @@ export const turnStart = {
           status: "running",
           forwardedBy: options.forwardedBy,
           internal: options.internal,
+          kind: options.kind,
+          taskName: options.taskName,
           startedAt: now,
           user: {
             id: "msg-" + randomUUID(),

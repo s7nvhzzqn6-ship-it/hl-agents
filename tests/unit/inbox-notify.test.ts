@@ -69,13 +69,16 @@ test("inbox: publishNotice 写入主 Bot 收件箱、广播未读并按 key 去�
     assert.equal(entry.type, "notice");
     assert.match(entry.title, /通信助手.*新邮件/, "标题应带来源 Bot");
     assert.match(entry.detail ?? "", /GitHub CI 失败/);
+    assert.ok(entry.turnId, "通知条目应带 turnId，收件箱「查看」可定位到聊天卡片");
     assert.ok(
       events.some((event) => (event as { type?: string }).type === "inbox.changed"),
       "应广播 inbox.changed 让桌面弹窗",
     );
     assert.equal(turns.length, 1, "通知也应写入主 Bot 对话");
-    const turn = turns[0] as { assistant?: { content?: string } };
+    const turn = turns[0] as { kind?: string; assistant?: { content?: string } };
+    assert.equal(turn.kind, "notice", "聊天里的通知轮次应标记 kind，便于紧凑展示");
     assert.match(turn.assistant?.content ?? "", /通信助手.*新邮件[\s\S]*GitHub CI 失败/);
+    assert.doesNotMatch(turn.assistant?.content ?? "", /\[通信助手\s*上报\]/, "正文不应重复来源前缀");
     assert.ok(contextNotes.length > 0, "通知应进入主 Bot 上下文，便于后续反馈");
     assert.ok(conversations.length > 0, "应广播会话快照让聊天界面刷新");
 
@@ -89,6 +92,47 @@ test("inbox: publishNotice 写入主 Bot 收件箱、广播未读并按 key 去�
     assert.equal((await ctx.inboxView()).unreadTotal, 1);
     assert.equal(second.id, first.id);
     assert.equal(turns.length, 1, "去重后不应重复写入聊天");
+  } finally {
+    await rm(root, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 });
+  }
+});
+
+test("inbox: 固定 dedupeKey 下出现新信息仍会重新弹窗，完全相同才去重", async () => {
+  const root = await mkdtemp(path.join(os.tmpdir(), "hl-inbox-notify-fixedkey-"));
+  try {
+    const { ctx, events, turns } = makeCtx(root);
+    const first = await ctx.publishNotice({
+      fromBotId: "worker",
+      title: "邮件巡检",
+      detail: "未读 0 封。",
+      dedupeKey: "mail-check",
+    });
+    assert.equal(first.deduped, false);
+
+    const second = await ctx.publishNotice({
+      fromBotId: "worker",
+      title: "邮件巡检",
+      detail: "未读 4 封；12306 候补订单兑现成功。",
+      dedupeKey: "mail-check",
+    });
+    assert.equal(second.deduped, false, "固定 key 不应吞掉新信息");
+    assert.notEqual(second.id, first.id);
+    assert.equal((await ctx.inboxView()).unreadTotal, 2);
+    assert.equal(turns.length, 2);
+    assert.ok(
+      events.filter((event) => (event as { type?: string }).type === "inbox.changed").length >= 2,
+      "新信息应再次广播 inbox.changed 触发桌面弹窗",
+    );
+
+    const third = await ctx.publishNotice({
+      fromBotId: "worker",
+      title: "邮件巡检",
+      detail: "未读 4 封；12306 候补订单兑现成功。",
+      dedupeKey: "mail-check",
+    });
+    assert.equal(third.deduped, true, "完全相同的报告仍应去重");
+    assert.equal((await ctx.inboxView()).unreadTotal, 2);
+    assert.equal(turns.length, 2);
   } finally {
     await rm(root, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 });
   }

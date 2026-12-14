@@ -20,7 +20,9 @@ export const collaborationTools = {
         description:
           "Publish an important notice to the main bot's inbox. The main bot shows it as an unread notice and the desktop app pops a notification. " +
           "Use only for information that needs immediate user attention; ordinary replies stay in this conversation. " +
-          "Pass the same dedupeKey on repeated checks to avoid spamming the inbox. " +
+          "Pass a dedupeKey to suppress repeated reports of the same facts. " +
+          "A notice is skipped only when the same key AND the same title/detail were already sent; " +
+          "new facts under an existing key still pop a fresh notification. " +
           "User notification preferences are applied automatically; muted notices are silently skipped.",
         risk: "write",
         idempotent: false,
@@ -29,7 +31,10 @@ export const collaborationTools = {
           properties: {
             title: { type: "string", description: "short notice title" },
             detail: { type: "string", description: "one to three sentences with the key facts" },
-            dedupeKey: { type: "string", description: "stable key; same key enters the inbox only once" },
+            dedupeKey: {
+              type: "string",
+              description: "dedup scope; identical content under the same key is sent only once",
+            },
           },
           required: ["title"],
           additionalProperties: false,

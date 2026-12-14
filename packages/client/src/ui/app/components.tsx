@@ -1103,6 +1103,52 @@ function TurnBlockView({
   const usageText = turnUsageText(turn);
   const name = botName ?? "hl";
   const replyName = turn.forwardedTo ? (forwardedName ?? turn.forwardedTo) : name;
+  // 自动通知与定时任务用独立紧凑卡片：不展示整段任务提示词、空用户气泡与「执行详情」。
+  // clientTurnId 前缀兼容旧数据（当时还没有 kind 字段）。
+  const isAutomated =
+    turn.kind === "notice" ||
+    turn.kind === "scheduled" ||
+    turn.clientTurnId?.startsWith("notice-") ||
+    turn.clientTurnId?.startsWith("sched-") ||
+    turn.clientTurnId?.startsWith("wf-");
+  if (isAutomated) {
+    const scheduled =
+      turn.kind === "scheduled" ||
+      turn.clientTurnId?.startsWith("sched-") ||
+      turn.clientTurnId?.startsWith("wf-");
+    return (
+      <article id={"turn-" + turn.id} className="fade-in flex justify-start">
+        <div className="max-w-[85%] rounded-2xl border border-sky-500/20 bg-sky-500/[0.04] px-4 py-3">
+          <div className="mb-1.5 flex items-center gap-2 text-[12px] text-zinc-500">
+            <span className="rounded-full bg-sky-500/10 px-1.5 py-0.5 font-medium text-sky-700">
+              {scheduled ? "定时任务" : "自动通知"}
+            </span>
+            {scheduled && turn.taskName ? (
+              <span className="font-medium text-zinc-700">{turn.taskName}</span>
+            ) : null}
+            <span>{formatClock(turn.startedAt)}</span>
+            {turn.status !== "running" && turn.status !== "done" ? (
+              <span className={failed ? "text-rose-600" : "text-zinc-500"}>
+                {failed ? turn.errorCode ?? turn.status : turn.status}
+              </span>
+            ) : null}
+            {replyText ? <CopyButton text={replyText} /> : null}
+          </div>
+          {replyText ? (
+            <MarkdownBody
+              text={replyText}
+              botId={turn.botId}
+              className="markdown text-[15px] leading-7 text-zinc-900"
+            />
+          ) : (
+            <div className="text-[13px] text-zinc-400">
+              {streaming ? "执行中…" : "（无回复）"}
+            </div>
+          )}
+        </div>
+      </article>
+    );
+  }
   return (
     <article id={"turn-" + turn.id} className="fade-in group flex flex-col gap-5">
       {turn.forwardedBy ? (

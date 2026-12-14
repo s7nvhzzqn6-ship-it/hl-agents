@@ -391,6 +391,10 @@ export interface TurnView {
   forwardedBy?: string;
   /** 内部 Turn；不写用户 Inbox、不出现在用户对话入口 */
   internal?: boolean;
+  /** 自动通知 / 定时任务；UI 用紧凑卡片展示，不按普通对话轮次渲染 */
+  kind?: "notice" | "scheduled";
+  /** 定时任务名称；kind="scheduled" 时展示 */
+  taskName?: string;
   /** 本轮模型步数；用于学习和效率统计，旧记录可能没有 */
   steps?: number;
   /** 运行中追加的插话；UI 在首个用户消息之后按时间顺序展示 */

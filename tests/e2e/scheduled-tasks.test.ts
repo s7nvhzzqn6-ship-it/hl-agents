@@ -173,11 +173,20 @@ test("scheduled: CRUD, bot options, run-now and tick execution", async () => {
     assert.equal((await waitRun(server, cookie, id)).status, "succeeded");
     assert.match((await waitRun(server, cookie, id)).summary ?? "", /主 Bot 定时执行完毕/);
     const conversation = await call(server, cookie, "/api/bots/main/conversation");
-    assert.ok(
-      (conversation.json.turns as Array<{ user: { content: string } }>).some((turn) =>
-        turn.user.content.includes("看看今日股票"),
-      ),
+    const scheduledTurn = (
+      conversation.json.turns as Array<{
+        user: { content: string };
+        kind?: string;
+        taskName?: string;
+      }>
+    ).find((turn) => turn.user.content.includes("看看今日股票"));
+    assert.ok(scheduledTurn, "scheduled prompt should be delivered directly to the target bot");
+    assert.equal(
+      scheduledTurn?.kind,
+      "scheduled",
+      "scheduled turn should be marked so the chat renders a compact card",
     );
+    assert.equal(scheduledTurn?.taskName, "主任务", "compact card should show the task name");
 
     const worker = await call(server, cookie, "/api/scheduled-tasks", "POST", {
       name: "工作 Bot 任务",

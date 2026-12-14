@@ -95,6 +95,8 @@ interface Ctx {
       attachments?: unknown;
       internal?: boolean;
       background?: boolean;
+      kind?: "notice" | "scheduled";
+      taskName?: string;
     },
   ): Promise<StartTurnResult>;
   executeScheduledTask(
@@ -493,7 +495,7 @@ export const scheduledApi = {
         botId,
         prompt,
         (options?.idPrefix ?? "sched") + "-" + randomUUID(),
-        { background: true },
+        { background: true, kind: "scheduled", taskName: task.name },
       );
       turnId = started.turnId;
       if (endedEarly) await finalize();
