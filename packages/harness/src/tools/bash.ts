@@ -297,6 +297,8 @@ async function runCommand(
     let overflow = false;
     let timedOut = false;
     let settled = false;
+    /** 超时 kill 后的兜底强制结束定时器（防止 close 事件丢失导致 Promise 永不 resolve） */
+    let forceTimer: ReturnType<typeof setTimeout> | undefined;
 
     const killGroup = (): void => {
       if (!child.pid) return;
@@ -323,8 +325,25 @@ async function runCommand(
       if (settled) return;
       settled = true;
       clearTimeout(timer);
+      if (forceTimer) clearTimeout(forceTimer);
       signal.removeEventListener("abort", onAbort);
       resolve(result);
+    };
+
+    /**
+     * 超时后强制收尾：killGroup() 只是发出杀进程请求，Windows 的 taskkill /T、
+     * WSL 启动器、孙进程都可能让 close 事件迟迟不来甚至永远不来。
+     * 给一个短宽限期，仍未 close 就直接 resolve，避免工具把整个 Turn 卡死
+     * （表现为界面上一直转圈，最后只能手动中止 → interrupted）。
+     */
+    const forceFinishOnTimeout = (): void => {
+      if (settled) return;
+      finish(
+        fail(
+          "TIMEOUT",
+          `command timed out after ${timeoutMs}ms (process did not exit after kill)`,
+        ),
+      );
     };
 
     const append = (chunk: Buffer, stream: "out" | "err"): void => {
@@ -353,6 +372,8 @@ async function runCommand(
     const timer = setTimeout(() => {
       timedOut = true;
       killGroup();
+      // 宽限 2 秒等 close；超时仍未结束则强制返回，杜绝无限挂起
+      forceTimer = setTimeout(forceFinishOnTimeout, 2_000);
     }, timeoutMs);
 
     child.stdout?.on("data", (chunk: Buffer) => append(chunk, "out"));

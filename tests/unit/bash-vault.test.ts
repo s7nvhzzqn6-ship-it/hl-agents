@@ -107,6 +107,27 @@ test("bash: 识别 WSL 启动器，避免把命令悄悄送进 WSL", () => {
 });
 
 test(
+  "bash: 超时后一定会返回 TIMEOUT，不会把工具调用永久挂起",
+  { skip: process.platform !== "win32" },
+  async () => {
+    const workspace = await mkdtemp(path.join(os.tmpdir(), "hl-bash-timeout-"));
+    try {
+      const bash = createBashTool({ allowed: true });
+      const started = Date.now();
+      // sleep 10 远超 1 秒超时；即便 taskkill 杀不干净，兜底也应让工具返回
+      const result = await bash.run({ command: "sleep 10", timeout_ms: 1000 }, context(workspace));
+      const elapsed = Date.now() - started;
+      assert.equal(result.ok, false);
+      assert.equal(result.error?.code, "TIMEOUT");
+      // 主超时 1s + 兜底宽限 2s，留足余量但远小于 sleep 10
+      assert.ok(elapsed < 6_000, "超时工具不应挂起，实际耗时 " + elapsed + "ms");
+    } finally {
+      await rm(workspace, { recursive: true, force: true });
+    }
+  },
+);
+
+test(
   "bash: Windows 宿主执行落在 Git Bash 而不是 WSL",
   { skip: process.platform !== "win32" },
   async () => {
