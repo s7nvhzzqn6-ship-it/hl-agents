@@ -12,6 +12,7 @@ import {
   createImageViewTool,
   createPlanTool,
   createReadTool,
+  createParallelTool,
   createWebSearchTool,
   createWorkspaceSearchTool,
   createWriteTool,
@@ -167,6 +168,20 @@ export function createHarness(options: HarnessOptions): Harness {
     register(tool);
   }
 
+  // PTC 风格并行工具：把多个独立子调用并发执行；执行器在 runtime 创建后回填，
+  // 子调用仍走 runtime 统一入口（权限、日志、结果裁剪一致）。
+  let runtimeRef: AgentRuntime | undefined;
+  registry.register(
+    createParallelTool({
+      runTool: async (name, input, ctx) => {
+        if (!runtimeRef) {
+          return { ok: false, content: "runtime not ready", error: { code: "INTERNAL", message: "runtime not ready", retryable: false } };
+        }
+        return await runtimeRef.runNestedTool(name, input, ctx);
+      },
+    }),
+  );
+
   const systemPrompt = options.systemPromptOverride ?? buildSystemPrompt(options);
 
   const runtime = new AgentRuntime({
@@ -189,6 +204,7 @@ export function createHarness(options: HarnessOptions): Harness {
     maxTokens: options.config.maxOutputTokens,
     logger: options.logger,
   });
+  runtimeRef = runtime;
   runtime.setSessionState(options.sessionState);
   runtime.setPersistentFacts(options.facts);
 
@@ -214,7 +230,9 @@ export function buildSystemPromptSections(options: HarnessOptions): PromptSectio
         "Use the available tools to inspect and change files.",
         "read before edit; edit requires a unique old_string.",
         "Keep replies concise. After tool results, continue until the task is complete.",
-        "把彼此没有依赖的工具调用放在同一条消息里一次性发出，不要一个一个来：例如同时读多个文件、并行查询不同系统（浏览器 / 技能 / MCP / 邮件 / 知识库）、互不影响的写入，都应在同一批调用里完成。只有后一步依赖前一步结果时才分批发；批量能显著减少往返与耗时。",
+        "把彼此没有依赖的工具调用放在同一条消息里一次性发出，不要一个一个来：运行时会并行执行可并发的调用（只读/幂等工具与 bash；写操作和需审批工具仍按顺序执行），例如同时读多个文件、并行查询不同系统（浏览器 / 技能 / MCP / 邮件 / 知识库）、互不影响的写入，都应在同一批调用里完成。只有后一步依赖前一步结果时才分批发；批量能显著减少往返与耗时。",
+        "也可以用 parallel 工具一次提交多个互不依赖的子调用（PTC 风格，最多 8 个），由运行时并发执行。网络探测和网页抓取尤其要并行：多个独立目标写进同一条 bash 命令用 `&`/`wait` 或 `xargs -P` 并发，每个请求设置短超时（如 `curl --connect-timeout 3 --max-time 6`），不要用 `for` 循环串行等多个 20 秒超时；某个源失败 1–2 次就换源，不要反复试探已知不可达的域名。",
+        "用浏览器遇到「Verify you are human / 正在进行安全验证」等真人验证复选框时，浏览器工具会自动识别并点击复选框、等待验证通过；如果自动尝试后仍停留在验证页（滑块、图片验证码等），不要反复点击，调用 browser_handoff 请用户操作。",
         "上下文由你自己管理：当任务进入新阶段、对话变长、或某些信息后续还要用时，在同一次工具调用里顺带调用 context_manage，写下 focus（当前焦点）、need（下轮要用的事实 key 或历史主题）、keep（压缩时必须保留的要点）；确实需要压缩时把 compact 设为 true。简单任务不必调用，系统也有兜底压缩。",
         "复杂任务（预估 3 步以上、或涉及多个文件 / 系统 / 数据源）必须先建立步骤清单再逐步执行：有 update_plan 工具就用它维护进度——动手前把第一步标为 in_progress，每完成一步立即再次调用该工具，把已完成步骤标为 done、把下一步标为 in_progress；最终回复前必须把所有已做步骤标为 done，绝不允许只创建一次清单就把进度停在 0/N。没有该工具时改用回复正文里的 3–7 步清单。简单任务（一两句话能答清、单步操作）不要建清单，直接做。",
         "Never claim success without checking the result.",
@@ -257,7 +275,7 @@ export function buildSystemPromptSections(options: HarnessOptions): PromptSectio
       "用户给出这类信息时，调用 vault_propose 生成待确认条目，等用户在保管库确认；回复里不要复述密码。",
       "需要登录或调用受保护接口时，先用 vault_list 找到字段引用（vault://<id>/<key>）：用 browser_open 的 vaultRef 打开保管库里的登录地址，用 browser_act 的 vaultRef 直接填入表单，或用 http_request 的 vaultRefs 注入 header/body/query；不要向用户索要明文，工具不会把明文返回给模型。",
       "保管库条目可设 allowedHosts 限制可用目标域；用户没指定时不要随便放宽。",
-      "页面布局、图表或报错需要看画面时用 browser_screenshot；要用它识别或绕过图形验证码、滑块等访问控制。",
+      "页面布局、图表或报错需要看画面时用 browser_screenshot；滑块、图片验证码等需要人工判断的验证不要尝试自动破解，改用 browser_handoff 请用户协助。",
     );
   }
   if (options.computerUse) {

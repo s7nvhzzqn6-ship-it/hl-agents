@@ -4,7 +4,14 @@ import os from "node:os";
 import path from "node:path";
 import vm from "node:vm";
 import { chromium, type Browser, type BrowserContext, type Page } from "playwright";
-import { redactSecrets, type BrowserControl } from "@hl/harness";
+import {
+  redactSecrets,
+  VERIFICATION_PROBE_EXPRESSION,
+  parseVerificationProbe,
+  type BrowserControl,
+  type BrowserVerificationInfo,
+  type BrowserVerificationProbe,
+} from "@hl/harness";
 import type { BrowserSpaceStatus, BrowserSpaceView } from "@hl/protocol";
 
 const DEFAULT_SPACE_ID = "s-default";
@@ -17,6 +24,9 @@ interface HeadlessPage {
   page: Page;
   consoleLines: string[];
   networkLines: string[];
+  verification?: BrowserVerificationInfo;
+  verificationAttempts: number;
+  verificationRunning: boolean;
 }
 
 interface HeadlessSpace {
@@ -159,6 +169,8 @@ export function createHeadlessBrowserControl(options: HeadlessBrowserOptions = {
       page,
       consoleLines: [],
       networkLines: [],
+      verificationAttempts: 0,
+      verificationRunning: false,
     };
     space.pages.set(entry.id, entry);
     space.tabOrder.push(entry.id);
@@ -223,12 +235,117 @@ export function createHeadlessBrowserControl(options: HeadlessBrowserOptions = {
         })),
       activeTabId: space.activePageId,
       spaceId: space.id,
+      ...(entry?.verification ? { verification: entry.verification } : {}),
     };
   };
 
-  const snapshot = async (tabId?: string): Promise<{ snapshot: string; url: string; title: string }> => {
+  const probeHumanVerification = async (
+    entry: HeadlessPage,
+  ): Promise<BrowserVerificationProbe | null> => {
+    try {
+      const value = await entry.page.evaluate(VERIFICATION_PROBE_EXPRESSION);
+      return parseVerificationProbe(value);
+    } catch {
+      // 页面正在导航（执行上下文销毁）或已关闭
+      return null;
+    }
+  };
+
+  const waitVerificationCleared = async (entry: HeadlessPage, timeoutMs: number): Promise<boolean> => {
+    const deadline = Date.now() + timeoutMs;
+    while (Date.now() < deadline) {
+      await new Promise((resolve) => setTimeout(resolve, 350));
+      if (entry.page.isClosed()) return false;
+      const probe = await probeHumanVerification(entry);
+      if (!probe) continue;
+      if (!probe.detected) return true;
+    }
+    return false;
+  };
+
+  /** 自动识别并点击「验证您是真人」复选框（与桌面共享浏览器同一套探测/点击逻辑）。 */
+  const maybeSolveVerification = async (entry: HeadlessPage): Promise<void> => {
+    if (entry.verificationRunning) return;
+    if (entry.page.isClosed()) return;
+    entry.verificationRunning = true;
+    try {
+      let probe = await probeHumanVerification(entry);
+      if (!probe) return;
+      if (!probe.detected) {
+        if (entry.verification?.detected && !entry.verification.solved) {
+          entry.verification = { ...entry.verification, solved: true };
+        }
+        return;
+      }
+      const maxAttempts = 3;
+      let attempts = entry.verificationAttempts;
+      const firstTarget = probe.clickTargets[0];
+      let method = firstTarget?.source ?? "";
+      let kind = probe.kind;
+      let reason = probe.reason;
+      let solved = false;
+      while (attempts < maxAttempts) {
+        if (!probe) probe = await probeHumanVerification(entry);
+        if (!probe) break; // 页面持续跳转/已关闭：保留未通过状态
+        if (!probe.detected) {
+          solved = true;
+          break;
+        }
+        kind = probe.kind ?? kind;
+        reason = probe.reason ?? reason;
+        if (probe.clickTargets.length === 0) break;
+        const target = probe.clickTargets[Math.min(attempts, probe.clickTargets.length - 1)];
+        if (target) method = target.source;
+        attempts += 1;
+        entry.verificationAttempts = attempts;
+        entry.verification = {
+          detected: true,
+          solved: false,
+          attempts,
+          ...(kind ? { kind } : {}),
+          ...(method ? { method } : {}),
+          ...(reason ? { reason } : {}),
+        };
+        try {
+          if (target) {
+            await entry.page.mouse.move(target.x, target.y);
+            await new Promise((resolve) => setTimeout(resolve, 40));
+            await entry.page.mouse.click(target.x, target.y);
+          }
+        } catch {
+          // 点击可能触发跳转
+        }
+        if (await waitVerificationCleared(entry, 5000)) {
+          solved = true;
+          break;
+        }
+        probe = await probeHumanVerification(entry);
+        if (!probe) break; // 页面持续跳转/已关闭，无法确认结果
+        if (!probe.detected) {
+          solved = true;
+          break;
+        }
+        await new Promise((resolve) => setTimeout(resolve, 450));
+      }
+      entry.verification = {
+        detected: true,
+        solved,
+        attempts,
+        ...(kind ? { kind } : {}),
+        ...(method ? { method } : {}),
+        ...(reason ? { reason } : {}),
+      };
+    } finally {
+      entry.verificationRunning = false;
+    }
+  };
+
+  const snapshot = async (
+    tabId?: string,
+  ): Promise<{ snapshot: string; url: string; title: string; verification?: BrowserVerificationInfo }> => {
     const space = await ensureSpace();
     const entry = await ensurePage(space, tabId);
+    await maybeSolveVerification(entry);
     await entry.page.evaluate(
       `(function(selector){ document.querySelectorAll(selector).forEach(function(el){ el.removeAttribute("data-hl-ref"); }); })(${JSON.stringify(ACTIONABLE_SELECTOR)})`,
     );
@@ -262,6 +379,7 @@ export function createHeadlessBrowserControl(options: HeadlessBrowserOptions = {
       ),
       url: redactSecrets(url),
       title,
+      ...(entry.verification ? { verification: entry.verification } : {}),
     };
   };
 
@@ -308,6 +426,7 @@ export function createHeadlessBrowserControl(options: HeadlessBrowserOptions = {
       default:
         throw new Error(`不支持的 headless act：${action}`);
     }
+    await maybeSolveVerification(entry);
     return { ok: true, detail, snapshot: (await snapshot(entry.id)).snapshot };
   };
 
@@ -329,6 +448,7 @@ export function createHeadlessBrowserControl(options: HeadlessBrowserOptions = {
     const space = await ensureSpace();
     const entry = await ensurePage(space, typeof input.tabId === "string" ? input.tabId : undefined);
     const timeout = Math.min(Math.max(Number(input.timeoutMs ?? 8000), 100), 30_000);
+    await maybeSolveVerification(entry);
     if (typeof input.selector === "string") {
       await entry.page.locator(input.selector).first().waitFor({ timeout });
     } else {
@@ -467,7 +587,10 @@ export function createHeadlessBrowserControl(options: HeadlessBrowserOptions = {
         const entry = pageId ? await ensurePage(space, pageId) : await ensurePage(space);
         const url = String(args.url ?? "");
         if (!isHttpUrl(url)) throw new Error("仅支持 http/https 地址");
+        entry.verification = undefined;
+        entry.verificationAttempts = 0;
         await entry.page.goto(url, { waitUntil: "domcontentloaded" });
+        await maybeSolveVerification(entry);
         return method === "open" ? await state(entry.id) : { id: entry.id, spaceId: space.id, url, title: "", loading: false, frameIds: [] };
       }
       case "tabs":

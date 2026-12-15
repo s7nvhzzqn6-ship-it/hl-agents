@@ -37,9 +37,9 @@ pnpm desktop:build
 - 记忆页展示 `MEMORY.md` 手写内容、结构化事实、情景时间线与 Git 提交历史；自动事实投影块只读。
 - 知识库页展示每个 Bot 独立的文档与索引，和记忆完全分开。
 - 保险库页管理 `vault://` 条目与域名 allowlist；工具只拿到注入值，不接触明文。
-- 工具默认直接执行，不再逐次弹出确认框；`approveTool` 仅在显式启用审批时生效。
+- 工具默认直接执行，不再逐次弹出确认框；`approveTool` 仅在显式启用审批时生效。同一轮里模型一次返回多个互不依赖的 `tool_calls` 时，运行时并行执行只读/幂等工具与显式声明可并行的 `bash`（写操作和需审批工具仍串行）。系统提示要求把独立网络探测合并并发、给请求设置短超时，避免串行等待多个超时。
 - Bot 配置可挂载 pi / CodeBuddy 执行手；`read/write/edit/bash` 保留，提示词引导编码任务优先走 `code_task`。能力范围里的 Skills 改为列表 + 开关，默认全部关闭，逐项打开才会注入。
-- 内置工具：`web_search` 联网搜索（默认依次尝试 Bing 与 DuckDuckGo，可用 `HL_SEARCH_BASE_URL` 换 SearXNG）、`workspace_search` 工作区全文检索、`image_generate` 生成图片并保存到 `.hl/generated/`。桌面端另有共享浏览器工具组（`browser_open` / `snapshot` / `screenshot` / `act` / `read` / `observe` / `wait` / `tabs` / `handoff`），代理由 `HL_BROWSER_PROXY` 配置，详见 README。
+- 内置工具：`web_search` 联网搜索（默认依次尝试 Bing 与 DuckDuckGo，可用 `HL_SEARCH_BASE_URL` 换 SearXNG）、`workspace_search` 工作区全文检索、`image_generate` 生成图片并保存到 `.hl/generated/`、`parallel` PTC 风格并行批量调用（最多 8 个独立子调用；同一批多个 `tool_calls` 也会并发执行只读/幂等工具与 `bash`）。桌面端另有共享浏览器工具组（`browser_open` / `snapshot` / `screenshot` / `act` / `read` / `observe` / `wait` / `tabs` / `handoff`），代理由 `HL_BROWSER_PROXY` 配置；遇到「Verify you are human / 正在进行安全验证」复选框会自动识别并点击等待通过，失败时提示用 `browser_handoff` 请用户协助，详见 README。
 - 全局设置 → 模型：可选 Ollama 本机模型，并指定备用模型；主模型失败且未输出内容时自动切换。
 - 全局设置 → 通用：界面主题与语音输入 / 朗读开关；语音开关只保存在本机浏览器。
 - 模型编辑弹窗支持「测试连接」，保存前验证 key、baseUrl 与模型 ID。

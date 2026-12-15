@@ -58,6 +58,8 @@ pnpm desktop             # Electron 桌面端；有配置时内嵌 host
 
 工具组包括 `browser`（抓取网页正文）、`browser_open`、`browser_snapshot`、`browser_screenshot`、`browser_act`、`browser_read`、`browser_observe`、`browser_wait`、`browser_tabs`、`browser_handoff`、`browser_script`，以及 `browser_space_create/list/select/close/control`。`browser_open.vaultRef`、`browser_act.vaultRef` 与 `browser_script.vaultRefs` 从保管库注入凭据，按完整 origin 复核来源；脚本里用占位符注入，明文不进入对话。`browser_space_control` 可暂停、继续或请求人工接管 Space，暂停/接管会阻止后续脚本操作。自动化多次失败后可用 `browser_handoff` 请求用户接手。
 
+遇到 Cloudflare 等「Verify you are human / 正在进行安全验证」页面时，桌面浏览器与无头运行时都会自动识别并点击真人验证复选框、等待验证通过，并在工具结果里标注人机验证状态；滑块、图片验证码等无法自动通过的验证不尝试破解，仍调用 `browser_handoff` 请用户操作。
+
 代理默认直连。需要走系统或自定义代理时，在启动桌面端前设置环境变量：
 
 ```bash

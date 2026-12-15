@@ -6,7 +6,13 @@ import {
   type ProxyConfig,
   type WebContents,
 } from "electron";
-import { redactSecrets } from "@hl/harness";
+import {
+  redactSecrets,
+  VERIFICATION_PROBE_EXPRESSION,
+  parseVerificationProbe,
+  type BrowserVerificationInfo,
+  type BrowserVerificationProbe,
+} from "@hl/harness";
 import type {
   BrowserEvent,
   BrowserPageView,
@@ -44,6 +50,7 @@ export interface BrowserState {
   tabs: BrowserTabView[];
   activeTabId: string;
   spaceId?: string;
+  verification?: BrowserVerificationInfo;
   error?: string;
 }
 
@@ -202,6 +209,10 @@ interface BrowserTab {
   refSelectors: Map<string, string>;
   consoleLines: string[];
   networkLines: string[];
+  /** 最近一次人机验证自动处理结果；随快照/状态回传给工具层 */
+  verification?: BrowserVerificationInfo;
+  verificationAttempts: number;
+  verificationRunning: boolean;
 }
 
 interface BrowserSpace {
@@ -540,6 +551,8 @@ class BrowserController {
       refSelectors: new Map(),
       consoleLines: [],
       networkLines: [],
+      verificationAttempts: 0,
+      verificationRunning: false,
     };
     this.wire(tab);
     this.tabs.set(tab.id, tab);
@@ -839,6 +852,7 @@ class BrowserController {
         })),
       activeTabId: space.activeTabId,
       spaceId: space.id,
+      ...(tab?.verification ? { verification: tab.verification } : {}),
       ...(tab?.error ? { error: tab.error } : {}),
     };
   }
@@ -934,11 +948,27 @@ class BrowserController {
     tab.loading = true;
     tab.refs.clear();
     tab.refSelectors.clear();
+    tab.verification = undefined;
+    tab.verificationAttempts = 0;
     this.pushState();
     try {
       await this.ensureProxyConfigured();
       await tab.view.webContents.loadURL(url);
       tab.url = tab.view.webContents.getURL() || url;
+      // 命中 Cloudflare 等「验证您是真人」复选框页时自动点击并等待通过；
+      // 这是浏览器路径的一部分，模型只需要正常拿最终页面快照。
+      try {
+        await this.maybeSolveVerification(tab);
+      } catch {
+        // 人机验证自动处理失败不应让导航本身报错，保留验证页快照即可
+      }
+      tab.url = tab.view.webContents.getURL() || tab.url;
+      try {
+        const title = tab.view.webContents.getTitle();
+        if (title) tab.title = title;
+      } catch {
+        // 页面已销毁时忽略
+      }
     } catch (caught) {
       const message = friendlyNavigationError(url, caught);
       this.setTabError(tab, message);
@@ -993,8 +1023,182 @@ class BrowserController {
     return Boolean((node[key] as { value?: boolean } | undefined)?.value);
   }
 
-  async snapshot(tabId?: string): Promise<{ snapshot: string; url: string; title: string }> {
+  private async probeHumanVerification(tab: BrowserTab): Promise<BrowserVerificationProbe | null> {
+    try {
+      const result = await this.send<{ result?: { value?: unknown } }>(tab, "Runtime.evaluate", {
+        expression: VERIFICATION_PROBE_EXPRESSION,
+        returnByValue: true,
+      });
+      return parseVerificationProbe(result.result?.value);
+    } catch {
+      // 页面正在导航（执行上下文已销毁）或标签已关闭
+      return null;
+    }
+  }
+
+  private async clickVerificationTarget(
+    tab: BrowserTab,
+    target: { x: number; y: number },
+  ): Promise<void> {
+    const x = Math.round(target.x * 10) / 10;
+    const y = Math.round(target.y * 10) / 10;
+    await this.send(tab, "Input.dispatchMouseEvent", { type: "mouseMoved", x, y });
+    await delay(40);
+    await this.send(tab, "Input.dispatchMouseEvent", {
+      type: "mousePressed",
+      x,
+      y,
+      button: "left",
+      buttons: 1,
+      clickCount: 1,
+    });
+    await delay(60);
+    await this.send(tab, "Input.dispatchMouseEvent", {
+      type: "mouseReleased",
+      x,
+      y,
+      button: "left",
+      buttons: 0,
+      clickCount: 1,
+    });
+  }
+
+  private async waitVerificationCleared(tab: BrowserTab, timeoutMs: number): Promise<boolean> {
+    const deadline = Date.now() + timeoutMs;
+    while (Date.now() < deadline) {
+      await delay(350);
+      let loading = false;
+      try {
+        loading = tab.view.webContents.isLoading();
+      } catch {
+        loading = false;
+      }
+      if (loading) continue;
+      const probe = await this.probeHumanVerification(tab);
+      if (!probe) continue; // 正在跳转/执行上下文重建，继续等
+      if (!probe.detected) return true;
+    }
+    return false;
+  }
+
+  /**
+   * 自动识别并点击「验证您是真人 / Verify you are human」复选框。
+   *
+   * 每个页面最多尝试 3 次（优先 iframe 左侧复选框位置，重试时换候选点），
+   * 点击后轮询直到验证消失；滑块/图片验证点不动时会保留失败状态，
+   * 由工具层提示模型调用 browser_handoff 请用户处理。
+   */
+  private async maybeSolveVerification(tab: BrowserTab): Promise<void> {
+    if (tab.verificationRunning) return;
+    let url = "";
+    try {
+      url = tab.view.webContents.getURL();
+    } catch {
+      return;
+    }
+    if (!url || !isHttpUrl(url)) return;
+
+    tab.verificationRunning = true;
+    try {
+      let probe = await this.probeHumanVerification(tab);
+      if (!probe) return;
+      if (!probe.detected) {
+        // 先前失败后页面自行完成跳转/已离开验证页：把旧状态更新为已通过。
+        if (tab.verification?.detected && !tab.verification.solved) {
+          tab.verification = { ...tab.verification, solved: true };
+          this.pushState();
+        }
+        return;
+      }
+
+      const maxAttempts = 3;
+      let attempts = tab.verificationAttempts;
+      const firstTarget = probe.clickTargets[0];
+      let method = firstTarget?.source ?? "";
+      let kind = probe.kind;
+      let reason = probe.reason;
+      let solved = false;
+
+      while (attempts < maxAttempts) {
+        if (!probe) probe = await this.probeHumanVerification(tab);
+        if (!probe) {
+          // 执行上下文在跳转中：继续观测页面，等待验证消失
+          if (await this.waitVerificationCleared(tab, 4000)) {
+            solved = true;
+            break;
+          }
+          probe = await this.probeHumanVerification(tab);
+          if (!probe) break; // 仍无法探测：保留未通过状态，交给模型决定等待或交接
+          if (!probe.detected) {
+            solved = true;
+            break;
+          }
+        }
+        if (!probe.detected) {
+          solved = true;
+          break;
+        }
+        kind = probe.kind ?? kind;
+        reason = probe.reason ?? reason;
+        if (probe.clickTargets.length === 0) break;
+        const target = probe.clickTargets[Math.min(attempts, probe.clickTargets.length - 1)];
+        if (target) method = target.source;
+        attempts += 1;
+        tab.verificationAttempts = attempts;
+        tab.verification = {
+          detected: true,
+          solved: false,
+          attempts,
+          ...(kind ? { kind } : {}),
+          ...(method ? { method } : {}),
+          ...(reason ? { reason } : {}),
+        };
+        try {
+          await this.clickVerificationTarget(tab, target);
+        } catch {
+          // 点击可能触发跳转导致 CDP 调用中断，后续以页面探测结果为准
+        }
+        const cleared = await this.waitVerificationCleared(tab, 5000);
+        if (cleared) {
+          solved = true;
+          break;
+        }
+        probe = await this.probeHumanVerification(tab);
+        if (!probe) break; // 页面持续跳转/已关闭，无法确认结果
+        if (!probe.detected) {
+          solved = true;
+          break;
+        }
+        await delay(450);
+      }
+
+      tab.verification = {
+        detected: true,
+        solved,
+        attempts,
+        ...(kind ? { kind } : {}),
+        ...(method ? { method } : {}),
+        ...(reason ? { reason } : {}),
+      };
+      try {
+        tab.url = tab.view.webContents.getURL() || tab.url;
+        const title = tab.view.webContents.getTitle();
+        if (title) tab.title = title;
+      } catch {
+        // 忽略已销毁标签
+      }
+      this.pushState();
+    } finally {
+      tab.verificationRunning = false;
+    }
+  }
+
+  async snapshot(
+    tabId?: string,
+  ): Promise<{ snapshot: string; url: string; title: string; verification?: BrowserVerificationInfo }> {
     const tab = this.requireTab(tabId);
+    // 页面在打开后又跳转/弹出验证页时（例如点击后触发风控），快照前再自动处理一次。
+    await this.maybeSolveVerification(tab);
     // 读取后台标签不应抢走用户当前正在看的页面。
     this.clearRefs(tab);
     await this.send(tab, "Runtime.evaluate", {
@@ -1088,6 +1292,7 @@ class BrowserController {
       ),
       url: redactSecrets(state.url),
       title: state.title,
+      ...(tab.verification ? { verification: tab.verification } : {}),
     };
   }
 
@@ -1378,6 +1583,7 @@ class BrowserController {
   }): Promise<{ ok: boolean; snapshot: string }> {
     const tab = this.requireTab(input.tabId);
     const timeoutMs = Math.min(Math.max(input.timeoutMs ?? 8000, 100), 30_000);
+    await this.maybeSolveVerification(tab);
     const deadline = Date.now() + timeoutMs;
     const selector = input.selector ? JSON.stringify(input.selector) : "null";
     const text = input.text ? JSON.stringify(input.text) : "null";

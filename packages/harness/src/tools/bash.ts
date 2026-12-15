@@ -64,11 +64,13 @@ export function createBashTool(options: {
   return {
     name: "bash",
     description:
-      environment === "wsl"
+      (environment === "wsl"
         ? "Run a shell command inside the workspace in WSL Linux. Use only when necessary."
-        : "Run a shell command inside the workspace. Use only when necessary.",
+        : "Run a shell command inside the workspace. Use only when necessary.") +
+      " 多个独立命令可并行调用本工具；同一条命令内做网络探测/抓取时也要并发（`&` + `wait`、`xargs -P`），单个请求加短超时（curl --connect-timeout 3 --max-time 6），不要用循环串行等 20 秒超时。",
     risk: "destructive",
     idempotent: false,
+    parallelSafe: true,
     inputSchema: {
       type: "object",
       properties: {

@@ -39,7 +39,7 @@
 1. `pnpm web` 启动 host，监听 `127.0.0.1:8787`；`--lan` 或 `HL_DESKTOP_LAN=1` 监听局域网。桌面端首次启动先写本地配置，再启动内嵌 host。
 2. 首次访问一次性 bootstrap URL 设置 HttpOnly cookie；之后 REST 与 SSE 都依赖 cookie。
 3. React 客户端通过 `/api/events`（SSE）接收 Bot、Turn、Approval、MCP、连接器与定时任务事件，通过 REST 读取和修改状态。
-4. `BotManager.startTurn` 组装上下文、注入工具、调用 Provider、执行工具并广播事件。工具默认直接执行；只有显式启用审批回调时才通过 `approval.requested` 等待用户确认。挂了执行手的 Bot 仍保留 `read/write/edit/bash`，由角色提示词引导编码任务优先走 `code_task`，不做代码层强制移除。
+4. `BotManager.startTurn` 组装上下文、注入工具、调用 Provider、执行工具并广播事件。同一批 `tool_calls` 中只读/幂等工具与显式 `parallelSafe` 的 `bash` 由 `AgentRuntime` 并发执行，写操作与需审批工具仍串行，结果消息按调用顺序写回；`parallel` 工具提供 PTC 风格的多子调用并发入口。工具默认直接执行；只有显式启用审批回调时才通过 `approval.requested` 等待用户确认。挂了执行手的 Bot 仍保留 `read/write/edit/bash`，由角色提示词引导编码任务优先走 `code_task`，不做代码层强制移除。
 
 ### 定时任务
 

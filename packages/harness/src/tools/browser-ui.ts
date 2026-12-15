@@ -11,6 +11,7 @@ import {
   truncateUtf8,
 } from "./input.ts";
 import { redactSecrets } from "./redact.ts";
+import { verificationSummary, type BrowserVerificationInfo } from "./browser-verification.ts";
 
 export { normalizeBrowserUrl };
 
@@ -25,12 +26,14 @@ type BrowserStateView = {
   loading?: boolean;
   activeTabId?: string;
   tabs?: BrowserTabView[];
+  verification?: BrowserVerificationInfo;
 };
 
 type SnapshotView = {
   snapshot?: string;
   url?: string;
   title?: string;
+  verification?: BrowserVerificationInfo;
 };
 
 type BrowserTabView = {
@@ -176,7 +179,7 @@ export function createBrowserUiTools(
     risk: "read",
     idempotent: false,
     description:
-      "在共享浏览器打开网页，返回当前页面的语义快照；可用 newTab 保留原页面。url 可直接给，或用 vaultRef 从保管库解析登录地址。",
+      "在共享浏览器打开网页，返回当前页面的语义快照；可用 newTab 保留原页面。url 可直接给，或用 vaultRef 从保管库解析登录地址。遇到「验证您是真人 / Verify you are human」复选框会自动点击并等待通过。",
     inputSchema: {
       type: "object",
       properties: {
@@ -216,9 +219,17 @@ export function createBrowserUiTools(
             displayUrl = "(保管库地址)";
           }
         }
+        const verification = snap.verification ?? state.verification;
+        const note = verificationSummary(verification);
         return okResult(
-          `已打开 ${displayUrl}\n标题：${state.title ?? ""}\n标签页：${state.activeTabId ?? ""}\n\n${snap.snapshot ?? ""}`,
-          { url: displayUrl, activeTabId: state.activeTabId },
+          `已打开 ${displayUrl}\n标题：${state.title ?? ""}\n标签页：${state.activeTabId ?? ""}` +
+            (note ? `\n\n[人机验证] ${note}` : "") +
+            `\n\n${snap.snapshot ?? ""}`,
+          {
+            url: displayUrl,
+            activeTabId: state.activeTabId,
+            ...(verification ? { verification } : {}),
+          },
         );
       } catch (error) {
         return fail("BROWSER_ERROR", error instanceof Error ? error.message : String(error));
@@ -242,9 +253,11 @@ export function createBrowserUiTools(
         const input = asObject(raw);
         const tabId = optionalString(input, "tabId");
         const result = await call<SnapshotView>("snapshot", { tabId }, ctx);
-        return okResult(result.snapshot ?? "", {
+        const note = verificationSummary(result.verification);
+        return okResult((note ? `[人机验证] ${note}\n\n` : "") + (result.snapshot ?? ""), {
           url: result.url ?? "",
           title: result.title ?? "",
+          ...(result.verification ? { verification: result.verification } : {}),
         });
       } catch (error) {
         return fail("BROWSER_ERROR", error instanceof Error ? error.message : String(error));
@@ -255,7 +268,7 @@ export function createBrowserUiTools(
   const screenshot: Tool = {
     name: "browser_screenshot",
     description:
-      "截取当前（或指定）标签页的可见画面并作为图像返回，用于分析图表、布局、报错和页面状态；不要用于识别或绕过图形验证码、滑块等访问控制。",
+      "截取当前（或指定）标签页的可见画面并作为图像返回，用于分析图表、布局、报错和页面状态；滑块、图形验证码需要人工判断，不要尝试自动破解。",
     risk: "read",
     idempotent: true,
     inputSchema: {

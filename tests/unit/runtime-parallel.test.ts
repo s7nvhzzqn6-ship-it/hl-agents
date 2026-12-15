@@ -1,0 +1,202 @@
+import test from "node:test";
+import assert from "node:assert/strict";
+import os from "node:os";
+import { mkdtemp, rm } from "node:fs/promises";
+import path from "node:path";
+import type { CompletionRequest, Provider, ProviderEvent } from "@hl/ai";
+import { AgentRuntime, ToolRegistry, type Tool } from "@hl/agent-core";
+import { createBashTool, createHarness } from "@hl/harness";
+
+function delay(ms: number): Promise<void> {
+  return new Promise((resolve) => setTimeout(resolve, ms));
+}
+
+class MultiCallProvider implements Provider {
+  readonly id = "multi-call";
+  readonly requests: CompletionRequest[] = [];
+  private readonly calls: Array<{ id: string; name: string; arguments: string; waitMs: number }>;
+  constructor(
+    calls: Array<{ id: string; name: string; arguments: string; waitMs: number }>,
+  ) {
+    this.calls = calls;
+  }
+  async *complete(request: CompletionRequest): AsyncIterable<ProviderEvent> {
+    this.requests.push(request);
+    if (this.requests.length === 1) {
+      for (const call of this.calls) {
+        await delay(call.waitMs);
+        yield {
+          type: "tool_call",
+          call: { id: call.id, name: call.name, arguments: call.arguments },
+        };
+      }
+      yield { type: "done", stopReason: "tool_use" };
+      return;
+    }
+    yield { type: "text", delta: "done" };
+    yield { type: "done", stopReason: "end" };
+  }
+}
+
+function trackingTool(
+  name: string,
+  state: { active: number; maxActive: number; runs: string[] },
+  options: { delayMs: number; risk?: Tool["risk"]; idempotent?: boolean; parallelSafe?: boolean },
+): Tool {
+  return {
+    name,
+    description: name,
+    inputSchema: { type: "object" },
+    risk: options.risk ?? "read",
+    idempotent: options.idempotent ?? true,
+    ...(options.parallelSafe !== undefined ? { parallelSafe: options.parallelSafe } : {}),
+    async run() {
+      state.active += 1;
+      state.maxActive = Math.max(state.maxActive, state.active);
+      state.runs.push(name);
+      await delay(options.delayMs);
+      state.active -= 1;
+      return { ok: true, content: name + " result" };
+    },
+  };
+}
+
+test("runtime: 同一批只读/并行安全工具调用并发执行且消息保持调用顺序", async () => {
+  const state = { active: 0, maxActive: 0, runs: [] as string[] };
+  const tools = new ToolRegistry();
+  tools.register(trackingTool("slow_first", state, { delayMs: 120 }));
+  tools.register(trackingTool("fast_second", state, { delayMs: 20 }));
+  tools.register(trackingTool("bash", state, { delayMs: 90, risk: "destructive", idempotent: false, parallelSafe: true }));
+
+  const provider = new MultiCallProvider([
+    { id: "c1", name: "slow_first", arguments: "{}", waitMs: 0 },
+    { id: "c2", name: "fast_second", arguments: "{}", waitMs: 0 },
+    { id: "c3", name: "bash", arguments: "{}", waitMs: 0 },
+  ]);
+  const runtime = new AgentRuntime({
+    provider,
+    model: "primary",
+    tools,
+    systemPrompt: "test",
+    workspace: os.tmpdir(),
+    maxSteps: 3,
+    maxToolCalls: 10,
+  });
+
+  const resultOrder: string[] = [];
+  for await (const event of runtime.run("parallel", new AbortController().signal)) {
+    if (event.type === "tool_result") resultOrder.push(event.call.id);
+  }
+
+  assert.equal(state.maxActive, 3, "三条可并行调用应同时执行");
+  assert.deepEqual([...resultOrder].sort(), ["c1", "c2", "c3"]);
+  const messages = provider.requests[1]?.messages ?? [];
+  const assistantIndex = messages.findIndex((message) => message.toolCalls?.length === 3);
+  assert.ok(assistantIndex >= 0, "assistant 消息应包含全部 tool_calls");
+  assert.deepEqual(
+    messages.slice(assistantIndex + 1, assistantIndex + 4).map((message) => message.toolCallId),
+    ["c1", "c2", "c3"],
+    "tool 消息必须按调用顺序写入历史（即使先完成的调用更靠后）",
+  );
+});
+
+test("runtime: 写操作/需审批工具不并发，退回串行执行", async () => {
+  const state = { active: 0, maxActive: 0, runs: [] as string[] };
+  const tools = new ToolRegistry();
+  tools.register(trackingTool("write_a", state, { delayMs: 40, risk: "write", idempotent: false }));
+  tools.register(trackingTool("write_b", state, { delayMs: 40, risk: "write", idempotent: false }));
+  tools.register(trackingTool("bash_a", state, { delayMs: 40, risk: "destructive", idempotent: false, parallelSafe: true }));
+
+  const provider = new MultiCallProvider([
+    { id: "w1", name: "write_a", arguments: "{}", waitMs: 0 },
+    { id: "w2", name: "write_b", arguments: "{}", waitMs: 0 },
+    { id: "b1", name: "bash_a", arguments: "{}", waitMs: 0 },
+  ]);
+  const runtime = new AgentRuntime({
+    provider,
+    model: "primary",
+    tools,
+    systemPrompt: "test",
+    workspace: os.tmpdir(),
+    maxSteps: 3,
+    maxToolCalls: 10,
+    approveTool: async () => true,
+  });
+
+  for await (const _event of runtime.run("serial", new AbortController().signal)) {
+    // consume
+  }
+  assert.equal(state.maxActive, 1, "写操作和需要审批的工具必须串行");
+  assert.deepEqual(state.runs, ["write_a", "write_b", "bash_a"]);
+});
+
+test("bash 工具显式声明可并行，供同批并发探测使用", () => {
+  const tool = createBashTool({ allowed: true });
+  assert.equal(tool.parallelSafe, true);
+});
+
+class ParallelToolProvider implements Provider {
+  readonly id = "parallel-tool";
+  readonly requests: CompletionRequest[] = [];
+  async *complete(request: CompletionRequest): AsyncIterable<ProviderEvent> {
+    this.requests.push(request);
+    if (this.requests.length === 1) {
+      yield {
+        type: "tool_call",
+        call: {
+          id: "call-parallel",
+          name: "parallel",
+          arguments: JSON.stringify({
+            calls: [
+              { tool: "slow_a", arguments: {} },
+              { tool: "slow_b", arguments: {} },
+            ],
+          }),
+        },
+      };
+      yield { type: "done", stopReason: "tool_use" };
+      return;
+    }
+    yield { type: "text", delta: "done" };
+    yield { type: "done", stopReason: "end" };
+  }
+}
+
+test("parallel 工具一次提交的多个独立子调用并发执行并汇总结果", async () => {
+  const workspace = await mkdtemp(path.join(os.tmpdir(), "hl-parallel-"));
+  try {
+    const state = { active: 0, maxActive: 0, runs: [] as string[] };
+    const provider = new ParallelToolProvider();
+    const { runtime } = createHarness({
+      config: {
+        apiKey: "fake",
+        baseUrl: "http://fake",
+        model: "fake",
+        workspace,
+        maxSteps: 3,
+        maxToolCalls: 10,
+        configPath: null,
+      },
+      provider,
+      allowBash: false,
+      extraTools: [
+        trackingTool("slow_a", state, { delayMs: 120 }),
+        trackingTool("slow_b", state, { delayMs: 120 }),
+      ],
+    });
+    const texts: string[] = [];
+    const toolResults = [];
+    for await (const event of runtime.run("parallel", new AbortController().signal)) {
+      if (event.type === "text") texts.push(event.delta);
+      if (event.type === "tool_result") toolResults.push(event);
+    }
+    assert.equal(state.maxActive, 2, "parallel 工具内的子调用应并发");
+    assert.equal(toolResults.length, 1);
+    assert.equal(toolResults[0]?.result.ok, true);
+    assert.match(toolResults[0]?.result.content ?? "", /slow_a result/);
+    assert.match(toolResults[0]?.result.content ?? "", /slow_b result/);
+    assert.ok(texts.join("").includes("done"));
+  } finally {
+    await rm(workspace, { recursive: true, force: true });
+  }
+});

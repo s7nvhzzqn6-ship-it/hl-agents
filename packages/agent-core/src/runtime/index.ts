@@ -95,6 +95,8 @@ export class AgentRuntime {
       }) => Promise<boolean>)
     | undefined;
   private messages: Message[];
+  /** parallel 等元工具发起的子调用序号（用于生成稳定 callId 与日志） */
+  private nestedCallSeq = 0;
   /** 宿主注入：返回当前排队的用户插话；每次模型步前拉取 */
   private userMessageSource: (() => string[]) | undefined;
   /**
@@ -448,37 +450,100 @@ export class AgentRuntime {
       // OpenAI 兼容协议（DeepSeek 等）要求 assistant.tool_calls 后面紧跟每个 call_id 的 tool 消息，
       // 中途插入 user 图片消息会让下一次请求直接 400。
       const deferredImages: Message[] = [];
-      for (let index = 0; index < calls.length; index += 1) {
-        const call = calls[index];
+      // 同一批里互不依赖、可并发的工具调用一起执行（PTC / parallel tool calling）：
+      // 模型一次返回多个 tool_call 时，只读/idempotent 工具（以及显式 parallelSafe 的 bash）
+      // 并发运行；有写操作/需要审批/预算不足时退回串行，保证顺序与权限语义不变。
+      if (
+        calls.length > 1 &&
+        this.canRunParallelBatch(calls) &&
+        toolCalls + calls.length <= this.maxToolCalls
+      ) {
         if (signal.aborted) {
-          this.fillPending(calls.slice(index), "ABORTED", "aborted");
+          this.fillPending(calls, "ABORTED", "aborted");
           yield { type: "error", message: "aborted", code: "ABORTED" };
           return;
         }
-        if (toolCalls >= this.maxToolCalls) {
-          this.fillPending(calls.slice(index), "TOOL_BUDGET", "tool call budget exceeded");
-          yield* this.budgetSummary(activeProvider, activeModel, "TOOL_BUDGET", signal, recordUsage);
-          yield { type: "error", message: "tool call budget exceeded", code: "TOOL_BUDGET" };
-          return;
-        }
-        toolCalls += 1;
-
-        const result = await this.executeTool(call, { turnId, runId, signal });
-        this.messages.push({
-          role: "tool",
-          toolCallId: call.id,
-          content: formatToolMessage(result),
+        toolCalls += calls.length;
+        const results: Array<{ call: ToolCall; result: ToolResult }> = new Array(calls.length);
+        const pending = new Map<number, Promise<{ call: ToolCall; result: ToolResult }>>();
+        calls.forEach((call, position) => {
+          const task = this.executeTool(call, { turnId, runId, signal })
+            .then((result) => ({ call, result }))
+            // 单个调用出现预期外异常时转成失败结果，不能让整批 Promise.race 拒绝并丢失其余结果。
+            .catch((error: unknown) => ({
+              call,
+              result: {
+                ok: false,
+                content: error instanceof Error ? error.message : String(error),
+                error: { code: "INTERNAL", message: "tool failed", retryable: false },
+              },
+            }));
+          pending.set(position, task);
         });
-        // 工具读到的图片必须放进 user 消息：OpenAI 兼容协议只在 user 消息里
-        // 识别 image_url，tool 消息带图片会被丢弃，模型永远看不到。
-        if (result.images?.length) {
-          deferredImages.push({
-            role: "user",
-            content: IMAGE_TOOL_MESSAGE_PREFIX + `${call.name} 读取的图片`,
-            images: result.images,
-          });
+        // 先完成先回传事件（界面与日志能立即看到进度），消息仍按原调用顺序写入历史。
+        while (pending.size > 0) {
+          const item = await Promise.race(
+            [...pending.entries()].map(([position, task]) =>
+              task.then((settled) => ({ position, settled })),
+            ),
+          );
+          pending.delete(item.position);
+          results[item.position] = item.settled;
+          yield {
+            type: "tool_result",
+            call: item.settled.call,
+            result: item.settled.result,
+          };
         }
-        yield { type: "tool_result", call, result };
+        for (const { call, result } of results) {
+          this.messages.push({
+            role: "tool",
+            toolCallId: call.id,
+            content: formatToolMessage(result),
+          });
+          // 工具读到的图片必须放进 user 消息：OpenAI 兼容协议只在 user 消息里
+          // 识别 image_url，tool 消息带图片会被丢弃，模型永远看不到。
+          if (result.images?.length) {
+            deferredImages.push({
+              role: "user",
+              content: IMAGE_TOOL_MESSAGE_PREFIX + `${call.name} 读取的图片`,
+              images: result.images,
+            });
+          }
+        }
+      } else {
+        for (let index = 0; index < calls.length; index += 1) {
+          const call = calls[index];
+          if (signal.aborted) {
+            this.fillPending(calls.slice(index), "ABORTED", "aborted");
+            yield { type: "error", message: "aborted", code: "ABORTED" };
+            return;
+          }
+          if (toolCalls >= this.maxToolCalls) {
+            this.fillPending(calls.slice(index), "TOOL_BUDGET", "tool call budget exceeded");
+            yield* this.budgetSummary(activeProvider, activeModel, "TOOL_BUDGET", signal, recordUsage);
+            yield { type: "error", message: "tool call budget exceeded", code: "TOOL_BUDGET" };
+            return;
+          }
+          toolCalls += 1;
+
+          const result = await this.executeTool(call, { turnId, runId, signal });
+          this.messages.push({
+            role: "tool",
+            toolCallId: call.id,
+            content: formatToolMessage(result),
+          });
+          // 工具读到的图片必须放进 user 消息：OpenAI 兼容协议只在 user 消息里
+          // 识别 image_url，tool 消息带图片会被丢弃，模型永远看不到。
+          if (result.images?.length) {
+            deferredImages.push({
+              role: "user",
+              content: IMAGE_TOOL_MESSAGE_PREFIX + `${call.name} 读取的图片`,
+              images: result.images,
+            });
+          }
+          yield { type: "tool_result", call, result };
+        }
       }
       // 本批 tool 结果已经连续写完，再把图片作为 user 消息补到后面
       this.messages.push(...deferredImages);
@@ -666,6 +731,39 @@ export class AgentRuntime {
       const removed = this.messages.splice(firstUser, nextUser - firstUser);
       total -= removed.reduce((sum, message) => sum + messageSize(message), 0);
     }
+  }
+
+  /**
+   * 供 parallel 等元工具调用：按工具名执行一次子调用，复用同样的审批、日志与结果裁剪。
+   * 子调用在父调用的上下文中执行（共享 turnId/runId/workspace/signal）。
+   */
+  async runNestedTool(name: string, input: unknown, parent: ToolContext): Promise<ToolResult> {
+    this.nestedCallSeq += 1;
+    const call: ToolCall = {
+      id: `${parent.callId}:sub${this.nestedCallSeq}`,
+      name,
+      arguments: JSON.stringify(input ?? {}),
+    };
+    return await this.executeTool(call, {
+      turnId: parent.turnId,
+      runId: parent.runId,
+      signal: parent.signal,
+    });
+  }
+
+  /**
+   * 整批调用是否都能安全并发：未知工具、写操作、需要逐条审批的破坏性工具
+   * 一律退回串行（现有顺序与审批行为保持不变）。
+   */
+  private canRunParallelBatch(calls: readonly ToolCall[]): boolean {
+    for (const call of calls) {
+      const tool = this.tools.get(call.name);
+      if (!tool) return false;
+      if (this.approveTool && tool.risk === "destructive") return false;
+      const safe = tool.parallelSafe ?? (tool.risk === "read" && tool.idempotent);
+      if (!safe) return false;
+    }
+    return true;
   }
 
   private async executeTool(

@@ -11,6 +11,14 @@ export {
   type BrowserControl,
 } from "./browser-ui.ts";
 export {
+  VERIFICATION_PROBE_EXPRESSION,
+  parseVerificationProbe,
+  verificationSummary,
+  type BrowserVerificationClickTarget,
+  type BrowserVerificationInfo,
+  type BrowserVerificationProbe,
+} from "./browser-verification.ts";
+export {
   createBrowserRuntime,
   browserAuditEvent,
   type BrowserRuntime,
@@ -35,6 +43,7 @@ export type {
   BrowserSpaceView,
   BrowserStorageState,
 } from "@hl/protocol";
+export { createParallelTool, PARALLEL_TOOL_NAME } from "./parallel.ts";
 export { createWebSearchTool } from "./web-search.ts";
 export { createWorkspaceSearchTool } from "./workspace-search.ts";
 export { createImageGenerateTool } from "./image-generate.ts";

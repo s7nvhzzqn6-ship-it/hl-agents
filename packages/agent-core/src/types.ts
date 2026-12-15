@@ -29,6 +29,11 @@ export interface Tool {
   inputSchema: Record<string, unknown>;
   risk: ToolRisk;
   idempotent: boolean;
+  /**
+   * 同一批（同一条 assistant 消息）的多个工具调用是否可并发执行。
+   * 缺省按 risk === "read" && idempotent 推断；像 bash 这种可能只读探测的命令可显式设为 true。
+   */
+  parallelSafe?: boolean;
   run(input: unknown, ctx: ToolContext): Promise<ToolResult>;
 }
 
