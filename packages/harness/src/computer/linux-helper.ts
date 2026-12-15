@@ -1,8 +1,2460 @@
 /**
  * 远端 Linux 桌面 helper（Python 3）。
+ *
  * 由宿主通过 SSH exec 上传到远端 /tmp/hl-computer/hl-computer.py 后调用；
  * 截图走 gnome-screenshot，键鼠注入走 /dev/uinput，控件树走 AT-SPI（pyatspi），
  * 无原生模块、不依赖常驻 daemon。
+ *
+ * 本文件由 pnpm helper:sync 从同目录的 linux-helper.py 生成，请勿手工编辑。
+ * 要改 Python 代码请直接改 linux-helper.py，改完重新生成；
+ * tests/unit/computer-remote-input.test.ts 会校验两者一致。
  */
-export const LINUX_HELPER_PY =
-  "#!/usr/bin/env python3\n# -*- coding: utf-8 -*-\n\"\"\"HL Agents 远端 Linux 桌面操作 helper。\n\n由宿主通过 SSH exec 调用；自身不常驻：\n  run <capture.ps1|input.ps1|observe.ps1> <base64(json)>\n  state | stop <reason> | clear-stop\n  guard-start <base64(json)> | guard-stop <0|1> | guard-state\n  probe\n  _atspi <base64(json)>   # 以桌面用户身份查询/操作 AT-SPI 控件树\n  _guard <base64(json)>   # 以桌面用户身份显示接管提示条（tkinter / XWayland）\n\"\"\"\nimport base64\nimport fcntl\nimport glob\nimport json\nimport os\nimport pwd\nimport re\nimport shutil\nimport signal\nimport socket\nimport struct\nimport subprocess\nimport sys\nimport threading\nimport time\nfrom pathlib import Path\n\nHELPER_VERSION = \"1\"\nSTATE_DIR = Path(os.environ.get(\"HL_COMPUTER_REMOTE_DIR\", \"/tmp/hl-computer\"))\nSHOTS_DIR = STATE_DIR / \"shots\"\nHELPER_PATH = os.path.abspath(__file__)\n\n# ---- 通用 ---------------------------------------------------------------\n\ndef out(obj):\n    print(json.dumps(obj, ensure_ascii=False))\n\n\ndef fail(message):\n    out({\"ok\": False, \"error\": str(message)})\n    return 0\n\n\ndef ensure_state_dir():\n    STATE_DIR.mkdir(parents=True, exist_ok=True)\n    try:\n        os.chmod(STATE_DIR, 0o777)\n    except OSError:\n        pass\n    SHOTS_DIR.mkdir(parents=True, exist_ok=True)\n\n\ndef stop_flag_path():\n    return STATE_DIR / \"stop.flag\"\n\n\ndef read_stop():\n    path = stop_flag_path()\n    if not path.exists():\n        return False, None\n    try:\n        raw = path.read_text(encoding=\"utf-8\", errors=\"replace\")\n    except OSError:\n        return True, \"unknown\"\n    m = re.search(r\"reason=(\\S+)\", raw)\n    return True, (m.group(1) if m else \"unknown\")\n\n\ndef write_stop(reason=\"agent\"):\n    ensure_state_dir()\n    try:\n        stop_flag_path().write_text(\n            \"reason=%s at=%s\\n\" % (reason, time.strftime(\"%Y-%m-%dT%H:%M:%SZ\", time.gmtime())),\n            encoding=\"utf-8\",\n        )\n        os.chmod(stop_flag_path(), 0o666)\n    except OSError:\n        pass\n\n\ndef clear_stop():\n    try:\n        stop_flag_path().unlink()\n    except OSError:\n        pass\n\n\n# ---- 会话与环境 ---------------------------------------------------------\n\ndef _loginctl(*args):\n    try:\n        return subprocess.run(\n            [\"loginctl\", *args], capture_output=True, text=True, timeout=8\n        )\n    except Exception:\n        return None\n\n\ndef _parse_props(text):\n    props = {}\n    for line in text.splitlines():\n        if \"=\" in line:\n            k, v = line.split(\"=\", 1)\n            props[k.strip()] = v.strip()\n    return props\n\n\ndef find_graphical_session():\n    \"\"\"找到当前活动的图形会话（优先 seat0 的 X11/Wayland 会话）。\"\"\"\n    res = _loginctl(\"list-sessions\", \"--no-legend\")\n    if not res or res.returncode != 0:\n        return None\n    candidates = []\n    for line in res.stdout.splitlines():\n        parts = line.split()\n        if len(parts) < 3:\n            continue\n        sid = parts[0]\n        info = _loginctl(\n            \"show-session\", sid,\n            \"-p\", \"Id\", \"-p\", \"Name\", \"-p\", \"Type\", \"-p\", \"Active\",\n            \"-p\", \"State\", \"-p\", \"Seat\", \"-p\", \"Display\", \"-p\", \"LockedHint\",\n        )\n        if not info or info.returncode != 0:\n            continue\n        props = _parse_props(info.stdout)\n        stype = props.get(\"Type\", \"\")\n        if stype not in (\"wayland\", \"x11\"):\n            continue\n        if props.get(\"Active\", \"\") != \"yes\":\n            continue\n        if props.get(\"State\", \"\") not in (\"active\", \"online\", \"\"):\n            continue\n        user = props.get(\"Name\") or parts[2]\n        try:\n            pw = pwd.getpwnam(user)\n            uid = pw.pw_uid\n            home = pw.pw_dir\n        except KeyError:\n            continue\n        candidates.append({\n            \"sessionId\": props.get(\"Id\", sid),\n            \"user\": user,\n            \"uid\": uid,\n            \"home\": home,\n            \"type\": stype,\n            \"seat\": props.get(\"Seat\", \"\"),\n            \"display\": props.get(\"Display\", \"\"),\n            \"locked\": props.get(\"LockedHint\", \"no\") == \"yes\",\n            \"runtimeDir\": \"/run/user/%d\" % uid,\n        })\n    if not candidates:\n        return None\n    # seat0 优先，其次按会话号\n    candidates.sort(key=lambda c: (0 if c[\"seat\"] == \"seat0\" else 1, c[\"sessionId\"]))\n    sess = candidates[0]\n    env = {\n        \"HOME\": sess[\"home\"],\n        \"USER\": sess[\"user\"],\n        \"LOGNAME\": sess[\"user\"],\n        \"SHELL\": \"/bin/bash\",\n        \"XDG_RUNTIME_DIR\": sess[\"runtimeDir\"],\n        \"DBUS_SESSION_BUS_ADDRESS\": \"unix:path=%s/bus\" % sess[\"runtimeDir\"],\n        \"XDG_SESSION_TYPE\": sess[\"type\"],\n        \"PATH\": os.environ.get(\n            \"PATH\", \"/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin\"\n        ),\n        \"LANG\": os.environ.get(\"LANG\", \"C.UTF-8\"),\n    }\n    if sess[\"type\"] == \"wayland\":\n        env[\"XDG_CURRENT_DESKTOP\"] = \"ubuntu:GNOME\"\n        for sock in sorted(glob.glob(sess[\"runtimeDir\"] + \"/wayland-*\")):\n            if not sock.endswith(\".lock\"):\n                env[\"WAYLAND_DISPLAY\"] = os.path.basename(sock)\n                break\n        for auth in sorted(glob.glob(sess[\"runtimeDir\"] + \"/.mutter-Xwaylandauth.*\")):\n            env[\"XAUTHORITY\"] = auth\n            break\n        if \"XAUTHORITY\" not in env:\n            default_xauth = os.path.join(sess[\"home\"], \".Xauthority\")\n            if os.path.exists(default_xauth):\n                env[\"XAUTHORITY\"] = default_xauth\n        for xpath in sorted(glob.glob(\"/tmp/.X11-unix/X*\")):\n            try:\n                if os.stat(xpath).st_uid == sess[\"uid\"]:\n                    env[\"DISPLAY\"] = \":\" + os.path.basename(xpath)[1:]\n                    break\n            except OSError:\n                continue\n    elif sess[\"display\"]:\n        env[\"DISPLAY\"] = sess[\"display\"]\n        default_xauth = os.path.join(sess[\"home\"], \".Xauthority\")\n        if os.path.exists(default_xauth):\n            env[\"XAUTHORITY\"] = default_xauth\n    sess[\"env\"] = env\n    return sess\n\n\ndef refresh_locked(sess):\n    info = _loginctl(\"show-session\", sess[\"sessionId\"], \"-p\", \"LockedHint\")\n    if info and info.returncode == 0:\n        props = _parse_props(info.stdout)\n        sess[\"locked\"] = props.get(\"LockedHint\", \"no\") == \"yes\"\n    return sess[\"locked\"]\n\n\ndef run_as_user(sess, cmd, stdin_data=None, timeout=20, binary=False, env_extra=None):\n    env = dict(sess[\"env\"])\n    if env_extra:\n        env.update(env_extra)\n    if os.geteuid() != sess[\"uid\"]:\n        runuser = shutil.which(\"runuser\") or \"/usr/sbin/runuser\"\n        full = [runuser, \"-u\", sess[\"user\"], \"--\", \"env\"]\n        full += [\"%s=%s\" % (k, v) for k, v in env.items()]\n        full += list(cmd)\n    else:\n        full = list(cmd)\n    return subprocess.run(\n        full,\n        input=stdin_data,\n        stdout=subprocess.PIPE,\n        stderr=subprocess.PIPE,\n        timeout=timeout,\n        text=not binary,\n        cwd=sess[\"home\"],\n        env=env,\n    )\n\n\ndef require_session(need_unlocked=False):\n    sess = find_graphical_session()\n    if not sess:\n        raise RuntimeError(\"远端未找到活动的图形桌面会话（GNOME/X11）：请确认桌面用户已登录\")\n    if need_unlocked and refresh_locked(sess):\n        raise RuntimeError(\"远端桌面处于锁屏状态，无法操作：请先在远端解锁屏幕\")\n    return sess\n\n\ndef call_atspi(sess, payload, timeout=25):\n    b64 = base64.b64encode(json.dumps(payload, ensure_ascii=False).encode(\"utf-8\")).decode(\"ascii\")\n    try:\n        res = run_as_user(\n            sess, [\"python3\", HELPER_PATH, \"_atspi\", b64], timeout=timeout\n        )\n    except subprocess.TimeoutExpired:\n        raise RuntimeError(\"AT-SPI 操作超时\")\n    lines = [ln.strip() for ln in (res.stdout or \"\").splitlines() if ln.strip()]\n    for line in reversed(lines):\n        try:\n            parsed = json.loads(line)\n        except ValueError:\n            continue\n        if isinstance(parsed, dict) and \"ok\" in parsed:\n            if parsed.get(\"ok\"):\n                return parsed\n            raise RuntimeError(parsed.get(\"error\") or \"AT-SPI 操作失败\")\n    detail = (res.stderr or \"\").strip()[:300]\n    raise RuntimeError(\"AT-SPI helper 失败（退出码 %s）%s\" % (res.returncode, (\"：\" + detail) if detail else \"\"))\n\n\n# ---- uinput 虚拟设备 ----------------------------------------------------\n\nUI_SET_EVBIT = 0x40045564\nUI_SET_KEYBIT = 0x40045565\nUI_SET_RELBIT = 0x40045566\nUI_SET_ABSBIT = 0x40045567\nUI_SET_PROPBIT = 0x4004556E\nUI_DEV_CREATE = 0x5501\nUI_DEV_DESTROY = 0x5502\nEV_SYN = 0\nEV_KEY = 1\nEV_REL = 2\nSYN_REPORT = 0\n\nBTN_LEFT = 272\nBTN_RIGHT = 273\nBTN_MIDDLE = 274\nREL_X = 0\nREL_Y = 1\nREL_HWHEEL = 6\nREL_WHEEL = 8\nEV_ABS = 3\nABS_X = 0\nABS_Y = 1\n\n\nclass UInput:\n    def __init__(self, name, keys=None, rels=None, abs_axes=None):\n        keys = list(keys or [])\n        rels = list(rels or [])\n        abs_axes = list(abs_axes or [])\n        self.fd = None\n        self.keys = keys\n        try:\n            self.fd = os.open(\"/dev/uinput\", os.O_WRONLY | os.O_NONBLOCK)\n        except PermissionError:\n            raise RuntimeError(\"无法访问 /dev/uinput：需要 root 权限或 udev 规则\")\n        except FileNotFoundError:\n            raise RuntimeError(\"远端没有 /dev/uinput：无法注入键鼠（请加载 uinput 内核模块）\")\n        fcntl.ioctl(self.fd, UI_SET_EVBIT, EV_SYN)\n        if keys:\n            fcntl.ioctl(self.fd, UI_SET_EVBIT, EV_KEY)\n            for code in sorted(set(keys)):\n                fcntl.ioctl(self.fd, UI_SET_KEYBIT, code)\n        if rels:\n            fcntl.ioctl(self.fd, UI_SET_EVBIT, EV_REL)\n            for code in sorted(set(rels)):\n                fcntl.ioctl(self.fd, UI_SET_RELBIT, code)\n        if abs_axes:\n            fcntl.ioctl(self.fd, UI_SET_EVBIT, EV_ABS)\n            for code in sorted(set(abs_axes)):\n                fcntl.ioctl(self.fd, UI_SET_ABSBIT, code)\n        absmax = [0] * 64\n        absmin = [0] * 64\n        for code in abs_axes:\n            absmax[code] = 32767\n        raw = name.encode(\"utf-8\")[:79] + b\"\\x00\" * (80 - len(name.encode(\"utf-8\")[:79]))\n        dev = raw + struct.pack(\"HHHH\", 0x03, 0x1234, 0x5678, 1)\n        dev += struct.pack(\"i\", 0)\n        dev += struct.pack(\"64i\", *absmax)\n        dev += struct.pack(\"64i\", *absmin)\n        dev += struct.pack(\"64i\", *([0] * 64)) * 2\n        assert len(dev) == 1116, len(dev)\n        os.write(self.fd, dev)\n        fcntl.ioctl(self.fd, UI_DEV_CREATE)\n        time.sleep(1.8)\n\n    def emit(self, etype, code, value):\n        os.write(self.fd, struct.pack(\"llHHi\", 0, 0, etype, code, value))\n\n    def syn(self):\n        self.emit(EV_SYN, SYN_REPORT, 0)\n\n    def key_event(self, code, down):\n        self.emit(EV_KEY, code, 1 if down else 0)\n        self.syn()\n\n    def tap(self, code, hold=0.04, gap=0.04):\n        self.key_event(code, True)\n        time.sleep(hold)\n        self.key_event(code, False)\n        time.sleep(gap)\n\n    def close(self):\n        if self.fd is not None:\n            try:\n                fcntl.ioctl(self.fd, UI_DEV_DESTROY)\n            except OSError:\n                pass\n            try:\n                os.close(self.fd)\n            except OSError:\n                pass\n            self.fd = None\n\n\nKEY_CODES = {\n    \"a\": 30, \"b\": 48, \"c\": 46, \"d\": 32, \"e\": 18, \"f\": 33, \"g\": 34, \"h\": 35,\n    \"i\": 23, \"j\": 36, \"k\": 37, \"l\": 38, \"m\": 50, \"n\": 49, \"o\": 24, \"p\": 25,\n    \"q\": 16, \"r\": 19, \"s\": 31, \"t\": 20, \"u\": 22, \"v\": 47, \"w\": 17, \"x\": 45,\n    \"y\": 21, \"z\": 44,\n    \"1\": 2, \"2\": 3, \"3\": 4, \"4\": 5, \"5\": 6, \"6\": 7, \"7\": 8, \"8\": 9, \"9\": 10,\n    \"0\": 11,\n    \" \": 57, \"\\n\": 28, \"\\t\": 15, \"-\": 12, \"=\": 13, \"[\": 26, \"]\": 27,\n    \"\\\\\": 43, \";\": 39, \"'\": 40, \"`\": 41, \",\": 51, \".\": 52, \"/\": 53,\n}\nSHIFTED_CHARS = {\n    \"!\": 2, \"@\": 3, \"#\": 4, \"$\": 5, \"%\": 6, \"^\": 7, \"&\": 8, \"*\": 9, \"(\": 10,\n    \")\": 11, \"_\": 12, \"+\": 13, \"{\": 26, \"}\": 27, \"|\": 43, \":\": 39, '\"': 40,\n    \"~\": 41, \"<\": 51, \">\": 52, \"?\": 53,\n}\nSHIFT = 42\nCTRL = 29\nALT = 56\nSUPER = 125\n\nNAMED_KEYS = {\n    \"ctrl\": CTRL, \"control\": CTRL, \"shift\": SHIFT, \"alt\": ALT, \"altgr\": 100,\n    \"super\": SUPER, \"win\": SUPER, \"cmd\": SUPER, \"meta\": SUPER,\n    \"enter\": 28, \"return\": 28, \"tab\": 15, \"esc\": 1, \"escape\": 1, \"space\": 57,\n    \"backspace\": 14, \"delete\": 111, \"del\": 111, \"insert\": 110,\n    \"home\": 102, \"end\": 107, \"pageup\": 104, \"pagedown\": 109,\n    \"up\": 103, \"down\": 108, \"left\": 105, \"right\": 106,\n    \"capslock\": 58, \"printscreen\": 99, \"prtsc\": 99, \"pause\": 119,\n    \"f1\": 59, \"f2\": 60, \"f3\": 61, \"f4\": 62, \"f5\": 63, \"f6\": 64,\n    \"f7\": 65, \"f8\": 66, \"f9\": 67, \"f10\": 68, \"f11\": 87, \"f12\": 88,\n    \"minus\": 12, \"equal\": 13, \"comma\": 51, \"period\": 52, \"slash\": 53,\n    \"backslash\": 43, \"semicolon\": 39, \"apostrophe\": 40, \"grave\": 41, \"quote\": 40, \"backquote\": 41,\n    \"bracketleft\": 26, \"bracketright\": 27,\n    \"numpad0\": 82, \"numpad1\": 79, \"numpad2\": 80, \"numpad3\": 81, \"numpad4\": 75,\n    \"numpad5\": 76, \"numpad6\": 77, \"numpad7\": 71, \"numpad8\": 72, \"numpad9\": 73,\n    \"multiply\": 55, \"add\": 78, \"subtract\": 74, \"decimal\": 83, \"divide\": 98, \"numpadenter\": 96, \"numpadadd\": 78, \"numpadsubtract\": 74, \"numpadmultiply\": 55, \"numpaddecimal\": 83, \"numpaddivide\": 98,\n    \"contextmenu\": 127, \"capslock\": 58, \"numlock\": 69, \"scrolllock\": 70,\n}\n\n\ndef resolve_key(name):\n    raw = str(name).strip()\n    if not raw:\n        raise RuntimeError(\"按键名不能为空\")\n    low = raw.lower()\n    if low in NAMED_KEYS:\n        return NAMED_KEYS[low]\n    if len(raw) == 1:\n        ch = raw\n        if ch in KEY_CODES:\n            return KEY_CODES[ch]\n        if ch.isalpha():\n            return KEY_CODES[ch.lower()]\n        if ch in SHIFTED_CHARS:\n            return SHIFTED_CHARS[ch]\n    if raw in SHIFTED_CHARS:\n        return SHIFTED_CHARS[raw]\n    raise RuntimeError(\"无法识别的按键：%s\" % name)\n\n\ndef char_to_events(ch):\n    \"\"\"返回 [(use_shift, keycode)] 或 None 表示需要走剪贴板。\"\"\"\n    if ch in KEY_CODES:\n        return False, KEY_CODES[ch]\n    if ch.isalpha() and ch.lower() in KEY_CODES:\n        return (True, KEY_CODES[ch.lower()]) if ch.isupper() else (False, KEY_CODES[ch.lower()])\n    if ch in SHIFTED_CHARS:\n        return True, SHIFTED_CHARS[ch]\n    return None\n\n\n# ---- 常驻输入服务：跨进程保持按键/鼠标状态，避免每次动作重建 uinput ----\n\nINPUT_SOCK = STATE_DIR / \"input.sock\"\nINPUT_PID = STATE_DIR / \"input.pid\"\n\n\ndef _input_pid_alive():\n    try:\n        pid = int(INPUT_PID.read_text(encoding=\"utf-8\").strip())\n        os.kill(pid, 0)\n        return pid\n    except Exception:\n        return None\n\n\n_INPUT_START_LOCK = threading.Lock()\n\n\ndef input_server_start():\n    with _INPUT_START_LOCK:\n        return _input_server_start_locked()\n\n\ndef _input_server_start_locked():\n    ensure_state_dir()\n    pid = _input_pid_alive()\n    if pid and INPUT_SOCK.exists():\n        return pid\n    if not os.path.exists(\"/dev/uinput\") or not os.access(\"/dev/uinput\", os.W_OK):\n        raise RuntimeError(\"无法访问 /dev/uinput：需要 root 权限或 udev 规则，无法接管键鼠\")\n    try:\n        if INPUT_SOCK.exists():\n            INPUT_SOCK.unlink()\n    except OSError:\n        pass\n    try:\n        subprocess.Popen(\n            [\"python3\", HELPER_PATH, \"_inputserver\"],\n            stdin=subprocess.DEVNULL,\n            stdout=subprocess.DEVNULL,\n            stderr=subprocess.DEVNULL,\n            start_new_session=True,\n            close_fds=True,\n        )\n    except Exception as exc:\n        raise RuntimeError(\"启动输入服务失败：%s\" % exc)\n    deadline = time.time() + 4.0\n    while time.time() < deadline:\n        if INPUT_SOCK.exists() and _input_pid_alive():\n            return _input_pid_alive()\n        time.sleep(0.05)\n    raise RuntimeError(\"输入服务启动超时\")\n\n\ndef _input_send(command):\n    input_server_start()\n    payload = json.dumps(command, ensure_ascii=False).encode(\"utf-8\")\n    sock = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)\n    sock.settimeout(8)\n    try:\n        sock.connect(str(INPUT_SOCK))\n        sock.sendall(payload + b\"\\n\")\n        data = sock.recv(4096)\n    finally:\n        sock.close()\n    try:\n        reply = json.loads(data.decode(\"utf-8\"))\n    except Exception:\n        raise RuntimeError(\"输入服务响应无效\")\n    if not reply.get(\"ok\"):\n        raise RuntimeError(reply.get(\"error\") or \"输入服务失败\")\n    return reply\n\n\ndef _inputserver_main():\n    ensure_state_dir()\n    codes = set(KEY_CODES.values()) | set(SHIFTED_CHARS.values()) | set(NAMED_KEYS.values())\n    codes.update([BTN_LEFT, BTN_RIGHT, BTN_MIDDLE])\n    abs_holder = {\"dev\": None}\n\n    def create_abs_device():\n        try:\n            abs_holder[\"dev\"] = UInput(\n                \"hl-computer-abs\",\n                keys=[BTN_LEFT, BTN_RIGHT, BTN_MIDDLE],\n                rels=[REL_WHEEL, REL_HWHEEL],\n                abs_axes=[ABS_X, ABS_Y],\n            )\n        except Exception as exc:\n            try:\n                sys.stderr.write(\"inputserver: absolute pointer unavailable: %s\" % exc)\n                sys.stderr.flush()\n            except Exception:\n                pass\n\n    threading.Thread(target=create_abs_device, daemon=True).start()\n    mouse = UInput(\n        \"hl-computer-mouse\",\n        keys=[BTN_LEFT, BTN_RIGHT, BTN_MIDDLE],\n        rels=[REL_X, REL_Y, REL_WHEEL, REL_HWHEEL],\n    )\n    kbd = UInput(\"hl-computer-kbd\", keys=sorted(codes))\n    pos = load_cursor() or [0, 0]\n    if INPUT_SOCK.exists():\n        try:\n            INPUT_SOCK.unlink()\n        except OSError:\n            pass\n    server = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)\n    server.bind(str(INPUT_SOCK))\n    os.chmod(str(INPUT_SOCK), 0o666)\n    server.listen(8)\n    try:\n        INPUT_PID.write_text(str(os.getpid()), encoding=\"utf-8\")\n        os.chmod(str(INPUT_PID), 0o666)\n    except OSError:\n        pass\n\n    def reply(ok=True, **kw):\n        return json.dumps({\"ok\": ok, **kw}, ensure_ascii=False).encode(\"utf-8\")\n\n    def button_code(name):\n        table = {\"left\": BTN_LEFT, \"right\": BTN_RIGHT, \"middle\": BTN_MIDDLE}\n        return table.get(str(name or \"left\").lower(), BTN_LEFT)\n\n    try:\n        while True:\n            conn, _ = server.accept()\n            try:\n                raw = b\"\"\n                while b\"\\n\" not in raw:\n                    chunk = conn.recv(4096)\n                    if not chunk:\n                        break\n                    raw += chunk\n                cmd = json.loads(raw.split(b\"\\n\", 1)[0].decode(\"utf-8\"))\n                typ = cmd.get(\"type\")\n                if typ == \"absmove\":\n                    tx = int(cmd.get(\"x\", pos[0]))\n                    ty = int(cmd.get(\"y\", pos[1]))\n                    ax = max(0, min(32767, int(cmd.get(\"ax\", 0))))\n                    ay = max(0, min(32767, int(cmd.get(\"ay\", 0))))\n                    abs_dev = abs_holder.get(\"dev\")\n                    if abs_dev is not None:\n                        abs_dev.emit(EV_ABS, ABS_X, ax)\n                        abs_dev.emit(EV_ABS, ABS_Y, ay)\n                        abs_dev.syn()\n                        mode = \"abs\"\n                    else:\n                        _slow_move(mouse, tx - pos[0], ty - pos[1])\n                        mode = \"rel\"\n                    pos[:] = [tx, ty]\n                    save_cursor(tx, ty)\n                    conn.sendall(reply(cursor=list(pos), mode=mode))\n                elif typ == \"move\":\n                    tx = int(cmd.get(\"x\", pos[0]))\n                    ty = int(cmd.get(\"y\", pos[1]))\n                    _slow_move(mouse, tx - pos[0], ty - pos[1])\n                    pos[:] = [tx, ty]\n                    save_cursor(tx, ty)\n                    conn.sendall(reply(cursor=list(pos)))\n                elif typ in (\"down\", \"up\"):\n                    btn = button_code(cmd.get(\"button\"))\n                    mouse.key_event(btn, typ == \"down\")\n                    conn.sendall(reply(button=cmd.get(\"button\", \"left\")))\n                elif typ == \"click\":\n                    btn = button_code(cmd.get(\"button\"))\n                    mouse.key_event(btn, True)\n                    time.sleep(0.06)\n                    mouse.key_event(btn, False)\n                    conn.sendall(reply())\n                elif typ == \"scroll\":\n                    direction = str(cmd.get(\"direction\") or \"down\")\n                    axis = REL_HWHEEL if direction in (\"left\", \"right\") else REL_WHEEL\n                    sign = 1 if direction in (\"up\", \"right\") else -1\n                    for _ in range(max(1, int(cmd.get(\"clicks\") or 1))):\n                        mouse.emit(EV_REL, axis, sign)\n                        mouse.syn()\n                        time.sleep(0.03)\n                    conn.sendall(reply())\n                elif typ in (\"keydown\", \"keyup\"):\n                    codes_in = [int(value) for value in cmd.get(\"codes\") or []]\n                    ordered = codes_in if typ == \"keydown\" else list(reversed(codes_in))\n                    for code in ordered:\n                        kbd.key_event(code, typ == \"keydown\")\n                    conn.sendall(reply())\n                else:\n                    conn.sendall(reply(False, error=\"unknown input command\"))\n            except Exception as exc:\n                try:\n                    conn.sendall(reply(False, error=str(exc)))\n                except Exception:\n                    pass\n            finally:\n                conn.close()\n    finally:\n        server.close()\n        for path in (INPUT_SOCK, INPUT_PID):\n            try:\n                path.unlink()\n            except OSError:\n                pass\n        abs_dev = abs_holder.get(\"dev\")\n        if abs_dev is not None:\n            abs_dev.close()\n        mouse.close()\n        kbd.close()\n\n\n# ---- 鼠标与键盘 ---------------------------------------------------------\n\ndef _cursor_path():\n    return STATE_DIR / \"cursor.json\"\n\n\ndef save_cursor(x, y):\n    ensure_state_dir()\n    try:\n        _cursor_path().write_text(json.dumps([int(x), int(y)]), encoding=\"utf-8\")\n    except OSError:\n        pass\n\n\ndef load_cursor():\n    try:\n        data = json.loads(_cursor_path().read_text(encoding=\"utf-8\"))\n        if isinstance(data, list) and len(data) == 2:\n            return [int(data[0]), int(data[1])]\n    except Exception:\n        pass\n    return None\n\n\ndef _clamp_top_left(dev):\n    for _ in range(3):\n        dev.emit(EV_REL, REL_X, -6000)\n        dev.emit(EV_REL, REL_Y, -6000)\n        dev.syn()\n        time.sleep(0.12)\n    time.sleep(0.25)\n\n\ndef _slow_move(dev, dx, dy):\n    \"\"\"小步相对移动，规避 libinput 指针加速导致的落点偏移；实测接近 1:1。\"\"\"\n    remaining_x, remaining_y = int(round(dx)), int(round(dy))\n    while remaining_x > 0 or remaining_y > 0:\n        sx = min(2, remaining_x) if remaining_x > 0 else 0\n        sy = min(2, remaining_y) if remaining_y > 0 else 0\n        if sx:\n            dev.emit(EV_REL, REL_X, sx)\n            remaining_x -= sx\n        if sy:\n            dev.emit(EV_REL, REL_Y, sy)\n            remaining_y -= sy\n        dev.syn()\n        time.sleep(0.012)\n    # 负方向（一般用不到，避免目标在原点左侧）\n    while remaining_x < 0 or remaining_y < 0:\n        sx = max(-2, remaining_x) if remaining_x < 0 else 0\n        sy = max(-2, remaining_y) if remaining_y < 0 else 0\n        if sx:\n            dev.emit(EV_REL, REL_X, sx)\n            remaining_x -= sx\n        if sy:\n            dev.emit(EV_REL, REL_Y, sy)\n            remaining_y -= sy\n        dev.syn()\n        time.sleep(0.012)\n\n\ndef move_absolute(dev, x, y, step_delay=0.0):\n    _clamp_top_left(dev)\n    _slow_move(dev, int(round(x)), int(round(y)))\n    time.sleep(0.25 if step_delay <= 0 else step_delay)\n    save_cursor(x, y)\n\n\ndef _keyboard_for_text(text):\n    keys = set()\n    for ch in text:\n        ev = char_to_events(ch)\n        if ev is None:\n            return None\n        shift, code = ev\n        keys.add(code)\n        if shift:\n            keys.add(SHIFT)\n    return keys\n\n\ndef _set_clipboard(sess, text):\n    xclip = shutil.which(\"xclip\")\n    if not xclip:\n        raise RuntimeError(\"输入非 ASCII 文本需要远端安装 xclip（apt install xclip）\")\n    try:\n        subprocess.run(\n            [xclip, \"-selection\", \"clipboard\"],\n            input=text.encode(\"utf-8\"),\n            stdout=subprocess.DEVNULL,\n            stderr=subprocess.DEVNULL,\n            env=sess[\"env\"],\n            timeout=5,\n        )\n    except Exception as exc:\n        raise RuntimeError(\"写入剪贴板失败：%s\" % exc)\n\n\ndef _type_text(text, interval_ms):\n    if not text:\n        return 0\n    events = []\n    need_clipboard = False\n    for ch in text:\n        ev = char_to_events(ch)\n        if ev is None:\n            need_clipboard = True\n            break\n        events.append(ev)\n    if need_clipboard:\n        raise RuntimeError(\"_CLIPBOARD_\")\n    kb = UInput(\"hl-computer-kbd\", keys=_keyboard_for_text(text))\n    try:\n        gap = max(0.0, float(interval_ms or 0) / 1000.0)\n        for shift, code in events:\n            if shift:\n                kb.key_event(SHIFT, True)\n            kb.tap(code, hold=0.04, gap=max(0.03, gap))\n            if shift:\n                kb.key_event(SHIFT, False)\n    finally:\n        kb.close()\n    return len(text)\n\n\ndef _paste_with_clipboard(sess, text, interval_ms):\n    _set_clipboard(sess, text)\n    time.sleep(0.18)\n    kb = UInput(\"hl-computer-kbd\", keys=[CTRL, 47, 28, SHIFT])\n    try:\n        kb.key_event(CTRL, True)\n        kb.tap(47)\n        kb.key_event(CTRL, False)\n    finally:\n        kb.close()\n    return len(text)\n\n\ndef input_action(payload, sess):\n    action = payload.get(\"action\")\n    refresh_locked(sess)\n    if action != \"getpos\" and sess[\"locked\"]:\n        raise RuntimeError(\"远端桌面处于锁屏状态，无法操作：请先在远端解锁屏幕\")\n    if action == \"getpos\":\n        cur = load_cursor()\n        return {\"ok\": True, \"cursor\": cur or [0, 0], \"known\": cur is not None}\n\n    # 鼠标按键与修饰键必须跨 helper 进程保持状态，统一走常驻输入服务。\n    if action in (\"move\", \"mousedown\", \"mouseup\", \"click\", \"scroll\", \"drag\", \"keydown\", \"keyup\", \"keypress\"):\n        def point(value, label):\n            if not isinstance(value, (list, tuple)) or len(value) < 2:\n                raise RuntimeError(label + \" 需要 [x,y]\")\n            return int(value[0]), int(value[1])\n\n        if action == \"move\":\n            x, y = point(payload.get(\"coordinate\"), \"coordinate\")\n            _input_send({\"type\": \"move\", \"x\": x, \"y\": y})\n            return {\"ok\": True, \"cursor\": [x, y]}\n        if action in (\"mousedown\", \"mouseup\"):\n            button = str(payload.get(\"button\") or \"left\")\n            x, y = point(payload.get(\"coordinate\") or [0, 0], \"coordinate\")\n            _input_send({\"type\": \"move\", \"x\": x, \"y\": y})\n            _input_send({\"type\": \"down\" if action == \"mousedown\" else \"up\", \"button\": button})\n            return {\"ok\": True, \"cursor\": [x, y], \"button\": button}\n        if action == \"click\":\n            x, y = point(payload.get(\"coordinate\"), \"coordinate\")\n            kind = payload.get(\"action2\") or \"click\"\n            button = \"right\" if kind == \"right_click\" else \"left\"\n            _input_send({\"type\": \"move\", \"x\": x, \"y\": y})\n            for _ in range(2 if kind == \"double_click\" else 1):\n                _input_send({\"type\": \"click\", \"button\": button})\n                time.sleep(0.08)\n            return {\"ok\": True, \"cursor\": [x, y]}\n        if action == \"scroll\":\n            x, y = point(payload.get(\"coordinate\"), \"coordinate\")\n            _input_send({\"type\": \"move\", \"x\": x, \"y\": y})\n            _input_send({\n                \"type\": \"scroll\",\n                \"direction\": payload.get(\"direction\") or \"down\",\n                \"clicks\": int(payload.get(\"clicks\") or 1),\n            })\n            return {\"ok\": True, \"cursor\": [x, y]}\n        if action == \"drag\":\n            start = point(payload.get(\"from\"), \"from\")\n            end = point(payload.get(\"to\"), \"to\")\n            hold_codes = [resolve_key(k) for k in (payload.get(\"holdKeys\") or [])]\n            _input_send({\"type\": \"move\", \"x\": start[0], \"y\": start[1]})\n            if hold_codes:\n                _input_send({\"type\": \"keydown\", \"codes\": hold_codes})\n            _input_send({\"type\": \"down\", \"button\": \"left\"})\n            steps = max(2, min(16, int((abs(end[0] - start[0]) + abs(end[1] - start[1])) / 80) or 2))\n            for idx in range(1, steps + 1):\n                px = int(start[0] + (end[0] - start[0]) * idx / steps)\n                py = int(start[1] + (end[1] - start[1]) * idx / steps)\n                _input_send({\"type\": \"move\", \"x\": px, \"y\": py})\n            _input_send({\"type\": \"up\", \"button\": \"left\"})\n            if hold_codes:\n                _input_send({\"type\": \"keyup\", \"codes\": hold_codes})\n            return {\"ok\": True, \"from\": start, \"to\": end, \"cursor\": list(end)}\n        codes = [resolve_key(k) for k in (payload.get(\"keys\") or [])]\n        if not codes:\n            raise RuntimeError(\"keys 不能为空\")\n        if action == \"keydown\":\n            _input_send({\"type\": \"keydown\", \"codes\": codes})\n        elif action == \"keyup\":\n            _input_send({\"type\": \"keyup\", \"codes\": codes})\n        else:\n            _input_send({\"type\": \"keydown\", \"codes\": codes})\n            _input_send({\"type\": \"keyup\", \"codes\": list(reversed(codes))})\n        return {\"ok\": True, \"keys\": \"+\".join(str(k) for k in (payload.get(\"keys\") or []))}\n    if action == \"move\":\n        x, y = payload.get(\"coordinate\") or [0, 0]\n        dev = UInput(\"hl-computer-mouse\", keys=[], rels=[REL_X, REL_Y])\n        try:\n            move_absolute(dev, x, y)\n        finally:\n            dev.close()\n        return {\"ok\": True, \"cursor\": [int(x), int(y)]}\n    if action == \"click\":\n        x, y = payload.get(\"coordinate\") or [0, 0]\n        kind = payload.get(\"action2\") or \"click\"\n        button = BTN_RIGHT if kind == \"right_click\" else BTN_LEFT\n        dev = UInput(\"hl-computer-mouse\", keys=[BTN_LEFT, BTN_RIGHT, BTN_MIDDLE], rels=[REL_X, REL_Y])\n        try:\n            move_absolute(dev, x, y)\n            repeats = 2 if kind == \"double_click\" else 1\n            for idx in range(repeats):\n                dev.key_event(button, True)\n                time.sleep(0.06)\n                dev.key_event(button, False)\n                if idx + 1 < repeats:\n                    time.sleep(0.08)\n            time.sleep(0.2)\n        finally:\n            dev.close()\n        return {\"ok\": True, \"cursor\": [int(x), int(y)]}\n    if action == \"scroll\":\n        x, y = payload.get(\"coordinate\") or [0, 0]\n        direction = payload.get(\"direction\") or \"down\"\n        clicks = int(payload.get(\"clicks\") or 1)\n        axis = REL_HWHEEL if direction in (\"left\", \"right\") else REL_WHEEL\n        sign = 1 if direction in (\"up\", \"right\") else -1\n        dev = UInput(\"hl-computer-mouse\", keys=[], rels=[REL_X, REL_Y, REL_WHEEL, REL_HWHEEL])\n        try:\n            move_absolute(dev, x, y)\n            for _ in range(max(1, clicks)):\n                dev.emit(EV_REL, axis, sign)\n                dev.syn()\n                time.sleep(0.05)\n        finally:\n            dev.close()\n        return {\"ok\": True, \"cursor\": [int(x), int(y)]}\n    if action == \"drag\":\n        start = payload.get(\"from\") or [0, 0]\n        end = payload.get(\"to\") or [0, 0]\n        hold_keys = payload.get(\"holdKeys\") or []\n        hold_codes = [resolve_key(k) for k in hold_keys]\n        mouse = UInput(\n            \"hl-computer-mouse\",\n            keys=[BTN_LEFT, BTN_RIGHT, BTN_MIDDLE],\n            rels=[REL_X, REL_Y],\n        )\n        kbd = None\n        try:\n            if hold_codes:\n                kbd = UInput(\"hl-computer-kbd\", keys=hold_codes + [1])\n                for code in hold_codes:\n                    kbd.key_event(code, True)\n                    time.sleep(0.03)\n            move_absolute(mouse, start[0], start[1])\n            mouse.key_event(BTN_LEFT, True)\n            time.sleep(0.1)\n            _slow_move(mouse, int(round(float(end[0]) - float(start[0]))), int(round(float(end[1]) - float(start[1]))))\n            time.sleep(0.25)\n            mouse.key_event(BTN_LEFT, False)\n            time.sleep(0.15)\n            if kbd:\n                for code in reversed(hold_codes):\n                    kbd.key_event(code, False)\n                    time.sleep(0.03)\n        finally:\n            if kbd:\n                kbd.close()\n            mouse.close()\n        save_cursor(end[0], end[1])\n        return {\"ok\": True, \"from\": start, \"to\": end, \"cursor\": [int(end[0]), int(end[1])]}\n    if action == \"type\":\n        text = str(payload.get(\"text\") or \"\")\n        send_enter = bool(payload.get(\"sendEnter\"))\n        interval = payload.get(\"typingIntervalMs\") or 0\n        ascii_only = all(char_to_events(ch) is not None for ch in text) if text else True\n        if text and not ascii_only:\n            # 需要剪贴板；先写入再创建键盘\n            _set_clipboard(sess, text)\n            time.sleep(0.18)\n            keys = set([CTRL, 47, 28])\n            if send_enter:\n                keys.add(28)\n            kb = UInput(\"hl-computer-kbd\", keys=keys)\n            try:\n                kb.key_event(CTRL, True)\n                kb.tap(47)\n                kb.key_event(CTRL, False)\n                time.sleep(0.15)\n                if send_enter:\n                    kb.tap(28)\n            finally:\n                kb.close()\n            return {\"ok\": True, \"chars\": len(text), \"sendEnter\": send_enter, \"via\": \"clipboard\"}\n        keys = _keyboard_for_text(text) if text else set()\n        if send_enter:\n            keys.add(28)\n        kb = UInput(\"hl-computer-kbd\", keys=keys or [1])\n        try:\n            gap = max(0.03, float(interval or 0) / 1000.0)\n            for ch in text:\n                shift, code = char_to_events(ch)\n                if shift:\n                    kb.key_event(SHIFT, True)\n                kb.tap(code, hold=0.04, gap=gap)\n                if shift:\n                    kb.key_event(SHIFT, False)\n            if send_enter:\n                time.sleep(0.05)\n                kb.tap(28)\n        finally:\n            kb.close()\n        return {\"ok\": True, \"chars\": len(text), \"sendEnter\": send_enter}\n    if action == \"keypress\":\n        keys = payload.get(\"keys\") or []\n        if not keys:\n            raise RuntimeError(\"keys 不能为空\")\n        codes = [resolve_key(k) for k in keys]\n        modifiers = [c for c in codes if c in (CTRL, SHIFT, ALT, SUPER, 100)]\n        normal = [c for c in codes if c not in (CTRL, SHIFT, ALT, SUPER, 100)]\n        target = normal or modifiers\n        kb = UInput(\"hl-computer-kbd\", keys=codes)\n        try:\n            for code in modifiers:\n                kb.key_event(code, True)\n                time.sleep(0.03)\n            for code in target:\n                kb.tap(code, hold=0.05, gap=0.05)\n            for code in reversed(modifiers):\n                kb.key_event(code, False)\n                time.sleep(0.03)\n        finally:\n            kb.close()\n        return {\"ok\": True, \"keys\": \"+\".join(str(k) for k in keys)}\n    raise RuntimeError(\"未知的 input 动作：%s\" % action)\n\n\n# ---- 实时画面流（右侧远程桌面） -----------------------------------------\n\ndef _live_main(config):\n    # 常驻实时流：stdin 行协议接收输入，stdout 二进制帧输出 JPEG 画面。\n    import io\n    from datetime import datetime, timezone\n\n    def now_iso():\n        return datetime.now(timezone.utc).strftime(\"%Y-%m-%dT%H:%M:%S\") + \".%03dZ\" % (int(time.time() * 1000) % 1000)\n\n    cfg_lock = threading.Lock()\n    state = {\n        \"scale\": 1.0,\n        \"fps\": 15.0,\n        \"quality\": 80,\n        \"running\": True,\n        \"last_input\": 0.0,\n        \"cursor\": [0, 0],\n        \"screen\": None,\n        \"frame\": None,\n    }\n    try:\n        if isinstance(config, dict):\n            if config.get(\"scale\") is not None:\n                state[\"scale\"] = max(0.1, min(1.0, float(config.get(\"scale\"))))\n            if config.get(\"fps\") is not None:\n                state[\"fps\"] = max(1.0, min(30.0, float(config.get(\"fps\"))))\n            if config.get(\"quality\") is not None:\n                state[\"quality\"] = max(30, min(95, int(config.get(\"quality\"))))\n    except Exception:\n        pass\n    sess = require_session()\n    initial_cursor = load_cursor()\n    if initial_cursor is not None:\n        state[\"cursor\"] = initial_cursor\n    out_stream = sys.stdout.buffer\n    out_lock = threading.Lock()\n    seq_box = [0]\n\n    def emit(width, height, scale, cursor, jpeg, captured_at):\n        payload = {\n            \"seq\": 0,\n            \"width\": width,\n            \"height\": height,\n            \"virtualOffset\": [0, 0],\n            \"scale\": scale,\n            \"capturedAt\": captured_at,\n        }\n        if cursor is not None:\n            payload[\"cursor\"] = [int(cursor[0]), int(cursor[1])]\n        with out_lock:\n            seq_box[0] += 1\n            payload[\"seq\"] = seq_box[0]\n            header = json.dumps(payload, separators=(\",\", \":\")).encode(\"utf-8\")\n            out_stream.write(b\"HLFR\")\n            out_stream.write(struct.pack(\"<I\", len(header)))\n            out_stream.write(header)\n            out_stream.write(struct.pack(\"<I\", len(jpeg)))\n            if jpeg:\n                out_stream.write(jpeg)\n            out_stream.flush()\n\n    def cursor_loop():\n        # 光标独立于截图刷新：即使画面静止、gnome-screenshot 较慢，观察方也能看到指针移动\n        last = None\n        while state[\"running\"]:\n            time.sleep(0.033)\n            try:\n                known = load_cursor()\n                if known is None:\n                    continue\n                cur = [int(known[0]), int(known[1])]\n                if last is not None and cur == last:\n                    continue\n                frame = state.get(\"frame\")\n                if not frame:\n                    continue\n                last = cur\n                emit(frame[0], frame[1], frame[2], cur, b\"\", now_iso())\n            except Exception:\n                pass\n\n    def capture_loop():\n        tool = shutil.which(\"gnome-screenshot\")\n        tmp = str(SHOTS_DIR / (\"live-%d.png\" % os.getpid()))\n        prev = None\n        last_capture = 0.0\n        errors = 0\n        while state[\"running\"]:\n            with cfg_lock:\n                scale = state[\"scale\"]\n                fps = state[\"fps\"]\n                quality = int(state[\"quality\"])\n            active = (time.time() - state[\"last_input\"]) < 1.5\n            interval = (1.0 / max(1.0, fps)) if active else 0.25\n            now = time.time()\n            if now - last_capture < interval:\n                time.sleep(0.02)\n                continue\n            last_capture = now\n            if not tool:\n                try:\n                    sys.stderr.write(\"live: 缺少 gnome-screenshot\" + chr(10))\n                    sys.stderr.flush()\n                except Exception:\n                    pass\n                state[\"running\"] = False\n                break\n            try:\n                res = run_as_user(sess, [tool, \"-f\", tmp], timeout=15)\n                if res.returncode != 0 or not os.path.exists(tmp):\n                    raise RuntimeError((res.stderr or res.stdout or \"gnome-screenshot 失败\").strip()[:200])\n                from PIL import Image\n                im = Image.open(tmp)\n                im.load()\n                full_w, full_h = im.size\n                state[\"screen\"] = [int(full_w), int(full_h)]\n                w = max(2, int(round(full_w * scale)))\n                h = max(2, int(round(full_h * scale)))\n                if (w, h) != im.size:\n                    im = im.resize((w, h), Image.BILINEAR)\n                if im.mode != \"RGB\":\n                    im = im.convert(\"RGB\")\n                state[\"frame\"] = (w, h, scale)\n                buf = io.BytesIO()\n                im.save(buf, format=\"JPEG\", quality=quality)\n                jpeg = buf.getvalue()\n                known = load_cursor()\n                if known is not None:\n                    state[\"cursor\"] = known\n                if prev is None or jpeg != prev:\n                    emit(w, h, scale, known, jpeg, now_iso())\n                    prev = jpeg\n                errors = 0\n            except Exception as exc:\n                errors += 1\n                try:\n                    sys.stderr.write(\"live capture: %s\" % exc + chr(10))\n                    sys.stderr.flush()\n                except Exception:\n                    pass\n                if errors >= 8:\n                    state[\"running\"] = False\n                    break\n                time.sleep(0.25)\n        try:\n            os.unlink(tmp)\n        except OSError:\n            pass\n\n    def reset_input_server():\n        try:\n            pid = _input_pid_alive()\n            if pid:\n                try:\n                    os.kill(pid, signal.SIGTERM)\n                except OSError:\n                    pass\n                deadline = time.time() + 1.5\n                while time.time() < deadline and _input_pid_alive():\n                    time.sleep(0.05)\n        except Exception:\n            pass\n        for path in (INPUT_SOCK, INPUT_PID):\n            try:\n                if path.exists():\n                    path.unlink()\n            except OSError:\n                pass\n\n    def prewarm():\n        try:\n            # 每次实时流启动都重建输入服务，避免旧版本常驻进程不认识新指令\n            reset_input_server()\n            if not refresh_locked(sess):\n                input_server_start()\n        except Exception:\n            pass\n\n    threading.Thread(target=prewarm, daemon=True).start()\n    threading.Thread(target=cursor_loop, daemon=True).start()\n    threading.Thread(target=capture_loop, daemon=True).start()\n\n    def send_move(x, y):\n        size = state.get(\"screen\")\n        if not size or size[0] <= 1 or size[1] <= 1:\n            _input_send({\"type\": \"move\", \"x\": int(x), \"y\": int(y)})\n            return\n        w, h = size\n        rx = max(0.0, min(1.0, float(x) / float(max(1, w - 1))))\n        ry = max(0.0, min(1.0, float(y) / float(max(1, h - 1))))\n        ax = int(round(rx * 32767.0))\n        ay = int(round(ry * 32767.0))\n        _input_send({\"type\": \"absmove\", \"ax\": ax, \"ay\": ay, \"x\": int(x), \"y\": int(y)})\n\n    def ensure_cursor(x, y):\n        cur = state.get(\"cursor\") or [0, 0]\n        if int(cur[0]) != int(x) or int(cur[1]) != int(y):\n            state[\"cursor\"] = [int(x), int(y)]\n            send_move(x, y)\n\n    def handle_line(line):\n        parts = line.strip().split()\n        if not parts:\n            return\n        cmd = parts[0]\n        if cmd == \"config\" and len(parts) >= 4:\n            with cfg_lock:\n                try:\n                    state[\"scale\"] = max(0.1, min(1.0, float(parts[1])))\n                    state[\"fps\"] = max(1.0, min(30.0, float(parts[2])))\n                    state[\"quality\"] = max(30, min(95, int(parts[3])))\n                except Exception:\n                    pass\n            return\n        if cmd == \"stop\":\n            state[\"running\"] = False\n            return\n        state[\"last_input\"] = time.time()\n        now = time.time()\n        if now - handle_line.last_lock > 1.5:\n            handle_line.last_lock = now\n            try:\n                refresh_locked(sess)\n            except Exception:\n                pass\n        if sess.get(\"locked\"):\n            return\n        if read_stop()[0]:\n            return\n        if cmd == \"move\" and len(parts) >= 3:\n            x, y = int(float(parts[1])), int(float(parts[2]))\n            state[\"cursor\"] = [x, y]\n            send_move(x, y)\n        elif cmd in (\"down\", \"up\") and len(parts) >= 4:\n            x, y = int(float(parts[2])), int(float(parts[3]))\n            ensure_cursor(x, y)\n            _input_send({\"type\": cmd, \"button\": parts[1]})\n        elif cmd == \"wheel\" and len(parts) >= 5:\n            x, y = int(float(parts[1])), int(float(parts[2]))\n            dx, dy = int(parts[3]), int(parts[4])\n            ensure_cursor(x, y)\n            if dy > 0:\n                _input_send({\"type\": \"scroll\", \"direction\": \"down\", \"clicks\": min(abs(dy), 12)})\n            elif dy < 0:\n                _input_send({\"type\": \"scroll\", \"direction\": \"up\", \"clicks\": min(abs(dy), 12)})\n            if dx > 0:\n                _input_send({\"type\": \"scroll\", \"direction\": \"right\", \"clicks\": min(abs(dx), 12)})\n            elif dx < 0:\n                _input_send({\"type\": \"scroll\", \"direction\": \"left\", \"clicks\": min(abs(dx), 12)})\n        elif cmd in (\"keydown\", \"keyup\") and len(parts) >= 2:\n            code = resolve_key(parts[1])\n            _input_send({\"type\": cmd, \"codes\": [code]})\n        elif cmd == \"text\" and len(parts) >= 2:\n            text = base64.b64decode(parts[1]).decode(\"utf-8\")\n            if not text:\n                return\n            ascii_ok = all(char_to_events(ch) is not None for ch in text)\n            if not ascii_ok:\n                _set_clipboard(sess, text)\n                time.sleep(0.12)\n                _input_send({\"type\": \"keydown\", \"codes\": [CTRL, 47]})\n                _input_send({\"type\": \"keyup\", \"codes\": [CTRL, 47]})\n            else:\n                for ch in text:\n                    ev = char_to_events(ch)\n                    if ev is None:\n                        continue\n                    shift, code = ev\n                    codes = [SHIFT, code] if shift else [code]\n                    _input_send({\"type\": \"keydown\", \"codes\": codes})\n                    _input_send({\"type\": \"keyup\", \"codes\": codes})\n\n    handle_line.last_lock = 0.0\n    try:\n        for raw in iter(sys.stdin.readline, \"\"):\n            line = raw.strip()\n            if not line:\n                continue\n            try:\n                handle_line(line)\n            except Exception as exc:\n                try:\n                    sys.stderr.write(\"live input: %s\" % exc + chr(10))\n                    sys.stderr.flush()\n                except Exception:\n                    pass\n            if not state[\"running\"]:\n                break\n    finally:\n        state[\"running\"] = False\n    return 0\n\n\n# ---- 截图 ---------------------------------------------------------------\n\ndef capture_action(payload, sess):\n    ensure_state_dir()\n    target = str(payload.get(\"outPath\") or \"\")\n    if not target:\n        raise RuntimeError(\"capture 缺少 outPath\")\n    if not os.path.isabs(target):\n        target = str(SHOTS_DIR / target)\n    Path(target).parent.mkdir(parents=True, exist_ok=True)\n    tool = shutil.which(\"gnome-screenshot\")\n    if not tool:\n        raise RuntimeError(\"远端缺少 gnome-screenshot（apt install gnome-screenshot）\")\n    try:\n        res = run_as_user(sess, [tool, \"-f\", target], timeout=20)\n    except subprocess.TimeoutExpired:\n        raise RuntimeError(\"远端截图超时\")\n    if res.returncode != 0 or not os.path.exists(target):\n        detail = (res.stderr or res.stdout or \"\").strip()[:200]\n        raise RuntimeError(\"远端截图失败（退出码 %s）%s\" % (res.returncode, (\"：\" + detail) if detail else \"\"))\n    from PIL import Image\n    im = Image.open(target)\n    full_w, full_h = im.size\n    virtual_offset = [0, 0]\n    region = payload.get(\"region\")\n    if isinstance(region, list) and len(region) == 4:\n        x0 = int(round(float(region[0]) * full_w))\n        y0 = int(round(float(region[1]) * full_h))\n        x1 = int(round(float(region[2]) * full_w))\n        y1 = int(round(float(region[3]) * full_h))\n        x0, x1 = max(0, min(full_w, x0)), max(0, min(full_w, x1))\n        y0, y1 = max(0, min(full_h, y0)), max(0, min(full_h, y1))\n        if x1 <= x0 or y1 <= y0:\n            raise RuntimeError(\"region 裁剪范围为空\")\n        im = im.crop((x0, y0, x1, y1))\n        virtual_offset = [x0, y0]\n    scale = float(payload.get(\"scale\") or 1)\n    if scale <= 0:\n        scale = 1.0\n    scale = min(1.0, max(0.1, scale))\n    if scale < 0.999:\n        new_w = max(1, int(round(im.size[0] * scale)))\n        new_h = max(1, int(round(im.size[1] * scale)))\n        im = im.resize((new_w, new_h))\n    if im.mode not in (\"RGB\", \"RGBA\"):\n        im = im.convert(\"RGB\")\n    if im.mode == \"RGBA\":\n        im = im.convert(\"RGB\")\n    ext = os.path.splitext(target)[1].lower()\n    tmp = target + \".tmp\" + (ext or \".png\")\n    if ext in (\".jpg\", \".jpeg\"):\n        im.save(tmp, format=\"JPEG\", quality=85)\n    else:\n        im.save(tmp, format=\"PNG\")\n    os.replace(tmp, target)\n    return {\n        \"ok\": True,\n        \"path\": target,\n        \"width\": im.size[0],\n        \"height\": im.size[1],\n        \"virtual_offset\": virtual_offset,\n        \"scale\": scale,\n    }\n\n\n# ---- AT-SPI（以桌面用户身份执行） ---------------------------------------\n\ndef _atspi_main(payload):\n    import pyatspi\n\n    action = payload.get(\"action\")\n\n    def state_has(st, name):\n        try:\n            return st.contains(getattr(pyatspi, \"STATE_\" + name))\n        except Exception:\n            return False\n\n    def window_handle(pid, app_index, win_index):\n        base = (pid if pid else (app_index + 1)) % 900000\n        return base * 100 + win_index + 1\n\n    def collect_windows():\n        desktop = pyatspi.Registry.getDesktop(0)\n        windows = []\n        handles = {}\n        app_count = 0\n        try:\n            app_count = desktop.childCount\n        except Exception:\n            app_count = 0\n        for ai in range(app_count):\n            try:\n                app = desktop.getChildAtIndex(ai)\n            except Exception:\n                continue\n            if app is None:\n                continue\n            try:\n                app_name = str(app.name or \"\")\n            except Exception:\n                app_name = \"\"\n            if app_name in (\"gnome-shell\", \"gjs\"):\n                continue\n            try:\n                pid = int(app.get_process_id())\n            except Exception:\n                pid = 0\n            try:\n                win_count = app.childCount\n            except Exception:\n                win_count = 0\n            for wi in range(win_count):\n                try:\n                    win = app.getChildAtIndex(wi)\n                except Exception:\n                    continue\n                if win is None:\n                    continue\n                try:\n                    role = win.getRoleName()\n                except Exception:\n                    continue\n                if role not in (\"frame\", \"dialog\", \"alert\", \"window\"):\n                    continue\n                try:\n                    title = str(win.name or \"\")\n                except Exception:\n                    title = \"\"\n                handle = window_handle(pid, ai, wi)\n                if handle in handles:\n                    handle += 100000000\n                handles[handle] = (win, role)\n                focused = False\n                try:\n                    st = win.getState()\n                    focused = state_has(st, \"ACTIVE\") or state_has(st, \"FOCUSED\")\n                except Exception:\n                    pass\n                windows.append({\n                    \"handle\": handle,\n                    \"app\": app_name,\n                    \"process\": app_name,\n                    \"pid\": pid,\n                    \"title\": title,\n                    \"role\": role,\n                    \"rect\": None,\n                    \"focused\": focused,\n                    \"_acc\": win,\n                })\n        return windows, handles\n\n    def find_foreground(windows):\n        focused = [w for w in windows if w.get(\"focused\")]\n        if focused:\n            # 多个 active 时取最后一个（通常是刚打开的对话框）？优先有非空标题\n            named = [w for w in focused if w.get(\"title\")]\n            return (named or focused)[-1]\n        return None\n\n    def window_by_handle(handle):\n        windows, handles = collect_windows()\n        if handle in handles:\n            win = [w for w in windows if w[\"handle\"] == handle]\n            if win:\n                return win[0], windows\n        return None, windows\n\n    def resolve_locator(locator):\n        text = str(locator or \"\").strip()\n        m_h = re.search(r\"(?:^|\\|)(?:h|hwnd)=(\\d+)\", text)\n        m_a = re.search(r\"(?:^|\\|)(?:a|auto)=([0-9.]+)\\s*$\", text)\n        handle = int(m_h.group(1)) if m_h else None\n        path = m_a.group(1) if m_a else None\n        win_entry = None\n        windows = []\n        if handle is not None:\n            win_entry, windows = window_by_handle(handle)\n        if win_entry is None:\n            win_entry = find_foreground(windows)\n        if win_entry is None:\n            raise RuntimeError(\"找不到目标窗口（可能已关闭）\")\n        acc = win_entry[\"_acc\"]\n        if path:\n            for part in path.split(\".\"):\n                try:\n                    idx = int(part)\n                    acc = acc.getChildAtIndex(idx)\n                except Exception:\n                    acc = None\n                    break\n                if acc is None:\n                    break\n            if acc is not None:\n                return acc, win_entry\n            raise RuntimeError(\"控件已不存在（界面可能已变化，请重新 computer_snapshot）\")\n        # 回退：按 role/name/nth 遍历\n        fields = {}\n        for piece in text.split(\"|\"):\n            if \"=\" in piece:\n                k, v = piece.split(\"=\", 1)\n                fields[k.strip().lower()] = v\n        want_role = fields.get(\"r\") or fields.get(\"role\")\n        want_name = fields.get(\"n\") or fields.get(\"name\")\n        want_nth = int(fields.get(\"i\") or fields.get(\"nth\") or 0)\n        matches = []\n\n        def dfs(node, depth):\n            if depth > 12 or len(matches) > 200:\n                return\n            try:\n                role = node.getRoleName()\n                name = str(node.name or \"\")\n            except Exception:\n                return\n            role_ok = want_role is None or role.lower() == str(want_role).lower()\n            name_ok = want_name is None or name == want_name\n            if role_ok and name_ok and depth > 0:\n                matches.append(node)\n            try:\n                count = node.childCount\n            except Exception:\n                count = 0\n            for i in range(count):\n                try:\n                    child = node.getChildAtIndex(i)\n                except Exception:\n                    continue\n                if child is not None:\n                    dfs(child, depth + 1)\n\n        dfs(acc, 0)\n        if len(matches) <= want_nth:\n            raise RuntimeError(\"控件已不存在（界面可能已变化，请重新 computer_snapshot）\")\n        return matches[want_nth], win_entry\n\n    if action == \"ping\":\n        return {\"ok\": True, \"apps\": pyatspi.Registry.getDesktop(0).childCount}\n\n    if action == \"foreground\":\n        windows, _ = collect_windows()\n        fg = find_foreground(windows)\n        if not fg:\n            return {\"ok\": True}\n        return {\n            \"ok\": True,\n            \"foreground\": {\n                \"handle\": fg[\"handle\"],\n                \"title\": fg[\"title\"],\n                **({\"pid\": fg[\"pid\"]} if fg[\"pid\"] else {}),\n            },\n        }\n\n    if action == \"windows\":\n        windows, _ = collect_windows()\n        result = []\n        for w in windows:\n            result.append({\n                \"handle\": w[\"handle\"],\n                \"process\": w[\"process\"],\n                \"title\": w[\"title\"],\n                \"rect\": w[\"rect\"],\n                \"focused\": w[\"focused\"],\n            })\n        return {\"ok\": True, \"windows\": result}\n\n    if action == \"snapshot\":\n        handle = payload.get(\"handle\")\n        windows, _ = collect_windows()\n        win_entry = None\n        if handle is not None:\n            match = [w for w in windows if w[\"handle\"] == int(handle)]\n            if match:\n                win_entry = match[0]\n        if win_entry is None:\n            win_entry = find_foreground(windows)\n        if win_entry is None and windows:\n            win_entry = windows[0]\n        if win_entry is None:\n            raise RuntimeError(\"没有可快照的窗口\")\n        max_depth = min(10, max(1, int(payload.get(\"maxDepth\") or 6)))\n        max_nodes = min(400, max(10, int(payload.get(\"maxNodes\") or 80)))\n        elements = []\n        nth_map = {}\n        truncated = False\n        handle_str = win_entry[\"handle\"]\n\n        def walk(acc, depth, path):\n            nonlocal truncated\n            if len(elements) >= max_nodes:\n                truncated = True\n                return\n            try:\n                role = acc.getRoleName()\n                name = str(acc.name or \"\")\n            except Exception:\n                return\n            try:\n                st = acc.getState()\n                showing = state_has(st, \"SHOWING\") or state_has(st, \"VISIBLE\")\n                enabled = state_has(st, \"ENABLED\") and state_has(st, \"SENSITIVE\")\n            except Exception:\n                showing = True\n                enabled = True\n            if depth > 0 and not showing:\n                return\n            value = None\n            try:\n                if \"Value\" in (acc.get_interfaces() or []):\n                    val = acc.queryValue()\n                    raw = val.currentValue\n                    if isinstance(raw, float):\n                        raw = int(raw) if raw.is_integer() else round(raw, 2)\n                    if raw not in (None, \"\"):\n                        value = str(raw)[:160]\n            except Exception:\n                pass\n            rect = None\n            if depth > 0:\n                key = (role, name)\n                nth = nth_map.get(key, 0)\n                nth_map[key] = nth + 1\n                elements.append({\n                    \"id\": \"h=%s|r=%s|n=%s|i=%d|a=%s\" % (handle_str, role, name, nth, path),\n                    \"role\": role,\n                    \"name\": name,\n                    \"value\": value,\n                    \"rect\": rect,\n                    \"enabled\": enabled,\n                    \"autoId\": path,\n                })\n            if depth >= max_depth:\n                return\n            try:\n                count = acc.childCount\n            except Exception:\n                count = 0\n            for idx in range(count):\n                if len(elements) >= max_nodes:\n                    truncated = True\n                    break\n                try:\n                    child = acc.getChildAtIndex(idx)\n                except Exception:\n                    continue\n                if child is None:\n                    continue\n                walk(child, depth + 1, \"%s.%d\" % (path, idx) if path else str(idx))\n\n        root = win_entry[\"_acc\"]\n        try:\n            root_count = root.childCount\n        except Exception:\n            root_count = 0\n        for idx in range(root_count):\n            if len(elements) >= max_nodes:\n                truncated = True\n                break\n            try:\n                child = root.getChildAtIndex(idx)\n            except Exception:\n                continue\n            if child is not None:\n                walk(child, 1, str(idx))\n        return {\n            \"ok\": True,\n            \"observation\": {\n                \"window\": {\n                    \"handle\": win_entry[\"handle\"],\n                    \"title\": win_entry[\"title\"],\n                    \"process\": win_entry[\"process\"],\n                },\n                \"capturedAt\": time.strftime(\"%Y-%m-%dT%H:%M:%S\", time.localtime()),\n                \"truncated\": truncated,\n            },\n            \"elements\": elements,\n        }\n\n    if action == \"act\":\n        kind = payload.get(\"kind\")\n        require_fg = payload.get(\"requireForeground\", True)\n        acc, win_entry = resolve_locator(payload.get(\"locator\"))\n        if require_fg:\n            windows, _ = collect_windows()\n            fg = find_foreground(windows)\n            if fg is not None and fg[\"handle\"] != win_entry[\"handle\"]:\n                raise RuntimeError(\n                    \"目标窗口不是前台窗口（目标：%s，前台：%s）；请先 computer_activate_window 或传 require_foreground=false\"\n                    % (win_entry[\"title\"] or win_entry[\"handle\"], fg[\"title\"] or fg[\"handle\"])\n                )\n        if kind == \"invoke\":\n            try:\n                act = acc.queryAction()\n            except Exception:\n                raise RuntimeError(\"控件不支持触发动作（无 Action 接口），请改用 computer_click\")\n            if not act or act.nActions <= 0:\n                raise RuntimeError(\"控件没有可执行动作，请改用 computer_click\")\n            names = []\n            for i in range(act.nActions):\n                try:\n                    names.append(act.getName(i))\n                except Exception:\n                    names.append(\"\")\n            chosen = 0\n            for i, nm in enumerate(names):\n                if nm.lower() in (\"click\", \"press\", \"activate\", \"toggle\"):\n                    chosen = i\n                    break\n            act.doAction(chosen)\n        elif kind == \"focus\":\n            try:\n                acc.queryComponent().grabFocus()\n            except Exception as exc:\n                raise RuntimeError(\"控件不支持聚焦：%s\" % exc)\n        elif kind == \"set_value\":\n            value = str(payload.get(\"value\") or \"\")\n            try:\n                acc.queryEditableText().setTextContents(value)\n            except Exception as exc:\n                raise RuntimeError(\"控件不支持直接设置文本（无 EditableText）：%s\" % exc)\n        else:\n            raise RuntimeError(\"未知的 act 类型：%s\" % kind)\n        time.sleep(0.15)\n        return {\n            \"ok\": True,\n            \"action\": kind,\n            \"window\": {\"handle\": win_entry[\"handle\"], \"title\": win_entry[\"title\"]},\n        }\n\n    if action == \"window\":\n        kind = payload.get(\"kind\")\n        handle = int(payload.get(\"handle\"))\n        win_entry, _ = window_by_handle(handle)\n        if win_entry is None:\n            raise RuntimeError(\"找不到窗口（handle=%s）\" % handle)\n        acc = win_entry[\"_acc\"]\n        action_names = []\n        act = None\n        try:\n            act = acc.queryAction()\n            action_names = [act.getName(i) for i in range(act.nActions)]\n        except Exception:\n            pass\n        if kind == \"activate\":\n            done = False\n            for i, nm in enumerate(action_names):\n                if \"activate\" in nm.lower() or nm.lower() in (\"click\", \"default.activate\"):\n                    try:\n                        act.doAction(i)\n                        done = True\n                        break\n                    except Exception:\n                        pass\n            if not done:\n                try:\n                    acc.queryComponent().grabFocus()\n                    done = True\n                except Exception:\n                    pass\n            if not done:\n                raise RuntimeError(\"当前 Linux 桌面无法激活该窗口；可尝试 computer_keypress 发送 alt+tab 切换\")\n            time.sleep(0.2)\n            return {\"ok\": True, \"action\": \"activate\", \"handle\": handle}\n        if kind == \"close\":\n            for i, nm in enumerate(action_names):\n                if \"close\" in nm.lower():\n                    act.doAction(i)\n                    time.sleep(0.2)\n                    return {\"ok\": True, \"action\": \"close\", \"handle\": handle}\n            raise RuntimeError(\"该窗口没有可用的关闭动作；可用 computer_keypress 发送 alt+f4\")\n        if kind == \"move\":\n            raise RuntimeError(\"当前 Linux Wayland 桌面不支持移动/缩放窗口\")\n        raise RuntimeError(\"未知的 window 动作：%s\" % kind)\n\n    if action == \"wait\":\n        deadline = time.time() + max(0.5, float(payload.get(\"timeoutMs\") or 15000) / 1000.0)\n        while True:\n            windows, _ = collect_windows()\n            ok = True\n            if payload.get(\"handle\") is not None:\n                if not any(w[\"handle\"] == int(payload[\"handle\"]) for w in windows):\n                    ok = False\n            if ok and payload.get(\"titleContains\"):\n                needle = str(payload[\"titleContains\"])\n                if not any(needle in str(w[\"title\"]) for w in windows):\n                    ok = False\n            if ok and payload.get(\"locator\"):\n                try:\n                    resolve_locator(payload[\"locator\"])\n                except Exception:\n                    ok = False\n            if ok:\n                return {\"ok\": True, \"found\": True}\n            if time.time() >= deadline:\n                return {\"ok\": True, \"found\": False}\n            time.sleep(0.25)\n\n    raise RuntimeError(\"未知的 AT-SPI 动作：%s\" % action)\n\n\n# ---- 接管提示条 ---------------------------------------------------------\n\ndef _guard_pid_file():\n    return STATE_DIR / \"guard.pid\"\n\n\ndef _guard_info_file():\n    return STATE_DIR / \"guard.json\"\n\n\ndef _guess_display_geometry(sess):\n    env = sess[\"env\"]\n    try:\n        res = run_as_user(\n            sess,\n            [\"bash\", \"-c\", \"xrandr --current 2>/dev/null | grep -m1 ' current '\"],\n            timeout=5,\n            env_extra=env,\n        )\n        m = re.search(r\"current\\s+(\\d+)\\s*x\\s*(\\d+)\", res.stdout or \"\")\n        if m:\n            return int(m.group(1)), int(m.group(2))\n    except Exception:\n        pass\n    return None\n\n\ndef _guard_main(payload):\n    try:\n        import tkinter as tk\n    except Exception as exc:\n        sys.stderr.write(\"tkinter unavailable: %s\\n\" % exc)\n        return 1\n    ensure_state_dir()\n    message = str(payload.get(\"message\") or \"HL Agents 正在操控你的电脑\")\n    hint = str(payload.get(\"hint\") or \"请勿操作鼠标 · 点击「停止」急停\")\n    timeout_ms = int(payload.get(\"timeoutMs\") or 0)\n    pid_file = _guard_pid_file()\n    info_file = _guard_info_file()\n    try:\n        root = tk.Tk()\n    except Exception as exc:\n        sys.stderr.write(\"tk connect failed: %s\\n\" % exc)\n        return 1\n    root.title(\"HL Agents - computer use\")\n    try:\n        root.overrideredirect(True)\n    except Exception:\n        pass\n    try:\n        root.attributes(\"-topmost\", True)\n    except Exception:\n        pass\n    root.configure(bg=\"#1B66F0\")\n    width, height = 560, 78\n    screen_w = root.winfo_screenwidth()\n    x = max(0, (screen_w - width) // 2)\n    root.geometry(\"%dx%d+%d+0\" % (width, height, x))\n    frame = tk.Frame(root, bg=\"#1B66F0\")\n    frame.pack(fill=\"both\", expand=True)\n    left = tk.Frame(frame, bg=\"#1B66F0\")\n    left.pack(side=\"left\", fill=\"both\", expand=True, padx=(16, 8), pady=8)\n    tk.Label(left, text=message, fg=\"#FFFFFF\", bg=\"#1B66F0\", font=(\"Sans\", 13, \"bold\"), anchor=\"w\").pack(fill=\"x\")\n    tk.Label(left, text=hint, fg=\"#CFE0FF\", bg=\"#1B66F0\", font=(\"Sans\", 10), anchor=\"w\").pack(fill=\"x\", pady=(2, 0))\n    finished = {\"done\": False}\n\n    def cleanup_files():\n        for f in (pid_file, info_file):\n            try:\n                f.unlink()\n            except OSError:\n                pass\n\n    def finish(reason=None):\n        if finished[\"done\"]:\n            return\n        finished[\"done\"] = True\n        if reason:\n            write_stop(reason)\n        cleanup_files()\n        try:\n            root.destroy()\n        except Exception:\n            pass\n\n    btn = tk.Button(\n        frame, text=\"停止\", command=lambda: finish(\"button\"),\n        bg=\"#FFFFFF\", fg=\"#1B66F0\", activebackground=\"#E6F0FF\", activeforeground=\"#1B66F0\",\n        relief=\"flat\", padx=14, pady=6, font=(\"Microsoft YaHei UI\", 11, \"bold\"), cursor=\"hand2\",\n    )\n    btn.pack(side=\"right\", padx=(6, 16), pady=18)\n    try:\n        pid_file.write_text(str(os.getpid()), encoding=\"utf-8\")\n        os.chmod(pid_file, 0o666)\n        info_file.write_text(json.dumps({\"pid\": os.getpid(), \"message\": message, \"startedAt\": time.strftime(\"%Y-%m-%dT%H:%M:%S\")}, ensure_ascii=False), encoding=\"utf-8\")\n        os.chmod(info_file, 0o666)\n    except OSError:\n        pass\n    if timeout_ms > 0:\n        root.after(timeout_ms, lambda: finish(\"timeout\"))\n    for sig in (signal.SIGTERM, signal.SIGINT):\n        try:\n            signal.signal(sig, lambda *_: finish(None))\n        except Exception:\n            pass\n    try:\n        root.mainloop()\n    finally:\n        cleanup_files()\n    return 0\n\n\ndef guard_pid_alive():\n    try:\n        raw = _guard_pid_file().read_text(encoding=\"utf-8\").strip()\n        pid = int(raw)\n    except Exception:\n        return None\n    if pid <= 0:\n        return None\n    try:\n        os.kill(pid, 0)\n        return pid\n    except OSError:\n        return None\n\n\ndef guard_start(payload):\n    ensure_state_dir()\n    stopped, _ = read_stop()\n    if stopped:\n        return {\"ok\": True, \"running\": False, \"skipped\": \"stopped\"}\n    pid = guard_pid_alive()\n    if pid:\n        return {\"ok\": True, \"running\": True, \"pid\": pid}\n    sess = require_session()\n    if refresh_locked(sess):\n        return {\"ok\": True, \"running\": False, \"skipped\": \"locked\"}\n    b64 = base64.b64encode(json.dumps(payload, ensure_ascii=False).encode(\"utf-8\")).decode(\"ascii\")\n    env = sess[\"env\"]\n    if os.geteuid() != sess[\"uid\"]:\n        runuser = shutil.which(\"runuser\") or \"/usr/sbin/runuser\"\n        cmd = [runuser, \"-u\", sess[\"user\"], \"--\", \"env\"]\n        cmd += [\"%s=%s\" % (k, v) for k, v in env.items()]\n        cmd += [\"python3\", HELPER_PATH, \"_guard\", b64]\n    else:\n        cmd = [\"python3\", HELPER_PATH, \"_guard\", b64]\n    try:\n        subprocess.Popen(\n            cmd,\n            stdin=subprocess.DEVNULL,\n            stdout=subprocess.DEVNULL,\n            stderr=subprocess.DEVNULL,\n            start_new_session=True,\n            close_fds=True,\n        )\n    except Exception as exc:\n        return {\"ok\": True, \"running\": False, \"error\": str(exc)}\n    # 等提示条进程写 pid（最多 1.2s）\n    deadline = time.time() + 1.2\n    while time.time() < deadline:\n        if guard_pid_alive():\n            break\n        time.sleep(0.08)\n    pid = guard_pid_alive()\n    return {\"ok\": True, \"running\": bool(pid), **({\"pid\": pid} if pid else {})}\n\n\ndef guard_stop(hard):\n    pid = guard_pid_alive()\n    input_pid = _input_pid_alive()\n    if input_pid:\n        try:\n            os.kill(input_pid, signal.SIGTERM)\n        except OSError:\n            pass\n        for path in (INPUT_SOCK, INPUT_PID):\n            try:\n                path.unlink()\n            except OSError:\n                pass\n    killed = False\n    if pid:\n        try:\n            os.kill(pid, signal.SIGTERM)\n            killed = True\n            deadline = time.time() + 1.0\n            while time.time() < deadline and guard_pid_alive():\n                time.sleep(0.05)\n            if guard_pid_alive():\n                try:\n                    os.kill(pid, signal.SIGKILL)\n                except OSError:\n                    pass\n        except OSError:\n            pass\n    for f in (_guard_pid_file(), _guard_info_file(), STATE_DIR / \"guard.lock\"):\n        try:\n            f.unlink()\n        except OSError:\n            pass\n    if hard:\n        write_stop(\"tool\")\n    else:\n        clear_stop()\n    return {\"ok\": True, \"killed\": killed, \"hard\": bool(hard)}\n\n\ndef guard_state():\n    pid = guard_pid_alive()\n    stopped, reason = read_stop()\n    locked = None\n    try:\n        sess = find_graphical_session()\n        if sess:\n            locked = bool(refresh_locked(sess))\n    except Exception:\n        locked = None\n    return {\n        \"ok\": True,\n        \"running\": bool(pid),\n        **({\"pid\": pid} if pid else {}),\n        \"stopped\": stopped,\n        \"stateDir\": str(STATE_DIR),\n        **({\"stopReason\": reason} if stopped and reason else {}),\n        **({\"sessionLocked\": locked} if locked is not None else {}),\n    }\n\n\n# ---- 自检 ---------------------------------------------------------------\n\ndef probe():\n    ensure_state_dir()\n    try:\n        import importlib.util\n        pillow = importlib.util.find_spec(\"PIL\") is not None\n    except Exception:\n        pillow = False\n    result = {\n        \"ok\": True,\n        \"platform\": \"linux\",\n        \"helperVersion\": HELPER_VERSION,\n        \"tempDir\": str(STATE_DIR),\n        \"tempWritable\": os.access(str(STATE_DIR), os.W_OK),\n        \"uinput\": os.path.exists(\"/dev/uinput\") and os.access(\"/dev/uinput\", os.W_OK),\n        \"tools\": {\n            \"gnomeScreenshot\": bool(shutil.which(\"gnome-screenshot\")),\n            \"pillow\": pillow,\n            \"xclip\": bool(shutil.which(\"xclip\")),\n            \"xdotool\": bool(shutil.which(\"xdotool\")),\n            \"wmctrl\": bool(shutil.which(\"wmctrl\")),\n        },\n    }\n    try:\n        pretty = \"\"\n        try:\n            for line in Path(\"/etc/os-release\").read_text(encoding=\"utf-8\").splitlines():\n                if line.startswith(\"PRETTY_NAME=\"):\n                    pretty = line.split(\"=\", 1)[1].strip().strip('\"')\n                    break\n        except OSError:\n            pass\n        res = subprocess.run([\"uname\", \"-sr\"], capture_output=True, text=True, timeout=5)\n        kernel = (res.stdout or \"\").strip()\n        result[\"os\"] = (pretty + (\" / \" + kernel if kernel else \"\")).strip()\n    except Exception:\n        pass\n    sess = find_graphical_session()\n    if not sess:\n        result[\"session\"] = None\n        return result\n    refresh_locked(sess)\n    result[\"session\"] = {\n        \"sessionId\": sess[\"sessionId\"],\n        \"user\": sess[\"user\"],\n        \"uid\": sess[\"uid\"],\n        \"type\": sess[\"type\"],\n        \"locked\": bool(sess[\"locked\"]),\n        \"display\": sess[\"display\"] or sess[\"env\"].get(\"DISPLAY\") or \"\",\n    }\n    try:\n        ping = call_atspi(sess, {\"action\": \"ping\"}, timeout=10)\n        result[\"atspi\"] = bool(ping.get(\"ok\"))\n    except Exception as exc:\n        result[\"atspi\"] = False\n        result[\"atspiError\"] = str(exc)[:200]\n    try:\n        fg = call_atspi(sess, {\"action\": \"foreground\"}, timeout=10)\n        if fg.get(\"foreground\"):\n            f = fg[\"foreground\"]\n            result[\"foreground\"] = {\"handle\": int(f[\"handle\"]), \"title\": str(f.get(\"title\") or \"\")}\n    except Exception:\n        pass\n    return result\n\n\n# ---- 入口 ---------------------------------------------------------------\n\ndef decode_payload(b64):\n    return json.loads(base64.b64decode(b64 or \"\").decode(\"utf-8\"))\n\n\ndef handle_observe(payload, sess):\n    if payload.get(\"action\") == \"wait\":\n        timeout = max(30.0, float(payload.get(\"timeoutMs\") or 15000) / 1000.0 + 8.0)\n    else:\n        timeout = 30.0\n    return call_atspi(sess, payload, timeout=timeout)\n\n\ndef main(argv):\n    if len(argv) < 2:\n        return fail(\"缺少子命令\")\n    cmd = argv[1]\n    args = argv[2:]\n    try:\n        ensure_state_dir()\n        if cmd == \"_atspi\":\n            payload = decode_payload(args[0] if args else \"\")\n            out(_atspi_main(payload))\n            return 0\n        if cmd == \"_guard\":\n            return _guard_main(decode_payload(args[0] if args else \"\"))\n        if cmd == \"_inputserver\":\n            return _inputserver_main()\n        if cmd == \"_live\":\n            try:\n                return _live_main(decode_payload(args[0] if args else \"\") or {})\n            except Exception as exc:\n                sys.stderr.write(\"live: %s\\n\" % exc)\n                sys.stderr.flush()\n                return 1\n        if cmd == \"state\":\n            stopped, reason = read_stop()\n            out({\"ok\": True, \"stopped\": stopped, **({\"reason\": reason} if stopped and reason else {})})\n            return 0\n        if cmd == \"stop\":\n            write_stop(args[0] if args else \"agent\")\n            out({\"ok\": True})\n            return 0\n        if cmd == \"clear-stop\":\n            clear_stop()\n            out({\"ok\": True})\n            return 0\n        if cmd == \"guard-start\":\n            out(guard_start(decode_payload(args[0] if args else \"\")))\n            return 0\n        if cmd == \"guard-stop\":\n            out(guard_stop(bool(int(args[0] if args else \"0\"))))\n            return 0\n        if cmd == \"guard-state\":\n            out(guard_state())\n            return 0\n        if cmd == \"probe\":\n            out(probe())\n            return 0\n        if cmd == \"run\":\n            if len(args) < 2:\n                return fail(\"run 需要脚本名和 payload\")\n            script = args[0]\n            payload = decode_payload(args[1])\n            if script == \"capture.ps1\":\n                sess = require_session()\n                out(capture_action(payload, sess))\n                return 0\n            if script == \"input.ps1\":\n                sess = require_session()\n                out(input_action(payload, sess))\n                return 0\n            if script == \"observe.ps1\":\n                act = payload.get(\"action\")\n                if act == \"probe\":\n                    out(probe())\n                    return 0\n                sess = require_session()\n                out(handle_observe(payload, sess))\n                return 0\n            return fail(\"未知脚本：%s\" % script)\n        return fail(\"未知子命令：%s\" % cmd)\n    except Exception as exc:\n        return fail(str(exc))\n\n\nif __name__ == \"__main__\":\n    sys.exit(main(sys.argv))\n";
+export const LINUX_HELPER_PY = `#!/usr/bin/env python3
+# -*- coding: utf-8 -*-
+"""HL Agents 远端 Linux 桌面操作 helper。
+
+由宿主通过 SSH exec 调用；自身不常驻：
+  run <capture.ps1|input.ps1|observe.ps1> <base64(json)>
+  state | stop <reason> | clear-stop
+  guard-start <base64(json)> | guard-stop <0|1> | guard-state
+  probe
+  _atspi <base64(json)>   # 以桌面用户身份查询/操作 AT-SPI 控件树
+  _guard <base64(json)>   # 以桌面用户身份显示接管提示条（tkinter / XWayland）
+"""
+import base64
+import fcntl
+import glob
+import json
+import os
+import pwd
+import re
+import shutil
+import signal
+import socket
+import struct
+import subprocess
+import sys
+import threading
+import time
+from pathlib import Path
+
+HELPER_VERSION = "1"
+STATE_DIR = Path(os.environ.get("HL_COMPUTER_REMOTE_DIR", "/tmp/hl-computer"))
+SHOTS_DIR = STATE_DIR / "shots"
+HELPER_PATH = os.path.abspath(__file__)
+
+# ---- 通用 ---------------------------------------------------------------
+
+def out(obj):
+    print(json.dumps(obj, ensure_ascii=False))
+
+
+def fail(message):
+    out({"ok": False, "error": str(message)})
+    return 0
+
+
+def ensure_state_dir():
+    STATE_DIR.mkdir(parents=True, exist_ok=True)
+    try:
+        os.chmod(STATE_DIR, 0o777)
+    except OSError:
+        pass
+    SHOTS_DIR.mkdir(parents=True, exist_ok=True)
+
+
+def stop_flag_path():
+    return STATE_DIR / "stop.flag"
+
+
+def read_stop():
+    path = stop_flag_path()
+    if not path.exists():
+        return False, None
+    try:
+        raw = path.read_text(encoding="utf-8", errors="replace")
+    except OSError:
+        return True, "unknown"
+    m = re.search(r"reason=(\\S+)", raw)
+    return True, (m.group(1) if m else "unknown")
+
+
+def write_stop(reason="agent"):
+    ensure_state_dir()
+    try:
+        stop_flag_path().write_text(
+            "reason=%s at=%s\\n" % (reason, time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())),
+            encoding="utf-8",
+        )
+        os.chmod(stop_flag_path(), 0o666)
+    except OSError:
+        pass
+
+
+def clear_stop():
+    try:
+        stop_flag_path().unlink()
+    except OSError:
+        pass
+
+
+# ---- 会话与环境 ---------------------------------------------------------
+
+def _loginctl(*args):
+    try:
+        return subprocess.run(
+            ["loginctl", *args], capture_output=True, text=True, timeout=8
+        )
+    except Exception:
+        return None
+
+
+def _parse_props(text):
+    props = {}
+    for line in text.splitlines():
+        if "=" in line:
+            k, v = line.split("=", 1)
+            props[k.strip()] = v.strip()
+    return props
+
+
+def find_graphical_session():
+    """找到当前活动的图形会话（优先 seat0 的 X11/Wayland 会话）。"""
+    res = _loginctl("list-sessions", "--no-legend")
+    if not res or res.returncode != 0:
+        return None
+    candidates = []
+    for line in res.stdout.splitlines():
+        parts = line.split()
+        if len(parts) < 3:
+            continue
+        sid = parts[0]
+        info = _loginctl(
+            "show-session", sid,
+            "-p", "Id", "-p", "Name", "-p", "Type", "-p", "Active",
+            "-p", "State", "-p", "Seat", "-p", "Display", "-p", "LockedHint",
+        )
+        if not info or info.returncode != 0:
+            continue
+        props = _parse_props(info.stdout)
+        stype = props.get("Type", "")
+        if stype not in ("wayland", "x11"):
+            continue
+        if props.get("Active", "") != "yes":
+            continue
+        if props.get("State", "") not in ("active", "online", ""):
+            continue
+        user = props.get("Name") or parts[2]
+        try:
+            pw = pwd.getpwnam(user)
+            uid = pw.pw_uid
+            home = pw.pw_dir
+        except KeyError:
+            continue
+        candidates.append({
+            "sessionId": props.get("Id", sid),
+            "user": user,
+            "uid": uid,
+            "home": home,
+            "type": stype,
+            "seat": props.get("Seat", ""),
+            "display": props.get("Display", ""),
+            "locked": props.get("LockedHint", "no") == "yes",
+            "runtimeDir": "/run/user/%d" % uid,
+        })
+    if not candidates:
+        return None
+    # seat0 优先，其次按会话号
+    candidates.sort(key=lambda c: (0 if c["seat"] == "seat0" else 1, c["sessionId"]))
+    sess = candidates[0]
+    env = {
+        "HOME": sess["home"],
+        "USER": sess["user"],
+        "LOGNAME": sess["user"],
+        "SHELL": "/bin/bash",
+        "XDG_RUNTIME_DIR": sess["runtimeDir"],
+        "DBUS_SESSION_BUS_ADDRESS": "unix:path=%s/bus" % sess["runtimeDir"],
+        "XDG_SESSION_TYPE": sess["type"],
+        "PATH": os.environ.get(
+            "PATH", "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"
+        ),
+        "LANG": os.environ.get("LANG", "C.UTF-8"),
+    }
+    if sess["type"] == "wayland":
+        env["XDG_CURRENT_DESKTOP"] = "ubuntu:GNOME"
+        for sock in sorted(glob.glob(sess["runtimeDir"] + "/wayland-*")):
+            if not sock.endswith(".lock"):
+                env["WAYLAND_DISPLAY"] = os.path.basename(sock)
+                break
+        for auth in sorted(glob.glob(sess["runtimeDir"] + "/.mutter-Xwaylandauth.*")):
+            env["XAUTHORITY"] = auth
+            break
+        if "XAUTHORITY" not in env:
+            default_xauth = os.path.join(sess["home"], ".Xauthority")
+            if os.path.exists(default_xauth):
+                env["XAUTHORITY"] = default_xauth
+        for xpath in sorted(glob.glob("/tmp/.X11-unix/X*")):
+            try:
+                if os.stat(xpath).st_uid == sess["uid"]:
+                    env["DISPLAY"] = ":" + os.path.basename(xpath)[1:]
+                    break
+            except OSError:
+                continue
+    elif sess["display"]:
+        env["DISPLAY"] = sess["display"]
+        default_xauth = os.path.join(sess["home"], ".Xauthority")
+        if os.path.exists(default_xauth):
+            env["XAUTHORITY"] = default_xauth
+    sess["env"] = env
+    return sess
+
+
+def refresh_locked(sess):
+    info = _loginctl("show-session", sess["sessionId"], "-p", "LockedHint")
+    if info and info.returncode == 0:
+        props = _parse_props(info.stdout)
+        sess["locked"] = props.get("LockedHint", "no") == "yes"
+    return sess["locked"]
+
+
+def run_as_user(sess, cmd, stdin_data=None, timeout=20, binary=False, env_extra=None):
+    env = dict(sess["env"])
+    if env_extra:
+        env.update(env_extra)
+    if os.geteuid() != sess["uid"]:
+        runuser = shutil.which("runuser") or "/usr/sbin/runuser"
+        full = [runuser, "-u", sess["user"], "--", "env"]
+        full += ["%s=%s" % (k, v) for k, v in env.items()]
+        full += list(cmd)
+    else:
+        full = list(cmd)
+    return subprocess.run(
+        full,
+        input=stdin_data,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        timeout=timeout,
+        text=not binary,
+        cwd=sess["home"],
+        env=env,
+    )
+
+
+def require_session(need_unlocked=False):
+    sess = find_graphical_session()
+    if not sess:
+        raise RuntimeError("远端未找到活动的图形桌面会话（GNOME/X11）：请确认桌面用户已登录")
+    if need_unlocked and refresh_locked(sess):
+        raise RuntimeError("远端桌面处于锁屏状态，无法操作：请先在远端解锁屏幕")
+    return sess
+
+
+def call_atspi(sess, payload, timeout=25):
+    b64 = base64.b64encode(json.dumps(payload, ensure_ascii=False).encode("utf-8")).decode("ascii")
+    try:
+        res = run_as_user(
+            sess, ["python3", HELPER_PATH, "_atspi", b64], timeout=timeout
+        )
+    except subprocess.TimeoutExpired:
+        raise RuntimeError("AT-SPI 操作超时")
+    lines = [ln.strip() for ln in (res.stdout or "").splitlines() if ln.strip()]
+    for line in reversed(lines):
+        try:
+            parsed = json.loads(line)
+        except ValueError:
+            continue
+        if isinstance(parsed, dict) and "ok" in parsed:
+            if parsed.get("ok"):
+                return parsed
+            raise RuntimeError(parsed.get("error") or "AT-SPI 操作失败")
+    detail = (res.stderr or "").strip()[:300]
+    raise RuntimeError("AT-SPI helper 失败（退出码 %s）%s" % (res.returncode, ("：" + detail) if detail else ""))
+
+
+# ---- uinput 虚拟设备 ----------------------------------------------------
+
+UI_SET_EVBIT = 0x40045564
+UI_SET_KEYBIT = 0x40045565
+UI_SET_RELBIT = 0x40045566
+UI_SET_ABSBIT = 0x40045567
+UI_SET_PROPBIT = 0x4004556E
+UI_DEV_CREATE = 0x5501
+UI_DEV_DESTROY = 0x5502
+EV_SYN = 0
+EV_KEY = 1
+EV_REL = 2
+SYN_REPORT = 0
+
+BTN_LEFT = 272
+BTN_RIGHT = 273
+BTN_MIDDLE = 274
+REL_X = 0
+REL_Y = 1
+REL_HWHEEL = 6
+REL_WHEEL = 8
+EV_ABS = 3
+ABS_X = 0
+ABS_Y = 1
+
+
+class UInput:
+    def __init__(self, name, keys=None, rels=None, abs_axes=None):
+        keys = list(keys or [])
+        rels = list(rels or [])
+        abs_axes = list(abs_axes or [])
+        self.fd = None
+        self.keys = keys
+        try:
+            self.fd = os.open("/dev/uinput", os.O_WRONLY | os.O_NONBLOCK)
+        except PermissionError:
+            raise RuntimeError("无法访问 /dev/uinput：需要 root 权限或 udev 规则")
+        except FileNotFoundError:
+            raise RuntimeError("远端没有 /dev/uinput：无法注入键鼠（请加载 uinput 内核模块）")
+        fcntl.ioctl(self.fd, UI_SET_EVBIT, EV_SYN)
+        if keys:
+            fcntl.ioctl(self.fd, UI_SET_EVBIT, EV_KEY)
+            for code in sorted(set(keys)):
+                fcntl.ioctl(self.fd, UI_SET_KEYBIT, code)
+        if rels:
+            fcntl.ioctl(self.fd, UI_SET_EVBIT, EV_REL)
+            for code in sorted(set(rels)):
+                fcntl.ioctl(self.fd, UI_SET_RELBIT, code)
+        if abs_axes:
+            fcntl.ioctl(self.fd, UI_SET_EVBIT, EV_ABS)
+            for code in sorted(set(abs_axes)):
+                fcntl.ioctl(self.fd, UI_SET_ABSBIT, code)
+        absmax = [0] * 64
+        absmin = [0] * 64
+        for code in abs_axes:
+            absmax[code] = 32767
+        raw = name.encode("utf-8")[:79] + b"\\x00" * (80 - len(name.encode("utf-8")[:79]))
+        dev = raw + struct.pack("HHHH", 0x03, 0x1234, 0x5678, 1)
+        dev += struct.pack("i", 0)
+        dev += struct.pack("64i", *absmax)
+        dev += struct.pack("64i", *absmin)
+        dev += struct.pack("64i", *([0] * 64)) * 2
+        assert len(dev) == 1116, len(dev)
+        os.write(self.fd, dev)
+        fcntl.ioctl(self.fd, UI_DEV_CREATE)
+        time.sleep(1.8)
+
+    def emit(self, etype, code, value):
+        os.write(self.fd, struct.pack("llHHi", 0, 0, etype, code, value))
+
+    def syn(self):
+        self.emit(EV_SYN, SYN_REPORT, 0)
+
+    def key_event(self, code, down):
+        self.emit(EV_KEY, code, 1 if down else 0)
+        self.syn()
+
+    def tap(self, code, hold=0.04, gap=0.04):
+        self.key_event(code, True)
+        time.sleep(hold)
+        self.key_event(code, False)
+        time.sleep(gap)
+
+    def close(self):
+        if self.fd is not None:
+            try:
+                fcntl.ioctl(self.fd, UI_DEV_DESTROY)
+            except OSError:
+                pass
+            try:
+                os.close(self.fd)
+            except OSError:
+                pass
+            self.fd = None
+
+
+KEY_CODES = {
+    "a": 30, "b": 48, "c": 46, "d": 32, "e": 18, "f": 33, "g": 34, "h": 35,
+    "i": 23, "j": 36, "k": 37, "l": 38, "m": 50, "n": 49, "o": 24, "p": 25,
+    "q": 16, "r": 19, "s": 31, "t": 20, "u": 22, "v": 47, "w": 17, "x": 45,
+    "y": 21, "z": 44,
+    "1": 2, "2": 3, "3": 4, "4": 5, "5": 6, "6": 7, "7": 8, "8": 9, "9": 10,
+    "0": 11,
+    " ": 57, "\\n": 28, "\\t": 15, "-": 12, "=": 13, "[": 26, "]": 27,
+    "\\\\": 43, ";": 39, "'": 40, "\`": 41, ",": 51, ".": 52, "/": 53,
+}
+SHIFTED_CHARS = {
+    "!": 2, "@": 3, "#": 4, "$": 5, "%": 6, "^": 7, "&": 8, "*": 9, "(": 10,
+    ")": 11, "_": 12, "+": 13, "{": 26, "}": 27, "|": 43, ":": 39, '"': 40,
+    "~": 41, "<": 51, ">": 52, "?": 53,
+}
+SHIFT = 42
+CTRL = 29
+ALT = 56
+SUPER = 125
+
+NAMED_KEYS = {
+    "ctrl": CTRL, "control": CTRL, "shift": SHIFT, "alt": ALT, "altgr": 100,
+    "super": SUPER, "win": SUPER, "cmd": SUPER, "meta": SUPER,
+    "enter": 28, "return": 28, "tab": 15, "esc": 1, "escape": 1, "space": 57,
+    "backspace": 14, "delete": 111, "del": 111, "insert": 110,
+    "home": 102, "end": 107, "pageup": 104, "pagedown": 109,
+    "up": 103, "down": 108, "left": 105, "right": 106,
+    "capslock": 58, "printscreen": 99, "prtsc": 99, "pause": 119,
+    "f1": 59, "f2": 60, "f3": 61, "f4": 62, "f5": 63, "f6": 64,
+    "f7": 65, "f8": 66, "f9": 67, "f10": 68, "f11": 87, "f12": 88,
+    "minus": 12, "equal": 13, "comma": 51, "period": 52, "slash": 53,
+    "backslash": 43, "semicolon": 39, "apostrophe": 40, "grave": 41, "quote": 40, "backquote": 41,
+    "bracketleft": 26, "bracketright": 27,
+    "numpad0": 82, "numpad1": 79, "numpad2": 80, "numpad3": 81, "numpad4": 75,
+    "numpad5": 76, "numpad6": 77, "numpad7": 71, "numpad8": 72, "numpad9": 73,
+    "multiply": 55, "add": 78, "subtract": 74, "decimal": 83, "divide": 98, "numpadenter": 96, "numpadadd": 78, "numpadsubtract": 74, "numpadmultiply": 55, "numpaddecimal": 83, "numpaddivide": 98,
+    "contextmenu": 127, "capslock": 58, "numlock": 69, "scrolllock": 70,
+}
+
+
+def resolve_key(name):
+    raw = str(name).strip()
+    if not raw:
+        raise RuntimeError("按键名不能为空")
+    low = raw.lower()
+    if low in NAMED_KEYS:
+        return NAMED_KEYS[low]
+    if len(raw) == 1:
+        ch = raw
+        if ch in KEY_CODES:
+            return KEY_CODES[ch]
+        if ch.isalpha():
+            return KEY_CODES[ch.lower()]
+        if ch in SHIFTED_CHARS:
+            return SHIFTED_CHARS[ch]
+    if raw in SHIFTED_CHARS:
+        return SHIFTED_CHARS[raw]
+    raise RuntimeError("无法识别的按键：%s" % name)
+
+
+def char_to_events(ch):
+    """返回 [(use_shift, keycode)] 或 None 表示需要走剪贴板。"""
+    if ch in KEY_CODES:
+        return False, KEY_CODES[ch]
+    if ch.isalpha() and ch.lower() in KEY_CODES:
+        return (True, KEY_CODES[ch.lower()]) if ch.isupper() else (False, KEY_CODES[ch.lower()])
+    if ch in SHIFTED_CHARS:
+        return True, SHIFTED_CHARS[ch]
+    return None
+
+
+# ---- 常驻输入服务：跨进程保持按键/鼠标状态，避免每次动作重建 uinput ----
+
+INPUT_SOCK = STATE_DIR / "input.sock"
+INPUT_PID = STATE_DIR / "input.pid"
+INPUT_LOG = STATE_DIR / "input-server.log"
+LIVE_LOG = STATE_DIR / "live.log"
+# 相对移动的单步像素：保持与旧实现一致的 2px 粒度（落点精度已实测接近 1:1），
+# 区别只是不再 sleep 逐格爬行——一次性写完，一次移动从秒级降到亚毫秒级。
+POINTER_STEP = 2
+# 单次移动的像素上限，避免异常坐标把指针甩出屏幕
+POINTER_MAX_DELTA = 8192
+# 敲击的按下保持时间与字符间隔（毫秒）
+KEY_HOLD_MS = 15
+KEY_GAP_MS = 12
+# 采集占空比上限：截图再慢也不能把 CPU 抢光，否则输入延迟会被拖垮
+CAPTURE_DUTY = 0.55
+
+
+def _append_log(path, message):
+    """把诊断信息落到远端日志文件。
+
+    输入服务此前把 stderr 丢进 /dev/null，绝对定位设备建不起来这类降级完全看不到原因。
+    """
+    try:
+        with open(str(path), "a", encoding="utf-8") as handle:
+            handle.write("%s %s\\n" % (time.strftime("%Y-%m-%dT%H:%M:%S"), message))
+    except OSError:
+        pass
+
+
+def _tail(path, limit=6):
+    try:
+        raw = Path(str(path)).read_text(encoding="utf-8", errors="replace")
+    except OSError:
+        return []
+    return [line for line in raw.splitlines() if line.strip()][-limit:]
+
+
+_CURSOR_SAVE = {"at": 0.0}
+
+
+def _save_cursor_throttled(x, y):
+    """光标落盘限流：接管时每秒可能有上百次移动，逐次写文件只会放大 I/O 压力。"""
+    now = time.time()
+    if now - _CURSOR_SAVE["at"] < 0.05:
+        return
+    _CURSOR_SAVE["at"] = now
+    save_cursor(x, y)
+
+
+def _input_pid_alive():
+    try:
+        pid = int(INPUT_PID.read_text(encoding="utf-8").strip())
+        os.kill(pid, 0)
+        return pid
+    except Exception:
+        return None
+
+
+_INPUT_START_LOCK = threading.Lock()
+
+
+def input_server_start():
+    with _INPUT_START_LOCK:
+        return _input_server_start_locked()
+
+
+def _input_server_start_locked():
+    ensure_state_dir()
+    pid = _input_pid_alive()
+    if pid and INPUT_SOCK.exists():
+        return pid
+    if not os.path.exists("/dev/uinput") or not os.access("/dev/uinput", os.W_OK):
+        raise RuntimeError("无法访问 /dev/uinput：需要 root 权限或 udev 规则，无法接管键鼠")
+    try:
+        if INPUT_SOCK.exists():
+            INPUT_SOCK.unlink()
+    except OSError:
+        pass
+    try:
+        subprocess.Popen(
+            ["python3", HELPER_PATH, "_inputserver"],
+            stdin=subprocess.DEVNULL,
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+            start_new_session=True,
+            close_fds=True,
+        )
+    except Exception as exc:
+        raise RuntimeError("启动输入服务失败：%s" % exc)
+    deadline = time.time() + 4.0
+    while time.time() < deadline:
+        if INPUT_SOCK.exists() and _input_pid_alive():
+            return _input_pid_alive()
+        time.sleep(0.05)
+    raise RuntimeError("输入服务启动超时")
+
+
+def _input_send(command, timeout=2.0):
+    """向常驻输入服务发一条指令并等回复。
+
+    超时收紧到 2 秒：输入服务卡住时，输入循环必须尽快失败并继续，
+    不能让一个事件把整条接管通道堵死。
+    """
+    input_server_start()
+    payload = json.dumps(command, ensure_ascii=False).encode("utf-8")
+    sock = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+    sock.settimeout(timeout)
+    try:
+        sock.connect(str(INPUT_SOCK))
+        sock.sendall(payload + b"\\n")
+        data = sock.recv(4096)
+    finally:
+        sock.close()
+    try:
+        reply = json.loads(data.decode("utf-8"))
+    except Exception:
+        raise RuntimeError("输入服务响应无效")
+    if not reply.get("ok"):
+        raise RuntimeError(reply.get("error") or "输入服务失败")
+    return reply
+
+
+def _rel_move_events(dx, dy):
+    """生成一次相对移动的事件字节流（纯函数，便于单独自测）。
+
+    事件粒度与旧实现完全一致（2px 一步，落点精度不变），去掉的只有每步之间的 sleep：
+    旧实现 2px/12ms 爬完全屏要十几秒，这正是接管「点了半天才回应」的根因。
+    """
+    rx = int(dx)
+    ry = int(dy)
+    if rx == 0 and ry == 0:
+        return b""
+    buf = bytearray()
+    while rx or ry:
+        sx = max(-POINTER_STEP, min(POINTER_STEP, rx))
+        sy = max(-POINTER_STEP, min(POINTER_STEP, ry))
+        buf += struct.pack("llHHi", 0, 0, EV_REL, REL_X, sx)
+        buf += struct.pack("llHHi", 0, 0, EV_REL, REL_Y, sy)
+        rx -= sx
+        ry -= sy
+    buf += struct.pack("llHHi", 0, 0, EV_SYN, SYN_REPORT, 0)
+    return bytes(buf)
+
+
+def _inputserver_main():
+    """常驻输入服务。
+
+    接管卡顿的根因都在这里，修法也集中在这里：
+    - 每条指令一个线程：accept 循环不再被单条慢指令堵住；
+    - 定位与按键合并为一次往返：点击不必先「爬」到目标位置；
+    - 相对移动改成一次性的小步事件突发，不再 2px/12ms 逐格爬行；
+    - 整串文本、组合键也都变成一次往返。
+    """
+    ensure_state_dir()
+    codes = set(KEY_CODES.values()) | set(SHIFTED_CHARS.values()) | set(NAMED_KEYS.values())
+    codes.update([BTN_LEFT, BTN_RIGHT, BTN_MIDDLE])
+    devices = {"mouse": None, "kbd": None, "abs": None}
+    screen = {"size": None}
+    pointer = {"pos": [0, 0], "known": False, "mode": "rel"}
+    # 必须用可重入锁：serve() 持锁执行 handle_command，handle_command 里的 position()
+    # 会再次取锁读取/更新指针状态。用普通 Lock 会在第一条指令上直接死锁。
+    exec_lock = threading.RLock()
+
+    def build(name, factory):
+        try:
+            devices[name] = factory()
+        except Exception as exc:
+            _append_log(INPUT_LOG, "device %s failed: %s" % (name, exc))
+
+    def make_abs():
+        return UInput(
+            "hl-computer-abs",
+            keys=[BTN_LEFT, BTN_RIGHT, BTN_MIDDLE],
+            rels=[REL_WHEEL, REL_HWHEEL],
+            abs_axes=[ABS_X, ABS_Y],
+        )
+
+    def make_mouse():
+        return UInput(
+            "hl-computer-mouse",
+            keys=[BTN_LEFT, BTN_RIGHT, BTN_MIDDLE],
+            rels=[REL_X, REL_Y, REL_WHEEL, REL_HWHEEL],
+        )
+
+    def make_kbd():
+        return UInput("hl-computer-kbd", keys=sorted(codes))
+
+    # 三个设备并行创建：UInput 创建后内核要花时间识别，串行会把启动拖到 5 秒以上
+    builders = [
+        threading.Thread(target=build, args=("abs", make_abs), daemon=True),
+        threading.Thread(target=build, args=("mouse", make_mouse), daemon=True),
+        threading.Thread(target=build, args=("kbd", make_kbd), daemon=True),
+    ]
+    for worker in builders:
+        worker.start()
+    for worker in builders:
+        worker.join()
+
+    mouse = devices["mouse"]
+    kbd = devices["kbd"]
+    if mouse is None or kbd is None:
+        _append_log(INPUT_LOG, "input server aborted: uinput device unavailable")
+        raise RuntimeError("无法创建 /dev/uinput 键鼠设备：需要 root 权限或 udev 规则")
+    if devices["abs"] is None:
+        _append_log(INPUT_LOG, "absolute pointer unavailable, falling back to relative burst")
+
+    known = load_cursor()
+    pointer["pos"] = list(known) if known else [0, 0]
+    pointer["known"] = known is not None
+    if INPUT_SOCK.exists():
+        try:
+            INPUT_SOCK.unlink()
+        except OSError:
+            pass
+    server = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+    server.bind(str(INPUT_SOCK))
+    os.chmod(str(INPUT_SOCK), 0o666)
+    server.listen(16)
+    try:
+        INPUT_PID.write_text(str(os.getpid()), encoding="utf-8")
+        os.chmod(str(INPUT_PID), 0o666)
+    except OSError:
+        pass
+    _append_log(INPUT_LOG, "input server started pid=%s abs=%s cursor_known=%s" % (
+        os.getpid(), devices["abs"] is not None, pointer["known"]))
+
+    def reply(ok=True, **kw):
+        return json.dumps({"ok": ok, **kw}).encode("utf-8")
+
+    def button_code(name):
+        table = {"left": BTN_LEFT, "right": BTN_RIGHT, "middle": BTN_MIDDLE}
+        return table.get(str(name or "left").lower(), BTN_LEFT)
+
+    def rel_move(dx, dy):
+        payload = _rel_move_events(dx, dy)
+        if payload:
+            os.write(mouse.fd, payload)
+
+    def position(x, y):
+        """把指针定位到 (x, y)：优先绝对定位设备，否则相对小步突发。返回使用的模式。"""
+        x = int(x)
+        y = int(y)
+        with exec_lock:
+            cur = list(pointer["pos"])
+            known_now = pointer["known"]
+        size = screen["size"]
+        abs_dev = devices["abs"]
+        mode = "rel"
+        if abs_dev is not None and size and size[0] > 1 and size[1] > 1:
+            try:
+                ax = max(0, min(32767, int(round(x * 32767.0 / max(1, size[0] - 1)))))
+                ay = max(0, min(32767, int(round(y * 32767.0 / max(1, size[1] - 1)))))
+                abs_dev.emit(EV_ABS, ABS_X, ax)
+                abs_dev.emit(EV_ABS, ABS_Y, ay)
+                abs_dev.syn()
+                mode = "abs"
+            except OSError as exc:
+                _append_log(INPUT_LOG, "abs pointer failed: %s" % exc)
+                devices["abs"] = None
+        if mode == "rel":
+            if not known_now:
+                # 起点未知：先把指针顶到左上角建立基准，之后的增量才是精确的
+                rel_move(-POINTER_MAX_DELTA, -POINTER_MAX_DELTA)
+                cur = [0, 0]
+            rel_move(
+                max(-POINTER_MAX_DELTA, min(POINTER_MAX_DELTA, x - cur[0])),
+                max(-POINTER_MAX_DELTA, min(POINTER_MAX_DELTA, y - cur[1])),
+            )
+        with exec_lock:
+            pointer["pos"] = [x, y]
+            pointer["known"] = True
+            pointer["mode"] = mode
+        _save_cursor_throttled(x, y)
+        return mode
+
+    def handle_command(cmd):
+        typ = cmd.get("type")
+        if typ == "screen":
+            width = int(cmd.get("w") or 0)
+            height = int(cmd.get("h") or 0)
+            if width > 1 and height > 1:
+                screen["size"] = [width, height]
+                _append_log(INPUT_LOG, "screen geometry %sx%s" % (width, height))
+            return {"ok": True, "screen": screen["size"]}
+        if typ in ("move", "absmove"):
+            mode = position(cmd.get("x", 0), cmd.get("y", 0))
+            return {"ok": True, "cursor": list(pointer["pos"]), "mode": mode}
+        if typ in ("down", "up", "button"):
+            button = cmd.get("button") or "left"
+            action = cmd.get("action") or ("down" if typ == "down" else "up")
+            if cmd.get("x") is not None and cmd.get("y") is not None:
+                # 定位与按键在同一次往返里完成，点击不用先等指针爬过去
+                position(cmd.get("x"), cmd.get("y"))
+            mouse.key_event(button_code(button), action == "down")
+            return {"ok": True, "button": button, "cursor": list(pointer["pos"])}
+        if typ == "click":
+            button = cmd.get("button") or "left"
+            if cmd.get("x") is not None and cmd.get("y") is not None:
+                position(cmd.get("x"), cmd.get("y"))
+            mouse.key_event(button_code(button), True)
+            time.sleep(0.04)
+            mouse.key_event(button_code(button), False)
+            return {"ok": True, "button": button, "cursor": list(pointer["pos"])}
+        if typ == "scroll":
+            direction = str(cmd.get("direction") or "down")
+            clicks = max(1, min(20, int(cmd.get("clicks") or 1)))
+            if cmd.get("x") is not None and cmd.get("y") is not None:
+                position(cmd.get("x"), cmd.get("y"))
+            axis = REL_HWHEEL if direction in ("left", "right") else REL_WHEEL
+            sign = 1 if direction in ("up", "right") else -1
+            for _ in range(clicks):
+                mouse.emit(EV_REL, axis, sign)
+                mouse.syn()
+                time.sleep(0.01)
+            return {"ok": True, "cursor": list(pointer["pos"])}
+        if typ in ("keydown", "keyup"):
+            codes_in = [int(value) for value in cmd.get("codes") or []]
+            ordered = codes_in if typ == "keydown" else list(reversed(codes_in))
+            for code in ordered:
+                kbd.key_event(code, typ == "keydown")
+            return {"ok": True, "keys": ordered}
+        if typ == "keys":
+            # 组合键一次往返完成（按下全部 → 保持 → 逆序松开）
+            codes_in = [int(value) for value in cmd.get("codes") or []]
+            for code in codes_in:
+                kbd.key_event(code, True)
+            time.sleep(KEY_HOLD_MS / 1000.0)
+            for code in reversed(codes_in):
+                kbd.key_event(code, False)
+            return {"ok": True, "keys": codes_in}
+        if typ == "text":
+            # 整串文本一次往返完成，敲字不再逐字符往返
+            text = str(cmd.get("text") or "")
+            interval_ms = float(cmd.get("interval") or 0)
+            gap = (interval_ms / 1000.0) if interval_ms > 0 else (KEY_GAP_MS / 1000.0)
+            gap = max(0.008, gap)
+            typed = 0
+            for ch in text:
+                event = char_to_events(ch)
+                if event is None:
+                    continue
+                shift, code = event
+                if shift:
+                    kbd.key_event(SHIFT, True)
+                kbd.key_event(code, True)
+                time.sleep(KEY_HOLD_MS / 1000.0)
+                kbd.key_event(code, False)
+                if shift:
+                    kbd.key_event(SHIFT, False)
+                typed += 1
+                time.sleep(gap)
+            return {"ok": True, "chars": typed}
+        return {"ok": False, "error": "unknown input command"}
+
+    def serve(conn):
+        try:
+            raw = b""
+            while b"\\n" not in raw:
+                chunk = conn.recv(4096)
+                if not chunk:
+                    break
+                raw += chunk
+            if not raw.strip():
+                return
+            cmd = json.loads(raw.split(b"\\n", 1)[0].decode("utf-8"))
+            # 串行执行保序，但处理本身已是亚毫秒级，不会再出现「一条慢指令堵住全部」
+            with exec_lock:
+                response = handle_command(cmd)
+        except Exception as exc:
+            response = {"ok": False, "error": str(exc)}
+        try:
+            conn.sendall(json.dumps(response, ensure_ascii=False).encode("utf-8"))
+        except OSError:
+            pass
+        finally:
+            conn.close()
+
+    try:
+        while True:
+            conn, _ = server.accept()
+            # 每条指令一个线程：accept 循环立刻回到监听，不存在队头阻塞
+            threading.Thread(target=serve, args=(conn,), daemon=True).start()
+    finally:
+        server.close()
+        for path in (INPUT_SOCK, INPUT_PID):
+            try:
+                path.unlink()
+            except OSError:
+                pass
+        for name in ("abs", "mouse", "kbd"):
+            device = devices.get(name)
+            if device is not None:
+                try:
+                    device.close()
+                except Exception:
+                    pass
+
+
+# ---- 鼠标与键盘 ---------------------------------------------------------
+
+def _cursor_path():
+    return STATE_DIR / "cursor.json"
+
+
+def save_cursor(x, y):
+    ensure_state_dir()
+    try:
+        _cursor_path().write_text(json.dumps([int(x), int(y)]), encoding="utf-8")
+    except OSError:
+        pass
+
+
+def load_cursor():
+    try:
+        data = json.loads(_cursor_path().read_text(encoding="utf-8"))
+        if isinstance(data, list) and len(data) == 2:
+            return [int(data[0]), int(data[1])]
+    except Exception:
+        pass
+    return None
+
+
+def _clamp_top_left(dev):
+    for _ in range(3):
+        dev.emit(EV_REL, REL_X, -6000)
+        dev.emit(EV_REL, REL_Y, -6000)
+        dev.syn()
+        time.sleep(0.12)
+    time.sleep(0.25)
+
+
+def _slow_move(dev, dx, dy):
+    """小步相对移动，规避 libinput 指针加速导致的落点偏移；实测接近 1:1。"""
+    remaining_x, remaining_y = int(round(dx)), int(round(dy))
+    while remaining_x > 0 or remaining_y > 0:
+        sx = min(2, remaining_x) if remaining_x > 0 else 0
+        sy = min(2, remaining_y) if remaining_y > 0 else 0
+        if sx:
+            dev.emit(EV_REL, REL_X, sx)
+            remaining_x -= sx
+        if sy:
+            dev.emit(EV_REL, REL_Y, sy)
+            remaining_y -= sy
+        dev.syn()
+        time.sleep(0.012)
+    # 负方向（一般用不到，避免目标在原点左侧）
+    while remaining_x < 0 or remaining_y < 0:
+        sx = max(-2, remaining_x) if remaining_x < 0 else 0
+        sy = max(-2, remaining_y) if remaining_y < 0 else 0
+        if sx:
+            dev.emit(EV_REL, REL_X, sx)
+            remaining_x -= sx
+        if sy:
+            dev.emit(EV_REL, REL_Y, sy)
+            remaining_y -= sy
+        dev.syn()
+        time.sleep(0.012)
+
+
+def move_absolute(dev, x, y, step_delay=0.0):
+    _clamp_top_left(dev)
+    _slow_move(dev, int(round(x)), int(round(y)))
+    time.sleep(0.25 if step_delay <= 0 else step_delay)
+    save_cursor(x, y)
+
+
+def _keyboard_for_text(text):
+    keys = set()
+    for ch in text:
+        ev = char_to_events(ch)
+        if ev is None:
+            return None
+        shift, code = ev
+        keys.add(code)
+        if shift:
+            keys.add(SHIFT)
+    return keys
+
+
+def _set_clipboard(sess, text):
+    xclip = shutil.which("xclip")
+    if not xclip:
+        raise RuntimeError("输入非 ASCII 文本需要远端安装 xclip（apt install xclip）")
+    try:
+        subprocess.run(
+            [xclip, "-selection", "clipboard"],
+            input=text.encode("utf-8"),
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+            env=sess["env"],
+            timeout=5,
+        )
+    except Exception as exc:
+        raise RuntimeError("写入剪贴板失败：%s" % exc)
+
+
+def _type_text(text, interval_ms):
+    if not text:
+        return 0
+    events = []
+    need_clipboard = False
+    for ch in text:
+        ev = char_to_events(ch)
+        if ev is None:
+            need_clipboard = True
+            break
+        events.append(ev)
+    if need_clipboard:
+        raise RuntimeError("_CLIPBOARD_")
+    kb = UInput("hl-computer-kbd", keys=_keyboard_for_text(text))
+    try:
+        gap = max(0.0, float(interval_ms or 0) / 1000.0)
+        for shift, code in events:
+            if shift:
+                kb.key_event(SHIFT, True)
+            kb.tap(code, hold=0.04, gap=max(0.03, gap))
+            if shift:
+                kb.key_event(SHIFT, False)
+    finally:
+        kb.close()
+    return len(text)
+
+
+def _paste_with_clipboard(sess, text, interval_ms):
+    _set_clipboard(sess, text)
+    time.sleep(0.18)
+    kb = UInput("hl-computer-kbd", keys=[CTRL, 47, 28, SHIFT])
+    try:
+        kb.key_event(CTRL, True)
+        kb.tap(47)
+        kb.key_event(CTRL, False)
+    finally:
+        kb.close()
+    return len(text)
+
+
+def input_action(payload, sess):
+    action = payload.get("action")
+    refresh_locked(sess)
+    if action != "getpos" and sess["locked"]:
+        raise RuntimeError("远端桌面处于锁屏状态，无法操作：请先在远端解锁屏幕")
+    if action == "getpos":
+        cur = load_cursor()
+        return {"ok": True, "cursor": cur or [0, 0], "known": cur is not None}
+
+    # 鼠标按键与修饰键必须跨 helper 进程保持状态，统一走常驻输入服务。
+    if action in ("move", "mousedown", "mouseup", "click", "scroll", "drag", "keydown", "keyup", "keypress"):
+        def point(value, label):
+            if not isinstance(value, (list, tuple)) or len(value) < 2:
+                raise RuntimeError(label + " 需要 [x,y]")
+            return int(value[0]), int(value[1])
+
+        if action == "move":
+            x, y = point(payload.get("coordinate"), "coordinate")
+            _input_send({"type": "move", "x": x, "y": y})
+            return {"ok": True, "cursor": [x, y]}
+        if action in ("mousedown", "mouseup"):
+            button = str(payload.get("button") or "left")
+            x, y = point(payload.get("coordinate") or [0, 0], "coordinate")
+            # 定位 + 按键一次往返完成
+            _input_send({
+                "type": "button",
+                "action": "down" if action == "mousedown" else "up",
+                "button": button,
+                "x": x,
+                "y": y,
+            })
+            return {"ok": True, "cursor": [x, y], "button": button}
+        if action == "click":
+            x, y = point(payload.get("coordinate"), "coordinate")
+            kind = payload.get("action2") or "click"
+            button = "right" if kind == "right_click" else "left"
+            for _ in range(2 if kind == "double_click" else 1):
+                # 定位 + 按键 + 抬起一次往返完成
+                _input_send({"type": "click", "button": button, "x": x, "y": y})
+                if kind == "double_click":
+                    time.sleep(0.08)
+            return {"ok": True, "cursor": [x, y]}
+        if action == "scroll":
+            x, y = point(payload.get("coordinate"), "coordinate")
+            # 定位 + 滚动一次往返完成
+            _input_send({
+                "type": "scroll",
+                "direction": payload.get("direction") or "down",
+                "clicks": int(payload.get("clicks") or 1),
+                "x": x,
+                "y": y,
+            })
+            return {"ok": True, "cursor": [x, y]}
+        if action == "drag":
+            start = point(payload.get("from"), "from")
+            end = point(payload.get("to"), "to")
+            hold_codes = [resolve_key(k) for k in (payload.get("holdKeys") or [])]
+            _input_send({"type": "move", "x": start[0], "y": start[1]})
+            if hold_codes:
+                _input_send({"type": "keydown", "codes": hold_codes})
+            _input_send({"type": "down", "button": "left"})
+            steps = max(2, min(16, int((abs(end[0] - start[0]) + abs(end[1] - start[1])) / 80) or 2))
+            for idx in range(1, steps + 1):
+                px = int(start[0] + (end[0] - start[0]) * idx / steps)
+                py = int(start[1] + (end[1] - start[1]) * idx / steps)
+                _input_send({"type": "move", "x": px, "y": py})
+            _input_send({"type": "up", "button": "left"})
+            if hold_codes:
+                _input_send({"type": "keyup", "codes": hold_codes})
+            return {"ok": True, "from": start, "to": end, "cursor": list(end)}
+        codes = [resolve_key(k) for k in (payload.get("keys") or [])]
+        if not codes:
+            raise RuntimeError("keys 不能为空")
+        if action == "keydown":
+            _input_send({"type": "keydown", "codes": codes})
+        elif action == "keyup":
+            _input_send({"type": "keyup", "codes": codes})
+        else:
+            # 组合键一次往返完成（按下全部 → 保持 → 逆序松开）
+            _input_send({"type": "keys", "codes": codes})
+        return {"ok": True, "keys": "+".join(str(k) for k in (payload.get("keys") or []))}
+    if action == "move":
+        x, y = payload.get("coordinate") or [0, 0]
+        dev = UInput("hl-computer-mouse", keys=[], rels=[REL_X, REL_Y])
+        try:
+            move_absolute(dev, x, y)
+        finally:
+            dev.close()
+        return {"ok": True, "cursor": [int(x), int(y)]}
+    if action == "click":
+        x, y = payload.get("coordinate") or [0, 0]
+        kind = payload.get("action2") or "click"
+        button = BTN_RIGHT if kind == "right_click" else BTN_LEFT
+        dev = UInput("hl-computer-mouse", keys=[BTN_LEFT, BTN_RIGHT, BTN_MIDDLE], rels=[REL_X, REL_Y])
+        try:
+            move_absolute(dev, x, y)
+            repeats = 2 if kind == "double_click" else 1
+            for idx in range(repeats):
+                dev.key_event(button, True)
+                time.sleep(0.06)
+                dev.key_event(button, False)
+                if idx + 1 < repeats:
+                    time.sleep(0.08)
+            time.sleep(0.2)
+        finally:
+            dev.close()
+        return {"ok": True, "cursor": [int(x), int(y)]}
+    if action == "scroll":
+        x, y = payload.get("coordinate") or [0, 0]
+        direction = payload.get("direction") or "down"
+        clicks = int(payload.get("clicks") or 1)
+        axis = REL_HWHEEL if direction in ("left", "right") else REL_WHEEL
+        sign = 1 if direction in ("up", "right") else -1
+        dev = UInput("hl-computer-mouse", keys=[], rels=[REL_X, REL_Y, REL_WHEEL, REL_HWHEEL])
+        try:
+            move_absolute(dev, x, y)
+            for _ in range(max(1, clicks)):
+                dev.emit(EV_REL, axis, sign)
+                dev.syn()
+                time.sleep(0.05)
+        finally:
+            dev.close()
+        return {"ok": True, "cursor": [int(x), int(y)]}
+    if action == "drag":
+        start = payload.get("from") or [0, 0]
+        end = payload.get("to") or [0, 0]
+        hold_keys = payload.get("holdKeys") or []
+        hold_codes = [resolve_key(k) for k in hold_keys]
+        mouse = UInput(
+            "hl-computer-mouse",
+            keys=[BTN_LEFT, BTN_RIGHT, BTN_MIDDLE],
+            rels=[REL_X, REL_Y],
+        )
+        kbd = None
+        try:
+            if hold_codes:
+                kbd = UInput("hl-computer-kbd", keys=hold_codes + [1])
+                for code in hold_codes:
+                    kbd.key_event(code, True)
+                    time.sleep(0.03)
+            move_absolute(mouse, start[0], start[1])
+            mouse.key_event(BTN_LEFT, True)
+            time.sleep(0.1)
+            _slow_move(mouse, int(round(float(end[0]) - float(start[0]))), int(round(float(end[1]) - float(start[1]))))
+            time.sleep(0.25)
+            mouse.key_event(BTN_LEFT, False)
+            time.sleep(0.15)
+            if kbd:
+                for code in reversed(hold_codes):
+                    kbd.key_event(code, False)
+                    time.sleep(0.03)
+        finally:
+            if kbd:
+                kbd.close()
+            mouse.close()
+        save_cursor(end[0], end[1])
+        return {"ok": True, "from": start, "to": end, "cursor": [int(end[0]), int(end[1])]}
+    if action == "type":
+        text = str(payload.get("text") or "")
+        send_enter = bool(payload.get("sendEnter"))
+        ascii_only = all(char_to_events(ch) is not None for ch in text) if text else True
+        if text and not ascii_only:
+            # 非 ASCII 必须走剪贴板：剪贴板要在桌面会话里设置，输入服务没有会话环境
+            _set_clipboard(sess, text)
+            time.sleep(0.18)
+            _input_send({"type": "keys", "codes": [CTRL, 47]})
+            if send_enter:
+                time.sleep(0.15)
+                _input_send({"type": "keys", "codes": [28]})
+            return {"ok": True, "chars": len(text), "sendEnter": send_enter, "via": "clipboard"}
+        # ASCII 交给常驻输入服务整串打完：不再每次新建 uinput 设备（那会多等 1.8 秒 settle）
+        if text:
+            _input_send({
+                "type": "text",
+                "text": text,
+                "interval": int(payload.get("typingIntervalMs") or 0),
+            })
+        if send_enter:
+            _input_send({"type": "keys", "codes": [28]})
+        return {"ok": True, "chars": len(text), "sendEnter": send_enter}
+    if action == "keypress":
+        keys = payload.get("keys") or []
+        if not keys:
+            raise RuntimeError("keys 不能为空")
+        codes = [resolve_key(k) for k in keys]
+        modifiers = [c for c in codes if c in (CTRL, SHIFT, ALT, SUPER, 100)]
+        normal = [c for c in codes if c not in (CTRL, SHIFT, ALT, SUPER, 100)]
+        target = normal or modifiers
+        kb = UInput("hl-computer-kbd", keys=codes)
+        try:
+            for code in modifiers:
+                kb.key_event(code, True)
+                time.sleep(0.03)
+            for code in target:
+                kb.tap(code, hold=0.05, gap=0.05)
+            for code in reversed(modifiers):
+                kb.key_event(code, False)
+                time.sleep(0.03)
+        finally:
+            kb.close()
+        return {"ok": True, "keys": "+".join(str(k) for k in keys)}
+    raise RuntimeError("未知的 input 动作：%s" % action)
+
+
+# ---- 实时画面流（右侧远程桌面） -----------------------------------------
+
+def _live_main(config):
+    # 常驻实时流：stdin 行协议接收输入，stdout 二进制帧输出 JPEG 画面。
+    import io
+    from datetime import datetime, timezone
+
+    def now_iso():
+        return datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%S") + ".%03dZ" % (int(time.time() * 1000) % 1000)
+
+    cfg_lock = threading.Lock()
+    state = {
+        "scale": 1.0,
+        "fps": 15.0,
+        "quality": 80,
+        "running": True,
+        "last_input": 0.0,
+        "cursor": [0, 0],
+        "screen": None,
+        "frame": None,
+        "locked": False,
+        "screen_sent": False,
+        "input_ms": 0.0,
+        "input_events": 0,
+    }
+    try:
+        if isinstance(config, dict):
+            if config.get("scale") is not None:
+                state["scale"] = max(0.1, min(1.0, float(config.get("scale"))))
+            if config.get("fps") is not None:
+                state["fps"] = max(1.0, min(30.0, float(config.get("fps"))))
+            if config.get("quality") is not None:
+                state["quality"] = max(30, min(95, int(config.get("quality"))))
+    except Exception:
+        pass
+    sess = require_session()
+    initial_cursor = load_cursor()
+    if initial_cursor is not None:
+        state["cursor"] = initial_cursor
+    out_stream = sys.stdout.buffer
+    out_lock = threading.Lock()
+    seq_box = [0]
+
+    def emit(width, height, scale, cursor, jpeg, captured_at):
+        payload = {
+            "seq": 0,
+            "width": width,
+            "height": height,
+            "virtualOffset": [0, 0],
+            "scale": scale,
+            "capturedAt": captured_at,
+        }
+        if cursor is not None:
+            payload["cursor"] = [int(cursor[0]), int(cursor[1])]
+        with out_lock:
+            seq_box[0] += 1
+            payload["seq"] = seq_box[0]
+            header = json.dumps(payload, separators=(",", ":")).encode("utf-8")
+            out_stream.write(b"HLFR")
+            out_stream.write(struct.pack("<I", len(header)))
+            out_stream.write(header)
+            out_stream.write(struct.pack("<I", len(jpeg)))
+            if jpeg:
+                out_stream.write(jpeg)
+            out_stream.flush()
+
+    def cursor_loop():
+        # 光标独立于截图刷新：即使画面静止、gnome-screenshot 较慢，观察方也能看到指针移动
+        last = None
+        while state["running"]:
+            time.sleep(0.033)
+            try:
+                known = load_cursor()
+                if known is None:
+                    continue
+                cur = [int(known[0]), int(known[1])]
+                if last is not None and cur == last:
+                    continue
+                frame = state.get("frame")
+                if not frame:
+                    continue
+                last = cur
+                emit(frame[0], frame[1], frame[2], cur, b"", now_iso())
+            except Exception:
+                pass
+
+    def capture_loop():
+        tool = shutil.which("gnome-screenshot")
+        # 截图进程降优先级：让它和输入服务抢 CPU 时，输入优先
+        nice = shutil.which("nice")
+        tmp = str(SHOTS_DIR / ("live-%d.png" % os.getpid()))
+        prev = None
+        last_capture = 0.0
+        errors = 0
+        cost = 0.0
+        while state["running"]:
+            with cfg_lock:
+                scale = state["scale"]
+                fps = state["fps"]
+                quality = int(state["quality"])
+            active = (time.time() - state["last_input"]) < 1.5
+            interval = (1.0 / max(1.0, fps)) if active else 0.25
+            if cost > 0:
+                # 占空比上限：截图再慢也不能把 CPU 抢光，否则输入延迟会被拖垮
+                interval = max(interval, cost / CAPTURE_DUTY)
+            now = time.time()
+            if now - last_capture < interval:
+                time.sleep(0.02)
+                continue
+            last_capture = now
+            if not tool:
+                try:
+                    sys.stderr.write("live: 缺少 gnome-screenshot" + chr(10))
+                    sys.stderr.flush()
+                except Exception:
+                    pass
+                state["running"] = False
+                break
+            started = time.time()
+            try:
+                prefix = [nice, "-n", "10"] if nice else []
+                res = _capture_file(sess, tool, tmp, timeout=15, prefix=prefix)
+                cost = max(0.0, time.time() - started)
+                if res.returncode != 0 or not os.path.exists(tmp):
+                    raise RuntimeError((res.stderr or res.stdout or "gnome-screenshot 失败").strip()[:200])
+                from PIL import Image
+                im = Image.open(tmp)
+                im.load()
+                full_w, full_h = im.size
+                state["screen"] = [int(full_w), int(full_h)]
+                if not state["screen_sent"]:
+                    # 把屏幕几何告诉输入服务，绝对定位设备才能把像素换算成 uinput 坐标
+                    state["screen_sent"] = True
+                    try:
+                        _input_send({"type": "screen", "w": int(full_w), "h": int(full_h)})
+                    except Exception as exc:
+                        _append_log(LIVE_LOG, "push screen geometry failed: %s" % exc)
+                w = max(2, int(round(full_w * scale)))
+                h = max(2, int(round(full_h * scale)))
+                if (w, h) != im.size:
+                    im = im.resize((w, h), Image.BILINEAR)
+                if im.mode != "RGB":
+                    im = im.convert("RGB")
+                state["frame"] = (w, h, scale)
+                buf = io.BytesIO()
+                im.save(buf, format="JPEG", quality=quality)
+                jpeg = buf.getvalue()
+                known = load_cursor()
+                if known is not None:
+                    state["cursor"] = known
+                if prev is None or jpeg != prev:
+                    emit(w, h, scale, known, jpeg, now_iso())
+                    prev = jpeg
+                # 占空比按整轮采集耗时算（截图 + 解码 + 编码），不只是截图子进程
+                cost = max(cost, time.time() - started)
+                errors = 0
+            except Exception as exc:
+                errors += 1
+                try:
+                    sys.stderr.write("live capture: %s" % exc + chr(10))
+                    sys.stderr.flush()
+                except Exception:
+                    pass
+                if errors >= 8:
+                    state["running"] = False
+                    break
+                time.sleep(0.25)
+        try:
+            os.unlink(tmp)
+        except OSError:
+            pass
+
+    def reset_input_server():
+        try:
+            pid = _input_pid_alive()
+            if pid:
+                try:
+                    os.kill(pid, signal.SIGTERM)
+                except OSError:
+                    pass
+                deadline = time.time() + 1.5
+                while time.time() < deadline and _input_pid_alive():
+                    time.sleep(0.05)
+        except Exception:
+            pass
+        for path in (INPUT_SOCK, INPUT_PID):
+            try:
+                if path.exists():
+                    path.unlink()
+            except OSError:
+                pass
+
+    def prewarm():
+        try:
+            # 每次实时流启动都重建输入服务，避免旧版本常驻进程不认识新指令
+            reset_input_server()
+            if not refresh_locked(sess):
+                input_server_start()
+        except Exception:
+            pass
+        _append_log(LIVE_LOG, "live stream started pid=%s" % os.getpid())
+
+    def lock_watch():
+        # 锁屏状态放到后台刷新：此前每 1.5 秒在输入线程里同步跑一次 loginctl，
+        # 子进程一卡，整条接管通道就跟着停住。
+        while state["running"]:
+            try:
+                state["locked"] = bool(refresh_locked(sess))
+            except Exception:
+                pass
+            time.sleep(1.0)
+
+    threading.Thread(target=prewarm, daemon=True).start()
+    threading.Thread(target=lock_watch, daemon=True).start()
+    threading.Thread(target=cursor_loop, daemon=True).start()
+    threading.Thread(target=capture_loop, daemon=True).start()
+
+    def send_move(x, y):
+        # 定位方式交给输入服务决定（绝对定位设备优先，否则相对小步突发）：
+        # 这里不再依赖截图是否成功，也不再自己换算坐标。
+        _input_send({"type": "move", "x": int(x), "y": int(y)})
+        state["cursor"] = [int(x), int(y)]
+
+    def handle_line(line):
+        parts = line.strip().split()
+        if not parts:
+            return
+        cmd = parts[0]
+        if cmd == "config" and len(parts) >= 4:
+            with cfg_lock:
+                try:
+                    state["scale"] = max(0.1, min(1.0, float(parts[1])))
+                    state["fps"] = max(1.0, min(30.0, float(parts[2])))
+                    state["quality"] = max(30, min(95, int(parts[3])))
+                except Exception:
+                    pass
+            return
+        if cmd == "stop":
+            state["running"] = False
+            return
+        state["last_input"] = time.time()
+        if state.get("locked"):
+            return
+        if read_stop()[0]:
+            return
+        try:
+            if cmd == "move" and len(parts) >= 3:
+                send_move(int(float(parts[1])), int(float(parts[2])))
+            elif cmd in ("down", "up") and len(parts) >= 4:
+                x, y = int(float(parts[2])), int(float(parts[3]))
+                # 定位与按键合并为一次往返：点击不再等指针先爬过去
+                _input_send({
+                    "type": "button",
+                    "action": cmd,
+                    "button": parts[1],
+                    "x": x,
+                    "y": y,
+                })
+                state["cursor"] = [x, y]
+            elif cmd == "wheel" and len(parts) >= 5:
+                x, y = int(float(parts[1])), int(float(parts[2]))
+                dx, dy = int(parts[3]), int(parts[4])
+                scrolls = []
+                if dy > 0:
+                    scrolls.append(("down", min(abs(dy), 12)))
+                elif dy < 0:
+                    scrolls.append(("up", min(abs(dy), 12)))
+                if dx > 0:
+                    scrolls.append(("right", min(abs(dx), 12)))
+                elif dx < 0:
+                    scrolls.append(("left", min(abs(dx), 12)))
+                # 定位与滚动合并为一次往返
+                for direction, clicks in scrolls:
+                    _input_send({
+                        "type": "scroll",
+                        "direction": direction,
+                        "clicks": clicks,
+                        "x": x,
+                        "y": y,
+                    })
+                state["cursor"] = [x, y]
+            elif cmd in ("keydown", "keyup") and len(parts) >= 2:
+                code = resolve_key(parts[1])
+                _input_send({"type": cmd, "codes": [code]})
+            elif cmd == "text" and len(parts) >= 2:
+                text = base64.b64decode(parts[1]).decode("utf-8")
+                if not text:
+                    return
+                ascii_ok = all(char_to_events(ch) is not None for ch in text)
+                if not ascii_ok:
+                    _set_clipboard(sess, text)
+                    time.sleep(0.12)
+                    _input_send({"type": "keys", "codes": [CTRL, 47]})
+                else:
+                    # 整串文本一次往返完成
+                    _input_send({"type": "text", "text": text})
+        except Exception as exc:
+            _append_log(LIVE_LOG, "input failed: %s" % exc)
+
+    try:
+        for raw in iter(sys.stdin.readline, ""):
+            line = raw.strip()
+            if not line:
+                continue
+            started = time.time()
+            try:
+                handle_line(line)
+            except Exception as exc:
+                _append_log(LIVE_LOG, "input failed: %s" % exc)
+            # 输入延迟记账：处理耗时 + 一次往返等待，落到日志便于核对
+            elapsed = (time.time() - started) * 1000.0
+            state["input_ms"] = elapsed
+            state["input_events"] += 1
+            if state["input_events"] % 50 == 0:
+                _append_log(LIVE_LOG, "input latency %.1f ms (last of %d)" % (
+                    elapsed, state["input_events"]))
+            if not state["running"]:
+                break
+    finally:
+        state["running"] = False
+    return 0
+
+
+# ---- 截图 ---------------------------------------------------------------
+
+def _kill_stuck_screenshots(sess):
+    """清理卡死的 gnome-screenshot 常驻实例，返回清理个数。
+
+    gnome-screenshot 41 是 GApplication：首次调用后会常驻一个
+    \`\`gnome-screenshot --gapplication-service\`\` 实例，后续截图请求都转发给它。
+    该实例一旦卡死（实测占 90%+ CPU、久不返回），所有后续调用都会排队超时，
+    表现为「第一次超时，后面全部超时」。
+
+    只精确按进程名匹配（pkill -x），不能用 -f 匹配整条命令行——后者会连执行
+    pkill 的 shell 一起匹配到，把自己 SIGTERM（排查时踩过这个坑）。
+    失败一律吞掉：清理是尽力而为，绝不能因为清理失败让截图更糟。
+    """
+    pkill = shutil.which("pkill")
+    if not pkill:
+        return 0
+    try:
+        if os.geteuid() == sess["uid"]:
+            res = subprocess.run(
+                [pkill, "-x", "gnome-screenshot"],
+                stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=5,
+            )
+        else:
+            res = run_as_user(
+                sess, [pkill, "-x", "gnome-screenshot"], timeout=5
+            )
+        # pkill: 0=清掉至少一个, 1=没有匹配进程, 其它=出错
+        return 1 if res.returncode == 0 else 0
+    except Exception:
+        return 0
+
+
+def _capture_file(sess, tool, target, timeout, allow_recover=True, prefix=None):
+    """执行一次 gnome-screenshot；超时/失败时清理卡死实例并重试一次。
+
+    正常路径与旧实现完全一致；仅在「超时」或「退出码非 0 / 没生成文件」时
+    才触发恢复，且最多重试一次，避免把偶发抖动放大成无限循环。
+    prefix 用于实时流给截图进程加 nice 降优先级。
+    """
+    base = list(prefix or []) + [tool, "-f", target]
+
+    try:
+        res = run_as_user(sess, base, timeout=timeout)
+    except subprocess.TimeoutExpired:
+        if not allow_recover:
+            raise RuntimeError("远端截图超时")
+        cleaned = _kill_stuck_screenshots(sess)
+        _append_log(LIVE_LOG, "capture timeout -> killed stuck gnome-screenshot=%s, retry once" % cleaned)
+        try:
+            res = run_as_user(sess, base, timeout=timeout)
+        except subprocess.TimeoutExpired:
+            raise RuntimeError("远端截图超时（已清理卡死的 gnome-screenshot 实例并重试，仍超时）")
+    if res.returncode != 0 or not os.path.exists(target):
+        # 退出码 0 却没有文件，往往正是请求转发给了失控的常驻实例
+        if not allow_recover:
+            detail = (res.stderr or res.stdout or "").strip()[:200]
+            raise RuntimeError("远端截图失败（退出码 %s）%s" % (res.returncode, ("：" + detail) if detail else ""))
+        cleaned = _kill_stuck_screenshots(sess)
+        _append_log(LIVE_LOG, "capture rc=%s file=%s -> killed stuck gnome-screenshot=%s, retry once" % (
+            res.returncode, os.path.exists(target), cleaned))
+        res = run_as_user(sess, base, timeout=timeout)
+        if res.returncode != 0 or not os.path.exists(target):
+            detail = (res.stderr or res.stdout or "").strip()[:200]
+            raise RuntimeError("远端截图失败（退出码 %s）%s" % (res.returncode, ("：" + detail) if detail else ""))
+    return res
+
+
+def capture_action(payload, sess):
+    ensure_state_dir()
+    target = str(payload.get("outPath") or "")
+    if not target:
+        raise RuntimeError("capture 缺少 outPath")
+    if not os.path.isabs(target):
+        target = str(SHOTS_DIR / target)
+    Path(target).parent.mkdir(parents=True, exist_ok=True)
+    tool = shutil.which("gnome-screenshot")
+    if not tool:
+        raise RuntimeError("远端缺少 gnome-screenshot（apt install gnome-screenshot）")
+    _capture_file(sess, tool, target, timeout=20)
+    from PIL import Image
+    im = Image.open(target)
+    full_w, full_h = im.size
+    virtual_offset = [0, 0]
+    region = payload.get("region")
+    if isinstance(region, list) and len(region) == 4:
+        x0 = int(round(float(region[0]) * full_w))
+        y0 = int(round(float(region[1]) * full_h))
+        x1 = int(round(float(region[2]) * full_w))
+        y1 = int(round(float(region[3]) * full_h))
+        x0, x1 = max(0, min(full_w, x0)), max(0, min(full_w, x1))
+        y0, y1 = max(0, min(full_h, y0)), max(0, min(full_h, y1))
+        if x1 <= x0 or y1 <= y0:
+            raise RuntimeError("region 裁剪范围为空")
+        im = im.crop((x0, y0, x1, y1))
+        virtual_offset = [x0, y0]
+    scale = float(payload.get("scale") or 1)
+    if scale <= 0:
+        scale = 1.0
+    scale = min(1.0, max(0.1, scale))
+    if scale < 0.999:
+        new_w = max(1, int(round(im.size[0] * scale)))
+        new_h = max(1, int(round(im.size[1] * scale)))
+        im = im.resize((new_w, new_h))
+    if im.mode not in ("RGB", "RGBA"):
+        im = im.convert("RGB")
+    if im.mode == "RGBA":
+        im = im.convert("RGB")
+    ext = os.path.splitext(target)[1].lower()
+    tmp = target + ".tmp" + (ext or ".png")
+    if ext in (".jpg", ".jpeg"):
+        im.save(tmp, format="JPEG", quality=85)
+    else:
+        im.save(tmp, format="PNG")
+    os.replace(tmp, target)
+    return {
+        "ok": True,
+        "path": target,
+        "width": im.size[0],
+        "height": im.size[1],
+        "virtual_offset": virtual_offset,
+        "scale": scale,
+    }
+
+
+# ---- AT-SPI（以桌面用户身份执行） ---------------------------------------
+
+def _atspi_main(payload):
+    import pyatspi
+
+    action = payload.get("action")
+
+    def state_has(st, name):
+        try:
+            return st.contains(getattr(pyatspi, "STATE_" + name))
+        except Exception:
+            return False
+
+    def window_handle(pid, app_index, win_index):
+        base = (pid if pid else (app_index + 1)) % 900000
+        return base * 100 + win_index + 1
+
+    def collect_windows():
+        desktop = pyatspi.Registry.getDesktop(0)
+        windows = []
+        handles = {}
+        app_count = 0
+        try:
+            app_count = desktop.childCount
+        except Exception:
+            app_count = 0
+        for ai in range(app_count):
+            try:
+                app = desktop.getChildAtIndex(ai)
+            except Exception:
+                continue
+            if app is None:
+                continue
+            try:
+                app_name = str(app.name or "")
+            except Exception:
+                app_name = ""
+            if app_name in ("gnome-shell", "gjs"):
+                continue
+            try:
+                pid = int(app.get_process_id())
+            except Exception:
+                pid = 0
+            try:
+                win_count = app.childCount
+            except Exception:
+                win_count = 0
+            for wi in range(win_count):
+                try:
+                    win = app.getChildAtIndex(wi)
+                except Exception:
+                    continue
+                if win is None:
+                    continue
+                try:
+                    role = win.getRoleName()
+                except Exception:
+                    continue
+                if role not in ("frame", "dialog", "alert", "window"):
+                    continue
+                try:
+                    title = str(win.name or "")
+                except Exception:
+                    title = ""
+                handle = window_handle(pid, ai, wi)
+                if handle in handles:
+                    handle += 100000000
+                handles[handle] = (win, role)
+                focused = False
+                try:
+                    st = win.getState()
+                    focused = state_has(st, "ACTIVE") or state_has(st, "FOCUSED")
+                except Exception:
+                    pass
+                windows.append({
+                    "handle": handle,
+                    "app": app_name,
+                    "process": app_name,
+                    "pid": pid,
+                    "title": title,
+                    "role": role,
+                    "rect": None,
+                    "focused": focused,
+                    "_acc": win,
+                })
+        return windows, handles
+
+    def find_foreground(windows):
+        focused = [w for w in windows if w.get("focused")]
+        if focused:
+            # 多个 active 时取最后一个（通常是刚打开的对话框）？优先有非空标题
+            named = [w for w in focused if w.get("title")]
+            return (named or focused)[-1]
+        return None
+
+    def window_by_handle(handle):
+        windows, handles = collect_windows()
+        if handle in handles:
+            win = [w for w in windows if w["handle"] == handle]
+            if win:
+                return win[0], windows
+        return None, windows
+
+    def resolve_locator(locator):
+        text = str(locator or "").strip()
+        m_h = re.search(r"(?:^|\\|)(?:h|hwnd)=(\\d+)", text)
+        m_a = re.search(r"(?:^|\\|)(?:a|auto)=([0-9.]+)\\s*$", text)
+        handle = int(m_h.group(1)) if m_h else None
+        path = m_a.group(1) if m_a else None
+        win_entry = None
+        windows = []
+        if handle is not None:
+            win_entry, windows = window_by_handle(handle)
+        if win_entry is None:
+            win_entry = find_foreground(windows)
+        if win_entry is None:
+            raise RuntimeError("找不到目标窗口（可能已关闭）")
+        acc = win_entry["_acc"]
+        if path:
+            for part in path.split("."):
+                try:
+                    idx = int(part)
+                    acc = acc.getChildAtIndex(idx)
+                except Exception:
+                    acc = None
+                    break
+                if acc is None:
+                    break
+            if acc is not None:
+                return acc, win_entry
+            raise RuntimeError("控件已不存在（界面可能已变化，请重新 computer_snapshot）")
+        # 回退：按 role/name/nth 遍历
+        fields = {}
+        for piece in text.split("|"):
+            if "=" in piece:
+                k, v = piece.split("=", 1)
+                fields[k.strip().lower()] = v
+        want_role = fields.get("r") or fields.get("role")
+        want_name = fields.get("n") or fields.get("name")
+        want_nth = int(fields.get("i") or fields.get("nth") or 0)
+        matches = []
+
+        def dfs(node, depth):
+            if depth > 12 or len(matches) > 200:
+                return
+            try:
+                role = node.getRoleName()
+                name = str(node.name or "")
+            except Exception:
+                return
+            role_ok = want_role is None or role.lower() == str(want_role).lower()
+            name_ok = want_name is None or name == want_name
+            if role_ok and name_ok and depth > 0:
+                matches.append(node)
+            try:
+                count = node.childCount
+            except Exception:
+                count = 0
+            for i in range(count):
+                try:
+                    child = node.getChildAtIndex(i)
+                except Exception:
+                    continue
+                if child is not None:
+                    dfs(child, depth + 1)
+
+        dfs(acc, 0)
+        if len(matches) <= want_nth:
+            raise RuntimeError("控件已不存在（界面可能已变化，请重新 computer_snapshot）")
+        return matches[want_nth], win_entry
+
+    if action == "ping":
+        return {"ok": True, "apps": pyatspi.Registry.getDesktop(0).childCount}
+
+    if action == "foreground":
+        windows, _ = collect_windows()
+        fg = find_foreground(windows)
+        if not fg:
+            return {"ok": True}
+        return {
+            "ok": True,
+            "foreground": {
+                "handle": fg["handle"],
+                "title": fg["title"],
+                **({"pid": fg["pid"]} if fg["pid"] else {}),
+            },
+        }
+
+    if action == "windows":
+        windows, _ = collect_windows()
+        result = []
+        for w in windows:
+            result.append({
+                "handle": w["handle"],
+                "process": w["process"],
+                "title": w["title"],
+                "rect": w["rect"],
+                "focused": w["focused"],
+            })
+        return {"ok": True, "windows": result}
+
+    if action == "snapshot":
+        handle = payload.get("handle")
+        windows, _ = collect_windows()
+        win_entry = None
+        if handle is not None:
+            match = [w for w in windows if w["handle"] == int(handle)]
+            if match:
+                win_entry = match[0]
+        if win_entry is None:
+            win_entry = find_foreground(windows)
+        if win_entry is None and windows:
+            win_entry = windows[0]
+        if win_entry is None:
+            raise RuntimeError("没有可快照的窗口")
+        max_depth = min(10, max(1, int(payload.get("maxDepth") or 6)))
+        max_nodes = min(400, max(10, int(payload.get("maxNodes") or 80)))
+        elements = []
+        nth_map = {}
+        truncated = False
+        handle_str = win_entry["handle"]
+
+        def walk(acc, depth, path):
+            nonlocal truncated
+            if len(elements) >= max_nodes:
+                truncated = True
+                return
+            try:
+                role = acc.getRoleName()
+                name = str(acc.name or "")
+            except Exception:
+                return
+            try:
+                st = acc.getState()
+                showing = state_has(st, "SHOWING") or state_has(st, "VISIBLE")
+                enabled = state_has(st, "ENABLED") and state_has(st, "SENSITIVE")
+            except Exception:
+                showing = True
+                enabled = True
+            if depth > 0 and not showing:
+                return
+            value = None
+            try:
+                if "Value" in (acc.get_interfaces() or []):
+                    val = acc.queryValue()
+                    raw = val.currentValue
+                    if isinstance(raw, float):
+                        raw = int(raw) if raw.is_integer() else round(raw, 2)
+                    if raw not in (None, ""):
+                        value = str(raw)[:160]
+            except Exception:
+                pass
+            rect = None
+            if depth > 0:
+                key = (role, name)
+                nth = nth_map.get(key, 0)
+                nth_map[key] = nth + 1
+                elements.append({
+                    "id": "h=%s|r=%s|n=%s|i=%d|a=%s" % (handle_str, role, name, nth, path),
+                    "role": role,
+                    "name": name,
+                    "value": value,
+                    "rect": rect,
+                    "enabled": enabled,
+                    "autoId": path,
+                })
+            if depth >= max_depth:
+                return
+            try:
+                count = acc.childCount
+            except Exception:
+                count = 0
+            for idx in range(count):
+                if len(elements) >= max_nodes:
+                    truncated = True
+                    break
+                try:
+                    child = acc.getChildAtIndex(idx)
+                except Exception:
+                    continue
+                if child is None:
+                    continue
+                walk(child, depth + 1, "%s.%d" % (path, idx) if path else str(idx))
+
+        root = win_entry["_acc"]
+        try:
+            root_count = root.childCount
+        except Exception:
+            root_count = 0
+        for idx in range(root_count):
+            if len(elements) >= max_nodes:
+                truncated = True
+                break
+            try:
+                child = root.getChildAtIndex(idx)
+            except Exception:
+                continue
+            if child is not None:
+                walk(child, 1, str(idx))
+        return {
+            "ok": True,
+            "observation": {
+                "window": {
+                    "handle": win_entry["handle"],
+                    "title": win_entry["title"],
+                    "process": win_entry["process"],
+                },
+                "capturedAt": time.strftime("%Y-%m-%dT%H:%M:%S", time.localtime()),
+                "truncated": truncated,
+            },
+            "elements": elements,
+        }
+
+    if action == "act":
+        kind = payload.get("kind")
+        require_fg = payload.get("requireForeground", True)
+        acc, win_entry = resolve_locator(payload.get("locator"))
+        if require_fg:
+            windows, _ = collect_windows()
+            fg = find_foreground(windows)
+            if fg is not None and fg["handle"] != win_entry["handle"]:
+                raise RuntimeError(
+                    "目标窗口不是前台窗口（目标：%s，前台：%s）；请先 computer_activate_window 或传 require_foreground=false"
+                    % (win_entry["title"] or win_entry["handle"], fg["title"] or fg["handle"])
+                )
+        if kind == "invoke":
+            try:
+                act = acc.queryAction()
+            except Exception:
+                raise RuntimeError("控件不支持触发动作（无 Action 接口），请改用 computer_click")
+            if not act or act.nActions <= 0:
+                raise RuntimeError("控件没有可执行动作，请改用 computer_click")
+            names = []
+            for i in range(act.nActions):
+                try:
+                    names.append(act.getName(i))
+                except Exception:
+                    names.append("")
+            chosen = 0
+            for i, nm in enumerate(names):
+                if nm.lower() in ("click", "press", "activate", "toggle"):
+                    chosen = i
+                    break
+            act.doAction(chosen)
+        elif kind == "focus":
+            try:
+                acc.queryComponent().grabFocus()
+            except Exception as exc:
+                raise RuntimeError("控件不支持聚焦：%s" % exc)
+        elif kind == "set_value":
+            value = str(payload.get("value") or "")
+            try:
+                acc.queryEditableText().setTextContents(value)
+            except Exception as exc:
+                raise RuntimeError("控件不支持直接设置文本（无 EditableText）：%s" % exc)
+        else:
+            raise RuntimeError("未知的 act 类型：%s" % kind)
+        time.sleep(0.15)
+        return {
+            "ok": True,
+            "action": kind,
+            "window": {"handle": win_entry["handle"], "title": win_entry["title"]},
+        }
+
+    if action == "window":
+        kind = payload.get("kind")
+        handle = int(payload.get("handle"))
+        win_entry, _ = window_by_handle(handle)
+        if win_entry is None:
+            raise RuntimeError("找不到窗口（handle=%s）" % handle)
+        acc = win_entry["_acc"]
+        action_names = []
+        act = None
+        try:
+            act = acc.queryAction()
+            action_names = [act.getName(i) for i in range(act.nActions)]
+        except Exception:
+            pass
+        if kind == "activate":
+            done = False
+            for i, nm in enumerate(action_names):
+                if "activate" in nm.lower() or nm.lower() in ("click", "default.activate"):
+                    try:
+                        act.doAction(i)
+                        done = True
+                        break
+                    except Exception:
+                        pass
+            if not done:
+                try:
+                    acc.queryComponent().grabFocus()
+                    done = True
+                except Exception:
+                    pass
+            if not done:
+                raise RuntimeError("当前 Linux 桌面无法激活该窗口；可尝试 computer_keypress 发送 alt+tab 切换")
+            time.sleep(0.2)
+            return {"ok": True, "action": "activate", "handle": handle}
+        if kind == "close":
+            for i, nm in enumerate(action_names):
+                if "close" in nm.lower():
+                    act.doAction(i)
+                    time.sleep(0.2)
+                    return {"ok": True, "action": "close", "handle": handle}
+            raise RuntimeError("该窗口没有可用的关闭动作；可用 computer_keypress 发送 alt+f4")
+        if kind == "move":
+            raise RuntimeError("当前 Linux Wayland 桌面不支持移动/缩放窗口")
+        raise RuntimeError("未知的 window 动作：%s" % kind)
+
+    if action == "wait":
+        deadline = time.time() + max(0.5, float(payload.get("timeoutMs") or 15000) / 1000.0)
+        while True:
+            windows, _ = collect_windows()
+            ok = True
+            if payload.get("handle") is not None:
+                if not any(w["handle"] == int(payload["handle"]) for w in windows):
+                    ok = False
+            if ok and payload.get("titleContains"):
+                needle = str(payload["titleContains"])
+                if not any(needle in str(w["title"]) for w in windows):
+                    ok = False
+            if ok and payload.get("locator"):
+                try:
+                    resolve_locator(payload["locator"])
+                except Exception:
+                    ok = False
+            if ok:
+                return {"ok": True, "found": True}
+            if time.time() >= deadline:
+                return {"ok": True, "found": False}
+            time.sleep(0.25)
+
+    raise RuntimeError("未知的 AT-SPI 动作：%s" % action)
+
+
+# ---- 接管提示条 ---------------------------------------------------------
+
+def _guard_pid_file():
+    return STATE_DIR / "guard.pid"
+
+
+def _guard_info_file():
+    return STATE_DIR / "guard.json"
+
+
+def _guess_display_geometry(sess):
+    env = sess["env"]
+    try:
+        res = run_as_user(
+            sess,
+            ["bash", "-c", "xrandr --current 2>/dev/null | grep -m1 ' current '"],
+            timeout=5,
+            env_extra=env,
+        )
+        m = re.search(r"current\\s+(\\d+)\\s*x\\s*(\\d+)", res.stdout or "")
+        if m:
+            return int(m.group(1)), int(m.group(2))
+    except Exception:
+        pass
+    return None
+
+
+def _guard_main(payload):
+    try:
+        import tkinter as tk
+    except Exception as exc:
+        sys.stderr.write("tkinter unavailable: %s\\n" % exc)
+        return 1
+    ensure_state_dir()
+    message = str(payload.get("message") or "HL Agents 正在操控你的电脑")
+    hint = str(payload.get("hint") or "请勿操作鼠标 · 点击「停止」急停")
+    timeout_ms = int(payload.get("timeoutMs") or 0)
+    pid_file = _guard_pid_file()
+    info_file = _guard_info_file()
+    try:
+        root = tk.Tk()
+    except Exception as exc:
+        sys.stderr.write("tk connect failed: %s\\n" % exc)
+        return 1
+    root.title("HL Agents - computer use")
+    try:
+        root.overrideredirect(True)
+    except Exception:
+        pass
+    try:
+        root.attributes("-topmost", True)
+    except Exception:
+        pass
+    root.configure(bg="#1B66F0")
+    width, height = 560, 78
+    screen_w = root.winfo_screenwidth()
+    x = max(0, (screen_w - width) // 2)
+    root.geometry("%dx%d+%d+0" % (width, height, x))
+    frame = tk.Frame(root, bg="#1B66F0")
+    frame.pack(fill="both", expand=True)
+    left = tk.Frame(frame, bg="#1B66F0")
+    left.pack(side="left", fill="both", expand=True, padx=(16, 8), pady=8)
+    tk.Label(left, text=message, fg="#FFFFFF", bg="#1B66F0", font=("Sans", 13, "bold"), anchor="w").pack(fill="x")
+    tk.Label(left, text=hint, fg="#CFE0FF", bg="#1B66F0", font=("Sans", 10), anchor="w").pack(fill="x", pady=(2, 0))
+    finished = {"done": False}
+
+    def cleanup_files():
+        for f in (pid_file, info_file):
+            try:
+                f.unlink()
+            except OSError:
+                pass
+
+    def finish(reason=None):
+        if finished["done"]:
+            return
+        finished["done"] = True
+        if reason:
+            write_stop(reason)
+        cleanup_files()
+        try:
+            root.destroy()
+        except Exception:
+            pass
+
+    btn = tk.Button(
+        frame, text="停止", command=lambda: finish("button"),
+        bg="#FFFFFF", fg="#1B66F0", activebackground="#E6F0FF", activeforeground="#1B66F0",
+        relief="flat", padx=14, pady=6, font=("Microsoft YaHei UI", 11, "bold"), cursor="hand2",
+    )
+    btn.pack(side="right", padx=(6, 16), pady=18)
+    try:
+        pid_file.write_text(str(os.getpid()), encoding="utf-8")
+        os.chmod(pid_file, 0o666)
+        info_file.write_text(json.dumps({"pid": os.getpid(), "message": message, "startedAt": time.strftime("%Y-%m-%dT%H:%M:%S")}, ensure_ascii=False), encoding="utf-8")
+        os.chmod(info_file, 0o666)
+    except OSError:
+        pass
+    if timeout_ms > 0:
+        root.after(timeout_ms, lambda: finish("timeout"))
+    for sig in (signal.SIGTERM, signal.SIGINT):
+        try:
+            signal.signal(sig, lambda *_: finish(None))
+        except Exception:
+            pass
+    try:
+        root.mainloop()
+    finally:
+        cleanup_files()
+    return 0
+
+
+def guard_pid_alive():
+    try:
+        raw = _guard_pid_file().read_text(encoding="utf-8").strip()
+        pid = int(raw)
+    except Exception:
+        return None
+    if pid <= 0:
+        return None
+    try:
+        os.kill(pid, 0)
+        return pid
+    except OSError:
+        return None
+
+
+def guard_start(payload):
+    ensure_state_dir()
+    stopped, _ = read_stop()
+    if stopped:
+        return {"ok": True, "running": False, "skipped": "stopped"}
+    pid = guard_pid_alive()
+    if pid:
+        return {"ok": True, "running": True, "pid": pid}
+    sess = require_session()
+    if refresh_locked(sess):
+        return {"ok": True, "running": False, "skipped": "locked"}
+    b64 = base64.b64encode(json.dumps(payload, ensure_ascii=False).encode("utf-8")).decode("ascii")
+    env = sess["env"]
+    if os.geteuid() != sess["uid"]:
+        runuser = shutil.which("runuser") or "/usr/sbin/runuser"
+        cmd = [runuser, "-u", sess["user"], "--", "env"]
+        cmd += ["%s=%s" % (k, v) for k, v in env.items()]
+        cmd += ["python3", HELPER_PATH, "_guard", b64]
+    else:
+        cmd = ["python3", HELPER_PATH, "_guard", b64]
+    try:
+        subprocess.Popen(
+            cmd,
+            stdin=subprocess.DEVNULL,
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+            start_new_session=True,
+            close_fds=True,
+        )
+    except Exception as exc:
+        return {"ok": True, "running": False, "error": str(exc)}
+    # 等提示条进程写 pid（最多 1.2s）
+    deadline = time.time() + 1.2
+    while time.time() < deadline:
+        if guard_pid_alive():
+            break
+        time.sleep(0.08)
+    pid = guard_pid_alive()
+    return {"ok": True, "running": bool(pid), **({"pid": pid} if pid else {})}
+
+
+def guard_stop(hard):
+    pid = guard_pid_alive()
+    input_pid = _input_pid_alive()
+    if input_pid:
+        try:
+            os.kill(input_pid, signal.SIGTERM)
+        except OSError:
+            pass
+        for path in (INPUT_SOCK, INPUT_PID):
+            try:
+                path.unlink()
+            except OSError:
+                pass
+    killed = False
+    if pid:
+        try:
+            os.kill(pid, signal.SIGTERM)
+            killed = True
+            deadline = time.time() + 1.0
+            while time.time() < deadline and guard_pid_alive():
+                time.sleep(0.05)
+            if guard_pid_alive():
+                try:
+                    os.kill(pid, signal.SIGKILL)
+                except OSError:
+                    pass
+        except OSError:
+            pass
+    for f in (_guard_pid_file(), _guard_info_file(), STATE_DIR / "guard.lock"):
+        try:
+            f.unlink()
+        except OSError:
+            pass
+    if hard:
+        write_stop("tool")
+    else:
+        clear_stop()
+    return {"ok": True, "killed": killed, "hard": bool(hard)}
+
+
+def guard_state():
+    pid = guard_pid_alive()
+    stopped, reason = read_stop()
+    locked = None
+    try:
+        sess = find_graphical_session()
+        if sess:
+            locked = bool(refresh_locked(sess))
+    except Exception:
+        locked = None
+    return {
+        "ok": True,
+        "running": bool(pid),
+        **({"pid": pid} if pid else {}),
+        "stopped": stopped,
+        "stateDir": str(STATE_DIR),
+        **({"stopReason": reason} if stopped and reason else {}),
+        **({"sessionLocked": locked} if locked is not None else {}),
+    }
+
+
+# ---- 自检 ---------------------------------------------------------------
+
+def probe():
+    ensure_state_dir()
+    try:
+        import importlib.util
+        pillow = importlib.util.find_spec("PIL") is not None
+    except Exception:
+        pillow = False
+    result = {
+        "ok": True,
+        "platform": "linux",
+        "helperVersion": HELPER_VERSION,
+        "tempDir": str(STATE_DIR),
+        "tempWritable": os.access(str(STATE_DIR), os.W_OK),
+        "uinput": os.path.exists("/dev/uinput") and os.access("/dev/uinput", os.W_OK),
+        "tools": {
+            "gnomeScreenshot": bool(shutil.which("gnome-screenshot")),
+            "pillow": pillow,
+            "xclip": bool(shutil.which("xclip")),
+            "xdotool": bool(shutil.which("xdotool")),
+            "wmctrl": bool(shutil.which("wmctrl")),
+        },
+    }
+    try:
+        pretty = ""
+        try:
+            for line in Path("/etc/os-release").read_text(encoding="utf-8").splitlines():
+                if line.startswith("PRETTY_NAME="):
+                    pretty = line.split("=", 1)[1].strip().strip('"')
+                    break
+        except OSError:
+            pass
+        res = subprocess.run(["uname", "-sr"], capture_output=True, text=True, timeout=5)
+        kernel = (res.stdout or "").strip()
+        result["os"] = (pretty + (" / " + kernel if kernel else "")).strip()
+    except Exception:
+        pass
+    sess = find_graphical_session()
+    if not sess:
+        result["session"] = None
+        return result
+    refresh_locked(sess)
+    result["session"] = {
+        "sessionId": sess["sessionId"],
+        "user": sess["user"],
+        "uid": sess["uid"],
+        "type": sess["type"],
+        "locked": bool(sess["locked"]),
+        "display": sess["display"] or sess["env"].get("DISPLAY") or "",
+    }
+    try:
+        ping = call_atspi(sess, {"action": "ping"}, timeout=10)
+        result["atspi"] = bool(ping.get("ok"))
+    except Exception as exc:
+        result["atspi"] = False
+        result["atspiError"] = str(exc)[:200]
+    try:
+        fg = call_atspi(sess, {"action": "foreground"}, timeout=10)
+        if fg.get("foreground"):
+            f = fg["foreground"]
+            result["foreground"] = {"handle": int(f["handle"]), "title": str(f.get("title") or "")}
+    except Exception:
+        pass
+    # 指针注入诊断：定位方式、输入服务状态与最近日志，
+    # 便于确认接管卡顿到底卡在定位、加速还是采集。
+    geometry = _guess_display_geometry(sess)
+    result["pointer"] = {
+        "uinput": result["uinput"],
+        "inputServerAlive": _input_pid_alive() is not None,
+        "cursorKnown": load_cursor() is not None,
+        "screen": list(geometry) if geometry else None,
+        "log": _tail(INPUT_LOG, 4) + _tail(LIVE_LOG, 4),
+    }
+    return result
+
+
+# ---- 入口 ---------------------------------------------------------------
+
+def decode_payload(b64):
+    return json.loads(base64.b64decode(b64 or "").decode("utf-8"))
+
+
+def handle_observe(payload, sess):
+    if payload.get("action") == "wait":
+        timeout = max(30.0, float(payload.get("timeoutMs") or 15000) / 1000.0 + 8.0)
+    else:
+        timeout = 30.0
+    return call_atspi(sess, payload, timeout=timeout)
+
+
+def main(argv):
+    if len(argv) < 2:
+        return fail("缺少子命令")
+    cmd = argv[1]
+    args = argv[2:]
+    try:
+        ensure_state_dir()
+        if cmd == "_atspi":
+            payload = decode_payload(args[0] if args else "")
+            out(_atspi_main(payload))
+            return 0
+        if cmd == "_guard":
+            return _guard_main(decode_payload(args[0] if args else ""))
+        if cmd == "_inputserver":
+            return _inputserver_main()
+        if cmd == "_live":
+            try:
+                return _live_main(decode_payload(args[0] if args else "") or {})
+            except Exception as exc:
+                sys.stderr.write("live: %s\\n" % exc)
+                sys.stderr.flush()
+                return 1
+        if cmd == "state":
+            stopped, reason = read_stop()
+            out({"ok": True, "stopped": stopped, **({"reason": reason} if stopped and reason else {})})
+            return 0
+        if cmd == "stop":
+            write_stop(args[0] if args else "agent")
+            out({"ok": True})
+            return 0
+        if cmd == "clear-stop":
+            clear_stop()
+            out({"ok": True})
+            return 0
+        if cmd == "guard-start":
+            out(guard_start(decode_payload(args[0] if args else "")))
+            return 0
+        if cmd == "guard-stop":
+            out(guard_stop(bool(int(args[0] if args else "0"))))
+            return 0
+        if cmd == "guard-state":
+            out(guard_state())
+            return 0
+        if cmd == "probe":
+            out(probe())
+            return 0
+        if cmd == "run":
+            if len(args) < 2:
+                return fail("run 需要脚本名和 payload")
+            script = args[0]
+            payload = decode_payload(args[1])
+            if script == "capture.ps1":
+                sess = require_session()
+                out(capture_action(payload, sess))
+                return 0
+            if script == "input.ps1":
+                sess = require_session()
+                out(input_action(payload, sess))
+                return 0
+            if script == "observe.ps1":
+                act = payload.get("action")
+                if act == "probe":
+                    out(probe())
+                    return 0
+                sess = require_session()
+                out(handle_observe(payload, sess))
+                return 0
+            return fail("未知脚本：%s" % script)
+        return fail("未知子命令：%s" % cmd)
+    except Exception as exc:
+        return fail(str(exc))
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv))
+`;

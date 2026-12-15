@@ -42,10 +42,13 @@
 右侧工作区面板的「远程桌面」标签用于**人工查看 Bot 正在操作的目标桌面，并在需要时亲自接管**。面板打开时先调用 `GET /api/computer/live` 自检（最近 15 秒内的结果会复用，点「重新检测」强制刷新）；只有目标确实具备截图能力才建立 WebSocket 实时流（`/api/computer/live/ws`），不支持时只显示明确原因（例如本机不是 Windows、远端缺少 gnome-screenshot / Pillow、电脑操作被禁用），不会给出空白画面。
 
 - 画面：通过 WebSocket 推送二进制帧（`HLF1` 头 + JPEG），用 Canvas 渲染；默认「高清」按原始分辨率（本机全虚拟屏、远端 1280×800）采集、JPEG 质量 80，可切换「流畅 / 均衡 / 高清」。画面没有变化时不重发 JPEG，只推送带最新光标位置的轻量元信息帧；客户端解码跟不上时只保留最新帧，避免延迟积压。坐标换算使用帧头里的实际宽高、缩放与虚拟屏原点。
-- 常驻推流：本机 Windows 由常驻 `live.ps1` 进程（内联 C#）持续 GDI 截屏、JPEG 编码，并从 stdin 读取输入指令直接 SendInput，不再为每一帧 / 每个键鼠事件启动 PowerShell。远端 Linux 经 SSH 双工流运行常驻 `_live` helper：`gnome-screenshot` 截屏 + Pillow 编码 JPEG，输入走曾驻输入服务；鼠标实时定位使用 uinput 绝对指针设备（`EV_ABS` / `ABS_X` / `ABS_Y`），指针独立线程约 30fps 刷新，不再依赖旧的 2px/12ms 相对移动。
+- 常驻推流：本机 Windows 由常驻 `live.ps1` 进程（内联 C#）持续 GDI 截屏、JPEG 编码，并从 stdin 读取输入指令直接 SendInput，不再为每一帧 / 每个键鼠事件启动 PowerShell。远端 Linux 经 SSH 双工流运行常驻 `_live` helper：`gnome-screenshot` 截屏 + Pillow 编码 JPEG，输入走常驻输入服务；指针独立线程约 30fps 刷新。
+- 远端输入延迟：输入服务每条指令一个线程处理（accept 循环不存在队头阻塞），定位与按键合并为**一次往返**（点击不再先「爬」到目标位置），相对移动一次写完 2px 小步事件（不再 2px/12ms 逐格 sleep），整串文本与组合键也都是一次往返；定位优先用 uinput 绝对指针设备（`EV_ABS` / `ABS_X` / `ABS_Y`），屏幕几何由采集侧下发给输入服务，缺绝对定位设备时退回相对小步突发（落点精度与旧实现一致）。锁屏状态改为后台线程刷新，不再在输入线程里同步跑 `loginctl`。采集侧按占空比自适应降帧并把截图进程降优先级，截图再慢也不会把 CPU 抢光。
 - 接管：必须显式点击「接管桌面」；服务端会再次校验环境、模式、急停与锁屏状态（复用近期自检结果），并开启一个 15 分钟有效期的会话。输入经同一条 WebSocket 逐条校验并转发：鼠标按真实「按下 / 持续移动 / 抬起」、物理键 KeyDown/KeyUp（支持重复按键与组合键）、中键、像素累计滚轮、Unicode 文本（含多行）；本地输入框支持中文 IME 组合与 `Ctrl+V` 粘贴本机剪贴板文本。所有坐标按画面缩放与虚拟屏原点换算成目标桌面物理像素。前端只读或禁用按钮**不是**安全边界，服务端对每条输入重新校验模式、接管有效期与急停状态。
 - 本机自查看：在宿主本机用 Electron 窗口查看本机 Windows 桌面时，把输入注入回同一块屏幕会命中查看器自身，也无法点击被当前窗口遮住的区域，因此面板只做实时查看并提示直接操作当前桌面；从另一台设备通过浏览器访问，或接管远端 SSH Linux 桌面时功能完整可用。
-- 远端 Linux 为了满足跨进程的按键 / 鼠标保持，helper 会启动一个常驻输入服务（`/tmp/hl-computer/input.sock` + `input.pid`），保持 uinput 设备打开；每次实时流启动会重建该服务以使用最新协议（工具动作仍走原有相对鼠标，实时接管走绝对指针）。Windows 直接由系统维护按键状态。停止 / 急停时会释放该服务，避免按键卡住。
+- 远端 Linux 为了满足跨进程的按键 / 鼠标保持，helper 会启动一个常驻输入服务（`/tmp/hl-computer/input.sock` + `input.pid`），保持 uinput 设备打开；每次实时流启动会重建该服务以使用最新协议。工具动作与实时接管走同一套输入服务，因此两者的落点与时序一致。Windows 直接由系统维护按键状态。停止 / 急停时会释放该服务，避免按键卡住。
+- 截图超时自愈（远端 Linux）：`gnome-screenshot` 41 是 GApplication，首次调用会常驻一个 `--gapplication-service` 实例，该实例一旦卡死（实测占 90%+ CPU），后续截图请求全部排队超时，表现为「第一次超时，后面全超时」。helper 的 `computer_screenshot` 与实时流采集在超时或「退出码 0 却没生成文件」时，会用 `pkill -x gnome-screenshot` 精确清理卡死实例（**不用 `-f`**，避免匹配到执行 pkill 的 shell 本身而自杀），再重试一次；仍失败才报错，恢复动作写入 `live.log`。这样 Bot 无需再手动 `pkill` 绕过。
+- 远端诊断：输入服务与实时流的日志写在 `/tmp/hl-computer/input-server.log` 与 `/tmp/hl-computer/live.log`（此前输入服务的 stderr 被丢进 `/dev/null`，绝对定位设备建不起来这类降级完全看不到原因）。`computer_doctor` 的自检结果里带 `pointer` 段：输入服务是否存活、光标起点是否已知、屏幕几何，以及最近几条日志；实时流每 50 条输入记一次延迟，便于核对「点了多久才响应」。
 - 自动释放：面板关闭 / 切换 Bot 会释放接管；接管期间每分钟续期一次（续期同样复用能力自检缓存，不再触发远端 SSH 自检），急停或到期后输入立即被拒绝。只读模式下只能看画面，不能接管；已急停或远端锁屏时同样只能查看。
 - 与 Bot 操作的关系：这是**用户直连目标桌面**的通道，不走 Agent 的 21 个工具，也不要求 `/computer` 批准；Bot 与用户同时操作时以实际画面为准，建议接管前先让 Bot 暂停当前 Turn。面板支持全屏显示；`Esc` 在未接管时可退出全屏。
 
@@ -162,7 +165,8 @@
 - `packages/harness/src/computer/live-script.ts`：内联 `live.ps1`（常驻 C# 采集线程 + 输入主循环：GDI 截屏、画面变化检测、JPEG 编码、SendInput 键鼠 / Unicode）。
 - `packages/harness/src/computer/live-stream.ts`：二进制帧解码 / 编码、输入事件到行协议映射（含滚轮像素累计）、子进程与 SSH 双工流包装。
 - `packages/harness/src/computer/remote-linux.ts`：远端 Linux 后端（复用 SSH 连接执行 helper、SFTP 上传、截图拉回本机缓存、实时流 SSH 双工通道、急停 / 提示条 / 自检映射）。
-- `packages/harness/src/computer/linux-helper.ts`：内联的远端 Python helper（会话发现、gnome-screenshot、uinput 相对 / 绝对指针与键盘、`_inputserver` 常驻输入服务、`_live` 常驻实时流、AT-SPI、tkinter 提示条、急停状态）。
+- `packages/harness/src/computer/linux-helper.py`：远端 Python helper 源码（会话发现、gnome-screenshot、uinput 相对 / 绝对指针与键盘、`_inputserver` 常驻输入服务、`_live` 常驻实时流、AT-SPI、tkinter 提示条、急停状态）。**这是唯一需要手工编辑的入口**，可用 Python 工具链查看与格式化。
+- `packages/harness/src/computer/linux-helper.ts`：由 `pnpm helper:sync` 从上面的 `.py` 生成的 TS 包装（多行模板字面量，便于阅读）。**不要手工编辑**，改完 `.py` 重新生成即可；`tests/unit/computer-remote-input.test.ts` 会校验两者一致。
 - `packages/harness/src/computer/state.ts`：本机急停标记、提示条 pid / 锁、锁定与清理。
 - `packages/harness/src/computer/live.ts`：远程桌面按需抓帧与 HTTP 输入事件到 `input.ps1` 协议的映射。
 - `packages/harness/src/computer/scripts.ts`：内联的 `capture.ps1` / `input.ps1` / `observe.ps1` / `guard.ps1`（内联成字符串，桌面端 esbuild 打包与 Web 端直接运行都不需要额外资源文件）。
@@ -179,6 +183,7 @@
 - `tests/unit/computer-tools.test.ts`：门禁、急停、提示条参数、各工具参数与返回值、截图内联与 `expected_window`、lite 分档、平台不支持（使用假后端，不依赖桌面）。
 - `tests/unit/computer-settings.test.ts`：设置归一化、范围夹紧、旧配置兼容与持久化。
 - `tests/unit/host-computer-api.test.ts`：设置 PATCH 校验、`/api/computer/*` 接口、Bot 可选工具与 `/computer` 批准 / 恢复 / 撤销、WebSocket 实时流（首帧、未接管拒绝输入、非法输入校验）。
+- `tests/unit/computer-remote-input.test.ts`：远端输入服务的契约与行为用例（相对移动事件流精确且无 sleep、定位与按键一次往返、输入服务并发、锁屏刷新移出输入线程、采集占空比降载、helper 源码与生成物同步）。
 - `tests/unit/computer-remote-linux.test.ts`：远端 Linux 后端的 helper 上传 / 丢失重传、截图拉回与内联、键鼠 / 控件树 / 提示条协议、急停恢复、自检字段与连接缺失报错。
 - `tests/unit/computer-live.test.ts`：实时抓帧的二进制返回与临时文件清理、输入事件协议映射与非法参数校验、拆包 / 重同步帧解码、流命令映射（物理键 / 滚轮累计 / 多行文本）与远端 SSH 实时流收发。
 - `tests/e2e/computer-runtime.test.ts`：禁用不注入工具；启用后工具与提示词注入；未批准调用被拒并提示 `/computer`；lite 生效。
@@ -192,8 +197,8 @@
 - 本机后端仅 Windows（含 UIA 控件树、窗口移动 / 关闭）；macOS / Linux 宿主上的本机 Bot 暂不可用（远端 Linux 桌面需使用 SSH 远端工作区）。
 - 远端 Linux 后端依赖已登录的 GNOME Wayland / X11 桌面与上述外部工具（`gnome-screenshot`、Pillow、`xclip`、`pyatspi`、可写 `/dev/uinput`）；无图形会话、锁屏或缺少依赖时会返回明确错误。
 - 远端 Wayland 不支持全局停止热键与 `computer_move_window`；窗口激活 / 关闭依赖 AT-SPI 动作；`computer_snapshot` 不返回绝对坐标；`computer_browser` 仅支持本机 Windows loopback CDP。
-- 远端键盘与控件动作仍通过 uinput 相对鼠标移动并记录坐标（实时接管走 `EV_ABS` 绝对指针）；工具动作首次移动前会先推到左上角，多屏 / 非整数缩放布局下坐标可能与像素略有偏差，操作后请截图核对。
-- 右侧远程桌面是自建的 WebSocket + JPEG 帧流，不是 H.264 / WebRTC 视频流：本机 Windows 可达 15fps 左右，远端 Linux 画面变化时受 `gnome-screenshot` 耗时限制约 1–3fps（静止画面不重发、光标独立刷新）；适合桌面操作与观察 Bot，不适合高速游戏或视频剪辑。本机 Windows 桌面从本机窗口查看时无法在面板内接管（自回声），请从另一台设备访问或改用远端 Linux 桌面；复杂 IME 组合使用面板隐藏输入框提交，或在对话里用 `computer_type`。
+- 远端键盘与控件动作同样走常驻输入服务：定位与按键一次往返完成，相对移动一次写完小步事件；多屏 / 非整数缩放布局下坐标可能与像素略有偏差，操作后请截图核对。
+- 右侧远程桌面是自建的 WebSocket + JPEG 帧流，不是 H.264 / WebRTC 视频流：本机 Windows 可达 15fps 左右，远端 Linux 画面变化时受 `gnome-screenshot` 耗时限制约 1–3fps（静止画面不重发、光标独立刷新；采集按占空比自适应降帧，慢机器上帧率更低但输入延迟不受影响）；接管时面板会画一个本地指针环，位置不依赖远端帧，避免“点了没反应”的错觉。适合桌面操作与观察 Bot，不适合高速游戏或视频剪辑。本机 Windows 桌面从本机窗口查看时无法在面板内接管（自回声），请从另一台设备访问或改用远端 Linux 桌面；复杂 IME 组合使用面板隐藏输入框提交，或在对话里用 `computer_type`。
 - 远程桌面接管会话只保存在当前 host 进程内存中（15 分钟），重启 host 后需要重新点「接管桌面」。
 - 控件树只覆盖暴露 UI Automation / AT-SPI 的应用；自绘界面请退回截图 + 坐标。
 - `computer_stop` 的热键 / 提示条按钮依赖 Windows 桌面会话，无交互桌面的服务环境可能无法显示提示条（动作本身仍受门禁与急停标记约束）；远端同理依赖桌面会话。

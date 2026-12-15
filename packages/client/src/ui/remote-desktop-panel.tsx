@@ -178,6 +178,36 @@ function drawRemoteCursor(ctx: CanvasRenderingContext2D, meta: ComputerFrameMeta
 }
 
 /**
+ * 接管期间的本地指针提示。
+ *
+ * 远端画面按采集节奏刷新（远端一次截图往往要几百毫秒），光标跟着画面走就会
+ * 「点了没反应」。这里在画布上画一个空心环，标记用户此刻的指针位置：
+ * 反馈不依赖任何远端往返，帧追上后再自然收敛。
+ */
+function drawLocalPointer(
+  ctx: CanvasRenderingContext2D,
+  point: { x: number; y: number } | null,
+  meta: ComputerFrameMeta,
+): void {
+  if (!point) return;
+  const x = point.x;
+  const y = point.y;
+  if (x < 0 || y < 0 || x > meta.width || y > meta.height) return;
+  const radius = Math.max(6, meta.width / 140);
+  ctx.save();
+  ctx.beginPath();
+  ctx.arc(x, y, radius, 0, Math.PI * 2);
+  ctx.strokeStyle = "rgba(37, 99, 235, 0.95)";
+  ctx.lineWidth = Math.max(1.5, radius / 3);
+  ctx.stroke();
+  ctx.beginPath();
+  ctx.arc(x, y, Math.max(1.5, radius / 4), 0, Math.PI * 2);
+  ctx.fillStyle = "rgba(37, 99, 235, 0.95)";
+  ctx.fill();
+  ctx.restore();
+}
+
+/**
  * 右侧工作区「远程桌面」面板。
  * 通过 WebSocket 接收常驻后端的 JPEG 帧并渲染到 Canvas；接管后鼠标/键盘/滚轮/粘贴
  * 通过同一条连接实时转发。连接前先做环境检测，不支持时只展示原因。
@@ -216,6 +246,8 @@ export function RemoteDesktopPanel({ botId }: { botId: string }): React.JSX.Elem
   const pressedButtonsRef = useRef<Set<ComputerMouseButton>>(new Set());
   const lastPointRef = useRef<{ x: number; y: number } | null>(null);
   const pendingMoveRef = useRef<{ x: number; y: number } | null>(null);
+  /** 接管期间的本地指针位置（画布坐标），用于即时反馈 */
+  const localPointRef = useRef<{ x: number; y: number } | null>(null);
   const rafRef = useRef<number | null>(null);
   const composingRef = useRef(false);
   const frameStatsRef = useRef({ count: 0, lastCount: 0, lastAt: 0 });
@@ -310,6 +342,8 @@ export function RemoteDesktopPanel({ botId }: { botId: string }): React.JSX.Elem
       const cursorMeta =
         latest && latest.width === meta.width && latest.height === meta.height ? latest : meta;
       drawRemoteCursor(ctx, cursorMeta);
+    } else {
+      drawLocalPointer(ctx, localPointRef.current, meta);
     }
     frameStatsRef.current.count += 1;
     if (!firstFrameRef.current) {
@@ -359,9 +393,10 @@ export function RemoteDesktopPanel({ botId }: { botId: string }): React.JSX.Elem
     if (!ctx) return;
     ctx.drawImage(bitmap, 0, 0, canvas.width, canvas.height);
     if (!takeoverRef.current) drawRemoteCursor(ctx, meta);
+    else drawLocalPointer(ctx, localPointRef.current, meta);
   }, []);
 
-  // 接管期间光标叠加层暂时隐藏；释放接管后按最新光标位置重绘一次，避免看不到远端指针
+  // 接管期间用本地指针环代替远端光标叠加；释放接管后按最新光标位置重绘一次，恢复远端指针显示
   useEffect(() => {
     if (!takeover) redrawWithLatestCursor();
   }, [takeover, redrawWithLatestCursor]);
@@ -666,27 +701,51 @@ export function RemoteDesktopPanel({ botId }: { botId: string }): React.JSX.Elem
     }
   }, []);
 
-  const cancelPendingMove = useCallback(() => {
+  /** 远端坐标 → 画布坐标，用于本地指针提示 */
+  const toCanvasPoint = useCallback(
+    (point: { x: number; y: number }): { x: number; y: number } | null => {
+      const meta = frameMetaRef.current;
+      if (!meta) return null;
+      return {
+        x: (point.x - meta.virtualOffset[0]) * meta.scale,
+        y: (point.y - meta.virtualOffset[1]) * meta.scale,
+      };
+    },
+    [],
+  );
+
+  /**
+   * 按下/抬起前把待发的移动先补发出去。
+   * 之前这里是直接丢弃待发移动，远端只能靠自己记录的位置判断落点，
+   * 于是点击会落在上一位置；补发后远端拿到的一定是当前指针位置。
+   */
+  const flushPendingMove = useCallback(() => {
+    const next = pendingMoveRef.current;
     pendingMoveRef.current = null;
     if (rafRef.current !== null) {
       cancelAnimationFrame(rafRef.current);
       rafRef.current = null;
     }
-  }, []);
+    if (next && takeoverRef.current) sendInput({ type: "move", x: next.x, y: next.y });
+  }, [sendInput]);
 
   const queueMove = useCallback(
     (point: { x: number; y: number }) => {
       lastPointRef.current = point;
       pendingMoveRef.current = point;
+      localPointRef.current = toCanvasPoint(point);
       if (rafRef.current !== null) return;
       rafRef.current = requestAnimationFrame(() => {
         rafRef.current = null;
         const next = pendingMoveRef.current;
         pendingMoveRef.current = null;
-        if (next && takeoverRef.current) sendInput({ type: "move", x: next.x, y: next.y });
+        if (!next || !takeoverRef.current) return;
+        sendInput({ type: "move", x: next.x, y: next.y });
+        // 本地立刻重绘指针：不等远端画面刷新，视觉上不粘滞
+        redrawWithLatestCursor();
       });
     },
-    [sendInput],
+    [sendInput, toCanvasPoint, redrawWithLatestCursor],
   );
 
   const sendTextWithNewlines = useCallback(
@@ -720,8 +779,9 @@ export function RemoteDesktopPanel({ botId }: { botId: string }): React.JSX.Elem
     const point = pointFromClient(event.clientX, event.clientY);
     if (!point) return;
     event.preventDefault();
-    cancelPendingMove();
+    flushPendingMove();
     lastPointRef.current = point;
+    localPointRef.current = toCanvasPoint(point);
     pressedButtonsRef.current.add(button);
     try {
       event.currentTarget.setPointerCapture(event.pointerId);
@@ -736,6 +796,7 @@ export function RemoteDesktopPanel({ botId }: { botId: string }): React.JSX.Elem
     const dragging = pressedButtonsRef.current.size > 0;
     const point = pointFromClient(event.clientX, event.clientY, dragging);
     if (!point) return;
+    localPointRef.current = toCanvasPoint(point);
     queueMove(point);
   };
 
@@ -747,7 +808,9 @@ export function RemoteDesktopPanel({ botId }: { botId: string }): React.JSX.Elem
     event.preventDefault();
     const point = pointFromClient(event.clientX, event.clientY, true) ?? lastPointRef.current;
     if (!point) return;
+    flushPendingMove();
     lastPointRef.current = point;
+    localPointRef.current = toCanvasPoint(point);
     sendInput({ type: "up", x: point.x, y: point.y, button });
   };
 
