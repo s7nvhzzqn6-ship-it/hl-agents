@@ -333,8 +333,9 @@ class UInput:
     def syn(self):
         self.emit(EV_SYN, SYN_REPORT, 0)
 
-    def key_event(self, code, down):
-        self.emit(EV_KEY, code, 1 if down else 0)
+    def key_event(self, code, down, repeat=False):
+        value = 2 if repeat else (1 if down else 0)
+        self.emit(EV_KEY, code, value)
         self.syn()
 
     def tap(self, code, hold=0.04, gap=0.04):
@@ -433,6 +434,9 @@ INPUT_SOCK = STATE_DIR / "input.sock"
 INPUT_PID = STATE_DIR / "input.pid"
 INPUT_LOG = STATE_DIR / "input-server.log"
 LIVE_LOG = STATE_DIR / "live.log"
+# 输入服务协议版本：_live 重连时若常驻输入服务版本一致就直接复用，
+# 不再每次重建 uinput 设备（设备初始化要等 1.8 秒，重连/切面板会明显卡顿）。
+INPUT_PROTOCOL = 3
 # 相对移动的单步像素：保持与旧实现一致的 2px 粒度（落点精度已实测接近 1:1），
 # 区别只是不再 sleep 逐格爬行——一次性写完，一次移动从秒级降到亚毫秒级。
 POINTER_STEP = 2
@@ -443,6 +447,9 @@ POINTER_MAX_DELTA = 8192
 # 在持锁状态下耗时数百毫秒，边打字边移动鼠标时明显卡顿。压缩到够用的最小值。
 KEY_HOLD_MS = 4
 KEY_GAP_MS = 3
+# 修饰键与主键之间留出极小间隔：连续在同一微秒写入 uinput 时，
+# 合成器/输入法偶尔会丢掉 SHIFT 状态（表现为冒号变分号、加号变等号）。
+KEY_MOD_MS = 0.003
 # 采集占空比上限：截图再慢也不能把 CPU 抢光，否则输入延迟会被拖垮
 CAPTURE_DUTY = 0.55
 
@@ -496,11 +503,38 @@ def input_server_start():
         return _input_server_start_locked()
 
 
+def _input_call_raw(command, timeout=0.8):
+    """不触发自启动的原始输入服务调用（用于启动前探活 / ping）。"""
+    payload = json.dumps(command, ensure_ascii=False).encode("utf-8")
+    sock = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+    sock.settimeout(timeout)
+    try:
+        sock.connect(str(INPUT_SOCK))
+        sock.sendall(payload + b"\n")
+        data = sock.recv(4096)
+    finally:
+        sock.close()
+    return json.loads(data.decode("utf-8"))
+
+
 def _input_server_start_locked():
     ensure_state_dir()
     pid = _input_pid_alive()
     if pid and INPUT_SOCK.exists():
-        return pid
+        try:
+            reply = _input_call_raw({"type": "ping", "protocol": INPUT_PROTOCOL}, timeout=0.6)
+            if reply.get("ok") and int(reply.get("protocol") or 0) == INPUT_PROTOCOL:
+                return pid
+        except Exception:
+            pass
+        # 旧版本或卡死的输入服务：结束它再重建
+        try:
+            os.kill(pid, signal.SIGTERM)
+        except OSError:
+            pass
+        deadline = time.time() + 1.2
+        while time.time() < deadline and _input_pid_alive():
+            time.sleep(0.05)
     if not os.path.exists("/dev/uinput") or not os.access("/dev/uinput", os.W_OK):
         raise RuntimeError("无法访问 /dev/uinput：需要 root 权限或 udev 规则，无法接管键鼠")
     try:
@@ -733,8 +767,12 @@ def _inputserver_main():
         pointer["mode"] = "abs" if devices["abs"] is not None else pointer.get("mode", "rel")
         _save_cursor_throttled(x, y)
 
+    down_keys = set()
+
     def handle_command(cmd):
         typ = cmd.get("type")
+        if typ == "ping":
+            return {"ok": True, "protocol": INPUT_PROTOCOL}
         if typ == "screen":
             width = int(cmd.get("w") or 0)
             height = int(cmd.get("h") or 0)
@@ -777,38 +815,60 @@ def _inputserver_main():
             codes_in = [int(value) for value in cmd.get("codes") or []]
             ordered = codes_in if typ == "keydown" else list(reversed(codes_in))
             for code in ordered:
-                kbd.key_event(code, typ == "keydown")
+                if typ == "keydown":
+                    if code in down_keys:
+                        # 浏览器自动重复（event.repeat）：uinput 用 value=2 表示按键重复，
+                        # 反复发 value=1 不会产生长按连发（退格/方向键按住不动）。
+                        kbd.key_event(code, True, repeat=True)
+                    else:
+                        down_keys.add(code)
+                        kbd.key_event(code, True)
+                else:
+                    down_keys.discard(code)
+                    kbd.key_event(code, False)
             return {"ok": True, "keys": ordered}
         if typ == "keys":
             # 组合键一次往返完成（按下全部 → 保持 → 逆序松开）
             codes_in = [int(value) for value in cmd.get("codes") or []]
             for code in codes_in:
                 kbd.key_event(code, True)
+                time.sleep(KEY_MOD_MS)
             time.sleep(KEY_HOLD_MS / 1000.0)
             for code in reversed(codes_in):
                 kbd.key_event(code, False)
+                time.sleep(KEY_MOD_MS)
             return {"ok": True, "keys": codes_in}
         if typ == "text":
-            # 整串文本一次往返完成，敲字不再逐字符往返
+            # 整串文本一次往返完成，敲字不再逐字符往返。
+            # Shift 保持到连续大写/符号段结束再松开：逐个字符切换 Shift 在
+            # 合成器里会偶发丢修饰键（大写变小写、冒号变分号）。
             text = str(cmd.get("text") or "")
             interval_ms = float(cmd.get("interval") or 0)
             gap = (interval_ms / 1000.0) if interval_ms > 0 else (KEY_GAP_MS / 1000.0)
             gap = max(0.008, gap)
             typed = 0
+            shift_down = False
             for ch in text:
                 event = char_to_events(ch)
                 if event is None:
                     continue
                 shift, code = event
-                if shift:
+                if shift and not shift_down:
                     kbd.key_event(SHIFT, True)
+                    shift_down = True
+                    time.sleep(KEY_MOD_MS)
+                elif not shift and shift_down:
+                    kbd.key_event(SHIFT, False)
+                    shift_down = False
+                    time.sleep(KEY_MOD_MS)
                 kbd.key_event(code, True)
                 time.sleep(KEY_HOLD_MS / 1000.0)
                 kbd.key_event(code, False)
-                if shift:
-                    kbd.key_event(SHIFT, False)
                 typed += 1
                 time.sleep(gap)
+            if shift_down:
+                kbd.key_event(SHIFT, False)
+                time.sleep(KEY_MOD_MS)
             return {"ok": True, "chars": typed}
         return {"ok": False, "error": "unknown input command"}
 
@@ -1270,34 +1330,54 @@ def _live_main(config):
                 out_stream.write(jpeg)
             out_stream.flush()
 
+    last_cursor_sent = [None]
+
+    def emit_cursor_now(pos):
+        frame = state.get("frame")
+        if not frame:
+            return
+        try:
+            key = (int(pos[0]), int(pos[1]))
+        except Exception:
+            return
+        if last_cursor_sent[0] == key:
+            return
+        last_cursor_sent[0] = key
+        state["cursor"] = [key[0], key[1]]
+        try:
+            emit(frame[0], frame[1], frame[2], key, b"", now_iso())
+        except Exception:
+            pass
+
     def cursor_loop():
-        # 光标独立于截图刷新：即使画面静止、gnome-screenshot 较慢，观察方也能看到指针移动
-        last = None
+        # 光标独立于画面刷新：即使画面静止，观察方也能看到指针移动
         while state["running"]:
             time.sleep(0.033)
             try:
                 known = load_cursor()
                 if known is None:
                     continue
-                cur = [int(known[0]), int(known[1])]
-                if last is not None and cur == last:
-                    continue
-                frame = state.get("frame")
-                if not frame:
-                    continue
-                last = cur
-                emit(frame[0], frame[1], frame[2], cur, b"", now_iso())
+                emit_cursor_now(known)
             except Exception:
                 pass
 
-    def capture_loop():
-        """采集主循环。
+    def push_screen_geometry(full_w, full_h):
+        geo = [int(full_w), int(full_h)]
+        if state.get("screen") == geo:
+            return
+        state["screen"] = geo
+        try:
+            _input_send({"type": "screen", "w": geo[0], "h": geo[1]})
+        except Exception as exc:
+            _append_log(LIVE_LOG, "push screen geometry failed: %s" % exc)
 
-        优先用常驻 screencast 后端（Mutter ScreenCast + PipeWire），每帧无子进程；
-        不可用时回退到逐帧 gnome-screenshot。两条后端都归一成 PIL Image 后，
-        共用后面的屏幕几何下发 / 缩放 / 去重 / emit 流程。
-        """
+    def capture_loop():
+        """采集主循环：优先常驻 screencast（GStreamer 内缩放+JPEG 编码，直接转发），
+        不可用时回退到逐帧 gnome-screenshot + Pillow。"""
         from PIL import Image
+
+        def now_ts():
+            return time.time()
 
         tool = shutil.which("gnome-screenshot")
         nice = shutil.which("nice")
@@ -1306,93 +1386,158 @@ def _live_main(config):
         last_capture = 0.0
         errors = 0
         cost = 0.0
-
-        # 选择后端：尝试常驻 screencast，失败则记录原因并回退
         screencast = None
-        if os.environ.get("HL_CAPTURE_BACKEND", "") != "gnome-screenshot":
-            try:
-                if ScreencastCapture.available(sess):
-                    candidate = ScreencastCapture(sess, quality=70)
-                    candidate.start()
-                    # 首帧超时短一点，起不来就回退
-                    first = candidate.next_frame(timeout=2.0)
-                    if first is not None:
-                        screencast = candidate
-                        state["captureBackend"] = candidate.name
-                        _append_log(LIVE_LOG, "capture backend=mutter-screencast (pipewire, ~30fps)")
-                    else:
-                        candidate.close()
-                        _append_log(LIVE_LOG, "screencast produced no first frame; fallback to gnome-screenshot")
-            except Exception as exc:
-                _append_log(LIVE_LOG, "screencast unavailable: %s; fallback to gnome-screenshot" % exc)
-        if screencast is None:
-            state["captureBackend"] = "gnome-screenshot"
-            if not tool:
-                _append_log(LIVE_LOG, "no gnome-screenshot backend available")
-                state["running"] = False
-                return
+        screencast_sig = None
+        screencast_disabled = os.environ.get("HL_CAPTURE_BACKEND", "") == "gnome-screenshot"
+        screencast_failed_at = 0.0
 
-        def load_image():
-            """返回 (PIL.Image, 耗时秒)。screencast 优先，否则 gnome-screenshot。"""
-            nonlocal screencast
-            started = time.time()
+        _kill_stale_screencast_workers()
+
+        def close_screencast(reason):
+            nonlocal screencast, screencast_sig
             if screencast is not None:
-                # worker 中途崩溃 / 被杀：清理并回退，避免永久停在没有新帧的状态
-                if not screencast.alive():
-                    _append_log(LIVE_LOG, "screencast worker died; fallback to gnome-screenshot")
-                    try:
-                        screencast.close()
-                    except Exception:
-                        pass
-                    screencast = None
-                    state["captureBackend"] = "gnome-screenshot"
-                else:
-                    jpeg = screencast.next_frame(timeout=0.5)
-                    if jpeg is not None:
-                        im = Image.open(io.BytesIO(jpeg))
-                        im.load()
-                        return im, max(0.0, time.time() - started)
-                    # 常驻流暂时无帧（画面静止）：返回 None 让主循环跳过，不算错误
-                    return None, max(0.0, time.time() - started)
-            if not tool:
-                raise RuntimeError("screencast 已退出且远端缺少 gnome-screenshot，无法采集画面")
-            prefix = [nice, "-n", "10"] if nice else []
-            res = _capture_file(sess, tool, tmp, timeout=15, prefix=prefix)
-            if res.returncode != 0 or not os.path.exists(tmp):
-                raise RuntimeError((res.stderr or res.stdout or "gnome-screenshot 失败").strip()[:200])
-            im = Image.open(tmp)
-            im.load()
-            return im, max(0.0, time.time() - started)
+                try:
+                    detail = screencast.error_text(wait=0.15) if not screencast.alive() else ""
+                except Exception:
+                    detail = ""
+                if reason:
+                    _append_log(LIVE_LOG, "screencast stop: %s%s" % (
+                        reason, (" (" + detail + ")") if detail else ""))
+                try:
+                    screencast.close()
+                except Exception:
+                    pass
+            screencast = None
+            screencast_sig = None
+            state["screencast_proc"] = None
+
+        def start_screencast(scale, quality):
+            """启动 screencast worker 并等首帧；失败返回 (None, 原因)。"""
+            started = now_ts()
+            candidate = None
+            try:
+                if not ScreencastCapture.available(sess):
+                    return None, "gst plugins unavailable"
+                candidate = ScreencastCapture(sess, quality=quality, scale=scale)
+                candidate.start()
+                first = candidate.next_frame(timeout=2.5)
+                if first is not None:
+                    candidate.unread(first)
+                    _append_log(LIVE_LOG, "capture backend=mutter-screencast (pipewire, %.0fms startup, %dx%d@%.2f q%d)" % (
+                        (now_ts() - started) * 1000.0, first[0], first[1], scale, quality))
+                    return candidate, ""
+                detail = candidate.error_text()
+                candidate.close()
+                return None, detail or "no first frame"
+            except Exception as exc:
+                try:
+                    if candidate is not None:
+                        candidate.close()
+                except Exception:
+                    pass
+                return None, str(exc)
 
         while state["running"]:
             with cfg_lock:
                 scale = state["scale"]
                 fps = state["fps"]
                 quality = int(state["quality"])
-            active = (time.time() - state["last_input"]) < 1.5
+
+            # ---- 常驻 screencast 优先：缩放/编码都在 GStreamer 里完成，直接转发 JPEG ----
+            if not screencast_disabled:
+                sig = (round(scale, 3), quality)
+                if screencast is not None and not screencast.alive():
+                    close_screencast("worker died; fallback to gnome-screenshot")
+                    screencast_disabled = True
+                    state["captureBackend"] = "gnome-screenshot"
+                elif screencast is not None and screencast_sig != sig:
+                    close_screencast("config changed -> restart")
+                if screencast is None and not screencast_disabled and (now_ts() - screencast_failed_at) > 1.0:
+                    candidate, detail = start_screencast(scale, quality)
+                    if candidate is not None:
+                        screencast = candidate
+                        screencast_sig = sig
+                        state["captureBackend"] = candidate.name
+                        state["screencast_proc"] = candidate
+                        prev = None
+                    else:
+                        screencast_failed_at = now_ts()
+                        screencast_disabled = True
+                        state["captureBackend"] = "gnome-screenshot"
+                        _append_log(LIVE_LOG, "screencast unavailable: %s; fallback to gnome-screenshot" % detail)
+                        if not tool:
+                            _append_log(LIVE_LOG, "no gnome-screenshot backend available")
+                            state["running"] = False
+                            break
+
+            if screencast is not None:
+                try:
+                    frame = screencast.next_frame(timeout=0.05)
+                except Exception as exc:
+                    _append_log(LIVE_LOG, "screencast read error: %s" % exc)
+                    close_screencast("read error; fallback to gnome-screenshot")
+                    screencast_disabled = True
+                    state["captureBackend"] = "gnome-screenshot"
+                    continue
+                if frame is None:
+                    continue
+                w, h, jpeg = frame
+                if not screencast.alive():
+                    close_screencast("worker died; fallback to gnome-screenshot")
+                    screencast_disabled = True
+                    state["captureBackend"] = "gnome-screenshot"
+                    if not tool:
+                        state["running"] = False
+                        break
+                    continue
+                full_w = int(round(w / max(0.01, scale)))
+                full_h = int(round(h / max(0.01, scale)))
+                push_screen_geometry(full_w, full_h)
+                now = now_ts()
+                if now - last_capture < (1.0 / max(1.0, fps)):
+                    # 超过设定帧率的新帧直接丢弃，避免管道积压让延迟越滚越大
+                    continue
+                last_capture = now
+                state["frame"] = (w, h, scale)
+                cur = state.get("cursor")
+                cur_key = (int(cur[0]), int(cur[1])) if cur else None
+                if jpeg != prev:
+                    last_cursor_sent[0] = cur_key
+                    emit(w, h, scale, cur_key, jpeg, now_iso())
+                    prev = jpeg
+                errors = 0
+                continue
+
+            # ---- gnome-screenshot 兜底：逐帧截图 + Pillow 缩放/编码，带占空比钳制 ----
+            active = (now_ts() - state["last_input"]) < 1.5
             interval = (1.0 / max(1.0, fps)) if active else 0.25
-            if screencast is None and cost > 0:
-                # gnome-screenshot 兜底才需要占空比钳制；常驻流本身不会抢光 CPU
+            if cost > 0:
                 interval = max(interval, cost / CAPTURE_DUTY)
-            now = time.time()
+            now = now_ts()
             if now - last_capture < interval:
                 time.sleep(0.02)
                 continue
             last_capture = now
             try:
-                im, cost = load_image()
-                if im is None:
-                    # 常驻流无新帧（静止画面），不重发
-                    continue
+                if not tool:
+                    raise RuntimeError("远端缺少 gnome-screenshot，无法采集画面")
+                prefix = [nice, "-n", "10"] if nice else []
+                try:
+                    res = _capture_file(
+                        sess, tool, tmp, timeout=15, prefix=prefix, lock_timeout=0.15
+                    )
+                except RuntimeError as exc:
+                    if "截图通道忙" in str(exc):
+                        continue
+                    raise
+                if res.returncode != 0 or not os.path.exists(tmp):
+                    raise RuntimeError((res.stderr or res.stdout or "gnome-screenshot 失败").strip()[:200])
+                started = now_ts()
+                im = Image.open(tmp)
+                im.load()
+                cost = max(0.0, now_ts() - started)
                 full_w, full_h = im.size
-                state["screen"] = [int(full_w), int(full_h)]
-                if not state["screen_sent"]:
-                    # 把屏幕几何告诉输入服务，绝对定位设备才能把像素换算成 uinput 坐标
-                    state["screen_sent"] = True
-                    try:
-                        _input_send({"type": "screen", "w": int(full_w), "h": int(full_h)})
-                    except Exception as exc:
-                        _append_log(LIVE_LOG, "push screen geometry failed: %s" % exc)
+                push_screen_geometry(full_w, full_h)
                 w = max(2, int(round(full_w * scale)))
                 h = max(2, int(round(full_h * scale)))
                 if (w, h) != im.size:
@@ -1403,11 +1548,13 @@ def _live_main(config):
                 buf = io.BytesIO()
                 im.save(buf, format="JPEG", quality=quality)
                 jpeg = buf.getvalue()
-                known = load_cursor()
-                if known is not None:
-                    state["cursor"] = known
+                cur = load_cursor()
+                if cur is not None:
+                    state["cursor"] = cur
+                    cur = [int(cur[0]), int(cur[1])]
                 if prev is None or jpeg != prev:
-                    emit(w, h, scale, known, jpeg, now_iso())
+                    last_cursor_sent[0] = (cur[0], cur[1]) if cur else None
+                    emit(w, h, scale, cur, jpeg, now_iso())
                     prev = jpeg
                 errors = 0
             except Exception as exc:
@@ -1418,8 +1565,8 @@ def _live_main(config):
                     state["running"] = False
                     break
                 time.sleep(0.25)
-        if screencast is not None:
-            screencast.close()
+        close_screencast("")
+        state["screencast_proc"] = None
         try:
             os.unlink(tmp)
         except OSError:
@@ -1447,8 +1594,7 @@ def _live_main(config):
 
     def prewarm():
         try:
-            # 每次实时流启动都重建输入服务，避免旧版本常驻进程不认识新指令
-            reset_input_server()
+            # 输入服务带协议版本 ping：版本一致直接复用，旧版本/卡死时自动重建
             if not refresh_locked(sess):
                 input_server_start()
         except Exception:
@@ -1501,6 +1647,7 @@ def _live_main(config):
         try:
             if cmd == "move" and len(parts) >= 3:
                 send_move(int(float(parts[1])), int(float(parts[2])))
+                emit_cursor_now((int(float(parts[1])), int(float(parts[2]))))
             elif cmd in ("down", "up") and len(parts) >= 4:
                 x, y = int(float(parts[2])), int(float(parts[3]))
                 # 定位与按键合并为一次往返：点击不再等指针先爬过去
@@ -1512,6 +1659,7 @@ def _live_main(config):
                     "y": y,
                 })
                 state["cursor"] = [x, y]
+                emit_cursor_now((x, y))
             elif cmd == "wheel" and len(parts) >= 5:
                 x, y = int(float(parts[1])), int(float(parts[2]))
                 dx, dy = int(parts[3]), int(parts[4])
@@ -1534,6 +1682,7 @@ def _live_main(config):
                         "y": y,
                     })
                 state["cursor"] = [x, y]
+                emit_cursor_now((x, y))
             elif cmd in ("keydown", "keyup") and len(parts) >= 2:
                 code = resolve_key(parts[1])
                 _input_send({"type": cmd, "codes": [code]})
@@ -1573,6 +1722,13 @@ def _live_main(config):
                 break
     finally:
         state["running"] = False
+        proc = state.get("screencast_proc")
+        if proc is not None:
+            try:
+                proc.close()
+            except Exception:
+                pass
+            state["screencast_proc"] = None
     return 0
 
 
@@ -1588,16 +1744,96 @@ def _live_main(config):
 # 从管道读帧后走原有 resize / 去重 / emit 流程。任何环节失败都会回退到旧的
 # gnome-screenshot 逐帧截图，保证功能不退化。
 
+def _pid_alive(pid):
+    try:
+        os.kill(int(pid), 0)
+        return True
+    except PermissionError:
+        # 进程存在但属于其它用户（worker 降权为桌面用户，_live 仍是 root）
+        return True
+    except Exception:
+        return False
+
+
+def _kill_stale_screencast_workers():
+    """清理父进程已退出的孤儿 _screencast-worker（上次实时流异常断开会遗留）。"""
+    me = os.getpid()
+    killed = 0
+    try:
+        for entry in os.listdir("/proc"):
+            if not entry.isdigit():
+                continue
+            pid = int(entry)
+            if pid == me:
+                continue
+            try:
+                raw = open("/proc/%s/cmdline" % entry, "rb").read()
+            except OSError:
+                continue
+            args = [a.decode("utf-8", "replace") for a in raw.split(b"\0") if a]
+            if "_screencast-worker" not in args:
+                continue
+            ppid = None
+            try:
+                stat = open("/proc/%s/stat" % entry, "r").read()
+                ppid = int(stat.rsplit(")", 1)[1].split()[1])
+            except Exception:
+                pass
+            if ppid and ppid > 1 and _pid_alive(ppid):
+                continue
+            try:
+                os.kill(pid, signal.SIGTERM)
+                killed += 1
+            except OSError:
+                pass
+    except Exception:
+        pass
+    return killed
+
+
 def _screencast_worker(sess):
     """以桌面用户身份常驻运行：建立 Mutter ScreenCast 流，持续输出 JPEG 帧。
 
-    stdout 帧格式：[4 字节小端长度][JPEG 字节]。stderr 仅写诊断。
-    进程收到 SIGTERM 或 stdin 关闭即清理退出。
+    stdout 帧格式：[uint32 w][uint32 h][uint32 len][JPEG]（小端）。stderr 仅写诊断。
+    分辨率缩放与 JPEG 编码都在 GStreamer 内一次完成，_live 直接转发帧字节，
+    不再每帧用 Pillow 解码再重编码（CPU 与编码延迟都明显下降）。
     """
     import gi
     gi.require_version("Gio", "2.0")
     gi.require_version("Gst", "1.0")
     from gi.repository import Gio, GLib, Gst
+
+    scale = 1.0
+    quality = 70
+    try:
+        scale = max(0.1, min(1.0, float(os.environ.get("HL_SCREENCAST_SCALE", "1"))))
+    except Exception:
+        scale = 1.0
+    try:
+        quality = max(30, min(95, int(os.environ.get("HL_SCREENCAST_QUALITY", "70"))))
+    except Exception:
+        quality = 70
+    live_pid = 0
+    try:
+        live_pid = int(os.environ.get("HL_LIVE_PID", "0") or 0)
+    except Exception:
+        live_pid = 0
+
+    # 通过 XWayland 的 xrandr 取物理像素分辨率（毫秒级），用于算缩放后的目标尺寸
+    screen_w = screen_h = None
+    try:
+        xr = subprocess.run(["xrandr", "--current"], capture_output=True, text=True, timeout=3)
+        m = re.search(r"current\s+(\d+)\s*x\s*(\d+)", xr.stdout or "")
+        if m:
+            screen_w, screen_h = int(m.group(1)), int(m.group(2))
+    except Exception:
+        pass
+    if scale < 0.999 and (not screen_w or not screen_h):
+        sys.stderr.write("screencast: cannot determine screen size (xrandr) for scaling\n")
+        sys.stderr.flush()
+        return 2
+    target_w = max(2, int(round(screen_w * scale))) if screen_w and screen_h else None
+    target_h = max(2, int(round(screen_h * scale))) if screen_w and screen_h else None
 
     bus = Gio.bus_get_sync(Gio.BusType.SESSION, None)
     dest = "org.gnome.Mutter.ScreenCast"
@@ -1609,27 +1845,24 @@ def _screencast_worker(sess):
             Gio.DBusCallFlags.NONE, 15000, None,
         )
 
-    # 找主显示器 connector：GNOME 42 的 RecordMonitor 接受 connector 名(s)，
-    # 43+ 接受 monitor 索引(i)。先取名字，失败再退回索引 0。
+    # 找主显示器 connector：GetCurrentState 的 monitors 每项是
+    # (connector, vendor, product, serial) 结构，connector 是字符串（如 "Virtual-1"）。
     connector = None
-    try:
-        props = bus.call_sync(
-            dest, "/org/gnome/Mutter/DisplayConfig",
-            "org.freedesktop.DBus.Properties", "Get",
-            GLib.Variant("(ss)", ("org.gnome.Mutter.DisplayConfig", "PowerSaveMode")),
-            None, Gio.DBusCallFlags.NONE, 5000, None,
-        )
-    except Exception:
-        pass
+    monitor_count = 0
     state = call(
         "/org/gnome/Mutter/DisplayConfig",
         "org.gnome.Mutter.DisplayConfig", "GetCurrentState", GLib.Variant("()", ()),
     )
-    # GetCurrentState: (serial, monitors, layouts, current_layout)
     try:
         monitors = state[1]
-        if monitors:
-            connector = monitors[0][0]
+        monitor_count = len(monitors or [])
+        for monitor in monitors or []:
+            name = monitor[0] if isinstance(monitor, (tuple, list)) and monitor else monitor
+            if isinstance(name, (tuple, list)) and name:
+                name = name[0]
+            if isinstance(name, str) and name:
+                connector = name
+                break
     except Exception:
         connector = None
 
@@ -1651,18 +1884,34 @@ def _screencast_worker(sess):
 
     stream = None
     try:
-        monitor_arg = connector if isinstance(connector, str) else (connector or 0)
-        prop = {"cursor": GLib.Variant("s", "show")}
-        try:
-            stream = call(session, iface + ".Session", "RecordMonitor",
-                          GLib.Variant("(sa{sv})", (monitor_arg, prop)))[0]
-        except Exception:
-            stream = call(session, iface + ".Session", "RecordMonitor",
-                          GLib.Variant("(ia{sv})", (0, prop)))[0]
+        # cursor-mode=0(hidden)：光标不烧进画面，由 _live 的 cursor 元信息 + 前端叠加
+        # 绘制，指针移动不依赖画面帧，也不会出现双光标。
+        prop = {"cursor-mode": GLib.Variant("u", 0)}
+        # GNOME 42: RecordMonitor(sa{sv}) 需要 connector 名；
+        # GNOME 43+: RecordMonitor(ia{sv}) 改用 monitor 索引。按顺序尝试。
+        candidates = []
+        if connector:
+            candidates.append(("s", connector))
+        candidates.append(("i", 0))
+        last_error = None
+        for kind, value in candidates:
+            try:
+                if kind == "s":
+                    stream = call(session, iface + ".Session", "RecordMonitor",
+                                  GLib.Variant("(sa{sv})", (value, prop)))[0]
+                else:
+                    stream = call(session, iface + ".Session", "RecordMonitor",
+                                  GLib.Variant("(ia{sv})", (value, prop)))[0]
+                break
+            except Exception as exc:
+                last_error = exc
+                stream = None
+        if stream is None:
+            raise RuntimeError("RecordMonitor failed for connector=%r monitors=%d: %s" % (
+                connector, monitor_count, last_error))
         bus.signal_subscribe(dest, iface + ".Stream", "PipeWireStreamAdded", stream,
                              None, Gio.DBusSignalFlags.NONE, on_stream_added)
         call(session, iface + ".Session", "Start", GLib.Variant("()", ()))
-        # 让信号回调有机会执行
         deadline = time.time() + 5
         while node_box["id"] is None and time.time() < deadline:
             GLib.MainContext.default().iteration(False)
@@ -1679,12 +1928,25 @@ def _screencast_worker(sess):
         return 2
 
     Gst.init(None)
-    quality = int(os.environ.get("HL_SCREENCAST_QUALITY", "70"))
-    pipeline = Gst.parse_launch(
-        "pipewiresrc path=%s ! videoconvert ! video/x-raw,format=I420 ! "
-        "jpegenc quality=%d ! appsink name=hl_sink max-buffers=2 drop=true sync=false"
-        % (node, quality)
-    )
+    if scale < 0.999 and target_w and target_h and (target_w, target_h) != (screen_w, screen_h):
+        desc = (
+            "pipewiresrc path=%s ! videoconvert ! videoscale ! "
+            "video/x-raw,format=I420,width=%d,height=%d ! "
+            "jpegenc quality=%d ! appsink name=hl_sink max-buffers=2 drop=true sync=false"
+            % (node, target_w, target_h, quality)
+        )
+    else:
+        desc = (
+            "pipewiresrc path=%s ! videoconvert ! video/x-raw,format=I420 ! "
+            "jpegenc quality=%d ! appsink name=hl_sink max-buffers=2 drop=true sync=false"
+            % (node, quality)
+        )
+    try:
+        pipeline = Gst.parse_launch(desc)
+    except Exception as exc:
+        sys.stderr.write("screencast: pipeline parse failed: %s\n" % exc)
+        sys.stderr.flush()
+        return 2
     sink = pipeline.get_by_name("hl_sink")
     if pipeline.set_state(Gst.State.PLAYING) == Gst.StateChangeReturn.FAILURE:
         sys.stderr.write("screencast: pipeline failed to start\n")
@@ -1693,23 +1955,30 @@ def _screencast_worker(sess):
 
     out = sys.stdout.buffer
     try:
-        # 注意：pipewiresrc 只在画面变化时推帧；静止时 try_pull_sample 超时属正常。
         while True:
             sample = sink.emit("try_pull_sample", 200000000)  # 200ms
             if sample is not None:
                 buf = sample.get_buffer()
+                w = h = 0
+                try:
+                    st = sample.get_caps().get_structure(0)
+                    w = int(st.get_value("width"))
+                    h = int(st.get_value("height"))
+                except Exception:
+                    w = target_w or screen_w or 0
+                    h = target_h or screen_h or 0
                 ok, info = buf.map(Gst.MapFlags.READ)
                 if ok:
                     try:
                         data = bytes(info.data)
-                        out.write(struct.pack("<I", len(data)))
-                        out.write(data)
-                        out.flush()
+                        if w > 0 and h > 0 and data:
+                            out.write(struct.pack("<III", w, h, len(data)))
+                            out.write(data)
+                            out.flush()
                     finally:
                         buf.unmap(info)
             GLib.MainContext.default().iteration(False)
-            # 父进程关闭 stdin 时退出
-            if sys.stdin.closed:
+            if live_pid and not _pid_alive(live_pid):
                 break
     except (BrokenPipeError, KeyboardInterrupt):
         pass
@@ -1722,23 +1991,27 @@ def _screencast_worker(sess):
 
 
 class ScreencastCapture:
-    """常驻 screencast 子进程的客户端：从 stdout 读 [长度][JPEG] 帧。"""
+    """常驻 screencast 子进程的客户端：从 stdout 读 [w][h][len][JPEG] 帧。"""
 
     name = "mutter-screencast"
 
-    def __init__(self, sess, quality=70):
+    def __init__(self, sess, quality=70, scale=1.0):
         self.sess = sess
         self.quality = int(quality)
+        self.scale = float(scale)
         self.proc = None
         self._buf = b""
+        self._pending = None
+        self._err = b""
+
+    def unread(self, frame):
+        """把启动探测时读出的首帧放回流里，避免静止画面首帧丢弃后一直空白。"""
+        if frame:
+            self._pending = frame
 
     @staticmethod
     def available(sess=None):
-        """静态能力判断：python3-gi + GStreamer 插件是否齐备。
-
-        不做 D-Bus introspect：helper 父进程是 root、没有桌面 session bus 环境，
-        真正的可用性由 start() 后能否产出首帧决定（失败会自动回退）。
-        """
+        """静态能力判断：python3-gi + GStreamer 插件是否齐备。"""
         try:
             import gi
             gi.require_version("Gst", "1.0")
@@ -1754,6 +2027,8 @@ class ScreencastCapture:
     def start(self):
         env = dict(self.sess["env"])
         env["HL_SCREENCAST_QUALITY"] = str(self.quality)
+        env["HL_SCREENCAST_SCALE"] = "%.3f" % self.scale
+        env["HL_LIVE_PID"] = str(os.getpid())
         cmd = ["python3", HELPER_PATH, "_screencast-worker"]
         if os.geteuid() != self.sess["uid"]:
             runuser = shutil.which("runuser") or "/usr/sbin/runuser"
@@ -1764,38 +2039,69 @@ class ScreencastCapture:
             full = cmd
         self.proc = subprocess.Popen(
             full,
-            stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
+            stdin=subprocess.DEVNULL,
+            stdout=subprocess.PIPE, stderr=subprocess.PIPE,
             env=env, cwd=self.sess["home"],
         )
+        self._err = b""
         return self
 
     def alive(self):
         """常驻 worker 是否仍在运行。用于中途崩溃时回退到 gnome-screenshot。"""
         return self.proc is not None and self.proc.poll() is None
 
+    def error_text(self, wait=0.3):
+        """读取并返回 worker stderr（失败原因），供 live.log 诊断用。"""
+        if not self.proc or not self.proc.stderr:
+            return ""
+        try:
+            import selectors
+            sel = selectors.DefaultSelector()
+            sel.register(self.proc.stderr, selectors.EVENT_READ)
+            deadline = time.time() + wait
+            while time.time() < deadline:
+                events = sel.select(timeout=max(0, deadline - time.time()))
+                if not events:
+                    break
+                chunk = os.read(self.proc.stderr.fileno(), 8192)
+                if not chunk:
+                    break
+                self._err += chunk
+            sel.close()
+        except Exception:
+            pass
+        try:
+            text = self._err.decode("utf-8", "replace").strip()
+        except Exception:
+            text = ""
+        return text[-800:]
+
     def next_frame(self, timeout=1.0):
-        """返回 JPEG bytes；无帧返回 None。"""
+        """返回 (w, h, jpeg_bytes)；无帧返回 None。"""
         if not self.alive():
             return None
+        if self._pending is not None:
+            frame = self._pending
+            self._pending = None
+            return frame
         deadline = time.time() + timeout
         while time.time() < deadline:
-            if len(self._buf) >= 4:
-                size = struct.unpack("<I", self._buf[:4])[0]
-                if size <= 0 or size > 8 * 1024 * 1024:
+            if len(self._buf) >= 12:
+                w, h, size = struct.unpack("<III", self._buf[:12])
+                if w <= 0 or h <= 0 or w > 20000 or h > 20000 or size <= 0 or size > 8 * 1024 * 1024:
                     self._buf = b""
                     return None
-                if len(self._buf) >= 4 + size:
-                    jpeg = self._buf[4:4 + size]
-                    self._buf = self._buf[4 + size:]
-                    return jpeg
-            # 用 select 等待数据，避免阻塞读卡死 capture_loop
+                if len(self._buf) >= 12 + size:
+                    jpeg = self._buf[12:12 + size]
+                    self._buf = self._buf[12 + size:]
+                    return (w, h, jpeg)
             import selectors
             sel = selectors.DefaultSelector()
             sel.register(self.proc.stdout, selectors.EVENT_READ)
             ready = sel.select(timeout=max(0, deadline - time.time()))
             sel.close()
             if ready:
-                chunk = os.read(self.proc.stdout.fileno(), 256 * 1024)
+                chunk = os.read(self.proc.stdout.fileno(), 512 * 1024)
                 if chunk:
                     self._buf += chunk
                 else:
@@ -1858,39 +2164,133 @@ def _kill_stuck_screenshots(sess):
         return 0
 
 
-def _capture_file(sess, tool, target, timeout, allow_recover=True, prefix=None):
-    """执行一次 gnome-screenshot；超时/失败时清理卡死实例并重试一次。
+def _acquire_screenshot_lock(timeout=5.0):
+    """序列化所有 gnome-screenshot 调用，返回持锁的文件对象；超时返回 None。
 
-    正常路径与旧实现完全一致；仅在「超时」或「退出码非 0 / 没生成文件」时
-    才触发恢复，且最多重试一次，避免把偶发抖动放大成无限循环。
-    prefix 用于实时流给截图进程加 nice 降优先级。
+    gnome-screenshot 41 是单实例 GApplication：实时画面流和单次截图同时调用时，
+    请求会在常驻实例里互相干扰，目标文件可能还没写完（或写了一半）就被读取，
+    表现为 PIL 报 ``image file is truncated``。用一个跨进程文件锁把调用排队。
+    """
+    try:
+        ensure_state_dir()
+        fh = open(STATE_DIR / "screenshot.lock", "w")
+    except OSError:
+        return None
+    deadline = time.time() + max(0.0, timeout)
+    while True:
+        try:
+            fcntl.flock(fh.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+            return fh
+        except OSError:
+            if time.time() >= deadline:
+                try:
+                    fh.close()
+                except OSError:
+                    pass
+                return None
+            time.sleep(0.03)
+
+
+def _release_screenshot_lock(fh):
+    if not fh:
+        return
+    try:
+        fcntl.flock(fh.fileno(), fcntl.LOCK_UN)
+    except OSError:
+        pass
+    try:
+        fh.close()
+    except OSError:
+        pass
+
+
+def _image_file_complete(path):
+    """轻量校验截图文件已完整落盘：非空、魔数正确、结尾标记齐全。"""
+    try:
+        size = os.path.getsize(path)
+        if size <= 0:
+            return False
+        with open(path, "rb") as handle:
+            head = handle.read(8)
+            if head.startswith(b"\x89PNG"):
+                handle.seek(max(0, size - 16))
+                return b"IEND" in handle.read(16)
+            if head.startswith(b"\xff\xd8"):
+                handle.seek(max(0, size - 2))
+                return handle.read(2) == b"\xff\xd9"
+    except OSError:
+        return False
+    return False
+
+
+def _wait_screenshot_complete(path, timeout=2.0):
+    """等待截图写完。GApplication 服务可能在 CLI 返回 0 后仍在异步写盘。"""
+    deadline = time.time() + max(0.0, timeout)
+    while True:
+        if _image_file_complete(path):
+            return True
+        if time.time() >= deadline:
+            return False
+        time.sleep(0.04)
+
+
+def _capture_problem(res, target):
+    """返回截图问题描述；None 表示退出码为 0 且文件已完整写完。"""
+    if res.returncode != 0:
+        return "远端截图失败（退出码 %s）" % res.returncode
+    if not os.path.exists(target):
+        return "远端截图失败（退出码 0，未生成文件）"
+    if not _wait_screenshot_complete(target):
+        return "远端截图文件不完整（可能未写完）"
+    return None
+
+
+def _capture_file(sess, tool, target, timeout, allow_recover=True, prefix=None, lock_timeout=5.0):
+    """执行一次 gnome-screenshot；超时/失败/文件不完整时清理卡死实例并重试一次。
+
+    prefix 用于实时流给截图进程加 nice 降优先级；lock_timeout 控制等待其他
+    采集进程释放 gnome-screenshot 文件锁的时间（实时流传小值避免阻塞）。
     """
     base = list(prefix or []) + [tool, "-f", target]
-
+    lock = _acquire_screenshot_lock(lock_timeout)
+    if lock is None:
+        raise RuntimeError("远端截图通道忙，请稍后重试")
     try:
-        res = run_as_user(sess, base, timeout=timeout)
-    except subprocess.TimeoutExpired:
-        if not allow_recover:
-            raise RuntimeError("远端截图超时")
-        cleaned = _kill_stuck_screenshots(sess)
-        _append_log(LIVE_LOG, "capture timeout -> killed stuck gnome-screenshot=%s, retry once" % cleaned)
-        try:
-            res = run_as_user(sess, base, timeout=timeout)
-        except subprocess.TimeoutExpired:
-            raise RuntimeError("远端截图超时（已清理卡死的 gnome-screenshot 实例并重试，仍超时）")
-    if res.returncode != 0 or not os.path.exists(target):
-        # 退出码 0 却没有文件，往往正是请求转发给了失控的常驻实例
-        if not allow_recover:
-            detail = (res.stderr or res.stdout or "").strip()[:200]
-            raise RuntimeError("远端截图失败（退出码 %s）%s" % (res.returncode, ("：" + detail) if detail else ""))
-        cleaned = _kill_stuck_screenshots(sess)
-        _append_log(LIVE_LOG, "capture rc=%s file=%s -> killed stuck gnome-screenshot=%s, retry once" % (
-            res.returncode, os.path.exists(target), cleaned))
-        res = run_as_user(sess, base, timeout=timeout)
-        if res.returncode != 0 or not os.path.exists(target):
-            detail = (res.stderr or res.stdout or "").strip()[:200]
-            raise RuntimeError("远端截图失败（退出码 %s）%s" % (res.returncode, ("：" + detail) if detail else ""))
-    return res
+        last_problem = ""
+        for attempt in range(2):
+            try:
+                res = run_as_user(sess, base, timeout=timeout)
+            except subprocess.TimeoutExpired:
+                last_problem = "远端截图超时"
+                if not allow_recover:
+                    raise RuntimeError(last_problem)
+                if attempt == 1:
+                    raise RuntimeError("远端截图超时（已清理卡死的 gnome-screenshot 实例并重试，仍超时）")
+                cleaned = _kill_stuck_screenshots(sess)
+                _append_log(
+                    LIVE_LOG,
+                    "capture timeout -> killed stuck gnome-screenshot=%s, retry once" % cleaned,
+                )
+                continue
+            problem = _capture_problem(res, target)
+            if problem is None:
+                return res
+            last_problem = problem
+            if not allow_recover or attempt == 1:
+                detail = (res.stderr or res.stdout or "").strip()[:200]
+                raise RuntimeError(problem + (("：" + detail) if detail else ""))
+            try:
+                os.unlink(target)
+            except OSError:
+                pass
+            cleaned = _kill_stuck_screenshots(sess)
+            _append_log(
+                LIVE_LOG,
+                "capture %s -> killed stuck gnome-screenshot=%s, retry once" % (problem, cleaned),
+            )
+        raise RuntimeError(last_problem or "远端截图失败")
+    finally:
+        _release_screenshot_lock(lock)
 
 
 def capture_action(payload, sess):

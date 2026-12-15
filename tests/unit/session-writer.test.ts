@@ -69,3 +69,42 @@ test("session writer: rejects responses without a JSON object", async () => {
     /no JSON object/,
   );
 });
+
+test("json parser: 容忍代码围栏与前后说明文字，跳过干扰花括号", async () => {
+  const { parseJsonObject, tryParseJsonObject } = await import(
+    "../../packages/host/src/json.ts"
+  );
+  const parsed = parseJsonObject(
+    '说明：这里有个干扰 {不是 JSON}，真正结果是：\n```json\n{"currentTopic":"测试","items":[1,2]}\n```\n以上。',
+  );
+  assert.deepEqual(parsed, { currentTopic: "测试", items: [1, 2] });
+  assert.deepEqual(
+    parseJsonObject('前缀 {"a":"含 } 的字符串"} 后缀'),
+    { a: "含 } 的字符串" },
+  );
+  assert.deepEqual(tryParseJsonObject("完全不是 JSON"), null);
+  assert.deepEqual(tryParseJsonObject('{"a":1}'), { a: 1 });
+  assert.throws(() => parseJsonObject("not json at all"), /no JSON object/);
+  assert.throws(() => parseJsonObject('{"a":'), /invalid JSON/);
+});
+
+test("session writer: 容忍带说明文字与干扰花括号的模型输出", async () => {
+  const provider = new ScriptedWriter(
+    '下面是整理后的状态（注意 {不是json}）：\n' +
+      JSON.stringify({
+        currentTopic: "继续排查",
+        openCommitments: [],
+        constraints: [],
+        decisions: [],
+        pendingQuestions: [],
+        corrections: [],
+        nextAction: "重试",
+      }) +
+      "\n完成。",
+  );
+  const next = await updateSessionState(provider, "fake", null, [
+    { role: "user", content: "继续排查" },
+  ]);
+  assert.equal(next.currentTopic, "继续排查");
+  assert.equal(next.nextAction, "重试");
+});

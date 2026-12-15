@@ -3,6 +3,7 @@ import type { KnowledgeSearchResultView } from "@hl/protocol";
 import { redactSecrets } from "@hl/harness";
 import type { KnowledgeStore } from "./knowledge.ts";
 import { CONCRETE_ACTION, hasInstructionOverride } from "./learning-guard.ts";
+import { tryParseJsonObject } from "./json.ts";
 import type { PreferenceDraft } from "./learning-preferences.ts";
 import type { RuleDraft } from "./learning-rules.ts";
 import type {
@@ -133,19 +134,6 @@ function preferenceDrafts(value: unknown): PreferenceDraft[] {
     out.push({ kind: draft.kind, text });
   }
   return out;
-}
-
-function parseJsonObject(text: string): Record<string, unknown> | null {
-  const match = /\{[\s\S]*\}/.exec(text);
-  if (!match) return null;
-  try {
-    const parsed = JSON.parse(match[0]) as unknown;
-    return parsed && typeof parsed === "object" && !Array.isArray(parsed)
-      ? (parsed as Record<string, unknown>)
-      : null;
-  } catch {
-    return null;
-  }
 }
 
 function hasSections(body: string, sections: readonly string[]): boolean {
@@ -342,7 +330,7 @@ export async function reflectTrace(deps: ReflectDeps, trace: TurnTrace): Promise
       { role: "user", content: digest },
     ],
     tools: [],
-    maxTokens: 1_200,
+    maxTokens: 2_400,
     signal: deps.signal,
   })) {
     if (event.type === "text") text += event.delta;
@@ -352,7 +340,7 @@ export async function reflectTrace(deps: ReflectDeps, trace: TurnTrace): Promise
     }
   }
   const usage = { inputTokens, outputTokens };
-  const parsed = parseJsonObject(text);
+  const parsed = tryParseJsonObject(text);
   const written: ReflectWrite[] = [];
   const skipped: ReflectOutcome["skipped"] = [];
   const rules: RuleDraft[] = [];

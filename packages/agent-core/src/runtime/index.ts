@@ -49,6 +49,8 @@ export interface RuntimeOptions {
   maxSteps?: number;
   maxToolCalls?: number;
   maxContextChars?: number;
+  /** 发给模型的历史消息里最多保留最近多少张图片；更早的图片消息只留文字，避免每步重发全部截图（默认 2） */
+  maxRequestImages?: number;
   /** 超限时静默裁剪历史；宿主自己管理摘要压缩时应设为 false（默认 true） */
   trimHistory?: boolean;
   temperature?: number;
@@ -79,6 +81,7 @@ export class AgentRuntime {
   private readonly maxSteps: number;
   private readonly maxToolCalls: number;
   private maxContextChars: number;
+  private readonly maxRequestImages: number;
   private readonly trimEnabled: boolean;
   private readonly temperature: number | undefined;
   private readonly maxTokens: number | undefined;
@@ -122,6 +125,7 @@ export class AgentRuntime {
     this.maxSteps = options.maxSteps ?? 16;
     this.maxToolCalls = options.maxToolCalls ?? 32;
     this.maxContextChars = options.maxContextChars ?? 200_000;
+    this.maxRequestImages = Math.max(0, Math.floor(options.maxRequestImages ?? 2));
     this.trimEnabled = options.trimHistory ?? true;
     this.temperature = options.temperature;
     this.maxTokens = options.maxTokens;
@@ -614,7 +618,31 @@ export class AgentRuntime {
     }
     // 历史可能来自旧版本落盘数据：发出前兜底修复 tool_calls/tool 错位，
     // 保证上游看到的每一条 tool_call 都紧跟对应结果。
-    return normalizeToolMessageOrder(messages);
+    return normalizeToolMessageOrder(this.pruneHistoryImages(messages));
+  }
+
+  /** 只给模型保留最近若干张图片；更早的图片消息降级为文字，避免每步重复发送 base64 图片 */
+  private pruneHistoryImages(messages: Message[]): Message[] {
+    let kept = 0;
+    let pruned = false;
+    const result = [...messages];
+    for (let index = result.length - 1; index >= 0; index -= 1) {
+      const message = result[index];
+      if (!message?.images?.length) continue;
+      if (kept < this.maxRequestImages) {
+        kept += 1;
+        continue;
+      }
+      pruned = true;
+      const { images: _images, ...rest } = message;
+      result[index] = {
+        ...rest,
+        content: message.content.startsWith(IMAGE_TOOL_MESSAGE_PREFIX)
+          ? "[较早的工具图片已省略；如需再看请重新截图或用 image_view 查看已保存的路径]"
+          : message.content,
+      };
+    }
+    return pruned ? result : messages;
   }
 
   private trimHistory(): void {

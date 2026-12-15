@@ -168,16 +168,32 @@ test("remote linux: 截图超时清理卡死实例并只重试一次", () => {
   // 恢复只在失败时触发，且最多重试一次（两次失败即报错，不无限循环）
   const captureFn = functionSource(LINUX_HELPER_PY, "_capture_file");
   assert.match(captureFn, /killed stuck gnome-screenshot/);
-  // 首次 + 超时恢复 + 退出码恢复，三条路径；每条恢复路径只重试一次
-  const calls = captureFn.match(/run_as_user\(sess, base, timeout=timeout\)/g) || [];
-  assert.equal(calls.length, 3, "首次 + 两条恢复路径各重试一次");
+  // 首次 + 一条恢复路径，最多尝试两次
+  assert.match(captureFn, /for attempt in range\(2\):/);
+  assert.match(captureFn, /run_as_user\(sess, base, timeout=timeout\)/);
+  assert.match(captureFn, /_capture_problem\(res, target\)/);
+});
+
+test("remote linux: 截图文件完整校验与跨进程串行，避免读到半截 PNG", () => {
+  // gnome-screenshot 是单实例 GApplication，实时流和单次截图并发会互相干扰：
+  // 用跨进程文件锁串行，并校验 PNG IEND / JPEG EOI 标记后再返回。
+  assert.match(LINUX_HELPER_PY, /def _acquire_screenshot_lock/);
+  assert.match(LINUX_HELPER_PY, /fcntl\.flock\(fh\.fileno\(\), fcntl\.LOCK_EX \| fcntl\.LOCK_NB\)/);
+  assert.match(LINUX_HELPER_PY, /def _image_file_complete/);
+  assert.match(LINUX_HELPER_PY, /b"IEND" in handle\.read\(16\)/);
+  assert.match(LINUX_HELPER_PY, /远端截图文件不完整/);
+  assert.match(LINUX_HELPER_PY, /_wait_screenshot_complete\(target\)/);
+  // 实时流抢不到锁时跳过当帧，不要阻塞采帧主循环
+  const loop = functionSource(LINUX_HELPER_PY, "capture_loop");
+  assert.match(loop, /lock_timeout=0\.15/);
+  assert.match(loop, /截图通道忙/);
 });
 
 test("remote linux: 单次截图与实时流都走带恢复的采集通道", () => {
   assert.match(LINUX_HELPER_PY, /_capture_file\(sess, tool, target, timeout=20\)/);
   assert.match(
     LINUX_HELPER_PY,
-    /_capture_file\(sess, tool, tmp, timeout=15, prefix=prefix\)/,
+    /_capture_file\(\s*sess, tool, tmp, timeout=15, prefix=prefix, lock_timeout=0\.15\s*\)/,
   );
   // realtime 仍保留 nice 降优先级
   assert.match(LINUX_HELPER_PY, /prefix = \[nice, "-n", "10"\] if nice else \[\]/);
@@ -188,9 +204,9 @@ test("remote linux: 常驻 screencast 后端（Mutter ScreenCast + PipeWire）",
   assert.match(LINUX_HELPER_PY, /cmd == "_screencast-worker"/);
   assert.match(LINUX_HELPER_PY, /org\.gnome\.Mutter\.ScreenCast/);
   assert.match(LINUX_HELPER_PY, /pipewiresrc/);
-  // 帧格式与 _live 解码端一致：[uint32 长度][JPEG]
+  // 帧格式与 _live 解码端一致：[uint32 w][uint32 h][uint32 长度][JPEG]
   const worker = functionSource(LINUX_HELPER_PY, "_screencast_worker");
-  assert.match(worker, /struct\.pack\("<I", len\(data\)\)/);
+  assert.match(worker, /struct\.pack\("<III", w, h, len\(data\)\)/);
   // 通过 PipeWireStreamAdded 信号拿 node id
   assert.match(worker, /PipeWireStreamAdded/);
   // worker 以桌面用户会话环境运行（Gio.bus_get_sync SESSION）
@@ -200,19 +216,19 @@ test("remote linux: 常驻 screencast 后端（Mutter ScreenCast + PipeWire）",
 test("remote linux: 采集优先常驻后端，失败回退 gnome-screenshot", () => {
   // 主循环先尝试 screencast，拿到首帧才启用
   assert.match(LINUX_HELPER_PY, /ScreencastCapture\.available\(sess\)/);
-  assert.match(LINUX_HELPER_PY, /candidate\.next_frame\(timeout=2\.0\)/);
+  assert.match(LINUX_HELPER_PY, /candidate\.next_frame\(timeout=2\.5\)/);
   // 无首帧或异常都回退，且记录后端到日志
   assert.match(LINUX_HELPER_PY, /fallback to gnome-screenshot/);
   assert.match(LINUX_HELPER_PY, /state\["captureBackend"\]/);
   // 占空比钳制只在 gnome-screenshot 兜底路径生效
   const loop = functionSource(LINUX_HELPER_PY, "capture_loop");
-  assert.match(loop, /if screencast is None and cost > 0:/);
-  // 常驻后端读帧失败返回 None 不算错误（静止画面正常）
-  assert.match(loop, /if im is None:/);
+  assert.match(loop, /if cost > 0:/);
+  // 常驻后端无新帧（静止画面）直接跳过，不算错误
+  assert.match(loop, /if frame is None:/);
   // worker 中途崩溃要能自动降级，而不是静默卡死在无帧状态
   assert.match(loop, /if not screencast\.alive\(\):/);
-  assert.match(loop, /screencast worker died; fallback to gnome-screenshot/);
-  assert.match(loop, /nonlocal screencast/);
+  assert.match(loop, /worker died; fallback to gnome-screenshot/);
+  assert.match(LINUX_HELPER_PY, /nonlocal screencast/);
 });
 
 test("remote linux: screencast worker 的 stdout/stderr 资源安全释放", () => {

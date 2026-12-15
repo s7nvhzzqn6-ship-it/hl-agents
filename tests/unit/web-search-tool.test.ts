@@ -53,3 +53,58 @@ test("web_search: 无效参数直接拒绝", async () => {
   assert.equal(result.ok, false);
   assert.equal(result.error?.code, "INVALID_ARGS");
 });
+
+const BING_HTML = `<html><body><ol id="b_results">
+<li class="b_algo" data-id iid=SERP.1><h2><a href="https://www.example.com/api">Example &amp; API</a></h2>
+<div class="b_caption"><p>Bing <strong>snippet</strong> about the API</p></div></li>
+<li class="b_algo" data-id iid=SERP.2><h2><a href="https://www.example.org/guide">Another &amp; Guide</a></h2>
+<p>Second bing snippet</p></li>
+</ol></body></html>`;
+
+test("web_search: 默认优先 Bing 并解析结果", async () => {
+  const requests: string[] = [];
+  const tool = createWebSearchTool({
+    fetchImpl: async (input) => {
+      requests.push(String(input));
+      return new Response(BING_HTML, { status: 200, headers: { "content-type": "text/html" } });
+    },
+  });
+  const result = await tool.run({ query: "deepseek api", limit: 3 }, context());
+  assert.equal(result.ok, true);
+  assert.equal(requests.length, 1, "Bing 成功时不应再请求其他引擎");
+  assert.match(requests[0]!, /^https:\/\/cn\.bing\.com\/search\?q=deepseek\+api/);
+  assert.equal(result.meta?.engine, "bing");
+  assert.match(result.content, /Example & API/);
+  assert.match(result.content, /https:\/\/www\.example\.com\/api/);
+  assert.match(result.content, /Bing snippet about the API/);
+  assert.match(result.content, /Another & Guide/);
+  assert.equal(result.meta?.count, 2);
+});
+
+test("web_search: Bing 不可达时回退 DuckDuckGo", async () => {
+  const requests: string[] = [];
+  const tool = createWebSearchTool({
+    fetchImpl: async (input) => {
+      const url = String(input);
+      requests.push(url);
+      if (url.includes("bing.com")) throw new TypeError("fetch failed");
+      return new Response(HTML, { status: 200, headers: { "content-type": "text/html" } });
+    },
+  });
+  const result = await tool.run({ query: "openai api", limit: 2 }, context());
+  assert.equal(result.ok, true);
+  assert.equal(result.meta?.engine, "duckduckgo");
+  assert.equal(requests.length, 2);
+  assert.match(result.content, /Example & Docs/);
+});
+
+test("web_search: 所有引擎都失败时返回 WEB_SEARCH_FAILED", async () => {
+  const tool = createWebSearchTool({
+    fetchImpl: async () => {
+      throw new TypeError("fetch failed");
+    },
+  });
+  const result = await tool.run({ query: "openai api" }, context());
+  assert.equal(result.ok, false);
+  assert.equal(result.error?.code, "WEB_SEARCH_FAILED");
+});

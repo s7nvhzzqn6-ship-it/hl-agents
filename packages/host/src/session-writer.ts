@@ -52,7 +52,7 @@ export async function updateSessionState(
       { role: "user", content: prompt },
     ],
     tools: [],
-    maxTokens: 1200,
+    maxTokens: 2_400,
     signal,
   })) {
     if (event.type === "text") text += event.delta;

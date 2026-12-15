@@ -75,7 +75,7 @@ export interface HarnessOptions {
   vaultResolver?: VaultResolver;
   /** 测试/内网部署时允许 http_request 访问回环与私有地址 */
   allowHttpPrivate?: boolean;
-  /** SearXNG 兼容搜索端点；省略时用 DuckDuckGo HTML */
+  /** SearXNG 兼容搜索端点；省略时依次用 Bing HTML 与 DuckDuckGo HTML */
   webSearchBaseUrl?: string;
   /** 允许 SearXNG 端点使用内网地址 */
   webSearchAllowPrivate?: boolean;

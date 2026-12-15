@@ -4,6 +4,7 @@
 .hl/config.yml
 .hl/uploads/
 .hl/screenshots/
+.hl/test-live/
 .env.*
 !.env.example
 secrets/

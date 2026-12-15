@@ -502,3 +502,67 @@ test("runtime: 备用 key 也 401 时不死循环，正常上报错误", async (
   assert.ok(errors.length > 0, "两把 key 都失败应上报错误");
   assert.ok(primary.models.length <= 3 && fallbackKey.models.length <= 3, "不得死循环重试");
 });
+
+test("runtime: 历史图片只重发最近两张，更早的图片消息降级为文字", async () => {
+  class MultiImageProvider implements Provider {
+    readonly id = "multi-image";
+    requests: CompletionRequest[] = [];
+    async *complete(request: CompletionRequest): AsyncIterable<ProviderEvent> {
+      this.requests.push(request);
+      if (this.requests.length <= 3) {
+        yield {
+          type: "tool_call",
+          call: { id: `call-img-${this.requests.length}`, name: "image_view", arguments: "{}" },
+        };
+        yield { type: "done", stopReason: "tool_use" };
+        return;
+      }
+      yield { type: "text", delta: "完成" };
+      yield { type: "done", stopReason: "end" };
+    }
+  }
+  const provider = new MultiImageProvider();
+  const tools = new ToolRegistry();
+  let count = 0;
+  tools.register({
+    name: "image_view",
+    description: "view image",
+    inputSchema: { type: "object" },
+    risk: "read",
+    idempotent: true,
+    async run() {
+      count += 1;
+      return {
+        ok: true,
+        content: `image ${count}`,
+        images: [{ url: `data:image/png;base64,AAAA${count}`, detail: "auto" }],
+      };
+    },
+  });
+  const runtime = new AgentRuntime({
+    provider,
+    model: "primary",
+    tools,
+    systemPrompt: "test",
+    workspace: os.tmpdir(),
+    maxSteps: 5,
+  });
+  for await (const _event of runtime.run("连看三张图", new AbortController().signal)) {
+    // consume
+  }
+  const last = provider.requests[3]!;
+  const withImages = last.messages.filter(
+    (message) => message.role === "user" && Boolean(message.images?.length),
+  );
+  assert.equal(withImages.length, 2, "只应保留最近两张图片");
+  const stripped = last.messages.find(
+    (message) =>
+      message.role === "user" && message.content.includes("较早的工具图片已省略"),
+  );
+  assert.ok(stripped, "更早的图片消息应降级为文字占位");
+  assert.equal("images" in (stripped ?? {}), false);
+  assert.equal(
+    runtime.snapshotMessages().some((message) => Boolean(message.images?.length)),
+    false,
+  );
+});

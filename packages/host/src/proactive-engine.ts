@@ -3,6 +3,7 @@ import type { HostEvent } from "@hl/protocol";
 import type { UsageStore } from "./usage.ts";
 import type { ConnectorCallInput } from "./connector-library.ts";
 import { hasInstructionOverride, clipText } from "./learning-guard.ts";
+import { tryParseJsonObject } from "./json.ts";
 import type { KnowledgeStore } from "./knowledge.ts";
 import { listTraces, type LearningStore } from "./learning.ts";
 import type { LearningRuleStore } from "./learning-rules.ts";
@@ -86,19 +87,6 @@ const SYSTEM_PROMPT = [
   "8. 上下文维护规则：只有信号明确给出上下文占用/压缩状态时才输出 context；占用不高或没必要就整个省略 context。suggestCompact 只是建议，主环有冷却护栏，不必强调。promote 写具体的要点而不是泛泛的提醒。",
   "9. context 与 suggestions 互不影响：没有用户建议时照常输出 suggestions 空数组，context 该有还是可以有。",
 ].join("\n");
-
-function parseJsonObject(text: string): Record<string, unknown> | null {
-  const match = /\{[\s\S]*\}/.exec(text);
-  if (!match) return null;
-  try {
-    const parsed = JSON.parse(match[0]) as unknown;
-    return parsed && typeof parsed === "object" && !Array.isArray(parsed)
-      ? (parsed as Record<string, unknown>)
-      : null;
-  } catch {
-    return null;
-  }
-}
 
 /**
  * 跨 Bot 观察：只读取其他 Bot 的近期事项与收件箱，筛出与当前 Bot 相关的线索。
@@ -376,7 +364,7 @@ export async function thinkProactively(
       outputTokens += usage?.outputTokens ?? 0;
     }
   }
-  const parsed = parseJsonObject(text);
+  const parsed = tryParseJsonObject(text);
   // context 可独立解析，不依赖 suggestions 字段是否存在。
   const contextPlan = parsed ? contextPlanFrom(parsed.context) : null;
   const drafts = parsed && Array.isArray(parsed.suggestions)
