@@ -1100,7 +1100,7 @@ function TurnBlockView({
   const failed = turn.status === "failed" || turn.status === "aborted" || turn.status === "interrupted";
   const streaming = active || turn.status === "running";
   const duration = turnDurationText(turn);
-  const usageText = turnUsageText(turn);
+  const metaText = turnMetaText(turn);
   const name = botName ?? "hl";
   const replyName = turn.forwardedTo ? (forwardedName ?? turn.forwardedTo) : name;
   // 自动通知与定时任务用独立紧凑卡片：不展示整段任务提示词、空用户气泡与「执行详情」。
@@ -1127,6 +1127,7 @@ function TurnBlockView({
               <span className="font-medium text-zinc-700">{turn.taskName}</span>
             ) : null}
             <span>{formatClock(turn.startedAt)}</span>
+            {duration ? <span>· 耗时 {duration}</span> : null}
             {turn.status !== "running" && turn.status !== "done" ? (
               <span className={failed ? "text-rose-600" : "text-zinc-500"}>
                 {failed ? errorLabel(turn.errorCode ?? turn.status) : turn.status}
@@ -1407,9 +1408,9 @@ function TurnBlockView({
             </div>
           ) : null}
 
-          {usageText ? (
-            <div className="mt-2 text-[11.5px] leading-5 text-zinc-400" aria-label="本轮用量">
-              {usageText}
+          {metaText ? (
+            <div className="mt-2 text-[11.5px] leading-5 text-zinc-400" aria-label="本轮耗时与用量">
+              {metaText}
             </div>
           ) : null}
 
@@ -1655,6 +1656,20 @@ function turnUsageText(turn: TurnView): string | null {
         : `费用约 ${turn.cost.toFixed(4)}`,
   );
   return `本轮 ${parts.join(" · ")}`;
+}
+
+/**
+ * 回复底部脚注：把本轮耗时放在最前面，用户一眼能看到这次任务花了多久；
+ * 后面再附 token / 缓存 / 费用信息。
+ */
+function turnMetaText(turn: TurnView): string | null {
+  const duration = turnDurationText(turn);
+  const usage = turnUsageText(turn);
+  if (!duration && !usage) return null;
+  if (duration && usage) {
+    return `本轮耗时 ${duration} · ${usage.replace(/^本轮\s*/, "")}`;
+  }
+  return duration ? `本轮耗时 ${duration}` : usage;
 }
 
 /** 弹窗通用行为：锁定页面滚动、Esc 关闭、打开时聚焦、关闭后恢复焦点 */

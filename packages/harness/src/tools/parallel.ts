@@ -25,7 +25,8 @@ export function createParallelTool(options: {
     parallelSafe: false,
     description:
       "PTC 风格并行工具调用：一次提交多个彼此独立的工具调用，运行时并发执行并汇总结果。" +
-      "适合同时探测多个 URL、抓取多个页面、读取多个文件或查询多个系统；" +
+      "检索资料、对比多个来源、抓取多个页面、读取多个文件时优先用本工具：把本轮所有独立查询一次性提交" +
+      "（例如一次提交 4 个 bash 查询不同主题），不要分成多轮逐个调用；" +
       "有依赖关系的步骤不要放进来，子调用不能再是 parallel，最多 8 个。" +
       "如果模型可以在同一条消息里直接发多个 tool_call，也可以直接发，运行时会同样并发执行。",
     inputSchema: {
@@ -33,7 +34,7 @@ export function createParallelTool(options: {
       properties: {
         calls: {
           type: "array",
-          description: "互不依赖的子调用列表（最多 8 个）",
+          description: "互不依赖的子调用列表（最多 8 个）；检索/抓取类任务请一次提交同一批的全部查询",
           items: {
             type: "object",
             properties: {
