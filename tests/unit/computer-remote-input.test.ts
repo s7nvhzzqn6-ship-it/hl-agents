@@ -145,6 +145,20 @@ test("remote linux: 输入服务超时收紧，卡住时不拖死接管通道", 
   assert.match(LINUX_HELPER_PY, /def _input_send\(command, timeout=2\.0\):/);
 });
 
+test("remote linux: move 走无锁快速路径，打字时鼠标不被阻塞", () => {
+  // move 无状态、不与键盘序列保序：serve 里必须绕过 exec_lock 直接处理
+  assert.match(LINUX_HELPER_PY, /def position_fast\(x, y\):/);
+  const serve = functionSource(LINUX_HELPER_PY, "_inputserver_main");
+  assert.match(
+    serve,
+    /if cmd\.get\("type"\) in \("move", "absmove"\):[\s\S]*?position_fast\(/,
+  );
+  assert.match(LINUX_HELPER_PY, /position_fast\(cmd\.get\("x", 0\), cmd\.get\("y", 0\)\)/);
+  // 按键保持 / 字符间隔压缩到够用的最小值，避免慢命令长时间持锁
+  assert.match(LINUX_HELPER_PY, /KEY_HOLD_MS = 4/);
+  assert.match(LINUX_HELPER_PY, /KEY_GAP_MS = 3/);
+});
+
 test("remote linux: 截图超时清理卡死实例并只重试一次", () => {
   // 清理必须用 -x 精确匹配进程名；-f 会连执行 pkill 的 shell 一起杀掉
   assert.match(LINUX_HELPER_PY, /\[pkill, "-x", "gnome-screenshot"\]/);

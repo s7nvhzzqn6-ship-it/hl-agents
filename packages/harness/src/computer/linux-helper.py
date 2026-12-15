@@ -438,9 +438,11 @@ LIVE_LOG = STATE_DIR / "live.log"
 POINTER_STEP = 2
 # 单次移动的像素上限，避免异常坐标把指针甩出屏幕
 POINTER_MAX_DELTA = 8192
-# 敲击的按下保持时间与字符间隔（毫秒）
-KEY_HOLD_MS = 15
-KEY_GAP_MS = 12
+# 敲击的按下保持时间与字符间隔（毫秒）。
+# 每个 key_event 都带 SYN，内核/X11 无需长 hold 即可识别；过长会让整串输入
+# 在持锁状态下耗时数百毫秒，边打字边移动鼠标时明显卡顿。压缩到够用的最小值。
+KEY_HOLD_MS = 4
+KEY_GAP_MS = 3
 # 采集占空比上限：截图再慢也不能把 CPU 抢光，否则输入延迟会被拖垮
 CAPTURE_DUTY = 0.55
 
@@ -703,6 +705,34 @@ def _inputserver_main():
         _save_cursor_throttled(x, y)
         return mode
 
+    def position_fast(x, y):
+        """无锁快速定位，专供高频 move 使用。
+
+        move 是无状态的（只把指针放到绝对坐标，不依赖上一次位置），因此不与键盘
+        序列保序，也不需要 exec_lock。这样即便 text/keys 等慢命令持锁 sleep，
+        鼠标移动依然畅通——这是接管手感不再卡顿的关键。
+        """
+        x = int(x)
+        y = int(y)
+        abs_dev = devices["abs"]
+        size = screen["size"]
+        if abs_dev is not None and size and size[0] > 1 and size[1] > 1:
+            try:
+                ax = max(0, min(32767, int(round(x * 32767.0 / max(1, size[0] - 1)))))
+                ay = max(0, min(32767, int(round(y * 32767.0 / max(1, size[1] - 1)))))
+                abs_dev.emit(EV_ABS, ABS_X, ax)
+                abs_dev.emit(EV_ABS, ABS_Y, ay)
+                abs_dev.syn()
+            except OSError as exc:
+                _append_log(INPUT_LOG, "abs pointer failed (fast): %s" % exc)
+                devices["abs"] = None
+                return
+        # GIL 下字典的单次赋值是原子的；move 之间覆盖写无需加锁
+        pointer["pos"] = [x, y]
+        pointer["known"] = True
+        pointer["mode"] = "abs" if devices["abs"] is not None else pointer.get("mode", "rel")
+        _save_cursor_throttled(x, y)
+
     def handle_command(cmd):
         typ = cmd.get("type")
         if typ == "screen":
@@ -713,8 +743,8 @@ def _inputserver_main():
                 _append_log(INPUT_LOG, "screen geometry %sx%s" % (width, height))
             return {"ok": True, "screen": screen["size"]}
         if typ in ("move", "absmove"):
-            mode = position(cmd.get("x", 0), cmd.get("y", 0))
-            return {"ok": True, "cursor": list(pointer["pos"]), "mode": mode}
+            position_fast(cmd.get("x", 0), cmd.get("y", 0))
+            return {"ok": True, "cursor": list(pointer["pos"]), "mode": pointer.get("mode", "rel")}
         if typ in ("down", "up", "button"):
             button = cmd.get("button") or "left"
             action = cmd.get("action") or ("down" if typ == "down" else "up")
@@ -728,7 +758,7 @@ def _inputserver_main():
             if cmd.get("x") is not None and cmd.get("y") is not None:
                 position(cmd.get("x"), cmd.get("y"))
             mouse.key_event(button_code(button), True)
-            time.sleep(0.04)
+            time.sleep(0.02)
             mouse.key_event(button_code(button), False)
             return {"ok": True, "button": button, "cursor": list(pointer["pos"])}
         if typ == "scroll":
@@ -741,7 +771,7 @@ def _inputserver_main():
             for _ in range(clicks):
                 mouse.emit(EV_REL, axis, sign)
                 mouse.syn()
-                time.sleep(0.01)
+                time.sleep(0.005)
             return {"ok": True, "cursor": list(pointer["pos"])}
         if typ in ("keydown", "keyup"):
             codes_in = [int(value) for value in cmd.get("codes") or []]
@@ -793,9 +823,15 @@ def _inputserver_main():
             if not raw.strip():
                 return
             cmd = json.loads(raw.split(b"\n", 1)[0].decode("utf-8"))
-            # 串行执行保序，但处理本身已是亚毫秒级，不会再出现「一条慢指令堵住全部」
-            with exec_lock:
-                response = handle_command(cmd)
+            # move 是无状态高频操作，走无锁快速路径：即便 text/keys 等慢命令正持锁
+            # sleep，鼠标移动也不会被阻塞（接管卡顿的根因就在这里）。
+            if cmd.get("type") in ("move", "absmove"):
+                position_fast(cmd.get("x", 0), cmd.get("y", 0))
+                response = {"ok": True, "cursor": list(pointer["pos"]), "mode": pointer.get("mode", "rel")}
+            else:
+                # 其它命令（按键序列 / 点击 / 滚动）需串行保序，持锁执行
+                with exec_lock:
+                    response = handle_command(cmd)
         except Exception as exc:
             response = {"ok": False, "error": str(exc)}
         try:
