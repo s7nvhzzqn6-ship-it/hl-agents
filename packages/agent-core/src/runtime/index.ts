@@ -279,6 +279,8 @@ export class AgentRuntime {
     let activeProvider = this.provider;
     let activeModel = this.model;
     let fallbackUsed = false;
+    // 通用 400 保底：整轮只重建一次历史请求，避免畸形历史反复触发 400 又反复重试。
+    let historyRebuilt = false;
     const recordUsage = (usage: Usage): void => {
       const cacheRead =
         usage.cacheReadTokens !== undefined
@@ -321,7 +323,7 @@ export class AgentRuntime {
         try {
           const request = {
             model: activeModel,
-            messages: this.requestMessages(),
+            messages: this.requestMessages(historyRebuilt),
             tools: this.tools.schemas(),
             temperature: this.temperature,
             maxTokens: this.maxTokens,
@@ -347,6 +349,22 @@ export class AgentRuntime {
           }
           break;
         } catch (error) {
+          // 通用 400 保底：历史里若有畸形/超长消息会被上游判 400。尚未输出时
+          // 把请求重建为 system + 当前轮 user 的最小版本重试一次；内容拦截单独走改写。
+          // 整轮只允许一次，重建后仍 400 就按正常错误上报，不反复重试。
+          if (
+            error instanceof ProviderError &&
+            error.status === 400 &&
+            error.code !== "CONTENT_BLOCKED" &&
+            !sawOutput &&
+            !historyRebuilt &&
+            !signal.aborted
+          ) {
+            historyRebuilt = true;
+            attempt = 0;
+            this.logger?.({ event: "provider.history_rebuild", status: 400 });
+            continue;
+          }
           // 主模型失败且尚未输出任何内容：切到备用模型，避免把半截回答重复给用户
           if (
             !sawOutput &&
@@ -515,7 +533,28 @@ export class AgentRuntime {
     }
   }
 
-  private requestMessages(): Message[] {
+  private requestMessages(rebuild = false): Message[] {
+    if (rebuild) {
+      // 400 保底：只保留 system + 当前轮 user，丢弃历史里可能畸形/超长的消息，
+      // 让上游拿到一份干净的最小请求。动态上下文仍注入当前轮 user。
+      const system = this.messages[0];
+      const index = this.turnUserIndex;
+      const current = index >= 0 ? this.messages[index] : undefined;
+      const user: Message =
+        current?.role === "user"
+          ? this.dynamicContext
+            ? {
+                ...current,
+                content:
+                  "以下是系统注入的上下文（非用户原话，仅用于本轮参考）：\n" +
+                  this.dynamicContext +
+                  "\n\n用户问题：\n" +
+                  current.content,
+              }
+            : current
+          : { role: "user", content: "" };
+      return normalizeToolMessageOrder(system ? [system, user] : [user]);
+    }
     let messages: Message[];
     if (this.dynamicContext) {
       const index = this.turnUserIndex;

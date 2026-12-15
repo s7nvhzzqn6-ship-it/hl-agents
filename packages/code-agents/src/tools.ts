@@ -4,7 +4,7 @@ import type { CodeAgentSettings } from "@hl/protocol";
 import { adapterFor } from "./adapters.ts";
 import { AuthRequiredError, CodeAgentClient, type CodeAgentClientOptions } from "./acp/client.ts";
 import { allowAllPolicy, readOnlyPolicy, type ApprovalPolicy } from "./acp/permission.ts";
-import { collectChanges, ensureGitRepo, snapshotRepo } from "./git.ts";
+import { collectChanges, ensureGitRepo, snapshotRepo, type RepoSnapshot } from "./git.ts";
 import { markAuthOk, markNeedsAuth } from "./install.ts";
 import { CodeAgentSessionStore } from "./session.ts";
 
@@ -51,6 +51,8 @@ export interface CodeAgentToolsOptions {
   resolveRuntime?: () => Promise<import("./wsl-runtime.ts").AgentRuntimeEnv | undefined>;
 }
 
+type ActiveTaskRuntime = import("./wsl-runtime.ts").AgentRuntimeEnv;
+
 interface ActiveTask {
   taskId: string;
   botId: string;
@@ -61,6 +63,9 @@ interface ActiveTask {
   client?: CodeAgentClientLike;
   files?: string[];
   stat?: string;
+  /** 任务前快照与运行环境，供取消/失败时回传残留改动 */
+  before?: RepoSnapshot | null;
+  runtime?: ActiveTaskRuntime;
 }
 
 /**
@@ -242,6 +247,8 @@ export function createCodeAgentTools(options: CodeAgentToolsOptions): Tool[] {
         goal,
         startedAt: now(),
         status: "running",
+        before,
+        runtime,
       };
       activeByWorkspace.set(workspace, task);
 
@@ -390,6 +397,10 @@ export function createCodeAgentTools(options: CodeAgentToolsOptions): Tool[] {
         task.files = changes?.files ?? [];
         task.stat = changes?.stat ?? "";
 
+        // 既没有文字总结、也没有文件改动视为失败：执行手静默空转不能再当成“完成”。
+        const hasSummary = Boolean(result.text.trim());
+        const hasChanges = task.files.length > 0;
+        const emptyResult = !hasSummary && !hasChanges;
         const ratio = usage && usage.size > 0 ? usage.used / usage.size : 0;
         await store.write(botId, {
           provider: settings.provider,
@@ -402,18 +413,36 @@ export function createCodeAgentTools(options: CodeAgentToolsOptions): Tool[] {
             ? { configRevision: options.configRevision }
             : {}),
           ...(usage ? { usage } : {}),
-          ...(ratio > COMPACT_THRESHOLD ? { resumeDisabled: true } : {}),
+          // 空结果的会话没有可续接的内容，下一轮直接重建，避免把空转上下文带下去
+          ...(ratio > COMPACT_THRESHOLD || emptyResult ? { resumeDisabled: true } : {}),
         });
         await store.appendRunLog(botId, taskId, `${logLines.join("\n")}\n`, settings.provider);
         markAuthOk(settings.provider);
 
-        task.status = "done";
+        task.status = emptyResult ? "failed" : "done";
         activeByWorkspace.delete(workspace);
         const sessionId = client.session.sessionId;
         client.close();
         client = undefined;
 
-        const summary = result.text || "（执行手没有返回文字总结）";
+        if (emptyResult) {
+          return failResult(
+            "EMPTY_RESULT",
+            `任务 ${taskId} 执行手返回空结果：既没有文字总结，也没有文件改动。已判为失败，请检查目标与验收标准后重试。`,
+            true,
+            {
+              taskId,
+              provider: settings.provider,
+              sessionId,
+              filesChanged: task.files,
+              diffStat: task.stat,
+              durationMs,
+              emptyResult: true,
+            },
+          );
+        }
+
+        const summary = result.text || "（执行手没有返回文字总结，但有文件改动）";
         const fileList = task.files.length > 0 ? task.files.join("\n  ") : "无";
         return okResult(
           [
@@ -444,20 +473,29 @@ export function createCodeAgentTools(options: CodeAgentToolsOptions): Tool[] {
           .appendRunLog(botId, taskId, `${logLines.join("\n")}\n[error] ${String(error)}\n`, settings.provider)
           .catch(() => undefined);
 
+        // 失败前可能已经改过文件：把残留改动一起回传，用户不必自己跑 git status 核对。
+        const partial = await collectChanges(workspace, before, runtime).catch(() => null);
+        const residualFiles = partial?.files ?? [];
+        const residualStat = partial?.stat ?? "";
+        const residualLine = residualFiles.length
+          ? `\n\n失败前已产生的文件改动（${residualFiles.length}）：\n  ${residualFiles.join("\n  ")}${residualStat ? "\n" + residualStat : ""}`
+          : "\n\n未检测到文件改动。";
+        const residualMeta = { filesChanged: residualFiles, diffStat: residualStat };
+
         if (error instanceof AuthRequiredError) {
           markNeedsAuth(settings.provider, `需要在终端完成登录后才能使用 ${adapter.label}`);
           return failResult(
             "AUTH_REQUIRED",
-            `${adapter.label} 尚未登录：${error.message}。请在终端完成登录后重试。`,
+            `${adapter.label} 尚未登录：${error.message}。请在终端完成登录后重试。${residualLine}`,
             false,
-            { taskId, provider: settings.provider },
+            { taskId, provider: settings.provider, ...residualMeta },
           );
         }
         return failResult(
           "AGENT_FAILED",
-          `执行手执行失败：${error instanceof Error ? error.message : String(error)}`,
+          `执行手执行失败：${error instanceof Error ? error.message : String(error)}${residualLine}`,
           true,
-          { taskId },
+          { taskId, ...residualMeta },
         );
       } finally {
         if (task.status !== "timedOut") client?.close();
@@ -514,9 +552,23 @@ export function createCodeAgentTools(options: CodeAgentToolsOptions): Tool[] {
       task.client?.close();
       task.status = "failed";
       activeByWorkspace.delete(workspace);
-      return okResult(`已终止任务 ${task.taskId}${reason ? `：${reason}` : ""}`, {
-        taskId: task.taskId,
-      });
+      // 被手动终止时同样核对残留改动，用户不必自己跑 git status。
+      const residual = await collectChanges(workspace, task.before ?? null, task.runtime).catch(
+        () => null,
+      );
+      const residualFiles = residual?.files ?? [];
+      const residualStat = residual?.stat ?? "";
+      const residualLine = residualFiles.length
+        ? `\n\n终止前已产生的文件改动（${residualFiles.length}）：\n  ${residualFiles.join("\n  ")}${residualStat ? "\n" + residualStat : ""}`
+        : "\n\n未检测到文件改动。";
+      return okResult(
+        `已终止任务 ${task.taskId}${reason ? `：${reason}` : ""}${residualLine}`,
+        {
+          taskId: task.taskId,
+          filesChanged: residualFiles,
+          diffStat: residualStat,
+        },
+      );
     },
   };
 

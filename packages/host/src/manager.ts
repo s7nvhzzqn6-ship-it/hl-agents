@@ -2298,6 +2298,20 @@ export class BotManager {
    * 目标 Turn 终态后统一回填来源对话：@ 提及写回发起时留下的影子 Turn，
    * bot_delegate 新建一条结果 Turn；文件、上下文、落盘与通知共用同一套。
    */
+  /**
+   * 失败/中止轮次主动核对工作区残留改动。只返回改动路径，只读 git 查询，
+   * 出错一律当作没有改动，绝不影响失败处理主流程。
+   */
+  async residualFilesOf(botId: string): Promise<string[]> {
+    try {
+      const status = await this.workspaceGitStatus(botId);
+      if (!status.available) return [];
+      return status.changes.map((entry) => entry.path);
+    } catch {
+      return [];
+    }
+  }
+
   /** 目标 Turn 结束后回填。登记留在 forward/start，完成逻辑在 delegation-backfill。 */
   private async completeDelegationBackfill(targetTurn: TurnView): Promise<void> {
     const ctx: BackfillCtx = {

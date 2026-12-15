@@ -394,3 +394,47 @@ test("runtime: 中断后恢复上下文会丢弃上一轮挂起的后台注入",
     "恢复上下文后，上一轮挂起的注入不得串到新一轮",
   );
 });
+
+class BadRequestThenOkProvider implements Provider {
+  readonly id = "bad-request-then-ok";
+  readonly messageCounts: number[] = [];
+  async *complete(request?: CompletionRequest): AsyncIterable<ProviderEvent> {
+    const messages = request?.messages ?? [];
+    this.messageCounts.push(messages.length);
+    // 历史里消息偏多时判 400；重建后只剩 system + 当前 user 则成功。
+    if (messages.length > 2) {
+      throw new ProviderError("bad request", 400, false);
+    }
+    yield { type: "text", delta: "rebuilt-ok" };
+    yield { type: "done", stopReason: "end" };
+  }
+}
+
+test("runtime: 通用 400 重建历史后重试一次", async () => {
+  const provider = new BadRequestThenOkProvider();
+  const runtime = new AgentRuntime({
+    provider,
+    model: "primary",
+    tools: new ToolRegistry(),
+    systemPrompt: "test",
+    workspace: os.tmpdir(),
+    maxSteps: 2,
+  });
+  // 注入畸形历史：重建应把它丢掉，只保留 system + 当前轮 user。
+  runtime.restoreMessages([
+    { role: "user", content: "旧问题" },
+    { role: "assistant", content: "旧回答" },
+    { role: "user", content: "另一轮" },
+    { role: "assistant", content: "另一回答" },
+  ]);
+  const texts: string[] = [];
+  const errors: string[] = [];
+  for await (const event of runtime.run("当前问题", new AbortController().signal)) {
+    if (event.type === "text") texts.push(event.delta);
+    if (event.type === "error") errors.push(event.code ?? "error");
+  }
+  assert.equal(errors.length, 0, "重建后应成功，不应上报错误");
+  assert.ok(texts.includes("rebuilt-ok"), "应输出重建后重试的文本");
+  assert.equal(provider.messageCounts.length, 2, "第一次 400，第二次重建后成功");
+  assert.equal(provider.messageCounts[1], 2, "重建请求只剩 system + 当前 user");
+});

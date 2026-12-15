@@ -68,10 +68,10 @@ export function createDelegationBackfill(): DelegationBackfillBook {
     if (pending.timer) clearTimeout(pending.timer);
     if (pending.edge) ctx.activeDelegations.delete(pending.edge);
 
-    const done = targetTurn.status === "done";
+    const rawDone = targetTurn.status === "done";
     const reply = (targetTurn.assistant?.content ?? "").trim();
     const now = Date.now();
-    const files = done
+    const files = rawDone
       ? await ctx.collectDelegationFiles(pending.targetId, targetTurn)
       : [];
     if (files.length > 0) {
@@ -79,8 +79,19 @@ export function createDelegationBackfill(): DelegationBackfillBook {
       const targetState = ctx.states.get(pending.targetId);
       if (targetState) await ctx.saveNow(targetState);
     }
+    // 空结果兜底：目标 Turn 报完成但既没有文字结论、也没有文件改动，
+    // 不能算委派成功（执行手静默空转的表现），明确判为失败并上报。
+    const emptyResult = rawDone && !reply && files.length === 0;
+    const done = rawDone && !emptyResult;
+    const errorCode = emptyResult ? "EMPTY_RESULT" : targetTurn.errorCode;
     // 直接展示目标 Bot 的完整回复；只有对方没给下载链接时才补文件清单。
-    const base = reply || (done ? "（已完成，但没有文字结论）" : "");
+    const base =
+      reply ||
+      (emptyResult
+        ? "执行手返回空结果：既没有文字总结，也没有文件改动。"
+        : rawDone
+          ? "（已完成，但没有文字结论）"
+          : "");
     const needsLinks = done && !ctx.linkedWorkspacePaths(base).length && files.length > 0;
     const summary = needsLinks ? base + ctx.turnFilesNote(files) : base;
     const content = done
@@ -88,7 +99,7 @@ export function createDelegationBackfill(): DelegationBackfillBook {
       : "【" +
         pending.targetName +
         " 委派失败" +
-        (targetTurn.errorCode ? "（" + targetTurn.errorCode + "）" : "") +
+        (errorCode ? "（" + errorCode + "）" : "") +
         "】" +
         (summary ? "\n" + summary : "");
     const status: TurnView["status"] = done
@@ -140,7 +151,7 @@ export function createDelegationBackfill(): DelegationBackfillBook {
         shadow.assistant.content = content;
         shadow.assistant.deliveryStatus = done ? "delivered" : "failed";
       }
-      if (targetTurn.errorCode) shadow.errorCode = targetTurn.errorCode;
+      if (errorCode) shadow.errorCode = errorCode;
       if (targetTurn.retryable !== undefined) shadow.retryable = targetTurn.retryable;
       turn = shadow;
     } else {
@@ -152,7 +163,7 @@ export function createDelegationBackfill(): DelegationBackfillBook {
         startedAt: pending.startedAt,
         endedAt: targetTurn.endedAt ?? now,
         forwardedTo: pending.targetId,
-        ...(targetTurn.errorCode ? { errorCode: targetTurn.errorCode } : {}),
+        ...(errorCode ? { errorCode } : {}),
         user: {
           id: "msg-" + randomUUID(),
           role: "user",
@@ -183,7 +194,7 @@ export function createDelegationBackfill(): DelegationBackfillBook {
     from.record.updatedAt = new Date().toISOString();
 
     // 写回来源上下文，用户追问时来源 Bot 才能引用这次委托结果。
-    const noteText = summary || targetTurn.errorCode || "无结果";
+    const noteText = summary || errorCode || "无结果";
     const noteFiles = ctx.linkedWorkspacePaths(noteText).length > 0 ? "" : ctx.turnFilesNote(files);
     const note: Message = {
       role: "user",

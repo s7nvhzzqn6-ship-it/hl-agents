@@ -108,6 +108,8 @@ interface Ctx {
   scheduleConsolidation(state: ConversationState): void;
   enqueueConsolidation(state: ConversationState, turn: TurnView): Promise<void>;
   completeDelegationBackfill(turn: TurnView): Promise<void>;
+  /** 失败时列出工作区当前改动路径，供用户核对残留产物 */
+  residualFilesOf(botId: string): Promise<string[]>;
   afterTurnMemory(state: ConversationState, turn: TurnView): Promise<void>;
   enqueueReflect(state: ConversationState, trace: TurnTrace): Promise<void>;
   broadcastHost(event: HostEvent): void;
@@ -129,11 +131,22 @@ export function userFacingError(code: string, message: string): string {
 }
 
 /** 失败轮次的工具摘要：只保留次数和最后一步，避免把 33 条记录全量塞回上下文 */
+function residualChangesLine(files: string[]): string {
+  if (files.length === 0) return "已自动核对工作区：本轮未留下文件改动。";
+  const shown = files.slice(0, 40).map((file) => `  ${file}`);
+  const more = files.length > shown.length ? `\n  …另有 ${files.length - shown.length} 个文件` : "";
+  return (
+    `已自动核对工作区，本轮留下的文件改动（${files.length}）：\n${shown.join("\n")}${more}\n` +
+    "这些文件是本轮残留，不要当成别人创建的；继续前请确认是否保留或回滚。"
+  );
+}
+
 function failureContextNote(
   turn: TurnView,
   code: string,
   message: string,
   aborted: boolean,
+  residualFiles: string[],
 ): string {
   const counts = new Map<string, number>();
   for (const tool of turn.tools) {
@@ -148,7 +161,7 @@ function failureContextNote(
     `[上一轮未完成] ${aborted ? "已中止" : "失败"}：${code}（${message}）`,
     toolLine ? `已执行工具：${toolLine}` : "",
     last ? `最后一步：${last.name} ${(last.summary ?? "").slice(0, 200)}` : "",
-    "本轮的工作区改动可能仍然存在；继续前先用 git status / ls 核对，不要假设这些文件是其他人创建的。",
+    residualChangesLine(residualFiles),
   ];
   return lines.filter(Boolean).join("\n");
 }
@@ -344,13 +357,16 @@ async function failTurn(
   // 上一轮尝试过什么、工作区里可能留下了哪些产物。否则 Bot 会重复探索，
   // 甚至把上一轮自己写的文件当成别人创建的。
   const partial = turn.assistant?.content?.trim() ?? "";
+  // 失败/中止后主动核对工作区残留改动，用户不必自己 ls / git status。
+  // 这是只读 git 查询，失败就当没有改动，绝不让核对逻辑影响失败处理主流程。
+  const residualFiles = await ctx.residualFilesOf(turn.botId).catch(() => []);
   // 内容审核拦截时，命中的关键词必须从历史里抹掉：失败轮会保留原话，
   // 下一轮整包重发会再次触发同一个 400，用户不改写就永久卡死。
   const scrub =
     code === "CONTENT_BLOCKED" && blockedKeyword
       ? (text: string) => redactKeyword(text, blockedKeyword)
       : (text: string) => text;
-  const note = scrub(failureContextNote(turn, code, safeMessage, aborted));
+  const note = scrub(failureContextNote(turn, code, safeMessage, aborted, residualFiles));
   const rawUserText = turn.user.content.trim()
     ? turn.user.content
     : turn.user.attachments?.length
@@ -376,7 +392,7 @@ async function failTurn(
   // 上游原始错误不进对话正文，只留在日志和上面的历史摘要里供排查。
   if (!partial && turn.assistant) {
     const shown = userFacingError(code, safeMessage);
-    turn.assistant.content =
+    const base =
       code === "CONTENT_BLOCKED"
         ? `本轮未完成：${shown}\n\n${
             blockedKeyword
@@ -384,6 +400,9 @@ async function failTurn(
               : "已移除本轮原话；若后续仍被拦截，请新开一个会话。"
           }`
         : `本轮未完成：${shown}`;
+    // 内容拦截场景下残留文件本来就不该出现，避免把敏感路径显示给用户
+    turn.assistant.content =
+      code === "CONTENT_BLOCKED" ? base : `${base}\n\n${residualChangesLine(residualFiles)}`;
   }
   state.record.messages = keptMessages;
   state.runtime.restoreMessages(keptMessages);

@@ -306,6 +306,7 @@ export const ERROR_LABELS: Record<string, string> = {
   HTTP_STATUS: "网络请求失败",
   HTTP_REDIRECT: "请求被重定向",
   EMPTY_OUTPUT: "没有输出",
+  EMPTY_RESULT: "执行手空转（无总结无改动）",
   // 工具 / 协作
   DELEGATE_FAILED: "委派失败",
   NOTIFY_FAILED: "通知发送失败",

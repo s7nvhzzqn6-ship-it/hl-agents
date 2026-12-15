@@ -162,6 +162,111 @@ test("code agents: code_task 成功时返回摘要与改动文件", async () => 
   }
 });
 
+test("code agents: 空返回（无总结无改动）判为失败", async () => {
+  const workspace = await makeRepo();
+  const dataRoot = await mkdtemp(path.join(os.tmpdir(), "hl-code-store-"));
+  resetCodeAgentLocks();
+  try {
+    const store = new CodeAgentSessionStore(dataRoot);
+    const tools = createCodeAgentTools({
+      botId: "dev",
+      workspace,
+      settings: { provider: "pi", permission: "workspace-write" },
+      store,
+      onCreateClient: async () => stubClient(async () => ""),
+    });
+    const result = await toolNamed(tools, "code_task").run(
+      { goal: "查询", acceptance: "有结论" },
+      context(workspace),
+    );
+    assert.equal(result.ok, false);
+    assert.equal(result.error?.code, "EMPTY_RESULT");
+    assert.match(result.content, /判为失败/);
+    assert.equal(result.meta?.emptyResult, true);
+    const stored = await store.read("dev");
+    assert.equal(stored?.resumeDisabled, true, "空转会话不应续聊");
+  } finally {
+    resetCodeAgentLocks();
+    await rm(workspace, { recursive: true, force: true });
+    await rm(dataRoot, { recursive: true, force: true });
+  }
+});
+
+test("code agents: 异常失败时回传失败前的残留改动", async () => {
+  const workspace = await makeRepo();
+  const dataRoot = await mkdtemp(path.join(os.tmpdir(), "hl-code-store-"));
+  resetCodeAgentLocks();
+  try {
+    const store = new CodeAgentSessionStore(dataRoot);
+    const tools = createCodeAgentTools({
+      botId: "dev",
+      workspace,
+      settings: { provider: "pi", permission: "workspace-write" },
+      store,
+      onCreateClient: async () =>
+        stubClient(async () => {
+          await writeFile(path.join(workspace, "partial.txt"), "partial\n", "utf8");
+          throw new Error("boom");
+        }),
+    });
+    const result = await toolNamed(tools, "code_task").run(
+      { goal: "写文件", acceptance: "partial.txt 存在" },
+      context(workspace),
+    );
+    assert.equal(result.ok, false);
+    assert.equal(result.error?.code, "AGENT_FAILED");
+    assert.deepEqual(result.meta?.filesChanged, ["partial.txt"]);
+    assert.match(result.content, /失败前已产生的文件改动/);
+    assert.match(result.content, /partial\.txt/);
+  } finally {
+    resetCodeAgentLocks();
+    await rm(workspace, { recursive: true, force: true });
+    await rm(dataRoot, { recursive: true, force: true });
+  }
+});
+
+test("code agents: 取消任务时回传残留改动", async () => {
+  const workspace = await makeRepo();
+  const dataRoot = await mkdtemp(path.join(os.tmpdir(), "hl-code-store-"));
+  resetCodeAgentLocks();
+  try {
+    const store = new CodeAgentSessionStore(dataRoot);
+    let started: () => void = () => undefined;
+    const startedPromise = new Promise<void>((resolve) => {
+      started = resolve;
+    });
+    const tools = createCodeAgentTools({
+      botId: "dev",
+      workspace,
+      settings: { provider: "pi", permission: "workspace-write" },
+      store,
+      onCreateClient: async () => ({
+        session: { sessionId: "session-1" },
+        // 写入一个文件后挂起，模拟被取消时已有的残留产物
+        prompt: async () => {
+          await writeFile(path.join(workspace, "half.txt"), "half\n", "utf8");
+          started();
+          return new Promise(() => undefined);
+        },
+        cancel: async () => undefined,
+        close: () => undefined,
+      }),
+    });
+    const ctx = context(workspace);
+    const running = toolNamed(tools, "code_task").run({ goal: "写", acceptance: "有文件" }, ctx);
+    await startedPromise;
+    const canceled = await toolNamed(tools, "code_cancel").run({}, ctx);
+    await running.catch(() => undefined);
+    assert.equal(canceled.ok, true);
+    assert.deepEqual(canceled.meta?.filesChanged, ["half.txt"]);
+    assert.match(canceled.content, /终止前已产生的文件改动/);
+  } finally {
+    resetCodeAgentLocks();
+    await rm(workspace, { recursive: true, force: true });
+    await rm(dataRoot, { recursive: true, force: true });
+  }
+});
+
 test("code agents: 同一 workspace 并发派活返回 BUSY", async () => {
   const workspace = await makeRepo();
   const dataRoot = await mkdtemp(path.join(os.tmpdir(), "hl-code-busy-"));
