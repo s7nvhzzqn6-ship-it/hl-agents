@@ -675,6 +675,7 @@ export const api = {
       codeAgentCapabilities?: BotSettingsView["codeAgentCapabilities"];
       codeAgentCapabilitiesWsl?: BotSettingsView["codeAgentCapabilitiesWsl"];
       codeAgentCapabilitiesRemote?: BotSettingsView["codeAgentCapabilitiesRemote"];
+      autoOpenRemoteDesktop?: boolean;
     },
   ): Promise<BotSettingsView> =>
     request<BotSettingsView>(botPath(botId) + "/settings", {

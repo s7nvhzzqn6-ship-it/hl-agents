@@ -9,7 +9,7 @@ import type {
   TurnChangeView,
   TurnView,
 } from "@hl/protocol";
-import { errorLabelOf } from "@hl/protocol";
+import { errorLabelOf, finalizePlan } from "@hl/protocol";
 import { redactKeyword, redactSecrets } from "@hl/harness";
 import { messagesChars } from "../compact.ts";
 import type { RetrievalCache } from "../context-cache.ts";
@@ -761,6 +761,8 @@ export const turnRunner = {
                 ? usage.cacheReadTokens / usage.inputTokens
                 : 0,
           });
+          const finishedPlan = finalizePlan(turn.plan);
+          if (finishedPlan) turn.plan = finishedPlan;
           state.record.messages = state.runtime.snapshotMessages();
           this.retrievalCache.invalidate();
           // 在线只落待整合队列；提升事实与情景写入交给空闲 Worker
@@ -812,6 +814,7 @@ export const turnRunner = {
             type: "turn.end",
             turnId: turn.id,
             status: "done",
+            plan: turn.plan,
             usage,
             cost: turn.cost,
             seq,

@@ -6,6 +6,7 @@ import {
   PLAN_MAX_STEPS,
   PLAN_MAX_STEP_CHARS,
   PLAN_TOOL_NAME,
+  finalizePlan,
   normalizePlan,
   summarizePlanArgs,
 } from "@hl/protocol";
@@ -95,4 +96,18 @@ test("summarizePlanArgs: 宿主与客户端共用同一摘要规则", () => {
   assert.equal(summarizePlanArgs(PLAN_TOOL_NAME, args), "1/2 完成 · 进行中：乙");
   assert.equal(summarizePlanArgs("read", args), undefined);
   assert.equal(summarizePlanArgs(PLAN_TOOL_NAME, "not json"), undefined);
+});
+
+test("finalizePlan: 轮次结束时把未更新的步骤统一收尾", () => {
+  const plan = {
+    steps: [
+      { text: "甲", status: "done" as const },
+      { text: "乙", status: "in_progress" as const },
+      { text: "丙", status: "pending" as const },
+    ],
+  };
+  const finished = finalizePlan(plan)!;
+  assert.deepEqual(finished.steps.map((step) => step.status), ["done", "done", "done"]);
+  assert.equal(finalizePlan({ steps: [{ text: "甲", status: "done" }] }), undefined);
+  assert.equal(finalizePlan(undefined), undefined);
 });

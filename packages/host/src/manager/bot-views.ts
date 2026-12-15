@@ -242,6 +242,7 @@ export const botViews = {
             }
           : undefined,
         lastActiveAt: state.record.updatedAt,
+        autoOpenRemoteDesktop: state.profile.autoOpenRemoteDesktop ?? false,
       });
     }
     summaries.sort((a, b) =>
@@ -458,6 +459,7 @@ export const botViews = {
       codeAgentCapabilities: state.profile.codeAgentCapabilities ?? {},
       codeAgentCapabilitiesWsl: state.profile.codeAgentCapabilitiesWsl ?? {},
       codeAgentCapabilitiesRemote: state.profile.codeAgentCapabilitiesRemote ?? {},
+      autoOpenRemoteDesktop: state.profile.autoOpenRemoteDesktop ?? false,
       codeAgentWorkspaceReady: existsSync(
         path.join(
           runtimeWorkspace(state.profile.workspace, state.profile.workspaceEnv ?? "windows"),

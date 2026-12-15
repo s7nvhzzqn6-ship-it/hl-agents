@@ -331,6 +331,7 @@ export function BotSettingsDialog({
     codeAgentCapabilities?: BotSettingsView["codeAgentCapabilities"];
     codeAgentCapabilitiesWsl?: BotSettingsView["codeAgentCapabilitiesWsl"];
     codeAgentCapabilitiesRemote?: BotSettingsView["codeAgentCapabilitiesRemote"];
+    autoOpenRemoteDesktop?: boolean;
   }): Promise<void> {
     if (saving) return;
     setSaving(true);
@@ -1062,6 +1063,23 @@ export function BotSettingsDialog({
                   <span className="shrink-0 text-[11.5px] text-zinc-500">0–200</span>
                 </div>
               </label>
+            </div>
+          </section>
+
+          <section className="rounded-2xl bg-black/[0.04] p-4">
+            <div className="flex items-center justify-between gap-4">
+              <div className="min-w-0">
+                <div className="text-[11.5px] font-medium text-zinc-500">电脑操作</div>
+                <p className="mt-1 text-[12px] leading-4 text-zinc-500">
+                  该 Bot 使用电脑操作（截图、点击等）时，自动在工作区弹出远程桌面画面供实时观看。只读观看，不会代替你接管键鼠。
+                </p>
+              </div>
+              <Toggle
+                checked={view?.autoOpenRemoteDesktop ?? false}
+                disabled={saving || !view}
+                label="自动弹出远程桌面"
+                onChange={(next) => void patch({ autoOpenRemoteDesktop: next })}
+              />
             </div>
           </section>
 

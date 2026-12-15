@@ -217,7 +217,7 @@ test("web: update_plan progress is stored on the turn", async () => {
     assert.deepEqual(turn?.plan, {
       steps: [
         { text: "读取文件", status: "done" },
-        { text: "写报告", status: "in_progress" },
+        { text: "写报告", status: "done" },
       ],
     });
   } finally {

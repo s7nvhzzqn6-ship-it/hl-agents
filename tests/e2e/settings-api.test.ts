@@ -157,6 +157,7 @@ test("settings api: Bot 设置校验、过滤无效工具并持久化", async ()
     const baseline = await call(h.server, h.cookie, url);
     assert.equal(baseline.status, 200);
     const before = baseline.json as BotSettingsView;
+    assert.equal(before.autoOpenRemoteDesktop, false, "默认不自动弹出远程桌面");
     const toolNames = before.availableTools.map((tool) => tool.name);
     assert.ok(toolNames.includes("read"));
     assert.ok(toolNames.includes("write"));
@@ -169,6 +170,7 @@ test("settings api: Bot 设置校验、过滤无效工具并持久化", async ()
       { maxSteps: 1.5 },
       { maxToolCalls: -1 },
       { reasoningEffort: "max" },
+      { autoOpenRemoteDesktop: "yes" },
       { enabledTools: "read" },
       { enabledSkills: "demo" },
       { name: "   " },
@@ -194,6 +196,7 @@ test("settings api: Bot 设置校验、过滤无效工具并持久化", async ()
       maxToolCalls: 9,
       contextChars: 100_000,
       reasoningEffort: "high",
+      autoOpenRemoteDesktop: true,
       enabledTools: ["read", "write", "no-such-tool"],
     });
     assert.equal(updated.status, 200);
@@ -204,14 +207,16 @@ test("settings api: Bot 设置校验、过滤无效工具并持久化", async ()
     assert.equal(view.maxToolCalls, 9);
     assert.equal(view.contextChars, 100_000);
     assert.equal(view.reasoningEffort, "high");
+    assert.equal(view.autoOpenRemoteDesktop, true);
     assert.deepEqual([...view.enabledTools].sort(), ["read", "write"]);
     assert.ok(view.groups.includes("研发"));
 
     const persisted = JSON.parse(
       await readFile(path.join(h.dataDir, "bots", "main", "settings.json"), "utf8"),
-    ) as { name?: string; maxSteps?: number; enabledTools?: string[] };
+    ) as { name?: string; maxSteps?: number; enabledTools?: string[]; autoOpenRemoteDesktop?: boolean };
     assert.equal(persisted.name, "测试助手");
     assert.equal(persisted.maxSteps, 7);
+    assert.equal(persisted.autoOpenRemoteDesktop, true, "开关需持久化到 settings.json");
     assert.deepEqual([...(persisted.enabledTools ?? [])].sort(), ["read", "write"]);
 
     assert.equal((await call(h.server, h.cookie, "/api/bots/nope/settings")).status, 404);

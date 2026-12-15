@@ -89,6 +89,8 @@ export interface BotSummary {
   currentActivity?: CurrentActivity;
   budgetUsage?: Usage;
   lastActiveAt: string;
+  /** 调用 computer_* 时是否自动弹出远程桌面画面（只读观看） */
+  autoOpenRemoteDesktop?: boolean;
 }
 
 export interface BotDetail extends BotSummary {
@@ -227,6 +229,16 @@ export function normalizePlan(value: unknown): PlanView | undefined {
     });
   }
   return steps.length > 0 ? { steps } : undefined;
+}
+
+/**
+ * 轮次正常结束时把尚未确认的步骤统一收尾，避免界面长期停在 0/N。
+ * 没有变化时返回 undefined，调用方据此跳过赋值与广播。
+ */
+export function finalizePlan(plan: PlanView | undefined): PlanView | undefined {
+  if (!plan) return undefined;
+  if (plan.steps.every((step) => step.status === "done")) return undefined;
+  return { steps: plan.steps.map((step) => ({ text: step.text, status: "done" as const })) };
 }
 
 /**
@@ -1219,6 +1231,8 @@ export interface BotSettingsView {
   workspaceConnectionId?: string;
   /** workspace 是否已由 git 管理（挂载时会自动 init，仅用于展示） */
   codeAgentWorkspaceReady: boolean;
+  /** 调用 computer_* 时是否自动弹出远程桌面画面（只读观看，不接管） */
+  autoOpenRemoteDesktop: boolean;
 }
 
 export type CodeAgentProvider = "pi" | "codebuddy" | "claude" | "codex";
@@ -1456,6 +1470,8 @@ export type ServerEvent =
       type: "turn.end";
       turnId: string;
       status: TurnStatus;
+      /** 轮次结束时收尾后的计划快照；旧客户端忽略 */
+      plan?: PlanView;
       usage?: Usage;
       cost?: number | null;
       errorCode?: string;

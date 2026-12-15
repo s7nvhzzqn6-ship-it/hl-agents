@@ -1751,6 +1751,7 @@ async function routeApi(
             codeAgentCapabilities: body.codeAgentCapabilities,
             codeAgentCapabilitiesWsl: body.codeAgentCapabilitiesWsl,
             codeAgentCapabilitiesRemote: body.codeAgentCapabilitiesRemote,
+            autoOpenRemoteDesktop: body.autoOpenRemoteDesktop,
           }),
         );
         return;

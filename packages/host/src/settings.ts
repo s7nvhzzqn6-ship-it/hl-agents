@@ -169,6 +169,8 @@ export interface BotSettings {
   skillDirsRemote?: string[];
   /** remote 环境下每个执行手的能力白名单 */
   codeAgentCapabilitiesRemote?: Partial<Record<CodeAgentProvider, CodeAgentCapabilitySettings>>;
+  /** 调用 computer_* 工具时是否在前端自动弹出远程桌面画面（只读观看，不接管） */
+  autoOpenRemoteDesktop?: boolean;
 }
 
 export const MAX_STEPS_LIMIT = 999;
@@ -758,6 +760,10 @@ export class BotSettingsStore {
         codeAgentCapabilitiesRemote:
           normalizeCodeAgentCapabilities(parsed.codeAgentCapabilitiesRemote) ??
           fallback.codeAgentCapabilitiesRemote,
+        autoOpenRemoteDesktop:
+          typeof parsed.autoOpenRemoteDesktop === "boolean"
+            ? parsed.autoOpenRemoteDesktop
+            : (fallback.autoOpenRemoteDesktop ?? false),
       };
     } catch {
       return { ...fallback, schemaVersion: 1 };

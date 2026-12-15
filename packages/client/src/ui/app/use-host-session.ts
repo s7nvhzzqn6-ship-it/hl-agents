@@ -20,6 +20,7 @@ export function useHostSession({
   setScheduledVersion,
   setWorkflowsVersion,
   setProactiveVersion,
+  onComputerTool,
 }: {
   botId: string;
   botIdRef: { current: string };
@@ -33,6 +34,8 @@ export function useHostSession({
   setScheduledVersion: (value: number | ((current: number) => number)) => void;
   setWorkflowsVersion: (value: number | ((current: number) => number)) => void;
   setProactiveVersion: (value: number | ((current: number) => number)) => void;
+  /** Bot 调用 computer_* 工具时触发（带 botId），供前端决定是否自动弹出远程桌面 */
+  onComputerTool?: (botId: string) => void;
 }) {
   const [snapshot, setSnapshot] = useState<ConversationSnapshot | null>(null);
   const [activeTurns, setActiveTurns] = useState<TurnView[]>([]);
@@ -69,6 +72,9 @@ export function useHostSession({
   const pendingRef = useRef<PendingSend | null>(null);
   const lastSeqRef = useRef(0);
   const epochRef = useRef("");
+  /** 用 ref 保存回调，避免回调身份变化触发 SSE 重连 */
+  const onComputerToolRef = useRef(onComputerTool);
+  onComputerToolRef.current = onComputerTool;
   /** 逐字事件按帧合并，避免每个 delta 都重解析 Markdown 造成闪烁 */
   const runBatchRef = useRef<{ text: Map<string, string>; thinking: Map<string, string> }>({
     text: new Map(),
@@ -494,6 +500,13 @@ export function useHostSession({
         }
         // 工具事件必须按事件顺序落地，先把尚未刷出的文字合并进去。
         flushRunBatch();
+        // Bot 开始电脑操作时通知外层（是否弹出远程桌面由 per-bot 配置决定）。
+        if (
+          event.event.type === "tool_call" &&
+          event.event.call.name.startsWith("computer_")
+        ) {
+          onComputerToolRef.current?.(botId);
+        }
         setActiveTurns((current) =>
           current.map((turn) => (turn.id === event.turnId ? applyRun(turn, event.event) : turn)),
         );
@@ -545,6 +558,7 @@ export function useHostSession({
               ? {
                   ...turn,
                   status: event.status,
+                  plan: event.plan ?? turn.plan,
                   queued: false,
                   endedAt: Date.now(),
                   usage: event.usage,

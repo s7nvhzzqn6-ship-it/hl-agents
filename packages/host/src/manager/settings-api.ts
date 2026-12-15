@@ -382,6 +382,7 @@ export const settingsApi = {
       codeAgentCapabilities?: unknown;
       codeAgentCapabilitiesWsl?: unknown;
       codeAgentCapabilitiesRemote?: unknown;
+      autoOpenRemoteDesktop?: unknown;
     },
   ): Promise<BotSettingsView> {
     const state = await this.ensureState(botId);
@@ -475,6 +476,12 @@ export const settingsApi = {
       }
       limitsChanged = limitsChanged || input.reasoningEffort !== profile.reasoningEffort;
       profile.reasoningEffort = input.reasoningEffort;
+    }
+    if (input.autoOpenRemoteDesktop !== undefined) {
+      if (typeof input.autoOpenRemoteDesktop !== "boolean") {
+        throw new HttpError(422, "INVALID_INPUT", "autoOpenRemoteDesktop must be a boolean");
+      }
+      profile.autoOpenRemoteDesktop = input.autoOpenRemoteDesktop;
     }
     if (input.maxSteps !== undefined) {
       if (

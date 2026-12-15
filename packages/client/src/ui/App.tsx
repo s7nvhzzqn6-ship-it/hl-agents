@@ -134,10 +134,12 @@ export function App() {
   const responsiveCollapsedRef = useRef<"workspace" | "browser" | null>(null);
   const wasNarrowRef = useRef(window.innerWidth < 1100);
   const workspaceTabSeq = useRef(1);
+  const botsRef = useRef(bots);
   workspaceTabsRef.current = workspaceTabs;
   activeWorkspaceTabRef.current = activeWorkspaceTabId;
   workspaceOpenRef.current = workspaceOpen;
   browserOpenRef.current = browserOpen;
+  botsRef.current = bots;
 
   function closeWorkspacePanel(): void {
     responsiveCollapsedRef.current = null;
@@ -181,6 +183,33 @@ export function App() {
     ]);
     setActiveWorkspaceTabId(id);
   }, []);
+
+  /** Bot 操作电脑时自动弹出工作区的“远程桌面”标签（只读观看，不接管）。 */
+  const showWorkspaceDesktop = useCallback(() => {
+    const existing = workspaceTabsRef.current.find((tab) => tab.kind === "desktop");
+    if (existing) {
+      setActiveWorkspaceTabId(existing.id);
+      return;
+    }
+    workspaceTabSeq.current += 1;
+    const id = `desktop-${workspaceTabSeq.current}`;
+    setWorkspaceTabs((current) => [
+      ...current,
+      { id, kind: "desktop" as const, title: "远程桌面" },
+    ]);
+    setActiveWorkspaceTabId(id);
+  }, []);
+
+  /** 收到 computer_* tool_call：仅当该 Bot 开启了自动弹出时才打开桌面画面。 */
+  const handleComputerTool = useCallback((toolBotId: string) => {
+    if (!botsRef.current.find((bot) => bot.id === toolBotId)?.autoOpenRemoteDesktop) return;
+    setBrowserOpen(false);
+    setArtifactWindowOpen(false);
+    responsiveCollapsedRef.current = null;
+    setWorkspaceMode(true);
+    setWorkspaceOpen(true);
+    showWorkspaceDesktop();
+  }, [showWorkspaceDesktop]);
 
   useEffect(() => {
     const active = workspaceTabs.find((tab) => tab.id === activeWorkspaceTabId);
@@ -340,6 +369,7 @@ export function App() {
     setScheduledVersion,
     setWorkflowsVersion,
     setProactiveVersion,
+    onComputerTool: handleComputerTool,
   });
 
   useEffect(() => {

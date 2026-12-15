@@ -57,7 +57,11 @@ function formatPlan(steps: PlanStep[]): string {
   const lines = steps.map(
     (step, index) => marker(step.status) + " " + (index + 1) + ". " + step.text,
   );
-  return "计划（" + done + "/" + steps.length + " 完成）：\n" + lines.join("\n");
+  const reminder =
+    done === steps.length
+      ? ""
+      : "\n提醒：推进每一步时再次调用 update_plan 更新状态，最终回复前把已完成步骤标为 done。";
+  return "计划（" + done + "/" + steps.length + " 完成）：\n" + lines.join("\n") + reminder;
 }
 
 /**
@@ -70,6 +74,9 @@ export function createPlanTool(): Tool {
     description:
       "Create or replace the step checklist for the current task. " +
       "Pass the full list every time (it overwrites the previous plan), with each step marked pending, in_progress or done. " +
+      "Call this tool AGAIN whenever a step starts or finishes: mark the step in_progress before working on it, " +
+      "then mark it done and advance the next step immediately after finishing. " +
+      "Never create a plan once and leave it stale; before the final reply all finished steps must be done. " +
       "At most one step may be in_progress. Use it for multi-step work so the user can follow progress; " +
       "keep 3-7 steps (at most " + PLAN_MAX_STEPS + "). Skip it for one-step tasks.",
     risk: "read",

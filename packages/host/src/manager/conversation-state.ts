@@ -168,6 +168,7 @@ async function loadConversationState(ctx: ConversationCtx, botId: string): Promi
       maxToolCalls: ctx.defaults.maxToolCalls,
       contextChars: ctx.maxContextChars,
       reasoningEffort: "auto",
+      autoOpenRemoteDesktop: false,
     });
     await ctx.loadIdentity(botId);
     await ctx.memory.ensure(botId).catch(() => undefined);
