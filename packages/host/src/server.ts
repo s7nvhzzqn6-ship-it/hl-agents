@@ -1408,6 +1408,12 @@ async function routeApi(
       });
       return;
     }
+    if (source === "tool") {
+      sendJson(res, 200, {
+        outputs: await ctx.manager.recentToolOutputs(botId ?? "main", limit),
+      });
+      return;
+    }
     sendJson(res, 200, {
       entries: await ctx.manager.diagnostics.recentLogs({
         limit,

@@ -88,6 +88,17 @@ test("host_logs reads per-turn metrics without exposing other bots", async () =>
         diagnostics: store,
         codeAgentRuns: async () => [],
         codeAgentRunLog: async () => null,
+        recentToolOutputs: async () => [
+          {
+            turnId: "turn-main",
+            callId: "call-1",
+            name: "bash",
+            state: "error",
+            summary: "npm test",
+            at: now,
+            output: "CI failed at 95dbc27",
+          },
+        ],
       } as never,
       "main",
     );
@@ -99,6 +110,12 @@ test("host_logs reads per-turn metrics without exposing other bots", async () =>
     assert.equal(turns.length, 1);
     assert.equal(turns[0]?.turnId, "turn-main");
     assert.equal(turns[0]?.cacheHitRatio, 0.7);
+
+    const toolResult = await logs.run({ source: "tool", limit: 5 }, toolContext);
+    assert.equal(toolResult.ok, true);
+    const outputs = JSON.parse(toolResult.content) as Array<Record<string, unknown>>;
+    assert.equal(outputs[0]?.name, "bash");
+    assert.match(String(outputs[0]?.output), /CI failed/);
   } finally {
     await rm(root, { recursive: true, force: true });
   }

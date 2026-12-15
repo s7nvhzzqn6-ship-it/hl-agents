@@ -761,6 +761,13 @@ export const turnRunner = {
                 ? usage.cacheReadTokens / usage.inputTokens
                 : 0,
           });
+          // 先把 diff 算完再标 done：标 done 到 flush 挂起 runtime 之间不能再有 await，
+          // 否则快照轮询会看到「已完成但还没换 runtime」的中间态。
+          const workspaceBaseline = await workspaceBaselinePromise;
+          const changes = await this.workspaceChangesSince(turn.botId, workspaceBaseline).catch(
+            () => undefined,
+          );
+          if (changes) turn.changes = changes;
           state.record.messages = state.runtime.snapshotMessages();
           this.retrievalCache.invalidate();
           // 在线只落待整合队列；提升事实与情景写入交给空闲 Worker
@@ -778,11 +785,6 @@ export const turnRunner = {
                 pricing: this.pricingOfModel(state.profile.model),
               })
             : undefined;
-          const workspaceBaseline = await workspaceBaselinePromise;
-          const changes = await this.workspaceChangesSince(turn.botId, workspaceBaseline).catch(
-            () => undefined,
-          );
-          if (changes) turn.changes = changes;
           state.record.status = state.queuedTurns.length > 0 ? "running" : "idle";
           state.record.updatedAt = new Date().toISOString();
           state.record.clientTurns[turn.clientTurnId] = { turnId: turn.id, status: "done" };

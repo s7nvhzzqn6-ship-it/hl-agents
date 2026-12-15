@@ -9,6 +9,20 @@ interface Ctx {
     provider?: string,
   ): Promise<Array<{ taskId: string; updatedAt: number; bytes: number; provider?: CodeAgentProvider }>>;
   codeAgentRunLog(botId: string, taskId: string): Promise<string | null>;
+  recentToolOutputs(
+    botId: string,
+    limit?: number,
+  ): Promise<
+    Array<{
+      turnId: string;
+      callId: string;
+      name: string;
+      state: string;
+      summary: string;
+      at: number;
+      output: string;
+    }>
+  >;
 }
 
 const MAX_CHARS = 40_000;
@@ -38,7 +52,8 @@ export const diagnosticsTools = {
           "Read local runtime logs for troubleshooting. source=host returns host JSONL logs " +
           "(filter by event / sinceMinutes / botId); source=turn returns per-turn token and cache metrics; " +
           "source=error returns structured error counts and recent errors; source=code returns the coding " +
-          "agent run log. Use this instead of asking someone else to fetch logs.",
+          "agent run log; source=tool returns raw output of recent tool calls (bash / CI / tests). " +
+          "Use this instead of asking someone else to fetch logs.",
         risk: "read",
         idempotent: true,
         inputSchema: {
@@ -46,8 +61,8 @@ export const diagnosticsTools = {
           properties: {
             source: {
               type: "string",
-              enum: ["host", "turn", "error", "code"],
-              description: "host logs, per-turn metrics, error stats, or coding-agent run log",
+              enum: ["host", "turn", "error", "code", "tool"],
+              description: "host logs, per-turn metrics, error stats, coding-agent run log, or tool output",
             },
             limit: { type: "number", description: "1..500, default 50" },
             sinceMinutes: { type: "number", description: "only entries from the last N minutes" },
@@ -70,7 +85,10 @@ export const diagnosticsTools = {
               botId?: unknown;
             };
             const source =
-              input.source === "turn" || input.source === "error" || input.source === "code"
+              input.source === "turn" ||
+              input.source === "error" ||
+              input.source === "code" ||
+              input.source === "tool"
                 ? input.source
                 : "host";
             const targetBot =
@@ -137,6 +155,12 @@ export const diagnosticsTools = {
                 content:
                   "taskId=" + taskId + "\n" + result.text + (result.truncated ? "" : ""),
               };
+            }
+
+            if (source === "tool") {
+              const outputs = await this.recentToolOutputs(targetBot, limit);
+              const result = clamp(JSON.stringify(outputs, null, 2));
+              return { ok: true, content: result.text };
             }
 
             const entries = await this.diagnostics.recentLogs({

@@ -486,6 +486,25 @@ export const api = {
             ...(options.taskId ? { taskId: options.taskId } : {}),
           }).toString(),
       ),
+    toolOutputs: (options: { botId?: string; limit?: number } = {}): Promise<{
+      outputs: Array<{
+        turnId: string;
+        callId: string;
+        name: string;
+        state: string;
+        summary: string;
+        at: number;
+        output: string;
+      }>;
+    }> =>
+      request(
+        "/api/diagnostics?" +
+          new URLSearchParams({
+            source: "tool",
+            limit: String(options.limit ?? 20),
+            ...(options.botId ? { botId: options.botId } : {}),
+          }).toString(),
+      ),
   },
   /** 列出指定目录下的子目录，供 Web 端目录选择弹窗使用 */
   directories: (

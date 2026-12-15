@@ -2394,6 +2394,57 @@ export class BotManager {
     }
   }
 
+  /**
+   * 最近有落盘输出的工具结果（bash、CI 命令、测试等）。
+   * 用于「拉不到日志」时直接读取原始输出，而不是再派人去跑一遍。
+   */
+  async recentToolOutputs(
+    botId: string,
+    limit = 20,
+  ): Promise<
+    Array<{
+      turnId: string;
+      callId: string;
+      name: string;
+      state: string;
+      summary: string;
+      at: number;
+      output: string;
+    }>
+  > {
+    const state = await this.ensureState(botId);
+    const out: Array<{
+      turnId: string;
+      callId: string;
+      name: string;
+      state: string;
+      summary: string;
+      at: number;
+      output: string;
+    }> = [];
+    for (let index = state.record.turns.length - 1; index >= 0 && out.length < limit; index -= 1) {
+      const turn = state.record.turns[index];
+      if (!turn) continue;
+      for (let toolIndex = turn.tools.length - 1; toolIndex >= 0 && out.length < limit; toolIndex -= 1) {
+        const tool = turn.tools[toolIndex];
+        if (!tool) continue;
+        const ref = tool.contentRef || tool.callId;
+        const output = await this.store.readToolOutput(botId, ref).catch(() => null);
+        if (output === null) continue;
+        out.push({
+          turnId: turn.id,
+          callId: tool.callId,
+          name: tool.name,
+          state: tool.state,
+          summary: tool.summary ?? "",
+          at: turn.endedAt ?? turn.startedAt,
+          output: output.slice(0, 20_000),
+        });
+      }
+    }
+    return out;
+  }
+
   /** 目标 Turn 结束后回填。登记留在 forward/start，完成逻辑在 delegation-backfill。 */
   private async completeDelegationBackfill(targetTurn: TurnView): Promise<void> {
     const ctx: BackfillCtx = {

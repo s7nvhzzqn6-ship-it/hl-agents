@@ -3,12 +3,13 @@ import type { ReactNode } from "react";
 import type { ErrorSummaryView, ErrorStatView, TurnMetricView } from "@hl/protocol";
 import { api } from "../../core/index.ts";
 
-type Source = "host" | "turn" | "error" | "code";
+type Source = "host" | "turn" | "error" | "code" | "tool";
 
 const SOURCES: Array<{ key: Source; label: string; hint: string }> = [
   { key: "host", label: "宿主日志", hint: "运行时事件与失败详情" },
   { key: "turn", label: "每轮指标", hint: "增量 token、缓存命中与上下文构成" },
   { key: "error", label: "错误统计", hint: "按错误码归类计数" },
+  { key: "tool", label: "工具输出", hint: "bash / CI / 测试命令的原始输出" },
   { key: "code", label: "执行手日志", hint: "最近一次编码执行日志" },
 ];
 
@@ -70,6 +71,17 @@ export function LogsSection() {
     null,
   );
   const [code, setCode] = useState<{ runs: Array<{ taskId: string; updatedAt: number }>; taskId?: string; log: string | null } | null>(null);
+  const [toolOutputs, setToolOutputs] = useState<
+    Array<{
+      turnId: string;
+      callId: string;
+      name: string;
+      state: string;
+      summary: string;
+      at: number;
+      output: string;
+    }>
+  >([]);
   const [activeTask, setActiveTask] = useState<string>("");
 
   const load = useCallback(async () => {
@@ -88,6 +100,9 @@ export function LogsSection() {
         setTurns(result.turns);
       } else if (source === "error") {
         setErrors(await api.diagnostics.errors({ limit, sinceMinutes: minutes }));
+      } else if (source === "tool") {
+        const result = await api.diagnostics.toolOutputs({ limit });
+        setToolOutputs(result.outputs);
       } else {
         const result = await api.diagnostics.code({ ...(activeTask ? { taskId: activeTask } : {}) });
         setCode(result);
@@ -345,6 +360,44 @@ export function LogsSection() {
             )}
           </Shell>
         </div>
+      ) : null}
+
+      {source === "tool" ? (
+        <Shell>
+          <div className="border-b border-black/[0.05] px-4 py-2.5 text-[11.5px] text-zinc-500">
+            {toolOutputs.length} 条工具输出（新的在前）
+          </div>
+          {toolOutputs.length === 0 ? (
+            <Empty text="还没有可读取的工具输出。bash / 测试命令的完整输出会在执行后落盘。" />
+          ) : (
+            <div className="max-h-[520px] divide-y divide-black/[0.04] overflow-auto">
+              {toolOutputs.map((item) => (
+                <details key={item.callId} className="px-4 py-2">
+                  <summary className="flex cursor-pointer list-none flex-wrap items-center gap-2 text-[12px]">
+                    <span className="tabular-nums text-zinc-400">{formatTime(item.at)}</span>
+                    <span className="font-medium text-zinc-800">{item.name}</span>
+                    <span
+                      className={
+                        "rounded px-1.5 py-0.5 text-[10.5px] " +
+                        (item.state === "error"
+                          ? "bg-rose-500/10 text-rose-700"
+                          : "bg-black/[0.05] text-zinc-500")
+                      }
+                    >
+                      {item.state}
+                    </span>
+                    {item.summary ? (
+                      <span className="truncate text-[11px] text-zinc-500">{item.summary}</span>
+                    ) : null}
+                  </summary>
+                  <pre className="mt-2 max-h-[320px] overflow-auto whitespace-pre-wrap break-words rounded-lg bg-black/[0.03] p-2 text-[11px] leading-5 text-zinc-600">
+                    {item.output}
+                  </pre>
+                </details>
+              ))}
+            </div>
+          )}
+        </Shell>
       ) : null}
 
       {source === "code" ? (
