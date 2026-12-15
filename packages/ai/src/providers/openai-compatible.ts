@@ -457,6 +457,11 @@ export abstract class OpenAICompatibleProvider implements Provider {
           `${label} ${response.status}: ${text.slice(0, 500)}`,
           response.status,
           response.status === 429 || response.status >= 500,
+          response.status === 401 || response.status === 403
+            ? "AUTH_REQUIRED"
+            : response.status === 429
+              ? "RATE_LIMITED"
+              : undefined,
         );
       }
       if (!response?.body) {

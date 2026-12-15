@@ -29,6 +29,7 @@ type ToolSummary = { name: string; risk: string; description: string };
 interface Ctx {
   config: AppConfig;
   states: Map<string, ConversationState>;
+  registry: { list(): Promise<Array<{ id: string; purpose?: string }>> };
   inboxUnread: Map<string, number>;
   defaults: {
     maxSteps: number;
@@ -78,6 +79,7 @@ interface Ctx {
   buildKnowledgeTools(botId: string): Tool[];
   buildAutomationTools(botId: string): Tool[];
   buildAdminTools(): Tool[];
+  buildDiagnosticsTools(botId: string): Tool[];
 }
 
 /** 侧栏头像只吃「现在在做什么」；完成/失败展示交给客户端结合 lastTurn 处理 */
@@ -146,6 +148,7 @@ function availableToolsFor(ctx: Ctx, botId: string): ToolSummary[] {
     ...ctx.buildKnowledgeTools(botId),
     ...ctx.buildAutomationTools(botId),
     ...(botId === DEFAULT_BOT_ID ? ctx.buildAdminTools() : []),
+    ...(botId === DEFAULT_BOT_ID ? ctx.buildDiagnosticsTools(botId) : []),
   ];
   const extra = collaboration.map((tool) => ({
     name: tool.name,
@@ -187,6 +190,21 @@ function availableToolsFor(ctx: Ctx, botId: string): ToolSummary[] {
   ];
 }
 
+/** bot_list 的能力行：让主 Bot 不必再逐个派人做自我说明 */
+export interface BotCapabilityRow {
+  id: string;
+  name: string;
+  purpose: string;
+  status: string;
+  runtime: "running" | "sleeping";
+  model: string;
+  workspace: string;
+  workspaceEnv: string;
+  skills: string[];
+  unread?: number;
+  currentActivity?: string;
+}
+
 export const botViews = {
   botSummaries(this: Ctx): BotSummary[] {
     const summaries: BotSummary[] = [];
@@ -219,6 +237,42 @@ export const botViews = {
       a.id === DEFAULT_BOT_ID ? -1 : b.id === DEFAULT_BOT_ID ? 1 : a.id.localeCompare(b.id),
     );
     return summaries;
+  },
+
+  /**
+   * 能力清单：purpose、工作区、当前模型与已启用技能。
+   * 供 bot_list 一次问清，避免为同一件事让多个 Bot 分别自我说明。
+   */
+  async botCapabilities(this: Ctx): Promise<BotCapabilityRow[]> {
+    const definitions = await this.registry.list().catch(() => []);
+    const purposes = new Map(definitions.map((entry) => [entry.id, entry.purpose ?? ""]));
+    const rows: BotCapabilityRow[] = [];
+    for (const state of this.states.values()) {
+      const active = this.activeTurnOf(state);
+      const env = state.profile.workspaceEnv ?? "windows";
+      rows.push({
+        id: state.record.botId,
+        name: state.profile.name,
+        purpose: purposes.get(state.record.botId) ?? "",
+        status: state.status,
+        runtime: active ? "running" : "sleeping",
+        model: state.profile.model,
+        workspace: state.profile.workspace,
+        workspaceEnv: env,
+        skills: this.enabledSkillsFor(state.profile, env, state.record.botId),
+        unread: this.inboxUnread.get(state.record.botId) ?? 0,
+        ...(active
+          ? {
+              currentActivity:
+                active.user.content.slice(0, 80) || active.user.attachments?.[0]?.name,
+            }
+          : {}),
+      });
+    }
+    rows.sort((a, b) =>
+      a.id === DEFAULT_BOT_ID ? -1 : b.id === DEFAULT_BOT_ID ? 1 : a.id.localeCompare(b.id),
+    );
+    return rows;
   },
 
   botDetail(this: Ctx, botId: string): BotDetail {

@@ -12,6 +12,8 @@ export * from "./learning.ts";
 export * from "./proactive.ts";
 export * from "./proactive-engine.ts";
 export * from "./usage.ts";
+export * from "./diagnostics.ts";
+export * from "./workspace-changes.ts";
 export * from "./learning-recall.ts";
 export * from "./learning-guard.ts";
 export * from "./learning-relevance.ts";

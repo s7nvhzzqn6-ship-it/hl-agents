@@ -1,7 +1,15 @@
 import type { Tool } from "@hl/agent-core";
 
+interface DelegateStart {
+  targetId: string;
+  targetName: string;
+  turnId: string;
+  startedAt: number;
+  message: string;
+}
+
 interface Ctx {
-  delegateToBot(fromBotId: string, raw: string, task: string): Promise<string>;
+  delegateToBot(fromBotId: string, raw: string, task: string): Promise<DelegateStart>;
   publishNotice(input: {
     fromBotId: string;
     title: string;
@@ -74,8 +82,9 @@ export const collaborationTools = {
       {
         name: "bot_delegate",
         description:
-          "Start a task on another bot asynchronously and return immediately. " +
-          "The target works in the background; its result appears in this conversation when it finishes. " +
+          "Start a task on another bot asynchronously and return immediately with the target bot id, " +
+          "delegation turn id and start time. The target works in the background; its result appears in " +
+          "this conversation when it finishes, with elapsed time and the target's tool call sequence. " +
           "Do not wait, poll, or keep this turn open for the result. Use it when another bot is better suited.",
         risk: "write",
         idempotent: false,
@@ -102,7 +111,20 @@ export const collaborationTools = {
               input.to.trim(),
               input.task.trim(),
             );
-            return { ok: true, content: result };
+            return {
+              ok: true,
+              content: JSON.stringify(
+                {
+                  status: "started",
+                  target: { id: result.targetId, name: result.targetName },
+                  turnId: result.turnId,
+                  startedAt: new Date(result.startedAt).toISOString(),
+                  note: result.message,
+                },
+                null,
+                2,
+              ),
+            };
           } catch (error) {
             const message = error instanceof Error ? error.message : String(error);
             return {

@@ -1541,6 +1541,43 @@ function TurnBlockView({
           ) : null}
         </div>
       ) : null}
+      {turn.changes && turn.changes.files.length > 0 ? (
+        <details className="ml-10 rounded-xl border border-black/[0.06] bg-black/[0.02] px-3 py-2">
+          <summary className="cursor-pointer list-none text-[12px] text-zinc-600">
+            本轮改动 {turn.changes.files.length} 个文件
+            <span className="ml-2 tabular-nums text-[11.5px] text-zinc-400">
+              +{turn.changes.added} / -{turn.changes.removed}
+            </span>
+          </summary>
+          <ul className="mt-2 space-y-1">
+            {turn.changes.files.map((file) => (
+              <li key={file.path} className="flex items-baseline gap-2 text-[11.5px] text-zinc-600">
+                <span
+                  className={
+                    "shrink-0 rounded px-1 text-[10.5px] " +
+                    (file.status === "added"
+                      ? "bg-emerald-500/10 text-emerald-700"
+                      : file.status === "deleted"
+                        ? "bg-rose-500/10 text-rose-700"
+                        : "bg-amber-500/10 text-amber-700")
+                  }
+                >
+                  {file.status === "added" ? "新增" : file.status === "deleted" ? "删除" : "修改"}
+                </span>
+                <span className="min-w-0 break-all font-mono">{file.path}</span>
+                {file.added || file.removed ? (
+                  <span className="ml-auto shrink-0 tabular-nums text-[10.5px] text-zinc-400">
+                    +{file.added} / -{file.removed}
+                  </span>
+                ) : null}
+              </li>
+            ))}
+          </ul>
+          {turn.changes.truncated ? (
+            <p className="mt-2 text-[11px] text-zinc-400">改动过多，仅显示前 60 个文件。</p>
+          ) : null}
+        </details>
+      ) : null}
       {detailsOpen ? (
         <TurnDetailsDialog turn={turn} onClose={() => setDetailsOpen(false)} />
       ) : null}

@@ -7,12 +7,14 @@ import {
   type WorkspaceFs,
 } from "@hl/harness";
 import type {
+  TurnChangeView,
   WorkspaceGitDiffView,
   WorkspaceGitStatusView,
   WorkspaceInfoView,
   WorkspaceTreeView,
   WorkspaceSearchResultView,
 } from "@hl/protocol";
+import { diffWorkspaceChanges, type WorkspaceChangeEntry } from "../workspace-changes.ts";
 import { HttpError } from "./errors.ts";
 
 const MAX_ENTRIES = 500;
@@ -63,6 +65,7 @@ interface Ctx {
   workspaceFs(botId: string): Promise<WorkspaceFs>;
   /** 与该 bot 工作区环境匹配的操作运行时（remote 时带已解析连接） */
   workspaceRuntime(botId: string): Promise<AgentRuntimeEnv>;
+  workspaceChangeBaseline(botId: string): Promise<WorkspaceChangeEntry[] | null>;
 }
 
 /** 校验审阅请求的文件路径，只允许工作区内的相对路径 */
@@ -233,6 +236,41 @@ export const workspaceApi = {
       branch: result.branch,
       changes: result.changes,
     };
+  },
+
+  /**
+   * 本轮开始前的工作区快照。只读 git 查询，失败返回 null，
+   * 由调用方在结束时判断能否生成 diff 摘要。
+   */
+  async workspaceChangeBaseline(
+    this: Ctx,
+    botId: string,
+  ): Promise<WorkspaceChangeEntry[] | null> {
+    try {
+      const { root } = await workspaceRoot(this, botId);
+      const runtime = await this.workspaceRuntime(botId);
+      const result = await gitStatus(root, runtime);
+      if (!result) return null;
+      return result.changes.map((entry) => ({
+        path: entry.path,
+        mark: entry.mark,
+        added: entry.added,
+        removed: entry.removed,
+      }));
+    } catch {
+      return null;
+    }
+  },
+
+  /** 与本轮开始前的快照对比，得到本轮新增/修改/删除的文件与行数。 */
+  async workspaceChangesSince(
+    this: Ctx,
+    botId: string,
+    baseline: WorkspaceChangeEntry[] | null,
+  ): Promise<TurnChangeView | undefined> {
+    if (!baseline) return undefined;
+    const after = await this.workspaceChangeBaseline(botId);
+    return diffWorkspaceChanges(baseline, after);
   },
 
   async workspaceGitDiff(this: Ctx, botId: string, rawPath: string): Promise<WorkspaceGitDiffView> {

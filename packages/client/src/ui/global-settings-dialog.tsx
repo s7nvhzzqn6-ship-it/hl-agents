@@ -25,6 +25,7 @@ import { FrpSection } from "./global-settings/frp-section.tsx";
 import { GeneralSection } from "./global-settings/general-section.tsx";
 import { RemoteConnectionsSection } from "./global-settings/remote-connections-section.tsx";
 import { UsageSection } from "./global-settings/usage-section.tsx";
+import { LogsSection } from "./global-settings/logs-section.tsx";
 import { WechatSection } from "./global-settings/wechat-section.tsx";
 import { providerLabel, providerPreset } from "./ui-utils.ts";
 import {
@@ -58,6 +59,7 @@ export type SettingsSection =
   | "general"
   | "models"
   | "usage"
+  | "logs"
   | "data"
   | "vault"
   | "skills"
@@ -601,6 +603,7 @@ export function GlobalSettingsDialog({
         { key: "general", label: "通用" },
         { key: "models", label: "模型" },
         { key: "usage", label: "用量" },
+        { key: "logs", label: "运行日志" },
         { key: "data", label: "数据" },
       ],
     },
@@ -940,6 +943,9 @@ export function GlobalSettingsDialog({
 
           {/* 用量与费用 */}
           {section === "usage" ? <UsageSection /> : null}
+
+          {/* 本地运行日志与诊断 */}
+          {section === "logs" ? <LogsSection /> : null}
 
           {/* 个人微信（iLink）通道 */}
           {section === "wechat" ? <WechatSection active={section === "wechat"} /> : null}
