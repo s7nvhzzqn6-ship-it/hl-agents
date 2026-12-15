@@ -72,6 +72,7 @@ export function ToolsTab({
       ]);
       const isMemoryTool = (name: string): boolean =>
         name === "history_search" || name.startsWith("note_");
+      const isComputerTool = (name: string): boolean => name.startsWith("computer_");
       const groups = [
         {
           title: "文件与命令",
@@ -86,13 +87,18 @@ export function ToolsTab({
           tools: all.filter((tool) => tool.name.startsWith("bot_")).filter(matches),
         },
         {
+          title: "电脑操作",
+          tools: all.filter((tool) => isComputerTool(tool.name)).filter(matches),
+        },
+        {
           title: "扩展工具",
           tools: all
             .filter(
               (tool) =>
                 !fileTools.has(tool.name) &&
                 !isMemoryTool(tool.name) &&
-                !tool.name.startsWith("bot_"),
+                !tool.name.startsWith("bot_") &&
+                !isComputerTool(tool.name),
             )
             .filter(matches),
         },

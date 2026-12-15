@@ -1,0 +1,339 @@
+import { spawn } from "node:child_process";
+import { createHash } from "node:crypto";
+import { existsSync, mkdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
+import { CAPTURE_PS1, GUARD_PS1, INPUT_PS1, OBSERVE_PS1 } from "./scripts.ts";
+import {
+  clearComputerStop,
+  clearGuardFiles,
+  computerPaths,
+  defaultComputerStateDir,
+  GUARD_LOCK_MS,
+  isComputerStopped,
+  readComputerStopReason,
+  readGuardState,
+  requestComputerStop,
+  type ComputerStopReason,
+} from "./state.ts";
+
+export type ComputerScriptName = "capture.ps1" | "input.ps1" | "observe.ps1";
+
+const SCRIPTS: Record<"capture.ps1" | "input.ps1" | "observe.ps1" | "guard.ps1", string> = {
+  "capture.ps1": CAPTURE_PS1,
+  "input.ps1": INPUT_PS1,
+  "observe.ps1": OBSERVE_PS1,
+  "guard.ps1": GUARD_PS1,
+};
+
+/** 带错误码的电脑操作异常：工具层把它转换成 ToolResult.error.code */
+export class ComputerError extends Error {
+  readonly code: string;
+
+  constructor(code: string, message: string) {
+    super(message);
+    this.name = "ComputerError";
+    this.code = code;
+  }
+}
+
+export interface RunPsOptions {
+  timeoutMs?: number;
+  signal?: AbortSignal;
+}
+
+export type PsResult = Record<string, unknown> & { ok: boolean };
+
+export interface GuardPayload {
+  hotkey?: string;
+  message?: string;
+  hint?: string;
+  timeoutMs?: number;
+}
+
+export interface ComputerBackend {
+  readonly platform: string;
+  readonly supported: boolean;
+  /** 本地（Windows 后端）或远端 SSH 主机上的 Linux 桌面 */
+  readonly target?: "local" | "remote";
+  readonly stateDir: string;
+  runPs(
+    script: ComputerScriptName,
+    payload: Record<string, unknown>,
+    options?: RunPsOptions,
+  ): Promise<PsResult>;
+  ensureGuard(payload?: GuardPayload): Promise<boolean>;
+  stopGuard(options?: { hard?: boolean }): Promise<{ killed: boolean; hard: boolean }>;
+  guardState(): Promise<{
+    running: boolean;
+    pid?: number;
+    stopped: boolean;
+    stateDir: string;
+    /** 远端 Linux 桌面当前是否锁屏（仅远端目标查询成功时提供） */
+    sessionLocked?: boolean;
+  }>;
+  isStopped(): Promise<boolean>;
+  stopReason(): Promise<ComputerStopReason | null>;
+  requestStop(reason?: string): Promise<void>;
+  clearStop(): Promise<void>;
+}
+
+/**
+ * 把内联脚本写到状态目录后再执行。
+ * Windows PowerShell 5.1 对无 BOM 的文件按 ANSI 解码，脚本里的中文会乱码，因此补 UTF-8 BOM。
+ */
+function scriptPathFor(stateDir: string, name: keyof typeof SCRIPTS): string {
+  const source = SCRIPTS[name];
+  const dir = computerPaths(stateDir).scripts;
+  mkdirSync(dir, { recursive: true });
+  const hash = createHash("sha256").update(source).digest("hex").slice(0, 12);
+  const file = join(dir, `${name.replace(/\.ps1$/, "")}-${hash}.ps1`);
+  if (!existsSync(file)) writeFileSync(file, "\ufeff" + source, "utf8");
+  return file;
+}
+
+function runPsFor(platform: string, stateDir: string) {
+  return (
+    scriptName: ComputerScriptName,
+    payload: Record<string, unknown>,
+    { timeoutMs = 25000, signal }: RunPsOptions = {},
+  ): Promise<PsResult> =>
+    new Promise<PsResult>((resolve, reject) => {
+      if (platform !== "win32") {
+        reject(
+          new ComputerError(
+            "COMPUTER_UNSUPPORTED",
+            `本机电脑操作仅支持 Windows（当前平台 ${platform}）；远端 Linux 桌面需将 Bot 工作区设为 SSH 远端连接`,
+          ),
+        );
+        return;
+      }
+      if (signal?.aborted) {
+        reject(new ComputerError("COMPUTER_FAILED", "电脑操作已取消"));
+        return;
+      }
+      let scriptPath: string;
+      try {
+        scriptPath = scriptPathFor(stateDir, scriptName);
+      } catch (error) {
+        reject(
+          new ComputerError(
+            "COMPUTER_FAILED",
+            `无法准备电脑操作脚本：${error instanceof Error ? error.message : String(error)}`,
+          ),
+        );
+        return;
+      }
+      const encoded = Buffer.from(JSON.stringify(payload ?? {}), "utf8").toString("base64");
+      let child: ReturnType<typeof spawn>;
+      try {
+        child = spawn(
+          "powershell.exe",
+          ["-NoProfile", "-ExecutionPolicy", "Bypass", "-File", scriptPath, "-Json", encoded],
+          { windowsHide: true },
+        );
+      } catch (error) {
+        reject(
+          new ComputerError(
+            "COMPUTER_FAILED",
+            `无法启动 PowerShell：${error instanceof Error ? error.message : String(error)}`,
+          ),
+        );
+        return;
+      }
+
+      let out = "";
+      let err = "";
+      let settled = false;
+      let timer: NodeJS.Timeout | undefined;
+
+      const settleOk = (value: PsResult): void => {
+        if (settled) return;
+        settled = true;
+        if (timer) clearTimeout(timer);
+        resolve(value);
+      };
+      const settleErr = (error: ComputerError): void => {
+        if (settled) return;
+        settled = true;
+        if (timer) clearTimeout(timer);
+        reject(error);
+      };
+      const killChild = (): void => {
+        try {
+          child.kill();
+        } catch {
+          // 进程可能已退出
+        }
+      };
+
+      timer = setTimeout(() => {
+        killChild();
+        settleErr(new ComputerError("TIMEOUT", `电脑操作执行超时（${timeoutMs}ms）`));
+      }, timeoutMs);
+      signal?.addEventListener(
+        "abort",
+        () => {
+          killChild();
+          settleErr(new ComputerError("COMPUTER_FAILED", "电脑操作已取消"));
+        },
+        { once: true },
+      );
+
+      child.stdout?.on("data", (chunk) => {
+        out += String(chunk);
+      });
+      child.stderr?.on("data", (chunk) => {
+        err += String(chunk);
+      });
+      child.on("error", (error) => {
+        settleErr(new ComputerError("COMPUTER_FAILED", `无法启动 PowerShell：${error.message}`));
+      });
+      child.on("close", (code) => {
+        if (settled) return;
+        const lines = out
+          .split(/\r?\n/)
+          .map((line) => line.trim())
+          .filter(Boolean);
+        for (let index = lines.length - 1; index >= 0; index -= 1) {
+          let parsed: unknown;
+          try {
+            parsed = JSON.parse(lines[index] ?? "");
+          } catch {
+            continue;
+          }
+          if (
+            parsed &&
+            typeof parsed === "object" &&
+            typeof (parsed as { ok?: unknown }).ok === "boolean"
+          ) {
+            const result = parsed as PsResult;
+            if (result.ok) {
+              settleOk(result);
+              return;
+            }
+            const message =
+              typeof result.error === "string" && result.error
+                ? result.error
+                : "PowerShell 执行失败";
+            settleErr(new ComputerError("COMPUTER_FAILED", `电脑操作执行失败：${message}`));
+            return;
+          }
+        }
+        const detail = err.trim();
+        settleErr(
+          new ComputerError(
+            "COMPUTER_FAILED",
+            `电脑操作脚本 ${scriptName} 失败（退出码 ${code ?? "?"}）` +
+              (detail ? `：${detail.slice(0, 300)}` : "（无输出）"),
+          ),
+        );
+      });
+      try {
+        child.stdin?.end();
+      } catch {
+        // 忽略
+      }
+    });
+}
+
+function ensureGuardFor(platform: string, stateDir: string, payload: GuardPayload = {}): boolean {
+  if (platform !== "win32") return false;
+  const state = readGuardState(stateDir);
+  // 已急停时不重启：用户要求结束，下次接管需要重新批准
+  if (state.stopped) return false;
+  if (state.running) return true;
+  // WPF 启动需要一点时间，连续两次调用通过短锁只拉起一个提示条进程
+  try {
+    const paths = computerPaths(stateDir);
+    const startedAt = existsSync(paths.lock) ? statSync(paths.lock).mtimeMs : 0;
+    if (Date.now() - startedAt < GUARD_LOCK_MS) return true;
+    mkdirSync(stateDir, { recursive: true });
+    writeFileSync(paths.lock, String(Date.now()), "utf8");
+  } catch {
+    // 抢锁失败也继续尝试启动，提示条本身是可选的
+  }
+  clearComputerStop(stateDir);
+  let scriptPath: string;
+  try {
+    scriptPath = scriptPathFor(stateDir, "guard.ps1");
+  } catch {
+    return false;
+  }
+  const encoded = Buffer.from(JSON.stringify({ ...payload, stateDir }), "utf8").toString(
+    "base64",
+  );
+  try {
+    const child = spawn(
+      "powershell.exe",
+      ["-NoProfile", "-ExecutionPolicy", "Bypass", "-File", scriptPath, "-Json", encoded],
+      // detached 在 Windows 上是 DETACHED_PROCESS，会导致 PowerShell 立即退出；保持 attached
+      { windowsHide: true, detached: false, stdio: "ignore" },
+    );
+    child.on("error", () => undefined);
+    child.unref();
+  } catch {
+    return false;
+  }
+  return true;
+}
+
+function stopGuardFor(
+  stateDir: string,
+  { hard = false }: { hard?: boolean } = {},
+): { killed: boolean; hard: boolean } {
+  let killed = false;
+  try {
+    const raw = readFileSync(computerPaths(stateDir).pidFile, "utf8").trim();
+    const pid = Number(raw);
+    // SIGTERM 在 Windows 上由 Node 映射为终止该进程
+    if (Number.isFinite(pid) && pid > 0) {
+      try {
+        process.kill(pid);
+        killed = true;
+      } catch {
+        // 提示条进程已经退出
+      }
+    }
+  } catch {
+    // 没有 pid 文件
+  }
+  clearGuardFiles(stateDir);
+  // hard 写急停标记：后续调用拒绝，直到 /computer 恢复；否则只收提示条、保留批准
+  if (hard) requestComputerStop(stateDir, "tool");
+  else clearComputerStop(stateDir);
+  return { killed, hard };
+}
+
+export function createComputerBackend(
+  options: { stateDir?: string; platform?: string } = {},
+): ComputerBackend {
+  const stateDir = options.stateDir ?? defaultComputerStateDir();
+  const platform = options.platform ?? process.platform;
+  return {
+    platform,
+    supported: platform === "win32",
+    target: "local",
+    stateDir,
+    runPs: runPsFor(platform, stateDir),
+    ensureGuard: async (payload) => ensureGuardFor(platform, stateDir, payload),
+    stopGuard: async (opts) => stopGuardFor(stateDir, opts),
+    guardState: async () => readGuardState(stateDir),
+    isStopped: async () => isComputerStopped(stateDir),
+    stopReason: async () => readComputerStopReason(stateDir),
+    requestStop: async (reason = "agent") => requestComputerStop(stateDir, reason),
+    clearStop: async () => clearComputerStop(stateDir),
+  };
+}
+
+let sharedBackend: ComputerBackend | undefined;
+
+/** 宿主进程共享的后端（状态目录取默认值） */
+export function getComputerBackend(): ComputerBackend {
+  if (!sharedBackend) sharedBackend = createComputerBackend();
+  return sharedBackend;
+}
+
+/** 仅供测试：重置共享后端，使下一次调用按当前环境变量与平台重新创建 */
+export function resetComputerBackendForTest(): void {
+  sharedBackend = undefined;
+}

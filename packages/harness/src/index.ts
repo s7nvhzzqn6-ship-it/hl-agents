@@ -40,6 +40,39 @@ export {
 export { fail, InputError, PathFailure, assertAllowedUrl } from "./tools/index.ts";
 export { atomicWrite, resolveWorkspacePath } from "./tools/index.ts";
 export {
+  ComputerError,
+  clearComputerStop,
+  computerPaths,
+  computerToolSummaries,
+  createComputerBackend,
+  createComputerTools,
+  createRemoteLinuxBackend,
+  createRemoteLinuxTransport,
+  defaultComputerStateDir,
+  getComputerBackend,
+  isComputerStopped,
+  LINUX_HELPER_PY,
+  probeComputer,
+  readComputerStopReason,
+  readGuardState,
+  requestComputerStop,
+  resetComputerBackendForTest,
+  REMOTE_HELPER_DIR,
+  REMOTE_HELPER_PATH,
+  REMOTE_SHOTS_DIR,
+} from "./computer/index.ts";
+export type {
+  ComputerBackend,
+  ComputerScriptName,
+  ComputerStopReason,
+  ComputerToolsOptions,
+  GuardPayload,
+  PsResult,
+  RemoteLinuxBackendOptions,
+  RemoteLinuxTransport,
+  RunPsOptions,
+} from "./computer/index.ts";
+export {
   isWslUncPath,
   isWslBashLauncher,
   resolveWindowsBash,

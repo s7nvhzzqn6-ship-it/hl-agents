@@ -58,6 +58,13 @@ export interface HarnessOptions {
   historySearch?: boolean;
   /** 是否注册了 vault_list / vault_propose；启用时注入保管库规则 */
   vaultTools?: boolean;
+  /** 电脑操作模式与停止热键；注册了 computer_* 工具时注入操作纪律 */
+  computerUse?: {
+    mode: import("@hl/protocol").ComputerUseMode;
+    stopHotkey: string;
+    /** 操作目标：默认本机；remote-linux 表示通过 SSH 连接的远端 Linux 桌面 */
+    target?: "local" | "remote-linux";
+  };
   /** Bot 职责说明；注入 system prompt */
   rolePrompt?: string;
   /** 回复呈现规则（OpenUI 等）；由宿主按界面能力注入 */
@@ -248,6 +255,38 @@ export function buildSystemPromptSections(options: HarnessOptions): PromptSectio
       "需要登录或调用受保护接口时，先用 vault_list 找到字段引用（vault://<id>/<key>）：用 browser_open 的 vaultRef 打开保管库里的登录地址，用 browser_act 的 vaultRef 直接填入表单，或用 http_request 的 vaultRefs 注入 header/body/query；不要向用户索要明文，工具不会把明文返回给模型。",
       "保管库条目可设 allowedHosts 限制可用目标域；用户没指定时不要随便放宽。",
       "页面布局、图表或报错需要看画面时用 browser_screenshot；要用它识别或绕过图形验证码、滑块等访问控制。",
+    );
+  }
+  if (options.computerUse) {
+    const { mode, stopHotkey, target } = options.computerUse;
+    const remoteLinux = target === "remote-linux";
+    add(
+      "computer",
+      remoteLinux
+        ? "## 电脑操作（computer_*，操作远端 Linux 桌面）"
+        : "## 电脑操作（computer_*，操作本机桌面）",
+      remoteLinux
+        ? "目标是你通过 SSH 连接的远端 Linux（GNOME Wayland）桌面，所有截图、键鼠与控件操作都在远端执行；只有桌面 GUI 是唯一可行路径（用户明确要求操作某个桌面应用 / 窗口，或必须看真实界面验证）时使用。能用 bash、文件、HTTP API、browser_* 完成的事优先用那些方式。"
+        : "只在本机桌面 GUI 是唯一可行路径（用户明确要求操作某个桌面应用 / 窗口，或必须看真实界面验证）时使用；能用 bash、文件、HTTP API、browser_* 完成的事优先用那些方式，不要为了顺手去动鼠标键盘。",
+      remoteLinux
+        ? "先看再动：computer_screenshot 看屏幕（截图会作为图片随工具结果注入），或用 computer_snapshot 读 AT-SPI 控件树后按元素 id 操作（不移动鼠标、不抢焦点）。按名称找按钮 / 输入框时优先 snapshot + computer_invoke / computer_set_value / computer_focus，不要凭像素猜。"
+        : "先看再动：computer_screenshot 看屏幕（截图会作为图片随工具结果注入），或用 computer_snapshot 读 UIA 控件树后按元素 id 操作（不移动鼠标、不抢焦点）。按名称找按钮 / 输入框时优先 snapshot，不要凭像素猜。",
+      remoteLinux
+        ? "坐标点击的坐标来自 computer_screenshot 画面（逻辑像素，单屏通常从 0,0 开始）；Linux 快照不返回绝对坐标，不要用快照里的元素坐标点击。窗口切换/关闭在 Wayland 下有限，computer_move_window 不支持；可优先用控件动作与键盘快捷键。"
+        : "坐标是相对多屏虚拟屏原点的物理像素；computer_screenshot 返回 virtual_offset。每次操作后必须重新截图或快照验证，不要盲目连续点击。",
+      "每次操作后必须重新截图或快照验证，不要盲目连续点击；等窗口或控件出现用 computer_wait 的条件等待，少用固定 sleep。",
+      remoteLinux
+        ? "如果远端桌面处于锁屏状态，操作会被拒绝：停止尝试并提示用户在远端解锁屏幕（或关闭自动锁屏）后再继续。"
+        : "可在 computer_screenshot 传 expected_window 做前台窗口围栏。",
+      mode === "manual"
+        ? "当前为手动批准模式：有副作用的操作需要用户在对话框输入 /computer 批准当前 Bot；被拒绝时提示用户输入 /computer，不要反复重试。"
+        : mode === "readonly"
+          ? "当前为只读模式：只能截图、控件快照、窗口列表、读光标与等待；需要操作时提示用户到「全局设置 → 电脑操作」切换模式。"
+          : "当前为自动模式：可直接调用全部 computer_* 工具。",
+      remoteLinux
+        ? "接管提示条会显示在远端桌面顶部，点击「停止」按钮或调用 computer_stop 可急停（Wayland 不支持通用全局热键）；急停后除 computer_doctor 外的调用都会被拒绝，需用户输入 /computer 恢复。"
+        : `接管提示条会显示在屏幕顶部，用户可按 ${stopHotkey} 或点「停止」急停；急停后除 computer_doctor 外的调用都会被拒绝，需用户输入 /computer 恢复。`,
+      "结束或暂时不用时调用 computer_stop 收起提示条（hard=true 会急停并拒绝后续调用，仅在用户要求停止时使用）。",
     );
   }
   if (options.skillMenu?.trim()) {

@@ -1,0 +1,990 @@
+/**
+ * 内联 PowerShell 脚本：截图（GDI）、键鼠注入（SendInput）、UIA 观测与窗口控制、
+ * 接管提示条与全局急停热键（WPF + RegisterHotKey）。
+ *
+ * 改写自 computer-user@0.6.3（MIT，https://github.com/jing-hy/computer-user），
+ * 见 docs/THIRD_PARTY.md。内联为字符串是为了让桌面端 esbuild 打包与 Web 端
+ * 直接运行都不需要额外复制资源文件；运行时写入状态目录的 UTF-8（带 BOM）脚本文件再执行。
+ */
+
+/** capture.ps1 */
+export const CAPTURE_PS1 = String.raw`# computer-user / capture.ps1 — full-virtual-screen (multi-monitor) screenshot.
+# DPI-aware so pixel coordinates match the physical screen (no drift on scaled displays).
+# Input:  -Json <base64(UTF8 JSON)>  { "outPath": string, "region": [x0,y0,x1,y1]|null (0..1), "scale": 0.1..1 }
+# Output: stdout { ok, path, width, height, virtual_offset:[vx,vy], scale } | { ok:false, error }
+param([string]$Json = "")
+$ErrorActionPreference = "Stop"
+$OutputEncoding = [System.Text.Encoding]::UTF8
+[Console]::OutputEncoding = [System.Text.Encoding]::UTF8
+function Fail($msg) { Write-Output (ConvertTo-Json -Compress @{ ok = $false; error = $msg }); exit 2 }
+
+try {
+  Add-Type -AssemblyName System.Windows.Forms, System.Drawing -ErrorAction Stop
+} catch { Fail("cannot load System.Windows.Forms/System.Drawing: $($_.Exception.Message)") }
+
+# DPI awareness (before reading screen bounds so coordinates match pixels).
+try {
+  Add-Type -TypeDefinition 'using System.Runtime.InteropServices; public class CUdpi { [DllImport("user32.dll")] public static extern bool SetProcessDPIAware(); }' -ErrorAction Stop
+  [CUdpi]::SetProcessDPIAware() | Out-Null
+} catch { /* non-fatal: falls back to virtualized coords */ }
+
+if ([string]::IsNullOrWhiteSpace($Json)) { Fail("missing -Json parameter") }
+$cfg = $null
+try {
+  $raw = [System.Text.Encoding]::UTF8.GetString([Convert]::FromBase64String($Json))
+  $cfg = $raw | ConvertFrom-Json
+} catch { Fail("bad -Json: $($_.Exception.Message)") }
+
+$outPath = [string]$cfg.outPath
+if ([string]::IsNullOrWhiteSpace($outPath)) { Fail("outPath is required") }
+try {
+  $dir = [System.IO.Path]::GetDirectoryName($outPath)
+  if (-not [string]::IsNullOrWhiteSpace($dir)) { [System.IO.Directory]::CreateDirectory($dir) | Out-Null }
+} catch { Fail("cannot create output dir: $($_.Exception.Message)") }
+
+$scale = 1.0
+if ($null -ne $cfg.scale) { $scale = [double]$cfg.scale; if ($scale -le 0 -or $scale -gt 1) { $scale = 1.0 } }
+
+$vb = [System.Windows.Forms.SystemInformation]::VirtualScreen
+$vx = [int]$vb.X; $vy = [int]$vb.Y
+$vw = [int]$vb.Width; $vh = [int]$vb.Height
+
+$bmp = $null
+try {
+  $bmp = New-Object System.Drawing.Bitmap($vw, $vh)
+  $g = [System.Drawing.Graphics]::FromImage($bmp)
+  try {
+    $g.CopyFromScreen($vx, $vy, 0, 0, (New-Object System.Drawing.Size($vw, $vh)))
+  } finally { $g.Dispose() }
+} catch { if ($bmp) { $bmp.Dispose() }; Fail("CopyFromScreen failed: $($_.Exception.Message)") }
+
+# Optional fractional region crop [x0, y0, x1, y1] (0..1) -> pixel box.
+$dst = $bmp; $ownedDst = $false
+try {
+  if ($null -ne $cfg.region -and $cfg.region.Count -eq 4) {
+    $rx0 = [double]$cfg.region[0]; $ry0 = [double]$cfg.region[1]
+    $rx1 = [double]$cfg.region[2]; $ry1 = [double]$cfg.region[3]
+    $px0 = [int][Math]::Floor($rx0 * $vw); $py0 = [int][Math]::Floor($ry0 * $vh)
+    $px1 = [int][Math]::Ceiling($rx1 * $vw); $py1 = [int][Math]::Ceiling($ry1 * $vh)
+    if ($px1 -gt $px0 -and $py1 -gt $py0 -and $px0 -ge 0 -and $py0 -ge 0) {
+      $pw = $px1 - $px0; $ph = $py1 - $py0
+      $crop = New-Object System.Drawing.Bitmap($pw, $ph)
+      $cg = [System.Drawing.Graphics]::FromImage($crop)
+      try { $cg.DrawImage($bmp, (New-Object System.Drawing.Rectangle(0, 0, $pw, $ph)), (New-Object System.Drawing.Rectangle($px0, $py0, $pw, $ph)), [System.Drawing.GraphicsUnit]::Pixel) }
+      finally { $cg.Dispose(); $bmp.Dispose() }
+      $dst = $crop; $ownedDst = $true
+      $vw = $pw; $vh = $ph
+      $vx += $px0; $vy += $py0
+    }
+  }
+  if ($scale -lt 1.0) {
+    $sw = [int][Math]::Round($vw * $scale); $sh = [int][Math]::Round($vh * $scale)
+    if ($sw -gt 0 -and $sh -gt 0 -and $sw -ne $vw) {
+      $scaled = New-Object System.Drawing.Bitmap($sw, $sh)
+      $sg = [System.Drawing.Graphics]::FromImage($scaled)
+      try { $sg.InterpolationMode = [System.Drawing.Drawing2D.InterpolationMode]::HighQualityBicubic; $sg.DrawImage($dst, 0, 0, $sw, $sh) }
+      finally { $sg.Dispose(); if ($ownedDst) { $dst.Dispose() } }
+      $dst = $scaled; $ownedDst = $true
+      $vw = $sw; $vh = $sh
+    }
+  }
+  $ext = [System.IO.Path]::GetExtension($outPath).ToLowerInvariant()
+  if ($ext -eq ".jpg" -or $ext -eq ".jpeg") {
+    $dst.Save($outPath, [System.Drawing.Imaging.ImageFormat]::Jpeg)
+  } else {
+    $dst.Save($outPath, [System.Drawing.Imaging.ImageFormat]::Png)
+  }
+} catch { Fail("image save failed: $($_.Exception.Message)") }
+finally { if ($dst) { $dst.Dispose() } }
+
+$result = @{ ok = $true; path = $outPath; width = $vw; height = $vh; virtual_offset = @($vx, $vy); scale = $scale }
+Write-Output ([System.Text.Encoding]::UTF8.GetString([Text.Encoding]::UTF8.GetBytes((ConvertTo-Json -Compress $result))))
+exit 0
+`;
+
+/** input.ps1 */
+export const INPUT_PS1 = String.raw`# computer-user / input.ps1 — mouse & keyboard automation via SendInput.
+# DPI-aware (SetProcessDPIAware) so virtual-screen pixel coordinates map to physical pixels.
+# Input:  -Json <base64(UTF8 JSON)>
+#    { "action": "move|click|rightclick|double|drag|scroll|type|keypress|getpos",
+#      "coordinate": [x,y], "from": [x,y], "to": [x,y],
+#      "action2": "click|right_click|double_click",
+#      "text": string, "sendEnter": bool,
+#      "keys": [names], "holdKeys": [names],
+#      "direction": "up|down|left|right", "clicks": int,
+#      "typingIntervalMs": int }
+# Output: stdout JSON { ok, cursor:[x,y], ... } | { ok:false, error }
+param([string]$Json = "")
+$ErrorActionPreference = "Stop"
+$OutputEncoding = [System.Text.Encoding]::UTF8
+[Console]::OutputEncoding = [System.Text.Encoding]::UTF8
+function Fail($msg) { Write-Output (ConvertTo-Json -Compress @{ ok = $false; error = $msg }); exit 2 }
+function To-U32([int]$v) { if ($v -lt 0) { return [uint32]($v + 4294967296) }; return [uint32]$v }
+
+Add-Type -AssemblyName System.Windows.Forms -ErrorAction SilentlyContinue
+Add-Type -TypeDefinition @'
+using System;
+using System.Runtime.InteropServices;
+public class CU {
+  [StructLayout(LayoutKind.Sequential)] public struct MOUSEINPUT { public int dx; public int dy; public uint mouseData; public uint dwFlags; public uint time; public IntPtr dwExtraInfo; }
+  [StructLayout(LayoutKind.Sequential)] public struct KEYBDINPUT { public ushort wVk; public ushort wScan; public uint dwFlags; public uint time; public IntPtr dwExtraInfo; }
+  [StructLayout(LayoutKind.Sequential)] public struct HARDWAREINPUT { public uint uMsg; public ushort wParamL; public ushort wParamH; }
+  [StructLayout(LayoutKind.Explicit)] public struct INPUTUNION {
+    [FieldOffset(0)] public MOUSEINPUT mi;
+    [FieldOffset(0)] public KEYBDINPUT ki;
+    [FieldOffset(0)] public HARDWAREINPUT hi;
+  }
+  [StructLayout(LayoutKind.Sequential)] public struct INPUT { public uint type; public INPUTUNION U; }
+  [DllImport("user32.dll", SetLastError=true)] public static extern uint SendInput(uint n, INPUT[] p, int cb);
+  [DllImport("user32.dll")] public static extern bool SetCursorPos(int X, int Y);
+  [DllImport("user32.dll")] public static extern void mouse_event(uint f, uint dx, uint dy, uint d, UIntPtr e);
+  [DllImport("user32.dll")] public static extern bool GetCursorPos(out POINT pt);
+  [StructLayout(LayoutKind.Sequential)] public struct POINT { public int X; public int Y; }
+  public static INPUT K(ushort vk, ushort scan, uint flags) { INPUT i = new INPUT(); i.type = 1; i.U.ki.wVk = vk; i.U.ki.wScan = scan; i.U.ki.dwFlags = flags; i.U.ki.time = 0; i.U.ki.dwExtraInfo = IntPtr.Zero; return i; }
+  public static INPUT M(uint mouseData, uint flags) { INPUT i = new INPUT(); i.type = 0; i.U.mi.dx = 0; i.U.mi.dy = 0; i.U.mi.mouseData = mouseData; i.U.mi.dwFlags = flags; i.U.mi.time = 0; i.U.mi.dwExtraInfo = IntPtr.Zero; return i; }
+  public static void Send(INPUT[] a) { SendInput((uint)a.Length, a, Marshal.SizeOf(typeof(INPUT))); }
+  public static void Wheel(uint signedDelta) { INPUT[] a = new INPUT[1]; a[0] = M(signedDelta, 0x0800); Send(a); }
+  public static void KeyDown(ushort vk) { INPUT[] a = new INPUT[1]; a[0] = K(vk, 0, 0); Send(a); }
+  public static void KeyUp(ushort vk)   { INPUT[] a = new INPUT[1]; a[0] = K(vk, 0, 0x0002); Send(a); }
+  public static void CharDown(char c)   { INPUT[] a = new INPUT[1]; a[0] = K(0, (ushort)c, 0x0004); Send(a); }
+  public static void CharUp(char c)     { INPUT[] a = new INPUT[1]; a[0] = K(0, (ushort)c, 0x0004 | 0x0002); Send(a); }
+}
+'@ -ErrorAction Stop
+
+# DPI awareness so coordinates = physical pixels.
+try { Add-Type -TypeDefinition 'using System.Runtime.InteropServices; public class CUdpi { [DllImport("user32.dll")] public static extern bool SetProcessDPIAware(); }' -ErrorAction Stop; [CUdpi]::SetProcessDPIAware() | Out-Null } catch {}
+
+if ([string]::IsNullOrWhiteSpace($Json)) { Fail("missing -Json parameter") }
+$cfg = $null
+try { $cfg = ([System.Text.Encoding]::UTF8.GetString([Convert]::FromBase64String($Json)) | ConvertFrom-Json) } catch { Fail("bad -Json: $($_.Exception.Message)") }
+$action = [string]$cfg.action
+if ([string]::IsNullOrWhiteSpace($action)) { Fail("action is required") }
+
+$VK = @{
+  'ctrl'=0x11; 'control'=0x11; 'shift'=0x10; 'alt'=0x12; 'super'=0x5B; 'meta'=0x5B; 'win'=0x5B; 'cmd'=0x5B;
+  'enter'=0x0D; 'return'=0x0D; 'tab'=0x09; 'esc'=0x1B; 'escape'=0x1B; 'space'=0x20; 'backspace'=0x08;
+  'delete'=0x2E; 'del'=0x2E; 'insert'=0x2D; 'home'=0x24; 'end'=0x23; 'pageup'=0x21; 'pagedown'=0x22;
+  'up'=0x26; 'down'=0x28; 'left'=0x25; 'right'=0x27; 'clear'=0x0C;
+  'pause'=0x13; 'prtsc'=0x2C; 'printscreen'=0x2C; 'scrolllock'=0x91; 'numlock'=0x90; 'capslock'=0x14;
+}
+for ($i = 1; $i -le 24; $i++) { $VK["f$i"] = 0x6F + $i }   # F1=0x70
+for ($i = 0; $i -lt 26; $i++) { $VK[[char](0x61 + $i)] = 0x41 + $i } # a-z -> A..Z VK
+for ($i = 0; $i -lt 10; $i++) { $VK[[string]$i] = 0x30 + $i }        # 0-9
+
+function Get-CursorJson { $p = New-Object CU+POINT; [CU]::GetCursorPos([ref]$p) | Out-Null; return @($p.X, $p.Y) }
+
+function Resolve-Key($name) {
+  $n = ([string]$name).Trim().ToLowerInvariant()
+  if ($VK.ContainsKey($n)) { return @{ vk = [UInt16]$VK[$n] } }
+  # single letters/digits map to VIRTUAL KEYS so they combine with modifiers
+  # (ctrl+a must be VK_A, not an injected Unicode 'a' which never triggers shortcuts).
+  if ($n.Length -eq 1) {
+    $c = $n[0]
+    if ($c -ge 'a' -and $c -le 'z') { return @{ vk = [UInt16](0x41 + ([int]$c - 97)) } }
+    if ($c -ge '0' -and $c -le '9') { return @{ vk = [UInt16](0x30 + ([int]$c - 48)) } }
+    return @{ ch = [char]$c }
+  }
+  return $null
+}
+
+switch ($action) {
+  "getpos" {
+    $c = Get-CursorJson
+    Write-Output (ConvertTo-Json -Compress @{ ok = $true; cursor = $c })
+    exit 0
+  }
+  "move" {
+    $x = [int]$cfg.coordinate[0]; $y = [int]$cfg.coordinate[1]
+    [CU]::SetCursorPos($x, $y) | Out-Null
+    Start-Sleep -Milliseconds 30
+    Write-Output (ConvertTo-Json -Compress @{ ok = $true; cursor = @($x, $y) })
+    exit 0
+  }
+  "click" {
+    $x = [int]$cfg.coordinate[0]; $y = [int]$cfg.coordinate[1]
+    $a = [string]$cfg.action2; if ([string]::IsNullOrWhiteSpace($a)) { $a = "click" }
+    [CU]::SetCursorPos($x, $y) | Out-Null; Start-Sleep -Milliseconds 30
+    if ($a -eq "right_click") {
+      [CU]::mouse_event(0x0008, 0, 0, 0, [UIntPtr]::Zero); Start-Sleep -Milliseconds 40
+      [CU]::mouse_event(0x0010, 0, 0, 0, [UIntPtr]::Zero)
+    } elseif ($a -eq "double_click") {
+      [CU]::mouse_event(0x0002, 0, 0, 0, [UIntPtr]::Zero); Start-Sleep -Milliseconds 40
+      [CU]::mouse_event(0x0004, 0, 0, 0, [UIntPtr]::Zero); Start-Sleep -Milliseconds 40
+      [CU]::mouse_event(0x0002, 0, 0, 0, [UIntPtr]::Zero); Start-Sleep -Milliseconds 40
+      [CU]::mouse_event(0x0004, 0, 0, 0, [UIntPtr]::Zero)
+    } else {
+      [CU]::mouse_event(0x0002, 0, 0, 0, [UIntPtr]::Zero); Start-Sleep -Milliseconds 40
+      [CU]::mouse_event(0x0004, 0, 0, 0, [UIntPtr]::Zero)
+    }
+    Write-Output (ConvertTo-Json -Compress @{ ok = $true; cursor = @($x, $y); action = $a })
+    exit 0
+  }
+  "drag" {
+    $sx = [int]$cfg.from[0]; $sy = [int]$cfg.from[1]
+    $tx = [int]$cfg.to[0];   $ty = [int]$cfg.to[1]
+    [CU]::SetCursorPos($sx, $sy) | Out-Null; Start-Sleep -Milliseconds 30
+    if ($null -ne $cfg.holdKeys -and $cfg.holdKeys.Count -gt 0) {
+      foreach ($hk in $cfg.holdKeys) { $r = Resolve-Key $hk; if ($null -ne $r -and $r.ContainsKey("vk")) { [CU]::KeyDown($r.vk) } }
+      Start-Sleep -Milliseconds 40
+    }
+    [CU]::mouse_event(0x0002, 0, 0, 0, [UIntPtr]::Zero); Start-Sleep -Milliseconds 50
+    $steps = 12
+    for ($i = 1; $i -le $steps; $i++) {
+      $px = [int]($sx + ($tx - $sx) * $i / $steps); $py = [int]($sy + ($ty - $sy) * $i / $steps)
+      [CU]::SetCursorPos($px, $py) | Out-Null
+      Start-Sleep -Milliseconds 12
+    }
+    [CU]::mouse_event(0x0004, 0, 0, 0, [UIntPtr]::Zero)
+    if ($null -ne $cfg.holdKeys -and $cfg.holdKeys.Count -gt 0) {
+      Start-Sleep -Milliseconds 30
+      $rev = @($cfg.holdKeys); [array]::Reverse($rev)
+      foreach ($hk in $rev) { $r = Resolve-Key $hk; if ($null -ne $r -and $r.ContainsKey("vk")) { [CU]::KeyUp($r.vk) } }
+    }
+    Write-Output (ConvertTo-Json -Compress @{ ok = $true; from = @($sx, $sy); to = @($tx, $ty); cursor = @($tx, $ty) })
+    exit 0
+  }
+  "scroll" {
+    $x = [int]$cfg.coordinate[0]; $y = [int]$cfg.coordinate[1]
+    $dir = [string]$cfg.direction; if ([string]::IsNullOrWhiteSpace($dir)) { $dir = "down" }
+    $clicks = [int]$cfg.clicks; if ($clicks -le 0) { $clicks = 1 }
+    [CU]::SetCursorPos($x, $y) | Out-Null; Start-Sleep -Milliseconds 20
+    $notches = 120 * $clicks
+    $vy = if ($dir -eq "down") { -$notches } else { $notches }
+    $hz = if ($dir -eq "right") { -$notches } else { $notches }
+    if ($dir -eq "left" -or $dir -eq "right") { [CU]::Wheel((To-U32 $hz)) }   # SendInput HWHEEL
+    if ($dir -eq "up" -or $dir -eq "down")   { [CU]::Wheel((To-U32 $vy)) }     # SendInput WHEEL
+    Write-Output (ConvertTo-Json -Compress @{ ok = $true; cursor = @($x, $y); direction = $dir; clicks = $clicks })
+    exit 0
+  }
+  "type" {
+    $text = [string]$cfg.text
+    $interval = [int]$cfg.typingIntervalMs; if ($interval -lt 0) { $interval = 0 }
+    $count = 0
+    foreach ($ch in $text.ToCharArray()) {
+      [CU]::CharDown($ch); Start-Sleep -Milliseconds 8; [CU]::CharUp($ch)
+      $count++
+      if ($interval -gt 0) { Start-Sleep -Milliseconds $interval }
+    }
+    if ($cfg.sendEnter) { [CU]::KeyDown(0x0D); Start-Sleep -Milliseconds 20; [CU]::KeyUp(0x0D) }
+    Write-Output (ConvertTo-Json -Compress @{ ok = $true; chars = $count; sendEnter = [bool]$cfg.sendEnter; cursor = (Get-CursorJson) })
+    exit 0
+  }
+  "keypress" {
+    $keys = @($cfg.keys)
+    if ($keys.Count -eq 0) { Fail("keypress requires at least one key") }
+    $down = @()
+    foreach ($k in $keys) { $r = Resolve-Key $k; if ($null -eq $r) { Fail("unknown key: $k") }; $down += ,$r }
+    # press modifiers/specials first (VK), then each remaining (char for punctuation)
+    foreach ($r in $down) { if ($r.ContainsKey("vk")) { [CU]::KeyDown($r.vk) } else { [CU]::CharDown($r.ch) } }
+    Start-Sleep -Milliseconds 50
+    $up = @($down); [array]::Reverse($up)
+    foreach ($r in $up) { if ($r.ContainsKey("vk")) { [CU]::KeyUp($r.vk) } else { [CU]::CharUp($r.ch) } }
+    Write-Output (ConvertTo-Json -Compress @{ ok = $true; keys = ($keys -join "+"); cursor = (Get-CursorJson) })
+    exit 0
+  }
+  default { Fail("unknown action: $action") }
+}
+`;
+
+/** observe.ps1 */
+export const OBSERVE_PS1 = String.raw`# observe.ps1 — UIA observation, window control, and targeted control actions.
+#
+# Protocol matches capture.ps1/input.ps1: take a base64 JSON payload in -Json,
+# print one compact JSON object with a boolean "ok".
+#
+# Actions:
+#   probe       environment self-check (PowerShell, UIA assemblies, temp dir)
+#   windows     list top-level windows (handle, title, pid, process, rect)
+#   snapshot    bounded UIA tree of one window + a stable locator per element
+#   act         run one control action (invoke | set_value | focus | select)
+#   window      window control (activate | move | close)
+#   wait        poll for a window / locator / title substring
+#   foreground  read the current foreground window (stale-observation check)
+#
+# Locators are stable, replayable strings: hwnd=<h>|role=<Role>|name=<Name>|nth=<n>
+# (the short form h=|r=|n=|i= is accepted too). They are resolved against a
+# fresh tree on every call, so a stale locator fails loudly instead of clicking
+# whatever now sits at the old coordinates.
+param([string]$Json)
+$ErrorActionPreference = 'Stop'
+try { [Console]::OutputEncoding = New-Object Text.UTF8Encoding $false; $OutputEncoding = New-Object Text.UTF8Encoding $false } catch { }
+
+function Out($o) { $o | ConvertTo-Json -Depth 12 -Compress }
+
+function Get-Payload {
+  $raw = [Text.Encoding]::UTF8.GetString([Convert]::FromBase64String($Json))
+  return ($raw | ConvertFrom-Json)
+}
+
+function Require-Uia {
+  Add-Type -AssemblyName UIAutomationClient | Out-Null
+  Add-Type -AssemblyName UIAutomationTypes | Out-Null
+  Add-Type -AssemblyName WindowsBase | Out-Null
+}
+
+function Require-Win32 {
+  $sig = @'
+using System;
+using System.Runtime.InteropServices;
+using System.Text;
+public static class CuWin {
+  [DllImport("user32.dll")] public static extern IntPtr GetForegroundWindow();
+  [DllImport("user32.dll")] public static extern int GetWindowText(IntPtr h, StringBuilder s, int n);
+  [DllImport("user32.dll")] public static extern uint GetWindowThreadProcessId(IntPtr h, out uint pid);
+  [DllImport("user32.dll")] public static extern bool SetForegroundWindow(IntPtr h);
+  [DllImport("user32.dll")] public static extern bool MoveWindow(IntPtr h, int x, int y, int w, int t, bool repaint);
+  [DllImport("user32.dll")] public static extern bool PostMessage(IntPtr h, uint msg, IntPtr w, IntPtr l);
+  [DllImport("user32.dll")] public static extern bool IsWindow(IntPtr h);
+}
+'@
+  if (-not ('CuWin' -as [type])) { Add-Type -TypeDefinition $sig | Out-Null }
+}
+
+function Get-Role($el) {
+  try { return ($el.Current.ControlType.ProgrammaticName -replace '^ControlType\.', '') } catch { return 'Unknown' }
+}
+
+function Get-Rect($el) {
+  try {
+    $r = $el.Current.BoundingRectangle
+    if ($r.IsEmpty) { return $null }
+    return @{ x = [int]$r.X; y = [int]$r.Y; w = [int]$r.Width; h = [int]$r.Height }
+  } catch { return $null }
+}
+
+function Get-ForegroundInfo {
+  Require-Win32
+  $h = [CuWin]::GetForegroundWindow()
+  $sb = New-Object Text.StringBuilder 512
+  [void][CuWin]::GetWindowText($h, $sb, $sb.Capacity)
+  $procId = 0
+  [void][CuWin]::GetWindowThreadProcessId($h, [ref]$procId)
+  return @{ handle = [int64]$h; title = $sb.ToString(); pid = $procId }
+}
+
+function Get-ProcessName($procId) {
+  try { return (Get-Process -Id $procId -ErrorAction Stop).ProcessName } catch { return '' }
+}
+
+function Get-WindowInfo([int64]$h) {
+  Require-Win32
+  $sb = New-Object Text.StringBuilder 512
+  [void][CuWin]::GetWindowText([IntPtr]$h, $sb, $sb.Capacity)
+  $procId = 0
+  [void][CuWin]::GetWindowThreadProcessId([IntPtr]$h, [ref]$procId)
+  return @{ handle = $h; title = $sb.ToString(); pid = $procId; process = (Get-ProcessName $procId) }
+}
+
+function Get-WindowElement([string]$handle) {
+  $h = [int64]$handle
+  try {
+    $el = [System.Windows.Automation.AutomationElement]::FromHandle([IntPtr]$h)
+    if ($el -ne $null) { return $el }
+  } catch { }
+  $root = [System.Windows.Automation.AutomationElement]::RootElement
+  $cond = [System.Windows.Automation.Condition]::TrueCondition
+  $kids = $root.FindAll([System.Windows.Automation.TreeScope]::Children, $cond)
+  for ($i = 0; $i -lt $kids.Count; $i++) {
+    $e = $kids.Item($i)
+    try { if ([int64]$e.Current.NativeWindowHandle -eq $h) { return $e } } catch { }
+  }
+  return $null
+}
+
+function Get-WindowList {
+  $root = [System.Windows.Automation.AutomationElement]::RootElement
+  $cond = [System.Windows.Automation.Condition]::TrueCondition
+  $kids = $root.FindAll([System.Windows.Automation.TreeScope]::Children, $cond)
+  $out = @()
+  for ($i = 0; $i -lt $kids.Count; $i++) {
+    $e = $kids.Item($i)
+    if ($e.Current.IsOffscreen) { continue }
+    if ([int64]$e.Current.NativeWindowHandle -eq 0) { continue }
+    $out += @{
+      handle = [int64]$e.Current.NativeWindowHandle
+      title = $e.Current.Name
+      pid = $e.Current.ProcessId
+      process = Get-ProcessName $e.Current.ProcessId
+      rect = Get-Rect $e
+      focused = $e.Current.HasKeyboardFocus
+    }
+  }
+  return $out
+}
+
+function New-UiaNode($el) {
+  $role = Get-Role $el
+  $name = ''
+  try { $name = $el.Current.Name } catch { }
+  $autoId = ''
+  try { $autoId = $el.Current.AutomationId } catch { }
+  $key = '' + $role + '|' + $name + '|' + $autoId
+  $nth = 0
+  if ($script:CU_Seen.ContainsKey($key)) { $nth = $script:CU_Seen[$key] + 1 }
+  $script:CU_Seen[$key] = $nth
+  $node = @{
+    element = $el
+    role = $role
+    name = $name
+    autoId = $autoId
+    nth = $nth
+    rect = (Get-Rect $el)
+    enabled = $true
+    focusable = $false
+    value = $null
+  }
+  try { $node.enabled = $el.Current.IsEnabled } catch { }
+  try { $node.focusable = $el.Current.IsKeyboardFocusable } catch { }
+  try {
+    $vp = $el.GetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern)
+    if ($vp -ne $null) { $node.value = $vp.Current.Value }
+  } catch { }
+  return $node
+}
+
+function Walk-Tree($el, [int]$depth, [int]$maxDepth) {
+  $out = New-Object System.Collections.ArrayList
+  if ($depth -gt $maxDepth) { return ,$out }
+  $walker = [System.Windows.Automation.TreeWalker]::ControlViewWalker
+  $child = $walker.GetFirstChild($el)
+  if ($child -eq $null) { $walker = [System.Windows.Automation.TreeWalker]::RawViewWalker; $child = $walker.GetFirstChild($el) }
+  while ($child -ne $null) {
+    if ($script:CU_Budget -le 0) { break }
+    $script:CU_Budget = $script:CU_Budget - 1
+    [void]$out.Add((New-UiaNode $child))
+    $sub = Walk-Tree $child ($depth + 1) $maxDepth
+    foreach ($x in $sub) { [void]$out.Add($x) }
+    $child = $walker.GetNextSibling($child)
+  }
+  return ,$out
+}
+
+function Collect-Nodes($win, [int]$maxDepth, [int]$maxNodes) {
+  $script:CU_Budget = $maxNodes
+  $script:CU_Seen = @{}
+  return ,(Walk-Tree $win 0 $maxDepth)
+}
+
+function New-Locator($handle, $node) {
+  $safe = ($node.name -replace '\|', '/')
+  $auto = ($node.autoId -replace '\|', '/')
+  return 'hwnd=' + $handle + '|role=' + $node.role + '|name=' + $safe + '|nth=' + $node.nth + '|auto=' + $auto
+}
+
+function Parse-Locator([string]$locator) {
+  $map = @{}
+  $alias = @{ h = 'hwnd'; r = 'role'; n = 'name'; i = 'nth'; a = 'auto' }
+  foreach ($part in $locator.Split('|')) {
+    $kv = $part.Split('=', 2)
+    if ($kv.Count -eq 2) {
+      $k = $kv[0]
+      if ($alias.ContainsKey($k)) { $k = $alias[$k] }
+      $map[$k] = $kv[1]
+    }
+  }
+  return $map
+}
+
+function Find-ElementByLocator([string]$locator) {
+  $map = Parse-Locator $locator
+  if (-not $map.ContainsKey('hwnd')) { return $null }
+  $win = Get-WindowElement $map['hwnd']
+  if ($win -eq $null) { return $null }
+  $nodes = Collect-Nodes $win 12 2000
+  foreach ($n in $nodes) {
+    if ($n.role -ne $map['role']) { continue }
+    $wantName = $map['name']
+    if ($wantName -ne $null -and $n.name -ne $wantName) { continue }
+    # An automation id pins the control even when the occurrence index drifts
+    # between a shallow snapshot and a deeper re-walk.
+    if ($map.ContainsKey('auto') -and $map['auto'] -ne '') {
+      if ([string]$n.autoId -ne $map['auto']) { continue }
+      return @{ window = $win; element = $n.element; node = $n }
+    }
+    if ($map.ContainsKey('nth') -and ([string]$n.nth) -ne $map['nth']) { continue }
+    return @{ window = $win; element = $n.element; node = $n }
+  }
+  return $null
+}
+
+try {
+  $p = Get-Payload
+  $action = [string]$p.action
+
+  switch ($action) {
+    'probe' {
+      $uiaOk = $false
+      $uiaError = ''
+      try { Require-Uia; $uiaOk = $true } catch { $uiaError = $_.Exception.Message }
+      $temp = Join-Path $env:TEMP 'hl-computer'
+      if ($p.stateDir) { $temp = [string]$p.stateDir }
+      $writable = $false
+      try {
+        New-Item -ItemType Directory -Force -Path $temp | Out-Null
+        $probeFile = Join-Path $temp 'probe.tmp'
+        'ok' | Out-File -FilePath $probeFile -Encoding ascii
+        $writable = (Test-Path $probeFile)
+        Remove-Item $probeFile -Force
+      } catch { }
+      Out @{
+        ok = $true
+        powershell = $PSVersionTable.PSVersion.ToString()
+        edition = $PSVersionTable.PSEdition
+        uia = $uiaOk
+        uiaError = $uiaError
+        tempDir = $temp
+        tempWritable = $writable
+        os = [Environment]::OSVersion.VersionString
+      }
+      exit 0
+    }
+    'windows' {
+      Require-Uia
+      Out @{ ok = $true; windows = @(Get-WindowList) }
+      exit 0
+    }
+    'foreground' {
+      Require-Uia
+      Out @{ ok = $true; foreground = (Get-ForegroundInfo) }
+      exit 0
+    }
+    'snapshot' {
+      Require-Uia
+      $fg = Get-ForegroundInfo
+      $handle = $p.handle
+      if ($handle -eq $null -or [int64]$handle -eq 0) { $handle = $fg.handle }
+      $win = Get-WindowElement $handle
+      if ($win -eq $null) { Out @{ ok = $false; error = ('window not found: hwnd=' + $handle) }; exit 0 }
+      $winInfo = Get-WindowInfo ([int64]$handle)
+      $maxDepth = 6
+      if ($p.maxDepth) { $maxDepth = [int]$p.maxDepth }
+      $maxNodes = 80
+      if ($p.maxNodes) { $maxNodes = [int]$p.maxNodes }
+      $nodes = Collect-Nodes $win $maxDepth $maxNodes
+      $trimmed = @()
+      foreach ($n in $nodes) {
+        $trimmed += @{
+          id = (New-Locator $handle $n)
+          role = $n.role
+          name = $n.name
+          autoId = $n.autoId
+          rect = $n.rect
+          enabled = $n.enabled
+          focusable = $n.focusable
+          value = $n.value
+        }
+      }
+      Out @{
+        ok = $true
+        observation = @{
+          window = $winInfo
+          capturedAt = [DateTime]::UtcNow.ToString('o')
+          foregroundHandle = $fg.handle
+          foregroundTitle = $fg.title
+          maxDepth = $maxDepth
+          maxNodes = $maxNodes
+          truncated = ($script:CU_Budget -le 0)
+        }
+        elements = $trimmed
+      }
+      exit 0
+    }
+    'act' {
+      Require-Uia
+      $kind = [string]$p.kind
+      $fg = Get-ForegroundInfo
+      $hit = Find-ElementByLocator ([string]$p.locator)
+      if ($hit -eq $null) { Out @{ ok = $false; error = ('target not found (stale or invalid locator): ' + [string]$p.locator) }; exit 0 }
+      $el = $hit.element
+      # Index the parsed hashtable only after the call returns: in PowerShell
+      # argument mode \`Fn $arg['k']\` treats ['k'] as an extra argument, so
+      # \`Parse-Locator (...)[...]\` hands back the whole hashtable (#9).
+      $locator = Parse-Locator ([string]$p.locator)
+      $winHandle = [int64]$locator['hwnd']
+      if ($p.requireForeground -eq $true -and $fg.handle -ne $winHandle) {
+        Out @{ ok = $false; error = ('stale observation: foreground is hwnd=' + $fg.handle + ' but the target belongs to hwnd=' + $winHandle) }
+        exit 0
+      }
+      switch ($kind) {
+        'invoke' {
+          $ip = $el.GetCurrentPattern([System.Windows.Automation.InvokePattern]::Pattern)
+          $ip.Invoke()
+          Out @{ ok = $true; action = 'invoke'; window = @{ handle = $winHandle; title = $hit.window.Current.Name } }
+          exit 0
+        }
+        'focus' {
+          $el.SetFocus()
+          Out @{ ok = $true; action = 'focus'; window = @{ handle = $winHandle; title = $hit.window.Current.Name } }
+          exit 0
+        }
+        'set_value' {
+          $v = [string]$p.value
+          $vp = $el.GetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern)
+          if ($vp.Current.IsReadOnly) { Out @{ ok = $false; error = 'target value is read-only' }; exit 0 }
+          $vp.SetValue($v)
+          Out @{ ok = $true; action = 'set_value'; value = $v; window = @{ handle = $winHandle; title = $hit.window.Current.Name } }
+          exit 0
+        }
+        'select' {
+          $sp = $el.GetCurrentPattern([System.Windows.Automation.SelectionItemPattern]::Pattern)
+          $sp.Select()
+          Out @{ ok = $true; action = 'select'; window = @{ handle = $winHandle; title = $hit.window.Current.Name } }
+          exit 0
+        }
+        default { Out @{ ok = $false; error = ('unknown act kind: ' + $kind) }; exit 0 }
+      }
+    }
+    'window' {
+      Require-Uia
+      Require-Win32
+      $h = [int64]$p.handle
+      if (-not [CuWin]::IsWindow([IntPtr]$h)) { Out @{ ok = $false; error = ('window not found: hwnd=' + $h) }; exit 0 }
+      switch ([string]$p.kind) {
+        'activate' { [void][CuWin]::SetForegroundWindow([IntPtr]$h); Out @{ ok = $true; action = 'activate'; handle = $h }; exit 0 }
+        'move' {
+          $r = $p.rect
+          [void][CuWin]::MoveWindow([IntPtr]$h, [int]$r.x, [int]$r.y, [int]$r.w, [int]$r.h, $true)
+          Out @{ ok = $true; action = 'move'; handle = $h; rect = $r }; exit 0
+        }
+        'close' { [void][CuWin]::PostMessage([IntPtr]$h, 0x0010, [IntPtr]::Zero, [IntPtr]::Zero); Out @{ ok = $true; action = 'close'; handle = $h }; exit 0 }
+        default { Out @{ ok = $false; error = ('unknown window kind: ' + [string]$p.kind) }; exit 0 }
+      }
+    }
+    'wait' {
+      Require-Uia
+      $timeout = 15000
+      if ($p.timeoutMs) { $timeout = [int]$p.timeoutMs }
+      $deadline = (Get-Date).AddMilliseconds($timeout)
+      $found = $true
+      while ((Get-Date) -lt $deadline) {
+        $found = $false
+        if ($p.handle) {
+          if ((Get-WindowElement $p.handle) -ne $null) { $found = $true }
+        } elseif ($p.locator) {
+          if ((Find-ElementByLocator ([string]$p.locator)) -ne $null) { $found = $true }
+        } elseif ($p.titleContains) {
+          foreach ($w in (Get-WindowList)) { if ($w.title -like ('*' + $p.titleContains + '*')) { $found = $true } }
+        }
+        if ($found) { break }
+        Start-Sleep -Milliseconds 250
+      }
+      Out @{ ok = $true; found = $found }
+      exit 0
+    }
+    default { Out @{ ok = $false; error = ('unknown action: ' + $action) }; exit 0 }
+  }
+} catch {
+  Out @{ ok = $false; error = $_.Exception.Message }
+  exit 0
+}
+`;
+
+/** guard.ps1 */
+export const GUARD_PS1 = String.raw`# guard.ps1 — always-on-top takeover pill (WPF) plus a global stop hotkey.
+#
+# Runs as its own process so the stop key still lands while the input backend is
+# busy. While it runs, a small pill says the agent is driving the machine;
+# pressing the hotkey (default Ctrl+Alt+Esc), clicking Stop, or reaching the
+# timeout writes a stop flag that every subsequent computer_* call honours.
+#
+# The pill follows virtual-desktop switches: a normal window belongs to the
+# desktop it was created on, so when the user flips desktops the window rebuilds
+# itself on the current one (public IVirtualDesktopManager check — no
+# undocumented COM). It also re-asserts topmost so another always-on-top window
+# cannot bury it.
+param([string]$Json)
+$ErrorActionPreference = 'Stop'
+try { [Console]::OutputEncoding = New-Object Text.UTF8Encoding $false; $OutputEncoding = New-Object Text.UTF8Encoding $false } catch { }
+
+function Out($o) { $o | ConvertTo-Json -Depth 6 -Compress }
+
+function Get-Payload {
+  if ([string]::IsNullOrEmpty($Json)) { return @{} }
+  $raw = [Text.Encoding]::UTF8.GetString([Convert]::FromBase64String($Json))
+  return ($raw | ConvertFrom-Json)
+}
+
+$payload = Get-Payload
+$stateDir = Join-Path $env:TEMP 'hl-computer'
+if ($payload.stateDir) { $stateDir = [string]$payload.stateDir }
+New-Item -ItemType Directory -Force -Path $stateDir | Out-Null
+$stopFlag = Join-Path $stateDir 'stop.flag'
+$pidFile = Join-Path $stateDir 'guard.pid'
+
+function Stop-Guard([string]$reason) {
+  try { ('reason=' + $reason + ' at=' + (Get-Date).ToString('o')) | Out-File -FilePath $stopFlag -Encoding utf8 } catch { }
+  try { if (Test-Path $pidFile) { Remove-Item $pidFile -Force } } catch { }
+  try { $info = Join-Path $stateDir 'guard.json'; if (Test-Path $info) { Remove-Item $info -Force } } catch { }
+  try { $lock = Join-Path $stateDir 'guard.lock'; if (Test-Path $lock) { Remove-Item $lock -Force } } catch { }
+}
+
+try {
+  $mode = [string]$payload.mode
+  if ($mode -eq 'status') {
+    $running = $false
+    if (Test-Path $pidFile) {
+      $raw = (Get-Content $pidFile -Raw -ErrorAction SilentlyContinue)
+      $probe = 0
+      if ([int]::TryParse(($raw -as [string]).Trim(), [ref]$probe)) {
+        $running = $null -ne (Get-Process -Id $probe -ErrorAction SilentlyContinue)
+      }
+    }
+    Out @{ ok = $true; running = $running; stopped = (Test-Path $stopFlag); stateDir = $stateDir }
+    exit 0
+  }
+  if ($mode -eq 'clear') {
+    if (Test-Path $stopFlag) { Remove-Item $stopFlag -Force }
+    Out @{ ok = $true; cleared = $true }
+    exit 0
+  }
+  if ($mode -eq 'stop') {
+    Stop-Guard 'external'
+    Out @{ ok = $true; stopped = $true }
+    exit 0
+  }
+
+  $script:dbgPath = Join-Path $stateDir 'guard.debug.log'
+  function Dbg([string]$m) {
+    try { ((Get-Date).ToString('HH:mm:ss.fff') + ' ' + $m) | Out-File -FilePath $script:dbgPath -Append -Encoding utf8 } catch { }
+  }
+  Dbg 'start'
+
+  $hotkey = 'ctrl+alt+esc'
+  if ($payload.hotkey) { $hotkey = [string]$payload.hotkey }
+  $title = 'HL Agents 正在操控你的电脑'
+  if ($payload.message) { $title = [string]$payload.message }
+  $hintTemplate = '请勿操作鼠标 · 按 {key} 停止'
+  if ($payload.hint) { $hintTemplate = [string]$payload.hint }
+  $timeoutMs = 0
+  if ($payload.timeoutMs) { $timeoutMs = [int]$payload.timeoutMs }
+  $stopAfterMs = 0
+  if ($payload.stopAfterMs) { $stopAfterMs = [int]$payload.stopAfterMs }
+  $hintText = ($hintTemplate -replace '\{key\}', $hotkey)
+
+  $mods = 0
+  $vk = 0x1B
+  foreach ($part in $hotkey.ToLower().Split('+')) {
+    $k = $part.Trim()
+    if ($k -eq 'ctrl' -or $k -eq 'control') { $mods = $mods -bor 0x0002 }
+    elseif ($k -eq 'alt') { $mods = $mods -bor 0x0001 }
+    elseif ($k -eq 'shift') { $mods = $mods -bor 0x0004 }
+    elseif ($k -eq 'win' -or $k -eq 'super') { $mods = $mods -bor 0x0008 }
+    elseif ($k -match '^f([1-9]|1[0-9]|2[0-4])$') { $vk = 0x6F + [int]$k.Substring(1) }
+    elseif ($k -eq 'esc' -or $k -eq 'escape') { $vk = 0x1B }
+    elseif ($k -eq 'space') { $vk = 0x20 }
+    elseif ($k.Length -eq 1) { $vk = [int][char]$k.ToUpper() }
+    else { $vk = 0x1B }
+  }
+
+  Add-Type -AssemblyName PresentationFramework | Out-Null
+  Add-Type -AssemblyName PresentationCore | Out-Null
+  Add-Type -AssemblyName WindowsBase | Out-Null
+  $native = @'
+using System;
+using System.Runtime.InteropServices;
+public static class CuGuard {
+  [StructLayout(LayoutKind.Sequential)] public struct MSG { public IntPtr hwnd; public uint message; public IntPtr wParam; public IntPtr lParam; public uint time; public int x; public int y; }
+  [DllImport("user32.dll")] public static extern bool RegisterHotKey(IntPtr hWnd, int id, uint fsModifiers, uint vk);
+  [DllImport("user32.dll")] public static extern bool UnregisterHotKey(IntPtr hWnd, int id);
+  [DllImport("user32.dll")] public static extern bool PeekMessage(out MSG lpMsg, IntPtr hWnd, uint wMsgFilterMin, uint wMsgFilterMax, uint wRemoveMsg);
+  [DllImport("user32.dll")] public static extern bool SetWindowPos(IntPtr hWnd, IntPtr after, int x, int y, int cx, int cy, uint flags);
+  public static readonly IntPtr HWND_TOPMOST = new IntPtr(-1);
+  public const uint SWP_NOMOVE = 0x0002;
+  public const uint SWP_NOSIZE = 0x0001;
+  public const uint SWP_NOACTIVATE = 0x0010;
+  public static void Raise(IntPtr h) { SetWindowPos(h, HWND_TOPMOST, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE); }
+  /// Drain pending messages and report how often the stop hotkey fired.
+  /// Done here because PowerShell marshals struct out-parameters unreliably
+  /// and would throw on the second tick, killing the timer.
+  public static int Pump(int hotkeyId) {
+    int hits = 0;
+    MSG msg;
+    int guard = 0;
+    while (guard++ < 64 && PeekMessage(out msg, IntPtr.Zero, 0, 0, 1)) {
+      if (msg.message == 0x0312 && msg.wParam.ToInt64() == hotkeyId) hits++;
+    }
+    return hits;
+  }
+}
+[ComImport, Guid("A5CD92FF-29BE-454C-8D04-D82879FB3F1B"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
+public interface IVirtualDesktopManager {
+  int IsWindowOnCurrentVirtualDesktop(IntPtr hwnd, out int onCurrentDesktop);
+  int GetWindowDesktopId(IntPtr hwnd, out Guid desktopId);
+  int MoveWindowToDesktop(IntPtr hwnd, ref Guid desktopId);
+}
+[ComImport, Guid("AA509086-5CA9-4C25-8F95-589D3C07B48A")]
+public class VirtualDesktopManagerCoClass { }
+public static class CuDesktop {
+  static IVirtualDesktopManager manager;
+  static IVirtualDesktopManager Manager {
+    get {
+      if (manager == null) manager = (IVirtualDesktopManager)new VirtualDesktopManagerCoClass();
+      return manager;
+    }
+  }
+  public static bool IsOnCurrent(IntPtr hwnd) {
+    try {
+      int ok;
+      manager = Manager;
+      int hr = manager.IsWindowOnCurrentVirtualDesktop(hwnd, out ok);
+      if (hr != 0) return true;
+      return ok != 0;
+    } catch { return true; }
+  }
+}
+'@
+  if (-not ('CuGuard' -as [type])) { Add-Type -TypeDefinition $native | Out-Null }
+
+  $xaml = @'
+<Window xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        WindowStyle="None" AllowsTransparency="True" Background="Transparent"
+        Topmost="True" ShowInTaskbar="False" ResizeMode="NoResize"
+        WindowStartupLocation="Manual" Width="744" Height="112" Opacity="1">
+  <Grid Margin="22,18,22,18">
+  <Border CornerRadius="18" Background="#1B66F0" Padding="20,0">
+    <Border.Effect>
+      <DropShadowEffect BlurRadius="28" ShadowDepth="6" Opacity="0.35" Color="#000000"/>
+    </Border.Effect>
+    <Grid>
+      <Grid.ColumnDefinitions>
+        <ColumnDefinition Width="Auto"/>
+        <ColumnDefinition Width="*"/>
+        <ColumnDefinition Width="Auto"/>
+      </Grid.ColumnDefinitions>
+      <Border Grid.Column="0" Width="10" Height="10" CornerRadius="5" Background="#E8F0FF"
+              VerticalAlignment="Center" Margin="0,0,16,0"/>
+      <StackPanel Grid.Column="1" VerticalAlignment="Center">
+        <TextBlock x:Name="TitleText" Foreground="#FFFFFF" FontFamily="Microsoft YaHei UI, Segoe UI" FontSize="16"
+                   FontWeight="SemiBold" TextTrimming="CharacterEllipsis"/>
+        <TextBlock x:Name="HintText" Foreground="#CFE0FF" FontFamily="Microsoft YaHei UI, Segoe UI" FontSize="12.5"
+                   Margin="0,3,0,0"/>
+      </StackPanel>
+      <Border x:Name="StopButton" Grid.Column="2" Background="#FFFFFF" CornerRadius="16"
+              Padding="20,8" VerticalAlignment="Center" Cursor="Hand">
+        <TextBlock Text="停止" Foreground="#1B66F0" FontFamily="Microsoft YaHei UI, Segoe UI" FontSize="13.5" FontWeight="SemiBold"/>
+      </Border>
+    </Grid>
+  </Border>
+  </Grid>
+</Window>
+'@
+
+  $makeWindow = {
+    $reader = [System.Xml.XmlReader]::Create([System.IO.StringReader]::new($xaml))
+    $w = [System.Windows.Markup.XamlReader]::Load($reader)
+    $w.FindName('TitleText').Text = $title
+    $w.FindName('HintText').Text = $hintText
+    $w.Left = [Math]::Round(([System.Windows.SystemParameters]::PrimaryScreenWidth - $w.Width) / 2)
+    $w.Top = 6
+    $script:currentWindow = $w
+    Dbg ('window-built left=' + $w.Left + ' top=' + $w.Top + ' size=' + $w.Width + 'x' + $w.Height)
+    $w.FindName('StopButton').Add_MouseLeftButtonUp({ $script:reason = 'button'; $script:currentWindow.Close() })
+    return $w
+  }
+
+  $script:reason = 'timeout'
+  $script:desktopSwitch = $false
+  $script:hotkeyId = 0xC0DE
+  $script:started = Get-Date
+  $pidFileWritten = $false
+
+  while ($true) {
+    $script:desktopSwitch = $false
+    $script:registered = $false
+    $win = & $makeWindow
+    $thisWin = $win
+
+    $win.Add_SourceInitialized({
+      try {
+        $helper = New-Object System.Windows.Interop.WindowInteropHelper($thisWin)
+        $script:hwnd = $helper.Handle
+        $script:registered = [CuGuard]::RegisterHotKey($script:hwnd, $script:hotkeyId, [uint32]$mods, [uint32]$vk)
+        $info = @{
+          pid = [int]$PID
+          hotkey = $hotkey
+          registered = [bool]$script:registered
+          startedAt = (Get-Date).ToString('o')
+        }
+        ($info | ConvertTo-Json -Compress) | Out-File -FilePath (Join-Path $stateDir 'guard.json') -Encoding utf8
+        # WM_HOTKEY arrives on this window's message loop; hooking it keeps the
+        # dispatcher free instead of polling (and stealing) its messages.
+        $src = [System.Windows.Interop.HwndSource]::FromHwnd($script:hwnd)
+        if ($src -ne $null) {
+          $script:hotkeyHook = [System.Windows.Interop.HwndSourceHook]{
+            param($h, $m, $w, $l, [ref]$handled)
+            if ($m -eq 0x0312 -and $w.ToInt64() -eq 0xC0DE) {
+              $script:reason = 'hotkey'
+              if ($script:currentWindow) { $script:currentWindow.Close() }
+            }
+            $handled = $false
+            return [IntPtr]::Zero
+          }
+          $src.AddHook($script:hotkeyHook)
+        }
+      } catch { }
+    })
+
+    # Keep the timer in script scope: a PowerShell-local DispatcherTimer is
+    # collected while ShowDialog blocks, and the pill then ticks once and dies.
+    $script:timer = New-Object System.Windows.Threading.DispatcherTimer
+    $script:timer.Interval = [TimeSpan]::FromMilliseconds(150)
+    $script:tick = 0
+    $script:timer.Add_Tick({
+      # Hotkeys arrive through the window hook below. Do NOT drain the Win32
+      # queue here: PeekMessage(PM_REMOVE) swallowed the dispatcher's own
+      # messages, so the pill rendered once and then froze as an invisible window.
+      $script:tick = $script:tick + 1
+      if ($script:tick -le 3) { Dbg ('tick ' + $script:tick + ' hwnd=' + $script:hwnd) }
+      if ($script:hwnd -and ($script:tick % 10) -eq 0) {
+        try {
+          $onCurrent = [CuDesktop]::IsOnCurrent($script:hwnd)
+          try {
+            $logPath = Join-Path $stateDir 'guard.desktop.log'
+            $line = 'tick=' + $script:tick + ' hwnd=' + $script:hwnd + ' onCurrent=' + $onCurrent + ' at=' + (Get-Date).ToString('HH:mm:ss.fff')
+            $line | Out-File -FilePath $logPath -Append -Encoding utf8
+            if ((Get-Item $logPath).Length -gt 262144) { $line | Out-File -FilePath $logPath -Encoding utf8 }
+          } catch { }
+          if (-not $onCurrent) {
+            $script:reason = 'desktop-switch'
+            $script:desktopSwitch = $true
+            $script:currentWindow.Close()
+            return
+          }
+          [CuGuard]::Raise($script:hwnd)
+        } catch { }
+      }
+      $elapsed = ((Get-Date) - $script:started).TotalMilliseconds
+      if ($stopAfterMs -gt 0 -and $elapsed -ge $stopAfterMs) { $script:reason = 'self-test'; $script:currentWindow.Close() }
+      if ($timeoutMs -gt 0 -and $elapsed -ge $timeoutMs) { $script:reason = 'timeout'; $script:currentWindow.Close() }
+    })
+    $script:timer.Start()
+    Dbg 'timer-started'
+
+    if (-not $pidFileWritten) {
+      ([int]$PID) | Out-File -FilePath $pidFile -Encoding ascii -Force
+      $pidFileWritten = $true
+    }
+
+    Dbg 'showdialog-enter'
+    [void]$win.ShowDialog()
+    Dbg ('showdialog-exit reason=' + $script:reason)
+    $script:timer.Stop()
+    if ($script:registered -and $script:hwnd) { [void][CuGuard]::UnregisterHotKey($script:hwnd, $script:hotkeyId) }
+
+    if ($script:desktopSwitch) {
+      Start-Sleep -Milliseconds 120
+      continue
+    }
+    break
+  }
+
+  Stop-Guard $script:reason
+  Out @{ ok = $true; stopped = $true; reason = $script:reason }
+  exit 0
+} catch {
+  Stop-Guard 'error'
+  Out @{ ok = $false; error = $_.Exception.Message }
+  exit 0
+}
+`;

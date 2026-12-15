@@ -67,7 +67,7 @@ import type {
   TurnFileView,
   TurnView,
 } from "@hl/protocol";
-import { providerSupportsImages, type BotStatus } from "@hl/protocol";
+import { providerSupportsImages, DEFAULT_COMPUTER_SETTINGS, type BotStatus, type ComputerUseSettingsView } from "@hl/protocol";
 import {
   compactKeepChars,
   messageChars,
@@ -156,6 +156,7 @@ import { shellApi, type ShellApi } from "./manager/shell-api.ts";
 import { memoryApi, type MemoryApi } from "./manager/memory-api.ts";
 import { uploadsApi, type UploadsApi } from "./manager/uploads.ts";
 import { settingsApi, type SettingsApi } from "./manager/settings-api.ts";
+import { computerApi, type ComputerApi } from "./manager/computer-api.ts";
 import { historyApi, type HistoryApi } from "./manager/history-api.ts";
 import { directoryApi, type DirectoryApi } from "./manager/directory-api.ts";
 import { workspaceApi, type WorkspaceApi } from "./manager/workspace-api.ts";
@@ -383,6 +384,10 @@ export class BotManager {
   readonly browserRuntime?: BrowserRuntime;
   private readonly store: ConversationStore;
   private readonly settings: SettingsStore;
+  /** 全局电脑操作设置（内存副本，与 settings.json 同步） */
+  computerSettings: ComputerUseSettingsView = { ...DEFAULT_COMPUTER_SETTINGS };
+  /** 已通过 /computer 批准电脑操作的 Bot；仅存内存，重启后需重新批准 */
+  readonly computerApprovals = new Set<string>();
   /** 远端 SSH 连接注册表（凭证以 vault:// 引用落盘） */
   private readonly remote: RemoteRegistry;
   private readonly registry: BotRegistry;
@@ -764,6 +769,7 @@ export class BotManager {
     this.model = saved.model;
     this.fallbackModel = saved.fallbackModel;
     this.remote.load(saved.remoteConnections);
+    this.computerSettings = { ...saved.computer };
     this.defaults = {
       maxSteps: saved.defaultMaxSteps,
       maxToolCalls: saved.defaultMaxToolCalls,
@@ -3342,6 +3348,7 @@ export interface BotManager
     MemoryApi,
     UploadsApi,
     SettingsApi,
+    ComputerApi,
     HistoryApi,
     DirectoryApi,
     WorkspaceApi {
@@ -3380,6 +3387,7 @@ Object.assign(
   memoryApi,
   uploadsApi,
   settingsApi,
+  computerApi,
   historyApi,
   directoryApi,
   workspaceApi,

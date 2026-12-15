@@ -17,6 +17,7 @@
 - [SKILLS.md](SKILLS.md) — 技能安装、更新与启用
 - [CONNECTORS.md](CONNECTORS.md) — 连接器安装、信任与启用
 - [WECHAT.md](WECHAT.md) — 个人微信（iLink / ClawBot）通道的接入、边界与数据
+- [COMPUTER.md](COMPUTER.md) — 电脑操作（computer_*）：桌面截图、UI Automation / AT-SPI 控件、键鼠输入与急停（本机 Windows 与远端 SSH Linux 桌面）
 - [SCHEDULING.md](SCHEDULING.md) — 定时任务存储与执行路径
 
 ## 评测与其他

@@ -795,6 +795,36 @@ async function routeApi(
     return;
   }
 
+  // ---- 电脑操作（computer_* 工具）：状态、/computer 批准、急停与自检 ----
+  if (url.pathname === "/api/computer/status") {
+    if (method !== "GET") throw new HttpError(405, "METHOD_NOT_ALLOWED", "method not allowed");
+    const botId = url.searchParams.get("botId") || DEFAULT_BOT_ID;
+    sendJson(res, 200, await ctx.manager.computerStatusView(botId));
+    return;
+  }
+  if (url.pathname === "/api/computer/command") {
+    if (method !== "POST") throw new HttpError(405, "METHOD_NOT_ALLOWED", "method not allowed");
+    const body = await readJson(req);
+    const botId = typeof body.botId === "string" && body.botId ? body.botId : DEFAULT_BOT_ID;
+    sendJson(res, 200, await ctx.manager.computerCommand(botId));
+    return;
+  }
+  if (url.pathname === "/api/computer/clear-stop") {
+    if (method !== "POST") throw new HttpError(405, "METHOD_NOT_ALLOWED", "method not allowed");
+    const body = await readJson(req);
+    const botId = typeof body.botId === "string" && body.botId ? body.botId : DEFAULT_BOT_ID;
+    sendJson(res, 200, await ctx.manager.computerClearStop(botId));
+    return;
+  }
+  if (url.pathname === "/api/computer/doctor") {
+    if (method !== "POST" && method !== "GET") {
+      throw new HttpError(405, "METHOD_NOT_ALLOWED", "method not allowed");
+    }
+    const doctorBotId = url.searchParams.get("botId") || DEFAULT_BOT_ID;
+    sendJson(res, 200, await ctx.manager.computerDoctor(doctorBotId));
+    return;
+  }
+
   if (url.pathname === "/api/remote") {
     if (method !== "GET") throw new HttpError(405, "METHOD_NOT_ALLOWED", "method not allowed");
     const info = ctx.remote();
@@ -1415,6 +1445,7 @@ async function routeApi(
             hostName: body.hostName,
             uiFontSize: body.uiFontSize,
             uiTheme: body.uiTheme,
+            computer: body.computer,
           }),
       );
       return;

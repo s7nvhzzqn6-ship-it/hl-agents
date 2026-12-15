@@ -22,6 +22,7 @@ import { DialogShell, useDialogLayer } from "./dialog-shell.tsx";
 import { InboxPanel } from "./inbox-panel.tsx";
 import { ResizablePanel } from "./dialog-resize.tsx";
 import { FrpSection } from "./global-settings/frp-section.tsx";
+import { ComputerSection } from "./global-settings/computer-section.tsx";
 import { GeneralSection } from "./global-settings/general-section.tsx";
 import { RemoteConnectionsSection } from "./global-settings/remote-connections-section.tsx";
 import { UsageSection } from "./global-settings/usage-section.tsx";
@@ -63,6 +64,7 @@ export type SettingsSection =
   | "skills"
   | "mcp"
   | "connectors"
+  | "computer"
   | "wechat"
   | "inbox"
   | "archived"
@@ -606,6 +608,7 @@ export function GlobalSettingsDialog({
         { key: "skills", label: "Skills" },
         { key: "mcp", label: "MCP" },
         { key: "connectors", label: "连接器" },
+        { key: "computer", label: "电脑操作" },
         { key: "wechat", label: "个人微信" },
         { key: "inbox", label: "收件箱" },
         { key: "archived", label: "已归档 Bot" },
@@ -935,6 +938,11 @@ export function GlobalSettingsDialog({
 
           {/* 用量与费用 */}
           {section === "usage" ? <UsageSection /> : null}
+
+          {/* 电脑操作（computer_* 工具） */}
+          {section === "computer" ? (
+            <ComputerSection active={section === "computer"} onChanged={onChanged} />
+          ) : null}
 
           {/* 个人微信（iLink）通道 */}
           {section === "wechat" ? <WechatSection active={section === "wechat"} /> : null}

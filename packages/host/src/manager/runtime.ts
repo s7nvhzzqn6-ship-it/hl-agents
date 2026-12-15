@@ -5,7 +5,9 @@ import {
   connectorHintText,
   createBrowserRuntime,
   createBrowserUiTools,
+  createComputerTools,
   createConnectorTools,
+  createRemoteLinuxBackend,
   createHarness,
   createSkillTools,
   promptFingerprint,
@@ -27,7 +29,13 @@ import {
   resolveExecutorModel,
   type CodeAgentSessionStore,
 } from "@hl/code-agents";
-import type { CodeAgentProvider, HostEvent, WorkspaceEnvironment } from "@hl/protocol";
+import type {
+  CodeAgentProvider,
+  ComputerUseMode,
+  ComputerUseSettingsView,
+  HostEvent,
+  WorkspaceEnvironment,
+} from "@hl/protocol";
 import { PLAN_TOOL_NAME } from "@hl/protocol";
 import type { ConversationState, RuntimeOptions } from "../manager.ts";
 import { codeAgentEnvForBot } from "./code-agent-api.ts";
@@ -107,6 +115,12 @@ export interface RuntimeCtx {
   requireToolApproval: boolean;
   browserControl?: BrowserControl;
   browserRuntime?: BrowserRuntime;
+  /** 全局电脑操作设置；mode=disabled 时不注册 computer_* 工具 */
+  computerSettings: ComputerUseSettingsView;
+  /** 已通过 /computer 批准电脑操作的 Bot 集合 */
+  computerApprovals: Set<string>;
+  /** 模型通过 computer_set_mode 修改模式并持久化 */
+  computerSetMode(mode: ComputerUseMode): Promise<void>;
   config: AppConfig;
   maxContextChars: number;
   fallbackModel: string;
@@ -220,6 +234,8 @@ export function runtimeFingerprint(ctx: RuntimeCtx, options: RuntimeOptions): st
         supportsImages: entry.supportsImages,
       },
       fallbackModel: ctx.fallbackModel,
+      // 电脑操作的开关与分档决定工具注册与提示词走向，变更时需要重建运行时
+      computer: ctx.computerSettings,
       // 这些内容不在 RuntimeOptions 里，但会进入 system prompt；纳入指纹避免设置变更时漏重建。
       contextIdentity: {
         soul: promptFingerprint(ctx.soulCache.get(options.botId) ?? ""),
@@ -412,6 +428,15 @@ export function createRuntime(ctx: RuntimeCtx, options: RuntimeOptions): AgentRu
       workspaceEnv === "remote" && workspaceConnectionId
         ? () => ctx.remoteRegistry().resolve(workspaceConnectionId)
         : undefined;
+    // 远端工作区的 Bot 操作远端 Linux 桌面（经同一 SSH 连接执行 helper）；
+    // 本地工作区的 Bot 继续使用本机 Windows 后端。配置异常时返回明确错误，不要误操作宿主桌面。
+    const computerBackend =
+      workspaceEnv === "remote"
+        ? createRemoteLinuxBackend({
+            resolve: resolveRemote ?? (async () => undefined),
+            connectionId: workspaceConnectionId ?? "remote",
+          })
+        : undefined;
     const codeOnly = codeAgent?.codeOnly === true;
     // 全权委托模式：skills/MCP/连接器一律不注入，尽量把事情交给执行手。
     // read/write/edit/bash 不移除，只靠提示词引导编码任务优先派活。
@@ -485,6 +510,20 @@ export function createRuntime(ctx: RuntimeCtx, options: RuntimeOptions): AgentRu
           resolveVault: (binding, context) => ctx.resolveVaultForBot(botId, binding, context),
         })
       : [];
+    // 电脑操作默认禁用：只有全局模式不是 disabled 时才向模型提供 computer_* 工具。
+    // 是否对某个 Bot 生效仍受每 Bot 的 enabledTools 白名单约束（Bot 设置里可单独勾选）。
+    const computerSettings = ctx.computerSettings;
+    const computerTools =
+      computerSettings.mode === "disabled"
+        ? []
+        : createComputerTools({
+            botId,
+            getConfig: () => ctx.computerSettings,
+            isApproved: () => ctx.computerApprovals.has(botId),
+            setMode: (mode) => ctx.computerSetMode(mode),
+            ...(computerBackend ? { backend: computerBackend } : {}),
+            screenshotInWorkspace: workspaceEnv !== "remote",
+          });
     const connectorPackages = ctx.connectorPackageDefinitions();
     // 提示词只按该 Bot 实际启用的连接器生成，避免关闭后仍要求调用未注册的工具。
     const activeConnectorPackages =
@@ -574,6 +613,15 @@ export function createRuntime(ctx: RuntimeCtx, options: RuntimeOptions): AgentRu
       uiPrompt,
       vaultResolver: async (binding, context) =>
         await ctx.resolveVaultForBot(botId, binding, context),
+      ...(computerTools.length > 0
+        ? {
+            computerUse: {
+              mode: computerSettings.mode,
+              stopHotkey: computerSettings.stopHotkey,
+              target: workspaceEnv === "remote" ? "remote-linux" : "local",
+            },
+          }
+        : {}),
       extraTools: [
         ctx.workspaceFileLinkTool(botId),
         ctx.buildContextTool(botId),
@@ -581,6 +629,7 @@ export function createRuntime(ctx: RuntimeCtx, options: RuntimeOptions): AgentRu
         ...mcpTools,
         ...codeTools,
         ...browserTools,
+        ...computerTools,
       ],
       enabledTools: toolWhitelist,
       skillMenu,
@@ -622,6 +671,10 @@ export function createRuntime(ctx: RuntimeCtx, options: RuntimeOptions): AgentRu
         enabledConnectors,
         codeAgent: codeAgent ?? null,
         codeAgentRevision: ctx.codeAgentRevision,
+        computer:
+          computerTools.length > 0
+            ? { mode: computerSettings.mode, stopHotkey: computerSettings.stopHotkey }
+            : null,
       }),
     );
     const systemPrompt = ctx.promptCache.get(promptKey, () => buildSystemPrompt(harnessOptions));
