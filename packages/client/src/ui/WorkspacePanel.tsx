@@ -18,6 +18,7 @@ import {
   FileTextIcon,
   FolderIcon,
   ListChecksIcon,
+  MonitorIcon,
   PanelRightIcon,
   PlayIcon,
   PlusIcon,
@@ -26,6 +27,7 @@ import {
 } from "./icons.tsx";
 import { WindowControls } from "./app/window-controls.tsx";
 import { BrowserPanel } from "./BrowserPanel.tsx";
+import { RemoteDesktopPanel } from "./remote-desktop-panel.tsx";
 import { TerminalPanel } from "./terminal-panel.tsx";
 import type { BrowserBridge } from "./desktop-bridge.ts";
 
@@ -35,7 +37,7 @@ const DEFAULT_RATIO = 0.58;
 const MIN_WIDTH = 380;
 const MIN_CHAT_WIDTH = 320;
 
-export type TabKind = "new" | "review" | "browser" | "files" | "terminal" | "file";
+export type TabKind = "new" | "review" | "browser" | "files" | "terminal" | "desktop" | "file";
 export interface WorkspaceTab {
   id: string;
   kind: TabKind;
@@ -53,6 +55,7 @@ export const WORKSPACE_TAB_KINDS: Array<{ kind: TabKind; title: string }> = [
   { kind: "browser", title: "浏览器" },
   { kind: "files", title: "文件管理器" },
   { kind: "terminal", title: "终端" },
+  { kind: "desktop", title: "远程桌面" },
 ];
 
 function availableWidth(reserved: number): number {
@@ -109,6 +112,7 @@ export function TabIcon({ kind }: { kind: TabKind }) {
   if (kind === "review") return <ListChecksIcon size={13} />;
   if (kind === "browser") return <ArrowUpRightIcon size={13} />;
   if (kind === "terminal") return <TerminalIcon size={13} />;
+  if (kind === "desktop") return <MonitorIcon size={13} />;
   if (kind === "file") return <FileTextIcon size={13} />;
   return <FolderIcon size={13} />;
 }
@@ -1374,6 +1378,7 @@ export function WorkspacePanel({
           <FileManagerPane botId={botId} onSaved={onSaved} />
         ) : null}
         {activeTab?.kind === "terminal" ? <TerminalPanel botId={botId} /> : null}
+        {activeTab?.kind === "desktop" ? <RemoteDesktopPanel botId={botId} /> : null}
         {activeTab?.kind === "file" && activeTab.path ? (
           <FileViewer
             file={files.find((entry) => entry.path === activeTab.path) ?? null}

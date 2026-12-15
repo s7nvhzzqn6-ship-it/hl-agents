@@ -1370,6 +1370,23 @@ export async function probeComputer(
         type?: unknown;
         locked?: unknown;
       };
+      const probeTools = (probe.tools ?? {}) as {
+        gnomeScreenshot?: unknown;
+        pillow?: unknown;
+        xclip?: unknown;
+      };
+      const hasSession = typeof session.user === "string";
+      const captureReady =
+        probeTools.gnomeScreenshot === true &&
+        probeTools.pillow === true &&
+        probe.tempWritable === true &&
+        hasSession;
+      const inputReady = probe.uinput === true && probe.tempWritable === true && hasSession;
+      const missing: string[] = [];
+      if (!hasSession) missing.push("活动图形桌面会话");
+      if (probeTools.gnomeScreenshot !== true) missing.push("gnome-screenshot");
+      if (probeTools.pillow !== true) missing.push("Python Pillow");
+      if (probe.tempWritable !== true) missing.push("可写状态目录");
       return {
         ...state,
         ...(typeof probe.os === "string" ? { os: probe.os } : {}),
@@ -1384,17 +1401,34 @@ export async function probeComputer(
         ...(typeof probe.helperVersion === "string"
           ? { helperVersion: probe.helperVersion }
           : {}),
+        tools: {
+          gnomeScreenshot: probeTools.gnomeScreenshot === true,
+          pillow: probeTools.pillow === true,
+          xclip: probeTools.xclip === true,
+        },
+        capture: captureReady,
+        ...(!captureReady
+          ? { captureError: `远端实时截图不可用，缺少：${missing.join("、") || "未知条件"}` }
+          : {}),
+        input: inputReady,
+        unicodeInput: probeTools.xclip === true,
         tempWritable: probe.tempWritable === true,
         stateDir: typeof probe.tempDir === "string" ? probe.tempDir : backend.stateDir,
         ...(foreground ? { foreground } : {}),
       };
     }
+    const desktopReady =
+      backend.supported && probe.tempWritable === true && typeof probe.powershell === "string";
     return {
       ...state,
       ...(typeof probe.powershell === "string" ? { powershell: probe.powershell } : {}),
       ...(typeof probe.edition === "string" ? { edition: probe.edition } : {}),
       uia: probe.uia === true,
       ...(typeof probe.uiaError === "string" && probe.uiaError ? { uiaError: probe.uiaError } : {}),
+      capture: desktopReady,
+      ...(!desktopReady ? { captureError: "本机 PowerShell 截图环境未就绪" } : {}),
+      input: desktopReady,
+      unicodeInput: true,
       tempWritable: probe.tempWritable === true,
       stateDir: typeof probe.tempDir === "string" ? probe.tempDir : backend.stateDir,
       ...(foreground ? { foreground } : {}),

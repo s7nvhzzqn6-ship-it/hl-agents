@@ -38,6 +38,15 @@ export function ScreenshotIcon(props: IconProps) {
   );
 }
 
+export function MonitorIcon(props: IconProps) {
+  return (
+    <Svg {...props}>
+      <rect x="3" y="4" width="18" height="12" rx="2" />
+      <path d="M8 20h8M12 16v4" />
+    </Svg>
+  );
+}
+
 export function ArrowUpIcon(props: IconProps) {
   return (
     <Svg {...props}>
@@ -364,6 +373,22 @@ export function MinimizeIcon(props: IconProps) {
   return (
     <Svg {...props}>
       <path d="M6 14h12" />
+    </Svg>
+  );
+}
+
+export function FullscreenIcon(props: IconProps) {
+  return (
+    <Svg {...props}>
+      <path d="M4.5 9V4.5H9M15 4.5h4.5V9M19.5 15v4.5H15M9 19.5H4.5V15" />
+    </Svg>
+  );
+}
+
+export function FullscreenExitIcon(props: IconProps) {
+  return (
+    <Svg {...props}>
+      <path d="M9 4.5V9H4.5M19.5 9H15V4.5M15 19.5V15h4.5M4.5 15H9v4.5" />
     </Svg>
   );
 }

@@ -15,7 +15,10 @@ import type {
   ConversationHistoryView,
   ComputerCommandResult,
   ComputerDoctorView,
+  ComputerInputEvent,
+  ComputerLiveCapability,
   ComputerStatusView,
+  ComputerTakeoverStatus,
   ComputerUseSettingsView,
   DirectoryListingView,
   InboxView,
@@ -572,6 +575,45 @@ export const api = {
       botId ? `/api/computer/doctor?botId=${encodeURIComponent(botId)}` : "/api/computer/doctor",
       { method: "POST" },
     ),
+  /** 右侧远程桌面：连接前检测目标环境是否支持实时画面与接管；refresh=true 绕过短缓存强制重新探测 */
+  computerLive: (botId: string, refresh = false): Promise<ComputerLiveCapability> =>
+    request<ComputerLiveCapability>(
+      `/api/computer/live?botId=${encodeURIComponent(botId)}` + (refresh ? "&refresh=1" : ""),
+    ),
+  /** 实时桌面 WebSocket 地址（同源 cookie 鉴权；二进制帧为 HLF1 + 头 + JPEG） */
+  computerLiveSocketUrl: (
+    botId: string,
+    config: { scale?: number; fps?: number; quality?: number } = {},
+  ): string => {
+    const loc = (globalThis as unknown as { location?: { protocol: string; host: string } })
+      .location;
+    const protocol = loc?.protocol === "https:" ? "wss:" : "ws:";
+    const host = loc?.host ?? "127.0.0.1:8787";
+    const params = new URLSearchParams({ botId });
+    if (config.scale !== undefined) params.set("scale", String(config.scale));
+    if (config.fps !== undefined) params.set("fps", String(config.fps));
+    if (config.quality !== undefined) params.set("quality", String(config.quality));
+    return `${protocol}//${host}/api/computer/live/ws?${params.toString()}`;
+  },
+  /** 远程桌面画面帧地址（二进制 JPEG，需带 cookie）；用 cacheBust 绕过浏览器缓存 */
+  computerFrameUrl: (botId: string, scale = 0.5, cacheBust = ""): string =>
+    `/api/computer/frame?botId=${encodeURIComponent(botId)}&scale=${scale}` +
+    (cacheBust ? `&t=${encodeURIComponent(cacheBust)}` : ""),
+  /** 开启 / 释放用户桌面接管会话 */
+  computerTakeover: (
+    botId: string,
+    active: boolean,
+  ): Promise<ComputerTakeoverStatus> =>
+    request<ComputerTakeoverStatus>("/api/computer/takeover", {
+      method: "POST",
+      body: JSON.stringify({ botId, active }),
+    }),
+  /** 转发远程桌面面板的用户输入（需先开启接管） */
+  computerInput: (botId: string, event: ComputerInputEvent): Promise<{ ok: true }> =>
+    request<{ ok: true }>("/api/computer/input", {
+      method: "POST",
+      body: JSON.stringify({ botId, event }),
+    }),
   resolveApproval: (id: string, approved: boolean): Promise<{ ok: boolean }> =>
     request("/api/approvals/" + encodeURIComponent(id), {
       method: "POST",

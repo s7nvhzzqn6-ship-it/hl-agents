@@ -5,6 +5,7 @@ import {
   getRemoteConnections,
   shellQuote,
   type ExecResult,
+  type RemoteExecStream,
   type ResolvedRemoteConnection,
 } from "../remote/index.ts";
 import {
@@ -16,6 +17,10 @@ import {
   type RunPsOptions,
 } from "./backend.ts";
 import { LINUX_HELPER_PY } from "./linux-helper.ts";
+import {
+  createLiveStreamFromDuplex,
+  normalizeLiveConfig,
+} from "./live-stream.ts";
 import { defaultComputerStateDir, type ComputerStopReason } from "./state.ts";
 
 /** 远端 helper / 状态目录（与内联 Python helper 的默认 STATE_DIR 保持一致） */
@@ -24,10 +29,13 @@ export const REMOTE_HELPER_PATH = `${REMOTE_HELPER_DIR}/hl-computer.py`;
 export const REMOTE_SHOTS_DIR = `${REMOTE_HELPER_DIR}/shots`;
 
 export interface RemoteLinuxTransport {
+  /** 构建/更新通道都省略；测试传输层不提供流式通道时实时画面会给出明确错误 */
   exec(
     script: string,
     options?: { timeoutMs?: number; signal?: AbortSignal },
   ): Promise<ExecResult>;
+  /** 分通道提供：实时桌面流（SSH exec 双工流） */
+  openStream?(script: string): Promise<RemoteExecStream>;
   mkdirp(path: string): Promise<void>;
   writeFile(path: string, data: string | Buffer, options?: { mode?: number }): Promise<void>;
   readFile(path: string): Promise<Buffer>;
@@ -49,6 +57,7 @@ export function createRemoteLinuxTransport(
         timeoutMs: options?.timeoutMs ?? 30_000,
         signal: options?.signal,
       }),
+    openStream: (script) => manager.execStream(config, script),
     async mkdirp(target) {
       const sftp = await sftpOf(config);
       const parts = target.split("/").filter(Boolean);
@@ -185,7 +194,7 @@ export function createRemoteLinuxBackend(options: RemoteLinuxBackendOptions): Co
     await pending;
   }
 
-  function encodePayload(payload: Record<string, unknown>): string {
+  function encodePayload(payload: object): string {
     return Buffer.from(JSON.stringify(payload ?? {}), "utf8").toString("base64");
   }
 
@@ -301,6 +310,65 @@ export function createRemoteLinuxBackend(options: RemoteLinuxBackendOptions): Co
         signal: runOptions?.signal,
         timeoutMs: runOptions?.timeoutMs ?? 30_000,
       });
+    },
+
+    async openLiveStream(liveConfig, handlers) {
+      const config = await resolveConfig();
+      const transport = transportFor(config);
+      if (!transport.openStream) {
+        throw new ComputerError(
+          "COMPUTER_UNSUPPORTED",
+          "当前远端连接不支持实时画面流（缺少 SSH 流式通道）",
+        );
+      }
+      await ensureHelper(config, transport);
+      const cfg = normalizeLiveConfig(liveConfig);
+      const encodedConfig = encodePayload(cfg);
+      const command =
+        `python3 ${shellQuote(REMOTE_HELPER_PATH)} _live ${shellQuote(encodedConfig)}`;
+      const execStream = await transport.openStream(command);
+      let stderrTail = "";
+      execStream.stderr?.on("data", (chunk: Buffer) => {
+        stderrTail = (stderrTail + chunk.toString()).slice(-2000);
+      });
+      const dropUploadCache = (): void => {
+        if (/No such file or directory|can't open file/i.test(stderrTail)) {
+          if (options.transport) injectedUploads.delete(transport);
+          else defaultUploads.delete(uploadKeyFor(config));
+        }
+      };
+      return createLiveStreamFromDuplex(
+        {
+          writeLine(line) {
+            try {
+              execStream.write(line + "\n");
+            } catch {
+              // 流可能已结束
+            }
+          },
+          close() {
+            try {
+              execStream.close();
+            } catch {
+              // 流可能已结束
+            }
+          },
+          onData(callback) {
+            execStream.on("data", callback);
+          },
+          onError(callback) {
+            execStream.on("error", callback);
+          },
+          onClose(callback) {
+            execStream.on("close", () => {
+              dropUploadCache();
+              callback({ stderr: stderrTail });
+            });
+          },
+        },
+        cfg,
+        handlers,
+      );
     },
 
     async ensureGuard(payload?: GuardPayload): Promise<boolean> {

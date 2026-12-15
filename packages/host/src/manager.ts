@@ -393,6 +393,13 @@ export class BotManager {
   computerSettings: ComputerUseSettingsView = { ...DEFAULT_COMPUTER_SETTINGS };
   /** 已通过 /computer 批准电脑操作的 Bot；仅存内存，重启后需重新批准 */
   readonly computerApprovals = new Set<string>();
+  /** 右侧远程桌面面板的用户接管会话：botId -> 到期时间戳（毫秒） */
+  readonly computerTakeovers = new Map<string, number>();
+  /** 远程桌面能力探测的短缓存：`botId|target|connectionId` -> 最近一次自检结果 */
+  readonly computerProbeCache = new Map<
+    string,
+    { at: number; doctor: import("@hl/protocol").ComputerDoctorView }
+  >();
   /** 远端 SSH 连接注册表（凭证以 vault:// 引用落盘） */
   private readonly remote: RemoteRegistry;
   private readonly registry: BotRegistry;

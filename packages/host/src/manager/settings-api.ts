@@ -119,6 +119,7 @@ interface Ctx {
   settings: SettingsStore;
   /** 全局电脑操作设置（内存副本） */
   computerSettings: ComputerUseSettingsView;
+  computerResetProbeCache(botId?: string): void;
   registry: BotRegistry;
   states: Map<string, ConversationState>;
   metaHarness: ReturnType<typeof createHarness>;
@@ -318,7 +319,10 @@ export const settingsApi = {
     }
 
     if (fallbackChanged) this.rebuildChangedRuntimes();
-    if (computerChanged) this.rebuildChangedRuntimes();
+    if (computerChanged) {
+      this.rebuildChangedRuntimes();
+      this.computerResetProbeCache();
+    }
 
     if (nextModel !== previousModel) {
       for (const state of this.states.values()) {

@@ -1018,8 +1018,94 @@ export interface ComputerDoctorView {
   toolMode: ComputerToolMode;
   stopHotkey: string;
   foreground?: { handle: number; title: string; process?: string };
+  /** 是否具备实时截图能力（右侧远程桌面只看画面时要求） */
+  capture?: boolean;
+  captureError?: string;
+  /** 是否具备键鼠注入能力（接管时要求） */
+  input?: boolean;
+  /** 远端是否可用 xclip 输入非 ASCII 文本 */
+  unicodeInput?: boolean;
+  /** 远端截图 / 输入相关工具检测结果 */
+  tools?: { gnomeScreenshot?: boolean; xclip?: boolean; pillow?: boolean };
   error?: string;
 }
+
+/** 右侧远程桌面面板连接前的环境能力检测 */
+export interface ComputerLiveCapability {
+  /** 是否能显示实时画面；false 时面板只展示不支持原因 */
+  supported: boolean;
+  canView: boolean;
+  canInput: boolean;
+  reason?: string;
+  platform: string;
+  target?: "local" | "remote";
+  targetLabel?: string;
+  mode: ComputerUseMode;
+  stopped: boolean;
+  sessionLocked?: boolean;
+  stopReason?: string;
+}
+
+/** 用户手动接管桌面会话状态 */
+export interface ComputerTakeoverStatus {
+  active: boolean;
+  /** 到期时间戳（毫秒）；到期后输入会被拒绝，需要重新接管 */
+  expiresAt?: number;
+  message?: string;
+}
+
+/** 远程桌面面板的鼠标按钮；middle 主要用于中键粘贴 / 新标签页等桌面习惯 */
+export type ComputerMouseButton = "left" | "right" | "middle";
+
+/** 远程桌面面板回传给宿主的输入事件；坐标为画面物理像素 */
+export type ComputerInputEvent =
+  | { type: "move"; x: number; y: number }
+  | { type: "down"; x: number; y: number; button: ComputerMouseButton }
+  | { type: "up"; x: number; y: number; button: ComputerMouseButton }
+  | { type: "click"; x: number; y: number; button: ComputerMouseButton; double?: boolean }
+  | { type: "drag"; from: [number, number]; to: [number, number] }
+  | { type: "scroll"; x: number; y: number; direction: "up" | "down" | "left" | "right"; clicks?: number }
+  /** 高精度滚轮：delta 为像素/行累计量，deltaY 正数向下、deltaX 正数向右 */
+  | { type: "wheel"; x: number; y: number; deltaX?: number; deltaY?: number }
+  | { type: "keys"; keys: string[] }
+  | { type: "keydown"; keys: string[] }
+  | { type: "keyup"; keys: string[] }
+  | { type: "text"; text: string };
+
+/** 一帧远程桌面画面的元信息（HTTP 头或 WebSocket 二进制帧头） */
+export interface ComputerFrameMeta {
+  width: number;
+  height: number;
+  virtualOffset: [number, number];
+  scale: number;
+  mime: "image/jpeg" | "image/png";
+  bytes: number;
+  capturedAt: string;
+  /** 单调递增的帧序号；仅更新光标（不重传画面）的元数据帧也可能递增 */
+  seq?: number;
+  /** 目标桌面当前光标位置（物理屏幕坐标，含虚拟屏原点）；用于观察 Bot 操作时叠加显示 */
+  cursor?: [number, number];
+}
+
+/** 右侧远程桌面 WebSocket 流参数（越界值由服务端夹取） */
+export interface ComputerLiveStreamConfig {
+  /** 截图缩放 0.1..1；1 = 原始分辨率 */
+  scale: number;
+  /** 目标帧率 1..30 */
+  fps: number;
+  /** JPEG 质量 30..95 */
+  quality: number;
+}
+
+/** 客户端 → 宿主：配置变更或接管输入事件 */
+export type ComputerLiveClientMessage =
+  | ({ type: "config" } & Partial<ComputerLiveStreamConfig>)
+  | { type: "input"; event: ComputerInputEvent };
+
+/** 宿主 → 客户端（文本消息）：握手结果与错误；画面帧走同样的二进制帧格式 */
+export type ComputerLiveServerMessage =
+  | { type: "ready"; capability: ComputerLiveCapability }
+  | { type: "error"; message: string; /** 为 true 时前端不再重连 */ fatal?: boolean };
 
 export interface SettingsView {
   models: ModelEntryView[];

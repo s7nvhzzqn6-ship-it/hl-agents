@@ -1,6 +1,7 @@
 import test, { after, before } from "node:test";
 import assert from "node:assert/strict";
 import { mkdtemp, readFile, rm } from "node:fs/promises";
+import { createRequire } from "node:module";
 import os from "node:os";
 import path from "node:path";
 import { getComputerBackend, resetComputerBackendForTest } from "@hl/harness";
@@ -10,7 +11,9 @@ import type {
   BotSummary,
   ComputerCommandResult,
   ComputerDoctorView,
+  ComputerLiveCapability,
   ComputerStatusView,
+  ComputerTakeoverStatus,
   SettingsView,
 } from "@hl/protocol";
 import { FakeProvider } from "../fixtures/fake-provider.ts";
@@ -267,6 +270,238 @@ test("host computer api: 环境自检接口与平台能力一致", async () => {
       assert.match(doctor.data.error ?? "", /仅支持 Windows/);
     }
   } finally {
+    await server.close();
+    await rm(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 });
+  }
+});
+
+test("host computer api: 远程桌面连接前检测环境，不支持时给出原因", async () => {
+  const { server, dir } = await start();
+  try {
+    const headers = await authHeaders(server);
+    const disabled = await json<ComputerLiveCapability>(
+      server.url + "/api/computer/live?botId=main",
+      headers,
+    );
+    assert.equal(disabled.status, 200);
+    assert.equal(disabled.data.supported, false);
+    assert.equal(disabled.data.canView, false);
+    assert.ok(disabled.data.reason, "不支持时应给出明确原因");
+
+    const enabled = await json<SettingsView>(server.url + "/api/settings", headers, {
+      method: "PATCH",
+      body: { computer: { mode: "manual" } },
+    });
+    assert.equal(enabled.status, 200);
+
+    const live = await json<ComputerLiveCapability>(
+      server.url + "/api/computer/live?botId=main",
+      headers,
+    );
+    assert.equal(live.status, 200);
+    if (process.platform === "win32") {
+      assert.equal(live.data.supported, true);
+      assert.equal(live.data.canView, true);
+      assert.equal(live.data.canInput, true);
+    } else {
+      assert.equal(live.data.supported, false);
+      assert.match(live.data.reason ?? "", /仅支持 Windows/);
+    }
+  } finally {
+    await server.close();
+    await rm(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 });
+  }
+});
+
+test("host computer api: 接管会话必须显式开启，输入参数在服务端校验", async () => {
+  const { server, dir } = await start();
+  try {
+    const headers = await authHeaders(server);
+    const before = await json<{ code?: string }>(server.url + "/api/computer/input", headers, {
+      method: "POST",
+      body: { botId: "main", event: { type: "move", x: 1, y: 2 } },
+    });
+    assert.equal(before.status, 403);
+
+    await json<SettingsView>(server.url + "/api/settings", headers, {
+      method: "PATCH",
+      body: { computer: { mode: "manual" } },
+    });
+    const takeover = await json<ComputerTakeoverStatus>(
+      server.url + "/api/computer/takeover",
+      headers,
+      { method: "POST", body: { botId: "main", active: true } },
+    );
+    if (process.platform !== "win32") {
+      assert.equal(takeover.status, 422);
+      return;
+    }
+    assert.equal(takeover.status, 200);
+    assert.equal(takeover.data.active, true);
+    assert.ok((takeover.data.expiresAt ?? 0) > Date.now());
+
+    const invalid = await json<{ error?: { code?: string } }>(
+      server.url + "/api/computer/input",
+      headers,
+      {
+        method: "POST",
+        body: { botId: "main", event: { type: "move", x: "bad", y: 2 } },
+      },
+    );
+    assert.equal(invalid.status, 422);
+    assert.equal(invalid.data.error?.code, "INVALID_INPUT");
+
+    const released = await json<ComputerTakeoverStatus>(
+      server.url + "/api/computer/takeover",
+      headers,
+      { method: "POST", body: { botId: "main", active: false } },
+    );
+    assert.equal(released.status, 200);
+    assert.equal(released.data.active, false);
+  } finally {
+    await server.close();
+    await rm(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 });
+  }
+});
+
+interface HostWsClient {
+  on(event: "message", cb: (data: unknown, isBinary: boolean) => void): void;
+  on(event: "close" | "error" | "open", cb: (...args: unknown[]) => void): void;
+  send(data: string): void;
+  close(): void;
+}
+
+function hostWebSocketCtor(): new (
+  url: string,
+  options?: { headers?: Record<string, string> },
+) => HostWsClient {
+  const requireFromHost = createRequire(new URL("../../packages/host/package.json", import.meta.url));
+  return (requireFromHost("ws") as { WebSocket: new (url: string, options?: { headers?: Record<string, string> }) => HostWsClient }).WebSocket;
+}
+
+test("host computer api: 实时桌面 WebSocket 推送二进制帧并校验接管输入", async () => {
+  const { server, dir } = await start();
+  const HostWebSocket = hostWebSocketCtor();
+  const wsUrl =
+    server.url.replace(/^http/, "ws") +
+    "/api/computer/live/ws?botId=main&scale=0.25&fps=5&quality=50";
+  let ws: HostWsClient | undefined;
+  try {
+    const headers = await authHeaders(server);
+    const enabled = await json<SettingsView>(server.url + "/api/settings", headers, {
+      method: "PATCH",
+      body: { computer: { mode: "manual" } },
+    });
+    assert.equal(enabled.status, 200);
+
+    ws = new HostWebSocket(wsUrl, { headers });
+    const errors: string[] = [];
+    let firstFrame: { meta: Record<string, unknown>; bytes: number } | null = null;
+    let ready = false;
+    const waiters: Array<() => void> = [];
+    const notify = (): void => {
+      for (const waiter of waiters.splice(0)) waiter();
+    };
+    const waitFor = async (check: () => boolean, timeoutMs: number, label: string) => {
+      const deadline = Date.now() + timeoutMs;
+      while (!check()) {
+        if (Date.now() > deadline) throw new Error(`等待${label}超时`);
+        await new Promise<void>((resolve) => {
+          waiters.push(resolve);
+          setTimeout(resolve, 100);
+        });
+      }
+    };
+    ws.on("message", (data, isBinary) => {
+      if (!isBinary) {
+        const text =
+          typeof data === "string" ? data : Buffer.from(data as ArrayBuffer).toString("utf8");
+        let parsed: { type?: string; message?: string; fatal?: boolean };
+        try {
+          parsed = JSON.parse(text) as { type?: string; message?: string; fatal?: boolean };
+        } catch {
+          return;
+        }
+        if (parsed.type === "ready") ready = true;
+        if (parsed.type === "error") {
+          errors.push(parsed.message ?? "");
+          if (parsed.fatal) ready = true;
+        }
+        notify();
+        return;
+      }
+      const buffer = Buffer.isBuffer(data)
+        ? data
+        : data instanceof ArrayBuffer
+          ? Buffer.from(data)
+          : Buffer.from(String(data));
+      if (buffer.subarray(0, 4).toString("ascii") !== "HLF1") return;
+      const headerLen = buffer.readUInt32LE(4);
+      const meta = JSON.parse(buffer.subarray(8, 8 + headerLen).toString("utf8")) as Record<
+        string,
+        unknown
+      >;
+      const jpegLen = buffer.readUInt32LE(8 + headerLen);
+      if (jpegLen > 0 && !firstFrame) {
+        firstFrame = { meta, bytes: jpegLen };
+        notify();
+      }
+    });
+
+    if (process.platform !== "win32") {
+      await waitFor(() => ready || errors.length > 0, 10_000, "不支持提示");
+      assert.ok(errors.some((message) => /仅支持 Windows/.test(message)));
+      return;
+    }
+
+    await waitFor(() => firstFrame !== null, 25_000, "首帧画面");
+    const frame = firstFrame as { meta: Record<string, unknown>; bytes: number } | null;
+    assert.ok(frame, "应收到二进制画面帧");
+    const meta = frame.meta as {
+      width?: number;
+      height?: number;
+      scale?: number;
+      cursor?: [number, number];
+    };
+    assert.ok((meta.width ?? 0) > 0 && (meta.height ?? 0) > 0);
+    assert.equal(meta.scale, 0.25);
+
+    // 未接管时输入应被服务端拒绝
+    ws.send(JSON.stringify({ type: "input", event: { type: "move", x: 10, y: 20 } }));
+    await waitFor(() => errors.some((message) => /接管/.test(message)), 5_000, "未接管拒绝");
+    const beforeTakeover = errors.length;
+
+    const takeover = await json<ComputerTakeoverStatus>(
+      server.url + "/api/computer/takeover",
+      headers,
+      { method: "POST", body: { botId: "main", active: true } },
+    );
+    assert.equal(takeover.status, 200);
+    assert.equal(takeover.data.active, true);
+
+    // 非法坐标仍由服务端校验拒绝
+    ws.send(JSON.stringify({ type: "input", event: { type: "move", x: "bad", y: 2 } }));
+    await waitFor(
+      () => errors.slice(beforeTakeover).some((message) => /finite number/.test(message)),
+      5_000,
+      "非法输入拒绝",
+    );
+    // 合法输入（移动到当前光标位置，不实际移动鼠标）应被接受
+    const afterInvalid = errors.length;
+    const cursor = meta.cursor ?? [0, 0];
+    ws.send(JSON.stringify({ type: "input", event: { type: "move", x: cursor[0], y: cursor[1] } }));
+    await new Promise((resolve) => setTimeout(resolve, 250));
+    assert.equal(errors.length, afterInvalid, "合法输入不应再返回错误");
+    await json(server.url + "/api/computer/takeover", headers, {
+      method: "POST",
+      body: { botId: "main", active: false },
+    });
+  } finally {
+    try {
+      ws?.close();
+    } catch {
+      // 已关闭
+    }
     await server.close();
     await rm(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 });
   }

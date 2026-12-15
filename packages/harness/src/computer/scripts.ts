@@ -207,6 +207,9 @@ switch ($action) {
     if ($a -eq "right_click") {
       [CU]::mouse_event(0x0008, 0, 0, 0, [UIntPtr]::Zero); Start-Sleep -Milliseconds 40
       [CU]::mouse_event(0x0010, 0, 0, 0, [UIntPtr]::Zero)
+    } elseif ($a -eq "middle_click") {
+      [CU]::mouse_event(0x0020, 0, 0, 0, [UIntPtr]::Zero); Start-Sleep -Milliseconds 40
+      [CU]::mouse_event(0x0040, 0, 0, 0, [UIntPtr]::Zero)
     } elseif ($a -eq "double_click") {
       [CU]::mouse_event(0x0002, 0, 0, 0, [UIntPtr]::Zero); Start-Sleep -Milliseconds 40
       [CU]::mouse_event(0x0004, 0, 0, 0, [UIntPtr]::Zero); Start-Sleep -Milliseconds 40
@@ -280,6 +283,49 @@ switch ($action) {
     $up = @($down); [array]::Reverse($up)
     foreach ($r in $up) { if ($r.ContainsKey("vk")) { [CU]::KeyUp($r.vk) } else { [CU]::CharUp($r.ch) } }
     Write-Output (ConvertTo-Json -Compress @{ ok = $true; keys = ($keys -join "+"); cursor = (Get-CursorJson) })
+    exit 0
+  }
+  "mousedown" {
+    $x = [int]$cfg.coordinate[0]; $y = [int]$cfg.coordinate[1]
+    $button = [string]$cfg.button
+    [CU]::SetCursorPos($x, $y) | Out-Null; Start-Sleep -Milliseconds 20
+    if ($button -eq "right") { [CU]::mouse_event(0x0008, 0, 0, 0, [UIntPtr]::Zero) }
+    elseif ($button -eq "middle") { [CU]::mouse_event(0x0020, 0, 0, 0, [UIntPtr]::Zero) }
+    else { [CU]::mouse_event(0x0002, 0, 0, 0, [UIntPtr]::Zero) }
+    Write-Output (ConvertTo-Json -Compress @{ ok = $true; action = "down"; button = $button; cursor = @($x, $y) })
+    exit 0
+  }
+  "mouseup" {
+    $x = [int]$cfg.coordinate[0]; $y = [int]$cfg.coordinate[1]
+    $button = [string]$cfg.button
+    [CU]::SetCursorPos($x, $y) | Out-Null; Start-Sleep -Milliseconds 20
+    if ($button -eq "right") { [CU]::mouse_event(0x0010, 0, 0, 0, [UIntPtr]::Zero) }
+    elseif ($button -eq "middle") { [CU]::mouse_event(0x0040, 0, 0, 0, [UIntPtr]::Zero) }
+    else { [CU]::mouse_event(0x0004, 0, 0, 0, [UIntPtr]::Zero) }
+    Write-Output (ConvertTo-Json -Compress @{ ok = $true; action = "up"; button = $button; cursor = @($x, $y) })
+    exit 0
+  }
+  "keydown" {
+    $keys = @($cfg.keys)
+    if ($keys.Count -eq 0) { Fail("keydown requires at least one key") }
+    foreach ($k in $keys) {
+      $r = Resolve-Key $k
+      if ($null -eq $r) { Fail("unknown key: $k") }
+      if ($r.ContainsKey("vk")) { [CU]::KeyDown($r.vk) } else { [CU]::CharDown($r.ch) }
+    }
+    Write-Output (ConvertTo-Json -Compress @{ ok = $true; action = "down"; keys = ($keys -join "+") })
+    exit 0
+  }
+  "keyup" {
+    $keys = @($cfg.keys)
+    if ($keys.Count -eq 0) { Fail("keyup requires at least one key") }
+    $up = @($keys); [array]::Reverse($up)
+    foreach ($k in $up) {
+      $r = Resolve-Key $k
+      if ($null -eq $r) { Fail("unknown key: $k") }
+      if ($r.ContainsKey("vk")) { [CU]::KeyUp($r.vk) } else { [CU]::CharUp($r.ch) }
+    }
+    Write-Output (ConvertTo-Json -Compress @{ ok = $true; action = "up"; keys = ($keys -join "+") })
     exit 0
   }
   default { Fail("unknown action: $action") }

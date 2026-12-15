@@ -1,0 +1,1147 @@
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import type {
+  ComputerFrameMeta,
+  ComputerInputEvent,
+  ComputerLiveCapability,
+  ComputerLiveClientMessage,
+  ComputerLiveServerMessage,
+  ComputerMouseButton,
+} from "@hl/protocol";
+import { api } from "../core/index.ts";
+import { FullscreenExitIcon, FullscreenIcon, MonitorIcon } from "./icons.tsx";
+
+const QUALITY_PRESETS = [
+  { id: "smooth", label: "流畅", scale: 0.5, fps: 15, quality: 60 },
+  { id: "balanced", label: "均衡", scale: 0.75, fps: 15, quality: 70 },
+  { id: "hd", label: "高清", scale: 1, fps: 10, quality: 80 },
+] as const;
+
+type QualityId = (typeof QUALITY_PRESETS)[number]["id"];
+type ConnectionState = "idle" | "connecting" | "streaming" | "reconnecting" | "error";
+
+const MODE_LABEL: Record<string, string> = {
+  disabled: "禁用",
+  readonly: "只读",
+  manual: "手动批准",
+  auto: "自动",
+};
+
+const WS_TEXT_DECODER = new TextDecoder();
+
+/** 浏览器端键盘物理键位 → 宿主/远端行协议键名（与 Windows / Linux 后端保持同一套命名） */
+const CODE_KEYS: Record<string, string> = {};
+for (let i = 0; i < 26; i += 1) {
+  CODE_KEYS["Key" + String.fromCharCode(65 + i)] = String.fromCharCode(97 + i);
+}
+for (let i = 0; i < 10; i += 1) {
+  CODE_KEYS[`Digit${i}`] = String(i);
+  CODE_KEYS[`Numpad${i}`] = `numpad${i}`;
+}
+for (let i = 1; i <= 24; i += 1) CODE_KEYS[`F${i}`] = `f${i}`;
+Object.assign(CODE_KEYS, {
+  Minus: "minus",
+  Equal: "equal",
+  BracketLeft: "bracketleft",
+  BracketRight: "bracketright",
+  Backslash: "backslash",
+  IntlBackslash: "backslash",
+  Semicolon: "semicolon",
+  Quote: "quote",
+  Backquote: "backquote",
+  Comma: "comma",
+  Period: "period",
+  Slash: "slash",
+  Space: "space",
+  Enter: "enter",
+  NumpadEnter: "enter",
+  Tab: "tab",
+  Escape: "esc",
+  Backspace: "backspace",
+  Delete: "delete",
+  Insert: "insert",
+  Home: "home",
+  End: "end",
+  PageUp: "pageup",
+  PageDown: "pagedown",
+  ArrowUp: "up",
+  ArrowDown: "down",
+  ArrowLeft: "left",
+  ArrowRight: "right",
+  CapsLock: "capslock",
+  NumLock: "numlock",
+  ScrollLock: "scrolllock",
+  PrintScreen: "printscreen",
+  Pause: "pause",
+  ContextMenu: "contextmenu",
+  NumpadDivide: "divide",
+  NumpadMultiply: "multiply",
+  NumpadSubtract: "subtract",
+  NumpadAdd: "add",
+  NumpadDecimal: "decimal",
+});
+
+const MODIFIER_CODES: Record<string, string> = {
+  ShiftLeft: "shift",
+  ShiftRight: "shift",
+  ControlLeft: "ctrl",
+  ControlRight: "ctrl",
+  AltLeft: "alt",
+  AltRight: "alt",
+  MetaLeft: "super",
+  MetaRight: "super",
+  OSLeft: "super",
+  OSRight: "super",
+};
+
+const KEY_ALIASES: Record<string, string> = {
+  escape: "esc",
+  spacebar: "space",
+  " ": "space",
+  control: "ctrl",
+  meta: "super",
+  command: "super",
+  arrowup: "up",
+  arrowdown: "down",
+  arrowleft: "left",
+  arrowright: "right",
+  pageup: "pageup",
+  pagedown: "pagedown",
+  printscreen: "printscreen",
+  del: "delete",
+  return: "enter",
+  apostrophe: "quote",
+  grave: "backquote",
+};
+
+function fallbackKeyName(event: React.KeyboardEvent): string | undefined {
+  const lower = event.key.toLowerCase();
+  if (KEY_ALIASES[lower]) return KEY_ALIASES[lower];
+  if (/^f\d{1,2}$/.test(lower)) return lower;
+  if (event.key.length === 1 && /[a-z0-9]/.test(lower)) return lower;
+  return undefined;
+}
+
+function decodeLiveBinary(buffer: ArrayBuffer): { meta: ComputerFrameMeta; jpeg: Uint8Array } | null {
+  if (buffer.byteLength < 12) return null;
+  const bytes = new Uint8Array(buffer);
+  if (bytes[0] !== 0x48 || bytes[1] !== 0x4c || bytes[2] !== 0x46 || bytes[3] !== 0x31) return null;
+  const view = new DataView(buffer);
+  const headerLength = view.getUint32(4, true);
+  if (headerLength <= 0 || 8 + headerLength + 4 > buffer.byteLength) return null;
+  let meta: ComputerFrameMeta;
+  try {
+    meta = JSON.parse(
+      WS_TEXT_DECODER.decode(new Uint8Array(buffer, 8, headerLength)),
+    ) as ComputerFrameMeta;
+  } catch {
+    return null;
+  }
+  const jpegLength = view.getUint32(8 + headerLength, true);
+  const start = 12 + headerLength;
+  if (start + jpegLength > buffer.byteLength) return null;
+  return { meta, jpeg: new Uint8Array(buffer, start, jpegLength) };
+}
+
+function isLoopbackHost(): boolean {
+  try {
+    const host = window.location.hostname;
+    return host === "127.0.0.1" || host === "localhost" || host === "::1" || host === "[::1]";
+  } catch {
+    return false;
+  }
+}
+
+function drawRemoteCursor(ctx: CanvasRenderingContext2D, meta: ComputerFrameMeta): void {
+  const cursor = meta.cursor;
+  if (!cursor) return;
+  const x = (cursor[0] - meta.virtualOffset[0]) * meta.scale;
+  const y = (cursor[1] - meta.virtualOffset[1]) * meta.scale;
+  if (x < 0 || y < 0 || x > meta.width || y > meta.height) return;
+  const s = Math.max(12, meta.width / 90);
+  ctx.save();
+  ctx.translate(x, y);
+  ctx.beginPath();
+  ctx.moveTo(0, 0);
+  ctx.lineTo(0, s * 1.35);
+  ctx.lineTo(s * 0.34, s * 1.02);
+  ctx.lineTo(s * 0.6, s * 1.55);
+  ctx.lineTo(s * 0.82, s * 1.45);
+  ctx.lineTo(s * 0.56, s * 0.92);
+  ctx.lineTo(s * 0.98, s * 0.92);
+  ctx.closePath();
+  ctx.fillStyle = "#ffffff";
+  ctx.strokeStyle = "rgba(15, 23, 42, 0.92)";
+  ctx.lineWidth = Math.max(1, s * 0.1);
+  ctx.fill();
+  ctx.stroke();
+  ctx.restore();
+}
+
+/**
+ * 右侧工作区「远程桌面」面板。
+ * 通过 WebSocket 接收常驻后端的 JPEG 帧并渲染到 Canvas；接管后鼠标/键盘/滚轮/粘贴
+ * 通过同一条连接实时转发。连接前先做环境检测，不支持时只展示原因。
+ */
+export function RemoteDesktopPanel({ botId }: { botId: string }): React.JSX.Element {
+  const [capability, setCapability] = useState<ComputerLiveCapability | null>(null);
+  const [checking, setChecking] = useState(true);
+  const [checkError, setCheckError] = useState<string | null>(null);
+  const [retryKey, setRetryKey] = useState(0);
+  const [connectionNonce, setConnectionNonce] = useState(0);
+  const [connState, setConnState] = useState<ConnectionState>("idle");
+  const [hasFrame, setHasFrame] = useState(false);
+  const [stats, setStats] = useState({ width: 0, height: 0, fps: 0 });
+  const [qualityId, setQualityId] = useState<QualityId>("hd");
+  const [takeover, setTakeover] = useState(false);
+  const [takeoverBusy, setTakeoverBusy] = useState(false);
+  const [expiresAt, setExpiresAt] = useState<number | null>(null);
+  const [streamError, setStreamError] = useState<string | null>(null);
+  const [isFullscreen, setIsFullscreen] = useState(false);
+  const [inputFocused, setInputFocused] = useState(false);
+
+  const rootRef = useRef<HTMLDivElement | null>(null);
+  const viewportRef = useRef<HTMLDivElement | null>(null);
+  const canvasRef = useRef<HTMLCanvasElement | null>(null);
+  const inputRef = useRef<HTMLTextAreaElement | null>(null);
+  const wsRef = useRef<WebSocket | null>(null);
+  const capabilityRef = useRef<ComputerLiveCapability | null>(null);
+  const takeoverRef = useRef(false);
+  const frameMetaRef = useRef<ComputerFrameMeta | null>(null);
+  const bitmapRef = useRef<ImageBitmap | null>(null);
+  const pendingFrameRef = useRef<{ meta: ComputerFrameMeta; jpeg: Uint8Array } | null>(null);
+  const decodingRef = useRef(false);
+  const mountedRef = useRef(true);
+  const firstFrameRef = useRef(false);
+  const pressedKeysRef = useRef<Map<string, string>>(new Map());
+  const pressedButtonsRef = useRef<Set<ComputerMouseButton>>(new Set());
+  const lastPointRef = useRef<{ x: number; y: number } | null>(null);
+  const pendingMoveRef = useRef<{ x: number; y: number } | null>(null);
+  const rafRef = useRef<number | null>(null);
+  const composingRef = useRef(false);
+  const frameStatsRef = useRef({ count: 0, lastCount: 0, lastAt: 0 });
+  const qualityRef = useRef<(typeof QUALITY_PRESETS)[number]>(QUALITY_PRESETS[2]);
+
+  const preset = useMemo(
+    () => QUALITY_PRESETS.find((item) => item.id === qualityId) ?? QUALITY_PRESETS[2],
+    [qualityId],
+  );
+
+  useEffect(
+    () => () => {
+      mountedRef.current = false;
+    },
+    [],
+  );
+
+  const sendInput = useCallback((event: ComputerInputEvent): boolean => {
+    if (!takeoverRef.current || !capabilityRef.current?.canInput) return false;
+    const ws = wsRef.current;
+    if (!ws || ws.readyState !== WebSocket.OPEN) return false;
+    try {
+      const message: ComputerLiveClientMessage = { type: "input", event };
+      ws.send(JSON.stringify(message));
+      return true;
+    } catch {
+      return false;
+    }
+  }, []);
+
+  const applyTakeover = useCallback((active: boolean, expires: number | null) => {
+    takeoverRef.current = active;
+    setTakeover(active);
+    setExpiresAt(expires);
+    if (!active) {
+      pressedKeysRef.current.clear();
+      pressedButtonsRef.current.clear();
+      pendingMoveRef.current = null;
+      if (rafRef.current !== null) {
+        cancelAnimationFrame(rafRef.current);
+        rafRef.current = null;
+      }
+      inputRef.current?.blur();
+      setInputFocused(false);
+    }
+  }, []);
+
+  const releaseAllInputs = useCallback(() => {
+    const keys = [...pressedKeysRef.current.values()];
+    pressedKeysRef.current.clear();
+    for (const key of keys.reverse()) sendInput({ type: "keyup", keys: [key] });
+    const buttons = [...pressedButtonsRef.current];
+    pressedButtonsRef.current.clear();
+    const point = lastPointRef.current ?? { x: 0, y: 0 };
+    for (const button of buttons) {
+      sendInput({ type: "up", x: point.x, y: point.y, button });
+    }
+    pendingMoveRef.current = null;
+    if (rafRef.current !== null) {
+      cancelAnimationFrame(rafRef.current);
+      rafRef.current = null;
+    }
+  }, [sendInput]);
+
+  const resetRendering = useCallback(() => {
+    pendingFrameRef.current = null;
+    const bitmap = bitmapRef.current;
+    bitmapRef.current = null;
+    bitmap?.close();
+    frameMetaRef.current = null;
+    frameStatsRef.current = { count: 0, lastCount: 0, lastAt: 0 };
+    firstFrameRef.current = false;
+    const canvas = canvasRef.current;
+    if (canvas) {
+      canvas.width = 0;
+      canvas.height = 0;
+    }
+  }, []);
+
+  const drawBitmap = useCallback((bitmap: ImageBitmap, meta: ComputerFrameMeta) => {
+    const canvas = canvasRef.current;
+    if (!canvas) return;
+    if (canvas.width !== meta.width || canvas.height !== meta.height) {
+      canvas.width = meta.width;
+      canvas.height = meta.height;
+    }
+    const ctx = canvas.getContext("2d");
+    if (!ctx) return;
+    ctx.drawImage(bitmap, 0, 0, meta.width, meta.height);
+    if (!takeoverRef.current) {
+      const latest = frameMetaRef.current;
+      const cursorMeta =
+        latest && latest.width === meta.width && latest.height === meta.height ? latest : meta;
+      drawRemoteCursor(ctx, cursorMeta);
+    }
+    frameStatsRef.current.count += 1;
+    if (!firstFrameRef.current) {
+      firstFrameRef.current = true;
+      setHasFrame(true);
+    }
+    setConnState((prev) => (prev === "streaming" ? prev : "streaming"));
+  }, []);
+
+  const pumpDecode = useCallback(async () => {
+    if (decodingRef.current) return;
+    decodingRef.current = true;
+    try {
+      while (pendingFrameRef.current) {
+        const pending = pendingFrameRef.current;
+        pendingFrameRef.current = null;
+        try {
+          const blob = new Blob([pending.jpeg as unknown as BlobPart], {
+            type: pending.meta.mime || "image/jpeg",
+          });
+          const bitmap = await createImageBitmap(blob);
+          if (!mountedRef.current) {
+            bitmap.close();
+            return;
+          }
+          const previous = bitmapRef.current;
+          bitmapRef.current = bitmap;
+          drawBitmap(bitmap, pending.meta);
+          previous?.close();
+        } catch {
+          // 忽略坏帧，等待下一帧
+        }
+      }
+    } finally {
+      decodingRef.current = false;
+    }
+  }, [drawBitmap]);
+
+  const redrawWithLatestCursor = useCallback(() => {
+    const bitmap = bitmapRef.current;
+    const meta = frameMetaRef.current;
+    const canvas = canvasRef.current;
+    if (!bitmap || !meta || !canvas || canvas.width !== meta.width || canvas.height !== meta.height) {
+      return;
+    }
+    const ctx = canvas.getContext("2d");
+    if (!ctx) return;
+    ctx.drawImage(bitmap, 0, 0, canvas.width, canvas.height);
+    if (!takeoverRef.current) drawRemoteCursor(ctx, meta);
+  }, []);
+
+  // 接管期间光标叠加层暂时隐藏；释放接管后按最新光标位置重绘一次，避免看不到远端指针
+  useEffect(() => {
+    if (!takeover) redrawWithLatestCursor();
+  }, [takeover, redrawWithLatestCursor]);
+
+  // 能力检测：首次与「重新检测」时探测环境；15 秒内重复打开/接管由宿主缓存加速
+  useEffect(() => {
+    let cancelled = false;
+    setChecking(true);
+    setCheckError(null);
+    setCapability(null);
+    capabilityRef.current = null;
+    setConnState("idle");
+    setHasFrame(false);
+    setStreamError(null);
+    resetRendering();
+    applyTakeover(false, null);
+    void api
+      .computerLive(botId, retryKey > 0)
+      .then((next) => {
+        if (cancelled) return;
+        capabilityRef.current = next;
+        setCapability(next);
+        if (!next.supported || !next.canInput) applyTakeover(false, null);
+      })
+      .catch((caught: unknown) => {
+        if (!cancelled) {
+          setCheckError(caught instanceof Error ? caught.message : String(caught));
+          setCapability(null);
+        }
+      })
+      .finally(() => {
+        if (!cancelled) setChecking(false);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [botId, retryKey, applyTakeover, resetRendering]);
+
+  // 关闭面板 / 切换 Bot 时释放接管会话
+  useEffect(
+    () => () => {
+      void api.computerTakeover(botId, false).catch(() => undefined);
+    },
+    [botId],
+  );
+
+  // 接管期间客户端每 60 秒续期一次；服务端复用能力探测缓存，续期不再触发远端 SSH 自检
+  useEffect(() => {
+    if (!takeover) return;
+    const timer = window.setInterval(() => {
+      void api
+        .computerTakeover(botId, true)
+        .then((status) => {
+          if (!status.active) applyTakeover(false, null);
+          else setExpiresAt(status.expiresAt ?? null);
+        })
+        .catch((caught: unknown) => {
+          applyTakeover(false, null);
+          setStreamError(caught instanceof Error ? caught.message : String(caught));
+        });
+    }, 60_000);
+    return () => window.clearInterval(timer);
+  }, [botId, takeover, applyTakeover]);
+
+  // 画质切换：在已有连接上热更新采集参数，不必重连
+  useEffect(() => {
+    qualityRef.current = preset;
+    const ws = wsRef.current;
+    if (ws && ws.readyState === WebSocket.OPEN) {
+      try {
+        ws.send(
+          JSON.stringify({
+            type: "config",
+            scale: preset.scale,
+            fps: preset.fps,
+            quality: preset.quality,
+          }),
+        );
+      } catch {
+        // 连接正在关闭
+      }
+    }
+  }, [preset]);
+
+  // WebSocket 实时流：连接、二进制帧解析、断线重连
+  useEffect(() => {
+    if (!capability?.supported) return;
+    let disposed = false;
+    let socket: WebSocket | null = null;
+    let retryTimer: number | undefined;
+    let attempt = 0;
+    let fatal = false;
+
+    const applyServerError = (message: string, isFatal: boolean): void => {
+      setStreamError(message);
+      if (/接管|过期|急停|禁用|只读|尚未开启/.test(message)) {
+        applyTakeover(false, null);
+      }
+      if (isFatal) {
+        fatal = true;
+        setConnState("error");
+        try {
+          socket?.close();
+        } catch {
+          // 已关闭
+        }
+      }
+    };
+
+    const connect = (): void => {
+      if (disposed || fatal) return;
+      const config = qualityRef.current;
+      let url: string;
+      try {
+        url = api.computerLiveSocketUrl(botId, config);
+      } catch {
+        return;
+      }
+      let ws: WebSocket;
+      try {
+        ws = new WebSocket(url);
+      } catch (caught) {
+        applyServerError(caught instanceof Error ? caught.message : String(caught), true);
+        return;
+      }
+      socket = ws;
+      wsRef.current = ws;
+      ws.binaryType = "arraybuffer";
+      if (!firstFrameRef.current) setConnState("connecting");
+      ws.onopen = () => {
+        if (disposed || wsRef.current !== ws) return;
+        attempt = 0;
+      };
+      ws.onmessage = (event: MessageEvent) => {
+        if (disposed || wsRef.current !== ws) return;
+        if (typeof event.data === "string") {
+          let message: ComputerLiveServerMessage;
+          try {
+            message = JSON.parse(event.data) as ComputerLiveServerMessage;
+          } catch {
+            return;
+          }
+          if (message.type === "ready") {
+            const merged: ComputerLiveCapability = {
+              ...(capabilityRef.current ?? message.capability),
+              ...message.capability,
+            };
+            capabilityRef.current = merged;
+            setCapability(merged);
+          } else if (message.type === "error") {
+            applyServerError(message.message, message.fatal === true);
+          }
+          return;
+        }
+        if (!(event.data instanceof ArrayBuffer)) return;
+        const decoded = decodeLiveBinary(event.data);
+        if (!decoded) return;
+        frameMetaRef.current = decoded.meta;
+        if (decoded.jpeg.length > 0) {
+          pendingFrameRef.current = { meta: decoded.meta, jpeg: decoded.jpeg };
+          void pumpDecode();
+        } else {
+          redrawWithLatestCursor();
+        }
+      };
+      ws.onerror = () => {
+        // 随后会触发 onclose，在那里重连
+      };
+      ws.onclose = () => {
+        if (wsRef.current === ws) wsRef.current = null;
+        if (disposed || fatal) return;
+        setConnState("reconnecting");
+        const delay = Math.min(5000, Math.round(800 * Math.pow(1.6, attempt)));
+        attempt = Math.min(attempt + 1, 6);
+        retryTimer = window.setTimeout(connect, delay);
+      };
+    };
+
+    connect();
+    return () => {
+      disposed = true;
+      if (retryTimer !== undefined) window.clearTimeout(retryTimer);
+      releaseAllInputs();
+      const ws = socket;
+      socket = null;
+      if (ws) {
+        try {
+          ws.close();
+        } catch {
+          // 已关闭
+        }
+      }
+      if (wsRef.current === ws) wsRef.current = null;
+    };
+  }, [botId, capability?.supported, connectionNonce, applyTakeover, pumpDecode, redrawWithLatestCursor, releaseAllInputs]);
+
+  // 卸载时释放画面位图与输入状态
+  useEffect(
+    () => () => {
+      releaseAllInputs();
+      resetRendering();
+    },
+    [releaseAllInputs, resetRendering],
+  );
+
+  // 失焦 / 隐藏页面时释放按下的键鼠，避免远端卡键
+  useEffect(() => {
+    const onBlur = (): void => releaseAllInputs();
+    const onVisibility = (): void => {
+      if (document.visibilityState === "hidden") releaseAllInputs();
+    };
+    window.addEventListener("blur", onBlur);
+    document.addEventListener("visibilitychange", onVisibility);
+    return () => {
+      window.removeEventListener("blur", onBlur);
+      document.removeEventListener("visibilitychange", onVisibility);
+    };
+  }, [releaseAllInputs]);
+
+  // 帧率统计（每 500ms 刷新一次，避免每帧触发 React 重渲染）
+  useEffect(() => {
+    const timer = window.setInterval(() => {
+      const now = performance.now();
+      const statsRef = frameStatsRef.current;
+      const elapsed = (now - statsRef.lastAt) / 1000;
+      if (elapsed < 0.45) return;
+      const fps = Math.max(0, Math.round((statsRef.count - statsRef.lastCount) / elapsed));
+      statsRef.lastAt = now;
+      statsRef.lastCount = statsRef.count;
+      const meta = frameMetaRef.current;
+      const width = meta?.width ?? 0;
+      const height = meta?.height ?? 0;
+      setStats((prev) =>
+        prev.width === width && prev.height === height && prev.fps === fps
+          ? prev
+          : { width, height, fps },
+      );
+    }, 500);
+    return () => window.clearInterval(timer);
+  }, []);
+
+  // 全屏状态同步
+  useEffect(() => {
+    const onChange = (): void => setIsFullscreen(document.fullscreenElement === rootRef.current);
+    document.addEventListener("fullscreenchange", onChange);
+    return () => document.removeEventListener("fullscreenchange", onChange);
+  }, []);
+
+  const pointFromClient = useCallback(
+    (clientX: number, clientY: number, clamp = false): { x: number; y: number } | null => {
+      const canvas = canvasRef.current;
+      const meta = frameMetaRef.current;
+      if (!canvas || !meta || !meta.width || !meta.height) return null;
+      const rect = canvas.getBoundingClientRect();
+      if (!rect.width || !rect.height) return null;
+      let ratioX = (clientX - rect.left) / rect.width;
+      let ratioY = (clientY - rect.top) / rect.height;
+      if (clamp) {
+        ratioX = Math.min(1, Math.max(0, ratioX));
+        ratioY = Math.min(1, Math.max(0, ratioY));
+      } else if (ratioX < 0 || ratioY < 0 || ratioX > 1 || ratioY > 1) {
+        return null;
+      }
+      const x = meta.virtualOffset[0] + (ratioX * meta.width) / meta.scale;
+      const y = meta.virtualOffset[1] + (ratioY * meta.height) / meta.scale;
+      return { x: Math.round(x), y: Math.round(y) };
+    },
+    [],
+  );
+
+  // 接管时以非被动监听拦截滚轮，阻止页面一起滚动
+  useEffect(() => {
+    const viewport = viewportRef.current;
+    if (!viewport || !capability?.supported) return;
+    const onWheel = (event: WheelEvent): void => {
+      if (!takeoverRef.current) return;
+      event.preventDefault();
+      const point = pointFromClient(event.clientX, event.clientY);
+      if (!point) return;
+      const unit =
+        event.deltaMode === 1 ? 32 : event.deltaMode === 2 ? viewport.clientHeight || 400 : 1;
+      const deltaX = event.deltaX * unit;
+      const deltaY = event.deltaY * unit;
+      if (deltaX === 0 && deltaY === 0) return;
+      sendInput({ type: "wheel", x: point.x, y: point.y, deltaX, deltaY });
+    };
+    viewport.addEventListener("wheel", onWheel, { passive: false });
+    return () => viewport.removeEventListener("wheel", onWheel);
+  }, [capability?.supported, pointFromClient, sendInput]);
+
+  const focusInput = useCallback((clientX?: number, clientY?: number) => {
+    if (!takeoverRef.current) return;
+    const input = inputRef.current;
+    const viewport = viewportRef.current;
+    if (input && viewport && clientX !== undefined && clientY !== undefined) {
+      const rect = viewport.getBoundingClientRect();
+      input.style.left = `${Math.max(0, Math.min(rect.width - 2, clientX - rect.left))}px`;
+      input.style.top = `${Math.max(0, Math.min(rect.height - 2, clientY - rect.top))}px`;
+    }
+    if (input && document.activeElement !== input) {
+      input.focus({ preventScroll: true });
+    }
+  }, []);
+
+  const cancelPendingMove = useCallback(() => {
+    pendingMoveRef.current = null;
+    if (rafRef.current !== null) {
+      cancelAnimationFrame(rafRef.current);
+      rafRef.current = null;
+    }
+  }, []);
+
+  const queueMove = useCallback(
+    (point: { x: number; y: number }) => {
+      lastPointRef.current = point;
+      pendingMoveRef.current = point;
+      if (rafRef.current !== null) return;
+      rafRef.current = requestAnimationFrame(() => {
+        rafRef.current = null;
+        const next = pendingMoveRef.current;
+        pendingMoveRef.current = null;
+        if (next && takeoverRef.current) sendInput({ type: "move", x: next.x, y: next.y });
+      });
+    },
+    [sendInput],
+  );
+
+  const sendTextWithNewlines = useCallback(
+    (text: string) => {
+      if (!text) return;
+      const normalized = text.replace(/\r\n?/g, "\n");
+      const parts = normalized.split("\n");
+      parts.forEach((part, index) => {
+        if (index > 0) {
+          sendInput({ type: "keydown", keys: ["enter"] });
+          sendInput({ type: "keyup", keys: ["enter"] });
+        }
+        if (part.length > 0) sendInput({ type: "text", text: part });
+      });
+    },
+    [sendInput],
+  );
+
+  const buttonFor = (button: number): ComputerMouseButton | null => {
+    if (button === 0) return "left";
+    if (button === 1) return "middle";
+    if (button === 2) return "right";
+    return null;
+  };
+
+  const handlePointerDown = (event: React.PointerEvent<HTMLDivElement>): void => {
+    if (takeoverRef.current) focusInput(event.clientX, event.clientY);
+    if (!takeoverRef.current) return;
+    const button = buttonFor(event.button);
+    if (!button) return;
+    const point = pointFromClient(event.clientX, event.clientY);
+    if (!point) return;
+    event.preventDefault();
+    cancelPendingMove();
+    lastPointRef.current = point;
+    pressedButtonsRef.current.add(button);
+    try {
+      event.currentTarget.setPointerCapture(event.pointerId);
+    } catch {
+      // 指针捕获不可用时仍可依赖冒泡事件
+    }
+    sendInput({ type: "down", x: point.x, y: point.y, button });
+  };
+
+  const handlePointerMove = (event: React.PointerEvent<HTMLDivElement>): void => {
+    if (!takeoverRef.current) return;
+    const dragging = pressedButtonsRef.current.size > 0;
+    const point = pointFromClient(event.clientX, event.clientY, dragging);
+    if (!point) return;
+    queueMove(point);
+  };
+
+  const handlePointerUp = (event: React.PointerEvent<HTMLDivElement>): void => {
+    if (!takeoverRef.current) return;
+    const button = buttonFor(event.button);
+    if (!button || !pressedButtonsRef.current.has(button)) return;
+    pressedButtonsRef.current.delete(button);
+    event.preventDefault();
+    const point = pointFromClient(event.clientX, event.clientY, true) ?? lastPointRef.current;
+    if (!point) return;
+    lastPointRef.current = point;
+    sendInput({ type: "up", x: point.x, y: point.y, button });
+  };
+
+  const handlePointerCancel = (): void => {
+    const buttons = [...pressedButtonsRef.current];
+    pressedButtonsRef.current.clear();
+    const point = lastPointRef.current;
+    if (!takeoverRef.current || !point) return;
+    for (const button of buttons) sendInput({ type: "up", x: point.x, y: point.y, button });
+  };
+
+  const handleKeyDown = (event: React.KeyboardEvent<HTMLDivElement>): void => {
+    if (!takeoverRef.current) return;
+    if (composingRef.current || event.nativeEvent.isComposing || event.key === "Process") return;
+    // Ctrl/Cmd+V 交给隐藏输入框的 paste 事件，把本机剪贴板内容同步到远端
+    if (
+      (event.ctrlKey || event.metaKey) &&
+      !event.altKey &&
+      !event.shiftKey &&
+      event.key.toLowerCase() === "v"
+    ) {
+      return;
+    }
+    const modifier = MODIFIER_CODES[event.code];
+    if (modifier) {
+      event.preventDefault();
+      if (!event.repeat && !pressedKeysRef.current.has(event.code)) {
+        pressedKeysRef.current.set(event.code, modifier);
+        sendInput({ type: "keydown", keys: [modifier] });
+      }
+      return;
+    }
+    const commandModifier = event.ctrlKey || event.altKey || event.metaKey;
+    if (event.key.length === 1 && !commandModifier) {
+      event.preventDefault();
+      sendInput({ type: "text", text: event.key });
+      return;
+    }
+    const mapped = CODE_KEYS[event.code] ?? fallbackKeyName(event);
+    event.preventDefault();
+    if (!mapped) return;
+    if (!pressedKeysRef.current.has(event.code)) {
+      pressedKeysRef.current.set(event.code, mapped);
+    }
+    sendInput({ type: "keydown", keys: [mapped] });
+  };
+
+  const handleKeyUp = (event: React.KeyboardEvent<HTMLDivElement>): void => {
+    if (!takeoverRef.current) return;
+    if (composingRef.current) return;
+    if (
+      (event.ctrlKey || event.metaKey) &&
+      !event.altKey &&
+      !event.shiftKey &&
+      event.key.toLowerCase() === "v"
+    ) {
+      return;
+    }
+    const modifier = MODIFIER_CODES[event.code];
+    if (modifier) {
+      event.preventDefault();
+      if (pressedKeysRef.current.get(event.code) === modifier) {
+        pressedKeysRef.current.delete(event.code);
+        sendInput({ type: "keyup", keys: [modifier] });
+      }
+      return;
+    }
+    const mapped = pressedKeysRef.current.get(event.code);
+    if (!mapped) return;
+    event.preventDefault();
+    pressedKeysRef.current.delete(event.code);
+    sendInput({ type: "keyup", keys: [mapped] });
+  };
+
+  const handlePaste = (event: React.ClipboardEvent<HTMLTextAreaElement>): void => {
+    if (!takeoverRef.current) return;
+    event.preventDefault();
+    const text = event.clipboardData.getData("text/plain");
+    if (text) {
+      // Ctrl+V 会先按下 Ctrl；粘贴文本前先释放已按下的修饰键，避免远端把 Unicode 文本当成快捷键。
+      releaseAllInputs();
+      sendTextWithNewlines(text);
+    }
+    if (inputRef.current) inputRef.current.value = "";
+  };
+
+  async function toggleTakeover(): Promise<void> {
+    if (!capability?.canInput || takeoverBusy) return;
+    setTakeoverBusy(true);
+    setStreamError(null);
+    try {
+      if (takeover) {
+        releaseAllInputs();
+        const status = await api.computerTakeover(botId, false);
+        applyTakeover(status.active, status.expiresAt ?? null);
+      } else {
+        const status = await api.computerTakeover(botId, true);
+        applyTakeover(status.active, status.expiresAt ?? null);
+        if (status.active) {
+          window.setTimeout(() => focusInput(), 0);
+        }
+      }
+    } catch (caught) {
+      setStreamError(caught instanceof Error ? caught.message : String(caught));
+    } finally {
+      setTakeoverBusy(false);
+    }
+  }
+
+  function toggleFullscreen(): void {
+    if (document.fullscreenElement) {
+      void document.exitFullscreen().catch(() => undefined);
+    } else {
+      void rootRef.current?.requestFullscreen?.().catch(() => undefined);
+    }
+  }
+
+  function retry(): void {
+    setRetryKey((value) => value + 1);
+    setConnectionNonce((value) => value + 1);
+  }
+
+  if (checking) {
+    return (
+      <div className="flex h-full w-full flex-col items-center justify-center gap-2 p-6 text-[13px] text-zinc-500">
+        <span className="h-4 w-4 animate-spin rounded-full border-2 border-zinc-300 border-t-zinc-700" />
+        正在检测目标桌面环境…
+      </div>
+    );
+  }
+
+  if (!capability?.supported) {
+    return (
+      <div className="flex h-full w-full items-center justify-center overflow-y-auto p-5 text-[13px]">
+        <div className="w-full max-w-[440px]">
+          <div className="mb-3 flex items-center gap-2 text-[14px] font-medium text-zinc-900">
+            <MonitorIcon size={16} /> 远程桌面
+          </div>
+          <div className="rounded-xl border border-amber-500/25 bg-amber-500/10 px-3 py-3 text-[12px] leading-5 text-amber-800">
+            <div className="font-medium">当前环境不支持远程桌面</div>
+            <div className="mt-1 break-words">
+              {checkError ?? capability?.reason ?? "未检测到支持的桌面后端。"}
+            </div>
+          </div>
+          <p className="mt-3 text-[12px] leading-5 text-zinc-500">
+            本机需要 Windows 桌面；远端工作区需要已登录的 GNOME Wayland / X11 会话、
+            <code className="mx-1 rounded bg-black/[0.05] px-1">gnome-screenshot</code>
+            与 Python Pillow。启用前请到「全局设置 → 电脑操作」打开运行模式。
+          </p>
+          <button
+            type="button"
+            onClick={retry}
+            className="mt-4 rounded-lg border border-black/10 px-3 py-1.5 text-[12px] text-zinc-700 hover:bg-black/[0.04]"
+          >
+            重新检测
+          </button>
+        </div>
+      </div>
+    );
+  }
+
+  const connLabel =
+    connState === "streaming"
+      ? "实时"
+      : connState === "error"
+        ? "连接异常"
+        : connState === "reconnecting"
+          ? "重连中"
+          : "连接中";
+
+  // 本机桌面放在本机窗口里展示时，把输入再注入回同一块屏幕会命中查看器自身（自回声），
+  // 也无法点击被当前窗口遮住的区域；直接操作当前桌面即可。从另一台设备通过浏览器访问，
+  // 或目标是远端 SSH 桌面时，接管仍按真实远程桌面工作。
+  const selfDesktopView = (capability.target ?? "local") === "local" && isLoopbackHost();
+  const takeoverBlockedReason = !capability.canInput
+    ? capability.reason
+    : selfDesktopView
+      ? "正在本机查看本机桌面：直接操作当前桌面即可；如需在面板里接管，请从另一台设备的浏览器打开本页，或切换到远端 SSH Linux 桌面工作区。"
+      : undefined;
+
+  return (
+    <div
+      ref={rootRef}
+      className={
+        "flex flex-col bg-white text-[13px] " +
+        (isFullscreen ? "h-screen w-screen" : "h-full w-full")
+      }
+    >
+      <div className="flex shrink-0 items-center gap-2 border-b border-black/[0.06] px-3 py-2">
+        <MonitorIcon size={15} />
+        <span className="font-medium text-zinc-900">远程桌面</span>
+        <span
+          className={
+            "inline-flex items-center gap-1 rounded-full px-1.5 py-0.5 text-[10px] font-medium " +
+            (connState === "streaming"
+              ? "bg-emerald-500/10 text-emerald-700"
+              : connState === "error"
+                ? "bg-rose-500/10 text-rose-700"
+                : "bg-amber-500/10 text-amber-700")
+          }
+        >
+          <span
+            className={
+              "h-1.5 w-1.5 rounded-full " +
+              (connState === "streaming"
+                ? "bg-emerald-500"
+                : connState === "error"
+                  ? "bg-rose-500"
+                  : "animate-pulse bg-amber-500")
+            }
+          />
+          {connLabel}
+        </span>
+        <span className="ml-auto flex items-center gap-1.5">
+          <button
+            type="button"
+            title={isFullscreen ? "退出全屏" : "全屏显示"}
+            onClick={toggleFullscreen}
+            className="rounded-md border border-black/10 p-1 text-zinc-600 hover:bg-black/[0.04]"
+          >
+            {isFullscreen ? <FullscreenExitIcon size={13} /> : <FullscreenIcon size={13} />}
+          </button>
+          <button
+            type="button"
+            onClick={() => void toggleTakeover()}
+            disabled={!capability.canInput || takeoverBusy || (selfDesktopView && !takeover)}
+            title={takeover ? undefined : takeoverBlockedReason}
+            className={
+              "rounded-md px-2.5 py-1 text-[11px] font-medium transition disabled:cursor-not-allowed disabled:opacity-40 " +
+              (takeover
+                ? "bg-rose-500 text-white hover:bg-rose-600"
+                : "bg-zinc-900 text-white hover:bg-zinc-700")
+            }
+          >
+            {takeover ? "释放接管" : takeoverBusy ? "处理中…" : "接管桌面"}
+          </button>
+        </span>
+      </div>
+
+      <div className="flex shrink-0 flex-wrap items-center gap-x-2.5 gap-y-1 border-b border-black/[0.06] bg-zinc-50 px-3 py-1.5 text-[11px] text-zinc-500">
+        <span>
+          {capability.targetLabel ?? "桌面"} · {MODE_LABEL[capability.mode] ?? capability.mode}
+        </span>
+        {stats.width > 0 ? (
+          <span>
+            {stats.width}×{stats.height}
+          </span>
+        ) : null}
+        {stats.fps > 0 ? (
+          <span>{stats.fps} fps</span>
+        ) : hasFrame && connState === "streaming" ? (
+          <span>画面已同步</span>
+        ) : null}
+        <span className="ml-auto flex items-center gap-2">
+          <label className="flex items-center gap-1 text-zinc-500">
+            画质
+            <select
+              value={qualityId}
+              onChange={(event) => setQualityId(event.target.value as QualityId)}
+              className="rounded border border-black/10 bg-white px-1 py-0.5 text-[11px] text-zinc-700"
+            >
+              {QUALITY_PRESETS.map((item) => (
+                <option key={item.id} value={item.id}>
+                  {item.label}
+                </option>
+              ))}
+            </select>
+          </label>
+          <button
+            type="button"
+            onClick={retry}
+            className="text-[11px] text-zinc-500 underline-offset-2 hover:text-zinc-800 hover:underline"
+          >
+            重新检测
+          </button>
+        </span>
+      </div>
+
+      {!capability.canInput && capability.reason ? (
+        <div className="shrink-0 border-b border-amber-500/20 bg-amber-500/10 px-3 py-1.5 text-[11px] leading-4 text-amber-800">
+          {capability.reason}
+        </div>
+      ) : selfDesktopView && capability.canInput ? (
+        <div className="shrink-0 border-b border-sky-500/20 bg-sky-500/10 px-3 py-1.5 text-[11px] leading-4 text-sky-800">
+          正在实时查看本机桌面；直接操作当前桌面即可。如需在面板中接管，请从另一台设备打开本页，或切换到远端 SSH Linux 桌面工作区。
+        </div>
+      ) : null}
+
+      {takeover ? (
+        <div className="flex shrink-0 items-center justify-between gap-2 border-b border-rose-500/20 bg-rose-500/95 px-3 py-1.5 text-[11px] text-white">
+          <span>接管中 · 鼠标、键盘和滚轮输入会发送到目标桌面</span>
+          <span className="shrink-0 text-white/80">
+            {expiresAt
+              ? new Date(expiresAt).toLocaleTimeString("zh-CN", {
+                  hour: "2-digit",
+                  minute: "2-digit",
+                }) + " 到期"
+              : ""}
+          </span>
+        </div>
+      ) : null}
+
+      {streamError ? (
+        <div className="flex shrink-0 items-start justify-between gap-2 border-b border-rose-500/20 bg-rose-500/10 px-3 py-1.5 text-[11px] leading-4 text-rose-700">
+          <span className="break-words">{streamError}</span>
+          <button
+            type="button"
+            onClick={() => setStreamError(null)}
+            className="shrink-0 leading-none text-rose-500 hover:text-rose-700"
+            aria-label="关闭错误提示"
+          >
+            ×
+          </button>
+        </div>
+      ) : null}
+
+      <div
+        ref={viewportRef}
+        className={
+          "relative flex min-h-0 flex-1 items-center justify-center overflow-hidden bg-[#0f1115] p-2 outline-none " +
+          (takeover ? "cursor-default" : "")
+        }
+        style={{
+          backgroundImage:
+            "radial-gradient(rgba(255,255,255,0.055) 1px, transparent 1px)",
+          backgroundSize: "16px 16px",
+        }}
+        onPointerDown={handlePointerDown}
+        onPointerMove={handlePointerMove}
+        onPointerUp={handlePointerUp}
+        onPointerCancel={handlePointerCancel}
+        onLostPointerCapture={handlePointerCancel}
+        onContextMenu={(event) => event.preventDefault()}
+        onKeyDown={handleKeyDown}
+        onKeyUp={handleKeyUp}
+      >
+        <canvas
+          ref={canvasRef}
+          aria-label="目标桌面实时画面"
+          className={
+            "block max-h-full max-w-full select-none rounded-md bg-black shadow-2xl ring-1 ring-white/10 " +
+            (hasFrame ? "" : "hidden")
+          }
+        />
+        <textarea
+          ref={inputRef}
+          aria-label="远程桌面键盘输入"
+          autoCapitalize="off"
+          autoCorrect="off"
+          spellCheck={false}
+          defaultValue=""
+          onFocus={() => setInputFocused(true)}
+          onBlur={() => {
+            setInputFocused(false);
+            releaseAllInputs();
+          }}
+          onCompositionStart={() => {
+            composingRef.current = true;
+          }}
+          onCompositionEnd={(event) => {
+            composingRef.current = false;
+            if (takeoverRef.current && event.data) sendTextWithNewlines(event.data);
+            if (inputRef.current) inputRef.current.value = "";
+          }}
+          onPaste={handlePaste}
+          style={{ left: 0, top: 0 }}
+          className="pointer-events-none absolute h-px w-px resize-none border-0 bg-transparent p-0 text-transparent opacity-0 outline-none"
+        />
+        {!hasFrame ? (
+          <div className="pointer-events-none absolute inset-0 flex flex-col items-center justify-center gap-2 text-[12px] text-zinc-400">
+            {connState === "error" ? (
+              <span>画面连接失败，请查看上方错误信息或重新检测</span>
+            ) : (
+              <>
+                <span className="h-4 w-4 animate-spin rounded-full border-2 border-zinc-700 border-t-zinc-300" />
+                <span>{connState === "reconnecting" ? "连接已断开，正在重连…" : "正在连接桌面…"}</span>
+              </>
+            )}
+          </div>
+        ) : connState === "reconnecting" ? (
+          <div className="pointer-events-none absolute inset-x-0 top-3 flex justify-center">
+            <span className="rounded-full bg-black/75 px-2.5 py-1 text-[11px] text-white shadow">
+              连接已断开，正在重连…
+            </span>
+          </div>
+        ) : null}
+        {takeover && !inputFocused ? (
+          <div className="pointer-events-none absolute inset-x-0 bottom-3 flex justify-center">
+            <span className="rounded-full bg-black/75 px-2.5 py-1 text-[11px] text-white shadow">
+              点击画面启用键盘输入
+            </span>
+          </div>
+        ) : null}
+      </div>
+    </div>
+  );
+}

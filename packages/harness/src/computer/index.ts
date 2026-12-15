@@ -10,6 +10,10 @@ export {
   resetComputerBackendForTest,
   ComputerError,
   type ComputerBackend,
+  type ComputerLiveConfig,
+  type ComputerLiveFrame,
+  type ComputerLiveStream,
+  type ComputerLiveStreamHandlers,
   type ComputerScriptName,
   type GuardPayload,
   type PsResult,
@@ -35,3 +39,13 @@ export {
   type RemoteLinuxTransport,
 } from "./remote-linux.ts";
 export { LINUX_HELPER_PY } from "./linux-helper.ts";
+export { captureComputerFrame, computerInputPayload } from "./live.ts";
+export {
+  createLiveCommandMapper,
+  createLiveFrameDecoder,
+  encodeLiveFrameBinary,
+  LIVE_FRAME_MAGIC,
+  LIVE_WS_MAGIC,
+  normalizeLiveConfig,
+  type LiveCommandMapper,
+} from "./live-stream.ts";

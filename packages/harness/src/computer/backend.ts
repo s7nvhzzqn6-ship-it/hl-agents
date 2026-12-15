@@ -2,7 +2,10 @@ import { spawn } from "node:child_process";
 import { createHash } from "node:crypto";
 import { existsSync, mkdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
+import type { ComputerFrameMeta, ComputerInputEvent } from "@hl/protocol";
 import { CAPTURE_PS1, GUARD_PS1, INPUT_PS1, OBSERVE_PS1 } from "./scripts.ts";
+import { LIVE_PS1 } from "./live-script.ts";
+import { createLiveProcessStream } from "./live-stream.ts";
 import {
   clearComputerStop,
   clearGuardFiles,
@@ -18,11 +21,15 @@ import {
 
 export type ComputerScriptName = "capture.ps1" | "input.ps1" | "observe.ps1";
 
-const SCRIPTS: Record<"capture.ps1" | "input.ps1" | "observe.ps1" | "guard.ps1", string> = {
+const SCRIPTS: Record<
+  "capture.ps1" | "input.ps1" | "observe.ps1" | "guard.ps1" | "live.ps1",
+  string
+> = {
   "capture.ps1": CAPTURE_PS1,
   "input.ps1": INPUT_PS1,
   "observe.ps1": OBSERVE_PS1,
   "guard.ps1": GUARD_PS1,
+  "live.ps1": LIVE_PS1,
 };
 
 /** 带错误码的电脑操作异常：工具层把它转换成 ToolResult.error.code */
@@ -50,6 +57,34 @@ export interface GuardPayload {
   timeoutMs?: number;
 }
 
+/** 远程桌面实时流的参数 */
+export interface ComputerLiveConfig {
+  scale: number;
+  fps: number;
+  quality: number;
+}
+
+export interface ComputerLiveFrame {
+  data: Buffer;
+  meta: ComputerFrameMeta;
+}
+
+export interface ComputerLiveStreamHandlers {
+  onFrame(frame: ComputerLiveFrame): void;
+  onError(error: Error): void;
+  onClose(): void;
+}
+
+/**
+ * 常驻的实时桌面流：后端进程持续采集画面并对输入立即生效。
+ * 输入事件已由 live-stream 映射层校验并编码，后端实现只负责与工作进程交互。
+ */
+export interface ComputerLiveStream {
+  sendInput(event: ComputerInputEvent): void;
+  configure(config: Partial<ComputerLiveConfig>): void;
+  close(): void;
+}
+
 export interface ComputerBackend {
   readonly platform: string;
   readonly supported: boolean;
@@ -61,6 +96,11 @@ export interface ComputerBackend {
     payload: Record<string, unknown>,
     options?: RunPsOptions,
   ): Promise<PsResult>;
+  /** 打开常驻实时流；不支持或平台不可用时抛错 */
+  openLiveStream?(
+    config: ComputerLiveConfig,
+    handlers: ComputerLiveStreamHandlers,
+  ): Promise<ComputerLiveStream>;
   ensureGuard(payload?: GuardPayload): Promise<boolean>;
   stopGuard(options?: { hard?: boolean }): Promise<{ killed: boolean; hard: boolean }>;
   guardState(): Promise<{
@@ -81,7 +121,10 @@ export interface ComputerBackend {
  * 把内联脚本写到状态目录后再执行。
  * Windows PowerShell 5.1 对无 BOM 的文件按 ANSI 解码，脚本里的中文会乱码，因此补 UTF-8 BOM。
  */
-function scriptPathFor(stateDir: string, name: keyof typeof SCRIPTS): string {
+function scriptPathFor(
+  stateDir: string,
+  name: keyof typeof SCRIPTS,
+): string {
   const source = SCRIPTS[name];
   const dir = computerPaths(stateDir).scripts;
   mkdirSync(dir, { recursive: true });
@@ -89,6 +132,14 @@ function scriptPathFor(stateDir: string, name: keyof typeof SCRIPTS): string {
   const file = join(dir, `${name.replace(/\.ps1$/, "")}-${hash}.ps1`);
   if (!existsSync(file)) writeFileSync(file, "\ufeff" + source, "utf8");
   return file;
+}
+
+/** 把某个内联脚本写到状态目录并返回路径（live 常驻进程与 guard 共用） */
+export function prepareComputerScript(
+  stateDir: string,
+  name: "live.ps1" | "guard.ps1",
+): string {
+  return scriptPathFor(stateDir, name);
 }
 
 function runPsFor(platform: string, stateDir: string) {
@@ -315,6 +366,38 @@ export function createComputerBackend(
     target: "local",
     stateDir,
     runPs: runPsFor(platform, stateDir),
+    async openLiveStream(config, handlers) {
+      if (platform !== "win32") {
+        throw new ComputerError(
+          "COMPUTER_UNSUPPORTED",
+          `本机实时桌面仅支持 Windows（当前平台 ${platform}）；远端 Linux 桌面需将 Bot 工作区设为 SSH 远端连接`,
+        );
+      }
+      let scriptPath: string;
+      try {
+        scriptPath = prepareComputerScript(stateDir, "live.ps1");
+      } catch (error) {
+        throw new ComputerError(
+          "COMPUTER_FAILED",
+          `无法准备实时桌面脚本：${error instanceof Error ? error.message : String(error)}`,
+        );
+      }
+      const encoded = Buffer.from(JSON.stringify(config), "utf8").toString("base64");
+      return createLiveProcessStream({
+        command: "powershell.exe",
+        args: [
+          "-NoProfile",
+          "-ExecutionPolicy",
+          "Bypass",
+          "-File",
+          scriptPath,
+          "-Config",
+          encoded,
+        ],
+        config,
+        handlers,
+      });
+    },
     ensureGuard: async (payload) => ensureGuardFor(platform, stateDir, payload),
     stopGuard: async (opts) => stopGuardFor(stateDir, opts),
     guardState: async () => readGuardState(stateDir),

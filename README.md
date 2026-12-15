@@ -16,7 +16,7 @@
 - 多 Bot 协作：所有 Bot 均可直接对话，通过 `@` 提及或 `bot_delegate` 后台委派协作。
 - 记忆分层：`MEMORY.md` 手写笔记、结构化事实、情景时间线与会话状态；事实提案需审核；知识库与记忆独立。
 - 扩展能力：MCP、Skills、Connectors 可在界面安装与配置，并按 Bot 选择启用；敏感信息通过 `vault://` 引用注入。内置工具含 `web_search`（联网搜索）、`workspace_search`（工作区全文检索）与 `image_generate`（图片生成）；桌面端另有共享浏览器工具组。
-- 电脑操作：21 个 `computer_*` 工具让 Agent 看屏幕、操作鼠标键盘，并按控件名称操作桌面应用。本机 Bot 使用 Windows PowerShell + GDI + SendInput + UI Automation；工作区设为 SSH 远端的 Bot 经同一连接操作远端 Linux（GNOME Wayland / X11）桌面。截图直接作为图片交给模型（多屏、DPI 感知），支持键鼠输入、窗口控制、条件等待与控件级操作。默认**禁用**，到「全局设置 → 电脑操作」选择只读 / 手动批准 / 自动并启用；手动批准在对话输入 `/computer` 批准或撤销，接管时屏幕顶部显示提示条，默认 `Ctrl+Alt+Esc` 急停。无原生模块，详见 [docs/COMPUTER.md](docs/COMPUTER.md)。
+- 电脑操作：21 个 `computer_*` 工具让 Agent 看屏幕、操作鼠标键盘，并按控件名称操作桌面应用。本机 Bot 使用 Windows PowerShell + GDI + SendInput + UI Automation；工作区设为 SSH 远端的 Bot 经同一连接操作远端 Linux（GNOME Wayland / X11）桌面。截图直接作为图片交给模型（多屏、DPI 感知），支持键鼠输入、窗口控制、条件等待与控件级操作。默认**禁用**，到「全局设置 → 电脑操作」选择只读 / 手动批准 / 自动并启用；手动批准在对话输入 `/computer` 批准或撤销，接管时屏幕顶部显示提示条，默认 `Ctrl+Alt+Esc` 急停。右侧工作区面板新增「远程桌面」标签：连接前检测目标环境（15 秒短缓存，可手动重新检测），支持时通过 WebSocket 常驻推流实时查看 Bot 操作的画面（默认高清原始分辨率，支持画质切换与全屏），并可显式接管键鼠、滚轮与文本输入；不支持时显示明确原因。无原生模块，详见 [docs/COMPUTER.md](docs/COMPUTER.md)。
 - 个人微信（微信官方 iLink / ClawBot）：「全局设置 → 能力 → 个人微信」扫码把手机上的「微信ClawBot」会话绑到指定 Bot，私聊消息交给该 Bot 处理并回投回复；走微信官方网关、不用公网 IP、凭证只存本机。仅一对一私聊，不能进群，详见 [docs/WECHAT.md](docs/WECHAT.md)。
 - 知识检索：关键词检索始终可用；配置 embeddings 后自动对文档分块建向量缓存，语义命中参与排序，缓存不进知识库 Git 历史。
 - 模型：支持 Ollama 本机模型预设；全局设置可指定备用模型，主模型失败且未输出内容时自动降级。语音输入与回复朗读可在通用设置中开启。

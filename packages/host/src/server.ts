@@ -7,7 +7,7 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 import type { Provider } from "@hl/ai";
 import { setGuardRewriteRules, type GuardRewriteRules } from "@hl/ai";
-import { createBrowserRuntime } from "@hl/harness";
+import { createBrowserRuntime, encodeLiveFrameBinary, normalizeLiveConfig } from "@hl/harness";
 import type { AppConfig, BrowserControl, BrowserRuntime } from "@hl/harness";
 import { Auth } from "./auth.ts";
 import { BotRegistry, DEFAULT_BOT_ID } from "./bots.ts";
@@ -23,6 +23,9 @@ import type {
   ApiErrorBody,
   CodeAgentProvider,
   CodeAgentProviderView,
+  ComputerInputEvent,
+  ComputerLiveClientMessage,
+  ComputerLiveServerMessage,
   HostEvent,
   ServerEvent,
   UpdateStatusView,
@@ -306,9 +309,21 @@ export async function startWebServer(options: WebServerOptions): Promise<Running
   server.keepAliveTimeout = 72_000;
   server.headersTimeout = 75_000;
 
-  // 交互式终端 WebSocket：同源 upgrade，复用 cookie + origin 认证
+  // 交互式终端 / 实时桌面 WebSocket：同源 upgrade，复用 cookie + origin 认证
   const shellWss = new WebSocketServer({ noServer: true, maxPayload: 256 * 1024 });
+  const computerLiveWss = new WebSocketServer({ noServer: true, maxPayload: 256 * 1024 });
   server.on("upgrade", (req, socket, head) => {
+    let pathname = "";
+    try {
+      pathname = new URL(req.url ?? "/", "http://localhost").pathname;
+    } catch {
+      socket.destroy();
+      return;
+    }
+    if (pathname === "/api/computer/live/ws") {
+      void handleComputerLiveUpgrade(req, socket, head, computerLiveWss, auth, manager);
+      return;
+    }
     void handleShellUpgrade(req, socket, head, shellWss, auth, manager);
   });
 
@@ -355,6 +370,8 @@ export async function startWebServer(options: WebServerOptions): Promise<Running
       await wechat.close().catch(() => undefined);
       for (const client of shellWss.clients) client.terminate();
       shellWss.close();
+      for (const client of computerLiveWss.clients) client.terminate();
+      computerLiveWss.close();
       try {
         await manager.close();
       } finally {
@@ -822,6 +839,56 @@ async function routeApi(
     }
     const doctorBotId = url.searchParams.get("botId") || DEFAULT_BOT_ID;
     sendJson(res, 200, await ctx.manager.computerDoctor(doctorBotId));
+    return;
+  }
+  if (url.pathname === "/api/computer/live") {
+    if (method !== "GET") throw new HttpError(405, "METHOD_NOT_ALLOWED", "method not allowed");
+    const liveBotId = url.searchParams.get("botId") || DEFAULT_BOT_ID;
+    const refresh = url.searchParams.get("refresh") === "1";
+    sendJson(res, 200, await ctx.manager.computerLiveCapability(liveBotId, { refresh }));
+    return;
+  }
+  if (url.pathname === "/api/computer/frame") {
+    if (method !== "GET") throw new HttpError(405, "METHOD_NOT_ALLOWED", "method not allowed");
+    const frameBotId = url.searchParams.get("botId") || DEFAULT_BOT_ID;
+    const scaleRaw = Number(url.searchParams.get("scale") ?? 0.5);
+    const scale = Number.isFinite(scaleRaw) ? Math.min(1, Math.max(0.1, scaleRaw)) : 0.5;
+    const frame = await ctx.manager.computerFrame(frameBotId, scale);
+    res.writeHead(200, {
+      "content-type": frame.meta.mime,
+      "content-length": String(frame.data.length),
+      "cache-control": "no-store, max-age=0",
+      "x-computer-frame-width": String(frame.meta.width),
+      "x-computer-frame-height": String(frame.meta.height),
+      "x-computer-frame-scale": String(frame.meta.scale),
+      "x-computer-frame-offset": frame.meta.virtualOffset.join(","),
+      "x-computer-frame-at": frame.meta.capturedAt,
+    });
+    res.end(frame.data);
+    return;
+  }
+  if (url.pathname === "/api/computer/takeover") {
+    if (method !== "POST") throw new HttpError(405, "METHOD_NOT_ALLOWED", "method not allowed");
+    const body = await readJson(req);
+    const takeoverBotId = typeof body.botId === "string" && body.botId ? body.botId : DEFAULT_BOT_ID;
+    if (typeof body.active !== "boolean") {
+      throw new HttpError(422, "INVALID_INPUT", "active must be a boolean");
+    }
+    sendJson(res, 200, await ctx.manager.computerTakeover(takeoverBotId, body.active));
+    return;
+  }
+  if (url.pathname === "/api/computer/input") {
+    if (method !== "POST") throw new HttpError(405, "METHOD_NOT_ALLOWED", "method not allowed");
+    const body = await readJson(req);
+    const inputBotId = typeof body.botId === "string" && body.botId ? body.botId : DEFAULT_BOT_ID;
+    if (!body.event || typeof body.event !== "object" || Array.isArray(body.event)) {
+      throw new HttpError(422, "INVALID_INPUT", "event must be an object");
+    }
+    sendJson(
+      res,
+      200,
+      await ctx.manager.computerInput(inputBotId, body.event as ComputerInputEvent),
+    );
     return;
   }
 
@@ -2274,8 +2341,8 @@ function resolveBotId(raw: string): string {
 
 /**
  * 终端 WebSocket 握手与消息循环。
- * 只接管 /api/shell/ws，其余 upgrade 请求直接关闭（本项目没有别的 WS 端点）。
- * 认证与 HTTP 一致：cookie 校验 + origin 校验。
+ * 处理 /api/shell/ws（/api/computer/live/ws 由 handleComputerLiveUpgrade 接管），
+ * 其余 upgrade 请求直接关闭。认证与 HTTP 一致：cookie 校验 + origin 校验。
  */
 async function handleShellUpgrade(
   req: http.IncomingMessage,
@@ -2322,6 +2389,170 @@ async function handleShellUpgrade(
 
   wss.handleUpgrade(req, socket, head, (ws) => {
     void runShellSocket(ws, manager, botId, cols, rows);
+  });
+}
+
+/**
+ * 实时桌面 WebSocket 握手：与终端 WS 相同的 cookie + origin 认证。
+ * 初始画质/帧率由 query 参数给出（scale / fps / quality），连接后可继续发送 config 调整。
+ */
+async function handleComputerLiveUpgrade(
+  req: http.IncomingMessage,
+  socket: import("node:stream").Duplex,
+  head: Buffer,
+  wss: WebSocketServer,
+  auth: Auth,
+  manager: BotManager,
+): Promise<void> {
+  let url: URL;
+  try {
+    url = new URL(req.url ?? "/", "http://localhost");
+  } catch {
+    socket.destroy();
+    return;
+  }
+  if (url.pathname !== "/api/computer/live/ws") {
+    socket.destroy();
+    return;
+  }
+  const reject = (code: number, reason: string): void => {
+    socket.write(`HTTP/1.1 ${code} ${reason}\r\nConnection: close\r\nContent-Length: 0\r\n\r\n`);
+    socket.destroy();
+  };
+  if (!auth.isAuthorized(req.headers.cookie)) {
+    reject(401, "Unauthorized");
+    return;
+  }
+  if (!auth.originAllowed(req.headers.origin)) {
+    reject(403, "Forbidden");
+    return;
+  }
+  let botId: string;
+  try {
+    botId = resolveBotId(url.searchParams.get("botId") ?? "");
+  } catch {
+    reject(404, "Not Found");
+    return;
+  }
+  const numberOrUndefined = (name: string): number | undefined => {
+    const raw = url.searchParams.get(name);
+    if (raw === null || raw.trim() === "") return undefined;
+    const value = Number(raw);
+    return Number.isFinite(value) ? value : undefined;
+  };
+  const config = normalizeLiveConfig({
+    scale: numberOrUndefined("scale"),
+    fps: numberOrUndefined("fps"),
+    quality: numberOrUndefined("quality"),
+  });
+  wss.handleUpgrade(req, socket, head, (ws) => {
+    void runComputerLiveSocket(ws, manager, botId, config);
+  });
+}
+
+/** 实时桌面 WS 生命周期：能力检测 → 打开常驻流 → 推送二进制帧 / 转发接管输入 */
+async function runComputerLiveSocket(
+  ws: WebSocket,
+  manager: BotManager,
+  botId: string,
+  config: ReturnType<typeof normalizeLiveConfig>,
+): Promise<void> {
+  const sendJson = (message: ComputerLiveServerMessage): void => {
+    if (ws.readyState === ws.OPEN) ws.send(JSON.stringify(message));
+  };
+  let session: Awaited<ReturnType<BotManager["computerLiveSession"]>> | undefined;
+  let lastStreamError: string | null = null;
+  try {
+    const capability = await manager.computerLiveCapability(botId);
+    if (!capability.supported) {
+      sendJson({
+        type: "error",
+        fatal: true,
+        message: capability.reason ?? "当前环境不支持远程桌面",
+      });
+      ws.close(1011);
+      return;
+    }
+    if (ws.readyState !== ws.OPEN) return;
+    session = await manager.computerLiveSession(botId, config, {
+      onFrame: (frame) => {
+        if (ws.readyState !== ws.OPEN) return;
+        // 客户端处理不过来时丢帧，避免积压让延迟越滚越大
+        if (ws.bufferedAmount > 2_000_000) return;
+        try {
+          ws.send(encodeLiveFrameBinary(frame.meta, frame.data));
+        } catch {
+          // 连接正在关闭
+        }
+      },
+      onError: (message) => {
+        lastStreamError = message;
+        sendJson({ type: "error", message });
+      },
+      onClose: () => {
+        sendJson({
+          type: "error",
+          fatal: true,
+          message: lastStreamError ?? "实时画面流已结束，请重新打开面板",
+        });
+        try {
+          ws.close();
+        } catch {
+          // 已关闭
+        }
+      },
+    });
+    if (ws.readyState !== ws.OPEN) {
+      // 打开常驻流期间客户端已断开：立刻回收，避免遗留推流子进程
+      session.close();
+      session = undefined;
+      return;
+    }
+    // 先挂断开监听再宣告 ready，避免客户端在 ready 后立刻关闭时漏掉清理
+    ws.on("close", () => {
+      session?.close();
+      session = undefined;
+    });
+    ws.on("error", () => {
+      session?.close();
+      session = undefined;
+    });
+    sendJson({ type: "ready", capability });
+  } catch (error) {
+    sendJson({
+      type: "error",
+      fatal: true,
+      message: error instanceof Error ? error.message : String(error),
+    });
+    try {
+      ws.close();
+    } catch {
+      // 已关闭
+    }
+    return;
+  }
+  ws.on("message", (raw) => {
+    if (!session) return;
+    let message: ComputerLiveClientMessage;
+    try {
+      message = JSON.parse(raw.toString()) as ComputerLiveClientMessage;
+    } catch {
+      return;
+    }
+    if (!message || typeof message !== "object") return;
+    if (message.type === "config") {
+      session.configure({
+        ...(message.scale !== undefined ? { scale: message.scale } : {}),
+        ...(message.fps !== undefined ? { fps: message.fps } : {}),
+        ...(message.quality !== undefined ? { quality: message.quality } : {}),
+      });
+      return;
+    }
+    if (message.type === "input") {
+      if (!message.event || typeof message.event !== "object") return;
+      const result = session.input(message.event);
+      if (!result.ok) sendJson({ type: "error", message: result.message ?? "输入被拒绝" });
+    }
   });
 }
 
