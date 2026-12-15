@@ -25,6 +25,8 @@
 - `enabledTools` 未被保存过（新 Bot）时，启用电脑操作后默认全部启用；
 - 旧 Bot 如果保存过显式工具白名单，需要到 Bot 设置里勾选 `computer_*`，或在电脑操作设置里保持禁用。
 
+Bot 设置 → 基本的「自动弹出远程桌面」（`autoOpenRemoteDesktop`）开启后，该 Bot 调用 `computer_*` 时前端会在右侧工作区自动打开只读的「远程桌面」标签实时观看画面（不接管键鼠）。
+
 ## 使用闭环
 
 1. `computer_screenshot`：截取整个虚拟桌面（Windows 多屏；远端 Linux 为当前桌面），保存 PNG（本机 Windows 默认存到工作区 `.hl/screenshots/`，目录内自动写入 `.gitignore`，只保留最近 30 张；远端 SSH 工作区改写本机状态目录 `%TEMP%\hl-computer\remote\<连接id>\screenshots`），**同时把图片作为多模态输入随工具结果发给模型**（超过 7MB 时不内联，提示用 `scale` 缩小）。返回 `virtual_offset` 与前台窗口。远端工作区不支持 `path` 参数，截图只落在本机状态目录。
@@ -153,7 +155,7 @@
 | `POST /api/computer/command` `{ botId }` | `/computer`：批准 / 撤销 / 恢复，返回 `{ approved, resumed, message }` |
 | `POST /api/computer/clear-stop` `{ botId }` | 清除急停标记，返回最新状态 |
 | `POST /api/computer/doctor?botId=`（也支持 `GET`） | 环境自检：本机 Windows 的 PowerShell / UI Automation，或该 Bot 远端 Linux 桌面的会话 / AT-SPI / uinput / 工具可用性 |
-| `GET /api/computer/live?botId=&refresh=1` | 右侧远程桌面连接前能力检测，返回 `supported / canView / canInput / reason`；默认复用 60 秒内自检缓存（轻量探测，跳过 AT-SPI 与前台窗口），`refresh=1` 强制重新探测；WS 重连可直接复用缓存 |
+| `GET /api/computer/live?botId=&refresh=1` | 右侧远程桌面连接前能力检测，返回 `supported / canView / canInput / reason`、`videoCodecs`（可用视频编码）等；默认复用 60 秒内自检缓存（轻量探测，跳过 AT-SPI 与前台窗口），`refresh=1` 强制重新探测；WS 重连可直接复用缓存 |
 | `WS /api/computer/live/ws?botId=&scale=&fps=&quality=&codec=` | 右侧远程桌面实时流：同源 cookie + origin 认证；`codec=jpeg|h264|vp8`（缺省 jpeg）；服务器推送 `HLF1` 二进制帧（JPEG 或 H.264/VP8 视频帧，元信息含 `mime/codec/keyframe/description`），客户端发送 `{type:"config"}`、`{type:"input", event}`、`{type:"clipboard", text}`；远端剪贴板变化以下行文本消息 `{type:"clipboard", text}` 推回 |
 | `GET /api/computer/frame?botId=&scale=` | 拉取一帧实时画面（二进制 JPEG，兼容/回退接口），宽高 / 缩放 / 虚拟屏原点放在响应头里 |
 | `POST /api/computer/takeover` `{ botId, active }` | 开启或释放用户接管会话（15 分钟有效期），服务端强制校验环境、模式与急停；能力校验复用短缓存 |
@@ -175,7 +177,7 @@
 - `packages/host/src/server.ts`：`/api/computer/live/ws` WebSocket 鉴权、二进制帧推送与输入转发、断线关闭流。
 - `packages/host/src/manager/runtime.ts`：运行时注入电脑操作工具、系统提示词与远端后端。
 - `packages/client/src/ui/global-settings/computer-section.tsx`：设置卡。
-- `packages/client/src/ui/remote-desktop-panel.tsx`：右侧工作区「远程桌面」面板（能力检测、WebSocket + Canvas 实时渲染、全屏、画质切换、接管与键鼠 / 滚轮 / IME / 粘贴输入）。
+- `packages/client/src/ui/remote-desktop-panel.tsx`：右侧工作区「远程桌面」面板（能力检测、WebSocket + Canvas 实时渲染、WebCodecs 视频解码、全屏、画质切换、接管与键鼠 / 滚轮 / IME / 粘贴 / 剪贴板同步）。
 
 本机运行期临时文件默认在 `%TEMP%\hl-computer`（可用 `HL_COMPUTER_STATE_DIR` 覆盖，测试隔离用）：`stop.flag`、`guard.pid`、`guard.json`、`guard.lock`、`scripts/*.ps1`；远端 SSH 工作区的本机缓存目录为 `%TEMP%\hl-computer\remote\<connectionId>`。提示条进程在停止后由 `stopGuard` 终止，不常驻。
 

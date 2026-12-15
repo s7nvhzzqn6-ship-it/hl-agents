@@ -11,27 +11,28 @@
 
 ## 当前能力
 
-- TypeScript / Node.js 22+；统一走 OpenAI 兼容 chat/completions，内置支持 DeepSeek、OpenAI、千问、Kimi、MiMo、Claude、Gemini，可在「全局设置 → 模型」添加条目。
-- Web / 桌面端：HttpOnly cookie 认证、SSE 流式输出、附件上传、多 Bot 管理、侧栏分组、记忆 / 知识库面板。
+- TypeScript / Node.js 22+；统一走 OpenAI 兼容 chat/completions，内置支持 DeepSeek、OpenAI、千问、Kimi、MiMo、Claude、Gemini 与 Ollama，模型可在「全局设置 → 模型」添加条目；全局设置可指定备用模型，模型条目可配保管库备用 Key（主 Key 返回 401 时自动切换重试）；上游内容审核拦截时按规则同义改写并重试一次。
+- Web / 桌面端：HttpOnly cookie 认证、SSE 流式输出、附件上传与输入框截图、多 Bot 管理与侧栏分组、记忆 / 知识库面板、右侧工作区多标签（审阅 / 浏览器 / 文件管理器 / 终端 / 远程桌面）与产物预览、运行日志与收件箱。
 - 多 Bot 协作：所有 Bot 均可直接对话，通过 `@` 提及或 `bot_delegate` 后台委派协作。
-- 记忆分层：`MEMORY.md` 手写笔记、结构化事实、情景时间线与会话状态；事实提案需审核；知识库与记忆独立。
-- 扩展能力：MCP、Skills、Connectors 可在界面安装与配置，并按 Bot 选择启用；敏感信息通过 `vault://` 引用注入。内置工具含 `web_search`（联网搜索）、`workspace_search`（工作区全文检索）与 `image_generate`（图片生成）；桌面端另有共享浏览器工具组。
-- 电脑操作：21 个 `computer_*` 工具让 Agent 看屏幕、操作鼠标键盘，并按控件名称操作桌面应用。本机 Bot 使用 Windows PowerShell + GDI + SendInput + UI Automation；工作区设为 SSH 远端的 Bot 经同一连接操作远端 Linux（GNOME Wayland / X11）桌面。截图直接作为图片交给模型（多屏、DPI 感知），支持键鼠输入、窗口控制、条件等待与控件级操作。默认**禁用**，到「全局设置 → 电脑操作」选择只读 / 手动批准 / 自动并启用；手动批准在对话输入 `/computer` 批准或撤销，接管时屏幕顶部显示提示条，默认 `Ctrl+Alt+Esc` 急停。右侧工作区面板新增「远程桌面」标签：连接前检测目标环境（60 秒短缓存，可手动重新检测），支持时通过 WebSocket 常驻推流实时查看 Bot 操作的画面（默认「均衡」，可切「流畅 / 高清」，全屏自动高清；远端 Linux 优先使用 WebCodecs 视频流：H.264 优先、VP8 兜底、JPEG 回退，需远端 `x264enc`/`h264parse` 或 `vp8enc`），并可显式接管键鼠、滚轮、文本与剪贴板**双向**同步（本机↔远端，终端自动用 Ctrl+Shift+V；仅接管期间、文本 ≤64KB），不支持时显示明确原因。无原生模块，详见 [docs/COMPUTER.md](docs/COMPUTER.md)。
+- 记忆分层：`MEMORY.md` 手写笔记、结构化事实、情景时间线与会话状态；明确要求记住的内容由后台整合写入事实（事实提案接口仅保留查看与审核历史提案）；知识库与记忆独立。
+- 扩展能力：MCP、Skills、Connectors 可在界面安装与配置，并按 Bot 选择启用；敏感信息通过 `vault://` 引用注入（保管库页管理条目、域名 allowlist 与待确认提案）。内置工具含 `read / write / edit / bash`、`http_request`、`web_search`（联网搜索）、`workspace_search`（工作区全文检索）、`workspace_file_link`（文件下载链接）、`image_generate` / `image_view`（图片生成与查看）、`parallel`（并发子调用）与 `update_plan`（步骤清单）等；默认主 Bot 另有 `bot_list`、`bot_create`、`bot_configure`、`notification_mute` 与 `host_logs`。桌面端 / 无头运行时另有共享浏览器工具组。
+- 电脑操作：21 个 `computer_*` 工具让 Agent 看屏幕、操作鼠标键盘，并按控件名称操作桌面应用。本机 Bot 使用 Windows PowerShell + GDI + SendInput + UI Automation；工作区设为 SSH 远端的 Bot 经同一连接操作远端 Linux（GNOME Wayland / X11）桌面。截图直接作为图片交给模型（多屏、DPI 感知），支持键鼠输入、窗口控制、条件等待与控件级操作。默认**禁用**，到「全局设置 → 电脑操作」选择只读 / 手动批准 / 自动并启用；手动批准在对话输入 `/computer` 批准或撤销，接管时屏幕顶部显示提示条，默认 `Ctrl+Alt+Esc` 急停。右侧工作区面板的「远程桌面」标签（Bot 设置里可开启「自动弹出远程桌面」，调用 `computer_*` 时只读弹出画面）：连接前检测目标环境（60 秒短缓存，可手动重新检测），支持时通过 WebSocket 常驻推流实时查看 Bot 操作的画面（默认「均衡」，可切「流畅 / 高清」，全屏自动高清；远端 Linux 优先使用 WebCodecs 视频流：H.264 优先、VP8 兜底、JPEG 回退，需远端 `x264enc`/`h264parse` 或 `vp8enc`），并可显式接管键鼠、滚轮、文本与剪贴板**双向**同步（本机↔远端，终端自动用 Ctrl+Shift+V；仅接管期间、文本 ≤64KB），不支持时显示明确原因。无原生模块，详见 [docs/COMPUTER.md](docs/COMPUTER.md)。
 - 个人微信（微信官方 iLink / ClawBot）：「全局设置 → 能力 → 个人微信」扫码把手机上的「微信ClawBot」会话绑到指定 Bot，私聊消息交给该 Bot 处理并回投回复；走微信官方网关、不用公网 IP、凭证只存本机。仅一对一私聊，不能进群，详见 [docs/WECHAT.md](docs/WECHAT.md)。
 - 知识检索：关键词检索始终可用；配置 embeddings 后自动对文档分块建向量缓存，语义命中参与排序，缓存不进知识库 Git 历史。
 - 模型：支持 Ollama 本机模型预设；全局设置可指定备用模型，主模型失败且未输出内容时自动降级。语音输入与回复朗读可在通用设置中开启。
-- 定时任务：聊天头部「知识库」旁的「定时任务」入口支持一次 / 每天 / 每周 / cron 表达式，以及文件变化与 webhook 事件触发；执行内容可选 Bot 指令或工作流，自动归属当前 Bot，列表与搜索只显示当前 Bot 的任务，保留运行记录并支持远程通知通道。宿主休眠或关机错过触发点时，24 小时内会补跑一次并标记延迟；更早的触发点记为「已错过」，不会在开机时集中补跑。
+- 定时任务：聊天头部「更多」菜单里的「定时任务」入口支持一次 / 每天 / 每周 / cron 表达式，以及文件变化与 webhook 事件触发；执行内容可选 Bot 指令或工作流，自动归属当前 Bot，列表与搜索只显示当前 Bot 的任务，保留运行记录并支持通知通道；可勾选「静默运行」让结果只进运行记录、不进对话。Bot 也可用 `schedule_*` / `workflow_*` 工具创建与管理。宿主休眠或关机错过触发点时，24 小时内会补跑一次并标记延迟；更早的触发点记为「已错过」，不会在开机时集中补跑。
 - 用量看板：全局设置「用量」按天、模型和 Bot 聚合输入/输出/缓存 token 与调用次数；在「模型」里填写每百万 token 单价后显示预估费用，未填单价的模型单独列出，不混入费用合计。
 - 工作流：独立于 Bot 会话的固定步骤流程，支持 Bot 步骤、条件分支、人工卡点、通知与等待；从定时任务页的「工作流」按钮进入，自动归属当前 Bot，列表与搜索只显示当前 Bot 的流程，运行实例使用定义快照。
 - 首次启动：桌面端可填写 provider、模型、API Key 与工作目录，直接创建本地配置并启动。
-- 会话与数据：一个 Bot 只有一条持续会话，上下文压缩不会删除历史；「历史对话」可回看全部交流，`Ctrl/⌘K` 全局搜索对话、记忆、知识库、任务与 Bot；全局设置「数据」支持导出/导入 JSON 备份。
+- 会话与数据：一个 Bot 只有一条持续会话，上下文压缩不会删除历史；「历史对话」可回看全部交流，`Ctrl/⌘K` 全局搜索对话、记忆、知识库、任务与 Bot；同一 Bot 的多个请求会排队执行，执行中可定向插话；Bot 可归档、恢复或彻底删除；全局设置「数据」支持导出/导入 JSON 备份。
 - 消息编辑：任意已完成轮次可「编辑并重发」或「重新生成」，当前会话从该轮重跑，`log.jsonl` 保留完整审计记录。
 - 附件理解：图片作为多模态内容交给模型，文本 / PDF / Word / Excel 提取正文注入消息；不支持的格式会明确提示按路径读取。
-- 外观与快捷键：浅色 / 深色 / 跟随系统；`Ctrl/⌘/` 打开快捷键帮助，输入框敲 `/` 插入自定义快捷指令模板，`Ctrl/⌘Enter` 立即发送。
-- 桌面能力：托盘驻留、关闭到托盘、开机自启，以及 Turn / 任务完成后的系统通知。
-- 编码执行手：可为 Bot 挂载 pi / CodeBuddy，编码任务优先通过 `code_task` 派发；`read/write/edit/bash` 保留，只通过提示词引导而非代码强制移除。「全权委托」仅停止注入 Skills / MCP / 连接器。
-- 工具执行：默认直接执行，不再逐次弹出危险操作确认框；审批回调仅在显式启用时生效。
+- 外观与快捷键：浅色 / 深色 / 跟随系统；`Ctrl/⌘/` 打开快捷键帮助，输入框敲 `/` 插入自定义快捷指令模板，`Ctrl/⌘Enter` 立即发送；输入框支持截图（框选、标注后作为图片发送），用户消息可点击复制。
+- 桌面能力：托盘驻留、关闭到托盘、开机自启、Turn / 任务完成后的系统通知；支持用本程序打开常见文本 / 文档 / 图片 / 报文 / 视频并导入工作区预览；「全局设置 → 远程连接」支持局域网配对与云端映射（frp），手机可任意网络扫码。
+- 编码执行手：可为 Bot 挂载 pi / CodeBuddy（Windows / WSL / 远端环境分别安装），编码任务优先通过 `code_task` 派发；`read/write/edit/bash` 保留，只通过提示词引导而非代码强制移除。「全权委托」仅停止注入 Skills / MCP / 连接器。
+- 工具执行：默认直接执行，不再逐次弹出危险操作确认框；审批回调仅在显式启用时生效。同一批互不依赖的 `tool_calls` 会并发执行只读/幂等工具与可并发的 `bash`，也可用 `parallel` 工具显式批量提交。
 - 模型检查：设置页保存前可测试连接，区分鉴权失败、模型不存在和超时。
+- 排查与日志：全局设置「运行日志」查看宿主日志、每轮 token/缓存指标、错误码统计、工具输出与执行手日志；主 Bot 也可用 `host_logs` 工具查询。
 
 ## 快速开始
 
@@ -107,15 +108,18 @@ curl -b cookies.txt -H 'content-type: application/json' \
 | `pnpm web:build` | 构建 Web 静态资源 |
 | `pnpm desktop` | 启动 Electron 开发模式 |
 | `pnpm desktop:build` | 构建桌面端 |
+| `pnpm desktop:start` | 构建后直接启动 Electron |
 | `pnpm desktop:dist` | 构建 Windows 安装包到 `apps/desktop/release/` |
 | `pnpm version:set x.y.z` | 统一根包与所有子包版本号 |
+| `pnpm helper:sync` | 由 `linux-helper.py` 重新生成 `linux-helper.ts` |
 | `pnpm check` / `pnpm check:web` | TypeScript 类型检查 |
-| `pnpm test` | 单元测试、契约测试与端到端测试 |
+| `pnpm test` / `pnpm test:serial` | 单元测试、契约测试与端到端测试（串行模式） |
 | `pnpm web:smoke` / `pnpm desktop:smoke` | UI 冒烟测试 |
 | `pnpm eval:memory` | 运行长期记忆评测 |
+| `pnpm eval:self-improve` / `pnpm eval:self-improve:real` | 运行自学习评测 |
 | `pnpm demo:mcp` | MCP 示例 server 自检 |
 
-Web host 的参数见 `pnpm web --help`（`--config`、`--no-bash`、`--lan` 等）；桌面端通过环境变量配置。
+Web host 的参数见 `pnpm web --help`（`--config`、`--no-bash`、`--lan`、`--host`、`--port`、`--public-url`、`--no-bridge`、`--verbose`）；桌面端通过环境变量配置。
 
 ## OpenUI 效果展示
 
@@ -164,11 +168,11 @@ pnpm desktop
 
 - 全局配置：`C:\Users\<你>\.hl\config.yaml`；项目内 `.hl\config.yaml` 覆盖它。
 - `bash` 工具使用 Git Bash（Windows 宿主环境）；会跳过 `C:\Windows\System32\bash.exe` 这类 WSL 启动器，找不到 `bash.exe` 时从 PATH 里的 `git.exe` 反推 `<Git>\bin\bash.exe`。仍无法定位时用 `HL_BASH_PATH` 指定完整路径；`HL_DESKTOP_BASH=0` 可强制关闭。
-- 工作目录支持选择运行环境：Windows（Git Bash）或 WSL（Linux 环境）。在「Bot 设置 → 工作区」或「全局设置 → 通用 → 默认工作区」切换；WSL 下需填写发行版内的 Linux 绝对路径（如 `/home/you/project`）。默认使用系统默认 WSL 发行版（自动检测），可用 `HL_WSL_DISTRO` 指定其它发行版。
+- 工作目录支持选择运行环境：Windows（Git Bash）、WSL（Linux 环境）或远端 · SSH。在「Bot 设置 → 基本 → 工作区」或「全局设置 → 通用 → 默认工作区」切换；WSL 下需填写发行版内的 Linux 绝对路径（如 `/home/you/project`）。默认使用系统默认 WSL 发行版（自动检测），可用 `HL_WSL_DISTRO` 指定其它发行版。
   - `bash` 工具通过 `wsl.exe -d <发行版>` 在 Linux 里执行；文件工具经 `\\wsl$\<发行版>\...` UNC 路径访问同一目录。
-  - 编码执行手（pi / CodeBuddy）也按 Bot 的环境切换：WSL 下 pi-acp 与 pi 在 WSL 里启动，MCP 配置、技能目录、`PI_ACP_PI_COMMAND` 脚本全部使用 Linux 路径。首次使用需在 WSL 内安装执行手：打开 Bot 设置 → 执行手，切到该 Bot 的 WSL 环境后点「安装」（会装到 WSL 的 `~/.hl/code-agents`）。WSL 里需有 `node`/`npm`；pi 本体可用 `npm i -g @earendil-works/pi-coding-agent` 安装。
+  - 编码执行手（pi / CodeBuddy）也按 Bot 的环境切换：WSL 下 pi-acp 与 pi 在 WSL 里启动，MCP 配置、技能目录、`PI_ACP_PI_COMMAND` 脚本全部使用 Linux 路径。首次使用需在 WSL 内安装执行手：打开「Bot 设置 → 编码助手」，切到该 Bot 的 WSL 环境后点「安装」（会装到 WSL 的 `~/.hl/code-agents`）。WSL 里需有 `node`/`npm`；pi 本体可用 `npm i -g @earendil-works/pi-coding-agent` 安装。
   - 切换环境后请重新填写对应格式的路径；运行中不可切换。
-- 桌面端需要局域网访问（手机扫码）时，在「全局设置 → 远程连接」一键开启，然后点「立即重启」；也可用 `HL_DESKTOP_LAN=1` 或配置 `lan: true` 启动。
+- 桌面端需要局域网访问（手机扫码）时，在「全局设置 → 远程连接」一键开启，然后点「立即重启」；也可用 `HL_DESKTOP_LAN=1` 或配置 `lan: true` 启动。同一页还提供「云端映射 (frp)」：填写云服务器地址、服务端口、远程映射端口、连接令牌与云端访问地址后，桌面端自动启动随包携带的 `frpc` 连接云服务器，手机可从任意网络扫码访问。
 
 ### 远端工作区（SSH）
 
@@ -180,9 +184,9 @@ Bot 的工作区可以指向远端服务器上的目录，让**工作目录、�
    - **ssh-agent（高级）**：用本机 SSH 密钥代理，先在终端 `ssh-add` 加载密钥；应用不接触私钥，适合不想把密钥交给应用的场景。
    保管库条目本身支持标签。由这里保存的凭证会自动打上 `ssh-password` / `ssh-key` 标签，所以「从保管库选」的下拉里天然只列对应类型的凭证，不用再手动筛选。若想把已有条目纳入下拉，到「保管库 → 编辑条目」给它加上对应标签即可。保存时会做去重：当前连接已引用的、以及同名的条目会被直接覆盖更新，不会每次测试/保存都新建一条。
    点「添加并连接」保存后会立刻验证连通性；列表里每台服务器带状态点，可随时「测试 / 编辑 / 删除」。明文凭证不写进连接配置、不回显。
-2. 在「Bot 设置 → 工作区」把环境切到「远端 · SSH」，选择连接，填写或浏览远端绝对路径并保存。切换环境会清空路径（远端用 `/home/...` 这类 POSIX 路径）。
-4. 技能：Bot 设置的「技能」页同样有「远端」环境，可添加远端专属扫描目录、开关远端技能；默认扫描远端 `$HOME/.claude/skills`、`$HOME/.hl/skills`、`$HOME/.agents/skills`。远端技能只读。
-5. 编码执行手：在「Bot 设置 → 编码执行手」按「远端」环境点「安装」，pi / CodeBuddy 会装到远端的 `~/.hl/code-agents`，之后通过 SSH 启动；`code_task` 的全部文件操作经 SFTP、命令经 SSH 执行。MCP 下发与技能隔离目录暂沿用远端执行手自身配置。
+2. 在「Bot 设置 → 基本 → 工作区」把环境切到「远端 · SSH」，选择连接，填写或浏览远端绝对路径并保存。切换环境会清空路径（远端用 `/home/...` 这类 POSIX 路径）。
+3. 技能：Bot 设置的「Skills」页同样有「远端」环境，可添加远端专属扫描目录、开关远端技能；默认扫描远端 `$HOME/.claude/skills`、`$HOME/.hl/skills`、`$HOME/.agents/skills`。远端技能只读。
+4. 编码执行手：在「Bot 设置 → 编码助手」按「远端」环境点「安装」，pi / CodeBuddy 会装到远端的 `~/.hl/code-agents`，之后通过 SSH 启动；`code_task` 的全部文件操作经 SFTP、命令经 SSH 执行。MCP 下发与技能隔离目录暂沿用远端执行手自身配置。
 
 实现要点：基于 `ssh2`（纯 JS，不依赖系统 OpenSSH），SSH 长连接复用 + 独立 SFTP 通道；文件工具通过 `WorkspaceFs` 抽象分别走本地 fs 或 SFTP，路径越界/符号链接校验与本地一致；命令超时、取消与凭证解析都收在连接管理层。运行中不可切换工作区环境的既有规则同样适用。REPL/终端接管等少数依赖本地进程树的执行手能力在远端环境下不可用。
 
@@ -192,12 +196,12 @@ Bot 的工作区可以指向远端服务器上的目录，让**工作目录、�
 
 | 路径 | 内容 |
 |---|---|
-| `~/.hl/config.yaml` | host / 桌面端初始配置：provider、workspace、max_steps |
+| `~/.hl/config.yaml` | host / 桌面端初始配置：provider、workspace、max_steps、mcp 等 |
 | `<project>/.hl/config.yaml` | 项目覆盖配置 |
-| `~/.hl/web/` | host 数据：settings、bots、tasks、scheduled-tasks、vault、inbox、`usage/` 用量账本 |
-| `~/.hl/bots/<id>/` | Bot 身份、SOUL.md、memory、knowledge、notes |
+| `~/.hl/web/` | host 数据：settings、bots（每 Bot 运行设置 / `conversation.json` / `log.jsonl`）、scheduled-tasks、workflows、vault、inbox、wechat、connectors、`usage/` 用量账本、`metrics/` 按轮指标与错误计数 |
+| `~/.hl/bots/<id>/` | Bot 身份、SOUL.md、memory、knowledge、notes、learning、proactive |
 | `~/.hl/skills/` | 已安装技能、本地扫描目录与快照 |
-| `~/.hl/logs/` | host / 桌面端运行日志 |
+| `~/.hl/logs/` | host / 桌面端运行日志（`hl-YYYY-MM-DD.jsonl`） |
 | `~/.hl/web/mcp.json` | 界面管理的 MCP server |
 | `~/.hl/web/mcp.d/*.json` | 目录化 MCP 配置，丢入文件即热生效 |
 
@@ -221,14 +225,14 @@ pnpm desktop:dist        # 先构建 Web 界面，再产出 Windows 安装包
 
 | 文件 | 说明 |
 |---|---|
-| `HLAgents-<version>-Portable.exe` | 免安装单文件版，约 111MB |
+| `HLAgents-<version>-Portable.exe` | 免安装单文件版，约 109MB |
 | `HLAgents-<version>-Setup.exe` | NSIS 安装版，可选安装目录，约 122MB |
 | `HLAgents-<version>-<arch>.dmg` | macOS 安装镜像（x64 / arm64），未签名 |
 | `HLAgents-<version>-<arch>.zip` | macOS 自动更新包 |
 
-体积主要由 Electron 运行时决定（解包约 312MB），业务代码只占约 2MB。发行包保留完整运行时，WebGL、音视频解码、GPU 渲染均可用，只做两项无功能影响的优化：`compression: maximum` 和打包时排除 sourcemap。
+体积主要由 Electron 运行时决定（含随包 `frpc`，解包约 378MB），业务代码只占约 2MB。发行包保留完整运行时，WebGL、音视频解码、GPU 渲染均可用，只做两项无功能影响的优化：`compression: maximum` 和打包时排除 sourcemap。
 
-打包时会把 `apps/web/dist` 放进 `resources/apps/web/dist`，桌面端从该路径加载界面；缺少界面产物会直接报错而不是白屏。Electron 二进制默认走 npmmirror（`ELECTRON_MIRROR`）。
+打包时会把 `apps/web/dist` 放进 `resources/apps/web/dist`，桌面端从该路径加载界面；缺少界面产物会直接报错而不是白屏。云端映射使用的 `frpc` 二进制也随包放在 `resources/bin/`。Electron 二进制默认走 npmmirror（`ELECTRON_MIRROR`）。
 
 ### 发版
 
@@ -256,12 +260,12 @@ git tag v0.0.2 && git push origin v0.0.2
 | [WEB_UI.md](docs/WEB_UI.md) | Web / 桌面界面、认证、远程连接与页面功能 |
 | [MULTI_AGENT.md](docs/MULTI_AGENT.md) | 多 Bot 协作：主 Bot、可对话 Bot、分组与委派 |
 | [SCHEDULING.md](docs/SCHEDULING.md) | 本地定时任务存储、重复规则与执行路径 |
-| [LONG_TERM_MEMORY.md](docs/LONG_TERM_MEMORY.md) | 记忆、知识库、事实提案与 Vault |
+| [LONG_TERM_MEMORY.md](docs/LONG_TERM_MEMORY.md) | 记忆、知识库、自学习、主动思考、事实提案与保管库 |
 | [MCP.md](docs/MCP.md) | MCP server 配置、工具选择与热加载 |
 | [SKILLS.md](docs/SKILLS.md) | 技能安装、更新、回滚与 Bot 启用 |
 | [CONNECTORS.md](docs/CONNECTORS.md) | 连接器安装、信任与启用 |
 | [WECHAT.md](docs/WECHAT.md) | 个人微信（iLink / ClawBot）通道的接入、边界与数据 |
-| [COMPUTER.md](docs/COMPUTER.md) | 电脑操作（computer_*）：桌面截图、UI Automation 控件、键鼠输入与急停 |
+| [COMPUTER.md](docs/COMPUTER.md) | 电脑操作（computer_*）：桌面截图、UI Automation / AT-SPI 控件、键鼠输入、急停与右侧远程桌面 |
 | [CODE_AGENTS.md](docs/CODE_AGENTS.md) | 编码执行手挂载、派活提示词与全权委托 |
 | [MEMORY_EVAL.md](docs/MEMORY_EVAL.md) | C1–C8 记忆评测快照 |
 | [THIRD_PARTY.md](docs/THIRD_PARTY.md) | 第三方组件与许可 |
@@ -272,11 +276,12 @@ git tag v0.0.2 && git push origin v0.0.2
 hl-agents/
 ├── packages/
 │   ├── ai/           # Provider 契约与各供应商适配器
-│   ├── agent-core/   # Agent 循环与工具契约
-│   ├── harness/      # 配置、内置工具与共享 Agent 运行时
+│   ├── agent-core/   # Agent 循环、上下文与工具契约
+│   ├── harness/      # 配置、内置工具、远程 SSH、MCP/Skills/Connectors、共享 Agent 运行时与电脑操作后端
 │   ├── protocol/     # host 与 client 共享类型
-│   ├── host/         # HTTP/SSE、BotManager 与各存储
-│   │   └── manager/  # 分领域门面：API、工具、定时/执行手/设置/附件
+│   ├── wechat-ilink/ # 微信 iLink / ClawBot 协议层（零宿主依赖）
+│   ├── host/         # HTTP/SSE、BotManager、自学习/主动思考、各类存储与网关
+│   │   └── manager/  # 分领域门面：API、工具、会话编排、定时/执行手/设置/附件/电脑操作
 │   ├── code-agents/  # pi / CodeBuddy 执行手适配与工具
 │   └── client/       # React UI：ui/App 壳、ui/app 通用组件、各领域 panel（按需加载）
 ├── apps/

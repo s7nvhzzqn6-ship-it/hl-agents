@@ -30,3 +30,7 @@
 这些模块中的头像几何、表情、体形与动作数据来源于 `nasawz/GrokBot`（Copyright (c) 2026 nasawz，BSD-3-Clause），并经 `dsh-thought-buddy` 移植。本项目只移植浏览器端 SVG 渲染与动画采样部分，状态判定与宿主注入逻辑自行实现。
 
 本项目与 xAI 无隶属或背书关系。
+
+## frpc（云端映射客户端）
+
+桌面端「云端映射 (frp)」随安装包携带 `frpc` 二进制（`apps/desktop/resources/bin/frpc-<平台>-<架构>`），来源：<https://github.com/fatedier/frp>，许可：Apache License 2.0。运行时由桌面主进程生成 `frpc.toml` 到 userData 目录并启动该进程，本地端口取内嵌 host 实际监听端口。

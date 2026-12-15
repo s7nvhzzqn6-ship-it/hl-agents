@@ -10,15 +10,15 @@
 
 ## 能力专题
 
-- [MULTI_AGENT.md](MULTI_AGENT.md) — 多 Bot 协作、分组与委派
+- [MULTI_AGENT.md](MULTI_AGENT.md) — 多 Bot 协作、分组、归档与委派
 - [CODE_AGENTS.md](CODE_AGENTS.md) — 编码执行手挂载、派活提示词与全权委托
-- [LONG_TERM_MEMORY.md](LONG_TERM_MEMORY.md) — 记忆、知识库、事实提案与 Vault
+- [LONG_TERM_MEMORY.md](LONG_TERM_MEMORY.md) — 记忆、知识库、自学习、主动思考、事实提案与保管库
 - [MCP.md](MCP.md) — MCP server 配置与热加载
-- [SKILLS.md](SKILLS.md) — 技能安装、更新与启用
+- [SKILLS.md](SKILLS.md) — 技能安装、更新与启用（含远端扫描）
 - [CONNECTORS.md](CONNECTORS.md) — 连接器安装、信任与启用
 - [WECHAT.md](WECHAT.md) — 个人微信（iLink / ClawBot）通道的接入、边界与数据
-- [COMPUTER.md](COMPUTER.md) — 电脑操作（computer_*）：桌面截图、UI Automation / AT-SPI 控件、键鼠输入与急停（本机 Windows 与远端 SSH Linux 桌面）
-- [SCHEDULING.md](SCHEDULING.md) — 定时任务存储与执行路径
+- [COMPUTER.md](COMPUTER.md) — 电脑操作（computer_*）：桌面截图、UI Automation / AT-SPI 控件、键鼠输入、急停与远程桌面
+- [SCHEDULING.md](SCHEDULING.md) — 定时任务存储、执行路径、事件触发与工作流
 
 ## 评测与其他
 

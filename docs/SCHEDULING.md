@@ -4,7 +4,7 @@
 
 ## 数据
 
-落盘：`~/.hl/web/scheduled-tasks.json`，0600 原子写。任务字段：id、name、prompt、botId、enabled、repeat、time、weekday、endDate、nextRunAt、lastRunAt、createdAt、updatedAt，以及 runs 数组。runs 最多保留 100 条，超出裁掉最旧的。
+落盘：`~/.hl/web/scheduled-tasks.json`，0600 原子写。任务字段：id、name、prompt、workflowId、botId、enabled、silent、repeat、time、weekday、endDate、trigger、notifications、nextRunAt、lastRunAt、createdAt、updatedAt，以及 runs 数组。runs 最多保留 100 条，超出裁掉最旧的。`prompt` 与 `workflowId` 二选一。
 
 重复规则：
 
@@ -45,15 +45,17 @@ GET    /api/scheduled-tasks/bots
 2. 先把 `nextRunAt` 按「现在」推进到下一次未来触发并持久化，再执行；重启或重复 tick 不会重复触发，也不会一次补跑多个历史触发点。
 3. 错过的触发点：24 小时内补跑一次，运行记录带 `delayedByMs` 并在界面显示延迟；超过窗口只记一条 `missed`（`MISSED_WINDOW`），不调用模型。一次性任务触发后停用。
 4. 加载时把仍在窗口内的过期 `nextRunAt` 保留给 tick 补跑；窗口外的直接排下一次并记 `missed`。
-5. 对目标 Bot 调用 `startTurn`，结果写入其对话与运行记录。
+5. 对目标 Bot 调用 `startTurn`，结果写入其对话与运行记录；`silent: true`（界面「静默运行」）的任务使用静默 Turn，结果只保留在运行记录里、不出现在任何对话窗口，适合配合 `bot_notify_main` 只在有新情况时提醒主 Bot。
 6. Bot 忙或执行失败记为一次失败运行，不阻断后续调度。
 7. 终态后按 `notifications` 派发桌面 / connector / skill 通道；投递结果写入运行记录，通道失败不影响任务终态。详见 `CONNECTORS.md`。
 
 加载时重算未来 `nextRunAt`；残留的 `running` 记录标为 `interrupted`。有运行中记录时禁止删除任务；写操作串行化，避免并发 PATCH 覆盖。
 
-## 界面
+## 界面与 Bot 工具
 
-聊天头部「知识库」旁的「定时任务」页支持全部 / 运行中 / 已暂停筛选、搜索、启停、立即运行、编辑弹窗与运行记录。新建任务自动归属创建时所在的 Bot，无需选择；编辑旧任务沿用原 Bot；列表与运行记录按 `botId` 查询参数在服务端过滤，只返回当前 Bot 的数据（指向工作流的任务按工作流归属判定）。模型跟随 Bot 配置，不单独覆盖。保存、启停与删除后通过 `scheduled.changed` 事件刷新多标签页。
+从顶栏「更多」菜单进入「定时任务」页，支持全部 / 运行中 / 已暂停筛选、搜索、启停、立即运行、编辑弹窗与运行记录（定时任务 / 运行记录两个标签）。新建任务自动归属创建时所在的 Bot，无需选择；编辑旧任务沿用原 Bot；列表与运行记录按 `botId` 查询参数在服务端过滤，只返回当前 Bot 的数据（指向工作流的任务按工作流归属判定）。模型跟随 Bot 配置，不单独覆盖。可勾选「静默运行」并配置通知通道。保存、启停与删除后通过 `scheduled.changed` 事件刷新多标签页。
+
+Bot 也可通过 `schedule_create` / `schedule_list` / `schedule_update` / `schedule_toggle` / `schedule_delete` 管理定时任务（支持 `silent` 参数），通过 `workflow_create` / `workflow_list` / `workflow_update` / `workflow_toggle` / `workflow_run` / `workflow_delete` 管理工作流；两者都自动归属当前 Bot。
 
 ## 工作流触发
 

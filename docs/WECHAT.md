@@ -31,7 +31,7 @@
 | 文件 | 内容 | 权限 |
 |---|---|---|
 | `state.json` | 凭证、`getupdates` 游标、按用户的 `context_token` 与 `typing_ticket` | 0600 |
-| `settings.json` | 启用开关、目标 Bot、附件开关 | 原子写 |
+| `settings.json` | 启用开关、目标 Bot、附件提示开关、回复分段开关 | 原子写 |
 
 「解除绑定」会清空凭证与游标并停止长轮询；重新扫码即换绑，旧 `bot_id` 在腾讯侧不可恢复。
 

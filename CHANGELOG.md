@@ -4,13 +4,37 @@
 
 ### 新增
 
-- 电脑操作：吸收 DeepSeek Harness「电脑操作」插件设计，新增 21 个 `computer_*` 工具——多屏截图（直接作为图片交给模型）、UI Automation / AT-SPI 控件树与控件级操作、SendInput / uinput 键鼠输入、窗口控制与条件等待；接管提示条 + 全局停止热键（默认 `Ctrl+Alt+Esc`）+ 急停标记；「全局设置 → 电脑操作」支持禁用 / 只读 / 手动批准 / 自动四种模式与工具分档，默认禁用，旧配置自动兼容；对话输入 `/computer` 按 Bot 批准、撤销或恢复急停；提供环境自检。本机 Bot 走 Windows PowerShell 实现；工作区为 SSH 远端的 Bot 会自动改为操作对应远端 Linux（GNOME Wayland / X11）桌面（`gnome-screenshot` / uinput / AT-SPI），无原生模块。右侧工作区面板新增「远程桌面」标签：连接前自检环境（15 秒短缓存并支持强制重新检测），支持时通过 WebSocket 常驻推流显示实时画面（默认高清原始分辨率、Canvas 渲染、画质切换与全屏），用户可显式接管键鼠 / 滚轮 / 文本输入（15 分钟会话，服务端强制校验模式/急停/锁屏），远端 Linux 实时指针走 uinput 绝对定位并独立刷新光标，不支持时直接说明原因。详见 `docs/COMPUTER.md`。
-- 个人微信通道（微信官方 iLink / ClawBot）：在「全局设置 → 能力 → 个人微信」扫码把「微信ClawBot」会话绑到指定 Bot，手机私聊消息交给该 Bot 处理并回投回复。仅一对一私聊，凭证与游标 0600 存本机，不走第三方服务。
+- 电脑操作：吸收 DeepSeek Harness「电脑操作」插件设计，新增 21 个 `computer_*` 工具——多屏截图（直接作为图片交给模型，默认保留最近 30 张）、UI Automation / AT-SPI 控件树与控件级操作、SendInput / uinput 键鼠输入、窗口控制与条件等待；接管提示条 + 全局停止热键（默认 `Ctrl+Alt+Esc`）+ 急停标记；「全局设置 → 电脑操作」支持禁用 / 只读 / 手动批准 / 自动四种模式与 `all` / `lite` 工具分档，默认禁用，旧配置自动兼容；对话输入 `/computer` 按 Bot 批准、撤销或恢复急停；提供环境自检。本机 Bot 走 Windows PowerShell 实现；工作区为 SSH 远端的 Bot 会自动改为操作对应远端 Linux（GNOME Wayland / X11）桌面（`gnome-screenshot` / uinput / AT-SPI），无原生模块。Bot 设置可开启「自动弹出远程桌面」。详见 `docs/COMPUTER.md`。
+- 右侧远程桌面：工作区新增「远程桌面」标签，连接前自检环境（60 秒短缓存，可手动重新检测），支持时通过 WebSocket 常驻推流显示实时画面（Canvas 渲染，默认「均衡」，可切「流畅 / 高清」，全屏自动高清）；远端 Linux 支持 Mutter ScreenCast + PipeWire + GStreamer 常驻录屏与 WebCodecs 视频流（H.264 优先、VP8 兜底、JPEG 回退），本机 Windows 使用常驻 `live.ps1`；用户可显式接管键鼠 / 滚轮 / 文本输入（15 分钟会话，服务端强制校验模式 / 急停 / 锁屏），接管期间支持文本剪贴板双向同步（≤64KB，终端自动用 `Ctrl+Shift+V`），并优化了远端输入延迟与 `gnome-screenshot` 卡死自愈。
+- 个人微信通道（微信官方 iLink / ClawBot）：在「全局设置 → 能力 → 个人微信」扫码把「微信ClawBot」会话绑到指定 Bot，手机私聊消息交给该 Bot 处理并回投回复；回复按空行分段发送（代码块内不拆，最多 6 条），委派回填结果也会回投。仅一对一私聊，凭证与游标 0600 存本机，不走第三方服务，详见 `docs/WECHAT.md`。
 - 远端工作区（SSH）：Bot 的工作区可新增「远端 · SSH」环境，指向远端服务器目录；工作目录、技能与编码执行手都在远端运行，本机只做界面和 SSH 桥接。
 - 全局设置新增「远端主机 (SSH)」：增删 / 测试连接，支持私钥、密码与 ssh-agent；密码与私钥以保管库 `vault://` 引用保存，明文不落盘、不回显。
 - 远端文件工具：文件读写 / 编辑 / 检索 / 图片查看与目录浏览统一走 `WorkspaceFs` 抽象，远端经 SFTP 访问，路径越界与符号链接校验和本地一致；bash 与编码任务经 SSH 执行。
 - 远端技能：技能页与 Bot 设置新增「远端」环境，扫描远端目录里的技能（只读），默认包含 `$HOME/.claude/skills`、`$HOME/.hl/skills`、`$HOME/.agents/skills`。
 - 远端编码执行手：pi / CodeBuddy 可按连接安装到远端 `~/.hl/code-agents` 并经 SSH 启动，`code_task` 在远端工作区内执行。
+- 桌面端云端映射（frp）：「全局设置 → 远程连接」新增云端映射配置，随包携带 `frpc`，保存后自动连接云服务器并把内嵌 host 映射到云端，手机可从任意网络扫码访问；配置只保存在本机 userData。
+- 可观测性与排查：全局设置新增「运行日志」，查看宿主日志、每轮 token / 缓存指标、错误码统计、工具输出与执行手日志；主 Bot 新增 `host_logs` 工具；每轮记录逐轮 git diff 与委派链路，`bot_list` 返回 Bot 能力行。
+- 并行工具执行与浏览器人机验证：同一批 `tool_calls` 中只读 / 幂等工具与可并发的 `bash` 并发执行，新增 `parallel` 工具（最多 8 个子调用）；浏览器工具自动识别并点击「Verify you are human / 正在安全验证」复选框并在结果里标注状态，滑块 / 图片验证码仍交给 `browser_handoff`。
+- 输入框截图：输入框新增截图按钮，可框选、标注后作为图片发送。
+- 定时任务静默运行：任务新增 `silent`（界面「静默运行」），结果只写入运行记录、不进入任何对话窗口，可配合 `bot_notify_main` 只在有新情况时通知主 Bot。
+- 统一通知总线与通知偏好：新增 `bot_notify_main`、`notification_mute`；通知进入主 Bot 聊天并支持按用户反馈静默偏好，去重后同一内容不会重复弹窗。
+- 右侧交互终端：WebSocket 双向通信 + 真 PTY（`/api/shell/ws`、`node-pty`），支持尺寸同步、会话重建与关闭清理（远端工作区不可用）。
+- 工作区多标签面板：产物 / 浏览器 / 终端 / 远程桌面 / 审阅多标签，按需文件树与跨目录搜索，审阅面板逐行着色与并排 diff；桌面内置浏览器支持工作区内嵌与 Space 模型。
+- Agent-first 浏览器运行时：新增 `browser_script`、`browser_open/act/...` 与 `browser_space_*` 工具、无头 Playwright 运行时（`HL_HEADLESS_BROWSER=1`）以及 `browser_handoff` 人工交接。
+- OpenUI：接入官方组件库，工具返回的 JSON 数组自动渲染为表格，Markdown 表格自动转为 OpenUI Table，聊天模型可输出 `openui` 代码块渲染看板 / 表格。
+- 上下文与计划工具：新增 `context_manage`（上下文自管理，下一轮生效）与 `update_plan`（执行步骤清单，界面展示计划进度），每轮注入资源计量与上下文构成。
+- 模型定价与用量：单价支持缓存命中价与高峰时段分档；全局用量看板按天 / 模型 / Bot 聚合，对话内展示单轮费用。
+- 其它新工具：`image_view`、`workspace_file_link`、`http_request`、`vault_list/vault_propose`、`schedule_*`、`workflow_*`、`history_search`、`skill_search`、`skill_load`、`skill_author`。
+
+### 修复与优化
+
+- 修复 401 鉴权失败：模型条目配置了保管库备用 Key 时自动切换重试。
+- 修复空委派被误判成功、上游 400 后重建历史、失败轮次自动核对残留改动与逐轮 diff 时序问题；执行计划进度不再停滞在 0/N。
+- 修复后台注入打断工具调用序列导致的 `PROVIDER_ERROR`；错误码统一中文文案，上游 `PROVIDER_ERROR` 原文不再直接展示给用户。
+- 修复定时任务每轮完成都弹桌面通知、通知重复与任务消息在聊天的展示问题。
+- 修复 bash 工具超时后进程杀不干净导致工具挂起；修复终端重连与会话重建问题。
+- 修复个人微信收不到委派回填结果；修复 pi 执行手按 Bot 隔离配置与 WSL / 远端路径转换问题。
+- 优化移动端窄屏适配、桌面端界面性能与远程桌面输入延迟。
 
 ## 0.0.8 - 2026-12-10
 
