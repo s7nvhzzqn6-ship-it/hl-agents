@@ -119,24 +119,59 @@ def _parse_props(text):
 
 
 def find_graphical_session():
-    """找到当前活动的图形会话（优先 seat0 的 X11/Wayland 会话）。"""
+    """找到当前活动的图形会话（优先 seat0 的 X11/Wayland 会话）。
+
+    一次 show-session 查询所有会话属性（多 ID 批量查询约 30ms），
+    避免逐会话启动 loginctl（6 个会话会拖到 300ms+）拖慢面板检测与输入前自检。
+    """
     res = _loginctl("list-sessions", "--no-legend")
     if not res or res.returncode != 0:
         return None
-    candidates = []
+    rows = []
     for line in res.stdout.splitlines():
         parts = line.split()
         if len(parts) < 3:
             continue
-        sid = parts[0]
-        info = _loginctl(
-            "show-session", sid,
-            "-p", "Id", "-p", "Name", "-p", "Type", "-p", "Active",
-            "-p", "State", "-p", "Seat", "-p", "Display", "-p", "LockedHint",
-        )
-        if not info or info.returncode != 0:
-            continue
-        props = _parse_props(info.stdout)
+        rows.append((parts[0], parts[2]))
+    if not rows:
+        return None
+    wanted = ("Id", "Name", "Type", "Active", "State", "Seat", "Display", "LockedHint")
+    props_by_id = {}
+    ids = [row[0] for row in rows]
+    bulk = _loginctl(
+        "show-session", *ids,
+        "-p", "Id", "-p", "Name", "-p", "Type", "-p", "Active",
+        "-p", "State", "-p", "Seat", "-p", "Display", "-p", "LockedHint",
+    )
+    if bulk and bulk.returncode == 0:
+        current = {}
+        for line in (bulk.stdout or "").splitlines():
+            line = line.strip()
+            if not line:
+                if current.get("Id"):
+                    props_by_id[current["Id"]] = current
+                current = {}
+                continue
+            if "=" in line:
+                k, v = line.split("=", 1)
+                k = k.strip()
+                if k == "Id" and current.get("Id"):
+                    props_by_id[current["Id"]] = current
+                    current = {}
+                if k in wanted:
+                    current[k] = v.strip()
+        if current.get("Id"):
+            props_by_id[current["Id"]] = current
+    candidates = []
+    for sid, fallback_user in rows:
+        props = props_by_id.get(sid)
+        if not props:
+            info = _loginctl("show-session", sid, "-p", "Id", "-p", "Name", "-p", "Type",
+                             "-p", "Active", "-p", "State", "-p", "Seat", "-p", "Display",
+                             "-p", "LockedHint")
+            if not info or info.returncode != 0:
+                continue
+            props = _parse_props(info.stdout)
         stype = props.get("Type", "")
         if stype not in ("wayland", "x11"):
             continue
@@ -144,7 +179,7 @@ def find_graphical_session():
             continue
         if props.get("State", "") not in ("active", "online", ""):
             continue
-        user = props.get("Name") or parts[2]
+        user = props.get("Name") or fallback_user
         try:
             pw = pwd.getpwnam(user)
             uid = pw.pw_uid
@@ -447,7 +482,7 @@ INPUT_LOG = STATE_DIR / "input-server.log"
 LIVE_LOG = STATE_DIR / "live.log"
 # 输入服务协议版本：_live 重连时若常驻输入服务版本一致就直接复用，
 # 不再每次重建 uinput 设备（设备初始化要等 1.8 秒，重连/切面板会明显卡顿）。
-INPUT_PROTOCOL = 3
+INPUT_PROTOCOL = 7
 # 相对移动的单步像素：保持与旧实现一致的 2px 粒度（落点精度已实测接近 1:1），
 # 区别只是不再 sleep 逐格爬行——一次性写完，一次移动从秒级降到亚毫秒级。
 POINTER_STEP = 2
@@ -456,11 +491,11 @@ POINTER_MAX_DELTA = 8192
 # 敲击的按下保持时间与字符间隔（毫秒）。
 # 每个 key_event 都带 SYN，内核/X11 无需长 hold 即可识别；过长会让整串输入
 # 在持锁状态下耗时数百毫秒，边打字边移动鼠标时明显卡顿。压缩到够用的最小值。
-KEY_HOLD_MS = 4
-KEY_GAP_MS = 3
-# 修饰键与主键之间留出极小间隔：连续在同一微秒写入 uinput 时，
-# 合成器/输入法偶尔会丢掉 SHIFT 状态（表现为冒号变分号、加号变等号）。
-KEY_MOD_MS = 0.003
+# 实测 4ms 保持 + 3ms 修饰键间隔在 GNOME Wayland + IBus 下会偶发丢修饰键
+# （冒号变分号、大写变小写）；8ms 保持 + 10ms 修饰键间隔在批量测试中稳定。
+KEY_HOLD_MS = 8
+KEY_GAP_MS = 8
+KEY_MOD_MS = 0.010
 # 采集占空比上限：截图再慢也不能把 CPU 抢光，否则输入延迟会被拖垮
 CAPTURE_DUTY = 0.55
 
@@ -507,6 +542,8 @@ def _input_pid_alive():
 
 
 _INPUT_START_LOCK = threading.Lock()
+# 同一 helper 进程内短时间内已确认存活的输入服务 PID（避免每条输入指令都 ping 一次）
+_INPUT_VERIFIED = {"pid": 0, "at": 0.0}
 
 
 def input_server_start():
@@ -532,12 +569,17 @@ def _input_server_start_locked():
     ensure_state_dir()
     pid = _input_pid_alive()
     if pid and INPUT_SOCK.exists():
+        if _INPUT_VERIFIED["pid"] == pid and (time.time() - _INPUT_VERIFIED["at"]) < 5.0:
+            return pid
         try:
             reply = _input_call_raw({"type": "ping", "protocol": INPUT_PROTOCOL}, timeout=0.6)
             if reply.get("ok") and int(reply.get("protocol") or 0) == INPUT_PROTOCOL:
+                _INPUT_VERIFIED["pid"] = pid
+                _INPUT_VERIFIED["at"] = time.time()
                 return pid
         except Exception:
             pass
+        _INPUT_VERIFIED["pid"] = 0
         # 旧版本或卡死的输入服务：结束它再重建
         try:
             os.kill(pid, signal.SIGTERM)
@@ -779,6 +821,8 @@ def _inputserver_main():
         _save_cursor_throttled(x, y)
 
     down_keys = set()
+    down_at = {}
+    mouse_down_at = {}
 
     def handle_command(cmd):
         typ = cmd.get("type")
@@ -800,7 +844,17 @@ def _inputserver_main():
             if cmd.get("x") is not None and cmd.get("y") is not None:
                 # 定位与按键在同一次往返里完成，点击不用先等指针爬过去
                 position(cmd.get("x"), cmd.get("y"))
-            mouse.key_event(button_code(button), action == "down")
+            bcode = button_code(button)
+            if action == "down":
+                mouse.key_event(bcode, True)
+                mouse_down_at[bcode] = time.monotonic()
+            else:
+                started = mouse_down_at.pop(bcode, None)
+                if started is not None:
+                    remain = (KEY_HOLD_MS / 1000.0) - (time.monotonic() - started)
+                    if remain > 0:
+                        time.sleep(min(remain, 0.05))
+                mouse.key_event(bcode, False)
             return {"ok": True, "button": button, "cursor": list(pointer["pos"])}
         if typ == "click":
             button = cmd.get("button") or "left"
@@ -828,14 +882,28 @@ def _inputserver_main():
             for code in ordered:
                 if typ == "keydown":
                     if code in down_keys:
-                        # 浏览器自动重复（event.repeat）：uinput 用 value=2 表示按键重复，
-                        # 反复发 value=1 不会产生长按连发（退格/方向键按住不动）。
-                        kbd.key_event(code, True, repeat=True)
+                        # 浏览器自动重复（event.repeat）：GNOME Wayland/libinput 会忽略
+                        # uinput 的 value=2，所以改成一松一按的连发（退格/方向键可用）。
+                        kbd.key_event(code, False)
+                        time.sleep(0.006)
+                        kbd.key_event(code, True)
                     else:
                         down_keys.add(code)
+                        down_at[code] = time.monotonic()
                         kbd.key_event(code, True)
+                        if code in (CTRL, SHIFT, ALT, SUPER, 100):
+                            # 修饰键按下后留一点间隔再处理下一个键：客户端极快连发
+                            #（或测试脚本零延迟按键）时合成器会丢掉修饰键。
+                            time.sleep(KEY_MOD_MS)
                 else:
                     down_keys.discard(code)
+                    started = down_at.pop(code, None)
+                    if started is not None:
+                        # 保证按下时长 >= KEY_HOLD_MS：自动化/极快点按的 down→up
+                        # 只隔 1~2ms 时，合成器会吞键或丢修饰键；人工按键本来就 >30ms。
+                        remain = (KEY_HOLD_MS / 1000.0) - (time.monotonic() - started)
+                        if remain > 0:
+                            time.sleep(min(remain, 0.05))
                     kbd.key_event(code, False)
             return {"ok": True, "keys": ordered}
         if typ == "keys":
@@ -1071,6 +1139,166 @@ def _paste_with_clipboard(sess, text, interval_ms):
     return len(text)
 
 
+FOCUS_SOCK = STATE_DIR / "focus.sock"
+FOCUS_PID = STATE_DIR / "focus.pid"
+TERMINAL_APP_TOKENS = (
+    "terminal", "xterm", "konsole", "alacritty", "kitty", "tilix", "terminator",
+    "wezterm", "rxvt", "kgx", "guake", "tilda", "sakura", "xfce4-term",
+)
+TERMINAL_APPS_EXACT = ("st", "foot", "gnome-console", "org.gnome.console", "kgx")
+
+
+def _focus_pid_alive():
+    try:
+        pid = int(FOCUS_PID.read_text(encoding="utf-8").strip())
+        os.kill(pid, 0)
+        return pid
+    except Exception:
+        return None
+
+
+def _focus_daemon_main():
+    """常驻前台窗口查询服务（以桌面用户身份运行）。
+
+    粘贴文本时需要知道目标是不是终端：终端用 Ctrl+Shift+V，其它应用用 Ctrl+V。
+    每次临时起 python + pyatspi 要 0.5 秒以上，所以像输入服务一样常驻，
+    查询一次只做一次轻量 AT-SPI 遍历。
+    """
+    import pyatspi
+    ensure_state_dir()
+    try:
+        if FOCUS_SOCK.exists():
+            FOCUS_SOCK.unlink()
+    except OSError:
+        pass
+    server = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+    server.bind(str(FOCUS_SOCK))
+    os.chmod(str(FOCUS_SOCK), 0o666)
+    server.listen(8)
+    try:
+        FOCUS_PID.write_text(str(os.getpid()), encoding="utf-8")
+        os.chmod(str(FOCUS_PID), 0o666)
+    except OSError:
+        pass
+
+    def active_app():
+        try:
+            desktop = pyatspi.Registry.getDesktop(0)
+            count = desktop.childCount
+        except Exception:
+            return ""
+        for i in range(count):
+            try:
+                app = desktop.getChildAtIndex(i)
+                if app is None:
+                    continue
+                name = str(app.name or "")
+                if name in ("gnome-shell", "gjs"):
+                    continue
+                for j in range(app.childCount):
+                    try:
+                        win = app.getChildAtIndex(j)
+                        if win is None:
+                            continue
+                        st = win.getState()
+                        if st.contains(pyatspi.STATE_ACTIVE) or st.contains(pyatspi.STATE_FOCUSED):
+                            role = win.getRoleName()
+                            if role in ("frame", "dialog", "alert", "window"):
+                                return name
+                    except Exception:
+                        continue
+            except Exception:
+                continue
+        return ""
+
+    while True:
+        try:
+            conn, _ = server.accept()
+        except Exception:
+            time.sleep(0.1)
+            continue
+        try:
+            conn.settimeout(1.5)
+            conn.recv(256)
+            conn.sendall(json.dumps({"ok": True, "app": active_app()}).encode())
+        except Exception:
+            pass
+        finally:
+            try:
+                conn.close()
+            except Exception:
+                pass
+
+
+def focus_server_start():
+    ensure_state_dir()
+    pid = _focus_pid_alive()
+    if pid and FOCUS_SOCK.exists():
+        return pid
+    for stale in (FOCUS_SOCK, FOCUS_PID):
+        try:
+            if stale.exists():
+                stale.unlink()
+        except OSError:
+            pass
+    sess = require_session()
+    env = dict(sess["env"])
+    cmd = ["python3", HELPER_PATH, "_focus"]
+    if os.geteuid() != sess["uid"]:
+        runuser = shutil.which("runuser") or "/usr/sbin/runuser"
+        full = [runuser, "-u", sess["user"], "--", "env"]
+        full += ["%s=%s" % (k, v) for k, v in env.items()]
+        full += cmd
+    else:
+        full = cmd
+    subprocess.Popen(
+        full,
+        stdin=subprocess.DEVNULL,
+        stdout=subprocess.DEVNULL,
+        stderr=subprocess.DEVNULL,
+        start_new_session=True,
+        close_fds=True,
+        env=env,
+        cwd=sess["home"],
+    )
+    deadline = time.time() + 4.0
+    while time.time() < deadline:
+        if FOCUS_SOCK.exists() and _focus_pid_alive():
+            return _focus_pid_alive()
+        time.sleep(0.05)
+    return None
+
+
+def _foreground_is_terminal(timeout=0.8):
+    try:
+        sock = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+        sock.settimeout(timeout)
+        sock.connect(str(FOCUS_SOCK))
+        sock.sendall(b"app\\n")
+        data = sock.recv(4096)
+        sock.close()
+        app = str(json.loads(data.decode("utf-8")).get("app") or "").lower()
+        if not app:
+            return False
+        if app in TERMINAL_APPS_EXACT:
+            return True
+        return any(token in app for token in TERMINAL_APP_TOKENS)
+    except Exception:
+        return False
+
+
+def _paste_text(sess, text, wait=0.12):
+    """把整段文本放到远端剪切板再粘贴到前台应用（比逐键输入快且不丢修饰键）。
+
+    终端（VTE 等）粘贴是 Ctrl+Shift+V，普通应用是 Ctrl+V；通过常驻焦点查询判断。
+    """
+    _set_clipboard(sess, text)
+    time.sleep(wait)
+    codes = [CTRL, SHIFT, 47] if _foreground_is_terminal() else [CTRL, 47]
+    _input_send({"type": "keys", "codes": codes})
+    return len(text)
+
+
 def input_action(payload, sess):
     action = payload.get("action")
     refresh_locked(sess)
@@ -1232,21 +1460,25 @@ def input_action(payload, sess):
         text = str(payload.get("text") or "")
         send_enter = bool(payload.get("sendEnter"))
         ascii_only = all(char_to_events(ch) is not None for ch in text) if text else True
-        if text and not ascii_only:
-            # 非 ASCII 必须走剪贴板：剪贴板要在桌面会话里设置，输入服务没有会话环境
-            _set_clipboard(sess, text)
-            time.sleep(0.18)
-            _input_send({"type": "keys", "codes": [CTRL, 47]})
-            if send_enter:
-                time.sleep(0.15)
-                _input_send({"type": "keys", "codes": [28]})
-            return {"ok": True, "chars": len(text), "sendEnter": send_enter, "via": "clipboard"}
-        # ASCII 交给常驻输入服务整串打完：不再每次新建 uinput 设备（那会多等 1.8 秒 settle）
+        typing_interval = int(payload.get("typingIntervalMs") or 0)
+        if text and (not ascii_only or (len(text) > 1 and typing_interval <= 0)):
+            # 多字符或非 ASCII：整段剪贴板粘贴（终端自动用 Ctrl+Shift+V）
+            try:
+                _paste_text(sess, text)
+                if send_enter:
+                    time.sleep(0.08)
+                    _input_send({"type": "keys", "codes": [28]})
+                return {"ok": True, "chars": len(text), "sendEnter": send_enter, "via": "clipboard"}
+            except Exception as exc:
+                if not ascii_only:
+                    raise
+                _append_log(LIVE_LOG, "paste fallback to typing: %s" % exc)
+        # ASCII 交给常驻输入服务：不再每次新建 uinput 设备（那会多等 1.8 秒 settle）
         if text:
             _input_send({
                 "type": "text",
                 "text": text,
-                "interval": int(payload.get("typingIntervalMs") or 0),
+                "interval": typing_interval,
             })
         if send_enter:
             _input_send({"type": "keys", "codes": [28]})
@@ -1305,7 +1537,7 @@ def _live_main(config):
             if config.get("scale") is not None:
                 state["scale"] = max(0.1, min(1.0, float(config.get("scale"))))
             if config.get("fps") is not None:
-                state["fps"] = max(1.0, min(30.0, float(config.get("fps"))))
+                state["fps"] = max(1.0, min(60.0, float(config.get("fps"))))
             if config.get("quality") is not None:
                 state["quality"] = max(30, min(95, int(config.get("quality"))))
     except Exception:
@@ -1373,14 +1605,20 @@ def _live_main(config):
                 pass
 
     def push_screen_geometry(full_w, full_h):
+        # 异步下发屏幕几何：首次连接可能正在重建输入服务（uinput 初始化 ~2s），
+        # 不能阻塞采集线程把首帧发给浏览器。
         geo = [int(full_w), int(full_h)]
         if state.get("screen") == geo:
             return
         state["screen"] = geo
-        try:
-            _input_send({"type": "screen", "w": geo[0], "h": geo[1]})
-        except Exception as exc:
-            _append_log(LIVE_LOG, "push screen geometry failed: %s" % exc)
+
+        def work():
+            try:
+                _input_send({"type": "screen", "w": geo[0], "h": geo[1]})
+            except Exception as exc:
+                _append_log(LIVE_LOG, "push screen geometry failed: %s" % exc)
+
+        threading.Thread(target=work, daemon=True).start()
 
     def capture_loop():
         """采集主循环：优先常驻 screencast（GStreamer 内缩放+JPEG 编码，直接转发），
@@ -1395,6 +1633,8 @@ def _live_main(config):
         tmp = str(SHOTS_DIR / ("live-%d.png" % os.getpid()))
         prev = None
         last_capture = 0.0
+        bucket_tokens = 2.0
+        bucket_at = 0.0
         errors = 0
         cost = 0.0
         screencast = None
@@ -1505,9 +1745,15 @@ def _live_main(config):
                 full_h = int(round(h / max(0.01, scale)))
                 push_screen_geometry(full_w, full_h)
                 now = now_ts()
-                if now - last_capture < (1.0 / max(1.0, fps)):
-                    # 超过设定帧率的新帧直接丢弃，避免管道积压让延迟越滚越大
+                if bucket_at <= 0:
+                    bucket_at = now
+                # 令牌桶限速：源帧率略高于目标时平滑丢帧（硬阈值会让 36fps 源
+                # 掉成 18fps），长时间空闲后最多突发 2 帧，不额外增加延迟。
+                bucket_tokens = min(2.0, bucket_tokens + (now - bucket_at) * max(1.0, fps))
+                bucket_at = now
+                if bucket_tokens < 1.0:
                     continue
+                bucket_tokens -= 1.0
                 last_capture = now
                 state["frame"] = (w, h, scale)
                 cur = state.get("cursor")
@@ -1610,6 +1856,10 @@ def _live_main(config):
                 input_server_start()
         except Exception:
             pass
+        try:
+            focus_server_start()
+        except Exception:
+            pass
         _append_log(LIVE_LOG, "live stream started pid=%s" % os.getpid())
 
     def lock_watch():
@@ -1642,7 +1892,7 @@ def _live_main(config):
             with cfg_lock:
                 try:
                     state["scale"] = max(0.1, min(1.0, float(parts[1])))
-                    state["fps"] = max(1.0, min(30.0, float(parts[2])))
+                    state["fps"] = max(1.0, min(60.0, float(parts[2])))
                     state["quality"] = max(30, min(95, int(parts[3])))
                 except Exception:
                     pass
@@ -1702,13 +1952,16 @@ def _live_main(config):
                 if not text:
                     return
                 ascii_ok = all(char_to_events(ch) is not None for ch in text)
-                if not ascii_ok:
-                    _set_clipboard(sess, text)
-                    time.sleep(0.12)
-                    _input_send({"type": "keys", "codes": [CTRL, 47]})
-                else:
-                    # 整串文本一次往返完成
+                if len(text) == 1 and ascii_ok:
                     _input_send({"type": "text", "text": text})
+                else:
+                    # 粘贴/输入法组合/长文本：走剪贴板，终端用 Ctrl+Shift+V，其它用 Ctrl+V
+                    try:
+                        _paste_text(sess, text)
+                    except Exception as exc:
+                        _append_log(LIVE_LOG, "live paste failed (%s); typing instead" % exc)
+                        if ascii_ok:
+                            _input_send({"type": "text", "text": text})
         except Exception as exc:
             _append_log(LIVE_LOG, "input failed: %s" % exc)
 
@@ -1834,9 +2087,16 @@ def _screencast_worker(sess):
     screen_w = screen_h = None
     try:
         xr = subprocess.run(["xrandr", "--current"], capture_output=True, text=True, timeout=3)
-        m = re.search(r"current\\s+(\\d+)\\s*x\\s*(\\d+)", xr.stdout or "")
-        if m:
-            screen_w, screen_h = int(m.group(1)), int(m.group(2))
+        text = xr.stdout or ""
+        # 优先取 connected 输出的当前分辨率：多显示器时 RecordMonitor 只录主屏，
+        # 若用整块虚拟屏尺寸（xrandr current）缩放会把画面压扁。
+        pm = re.search(r"^\\S+\\s+connected(?:\\s+primary)?\\s+(\\d+)x(\\d+)\\+", text, re.M)
+        if pm:
+            screen_w, screen_h = int(pm.group(1)), int(pm.group(2))
+        else:
+            m = re.search(r"current\\s+(\\d+)\\s*x\\s*(\\d+)", text)
+            if m:
+                screen_w, screen_h = int(m.group(1)), int(m.group(2))
     except Exception:
         pass
     if scale < 0.999 and (not screen_w or not screen_h):
@@ -3027,7 +3287,7 @@ def guard_state():
 
 # ---- 自检 ---------------------------------------------------------------
 
-def probe():
+def probe(lightweight=False):
     ensure_state_dir()
     try:
         import importlib.util
@@ -3065,6 +3325,21 @@ def probe():
             "screencast": bool(screencast_ready),
         },
     }
+    if lightweight:
+        # 面板能力检测只需要采集/输入/会话是否可用；跳过 AT-SPI ping/前台窗口等慢探测
+        sess = find_graphical_session()
+        if not sess:
+            result["session"] = None
+            return result
+        result["session"] = {
+            "sessionId": sess["sessionId"],
+            "user": sess["user"],
+            "uid": sess["uid"],
+            "type": sess["type"],
+            "locked": bool(sess["locked"]),
+            "display": sess["display"] or sess["env"].get("DISPLAY") or "",
+        }
+        return result
     try:
         pretty = ""
         try:
@@ -3147,6 +3422,8 @@ def main(argv):
             return _guard_main(decode_payload(args[0] if args else ""))
         if cmd == "_inputserver":
             return _inputserver_main()
+        if cmd == "_focus":
+            return _focus_daemon_main()
         if cmd == "_screencast-worker":
             sess = find_graphical_session()
             if not sess:
@@ -3199,7 +3476,7 @@ def main(argv):
             if script == "observe.ps1":
                 act = payload.get("action")
                 if act == "probe":
-                    out(probe())
+                    out(probe(bool(payload.get("lightweight"))))
                     return 0
                 sess = require_session()
                 out(handle_observe(payload, sess))

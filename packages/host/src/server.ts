@@ -2464,7 +2464,8 @@ async function runComputerLiveSocket(
   let session: Awaited<ReturnType<BotManager["computerLiveSession"]>> | undefined;
   let lastStreamError: string | null = null;
   try {
-    const capability = await manager.computerLiveCapability(botId);
+    // 面板刚打开时已做过能力检测；WS 重连直接复用缓存结果，避免每次重连都等远端自检
+    const capability = await manager.computerLiveCapability(botId, { allowStale: true });
     if (!capability.supported) {
       sendJson({
         type: "error",
@@ -2478,8 +2479,8 @@ async function runComputerLiveSocket(
     session = await manager.computerLiveSession(botId, config, {
       onFrame: (frame) => {
         if (ws.readyState !== ws.OPEN) return;
-        // 客户端处理不过来时丢帧，避免积压让延迟越滚越大
-        if (ws.bufferedAmount > 2_000_000) return;
+        // 客户端处理不过来时丢帧，避免积压让延迟越滚越大：最多积压约两帧
+        if (ws.bufferedAmount > Math.max(64_000, frame.data.length * 2)) return;
         try {
           ws.send(encodeLiveFrameBinary(frame.meta, frame.data));
         } catch {

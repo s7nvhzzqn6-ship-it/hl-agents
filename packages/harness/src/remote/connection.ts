@@ -236,6 +236,13 @@ export class RemoteConnectionManager {
         readyTimeout: timeoutMs,
         ...auth,
       });
+      // 关闭 Nagle：实时桌面/键鼠是大量小帧 + 小指令，被 Nagle + 延迟 ACK
+      // 卡成 ~50ms 一次会让接管明显发粘。ssh2 的 socket 在 connect() 后已创建。
+      try {
+        client.setNoDelay(true);
+      } catch {
+        // 旧连接对象不支持时忽略
+      }
     });
   }
 

@@ -11,9 +11,9 @@ import { api } from "../core/index.ts";
 import { FullscreenExitIcon, FullscreenIcon, MonitorIcon } from "./icons.tsx";
 
 const QUALITY_PRESETS = [
-  { id: "smooth", label: "流畅", scale: 0.5, fps: 15, quality: 60 },
-  { id: "balanced", label: "均衡", scale: 0.75, fps: 15, quality: 70 },
-  { id: "hd", label: "高清", scale: 1, fps: 10, quality: 80 },
+  { id: "smooth", label: "流畅", scale: 0.5, fps: 30, quality: 65 },
+  { id: "balanced", label: "均衡", scale: 0.75, fps: 60, quality: 72 },
+  { id: "hd", label: "高清", scale: 1, fps: 60, quality: 80 },
 ] as const;
 
 type QualityId = (typeof QUALITY_PRESETS)[number]["id"];
@@ -221,7 +221,7 @@ export function RemoteDesktopPanel({ botId }: { botId: string }): React.JSX.Elem
   const [connState, setConnState] = useState<ConnectionState>("idle");
   const [hasFrame, setHasFrame] = useState(false);
   const [stats, setStats] = useState({ width: 0, height: 0, fps: 0 });
-  const [qualityId, setQualityId] = useState<QualityId>("smooth");
+  const [qualityId, setQualityId] = useState<QualityId>("balanced");
   const [takeover, setTakeover] = useState(false);
   const [takeoverBusy, setTakeoverBusy] = useState(false);
   const [expiresAt, setExpiresAt] = useState<number | null>(null);
@@ -243,6 +243,7 @@ export function RemoteDesktopPanel({ botId }: { botId: string }): React.JSX.Elem
   const mountedRef = useRef(true);
   const firstFrameRef = useRef(false);
   const pressedKeysRef = useRef<Map<string, string>>(new Map());
+  const syntheticModsRef = useRef<Set<string>>(new Set());
   const pressedButtonsRef = useRef<Set<ComputerMouseButton>>(new Set());
   const lastPointRef = useRef<{ x: number; y: number } | null>(null);
   const pendingMoveRef = useRef<{ x: number; y: number } | null>(null);
@@ -251,10 +252,11 @@ export function RemoteDesktopPanel({ botId }: { botId: string }): React.JSX.Elem
   const rafRef = useRef<number | null>(null);
   const composingRef = useRef(false);
   const frameStatsRef = useRef({ count: 0, lastCount: 0, lastAt: 0 });
-  const qualityRef = useRef<(typeof QUALITY_PRESETS)[number]>(QUALITY_PRESETS[0]);
+  const qualityRef = useRef<(typeof QUALITY_PRESETS)[number]>(QUALITY_PRESETS[1]);
+  const qualityBeforeFullscreenRef = useRef<QualityId | null>(null);
 
   const preset = useMemo(
-    () => QUALITY_PRESETS.find((item) => item.id === qualityId) ?? QUALITY_PRESETS[0],
+    () => QUALITY_PRESETS.find((item) => item.id === qualityId) ?? QUALITY_PRESETS[1],
     [qualityId],
   );
 
@@ -282,8 +284,18 @@ export function RemoteDesktopPanel({ botId }: { botId: string }): React.JSX.Elem
     takeoverRef.current = active;
     setTakeover(active);
     setExpiresAt(expires);
+    if (active) {
+      const meta = frameMetaRef.current;
+      if (meta?.cursor) {
+        localPointRef.current = {
+          x: (meta.cursor[0] - meta.virtualOffset[0]) * meta.scale,
+          y: (meta.cursor[1] - meta.virtualOffset[1]) * meta.scale,
+        };
+      }
+    }
     if (!active) {
       pressedKeysRef.current.clear();
+      syntheticModsRef.current.clear();
       pressedButtonsRef.current.clear();
       pendingMoveRef.current = null;
       if (rafRef.current !== null) {
@@ -298,6 +310,7 @@ export function RemoteDesktopPanel({ botId }: { botId: string }): React.JSX.Elem
   const releaseAllInputs = useCallback(() => {
     const keys = [...pressedKeysRef.current.values()];
     pressedKeysRef.current.clear();
+    syntheticModsRef.current.clear();
     for (const key of keys.reverse()) sendInput({ type: "keyup", keys: [key] });
     const buttons = [...pressedButtonsRef.current];
     pressedButtonsRef.current.clear();
@@ -396,9 +409,9 @@ export function RemoteDesktopPanel({ botId }: { botId: string }): React.JSX.Elem
     else drawLocalPointer(ctx, localPointRef.current, meta);
   }, []);
 
-  // 接管期间用本地指针环代替远端光标叠加；释放接管后按最新光标位置重绘一次，恢复远端指针显示
+  // 切换接管状态时重绘一次：进入时画本地指针环，释放后恢复远端光标
   useEffect(() => {
-    if (!takeover) redrawWithLatestCursor();
+    redrawWithLatestCursor();
   }, [takeover, redrawWithLatestCursor]);
 
   // 能力检测：首次与「重新检测」时探测环境；15 秒内重复打开/接管由宿主缓存加速
@@ -558,7 +571,8 @@ export function RemoteDesktopPanel({ botId }: { botId: string }): React.JSX.Elem
         if (decoded.jpeg.length > 0) {
           pendingFrameRef.current = { meta: decoded.meta, jpeg: decoded.jpeg };
           void pumpDecode();
-        } else {
+        } else if (!takeoverRef.current) {
+          // 接管期间指针环由本地 rAF 直接绘制，不需要为每条光标元信息重绘整张画布
           redrawWithLatestCursor();
         }
       };
@@ -638,9 +652,24 @@ export function RemoteDesktopPanel({ botId }: { botId: string }): React.JSX.Elem
     return () => window.clearInterval(timer);
   }, []);
 
-  // 全屏状态同步
+  // 全屏状态同步：全屏时自动切到高清（原始分辨率），退出时恢复用户原来的画质
   useEffect(() => {
-    const onChange = (): void => setIsFullscreen(document.fullscreenElement === rootRef.current);
+    const onChange = (): void => {
+      const fullscreen = document.fullscreenElement === rootRef.current;
+      setIsFullscreen(fullscreen);
+      setQualityId((prev) => {
+        if (fullscreen) {
+          if (prev !== "hd") {
+            qualityBeforeFullscreenRef.current = prev;
+            return "hd";
+          }
+          return prev;
+        }
+        const restore = qualityBeforeFullscreenRef.current;
+        qualityBeforeFullscreenRef.current = null;
+        return restore ?? prev;
+      });
+    };
     document.addEventListener("fullscreenchange", onChange);
     return () => document.removeEventListener("fullscreenchange", onChange);
   }, []);
@@ -751,15 +780,9 @@ export function RemoteDesktopPanel({ botId }: { botId: string }): React.JSX.Elem
   const sendTextWithNewlines = useCallback(
     (text: string) => {
       if (!text) return;
-      const normalized = text.replace(/\r\n?/g, "\n");
-      const parts = normalized.split("\n");
-      parts.forEach((part, index) => {
-        if (index > 0) {
-          sendInput({ type: "keydown", keys: ["enter"] });
-          sendInput({ type: "keyup", keys: ["enter"] });
-        }
-        if (part.length > 0) sendInput({ type: "text", text: part });
-      });
+      // 整段交给远端：多字符/非 ASCII 由 helper 走剪切板粘贴（终端 Ctrl+Shift+V），
+      // 保留换行，不再逐行注入 Enter（否则粘贴到普通应用文本框会被拆成多次提交）。
+      sendInput({ type: "text", text: text.replace(/\r\n?/g, "\n") });
     },
     [sendInput],
   );
@@ -814,12 +837,54 @@ export function RemoteDesktopPanel({ botId }: { botId: string }): React.JSX.Elem
     sendInput({ type: "up", x: point.x, y: point.y, button });
   };
 
+  const handlePointerLeave = (): void => {
+    if (!takeoverRef.current || pressedButtonsRef.current.size > 0) return;
+    localPointRef.current = null;
+    redrawWithLatestCursor();
+  };
+
   const handlePointerCancel = (): void => {
     const buttons = [...pressedButtonsRef.current];
     pressedButtonsRef.current.clear();
     const point = lastPointRef.current;
     if (!takeoverRef.current || !point) return;
     for (const button of buttons) sendInput({ type: "up", x: point.x, y: point.y, button });
+  };
+
+  /**
+   * 某些环境（自动化脚本、屏幕键盘、组合键事件）只给非修饰键事件带上 shiftKey/ctrlKey，
+   * 不会单独发 Shift/Ctrl 的 keydown。这里在需要时补发修饰键，并在该键抬起后松开，
+   * 避免真实硬件流程正常、但这类事件里大写/符号变成小写/基础键。
+   */
+  const ensureSyntheticModifiers = (
+    event: { shiftKey: boolean; ctrlKey: boolean; altKey: boolean; metaKey: boolean },
+  ): void => {
+    const expected: Array<[string, boolean]> = [
+      ["shift", event.shiftKey],
+      ["ctrl", event.ctrlKey],
+      ["alt", event.altKey],
+      ["super", event.metaKey],
+    ];
+    const held = new Set([...pressedKeysRef.current.values()]);
+    for (const [mod, on] of expected) {
+      if (!on) continue;
+      const synCode = "__syn_" + mod;
+      if (held.has(mod) || pressedKeysRef.current.has(synCode)) continue;
+      pressedKeysRef.current.set(synCode, mod);
+      syntheticModsRef.current.add(mod);
+      sendInput({ type: "keydown", keys: [mod] });
+    }
+  };
+
+  const releaseSyntheticModifiers = (): void => {
+    for (const mod of [...syntheticModsRef.current]) {
+      const synCode = "__syn_" + mod;
+      syntheticModsRef.current.delete(mod);
+      if (pressedKeysRef.current.get(synCode) === mod) {
+        pressedKeysRef.current.delete(synCode);
+        sendInput({ type: "keyup", keys: [mod] });
+      }
+    }
   };
 
   const handleKeyDown = (event: React.KeyboardEvent<HTMLDivElement>): void => {
@@ -844,17 +909,39 @@ export function RemoteDesktopPanel({ botId }: { botId: string }): React.JSX.Elem
       return;
     }
     const commandModifier = event.ctrlKey || event.altKey || event.metaKey;
-    if (event.key.length === 1 && !commandModifier) {
-      event.preventDefault();
-      sendInput({ type: "text", text: event.key });
+    const shiftedSymbols = "!@#$%^&*()_+{}|:\"<>?~";
+    const inferredShift =
+      event.key.length === 1 &&
+      !event.shiftKey &&
+      (shiftedSymbols.includes(event.key) ||
+        (/[A-Z]/.test(event.key) && !event.getModifierState?.("CapsLock")));
+    ensureSyntheticModifiers(inferredShift ? { ...event, shiftKey: true } : event);
+    const mapped = CODE_KEYS[event.code] ?? fallbackKeyName(event);
+    const printableAscii =
+      event.key.length === 1 &&
+      event.key.charCodeAt(0) >= 0x20 &&
+      event.key.charCodeAt(0) <= 0x7e;
+    if (!mapped) {
+      if (printableAscii && !commandModifier) {
+        event.preventDefault();
+        sendInput({ type: "text", text: event.key });
+      } else if (!commandModifier) {
+        event.preventDefault();
+        sendInput({ type: "text", text: event.key });
+      }
       return;
     }
-    const mapped = CODE_KEYS[event.code] ?? fallbackKeyName(event);
     event.preventDefault();
-    if (!mapped) return;
     if (!pressedKeysRef.current.has(event.code)) {
       pressedKeysRef.current.set(event.code, mapped);
     }
+    if (event.key.length === 1 && !printableAscii && !commandModifier) {
+      // 非 ASCII 字符（非输入法组合外的特殊布局字符）：走文本/剪贴板粘贴
+      sendInput({ type: "text", text: event.key });
+      return;
+    }
+    // 可打印 ASCII 统一走物理键：Shift/CapsLock 状态由真实修饰键事件维持，
+    // 自动重复由远端按 uinput value=2 处理，单键延迟只有一次输入往返。
     sendInput({ type: "keydown", keys: [mapped] });
   };
 
@@ -879,10 +966,14 @@ export function RemoteDesktopPanel({ botId }: { botId: string }): React.JSX.Elem
       return;
     }
     const mapped = pressedKeysRef.current.get(event.code);
-    if (!mapped) return;
+    if (!mapped) {
+      releaseSyntheticModifiers();
+      return;
+    }
     event.preventDefault();
     pressedKeysRef.current.delete(event.code);
     sendInput({ type: "keyup", keys: [mapped] });
+    releaseSyntheticModifiers();
   };
 
   const handlePaste = (event: React.ClipboardEvent<HTMLTextAreaElement>): void => {
@@ -994,6 +1085,13 @@ export function RemoteDesktopPanel({ botId }: { botId: string }): React.JSX.Elem
   return (
     <div
       ref={rootRef}
+      onPointerDownCapture={(event) => {
+        if (!takeoverRef.current) return;
+        const target = event.target as HTMLElement | null;
+        if (target?.closest("select, option")) return;
+        // 点工具栏 / 画布后保持隐藏输入框聚焦，键盘不会“失灵”直到再点一次画面
+        window.setTimeout(() => focusInput(), 0);
+      }}
       className={
         "flex flex-col bg-white text-[13px] " +
         (isFullscreen ? "h-screen w-screen" : "h-full w-full")
@@ -1027,11 +1125,12 @@ export function RemoteDesktopPanel({ botId }: { botId: string }): React.JSX.Elem
         <span className="ml-auto flex items-center gap-1.5">
           <button
             type="button"
-            title={isFullscreen ? "退出全屏" : "全屏显示"}
+            title={isFullscreen ? "退出全屏" : "全屏显示（自动切到高清）"}
             onClick={toggleFullscreen}
-            className="rounded-md border border-black/10 p-1 text-zinc-600 hover:bg-black/[0.04]"
+            className="inline-flex items-center gap-1 rounded-md border border-black/10 px-2 py-1 text-[11px] text-zinc-600 hover:bg-black/[0.04]"
           >
             {isFullscreen ? <FullscreenExitIcon size={13} /> : <FullscreenIcon size={13} />}
+            <span>{isFullscreen ? "退出全屏" : "全屏"}</span>
           </button>
           <button
             type="button"
@@ -1069,7 +1168,19 @@ export function RemoteDesktopPanel({ botId }: { botId: string }): React.JSX.Elem
             画质
             <select
               value={qualityId}
-              onChange={(event) => setQualityId(event.target.value as QualityId)}
+              onChange={(event) => {
+                qualityBeforeFullscreenRef.current = null;
+                setQualityId(event.target.value as QualityId);
+                if (takeoverRef.current) window.setTimeout(() => focusInput(), 0);
+              }}
+              onBlur={(event) => {
+                // 选择画质后把键盘焦点还给隐藏输入框（含「选了同一项」没触发 change 的情况）；
+                // 但用户点去本地面板外（如聊天输入框）时不要抢回焦点。
+                if (!takeoverRef.current) return;
+                const next = event.relatedTarget as Node | null;
+                if (next && rootRef.current && !rootRef.current.contains(next)) return;
+                window.setTimeout(() => focusInput(), 0);
+              }}
               className="rounded border border-black/10 bg-white px-1 py-0.5 text-[11px] text-zinc-700"
             >
               {QUALITY_PRESETS.map((item) => (
@@ -1131,7 +1242,7 @@ export function RemoteDesktopPanel({ botId }: { botId: string }): React.JSX.Elem
         ref={viewportRef}
         className={
           "relative flex min-h-0 flex-1 items-center justify-center overflow-hidden bg-[#0f1115] p-2 outline-none " +
-          (takeover ? "cursor-default" : "")
+          (takeover ? "cursor-none" : "")
         }
         style={{
           backgroundImage:
@@ -1141,6 +1252,7 @@ export function RemoteDesktopPanel({ botId }: { botId: string }): React.JSX.Elem
         onPointerDown={handlePointerDown}
         onPointerMove={handlePointerMove}
         onPointerUp={handlePointerUp}
+        onPointerLeave={handlePointerLeave}
         onPointerCancel={handlePointerCancel}
         onLostPointerCapture={handlePointerCancel}
         onContextMenu={(event) => event.preventDefault()}

@@ -154,9 +154,9 @@ test("remote linux: move 走无锁快速路径，打字时鼠标不被阻塞", (
     /if cmd\.get\("type"\) in \("move", "absmove"\):[\s\S]*?position_fast\(/,
   );
   assert.match(LINUX_HELPER_PY, /position_fast\(cmd\.get\("x", 0\), cmd\.get\("y", 0\)\)/);
-  // 按键保持 / 字符间隔压缩到够用的最小值，避免慢命令长时间持锁
-  assert.match(LINUX_HELPER_PY, /KEY_HOLD_MS = 4/);
-  assert.match(LINUX_HELPER_PY, /KEY_GAP_MS = 3/);
+  // 按键保持 / 字符间隔调到在 GNOME Wayland + IBus 下稳定不丢修饰键的最小值
+  assert.match(LINUX_HELPER_PY, /KEY_HOLD_MS = 8/);
+  assert.match(LINUX_HELPER_PY, /KEY_GAP_MS = 8/);
 });
 
 test("remote linux: 截图超时清理卡死实例并只重试一次", () => {

@@ -72,11 +72,14 @@ interface Ctx {
   remoteRegistry(): import("../remote-registry.ts").RemoteRegistry;
   rebuildChangedRuntimes(): void;
   computerStatusView(botId?: string): Promise<ComputerStatusView>;
-  computerDoctor(botId?: string): Promise<ComputerDoctorView>;
+  computerDoctor(
+    botId?: string,
+    options?: { lightweight?: boolean },
+  ): Promise<ComputerDoctorView>;
   computerResetProbeCache(botId?: string): void;
   computerLiveCapability(
     botId?: string,
-    options?: { refresh?: boolean },
+    options?: { refresh?: boolean; allowStale?: boolean },
   ): Promise<ComputerLiveCapability>;
   computerLiveSession(
     botId?: string,
@@ -93,7 +96,7 @@ const TAKEOVER_TTL_MS = 15 * 60_000;
  * 远端 SSH 自检需要多次往返（1-3 秒），打开面板、点击接管、切回标签页复用近期结果；
  * 「重新检测」显式 refresh，会绕过缓存重新探测。
  */
-const LIVE_PROBE_TTL_MS = 15_000;
+const LIVE_PROBE_TTL_MS = 60_000;
 
 function errorMessage(error: unknown): string {
   return error instanceof Error ? error.message : String(error);
@@ -258,10 +261,18 @@ export const computerApi = {
   },
 
   /** 环境自检：本机 Windows 或远端 Linux 桌面（按 botId 的工作区目标） */
-  async computerDoctor(this: Ctx, botId: string = DEFAULT_BOT_ID): Promise<ComputerDoctorView> {
+  async computerDoctor(
+    this: Ctx,
+    botId: string = DEFAULT_BOT_ID,
+    options: { lightweight?: boolean } = {},
+  ): Promise<ComputerDoctorView> {
     const backend = backendForBot(this, botId);
     try {
-      return await probeComputer({ backend, config: this.computerSettings });
+      return await probeComputer({
+        backend,
+        config: this.computerSettings,
+        ...(options.lightweight ? { lightweight: true } : {}),
+      });
     } catch (error) {
       return {
         supported: backend.supported,
@@ -285,7 +296,7 @@ export const computerApi = {
   async computerLiveCapability(
     this: Ctx,
     botId: string = DEFAULT_BOT_ID,
-    options: { refresh?: boolean } = {},
+    options: { refresh?: boolean; allowStale?: boolean } = {},
   ): Promise<ComputerLiveCapability> {
     if (!this.states.has(botId)) throw new HttpError(404, "BOT_NOT_FOUND", "bot not found");
     const remote = isRemoteBot(this, botId);
@@ -293,10 +304,11 @@ export const computerApi = {
     const cacheKey = `${botId}|${remote ? "remote" : "local"}|${connectionId ?? ""}`;
     const cached = options.refresh ? undefined : this.computerProbeCache.get(cacheKey);
     let doctor: ComputerDoctorView;
-    if (cached && Date.now() - cached.at < LIVE_PROBE_TTL_MS) {
+    if (cached && (options.allowStale || Date.now() - cached.at < LIVE_PROBE_TTL_MS)) {
       doctor = cached.doctor;
     } else {
-      doctor = await this.computerDoctor(botId);
+      // 面板只需采集/输入能力，跳过 AT-SPI 与前台窗口探测（远端可省下 1 秒以上）
+      doctor = await this.computerDoctor(botId, { lightweight: true });
       this.computerProbeCache.set(cacheKey, { at: Date.now(), doctor });
     }
     // 本机急停标记是本地文件，直接读最新值；远端锁屏/急停状态沿用最近一次自检，

@@ -1296,6 +1296,8 @@ export async function probeComputer(
     config?: ComputerUseSettingsView | Partial<ComputerUseSettingsView>;
     isApproved?: boolean;
     signal?: AbortSignal;
+    /** 面板能力检测用：跳过 AT-SPI / 前台窗口等慢探测，只返回采集与输入是否可用 */
+    lightweight?: boolean;
   } = {},
 ): Promise<ComputerDoctorView> {
   const backend = options.backend ?? getComputerBackend();
@@ -1347,22 +1349,28 @@ export async function probeComputer(
   try {
     const probe = await backend.runPs(
       "observe.ps1",
-      { action: "probe", stateDir: backend.stateDir },
+      {
+        action: "probe",
+        stateDir: backend.stateDir,
+        ...(options.lightweight ? { lightweight: true } : {}),
+      },
       { timeoutMs: 30000, signal: options.signal },
     );
     let foreground: ComputerDoctorView["foreground"];
-    try {
-      const res = await backend.runPs(
-        "observe.ps1",
-        { action: "foreground" },
-        { timeoutMs: 10000, signal: options.signal },
-      );
-      const fg = res.foreground as { handle?: number; title?: string } | undefined;
-      if (fg && typeof fg.handle === "number") {
-        foreground = { handle: fg.handle, title: typeof fg.title === "string" ? fg.title : "" };
+    if (!options.lightweight) {
+      try {
+        const res = await backend.runPs(
+          "observe.ps1",
+          { action: "foreground" },
+          { timeoutMs: 10000, signal: options.signal },
+        );
+        const fg = res.foreground as { handle?: number; title?: string } | undefined;
+        if (fg && typeof fg.handle === "number") {
+          foreground = { handle: fg.handle, title: typeof fg.title === "string" ? fg.title : "" };
+        }
+      } catch {
+        // 前台窗口信息是尽力而为
       }
-    } catch {
-      // 前台窗口信息是尽力而为
     }
     if (backend.platform === "linux" || probe.platform === "linux") {
       const session = (probe.session ?? {}) as {

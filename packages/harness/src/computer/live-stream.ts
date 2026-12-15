@@ -24,7 +24,7 @@ export function normalizeLiveConfig(
   const quality = Number(config.quality ?? fallback.quality);
   return {
     scale: Math.round(Math.min(1, Math.max(0.1, Number.isFinite(scale) ? scale : fallback.scale)) * 1000) / 1000,
-    fps: Math.round(Math.min(30, Math.max(1, Number.isFinite(fps) ? fps : fallback.fps)) * 10) / 10,
+    fps: Math.round(Math.min(60, Math.max(1, Number.isFinite(fps) ? fps : fallback.fps)) * 10) / 10,
     quality: Math.round(Math.min(95, Math.max(30, Number.isFinite(quality) ? quality : fallback.quality))),
   };
 }
