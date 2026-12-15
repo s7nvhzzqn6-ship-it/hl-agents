@@ -761,13 +761,6 @@ export const turnRunner = {
                 ? usage.cacheReadTokens / usage.inputTokens
                 : 0,
           });
-          // 先把 diff 算完再标 done：标 done 到 flush 挂起 runtime 之间不能再有 await，
-          // 否则快照轮询会看到「已完成但还没换 runtime」的中间态。
-          const workspaceBaseline = await workspaceBaselinePromise;
-          const changes = await this.workspaceChangesSince(turn.botId, workspaceBaseline).catch(
-            () => undefined,
-          );
-          if (changes) turn.changes = changes;
           state.record.messages = state.runtime.snapshotMessages();
           this.retrievalCache.invalidate();
           // 在线只落待整合队列；提升事实与情景写入交给空闲 Worker
@@ -792,6 +785,13 @@ export const turnRunner = {
           this.releaseTurnSlot(turn.id);
           // 先按跑完的实例换上挂起的 runtime，再落盘；观察者在这次让出之后就能看到新实例。
           this.flushPendingRuntime(state);
+          // 完成态和 runtime 重建都已同步生效，之后再做 git 差分：
+          // 既不会让快照看到中间态，也不会在被调度器判定为「仍在运行」。
+          const workspaceBaseline = await workspaceBaselinePromise;
+          const changes = await this.workspaceChangesSince(turn.botId, workspaceBaseline).catch(
+            () => undefined,
+          );
+          if (changes) turn.changes = changes;
           await this.saveNow(state);
           this.scheduleConsolidation(state);
           await appendTurnEnd(this, state, turn);
