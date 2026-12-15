@@ -5,10 +5,14 @@ import path from "node:path";
 import {
   BOT_AVATAR_COLORS,
   BOT_AVATAR_SHAPES,
+  DEFAULT_COMPUTER_SETTINGS,
   type BotAvatarStyle,
   type CodeAgentCapabilitySettings,
   type CodeAgentProvider,
   type CodeAgentSettings,
+  type ComputerToolMode,
+  type ComputerUseMode,
+  type ComputerUseSettingsView,
   type ModelProvider,
   type ReasoningEffortSetting,
   type RemoteConnection,
@@ -68,6 +72,53 @@ export interface GlobalSettings {
   fallbackModel: string;
   uiFontSize: UiFontSize;
   uiTheme: UiTheme;
+  /** 电脑操作（全局设置 → 电脑操作）；缺省禁用，不向模型注册 computer_* 工具 */
+  computer: ComputerUseSettingsView;
+}
+
+const COMPUTER_MODES: ComputerUseMode[] = ["disabled", "readonly", "manual", "auto"];
+const COMPUTER_TOOL_MODES: ComputerToolMode[] = ["all", "lite"];
+
+/** 校验并归一化单个电脑操作设置字段；非法值回退到 fallback（供存盘容错与 API 复用） */
+export function normalizeComputerSettings(
+  value: unknown,
+  fallback: ComputerUseSettingsView = DEFAULT_COMPUTER_SETTINGS,
+): ComputerUseSettingsView {
+  const raw =
+    value && typeof value === "object" && !Array.isArray(value)
+      ? (value as Record<string, unknown>)
+      : {};
+  const numberIn = (input: unknown, fall: number, min: number, max: number): number => {
+    if (typeof input !== "number" || !Number.isFinite(input)) return fall;
+    return Math.min(max, Math.max(min, input));
+  };
+  const mode =
+    typeof raw.mode === "string" && (COMPUTER_MODES as string[]).includes(raw.mode)
+      ? (raw.mode as ComputerUseMode)
+      : fallback.mode;
+  const toolMode =
+    typeof raw.toolMode === "string" && (COMPUTER_TOOL_MODES as string[]).includes(raw.toolMode)
+      ? (raw.toolMode as ComputerToolMode)
+      : fallback.toolMode;
+  const hotkeyRaw = typeof raw.stopHotkey === "string" ? raw.stopHotkey.trim().toLowerCase() : "";
+  const messageRaw =
+    typeof raw.takeoverMessage === "string" ? raw.takeoverMessage.trim().slice(0, 120) : "";
+  return {
+    mode,
+    aiCanChangeMode:
+      typeof raw.aiCanChangeMode === "boolean" ? raw.aiCanChangeMode : fallback.aiCanChangeMode,
+    defaultScale: numberIn(raw.defaultScale, fallback.defaultScale, 0.1, 1),
+    typingIntervalMs: Math.round(numberIn(raw.typingIntervalMs, fallback.typingIntervalMs, 0, 500)),
+    scrollUnits: Math.round(numberIn(raw.scrollUnits, fallback.scrollUnits, 1, 20)),
+    stopHotkey:
+      hotkeyRaw && hotkeyRaw.length <= 40 ? hotkeyRaw : (fallback.stopHotkey || DEFAULT_COMPUTER_SETTINGS.stopHotkey),
+    takeoverMinutes: Math.round(numberIn(raw.takeoverMinutes, fallback.takeoverMinutes, 0, 24 * 60)),
+    takeoverMessage: messageRaw || DEFAULT_COMPUTER_SETTINGS.takeoverMessage,
+    approveObserve:
+      typeof raw.approveObserve === "boolean" ? raw.approveObserve : fallback.approveObserve,
+    cdpPort: Math.round(numberIn(raw.cdpPort, fallback.cdpPort, 0, 65535)),
+    toolMode,
+  };
 }
 
 /** 每 Bot 配置（右键 Bot 卡片）：名字、工作目录、选用模型、运行限制 */
@@ -494,6 +545,7 @@ export class SettingsStore {
       fallbackModel: "",
       uiFontSize: "md",
       uiTheme: "dark",
+      computer: { ...DEFAULT_COMPUTER_SETTINGS },
     };
     try {
       const raw = JSON.parse(await readFile(this.file, "utf8")) as Record<string, unknown>;
@@ -531,6 +583,7 @@ export class SettingsStore {
           typeof raw.fallbackModel === "string" ? raw.fallbackModel.trim().slice(0, 80) : "",
         uiFontSize: normalizeFontSize(raw.uiFontSize),
         uiTheme: normalizeTheme(raw.uiTheme),
+        computer: normalizeComputerSettings(raw.computer, base.computer),
         ...(typeof raw.defaultWorkspaceConnectionId === "string" && raw.defaultWorkspaceConnectionId.trim()
           ? { defaultWorkspaceConnectionId: raw.defaultWorkspaceConnectionId.trim() }
           : {}),

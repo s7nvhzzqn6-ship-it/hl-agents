@@ -13,6 +13,10 @@ import type {
   CodeAgentSettings,
   ConversationSnapshot,
   ConversationHistoryView,
+  ComputerCommandResult,
+  ComputerDoctorView,
+  ComputerStatusView,
+  ComputerUseSettingsView,
   DirectoryListingView,
   InboxView,
   KnowledgeCommitView,
@@ -541,11 +545,33 @@ export const api = {
     hostName?: string;
     uiFontSize?: "sm" | "md" | "lg";
     uiTheme?: "light" | "dark" | "system";
+    computer?: Partial<ComputerUseSettingsView>;
   }): Promise<SettingsView> =>
     request<SettingsView>("/api/settings", {
       method: "PATCH",
       body: JSON.stringify(input),
     }),
+  /** 电脑操作：运行状态（当前 Bot 的批准与急停） */
+  computerStatus: (botId: string): Promise<ComputerStatusView> =>
+    request<ComputerStatusView>("/api/computer/status?botId=" + encodeURIComponent(botId)),
+  /** 电脑操作 /computer 命令：批准、撤销，或在已批准时恢复急停 */
+  computerCommand: (botId: string): Promise<ComputerCommandResult> =>
+    request<ComputerCommandResult>("/api/computer/command", {
+      method: "POST",
+      body: JSON.stringify({ botId }),
+    }),
+  /** 清除急停标记 */
+  computerClearStop: (botId: string): Promise<ComputerStatusView> =>
+    request<ComputerStatusView>("/api/computer/clear-stop", {
+      method: "POST",
+      body: JSON.stringify({ botId }),
+    }),
+  /** 环境自检：本机 Windows 或某个 Bot 的远端 Linux 桌面（botId 缺省 main） */
+  computerDoctor: (botId?: string): Promise<ComputerDoctorView> =>
+    request<ComputerDoctorView>(
+      botId ? `/api/computer/doctor?botId=${encodeURIComponent(botId)}` : "/api/computer/doctor",
+      { method: "POST" },
+    ),
   resolveApproval: (id: string, approved: boolean): Promise<{ ok: boolean }> =>
     request("/api/approvals/" + encodeURIComponent(id), {
       method: "POST",

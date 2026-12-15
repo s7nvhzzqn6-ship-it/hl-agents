@@ -1,0 +1,363 @@
+import { randomBytes } from "node:crypto";
+import { mkdir, writeFile } from "node:fs/promises";
+import { dirname, join } from "node:path";
+import {
+  getRemoteConnections,
+  shellQuote,
+  type ExecResult,
+  type ResolvedRemoteConnection,
+} from "../remote/index.ts";
+import {
+  ComputerError,
+  type ComputerBackend,
+  type ComputerScriptName,
+  type GuardPayload,
+  type PsResult,
+  type RunPsOptions,
+} from "./backend.ts";
+import { LINUX_HELPER_PY } from "./linux-helper.ts";
+import { defaultComputerStateDir, type ComputerStopReason } from "./state.ts";
+
+/** 远端 helper / 状态目录（与内联 Python helper 的默认 STATE_DIR 保持一致） */
+export const REMOTE_HELPER_DIR = "/tmp/hl-computer";
+export const REMOTE_HELPER_PATH = `${REMOTE_HELPER_DIR}/hl-computer.py`;
+export const REMOTE_SHOTS_DIR = `${REMOTE_HELPER_DIR}/shots`;
+
+export interface RemoteLinuxTransport {
+  exec(
+    script: string,
+    options?: { timeoutMs?: number; signal?: AbortSignal },
+  ): Promise<ExecResult>;
+  mkdirp(path: string): Promise<void>;
+  writeFile(path: string, data: string | Buffer, options?: { mode?: number }): Promise<void>;
+  readFile(path: string): Promise<Buffer>;
+  unlink(path: string): Promise<void>;
+}
+
+function sftpOf(config: ResolvedRemoteConnection) {
+  return getRemoteConnections().sftp(config);
+}
+
+/** 默认传输：复用宿主现有的 SSH 长连接（RemoteConnectionManager） */
+export function createRemoteLinuxTransport(
+  config: ResolvedRemoteConnection,
+): RemoteLinuxTransport {
+  const manager = getRemoteConnections();
+  return {
+    exec: (script, options) =>
+      manager.exec(config, script, {
+        timeoutMs: options?.timeoutMs ?? 30_000,
+        signal: options?.signal,
+      }),
+    async mkdirp(target) {
+      const sftp = await sftpOf(config);
+      const parts = target.split("/").filter(Boolean);
+      let current = "";
+      for (const part of parts) {
+        current += "/" + part;
+        await new Promise<void>((resolve) => {
+          sftp.mkdir(current, { mode: 0o755 }, () => resolve());
+        });
+      }
+    },
+    async writeFile(target, data, options) {
+      const sftp = await sftpOf(config);
+      await new Promise<void>((resolve, reject) => {
+        sftp.writeFile(
+          target,
+          data,
+          { mode: options?.mode ?? 0o644 },
+          (error: Error | null | undefined) => (error ? reject(error) : resolve()),
+        );
+      });
+    },
+    async readFile(target) {
+      const sftp = await sftpOf(config);
+      return await new Promise<Buffer>((resolve, reject) => {
+        sftp.readFile(target, (error: Error | null | undefined, data: Buffer) =>
+          error ? reject(error) : resolve(data),
+        );
+      });
+    },
+    async unlink(target) {
+      const sftp = await sftpOf(config);
+      await new Promise<void>((resolve, reject) => {
+        sftp.unlink(target, (error: Error | null | undefined) =>
+          error ? reject(error) : resolve(),
+        );
+      });
+    },
+  };
+}
+
+export interface RemoteLinuxBackendOptions {
+  /** 解析远端连接（凭证在首次使用时由宿主从 vault 解出） */
+  resolve: () => Promise<ResolvedRemoteConnection | undefined>;
+  /** 远端连接 id，用于本机截图缓存目录与调试信息 */
+  connectionId?: string;
+  /** 测试注入的传输层；提供时不建立真实 SSH */
+  transport?: RemoteLinuxTransport;
+  /** 本机截图缓存目录（可选）；默认放在系统临时目录下按连接隔离 */
+  stateDir?: string;
+}
+
+/** 默认上传缓存：同一远端连接在整个宿主进程内只上传一次 helper */
+const defaultUploads = new Map<string, Promise<void>>();
+const injectedUploads = new WeakMap<RemoteLinuxTransport, Promise<void>>();
+
+function safeSegment(value: string): string {
+  return value.replace(/[^A-Za-z0-9._-]/g, "_") || "default";
+}
+
+/**
+ * 远端 Linux（GNOME Wayland / X11）电脑操作后端。
+ * 协议与 Windows 后端对齐：工具层仍然发送 capture.ps1 / input.ps1 / observe.ps1 动作，
+ * 由内联 Python helper 在远端落地：gnome-screenshot 截图、/dev/uinput 键鼠、AT-SPI 控件树，
+ * 截图经 SFTP 拉回宿主保存后内联给模型，急停标记与提示条进程留在远端。
+ */
+export function createRemoteLinuxBackend(options: RemoteLinuxBackendOptions): ComputerBackend {
+  const connectionId = options.connectionId ?? "remote";
+  const localStateDir =
+    options.stateDir ?? join(defaultComputerStateDir(), "remote", safeSegment(connectionId));
+
+  async function resolveConfig(): Promise<ResolvedRemoteConnection> {
+    if (options.transport) {
+      return {
+        id: connectionId,
+        host: "mock",
+        port: 22,
+        user: "root",
+        auth: "password",
+      };
+    }
+    const config = await options.resolve();
+    if (!config) {
+      throw new ComputerError(
+        "COMPUTER_FAILED",
+        "远端电脑操作不可用：工作区绑定的 SSH 连接未配置或凭证无法解析",
+      );
+    }
+    return config;
+  }
+
+  function transportFor(config: ResolvedRemoteConnection): RemoteLinuxTransport {
+    return options.transport ?? createRemoteLinuxTransport(config);
+  }
+
+  function uploadKeyFor(config: ResolvedRemoteConnection): string {
+    return `${config.id}|${config.host}|${config.port}|${config.user}`;
+  }
+
+  async function ensureHelper(
+    config: ResolvedRemoteConnection,
+    transport: RemoteLinuxTransport,
+  ): Promise<void> {
+    const upload = async (): Promise<void> => {
+      await transport.mkdirp(REMOTE_HELPER_DIR);
+      await transport.mkdirp(REMOTE_SHOTS_DIR);
+      await transport.writeFile(REMOTE_HELPER_PATH, LINUX_HELPER_PY, { mode: 0o755 });
+      await transport.exec(
+        `chmod 777 ${shellQuote(REMOTE_HELPER_DIR)} ${shellQuote(REMOTE_SHOTS_DIR)} && chmod 755 ${shellQuote(REMOTE_HELPER_PATH)}`,
+        { timeoutMs: 15_000 },
+      );
+    };
+    if (options.transport) {
+      let pending = injectedUploads.get(transport);
+      if (!pending) {
+        pending = upload().catch((error) => {
+          injectedUploads.delete(transport);
+          throw error;
+        });
+        injectedUploads.set(transport, pending);
+      }
+      await pending;
+      return;
+    }
+    const key = uploadKeyFor(config);
+    let pending = defaultUploads.get(key);
+    if (!pending) {
+      pending = upload().catch((error) => {
+        defaultUploads.delete(key);
+        throw error;
+      });
+      defaultUploads.set(key, pending);
+    }
+    await pending;
+  }
+
+  function encodePayload(payload: Record<string, unknown>): string {
+    return Buffer.from(JSON.stringify(payload ?? {}), "utf8").toString("base64");
+  }
+
+  async function helperCall(
+    helperArgs: string[],
+    callOptions: { timeoutMs?: number; signal?: AbortSignal; retryOnMissingHelper?: boolean } = {},
+  ): Promise<PsResult> {
+    const config = await resolveConfig();
+    const transport = transportFor(config);
+    await ensureHelper(config, transport);
+    const command =
+      `python3 ${shellQuote(REMOTE_HELPER_PATH)} ` +
+      helperArgs.map((arg) => shellQuote(arg)).join(" ");
+    const execTimeoutMs = (callOptions.timeoutMs ?? 30_000) + 5_000;
+    let result = await transport.exec(command, {
+      timeoutMs: execTimeoutMs,
+      signal: callOptions.signal,
+    });
+    // 远端 /tmp 被清理后自动重新上传一次
+    if (
+      callOptions.retryOnMissingHelper !== false &&
+      result.code !== 0 &&
+      /No such file or directory|can't open file/i.test(result.stderr ?? "")
+    ) {
+      if (options.transport) injectedUploads.delete(transport);
+      else defaultUploads.delete(uploadKeyFor(config));
+      await ensureHelper(config, transport);
+      result = await transport.exec(command, {
+        timeoutMs: execTimeoutMs,
+        signal: callOptions.signal,
+      });
+    }
+    if (result.timedOut) {
+      throw new ComputerError("TIMEOUT", "电脑操作执行超时（远端 Linux 桌面无响应）");
+    }
+    const lines = (result.stdout ?? "")
+      .split(/\r?\n/)
+      .map((line) => line.trim())
+      .filter(Boolean);
+    for (let index = lines.length - 1; index >= 0; index -= 1) {
+      let parsed: unknown;
+      try {
+        parsed = JSON.parse(lines[index] ?? "");
+      } catch {
+        continue;
+      }
+      if (
+        parsed &&
+        typeof parsed === "object" &&
+        typeof (parsed as { ok?: unknown }).ok === "boolean"
+      ) {
+        const record = parsed as PsResult;
+        if (record.ok) return record;
+        const message =
+          typeof record.error === "string" && record.error
+            ? record.error
+            : "远端 Linux 电脑操作失败";
+        throw new ComputerError("COMPUTER_FAILED", `电脑操作执行失败：${message}`);
+      }
+    }
+    const detail = (result.stderr ?? "").trim();
+    throw new ComputerError(
+      "COMPUTER_FAILED",
+      `远端电脑操作 helper 失败（退出码 ${result.code ?? "?"}）` +
+        (detail ? `：${detail.slice(0, 300)}` : "（无输出）"),
+    );
+  }
+
+  async function capture(payload: Record<string, unknown>, runOptions?: RunPsOptions): Promise<PsResult> {
+    const config = await resolveConfig();
+    const transport = transportFor(config);
+    const localOutPath = String(payload.outPath ?? "");
+    if (!localOutPath) {
+      throw new ComputerError("COMPUTER_FAILED", "截图缺少输出路径");
+    }
+    const remoteOut = `${REMOTE_SHOTS_DIR}/shot-${Date.now()}-${randomBytes(4).toString("hex")}.png`;
+    const result = await helperCall(
+      [
+        "run",
+        "capture.ps1",
+        encodePayload({ ...payload, outPath: remoteOut }),
+      ],
+      { signal: runOptions?.signal, timeoutMs: 30_000 },
+    );
+    try {
+      const data = await transport.readFile(remoteOut);
+      await mkdir(dirname(localOutPath), { recursive: true });
+      await writeFile(localOutPath, data);
+    } catch (error) {
+      throw new ComputerError(
+        "COMPUTER_FAILED",
+        `无法取回远端截图：${error instanceof Error ? error.message : String(error)}`,
+      );
+    } finally {
+      await transport.unlink(remoteOut).catch(() => undefined);
+    }
+    return result;
+  }
+
+  return {
+    platform: "linux",
+    supported: true,
+    target: "remote",
+    stateDir: localStateDir,
+
+    async runPs(
+      script: ComputerScriptName,
+      payload: Record<string, unknown>,
+      runOptions?: RunPsOptions,
+    ): Promise<PsResult> {
+      if (script === "capture.ps1") return await capture(payload, runOptions);
+      return await helperCall(["run", script, encodePayload(payload)], {
+        signal: runOptions?.signal,
+        timeoutMs: runOptions?.timeoutMs ?? 30_000,
+      });
+    },
+
+    async ensureGuard(payload?: GuardPayload): Promise<boolean> {
+      try {
+        const res = await helperCall(
+          ["guard-start", encodePayload((payload ?? {}) as Record<string, unknown>)],
+          { timeoutMs: 12_000 },
+        );
+        return res.running === true;
+      } catch {
+        // 提示条是安全提示，不是动作前置条件
+        return false;
+      }
+    },
+
+    async stopGuard(stopOptions?: { hard?: boolean }): Promise<{ killed: boolean; hard: boolean }> {
+      const hard = stopOptions?.hard === true;
+      const res = await helperCall(["guard-stop", hard ? "1" : "0"], { timeoutMs: 12_000 });
+      return { killed: res.killed === true, hard };
+    },
+
+    async guardState(): Promise<{
+      running: boolean;
+      pid?: number;
+      stopped: boolean;
+      stateDir: string;
+      sessionLocked?: boolean;
+    }> {
+      const res = await helperCall(["guard-state"], { timeoutMs: 12_000 });
+      return {
+        running: res.running === true,
+        ...(typeof res.pid === "number" ? { pid: res.pid } : {}),
+        stopped: res.stopped === true,
+        stateDir: localStateDir,
+        ...(typeof res.sessionLocked === "boolean" ? { sessionLocked: res.sessionLocked } : {}),
+      };
+    },
+
+    async isStopped(): Promise<boolean> {
+      const res = await helperCall(["state"], { timeoutMs: 12_000 });
+      return res.stopped === true;
+    },
+
+    async stopReason(): Promise<ComputerStopReason | null> {
+      const res = await helperCall(["state"], { timeoutMs: 12_000 });
+      if (res.stopped !== true) return null;
+      return (typeof res.reason === "string" && res.reason
+        ? res.reason
+        : "unknown") as ComputerStopReason;
+    },
+
+    async requestStop(reason = "agent"): Promise<void> {
+      await helperCall(["stop", reason || "agent"], { timeoutMs: 12_000 });
+    },
+
+    async clearStop(): Promise<void> {
+      await helperCall(["clear-stop"], { timeoutMs: 12_000 });
+    },
+  };
+}

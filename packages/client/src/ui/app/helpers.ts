@@ -80,6 +80,7 @@ export interface QuickCommand {
 
 export const BUILTIN_QUICK_COMMANDS: QuickCommand[] = [
   { id: "compact", name: "压缩上下文", text: "/compact", builtin: true },
+  { id: "computer", name: "批准电脑操作", text: "/computer", builtin: true },
   { id: "openui", name: "OpenUI 效果展示", text: "/openui", builtin: true },
   { id: "summarize", name: "总结", text: "请总结下面内容的要点：\n", builtin: true },
   { id: "translate", name: "翻译", text: "请把下面的内容翻译成中文：\n", builtin: true },

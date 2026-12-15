@@ -87,6 +87,8 @@ export function App() {
   const [meta, setMeta] = useState<WebMeta | null>(null);
   const [bots, setBots] = useState<BotSummary[]>([]);
   const [error, setError] = useState<string | null>(null);
+  /** 非错误提示（例如 /computer 命令结果），几秒后自动消失 */
+  const [notice, setNotice] = useState<string | null>(null);
   const [authRequired, setAuthRequired] = useState(false);
   const [activeBotId, setActiveBotId] = useState<string>("main");
   const [creatingBot, setCreatingBot] = useState(false);
@@ -340,6 +342,14 @@ export function App() {
     setProactiveVersion,
   });
 
+  useEffect(() => {
+    if (!notice) return;
+    const timer = window.setTimeout(() => {
+      setNotice((current) => (current === notice ? null : current));
+    }, 6000);
+    return () => window.clearTimeout(timer);
+  }, [notice]);
+
   const composer = useComposer({
     botId,
     sending,
@@ -365,7 +375,17 @@ export function App() {
       ) {
         return false;
       }
-      setError(`未知命令 /${name}；可用命令：/compact、/压缩、/openui`);
+      if (name === "computer" || name === "电脑操作" || name === "电脑") {
+        try {
+          const result = await api.computerCommand(botId);
+          setError(null);
+          setNotice(result.message);
+        } catch (caught) {
+          setError(caught instanceof Error ? caught.message : String(caught));
+        }
+        return true;
+      }
+      setError(`未知命令 /${name}；可用命令：/compact、/压缩、/openui、/computer`);
       return true;
     },
   });
@@ -1363,6 +1383,25 @@ export function App() {
                   </button>
                 </>
               )}
+            </div>
+          </div>
+        ) : null}
+        {!error && notice ? (
+          <div className="pointer-events-none absolute inset-x-0 top-2 z-[90] flex justify-center px-3 sm:px-6">
+            <div
+              role="status"
+              aria-live="polite"
+              className="pointer-events-auto flex w-full max-w-2xl items-center gap-3 rounded-xl border border-emerald-500/25 bg-emerald-50/95 px-3 py-2 text-[12px] text-emerald-800 shadow-[0_16px_40px_-16px_rgba(0,0,0,0.28)] backdrop-blur"
+            >
+              <span className="h-1.5 w-1.5 shrink-0 rounded-full bg-emerald-500" />
+              <span className="min-w-0 flex-1 break-words">{notice}</span>
+              <button
+                type="button"
+                onClick={() => setNotice(null)}
+                className="shrink-0 rounded-md border border-emerald-300/30 px-2 py-1 text-[12px] hover:bg-emerald-500/10"
+              >
+                关闭
+              </button>
             </div>
           </div>
         ) : null}

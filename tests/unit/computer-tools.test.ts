@@ -1,0 +1,675 @@
+import test from "node:test";
+import assert from "node:assert/strict";
+import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import os from "node:os";
+import path from "node:path";
+import type { ToolContext, ToolResult } from "@hl/agent-core";
+import {
+  ComputerError,
+  createComputerBackend,
+  createComputerTools,
+  computerToolSummaries,
+  probeComputer,
+  type ComputerBackend,
+  type ComputerStopReason,
+  type ComputerToolsOptions,
+  type GuardPayload,
+} from "@hl/harness";
+import type { ComputerUseSettingsView } from "@hl/protocol";
+import { DEFAULT_COMPUTER_SETTINGS } from "@hl/protocol";
+
+const PNG_1X1 = Buffer.from(
+  "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==",
+  "base64",
+);
+
+function context(workspace: string, signal = new AbortController().signal): ToolContext {
+  return {
+    turnId: "turn-test",
+    runId: "run-test",
+    workspace,
+    signal,
+    log: () => {},
+    budget: { maxSteps: 8, maxToolCalls: 8 },
+    callId: "call-test",
+  };
+}
+
+interface FakeOptions {
+  platform?: string;
+  stopped?: boolean;
+  stopReason?: ComputerStopReason | null;
+  results?: Record<string, (payload: Record<string, unknown>) => Record<string, unknown>>;
+}
+
+function fakeBackend(options: FakeOptions = {}) {
+  const platform = options.platform ?? "win32";
+  const stateDir = path.join(os.tmpdir(), `hl-fake-computer-${Math.random().toString(36).slice(2)}`);
+  const calls: Array<{ script: string; payload: Record<string, unknown> }> = [];
+  const guards: GuardPayload[] = [];
+  const stops: Array<{ hard?: boolean } | undefined> = [];
+  let stopped = options.stopped ?? false;
+  let reason: ComputerStopReason | null = options.stopReason ?? (stopped ? "hotkey" : null);
+  let running = false;
+
+  const runPs: ComputerBackend["runPs"] = async (script, payload) => {
+    calls.push({ script, payload });
+    const key = `${script}:${String(payload.action ?? "")}`;
+    const custom = options.results?.[key];
+    if (custom) return { ok: true, ...custom(payload) };
+    if (key === "input.ps1:getpos") return { ok: true, cursor: [10, 20] };
+    if (key === "input.ps1:type") {
+      return { ok: true, chars: String(payload.text ?? "").length, sendEnter: payload.sendEnter === true };
+    }
+    if (script === "capture.ps1") {
+      const outPath = String(payload.outPath ?? "");
+      if (outPath) {
+        await mkdir(path.dirname(outPath), { recursive: true });
+        await writeFile(outPath, PNG_1X1);
+      }
+      return {
+        ok: true,
+        path: outPath,
+        width: 100,
+        height: 50,
+        virtual_offset: [0, 0],
+        scale: Number(payload.scale ?? 1),
+      };
+    }
+    if (key === "observe.ps1:foreground") {
+      return { ok: true, foreground: { handle: 100, title: "Demo", pid: 42 } };
+    }
+    if (key === "observe.ps1:windows") {
+      return {
+        ok: true,
+        windows: [
+          {
+            handle: 100,
+            title: "Demo",
+            process: "app",
+            rect: { x: 0, y: 0, w: 800, h: 600 },
+            focused: true,
+          },
+        ],
+      };
+    }
+    if (key === "observe.ps1:snapshot") {
+      return {
+        ok: true,
+        observation: {
+          window: { handle: 100, title: "Demo", process: "app" },
+          capturedAt: "2026-01-01T00:00:00Z",
+          truncated: false,
+        },
+        elements: [
+          {
+            id: "hwnd=100|role=Button|name=OK|nth=0|auto=okBtn",
+            role: "Button",
+            name: "OK",
+            autoId: "okBtn",
+            rect: { x: 1, y: 2, w: 3, h: 4 },
+            enabled: true,
+            value: null,
+          },
+        ],
+      };
+    }
+    if (key === "observe.ps1:act") {
+      return { ok: true, action: payload.kind, window: { handle: 100, title: "Demo" } };
+    }
+    if (key === "observe.ps1:window") {
+      return {
+        ok: true,
+        action: payload.kind,
+        handle: payload.handle,
+        ...(payload.kind === "move" ? { rect: payload.rect } : {}),
+      };
+    }
+    if (key === "observe.ps1:wait") return { ok: true, found: true };
+    if (key === "observe.ps1:probe") {
+      return {
+        ok: true,
+        powershell: "5.1",
+        edition: "Desktop",
+        uia: true,
+        tempDir: stateDir,
+        tempWritable: true,
+      };
+    }
+    return { ok: true };
+  };
+
+  const backend: ComputerBackend = {
+    platform,
+    supported: platform === "win32",
+    stateDir,
+    runPs,
+    ensureGuard: async (payload = {}) => {
+      guards.push(payload);
+      running = true;
+      return true;
+    },
+    stopGuard: async (opts) => {
+      stops.push(opts);
+      if (opts?.hard) {
+        stopped = true;
+        reason = "tool";
+      } else {
+        stopped = false;
+        reason = null;
+        running = false;
+      }
+      return { killed: true, hard: opts?.hard === true };
+    },
+    guardState: async () => ({ running, stopped, stateDir }),
+    isStopped: async () => stopped,
+    stopReason: async () => (stopped ? reason : null),
+    requestStop: async (why = "agent") => {
+      stopped = true;
+      reason = why as ComputerStopReason;
+    },
+    clearStop: async () => {
+      stopped = false;
+      reason = null;
+    },
+  };
+
+  return {
+    backend,
+    calls,
+    guards,
+    stops,
+    setRunning: (value: boolean) => {
+      running = value;
+    },
+  };
+}
+
+function buildTools(
+  overrides: Partial<ComputerUseSettingsView> = {},
+  options: Partial<ComputerToolsOptions> & { fake?: ReturnType<typeof fakeBackend> } = {},
+) {
+  const fake = options.fake ?? fakeBackend();
+  const config: ComputerUseSettingsView = { ...DEFAULT_COMPUTER_SETTINGS, mode: "auto", ...overrides };
+  const tools = createComputerTools({
+    botId: "bot-1",
+    getConfig: () => config,
+    isApproved: options.isApproved ?? (() => true),
+    setMode: options.setMode,
+    backend: fake.backend,
+    fetchJson: options.fetchJson,
+  });
+  const byName = Object.fromEntries(tools.map((tool) => [tool.name, tool])) as Record<
+    string,
+    (typeof tools)[number]
+  >;
+  return { tools, byName, fake, config };
+}
+
+async function withWorkspace(run: (workspace: string) => Promise<void>): Promise<void> {
+  const workspace = await mkdtemp(path.join(os.tmpdir(), "hl-computer-"));
+  try {
+    await run(workspace);
+  } finally {
+    await rm(workspace, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
+  }
+}
+
+async function runTool(
+  tool: { run: (input: unknown, ctx: ToolContext) => Promise<ToolResult> },
+  input: unknown,
+  workspace: string,
+  signal?: AbortSignal,
+): Promise<ToolResult> {
+  return await tool.run(input, context(workspace, signal));
+}
+
+test("computer: 模式门禁 disabled / readonly / manual / auto", async () => {
+  await withWorkspace(async (workspace) => {
+    const disabled = buildTools({ mode: "disabled" });
+    const shotDisabled = await runTool(disabled.byName.computer_screenshot!, {}, workspace);
+    assert.equal(shotDisabled.ok, false);
+    assert.equal(shotDisabled.error?.code, "COMPUTER_DISABLED");
+
+    const readonly = buildTools({ mode: "readonly" });
+    const clickReadonly = await runTool(
+      readonly.byName.computer_click!,
+      { coordinate: [1, 2] },
+      workspace,
+    );
+    assert.equal(clickReadonly.ok, false);
+    assert.equal(clickReadonly.error?.code, "COMPUTER_READONLY");
+    const shotReadonly = await runTool(readonly.byName.computer_screenshot!, {}, workspace);
+    assert.equal(shotReadonly.ok, true);
+    assert.equal(readonly.fake.guards.length, 0, "只读观测不弹提示条");
+
+    const manual = buildTools({ mode: "manual" }, { isApproved: () => false });
+    const clickManual = await runTool(
+      manual.byName.computer_click!,
+      { coordinate: [1, 2] },
+      workspace,
+    );
+    assert.equal(clickManual.ok, false);
+    assert.equal(clickManual.error?.code, "COMPUTER_APPROVAL_REQUIRED");
+    assert.match(String(clickManual.content), /\/computer/);
+    const shotManual = await runTool(manual.byName.computer_screenshot!, {}, workspace);
+    assert.equal(shotManual.ok, true, "默认 manual 模式允许观测工具");
+
+    const lockedObserve = buildTools(
+      { mode: "manual", approveObserve: true },
+      { isApproved: () => false },
+    );
+    const shotLocked = await runTool(lockedObserve.byName.computer_screenshot!, {}, workspace);
+    assert.equal(shotLocked.ok, false);
+    assert.equal(shotLocked.error?.code, "COMPUTER_APPROVAL_REQUIRED");
+
+    const approved = buildTools({ mode: "manual" }, { isApproved: () => true });
+    const clickApproved = await runTool(
+      approved.byName.computer_click!,
+      { coordinate: [1, 2] },
+      workspace,
+    );
+    assert.equal(clickApproved.ok, true);
+    assert.equal(approved.fake.guards.length, 1, "有副作用的操作拉起接管提示条");
+    assert.equal(approved.fake.guards[0]?.hotkey, "ctrl+alt+esc");
+  });
+});
+
+test("computer: 急停后除自检与停止外一律拒绝，/computer 恢复语义由 stop flag 驱动", async () => {
+  await withWorkspace(async (workspace) => {
+    const fake = fakeBackend({ stopped: true, stopReason: "hotkey" });
+    const { byName } = buildTools({ mode: "auto" }, { fake });
+
+    const click = await runTool(byName.computer_click!, { coordinate: [1, 2] }, workspace);
+    assert.equal(click.ok, false);
+    assert.equal(click.error?.code, "COMPUTER_STOPPED");
+    assert.match(String(click.content), /按下.*停止热键/);
+    assert.match(String(click.content), /\/computer/);
+
+    const wait = await runTool(byName.computer_wait!, { ms: 1 }, workspace);
+    assert.equal(wait.error?.code, "COMPUTER_STOPPED");
+
+    const doctor = await runTool(byName.computer_doctor!, {}, workspace);
+    assert.equal(doctor.ok, true);
+    assert.match(String(doctor.content), /急停：是/);
+
+    const stop = await runTool(byName.computer_stop!, {}, workspace);
+    assert.equal(stop.ok, true);
+    assert.equal(fake.stops.at(-1)?.hard, false);
+  });
+});
+
+test("computer: 停止标记与提示条状态目录", async () => {
+  const dir = await mkdtemp(path.join(os.tmpdir(), "hl-computer-state-"));
+  try {
+    const state = await import("../../packages/harness/src/computer/state.ts");
+    assert.equal(state.isComputerStopped(dir), false);
+    state.requestComputerStop(dir, "button");
+    assert.equal(state.isComputerStopped(dir), true);
+    assert.equal(state.readComputerStopReason(dir), "button");
+    await writeFile(path.join(dir, "guard.pid"), String(process.pid), "utf8");
+    const guard = state.readGuardState(dir);
+    assert.equal(guard.running, true);
+    assert.equal(guard.stopped, true);
+    state.clearComputerStop(dir);
+    assert.equal(state.isComputerStopped(dir), false);
+    state.clearGuardFiles(dir);
+    assert.equal(state.readGuardState(dir).running, false);
+  } finally {
+    await rm(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
+  }
+});
+
+test("computer_stop hard 急停与非 hard 收尾", async () => {
+  const { byName, fake } = buildTools();
+  const soft = await runTool(byName.computer_stop!, {}, os.tmpdir());
+  assert.equal(soft.ok, true);
+  assert.equal(fake.stops.at(-1)?.hard, false);
+  const hard = await runTool(byName.computer_stop!, { hard: true }, os.tmpdir());
+  assert.equal(hard.ok, true);
+  assert.equal(fake.stops.at(-1)?.hard, true);
+  assert.equal(await fake.backend.isStopped(), true);
+  assert.match(String(hard.content), /\/computer/);
+});
+
+test("computer: toolMode lite 只注册常用工具，摘要与工具单一事实来源", () => {
+  const all = buildTools({ toolMode: "all" }).tools.map((tool) => tool.name);
+  const lite = buildTools({ toolMode: "lite" }).tools.map((tool) => tool.name);
+  assert.equal(all.length, 21);
+  assert.ok(lite.length > 0 && lite.length < all.length);
+  for (const name of lite) assert.ok(all.includes(name));
+  assert.ok(lite.includes("computer_screenshot"));
+  assert.ok(lite.includes("computer_stop"));
+  assert.equal(computerToolSummaries("all").length, 21);
+  assert.equal(computerToolSummaries("lite").length, lite.length);
+});
+
+test("computer_set_mode：默认拒绝，允许后写回设置", async () => {
+  const calls: string[] = [];
+  const denied = buildTools(
+    { mode: "auto", aiCanChangeMode: false },
+    { setMode: async (mode) => void calls.push(mode) },
+  );
+  const refused = await runTool(denied.byName.computer_set_mode!, { mode: "readonly" }, os.tmpdir());
+  assert.equal(refused.ok, false);
+  assert.match(String(refused.content), /未允许/);
+  assert.equal(calls.length, 0);
+
+  const allowed = buildTools(
+    { mode: "auto", aiCanChangeMode: true },
+    { setMode: async (mode) => void calls.push(mode) },
+  );
+  const changed = await runTool(allowed.byName.computer_set_mode!, { mode: "readonly" }, os.tmpdir());
+  assert.equal(changed.ok, true);
+  assert.deepEqual(calls, ["readonly"]);
+  assert.equal((changed.meta as { changed_by?: string })?.changed_by, "ai");
+
+  const invalid = await runTool(allowed.byName.computer_set_mode!, { mode: "root" }, os.tmpdir());
+  assert.equal(invalid.ok, false);
+  assert.equal(invalid.error?.code, "INVALID_ARGS");
+});
+
+test("computer_click / type / keypress / scroll / drag / move 参数与返回", async () => {
+  await withWorkspace(async (workspace) => {
+    const { byName, fake } = buildTools({ scrollUnits: 3, typingIntervalMs: 25 });
+    const ctx = context(workspace);
+
+    const click = await byName.computer_click!.run(
+      { coordinate: [120, 340], action: "double_click" },
+      ctx,
+    );
+    assert.equal(click.ok, true);
+    assert.deepEqual(fake.calls.at(-1)?.payload, {
+      action: "click",
+      coordinate: [120, 340],
+      action2: "double_click",
+    });
+
+    const badClick = await byName.computer_click!.run({ coordinate: [1] }, ctx);
+    assert.equal(badClick.ok, false);
+    assert.equal(badClick.error?.code, "INVALID_ARGS");
+
+    const typed = await byName.computer_type!.run({ text: "你好", send_enter: true }, ctx);
+    assert.equal(typed.ok, true);
+    assert.deepEqual(fake.calls.at(-1)?.payload, {
+      action: "type",
+      text: "你好",
+      sendEnter: true,
+      typingIntervalMs: 25,
+    });
+    assert.match(String(typed.content), /2 个字符.*回车/);
+
+    const keys = await byName.computer_keypress!.run({ keys: ["ctrl", "c"] }, ctx);
+    assert.equal(keys.ok, true);
+    assert.deepEqual(fake.calls.at(-1)?.payload, { action: "keypress", keys: ["ctrl", "c"] });
+    const emptyKeys = await byName.computer_keypress!.run({ keys: [] }, ctx);
+    assert.equal(emptyKeys.error?.code, "INVALID_ARGS");
+
+    const scroll = await byName.computer_scroll!.run(
+      { coordinate: [5, 6], direction: "up" },
+      ctx,
+    );
+    assert.equal(scroll.ok, true);
+    assert.deepEqual(fake.calls.at(-1)?.payload, {
+      action: "scroll",
+      coordinate: [5, 6],
+      direction: "up",
+      clicks: 3,
+    });
+
+    const drag = await byName.computer_drag!.run(
+      { start_coordinate: [1, 2], end_coordinate: [3, 4], hold_keys: ["shift"] },
+      ctx,
+    );
+    assert.equal(drag.ok, true);
+    assert.deepEqual(fake.calls.at(-1)?.payload, {
+      action: "drag",
+      from: [1, 2],
+      to: [3, 4],
+      holdKeys: ["shift"],
+    });
+
+    const moved = await byName.computer_move_mouse!.run({ coordinate: [7, 8] }, ctx);
+    assert.equal(moved.ok, true);
+    assert.deepEqual(fake.calls.at(-1)?.payload, { action: "move", coordinate: [7, 8] });
+  });
+});
+
+test("computer_screenshot：保存到工作区、内联图片、坐标参数与 expected_window 围栏", async () => {
+  await withWorkspace(async (workspace) => {
+    const { byName, fake } = buildTools({ defaultScale: 0.5 });
+    const shot = await runTool(
+      byName.computer_screenshot!,
+      { expected_window: 100, region: [0, 0, 1, 1] },
+      workspace,
+    );
+    assert.equal(shot.ok, true);
+    const meta = shot.meta as { path: string; width: number; height: number; scale: number };
+    assert.match(meta.path, /^\.hl\/screenshots\/shot-.*\.png$/);
+    assert.equal(meta.width, 100);
+    assert.equal(meta.height, 50);
+    assert.equal(meta.scale, 0.5);
+    const file = await readFile(path.join(workspace, meta.path));
+    assert.deepEqual(file, PNG_1X1);
+    assert.equal(shot.images?.length, 1);
+    assert.match(shot.images?.[0]?.url ?? "", /^data:image\/png;base64,/);
+    const capture = fake.calls.find((call) => call.script === "capture.ps1");
+    assert.deepEqual(capture?.payload.region, [0, 0, 1, 1]);
+    assert.equal(capture?.payload.scale, 0.5);
+
+    const stale = await runTool(
+      byName.computer_screenshot!,
+      { expected_window: 999 },
+      workspace,
+    );
+    assert.equal(stale.ok, false);
+    assert.equal(stale.error?.code, "COMPUTER_FAILED");
+    assert.match(String(stale.content), /前台窗口已变化/);
+    // 围栏失败时不再调用 capture
+    assert.equal(fake.calls.filter((call) => call.script === "capture.ps1").length, 1);
+
+    const custom = await runTool(
+      byName.computer_screenshot!,
+      { path: "shots/demo.png", scale: 0.2 },
+      workspace,
+    );
+    assert.equal(custom.ok, true);
+    assert.equal((custom.meta as { path: string }).path, "shots/demo.png");
+
+    const outside = await runTool(
+      byName.computer_screenshot!,
+      { path: "../escape.png" },
+      workspace,
+    );
+    assert.equal(outside.ok, false);
+    assert.equal(outside.error?.code, "PATH_OUTSIDE_WORKSPACE");
+
+    const wrongExt = await runTool(
+      byName.computer_screenshot!,
+      { path: "shots/demo.txt" },
+      workspace,
+    );
+    assert.equal(wrongExt.ok, false);
+    assert.equal(wrongExt.error?.code, "INVALID_ARGS");
+  });
+});
+
+test("computer_snapshot / invoke / set_value / focus / 窗口工具", async () => {
+  await withWorkspace(async (workspace) => {
+    const { byName, fake } = buildTools();
+    const ctx = context(workspace);
+
+    const snap = await byName.computer_snapshot!.run({ max_nodes: 50 }, ctx);
+    assert.equal(snap.ok, true);
+    assert.match(String(snap.content), /\[Button\] OK @1,2 3x4/);
+    assert.match(String(snap.content), /id=h=100\|r=Button\|n=OK\|i=0\|a=okBtn/);
+    assert.deepEqual(fake.calls.at(-1)?.payload, {
+      action: "snapshot",
+      maxDepth: 6,
+      maxNodes: 50,
+    });
+
+    const invoke = await byName.computer_invoke!.run(
+      { target: "h=100|r=Button|n=OK|i=0|a=okBtn" },
+      ctx,
+    );
+    assert.equal(invoke.ok, true);
+    assert.deepEqual(fake.calls.at(-1)?.payload, {
+      action: "act",
+      kind: "invoke",
+      locator: "h=100|r=Button|n=OK|i=0|a=okBtn",
+      requireForeground: true,
+    });
+
+    const setValue = await byName.computer_set_value!.run(
+      { target: "h=100|r=Edit|n=Name|i=0|a=", value: "hello", require_foreground: false },
+      ctx,
+    );
+    assert.equal(setValue.ok, true);
+    assert.deepEqual(fake.calls.at(-1)?.payload, {
+      action: "act",
+      kind: "set_value",
+      locator: "h=100|r=Edit|n=Name|i=0|a=",
+      requireForeground: false,
+      value: "hello",
+    });
+
+    const focus = await byName.computer_focus!.run({ target: "h=100|r=Edit|n=Name|i=0|a=" }, ctx);
+    assert.equal(focus.ok, true);
+
+    const activate = await byName.computer_activate_window!.run({ window: 100 }, ctx);
+    assert.equal(activate.ok, true);
+    assert.deepEqual(fake.calls.at(-1)?.payload, {
+      action: "window",
+      kind: "activate",
+      handle: 100,
+    });
+
+    const move = await byName.computer_move_window!.run(
+      { window: 100, rect: { x: 1, y: 2, w: 300, h: 200 } },
+      ctx,
+    );
+    assert.equal(move.ok, true);
+    assert.deepEqual((move.meta as { rect?: unknown }).rect, { x: 1, y: 2, w: 300, h: 200 });
+
+    const badMove = await byName.computer_move_window!.run({ window: 100, rect: { x: 1 } }, ctx);
+    assert.equal(badMove.error?.code, "INVALID_ARGS");
+
+    const close = await byName.computer_close_window!.run({ window: 100 }, ctx);
+    assert.equal(close.ok, true);
+    assert.equal(fake.calls.at(-1)?.payload.kind, "close");
+  });
+});
+
+test("computer_wait：固定等待、条件等待与超时", async () => {
+  await withWorkspace(async (workspace) => {
+    const fake = fakeBackend({
+      results: {
+        "observe.ps1:wait": () => ({ found: false }),
+      },
+    });
+    const { byName } = buildTools({}, { fake });
+    const ctx = context(workspace);
+
+    const duration = await byName.computer_wait!.run({ ms: 5 }, ctx);
+    assert.equal(duration.ok, true);
+    assert.match(String(duration.content), /已等待 5ms/);
+
+    const timedOut = await byName.computer_wait!.run(
+      { title_contains: "Demo", timeout_ms: 500 },
+      ctx,
+    );
+    assert.equal(timedOut.ok, false);
+    assert.equal(timedOut.error?.code, "TIMEOUT");
+    assert.deepEqual(fake.calls.at(-1)?.payload, {
+      action: "wait",
+      titleContains: "Demo",
+      timeoutMs: 500,
+    });
+
+    const controller = new AbortController();
+    controller.abort();
+    const cancelled = await byName.computer_wait!.run({ ms: 1000 }, context(workspace, controller.signal));
+    assert.equal(cancelled.ok, false);
+    assert.match(String(cancelled.content), /取消/);
+  });
+});
+
+test("computer_doctor / computer_browser / 平台不支持", async () => {
+  await withWorkspace(async (workspace) => {
+    const { byName } = buildTools({ mode: "readonly" });
+    const doctor = await byName.computer_doctor!.run({}, context(workspace));
+    assert.equal(doctor.ok, true);
+    assert.match(String(doctor.content), /PowerShell：5\.1/);
+    assert.match(String(doctor.content), /UI Automation：可用/);
+
+    const noPort = await buildTools({ cdpPort: 0 }).byName.computer_browser!.run(
+      {},
+      context(workspace),
+    );
+    assert.equal(noPort.ok, true);
+    assert.match(String(noPort.content), /CDP 未配置/);
+
+    const withPort = await buildTools(
+      { cdpPort: 9222 },
+      {
+        fetchJson: async (url) => {
+          assert.equal(url, "http://127.0.0.1:9222/json/list");
+          return [{ id: "p1", type: "page", title: "Demo", url: "https://example.com" }];
+        },
+      },
+    ).byName.computer_browser!.run({}, context(workspace));
+    assert.equal(withPort.ok, true);
+    assert.match(String(withPort.content), /page \| Demo \| https:\/\/example\.com \| id=p1/);
+
+    const failing = await buildTools(
+      { cdpPort: 9333 },
+      {
+        fetchJson: async () => {
+          throw new Error("ECONNREFUSED");
+        },
+      },
+    ).byName.computer_browser!.run({}, context(workspace));
+    assert.equal(failing.ok, true);
+    assert.match(String(failing.content), /CDP 端点不可达/);
+  });
+
+  const linuxBackend = createComputerBackend({ platform: "linux" });
+  const linuxView = await probeComputer({ backend: linuxBackend, config: { mode: "auto" } });
+  assert.equal(linuxView.supported, false);
+  assert.match(linuxView.error ?? "", /仅支持 Windows/);
+
+  const linuxTools = createComputerTools({
+    botId: "bot-1",
+    getConfig: () => ({ ...DEFAULT_COMPUTER_SETTINGS, mode: "auto" }),
+    isApproved: () => true,
+    backend: linuxBackend,
+  });
+  const linuxShotTool = linuxTools.find((tool) => tool.name === "computer_screenshot")!;
+  const linuxShot = await runTool(linuxShotTool, {}, os.tmpdir());
+  assert.equal(linuxShot.ok, false);
+  assert.equal(linuxShot.error?.code, "COMPUTER_UNSUPPORTED");
+});
+
+test("computer: 后端返回 ok:false 时转换为 COMPUTER_FAILED 并带原始错误", async () => {
+  await withWorkspace(async (workspace) => {
+    const fake = fakeBackend({
+      results: {
+        "observe.ps1:windows": () => ({ ok: false, error: "UI Automation 初始化失败" }),
+      },
+    });
+    // fake 固定合并 ok:true，直接替换 runPs 模拟失败
+    const original = fake.backend.runPs;
+    fake.backend.runPs = async (script, payload, opts) => {
+      if (payload.action === "windows") {
+        throw new ComputerError("COMPUTER_FAILED", "电脑操作执行失败：UI Automation 初始化失败");
+      }
+      return await original(script, payload, opts);
+    };
+    const { byName } = buildTools({}, { fake });
+    const list = await runTool(byName.computer_list_windows!, {}, workspace);
+    assert.equal(list.ok, false);
+    assert.equal(list.error?.code, "COMPUTER_FAILED");
+    assert.match(String(list.content), /UI Automation 初始化失败/);
+  });
+});

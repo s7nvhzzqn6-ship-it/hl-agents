@@ -13,18 +13,89 @@ import type {
   CodeAgentProviderView,
   CodeAgentSettings,
   ConversationMeta,
+  ComputerUseSettingsView,
   HostEvent,
   ServerEvent,
   SettingsView,
 } from "@hl/protocol";
 import type { BotRegistry } from "../bots.ts";
-import { isReasoningEffortSetting, MAX_STEPS_LIMIT, normalizeAvatar, normalizeModelEntries, normalizeName, normalizeToolList, persistedWorkspaceEnv, resolveWorkspace, type BotSettings, type ModelEntry, type SettingsStore } from "../settings.ts";
+import { isReasoningEffortSetting, MAX_STEPS_LIMIT, normalizeAvatar, normalizeComputerSettings, normalizeModelEntries, normalizeName, normalizeToolList, persistedWorkspaceEnv, resolveWorkspace, type BotSettings, type ModelEntry, type SettingsStore } from "../settings.ts";
 import { adapterFor, ensureGitRepo, isProvider } from "@hl/code-agents";
 import { SkillLibraryError, type SkillLibrary } from "../skills.ts";
 import { HttpError } from "./errors.ts";
 import type { ConversationState, RuntimeOptions } from "../manager.ts";
 
 type ConnectorToolPackage = { id: string };
+
+const COMPUTER_PATCH_FIELDS = new Set([
+  "mode",
+  "aiCanChangeMode",
+  "defaultScale",
+  "typingIntervalMs",
+  "scrollUnits",
+  "stopHotkey",
+  "takeoverMinutes",
+  "takeoverMessage",
+  "approveObserve",
+  "cdpPort",
+  "toolMode",
+]);
+
+/** 严格校验电脑操作设置的 PATCH 内容：字段未知或类型/范围不合法直接 422，避免拼写错误被静默忽略 */
+function validateComputerPatch(raw: Record<string, unknown>): void {
+  const bad = (field: string, detail: string): never => {
+    throw new HttpError(422, "INVALID_INPUT", `computer.${field} ${detail}`);
+  };
+  for (const key of Object.keys(raw)) {
+    if (!COMPUTER_PATCH_FIELDS.has(key)) bad(key, "是未知字段");
+  }
+  if (
+    raw.mode !== undefined &&
+    !["disabled", "readonly", "manual", "auto"].includes(String(raw.mode))
+  ) {
+    bad("mode", "只能是 disabled / readonly / manual / auto");
+  }
+  if (raw.toolMode !== undefined && raw.toolMode !== "all" && raw.toolMode !== "lite") {
+    bad("toolMode", "只能是 all 或 lite");
+  }
+  for (const field of ["aiCanChangeMode", "approveObserve"]) {
+    if (raw[field] !== undefined && typeof raw[field] !== "boolean") {
+      bad(field, "必须是布尔值");
+    }
+  }
+  const numberIn = (field: string, min: number, max: number, integer = false): void => {
+    const value = raw[field];
+    if (value === undefined) return;
+    if (
+      typeof value !== "number" ||
+      !Number.isFinite(value) ||
+      value < min ||
+      value > max ||
+      (integer && !Number.isInteger(value))
+    ) {
+      bad(field, `必须是 ${min}..${max} 之间的${integer ? "整数" : "数字"}`);
+    }
+  };
+  numberIn("defaultScale", 0.1, 1);
+  numberIn("typingIntervalMs", 0, 500, true);
+  numberIn("scrollUnits", 1, 20, true);
+  numberIn("takeoverMinutes", 0, 1440, true);
+  numberIn("cdpPort", 0, 65535, true);
+  if (raw.stopHotkey !== undefined) {
+    if (
+      typeof raw.stopHotkey !== "string" ||
+      !raw.stopHotkey.trim() ||
+      raw.stopHotkey.trim().length > 40
+    ) {
+      bad("stopHotkey", "必须是 1..40 个字符的字符串");
+    }
+  }
+  if (raw.takeoverMessage !== undefined) {
+    if (typeof raw.takeoverMessage !== "string" || raw.takeoverMessage.trim().length > 120) {
+      bad("takeoverMessage", "必须是不超过 120 个字符的字符串");
+    }
+  }
+}
 
 interface Ctx {
   config: AppConfig;
@@ -46,6 +117,8 @@ interface Ctx {
   mcp: McpManager;
   skills: SkillLibrary;
   settings: SettingsStore;
+  /** 全局电脑操作设置（内存副本） */
+  computerSettings: ComputerUseSettingsView;
   registry: BotRegistry;
   states: Map<string, ConversationState>;
   metaHarness: ReturnType<typeof createHarness>;
@@ -93,6 +166,7 @@ export const settingsApi = {
     hostName?: unknown;
     uiFontSize?: unknown;
     uiTheme?: unknown;
+    computer?: unknown;
   }): Promise<SettingsView> {
     let fallbackChanged = false;
     let nextModels = this.models;
@@ -214,6 +288,21 @@ export const settingsApi = {
       this.fallbackModel = name;
     }
 
+    let computerChanged = false;
+    if (input.computer !== undefined) {
+      if (!input.computer || typeof input.computer !== "object" || Array.isArray(input.computer)) {
+        throw new HttpError(422, "INVALID_INPUT", "computer must be an object");
+      }
+      const raw = input.computer as Record<string, unknown>;
+      validateComputerPatch(raw);
+      const next = normalizeComputerSettings(
+        { ...this.computerSettings, ...raw },
+        this.computerSettings,
+      );
+      computerChanged = JSON.stringify(next) !== JSON.stringify(this.computerSettings);
+      this.computerSettings = next;
+    }
+
     const modelsChanged = JSON.stringify(nextModels) !== JSON.stringify(this.models);
     const previousModel = this.model;
     this.models = nextModels;
@@ -229,6 +318,7 @@ export const settingsApi = {
     }
 
     if (fallbackChanged) this.rebuildChangedRuntimes();
+    if (computerChanged) this.rebuildChangedRuntimes();
 
     if (nextModel !== previousModel) {
       for (const state of this.states.values()) {
@@ -252,6 +342,7 @@ export const settingsApi = {
       hostName: this.defaults.hostName,
       uiFontSize: this.defaults.uiFontSize,
       uiTheme: this.defaults.uiTheme,
+      computer: this.computerSettings,
     });
     return this.settingsView();
   },

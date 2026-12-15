@@ -1,0 +1,1435 @@
+import { randomBytes } from "node:crypto";
+import { mkdir, readFile, readdir, rm, stat, writeFile } from "node:fs/promises";
+import path from "node:path";
+import type { ImageInput } from "@hl/ai";
+import type { Tool, ToolContext, ToolResult, ToolRisk } from "@hl/agent-core";
+import {
+  DEFAULT_COMPUTER_SETTINGS,
+  type ComputerDoctorView,
+  type ComputerToolMode,
+  type ComputerUseMode,
+  type ComputerUseSettingsView,
+} from "@hl/protocol";
+import {
+  asObject,
+  fail,
+  InputError,
+  optionalBoolean,
+  optionalNumber,
+  requiredString,
+} from "../tools/input.ts";
+import { PathFailure, resolveWorkspacePath } from "../tools/paths.ts";
+import {
+  createComputerBackend,
+  ComputerError,
+  getComputerBackend,
+  type ComputerBackend,
+  type GuardPayload,
+} from "./backend.ts";
+
+const COORD_DESCRIPTION =
+  "相对多屏虚拟屏原点的像素坐标 [x, y]（原点 = computer_screenshot 返回的 virtual_offset）";
+
+/** 观测类工具（只读）；readonly 模式下全部允许 */
+const READONLY_TOOLS = new Set([
+  "computer_screenshot",
+  "computer_get_cursor_position",
+  "computer_wait",
+  "computer_snapshot",
+  "computer_list_windows",
+  "computer_doctor",
+  "computer_browser",
+  "computer_stop",
+]);
+
+/** 急停后仍可调用的工具：只有自检能告诉用户为什么其他调用都被拒绝 */
+const STOP_EXEMPT_TOOLS = new Set(["computer_doctor"]);
+
+/** 观测工具会读取屏幕 / 控件内容；approveObserve 开启时 manual 模式下也需要批准 */
+const OBSERVE_TOOLS = new Set([
+  "computer_screenshot",
+  "computer_snapshot",
+  "computer_list_windows",
+  "computer_get_cursor_position",
+  "computer_browser",
+  "computer_doctor",
+]);
+
+/** lite 分档保留的常用工具（其余仍需把 toolMode 设为 all 才注册） */
+const LITE_TOOLS = new Set([
+  "computer_screenshot",
+  "computer_snapshot",
+  "computer_click",
+  "computer_type",
+  "computer_keypress",
+  "computer_scroll",
+  "computer_wait",
+  "computer_get_cursor_position",
+  "computer_stop",
+  "computer_set_mode",
+]);
+
+/** 内联图片上限：与附件 / image_view 的 8MB 保持一致，留一点余量 */
+const MAX_INLINE_IMAGE_BYTES = 7 * 1024 * 1024;
+/** 默认截图目录保留最近多少张 */
+const MAX_KEPT_SCREENSHOTS = 30;
+
+export interface ComputerToolsOptions {
+  botId: string;
+  /** 实时读取全局电脑操作设置；每次门禁与调用都会重新读取 */
+  getConfig: () => ComputerUseSettingsView | Partial<ComputerUseSettingsView>;
+  /** 该 Bot 是否已通过 /computer 批准（manual 模式使用） */
+  isApproved: () => boolean;
+  /** computer_set_mode 写回全局设置；未提供时该工具拒绝执行 */
+  setMode?: (mode: ComputerUseMode) => Promise<void>;
+  /** 测试注入；缺省使用宿主共享后端 */
+  backend?: ComputerBackend;
+  /** 测试注入 CDP 请求 */
+  fetchJson?: (url: string, init?: { signal?: AbortSignal }) => Promise<unknown>;
+  /** 默认截图存到工作区 .hl/screenshots；remote 工作区应传 false，存到本机状态目录 */
+  screenshotInWorkspace?: boolean;
+}
+
+type RunInput = Record<string, unknown>;
+type ToolHandler = (input: RunInput, ctx: ToolContext) => Promise<ToolResult>;
+
+function shortId(id: string): string {
+  return id
+    .replace("hwnd=", "h=")
+    .replace("|role=", "|r=")
+    .replace("|name=", "|n=")
+    .replace("|nth=", "|i=")
+    .replace("|auto=", "|a=");
+}
+
+function coordinateArray(value: unknown, key: string): [number, number] {
+  if (
+    !Array.isArray(value) ||
+    value.length !== 2 ||
+    value.some((entry) => typeof entry !== "number" || !Number.isFinite(entry))
+  ) {
+    throw new InputError(`${key} must be [x, y] numbers`);
+  }
+  return [value[0] as number, value[1] as number];
+}
+
+function numberValue(value: unknown, key: string): number {
+  if (typeof value !== "number" || !Number.isFinite(value)) {
+    throw new InputError(`${key} must be a number`);
+  }
+  return value;
+}
+
+function ok(
+  content: string,
+  extra: { images?: ImageInput[]; meta?: Record<string, unknown> } = {},
+): ToolResult {
+  return {
+    ok: true,
+    content,
+    ...(extra.images && extra.images.length > 0 ? { images: extra.images } : {}),
+    ...(extra.meta ? { meta: extra.meta } : {}),
+  };
+}
+
+function failure(error: unknown): ToolResult {
+  if (error instanceof ComputerError) return fail(error.code, error.message);
+  if (error instanceof InputError) return fail("INVALID_ARGS", error.message);
+  if (error instanceof PathFailure) return fail(error.code, error.message);
+  return fail(
+    "COMPUTER_FAILED",
+    `电脑操作失败：${error instanceof Error ? error.message : String(error)}`,
+  );
+}
+
+function guardPayload(cfg: ComputerUseSettingsView): GuardPayload {
+  const minutes = Number(cfg.takeoverMinutes);
+  // 0 表示不自动收起；否则至少 1 分钟
+  const timeoutMs =
+    Number.isFinite(minutes) && minutes > 0 ? Math.max(60_000, minutes * 60_000) : 0;
+  return {
+    hotkey: cfg.stopHotkey?.trim() || DEFAULT_COMPUTER_SETTINGS.stopHotkey,
+    message: cfg.takeoverMessage?.trim() || DEFAULT_COMPUTER_SETTINGS.takeoverMessage,
+    hint: "请勿操作鼠标 · 按 {key} 停止",
+    timeoutMs,
+  };
+}
+
+function sleep(ms: number, signal: AbortSignal): Promise<void> {
+  return new Promise((resolve, reject) => {
+    if (signal.aborted) {
+      reject(new ComputerError("COMPUTER_FAILED", "等待已取消"));
+      return;
+    }
+    const timer = setTimeout(() => {
+      signal.removeEventListener("abort", onAbort);
+      resolve();
+    }, ms);
+    const onAbort = (): void => {
+      clearTimeout(timer);
+      reject(new ComputerError("COMPUTER_FAILED", "等待已取消"));
+    };
+    signal.addEventListener("abort", onAbort, { once: true });
+  });
+}
+
+async function pruneScreenshots(dir: string, keep: number): Promise<void> {
+  try {
+    const entries = await readdir(dir);
+    const shots = entries.filter((name) => /^shot-.*\.(png|jpe?g)$/i.test(name));
+    if (shots.length <= keep) return;
+    const withTime = await Promise.all(
+      shots.map(async (name) => {
+        const info = await stat(path.join(dir, name)).catch(() => undefined);
+        return { name, mtime: info?.mtimeMs ?? 0 };
+      }),
+    );
+    withTime.sort((a, b) => b.mtime - a.mtime);
+    await Promise.all(
+      withTime
+        .slice(keep)
+        .map((entry) => rm(path.join(dir, entry.name), { force: true }).catch(() => undefined)),
+    );
+  } catch {
+    // 清理失败不影响截图结果
+  }
+}
+
+/**
+ * 构造 computer_* 工具组（本机 Windows 后端，或工作区绑定 SSH 远端主机时的远端 Linux 后端；
+ * 其余本机平台返回明确的「不支持」错误）。
+ * 闭环：computer_screenshot / computer_snapshot 观察 → 键鼠或控件操作 → 再次观察验证。
+ */
+export function createComputerTools(options: ComputerToolsOptions): Tool[] {
+  if (!options || typeof options.getConfig !== "function" || typeof options.isApproved !== "function") {
+    throw new Error("createComputerTools: getConfig and isApproved are required");
+  }
+  const backend = options.backend ?? getComputerBackend();
+  const resolveConfig = (): ComputerUseSettingsView => ({
+    ...DEFAULT_COMPUTER_SETTINGS,
+    ...options.getConfig(),
+  });
+
+  const stoppedError = async (): Promise<ComputerError> => {
+    const reason = await backend.stopReason();
+    const why: Record<string, string> = {
+      timeout: "接管窗口已超时自动急停（无人按停止键）",
+      hotkey: "用户按下了停止热键",
+      button: "用户点了提示条上的「停止」按钮",
+      tool: "调用了 computer_stop 硬停止",
+      external: "收到外部停止请求",
+      selftest: "自检触发了急停",
+      error: "提示条进程异常退出",
+    };
+    return new ComputerError(
+      "COMPUTER_STOPPED",
+      `电脑操作已急停：${(reason && why[reason]) || "急停标记仍在"}。` +
+        "在对话框输入 /computer 清除急停并恢复，或重启会话。",
+    );
+  };
+
+  /**
+   * 每次调用前的统一门禁：模式 → 批准 → 急停 → 拉起接管提示条。
+   * 只读观测工具不弹提示条；有副作用的工具才拉起接管提示条。
+   */
+  const gate = async (
+    toolName: string,
+    flags: { readonly?: boolean; ungated?: boolean } = {},
+  ): Promise<void> => {
+    if (flags.ungated) return;
+    const cfg = resolveConfig();
+    const readonly = flags.readonly === true || READONLY_TOOLS.has(toolName);
+    if (cfg.mode === "disabled") {
+      throw new ComputerError(
+        "COMPUTER_DISABLED",
+        "电脑操作已禁用：请在「全局设置 → 电脑操作」启用并选择模式后再试",
+      );
+    }
+    if (cfg.mode === "readonly" && !readonly) {
+      throw new ComputerError(
+        "COMPUTER_READONLY",
+        `电脑操作只读模式：${toolName} 不允许执行，仅截图、控件快照、窗口列表、读光标与等待可用`,
+      );
+    }
+    const observeLocked = cfg.approveObserve === true && OBSERVE_TOOLS.has(toolName);
+    if (cfg.mode === "manual" && (!readonly || observeLocked) && !options.isApproved()) {
+      throw new ComputerError(
+        "COMPUTER_APPROVAL_REQUIRED",
+        "需要批准：当前为手动批准模式，请在对话框输入 /computer 批准当前 Bot 后再试",
+      );
+    }
+    if ((await backend.isStopped()) && !STOP_EXEMPT_TOOLS.has(toolName)) {
+      throw await stoppedError();
+    }
+    if (!readonly) {
+      try {
+        // 提示条是安全提示，不是动作前置条件：拉起失败不阻塞动作本身
+        await backend.ensureGuard(guardPayload(cfg));
+      } catch {
+        // 忽略
+      }
+    }
+  };
+
+  const define = (spec: {
+    name: string;
+    description: string;
+    risk: ToolRisk;
+    inputSchema: Record<string, unknown>;
+    readonly?: boolean;
+    run: ToolHandler;
+  }): Tool => ({
+    name: spec.name,
+    description: spec.description,
+    inputSchema: spec.inputSchema,
+    risk: spec.risk,
+    idempotent: spec.readonly === true,
+    async run(raw: unknown, ctx: ToolContext): Promise<ToolResult> {
+      try {
+        const input = asObject(raw ?? {});
+        return await spec.run(input, ctx);
+      } catch (error) {
+        return failure(error);
+      }
+    },
+  });
+
+  const coordinateProperty = (description = COORD_DESCRIPTION): Record<string, unknown> => ({
+    type: "array",
+    minItems: 2,
+    maxItems: 2,
+    items: { type: "number" },
+    description,
+  });
+
+  // ---- 观测 ---------------------------------------------------------------
+
+  const computerScreenshot = define({
+    name: "computer_screenshot",
+    description:
+      "Capture the whole virtual desktop (all monitors) to a PNG inside the workspace and return its path, size, virtual_offset and the foreground window. " +
+      "The image is also attached to this tool result as visual input, so you can inspect it directly; use image_view(path) to look again, and computer_snapshot when you need controls instead of pixels. " +
+      "Parameters: path (optional workspace-relative .png/.jpg; default .hl/screenshots/shot-*.png), region (optional [x0,y0,x1,y1] fractions 0..1), scale (optional 0.1..1), expected_window (optional hwnd; refuse when the foreground window changed). " +
+      "Coordinates for other computer_* tools are virtual-screen pixels; add virtual_offset to a monitor-local pixel.",
+    risk: "read",
+    readonly: true,
+    inputSchema: {
+      type: "object",
+      properties: {
+        path: {
+          type: "string",
+          description:
+            "Optional workspace-relative output path ending with .png/.jpg. Defaults to .hl/screenshots/shot-*.png.",
+        },
+        region: {
+          type: "array",
+          minItems: 4,
+          maxItems: 4,
+          items: { type: "number" },
+          description: "Optional [x0, y0, x1, y1] fractions (0..1) of the virtual screen to capture.",
+        },
+        scale: {
+          type: "number",
+          description: "Optional downscale 0.1..1 (default from settings, 1 = full resolution).",
+        },
+        expected_window: {
+          type: "number",
+          description:
+            "Optional hwnd from a previous screenshot; refuses when the foreground window changed since then.",
+        },
+      },
+      required: [],
+      additionalProperties: false,
+    },
+    async run(input, ctx) {
+      await gate("computer_screenshot");
+      const cfg = resolveConfig();
+      const scaleRaw = input.scale === undefined ? cfg.defaultScale : optionalNumber(input, "scale");
+      const scale = Math.min(
+        1,
+        Math.max(0.1, typeof scaleRaw === "number" && Number.isFinite(scaleRaw) ? scaleRaw : 1),
+      );
+      let region: number[] | undefined;
+      if (input.region !== undefined) {
+        if (
+          !Array.isArray(input.region) ||
+          input.region.length !== 4 ||
+          input.region.some((n) => typeof n !== "number" || !Number.isFinite(n))
+        ) {
+          throw new InputError("region must be [x0, y0, x1, y1] numbers");
+        }
+        region = input.region.map(Number);
+      }
+      const expectedRaw =
+        input.expected_window === undefined
+          ? undefined
+          : numberValue(input.expected_window, "expected_window");
+      if (expectedRaw !== undefined) {
+        const probe = await backend.runPs(
+          "observe.ps1",
+          { action: "foreground" },
+          { signal: ctx.signal, timeoutMs: 8000 },
+        );
+        const fgNow = (probe.foreground ?? {}) as { handle?: number; title?: string };
+        if (String(fgNow.handle) !== String(expectedRaw)) {
+          throw new ComputerError(
+            "COMPUTER_FAILED",
+            `前台窗口已变化（expected hwnd=${expectedRaw}，现在是 hwnd=${fgNow.handle} title=${JSON.stringify(fgNow.title ?? "")}）。请重新截图确认界面。`,
+          );
+        }
+      }
+
+      const requested =
+        typeof input.path === "string" && input.path.trim() ? input.path.trim() : undefined;
+      let target: { absolute: string; display: string };
+      let managedDir: string | undefined;
+      if (requested) {
+        if (options.screenshotInWorkspace === false) {
+          throw new InputError(
+            "远端工作区的电脑截图只保存在本机状态目录，不能指定 workspace path；可改用 region / scale 控制截图",
+          );
+        }
+        const resolved = await resolveWorkspacePath(ctx.workspace, requested, { forWrite: true });
+        if (!/\.(png|jpe?g)$/i.test(resolved.relative)) {
+          throw new InputError("path must end with .png, .jpg or .jpeg");
+        }
+        await mkdir(path.dirname(resolved.absolute), { recursive: true });
+        target = { absolute: resolved.absolute, display: resolved.relative };
+      } else {
+        const name = `shot-${Date.now()}-${randomBytes(3).toString("hex")}.png`;
+        const saveToStateDir = (): Promise<{ absolute: string; display: string }> =>
+          (async () => {
+            const dir = path.join(backend.stateDir, "screenshots");
+            await mkdir(dir, { recursive: true });
+            const absolute = path.join(dir, name);
+            return { absolute, display: absolute };
+          })();
+        if (options.screenshotInWorkspace === false) {
+          // 远端 SSH 工作区：不要把宿主机的绝对路径当成本地目录去创建
+          target = await saveToStateDir();
+          managedDir = path.join(backend.stateDir, "screenshots");
+        } else {
+          try {
+            const dir = path.join(ctx.workspace, ".hl", "screenshots");
+            await mkdir(dir, { recursive: true });
+            // 截图像是本地中间产物，不应被用户仓库的 git 误提交；只在缺失时写入，不覆盖已有规则
+            await writeFile(path.join(dir, ".gitignore"), "*\n", { flag: "wx" }).catch(
+              () => undefined,
+            );
+            const resolved = await resolveWorkspacePath(ctx.workspace, `.hl/screenshots/${name}`, {
+              forWrite: true,
+            });
+            target = { absolute: resolved.absolute, display: resolved.relative };
+            managedDir = dir;
+          } catch {
+            // 工作区在本机不可写时回退到状态目录
+            target = await saveToStateDir();
+            managedDir = path.join(backend.stateDir, "screenshots");
+          }
+        }
+      }
+
+      const shot = await backend.runPs(
+        "capture.ps1",
+        { outPath: target.absolute, ...(region ? { region } : {}), scale },
+        { signal: ctx.signal },
+      );
+      const width = Number(shot.width ?? 0);
+      const height = Number(shot.height ?? 0);
+      const virtualOffset = Array.isArray(shot.virtual_offset)
+        ? (shot.virtual_offset as number[])
+        : [0, 0];
+      let foreground:
+        | { handle: number; title: string; pid?: number }
+        | undefined;
+      try {
+        const probe = await backend.runPs(
+          "observe.ps1",
+          { action: "foreground" },
+          { signal: ctx.signal, timeoutMs: 8000 },
+        );
+        const fg = probe.foreground as { handle?: number; title?: string; pid?: number } | undefined;
+        if (fg && typeof fg.handle === "number") {
+          foreground = {
+            handle: fg.handle,
+            title: typeof fg.title === "string" ? fg.title : "",
+            ...(typeof fg.pid === "number" ? { pid: fg.pid } : {}),
+          };
+        }
+      } catch {
+        // 前台窗口信息是尽力而为
+      }
+
+      const info = await stat(target.absolute).catch(() => undefined);
+      const bytes = info?.size ?? 0;
+      let images: ImageInput[] | undefined;
+      if (bytes > 0 && bytes <= MAX_INLINE_IMAGE_BYTES) {
+        try {
+          const data = await readFile(target.absolute);
+          const mime = target.absolute.toLowerCase().endsWith(".png") ? "image/png" : "image/jpeg";
+          images = [{ url: `data:${mime};base64,${data.toString("base64")}`, detail: "auto" }];
+        } catch {
+          // 读取失败时只返回路径
+        }
+      }
+      if (managedDir) await pruneScreenshots(managedDir, MAX_KEPT_SCREENSHOTS);
+
+      const lines = [
+        `截图已保存：${target.display}（${width}x${height}，scale=${Number(shot.scale ?? scale)}，virtual_offset=[${virtualOffset.join(", ")}]）`,
+      ];
+      if (foreground) lines.push(`前台窗口：hwnd=${foreground.handle} 「${foreground.title}」`);
+      if (images) {
+        lines.push(
+          "图片已作为视觉输入随本条结果发送，可直接分析画面；需要再看时用 image_view，控件级操作优先 computer_snapshot。",
+        );
+      } else if (bytes > MAX_INLINE_IMAGE_BYTES) {
+        lines.push(
+          `截图文件 ${(bytes / 1024 / 1024).toFixed(1)}MB 超过内联上限，未作为图片发送；可传 scale 重新截图（如 scale=0.5）。`,
+        );
+      }
+      return ok(lines.join("\n"), {
+        images,
+        meta: {
+          path: target.display,
+          width,
+          height,
+          virtual_offset: virtualOffset,
+          scale: Number(shot.scale ?? scale),
+          bytes,
+          inlined: Boolean(images),
+          ...(foreground ? { window: foreground } : {}),
+          captured_at: new Date().toISOString(),
+        },
+      });
+    },
+  });
+
+  const computerSnapshot = define({
+    name: "computer_snapshot",
+    description:
+      "Read the UI Automation tree (or AT-SPI on a remote Linux desktop) of one window (default: the foreground window) and return a bounded indexed control list with a replayable id per control. " +
+      "Prefer this over pixel guessing for named buttons or text fields: far fewer tokens than a screenshot and it never moves the pointer. " +
+      "Pass an element id to computer_invoke / computer_set_value / computer_focus; ids are re-resolved on every action and fail loudly when the UI changed. " +
+      "Parameters: window (optional hwnd; default foreground), max_depth (default 6, max 10), max_nodes (default 80, max 400).",
+    risk: "read",
+    readonly: true,
+    inputSchema: {
+      type: "object",
+      properties: {
+        window: { type: "number", description: "Target window handle (hwnd). Omit for the foreground window." },
+        max_depth: { type: "number", description: "Tree depth cap (default 6, max 10)." },
+        max_nodes: { type: "number", description: "Node budget (default 80, max 400)." },
+      },
+      required: [],
+      additionalProperties: false,
+    },
+    async run(input, ctx) {
+      await gate("computer_snapshot");
+      const payload: Record<string, unknown> = {
+        action: "snapshot",
+        maxDepth: Math.min(10, Math.max(1, Math.round(optionalNumber(input, "max_depth") ?? 6))),
+        maxNodes: Math.min(400, Math.max(10, Math.round(optionalNumber(input, "max_nodes") ?? 80))),
+      };
+      const window = optionalNumber(input, "window");
+      if (window !== undefined) payload.handle = window;
+      const res = await backend.runPs("observe.ps1", payload, {
+        signal: ctx.signal,
+        timeoutMs: 30000,
+      });
+      const observation = (res.observation ?? {}) as {
+        window?: { title?: string; handle?: number; process?: string };
+        capturedAt?: string;
+        truncated?: boolean;
+      };
+      const win = observation.window ?? {};
+      const elements = Array.isArray(res.elements)
+        ? (res.elements as Array<Record<string, unknown>>)
+        : [];
+      const lines = [
+        `窗口：${win.title || "(无标题)"}（hwnd=${win.handle ?? "?"}${win.process ? `，${win.process}` : ""}）`,
+        `采集时间：${observation.capturedAt ?? "?"}${observation.truncated ? "（已截断：节点超过上限）" : ""}`,
+      ];
+      for (const element of elements) {
+        const rect = element.rect as
+          | { x?: number; y?: number; w?: number; h?: number }
+          | undefined;
+        const at = rect ? ` @${rect.x},${rect.y} ${rect.w}x${rect.h}` : "";
+        const flags =
+          `${element.enabled === false ? " [disabled]" : ""}` +
+          `${
+            element.value !== null && element.value !== undefined && element.value !== ""
+              ? ` [${String(element.value)}]`
+              : ""
+          }`;
+        lines.push(
+          `[${String(element.role ?? "Unknown")}] ${String(element.name || element.autoId || "(未命名)")}${at}${flags}  id=${shortId(String(element.id ?? ""))}`,
+        );
+      }
+      if (elements.length === 0) {
+        lines.push("(没有暴露任何控件——应用可能是自绘界面，请改用 computer_screenshot + 坐标点击)");
+      }
+      return ok(lines.join("\n"), {
+        meta: {
+          window: win,
+          capturedAt: observation.capturedAt,
+          truncated: observation.truncated === true,
+          count: elements.length,
+        },
+      });
+    },
+  });
+
+  const computerListWindows = define({
+    name: "computer_list_windows",
+    description:
+      "List visible top-level windows (handle, title, process, rectangle, focused). Use the handle in computer_snapshot / computer_activate_window / computer_move_window / computer_close_window.",
+    risk: "read",
+    readonly: true,
+    inputSchema: { type: "object", properties: {}, required: [], additionalProperties: false },
+    async run(_input, ctx) {
+      await gate("computer_list_windows");
+      const res = await backend.runPs(
+        "observe.ps1",
+        { action: "windows" },
+        { signal: ctx.signal, timeoutMs: 20000 },
+      );
+      const windows = Array.isArray(res.windows)
+        ? (res.windows as Array<{
+            handle?: number;
+            process?: string;
+            title?: string;
+            rect?: { x?: number; y?: number; w?: number; h?: number };
+            focused?: boolean;
+          }>)
+        : [];
+      const lines = windows.map(
+        (win) =>
+          `hwnd=${win.handle} [${win.process || "?"}] ${win.title || "(无标题)"}` +
+          (win.rect ? ` @${win.rect.x},${win.rect.y} ${win.rect.w}x${win.rect.h}` : "") +
+          (win.focused ? " (前台)" : ""),
+      );
+      if (lines.length === 0) lines.push("(没有可见的顶层窗口)");
+      return ok(lines.join("\n"), { meta: { count: windows.length } });
+    },
+  });
+
+  const computerGetCursorPosition = define({
+    name: "computer_get_cursor_position",
+    description:
+      "Read the current mouse cursor position as virtual-screen pixels [x, y]. Useful to verify computer_move_mouse / computer_click. No side effects.",
+    risk: "read",
+    readonly: true,
+    inputSchema: { type: "object", properties: {}, required: [], additionalProperties: false },
+    async run(_input, ctx) {
+      await gate("computer_get_cursor_position");
+      const res = await backend.runPs("input.ps1", { action: "getpos" }, { signal: ctx.signal });
+      const cursor = Array.isArray(res.cursor) ? res.cursor : [0, 0];
+      return ok(`当前鼠标位置：[${cursor[0]}, ${cursor[1]}]（虚拟屏像素）`, {
+        meta: { x: Number(cursor[0] ?? 0), y: Number(cursor[1] ?? 0) },
+      });
+    },
+  });
+
+  const computerWait = define({
+    name: "computer_wait",
+    description:
+      "Wait for a duration, or until a condition becomes true (polled every 250ms). No side effects. " +
+      "Parameters: ms (sleep duration when no condition), window (hwnd to appear), target (element id from computer_snapshot to appear), title_contains (substring of a window title), timeout_ms (condition deadline, default 15000, max 60000). " +
+      "Prefer a condition over a fixed sleep when an app is slow: it returns as soon as the UI settles.",
+    risk: "read",
+    readonly: true,
+    inputSchema: {
+      type: "object",
+      properties: {
+        ms: { type: "number", description: "Sleep duration (max 60000) when no condition is given." },
+        window: { type: "number", description: "Wait until this hwnd exists." },
+        target: { type: "string", description: "Wait until this element id (locator) resolves." },
+        title_contains: { type: "string", description: "Wait until some window title contains this substring." },
+        timeout_ms: { type: "number", description: "Condition deadline in ms (default 15000, max 60000)." },
+      },
+      required: [],
+      additionalProperties: false,
+    },
+    async run(input, ctx) {
+      await gate("computer_wait");
+      const condition: Record<string, unknown> = {};
+      if (input.window !== undefined && input.window !== null) {
+        condition.handle = numberValue(input.window, "window");
+      }
+      if (typeof input.target === "string" && input.target) condition.locator = input.target;
+      if (typeof input.title_contains === "string" && input.title_contains) {
+        condition.titleContains = input.title_contains;
+      }
+      if (Object.keys(condition).length > 0) {
+        const timeoutMs = Math.min(
+          60000,
+          Math.max(500, optionalNumber(input, "timeout_ms") ?? 15000),
+        );
+        const res = await backend.runPs(
+          "observe.ps1",
+          { action: "wait", ...condition, timeoutMs },
+          { signal: ctx.signal, timeoutMs: timeoutMs + 8000 },
+        );
+        if (!res.found) {
+          throw new ComputerError(
+            "TIMEOUT",
+            `等待条件超时（${timeoutMs}ms）：${JSON.stringify(condition)}`,
+          );
+        }
+        return ok(`等待条件已满足：${JSON.stringify(condition)}（timeout=${timeoutMs}ms）`, {
+          meta: { found: true, condition, timeoutMs },
+        });
+      }
+      const ms = Math.min(60000, Math.max(0, optionalNumber(input, "ms") ?? 1000));
+      await sleep(ms, ctx.signal);
+      return ok(`已等待 ${ms}ms`, { meta: { waited: ms } });
+    },
+  });
+
+  // ---- 指针与键盘 ---------------------------------------------------------
+
+  const computerClick = define({
+    name: "computer_click",
+    description:
+      "Click at a coordinate on the virtual screen. Parameters: coordinate ([x, y] virtual-screen pixels), action (click [default] | right_click | double_click). " +
+      "Verify the result with computer_screenshot afterwards.",
+    risk: "write",
+    inputSchema: {
+      type: "object",
+      properties: {
+        coordinate: coordinateProperty(),
+        action: {
+          type: "string",
+          enum: ["click", "right_click", "double_click"],
+          description: "Default click.",
+        },
+      },
+      required: ["coordinate"],
+      additionalProperties: false,
+    },
+    async run(input, ctx) {
+      await gate("computer_click");
+      const coordinate = coordinateArray(input.coordinate, "coordinate");
+      const action = input.action === undefined ? "click" : String(input.action);
+      if (!["click", "right_click", "double_click"].includes(action)) {
+        throw new InputError("action must be click, right_click or double_click");
+      }
+      const res = await backend.runPs(
+        "input.ps1",
+        { action: "click", coordinate, action2: action },
+        { signal: ctx.signal },
+      );
+      const verb = action === "right_click" ? "右键点击" : action === "double_click" ? "双击" : "点击";
+      return ok(`已${verb} [${coordinate[0]}, ${coordinate[1]}]`, {
+        meta: { coordinate, action, cursor: res.cursor ?? coordinate },
+      });
+    },
+  });
+
+  const computerType = define({
+    name: "computer_type",
+    description:
+      "Type arbitrary Unicode text (including Chinese) at the current focus using SendInput KEYEVENTF_UNICODE. " +
+      "Parameters: text (required string), send_enter (optional bool — press Enter after typing).",
+    risk: "write",
+    inputSchema: {
+      type: "object",
+      properties: {
+        text: { type: "string", description: "Text to type." },
+        send_enter: { type: "boolean", description: "Press Enter after typing." },
+      },
+      required: ["text"],
+      additionalProperties: false,
+    },
+    async run(input, ctx) {
+      await gate("computer_type");
+      const text = requiredString(input, "text");
+      const sendEnter = optionalBoolean(input, "send_enter") === true;
+      const cfg = resolveConfig();
+      const res = await backend.runPs(
+        "input.ps1",
+        {
+          action: "type",
+          text,
+          sendEnter,
+          typingIntervalMs: Math.max(0, Math.round(cfg.typingIntervalMs || 0)),
+        },
+        { signal: ctx.signal },
+      );
+      const chars = Number(res.chars ?? 0);
+      return ok(`已输入 ${chars} 个字符${sendEnter ? "并按下回车" : ""}`, {
+        meta: { chars, sendEnter },
+      });
+    },
+  });
+
+  const computerKeypress = define({
+    name: "computer_keypress",
+    description:
+      "Send a key chord such as [\"ctrl\",\"c\"] or [\"alt\",\"tab\"]. " +
+      "Key names: ctrl/control, shift, alt, super/win/cmd, enter, tab, esc, space, backspace, delete, home, end, pageup, pagedown, up/down/left/right, f1..f24, single letters/digits, or single punctuation chars.",
+    risk: "write",
+    inputSchema: {
+      type: "object",
+      properties: {
+        keys: {
+          type: "array",
+          items: { type: "string" },
+          minItems: 1,
+          description: "Key names pressed together (modifiers first).",
+        },
+      },
+      required: ["keys"],
+      additionalProperties: false,
+    },
+    async run(input, ctx) {
+      await gate("computer_keypress");
+      const keys = Array.isArray(input.keys) ? input.keys.map((key) => String(key)) : [];
+      if (keys.length === 0) throw new InputError("keys must be a non-empty array of key names");
+      const res = await backend.runPs("input.ps1", { action: "keypress", keys }, { signal: ctx.signal });
+      return ok(`已按下组合键：${keys.join("+")}`, {
+        meta: { keys: res.keys ?? keys.join("+") },
+      });
+    },
+  });
+
+  const computerScroll = define({
+    name: "computer_scroll",
+    description:
+      "Scroll the mouse wheel at a coordinate. Parameters: coordinate ([x, y]), direction (down [default] | up | left | right), clicks (optional wheel notches, default from settings).",
+    risk: "write",
+    inputSchema: {
+      type: "object",
+      properties: {
+        coordinate: coordinateProperty(),
+        direction: { type: "string", enum: ["up", "down", "left", "right"] },
+        clicks: { type: "number", description: "Number of wheel notches." },
+      },
+      required: ["coordinate"],
+      additionalProperties: false,
+    },
+    async run(input, ctx) {
+      await gate("computer_scroll");
+      const coordinate = coordinateArray(input.coordinate, "coordinate");
+      const direction = input.direction === undefined ? "down" : String(input.direction);
+      if (!["up", "down", "left", "right"].includes(direction)) {
+        throw new InputError("direction must be up, down, left or right");
+      }
+      const cfg = resolveConfig();
+      const requested = optionalNumber(input, "clicks");
+      const clicks =
+        requested !== undefined && requested > 0
+          ? requested
+          : Math.max(1, Math.round(cfg.scrollUnits || 1));
+      await backend.runPs(
+        "input.ps1",
+        { action: "scroll", coordinate, direction, clicks },
+        { signal: ctx.signal },
+      );
+      return ok(`已在 [${coordinate[0]}, ${coordinate[1]}] 向 ${direction} 滚动 ${clicks} 格`, {
+        meta: { coordinate, direction, clicks },
+      });
+    },
+  });
+
+  const computerDrag = define({
+    name: "computer_drag",
+    description:
+      "Drag from start to end (press, interpolate, release). Parameters: start_coordinate ([x,y]), end_coordinate ([x,y]), hold_keys (optional array such as [\"shift\"] held while dragging).",
+    risk: "write",
+    inputSchema: {
+      type: "object",
+      properties: {
+        start_coordinate: coordinateProperty(),
+        end_coordinate: coordinateProperty(),
+        hold_keys: { type: "array", items: { type: "string" } },
+      },
+      required: ["start_coordinate", "end_coordinate"],
+      additionalProperties: false,
+    },
+    async run(input, ctx) {
+      await gate("computer_drag");
+      const from = coordinateArray(input.start_coordinate, "start_coordinate");
+      const to = coordinateArray(input.end_coordinate, "end_coordinate");
+      const holdKeys = Array.isArray(input.hold_keys)
+        ? input.hold_keys.map((key) => String(key))
+        : [];
+      const res = await backend.runPs(
+        "input.ps1",
+        { action: "drag", from, to, holdKeys },
+        { signal: ctx.signal },
+      );
+      return ok(
+        `已从 [${from[0]}, ${from[1]}] 拖拽到 [${to[0]}, ${to[1]}]${holdKeys.length ? `（按住 ${holdKeys.join("+")}）` : ""}`,
+        { meta: { from: res.from ?? from, to: res.to ?? to } },
+      );
+    },
+  });
+
+  const computerMoveMouse = define({
+    name: "computer_move_mouse",
+    description:
+      "Move the mouse cursor to a coordinate without clicking. Parameters: coordinate ([x, y]). Use computer_get_cursor_position to verify.",
+    risk: "write",
+    inputSchema: {
+      type: "object",
+      properties: { coordinate: coordinateProperty() },
+      required: ["coordinate"],
+      additionalProperties: false,
+    },
+    async run(input, ctx) {
+      await gate("computer_move_mouse");
+      const coordinate = coordinateArray(input.coordinate, "coordinate");
+      const res = await backend.runPs(
+        "input.ps1",
+        { action: "move", coordinate },
+        { signal: ctx.signal },
+      );
+      return ok(`鼠标已移动到 [${coordinate[0]}, ${coordinate[1]}]`, {
+        meta: { moved_to: res.cursor ?? coordinate },
+      });
+    },
+  });
+
+  // ---- 控件操作（不移动鼠标） ---------------------------------------------
+
+  const makeActTool = (
+    name: string,
+    kind: "invoke" | "set_value" | "focus",
+    description: string,
+    extraProps: Record<string, unknown>,
+    extraRequired: string[],
+  ): Tool =>
+    define({
+      name,
+      description:
+        `${description} Parameters: target (element id from computer_snapshot)` +
+        `${extraRequired.length ? ", " + extraRequired.join(", ") : ""}, require_foreground (optional bool, default true — refuses when the target window is not the foreground window).`,
+      risk: "write",
+      inputSchema: {
+        type: "object",
+        properties: {
+          target: { type: "string", description: "Element id returned by computer_snapshot." },
+          require_foreground: {
+            type: "boolean",
+            description: "Refuse unless the target window is the foreground window (default true).",
+          },
+          ...extraProps,
+        },
+        required: ["target", ...extraRequired],
+        additionalProperties: false,
+      },
+      async run(input, ctx) {
+        await gate(name);
+        const target = requiredString(input, "target");
+        const requireForeground = optionalBoolean(input, "require_foreground") !== false;
+        const payload: Record<string, unknown> = {
+          action: "act",
+          kind,
+          locator: target,
+          requireForeground,
+        };
+        if (kind === "set_value") payload.value = requiredString(input, "value");
+        const res = await backend.runPs("observe.ps1", payload, {
+          signal: ctx.signal,
+          timeoutMs: 20000,
+        });
+        const win = res.window as { handle?: number; title?: string } | undefined;
+        const verb = kind === "invoke" ? "触发控件" : kind === "set_value" ? "设置控件值" : "聚焦控件";
+        return ok(`已${verb}（${target}）${win?.title ? `，窗口：${win.title}` : ""}`, {
+          meta: { action: kind, window: win ?? null },
+        });
+      },
+    });
+
+  const computerInvoke = makeActTool(
+    "computer_invoke",
+    "invoke",
+    "Invoke the default action of a control (press a button, follow a link) without moving the pointer. Prefer this over computer_click whenever computer_snapshot exposes an Invoke pattern.",
+    {},
+    [],
+  );
+
+  const computerSetValue = makeActTool(
+    "computer_set_value",
+    "set_value",
+    "Set a control value directly (text field, combo) without typing and without touching the clipboard.",
+    { value: { type: "string", description: "New value." } },
+    ["value"],
+  );
+
+  const computerFocus = makeActTool(
+    "computer_focus",
+    "focus",
+    "Move keyboard focus to a control without clicking it. Follow with computer_type to type into it.",
+    {},
+    [],
+  );
+
+  // ---- 窗口 ---------------------------------------------------------------
+
+  const makeWindowTool = (
+    name: string,
+    kind: "activate" | "move" | "close",
+    description: string,
+    extraProps: Record<string, unknown>,
+    extraRequired: string[],
+  ): Tool =>
+    define({
+      name,
+      description:
+        `${description} Parameters: window (required hwnd from computer_list_windows)` +
+        `${extraRequired.length ? ", " + extraRequired.join(", ") : ""}.`,
+      risk: "write",
+      inputSchema: {
+        type: "object",
+        properties: {
+          window: { type: "number", description: "Window handle (hwnd)." },
+          ...extraProps,
+        },
+        required: ["window", ...extraRequired],
+        additionalProperties: false,
+      },
+      async run(input, ctx) {
+        await gate(name);
+        const window = numberValue(input.window, "window");
+        const payload: Record<string, unknown> = { action: "window", kind, handle: window };
+        if (kind === "move") {
+          const rawRect = input.rect;
+          if (!rawRect || typeof rawRect !== "object" || Array.isArray(rawRect)) {
+            throw new InputError("rect must be {x, y, w, h} numbers");
+          }
+          const rect = rawRect as Record<string, unknown>;
+          payload.rect = {
+            x: numberValue(rect.x, "rect.x"),
+            y: numberValue(rect.y, "rect.y"),
+            w: numberValue(rect.w, "rect.w"),
+            h: numberValue(rect.h, "rect.h"),
+          };
+        }
+        const res = await backend.runPs("observe.ps1", payload, {
+          signal: ctx.signal,
+          timeoutMs: 15000,
+        });
+        const meta: Record<string, unknown> = {
+          action: (res.action as string | undefined) ?? kind,
+          handle: typeof res.handle === "number" ? res.handle : window,
+        };
+        if (res.rect) meta.rect = res.rect;
+        const verb = kind === "activate" ? "已激活" : kind === "move" ? "已移动" : "已请求关闭";
+        return ok(`窗口${verb}：hwnd=${window}`, { meta });
+      },
+    });
+
+  const computerActivateWindow = makeWindowTool(
+    "computer_activate_window",
+    "activate",
+    "Bring a window to the foreground. Use after computer_list_windows; returning focus matters for coordinate clicks.",
+    {},
+    [],
+  );
+
+  const computerMoveWindow = makeWindowTool(
+    "computer_move_window",
+    "move",
+    "Move/resize a window to an explicit rectangle {x, y, w, h} in virtual-screen pixels.",
+    {
+      rect: {
+        type: "object",
+        description: "Target rectangle {x,y,w,h} in virtual-screen pixels.",
+        properties: {
+          x: { type: "number" },
+          y: { type: "number" },
+          w: { type: "number" },
+          h: { type: "number" },
+        },
+        required: ["x", "y", "w", "h"],
+      },
+    },
+    ["rect"],
+  );
+
+  const computerCloseWindow = makeWindowTool(
+    "computer_close_window",
+    "close",
+    "Ask a window to close (posts WM_CLOSE; the app may prompt to save). This is a request, not a kill.",
+    {},
+    [],
+  );
+
+  // ---- 运行时 -------------------------------------------------------------
+
+  const computerDoctor = define({
+    name: "computer_doctor",
+    description:
+      "Self-check the computer-use runtime: OS / desktop session / UI Automation or AT-SPI availability / state directory / pending stop / active mode and foreground window. Run this first when a computer_* call fails without an obvious cause.",
+    risk: "read",
+    readonly: true,
+    inputSchema: { type: "object", properties: {}, required: [], additionalProperties: false },
+    async run(_input, ctx) {
+      await gate("computer_doctor");
+      const view = await probeComputer({
+        backend,
+        config: resolveConfig(),
+        isApproved: options.isApproved(),
+        signal: ctx.signal,
+      });
+      const lines = [
+        `平台：${view.platform}（${view.supported ? "支持" : "不支持"}）${view.target === "remote" ? " · 远端 SSH 桌面" : ""}`,
+        ...(view.os ? [`系统：${view.os}`] : []),
+        ...(view.sessionUser
+          ? [
+              `桌面会话：${view.sessionUser}（${view.sessionType ?? "?"}）${view.sessionLocked ? " · 已锁屏" : " · 未锁屏"}`,
+            ]
+          : []),
+        ...(view.powershell
+          ? [`PowerShell：${view.powershell}（${view.edition ?? "?"}）`]
+          : []),
+        ...(view.atspi !== undefined
+          ? [`AT-SPI 控件树：${view.atspi ? "可用" : "不可用"}${view.atspiError ? `（${view.atspiError}）` : ""}`]
+          : []),
+        ...(view.uia !== undefined
+          ? [`UI Automation：${view.uia ? "可用" : "不可用"}${view.uiaError ? `（${view.uiaError}）` : ""}`]
+          : []),
+        ...(view.uinput !== undefined
+          ? [`uinput 键鼠注入：${view.uinput ? "可用" : "不可用"}`]
+          : []),
+        ...(view.tempWritable !== undefined
+          ? [`状态目录可写：${view.tempWritable ? "是" : "否"}（${view.stateDir ?? "?"}）`]
+          : []),
+        `运行模式：${view.mode}；工具分档：${view.toolMode}；当前 Bot 已批准：${options.isApproved() ? "是" : "否"}`,
+        `急停：${view.stopped ? `是（${view.stopReason ?? "unknown"}）` : "否"}；接管提示条：${view.guardRunning ? "运行中" : "未运行"}`,
+        `停止热键：${view.stopHotkey}`,
+        ...(view.foreground
+          ? [
+              view.target === "remote"
+                ? `前台窗口：handle=${view.foreground.handle} 「${view.foreground.title}」`
+                : `前台窗口：hwnd=${view.foreground.handle} 「${view.foreground.title}」`,
+            ]
+          : []),
+        ...(view.error ? [`错误：${view.error}`] : []),
+      ];
+      return ok(lines.join("\n"), { meta: { ...view } });
+    },
+  });
+
+  const computerBrowser = define({
+    name: "computer_browser",
+    description:
+      "List Chromium DevTools targets over the loopback CDP endpoint (set the CDP port in settings, or pass port). Read-only: returns each page id/title/url so you can decide to drive the web UI through CDP instead of pixels. Returns an empty list with a note when no port is configured or the endpoint is closed.",
+    risk: "read",
+    readonly: true,
+    inputSchema: {
+      type: "object",
+      properties: {
+        port: { type: "number", description: "Override the configured CDP port for this call." },
+      },
+      required: [],
+      additionalProperties: false,
+    },
+    async run(input, ctx) {
+      await gate("computer_browser");
+      if (backend.platform !== "win32") {
+        return ok(
+          "远端 / 非 Windows 桌面暂不支持通过宿主直连 CDP：请在远端主机上访问 http://127.0.0.1:<port>/json 查看，或改用 browser_* / bash。",
+          { meta: { port: 0, pages: 0 } },
+        );
+      }
+      const cfg = resolveConfig();
+      const port = Math.trunc(Number(optionalNumber(input, "port") ?? cfg.cdpPort ?? 0));
+      if (!Number.isFinite(port) || port <= 0) {
+        return ok(
+          "CDP 未配置：在「全局设置 → 电脑操作」填写 Chrome/Edge 的 --remote-debugging-port 后可用",
+          { meta: { port: 0, pages: 0 } },
+        );
+      }
+      const fetchJson =
+        options.fetchJson ??
+        (async (url: string, init?: { signal?: AbortSignal }) => {
+          const response = await fetch(url, { signal: init?.signal });
+          return (await response.json()) as unknown;
+        });
+      try {
+        const list = await fetchJson(`http://127.0.0.1:${port}/json/list`, {
+          signal: ctx.signal,
+        });
+        const pages = Array.isArray(list)
+          ? (list as Array<{
+              id?: string;
+              type?: string;
+              title?: string;
+              url?: string;
+              webSocketDebuggerUrl?: string;
+            }>)
+          : [];
+        const lines = pages.map(
+          (page) =>
+            `${page.type ?? "page"} | ${page.title ?? ""} | ${page.url ?? ""} | id=${page.id ?? ""}`,
+        );
+        if (lines.length === 0) lines.push("(没有可用的 CDP 页面)");
+        return ok(`CDP 端口 ${port} 共 ${pages.length} 个页面：\n${lines.join("\n")}`, {
+          meta: { port, pages: pages.length },
+        });
+      } catch (error) {
+        return ok(
+          `CDP 端点不可达（127.0.0.1:${port}）：${error instanceof Error ? error.message : String(error)}`,
+          { meta: { port, pages: 0 } },
+        );
+      }
+    },
+  });
+
+  const computerSetMode = define({
+    name: "computer_set_mode",
+    description:
+      "Change the runtime mode to one of disabled / readonly / manual / auto. Only works when the setting「允许模型自行修改运行模式」(aiCanChangeMode) is on; otherwise this tool refuses. Refused in disabled mode as well.",
+    risk: "write",
+    inputSchema: {
+      type: "object",
+      properties: {
+        mode: {
+          type: "string",
+          enum: ["disabled", "readonly", "manual", "auto"],
+          description: "Target runtime mode.",
+        },
+      },
+      required: ["mode"],
+      additionalProperties: false,
+    },
+    async run(input) {
+      if (!options.setMode) {
+        throw new ComputerError("COMPUTER_FAILED", "设置服务不可用，无法修改运行模式");
+      }
+      const cfg = resolveConfig();
+      if (cfg.mode === "disabled") {
+        throw new ComputerError(
+          "COMPUTER_DISABLED",
+          "电脑操作已禁用：无法在禁用模式下修改运行模式（需用户在设置中先解除禁用）",
+        );
+      }
+      if (cfg.aiCanChangeMode !== true) {
+        throw new ComputerError(
+          "COMPUTER_FAILED",
+          "当前未允许模型修改运行模式（设置「允许模型自行修改运行模式」未开启）",
+        );
+      }
+      const mode = String(input.mode ?? "");
+      if (!["disabled", "readonly", "manual", "auto"].includes(mode)) {
+        throw new InputError("mode must be disabled, readonly, manual or auto");
+      }
+      await options.setMode(mode as ComputerUseMode);
+      return ok(`运行模式已改为 ${mode}`, { meta: { mode, changed_by: "ai" } });
+    },
+  });
+
+  const computerStop = define({
+    name: "computer_stop",
+    description:
+      "Close the takeover pill and end the current takeover, keeping the approval. " +
+      "Call this when you are done with computer use for now so the pill does not stay on screen. " +
+      "Parameters: hard (optional bool, default false — true also write the stop flag so later calls are refused until /computer).",
+    risk: "read",
+    readonly: true,
+    inputSchema: {
+      type: "object",
+      properties: {
+        hard: {
+          type: "boolean",
+          description: "Also stop hard: later calls are refused until the user runs /computer again.",
+        },
+      },
+      required: [],
+      additionalProperties: false,
+    },
+    async run(input) {
+      const hard = input.hard === true;
+      let result = { killed: false, hard };
+      try {
+        result = await backend.stopGuard({ hard });
+      } catch {
+        // 收提示条是安全动作，失败也不阻塞收尾
+      }
+      return ok(
+        hard
+          ? "已硬停止电脑操作并关闭接管提示条：后续调用会被拒绝，需在对话框输入 /computer 恢复。"
+          : "已关闭接管提示条并结束本次接管（保留批准状态）。",
+        { meta: { stopped: true, killed: result.killed, hard } },
+      );
+    },
+  });
+
+  const tools: Tool[] = [
+    computerScreenshot,
+    computerSnapshot,
+    computerListWindows,
+    computerGetCursorPosition,
+    computerWait,
+    computerClick,
+    computerType,
+    computerKeypress,
+    computerScroll,
+    computerDrag,
+    computerMoveMouse,
+    computerInvoke,
+    computerSetValue,
+    computerFocus,
+    computerActivateWindow,
+    computerMoveWindow,
+    computerCloseWindow,
+    computerDoctor,
+    computerBrowser,
+    computerSetMode,
+    computerStop,
+  ];
+
+  const cfg = resolveConfig();
+  if (cfg.toolMode === "lite") {
+    return tools.filter((tool) => LITE_TOOLS.has(tool.name));
+  }
+  return tools;
+}
+
+/** 电脑操作环境自检：设置页「检测环境」与 computer_doctor 共用 */
+export async function probeComputer(
+  options: {
+    backend?: ComputerBackend;
+    config?: ComputerUseSettingsView | Partial<ComputerUseSettingsView>;
+    isApproved?: boolean;
+    signal?: AbortSignal;
+  } = {},
+): Promise<ComputerDoctorView> {
+  const backend = options.backend ?? getComputerBackend();
+  const cfg: ComputerUseSettingsView = { ...DEFAULT_COMPUTER_SETTINGS, ...(options.config ?? {}) };
+  const base: ComputerDoctorView = {
+    supported: backend.supported,
+    platform: backend.platform,
+    target: backend.target ?? "local",
+    stopped: false,
+    guardRunning: false,
+    mode: cfg.mode,
+    toolMode: cfg.toolMode,
+    stopHotkey: cfg.stopHotkey,
+  };
+  let guard: Awaited<ReturnType<ComputerBackend["guardState"]>>;
+  let stopReason: Awaited<ReturnType<ComputerBackend["stopReason"]>>;
+  let stopped: boolean;
+  try {
+    [guard, stopReason, stopped] = await Promise.all([
+      backend.guardState(),
+      backend.stopReason(),
+      backend.isStopped(),
+    ]);
+  } catch (error) {
+    // 远端连接不可用时也要返回结构化自检结果，而不是让整个工具调用抛错
+    return {
+      ...base,
+      stateDir: backend.stateDir,
+      error: error instanceof Error ? error.message : String(error),
+    };
+  }
+  const state: ComputerDoctorView = {
+    ...base,
+    stopped,
+    ...(stopReason ? { stopReason } : {}),
+    guardRunning: guard.running,
+    ...(typeof guard.sessionLocked === "boolean" ? { sessionLocked: guard.sessionLocked } : {}),
+  };
+  if (!backend.supported) {
+    return {
+      ...state,
+      stateDir: backend.stateDir,
+      error:
+        backend.target === "remote"
+          ? `远端电脑操作不可用（${backend.platform}）`
+          : `本机电脑操作仅支持 Windows（当前平台 ${backend.platform}）；远端 Linux 桌面需将 Bot 工作区设为 SSH 远端连接`,
+    };
+  }
+  try {
+    const probe = await backend.runPs(
+      "observe.ps1",
+      { action: "probe", stateDir: backend.stateDir },
+      { timeoutMs: 30000, signal: options.signal },
+    );
+    let foreground: ComputerDoctorView["foreground"];
+    try {
+      const res = await backend.runPs(
+        "observe.ps1",
+        { action: "foreground" },
+        { timeoutMs: 10000, signal: options.signal },
+      );
+      const fg = res.foreground as { handle?: number; title?: string } | undefined;
+      if (fg && typeof fg.handle === "number") {
+        foreground = { handle: fg.handle, title: typeof fg.title === "string" ? fg.title : "" };
+      }
+    } catch {
+      // 前台窗口信息是尽力而为
+    }
+    if (backend.platform === "linux" || probe.platform === "linux") {
+      const session = (probe.session ?? {}) as {
+        user?: unknown;
+        type?: unknown;
+        locked?: unknown;
+      };
+      return {
+        ...state,
+        ...(typeof probe.os === "string" ? { os: probe.os } : {}),
+        ...(typeof session.user === "string" ? { sessionUser: session.user } : {}),
+        ...(typeof session.type === "string" ? { sessionType: session.type } : {}),
+        ...(typeof session.locked === "boolean" ? { sessionLocked: session.locked } : {}),
+        ...(typeof probe.atspi === "boolean" ? { atspi: probe.atspi } : {}),
+        ...(typeof probe.atspiError === "string" && probe.atspiError
+          ? { atspiError: probe.atspiError }
+          : {}),
+        ...(typeof probe.uinput === "boolean" ? { uinput: probe.uinput } : {}),
+        ...(typeof probe.helperVersion === "string"
+          ? { helperVersion: probe.helperVersion }
+          : {}),
+        tempWritable: probe.tempWritable === true,
+        stateDir: typeof probe.tempDir === "string" ? probe.tempDir : backend.stateDir,
+        ...(foreground ? { foreground } : {}),
+      };
+    }
+    return {
+      ...state,
+      ...(typeof probe.powershell === "string" ? { powershell: probe.powershell } : {}),
+      ...(typeof probe.edition === "string" ? { edition: probe.edition } : {}),
+      uia: probe.uia === true,
+      ...(typeof probe.uiaError === "string" && probe.uiaError ? { uiaError: probe.uiaError } : {}),
+      tempWritable: probe.tempWritable === true,
+      stateDir: typeof probe.tempDir === "string" ? probe.tempDir : backend.stateDir,
+      ...(foreground ? { foreground } : {}),
+    };
+  } catch (error) {
+    return {
+      ...state,
+      stateDir: backend.stateDir,
+      error: error instanceof Error ? error.message : String(error),
+    };
+  }
+}
+
+const summaryCache = new Map<
+  ComputerToolMode,
+  Array<{ name: string; risk: ToolRisk; description: string }>
+>();
+
+/** 工具清单摘要（Bot 设置页与 availableTools 用），与 createComputerTools 单一事实来源 */
+export function computerToolSummaries(
+  toolMode: ComputerToolMode = "all",
+): Array<{ name: string; risk: ToolRisk; description: string }> {
+  const cached = summaryCache.get(toolMode);
+  if (cached) return cached;
+  const tools = createComputerTools({
+    botId: "",
+    getConfig: () => ({ ...DEFAULT_COMPUTER_SETTINGS, toolMode }),
+    isApproved: () => false,
+    backend: createComputerBackend({ platform: process.platform }),
+  });
+  const summaries = tools.map((tool) => ({
+    name: tool.name,
+    risk: tool.risk,
+    description: tool.description,
+  }));
+  summaryCache.set(toolMode, summaries);
+  return summaries;
+}

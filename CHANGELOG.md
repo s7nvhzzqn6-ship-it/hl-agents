@@ -4,6 +4,7 @@
 
 ### 新增
 
+- 电脑操作：吸收 DeepSeek Harness「电脑操作」插件设计，新增 21 个 `computer_*` 工具——多屏截图（直接作为图片交给模型）、UI Automation / AT-SPI 控件树与控件级操作、SendInput / uinput 键鼠输入、窗口控制与条件等待；接管提示条 + 全局停止热键（默认 `Ctrl+Alt+Esc`）+ 急停标记；「全局设置 → 电脑操作」支持禁用 / 只读 / 手动批准 / 自动四种模式与工具分档，默认禁用，旧配置自动兼容；对话输入 `/computer` 按 Bot 批准、撤销或恢复急停；提供环境自检。本机 Bot 走 Windows PowerShell 实现；工作区为 SSH 远端的 Bot 会自动改为操作对应远端 Linux（GNOME Wayland / X11）桌面（`gnome-screenshot` / uinput / AT-SPI），无原生模块，详见 `docs/COMPUTER.md`。
 - 个人微信通道（微信官方 iLink / ClawBot）：在「全局设置 → 能力 → 个人微信」扫码把「微信ClawBot」会话绑到指定 Bot，手机私聊消息交给该 Bot 处理并回投回复。仅一对一私聊，凭证与游标 0600 存本机，不走第三方服务。
 - 远端工作区（SSH）：Bot 的工作区可新增「远端 · SSH」环境，指向远端服务器目录；工作目录、技能与编码执行手都在远端运行，本机只做界面和 SSH 桥接。
 - 全局设置新增「远端主机 (SSH)」：增删 / 测试连接，支持私钥、密码与 ssh-agent；密码与私钥以保管库 `vault://` 引用保存，明文不落盘、不回显。

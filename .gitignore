@@ -3,6 +3,7 @@
 .hl/config.yaml
 .hl/config.yml
 .hl/uploads/
+.hl/screenshots/
 .env.*
 !.env.example
 secrets/

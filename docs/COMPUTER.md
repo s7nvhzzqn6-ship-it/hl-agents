@@ -1,0 +1,175 @@
+# 电脑操作（computer_*）
+
+让 Bot 像人一样操作桌面：**看屏幕 → 定位目标 → 点击 / 输入 / 按键 / 滚动 / 拖拽 → 再截图验证**。
+实现吸收了 DeepSeek Harness 插件 `computer-user` 的设计（MIT，见 [THIRD_PARTY.md](THIRD_PARTY.md)），
+不依赖原生模块、不常驻 daemon、不调用外部服务，支持两种操作目标：
+
+- **本机 Windows 桌面**：走 Windows 自带的 PowerShell 5.1 + GDI + SendInput + UI Automation；
+- **远端 Linux 桌面**：当 Bot 的工作区设为「远端 · SSH」时，同一个 `computer_*` 工具组经该 SSH 连接操作远端 Linux 主机上的 GNOME（Wayland / X11）桌面——`gnome-screenshot` 截图、`/dev/uinput` 注入键鼠、AT-SPI 读取控件树、tkinter 显示接管提示条。
+
+> 本机（非 SSH 工作区）后端仍仅支持 **Windows**：macOS / Linux 宿主上的本机 Bot 会返回明确的 `COMPUTER_UNSUPPORTED` 错误（远端 Linux 桌面需把 Bot 工作区设为 SSH 远端连接）。设置页仍可查看配置。
+
+## 启用
+
+默认 **禁用**（不向模型注册任何 `computer_*` 工具，也不占用上下文）。到 **全局设置 → 电脑操作** 选择运行模式并保存，下一轮对话生效。
+
+| 模式 | 行为 |
+|---|---|
+| `disabled` | 不注册工具，聊天中完全不可见 |
+| `readonly` | 仅允许观测：截图、控件树、窗口列表、读光标、等待、自检、CDP 列表 |
+| `manual`（推荐） | 有副作用的操作需要先在对话输入 `/computer` 批准当前 Bot；观测工具默认可用（可再开启「观测也需要批准」） |
+| `auto` | 模型可直接调用全部工具，无需逐会话批准；仍受急停热键与提示条保护 |
+
+工具是否对某个 Bot 生效还受每 Bot 的 **工具开关** 控制（Bot 设置 → 工具 → 电脑操作）：
+
+- `enabledTools` 未被保存过（新 Bot）时，启用电脑操作后默认全部启用；
+- 旧 Bot 如果保存过显式工具白名单，需要到 Bot 设置里勾选 `computer_*`，或在电脑操作设置里保持禁用。
+
+## 使用闭环
+
+1. `computer_screenshot`：截取整个虚拟桌面（Windows 多屏；远端 Linux 为当前桌面），保存 PNG（本机 Windows 默认存到工作区 `.hl/screenshots/`，目录内自动写入 `.gitignore`，只保留最近 30 张；远端 SSH 工作区改写本机状态目录 `%TEMP%\hl-computer\remote\<连接id>\screenshots`），**同时把图片作为多模态输入随工具结果发给模型**（超过 7MB 时不内联，提示用 `scale` 缩小）。返回 `virtual_offset` 与前台窗口。远端工作区不支持 `path` 参数，截图只落在本机状态目录。
+2. 需要精确操作控件时用 `computer_snapshot`：Windows 读 UI Automation 控件树，远端 Linux 读 AT-SPI 控件树，每个元素带可重放 id；按名称找按钮 / 输入框优先它，而不是猜像素。
+3. `computer_invoke` / `computer_set_value` / `computer_focus` 按控件 id 操作，不移动鼠标；坐标方式则用 `computer_click` / `computer_type` / `computer_keypress` / `computer_scroll` / `computer_drag` / `computer_move_mouse`。
+4. 操作后重新截图或快照验证；`computer_wait` 支持等待窗口、元素 id、标题子串出现，优先条件等待而非固定 sleep。
+5. 结束后调用 `computer_stop` 收起接管提示条（`hard: true` 才会急停并拒绝后续调用）。
+
+坐标约定：Windows 上所有 `coordinate` 都是**相对多屏虚拟屏原点的物理像素**（DPI 感知），`computer_screenshot` 返回的 `virtual_offset` 就是虚拟屏原点，裁剪 `region` 时原点会跟着偏移。远端 Linux 单屏通常从 `(0, 0)` 开始，快照不返回元素坐标（模型应按截图坐标操作）。
+
+截图在模型开启「支持图片输入」时直接可见；纯文本模型收到的是「图片未发送」的降级提示，仍可依赖 `computer_snapshot` 的控件树完成操作。
+
+## 工具清单
+
+共 21 个；`toolMode=lite` 时仅注册下表标 ★ 的 10 个常用工具。
+
+| 工具 | 作用 | 类型 | lite |
+|---|---|---|---|
+| `computer_screenshot` | 截取虚拟桌面（支持 `region` / `scale` / `expected_window` 围栏），内联图片并返回前台窗口 | 只读 / 观测 | ★ |
+| `computer_snapshot` | 读取指定或前台窗口的 UIA / AT-SPI 控件树（`max_depth` / `max_nodes` 限额） | 只读 / 观测 | ★ |
+| `computer_list_windows` | 列出可见顶层窗口（句柄、标题、进程、矩形、是否前台） | 只读 / 观测 | |
+| `computer_get_cursor_position` | 读取鼠标坐标（远端 Linux 为最近一次记录的坐标） | 只读 / 观测 | ★ |
+| `computer_wait` | 固定等待或等待窗口 / 控件 / 标题出现 | 只读 | ★ |
+| `computer_click` | 按坐标点击、右键或双击 | 副作用 | ★ |
+| `computer_type` | 以 Unicode 方式输入任意文本（含中文），可顺带回车（远端 Linux 非 ASCII 文本走剪贴板） | 副作用 | ★ |
+| `computer_keypress` | 发送组合键（如 `["ctrl","c"]`、`["alt","tab"]`） | 副作用 | ★ |
+| `computer_scroll` | 在坐标处滚动滚轮 | 副作用 | ★ |
+| `computer_drag` | 从起点拖拽到终点，可按住修饰键 | 副作用 | |
+| `computer_move_mouse` | 移动鼠标到坐标 | 副作用 | |
+| `computer_invoke` | 触发控件默认动作（点按钮、打开链接） | 副作用 | |
+| `computer_set_value` | 直接设置控件值（不碰剪贴板） | 副作用 | |
+| `computer_focus` | 把键盘焦点移到控件 | 副作用 | |
+| `computer_activate_window` | 将窗口切到前台（远端 Linux 取决于 AT-SPI 窗口动作） | 副作用 | |
+| `computer_move_window` | 移动 / 缩放窗口到 `{x,y,w,h}`（远端 Linux Wayland 不支持） | 副作用 | |
+| `computer_close_window` | 发送 `WM_CLOSE` / AT-SPI 关闭动作（应用可能提示保存） | 副作用 | |
+| `computer_doctor` | 自检 PowerShell、UIA 或远端桌面会话 / AT-SPI / uinput、状态目录、急停、模式与前台窗口；急停后仍可调用 | 只读 / 观测 | |
+| `computer_browser` | 经本机 CDP 端口只读列出 Chromium 标签页（设置里填 `cdpPort`；仅本机 Windows） | 只读 / 观测 | |
+| `computer_set_mode` | 模型自行修改运行模式（仅当「允许模型自行修改运行模式」开启） | 副作用 | ★ |
+| `computer_stop` | 关闭接管提示条；`hard=true` 写入急停标记 | 只读、不受门禁限制 | ★ |
+
+控件 id 形如 `h=<hwnd>|r=<Role>|n=<Name>|i=<nth>|a=<autoId>`（短形式，脚本也接受 `hwnd=|role=|name=|nth=|auto=`）。每次动作都按当前控件树重新解析，界面变了就直接报错，**不会点到挪走后的旧位置**；`autoId` 优先级高于序号。`computer_invoke` 等默认要求目标窗口是前台（`require_foreground: false` 可关闭）。
+
+### 远端 Linux 桌面（SSH 工作区）
+
+当 Bot 工作区设为「远端 · SSH」时，运行时会自动为该 Bot 选择远端 Linux 后端（不会误操作宿主桌面）：
+
+- helper 以单文件 Python 上传到远端 `/tmp/hl-computer/hl-computer.py`，每次动作经 SSH exec 调用、不常驻；`/tmp` 被清理后会自动重新上传一次。
+- 远端隐藏状态目录为 `/tmp/hl-computer`：`stop.flag`（急停）、`guard.pid` / `guard.json`（提示条）、`cursor.json`（最近鼠标坐标，软件模拟的指针从 0,0 记忆位置）、`shots/`（临时截图，拉回宿主后立即删除）。宿主侧截图缓存位于状态目录 `remote/<connectionId>/screenshots`。
+- 远端需要已登录的活动图形会话（GNOME Wayland / X11，通过 `loginctl` 发现），以及：`gnome-screenshot`、`python3` + Pillow（PIL）、`xclip`（非 ASCII 文本输入）、`pyatspi`（控件树 / 控件操作，需开启桌面辅助功能）、可写的 `/dev/uinput`（键鼠注入；通常需要 root SSH 或在远端配置 udev 规则）。helper 以 root 运行时会用 `runuser` 切到桌面会话用户执行截图、AT-SPI 与提示条。
+- 远端桌面锁屏时，`computer_screenshot`、键鼠输入与窗口动作会被拒绝并提示先在远端解锁；`computer_doctor` 会报告锁屏状态。
+- Wayland 桌面没有通用全局停止热键：请点远端提示条上的「停止」按钮，或调用 `computer_stop`；提示条超时同样会急停。
+- `computer_move_window` 在远端不支持；`computer_snapshot` 不返回绝对坐标；`computer_browser` 不能从宿主直连远端 loopback CDP（需在远端查看或改用 `browser_*` / `bash`）。
+- 远端提示条是本机桌面会话里的 tkinter 置顶小窗；无交互桌面会话时可能无法显示，但门禁与急停标记仍然生效。
+
+## 接管提示条、急停与 /computer
+
+- **提示条**：任何有副作用的工具开始执行时，屏幕顶部出现置顶提示条（`HL Agents 正在操控你的电脑` / `请勿操作鼠标 · 按 Ctrl+Alt+Esc 停止`，文案与热键可改）。Windows 上提示条是独立 PowerShell/WPF 进程，键鼠后端忙时停止仍然有效；远端 Linux 上是远端桌面会话内的 tkinter 进程。
+- **停止热键**：默认 `Ctrl+Alt+Esc`（可在设置中改，如 `ctrl+alt+q`；仅本机 Windows 生效）。点提示条上的「停止」按钮在两端都生效。
+- **超时急停**：提示条到 `takeoverMinutes`（默认 30 分钟，0 表示不自动收起）自动关闭并急停。
+- **急停标记**：热键 / 按钮 / 超时 / 硬停止都会写入 `stop.flag`（本机 Windows 在 `%TEMP%\hl-computer`，远端 Linux 在远端 `/tmp/hl-computer`），之后除 `computer_doctor`、`computer_stop` 外的调用一律返回 `COMPUTER_STOPPED`，错误文案区分原因。
+- **`/computer` 命令**（按 Bot 粒度，输入即发，不进入对话 Turn）：
+  - 手动批准模式下第一次输入：批准当前 Bot（并清除遗留急停），后续轮次持续有效；
+  - 再次输入：撤销批准；
+  - 急停后且仍已批准时输入：**恢复**（清除急停标记，保留批准），不必先撤销再批准。
+  - 设置页也可直接点「清除急停」；批准状态仅存内存，重启 host 后需重新 `/computer`。
+- **`approveObserve`**：开启后，`manual` 模式下截图 / 控件树 / 窗口列表 / 读光标也需要先批准（适合「看一眼屏幕本身也敏感」的场景）。
+
+## 设置项（全局设置 → 电脑操作）
+
+| 字段 | 默认 | 说明 |
+|---|---|---|
+| `mode` | `disabled` | `disabled` / `readonly` / `manual` / `auto` |
+| `aiCanChangeMode` | `false` | 是否允许模型用 `computer_set_mode` 改模式（禁用模式下始终拒绝） |
+| `toolMode` | `all` | `all`（21 个）或 `lite`（10 个常用） |
+| `defaultScale` | `1` | 截图默认缩放 0.1–1 |
+| `typingIntervalMs` | `0` | 逐字输入间隔 0–500ms |
+| `scrollUnits` | `1` | 每次滚动的滚轮格数（1–20） |
+| `stopHotkey` | `ctrl+alt+esc` | 提示条停止热键（1–40 字符；仅 Windows 生效） |
+| `takeoverMinutes` | `30` | 提示条自动收起并急停的分钟数；0 = 不自动收起 |
+| `takeoverMessage` | `HL Agents 正在操控你的电脑` | 提示条标题（≤120 字） |
+| `approveObserve` | `false` | 手动批准模式下观测工具也要批准 |
+| `cdpPort` | `0` | Chromium 调试端口，供 `computer_browser` 使用；0 = 关闭（仅本机 Windows） |
+
+设置保存在 `~/.hl/web/settings.json` 的 `computer` 字段；旧配置缺少该字段时按默认值处理。`PATCH /api/settings` 的 `computer` 采用部分更新，未知字段或非法类型 / 范围返回 `422 INVALID_INPUT`。
+
+## 安全模型
+
+1. **默认禁用**：不启用就不会出现在任何模型的工具列表里。
+2. **模式门禁**：`disabled` 全拒；`readonly` 仅观测；`manual` 要求当前 Bot 已批准（`/computer`）；`auto` 自由调用。
+3. **急停优先**：`stop.flag` 存在时除自检与停止外全部拒绝；新批准会清标记。
+4. **不会点到旧位置**：控件 locator 每次重新解析；`computer_screenshot` 的 `expected_window` 校验前台窗口未变化。
+5. **路径边界**：本机截图只写入工作区（或状态目录兜底）并做路径越界检查、拒绝符号链接目标；远端截图只落在宿主状态目录。
+6. **观测可选审批**：`approveObserve` 把批准要求扩展到观测工具。
+7. **目标隔离**：本机 Bot 只操作宿主 Windows 桌面；只有工作区绑定远端 SSH 连接的 Bot 才经该连接操作远端 Linux 桌面，连接缺失或凭证失效会明确报错而不是回退到宿主桌面。
+8. **提示条是本地进程**：Windows 提示条不依赖宿主 UI；热键通过 `RegisterHotKey` 注册，按钮与热键在独立进程中处理。远端提示条由远端桌面会话内的独立 Python 进程负责。
+
+## 与内置浏览器（browser_*）的边界
+
+- `browser_*` 工具操作的是本项目共享浏览器（桌面端可见标签页 / 无头 Playwright 运行时），适合网页抓取、自动化与登录表单；
+- `computer_*` 工具操作的是**目标电脑的真实桌面**：任意桌面应用窗口、系统对话框、Electron/游戏/自绘界面。能用 `browser_*`、HTTP API、文件或命令完成的任务优先用它们（系统提示词也这样引导模型）。
+- `computer_browser` 只是可选的只读 CDP 列表（连接本机开启 `--remote-debugging-port` 的 Chrome/Edge），不驱动浏览器，也不支持远端 loopback。
+
+## API
+
+都需要正常认证（cookie）。`botId` 缺省为 `main`；目标后端按该 Bot 的工作区环境选择（远端 SSH 工作区 → 对应连接的远端 Linux 桌面）。
+
+| 方法与路径 | 说明 |
+|---|---|
+| `GET /api/computer/status?botId=` | 当前模式、目标平台与连接、该 Bot 是否已批准、急停与提示条状态、远端桌面锁屏状态 `sessionLocked` |
+| `POST /api/computer/command` `{ botId }` | `/computer`：批准 / 撤销 / 恢复，返回 `{ approved, resumed, message }` |
+| `POST /api/computer/clear-stop` `{ botId }` | 清除急停标记，返回最新状态 |
+| `POST /api/computer/doctor?botId=`（也支持 `GET`） | 环境自检：本机 Windows 的 PowerShell / UI Automation，或该 Bot 远端 Linux 桌面的会话 / AT-SPI / uinput / 工具可用性 |
+
+## 实现位置
+
+- `packages/harness/src/computer/tools.ts`：21 个工具定义、模式 / 批准 / 急停门禁、`probeComputer`、工具摘要。
+- `packages/harness/src/computer/backend.ts`：本机 Windows 后端（PowerShell 调用、提示条进程与停止、状态目录脚本缓存 UTF-8 BOM）。
+- `packages/harness/src/computer/remote-linux.ts`：远端 Linux 后端（复用 SSH 连接执行 helper、SFTP 上传、截图拉回本机缓存、急停 / 提示条 / 自检映射）。
+- `packages/harness/src/computer/linux-helper.ts`：内联的远端 Python helper（会话发现、gnome-screenshot、uinput、AT-SPI、tkinter 提示条、急停状态）。
+- `packages/harness/src/computer/state.ts`：本机急停标记、提示条 pid / 锁、锁定与清理。
+- `packages/harness/src/computer/scripts.ts`：内联的 `capture.ps1` / `input.ps1` / `observe.ps1` / `guard.ps1`（内联成字符串，桌面端 esbuild 打包与 Web 端直接运行都不需要额外资源文件）。
+- `packages/host/src/manager/computer-api.ts`：`/computer` 命令、状态、自检与 `computer_set_mode` 持久化（按 Bot 工作区选本机或远端后端）。
+- `packages/host/src/manager/runtime.ts`：运行时注入电脑操作工具、系统提示词与远端后端。
+- `packages/client/src/ui/global-settings/computer-section.tsx`：设置卡。
+
+本机运行期临时文件默认在 `%TEMP%\hl-computer`（可用 `HL_COMPUTER_STATE_DIR` 覆盖，测试隔离用）：`stop.flag`、`guard.pid`、`guard.json`、`guard.lock`、`scripts/*.ps1`；远端 SSH 工作区的本机缓存目录为 `%TEMP%\hl-computer\remote\<connectionId>`。提示条进程在停止后由 `stopGuard` 终止，不常驻。
+
+## 测试与验证
+
+- `tests/unit/computer-tools.test.ts`：门禁、急停、提示条参数、各工具参数与返回值、截图内联与 `expected_window`、lite 分档、平台不支持（使用假后端，不依赖桌面）。
+- `tests/unit/computer-settings.test.ts`：设置归一化、范围夹紧、旧配置兼容与持久化。
+- `tests/unit/host-computer-api.test.ts`：设置 PATCH 校验、`/api/computer/*` 接口、Bot 可选工具与 `/computer` 批准 / 恢复 / 撤销。
+- `tests/unit/computer-remote-linux.test.ts`：远端 Linux 后端的 helper 上传 / 丢失重传、截图拉回与内联、键鼠 / 控件树 / 提示条协议、急停恢复、自检字段与连接缺失报错。
+- `tests/e2e/computer-runtime.test.ts`：禁用不注入工具；启用后工具与提示词注入；未批准调用被拒并提示 `/computer`；lite 生效。
+
+本地验证命令：`pnpm check`、`pnpm check:web`，以及 `node --import ./scripts/workspace-ts-loader.mjs --test tests/unit/computer-*.test.ts tests/unit/host-computer-api.test.ts tests/e2e/computer-runtime.test.ts`。
+
+启用后可在对话里让 Bot 调用 `computer_doctor`，或到「全局设置 → 电脑操作」点「检测环境」，应显示 PowerShell 版本、`UI Automation：可用`、状态目录可写与当前前台窗口；远端工作区 Bot 的检测接口（`/api/computer/doctor?botId=` 或 `computer_doctor`）会显示远端系统、桌面会话与锁屏状态、`AT-SPI：可用`、`uinput：可用`与远端前台窗口。手动冒烟时不要直接验证点击类工具，可用 `computer_list_windows`、`computer_get_cursor_position`、`computer_screenshot` 与 `computer_snapshot`。
+
+## 已知限制
+
+- 本机后端仅 Windows（含 UIA 控件树、窗口移动 / 关闭）；macOS / Linux 宿主上的本机 Bot 暂不可用（远端 Linux 桌面需使用 SSH 远端工作区）。
+- 远端 Linux 后端依赖已登录的 GNOME Wayland / X11 桌面与上述外部工具（`gnome-screenshot`、Pillow、`xclip`、`pyatspi`、可写 `/dev/uinput`）；无图形会话、锁屏或缺少依赖时会返回明确错误。
+- 远端 Wayland 不支持全局停止热键与 `computer_move_window`；窗口激活 / 关闭依赖 AT-SPI 动作；`computer_snapshot` 不返回绝对坐标；`computer_browser` 仅支持本机 Windows loopback CDP。
+- 远端鼠标通过 uinput 相对移动并记录坐标，首次移动前会先推到左上角；多屏 / 非整数缩放布局下坐标可能与像素略有偏差，操作后请截图核对。
+- 控件树只覆盖暴露 UI Automation / AT-SPI 的应用；自绘界面请退回截图 + 坐标。
+- `computer_stop` 的热键 / 提示条按钮依赖 Windows 桌面会话，无交互桌面的服务环境可能无法显示提示条（动作本身仍受门禁与急停标记约束）；远端同理依赖桌面会话。
+- 未吸收 `computer-user` 的 `output_guard`（把伪工具调用文本打回）：本项目走标准 tool calling，未配置该过滤。

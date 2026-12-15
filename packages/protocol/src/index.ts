@@ -348,6 +348,13 @@ export const ERROR_LABELS: Record<string, string> = {
   VAULT_FORBIDDEN: "无权访问凭据",
   VAULT_HOST_FORBIDDEN: "目标主机未获授权",
   VAULT_NOT_FOUND: "凭据不存在",
+  // 电脑操作
+  COMPUTER_DISABLED: "电脑操作已禁用",
+  COMPUTER_READONLY: "电脑操作只读模式",
+  COMPUTER_APPROVAL_REQUIRED: "需要批准电脑操作",
+  COMPUTER_STOPPED: "电脑操作已急停",
+  COMPUTER_UNSUPPORTED: "当前平台不支持电脑操作",
+  COMPUTER_FAILED: "电脑操作失败",
 };
 
 /** 把错误码换成中文文案；未知码返回空串，让调用方保留原码便于排查。 */
@@ -902,6 +909,118 @@ export interface RemoteConnectionTestResult {
   shell?: string;
 }
 
+/** 电脑操作运行模式：disabled 不注册工具；readonly 仅观测；manual 需 /computer 批准；auto 自由调用 */
+export type ComputerUseMode = "disabled" | "readonly" | "manual" | "auto";
+
+/** 电脑操作工具分档：all 全部；lite 常用 */
+export type ComputerToolMode = "all" | "lite";
+
+/** 全局「电脑操作」设置（全局设置 → 电脑操作） */
+export interface ComputerUseSettingsView {
+  mode: ComputerUseMode;
+  /** 允许模型通过 computer_set_mode 自行修改运行模式 */
+  aiCanChangeMode: boolean;
+  /** 截图默认缩放 0.1..1（1 = 原始分辨率） */
+  defaultScale: number;
+  /** 逐字输入间隔（毫秒） */
+  typingIntervalMs: number;
+  /** 每次滚动滚轮格数 */
+  scrollUnits: number;
+  /** 接管提示条停止热键（仅 Windows 生效），如 ctrl+alt+esc */
+  stopHotkey: string;
+  /** 接管提示条多久后自动收起并急停（分钟，0 = 不自动收起） */
+  takeoverMinutes: number;
+  /** 接管提示条标题文案；空则用默认 */
+  takeoverMessage: string;
+  /** 手动批准模式下，观测工具（截图 / 控件树 / 窗口列表）也需要批准 */
+  approveObserve: boolean;
+  /** Chromium 远程调试端口，供 computer_browser 只读列出标签页（0 = 关闭） */
+  cdpPort: number;
+  /** 工具分档：all 全部 / lite 常用 */
+  toolMode: ComputerToolMode;
+}
+
+export const DEFAULT_COMPUTER_SETTINGS: ComputerUseSettingsView = {
+  mode: "disabled",
+  aiCanChangeMode: false,
+  defaultScale: 1,
+  typingIntervalMs: 0,
+  scrollUnits: 1,
+  stopHotkey: "ctrl+alt+esc",
+  takeoverMinutes: 30,
+  takeoverMessage: "HL Agents 正在操控你的电脑",
+  approveObserve: false,
+  cdpPort: 0,
+  toolMode: "all",
+};
+
+/** 电脑操作运行状态（按 Bot 查询批准与急停） */
+export interface ComputerStatusView {
+  /** 目标平台是否支持（本机 Windows，或远端 SSH 主机上的 Linux 桌面） */
+  supported: boolean;
+  platform: string;
+  /** local = 宿主本机；remote = Bot 远端 SSH 主机上的 Linux 桌面 */
+  target?: "local" | "remote";
+  /** 远端连接 id（target=remote 时） */
+  remoteConnectionId?: string;
+  mode: ComputerUseMode;
+  toolMode: ComputerToolMode;
+  /** 该 Bot 是否已通过 /computer 批准（仅 manual 模式使用） */
+  approved: boolean;
+  stopped: boolean;
+  stopReason?: string;
+  /** 接管提示条窗口进程是否在运行 */
+  guardRunning: boolean;
+  /** 远端桌面当前是否锁屏（仅远端目标且查询成功时） */
+  sessionLocked?: boolean;
+  /** 查询远端状态失败时的错误信息（状态接口仍返回 200） */
+  error?: string;
+}
+
+/** /computer 命令的结果 */
+export interface ComputerCommandResult {
+  approved: boolean;
+  /** 是否清除了急停标记并恢复（已批准的 Bot 再次输入 /computer 时） */
+  resumed: boolean;
+  message: string;
+}
+
+/** 电脑操作环境自检（设置页「检测环境」与 computer_doctor 共用） */
+export interface ComputerDoctorView {
+  supported: boolean;
+  platform: string;
+  /** local = 宿主本机；remote = 远端 SSH 主机上的 Linux 桌面 */
+  target?: "local" | "remote";
+  /** 远端 Linux 发行版 / 内核 */
+  os?: string;
+  /** 远端桌面会话用户名 */
+  sessionUser?: string;
+  /** 远端桌面会话类型：wayland / x11 */
+  sessionType?: string;
+  /** 远端桌面是否锁屏 */
+  sessionLocked?: boolean;
+  /** 远端 AT-SPI 控件树是否可用 */
+  atspi?: boolean;
+  atspiError?: string;
+  /** 远端 /dev/uinput 键鼠注入是否可用 */
+  uinput?: boolean;
+  helperVersion?: string;
+  powershell?: string;
+  edition?: string;
+  uia?: boolean;
+  uiaError?: string;
+  tempWritable?: boolean;
+  stateDir?: string;
+  stopped: boolean;
+  stopReason?: string;
+  guardRunning: boolean;
+  mode: ComputerUseMode;
+  toolMode: ComputerToolMode;
+  stopHotkey: string;
+  foreground?: { handle: number; title: string; process?: string };
+  error?: string;
+}
+
 export interface SettingsView {
   models: ModelEntryView[];
   /** 默认模型名 */
@@ -928,6 +1047,8 @@ export interface SettingsView {
   fallbackModel: string;
   uiFontSize: UiFontSize;
   uiTheme: UiTheme;
+  /** 电脑操作设置 */
+  computer: ComputerUseSettingsView;
   context: "auto-summary";
 }
 

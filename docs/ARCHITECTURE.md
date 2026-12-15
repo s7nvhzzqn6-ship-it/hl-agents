@@ -8,7 +8,7 @@
 |---|---|
 | `packages/ai` | Provider 契约、每供应商独立适配器、流式输出与用量 |
 | `packages/agent-core` | Agent 循环、工具与事件类型 |
-| `packages/harness` | 共享 Agent 运行时、配置解析、内置工具 `read/write/edit/bash` |
+| `packages/harness` | 共享 Agent 运行时、配置解析、内置工具 `read/write/edit/bash` 与电脑操作后端（`src/computer/`：本机 Windows PowerShell 脚本、远端 SSH Linux Python helper、21 个 `computer_*` 工具与门禁） |
 | `packages/protocol` | host 与 client 共享的 Bot、Memory、Schedule 等类型 |
 | `packages/wechat-ilink` | 微信 iLink Bot API 协议层：扫码登录、长轮询、发送、媒体加解密，零宿主依赖 |
 | `packages/host` | HTTP/SSE 服务、BotManager、记忆、MCP、Skills、Connectors、定时任务与各类 JSON 存储；`src/manager/` 存放按领域拆出的 API 门面层 |
@@ -57,6 +57,8 @@ host 数据默认在 `~/.hl/web`：
 - `vault/`：保险库密文
 - `host.lock`：单 host 锁
 
+电脑操作的运行期状态不落在数据目录，而在系统临时目录 `%TEMP%\hl-computer`（可用 `HL_COMPUTER_STATE_DIR` 覆盖）：`stop.flag` 急停标记、`guard.pid` / `guard.json` 接管提示条进程、脚本副本 `scripts/*.ps1`。工作区为 SSH 远端的 Bot 使用远端 Linux 后端：helper 与状态放在远端 `/tmp/hl-computer`，截图拉回宿主后缓存在 `remote/<connectionId>/screenshots`。
+
 备份导出 `~/.hl/web`、`~/.hl/bots`、`~/.hl/skills` 为 JSON；导入写入 `~/.hl/restore-pending.json`，下次 host 启动时在 store 初始化前应用。
 
 Bot 身份与长期数据默认在 `~/.hl/bots/<id>`：
@@ -76,6 +78,7 @@ Bot 身份与长期数据默认在 `~/.hl/bots/<id>`：
 - Provider 统一走 OpenAI 兼容 chat/completions；内置实现覆盖 DeepSeek、OpenAI、千问、Kimi、MiMo、Claude、Gemini，差异只在默认端点、key 环境变量与思考参数。
 - 没有多用户 / 多租户、外部日历托管、SQLite、daemon、RPC 或时间轮执行器。
 - 工具路径限制在 workspace；外部内容（网页、MCP 返回、文件）默认不可信。
+- 电脑操作（`computer_*`）默认禁用（不注册工具）；本机后端仅支持 Windows，工作区为 SSH 远端的 Bot 自动改走远端 Linux 后端（GNOME Wayland / X11、`gnome-screenshot`、uinput、AT-SPI）。模式与门禁在 `packages/harness/src/computer/tools.ts`，`/computer` 批准按 Bot 存内存（重启需重新批准），急停热键与提示条由独立进程负责（Windows PowerShell/WPF；远端桌面会话内 tkinter）；详见 [COMPUTER.md](COMPUTER.md)。
 - MCP server 与连接器需要显式配置 / 信任；敏感值通过 Vault 引用注入，不进入上下文或日志。
 - 定时任务按宿主本地时区计算；错过 24 小时内的触发点补跑一次并标记延迟，更早的记为 missed，避免开机集中补跑。
 
