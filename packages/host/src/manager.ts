@@ -2411,7 +2411,7 @@ export class BotManager {
   private activeTurnOf(state: ConversationState): TurnView | null {
     if (!state.activeTurnId) return null;
     const turn = state.record.turns.find((entry) => entry.id === state.activeTurnId);
-    return turn && turn.status === "running" ? turn : null;
+    return turn && turn.status === "running" && !turn.silent ? turn : null;
   }
 
   private activeTurnsOf(state: ConversationState): TurnView[] {

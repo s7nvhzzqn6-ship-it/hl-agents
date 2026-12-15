@@ -813,7 +813,8 @@ export const settingsApi = {
       this.broadcast(state, (seq) => ({
         type: "conversation",
         conversation: this.metaOf(state),
-        activeTurn: state.record.turns.find((turn) => turn.status === "running") ?? null,
+        activeTurn:
+          state.record.turns.find((turn) => turn.status === "running" && !turn.silent) ?? null,
         lastSeq: state.seq,
         epoch: this.epoch,
         seq,

@@ -64,7 +64,8 @@ export const automationTools = {
           "Create a scheduled task owned by this bot. Use repeat=cron with a 5-field cron expression " +
           "(minute hour day month weekday), or repeat=once/daily/weekly with time=HH:mm. " +
           "Provide prompt for a normal task, or workflowId to run a workflow. " +
-          "Optional trigger instead of time (file watch or webhook), endDate, enabled, notifications.",
+          "Optional trigger instead of time (file watch or webhook), endDate, enabled, notifications. " +
+          "Set silent=true to keep results only in run records (no chat window); useful for periodic checks that notify the main bot via bot_notify_main only when there is news.",
         risk: "write",
         idempotent: false,
         inputSchema: {
@@ -79,6 +80,7 @@ export const automationTools = {
             weekday: { type: "number", description: "0=Sunday..6=Saturday, only for weekly" },
             endDate: { type: "string", description: "YYYY-MM-DD, last valid day" },
             enabled: { type: "boolean" },
+            silent: { type: "boolean", description: "keep results only in run records, not in chat" },
             trigger: {
               type: "object",
               description: "file watch {type:'file',paths:[absolute paths],events?,debounceMs?} or webhook {type:'webhook',description?}",
@@ -117,7 +119,7 @@ export const automationTools = {
       },
       {
         name: "schedule_update",
-        description: "Update an owned scheduled task by id. Patch may include name, prompt, repeat, time, cron, weekday, endDate, enabled, trigger, notifications.",
+        description: "Update an owned scheduled task by id. Patch may include name, prompt, repeat, time, cron, weekday, endDate, enabled, silent, trigger, notifications.",
         risk: "write",
         idempotent: false,
         inputSchema: {

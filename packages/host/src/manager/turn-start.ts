@@ -124,6 +124,8 @@ interface Ctx {
       kind?: "notice" | "scheduled";
       /** 定时任务名称；配合 kind="scheduled" 展示 */
       taskName?: string;
+      /** 静默任务：结果只进运行记录，不在对话界面显示 */
+      silent?: boolean;
       /** 显式新开一个任务：占用独立任务块，排队等前一轮结束后执行 */
       forceNew?: boolean;
       /** 插话到指定 Turn（可以是排队中的任务）；不传则沿用旧的「插到当前执行轮」行为 */
@@ -387,6 +389,8 @@ export const turnStart = {
       kind?: "notice" | "scheduled";
       /** 定时任务名称；配合 kind="scheduled" 展示 */
       taskName?: string;
+      /** 静默任务：结果只进运行记录，不在对话界面显示 */
+      silent?: boolean;
       forceNew?: boolean;
       steerTurnId?: string;
       resumeQueuedTurnId?: string;
@@ -471,7 +475,7 @@ export const turnStart = {
     }
 
     const runningTurn = state.record.turns.find(
-      (turn) => turn.status === "running" && !turn.forwardedTo && !turn.queued,
+      (turn) => turn.status === "running" && !turn.forwardedTo && !turn.queued && !turn.silent,
     );
     if (runningTurn && options.forceNew && !resumeEntry) {
       // 显式新任务：先建成独立任务块，等当前执行轮结束后再启动，避免同一个 runtime 被两轮同时改写。
@@ -633,6 +637,7 @@ export const turnStart = {
           status: "running",
           forwardedBy: options.forwardedBy,
           internal: options.internal,
+          silent: options.silent,
           kind: options.kind,
           taskName: options.taskName,
           startedAt: now,
@@ -659,7 +664,9 @@ export const turnStart = {
       }
       state.record.status = "running";
       state.record.updatedAt = new Date().toISOString();
-      state.activeTurnId = turnId;
+      // 静默 Turn 不占 activeTurnId：否则用户消息会被当成对它的插话，
+      // 而这个 Turn 不在对话窗口显示，消息会“消失”。
+      if (!options.silent) state.activeTurnId = turnId;
       if (foreground) {
         this.turnAdmission.foregroundTurns.add(turnId);
         slotHeld = false;
@@ -675,6 +682,7 @@ export const turnStart = {
             turnId,
             clientTurnId,
             user: turn.user,
+            ...(options.silent ? { silent: true } : {}),
           })
           .catch((error) => {
             this.logger?.({
@@ -703,6 +711,7 @@ export const turnStart = {
           userContent: text,
           userAttachments: attachments.length ? attachments : undefined,
           queued: false,
+          ...(options.silent ? { silent: true } : {}),
           ts: now,
           seq,
         }));

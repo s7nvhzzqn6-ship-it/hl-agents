@@ -48,6 +48,8 @@ export type ConversationLogEntry =
       turnId: string;
       clientTurnId: string;
       user: TurnView["user"];
+      /** 静默 Turn 的起点，历史记录里不展示 */
+      silent?: boolean;
     }
   | { type: "turn.end"; at: number; turn: TurnView };
 
@@ -385,9 +387,10 @@ export class ConversationStore {
           entry.type === "turn.start" ? entry.at : (entry.turn.startedAt ?? entry.at);
         if (before !== undefined && startedAt >= before) continue;
         if (entry.type === "turn.start") {
-          if (completed.has(entry.turnId)) continue;
+          if (entry.silent || completed.has(entry.turnId)) continue;
           collected.push({ turnId: entry.turnId, startedAt, user: entry.user });
         } else {
+          if (entry.turn.silent) continue;
           completed.add(entry.turn.id);
           collected.push({
             turnId: entry.turn.id,

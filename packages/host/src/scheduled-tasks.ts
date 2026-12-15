@@ -314,6 +314,9 @@ export function normalizeScheduledTaskInput(raw: unknown, now = Date.now()): Sch
   if (item.enabled !== undefined && typeof item.enabled !== "boolean") {
     fail("SCHEDULE_INVALID", "enabled must be a boolean");
   }
+  if (item.silent !== undefined && typeof item.silent !== "boolean") {
+    fail("SCHEDULE_INVALID", "silent must be a boolean");
+  }
   const input: ScheduledTaskInput = {
     name,
     ...(prompt ? { prompt } : {}),
@@ -325,6 +328,7 @@ export function normalizeScheduledTaskInput(raw: unknown, now = Date.now()): Sch
     ...(weekday === undefined ? {} : { weekday }),
     ...(endDate ? { endDate } : {}),
     ...(typeof item.enabled === "boolean" ? { enabled: item.enabled } : {}),
+    ...(typeof item.silent === "boolean" ? { silent: item.silent } : {}),
     ...(trigger ? { trigger } : {}),
     ...(notifications ? { notifications } : {}),
   };

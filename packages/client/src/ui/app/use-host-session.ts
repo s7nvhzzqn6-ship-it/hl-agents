@@ -400,6 +400,9 @@ export function useHostSession({
         lastSeqRef.current = Math.max(lastSeqRef.current, event.seq);
         pendingRef.current = null;
         setSending(false);
+        // 静默 Turn（如开启静默运行的定时任务）不在对话窗口创建任务块，
+        // 结果只写入运行记录；仍正常推进 seq，避免后续事件被当成过期丢弃。
+        if (event.silent) return;
         if (event.forwardedTo) {
           // @ 委托的影子 Turn：只作为来源对话里的委托卡片展示，
           // 来源 Bot 本身没有运行，不能让输入框进入“只能插话”状态。

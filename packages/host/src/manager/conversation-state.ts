@@ -251,7 +251,7 @@ export function createRecord(botId: string): ConversationRecord {
 /** 同一 Bot 当前可见的任务块：真正执行的 + 排队的；@ 委托影子 Turn 不算 */
 export function activeTurnsOf(state: ConversationState): TurnView[] {
   return state.record.turns
-    .filter((turn) => turn.status === "running" && !turn.forwardedTo)
+    .filter((turn) => turn.status === "running" && !turn.forwardedTo && !turn.silent)
     .sort((a, b) => a.startedAt - b.startedAt);
 }
 
@@ -267,8 +267,11 @@ function withoutThinking(turn: TurnView | null): TurnView | null {
 export async function snapshot(ctx: ConversationCtx, botId: string, limit = 50, before?: string): Promise<ConversationSnapshot> {
     const state = await ensureState(ctx, botId);
     // 运行中的 @ 委托影子 Turn 不是来源 Bot 的 activeTurn，但要留在 turns 里显示“处理中”卡片。
+    // 静默 Turn（如开启静默运行的定时任务）完全不进入对话，只保留在运行记录里。
     const visible = state.record.turns.filter(
-      (turn) => turn.status !== "running" || Boolean(turn.forwardedTo),
+      (turn) =>
+        !turn.silent &&
+        (turn.status !== "running" || Boolean(turn.forwardedTo)),
     );
     let end = visible.length;
     if (before) {

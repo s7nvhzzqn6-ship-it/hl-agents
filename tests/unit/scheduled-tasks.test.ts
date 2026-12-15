@@ -172,6 +172,10 @@ test("scheduled: store validates, persists, caps runs and recovers on restart", 
 
     await assert.rejects(store.create({ ...input, time: "25:00" }, now), /HH:mm/);
     await assert.rejects(store.create({ ...input, prompt: "x".repeat(2001) }, now), /2000/);
+    await assert.rejects(store.create({ ...input, silent: "yes" }, now), /silent must be a boolean/);
+    const silentCreated = await store.create({ ...input, name: "静默巡检", silent: true }, now);
+    assert.equal(silentCreated.silent, true, "silent 应被持久化并在视图中返回");
+    assert.equal(created.silent, undefined, "未设置的任务不应带 silent");
     await assert.rejects(
       store.create({ ...input, repeat: "weekly" }, now),
       /weekday/,

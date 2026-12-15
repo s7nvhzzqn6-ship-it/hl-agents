@@ -455,6 +455,8 @@ export interface TurnView {
   forwardedBy?: string;
   /** 内部 Turn；不写用户 Inbox、不出现在用户对话入口 */
   internal?: boolean;
+  /** 静默 Turn（如开启了静默运行的定时任务）；结果只进运行记录，不在任何对话界面展示 */
+  silent?: boolean;
   /** 自动通知 / 定时任务；UI 用紧凑卡片展示，不按普通对话轮次渲染 */
   kind?: "notice" | "scheduled";
   /** 定时任务名称；kind="scheduled" 时展示 */
@@ -1159,6 +1161,8 @@ export type ServerEvent =
       userAttachments?: AttachmentView[];
       /** 已接收但尚未开始执行；界面显示独立的排队任务块 */
       queued?: boolean;
+      /** 静默 Turn；客户端跳过，不创建对话任务块 */
+      silent?: boolean;
       /** @ 委托产生的影子 Turn；值为目标 Bot id，客户端不应把它当成来源会话的 activeTurn */
       forwardedTo?: string;
       ts: number;
@@ -1710,6 +1714,8 @@ export interface ScheduledTaskInput {
   /** 目标为工作流时替代 prompt */
   workflowId?: string;
   notifications?: NotificationChannel[];
+  /** 静默运行：结果只写入运行记录，不在对话窗口显示；默认 false */
+  silent?: boolean;
 }
 
 export interface ScheduledTaskView extends ScheduledTaskInput {

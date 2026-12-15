@@ -139,6 +139,7 @@ function TaskEditor({
     initial?.trigger?.type === "webhook" ? (initial.trigger.description ?? "") : "",
   );
   const [channels, setChannels] = useState<NotificationChannel[]>(initial?.notifications ?? []);
+  const [silent, setSilent] = useState(initial?.silent ?? false);
   const [connectorId, setConnectorId] = useState("");
   const [connectorTool, setConnectorTool] = useState("");
   const [connectorMessage, setConnectorMessage] = useState("{{task.name}} {{run.status}}：{{run.summary}}");
@@ -191,6 +192,7 @@ function TaskEditor({
           : { prompt: prompt.trim(), botId }),
         repeat,
         notifications: channels,
+        silent,
         ...(triggerMode === "schedule"
           ? {
               ...(repeat === "cron"
@@ -317,6 +319,21 @@ function TaskEditor({
             </span>
           </div>
           ) : null}
+
+          <label className="flex cursor-pointer items-start gap-2.5 rounded-xl border border-black/[0.06] bg-white px-3 py-2.5">
+            <input
+              type="checkbox"
+              checked={silent}
+              onChange={(event) => setSilent(event.target.checked)}
+              className="mt-0.5 h-4 w-4 shrink-0 accent-sky-600"
+            />
+            <span className="flex flex-col">
+              <span className="text-[12px] font-medium text-zinc-700">静默运行</span>
+              <span className="text-[12px] leading-5 text-zinc-400">
+                开启后运行结果只保留在「运行记录」，不会出现在任何对话窗口。适合定期巡检类任务：让 Bot 判断后按需调用「通知主 Bot」工具来提醒你。
+              </span>
+            </span>
+          </label>
 
           <div className="rounded-xl border border-black/[0.06] bg-zinc-50 p-3">
             <div className="mb-2 flex items-center justify-between">

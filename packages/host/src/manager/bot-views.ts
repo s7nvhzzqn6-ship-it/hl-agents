@@ -90,7 +90,7 @@ function botPulse(active: TurnView | undefined): BotPhase {
 function lastTurnOf(state: ConversationState): BotLastTurn | undefined {
   for (let index = state.record.turns.length - 1; index >= 0; index -= 1) {
     const turn = state.record.turns[index];
-    if (!turn || turn.status === "running" || !turn.endedAt) continue;
+    if (!turn || turn.silent || turn.status === "running" || !turn.endedAt) continue;
     return {
       id: turn.id,
       status: turn.status,
