@@ -96,6 +96,8 @@ import {
 import { ProactiveStore } from "./proactive.ts";
 import { NotificationPreferenceStore } from "./notification-preferences.ts";
 import { formatTurnMeter, type UsagePricing, UsageStore } from "./usage.ts";
+import { DiagnosticsStore } from "./diagnostics.ts";
+import { diffWorkspaceChanges, type WorkspaceChangeEntry } from "./workspace-changes.ts";
 import { recallLessons } from "./learning-recall.ts";
 import { LearningPreferenceStore } from "./learning-preferences.ts";
 import { LearningConfigStore, LearningRuleStore, type LearningConfig } from "./learning-rules.ts";
@@ -141,6 +143,7 @@ import { vaultApi, type VaultApi } from "./manager/vault-api.ts";
 import { skillsApi, type SkillsApi } from "./manager/skills-api.ts";
 import { mcpApi, hasRunningTurn as mcpHasRunningTurn, reloadMcp as mcpReload, type McpApi } from "./manager/mcp-api.ts";
 import { collaborationTools, type CollaborationTools } from "./manager/tools/collaboration-tools.ts";
+import { diagnosticsTools, type DiagnosticsTools } from "./manager/tools/diagnostics-tools.ts";
 import { contextTools, type ContextTools } from "./manager/tools/context-tools.ts";
 import type { ContextPlan } from "./context-plan.ts";
 import { memoryTools, type MemoryTools } from "./manager/tools/memory-tools.ts";
@@ -298,6 +301,8 @@ interface ManagerOptions {
   proactive?: ProactiveStore;
   /** 全局用量账本；省略时落在 <dataDir>/usage */
   usage?: UsageStore;
+  /** 按轮指标、错误计数与日志读取；省略时落在 <dataDir>/metrics */
+  diagnostics?: DiagnosticsStore;
   scheduledTasks: ScheduledTaskStore;
   workflows?: WorkflowStore;
   factProposals: FactProposalStore;
@@ -403,6 +408,8 @@ export class BotManager {
   /** 用户通过主 Bot 反馈形成的全局提醒偏好 */
   private readonly notificationPreferences: NotificationPreferenceStore;
   private readonly usage: UsageStore;
+  /** 本地可观测数据：按轮 metrics、结构化错误计数、宿主日志 */
+  readonly diagnostics: DiagnosticsStore;
   /** 试用期规则、自动技能升级与学习开关 */
   private readonly learningRules: LearningRuleStore;
   private readonly learningPreferences: LearningPreferenceStore;
@@ -591,6 +598,7 @@ export class BotManager {
     this.learning = options.learning ?? new LearningStore(this.registry.root);
     this.proactive = options.proactive ?? new ProactiveStore(this.registry.root);
     this.usage = options.usage ?? new UsageStore(this.store.root);
+    this.diagnostics = options.diagnostics ?? new DiagnosticsStore(this.store.root);
     this.learningRules = new LearningRuleStore(this.registry.root);
     this.learningPreferences = new LearningPreferenceStore(this.registry.root);
     this.learningSkillOutcomes = new SkillOutcomeStore(this.registry.root);
@@ -2160,6 +2168,7 @@ export class BotManager {
       ...this.buildVaultTools(botId),
       ...this.buildAutomationTools(botId),
       ...(botId === DEFAULT_BOT_ID ? this.buildAdminTools() : []),
+      ...(botId === DEFAULT_BOT_ID ? this.buildDiagnosticsTools(botId) : []),
     ];
   }
 
@@ -2264,7 +2273,13 @@ export class BotManager {
     fromBotId: string,
     toRaw: string,
     task: string,
-  ): Promise<string> {
+  ): Promise<{
+    targetId: string;
+    targetName: string;
+    turnId: string;
+    startedAt: number;
+    message: string;
+  }> {
     const target = await this.findDelegateTarget(fromBotId, toRaw);
     if (!target) throw new Error("target bot not found: " + toRaw);
     const targetState = await this.ensureState(target.id);
@@ -2281,13 +2296,22 @@ export class BotManager {
       (entry) => entry.targetId === target.id && entry.task === task,
     );
     if (duplicate) {
-      return (
-        "已委派给「" +
-        target.name +
-        "」：" +
-        task +
-        "。同一任务正在后台执行，完成后会通知你。"
-      );
+      const existingTurnId =
+        [...this.delegationBackfill.pending.entries()].find(
+          ([, entry]) => entry === duplicate,
+        )?.[0] ?? "";
+      return {
+        targetId: target.id,
+        targetName: target.name,
+        turnId: existingTurnId,
+        startedAt: duplicate.startedAt,
+        message:
+          "已委派给「" +
+          target.name +
+          "」：" +
+          task +
+          "。同一任务正在后台执行，完成后会通知你。",
+      };
     }
     const edge = fromBotId + "->" + target.id;
     const reverse = target.id + "->" + fromBotId;
@@ -2338,13 +2362,18 @@ export class BotManager {
       targetId: target.id,
       turnId: started.turnId,
     });
-    return (
-      "已委派给「" +
-      target.name +
-      "」：" +
-      task +
-      "。对方在后台处理，完成后结果会自动出现在对话里；你可以继续做别的事。"
-    );
+    return {
+      targetId: target.id,
+      targetName: target.name,
+      turnId: started.turnId,
+      startedAt: Date.now(),
+      message:
+        "已委派给「" +
+        target.name +
+        "」：" +
+        task +
+        "。对方在后台处理，完成后结果会自动出现在对话里；你可以继续做别的事。",
+    };
   }
 
   /**
@@ -3381,6 +3410,7 @@ export interface BotManager
     BotLifecycle,
     TurnStart,
     CollaborationTools,
+    DiagnosticsTools,
     ContextTools,
     MemoryTools,
     KnowledgeTools,
@@ -3419,6 +3449,7 @@ Object.assign(
   botLifecycle,
   turnStart,
   collaborationTools,
+  diagnosticsTools,
   contextTools,
   memoryTools,
   knowledgeTools,

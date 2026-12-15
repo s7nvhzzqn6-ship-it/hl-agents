@@ -58,6 +58,41 @@ export interface DelegationBackfillBook {
   complete(ctx: BackfillCtx, targetTurn: TurnView): Promise<void>;
 }
 
+function compactDuration(ms: number): string {
+  if (ms < 1000) return `${Math.max(0, Math.round(ms))}ms`;
+  const seconds = ms / 1000;
+  if (seconds < 60) return `${seconds.toFixed(seconds < 10 ? 1 : 0)}s`;
+  const minutes = Math.floor(seconds / 60);
+  const rest = Math.round(seconds % 60);
+  return rest === 0 ? `${minutes}min` : `${minutes}min${rest}s`;
+}
+
+/**
+ * 委派结果的可观测尾注：目标 Bot、总耗时、目标执行过程中的工具序列。
+ * 只用于 bot_delegate；@ 提及保持原有展示。
+ */
+export function delegationDetailLine(
+  pending: DelegationBackfill,
+  targetTurn: TurnView,
+): string {
+  if (pending.kind !== "tool") return "";
+  const endedAt = targetTurn.endedAt ?? Date.now();
+  const duration = Math.max(0, endedAt - (targetTurn.startedAt || pending.startedAt));
+  const names = targetTurn.tools.map((tool) => tool.name);
+  const shown = names.slice(0, 30);
+  const chain =
+    names.length === 0
+      ? "工具调用 0 次"
+      : `工具调用 ${names.length} 次：${shown.join(" → ")}${
+          names.length > shown.length ? ` …(+${names.length - shown.length})` : ""
+        }`;
+  const files = targetTurn.files?.length ? ` · 产出 ${targetTurn.files.length} 个文件` : "";
+  return (
+    `\n\n[委派详情] 目标 Bot：${pending.targetName}（${pending.targetId}）` +
+    ` · 耗时 ${compactDuration(duration)} · ${chain}${files}`
+  );
+}
+
 export function createDelegationBackfill(): DelegationBackfillBook {
   const pendingBackfills = new Map<string, DelegationBackfill>();
 
@@ -94,14 +129,16 @@ export function createDelegationBackfill(): DelegationBackfillBook {
           : "");
     const needsLinks = done && !ctx.linkedWorkspacePaths(base).length && files.length > 0;
     const summary = needsLinks ? base + ctx.turnFilesNote(files) : base;
+    const detail = delegationDetailLine(pending, targetTurn);
     const content = done
-      ? summary
+      ? summary + detail
       : "【" +
         pending.targetName +
         " 委派失败" +
         (errorCode ? "（" + errorCode + "）" : "") +
         "】" +
-        (summary ? "\n" + summary : "");
+        (summary ? "\n" + summary : "") +
+        detail;
     const status: TurnView["status"] = done
       ? "done"
       : targetTurn.status === "aborted"
@@ -194,7 +231,7 @@ export function createDelegationBackfill(): DelegationBackfillBook {
     from.record.updatedAt = new Date().toISOString();
 
     // 写回来源上下文，用户追问时来源 Bot 才能引用这次委托结果。
-    const noteText = summary || errorCode || "无结果";
+    const noteText = (summary || errorCode || "无结果") + detail;
     const noteFiles = ctx.linkedWorkspacePaths(noteText).length > 0 ? "" : ctx.turnFilesNote(files);
     const note: Message = {
       role: "user",

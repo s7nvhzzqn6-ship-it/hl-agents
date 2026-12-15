@@ -31,6 +31,8 @@ export type RunEvent =
       blockedKeyword?: string;
       /** 拦截详情（规则名/上游原因）；只给宿主写本地排查日志 */
       blockedDetail?: ContentBlockDetail;
+      /** 上游 HTTP 状态；用于把 401/400/429 归类成稳定错误码 */
+      httpStatus?: number;
     };
 
 export interface RuntimeOptions {
@@ -416,6 +418,9 @@ export class AgentRuntime {
                 : {}),
               ...(error instanceof ProviderError && error.blockedDetail
                 ? { blockedDetail: error.blockedDetail }
+                : {}),
+              ...(error instanceof ProviderError && Number.isFinite(error.status)
+                ? { httpStatus: error.status }
                 : {}),
             };
             return;

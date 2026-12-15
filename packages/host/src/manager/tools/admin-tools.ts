@@ -1,8 +1,10 @@
 import type { BotSettingsView, BotSummary } from "@hl/protocol";
 import type { Tool, ToolResult } from "@hl/agent-core";
+import type { BotCapabilityRow } from "../bot-views.ts";
 
 interface Ctx {
   botSummaries(): BotSummary[];
+  botCapabilities(): Promise<BotCapabilityRow[]>;
   createBot(input: {
     name?: unknown;
     alias?: unknown;
@@ -32,20 +34,40 @@ export const adminTools = {
     return [
       {
         name: "bot_list",
-        description: "List all bots with id, name, runtime status and current activity.",
+        description:
+          "List all bots with capabilities: id, name, purpose, status, current model, workspace, " +
+          "enabled skills and current activity. Use this instead of asking each bot to introduce itself.",
         risk: "read",
         idempotent: true,
-        inputSchema: { type: "object", properties: {}, additionalProperties: false },
-        run: async () => {
+        inputSchema: {
+          type: "object",
+          properties: {
+            detail: {
+              type: "boolean",
+              description: "include skills and workspace (default true)",
+            },
+          },
+          additionalProperties: false,
+        },
+        run: async (raw) => {
           try {
-            const bots = this.botSummaries().map((bot) => ({
-              id: bot.id,
-              name: bot.name,
-              status: bot.status,
-              runtime: bot.runtime,
-              currentActivity: bot.currentActivity?.title,
-            }));
-            return ok(JSON.stringify(bots, null, 2));
+            const input = (raw ?? {}) as { detail?: unknown };
+            const detail = input.detail !== false;
+            const rows = await this.botCapabilities();
+            if (detail) return ok(JSON.stringify(rows, null, 2));
+            return ok(
+              JSON.stringify(
+                rows.map((row) => ({
+                  id: row.id,
+                  name: row.name,
+                  purpose: row.purpose,
+                  status: row.status,
+                  model: row.model,
+                })),
+                null,
+                2,
+              ),
+            );
           } catch (error) {
             return toolError(error);
           }

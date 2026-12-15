@@ -151,6 +151,23 @@ export interface TurnFileView {
   url: string;
 }
 
+/** 本轮对工作区造成的改动（相对本轮开始前的基线） */
+export interface TurnChangeFileView {
+  path: string;
+  status: "added" | "modified" | "deleted";
+  /** 本轮新增行数；删除文件的增量可能为 0，看 status 判断 */
+  added: number;
+  removed: number;
+}
+
+export interface TurnChangeView {
+  files: TurnChangeFileView[];
+  added: number;
+  removed: number;
+  /** 改动过多时只保留前若干条 */
+  truncated?: boolean;
+}
+
 export type TurnStatus = "running" | "done" | "interrupted" | "failed" | "aborted";
 
 /** update_plan 工具名：工具注册、宿主白名单与客户端标签共用 */
@@ -474,6 +491,8 @@ export interface TurnView {
   plan?: PlanView;
   /** 本轮产出、可在页面上直接下载的文件（@ 委托结果会带上） */
   files?: TurnFileView[];
+  /** 本轮对工作区的净改动；由宿主在本轮结束时与开始前的基线对比生成 */
+  changes?: TurnChangeView;
 }
 
 /** Bot 的唯一持续线程；没有会话 id，也不存在多会话 */
@@ -726,6 +745,63 @@ export interface UsageView {
   byBot: UsageBreakdownView[];
   /** 有 token 消耗但没有填写单价的模型 */
   unpricedModels: string[];
+}
+
+/** 单轮指标：增量 token 与上下文构成，用于区分「新内容未命中」和「整段缓存失效」 */
+export interface TurnMetricView {
+  at: number;
+  botId: string;
+  turnId: string;
+  model: string;
+  status: string;
+  durationMs: number;
+  inputTokens: number;
+  outputTokens: number;
+  cacheReadTokens: number;
+  promptCacheMissTokens: number;
+  cacheHitRatio: number;
+  context: {
+    system: number;
+    tools: number;
+    messages: number;
+    used: number;
+    limit: number;
+  };
+  messages: number;
+  historyChars: number;
+  toolCalls: number;
+  toolSequence?: string[];
+  steps?: number;
+  errorCode?: string;
+  httpStatus?: number;
+  changes?: { files: number; added: number; removed: number };
+  systemFingerprint?: string;
+  toolsFingerprint?: string;
+}
+
+export interface ErrorStatView {
+  at: number;
+  botId: string;
+  turnId?: string;
+  code: string;
+  httpStatus?: number;
+  retryable?: boolean;
+  message: string;
+}
+
+export interface ErrorCodeCountView {
+  code: string;
+  count: number;
+  retryable: number;
+  lastAt: number;
+  lastMessage: string;
+}
+
+export interface ErrorSummaryView {
+  since: number;
+  until: number;
+  total: number;
+  byCode: ErrorCodeCountView[];
 }
 
 export type UiFontSize = "sm" | "md" | "lg";

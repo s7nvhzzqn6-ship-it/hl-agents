@@ -1353,6 +1353,72 @@ async function routeApi(
     return;
   }
 
+  // 本地可观测数据：宿主日志、按轮指标、结构化错误、执行手运行日志
+  if (url.pathname === "/api/diagnostics") {
+    if (method !== "GET") throw new HttpError(405, "METHOD_NOT_ALLOWED", "method not allowed");
+    const source = url.searchParams.get("source") ?? "host";
+    const limitRaw = Number(url.searchParams.get("limit") ?? "50");
+    const limit = Number.isFinite(limitRaw) ? Math.max(1, Math.min(500, Math.floor(limitRaw))) : 50;
+    const minutesRaw = Number(url.searchParams.get("sinceMinutes") ?? "");
+    const since =
+      Number.isFinite(minutesRaw) && minutesRaw > 0
+        ? Date.now() - Math.min(10_080, Math.floor(minutesRaw)) * 60 * 1000
+        : undefined;
+    const botId = url.searchParams.get("botId") || undefined;
+    const event = url.searchParams.get("event") || undefined;
+    const code = url.searchParams.get("code") || undefined;
+    if (source === "turn") {
+      sendJson(res, 200, {
+        turns: await ctx.manager.diagnostics.recentTurns({
+          limit,
+          ...(botId ? { botId } : {}),
+          ...(since !== undefined ? { since } : {}),
+        }),
+      });
+      return;
+    }
+    if (source === "error") {
+      const days =
+        since !== undefined
+          ? Math.max(1, Math.ceil((Date.now() - since) / (24 * 60 * 60 * 1000)))
+          : 7;
+      sendJson(res, 200, {
+        summary: await ctx.manager.diagnostics.errorSummary({
+          days,
+          ...(botId ? { botId } : {}),
+        }),
+        recent: await ctx.manager.diagnostics.recentErrors({
+          limit,
+          ...(botId ? { botId } : {}),
+          ...(code ? { code } : {}),
+          ...(since !== undefined ? { since } : {}),
+        }),
+      });
+      return;
+    }
+    if (source === "code") {
+      const runs = await ctx.manager.codeAgentRuns(botId ?? "main");
+      const taskId =
+        url.searchParams.get("taskId") ||
+        runs.sort((a, b) => b.updatedAt - a.updatedAt)[0]?.taskId;
+      sendJson(res, 200, {
+        runs,
+        taskId,
+        log: taskId ? await ctx.manager.codeAgentRunLog(botId ?? "main", taskId) : null,
+      });
+      return;
+    }
+    sendJson(res, 200, {
+      entries: await ctx.manager.diagnostics.recentLogs({
+        limit,
+        ...(botId ? { botId } : {}),
+        ...(event ? { event } : {}),
+        ...(since !== undefined ? { since } : {}),
+      }),
+    });
+    return;
+  }
+
   if (url.pathname === "/api/settings/models/test") {
     if (method !== "POST") throw new HttpError(405, "METHOD_NOT_ALLOWED", "method not allowed");
     const body = await readJson(req);

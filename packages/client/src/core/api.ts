@@ -66,6 +66,9 @@ import type {
   SkillView,
   ModelProvider,
   StartTurnResult,
+  ErrorStatView,
+  ErrorSummaryView,
+  TurnMetricView,
   VaultItemView,
   VaultKind,
   WorkflowDefinition,
@@ -419,6 +422,71 @@ export const api = {
   /** 全局用量看板：按天、模型和 Bot 聚合 token 与预估费用 */
   usage: (days = 30): Promise<UsageView> =>
     request<UsageView>("/api/usage?days=" + encodeURIComponent(String(days))),
+  /** 本地可观测数据：宿主日志 / 按轮指标 / 结构化错误 / 执行手日志 */
+  diagnostics: {
+    logs: (options: {
+      limit?: number;
+      sinceMinutes?: number;
+      event?: string;
+      botId?: string;
+    } = {}): Promise<{ entries: Array<Record<string, unknown>> }> =>
+      request(
+        "/api/diagnostics?" +
+          new URLSearchParams({
+            source: "host",
+            limit: String(options.limit ?? 50),
+            ...(options.sinceMinutes ? { sinceMinutes: String(options.sinceMinutes) } : {}),
+            ...(options.event ? { event: options.event } : {}),
+            ...(options.botId ? { botId: options.botId } : {}),
+          }).toString(),
+      ),
+    turns: (options: {
+      limit?: number;
+      botId?: string;
+      sinceMinutes?: number;
+    } = {}): Promise<{ turns: TurnMetricView[] }> =>
+      request(
+        "/api/diagnostics?" +
+          new URLSearchParams({
+            source: "turn",
+            limit: String(options.limit ?? 50),
+            ...(options.botId ? { botId: options.botId } : {}),
+            ...(options.sinceMinutes ? { sinceMinutes: String(options.sinceMinutes) } : {}),
+          }).toString(),
+      ),
+    errors: (options: {
+      limit?: number;
+      botId?: string;
+      code?: string;
+      sinceMinutes?: number;
+    } = {}): Promise<{ summary: ErrorSummaryView; recent: ErrorStatView[] }> =>
+      request(
+        "/api/diagnostics?" +
+          new URLSearchParams({
+            source: "error",
+            limit: String(options.limit ?? 50),
+            ...(options.botId ? { botId: options.botId } : {}),
+            ...(options.code ? { code: options.code } : {}),
+            ...(options.sinceMinutes ? { sinceMinutes: String(options.sinceMinutes) } : {}),
+          }).toString(),
+      ),
+    code: (options: {
+      botId?: string;
+      taskId?: string;
+    } = {}): Promise<{
+      runs: Array<{ taskId: string; updatedAt: number; bytes: number }>;
+      taskId?: string;
+      log: string | null;
+    }> =>
+      request(
+        "/api/diagnostics?" +
+          new URLSearchParams({
+            source: "code",
+            ...(options.botId ? { botId: options.botId } : {}),
+            ...(options.taskId ? { taskId: options.taskId } : {}),
+          }).toString(),
+      ),
+  },
   /** 列出指定目录下的子目录，供 Web 端目录选择弹窗使用 */
   directories: (
     target: string,

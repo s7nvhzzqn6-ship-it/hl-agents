@@ -6,6 +6,7 @@ import type {
   HostEvent,
   ServerEvent,
   StartTurnResult,
+  TurnChangeView,
   TurnView,
 } from "@hl/protocol";
 import { errorLabelOf } from "@hl/protocol";
@@ -16,6 +17,9 @@ import type { ConversationState } from "../manager.ts";
 import type { LearningStore, TurnTrace } from "../learning.ts";
 import type { ConversationStore } from "../store.ts";
 import { costOf, type UsagePricing, type UsageStore } from "../usage.ts";
+import type { DiagnosticsStore } from "../diagnostics.ts";
+import { classifyErrorCode } from "../diagnostics.ts";
+import type { WorkspaceChangeEntry } from "../workspace-changes.ts";
 import {
   applyEvent as applyEventCtx,
   type ConversationCtx,
@@ -69,6 +73,7 @@ interface Ctx {
   store: ConversationStore;
   learning: LearningStore;
   usage: UsageStore;
+  diagnostics: DiagnosticsStore;
   retrievalCache: RetrievalCache;
   runtimePromptMeta: WeakMap<
     AgentRuntime,
@@ -110,6 +115,19 @@ interface Ctx {
   completeDelegationBackfill(turn: TurnView): Promise<void>;
   /** 失败时列出工作区当前改动路径，供用户核对残留产物 */
   residualFilesOf(botId: string): Promise<string[]>;
+  /** 本轮开始前的工作区快照；非 Git 工作区返回 null */
+  workspaceChangeBaseline(botId: string): Promise<WorkspaceChangeEntry[] | null>;
+  /** 与基线对比，生成本轮改动摘要 */
+  workspaceChangesSince(
+    botId: string,
+    baseline: WorkspaceChangeEntry[] | null,
+  ): Promise<TurnChangeView | undefined>;
+  contextUsageOf(state: ConversationState): {
+    used: number;
+    limit: number;
+    ratio: number;
+    breakdown: { system: number; tools: number; messages: number };
+  };
   afterTurnMemory(state: ConversationState, turn: TurnView): Promise<void>;
   enqueueReflect(state: ConversationState, trace: TurnTrace): Promise<void>;
   broadcastHost(event: HostEvent): void;
@@ -130,6 +148,88 @@ export function userFacingError(code: string, message: string): string {
   return code === "CONTENT_BLOCKED" || !detail ? label : `${label}：${detail}`;
 }
 
+/** 本轮改动摘要：文件清单 + 行数，最多列 20 个，避免把上下文塞满 */
+export function turnChangesLine(changes: TurnChangeView | undefined): string {
+  if (!changes) {
+    return "本轮的工作区改动可能仍然存在；继续前先用 git status / ls 核对，不要假设这些文件是其他人创建的。";
+  }
+  if (changes.files.length === 0) {
+    return "已核对工作区：本轮没有留下文件改动。";
+  }
+  const shown = changes.files.slice(0, 20).map((file) => {
+    const mark = file.status === "added" ? "+" : file.status === "deleted" ? "-" : "~";
+    const delta = file.added || file.removed ? ` (+${file.added}/-${file.removed})` : "";
+    return `  ${mark} ${file.path}${delta}`;
+  });
+  const hidden = changes.files.length - shown.length;
+  const more = hidden > 0 || changes.truncated ? `\n  …另有 ${Math.max(hidden, 0)} 个文件` : "";
+  return (
+    `本轮工作区改动（${changes.files.length} 个文件，+${changes.added}/-${changes.removed}）：\n` +
+    shown.join("\n") +
+    more
+  );
+}
+
+/** 按轮落盘指标：增量 token 与上下文构成分开记录，便于定位缓存命中变化。 */
+async function writeTurnMetric(
+  ctx: Ctx,
+  state: ConversationState,
+  turn: TurnView,
+  extra: {
+    model?: string;
+    httpStatus?: number;
+    steps?: number;
+    meta?: { system: string; tools: string };
+    messages?: readonly Message[];
+  } = {},
+): Promise<void> {
+  const usage = turn.usage;
+  const meta = extra.meta ?? ctx.runtimePromptMeta.get(state.runtime);
+  const runtimeMessages = extra.messages ?? state.runtime.getMessages();
+  const context = ctx.contextUsageOf(state);
+  const inputTokens = usage?.inputTokens ?? 0;
+  const cacheReadTokens = usage?.cacheReadTokens ?? 0;
+  await ctx.diagnostics.recordTurn({
+    at: turn.endedAt ?? Date.now(),
+    botId: turn.botId,
+    turnId: turn.id,
+    model: extra.model ?? state.profile.model,
+    status: turn.status,
+    durationMs: Math.max(0, (turn.endedAt ?? Date.now()) - turn.startedAt),
+    inputTokens,
+    outputTokens: usage?.outputTokens ?? 0,
+    cacheReadTokens,
+    promptCacheMissTokens: usage?.promptCacheMissTokens ?? 0,
+    cacheHitRatio: inputTokens > 0 ? cacheReadTokens / inputTokens : 0,
+    context: {
+      system: context.breakdown.system,
+      tools: context.breakdown.tools,
+      messages: context.breakdown.messages,
+      used: context.used,
+      limit: context.limit,
+    },
+    messages: runtimeMessages.length,
+    historyChars: messagesChars(runtimeMessages.slice(1)),
+    toolCalls: turn.tools.length,
+    ...(turn.tools.length > 0
+      ? { toolSequence: turn.tools.map((tool) => tool.name).slice(0, 80) }
+      : {}),
+    ...(turn.steps !== undefined ? { steps: turn.steps } : {}),
+    ...(turn.errorCode ? { errorCode: turn.errorCode } : {}),
+    ...(extra.httpStatus !== undefined ? { httpStatus: extra.httpStatus } : {}),
+    ...(turn.changes
+      ? {
+          changes: {
+            files: turn.changes.files.length,
+            added: turn.changes.added,
+            removed: turn.changes.removed,
+          },
+        }
+      : {}),
+    ...(meta ? { systemFingerprint: meta.system, toolsFingerprint: meta.tools } : {}),
+  });
+}
+
 /** 失败轮次的工具摘要：只保留次数和最后一步，避免把 33 条记录全量塞回上下文 */
 function residualChangesLine(files: string[]): string {
   if (files.length === 0) return "已自动核对工作区：本轮未留下文件改动。";
@@ -146,7 +246,8 @@ function failureContextNote(
   code: string,
   message: string,
   aborted: boolean,
-  residualFiles: string[],
+  changes?: TurnChangeView,
+  residualFiles: string[] = [],
 ): string {
   const counts = new Map<string, number>();
   for (const tool of turn.tools) {
@@ -161,7 +262,7 @@ function failureContextNote(
     `[上一轮未完成] ${aborted ? "已中止" : "失败"}：${code}（${message}）`,
     toolLine ? `已执行工具：${toolLine}` : "",
     last ? `最后一步：${last.name} ${(last.summary ?? "").slice(0, 200)}` : "",
-    residualChangesLine(residualFiles),
+    changes ? turnChangesLine(changes) : residualChangesLine(residualFiles),
   ];
   return lines.filter(Boolean).join("\n");
 }
@@ -344,7 +445,13 @@ async function failTurn(
   aborted: boolean,
   blockedKeyword?: string,
   blockedDetail?: ContentBlockDetail,
+  baseline: WorkspaceChangeEntry[] | null = null,
+  httpStatus?: number,
 ): Promise<void> {
+  // 统一归类：供应商 401/403、429 等状态即使没有自带 code，也落成稳定错误码再计数。
+  if (code === "PROVIDER_ERROR" && httpStatus !== undefined) {
+    code = classifyErrorCode(httpStatus);
+  }
   // Provider 错误原文可能包含密钥特征或审核命中词，脱敏后再写入会话，
   // 避免下一轮把同一段内容发回去，形成 400 自循环。
   const safeMessage = redactSecrets(message);
@@ -352,6 +459,11 @@ async function failTurn(
   turn.endedAt = Date.now();
   turn.errorCode = code;
   turn.retryable = retryable;
+  // 失败也要给出本轮具体改了哪些文件，而不是只留一句泛泛的提醒。
+  const changes = await ctx
+    .workspaceChangesSince(turn.botId, baseline)
+    .catch(() => undefined);
+  if (changes) turn.changes = changes;
   if (turn.assistant) turn.assistant.deliveryStatus = "failed";
   // 失败/中止不再把整轮抹掉：保留用户原话和一条失败摘要，让下一轮知道
   // 上一轮尝试过什么、工作区里可能留下了哪些产物。否则 Bot 会重复探索，
@@ -366,7 +478,7 @@ async function failTurn(
     code === "CONTENT_BLOCKED" && blockedKeyword
       ? (text: string) => redactKeyword(text, blockedKeyword)
       : (text: string) => text;
-  const note = scrub(failureContextNote(turn, code, safeMessage, aborted, residualFiles));
+  const note = scrub(failureContextNote(turn, code, safeMessage, aborted, changes, residualFiles));
   const rawUserText = turn.user.content.trim()
     ? turn.user.content
     : turn.user.attachments?.length
@@ -402,7 +514,9 @@ async function failTurn(
         : `本轮未完成：${shown}`;
     // 内容拦截场景下残留文件本来就不该出现，避免把敏感路径显示给用户
     turn.assistant.content =
-      code === "CONTENT_BLOCKED" ? base : `${base}\n\n${residualChangesLine(residualFiles)}`;
+      code === "CONTENT_BLOCKED"
+        ? base
+        : `${base}\n\n${changes ? turnChangesLine(changes) : residualChangesLine(residualFiles)}`;
   }
   state.record.messages = keptMessages;
   state.runtime.restoreMessages(keptMessages);
@@ -422,6 +536,20 @@ async function failTurn(
     await ctx.store.redactLogKeyword(turn.botId, blockedKeyword).catch(() => undefined);
   }
   await appendTurnEnd(ctx, state, turn);
+  await writeTurnMetric(ctx, state, turn, {
+    ...(httpStatus !== undefined ? { httpStatus } : {}),
+  }).catch(() => undefined);
+  if (!aborted) {
+    void ctx.diagnostics.recordError({
+      at: turn.endedAt ?? Date.now(),
+      botId: turn.botId,
+      turnId: turn.id,
+      code,
+      ...(httpStatus !== undefined ? { httpStatus } : {}),
+      retryable,
+      message: safeMessage.slice(0, 500),
+    });
+  }
   recordLearning(ctx, state, turn);
   if (aborted) {
     void ctx.learning
@@ -566,6 +694,9 @@ export const turnRunner = {
     controller: AbortController,
     images: ImageInput[] = [],
   ): Promise<void> {
+    // 基线与本轮并行采集：git status 不应拖慢模型首包，也不该让并发的定时任务误判 BOT_BUSY。
+    // 真实模型的首轮往返远慢于本地 git 查询，通常能在任何写文件工具之前拿到基线。
+    const workspaceBaselinePromise = this.workspaceChangeBaseline(turn.botId).catch(() => null);
     let terminal = false;
     try {
       const events = isCompactCommand(input)
@@ -647,6 +778,11 @@ export const turnRunner = {
                 pricing: this.pricingOfModel(state.profile.model),
               })
             : undefined;
+          const workspaceBaseline = await workspaceBaselinePromise;
+          const changes = await this.workspaceChangesSince(turn.botId, workspaceBaseline).catch(
+            () => undefined,
+          );
+          if (changes) turn.changes = changes;
           state.record.status = state.queuedTurns.length > 0 ? "running" : "idle";
           state.record.updatedAt = new Date().toISOString();
           state.record.clientTurns[turn.clientTurnId] = { turnId: turn.id, status: "done" };
@@ -657,6 +793,10 @@ export const turnRunner = {
           await this.saveNow(state);
           this.scheduleConsolidation(state);
           await appendTurnEnd(this, state, turn);
+          await writeTurnMetric(this, state, turn, {
+            meta,
+            messages: runtimeMessages,
+          }).catch(() => undefined);
           recordLearning(this, state, turn);
           await this.completeDelegationBackfill(turn);
           // Bot 可能在本 Turn 中更新了记忆文件
@@ -689,6 +829,8 @@ export const turnRunner = {
             controller.signal.aborted,
             event.blockedKeyword,
             event.blockedDetail,
+            await workspaceBaselinePromise,
+            event.httpStatus,
           );
           return;
         }
@@ -703,6 +845,9 @@ export const turnRunner = {
           "turn ended without a terminal event",
           false,
           controller.signal.aborted,
+          undefined,
+          undefined,
+          await workspaceBaselinePromise,
         );
       }
     } catch (error) {
@@ -715,6 +860,9 @@ export const turnRunner = {
         error instanceof Error ? error.message : String(error),
         false,
         controller.signal.aborted,
+        undefined,
+        undefined,
+        await workspaceBaselinePromise,
       );
     } finally {
       if (state.activeTurnId === turn.id) state.activeTurnId = null;
