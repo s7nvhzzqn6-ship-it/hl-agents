@@ -1383,6 +1383,8 @@ export async function probeComputer(
         pillow?: unknown;
         xclip?: unknown;
         screencast?: unknown;
+        videoH264?: unknown;
+        videoVp8?: unknown;
       };
       const hasSession = typeof session.user === "string";
       // 采集后端：优先常驻 screencast（Mutter ScreenCast + PipeWire，~30fps），
@@ -1394,6 +1396,9 @@ export async function probeComputer(
         probe.tempWritable === true &&
         hasSession;
       const inputReady = probe.uinput === true && probe.tempWritable === true && hasSession;
+      const videoCodecs: Array<"h264" | "vp8"> = [];
+      if (probeTools.videoH264 === true) videoCodecs.push("h264");
+      if (probeTools.videoVp8 === true) videoCodecs.push("vp8");
       const missing: string[] = [];
       if (!hasSession) missing.push("活动图形桌面会话");
       if (!captureBackendReady) missing.push("gnome-screenshot 或 Mutter ScreenCast(PipeWire)");
@@ -1418,7 +1423,10 @@ export async function probeComputer(
           pillow: probeTools.pillow === true,
           xclip: probeTools.xclip === true,
           ...(probeTools.screencast === true ? { screencast: true } : {}),
+          ...(probeTools.videoH264 === true ? { videoH264: true } : {}),
+          ...(probeTools.videoVp8 === true ? { videoVp8: true } : {}),
         },
+        ...(videoCodecs.length > 0 ? { videoCodecs } : {}),
         capture: captureReady,
         ...(!captureReady
           ? { captureError: `远端实时截图不可用，缺少：${missing.join("、") || "未知条件"}` }

@@ -4,8 +4,10 @@ import type {
   ComputerInputEvent,
   ComputerLiveCapability,
   ComputerLiveClientMessage,
+  ComputerLiveCodec,
   ComputerLiveServerMessage,
   ComputerMouseButton,
+  ComputerVideoCodec,
 } from "@hl/protocol";
 import { api } from "../core/index.ts";
 import { FullscreenExitIcon, FullscreenIcon, MonitorIcon } from "./icons.tsx";
@@ -121,7 +123,7 @@ function fallbackKeyName(event: React.KeyboardEvent): string | undefined {
   return undefined;
 }
 
-function decodeLiveBinary(buffer: ArrayBuffer): { meta: ComputerFrameMeta; jpeg: Uint8Array } | null {
+function decodeLiveBinary(buffer: ArrayBuffer): { meta: ComputerFrameMeta; data: Uint8Array } | null {
   if (buffer.byteLength < 12) return null;
   const bytes = new Uint8Array(buffer);
   if (bytes[0] !== 0x48 || bytes[1] !== 0x4c || bytes[2] !== 0x46 || bytes[3] !== 0x31) return null;
@@ -136,10 +138,47 @@ function decodeLiveBinary(buffer: ArrayBuffer): { meta: ComputerFrameMeta; jpeg:
   } catch {
     return null;
   }
-  const jpegLength = view.getUint32(8 + headerLength, true);
+  const payloadLength = view.getUint32(8 + headerLength, true);
   const start = 12 + headerLength;
-  if (start + jpegLength > buffer.byteLength) return null;
-  return { meta, jpeg: new Uint8Array(buffer, start, jpegLength) };
+  if (start + payloadLength > buffer.byteLength) return null;
+  return { meta, data: new Uint8Array(buffer, start, payloadLength) };
+}
+
+function decodeBase64Bytes(base64: string): Uint8Array {
+  const binary = atob(base64);
+  const bytes = new Uint8Array(binary.length);
+  for (let index = 0; index < binary.length; index += 1) bytes[index] = binary.charCodeAt(index);
+  return bytes;
+}
+
+/** 从 H.264 avcC 配置里取 profile/compat/level 拼出 WebCodecs 的 codec 字符串 */
+function avcCodecString(description: string | undefined): string {
+  if (description) {
+    try {
+      const bytes = decodeBase64Bytes(description);
+      if (bytes.length >= 4) {
+        const hex = [bytes[1], bytes[2], bytes[3]]
+          .map((value) => value.toString(16).padStart(2, "0"))
+          .join("");
+        return `avc1.${hex}`;
+      }
+    } catch {
+      // 配置损坏时退回通用 baseline 串，由真正 configure 报错再降级
+    }
+  }
+  return "avc1.42c00d";
+}
+
+async function isVideoCodecSupported(codec: ComputerVideoCodec): Promise<boolean> {
+  if (typeof VideoDecoder === "undefined") return false;
+  try {
+    const support = await VideoDecoder.isConfigSupported({
+      codec: codec === "h264" ? "avc1.42c00d" : "vp8",
+    });
+    return support.supported === true;
+  } catch {
+    return false;
+  }
 }
 
 function isLoopbackHost(): boolean {
@@ -228,6 +267,9 @@ export function RemoteDesktopPanel({ botId }: { botId: string }): React.JSX.Elem
   const [streamError, setStreamError] = useState<string | null>(null);
   const [isFullscreen, setIsFullscreen] = useState(false);
   const [inputFocused, setInputFocused] = useState(false);
+  const [resolvedCodec, setResolvedCodec] = useState<ComputerLiveCodec | null>(null);
+  const [activeCodec, setActiveCodec] = useState("jpeg");
+  const [pendingRemoteClipboard, setPendingRemoteClipboard] = useState<string | null>(null);
 
   const rootRef = useRef<HTMLDivElement | null>(null);
   const viewportRef = useRef<HTMLDivElement | null>(null);
@@ -238,8 +280,17 @@ export function RemoteDesktopPanel({ botId }: { botId: string }): React.JSX.Elem
   const takeoverRef = useRef(false);
   const frameMetaRef = useRef<ComputerFrameMeta | null>(null);
   const bitmapRef = useRef<ImageBitmap | null>(null);
-  const pendingFrameRef = useRef<{ meta: ComputerFrameMeta; jpeg: Uint8Array } | null>(null);
+  const pendingFrameRef = useRef<{ meta: ComputerFrameMeta; data: Uint8Array } | null>(null);
   const decodingRef = useRef(false);
+  const videoDecoderRef = useRef<VideoDecoder | null>(null);
+  const videoConfigKeyRef = useRef("");
+  const videoTimeRef = useRef(0);
+  const latestVideoFrameRef = useRef<VideoFrame | null>(null);
+  const videoFailedRef = useRef(false);
+  const videoWaitingKeyRef = useRef(true);
+  const codecRef = useRef<ComputerLiveCodec>("jpeg");
+  const activeCodecRef = useRef("jpeg");
+  const lastLocalClipboardRef = useRef("");
   const mountedRef = useRef(true);
   const firstFrameRef = useRef(false);
   const pressedKeysRef = useRef<Map<string, string>>(new Map());
@@ -304,6 +355,7 @@ export function RemoteDesktopPanel({ botId }: { botId: string }): React.JSX.Elem
       }
       inputRef.current?.blur();
       setInputFocused(false);
+      setPendingRemoteClipboard(null);
     }
   }, []);
 
@@ -325,22 +377,45 @@ export function RemoteDesktopPanel({ botId }: { botId: string }): React.JSX.Elem
     }
   }, [sendInput]);
 
+  const resetVideoDecoder = useCallback(() => {
+    const decoder = videoDecoderRef.current;
+    videoDecoderRef.current = null;
+    videoConfigKeyRef.current = "";
+    videoWaitingKeyRef.current = true;
+    if (decoder) {
+      try {
+        if (decoder.state !== "closed") decoder.close();
+      } catch {
+        // 已关闭
+      }
+    }
+    const frame = latestVideoFrameRef.current;
+    latestVideoFrameRef.current = null;
+    try {
+      frame?.close();
+    } catch {
+      // 已释放
+    }
+  }, []);
+
   const resetRendering = useCallback(() => {
     pendingFrameRef.current = null;
     const bitmap = bitmapRef.current;
     bitmapRef.current = null;
     bitmap?.close();
+    resetVideoDecoder();
     frameMetaRef.current = null;
     frameStatsRef.current = { count: 0, lastCount: 0, lastAt: 0 };
     firstFrameRef.current = false;
+    setPendingRemoteClipboard(null);
     const canvas = canvasRef.current;
     if (canvas) {
       canvas.width = 0;
       canvas.height = 0;
     }
-  }, []);
+  }, [resetVideoDecoder]);
 
-  const drawBitmap = useCallback((bitmap: ImageBitmap, meta: ComputerFrameMeta) => {
+  const paintCurrentFrame = useCallback((meta: ComputerFrameMeta) => {
     const canvas = canvasRef.current;
     if (!canvas) return;
     if (canvas.width !== meta.width || canvas.height !== meta.height) {
@@ -349,7 +424,15 @@ export function RemoteDesktopPanel({ botId }: { botId: string }): React.JSX.Elem
     }
     const ctx = canvas.getContext("2d");
     if (!ctx) return;
-    ctx.drawImage(bitmap, 0, 0, meta.width, meta.height);
+    const videoFrame = latestVideoFrameRef.current;
+    const bitmap = bitmapRef.current;
+    if (videoFrame) {
+      ctx.drawImage(videoFrame, 0, 0, meta.width, meta.height);
+    } else if (bitmap) {
+      ctx.drawImage(bitmap, 0, 0, meta.width, meta.height);
+    } else {
+      return;
+    }
     if (!takeoverRef.current) {
       const latest = frameMetaRef.current;
       const cursorMeta =
@@ -366,6 +449,13 @@ export function RemoteDesktopPanel({ botId }: { botId: string }): React.JSX.Elem
     setConnState((prev) => (prev === "streaming" ? prev : "streaming"));
   }, []);
 
+  const drawBitmap = useCallback(
+    (_bitmap: ImageBitmap, meta: ComputerFrameMeta) => {
+      paintCurrentFrame(meta);
+    },
+    [paintCurrentFrame],
+  );
+
   const pumpDecode = useCallback(async () => {
     if (decodingRef.current) return;
     decodingRef.current = true;
@@ -374,7 +464,7 @@ export function RemoteDesktopPanel({ botId }: { botId: string }): React.JSX.Elem
         const pending = pendingFrameRef.current;
         pendingFrameRef.current = null;
         try {
-          const blob = new Blob([pending.jpeg as unknown as BlobPart], {
+          const blob = new Blob([pending.data as unknown as BlobPart], {
             type: pending.meta.mime || "image/jpeg",
           });
           const bitmap = await createImageBitmap(blob);
@@ -396,18 +486,106 @@ export function RemoteDesktopPanel({ botId }: { botId: string }): React.JSX.Elem
   }, [drawBitmap]);
 
   const redrawWithLatestCursor = useCallback(() => {
-    const bitmap = bitmapRef.current;
     const meta = frameMetaRef.current;
     const canvas = canvasRef.current;
-    if (!bitmap || !meta || !canvas || canvas.width !== meta.width || canvas.height !== meta.height) {
+    if (!meta || !canvas || canvas.width !== meta.width || canvas.height !== meta.height) {
       return;
     }
     const ctx = canvas.getContext("2d");
     if (!ctx) return;
-    ctx.drawImage(bitmap, 0, 0, canvas.width, canvas.height);
+    const videoFrame = latestVideoFrameRef.current;
+    const bitmap = bitmapRef.current;
+    if (videoFrame) ctx.drawImage(videoFrame, 0, 0, canvas.width, canvas.height);
+    else if (bitmap) ctx.drawImage(bitmap, 0, 0, canvas.width, canvas.height);
+    else return;
     if (!takeoverRef.current) drawRemoteCursor(ctx, meta);
     else drawLocalPointer(ctx, localPointRef.current, meta);
   }, []);
+
+  const noteActiveCodec = useCallback((label: string) => {
+    if (activeCodecRef.current === label) return;
+    activeCodecRef.current = label;
+    setActiveCodec(label);
+  }, []);
+
+  const triggerVideoFallback = useCallback(() => {
+    if (videoFailedRef.current) return;
+    videoFailedRef.current = true;
+    codecRef.current = "jpeg";
+    resetVideoDecoder();
+    noteActiveCodec("jpeg");
+    setResolvedCodec("jpeg");
+    setConnectionNonce((value) => value + 1);
+  }, [noteActiveCodec, resetVideoDecoder]);
+
+  const decodeVideoFrame = useCallback(
+    (meta: ComputerFrameMeta, data: Uint8Array) => {
+      if (!meta.codec) return;
+      if (typeof VideoDecoder === "undefined") {
+        triggerVideoFallback();
+        return;
+      }
+      if (videoFailedRef.current) return;
+      const description = meta.description;
+      let codecString: string;
+      try {
+        codecString = meta.codec === "h264" ? avcCodecString(description) : "vp8";
+        const configKey = `${codecString}|${meta.width}x${meta.height}|${description ?? ""}`;
+        let decoder = videoDecoderRef.current;
+        if (!decoder || videoConfigKeyRef.current !== configKey || decoder.state === "closed") {
+          resetVideoDecoder();
+          const config: VideoDecoderConfig = {
+            codec: codecString,
+            codedWidth: meta.width,
+            codedHeight: meta.height,
+            hardwareAcceleration: "no-preference",
+            optimizeForLatency: true,
+          };
+          if (meta.codec === "h264" && description) {
+            config.description = decodeBase64Bytes(description);
+          }
+          decoder = new VideoDecoder({
+            output: (frame) => {
+              if (!mountedRef.current) {
+                frame.close();
+                return;
+              }
+              const current = frameMetaRef.current;
+              if (!current) {
+                frame.close();
+                return;
+              }
+              const previous = latestVideoFrameRef.current;
+              latestVideoFrameRef.current = frame;
+              previous?.close();
+              paintCurrentFrame(current);
+            },
+            error: () => triggerVideoFallback(),
+          });
+          decoder.configure(config);
+          videoDecoderRef.current = decoder;
+          videoConfigKeyRef.current = configKey;
+          videoWaitingKeyRef.current = true;
+        }
+        if (!decoder || decoder.state !== "configured") return;
+        const keyframe = meta.keyframe === true;
+        if (videoWaitingKeyRef.current && !keyframe) return;
+        if (keyframe) videoWaitingKeyRef.current = false;
+        videoTimeRef.current += 33_333;
+        decoder.decode(
+          new EncodedVideoChunk({
+            type: keyframe ? "key" : "delta",
+            timestamp: videoTimeRef.current,
+            duration: 33_333,
+            data,
+          }),
+        );
+      } catch {
+        triggerVideoFallback();
+      }
+    },
+    [paintCurrentFrame, resetVideoDecoder, triggerVideoFallback],
+  );
 
   // 切换接管状态时重绘一次：进入时画本地指针环，释放后恢复远端光标
   useEffect(() => {
@@ -424,6 +602,11 @@ export function RemoteDesktopPanel({ botId }: { botId: string }): React.JSX.Elem
     setConnState("idle");
     setHasFrame(false);
     setStreamError(null);
+    videoFailedRef.current = false;
+    codecRef.current = "jpeg";
+    activeCodecRef.current = "jpeg";
+    setActiveCodec("jpeg");
+    setResolvedCodec(null);
     resetRendering();
     applyTakeover(false, null);
     void api
@@ -474,6 +657,43 @@ export function RemoteDesktopPanel({ botId }: { botId: string }): React.JSX.Elem
     return () => window.clearInterval(timer);
   }, [botId, takeover, applyTakeover]);
 
+  // 视频编码协商：按远端能力 [h264, vp8] 顺序挑浏览器 WebCodecs 支持的编码，否则 JPEG
+  const capabilityVideoKey = useMemo(
+    () => (capability?.videoCodecs ?? []).join(","),
+    [capability],
+  );
+  useEffect(() => {
+    if (!capability?.supported) {
+      setResolvedCodec(null);
+      return;
+    }
+    if (videoFailedRef.current) {
+      codecRef.current = "jpeg";
+      setResolvedCodec("jpeg");
+      return;
+    }
+    let cancelled = false;
+    setResolvedCodec(null);
+    const candidates = (capability.videoCodecs ?? []).filter(
+      (item): item is ComputerVideoCodec => item === "h264" || item === "vp8",
+    );
+    void (async () => {
+      let chosen: ComputerLiveCodec = "jpeg";
+      for (const candidate of candidates) {
+        if (await isVideoCodecSupported(candidate)) {
+          chosen = candidate;
+          break;
+        }
+      }
+      if (cancelled) return;
+      codecRef.current = chosen;
+      setResolvedCodec(chosen);
+    })();
+    return () => {
+      cancelled = true;
+    };
+  }, [capability?.supported, capabilityVideoKey]);
+
   // 画质切换：在已有连接上热更新采集参数，不必重连
   useEffect(() => {
     qualityRef.current = preset;
@@ -494,9 +714,62 @@ export function RemoteDesktopPanel({ botId }: { botId: string }): React.JSX.Elem
     }
   }, [preset]);
 
+  const sendClipboardToRemote = useCallback((text: string) => {
+    if (!takeoverRef.current || !text) return;
+    if (text.length > 65_536) return;
+    lastLocalClipboardRef.current = text;
+    const ws = wsRef.current;
+    if (!ws || ws.readyState !== WebSocket.OPEN) return;
+    try {
+      ws.send(JSON.stringify({ type: "clipboard", text } satisfies ComputerLiveClientMessage));
+    } catch {
+      // 连接正在关闭
+    }
+  }, []);
+
+  const handleRemoteClipboard = useCallback((text: string) => {
+    if (!text || text.length > 65_536) return;
+    // 忽略自己刚同步过去又被回读到的文本，避免本机剪贴板被无意义覆盖
+    if (text === lastLocalClipboardRef.current) return;
+    if (!takeoverRef.current) return;
+    const clipboard = typeof navigator !== "undefined" ? navigator.clipboard : undefined;
+    if (clipboard?.writeText) {
+      clipboard
+        .writeText(text)
+        .then(() => setPendingRemoteClipboard(null))
+        .catch(() => setPendingRemoteClipboard(text));
+    } else {
+      setPendingRemoteClipboard(text);
+    }
+  }, []);
+
+  // 本机复制/剪切自动写入远端剪贴板（仅接管期间）
+  useEffect(() => {
+    if (!takeover) return;
+    const onCopy = (event: Event): void => {
+      const target = event.target as HTMLElement | null;
+      if (target === inputRef.current) return;
+      let text = "";
+      if (target instanceof HTMLInputElement || target instanceof HTMLTextAreaElement) {
+        const start = target.selectionStart ?? 0;
+        const end = target.selectionEnd ?? 0;
+        if (end > start) text = target.value.slice(start, end);
+      }
+      if (!text) text = window.getSelection()?.toString() ?? "";
+      if (!text) text = (event as ClipboardEvent).clipboardData?.getData("text/plain") ?? "";
+      if (text) sendClipboardToRemote(text);
+    };
+    document.addEventListener("copy", onCopy, true);
+    document.addEventListener("cut", onCopy, true);
+    return () => {
+      document.removeEventListener("copy", onCopy, true);
+      document.removeEventListener("cut", onCopy, true);
+    };
+  }, [takeover, sendClipboardToRemote]);
+
   // WebSocket 实时流：连接、二进制帧解析、断线重连
   useEffect(() => {
-    if (!capability?.supported) return;
+    if (!capability?.supported || resolvedCodec === null) return;
     let disposed = false;
     let socket: WebSocket | null = null;
     let retryTimer: number | undefined;
@@ -521,7 +794,10 @@ export function RemoteDesktopPanel({ botId }: { botId: string }): React.JSX.Elem
 
     const connect = (): void => {
       if (disposed || fatal) return;
-      const config = qualityRef.current;
+      const config = {
+        ...qualityRef.current,
+        codec: videoFailedRef.current ? "jpeg" : resolvedCodec,
+      };
       let url: string;
       try {
         url = api.computerLiveSocketUrl(botId, config);
@@ -559,6 +835,8 @@ export function RemoteDesktopPanel({ botId }: { botId: string }): React.JSX.Elem
             };
             capabilityRef.current = merged;
             setCapability(merged);
+          } else if (message.type === "clipboard") {
+            handleRemoteClipboard(message.text);
           } else if (message.type === "error") {
             applyServerError(message.message, message.fatal === true);
           }
@@ -568,9 +846,18 @@ export function RemoteDesktopPanel({ botId }: { botId: string }): React.JSX.Elem
         const decoded = decodeLiveBinary(event.data);
         if (!decoded) return;
         frameMetaRef.current = decoded.meta;
-        if (decoded.jpeg.length > 0) {
-          pendingFrameRef.current = { meta: decoded.meta, jpeg: decoded.jpeg };
-          void pumpDecode();
+        if (decoded.data.length > 0) {
+          const mime = decoded.meta.mime || "image/jpeg";
+          if (mime === "video/h264" || mime === "video/vp8") {
+            noteActiveCodec(decoded.meta.codec === "h264" ? "h264" : "vp8");
+            decodeVideoFrame(decoded.meta, decoded.data);
+          } else {
+            // 远端视频不可用回退 JPEG，或与 JPEG 模式切换：释放视频解码器
+            if (videoDecoderRef.current || latestVideoFrameRef.current) resetVideoDecoder();
+            noteActiveCodec(mime === "image/png" ? "png" : "jpeg");
+            pendingFrameRef.current = { meta: decoded.meta, data: decoded.data };
+            void pumpDecode();
+          }
         } else if (!takeoverRef.current) {
           // 接管期间指针环由本地 rAF 直接绘制，不需要为每条光标元信息重绘整张画布
           redrawWithLatestCursor();
@@ -581,6 +868,7 @@ export function RemoteDesktopPanel({ botId }: { botId: string }): React.JSX.Elem
       };
       ws.onclose = () => {
         if (wsRef.current === ws) wsRef.current = null;
+        resetVideoDecoder();
         if (disposed || fatal) return;
         setConnState("reconnecting");
         const delay = Math.min(5000, Math.round(800 * Math.pow(1.6, attempt)));
@@ -604,8 +892,22 @@ export function RemoteDesktopPanel({ botId }: { botId: string }): React.JSX.Elem
         }
       }
       if (wsRef.current === ws) wsRef.current = null;
+      resetVideoDecoder();
     };
-  }, [botId, capability?.supported, connectionNonce, applyTakeover, pumpDecode, redrawWithLatestCursor, releaseAllInputs]);
+  }, [
+    botId,
+    capability?.supported,
+    connectionNonce,
+    resolvedCodec,
+    applyTakeover,
+    pumpDecode,
+    redrawWithLatestCursor,
+    releaseAllInputs,
+    resetVideoDecoder,
+    decodeVideoFrame,
+    noteActiveCodec,
+    handleRemoteClipboard,
+  ]);
 
   // 卸载时释放画面位图与输入状态
   useEffect(
@@ -782,7 +1084,9 @@ export function RemoteDesktopPanel({ botId }: { botId: string }): React.JSX.Elem
       if (!text) return;
       // 整段交给远端：多字符/非 ASCII 由 helper 走剪切板粘贴（终端 Ctrl+Shift+V），
       // 保留换行，不再逐行注入 Enter（否则粘贴到普通应用文本框会被拆成多次提交）。
-      sendInput({ type: "text", text: text.replace(/\r\n?/g, "\n") });
+      const normalized = text.replace(/\r\n?/g, "\n");
+      lastLocalClipboardRef.current = normalized;
+      sendInput({ type: "text", text: normalized });
     },
     [sendInput],
   );
@@ -981,6 +1285,8 @@ export function RemoteDesktopPanel({ botId }: { botId: string }): React.JSX.Elem
     event.preventDefault();
     const text = event.clipboardData.getData("text/plain");
     if (text) {
+      // 本机剪贴板同步到远端，然后走粘贴（终端自动 Ctrl+Shift+V）
+      sendClipboardToRemote(text);
       // Ctrl+V 会先按下 Ctrl；粘贴文本前先释放已按下的修饰键，避免远端把 Unicode 文本当成快捷键。
       releaseAllInputs();
       sendTextWithNewlines(text);
@@ -1158,6 +1464,17 @@ export function RemoteDesktopPanel({ botId }: { botId: string }): React.JSX.Elem
             {stats.width}×{stats.height}
           </span>
         ) : null}
+        {hasFrame ? (
+          <span>
+            {activeCodec === "h264"
+              ? "H.264"
+              : activeCodec === "vp8"
+                ? "VP8"
+                : activeCodec === "png"
+                  ? "PNG"
+                  : "JPEG"}
+          </span>
+        ) : null}
         {stats.fps > 0 ? (
           <span>{stats.fps} fps</span>
         ) : hasFrame && connState === "streaming" ? (
@@ -1234,6 +1551,30 @@ export function RemoteDesktopPanel({ botId }: { botId: string }): React.JSX.Elem
             aria-label="关闭错误提示"
           >
             ×
+          </button>
+        </div>
+      ) : null}
+
+      {pendingRemoteClipboard ? (
+        <div className="flex shrink-0 items-center justify-between gap-2 border-b border-sky-500/20 bg-sky-500/10 px-3 py-1.5 text-[11px] leading-4 text-sky-800">
+          <span className="break-words">
+            远端剪贴板已更新（{pendingRemoteClipboard.length} 字符），点击同步到本机
+          </span>
+          <button
+            type="button"
+            onClick={() => {
+              const text = pendingRemoteClipboard;
+              if (!text) return;
+              const clipboard = typeof navigator !== "undefined" ? navigator.clipboard : undefined;
+              if (!clipboard?.writeText) return;
+              clipboard
+                .writeText(text)
+                .then(() => setPendingRemoteClipboard(null))
+                .catch(() => undefined);
+            }}
+            className="shrink-0 rounded border border-sky-500/30 bg-white/70 px-2 py-0.5 text-[11px] text-sky-900 hover:bg-white"
+          >
+            同步到本机
           </button>
         </div>
       ) : null}

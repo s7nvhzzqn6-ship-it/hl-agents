@@ -2441,10 +2441,14 @@ async function handleComputerLiveUpgrade(
     const value = Number(raw);
     return Number.isFinite(value) ? value : undefined;
   };
+  const rawCodec = url.searchParams.get("codec");
   const config = normalizeLiveConfig({
     scale: numberOrUndefined("scale"),
     fps: numberOrUndefined("fps"),
     quality: numberOrUndefined("quality"),
+    ...(rawCodec === "jpeg" || rawCodec === "h264" || rawCodec === "vp8"
+      ? { codec: rawCodec }
+      : {}),
   });
   wss.handleUpgrade(req, socket, head, (ws) => {
     void runComputerLiveSocket(ws, manager, botId, config);
@@ -2479,6 +2483,11 @@ async function runComputerLiveSocket(
     session = await manager.computerLiveSession(botId, config, {
       onFrame: (frame) => {
         if (ws.readyState !== ws.OPEN) return;
+        if (frame.meta.clipboard !== undefined) {
+          // 远端剪贴板变化走文本消息，不占用画面帧通道
+          sendJson({ type: "clipboard", text: frame.meta.clipboard });
+          return;
+        }
         // 客户端处理不过来时丢帧，避免积压让延迟越滚越大：最多积压约两帧
         if (ws.bufferedAmount > Math.max(64_000, frame.data.length * 2)) return;
         try {
@@ -2547,7 +2556,12 @@ async function runComputerLiveSocket(
         ...(message.scale !== undefined ? { scale: message.scale } : {}),
         ...(message.fps !== undefined ? { fps: message.fps } : {}),
         ...(message.quality !== undefined ? { quality: message.quality } : {}),
+        ...(message.codec !== undefined ? { codec: message.codec } : {}),
       });
+      return;
+    }
+    if (message.type === "clipboard") {
+      if (typeof message.text === "string") session.setClipboard(message.text);
       return;
     }
     if (message.type === "input") {

@@ -22,10 +22,15 @@ export function normalizeLiveConfig(
   const scale = Number(config.scale ?? fallback.scale);
   const fps = Number(config.fps ?? fallback.fps);
   const quality = Number(config.quality ?? fallback.quality);
+  const rawCodec = config.codec ?? fallback.codec;
+  const codec =
+    rawCodec === "jpeg" || rawCodec === "h264" || rawCodec === "vp8" ? rawCodec : undefined;
   return {
     scale: Math.round(Math.min(1, Math.max(0.1, Number.isFinite(scale) ? scale : fallback.scale)) * 1000) / 1000,
     fps: Math.round(Math.min(60, Math.max(1, Number.isFinite(fps) ? fps : fallback.fps)) * 10) / 10,
     quality: Math.round(Math.min(95, Math.max(30, Number.isFinite(quality) ? quality : fallback.quality))),
+    // 没指定 codec 时不写入键，保持旧配置对象形状（兼容既有调用与测试）
+    ...(codec ? { codec } : {}),
   };
 }
 
@@ -66,12 +71,25 @@ function parseFrameHeader(
     if (Number.isFinite(cx) && Number.isFinite(cy)) cursor = [cx, cy];
   }
   const seq = Number(raw.seq);
+  const mime =
+    raw.mime === "image/png"
+      ? "image/png"
+      : raw.mime === "video/h264"
+        ? "video/h264"
+        : raw.mime === "video/vp8"
+          ? "video/vp8"
+          : "image/jpeg";
+  const codec = raw.codec === "h264" || raw.codec === "vp8" ? raw.codec : undefined;
+  const description =
+    typeof raw.description === "string" && raw.description ? raw.description : undefined;
+  const clipboard =
+    typeof raw.clipboard === "string" && raw.clipboard ? raw.clipboard : undefined;
   return {
     width: Math.round(width),
     height: Math.round(height),
     virtualOffset: [offset[0] as number, offset[1] as number],
     scale,
-    mime: raw.mime === "image/png" ? "image/png" : "image/jpeg",
+    mime,
     bytes: dataLength,
     capturedAt:
       typeof raw.capturedAt === "string" && raw.capturedAt
@@ -79,6 +97,10 @@ function parseFrameHeader(
         : new Date().toISOString(),
     ...(Number.isFinite(seq) ? { seq } : {}),
     ...(cursor ? { cursor } : {}),
+    ...(codec ? { codec } : {}),
+    ...(raw.keyframe === true ? { keyframe: true } : {}),
+    ...(description ? { description } : {}),
+    ...(clipboard ? { clipboard } : {}),
   };
 }
 
@@ -345,10 +367,19 @@ export function createLiveStreamFromDuplex(
       const commands = mapper.commandsFor(event);
       for (const line of commands) duplex.writeLine(line);
     },
+    setClipboard(text) {
+      if (closed) return;
+      if (typeof text !== "string" || text.length > 65_536) return;
+      duplex.writeLine("clipboard " + Buffer.from(text, "utf8").toString("base64"));
+    },
     configure(next) {
       if (closed) return;
       current = normalizeLiveConfig({ ...current, ...next }, current);
-      duplex.writeLine(`config ${current.scale} ${current.fps} ${current.quality}`);
+      // 旧行协议只有 3 个参数；指定了 codec 时追加第 4 个参数（helper 兼容缺省 jpeg）
+      duplex.writeLine(
+        `config ${current.scale} ${current.fps} ${current.quality}` +
+          (current.codec ? ` ${current.codec}` : ""),
+      );
     },
     close() {
       if (closed) return;

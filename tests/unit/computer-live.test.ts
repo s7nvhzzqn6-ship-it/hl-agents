@@ -233,6 +233,33 @@ test("computer live: 帧解码器支持拆包、重同步与只带光标元信�
   assert.equal(frames[1]?.data.length, 0);
   assert.deepEqual(frames[1]?.meta.cursor, [400, 300]);
 
+  // 视频帧元信息：mime/codec/keyframe/description 原样透传
+  decoder.push(
+    liveWorkerFrame(
+      {
+        ...header,
+        seq: 9,
+        mime: "video/h264",
+        codec: "h264",
+        keyframe: true,
+        description: "AULAIP8=",
+      },
+      Buffer.from([0, 0, 0, 1]),
+    ),
+  );
+  assert.equal(frames.length, 3);
+  assert.equal(frames[2]?.meta.mime, "video/h264");
+  assert.equal(frames[2]?.meta.codec, "h264");
+  assert.equal(frames[2]?.meta.keyframe, true);
+  assert.equal(frames[2]?.meta.description, "AULAIP8=");
+  assert.deepEqual(frames[2]?.data, Buffer.from([0, 0, 0, 1]));
+
+  // 远端剪贴板事件随空画面元信息帧下发
+  decoder.push(liveWorkerFrame({ ...header, seq: 10, clipboard: "远端文本" }, Buffer.alloc(0)));
+  assert.equal(frames.length, 4);
+  assert.equal(frames[3]?.data.length, 0);
+  assert.equal(frames[3]?.meta.clipboard, "远端文本");
+
   // 宿主→浏览器的二进制帧编码带 HLF1 魔数
   const encoded = encodeLiveFrameBinary(frames[0]!.meta, frames[0]!.data);
   assert.equal(encoded.subarray(0, 4).toString("ascii"), "HLF1");
@@ -287,6 +314,17 @@ test("computer live: 流输入命令映射（物理键、滚轮累计、多行�
     fps: 1,
     quality: 95,
   });
+  // 视频编码保留合法值，非法值忽略且不改变旧配置对象形状
+  assert.deepEqual(normalizeLiveConfig({ scale: 0.75, fps: 60, quality: 72, codec: "h264" }), {
+    scale: 0.75,
+    fps: 60,
+    quality: 72,
+    codec: "h264",
+  });
+  assert.deepEqual(
+    normalizeLiveConfig({ scale: 0.75, fps: 30, quality: 72, codec: "bogus" as never }),
+    { scale: 0.75, fps: 30, quality: 72 },
+  );
 });
 
 test("remote linux: 实时流通过 SSH 双工流收发帧与输入", async () => {
@@ -348,6 +386,13 @@ test("remote linux: 实时流通过 SSH 双工流收发帧与输入", async () =
   stream.configure({ quality: 75 });
   assert.ok(written.includes("move 100 200\n"));
   assert.ok(written.some((line) => line === "config 0.5 10 75\n"));
+  // 视频编码参数与剪贴板同步走同一行协议
+  stream.configure({ codec: "h264" });
+  assert.ok(written.some((line) => line === "config 0.5 10 75 h264\n"));
+  stream.setClipboard?.("同步文本");
+  assert.ok(
+    written.some((line) => line === "clipboard " + Buffer.from("同步文本").toString("base64") + "\n"),
+  );
 
   const frame = liveWorkerFrame(
     {

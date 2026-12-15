@@ -2,7 +2,7 @@ import { spawn } from "node:child_process";
 import { createHash } from "node:crypto";
 import { existsSync, mkdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import type { ComputerFrameMeta, ComputerInputEvent } from "@hl/protocol";
+import type { ComputerFrameMeta, ComputerInputEvent, ComputerLiveCodec } from "@hl/protocol";
 import { CAPTURE_PS1, GUARD_PS1, INPUT_PS1, OBSERVE_PS1 } from "./scripts.ts";
 import { LIVE_PS1 } from "./live-script.ts";
 import { createLiveProcessStream } from "./live-stream.ts";
@@ -62,6 +62,8 @@ export interface ComputerLiveConfig {
   scale: number;
   fps: number;
   quality: number;
+  /** 编码方式；缺省 jpeg（图像帧），h264/vp8 为 WebCodecs 视频流 */
+  codec?: ComputerLiveCodec;
 }
 
 export interface ComputerLiveFrame {
@@ -81,6 +83,8 @@ export interface ComputerLiveStreamHandlers {
  */
 export interface ComputerLiveStream {
   sendInput(event: ComputerInputEvent): void;
+  /** 把本机剪贴板文本同步到远端（仅远端 Linux 后端实现） */
+  setClipboard?(text: string): void;
   configure(config: Partial<ComputerLiveConfig>): void;
   close(): void;
 }

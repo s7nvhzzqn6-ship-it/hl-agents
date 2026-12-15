@@ -43,6 +43,8 @@ export interface ComputerLiveInputResult {
 
 export interface ComputerLiveSessionHandle {
   input(event: ComputerInputEvent): ComputerLiveInputResult;
+  /** 本机剪贴板 → 远端（仅接管会话有效，服务端再次校验门禁） */
+  setClipboard(text: string): void;
   configure(next: Partial<ComputerLiveConfig>): void;
   close(): void;
 }
@@ -333,6 +335,9 @@ export const computerApi = {
       stopped,
       ...(doctor.sessionLocked !== undefined ? { sessionLocked: doctor.sessionLocked } : {}),
       ...(stopReason ? { stopReason } : {}),
+      ...(doctor.videoCodecs && doctor.videoCodecs.length > 0
+        ? { videoCodecs: doctor.videoCodecs }
+        : {}),
     };
     if (doctor.error || !doctor.supported) {
       return {
@@ -473,6 +478,18 @@ export const computerApi = {
         } catch (error) {
           if (error instanceof InputError) return { ok: false, message: error.message };
           return { ok: false, message: errorMessage(error) };
+        }
+      },
+      setClipboard: (text) => {
+        if (closed) return;
+        const mode = this.computerSettings.mode;
+        if (mode === "disabled" || mode === "readonly") return;
+        if (!hasActiveTakeover(this, botId)) return;
+        if (typeof text !== "string" || text.length > 65_536) return;
+        try {
+          stream.setClipboard?.(text);
+        } catch {
+          // 流可能已结束
         }
       },
       configure: (next) => {

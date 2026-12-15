@@ -1141,6 +1141,7 @@ def _paste_with_clipboard(sess, text, interval_ms):
 
 FOCUS_SOCK = STATE_DIR / "focus.sock"
 FOCUS_PID = STATE_DIR / "focus.pid"
+FOCUS_PROTOCOL = 2
 TERMINAL_APP_TOKENS = (
     "terminal", "xterm", "konsole", "alacritty", "kitty", "tilix", "terminator",
     "wezterm", "rxvt", "kgx", "guake", "tilda", "sakura", "xfce4-term",
@@ -1181,6 +1182,8 @@ def _focus_daemon_main():
     except OSError:
         pass
 
+    xclip_bin = shutil.which("xclip")
+
     def active_app():
         try:
             desktop = pyatspi.Registry.getDesktop(0)
@@ -1211,6 +1214,20 @@ def _focus_daemon_main():
                 continue
         return ""
 
+    def clipboard_text():
+        if not xclip_bin:
+            return ""
+        try:
+            res = subprocess.run(
+                [xclip_bin, "-o", "-selection", "clipboard"],
+                capture_output=True, timeout=0.6,
+            )
+            if res.returncode != 0:
+                return ""
+            return res.stdout[:200000].decode("utf-8", "replace")
+        except Exception:
+            return ""
+
     while True:
         try:
             conn, _ = server.accept()
@@ -1219,8 +1236,15 @@ def _focus_daemon_main():
             continue
         try:
             conn.settimeout(1.5)
-            conn.recv(256)
-            conn.sendall(json.dumps({"ok": True, "app": active_app()}).encode())
+            req = conn.recv(256).decode("utf-8", "replace").strip()
+            if req == "version":
+                conn.sendall(json.dumps({"ok": True, "version": FOCUS_PROTOCOL}).encode())
+            elif req == "clipboard":
+                conn.sendall(json.dumps({"ok": True, "text": clipboard_text()}).encode())
+            elif req == "app":
+                conn.sendall(json.dumps({"ok": True, "app": active_app()}).encode())
+            else:
+                conn.sendall(json.dumps({"ok": True, "app": active_app()}).encode())
         except Exception:
             pass
         finally:
@@ -1230,11 +1254,44 @@ def _focus_daemon_main():
                 pass
 
 
+def _focus_query(action, timeout=0.8):
+    sock = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+    sock.settimeout(timeout)
+    try:
+        sock.connect(str(FOCUS_SOCK))
+        sock.sendall((action + "\\n").encode())
+        chunks = []
+        while True:
+            try:
+                chunk = sock.recv(65536)
+            except socket.timeout:
+                break
+            if not chunk:
+                break
+            chunks.append(chunk)
+        return json.loads(b"".join(chunks).decode("utf-8"))
+    finally:
+        sock.close()
+
+
 def focus_server_start():
     ensure_state_dir()
     pid = _focus_pid_alive()
     if pid and FOCUS_SOCK.exists():
-        return pid
+        # 旧版焦点服务没有 clipboard/version 命令：不兼容时结束重建
+        try:
+            reply = _focus_query("version", timeout=0.5)
+            if int(reply.get("version") or 0) == FOCUS_PROTOCOL:
+                return pid
+        except Exception:
+            pass
+        try:
+            os.kill(pid, signal.SIGTERM)
+        except OSError:
+            pass
+        deadline = time.time() + 1.0
+        while time.time() < deadline and _focus_pid_alive():
+            time.sleep(0.05)
     for stale in (FOCUS_SOCK, FOCUS_PID):
         try:
             if stale.exists():
@@ -1271,13 +1328,7 @@ def focus_server_start():
 
 def _foreground_is_terminal(timeout=0.8):
     try:
-        sock = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
-        sock.settimeout(timeout)
-        sock.connect(str(FOCUS_SOCK))
-        sock.sendall(b"app\\n")
-        data = sock.recv(4096)
-        sock.close()
-        app = str(json.loads(data.decode("utf-8")).get("app") or "").lower()
+        app = str(_focus_query("app", timeout=timeout).get("app") or "").lower()
         if not app:
             return False
         if app in TERMINAL_APPS_EXACT:
@@ -1285,6 +1336,16 @@ def _foreground_is_terminal(timeout=0.8):
         return any(token in app for token in TERMINAL_APP_TOKENS)
     except Exception:
         return False
+
+
+def _remote_clipboard_get(timeout=0.8):
+    """读取远端桌面剪贴板文本；焦点服务不可用/为空时返回 None 或空串。"""
+    try:
+        reply = _focus_query("clipboard", timeout=timeout)
+        text = reply.get("text")
+        return text if isinstance(text, str) else None
+    except Exception:
+        return None
 
 
 def _paste_text(sess, text, wait=0.12):
@@ -1522,6 +1583,7 @@ def _live_main(config):
         "scale": 1.0,
         "fps": 15.0,
         "quality": 80,
+        "codec": "jpeg",
         "running": True,
         "last_input": 0.0,
         "cursor": [0, 0],
@@ -1532,6 +1594,7 @@ def _live_main(config):
         "input_ms": 0.0,
         "input_events": 0,
     }
+    clip_state = {"last": None, "suppress_until": 0.0}
     try:
         if isinstance(config, dict):
             if config.get("scale") is not None:
@@ -1540,6 +1603,9 @@ def _live_main(config):
                 state["fps"] = max(1.0, min(60.0, float(config.get("fps"))))
             if config.get("quality") is not None:
                 state["quality"] = max(30, min(95, int(config.get("quality"))))
+            raw_codec = str(config.get("codec") or "").strip().lower()
+            if raw_codec in ("jpeg", "h264", "vp8"):
+                state["codec"] = raw_codec
     except Exception:
         pass
     sess = require_session()
@@ -1550,7 +1616,7 @@ def _live_main(config):
     out_lock = threading.Lock()
     seq_box = [0]
 
-    def emit(width, height, scale, cursor, jpeg, captured_at):
+    def emit(width, height, scale, cursor, data, captured_at, extra=None):
         payload = {
             "seq": 0,
             "width": width,
@@ -1561,6 +1627,8 @@ def _live_main(config):
         }
         if cursor is not None:
             payload["cursor"] = [int(cursor[0]), int(cursor[1])]
+        if extra:
+            payload.update(extra)
         with out_lock:
             seq_box[0] += 1
             payload["seq"] = seq_box[0]
@@ -1568,9 +1636,9 @@ def _live_main(config):
             out_stream.write(b"HLFR")
             out_stream.write(struct.pack("<I", len(header)))
             out_stream.write(header)
-            out_stream.write(struct.pack("<I", len(jpeg)))
-            if jpeg:
-                out_stream.write(jpeg)
+            out_stream.write(struct.pack("<I", len(data)))
+            if data:
+                out_stream.write(data)
             out_stream.flush()
 
     last_cursor_sent = [None]
@@ -1620,6 +1688,47 @@ def _live_main(config):
 
         threading.Thread(target=work, daemon=True).start()
 
+    def emit_clipboard(text):
+        frame = state.get("frame")
+        if not frame:
+            return
+        try:
+            emit(frame[0], frame[1], frame[2], state.get("cursor"), b"", now_iso(),
+                 {"clipboard": text})
+        except Exception:
+            pass
+
+    def clipboard_watch():
+        # 远端剪贴板变化自动同步到本机（仅接管期间由客户端采纳）
+        if not shutil.which("xclip"):
+            return
+        while state["running"]:
+            time.sleep(0.45)
+            try:
+                now = time.time()
+                if now < clip_state["suppress_until"]:
+                    # 本机→远端写入或粘贴期间不读，等 xclip 落定后重新建立基线
+                    clip_state["last"] = None
+                    continue
+                text = _remote_clipboard_get()
+                if text is None:
+                    continue
+                if clip_state["last"] is None:
+                    clip_state["last"] = text
+                    continue
+                if text == clip_state["last"]:
+                    continue
+                clip_state["last"] = text
+                if text and len(text) <= 65536:
+                    emit_clipboard(text)
+            except Exception:
+                pass
+
+    def video_bitrate_kbps(scale, quality):
+        pixels = max(0.05, float(scale) * float(scale))
+        qf = max(0.5, min(2.0, (float(quality) / 72.0) ** 1.5))
+        return int(max(250, min(12000, (1500.0 / 0.5625) * pixels * qf)))
+
     def capture_loop():
         """采集主循环：优先常驻 screencast（GStreamer 内缩放+JPEG 编码，直接转发），
         不可用时回退到逐帧 gnome-screenshot + Pillow。"""
@@ -1662,20 +1771,23 @@ def _live_main(config):
             screencast_sig = None
             state["screencast_proc"] = None
 
-        def start_screencast(scale, quality):
+        def start_screencast(scale, quality, fps, codec):
             """启动 screencast worker 并等首帧；失败返回 (None, 原因)。"""
             started = now_ts()
             candidate = None
+            bitrate = video_bitrate_kbps(scale, quality) if codec in ("h264", "vp8") else 1500
             try:
                 if not ScreencastCapture.available(sess):
                     return None, "gst plugins unavailable"
-                candidate = ScreencastCapture(sess, quality=quality, scale=scale)
+                candidate = ScreencastCapture(
+                    sess, quality=quality, scale=scale, codec=codec, fps=fps, bitrate=bitrate,
+                )
                 candidate.start()
                 first = candidate.next_frame(timeout=2.5)
                 if first is not None:
                     candidate.unread(first)
-                    _append_log(LIVE_LOG, "capture backend=mutter-screencast (pipewire, %.0fms startup, %dx%d@%.2f q%d)" % (
-                        (now_ts() - started) * 1000.0, first[0], first[1], scale, quality))
+                    _append_log(LIVE_LOG, "capture backend=mutter-screencast (pipewire, %.0fms startup, %dx%d@%.2f codec=%s q%d bitrate=%dk)" % (
+                        (now_ts() - started) * 1000.0, first[0], first[1], scale, codec, quality, bitrate))
                     return candidate, ""
                 detail = candidate.error_text()
                 candidate.close()
@@ -1693,10 +1805,13 @@ def _live_main(config):
                 scale = state["scale"]
                 fps = state["fps"]
                 quality = int(state["quality"])
+                codec = state.get("codec") or "jpeg"
+            if codec not in ("jpeg", "h264", "vp8"):
+                codec = "jpeg"
 
-            # ---- 常驻 screencast 优先：缩放/编码都在 GStreamer 里完成，直接转发 JPEG ----
+            # ---- 常驻 screencast 优先：缩放/编码都在 GStreamer 里完成，直接转发 ----
             if not screencast_disabled:
-                sig = (round(scale, 3), quality)
+                sig = (round(scale, 3), quality, int(round(fps)), codec)
                 if screencast is not None and not screencast.alive():
                     close_screencast("worker died; fallback to gnome-screenshot")
                     screencast_disabled = True
@@ -1704,11 +1819,18 @@ def _live_main(config):
                 elif screencast is not None and screencast_sig != sig:
                     close_screencast("config changed -> restart")
                 if screencast is None and not screencast_disabled and (now_ts() - screencast_failed_at) > 1.0:
-                    candidate, detail = start_screencast(scale, quality)
+                    candidate, detail = start_screencast(scale, quality, fps, codec)
+                    actual_codec = codec
+                    if candidate is None and codec != "jpeg":
+                        _append_log(LIVE_LOG, "video codec %s unavailable (%s); fallback to JPEG" % (
+                            codec, detail))
+                        candidate, detail = start_screencast(scale, quality, fps, "jpeg")
+                        actual_codec = "jpeg"
                     if candidate is not None:
                         screencast = candidate
                         screencast_sig = sig
                         state["captureBackend"] = candidate.name
+                        state["captureCodec"] = actual_codec
                         state["screencast_proc"] = candidate
                         prev = None
                     else:
@@ -1732,7 +1854,11 @@ def _live_main(config):
                     continue
                 if frame is None:
                     continue
-                w, h, jpeg = frame
+                video_meta = None
+                if len(frame) == 4:
+                    w, h, payload, video_meta = frame
+                else:
+                    w, h, payload = frame
                 if not screencast.alive():
                     close_screencast("worker died; fallback to gnome-screenshot")
                     screencast_disabled = True
@@ -1744,6 +1870,23 @@ def _live_main(config):
                 full_w = int(round(w / max(0.01, scale)))
                 full_h = int(round(h / max(0.01, scale)))
                 push_screen_geometry(full_w, full_h)
+                state["frame"] = (w, h, scale)
+                cur = state.get("cursor")
+                cur_key = (int(cur[0]), int(cur[1])) if cur else None
+                if video_meta is not None:
+                    # 视频编码帧：worker 内 videorate 已按目标帧率降载，直接转发
+                    last_cursor_sent[0] = cur_key
+                    vcodec = video_meta.get("codec") or "h264"
+                    extra = {
+                        "mime": "video/h264" if vcodec == "h264" else "video/vp8",
+                        "codec": vcodec,
+                        "keyframe": bool(video_meta.get("keyframe")),
+                    }
+                    if video_meta.get("description"):
+                        extra["description"] = video_meta["description"]
+                    emit(w, h, scale, cur_key, payload, now_iso(), extra)
+                    errors = 0
+                    continue
                 now = now_ts()
                 if bucket_at <= 0:
                     bucket_at = now
@@ -1755,13 +1898,10 @@ def _live_main(config):
                     continue
                 bucket_tokens -= 1.0
                 last_capture = now
-                state["frame"] = (w, h, scale)
-                cur = state.get("cursor")
-                cur_key = (int(cur[0]), int(cur[1])) if cur else None
-                if jpeg != prev:
+                if payload != prev:
                     last_cursor_sent[0] = cur_key
-                    emit(w, h, scale, cur_key, jpeg, now_iso())
-                    prev = jpeg
+                    emit(w, h, scale, cur_key, payload, now_iso())
+                    prev = payload
                 errors = 0
                 continue
 
@@ -1875,6 +2015,7 @@ def _live_main(config):
     threading.Thread(target=prewarm, daemon=True).start()
     threading.Thread(target=lock_watch, daemon=True).start()
     threading.Thread(target=cursor_loop, daemon=True).start()
+    threading.Thread(target=clipboard_watch, daemon=True).start()
     threading.Thread(target=capture_loop, daemon=True).start()
 
     def send_move(x, y):
@@ -1894,11 +2035,24 @@ def _live_main(config):
                     state["scale"] = max(0.1, min(1.0, float(parts[1])))
                     state["fps"] = max(1.0, min(60.0, float(parts[2])))
                     state["quality"] = max(30, min(95, int(parts[3])))
+                    if len(parts) >= 5 and parts[4].lower() in ("jpeg", "h264", "vp8"):
+                        state["codec"] = parts[4].lower()
                 except Exception:
                     pass
             return
         if cmd == "stop":
             state["running"] = False
+            return
+        if cmd == "clipboard" and len(parts) >= 2:
+            try:
+                text = base64.b64decode(parts[1]).decode("utf-8")
+                if len(text) > 65536:
+                    return
+                clip_state["suppress_until"] = time.time() + 0.8
+                clip_state["last"] = None
+                _set_clipboard(sess, text)
+            except Exception as exc:
+                _append_log(LIVE_LOG, "set clipboard failed: %s" % exc)
             return
         state["last_input"] = time.time()
         if state.get("locked"):
@@ -1956,6 +2110,8 @@ def _live_main(config):
                     _input_send({"type": "text", "text": text})
                 else:
                     # 粘贴/输入法组合/长文本：走剪贴板，终端用 Ctrl+Shift+V，其它用 Ctrl+V
+                    clip_state["suppress_until"] = time.time() + 1.0
+                    clip_state["last"] = None
                     try:
                         _paste_text(sess, text)
                     except Exception as exc:
@@ -2082,6 +2238,22 @@ def _screencast_worker(sess):
         live_pid = int(os.environ.get("HL_LIVE_PID", "0") or 0)
     except Exception:
         live_pid = 0
+    mode = (os.environ.get("HL_SCREENCAST_MODE") or "jpeg").strip().lower()
+    if mode not in ("jpeg", "video"):
+        mode = "jpeg"
+    codec = (os.environ.get("HL_SCREENCAST_CODEC") or "h264").strip().lower()
+    if codec not in ("h264", "vp8"):
+        codec = "h264"
+    fps_target = 30
+    try:
+        fps_target = max(1, min(60, int(float(os.environ.get("HL_SCREENCAST_FPS", "30")))))
+    except Exception:
+        fps_target = 30
+    bitrate = 1500
+    try:
+        bitrate = max(200, min(20000, int(float(os.environ.get("HL_SCREENCAST_BITRATE", "1500")))))
+    except Exception:
+        bitrate = 1500
 
     # 通过 XWayland 的 xrandr 取物理像素分辨率（毫秒级），用于算缩放后的目标尺寸
     screen_w = screen_h = None
@@ -2199,18 +2371,48 @@ def _screencast_worker(sess):
         return 2
 
     Gst.init(None)
+    video_mode = mode == "video"
+    if video_mode:
+        need = ("x264enc", "h264parse") if codec == "h264" else ("vp8enc",)
+        missing = [p for p in need if Gst.ElementFactory.find(p) is None]
+        if missing:
+            sys.stderr.write("screencast: video codec %s plugins missing: %s\\n" % (
+                codec, ",".join(missing)))
+            sys.stderr.flush()
+            return 2
+    # 输入统一为 I420：x264enc 在 RGB 输入下会选 high-4:4:4，浏览器 / WebCodecs 不兼容
     if scale < 0.999 and target_w and target_h and (target_w, target_h) != (screen_w, screen_h):
-        desc = (
+        base = (
             "pipewiresrc path=%s ! videoconvert ! videoscale ! "
-            "video/x-raw,format=I420,width=%d,height=%d ! "
-            "jpegenc quality=%d ! appsink name=hl_sink max-buffers=2 drop=true sync=false"
-            % (node, target_w, target_h, quality)
+            "video/x-raw,format=I420,width=%d,height=%d"
+            % (node, target_w, target_h)
         )
     else:
+        base = "pipewiresrc path=%s ! videoconvert ! video/x-raw,format=I420" % node
+    if video_mode:
+        # 注意：pipewiresrc + videorate 在 GNOME 42 上会协商卡死/无帧；视频帧率
+        # 天然由桌面损伤驱动（通常 24–60fps），目标码率由编码器控制，不丢编码帧
+        # （丢帧会破坏 H.264/VP8 帧间预测参考）。
+        if codec == "h264":
+            desc = (
+                base + " ! x264enc tune=zerolatency speed-preset=ultrafast "
+                "bitrate=%d key-int-max=%d bframes=0 rc-lookahead=0 sync-lookahead=0 "
+                "threads=4 sliced-threads=true ! h264parse config-interval=-1 ! "
+                "video/x-h264,stream-format=avc,alignment=au ! "
+                "appsink name=hl_sink max-buffers=2 drop=true sync=false"
+                % (bitrate, max(1, fps_target * 2))
+            )
+        else:
+            desc = (
+                base + " ! vp8enc deadline=1 cpu-used=6 threads=4 end-usage=vbr "
+                "target-bitrate=%d keyframe-max-dist=%d ! "
+                "appsink name=hl_sink max-buffers=2 drop=true sync=false"
+                % (bitrate * 1000, max(1, fps_target * 2))
+            )
+    else:
         desc = (
-            "pipewiresrc path=%s ! videoconvert ! video/x-raw,format=I420 ! "
-            "jpegenc quality=%d ! appsink name=hl_sink max-buffers=2 drop=true sync=false"
-            % (node, quality)
+            base + " ! jpegenc quality=%d ! "
+            "appsink name=hl_sink max-buffers=2 drop=true sync=false" % quality
         )
     try:
         pipeline = Gst.parse_launch(desc)
@@ -2230,22 +2432,59 @@ def _screencast_worker(sess):
             sample = sink.emit("try_pull_sample", 200000000)  # 200ms
             if sample is not None:
                 buf = sample.get_buffer()
-                w = h = 0
+                caps = sample.get_caps()
+                st = None
                 try:
-                    st = sample.get_caps().get_structure(0)
+                    st = caps.get_structure(0) if caps is not None else None
                     w = int(st.get_value("width"))
                     h = int(st.get_value("height"))
                 except Exception:
                     w = target_w or screen_w or 0
                     h = target_h or screen_h or 0
+                description = None
+                if video_mode and codec == "h264" and st is not None:
+                    try:
+                        cd = st.get_value("codec_data")
+                        if cd is not None:
+                            okcd, infocd = cd.map(Gst.MapFlags.READ)
+                            if okcd:
+                                try:
+                                    description = base64.b64encode(bytes(infocd.data)).decode("ascii")
+                                finally:
+                                    cd.unmap(infocd)
+                    except Exception:
+                        description = None
+                keyframe = True
+                if video_mode:
+                    try:
+                        keyframe = not buf.has_flags(Gst.BufferFlags.DELTA_UNIT)
+                    except Exception:
+                        keyframe = True
                 ok, info = buf.map(Gst.MapFlags.READ)
                 if ok:
                     try:
                         data = bytes(info.data)
                         if w > 0 and h > 0 and data:
-                            out.write(struct.pack("<III", w, h, len(data)))
-                            out.write(data)
-                            out.flush()
+                            if video_mode:
+                                header = {
+                                    "codec": codec,
+                                    "width": w,
+                                    "height": h,
+                                    "keyframe": bool(keyframe),
+                                }
+                                if description:
+                                    header["description"] = description
+                                hb = json.dumps(header, separators=(",", ":")).encode("utf-8")
+                                out.write(b"HLVF")
+                                out.write(struct.pack("<I", len(hb)))
+                                out.write(hb)
+                                out.write(struct.pack("<I", len(data)))
+                                out.write(data)
+                                out.flush()
+                            else:
+                                out.write(struct.pack("<III", w, h, len(data)))
+                                out.write(data)
+                                out.flush()
                     finally:
                         buf.unmap(info)
             GLib.MainContext.default().iteration(False)
@@ -2266,10 +2505,13 @@ class ScreencastCapture:
 
     name = "mutter-screencast"
 
-    def __init__(self, sess, quality=70, scale=1.0):
+    def __init__(self, sess, quality=70, scale=1.0, codec="jpeg", fps=30, bitrate=1500):
         self.sess = sess
         self.quality = int(quality)
         self.scale = float(scale)
+        self.codec = codec if codec in ("h264", "vp8") else "jpeg"
+        self.fps = max(1, min(60, int(fps)))
+        self.bitrate = max(200, min(20000, int(bitrate)))
         self.proc = None
         self._buf = b""
         self._pending = None
@@ -2299,6 +2541,10 @@ class ScreencastCapture:
         env = dict(self.sess["env"])
         env["HL_SCREENCAST_QUALITY"] = str(self.quality)
         env["HL_SCREENCAST_SCALE"] = "%.3f" % self.scale
+        env["HL_SCREENCAST_MODE"] = "video" if self.codec in ("h264", "vp8") else "jpeg"
+        env["HL_SCREENCAST_CODEC"] = self.codec
+        env["HL_SCREENCAST_FPS"] = str(self.fps)
+        env["HL_SCREENCAST_BITRATE"] = str(self.bitrate)
         env["HL_LIVE_PID"] = str(os.getpid())
         cmd = ["python3", HELPER_PATH, "_screencast-worker"]
         if os.geteuid() != self.sess["uid"]:
@@ -2347,8 +2593,62 @@ class ScreencastCapture:
             text = ""
         return text[-800:]
 
+    def _parse_frame(self):
+        """解析 stdout 缓冲里的下一帧。
+
+        JPEG 帧：<III w,h,len + JPEG → (w, h, jpeg)；
+        视频帧：HLVF + <I header_len + header JSON + <I data_len + data
+        → (w, h, data, {"codec","keyframe","description"})。
+        """
+        if len(self._buf) >= 4 and self._buf[:4] == b"HLVF":
+            if len(self._buf) < 8:
+                return False, None
+            hlen = struct.unpack("<I", self._buf[4:8])[0]
+            if hlen <= 0 or hlen > 65536:
+                self._buf = b""
+                return True, None
+            if len(self._buf) < 8 + hlen + 4:
+                return False, None
+            dlen = struct.unpack("<I", self._buf[8 + hlen:12 + hlen])[0]
+            if dlen <= 0 or dlen > 16 * 1024 * 1024:
+                self._buf = b""
+                return True, None
+            total = 12 + hlen + dlen
+            if len(self._buf) < total:
+                return False, None
+            try:
+                meta = json.loads(self._buf[8:8 + hlen].decode("utf-8"))
+            except Exception:
+                self._buf = self._buf[total:]
+                return True, None
+            data = self._buf[12 + hlen:total]
+            self._buf = self._buf[total:]
+            try:
+                w = int(meta.get("width") or 0)
+                h = int(meta.get("height") or 0)
+            except Exception:
+                w = h = 0
+            if w <= 0 or h <= 0 or w > 20000 or h > 20000:
+                return True, None
+            codec = meta.get("codec") or self.codec
+            video = {"codec": "h264" if codec == "h264" else "vp8", "keyframe": bool(meta.get("keyframe"))}
+            if isinstance(meta.get("description"), str) and meta.get("description"):
+                video["description"] = meta["description"]
+            return True, (w, h, data, video)
+        if len(self._buf) >= 12:
+            w, h, size = struct.unpack("<III", self._buf[:12])
+            if w <= 0 or h <= 0 or w > 20000 or h > 20000 or size <= 0 or size > 8 * 1024 * 1024:
+                self._buf = b""
+                return True, None
+            if len(self._buf) < 12 + size:
+                return False, None
+            jpeg = self._buf[12:12 + size]
+            self._buf = self._buf[12 + size:]
+            return True, (w, h, jpeg)
+        return False, None
+
     def next_frame(self, timeout=1.0):
-        """返回 (w, h, jpeg_bytes)；无帧返回 None。"""
+        """返回 JPEG 三元组或视频四元组；无帧返回 None。"""
         if not self.alive():
             return None
         if self._pending is not None:
@@ -2357,15 +2657,9 @@ class ScreencastCapture:
             return frame
         deadline = time.time() + timeout
         while time.time() < deadline:
-            if len(self._buf) >= 12:
-                w, h, size = struct.unpack("<III", self._buf[:12])
-                if w <= 0 or h <= 0 or w > 20000 or h > 20000 or size <= 0 or size > 8 * 1024 * 1024:
-                    self._buf = b""
-                    return None
-                if len(self._buf) >= 12 + size:
-                    jpeg = self._buf[12:12 + size]
-                    self._buf = self._buf[12 + size:]
-                    return (w, h, jpeg)
+            done, frame = self._parse_frame()
+            if done:
+                return frame
             import selectors
             sel = selectors.DefaultSelector()
             sel.register(self.proc.stdout, selectors.EVENT_READ)
@@ -3296,6 +3590,8 @@ def probe(lightweight=False):
         pillow = False
     # 常驻 screencast 后端静态能力：python3-gi + GStreamer 插件
     screencast_ready = False
+    video_h264 = False
+    video_vp8 = False
     try:
         import importlib.util as _ilu
         if _ilu.find_spec("gi") is not None:
@@ -3307,6 +3603,11 @@ def probe(lightweight=False):
                 Gst.ElementFactory.find(p)
                 for p in ("pipewiresrc", "jpegenc", "videoconvert")
             )
+            video_h264 = all(
+                Gst.ElementFactory.find(p) is not None
+                for p in ("x264enc", "h264parse")
+            )
+            video_vp8 = Gst.ElementFactory.find("vp8enc") is not None
     except Exception:
         screencast_ready = False
     result = {
@@ -3323,6 +3624,8 @@ def probe(lightweight=False):
             "xdotool": bool(shutil.which("xdotool")),
             "wmctrl": bool(shutil.which("wmctrl")),
             "screencast": bool(screencast_ready),
+            "videoH264": bool(video_h264),
+            "videoVp8": bool(video_vp8),
         },
     }
     if lightweight:

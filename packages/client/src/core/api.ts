@@ -583,7 +583,7 @@ export const api = {
   /** 实时桌面 WebSocket 地址（同源 cookie 鉴权；二进制帧为 HLF1 + 头 + JPEG） */
   computerLiveSocketUrl: (
     botId: string,
-    config: { scale?: number; fps?: number; quality?: number } = {},
+    config: { scale?: number; fps?: number; quality?: number; codec?: string } = {},
   ): string => {
     const loc = (globalThis as unknown as { location?: { protocol: string; host: string } })
       .location;
@@ -593,6 +593,7 @@ export const api = {
     if (config.scale !== undefined) params.set("scale", String(config.scale));
     if (config.fps !== undefined) params.set("fps", String(config.fps));
     if (config.quality !== undefined) params.set("quality", String(config.quality));
+    if (config.codec !== undefined) params.set("codec", String(config.codec));
     return `${protocol}//${host}/api/computer/live/ws?${params.toString()}`;
   },
   /** 远程桌面画面帧地址（二进制 JPEG，需带 cookie）；用 cacheBust 绕过浏览器缓存 */

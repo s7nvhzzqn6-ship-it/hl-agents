@@ -1044,9 +1044,18 @@ export interface ComputerDoctorView {
     pillow?: boolean;
     /** 常驻录屏后端（Mutter ScreenCast + PipeWire + GStreamer）静态能力 */
     screencast?: boolean;
+    /** H.264 视频流编码能力（x264enc + h264parse） */
+    videoH264?: boolean;
+    /** VP8 视频流编码能力（vp8enc） */
+    videoVp8?: boolean;
   };
+  /** 可用的视频流编码（按优先级排列，WebCodecs 解码） */
+  videoCodecs?: ComputerVideoCodec[];
   error?: string;
 }
+
+/** 实时桌面视频流编码 */
+export type ComputerVideoCodec = "h264" | "vp8";
 
 /** 右侧远程桌面面板连接前的环境能力检测 */
 export interface ComputerLiveCapability {
@@ -1062,6 +1071,8 @@ export interface ComputerLiveCapability {
   stopped: boolean;
   sessionLocked?: boolean;
   stopReason?: string;
+  /** 远端可用的视频流编码（H.264 优先，VP8 兜底）；无则只走 JPEG */
+  videoCodecs?: ComputerVideoCodec[];
 }
 
 /** 用户手动接管桌面会话状态 */
@@ -1096,34 +1107,49 @@ export interface ComputerFrameMeta {
   height: number;
   virtualOffset: [number, number];
   scale: number;
-  mime: "image/jpeg" | "image/png";
+  mime: "image/jpeg" | "image/png" | "video/h264" | "video/vp8";
   bytes: number;
   capturedAt: string;
   /** 单调递增的帧序号；仅更新光标（不重传画面）的元数据帧也可能递增 */
   seq?: number;
   /** 目标桌面当前光标位置（物理屏幕坐标，含虚拟屏原点）；用于观察 Bot 操作时叠加显示 */
   cursor?: [number, number];
+  /** 视频帧编码（H.264 / VP8） */
+  codec?: ComputerVideoCodec;
+  /** 视频帧是否为关键帧（解码器初始化 / 错误恢复） */
+  keyframe?: boolean;
+  /** H.264 avcC 解码配置（base64），随帧下发便于迟到/重连客户端立即解码 */
+  description?: string;
+  /** 远端剪贴板变化事件（随一条空画面元信息帧下发，不重传图像） */
+  clipboard?: string;
 }
+
+/** 客户端可请求的实时流编码；jpeg 为图像帧，h264/vp8 为 WebCodecs 视频帧 */
+export type ComputerLiveCodec = "jpeg" | ComputerVideoCodec;
 
 /** 右侧远程桌面 WebSocket 流参数（越界值由服务端夹取） */
 export interface ComputerLiveStreamConfig {
   /** 截图缩放 0.1..1；1 = 原始分辨率 */
   scale: number;
-  /** 目标帧率 1..30 */
+  /** 目标帧率 1..60 */
   fps: number;
-  /** JPEG 质量 30..95 */
+  /** JPEG 质量 30..95；视频模式下用于换算目标码率 */
   quality: number;
+  /** 编码方式；缺省为 jpeg（兼容旧客户端） */
+  codec?: ComputerLiveCodec;
 }
 
-/** 客户端 → 宿主：配置变更或接管输入事件 */
+/** 客户端 → 宿主：配置变更、接管输入或本机剪贴板同步 */
 export type ComputerLiveClientMessage =
   | ({ type: "config" } & Partial<ComputerLiveStreamConfig>)
-  | { type: "input"; event: ComputerInputEvent };
+  | { type: "input"; event: ComputerInputEvent }
+  | { type: "clipboard"; text: string };
 
-/** 宿主 → 客户端（文本消息）：握手结果与错误；画面帧走同样的二进制帧格式 */
+/** 宿主 → 客户端（文本消息）：握手结果、错误或远端剪贴板；画面帧走同样的二进制帧格式 */
 export type ComputerLiveServerMessage =
   | { type: "ready"; capability: ComputerLiveCapability }
-  | { type: "error"; message: string; /** 为 true 时前端不再重连 */ fatal?: boolean };
+  | { type: "error"; message: string; /** 为 true 时前端不再重连 */ fatal?: boolean }
+  | { type: "clipboard"; text: string };
 
 export interface SettingsView {
   models: ModelEntryView[];
