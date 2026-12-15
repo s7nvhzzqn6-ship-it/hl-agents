@@ -6,7 +6,7 @@ import type {
   TurnView,
   WorkspaceEnvironment,
 } from "@hl/protocol";
-import { normalizePlan, parseToolData, summarizePlanArgs } from "@hl/protocol";
+import { normalizePlan, parseToolData, summarizeToolArgs } from "@hl/protocol";
 import type { GrokPhase } from "../bot-avatar.tsx";
 
 /** degraded = SSE 长连不通但 HTTP 会话可用（例如移动网络/第三方浏览器缓冲 SSE） */
@@ -344,25 +344,8 @@ export function pendingTurn(
   };
 }
 
-export function summarize(name: string, args: string): string {
-  try {
-    const parsed = JSON.parse(args) as Record<string, unknown>;
-    if (name === "bash" && typeof parsed.command === "string") {
-      return parsed.command.replace(/\s+/g, " ").slice(0, 100);
-    }
-    const planSummary = summarizePlanArgs(name, args);
-    if (planSummary !== undefined) return planSummary;
-    if (typeof parsed.title === "string" && typeof parsed.message === "string") {
-      return (parsed.title + "：" + parsed.message).slice(0, 100);
-    }
-    for (const key of ["path", "query", "url", "name"]) {
-      if (typeof parsed[key] === "string") return String(parsed[key]).slice(0, 100);
-    }
-  } catch {
-    return args.slice(0, 100);
-  }
-  return "";
-}
+/** 与宿主落盘共用同一摘要规则：执行中就能看到完整命令行，完成后展示不会漂移 */
+export const summarize = summarizeToolArgs;
 
 export function preview(content: string): string {
   return content.trim().split("\n").slice(0, 6).join("\n").slice(0, 1200);

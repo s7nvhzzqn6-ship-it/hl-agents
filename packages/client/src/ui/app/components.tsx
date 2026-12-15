@@ -14,7 +14,7 @@ import ReactMarkdown, { type Components } from "react-markdown";
 import rehypeHighlight from "rehype-highlight";
 import remarkGfm from "remark-gfm";
 import type {
-  BotAvatarColor, BotAvatarShape, BotAvatarStyle, BotSummary, PlanView, ToolDataView, TurnView, } from "@hl/protocol";
+  BotAvatarColor, BotAvatarShape, BotAvatarStyle, BotSummary, PlanView, ToolDataView, ToolView, TurnView, } from "@hl/protocol";
 import { api, ApiError } from "../../core/index.ts";
 import { ResizablePanel } from "../dialog-resize.tsx";
 import { AvatarPicker } from "../avatar-picker.tsx";
@@ -1044,6 +1044,177 @@ function PlanBlock({ plan }: { plan: PlanView }) {
   );
 }
 
+/** 执行轨迹的实时计时：运行中每秒刷新，结束后固定为本轮实际用时 */
+function useExecElapsed(startedAt: number, running: boolean, endedAt?: number): string {
+  const [now, setNow] = useState(() => Date.now());
+  useEffect(() => {
+    if (!running) {
+      setNow(Date.now());
+      return;
+    }
+    const id = window.setInterval(() => setNow(Date.now()), 1000);
+    return () => window.clearInterval(id);
+  }, [running]);
+  const ms = Math.max(0, (endedAt ?? (running ? now : Date.now())) - startedAt);
+  if (ms < 1000) return "不足 1 秒";
+  const seconds = Math.round(ms / 1000);
+  return seconds < 60 ? `${seconds} 秒` : `${Math.floor(seconds / 60)} 分 ${seconds % 60} 秒`;
+}
+
+/** 单步工具调用：命令保留原始换行按代码块展示，浏览器访问突出 URL，输出只取首行避免抖动 */
+function ExecutionStep({ tool, index }: { tool: ToolView; index: number }) {
+  const running = tool.state === "running";
+  const summary = tool.summary?.trim() ?? "";
+  const resultLine = tool.preview?.trim().split("\n")[0] ?? "";
+  const isCommand =
+    tool.name === "bash" || tool.name === "http_request" || tool.name.startsWith("browser_");
+  return (
+    <div
+      className={
+        "exec-step rounded-lg border px-2.5 py-1.5 " +
+        (running
+          ? "border-amber-500/30 bg-amber-500/[0.06]"
+          : tool.state === "error"
+            ? "border-rose-500/20 bg-rose-500/[0.03]"
+            : "border-black/[0.06] bg-black/[0.015]")
+      }
+    >
+      <div className="flex items-center gap-2 text-[12px]">
+        <span
+          className={
+            "w-4 shrink-0 text-center font-mono " +
+            (running
+              ? "exec-running-dot text-[#c2410c]"
+              : tool.state === "error"
+                ? "text-rose-600"
+                : "text-emerald-600")
+          }
+        >
+          {running ? "◌" : tool.state === "error" ? "×" : "✓"}
+        </span>
+        <span className="shrink-0 tabular-nums text-[11px] text-zinc-400">
+          {String(index + 1).padStart(2, "0")}
+        </span>
+        <span className="shrink-0 font-medium text-zinc-800">{toolLabel(tool.name)}</span>
+        <code
+          className="min-w-0 truncate font-mono text-[10.5px] text-zinc-400"
+          title={tool.name}
+        >
+          {tool.name}
+        </code>
+        {running ? <span className="ml-auto shrink-0 text-[11px] text-amber-700">运行中…</span> : null}
+      </div>
+      {summary ? (
+        isCommand ? (
+          <pre className="thin-scroll mt-1 max-h-24 overflow-y-auto whitespace-pre-wrap break-all rounded-md bg-black/[0.035] px-2 py-1 font-mono text-[11.5px] leading-5 text-zinc-700">
+            {tool.name === "bash" ? <span className="select-none text-zinc-400">$ </span> : null}
+            {summary}
+          </pre>
+        ) : (
+          <p className="mt-0.5 truncate text-[11.5px] leading-5 text-zinc-600" title={summary}>
+            {summary}
+          </p>
+        )
+      ) : running ? (
+        <p className="mt-0.5 text-[11.5px] text-zinc-400">正在准备参数…</p>
+      ) : null}
+      {resultLine ? (
+        <div className="mt-1 flex items-start gap-1.5 text-[11.5px] leading-4 text-zinc-400">
+          <span className="shrink-0">↳</span>
+          <span className="min-w-0 flex-1 truncate" title={tool.preview}>
+            {resultLine}
+          </span>
+        </div>
+      ) : null}
+    </div>
+  );
+}
+
+/**
+ * 执行轨迹：运行中逐条追加命令与结果，完成后保留可折叠记录而不是整块消失。
+ * 列表内部滚动并跟随最新一步，长任务不会把整页撑得不停跳动。
+ */
+function ExecutionTrace({
+  turn,
+  active,
+  onStop,
+}: {
+  turn: TurnView;
+  active: boolean;
+  onStop?: () => void;
+}) {
+  const running = turn.status === "running";
+  // 运行中默认展开；本轮结束后保持展开，历史轮次从快照加载时收起。
+  const [open, setOpen] = useState(running);
+  const [following, setFollowing] = useState(true);
+  const bodyRef = useRef<HTMLDivElement | null>(null);
+  const elapsed = useExecElapsed(turn.startedAt, running, turn.endedAt);
+  const latestState = turn.tools[turn.tools.length - 1]?.state;
+
+  useEffect(() => {
+    if (running) setOpen(true);
+  }, [running]);
+
+  useEffect(() => {
+    if (!open || !following) return;
+    const node = bodyRef.current;
+    if (node) node.scrollTop = node.scrollHeight;
+  }, [open, following, turn.tools.length, latestState]);
+
+  return (
+    <section className="mt-2 rounded-xl border border-black/[0.07] bg-white/60" aria-label="执行过程">
+      <div className="flex items-center justify-between gap-2 px-2.5 py-1.5">
+        <button
+          type="button"
+          onClick={() => setOpen((value) => !value)}
+          aria-expanded={open}
+          className="flex min-w-0 flex-1 items-center gap-2 text-left text-[12px] text-zinc-500 transition hover:text-zinc-800"
+        >
+          <span className={running ? "exec-running-dot text-amber-600" : "text-emerald-600"}>
+            {running ? "◌" : "✓"}
+          </span>
+          <span className="font-medium text-zinc-700">执行过程</span>
+          <span>· {turn.tools.length} 步</span>
+          <span>· 用时 {elapsed}</span>
+          {running ? (
+            <span className="rounded-full bg-amber-500/10 px-1.5 py-px text-[11px] text-amber-700">
+              进行中
+            </span>
+          ) : null}
+          <ChevronDownIcon
+            size={12}
+            className={`ml-auto shrink-0 transition-transform ${open ? "rotate-180" : ""}`}
+          />
+        </button>
+        {active && running && onStop ? (
+          <button
+            type="button"
+            onClick={onStop}
+            className="shrink-0 rounded-full border border-black/[0.08] px-2 py-0.5 text-[12px] text-zinc-500 transition hover:border-black/20 hover:text-zinc-800"
+          >
+            停止本轮
+          </button>
+        ) : null}
+      </div>
+      {open ? (
+        <div
+          ref={bodyRef}
+          onScroll={(event) => {
+            const node = event.currentTarget;
+            const next = node.scrollHeight - node.scrollTop - node.clientHeight < 32;
+            setFollowing((value) => (value === next ? value : next));
+          }}
+          className="thin-scroll exec-trace max-h-[248px] space-y-1 overflow-y-auto border-t border-black/[0.05] px-2.5 py-2"
+        >
+          {turn.tools.map((tool, index) => (
+            <ExecutionStep key={tool.callId} tool={tool} index={index} />
+          ))}
+        </div>
+      ) : null}
+    </section>
+  );
+}
+
 function TurnBlockView({
   turn,
   botId,
@@ -1391,7 +1562,8 @@ function TurnBlockView({
               highlight
               streaming={streaming}
             />
-          ) : streaming ? (
+          ) : streaming && !turn.tools.some((tool) => tool.state === "running") ? (
+            // 工具执行期间状态由下方执行轨迹统一展示，避免两处提示同时跳动
             <div className="flex items-center gap-2 py-1 text-[13px] text-zinc-500">
               <span className="typing-dots">
                 <i />
@@ -1399,11 +1571,7 @@ function TurnBlockView({
                 <i />
               </span>
               <span className="pulse-soft">
-                {turn.queued
-                  ? "排队中，等待前面的任务结束…"
-                  : turn.tools.some((tool) => tool.state === "running")
-                    ? "正在执行任务…"
-                    : "正在思考"}
+                {turn.queued ? "排队中，等待前面的任务结束…" : "正在思考"}
               </span>
             </div>
           ) : null}
@@ -1414,70 +1582,8 @@ function TurnBlockView({
             </div>
           ) : null}
 
-          {streaming && turn.tools.length > 0 && !turn.queued ? (
-            <div className="mt-2" aria-label="执行进度">
-              <div className="mb-1.5 flex items-center justify-between gap-3">
-                <span className="text-[11.5px] text-zinc-400">
-                  执行进度 · {turn.tools.length} 次调用
-                </span>
-                {active && onStop ? (
-                  <button
-                    type="button"
-                    onClick={onStop}
-                    className="rounded-full border border-black/[0.08] px-2 py-0.5 text-[12px] text-zinc-500 transition hover:border-black/20 hover:text-zinc-800"
-                  >
-                    停止本轮
-                  </button>
-                ) : null}
-              </div>
-              <div className="space-y-1.5">
-                {turn.tools.slice(-5).map((tool) => {
-                  const running = tool.state === "running";
-                  const resultLine = tool.preview ? tool.preview.trim().split("\n")[0] : "";
-                  return (
-                    <div
-                      key={tool.callId}
-                      className={
-                        "rounded-lg border px-2.5 py-1.5 text-[12px] " +
-                        (running
-                          ? "border-amber-500/30 bg-amber-500/[0.05]"
-                          : "border-black/[0.06] bg-black/[0.02]")
-                      }
-                    >
-                      <div className="flex items-center gap-2">
-                        <span
-                          className={
-                            "shrink-0 font-mono " +
-                            (running
-                              ? "animate-pulse text-[#c2410c]"
-                              : tool.state === "error"
-                                ? "text-rose-600"
-                                : "text-emerald-600")
-                          }
-                        >
-                          {running ? "…" : tool.state === "error" ? "×" : "✓"}
-                        </span>
-                        <span className="shrink-0 font-medium text-zinc-800">{tool.name}</span>
-                        <span
-                          className="min-w-0 flex-1 truncate font-mono text-zinc-500"
-                          title={tool.summary || tool.name}
-                        >
-                          {tool.summary || (running ? "正在准备参数…" : "（无参数摘要）")}
-                        </span>
-                      </div>
-                      {resultLine && !running ? (
-                        <div className="mt-1 flex items-start gap-1.5 pl-5 text-[11.5px] leading-4 text-zinc-400">
-                          <span className="shrink-0">↳</span>
-                          <span className="min-w-0 flex-1 truncate" title={tool.preview}>
-                            {resultLine}
-                          </span>
-                        </div>
-                      ) : null}
-                    </div>
-                  );
-                })}
-              </div>
-            </div>
+          {turn.tools.length > 0 && !turn.queued ? (
+            <ExecutionTrace turn={turn} active={active} onStop={onStop} />
           ) : null}
 
           <div className="mt-2.5 flex flex-wrap items-center gap-x-2 gap-y-1 text-[12px] text-zinc-500">

@@ -11,7 +11,7 @@ import type {
   TurnView,
   WorkspaceEnvironment,
 } from "@hl/protocol";
-import { normalizePlan, parseToolData, summarizePlanArgs } from "@hl/protocol";
+import { normalizePlan, parseToolData, summarizeToolArgs } from "@hl/protocol";
 import type { BotRegistry } from "../bots.ts";
 import { HttpError } from "./errors.ts";
 import { BotSettingsStore, type BotSettings } from "../settings.ts";
@@ -370,7 +370,7 @@ export function applyEvent(ctx: ConversationCtx, state: ConversationState, turn:
         callId: event.call.id,
         name: event.call.name,
         state: "running",
-        summary: summarizeTool(event.call.name, event.call.arguments),
+        summary: summarizeToolArgs(event.call.name, event.call.arguments),
       });
     } else if (event.type === "tool_result") {
       const tool = turn.tools.find((entry) => entry.callId === event.call.id);
@@ -466,24 +466,6 @@ export function saveNow(ctx: ConversationCtx, state: ConversationState): Promise
   }
 function eventSeq(event: ServerEvent): number {
   return "seq" in event ? event.seq : 0;
-}
-
-function summarizeTool(name: string, args: string): string {
-  try {
-    const parsed = JSON.parse(args) as Record<string, unknown>;
-    if (name === "bash" && typeof parsed.command === "string") {
-      // 保留命令原始换行与完整内容（前端按代码块渲染）
-      return parsed.command.trim().slice(0, 800);
-    }
-    const planSummary = summarizePlanArgs(name, args);
-    if (planSummary !== undefined) return planSummary;
-    for (const key of ["path", "query", "url", "name"]) {
-      if (typeof parsed[key] === "string") return String(parsed[key]).slice(0, 300);
-    }
-  } catch {
-    return args.slice(0, 120);
-  }
-  return "";
 }
 
 function preview(content: string): string {

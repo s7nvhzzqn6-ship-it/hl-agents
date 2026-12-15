@@ -268,6 +268,31 @@ export function summarizePlanArgs(name: string, args: string): string | undefine
   return `${done}/${steps.length} 完成`;
 }
 
+/**
+ * 从工具调用参数生成 UI 摘要。宿主落盘与客户端实时流共用同一份规则：
+ * bash 保留原始换行（执行面板按命令行渲染），URL / 路径等适度放宽，
+ * 避免「执行中看到的是截断单行、完成后看到的却是完整命令」的展示漂移。
+ */
+export function summarizeToolArgs(name: string, args: string): string {
+  try {
+    const parsed = JSON.parse(args) as Record<string, unknown>;
+    if (name === "bash" && typeof parsed.command === "string") {
+      return parsed.command.trim().slice(0, 800);
+    }
+    const planSummary = summarizePlanArgs(name, args);
+    if (planSummary !== undefined) return planSummary;
+    if (typeof parsed.title === "string" && typeof parsed.message === "string") {
+      return (parsed.title + "：" + parsed.message).trim().slice(0, 300);
+    }
+    for (const key of ["path", "query", "url", "name"]) {
+      if (typeof parsed[key] === "string") return String(parsed[key]).trim().slice(0, 300);
+    }
+  } catch {
+    return args.slice(0, 120);
+  }
+  return "";
+}
+
 /** 列表展示上限：避免把整份工具输出塞进快照，影响长对话加载速度 */
 const TOOL_DATA_MAX_ROWS = 50;
 const TOOL_DATA_MAX_COLS = 10;

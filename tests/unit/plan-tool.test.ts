@@ -9,6 +9,7 @@ import {
   finalizePlan,
   normalizePlan,
   summarizePlanArgs,
+  summarizeToolArgs,
 } from "@hl/protocol";
 
 const ctx = {} as ToolContext;
@@ -96,6 +97,18 @@ test("summarizePlanArgs: 宿主与客户端共用同一摘要规则", () => {
   assert.equal(summarizePlanArgs(PLAN_TOOL_NAME, args), "1/2 完成 · 进行中：乙");
   assert.equal(summarizePlanArgs("read", args), undefined);
   assert.equal(summarizePlanArgs(PLAN_TOOL_NAME, "not json"), undefined);
+});
+
+test("summarizeToolArgs: bash 保留换行，执行中与完成后共用同一摘要", () => {
+  const command = "for i in 1 2 3; do\necho $i\ndone";
+  assert.equal(summarizeToolArgs("bash", JSON.stringify({ command })), command);
+  assert.equal(
+    summarizeToolArgs("browser_open", JSON.stringify({ url: "https://example.com" })),
+    "https://example.com",
+  );
+  assert.equal(summarizeToolArgs("read", JSON.stringify({ path: "/tmp/a.txt" })), "/tmp/a.txt");
+  assert.equal(summarizeToolArgs("bash", "not json"), "not json");
+  assert.equal(summarizeToolArgs("read", "{}"), "");
 });
 
 test("finalizePlan: 轮次结束时把未更新的步骤统一收尾", () => {

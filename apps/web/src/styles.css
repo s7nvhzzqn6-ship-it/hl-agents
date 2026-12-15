@@ -200,6 +200,33 @@ body {
   }
 }
 
+/* 执行轨迹：新步骤轻量淡入，运行中状态用旋转点提示，避免整块闪烁 */
+.exec-step {
+  animation: exec-step-in 180ms ease-out both;
+}
+
+@keyframes exec-step-in {
+  from {
+    opacity: 0;
+    transform: translateY(3px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+.exec-running-dot {
+  display: inline-block;
+  animation: exec-spin 1.4s linear infinite;
+}
+
+@keyframes exec-spin {
+  to {
+    transform: rotate(360deg);
+  }
+}
+
 .think-chevron {
   transition: transform 180ms ease;
 }
@@ -591,7 +618,9 @@ details summary::-webkit-details-marker {
 @media (prefers-reduced-motion: reduce) {
   .fade-in,
   .typing-dots i,
-  .pulse-soft {
+  .pulse-soft,
+  .exec-step,
+  .exec-running-dot {
     animation: none;
   }
 
