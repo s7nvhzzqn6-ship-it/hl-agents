@@ -39,6 +39,8 @@ export interface RuntimeOptions {
   /** 主模型请求失败且尚未输出内容时切换到的备用模型 */
   fallbackProvider?: Provider;
   fallbackModel?: string;
+  /** 同一模型的备用鉴权 Provider；主 key 返回 401 时切换，模型不变 */
+  authFallbackProvider?: Provider;
   tools: ToolRegistry;
   systemPrompt: string;
   workspace: string;
@@ -68,6 +70,7 @@ export class AgentRuntime {
   private model: string;
   private readonly fallbackProvider: Provider | undefined;
   private readonly fallbackModel: string | undefined;
+  private readonly authFallbackProvider: Provider | undefined;
   private readonly tools: ToolRegistry;
   private readonly systemPrompt: string;
   private readonly workspace: string;
@@ -110,6 +113,7 @@ export class AgentRuntime {
     this.model = options.model;
     this.fallbackProvider = options.fallbackProvider;
     this.fallbackModel = options.fallbackModel;
+    this.authFallbackProvider = options.authFallbackProvider;
     this.tools = options.tools;
     this.systemPrompt = options.systemPrompt;
     this.workspace = options.workspace;
@@ -279,6 +283,7 @@ export class AgentRuntime {
     let activeProvider = this.provider;
     let activeModel = this.model;
     let fallbackUsed = false;
+    let authFallbackUsed = false;
     // 通用 400 保底：整轮只重建一次历史请求，避免畸形历史反复触发 400 又反复重试。
     let historyRebuilt = false;
     const recordUsage = (usage: Usage): void => {
@@ -363,6 +368,22 @@ export class AgentRuntime {
             historyRebuilt = true;
             attempt = 0;
             this.logger?.({ event: "provider.history_rebuild", status: 400 });
+            continue;
+          }
+          // 鉴权失败保底：主 key 返回 401 且尚未输出时，切到同一模型的 vault 备用 key 重试。
+          // 模型不变，只换鉴权；整轮只切一次，避免坏 key 循环。
+          if (
+            error instanceof ProviderError &&
+            error.status === 401 &&
+            !sawOutput &&
+            !authFallbackUsed &&
+            !signal.aborted &&
+            this.authFallbackProvider
+          ) {
+            authFallbackUsed = true;
+            activeProvider = this.authFallbackProvider;
+            attempt = 0;
+            this.logger?.({ event: "provider.auth_fallback" });
             continue;
           }
           // 主模型失败且尚未输出任何内容：切到备用模型，避免把半截回答重复给用户

@@ -149,6 +149,8 @@ export interface RuntimeCtx {
   refreshRuntimeContext(state: ConversationState, query?: string, extraSections?: string[]): void;
   replaceRuntime(state: ConversationState, options?: RuntimeOptions): void;
   fallbackFor(primaryName?: string): { provider: Provider; model: string } | undefined;
+  /** 同一模型 + vault 备用 key 的 provider；401 时由 runtime 切换 */
+  authFallbackFor(entry: ModelEntry): Provider | undefined;
   providerFor(entry: ModelEntry): Provider;
   imageConfigFor(entry: ModelEntry): HarnessOptions["imageGenerate"];
   memoryPrompt(botId: string): { content: string; path: string };
@@ -216,6 +218,8 @@ export function runtimeFingerprint(ctx: RuntimeCtx, options: RuntimeOptions): st
         model: entry.model,
         baseUrl: entry.baseUrl,
         hasApiKey: Boolean(entry.apiKey),
+        // 备用 key 引用变化要触发重建，否则新引用不会生效
+        fallbackApiKeyRef: entry.fallbackApiKeyRef,
         // 图片输入开关会改变 provider 行为，必须参与指纹，否则设置里打开后不会重建
         supportsImages: entry.supportsImages,
       },
@@ -542,6 +546,7 @@ export function createRuntime(ctx: RuntimeCtx, options: RuntimeOptions): AgentRu
       provider: ctx.providerFor(entry),
       fallbackProvider: ctx.fallbackFor(entry.name)?.provider,
       fallbackModel: ctx.fallbackFor(entry.name)?.model,
+      authFallbackProvider: ctx.authFallbackFor(entry),
       allowBash: ctx.allowBash,
       workspaceEnv,
       wslDistro: wslDistro(),

@@ -39,6 +39,8 @@ export interface ModelEntry {
   baseUrl: string;
   /** 可选；为空时 deepseek 复用全局配置里的 key */
   apiKey?: string;
+  /** 备用 key 的 vault 引用（vault://<id>）；主 key 鉴权失败(401)时自动切换。明文不落盘 */
+  fallbackApiKeyRef?: string;
   /**
    * 是否把图片作为多模态输入发给模型。
    * 省略时按供应商与模型判断（OpenAI / Claude / Google，以及 DeepSeek 的 flash / vision 模型开启）；
@@ -619,6 +621,11 @@ export function normalizeModelEntries(
     if (!name || name.length > 80 || !model || model.length > 120 || !/^https?:\/\//.test(baseUrl)) continue;
     if (out.some((entry) => entry.name === name)) continue;
     const apiKey = typeof raw.apiKey === "string" && raw.apiKey.trim() ? raw.apiKey.trim() : undefined;
+    // 备用 key 只接受 vault 引用，拒绝明文，避免密钥落盘到 settings.json
+    const fallbackApiKeyRef =
+      typeof raw.fallbackApiKeyRef === "string" && raw.fallbackApiKeyRef.trim().startsWith("vault://")
+        ? raw.fallbackApiKeyRef.trim()
+        : undefined;
     const supportsImages =
       typeof raw.supportsImages === "boolean" ? raw.supportsImages : undefined;
     const pricing = normalizeModelPricing(raw.pricing);
@@ -628,6 +635,7 @@ export function normalizeModelEntries(
       model,
       baseUrl,
       apiKey,
+      ...(fallbackApiKeyRef ? { fallbackApiKeyRef } : {}),
       ...(supportsImages === undefined ? {} : { supportsImages }),
       ...(pricing ? { pricing } : {}),
     });

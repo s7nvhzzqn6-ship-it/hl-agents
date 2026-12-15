@@ -293,6 +293,7 @@ export const botViews = {
         hasApiKey:
           model.provider === "ollama" ||
           Boolean(model.apiKey ?? (model.provider === "deepseek" ? this.config.apiKey : "")),
+        ...(model.fallbackApiKeyRef ? { fallbackApiKeyRef: model.fallbackApiKeyRef } : {}),
         supportsImages: model.supportsImages ?? providerSupportsImages(model.provider, model.model),
         ...(model.pricing ? { pricing: model.pricing } : {}),
       })),

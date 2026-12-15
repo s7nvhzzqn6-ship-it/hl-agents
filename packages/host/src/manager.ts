@@ -523,6 +523,8 @@ export class BotManager {
     uiTheme: "light" | "dark" | "system";
   };
   private readonly providerCache = new Map<string, Provider>();
+  /** 备用 key 的 vault 引用 → 解密后的明文；仅在内存中，命中 401 时构造备用 provider */
+  private readonly fallbackKeyCache = new Map<string, string>();
   /** 运行时的工具 schema 字符开销：用于上下文用量统计 */
   private readonly runtimeToolChars = new WeakMap<AgentRuntime, number>();
   /** 稳定前缀指纹：system prompt 与工具 schema，用于缓存命中日志 */
@@ -763,6 +765,7 @@ export class BotManager {
     this.models = saved.models;
     this.model = saved.model;
     this.fallbackModel = saved.fallbackModel;
+    await this.refreshFallbackKeys();
     this.remote.load(saved.remoteConnections);
     this.defaults = {
       maxSteps: saved.defaultMaxSteps,
@@ -969,6 +972,56 @@ export class BotManager {
       baseUrl: entry.baseUrl,
       model: entry.model,
     };
+  }
+
+  /**
+   * 把模型条目里配置的 vault 备用 key 引用解析到内存缓存。
+   * 明文只驻留进程内存，不写回配置、不进 providerCache 的键。
+   */
+  async refreshFallbackKeys(): Promise<void> {
+    this.fallbackKeyCache.clear();
+    const refs = [
+      ...new Set(
+        this.models
+          .map((entry) => entry.fallbackApiKeyRef?.trim())
+          .filter((ref): ref is string => Boolean(ref && ref.startsWith("vault://"))),
+      ),
+    ];
+    await Promise.all(
+      refs.map(async (ref) => {
+        const secret = await this.vault.resolve(ref).catch(() => null);
+        if (secret) this.fallbackKeyCache.set(ref, secret);
+        else this.logger?.({ event: "provider.fallback_key.unavailable", ref });
+      }),
+    );
+  }
+
+  /**
+   * 同一模型 + 同一接口的备用鉴权 provider（key 来自 vault）。
+   * 主 key 返回 401 时由 runtime 切换；模型不变，避免换模型改变回答风格。
+   */
+  private authFallbackFor(entry: ModelEntry): Provider | undefined {
+    const ref = entry.fallbackApiKeyRef?.trim();
+    if (!ref || !ref.startsWith("vault://")) return undefined;
+    const secret = this.fallbackKeyCache.get(ref);
+    if (!secret) return undefined;
+    const supportsImages =
+      entry.supportsImages ?? providerSupportsImages(entry.provider, entry.model);
+    const cacheKey = `auth:${JSON.stringify(entry)}`;
+    const cached = this.providerCache.get(cacheKey);
+    if (cached) return cached;
+    const provider = createProvider({
+      apiKey: secret,
+      baseUrl: entry.baseUrl,
+      model: entry.model,
+      provider: entry.provider,
+      supportsImages,
+      temperature: this.config.temperature,
+      maxTokens: this.config.maxOutputTokens,
+      timeoutMs: this.config.timeoutMs,
+    });
+    this.providerCache.set(cacheKey, provider);
+    return provider;
   }
 
   /** 备用模型解析：名字无效、等于当前模型时都不启用降级 */

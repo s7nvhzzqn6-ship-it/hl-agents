@@ -28,6 +28,8 @@ export interface HarnessOptions {
   /** 主模型失败时的备用 Provider / 模型名 */
   fallbackProvider?: Provider;
   fallbackModel?: string;
+  /** 同一模型的备用鉴权 Provider；主 key 401 时切换 */
+  authFallbackProvider?: Provider;
   allowBash: boolean;
   /** workspace 运行环境；wsl 时 bash 在 WSL Linux 中执行；remote 时走 SSH/SFTP */
   workspaceEnv?: WorkspaceEnvironment;
@@ -166,6 +168,7 @@ export function createHarness(options: HarnessOptions): Harness {
     model: options.config.model,
     fallbackProvider: options.fallbackProvider,
     fallbackModel: options.fallbackModel,
+    authFallbackProvider: options.authFallbackProvider,
     tools: registry,
     systemPrompt,
     workspace: options.config.workspace,

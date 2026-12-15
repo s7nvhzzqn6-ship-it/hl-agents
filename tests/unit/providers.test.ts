@@ -268,3 +268,32 @@ test("providers: 支持本机 Ollama 预设且不需要密钥", () => {
   });
   assert.equal(client.id, "ollama");
 });
+
+test("providers: 备用 key 只接受 vault 引用，拒绝明文", () => {
+  const entries = normalizeModelEntries(
+    [
+      {
+        name: "with-vault-ref",
+        provider: "deepseek",
+        model: "deepseek-flash",
+        baseUrl: "https://api.deepseek.com",
+        fallbackApiKeyRef: "vault://cred-123",
+      },
+      {
+        name: "with-plain-secret",
+        provider: "deepseek",
+        model: "deepseek-flash",
+        baseUrl: "https://api.deepseek.com",
+        fallbackApiKeyRef: "sk-plain-secret-should-be-dropped",
+      },
+    ],
+    [],
+    { baseUrl: "https://api.deepseek.com", model: "deepseek-chat" },
+  );
+  assert.equal(entries.find((e) => e.name === "with-vault-ref")?.fallbackApiKeyRef, "vault://cred-123");
+  assert.equal(
+    entries.find((e) => e.name === "with-plain-secret")?.fallbackApiKeyRef,
+    undefined,
+    "明文密钥不得作为备用 key 落盘",
+  );
+});

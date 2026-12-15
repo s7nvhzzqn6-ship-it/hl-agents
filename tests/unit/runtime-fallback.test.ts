@@ -438,3 +438,67 @@ test("runtime: 通用 400 重建历史后重试一次", async () => {
   assert.equal(provider.messageCounts.length, 2, "第一次 400，第二次重建后成功");
   assert.equal(provider.messageCounts[1], 2, "重建请求只剩 system + 当前 user");
 });
+
+class AuthFailThenOkProvider implements Provider {
+  readonly id = "auth-fail-then-ok";
+  readonly models: string[] = [];
+  async *complete(request?: CompletionRequest): AsyncIterable<ProviderEvent> {
+    this.models.push(request?.model ?? "");
+    throw new ProviderError("unauthorized", 401, false);
+  }
+}
+
+class AuthOkProvider implements Provider {
+  readonly id = "auth-ok";
+  readonly models: string[] = [];
+  async *complete(request?: CompletionRequest): AsyncIterable<ProviderEvent> {
+    this.models.push(request?.model ?? "");
+    yield { type: "text", delta: "auth-fallback-ok" };
+    yield { type: "done", stopReason: "end" };
+  }
+}
+
+test("runtime: 401 时切到同模型的备用鉴权 provider 重试", async () => {
+  const primary = new AuthFailThenOkProvider();
+  const fallbackKey = new AuthOkProvider();
+  const runtime = new AgentRuntime({
+    provider: primary,
+    model: "primary-model",
+    authFallbackProvider: fallbackKey,
+    tools: new ToolRegistry(),
+    systemPrompt: "test",
+    workspace: os.tmpdir(),
+    maxSteps: 2,
+  });
+  const texts: string[] = [];
+  const errors: string[] = [];
+  for await (const event of runtime.run("hello", new AbortController().signal)) {
+    if (event.type === "text") texts.push(event.delta);
+    if (event.type === "error") errors.push(event.code ?? "error");
+  }
+  assert.equal(errors.length, 0, "切备用 key 后应成功，不上报错误");
+  assert.ok(texts.includes("auth-fallback-ok"));
+  assert.equal(primary.models.length, 1);
+  assert.equal(fallbackKey.models.length, 1);
+  assert.equal(fallbackKey.models[0], "primary-model", "备用 key 切换不改变模型");
+});
+
+test("runtime: 备用 key 也 401 时不死循环，正常上报错误", async () => {
+  const primary = new AuthFailThenOkProvider();
+  const fallbackKey = new AuthFailThenOkProvider();
+  const runtime = new AgentRuntime({
+    provider: primary,
+    model: "primary-model",
+    authFallbackProvider: fallbackKey,
+    tools: new ToolRegistry(),
+    systemPrompt: "test",
+    workspace: os.tmpdir(),
+    maxSteps: 2,
+  });
+  const errors: string[] = [];
+  for await (const event of runtime.run("hello", new AbortController().signal)) {
+    if (event.type === "error") errors.push(event.code ?? "error");
+  }
+  assert.ok(errors.length > 0, "两把 key 都失败应上报错误");
+  assert.ok(primary.models.length <= 3 && fallbackKey.models.length <= 3, "不得死循环重试");
+});

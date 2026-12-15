@@ -131,6 +131,7 @@ export function GlobalSettingsDialog({
   const [mPeakCachePrice, setMPeakCachePrice] = useState("");
   const [mPeakOutputPrice, setMPeakOutputPrice] = useState("");
   const [mApiKey, setMApiKey] = useState("");
+  const [mFallbackApiKeyRef, setMFallbackApiKeyRef] = useState("");
   const [mTesting, setMTesting] = useState(false);
   const [mTestResult, setMTestResult] = useState<{ ok: boolean; message: string } | null>(null);
 
@@ -369,6 +370,7 @@ export function GlobalSettingsDialog({
     setMPeakCachePrice("");
     setMPeakOutputPrice("");
     setMApiKey("");
+    setMFallbackApiKeyRef("");
     setMTestResult(null);
   }
 
@@ -387,6 +389,7 @@ export function GlobalSettingsDialog({
     setMPeakCachePrice(entry.pricing?.peak?.cacheReadPerMillion !== undefined ? String(entry.pricing.peak.cacheReadPerMillion) : "");
     setMPeakOutputPrice(entry.pricing?.peak ? String(entry.pricing.peak.outputPerMillion) : "");
     setMApiKey("");
+    setMFallbackApiKeyRef(entry.fallbackApiKeyRef ?? "");
     setMTestResult(null);
     setError(null);
     setModelDropdownOpen(false);
@@ -494,6 +497,8 @@ export function GlobalSettingsDialog({
       baseUrl,
       supportsImages: mSupportsImages,
       ...(mApiKey.trim() ? { apiKey: mApiKey.trim() } : {}),
+      // 备用 key：粘贴 vault 引用；空串明确清除（编辑已有条目时）
+      fallbackApiKeyRef: mFallbackApiKeyRef.trim(),
       ...(pricing ? { pricing } : {}),
     };
     const nextModels = editingName
@@ -1544,6 +1549,22 @@ export function GlobalSettingsDialog({
                   placeholder="sk-…"
                   className="mt-1 h-9 w-full rounded-lg border border-black/[0.08] bg-white px-2.5 font-mono text-[13px] text-zinc-900 placeholder:text-zinc-400 focus:border-black/[0.18] focus:outline-none"
                 />
+              </label>
+
+              <label className="block sm:col-span-2">
+                <span className="text-[12px] text-zinc-500">
+                  备用 Key（主 Key 报 401 时自动切换；从保管库复制 vault:// 引用）
+                </span>
+                <input
+                  value={mFallbackApiKeyRef}
+                  onChange={(event) => setMFallbackApiKeyRef(event.target.value)}
+                  spellCheck={false}
+                  placeholder="vault://cred-…（留空表示不启用）"
+                  className="mt-1 h-9 w-full rounded-lg border border-black/[0.08] bg-white px-2.5 font-mono text-[13px] text-zinc-900 placeholder:text-zinc-400 focus:border-black/[0.18] focus:outline-none"
+                />
+                <span className="mt-1 block text-[11px] text-zinc-400">
+                  只保存引用，密钥本身加密存放在保管库；主 Key 鉴权失败时自动用这把 Key 重试同一模型。
+                </span>
               </label>
 
               <label className="block">

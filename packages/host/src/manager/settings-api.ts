@@ -72,6 +72,7 @@ interface Ctx {
   refreshRuntimeContext(state: ConversationState, query?: string, extraSections?: string[]): void;
   rebuildAllRuntimes(): void;
   rebuildChangedRuntimes(): void;
+  refreshFallbackKeys(): Promise<void>;
   loadIdentity(botId: string): Promise<void>;
   mcpServerNames(): string[];
   broadcast(state: ConversationState, make: (seq: number) => ServerEvent): void;
@@ -109,7 +110,14 @@ export const settingsApi = {
           typeof raw.apiKey === "string" && raw.apiKey.trim()
             ? raw.apiKey.trim()
             : existing?.apiKey;
-        return { ...raw, apiKey };
+        // 备用 key 引用：传 vault:// 字符串则采用，传空串表示清除，未传则保留原值。
+        // normalizeModelEntries 会再次校验只允许 vault:// 引用，明文一律丢弃。
+        const fallbackApiKeyRef = raw.fallbackApiKeyRef;
+        const resolvedRef =
+          fallbackApiKeyRef === undefined
+            ? existing?.fallbackApiKeyRef
+            : fallbackApiKeyRef;
+        return { ...raw, apiKey, ...(resolvedRef ? { fallbackApiKeyRef: resolvedRef } : {}) };
       });
       const normalized = normalizeModelEntries(merged, this.models, {
         baseUrl: this.config.baseUrl,
@@ -213,6 +221,8 @@ export const settingsApi = {
     this.defaults = nextDefaults;
 
     if (modelsChanged) {
+      // 备用 key 引用可能变了：重新解密到内存缓存，再重建 runtime 让新 provider 生效
+      await this.refreshFallbackKeys();
       this.rebuildChangedRuntimes();
     } else {
       this.metaHarness.runtime.setModel(this.modelEntry(this.model).model);
