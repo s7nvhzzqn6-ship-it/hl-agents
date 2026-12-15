@@ -108,3 +108,59 @@ test("web_search: 所有引擎都失败时返回 WEB_SEARCH_FAILED", async () =>
   assert.equal(result.ok, false);
   assert.equal(result.error?.code, "WEB_SEARCH_FAILED");
 });
+
+test("web_search: queries 一次并发多组查询并分组返回", async () => {
+  const requests: string[] = [];
+  const tool = createWebSearchTool({
+    fetchImpl: async (input) => {
+      requests.push(String(input));
+      await new Promise((resolve) => setTimeout(resolve, 120));
+      return new Response(BING_HTML, { status: 200, headers: { "content-type": "text/html" } });
+    },
+  });
+  const started = Date.now();
+  const result = await tool.run(
+    { queries: ["2025 中国女团", "A2O MAY 成员", "R.E.D 出道"], limit: 1 },
+    context(),
+  );
+  const elapsed = Date.now() - started;
+  assert.equal(result.ok, true);
+  assert.equal(requests.length, 3);
+  assert.ok(elapsed < 300, `3 条查询应并发执行，实际 ${elapsed}ms`);
+  assert.match(result.content, /## 1\. 2025 中国女团/);
+  assert.match(result.content, /## 2\. A2O MAY 成员/);
+  assert.match(result.content, /## 3\. R\.E\.D 出道/);
+  assert.equal(result.meta?.queries, 3);
+  assert.equal(result.meta?.count, 3);
+});
+
+test("web_search: 单条结果的超长摘要先压缩，不回灌整页文本", async () => {
+  const html = `<html><body><li class="b_algo"><h2><a href="https://example.com/long">Long</a></h2><p>${"x".repeat(40_000)}</p></li></body></html>`;
+  const tool = createWebSearchTool({
+    fetchImpl: async () => new Response(html, { status: 200 }),
+  });
+  const result = await tool.run({ query: "long" }, context());
+  assert.equal(result.ok, true);
+  assert.ok(result.content.length < 500);
+  assert.ok(!result.content.includes("x".repeat(1000)), "不能把整段摘要回灌上下文");
+});
+
+test("web_search: queries 去重并拒绝过多查询", async () => {
+  let count = 0;
+  const tool = createWebSearchTool({
+    fetchImpl: async () => {
+      count += 1;
+      return new Response(BING_HTML, { status: 200 });
+    },
+  });
+  const deduped = await tool.run({ queries: ["same", " same "] }, context());
+  assert.equal(deduped.ok, true);
+  assert.equal(count, 1);
+
+  const tooMany = await tool.run(
+    { queries: Array.from({ length: 9 }, (_unused, index) => `q${index}`) },
+    context(),
+  );
+  assert.equal(tooMany.ok, false);
+  assert.equal(tooMany.error?.code, "INVALID_ARGS");
+});

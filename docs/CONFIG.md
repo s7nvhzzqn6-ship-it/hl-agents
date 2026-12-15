@@ -119,7 +119,7 @@ Bot 身份在 `~/.hl/bots/<id>/bot.json`；运行设置在 `~/.hl/web/bots/<id>/
 | `HL_COMPUTER_STATE_DIR` | 覆盖电脑操作本机临时状态目录（默认 `%TEMP%\hl-computer`） |
 | `HL_CHROME_PATH` | UI 冒烟测试指定 Chromium |
 | `NODE_USE_ENV_PROXY=1` | Electron 下载走代理 / 镜像 |
-| `HL_SEARCH_BASE_URL` | SearXNG 兼容 JSON 搜索端点；不填时 `web_search` 依次尝试 Bing HTML 与 DuckDuckGo HTML |
+| `HL_SEARCH_BASE_URL` | SearXNG 兼容 JSON 搜索端点；不填时 `web_search` 依次尝试 Bing HTML 与 DuckDuckGo HTML。`web_search.queries` 可一次提交最多 8 条查询并并发返回，适合多来源检索 |
 | `HL_SEARCH_ALLOW_PRIVATE=1` | 允许上面的 SearXNG 端点位于内网 |
 | `HL_EMBEDDING_BASE_URL` / `HL_EMBEDDING_MODEL` / `HL_EMBEDDING_API_KEY` | 知识库向量检索的 OpenAI 兼容 embeddings 配置；不填时回落关键词检索 |
 | `HL_FALLBACK_MODEL` | 默认备用模型名（须在模型池内）；主模型失败且未输出内容时自动切换 |
