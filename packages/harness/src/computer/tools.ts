@@ -1374,17 +1374,21 @@ export async function probeComputer(
         gnomeScreenshot?: unknown;
         pillow?: unknown;
         xclip?: unknown;
+        screencast?: unknown;
       };
       const hasSession = typeof session.user === "string";
+      // 采集后端：优先常驻 screencast（Mutter ScreenCast + PipeWire，~30fps），
+      // 否则回退 gnome-screenshot。两者任一可用即可。
+      const captureBackendReady = probeTools.screencast === true || probeTools.gnomeScreenshot === true;
       const captureReady =
-        probeTools.gnomeScreenshot === true &&
+        captureBackendReady &&
         probeTools.pillow === true &&
         probe.tempWritable === true &&
         hasSession;
       const inputReady = probe.uinput === true && probe.tempWritable === true && hasSession;
       const missing: string[] = [];
       if (!hasSession) missing.push("活动图形桌面会话");
-      if (probeTools.gnomeScreenshot !== true) missing.push("gnome-screenshot");
+      if (!captureBackendReady) missing.push("gnome-screenshot 或 Mutter ScreenCast(PipeWire)");
       if (probeTools.pillow !== true) missing.push("Python Pillow");
       if (probe.tempWritable !== true) missing.push("可写状态目录");
       return {
@@ -1405,6 +1409,7 @@ export async function probeComputer(
           gnomeScreenshot: probeTools.gnomeScreenshot === true,
           pillow: probeTools.pillow === true,
           xclip: probeTools.xclip === true,
+          ...(probeTools.screencast === true ? { screencast: true } : {}),
         },
         capture: captureReady,
         ...(!captureReady

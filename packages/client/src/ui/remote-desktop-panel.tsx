@@ -221,7 +221,7 @@ export function RemoteDesktopPanel({ botId }: { botId: string }): React.JSX.Elem
   const [connState, setConnState] = useState<ConnectionState>("idle");
   const [hasFrame, setHasFrame] = useState(false);
   const [stats, setStats] = useState({ width: 0, height: 0, fps: 0 });
-  const [qualityId, setQualityId] = useState<QualityId>("hd");
+  const [qualityId, setQualityId] = useState<QualityId>("smooth");
   const [takeover, setTakeover] = useState(false);
   const [takeoverBusy, setTakeoverBusy] = useState(false);
   const [expiresAt, setExpiresAt] = useState<number | null>(null);
@@ -251,10 +251,10 @@ export function RemoteDesktopPanel({ botId }: { botId: string }): React.JSX.Elem
   const rafRef = useRef<number | null>(null);
   const composingRef = useRef(false);
   const frameStatsRef = useRef({ count: 0, lastCount: 0, lastAt: 0 });
-  const qualityRef = useRef<(typeof QUALITY_PRESETS)[number]>(QUALITY_PRESETS[2]);
+  const qualityRef = useRef<(typeof QUALITY_PRESETS)[number]>(QUALITY_PRESETS[0]);
 
   const preset = useMemo(
-    () => QUALITY_PRESETS.find((item) => item.id === qualityId) ?? QUALITY_PRESETS[2],
+    () => QUALITY_PRESETS.find((item) => item.id === qualityId) ?? QUALITY_PRESETS[0],
     [qualityId],
   );
 

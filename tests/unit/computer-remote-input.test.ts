@@ -2,6 +2,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
 import { mkdtemp, writeFile, rm } from "node:fs/promises";
+import { readFileSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { LINUX_HELPER_PY } from "@hl/harness";
@@ -166,6 +167,57 @@ test("remote linux: 单次截图与实时流都走带恢复的采集通道", () 
   );
   // realtime 仍保留 nice 降优先级
   assert.match(LINUX_HELPER_PY, /prefix = \[nice, "-n", "10"\] if nice else \[\]/);
+});
+
+test("remote linux: 常驻 screencast 后端（Mutter ScreenCast + PipeWire）", () => {
+  // worker 子命令存在，并经 Mutter ScreenCast 建流
+  assert.match(LINUX_HELPER_PY, /cmd == "_screencast-worker"/);
+  assert.match(LINUX_HELPER_PY, /org\.gnome\.Mutter\.ScreenCast/);
+  assert.match(LINUX_HELPER_PY, /pipewiresrc/);
+  // 帧格式与 _live 解码端一致：[uint32 长度][JPEG]
+  const worker = functionSource(LINUX_HELPER_PY, "_screencast_worker");
+  assert.match(worker, /struct\.pack\("<I", len\(data\)\)/);
+  // 通过 PipeWireStreamAdded 信号拿 node id
+  assert.match(worker, /PipeWireStreamAdded/);
+  // worker 以桌面用户会话环境运行（Gio.bus_get_sync SESSION）
+  assert.match(worker, /bus_get_sync\(Gio\.BusType\.SESSION/);
+});
+
+test("remote linux: 采集优先常驻后端，失败回退 gnome-screenshot", () => {
+  // 主循环先尝试 screencast，拿到首帧才启用
+  assert.match(LINUX_HELPER_PY, /ScreencastCapture\.available\(sess\)/);
+  assert.match(LINUX_HELPER_PY, /candidate\.next_frame\(timeout=2\.0\)/);
+  // 无首帧或异常都回退，且记录后端到日志
+  assert.match(LINUX_HELPER_PY, /fallback to gnome-screenshot/);
+  assert.match(LINUX_HELPER_PY, /state\["captureBackend"\]/);
+  // 占空比钳制只在 gnome-screenshot 兜底路径生效
+  const loop = functionSource(LINUX_HELPER_PY, "capture_loop");
+  assert.match(loop, /if screencast is None and cost > 0:/);
+  // 常驻后端读帧失败返回 None 不算错误（静止画面正常）
+  assert.match(loop, /if im is None:/);
+  // worker 中途崩溃要能自动降级，而不是静默卡死在无帧状态
+  assert.match(loop, /if not screencast\.alive\(\):/);
+  assert.match(loop, /screencast worker died; fallback to gnome-screenshot/);
+  assert.match(loop, /nonlocal screencast/);
+});
+
+test("remote linux: screencast worker 的 stdout/stderr 资源安全释放", () => {
+  const sc = LINUX_HELPER_PY.slice(LINUX_HELPER_PY.indexOf("class ScreencastCapture"));
+  const scClose = sc.slice(sc.indexOf("def close(self):"), sc.indexOf("def close(self):") + 600);
+  // stderr 用 DEVNULL（proc.stderr 为 None），close 必须判空再关，避免属性错误
+  assert.match(scClose, /if self\.proc\.stdout:/);
+  assert.match(scClose, /if self\.proc\.stderr:/);
+});
+
+test("remote linux: capability 接受 screencast 或 gnome-screenshot 作为采集后端", () => {
+  const source = readFileSync(
+    path.resolve(import.meta.dirname, "..", "..", "packages", "harness", "src", "computer", "tools.ts"),
+    "utf8",
+  );
+  assert.match(
+    source,
+    /probeTools\.screencast === true \|\| probeTools\.gnomeScreenshot === true/,
+  );
 });
 
 test("remote linux: linux-helper.ts 与 linux-helper.py 保持同步", () => {

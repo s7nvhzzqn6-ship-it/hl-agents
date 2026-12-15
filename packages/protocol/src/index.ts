@@ -1038,7 +1038,13 @@ export interface ComputerDoctorView {
   /** 远端是否可用 xclip 输入非 ASCII 文本 */
   unicodeInput?: boolean;
   /** 远端截图 / 输入相关工具检测结果 */
-  tools?: { gnomeScreenshot?: boolean; xclip?: boolean; pillow?: boolean };
+  tools?: {
+    gnomeScreenshot?: boolean;
+    xclip?: boolean;
+    pillow?: boolean;
+    /** 常驻录屏后端（Mutter ScreenCast + PipeWire + GStreamer）静态能力 */
+    screencast?: boolean;
+  };
   error?: string;
 }
 
