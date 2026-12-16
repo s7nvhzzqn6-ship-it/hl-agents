@@ -137,6 +137,38 @@ test("bash 工具显式声明可并行，供同批并发探测使用", () => {
 
 
 
+
+test("runtime: 用户接管时在途流式动作被丢弃", async () => {
+  let executed = 0;
+  const tools = new ToolRegistry();
+  tools.register({
+    name: "stream_action",
+    description: "stream action",
+    inputSchema: { type: "object" },
+    risk: "write",
+    idempotent: false,
+    async run() { executed += 1; return { ok: true, content: "ok" }; },
+  });
+  const provider: Provider = {
+    id: "interrupt",
+    async *complete(): AsyncIterable<ProviderEvent> {
+      yield { type: "text", delta: "click 1 1\n" };
+      yield { type: "done", stopReason: "end" };
+    },
+  };
+  const runtime = new AgentRuntime({
+    provider, model: "m", tools, systemPrompt: "t", workspace: os.tmpdir(),
+    streamActionLine: () => ({ name: "stream_action", input: {} }),
+    userInterrupt: () => true,
+  });
+  let interrupted = false;
+  for await (const event of runtime.run("go", new AbortController().signal)) {
+    if (event.type === "error" && event.code === "INTERRUPTED") interrupted = true;
+  }
+  assert.equal(executed, 0);
+  assert.equal(interrupted, true);
+});
+
 test("runtime: 每轮流式动作最多执行 8 条", async () => {
   let executed = 0;
   const tools = new ToolRegistry();

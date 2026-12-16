@@ -178,7 +178,7 @@ test("computer runtime: 禁用时不注入工具，manual 模式注入工具与�
     const disabledSystem = disabledRequest.messages[0]?.content ?? "";
     assert.doesNotMatch(disabledSystem, /电脑操作（computer_\*/);
 
-    // 2) 开启 manual：注入 21 个工具、提示词说明手动批准；未批准时点击被门禁拒绝
+    // 2) 开启 manual：注入 23 个工具、提示词说明手动批准；未批准时点击被门禁拒绝
     const enabled = await api(server, cookie, "/api/settings", "PATCH", {
       computer: { mode: "manual" },
     });
@@ -195,7 +195,7 @@ test("computer runtime: 禁用时不注入工具，manual 模式注入工具与�
     for (const name of COMPUTER_TOOLS) {
       assert.ok(manualToolNames.includes(name), `manual 模式应注册 ${name}`);
     }
-    assert.equal(manualToolNames.filter((name) => name.startsWith("computer_")).length, 21);
+    assert.equal(manualToolNames.filter((name) => name.startsWith("computer_")).length, 23);
     const manualSystem = manualRequest.messages[0]?.content ?? "";
     assert.match(manualSystem, /电脑操作（computer_\*/);
     assert.match(manualSystem, /手动批准模式/);

@@ -17,6 +17,8 @@
 |---|---|
 | `disabled` | 不注册工具，聊天中完全不可见 |
 | `readonly` | 仅允许观测：截图、控件树、窗口列表、读光标、等待、自检、CDP 列表 |
+| `dry-run` | 只回报“将执行哪些动作”，不注入键鼠；用于验证计划 |
+| `guide` | 只读取画面/控件并在对话中指导用户，不执行任何副作用动作 |
 | `manual`（推荐） | 有副作用的操作需要先在对话输入 `/computer` 批准当前 Bot；观测工具默认可用（可再开启「观测也需要批准」） |
 | `auto` | 模型可直接调用全部工具，无需逐会话批准；仍受急停热键与提示条保护 |
 
@@ -57,7 +59,7 @@ Bot 设置 → 基本的「自动弹出远程桌面」（`autoOpenRemoteDesktop`
 
 ## 工具清单
 
-共 21 个；`toolMode=lite` 时仅注册下表标 ★ 的 10 个常用工具。
+共 23 个；`toolMode=lite` 时仅注册下表标 ★ 的 10 个常用工具。
 
 | 工具 | 作用 | 类型 | lite |
 |---|---|---|---|
@@ -69,6 +71,7 @@ Bot 设置 → 基本的「自动弹出远程桌面」（`autoOpenRemoteDesktop`
 | `computer_click` | 按坐标点击、右键或双击 | 副作用 | ★ |
 | `computer_type` | 以 Unicode 方式输入任意文本（含中文），可顺带回车（远端 Linux 非 ASCII 文本走剪贴板） | 副作用 | ★ |
 | `computer_keypress` | 发送组合键（如 `["ctrl","c"]`、`["alt","tab"]`） | 副作用 | ★ |
+| `computer_hold` / `computer_release` | 按住/松开修饰键或鼠标键；`computer_stop` 与硬停止会统一释放 | 副作用 | |
 | `computer_scroll` | 在坐标处滚动滚轮 | 副作用 | ★ |
 | `computer_drag` | 从起点拖拽到终点，可按住修饰键 | 副作用 | |
 | `computer_move_mouse` | 移动鼠标到坐标 | 副作用 | |
@@ -223,6 +226,8 @@ Bot 设置 → 基本的「自动弹出远程桌面」（`autoOpenRemoteDesktop`
 
 - 帧变化门控（对齐 OpenSky）：同一 Bot、同一截图路径/取景参数下，若图片字节哈希与上一次相同，`computer_screenshot` 不再重复附加图片，只返回“画面未变化”与 `meta.unchanged=true`，减少每轮发给模型的 token。
 - OpenSky 风格元素动词：行命令支持 `press #N`、`type #N 文本`、`focus #N`（`#N` 对应 `computer_snapshot` 的元素序号），以及 `drag x1 y1 x2 y2`；每轮最多立即执行 8 条流式动作，超出直接报 `TOOL_BUDGET`。
+
+- OpenSky 风格的安全与打断：新增 `dry-run` / `guide` 模式；`hold KEY` / `release KEY` / `hold mouse left` 行命令会调用按住/松开工具，停止时统一释放，避免卡键；`AgentRuntime` 增加用户接管回调与 generation 计数，用户接管时在途流式动作被丢弃，旧轮结果不再写回。
 
 ## 后续计划
 

@@ -90,7 +90,7 @@ interface Ctx {
   ): Promise<ComputerLiveSessionHandle>;
 }
 
-const COMPUTER_MODES: ComputerUseMode[] = ["disabled", "readonly", "manual", "auto"];
+const COMPUTER_MODES: ComputerUseMode[] = ["disabled", "readonly", "dry-run", "guide", "manual", "auto"];
 /** 手动接管会话有效期；期间用户可转发输入，到期后需要重新开启接管。 */
 const TAKEOVER_TTL_MS = 15 * 60_000;
 /**

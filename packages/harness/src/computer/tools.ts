@@ -79,6 +79,9 @@ const MAX_KEPT_SCREENSHOTS = 30;
 const frameGates = new Map<string, { hash: string; at: number }>();
 const FRAME_GATE_TTL_MS = 60_000;
 
+/** 跨工具调用的按住状态；停止时统一释放，避免键卡住 */
+const heldInputs = new Set<string>();
+
 export interface ComputerToolsOptions {
   botId: string;
   /** 实时读取全局电脑操作设置；每次门禁与调用都会重新读取 */
@@ -171,6 +174,17 @@ export function parseComputerActionLine(
     case "focus": {
       const el = element(rest);
       return el ? { name: "computer_focus", input: { target: el.target } } : null;
+    }
+    case "hold":
+    case "release": {
+      if (!rest) return null;
+      const tool = command === "hold" ? "computer_hold" : "computer_release";
+      const key = rest.toLowerCase();
+      if (key === "mouse" || key.startsWith("mouse ")) {
+        const button = key === "mouse" ? "left" : key.slice(6).trim();
+        return { name: tool, input: { key: `mouse:${button}` } };
+      }
+      return { name: tool, input: { key } };
     }
     case "drag": {
       const nums = rest.split(/\s+/).map(Number);
@@ -353,10 +367,11 @@ export function createComputerTools(options: ComputerToolsOptions): Tool[] {
         "电脑操作已禁用：请在「全局设置 → 电脑操作」启用并选择模式后再试",
       );
     }
-    if (cfg.mode === "readonly" && !readonly) {
+    if ((cfg.mode === "readonly" || cfg.mode === "dry-run" || cfg.mode === "guide") && !readonly) {
+      const verb = cfg.mode === "dry-run" ? "干跑模式（未实际执行）" : cfg.mode === "guide" ? "引导模式" : "只读模式";
       throw new ComputerError(
         "COMPUTER_READONLY",
-        `电脑操作只读模式：${toolName} 不允许执行，仅截图、控件快照、窗口列表、读光标与等待可用`,
+        `电脑操作${verb}：${toolName} 不会执行；仅截图、控件快照、窗口列表、读光标与等待可用`,
       );
     }
     const observeLocked = cfg.approveObserve === true && OBSERVE_TOOLS.has(toolName);
@@ -1364,6 +1379,7 @@ export function createComputerTools(options: ComputerToolsOptions): Tool[] {
     },
     async run(input) {
       const hard = input.hard === true;
+      const released = await releaseHeldInputs();
       let result = { killed: false, hard };
       try {
         result = await backend.stopGuard({ hard });
@@ -1374,8 +1390,83 @@ export function createComputerTools(options: ComputerToolsOptions): Tool[] {
         hard
           ? "已硬停止电脑操作并关闭接管提示条：后续调用会被拒绝，需在对话框输入 /computer 恢复。"
           : "已关闭接管提示条并结束本次接管（保留批准状态）。",
-        { meta: { stopped: true, killed: result.killed, hard } },
+        { meta: { stopped: true, killed: result.killed, hard, released } },
       );
+    },
+  });
+
+  const releaseHeldInputs = async (signal?: AbortSignal): Promise<string[]> => {
+    const released: string[] = [];
+    for (const key of [...heldInputs]) {
+      try {
+        if (key.startsWith("mouse:")) {
+          const button = key.slice("mouse:".length) || "left";
+          const pos = await executeComputerAction(backend, { kind: "cursor" }, { signal });
+          const coordinate = (Array.isArray(pos.cursor) ? pos.cursor : [0, 0]) as [number, number];
+          await executeComputerAction(backend, { kind: "mouseUp", coordinate, button }, { signal });
+        } else {
+          await executeComputerAction(backend, { kind: "keyUp", keys: [key] }, { signal });
+        }
+        heldInputs.delete(key);
+        released.push(key);
+      } catch {
+        heldInputs.delete(key);
+      }
+    }
+    return released;
+  };
+
+  const computerHold = define({
+    name: "computer_hold",
+    description:
+      "Hold a key or mouse button down until computer_release / computer_stop. Parameters: key (e.g. ctrl, shift, alt, or mouse:left|mouse:right|mouse:middle).",
+    risk: "write",
+    inputSchema: {
+      type: "object",
+      properties: { key: { type: "string", description: "Key name or mouse:left|mouse:right|mouse:middle" } },
+      required: ["key"],
+      additionalProperties: false,
+    },
+    async run(input, ctx) {
+      await gate("computer_hold");
+      const key = requiredString(input, "key").toLowerCase();
+      if (key.startsWith("mouse:")) {
+        const button = key.slice("mouse:".length) || "left";
+        const pos = await executeComputerAction(backend, { kind: "cursor" }, { signal: ctx.signal });
+        const coordinate = (Array.isArray(pos.cursor) ? pos.cursor : [0, 0]) as [number, number];
+        await executeComputerAction(backend, { kind: "mouseDown", coordinate, button }, { signal: ctx.signal });
+      } else {
+        await executeComputerAction(backend, { kind: "keyDown", keys: [key] }, { signal: ctx.signal });
+      }
+      heldInputs.add(key);
+      return ok(`已按住 ${key}`, { meta: { key, held: [...heldInputs] } });
+    },
+  });
+
+  const computerRelease = define({
+    name: "computer_release",
+    description:
+      "Release a previously held key or mouse button. Parameters: key (same syntax as computer_hold).",
+    risk: "write",
+    inputSchema: {
+      type: "object",
+      properties: { key: { type: "string", description: "Key name or mouse:left|mouse:right|mouse:middle" } },
+      required: ["key"],
+      additionalProperties: false,
+    },
+    async run(input, ctx) {
+      await gate("computer_release");
+      const key = requiredString(input, "key").toLowerCase();
+      if (key.startsWith("mouse:")) {
+        const button = key.slice("mouse:".length) || "left";
+        const pos = await executeComputerAction(backend, { kind: "cursor" }, { signal: ctx.signal });
+        const coordinate = (Array.isArray(pos.cursor) ? pos.cursor : [0, 0]) as [number, number];
+        await executeComputerAction(backend, { kind: "mouseUp", coordinate, button }, { signal: ctx.signal });
+      } else {
+        await executeComputerAction(backend, { kind: "keyUp", keys: [key] }, { signal: ctx.signal });
+      }
+      heldInputs.delete(key);
+      return ok(`已松开 ${key}`, { meta: { key, held: [...heldInputs] } });
     },
   });
 
@@ -1388,6 +1479,8 @@ export function createComputerTools(options: ComputerToolsOptions): Tool[] {
     computerClick,
     computerType,
     computerKeypress,
+    computerHold,
+    computerRelease,
     computerScroll,
     computerDrag,
     computerMoveMouse,

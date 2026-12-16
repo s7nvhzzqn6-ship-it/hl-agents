@@ -668,6 +668,9 @@ export function createRuntime(ctx: RuntimeCtx, options: RuntimeOptions): AgentRu
               target: workspaceEnv === "remote" ? "remote-linux" : "local",
               visualMode: computerVisualMode,
               streamActions: computerVisualMode === "frames",
+              userInterrupt: computerBackend
+                ? async () => await computerBackend.isStopped()
+                : undefined,
             },
           }
         : {}),

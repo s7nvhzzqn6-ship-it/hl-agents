@@ -70,6 +70,8 @@ export interface RuntimeOptions {
   streamActionLine?: (line: string) => { name: string; input?: unknown } | null;
   /** 本地快捷命令：用户输入整句命中时直接执行工具，不请求模型 */
   localCommand?: (text: string) => { name: string; input?: unknown } | null;
+  /** 用户接管检测：返回 true 时丢弃在途动作并结束本轮 */
+  userInterrupt?: () => boolean | Promise<boolean>;
 }
 
 const MAX_CONTEXT_BYTES = 64 * 1024;
@@ -105,6 +107,8 @@ export class AgentRuntime {
     | undefined;
   private readonly streamActionLine: RuntimeOptions["streamActionLine"];
   private readonly localCommand: RuntimeOptions["localCommand"];
+  private readonly userInterrupt: RuntimeOptions["userInterrupt"];
+  private generation = 0;
   private messages: Message[];
   /** parallel 等元工具发起的子调用序号（用于生成稳定 callId 与日志） */
   private nestedCallSeq = 0;
@@ -147,10 +151,12 @@ export class AgentRuntime {
     this.approveTool = options.approveTool;
     this.streamActionLine = options.streamActionLine;
     this.localCommand = options.localCommand;
+    this.userInterrupt = options.userInterrupt;
     this.messages = [{ role: "system", content: this.systemPrompt }];
   }
 
   reset(): void {
+    this.generation += 1;
     this.messages = [{ role: "system", content: this.systemPrompt }];
     this.deferredContextMessages = [];
     this.contextSummary = "";
@@ -292,6 +298,7 @@ export class AgentRuntime {
   ): AsyncIterable<RunEvent> {
     const turnId = `cli-${randomUUID()}`;
     const runId = `cli-${randomUUID()}`;
+    const runGeneration = ++this.generation;
     this.turnUserIndex = this.messages.length;
     this.messages.push({
       role: "user",
@@ -409,6 +416,10 @@ export class AgentRuntime {
                     yield { type: "error", message: "tool call budget exceeded", code: "TOOL_BUDGET" };
                     return;
                   }
+                  if (this.userInterrupt && (await this.userInterrupt())) {
+                    yield { type: "error", message: "用户已接管电脑操作", code: "INTERRUPTED" };
+                    return;
+                  }
                   const call: ToolCall = {
                     id: `stream-${step}-${++streamedCount}`,
                     name: parsed.name,
@@ -417,6 +428,7 @@ export class AgentRuntime {
                   this.logger?.({ event: "stream_action", line, tool: parsed.name });
                   yield { type: "tool_call", call };
                   const result = await this.executeTool(call, { turnId, runId, signal });
+                  if (this.generation !== runGeneration) continue;
                   yield { type: "tool_result", call, result };
                   streamedResults.push(
                     `[${line}] ${result.ok ? result.content : (result.error?.message ?? result.content)}`,

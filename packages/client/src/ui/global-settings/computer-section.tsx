@@ -11,6 +11,8 @@ import { api } from "../../core/index.ts";
 const MODE_LABEL: Record<ComputerUseMode, string> = {
   disabled: "已禁用",
   readonly: "只读",
+  "dry-run": "干跑（不落地）",
+  guide: "引导（只讲解不动手）",
   manual: "手动批准",
   auto: "自动",
 };
@@ -18,6 +20,8 @@ const MODE_LABEL: Record<ComputerUseMode, string> = {
 const MODE_HINT: Record<ComputerUseMode, string> = {
   disabled: "不向模型注册任何 computer_* 工具，聊天中看不到、也调用不了。",
   readonly: "只允许截图、控件快照、窗口列表、读光标与等待；点击、输入、窗口操作都会被拒绝。",
+  "dry-run": "与只读类似，但会明确回报模型“将执行哪些动作”，不实际注入键鼠；用于演练和验证计划。",
+  guide: "只读取屏幕与控件并在对话中指导用户操作，不注入任何键鼠事件。",
   manual: "有副作用的操作需要用户在对话框输入 /computer 批准当前 Bot；截图等观测默认可用。",
   auto: "模型可直接调用全部 computer_* 工具，无需逐会话批准；仍受急停热键与接管提示条保护。",
 };
@@ -217,6 +221,8 @@ export function ComputerSection({
           >
             <option value="disabled">已禁用（不向模型提供任何电脑工具）</option>
             <option value="readonly">只读（仅观测：截图 / 控件树 / 窗口列表 / 等待）</option>
+            <option value="dry-run">干跑（只报告将执行的动作，不实际注入键鼠）</option>
+            <option value="guide">引导（只讲解步骤，不操作电脑）</option>
             <option value="manual">手动批准（需在对话输入 /computer 批准当前 Bot）</option>
             <option value="auto">自动（模型可直接调用全部工具）</option>
           </select>

@@ -78,6 +78,10 @@ export type ComputerAction =
   | { kind: "click"; coordinate: [number, number]; action2: string }
   | { kind: "type"; text: string; sendEnter: boolean; typingIntervalMs: number }
   | { kind: "keypress"; keys: string[] }
+  | { kind: "keyDown"; keys: string[] }
+  | { kind: "keyUp"; keys: string[] }
+  | { kind: "mouseDown"; coordinate: [number, number]; button: string }
+  | { kind: "mouseUp"; coordinate: [number, number]; button: string }
   | { kind: "scroll"; coordinate: [number, number]; direction: string; clicks: number }
   | { kind: "drag"; from: [number, number]; to: [number, number]; holdKeys: string[] }
   | { kind: "moveMouse"; coordinate: [number, number] }
@@ -148,6 +152,20 @@ export function actionToPs(
       };
     case "keypress":
       return { script: "input.ps1", payload: { action: "keypress", keys: action.keys } };
+    case "keyDown":
+      return { script: "input.ps1", payload: { action: "keydown", keys: action.keys } };
+    case "keyUp":
+      return { script: "input.ps1", payload: { action: "keyup", keys: action.keys } };
+    case "mouseDown":
+      return {
+        script: "input.ps1",
+        payload: { action: "mousedown", coordinate: action.coordinate, button: action.button },
+      };
+    case "mouseUp":
+      return {
+        script: "input.ps1",
+        payload: { action: "mouseup", coordinate: action.coordinate, button: action.button },
+      };
     case "scroll":
       return {
         script: "input.ps1",

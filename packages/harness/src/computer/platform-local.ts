@@ -98,6 +98,8 @@ export function createLinuxLocalBackend(options: LocalBackendOptions = {}): Comp
   };
 }
 
+const MAC_KEYCODES: Record<string, number> = { a:0,b:11,c:8,d:2,e:14,f:3,g:5,h:4,i:34,j:38,k:40,l:37,m:46,n:45,o:31,p:35,q:12,r:15,s:1,t:16,u:32,v:9,w:17,x:7,y:6,z:6,"0":29,"1":18,"2":19,"3":20,"4":21,"5":23,"6":22,"7":26,"8":28,"9":25,return:36,enter:36,tab:48,space:49,escape:53,esc:53,delete:51,command:55,cmd:55,shift:56,control:59,ctrl:59,option:61,alt:61,up:126,down:125,left:123,right:124,home:115,end:119 };
+
 /** macOS v1：screencapture 截图 + CoreGraphics JXA 键鼠输入 */
 function macJxa(action: ComputerAction): string | null {
   const head = "ObjC.import(\"CoreGraphics\");\nfunction post(e){$.CGEventPost($.kCGHIDEventTap,e);}\n";
@@ -117,11 +119,29 @@ function macJxa(action: ComputerAction): string | null {
     }
     case "type": return head + "var s=" + JSON.stringify(action.text) + ";for(var i=0;i<s.length;i++){var e=$.CGEventCreateKeyboardEvent(null,0,true);$.CGEventKeyboardSetUnicodeString(e,1,s.charAt(i));post(e);e=$.CGEventCreateKeyboardEvent(null,0,false);$.CGEventKeyboardSetUnicodeString(e,1,s.charAt(i));post(e);}JSON.stringify({ok:true,chars:s.length});";
     case "keypress": {
-      const codes: Record<string, number> = { a:0,b:11,c:8,d:2,e:14,f:3,g:5,h:4,i:34,j:38,k:40,l:37,m:46,n:45,o:31,p:35,q:12,r:15,s:1,t:16,u:32,v:9,w:17,x:7,y:6,z:6,"0":29,"1":18,"2":19,"3":20,"4":21,"5":23,"6":22,"7":26,"8":28,"9":25,return:36,enter:36,tab:48,space:49,escape:53,esc:53,delete:51,command:55,cmd:55,shift:56,control:59,ctrl:59,option:61,alt:61,up:126,down:125,left:123,right:124,home:115,end:119 };
+      const codes = MAC_KEYCODES;
       const keys = action.keys.map((k) => k.toLowerCase());
       if (keys.some((k) => codes[k] === undefined)) return null;
       const mapped = keys.map((k) => codes[k] as number);
       return head + "var cs=[" + mapped.join(",") + "];cs.forEach(function(c){var e=$.CGEventCreateKeyboardEvent(null,c,true);post(e);});cs.slice().reverse().forEach(function(c){var e=$.CGEventCreateKeyboardEvent(null,c,false);post(e);});JSON.stringify({ok:true,keys:cs.join(\"+\")});";
+    }
+    case "keyDown":
+    case "keyUp": {
+      const keys = action.keys.map((k) => k.toLowerCase());
+      if (keys.some((k) => MAC_KEYCODES[k] === undefined)) return null;
+      const down = action.kind === "keyDown";
+      let code = head + "var cs=[" + keys.map((k) => MAC_KEYCODES[k]).join(",") + "];";
+      code += "cs.forEach(function(c){var e=$.CGEventCreateKeyboardEvent(null,c," + (down ? "true" : "false") + ");post(e);});";
+      return code + "JSON.stringify({ok:true,keys:cs.join(\"+\")});";
+    }
+    case "mouseDown":
+    case "mouseUp": {
+      const [x, y] = action.coordinate;
+      const button = action.button === "right" ? "$.kCGMouseButtonRight" : action.button === "middle" ? "$.kCGMouseButtonCenter" : "$.kCGMouseButtonLeft";
+      const downType = action.button === "right" ? "$.kCGEventRightMouseDown" : action.button === "middle" ? "$.kCGEventOtherMouseDown" : "$.kCGEventLeftMouseDown";
+      const upType = action.button === "right" ? "$.kCGEventRightMouseUp" : action.button === "middle" ? "$.kCGEventOtherMouseUp" : "$.kCGEventLeftMouseUp";
+      const type = action.kind === "mouseDown" ? downType : upType;
+      return head + "var p=$.CGPointMake(" + n(x) + "," + n(y) + ");var e=$.CGEventCreateMouseEvent(null," + type + ",p," + button + ");post(e);JSON.stringify({ok:true});";
     }
     case "scroll": {
       const [x, y] = action.coordinate;

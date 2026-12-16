@@ -339,12 +339,12 @@ test("computer_stop hard 急停与非 hard 收尾", async () => {
 test("computer: toolMode lite 只注册常用工具，摘要与工具单一事实来源", () => {
   const all = buildTools({ toolMode: "all" }).tools.map((tool) => tool.name);
   const lite = buildTools({ toolMode: "lite" }).tools.map((tool) => tool.name);
-  assert.equal(all.length, 21);
+  assert.equal(all.length, 23);
   assert.ok(lite.length > 0 && lite.length < all.length);
   for (const name of lite) assert.ok(all.includes(name));
   assert.ok(lite.includes("computer_screenshot"));
   assert.ok(lite.includes("computer_stop"));
-  assert.equal(computerToolSummaries("all").length, 21);
+  assert.equal(computerToolSummaries("all").length, 23);
   assert.equal(computerToolSummaries("lite").length, lite.length);
 });
 
@@ -711,8 +711,29 @@ test("computer: 行式动作解析覆盖点击、输入、组合键与滚动", (
     name: "computer_drag",
     input: { start_coordinate: [10, 20], end_coordinate: [30, 40] },
   });
+  assert.deepEqual(parseComputerActionLine("hold ctrl"), {
+    name: "computer_hold",
+    input: { key: "ctrl" },
+  });
+  assert.deepEqual(parseComputerActionLine("release mouse left"), {
+    name: "computer_release",
+    input: { key: "mouse:left" },
+  });
   assert.equal(parseComputerActionLine("done"), null);
   assert.equal(parseComputerActionLine("unknown x"), null);
+});
+
+
+test("computer: dry-run 与 guide 模式不落地副作用动作", async () => {
+  await withWorkspace(async (workspace) => {
+    for (const mode of ["dry-run", "guide"] as const) {
+      const { byName } = buildTools({ mode }, { fake: fakeBackend() });
+      const result = await runTool(byName.computer_click!, { coordinate: [10, 10] }, workspace);
+      assert.equal(result.ok, false);
+      assert.equal(result.error?.code, "COMPUTER_READONLY");
+      assert.match(String(result.content), new RegExp(mode === "dry-run" ? "干跑" : "引导"));
+    }
+  });
 });
 
 test("computer: 画面未变化时截图不再重复附加图片", async () => {
