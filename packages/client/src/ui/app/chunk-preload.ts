@@ -2,16 +2,14 @@
  * 面板 chunk 的集中登记处：React.lazy 与预取共用同一份 loader。
  * 悬停/聚焦先取一次、登录后空闲再补齐，点开时模块已在缓存里，
  * 不会因为 import 未完成而闪过整页占位。
+ *
+ * PageKey 与预热队列由 app/capability-registry.ts 派生；
+ * pageChunks 显式声明以保留精确模块类型（供 App.tsx 的 lazy 组件推断），
+ * 并由 satisfies 校验与注册表始终同步。
  */
-export type PageKey =
-  | "knowledge"
-  | "memory"
-  | "vault"
-  | "skills"
-  | "mcp"
-  | "connectors"
-  | "scheduled"
-  | "workflows";
+import { PAGE_CAPABILITIES, type RegisteredPageKey } from "./capability-registry.ts";
+
+export type PageKey = RegisteredPageKey;
 
 export type DialogKey = "settings" | "botSettings";
 
@@ -26,7 +24,13 @@ export const pageChunks = {
   connectors: () => import("../connectors-panel.tsx"),
   scheduled: () => import("../scheduled-tasks-panel.tsx"),
   workflows: () => import("../workflows-panel.tsx"),
-} satisfies Record<PageKey, () => Promise<unknown>>;
+  plugins: () => import("../plugins-panel.tsx"),
+} satisfies Record<RegisteredPageKey, () => Promise<unknown>>;
+
+// 编译期校验：注册表登记的 key 必须都有 loader，反之亦然
+type _RegistryMatches = Exclude<RegisteredPageKey, keyof typeof pageChunks> | Exclude<keyof typeof pageChunks, RegisteredPageKey>;
+const _syncCheck: _RegistryMatches | null = null;
+void _syncCheck;
 
 export const dialogChunks = {
   settings: () => import("../global-settings-dialog.tsx"),
@@ -67,14 +71,7 @@ export function preloadUiChunks(delayMs = 600): () => void {
   const queue: Array<() => Promise<unknown>> = [
     dialogChunks.settings,
     dialogChunks.botSettings,
-    pageChunks.skills,
-    pageChunks.connectors,
-    pageChunks.mcp,
-    pageChunks.vault,
-    pageChunks.knowledge,
-    pageChunks.memory,
-    pageChunks.scheduled,
-    pageChunks.workflows,
+    ...PAGE_CAPABILITIES.filter((cap) => cap.preload).map((cap) => cap.loader),
     panelChunks.artifact,
     panelChunks.workspace,
   ];

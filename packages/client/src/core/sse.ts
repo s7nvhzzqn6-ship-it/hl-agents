@@ -19,6 +19,7 @@ const HOST_EVENT_TYPES: ReadonlySet<HostEvent["type"]> = new Set([
   "mcp.changed",
   "connector.changed",
   "connector.notify",
+  "plugin.changed",
 ]);
 
 export interface StreamHandlers {

@@ -24,6 +24,7 @@ export function useHostSession({
   setScheduledVersion,
   setWorkflowsVersion,
   setProactiveVersion,
+  setPluginsVersion,
   onComputerTool,
 }: {
   botId: string;
@@ -38,6 +39,7 @@ export function useHostSession({
   setScheduledVersion: (value: number | ((current: number) => number)) => void;
   setWorkflowsVersion: (value: number | ((current: number) => number)) => void;
   setProactiveVersion: (value: number | ((current: number) => number)) => void;
+  setPluginsVersion: (value: number | ((current: number) => number)) => void;
   /** Bot 调用 computer_* 工具时触发（带 botId），供前端决定是否自动弹出远程桌面 */
   onComputerTool?: (botId: string) => void;
 }) {
@@ -309,6 +311,8 @@ export function useHostSession({
             setWorkflowsVersion((value) => value + 1);
           } else if (event.type === "workflow.changed") {
             setWorkflowsVersion((value) => value + 1);
+          } else if (event.type === "plugin.changed") {
+            setPluginsVersion((value) => value + 1);
           } else if (event.type === "approval.requested") {
             setApprovalQueue((current) =>
               current.some((entry) => entry.id === event.id)

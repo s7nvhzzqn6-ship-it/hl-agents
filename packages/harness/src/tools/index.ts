@@ -55,6 +55,14 @@ export type {
 } from "./bash.ts";
 export { InputError, asObject, fail, truncateUtf8 } from "./input.ts";
 export { redactKeyword, redactSecrets } from "./redact.ts";
+export {
+  withVaultSchema,
+  parseVaultRefs as parseGenericVaultRefs,
+  resolveBindings,
+  scrub as scrubVaultSecrets,
+  takeVaultArgs,
+} from "./vault-inject.ts";
+export type { VaultInjectInput, ResolvedVault } from "./vault-inject.ts";
 export { createImageViewTool } from "./image-view.ts";
 export { PathFailure, resolveWorkspacePath, atomicWrite } from "./paths.ts";
 export {

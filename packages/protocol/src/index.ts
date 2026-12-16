@@ -1626,6 +1626,7 @@ export type HostEvent =
       action: "enabled" | "disabled" | "token" | "status";
     }
   | { type: "wechat.changed"; action: "status" | "configured" | "login" | "logout" }
+  | { type: "plugin.changed"; id?: string; action: "installed" | "removed" | "updated" | "refreshed" }
   | {
       type: "connector.notify";
       id: string;

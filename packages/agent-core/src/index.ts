@@ -10,3 +10,14 @@ export type {
   ToolResult,
   ToolRisk,
 } from "./types.ts";
+export type {
+  PluginPermission,
+  PluginManifest,
+  TriggerSpec,
+  PluginContribution,
+  Plugin,
+  ToolSource,
+  TrustPolicy,
+  PermissionReport,
+} from "./plugin.ts";
+export { checkPluginPermissions } from "./plugin.ts";

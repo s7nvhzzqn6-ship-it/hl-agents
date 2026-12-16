@@ -143,6 +143,9 @@ import { knowledgeApi, type KnowledgeApi } from "./manager/knowledge-api.ts";
 import { vaultApi, type VaultApi } from "./manager/vault-api.ts";
 import { skillsApi, type SkillsApi } from "./manager/skills-api.ts";
 import { mcpApi, hasRunningTurn as mcpHasRunningTurn, reloadMcp as mcpReload, type McpApi } from "./manager/mcp-api.ts";
+import { CapabilityChangeCoordinator } from "./manager/capability-changes.ts";
+import { PluginRegistry } from "./plugin-registry.ts";
+import { pluginApi, type PluginApi } from "./manager/plugin-api.ts";
 import { collaborationTools, type CollaborationTools } from "./manager/tools/collaboration-tools.ts";
 import { diagnosticsTools, type DiagnosticsTools } from "./manager/tools/diagnostics-tools.ts";
 import { contextTools, type ContextTools } from "./manager/tools/context-tools.ts";
@@ -321,6 +324,8 @@ interface ManagerOptions {
   codeAgentViews?: CodeAgentProviderView[];
   /** 连接器包库；省略时按 dataDir 默认创建 */
   connectors?: ConnectorLibrary;
+  /** 插件仓库；省略时按 dataDir 默认创建 */
+  plugins?: PluginRegistry;
   epoch: string;
   logger?: (event: Record<string, unknown>) => void;
 }
@@ -480,6 +485,7 @@ export class BotManager {
   private readonly notes: PrivateNotesStore;
   private readonly mcpServers: McpServerStore;
   private readonly connectors: ConnectorLibrary;
+  private readonly plugins: PluginRegistry;
   private connectorPackagesCache: ConnectorToolPackage[] = [];
   private connectorViewsCache: ConnectorView[] = [];
   private mcp: McpManager;
@@ -487,7 +493,8 @@ export class BotManager {
   private mcpFileServers: McpServerConfig[] = [];
   /** 可导入的其它客户端配置（路径与展示名） */
   private readonly mcpImportPaths: Array<{ path: string; label: string }>;
-  private mcpRebuildTimer: NodeJS.Timeout | null = null;
+  /** 统一能力变更协调器：合并 MCP 防抖重建与 HostEvent 广播（延迟初始化，构造期 this 不完整） */
+  private capabilityCoordinatorValue: CapabilityChangeCoordinator | null = null;
   private configWatcher: FSWatcher | null = null;
   private configReloadTimer: NodeJS.Timeout | null = null;
   /** 监听 bots 目录下的人格、记忆和知识库文件，外部编辑后自动刷新 */
@@ -645,6 +652,16 @@ export class BotManager {
                 : "status",
           }),
       });
+    this.plugins =
+      options.plugins ??
+      new PluginRegistry(
+        { dataDir: this.store.root, logger: options.logger },
+        async ({ pluginId, tool, args }) => ({
+          ok: false,
+          content: `plugin ${pluginId}.${tool} has no executor in this runtime`,
+          error: { code: "PLUGIN_EXEC_UNAVAILABLE", message: "no executor", retryable: false },
+        }),
+      );
     this.mcpImportPaths = (options.mcpImportPaths ?? defaultMcpImportPaths()).map((entry) =>
       typeof entry === "string"
         ? { path: path.resolve(entry), label: path.resolve(entry) }
@@ -690,22 +707,30 @@ export class BotManager {
    * MCP 工具集合变化后延迟重建 runtime，避免周期刷新抖动。只重建启用了 MCP 的 Bot。
    * 正在跑自己 Turn 的 Bot 由 replaceRuntime 延后到该 Turn 结束，不在这里换掉活着的实例。
    */
+  /** 按需构造能力变更协调器；rebuild 回调保留原 MCP 重建时的缓存清理与 meta harness 刷新 */
+  private get capabilityCoordinator(): CapabilityChangeCoordinator {
+    if (!this.capabilityCoordinatorValue) {
+      const ctx = this as unknown as import("./manager/runtime.ts").RuntimeCtx;
+      this.capabilityCoordinatorValue = new CapabilityChangeCoordinator(ctx, {
+        debounceMs: 1_000,
+        rebuild: (botIds) => {
+          const affected = new Set(botIds);
+          if (affected.size === 0) return;
+          this.providerCache.clear();
+          this.metaHarness = this.buildMetaHarness();
+          for (const state of this.states.values()) {
+            if (!affected.has(state.record.botId)) continue;
+            this.replaceRuntime(state);
+          }
+        },
+        broadcast: (event) => this.broadcastHost(event),
+      });
+    }
+    return this.capabilityCoordinatorValue;
+  }
+
   private scheduleMcpRebuild(): void {
-    if (this.mcpRebuildTimer) return;
-    this.mcpRebuildTimer = setTimeout(() => {
-      this.mcpRebuildTimer = null;
-      const affected = new Set(this.botsAffectedByMcp());
-      if (affected.size > 0) {
-        this.providerCache.clear();
-        this.metaHarness = this.buildMetaHarness();
-        for (const state of this.states.values()) {
-          if (!affected.has(state.record.botId)) continue;
-          this.replaceRuntime(state);
-        }
-      }
-      this.broadcastHost({ type: "mcp.changed", action: "refreshed" });
-    }, 1_000);
-    this.mcpRebuildTimer.unref?.();
+    this.capabilityCoordinator.submit({ kind: "mcp", action: "refreshed" });
   }
 
   /** 监听 config.yaml：mcp.servers 变化后热更新，不需要重启 host */
@@ -808,6 +833,11 @@ export class BotManager {
     // 远端技能依赖连接配置，失败不影响启动；连接变化时再按需刷新
     await this.refreshRemoteSkills().catch(() => undefined);
     await this.connectors.init();
+    await this.plugins.init();
+    // 插件安装/卸载/开关后，经统一协调器重建受影响 Bot（kind=plugin 默认影响全部）
+    this.plugins.onChanged(() => {
+      this.capabilityCoordinator.submit({ kind: "plugin", action: "refreshed" });
+    });
     await this.refreshConnectorPackages();
     const effective = await this.mcpServers.effective(this.mcpFileServers);
     this.mcp = this.createMcpManager(effective);
@@ -1157,6 +1187,14 @@ export class BotManager {
 
   private botsAffectedByConnector(id?: string): string[] {
     return botsAffectedByConnectorCtx(this as unknown as RuntimeCtx, id);
+  }
+
+  pluginToolsFor(botId: string): import("@hl/agent-core").Tool[] {
+    return this.plugins.toolsFor(botId);
+  }
+
+  pluginPromptFor(botId: string): string {
+    return this.plugins.promptSectionFor(botId);
   }
 
   private rebuildChangedRuntimes(): void {
@@ -3241,10 +3279,8 @@ export class BotManager {
     this.fileWatcher = null;
     this.triggerSeen.clear();
     for (const cleanup of [...this.scheduledCompletionCleanups]) cleanup();
-    if (this.mcpRebuildTimer) {
-      clearTimeout(this.mcpRebuildTimer);
-      this.mcpRebuildTimer = null;
-    }
+    // 关闭时丢弃挂起的能力变更，避免退出前触发一次重建
+    this.capabilityCoordinatorValue?.dispose();
     await this.mcp.close().catch(() => undefined);
     const states = [...this.states.values()];
     const runs = states
@@ -3537,7 +3573,8 @@ export interface BotManager
     ComputerApi,
     HistoryApi,
     DirectoryApi,
-    WorkspaceApi {
+    WorkspaceApi,
+    PluginApi {
   hasRunningTurn(): boolean;
   reloadMcp(action: "created" | "updated" | "removed" | "toggled" | "restarted" | "refreshed", name?: string): Promise<void>;
 }
@@ -3578,6 +3615,7 @@ Object.assign(
   historyApi,
   directoryApi,
   workspaceApi,
+  pluginApi,
 );
 
 // MCP 热更新仍需要在配置监听里复用这两个内部动作。

@@ -85,6 +85,17 @@ import type {
   WebMeta,
 } from "@hl/protocol";
 
+/** 插件视图（工具级插件，v1）；与 host plugin-api 的 PluginView 对齐 */
+export interface PluginView {
+  id: string;
+  version: string;
+  description: string;
+  trusted: boolean;
+  enabledFor: string[];
+  tools: string[];
+  error?: string;
+}
+
 export class ApiError extends Error {
   readonly status: number;
   readonly code: string;
@@ -1243,6 +1254,25 @@ export const api = {
     request<SkillView>("/api/skills/" + encodeURIComponent(name), {
       method: "PUT",
       body: JSON.stringify({ content }),
+    }),
+  pluginList: (): Promise<{ plugins: PluginView[] }> =>
+    request<{ plugins: PluginView[] }>("/api/plugins"),
+  pluginInstall: (input: Record<string, unknown>): Promise<{ plugins: PluginView[] }> =>
+    request<{ plugins: PluginView[] }>("/api/plugins", {
+      method: "POST",
+      body: JSON.stringify(input),
+    }),
+  pluginUninstall: (id: string): Promise<{ plugins: PluginView[] }> =>
+    request<{ plugins: PluginView[] }>("/api/plugins/" + encodeURIComponent(id), { method: "DELETE" }),
+  pluginSetTrusted: (id: string, trusted: boolean): Promise<{ plugins: PluginView[] }> =>
+    request<{ plugins: PluginView[] }>("/api/plugins/" + encodeURIComponent(id) + "/trust", {
+      method: "PATCH",
+      body: JSON.stringify({ trusted }),
+    }),
+  pluginSetEnabled: (id: string, botId: string, enabled: boolean): Promise<{ plugins: PluginView[] }> =>
+    request<{ plugins: PluginView[] }>("/api/plugins/" + encodeURIComponent(id) + "/enable", {
+      method: "PATCH",
+      body: JSON.stringify({ botId, enabled }),
     }),
   mcpList: (): Promise<{ servers: McpServerView[] }> =>
     request<{ servers: McpServerView[] }>("/api/mcp"),

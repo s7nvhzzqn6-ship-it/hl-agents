@@ -19,6 +19,7 @@ import { SkillLibrary } from "./skills.ts";
 import { ConnectorLibrary } from "./connector-library.ts";
 import { McpServerStore } from "./mcp-servers.ts";
 import { BotManager, HttpError, MAX_UPLOAD_BYTES } from "./manager.ts";
+import { PluginRegistry } from "./plugin-registry.ts";
 import { extractWorkspaceText } from "./manager/attachment-content.ts";
 import type {
   ApiErrorBody,
@@ -205,6 +206,19 @@ export async function startWebServer(options: WebServerOptions): Promise<Running
     dataDir,
     autoStartBridge: options.autoStartBridge === true,
   });
+  const pluginRegistry = new PluginRegistry(
+    { dataDir, logger: options.logger },
+    async ({ pluginId, tool, args }) => {
+      // v1：插件工具执行复用已信任的连接器通道；pluginId 即连接器包 id。
+      const result = await connectors.call({ connectorId: pluginId, tool, input: args });
+      return {
+        ok: result.ok,
+        content: result.content,
+        ...(result.meta ? { meta: result.meta } : {}),
+        ...(result.error ? { error: result.error } : {}),
+      };
+    },
+  );
   const sessionState = new SessionStateStore(registry.root);
   const facts = new FactStore(registry.root);
   const episodes = new EpisodeStore(registry.root);
@@ -242,6 +256,7 @@ export async function startWebServer(options: WebServerOptions): Promise<Running
       skills,
       mcpServers,
       connectors,
+      plugins: pluginRegistry,
       mcpImportPaths: options.mcpImportPaths,
       codeAgentViews: options.codeAgentViews,
       inbox,
@@ -983,6 +998,37 @@ async function routeApi(
       return;
     }
     throw new HttpError(404, "NOT_FOUND", "unknown connector route");
+  }
+
+  if (segments[1] === "plugins") {
+    if (!segments[2]) {
+      if (method === "GET") {
+        sendJson(res, 200, { plugins: ctx.manager.pluginView() });
+        return;
+      }
+      if (method === "POST") {
+        const body = await readJson(req);
+        sendJson(res, 201, { plugins: await ctx.manager.pluginInstall(body) });
+        return;
+      }
+      throw new HttpError(405, "METHOD_NOT_ALLOWED", "method not allowed");
+    }
+    const pluginId = decodeURIComponent(segments[2]);
+    if (segments.length === 3 && method === "DELETE") {
+      sendJson(res, 200, { plugins: await ctx.manager.pluginUninstall(pluginId) });
+      return;
+    }
+    if (segments.length === 4 && segments[3] === "trust" && method === "PATCH") {
+      const body = await readJson(req);
+      sendJson(res, 200, { plugins: await ctx.manager.pluginSetTrusted(pluginId, body.trusted === true) });
+      return;
+    }
+    if (segments.length === 4 && segments[3] === "enable" && method === "PATCH") {
+      const body = await readJson(req);
+      sendJson(res, 200, { plugins: await ctx.manager.pluginSetEnabled(pluginId, String(body.botId ?? ""), body.enabled === true) });
+      return;
+    }
+    throw new HttpError(404, "NOT_FOUND", "unknown plugin route");
   }
 
   if (segments[1] === "mcp") {

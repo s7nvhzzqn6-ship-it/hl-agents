@@ -71,6 +71,9 @@ const ScheduledTasksPage = memo(lazy(() =>
 const WorkflowsPage = memo(lazy(() =>
   pageChunks.workflows().then((module) => ({ default: module.WorkflowsPage })),
 ));
+const PluginsPage = memo(lazy(() =>
+  pageChunks.plugins().then((module) => ({ default: module.PluginsPage })),
+));
 const GlobalSettingsDialog = lazy(() =>
   dialogChunks.settings().then((module) => ({ default: module.GlobalSettingsDialog })),
 );
@@ -124,6 +127,7 @@ export function App() {
   const [scheduledVersion, setScheduledVersion] = useState(0);
   const [workflowsVersion, setWorkflowsVersion] = useState(0);
   const [proactiveVersion, setProactiveVersion] = useState(0);
+  const [pluginsVersion, setPluginsVersion] = useState(0);
   // 产物预览分栏面板
   const [artifactWindowOpen, setArtifactWindowOpen] = useState(false);
   const [artifactTabs, setArtifactTabs] = useState<ArtifactRef[]>([]);
@@ -383,6 +387,7 @@ export function App() {
     setScheduledVersion,
     setWorkflowsVersion,
     setProactiveVersion,
+    setPluginsVersion,
     onComputerTool: handleComputerTool,
   });
 
@@ -1623,6 +1628,17 @@ export function App() {
                     <ClockIcon size={14} className="text-zinc-400" />
                     定时任务
                   </button>
+                  <button
+                    type="button"
+                    role="menuitem"
+                    data-testid="open-plugins"
+                    onClick={() => void openPage("plugins")}
+                    {...warmPage("plugins")}
+                    className="flex w-full items-center gap-2 px-3 py-2 text-left text-[12px] text-zinc-700 transition hover:bg-black/[0.05]"
+                  >
+                    <SparkleIcon size={14} className="text-zinc-400" />
+                    插件
+                  </button>
                 </div>
               ) : null}
             </div>
@@ -1828,6 +1844,15 @@ export function App() {
               focusRunId={new URLSearchParams(window.location.search).get("workflowRun")}
               onOpenScheduled={openScheduledFromPage}
               currentBotId={botId}
+            />
+          </div>
+        ) : null}
+        {visitedPages.has("plugins") ? (
+          <div className={activePage === "plugins" ? "flex min-h-0 min-w-0 flex-1 flex-col" : "hidden"}>
+            <PluginsPage
+              onClose={closeActivePage}
+              onError={setError}
+              refreshToken={pluginsVersion}
             />
           </div>
         ) : null}

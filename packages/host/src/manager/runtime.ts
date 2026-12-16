@@ -170,6 +170,10 @@ export interface RuntimeCtx {
   memoryPrompt(botId: string): { content: string; path: string };
   rolePromptFor(botId: string, codeAgent?: RuntimeOptions["codeAgent"]): string;
   mcpToolsFor(botId: string, servers?: string[], tools?: string[]): Tool[];
+  /** 该 Bot 可见的插件工具（P2） */
+  pluginToolsFor(botId: string): Tool[];
+  /** 该 Bot 可见的插件提示词片段（P2） */
+  pluginPromptFor(botId: string): string;
   codeAgentLaunch(
     botId: string,
     settings: NonNullable<RuntimeOptions["codeAgent"]>,
@@ -534,6 +538,9 @@ export function createRuntime(ctx: RuntimeCtx, options: RuntimeOptions): AgentRu
       enabledConnectors === undefined
         ? connectorPackages
         : connectorPackages.filter((pkg) => enabledConnectors.includes(pkg.id));
+    // 插件工具与提示词（v1 工具级插件）：与 MCP/连接器一样按 Bot 开关过滤。
+    const pluginTools = codeOnly ? [] : ctx.pluginToolsFor(botId);
+    const pluginPrompt = codeOnly ? "" : ctx.pluginPromptFor(botId);
     // enabledTools 只约束内置/协作工具；MCP 与执行手工具由各自开关单独决定，
     // 这样历史 Bot 保存的显式工具白名单不会把新加的工具挡掉。
     // 挂执行手不移除 read/write/edit/bash：是否派活由提示词引导，不靠代码强制。
@@ -551,6 +558,7 @@ export function createRuntime(ctx: RuntimeCtx, options: RuntimeOptions): AgentRu
               ...mcpTools.map((tool) => tool.name),
               ...codeTools.map((tool) => tool.name),
               ...browserTools.map((tool) => tool.name),
+              ...pluginTools.map((tool) => tool.name),
             ]),
           ];
     const persona = ctx.soulCache.get(botId);
@@ -635,6 +643,7 @@ export function createRuntime(ctx: RuntimeCtx, options: RuntimeOptions): AgentRu
         ...codeTools,
         ...browserTools,
         ...computerTools,
+        ...pluginTools,
       ],
       enabledTools: toolWhitelist,
       skillMenu,
@@ -650,7 +659,7 @@ export function createRuntime(ctx: RuntimeCtx, options: RuntimeOptions): AgentRu
         : createConnectorTools(connectorPackages, async (input) =>
             await ctx.connectors.call(input),
           { enabledIds: enabledConnectors ?? null }),
-      connectorHint,
+      connectorHint: [connectorHint, pluginPrompt].filter(Boolean).join("\n"),
       historySearch: true,
     };
     const promptKey = promptFingerprint(
@@ -668,7 +677,7 @@ export function createRuntime(ctx: RuntimeCtx, options: RuntimeOptions): AgentRu
         uiPrompt,
         skillMenu,
         skillAuthoring: !codeOnly,
-        connectorHint,
+        connectorHint: [connectorHint, pluginPrompt].filter(Boolean).join("\n"),
         enabledTools: toolWhitelist,
         enabledSkills: effectiveSkills,
         enabledMcpServers,

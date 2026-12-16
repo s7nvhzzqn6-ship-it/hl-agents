@@ -220,7 +220,7 @@ export function LogsSection() {
           ) : (
             <div className="max-h-[520px] divide-y divide-black/[0.04] overflow-auto">
               {entries.map((entry, index) => (
-                <details key={index} className="group px-4 py-2">
+                <details key={index} className="hl-virtual-item group px-4 py-2">
                   <summary className="flex cursor-pointer list-none items-center gap-2 text-[12px]">
                     <span className="shrink-0 tabular-nums text-zinc-400">
                       {formatTime(typeof entry.ts === "string" ? entry.ts : undefined)}
@@ -340,7 +340,7 @@ export function LogsSection() {
             ) : (
               <div className="max-h-[420px] divide-y divide-black/[0.04] overflow-auto">
                 {errors.recent.map((item, index) => (
-                  <div key={index} className="px-4 py-2">
+                  <div key={index} className="hl-virtual-item px-4 py-2">
                     <div className="flex flex-wrap items-center gap-2 text-[12px]">
                       <span className="tabular-nums text-zinc-400">{formatTime(item.at)}</span>
                       <span className="font-medium text-zinc-800">{item.code}</span>

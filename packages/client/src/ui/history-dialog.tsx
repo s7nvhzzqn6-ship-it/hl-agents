@@ -150,7 +150,7 @@ export function HistoryDialog({
                 type="button"
                 onClick={() => setSelectedId(entry.turnId)}
                 className={
-                  "w-full shrink-0 rounded-lg px-2.5 py-2 text-left transition " +
+                  "hl-virtual-item w-full shrink-0 rounded-lg px-2.5 py-2 text-left transition " +
                   (active ? "bg-white shadow-sm ring-1 ring-black/[0.06]" : "hover:bg-black/[0.04]")
                 }
               >

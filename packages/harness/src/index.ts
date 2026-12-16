@@ -41,7 +41,13 @@ export {
   extractReadableText,
   redactKeyword,
   redactSecrets,
+  withVaultSchema,
+  parseGenericVaultRefs,
+  resolveBindings,
+  scrubVaultSecrets,
+  takeVaultArgs,
 } from "./tools/index.ts";
+export type { VaultInjectInput, ResolvedVault } from "./tools/index.ts";
 export { fail, InputError, PathFailure, assertAllowedUrl } from "./tools/index.ts";
 export { atomicWrite, resolveWorkspacePath } from "./tools/index.ts";
 export {

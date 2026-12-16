@@ -1,4 +1,12 @@
 @import "tailwindcss";
+
+/* 长列表性能优化：视口外条目跳过布局与绘制，滚动接近时再渲染。
+   content-visibility 是渐进增强：不支持的浏览器退化为普通渲染，无功能影响。 */
+.hl-virtual-item {
+  content-visibility: auto;
+  contain-intrinsic-size: auto 120px;
+}
+
 @source "../../../packages/client/src";
 
 :root {
