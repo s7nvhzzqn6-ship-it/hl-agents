@@ -59,6 +59,7 @@ const OBSERVE_TOOLS = new Set([
 /** lite 分档保留的常用工具（其余仍需把 toolMode 设为 all 才注册） */
 const LITE_TOOLS = new Set([
   "computer_screenshot",
+  "computer_batch",
   "computer_snapshot",
   "computer_click",
   "computer_type",
@@ -696,18 +697,26 @@ export function createComputerTools(options: ComputerToolsOptions): Tool[] {
         input.expected_window === undefined
           ? undefined
           : numberValue(input.expected_window, "expected_window");
+      // 围栏必须在抓屏前确认；否则前台查询与抓屏并行，省一次远端往返
+      let foregroundProbe: Record<string, unknown> | undefined;
+      let foregroundPending: Promise<Record<string, unknown>> | undefined;
       if (expectedRaw !== undefined) {
-        const probe = await executeComputerAction(backend, { kind: "foreground" }, {
+        foregroundProbe = await executeComputerAction(backend, { kind: "foreground" }, {
           signal: ctx.signal,
           timeoutMs: 8000,
         });
-        const fgNow = (probe.foreground ?? {}) as { handle?: number; title?: string };
+        const fgNow = (foregroundProbe.foreground ?? {}) as { handle?: number; title?: string };
         if (String(fgNow.handle) !== String(expectedRaw)) {
           throw new ComputerError(
             "COMPUTER_FAILED",
             `前台窗口已变化（expected hwnd=${expectedRaw}，现在是 hwnd=${fgNow.handle} title=${JSON.stringify(fgNow.title ?? "")}）。请重新截图确认界面。`,
           );
         }
+      } else {
+        foregroundPending = executeComputerAction(backend, { kind: "foreground" }, {
+          signal: ctx.signal,
+          timeoutMs: 8000,
+        }).catch(() => ({}));
       }
 
       const requested =
@@ -774,10 +783,8 @@ export function createComputerTools(options: ComputerToolsOptions): Tool[] {
         | { handle: number; title: string; pid?: number }
         | undefined;
       try {
-        const probe = await executeComputerAction(backend, { kind: "foreground" }, {
-          signal: ctx.signal,
-          timeoutMs: 8000,
-        });
+        const probe: Record<string, unknown> =
+          foregroundProbe ?? (await (foregroundPending ?? Promise.resolve<Record<string, unknown>>({})));
         const fg = probe.foreground as { handle?: number; title?: string; pid?: number } | undefined;
         if (fg && typeof fg.handle === "number") {
           foreground = {
@@ -1567,6 +1574,63 @@ export function createComputerTools(options: ComputerToolsOptions): Tool[] {
     },
   });
 
+  const computerBatch = define({
+    name: "computer_batch",
+    description:
+      "Execute up to 8 computer actions in one call to avoid extra model round trips. " +
+      "Parameter: commands (array of line-command strings, e.g. ['screenshot', 'click 412 88', 'type hello', 'press ctrl+c', 'done']). " +
+      "Each command runs through the same mode gate and approval checks; only the last screenshot image is returned.",
+    risk: "write",
+    inputSchema: {
+      type: "object",
+      properties: {
+        commands: {
+          type: "array",
+          minItems: 1,
+          maxItems: 8,
+          items: { type: "string", maxLength: 2000 },
+          description: "Line commands to execute in order.",
+        },
+      },
+      required: ["commands"],
+      additionalProperties: false,
+    },
+    async run(input, ctx) {
+      await gate("computer_batch");
+      const commands = input.commands;
+      if (!Array.isArray(commands) || commands.length < 1 || commands.length > 8) {
+        throw new InputError("commands must be an array of 1..8 strings");
+      }
+      const byName = new Map(tools.map((tool) => [tool.name, tool]));
+      const steps: string[] = [];
+      let images: ImageInput[] | undefined;
+      let failed = false;
+      for (const raw of commands) {
+        if (typeof raw !== "string" || raw.trim() === "done") continue;
+        const parsed = parseComputerActionLine(raw);
+        if (!parsed) {
+          steps.push(`[${raw}] 非法命令`);
+          failed = true;
+          continue;
+        }
+        const tool = byName.get(parsed.name);
+        if (!tool || tool.name === "computer_batch") {
+          steps.push(`[${raw}] 工具不可用`);
+          failed = true;
+          continue;
+        }
+        const result = await tool.run(parsed.input, ctx);
+        if (!result.ok) failed = true;
+        steps.push(`[${raw}] ${result.ok ? result.content.split("\n")[0] : (result.error?.message ?? result.content)}`);
+        if (result.images?.length) images = result.images;
+      }
+      if (failed) {
+        return fail("COMPUTER_FAILED", steps.join("\n"));
+      }
+      return ok(`批量执行完成：\n${steps.join("\n")}`, { images, meta: { count: commands.length } });
+    },
+  });
+
   const computerStop = define({
     name: "computer_stop",
     description:
@@ -1681,6 +1745,7 @@ export function createComputerTools(options: ComputerToolsOptions): Tool[] {
 
   const tools: Tool[] = [
     computerScreenshot,
+    computerBatch,
     computerSnapshot,
     computerListWindows,
     computerGetCursorPosition,

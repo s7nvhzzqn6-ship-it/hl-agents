@@ -250,3 +250,9 @@ Bot 设置 → 基本的「自动弹出远程桌面」（`autoOpenRemoteDesktop`
 - 优化后区间：3.4 秒（模型一次输出全部 6 行）～13 秒（模型每次只输出一行，8 次模型往返）。工具执行约 0.6–1.6 秒/次（截图最慢），模型 TTFT 约 0.2–0.5 秒。
 - 结论：瓶颈是**模型往返次数**，不是截图或输入本身。已做的优化：行命令模式下 tool schema 对模型隐藏、planner 循环带观察结果继续、尾行无换行也能执行、急停/提示条检查改为共享 Promise（并发动作只走一次 SSH 往返）、远端 helper 创建后端时预热、提示词鼓励一次输出完整命令序列。
 - 仍无法消除：DeepSeek Flash 没有连续视频 token 流，且每次回复都有 TTFT；动态视觉反应仍达不到官方 Skydive 的实时水平。
+## 端到端优化补充（2026-12-16）
+
+- `computer_batch`：一次 tool_call 提交最多 8 条行命令，逐条走同一门禁与危险检测，只回最后一帧图片，避免每步一次模型往返。行命令模式下除它以外的 `computer_*` 工具不进入模型 schema，提示词要求优先用它批量提交。
+- 截图并行：无 `expected_window` 时前台窗口查询与抓屏并行发起；有围栏时仍先确认再抓屏，并复用已查到的前台结果，省掉一次远端往返。
+- Linux 接管监听用 inotify 监听 `/dev/input` 目录，新 uinput 设备一创建就注册（轮询降为 1 秒兜底），实测非 Agent 设备事件 `tagged:false`、Agent uinput 事件 `tagged:true`，与仲裁器语义一致。
+- XI2 实测结论：Wayland 下 XTEST 事件出现在 Xwayland 的虚拟 XTEST 设备上，而物理键鼠与 Agent 的 uinput 注入都显示为 `xwayland-pointer`，XI2 无法区分后者，接入会把 Agent 自己注入误判为用户。因此真实用户接管仍以 evdev 原始事件为唯一来源；XTEST 看不到不是缺陷——它不是真实用户输入。

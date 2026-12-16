@@ -210,12 +210,21 @@ Q.CGEventTapEnable(tap, True)
 Q.CFRunLoopRun()
 `;
 
-export const LINUX_USER_MONITOR_PY = String.raw`import glob, json, os, selectors, struct, sys, time
+export const LINUX_USER_MONITOR_PY = String.raw`import ctypes, glob, json, os, selectors, struct, sys
 EVENT_SIZE = 24
 EV_KEY, EV_REL, EV_ABS = 1, 2, 3
 OUR_DEVICE = "hl-computer"
 sel = selectors.DefaultSelector()
 registered = set()
+libc = ctypes.CDLL(None, use_errno=True)
+inotify_fd = -1
+try:
+    inotify_fd = libc.inotify_init1(os.O_NONBLOCK | os.O_CLOEXEC)
+    if inotify_fd >= 0:
+        libc.inotify_add_watch(inotify_fd, b"/dev/input", 0x100)  # IN_CREATE
+        sel.register(inotify_fd, selectors.EVENT_READ, {"inotify": True})
+except Exception:
+    inotify_fd = -1
 def scan():
     for path in sorted(glob.glob("/dev/input/event*")):
         if path in registered:
@@ -234,8 +243,12 @@ def scan():
             pass
 while True:
     scan()
-    for key, _ in sel.select(timeout=0.1):
+    for key, _ in sel.select(timeout=1.0):
         row = key.data
+        if row.get("inotify"):
+            try: os.read(inotify_fd, 4096)
+            except OSError: pass
+            continue
         try:
             data = os.read(row["fd"], EVENT_SIZE)
         except OSError:

@@ -342,12 +342,12 @@ test("computer_stop hard 急停与非 hard 收尾", async () => {
 test("computer: toolMode lite 只注册常用工具，摘要与工具单一事实来源", () => {
   const all = buildTools({ toolMode: "all" }).tools.map((tool) => tool.name);
   const lite = buildTools({ toolMode: "lite" }).tools.map((tool) => tool.name);
-  assert.equal(all.length, 23);
+  assert.equal(all.length, 24);
   assert.ok(lite.length > 0 && lite.length < all.length);
   for (const name of lite) assert.ok(all.includes(name));
   assert.ok(lite.includes("computer_screenshot"));
   assert.ok(lite.includes("computer_stop"));
-  assert.equal(computerToolSummaries("all").length, 23);
+  assert.equal(computerToolSummaries("all").length, 24);
   assert.equal(computerToolSummaries("lite").length, lite.length);
 });
 
@@ -768,6 +768,23 @@ test("computer: DeepSeek 回退离散截图，显式视频流模型优先连续�
   );
 });
 
+
+
+test("computer_batch 一次提交多条行命令并只回最后一帧", async () => {
+  await withWorkspace(async (workspace) => {
+    const { byName, fake } = buildTools();
+    const result = await runTool(
+      byName.computer_batch!,
+      { commands: ["screenshot", "click 412 88", "type hello", "done"] },
+      workspace,
+    );
+    assert.equal(result.ok, true);
+    assert.equal(fake.calls.filter((c) => c.script === "input.ps1").length, 2);
+    assert.ok(result.images && result.images.length > 0);
+    assert.match(String(result.content), /批量执行完成/);
+    assert.equal(result.meta?.count, 4);
+  });
+});
 
 test("危险上下文评估区分凭证、敏感操作与普通文本", () => {
   assert.equal(assessDanger("computer_type", { text: "hello world" }).level, "none");

@@ -685,7 +685,9 @@ export function createRuntime(ctx: RuntimeCtx, options: RuntimeOptions): AgentRu
         ...codeTools,
         ...browserTools,
         ...computerTools.map((tool) =>
-          computerVisualMode === "frames" ? { ...tool, hidden: true } : tool,
+          computerVisualMode === "frames" && tool.name !== "computer_batch"
+            ? { ...tool, hidden: true }
+            : tool,
         ),
         ...(contributions.find((c) => c.id === "plugin")?.tools.extra ?? []),
       ],

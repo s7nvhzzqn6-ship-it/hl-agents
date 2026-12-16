@@ -193,12 +193,12 @@ test("computer runtime: 禁用时不注入工具，manual 模式注入工具与�
     assert.ok(manualRequest);
     const manualToolNames = manualRequest.tools.map((tool) => tool.name);
     // frames 模式走行式动作：computer_* 工具仍可内部执行，但不出现在模型 schema 里
-    const streamOnly = manualToolNames.every((name) => !name.startsWith("computer_"));
+    const streamOnly = !manualToolNames.includes("computer_screenshot");
     if (!streamOnly) {
       for (const name of COMPUTER_TOOLS) {
         assert.ok(manualToolNames.includes(name), `manual 模式应注册 ${name}`);
       }
-      assert.equal(manualToolNames.filter((name) => name.startsWith("computer_")).length, 23);
+      assert.equal(manualToolNames.filter((name) => name.startsWith("computer_")).length, 24);
     }
     const manualSystem = manualRequest.messages[0]?.content ?? "";
     assert.match(manualSystem, /电脑操作（computer_\*/);
@@ -230,7 +230,7 @@ test("computer runtime: 禁用时不注入工具，manual 模式注入工具与�
     const liteRequest = provider.requests[3];
     assert.ok(liteRequest);
     const liteToolNames = liteRequest.tools.map((tool) => tool.name);
-    if (!liteToolNames.every((name) => !name.startsWith("computer_"))) {
+    if (liteToolNames.includes("computer_screenshot")) {
       assert.ok(liteToolNames.includes("computer_screenshot"));
       assert.ok(liteToolNames.includes("computer_click"));
       assert.equal(liteToolNames.includes("computer_invoke"), false);
