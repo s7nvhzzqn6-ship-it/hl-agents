@@ -11,6 +11,8 @@ import {
 import { InputArbiter, LINUX_USER_MONITOR_PY } from "./input-monitor.ts";
 import {
   ComputerError,
+  actionToPs,
+  type ComputerAction,
   type ComputerBackend,
   type ComputerScriptName,
   type GuardPayload,
@@ -275,8 +277,6 @@ export function createRemoteLinuxBackend(options: RemoteLinuxBackendOptions): Co
   }
 
   async function capture(payload: Record<string, unknown>, runOptions?: RunPsOptions): Promise<PsResult> {
-    const config = await resolveConfig();
-    const transport = transportFor(config);
     const localOutPath = String(payload.outPath ?? "");
     if (!localOutPath) {
       throw new ComputerError("COMPUTER_FAILED", "截图缺少输出路径");
@@ -286,12 +286,29 @@ export function createRemoteLinuxBackend(options: RemoteLinuxBackendOptions): Co
       [
         "run",
         "capture.ps1",
-        encodePayload({ ...payload, outPath: remoteOut }),
+        encodePayload({ ...payload, outPath: remoteOut, inlineBase64: true }),
       ],
       { signal: runOptions?.signal, timeoutMs: 30_000 },
     );
+    const inline = typeof result.imageBase64 === "string" ? result.imageBase64 : "";
+    if (inline) {
+      // 内联字节随 helper 的 JSON 一起回来，省掉 SFTP readFile + unlink 两次往返
+      try {
+        await mkdir(dirname(localOutPath), { recursive: true });
+        await writeFile(localOutPath, Buffer.from(inline, "base64"));
+      } catch (error) {
+        throw new ComputerError(
+          "COMPUTER_FAILED",
+          `无法写入本地截图：${error instanceof Error ? error.message : String(error)}`,
+        );
+      }
+      const { imageBase64: _b64, imageMime: _mime, ...rest } = result;
+      return rest;
+    }
+    // 回退：helper 太旧不支持内联时仍走 SFTP
     try {
-      const data = await transport.readFile(remoteOut);
+      const config = await resolveConfig();
+      const data = await transportFor(config).readFile(remoteOut);
       await mkdir(dirname(localOutPath), { recursive: true });
       await writeFile(localOutPath, data);
     } catch (error) {
@@ -300,7 +317,12 @@ export function createRemoteLinuxBackend(options: RemoteLinuxBackendOptions): Co
         `无法取回远端截图：${error instanceof Error ? error.message : String(error)}`,
       );
     } finally {
-      await transport.unlink(remoteOut).catch(() => undefined);
+      try {
+        const config = await resolveConfig();
+        await transportFor(config).unlink(remoteOut);
+      } catch {
+        // 清理失败不影响截图
+      }
     }
     return result;
   }
@@ -369,6 +391,54 @@ export function createRemoteLinuxBackend(options: RemoteLinuxBackendOptions): Co
         signal: runOptions?.signal,
         timeoutMs: runOptions?.timeoutMs ?? 30_000,
       });
+    },
+
+    async executeBatch(actions: ComputerAction[], runOptions?: RunPsOptions): Promise<PsResult[]> {
+      if (actions.length === 0) return [];
+      const items = actions.map((action) => {
+        const { script, payload } = actionToPs(action);
+        const isShot = script === "capture.ps1";
+        const remoteOut = isShot
+          ? `${REMOTE_SHOTS_DIR}/shot-${Date.now()}-${randomBytes(4).toString("hex")}.png`
+          : undefined;
+        return {
+          script,
+          payload: encodePayload({
+            ...payload,
+            ...(remoteOut ? { outPath: remoteOut, inlineBase64: true } : {}),
+          }),
+          localOut: isShot ? String((action as { outPath?: string }).outPath ?? "") : undefined,
+        };
+      });
+      const config = await resolveConfig();
+      const transport = transportFor(config);
+      const encoded = encodePayload(
+        items.map((item) => ({ script: item.script, payload: item.payload })),
+      );
+      // 单次 exec 执行全部动作
+      const result = await helperCall(["batch", encoded], {
+        signal: runOptions?.signal,
+        timeoutMs: (runOptions?.timeoutMs ?? 30_000) + actions.length * 10_000,
+      });
+      // helper 协议：{"ok":true,"batch":true,"results":[...]}
+      const raw = Array.isArray(result.results) ? (result.results as PsResult[]) : [];
+      const out: PsResult[] = [];
+      for (let index = 0; index < actions.length; index += 1) {
+        const record = raw[index] ?? { ok: false, error: "batch 未返回结果" };
+        const localOut = items[index]?.localOut;
+        const inline = typeof record.imageBase64 === "string" ? record.imageBase64 : "";
+        if (localOut && inline) {
+          try {
+            await mkdir(dirname(localOut), { recursive: true });
+            await writeFile(localOut, Buffer.from(inline, "base64"));
+          } catch {
+            // 写本地失败由工具层再截图兜底
+          }
+        }
+        const { imageBase64: _b64, imageMime: _mime, ...rest } = record;
+        out.push(rest);
+      }
+      return out;
     },
 
     async openLiveStream(liveConfig, handlers) {

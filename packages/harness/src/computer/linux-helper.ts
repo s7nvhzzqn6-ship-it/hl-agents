@@ -2981,7 +2981,7 @@ def capture_action(payload, sess):
     else:
         im.save(tmp, format="PNG")
     os.replace(tmp, target)
-    return {
+    result = {
         "ok": True,
         "path": target,
         "width": im.size[0],
@@ -2989,6 +2989,17 @@ def capture_action(payload, sess):
         "virtual_offset": virtual_offset,
         "scale": scale,
     }
+    # 内联回传：宿主直接拿图片字节，省掉一次 SFTP readFile + unlink 往返。
+    if payload.get("inlineBase64"):
+        try:
+            import io as _io, base64 as _b64
+            _buf = _io.BytesIO()
+            im.save(_buf, format="JPEG" if ext in (".jpg", ".jpeg") else "PNG", quality=85)
+            result["imageBase64"] = _b64.b64encode(_buf.getvalue()).decode("ascii")
+            result["imageMime"] = "image/jpeg" if ext in (".jpg", ".jpeg") else "image/png"
+        except Exception:
+            pass
+    return result
 
 
 # ---- AT-SPI（以桌面用户身份执行） ---------------------------------------
@@ -3786,6 +3797,46 @@ def handle_observe(payload, sess):
     return call_atspi(sess, payload, timeout=timeout)
 
 
+def _dispatch_action(script, payload):
+    """单条动作分发，供 run 与 batch 共用。"""
+    if script == "capture.ps1":
+        sess = require_session()
+        return capture_action(payload, sess)
+    if script == "input.ps1":
+        sess = require_session()
+        return input_action(payload, sess)
+    if script == "observe.ps1":
+        act = payload.get("action")
+        if act == "probe":
+            return probe(bool(payload.get("lightweight")))
+        sess = require_session()
+        return handle_observe(payload, sess)
+    raise RuntimeError("未知脚本：%s" % script)
+
+
+def _batch_main(encoded):
+    """一次 exec 顺序执行多条动作，减少 SSH 往返。"""
+    items = decode_payload(encoded)
+    if not isinstance(items, list) or len(items) == 0:
+        return fail("batch 需要非空动作数组")
+    results = []
+    for item in items:
+        if not isinstance(item, dict) or "script" not in item:
+            results.append({"ok": False, "error": "batch 条目缺少 script"})
+            continue
+        try:
+            payload = item.get("payload")
+            if isinstance(payload, str):
+                payload = decode_payload(payload)
+            if not isinstance(payload, dict):
+                payload = {}
+            results.append(_dispatch_action(str(item["script"]), payload))
+        except Exception as exc:
+            results.append({"ok": False, "error": str(exc)})
+    out({"ok": True, "batch": True, "results": results})
+    return 0
+
+
 def main(argv):
     if len(argv) < 2:
         return fail("缺少子命令")
@@ -3842,6 +3893,8 @@ def main(argv):
         if cmd == "_agent-capture":
             _agent_capture_worker()
             return 0
+        if cmd == "batch":
+            return _batch_main(args[0] if args else "")
         if cmd == "run":
             if len(args) < 2:
                 return fail("run 需要脚本名和 payload")

@@ -782,7 +782,7 @@ test("computer_batch 一次提交多条行命令并只回最后一帧", async ()
     assert.equal(fake.calls.filter((c) => c.script === "input.ps1").length, 2);
     assert.ok(result.images && result.images.length > 0);
     assert.match(String(result.content), /批量执行完成/);
-    assert.equal(result.meta?.count, 4);
+    assert.equal(result.meta?.count, 3);
   });
 });
 

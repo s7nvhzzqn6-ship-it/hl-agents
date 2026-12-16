@@ -280,6 +280,9 @@ export interface ComputerBackend {
   ): Promise<PsResult>;
   /** 平台无关动作入口；新平台后端实现此方法 */
   execute?(action: ComputerAction, options?: RunPsOptions): Promise<PsResult>;
+  /** 一次连接执行多条动作（远端 SSH 后端用 batch 子命令省往返）
+   *  结果里的 imageBase64/imageMime 由工具层直接构造视觉输入，不经过本地文件 */
+  executeBatch?(actions: ComputerAction[], options?: RunPsOptions): Promise<PsResult[]>;
   /** 打开常驻实时流；不支持或平台不可用时抛错 */
   openLiveStream?(
     config: ComputerLiveConfig,

@@ -24,6 +24,7 @@ import {
   ComputerError,
   executeComputerAction,
   getComputerBackend,
+  type ComputerAction,
   type ComputerBackend,
   type GuardPayload,
 } from "./backend.ts";
@@ -82,6 +83,36 @@ const FRAME_GATE_TTL_MS = 60_000;
 
 /** 跨工具调用的按住状态；停止时统一释放，避免键卡住 */
 const heldInputs = new Set<string>();
+/** 行命令解析结果转平台无关动作，供 executeBatch 一次下发 */
+function parsedToAction(parsed: { name: string; input: Record<string, unknown> }, outPath: string): ComputerAction | null {
+  const input = parsed.input;
+  const point = (value: unknown): [number, number] | null =>
+    Array.isArray(value) && value.length === 2 && value.every(Number.isFinite)
+      ? [Number(value[0]), Number(value[1])]
+      : null;
+  switch (parsed.name) {
+    case "computer_screenshot":
+      return { kind: "screenshot", outPath, scale: typeof input.scale === "number" ? input.scale : 1, ...(Array.isArray(input.region) ? { region: input.region.map(Number) } : {}) };
+    case "computer_click": {
+      const coordinate = point(input.coordinate);
+      return coordinate ? { kind: "click", coordinate, action2: typeof input.action === "string" ? input.action : "click" } : null;
+    }
+    case "computer_keypress":
+      return Array.isArray(input.keys) ? { kind: "keypress", keys: input.keys.map(String) } : null;
+    case "computer_scroll": {
+      const coordinate = point(input.coordinate);
+      return coordinate ? { kind: "scroll", coordinate, direction: typeof input.direction === "string" ? input.direction : "down", clicks: typeof input.clicks === "number" ? input.clicks : 1 } : null;
+    }
+    case "computer_move_mouse": {
+      const coordinate = point(input.coordinate);
+      return coordinate ? { kind: "moveMouse", coordinate } : null;
+    }
+    case "computer_wait":
+      return typeof input.ms === "number" ? { kind: "wait", condition: { ms: input.ms }, timeoutMs: input.ms + 1000 } : null;
+    default:
+      return null;
+  }
+}
 
 /** 危险上下文检测（模型外、确定性）：仅看动作参数文本，不看模型自述 */
 const CRITICAL_DANGER =
@@ -1601,33 +1632,57 @@ export function createComputerTools(options: ComputerToolsOptions): Tool[] {
       if (!Array.isArray(commands) || commands.length < 1 || commands.length > 8) {
         throw new InputError("commands must be an array of 1..8 strings");
       }
+      const effective: Array<{ raw: string; parsed: { name: string; input: Record<string, unknown> } }> = [];
+      for (const raw of commands) {
+        if (typeof raw !== "string" || raw.trim() === "done") continue;
+        const parsed = parseComputerActionLine(raw);
+        if (!parsed) return fail("COMPUTER_FAILED", `[${raw}] 非法命令`);
+        effective.push({ raw, parsed });
+      }
+      // 快路径：远端后端支持一次 SSH 执行多条动作
+      if (backend.executeBatch && effective.length > 1) {
+        const actions = effective.map((entry, index) =>
+          parsedToAction(entry.parsed, path.join(backend.stateDir, "screenshots", `batch-${Date.now()}-${index}.png`)),
+        );
+        if (actions.every((action) => action !== null)) {
+          const results = await backend.executeBatch(actions as ComputerAction[], { signal: ctx.signal });
+          const steps: string[] = [];
+          let images: ImageInput[] | undefined;
+          let failed = false;
+          for (let index = 0; index < results.length; index += 1) {
+            const result: import("./backend.ts").PsResult = results[index] ?? { ok: false, content: "无结果" };
+            if (!result.ok) failed = true;
+            const errMsg = result.error && typeof result.error === "object" && "message" in result.error ? String((result.error as { message?: unknown }).message ?? "") : "";
+            steps.push(`[${effective[index]?.raw ?? ""}] ${result.ok ? "ok" : (errMsg || result.content)}`);
+            const mime = result.imageMime as string | undefined;
+            const inline = typeof result.imageBase64 === "string" ? result.imageBase64 : "";
+            if (inline && (mime === "image/jpeg" || mime === "image/png")) {
+              images = [{ url: `data:${mime};base64,${inline}`, detail: "auto" }];
+            }
+          }
+          if (failed) return fail("COMPUTER_FAILED", steps.join("\n"));
+          return ok(`批量完成（单次连接）：\n${steps.join("\n")}`, { images, meta: { count: effective.length, batch: true } });
+        }
+      }
+      // 回退：逐条走工具（本机 Windows / 测试后端）
       const byName = new Map(tools.map((tool) => [tool.name, tool]));
       const steps: string[] = [];
       let images: ImageInput[] | undefined;
       let failed = false;
-      for (const raw of commands) {
-        if (typeof raw !== "string" || raw.trim() === "done") continue;
-        const parsed = parseComputerActionLine(raw);
-        if (!parsed) {
-          steps.push(`[${raw}] 非法命令`);
-          failed = true;
-          continue;
-        }
-        const tool = byName.get(parsed.name);
+      for (const entry of effective) {
+        const tool = byName.get(entry.parsed.name);
         if (!tool || tool.name === "computer_batch") {
-          steps.push(`[${raw}] 工具不可用`);
+          steps.push(`[${entry.raw}] 工具不可用`);
           failed = true;
           continue;
         }
-        const result = await tool.run(parsed.input, ctx);
+        const result = await tool.run(entry.parsed.input, ctx);
         if (!result.ok) failed = true;
-        steps.push(`[${raw}] ${result.ok ? result.content.split("\n")[0] : (result.error?.message ?? result.content)}`);
+        steps.push(`[${entry.raw}] ${result.ok ? result.content.split("\n")[0] : (result.error?.message ?? result.content)}`);
         if (result.images?.length) images = result.images;
       }
-      if (failed) {
-        return fail("COMPUTER_FAILED", steps.join("\n"));
-      }
-      return ok(`批量执行完成：\n${steps.join("\n")}`, { images, meta: { count: commands.length } });
+      if (failed) return fail("COMPUTER_FAILED", steps.join("\n"));
+      return ok(`批量执行完成：\n${steps.join("\n")}`, { images, meta: { count: effective.length } });
     },
   });
 

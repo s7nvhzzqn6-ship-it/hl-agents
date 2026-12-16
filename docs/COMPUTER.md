@@ -260,3 +260,9 @@ Bot 设置 → 基本的「自动弹出远程桌面」（`autoOpenRemoteDesktop`
 
 - 模型 2 次调用（第 1 次 1.4 秒纯 tool_call、第 2 次 2.4 秒总结），1 次 `computer_batch` 调用完成全部 6 条命令，批量调用本身 3.6 秒，端到端 7.4 秒。
 - 与逐行模式对比：批量时每条动作 0.4–0.7 秒（截图约 0.63 秒，截图并行化后比之前的约 1.0 秒下降），不再出现每条命令一次模型往返；剩余耗时主要在批量调用内部串行执行 5 步。
+### 截图内联回传与一次 SSH 批量执行（2026-12-16）
+
+- 远端 helper 的 `capture_action` 支持 `inlineBase64`：把 screencast 缓存帧（`agent-latest.jpg`）编码后直接随 JSON 结果回传，宿主不再走 SFTP `readFile` + `unlink` 两次往返。真机实测 helper 内截图稳定态 63–83ms（首帧 worker 启动 747ms）。
+- Python helper 新增 `batch` 子命令：`{"ok":true,"batch":true,"results":[...]}`，一次 exec 顺序执行多条动作。远端 SSH 后端实现 `executeBatch`，`computer_batch` 检测到后一次下发全部动作，图片用内联 base64 直接构造视觉输入。
+- 同任务（截图→ctrl+alt+t→截图→alt+f4→截图→done）端到端实测：批量前 7.4s，批量后 **2.83s**（模型 2 次调用 751ms+388ms，`computer_batch` 单次连接 1.69s）。
+- 关于“为什么不直接截视频流帧”：helper 早已复用 screencast 最新帧，之前的 ~0.5s 不是抓屏而是 SFTP 回传；现已消除。连续视频 token 流进模型仍需支持 Realtime 的供应商，DeepSeek Flash 做不到。
