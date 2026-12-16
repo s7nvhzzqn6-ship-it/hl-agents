@@ -27,11 +27,6 @@ export const pageChunks = {
   plugins: () => import("../plugins-panel.tsx"),
 } satisfies Record<RegisteredPageKey, () => Promise<unknown>>;
 
-// 编译期校验：注册表登记的 key 必须都有 loader，反之亦然
-type _RegistryMatches = Exclude<RegisteredPageKey, keyof typeof pageChunks> | Exclude<keyof typeof pageChunks, RegisteredPageKey>;
-const _syncCheck: _RegistryMatches | null = null;
-void _syncCheck;
-
 export const dialogChunks = {
   settings: () => import("../global-settings-dialog.tsx"),
   botSettings: () => import("../bot-settings-dialog.tsx"),

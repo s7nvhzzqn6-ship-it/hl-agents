@@ -4,7 +4,7 @@
    content-visibility 是渐进增强：不支持的浏览器退化为普通渲染，无功能影响。 */
 .hl-virtual-item {
   content-visibility: auto;
-  contain-intrinsic-size: auto 120px;
+  contain-intrinsic-size: auto 40px;
 }
 
 @source "../../../packages/client/src";

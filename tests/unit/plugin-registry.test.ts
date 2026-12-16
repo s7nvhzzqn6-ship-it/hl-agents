@@ -56,7 +56,7 @@ test("PluginRegistry: install/list/toolsFor 委托 executor，per-bot 开关生�
   }
 });
 
-test("PluginRegistry: 敏感权限未信任时拒绝安装", async () => {
+test("PluginRegistry: 敏感权限插件需显式信任后才生效", async () => {
   const dir = await makeDir();
   try {
     const registry = new PluginRegistry({ dataDir: dir });
@@ -74,17 +74,25 @@ test("PluginRegistry: 敏感权限未信任时拒绝安装", async () => {
       },
       trusted: false,
     });
-    const denied = await registry.install(sensitive);
-    assert.equal(denied.ok, false);
-    assert.match(denied.error ?? "", /not trusted/);
+    // 允许安装，但标记为需信任；此时插件不可用
+    const installed = await registry.install(sensitive);
+    assert.equal(installed.ok, true);
+    assert.equal(installed.needsTrust, true);
+    assert.match(registry.get("secret-plugin")!.error ?? "", /not trusted/);
+    assert.equal(registry.visibleFor("main").some((p) => p.manifest.id === "secret-plugin"), false);
 
-    const trusted = await registry.install({ ...sensitive, trusted: true });
-    assert.equal(trusted.ok, true, trusted.error);
+    // 显式信任后重新校验通过，插件生效
+    assert.equal(await registry.setTrusted("secret-plugin", true), true);
+    assert.equal(registry.get("secret-plugin")!.error, undefined);
+    assert.equal(registry.visibleFor("main").some((p) => p.manifest.id === "secret-plugin"), true);
+
+    // 取消信任后立即失效
+    assert.equal(await registry.setTrusted("secret-plugin", false), true);
+    assert.equal(registry.visibleFor("main").some((p) => p.manifest.id === "secret-plugin"), false);
   } finally {
     await rm(dir, { recursive: true, force: true });
   }
 });
-
 test("PluginRegistry: 坏 manifest 文件不阻塞加载其它插件", async () => {
   const dir = await makeDir();
   try {

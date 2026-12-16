@@ -76,7 +76,7 @@ export function collectCapabilities(input: CapabilityInputs): CapabilityContribu
 
   // Connectors：进入 connectorTools（受 enabledTools 白名单），提示词按已启用包生成
   const activePackages =
-    input.enabledConnectors === undefined
+    input.enabledConnectors == null
       ? input.connectorPackages
       : input.connectorPackages.filter((p) => input.enabledConnectors!.includes(p.id));
   const connectorTools = createConnectorTools(activePackages, input.connectorCall, {
@@ -100,25 +100,15 @@ export function collectCapabilities(input: CapabilityInputs): CapabilityContribu
   return out;
 }
 
-/** 聚合贡献：按通道合并工具、拼接提示词、汇总指纹 */
-export function aggregateCapabilities(contributions: readonly CapabilityContribution[]): {
-  tools: Record<ToolChannel, Tool[]>;
-  promptSection: string;
-  fingerprint: string;
-} {
+/** 聚合贡献：按注册通道合并工具 */
+export function aggregateCapabilities(
+  contributions: readonly CapabilityContribution[],
+): Record<ToolChannel, Tool[]> {
   const tools: Record<ToolChannel, Tool[]> = { extra: [], skill: [], connector: [] };
-  const prompts: string[] = [];
-  const fingerprints: string[] = [];
   for (const contribution of contributions) {
     for (const channel of ["extra", "skill", "connector"] as const) {
       tools[channel].push(...(contribution.tools[channel] ?? []));
     }
-    if (contribution.promptSection) prompts.push(contribution.promptSection);
-    fingerprints.push(contribution.fingerprint);
   }
-  return {
-    tools,
-    promptSection: prompts.filter(Boolean).join("\n"),
-    fingerprint: fingerprints.join("|"),
-  };
+  return tools;
 }

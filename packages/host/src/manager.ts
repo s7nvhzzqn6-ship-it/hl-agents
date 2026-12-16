@@ -713,16 +713,9 @@ export class BotManager {
       const ctx = this as unknown as import("./manager/runtime.ts").RuntimeCtx;
       this.capabilityCoordinatorValue = new CapabilityChangeCoordinator(ctx, {
         debounceMs: 1_000,
-        rebuild: (botIds) => {
-          const affected = new Set(botIds);
-          if (affected.size === 0) return;
-          this.providerCache.clear();
-          this.metaHarness = this.buildMetaHarness();
-          for (const state of this.states.values()) {
-            if (!affected.has(state.record.botId)) continue;
-            this.replaceRuntime(state);
-          }
-        },
+        // 复用与 skills/connectors 改造前相同的重建路径：内含技能注册表预热
+        // （prepareBotSkillRegistry），并返回 Promise 供 notifyNow 真正等待完成。
+        rebuild: (botIds) => rebuildRuntimesForCtx(ctx, botIds),
         broadcast: (event) => this.broadcastHost(event),
       });
     }
@@ -2638,8 +2631,7 @@ export class BotManager {
         if (!name) return { ok: false, message: "name is required" };
         if (input.action === "delete") {
           await this.skills.deleteAuthored({ botId, name });
-          await this.rebuildRuntimesFor(this.botsAffectedBySkill(name, "windows"));
-          this.broadcastHost({ type: "skill.changed", id: name, action: "removed" });
+          await this.notifyCapabilityChange("skill", name, "removed", "windows");
           return { ok: true, message: `已删除自建技能「${name}」。`, name };
         }
         if (input.action === "create") {
@@ -2651,8 +2643,7 @@ export class BotManager {
             body: input.body ?? "",
           });
           await this.enableAuthoredSkill(botId, view.name);
-          await this.rebuildRuntimesFor(this.botsAffectedBySkill(view.name, "windows"));
-          this.broadcastHost({ type: "skill.changed", id: view.name, action: "installed" });
+          await this.notifyCapabilityChange("skill", view.name, "installed", "windows");
           return {
             ok: true,
             message: `已创建自建技能「${view.name}」。同类任务下次可以从技能菜单直接调用。`,
@@ -2666,8 +2657,7 @@ export class BotManager {
           triggers: input.triggers,
           body: input.body,
         });
-        await this.rebuildRuntimesFor(this.botsAffectedBySkill(name, "windows"));
-        this.broadcastHost({ type: "skill.changed", id: name, action: "updated" });
+        await this.notifyCapabilityChange("skill", name, "updated", "windows");
         return {
           ok: true,
           message: `已更新自建技能「${view.name}」，旧版本已保留快照。`,

@@ -111,7 +111,15 @@ export function createHarness(options: HarnessOptions): Harness {
   const registry = new ToolRegistry();
   const enabled = options.enabledTools ? new Set(options.enabledTools) : null;
   const register = (tool: import("@hl/agent-core").Tool): void => {
-    if (!enabled || enabled.has(tool.name)) registry.register(tool);
+    if (!enabled || enabled.has(tool.name)) {
+      // 同名工具（内置/MCP/插件间冲突）不能让整个 runtime 构建失败。
+      // 保留先注册者并记日志，避免一个畸形插件 DoS 所有 Bot。
+      if (registry.get(tool.name)) {
+        options.logger?.({ event: "tool.duplicate_skipped", name: tool.name });
+        return;
+      }
+      registry.register(tool);
+    }
   };
   // Bot 记忆目录显式授权为文件工具的额外可写根
   const extraRoots = options.memory
@@ -160,6 +168,11 @@ export function createHarness(options: HarnessOptions): Harness {
   // 技能工具只由 enabledSkills 控制，绕过 enabledTools 白名单：
   // 否则历史 settings.json 里保存的工具白名单会把新工具静默屏蔽。
   for (const tool of options.skillTools ?? []) {
+    // 与内置/MCP/插件工具同名时跳过，避免 runtime 构建失败。
+    if (registry.get(tool.name)) {
+      options.logger?.({ event: "tool.duplicate_skipped", name: tool.name, channel: "skill" });
+      continue;
+    }
     registry.register(tool);
   }
   // 连接器工具也受 enabledTools 约束：设置页列出了它们，关掉就必须真正不注册。

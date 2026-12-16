@@ -220,7 +220,7 @@ export function LogsSection() {
           ) : (
             <div className="max-h-[520px] divide-y divide-black/[0.04] overflow-auto">
               {entries.map((entry, index) => (
-                <details key={index} className="hl-virtual-item group px-4 py-2">
+                <details key={index} className="group px-4 py-2">
                   <summary className="flex cursor-pointer list-none items-center gap-2 text-[12px]">
                     <span className="shrink-0 tabular-nums text-zinc-400">
                       {formatTime(typeof entry.ts === "string" ? entry.ts : undefined)}

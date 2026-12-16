@@ -1862,6 +1862,7 @@ export function App() {
               onClose={closeActivePage}
               onError={setError}
               refreshToken={pluginsVersion}
+              currentBotId={botId}
             />
           </div>
         ) : null}

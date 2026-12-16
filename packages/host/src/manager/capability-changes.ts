@@ -98,12 +98,15 @@ export class CapabilityChangeCoordinator {
     this.options = options;
   }
 
-  /** 提交一个能力变更；同类同 id 合并，防抖到期统一处理 */
+  /**
+   * 提交一个能力变更；节流语义：首个变更启动计时器，窗口内后续变更合并，
+   * 到点统一处理。不能重置计时器——否则频繁触发（MCP 多 server 刷新）会饿死重建。
+   */
   submit(change: CapabilityChange): void {
     const key = change.kind + ":" + (change.id ?? "*");
     this.pending.set(key, change);
+    if (this.timer) return;
     const delay = this.options.debounceMs ?? 0;
-    if (this.timer) clearTimeout(this.timer);
     this.timer = setTimeout(() => {
       this.timer = null;
       this.flush();

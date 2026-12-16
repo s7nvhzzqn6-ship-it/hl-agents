@@ -313,6 +313,7 @@ export function useHostSession({
             setWorkflowsVersion((value) => value + 1);
           } else if (event.type === "plugin.changed") {
             setPluginsVersion((value) => value + 1);
+            refreshBotsSoon(); // 插件工具集变化会影响 Bot 能力，与 mcp.changed 处理一致
           } else if (event.type === "approval.requested") {
             setApprovalQueue((current) =>
               current.some((entry) => entry.id === event.id)

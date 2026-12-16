@@ -107,12 +107,26 @@ export class PluginRegistry {
     await mkdir(this.dir, { recursive: true });
   }
 
+  /** 原子写：先写临时文件再 rename，避免并发/崩溃留下半截 JSON */
+  private async writeRecord(id: string, record: PluginRecord): Promise<void> {
+    await this.persist();
+    const target = this.fileFor(id);
+    const temp = target + ".tmp";
+    await writeFile(temp, JSON.stringify(record, null, 2), "utf8");
+    await rename(temp, target);
+  }
+
   private fileFor(id: string): string {
     // id 来自 URL 参数，必须校验为纯文件名，防止 ../ 路径穿越
     if (!/^[a-z][a-z0-9-]{1,63}$/.test(id)) {
       throw new Error("invalid plugin id: " + id);
     }
     return path.join(this.dir, id + ".json");
+  }
+
+  /** 违规是否仅因"未信任"（这类插件可安装，但需显式信任后才可用） */
+  private onlyUntrusted(violations: string[]): boolean {
+    return violations.length > 0 && violations.every((v) => v.includes("not trusted"));
   }
 
   /** 用信任策略重新校验一条记录，更新其 error 状态；返回是否可用 */
@@ -172,18 +186,20 @@ export class PluginRegistry {
   }
 
   /** 安装或更新一个插件；校验通过后落盘并通知 */
-  async install(record: PluginRecord): Promise<{ ok: boolean; error?: string }> {
-    if (!this.validate(record)) {
+  async install(record: PluginRecord): Promise<{ ok: boolean; error?: string; needsTrust?: boolean }> {
+    this.validate(record);
+    // 仅因未信任被拒的插件允许安装：先落盘，等用户显式 setTrusted 后生效。
+    // 其它违规（id/version/工具名越权/数量超限）仍拒绝。
+    const trustOnly = this.onlyUntrusted(
+      (record.error ?? "").split("; ").filter(Boolean),
+    );
+    if (record.error && !trustOnly) {
       return { ok: false, error: record.error };
     }
-    await this.persist();
-    const target = this.fileFor(record.manifest.id);
-    const temp = target + ".tmp";
-    await writeFile(temp, JSON.stringify(record, null, 2), "utf8");
-    await rename(temp, target);
+    await this.writeRecord(record.manifest.id, record);
     this.records.set(record.manifest.id, record);
     this.notify();
-    return { ok: true };
+    return { ok: true, ...(trustOnly ? { needsTrust: true } : {}) };
   }
 
   /** 卸载插件；删除文件并通知 */
@@ -198,29 +214,27 @@ export class PluginRegistry {
 
   /** 设置信任；取消信任后敏感插件会被拒绝加载 */
   async setTrusted(id: string, trusted: boolean): Promise<boolean> {
-    const file = this.fileFor(id);
+    this.fileFor(id); // 校验 id 格式，拒绝路径穿越
     const record = this.records.get(id);
     if (!record) return false;
     record.trusted = trusted;
     // 取消/授予信任后必须重新校验：敏感权限在取消信任时应立即失效
     this.validate(record);
-    await this.persist();
-    await writeFile(file, JSON.stringify(record, null, 2), "utf8");
+    await this.writeRecord(id, record);
     this.notify();
     return true;
   }
 
   /** 设置插件对某 Bot 的启用状态 */
   async setEnabledFor(id: string, botId: string, enabled: boolean): Promise<boolean> {
-    const file = this.fileFor(id);
+    this.fileFor(id); // 校验 id 格式，拒绝路径穿越
     const record = this.records.get(id);
     if (!record) return false;
     const set = new Set(record.enabledFor ?? []);
     if (enabled) set.add(botId);
     else set.delete(botId);
     record.enabledFor = [...set];
-    await this.persist();
-    await writeFile(file, JSON.stringify(record, null, 2), "utf8");
+    await this.writeRecord(id, record);
     this.notify();
     return true;
   }

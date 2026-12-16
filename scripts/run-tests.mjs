@@ -19,10 +19,16 @@ function buildArgs(namePattern) {
     "./scripts/workspace-ts-loader.mjs",
     "--test",
     "--test-concurrency=" + concurrency,
+    // 解析失败用例依赖 TAP 的 "not ok" 行；Node 23+ 非 TTY 默认 spec，必须固定。
+    "--test-reporter=tap",
   ];
+  // 用户自定义 flag 置于 glob 之前才生效（Node 测试运行器要求）。
+  // 重跑时用生成的 namePattern 精确限定失败用例，排除用户原有 pattern（避免 OR 叠加）。
+  args.push(...userArgs.filter(
+    (arg) => !arg.startsWith("--test-reporter") && !(namePattern && arg.startsWith("--test-name-pattern")),
+  ));
   if (namePattern) args.push("--test-name-pattern=" + namePattern);
   args.push("tests/**/*.test.ts");
-  args.push(...userArgs);
   return args;
 }
 
@@ -30,6 +36,10 @@ function buildArgs(namePattern) {
 function run(args) {
   return new Promise((resolve) => {
     const child = spawn(process.execPath, args, { stdio: ["inherit", "pipe", "pipe"] });
+    // 转发信号，避免只杀父进程留下孤儿测试子进程/server
+    const forwardSignal = (sig) => { if (!child.killed) child.kill(sig); };
+    process.once("SIGINT", forwardSignal);
+    process.once("SIGTERM", forwardSignal);
     let output = "";
     const forward = (chunk, stream) => {
       output += chunk.toString();
@@ -39,9 +49,15 @@ function run(args) {
     child.stderr.on("data", (chunk) => forward(chunk, process.stderr));
     child.on("error", (error) => {
       process.stderr.write(String(error) + "\n");
+      process.removeListener("SIGINT", forwardSignal);
+      process.removeListener("SIGTERM", forwardSignal);
       resolve({ code: 1, signal: null, output });
     });
-    child.on("exit", (code, signal) => resolve({ code: code ?? 1, signal, output }));
+    child.on("exit", (code, signal) => {
+      process.removeListener("SIGINT", forwardSignal);
+      process.removeListener("SIGTERM", forwardSignal);
+      resolve({ code: code ?? 1, signal, output });
+    });
   });
 }
 
@@ -49,10 +65,17 @@ function run(args) {
 function failedTestNames(output) {
   const names = new Set();
   for (const line of output.split(/\r?\n/)) {
-    const match = /^not ok \d+ - (.+)$/.exec(line.trim());
-    if (!match) continue;
-    const name = match[1].replace(/\s+#.*$/, "").trim();
-    if (name) names.add(name);
+    const trimmed = line.trim();
+    // TAP: "not ok 12 - web: xxx"，文件级失败形如 "not ok 1 - tests\x\broken.test.ts"
+    const tap = /^not ok \d+ - (.+)$/.exec(trimmed);
+    // spec reporter（Node 23+ 非 TTY）："✖ web: xxx"，排除文件级 "✖ tests\x.test.ts (..ms)"
+    const spec = /^✖ (.+)$/.exec(trimmed);
+    const raw = tap ? tap[1] : spec ? spec[1] : null;
+    if (!raw) continue;
+    const name = raw.replace(/\s+#.*$/, "").replace(/\s+\(\d+(?:\.\d+)?m?s\)$/, "").trim();
+    // 跳过文件级失败（路径），它们会由 --test-name-pattern 误匹配
+    if (!name || /\.(test|spec)\.tsx?$/.test(name)) continue;
+    names.add(name);
   }
   return [...names];
 }
@@ -78,7 +101,7 @@ async function main() {
     process.exitCode = result.code;
     return;
   }
-  const pattern = names.map(escapeRegExp).join("|");
+  const pattern = names.map((n) => "^" + escapeRegExp(n) + "$").join("|");
   process.stdout.write(
     "\n[run-tests] 首轮有 " + names.length + " 个用例失败，仅重跑这些用例以排除偶发抖动…\n" +
       "[run-tests] pattern: " + pattern + "\n\n",
@@ -87,6 +110,13 @@ async function main() {
   if (retry.signal) {
     process.kill(process.pid, retry.signal);
     return;
+  }
+  if (retry.code === 0) {
+    // 首轮失败、重跑通过：明确标记为 flaky，保留质量信号（不掩盖为"完全通过"）
+    process.stdout.write(
+      "\n[run-tests] 注意：首轮失败用例重跑后通过，已标记为偶发（flaky）。\n" +
+        "若这些用例持续偶发失败，请检查异步任务/共享状态竞态。\n\n",
+    );
   }
   process.exitCode = retry.code;
 }

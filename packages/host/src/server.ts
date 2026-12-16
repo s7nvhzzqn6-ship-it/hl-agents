@@ -209,7 +209,16 @@ export async function startWebServer(options: WebServerOptions): Promise<Running
   const pluginRegistry = new PluginRegistry(
     { dataDir, logger: options.logger },
     async ({ pluginId, tool, args }) => {
-      // v1：插件工具执行复用已信任的连接器通道；pluginId 即连接器包 id。
+      // 安全闸门：插件自身必须已信任且无校验错误，才能借用连接器通道执行。
+      // 不能只依赖连接器的 trusted —— 否则未信任插件可声明与已信任连接器相同的 id 绕过信任。
+      const plugin = pluginRegistry.get(pluginId);
+      if (!plugin || !plugin.trusted || plugin.error) {
+        return {
+          ok: false,
+          content: "plugin is not trusted or failed validation",
+          error: { code: "PLUGIN_NOT_TRUSTED", message: "plugin is not trusted", retryable: false },
+        };
+      }
       const result = await connectors.call({ connectorId: pluginId, tool, input: args });
       return {
         ok: result.ok,

@@ -58,15 +58,11 @@ test("collectCapabilities: enabledConnectors 过滤 connector 工具与提示词
   assert.equal(connectors.promptSection, "");
 });
 
-test("aggregateCapabilities: 按通道合并工具、拼接提示词、汇总指纹", () => {
+test("aggregateCapabilities: 按通道合并工具", () => {
   const aggregated = aggregateCapabilities(collectCapabilities(inputs()));
-  assert.deepEqual(aggregated.tools.extra.map((t) => t.name), ["mcp_a", "plug_a"]);
-  assert.deepEqual(aggregated.tools.skill.map((t) => t.name), ["skill_load", "skill_search"]);
-  assert.deepEqual(aggregated.tools.connector.map((t) => t.name), ["conn_a"]);
-  assert.match(aggregated.promptSection, /技能：s1/);
-  assert.match(aggregated.promptSection, /插件提示/);
-  assert.match(aggregated.fingerprint, /mcp:mcp_a/);
-  assert.match(aggregated.fingerprint, /plugin:plug_a/);
+  assert.deepEqual(aggregated.extra.map((t) => t.name), ["mcp_a", "plug_a"]);
+  assert.deepEqual(aggregated.skill.map((t) => t.name), ["skill_load", "skill_search"]);
+  assert.deepEqual(aggregated.connector.map((t) => t.name), ["conn_a"]);
 });
 
 test("collectCapabilities: 指纹随启用集变化", () => {
@@ -76,4 +72,10 @@ test("collectCapabilities: 指纹随启用集变化", () => {
     a.find((c) => c.id === "skills")!.fingerprint,
     b.find((c) => c.id === "skills")!.fingerprint,
   );
+});
+
+test("collectCapabilities: enabledConnectors 为 null 时不过滤连接器", () => {
+  const caps = collectCapabilities(inputs({ enabledConnectors: null }));
+  const connectors = caps.find((c) => c.id === "connectors")!;
+  assert.deepEqual(connectors.tools.connector?.map((t) => t.name), ["conn_a"]);
 });

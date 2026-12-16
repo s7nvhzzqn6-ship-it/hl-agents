@@ -12,10 +12,13 @@ export function PluginsPage({
   onClose,
   onError,
   refreshToken = 0,
+  currentBotId,
 }: {
   onClose: () => void;
   onError: (message: string) => void;
   refreshToken?: number;
+  /** 当前 Bot：用于按 Bot 启用/禁用插件；不传时隐藏该操作 */
+  currentBotId?: string;
 }) {
   const [plugins, setPlugins] = useState<PluginView[]>([]);
   const [loading, setLoading] = useState(true);
@@ -60,6 +63,22 @@ export function PluginsPage({
       setInstallError("JSON 解析失败，请检查格式");
       return;
     }
+    if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
+      setInstallError("manifest 必须是一个 JSON 对象");
+      return;
+    }
+    const manifest = parsed.manifest as Record<string, unknown> | undefined;
+    const contribution = parsed.contribution as Record<string, unknown> | undefined;
+    if (!manifest || typeof manifest.id !== "string" || !manifest.id ||
+        typeof manifest.version !== "string" || !Array.isArray(manifest.permissions)) {
+      setInstallError("manifest 需要 id、version 与 permissions 数组");
+      return;
+    }
+    if (!contribution || !Array.isArray(contribution.tools)) {
+      setInstallError("contribution 需要 tools 数组");
+      return;
+    }
+    setBusy("install");
     try {
       await api.pluginInstall(parsed);
       setInstallOpen(false);
@@ -67,6 +86,9 @@ export function PluginsPage({
       await load();
     } catch (error) {
       setInstallError(error instanceof Error ? error.message : String(error));
+      onError(error instanceof Error ? error.message : String(error));
+    } finally {
+      setBusy(null);
     }
   };
 
@@ -128,14 +150,24 @@ export function PluginsPage({
                     <div className="text-xs opacity-70">{plugin.description}</div>
                   </div>
                   <div className="flex items-center gap-2">
+                    {currentBotId ? (
+                      <button
+                        className="rounded border px-2 py-1 text-xs"
+                        onClick={() => void run("enable", () => api.pluginSetEnabled(plugin.id, currentBotId, !plugin.enabledFor.includes(currentBotId)))}
+                        disabled={busy !== null}
+                        title="对该 Bot 启用或禁用此插件"
+                      >
+                        {plugin.enabledFor.includes(currentBotId) ? "已启用" : "启用"}
+                      </button>
+                    ) : null}
                     <button
                       className="rounded border px-2 py-1 text-xs"
                       onClick={() => void run("trust", () => api.pluginSetTrusted(plugin.id, !plugin.trusted))}
                       disabled={busy !== null}
-                      title="敏感权限插件需先信任才会加载"
+                      title={plugin.trusted ? "取消信任后敏感插件将失效" : "敏感权限插件需先信任才会加载"}
                     >
                       {plugin.trusted ? <CheckIcon className="mr-1 inline h-3 w-3" /> : null}
-                      信任
+                      {plugin.trusted ? "已信任" : "信任"}
                     </button>
                     <button
                       className="rounded border px-2 py-1 text-xs"
