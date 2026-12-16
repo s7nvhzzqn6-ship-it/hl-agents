@@ -349,7 +349,7 @@ try {
     page: true,
     install: await page.getByText("安装技能", { exact: true }).isVisible(),
     localDirs: await page.getByText(/本地扫描目录/).first().isVisible(),
-    empty: await page.getByText("没有匹配的技能").isVisible(),
+    empty: await page.getByText("没有匹配的技能").first().isVisible(),
   };
   await page.screenshot({ path: "/tmp/hl-web-skills.png" });
 
