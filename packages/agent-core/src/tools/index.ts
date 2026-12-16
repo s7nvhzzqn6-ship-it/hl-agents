@@ -67,6 +67,7 @@ export class ToolRegistry {
   schemas(): ToolSchema[] {
     if (!this.cachedSchemas) {
       this.cachedSchemas = [...this.tools.entries()]
+        .filter(([, tool]) => tool.hidden !== true)
         .sort(([a], [b]) => a.localeCompare(b))
         .map(([, tool]) => ({
           name: tool.name,

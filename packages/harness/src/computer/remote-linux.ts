@@ -195,6 +195,16 @@ export function createRemoteLinuxBackend(options: RemoteLinuxBackendOptions): Co
     await pending;
   }
 
+  // 预热：创建后端时立即上传 helper，和模型首 token 并行，避免首个截图等待上传。
+  void (async () => {
+    try {
+      const config = await resolveConfig();
+      if (config) await ensureHelper(config, transportFor(config));
+    } catch {
+      // 首次动作仍会自动重试上传，这里只做加速
+    }
+  })();
+
   function encodePayload(payload: object): string {
     return Buffer.from(JSON.stringify(payload ?? {}), "utf8").toString("base64");
   }

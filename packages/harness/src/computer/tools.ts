@@ -446,6 +446,16 @@ export function createComputerTools(options: ComputerToolsOptions): Tool[] {
   });
   /** 最近一次截图的画面尺寸，供归一化坐标换算 */
   const lastFrameSize = new Map<string, { width: number; height: number }>();
+  /** 远端状态检查很贵（一次 SSH 往返）：按后端实例做短时缓存，急停与接管检测仍走本地监听 */
+  // 缓存的是「在途 Promise」而不是结果：并发动作同时到达时共享同一次远端往返
+  const stopCache = new WeakMap<object, { at: number; pending: Promise<boolean> }>();
+  const guardCache = new WeakMap<object, { at: number; pending: Promise<unknown> }>();
+  const STOP_CACHE_MS = 250;
+  const GUARD_CACHE_MS = 5_000;
+  const clearGateCaches = (): void => {
+    stopCache.delete(backend as object);
+    guardCache.delete(backend as object);
+  };
 
   const stoppedError = async (): Promise<ComputerError> => {
     const reason = await backend.stopReason();
@@ -496,16 +506,28 @@ export function createComputerTools(options: ComputerToolsOptions): Tool[] {
         "需要批准：当前为手动批准模式，请在对话框输入 /computer 批准当前 Bot 后再试",
       );
     }
-    if ((await backend.isStopped()) && !STOP_EXEMPT_TOOLS.has(toolName)) {
+    const cachedStop = stopCache.get(backend as object);
+    let stopPending = cachedStop && Date.now() - cachedStop.at < STOP_CACHE_MS ? cachedStop.pending : undefined;
+    if (!stopPending) {
+      stopPending = backend.isStopped().catch(() => true);
+      stopCache.set(backend as object, { at: Date.now(), pending: stopPending });
+    }
+    const stopped = await stopPending;
+    // 只缓存「未急停」；急停后必须每次都重新读，避免 /computer 清除后仍被旧值拒绝
+    if (stopped) stopCache.delete(backend as object);
+    if (stopped && !STOP_EXEMPT_TOOLS.has(toolName)) {
       throw await stoppedError();
     }
     if (!readonly) {
-      try {
+      const cachedGuard = guardCache.get(backend as object);
+      let guardPending =
+        cachedGuard && Date.now() - cachedGuard.at < GUARD_CACHE_MS ? cachedGuard.pending : undefined;
+      if (!guardPending) {
         // 提示条是安全提示，不是动作前置条件：拉起失败不阻塞动作本身
-        await backend.ensureGuard(guardPayload(cfg));
-      } catch {
-        // 忽略
+        guardPending = backend.ensureGuard(guardPayload(cfg)).catch(() => false);
+        guardCache.set(backend as object, { at: Date.now(), pending: guardPending });
       }
+      await guardPending;
     }
   };
 
@@ -587,7 +609,10 @@ export function createComputerTools(options: ComputerToolsOptions): Tool[] {
             }
           }
         }
-        if (spec.name === "computer_stop" && input.hard === true) resetDangerState();
+        if (spec.name === "computer_stop") {
+          clearGateCaches();
+          if (input.hard === true) resetDangerState();
+        }
         const result = await spec.run(input, ctx);
         if (spec.name === "computer_screenshot" && result.ok && result.meta) {
           const width = Number(result.meta.width);

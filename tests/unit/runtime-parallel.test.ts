@@ -177,6 +177,39 @@ test("runtime: 边说边执行时模型文本继续输出，动作在后台串�
   assert.ok(talkingAt >= 0 && resultAt >= 0 && talkingAt < resultAt, "文本应在动作完成前继续输出");
 });
 
+
+test("runtime: 行式 planner 循环处理无换行尾行并在 done 时结束", async () => {
+  let calls = 0;
+  let executed = 0;
+  const tools = new ToolRegistry();
+  tools.register({
+    name: "stream_action",
+    description: "stream action",
+    inputSchema: { type: "object" },
+    risk: "write",
+    idempotent: false,
+    async run() { executed += 1; return { ok: true, content: "ok" }; },
+  });
+  const provider: Provider = {
+    id: "planner",
+    async *complete(): AsyncIterable<ProviderEvent> {
+      calls += 1;
+      if (calls === 1) yield { type: "text", delta: "click 1 1" };
+      else yield { type: "text", delta: "done" };
+      yield { type: "done", stopReason: "end" };
+    },
+  };
+  const runtime = new AgentRuntime({
+    provider, model: "m", tools, systemPrompt: "t", workspace: os.tmpdir(),
+    streamActionLine: (line) => (line === "click 1 1" ? { name: "stream_action" } : null),
+    streamDoneLine: (line) => line === "done",
+    streamPlannerLoop: true,
+  });
+  for await (const _event of runtime.run("go", new AbortController().signal)) { /* consume */ }
+  assert.equal(executed, 1, "无换行的尾行也要执行一次");
+  assert.equal(calls, 2, "带着观察结果继续下一轮，直到 done");
+});
+
 test("runtime: 用户接管时在途流式动作被丢弃", async () => {
   let executed = 0;
   const tools = new ToolRegistry();

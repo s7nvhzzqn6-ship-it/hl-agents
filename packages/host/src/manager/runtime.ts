@@ -684,7 +684,9 @@ export function createRuntime(ctx: RuntimeCtx, options: RuntimeOptions): AgentRu
         ...(contributions.find((c) => c.id === "mcp")?.tools.extra ?? []),
         ...codeTools,
         ...browserTools,
-        ...computerTools,
+        ...computerTools.map((tool) =>
+          computerVisualMode === "frames" ? { ...tool, hidden: true } : tool,
+        ),
         ...(contributions.find((c) => c.id === "plugin")?.tools.extra ?? []),
       ],
       enabledTools: toolWhitelist,

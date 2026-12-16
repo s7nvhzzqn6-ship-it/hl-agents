@@ -34,6 +34,8 @@ export interface Tool {
    * 缺省按 risk === "read" && idempotent 推断；像 bash 这种可能只读探测的命令可显式设为 true。
    */
   parallelSafe?: boolean;
+  /** 仅供内部执行（如行式动作），不暴露给模型的 tool schema */
+  hidden?: boolean;
   run(input: unknown, ctx: ToolContext): Promise<ToolResult>;
 }
 

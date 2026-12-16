@@ -242,3 +242,11 @@ Bot 设置 → 基本的「自动弹出远程桌面」（`autoOpenRemoteDesktop`
 2. macOS / Linux 本机后端：macOS 用 `screencapture` + CGEvent + AXUIElement 先行，Linux 复用现有 helper 的 X11 路径；Wayland Portal 标实验性。
 3. 安全增强：危险上下文动作级拦截与显式批准、用户夺回控制权即中断（本阶段已完成）。
 4. 实时视觉：当模型供应商提供连续视频 token 流时，接通 `video-stream` 模式，替换离散截图闭环。
+
+## 端到端实测（远端 Linux + DeepSeek Flash，2026-12-16）
+
+- 任务：截图 → `press ctrl+alt+t` 打开终端 → 截图 → `press alt+f4` 关闭 → 截图 → `done`。远端 Ubuntu 22.04 / Wayland，走真实 SSH + helper。
+- 优化前：11.6 秒，5 步；模型仍用 JSON tool_call，提示词里的行命令没有生效；每个工具都远程查急停、拉提示条。
+- 优化后区间：3.4 秒（模型一次输出全部 6 行）～13 秒（模型每次只输出一行，8 次模型往返）。工具执行约 0.6–1.6 秒/次（截图最慢），模型 TTFT 约 0.2–0.5 秒。
+- 结论：瓶颈是**模型往返次数**，不是截图或输入本身。已做的优化：行命令模式下 tool schema 对模型隐藏、planner 循环带观察结果继续、尾行无换行也能执行、急停/提示条检查改为共享 Promise（并发动作只走一次 SSH 往返）、远端 helper 创建后端时预热、提示词鼓励一次输出完整命令序列。
+- 仍无法消除：DeepSeek Flash 没有连续视频 token 流，且每次回复都有 TTFT；动态视觉反应仍达不到官方 Skydive 的实时水平。

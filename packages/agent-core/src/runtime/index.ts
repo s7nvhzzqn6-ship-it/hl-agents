@@ -74,6 +74,10 @@ export interface RuntimeOptions {
   userInterrupt?: () => boolean | Promise<boolean>;
   /** 边说边执行：流式动作在后台串行执行，模型文本继续实时输出；默认关闭保持原行为 */
   concurrentStreamActions?: boolean;
+  /** 行式完成标记：命中后不再带着观察结果继续下一轮 planner 循环 */
+  streamDoneLine?: (line: string) => boolean;
+  /** 启用 planner 循环：行命令执行后带着观察结果继续请求模型，默认关闭 */
+  streamPlannerLoop?: boolean;
 }
 
 interface StreamActionTask {
@@ -120,6 +124,8 @@ export class AgentRuntime {
   private readonly localCommand: RuntimeOptions["localCommand"];
   private readonly userInterrupt: RuntimeOptions["userInterrupt"];
   private readonly concurrentStreamActions: boolean;
+  private readonly streamDoneLine: RuntimeOptions["streamDoneLine"];
+  private readonly streamPlannerLoop: boolean;
   private generation = 0;
   private messages: Message[];
   /** parallel 等元工具发起的子调用序号（用于生成稳定 callId 与日志） */
@@ -165,6 +171,8 @@ export class AgentRuntime {
     this.localCommand = options.localCommand;
     this.userInterrupt = options.userInterrupt;
     this.concurrentStreamActions = options.concurrentStreamActions === true;
+    this.streamDoneLine = options.streamDoneLine;
+    this.streamPlannerLoop = options.streamPlannerLoop === true;
     this.messages = [{ role: "system", content: this.systemPrompt }];
   }
 
@@ -400,6 +408,7 @@ export class AgentRuntime {
       let attempt = 0;
       let sawOutput = false;
       let streamedCount = 0;
+      let streamDone = false;
       const streamedResults: string[] = [];
 
       while (true) {
@@ -408,8 +417,67 @@ export class AgentRuntime {
         finish = "end";
         sawOutput = false;
         streamedResults.length = 0;
+        streamDone = false;
         const streamTasks: StreamActionTask[] = [];
         let streamBuffer = "";
+        const self = this;
+        const handleStreamLine = async function* (
+          line: string,
+        ): AsyncGenerator<RunEvent, boolean> {
+          if (self.streamDoneLine?.(line)) {
+            streamDone = true;
+            return true;
+          }
+          const parsed = self.streamActionLine?.(line);
+          if (!parsed) return true;
+          if (signal.aborted) {
+            yield { type: "error", message: "aborted", code: "ABORTED" };
+            return false;
+          }
+          if (streamedCount >= MAX_STREAM_ACTIONS || toolCalls + streamedCount >= self.maxToolCalls) {
+            yield { type: "error", message: "tool call budget exceeded", code: "TOOL_BUDGET" };
+            return false;
+          }
+          if (self.userInterrupt && (await self.userInterrupt())) {
+            yield { type: "error", message: "用户已接管电脑操作", code: "INTERRUPTED" };
+            return false;
+          }
+          const call: ToolCall = {
+            id: `stream-${step}-${++streamedCount}`,
+            name: parsed.name,
+            arguments: JSON.stringify(parsed.input ?? {}),
+          };
+          self.logger?.({ event: "stream_action", line, tool: parsed.name });
+          if (self.concurrentStreamActions) {
+            const task: StreamActionTask = {
+              call,
+              line,
+              promise: (async () => {
+                try {
+                  return await self.executeTool(call, { turnId, runId, signal });
+                } catch (error) {
+                  return {
+                    ok: false,
+                    content: error instanceof Error ? error.message : String(error),
+                    error: { code: "INTERNAL", message: "流式动作执行失败", retryable: false },
+                  } satisfies ToolResult;
+                }
+              })(),
+            };
+            void task.promise.then((result) => { task.settled = result; });
+            streamTasks.push(task);
+          } else {
+            yield { type: "tool_call", call };
+            const result = await self.executeTool(call, { turnId, runId, signal });
+            if (self.generation !== runGeneration) return true;
+            yield { type: "tool_result", call, result };
+            streamedResults.push(
+              `[${line}] ${result.ok ? result.content : (result.error?.message ?? result.content)}`,
+            );
+          }
+          return true;
+        };
+
         try {
           const request = {
             model: activeModel,
@@ -443,55 +511,7 @@ export class AgentRuntime {
                   streamBuffer = streamBuffer.slice(newline + 1);
                   newline = streamBuffer.indexOf("\n");
                   if (!line) continue;
-                  const parsed = this.streamActionLine(line);
-                  if (!parsed) continue;
-                  if (signal.aborted) {
-                    yield { type: "error", message: "aborted", code: "ABORTED" };
-                    return;
-                  }
-                  if (streamedCount >= MAX_STREAM_ACTIONS || toolCalls + streamedCount >= this.maxToolCalls) {
-                    yield { type: "error", message: "tool call budget exceeded", code: "TOOL_BUDGET" };
-                    return;
-                  }
-                  if (this.userInterrupt && (await this.userInterrupt())) {
-                    yield { type: "error", message: "用户已接管电脑操作", code: "INTERRUPTED" };
-                    return;
-                  }
-                  const call: ToolCall = {
-                    id: `stream-${step}-${++streamedCount}`,
-                    name: parsed.name,
-                    arguments: JSON.stringify(parsed.input ?? {}),
-                  };
-                  this.logger?.({ event: "stream_action", line, tool: parsed.name });
-                  if (this.concurrentStreamActions) {
-                    const task: StreamActionTask = {
-                      call,
-                      line,
-                      promise: (async () => {
-                        try {
-                          return await this.executeTool(call, { turnId, runId, signal });
-                        } catch (error) {
-                          return {
-                            ok: false,
-                            content: error instanceof Error ? error.message : String(error),
-                            error: { code: "INTERNAL", message: "流式动作执行失败", retryable: false },
-                          } satisfies ToolResult;
-                        }
-                      })(),
-                    };
-                    void task.promise.then((result) => {
-                      task.settled = result;
-                    });
-                    streamTasks.push(task);
-                  } else {
-                    yield { type: "tool_call", call };
-                    const result = await this.executeTool(call, { turnId, runId, signal });
-                    if (this.generation !== runGeneration) continue;
-                    yield { type: "tool_result", call, result };
-                    streamedResults.push(
-                      `[${line}] ${result.ok ? result.content : (result.error?.message ?? result.content)}`,
-                    );
-                  }
+                  if (!(yield* handleStreamLine(line))) return;
                 }
               }
             }
@@ -500,6 +520,12 @@ export class AgentRuntime {
             if (this.concurrentStreamActions && streamTasks.length) {
               yield* this.flushStreamActions(streamTasks, streamedResults, runGeneration);
             }
+          }
+          // 模型最后一行可能没有换行结尾，流结束时也要落地
+          if (this.streamActionLine && streamBuffer.trim()) {
+            const line = streamBuffer.trim();
+            streamBuffer = "";
+            if (!(yield* handleStreamLine(line))) return;
           }
           if (streamTasks.length) {
             await Promise.all(streamTasks.map((task) => task.promise));
@@ -591,6 +617,15 @@ export class AgentRuntime {
         }
         // 最后一步之后到达的插话：不要结束 Turn，带进下一轮
         if (this.drainQueuedUserMessages()) continue;
+        // 行式动作模式：带着本轮观察结果继续 planner 循环，直到模型输出 done 或用尽步数
+        if (
+          this.streamPlannerLoop &&
+          !streamDone &&
+          streamedResults.length > 0 &&
+          step < this.maxSteps
+        ) {
+          continue;
+        }
         yield { type: "done", stopReason: finish, usage: hasUsage ? turnUsage : undefined };
         return;
       }
