@@ -2691,6 +2691,53 @@ export interface LearningDeadLetterView {
   detail?: string;
 }
 
+/** AI 在环诊断的深度：规则快筛 → 轻度 LLM 诊断 → 深度复盘 */
+export type DiagnosisDepth = "screen" | "light" | "deep";
+/** 单指标判定，沿用最小事实口径：bad > failed > good */
+export type DiagnosisVerdict = "good" | "bad" | "failed";
+
+/** 单条诊断指标；verdict 与 reason/evidence 是唯一事实，不存分数与阈值 */
+export interface DiagnosisMetricView {
+  name: string;
+  verdict: DiagnosisVerdict;
+  reason: string;
+  evidence: Record<string, unknown>;
+}
+
+/** 一次深度切换：从哪层切到哪层、为什么 */
+export interface DiagnosisRouteView {
+  from: DiagnosisDepth | "start";
+  to: DiagnosisDepth;
+  reason: string;
+  at: number;
+}
+
+/** 隐式验证状态：由后续用户 replayed/纠正反馈驱动 */
+export type DiagnosisVerification = "pending" | "confirmed" | "rejected";
+
+/** 一次 AI 在环诊断的完整记录，以 turnId 为唯一键 */
+export interface DiagnosisView {
+  turnId: string;
+  botId: string;
+  at: number;
+  /** 最终停留的深度 */
+  depth: DiagnosisDepth;
+  /** 记录 verdict，从 metrics 派生 */
+  verdict: DiagnosisVerdict;
+  reason: string;
+  metrics: DiagnosisMetricView[];
+  /** 深度双向切换历史 */
+  routes: DiagnosisRouteView[];
+  /** 深度复盘的模型自评（仅 deep 层有） */
+  selfAssessment?: string;
+  verification: DiagnosisVerification;
+  verificationAt?: number;
+  verificationNote?: string;
+  /** 本次诊断写入的知识/规则/偏好/技能，验证失败时用于自动回滚 */
+  writes: Array<{ kind: "knowledge" | "rule" | "preference" | "skill"; id: string }>;
+  usage: { inputTokens: number; outputTokens: number };
+}
+
 export interface LearningView {
   config: LearningConfigView;
   budget: LearningBudgetView;
@@ -2703,6 +2750,8 @@ export interface LearningView {
   traces: LearningTraceView[];
   audit: LearningAuditView[];
   deadLetters: LearningDeadLetterView[];
+  /** 最近的 AI 诊断记录，供设置页排查判定与验证状态 */
+  diagnosis: DiagnosisView[];
 }
 
 export * from "./browser.ts";

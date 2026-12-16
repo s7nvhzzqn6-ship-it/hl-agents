@@ -97,6 +97,7 @@ import { ProactiveStore } from "./proactive.ts";
 import { NotificationPreferenceStore } from "./notification-preferences.ts";
 import { formatTurnMeter, type UsagePricing, UsageStore } from "./usage.ts";
 import { DiagnosticsStore } from "./diagnostics.ts";
+import { DiagnosisStore } from "./diagnosis.ts";
 import { diffWorkspaceChanges, type WorkspaceChangeEntry } from "./workspace-changes.ts";
 import { recallLessons } from "./learning-recall.ts";
 import { LearningPreferenceStore } from "./learning-preferences.ts";
@@ -304,6 +305,8 @@ interface ManagerOptions {
   usage?: UsageStore;
   /** 按轮指标、错误计数与日志读取；省略时落在 <dataDir>/metrics */
   diagnostics?: DiagnosticsStore;
+  /** AI 诊断记录存储；省略时落在 <botsRoot>/<id>/learning/diagnosis */
+  diagnosis?: DiagnosisStore;
   scheduledTasks: ScheduledTaskStore;
   workflows?: WorkflowStore;
   factProposals: FactProposalStore;
@@ -422,6 +425,8 @@ export class BotManager {
   private readonly usage: UsageStore;
   /** 本地可观测数据：按轮 metrics、结构化错误计数、宿主日志 */
   readonly diagnostics: DiagnosticsStore;
+  /** AI 在环诊断记录：判定、双向路由、验证状态 */
+  readonly diagnosis: DiagnosisStore;
   /** 试用期规则、自动技能升级与学习开关 */
   private readonly learningRules: LearningRuleStore;
   private readonly learningPreferences: LearningPreferenceStore;
@@ -611,6 +616,7 @@ export class BotManager {
     this.proactive = options.proactive ?? new ProactiveStore(this.registry.root);
     this.usage = options.usage ?? new UsageStore(this.store.root);
     this.diagnostics = options.diagnostics ?? new DiagnosticsStore(this.store.root);
+    this.diagnosis = options.diagnosis ?? new DiagnosisStore(this.registry.root);
     this.learningRules = new LearningRuleStore(this.registry.root);
     this.learningPreferences = new LearningPreferenceStore(this.registry.root);
     this.learningSkillOutcomes = new SkillOutcomeStore(this.registry.root);
@@ -1750,7 +1756,7 @@ export class BotManager {
   /** 学习状态：试用规则、技能升级、SOUL、审计和死信；只读，供排查和回滚。 */
   async learningView(botId: string): Promise<LearningView> {
     const config = await this.learningConfig.read(botId);
-    const [rules, preferences, skillOutcomes, promotions, snapshots, audit, queue, budget, stats, knowledgeView, traces] =
+    const [rules, preferences, skillOutcomes, promotions, snapshots, audit, queue, budget, stats, knowledgeView, traces, diagnosis] =
       await Promise.all([
         this.learningRules.list(botId).catch(() => []),
         this.learningPreferences.list(botId).catch(() => []),
@@ -1769,6 +1775,7 @@ export class BotManager {
         this.learning.readStats(botId).catch(() => ({ version: 1 as const, docs: {} })),
         this.knowledge.view(botId).catch(() => null),
         listTraces(this.learning, botId, 10).catch(() => []),
+        this.diagnosis.list(botId, 30).catch(() => []),
       ]);
     const parsed = parseLearnedRules(this.soulCache.get(botId) ?? "");
     // 队列 payload 可能含用户原话；视图只暴露 Turn / 消息 id。
@@ -1881,7 +1888,45 @@ export class BotManager {
             ...(turnId ? { detail: `Turn ${turnId}` } : messageId ? { detail: `消息 ${messageId}` } : {}),
           };
         }),
+      diagnosis,
     };
+  }
+
+  /**
+   * 隐式验证：用户重跑/纠正则把该轮诊断标记 rejected，并回滚它写入的经验。
+   * 这是「全自动 + 自动回滚」的核心——坏经验不需要人工确认 BadCase 就会被撤下。
+   */
+  async applyImplicitVerification(botId: string, turnId: string, note?: string): Promise<void> {
+    const diagnosis = await this.diagnosis.read(botId, turnId).catch(() => null);
+    if (!diagnosis) return;
+    await this.diagnosis
+      .markVerification(botId, turnId, "rejected", note ?? "用户重跑该轮，隐式判定经验无效")
+      .catch(() => undefined);
+    for (const write of diagnosis.writes) {
+      if (write.kind === "knowledge") {
+        await this.knowledge.archive(botId, write.id).catch(() => undefined);
+      } else if (write.kind === "rule" || write.kind === "preference") {
+        const store = write.kind === "rule" ? this.learningRules : this.learningPreferences;
+        await store.retire(botId, write.id).catch(() => undefined);
+      }
+      await this.learning
+        .audit(botId, {
+          turnId,
+          action: write.kind === "knowledge" ? "knowledge.archive" : write.kind === "rule" ? "rule.retire" : "preference.retire",
+          target: write.id,
+          reason: "implicit verification rejected by user replay",
+        })
+        .catch(() => undefined);
+    }
+    await this.refreshKnowledgeSummary(botId).catch(() => undefined);
+    this.retrievalCache.invalidate();
+    this.logger?.({
+      event: "web.learning.implicit_verify",
+      botId,
+      turnId,
+      verdict: diagnosis.verdict,
+      rolledBack: diagnosis.writes.length,
+    });
   }
 
   /** 单轮脱敏轨迹详情，只供设置页排查。 */

@@ -141,6 +141,16 @@ test("web learning: failed turn is reflected into knowledge and recalled next tu
         { type: "done", stopReason: "tool_use" },
       ],
       reply("读取失败，需要先确认文件存在。"),
+      // AI 在环：先轻度诊断（升级深度），再深度复盘写出 pitfall。
+      reply(
+        JSON.stringify({
+          verdict: "bad",
+          reason: "工具读取失败，需沉淀坑",
+          metrics: [{ name: "result", verdict: "bad", reason: "读取失败", evidence: {} }],
+          recommendDeep: true,
+          evidenceSufficient: true,
+        }),
+      ),
       reply(
         JSON.stringify({
           selfAssessment: { outcome: "partial", issues: ["文件不存在"] },

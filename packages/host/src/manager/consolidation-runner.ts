@@ -18,6 +18,10 @@ import {
   type SkillOutcomeStore,
 } from "../learning-skill-outcomes.ts";
 import { applyRecallOutcome, reflectTrace, shouldReflect } from "../learning-reflect.ts";
+import type { DiagnosisRouteView } from "@hl/protocol";
+import { makeDiagnosis, screenTrace, type DiagnosisWrite } from "../diagnosis.ts";
+import { finalizeDepth, lightDiagnosis, routeDepth } from "../diagnosis-engine.ts";
+import type { DiagnosisStore } from "../diagnosis.ts";
 import {
   DEFAULT_LEARNING_CONFIG,
   type LearningConfig,
@@ -48,6 +52,7 @@ interface Ctx {
   facts: FactStore;
   episodes: EpisodeStore;
   learning: LearningStore;
+  diagnosis: DiagnosisStore;
   usage: UsageStore;
   learningRules: LearningRuleStore;
   learningPreferences: LearningPreferenceStore;
@@ -128,6 +133,7 @@ function runConsolidation(ctx: Ctx, botId: string): Promise<void> {
     const active = dueConsolidationItems(items, nowMs);
     // 剪枝必须避开还没复盘的轨迹：退避期内的条目本轮不消费，但稍后还会重试。
     await ctx.learning.prune(botId, pendingReflectTurnIds(items)).catch(() => undefined);
+    await ctx.diagnosis.prune(botId, pendingReflectTurnIds(items)).catch(() => undefined);
     // 空闲时顺带刷新知识库整理建议缓存；只生成建议，不自动改写文档。
     // 与事实整合并行：它要跑 git，串行会拖慢队列；但仍登记为后台任务，close 会等它。
     ctx.track(ctx.knowledge.maintenance(botId).catch(() => undefined));
@@ -443,14 +449,20 @@ async function applyReflectItemInner(
     await materializeRules();
   }
 
-  if (!shouldReflect(trace)) return;
+  // ===== AI 在环诊断：规则快筛 → 预算 → 轻度诊断 → 双向路由 → 条件深度复盘 =====
+  const screen = screenTrace(trace);
+  const routes: DiagnosisRouteView[] = [{ from: "start", to: "screen", reason: screen.reason, at: Date.now() }];
+  // 快筛无异常就直接留一条 screen 记录结束，不花模型预算。
+  // 召回命中/注入规则的结算已在上面完成，不需要模型诊断；若这里仍跑 light 会平白消耗预算。
+  if (!screen.escalate) {
+    await ctx.diagnosis
+      .write(makeDiagnosis({ turnId, botId, at: Date.now(), depth: "screen", metrics: screen.metrics, routes }))
+      .catch(() => undefined);
+    return;
+  }
   if (!(await ctx.learning.consumeReflectBudget(botId, config.callBudget, config.tokenBudget))) {
     await ctx.learning
-      .audit(botId, {
-        turnId,
-        action: "reflect.skip",
-        reason: "daily reflect budget exhausted",
-      })
+      .audit(botId, { turnId, action: "reflect.skip", reason: "daily reflect budget exhausted" })
       .catch(() => undefined);
     return;
   }
@@ -469,34 +481,54 @@ async function applyReflectItemInner(
         reason: "model not found, using bot model",
       });
     }
-    const entry = ctx.modelEntry(
-      knownModel ? configuredModel : state.profile.model,
-    );
-    const result = await reflectTrace(
-      {
-        botId,
-        provider: ctx.providerFor(entry),
-        model: entry.model,
-        knowledge: ctx.knowledge,
-        signal,
-        toolOutput: (callId) => ctx.toolOutput(botId, callId),
-        ...(skillUsage ? { skillUsage } : {}),
-        logger: ctx.logger,
-      },
-      trace,
-    );
+    const entry = ctx.modelEntry(knownModel ? configuredModel : state.profile.model);
+    const provider = ctx.providerFor(entry);
+
+    // 轻度诊断：结构化事实 + 最小判定，AI 决定是否升级深度复盘。
+    const light = await lightDiagnosis({ provider, model: entry.model, signal }, trace, screen);
+    const decision = routeDepth({ screen, light, trace });
+    routes.push(decision.route);
+    let usage = { ...light.usage };
+    let result: Awaited<ReturnType<typeof reflectTrace>> | null = null;
+
+    if (decision.depth === "deep") {
+      result = await reflectTrace(
+        {
+          botId,
+          provider,
+          model: entry.model,
+          knowledge: ctx.knowledge,
+          signal,
+          toolOutput: (callId) => ctx.toolOutput(botId, callId),
+          ...(skillUsage ? { skillUsage } : {}),
+          logger: ctx.logger,
+        },
+        trace,
+      );
+      usage = {
+        inputTokens: usage.inputTokens + result.usage.inputTokens,
+        outputTokens: usage.outputTokens + result.usage.outputTokens,
+      };
+      // 深度复盘没有任何写入 → 降级为轻度记录，避免坏经验污染。
+      const final = finalizeDepth({ routed: "deep", wrote: result.written.length > 0 || result.rules.length > 0 || result.preferences.length > 0 });
+      if (final.route) routes.push(final.route);
+    }
+
+    const writes: DiagnosisWrite[] = [];
+    for (const written of result?.written ?? []) writes.push({ kind: "knowledge", id: written.id });
+    const selfAssessment = result?.selfAssessment || undefined;
     await ctx.usage
       .record({
         at: Date.now(),
         botId,
         model: entry.name,
         source: "reflect",
-        inputTokens: result.usage.inputTokens,
-        outputTokens: result.usage.outputTokens,
+        inputTokens: usage.inputTokens,
+        outputTokens: usage.outputTokens,
       })
       .catch(() => undefined);
     await ctx.learning
-      .recordReflectUsage(botId, result.usage)
+      .recordReflectUsage(botId, usage)
       .catch((error) => {
         ctx.logger?.({
           event: "web.learning.budget_error",
@@ -505,7 +537,7 @@ async function applyReflectItemInner(
           error: error instanceof Error ? error.message : String(error),
         });
       });
-    for (const written of result.written) {
+    for (const written of result?.written ?? []) {
       await ctx.learning
         .audit(botId, {
           turnId,
@@ -518,7 +550,7 @@ async function applyReflectItemInner(
         })
         .catch(() => undefined);
     }
-    for (const skipped of result.skipped) {
+    for (const skipped of result?.skipped ?? []) {
       ctx.logger?.({
         event: "web.learning.reflect.skip",
         botId,
@@ -527,10 +559,11 @@ async function applyReflectItemInner(
         reason: skipped.reason,
       });
     }
-    if (config.rules && result.rules.length > 0) {
-      const upsert = await ctx.learningRules.upsert(botId, result.rules, turnId).catch(() => null);
+    if (config.rules && (result?.rules.length ?? 0) > 0) {
+      const upsert = await ctx.learningRules.upsert(botId, result!.rules, turnId).catch(() => null);
       if (upsert) {
         for (const rule of [...upsert.created, ...upsert.reinforced]) {
+          writes.push({ kind: "rule", id: rule.id });
           await auditLearning({
             action: "rule.proposed",
             target: rule.id,
@@ -542,12 +575,13 @@ async function applyReflectItemInner(
         await materializeRules();
       }
     }
-    if (config.rules && result.preferences.length > 0) {
+    if (config.rules && (result?.preferences.length ?? 0) > 0) {
       const upsert = await ctx.learningPreferences
-        .upsert(botId, result.preferences, turnId)
+        .upsert(botId, result!.preferences, turnId)
         .catch(() => null);
       if (upsert) {
         for (const preference of [...upsert.created, ...upsert.reinforced]) {
+          writes.push({ kind: "preference", id: preference.id });
           await auditLearning({
             action: "preference.proposed",
             target: preference.id,
@@ -557,16 +591,42 @@ async function applyReflectItemInner(
         }
       }
     }
-    if (result.written.length > 0) {
+    if ((result?.written.length ?? 0) > 0) {
       await ctx.refreshKnowledgeSummary(botId);
       ctx.retrievalCache.invalidate();
     }
+
+    // 落 AI 诊断记录：判定、双向路由、写入清单、用量、自评都集中在此。
+    const finalDepth = routes.some((route) => route.from === "deep" && route.to === "light")
+      ? "light"
+      : decision.depth;
+    const diagnosis = makeDiagnosis({
+      turnId,
+      botId,
+      at: Date.now(),
+      depth: finalDepth,
+      metrics: light.metrics,
+      routes,
+      ...(selfAssessment ? { selfAssessment } : {}),
+      writes,
+      usage,
+    });
+    await ctx.diagnosis.write(diagnosis).catch(() => undefined);
+    await ctx.diagnosis.appendLog(botId, {
+      event: "diagnosis.done",
+      turnId,
+      depth: finalDepth,
+      verdict: diagnosis.verdict,
+      routes: routes.length,
+    });
     ctx.logger?.({
       event: "web.learning.reflect.done",
       botId,
       turnId,
-      written: result.written.length,
-      skipped: result.skipped.length,
+      depth: finalDepth,
+      verdict: diagnosis.verdict,
+      written: result?.written.length ?? 0,
+      skipped: result?.skipped.length ?? 0,
     });
   } catch (error) {
     // 新回合抢占导致的取消：不要把条目标记为已完成，留给下次空闲重试。

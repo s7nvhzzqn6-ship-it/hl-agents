@@ -1,6 +1,7 @@
 /** Bot 自学习状态：规则、技能升级、SOUL、审计与死信；不在对话里展示学习过程。 */
 import { useEffect, useState, type ReactNode } from "react";
 import type {
+  DiagnosisView,
   LearningConfigView,
   LearningTraceDetailView,
   LearningView,
@@ -16,6 +17,49 @@ function formatAt(value: string): string {
 
 function Empty({ text }: { text: string }) {
   return <div className="px-1 py-3 text-[11.5px] text-zinc-500">{text}</div>;
+}
+
+const DIAGNOSIS_VERDICT: Record<string, { label: string; cls: string }> = {
+  good: { label: "通过", cls: "bg-emerald-500/10 text-emerald-700" },
+  bad: { label: "异常", cls: "bg-rose-500/10 text-rose-700" },
+  failed: { label: "无法判定", cls: "bg-amber-500/10 text-amber-700" },
+};
+
+const DIAGNOSIS_DEPTH: Record<string, string> = {
+  screen: "规则快筛",
+  light: "轻度诊断",
+  deep: "深度复盘",
+};
+
+const VERIFICATION_LABEL: Record<string, string> = {
+  pending: "待验证",
+  confirmed: "已验证有效",
+  rejected: "已回滚",
+};
+
+function DiagnosisRow({ item }: { item: DiagnosisView }) {
+  const verdict = DIAGNOSIS_VERDICT[item.verdict] ?? DIAGNOSIS_VERDICT.failed!;
+  const depth = DIAGNOSIS_DEPTH[item.depth] ?? item.depth;
+  const route = item.routes
+    .map((entry) => DIAGNOSIS_DEPTH[entry.to] ?? entry.to)
+    .join(" → ");
+  return (
+    <div className="rounded-xl bg-white/60 px-3 py-2 ring-1 ring-black/[0.05]">
+      <div className="flex flex-wrap items-center gap-2">
+        <span className={`rounded-md px-1.5 py-0.5 text-[11px] ${verdict.cls}`}>{verdict.label}</span>
+        <span className="text-[12px] font-medium text-zinc-800">{depth}</span>
+        <span className="text-[11px] text-zinc-500">{VERIFICATION_LABEL[item.verification] ?? item.verification}</span>
+        <span className="ml-auto text-[11px] tabular-nums text-zinc-400">{formatAt(String(item.at))}</span>
+      </div>
+      <div className="mt-1 text-[11.5px] leading-relaxed text-zinc-600">{item.reason || "无摘要"}</div>
+      <div className="mt-1 text-[11px] text-zinc-400">
+        路径 {route || depth} · {item.metrics.length} 项判定 · {item.writes.length} 项写入
+        {item.usage.inputTokens + item.usage.outputTokens > 0
+          ? ` · ${(item.usage.inputTokens + item.usage.outputTokens).toLocaleString("zh-CN")} token`
+          : ""}
+      </div>
+    </div>
+  );
 }
 
 function Section({
@@ -289,6 +333,22 @@ export function LearningTab({
                 </div>
               ))}
             </div>
+          </Section>
+
+          <Section
+            title="AI 诊断"
+            hint="规则快筛 → 轻度诊断 → 深度复盘；用户重跑会让该轮诊断自动回滚"
+            count={view.diagnosis.length}
+          >
+            {view.diagnosis.length === 0 ? (
+              <Empty text="暂无诊断记录。有工具失败、用户纠正或复杂任务时，AI 会自动诊断。" />
+            ) : (
+              <div className="space-y-2">
+                {view.diagnosis.map((item) => (
+                  <DiagnosisRow key={item.turnId} item={item} />
+                ))}
+              </div>
+            )}
           </Section>
 
           <Section title="试用规则" hint="写入人格前必须满足客观重复与连续成功" count={view.rules.length}>

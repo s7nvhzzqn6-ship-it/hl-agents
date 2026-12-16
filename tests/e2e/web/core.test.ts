@@ -3320,6 +3320,14 @@ test("web: failed tools are captured as pitfall knowledge", async () => {
         },
       ],
     });
+    // 轻度诊断响应：判定异常并升级到深度复盘
+    const lightDiagnosisReply = JSON.stringify({
+      verdict: "bad",
+      reason: "工具读取失败，需沉淀坑",
+      metrics: [{ name: "result", verdict: "bad", reason: "读取失败", evidence: {} }],
+      recommendDeep: true,
+      evidenceSufficient: true,
+    });
     const provider = new FakeProvider([
       [
         {
@@ -3334,6 +3342,10 @@ test("web: failed tools are captured as pitfall knowledge", async () => {
       ],
       [
         { type: "text", delta: "已处理" },
+        { type: "done", stopReason: "end" },
+      ],
+      [
+        { type: "text", delta: lightDiagnosisReply },
         { type: "done", stopReason: "end" },
       ],
       [
@@ -3353,6 +3365,10 @@ test("web: failed tools are captured as pitfall knowledge", async () => {
       ],
       [
         { type: "text", delta: "已处理" },
+        { type: "done", stopReason: "end" },
+      ],
+      [
+        { type: "text", delta: lightDiagnosisReply },
         { type: "done", stopReason: "end" },
       ],
       [

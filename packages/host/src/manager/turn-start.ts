@@ -55,6 +55,7 @@ interface Ctx {
   store: ConversationStore;
   learning: LearningStore;
   learningPreferences: LearningPreferenceStore;
+  applyImplicitVerification(botId: string, turnId: string, note?: string): Promise<void>;
   delegationBackfill: DelegationBackfillBook;
   botContextReloader: {
     readonly hasRecursiveWatch: boolean;
@@ -333,6 +334,8 @@ export const turnStart = {
     await this.learning
       .feedback(botId, { turnId, type: "replayed", text })
       .catch(() => undefined);
+    // 隐式验证：把该轮诊断判为 rejected 并自动回滚它写入的经验，不依赖人工复核。
+    void this.applyImplicitVerification(botId, turnId, text).catch(() => undefined);
 
     // TurnView 没有 message id 关联；从消息尾部数目标轮之后的 user 消息，
     // 切点只依赖仍在保留窗口内的后续轮次，不受更早 Turn 被裁剪影响。
