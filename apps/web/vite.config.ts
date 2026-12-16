@@ -46,7 +46,9 @@ export default defineConfig({
           if (/\/node_modules\/(?:react|react-dom|scheduler)\//.test(id)) return "react";
           if (id.includes("qrcode")) return "qrcode";
           if (/@openuidev|\/zod@|\/zod\//.test(id)) return "openui";
-          if (/react-markdown|remark-|rehype-|micromark|mdast|hast|unified|highlight\.js/.test(id)) {
+          // 代码高亮单独成块：首屏没有围栏代码块时不下载，也不拖慢主 Markdown 解析
+          if (/rehype-highlight|lowlight|highlight\.js/.test(id)) return "highlight";
+          if (/react-markdown|remark-|rehype-|micromark|mdast|hast|unified/.test(id)) {
             return "markdown";
           }
           return undefined;

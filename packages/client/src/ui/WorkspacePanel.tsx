@@ -26,6 +26,12 @@ import {
   XIcon,
 } from "./icons.tsx";
 import { WindowControls } from "./app/window-controls.tsx";
+import {
+  INITIAL_WORKSPACE_TABS,
+  WORKSPACE_TAB_KINDS,
+  type TabKind,
+  type WorkspaceTab,
+} from "./app/workspace-tabs.ts";
 import { BrowserPanel } from "./BrowserPanel.tsx";
 import { RemoteDesktopPanel } from "./remote-desktop-panel.tsx";
 import { TerminalPanel } from "./terminal-panel.tsx";
@@ -37,26 +43,7 @@ const DEFAULT_RATIO = 0.58;
 const MIN_WIDTH = 380;
 const MIN_CHAT_WIDTH = 320;
 
-export type TabKind = "new" | "review" | "browser" | "files" | "terminal" | "desktop" | "file";
-export interface WorkspaceTab {
-  id: string;
-  kind: TabKind;
-  title: string;
-  /** kind === "file" 时对应的产物路径 */
-  path?: string;
-}
-
-export const INITIAL_WORKSPACE_TABS: WorkspaceTab[] = [
-  { id: "new-1", kind: "new", title: "新建" },
-];
-
-export const WORKSPACE_TAB_KINDS: Array<{ kind: TabKind; title: string }> = [
-  { kind: "review", title: "审阅" },
-  { kind: "browser", title: "浏览器" },
-  { kind: "files", title: "文件管理器" },
-  { kind: "terminal", title: "终端" },
-  { kind: "desktop", title: "远程桌面" },
-];
+export { INITIAL_WORKSPACE_TABS, WORKSPACE_TAB_KINDS, type TabKind, type WorkspaceTab };
 
 function availableWidth(reserved: number): number {
   return Math.max(MIN_WIDTH + MIN_CHAT_WIDTH, window.innerWidth - reserved);

@@ -15,6 +15,8 @@ export type PageKey =
 
 export type DialogKey = "settings" | "botSettings";
 
+export type PanelKey = "workspace" | "artifact" | "browser";
+
 export const pageChunks = {
   knowledge: () => import("../knowledge-panel.tsx"),
   memory: () => import("../memory-panel.tsx"),
@@ -31,6 +33,12 @@ export const dialogChunks = {
   botSettings: () => import("../bot-settings-dialog.tsx"),
 } satisfies Record<DialogKey, () => Promise<unknown>>;
 
+export const panelChunks = {
+  workspace: () => import("../WorkspacePanel.tsx"),
+  artifact: () => import("../ArtifactPanel.tsx"),
+  browser: () => import("../BrowserPanel.tsx"),
+} satisfies Record<PanelKey, () => Promise<unknown>>;
+
 /** 预热单个页面（pointerenter / focus 时调用，重复调用命中模块缓存） */
 export function preloadPage(key: PageKey): Promise<unknown> {
   return pageChunks[key]();
@@ -39,6 +47,11 @@ export function preloadPage(key: PageKey): Promise<unknown> {
 /** 预热单个弹窗 */
 export function preloadDialog(key: DialogKey): Promise<unknown> {
   return dialogChunks[key]();
+}
+
+/** 预热右侧重面板（含终端/产物渲染器） */
+export function preloadPanel(key: PanelKey): Promise<unknown> {
+  return panelChunks[key]();
 }
 
 let cancelWarmup: (() => void) | null = null;
@@ -61,6 +74,9 @@ export function preloadUiChunks(delayMs = 600): () => void {
     pageChunks.knowledge,
     pageChunks.memory,
     pageChunks.scheduled,
+    pageChunks.workflows,
+    panelChunks.artifact,
+    panelChunks.workspace,
   ];
   const next = (): void => {
     if (cancelled) return;

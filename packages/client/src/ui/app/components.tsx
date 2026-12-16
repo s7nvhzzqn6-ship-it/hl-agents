@@ -5,13 +5,13 @@ import {
   useMemo,
   useRef,
   useState,
+  useSyncExternalStore,
   type ComponentPropsWithoutRef,
   type ReactElement,
   type ReactNode,
 } from "react";
 import { createPortal } from "react-dom";
 import ReactMarkdown, { type Components } from "react-markdown";
-import rehypeHighlight from "rehype-highlight";
 import remarkGfm from "remark-gfm";
 import type {
   BotAvatarColor, BotAvatarShape, BotAvatarStyle, BotSummary, PlanView, ToolDataView, ToolView, TurnView, } from "@hl/protocol";
@@ -171,6 +171,45 @@ const MarkdownPre: NonNullable<Components["pre"]> = ({ node: _node, children, ..
   return <CodeBlock preProps={preProps}>{children}</CodeBlock>;
 };
 
+/** 代码高亮依赖（highlight.js 常用语言包）较大：仅正文里出现围栏代码块时按需加载 */
+type RehypeHighlightPlugin = (typeof import("rehype-highlight"))["default"];
+let highlightPlugin: RehypeHighlightPlugin | null = null;
+let highlightLoading = false;
+const highlightListeners = new Set<() => void>();
+
+function subscribeHighlight(listener: () => void): () => void {
+  highlightListeners.add(listener);
+  return () => {
+    highlightListeners.delete(listener);
+  };
+}
+
+function getHighlightSnapshot(): RehypeHighlightPlugin | null {
+  return highlightPlugin;
+}
+
+function loadHighlightPlugin(): void {
+  if (highlightPlugin || highlightLoading) return;
+  highlightLoading = true;
+  void import("rehype-highlight")
+    .then((module) => {
+      highlightPlugin = module.default;
+      for (const listener of highlightListeners) listener();
+    })
+    .catch(() => undefined)
+    .finally(() => {
+      highlightLoading = false;
+    });
+}
+
+function useHighlightPlugin(enabled: boolean): RehypeHighlightPlugin | null {
+  const plugin = useSyncExternalStore(subscribeHighlight, getHighlightSnapshot, getHighlightSnapshot);
+  useEffect(() => {
+    if (enabled && !plugin) loadHighlightPlugin();
+  }, [enabled, plugin]);
+  return enabled ? plugin : null;
+}
+
 /**
  * 只依赖正文内容的 Markdown 块。
  * 流式输出时只有正在追加的那一轮正文变化，历史轮次命中缓存，不再重复解析与代码高亮。
@@ -188,18 +227,20 @@ const MarkdownBody = memo(function MarkdownBody({
   highlight?: boolean;
   streaming?: boolean;
 }) {
-  if (!text) return null;
   // 流式阶段每帧都在追字：跳过表格转 OpenUI（等回复结束再转）与整段语法高亮，
   // 否则手机端每帧都要重新解析整篇 Markdown + highlight.js，明显拖慢文字渲染。
+  const hasCodeFence =
+    Boolean(text) && highlight && !streaming && (text.includes("```") || text.includes("~~~"));
+  const highlighter = useHighlightPlugin(hasCodeFence);
+  if (!text) return null;
   const source = streaming ? text : markdownTablesToOpenUI(text);
-  const highlightEnabled = highlight && !streaming;
   return (
     <OpenUIStreamingContext.Provider value={streaming}>
       <div className={className}>
         <ReactMarkdown
           remarkPlugins={[remarkGfm]}
-          {...(highlightEnabled
-            ? { rehypePlugins: [[rehypeHighlight, { detect: false, ignoreMissing: true }]] }
+          {...(highlighter
+            ? { rehypePlugins: [[highlighter, { detect: false, ignoreMissing: true }]] }
             : {})}
           components={markdownComponentsFor(botId)}
         >

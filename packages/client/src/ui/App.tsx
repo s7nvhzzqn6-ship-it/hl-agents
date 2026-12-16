@@ -20,7 +20,7 @@ import {
   statusDotClass,
   type PendingSend,
 } from "./app/helpers.ts";
-import { dialogChunks, pageChunks, preloadDialog, preloadPage, preloadUiChunks, type DialogKey, type PageKey } from "./app/chunk-preload.ts";
+import { dialogChunks, pageChunks, panelChunks, preloadDialog, preloadPage, preloadPanel, preloadUiChunks, type DialogKey, type PageKey } from "./app/chunk-preload.ts";
 import { prefetchData } from "./app/prefetch-data.ts";
 import { HistoryDialog } from "./history-dialog.tsx";
 import { ResizablePanel } from "./dialog-resize.tsx";
@@ -36,14 +36,7 @@ import {
   TurnBlock,
 } from "./app/components.tsx";
 import type { BotSettingsTab } from "./bot-settings-dialog.tsx";
-import { ArtifactPanel } from "./ArtifactPanel.tsx";
-import { BrowserPanel } from "./BrowserPanel.tsx";
-import {
-  INITIAL_WORKSPACE_TABS,
-  WorkspacePanel,
-  type TabKind,
-  type WorkspaceTab,
-} from "./WorkspacePanel.tsx";
+import { INITIAL_WORKSPACE_TABS, type TabKind, type WorkspaceTab } from "./app/workspace-tabs.ts";
 import { artifactKey, botIdFromArtifactUrl, collectArtifacts, type ArtifactRef } from "./app/artifacts.ts";
 import { Composer } from "./app/composer.tsx";
 import { Sidebar } from "./app/sidebar.tsx";
@@ -83,6 +76,16 @@ const GlobalSettingsDialog = lazy(() =>
 );
 const BotSettingsDialog = lazy(() =>
   dialogChunks.botSettings().then((module) => ({ default: module.BotSettingsDialog })),
+);
+// 右侧重面板按需加载：终端(xterm)、产物渲染器、代码高亮都不再进入首屏主包
+const WorkspacePanel = memo(lazy(() =>
+  panelChunks.workspace().then((module) => ({ default: module.WorkspacePanel })),
+));
+const ArtifactPanel = lazy(() =>
+  panelChunks.artifact().then((module) => ({ default: module.ArtifactPanel })),
+);
+const BrowserPanel = lazy(() =>
+  panelChunks.browser().then((module) => ({ default: module.BrowserPanel })),
 );
 
 export function App() {
@@ -521,17 +524,20 @@ export function App() {
     }
   }
 
-  // 空闲时预热所有面板 chunk：首次点开也能直接命中模块缓存；手机端留给当前对话，按需再加载
+  // 首屏对话快照到达后再空闲预热，避免面板 chunk / 预取请求和首屏渲染抢带宽；
+  // 手机端留给当前对话，按需再加载。
+  const hasSnapshot = snapshot !== null;
+
   useEffect(() => {
-    if (!meta || isMobileClient()) return;
+    if (!meta || !hasSnapshot || isMobileClient()) return;
     return preloadUiChunks();
-  }, [meta]);
+  }, [meta, hasSnapshot]);
 
   // 登录后 / 切换 Bot 后预热面板数据：打开时直接有内容，再后台刷新；手机端不做后台预热
   useEffect(() => {
-    if (!meta || bots.length === 0 || isMobileClient()) return;
+    if (!meta || !hasSnapshot || bots.length === 0 || isMobileClient()) return;
     return prefetchData(botId);
-  }, [meta, bots.length, botId]);
+  }, [meta, hasSnapshot, bots.length, botId]);
 
   useEffect(() => {
     document.documentElement.dataset.uiFont = meta?.uiFontSize ?? "md";
@@ -1625,6 +1631,8 @@ export function App() {
                 type="button"
                 data-testid="toggle-workspace-panel"
                 onClick={toggleWorkspacePanel}
+                onPointerEnter={() => void preloadPanel("workspace")}
+                onFocus={() => void preloadPanel("workspace")}
                 aria-label="打开工作区面板"
                 title="打开工作区面板"
                 className="flex h-7 w-7 items-center justify-center rounded-lg text-zinc-500 transition hover:bg-black/[0.05] hover:text-zinc-900 max-sm:h-9 max-sm:w-9"
@@ -2008,66 +2016,68 @@ export function App() {
         commands={composer.quickCommands}
         onChange={composer.updateQuickCommands}
       />
-      {workspaceOpen ? (
-        <WorkspacePanel
-          botId={botId}
-          files={allArtifacts}
-          tabs={workspaceTabs}
-          activeId={activeWorkspaceTabId}
-          maximized={workspaceMaximized}
-          onOpenTab={addWorkspaceTab}
-          onOpenFile={openWorkspaceFile}
-          onSelectTab={setActiveWorkspaceTabId}
-          onNewTab={newWorkspaceTab}
-          onCloseTab={closeWorkspaceTab}
-          onToggleMaximized={() => setWorkspaceMaximized((value) => !value)}
-          onClosePanel={closeWorkspacePanel}
-          reservedWidth={reservedSidebarWidth}
-          onReview={() =>
-            composer.setInput("请审查当前工作区最近的代码改动，指出问题并给出修复建议。")
-          }
-          onOpenBrowser={openNativeBrowser}
-          browserBridge={browserBridge}
-          onSaved={() => void refreshSnapshot()}
-        />
-      ) : null}
-      {artifactWindowOpen ? (
-        <ArtifactPanel
-          files={artifactTabs}
-          allFiles={allArtifacts}
-          activeKey={activeArtifactKey}
-          listView={artifactListView}
-          onShowList={() => setArtifactListView(true)}
-          onOpenFile={openArtifact}
-          onDelete={deleteArtifact}
-          onSelect={(key) => {
-            setActiveArtifactKey(key);
-            setArtifactListView(false);
-          }}
-          onCloseTab={(key) => {
-            const next = artifactTabs.filter((entry) => artifactKey(entry) !== key);
-            setArtifactTabs(next);
-            if (key === activeArtifactKey) {
-              setActiveArtifactKey(next.length > 0 ? artifactKey(next[0]) : null);
+      <Suspense fallback={null}>
+        {workspaceOpen ? (
+          <WorkspacePanel
+            botId={botId}
+            files={allArtifacts}
+            tabs={workspaceTabs}
+            activeId={activeWorkspaceTabId}
+            maximized={workspaceMaximized}
+            onOpenTab={addWorkspaceTab}
+            onOpenFile={openWorkspaceFile}
+            onSelectTab={setActiveWorkspaceTabId}
+            onNewTab={newWorkspaceTab}
+            onCloseTab={closeWorkspaceTab}
+            onToggleMaximized={() => setWorkspaceMaximized((value) => !value)}
+            onClosePanel={closeWorkspacePanel}
+            reservedWidth={reservedSidebarWidth}
+            onReview={() =>
+              composer.setInput("请审查当前工作区最近的代码改动，指出问题并给出修复建议。")
             }
-            if (next.length === 0) setArtifactListView(true);
-          }}
-          onAdd={openArtifact}
-          onClose={() => setArtifactWindowOpen(false)}
-          onSaved={() => void refreshSnapshot()}
-          onAgentEdit={(file) =>
-            composer.setInput(`请修改工作区文件 \`${file.path}\`：`)
-          }
-          reservedWidth={sidebar.rail ? 60 : sidebar.sidebarWidth}
-        />
-      ) : null}
-      {browserOpen && browserBridge ? (
-        <BrowserPanel
-          bridge={browserBridge}
-          onClose={closeBrowserPanel}
-          reservedWidth={sidebar.rail ? 60 : sidebar.sidebarWidth}
-        />
-      ) : null}
+            onOpenBrowser={openNativeBrowser}
+            browserBridge={browserBridge}
+            onSaved={() => void refreshSnapshot()}
+          />
+        ) : null}
+        {artifactWindowOpen ? (
+          <ArtifactPanel
+            files={artifactTabs}
+            allFiles={allArtifacts}
+            activeKey={activeArtifactKey}
+            listView={artifactListView}
+            onShowList={() => setArtifactListView(true)}
+            onOpenFile={openArtifact}
+            onDelete={deleteArtifact}
+            onSelect={(key) => {
+              setActiveArtifactKey(key);
+              setArtifactListView(false);
+            }}
+            onCloseTab={(key) => {
+              const next = artifactTabs.filter((entry) => artifactKey(entry) !== key);
+              setArtifactTabs(next);
+              if (key === activeArtifactKey) {
+                setActiveArtifactKey(next.length > 0 ? artifactKey(next[0]) : null);
+              }
+              if (next.length === 0) setArtifactListView(true);
+            }}
+            onAdd={openArtifact}
+            onClose={() => setArtifactWindowOpen(false)}
+            onSaved={() => void refreshSnapshot()}
+            onAgentEdit={(file) =>
+              composer.setInput(`请修改工作区文件 \`${file.path}\`：`)
+            }
+            reservedWidth={sidebar.rail ? 60 : sidebar.sidebarWidth}
+          />
+        ) : null}
+        {browserOpen && browserBridge ? (
+          <BrowserPanel
+            bridge={browserBridge}
+            onClose={closeBrowserPanel}
+            reservedWidth={sidebar.rail ? 60 : sidebar.sidebarWidth}
+          />
+        ) : null}
+      </Suspense>
     </div>
   );
 }
