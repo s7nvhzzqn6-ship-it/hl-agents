@@ -218,6 +218,9 @@ Bot 设置 → 基本的「自动弹出远程桌面」（`autoOpenRemoteDesktop`
 - 流式动作与既有 `computer_*` tool calling 可并存；提示词会明确当前模式。先 `screenshot` 看画面，再输出动作，并在动作后用 `screenshot` 验证。
 - 本阶段不做语音输入，也不把连续视频流送进 DeepSeek Flash；动态视觉反应仍受离散截图频率限制，不等同于官方 Skydive 的实时视频代理。`video-stream` 分支保留给后续接入支持实时视频的供应商。
 
+- 远端 Linux 截图快路径：helper 在首次 `computer_screenshot` 时启动常驻 `_agent-capture`（Mutter ScreenCast + PipeWire，JPEG，12fps），把最新帧缓存到 `/tmp/hl-computer/shots/agent-latest.jpg`；后续截图直接读缓存并做 region/scale 处理，不再每次启动 `gnome-screenshot`。缓存失效、采集器未启动或 screencast 不可用时自动回退原路径。进程由 `/tmp/hl-computer/agent-capture.pid` 管理。
+- 本地命令 fast path：当全局电脑操作启用且视觉模式为 `frames` 时，用户在对话里直接输入一条行命令（如 `screenshot`、`click 412 88`、`press ctrl+c`），`AgentRuntime` 会在本地执行对应工具，不请求模型；模型输出的逐行命令同样在行结束时立即执行。
+
 ## 后续计划
 
 1. Windows 本机 / 远端 Linux：完成动作抽象迁移，保持现有能力与安全语义不变（本阶段已完成）。

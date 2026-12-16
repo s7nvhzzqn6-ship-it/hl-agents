@@ -221,6 +221,9 @@ export function createHarness(options: HarnessOptions): Harness {
     streamActionLine: options.computerUse?.streamActions
       ? parseComputerActionLine
       : undefined,
+    localCommand: options.computerUse?.streamActions
+      ? parseComputerActionLine
+      : undefined,
     temperature: options.config.temperature,
     maxTokens: options.config.maxOutputTokens,
     logger: options.logger,
@@ -339,6 +342,7 @@ export function buildSystemPromptSections(options: HarnessOptions): PromptSectio
         "当前为流式动作模式：把操作写成纯文本，每行一个命令；系统在该行结束时立刻执行，不必等整段回复生成完。不要用 JSON tool_call 表达这些动作。",
         "语法：click x y / right_click x y / double_click x y / move x y / type 文本 / press ctrl+c / scroll x y down 3 / screenshot / snapshot / wait 1000 / done。",
         "先 screenshot 看屏幕，再逐行输出动作；每次动作后用 screenshot 验证。只读检查可用 snapshot。",
+        "用户也可以直接在对话里输入一条上述语法的命令，系统会在本地立即执行，不调用模型。",
         visualMode === "video-stream"
           ? "当前模型支持连续视频流，优先按画面变化连续推进；仍以行式命令落地动作。"
           : "当前模型不支持连续视频流，使用离散截图；尽量裁剪 region 并降低 scale 控制开销。",

@@ -135,6 +135,39 @@ test("bash 工具显式声明可并行，供同批并发探测使用", () => {
   assert.equal(tool.parallelSafe, true);
 });
 
+
+test("runtime: 用户输入命中本地快捷命令时不请求模型", async () => {
+  const executed: string[] = [];
+  let providerCalls = 0;
+  const tools = new ToolRegistry();
+  tools.register({
+    name: "local_action",
+    description: "local action",
+    inputSchema: { type: "object" },
+    risk: "write",
+    idempotent: false,
+    async run(input) {
+      executed.push(String((input as { line?: string }).line ?? ""));
+      return { ok: true, content: "本地执行完成" };
+    },
+  });
+  const provider: Provider = {
+    id: "should-not-be-called",
+    async *complete(): AsyncIterable<ProviderEvent> {
+      providerCalls += 1;
+      yield { type: "text", delta: "不应到达" };
+      yield { type: "done", stopReason: "end" };
+    },
+  };
+  const runtime = new AgentRuntime({
+    provider, model: "fast", tools, systemPrompt: "test", workspace: os.tmpdir(),
+    localCommand: (text) => (text === "go" ? { name: "local_action", input: { line: text } } : null),
+  });
+  for await (const _event of runtime.run("go", new AbortController().signal)) { /* consume */ }
+  assert.deepEqual(executed, ["go"]);
+  assert.equal(providerCalls, 0);
+});
+
 test("runtime: 流式动作在文本行结束时立即执行，不等模型回复完成", async () => {
   const executedAt: number[] = [];
   let providerFinishedAt = 0;

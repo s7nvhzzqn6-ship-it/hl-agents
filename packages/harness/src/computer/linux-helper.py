@@ -30,6 +30,8 @@ from pathlib import Path
 HELPER_VERSION = "1"
 STATE_DIR = Path(os.environ.get("HL_COMPUTER_REMOTE_DIR", "/tmp/hl-computer"))
 SHOTS_DIR = STATE_DIR / "shots"
+AGENT_FRAME = SHOTS_DIR / "agent-latest.jpg"
+AGENT_PID = STATE_DIR / "agent-capture.pid"
 HELPER_PATH = os.path.abspath(__file__)
 
 # ---- 通用 ---------------------------------------------------------------
@@ -2847,6 +2849,72 @@ def _capture_file(sess, tool, target, timeout, allow_recover=True, prefix=None, 
         _release_screenshot_lock(lock)
 
 
+
+# ---- Agent 截图最新帧缓存 ------------------------------------------------
+
+def _agent_capture_worker():
+    """常驻采集：把 screencast 最新帧写到 agent-latest.jpg，供 capture_action 零延迟读取。"""
+    sess = require_session()
+    if not ScreencastCapture.available(sess):
+        return 0
+    cap = ScreencastCapture(sess, quality=82, scale=1.0, codec="jpeg", fps=12, bitrate=1800)
+    cap.start()
+    try:
+        while True:
+            frame = cap.next_frame(timeout=1.0)
+            if frame:
+                try:
+                    tmp = str(AGENT_FRAME) + ".tmp"
+                    with open(tmp, "wb") as handle:
+                        handle.write(frame[2])
+                        handle.flush()
+                        os.fsync(handle.fileno())
+                    os.replace(tmp, str(AGENT_FRAME))
+                except OSError:
+                    pass
+            else:
+                time.sleep(0.05)
+    finally:
+        try:
+            cap.close()
+        except Exception:
+            pass
+    return 0
+
+
+def ensure_agent_capture(sess):
+    """确保 agent 截图采集器在跑，且缓存帧新鲜；失败时由调用方回退 gnome-screenshot。"""
+    ensure_state_dir()
+    try:
+        pid = int(AGENT_PID.read_text(encoding="utf-8").strip())
+        if _pid_alive(pid) and AGENT_FRAME.exists() and (time.time() - AGENT_FRAME.stat().st_mtime) < 3.0:
+            return True
+    except Exception:
+        pass
+    env = dict(sess["env"])
+    cmd = ["python3", HELPER_PATH, "_agent-capture"]
+    if os.geteuid() != sess["uid"]:
+        runuser = shutil.which("runuser") or "/usr/sbin/runuser"
+        full = [runuser, "-u", sess["user"], "--", "env"]
+        full += ["%s=%s" % (k, v) for k, v in env.items()]
+        full += cmd
+    else:
+        full = cmd
+    try:
+        proc = subprocess.Popen(
+            full, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+            start_new_session=True, close_fds=True, env=env, cwd=sess["home"],
+        )
+        AGENT_PID.write_text(str(proc.pid), encoding="utf-8")
+    except Exception:
+        return False
+    deadline = time.time() + 3.0
+    while time.time() < deadline:
+        if AGENT_FRAME.exists() and (time.time() - AGENT_FRAME.stat().st_mtime) < 3.0:
+            return True
+        time.sleep(0.05)
+    return False
+
 def capture_action(payload, sess):
     ensure_state_dir()
     target = str(payload.get("outPath") or "")
@@ -2855,12 +2923,20 @@ def capture_action(payload, sess):
     if not os.path.isabs(target):
         target = str(SHOTS_DIR / target)
     Path(target).parent.mkdir(parents=True, exist_ok=True)
-    tool = shutil.which("gnome-screenshot")
-    if not tool:
-        raise RuntimeError("远端缺少 gnome-screenshot（apt install gnome-screenshot）")
-    _capture_file(sess, tool, target, timeout=20)
     from PIL import Image
-    im = Image.open(target)
+    fast = False
+    try:
+        fast = ensure_agent_capture(sess)
+    except Exception:
+        fast = False
+    if fast and AGENT_FRAME.exists():
+        im = Image.open(str(AGENT_FRAME)).convert("RGB")
+    else:
+        tool = shutil.which("gnome-screenshot")
+        if not tool:
+            raise RuntimeError("远端缺少 gnome-screenshot（apt install gnome-screenshot）")
+        _capture_file(sess, tool, target, timeout=20)
+        im = Image.open(target)
     full_w, full_h = im.size
     virtual_offset = [0, 0]
     region = payload.get("region")
@@ -3751,6 +3827,9 @@ def main(argv):
             return 0
         if cmd == "probe":
             out(probe())
+            return 0
+        if cmd == "_agent-capture":
+            _agent_capture_worker()
             return 0
         if cmd == "run":
             if len(args) < 2:

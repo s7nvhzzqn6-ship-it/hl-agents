@@ -68,6 +68,8 @@ export interface RuntimeOptions {
    * 让首个动作不必等模型生成完；未启用时行为完全不变。
    */
   streamActionLine?: (line: string) => { name: string; input?: unknown } | null;
+  /** 本地快捷命令：用户输入整句命中时直接执行工具，不请求模型 */
+  localCommand?: (text: string) => { name: string; input?: unknown } | null;
 }
 
 const MAX_CONTEXT_BYTES = 64 * 1024;
@@ -100,6 +102,7 @@ export class AgentRuntime {
       }) => Promise<boolean>)
     | undefined;
   private readonly streamActionLine: RuntimeOptions["streamActionLine"];
+  private readonly localCommand: RuntimeOptions["localCommand"];
   private messages: Message[];
   /** parallel 等元工具发起的子调用序号（用于生成稳定 callId 与日志） */
   private nestedCallSeq = 0;
@@ -141,6 +144,7 @@ export class AgentRuntime {
     this.logger = options.logger;
     this.approveTool = options.approveTool;
     this.streamActionLine = options.streamActionLine;
+    this.localCommand = options.localCommand;
     this.messages = [{ role: "system", content: this.systemPrompt }];
   }
 
@@ -292,6 +296,22 @@ export class AgentRuntime {
       content: input,
       ...(images && images.length > 0 ? { images } : {}),
     });
+    const fastCall = this.localCommand?.(input.trim());
+    if (fastCall) {
+      const call: ToolCall = {
+        id: `local-${turnId}`,
+        name: fastCall.name,
+        arguments: JSON.stringify(fastCall.input ?? {}),
+      };
+      yield { type: "tool_call", call };
+      const result = await this.executeTool(call, { turnId, runId, signal });
+      yield { type: "tool_result", call, result };
+      const summary = result.ok ? result.content : `本地命令失败：${result.error?.message ?? result.content}`;
+      this.messages.push({ role: "assistant", content: summary });
+      yield { type: "text", delta: summary };
+      yield { type: "done", stopReason: "end" };
+      return;
+    }
     let toolCalls = 0;
     let turnUsage: Usage = { inputTokens: 0, outputTokens: 0 };
     let hasUsage = false;
