@@ -229,6 +229,8 @@ Bot 设置 → 基本的「自动弹出远程桌面」（`autoOpenRemoteDesktop`
 
 - OpenSky 风格的安全与打断：新增 `dry-run` / `guide` 模式；`hold KEY` / `release KEY` / `hold mouse left` 行命令会调用按住/松开工具，停止时统一释放，避免卡键；`AgentRuntime` 增加用户接管回调与 generation 计数，用户接管时在途流式动作被丢弃，旧轮结果不再写回。
 
+- 真实输入接管监听（对齐 OpenSky）：Agent 注入的键鼠事件带 `EVENT_TAG`（Windows `dwExtraInfo` / macOS `CGEventSourceUserData`）；Windows 用监听式低层键盘/鼠标 hook 观察真实用户输入，带 tag 的忽略，用户在 Agent 忙时按键/点击/滚轮或 250ms 内三次鼠标移动即打断，Esc 两次硬停。macOS 注入事件已打 tag，输入监听 tap 可按同一仲裁器接入；Linux 本机/远端目前仍以后端停止状态作为接管信号。
+
 ## 后续计划
 
 1. Windows 本机 / 远端 Linux：完成动作抽象迁移，保持现有能力与安全语义不变（本阶段已完成）。

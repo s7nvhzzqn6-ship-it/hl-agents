@@ -4,6 +4,7 @@ import { existsSync, mkdirSync, readFileSync, statSync, writeFileSync } from "no
 import { join } from "node:path";
 import type { ComputerFrameMeta, ComputerInputEvent, ComputerLiveCodec } from "@hl/protocol";
 import { CAPTURE_PS1, GUARD_PS1, INPUT_PS1, OBSERVE_PS1 } from "./scripts.ts";
+import { createWindowsInputMonitor } from "./input-monitor.ts";
 import { LIVE_PS1 } from "./live-script.ts";
 import { createLiveProcessStream } from "./live-stream.ts";
 import {
@@ -298,6 +299,8 @@ export interface ComputerBackend {
   stopReason(): Promise<ComputerStopReason | null>;
   requestStop(reason?: string): Promise<void>;
   clearStop(): Promise<void>;
+  /** 用户真实键鼠接管检测；返回 true 时 runtime 丢弃在途动作 */
+  userInterrupt?(): Promise<boolean>;
 }
 
 /**
@@ -543,6 +546,13 @@ export function createComputerBackend(
 ): ComputerBackend {
   const stateDir = options.stateDir ?? defaultComputerStateDir();
   const platform = options.platform ?? process.platform;
+  const inputMonitor =
+    platform === "win32"
+      ? createWindowsInputMonitor({
+          agentBusy: () => true,
+          onKill: () => requestComputerStop(stateDir, "hotkey"),
+        })
+      : undefined;
   return {
     platform,
     supported: platform === "win32",
@@ -588,6 +598,7 @@ export function createComputerBackend(
     stopReason: async () => readComputerStopReason(stateDir),
     requestStop: async (reason = "agent") => requestComputerStop(stateDir, reason),
     clearStop: async () => clearComputerStop(stateDir),
+    userInterrupt: inputMonitor ? async () => await inputMonitor.userInterrupt() : undefined,
   };
 }
 

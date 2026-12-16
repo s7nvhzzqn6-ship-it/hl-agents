@@ -669,7 +669,10 @@ export function createRuntime(ctx: RuntimeCtx, options: RuntimeOptions): AgentRu
               visualMode: computerVisualMode,
               streamActions: computerVisualMode === "frames",
               userInterrupt: computerBackend
-                ? async () => await computerBackend.isStopped()
+                ? async () =>
+                    (computerBackend.userInterrupt
+                      ? await computerBackend.userInterrupt()
+                      : await computerBackend.isStopped())
                 : undefined,
             },
           }

@@ -140,8 +140,8 @@ public class CU {
   [DllImport("user32.dll")] public static extern void mouse_event(uint f, uint dx, uint dy, uint d, UIntPtr e);
   [DllImport("user32.dll")] public static extern bool GetCursorPos(out POINT pt);
   [StructLayout(LayoutKind.Sequential)] public struct POINT { public int X; public int Y; }
-  public static INPUT K(ushort vk, ushort scan, uint flags) { INPUT i = new INPUT(); i.type = 1; i.U.ki.wVk = vk; i.U.ki.wScan = scan; i.U.ki.dwFlags = flags; i.U.ki.time = 0; i.U.ki.dwExtraInfo = IntPtr.Zero; return i; }
-  public static INPUT M(uint mouseData, uint flags) { INPUT i = new INPUT(); i.type = 0; i.U.mi.dx = 0; i.U.mi.dy = 0; i.U.mi.mouseData = mouseData; i.U.mi.dwFlags = flags; i.U.mi.time = 0; i.U.mi.dwExtraInfo = IntPtr.Zero; return i; }
+  public static INPUT K(ushort vk, ushort scan, uint flags) { INPUT i = new INPUT(); i.type = 1; i.U.ki.wVk = vk; i.U.ki.wScan = scan; i.U.ki.dwFlags = flags; i.U.ki.time = 0; i.U.ki.dwExtraInfo = new IntPtr(0x05C7D1FE); return i; }
+  public static INPUT M(uint mouseData, uint flags) { INPUT i = new INPUT(); i.type = 0; i.U.mi.dx = 0; i.U.mi.dy = 0; i.U.mi.mouseData = mouseData; i.U.mi.dwFlags = flags; i.U.mi.time = 0; i.U.mi.dwExtraInfo = new IntPtr(0x05C7D1FE); return i; }
   public static void Send(INPUT[] a) { SendInput((uint)a.Length, a, Marshal.SizeOf(typeof(INPUT))); }
   public static void Wheel(uint signedDelta) { INPUT[] a = new INPUT[1]; a[0] = M(signedDelta, 0x0800); Send(a); }
   public static void KeyDown(ushort vk) { INPUT[] a = new INPUT[1]; a[0] = K(vk, 0, 0); Send(a); }
@@ -205,19 +205,19 @@ switch ($action) {
     $a = [string]$cfg.action2; if ([string]::IsNullOrWhiteSpace($a)) { $a = "click" }
     [CU]::SetCursorPos($x, $y) | Out-Null; Start-Sleep -Milliseconds 30
     if ($a -eq "right_click") {
-      [CU]::mouse_event(0x0008, 0, 0, 0, [UIntPtr]::Zero); Start-Sleep -Milliseconds 40
-      [CU]::mouse_event(0x0010, 0, 0, 0, [UIntPtr]::Zero)
+      [CU]::mouse_event(0x0008, 0, 0, 0, [UIntPtr]::new(0x05C7D1FE)); Start-Sleep -Milliseconds 40
+      [CU]::mouse_event(0x0010, 0, 0, 0, [UIntPtr]::new(0x05C7D1FE))
     } elseif ($a -eq "middle_click") {
-      [CU]::mouse_event(0x0020, 0, 0, 0, [UIntPtr]::Zero); Start-Sleep -Milliseconds 40
-      [CU]::mouse_event(0x0040, 0, 0, 0, [UIntPtr]::Zero)
+      [CU]::mouse_event(0x0020, 0, 0, 0, [UIntPtr]::new(0x05C7D1FE)); Start-Sleep -Milliseconds 40
+      [CU]::mouse_event(0x0040, 0, 0, 0, [UIntPtr]::new(0x05C7D1FE))
     } elseif ($a -eq "double_click") {
-      [CU]::mouse_event(0x0002, 0, 0, 0, [UIntPtr]::Zero); Start-Sleep -Milliseconds 40
-      [CU]::mouse_event(0x0004, 0, 0, 0, [UIntPtr]::Zero); Start-Sleep -Milliseconds 40
-      [CU]::mouse_event(0x0002, 0, 0, 0, [UIntPtr]::Zero); Start-Sleep -Milliseconds 40
-      [CU]::mouse_event(0x0004, 0, 0, 0, [UIntPtr]::Zero)
+      [CU]::mouse_event(0x0002, 0, 0, 0, [UIntPtr]::new(0x05C7D1FE)); Start-Sleep -Milliseconds 40
+      [CU]::mouse_event(0x0004, 0, 0, 0, [UIntPtr]::new(0x05C7D1FE)); Start-Sleep -Milliseconds 40
+      [CU]::mouse_event(0x0002, 0, 0, 0, [UIntPtr]::new(0x05C7D1FE)); Start-Sleep -Milliseconds 40
+      [CU]::mouse_event(0x0004, 0, 0, 0, [UIntPtr]::new(0x05C7D1FE))
     } else {
-      [CU]::mouse_event(0x0002, 0, 0, 0, [UIntPtr]::Zero); Start-Sleep -Milliseconds 40
-      [CU]::mouse_event(0x0004, 0, 0, 0, [UIntPtr]::Zero)
+      [CU]::mouse_event(0x0002, 0, 0, 0, [UIntPtr]::new(0x05C7D1FE)); Start-Sleep -Milliseconds 40
+      [CU]::mouse_event(0x0004, 0, 0, 0, [UIntPtr]::new(0x05C7D1FE))
     }
     Write-Output (ConvertTo-Json -Compress @{ ok = $true; cursor = @($x, $y); action = $a })
     exit 0
@@ -230,14 +230,14 @@ switch ($action) {
       foreach ($hk in $cfg.holdKeys) { $r = Resolve-Key $hk; if ($null -ne $r -and $r.ContainsKey("vk")) { [CU]::KeyDown($r.vk) } }
       Start-Sleep -Milliseconds 40
     }
-    [CU]::mouse_event(0x0002, 0, 0, 0, [UIntPtr]::Zero); Start-Sleep -Milliseconds 50
+    [CU]::mouse_event(0x0002, 0, 0, 0, [UIntPtr]::new(0x05C7D1FE)); Start-Sleep -Milliseconds 50
     $steps = 12
     for ($i = 1; $i -le $steps; $i++) {
       $px = [int]($sx + ($tx - $sx) * $i / $steps); $py = [int]($sy + ($ty - $sy) * $i / $steps)
       [CU]::SetCursorPos($px, $py) | Out-Null
       Start-Sleep -Milliseconds 12
     }
-    [CU]::mouse_event(0x0004, 0, 0, 0, [UIntPtr]::Zero)
+    [CU]::mouse_event(0x0004, 0, 0, 0, [UIntPtr]::new(0x05C7D1FE))
     if ($null -ne $cfg.holdKeys -and $cfg.holdKeys.Count -gt 0) {
       Start-Sleep -Milliseconds 30
       $rev = @($cfg.holdKeys); [array]::Reverse($rev)
@@ -289,9 +289,9 @@ switch ($action) {
     $x = [int]$cfg.coordinate[0]; $y = [int]$cfg.coordinate[1]
     $button = [string]$cfg.button
     [CU]::SetCursorPos($x, $y) | Out-Null; Start-Sleep -Milliseconds 20
-    if ($button -eq "right") { [CU]::mouse_event(0x0008, 0, 0, 0, [UIntPtr]::Zero) }
-    elseif ($button -eq "middle") { [CU]::mouse_event(0x0020, 0, 0, 0, [UIntPtr]::Zero) }
-    else { [CU]::mouse_event(0x0002, 0, 0, 0, [UIntPtr]::Zero) }
+    if ($button -eq "right") { [CU]::mouse_event(0x0008, 0, 0, 0, [UIntPtr]::new(0x05C7D1FE)) }
+    elseif ($button -eq "middle") { [CU]::mouse_event(0x0020, 0, 0, 0, [UIntPtr]::new(0x05C7D1FE)) }
+    else { [CU]::mouse_event(0x0002, 0, 0, 0, [UIntPtr]::new(0x05C7D1FE)) }
     Write-Output (ConvertTo-Json -Compress @{ ok = $true; action = "down"; button = $button; cursor = @($x, $y) })
     exit 0
   }
@@ -299,9 +299,9 @@ switch ($action) {
     $x = [int]$cfg.coordinate[0]; $y = [int]$cfg.coordinate[1]
     $button = [string]$cfg.button
     [CU]::SetCursorPos($x, $y) | Out-Null; Start-Sleep -Milliseconds 20
-    if ($button -eq "right") { [CU]::mouse_event(0x0010, 0, 0, 0, [UIntPtr]::Zero) }
-    elseif ($button -eq "middle") { [CU]::mouse_event(0x0040, 0, 0, 0, [UIntPtr]::Zero) }
-    else { [CU]::mouse_event(0x0004, 0, 0, 0, [UIntPtr]::Zero) }
+    if ($button -eq "right") { [CU]::mouse_event(0x0010, 0, 0, 0, [UIntPtr]::new(0x05C7D1FE)) }
+    elseif ($button -eq "middle") { [CU]::mouse_event(0x0040, 0, 0, 0, [UIntPtr]::new(0x05C7D1FE)) }
+    else { [CU]::mouse_event(0x0004, 0, 0, 0, [UIntPtr]::new(0x05C7D1FE)) }
     Write-Output (ConvertTo-Json -Compress @{ ok = $true; action = "up"; button = $button; cursor = @($x, $y) })
     exit 0
   }

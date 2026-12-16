@@ -44,6 +44,13 @@ export {
   type RemoteLinuxBackendOptions,
   type RemoteLinuxTransport,
 } from "./remote-linux.ts";
+export {
+  InputArbiter,
+  USER_INPUT_TAG,
+  createWindowsInputMonitor,
+  type UserInputDecision,
+  type UserInputEvent,
+} from "./input-monitor.ts";
 export { LINUX_HELPER_PY } from "./linux-helper.ts";
 export {
   createLinuxLocalBackend,

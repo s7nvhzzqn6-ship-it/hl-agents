@@ -15,6 +15,7 @@ import {
   type RunPsOptions,
 } from "./backend.ts";
 import { LINUX_HELPER_PY } from "./linux-helper.ts";
+import { USER_INPUT_TAG } from "./input-monitor.ts";
 import {
   clearComputerStop, clearGuardFiles, defaultComputerStateDir, isComputerStopped,
   readComputerStopReason, readGuardState, requestComputerStop, type ComputerStopReason,
@@ -102,7 +103,7 @@ const MAC_KEYCODES: Record<string, number> = { a:0,b:11,c:8,d:2,e:14,f:3,g:5,h:4
 
 /** macOS v1：screencapture 截图 + CoreGraphics JXA 键鼠输入 */
 function macJxa(action: ComputerAction): string | null {
-  const head = "ObjC.import(\"CoreGraphics\");\nfunction post(e){$.CGEventPost($.kCGHIDEventTap,e);}\n";
+  const head = "ObjC.import(\"CoreGraphics\");\nfunction post(e){$.CGEventSetIntegerValueField(e,$.kCGEventSourceUserData," + USER_INPUT_TAG + ");$.CGEventPost($.kCGHIDEventTap,e);}\n";
   const n = (v: unknown): number => { const x = Number(v); return Number.isFinite(x) ? Math.round(x) : 0; };
   switch (action.kind) {
     case "moveMouse": { const [x, y] = action.coordinate; return head + "var e=$.CGEventCreateMouseEvent(null,$.kCGEventMouseMoved,$.CGPointMake(" + n(x) + "," + n(y) + "),$.kCGMouseButtonLeft);post(e);JSON.stringify({ok:true});"; }
