@@ -1,5 +1,5 @@
 import { spawn, spawnSync } from "node:child_process";
-import { copyFileSync, existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { copyFileSync, existsSync, mkdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import {
@@ -129,8 +129,25 @@ function ensureShotCache(stateDir: string): ShotCache {
   const cacheDir = join(stateDir, "shot-cache");
   const pidPath = join(cacheDir, "worker.pid");
 
+  mkdirSync(stateDir, { recursive: true });
+  mkdirSync(cacheDir, { recursive: true });
+
+  // 源码变了就重写；二进制缺失或比源码旧就重编译。照搬注入器的版本对齐模式，
+  // 否则升级代码后常驻 worker 仍跑旧二进制（旧协议缺 fullWidth/fullHeight 会导致坐标算错、反复重试）。
+  if (!existsSync(src) || readFileSync(src, "utf8") !== SHOT_CACHE_SWIFT) {
+    writeFileSync(src, SHOT_CACHE_SWIFT, "utf8");
+  }
+  if (!existsSync(bin) || statSync(src).mtimeMs > statSync(bin).mtimeMs) {
+    const compiled = spawnSync("swiftc", ["-O", src, "-o", bin], { encoding: "utf8", timeout: 120_000 });
+    if (compiled.error || compiled.status !== 0 || !existsSync(bin)) {
+      const detail = (compiled.stderr || compiled.error?.message || "").trim().slice(0, 400);
+      throw new ComputerError("COMPUTER_FAILED", "编译截图采集器失败（需要 swiftc）" + (detail ? "：" + detail : ""));
+    }
+    // 二进制刚更新：旧 worker 用的是旧协议，必须淘汰重启，否则 meta 结构不对。
+    killShotWorker(pidPath);
+  }
+
   let cache = shotCacheByState.get(stateDir);
-  // 检查已启动的采集器是否还活着
   if (cache && !isAlive(cache.pid)) cache = undefined;
   // 用 pid 文件跨进程复用：读到仍存活的 pid 就不再重复拉起
   if (!cache) {
@@ -141,16 +158,6 @@ function ensureShotCache(stateDir: string): ShotCache {
   }
   if (cache) { shotCacheByState.set(stateDir, cache); return cache; }
 
-  mkdirSync(stateDir, { recursive: true });
-  mkdirSync(cacheDir, { recursive: true });
-  if (!existsSync(bin)) {
-    writeFileSync(src, SHOT_CACHE_SWIFT, "utf8");
-    const compiled = spawnSync("swiftc", ["-O", src, "-o", bin], { encoding: "utf8", timeout: 120_000 });
-    if (compiled.error || compiled.status !== 0 || !existsSync(bin)) {
-      const detail = (compiled.stderr || compiled.error?.message || "").trim().slice(0, 400);
-      throw new ComputerError("COMPUTER_FAILED", "编译截图采集器失败（需要 swiftc）" + (detail ? "：" + detail : ""));
-    }
-  }
   let pid: number | undefined;
   try {
     const child = spawn(bin, [cacheDir], { detached: true, stdio: "ignore" });
@@ -163,6 +170,15 @@ function ensureShotCache(stateDir: string): ShotCache {
   cache = { bin, cacheDir, pid };
   shotCacheByState.set(stateDir, cache);
   return cache;
+}
+
+/** 终止 pid 文件指向的常驻采集器（二进制更新时淘汰旧协议进程）。 */
+function killShotWorker(pidPath: string): void {
+  try {
+    const pid = Number(readFileSync(pidPath, "utf8").trim());
+    if (pid > 0) process.kill(pid, "SIGTERM");
+  } catch { /* 无 pid 文件或进程已退出 */ }
+  try { rmSync(pidPath, { force: true }); } catch { /* 忽略 */ }
 }
 
 async function readCachedShot(stateDir: string, outPath: string): Promise<{ width: number; height: number; scale: number }> {
