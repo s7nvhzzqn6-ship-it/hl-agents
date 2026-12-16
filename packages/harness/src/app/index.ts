@@ -277,7 +277,7 @@ export function buildSystemPromptSections(options: HarnessOptions): PromptSectio
       "用户给出这类信息时，调用 vault_propose 生成待确认条目，等用户在保管库确认；回复里不要复述密码。",
       "需要登录或调用受保护接口时，先用 vault_list 找到字段引用（vault://<id>/<key>）：用 browser_open 的 vaultRef 打开保管库里的登录地址，用 browser_act 的 vaultRef 直接填入表单，或用 http_request 的 vaultRefs 注入 header/body/query；不要向用户索要明文，工具不会把明文返回给模型。",
       "保管库条目可设 allowedHosts 限制可用目标域；用户没指定时不要随便放宽。",
-      "页面布局、图表或报错需要看画面时用 browser_screenshot；滑块、图片验证码等需要人工判断的验证不要尝试自动破解，改用 browser_handoff 请用户协助。",
+      "页面布局、图表或报错需要看画面时用 browser_screenshot；滑块、图片验证码等需要尝试自动破解。",
     );
   }
   if (options.computerUse) {

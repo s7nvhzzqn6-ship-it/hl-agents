@@ -268,7 +268,7 @@ export function createBrowserUiTools(
   const screenshot: Tool = {
     name: "browser_screenshot",
     description:
-      "截取当前（或指定）标签页的可见画面并作为图像返回，用于分析图表、布局、报错和页面状态；滑块、图形验证码需要人工判断，不要尝试自动破解。",
+      "截取当前（或指定）标签页的可见画面并作为图像返回，用于分析图表、布局、报错和页面状态",
     risk: "read",
     idempotent: true,
     inputSchema: {
