@@ -79,6 +79,32 @@ test("computer live: 抓帧返回二进制图片与元信息，并清理临时�
   }
 });
 
+test("computer live: macOS 本机后端经 execute 抓帧并把图片像素换算为帧 scale", async () => {
+  const stateDir = await mkdtemp(path.join(os.tmpdir(), "hl-computer-live-mac-"));
+  try {
+    const backend: ComputerBackend = {
+      ...fakeBackend(stateDir),
+      platform: "darwin",
+      async execute(action) {
+        assert.equal(action.kind, "screenshot");
+        const outPath = (action as { outPath: string }).outPath;
+        const { writeFile, mkdir } = await import("node:fs/promises");
+        await mkdir(path.dirname(outPath), { recursive: true });
+        await writeFile(outPath, JPEG_BYTES);
+        return { ok: true, width: 1280, height: 800, screenWidth: 1440, screenHeight: 900, virtual_offset: [0, 0], scale: 1 };
+      },
+    };
+    const frame = await captureComputerFrame({ backend, scale: 0.75, format: "jpeg" });
+    assert.deepEqual(frame.data, JPEG_BYTES);
+    assert.equal(frame.meta.width, 1280);
+    assert.equal(frame.meta.height, 800);
+    assert.equal(frame.meta.mime, "image/jpeg");
+    assert.ok(Math.abs(frame.meta.scale - 1280 / 1440) < 1e-6);
+  } finally {
+    await rm(stateDir, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 });
+  }
+});
+
 test("computer live: 输入事件映射到 input.ps1 协议", () => {
   const settings = { scrollUnits: 3, typingIntervalMs: 20 };
   const move: ComputerInputEvent = { type: "move", x: 12, y: 34 };

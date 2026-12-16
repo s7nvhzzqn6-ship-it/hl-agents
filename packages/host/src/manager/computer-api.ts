@@ -2,12 +2,15 @@ import type { AppConfig } from "@hl/harness";
 import {
   captureComputerFrame,
   computerInputPayload,
+  createLinuxLocalBackend,
+  createMacLocalBackend,
   createRemoteLinuxBackend,
   getComputerBackend,
   isComputerStopped,
   normalizeLiveConfig,
   probeComputer,
   type ComputerBackend,
+  type ComputerInputControl,
   type ComputerLiveConfig,
   type ComputerLiveFrame,
   type ComputerLiveStream,
@@ -71,6 +74,8 @@ interface Ctx {
   computerProbeCache: Map<string, { at: number; doctor: ComputerDoctorView }>;
   settings: SettingsStore;
   states: Map<string, ConversationState>;
+  /** 桌面端注入的键鼠控制（Electron 主进程有 TCC 授权），本机 macOS 后端使用 */
+  computerInputControl?: ComputerInputControl;
   remoteRegistry(): import("../remote-registry.ts").RemoteRegistry;
   rebuildChangedRuntimes(): void;
   computerStatusView(botId?: string): Promise<ComputerStatusView>;
@@ -126,6 +131,14 @@ function backendForBot(ctx: Ctx, botId: string): ComputerBackend {
       connectionId: connectionId ?? "remote",
     });
   }
+  // 本机目录的 Bot 操作的就是本机桌面：Windows / macOS / Linux 都走对应本机后端，
+  // 不分平台地让右侧「远程桌面」面板显示本机画面；只有 SSH 远端工作区才连远端桌面。
+  if (process.platform === "darwin") {
+    return createMacLocalBackend({
+      inputInjector: ctx.computerInputControl?.invoke.bind(ctx.computerInputControl),
+    });
+  }
+  if (process.platform === "linux") return createLinuxLocalBackend();
   return getComputerBackend();
 }
 
@@ -330,7 +343,13 @@ export const computerApi = {
       platform: doctor.platform,
       target: doctor.target ?? "local",
       targetLabel:
-        doctor.target === "remote" ? "远端 Linux 桌面" : "本机 Windows 桌面",
+        doctor.target === "remote"
+          ? "远端 Linux 桌面"
+          : doctor.platform === "darwin"
+            ? "本机 macOS 桌面"
+            : doctor.platform === "linux"
+              ? "本机 Linux 桌面"
+              : "本机 Windows 桌面",
       mode: this.computerSettings.mode,
       stopped,
       ...(doctor.sessionLocked !== undefined ? { sessionLocked: doctor.sessionLocked } : {}),

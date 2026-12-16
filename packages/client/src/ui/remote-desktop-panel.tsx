@@ -1353,7 +1353,7 @@ export function RemoteDesktopPanel({ botId }: { botId: string }): React.JSX.Elem
             </div>
           </div>
           <p className="mt-3 text-[12px] leading-5 text-zinc-500">
-            本机需要 Windows 桌面；远端工作区需要已登录的 GNOME Wayland / X11 会话、
+            本机工作区需要 Windows / macOS / Linux 桌面；远端工作区需要已登录的 GNOME Wayland / X11 会话、
             <code className="mx-1 rounded bg-black/[0.05] px-1">gnome-screenshot</code>
             与 Python Pillow。启用前请到「全局设置 → 电脑操作」打开运行模式。
           </p>

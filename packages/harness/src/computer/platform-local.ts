@@ -17,6 +17,8 @@ import {
 } from "./backend.ts";
 import { LINUX_HELPER_PY } from "./linux-helper.ts";
 import { SHOT_CACHE_SWIFT } from "./shot-cache-script.ts";
+import { MAC_LIVE_SWIFT } from "./mac-live-script.ts";
+import { createLiveProcessStream } from "./live-stream.ts";
 import {
   USER_INPUT_TAG,
   createLinuxInputMonitor,
@@ -376,6 +378,24 @@ function macJxa(action: ComputerAction): string | null {
   }
 }
 
+/** 准备 macOS 实时桌面 helper：源码变更或二进制缺失/过期时用 swiftc 重新编译。 */
+function ensureMacLiveBinary(stateDir: string): string {
+  const bin = join(stateDir, "hl-mac-live");
+  const srcPath = join(stateDir, "hl-mac-live.swift");
+  mkdirSync(stateDir, { recursive: true });
+  if (!existsSync(srcPath) || readFileSync(srcPath, "utf8") !== MAC_LIVE_SWIFT) {
+    writeFileSync(srcPath, MAC_LIVE_SWIFT, "utf8");
+  }
+  if (!existsSync(bin) || statSync(srcPath).mtimeMs > statSync(bin).mtimeMs) {
+    const compiled = spawnSync("swiftc", ["-O", srcPath, "-o", bin], { encoding: "utf8", timeout: 120_000 });
+    if (compiled.error || compiled.status !== 0 || !existsSync(bin)) {
+      const detail = (compiled.stderr || compiled.error?.message || "").trim().slice(0, 400);
+      throw new ComputerError("COMPUTER_FAILED", "编译实时桌面采集器失败（需要 swiftc）" + (detail ? "：" + detail : ""));
+    }
+  }
+  return bin;
+}
+
 export function createMacLocalBackend(options: LocalBackendOptions = {}): ComputerBackend {
   const stateDir = options.stateDir ?? defaultComputerStateDir();
   const platform = options.platform ?? "darwin";
@@ -411,13 +431,14 @@ export function createMacLocalBackend(options: LocalBackendOptions = {}): Comput
           const cached = await readCachedShot(stateDir, action.outPath);
           if (cached.width > 0 && cached.height > 0) {
             writeShotMap(stateDir, { imageWidth: cached.width, imageHeight: cached.height, screenWidth: cached.screenWidth, screenHeight: cached.screenHeight });
-            shot = { ok: true, width: cached.width, height: cached.height, virtual_offset: [0, 0], scale: 1 };
+            shot = { ok: true, width: cached.width, height: cached.height, virtual_offset: [0, 0], scale: 1, screenWidth: cached.screenWidth, screenHeight: cached.screenHeight };
           }
         } catch {
           // 回退到兼容路径
         }
         if (!shot) {
-          await runCommand("screencapture", ["-x", "-t", "png", action.outPath], { timeoutMs: 15000, signal: o?.signal });
+          const asJpeg = /\.jpe?g$/i.test(action.outPath);
+          await runCommand("screencapture", ["-x", "-t", asJpeg ? "jpg" : "png", action.outPath], { timeoutMs: 15000, signal: o?.signal });
           const meta = (await runCommand("sips", ["-g", "pixelWidth", "-g", "pixelHeight", action.outPath], { timeoutMs: 10000 })).stdout;
           let pixelWidth = Number(/pixelWidth:\s*(\d+)/.exec(meta)?.[1] ?? 0);
           let pixelHeight = Number(/pixelHeight:\s*(\d+)/.exec(meta)?.[1] ?? 0);
@@ -433,7 +454,7 @@ export function createMacLocalBackend(options: LocalBackendOptions = {}): Comput
           }
           const logical = logicalScreenSize(stateDir) ?? { width: pixelWidth, height: pixelHeight };
           writeShotMap(stateDir, { imageWidth: pixelWidth, imageHeight: pixelHeight, screenWidth: logical.width, screenHeight: logical.height });
-          shot = { ok: true, width: pixelWidth, height: pixelHeight, virtual_offset: [0, 0], scale: 1 };
+          shot = { ok: true, width: pixelWidth, height: pixelHeight, virtual_offset: [0, 0], scale: 1, screenWidth: logical.width, screenHeight: logical.height };
         }
         // 附带当前前台应用名：模型只用 computer_batch 时也能知道画面属于哪个 App（是否真的切过去了）
         let foreground: Record<string, unknown> | undefined;
@@ -470,7 +491,35 @@ export function createMacLocalBackend(options: LocalBackendOptions = {}): Comput
         return await jxa("var a=Application(\"System Events\");var p=a.processes.whose({frontmost:true})();JSON.stringify({ok:true,foreground:{handle:0,title:p.length?p[0].name():\"\"}});", o?.signal);
       }
       if (action.kind === "listWindows") return await jxa("var a=Application(\"System Events\");var out=[];a.processes().forEach(function(p){try{p.windows().forEach(function(w,i){out.push({handle:i+1,process:p.name(),title:w.name(),focused:p.frontmost()&&i===0});});}catch(e){}});JSON.stringify({ok:true,windows:out});", o?.signal);
-      if (action.kind === "probe") return await jxa("var a=Application(\"System Events\");JSON.stringify({ok:true,powershell:\"\",edition:\"macOS\",uia:true,capture:true,input:true,foreground:{handle:0,title:a.processes.whose({frontmost:true})().length?a.processes.whose({frontmost:true})()[0].name():\"\"}});", o?.signal);
+      if (action.kind === "probe") {
+        const foreground = await (async (): Promise<string> => {
+          if (options.inputInjector) {
+            try {
+              const fg = await options.inputInjector({ kind: "foreground" } as ComputerAction);
+              const title = (fg?.foreground as { title?: unknown } | undefined)?.title;
+              if (typeof title === "string") return title;
+            } catch { /* 回退 JXA */ }
+          }
+          try {
+            const res = await executeOne({ kind: "foreground" } as ComputerAction, o);
+            const title = (res.foreground as { title?: unknown } | undefined)?.title;
+            if (typeof title === "string") return title;
+          } catch { /* 忽略 */ }
+          return "";
+        })();
+        return {
+          ok: true,
+          powershell: "",
+          edition: "macOS",
+          os: "macOS",
+          uia: true,
+          capture: true,
+          input: true,
+          tempWritable: true,
+          tempDir: stateDir,
+          foreground: { handle: 0, title: foreground },
+        };
+      }
       if (action.kind === "snapshot") return { ok: true, observation: { window: { title: "macOS 控件树（v1 仅列出窗口）" } }, elements: [], truncated: true };
       // 键鼠动作优先交给宿主注入器（有 TCC 授权的 Electron 主进程代理）；失败/未处理再走兼容路径。
       if (options.inputInjector && injectable(action.kind)) {
@@ -522,7 +571,11 @@ export function createMacLocalBackend(options: LocalBackendOptions = {}): Comput
     async runPs() { throw new ComputerError("COMPUTER_UNSUPPORTED", "macOS 本机后端请使用 execute 动作接口"); },
     execute: executeOne,
     executeBatch,
-    openLiveStream: noLive,
+    async openLiveStream(liveConfig, handlers) {
+      const bin = ensureMacLiveBinary(stateDir);
+      const encoded = Buffer.from(JSON.stringify({ scale: liveConfig.scale, fps: liveConfig.fps, quality: liveConfig.quality }), "utf8").toString("base64");
+      return createLiveProcessStream({ command: bin, args: [encoded], config: liveConfig, handlers });
+    },
     ensureGuard: async () => false,
     stopGuard: async (opts) => await stopGuardLocal(stateDir, opts),
     userInterrupt: inputMonitor ? async () => await inputMonitor.userInterrupt() : undefined,

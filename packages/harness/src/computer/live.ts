@@ -22,22 +22,32 @@ export async function captureComputerFrame(options: {
   await mkdir(dir, { recursive: true });
   const file = path.join(dir, `frame-${randomUUID()}.${extension}`);
   try {
-    const result = await backend.runPs(
-      "capture.ps1",
-      { outPath: file, scale },
-      { timeoutMs: options.timeoutMs ?? 20_000, signal: options.signal },
-    );
+    // macOS 本机后端走平台无关的动作接口（没有 PowerShell capture.ps1）；
+    // 其他后端保持原有 runPs 路径。
+    const result =
+      backend.platform === "darwin" && typeof backend.execute === "function"
+        ? await backend.execute(
+            { kind: "screenshot", outPath: file, scale },
+            { timeoutMs: options.timeoutMs ?? 20_000, signal: options.signal },
+          )
+        : await backend.runPs(
+            "capture.ps1",
+            { outPath: file, scale },
+            { timeoutMs: options.timeoutMs ?? 20_000, signal: options.signal },
+          );
     const data = await readFile(file);
     const offset = Array.isArray(result.virtual_offset)
       ? (result.virtual_offset as unknown[]).map((value) => Number(value) || 0)
       : [0, 0];
+    const screenWidth = Number(result.screenWidth) || 0;
+    const metaScale = screenWidth > 0 ? (Number(result.width) || 0) / screenWidth : Number(result.scale) || scale;
     return {
       data,
       meta: {
         width: Math.max(0, Number(result.width) || 0),
         height: Math.max(0, Number(result.height) || 0),
         virtualOffset: [offset[0] ?? 0, offset[1] ?? 0],
-        scale: Number(result.scale) || scale,
+        scale: metaScale,
         mime: format === "jpeg" ? "image/jpeg" : "image/png",
         bytes: data.length,
         capturedAt: new Date().toISOString(),

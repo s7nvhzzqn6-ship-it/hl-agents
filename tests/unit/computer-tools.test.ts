@@ -993,6 +993,22 @@ test("macOS executeBatch 截图自动创建目录并把图片内联回传", asyn
   }
 });
 
+test("macOS 本机后端自检报告采集/输入可用（本机远程桌面可连接）", async () => {
+  const stateDir = await mkdtemp(path.join(os.tmpdir(), "hl-mac-probe-"));
+  const backend = createMacLocalBackend({
+    stateDir,
+    runCommand: async () => ({ code: 0, stdout: JSON.stringify({ ok: true }) + "\n", stderr: "" }),
+    inputInjector: async () => ({ ok: true, foreground: { handle: 0, title: "Finder" } }),
+  });
+  const doctor = await probeComputer({ backend, lightweight: true });
+  assert.equal(doctor.platform, "darwin");
+  assert.equal(doctor.target, "local");
+  assert.equal(doctor.capture, true);
+  assert.equal(doctor.input, true);
+  assert.equal(typeof backend.openLiveStream, "function");
+  await rm(stateDir, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
+});
+
 test("macOS 把截图图片像素坐标映射回屏幕逻辑点", async () => {
   const stateDir = await mkdtemp(path.join(os.tmpdir(), "hl-mac-map-"));
   const seen: Array<{ kind: string; coordinate?: [number, number] }> = [];
