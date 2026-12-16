@@ -7,11 +7,22 @@ import { spawn } from "node:child_process";
 // 在测试轮询窗口内完成，导致长耗时 e2e 偶发失败（flaky）。实测并发 2 明显更稳。
 // 需要更快可显式调高：HL_TEST_CONCURRENCY=8 pnpm test；单线程：pnpm test:serial。
 const DEFAULT_MAX_CONCURRENCY = 2;
+const rawArgs = process.argv.slice(2);
+// --serial 与 --concurrency=N 是纯 Node flag，避免依赖 shell 环境变量语法
+// （Windows 的 cmd.exe 不认识 `VAR=value cmd`），供 package.json 的 test:serial 使用。
+const serialFlag = rawArgs.indexOf("--serial");
+const concurrencyFlag = rawArgs.find((arg) => arg.startsWith("--concurrency="));
+const flagConcurrency = concurrencyFlag?.slice("--concurrency=".length);
 const concurrency =
-  process.env.HL_TEST_CONCURRENCY ??
-  String(Math.max(1, Math.min(DEFAULT_MAX_CONCURRENCY, availableParallelism() - 1)));
+  serialFlag >= 0 || flagConcurrency === "1"
+    ? "1"
+    : flagConcurrency ??
+      process.env.HL_TEST_CONCURRENCY ??
+      String(Math.max(1, Math.min(DEFAULT_MAX_CONCURRENCY, availableParallelism() - 1)));
 
-const userArgs = process.argv.slice(2);
+const userArgs = rawArgs.filter(
+  (arg) => arg !== "--serial" && !arg.startsWith("--concurrency="),
+);
 
 function buildArgs(namePattern) {
   const args = [

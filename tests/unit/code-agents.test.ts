@@ -235,6 +235,9 @@ test("code agents: 取消任务时回传残留改动", async () => {
     const startedPromise = new Promise<void>((resolve) => {
       started = resolve;
     });
+    // 真实 ACP 的 cancel() 会结束挂起的 prompt；mock 必须模拟这个因果链，
+    // 否则 code_task 会一直等到 idle 超时（180s），测试虽通过但慢得离谱。
+    let finishPrompt: (value: { stopReason: string; text: string }) => void = () => undefined;
     const tools = createCodeAgentTools({
       botId: "dev",
       workspace,
@@ -246,17 +249,24 @@ test("code agents: 取消任务时回传残留改动", async () => {
         prompt: async () => {
           await writeFile(path.join(workspace, "half.txt"), "half\n", "utf8");
           started();
-          return new Promise(() => undefined);
+          return new Promise((resolve) => {
+            finishPrompt = resolve;
+          });
         },
-        cancel: async () => undefined,
+        cancel: async () => {
+          finishPrompt({ stopReason: "cancelled", text: "" });
+        },
         close: () => undefined,
       }),
     });
     const ctx = context(workspace);
     const running = toolNamed(tools, "code_task").run({ goal: "写", acceptance: "有文件" }, ctx);
     await startedPromise;
+    const cancelStarted = Date.now();
     const canceled = await toolNamed(tools, "code_cancel").run({}, ctx);
     await running.catch(() => undefined);
+    // 取消应立即返回，不能退化成等待 idle/total 超时
+    assert.ok(Date.now() - cancelStarted < 5000, "code_cancel 应立即返回，不应等待超时");
     assert.equal(canceled.ok, true);
     assert.deepEqual(canceled.meta?.filesChanged, ["half.txt"]);
     assert.match(canceled.content, /终止前已产生的文件改动/);

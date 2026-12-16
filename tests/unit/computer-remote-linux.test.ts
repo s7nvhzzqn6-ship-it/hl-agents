@@ -213,6 +213,31 @@ function fakeRemote(): FakeRemote {
             }
             return reply({ ok: false, error: `unexpected payload ${scriptName}` });
           }
+          case "batch": {
+            const items = JSON.parse(Buffer.from(args[0] ?? "", "base64").toString("utf8")) as Array<{
+              script: string;
+              payload: string;
+            }>;
+            const results = items.map((item) => {
+              const p = JSON.parse(Buffer.from(item.payload, "base64").toString("utf8")) as Record<
+                string,
+                unknown
+              >;
+              if (item.script === "capture.ps1" && p.inlineBase64 === true) {
+                return {
+                  ok: true,
+                  width: 100,
+                  height: 50,
+                  virtual_offset: [0, 0],
+                  scale: Number(p.scale ?? 1),
+                  imageBase64: PNG_1X1.toString("base64"),
+                  imageMime: "image/png",
+                };
+              }
+              return { ok: true, ...(p.action === "click" ? { cursor: p.coordinate } : {}) };
+            });
+            return reply({ ok: true, batch: true, results });
+          }
           default:
             return reply({ ok: false, error: `unexpected subcommand ${subcommand}` });
         }
@@ -355,6 +380,31 @@ test("remote linux: 键鼠、控件树与门禁动作走 helper 协议", async (
       assert.match(String(doctor.content), /桌面会话：byzoro（wayland）/);
       assert.match(String(doctor.content), /未锁屏/);
       assert.match(String(doctor.content), /uinput 键鼠注入：可用/);
+    } finally {
+      await rm(stateDir, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
+    }
+  });
+});
+
+test("remote linux: computer_batch 单次 SSH 执行多动作并内联回传最后一帧", async () => {
+  await withWorkspace(async (workspace) => {
+    const remote = fakeRemote();
+    const stateDir = await mkdtemp(path.join(os.tmpdir(), "hl-remote-state-"));
+    try {
+      const { byName } = buildRemoteTools(remote, stateDir);
+      const result = await byName.computer_batch!.run(
+        { commands: ["screenshot", "click 412 88", "screenshot", "done"] },
+        context(workspace),
+      );
+      assert.equal(result.ok, true);
+      const batchCalls = remote.calls.filter((call) => call.subcommand === "batch");
+      assert.equal(batchCalls.length, 1, "整批只走一次 SSH exec");
+      // 端到端只回最后一帧：helper 内联的 base64 由工具层构造成 data URL，不经 SFTP 落盘读取
+      assert.equal(result.images?.length, 1);
+      assert.equal(result.images?.[0]?.url, `data:image/png;base64,${PNG_1X1.toString("base64")}`);
+      assert.match(String(result.content), /批量完成（单次连接）/);
+      assert.equal(result.meta?.batch, true);
+      assert.equal(result.meta?.count, 3);
     } finally {
       await rm(stateDir, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
     }

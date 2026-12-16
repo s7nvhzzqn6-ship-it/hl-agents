@@ -435,8 +435,9 @@ export function createRemoteLinuxBackend(options: RemoteLinuxBackendOptions): Co
             // 写本地失败由工具层再截图兜底
           }
         }
-        const { imageBase64: _b64, imageMime: _mime, ...rest } = record;
-        out.push(rest);
+        // 保留 imageBase64/imageMime：工具层 computer_batch 靠这两个字段把最后一帧
+        // 直接构造成视觉输入（见 backend.ts 的 executeBatch 契约）。本地文件只是存档兜底。
+        out.push(record);
       }
       return out;
     },

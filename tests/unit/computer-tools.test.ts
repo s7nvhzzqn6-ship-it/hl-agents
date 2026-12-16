@@ -892,6 +892,44 @@ test("macOS 本机后端截图与点击走系统命令", async () => {
   assert.match(calls[2]?.args[3] ?? "", /CGEventCreateMouseEvent/);
 });
 
+test("macOS 本机后端键鼠输入映射到正确的 CoreGraphics 键码与滚动方向", async () => {
+  const calls: string[] = [];
+  const backend = createMacLocalBackend({
+    stateDir: await mkdtemp(path.join(os.tmpdir(), "hl-mac-local-input-")),
+    runCommand: async (_command, args) => {
+      calls.push(args[args.length - 1] ?? "");
+      return { code: 0, stdout: JSON.stringify({ ok: true }) + "\n", stderr: "" };
+    },
+  });
+  // w/t/y/z 必须映射到各自的 Apple 虚拟键码（13/17/16/6），此前 w/t/y 整体错位
+  await backend.execute!({ kind: "keypress", keys: ["cmd", "y"] });
+  assert.match(calls[0] ?? "", /var cs=\[55,16\]/);
+  await backend.execute!({ kind: "keypress", keys: ["z"] });
+  assert.match(calls[1] ?? "", /var cs=\[6\]/);
+  await backend.execute!({ kind: "keypress", keys: ["w", "t"] });
+  assert.match(calls[2] ?? "", /var cs=\[13,17\]/);
+  // 文本通过 Unicode 逐字符注入
+  await backend.execute!({ kind: "type", text: "Hi", sendEnter: false, typingIntervalMs: 0 });
+  assert.match(calls[3] ?? "", /CGEventKeyboardSetUnicodeString/);
+  assert.match(calls[3] ?? "", /var s="Hi"/);
+  // 垂直滚动的 delta 落在 wheel2：向上为负、向下为正
+  await backend.execute!({ kind: "scroll", coordinate: [5, 5], direction: "up", clicks: 2 });
+  assert.match(calls[4] ?? "", /CGEventCreateScrollWheelEvent[\s\S]*2,0,-240/);
+  await backend.execute!({ kind: "scroll", coordinate: [5, 5], direction: "down", clicks: 1 });
+  assert.match(calls[5] ?? "", /CGEventCreateScrollWheelEvent[\s\S]*2,0,120/);
+});
+
+test("macOS 本机后端对不支持的动作与未知键明确报错", async () => {
+  const backend = createMacLocalBackend({
+    stateDir: await mkdtemp(path.join(os.tmpdir(), "hl-mac-local-unsupported-")),
+    runCommand: async () => ({ code: 0, stdout: JSON.stringify({ ok: true }) + "\n", stderr: "" }),
+  });
+  await assert.rejects(
+    async () => await backend.execute!({ kind: "keypress", keys: ["fn"] }),
+    (e: unknown) => e instanceof ComputerError && e.code === "COMPUTER_UNSUPPORTED",
+  );
+});
+
 test("本机后端急停标记对所有后端一致", async () => {
   const dir = await mkdtemp(path.join(os.tmpdir(), "hl-local-stop-"));
   const backend = createLinuxLocalBackend({ stateDir: dir, runCommand: async () => ({ code: 0, stdout: "", stderr: "" }) });
