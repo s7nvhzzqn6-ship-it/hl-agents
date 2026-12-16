@@ -65,6 +65,8 @@ export {
   createLiveFrameDecoder,
   createRemoteLinuxBackend,
   createRemoteLinuxTransport,
+  createLinuxLocalBackend,
+  createMacLocalBackend,
   defaultComputerStateDir,
   encodeLiveFrameBinary,
   getComputerBackend,

@@ -6,6 +6,8 @@ import {
   createBrowserUiTools,
   createComputerTools,
   createRemoteLinuxBackend,
+  createLinuxLocalBackend,
+  createMacLocalBackend,
   createHarness,
   promptFingerprint,
   remoteFsFromResolver,
@@ -443,7 +445,11 @@ export function createRuntime(ctx: RuntimeCtx, options: RuntimeOptions): AgentRu
             resolve: resolveRemote ?? (async () => undefined),
             connectionId: workspaceConnectionId ?? "remote",
           })
-        : undefined;
+        : process.platform === "darwin"
+          ? createMacLocalBackend()
+          : process.platform === "linux"
+            ? createLinuxLocalBackend()
+            : undefined;
     const codeOnly = codeAgent?.codeOnly === true;
     // 全权委托模式：skills/MCP/连接器一律不注入，尽量把事情交给执行手。
     // read/write/edit/bash 不移除，只靠提示词引导编码任务优先派活。

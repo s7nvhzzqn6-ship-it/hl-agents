@@ -197,7 +197,8 @@ Bot 设置 → 基本的「自动弹出远程桌面」（`autoOpenRemoteDesktop`
 
 ## 已知限制
 
-- 本机后端仅 Windows（含 UIA 控件树、窗口移动 / 关闭）；macOS / Linux 宿主上的本机 Bot 暂不可用（远端 Linux 桌面需使用 SSH 远端工作区）。
+- 本机后端按平台选择：Windows 走 PowerShell/GDI/SendInput/UIA；macOS v1 走 `screencapture` + CoreGraphics JXA（截图、键鼠、窗口列表与基础自检，控件树仅列窗口，不支持实时流）；Linux 本机复用远端 Python helper 的 X11 路径（Wayland Portal 仍属实验性，未接实时流）。远端 Linux 桌面仍需 SSH 远端工作区。
+- macOS v1 需要屏幕录制与辅助功能权限；`computer_snapshot` 的控件树尚未完整实现，复杂界面退回截图坐标。本机实时桌面流目前仅 Windows 与 SSH 远端 Linux 支持。
 - 远端 Linux 后端依赖已登录的 GNOME Wayland / X11 桌面与上述外部工具（`gnome-screenshot`、Pillow、`xclip`、`pyatspi`、可写 `/dev/uinput`）；无图形会话、锁屏或缺少依赖时会返回明确错误。
 - 远端 Wayland 不支持全局停止热键与 `computer_move_window`；窗口激活 / 关闭依赖 AT-SPI 动作；`computer_snapshot` 不返回绝对坐标；`computer_browser` 仅支持本机 Windows loopback CDP。
 - 远端键盘与控件动作同样走常驻输入服务：定位与按键一次往返完成，相对移动一次写完小步事件；多屏 / 非整数缩放布局下坐标可能与像素略有偏差，操作后请截图核对。

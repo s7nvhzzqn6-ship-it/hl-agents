@@ -1423,7 +1423,7 @@ export async function probeComputer(
       error:
         backend.target === "remote"
           ? `远端电脑操作不可用（${backend.platform}）`
-          : `本机电脑操作仅支持 Windows（当前平台 ${backend.platform}）；远端 Linux 桌面需将 Bot 工作区设为 SSH 远端连接`,
+          : `本机电脑操作当前平台不支持（${backend.platform}）；本机支持 Windows / macOS / Linux，远端 Linux 桌面需将 Bot 工作区设为 SSH 远端连接`,
     };
   }
   try {

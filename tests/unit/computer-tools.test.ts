@@ -8,6 +8,8 @@ import {
   ComputerError,
   parseComputerActionLine,
   resolveComputerVisualMode,
+  createLinuxLocalBackend,
+  createMacLocalBackend,
   createComputerBackend,
   createComputerTools,
   computerToolSummaries,
@@ -639,7 +641,7 @@ test("computer_doctor / computer_browser / 平台不支持", async () => {
   const linuxBackend = createComputerBackend({ platform: "linux" });
   const linuxView = await probeComputer({ backend: linuxBackend, config: { mode: "auto" } });
   assert.equal(linuxView.supported, false);
-  assert.match(linuxView.error ?? "", /仅支持 Windows/);
+  assert.match(linuxView.error ?? "", /当前平台不支持/);
 
   const linuxTools = createComputerTools({
     botId: "bot-1",
@@ -710,4 +712,49 @@ test("computer: DeepSeek 回退离散截图，显式视频流模型优先连续�
     resolveComputerVisualMode({ providerId: "ollama", model: "llama", supportsImages: false }),
     "text-only",
   );
+});
+
+test("本机 Linux 后端通过本地 helper 执行动作", async () => {
+  const calls: Array<{ command: string; args: string[] }> = [];
+  const backend = createLinuxLocalBackend({
+    stateDir: await mkdtemp(path.join(os.tmpdir(), "hl-linux-local-")),
+    runCommand: async (command, args) => {
+      calls.push({ command, args });
+      return { code: 0, stdout: JSON.stringify({ ok: true, cursor: [7, 9] }) + "\n", stderr: "" };
+    },
+  });
+  const result = await backend.execute!({ kind: "cursor" });
+  assert.equal(result.ok, true);
+  assert.deepEqual(result.cursor, [7, 9]);
+  assert.equal(calls[0]?.command, "python3");
+  assert.deepEqual(calls[0]?.args.slice(1, 3), ["run", "input.ps1"]);
+});
+
+test("macOS 本机后端截图与点击走系统命令", async () => {
+  const calls: Array<{ command: string; args: string[] }> = [];
+  const backend = createMacLocalBackend({
+    stateDir: await mkdtemp(path.join(os.tmpdir(), "hl-mac-local-")),
+    runCommand: async (command, args) => {
+      calls.push({ command, args });
+      if (command === "sips") return { code: 0, stdout: "pixelWidth: 1200\npixelHeight: 800\n", stderr: "" };
+      return { code: 0, stdout: JSON.stringify({ ok: true }) + "\n", stderr: "" };
+    },
+  });
+  const shot = await backend.execute!({ kind: "screenshot", outPath: "/tmp/shot.png", scale: 1 });
+  assert.deepEqual([shot.width, shot.height], [1200, 800]);
+  const click = await backend.execute!({ kind: "click", coordinate: [12, 34], action2: "click" });
+  assert.equal(click.ok, true);
+  assert.deepEqual(calls.map((c) => c.command), ["screencapture", "sips", "osascript"]);
+  assert.match(calls[2]?.args[3] ?? "", /CGEventCreateMouseEvent/);
+});
+
+test("本机后端急停标记对所有后端一致", async () => {
+  const dir = await mkdtemp(path.join(os.tmpdir(), "hl-local-stop-"));
+  const backend = createLinuxLocalBackend({ stateDir: dir, runCommand: async () => ({ code: 0, stdout: "", stderr: "" }) });
+  assert.equal(await backend.isStopped(), false);
+  await backend.requestStop("hotkey");
+  assert.equal(await backend.isStopped(), true);
+  assert.equal(await backend.stopReason(), "hotkey");
+  await backend.clearStop();
+  assert.equal(await backend.isStopped(), false);
 });

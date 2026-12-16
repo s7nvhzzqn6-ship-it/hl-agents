@@ -45,6 +45,13 @@ export {
   type RemoteLinuxTransport,
 } from "./remote-linux.ts";
 export { LINUX_HELPER_PY } from "./linux-helper.ts";
+export {
+  createLinuxLocalBackend,
+  createMacLocalBackend,
+  type LocalBackendOptions,
+  type LocalCommandResult,
+  type LocalCommandRunner,
+} from "./platform-local.ts";
 export { captureComputerFrame, computerInputPayload } from "./live.ts";
 export {
   createLiveCommandMapper,
