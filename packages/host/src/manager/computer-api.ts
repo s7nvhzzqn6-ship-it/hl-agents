@@ -90,7 +90,7 @@ interface Ctx {
   ): Promise<ComputerLiveSessionHandle>;
 }
 
-const COMPUTER_MODES: ComputerUseMode[] = ["disabled", "readonly", "dry-run", "guide", "manual", "auto"];
+const COMPUTER_MODES: ComputerUseMode[] = ["disabled", "readonly", "dry-run", "guide", "background", "manual", "auto"];
 /** 手动接管会话有效期；期间用户可转发输入，到期后需要重新开启接管。 */
 const TAKEOVER_TTL_MS = 15 * 60_000;
 /**
@@ -600,7 +600,7 @@ export const computerApi = {
   /** 模型通过 computer_set_mode 修改运行模式：写回全局设置并重建受影响的运行时 */
   async computerSetMode(this: Ctx, mode: ComputerUseMode): Promise<void> {
     if (!COMPUTER_MODES.includes(mode)) {
-      throw new HttpError(422, "INVALID_INPUT", "computer.mode must be disabled, readonly, manual or auto");
+      throw new HttpError(422, "INVALID_INPUT", "computer.mode must be disabled, readonly, dry-run, guide, background, manual or auto");
     }
     if (this.computerSettings.mode === mode) return;
     this.computerSettings = { ...this.computerSettings, mode };

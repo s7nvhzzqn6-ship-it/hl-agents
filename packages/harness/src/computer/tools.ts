@@ -82,12 +82,91 @@ const FRAME_GATE_TTL_MS = 60_000;
 /** 跨工具调用的按住状态；停止时统一释放，避免键卡住 */
 const heldInputs = new Set<string>();
 
+/** 危险上下文检测（模型外、确定性）：仅看动作参数文本，不看模型自述 */
+const CRITICAL_DANGER =
+  /支付|付款|转账|交易|银行卡|信用卡|密码|口令|验证码|身份证|私钥|secret|password|passphrase|payment|paypal|transfer|cvv|bank account/i;
+const SENSITIVE_DANGER =
+  /发送|提交|发布|删除|清空|下单|购买|订单|投递|send|submit|delete|remove|publish|order|confirm/i;
+const CONTROL_KEYS = new Set([
+  "ctrl", "control", "shift", "alt", "option", "cmd", "command", "meta", "enter", "return",
+  "tab", "esc", "escape", "space", "backspace", "delete", "home", "end", "up", "down",
+  "left", "right", "pageup", "pagedown", "capslock",
+]);
+
+export type DangerLevel = "none" | "sensitive" | "critical";
+export interface DangerAssessment {
+  level: DangerLevel;
+  reasons: string[];
+  key: string;
+}
+
+const dangerDenials = new Map<string, number>();
+const dangerApprovals = new Set<string>();
+/** 用户在 /computer 或 UI 里针对某个具体动作显式批准一次 */
+export function approveDangerKey(key: string): void {
+  if (key) dangerApprovals.add(key);
+}
+/** 硬停止后清掉危险动作的拒绝计数与一次性批准 */
+export function resetDangerState(): void {
+  dangerDenials.clear();
+  dangerApprovals.clear();
+}
+
+/** 危险上下文评估：支付/凭证为 critical，发送/提交/删除为 sensitive */
+export function assessDanger(toolName: string, input: Record<string, unknown>): DangerAssessment {
+  const key = createHash("sha1")
+    .update(toolName + ":" + JSON.stringify(input ?? {}))
+    .digest("hex")
+    .slice(0, 12);
+  const none: DangerAssessment = { level: "none", reasons: [], key };
+  const pieces: string[] = [];
+  for (const field of ["text", "value", "target", "keys", "key"]) {
+    const value = input[field];
+    if (typeof value === "string") pieces.push(value);
+    else if (Array.isArray(value)) pieces.push(value.map(String).join("+"));
+  }
+  const text = pieces.join(" ").slice(0, 4000);
+  // 组合键里 Ctrl+Enter / Cmd+Enter 等同于提交
+  const keys = Array.isArray(input.keys) ? input.keys.map(String).join("+").toLowerCase() : "";
+  if (keys.includes("enter") && (keys.includes("ctrl") || keys.includes("cmd") || keys.includes("command"))) {
+    return { level: "sensitive", reasons: ["提交快捷键 " + keys], key };
+  }
+  if (!text) return none;
+  if (CRITICAL_DANGER.test(text)) {
+    return { level: "critical", reasons: ["文本命中支付/凭证类敏感上下文"], key };
+  }
+  if (SENSITIVE_DANGER.test(text)) {
+    return { level: "sensitive", reasons: ["文本命中发送/提交/删除类上下文"], key };
+  }
+  return none;
+}
+
+/** 后台模式：只允许不移动指针、不抢前台的控件动作 */
+const BACKGROUND_BLOCKED_TOOLS = new Set([
+  "computer_click", "computer_type", "computer_keypress", "computer_scroll",
+  "computer_drag", "computer_move_mouse", "computer_hold", "computer_release",
+]);
+const BACKGROUND_CONTROL_TOOLS = new Set([
+  "computer_invoke", "computer_set_value", "computer_focus",
+]);
+const NORMALIZED_COORD_FIELDS = [
+  "coordinate", "from", "to", "start_coordinate", "end_coordinate",
+];
+
+
 export interface ComputerToolsOptions {
   botId: string;
   /** 实时读取全局电脑操作设置；每次门禁与调用都会重新读取 */
   getConfig: () => ComputerUseSettingsView | Partial<ComputerUseSettingsView>;
   /** 该 Bot 是否已通过 /computer 批准（manual 模式使用） */
   isApproved: () => boolean;
+  /** 动作级显式批准；未提供时以 manual 模式 + /computer 批准作为显式批准 */
+  isDangerApproved?: (request: {
+    tool: string;
+    input: Record<string, unknown>;
+    level: DangerLevel;
+    reasons: string[];
+  }) => Promise<boolean> | boolean;
   /** computer_set_mode 写回全局设置；未提供时该工具拒绝执行 */
   setMode?: (mode: ComputerUseMode) => Promise<void>;
   /** 测试注入；缺省使用宿主共享后端 */
@@ -124,16 +203,28 @@ export function parseComputerActionLine(
   line: string,
 ): { name: string; input: Record<string, unknown> } | null {
   const raw = line.trim();
-  if (!raw || raw.startsWith("#") || raw === "done") return null;
-  const match = /^([a-z_]+)\s*([\s\S]*)$/.exec(raw);
+  if (!raw || raw.length > 4000 || raw.startsWith("#") || raw === "done") return null;
+  const match = /^([a-z_]+)(?:\s+([\s\S]*))?$/.exec(raw);
   if (!match) return null;
   const command = match[1] as string;
-  const rest = match[2]?.trim() ?? "";
-  const pair = rest.split(/\s+/).map(Number);
-  const point = (): [number, number] | null =>
-    pair.length >= 2 && pair.slice(0, 2).every(Number.isFinite)
-      ? [pair[0] as number, pair[1] as number]
-      : null;
+  const rest = (match[2] ?? "").trim();
+  // 数字前的 @ 表示 0..1000 归一化坐标；文本里的 @（邮箱等）不会触发
+  const normalized = /@\s*-?\d/.test(rest);
+  const cleaned = normalized ? rest.replace(/@/g, "") : rest;
+  const tokens = cleaned ? cleaned.split(/\s+/) : [];
+  const numbers = (count: number): number[] | null => {
+    if (tokens.length !== count) return null;
+    const values = tokens.map((token) => Number(token));
+    if (values.some((value) => !Number.isFinite(value))) return null;
+    if (normalized && values.some((value) => value < 0 || value > 1000)) return null;
+    return values;
+  };
+  const coordInput = (values: number[]): Record<string, unknown> =>
+    normalized ? { normalized: true } : {};
+  const point = (): [number, number] | null => {
+    const values = numbers(2);
+    return values ? [values[0] as number, values[1] as number] : null;
+  };
   const element = (text: string): { target: string; rest: string } | null => {
     const m = /^#(\d+)(?:\s+([\s\S]*))?$/.exec(text.trim());
     return m ? { target: `i=${m[1]}`, rest: (m[2] ?? "").trim() } : null;
@@ -148,28 +239,37 @@ export function parseComputerActionLine(
         name: "computer_click",
         input: {
           coordinate,
+          ...coordInput(coordinate),
           ...(command === "click" ? {} : { action: command }),
         },
       };
     }
     case "move": {
       const coordinate = point();
-      return coordinate ? { name: "computer_move_mouse", input: { coordinate } } : null;
+      return coordinate
+        ? { name: "computer_move_mouse", input: { coordinate, ...coordInput(coordinate) } }
+        : null;
     }
     case "type": {
       const el = element(rest);
       if (el) {
-        return el.rest
-          ? { name: "computer_set_value", input: { target: el.target, value: unquote(el.rest) } }
+        const value = unquote(el.rest);
+        return value && value.length <= 2000
+          ? { name: "computer_set_value", input: { target: el.target, value } }
           : null;
       }
-      return rest ? { name: "computer_type", input: { text: unquote(rest) } } : null;
+      const text = unquote(rest);
+      return text && text.length <= 2000 ? { name: "computer_type", input: { text } } : null;
     }
     case "press": {
       const el = element(rest);
       if (el) return { name: "computer_invoke", input: { target: el.target } };
-      const keys = rest.split(/\+/).map((key) => key.trim()).filter(Boolean);
-      return keys.length ? { name: "computer_keypress", input: { keys } } : null;
+      const keys = rest.split(/\+/).map((key) => key.trim().toLowerCase()).filter(Boolean);
+      if (!keys.length || keys.length > 4) return null;
+      if (!keys.every((key) => /^[a-z0-9]$/.test(key) || /^f\d{1,2}$/.test(key) || CONTROL_KEYS.has(key))) {
+        return null;
+      }
+      return { name: "computer_keypress", input: { keys } };
     }
     case "focus": {
       const el = element(rest);
@@ -182,42 +282,55 @@ export function parseComputerActionLine(
       const key = rest.toLowerCase();
       if (key === "mouse" || key.startsWith("mouse ")) {
         const button = key === "mouse" ? "left" : key.slice(6).trim();
+        if (!["left", "right", "middle"].includes(button)) return null;
         return { name: tool, input: { key: `mouse:${button}` } };
       }
+      if (!CONTROL_KEYS.has(key) && !/^[a-z0-9]$/.test(key)) return null;
       return { name: tool, input: { key } };
     }
     case "drag": {
-      const nums = rest.split(/\s+/).map(Number);
-      if (nums.length < 4 || nums.slice(0, 4).some((n) => !Number.isFinite(n))) return null;
+      const nums = numbers(4);
+      if (!nums) return null;
+      const start: [number, number] = [nums[0] as number, nums[1] as number];
+      const end: [number, number] = [nums[2] as number, nums[3] as number];
       return {
         name: "computer_drag",
-        input: { start_coordinate: [nums[0], nums[1]], end_coordinate: [nums[2], nums[3]] },
+        input: { start_coordinate: start, end_coordinate: end, ...coordInput(nums) },
       };
     }
     case "scroll": {
-      const parts = rest.split(/\s+/);
-      const x = Number(parts[0]);
-      const y = Number(parts[1]);
+      if (tokens.length < 2 || tokens.length > 4) return null;
+      const x = Number(tokens[0]);
+      const y = Number(tokens[1]);
       if (!Number.isFinite(x) || !Number.isFinite(y)) return null;
-      const rawDirection = (parts[2] ?? "down").toLowerCase();
+      if (normalized && (x < 0 || x > 1000 || y < 0 || y > 1000)) return null;
+      const rawDirection = (tokens[2] ?? "down").toLowerCase();
       let direction = "down";
       if (["up", "down", "left", "right"].includes(rawDirection)) {
         direction = rawDirection;
       } else if (Number.isFinite(Number(rawDirection))) {
         const value = Number(rawDirection);
         direction = value < 0 ? "up" : value > 0 ? "down" : "right";
+      } else {
+        return null;
       }
-      const clicksRaw = Number(parts[3]);
-      const clicks = Number.isFinite(clicksRaw) ? Math.max(1, Math.trunc(clicksRaw)) : 1;
-      return { name: "computer_scroll", input: { coordinate: [x, y], direction, clicks } };
+      const clicksRaw = tokens[3] === undefined ? 1 : Number(tokens[3]);
+      if (!Number.isFinite(clicksRaw) || clicksRaw < 1 || clicksRaw > 20) return null;
+      return {
+        name: "computer_scroll",
+        input: { coordinate: [x, y], direction, clicks: Math.trunc(clicksRaw), ...coordInput([x, y]) },
+      };
     }
     case "screenshot":
-      return { name: "computer_screenshot", input: {} };
+      return rest ? null : { name: "computer_screenshot", input: {} };
     case "snapshot":
-      return { name: "computer_snapshot", input: {} };
+      return rest ? null : { name: "computer_snapshot", input: {} };
     case "wait": {
-      const ms = Number(rest);
-      return Number.isFinite(ms) ? { name: "computer_wait", input: { ms } } : null;
+      if (tokens.length !== 1) return null;
+      const ms = Number(tokens[0]);
+      return Number.isFinite(ms) && ms >= 1 && ms <= 600000
+        ? { name: "computer_wait", input: { ms } }
+        : null;
     }
     default:
       return null;
@@ -331,6 +444,8 @@ export function createComputerTools(options: ComputerToolsOptions): Tool[] {
     ...DEFAULT_COMPUTER_SETTINGS,
     ...options.getConfig(),
   });
+  /** 最近一次截图的画面尺寸，供归一化坐标换算 */
+  const lastFrameSize = new Map<string, { width: number; height: number }>();
 
   const stoppedError = async (): Promise<ComputerError> => {
     const reason = await backend.stopReason();
@@ -409,8 +524,77 @@ export function createComputerTools(options: ComputerToolsOptions): Tool[] {
     idempotent: spec.readonly === true,
     async run(raw: unknown, ctx: ToolContext): Promise<ToolResult> {
       try {
-        const input = asObject(raw ?? {});
-        return await spec.run(input, ctx);
+        let input = asObject(raw ?? {});
+        const cfg = resolveConfig();
+        if (cfg.mode === "background") {
+          if (BACKGROUND_BLOCKED_TOOLS.has(spec.name)) {
+            throw new ComputerError(
+              "COMPUTER_BACKGROUND_BLOCKED",
+              `后台注入模式不支持 ${spec.name}（会移动指针或抢焦点）；请改用 computer_snapshot + computer_invoke / computer_set_value`,
+            );
+          }
+          if (BACKGROUND_CONTROL_TOOLS.has(spec.name)) {
+            input = { ...input, require_foreground: false };
+          }
+        }
+        if (input.normalized === true) {
+          const frame = lastFrameSize.get(options.botId);
+          if (!frame) {
+            throw new ComputerError(
+              "COMPUTER_INVALID_ARGS",
+              "归一化坐标需要先调用 computer_screenshot 获取画面尺寸",
+            );
+          }
+          const converted = { ...input };
+          delete converted.normalized;
+          for (const field of NORMALIZED_COORD_FIELDS) {
+            const value = converted[field];
+            if (Array.isArray(value) && value.length === 2 && value.every(Number.isFinite)) {
+              converted[field] = [
+                Math.round((Number(value[0]) * frame.width) / 1000),
+                Math.round((Number(value[1]) * frame.height) / 1000),
+              ];
+            }
+          }
+          input = converted;
+        }
+        if (!spec.readonly && cfg.mode !== "dry-run" && cfg.mode !== "guide" && cfg.mode !== "readonly") {
+          const assessment = assessDanger(spec.name, input);
+          if (assessment.level !== "none") {
+            if (!dangerApprovals.delete(assessment.key)) {
+              const denied = dangerDenials.get(assessment.key) ?? 0;
+              if (denied >= 2) {
+                throw new ComputerError(
+                  "COMPUTER_DANGER_BLOCKED",
+                  `同一危险动作已被拒绝两次，停止重试：${assessment.reasons.join("；")}；需用户输入 /computer 或重启会话`,
+                );
+              }
+              const approved = options.isDangerApproved
+                ? await options.isDangerApproved({
+                    tool: spec.name,
+                    input,
+                    level: assessment.level,
+                    reasons: assessment.reasons,
+                  })
+                : cfg.mode === "manual" && options.isApproved();
+              if (!approved) {
+                dangerDenials.set(assessment.key, denied + 1);
+                throw new ComputerError(
+                  "COMPUTER_DANGER_APPROVAL_REQUIRED",
+                  `${assessment.level === "critical" ? "高危" : "敏感"}动作需显式批准：${assessment.reasons.join("；")}。批准键 ${assessment.key}；请切换到手动模式输入 /computer 批准后重试（同一动作最多重试一次）。`,
+                );
+              }
+            }
+          }
+        }
+        if (spec.name === "computer_stop" && input.hard === true) resetDangerState();
+        const result = await spec.run(input, ctx);
+        if (spec.name === "computer_screenshot" && result.ok && result.meta) {
+          const width = Number(result.meta.width);
+          const height = Number(result.meta.height);
+          if (width > 0 && height > 0) lastFrameSize.set(options.botId, { width, height });
+        }
+        return result;
       } catch (error) {
         return failure(error);
       }

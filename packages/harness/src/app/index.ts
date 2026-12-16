@@ -227,6 +227,7 @@ export function createHarness(options: HarnessOptions): Harness {
       ? parseComputerActionLine
       : undefined,
     userInterrupt: options.computerUse?.userInterrupt,
+    concurrentStreamActions: options.computerUse?.streamActions === true,
     temperature: options.config.temperature,
     maxTokens: options.config.maxOutputTokens,
     logger: options.logger,
@@ -336,7 +337,9 @@ export function buildSystemPromptSections(options: HarnessOptions): PromptSectio
             ? "当前为干跑模式：键鼠动作不会真正落地，工具会回报将执行的动作；先按此模式验证计划，再让用户切换到手动或自动模式。"
             : mode === "guide"
               ? "当前为引导模式：只读取屏幕与控件并在对话中指导用户逐步操作，不要尝试调用有副作用的 computer_* 工具。"
-              : "当前为自动模式：可直接调用全部 computer_* 工具。",
+              : mode === "background"
+                ? "当前为后台注入模式：只用 computer_snapshot 定位元素，再用 computer_invoke / computer_set_value / computer_focus 直接操作目标应用；不要移动指针或抢占前台，坐标点击与坐标输入会被拒绝。"
+                : "当前为自动模式：可直接调用全部 computer_* 工具。",
       remoteLinux
         ? "接管提示条会显示在远端桌面顶部，点击「停止」按钮或调用 computer_stop 可急停（Wayland 不支持通用全局热键）；急停后除 computer_doctor 外的调用都会被拒绝，需用户输入 /computer 恢复。"
         : `接管提示条会显示在屏幕顶部，用户可按 ${stopHotkey} 或点「停止」急停；急停后除 computer_doctor 外的调用都会被拒绝，需用户输入 /computer 恢复。`,
@@ -347,6 +350,7 @@ export function buildSystemPromptSections(options: HarnessOptions): PromptSectio
         "computer-stream",
         "## 流式电脑操作（逐行命令）",
         "当前为流式动作模式：把操作写成纯文本，每行一个命令；系统在该行结束时立刻执行，不必等整段回复生成完。不要用 JSON tool_call 表达这些动作。",
+        "动作在后台串行执行，你的文字说明会同时实时输出；可以继续边说边输出后续命令，但每步动作后仍要用 screenshot 验证。",
         "语法：click x y / right_click x y / double_click x y / move x y / drag x1 y1 x2 y2 / type 文本 / press ctrl+c / hold ctrl / release ctrl / hold mouse left / release mouse / scroll x y down 3 / screenshot / snapshot / wait 1000 / done；控件用 press #N / type #N 文本 / focus #N（#N 来自 computer_snapshot 的元素序号）。每轮最多立即执行 8 条动作。",
         "先 screenshot 看屏幕，再逐行输出动作；每次动作后用 screenshot 验证。只读检查可用 snapshot。",
         "用户也可以直接在对话里输入一条上述语法的命令，系统会在本地立即执行，不调用模型。",

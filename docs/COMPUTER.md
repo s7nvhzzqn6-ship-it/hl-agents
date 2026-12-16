@@ -19,6 +19,7 @@
 | `readonly` | 仅允许观测：截图、控件树、窗口列表、读光标、等待、自检、CDP 列表 |
 | `dry-run` | 只回报“将执行哪些动作”，不注入键鼠；用于验证计划 |
 | `guide` | 只读取画面/控件并在对话中指导用户，不执行任何副作用动作 |
+| `background` | 后台注入：用控件动作直接操作目标应用，不移动指针、不抢前台；坐标点击/输入会被拒绝 |
 | `manual`（推荐） | 有副作用的操作需要先在对话输入 `/computer` 批准当前 Bot；观测工具默认可用（可再开启「观测也需要批准」） |
 | `auto` | 模型可直接调用全部工具，无需逐会话批准；仍受急停热键与提示条保护 |
 
@@ -229,7 +230,9 @@ Bot 设置 → 基本的「自动弹出远程桌面」（`autoOpenRemoteDesktop`
 
 - OpenSky 风格的安全与打断：新增 `dry-run` / `guide` 模式；`hold KEY` / `release KEY` / `hold mouse left` 行命令会调用按住/松开工具，停止时统一释放，避免卡键；`AgentRuntime` 增加用户接管回调与 generation 计数，用户接管时在途流式动作被丢弃，旧轮结果不再写回。
 
-- 真实输入接管监听（对齐 OpenSky）：Agent 注入的键鼠事件带 `EVENT_TAG`（Windows `dwExtraInfo` / macOS `CGEventSourceUserData`）；Windows 用监听式低层键盘/鼠标 hook 观察真实用户输入，带 tag 的忽略，用户在 Agent 忙时按键/点击/滚轮或 250ms 内三次鼠标移动即打断，Esc 两次硬停。macOS 注入事件已打 tag，输入监听 tap 可按同一仲裁器接入；Linux 本机/远端目前仍以后端停止状态作为接管信号。
+- 动作级危险门（对齐 OpenSky）：除工具级模式门外，`define` 包装器对每条动作的参数做确定性检测——支付/密码/凭证为 `critical`，发送/提交/删除为 `sensitive`，`ctrl+enter` 视为提交。危险动作默认拦截并返回 `COMPUTER_DANGER_APPROVAL_REQUIRED` 与批准键；切到 `manual` 后输入 `/computer`、或宿主提供 `isDangerApproved` 回调即为显式批准（一次性）。同一动作被拒绝两次后返回 `COMPUTER_DANGER_BLOCKED`，不再重试；硬停止清空计数。
+- 归一化坐标与严格校验：行命令支持 `@` 前缀表示 0..1000 归一化坐标（如 `click @500 300`），工具层按最近一次 `computer_screenshot` 的画面尺寸换算成像素；未截图时拒绝执行。行命令的参数个数、数值范围、方向枚举与按键白名单都严格校验，非法行直接忽略。
+- 边说边执行：开启流式动作时 `AgentRuntime` 让动作在后台串行执行，模型文本事件继续实时输出；工具调用/结果按顺序补发到事件流，用户接管或 generation 变化会丢弃旧轮结果。
 
 - 三平台接管监听全部接入：Windows 用低层键盘/鼠标 hook；macOS 用 listen-only CGEventTap；Linux 本机与 SSH 远端直接读 `/dev/input/event*` 原始 evdev 事件，每 100ms 重扫设备（适配临时 uinput 设备）。Agent 注入事件按设备名（`hl-computer*`）或 `EVENT_TAG` 识别并忽略；真实用户输入在 Agent 忙时按键/点击/滚轮或 250ms 内三次移动即打断，Esc 两次硬停。远端监听脚本经 SSH 流式通道运行，停止接管时关闭。
 
@@ -237,5 +240,5 @@ Bot 设置 → 基本的「自动弹出远程桌面」（`autoOpenRemoteDesktop`
 
 1. Windows 本机 / 远端 Linux：完成动作抽象迁移，保持现有能力与安全语义不变（本阶段已完成）。
 2. macOS / Linux 本机后端：macOS 用 `screencapture` + CGEvent + AXUIElement 先行，Linux 复用现有 helper 的 X11 路径；Wayland Portal 标实验性。
-3. 安全增强：危险上下文（发送 / 提交 / 删除 / 支付）改为动作级拦截并显式批准；增加用户夺回控制权即中断。
+3. 安全增强：危险上下文动作级拦截与显式批准、用户夺回控制权即中断（本阶段已完成）。
 4. 实时视觉：当模型供应商提供连续视频 token 流时，接通 `video-stream` 模式，替换离散截图闭环。

@@ -6,6 +6,9 @@ import path from "node:path";
 import type { ToolContext, ToolResult } from "@hl/agent-core";
 import {
   ComputerError,
+  assessDanger,
+  approveDangerKey,
+  resetDangerState,
   parseComputerActionLine,
   resolveComputerVisualMode,
   createLinuxLocalBackend,
@@ -763,6 +766,79 @@ test("computer: DeepSeek 回退离散截图，显式视频流模型优先连续�
     resolveComputerVisualMode({ providerId: "ollama", model: "llama", supportsImages: false }),
     "text-only",
   );
+});
+
+
+test("危险上下文评估区分凭证、敏感操作与普通文本", () => {
+  assert.equal(assessDanger("computer_type", { text: "hello world" }).level, "none");
+  assert.equal(assessDanger("computer_type", { text: "请输入支付密码 1234" }).level, "critical");
+  assert.equal(assessDanger("computer_type", { text: "发送消息给张三" }).level, "sensitive");
+  assert.equal(assessDanger("computer_keypress", { keys: ["ctrl", "enter"] }).level, "sensitive");
+});
+
+test("危险动作需显式批准，重复拒绝两次后停止重试", async () => {
+  resetDangerState();
+  await withWorkspace(async (workspace) => {
+    const { byName } = buildTools({ mode: "auto" });
+    const input = { text: "确认支付 100 元 " + Math.random().toString(36).slice(2) };
+    const first = await runTool(byName.computer_type!, input, workspace);
+    assert.equal(first.ok, false);
+    assert.equal(first.error?.code, "COMPUTER_DANGER_APPROVAL_REQUIRED");
+    const key = assessDanger("computer_type", input).key;
+    assert.match(String(first.content), new RegExp(key));
+    approveDangerKey(key);
+    const approved = await runTool(byName.computer_type!, input, workspace);
+    assert.equal(approved.ok, true);
+
+    const blockedInput = { text: "删除测试文件 " + Math.random().toString(36).slice(2) };
+    for (let i = 0; i < 2; i += 1) {
+      const denied = await runTool(byName.computer_type!, blockedInput, workspace);
+      assert.equal(denied.error?.code, "COMPUTER_DANGER_APPROVAL_REQUIRED");
+    }
+    const third = await runTool(byName.computer_type!, blockedInput, workspace);
+    assert.equal(third.error?.code, "COMPUTER_DANGER_BLOCKED");
+  });
+  resetDangerState();
+});
+
+test("后台模式拒绝坐标输入，控件动作强制不抢前台", async () => {
+  await withWorkspace(async (workspace) => {
+    const { byName, fake } = buildTools({ mode: "background" });
+    const click = await runTool(byName.computer_click!, { coordinate: [10, 10] }, workspace);
+    assert.equal(click.error?.code, "COMPUTER_BACKGROUND_BLOCKED");
+    const focus = await runTool(byName.computer_focus!, { target: "i=1" }, workspace);
+    assert.equal(focus.ok, true);
+    const last = fake.calls.at(-1);
+    assert.equal(last?.payload.requireForeground, false);
+  });
+});
+
+test("归一化坐标按最近截图尺寸换算为像素", async () => {
+  await withWorkspace(async (workspace) => {
+    const { byName, fake } = buildTools();
+    const shot = await runTool(byName.computer_screenshot!, {}, workspace);
+    assert.equal(shot.ok, true);
+    const parsed = parseComputerActionLine("click @500 500");
+    assert.equal(parsed?.input.normalized, true);
+    const clicked = await runTool(byName.computer_click!, parsed!.input, workspace);
+    assert.equal(clicked.ok, true);
+    const last = fake.calls.at(-1);
+    assert.deepEqual(last?.payload.coordinate, [50, 25]);
+    assert.equal("normalized" in (last?.payload ?? {}), false);
+  });
+});
+
+test("行命令严格校验非法参数", () => {
+  assert.equal(parseComputerActionLine("click 1"), null);
+  assert.equal(parseComputerActionLine("click 1 2 3"), null);
+  assert.equal(parseComputerActionLine("click @1200 100"), null);
+  assert.equal(parseComputerActionLine("press ctrl+unknown"), null);
+  assert.equal(parseComputerActionLine("scroll 1 2 sideways"), null);
+  assert.equal(parseComputerActionLine("wait -5"), null);
+  assert.deepEqual(parseComputerActionLine("click @500 200"), {
+    name: "computer_click",
+    input: { coordinate: [500, 200], normalized: true },
+  });
 });
 
 test("本机 Linux 后端通过本地 helper 执行动作", async () => {

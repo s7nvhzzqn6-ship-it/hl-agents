@@ -138,6 +138,45 @@ test("bash 工具显式声明可并行，供同批并发探测使用", () => {
 
 
 
+
+test("runtime: 边说边执行时模型文本继续输出，动作在后台串行完成", async () => {
+  let release: (() => void) | undefined;
+  const gate = new Promise<void>((resolve) => { release = resolve; });
+  let started = 0;
+  const tools = new ToolRegistry();
+  tools.register({
+    name: "stream_action",
+    description: "stream action",
+    inputSchema: { type: "object" },
+    risk: "write",
+    idempotent: false,
+    async run() { started += 1; await gate; return { ok: true, content: "done" }; },
+  });
+  const provider: Provider = {
+    id: "talking",
+    async *complete(): AsyncIterable<ProviderEvent> {
+      yield { type: "text", delta: "第一行\n" };
+      await delay(30);
+      yield { type: "text", delta: "仍在说明\n" };
+      release?.();
+      yield { type: "done", stopReason: "end" };
+    },
+  };
+  const runtime = new AgentRuntime({
+    provider, model: "m", tools, systemPrompt: "t", workspace: os.tmpdir(),
+    streamActionLine: (line) => (line === "第一行" ? { name: "stream_action" } : null),
+    concurrentStreamActions: true,
+  });
+  const events: string[] = [];
+  for await (const event of runtime.run("go", new AbortController().signal)) {
+    events.push(event.type === "text" ? "text:" + event.delta.trim() : event.type);
+  }
+  const talkingAt = events.indexOf("text:仍在说明");
+  const resultAt = events.indexOf("tool_result");
+  assert.equal(started, 1);
+  assert.ok(talkingAt >= 0 && resultAt >= 0 && talkingAt < resultAt, "文本应在动作完成前继续输出");
+});
+
 test("runtime: 用户接管时在途流式动作被丢弃", async () => {
   let executed = 0;
   const tools = new ToolRegistry();

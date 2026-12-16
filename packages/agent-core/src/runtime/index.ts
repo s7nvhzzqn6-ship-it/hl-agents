@@ -72,6 +72,17 @@ export interface RuntimeOptions {
   localCommand?: (text: string) => { name: string; input?: unknown } | null;
   /** 用户接管检测：返回 true 时丢弃在途动作并结束本轮 */
   userInterrupt?: () => boolean | Promise<boolean>;
+  /** 边说边执行：流式动作在后台串行执行，模型文本继续实时输出；默认关闭保持原行为 */
+  concurrentStreamActions?: boolean;
+}
+
+interface StreamActionTask {
+  call: ToolCall;
+  line: string;
+  promise: Promise<ToolResult>;
+  settled?: ToolResult;
+  emittedCall?: boolean;
+  emittedResult?: boolean;
 }
 
 const MAX_CONTEXT_BYTES = 64 * 1024;
@@ -108,6 +119,7 @@ export class AgentRuntime {
   private readonly streamActionLine: RuntimeOptions["streamActionLine"];
   private readonly localCommand: RuntimeOptions["localCommand"];
   private readonly userInterrupt: RuntimeOptions["userInterrupt"];
+  private readonly concurrentStreamActions: boolean;
   private generation = 0;
   private messages: Message[];
   /** parallel 等元工具发起的子调用序号（用于生成稳定 callId 与日志） */
@@ -152,7 +164,31 @@ export class AgentRuntime {
     this.streamActionLine = options.streamActionLine;
     this.localCommand = options.localCommand;
     this.userInterrupt = options.userInterrupt;
+    this.concurrentStreamActions = options.concurrentStreamActions === true;
     this.messages = [{ role: "system", content: this.systemPrompt }];
+  }
+
+  /** 把已开始的流式动作事件按「先调用后结果」顺序补发到事件流 */
+  private *flushStreamActions(
+    tasks: StreamActionTask[],
+    results: string[],
+    generation: number,
+  ): Generator<RunEvent> {
+    for (const task of tasks) {
+      if (this.generation !== generation) return;
+      if (!task.emittedCall) {
+        task.emittedCall = true;
+        yield { type: "tool_call", call: task.call };
+      }
+      if (task.settled && !task.emittedResult) {
+        task.emittedResult = true;
+        const result = task.settled;
+        yield { type: "tool_result", call: task.call, result };
+        results.push(
+          `[${task.line}] ${result.ok ? result.content : (result.error?.message ?? result.content)}`,
+        );
+      }
+    }
   }
 
   reset(): void {
@@ -372,6 +408,7 @@ export class AgentRuntime {
         finish = "end";
         sawOutput = false;
         streamedResults.length = 0;
+        const streamTasks: StreamActionTask[] = [];
         let streamBuffer = "";
         try {
           const request = {
@@ -426,18 +463,47 @@ export class AgentRuntime {
                     arguments: JSON.stringify(parsed.input ?? {}),
                   };
                   this.logger?.({ event: "stream_action", line, tool: parsed.name });
-                  yield { type: "tool_call", call };
-                  const result = await this.executeTool(call, { turnId, runId, signal });
-                  if (this.generation !== runGeneration) continue;
-                  yield { type: "tool_result", call, result };
-                  streamedResults.push(
-                    `[${line}] ${result.ok ? result.content : (result.error?.message ?? result.content)}`,
-                  );
+                  if (this.concurrentStreamActions) {
+                    const task: StreamActionTask = {
+                      call,
+                      line,
+                      promise: (async () => {
+                        try {
+                          return await this.executeTool(call, { turnId, runId, signal });
+                        } catch (error) {
+                          return {
+                            ok: false,
+                            content: error instanceof Error ? error.message : String(error),
+                            error: { code: "INTERNAL", message: "流式动作执行失败", retryable: false },
+                          } satisfies ToolResult;
+                        }
+                      })(),
+                    };
+                    void task.promise.then((result) => {
+                      task.settled = result;
+                    });
+                    streamTasks.push(task);
+                  } else {
+                    yield { type: "tool_call", call };
+                    const result = await this.executeTool(call, { turnId, runId, signal });
+                    if (this.generation !== runGeneration) continue;
+                    yield { type: "tool_result", call, result };
+                    streamedResults.push(
+                      `[${line}] ${result.ok ? result.content : (result.error?.message ?? result.content)}`,
+                    );
+                  }
                 }
               }
             }
             if (event.type === "tool_call") calls.push(event.call);
             yield event;
+            if (this.concurrentStreamActions && streamTasks.length) {
+              yield* this.flushStreamActions(streamTasks, streamedResults, runGeneration);
+            }
+          }
+          if (streamTasks.length) {
+            await Promise.all(streamTasks.map((task) => task.promise));
+            yield* this.flushStreamActions(streamTasks, streamedResults, runGeneration);
           }
           break;
         } catch (error) {

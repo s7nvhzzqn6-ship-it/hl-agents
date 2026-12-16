@@ -22,6 +22,7 @@ const MODE_HINT: Record<ComputerUseMode, string> = {
   readonly: "只允许截图、控件快照、窗口列表、读光标与等待；点击、输入、窗口操作都会被拒绝。",
   "dry-run": "与只读类似，但会明确回报模型“将执行哪些动作”，不实际注入键鼠；用于演练和验证计划。",
   guide: "只读取屏幕与控件并在对话中指导用户操作，不注入任何键鼠事件。",
+  background: "后台注入：通过控件动作直接操作目标应用，不移动系统指针、不抢焦点；坐标点击会被拒绝。",
   manual: "有副作用的操作需要用户在对话框输入 /computer 批准当前 Bot；截图等观测默认可用。",
   auto: "模型可直接调用全部 computer_* 工具，无需逐会话批准；仍受急停热键与接管提示条保护。",
 };
@@ -223,6 +224,7 @@ export function ComputerSection({
             <option value="readonly">只读（仅观测：截图 / 控件树 / 窗口列表 / 等待）</option>
             <option value="dry-run">干跑（只报告将执行的动作，不实际注入键鼠）</option>
             <option value="guide">引导（只讲解步骤，不操作电脑）</option>
+            <option value="background">后台注入（只做控件操作，不移动指针、不抢焦点）</option>
             <option value="manual">手动批准（需在对话输入 /computer 批准当前 Bot）</option>
             <option value="auto">自动（模型可直接调用全部工具）</option>
           </select>
@@ -242,7 +244,7 @@ export function ComputerSection({
             }
             className={FIELD_CLASS}
           >
-            <option value="all">全部 21 个工具</option>
+            <option value="all">全部 23 个工具</option>
             <option value="lite">常用精简（截图、控件树、点击输入滚动、等待、停止等）</option>
           </select>
           <p className="mt-1 text-[12px] text-zinc-500">

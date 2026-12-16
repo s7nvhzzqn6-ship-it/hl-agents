@@ -76,7 +76,7 @@ export interface GlobalSettings {
   computer: ComputerUseSettingsView;
 }
 
-const COMPUTER_MODES: ComputerUseMode[] = ["disabled", "readonly", "manual", "auto"];
+const COMPUTER_MODES: ComputerUseMode[] = ["disabled", "readonly", "dry-run", "guide", "background", "manual", "auto"];
 const COMPUTER_TOOL_MODES: ComputerToolMode[] = ["all", "lite"];
 
 /** 校验并归一化单个电脑操作设置字段；非法值回退到 fallback（供存盘容错与 API 复用） */

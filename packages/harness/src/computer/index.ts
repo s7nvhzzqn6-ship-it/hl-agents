@@ -1,6 +1,11 @@
 export {
   createComputerTools,
   parseComputerActionLine,
+  assessDanger,
+  approveDangerKey,
+  resetDangerState,
+  type DangerAssessment,
+  type DangerLevel,
   probeComputer,
   computerToolSummaries,
   type ComputerToolsOptions,

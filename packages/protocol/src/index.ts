@@ -947,7 +947,7 @@ export interface RemoteConnectionTestResult {
 }
 
 /** 电脑操作运行模式：disabled 不注册工具；readonly 仅观测；manual 需 /computer 批准；auto 自由调用 */
-export type ComputerUseMode = "disabled" | "readonly" | "dry-run" | "guide" | "manual" | "auto";
+export type ComputerUseMode = "disabled" | "readonly" | "dry-run" | "guide" | "background" | "manual" | "auto";
 
 /** 电脑操作工具分档：all 全部；lite 常用 */
 export type ComputerToolMode = "all" | "lite";
