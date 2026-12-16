@@ -62,6 +62,8 @@ export interface WebServerOptions {
   browserControl?: BrowserControl;
   /** Agent-first 浏览器运行时；提供时优先于 browserControl */
   browserRuntime?: BrowserRuntime;
+  /** 桌面端键鼠注入入口；Web 端没有该能力 */
+  computerInputControl?: import("@hl/harness").ComputerInputControl;
   /** 对外展示的应用版本；桌面端传 app.getVersion() */
   version?: string;
   /** 桌面端注入的自动更新实现；Web 版不提供时接口返回 unsupported */
@@ -257,6 +259,7 @@ export async function startWebServer(options: WebServerOptions): Promise<Running
       requireToolApproval: options.requireToolApproval === true,
       browserControl: options.browserControl,
       browserRuntime,
+      computerInputControl: options.computerInputControl,
       store,
       settings,
       registry,

@@ -764,11 +764,10 @@ export const consolidationRunner = {
         // 主 Bot 是思考中心：子 Bot 的回合结束后也只唤醒主 Bot 的主动思考。
         const main = this.states.get(DEFAULT_BOT_ID);
         if (!main) return;
-        void enqueueProactiveIfDue(this, main)
-          .then((added) => {
-            if (added) this.scheduleConsolidation(main);
-          })
-          .catch(() => undefined);
+        // 主动思考入队后不再立即再排一轮 consolidation：否则刚入队的 suggest 被
+        // 下一轮立刻消费、isDue 又为真再入队，形成每 250ms 一次的无限自我循环，
+        // 持续吃 CPU 并挤占主对话资源。留到下一次回合结束/空闲调度再处理即可。
+        void enqueueProactiveIfDue(this, main).catch(() => undefined);
       });
     }, 250);
     state.consolidationTimer.unref?.();

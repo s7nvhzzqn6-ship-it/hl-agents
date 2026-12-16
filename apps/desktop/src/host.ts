@@ -80,6 +80,8 @@ export async function startEmbeddedHost(options: {
   devUiUrl?: string;
   version?: string;
   browserControl?: BrowserControl;
+  /** 键鼠注入代理：由 Electron 主进程执行，绕开 utilityProcess 的 TCC 限制 */
+  computerInputControl?: WebServerOptions["computerInputControl"];
   updater?: WebServerOptions["updater"];
   relaunch?: () => void;
 }): Promise<RunningWebServer> {
@@ -115,6 +117,7 @@ export async function startEmbeddedHost(options: {
     // 用户要求默认直接执行，不再逐次弹危险操作确认。
     requireToolApproval: false,
     browserControl: options.browserControl,
+    computerInputControl: options.computerInputControl,
     port: parsePort(),
     // 手机扫码连接需要 host 监听局域网；默认仍只绑 loopback，显式 opt-in 才开放
     ...(lanEnabled ? { host: "0.0.0.0" } : {}),

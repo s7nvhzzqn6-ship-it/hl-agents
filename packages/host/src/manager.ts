@@ -20,6 +20,7 @@ import {
   wslDistro,
   type BrowserControl,
   type BrowserRuntime,
+  type ComputerInputControl,
   type SkillAuthor,
   type WorkspaceFs,
 } from "@hl/harness";
@@ -290,6 +291,8 @@ interface ManagerOptions {
   browserControl?: BrowserControl;
   /** Agent-first 浏览器运行时；提供时优先于 browserControl */
   browserRuntime?: BrowserRuntime;
+  /** 桌面端键鼠注入入口（Electron 主进程代理），提供时给本机 macOS 后端使用 */
+  computerInputControl?: ComputerInputControl;
   store: ConversationStore;
   settings: SettingsStore;
   registry: BotRegistry;
@@ -395,6 +398,7 @@ export class BotManager {
   private readonly requireToolApproval: boolean;
   readonly browserControl?: BrowserControl;
   readonly browserRuntime?: BrowserRuntime;
+  readonly computerInputControl?: ComputerInputControl;
   private readonly store: ConversationStore;
   private readonly settings: SettingsStore;
   /** 全局电脑操作设置（内存副本，与 settings.json 同步） */
@@ -575,6 +579,7 @@ export class BotManager {
     this.allowBash = options.allowBash;
     this.requireToolApproval = options.requireToolApproval === true;
     this.browserControl = options.browserControl;
+    this.computerInputControl = options.computerInputControl;
     this.browserRuntime = options.browserRuntime;
     this.store = options.store;
     this.settings = options.settings;

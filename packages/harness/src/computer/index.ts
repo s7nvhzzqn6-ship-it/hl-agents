@@ -20,6 +20,7 @@ export {
   resolveComputerVisualMode,
   type ComputerAction,
   type ComputerBackend,
+  type ComputerInputControl,
   type ComputerVisualMode,
   type ComputerLiveConfig,
   type ComputerLiveFrame,
@@ -61,6 +62,7 @@ export { LINUX_HELPER_PY } from "./linux-helper.ts";
 export {
   createLinuxLocalBackend,
   createMacLocalBackend,
+  parseShotMeta,
   type LocalBackendOptions,
   type LocalCommandResult,
   type LocalCommandRunner,

@@ -235,6 +235,15 @@ export interface GuardPayload {
   timeoutMs?: number;
 }
 
+/**
+ * 宿主提供的键鼠注入入口。桌面端由 Electron 主进程（有 TCC 辅助功能授权）代理执行，
+ * 绕开 utilityProcess 子进程 CGEvent 被系统静默丢弃 / osascript 报 1002 的限制。
+ * 返回 null 表示未处理，后端回退到兼容路径。
+ */
+export interface ComputerInputControl {
+  invoke(action: ComputerAction, options?: RunPsOptions): Promise<PsResult | null>;
+}
+
 /** 远程桌面实时流的参数 */
 export interface ComputerLiveConfig {
   scale: number;

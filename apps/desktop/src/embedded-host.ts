@@ -1,5 +1,6 @@
 import type { RunningWebServer } from "@hl/host";
 import type { HostEvent, UpdateStatusView } from "@hl/protocol";
+import type { PsResult } from "@hl/harness";
 import { startEmbeddedHost } from "./host.ts";
 
 /**
@@ -98,6 +99,9 @@ void (async () => {
       version: process.env.HL_DESKTOP_VERSION,
       browserControl: {
         invoke: (method, args) => callMain("browser.invoke", { method, args }),
+      },
+      computerInputControl: {
+        invoke: (action, options) => callMain<PsResult>("computer.injectInput", { action, options }),
       },
       relaunch: () => {
         void callMain("relaunch").catch(() => undefined);

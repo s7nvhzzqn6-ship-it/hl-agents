@@ -16,6 +16,7 @@ import {
   Notification,
   session,
   shell,
+  systemPreferences,
   Tray,
 } from "electron";
 import { autoUpdater } from "electron-updater";
@@ -999,6 +1000,13 @@ if (!app.requestSingleInstanceLock()) {
   });
 
   app.whenReady().then(async () => {
+    // 桌面键鼠操作需要辅助功能权限。开发模式没有独立 .app 图标可手动授权，
+    // 用 Electron 官方 API 让系统弹出授权窗；用户允许后，本进程及其 spawn 的
+    // CGEvent helper 才能注入键鼠（否则 osascript 报 1002、CGEvent 被静默丢弃）。
+    if (process.platform === "darwin") {
+      const trusted = systemPreferences.isTrustedAccessibilityClient(true);
+      process.stdout.write(`[desktop] 辅助功能权限（键鼠操作）：${trusted ? "已授权" : "未授权，已弹出授权请求"}\n`);
+    }
     // 渲染层的截图按钮走 getDisplayMedia，Electron 需要主进程提供捕获源。
     // 只授权应用自身页面且由用户手势发起的请求，避免内嵌浏览器里的第三方页面静默截屏。
     session.defaultSession.setDisplayMediaRequestHandler((request, callback) => {

@@ -875,6 +875,10 @@ test("本机 Linux 后端通过本地 helper 执行动作", async () => {
 });
 
 test("macOS 本机后端截图与点击走系统命令", async () => {
+  // 该用例用 fake runner 验证兼容路径，禁用常驻截图缓存以避免触发真实 swiftc/进程。
+  const prevCache = process.env.HL_MAC_SHOT_CACHE;
+  process.env.HL_MAC_SHOT_CACHE = "0";
+  try {
   const calls: Array<{ command: string; args: string[] }> = [];
   const backend = createMacLocalBackend({
     stateDir: await mkdtemp(path.join(os.tmpdir(), "hl-mac-local-")),
@@ -890,6 +894,10 @@ test("macOS 本机后端截图与点击走系统命令", async () => {
   assert.equal(click.ok, true);
   assert.deepEqual(calls.map((c) => c.command), ["screencapture", "sips", "osascript"]);
   assert.match(calls[2]?.args[3] ?? "", /CGEventCreateMouseEvent/);
+  } finally {
+    if (prevCache === undefined) delete process.env.HL_MAC_SHOT_CACHE;
+    else process.env.HL_MAC_SHOT_CACHE = prevCache;
+  }
 });
 
 test("macOS 本机后端键鼠输入映射到正确的 CoreGraphics 键码与滚动方向", async () => {

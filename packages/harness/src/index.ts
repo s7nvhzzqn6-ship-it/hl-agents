@@ -78,6 +78,7 @@ export {
   type UserInputEvent,
   createLinuxLocalBackend,
   createMacLocalBackend,
+  parseShotMeta,
   defaultComputerStateDir,
   encodeLiveFrameBinary,
   getComputerBackend,
@@ -97,6 +98,7 @@ export {
 } from "./computer/index.ts";
 export type {
   ComputerBackend,
+  ComputerInputControl,
   ComputerLiveConfig,
   ComputerLiveFrame,
   ComputerLiveStream,

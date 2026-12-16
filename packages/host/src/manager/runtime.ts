@@ -116,6 +116,8 @@ export interface RuntimeCtx {
   requireToolApproval: boolean;
   browserControl?: BrowserControl;
   browserRuntime?: BrowserRuntime;
+  /** 桌面端键鼠注入入口（Electron 主进程代理） */
+  computerInputControl?: import("@hl/harness").ComputerInputControl;
   /** 全局电脑操作设置；mode=disabled 时不注册 computer_* 工具 */
   computerSettings: ComputerUseSettingsView;
   /** 已通过 /computer 批准电脑操作的 Bot 集合 */
@@ -446,7 +448,7 @@ export function createRuntime(ctx: RuntimeCtx, options: RuntimeOptions): AgentRu
             connectionId: workspaceConnectionId ?? "remote",
           })
         : process.platform === "darwin"
-          ? createMacLocalBackend()
+          ? createMacLocalBackend({ inputInjector: ctx.computerInputControl?.invoke.bind(ctx.computerInputControl) })
           : process.platform === "linux"
             ? createLinuxLocalBackend()
             : undefined;

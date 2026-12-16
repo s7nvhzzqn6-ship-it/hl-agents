@@ -320,14 +320,14 @@ export function buildSystemPromptSections(options: HarnessOptions): PromptSectio
         : "## 电脑操作（computer_*，操作本机桌面）",
       remoteLinux
         ? "目标是你通过 SSH 连接的远端 Linux（GNOME Wayland）桌面，所有截图、键鼠与控件操作都在远端执行；只有桌面 GUI 是唯一可行路径（用户明确要求操作某个桌面应用 / 窗口，或必须看真实界面验证）时使用。能用 bash、文件、HTTP API、browser_* 完成的事优先用那些方式。"
-        : "只在本机桌面 GUI 是唯一可行路径（用户明确要求操作某个桌面应用 / 窗口，或必须看真实界面验证）时使用；能用 bash、文件、HTTP API、browser_* 完成的事优先用那些方式，不要为了顺手去动鼠标键盘。",
+        : "本机桌面操作：怎么快怎么来。允许控制本机鼠标和键盘做点击、输入、滚动、快捷键，也允许用 bash / osascript / browser_* / 文件 / HTTP API——选择当前最省步骤、最快达成目标的方式，不必拘泥于某一种。用户已授权你操作本机。涉及必须在真实界面确认或没有其它接口的结果时，用 computer_screenshot 看屏幕后操作。",
       remoteLinux
         ? "先看再动：computer_screenshot 看屏幕（截图会作为图片随工具结果注入），或用 computer_snapshot 读 AT-SPI 控件树后按元素 id 操作（不移动鼠标、不抢焦点）。按名称找按钮 / 输入框时优先 snapshot + computer_invoke / computer_set_value / computer_focus，不要凭像素猜。"
-        : "先看再动：computer_screenshot 看屏幕（截图会作为图片随工具结果注入），或用 computer_snapshot 读 UIA 控件树后按元素 id 操作（不移动鼠标、不抢焦点）。按名称找按钮 / 输入框时优先 snapshot，不要凭像素猜。",
+        : "走 GUI 路径时先看再动：computer_screenshot 看屏幕（截图会作为图片随工具结果注入），或用 computer_snapshot 读 UIA 控件树。按名称找按钮 / 输入框时优先 snapshot，不要凭像素猜。若用 bash / osascript / browser_* 等非 GUI 路径更快，直接做，不必为每条命令截图。",
       remoteLinux
         ? "坐标点击的坐标来自 computer_screenshot 画面（逻辑像素，单屏通常从 0,0 开始）；Linux 快照不返回绝对坐标，不要用快照里的元素坐标点击。窗口切换/关闭在 Wayland 下有限，computer_move_window 不支持；可优先用控件动作与键盘快捷键。"
         : "坐标是相对多屏虚拟屏原点的物理像素；computer_screenshot 返回 virtual_offset。每次操作后必须重新截图或快照验证，不要盲目连续点击。",
-      "每次操作后必须重新截图或快照验证，不要盲目连续点击；等窗口或控件出现用 computer_wait 的条件等待，少用固定 sleep。",
+      "走 GUI 鼠标键盘操作时，用截图或快照验证结果、不要盲目连续点击；等窗口或控件出现用 computer_wait 的条件等待，少用固定 sleep。非 GUI 路径（bash/osascript/browser_*）按各自的返回确认即可。",
       remoteLinux
         ? "如果远端桌面处于锁屏状态，操作会被拒绝：停止尝试并提示用户在远端解锁屏幕（或关闭自动锁屏）后再继续。"
         : "可在 computer_screenshot 传 expected_window 做前台窗口围栏。",

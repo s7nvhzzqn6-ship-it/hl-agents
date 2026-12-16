@@ -1,5 +1,5 @@
-import { spawn } from "node:child_process";
-import { mkdirSync, writeFileSync } from "node:fs";
+import { spawn, spawnSync } from "node:child_process";
+import { copyFileSync, existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import {
@@ -7,6 +7,7 @@ import {
   actionToPs,
   type ComputerAction,
   type ComputerBackend,
+  type ComputerInputControl,
   type ComputerLiveConfig,
   type ComputerLiveStream,
   type ComputerLiveStreamHandlers,
@@ -15,6 +16,7 @@ import {
   type RunPsOptions,
 } from "./backend.ts";
 import { LINUX_HELPER_PY } from "./linux-helper.ts";
+import { SHOT_CACHE_SWIFT } from "./shot-cache-script.ts";
 import {
   USER_INPUT_TAG,
   createLinuxInputMonitor,
@@ -27,7 +29,13 @@ import {
 
 export interface LocalCommandResult { code: number | null; stdout: string; stderr: string; timedOut?: boolean }
 export type LocalCommandRunner = (command: string, args: string[], options?: { timeoutMs?: number; signal?: AbortSignal }) => Promise<LocalCommandResult>;
-export interface LocalBackendOptions { stateDir?: string; platform?: string; runCommand?: LocalCommandRunner }
+export interface LocalBackendOptions {
+  stateDir?: string;
+  platform?: string;
+  runCommand?: LocalCommandRunner;
+  /** 宿主提供的键鼠注入器（如 Electron 主进程代理），返回 ok 表示已处理。用于绕开无 TCC 授权的子进程 CGEvent 限制。 */
+  inputInjector?: ComputerInputControl["invoke"];
+}
 
 const defaultRunner: LocalCommandRunner = (command, args, options) =>
   new Promise((resolve, reject) => {
@@ -68,6 +76,119 @@ function guardMethods(stateDir: string): Pick<ComputerBackend, "guardState" | "i
 }
 const noLive = (_c: ComputerLiveConfig, _h: ComputerLiveStreamHandlers): Promise<ComputerLiveStream> =>
   Promise.reject(new ComputerError("COMPUTER_UNSUPPORTED", "本机后端暂不提供实时桌面流；请使用 computer_screenshot"));
+
+// MARK: - macOS resident screenshot cache (fast computer_screenshot)
+
+interface ShotCacheMeta {
+  width: number;
+  height: number;
+  fullWidth: number;
+  fullHeight: number;
+  at: number;
+}
+
+interface ShotCache {
+  bin: string;
+  cacheDir: string;
+  pid?: number;
+}
+
+const SHOT_STALE_MS = 15_000;      // 超过此时间未更新视为采集器卡死（静止屏幕也不该这么久没心跳）
+const SHOT_START_TIMEOUT_MS = 8_000;
+
+/** 解析采集器写入的 meta。纯函数，便于单测。 */
+export function parseShotMeta(raw: string): ShotCacheMeta | null {
+  try {
+    const value = JSON.parse(raw) as Record<string, unknown>;
+    const width = Number(value.width) || 0;
+    const height = Number(value.height) || 0;
+    if (width <= 0 || height <= 0) return null;
+    return {
+      width,
+      height,
+      fullWidth: Number(value.fullWidth) || width,
+      fullHeight: Number(value.fullHeight) || height,
+      at: Number(value.at) || 0,
+    };
+  } catch {
+    return null;
+  }
+}
+
+/** 进程是否存活（pid 文件指向的采集器）。 */
+function isAlive(pid: number | undefined): boolean {
+  if (!pid || pid <= 0) return false;
+  try { process.kill(pid, 0); return true; } catch { return false; }
+}
+
+const shotCacheByState = new Map<string, ShotCache>();
+
+function ensureShotCache(stateDir: string): ShotCache {
+  const bin = join(stateDir, "hl-shot-cache");
+  const src = join(stateDir, "hl-shot-cache.swift");
+  const cacheDir = join(stateDir, "shot-cache");
+  const pidPath = join(cacheDir, "worker.pid");
+
+  let cache = shotCacheByState.get(stateDir);
+  // 检查已启动的采集器是否还活着
+  if (cache && !isAlive(cache.pid)) cache = undefined;
+  // 用 pid 文件跨进程复用：读到仍存活的 pid 就不再重复拉起
+  if (!cache) {
+    try {
+      const filePid = Number(readFileSync(pidPath, "utf8").trim());
+      if (isAlive(filePid)) cache = { bin, cacheDir, pid: filePid };
+    } catch { /* 无 pid 文件 */ }
+  }
+  if (cache) { shotCacheByState.set(stateDir, cache); return cache; }
+
+  mkdirSync(stateDir, { recursive: true });
+  mkdirSync(cacheDir, { recursive: true });
+  if (!existsSync(bin)) {
+    writeFileSync(src, SHOT_CACHE_SWIFT, "utf8");
+    const compiled = spawnSync("swiftc", ["-O", src, "-o", bin], { encoding: "utf8", timeout: 120_000 });
+    if (compiled.error || compiled.status !== 0 || !existsSync(bin)) {
+      const detail = (compiled.stderr || compiled.error?.message || "").trim().slice(0, 400);
+      throw new ComputerError("COMPUTER_FAILED", "编译截图采集器失败（需要 swiftc）" + (detail ? "：" + detail : ""));
+    }
+  }
+  let pid: number | undefined;
+  try {
+    const child = spawn(bin, [cacheDir], { detached: true, stdio: "ignore" });
+    child.unref();
+    pid = child.pid;
+    if (pid) writeFileSync(pidPath, String(pid), "utf8");
+  } catch {
+    throw new ComputerError("COMPUTER_FAILED", "无法启动截图采集器");
+  }
+  cache = { bin, cacheDir, pid };
+  shotCacheByState.set(stateDir, cache);
+  return cache;
+}
+
+async function readCachedShot(stateDir: string, outPath: string): Promise<{ width: number; height: number; scale: number }> {
+  const { cacheDir } = ensureShotCache(stateDir);
+  const usePng = /\.png$/i.test(outPath);
+  const source = join(cacheDir, usePng ? "latest.png" : "latest.jpg");
+  const metaPath = join(cacheDir, "latest.json");
+  const deadline = Date.now() + SHOT_START_TIMEOUT_MS;
+  let meta: ShotCacheMeta | null = null;
+  while (Date.now() < deadline) {
+    if (existsSync(source) && existsSync(metaPath)) {
+      meta = parseShotMeta(readFileSync(metaPath, "utf8"));
+      if (meta) break;
+    }
+    await new Promise((r) => setTimeout(r, 100));
+  }
+  if (!meta) throw new ComputerError("COMPUTER_FAILED", "截图采集器超时（可能缺少屏幕录制权限）");
+  // 陈旧帧：采集器卡死时拒绝返回旧画面，让上层回退到 screencapture，避免 AI 基于过时画面操作。
+  if (meta.at > 0 && Date.now() - meta.at * 1000 > SHOT_STALE_MS) {
+    throw new ComputerError("COMPUTER_FAILED", "截图缓存已过期（采集器可能卡死）");
+  }
+  copyFileSync(source, outPath);
+  // 图片是缩放后的；如实报告 scale，保证坐标换算正确（对齐 capture.ps1 语义）。
+  const scale = meta.fullWidth > 0 ? Math.min(1, meta.width / meta.fullWidth) : 1;
+  return { width: meta.fullWidth, height: meta.fullHeight, scale };
+}
 const stopGuardLocal = async (stateDir: string, opts?: { hard?: boolean }) => {
   clearGuardFiles(stateDir);
   if (opts?.hard) requestComputerStop(stateDir, "tool"); else clearComputerStop(stateDir);
@@ -171,6 +292,9 @@ function macJxa(action: ComputerAction): string | null {
 export function createMacLocalBackend(options: LocalBackendOptions = {}): ComputerBackend {
   const stateDir = options.stateDir ?? defaultComputerStateDir();
   const platform = options.platform ?? "darwin";
+  // 注入了自定义 runCommand 意味着调用方要完全控制系统命令（如单测的 fake runner），
+  // 此时不启用常驻截图缓存，避免测试环境触发真实的 swiftc/屏幕捕获。
+  const useShotCache = options.runCommand === undefined && process.env.HL_MAC_SHOT_CACHE !== "0";
   const runCommand = options.runCommand ?? defaultRunner;
   const inputMonitor =
     platform === "darwin"
@@ -190,6 +314,18 @@ export function createMacLocalBackend(options: LocalBackendOptions = {}): Comput
     async runPs() { throw new ComputerError("COMPUTER_UNSUPPORTED", "macOS 本机后端请使用 execute 动作接口"); },
     async execute(action: ComputerAction, o) {
       if (action.kind === "screenshot") {
+        // 优先从常驻 ScreenCaptureKit 缓存读帧（~1ms），避免每次启 screencapture/sips 进程（~860ms）。
+        // 缓存进程首次会 swiftc 编译并抓基线帧；失败时回退到原 screencapture 路径。
+        // HL_MAC_SHOT_CACHE=0 可关闭缓存（测试环境用 fake runner 验证兼容路径）。
+        try {
+          if (!useShotCache) throw new ComputerError("COMPUTER_FAILED", "截图缓存已禁用");
+          const shot = await readCachedShot(stateDir, action.outPath);
+          if (shot.width > 0 && shot.height > 0) {
+            return { ok: true, width: shot.width, height: shot.height, virtual_offset: [0, 0], scale: shot.scale };
+          }
+        } catch {
+          // 回退到兼容路径
+        }
         await runCommand("screencapture", ["-x", "-t", "png", action.outPath], { timeoutMs: 15000, signal: o?.signal });
         const meta = (await runCommand("sips", ["-g", "pixelWidth", "-g", "pixelHeight", action.outPath], { timeoutMs: 10000 })).stdout;
         const width = Number(/pixelWidth:\s*(\d+)/.exec(meta)?.[1] ?? 0);
@@ -201,6 +337,11 @@ export function createMacLocalBackend(options: LocalBackendOptions = {}): Comput
       if (action.kind === "listWindows") return await jxa("var a=Application(\"System Events\");var out=[];a.processes().forEach(function(p){try{p.windows().forEach(function(w,i){out.push({handle:i+1,process:p.name(),title:w.name(),focused:p.frontmost()&&i===0});});}catch(e){}});JSON.stringify({ok:true,windows:out});", o?.signal);
       if (action.kind === "probe") return await jxa("var a=Application(\"System Events\");JSON.stringify({ok:true,powershell:\"\",edition:\"macOS\",uia:true,capture:true,input:true,foreground:{handle:0,title:a.processes.whose({frontmost:true})().length?a.processes.whose({frontmost:true})()[0].name():\"\"}});", o?.signal);
       if (action.kind === "snapshot") return { ok: true, observation: { window: { title: "macOS 控件树（v1 仅列出窗口）" } }, elements: [], truncated: true };
+      // 键鼠动作优先交给宿主注入器（有 TCC 授权的 Electron 主进程代理）；失败/未处理再走兼容路径。
+      if (options.inputInjector && ["moveMouse", "click", "type", "keypress", "keyDown", "keyUp", "mouseDown", "mouseUp", "scroll"].includes(action.kind)) {
+        const injected = await options.inputInjector(action, o);
+        if (injected) return injected;
+      }
       const code = macJxa(action);
       if (!code) throw new ComputerError("COMPUTER_UNSUPPORTED", "macOS 本机后端暂不支持该动作：" + action.kind + "；请改用截图坐标或键盘快捷键");
       return await jxa(code, o?.signal);

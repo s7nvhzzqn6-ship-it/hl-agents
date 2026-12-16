@@ -1,6 +1,7 @@
 import { fileURLToPath } from "node:url";
 import { app, utilityProcess, type UtilityProcess } from "electron";
 import { browserController } from "./browser-view.ts";
+import { injectMacInput } from "./mac-input.ts";
 import type {
   HostEvent,
   InboxView,
@@ -129,6 +130,11 @@ export function startEmbeddedHostProcess(options: {
             case "updater.download":
               value = await options.updater.download();
               break;
+            case "computer.injectInput": {
+              const payload = ((message.args?.[0] ?? {}) as { action?: Record<string, unknown> });
+              value = injectMacInput(payload.action ?? {});
+              break;
+            }
             case "browser.invoke": {
               const payload = ((message.args?.[0] ?? {}) as {
                 method?: string;
