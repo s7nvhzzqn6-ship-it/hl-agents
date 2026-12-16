@@ -256,3 +256,7 @@ Bot 设置 → 基本的「自动弹出远程桌面」（`autoOpenRemoteDesktop`
 - 截图并行：无 `expected_window` 时前台窗口查询与抓屏并行发起；有围栏时仍先确认再抓屏，并复用已查到的前台结果，省掉一次远端往返。
 - Linux 接管监听用 inotify 监听 `/dev/input` 目录，新 uinput 设备一创建就注册（轮询降为 1 秒兜底），实测非 Agent 设备事件 `tagged:false`、Agent uinput 事件 `tagged:true`，与仲裁器语义一致。
 - XI2 实测结论：Wayland 下 XTEST 事件出现在 Xwayland 的虚拟 XTEST 设备上，而物理键鼠与 Agent 的 uinput 注入都显示为 `xwayland-pointer`，XI2 无法区分后者，接入会把 Agent 自己注入误判为用户。因此真实用户接管仍以 evdev 原始事件为唯一来源；XTEST 看不到不是缺陷——它不是真实用户输入。
+### computer_batch 实测（同任务复测）
+
+- 模型 2 次调用（第 1 次 1.4 秒纯 tool_call、第 2 次 2.4 秒总结），1 次 `computer_batch` 调用完成全部 6 条命令，批量调用本身 3.6 秒，端到端 7.4 秒。
+- 与逐行模式对比：批量时每条动作 0.4–0.7 秒（截图约 0.63 秒，截图并行化后比之前的约 1.0 秒下降），不再出现每条命令一次模型往返；剩余耗时主要在批量调用内部串行执行 5 步。
