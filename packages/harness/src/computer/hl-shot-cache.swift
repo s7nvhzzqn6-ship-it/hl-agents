@@ -101,6 +101,12 @@ final class ShotOutput: NSObject, SCStreamOutput {
   }
 }
 
+// 顶层强引用必须一直存活：之前 stream 是 start() 闭包里的局部变量，
+// 闭包一返回就被释放，ScreenCaptureKit 只推一帧（基线）就静默停更，
+// 之后所有截图都读到旧画面，模型会误以为动作没生效。
+var retainedStream: SCStream?
+var retainedOutput: ShotOutput?
+
 func start() {
   SCShareableContent.getWithCompletionHandler { content, error in
     guard let content = content, error == nil, let display = content.displays.first else {
@@ -128,11 +134,12 @@ func start() {
     } catch {
       logErr("添加输出失败: " + error.localizedDescription); exit(3)
     }
+    retainedOutput = output
+    retainedStream = stream
     stream.startCapture { err in
       if let err = err { logErr("流启动失败: " + err.localizedDescription); exit(3) }
       logErr("采集就绪 " + String(fullW) + "x" + String(fullH))
     }
-    withExtendedLifetime(stream) {}
   }
 }
 

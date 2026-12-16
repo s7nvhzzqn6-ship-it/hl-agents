@@ -962,6 +962,90 @@ test("macOS executeBatch 把连续键鼠动作合成一次注入调用并保持�
   assert.ok(results.every((r) => r.ok));
 });
 
+test("macOS executeBatch 截图自动创建目录并把图片内联回传", async () => {
+  const prevCache = process.env.HL_MAC_SHOT_CACHE;
+  process.env.HL_MAC_SHOT_CACHE = "0";
+  try {
+    const stateDir = await mkdtemp(path.join(os.tmpdir(), "hl-mac-shot-inline-"));
+    const outPath = path.join(stateDir, "screenshots", "batch-0.png");
+    const backend = createMacLocalBackend({
+      stateDir,
+      runCommand: async (command, args) => {
+        if (command === "screencapture") {
+          const file = args[args.length - 1] ?? "";
+          await mkdir(path.dirname(file), { recursive: true });
+          await writeFile(file, PNG_1X1);
+          return { code: 0, stdout: "", stderr: "" };
+        }
+        if (command === "sips") return { code: 0, stdout: "pixelWidth: 1280\npixelHeight: 800\n", stderr: "" };
+        return { code: 0, stdout: JSON.stringify({ ok: true }) + "\n", stderr: "" };
+      },
+      inputInjector: async () => ({ ok: true }),
+    });
+    const results = await backend.executeBatch!([{ kind: "screenshot", outPath, scale: 1 }]);
+    assert.equal(results[0]?.ok, true);
+    assert.equal(results[0]?.imageMime, "image/png");
+    assert.equal(results[0]?.imageBase64, PNG_1X1.toString("base64"));
+    await rm(stateDir, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
+  } finally {
+    if (prevCache === undefined) delete process.env.HL_MAC_SHOT_CACHE;
+    else process.env.HL_MAC_SHOT_CACHE = prevCache;
+  }
+});
+
+test("macOS 把截图图片像素坐标映射回屏幕逻辑点", async () => {
+  const stateDir = await mkdtemp(path.join(os.tmpdir(), "hl-mac-map-"));
+  const seen: Array<{ kind: string; coordinate?: [number, number] }> = [];
+  const backend = createMacLocalBackend({
+    stateDir,
+    inputInjector: async (action) => {
+      const a = action as { kind?: string; actions?: Array<{ kind: string; coordinate?: [number, number] }> };
+      if (a.kind === "batch" && Array.isArray(a.actions)) {
+        for (const inner of a.actions) seen.push(inner);
+        return { ok: true, results: a.actions.map(() => ({ ok: true })) };
+      }
+      seen.push(action as { kind: string; coordinate?: [number, number] });
+      return { ok: true };
+    },
+  });
+  await writeFile(path.join(stateDir, "shot-map.json"), JSON.stringify({ imageWidth: 1280, imageHeight: 800, screenWidth: 1440, screenHeight: 900 }), "utf8");
+  await backend.executeBatch!([
+    { kind: "click", coordinate: [640, 400], action2: "click" },
+    { kind: "scroll", coordinate: [128, 80], direction: "down", clicks: 1 },
+  ]);
+  assert.deepEqual(seen[0]?.coordinate, [720, 450]);
+  assert.deepEqual(seen[1]?.coordinate, [144, 90]);
+  await rm(stateDir, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
+});
+
+test("computer_batch 快路径支持 type 并把末尾截图作为图片返回", async () => {
+  await withWorkspace(async (workspace) => {
+    const fake = fakeBackend({ platform: "darwin" });
+    const seen: Array<{ kind: string; text?: string; typingIntervalMs?: number }> = [];
+    fake.backend.executeBatch = async (actions) =>
+      actions.map((action) => {
+        seen.push(action as { kind: string; text?: string; typingIntervalMs?: number });
+        if (action.kind === "screenshot") {
+          return { ok: true, width: 1440, height: 900, virtual_offset: [0, 0], scale: 0.889, imageBase64: PNG_1X1.toString("base64"), imageMime: "image/png" };
+        }
+        return { ok: true };
+      });
+    const { byName } = buildTools({ typingIntervalMs: 20 }, { fake });
+    const result = await runTool(
+      byName.computer_batch!,
+      { commands: ["click 700 57", "type 大模型", "screenshot"] },
+      workspace,
+    );
+    assert.equal(result.ok, true);
+    assert.deepEqual(seen.map((a) => a.kind), ["click", "type", "screenshot"]);
+    assert.equal(seen[1]?.text, "大模型");
+    assert.equal(seen[1]?.typingIntervalMs, 20);
+    assert.ok(result.images && result.images.length > 0);
+    assert.match(String(result.content), /截图已作为视觉输入/);
+    assert.equal(result.meta?.batch, true);
+  });
+});
+
 test("本机后端急停标记对所有后端一致", async () => {
   const dir = await mkdtemp(path.join(os.tmpdir(), "hl-local-stop-"));
   const backend = createLinuxLocalBackend({ stateDir: dir, runCommand: async () => ({ code: 0, stdout: "", stderr: "" }) });

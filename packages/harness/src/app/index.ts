@@ -320,14 +320,14 @@ export function buildSystemPromptSections(options: HarnessOptions): PromptSectio
         : "## 电脑操作（computer_*，操作本机桌面）",
       remoteLinux
         ? "目标是你通过 SSH 连接的远端 Linux（GNOME Wayland）桌面，所有截图、键鼠与控件操作都在远端执行；只有桌面 GUI 是唯一可行路径（用户明确要求操作某个桌面应用 / 窗口，或必须看真实界面验证）时使用。能用 bash、文件、HTTP API、browser_* 完成的事优先用那些方式。"
-        : "本机桌面操作：怎么快怎么来。允许控制本机鼠标和键盘做点击、输入、滚动、快捷键，也允许用 bash / osascript / browser_* / 文件 / HTTP API——选择当前最省步骤、最快达成目标的方式，不必拘泥于某一种。用户已授权你操作本机。涉及必须在真实界面确认或没有其它接口的结果时，用 computer_screenshot 看屏幕后操作。",
+        : "本机桌面操作：用户已授权你控制本机鼠标和键盘做点击、输入、滚动、快捷键。能用 bash / 文件 / HTTP API / browser_* 更快完成任务时可以用它们；但用户明确要求用鼠标键盘/真实界面操作某个桌面应用时，全程只用 computer_batch 行命令，不要用 bash 的 screencapture / sips / osascript 代替截图、点击或输入，也不要用 bash sleep 等待。启动/切换应用优先用 bash 的 `open -a Safari` / `open -a TextEdit`（不要靠点 Dock 图标或按 cmd+space 猜坐标），后面在同一个 computer_batch 里放 `wait 1200` 再 `screenshot`，先看结果里的前台应用名确认真的切过去了。",
       remoteLinux
         ? "先看再动：computer_screenshot 看屏幕（截图会作为图片随工具结果注入），或用 computer_snapshot 读 AT-SPI 控件树后按元素 id 操作（不移动鼠标、不抢焦点）。按名称找按钮 / 输入框时优先 snapshot + computer_invoke / computer_set_value / computer_focus，不要凭像素猜。"
-        : "走 GUI 路径时先看再动：computer_screenshot 看屏幕（截图会作为图片随工具结果注入），或用 computer_snapshot 读 UIA 控件树。按名称找按钮 / 输入框时优先 snapshot，不要凭像素猜。若用 bash / osascript / browser_* 等非 GUI 路径更快，直接做，不必为每条命令截图。",
+        : "走 GUI 路径时先看再动：computer_batch 末尾放一个 screenshot 看屏幕（画面会作为图片随工具结果直接返回，不需要再用 bash screencapture + image_view 重看），或用 computer_snapshot 读控件树。按名称找按钮 / 输入框时优先 snapshot，不要凭像素猜。结果里已有图片就直接分析，不要对同一张图反复 image_view。如果截图提示「画面与刚才完全相同」，说明上一批动作没有生效，不要原样重试，先检查坐标/焦点，或改用其它方式（例如键盘快捷键）。",
       remoteLinux
         ? "坐标点击的坐标来自 computer_screenshot 画面（逻辑像素，单屏通常从 0,0 开始）；Linux 快照不返回绝对坐标，不要用快照里的元素坐标点击。窗口切换/关闭在 Wayland 下有限，computer_move_window 不支持；可优先用控件动作与键盘快捷键。"
-        : "坐标是相对多屏虚拟屏原点的物理像素；computer_screenshot 返回 virtual_offset。用 computer_batch 提交多步时，把 click/type/press 连着写、只在整批末尾放一个 screenshot 验证结果，中间不要每步都 wait 或截图（本机键鼠每次动作有拟人停顿，连写即可）；同一个动作失败两次就换思路，不要原样重试。",
-      "走 GUI 鼠标键盘操作时，用截图或快照验证结果、不要盲目连续点击；等窗口或控件出现用 computer_wait 的条件等待，少用固定 sleep。非 GUI 路径（bash/osascript/browser_*）按各自的返回确认即可。",
+        : "坐标直接使用 computer_screenshot / computer_batch 附带截图的像素坐标 [x, y]（macOS 后端会把截图像素自动换算成屏幕点，不需要自己乘除缩放；Windows / 远端 Linux 若结果提示 scale≠1 才按提示换算）。绝不能用 bash screencapture 生成的图片坐标去点 computer 工具。用 computer_batch 提交多步时，把 click/type/press 连着写、只在整批末尾放一个 screenshot 验证结果，中间不要每步都 wait 或截图（本机键鼠每次动作有拟人停顿，连写即可）；页面跳转/应用启动后只在末尾放一个 800–1500ms 的 wait 再 screenshot，不要用 3000–5000ms 的长等待；同一个动作失败两次就换思路，不要原样重试；截图结果会带「前台应用」，先确认前台应用对不对再进行下一步。",
+      "走 GUI 鼠标键盘操作时，用批次末尾的截图或快照验证结果、不要盲目连续点击；等窗口或控件出现用 computer_wait 的条件等待，少用固定 sleep。非 GUI 路径（browser_* 等）按各自的返回确认即可。",
       remoteLinux
         ? "如果远端桌面处于锁屏状态，操作会被拒绝：停止尝试并提示用户在远端解锁屏幕（或关闭自动锁屏）后再继续。"
         : "可在 computer_screenshot 传 expected_window 做前台窗口围栏。",

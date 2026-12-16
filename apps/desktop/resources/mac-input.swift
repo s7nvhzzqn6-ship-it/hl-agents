@@ -2,6 +2,9 @@
 // argv[1] = base64(JSON action)；stdout 输出 JSON {ok,...}。
 import Foundation
 import CoreGraphics
+import AppKit
+import ApplicationServices
+import Carbon
 
 let USER_TAG: Int64 = 0x484C494E5554
 
@@ -96,6 +99,101 @@ let src = CGEventSource(stateID: .hidSystemState)
 func flags(_ keys: [String]) -> CGEventFlags { var f: CGEventFlags = []; for k in keys { switch k { case "shift": f.insert(.maskShift); case "ctrl","control": f.insert(.maskControl); case "alt","option": f.insert(.maskAlternate); case "cmd","command": f.insert(.maskCommand); default: break } }; return f }
 func postKey(_ code: UInt16, _ down: Bool, _ f: CGEventFlags = []) { if let e = CGEvent(keyboardEventSource: src, virtualKey: code, keyDown: down) { e.flags = f; post(e) } }
 
+
+// MARK: - 文本输入：中文/输入法激活时剪贴板粘贴（Cmd+V），否则 AX 插入，最后退到 Unicode 逐字键入
+
+func axAttr(_ el: AXUIElement, _ attr: CFString) -> CFTypeRef? {
+  var value: CFTypeRef?
+  return AXUIElementCopyAttributeValue(el, attr, &value) == .success ? value : nil
+}
+
+func axValueString(_ el: AXUIElement) -> String? {
+  if let v = axAttr(el, kAXValueAttribute as CFString) { return v as? String }
+  return nil
+}
+
+/// 把文本插入当前聚焦控件：先试 AXSelectedText（像真人打字替换选区/光标插入），再试追加 AXValue。
+/// 必须校验 AXValue 真的变化，避免某些控件返回 success 但根本没写入，导致后面重复插入。
+func axInsertText(_ text: String) -> Bool {
+  guard !text.isEmpty else { return false }
+  let system = AXUIElementCreateSystemWide()
+  guard let focusedRef = axAttr(system, kAXFocusedUIElementAttribute as CFString) else { return false }
+  let el = focusedRef as! AXUIElement
+  if let subrole = axAttr(el, kAXSubroleAttribute as CFString) as? String, subrole == "AXSecureTextField" { return false }
+  let before = axValueString(el) ?? ""
+  func verify(append: Bool) -> Bool {
+    for _ in 0..<15 {
+      let after = axValueString(el)
+      if let after {
+        if append {
+          let expected = (before == "\n" || before == "\r\n") && !text.hasPrefix("\n") ? text : before + text
+          if after == expected || after.hasSuffix(text) { return true }
+        } else if after != before && (after.contains(text) || after.utf16.count > before.utf16.count) {
+          return true
+        }
+      }
+      usleep(10_000)
+    }
+    return false
+  }
+  if AXUIElementSetAttributeValue(el, kAXSelectedTextAttribute as CFString, text as CFString) == .success {
+    if verify(append: false) { return true }
+  }
+  let next = (before == "\n" || before == "\r\n") && !text.hasPrefix("\n") ? text : before + text
+  if AXUIElementSetAttributeValue(el, kAXValueAttribute as CFString, next as CFString) == .success {
+    if verify(append: true) { return true }
+  }
+  return false
+}
+
+/// 当前输入法是否为非键盘布局（中文拼音等输入法会拦截/改写 CGEvent 注入的字符）。
+func inputMethodActive() -> Bool {
+  guard let source = TISCopyCurrentKeyboardInputSource()?.takeRetainedValue() else { return false }
+  guard let raw = TISGetInputSourceProperty(source, kTISPropertyInputSourceID) else { return false }
+  let id = Unmanaged<CFString>.fromOpaque(raw).takeUnretainedValue() as String
+  let lower = id.lowercased()
+  return !(lower.contains("keylayout") || lower.hasSuffix(".abc") || lower.hasSuffix(".us"))
+}
+
+func snapshotClipboard() -> [[NSPasteboard.PasteboardType: Data]] {
+  let pb = NSPasteboard.general
+  return (pb.pasteboardItems ?? []).map { item in
+    var dict: [NSPasteboard.PasteboardType: Data] = [:]
+    for t in item.types { if let d = item.data(forType: t) { dict[t] = d } }
+    return dict
+  }
+}
+
+func restoreClipboard(_ snapshot: [[NSPasteboard.PasteboardType: Data]]) {
+  let pb = NSPasteboard.general
+  pb.clearContents()
+  let items = snapshot.compactMap { dict -> NSPasteboardItem? in
+    let it = NSPasteboardItem()
+    for (t, d) in dict { it.setData(d, forType: t) }
+    return it
+  }
+  if !items.isEmpty { pb.writeObjects(items) }
+}
+
+/// 剪贴板粘贴（Cmd+V）一次写入整段文本：绕开输入法、比逐字 Unicode 快，写完恢复原剪贴板。
+func pasteText(_ text: String) -> Bool {
+  let snapshot = snapshotClipboard()
+  let pb = NSPasteboard.general
+  pb.clearContents()
+  guard pb.setString(text, forType: .string) else { return false }
+  usleep(20_000)
+  postKey(55, true, .maskCommand)
+  usleep(35_000)
+  postKey(9, true, .maskCommand)
+  usleep(35_000)
+  postKey(9, false, .maskCommand)
+  usleep(35_000)
+  postKey(55, false, [])
+  usleep(140_000)
+  restoreClipboard(snapshot)
+  return true
+}
+
 /// 执行单条动作，返回可直接放进 batch results 的字典。
 func perform(_ obj: [String: Any], _ kind: String) -> [String: Any] {
 switch kind {
@@ -125,26 +223,39 @@ case "type":
   var interval = dbl(obj["typingIntervalMs"])
   if interval <= 0 { interval = Pace.defaultTypeMs }  // 未配置也给拟人打字速度
   let chars = Array(text)
-  var spentUs: UInt32 = 0
-  for (idx, ch) in chars.enumerated() {
-    // 逐字上屏，肉眼能看到「一个字一个字出现」；长文本超过预算后补完剩余字符，避免超时。
-    let units = Array(String(ch).utf16)
-    if let e = CGEvent(keyboardEventSource: src, virtualKey: 0, keyDown: true) { e.keyboardSetUnicodeString(stringLength: units.count, unicodeString: units); post(e) }
-    postKey(0, false)
-    if idx < chars.count - 1 && spentUs < Pace.typingBudgetUs {
-      let base = idx > 60 ? max(8, interval * 0.4) : interval
-      var waitUs = UInt32(base * Double.random(in: 0.75...1.3) * 1000)
-      if units.contains(where: { pauseScalars.contains($0) }) { waitUs += 70_000 }
-      waitUs = min(waitUs, Pace.typingBudgetUs - spentUs)
-      usleep(waitUs)
-      spentUs += waitUs
+  var via = "unicode"
+  let needsPaste = !text.isEmpty && (text.unicodeScalars.contains { $0.value > 0x7f } || inputMethodActive())
+  if !text.isEmpty {
+    // 中文/输入法激活时优先剪贴板粘贴：AX 直接写值在 Safari 地址栏等控件上可能只改内部值不刷新联想 UI，
+    // 而真实 Cmd+V 与用户操作一致；纯 ASCII 且标准键盘布局时才尝试 AX/逐字键入。
+    if needsPaste && pasteText(text) {
+      via = "paste"
+    } else if axInsertText(text) {
+      via = "ax"
+      usleepMs(30)
+    } else {
+      var spentUs: UInt32 = 0
+      for (idx, ch) in chars.enumerated() {
+        // 逐字上屏，肉眼能看到「一个字一个字出现」；长文本超过预算后补完剩余字符，避免超时。
+        let units = Array(String(ch).utf16)
+        if let e = CGEvent(keyboardEventSource: src, virtualKey: 0, keyDown: true) { e.keyboardSetUnicodeString(stringLength: units.count, unicodeString: units); post(e) }
+        postKey(0, false)
+        if idx < chars.count - 1 && spentUs < Pace.typingBudgetUs {
+          let base = idx > 60 ? max(8, interval * 0.4) : interval
+          var waitUs = UInt32(base * Double.random(in: 0.75...1.3) * 1000)
+          if units.contains(where: { pauseScalars.contains($0) }) { waitUs += 70_000 }
+          waitUs = min(waitUs, Pace.typingBudgetUs - spentUs)
+          usleep(waitUs)
+          spentUs += waitUs
+        }
+      }
     }
   }
   if obj["sendEnter"] as? Bool == true {
     usleepMs(80)
     postKey(36, true); postKey(36, false)
   }
-  return ["ok": true, "chars": chars.count, "intervalMs": interval]
+  return ["ok": true, "chars": chars.count, "intervalMs": interval, "via": via]
 case "keypress", "keyDown", "keyUp":
   let keys = (obj["keys"] as? [String] ?? []).map { $0.lowercased() }; let codes = keys.compactMap { keycodes[$0] }
   let f = flags(keys)
@@ -184,6 +295,9 @@ case "wait":
   let ms = min(600000, max(0, num(obj["ms"])))
   usleepMs(Double(ms))
   return ["ok": true, "waitedMs": ms]
+case "foreground":
+  let app = NSWorkspace.shared.frontmostApplication
+  return ["ok": true, "foreground": ["handle": 0, "title": app?.localizedName ?? ""]]
 default: return ["ok": false, "error": "unsupported " + kind]
 }
 }

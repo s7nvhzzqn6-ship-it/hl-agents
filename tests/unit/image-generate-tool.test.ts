@@ -47,6 +47,31 @@ test("image_generate: 调用 images API 并把图片保存到工作区", async (
   }
 });
 
+test("image_view: 同一张图短时间重复读取不再重复附图片，内容变化后放行", async () => {
+  const workspace = await mkdtemp(path.join(os.tmpdir(), "hl-image-view-dedupe-"));
+  try {
+    const file = path.join(workspace, "screen.png");
+    await writeFile(file, Buffer.from("frame-1"));
+    const tool = createImageViewTool();
+    const ctx = context(workspace);
+    const first = await tool.run({ path: "screen.png" }, ctx);
+    assert.equal(first.ok, true);
+    assert.equal(first.images?.length, 1);
+    const second = await tool.run({ path: "screen.png" }, ctx);
+    assert.equal(second.ok, true);
+    assert.equal(second.meta?.cached, true);
+    assert.equal(second.images, undefined);
+    // 内容变化（更大 + mtime 变新）后应重新附图
+    await new Promise((r) => setTimeout(r, 5));
+    await writeFile(file, Buffer.from("frame-2-with-more-bytes"));
+    const third = await tool.run({ path: "screen.png" }, ctx);
+    assert.equal(third.ok, true);
+    assert.equal(third.images?.length, 1);
+  } finally {
+    await rm(workspace, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 });
+  }
+});
+
 test("image_view: 把工作区图片作为多模态输入返回", async () => {
   const workspace = await mkdtemp(path.join(os.tmpdir(), "hl-image-view-"));
   try {

@@ -75,7 +75,7 @@ export type ComputerAction =
   | { kind: "snapshot"; maxDepth: number; maxNodes: number; handle?: number }
   | { kind: "listWindows" }
   | { kind: "cursor" }
-  | { kind: "wait"; condition: Record<string, unknown>; timeoutMs: number }
+  | { kind: "wait"; condition: Record<string, unknown>; timeoutMs: number; ms?: number }
   | { kind: "click"; coordinate: [number, number]; action2: string }
   | { kind: "type"; text: string; sendEnter: boolean; typingIntervalMs: number }
   | { kind: "keypress"; keys: string[] }

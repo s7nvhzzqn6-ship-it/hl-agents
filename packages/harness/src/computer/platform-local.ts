@@ -1,7 +1,7 @@
 import { spawn, spawnSync } from "node:child_process";
 import { copyFileSync, existsSync, mkdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import {
   ComputerError,
   actionToPs,
@@ -95,6 +95,8 @@ interface ShotCache {
 
 const SHOT_STALE_MS = 15_000;      // 超过此时间未更新视为采集器卡死（静止屏幕也不该这么久没心跳）
 const SHOT_START_TIMEOUT_MS = 8_000;
+/** 批量截图的图片内联上限：与工具层保持一致，避免消息体过大 */
+const MAX_INLINE_SHOT_BYTES = 7 * 1024 * 1024;
 
 /** 解析采集器写入的 meta。纯函数，便于单测。 */
 export function parseShotMeta(raw: string): ShotCacheMeta | null {
@@ -181,30 +183,99 @@ function killShotWorker(pidPath: string): void {
   try { rmSync(pidPath, { force: true }); } catch { /* 忽略 */ }
 }
 
-async function readCachedShot(stateDir: string, outPath: string): Promise<{ width: number; height: number; scale: number }> {
-  const { cacheDir } = ensureShotCache(stateDir);
+async function readCachedShot(stateDir: string, outPath: string): Promise<{ width: number; height: number; scale: number; screenWidth: number; screenHeight: number }> {
+  let { cacheDir } = ensureShotCache(stateDir);
   const usePng = /\.png$/i.test(outPath);
   const source = join(cacheDir, usePng ? "latest.png" : "latest.jpg");
   const metaPath = join(cacheDir, "latest.json");
+  let restarted = false;
   const deadline = Date.now() + SHOT_START_TIMEOUT_MS;
   let meta: ShotCacheMeta | null = null;
   while (Date.now() < deadline) {
     if (existsSync(source) && existsSync(metaPath)) {
       meta = parseShotMeta(readFileSync(metaPath, "utf8"));
-      if (meta) break;
+      if (meta) {
+        // 陈旧帧：采集器进程可能活着但 ScreenCaptureKit 流已静默停更（锁屏/休眠唤醒后常见）。
+        // 第一次发现时淘汰并重启一次采集器（启动即抓基线帧），避免直接回退到慢速 screencapture。
+        if (meta.at > 0 && Date.now() - meta.at * 1000 > SHOT_STALE_MS) {
+          if (!restarted) {
+            restarted = true;
+            const pidPath = join(cacheDir, "worker.pid");
+            killShotWorker(pidPath);
+            shotCacheByState.delete(stateDir);
+            try { rmSync(metaPath, { force: true }); } catch { /* 忽略 */ }
+            ({ cacheDir } = ensureShotCache(stateDir));
+            meta = null;
+            continue;
+          }
+          throw new ComputerError("COMPUTER_FAILED", "截图缓存已过期（采集器重启后仍未更新）");
+        }
+        break;
+      }
     }
     await new Promise((r) => setTimeout(r, 100));
   }
   if (!meta) throw new ComputerError("COMPUTER_FAILED", "截图采集器超时（可能缺少屏幕录制权限）");
-  // 陈旧帧：采集器卡死时拒绝返回旧画面，让上层回退到 screencapture，避免 AI 基于过时画面操作。
-  if (meta.at > 0 && Date.now() - meta.at * 1000 > SHOT_STALE_MS) {
-    throw new ComputerError("COMPUTER_FAILED", "截图缓存已过期（采集器可能卡死）");
-  }
   copyFileSync(source, outPath);
-  // 图片是缩放后的；如实报告 scale，保证坐标换算正确（对齐 capture.ps1 语义）。
-  const scale = meta.fullWidth > 0 ? Math.min(1, meta.width / meta.fullWidth) : 1;
-  return { width: meta.fullWidth, height: meta.fullHeight, scale };
+  // 对齐 freefall Mapping 的思路：模型看到的就是图片，坐标就用图片像素；
+  // 执行器再把图片像素映射回屏幕逻辑点（Retina 下物理像素 ≠ 逻辑点，不能让模型自己换算）。
+  return { width: meta.width, height: meta.height, scale: 1, screenWidth: meta.fullWidth, screenHeight: meta.fullHeight };
 }
+interface ShotMap { imageWidth: number; imageHeight: number; screenWidth: number; screenHeight: number }
+
+function shotMapPath(stateDir: string): string { return join(stateDir, "shot-map.json"); }
+
+function writeShotMap(stateDir: string, map: ShotMap): void {
+  try { mkdirSync(stateDir, { recursive: true }); writeFileSync(shotMapPath(stateDir), JSON.stringify(map), "utf8"); } catch { /* 忽略 */ }
+}
+
+function readShotMap(stateDir: string): ShotMap | null {
+  try {
+    const raw = JSON.parse(readFileSync(shotMapPath(stateDir), "utf8")) as Partial<ShotMap>;
+    if (raw && Number(raw.imageWidth) > 0 && Number(raw.imageHeight) > 0 && Number(raw.screenWidth) > 0 && Number(raw.screenHeight) > 0) {
+      return { imageWidth: Number(raw.imageWidth), imageHeight: Number(raw.imageHeight), screenWidth: Number(raw.screenWidth), screenHeight: Number(raw.screenHeight) };
+    }
+  } catch { /* 无映射时按屏幕点处理 */ }
+  return null;
+}
+
+function shotPixelToScreen(stateDir: string, coordinate: [number, number]): [number, number] {
+  const map = readShotMap(stateDir);
+  if (!map) return coordinate;
+  const x = Math.min(Math.max(0, coordinate[0]), map.imageWidth - 1) * map.screenWidth / map.imageWidth;
+  const y = Math.min(Math.max(0, coordinate[1]), map.imageHeight - 1) * map.screenHeight / map.imageHeight;
+  return [Math.round(x), Math.round(y)];
+}
+
+/** Freefall 式坐标映射：所有传入的坐标都是"最新截图图片像素"，执行前换算成屏幕逻辑点。 */
+function mapActionToScreen(stateDir: string, action: ComputerAction): ComputerAction {
+  const mapCoord = (value: unknown): unknown =>
+    Array.isArray(value) && value.length === 2 && value.every(Number.isFinite)
+      ? shotPixelToScreen(stateDir, [Number(value[0]), Number(value[1])])
+      : value;
+  switch (action.kind) {
+    case "click":
+    case "scroll":
+    case "moveMouse":
+    case "mouseDown":
+    case "mouseUp":
+      return { ...action, coordinate: mapCoord(action.coordinate) as [number, number] };
+    case "batch":
+      return { ...action, actions: action.actions.map((inner) => mapActionToScreen(stateDir, inner)) };
+    default:
+      return action;
+  }
+}
+
+/** 读取屏幕逻辑点尺寸（用于 screencapture 回退路径的坐标换算）；缓存 meta 存在即可复用。 */
+function logicalScreenSize(stateDir: string): { width: number; height: number } | null {
+  try {
+    const meta = parseShotMeta(readFileSync(join(stateDir, "shot-cache", "latest.json"), "utf8"));
+    if (meta && meta.fullWidth > 0 && meta.fullHeight > 0) return { width: meta.fullWidth, height: meta.fullHeight };
+  } catch { /* 无缓存元信息 */ }
+  return null;
+}
+
 const stopGuardLocal = async (stateDir: string, opts?: { hard?: boolean }) => {
   clearGuardFiles(stateDir);
   if (opts?.hard) requestComputerStop(stateDir, "tool"); else clearComputerStop(stateDir);
@@ -330,41 +401,90 @@ export function createMacLocalBackend(options: LocalBackendOptions = {}): Comput
     ["moveMouse", "click", "type", "keypress", "keyDown", "keyUp", "mouseDown", "mouseUp", "scroll", "wait"].includes(kind);
   const executeOne = async (action: ComputerAction, o?: RunPsOptions): Promise<PsResult> => {
       if (action.kind === "screenshot") {
+        mkdirSync(dirname(action.outPath), { recursive: true });
         // 优先从常驻 ScreenCaptureKit 缓存读帧（~1ms），避免每次启 screencapture/sips 进程（~860ms）。
         // 缓存进程首次会 swiftc 编译并抓基线帧；失败时回退到原 screencapture 路径。
         // HL_MAC_SHOT_CACHE=0 可关闭缓存（测试环境用 fake runner 验证兼容路径）。
+        let shot: ({ ok: true; width: number; height: number; virtual_offset: number[]; scale: number } & Record<string, unknown>) | undefined;
         try {
           if (!useShotCache) throw new ComputerError("COMPUTER_FAILED", "截图缓存已禁用");
-          const shot = await readCachedShot(stateDir, action.outPath);
-          if (shot.width > 0 && shot.height > 0) {
-            return { ok: true, width: shot.width, height: shot.height, virtual_offset: [0, 0], scale: shot.scale };
+          const cached = await readCachedShot(stateDir, action.outPath);
+          if (cached.width > 0 && cached.height > 0) {
+            writeShotMap(stateDir, { imageWidth: cached.width, imageHeight: cached.height, screenWidth: cached.screenWidth, screenHeight: cached.screenHeight });
+            shot = { ok: true, width: cached.width, height: cached.height, virtual_offset: [0, 0], scale: 1 };
           }
         } catch {
           // 回退到兼容路径
         }
-        await runCommand("screencapture", ["-x", "-t", "png", action.outPath], { timeoutMs: 15000, signal: o?.signal });
-        const meta = (await runCommand("sips", ["-g", "pixelWidth", "-g", "pixelHeight", action.outPath], { timeoutMs: 10000 })).stdout;
-        const width = Number(/pixelWidth:\s*(\d+)/.exec(meta)?.[1] ?? 0);
-        const height = Number(/pixelHeight:\s*(\d+)/.exec(meta)?.[1] ?? 0);
-        if (action.scale > 0 && action.scale < 1 && width > 0) await runCommand("sips", ["-Z", String(Math.max(320, Math.round(width * action.scale))), action.outPath], { timeoutMs: 10000 });
-        return { ok: true, width, height, virtual_offset: [0, 0], scale: action.scale };
+        if (!shot) {
+          await runCommand("screencapture", ["-x", "-t", "png", action.outPath], { timeoutMs: 15000, signal: o?.signal });
+          const meta = (await runCommand("sips", ["-g", "pixelWidth", "-g", "pixelHeight", action.outPath], { timeoutMs: 10000 })).stdout;
+          let pixelWidth = Number(/pixelWidth:\s*(\d+)/.exec(meta)?.[1] ?? 0);
+          let pixelHeight = Number(/pixelHeight:\s*(\d+)/.exec(meta)?.[1] ?? 0);
+          // 回退路径也要对齐常驻缓存的协议：图片缩到最长边 1280 控制体积，
+          // 并记录「图片像素 → 屏幕逻辑点」映射，避免模型拿 2880x1800 物理像素坐标去点 1440x900 逻辑点。（Retina 下二者差 2 倍）
+          const requestedScale = action.scale > 0 && action.scale < 1 ? action.scale : 1;
+          const targetLongest = Math.max(320, Math.round(1280 * requestedScale));
+          if (pixelWidth > 0 && pixelHeight > 0 && Math.max(pixelWidth, pixelHeight) > targetLongest) {
+            await runCommand("sips", ["-Z", String(targetLongest), action.outPath], { timeoutMs: 10000 });
+            const ratio = targetLongest / Math.max(pixelWidth, pixelHeight);
+            pixelWidth = Math.max(2, Math.round(pixelWidth * ratio));
+            pixelHeight = Math.max(2, Math.round(pixelHeight * ratio));
+          }
+          const logical = logicalScreenSize(stateDir) ?? { width: pixelWidth, height: pixelHeight };
+          writeShotMap(stateDir, { imageWidth: pixelWidth, imageHeight: pixelHeight, screenWidth: logical.width, screenHeight: logical.height });
+          shot = { ok: true, width: pixelWidth, height: pixelHeight, virtual_offset: [0, 0], scale: 1 };
+        }
+        // 附带当前前台应用名：模型只用 computer_batch 时也能知道画面属于哪个 App（是否真的切过去了）
+        let foreground: Record<string, unknown> | undefined;
+        if (options.inputInjector) {
+          try {
+            const fg = await options.inputInjector({ kind: "foreground" } as ComputerAction, o);
+            if (fg && fg.ok && fg.foreground) foreground = fg.foreground as Record<string, unknown>;
+          } catch { /* 前台应用名不是必需 */ }
+        }
+        if (foreground) shot = { ...shot, foreground };
+        // 批量执行不经过工具层的 computer_screenshot，需要在这里把刚生成的图片内联回传，
+        // 否则 computer_batch 末尾的 screenshot 只返回 ok，模型看不到画面只能退回去用 bash screencapture。
+        try {
+          if (existsSync(action.outPath)) {
+            const size = statSync(action.outPath).size;
+            if (size > 0 && size <= MAX_INLINE_SHOT_BYTES) {
+              const ext = action.outPath.toLowerCase().endsWith(".jpg") || action.outPath.toLowerCase().endsWith(".jpeg") ? "image/jpeg" : "image/png";
+              return { ...shot, imageBase64: readFileSync(action.outPath).toString("base64"), imageMime: ext };
+            }
+          }
+        } catch {
+          // 内联失败不影响截图本身
+        }
+        return shot;
       }
-      if (action.kind === "foreground") return await jxa("var a=Application(\"System Events\");var p=a.processes.whose({frontmost:true})();JSON.stringify({ok:true,foreground:{handle:0,title:p.length?p[0].name():\"\"}});", o?.signal);
+      if (action.kind === "foreground") {
+        // 优先走 Electron 注入进程里的 NSWorkspace.frontmostApplication（免启 osascript，快且不弹自动化授权）
+        if (options.inputInjector) {
+          try {
+            const fg = await options.inputInjector({ kind: "foreground" } as ComputerAction, o);
+            if (fg && fg.ok && fg.foreground) return fg;
+          } catch { /* 回退 JXA */ }
+        }
+        return await jxa("var a=Application(\"System Events\");var p=a.processes.whose({frontmost:true})();JSON.stringify({ok:true,foreground:{handle:0,title:p.length?p[0].name():\"\"}});", o?.signal);
+      }
       if (action.kind === "listWindows") return await jxa("var a=Application(\"System Events\");var out=[];a.processes().forEach(function(p){try{p.windows().forEach(function(w,i){out.push({handle:i+1,process:p.name(),title:w.name(),focused:p.frontmost()&&i===0});});}catch(e){}});JSON.stringify({ok:true,windows:out});", o?.signal);
       if (action.kind === "probe") return await jxa("var a=Application(\"System Events\");JSON.stringify({ok:true,powershell:\"\",edition:\"macOS\",uia:true,capture:true,input:true,foreground:{handle:0,title:a.processes.whose({frontmost:true})().length?a.processes.whose({frontmost:true})()[0].name():\"\"}});", o?.signal);
       if (action.kind === "snapshot") return { ok: true, observation: { window: { title: "macOS 控件树（v1 仅列出窗口）" } }, elements: [], truncated: true };
       // 键鼠动作优先交给宿主注入器（有 TCC 授权的 Electron 主进程代理）；失败/未处理再走兼容路径。
       if (options.inputInjector && injectable(action.kind)) {
-        const injected = await options.inputInjector(action, o);
+        const mapped = mapActionToScreen(stateDir, action);
+        const injected = await options.inputInjector(mapped, o);
         if (injected) return injected;
       }
       // wait 无注入器时本地 sleep，避免落到 macJxa 报不支持。
       if (action.kind === "wait") {
-        const ms = Math.min(600000, Math.max(0, Number((action as { condition?: { ms?: number } }).condition?.ms ?? 0)));
+        const ms = Math.min(600000, Math.max(0, Number((action as { condition?: { ms?: number } }).condition?.ms ?? (action as { ms?: number }).ms ?? 0)));
         await new Promise((res) => setTimeout(res, ms));
         return { ok: true, waitedMs: ms };
       }
-      const code = macJxa(action);
+      const code = macJxa(mapActionToScreen(stateDir, action));
       if (!code) throw new ComputerError("COMPUTER_UNSUPPORTED", "macOS 本机后端暂不支持该动作：" + action.kind + "；请改用截图坐标或键盘快捷键");
       return await jxa(code, o?.signal);
     };
@@ -376,10 +496,14 @@ export function createMacLocalBackend(options: LocalBackendOptions = {}): Comput
       const out: PsResult[] = new Array(actions.length);
       let i = 0;
       while (i < actions.length) {
+        if (actions[i]!.kind === "screenshot" && i > 0 && actions[i - 1]!.kind !== "wait") {
+          // 给界面一点刷新时间再做截图，避免点击/输入后的截图读到旧帧被误判为"没有生效"
+          await new Promise((res) => setTimeout(res, 250));
+        }
         if (options.inputInjector && injectable(actions[i]!.kind)) {
           const start = i;
           while (i < actions.length && injectable(actions[i]!.kind)) i += 1;
-          const segment = actions.slice(start, i) as Array<ComputerAction & Record<string, unknown>>;
+          const segment = actions.slice(start, i).map((inner) => mapActionToScreen(stateDir, inner)) as Array<ComputerAction & Record<string, unknown>>;
           const injected = await options.inputInjector({ kind: "batch", actions: segment } as ComputerAction, o);
           const results = Array.isArray(injected?.results) ? (injected!.results as PsResult[]) : [];
           for (let k = 0; k < segment.length; k += 1) {

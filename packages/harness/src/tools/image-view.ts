@@ -6,6 +6,14 @@ import { localWorkspaceFs, type WorkspaceFs } from "../remote/index.ts";
 /** 单张图片上限：和附件视觉输入保持一致，避免请求体暴涨 */
 const MAX_IMAGE_BYTES = 8 * 1024 * 1024;
 const IMAGE_EXT = new Set([".png", ".jpg", ".jpeg", ".gif", ".webp", ".bmp"]);
+
+/**
+ * 同一张图片短时间重复读取的门控：GUI 任务里模型常对刚截图反复 image_view，
+ * 每次都把 2MB+ 的图重新注入上下文，token/耗时爆炸。文件未变化（大小+修改时间一致）
+ * 且在窗口期内重复读取时，只回文字提示，不再附图片。文件一变（新截图）立即放行。
+ */
+const recentViews = new Map<string, { size: number; mtimeMs: number; at: number }>();
+const REVIEW_WINDOW_MS = 45_000;
 const MIME: Record<string, string> = {
   ".png": "image/png",
   ".jpg": "image/jpeg",
@@ -73,6 +81,19 @@ export function createImageViewTool(
         if (info.size > MAX_IMAGE_BYTES) {
           return fail("TOO_LARGE", `image exceeds 8MB: ${info.size} bytes`);
         }
+        const key = `${ctx.workspace}|${target.relative}`;
+        const now = Date.now();
+        const prev = recentViews.get(key);
+        const unchanged = prev && prev.size === info.size && prev.mtimeMs === info.mtimeMs && now - prev.at < REVIEW_WINDOW_MS;
+        if (unchanged) {
+          // 内容未变，图已在此前结果里作为视觉输入发过，避免重复注入同一张 2MB+ 大图。
+          return {
+            ok: true,
+            content: `图片 ${target.relative} 与刚才读取的是同一张（内容未变化），已在此前结果中作为视觉输入发送，无需重复查看；若画面已变化请用 computer_screenshot 重新截图。`,
+            meta: { path: target.relative, cached: true },
+          };
+        }
+        recentViews.set(key, { size: info.size, mtimeMs: info.mtimeMs, at: now });
         const data = await fs.readFileBuffer(target.absolute);
         const mime = MIME[ext] ?? "image/png";
         return {

@@ -30,7 +30,7 @@ import {
 } from "./backend.ts";
 
 const COORD_DESCRIPTION =
-  "相对多屏虚拟屏原点的像素坐标 [x, y]（原点 = computer_screenshot 返回的 virtual_offset）";
+  "截图图片上的像素坐标 [x, y]：直接按 computer_screenshot / computer_batch 附带截图的像素量取（macOS 后端会自动换算成屏幕逻辑点；Windows / 远端 Linux 若结果标注 scale≠1，按结果提示换算）";
 
 /** 观测类工具（只读）；readonly 模式下全部允许 */
 const READONLY_TOOLS = new Set([
@@ -84,7 +84,7 @@ const FRAME_GATE_TTL_MS = 60_000;
 /** 跨工具调用的按住状态；停止时统一释放，避免键卡住 */
 const heldInputs = new Set<string>();
 /** 行命令解析结果转平台无关动作，供 executeBatch 一次下发 */
-function parsedToAction(parsed: { name: string; input: Record<string, unknown> }, outPath: string): ComputerAction | null {
+function parsedToAction(parsed: { name: string; input: Record<string, unknown> }, outPath: string, typingIntervalMs = 0): ComputerAction | null {
   const input = parsed.input;
   const point = (value: unknown): [number, number] | null =>
     Array.isArray(value) && value.length === 2 && value.every(Number.isFinite)
@@ -107,8 +107,14 @@ function parsedToAction(parsed: { name: string; input: Record<string, unknown> }
       const coordinate = point(input.coordinate);
       return coordinate ? { kind: "moveMouse", coordinate } : null;
     }
-    case "computer_wait":
-      return typeof input.ms === "number" ? { kind: "wait", condition: { ms: input.ms }, timeoutMs: input.ms + 1000 } : null;
+    case "computer_type":
+      return typeof input.text === "string" && input.text.length > 0
+        ? { kind: "type", text: input.text, sendEnter: input.send_enter === true, typingIntervalMs: Math.max(0, Math.round(typingIntervalMs)) }
+        : null;
+    case "computer_wait": {
+      const ms = typeof input.ms === "number" ? input.ms : null;
+      return ms !== null ? { kind: "wait", condition: { ms }, timeoutMs: ms + 1000, ms } : null;
+    }
     default:
       return null;
   }
@@ -835,7 +841,7 @@ export function createComputerTools(options: ComputerToolsOptions): Tool[] {
       if (bytes > 0 && bytes <= MAX_INLINE_IMAGE_BYTES) {
         try {
           const data = await readFile(target.absolute);
-          const gateKey = `${options.botId}:${target.display}:${scale}:${region ? region.join(",") : "full"}`;
+          const gateKey = `${options.botId}:${ctx.turnId}:${ctx.workspace}:${scale}:${region ? region.join(",") : "full"}`;
           const hash = createHash("sha256").update(data).digest("hex");
           const cached = frameGates.get(gateKey);
           unchanged = Boolean(cached && cached.hash === hash && Date.now() - cached.at < FRAME_GATE_TTL_MS);
@@ -851,15 +857,21 @@ export function createComputerTools(options: ComputerToolsOptions): Tool[] {
       }
       if (managedDir) await pruneScreenshots(managedDir, MAX_KEPT_SCREENSHOTS);
 
+      const effectiveScale = Number(shot.scale ?? 1);
+      const imageWidth = Math.round(width * effectiveScale);
+      const imageHeight = Math.round(height * effectiveScale);
       const lines = [
-        `截图已保存：${target.display}（${width}x${height}，scale=${Number(shot.scale ?? scale)}，virtual_offset=[${virtualOffset.join(", ")}]）`,
+        `截图已保存：${target.display}（坐标空间 ${width}x${height}，scale=${effectiveScale}，virtual_offset=[${virtualOffset.join(", ")}]）`,
+        Math.abs(effectiveScale - 1) > 0.001 && width > 0
+          ? `附带的图片像素尺寸是 ${imageWidth}x${imageHeight}，点击坐标空间是 ${width}x${height}；从图片上量出的像素坐标要除以 scale（×${(1 / effectiveScale).toFixed(3)}）再传给 click。`
+          : "图片像素即坐标，直接使用图片上的坐标点击。",
       ];
       if (foreground) lines.push(`前台窗口：hwnd=${foreground.handle} 「${foreground.title}」`);
       if (unchanged) {
-        lines.push("画面与上一张截图相同，未重复发送图片；可继续操作或改用 computer_snapshot 读控件树。");
+        lines.push("画面与上一张截图相同（完全一致），未重复发送图片：如果这一批里刚做了点击/输入，很可能没有生效（焦点不对、坐标偏了或输入法拦截），不要原样重试，先确认焦点/坐标或改用其他方式。");
       } else if (images) {
         lines.push(
-          "图片已作为视觉输入随本条结果发送，可直接分析画面；需要再看时用 image_view，控件级操作优先 computer_snapshot。",
+          "图片已作为视觉输入随本条结果发送，可直接分析画面；坐标直接使用图片上的像素位置。",
         );
       } else if (bytes > MAX_INLINE_IMAGE_BYTES) {
         lines.push(
@@ -1621,7 +1633,9 @@ export function createComputerTools(options: ComputerToolsOptions): Tool[] {
       "Parameter: commands (array of line-command strings, e.g. ['screenshot', 'click 412 88', 'type hello', 'press ctrl+c', 'done']). " +
       "Put click/type/press actions back-to-back; do NOT insert 'wait 1000' between them (each input already has a short human-like pause). " +
       "Add a single 'screenshot' only at the END of the batch to verify the result, not after every action. " +
-      "Only the last screenshot image is returned. Each command runs through the same mode gate and approval checks.",
+      "The final screenshot is returned as a visual image in this tool result — do NOT re-capture it with bash screencapture and do NOT call image_view on it. " +
+      "Coordinates are pixels of the attached screenshot image (macOS backend maps them to screen points automatically); never use coordinates from bash screencapture images. " +
+      "Each command runs through the same mode gate and approval checks.",
     risk: "write",
     inputSchema: {
       type: "object",
@@ -1650,29 +1664,44 @@ export function createComputerTools(options: ComputerToolsOptions): Tool[] {
         if (!parsed) return fail("COMPUTER_FAILED", `[${raw}] 非法命令`);
         effective.push({ raw, parsed });
       }
-      // 快路径：远端后端支持一次 SSH 执行多条动作
+      // 快路径：远端后端支持一次 SSH 执行多条动作；本机 Mac 也在一次注入进程内顺序执行
       if (backend.executeBatch && effective.length > 1) {
+        const batchCfg = resolveConfig();
+        const typingIntervalMs = Math.max(0, Math.round(batchCfg.typingIntervalMs || 0));
         const actions = effective.map((entry, index) =>
-          parsedToAction(entry.parsed, path.join(backend.stateDir, "screenshots", `batch-${Date.now()}-${index}.png`)),
+          parsedToAction(entry.parsed, path.join(backend.stateDir, "screenshots", `batch-${Date.now()}-${index}.png`), typingIntervalMs),
         );
         if (actions.every((action) => action !== null)) {
           const results = await backend.executeBatch(actions as ComputerAction[], { signal: ctx.signal });
           const steps: string[] = [];
           let images: ImageInput[] | undefined;
           let failed = false;
+          let frameUnchanged = false;
+          let foregroundTitle = "";
           for (let index = 0; index < results.length; index += 1) {
             const result: import("./backend.ts").PsResult = results[index] ?? { ok: false, content: "无结果" };
             if (!result.ok) failed = true;
             const errMsg = result.error && typeof result.error === "object" && "message" in result.error ? String((result.error as { message?: unknown }).message ?? "") : "";
             steps.push(batchStepSummary(effective[index]?.raw ?? "", result.ok, result.ok ? "ok" : (errMsg || String(result.content))));
+            const fg = result.foreground as { title?: unknown } | undefined;
+            if (fg && typeof fg.title === "string" && fg.title) foregroundTitle = fg.title;
             const mime = result.imageMime as string | undefined;
             const inline = typeof result.imageBase64 === "string" ? result.imageBase64 : "";
             if (inline && (mime === "image/jpeg" || mime === "image/png")) {
-              images = [{ url: `data:${mime};base64,${inline}`, detail: "auto" }];
+              // 与独立 computer_screenshot 共用画面门控：整屏没变时不再重复注入大图
+              const gateKey = `${options.botId}:${ctx.turnId}:${ctx.workspace}:batch-screenshot`;
+              const hash = createHash("sha256").update(inline).digest("hex");
+              const cached = frameGates.get(gateKey);
+              frameUnchanged = Boolean(cached && cached.hash === hash && Date.now() - cached.at < FRAME_GATE_TTL_MS);
+              frameGates.set(gateKey, { hash, at: Date.now() });
+              if (frameGates.size > 64) frameGates.delete(frameGates.keys().next().value as string);
+              if (!frameUnchanged) images = [{ url: `data:${mime};base64,${inline}`, detail: "auto" }];
             }
           }
           if (failed) return fail("COMPUTER_FAILED", steps.join("\n"));
-          return ok(`批量完成（单次连接）：\n${steps.join("\n")}`, { images, meta: { count: effective.length, batch: true } });
+          const fgNote = foregroundTitle ? `\n前台应用：${foregroundTitle}` : "";
+          const note = images ? "\n截图已作为视觉输入随本条结果发送，可直接按图片像素坐标继续操作。" : frameUnchanged ? "\n画面与上一张截图相同（完全一致），未重复发送图片：如果这一批里刚做了点击/输入，很可能没有生效（焦点不对、坐标偏了或输入法拦截），不要原样重试。" : "";
+          return ok(`批量完成（单次连接）：\n${steps.join("\n")}${fgNote}${note}`, { images, meta: { count: effective.length, batch: true, ...(foregroundTitle ? { foreground: foregroundTitle } : {}), ...(frameUnchanged ? { unchanged: true } : {}) } });
         }
       }
       // 回退：逐条走工具（本机 Windows / 测试后端）
