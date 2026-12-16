@@ -3,6 +3,7 @@ import { mkdir } from "node:fs/promises";
 import { AgentRuntime, ToolRegistry } from "@hl/agent-core";
 import type { Provider } from "@hl/ai";
 import type { AppConfig } from "../config/index.ts";
+import { parseComputerActionLine } from "../computer/tools.ts";
 import {
   createBashTool,
   createBrowserTool,
@@ -67,6 +68,10 @@ export interface HarnessOptions {
     stopHotkey: string;
     /** 操作目标：默认本机；remote-linux 表示通过 SSH 连接的远端 Linux 桌面 */
     target?: "local" | "remote-linux";
+    /** 流式动作：模型逐行输出命令，行结束即执行，首动作不等完整回复 */
+    streamActions?: boolean;
+    /** 视觉输入方式：优先连续视频流，模型不支持时回退离散截图 */
+    visualMode?: "video-stream" | "frames" | "text-only";
   };
   /** Bot 职责说明；注入 system prompt */
   rolePrompt?: string;
@@ -213,6 +218,9 @@ export function createHarness(options: HarnessOptions): Harness {
     // 宿主层负责带摘要的压缩（maybeCompact）
     trimHistory: false,
     approveTool: options.approveTool,
+    streamActionLine: options.computerUse?.streamActions
+      ? parseComputerActionLine
+      : undefined,
     temperature: options.config.temperature,
     maxTokens: options.config.maxOutputTokens,
     logger: options.logger,
@@ -294,7 +302,7 @@ export function buildSystemPromptSections(options: HarnessOptions): PromptSectio
     );
   }
   if (options.computerUse) {
-    const { mode, stopHotkey, target } = options.computerUse;
+    const { mode, stopHotkey, target, streamActions, visualMode } = options.computerUse;
     const remoteLinux = target === "remote-linux";
     add(
       "computer",
@@ -324,6 +332,18 @@ export function buildSystemPromptSections(options: HarnessOptions): PromptSectio
         : `接管提示条会显示在屏幕顶部，用户可按 ${stopHotkey} 或点「停止」急停；急停后除 computer_doctor 外的调用都会被拒绝，需用户输入 /computer 恢复。`,
       "结束或暂时不用时调用 computer_stop 收起提示条（hard=true 会急停并拒绝后续调用，仅在用户要求停止时使用）。",
     );
+    if (streamActions) {
+      add(
+        "computer-stream",
+        "## 流式电脑操作（逐行命令）",
+        "当前为流式动作模式：把操作写成纯文本，每行一个命令；系统在该行结束时立刻执行，不必等整段回复生成完。不要用 JSON tool_call 表达这些动作。",
+        "语法：click x y / right_click x y / double_click x y / move x y / type 文本 / press ctrl+c / scroll x y down 3 / screenshot / snapshot / wait 1000 / done。",
+        "先 screenshot 看屏幕，再逐行输出动作；每次动作后用 screenshot 验证。只读检查可用 snapshot。",
+        visualMode === "video-stream"
+          ? "当前模型支持连续视频流，优先按画面变化连续推进；仍以行式命令落地动作。"
+          : "当前模型不支持连续视频流，使用离散截图；尽量裁剪 region 并降低 scale 控制开销。",
+      );
+    }
   }
   if (options.skillMenu?.trim()) {
     add(

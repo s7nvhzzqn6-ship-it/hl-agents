@@ -22,6 +22,7 @@ import { PathFailure, resolveWorkspacePath } from "../tools/paths.ts";
 import {
   createComputerBackend,
   ComputerError,
+  executeComputerAction,
   getComputerBackend,
   type ComputerBackend,
   type GuardPayload,
@@ -100,6 +101,84 @@ function shortId(id: string): string {
     .replace("|name=", "|n=")
     .replace("|nth=", "|i=")
     .replace("|auto=", "|a=");
+}
+
+/** 去掉行式命令里用于包住文本的引号 */
+function unquote(value: string): string {
+  const trimmed = value.trim();
+  if (trimmed.length >= 2 && (trimmed.startsWith('"') && trimmed.endsWith('"'))) {
+    return trimmed.slice(1, -1);
+  }
+  return trimmed;
+}
+
+/** 解析一行流式动作命令；返回可直接交给 AgentRuntime 执行的工具调用 */
+export function parseComputerActionLine(
+  line: string,
+): { name: string; input: Record<string, unknown> } | null {
+  const raw = line.trim();
+  if (!raw || raw.startsWith("#") || raw === "done") return null;
+  const match = /^([a-z_]+)\s*([\s\S]*)$/.exec(raw);
+  if (!match) return null;
+  const command = match[1] as string;
+  const rest = match[2]?.trim() ?? "";
+  const pair = rest.split(/\s+/).map(Number);
+  const point = (): [number, number] | null =>
+    pair.length >= 2 && pair.slice(0, 2).every(Number.isFinite)
+      ? [pair[0] as number, pair[1] as number]
+      : null;
+  switch (command) {
+    case "click":
+    case "right_click":
+    case "double_click": {
+      const coordinate = point();
+      if (!coordinate) return null;
+      return {
+        name: "computer_click",
+        input: {
+          coordinate,
+          ...(command === "click" ? {} : { action: command }),
+        },
+      };
+    }
+    case "move": {
+      const coordinate = point();
+      return coordinate ? { name: "computer_move_mouse", input: { coordinate } } : null;
+    }
+    case "type":
+      return rest ? { name: "computer_type", input: { text: unquote(rest) } } : null;
+    case "press": {
+      const keys = rest.split(/\+/).map((key) => key.trim()).filter(Boolean);
+      return keys.length ? { name: "computer_keypress", input: { keys } } : null;
+    }
+    case "scroll": {
+      const parts = rest.split(/\s+/);
+      const x = Number(parts[0]);
+      const y = Number(parts[1]);
+      if (!Number.isFinite(x) || !Number.isFinite(y)) return null;
+      const rawDirection = (parts[2] ?? "down").toLowerCase();
+      let direction = "down";
+      if (["up", "down", "left", "right"].includes(rawDirection)) {
+        direction = rawDirection;
+      } else if (Number.isFinite(Number(rawDirection))) {
+        const value = Number(rawDirection);
+        direction = value < 0 ? "up" : value > 0 ? "down" : "right";
+      }
+      const clicksRaw = Number(parts[3]);
+      const clicks = Number.isFinite(clicksRaw) ? Math.max(1, Math.trunc(clicksRaw)) : 1;
+      return { name: "computer_scroll", input: { coordinate: [x, y], direction, clicks } };
+    }
+    case "screenshot":
+      return { name: "computer_screenshot", input: {} };
+    case "snapshot":
+      return { name: "computer_snapshot", input: {} };
+    case "wait": {
+      const ms = Number(rest);
+      return Number.isFinite(ms) ? { name: "computer_wait", input: { ms } } : null;
+    }
+    default:
+      return null;
+  }
 }
 
 function coordinateArray(value: unknown, key: string): [number, number] {
@@ -365,11 +444,10 @@ export function createComputerTools(options: ComputerToolsOptions): Tool[] {
           ? undefined
           : numberValue(input.expected_window, "expected_window");
       if (expectedRaw !== undefined) {
-        const probe = await backend.runPs(
-          "observe.ps1",
-          { action: "foreground" },
-          { signal: ctx.signal, timeoutMs: 8000 },
-        );
+        const probe = await executeComputerAction(backend, { kind: "foreground" }, {
+          signal: ctx.signal,
+          timeoutMs: 8000,
+        });
         const fgNow = (probe.foreground ?? {}) as { handle?: number; title?: string };
         if (String(fgNow.handle) !== String(expectedRaw)) {
           throw new ComputerError(
@@ -429,9 +507,9 @@ export function createComputerTools(options: ComputerToolsOptions): Tool[] {
         }
       }
 
-      const shot = await backend.runPs(
-        "capture.ps1",
-        { outPath: target.absolute, ...(region ? { region } : {}), scale },
+      const shot = await executeComputerAction(
+        backend,
+        { kind: "screenshot", outPath: target.absolute, ...(region ? { region } : {}), scale },
         { signal: ctx.signal },
       );
       const width = Number(shot.width ?? 0);
@@ -443,11 +521,10 @@ export function createComputerTools(options: ComputerToolsOptions): Tool[] {
         | { handle: number; title: string; pid?: number }
         | undefined;
       try {
-        const probe = await backend.runPs(
-          "observe.ps1",
-          { action: "foreground" },
-          { signal: ctx.signal, timeoutMs: 8000 },
-        );
+        const probe = await executeComputerAction(backend, { kind: "foreground" }, {
+          signal: ctx.signal,
+          timeoutMs: 8000,
+        });
         const fg = probe.foreground as { handle?: number; title?: string; pid?: number } | undefined;
         if (fg && typeof fg.handle === "number") {
           foreground = {
@@ -525,17 +602,14 @@ export function createComputerTools(options: ComputerToolsOptions): Tool[] {
     },
     async run(input, ctx) {
       await gate("computer_snapshot");
-      const payload: Record<string, unknown> = {
-        action: "snapshot",
-        maxDepth: Math.min(10, Math.max(1, Math.round(optionalNumber(input, "max_depth") ?? 6))),
-        maxNodes: Math.min(400, Math.max(10, Math.round(optionalNumber(input, "max_nodes") ?? 80))),
-      };
-      const window = optionalNumber(input, "window");
-      if (window !== undefined) payload.handle = window;
-      const res = await backend.runPs("observe.ps1", payload, {
-        signal: ctx.signal,
-        timeoutMs: 30000,
-      });
+      const maxDepth = Math.min(10, Math.max(1, Math.round(optionalNumber(input, "max_depth") ?? 6)));
+      const maxNodes = Math.min(400, Math.max(10, Math.round(optionalNumber(input, "max_nodes") ?? 80)));
+      const handle = optionalNumber(input, "window");
+      const res = await executeComputerAction(
+        backend,
+        { kind: "snapshot", maxDepth, maxNodes, ...(handle !== undefined ? { handle } : {}) },
+        { signal: ctx.signal, timeoutMs: 30000 },
+      );
       const observation = (res.observation ?? {}) as {
         window?: { title?: string; handle?: number; process?: string };
         capturedAt?: string;
@@ -588,11 +662,10 @@ export function createComputerTools(options: ComputerToolsOptions): Tool[] {
     inputSchema: { type: "object", properties: {}, required: [], additionalProperties: false },
     async run(_input, ctx) {
       await gate("computer_list_windows");
-      const res = await backend.runPs(
-        "observe.ps1",
-        { action: "windows" },
-        { signal: ctx.signal, timeoutMs: 20000 },
-      );
+      const res = await executeComputerAction(backend, { kind: "listWindows" }, {
+        signal: ctx.signal,
+        timeoutMs: 20000,
+      });
       const windows = Array.isArray(res.windows)
         ? (res.windows as Array<{
             handle?: number;
@@ -622,7 +695,7 @@ export function createComputerTools(options: ComputerToolsOptions): Tool[] {
     inputSchema: { type: "object", properties: {}, required: [], additionalProperties: false },
     async run(_input, ctx) {
       await gate("computer_get_cursor_position");
-      const res = await backend.runPs("input.ps1", { action: "getpos" }, { signal: ctx.signal });
+      const res = await executeComputerAction(backend, { kind: "cursor" }, { signal: ctx.signal });
       const cursor = Array.isArray(res.cursor) ? res.cursor : [0, 0];
       return ok(`当前鼠标位置：[${cursor[0]}, ${cursor[1]}]（虚拟屏像素）`, {
         meta: { x: Number(cursor[0] ?? 0), y: Number(cursor[1] ?? 0) },
@@ -665,9 +738,9 @@ export function createComputerTools(options: ComputerToolsOptions): Tool[] {
           60000,
           Math.max(500, optionalNumber(input, "timeout_ms") ?? 15000),
         );
-        const res = await backend.runPs(
-          "observe.ps1",
-          { action: "wait", ...condition, timeoutMs },
+        const res = await executeComputerAction(
+          backend,
+          { kind: "wait", condition, timeoutMs },
           { signal: ctx.signal, timeoutMs: timeoutMs + 8000 },
         );
         if (!res.found) {
@@ -714,9 +787,9 @@ export function createComputerTools(options: ComputerToolsOptions): Tool[] {
       if (!["click", "right_click", "double_click"].includes(action)) {
         throw new InputError("action must be click, right_click or double_click");
       }
-      const res = await backend.runPs(
-        "input.ps1",
-        { action: "click", coordinate, action2: action },
+      const res = await executeComputerAction(
+        backend,
+        { kind: "click", coordinate, action2: action },
         { signal: ctx.signal },
       );
       const verb = action === "right_click" ? "右键点击" : action === "double_click" ? "双击" : "点击";
@@ -746,10 +819,10 @@ export function createComputerTools(options: ComputerToolsOptions): Tool[] {
       const text = requiredString(input, "text");
       const sendEnter = optionalBoolean(input, "send_enter") === true;
       const cfg = resolveConfig();
-      const res = await backend.runPs(
-        "input.ps1",
+      const res = await executeComputerAction(
+        backend,
         {
-          action: "type",
+          kind: "type",
           text,
           sendEnter,
           typingIntervalMs: Math.max(0, Math.round(cfg.typingIntervalMs || 0)),
@@ -786,7 +859,7 @@ export function createComputerTools(options: ComputerToolsOptions): Tool[] {
       await gate("computer_keypress");
       const keys = Array.isArray(input.keys) ? input.keys.map((key) => String(key)) : [];
       if (keys.length === 0) throw new InputError("keys must be a non-empty array of key names");
-      const res = await backend.runPs("input.ps1", { action: "keypress", keys }, { signal: ctx.signal });
+      const res = await executeComputerAction(backend, { kind: "keypress", keys }, { signal: ctx.signal });
       return ok(`已按下组合键：${keys.join("+")}`, {
         meta: { keys: res.keys ?? keys.join("+") },
       });
@@ -821,9 +894,9 @@ export function createComputerTools(options: ComputerToolsOptions): Tool[] {
         requested !== undefined && requested > 0
           ? requested
           : Math.max(1, Math.round(cfg.scrollUnits || 1));
-      await backend.runPs(
-        "input.ps1",
-        { action: "scroll", coordinate, direction, clicks },
+      await executeComputerAction(
+        backend,
+        { kind: "scroll", coordinate, direction, clicks },
         { signal: ctx.signal },
       );
       return ok(`已在 [${coordinate[0]}, ${coordinate[1]}] 向 ${direction} 滚动 ${clicks} 格`, {
@@ -854,9 +927,9 @@ export function createComputerTools(options: ComputerToolsOptions): Tool[] {
       const holdKeys = Array.isArray(input.hold_keys)
         ? input.hold_keys.map((key) => String(key))
         : [];
-      const res = await backend.runPs(
-        "input.ps1",
-        { action: "drag", from, to, holdKeys },
+      const res = await executeComputerAction(
+        backend,
+        { kind: "drag", from, to, holdKeys },
         { signal: ctx.signal },
       );
       return ok(
@@ -880,9 +953,9 @@ export function createComputerTools(options: ComputerToolsOptions): Tool[] {
     async run(input, ctx) {
       await gate("computer_move_mouse");
       const coordinate = coordinateArray(input.coordinate, "coordinate");
-      const res = await backend.runPs(
-        "input.ps1",
-        { action: "move", coordinate },
+      const res = await executeComputerAction(
+        backend,
+        { kind: "moveMouse", coordinate },
         { signal: ctx.signal },
       );
       return ok(`鼠标已移动到 [${coordinate[0]}, ${coordinate[1]}]`, {
@@ -923,17 +996,18 @@ export function createComputerTools(options: ComputerToolsOptions): Tool[] {
         await gate(name);
         const target = requiredString(input, "target");
         const requireForeground = optionalBoolean(input, "require_foreground") !== false;
-        const payload: Record<string, unknown> = {
-          action: "act",
-          kind,
-          locator: target,
-          requireForeground,
-        };
-        if (kind === "set_value") payload.value = requiredString(input, "value");
-        const res = await backend.runPs("observe.ps1", payload, {
-          signal: ctx.signal,
-          timeoutMs: 20000,
-        });
+        const value = kind === "set_value" ? requiredString(input, "value") : undefined;
+        const res = await executeComputerAction(
+          backend,
+          {
+            kind: "control",
+            op: kind as "invoke" | "set_value" | "focus",
+            locator: target,
+            requireForeground,
+            ...(value !== undefined ? { value } : {}),
+          },
+          { signal: ctx.signal, timeoutMs: 20000 },
+        );
         const win = res.window as { handle?: number; title?: string } | undefined;
         const verb = kind === "invoke" ? "触发控件" : kind === "set_value" ? "设置控件值" : "聚焦控件";
         return ok(`已${verb}（${target}）${win?.title ? `，窗口：${win.title}` : ""}`, {
@@ -993,24 +1067,30 @@ export function createComputerTools(options: ComputerToolsOptions): Tool[] {
       async run(input, ctx) {
         await gate(name);
         const window = numberValue(input.window, "window");
-        const payload: Record<string, unknown> = { action: "window", kind, handle: window };
+        let rect: { x: number; y: number; w: number; h: number } | undefined;
         if (kind === "move") {
           const rawRect = input.rect;
           if (!rawRect || typeof rawRect !== "object" || Array.isArray(rawRect)) {
             throw new InputError("rect must be {x, y, w, h} numbers");
           }
-          const rect = rawRect as Record<string, unknown>;
-          payload.rect = {
-            x: numberValue(rect.x, "rect.x"),
-            y: numberValue(rect.y, "rect.y"),
-            w: numberValue(rect.w, "rect.w"),
-            h: numberValue(rect.h, "rect.h"),
+          const r = rawRect as Record<string, unknown>;
+          rect = {
+            x: numberValue(r.x, "rect.x"),
+            y: numberValue(r.y, "rect.y"),
+            w: numberValue(r.w, "rect.w"),
+            h: numberValue(r.h, "rect.h"),
           };
         }
-        const res = await backend.runPs("observe.ps1", payload, {
-          signal: ctx.signal,
-          timeoutMs: 15000,
-        });
+        const res = await executeComputerAction(
+          backend,
+          {
+            kind: "window",
+            op: kind as "activate" | "move" | "close",
+            handle: window,
+            ...(rect ? { rect } : {}),
+          },
+          { signal: ctx.signal, timeoutMs: 15000 },
+        );
         const meta: Record<string, unknown> = {
           action: (res.action as string | undefined) ?? kind,
           handle: typeof res.handle === "number" ? res.handle : window,
@@ -1347,23 +1427,18 @@ export async function probeComputer(
     };
   }
   try {
-    const probe = await backend.runPs(
-      "observe.ps1",
-      {
-        action: "probe",
-        stateDir: backend.stateDir,
-        ...(options.lightweight ? { lightweight: true } : {}),
-      },
+    const probe = await executeComputerAction(
+      backend,
+      { kind: "probe", stateDir: backend.stateDir, lightweight: options.lightweight },
       { timeoutMs: 30000, signal: options.signal },
     );
     let foreground: ComputerDoctorView["foreground"];
     if (!options.lightweight) {
       try {
-        const res = await backend.runPs(
-          "observe.ps1",
-          { action: "foreground" },
-          { timeoutMs: 10000, signal: options.signal },
-        );
+        const res = await executeComputerAction(backend, { kind: "foreground" }, {
+          timeoutMs: 10000,
+          signal: options.signal,
+        });
         const fg = res.foreground as { handle?: number; title?: string } | undefined;
         if (fg && typeof fg.handle === "number") {
           foreground = { handle: fg.handle, title: typeof fg.title === "string" ? fg.title : "" };

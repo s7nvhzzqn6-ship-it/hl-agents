@@ -208,3 +208,18 @@ Bot 设置 → 基本的「自动弹出远程桌面」（`autoOpenRemoteDesktop`
 - 控件树只覆盖暴露 UI Automation / AT-SPI 的应用；自绘界面请退回截图 + 坐标。
 - `computer_stop` 的热键 / 提示条按钮依赖 Windows 桌面会话，无交互桌面的服务环境可能无法显示提示条（动作本身仍受门禁与急停标记约束）；远端同理依赖桌面会话。
 - 未吸收 `computer-user` 的 `output_guard`（把伪工具调用文本打回）：本项目走标准 tool calling，未配置该过滤。
+
+## 视觉输入模式与流式动作（仅文字，无语音）
+
+- 工具层与后端之间新增平台无关的动作抽象（`ComputerAction` / `executeComputerAction`）：`tools.ts` 的调用不再绑定 `runPs` 脚本名。Windows 本机与远端 SSH Linux 通过兼容层保持原行为；未来 macOS / Linux 本机后端实现 `execute` 即可接入，不需要再改工具层。
+- 视觉输入模式由 `resolveComputerVisualMode()` 按模型决定：优先 `video-stream`（连续视频流进模型），模型不支持时回退 `frames`（离散截图）。DeepSeek Flash 目前走 `frames`；`text-only` 模型只能依赖控件树。连续视频流目前是协议位与提示词分支，尚未接入 Realtime 供应商，接入后在此处打开。
+- `frames` 模式启用流式动作：模型用纯文本逐行输出命令，`AgentRuntime` 在每行结束时立即执行，不必等整段回复生成完。语法：`click x y`、`right_click x y`、`double_click x y`、`move x y`、`type 文本`、`press ctrl+c`、`scroll x y down 3`、`screenshot`、`snapshot`、`wait 1000`、`done`。每条命令都走正常工具门禁与审批；结果在批次结束后作为观察消息回给模型。
+- 流式动作与既有 `computer_*` tool calling 可并存；提示词会明确当前模式。先 `screenshot` 看画面，再输出动作，并在动作后用 `screenshot` 验证。
+- 本阶段不做语音输入，也不把连续视频流送进 DeepSeek Flash；动态视觉反应仍受离散截图频率限制，不等同于官方 Skydive 的实时视频代理。`video-stream` 分支保留给后续接入支持实时视频的供应商。
+
+## 后续计划
+
+1. Windows 本机 / 远端 Linux：完成动作抽象迁移，保持现有能力与安全语义不变（本阶段已完成）。
+2. macOS / Linux 本机后端：macOS 用 `screencapture` + CGEvent + AXUIElement 先行，Linux 复用现有 helper 的 X11 路径；Wayland Portal 标实验性。
+3. 安全增强：危险上下文（发送 / 提交 / 删除 / 支付）改为动作级拦截并显式批准；增加用户夺回控制权即中断。
+4. 实时视觉：当模型供应商提供连续视频 token 流时，接通 `video-stream` 模式，替换离散截图闭环。

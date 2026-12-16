@@ -63,6 +63,11 @@ export interface RuntimeOptions {
     input: unknown;
     ctx: ToolContext;
   }) => Promise<boolean>;
+  /**
+   * 流式动作：模型每输出一整行文本就回调。返回工具名与参数时立即执行，
+   * 让首个动作不必等模型生成完；未启用时行为完全不变。
+   */
+  streamActionLine?: (line: string) => { name: string; input?: unknown } | null;
 }
 
 const MAX_CONTEXT_BYTES = 64 * 1024;
@@ -94,6 +99,7 @@ export class AgentRuntime {
         ctx: ToolContext;
       }) => Promise<boolean>)
     | undefined;
+  private readonly streamActionLine: RuntimeOptions["streamActionLine"];
   private messages: Message[];
   /** parallel 等元工具发起的子调用序号（用于生成稳定 callId 与日志） */
   private nestedCallSeq = 0;
@@ -134,6 +140,7 @@ export class AgentRuntime {
     this.reasoningEffort = options.reasoningEffort;
     this.logger = options.logger;
     this.approveTool = options.approveTool;
+    this.streamActionLine = options.streamActionLine;
     this.messages = [{ role: "system", content: this.systemPrompt }];
   }
 
@@ -327,12 +334,16 @@ export class AgentRuntime {
       let finish: StopReason = "end";
       let attempt = 0;
       let sawOutput = false;
+      let streamedCount = 0;
+      const streamedResults: string[] = [];
 
       while (true) {
         text = "";
         calls.length = 0;
         finish = "end";
         sawOutput = false;
+        streamedResults.length = 0;
+        let streamBuffer = "";
         try {
           const request = {
             model: activeModel,
@@ -356,7 +367,41 @@ export class AgentRuntime {
             if (event.type === "text" || event.type === "thinking") {
               sawOutput = true;
             }
-            if (event.type === "text") text += event.delta;
+            if (event.type === "text") {
+              text += event.delta;
+              if (this.streamActionLine) {
+                streamBuffer += event.delta;
+                let newline = streamBuffer.indexOf("\n");
+                while (newline >= 0) {
+                  const line = streamBuffer.slice(0, newline).trim();
+                  streamBuffer = streamBuffer.slice(newline + 1);
+                  newline = streamBuffer.indexOf("\n");
+                  if (!line) continue;
+                  const parsed = this.streamActionLine(line);
+                  if (!parsed) continue;
+                  if (signal.aborted) {
+                    yield { type: "error", message: "aborted", code: "ABORTED" };
+                    return;
+                  }
+                  if (toolCalls + streamedCount >= this.maxToolCalls) {
+                    yield { type: "error", message: "tool call budget exceeded", code: "TOOL_BUDGET" };
+                    return;
+                  }
+                  const call: ToolCall = {
+                    id: `stream-${step}-${++streamedCount}`,
+                    name: parsed.name,
+                    arguments: JSON.stringify(parsed.input ?? {}),
+                  };
+                  this.logger?.({ event: "stream_action", line, tool: parsed.name });
+                  yield { type: "tool_call", call };
+                  const result = await this.executeTool(call, { turnId, runId, signal });
+                  yield { type: "tool_result", call, result };
+                  streamedResults.push(
+                    `[${line}] ${result.ok ? result.content : (result.error?.message ?? result.content)}`,
+                  );
+                }
+              }
+            }
             if (event.type === "tool_call") calls.push(event.call);
             yield event;
           }
@@ -438,6 +483,12 @@ export class AgentRuntime {
 
       if (calls.length === 0) {
         this.messages.push({ role: "assistant", content: text });
+        if (streamedResults.length) {
+          this.messages.push({
+            role: "user",
+            content: "流式动作结果：\n" + streamedResults.join("\n"),
+          });
+        }
         // 最后一步之后到达的插话：不要结束 Turn，带进下一轮
         if (this.drainQueuedUserMessages()) continue;
         yield { type: "done", stopReason: finish, usage: hasUsage ? turnUsage : undefined };
@@ -545,8 +596,14 @@ export class AgentRuntime {
           yield { type: "tool_result", call, result };
         }
       }
-      // 本批 tool 结果已经连续写完，再把图片作为 user 消息补到后面
+      // 本批 tool 结果已经连续写完，再把图片与流式动作观察作为 user 消息补到后面
       this.messages.push(...deferredImages);
+      if (streamedResults.length) {
+        this.messages.push({
+          role: "user",
+          content: "流式动作结果：\n" + streamedResults.join("\n"),
+        });
+      }
       // 工具执行期间到达的后台事件现在插入才不会破坏 tool_calls/tool 配对
       this.flushDeferredContextMessages();
     }

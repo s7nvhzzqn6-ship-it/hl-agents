@@ -50,6 +50,165 @@ export interface RunPsOptions {
 
 export type PsResult = Record<string, unknown> & { ok: boolean };
 
+/** 模型视觉输入方式：优先连续视频流，模型不支持时回退离散截图 + 流式动作 */
+export type ComputerVisualMode = "video-stream" | "frames" | "text-only";
+
+/** 根据模型能力选择视觉输入方式；未知模型按图片能力回退到 frames */
+export function resolveComputerVisualMode(input: {
+  providerId?: string;
+  model?: string;
+  supportsImages?: boolean;
+  videoStream?: boolean;
+}): ComputerVisualMode {
+  if (input.videoStream === false) return input.supportsImages ? "frames" : "text-only";
+  if (input.videoStream === true) return "video-stream";
+  const model = (input.model ?? "").toLowerCase();
+  if (/realtime|live|gemini-live|computer-use/.test(model)) return "video-stream";
+  return input.supportsImages ? "frames" : "text-only";
+}
+
+/** 平台无关动作描述：工具层只构造动作，由后端决定如何落到具体平台 */
+export type ComputerAction =
+  | { kind: "foreground" }
+  | { kind: "screenshot"; outPath: string; region?: number[]; scale: number }
+  | { kind: "snapshot"; maxDepth: number; maxNodes: number; handle?: number }
+  | { kind: "listWindows" }
+  | { kind: "cursor" }
+  | { kind: "wait"; condition: Record<string, unknown>; timeoutMs: number }
+  | { kind: "click"; coordinate: [number, number]; action2: string }
+  | { kind: "type"; text: string; sendEnter: boolean; typingIntervalMs: number }
+  | { kind: "keypress"; keys: string[] }
+  | { kind: "scroll"; coordinate: [number, number]; direction: string; clicks: number }
+  | { kind: "drag"; from: [number, number]; to: [number, number]; holdKeys: string[] }
+  | { kind: "moveMouse"; coordinate: [number, number] }
+  | {
+      kind: "control";
+      op: "invoke" | "set_value" | "focus";
+      locator: string;
+      requireForeground: boolean;
+      value?: string;
+    }
+  | {
+      kind: "window";
+      op: "activate" | "move" | "close";
+      handle: number;
+      rect?: { x: number; y: number; w: number; h: number };
+    }
+  | { kind: "probe"; stateDir: string; lightweight?: boolean };
+
+/** 把动作翻译成现有 PowerShell / SSH helper 调用（兼容层） */
+export function actionToPs(
+  action: ComputerAction,
+): { script: ComputerScriptName; payload: Record<string, unknown> } {
+  switch (action.kind) {
+    case "foreground":
+      return { script: "observe.ps1", payload: { action: "foreground" } };
+    case "screenshot":
+      return {
+        script: "capture.ps1",
+        payload: {
+          outPath: action.outPath,
+          ...(action.region ? { region: action.region } : {}),
+          scale: action.scale,
+        },
+      };
+    case "snapshot":
+      return {
+        script: "observe.ps1",
+        payload: {
+          action: "snapshot",
+          maxDepth: action.maxDepth,
+          maxNodes: action.maxNodes,
+          ...(action.handle !== undefined ? { handle: action.handle } : {}),
+        },
+      };
+    case "listWindows":
+      return { script: "observe.ps1", payload: { action: "windows" } };
+    case "cursor":
+      return { script: "input.ps1", payload: { action: "getpos" } };
+    case "wait":
+      return {
+        script: "observe.ps1",
+        payload: { action: "wait", ...action.condition, timeoutMs: action.timeoutMs },
+      };
+    case "click":
+      return {
+        script: "input.ps1",
+        payload: { action: "click", coordinate: action.coordinate, action2: action.action2 },
+      };
+    case "type":
+      return {
+        script: "input.ps1",
+        payload: {
+          action: "type",
+          text: action.text,
+          sendEnter: action.sendEnter,
+          typingIntervalMs: action.typingIntervalMs,
+        },
+      };
+    case "keypress":
+      return { script: "input.ps1", payload: { action: "keypress", keys: action.keys } };
+    case "scroll":
+      return {
+        script: "input.ps1",
+        payload: {
+          action: "scroll",
+          coordinate: action.coordinate,
+          direction: action.direction,
+          clicks: action.clicks,
+        },
+      };
+    case "drag":
+      return {
+        script: "input.ps1",
+        payload: { action: "drag", from: action.from, to: action.to, holdKeys: action.holdKeys },
+      };
+    case "moveMouse":
+      return { script: "input.ps1", payload: { action: "move", coordinate: action.coordinate } };
+    case "control":
+      return {
+        script: "observe.ps1",
+        payload: {
+          action: "act",
+          kind: action.op,
+          locator: action.locator,
+          requireForeground: action.requireForeground,
+          ...(action.value !== undefined ? { value: action.value } : {}),
+        },
+      };
+    case "window":
+      return {
+        script: "observe.ps1",
+        payload: {
+          action: "window",
+          kind: action.op,
+          handle: action.handle,
+          ...(action.rect ? { rect: action.rect } : {}),
+        },
+      };
+    case "probe":
+      return {
+        script: "observe.ps1",
+        payload: {
+          action: "probe",
+          stateDir: action.stateDir,
+          ...(action.lightweight ? { lightweight: true } : {}),
+        },
+      };
+  }
+}
+
+/** 新后端可原生实现 execute；旧后端回落到 runPs，保持现有行为 */
+export async function executeComputerAction(
+  backend: ComputerBackend,
+  action: ComputerAction,
+  options?: RunPsOptions,
+): Promise<PsResult> {
+  if (backend.execute) return await backend.execute(action, options);
+  const { script, payload } = actionToPs(action);
+  return await backend.runPs(script, payload, options);
+}
+
 export interface GuardPayload {
   hotkey?: string;
   message?: string;
@@ -100,6 +259,8 @@ export interface ComputerBackend {
     payload: Record<string, unknown>,
     options?: RunPsOptions,
   ): Promise<PsResult>;
+  /** 平台无关动作入口；新平台后端实现此方法 */
+  execute?(action: ComputerAction, options?: RunPsOptions): Promise<PsResult>;
   /** 打开常驻实时流；不支持或平台不可用时抛错 */
   openLiveStream?(
     config: ComputerLiveConfig,

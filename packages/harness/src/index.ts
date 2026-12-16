@@ -59,6 +59,8 @@ export {
   computerToolSummaries,
   createComputerBackend,
   createComputerTools,
+  parseComputerActionLine,
+  resolveComputerVisualMode,
   createLiveCommandMapper,
   createLiveFrameDecoder,
   createRemoteLinuxBackend,

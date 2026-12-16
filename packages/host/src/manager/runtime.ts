@@ -9,6 +9,7 @@ import {
   createHarness,
   promptFingerprint,
   remoteFsFromResolver,
+  resolveComputerVisualMode,
   runtimeWorkspace,
   wslDistro,
   type AppConfig,
@@ -592,6 +593,22 @@ export function createRuntime(ctx: RuntimeCtx, options: RuntimeOptions): AgentRu
     const skillMenu = contributions.find((c) => c.id === "skills")?.promptSection ?? "";
     const connectorHint = contributions.find((c) => c.id === "connectors")?.promptSection ?? "";
     const pluginPromptFromCaps = contributions.find((c) => c.id === "plugin")?.promptSection ?? "";
+    // 视觉输入按模型能力选择：优先连续视频流，模型不支持时回退离散截图 + 行式流式动作。
+    // 当前项目没有供应商提供实时视频 token 流，统一走 frames；未来接入 Realtime 供应商后改这里。
+    const computerVisualMode = resolveComputerVisualMode({
+      providerId: entry.provider,
+      model: entry.model,
+      supportsImages: [
+        "deepseek",
+        "openai",
+        "claude",
+        "google",
+        "qwen",
+        "kimi",
+        "mimo",
+      ].includes(entry.provider),
+      videoStream: false,
+    });
     const harnessOptions: HarnessOptions = {
       config: {
         ...ctx.config,
@@ -643,6 +660,8 @@ export function createRuntime(ctx: RuntimeCtx, options: RuntimeOptions): AgentRu
               mode: computerSettings.mode,
               stopHotkey: computerSettings.stopHotkey,
               target: workspaceEnv === "remote" ? "remote-linux" : "local",
+              visualMode: computerVisualMode,
+              streamActions: computerVisualMode === "frames",
             },
           }
         : {}),

@@ -6,6 +6,8 @@ import path from "node:path";
 import type { ToolContext, ToolResult } from "@hl/agent-core";
 import {
   ComputerError,
+  parseComputerActionLine,
+  resolveComputerVisualMode,
   createComputerBackend,
   createComputerTools,
   computerToolSummaries,
@@ -672,4 +674,40 @@ test("computer: 后端返回 ok:false 时转换为 COMPUTER_FAILED 并带原始�
     assert.equal(list.error?.code, "COMPUTER_FAILED");
     assert.match(String(list.content), /UI Automation 初始化失败/);
   });
+});
+
+test("computer: 行式动作解析覆盖点击、输入、组合键与滚动", () => {
+  assert.deepEqual(parseComputerActionLine("click 412 88"), {
+    name: "computer_click",
+    input: { coordinate: [412, 88] },
+  });
+  assert.deepEqual(parseComputerActionLine('type "hello world"'), {
+    name: "computer_type",
+    input: { text: "hello world" },
+  });
+  assert.deepEqual(parseComputerActionLine("press ctrl+c"), {
+    name: "computer_keypress",
+    input: { keys: ["ctrl", "c"] },
+  });
+  assert.deepEqual(parseComputerActionLine("scroll 100 200 down 3"), {
+    name: "computer_scroll",
+    input: { coordinate: [100, 200], direction: "down", clicks: 3 },
+  });
+  assert.equal(parseComputerActionLine("done"), null);
+  assert.equal(parseComputerActionLine("unknown x"), null);
+});
+
+test("computer: DeepSeek 回退离散截图，显式视频流模型优先连续视频", () => {
+  assert.equal(
+    resolveComputerVisualMode({ providerId: "deepseek", model: "deepseek-flash", supportsImages: true }),
+    "frames",
+  );
+  assert.equal(
+    resolveComputerVisualMode({ providerId: "google", model: "gemini-live", supportsImages: true }),
+    "video-stream",
+  );
+  assert.equal(
+    resolveComputerVisualMode({ providerId: "ollama", model: "llama", supportsImages: false }),
+    "text-only",
+  );
 });

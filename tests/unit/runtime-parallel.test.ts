@@ -135,6 +135,52 @@ test("bash 工具显式声明可并行，供同批并发探测使用", () => {
   assert.equal(tool.parallelSafe, true);
 });
 
+test("runtime: 流式动作在文本行结束时立即执行，不等模型回复完成", async () => {
+  const executedAt: number[] = [];
+  let providerFinishedAt = 0;
+  const tools = new ToolRegistry();
+  tools.register({
+    name: "stream_action",
+    description: "stream action",
+    inputSchema: { type: "object" },
+    risk: "write",
+    idempotent: false,
+    async run(input) {
+      executedAt.push(Date.now());
+      return { ok: true, content: "done " + String((input as { line?: string }).line ?? "") };
+    },
+  });
+  const provider: Provider = {
+    id: "stream-text",
+    async *complete(): AsyncIterable<ProviderEvent> {
+      yield { type: "text", delta: "first line\n" };
+      await delay(80);
+      yield { type: "text", delta: "second line\n" };
+      await delay(80);
+      providerFinishedAt = Date.now();
+      yield { type: "done", stopReason: "end" };
+    },
+  };
+  const runtime = new AgentRuntime({
+    provider,
+    model: "stream-model",
+    tools,
+    systemPrompt: "test",
+    workspace: os.tmpdir(),
+    maxSteps: 3,
+    maxToolCalls: 10,
+    streamActionLine: (line) => ({ name: "stream_action", input: { line } }),
+  });
+  for await (const _event of runtime.run("stream", new AbortController().signal)) {
+    // consume
+  }
+  assert.equal(executedAt.length, 2, "两行动作都应执行");
+  assert.ok(
+    executedAt[0]! < providerFinishedAt,
+    "首行动作必须在模型生成完成前执行",
+  );
+});
+
 class ParallelToolProvider implements Provider {
   readonly id = "parallel-tool";
   readonly requests: CompletionRequest[] = [];
