@@ -36,6 +36,38 @@ export const CHAT_RECENT_TURNS = 20;
 /** 每次向上加载的页数大小；与 /history 的单页上限一致 */
 export const CHAT_HISTORY_PAGE_SIZE = 20;
 
+/** 手机 / 触屏设备：放宽流式合并间隔、关闭后台预热，把带宽与主线程留给当前对话 */
+export function isMobileClient(): boolean {
+  if (typeof window === "undefined" || typeof window.matchMedia !== "function") return false;
+  return window.matchMedia("(max-width: 768px), (pointer: coarse)").matches;
+}
+
+/**
+ * 合并 /api/bots 的轮询结果：内容没变时保留旧数组与旧 Bot 对象引用，
+ * 避免每次状态心跳都让整棵对话树和侧栏重新渲染；
+ * Bot 自身字段变化时仍复用未变的 avatar 引用，历史 TurnBlock 才不会全部失效。
+ */
+export function reconcileBots(previous: BotSummary[], next: BotSummary[]): BotSummary[] {
+  const cache = new Map(previous.map((bot) => [bot.id, bot]));
+  let changed = previous.length !== next.length;
+  const merged = next.map((bot, index) => {
+    const prev = cache.get(bot.id) ?? previous[index];
+    if (!prev) {
+      changed = true;
+      return bot;
+    }
+    if (previous[index] !== prev) changed = true;
+    if (JSON.stringify(prev) === JSON.stringify(bot)) return prev;
+    changed = true;
+    const avatar =
+      prev.avatar && bot.avatar && prev.avatar.shape === bot.avatar.shape && prev.avatar.color === bot.avatar.color
+        ? prev.avatar
+        : bot.avatar;
+    return avatar === bot.avatar ? bot : { ...bot, avatar };
+  });
+  return changed ? merged : previous;
+}
+
 /** 历史日志里只有 turn.start 的轮次没有完整 Turn，补成只读卡片 */
 export function historyTurnOf(entry: ConversationHistoryEntry, botId: string): TurnView | null {
   if (entry.turn) {

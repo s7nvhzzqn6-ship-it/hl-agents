@@ -1,10 +1,12 @@
-import { createContext, useContext, useState } from "react";
+import "@openuidev/react-ui/index.css";
+import { useContext, useState } from "react";
 import { createLibrary, defineComponent, Renderer, type Library } from "@openuidev/react-lang";
 import { openuiChatLibrary } from "@openuidev/react-ui/genui-lib";
 import type { ToolDataView } from "@hl/protocol";
 import { z } from "zod/v4";
+import { OpenUIStreamingContext } from "./openui-markdown.ts";
 
-export const OpenUIStreamingContext = createContext(false);
+export { OpenUIStreamingContext };
 
 const MetricTile = defineComponent({
   name: "MetricTile",
@@ -296,69 +298,6 @@ export const openuiShowcasePrompt = openuiShowcaseLibrary.prompt({
     ].join("\n"),
   ],
 });
-
-const TABLE_SEPARATOR = /^\s*\|?\s*:?-{3,}:?\s*(?:\|\s*:?-{3,}:?\s*)+\|?\s*$/;
-
-function tableCells(line: string): string[] {
-  return line
-    .trim()
-    .replace(/^\|/, "")
-    .replace(/\|$/, "")
-    .split(/(?<!\\)\|/)
-    .map((cell) =>
-      cell
-        .replace(/\\\|/g, "|")
-        .replace(/`([^`]+)`/g, "$1")
-        .replace(/\*\*([^*]+)\*\*/g, "$1")
-        .replace(/\*([^*]+)\*/g, "$1")
-        .trim(),
-    );
-}
-
-/** 把正文里的 GFM 表格自动转成 OpenUI DataTable；代码块内的表格原样保留。 */
-export function markdownTablesToOpenUI(text: string): string {
-  const lines = text.split("\n");
-  const out: string[] = [];
-  let inFence = false;
-  let index = 0;
-  while (index < lines.length) {
-    const line = lines[index] ?? "";
-    if (/^\s*(```|~~~)/.test(line)) {
-      inFence = !inFence;
-      out.push(line);
-      index += 1;
-      continue;
-    }
-    const separator = lines[index + 1] ?? "";
-    if (
-      !inFence &&
-      line.includes("|") &&
-      TABLE_SEPARATOR.test(separator) &&
-      tableCells(line).length >= 2
-    ) {
-      const columns = tableCells(line);
-      const rows: string[][] = [];
-      let cursor = index + 2;
-      while (cursor < lines.length && (lines[cursor] ?? "").trim().startsWith("|")) {
-        const cells = tableCells(lines[cursor] ?? "");
-        rows.push(columns.map((_, column) => cells[column] ?? ""));
-        cursor += 1;
-      }
-      if (rows.length > 0) {
-        out.push("```openui");
-        out.push(
-          officialTableLang(`${columns[0]}列表`, `共 ${rows.length} 条`, columns, rows),
-        );
-        out.push("```");
-        index = cursor;
-        continue;
-      }
-    }
-    out.push(line);
-    index += 1;
-  }
-  return out.join("\n");
-}
 
 /** 聊天正文里的 OpenUI 代码块：实时渲染，保留“查看源码”以便核对模型输出。 */
 export function OpenUIBlock({

@@ -1618,3 +1618,32 @@ button:active:not(:disabled),
     display: none !important;
   }
 }
+
+/* 手机 / 触屏渲染优化：毛玻璃 backdrop-filter、逐条淡入动画会让滚动和流式输出持续重组合成层，
+   首屏和历史消息较多时明显掉帧；改为不透明表面并关闭装饰动效，保证文字与状态跟手。 */
+@media (max-width: 768px), (pointer: coarse) {
+  body {
+    text-rendering: auto;
+  }
+
+  .titlebar {
+    background: var(--canvas);
+    -webkit-backdrop-filter: none;
+    backdrop-filter: none;
+  }
+
+  .app-sidebar {
+    background: var(--sidebar);
+    -webkit-backdrop-filter: none;
+    backdrop-filter: none;
+  }
+
+  [class*="backdrop-blur"] {
+    -webkit-backdrop-filter: none !important;
+    backdrop-filter: none !important;
+  }
+
+  .fade-in {
+    animation: none;
+  }
+}

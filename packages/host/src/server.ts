@@ -2,6 +2,7 @@ import { createReadStream } from "node:fs";
 import { readFile, stat } from "node:fs/promises";
 import http from "node:http";
 import os from "node:os";
+import { brotliCompress, gzip, gzipSync, constants as zlibConstants } from "node:zlib";
 import { WebSocketServer, type WebSocket } from "ws";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
@@ -2702,6 +2703,9 @@ async function subscribeSse(
     Connection: "keep-alive",
     "X-Accel-Buffering": "no",
   });
+  // SSE 是逐条小消息：关闭 Nagle 并立即刷出响应头，减少手机网络下的首字延迟
+  res.socket?.setNoDelay(true);
+  res.flushHeaders();
   res.write(": connected\n\n");
   ready = true;
   for (const event of pending) write(event);
@@ -2745,6 +2749,8 @@ function subscribeHostEvents(
     Connection: "keep-alive",
     "X-Accel-Buffering": "no",
   });
+  res.socket?.setNoDelay(true);
+  res.flushHeaders();
   res.write(": connected\n\n");
   ready = true;
   for (const event of pending) write(event);
@@ -2801,8 +2807,88 @@ async function readJson(
   }
 }
 
+const COMPRESSIBLE_TYPE = /^(?:text\/|application\/(?:javascript|json|manifest\+json|xml)|image\/svg\+xml)/;
+const STATIC_COMPRESSION_LIMIT = 64;
+const staticCompressionCache = new Map<string, { encoding: "br" | "gzip"; body: Buffer }>();
+
+function isCompressibleContentType(contentType: string): boolean {
+  return COMPRESSIBLE_TYPE.test(contentType);
+}
+
+/** 解析 Accept-Encoding 并选择传输编码；q=0 视为拒绝，* 作为兜底 */
+function pickEncoding(
+  req: http.IncomingMessage | undefined,
+  allowBrotli = true,
+): "br" | "gzip" | null {
+  const raw = req?.headers["accept-encoding"];
+  const header = (Array.isArray(raw) ? raw.join(",") : raw ?? "").toLowerCase();
+  if (!header) return null;
+  let br = 0;
+  let gzipQ = 0;
+  for (const part of header.split(",")) {
+    const [namePart, ...params] = part.trim().split(";");
+    const name = namePart?.trim();
+    if (!name) continue;
+    let q = 1;
+    for (const param of params) {
+      const [key, value] = param.trim().split("=");
+      if (key === "q" && value !== undefined) {
+        const parsed = Number(value);
+        if (Number.isFinite(parsed)) q = parsed;
+      }
+    }
+    if (q <= 0) continue;
+    if (name === "br") br = Math.max(br, q);
+    else if (name === "gzip" || name === "x-gzip") gzipQ = Math.max(gzipQ, q);
+    else if (name === "*") {
+      br = Math.max(br, q);
+      gzipQ = Math.max(gzipQ, q);
+    }
+  }
+  if (allowBrotli && br > 0) return "br";
+  if (gzipQ > 0) return "gzip";
+  return null;
+}
+
+function compressBuffer(data: Buffer, encoding: "br" | "gzip"): Promise<Buffer> {
+  return new Promise((resolve, reject) => {
+    const done = (error: Error | null, result: Buffer): void => {
+      if (error) reject(error);
+      else resolve(result);
+    };
+    if (encoding === "br") {
+      brotliCompress(
+        data,
+        {
+          params: {
+            [zlibConstants.BROTLI_PARAM_QUALITY]: 4,
+            [zlibConstants.BROTLI_PARAM_SIZE_HINT]: data.length,
+          },
+        },
+        done,
+      );
+      return;
+    }
+    gzip(data, { level: 6 }, done);
+  });
+}
+
 function sendJson(res: http.ServerResponse, status: number, body: unknown): void {
   const payload = JSON.stringify(body);
+  const req = (res as http.ServerResponse & { req?: http.IncomingMessage }).req;
+  if (payload.length >= 1024 && pickEncoding(req, false)) {
+    // 大快照 / 列表在手机网络下体积明显；同步 gzip 保持调用方无需改成异步
+    const compressed = gzipSync(payload, { level: 6 });
+    res.writeHead(status, {
+      "Content-Type": "application/json; charset=utf-8",
+      "Cache-Control": "no-store",
+      "Content-Encoding": "gzip",
+      Vary: "Accept-Encoding",
+      "Content-Length": compressed.length,
+    });
+    res.end(compressed);
+    return;
+  }
   res.writeHead(status, {
     "Content-Type": "application/json; charset=utf-8",
     "Cache-Control": "no-store",
@@ -2872,12 +2958,50 @@ async function sendFile(
 ): Promise<void> {
   const info = await stat(file);
   const contentType = mimeType(file);
+  const cacheControl = file.endsWith("index.html")
+    ? "no-store"
+    : "public, max-age=31536000, immutable";
+  const contentSecurityPolicy =
+    "default-src 'self'; img-src 'self' data: blob:; style-src 'self' 'unsafe-inline'; script-src 'self'; connect-src 'self'";
+  // 前端产物是几 MB 的文本资源：压缩后再发给手机，否则局域网/隧道下首屏会被拖得很慢
+  const compressible =
+    isCompressibleContentType(contentType) &&
+    info.size >= 1024 &&
+    info.size <= 16 * 1024 * 1024;
+  const encoding = compressible ? pickEncoding(req) : null;
+  if (encoding) {
+    const cacheKey = `${file}|${info.size}|${Math.trunc(info.mtimeMs)}|${encoding}`;
+    let entry = staticCompressionCache.get(cacheKey);
+    if (!entry) {
+      const raw = await readFile(file);
+      entry = { encoding, body: await compressBuffer(raw, encoding) };
+      if (staticCompressionCache.size >= STATIC_COMPRESSION_LIMIT) {
+        const oldest = staticCompressionCache.keys().next().value;
+        if (oldest !== undefined) staticCompressionCache.delete(oldest);
+      }
+      staticCompressionCache.set(cacheKey, entry);
+    }
+    res.writeHead(200, {
+      "Content-Type": contentType,
+      "Content-Length": entry.body.length,
+      "Content-Encoding": encoding,
+      Vary: "Accept-Encoding",
+      "Cache-Control": cacheControl,
+      "Content-Security-Policy": contentSecurityPolicy,
+    });
+    if (req.method === "HEAD") {
+      res.end();
+      return;
+    }
+    res.end(entry.body);
+    return;
+  }
   res.writeHead(200, {
     "Content-Type": contentType,
     "Content-Length": info.size,
-    "Cache-Control": file.endsWith("index.html") ? "no-store" : "public, max-age=31536000, immutable",
-    "Content-Security-Policy":
-      "default-src 'self'; img-src 'self' data: blob:; style-src 'self' 'unsafe-inline'; script-src 'self'; connect-src 'self'",
+    ...(compressible ? { Vary: "Accept-Encoding" } : {}),
+    "Cache-Control": cacheControl,
+    "Content-Security-Policy": contentSecurityPolicy,
   });
   if (req.method === "HEAD") {
     res.end();

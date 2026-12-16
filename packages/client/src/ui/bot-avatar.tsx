@@ -78,6 +78,15 @@ function prefersReducedMotion(): boolean {
   );
 }
 
+/** 手机 / 触屏：头像动画降到约 10fps，减少持续 SVG 属性变更对滚动的干扰 */
+function isLowPowerScreen(): boolean {
+  return (
+    typeof window !== "undefined" &&
+    typeof window.matchMedia === "function" &&
+    window.matchMedia("(max-width: 768px), (pointer: coarse)").matches
+  );
+}
+
 interface AvatarRunner {
   stop(): void;
   pause(): void;
@@ -146,7 +155,7 @@ export function BotAvatar({
     const runner = runBot(instance, {
       reduced: !animated || prefersReducedMotion(),
       // 侧栏/顶栏同时有多个头像：限制到约 30fps，避免持续 60fps 修改 SVG 拖慢长对话
-      frameMs: 33,
+      frameMs: isLowPowerScreen() ? 100 : 33,
     }) as unknown as AvatarRunner;
     runnerRef.current = runner;
 

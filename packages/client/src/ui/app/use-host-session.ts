@@ -1,7 +1,11 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import type { BotSummary, ConversationSnapshot, ServerEvent, TurnView, WebMeta } from "@hl/protocol";
 import { api, ApiError, openConversationStream } from "../../core/index.ts";
-import { applyRun, type PendingSend } from "./helpers.ts";
+import { applyRun, isMobileClient, type PendingSend } from "./helpers.ts";
+
+/** 桌面端逐字输出按约 30fps 合并；手机端放宽到约 12fps，避免整篇 Markdown 反复解析拖慢渲染 */
+const RUN_FLUSH_MS = 32;
+const MOBILE_RUN_FLUSH_MS = 80;
 
 /**
  * 主会话的快照、活动 Turn、SSE 和审批队列。
@@ -80,9 +84,13 @@ export function useHostSession({
     text: new Map(),
     thinking: new Map(),
   });
-  /** 逐字输出按约 30fps 合并；每个 delta 都触发整页渲染会让长对话越来越卡 */
-  const RUN_FLUSH_MS = 32;
   const runFlushTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const mobileClientRef = useRef<boolean | null>(null);
+  const runFlushDelay = useCallback((): number => {
+    if (mobileClientRef.current === null) mobileClientRef.current = isMobileClient();
+    return mobileClientRef.current ? MOBILE_RUN_FLUSH_MS : RUN_FLUSH_MS;
+  }, []);
+  const resyncRef = useRef<(() => Promise<void>) | null>(null);
 
   const flushRunBatch = useCallback(() => {
     if (runFlushTimerRef.current !== null) {
@@ -181,12 +189,6 @@ export function useHostSession({
       const [nextMeta, nextBots] = await Promise.all([api.meta(), api.bots()]);
       setMeta(nextMeta);
       setBots(nextBots);
-      const target =
-        nextBots.find((entry) => entry.id === botIdRef.current)?.id ??
-        nextBots[0]?.id ??
-        "main";
-      const snap = await api.conversation(target);
-      applySnapshot(snap, target);
       // 等当前界面完成一次绘制后再后台拉起 WSL，不抢首屏
       requestAnimationFrame(() => {
         window.setTimeout(() => {
@@ -200,16 +202,22 @@ export function useHostSession({
         setError(caught instanceof Error ? caught.message : String(caught));
       }
     }
-  }, [applySnapshot]);
+  }, [setBots]);
 
   useEffect(() => {
     void loadInitial();
   }, [loadInitial]);
 
+  /** 手动重连 / 恢复：补齐 meta 与 Bot 列表后再拉当前会话并重连事件流 */
+  const reload = useCallback(async () => {
+    await loadInitial();
+    await resyncRef.current?.();
+  }, [loadInitial]);
+
   useEffect(() => {
     const onOnline = (): void => {
       setError(null);
-      void loadInitial();
+      void reload();
     };
     const onOffline = (): void => setError("网络已断开，恢复后会自动重连");
     window.addEventListener("online", onOnline);
@@ -218,7 +226,7 @@ export function useHostSession({
       window.removeEventListener("online", onOnline);
       window.removeEventListener("offline", onOffline);
     };
-  }, [loadInitial]);
+  }, [reload]);
 
   useEffect(() => {
     if (!botId || authRequired) return;
@@ -494,7 +502,7 @@ export function useHostSession({
             runFlushTimerRef.current = setTimeout(() => {
               runFlushTimerRef.current = null;
               flushRunBatch();
-            }, RUN_FLUSH_MS);
+            }, runFlushDelay());
           }
           return;
         }
@@ -591,7 +599,6 @@ export function useHostSession({
       void resync();
     };
     document.addEventListener("visibilitychange", onVisible);
-    window.addEventListener("online", onVisible);
     const watchdog = window.setInterval(() => {
       if (cancelled || document.visibilityState !== "visible") return;
       if (Date.now() - lastEventAt > 35_000) {
@@ -608,10 +615,12 @@ export function useHostSession({
     setSnapshot(null);
     setActiveTurns([]);
     setPinned(true);
+    resyncRef.current = resync;
     void resync();
 
     return () => {
       cancelled = true;
+      if (resyncRef.current === resync) resyncRef.current = null;
       if (runFlushTimerRef.current !== null) {
         clearTimeout(runFlushTimerRef.current);
         runFlushTimerRef.current = null;
@@ -622,9 +631,8 @@ export function useHostSession({
       window.clearInterval(watchdog);
       window.clearInterval(botsHeartbeat);
       document.removeEventListener("visibilitychange", onVisible);
-      window.removeEventListener("online", onVisible);
     };
-  }, [botId, authRequired, applySnapshot, refreshSnapshot, flushRunBatch]);
+  }, [botId, authRequired, applySnapshot, refreshSnapshot, flushRunBatch, runFlushDelay]);
 
 
   const refreshBots = useCallback(async () => {
@@ -654,7 +662,7 @@ export function useHostSession({
     pendingRef,
     applySnapshot,
     refreshSnapshot,
-    loadInitial,
+    loadInitial: reload,
     refreshBots,
   };
 }

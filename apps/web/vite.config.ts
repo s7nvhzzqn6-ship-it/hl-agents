@@ -38,7 +38,12 @@ export default defineConfig({
       output: {
         // 把 Markdown、OpenUI 渲染链路与二维码库拆出去，避免主 chunk 过大
         manualChunks: (id) => {
+          // Vite 动态加载预加载助手：单独成块，避免落在按需加载的 OpenUI chunk 里被主包静态引用
+          if (id.includes("vite/preload-helper")) return "runtime";
           if (!id.includes("node_modules")) return undefined;
+          // React 运行时必须独立成块：否则按需加载的 OpenUI chunk 会吸走 React，
+          // 主包反过来静态依赖 OpenUI chunk，懒加载失效、首屏又变回加载整包。
+          if (/\/node_modules\/(?:react|react-dom|scheduler)\//.test(id)) return "react";
           if (id.includes("qrcode")) return "qrcode";
           if (/@openuidev|\/zod@|\/zod\//.test(id)) return "openui";
           if (/react-markdown|remark-|rehype-|micromark|mdast|hast|unified|highlight\.js/.test(id)) {

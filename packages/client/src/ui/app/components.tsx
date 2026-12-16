@@ -49,12 +49,8 @@ import {
   type BotPresence,
   type PendingAttachment,
 } from "./helpers.ts";
-import {
-  markdownTablesToOpenUI,
-  OpenUIBlock,
-  OpenUIStreamingContext,
-  ToolDataBlock,
-} from "./openui-showcase.tsx";
+import { markdownTablesToOpenUI, OpenUIStreamingContext } from "./openui-markdown.ts";
+import { OpenUIBlock, ToolDataBlock } from "./openui-lazy.tsx";
 
 /** 回复正文中的工作区图片/视频：像文章插图一样嵌在文字中间 */
 function InlineMedia({
@@ -193,13 +189,16 @@ const MarkdownBody = memo(function MarkdownBody({
   streaming?: boolean;
 }) {
   if (!text) return null;
-  const source = markdownTablesToOpenUI(text);
+  // 流式阶段每帧都在追字：跳过表格转 OpenUI（等回复结束再转）与整段语法高亮，
+  // 否则手机端每帧都要重新解析整篇 Markdown + highlight.js，明显拖慢文字渲染。
+  const source = streaming ? text : markdownTablesToOpenUI(text);
+  const highlightEnabled = highlight && !streaming;
   return (
     <OpenUIStreamingContext.Provider value={streaming}>
       <div className={className}>
         <ReactMarkdown
           remarkPlugins={[remarkGfm]}
-          {...(highlight
+          {...(highlightEnabled
             ? { rehypePlugins: [[rehypeHighlight, { detect: false, ignoreMissing: true }]] }
             : {})}
           components={markdownComponentsFor(botId)}
@@ -1694,6 +1693,16 @@ function TurnBlockView({
 
 export const TurnBlock = memo(TurnBlockView, turnBlockPropsEqual);
 
+function sameAvatar(
+  prev: BotAvatarStyle | undefined,
+  next: BotAvatarStyle | undefined,
+): boolean {
+  return (
+    prev === next ||
+    (prev?.shape === next?.shape && prev?.color === next?.color)
+  );
+}
+
 /**
  * 同一轮的数据没变就跳过重渲染。流式输出时每帧只有正在追加的 Turn 对象会变化，
  * 历史轮次不再跟着做一次整树 diff。
@@ -1709,11 +1718,11 @@ function turnBlockPropsEqual(
     prev.active === next.active &&
     prev.botId === next.botId &&
     prev.botName === next.botName &&
-    prev.botAvatar === next.botAvatar &&
+    sameAvatar(prev.botAvatar, next.botAvatar) &&
     prev.forwardedName === next.forwardedName &&
-    prev.forwardedAvatar === next.forwardedAvatar &&
+    sameAvatar(prev.forwardedAvatar, next.forwardedAvatar) &&
     prev.forwardedFromName === next.forwardedFromName &&
-    prev.forwardedFromAvatar === next.forwardedFromAvatar &&
+    sameAvatar(prev.forwardedFromAvatar, next.forwardedFromAvatar) &&
     prev.allArtifactCount === next.allArtifactCount &&
     prev.onEdit === next.onEdit &&
     prev.onRegenerate === next.onRegenerate &&

@@ -11,9 +11,11 @@ import {
   CHAT_RECENT_TURNS,
   collectHistoryTurns,
   displayPhaseOf,
+  isMobileClient,
   markCompletionSeen,
   newClientTurnId,
   pendingTurn,
+  reconcileBots,
   statusLabel,
   statusDotClass,
   type PendingSend,
@@ -86,6 +88,15 @@ const BotSettingsDialog = lazy(() =>
 export function App() {
   const [meta, setMeta] = useState<WebMeta | null>(null);
   const [bots, setBots] = useState<BotSummary[]>([]);
+  /** 合并 Bot 列表刷新：内容没变时保持引用不变，避免流式期间整页重复渲染 */
+  const applyBots = useCallback(
+    (value: BotSummary[] | ((current: BotSummary[]) => BotSummary[])) => {
+      setBots((current) =>
+        reconcileBots(current, typeof value === "function" ? value(current) : value),
+      );
+    },
+    [],
+  );
   const [error, setError] = useState<string | null>(null);
   /** 非错误提示（例如 /computer 命令结果），几秒后自动消失 */
   const [notice, setNotice] = useState<string | null>(null);
@@ -361,7 +372,7 @@ export function App() {
     botIdRef,
     authRequired,
     setMeta,
-    setBots,
+    setBots: applyBots,
     setError,
     setAuthRequired,
     setPinned,
@@ -510,15 +521,15 @@ export function App() {
     }
   }
 
-  // 空闲时预热所有面板 chunk：首次点开也能直接命中模块缓存
+  // 空闲时预热所有面板 chunk：首次点开也能直接命中模块缓存；手机端留给当前对话，按需再加载
   useEffect(() => {
-    if (!meta) return;
+    if (!meta || isMobileClient()) return;
     return preloadUiChunks();
   }, [meta]);
 
-  // 登录后 / 切换 Bot 后预热面板数据：打开时直接有内容，再后台刷新
+  // 登录后 / 切换 Bot 后预热面板数据：打开时直接有内容，再后台刷新；手机端不做后台预热
   useEffect(() => {
-    if (!meta || bots.length === 0) return;
+    if (!meta || bots.length === 0 || isMobileClient()) return;
     return prefetchData(botId);
   }, [meta, bots.length, botId]);
 
@@ -1256,7 +1267,7 @@ export function App() {
     try {
       const [nextMeta, nextBots] = await Promise.all([api.meta(), api.bots()]);
       setMeta(nextMeta);
-      setBots(nextBots);
+      applyBots(nextBots);
     } catch {
       // 设置弹窗内已展示错误；这里静默刷新
     }
@@ -1970,7 +1981,7 @@ export function App() {
           onCreated={(created) => {
             setCreatingBot(false);
             setActiveBotId(created.id);
-            void api.bots().then(setBots);
+            void api.bots().then(applyBots);
           }}
         />
       ) : null}
