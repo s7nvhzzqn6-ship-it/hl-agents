@@ -1197,6 +1197,17 @@ export class BotManager {
     return this.plugins.promptSectionFor(botId);
   }
 
+  /** 统一能力变更入口：skills/connectors API 用它替代直接 rebuild + 广播 */
+  async notifyCapabilityChange(
+    kind: "mcp" | "skill" | "connector" | "plugin",
+    id: string | undefined,
+    action: "installed" | "removed" | "updated" | "refreshed" | "toggled" | "enabled" | "disabled",
+    env?: WorkspaceEnvironment,
+    broadcast = true,
+  ): Promise<void> {
+    await this.capabilityCoordinator.notifyNow({ kind, id, action, env }, broadcast);
+  }
+
   private rebuildChangedRuntimes(): void {
     rebuildChangedRuntimesCtx(this as unknown as RuntimeCtx);
   }

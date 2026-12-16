@@ -111,6 +111,21 @@ export class CapabilityChangeCoordinator {
     this.timer.unref?.();
   }
 
+  /**
+   * 立即应用单条变更（await 重建完成），供要求同步语义的能力 API 使用。
+   * broadcast=false 用于广播已由其它通道负责的能力（如 connector 的 onChange）。
+   */
+  async notifyNow(change: CapabilityChange, broadcast = true): Promise<void> {
+    const affected = botsAffectedByCapability(
+      this.ctx, change.kind, change.id, change.env,
+    );
+    if (affected.length > 0) await this.options.rebuild(affected);
+    if (broadcast) {
+      const event = hostEventForChange(change);
+      if (event) this.options.broadcast(event);
+    }
+  }
+
   /** 立即处理所有挂起的变更 */
   flush(): void {
     const changes = [...this.pending.values()];

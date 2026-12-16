@@ -2,14 +2,11 @@ import type { Provider, ReasoningEffort } from "@hl/ai";
 import type { AgentRuntime, Tool } from "@hl/agent-core";
 import {
   buildSystemPrompt,
-  connectorHintText,
   createBrowserRuntime,
   createBrowserUiTools,
   createComputerTools,
-  createConnectorTools,
   createRemoteLinuxBackend,
   createHarness,
-  createSkillTools,
   promptFingerprint,
   remoteFsFromResolver,
   runtimeWorkspace,
@@ -37,6 +34,7 @@ import type {
   WorkspaceEnvironment,
 } from "@hl/protocol";
 import { PLAN_TOOL_NAME } from "@hl/protocol";
+import { collectCapabilities, aggregateCapabilities } from "./capabilities.ts";
 import type { ConversationState, RuntimeOptions } from "../manager.ts";
 import { codeAgentEnvForBot } from "./code-agent-api.ts";
 import type { ModelEntry } from "../settings.ts";
@@ -533,11 +531,6 @@ export function createRuntime(ctx: RuntimeCtx, options: RuntimeOptions): AgentRu
             screenshotInWorkspace: workspaceEnv !== "remote",
           });
     const connectorPackages = ctx.connectorPackageDefinitions();
-    // 提示词只按该 Bot 实际启用的连接器生成，避免关闭后仍要求调用未注册的工具。
-    const activeConnectorPackages =
-      enabledConnectors === undefined
-        ? connectorPackages
-        : connectorPackages.filter((pkg) => enabledConnectors.includes(pkg.id));
     // 插件工具与提示词（v1 工具级插件）：与 MCP/连接器一样按 Bot 开关过滤。
     const pluginTools = codeOnly ? [] : ctx.pluginToolsFor(botId);
     const pluginPrompt = codeOnly ? "" : ctx.pluginPromptFor(botId);
@@ -579,8 +572,26 @@ export function createRuntime(ctx: RuntimeCtx, options: RuntimeOptions): AgentRu
         .list()
         .filter((skill) => !skill.authoredBy || skill.authoredBy === botId)
         .map((skill) => skill.name);
-    const skillMenu = codeOnly ? "" : registry.menuText(effectiveSkills);
-    const connectorHint = codeOnly ? "" : connectorHintText(activeConnectorPackages);
+    // 三套能力 + 插件统一收集为贡献，再按注册通道聚合。
+    // 提示词仍按原通道分发（skillMenu 独立段；connectorHint 含插件提示），
+    // 保证 system prompt 结构与缓存键行为不变。
+    const contributions = collectCapabilities({
+      botId,
+      codeOnly,
+      mcpTools,
+      skillRegistry: registry,
+      effectiveSkills,
+      skillAuthor: ctx.skillAuthorFor(botId),
+      connectorPackages,
+      connectorCall: async (input) => await ctx.connectors.call(input),
+      enabledConnectors,
+      pluginTools,
+      pluginPrompt,
+    });
+    const aggregated = aggregateCapabilities(contributions);
+    const skillMenu = contributions.find((c) => c.id === "skills")?.promptSection ?? "";
+    const connectorHint = contributions.find((c) => c.id === "connectors")?.promptSection ?? "";
+    const pluginPromptFromCaps = contributions.find((c) => c.id === "plugin")?.promptSection ?? "";
     const harnessOptions: HarnessOptions = {
       config: {
         ...ctx.config,
@@ -639,27 +650,17 @@ export function createRuntime(ctx: RuntimeCtx, options: RuntimeOptions): AgentRu
         ctx.workspaceFileLinkTool(botId),
         ctx.buildContextTool(botId),
         ...ctx.collaborationToolsFor(botId),
-        ...mcpTools,
+        ...aggregated.tools.extra,
         ...codeTools,
         ...browserTools,
         ...computerTools,
-        ...pluginTools,
       ],
       enabledTools: toolWhitelist,
       skillMenu,
       skillAuthoring: !codeOnly,
-      skillTools: codeOnly
-        ? []
-        : createSkillTools(registry, {
-            enabledIds: effectiveSkills,
-            author: ctx.skillAuthorFor(botId),
-          }),
-      connectorTools: codeOnly
-        ? []
-        : createConnectorTools(connectorPackages, async (input) =>
-            await ctx.connectors.call(input),
-          { enabledIds: enabledConnectors ?? null }),
-      connectorHint: [connectorHint, pluginPrompt].filter(Boolean).join("\n"),
+      skillTools: aggregated.tools.skill,
+      connectorTools: aggregated.tools.connector,
+      connectorHint: [connectorHint, pluginPromptFromCaps].filter(Boolean).join("\n"),
       historySearch: true,
     };
     const promptKey = promptFingerprint(
@@ -677,7 +678,7 @@ export function createRuntime(ctx: RuntimeCtx, options: RuntimeOptions): AgentRu
         uiPrompt,
         skillMenu,
         skillAuthoring: !codeOnly,
-        connectorHint: [connectorHint, pluginPrompt].filter(Boolean).join("\n"),
+        connectorHint: [connectorHint, pluginPromptFromCaps].filter(Boolean).join("\n"),
         enabledTools: toolWhitelist,
         enabledSkills: effectiveSkills,
         enabledMcpServers,
