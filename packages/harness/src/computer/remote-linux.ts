@@ -8,6 +8,7 @@ import {
   type RemoteExecStream,
   type ResolvedRemoteConnection,
 } from "../remote/index.ts";
+import { InputArbiter, LINUX_USER_MONITOR_PY } from "./input-monitor.ts";
 import {
   ComputerError,
   type ComputerBackend,
@@ -294,6 +295,54 @@ export function createRemoteLinuxBackend(options: RemoteLinuxBackendOptions): Co
     return result;
   }
 
+  const USER_MONITOR_PATH = `${REMOTE_HELPER_DIR}/user-monitor.py`;
+  let userArbiter: InputArbiter | undefined;
+  let userStream: RemoteExecStream | undefined;
+  const ensureUserMonitor = async (): Promise<InputArbiter> => {
+    if (userArbiter) return userArbiter;
+    const config = await resolveConfig();
+    if (!config) throw new ComputerError("COMPUTER_UNSUPPORTED", "远端连接未配置，无法监听用户接管");
+    const transport = transportFor(config);
+    await transport.writeFile(USER_MONITOR_PATH, LINUX_USER_MONITOR_PY, { mode: 0o755 });
+    const openStream = transport.openStream;
+    if (!openStream) throw new ComputerError("COMPUTER_UNSUPPORTED", "当前远端连接不支持流式输入监听");
+    const stream = await openStream.call(transport, `python3 ${shellQuote(USER_MONITOR_PATH)}`);
+    const arbiter = new InputArbiter();
+    let buffer = "";
+    stream.on("data", (chunk) => {
+      buffer += String(chunk);
+      let index = buffer.indexOf("\n");
+      while (index >= 0) {
+        const line = buffer.slice(0, index).trim();
+        buffer = buffer.slice(index + 1);
+        index = buffer.indexOf("\n");
+        if (!line) continue;
+        try {
+          const raw = JSON.parse(line) as { kind?: string; tagged?: boolean; escape?: boolean };
+          if (!raw.kind || raw.kind === "error") continue;
+          arbiter.observe(
+            {
+              kind: raw.kind as "key_down" | "key_up" | "mouse_down" | "mouse_up" | "mouse_move" | "scroll",
+              tagged: raw.tagged === true,
+              escape: raw.escape === true,
+              t: Date.now() / 1000,
+            },
+            true,
+          );
+        } catch { /* ignore */ }
+      }
+    });
+    stream.on("close", () => {
+      if (userArbiter === arbiter) {
+        userArbiter = undefined;
+        userStream = undefined;
+      }
+    });
+    userArbiter = arbiter;
+    userStream = stream;
+    return arbiter;
+  };
+
   return {
     platform: "linux",
     supported: true,
@@ -384,7 +433,18 @@ export function createRemoteLinuxBackend(options: RemoteLinuxBackendOptions): Co
       }
     },
 
+    userInterrupt: async () => {
+      try {
+        const arbiter = await ensureUserMonitor();
+        return arbiter.consumeInterrupt();
+      } catch {
+        return false;
+      }
+    },
     async stopGuard(stopOptions?: { hard?: boolean }): Promise<{ killed: boolean; hard: boolean }> {
+      userStream?.close();
+      userStream = undefined;
+      userArbiter = undefined;
       const hard = stopOptions?.hard === true;
       const res = await helperCall(["guard-stop", hard ? "1" : "0"], { timeoutMs: 12_000 });
       return { killed: res.killed === true, hard };

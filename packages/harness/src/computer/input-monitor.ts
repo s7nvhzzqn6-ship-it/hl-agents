@@ -174,3 +174,135 @@ export function createWindowsInputMonitor(options: WindowsInputMonitorOptions): 
     },
   };
 }
+const MAC_TAP_PY = String.raw`
+import json, os, sys
+import Quartz as Q
+TAG = int(os.environ.get("TAG", "0"))
+kinds = {
+    Q.kCGEventKeyDown: "key_down", Q.kCGEventKeyUp: "key_up",
+    Q.kCGEventLeftMouseDown: "mouse_down", Q.kCGEventRightMouseDown: "mouse_down", Q.kCGEventOtherMouseDown: "mouse_down",
+    Q.kCGEventLeftMouseUp: "mouse_up", Q.kCGEventRightMouseUp: "mouse_up", Q.kCGEventOtherMouseUp: "mouse_up",
+    Q.kCGEventMouseMoved: "mouse_move", Q.kCGEventLeftMouseDragged: "mouse_move", Q.kCGEventRightMouseDragged: "mouse_move",
+    Q.kCGEventScrollWheel: "scroll",
+}
+mask = 0
+for t in kinds:
+    mask |= Q.CGEventMaskBit(t)
+holder = {}
+def cb(proxy, etype, event, refcon):
+    if etype in (Q.kCGEventTapDisabledByTimeout, Q.kCGEventTapDisabledByUserInput):
+        if holder.get("tap") is not None: Q.CGEventTapEnable(holder["tap"], True)
+        return event
+    kind = kinds.get(etype)
+    if kind:
+        tagged = Q.CGEventGetIntegerValueField(event, Q.kCGEventSourceUserData) == TAG
+        code = Q.CGEventGetIntegerValueField(event, Q.kCGKeyboardEventKeycode) if kind.startswith("key_") else None
+        row = {"kind": kind, "tagged": tagged, "escape": bool(code == 53), "t": 0}
+        sys.stdout.write(json.dumps(row) + "\n"); sys.stdout.flush()
+    return event
+tap = Q.CGEventTapCreate(Q.kCGSessionEventTap, Q.kCGHeadInsertEventTap, Q.kCGEventTapOptionListenOnly, mask, cb, None)
+if tap is None:
+    sys.stdout.write(json.dumps({"kind": "error", "tagged": False}) + "\n"); sys.stdout.flush(); sys.exit(1)
+holder["tap"] = tap
+src = Q.CFMachPortCreateRunLoopSource(None, tap, 0)
+Q.CFRunLoopAddSource(Q.CFRunLoopGetCurrent(), src, Q.kCFRunLoopCommonModes)
+Q.CGEventTapEnable(tap, True)
+Q.CFRunLoopRun()
+`;
+
+export const LINUX_USER_MONITOR_PY = String.raw`import glob, json, os, selectors, struct, sys, time
+EVENT_SIZE = 24
+EV_KEY, EV_REL, EV_ABS = 1, 2, 3
+OUR_DEVICE = "hl-computer"
+sel = selectors.DefaultSelector()
+registered = set()
+def scan():
+    for path in sorted(glob.glob("/dev/input/event*")):
+        if path in registered:
+            continue
+        try:
+            fd = os.open(path, os.O_RDONLY | os.O_NONBLOCK)
+            name_path = "/sys/class/input/" + os.path.basename(path) + "/device/name"
+            try:
+                name = open(name_path, encoding="utf-8", errors="replace").read().strip()
+            except Exception:
+                name = ""
+            row = {"fd": fd, "name": name, "tagged": OUR_DEVICE in name}
+            sel.register(fd, selectors.EVENT_READ, row)
+            registered.add(path)
+        except Exception:
+            pass
+while True:
+    scan()
+    for key, _ in sel.select(timeout=0.1):
+        row = key.data
+        try:
+            data = os.read(row["fd"], EVENT_SIZE)
+        except OSError:
+            continue
+        while len(data) >= EVENT_SIZE:
+            _tv_sec, _tv_usec, typ, code, value = struct.unpack("llHHI", data[:EVENT_SIZE])
+            data = data[EVENT_SIZE:]
+            kind = None
+            escape = False
+            if typ == EV_KEY and value in (0, 1):
+                kind = "key_down" if value == 1 else "key_up"
+                escape = code == 1
+            elif typ == EV_REL and code in (0, 1):
+                kind = "mouse_move"
+            elif typ == EV_ABS and code in (0, 1):
+                kind = "mouse_move"
+            if kind:
+                print(json.dumps({"kind": kind, "tagged": row["tagged"], "escape": escape, "t": 0}), flush=True)
+`;
+
+
+function createPythonJsonMonitor(
+  script: string,
+  options: WindowsInputMonitorOptions,
+): ReturnType<typeof createWindowsInputMonitor> {
+  const arbiter = new InputArbiter();
+  let child: ChildProcess | undefined;
+  let buffer = "";
+  const start = (): void => {
+    if (child) return;
+    child = spawn("python3", ["-c", script], {
+      windowsHide: true,
+      env: { ...process.env, TAG: String(USER_INPUT_TAG) },
+    });
+    child.stdout?.on("data", (chunk) => {
+      buffer += String(chunk);
+      let index = buffer.indexOf("\n");
+      while (index >= 0) {
+        const line = buffer.slice(0, index).trim();
+        buffer = buffer.slice(index + 1);
+        index = buffer.indexOf("\n");
+        if (!line) continue;
+        try {
+          const raw = JSON.parse(line) as { kind?: string; tagged?: boolean; escape?: boolean };
+          if (!raw.kind || raw.kind === "error") continue;
+          const decision = arbiter.observe(
+            { kind: raw.kind as UserInputKind, tagged: raw.tagged === true, escape: raw.escape === true, t: Date.now() / 1000 },
+            options.agentBusy(),
+          );
+          if (decision === "kill") options.onKill?.();
+        } catch { /* ignore */ }
+      }
+    });
+    child.on("close", () => (child = undefined));
+  };
+  start();
+  return {
+    arbiter,
+    userInterrupt: async () => arbiter.consumeInterrupt(),
+    close: () => { arbiter.reset(); child?.kill(); child = undefined; },
+  };
+}
+
+export function createMacInputMonitor(options: WindowsInputMonitorOptions): ReturnType<typeof createWindowsInputMonitor> {
+  return createPythonJsonMonitor(MAC_TAP_PY, options);
+}
+
+export function createLinuxInputMonitor(options: WindowsInputMonitorOptions): ReturnType<typeof createWindowsInputMonitor> {
+  return createPythonJsonMonitor(LINUX_USER_MONITOR_PY, options);
+}

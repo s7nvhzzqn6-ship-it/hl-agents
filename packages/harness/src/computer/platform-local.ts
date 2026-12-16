@@ -15,7 +15,11 @@ import {
   type RunPsOptions,
 } from "./backend.ts";
 import { LINUX_HELPER_PY } from "./linux-helper.ts";
-import { USER_INPUT_TAG } from "./input-monitor.ts";
+import {
+  USER_INPUT_TAG,
+  createLinuxInputMonitor,
+  createMacInputMonitor,
+} from "./input-monitor.ts";
 import {
   clearComputerStop, clearGuardFiles, defaultComputerStateDir, isComputerStopped,
   readComputerStopReason, readGuardState, requestComputerStop, type ComputerStopReason,
@@ -75,6 +79,13 @@ export function createLinuxLocalBackend(options: LocalBackendOptions = {}): Comp
   const stateDir = options.stateDir ?? defaultComputerStateDir();
   const platform = options.platform ?? "linux";
   const runCommand = options.runCommand ?? defaultRunner;
+  const inputMonitor =
+    platform === "linux"
+      ? createLinuxInputMonitor({
+          agentBusy: () => true,
+          onKill: () => requestComputerStop(stateDir, "hotkey"),
+        })
+      : undefined;
   const helperPath = join(stateDir, "hl-computer-local.py");
   let ready: Promise<void> | undefined;
   const ensure = async (): Promise<void> => {
@@ -95,6 +106,7 @@ export function createLinuxLocalBackend(options: LocalBackendOptions = {}): Comp
     openLiveStream: noLive,
     ensureGuard: async () => false,
     stopGuard: async (opts) => await stopGuardLocal(stateDir, opts),
+    userInterrupt: inputMonitor ? async () => await inputMonitor.userInterrupt() : undefined,
     ...guardMethods(stateDir),
   };
 }
@@ -160,6 +172,13 @@ export function createMacLocalBackend(options: LocalBackendOptions = {}): Comput
   const stateDir = options.stateDir ?? defaultComputerStateDir();
   const platform = options.platform ?? "darwin";
   const runCommand = options.runCommand ?? defaultRunner;
+  const inputMonitor =
+    platform === "darwin"
+      ? createMacInputMonitor({
+          agentBusy: () => true,
+          onKill: () => requestComputerStop(stateDir, "hotkey"),
+        })
+      : undefined;
   const jxa = async (code: string, signal?: AbortSignal): Promise<PsResult> => {
     const result = await runCommand("osascript", ["-l", "JavaScript", "-e", code], { timeoutMs: 15000, signal });
     const line = result.stdout.trim().split(/\r?\n/).filter(Boolean).pop() ?? "";
@@ -189,6 +208,7 @@ export function createMacLocalBackend(options: LocalBackendOptions = {}): Comput
     openLiveStream: noLive,
     ensureGuard: async () => false,
     stopGuard: async (opts) => await stopGuardLocal(stateDir, opts),
+    userInterrupt: inputMonitor ? async () => await inputMonitor.userInterrupt() : undefined,
     ...guardMethods(stateDir),
   };
 }

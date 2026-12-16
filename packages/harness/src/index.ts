@@ -66,6 +66,7 @@ export {
   createRemoteLinuxBackend,
   createRemoteLinuxTransport,
   InputArbiter,
+  LINUX_USER_MONITOR_PY,
   USER_INPUT_TAG,
   createWindowsInputMonitor,
   type UserInputDecision,
