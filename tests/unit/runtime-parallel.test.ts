@@ -136,6 +136,37 @@ test("bash 工具显式声明可并行，供同批并发探测使用", () => {
 });
 
 
+
+test("runtime: 每轮流式动作最多执行 8 条", async () => {
+  let executed = 0;
+  const tools = new ToolRegistry();
+  tools.register({
+    name: "stream_action",
+    description: "stream action",
+    inputSchema: { type: "object" },
+    risk: "write",
+    idempotent: false,
+    async run() { executed += 1; return { ok: true, content: "ok" }; },
+  });
+  const provider: Provider = {
+    id: "long-stream",
+    async *complete(): AsyncIterable<ProviderEvent> {
+      for (let i = 0; i < 12; i += 1) yield { type: "text", delta: "click 1 1\n" };
+      yield { type: "done", stopReason: "end" };
+    },
+  };
+  const runtime = new AgentRuntime({
+    provider, model: "m", tools, systemPrompt: "t", workspace: os.tmpdir(),
+    streamActionLine: (line) => (line ? { name: "stream_action", input: {} } : null),
+  });
+  let budgetError = false;
+  for await (const event of runtime.run("go", new AbortController().signal)) {
+    if (event.type === "error" && event.code === "TOOL_BUDGET") budgetError = true;
+  }
+  assert.equal(executed, 8);
+  assert.equal(budgetError, true);
+});
+
 test("runtime: 用户输入命中本地快捷命令时不请求模型", async () => {
   const executed: string[] = [];
   let providerCalls = 0;

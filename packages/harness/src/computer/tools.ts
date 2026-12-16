@@ -1,4 +1,4 @@
-import { randomBytes } from "node:crypto";
+import { createHash, randomBytes } from "node:crypto";
 import { mkdir, readFile, readdir, rm, stat, writeFile } from "node:fs/promises";
 import path from "node:path";
 import type { ImageInput } from "@hl/ai";
@@ -75,6 +75,10 @@ const MAX_INLINE_IMAGE_BYTES = 7 * 1024 * 1024;
 /** 默认截图目录保留最近多少张 */
 const MAX_KEPT_SCREENSHOTS = 30;
 
+/** 帧变化门控：同一 Bot / 同一取景参数下，画面未变时不重复把图片发给模型 */
+const frameGates = new Map<string, { hash: string; at: number }>();
+const FRAME_GATE_TTL_MS = 60_000;
+
 export interface ComputerToolsOptions {
   botId: string;
   /** 实时读取全局电脑操作设置；每次门禁与调用都会重新读取 */
@@ -127,6 +131,10 @@ export function parseComputerActionLine(
     pair.length >= 2 && pair.slice(0, 2).every(Number.isFinite)
       ? [pair[0] as number, pair[1] as number]
       : null;
+  const element = (text: string): { target: string; rest: string } | null => {
+    const m = /^#(\d+)(?:\s+([\s\S]*))?$/.exec(text.trim());
+    return m ? { target: `i=${m[1]}`, rest: (m[2] ?? "").trim() } : null;
+  };
   switch (command) {
     case "click":
     case "right_click":
@@ -145,11 +153,32 @@ export function parseComputerActionLine(
       const coordinate = point();
       return coordinate ? { name: "computer_move_mouse", input: { coordinate } } : null;
     }
-    case "type":
+    case "type": {
+      const el = element(rest);
+      if (el) {
+        return el.rest
+          ? { name: "computer_set_value", input: { target: el.target, value: unquote(el.rest) } }
+          : null;
+      }
       return rest ? { name: "computer_type", input: { text: unquote(rest) } } : null;
+    }
     case "press": {
+      const el = element(rest);
+      if (el) return { name: "computer_invoke", input: { target: el.target } };
       const keys = rest.split(/\+/).map((key) => key.trim()).filter(Boolean);
       return keys.length ? { name: "computer_keypress", input: { keys } } : null;
+    }
+    case "focus": {
+      const el = element(rest);
+      return el ? { name: "computer_focus", input: { target: el.target } } : null;
+    }
+    case "drag": {
+      const nums = rest.split(/\s+/).map(Number);
+      if (nums.length < 4 || nums.slice(0, 4).some((n) => !Number.isFinite(n))) return null;
+      return {
+        name: "computer_drag",
+        input: { start_coordinate: [nums[0], nums[1]], end_coordinate: [nums[2], nums[3]] },
+      };
     }
     case "scroll": {
       const parts = rest.split(/\s+/);
@@ -540,11 +569,20 @@ export function createComputerTools(options: ComputerToolsOptions): Tool[] {
       const info = await stat(target.absolute).catch(() => undefined);
       const bytes = info?.size ?? 0;
       let images: ImageInput[] | undefined;
+      let unchanged = false;
       if (bytes > 0 && bytes <= MAX_INLINE_IMAGE_BYTES) {
         try {
           const data = await readFile(target.absolute);
-          const mime = target.absolute.toLowerCase().endsWith(".png") ? "image/png" : "image/jpeg";
-          images = [{ url: `data:${mime};base64,${data.toString("base64")}`, detail: "auto" }];
+          const gateKey = `${options.botId}:${target.display}:${scale}:${region ? region.join(",") : "full"}`;
+          const hash = createHash("sha256").update(data).digest("hex");
+          const cached = frameGates.get(gateKey);
+          unchanged = Boolean(cached && cached.hash === hash && Date.now() - cached.at < FRAME_GATE_TTL_MS);
+          frameGates.set(gateKey, { hash, at: Date.now() });
+          if (frameGates.size > 64) frameGates.delete(frameGates.keys().next().value as string);
+          if (!unchanged) {
+            const mime = target.absolute.toLowerCase().endsWith(".png") ? "image/png" : "image/jpeg";
+            images = [{ url: `data:${mime};base64,${data.toString("base64")}`, detail: "auto" }];
+          }
         } catch {
           // 读取失败时只返回路径
         }
@@ -555,7 +593,9 @@ export function createComputerTools(options: ComputerToolsOptions): Tool[] {
         `截图已保存：${target.display}（${width}x${height}，scale=${Number(shot.scale ?? scale)}，virtual_offset=[${virtualOffset.join(", ")}]）`,
       ];
       if (foreground) lines.push(`前台窗口：hwnd=${foreground.handle} 「${foreground.title}」`);
-      if (images) {
+      if (unchanged) {
+        lines.push("画面与上一张截图相同，未重复发送图片；可继续操作或改用 computer_snapshot 读控件树。");
+      } else if (images) {
         lines.push(
           "图片已作为视觉输入随本条结果发送，可直接分析画面；需要再看时用 image_view，控件级操作优先 computer_snapshot。",
         );
@@ -574,6 +614,7 @@ export function createComputerTools(options: ComputerToolsOptions): Tool[] {
           scale: Number(shot.scale ?? scale),
           bytes,
           inlined: Boolean(images),
+          unchanged,
           ...(foreground ? { window: foreground } : {}),
           captured_at: new Date().toISOString(),
         },

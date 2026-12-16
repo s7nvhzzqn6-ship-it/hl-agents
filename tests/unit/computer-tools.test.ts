@@ -695,8 +695,38 @@ test("computer: 行式动作解析覆盖点击、输入、组合键与滚动", (
     name: "computer_scroll",
     input: { coordinate: [100, 200], direction: "down", clicks: 3 },
   });
+  assert.deepEqual(parseComputerActionLine("press #3"), {
+    name: "computer_invoke",
+    input: { target: "i=3" },
+  });
+  assert.deepEqual(parseComputerActionLine('type #2 "hello"'), {
+    name: "computer_set_value",
+    input: { target: "i=2", value: "hello" },
+  });
+  assert.deepEqual(parseComputerActionLine("focus #1"), {
+    name: "computer_focus",
+    input: { target: "i=1" },
+  });
+  assert.deepEqual(parseComputerActionLine("drag 10 20 30 40"), {
+    name: "computer_drag",
+    input: { start_coordinate: [10, 20], end_coordinate: [30, 40] },
+  });
   assert.equal(parseComputerActionLine("done"), null);
   assert.equal(parseComputerActionLine("unknown x"), null);
+});
+
+test("computer: 画面未变化时截图不再重复附加图片", async () => {
+  await withWorkspace(async (workspace) => {
+    const { byName } = buildTools({}, { fake: fakeBackend() });
+    const first = await runTool(byName.computer_screenshot!, { path: ".hl/screenshots/gate.png" }, workspace);
+    const second = await runTool(byName.computer_screenshot!, { path: ".hl/screenshots/gate.png" }, workspace);
+    assert.equal(first.ok, true);
+    assert.equal((first.images?.length ?? 0) > 0, true);
+    assert.equal(second.ok, true);
+    assert.equal(second.images, undefined);
+    assert.equal(second.meta?.unchanged, true);
+    assert.match(String(second.content), /画面与上一张截图相同/);
+  });
 });
 
 test("computer: DeepSeek 回退离散截图，显式视频流模型优先连续视频", () => {

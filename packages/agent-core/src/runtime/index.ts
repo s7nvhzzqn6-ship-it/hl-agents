@@ -73,6 +73,8 @@ export interface RuntimeOptions {
 }
 
 const MAX_CONTEXT_BYTES = 64 * 1024;
+/** 每轮最多立即执行的流式动作，防止模型一次吐出过长批次造成失控 */
+const MAX_STREAM_ACTIONS = 8;
 /** 工具图片注入消息的标记；快照时跳过，避免历史里留下无图占位 */
 const IMAGE_TOOL_MESSAGE_PREFIX = "[tool-image] ";
 
@@ -403,7 +405,7 @@ export class AgentRuntime {
                     yield { type: "error", message: "aborted", code: "ABORTED" };
                     return;
                   }
-                  if (toolCalls + streamedCount >= this.maxToolCalls) {
+                  if (streamedCount >= MAX_STREAM_ACTIONS || toolCalls + streamedCount >= this.maxToolCalls) {
                     yield { type: "error", message: "tool call budget exceeded", code: "TOOL_BUDGET" };
                     return;
                   }

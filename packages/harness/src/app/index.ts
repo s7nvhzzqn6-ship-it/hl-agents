@@ -340,7 +340,7 @@ export function buildSystemPromptSections(options: HarnessOptions): PromptSectio
         "computer-stream",
         "## 流式电脑操作（逐行命令）",
         "当前为流式动作模式：把操作写成纯文本，每行一个命令；系统在该行结束时立刻执行，不必等整段回复生成完。不要用 JSON tool_call 表达这些动作。",
-        "语法：click x y / right_click x y / double_click x y / move x y / type 文本 / press ctrl+c / scroll x y down 3 / screenshot / snapshot / wait 1000 / done。",
+        "语法：click x y / right_click x y / double_click x y / move x y / drag x1 y1 x2 y2 / type 文本 / press ctrl+c / scroll x y down 3 / screenshot / snapshot / wait 1000 / done；控件用 press #N / type #N 文本 / focus #N（#N 来自 computer_snapshot 的元素序号）。每轮最多立即执行 8 条动作。",
         "先 screenshot 看屏幕，再逐行输出动作；每次动作后用 screenshot 验证。只读检查可用 snapshot。",
         "用户也可以直接在对话里输入一条上述语法的命令，系统会在本地立即执行，不调用模型。",
         visualMode === "video-stream"
