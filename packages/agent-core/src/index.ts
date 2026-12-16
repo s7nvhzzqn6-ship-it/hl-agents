@@ -14,7 +14,6 @@ export type {
   PluginPermission,
   PluginManifest,
   PluginContribution,
-  ToolSource,
   TrustPolicy,
   PermissionReport,
 } from "./plugin.ts";

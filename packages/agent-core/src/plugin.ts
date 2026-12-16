@@ -31,15 +31,6 @@ export interface PluginContribution {
   promptSection?: string;
 }
 
-/** 宿主侧对每个 Bot 聚合出的运行时视图，供 runtime 装配工具集使用 */
-export interface ToolSource {
-  readonly pluginId: string;
-  tools(): Tool[];
-  promptSection(): string;
-  fingerprint(): string;
-  onChanged?(listener: () => void): () => void;
-}
-
 export interface TrustPolicy {
   /** 已显式信任的插件 id；未列入者不得声明 fs/network 敏感权限 */
   trustedIds?: readonly string[];
