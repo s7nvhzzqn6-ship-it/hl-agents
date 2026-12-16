@@ -938,6 +938,30 @@ test("macOS 本机后端对不支持的动作与未知键明确报错", async ()
   );
 });
 
+test("macOS executeBatch 把连续键鼠动作合成一次注入调用并保持顺序", async () => {
+  const calls: Array<Record<string, unknown>> = [];
+  const backend = createMacLocalBackend({
+    stateDir: await mkdtemp(path.join(os.tmpdir(), "hl-mac-local-batch-")),
+    runCommand: async () => ({ code: 0, stdout: JSON.stringify({ ok: true }) + "\n", stderr: "" }),
+    inputInjector: async (action) => {
+      calls.push(action as Record<string, unknown>);
+      const actions = action.kind === "batch" ? (action as { actions?: unknown[] }).actions ?? [] : [action];
+      return { ok: true, batch: true, results: actions.map(() => ({ ok: true })) };
+    },
+  });
+  const results = await backend.executeBatch!([
+    { kind: "click", coordinate: [10, 20], action2: "click" },
+    { kind: "type", text: "hi", sendEnter: false, typingIntervalMs: 0 },
+    { kind: "keypress", keys: ["return"] },
+  ]);
+  // 三条连续键鼠动作只触发一次注入器调用，且是 batch 形状。
+  assert.equal(calls.length, 1);
+  assert.equal(calls[0]!.kind, "batch");
+  assert.deepEqual(((calls[0]!.actions as Array<{ kind: string }>) ?? []).map((a) => a.kind), ["click", "type", "keypress"]);
+  assert.equal(results.length, 3);
+  assert.ok(results.every((r) => r.ok));
+});
+
 test("本机后端急停标记对所有后端一致", async () => {
   const dir = await mkdtemp(path.join(os.tmpdir(), "hl-local-stop-"));
   const backend = createLinuxLocalBackend({ stateDir: dir, runCommand: async () => ({ code: 0, stdout: "", stderr: "" }) });

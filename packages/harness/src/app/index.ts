@@ -326,7 +326,7 @@ export function buildSystemPromptSections(options: HarnessOptions): PromptSectio
         : "走 GUI 路径时先看再动：computer_screenshot 看屏幕（截图会作为图片随工具结果注入），或用 computer_snapshot 读 UIA 控件树。按名称找按钮 / 输入框时优先 snapshot，不要凭像素猜。若用 bash / osascript / browser_* 等非 GUI 路径更快，直接做，不必为每条命令截图。",
       remoteLinux
         ? "坐标点击的坐标来自 computer_screenshot 画面（逻辑像素，单屏通常从 0,0 开始）；Linux 快照不返回绝对坐标，不要用快照里的元素坐标点击。窗口切换/关闭在 Wayland 下有限，computer_move_window 不支持；可优先用控件动作与键盘快捷键。"
-        : "坐标是相对多屏虚拟屏原点的物理像素；computer_screenshot 返回 virtual_offset。每次操作后必须重新截图或快照验证，不要盲目连续点击。",
+        : "坐标是相对多屏虚拟屏原点的物理像素；computer_screenshot 返回 virtual_offset。用 computer_batch 提交多步时，把 click/type/press 连着写、只在整批末尾放一个 screenshot 验证结果，中间不要每步都 wait 或截图（本机键鼠每次动作有拟人停顿，连写即可）；同一个动作失败两次就换思路，不要原样重试。",
       "走 GUI 鼠标键盘操作时，用截图或快照验证结果、不要盲目连续点击；等窗口或控件出现用 computer_wait 的条件等待，少用固定 sleep。非 GUI 路径（bash/osascript/browser_*）按各自的返回确认即可。",
       remoteLinux
         ? "如果远端桌面处于锁屏状态，操作会被拒绝：停止尝试并提示用户在远端解锁屏幕（或关闭自动锁屏）后再继续。"
@@ -352,12 +352,12 @@ export function buildSystemPromptSections(options: HarnessOptions): PromptSectio
         "computer-stream",
         "## 流式电脑操作（逐行命令）",
         "当前为流式动作模式：把操作写成纯文本，每行一个命令；系统在该行结束时立刻执行，不必等整段回复生成完。不要用 JSON tool_call 表达这些动作。",
-        "动作在后台串行执行，你的文字说明会同时实时输出；可以继续边说边输出后续命令，但每步动作后仍要用 screenshot 验证。",
+        "动作在后台串行执行，你的文字说明会同时实时输出；可以继续边说边输出后续命令，但只需在整批末尾用一次 screenshot 验证，中间步骤不必各自截图或固定 wait。",
         "优先使用 computer_batch 工具一次提交 2..8 条行命令（数组），系统按顺序执行并只回最后一张截图；这样可以一条回复完成多步，避免每步一次模型往返。只有需要立即看单步结果时才逐行输出命令。",
         "本模式下除 computer_batch 外的 computer_* 工具不提供 JSON tool_call，只能用行命令；尽量不要只输出一行就结束回复。",
         "不要重复已经执行过的动作；任务完成后立即单独输出 done，不要写长篇总结。",
         "语法：click x y / right_click x y / double_click x y / move x y / drag x1 y1 x2 y2 / type 文本 / press ctrl+c / hold ctrl / release ctrl / hold mouse left / release mouse / scroll x y down 3 / screenshot / snapshot / wait 1000 / done；控件用 press #N / type #N 文本 / focus #N（#N 来自 computer_snapshot 的元素序号）。每轮最多立即执行 8 条动作。",
-        "先 screenshot 看屏幕，再逐行输出动作；每次动作后用 screenshot 验证。只读检查可用 snapshot。",
+        "先 screenshot 看屏幕，再逐行输出动作；一批动作只在末尾 screenshot 验证一次，不要每步都截图或 wait 1000。只读检查可用 snapshot。",
         "用户也可以直接在对话里输入一条上述语法的命令，系统会在本地立即执行，不调用模型。",
         visualMode === "video-stream"
           ? "当前模型支持连续视频流，优先按画面变化连续推进；仍以行式命令落地动作。"

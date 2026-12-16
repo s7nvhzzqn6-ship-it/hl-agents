@@ -325,10 +325,10 @@ export function createMacLocalBackend(options: LocalBackendOptions = {}): Comput
     try { const parsed = JSON.parse(line) as PsResult; if (parsed && typeof parsed.ok === "boolean") return parsed; } catch { /* ignore */ }
     throw new ComputerError("COMPUTER_FAILED", "macOS 输入执行失败" + (result.stderr.trim() ? "：" + result.stderr.trim().slice(0, 300) : ""));
   };
-  return {
-    platform, supported: platform === "darwin", target: "local", stateDir,
-    async runPs() { throw new ComputerError("COMPUTER_UNSUPPORTED", "macOS 本机后端请使用 execute 动作接口"); },
-    async execute(action: ComputerAction, o) {
+  // 键鼠/等待类动作交给宿主注入器；单动作与批量共用此判定。
+  const injectable = (kind: string): boolean =>
+    ["moveMouse", "click", "type", "keypress", "keyDown", "keyUp", "mouseDown", "mouseUp", "scroll", "wait"].includes(kind);
+  const executeOne = async (action: ComputerAction, o?: RunPsOptions): Promise<PsResult> => {
       if (action.kind === "screenshot") {
         // 优先从常驻 ScreenCaptureKit 缓存读帧（~1ms），避免每次启 screencapture/sips 进程（~860ms）。
         // 缓存进程首次会 swiftc 编译并抓基线帧；失败时回退到原 screencapture 路径。
@@ -354,14 +354,50 @@ export function createMacLocalBackend(options: LocalBackendOptions = {}): Comput
       if (action.kind === "probe") return await jxa("var a=Application(\"System Events\");JSON.stringify({ok:true,powershell:\"\",edition:\"macOS\",uia:true,capture:true,input:true,foreground:{handle:0,title:a.processes.whose({frontmost:true})().length?a.processes.whose({frontmost:true})()[0].name():\"\"}});", o?.signal);
       if (action.kind === "snapshot") return { ok: true, observation: { window: { title: "macOS 控件树（v1 仅列出窗口）" } }, elements: [], truncated: true };
       // 键鼠动作优先交给宿主注入器（有 TCC 授权的 Electron 主进程代理）；失败/未处理再走兼容路径。
-      if (options.inputInjector && ["moveMouse", "click", "type", "keypress", "keyDown", "keyUp", "mouseDown", "mouseUp", "scroll"].includes(action.kind)) {
+      if (options.inputInjector && injectable(action.kind)) {
         const injected = await options.inputInjector(action, o);
         if (injected) return injected;
+      }
+      // wait 无注入器时本地 sleep，避免落到 macJxa 报不支持。
+      if (action.kind === "wait") {
+        const ms = Math.min(600000, Math.max(0, Number((action as { condition?: { ms?: number } }).condition?.ms ?? 0)));
+        await new Promise((res) => setTimeout(res, ms));
+        return { ok: true, waitedMs: ms };
       }
       const code = macJxa(action);
       if (!code) throw new ComputerError("COMPUTER_UNSUPPORTED", "macOS 本机后端暂不支持该动作：" + action.kind + "；请改用截图坐标或键盘快捷键");
       return await jxa(code, o?.signal);
-    },
+    };
+
+    // 一次进程/一次 IPC 执行整批键鼠动作；截图等仍逐条走 executeOne（缓存读帧）。
+    // 连续的可注入动作合并成一批，遇到其它动作先冲刷再单独处理，保持原顺序。
+    const executeBatch = async (actions: ComputerAction[], o?: RunPsOptions): Promise<PsResult[]> => {
+      if (actions.length === 0) return [];
+      const out: PsResult[] = new Array(actions.length);
+      let i = 0;
+      while (i < actions.length) {
+        if (options.inputInjector && injectable(actions[i]!.kind)) {
+          const start = i;
+          while (i < actions.length && injectable(actions[i]!.kind)) i += 1;
+          const segment = actions.slice(start, i) as Array<ComputerAction & Record<string, unknown>>;
+          const injected = await options.inputInjector({ kind: "batch", actions: segment } as ComputerAction, o);
+          const results = Array.isArray(injected?.results) ? (injected!.results as PsResult[]) : [];
+          for (let k = 0; k < segment.length; k += 1) {
+            out[start + k] = results[k] ?? { ok: false, error: "批量未返回结果" };
+          }
+          continue;
+        }
+        out[i] = await executeOne(actions[i]!, o);
+        i += 1;
+      }
+      return out;
+    };
+
+    return {
+    platform, supported: platform === "darwin", target: "local", stateDir,
+    async runPs() { throw new ComputerError("COMPUTER_UNSUPPORTED", "macOS 本机后端请使用 execute 动作接口"); },
+    execute: executeOne,
+    executeBatch,
     openLiveStream: noLive,
     ensureGuard: async () => false,
     stopGuard: async (opts) => await stopGuardLocal(stateDir, opts),

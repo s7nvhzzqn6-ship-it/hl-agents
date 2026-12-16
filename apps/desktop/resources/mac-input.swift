@@ -92,20 +92,18 @@ func smoothMove(to target: CGPoint, humanized: Bool, debug: Bool = false) -> (ms
 }
 
 func out(_ d: [String: Any]) { if let j = try? JSONSerialization.data(withJSONObject: d), let s = String(data: j, encoding: .utf8) { print(s) } else { print("{\"ok\":false}") } }
-guard CommandLine.arguments.count > 1,
-      let data = Data(base64Encoded: CommandLine.arguments[1]),
-      let obj = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any],
-      let kind = obj["kind"] as? String else { out(["ok": false, "error": "bad args"]); exit(1) }
 let src = CGEventSource(stateID: .hidSystemState)
 func flags(_ keys: [String]) -> CGEventFlags { var f: CGEventFlags = []; for k in keys { switch k { case "shift": f.insert(.maskShift); case "ctrl","control": f.insert(.maskControl); case "alt","option": f.insert(.maskAlternate); case "cmd","command": f.insert(.maskCommand); default: break } }; return f }
 func postKey(_ code: UInt16, _ down: Bool, _ f: CGEventFlags = []) { if let e = CGEvent(keyboardEventSource: src, virtualKey: code, keyDown: down) { e.flags = f; post(e) } }
 
+/// 执行单条动作，返回可直接放进 batch results 的字典。
+func perform(_ obj: [String: Any], _ kind: String) -> [String: Any] {
 switch kind {
 case "moveMouse":
   let c = obj["coordinate"] as? [Any] ?? []
   let human = obj["human"] as? Bool ?? true
   let mv = smoothMove(to: pt(num(c.first), num(c.count>1 ? c[1] : 0)), humanized: human, debug: obj["debug"] as? Bool ?? false)
-  out(["ok": true, "moveMs": mv.ms, "steps": mv.steps])
+  return ["ok": true, "moveMs": mv.ms, "steps": mv.steps]
 case "click":
   let c = obj["coordinate"] as? [Any] ?? []; let x = num(c.first), y = num(c.count>1 ? c[1] : 0)
   let human = obj["human"] as? Bool ?? true
@@ -121,7 +119,7 @@ case "click":
     usleep(Pace.mouseHoldUs)
     post(CGEvent(mouseEventSource: src, mouseType: up, mouseCursorPosition: pt(x,y), mouseButton: btn))
   }
-  out(["ok": true, "cursor": [x, y], "moveMs": mv.ms, "steps": mv.steps])
+  return ["ok": true, "cursor": [x, y], "moveMs": mv.ms, "steps": mv.steps]
 case "type":
   let text = obj["text"] as? String ?? ""
   var interval = dbl(obj["typingIntervalMs"])
@@ -146,7 +144,7 @@ case "type":
     usleepMs(80)
     postKey(36, true); postKey(36, false)
   }
-  out(["ok": true, "chars": chars.count, "intervalMs": interval])
+  return ["ok": true, "chars": chars.count, "intervalMs": interval]
 case "keypress", "keyDown", "keyUp":
   let keys = (obj["keys"] as? [String] ?? []).map { $0.lowercased() }; let codes = keys.compactMap { keycodes[$0] }
   let f = flags(keys)
@@ -163,12 +161,12 @@ case "keypress", "keyDown", "keyUp":
   } else {
     for c in codes { postKey(c, kind != "keyUp", f) }
   }
-  out(["ok": true, "keys": codes.map(String.init).joined(separator: "+")])
+  return ["ok": true, "keys": codes.map(String.init).joined(separator: "+")]
 case "mouseDown", "mouseUp":
   let c = obj["coordinate"] as? [Any] ?? []; let b = obj["button"] as? String ?? "left"
   let btn: CGMouseButton = b == "right" ? .right : (b == "middle" ? .center : .left)
   let type: CGEventType = kind == "mouseDown" ? (b == "right" ? .rightMouseDown : (b == "middle" ? .otherMouseDown : .leftMouseDown)) : (b == "right" ? .rightMouseUp : (b == "middle" ? .otherMouseUp : .leftMouseUp))
-  post(CGEvent(mouseEventSource: src, mouseType: type, mouseCursorPosition: pt(num(c.first), num(c.count>1 ? c[1] : 0)), mouseButton: btn)); out(["ok": true])
+  post(CGEvent(mouseEventSource: src, mouseType: type, mouseCursorPosition: pt(num(c.first), num(c.count>1 ? c[1] : 0)), mouseButton: btn)); return ["ok": true]
 case "scroll":
   let c = obj["coordinate"] as? [Any] ?? []; let dir = obj["direction"] as? String ?? "down"
   let delta = (dir == "up" || dir == "left") ? -1 : 1; let horiz = (dir == "left" || dir == "right")
@@ -181,6 +179,28 @@ case "scroll":
     if let w = CGEvent(scrollWheelEvent2Source: src, units: .pixel, wheelCount: 2, wheel1: Int32(stepY), wheel2: Int32(stepX), wheel3: 0) { w.location = pos; post(w) }
     usleep(45_000)
   }
-  out(["ok": true])
-default: out(["ok": false, "error": "unsupported " + kind]); exit(2)
+  return ["ok": true]
+case "wait":
+  let ms = min(600000, max(0, num(obj["ms"])))
+  usleepMs(Double(ms))
+  return ["ok": true, "waitedMs": ms]
+default: return ["ok": false, "error": "unsupported " + kind]
+}
+}
+
+// 入口：单条直接执行并输出；batch 在单次进程内顺序执行多条，省去多次 spawn/IPC。
+guard CommandLine.arguments.count > 1,
+      let data = Data(base64Encoded: CommandLine.arguments[1]),
+      let root = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any],
+      let rootKind = root["kind"] as? String else { out(["ok": false, "error": "bad args"]); exit(1) }
+if root["kind"] as? String == "batch" {
+  let actions = root["actions"] as? [[String: Any]] ?? []
+  var results: [[String: Any]] = []
+  for a in actions {
+    let k = a["kind"] as? String ?? ""
+    results.append(perform(a, k))
+  }
+  out(["ok": true, "batch": true, "results": results])
+} else {
+  out(perform(root, rootKind))
 }

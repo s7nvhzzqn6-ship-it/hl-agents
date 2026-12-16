@@ -99,7 +99,9 @@ export type ComputerAction =
       handle: number;
       rect?: { x: number; y: number; w: number; h: number };
     }
-  | { kind: "probe"; stateDir: string; lightweight?: boolean };
+  | { kind: "probe"; stateDir: string; lightweight?: boolean }
+  /** 键鼠批量动作：宿主注入器在一次进程/一次 IPC 内顺序执行，省去逐条 spawn 开销 */
+  | { kind: "batch"; actions: ComputerAction[] };
 
 /** 把动作翻译成现有 PowerShell / SSH helper 调用（兼容层） */
 export function actionToPs(
@@ -214,6 +216,9 @@ export function actionToPs(
           ...(action.lightweight ? { lightweight: true } : {}),
         },
       };
+    case "batch":
+      // batch 由宿主注入器直接消费，不走 PowerShell/SSH 兼容层。
+      throw new Error("batch 动作不能经 actionToPs 执行");
   }
 }
 

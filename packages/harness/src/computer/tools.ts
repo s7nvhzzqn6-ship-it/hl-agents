@@ -1605,12 +1605,23 @@ export function createComputerTools(options: ComputerToolsOptions): Tool[] {
     },
   });
 
+  /** 把单条动作结果压成简短摘要，避免长截图路径/重复文本累积进消息历史吃 token。 */
+  const batchStepSummary = (raw: string, ok: boolean, content: string): string => {
+    const label = raw.split(/\s+/)[0] || raw;
+    if (!ok) return `[${raw}] ${content.slice(0, 120)}`;
+    if (label === "screenshot" || label === "computer_screenshot") return `[${raw}] ok`;
+    const first = String(content || "ok").split("\n")[0] || "ok";
+    return `[${raw}] ${first.slice(0, 80)}`;
+  };
+
   const computerBatch = define({
     name: "computer_batch",
     description:
       "Execute up to 8 computer actions in one call to avoid extra model round trips. " +
       "Parameter: commands (array of line-command strings, e.g. ['screenshot', 'click 412 88', 'type hello', 'press ctrl+c', 'done']). " +
-      "Each command runs through the same mode gate and approval checks; only the last screenshot image is returned.",
+      "Put click/type/press actions back-to-back; do NOT insert 'wait 1000' between them (each input already has a short human-like pause). " +
+      "Add a single 'screenshot' only at the END of the batch to verify the result, not after every action. " +
+      "Only the last screenshot image is returned. Each command runs through the same mode gate and approval checks.",
     risk: "write",
     inputSchema: {
       type: "object",
@@ -1653,7 +1664,7 @@ export function createComputerTools(options: ComputerToolsOptions): Tool[] {
             const result: import("./backend.ts").PsResult = results[index] ?? { ok: false, content: "无结果" };
             if (!result.ok) failed = true;
             const errMsg = result.error && typeof result.error === "object" && "message" in result.error ? String((result.error as { message?: unknown }).message ?? "") : "";
-            steps.push(`[${effective[index]?.raw ?? ""}] ${result.ok ? "ok" : (errMsg || result.content)}`);
+            steps.push(batchStepSummary(effective[index]?.raw ?? "", result.ok, result.ok ? "ok" : (errMsg || String(result.content))));
             const mime = result.imageMime as string | undefined;
             const inline = typeof result.imageBase64 === "string" ? result.imageBase64 : "";
             if (inline && (mime === "image/jpeg" || mime === "image/png")) {
@@ -1678,7 +1689,7 @@ export function createComputerTools(options: ComputerToolsOptions): Tool[] {
         }
         const result = await tool.run(entry.parsed.input, ctx);
         if (!result.ok) failed = true;
-        steps.push(`[${entry.raw}] ${result.ok ? result.content.split("\n")[0] : (result.error?.message ?? result.content)}`);
+        steps.push(batchStepSummary(entry.raw, result.ok, result.ok ? result.content : String(result.error?.message ?? result.content)));
         if (result.images?.length) images = result.images;
       }
       if (failed) return fail("COMPUTER_FAILED", steps.join("\n"));
