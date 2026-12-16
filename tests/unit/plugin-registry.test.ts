@@ -66,12 +66,11 @@ test("PluginRegistry: 敏感权限未信任时拒绝安装", async () => {
         id: "secret-plugin", version: "1.0.0", description: "x",
         permissions: [
           { kind: "tools", names: ["t"] },
-          { kind: "vault", refs: ["vault://token"] },
+          { kind: "network", hosts: ["example.com"] },
         ],
       },
       contribution: {
         tools: [{ name: "t", description: "t", inputSchema: {}, risk: "read", idempotent: true }],
-        credentials: { t: ["vault://token"] },
       },
       trusted: false,
     });
@@ -132,12 +131,11 @@ test("PluginRegistry: 取消信任后敏感插件立即失效", async () => {
         id: "secret-plugin", version: "1.0.0", description: "x",
         permissions: [
           { kind: "tools", names: ["t"] },
-          { kind: "vault", refs: ["vault://token"] },
+          { kind: "network", hosts: ["example.com"] },
         ],
       },
       contribution: {
         tools: [{ name: "t", description: "t", inputSchema: {}, risk: "read", idempotent: true }],
-        credentials: { t: ["vault://token"] },
       },
       trusted: true,
     });

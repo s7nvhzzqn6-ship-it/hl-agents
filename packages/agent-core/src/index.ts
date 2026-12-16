@@ -13,9 +13,7 @@ export type {
 export type {
   PluginPermission,
   PluginManifest,
-  TriggerSpec,
   PluginContribution,
-  Plugin,
   ToolSource,
   TrustPolicy,
   PermissionReport,

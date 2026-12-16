@@ -1,4 +1,4 @@
-import { Suspense, lazy, memo, useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
+import { Suspense, lazy, memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import type { BotSummary, ConversationSnapshot, SearchHit, TurnView, WebMeta, WorkspaceInfoView } from "@hl/protocol";
 import { type BotAvatarStyle } from "@hl/protocol";
 import { api, ApiError, openConversationStream } from "../core/index.ts";
@@ -593,18 +593,24 @@ export function App() {
   });
 
   // 多个任务块的内容/工具状态变化都要触发跟随滚动，避免长任务停在上半屏。
-  const streamSignature = activeTurns
-    .map(
-      (turn) =>
-        turn.id +
-        ":" +
-        (turn.assistant?.content?.length ?? 0) +
-        ":" +
-        (turn.assistant?.thinking?.length ?? 0) +
-        ":" +
-        turn.tools.map((tool) => tool.state).join(","),
-    )
-    .join("|");
+  // SSE 每帧都会更新 activeTurns，App 随之重渲染；此签名只用于滚动副作用，
+  // 用 useMemo 缓存，避免每次渲染都遍历所有 turn 与工具拼字符串。
+  const streamSignature = useMemo(
+    () =>
+      activeTurns
+        .map(
+          (turn) =>
+            turn.id +
+            ":" +
+            (turn.assistant?.content?.length ?? 0) +
+            ":" +
+            (turn.assistant?.thinking?.length ?? 0) +
+            ":" +
+            turn.tools.map((tool) => tool.state).join(","),
+        )
+        .join("|"),
+    [activeTurns],
+  );
   useEffect(() => {
     if (!pinned) return;
     const node = scrollRef.current;
@@ -1015,7 +1021,10 @@ export function App() {
     setActivePage(null);
   }
 
-  const allArtifacts = collectArtifacts(snapshot, activeTurns, olderTurns);
+  const allArtifacts = useMemo(
+    () => collectArtifacts(snapshot, activeTurns, olderTurns),
+    [snapshot, activeTurns, olderTurns],
+  );
 
   // 拉取工作区概要（真实名称），给空状态与面板头部展示
   useEffect(() => {

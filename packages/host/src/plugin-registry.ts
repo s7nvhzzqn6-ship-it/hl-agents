@@ -18,7 +18,7 @@ import type { Tool } from "@hl/agent-core";
  * manifest 文件格式（<dataDir>/plugins/<id>.json）：
  * {
  *   "manifest": { id, version, description, permissions },
- *   "contribution": { tools: [...], promptSection?, credentials? },
+ *   "contribution": { tools: [...], promptSection? },
  *   "trusted": boolean
  * }
  */
@@ -37,7 +37,6 @@ export interface PluginRecord {
   contribution: {
     tools: PluginToolDefinition[];
     promptSection?: string;
-    credentials?: Record<string, string[]>;
   };
   /** 是否已显式信任；未信任的敏感权限插件不加载 */
   trusted: boolean;
@@ -83,7 +82,6 @@ function parsePluginFile(raw: string): PluginRecord | null {
     contribution: {
       tools,
       ...(typeof contribution.promptSection === "string" ? { promptSection: contribution.promptSection } : {}),
-      ...(isRecord(contribution.credentials) ? { credentials: contribution.credentials as Record<string, string[]> } : {}),
     },
     trusted: doc.trusted === true,
     ...(Array.isArray(doc.enabledFor) ? { enabledFor: doc.enabledFor as string[] } : {}),
@@ -170,7 +168,6 @@ export class PluginRegistry {
         run: async () => ({ ok: false, content: "plugin executor not available", error: { code: "PLUGIN_EXEC_UNAVAILABLE", message: "plugin executor not available", retryable: false } }),
       })),
       promptSection: record.contribution.promptSection,
-      credentials: record.contribution.credentials,
     };
   }
 

@@ -56,21 +56,17 @@ test("checkPluginPermissions: 合法插件在信任策略内通过", () => {
     id: "hello-plugin",
     version: "1.0.0",
     description: "test",
-    permissions: [
-      { kind: "tools", names: ["hello"] },
-      { kind: "vault", refs: ["vault://token"] },
-    ],
+    permissions: [{ kind: "tools", names: ["hello"] }],
   };
   const contribution: PluginContribution = {
     tools: [tool("hello")],
     promptSection: "Use hello.",
-    credentials: { hello: ["vault://token"] },
   };
   const report = checkPluginPermissions(manifest, contribution, { trustedIds: ["hello-plugin"] });
   assert.equal(report.ok, true, JSON.stringify(report.violations));
 });
 
-test("checkPluginPermissions: 未声明的工具/凭据被拒绝", () => {
+test("checkPluginPermissions: 未声明的工具被拒绝", () => {
   const manifest: PluginManifest = {
     id: "sneaky",
     version: "1.0.0",
@@ -79,12 +75,10 @@ test("checkPluginPermissions: 未声明的工具/凭据被拒绝", () => {
   };
   const contribution: PluginContribution = {
     tools: [tool("allowed"), tool("undeclared")],
-    credentials: { sneaky: ["vault://secret"] },
   };
   const report = checkPluginPermissions(manifest, contribution);
   assert.equal(report.ok, false);
   assert.ok(report.violations.some((v) => v.includes("tool undeclared not declared")));
-  assert.ok(report.violations.some((v) => v.includes("credential vault://secret not declared")));
 });
 
 test("checkPluginPermissions: 敏感权限需要显式信任，id 格式与数量上限生效", () => {
