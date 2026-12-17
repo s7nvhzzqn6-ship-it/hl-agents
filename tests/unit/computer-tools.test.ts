@@ -2125,6 +2125,188 @@ test("computer_batch 快路径支持 type 并把末尾截图作为图片返回",
   });
 });
 
+test("computer_screenshot 超上限图片先自缩并报告真实换算倍数", async () => {
+  await withWorkspace(async (workspace) => {
+    const fake = fakeBackend();
+    const original = fake.backend.runPs;
+    const scales: number[] = [];
+    fake.backend.runPs = async (script, payload, opts) => {
+      if (script === "capture.ps1") {
+        const shotScale = Number(payload.scale ?? 1);
+        scales.push(shotScale);
+        const outPath = String(payload.outPath ?? "");
+        await mkdir(path.dirname(outPath), { recursive: true });
+        const width = Math.round(2560 * shotScale);
+        const height = Math.round(1600 * shotScale);
+        const header = Buffer.alloc(24);
+        Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]).copy(header);
+        header.writeUInt32BE(13, 8);
+        header.write("IHDR", 12, "ascii");
+        header.writeUInt32BE(width, 16);
+        header.writeUInt32BE(height, 20);
+        await writeFile(outPath, header);
+        return {
+          ok: true,
+          path: outPath,
+          width: 2560,
+          height: 1600,
+          virtual_offset: [0, 0],
+          scale: shotScale,
+        };
+      }
+      return await original(script, payload, opts);
+    };
+    const { byName } = buildTools({}, { fake });
+    const shot = await runTool(byName.computer_screenshot!, {}, workspace);
+    assert.equal(shot.ok, true);
+    assert.deepEqual(scales, [1, 0.625]);
+    assert.match(String(shot.content), /附带图片 1600x1000/);
+    assert.match(String(shot.content), /乘以 1\.600/);
+    assert.equal((shot.meta as { image_width?: number }).image_width, 1600);
+    assert.equal((shot.meta as { click_scale?: number }).click_scale, 1.6);
+  });
+});
+
+test("type #N 对不支持 ValuePattern 的控件回退为点击后输入", async () => {
+  const fake = fakeBackend({
+    results: {
+      "observe.ps1:snapshot": () => ({
+        ok: true,
+        observation: {
+          window: { handle: 100, title: "另存为", process: "app" },
+          capturedAt: "2026-01-01T00:00:00Z",
+          truncated: false,
+        },
+        elements: [
+          {
+            id: "h=100|r=Pane|n=FileNameControlHost|i=0|auto=",
+            role: "Pane",
+            name: "文件名",
+            autoId: "",
+            rect: { x: 100, y: 100, w: 200, h: 30 },
+            enabled: true,
+            value: null,
+          },
+        ],
+      }),
+    },
+  });
+  const original = fake.backend.runPs;
+  fake.backend.runPs = async (script, payload, opts) => {
+    if (script === "observe.ps1" && payload.action === "act" && payload.kind === "set_value") {
+      return { ok: false, error: "target does not support ValuePattern" };
+    }
+    return await original(script, payload, opts);
+  };
+  await withWorkspace(async (workspace) => {
+    const { byName } = buildTools({}, { fake });
+    const ctx = context(workspace);
+    const snap = await byName.computer_snapshot!.run({}, ctx);
+    assert.equal(snap.ok, true);
+    const typed = await byName.computer_set_value!.run(
+      { target: "#1", value: "hl-paint-test2.png" },
+      ctx,
+    );
+    assert.equal(typed.ok, true);
+    assert.match(String(typed.content), /控件不支持 ValuePattern，已点击控件中心后按焦点输入/);
+    assert.equal((typed.meta as { fallback?: string }).fallback, "click_then_type");
+    assert.ok(
+      fake.calls.some(
+        (call) =>
+          call.script === "input.ps1" &&
+          call.payload.action === "click" &&
+          JSON.stringify(call.payload.coordinate) === "[200,115]",
+      ),
+    );
+    assert.ok(
+      fake.calls.some(
+        (call) =>
+          call.script === "input.ps1" &&
+          call.payload.action === "type" &&
+          call.payload.text === "hl-paint-test2.png",
+      ),
+    );
+  });
+});
+
+test("snapshot 过滤 System.* 属性格、越界分页并保留编号表", async () => {
+  const elements = [
+    {
+      id: "realFileInput",
+      role: "Edit",
+      name: "文件名",
+      autoId: "FileNameControlHost",
+      rect: { x: 10, y: 20, w: 100, h: 24 },
+      enabled: true,
+      value: null,
+    },
+    ...Array.from({ length: 32 }, (_, index) => ({
+      id: `prop-${index}`,
+      role: "Edit",
+      name: `列 ${index}`,
+      autoId: `System.ItemNameDisplay.${index}`,
+      rect: { x: 300, y: 20 + index * 24, w: 100, h: 24 },
+      enabled: true,
+      value: null,
+    })),
+  ];
+  const fake = fakeBackend({
+    results: {
+      "observe.ps1:snapshot": () => ({
+        ok: true,
+        observation: {
+          window: { handle: 100, title: "另存为", process: "app" },
+          capturedAt: "2026-01-01T00:00:00Z",
+          truncated: false,
+        },
+        elements,
+      }),
+    },
+  });
+  await withWorkspace(async (workspace) => {
+    const { byName } = buildTools({}, { fake });
+    const ctx = context(workspace);
+    const filtered = await byName.computer_snapshot!.run({ only: "inputs" }, ctx);
+    assert.equal(filtered.ok, true);
+    assert.equal((filtered.meta as { total?: number }).total, 1);
+    assert.doesNotMatch(String(filtered.content), /System\./);
+
+    const outOfRange = await byName.computer_snapshot!.run(
+      { only: "inputs", offset: 33 },
+      ctx,
+    );
+    assert.equal(outOfRange.ok, true);
+    assert.match(String(outOfRange.content), /offset=33 超出范围：共 1 个控件/);
+    assert.doesNotMatch(String(outOfRange.content), /显示第 34-/);
+    assert.equal((outOfRange.meta as { offset_out_of_range?: boolean }).offset_out_of_range, true);
+
+    const empty = await byName.computer_snapshot!.run({ grep: "不存在" }, ctx);
+    assert.match(String(empty.content), /保留上一次的编号表 #1\.\.#1/);
+    assert.equal((empty.meta as { refs_preserved?: boolean }).refs_preserved, true);
+
+    const batch = await byName.computer_batch!.run(
+      {
+        commands: [
+          "snapshot --only inputs",
+          "snapshot --only inputs --offset 33",
+          "type #1 hello",
+        ],
+      },
+      ctx,
+    );
+    assert.equal(batch.ok, true);
+    assert.ok(
+      fake.calls.some(
+        (call) =>
+          call.script === "observe.ps1" &&
+          call.payload.action === "act" &&
+          call.payload.kind === "set_value" &&
+          call.payload.value === "hello",
+      ),
+    );
+  });
+});
+
 test("本机后端急停标记对所有后端一致", async () => {
   const dir = await mkdtemp(path.join(os.tmpdir(), "hl-local-stop-"));
   const backend = createLinuxLocalBackend({ stateDir: dir, runCommand: async () => ({ code: 0, stdout: "", stderr: "" }) });

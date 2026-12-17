@@ -1354,8 +1354,11 @@ while ($true) {
               $resp = @{ ok = $true; action = 'focus'; window = @{ handle = $winHandle; title = $hit.window.Current.Name } }
             } elseif ($kind -eq 'set_value') {
               $v = [string]$cfg.value
-              $vp = $targetEl.GetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern)
-              if ($vp.Current.IsReadOnly) {
+              $vp = $null
+              try { $vp = $targetEl.GetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern) } catch { }
+              if ($null -eq $vp) {
+                $resp = @{ ok = $false; error = 'target does not support ValuePattern'; code = 'VALUE_PATTERN_UNSUPPORTED' }
+              } elseif ($vp.Current.IsReadOnly) {
                 $resp = @{ ok = $false; error = 'target value is read-only' }
               } else {
                 $vp.SetValue($v)
@@ -1849,7 +1852,9 @@ try {
         }
         'set_value' {
           $v = [string]$p.value
-          $vp = $el.GetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern)
+          $vp = $null
+          try { $vp = $el.GetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern) } catch { }
+          if ($null -eq $vp) { Out @{ ok = $false; error = 'target does not support ValuePattern'; code = 'VALUE_PATTERN_UNSUPPORTED' }; exit 0 }
           if ($vp.Current.IsReadOnly) { Out @{ ok = $false; error = 'target value is read-only' }; exit 0 }
           $vp.SetValue($v)
           Out (Add-UiState @{ ok = $true; action = 'set_value'; value = $v; window = @{ handle = $winHandle; title = $hit.window.Current.Name } } $before)

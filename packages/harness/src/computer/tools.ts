@@ -82,12 +82,51 @@ const LITE_TOOLS = new Set([
 const MAX_INLINE_IMAGE_BYTES = 7 * 1024 * 1024;
 /** 默认截图的最大边长：超过会被视觉模型内部缩小，模型按缩小后的像素给坐标就会整体偏移 */
 const MAX_VISION_SCREENSHOT_EDGE = 1280;
+/** 默认发给模型的最大边长：先自己缩到这个尺寸，避免供应商再次缩放导致提示里的换算倍数失真 */
+const MAX_DELIVERED_IMAGE_EDGE = 1600;
 /** 默认截图目录保留最近多少张 */
 const MAX_KEPT_SCREENSHOTS = 30;
 
 /** 帧变化门控：同一 Bot / 同一取景参数下，画面未变时不重复把图片发给模型 */
 const frameGates = new Map<string, { hash: string; at: number }>();
 const FRAME_GATE_TTL_MS = 60_000;
+
+/** 从实际图片字节读取像素尺寸（PNG/JPEG），避免把后端报告的坐标空间误当成图片尺寸 */
+function readImageSize(data: Buffer): { width: number; height: number } | undefined {
+  if (data.length >= 24 && data[0] === 0x89 && data.toString("ascii", 1, 4) === "PNG") {
+    return { width: data.readUInt32BE(16), height: data.readUInt32BE(20) };
+  }
+  if (data.length >= 4 && data[0] === 0xff && data[1] === 0xd8) {
+    let offset = 2;
+    while (offset + 9 < data.length) {
+      if (data[offset] !== 0xff) {
+        offset += 1;
+        continue;
+      }
+      let marker = data[offset + 1]!;
+      while (marker === 0xff) {
+        offset += 1;
+        marker = data[offset + 1]!;
+      }
+      if (marker === 0xd8 || marker === 0x01 || (marker >= 0xd0 && marker <= 0xd7)) {
+        offset += 2;
+        continue;
+      }
+      if (marker === 0xda) break;
+      const segmentLength = data.readUInt16BE(offset + 2);
+      if (segmentLength < 2) break;
+      if (
+        [0xc0, 0xc1, 0xc2, 0xc3, 0xc5, 0xc6, 0xc7, 0xc9, 0xca, 0xcb, 0xcd, 0xce, 0xcf].includes(
+          marker,
+        )
+      ) {
+        return { width: data.readUInt16BE(offset + 7), height: data.readUInt16BE(offset + 5) };
+      }
+      offset += 2 + segmentLength;
+    }
+  }
+  return undefined;
+}
 
 /** 跨工具调用的按住状态；停止时统一释放，避免键卡住 */
 const heldInputs = new Set<string>();
@@ -102,7 +141,7 @@ function parsedToAction(parsed: { name: string; input: Record<string, unknown> }
     case "computer_screenshot":
       // no_context 截图只留档、不内联，必须走工具层逐条路径才能跳过图片回传
       if (input.no_context === true) return null;
-      return { kind: "screenshot", outPath, scale: typeof input.scale === "number" ? input.scale : 1, ...(Array.isArray(input.region) ? { region: input.region.map(Number) } : {}) };
+      return { kind: "screenshot", outPath, scale: typeof input.scale === "number" ? input.scale : 1, maxEdge: MAX_DELIVERED_IMAGE_EDGE, ...(Array.isArray(input.region) ? { region: input.region.map(Number) } : {}) };
     case "computer_click": {
       const coordinate = point(input.coordinate);
       return coordinate ? { kind: "click", coordinate, action2: typeof input.action === "string" ? input.action : "click" } : null;
@@ -1246,6 +1285,19 @@ export function createComputerTools(options: ComputerToolsOptions): Tool[] {
       );
       // 默认按原生分辨率抓屏（图片像素 = 点击坐标，1:1），不再自动缩小到 1280；
       // 只有文件超过内联上限（且需要发给模型）时才自动降采重拍一次。
+      const retake = async (nextScale: number): Promise<void> => {
+        scale = nextScale;
+        shot = await executeComputerAction(
+          backend,
+          {
+            kind: "screenshot",
+            outPath: target.absolute,
+            ...(region ? { region } : {}),
+            scale,
+          },
+          { signal: ctx.signal },
+        );
+      };
       for (let attempt = 0; attempt < 2; attempt += 1) {
         const currentScale = Number(shot.scale ?? scale);
         let nextScale = currentScale;
@@ -1259,17 +1311,24 @@ export function createComputerTools(options: ComputerToolsOptions): Tool[] {
           nextScale = Math.max(0.1, Math.floor(currentScale * 0.5 * 1000) / 1000);
         }
         if (nextScale >= currentScale - 0.001) break;
-        scale = nextScale;
-        shot = await executeComputerAction(
-          backend,
-          {
-            kind: "screenshot",
-            outPath: target.absolute,
-            ...(region ? { region } : {}),
-            scale,
-          },
-          { signal: ctx.signal },
-        );
+        await retake(nextScale);
+      }
+      // 供应商会再次缩小超大图片，而提示里的换算倍数无法感知那一步；
+      // 因此先把要发给模型的图片缩到已知上限，让提示中的尺寸/倍数就是真实值。
+      let imageData: Buffer | undefined;
+      if (!noContext) {
+        imageData = await readFile(target.absolute).catch(() => undefined);
+        const size = imageData ? readImageSize(imageData) : undefined;
+        const edge = Math.max(size?.width ?? 0, size?.height ?? 0);
+        const currentScale = Number(shot.scale ?? scale);
+        if (edge > MAX_DELIVERED_IMAGE_EDGE && currentScale > 0.1) {
+          const factor = MAX_DELIVERED_IMAGE_EDGE / edge;
+          const capped = Math.max(0.1, Math.floor(currentScale * factor * 1000) / 1000);
+          if (capped < currentScale - 0.001) {
+            await retake(capped);
+            imageData = await readFile(target.absolute).catch(() => undefined);
+          }
+        }
       }
       const width = Number(shot.width ?? 0);
       const height = Number(shot.height ?? 0);
@@ -1296,11 +1355,12 @@ export function createComputerTools(options: ComputerToolsOptions): Tool[] {
 
       const info = await stat(target.absolute).catch(() => undefined);
       const bytes = info?.size ?? 0;
+      if (!noContext && !imageData) imageData = await readFile(target.absolute).catch(() => undefined);
       let images: ImageInput[] | undefined;
       let unchanged = false;
-      if (!noContext && bytes > 0 && bytes <= MAX_INLINE_IMAGE_BYTES) {
+      if (!noContext && imageData && bytes > 0 && bytes <= MAX_INLINE_IMAGE_BYTES) {
         try {
-          const data = await readFile(target.absolute);
+          const data = imageData;
           const gateKey = `${options.botId}:${ctx.turnId}:${ctx.workspace}:${scale}:${region ? region.join(",") : "full"}`;
           const hash = createHash("sha256").update(data).digest("hex");
           const cached = frameGates.get(gateKey);
@@ -1318,13 +1378,33 @@ export function createComputerTools(options: ComputerToolsOptions): Tool[] {
       if (managedDir) await pruneScreenshots(managedDir, MAX_KEPT_SCREENSHOTS);
 
       const effectiveScale = Number(shot.scale ?? 1);
-      const imageWidth = Math.round(width * effectiveScale);
-      const imageHeight = Math.round(height * effectiveScale);
+      const predictedWidth = Math.max(1, Math.round(width * effectiveScale));
+      const predictedHeight = Math.max(1, Math.round(height * effectiveScale));
+      const parsedSize = imageData ? readImageSize(imageData) : undefined;
+      // 只在图片字节里的尺寸与后端报告相符时采用实测值（测试夹具等占位图片可能只有 1x1）。
+      // 兼容两种后端约定：Windows 的 width/height 是坐标空间，部分 Linux 路径返回的是图片像素。
+      const sizeMatches = (candidateW: number, candidateH: number): boolean =>
+        Boolean(
+          parsedSize &&
+            candidateW > 0 &&
+            candidateH > 0 &&
+            Math.abs(parsedSize.width - candidateW) <= Math.max(2, candidateW * 0.05) &&
+            Math.abs(parsedSize.height - candidateH) <= Math.max(2, candidateH * 0.05),
+        );
+      const actualSize =
+        sizeMatches(predictedWidth, predictedHeight) || sizeMatches(width, height)
+          ? parsedSize
+          : undefined;
+      const imageWidth = actualSize?.width ?? predictedWidth;
+      const imageHeight = actualSize?.height ?? predictedHeight;
+      const clickScale = imageWidth > 0 && width > 0 ? width / imageWidth : 1;
+      const samePixels = imageWidth === width && imageHeight === height;
+      const sizeNote = samePixels
+        ? `图片像素即坐标（${imageWidth}x${imageHeight}），直接使用图片上的坐标点击。`
+        : `附带图片 ${imageWidth}x${imageHeight}，点击坐标空间 ${width}x${height}；图片上量出的像素坐标要乘以 ${clickScale.toFixed(3)} 再传给 click。`;
       const lines = [
         `截图已保存：${target.display}（坐标空间 ${width}x${height}，scale=${effectiveScale}，virtual_offset=[${virtualOffset.join(", ")}]）`,
-        Math.abs(effectiveScale - 1) > 0.001 && width > 0
-          ? `附带的图片像素尺寸是 ${imageWidth}x${imageHeight}，点击坐标空间是 ${width}x${height}；从图片上量出的像素坐标要乘以 ${(1 / effectiveScale).toFixed(3)} 再传给 click。`
-          : "图片像素即坐标，直接使用图片上的坐标点击。",
+        sizeNote,
       ];
       if (foreground) lines.push(`前台窗口：hwnd=${foreground.handle} 「${foreground.title}」`);
       if (noContext) {
@@ -1335,9 +1415,9 @@ export function createComputerTools(options: ComputerToolsOptions): Tool[] {
         lines.push("画面与上一张截图相同（完全一致），未重复发送图片：如果这一批里刚做了点击/输入，很可能没有生效（焦点不对、坐标偏了或输入法拦截），不要原样重试，先确认焦点/坐标或改用其他方式。");
       } else if (images) {
         lines.push(
-          Math.abs(effectiveScale - 1) > 0.001 && width > 0
-            ? `图片已作为视觉输入随本条结果发送，可直接分析画面；点击前先把图片上量出的像素坐标换算到 ${width}x${height} 的点击坐标空间（乘以 ${(1 / effectiveScale).toFixed(3)}）。`
-            : "图片已作为视觉输入随本条结果发送，可直接分析画面；坐标直接使用图片上的像素位置。",
+          samePixels
+            ? "图片已作为视觉输入随本条结果发送，可直接分析画面；坐标直接使用图片上的像素位置。"
+            : `图片已作为视觉输入随本条结果发送，可直接分析画面；点击前把图片上量出的像素坐标乘以 ${clickScale.toFixed(3)} 换算到 ${width}x${height} 的点击坐标空间。`,
         );
       } else if (bytes > MAX_INLINE_IMAGE_BYTES) {
         lines.push(
@@ -1352,6 +1432,9 @@ export function createComputerTools(options: ComputerToolsOptions): Tool[] {
           height,
           virtual_offset: virtualOffset,
           scale: Number(shot.scale ?? scale),
+          image_width: imageWidth,
+          image_height: imageHeight,
+          click_scale: clickScale,
           bytes,
           inlined: Boolean(images),
           unchanged,
@@ -1427,7 +1510,10 @@ export function createComputerTools(options: ComputerToolsOptions): Tool[] {
       };
       const win = observation.window ?? {};
       const rawElements = Array.isArray(res.elements)
-        ? (res.elements as Array<Record<string, unknown>>)
+        ? (res.elements as Array<Record<string, unknown>>).filter(
+            // 文件对话框的 Details 视图把列头暴露成 System.* 属性格，会淹没真正要填的输入框
+            (element) => !String(element.autoId ?? "").startsWith("System."),
+          )
         : [];
       // 同一控件可能因包装/自定义节点被 UIA 重复暴露：role + name + rect 相同即合并，
       // 优先保留带 automationId 的实体节点（空 autoId 往往是读不到真实内容的影子节点）
@@ -1505,10 +1591,11 @@ export function createComputerTools(options: ComputerToolsOptions): Tool[] {
       }
       const total = filtered.length;
       const offset = Math.max(0, Math.trunc(optionalNumber(input, "offset") ?? 0));
+      const offsetOutOfRange = total > 0 && offset >= total;
       const limitRaw = optionalNumber(input, "limit");
       const limit = limitRaw !== undefined ? Math.max(1, Math.trunc(limitRaw)) : Math.max(1, total - offset);
-      const elements = filtered.slice(offset, offset + limit);
-      snapshotRefs = elements.map((element) => {
+      const elements = offsetOutOfRange ? [] : filtered.slice(offset, offset + limit);
+      if (elements.length > 0) snapshotRefs = elements.map((element) => {
         const rect = element.rect as
           | { x?: number; y?: number; w?: number; h?: number }
           | undefined;
@@ -1562,14 +1649,22 @@ export function createComputerTools(options: ComputerToolsOptions): Tool[] {
         );
       }
       const filterNote = `${only ? `，only=${only}` : ""}${grep ? `，grep=${grep}` : ""}`;
-      if (elements.length === 0) {
+      const refsPreserved = elements.length === 0 && snapshotRefs.length > 0;
+      if (offsetOutOfRange) {
+        lines.push(
+          `(offset=${offset} 超出范围：共 ${total} 个控件，可用 offset 0..${total - 1}；本次未更新编号表)`,
+        );
+      } else if (elements.length === 0) {
         lines.push(
           only || grep
             ? `(当前筛选${filterNote} 下没有匹配控件；可去掉筛选或翻页查看全部 ${allElements.length} 个节点)`
             : "(没有暴露任何控件——应用可能是自绘界面，请改用 computer_screenshot + 坐标点击)",
         );
       }
-      if (total > elements.length || offset > 0 || only || grep) {
+      if (refsPreserved) {
+        lines.push(`本次无有效编号，保留上一次的编号表 #1..#${snapshotRefs.length}。`);
+      }
+      if (!offsetOutOfRange && (total > elements.length || offset > 0 || only || grep)) {
         const end = elements.length > 0 ? offset + elements.length : offset;
         lines.push(
           `分页：显示第 ${total > 0 ? offset + 1 : 0}-${end} 个（共 ${total} 个控件${filterNote}）；继续翻页用 snapshot --offset ${end} 或传 offset/limit。`,
@@ -1583,6 +1678,8 @@ export function createComputerTools(options: ComputerToolsOptions): Tool[] {
           count: elements.length,
           total,
           offset,
+          offset_out_of_range: offsetOutOfRange,
+          refs_preserved: refsPreserved,
           ...(only ? { only } : {}),
           ...(brief ? { brief: true } : {}),
           ...(grep ? { grep } : {}),
@@ -2348,6 +2445,14 @@ export function createComputerTools(options: ComputerToolsOptions): Tool[] {
 
   // ---- 控件操作（不移动鼠标） ---------------------------------------------
 
+  const isValuePatternUnsupported = (error: unknown): boolean => {
+    const message = error instanceof Error ? error.message : String(error ?? "");
+    return (
+      message.includes("VALUE_PATTERN_UNSUPPORTED") ||
+      /does not support ValuePattern|Unsupported Pattern|GetCurrentPattern/i.test(message)
+    );
+  };
+
   const makeActTool = (
     name: string,
     kind: "invoke" | "set_value" | "focus",
@@ -2384,22 +2489,77 @@ export function createComputerTools(options: ComputerToolsOptions): Tool[] {
         const locator = resolveLocatorRef(rawTarget);
         const requireForeground = optionalBoolean(input, "require_foreground") !== false;
         const value = kind === "set_value" ? requiredString(input, "value") : undefined;
-        const res = await executeComputerAction(
-          backend,
-          {
-            kind: "control",
-            op: kind as "invoke" | "set_value" | "focus",
-            locator,
-            requireForeground,
-            ...(value !== undefined ? { value } : {}),
-          },
-          { signal: ctx.signal, timeoutMs: 20000 },
-        );
+        const action: ComputerAction = {
+          kind: "control",
+          op: kind as "invoke" | "set_value" | "focus",
+          locator,
+          requireForeground,
+          ...(value !== undefined ? { value } : {}),
+        };
+        let res: Record<string, unknown>;
+        let fallbackNote = "";
+        try {
+          res = await executeComputerAction(backend, action, {
+            signal: ctx.signal,
+            timeoutMs: 20000,
+          });
+        } catch (error) {
+          if (kind !== "set_value" || value === undefined || !isValuePatternUnsupported(error)) {
+            throw error;
+          }
+          const point = resolveSnapshotPoint(rawTarget);
+          if (!point) {
+            throw new InputError("type #N 回退失败：目标不是 #N 编号，无法点击控件中心；请重新 snapshot 后用 #N");
+          }
+          await executeComputerAction(
+            backend,
+            { kind: "click", coordinate: point.coordinate, action2: "click" },
+            { signal: ctx.signal, inputSpeed: resolveInputSpeed() },
+          );
+          res = await executeComputerAction(
+            backend,
+            {
+              kind: "type",
+              text: value,
+              sendEnter: false,
+              typingIntervalMs: Math.max(0, Math.round(resolveConfig().typingIntervalMs || 0)),
+            },
+            { signal: ctx.signal, inputSpeed: resolveInputSpeed() },
+          );
+          fallbackNote = "（控件不支持 ValuePattern，已点击控件中心后按焦点输入）";
+        }
+        if (
+          kind === "set_value" &&
+          res.ok === false &&
+          value !== undefined &&
+          isValuePatternUnsupported(res.error)
+        ) {
+          const point = resolveSnapshotPoint(rawTarget);
+          if (!point) {
+            throw new InputError("type #N 回退失败：目标不是 #N 编号，无法点击控件中心；请重新 snapshot 后用 #N");
+          }
+          await executeComputerAction(
+            backend,
+            { kind: "click", coordinate: point.coordinate, action2: "click" },
+            { signal: ctx.signal, inputSpeed: resolveInputSpeed() },
+          );
+          res = await executeComputerAction(
+            backend,
+            {
+              kind: "type",
+              text: value,
+              sendEnter: false,
+              typingIntervalMs: Math.max(0, Math.round(resolveConfig().typingIntervalMs || 0)),
+            },
+            { signal: ctx.signal, inputSpeed: resolveInputSpeed() },
+          );
+          fallbackNote = "（控件不支持 ValuePattern，已点击控件中心后按焦点输入）";
+        }
         const win = res.window as { handle?: number; title?: string } | undefined;
         const verb = kind === "invoke" ? "触发控件" : kind === "set_value" ? "设置控件值" : "聚焦控件";
         const change = changeSummaryFromResult(res);
-        return ok(`已${verb}（${rawTarget}）${win?.title ? `，窗口：${win.title}` : ""}\n${change.text}`, {
-          meta: { action: kind, window: win ?? null, locator, change: change.meta },
+        return ok(`已${verb}（${rawTarget}）${fallbackNote}${win?.title ? `，窗口：${win.title}` : ""}\n${change.text}`, {
+          meta: { action: kind, window: win ?? null, locator, ...(fallbackNote ? { fallback: "click_then_type" } : {}), change: change.meta },
         });
       },
     });
@@ -2825,6 +2985,9 @@ export function createComputerTools(options: ComputerToolsOptions): Tool[] {
           let failedIndex: number | undefined;
           let frameUnchanged = false;
           let foregroundTitle = "";
+          let fastShotMeta:
+            | { width: number; height: number; scale: number; imageWidth: number; imageHeight: number }
+            | undefined;
           for (let index = 0; index < results.length; index += 1) {
             const result: import("./backend.ts").PsResult = results[index] ?? { ok: false, content: "无结果" };
             if (!result.ok) {
@@ -2846,6 +3009,31 @@ export function createComputerTools(options: ComputerToolsOptions): Tool[] {
               frameGates.set(gateKey, { hash, at: Date.now() });
               if (frameGates.size > 64) frameGates.delete(frameGates.keys().next().value as string);
               if (!frameUnchanged) images = [{ url: `data:${mime};base64,${inline}`, detail: "auto" }];
+              if (actions[index]?.kind === "screenshot") {
+                const size = readImageSize(Buffer.from(inline, "base64"));
+                const coordW = Number(result.width ?? 0);
+                const coordH = Number(result.height ?? 0);
+                const scale = Number(result.scale ?? 1);
+                const predictedW = Math.max(1, Math.round(coordW * scale));
+                const predictedH = Math.max(1, Math.round(coordH * scale));
+                const sizeMatches = (candidateW: number, candidateH: number): boolean =>
+                  Boolean(
+                    size &&
+                      candidateW > 0 &&
+                      candidateH > 0 &&
+                      Math.abs(size.width - candidateW) <= Math.max(2, candidateW * 0.05) &&
+                      Math.abs(size.height - candidateH) <= Math.max(2, candidateH * 0.05),
+                  );
+                if (size && (sizeMatches(predictedW, predictedH) || sizeMatches(coordW, coordH))) {
+                  fastShotMeta = {
+                    width: coordW,
+                    height: coordH,
+                    scale,
+                    imageWidth: size.width,
+                    imageHeight: size.height,
+                  };
+                }
+              }
             }
           }
           if (failed) {
@@ -2856,7 +3044,18 @@ export function createComputerTools(options: ComputerToolsOptions): Tool[] {
             return fail("COMPUTER_FAILED", `${failedAt}${steps.join("\n")}`);
           }
           const fgNote = foregroundTitle ? `\n前台应用：${foregroundTitle}` : "";
-          const note = images ? "\n截图已作为视觉输入随本条结果发送，可直接按图片像素坐标继续操作。" : frameUnchanged ? "\n画面与上一张截图相同（完全一致），未重复发送图片：如果这一批里刚做了点击/输入，很可能没有生效（焦点不对、坐标偏了或输入法拦截），不要原样重试。" : "";
+          let note = "";
+          if (images) {
+            const meta = fastShotMeta;
+            if (meta && meta.width > 0 && (meta.imageWidth !== meta.width || meta.imageHeight !== meta.height)) {
+              const clickScale = meta.width / meta.imageWidth;
+              note = `\n截图已作为视觉输入随本条结果发送（图片 ${meta.imageWidth}x${meta.imageHeight} → 点击坐标 ×${clickScale.toFixed(3)}，点击坐标空间 ${meta.width}x${meta.height}）；从图片上量出的坐标乘以该倍数再传给 click。`;
+            } else {
+              note = "\n截图已作为视觉输入随本条结果发送，可直接按图片像素坐标继续操作。";
+            }
+          } else if (frameUnchanged) {
+            note = "\n画面与上一张截图相同（完全一致），未重复发送图片：如果这一批里刚做了点击/输入，很可能没有生效（焦点不对、坐标偏了或输入法拦截），不要原样重试。";
+          }
           return ok(`批量完成（单次连接）：\n${steps.join("\n")}${fgNote}${note}`, { images, meta: { count: effective.length, batch: true, ...(foregroundTitle ? { foreground: foregroundTitle } : {}), ...(frameUnchanged ? { unchanged: true } : {}) } });
         }
       }
@@ -2871,7 +3070,9 @@ export function createComputerTools(options: ComputerToolsOptions): Tool[] {
       let foregroundTitle = "";
       let notInlined = false;
       let noContextShot = false;
-      let shotMeta: { width: number; height: number; scale: number } | undefined;
+      let shotMeta:
+        | { width: number; height: number; scale: number; imageWidth?: number; imageHeight?: number; clickScale?: number }
+        | undefined;
       let stoppedByCondition: string | undefined;
       let stoppedAt: number | undefined;
       let baselineHandle: number | undefined;
@@ -2964,7 +3165,14 @@ export function createComputerTools(options: ComputerToolsOptions): Tool[] {
             typeof meta.height === "number" &&
             typeof meta.scale === "number"
           ) {
-            shotMeta = { width: meta.width, height: meta.height, scale: meta.scale };
+            shotMeta = {
+              width: meta.width,
+              height: meta.height,
+              scale: meta.scale,
+              ...(typeof meta.image_width === "number" ? { imageWidth: meta.image_width } : {}),
+              ...(typeof meta.image_height === "number" ? { imageHeight: meta.image_height } : {}),
+              ...(typeof meta.click_scale === "number" ? { clickScale: meta.click_scale } : {}),
+            };
             if (meta.inlined === false && meta.unchanged !== true) {
               if (meta.no_context === true) noContextShot = true;
               else notInlined = true;
@@ -2996,10 +3204,13 @@ export function createComputerTools(options: ComputerToolsOptions): Tool[] {
       const fgNote = foregroundTitle ? `\n前台应用：${foregroundTitle}` : "";
       let note = "";
       if (images) {
-        if (shotMeta && Math.abs(shotMeta.scale - 1) > 0.001) {
+        const imgW = shotMeta?.imageWidth ?? (shotMeta ? Math.round(shotMeta.width * shotMeta.scale) : 0);
+        const imgH = shotMeta?.imageHeight ?? (shotMeta ? Math.round(shotMeta.height * shotMeta.scale) : 0);
+        const clickScale = shotMeta?.clickScale ?? (imgW > 0 && shotMeta ? shotMeta.width / imgW : 1);
+        if (shotMeta && imgW > 0 && (imgW !== shotMeta.width || imgH !== shotMeta.height)) {
           note =
-            `\n截图已作为视觉输入随本条结果发送（图片像素 ${Math.round(shotMeta.width * shotMeta.scale)}x${Math.round(shotMeta.height * shotMeta.scale)}，点击坐标空间 ${shotMeta.width}x${shotMeta.height}）；` +
-            `点击前先把图片上量出的像素坐标乘以 ${(1 / shotMeta.scale).toFixed(3)} 换算到点击坐标空间。`;
+            `\n截图已作为视觉输入随本条结果发送（图片 ${imgW}x${imgH} → 点击坐标 ×${clickScale.toFixed(3)}，点击坐标空间 ${shotMeta.width}x${shotMeta.height}）；` +
+            "从图片上量出的坐标乘以该倍数再传给 click。";
         } else {
           note = "\n截图已作为视觉输入随本条结果发送，可直接按图片像素坐标继续操作。";
         }
