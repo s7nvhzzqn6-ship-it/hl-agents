@@ -342,6 +342,64 @@ interface ChatMessage {
   tool_calls?: unknown[];
 }
 
+/** 供应商对 function.name 的约束（DeepSeek / OpenAI 均为该字符集，长度上限 64） */
+const TOOL_NAME_PATTERN = /^[a-zA-Z0-9_-]+$/;
+const MAX_TOOL_NAME_LENGTH = 64;
+
+export interface ToolNameAliases {
+  /** 原名 -> 供应商可接受的合法工具名 */
+  outbound(name: string): string;
+  /** 供应商返回的合法工具名 -> 原名 */
+  inbound(name: string): string;
+}
+
+/**
+ * MCP 工具名（如 mcp.dsh_cua.xxx）含有 `.`，上游网关会以
+ * `Invalid 'tools[n].function.name'` 400 拒绝整个请求。
+ * 这里为一次请求内的全部工具名建立可逆别名：合法名保持不变，
+ * 非法名把非法字符替换为 `_`，冲突时追加序号；模型返回后再还原原名。
+ */
+export function buildToolNameAliases(names: readonly string[]): ToolNameAliases {
+  const outboundMap = new Map<string, string>();
+  const inboundMap = new Map<string, string>();
+  const used = new Set<string>();
+  const unique = [...new Set(names)];
+
+  const register = (name: string, base: string): void => {
+    let candidate = base.slice(0, MAX_TOOL_NAME_LENGTH) || "tool";
+    if (used.has(candidate)) {
+      for (let i = 2; ; i += 1) {
+        const suffix = `_${i}`;
+        const next = base.slice(0, MAX_TOOL_NAME_LENGTH - suffix.length) + suffix;
+        if (!used.has(next)) {
+          candidate = next;
+          break;
+        }
+      }
+    }
+    used.add(candidate);
+    outboundMap.set(name, candidate);
+    inboundMap.set(candidate, name);
+  };
+
+  // 先登记本身合法的名字，避免被非法名的清洗结果抢占别名
+  const alreadyValid = (name: string): boolean =>
+    TOOL_NAME_PATTERN.test(name) && name.length <= MAX_TOOL_NAME_LENGTH;
+  for (const name of unique) {
+    if (alreadyValid(name)) register(name, name);
+  }
+  for (const name of unique) {
+    if (alreadyValid(name)) continue;
+    const base = name.replace(/[^a-zA-Z0-9_-]/g, "_");
+    register(name, base);
+  }
+
+  return {
+    outbound: (name) => outboundMap.get(name) ?? name,
+    inbound: (name) => inboundMap.get(name) ?? name,
+  };
+}
+
 export abstract class OpenAICompatibleProvider implements Provider {
   readonly id: string;
   protected readonly label: string;
@@ -383,9 +441,13 @@ export abstract class OpenAICompatibleProvider implements Provider {
 
     const label = this.label;
     try {
+      const toolAliases = buildToolNameAliases([
+        ...request.tools.map((tool) => tool.name),
+        ...request.messages.flatMap((message) => message.toolCalls?.map((call) => call.name) ?? []),
+      ]);
       const body: Record<string, unknown> = {
         model: request.model,
-        messages: this.toChatMessages(request.messages),
+        messages: this.toChatMessages(request.messages, toolAliases.outbound),
         stream: true,
         ...(this.includeUsage() ? { stream_options: { include_usage: true } } : {}),
       };
@@ -394,7 +456,7 @@ export abstract class OpenAICompatibleProvider implements Provider {
         body.tools = request.tools.map((tool) => ({
           type: "function",
           function: {
-            name: tool.name,
+            name: toolAliases.outbound(tool.name),
             description: tool.description,
             parameters: tool.inputSchema,
           },
@@ -544,7 +606,7 @@ export abstract class OpenAICompatibleProvider implements Provider {
           type: "tool_call",
           call: {
             id: call.id || `call_${index}`,
-            name: call.name,
+            name: toolAliases.inbound(call.name),
             arguments: call.args || "{}",
           },
         };
@@ -580,7 +642,10 @@ export abstract class OpenAICompatibleProvider implements Provider {
   }
 
   /** OpenAI 兼容消息：有图片时升级为 content parts，纯文本仍保持字符串 */
-  protected toChatMessages(messages: Message[]): ChatMessage[] {
+  protected toChatMessages(
+    messages: Message[],
+    toolName: (name: string) => string = (name) => name,
+  ): ChatMessage[] {
     return messages.map((message) => {
       if (message.role === "tool") {
         return {
@@ -596,7 +661,7 @@ export abstract class OpenAICompatibleProvider implements Provider {
           tool_calls: message.toolCalls.map((call) => ({
             id: call.id,
             type: "function",
-            function: { name: call.name, arguments: call.arguments },
+            function: { name: toolName(call.name), arguments: call.arguments },
           })),
         };
       }

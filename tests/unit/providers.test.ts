@@ -6,6 +6,7 @@ import type { AddressInfo } from "node:net";
 import os from "node:os";
 import path from "node:path";
 import {
+  buildToolNameAliases,
   ClaudeProvider,
   createProvider,
   DeepSeekProvider,
@@ -296,4 +297,88 @@ test("providers: 备用 key 只接受 vault 引用，拒绝明文", () => {
     undefined,
     "明文密钥不得作为备用 key 落盘",
   );
+});
+
+test("providers: 工具名别名保证合法且不冲突，合法名保持原样", () => {
+  const aliases = buildToolNameAliases(["bash", "a_b", "a.b", "mcp.dsh_cua.click", "a-b"]);
+  assert.equal(aliases.outbound("bash"), "bash");
+  assert.equal(aliases.outbound("a_b"), "a_b");
+  assert.equal(aliases.outbound("a-b"), "a-b");
+  assert.equal(aliases.outbound("a.b"), "a_b_2");
+  assert.equal(aliases.outbound("mcp.dsh_cua.click"), "mcp_dsh_cua_click");
+  for (const name of ["bash", "a_b", "a.b", "mcp.dsh_cua.click", "a-b"]) {
+    assert.match(aliases.outbound(name), /^[a-zA-Z0-9_-]{1,64}$/);
+    assert.equal(aliases.inbound(aliases.outbound(name)), name);
+  }
+  assert.equal(aliases.inbound("bash"), "bash");
+});
+
+test("providers: MCP 点号工具名清洗后下发，模型回传时还原原名", async () => {
+  let body: Record<string, unknown> = {};
+  const server = createServer((request, response) => {
+    const chunks: Buffer[] = [];
+    request.on("data", (chunk: Buffer) => chunks.push(chunk));
+    request.on("end", () => {
+      body = JSON.parse(Buffer.concat(chunks).toString("utf8")) as Record<string, unknown>;
+      const tools = body.tools as Array<{ function: { name: string } }>;
+      for (const tool of tools) {
+        assert.match(tool.function.name, /^[a-zA-Z0-9_-]{1,64}$/);
+      }
+      const history = body.messages as Array<{
+        role: string;
+        tool_calls?: Array<{ function: { name: string } }>;
+      }>;
+      const historyName = history.flatMap((m) => m.tool_calls ?? [])[0]?.function.name;
+      assert.equal(historyName, "mcp_dsh_cua_click");
+
+      const safeName = tools.find((tool) => tool.function.name === "mcp_dsh_cua_click")?.function.name;
+      response.writeHead(200, { "content-type": "text/event-stream" });
+      response.end(
+        'data: {"choices":[{"delta":{"tool_calls":[{"index":0,"id":"call_1","function":{"name":"' + safeName + '","arguments":"{\\"x\\":"}}]},"finish_reason":null}]}\n\n' +
+          'data: {"choices":[{"delta":{"tool_calls":[{"index":0,"function":{"arguments":"1}"}}]},"finish_reason":"tool_calls"}]}\n\n' +
+          "data: [DONE]\n\n",
+      );
+    });
+  });
+  await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+  const port = (server.address() as AddressInfo).port;
+  try {
+    const client = createProvider({
+      apiKey: "test-key",
+      baseUrl: "http://127.0.0.1:" + port,
+      model: "test-model",
+      provider: "deepseek",
+    });
+    const events: ProviderEvent[] = [];
+    for await (const event of client.complete({
+      model: "test-model",
+      messages: [
+        { role: "user", content: "点一下" },
+        {
+          role: "assistant",
+          content: "",
+          toolCalls: [{ id: "old", name: "mcp.dsh_cua.click", arguments: "{}" }],
+        },
+        { role: "tool", content: "ok", toolCallId: "old" },
+      ],
+      tools: [
+        { name: "bash", description: "", inputSchema: { type: "object" } },
+        { name: "mcp.dsh_cua.click", description: "", inputSchema: { type: "object" } },
+        { name: "mcp.dsh_cua.screenshot", description: "", inputSchema: { type: "object" } },
+      ],
+    })) {
+      events.push(event);
+    }
+    const toolCall = events.find((event) => event.type === "tool_call");
+    assert.equal(toolCall?.type, "tool_call");
+    assert.equal(toolCall?.call.name, "mcp.dsh_cua.click");
+    assert.equal(toolCall?.call.arguments, '{"x":1}');
+    const tools = body.tools as Array<{ function: { name: string } }>;
+    assert.deepEqual(
+      tools.map((tool) => tool.function.name),
+      ["bash", "mcp_dsh_cua_click", "mcp_dsh_cua_screenshot"],
+    );
+  } finally {
+    await new Promise<void>((resolve) => server.close(() => resolve()));
+  }
 });

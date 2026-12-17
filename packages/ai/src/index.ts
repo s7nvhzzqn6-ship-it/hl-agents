@@ -18,6 +18,7 @@ export {
   createProvider,
   DeepSeekProvider,
   DEFAULT_GUARD_REWRITE_RULES,
+  buildToolNameAliases,
   extractBlockedDetail,
   getGuardRewriteRules,
   GoogleProvider,
@@ -35,4 +36,5 @@ export type {
   ContentBlockDetail,
   GuardRewriteDestinationRule,
   GuardRewriteRules,
+  ToolNameAliases,
 } from "./providers/index.ts";

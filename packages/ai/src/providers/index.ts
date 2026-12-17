@@ -11,6 +11,7 @@ import { QwenProvider } from "./qwen.ts";
 
 export {
   DEFAULT_GUARD_REWRITE_RULES,
+  buildToolNameAliases,
   OpenAICompatibleProvider,
   ProviderError,
   extractBlockedDetail,
@@ -22,6 +23,7 @@ export type {
   ContentBlockDetail,
   GuardRewriteDestinationRule,
   GuardRewriteRules,
+  ToolNameAliases,
 } from "./openai-compatible.ts";
 export { ClaudeProvider } from "./claude.ts";
 export { DeepSeekProvider } from "./deepseek.ts";
