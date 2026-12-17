@@ -2018,6 +2018,8 @@ export async function probeComputer(
     }
     const desktopReady =
       backend.supported && probe.tempWritable === true && typeof probe.powershell === "string";
+    const localVideoCodecs: Array<"h264"> = [];
+    if (probe.videoH264 === true) localVideoCodecs.push("h264");
     return {
       ...state,
       ...(typeof probe.powershell === "string" ? { powershell: probe.powershell } : {}),
@@ -2030,6 +2032,7 @@ export async function probeComputer(
       unicodeInput: true,
       tempWritable: probe.tempWritable === true,
       stateDir: typeof probe.tempDir === "string" ? probe.tempDir : backend.stateDir,
+      ...(localVideoCodecs.length > 0 ? { videoCodecs: localVideoCodecs } : {}),
       ...(foreground ? { foreground } : {}),
     };
   } catch (error) {

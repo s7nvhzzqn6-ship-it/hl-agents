@@ -572,6 +572,8 @@ try {
         $writable = (Test-Path $probeFile)
         Remove-Item $probeFile -Force
       } catch { }
+      $videoH264 = $false
+      try { $videoH264 = Test-Path 'HKLM:\SOFTWARE\Classes\CLSID\{6CA50344-051A-4DED-9779-A43305165E35}' } catch { }
       Out @{
         ok = $true
         powershell = $PSVersionTable.PSVersion.ToString()
@@ -581,6 +583,7 @@ try {
         tempDir = $temp
         tempWritable = $writable
         os = [Environment]::OSVersion.VersionString
+        videoH264 = $videoH264
       }
       exit 0
     }
