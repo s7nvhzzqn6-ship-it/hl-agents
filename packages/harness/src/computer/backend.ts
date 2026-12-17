@@ -573,6 +573,15 @@ const WIN_WORKER_INPUT_KINDS = new Set<ComputerAction["kind"]>([
   "mouseUp",
   "scroll",
   "drag",
+  "control",
+  "window",
+]);
+/** 这些观测动作依赖界面刷新：刚执行过输入动作时先让 UI 短暂 settle 再读，避免拿到旧画面/旧控件树 */
+const WIN_WORKER_SETTLE_KINDS = new Set<ComputerAction["kind"]>([
+  "screenshot",
+  "snapshot",
+  "listWindows",
+  "foreground",
 ]);
 
 interface WinWorkerJob {
@@ -879,6 +888,23 @@ export function createComputerBackend(
         return { action: "getpos" };
       case "listWindows":
         return { action: "windows" };
+      case "snapshot":
+        return {
+          action: "snapshot",
+          maxDepth: action.maxDepth,
+          maxNodes: action.maxNodes,
+          ...(action.handle !== undefined ? { handle: action.handle } : {}),
+        };
+      case "control":
+        return {
+          action: "act",
+          kind: action.op,
+          locator: action.locator,
+          requireForeground: action.requireForeground,
+          ...(action.value !== undefined ? { value: action.value } : {}),
+        };
+      case "wait":
+        return { action: "wait", ...action.condition, timeoutMs: action.timeoutMs };
       case "screenshot":
         return {
           action: "screenshot",
@@ -932,7 +958,7 @@ export function createComputerBackend(
     if (worker) {
       const payload = workerPayload(action);
       if (payload) {
-        if (action.kind === "screenshot" && lastInputAt > 0) {
+        if (WIN_WORKER_SETTLE_KINDS.has(action.kind) && lastInputAt > 0) {
           const remaining = INPUT_SETTLE_MS - (Date.now() - lastInputAt);
           if (remaining > 0) await waitWithSignal(remaining, o?.signal);
         }

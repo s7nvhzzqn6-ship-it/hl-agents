@@ -10,6 +10,7 @@ import {
   approveDangerKey,
   resetDangerState,
   parseComputerActionLine,
+  parseLocalComputerCommand,
   resolveComputerVisualMode,
   createLinuxLocalBackend,
   createMacLocalBackend,
@@ -749,6 +750,24 @@ test("computer: 行式动作解析覆盖点击、输入、组合键与滚动", (
   assert.equal(parseComputerActionLine("close_window abc"), null);
   assert.equal(parseComputerActionLine("done"), null);
   assert.equal(parseComputerActionLine("unknown x"), null);
+});
+
+test("本地即时命令支持多行批量短路（不调用模型）", () => {
+  assert.deepEqual(parseLocalComputerCommand("screenshot"), {
+    name: "computer_screenshot",
+    input: {},
+  });
+  assert.deepEqual(
+    parseLocalComputerCommand("click 10 20\nwait 300\ntype hello\nscreenshot\ndone"),
+    {
+      name: "computer_batch",
+      input: { commands: ["click 10 20", "wait 300", "type hello", "screenshot"] },
+    },
+  );
+  // 任一行非法则不当作本地命令，交回模型处理
+  assert.equal(parseLocalComputerCommand("click 10 20\n普通聊天文字"), null);
+  assert.equal(parseLocalComputerCommand("click 10 20\nunknown 1 2"), null);
+  assert.equal(parseLocalComputerCommand("done"), null);
 });
 
 

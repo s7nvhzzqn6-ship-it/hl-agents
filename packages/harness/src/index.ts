@@ -60,6 +60,7 @@ export {
   createComputerBackend,
   createComputerTools,
   parseComputerActionLine,
+  parseLocalComputerCommand,
   assessDanger,
   approveDangerKey,
   resetDangerState,

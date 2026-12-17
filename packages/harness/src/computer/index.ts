@@ -1,6 +1,7 @@
 export {
   createComputerTools,
   parseComputerActionLine,
+  parseLocalComputerCommand,
   assessDanger,
   approveDangerKey,
   resetDangerState,

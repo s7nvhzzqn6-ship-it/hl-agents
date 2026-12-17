@@ -238,6 +238,27 @@ function unquote(value: string): string {
   return trimmed;
 }
 
+/**
+ * 本地即时命令：用户直接输入的电脑操作命令不调用模型。
+ * 单行保持原语义；多行（2..12 行，可带结尾 done）且每行都是合法行命令时，
+ * 合并成一条 computer_batch 一次执行（对标开源项目 instant commands 的零模型往返短路）。
+ */
+export function parseLocalComputerCommand(
+  input: string,
+): { name: string; input: Record<string, unknown> } | null {
+  const single = parseComputerActionLine(input.trim());
+  if (single) return single;
+  const lines = input
+    .split(/\r?\n/)
+    .map((line) => line.trim())
+    .filter(Boolean);
+  if (lines.length < 2 || lines.length > 12) return null;
+  const commands = lines[lines.length - 1] === "done" ? lines.slice(0, -1) : lines;
+  if (commands.length === 0) return null;
+  if (!commands.every((line) => parseComputerActionLine(line) !== null)) return null;
+  return { name: "computer_batch", input: { commands } };
+}
+
 /** 解析一行流式动作命令；返回可直接交给 AgentRuntime 执行的工具调用 */
 export function parseComputerActionLine(
   line: string,

@@ -487,6 +487,127 @@ function Get-WindowList {
   return $out
 }
 
+function Get-WindowInfo([int64]$h) {
+  $sb = New-Object Text.StringBuilder 512
+  [void][CUW]::GetWindowText([IntPtr]$h, $sb, $sb.Capacity)
+  $procId = 0
+  [void][CUW]::GetWindowThreadProcessId([IntPtr]$h, [ref]$procId)
+  return @{ handle = $h; title = $sb.ToString(); pid = [int]$procId; process = (Get-ProcessName $procId) }
+}
+
+function Get-WindowElement([string]$handle) {
+  $h = [int64]$handle
+  try {
+    $el = [System.Windows.Automation.AutomationElement]::FromHandle([IntPtr]$h)
+    if ($el -ne $null) { return $el }
+  } catch { }
+  $root = [System.Windows.Automation.AutomationElement]::RootElement
+  $cond = [System.Windows.Automation.Condition]::TrueCondition
+  $kids = $root.FindAll([System.Windows.Automation.TreeScope]::Children, $cond)
+  for ($i = 0; $i -lt $kids.Count; $i++) {
+    $e = $kids.Item($i)
+    try { if ([int64]$e.Current.NativeWindowHandle -eq $h) { return $e } } catch { }
+  }
+  return $null
+}
+
+function Get-ControlRole($el) {
+  try { return ($el.Current.ControlType.ProgrammaticName -replace '^ControlType\.', '') } catch { return 'Unknown' }
+}
+
+function New-UiaNode($el) {
+  $role = Get-ControlRole $el
+  $name = ''
+  try { $name = $el.Current.Name } catch { }
+  $autoId = ''
+  try { $autoId = $el.Current.AutomationId } catch { }
+  $key = '' + $role + '|' + $name + '|' + $autoId
+  $nth = 0
+  if ($script:CU_Seen.ContainsKey($key)) { $nth = $script:CU_Seen[$key] + 1 }
+  $script:CU_Seen[$key] = $nth
+  $node = @{
+    element = $el
+    role = $role
+    name = $name
+    autoId = $autoId
+    nth = $nth
+    rect = (Get-WindowElementRect $el)
+    enabled = $true
+    focusable = $false
+    value = $null
+  }
+  try { $node.enabled = $el.Current.IsEnabled } catch { }
+  try { $node.focusable = $el.Current.IsKeyboardFocusable } catch { }
+  try {
+    $vp = $el.GetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern)
+    if ($vp -ne $null) { $node.value = $vp.Current.Value }
+  } catch { }
+  return $node
+}
+
+function Walk-Tree($el, [int]$depth, [int]$maxDepth) {
+  $out = New-Object System.Collections.ArrayList
+  if ($depth -gt $maxDepth) { return ,$out }
+  $walker = [System.Windows.Automation.TreeWalker]::ControlViewWalker
+  $child = $walker.GetFirstChild($el)
+  if ($child -eq $null) { $walker = [System.Windows.Automation.TreeWalker]::RawViewWalker; $child = $walker.GetFirstChild($el) }
+  while ($child -ne $null) {
+    if ($script:CU_Budget -le 0) { break }
+    $script:CU_Budget = $script:CU_Budget - 1
+    [void]$out.Add((New-UiaNode $child))
+    $sub = Walk-Tree $child ($depth + 1) $maxDepth
+    foreach ($x in $sub) { [void]$out.Add($x) }
+    $child = $walker.GetNextSibling($child)
+  }
+  return ,$out
+}
+
+function Collect-Nodes($win, [int]$maxDepth, [int]$maxNodes) {
+  $script:CU_Budget = $maxNodes
+  $script:CU_Seen = @{}
+  return ,(Walk-Tree $win 0 $maxDepth)
+}
+
+function New-Locator($handle, $node) {
+  $safe = ($node.name -replace '\|', '/')
+  $auto = ($node.autoId -replace '\|', '/')
+  return 'hwnd=' + $handle + '|role=' + $node.role + '|name=' + $safe + '|nth=' + $node.nth + '|auto=' + $auto
+}
+
+function Parse-Locator([string]$locator) {
+  $map = @{}
+  $alias = @{ h = 'hwnd'; r = 'role'; n = 'name'; i = 'nth'; a = 'auto' }
+  foreach ($part in $locator.Split('|')) {
+    $kv = $part.Split('=', 2)
+    if ($kv.Count -eq 2) {
+      $k = $kv[0]
+      if ($alias.ContainsKey($k)) { $k = $alias[$k] }
+      $map[$k] = $kv[1]
+    }
+  }
+  return $map
+}
+
+function Find-ElementByLocator([string]$locator) {
+  $map = Parse-Locator $locator
+  if (-not $map.ContainsKey('hwnd')) { return $null }
+  $win = Get-WindowElement $map['hwnd']
+  if ($win -eq $null) { return $null }
+  $nodes = Collect-Nodes $win 12 2000
+  foreach ($n in $nodes) {
+    if ($n.role -ne $map['role']) { continue }
+    $wantName = $map['name']
+    if ($wantName -ne $null -and $n.name -ne $wantName) { continue }
+    if ($map.ContainsKey('auto') -and $map['auto'] -ne '') {
+      if ([string]$n.autoId -ne $map['auto']) { continue }
+      return @{ window = $win; element = $n.element; node = $n }
+    }
+    if ($map.ContainsKey('nth') -and ([string]$n.nth) -ne $map['nth']) { continue }
+    return @{ window = $win; element = $n.element; node = $n }
+  }
+  return $null
+}
+
 function Invoke-Screenshot($cfg) {
   $outPath = [string]$cfg.outPath
   if ([string]::IsNullOrWhiteSpace($outPath)) { Fail('outPath is required') }
@@ -701,6 +822,107 @@ while ($true) {
       }
       'foreground' { $resp = @{ ok = $true; foreground = (Get-ForegroundInfo) } }
       'windows' { $resp = @{ ok = $true; windows = @(Get-WindowList) } }
+      'snapshot' {
+        Require-Uia
+        $fg = Get-ForegroundInfo
+        $handle = $cfg.handle
+        if ($null -eq $handle -or [int64]$handle -eq 0) { $handle = $fg.handle }
+        $win = Get-WindowElement ([string][int64]$handle)
+        if ($null -eq $win) {
+          $resp = @{ ok = $false; error = ('window not found: hwnd=' + $handle) }
+        } else {
+          $winInfo = Get-WindowInfo ([int64]$handle)
+          $maxDepth = 6
+          if ($cfg.maxDepth) { $maxDepth = [int]$cfg.maxDepth }
+          $maxNodes = 160
+          if ($cfg.maxNodes) { $maxNodes = [int]$cfg.maxNodes }
+          $nodes = Collect-Nodes $win $maxDepth $maxNodes
+          $trimmed = @()
+          foreach ($n in $nodes) {
+            $trimmed += @{
+              id = (New-Locator ([int64]$handle) $n)
+              role = $n.role
+              name = $n.name
+              autoId = $n.autoId
+              rect = $n.rect
+              enabled = $n.enabled
+              focusable = $n.focusable
+              value = $n.value
+            }
+          }
+          $resp = @{
+            ok = $true
+            observation = @{
+              window = $winInfo
+              capturedAt = [DateTime]::UtcNow.ToString('o')
+              foregroundHandle = $fg.handle
+              foregroundTitle = $fg.title
+              maxDepth = $maxDepth
+              maxNodes = $maxNodes
+              truncated = ($script:CU_Budget -le 0)
+            }
+            elements = $trimmed
+          }
+        }
+      }
+      'act' {
+        Require-Uia
+        $kind = [string]$cfg.kind
+        $fg = Get-ForegroundInfo
+        $hit = Find-ElementByLocator ([string]$cfg.locator)
+        if ($null -eq $hit) {
+          $resp = @{ ok = $false; error = ('target not found (stale or invalid locator): ' + [string]$cfg.locator) }
+        } else {
+          $targetEl = $hit.element
+          $locatorMap = Parse-Locator ([string]$cfg.locator)
+          $winHandle = [int64]$locatorMap['hwnd']
+          if ($cfg.requireForeground -eq $true -and $fg.handle -ne $winHandle) {
+            $resp = @{ ok = $false; error = ('stale observation: foreground is hwnd=' + $fg.handle + ' but the target belongs to hwnd=' + $winHandle) }
+          } elseif ($kind -eq 'invoke') {
+            $ip = $targetEl.GetCurrentPattern([System.Windows.Automation.InvokePattern]::Pattern)
+            $ip.Invoke()
+            $resp = @{ ok = $true; action = 'invoke'; window = @{ handle = $winHandle; title = $hit.window.Current.Name } }
+          } elseif ($kind -eq 'focus') {
+            $targetEl.SetFocus()
+            $resp = @{ ok = $true; action = 'focus'; window = @{ handle = $winHandle; title = $hit.window.Current.Name } }
+          } elseif ($kind -eq 'set_value') {
+            $v = [string]$cfg.value
+            $vp = $targetEl.GetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern)
+            if ($vp.Current.IsReadOnly) {
+              $resp = @{ ok = $false; error = 'target value is read-only' }
+            } else {
+              $vp.SetValue($v)
+              $resp = @{ ok = $true; action = 'set_value'; value = $v; window = @{ handle = $winHandle; title = $hit.window.Current.Name } }
+            }
+          } elseif ($kind -eq 'select') {
+            $sp = $targetEl.GetCurrentPattern([System.Windows.Automation.SelectionItemPattern]::Pattern)
+            $sp.Select()
+            $resp = @{ ok = $true; action = 'select'; window = @{ handle = $winHandle; title = $hit.window.Current.Name } }
+          } else {
+            $resp = @{ ok = $false; error = ('unknown act kind: ' + $kind) }
+          }
+        }
+      }
+      'wait' {
+        Require-Uia
+        $timeout = 15000
+        if ($cfg.timeoutMs) { $timeout = [int]$cfg.timeoutMs }
+        $deadline = (Get-Date).AddMilliseconds($timeout)
+        $found = $true
+        while ((Get-Date) -lt $deadline) {
+          $found = $false
+          if ($cfg.handle) {
+            if ((Get-WindowElement ([string]$cfg.handle)) -ne $null) { $found = $true }
+          } elseif ($cfg.locator) {
+            if ((Find-ElementByLocator ([string]$cfg.locator)) -ne $null) { $found = $true }
+          } elseif ($cfg.titleContains) {
+            foreach ($w in @(Get-WindowList)) { if ($w.title -like ('*' + [string]$cfg.titleContains + '*')) { $found = $true; break } }
+          }
+          if ($found) { break }
+          Start-Sleep -Milliseconds 150
+        }
+        $resp = @{ ok = $true; found = $found }
+      }
       'window' {
         $h = [int64]$cfg.handle
         if (-not [CUW]::IsWindow([IntPtr]$h)) { Fail('window not found: hwnd=' + $h) }
