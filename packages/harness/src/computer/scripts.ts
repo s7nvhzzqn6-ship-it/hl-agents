@@ -848,19 +848,45 @@ function Get-WindowList {
   $root = [System.Windows.Automation.AutomationElement]::RootElement
   $cond = [System.Windows.Automation.Condition]::TrueCondition
   $kids = $root.FindAll([System.Windows.Automation.TreeScope]::Children, $cond)
+  $screen = Get-WindowElementRect $root
+  if ($null -eq $screen) {
+    try {
+      $vb = [System.Windows.Forms.SystemInformation]::VirtualScreen
+      $screen = @{ x = [int]$vb.X; y = [int]$vb.Y; w = [int]$vb.Width; h = [int]$vb.Height }
+    } catch { $screen = $null }
+  }
   $out = @()
   for ($i = 0; $i -lt $kids.Count; $i++) {
     $e = $kids.Item($i)
-    if ($e.Current.IsOffscreen) { continue }
-    if ([int64]$e.Current.NativeWindowHandle -eq 0) { continue }
-    $out += @{
-      handle = [int64]$e.Current.NativeWindowHandle
-      title = $e.Current.Name
-      pid = $e.Current.ProcessId
-      process = Get-ProcessName $e.Current.ProcessId
-      rect = Get-WindowElementRect $e
-      focused = $e.Current.HasKeyboardFocus
-    }
+    try {
+      if ($e.Current.IsOffscreen) { continue }
+      $handle = [int64]$e.Current.NativeWindowHandle
+      if ($handle -eq 0) { continue }
+      if (-not [CUW]::IsWindowVisible([IntPtr]$handle)) { continue }
+      $rect = Get-WindowElementRect $e
+      if ($null -eq $rect) { continue }
+      if ([int]$rect.w -le 0 -or [int]$rect.h -le 0) { continue }
+      if ($screen -ne $null) {
+        $rx = [int]$rect.x; $ry = [int]$rect.y; $rw = [int]$rect.w; $rh = [int]$rect.h
+        $sx = [int]$screen.x; $sy = [int]$screen.y; $sw = [int]$screen.w; $sh = [int]$screen.h
+        if (($rx + $rw) -le $sx -or $rx -ge ($sx + $sw) -or ($ry + $rh) -le $sy -or $ry -ge ($sy + $sh)) { continue }
+      }
+      $procId = [int]$e.Current.ProcessId
+      $proc = $null
+      try { $proc = [System.Diagnostics.Process]::GetProcessById($procId) } catch { $proc = $null }
+      if ($null -eq $proc) { continue }
+      $startedAt = $null
+      try { $startedAt = $proc.StartTime.ToUniversalTime().ToString('o') } catch { }
+      $out += @{
+        handle = $handle
+        title = $e.Current.Name
+        pid = $procId
+        process = $proc.ProcessName
+        rect = $rect
+        focused = $e.Current.HasKeyboardFocus
+        startedAt = $startedAt
+      }
+    } catch { }
   }
   return $out
 }
@@ -1318,7 +1344,21 @@ while ($true) {
         } elseif ($kind -eq 'move') {
           $r = $cfg.rect
           [void][CUW]::MoveWindow([IntPtr]$h, [int]$r.x, [int]$r.y, [int]$r.w, [int]$r.h, $true)
-          $resp = @{ ok = $true; action = 'move'; handle = $h; rect = $r }
+          Start-Sleep -Milliseconds 60
+          # Window geometry can differ from the request (DPI, min size); re-read the actual rect
+          $actual = $r
+          try {
+            if (-not $script:UiaLoaded) { Require-Uia }
+            $el = Get-WindowElement ([string]$h)
+            if ($el -ne $null) { $gr = Get-WindowElementRect $el; if ($gr -ne $null) { $actual = $gr } }
+          } catch { }
+          $resp = @{
+            ok = $true
+            action = 'move'
+            handle = $h
+            rect = @{ x = [int]$actual.x; y = [int]$actual.y; w = [int]$actual.w; h = [int]$actual.h }
+            requested = @{ x = [int]$r.x; y = [int]$r.y; w = [int]$r.w; h = [int]$r.h }
+          }
         } elseif ($kind -eq 'close') {
           [void][CUW]::PostMessage([IntPtr]$h, 0x0010, [IntPtr]::Zero, [IntPtr]::Zero)
           $resp = @{ ok = $true; action = 'close'; handle = $h }
@@ -1389,6 +1429,7 @@ public static class CuWin {
   [DllImport("user32.dll")] public static extern bool MoveWindow(IntPtr h, int x, int y, int w, int t, bool repaint);
   [DllImport("user32.dll")] public static extern bool PostMessage(IntPtr h, uint msg, IntPtr w, IntPtr l);
   [DllImport("user32.dll")] public static extern bool IsWindow(IntPtr h);
+  [DllImport("user32.dll")] public static extern bool IsWindowVisible(IntPtr h);
 }
 '@
   if (-not ('CuWin' -as [type])) { Add-Type -TypeDefinition $sig | Out-Null }
@@ -1446,22 +1487,44 @@ function Get-WindowElement([string]$handle) {
 }
 
 function Get-WindowList {
+  Require-Uia
+  Require-Win32
   $root = [System.Windows.Automation.AutomationElement]::RootElement
   $cond = [System.Windows.Automation.Condition]::TrueCondition
   $kids = $root.FindAll([System.Windows.Automation.TreeScope]::Children, $cond)
+  $screen = Get-Rect $root
   $out = @()
   for ($i = 0; $i -lt $kids.Count; $i++) {
     $e = $kids.Item($i)
-    if ($e.Current.IsOffscreen) { continue }
-    if ([int64]$e.Current.NativeWindowHandle -eq 0) { continue }
-    $out += @{
-      handle = [int64]$e.Current.NativeWindowHandle
-      title = $e.Current.Name
-      pid = $e.Current.ProcessId
-      process = Get-ProcessName $e.Current.ProcessId
-      rect = Get-Rect $e
-      focused = $e.Current.HasKeyboardFocus
-    }
+    try {
+      if ($e.Current.IsOffscreen) { continue }
+      $handle = [int64]$e.Current.NativeWindowHandle
+      if ($handle -eq 0) { continue }
+      if (-not [CuWin]::IsWindowVisible([IntPtr]$handle)) { continue }
+      $rect = Get-Rect $e
+      if ($null -eq $rect) { continue }
+      if ([int]$rect.w -le 0 -or [int]$rect.h -le 0) { continue }
+      if ($screen -ne $null) {
+        $rx = [int]$rect.x; $ry = [int]$rect.y; $rw = [int]$rect.w; $rh = [int]$rect.h
+        $sx = [int]$screen.x; $sy = [int]$screen.y; $sw = [int]$screen.w; $sh = [int]$screen.h
+        if (($rx + $rw) -le $sx -or $rx -ge ($sx + $sw) -or ($ry + $rh) -le $sy -or $ry -ge ($sy + $sh)) { continue }
+      }
+      $procId = [int]$e.Current.ProcessId
+      $proc = $null
+      try { $proc = [System.Diagnostics.Process]::GetProcessById($procId) } catch { $proc = $null }
+      if ($null -eq $proc) { continue }
+      $startedAt = $null
+      try { $startedAt = $proc.StartTime.ToUniversalTime().ToString('o') } catch { }
+      $out += @{
+        handle = $handle
+        title = $e.Current.Name
+        pid = $procId
+        process = $proc.ProcessName
+        rect = $rect
+        focused = $e.Current.HasKeyboardFocus
+        startedAt = $startedAt
+      }
+    } catch { }
   }
   return $out
 }
@@ -1701,7 +1764,21 @@ try {
         'move' {
           $r = $p.rect
           [void][CuWin]::MoveWindow([IntPtr]$h, [int]$r.x, [int]$r.y, [int]$r.w, [int]$r.h, $true)
-          Out @{ ok = $true; action = 'move'; handle = $h; rect = $r }; exit 0
+          Start-Sleep -Milliseconds 60
+          # Window geometry can differ from the request (DPI, min size); re-read the actual rect
+          $actual = $r
+          try {
+            $el = Get-WindowElement ([string]$h)
+            if ($el -ne $null) { $gr = Get-Rect $el; if ($gr -ne $null) { $actual = $gr } }
+          } catch { }
+          Out @{
+            ok = $true
+            action = 'move'
+            handle = $h
+            rect = @{ x = [int]$actual.x; y = [int]$actual.y; w = [int]$actual.w; h = [int]$actual.h }
+            requested = @{ x = [int]$r.x; y = [int]$r.y; w = [int]$r.w; h = [int]$r.h }
+          }
+          exit 0
         }
         'close' { [void][CuWin]::PostMessage([IntPtr]$h, 0x0010, [IntPtr]::Zero, [IntPtr]::Zero); Out @{ ok = $true; action = 'close'; handle = $h }; exit 0 }
         default { Out @{ ok = $false; error = ('unknown window kind: ' + [string]$p.kind) }; exit 0 }

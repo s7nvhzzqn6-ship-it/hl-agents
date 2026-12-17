@@ -164,7 +164,8 @@ export const knowledgeTools = {
       {
         name: "knowledge_write",
         description:
-          "Create or append a reusable knowledge document for this bot. Use create for a new lesson, append to add an update to an existing one. Never store secrets or copy large raw tool output.",
+          "Create or append a reusable knowledge document for this bot. Use create for a new lesson, append to add an update to an existing one. " +
+          "Default status is draft; draft entries still participate in knowledge_search recall, and passing status=\"active\" makes the entry active immediately. Never store secrets or copy large raw tool output.",
         risk: "write",
         idempotent: false,
         inputSchema: {
@@ -176,6 +177,11 @@ export const knowledgeTools = {
             tags: { type: "array", items: { type: "string" } },
             body: { type: "string" },
             mode: { type: "string", enum: ["create", "append"] },
+            status: {
+              type: "string",
+              enum: ["active", "draft"],
+              description: "Document status (default draft). draft still participates in recall; use active to make it active immediately.",
+            },
           },
           required: ["title", "type", "body", "mode"],
           additionalProperties: false,
@@ -189,6 +195,7 @@ export const knowledgeTools = {
               tags?: string[];
               body?: string;
               mode?: string;
+              status?: string;
             };
             if (
               typeof input.title !== "string" ||
@@ -198,6 +205,13 @@ export const knowledgeTools = {
             ) {
               return toolError("INVALID_ARGS", "title, type, body and mode are required");
             }
+            if (
+              input.status !== undefined &&
+              input.status !== "active" &&
+              input.status !== "draft"
+            ) {
+              return toolError("INVALID_ARGS", "status must be active or draft");
+            }
             const doc = await this.knowledge.write(botId, {
               id: input.id,
               title: input.title,
@@ -205,13 +219,20 @@ export const knowledgeTools = {
               tags: Array.isArray(input.tags) ? input.tags.filter((tag) => typeof tag === "string") : [],
               body: input.body,
               mode: input.mode,
+              ...(input.status ? { status: input.status as "active" | "draft" } : {}),
               actor: "bot",
               sourceTurns: [ctx.turnId],
               sourceTools: [ctx.callId],
             });
             await this.refreshKnowledgeSummary(botId);
             return ok(
-              JSON.stringify({ id: doc.id, title: doc.title, status: doc.status, mode: input.mode }),
+              JSON.stringify({
+                id: doc.id,
+                title: doc.title,
+                status: doc.status,
+                mode: input.mode,
+                recall: "draft 也参与检索召回；需要立即生效可传 status=active",
+              }),
             );
           } catch (error) {
             return errorResult(error);

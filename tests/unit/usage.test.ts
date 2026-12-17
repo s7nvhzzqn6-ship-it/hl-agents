@@ -110,6 +110,32 @@ test("turn meter reports context, tokens, cache, cost and last-turn duration", (
   assert.match(meter, /上轮耗时 1min32s/);
 });
 
+test("turn meter reports last-turn delta and cache hit/miss", () => {
+  const meter = formatTurnMeter({
+    turn: 4,
+    usage: { inputTokens: 5000, outputTokens: 500, cacheReadTokens: 4000 },
+    context: { used: 100, limit: 1000, ratio: 0.1 },
+    lastTurnUsage: {
+      inputTokens: 2000,
+      outputTokens: 150,
+      cacheReadTokens: 1500,
+      promptCacheMissTokens: 600,
+    },
+  });
+  assert.match(meter, /上轮增量 \+2,000 输入 \/ \+150 输出/);
+  // 供应商直接报告的未命中数优先于 input - cacheRead 推导
+  assert.match(meter, /上轮命中 1,500 \/ 未命中 600/);
+
+  const derived = formatTurnMeter({
+    turn: 2,
+    usage: { inputTokens: 3000, outputTokens: 300, cacheReadTokens: 1000 },
+    context: { used: 100, limit: 1000, ratio: 0.1 },
+    lastTurnUsage: { inputTokens: 1000, outputTokens: 100, cacheReadTokens: 800 },
+  });
+  assert.match(derived, /上轮增量 \+1,000 输入 \/ \+100 输出/);
+  assert.match(derived, /上轮命中 800 \/ 未命中 200/);
+});
+
 test("turn meter rounds last-turn duration without a 60-second overflow", () => {
   const meter = formatTurnMeter({
     turn: 2,

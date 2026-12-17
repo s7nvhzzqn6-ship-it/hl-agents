@@ -142,6 +142,11 @@ export function formatTurnMeter(input: {
   context: Pick<ContextUsageView, "used" | "limit" | "ratio">;
   pricing?: UsagePricing;
   lastTurnMs?: number;
+  /** 上一轮自身的用量：用于展示按轮增量与缓存命中/未命中 */
+  lastTurnUsage?: Pick<
+    Usage,
+    "inputTokens" | "outputTokens" | "cacheReadTokens" | "promptCacheMissTokens"
+  >;
   /** 调用时间；用于按高峰/空闲档估算费用 */
   at?: number;
 }): string {
@@ -153,6 +158,17 @@ export function formatTurnMeter(input: {
   ];
   if (usage.cacheReadTokens !== undefined) {
     parts.push(`缓存命中 ${groupDigits(usage.cacheReadTokens)}`);
+  }
+  if (input.lastTurnUsage) {
+    const lastIn = finite(input.lastTurnUsage.inputTokens);
+    const lastOut = finite(input.lastTurnUsage.outputTokens);
+    const lastHit = finite(input.lastTurnUsage.cacheReadTokens);
+    const lastMiss =
+      input.lastTurnUsage.promptCacheMissTokens !== undefined
+        ? finite(input.lastTurnUsage.promptCacheMissTokens)
+        : Math.max(0, lastIn - lastHit);
+    parts.push(`上轮增量 +${groupDigits(lastIn)} 输入 / +${groupDigits(lastOut)} 输出`);
+    parts.push(`上轮命中 ${groupDigits(lastHit)} / 未命中 ${groupDigits(lastMiss)}`);
   }
   const cost = costOf({
     inputTokens: usage.inputTokens,

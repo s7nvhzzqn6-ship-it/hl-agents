@@ -654,21 +654,26 @@ test("computer_doctor / computer_browser / 平台不支持", async () => {
     assert.match(String(failing.content), /CDP 端点不可达/);
   });
 
-  const linuxBackend = createComputerBackend({ platform: "linux" });
-  const linuxView = await probeComputer({ backend: linuxBackend, config: { mode: "auto" } });
-  assert.equal(linuxView.supported, false);
-  assert.match(linuxView.error ?? "", /当前平台不支持/);
+  const linuxStateDir = await mkdtemp(path.join(os.tmpdir(), "hl-computer-linux-"));
+  try {
+    const linuxBackend = createComputerBackend({ platform: "linux", stateDir: linuxStateDir });
+    const linuxView = await probeComputer({ backend: linuxBackend, config: { mode: "auto" } });
+    assert.equal(linuxView.supported, false);
+    assert.match(linuxView.error ?? "", /当前平台不支持/);
 
-  const linuxTools = createComputerTools({
-    botId: "bot-1",
-    getConfig: () => ({ ...DEFAULT_COMPUTER_SETTINGS, mode: "auto" }),
-    isApproved: () => true,
-    backend: linuxBackend,
-  });
-  const linuxShotTool = linuxTools.find((tool) => tool.name === "computer_screenshot")!;
-  const linuxShot = await runTool(linuxShotTool, {}, os.tmpdir());
-  assert.equal(linuxShot.ok, false);
-  assert.equal(linuxShot.error?.code, "COMPUTER_UNSUPPORTED");
+    const linuxTools = createComputerTools({
+      botId: "bot-1",
+      getConfig: () => ({ ...DEFAULT_COMPUTER_SETTINGS, mode: "auto" }),
+      isApproved: () => true,
+      backend: linuxBackend,
+    });
+    const linuxShotTool = linuxTools.find((tool) => tool.name === "computer_screenshot")!;
+    const linuxShot = await runTool(linuxShotTool, {}, os.tmpdir());
+    assert.equal(linuxShot.ok, false);
+    assert.equal(linuxShot.error?.code, "COMPUTER_UNSUPPORTED");
+  } finally {
+    await rm(linuxStateDir, { recursive: true, force: true });
+  }
 });
 
 test("computer: 后端返回 ok:false 时转换为 COMPUTER_FAILED 并带原始错误", async () => {
@@ -713,16 +718,38 @@ test("computer: 行式动作解析覆盖点击、输入、组合键与滚动", (
   });
   assert.deepEqual(parseComputerActionLine("press #3"), {
     name: "computer_invoke",
-    input: { target: "i=3" },
+    input: { target: "#3" },
   });
   assert.deepEqual(parseComputerActionLine('type #2 "hello"'), {
     name: "computer_set_value",
-    input: { target: "i=2", value: "hello" },
+    input: { target: "#2", value: "hello" },
   });
   assert.deepEqual(parseComputerActionLine("focus #1"), {
     name: "computer_focus",
-    input: { target: "i=1" },
+    input: { target: "#1" },
   });
+  assert.deepEqual(parseComputerActionLine("click #4"), {
+    name: "computer_click",
+    input: { target: "#4" },
+  });
+  assert.deepEqual(parseComputerActionLine("double_click #4"), {
+    name: "computer_click",
+    input: { target: "#4", action: "double_click" },
+  });
+  assert.deepEqual(parseComputerActionLine("scroll 10 20 down 99"), {
+    name: "computer_scroll",
+    input: { coordinate: [10, 20], direction: "down", clicks: 20 },
+  });
+  assert.deepEqual(parseComputerActionLine("screenshot --no-context"), {
+    name: "computer_screenshot",
+    input: { no_context: true },
+  });
+  assert.deepEqual(parseComputerActionLine("snapshot --only buttons --offset 0 --limit 5"), {
+    name: "computer_snapshot",
+    input: { only: "buttons", offset: 0, limit: 5 },
+  });
+  assert.equal(parseComputerActionLine("snapshot --only nope"), null);
+  assert.equal(parseComputerActionLine("snapshot --offset -1"), null);
   assert.deepEqual(parseComputerActionLine("drag 10 20 30 40"), {
     name: "computer_drag",
     input: { start_coordinate: [10, 20], end_coordinate: [30, 40] },
@@ -1082,7 +1109,7 @@ test("computer_batch 保留 windows 与 snapshot 的完整多行观测结果", a
   });
 });
 
-test("computer: 默认截图限制最大边长，批量回退带缩放换算与前台应用提示", async () => {
+test("computer: 默认截图 1:1 原生分辨率，显式 scale 才换算", async () => {
   await withWorkspace(async (workspace) => {
     const fake = fakeBackend();
     const originalRunPs = fake.backend.runPs;
@@ -1115,9 +1142,11 @@ test("computer: 默认截图限制最大边长，批量回退带缩放换算与�
     assert.equal(batch.ok, true);
     assert.ok(batch.images && batch.images.length > 0);
     assert.match(String(batch.content), /前台应用：Demo/);
-    assert.match(String(batch.content), /乘以 2\.000/);
-    // 未显式指定 scale 时必须带上 maxEdge，让支持的后端抓屏前一次缩放到位
-    assert.equal(capturePayloads[0]?.maxEdge, 1280);
+    assert.match(String(batch.content), /可直接按图片像素坐标继续操作/);
+    assert.doesNotMatch(String(batch.content), /乘以/);
+    // 默认按原生分辨率抓屏：不自动带 maxEdge 缩放
+    assert.equal(capturePayloads[0]?.maxEdge, undefined);
+    assert.equal(capturePayloads[0]?.scale, 1);
 
     const shot = await runTool(
       byName.computer_screenshot!,
@@ -1125,13 +1154,22 @@ test("computer: 默认截图限制最大边长，批量回退带缩放换算与�
       workspace,
     );
     assert.equal(shot.ok, true);
-    // 2560x1600 默认缩到最大边 1280 → scale=0.5
-    assert.equal(shot.meta?.scale, 0.5);
-    assert.match(String(shot.content), /乘以 2\.000/);
+    assert.equal(shot.meta?.scale, 1);
+    assert.match(String(shot.content), /图片像素即坐标/);
+    assert.doesNotMatch(String(shot.content), /乘以/);
+
+    const explicit = await runTool(
+      byName.computer_screenshot!,
+      { path: ".hl/screenshots/half.png", scale: 0.5 },
+      workspace,
+    );
+    assert.equal(explicit.ok, true);
+    assert.equal(explicit.meta?.scale, 0.5);
+    assert.match(String(explicit.content), /乘以 2\.000/);
   });
 });
 
-test("computer_screenshot 支持 maxEdge 的后端只抓屏一次", async () => {
+test("computer_screenshot 默认不传 maxEdge，只抓屏一次", async () => {
   await withWorkspace(async (workspace) => {
     const fake = fakeBackend();
     const originalRunPs = fake.backend.runPs;
@@ -1144,14 +1182,14 @@ test("computer_screenshot 支持 maxEdge 的后端只抓屏一次", async () => 
         const outPath = String(payload.outPath ?? "");
         await mkdir(path.dirname(outPath), { recursive: true });
         await writeFile(outPath, shotBytesFor(outPath));
-        const width = 2560;
-        const height = 1600;
-        let scale = Number(payload.scale ?? 1);
-        const maxEdge = Number(payload.maxEdge ?? 0);
-        if (maxEdge > 0 && Math.max(width, height) * scale > maxEdge) {
-          scale = Math.max(0.1, Math.floor((maxEdge / Math.max(width, height)) * 1000) / 1000);
-        }
-        return { ok: true, path: outPath, width, height, virtual_offset: [0, 0], scale };
+        return {
+          ok: true,
+          path: outPath,
+          width: 2560,
+          height: 1600,
+          virtual_offset: [0, 0],
+          scale: Number(payload.scale ?? 1),
+        };
       }
       return await originalRunPs(script, payload, opts);
     };
@@ -1159,9 +1197,306 @@ test("computer_screenshot 支持 maxEdge 的后端只抓屏一次", async () => 
     const shot = await runTool(byName.computer_screenshot!, {}, workspace);
     assert.equal(shot.ok, true);
     assert.equal(captures, 1);
-    assert.equal(seenMaxEdge, 1280);
-    assert.equal(shot.meta?.scale, 0.5);
-    assert.match(String(shot.content), /乘以 2\.000/);
+    assert.equal(seenMaxEdge, undefined);
+    assert.equal(shot.meta?.scale, 1);
+    assert.doesNotMatch(String(shot.content), /乘以/);
+  });
+});
+
+test("computer_batch 失败即中断并报告已完成条数，不重放成功前缀", async () => {
+  await withWorkspace(async (workspace) => {
+    const fake = fakeBackend();
+    const original = fake.backend.runPs;
+    const clicks: number[] = [];
+    let typed = 0;
+    fake.backend.runPs = async (script, payload, opts) => {
+      if (payload.action === "click") {
+        const x = Number((payload.coordinate as number[])[0]);
+        clicks.push(x);
+        if (x === 200) throw new ComputerError("COMPUTER_FAILED", "模拟点击失败");
+      }
+      if (script === "input.ps1" && payload.action === "type") typed += 1;
+      return await original(script, payload, opts);
+    };
+    const { byName } = buildTools({}, { fake });
+    const result = await runTool(
+      byName.computer_batch!,
+      { commands: ["click 100 100", "click 200 100", "type hello"] },
+      workspace,
+    );
+    assert.equal(result.ok, false);
+    assert.deepEqual(clicks, [100, 200]);
+    assert.equal(typed, 0);
+    assert.match(
+      String(result.content),
+      /第 2 条失败（已完成 1 条；后续命令已中断，未执行）/,
+    );
+  });
+});
+
+test("computer_snapshot 编号 #N 驱动 click / invoke / set_value / wait，过期编号明确报错", async () => {
+  await withWorkspace(async (workspace) => {
+    const { byName, fake } = buildTools();
+    const ctx = context(workspace);
+
+    const snap = await byName.computer_snapshot!.run({}, ctx);
+    assert.equal(snap.ok, true);
+    assert.match(String(snap.content), /#1 \[Button\] OK/);
+
+    const click = await byName.computer_click!.run({ target: "#1" }, ctx);
+    assert.equal(click.ok, true);
+    assert.deepEqual(fake.calls.at(-1)?.payload, {
+      action: "click",
+      coordinate: [3, 4],
+      action2: "click",
+    });
+    assert.equal((click.meta as { target?: string }).target, "#1");
+
+    const invoke = await byName.computer_invoke!.run({ target: "#1" }, ctx);
+    assert.equal(invoke.ok, true);
+    assert.deepEqual(fake.calls.at(-1)?.payload, {
+      action: "act",
+      kind: "invoke",
+      locator: "hwnd=100|role=Button|name=OK|nth=0|auto=okBtn",
+      requireForeground: true,
+    });
+
+    const setValue = await byName.computer_set_value!.run({ target: "#1", value: "x" }, ctx);
+    assert.equal(setValue.ok, true);
+    assert.equal(
+      (setValue.meta as { locator?: string }).locator,
+      "hwnd=100|role=Button|name=OK|nth=0|auto=okBtn",
+    );
+
+    const waited = await byName.computer_wait!.run({ target: "#1", timeout_ms: 500 }, ctx);
+    assert.equal(waited.ok, true);
+    assert.deepEqual(fake.calls.at(-1)?.payload, {
+      action: "wait",
+      locator: "hwnd=100|role=Button|name=OK|nth=0|auto=okBtn",
+      timeoutMs: 500,
+    });
+
+    const stale = await byName.computer_invoke!.run({ target: "#9" }, ctx);
+    assert.equal(stale.ok, false);
+    assert.equal(stale.error?.code, "COMPUTER_FAILED");
+    assert.match(String(stale.content), /元素编号 #9 不存在或已过期/);
+  });
+});
+
+test("computer_batch 支持 stop_on_text 与 stop_on_window_change 提前停止", async () => {
+  await withWorkspace(async (workspace) => {
+    const fake = fakeBackend();
+    const original = fake.backend.runPs;
+    let typed = 0;
+    fake.backend.runPs = async (script, payload, opts) => {
+      if (script === "input.ps1" && payload.action === "type") typed += 1;
+      return await original(script, payload, opts);
+    };
+    const { byName } = buildTools({}, { fake });
+    const byText = await runTool(
+      byName.computer_batch!,
+      { commands: ["type first", "type second", "type third"], stop_on_text: "OK" },
+      workspace,
+    );
+    assert.equal(byText.ok, true);
+    assert.equal(typed, 1);
+    assert.equal((byText.meta as { stopped_early?: boolean }).stopped_early, true);
+    assert.match(String(byText.content), /满足停止条件/);
+    assert.match(String(byText.content), /后续 2 条未执行/);
+  });
+
+  await withWorkspace(async (workspace) => {
+    const fake = fakeBackend();
+    const original = fake.backend.runPs;
+    let fgCalls = 0;
+    let typed = 0;
+    fake.backend.runPs = async (script, payload, opts) => {
+      if (script === "input.ps1" && payload.action === "type") typed += 1;
+      if (payload.action === "foreground") {
+        fgCalls += 1;
+        return {
+          ok: true,
+          foreground: {
+            handle: fgCalls === 1 ? 100 : 200,
+            title: fgCalls === 1 ? "Demo" : "Popup",
+            pid: 42,
+          },
+        };
+      }
+      return await original(script, payload, opts);
+    };
+    const { byName } = buildTools({}, { fake });
+    const byWindow = await runTool(
+      byName.computer_batch!,
+      { commands: ["type first", "type second"], stop_on_window_change: true },
+      workspace,
+    );
+    assert.equal(byWindow.ok, true);
+    assert.equal(typed, 1);
+    assert.equal((byWindow.meta as { stopped_early?: boolean }).stopped_early, true);
+    assert.match(String(byWindow.content), /前台窗口已切换/);
+  });
+});
+
+test("computer_screenshot no_context 只留档不内联，批量也跳过图片", async () => {
+  await withWorkspace(async (workspace) => {
+    const { byName } = buildTools();
+    const direct = await runTool(
+      byName.computer_screenshot!,
+      { no_context: true },
+      workspace,
+    );
+    assert.equal(direct.ok, true);
+    assert.equal(direct.images, undefined);
+    assert.equal(direct.meta?.no_context, true);
+    assert.equal(direct.meta?.inlined, false);
+    assert.match(String(direct.content), /已留档未发送模型（no_context）/);
+
+    const batch = await runTool(
+      byName.computer_batch!,
+      { commands: ["screenshot --no-context"] },
+      workspace,
+    );
+    assert.equal(batch.ok, true);
+    assert.equal(batch.images, undefined);
+    assert.match(String(batch.content), /截图已留档但未发送模型（no_context）/);
+    assert.match(String(batch.content), /\[screenshot --no-context\] 截图已保存/);
+  });
+});
+
+test("computer_list_windows 过滤零尺寸窗口并标出同应用最新实例", async () => {
+  await withWorkspace(async (workspace) => {
+    const fake = fakeBackend({
+      results: {
+        "observe.ps1:windows": () => ({
+          ok: true,
+          windows: [
+            {
+              handle: 101,
+              pid: 10,
+              process: "notepad",
+              title: "旧文档",
+              rect: { x: 0, y: 0, w: 800, h: 600 },
+              startedAt: "2026-01-01T00:00:00.000Z",
+            },
+            {
+              handle: 102,
+              pid: 11,
+              process: "notepad",
+              title: "新文档",
+              rect: { x: 0, y: 0, w: 800, h: 600 },
+              startedAt: "2026-01-02T00:00:00.000Z",
+            },
+            {
+              handle: 103,
+              pid: 12,
+              process: "ghost",
+              title: "零尺寸",
+              rect: { x: 0, y: 0, w: 0, h: 0 },
+            },
+          ],
+        }),
+      },
+    });
+    const { byName } = buildTools({}, { fake });
+    const res = await runTool(byName.computer_list_windows!, {}, workspace);
+    assert.equal(res.ok, true);
+    const content = String(res.content);
+    assert.match(
+      content,
+      /hwnd=101 \[notepad\] 旧文档 @0,0 800x600 pid=10 startedAt=2026-01-01T00:00:00\.000Z/,
+    );
+    assert.match(
+      content,
+      /hwnd=102 \[notepad\] 新文档 @0,0 800x600 pid=11 startedAt=2026-01-02T00:00:00\.000Z \(最新\)/,
+    );
+    assert.doesNotMatch(content, /hwnd=103/);
+    assert.equal((res.meta as { count: number }).count, 2);
+  });
+});
+
+test("computer_snapshot 支持 only / offset / limit 分页", async () => {
+  await withWorkspace(async (workspace) => {
+    const elements = [
+      { id: "e1", role: "Button", name: "确定", rect: { x: 0, y: 0, w: 10, h: 10 }, value: null },
+      { id: "e2", role: "Edit", name: "名称", rect: { x: 0, y: 0, w: 10, h: 10 }, value: "abc" },
+      { id: "e3", role: "Button", name: "取消", rect: { x: 0, y: 0, w: 10, h: 10 }, value: null },
+      { id: "e4", role: "Text", name: "提示", rect: { x: 0, y: 0, w: 10, h: 10 }, value: null },
+    ];
+    const fake = fakeBackend({
+      results: {
+        "observe.ps1:snapshot": () => ({
+          ok: true,
+          observation: {
+            window: { handle: 100, title: "Demo", process: "app" },
+            capturedAt: "2026-01-01T00:00:00Z",
+            truncated: false,
+          },
+          elements,
+        }),
+      },
+    });
+    const { byName } = buildTools({}, { fake });
+    const page = await runTool(
+      byName.computer_snapshot!,
+      { only: "buttons", offset: 1, limit: 1 },
+      workspace,
+    );
+    assert.equal(page.ok, true);
+    assert.match(String(page.content), /#1 \[Button\] 取消/);
+    assert.match(
+      String(page.content),
+      /分页：显示第 2-2 个（共 2 个控件，only=buttons）/,
+    );
+    const meta = page.meta as { total: number; offset: number; count: number; only: string };
+    assert.equal(meta.total, 2);
+    assert.equal(meta.offset, 1);
+    assert.equal(meta.count, 1);
+    assert.equal(meta.only, "buttons");
+  });
+});
+
+test("computer_scroll 超过 20 格自动截断到 20", async () => {
+  await withWorkspace(async (workspace) => {
+    const { byName, fake } = buildTools();
+    const res = await runTool(
+      byName.computer_scroll!,
+      { coordinate: [10, 20], direction: "down", clicks: 99 },
+      workspace,
+    );
+    assert.equal(res.ok, true);
+    assert.deepEqual(fake.calls.at(-1)?.payload, {
+      action: "scroll",
+      coordinate: [10, 20],
+      direction: "down",
+      clicks: 20,
+    });
+    assert.match(String(res.content), /滚动 20 格/);
+  });
+});
+
+test("computer_move_window 返回实际 rect 并提示重新校正坐标", async () => {
+  await withWorkspace(async (workspace) => {
+    const fake = fakeBackend({
+      results: {
+        "observe.ps1:window": (payload) => ({
+          ok: true,
+          action: payload.kind,
+          handle: payload.handle,
+          ...(payload.kind === "move" ? { rect: { x: 18, y: 42, w: 320, h: 210 } } : {}),
+        }),
+      },
+    });
+    const { byName } = buildTools({}, { fake });
+    const res = await runTool(
+      byName.computer_move_window!,
+      { window: 100, rect: { x: 1, y: 2, w: 300, h: 200 } },
+      workspace,
+    );
+    assert.equal(res.ok, true);
+    assert.deepEqual((res.meta as { rect?: unknown }).rect, { x: 18, y: 42, w: 320, h: 210 });
+    assert.match(String(res.content), /实际 rect=@18,42 320x210/);
+    assert.match(String(res.content), /重新 screenshot 或 snapshot 校正/);
   });
 });
 

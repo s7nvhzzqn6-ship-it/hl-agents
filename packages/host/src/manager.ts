@@ -2127,6 +2127,7 @@ export class BotManager {
       pricing: this.modelEntry(state.profile.model).pricing,
       at: Date.now(),
       ...(lastTurnMs !== undefined ? { lastTurnMs } : {}),
+      ...(previous?.usage ? { lastTurnUsage: previous.usage } : {}),
     });
   }
 
@@ -2175,7 +2176,8 @@ export class BotManager {
       .map((doc) => "「" + doc.title + "」");
     const text =
       "可用主题：" + (parts.join("、") || "暂无") +
-      "；共 " + view.summary.total + " 篇（活跃 " + view.summary.active + "）。" +
+      "；共 " + view.summary.total + " 篇（活跃 " + view.summary.active + "，草稿 " + view.summary.draft + "）。" +
+      "草稿也参与 knowledge_search 召回；要让条目直接生效，knowledge_write 时传 status=\"active\"（或由用户确认激活）。" +
       (pitfalls.length > 0 ? "\n已知踩坑：" + pitfalls.join("、") + "。动手前先 knowledge_search 读正文。" : "");
     this.knowledgeSummaryCache.set(botId, text);
   }

@@ -215,6 +215,8 @@ export interface BotCapabilityRow {
   skills: string[];
   unread?: number;
   currentActivity?: string;
+  /** 最近活跃时间（ISO 时间）；便于判断信息是否为旧快照 */
+  lastActiveAt?: string;
 }
 
 export const botViews = {
@@ -274,6 +276,7 @@ export const botViews = {
         workspaceEnv: env,
         skills: this.enabledSkillsFor(state.profile, env, state.record.botId),
         unread: this.inboxUnread.get(state.record.botId) ?? 0,
+        lastActiveAt: state.record.updatedAt,
         ...(active
           ? {
               currentActivity:

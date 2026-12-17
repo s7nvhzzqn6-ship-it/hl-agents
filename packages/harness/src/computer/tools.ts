@@ -100,6 +100,8 @@ function parsedToAction(parsed: { name: string; input: Record<string, unknown> }
       : null;
   switch (parsed.name) {
     case "computer_screenshot":
+      // no_context 截图只留档、不内联，必须走工具层逐条路径才能跳过图片回传
+      if (input.no_context === true) return null;
       return { kind: "screenshot", outPath, scale: typeof input.scale === "number" ? input.scale : 1, ...(Array.isArray(input.region) ? { region: input.region.map(Number) } : {}) };
     case "computer_click": {
       const coordinate = point(input.coordinate);
@@ -353,12 +355,20 @@ export function parseComputerActionLine(
   };
   const element = (text: string): { target: string; rest: string } | null => {
     const m = /^#(\d+)(?:\s+([\s\S]*))?$/.exec(text.trim());
-    return m ? { target: `i=${m[1]}`, rest: (m[2] ?? "").trim() } : null;
+    return m ? { target: `#${m[1]}`, rest: (m[2] ?? "").trim() } : null;
   };
   switch (command) {
     case "click":
     case "right_click":
     case "double_click": {
+      // click #N：按 computer_snapshot 返回的元素编号（#1、#2…）点击控件中心
+      const el = element(rest);
+      if (el && !el.rest) {
+        return {
+          name: "computer_click",
+          input: { target: el.target, ...(command === "click" ? {} : { action: command }) },
+        };
+      }
       const coordinate = point();
       if (!coordinate) return null;
       return {
@@ -453,16 +463,52 @@ export function parseComputerActionLine(
         return null;
       }
       const clicksRaw = tokens[3] === undefined ? 1 : Number(tokens[3]);
-      if (!Number.isFinite(clicksRaw) || clicksRaw < 1 || clicksRaw > 20) return null;
+      if (!Number.isFinite(clicksRaw) || clicksRaw < 1) return null;
       return {
         name: "computer_scroll",
-        input: { coordinate: [x, y], direction, clicks: Math.trunc(clicksRaw), ...coordInput([x, y]) },
+        input: {
+          coordinate: [x, y],
+          direction,
+          // 超过 20 格自动 clamp 到 20，不再整条报非法命令
+          clicks: Math.min(20, Math.trunc(clicksRaw)),
+          ...coordInput([x, y]),
+        },
       };
     }
     case "screenshot":
-      return rest ? null : { name: "computer_screenshot", input: {} };
-    case "snapshot":
-      return rest ? null : { name: "computer_snapshot", input: {} };
+      if (!rest) return { name: "computer_screenshot", input: {} };
+      if (rest === "--no-context") {
+        return { name: "computer_screenshot", input: { no_context: true } };
+      }
+      return null;
+    case "snapshot": {
+      if (!rest) return { name: "computer_snapshot", input: {} };
+      const input: Record<string, unknown> = {};
+      const parts = rest.split(/\s+/);
+      for (let index = 0; index < parts.length; index += 1) {
+        const flag = parts[index] as string;
+        if (flag === "--depth" || flag === "--nodes" || flag === "--offset" || flag === "--limit") {
+          const value = Number(parts[index + 1]);
+          if (!Number.isFinite(value) || value < (flag === "--offset" ? 0 : 1)) return null;
+          index += 1;
+          const key =
+            flag === "--depth"
+              ? "max_depth"
+              : flag === "--nodes"
+                ? "max_nodes"
+                : flag.slice(2);
+          input[key] = Math.trunc(value);
+        } else if (flag === "--only") {
+          const only = (parts[index + 1] ?? "").toLowerCase();
+          if (!["buttons", "inputs", "text"].includes(only)) return null;
+          index += 1;
+          input.only = only;
+        } else {
+          return null;
+        }
+      }
+      return { name: "computer_snapshot", input };
+    }
     case "windows":
       return rest ? null : { name: "computer_list_windows", input: {} };
     case "cursor":
@@ -616,6 +662,41 @@ export function createComputerTools(options: ComputerToolsOptions): Tool[] {
   };
   /** 最近一次截图的画面尺寸，供归一化坐标换算 */
   const lastFrameSize = new Map<string, { width: number; height: number }>();
+  /**
+   * computer_snapshot 最近一次输出的元素编号表：#1、#2… → locator / 控件中心坐标。
+   * 行命令 click #N / press #N / type #N / focus #N 与对应的工具 target 都消费这个编号，
+   * 编号过期时明确报错而不是落到错误控件上。
+   */
+  let snapshotRefs: Array<{ locator: string; name: string; coordinate?: [number, number] }> = [];
+  const snapshotRefError = (target: string): ComputerError =>
+    new ComputerError(
+      "COMPUTER_FAILED",
+      `元素编号 ${target} 不存在或已过期：请重新 computer_snapshot（当前有效编号 ${
+        snapshotRefs.length > 0 ? `#1..#${snapshotRefs.length}` : "无"
+      }）`,
+    );
+  const resolveLocatorRef = (target: string): string => {
+    const match = /^#(\d+)$/.exec(target.trim());
+    if (!match) return target;
+    const ref = snapshotRefs[Number(match[1]) - 1];
+    if (!ref) throw snapshotRefError(target);
+    return ref.locator;
+  };
+  const resolveSnapshotPoint = (
+    target: string,
+  ): { coordinate: [number, number]; name: string; locator: string } | null => {
+    const match = /^#(\d+)$/.exec(target.trim());
+    if (!match) return null;
+    const ref = snapshotRefs[Number(match[1]) - 1];
+    if (!ref) throw snapshotRefError(target);
+    if (!ref.coordinate) {
+      throw new ComputerError(
+        "COMPUTER_FAILED",
+        `元素 ${target}（${ref.name || ref.locator}）没有可用的矩形坐标，无法按坐标点击；请改用 press ${target} / focus ${target} 或 click_text`,
+      );
+    }
+    return { coordinate: ref.coordinate, name: ref.name, locator: ref.locator };
+  };
   /** 远端状态检查很贵（一次 SSH 往返）：按后端实例做短时缓存，急停与接管检测仍走本地监听 */
   // 缓存的是「在途 Promise」而不是结果：并发动作同时到达时共享同一次远端往返
   const stopCache = new WeakMap<object, { at: number; pending: Promise<boolean> }>();
@@ -809,9 +890,10 @@ export function createComputerTools(options: ComputerToolsOptions): Tool[] {
   const computerScreenshot = define({
     name: "computer_screenshot",
     description:
-      "Capture the whole virtual desktop (all monitors) to a PNG inside the workspace and return its path, size, virtual_offset and the foreground window. " +
+      "Capture the whole virtual desktop (all monitors) to a file inside the workspace and return its path, size, virtual_offset and the foreground window. " +
+      "Default resolution is 1:1 with the click coordinate space (image pixels map directly to click coordinates); pass scale to shrink on purpose. " +
       "The image is also attached to this tool result as visual input, so you can inspect it directly; use image_view(path) to look again, and computer_snapshot when you need controls instead of pixels. " +
-      "Parameters: path (optional workspace-relative .jpg/.png; default .hl/screenshots/shot-*.jpg), region (optional [x0,y0,x1,y1] fractions 0..1), scale (optional 0.1..1), expected_window (optional hwnd; refuse when the foreground window changed). " +
+      "Parameters: path (optional workspace-relative .jpg/.png; default .hl/screenshots/shot-*.jpg), region (optional [x0,y0,x1,y1] fractions 0..1), scale (optional 0.1..1), no_context (optional bool; save the file for the host but do NOT attach the image to the model context — use when you only need it for records), expected_window (optional hwnd; refuse when the foreground window changed). " +
       "Coordinates for other computer_* tools are virtual-screen pixels; add virtual_offset to a monitor-local pixel.",
     risk: "read",
     readonly: true,
@@ -832,7 +914,11 @@ export function createComputerTools(options: ComputerToolsOptions): Tool[] {
         },
         scale: {
           type: "number",
-          description: "Optional downscale 0.1..1 (default from settings, 1 = full resolution).",
+          description: "Optional downscale 0.1..1 (default 1 = native resolution, 1:1 with click coordinates).",
+        },
+        no_context: {
+          type: "boolean",
+          description: "Save the screenshot to disk but do not attach it as visual input (line command: screenshot --no-context).",
         },
         expected_window: {
           type: "number",
@@ -846,13 +932,12 @@ export function createComputerTools(options: ComputerToolsOptions): Tool[] {
     async run(input, ctx) {
       await gate("computer_screenshot");
       const cfg = resolveConfig();
+      const noContext = input.no_context === true;
       const scaleRaw = input.scale === undefined ? cfg.defaultScale : optionalNumber(input, "scale");
       let scale = Math.min(
         1,
         Math.max(0.1, typeof scaleRaw === "number" && Number.isFinite(scaleRaw) ? scaleRaw : 1),
       );
-      // 未显式指定 scale 时交给后端在抓屏前直接按最大边长缩放，避免先拍全尺寸再重拍一次
-      const maxEdge = input.scale === undefined ? MAX_VISION_SCREENSHOT_EDGE : undefined;
       let region: number[] | undefined;
       if (input.region !== undefined) {
         if (
@@ -947,27 +1032,17 @@ export function createComputerTools(options: ComputerToolsOptions): Tool[] {
           outPath: target.absolute,
           ...(region ? { region } : {}),
           scale,
-          ...(maxEdge !== undefined ? { maxEdge } : {}),
         },
         { signal: ctx.signal },
       );
-      // 视觉模型会把超大截图内部缩小，模型按缩小后的像素报坐标就会整体偏移；
-      // 后端支持 maxEdge 时会在抓屏前一次缩放到位，这里的复查兼容未实现 maxEdge 的后端。
-      // 另外无论是否显式指定，文件超过内联上限时自动降采重拍，保证图片能随结果发给模型。
+      // 默认按原生分辨率抓屏（图片像素 = 点击坐标，1:1），不再自动缩小到 1280；
+      // 只有文件超过内联上限（且需要发给模型）时才自动降采重拍一次。
       for (let attempt = 0; attempt < 2; attempt += 1) {
-        const logicalW = Number(shot.width ?? 0);
-        const logicalH = Number(shot.height ?? 0);
         const currentScale = Number(shot.scale ?? scale);
         let nextScale = currentScale;
-        if (maxEdge !== undefined && logicalW > 0 && logicalH > 0) {
-          const maxPixelEdge = Math.max(logicalW * currentScale, logicalH * currentScale);
-          if (maxPixelEdge > maxEdge) {
-            const targetScale = Math.floor((maxEdge / Math.max(logicalW, logicalH)) * 1000) / 1000;
-            nextScale = Math.min(currentScale, Math.max(0.1, targetScale));
-          }
-        }
         const currentBytes = (await stat(target.absolute).catch(() => undefined))?.size ?? 0;
         if (
+          !noContext &&
           currentBytes > MAX_INLINE_IMAGE_BYTES &&
           nextScale >= currentScale - 0.001 &&
           currentScale > 0.15
@@ -983,7 +1058,6 @@ export function createComputerTools(options: ComputerToolsOptions): Tool[] {
             outPath: target.absolute,
             ...(region ? { region } : {}),
             scale,
-            ...(maxEdge !== undefined ? { maxEdge } : {}),
           },
           { signal: ctx.signal },
         );
@@ -1015,7 +1089,7 @@ export function createComputerTools(options: ComputerToolsOptions): Tool[] {
       const bytes = info?.size ?? 0;
       let images: ImageInput[] | undefined;
       let unchanged = false;
-      if (bytes > 0 && bytes <= MAX_INLINE_IMAGE_BYTES) {
+      if (!noContext && bytes > 0 && bytes <= MAX_INLINE_IMAGE_BYTES) {
         try {
           const data = await readFile(target.absolute);
           const gateKey = `${options.botId}:${ctx.turnId}:${ctx.workspace}:${scale}:${region ? region.join(",") : "full"}`;
@@ -1044,7 +1118,11 @@ export function createComputerTools(options: ComputerToolsOptions): Tool[] {
           : "图片像素即坐标，直接使用图片上的坐标点击。",
       ];
       if (foreground) lines.push(`前台窗口：hwnd=${foreground.handle} 「${foreground.title}」`);
-      if (unchanged) {
+      if (noContext) {
+        lines.push(
+          `已留档未发送模型（no_context）：图片只保存到 ${target.display}，没有进入本轮上下文；需要核对画面时可用 image_view(path)，或改用 computer_snapshot 读取控件。`,
+        );
+      } else if (unchanged) {
         lines.push("画面与上一张截图相同（完全一致），未重复发送图片：如果这一批里刚做了点击/输入，很可能没有生效（焦点不对、坐标偏了或输入法拦截），不要原样重试，先确认焦点/坐标或改用其他方式。");
       } else if (images) {
         lines.push(
@@ -1068,6 +1146,7 @@ export function createComputerTools(options: ComputerToolsOptions): Tool[] {
           bytes,
           inlined: Boolean(images),
           unchanged,
+          ...(noContext ? { no_context: true } : {}),
           ...(foreground ? { window: foreground } : {}),
           captured_at: new Date().toISOString(),
         },
@@ -1078,10 +1157,11 @@ export function createComputerTools(options: ComputerToolsOptions): Tool[] {
   const computerSnapshot = define({
     name: "computer_snapshot",
     description:
-      "Read the UI Automation tree (or AT-SPI on a remote Linux desktop) of one window (default: the foreground window) and return a bounded indexed control list with a replayable id per control. " +
+      "Read the UI Automation tree (or AT-SPI on a remote Linux desktop) of one window (default: the foreground window) and return a bounded numbered control list (#1, #2, ...) with a replayable id per control. " +
       "Prefer this over pixel guessing for named buttons or text fields: far fewer tokens than a screenshot and it never moves the pointer. " +
-      "Pass an element id to computer_invoke / computer_set_value / computer_focus; ids are re-resolved on every action and fail loudly when the UI changed. " +
-      "Parameters: window (optional hwnd; default foreground), max_depth (default 6, max 10), max_nodes (default 160, max 400).",
+      "Pass an element number (#N from the latest snapshot) or its id to computer_click / computer_invoke / computer_set_value / computer_focus; ids are re-resolved on every action and fail loudly when the UI changed. " +
+      "Parameters: window (optional hwnd; default foreground), max_depth (default 6, max 10), max_nodes (default 160, max 400), only (optional filter: buttons | inputs | text), offset (optional 0-based start index for paging), limit (optional page size). " +
+      "When the output is truncated or the tree is long, page through it with only / offset / limit instead of guessing.",
     risk: "read",
     readonly: true,
     inputSchema: {
@@ -1090,6 +1170,13 @@ export function createComputerTools(options: ComputerToolsOptions): Tool[] {
         window: { type: "number", description: "Target window handle (hwnd). Omit for the foreground window." },
         max_depth: { type: "number", description: "Tree depth cap (default 6, max 10)." },
         max_nodes: { type: "number", description: "Node budget (default 160, max 400)." },
+        only: {
+          type: "string",
+          enum: ["buttons", "inputs", "text"],
+          description: "Only return controls of this category (buttons = clickable controls, inputs = edit/combo/slider, text = static text and values).",
+        },
+        offset: { type: "number", description: "0-based index of the first control to return (for paging, default 0)." },
+        limit: { type: "number", description: "Maximum number of controls to return in this page (default: rest of the list)." },
       },
       required: [],
       additionalProperties: false,
@@ -1099,6 +1186,11 @@ export function createComputerTools(options: ComputerToolsOptions): Tool[] {
       const maxDepth = Math.min(10, Math.max(1, Math.round(optionalNumber(input, "max_depth") ?? 6)));
       const maxNodes = Math.min(400, Math.max(10, Math.round(optionalNumber(input, "max_nodes") ?? 160)));
       const handle = optionalNumber(input, "window");
+      const onlyRaw = input.only;
+      if (onlyRaw !== undefined && !["buttons", "inputs", "text"].includes(String(onlyRaw))) {
+        throw new InputError("only must be buttons, inputs or text");
+      }
+      const only = onlyRaw === undefined ? undefined : String(onlyRaw);
       const res = await executeComputerAction(
         backend,
         { kind: "snapshot", maxDepth, maxNodes, ...(handle !== undefined ? { handle } : {}) },
@@ -1110,14 +1202,60 @@ export function createComputerTools(options: ComputerToolsOptions): Tool[] {
         truncated?: boolean;
       };
       const win = observation.window ?? {};
-      const elements = Array.isArray(res.elements)
+      const allElements = Array.isArray(res.elements)
         ? (res.elements as Array<Record<string, unknown>>)
         : [];
+      const matchesOnly = (element: Record<string, unknown>, category: string): boolean => {
+        const role = String(element.role ?? "").toLowerCase();
+        if (category === "buttons") {
+          return /button|checkbox|radiobutton|menuitem|tabitem|hyperlink|splitbutton|toggle/.test(role);
+        }
+        if (category === "inputs") {
+          return /edit|combobox|spinner|slider|document|passwordbox|textbox/.test(role);
+        }
+        return (
+          /^(text|statictext|label|textblock)$/.test(role) ||
+          (typeof element.value === "string" && element.value !== "")
+        );
+      };
+      const filtered = only ? allElements.filter((element) => matchesOnly(element, only)) : allElements;
+      const total = filtered.length;
+      const offset = Math.max(0, Math.trunc(optionalNumber(input, "offset") ?? 0));
+      const limitRaw = optionalNumber(input, "limit");
+      const limit = limitRaw !== undefined ? Math.max(1, Math.trunc(limitRaw)) : Math.max(1, total - offset);
+      const elements = filtered.slice(offset, offset + limit);
+      snapshotRefs = elements.map((element) => {
+        const rect = element.rect as
+          | { x?: number; y?: number; w?: number; h?: number }
+          | undefined;
+        const hasRect = Boolean(
+          rect &&
+            [rect.x, rect.y, rect.w, rect.h].every(
+              (value) => typeof value === "number" && Number.isFinite(value),
+            ),
+        );
+        const coordinate: [number, number] | undefined = hasRect
+          ? [
+              Math.round(Number(rect!.x) + Number(rect!.w) / 2),
+              Math.round(Number(rect!.y) + Number(rect!.h) / 2),
+            ]
+          : undefined;
+        return {
+          locator: String(element.id ?? ""),
+          name: String(element.name || element.autoId || ""),
+          ...(coordinate ? { coordinate } : {}),
+        };
+      });
       const lines = [
         `窗口：${win.title || "(无标题)"}（hwnd=${win.handle ?? "?"}${win.process ? `，${win.process}` : ""}）`,
-        `采集时间：${observation.capturedAt ?? "?"}${observation.truncated ? "（已截断：节点超过上限）" : ""}`,
+        `采集时间：${observation.capturedAt ?? "?"}${
+          observation.truncated
+            ? "（已截断：节点超过上限，可用 --only / --depth / --offset 缩小范围）"
+            : ""
+        }`,
       ];
-      for (const element of elements) {
+      for (let index = 0; index < elements.length; index += 1) {
+        const element = elements[index]!;
         const rect = element.rect as
           | { x?: number; y?: number; w?: number; h?: number }
           | undefined;
@@ -1130,11 +1268,21 @@ export function createComputerTools(options: ComputerToolsOptions): Tool[] {
               : ""
           }`;
         lines.push(
-          `[${String(element.role ?? "Unknown")}] ${String(element.name || element.autoId || "(未命名)")}${at}${flags}  id=${shortId(String(element.id ?? ""))}`,
+          `#${index + 1} [${String(element.role ?? "Unknown")}] ${String(element.name || element.autoId || "(未命名)")}${at}${flags}  id=${shortId(String(element.id ?? ""))}`,
         );
       }
       if (elements.length === 0) {
-        lines.push("(没有暴露任何控件——应用可能是自绘界面，请改用 computer_screenshot + 坐标点击)");
+        lines.push(
+          only
+            ? `(当前筛选 only=${only} 下没有匹配控件；可去掉筛选或翻页查看全部 ${allElements.length} 个节点)`
+            : "(没有暴露任何控件——应用可能是自绘界面，请改用 computer_screenshot + 坐标点击)",
+        );
+      }
+      if (total > elements.length || offset > 0 || only) {
+        const end = elements.length > 0 ? offset + elements.length : offset;
+        lines.push(
+          `分页：显示第 ${total > 0 ? offset + 1 : 0}-${end} 个（共 ${total} 个控件${only ? `，only=${only}` : ""}）；继续翻页用 snapshot --offset ${end} 或传 offset/limit。`,
+        );
       }
       return ok(lines.join("\n"), {
         meta: {
@@ -1142,6 +1290,9 @@ export function createComputerTools(options: ComputerToolsOptions): Tool[] {
           capturedAt: observation.capturedAt,
           truncated: observation.truncated === true,
           count: elements.length,
+          total,
+          offset,
+          ...(only ? { only } : {}),
         },
       });
     },
@@ -1150,7 +1301,8 @@ export function createComputerTools(options: ComputerToolsOptions): Tool[] {
   const computerListWindows = define({
     name: "computer_list_windows",
     description:
-      "List visible top-level windows (handle, title, process, rectangle, focused). Use the handle in computer_snapshot / computer_activate_window / computer_move_window / computer_close_window.",
+      "List visible top-level windows (handle, title, process, pid, rectangle, startedAt, focused, newest among same-app instances). " +
+      "Hidden, zero-size, off-screen and dead-process windows are filtered out. Use the handle in computer_snapshot / computer_activate_window / computer_move_window / computer_close_window.",
     risk: "read",
     readonly: true,
     inputSchema: { type: "object", properties: {}, required: [], additionalProperties: false },
@@ -1160,23 +1312,64 @@ export function createComputerTools(options: ComputerToolsOptions): Tool[] {
         signal: ctx.signal,
         timeoutMs: 20000,
       });
-      const windows = Array.isArray(res.windows)
+      const rawWindows = Array.isArray(res.windows)
         ? (res.windows as Array<{
             handle?: number;
+            pid?: number;
             process?: string;
             title?: string;
             rect?: { x?: number; y?: number; w?: number; h?: number };
             focused?: boolean;
+            startedAt?: string | number;
           }>)
         : [];
-      const lines = windows.map(
-        (win) =>
+      // 工具层再做一次防御性过滤：零尺寸窗口不是可操作窗口
+      const windows = rawWindows.filter((win) => {
+        const rect = win.rect;
+        if (!rect) return true;
+        const w = Number(rect.w);
+        const h = Number(rect.h);
+        if (Number.isFinite(w) && Number.isFinite(h) && (w <= 0 || h <= 0)) return false;
+        return true;
+      });
+      // 同一应用多实例时标出最新启动的那个（按 startedAt，缺失时回退 handle）
+      const groups = new Map<string, Array<{ win: (typeof windows)[number]; score: number }>>();
+      for (const win of windows) {
+        const key = win.process || String(win.pid ?? "");
+        if (!key) continue;
+        const parsed =
+          typeof win.startedAt === "number"
+            ? win.startedAt
+            : Date.parse(String(win.startedAt ?? ""));
+        const score = Number.isFinite(parsed) ? parsed : Number(win.handle ?? 0);
+        const list = groups.get(key) ?? [];
+        list.push({ win, score });
+        groups.set(key, list);
+      }
+      const newestHandles = new Set<number>();
+      for (const list of groups.values()) {
+        if (list.length < 2) continue;
+        const newest = [...list].sort((a, b) => b.score - a.score)[0]!;
+        if (typeof newest.win.handle === "number") newestHandles.add(newest.win.handle);
+      }
+      const lines = windows.map((win) => {
+        const started =
+          typeof win.startedAt === "number"
+            ? new Date(win.startedAt).toISOString()
+            : typeof win.startedAt === "string" && win.startedAt
+              ? win.startedAt
+              : "";
+        return (
           `hwnd=${win.handle} [${win.process || "?"}] ${win.title || "(无标题)"}` +
           (win.rect ? ` @${win.rect.x},${win.rect.y} ${win.rect.w}x${win.rect.h}` : "") +
-          (win.focused ? " (前台)" : ""),
-      );
+          (win.focused ? " (前台)" : "") +
+          (typeof win.pid === "number" ? ` pid=${win.pid}` : "") +
+          (started ? ` startedAt=${started}` : "") +
+          (typeof win.handle === "number" && newestHandles.has(win.handle) ? " (最新)" : "")
+        );
+      });
       if (lines.length === 0) lines.push("(没有可见的顶层窗口)");
-      return ok(lines.join("\n"), { meta: { count: windows.length } });
+      return ok(lines.join("\n"), { meta: { count: windows.length, windows } });
     },
   });
 
@@ -1223,7 +1416,9 @@ export function createComputerTools(options: ComputerToolsOptions): Tool[] {
       if (input.window !== undefined && input.window !== null) {
         condition.handle = numberValue(input.window, "window");
       }
-      if (typeof input.target === "string" && input.target) condition.locator = input.target;
+      if (typeof input.target === "string" && input.target) {
+        condition.locator = resolveLocatorRef(input.target);
+      }
       if (typeof input.title_contains === "string" && input.title_contains) {
         condition.titleContains = input.title_contains;
       }
@@ -1258,25 +1453,42 @@ export function createComputerTools(options: ComputerToolsOptions): Tool[] {
   const computerClick = define({
     name: "computer_click",
     description:
-      "Click at a coordinate on the virtual screen. Parameters: coordinate ([x, y] virtual-screen pixels), action (click [default] | right_click | double_click). " +
+      "Click at a coordinate on the virtual screen, or click a snapshot element by target (#N from computer_snapshot, which uses the element's screen-rect center). " +
+      "Parameters: coordinate ([x, y] virtual-screen pixels) OR target (#N from the latest computer_snapshot), action (click [default] | right_click | double_click). " +
       "Verify the result with computer_screenshot afterwards.",
     risk: "write",
     inputSchema: {
       type: "object",
       properties: {
         coordinate: coordinateProperty(),
+        target: {
+          type: "string",
+          description: "Element number from the latest computer_snapshot, e.g. #3 (clicks its rectangle center); alternative to coordinate.",
+        },
         action: {
           type: "string",
           enum: ["click", "right_click", "double_click"],
           description: "Default click.",
         },
       },
-      required: ["coordinate"],
+      required: [],
       additionalProperties: false,
     },
     async run(input, ctx) {
       await gate("computer_click");
-      const coordinate = coordinateArray(input.coordinate, "coordinate");
+      let coordinate: [number, number];
+      let clickedTarget: { raw: string; name?: string; locator?: string } | undefined;
+      if (typeof input.target === "string" && input.target.trim()) {
+        const raw = input.target.trim();
+        const point = resolveSnapshotPoint(raw);
+        if (!point) {
+          throw new InputError("target must be a snapshot element number like #3 (or omit target and pass coordinate)");
+        }
+        coordinate = point.coordinate;
+        clickedTarget = { raw, name: point.name, locator: point.locator };
+      } else {
+        coordinate = coordinateArray(input.coordinate, "coordinate");
+      }
       const action = input.action === undefined ? "click" : String(input.action);
       if (!["click", "right_click", "double_click"].includes(action)) {
         throw new InputError("action must be click, right_click or double_click");
@@ -1287,8 +1499,18 @@ export function createComputerTools(options: ComputerToolsOptions): Tool[] {
         { signal: ctx.signal, inputSpeed: resolveInputSpeed() },
       );
       const verb = action === "right_click" ? "右键点击" : action === "double_click" ? "双击" : "点击";
-      return ok(`已${verb} [${coordinate[0]}, ${coordinate[1]}]`, {
-        meta: { coordinate, action, cursor: res.cursor ?? coordinate },
+      const targetNote = clickedTarget
+        ? `（${clickedTarget.raw}${clickedTarget.name ? ` ${clickedTarget.name}` : ""}）`
+        : "";
+      return ok(`已${verb}${targetNote} [${coordinate[0]}, ${coordinate[1]}]`, {
+        meta: {
+          coordinate,
+          action,
+          cursor: res.cursor ?? coordinate,
+          ...(clickedTarget
+            ? { target: clickedTarget.raw, ...(clickedTarget.locator ? { locator: clickedTarget.locator } : {}) }
+            : {}),
+        },
       });
     },
   });
@@ -1367,14 +1589,19 @@ export function createComputerTools(options: ComputerToolsOptions): Tool[] {
   const computerScroll = define({
     name: "computer_scroll",
     description:
-      "Scroll the mouse wheel at a coordinate. Parameters: coordinate ([x, y]), direction (down [default] | up | left | right), clicks (optional wheel notches, default from settings).",
+      "Scroll the mouse wheel at a coordinate. Parameters: coordinate ([x, y]), direction (down [default] | up | left | right), clicks (optional wheel notches 1..20; values above 20 are clamped to 20; default from settings).",
     risk: "write",
     inputSchema: {
       type: "object",
       properties: {
         coordinate: coordinateProperty(),
         direction: { type: "string", enum: ["up", "down", "left", "right"] },
-        clicks: { type: "number", description: "Number of wheel notches." },
+        clicks: {
+          type: "number",
+          minimum: 1,
+          maximum: 20,
+          description: "Number of wheel notches (1..20; values above 20 are clamped to 20).",
+        },
       },
       required: ["coordinate"],
       additionalProperties: false,
@@ -1388,10 +1615,11 @@ export function createComputerTools(options: ComputerToolsOptions): Tool[] {
       }
       const cfg = resolveConfig();
       const requested = optionalNumber(input, "clicks");
-      const clicks =
+      const rawClicks =
         requested !== undefined && requested > 0
-          ? requested
+          ? Math.round(requested)
           : Math.max(1, Math.round(cfg.scrollUnits || 1));
+      const clicks = Math.min(20, Math.max(1, rawClicks));
       await executeComputerAction(
         backend,
         { kind: "scroll", coordinate, direction, clicks },
@@ -1821,13 +2049,16 @@ export function createComputerTools(options: ComputerToolsOptions): Tool[] {
     define({
       name,
       description:
-        `${description} Parameters: target (element id from computer_snapshot)` +
+        `${description} Parameters: target (element number #N from the latest computer_snapshot, or its raw element id)` +
         `${extraRequired.length ? ", " + extraRequired.join(", ") : ""}, require_foreground (optional bool, default true — refuses when the target window is not the foreground window).`,
       risk: "write",
       inputSchema: {
         type: "object",
         properties: {
-          target: { type: "string", description: "Element id returned by computer_snapshot." },
+          target: {
+            type: "string",
+            description: "Element number from computer_snapshot (#N) or its raw element id.",
+          },
           require_foreground: {
             type: "boolean",
             description: "Refuse unless the target window is the foreground window (default true).",
@@ -1839,7 +2070,8 @@ export function createComputerTools(options: ComputerToolsOptions): Tool[] {
       },
       async run(input, ctx) {
         await gate(name);
-        const target = requiredString(input, "target");
+        const rawTarget = requiredString(input, "target");
+        const locator = resolveLocatorRef(rawTarget);
         const requireForeground = optionalBoolean(input, "require_foreground") !== false;
         const value = kind === "set_value" ? requiredString(input, "value") : undefined;
         const res = await executeComputerAction(
@@ -1847,7 +2079,7 @@ export function createComputerTools(options: ComputerToolsOptions): Tool[] {
           {
             kind: "control",
             op: kind as "invoke" | "set_value" | "focus",
-            locator: target,
+            locator,
             requireForeground,
             ...(value !== undefined ? { value } : {}),
           },
@@ -1855,8 +2087,8 @@ export function createComputerTools(options: ComputerToolsOptions): Tool[] {
         );
         const win = res.window as { handle?: number; title?: string } | undefined;
         const verb = kind === "invoke" ? "触发控件" : kind === "set_value" ? "设置控件值" : "聚焦控件";
-        return ok(`已${verb}（${target}）${win?.title ? `，窗口：${win.title}` : ""}`, {
-          meta: { action: kind, window: win ?? null },
+        return ok(`已${verb}（${rawTarget}）${win?.title ? `，窗口：${win.title}` : ""}`, {
+          meta: { action: kind, window: win ?? null, locator },
         });
       },
     });
@@ -1941,7 +2173,19 @@ export function createComputerTools(options: ComputerToolsOptions): Tool[] {
           handle: typeof res.handle === "number" ? res.handle : window,
         };
         if (res.rect) meta.rect = res.rect;
-        const verb = kind === "activate" ? "已激活" : kind === "move" ? "已移动" : "已请求关闭";
+        if (kind === "move") {
+          const actual = res.rect as
+            | { x?: number; y?: number; w?: number; h?: number }
+            | undefined;
+          const actualText = actual
+            ? `，实际 rect=@${actual.x},${actual.y} ${actual.w}x${actual.h}`
+            : "";
+          return ok(
+            `窗口已移动：hwnd=${window}${actualText}。窗口位置/尺寸可能受 DPI 或系统最小尺寸影响与请求不一致；继续按坐标点击前请重新 screenshot 或 snapshot 校正。`,
+            { meta },
+          );
+        }
+        const verb = kind === "activate" ? "已激活" : "已请求关闭";
         return ok(`窗口${verb}：hwnd=${window}`, { meta });
       },
     });
@@ -2160,7 +2404,14 @@ export function createComputerTools(options: ComputerToolsOptions): Tool[] {
   const batchStepSummary = (raw: string, ok: boolean, content: string): string => {
     const label = raw.split(/\s+/)[0] || raw;
     if (!ok) return `[${raw}] ${content.slice(0, 120)}`;
-    if (label === "screenshot" || label === "computer_screenshot") return `[${raw}] ok`;
+    if (label === "screenshot" || label === "computer_screenshot") {
+      // 普通截图只回 ok（模型直接看图）；--no-context 截图没有图片，需要把存档路径带给模型
+      if (raw.includes("--no-context")) {
+        const firstLine = String(content || "ok").split("\n")[0] || "ok";
+        return `[${raw}] ${firstLine.slice(0, 200)}`;
+      }
+      return `[${raw}] ok`;
+    }
     if (FULL_RESPONSE_COMMANDS.has(label)) {
       const body = String(content || "").trim();
       // 控件树（如计算器约 125 个节点）可达 1.5 万字符，上限要留够，否则数字键盘会被截掉
@@ -2175,12 +2426,14 @@ export function createComputerTools(options: ComputerToolsOptions): Tool[] {
     description:
       "Execute up to 12 computer actions in one call to avoid extra model round trips. " +
       "Parameter: commands (array of 1..12 line-command strings, e.g. ['screenshot', 'click 412 88', 'type hello', 'press ctrl+c', 'done']). " +
-      "Commands: click/right_click/double_click x y, move x y, drag x1 y1 x2 y2, type 文本, press ctrl+c, hold/release key, scroll x y down 3, screenshot, snapshot, windows, cursor, activate <hwnd>, close_window <hwnd>, move_window <hwnd> x y w h, wait 1000, doctor, stop. " +
+      "Commands: click/right_click/double_click x y | click/right_click/double_click #N, move x y, drag x1 y1 x2 y2, type 文本 | type #N 文本, press ctrl+c | press #N, focus #N, hold/release key, scroll x y down 3 (clicks 1..20, above 20 clamped to 20), screenshot | screenshot --no-context, snapshot [--depth N] [--nodes N] [--only buttons|inputs|text] [--offset N] [--limit N], windows, cursor, activate <hwnd>, close_window <hwnd>, move_window <hwnd> x y w h, wait 1000, doctor, stop. " +
       "Put click/type/press actions back-to-back; do NOT insert 'wait 1000' between them (each input already has a short human-like pause). " +
       "Add a single 'screenshot' only at the END of the batch to verify the result, not after every action. " +
       "The final screenshot is returned as a visual image in this tool result — do NOT re-capture it with bash screencapture and do NOT call image_view on it. " +
-      "Click coordinates use the screenshot's click coordinate space reported in the tool result; when the result notes scale≠1 (e.g. the image is 1280x800 but the coordinate space is 2560x1600), multiply the pixel coordinates you measure on the image by the factor shown. " +
-      "For named controls (buttons, fields) prefer snapshot first, then press #N / type #N which never needs pixel math. " +
+      "Click coordinates use the screenshot's click coordinate space reported in the tool result (default screenshots are 1:1 with click coordinates; when the result notes scale≠1, multiply pixel coordinates by the factor shown). " +
+      "For named controls (buttons, fields) prefer snapshot first, then click #N / press #N / type #N / focus #N which never needs pixel math. " +
+      "In per-command execution the first failed command stops the batch and reports how many completed; no prefix is ever replayed. " +
+      "Optional stop conditions: stop_on_text (stop when a control with this text/name appears), stop_on_window_change (stop when the foreground window changes), stop_on_error (default true). " +
       "Each command runs through the same mode gate and approval checks.",
     risk: "write",
     inputSchema: {
@@ -2192,6 +2445,18 @@ export function createComputerTools(options: ComputerToolsOptions): Tool[] {
           maxItems: 12,
           items: { type: "string", maxLength: 2000 },
           description: "Line commands to execute in order (at most 12 per call; split longer sequences into multiple calls).",
+        },
+        stop_on_error: {
+          type: "boolean",
+          description: "Stop at the first failed command and report how many completed (default true; no prefix replay).",
+        },
+        stop_on_text: {
+          type: "string",
+          description: "Optional stop condition: after each command check the UIA tree and stop the batch when a control name/value contains this text.",
+        },
+        stop_on_window_change: {
+          type: "boolean",
+          description: "Optional stop condition: stop the batch when the foreground window handle changes.",
         },
       },
       required: ["commands"],
@@ -2206,6 +2471,13 @@ export function createComputerTools(options: ComputerToolsOptions): Tool[] {
           `commands must be an array of 1..12 strings（收到 ${count} 条；超过 12 条请拆成多批提交，每批最多 12 条）`,
         );
       }
+      const stopOnError = input.stop_on_error !== false;
+      const stopOnText =
+        typeof input.stop_on_text === "string" && input.stop_on_text.trim()
+          ? input.stop_on_text.trim()
+          : undefined;
+      const stopOnWindowChange = input.stop_on_window_change === true;
+      const hasStopCondition = Boolean(stopOnText || stopOnWindowChange);
       const effective: Array<{ raw: string; parsed: { name: string; input: Record<string, unknown> } }> = [];
       for (const raw of commands) {
         if (typeof raw !== "string" || raw.trim() === "done") continue;
@@ -2214,7 +2486,7 @@ export function createComputerTools(options: ComputerToolsOptions): Tool[] {
         effective.push({ raw, parsed });
       }
       // 快路径：远端后端支持一次 SSH 执行多条动作；本机 Mac 也在一次注入进程内顺序执行
-      if (backend.executeBatch && effective.length > 1) {
+      if (backend.executeBatch && effective.length > 1 && !hasStopCondition) {
         const batchCfg = resolveConfig();
         const typingIntervalMs = Math.max(0, Math.round(batchCfg.typingIntervalMs || 0));
         const actions = effective.map((entry, index) =>
@@ -2228,11 +2500,15 @@ export function createComputerTools(options: ComputerToolsOptions): Tool[] {
           const steps: string[] = [];
           let images: ImageInput[] | undefined;
           let failed = false;
+          let failedIndex: number | undefined;
           let frameUnchanged = false;
           let foregroundTitle = "";
           for (let index = 0; index < results.length; index += 1) {
             const result: import("./backend.ts").PsResult = results[index] ?? { ok: false, content: "无结果" };
-            if (!result.ok) failed = true;
+            if (!result.ok) {
+              failed = true;
+              if (failedIndex === undefined) failedIndex = index;
+            }
             const errMsg = result.error && typeof result.error === "object" && "message" in result.error ? String((result.error as { message?: unknown }).message ?? "") : "";
             steps.push(batchStepSummary(effective[index]?.raw ?? "", result.ok, result.ok ? "ok" : (errMsg || String(result.content))));
             const fg = result.foreground as { title?: unknown } | undefined;
@@ -2250,7 +2526,13 @@ export function createComputerTools(options: ComputerToolsOptions): Tool[] {
               if (!frameUnchanged) images = [{ url: `data:${mime};base64,${inline}`, detail: "auto" }];
             }
           }
-          if (failed) return fail("COMPUTER_FAILED", steps.join("\n"));
+          if (failed) {
+            const failedAt =
+              failedIndex === undefined
+                ? ""
+                : `第 ${failedIndex + 1} 条失败（之前 ${failedIndex} 条已执行一次，后续不再重放）\n`;
+            return fail("COMPUTER_FAILED", `${failedAt}${steps.join("\n")}`);
+          }
           const fgNote = foregroundTitle ? `\n前台应用：${foregroundTitle}` : "";
           const note = images ? "\n截图已作为视觉输入随本条结果发送，可直接按图片像素坐标继续操作。" : frameUnchanged ? "\n画面与上一张截图相同（完全一致），未重复发送图片：如果这一批里刚做了点击/输入，很可能没有生效（焦点不对、坐标偏了或输入法拦截），不要原样重试。" : "";
           return ok(`批量完成（单次连接）：\n${steps.join("\n")}${fgNote}${note}`, { images, meta: { count: effective.length, batch: true, ...(foregroundTitle ? { foreground: foregroundTitle } : {}), ...(frameUnchanged ? { unchanged: true } : {}) } });
@@ -2261,20 +2543,97 @@ export function createComputerTools(options: ComputerToolsOptions): Tool[] {
       const steps: string[] = [];
       let images: ImageInput[] | undefined;
       let failed = false;
+      let failedIndex: number | undefined;
+      let completed = 0;
       let frameUnchanged = false;
       let foregroundTitle = "";
       let notInlined = false;
+      let noContextShot = false;
       let shotMeta: { width: number; height: number; scale: number } | undefined;
-      for (const entry of effective) {
+      let stoppedByCondition: string | undefined;
+      let stoppedAt: number | undefined;
+      let baselineHandle: number | undefined;
+      if (stopOnWindowChange) {
+        try {
+          const probe = await executeComputerAction(
+            backend,
+            { kind: "foreground" },
+            { signal: ctx.signal, timeoutMs: 8000 },
+          );
+          const fg = probe.foreground as { handle?: number } | undefined;
+          if (fg && typeof fg.handle === "number") baselineHandle = fg.handle;
+        } catch {
+          // 拿不到基线时仅按文本停止条件判断
+        }
+      }
+      const checkStopCondition = async (): Promise<string | undefined> => {
+        if (stopOnWindowChange && baselineHandle !== undefined) {
+          try {
+            const probe = await executeComputerAction(
+              backend,
+              { kind: "foreground" },
+              { signal: ctx.signal, timeoutMs: 8000 },
+            );
+            const fg = probe.foreground as { handle?: number; title?: string } | undefined;
+            if (fg && typeof fg.handle === "number" && fg.handle !== baselineHandle) {
+              return `前台窗口已切换（hwnd=${baselineHandle} → ${fg.handle}${fg.title ? ` 「${fg.title}」` : ""}）`;
+            }
+          } catch {
+            // 探测失败不误判为满足条件
+          }
+        }
+        if (stopOnText) {
+          try {
+            const snap = await executeComputerAction(
+              backend,
+              { kind: "snapshot", maxDepth: 8, maxNodes: 300 },
+              { signal: ctx.signal, timeoutMs: 15000 },
+            );
+            const elements = Array.isArray(snap.elements)
+              ? (snap.elements as Array<Record<string, unknown>>)
+              : [];
+            const want = stopOnText.toLowerCase();
+            const hit = elements.find((element) => {
+              const name = String(element.name ?? "").toLowerCase();
+              const value = String(element.value ?? "").toLowerCase();
+              return name.includes(want) || value.includes(want);
+            });
+            if (hit) {
+              return `出现文本「${stopOnText}」（${String(hit.role ?? "控件")} ${String(hit.name || hit.value || "")}）`;
+            }
+          } catch {
+            // 快照失败不误判为满足条件
+          }
+        }
+        return undefined;
+      };
+      for (let index = 0; index < effective.length; index += 1) {
+        const entry = effective[index]!;
         const tool = byName.get(entry.parsed.name);
         if (!tool || tool.name === "computer_batch") {
           steps.push(`[${entry.raw}] 工具不可用`);
           failed = true;
+          if (failedIndex === undefined) failedIndex = index;
+          if (stopOnError) break;
           continue;
         }
         const result = await tool.run(entry.parsed.input, ctx);
-        if (!result.ok) failed = true;
-        steps.push(batchStepSummary(entry.raw, result.ok, result.ok ? result.content : String(result.error?.message ?? result.content)));
+        if (!result.ok) {
+          failed = true;
+          if (failedIndex === undefined) failedIndex = index;
+          steps.push(
+            batchStepSummary(
+              entry.raw,
+              false,
+              String(result.error?.message ?? result.content),
+            ),
+          );
+          // 失败即中断：不继续执行后续命令，更不重放已成功的前缀
+          if (stopOnError) break;
+          continue;
+        }
+        completed += 1;
+        steps.push(batchStepSummary(entry.raw, true, result.content));
         if (result.images?.length) images = result.images;
         const meta = result.meta as Record<string, unknown> | undefined;
         if (meta) {
@@ -2284,15 +2643,34 @@ export function createComputerTools(options: ComputerToolsOptions): Tool[] {
             typeof meta.scale === "number"
           ) {
             shotMeta = { width: meta.width, height: meta.height, scale: meta.scale };
-            if (result.ok && meta.inlined === false && meta.unchanged !== true) notInlined = true;
+            if (meta.inlined === false && meta.unchanged !== true) {
+              if (meta.no_context === true) noContextShot = true;
+              else notInlined = true;
+            }
           }
           if (meta.unchanged === true) frameUnchanged = true;
           const win = meta.window as { title?: unknown } | undefined;
           if (win && typeof win.title === "string" && win.title) foregroundTitle = win.title;
           if (typeof meta.foreground === "string" && meta.foreground) foregroundTitle = meta.foreground;
         }
+        if (hasStopCondition && index < effective.length - 1) {
+          const reason = await checkStopCondition();
+          if (reason) {
+            stoppedByCondition = reason;
+            stoppedAt = index + 1;
+            break;
+          }
+        }
       }
-      if (failed) return fail("COMPUTER_FAILED", steps.join("\n"));
+      if (failed) {
+        const failedAt =
+          failedIndex !== undefined
+            ? `第 ${failedIndex + 1} 条失败（已完成 ${completed} 条；${
+                stopOnError ? "后续命令已中断，未执行" : "后续命令继续执行"
+              }）\n`
+            : "";
+        return fail("COMPUTER_FAILED", `${failedAt}${steps.join("\n")}`);
+      }
       const fgNote = foregroundTitle ? `\n前台应用：${foregroundTitle}` : "";
       let note = "";
       if (images) {
@@ -2303,6 +2681,9 @@ export function createComputerTools(options: ComputerToolsOptions): Tool[] {
         } else {
           note = "\n截图已作为视觉输入随本条结果发送，可直接按图片像素坐标继续操作。";
         }
+      } else if (noContextShot) {
+        note =
+          "\n截图已留档但未发送模型（no_context）：图片只在磁盘上，需要核对时用 image_view(path) 或改用 snapshot。";
       } else if (frameUnchanged) {
         note =
           "\n画面与上一张截图相同（完全一致），未重复发送图片：如果这一批里刚做了点击/输入，很可能没有生效（焦点不对、坐标偏了或输入法拦截），不要原样重试，先确认焦点/坐标或改用其他方式。";
@@ -2310,10 +2691,15 @@ export function createComputerTools(options: ComputerToolsOptions): Tool[] {
         note =
           "\n截图超过 7MB 内联上限，未作为图片发送；请重新截图（会自动缩小）或减少区域后再看图。";
       }
+      if (stoppedByCondition && stoppedAt !== undefined) {
+        note += `\n满足停止条件：${stoppedByCondition}；已在第 ${stoppedAt} 条后停止，后续 ${effective.length - stoppedAt} 条未执行。`;
+      }
       return ok(`批量执行完成：\n${steps.join("\n")}${fgNote}${note}`, {
         images,
         meta: {
           count: effective.length,
+          completed,
+          ...(stoppedByCondition ? { stopped_early: true, stop_reason: stoppedByCondition } : {}),
           ...(foregroundTitle ? { foreground: foregroundTitle } : {}),
           ...(frameUnchanged ? { unchanged: true } : {}),
         },

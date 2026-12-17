@@ -36,7 +36,7 @@ export const adminTools = {
         name: "bot_list",
         description:
           "List all bots with capabilities: id, name, purpose, status, current model, workspace, " +
-          "enabled skills and current activity. Use this instead of asking each bot to introduce itself.",
+          "enabled skills, current activity and lastActiveAt (last active time). Use this instead of asking each bot to introduce itself.",
         risk: "read",
         idempotent: true,
         inputSchema: {

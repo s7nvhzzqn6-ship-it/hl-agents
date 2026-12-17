@@ -138,14 +138,23 @@ interface Ctx {
  * 上游原文（尤其 provider 的整段 JSON、网关路径）不进正文，只由 failureContextNote
  * 写进历史、由事件日志保留，排查信息不丢。
  */
-export function userFacingError(code: string, message: string): string {
+export function userFacingError(
+  code: string,
+  message: string,
+  options: { blockedCategory?: string } = {},
+): string {
   const label = errorLabelOf(code) || "执行失败";
   if (code === "PROVIDER_ERROR") {
     return `${label}：模型服务暂时无法响应，请重试；若反复出现，请检查模型配置或稍后再试。`;
   }
-  // 具体原因由上游给出时附上；内容审核有专门的处置文案，这里不重复原因。
+  // 内容审核不重复上游原文（可能带命中词），只给出安全的类别提示
+  if (code === "CONTENT_BLOCKED") {
+    const category = options.blockedCategory?.trim();
+    return category ? `${label}（命中类别：${category}）` : label;
+  }
+  // 具体原因由上游给出时附上
   const detail = message.trim();
-  return code === "CONTENT_BLOCKED" || !detail ? label : `${label}：${detail}`;
+  return !detail ? label : `${label}：${detail}`;
 }
 
 /** 本轮改动摘要：文件清单 + 行数，最多列 20 个，避免把上下文塞满 */
@@ -263,6 +272,33 @@ function failureContextNote(
     toolLine ? `已执行工具：${toolLine}` : "",
     last ? `最后一步：${last.name} ${(last.summary ?? "").slice(0, 200)}` : "",
     changes ? turnChangesLine(changes) : residualChangesLine(residualFiles),
+  ];
+  return lines.filter(Boolean).join("\n");
+}
+
+/** 内容审核命中的类别（规则名/原因），不包含命中的关键词本身 */
+export function blockedCategoryLabel(detail?: ContentBlockDetail, keyword?: string): string | undefined {
+  if (!detail) return undefined;
+  const guardrail = detail.guardrail?.trim();
+  if (guardrail) return guardrail.slice(0, 80);
+  const reason = detail.reason?.trim();
+  if (reason && (!keyword || !reason.includes(keyword))) return reason.slice(0, 80);
+  if (detail.mode?.trim()) return `规则触发(${detail.mode.trim()})`;
+  return undefined;
+}
+
+/** 被内容拦截轮次已执行的操作清单，换措辞继续时不必重复核对 */
+export function completedOpsLine(turn: TurnView): string {
+  const counts = new Map<string, number>();
+  for (const tool of turn.tools) counts.set(tool.name, (counts.get(tool.name) ?? 0) + 1);
+  const summary = [...counts.entries()]
+    .sort((a, b) => b[1] - a[1])
+    .map(([name, count]) => `${name}×${count}`)
+    .join("、");
+  const last = turn.tools[turn.tools.length - 1];
+  const lines = [
+    summary ? `被拦轮次已完成的操作：${summary}` : "被拦轮次已完成的操作：无（拦截发生在工具执行前）",
+    last ? `最后一步：${last.name} ${(last.summary ?? "").slice(0, 200)}` : "",
   ];
   return lines.filter(Boolean).join("\n");
 }
@@ -503,10 +539,16 @@ async function failTurn(
   // 没有收尾总结时也给界面一个可读说明，避免只显示“（无回复）”和错误码。
   // 上游原始错误不进对话正文，只留在日志和上面的历史摘要里供排查。
   if (!partial && turn.assistant) {
-    const shown = userFacingError(code, safeMessage);
+    const shown = userFacingError(
+      code,
+      safeMessage,
+      code === "CONTENT_BLOCKED"
+        ? { blockedCategory: blockedCategoryLabel(blockedDetail, blockedKeyword) }
+        : {},
+    );
     const base =
       code === "CONTENT_BLOCKED"
-        ? `本轮未完成：${shown}\n\n${
+        ? `本轮未完成：${shown}\n\n${completedOpsLine(turn)}\n\n${
             blockedKeyword
               ? "命中的词已从会话历史中清除，下一轮不会再发送，直接换其他措辞继续即可。"
               : "已移除本轮原话；若后续仍被拦截，请新开一个会话。"

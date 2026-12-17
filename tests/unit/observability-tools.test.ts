@@ -34,6 +34,7 @@ test("bot_list returns purpose, model, workspace and enabled skills", async () =
         workspaceEnv: "windows",
         skills: ["mail-check", "weekly-report"],
         unread: 0,
+        lastActiveAt: "2026-12-17T08:00:00.000Z",
       },
     ],
     createBot: async () => {
@@ -59,6 +60,7 @@ test("bot_list returns purpose, model, workspace and enabled skills", async () =
   assert.equal(rows[0]?.model, "deepseek-chat");
   assert.equal(rows[0]?.workspace, "D:/work");
   assert.deepEqual(rows[0]?.skills, ["mail-check", "weekly-report"]);
+  assert.equal(rows[0]?.lastActiveAt, "2026-12-17T08:00:00.000Z");
 });
 
 test("host_logs reads per-turn metrics without exposing other bots", async () => {

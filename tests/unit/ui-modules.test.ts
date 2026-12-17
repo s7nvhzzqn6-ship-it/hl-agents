@@ -18,7 +18,11 @@ import { normalizeModelDraft, PROACTIVE_MODEL_MAX_LENGTH } from "../../packages/
 import { extractOpenFilePaths } from "../../apps/desktop/src/open-file.ts";
 import { parseToolData } from "@hl/protocol";
 import { errorLabel } from "../../packages/client/src/ui/bot-settings/tool-labels.ts";
-import { userFacingError } from "../../packages/host/src/manager/turn-runner.ts";
+import {
+  blockedCategoryLabel,
+  completedOpsLine,
+  userFacingError,
+} from "../../packages/host/src/manager/turn-runner.ts";
 
 test("mcp overlay: Escape 从草稿、导入、预设再到详情", () => {
   const none = { draft: false, importOpen: false, catalogOpen: false, detail: false };
@@ -398,4 +402,51 @@ test("错误显示：所有错误码都有中文文案，上游原始错误不�
   // 未知码保留原码，便于反馈与排查
   assert.equal(errorLabel("SOME_FUTURE_CODE"), "执行失败（SOME_FUTURE_CODE）");
   assert.equal(userFacingError("SOME_FUTURE_CODE", ""), "执行失败");
+
+  // 内容审核：只展示安全类别，不回显命中词与上游原文
+  const blocked = userFacingError("CONTENT_BLOCKED", "上游 400：命中敏感词 禁词XYZ", {
+    blockedCategory: "政治敏感",
+  });
+  assert.equal(blocked, "内容未通过安全审核（命中类别：政治敏感）");
+  assert.ok(!blocked.includes("禁词XYZ"));
+  assert.equal(
+    userFacingError("CONTENT_BLOCKED", "上游 400：命中敏感词 禁词XYZ"),
+    "内容未通过安全审核",
+  );
+  assert.equal(
+    blockedCategoryLabel({ guardrail: "content-block-guard", keyword: "禁词XYZ" }, "禁词XYZ"),
+    "content-block-guard",
+  );
+  // 原因里包含命中词时回退到规则类型，不带出关键词
+  assert.equal(
+    blockedCategoryLabel({ reason: "命中敏感词 禁词XYZ", mode: "pre_call" }, "禁词XYZ"),
+    "规则触发(pre_call)",
+  );
+  const blockedOps = completedOpsLine({
+    id: "t1",
+    botId: "main",
+    clientTurnId: "c1",
+    status: "failed",
+    startedAt: 1,
+    user: { id: "u", role: "user", content: "x", createdAt: 1 },
+    tools: [
+      { callId: "1", name: "read", state: "done", summary: "a.txt" },
+      { callId: "2", name: "read", state: "done", summary: "b.txt" },
+      { callId: "3", name: "bash", state: "done", summary: "ls" },
+    ],
+  });
+  assert.match(blockedOps, /被拦轮次已完成的操作：read×2、bash×1/);
+  assert.match(blockedOps, /最后一步：bash ls/);
+  assert.match(
+    completedOpsLine({
+      id: "t2",
+      botId: "main",
+      clientTurnId: "c2",
+      status: "failed",
+      startedAt: 1,
+      user: { id: "u", role: "user", content: "x", createdAt: 1 },
+      tools: [],
+    }),
+    /拦截发生在工具执行前/,
+  );
 });

@@ -6,10 +6,12 @@ import path from "node:path";
 import {
   KnowledgeError,
   KnowledgeStore,
+  RetrievalCache,
   SecretDetectedError,
   parseKnowledgeMarkdown,
   serializeKnowledgeMarkdown,
 } from "@hl/host";
+import { knowledgeTools } from "../../packages/host/src/manager/tools/knowledge-tools.ts";
 
 async function tempRoot(): Promise<string> {
   return await mkdtemp(path.join(os.tmpdir(), "hl-knowledge-"));
@@ -496,6 +498,57 @@ test("knowledge: 追加写入也受单文档长度与总容量上限约束", asy
       (error) => error instanceof KnowledgeError && error.code === "TOO_MANY",
       "追加后的全库字节数超限应被拒绝",
     );
+  } finally {
+    await rm(root, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 });
+  }
+});
+
+test("knowledge_write: 默认 draft，status=active 立即生效，非法 status 返回 INVALID_ARGS", async () => {
+  const root = await tempRoot();
+  try {
+    const store = new KnowledgeStore(root);
+    await store.ensure("main");
+    const tools = knowledgeTools.buildKnowledgeTools.call(
+      {
+        knowledge: store,
+        retrievalCache: new RetrievalCache(),
+        refreshKnowledgeSummary: async () => undefined,
+      },
+      "main",
+    );
+    const write = tools.find((tool) => tool.name === "knowledge_write")!;
+    const search = tools.find((tool) => tool.name === "knowledge_search")!;
+    const toolCtx = { turnId: "turn-1", callId: "call-1" } as never;
+
+    const draft = await write.run(
+      { title: "默认草稿", type: "pitfall", body: "草稿正文内容", mode: "create" },
+      toolCtx,
+    );
+    assert.equal(draft.ok, true);
+    const draftBody = JSON.parse(draft.content) as { id: string; status: string; recall: string };
+    assert.equal(draftBody.status, "draft");
+    assert.match(draftBody.recall, /draft 也参与检索召回/);
+    assert.equal((await store.read("main", draftBody.id))?.status, "draft");
+    // 草稿仍应被 knowledge_search 召回
+    const found = await search.run({ query: "草稿正文内容" }, toolCtx);
+    assert.equal(found.ok, true);
+    assert.match(String(found.content), /默认草稿/);
+
+    const active = await write.run(
+      { title: "立即生效", type: "pitfall", body: "活跃正文", mode: "create", status: "active" },
+      toolCtx,
+    );
+    assert.equal(active.ok, true);
+    const activeBody = JSON.parse(active.content) as { id: string; status: string };
+    assert.equal(activeBody.status, "active");
+    assert.equal((await store.read("main", activeBody.id))?.status, "active");
+
+    const invalid = await write.run(
+      { title: "非法状态", type: "pitfall", body: "x", mode: "create", status: "archived" },
+      toolCtx,
+    );
+    assert.equal(invalid.ok, false);
+    assert.equal(invalid.error?.code, "INVALID_ARGS");
   } finally {
     await rm(root, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 });
   }
