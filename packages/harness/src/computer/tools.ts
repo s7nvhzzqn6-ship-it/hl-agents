@@ -243,10 +243,155 @@ function shortId(id: string): string {
     .replace("|auto=", "|a=");
 }
 
+interface UiFocusInfo {
+  role?: string;
+  name?: string;
+  value?: string | null;
+}
+
+interface UiStateSummary {
+  window?: { handle?: number; title?: string };
+  focus?: UiFocusInfo | null;
+}
+
+function truncateForSummary(value: string, max = 80): string {
+  const flat = value.replace(/[\r\n]+/g, " ").trim();
+  return flat.length > max ? `${flat.slice(0, max)}…` : flat;
+}
+
+function asUiFocusInfo(raw: unknown): UiFocusInfo | null | undefined {
+  if (raw === null) return null;
+  if (!raw || typeof raw !== "object" || Array.isArray(raw)) return undefined;
+  const r = raw as Record<string, unknown>;
+  return {
+    ...(typeof r.role === "string" ? { role: r.role } : {}),
+    ...(typeof r.name === "string" ? { name: r.name } : {}),
+    ...(r.value === null || typeof r.value === "string"
+      ? { value: r.value as string | null }
+      : r.value !== undefined
+        ? { value: String(r.value) }
+        : {}),
+  };
+}
+
+function asUiStateSummary(raw: unknown): UiStateSummary | undefined {
+  if (!raw || typeof raw !== "object" || Array.isArray(raw)) return undefined;
+  const r = raw as Record<string, unknown>;
+  const winRaw = r.window;
+  const win =
+    winRaw && typeof winRaw === "object" && !Array.isArray(winRaw)
+      ? (winRaw as Record<string, unknown>)
+      : undefined;
+  const focus = asUiFocusInfo(r.focus);
+  const result: UiStateSummary = {};
+  if (win) {
+    result.window = {
+      ...(typeof win.handle === "number" && Number.isFinite(win.handle) ? { handle: win.handle } : {}),
+      ...(typeof win.title === "string" ? { title: win.title } : {}),
+    };
+  }
+  if (focus !== undefined) result.focus = focus;
+  if (!result.window && result.focus === undefined) return undefined;
+  return result;
+}
+
+function formatUiFocus(focus: UiFocusInfo | null | undefined): string {
+  if (!focus) return "（无焦点控件）";
+  const role = focus.role ? `[${focus.role}] ` : "";
+  const name = focus.name || "(未命名)";
+  const value =
+    focus.value !== null && focus.value !== undefined && focus.value !== ""
+      ? ` 文本/值=${truncateForSummary(String(focus.value))}`
+      : "";
+  return `${role}${name}${value}`;
+}
+
+function sameUiFocus(a: UiFocusInfo | null | undefined, b: UiFocusInfo | null | undefined): boolean {
+  if (!a || !b) return !a && !b;
+  return (
+    String(a.role ?? "") === String(b.role ?? "") &&
+    String(a.name ?? "") === String(b.name ?? "") &&
+    String(a.value ?? "") === String(b.value ?? "")
+  );
+}
+
+function buildChangeSummary(
+  before: UiStateSummary | undefined,
+  after: UiStateSummary | undefined,
+): { text: string; meta: Record<string, unknown> } {
+  const beforeTitle = before?.window?.title;
+  const afterTitle = after?.window?.title ?? beforeTitle;
+  let titleLine: string;
+  let titleChanged: boolean | undefined;
+  if (beforeTitle !== undefined && afterTitle !== undefined) {
+    titleChanged = beforeTitle !== afterTitle;
+    titleLine = titleChanged
+      ? `标题：已变化：「${beforeTitle || "(无标题)"}」 → 「${afterTitle || "(无标题)"}」`
+      : `标题：未变化（${afterTitle || "(无标题)"}）`;
+  } else if (afterTitle !== undefined) {
+    titleLine = `标题：${afterTitle || "(无标题)"}（缺少操作前标题，无法判断是否变化）`;
+  } else {
+    titleLine = "标题：未检测到（缺少前后窗口信息）";
+  }
+  const beforeFocus = before?.focus;
+  const afterFocus = after?.focus;
+  let focusLine: string;
+  let focusChanged: boolean | undefined;
+  if (beforeFocus === undefined && afterFocus === undefined) {
+    focusLine = "焦点控件：未检测到（控件树未返回焦点信息）";
+  } else {
+    const normBefore = beforeFocus ?? null;
+    const normAfter = afterFocus ?? null;
+    focusChanged = !sameUiFocus(normBefore, normAfter);
+    focusLine = focusChanged
+      ? `焦点控件：已变化（${formatUiFocus(normBefore)} → ${formatUiFocus(normAfter)}）`
+      : `焦点控件：未变化（${formatUiFocus(normAfter)}）`;
+  }
+  return {
+    text: `变化摘要：\n${titleLine}\n${focusLine}`,
+    meta: {
+      title: { before: beforeTitle ?? null, after: afterTitle ?? null, changed: titleChanged ?? null },
+      focus: {
+        before: beforeFocus ?? null,
+        after: afterFocus ?? null,
+        changed: focusChanged ?? null,
+      },
+    },
+  };
+}
+
+function changeSummaryFromResult(res: Record<string, unknown>): {
+  text: string;
+  meta: Record<string, unknown>;
+} {
+  const raw = res.state;
+  if (raw && typeof raw === "object" && !Array.isArray(raw)) {
+    const state = raw as Record<string, unknown>;
+    const before = asUiStateSummary(state.before);
+    const after = asUiStateSummary(state.after);
+    if (before || after) {
+      const change = buildChangeSummary(before, after);
+      return { text: change.text, meta: { ...change.meta, available: true } };
+    }
+  }
+  return {
+    text: "变化摘要：\n标题：未检测到（当前后端未返回操作前后界面状态）\n焦点控件：未检测到（当前后端未返回操作前后界面状态）",
+    meta: {
+      title: { before: null, after: null, changed: null },
+      focus: { before: null, after: null, changed: null },
+      available: false,
+    },
+  };
+}
+
 /** 去掉行式命令里用于包住文本的引号 */
 function unquote(value: string): string {
   const trimmed = value.trim();
-  if (trimmed.length >= 2 && (trimmed.startsWith('"') && trimmed.endsWith('"'))) {
+  if (
+    trimmed.length >= 2 &&
+    ((trimmed.startsWith('"') && trimmed.endsWith('"')) ||
+      (trimmed.startsWith("'") && trimmed.endsWith("'")))
+  ) {
     return trimmed.slice(1, -1);
   }
   return trimmed;
@@ -484,7 +629,7 @@ export function parseComputerActionLine(
     case "snapshot": {
       if (!rest) return { name: "computer_snapshot", input: {} };
       const input: Record<string, unknown> = {};
-      const parts = rest.split(/\s+/);
+      const parts = rest.match(/"[^"]*"|'[^']*'|\S+/g) ?? [];
       for (let index = 0; index < parts.length; index += 1) {
         const flag = parts[index] as string;
         if (flag === "--depth" || flag === "--nodes" || flag === "--offset" || flag === "--limit") {
@@ -503,6 +648,13 @@ export function parseComputerActionLine(
           if (!["buttons", "inputs", "text"].includes(only)) return null;
           index += 1;
           input.only = only;
+        } else if (flag === "--brief") {
+          input.brief = true;
+        } else if (flag === "--grep") {
+          const keyword = unquote(parts[index + 1] ?? "");
+          if (!keyword) return null;
+          index += 1;
+          input.grep = keyword;
         } else {
           return null;
         }
@@ -1160,8 +1312,8 @@ export function createComputerTools(options: ComputerToolsOptions): Tool[] {
       "Read the UI Automation tree (or AT-SPI on a remote Linux desktop) of one window (default: the foreground window) and return a bounded numbered control list (#1, #2, ...) with a replayable id per control. " +
       "Prefer this over pixel guessing for named buttons or text fields: far fewer tokens than a screenshot and it never moves the pointer. " +
       "Pass an element number (#N from the latest snapshot) or its id to computer_click / computer_invoke / computer_set_value / computer_focus; ids are re-resolved on every action and fail loudly when the UI changed. " +
-      "Parameters: window (optional hwnd; default foreground), max_depth (default 6, max 10), max_nodes (default 160, max 400), only (optional filter: buttons | inputs | text), offset (optional 0-based start index for paging), limit (optional page size). " +
-      "When the output is truncated or the tree is long, page through it with only / offset / limit instead of guessing.",
+      "Parameters: window (optional hwnd; default foreground), max_depth (default 6, max 10), max_nodes (default 160, max 400), only (optional filter: buttons | inputs | text), offset (optional 0-based start index for paging), limit (optional page size), brief (only print #N and name), grep (case-insensitive keyword filter on name/role/id/value). " +
+      "When the output is truncated or the tree is long, page through it with only / offset / limit, or narrow it with brief / grep instead of guessing. Duplicate controls (same role, name, automationId and rect) are collapsed and unavailable controls are marked [disabled].",
     risk: "read",
     readonly: true,
     inputSchema: {
@@ -1177,6 +1329,14 @@ export function createComputerTools(options: ComputerToolsOptions): Tool[] {
         },
         offset: { type: "number", description: "0-based index of the first control to return (for paging, default 0)." },
         limit: { type: "number", description: "Maximum number of controls to return in this page (default: rest of the list)." },
+        brief: {
+          type: "boolean",
+          description: "Compact output: only print #N and control name (no coordinates, flags, id/locator or value).",
+        },
+        grep: {
+          type: "string",
+          description: "Case-insensitive keyword filter on control name/role/id/value.",
+        },
       },
       required: [],
       additionalProperties: false,
@@ -1191,6 +1351,13 @@ export function createComputerTools(options: ComputerToolsOptions): Tool[] {
         throw new InputError("only must be buttons, inputs or text");
       }
       const only = onlyRaw === undefined ? undefined : String(onlyRaw);
+      const brief = optionalBoolean(input, "brief") === true;
+      const grepRaw = input.grep;
+      if (grepRaw !== undefined && grepRaw !== null && typeof grepRaw !== "string") {
+        throw new InputError("grep must be a string");
+      }
+      const grep =
+        typeof grepRaw === "string" && grepRaw.trim() ? grepRaw.trim() : undefined;
       const res = await executeComputerAction(
         backend,
         { kind: "snapshot", maxDepth, maxNodes, ...(handle !== undefined ? { handle } : {}) },
@@ -1202,9 +1369,33 @@ export function createComputerTools(options: ComputerToolsOptions): Tool[] {
         truncated?: boolean;
       };
       const win = observation.window ?? {};
-      const allElements = Array.isArray(res.elements)
+      const rawElements = Array.isArray(res.elements)
         ? (res.elements as Array<Record<string, unknown>>)
         : [];
+      // 同一控件可能因包装/自定义节点被 UIA 重复暴露（role/name/automationId/rect 完全一致），去重后再筛选
+      const rectKey = (rect: unknown): string | undefined => {
+        if (!rect || typeof rect !== "object" || Array.isArray(rect)) return undefined;
+        const r = rect as Record<string, unknown>;
+        const nums = [r.x, r.y, r.w, r.h];
+        if (!nums.every((value) => typeof value === "number" && Number.isFinite(value))) {
+          return undefined;
+        }
+        return `${r.x},${r.y},${r.w},${r.h}`;
+      };
+      const seenElements = new Set<string>();
+      const allElements = rawElements.filter((element) => {
+        const rect = rectKey(element.rect);
+        if (!rect) return true;
+        const key = [
+          String(element.role ?? "").toLowerCase(),
+          String(element.name ?? ""),
+          String(element.autoId ?? ""),
+          rect,
+        ].join("\u0001");
+        if (seenElements.has(key)) return false;
+        seenElements.add(key);
+        return true;
+      });
       const matchesOnly = (element: Record<string, unknown>, category: string): boolean => {
         const role = String(element.role ?? "").toLowerCase();
         if (category === "buttons") {
@@ -1218,7 +1409,17 @@ export function createComputerTools(options: ComputerToolsOptions): Tool[] {
           (typeof element.value === "string" && element.value !== "")
         );
       };
-      const filtered = only ? allElements.filter((element) => matchesOnly(element, only)) : allElements;
+      const needle = grep?.toLowerCase();
+      const filtered = allElements.filter((element) => {
+        if (only && !matchesOnly(element, only)) return false;
+        if (!needle) return true;
+        return [element.name, element.role, element.id, element.autoId, element.value].some(
+          (field) =>
+            field !== null &&
+            field !== undefined &&
+            String(field).toLowerCase().includes(needle),
+        );
+      });
       const total = filtered.length;
       const offset = Math.max(0, Math.trunc(optionalNumber(input, "offset") ?? 0));
       const limitRaw = optionalNumber(input, "limit");
@@ -1256,6 +1457,12 @@ export function createComputerTools(options: ComputerToolsOptions): Tool[] {
       ];
       for (let index = 0; index < elements.length; index += 1) {
         const element = elements[index]!;
+        const label = String(element.name || element.autoId || "(未命名)");
+        if (brief) {
+          // 精简视图：仅 #N 与名称两列，去掉坐标、禁用/值标记与 locator
+          lines.push(`#${index + 1} ${label}`);
+          continue;
+        }
         const rect = element.rect as
           | { x?: number; y?: number; w?: number; h?: number }
           | undefined;
@@ -1268,20 +1475,21 @@ export function createComputerTools(options: ComputerToolsOptions): Tool[] {
               : ""
           }`;
         lines.push(
-          `#${index + 1} [${String(element.role ?? "Unknown")}] ${String(element.name || element.autoId || "(未命名)")}${at}${flags}  id=${shortId(String(element.id ?? ""))}`,
+          `#${index + 1} [${String(element.role ?? "Unknown")}] ${label}${at}${flags}  id=${shortId(String(element.id ?? ""))}`,
         );
       }
+      const filterNote = `${only ? `，only=${only}` : ""}${grep ? `，grep=${grep}` : ""}`;
       if (elements.length === 0) {
         lines.push(
-          only
-            ? `(当前筛选 only=${only} 下没有匹配控件；可去掉筛选或翻页查看全部 ${allElements.length} 个节点)`
+          only || grep
+            ? `(当前筛选${filterNote} 下没有匹配控件；可去掉筛选或翻页查看全部 ${allElements.length} 个节点)`
             : "(没有暴露任何控件——应用可能是自绘界面，请改用 computer_screenshot + 坐标点击)",
         );
       }
-      if (total > elements.length || offset > 0 || only) {
+      if (total > elements.length || offset > 0 || only || grep) {
         const end = elements.length > 0 ? offset + elements.length : offset;
         lines.push(
-          `分页：显示第 ${total > 0 ? offset + 1 : 0}-${end} 个（共 ${total} 个控件${only ? `，only=${only}` : ""}）；继续翻页用 snapshot --offset ${end} 或传 offset/limit。`,
+          `分页：显示第 ${total > 0 ? offset + 1 : 0}-${end} 个（共 ${total} 个控件${filterNote}）；继续翻页用 snapshot --offset ${end} 或传 offset/limit。`,
         );
       }
       return ok(lines.join("\n"), {
@@ -1293,6 +1501,8 @@ export function createComputerTools(options: ComputerToolsOptions): Tool[] {
           total,
           offset,
           ...(only ? { only } : {}),
+          ...(brief ? { brief: true } : {}),
+          ...(grep ? { grep } : {}),
         },
       });
     },
@@ -1455,6 +1665,7 @@ export function createComputerTools(options: ComputerToolsOptions): Tool[] {
     description:
       "Click at a coordinate on the virtual screen, or click a snapshot element by target (#N from computer_snapshot, which uses the element's screen-rect center). " +
       "Parameters: coordinate ([x, y] virtual-screen pixels) OR target (#N from the latest computer_snapshot), action (click [default] | right_click | double_click). " +
+      "The result includes a change summary comparing foreground window title and focused control (with its text/value) before vs after the click. " +
       "Verify the result with computer_screenshot afterwards.",
     risk: "write",
     inputSchema: {
@@ -1502,16 +1713,24 @@ export function createComputerTools(options: ComputerToolsOptions): Tool[] {
       const targetNote = clickedTarget
         ? `（${clickedTarget.raw}${clickedTarget.name ? ` ${clickedTarget.name}` : ""}）`
         : "";
-      return ok(`已${verb}${targetNote} [${coordinate[0]}, ${coordinate[1]}]`, {
-        meta: {
-          coordinate,
-          action,
-          cursor: res.cursor ?? coordinate,
-          ...(clickedTarget
-            ? { target: clickedTarget.raw, ...(clickedTarget.locator ? { locator: clickedTarget.locator } : {}) }
-            : {}),
+      const change = changeSummaryFromResult(res);
+      return ok(
+        `已${verb}${targetNote} [${coordinate[0]}, ${coordinate[1]}]\n${change.text}`,
+        {
+          meta: {
+            coordinate,
+            action,
+            cursor: res.cursor ?? coordinate,
+            ...(clickedTarget
+              ? {
+                  target: clickedTarget.raw,
+                  ...(clickedTarget.locator ? { locator: clickedTarget.locator } : {}),
+                }
+              : {}),
+            change: change.meta,
+          },
         },
-      });
+      );
     },
   });
 
@@ -1519,7 +1738,8 @@ export function createComputerTools(options: ComputerToolsOptions): Tool[] {
     name: "computer_type",
     description:
       "Type arbitrary Unicode text (including Chinese) at the current focus using SendInput KEYEVENTF_UNICODE. " +
-      "Parameters: text (required string), send_enter (optional bool — press Enter after typing).",
+      "Parameters: text (required string), send_enter (optional bool — press Enter after typing). " +
+      "The result includes a change summary comparing foreground window title and focused control (with its text/value) before vs after typing.",
     risk: "write",
     inputSchema: {
       type: "object",
@@ -1546,8 +1766,9 @@ export function createComputerTools(options: ComputerToolsOptions): Tool[] {
         { signal: ctx.signal, inputSpeed: resolveInputSpeed() },
       );
       const chars = Number(res.chars ?? 0);
-      return ok(`已输入 ${chars} 个字符${sendEnter ? "并按下回车" : ""}`, {
-        meta: { chars, sendEnter },
+      const change = changeSummaryFromResult(res);
+      return ok(`已输入 ${chars} 个字符${sendEnter ? "并按下回车" : ""}\n${change.text}`, {
+        meta: { chars, sendEnter, change: change.meta },
       });
     },
   });
@@ -1556,7 +1777,8 @@ export function createComputerTools(options: ComputerToolsOptions): Tool[] {
     name: "computer_keypress",
     description:
       "Send a key chord such as [\"ctrl\",\"c\"] or [\"alt\",\"tab\"]. " +
-      "Key names: ctrl/control, shift, alt, super/win/cmd, enter, tab, esc, space, backspace, delete, home, end, pageup, pagedown, up/down/left/right, f1..f24, single letters/digits, or single punctuation chars.",
+      "Key names: ctrl/control, shift, alt, super/win/cmd, enter, tab, esc, space, backspace, delete, home, end, pageup, pagedown, up/down/left/right, f1..f24, single letters/digits, or single punctuation chars. " +
+      "The result includes a change summary comparing foreground window title and focused control (with its text/value) before vs after the keypress.",
     risk: "write",
     inputSchema: {
       type: "object",
@@ -1580,8 +1802,9 @@ export function createComputerTools(options: ComputerToolsOptions): Tool[] {
         { kind: "keypress", keys },
         { signal: ctx.signal, inputSpeed: resolveInputSpeed() },
       );
-      return ok(`已按下组合键：${keys.join("+")}`, {
-        meta: { keys: res.keys ?? keys.join("+") },
+      const change = changeSummaryFromResult(res);
+      return ok(`已按下组合键：${keys.join("+")}\n${change.text}`, {
+        meta: { keys: res.keys ?? keys.join("+"), change: change.meta },
       });
     },
   });
@@ -2018,11 +2241,6 @@ export function createComputerTools(options: ComputerToolsOptions): Tool[] {
         throw new InputError("action must be click, right_click or double_click");
       }
       const hit = await locateWithFastModel(target, ctx);
-      await executeComputerAction(
-        backend,
-        { kind: "click", coordinate: hit.coordinate, action2: action },
-        { signal: ctx.signal, inputSpeed: resolveInputSpeed() },
-      );
       const verb = action === "right_click" ? "右键点击" : action === "double_click" ? "双击" : "点击";
       const how =
         hit.source === "uia"
@@ -2030,9 +2248,15 @@ export function createComputerTools(options: ComputerToolsOptions): Tool[] {
           : hit.source === "local-ocr"
             ? "本地 OCR 定位并已"
             : "快模型定位并已";
+      const clickRes = await executeComputerAction(
+        backend,
+        { kind: "click", coordinate: hit.coordinate, action2: action },
+        { signal: ctx.signal, inputSpeed: resolveInputSpeed() },
+      );
+      const change = changeSummaryFromResult(clickRes);
       return ok(
-        `${how}${verb}「${target}」：[${hit.coordinate[0]}, ${hit.coordinate[1]}]（${hitLocationText(hit)}）`,
-        { meta: { ...hitMeta(hit), action } },
+        `${how}${verb}「${target}」：[${hit.coordinate[0]}, ${hit.coordinate[1]}]（${hitLocationText(hit)}）\n${change.text}`,
+        { meta: { ...hitMeta(hit), action, change: change.meta } },
       );
     },
   });
@@ -2050,7 +2274,8 @@ export function createComputerTools(options: ComputerToolsOptions): Tool[] {
       name,
       description:
         `${description} Parameters: target (element number #N from the latest computer_snapshot, or its raw element id)` +
-        `${extraRequired.length ? ", " + extraRequired.join(", ") : ""}, require_foreground (optional bool, default true — refuses when the target window is not the foreground window).`,
+        `${extraRequired.length ? ", " + extraRequired.join(", ") : ""}, require_foreground (optional bool, default true — refuses when the target window is not the foreground window). ` +
+        "Returns a change summary comparing foreground window title and focused control (with its text/value) before vs after the action.",
       risk: "write",
       inputSchema: {
         type: "object",
@@ -2087,8 +2312,9 @@ export function createComputerTools(options: ComputerToolsOptions): Tool[] {
         );
         const win = res.window as { handle?: number; title?: string } | undefined;
         const verb = kind === "invoke" ? "触发控件" : kind === "set_value" ? "设置控件值" : "聚焦控件";
-        return ok(`已${verb}（${rawTarget}）${win?.title ? `，窗口：${win.title}` : ""}`, {
-          meta: { action: kind, window: win ?? null, locator },
+        const change = changeSummaryFromResult(res);
+        return ok(`已${verb}（${rawTarget}）${win?.title ? `，窗口：${win.title}` : ""}\n${change.text}`, {
+          meta: { action: kind, window: win ?? null, locator, change: change.meta },
         });
       },
     });
@@ -2417,7 +2643,18 @@ export function createComputerTools(options: ComputerToolsOptions): Tool[] {
       // 控件树（如计算器约 125 个节点）可达 1.5 万字符，上限要留够，否则数字键盘会被截掉
       return `[${raw}]\n${body.length > 20000 ? `${body.slice(0, 20000)}\n…(已截断)` : body}`;
     }
-    const first = String(content || "ok").split("\n")[0] || "ok";
+    const text = String(content || "ok");
+    const first = text.split("\n")[0] || "ok";
+    const summary = text.split("\n").find((line) => line.startsWith("变化摘要："));
+    if (summary) {
+      const detail = text
+        .slice(text.indexOf(summary) + summary.length)
+        .split("\n")
+        .map((line) => line.trim())
+        .filter(Boolean)
+        .join("；");
+      return `[${raw}] ${first.slice(0, 80)}｜${summary}${detail ? ` ${detail.slice(0, 240)}` : ""}`;
+    }
     return `[${raw}] ${first.slice(0, 80)}`;
   };
 
@@ -2426,7 +2663,7 @@ export function createComputerTools(options: ComputerToolsOptions): Tool[] {
     description:
       "Execute up to 12 computer actions in one call to avoid extra model round trips. " +
       "Parameter: commands (array of 1..12 line-command strings, e.g. ['screenshot', 'click 412 88', 'type hello', 'press ctrl+c', 'done']). " +
-      "Commands: click/right_click/double_click x y | click/right_click/double_click #N, move x y, drag x1 y1 x2 y2, type 文本 | type #N 文本, press ctrl+c | press #N, focus #N, hold/release key, scroll x y down 3 (clicks 1..20, above 20 clamped to 20), screenshot | screenshot --no-context, snapshot [--depth N] [--nodes N] [--only buttons|inputs|text] [--offset N] [--limit N], windows, cursor, activate <hwnd>, close_window <hwnd>, move_window <hwnd> x y w h, wait 1000, doctor, stop. " +
+      "Commands: click/right_click/double_click x y | click/right_click/double_click #N, move x y, drag x1 y1 x2 y2, type 文本 | type #N 文本, press ctrl+c | press #N, focus #N, hold/release key, scroll x y down 3 (clicks 1..20, above 20 clamped to 20), screenshot | screenshot --no-context, snapshot [--depth N] [--nodes N] [--only buttons|inputs|text] [--offset N] [--limit N] [--brief] [--grep 关键词], windows, cursor, activate <hwnd>, close_window <hwnd>, move_window <hwnd> x y w h, wait 1000, doctor, stop. " +
       "Put click/type/press actions back-to-back; do NOT insert 'wait 1000' between them (each input already has a short human-like pause). " +
       "Add a single 'screenshot' only at the END of the batch to verify the result, not after every action. " +
       "The final screenshot is returned as a visual image in this tool result — do NOT re-capture it with bash screencapture and do NOT call image_view on it. " +
@@ -2434,7 +2671,7 @@ export function createComputerTools(options: ComputerToolsOptions): Tool[] {
       "For named controls (buttons, fields) prefer snapshot first, then click #N / press #N / type #N / focus #N which never needs pixel math. " +
       "In per-command execution the first failed command stops the batch and reports how many completed; no prefix is ever replayed. " +
       "Optional stop conditions: stop_on_text (stop when a control with this text/name appears), stop_on_window_change (stop when the foreground window changes), stop_on_error (default true). " +
-      "Each command runs through the same mode gate and approval checks.",
+      "Each command runs through the same mode gate and approval checks. Click/type/keypress/invoke/set_value/focus commands also report a before/after change summary (window title and focus control) in the batch output.",
     risk: "write",
     inputSchema: {
       type: "object",

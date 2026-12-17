@@ -3173,6 +3173,79 @@ def _atspi_main(payload):
             raise RuntimeError("控件已不存在（界面可能已变化，请重新 computer_snapshot）")
         return matches[want_nth], win_entry
 
+    if action == "state":
+        windows, _ = collect_windows()
+        fg = find_foreground(windows)
+        if not fg:
+            return {"ok": True, "state": {"window": None, "focus": None}}
+        focus_box = [None]
+        budget = [300]
+
+        def value_of(acc):
+            val = None
+            try:
+                if "Value" in (acc.get_interfaces() or []):
+                    raw = acc.queryValue().currentValue
+                    if isinstance(raw, float):
+                        raw = int(raw) if raw.is_integer() else round(raw, 2)
+                    if raw not in (None, ""):
+                        val = str(raw)[:160]
+            except Exception:
+                pass
+            if val is None:
+                try:
+                    if "Text" in (acc.get_interfaces() or []):
+                        raw = acc.queryText().getText(0, 160)
+                        if raw:
+                            val = str(raw)[:160]
+                except Exception:
+                    pass
+            return val
+
+        def find_focus(acc, depth):
+            if focus_box[0] is not None or budget[0] <= 0:
+                return
+            budget[0] -= 1
+            try:
+                st = acc.getState()
+                if state_has(st, "FOCUSED"):
+                    try:
+                        role = acc.getRoleName()
+                    except Exception:
+                        role = "Unknown"
+                    try:
+                        name = str(acc.name or "")
+                    except Exception:
+                        name = ""
+                    focus_box[0] = {"role": role, "name": name, "value": value_of(acc)}
+                    return
+            except Exception:
+                pass
+            if depth >= 8:
+                return
+            try:
+                count = acc.childCount
+            except Exception:
+                count = 0
+            for idx in range(count):
+                if focus_box[0] is not None or budget[0] <= 0:
+                    break
+                try:
+                    child = acc.getChildAtIndex(idx)
+                except Exception:
+                    continue
+                if child is not None:
+                    find_focus(child, depth + 1)
+
+        find_focus(fg["_acc"], 0)
+        return {
+            "ok": True,
+            "state": {
+                "window": {"handle": fg["handle"], "title": fg["title"]},
+                "focus": focus_box[0],
+            },
+        }
+
     if action == "ping":
         return {"ok": True, "apps": pyatspi.Registry.getDesktop(0).childCount}
 
@@ -3797,19 +3870,51 @@ def handle_observe(payload, sess):
     return call_atspi(sess, payload, timeout=timeout)
 
 
-def _dispatch_action(script, payload):
+def _capture_ui_state(sess):
+    try:
+        reply = call_atspi(sess, {"action": "state"}, timeout=8)
+        state = reply.get("state")
+        return state if isinstance(state, dict) else None
+    except Exception:
+        return None
+
+
+def _apply_action_state(sess, before, result):
+    try:
+        if not isinstance(result, dict) or not result.get("ok"):
+            return result
+        time.sleep(0.15)
+        after = _capture_ui_state(sess)
+        if before or after:
+            result = dict(result)
+            result["state"] = {"before": before, "after": after}
+    except Exception:
+        pass
+    return result
+
+
+def _dispatch_action(script, payload, capture_state=True):
     """单条动作分发，供 run 与 batch 共用。"""
     if script == "capture.ps1":
         sess = require_session()
         return capture_action(payload, sess)
     if script == "input.ps1":
         sess = require_session()
+        action = payload.get("action")
+        if capture_state and action in ("click", "type", "keypress"):
+            before = _capture_ui_state(sess)
+            result = input_action(payload, sess)
+            return _apply_action_state(sess, before, result)
         return input_action(payload, sess)
     if script == "observe.ps1":
         act = payload.get("action")
         if act == "probe":
             return probe(bool(payload.get("lightweight")))
         sess = require_session()
+        if capture_state and act == "act":
+            before = _capture_ui_state(sess)
+            result = handle_observe(payload, sess)
+            return _apply_action_state(sess, before, result)
         return handle_observe(payload, sess)
     raise RuntimeError("未知脚本：%s" % script)
 
@@ -3830,7 +3935,7 @@ def _batch_main(encoded):
                 payload = decode_payload(payload)
             if not isinstance(payload, dict):
                 payload = {}
-            results.append(_dispatch_action(str(item["script"]), payload))
+            results.append(_dispatch_action(str(item["script"]), payload, capture_state=False))
         except Exception as exc:
             results.append({"ok": False, "error": str(exc)})
     out({"ok": True, "batch": True, "results": results})
@@ -3900,23 +4005,10 @@ def main(argv):
                 return fail("run 需要脚本名和 payload")
             script = args[0]
             payload = decode_payload(args[1])
-            if script == "capture.ps1":
-                sess = require_session()
-                out(capture_action(payload, sess))
-                return 0
-            if script == "input.ps1":
-                sess = require_session()
-                out(input_action(payload, sess))
-                return 0
-            if script == "observe.ps1":
-                act = payload.get("action")
-                if act == "probe":
-                    out(probe(bool(payload.get("lightweight"))))
-                    return 0
-                sess = require_session()
-                out(handle_observe(payload, sess))
-                return 0
-            return fail("未知脚本：%s" % script)
+            if script not in ("capture.ps1", "input.ps1", "observe.ps1"):
+                return fail("未知脚本：%s" % script)
+            out(_dispatch_action(script, payload))
+            return 0
         return fail("未知子命令：%s" % cmd)
     except Exception as exc:
         return fail(str(exc))

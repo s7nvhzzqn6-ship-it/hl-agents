@@ -1456,6 +1456,194 @@ test("computer_snapshot 支持 only / offset / limit 分页", async () => {
   });
 });
 
+test("computer_snapshot 去重、[disabled] 标记、brief 与 grep 过滤", async () => {
+  const elements = [
+    {
+      id: "e1",
+      role: "Edit",
+      name: "查找内容",
+      autoId: "findEdit",
+      rect: { x: 10, y: 20, w: 100, h: 24 },
+      enabled: true,
+      value: null,
+    },
+    {
+      id: "e2",
+      role: "Edit",
+      name: "查找内容",
+      autoId: "findEdit",
+      rect: { x: 10, y: 20, w: 100, h: 24 },
+      enabled: true,
+      value: null,
+    },
+    {
+      id: "e3",
+      role: "Button",
+      name: "替换",
+      autoId: "replaceBtn",
+      rect: { x: 200, y: 20, w: 60, h: 24 },
+      enabled: false,
+      value: null,
+    },
+    {
+      id: "e4",
+      role: "Button",
+      name: "全部替换",
+      autoId: "replaceAllBtn",
+      rect: { x: 270, y: 20, w: 80, h: 24 },
+      enabled: true,
+      value: null,
+    },
+  ];
+  const fake = fakeBackend({
+    results: {
+      "observe.ps1:snapshot": () => ({
+        ok: true,
+        observation: {
+          window: { handle: 100, title: "替换", process: "notepad" },
+          capturedAt: "2026-01-01T00:00:00Z",
+          truncated: false,
+        },
+        elements,
+      }),
+    },
+  });
+  await withWorkspace(async (workspace) => {
+    const { byName } = buildTools({}, { fake });
+    const full = await runTool(byName.computer_snapshot!, {}, workspace);
+    assert.equal(full.ok, true);
+    const fullText = String(full.content);
+    assert.equal((fullText.match(/\[Edit\] 查找内容/g) ?? []).length, 1);
+    assert.match(fullText, /\[Button\] 替换 @200,20 60x24 \[disabled\]/);
+    assert.match(fullText, /#3 \[Button\] 全部替换/);
+    const meta = full.meta as { total: number };
+    assert.equal(meta.total, 3);
+
+    const brief = await runTool(byName.computer_snapshot!, { brief: true }, workspace);
+    assert.equal(brief.ok, true);
+    const briefText = String(brief.content);
+    assert.match(briefText, /#1 查找内容/);
+    assert.match(briefText, /#3 全部替换/);
+    assert.equal(/@10,20/.test(briefText), false);
+    assert.equal(/id=/.test(briefText), false);
+    assert.equal(/\[Edit\]/.test(briefText), false);
+    assert.equal(/\[disabled\]/.test(briefText), false);
+    assert.equal((brief.meta as { brief?: boolean }).brief, true);
+
+    const grep = await runTool(
+      byName.computer_snapshot!,
+      { only: "buttons", grep: "替换" },
+      workspace,
+    );
+    assert.equal(grep.ok, true);
+    const grepText = String(grep.content);
+    assert.match(grepText, /\[Button\] 替换 @200,20 60x24 \[disabled\]/);
+    assert.match(grepText, /\[Button\] 全部替换 @270,20 80x24/);
+    assert.equal(/查找内容/.test(grepText), false);
+    assert.match(grepText, /共 2 个控件，only=buttons，grep=替换/);
+    assert.equal((grep.meta as { grep?: string }).grep, "替换");
+
+    const grepRole = await runTool(byName.computer_snapshot!, { grep: "EDIT" }, workspace);
+    assert.equal(grepRole.ok, true);
+    assert.match(String(grepRole.content), /查找内容/);
+    assert.equal(/全部替换/.test(String(grepRole.content)), false);
+
+    const none = await runTool(byName.computer_snapshot!, { grep: "不存在" }, workspace);
+    assert.equal(none.ok, true);
+    assert.match(String(none.content), /没有匹配控件/);
+  });
+  assert.deepEqual(parseComputerActionLine('snapshot --only inputs --brief --grep "查找 内容"'), {
+    name: "computer_snapshot",
+    input: { only: "inputs", brief: true, grep: "查找 内容" },
+  });
+});
+
+test("动作工具返回操作前后变化摘要（标题与焦点控件）", async () => {
+  const fake = fakeBackend({
+    results: {
+      "observe.ps1:snapshot": () => ({
+        ok: true,
+        observation: {
+          window: { handle: 100, title: "Notepad", process: "notepad" },
+          capturedAt: "2026-01-01T00:00:00Z",
+          truncated: false,
+        },
+        elements: [
+          {
+            id: "hwnd=100|role=Edit|name=查找内容|nth=0|auto=",
+            role: "Edit",
+            name: "查找内容",
+            autoId: "",
+            rect: { x: 10, y: 20, w: 100, h: 24 },
+            enabled: true,
+            value: null,
+          },
+        ],
+      }),
+      "input.ps1:click": () => ({
+        ok: true,
+        cursor: [60, 32],
+        state: {
+          before: {
+            window: { handle: 100, title: "Notepad" },
+            focus: { role: "Edit", name: "查找内容", value: "abc" },
+          },
+          after: {
+            window: { handle: 200, title: "替换" },
+            focus: { role: "Edit", name: "替换为", value: "xyz" },
+          },
+        },
+      }),
+      "observe.ps1:act": () => ({
+        ok: true,
+        action: "invoke",
+        window: { handle: 100, title: "Notepad" },
+        state: {
+          before: { window: { handle: 100, title: "Notepad" }, focus: null },
+          after: { window: { handle: 100, title: "Notepad" }, focus: null },
+        },
+      }),
+    },
+  });
+  await withWorkspace(async (workspace) => {
+    const { byName } = buildTools({}, { fake });
+    const ctx = context(workspace);
+    const snap = await byName.computer_snapshot!.run({}, ctx);
+    assert.equal(snap.ok, true);
+    assert.match(String(snap.content), /#1 \[Edit\] 查找内容/);
+
+    const click = await byName.computer_click!.run({ target: "#1" }, ctx);
+    assert.equal(click.ok, true);
+    const clickText = String(click.content);
+    assert.match(clickText, /已点击（#1 查找内容）/);
+    assert.match(clickText, /变化摘要：/);
+    assert.match(clickText, /标题：已变化：「Notepad」 → 「替换」/);
+    assert.match(
+      clickText,
+      /焦点控件：已变化（\[Edit\] 查找内容 文本\/值=abc → \[Edit\] 替换为 文本\/值=xyz）/,
+    );
+    const clickChange = (click.meta as { change?: Record<string, unknown> }).change;
+    assert.equal((clickChange?.title as { changed?: boolean })?.changed, true);
+    assert.equal((clickChange?.focus as { changed?: boolean })?.changed, true);
+
+    const invoke = await byName.computer_invoke!.run({ target: "#1" }, ctx);
+    assert.equal(invoke.ok, true);
+    assert.match(String(invoke.content), /标题：未变化（Notepad）/);
+    assert.match(String(invoke.content), /焦点控件：未变化（（无焦点控件））/);
+
+    // 批量逐条摘要也保留变化摘要
+    const batch = await byName.computer_batch!.run({ commands: ["click #1"] }, ctx);
+    assert.equal(batch.ok, true);
+    assert.match(String(batch.content), /\[click #1\].*变化摘要：.*标题：已变化/);
+
+    // 后端未返回前后状态时明确标注未检测到，不误报变化
+    const typed = await byName.computer_type!.run({ text: "hi" }, ctx);
+    assert.equal(typed.ok, true);
+    assert.match(String(typed.content), /变化摘要：/);
+    assert.match(String(typed.content), /未检测到/);
+  });
+});
+
 test("computer_scroll 超过 20 格自动截断到 20", async () => {
   await withWorkspace(async (workspace) => {
     const { byName, fake } = buildTools();

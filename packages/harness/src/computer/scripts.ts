@@ -919,6 +919,48 @@ function Get-ControlRole($el) {
   try { return ($el.Current.ControlType.ProgrammaticName -replace '^ControlType\.', '') } catch { return 'Unknown' }
 }
 
+function Get-FocusedValue($el) {
+  $val = $null
+  try {
+    $vp = $el.GetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern)
+    if ($vp -ne $null) { $val = [string]$vp.Current.Value }
+  } catch { }
+  if ($null -eq $val) {
+    try {
+      $tp = $el.GetCurrentPattern([System.Windows.Automation.TextPattern]::Pattern)
+      if ($tp -ne $null) { $val = [string]$tp.DocumentRange.GetText(160) }
+    } catch { }
+  }
+  return $val
+}
+
+function Get-UiState {
+  $state = @{ window = $null; focus = $null }
+  try {
+    $fg = Get-ForegroundInfo
+    $state.window = @{ handle = [int64]$fg.handle; title = [string]$fg.title }
+  } catch { }
+  try {
+    Require-Uia
+    $fe = [System.Windows.Automation.AutomationElement]::FocusedElement
+    if ($fe -ne $null) {
+      $role = Get-ControlRole $fe
+      $name = ''
+      try { $name = [string]$fe.Current.Name } catch { }
+      $state.focus = @{ role = $role; name = $name; value = (Get-FocusedValue $fe) }
+    }
+  } catch { }
+  return $state
+}
+
+function Add-UiState($body, $before) {
+  try {
+    Start-Sleep -Milliseconds 120
+    $body.state = @{ before = $before; after = (Get-UiState) }
+  } catch { }
+  return $body
+}
+
 function New-UiaNode($el) {
   $role = Get-ControlRole $el
   $name = ''
@@ -1154,8 +1196,9 @@ while ($true) {
       'click' {
         $x = [int]$cfg.coordinate[0]; $y = [int]$cfg.coordinate[1]
         $a = [string]$cfg.action2; if ([string]::IsNullOrWhiteSpace($a)) { $a = 'click' }
+        $before = Get-UiState
         [CUI]::Click($human, $x, $y, $a, $speed)
-        $resp = @{ ok = $true; cursor = @($x, $y); action = $a }
+        $resp = Add-UiState @{ ok = $true; cursor = @($x, $y); action = $a } $before
       }
       'drag' {
         $sx = [int]$cfg.from[0]; $sy = [int]$cfg.from[1]
@@ -1177,8 +1220,9 @@ while ($true) {
       'type' {
         $text = [string]$cfg.text
         $interval = [int]$cfg.typingIntervalMs; if ($interval -lt 0) { $interval = 0 }
+        $before = Get-UiState
         $count = [CUI]::Type($human, $text, $interval, [bool]$cfg.sendEnter, $speed)
-        $resp = @{ ok = $true; chars = $count; sendEnter = [bool]$cfg.sendEnter; cursor = (Get-CursorJson) }
+        $resp = Add-UiState @{ ok = $true; chars = $count; sendEnter = [bool]$cfg.sendEnter; cursor = (Get-CursorJson) } $before
       }
       'keypress' {
         $keys = @($cfg.keys)
@@ -1187,6 +1231,7 @@ while ($true) {
         foreach ($k in $keys) { $r = Resolve-Key $k; if ($null -eq $r) { Fail("unknown key: $k") }; $down += ,$r }
         $allVk = $true
         foreach ($r in $down) { if (-not $r.ContainsKey('vk')) { $allVk = $false } }
+        $before = Get-UiState
         if ($allVk) {
           $vks = @(); foreach ($r in $down) { $vks += [UInt16]$r.vk }
           [CUI]::KeyCombo($human, [UInt16[]]$vks, $speed)
@@ -1196,7 +1241,7 @@ while ($true) {
           $up = @($down); [array]::Reverse($up)
           foreach ($r in $up) { if ($r.ContainsKey('vk')) { [CUW]::KeyUp($r.vk) } else { [CUW]::CharUp($r.ch) } }
         }
-        $resp = @{ ok = $true; keys = ($keys -join '+'); cursor = (Get-CursorJson) }
+        $resp = Add-UiState @{ ok = $true; keys = ($keys -join '+'); cursor = (Get-CursorJson) } $before
       }
       'mousedown' {
         $x = [int]$cfg.coordinate[0]; $y = [int]$cfg.coordinate[1]
@@ -1289,28 +1334,32 @@ while ($true) {
           $winHandle = [int64]$locatorMap['hwnd']
           if ($cfg.requireForeground -eq $true -and $fg.handle -ne $winHandle) {
             $resp = @{ ok = $false; error = ('stale observation: foreground is hwnd=' + $fg.handle + ' but the target belongs to hwnd=' + $winHandle) }
-          } elseif ($kind -eq 'invoke') {
-            $ip = $targetEl.GetCurrentPattern([System.Windows.Automation.InvokePattern]::Pattern)
-            $ip.Invoke()
-            $resp = @{ ok = $true; action = 'invoke'; window = @{ handle = $winHandle; title = $hit.window.Current.Name } }
-          } elseif ($kind -eq 'focus') {
-            $targetEl.SetFocus()
-            $resp = @{ ok = $true; action = 'focus'; window = @{ handle = $winHandle; title = $hit.window.Current.Name } }
-          } elseif ($kind -eq 'set_value') {
-            $v = [string]$cfg.value
-            $vp = $targetEl.GetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern)
-            if ($vp.Current.IsReadOnly) {
-              $resp = @{ ok = $false; error = 'target value is read-only' }
-            } else {
-              $vp.SetValue($v)
-              $resp = @{ ok = $true; action = 'set_value'; value = $v; window = @{ handle = $winHandle; title = $hit.window.Current.Name } }
-            }
-          } elseif ($kind -eq 'select') {
-            $sp = $targetEl.GetCurrentPattern([System.Windows.Automation.SelectionItemPattern]::Pattern)
-            $sp.Select()
-            $resp = @{ ok = $true; action = 'select'; window = @{ handle = $winHandle; title = $hit.window.Current.Name } }
           } else {
-            $resp = @{ ok = $false; error = ('unknown act kind: ' + $kind) }
+            $before = Get-UiState
+            if ($kind -eq 'invoke') {
+              $ip = $targetEl.GetCurrentPattern([System.Windows.Automation.InvokePattern]::Pattern)
+              $ip.Invoke()
+              $resp = @{ ok = $true; action = 'invoke'; window = @{ handle = $winHandle; title = $hit.window.Current.Name } }
+            } elseif ($kind -eq 'focus') {
+              $targetEl.SetFocus()
+              $resp = @{ ok = $true; action = 'focus'; window = @{ handle = $winHandle; title = $hit.window.Current.Name } }
+            } elseif ($kind -eq 'set_value') {
+              $v = [string]$cfg.value
+              $vp = $targetEl.GetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern)
+              if ($vp.Current.IsReadOnly) {
+                $resp = @{ ok = $false; error = 'target value is read-only' }
+              } else {
+                $vp.SetValue($v)
+                $resp = @{ ok = $true; action = 'set_value'; value = $v; window = @{ handle = $winHandle; title = $hit.window.Current.Name } }
+              }
+            } elseif ($kind -eq 'select') {
+              $sp = $targetEl.GetCurrentPattern([System.Windows.Automation.SelectionItemPattern]::Pattern)
+              $sp.Select()
+              $resp = @{ ok = $true; action = 'select'; window = @{ handle = $winHandle; title = $hit.window.Current.Name } }
+            } else {
+              $resp = @{ ok = $false; error = ('unknown act kind: ' + $kind) }
+            }
+            if ($resp -ne $null -and $resp.ok) { $resp = Add-UiState $resp $before }
           }
         }
       }
@@ -1437,6 +1486,48 @@ public static class CuWin {
 
 function Get-Role($el) {
   try { return ($el.Current.ControlType.ProgrammaticName -replace '^ControlType\.', '') } catch { return 'Unknown' }
+}
+
+function Get-FocusedValue($el) {
+  $val = $null
+  try {
+    $vp = $el.GetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern)
+    if ($vp -ne $null) { $val = [string]$vp.Current.Value }
+  } catch { }
+  if ($null -eq $val) {
+    try {
+      $tp = $el.GetCurrentPattern([System.Windows.Automation.TextPattern]::Pattern)
+      if ($tp -ne $null) { $val = [string]$tp.DocumentRange.GetText(160) }
+    } catch { }
+  }
+  return $val
+}
+
+function Get-UiState {
+  $state = @{ window = $null; focus = $null }
+  try {
+    $fg = Get-ForegroundInfo
+    $state.window = @{ handle = [int64]$fg.handle; title = [string]$fg.title }
+  } catch { }
+  try {
+    Require-Uia
+    $fe = [System.Windows.Automation.AutomationElement]::FocusedElement
+    if ($fe -ne $null) {
+      $role = Get-Role $fe
+      $name = ''
+      try { $name = [string]$fe.Current.Name } catch { }
+      $state.focus = @{ role = $role; name = $name; value = (Get-FocusedValue $fe) }
+    }
+  } catch { }
+  return $state
+}
+
+function Add-UiState($body, $before) {
+  try {
+    Start-Sleep -Milliseconds 120
+    $body.state = @{ before = $before; after = (Get-UiState) }
+  } catch { }
+  return $body
 }
 
 function Get-Rect($el) {
@@ -1725,16 +1816,17 @@ try {
         Out @{ ok = $false; error = ('stale observation: foreground is hwnd=' + $fg.handle + ' but the target belongs to hwnd=' + $winHandle) }
         exit 0
       }
+      $before = Get-UiState
       switch ($kind) {
         'invoke' {
           $ip = $el.GetCurrentPattern([System.Windows.Automation.InvokePattern]::Pattern)
           $ip.Invoke()
-          Out @{ ok = $true; action = 'invoke'; window = @{ handle = $winHandle; title = $hit.window.Current.Name } }
+          Out (Add-UiState @{ ok = $true; action = 'invoke'; window = @{ handle = $winHandle; title = $hit.window.Current.Name } } $before)
           exit 0
         }
         'focus' {
           $el.SetFocus()
-          Out @{ ok = $true; action = 'focus'; window = @{ handle = $winHandle; title = $hit.window.Current.Name } }
+          Out (Add-UiState @{ ok = $true; action = 'focus'; window = @{ handle = $winHandle; title = $hit.window.Current.Name } } $before)
           exit 0
         }
         'set_value' {
@@ -1742,13 +1834,13 @@ try {
           $vp = $el.GetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern)
           if ($vp.Current.IsReadOnly) { Out @{ ok = $false; error = 'target value is read-only' }; exit 0 }
           $vp.SetValue($v)
-          Out @{ ok = $true; action = 'set_value'; value = $v; window = @{ handle = $winHandle; title = $hit.window.Current.Name } }
+          Out (Add-UiState @{ ok = $true; action = 'set_value'; value = $v; window = @{ handle = $winHandle; title = $hit.window.Current.Name } } $before)
           exit 0
         }
         'select' {
           $sp = $el.GetCurrentPattern([System.Windows.Automation.SelectionItemPattern]::Pattern)
           $sp.Select()
-          Out @{ ok = $true; action = 'select'; window = @{ handle = $winHandle; title = $hit.window.Current.Name } }
+          Out (Add-UiState @{ ok = $true; action = 'select'; window = @{ handle = $winHandle; title = $hit.window.Current.Name } } $before)
           exit 0
         }
         default { Out @{ ok = $false; error = ('unknown act kind: ' + $kind) }; exit 0 }
