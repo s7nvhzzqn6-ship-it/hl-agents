@@ -1854,6 +1854,12 @@ test("危险上下文评估区分凭证、敏感操作与普通文本", () => {
   assert.equal(assessDanger("computer_type", { text: "请输入支付密码 1234" }).level, "critical");
   assert.equal(assessDanger("computer_type", { text: "发送消息给张三" }).level, "sensitive");
   assert.equal(assessDanger("computer_keypress", { keys: ["ctrl", "enter"] }).level, "sensitive");
+  // 物理按键名不参与文本危险上下文匹配（绘图软件按 delete 清空画布不应被拦截）
+  assert.equal(assessDanger("computer_keypress", { keys: ["delete"] }).level, "none");
+  assert.equal(assessDanger("computer_keypress", { keys: ["ctrl", "a"] }).level, "none");
+  assert.equal(assessDanger("computer_keypress", { keys: ["ctrl", "delete"] }).level, "none");
+  assert.equal(assessDanger("computer_hold", { key: "delete" }).level, "none");
+  assert.equal(assessDanger("computer_keypress", { keys: ["control", "enter"] }).level, "sensitive");
 });
 
 test("危险动作需显式批准，重复拒绝两次后停止重试", async () => {
@@ -1866,9 +1872,13 @@ test("危险动作需显式批准，重复拒绝两次后停止重试", async ()
     assert.equal(first.error?.code, "COMPUTER_DANGER_APPROVAL_REQUIRED");
     const key = assessDanger("computer_type", input).key;
     assert.match(String(first.content), new RegExp(key));
+    assert.match(String(first.content), /当前为自动模式/);
     approveDangerKey(key);
     const approved = await runTool(byName.computer_type!, input, workspace);
     assert.equal(approved.ok, true);
+
+    const deleteKey = await runTool(byName.computer_keypress!, { keys: ["delete"] }, workspace);
+    assert.equal(deleteKey.ok, true);
 
     const blockedInput = { text: "删除测试文件 " + Math.random().toString(36).slice(2) };
     for (let i = 0; i < 2; i += 1) {
@@ -2282,6 +2292,7 @@ test("snapshot 过滤 System.* 属性格、越界分页并保留编号表", asyn
 
     const empty = await byName.computer_snapshot!.run({ grep: "不存在" }, ctx);
     assert.match(String(empty.content), /保留上一次的编号表 #1\.\.#1/);
+    assert.doesNotMatch(String(empty.content), /分页：/);
     assert.equal((empty.meta as { refs_preserved?: boolean }).refs_preserved, true);
 
     const batch = await byName.computer_batch!.run(

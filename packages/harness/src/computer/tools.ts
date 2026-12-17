@@ -208,15 +208,26 @@ export function assessDanger(toolName: string, input: Record<string, unknown>): 
     .slice(0, 12);
   const none: DangerAssessment = { level: "none", reasons: [], key };
   const pieces: string[] = [];
-  for (const field of ["text", "value", "target", "keys", "key"]) {
+  // 只检查承载自然语言语义的字段；keys / key 是物理按键名（如 delete、enter），不是文本
+  for (const field of ["text", "value", "target"]) {
     const value = input[field];
     if (typeof value === "string") pieces.push(value);
-    else if (Array.isArray(value)) pieces.push(value.map(String).join("+"));
+    else if (Array.isArray(value)) pieces.push(value.map(String).join(" "));
   }
   const text = pieces.join(" ").slice(0, 4000);
-  // 组合键里 Ctrl+Enter / Cmd+Enter 等同于提交
-  const keys = Array.isArray(input.keys) ? input.keys.map(String).join("+").toLowerCase() : "";
-  if (keys.includes("enter") && (keys.includes("ctrl") || keys.includes("cmd") || keys.includes("command"))) {
+  // 组合键里 Ctrl+Enter / Cmd+Enter 等同于提交（按键名不参与文本正则，这里单独判断）
+  const rawKeys = Array.isArray(input.keys)
+    ? input.keys.map(String)
+    : typeof input.keys === "string"
+      ? [input.keys]
+      : [];
+  const normalizedKeys = rawKeys.map((key) => key.toLowerCase());
+  const keys = normalizedKeys.join("+");
+  const submitModifier = normalizedKeys.some((key) =>
+    ["ctrl", "control", "cmd", "command"].includes(key),
+  );
+  const enterKey = normalizedKeys.some((key) => key === "enter" || key === "return");
+  if (enterKey && submitModifier) {
     return { level: "sensitive", reasons: ["提交快捷键 " + keys], key };
   }
   if (!text) return none;
@@ -1087,7 +1098,7 @@ export function createComputerTools(options: ComputerToolsOptions): Tool[] {
               if (denied >= 2) {
                 throw new ComputerError(
                   "COMPUTER_DANGER_BLOCKED",
-                  `同一危险动作已被拒绝两次，停止重试：${assessment.reasons.join("；")}；需用户输入 /computer 或重启会话`,
+                  `同一危险动作已被拒绝两次，停止重试：${assessment.reasons.join("；")}；如确需执行，请用户切换到手动模式并在对话框输入 /computer 批准当前 Bot 后重试，或改用撤销（Ctrl+Z）等普通操作。`,
                 );
               }
               const approved = options.isDangerApproved
@@ -1100,9 +1111,13 @@ export function createComputerTools(options: ComputerToolsOptions): Tool[] {
                 : cfg.mode === "manual" && options.isApproved();
               if (!approved) {
                 dangerDenials.set(assessment.key, denied + 1);
+                const approvalHint =
+                  cfg.mode === "auto"
+                    ? "当前为自动模式，危险上下文不会自动放行：如确需执行，请用户切换到手动模式并在对话框输入 /computer 批准当前 Bot 后重试（同一动作最多重试一次）；若只是误触，可改用撤销（Ctrl+Z）等普通按键或操作（普通按键本身不会触发此校验）。"
+                    : "请用户在手动批准模式下于对话框输入 /computer 批准当前 Bot 后重试（同一动作最多重试一次）。";
                 throw new ComputerError(
                   "COMPUTER_DANGER_APPROVAL_REQUIRED",
-                  `${assessment.level === "critical" ? "高危" : "敏感"}动作需显式批准：${assessment.reasons.join("；")}。批准键 ${assessment.key}；请切换到手动模式输入 /computer 批准后重试（同一动作最多重试一次）。`,
+                  `${assessment.level === "critical" ? "高危" : "敏感"}动作需显式批准：${assessment.reasons.join("；")}。批准键 ${assessment.key}；${approvalHint}`,
                 );
               }
             }
@@ -1664,10 +1679,10 @@ export function createComputerTools(options: ComputerToolsOptions): Tool[] {
       if (refsPreserved) {
         lines.push(`本次无有效编号，保留上一次的编号表 #1..#${snapshotRefs.length}。`);
       }
-      if (!offsetOutOfRange && (total > elements.length || offset > 0 || only || grep)) {
-        const end = elements.length > 0 ? offset + elements.length : offset;
+      if (!offsetOutOfRange && elements.length > 0 && (total > elements.length || offset > 0 || only || grep)) {
+        const end = offset + elements.length;
         lines.push(
-          `分页：显示第 ${total > 0 ? offset + 1 : 0}-${end} 个（共 ${total} 个控件${filterNote}）；继续翻页用 snapshot --offset ${end} 或传 offset/limit。`,
+          `分页：显示第 ${offset + 1}-${end} 个（共 ${total} 个控件${filterNote}）；继续翻页用 snapshot --offset ${end} 或传 offset/limit。`,
         );
       }
       return ok(lines.join("\n"), {
