@@ -691,6 +691,7 @@ public class CUW {
   [DllImport("user32.dll")] public static extern bool BringWindowToTop(IntPtr h);
   [DllImport("user32.dll")] public static extern IntPtr GetWindow(IntPtr h, uint cmd);
   [DllImport("user32.dll")] public static extern bool IsWindowVisible(IntPtr h);
+  [DllImport("user32.dll")] public static extern bool IsIconic(IntPtr h);
   [DllImport("user32.dll")] public static extern void SwitchToThisWindow(IntPtr h, bool altTab);
   [DllImport("user32.dll")] public static extern bool SetWindowPos(IntPtr h, IntPtr after, int x, int y, int cx, int cy, uint flags);
   [DllImport("user32.dll")] public static extern bool ShowWindow(IntPtr h, int cmd);
@@ -859,17 +860,24 @@ function Get-WindowList {
   for ($i = 0; $i -lt $kids.Count; $i++) {
     $e = $kids.Item($i)
     try {
-      if ($e.Current.IsOffscreen) { continue }
       $handle = [int64]$e.Current.NativeWindowHandle
       if ($handle -eq 0) { continue }
       if (-not [CUW]::IsWindowVisible([IntPtr]$handle)) { continue }
+      $minimized = $false
+      try { $minimized = [CUW]::IsIconic([IntPtr]$handle) } catch { }
       $rect = Get-WindowElementRect $e
-      if ($null -eq $rect) { continue }
-      if ([int]$rect.w -le 0 -or [int]$rect.h -le 0) { continue }
-      if ($screen -ne $null) {
-        $rx = [int]$rect.x; $ry = [int]$rect.y; $rw = [int]$rect.w; $rh = [int]$rect.h
-        $sx = [int]$screen.x; $sy = [int]$screen.y; $sw = [int]$screen.w; $sh = [int]$screen.h
-        if (($rx + $rw) -le $sx -or $rx -ge ($sx + $sw) -or ($ry + $rh) -le $sy -or $ry -ge ($sy + $sh)) { continue }
+      if ($minimized) {
+        # 最小化窗口的 UIA 矩形常为屏幕外坐标或零尺寸，仅保留合理矩形；仍列出并标记 [已最小化]
+        if ($null -ne $rect -and ([int]$rect.w -le 0 -or [int]$rect.h -le 0 -or [int]$rect.x -lt -20000 -or [int]$rect.y -lt -20000)) { $rect = $null }
+      } else {
+        if ($e.Current.IsOffscreen) { continue }
+        if ($null -eq $rect) { continue }
+        if ([int]$rect.w -le 0 -or [int]$rect.h -le 0) { continue }
+        if ($screen -ne $null) {
+          $rx = [int]$rect.x; $ry = [int]$rect.y; $rw = [int]$rect.w; $rh = [int]$rect.h
+          $sx = [int]$screen.x; $sy = [int]$screen.y; $sw = [int]$screen.w; $sh = [int]$screen.h
+          if (($rx + $rw) -le $sx -or $rx -ge ($sx + $sw) -or ($ry + $rh) -le $sy -or $ry -ge ($sy + $sh)) { continue }
+        }
       }
       $procId = [int]$e.Current.ProcessId
       $proc = $null
@@ -884,6 +892,7 @@ function Get-WindowList {
         process = $proc.ProcessName
         rect = $rect
         focused = $e.Current.HasKeyboardFocus
+        minimized = $minimized
         startedAt = $startedAt
       }
     } catch { }
@@ -1479,6 +1488,7 @@ public static class CuWin {
   [DllImport("user32.dll")] public static extern bool PostMessage(IntPtr h, uint msg, IntPtr w, IntPtr l);
   [DllImport("user32.dll")] public static extern bool IsWindow(IntPtr h);
   [DllImport("user32.dll")] public static extern bool IsWindowVisible(IntPtr h);
+  [DllImport("user32.dll")] public static extern bool IsIconic(IntPtr h);
 }
 '@
   if (-not ('CuWin' -as [type])) { Add-Type -TypeDefinition $sig | Out-Null }
@@ -1588,17 +1598,24 @@ function Get-WindowList {
   for ($i = 0; $i -lt $kids.Count; $i++) {
     $e = $kids.Item($i)
     try {
-      if ($e.Current.IsOffscreen) { continue }
       $handle = [int64]$e.Current.NativeWindowHandle
       if ($handle -eq 0) { continue }
       if (-not [CuWin]::IsWindowVisible([IntPtr]$handle)) { continue }
+      $minimized = $false
+      try { $minimized = [CuWin]::IsIconic([IntPtr]$handle) } catch { }
       $rect = Get-Rect $e
-      if ($null -eq $rect) { continue }
-      if ([int]$rect.w -le 0 -or [int]$rect.h -le 0) { continue }
-      if ($screen -ne $null) {
-        $rx = [int]$rect.x; $ry = [int]$rect.y; $rw = [int]$rect.w; $rh = [int]$rect.h
-        $sx = [int]$screen.x; $sy = [int]$screen.y; $sw = [int]$screen.w; $sh = [int]$screen.h
-        if (($rx + $rw) -le $sx -or $rx -ge ($sx + $sw) -or ($ry + $rh) -le $sy -or $ry -ge ($sy + $sh)) { continue }
+      if ($minimized) {
+        # 最小化窗口的 UIA 矩形常为屏幕外坐标或零尺寸，仅保留合理矩形；仍列出并标记 [已最小化]
+        if ($null -ne $rect -and ([int]$rect.w -le 0 -or [int]$rect.h -le 0 -or [int]$rect.x -lt -20000 -or [int]$rect.y -lt -20000)) { $rect = $null }
+      } else {
+        if ($e.Current.IsOffscreen) { continue }
+        if ($null -eq $rect) { continue }
+        if ([int]$rect.w -le 0 -or [int]$rect.h -le 0) { continue }
+        if ($screen -ne $null) {
+          $rx = [int]$rect.x; $ry = [int]$rect.y; $rw = [int]$rect.w; $rh = [int]$rect.h
+          $sx = [int]$screen.x; $sy = [int]$screen.y; $sw = [int]$screen.w; $sh = [int]$screen.h
+          if (($rx + $rw) -le $sx -or $rx -ge ($sx + $sw) -or ($ry + $rh) -le $sy -or $ry -ge ($sy + $sh)) { continue }
+        }
       }
       $procId = [int]$e.Current.ProcessId
       $proc = $null
@@ -1613,6 +1630,7 @@ function Get-WindowList {
         process = $proc.ProcessName
         rect = $rect
         focused = $e.Current.HasKeyboardFocus
+        minimized = $minimized
         startedAt = $startedAt
       }
     } catch { }

@@ -254,9 +254,18 @@ interface UiStateSummary {
   focus?: UiFocusInfo | null;
 }
 
+const SUMMARY_VALUE_FULL_LIMIT = 120;
+
 function truncateForSummary(value: string, max = 80): string {
   const flat = value.replace(/[\r\n]+/g, " ").trim();
   return flat.length > max ? `${flat.slice(0, max)}…` : flat;
+}
+
+/** 长文本只保留首尾片段，避免把整篇文档贴进上下文 */
+function excerptHeadTail(value: string, head = 60, tail = 30): string {
+  const flat = value.replace(/[\r\n]+/g, " ").trim();
+  if (flat.length <= head + tail + 1) return flat;
+  return `${flat.slice(0, head)}…${flat.slice(-tail)}`;
 }
 
 function asUiFocusInfo(raw: unknown): UiFocusInfo | null | undefined {
@@ -295,15 +304,53 @@ function asUiStateSummary(raw: unknown): UiStateSummary | undefined {
   return result;
 }
 
-function formatUiFocus(focus: UiFocusInfo | null | undefined): string {
+function formatUiFocusLabel(focus: UiFocusInfo | null | undefined): string {
   if (!focus) return "（无焦点控件）";
   const role = focus.role ? `[${focus.role}] ` : "";
   const name = focus.name || "(未命名)";
-  const value =
-    focus.value !== null && focus.value !== undefined && focus.value !== ""
-      ? ` 文本/值=${truncateForSummary(String(focus.value))}`
-      : "";
-  return `${role}${name}${value}`;
+  return `${role}${name}`;
+}
+
+function formatUiFocus(focus: UiFocusInfo | null | undefined): string {
+  if (!focus) return "（无焦点控件）";
+  const rawValue = focus.value === null || focus.value === undefined ? "" : String(focus.value);
+  const flatValue = rawValue.replace(/[\r\n]+/g, " ").trim();
+  let value = "";
+  if (flatValue) {
+    value =
+      flatValue.length > SUMMARY_VALUE_FULL_LIMIT
+        ? ` 文本/值=${excerptHeadTail(flatValue)}（共 ${flatValue.length} 字符）`
+        : ` 文本/值=${flatValue}`;
+  }
+  return `${formatUiFocusLabel(focus)}${value}`;
+}
+
+/** 超长焦点文本的变化用首尾片段 / 追加片段概括，避免每步回传整篇文档 */
+function formatLongValueChange(
+  before: string | null | undefined,
+  after: string | null | undefined,
+): string | null {
+  const normB = String(before ?? "").replace(/[\r\n]+/g, " ").trim();
+  const normA = String(after ?? "").replace(/[\r\n]+/g, " ").trim();
+  if (normB.length <= SUMMARY_VALUE_FULL_LIMIT && normA.length <= SUMMARY_VALUE_FULL_LIMIT) {
+    return null;
+  }
+  if (!normB) {
+    if (!normA) return null;
+    return `文本 已写入「${excerptHeadTail(normA)}」（共 ${normA.length} 字符）`;
+  }
+  if (!normA) {
+    return `文本 已清空（原共 ${normB.length} 字符）`;
+  }
+  if (normA.startsWith(normB)) {
+    const added = normA.slice(normB.length).trim();
+    return `文本 已追加「${truncateForSummary(added, 60)}」（共 ${normA.length} 字符，尾部：「${normA.slice(-30)}」）`;
+  }
+  if (normB.startsWith(normA)) {
+    const removed = normB.slice(normA.length).trim();
+    return `文本 已删除「${truncateForSummary(removed, 60)}」（现共 ${normA.length} 字符）`;
+  }
+  return `文本 已变化：「${excerptHeadTail(normB)}」 → 「${excerptHeadTail(normA)}」（共 ${normB.length} → ${normA.length} 字符）`;
 }
 
 function sameUiFocus(a: UiFocusInfo | null | undefined, b: UiFocusInfo | null | undefined): boolean {
@@ -343,9 +390,19 @@ function buildChangeSummary(
     const normBefore = beforeFocus ?? null;
     const normAfter = afterFocus ?? null;
     focusChanged = !sameUiFocus(normBefore, normAfter);
-    focusLine = focusChanged
-      ? `焦点控件：已变化（${formatUiFocus(normBefore)} → ${formatUiFocus(normAfter)}）`
-      : `焦点控件：未变化（${formatUiFocus(normAfter)}）`;
+    const longChange = focusChanged
+      ? formatLongValueChange(normBefore?.value, normAfter?.value)
+      : null;
+    if (focusChanged && longChange) {
+      const beforeLabel = formatUiFocusLabel(normBefore);
+      const afterLabel = formatUiFocusLabel(normAfter);
+      const label = beforeLabel === afterLabel ? afterLabel : `${beforeLabel} → ${afterLabel}`;
+      focusLine = `焦点控件：已变化（${label}，${longChange}）`;
+    } else {
+      focusLine = focusChanged
+        ? `焦点控件：已变化（${formatUiFocus(normBefore)} → ${formatUiFocus(normAfter)}）`
+        : `焦点控件：未变化（${formatUiFocus(normAfter)}）`;
+    }
   }
   return {
     text: `变化摘要：\n${titleLine}\n${focusLine}`,
@@ -1313,7 +1370,7 @@ export function createComputerTools(options: ComputerToolsOptions): Tool[] {
       "Prefer this over pixel guessing for named buttons or text fields: far fewer tokens than a screenshot and it never moves the pointer. " +
       "Pass an element number (#N from the latest snapshot) or its id to computer_click / computer_invoke / computer_set_value / computer_focus; ids are re-resolved on every action and fail loudly when the UI changed. " +
       "Parameters: window (optional hwnd; default foreground), max_depth (default 6, max 10), max_nodes (default 160, max 400), only (optional filter: buttons | inputs | text), offset (optional 0-based start index for paging), limit (optional page size), brief (only print #N and name), grep (case-insensitive keyword filter on name/role/id/value). " +
-      "When the output is truncated or the tree is long, page through it with only / offset / limit, or narrow it with brief / grep instead of guessing. Duplicate controls (same role, name, automationId and rect) are collapsed and unavailable controls are marked [disabled].",
+      "When the output is truncated or the tree is long, page through it with only / offset / limit, or narrow it with brief / grep instead of guessing. Duplicate controls (same role, name and rect) are collapsed keeping the one with a non-empty automationId (shadow nodes without one are dropped), and unavailable controls are marked [disabled]; in brief mode same-name same-rect duplicates across roles are merged too.",
     risk: "read",
     readonly: true,
     inputSchema: {
@@ -1372,7 +1429,8 @@ export function createComputerTools(options: ComputerToolsOptions): Tool[] {
       const rawElements = Array.isArray(res.elements)
         ? (res.elements as Array<Record<string, unknown>>)
         : [];
-      // 同一控件可能因包装/自定义节点被 UIA 重复暴露（role/name/automationId/rect 完全一致），去重后再筛选
+      // 同一控件可能因包装/自定义节点被 UIA 重复暴露：role + name + rect 相同即合并，
+      // 优先保留带 automationId 的实体节点（空 autoId 往往是读不到真实内容的影子节点）
       const rectKey = (rect: unknown): string | undefined => {
         if (!rect || typeof rect !== "object" || Array.isArray(rect)) return undefined;
         const r = rect as Record<string, unknown>;
@@ -1382,20 +1440,39 @@ export function createComputerTools(options: ComputerToolsOptions): Tool[] {
         }
         return `${r.x},${r.y},${r.w},${r.h}`;
       };
-      const seenElements = new Set<string>();
-      const allElements = rawElements.filter((element) => {
-        const rect = rectKey(element.rect);
-        if (!rect) return true;
-        const key = [
-          String(element.role ?? "").toLowerCase(),
-          String(element.name ?? ""),
-          String(element.autoId ?? ""),
-          rect,
-        ].join("\u0001");
-        if (seenElements.has(key)) return false;
-        seenElements.add(key);
-        return true;
-      });
+      const dedupeByKey = (
+        list: Array<Record<string, unknown>>,
+        keyOf: (element: Record<string, unknown>, rect: string) => string,
+      ): Array<Record<string, unknown>> => {
+        const out: Array<Record<string, unknown>> = [];
+        const indexByKey = new Map<string, number>();
+        for (const element of list) {
+          const rect = rectKey(element.rect);
+          if (!rect) {
+            out.push(element);
+            continue;
+          }
+          const key = keyOf(element, rect);
+          const existing = indexByKey.get(key);
+          if (existing === undefined) {
+            indexByKey.set(key, out.length);
+            out.push(element);
+            continue;
+          }
+          const prev = out[existing]!;
+          if (!String(prev.autoId ?? "") && String(element.autoId ?? "")) {
+            out[existing] = element;
+          }
+        }
+        return out;
+      };
+      const allElements = dedupeByKey(
+        rawElements,
+        (element, rect) =>
+          [String(element.role ?? "").toLowerCase(), String(element.name ?? ""), rect].join(
+            "\u0001",
+          ),
+      );
       const matchesOnly = (element: Record<string, unknown>, category: string): boolean => {
         const role = String(element.role ?? "").toLowerCase();
         if (category === "buttons") {
@@ -1410,7 +1487,7 @@ export function createComputerTools(options: ComputerToolsOptions): Tool[] {
         );
       };
       const needle = grep?.toLowerCase();
-      const filtered = allElements.filter((element) => {
+      let filtered = allElements.filter((element) => {
         if (only && !matchesOnly(element, only)) return false;
         if (!needle) return true;
         return [element.name, element.role, element.id, element.autoId, element.value].some(
@@ -1420,6 +1497,12 @@ export function createComputerTools(options: ComputerToolsOptions): Tool[] {
             String(field).toLowerCase().includes(needle),
         );
       });
+      if (brief) {
+        // 精简视图下 MenuItem 与 Button 等同矩形同名的跨角色重复项也合并
+        filtered = dedupeByKey(filtered, (element, rect) =>
+          [String(element.name ?? ""), rect].join("\u0001"),
+        );
+      }
       const total = filtered.length;
       const offset = Math.max(0, Math.trunc(optionalNumber(input, "offset") ?? 0));
       const limitRaw = optionalNumber(input, "limit");
@@ -1511,8 +1594,8 @@ export function createComputerTools(options: ComputerToolsOptions): Tool[] {
   const computerListWindows = define({
     name: "computer_list_windows",
     description:
-      "List visible top-level windows (handle, title, process, pid, rectangle, startedAt, focused, newest among same-app instances). " +
-      "Hidden, zero-size, off-screen and dead-process windows are filtered out. Use the handle in computer_snapshot / computer_activate_window / computer_move_window / computer_close_window.",
+      "List visible top-level windows (handle, title, process, pid, rectangle, startedAt, focused, minimized, newest among same-app instances). " +
+      "Minimized windows are still listed and marked [已最小化] so you keep their handle for activate. Hidden, zero-size, off-screen and dead-process windows are filtered out. Use the handle in computer_snapshot / computer_activate_window / computer_move_window / computer_close_window.",
     risk: "read",
     readonly: true,
     inputSchema: { type: "object", properties: {}, required: [], additionalProperties: false },
@@ -1530,6 +1613,7 @@ export function createComputerTools(options: ComputerToolsOptions): Tool[] {
             title?: string;
             rect?: { x?: number; y?: number; w?: number; h?: number };
             focused?: boolean;
+            minimized?: boolean;
             startedAt?: string | number;
           }>)
         : [];
@@ -1573,6 +1657,7 @@ export function createComputerTools(options: ComputerToolsOptions): Tool[] {
           `hwnd=${win.handle} [${win.process || "?"}] ${win.title || "(无标题)"}` +
           (win.rect ? ` @${win.rect.x},${win.rect.y} ${win.rect.w}x${win.rect.h}` : "") +
           (win.focused ? " (前台)" : "") +
+          (win.minimized ? " [已最小化]" : "") +
           (typeof win.pid === "number" ? ` pid=${win.pid}` : "") +
           (started ? ` startedAt=${started}` : "") +
           (typeof win.handle === "number" && newestHandles.has(win.handle) ? " (最新)" : "")

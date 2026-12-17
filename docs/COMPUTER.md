@@ -65,8 +65,8 @@ Bot 设置 → 基本的「自动弹出远程桌面」（`autoOpenRemoteDesktop`
 | 工具 | 作用 | 类型 | lite |
 |---|---|---|---|
 | `computer_screenshot` | 截取虚拟桌面（支持 `region` / `scale` / `expected_window` 围栏），内联图片并返回前台窗口 | 只读 / 观测 | ★ |
-| `computer_snapshot` | 读取指定或前台窗口的 UIA / AT-SPI 控件树（`max_depth` / `max_nodes` 限额；重复控件按 role/name/automationId/rect 去重，不可用标 `[disabled]`；支持 `only` / `offset` / `limit` 分页及 `brief` / `grep` 精简过滤） | 只读 / 观测 | ★ |
-| `computer_list_windows` | 列出可见顶层窗口（句柄、标题、进程、矩形、是否前台） | 只读 / 观测 | |
+| `computer_snapshot` | 读取指定或前台窗口的 UIA / AT-SPI 控件树（`max_depth` / `max_nodes` 限额；重复控件按 role/name/rect 合并并优先保留带 automationId 的实体节点，不可用标 `[disabled]`；支持 `only` / `offset` / `limit` 分页及 `brief` / `grep` 精简过滤） | 只读 / 观测 | ★ |
+| `computer_list_windows` | 列出可见顶层窗口（句柄、标题、进程、矩形、是否前台、是否最小化 `[已最小化]`） | 只读 / 观测 | |
 | `computer_get_cursor_position` | 读取鼠标坐标（远端 Linux 为最近一次记录的坐标） | 只读 / 观测 | ★ |
 | `computer_wait` | 固定等待或等待窗口 / 控件 / 标题出现 | 只读 | ★ |
 | `computer_click` | 按坐标点击、右键或双击 | 副作用 | ★ |
@@ -87,7 +87,7 @@ Bot 设置 → 基本的「自动弹出远程桌面」（`autoOpenRemoteDesktop`
 | `computer_set_mode` | 模型自行修改运行模式（仅当「允许模型自行修改运行模式」开启） | 副作用 | ★ |
 | `computer_stop` | 关闭接管提示条；`hard=true` 写入急停标记 | 只读、不受门禁限制 | ★ |
 
-控件 id 形如 `h=<hwnd>|r=<Role>|n=<Name>|i=<nth>|a=<autoId>`（短形式，脚本也接受 `hwnd=|role=|name=|nth=|auto=`）。每次动作都按当前控件树重新解析，界面变了就直接报错，**不会点到挪走后的旧位置**；`autoId` 优先级高于序号。`computer_invoke` 等默认要求目标窗口是前台（`require_foreground: false` 可关闭）。`computer_click` / `computer_type` / `computer_keypress` / `computer_invoke` / `computer_set_value` / `computer_focus` 在执行后追加「变化摘要」，对比操作前后的前台窗口标题与焦点控件（含文本/Value），看不出面板是否关闭或焦点落在哪时直接看摘要；后端未返回前后状态时会明确标注未检测到。
+控件 id 形如 `h=<hwnd>|r=<Role>|n=<Name>|i=<nth>|a=<autoId>`（短形式，脚本也接受 `hwnd=|role=|name=|nth=|auto=`）。每次动作都按当前控件树重新解析，界面变了就直接报错，**不会点到挪走后的旧位置**；`autoId` 优先级高于序号。`computer_invoke` 等默认要求目标窗口是前台（`require_foreground: false` 可关闭）。`computer_click` / `computer_type` / `computer_keypress` / `computer_invoke` / `computer_set_value` / `computer_focus` 在执行后追加「变化摘要」，对比操作前后的前台窗口标题与焦点控件（含文本/Value），看不出面板是否关闭或焦点落在哪时直接看摘要；后端未返回前后状态时会明确标注未检测到。焦点文本超过 120 字符时摘要只给首尾片段、追加/删除片段或字符数，不再整篇回传，避免长文档操作时上下文暴涨。
 
 ### 远端 Linux 桌面（SSH 工作区）
 
@@ -225,7 +225,7 @@ Bot 设置 → 基本的「自动弹出远程桌面」（`autoOpenRemoteDesktop`
 - 流式动作与既有 `computer_*` tool calling 可并存；提示词会明确当前模式。先 `screenshot` 看画面，再输出动作，并在动作后用 `screenshot` 验证。
 - 本阶段不做语音输入，也不把连续视频流送进 DeepSeek Flash；动态视觉反应仍受离散截图频率限制，不等同于官方 Skydive 的实时视频代理。`video-stream` 分支保留给后续接入支持实时视频的供应商。
 
-- `snapshot --brief` 只输出 `#N 名称` 两列（去掉坐标、标记与 locator），`snapshot --grep 关键词` 按 name/role/id/value 大小写不敏感过滤；两者可与 `--only` / `--offset` / `--limit` 组合。
+- `snapshot --brief` 只输出 `#N 名称` 两列（去掉坐标、标记与 locator，并按 name+rect 合并跨角色的同名重复项），`snapshot --grep 关键词` 按 name/role/id/value 大小写不敏感过滤；两者可与 `--only` / `--offset` / `--limit` 组合。
 
 - 远端 Linux 截图快路径：helper 在首次 `computer_screenshot` 时启动常驻 `_agent-capture`（Mutter ScreenCast + PipeWire，JPEG，12fps），把最新帧缓存到 `/tmp/hl-computer/shots/agent-latest.jpg`；后续截图直接读缓存并做 region/scale 处理，不再每次启动 `gnome-screenshot`。缓存失效、采集器未启动或 screencast 不可用时自动回退原路径。进程由 `/tmp/hl-computer/agent-capture.pid` 管理。
 - 本地命令 fast path：当全局电脑操作启用且视觉模式为 `frames` 时，用户在对话里直接输入一条行命令（如 `screenshot`、`click 412 88`、`press ctrl+c`），`AgentRuntime` 会在本地执行对应工具，不请求模型；模型输出的逐行命令同样在行结束时立即执行。

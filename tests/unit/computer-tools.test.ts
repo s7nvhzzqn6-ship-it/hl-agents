@@ -1456,6 +1456,44 @@ test("computer_snapshot 支持 only / offset / limit 分页", async () => {
   });
 });
 
+test("computer_list_windows 列出最小化窗口并标记 [已最小化]", async () => {
+  await withWorkspace(async (workspace) => {
+    const fake = fakeBackend({
+      results: {
+        "observe.ps1:windows": () => ({
+          ok: true,
+          windows: [
+            {
+              handle: 201,
+              pid: 20,
+              process: "CodeBuddy",
+              title: "CodeBuddy",
+              rect: null,
+              minimized: true,
+            },
+            {
+              handle: 202,
+              pid: 21,
+              process: "notepad",
+              title: "文档",
+              rect: { x: 0, y: 0, w: 800, h: 600 },
+            },
+          ],
+        }),
+      },
+    });
+    const { byName } = buildTools({}, { fake });
+    const res = await runTool(byName.computer_list_windows!, {}, workspace);
+    assert.equal(res.ok, true);
+    const content = String(res.content);
+    assert.match(content, /hwnd=201 \[CodeBuddy\] CodeBuddy \[已最小化\]/);
+    assert.match(content, /hwnd=202 \[notepad\] 文档 @0,0 800x600/);
+    assert.equal(/hwnd=202 .*已最小化/.test(content), false);
+    const meta = res.meta as { windows: Array<{ handle?: number; minimized?: boolean }> };
+    assert.equal(meta.windows.find((w) => w.handle === 201)?.minimized, true);
+  });
+});
+
 test("computer_snapshot 去重、[disabled] 标记、brief 与 grep 过滤", async () => {
   const elements = [
     {
@@ -1558,6 +1596,76 @@ test("computer_snapshot 去重、[disabled] 标记、brief 与 grep 过滤", asy
   });
 });
 
+test("computer_snapshot 合并空 automationId 影子节点且 brief 合并跨角色同名重复项", async () => {
+  const elements = [
+    {
+      id: "shadow-1",
+      role: "Edit",
+      name: "替换",
+      autoId: "",
+      rect: { x: 818, y: 603, w: 845, h: 48 },
+      enabled: true,
+      value: "行三（已替换）",
+    },
+    {
+      id: "real-1",
+      role: "Edit",
+      name: "替换",
+      autoId: "ReplaceTextBox",
+      rect: { x: 818, y: 603, w: 845, h: 48 },
+      enabled: true,
+      value: null,
+    },
+    {
+      id: "menu-1",
+      role: "MenuItem",
+      name: "文件",
+      autoId: "",
+      rect: { x: 0, y: 0, w: 40, h: 24 },
+      enabled: true,
+      value: null,
+    },
+    {
+      id: "btn-1",
+      role: "Button",
+      name: "文件",
+      autoId: "",
+      rect: { x: 0, y: 0, w: 40, h: 24 },
+      enabled: true,
+      value: null,
+    },
+  ];
+  const fake = fakeBackend({
+    results: {
+      "observe.ps1:snapshot": () => ({
+        ok: true,
+        observation: {
+          window: { handle: 100, title: "替换", process: "notepad" },
+          capturedAt: "2026-01-01T00:00:00Z",
+          truncated: false,
+        },
+        elements,
+      }),
+    },
+  });
+  await withWorkspace(async (workspace) => {
+    const { byName } = buildTools({}, { fake });
+    const full = await runTool(byName.computer_snapshot!, {}, workspace);
+    assert.equal(full.ok, true);
+    const fullText = String(full.content);
+    // 影子节点被合并：只留带 automationId 的实体节点，不展示残留值
+    assert.equal((fullText.match(/\[Edit\] 替换/g) ?? []).length, 1);
+    assert.equal(fullText.includes("行三（已替换）"), false);
+    // 全量视图保留不同角色的同名项；brief 合并同矩形同名项
+    assert.equal((fullText.match(/文件/g) ?? []).length, 2);
+    const brief = await runTool(byName.computer_snapshot!, { brief: true }, workspace);
+    assert.equal(brief.ok, true);
+    const briefText = String(brief.content);
+    assert.equal(briefText.match(/#\d+ 文件/g)?.length, 1);
+    assert.equal((brief.meta as { total: number }).total, 2);
+  });
+});
+
 test("动作工具返回操作前后变化摘要（标题与焦点控件）", async () => {
   const fake = fakeBackend({
     results: {
@@ -1641,6 +1749,59 @@ test("动作工具返回操作前后变化摘要（标题与焦点控件）", as
     assert.equal(typed.ok, true);
     assert.match(String(typed.content), /变化摘要：/);
     assert.match(String(typed.content), /未检测到/);
+  });
+});
+
+test("变化摘要对超长焦点文本只输出首尾或追加片段", async () => {
+  const base = "回归测试：" + "第一行内容".repeat(40);
+  const longX = "x".repeat(150);
+  const fake = fakeBackend({
+    results: {
+      "input.ps1:type": () => ({
+        ok: true,
+        chars: 2,
+        state: {
+          before: {
+            window: { handle: 1, title: "记事本" },
+            focus: { role: "Document", name: "文本编辑器", value: base },
+          },
+          after: {
+            window: { handle: 1, title: "记事本" },
+            focus: { role: "Document", name: "文本编辑器", value: `${base}苹果` },
+          },
+        },
+      }),
+      "input.ps1:keypress": () => ({
+        ok: true,
+        keys: "end",
+        state: {
+          before: {
+            window: { handle: 1, title: "记事本" },
+            focus: { role: "Document", name: "文本编辑器", value: `${longX}A` },
+          },
+          after: {
+            window: { handle: 1, title: "记事本" },
+            focus: { role: "Document", name: "文本编辑器", value: `${longX}B` },
+          },
+        },
+      }),
+    },
+  });
+  await withWorkspace(async (workspace) => {
+    const { byName } = buildTools({}, { fake });
+    const ctx = context(workspace);
+    const typed = await byName.computer_type!.run({ text: "苹果" }, ctx);
+    assert.equal(typed.ok, true);
+    const typeText = String(typed.content);
+    assert.match(typeText, /文本 已追加「苹果」（共 207 字符，尾部：/);
+    assert.equal(typeText.includes(base), false);
+    assert.ok(typeText.length < 400);
+
+    const pressed = await byName.computer_keypress!.run({ keys: ["end"] }, ctx);
+    assert.equal(pressed.ok, true);
+    const pressText = String(pressed.content);
+    assert.match(pressText, /文本 已变化：「x{60}…x{29}A」 → 「x{60}…x{29}B」（共 151 → 151 字符）/);
+    assert.equal(pressText.includes("x".repeat(100)), false);
   });
 });
 
