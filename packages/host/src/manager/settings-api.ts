@@ -38,6 +38,7 @@ const COMPUTER_PATCH_FIELDS = new Set([
   "takeoverMinutes",
   "takeoverMessage",
   "approveObserve",
+  "showTakeoverBanner",
   "cdpPort",
   "toolMode",
 ]);
@@ -59,7 +60,7 @@ function validateComputerPatch(raw: Record<string, unknown>): void {
   if (raw.toolMode !== undefined && raw.toolMode !== "all" && raw.toolMode !== "lite") {
     bad("toolMode", "只能是 all 或 lite");
   }
-  for (const field of ["aiCanChangeMode", "approveObserve"]) {
+  for (const field of ["aiCanChangeMode", "approveObserve", "showTakeoverBanner"]) {
     if (raw[field] !== undefined && typeof raw[field] !== "boolean") {
       bad(field, "必须是布尔值");
     }

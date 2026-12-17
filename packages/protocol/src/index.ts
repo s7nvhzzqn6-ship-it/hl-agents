@@ -973,6 +973,8 @@ export interface ComputerUseSettingsView {
   takeoverMessage: string;
   /** 手动批准模式下，观测工具（截图 / 控件树 / 窗口列表）也需要批准 */
   approveObserve: boolean;
+  /** 是否显示接管提示条；默认隐藏，停止热键仍生效 */
+  showTakeoverBanner: boolean;
   /** Chromium 远程调试端口，供 computer_browser 只读列出标签页（0 = 关闭） */
   cdpPort: number;
   /** 工具分档：all 全部 / lite 常用 */
@@ -990,6 +992,7 @@ export const DEFAULT_COMPUTER_SETTINGS: ComputerUseSettingsView = {
   takeoverMinutes: 30,
   takeoverMessage: "HL Agents 正在操控你的电脑",
   approveObserve: false,
+  showTakeoverBanner: false,
   cdpPort: 0,
   toolMode: "all",
 };

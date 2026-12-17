@@ -949,6 +949,44 @@ test("本地 OCR 定位：匹配文字取框中心、换算点击坐标，未命
   });
 });
 
+test("本地 OCR 定位只匹配前台窗口内的文字，后台同名文字不会误命中", async () => {
+  await withWorkspace(async (workspace) => {
+    const fake = fakeBackend({
+      results: {
+        "observe.ps1:windows": () => ({
+          windows: [
+            {
+              handle: 100,
+              title: "Demo",
+              process: "app",
+              rect: { x: 0, y: 0, w: 20, h: 20 },
+              focused: true,
+            },
+          ],
+        }),
+      },
+    });
+    const localOcr = async () => ({
+      width: 50,
+      height: 25,
+      elapsedMs: 5,
+      lines: [
+        // 后台窗口同名文字：换算到点击坐标 [70,80]，在前台矩形 (0,0,20,20) 外
+        { text: "等号", score: 0.99, box: [30, 30, 40, 40] as [number, number, number, number] },
+        // 前台窗口文字：换算到点击坐标 [8,8]
+        { text: "等号", score: 0.9, box: [2, 2, 6, 6] as [number, number, number, number] },
+      ],
+    });
+    const { byName } = buildTools({ defaultScale: 0.5 }, { fake, localOcr });
+    const result = await runTool(byName.computer_locate_text!, { text: "等号" }, workspace);
+    assert.equal(result.ok, true);
+    const meta = result.meta as { source: string; coordinate: number[]; ocr_scope: string };
+    assert.equal(meta.source, "local-ocr");
+    assert.deepEqual(meta.coordinate, [8, 8]);
+    assert.equal(meta.ocr_scope, "foreground-window");
+  });
+});
+
 test("本地即时命令支持多行批量短路（不调用模型）", () => {
   assert.deepEqual(parseLocalComputerCommand("screenshot"), {
     name: "computer_screenshot",

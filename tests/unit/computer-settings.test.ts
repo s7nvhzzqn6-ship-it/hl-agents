@@ -15,6 +15,7 @@ test("computer settings: 默认禁用且非法字段回退到默认值", () => {
     toolMode: "few",
     aiCanChangeMode: "yes",
     approveObserve: 1,
+    showTakeoverBanner: 1,
     defaultScale: 99,
     typingIntervalMs: -5,
     inputSpeed: 99,
@@ -28,6 +29,7 @@ test("computer settings: 默认禁用且非法字段回退到默认值", () => {
   assert.equal(fallback.toolMode, "all");
   assert.equal(fallback.aiCanChangeMode, false);
   assert.equal(fallback.approveObserve, false);
+  assert.equal(fallback.showTakeoverBanner, false);
   assert.equal(fallback.defaultScale, 1);
   assert.equal(fallback.typingIntervalMs, 0);
   assert.equal(fallback.inputSpeed, 5);
@@ -51,6 +53,7 @@ test("computer settings: 默认禁用且非法字段回退到默认值", () => {
     takeoverMinutes: 0,
     takeoverMessage: " 请勿操作 ",
     approveObserve: true,
+    showTakeoverBanner: true,
     cdpPort: 9222,
   });
   assert.deepEqual(custom, {
@@ -64,6 +67,7 @@ test("computer settings: 默认禁用且非法字段回退到默认值", () => {
     takeoverMinutes: 0,
     takeoverMessage: "请勿操作",
     approveObserve: true,
+    showTakeoverBanner: true,
     cdpPort: 9222,
     toolMode: "lite",
   });

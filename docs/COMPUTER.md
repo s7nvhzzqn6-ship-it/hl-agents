@@ -103,7 +103,7 @@ Bot 设置 → 基本的「自动弹出远程桌面」（`autoOpenRemoteDesktop`
 
 ## 接管提示条、急停与 /computer
 
-- **提示条**：任何有副作用的工具开始执行时，屏幕顶部出现置顶提示条（`HL Agents 正在操控你的电脑` / `请勿操作鼠标 · 按 Ctrl+Alt+Esc 停止`，文案与热键可改）。Windows 上提示条是独立 PowerShell/WPF 进程，键鼠后端忙时停止仍然有效；远端 Linux 上是远端桌面会话内的 tkinter 进程。
+- **提示条**：默认**不显示**，避免遮挡画面或出现在截图里；守护进程仍注册停止热键、维护超时与急停标记。需要可见提示时开启 `showTakeoverBanner`，Windows 的 WPF 提示条会排除截图捕获（`WDA_EXCLUDEFROMCAPTURE`），文案与热键可改；远端 Linux 上是远端桌面会话内的 tkinter 进程。
 - **停止热键**：默认 `Ctrl+Alt+Esc`（可在设置中改，如 `ctrl+alt+q`；仅本机 Windows 生效）。点提示条上的「停止」按钮在两端都生效。
 - **超时急停**：提示条到 `takeoverMinutes`（默认 30 分钟，0 表示不自动收起）自动关闭并急停。
 - **急停标记**：热键 / 按钮 / 超时 / 硬停止都会写入 `stop.flag`（本机 Windows 在 `%TEMP%\hl-computer`，远端 Linux 在远端 `/tmp/hl-computer`），之后除 `computer_doctor`、`computer_stop` 外的调用一律返回 `COMPUTER_STOPPED`，错误文案区分原因。
@@ -124,6 +124,7 @@ Bot 设置 → 基本的「自动弹出远程桌面」（`autoOpenRemoteDesktop`
 | `defaultScale` | `1` | 截图默认缩放 0.1–1 |
 | `typingIntervalMs` | `0` | 逐字输入间隔 0–500ms（仍会乘以 `inputSpeed` 倍数） |
 | `inputSpeed` | `2` | 本机键鼠拟人化速度倍数（0.5–5，支持 1.1 / 1.2 这类小数）；1 = 常速拟人节奏，越大越快，默认 2 倍速 |
+| `showTakeoverBanner` | `false` | 是否显示蓝色接管提示条；默认隐藏，不遮挡画面也不进入截图，停止热键/超时急停仍然有效 |
 | `scrollUnits` | `1` | 每次滚动的滚轮格数（1–20） |
 | `stopHotkey` | `ctrl+alt+esc` | 提示条停止热键（1–40 字符；仅 Windows 生效） |
 | `takeoverMinutes` | `30` | 提示条自动收起并急停的分钟数；0 = 不自动收起 |
@@ -279,7 +280,7 @@ Bot 设置 → 基本的「自动弹出远程桌面」（`autoOpenRemoteDesktop`
 
 ## 键鼠拟人化与本地 OCR（2026-12-17）
 
-- **Windows 拟人化键鼠**：`worker.ps1` 内置 C# `CUI`（与 macOS `mac-input.swift` 的 `Pace` 对齐，参考开源实现 ghost-cursor / HumanCursor / WindMouse）：鼠标走三次贝塞尔弧线 + easeInOutCubic 缓动 + 末段 3% 过冲回拉 + 渐弱随机抖动，步间隔约 7–13ms 随机，总时长按距离 170–620ms；点击前 45–80ms 瞄准停顿、按压 52–88ms、双击间隔 95–132ms；滚轮按格分 1–8 小步；拖拽（含按住修饰键）走缓动轨迹且不做过冲；打字按 42ms/字基准（`typingIntervalMs>0` 时覆盖）、按下 14–30ms、字间随机 0.68–1.34 倍、标点/换行后额外 55–115ms 停顿、累计 3 秒预算后快速补完剩余字符；组合键按「修饰键按下 → 主键按下 → 保持 → 抬起 → 修饰键抬起」节奏发送。以上为 **1 倍速（常速拟人节奏）** 的基准耗时，实际延迟统一除以 `inputSpeed` 倍数（默认 **2 倍速**，即基准耗时减半；支持 0.5–5 与 1.1 / 1.2 这类小数，设置页「电脑操作 → 键鼠拟人化速度倍数」修改），按压等极短动作保留下限（鼠标 10ms、按键 12ms）避免丢事件。
+- **Windows 拟人化键鼠**：`worker.ps1` 内置 C# `CUI`（与 macOS `mac-input.swift` 的 `Pace` 对齐，参考开源实现 ghost-cursor / HumanCursor / WindMouse）：鼠标走三次贝塞尔弧线 + easeInOutCubic 缓动 + 末段 3% 过冲回拉 + 渐弱随机抖动，步间隔约 7–13ms 随机，总时长按距离 170–620ms；点击前 45–80ms 瞄准停顿、按压 52–88ms、双击间隔 95–132ms；滚轮按格分 1–8 小步；拖拽（含按住修饰键）走缓动轨迹且不做过冲；打字按 42ms/字基准（`typingIntervalMs>0` 时覆盖）、按下 14–30ms、字间随机 0.68–1.34 倍、标点/换行后额外 55–115ms 停顿、累计 3 秒预算后快速补完剩余字符；组合键按「修饰键按下 → 主键按下 → 保持 → 抬起 → 修饰键抬起」节奏发送。以上为 **1 倍速（常速拟人节奏）** 的基准耗时，实际延迟统一除以 `inputSpeed` 倍数（默认 **2 倍速**，即基准耗时减半；支持 0.5–5 与 1.1 / 1.2 这类小数，设置页「电脑操作 → 键鼠拟人化速度倍数」修改），按压等极短动作保留下限（鼠标 10ms、按键 12ms）避免丢事件。窗口激活参考 pywinauto / AutoHotkey 的 `AttachThreadInput + BringWindowToTop + SwitchToThisWindow + SetForegroundWindow` 组合（并回退子窗口），避免 UWP/多窗口场景“返回成功但没置顶”；提示条参考 dsh-computer-use 的可配置 overlay / 空闲隐藏思路，默认不占画面。
 - **不误判用户接管**：拟人移动全部走 `SendInput` 绝对坐标（`MOUSEEVENTF_MOVE|ABSOLUTE|VIRTUALDESK`，支持多屏 / 负坐标），并带 `dwExtraInfo=0x05C7D1FE` 事件标记；Windows 低层 hook 监听会将其视为 Agent 注入并忽略，不会触发「三连移动即用户接管」。`input.ps1` 默认非拟人（远程桌面面板接管要求低延迟），可传 `"human": true` 开启拟人节奏。
-- **本地 OCR 定位**（可选安装）：`python -m pip install rapidocr-onnxruntime` 后自动生效——模型为 PP-OCRv4 det/rec/cls（合计约 15MB，纯 CPU）；常驻子进程首次加载 + 首次推理预热约 2–8 秒（视文字密度与磁盘缓存），后续 1280 宽截图约 0.4–2.2 秒（文字越密越慢）；空闲 2 分钟自动退出。`computer_locate_text` / `computer_click_text` 的定位顺序变为：前台窗口 UIA 控件表 → 本地 OCR 文本框匹配（去空格小写化，精确匹配优先，其次互相包含且文字更短更贴近者优先）→ 快模型看截图。未安装 Python / `rapidocr_onnxruntime` 时静默跳过并冷却 10 分钟再试，不影响原有路径。环境变量：`HL_OCR_PYTHON` 指定解释器、`HL_OCR_DISABLED=1` 完全关闭。
+- **本地 OCR 定位**（可选安装）：`python -m pip install rapidocr-onnxruntime` 后自动生效——模型为 PP-OCRv4 det/rec/cls（合计约 15MB，纯 CPU）；常驻子进程首次加载 + 首次推理预热约 2–8 秒（视文字密度与磁盘缓存），后续 1280 宽截图约 0.4–2.2 秒（文字越密越慢）；空闲 2 分钟自动退出。`computer_locate_text` / `computer_click_text` 的定位顺序变为：前台窗口 UIA 控件表 → 本地 OCR 文本框匹配（默认只接受**前台窗口矩形内**的文字框，避免点到后台同名文字，思路参考 OmniParser / ScreenSpot 的区域化落地；去空格小写化，精确匹配优先，其次互相包含且文字更短更贴近者优先）→ 快模型看截图。行命令 `press add/subtract/multiply/divide/decimal` 可发送小键盘运算符。未安装 Python / `rapidocr_onnxruntime` 时静默跳过并冷却 10 分钟再试，不影响原有路径。环境变量：`HL_OCR_PYTHON` 指定解释器、`HL_OCR_DISABLED=1` 完全关闭。
 - **本地更小 VLM 备选**：若需要按外观/图标语义定位（而非文字），本机 RTX 5070 Laptop（8GB 显存）可跑 Ollama / llama.cpp 暴露 OpenAI 兼容接口，把模型条目设为 `supportsImages: true` 并选作「快模型」（`fastModel`）即可复用现有 `fastVision` 链路；纯文字定位优先用上面的 15MB OCR，成本最低。

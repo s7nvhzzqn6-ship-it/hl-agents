@@ -119,6 +119,10 @@ export function normalizeComputerSettings(
     takeoverMessage: messageRaw || DEFAULT_COMPUTER_SETTINGS.takeoverMessage,
     approveObserve:
       typeof raw.approveObserve === "boolean" ? raw.approveObserve : fallback.approveObserve,
+    showTakeoverBanner:
+      typeof raw.showTakeoverBanner === "boolean"
+        ? raw.showTakeoverBanner
+        : fallback.showTakeoverBanner,
     cdpPort: Math.round(numberIn(raw.cdpPort, fallback.cdpPort, 0, 65535)),
     toolMode,
   };

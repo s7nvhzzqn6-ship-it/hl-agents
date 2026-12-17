@@ -137,6 +137,7 @@ const CONTROL_KEYS = new Set([
   "ctrl", "control", "shift", "alt", "option", "win", "super", "cmd", "command", "meta", "enter", "return",
   "tab", "esc", "escape", "space", "backspace", "delete", "home", "end", "up", "down",
   "left", "right", "pageup", "pagedown", "capslock",
+  "add", "subtract", "multiply", "divide", "decimal",
 ]);
 
 export type DangerLevel = "none" | "sensitive" | "critical";
@@ -550,6 +551,7 @@ function guardPayload(cfg: ComputerUseSettingsView): GuardPayload {
     message: cfg.takeoverMessage?.trim() || DEFAULT_COMPUTER_SETTINGS.takeoverMessage,
     hint: "请勿操作鼠标 · 按 {key} 停止",
     timeoutMs,
+    visible: cfg.showTakeoverBanner === true,
   };
 }
 
@@ -1481,6 +1483,7 @@ export function createComputerTools(options: ComputerToolsOptions): Tool[] {
     elementName?: string;
     ocrText?: string;
     ocrScore?: number;
+    ocrScope?: string;
     elapsedMs: number;
   }> => {
     const started = Date.now();
@@ -1575,14 +1578,45 @@ export function createComputerTools(options: ComputerToolsOptions): Tool[] {
       }
       const imageWidth = Math.max(1, Math.round(width * scale));
       const imageHeight = Math.max(1, Math.round(height * scale));
+      // 本地 OCR 默认只看前台窗口矩形：避免后台窗口的同名文字被误点（参考 OmniParser/ScreenSpot 的区域化落地）
+      let foregroundRect: { x: number; y: number; w: number; h: number } | null = null;
+      try {
+        const winRes = await executeComputerAction(backend, { kind: "listWindows" }, { signal: ctx.signal });
+        const wins = Array.isArray(winRes.windows)
+          ? (winRes.windows as Array<Record<string, unknown>>)
+          : [];
+        const withRect = wins.filter((w) => w && w.rect && typeof w.rect === "object");
+        const chosen = withRect.find((w) => w.focused === true) ?? withRect[0];
+        const rect = chosen?.rect as Record<string, unknown> | undefined;
+        if (rect) {
+          const x = Number(rect.x);
+          const y = Number(rect.y);
+          const w = Number(rect.w);
+          const h = Number(rect.h);
+          if ([x, y, w, h].every(Number.isFinite) && w > 0 && h > 0) {
+            foregroundRect = { x, y, w, h };
+          }
+        }
+      } catch {
+        // 窗口信息是尽力而为：拿不到就退回全屏匹配
+      }
       if (recognize) {
         try {
           const ocr = await recognize(outPath, { signal: ctx.signal, timeoutMs: 20_000 });
-          if (ocr && ocr.lines.length > 0) {
-            const matched = matchOcrLine(ocr.lines, target);
+          let ocrLines = ocr?.lines ?? [];
+          const ocrW = ocr && ocr.width > 0 ? ocr.width : imageWidth;
+          const ocrH = ocr && ocr.height > 0 ? ocr.height : imageHeight;
+          if (ocr && foregroundRect && ocrLines.length > 0) {
+            const fg = foregroundRect;
+            ocrLines = ocrLines.filter((line) => {
+              const cx = (((line.box[0] + line.box[2]) / 2) / ocrW * imageWidth) / scale;
+              const cy = (((line.box[1] + line.box[3]) / 2) / ocrH * imageHeight) / scale;
+              return cx >= fg.x && cx <= fg.x + fg.w && cy >= fg.y && cy <= fg.y + fg.h;
+            });
+          }
+          if (ocrLines.length > 0) {
+            const matched = matchOcrLine(ocrLines, target);
             if (matched) {
-              const ocrW = ocr.width > 0 ? ocr.width : imageWidth;
-              const ocrH = ocr.height > 0 ? ocr.height : imageHeight;
               const cx = (matched.line.box[0] + matched.line.box[2]) / 2;
               const cy = (matched.line.box[1] + matched.line.box[3]) / 2;
               const ix = Math.min(imageWidth - 1, Math.max(0, Math.round((cx / ocrW) * imageWidth)));
@@ -1600,6 +1634,7 @@ export function createComputerTools(options: ComputerToolsOptions): Tool[] {
                 model: "local-ocr",
                 ocrText: matched.line.text,
                 ocrScore: matched.line.score,
+                ocrScope: foregroundRect ? "foreground-window" : "screen",
                 elapsedMs: Date.now() - started,
               };
             }
@@ -1682,6 +1717,7 @@ export function createComputerTools(options: ComputerToolsOptions): Tool[] {
     ...(hit.elementName ? { element_name: hit.elementName } : {}),
     ...(hit.ocrText ? { ocr_text: hit.ocrText } : {}),
     ...(hit.ocrScore !== undefined ? { ocr_score: hit.ocrScore } : {}),
+    ...(hit.ocrScope ? { ocr_scope: hit.ocrScope } : {}),
     ...(hit.imageCoordinate ? { image_coordinate: hit.imageCoordinate } : {}),
     ...(hit.imageWidth !== undefined ? { image_width: hit.imageWidth } : {}),
     ...(hit.imageHeight !== undefined ? { image_height: hit.imageHeight } : {}),

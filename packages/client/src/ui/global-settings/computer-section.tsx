@@ -415,6 +415,21 @@ export function ComputerSection({
             className="h-4 w-4 accent-emerald-600"
           />
         </label>
+        <label className="mb-3 flex items-center justify-between gap-3 rounded-lg bg-zinc-50 px-3 py-2.5">
+          <span>
+            <span className="font-medium">显示接管提示条</span>
+            <span className="ml-2 text-[12px] text-zinc-500">
+              默认关闭：不再遮挡画面、也不会出现在截图里；停止热键与急停仍然有效
+            </span>
+          </span>
+          <input
+            type="checkbox"
+            checked={draft.showTakeoverBanner}
+            disabled={busy}
+            onChange={(event) => update("showTakeoverBanner", event.target.checked)}
+            className="h-4 w-4 accent-emerald-600"
+          />
+        </label>
         <div className="mb-3 grid grid-cols-1 gap-3 sm:grid-cols-2">
           <div>
             <label className="mb-1.5 block font-medium" htmlFor="computer-hotkey">

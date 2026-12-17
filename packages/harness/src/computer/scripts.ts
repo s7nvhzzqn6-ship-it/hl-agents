@@ -515,6 +515,7 @@ $VK = @{
   'delete'=0x2E; 'del'=0x2E; 'insert'=0x2D; 'home'=0x24; 'end'=0x23; 'pageup'=0x21; 'pagedown'=0x22;
   'up'=0x26; 'down'=0x28; 'left'=0x25; 'right'=0x27; 'clear'=0x0C;
   'pause'=0x13; 'prtsc'=0x2C; 'printscreen'=0x2C; 'scrolllock'=0x91; 'numlock'=0x90; 'capslock'=0x14;
+  'add'=0x6B; 'subtract'=0x6D; 'multiply'=0x6A; 'divide'=0x6F; 'decimal'=0x6E;
 }
 for ($i = 1; $i -le 24; $i++) { $VK["f$i"] = 0x6F + $i }   # F1=0x70
 for ($i = 0; $i -lt 26; $i++) { $VK[[char](0x61 + $i)] = 0x41 + $i } # a-z -> A..Z VK
@@ -687,6 +688,14 @@ public class CUW {
   [DllImport("user32.dll")] public static extern bool MoveWindow(IntPtr h, int x, int y, int w, int t, bool repaint);
   [DllImport("user32.dll")] public static extern bool PostMessage(IntPtr h, uint msg, IntPtr w, IntPtr l);
   [DllImport("user32.dll")] public static extern bool IsWindow(IntPtr h);
+  [DllImport("user32.dll")] public static extern bool BringWindowToTop(IntPtr h);
+  [DllImport("user32.dll")] public static extern IntPtr GetWindow(IntPtr h, uint cmd);
+  [DllImport("user32.dll")] public static extern bool IsWindowVisible(IntPtr h);
+  [DllImport("user32.dll")] public static extern void SwitchToThisWindow(IntPtr h, bool altTab);
+  [DllImport("user32.dll")] public static extern bool SetWindowPos(IntPtr h, IntPtr after, int x, int y, int cx, int cy, uint flags);
+  [DllImport("user32.dll")] public static extern bool ShowWindow(IntPtr h, int cmd);
+  [DllImport("user32.dll")] public static extern bool AttachThreadInput(uint from, uint to, bool attach);
+  [DllImport("kernel32.dll")] public static extern uint GetCurrentThreadId();
   [DllImport("user32.dll")] public static extern IntPtr GetDC(IntPtr h);
   [DllImport("user32.dll")] public static extern int ReleaseDC(IntPtr h, IntPtr dc);
   [DllImport("gdi32.dll")] public static extern IntPtr CreateCompatibleDC(IntPtr hdc);
@@ -705,6 +714,41 @@ public class CUW {
   public static void KeyUp(ushort vk) { INPUT[] a = new INPUT[1]; a[0] = K(vk, 0, 0x0002); Send(a); }
   public static void CharDown(char c) { INPUT[] a = new INPUT[1]; a[0] = K(0, (ushort)c, 0x0004); Send(a); }
   public static void CharUp(char c) { INPUT[] a = new INPUT[1]; a[0] = K(0, (ushort)c, 0x0004 | 0x0002); Send(a); }
+  // 参考 pywinauto/AutoHotkey：附加线程输入 + BringWindowToTop + SwitchToThisWindow + SetForegroundWindow，
+  // 再校验前台窗口；UWP/ApplicationFrameHost 主窗口无效时继续尝试其子窗口。
+  static bool TryActivate(IntPtr h) {
+    if (h == IntPtr.Zero || !IsWindow(h)) return false;
+    if (GetForegroundWindow() == h) return true;
+    try { ShowWindow(h, 9); } catch { }
+    uint dummy = 0;
+    uint foreThread = GetWindowThreadProcessId(GetForegroundWindow(), out dummy);
+    uint targetThread = GetWindowThreadProcessId(h, out dummy);
+    uint current = GetCurrentThreadId();
+    bool attachedFore = foreThread != 0 && foreThread != current && AttachThreadInput(current, foreThread, true);
+    bool attachedTarget = targetThread != 0 && targetThread != current && AttachThreadInput(current, targetThread, true);
+    try {
+      BringWindowToTop(h);
+      SwitchToThisWindow(h, true);
+      SetForegroundWindow(h);
+      SetWindowPos(h, IntPtr.Zero, 0, 0, 0, 0, 0x0001 | 0x0002 | 0x0010);
+      BringWindowToTop(h);
+      SetForegroundWindow(h);
+    } finally {
+      if (attachedTarget) AttachThreadInput(current, targetThread, false);
+      if (attachedFore) AttachThreadInput(current, foreThread, false);
+    }
+    return GetForegroundWindow() == h;
+  }
+  public static bool Activate(IntPtr h) {
+    if (TryActivate(h)) return true;
+    IntPtr child = GetWindow(h, 5); // GW_CHILD
+    int guard = 0;
+    while (child != IntPtr.Zero && guard++ < 64) {
+      if (IsWindowVisible(child) && TryActivate(child)) return true;
+      child = GetWindow(child, 2);  // GW_HWNDNEXT
+    }
+    return false;
+  }
   public static IntPtr CaptureScaled(int sx, int sy, int sw, int sh, int dw, int dh) {
     IntPtr screen = GetDC(IntPtr.Zero);
     if (screen == IntPtr.Zero) return IntPtr.Zero;
@@ -745,6 +789,7 @@ $script:VK = @{
   'delete'=0x2E; 'del'=0x2E; 'insert'=0x2D; 'home'=0x24; 'end'=0x23; 'pageup'=0x21; 'pagedown'=0x22;
   'up'=0x26; 'down'=0x28; 'left'=0x25; 'right'=0x27; 'clear'=0x0C;
   'pause'=0x13; 'prtsc'=0x2C; 'printscreen'=0x2C; 'scrolllock'=0x91; 'numlock'=0x90; 'capslock'=0x14;
+  'add'=0x6B; 'subtract'=0x6D; 'multiply'=0x6A; 'divide'=0x6F; 'decimal'=0x6E;
 }
 for ($i = 1; $i -le 24; $i++) { $script:VK["f$i"] = 0x6F + $i }
 for ($i = 0; $i -lt 26; $i++) { $k = [string][char](0x61 + $i); $script:VK[$k] = 0x41 + $i }
@@ -1268,8 +1313,8 @@ while ($true) {
         if (-not [CUW]::IsWindow([IntPtr]$h)) { Fail('window not found: hwnd=' + $h) }
         $kind = [string]$cfg.kind
         if ($kind -eq 'activate') {
-          [void][CUW]::SetForegroundWindow([IntPtr]$h)
-          $resp = @{ ok = $true; action = 'activate'; handle = $h }
+          $activated = [CUW]::Activate([IntPtr]$h)
+          $resp = @{ ok = $true; action = 'activate'; handle = $h; activated = [bool]$activated }
         } elseif ($kind -eq 'move') {
           $r = $cfg.rect
           [void][CUW]::MoveWindow([IntPtr]$h, [int]$r.x, [int]$r.y, [int]$r.w, [int]$r.h, $true)
@@ -1772,6 +1817,8 @@ try {
   $stopAfterMs = 0
   if ($payload.stopAfterMs) { $stopAfterMs = [int]$payload.stopAfterMs }
   $hintText = ($hintTemplate -replace '\{key\}', $hotkey)
+  $showBanner = $true
+  if ($payload.PSObject.Properties.Name -contains 'visible') { $showBanner = [bool]$payload.visible }
 
   $mods = 0
   $vk = 0x1B
@@ -1800,6 +1847,8 @@ public static class CuGuard {
   [DllImport("user32.dll")] public static extern bool UnregisterHotKey(IntPtr hWnd, int id);
   [DllImport("user32.dll")] public static extern bool PeekMessage(out MSG lpMsg, IntPtr hWnd, uint wMsgFilterMin, uint wMsgFilterMax, uint wRemoveMsg);
   [DllImport("user32.dll")] public static extern bool SetWindowPos(IntPtr hWnd, IntPtr after, int x, int y, int cx, int cy, uint flags);
+  [DllImport("user32.dll")] public static extern bool SetWindowDisplayAffinity(IntPtr hWnd, uint dwAffinity);
+  public const uint WDA_EXCLUDEFROMCAPTURE = 0x00000011;
   public static readonly IntPtr HWND_TOPMOST = new IntPtr(-1);
   public const uint SWP_NOMOVE = 0x0002;
   public const uint SWP_NOSIZE = 0x0001;
@@ -1887,6 +1936,17 @@ public static class CuDesktop {
     $w = [System.Windows.Markup.XamlReader]::Load($reader)
     $w.FindName('TitleText').Text = $title
     $w.FindName('HintText').Text = $hintText
+    if (-not $showBanner) {
+      # 隐藏提示条但仍保留 HWND/消息循环：热键与超时守护照常工作，画面和截图都不受干扰
+      $w.Opacity = 0
+      $w.Width = 1
+      $w.Height = 1
+      $w.Left = -32000
+      $w.Top = -32000
+      $w.IsHitTestVisible = $false
+      $w.Focusable = $false
+      $w.Topmost = $false
+    }
     $w.Left = [Math]::Round(([System.Windows.SystemParameters]::PrimaryScreenWidth - $w.Width) / 2)
     $w.Top = 6
     $script:currentWindow = $w
@@ -1911,6 +1971,7 @@ public static class CuDesktop {
       try {
         $helper = New-Object System.Windows.Interop.WindowInteropHelper($thisWin)
         $script:hwnd = $helper.Handle
+        try { [void][CuGuard]::SetWindowDisplayAffinity($script:hwnd, [CuGuard]::WDA_EXCLUDEFROMCAPTURE) } catch { }
         $script:registered = [CuGuard]::RegisterHotKey($script:hwnd, $script:hotkeyId, [uint32]$mods, [uint32]$vk)
         $info = @{
           pid = [int]$PID
@@ -1963,7 +2024,7 @@ public static class CuDesktop {
             $script:currentWindow.Close()
             return
           }
-          [CuGuard]::Raise($script:hwnd)
+          if ($showBanner) { [CuGuard]::Raise($script:hwnd) }
         } catch { }
       }
       $elapsed = ((Get-Date) - $script:started).TotalMilliseconds

@@ -242,6 +242,8 @@ export interface GuardPayload {
   message?: string;
   hint?: string;
   timeoutMs?: number;
+  /** 是否显示可见提示条；false 时仅保留热键/超时守护窗口 */
+  visible?: boolean;
 }
 
 /**
