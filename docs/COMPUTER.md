@@ -237,7 +237,7 @@ Bot 设置 → 基本的「自动弹出远程桌面」（`autoOpenRemoteDesktop`
 
 - OpenSky 风格的安全与打断：新增 `dry-run` / `guide` 模式；`hold KEY` / `release KEY` / `hold mouse left` 行命令会调用按住/松开工具，停止时统一释放，避免卡键；`AgentRuntime` 增加用户接管回调与 generation 计数，用户接管时在途流式动作被丢弃，旧轮结果不再写回。
 
-- 动作级危险门（对齐 OpenSky）：除工具级模式门外，`define` 包装器对每条动作的参数做确定性检测——支付/密码/凭证为 `critical`，发送/提交/删除为 `sensitive`，`ctrl+enter` 视为提交。危险文本匹配只看 `text` / `value` / `target` 等自然语言字段，`keys` / `key` 里的物理按键名（如 `delete`、`ctrl+a`）不参与文本匹配，仅 `ctrl/control/cmd/command + enter/return` 作为提交快捷键单独判定。危险动作默认拦截并返回 `COMPUTER_DANGER_APPROVAL_REQUIRED` 与批准键；切到 `manual` 后输入 `/computer`、或宿主提供 `isDangerApproved` 回调即为显式批准（一次性）；自动模式下不会自动放行，错误信息会说明需切换到手动模式输入 `/computer` 批准，或改用撤销（Ctrl+Z）等普通操作。同一动作被拒绝两次后返回 `COMPUTER_DANGER_BLOCKED`，不再重试；硬停止清空计数。`computer_snapshot` 筛选结果为空时保留上一次编号表并只输出无匹配提示，不再追加「显示第 0-0 个」的分页行。
+- 动作级危险门（对齐 OpenSky）：除工具级模式门外，`define` 包装器对每条动作的参数做确定性检测——支付/密码/凭证为 `critical`，发送/提交/删除为 `sensitive`，`ctrl+enter` 视为提交。危险文本匹配只看 `text` / `value` / `target` 等自然语言字段，`keys` / `key` 里的物理按键名（如 `delete`、`ctrl+a`）不参与文本匹配，仅 `ctrl/control/cmd/command + enter/return` 作为提交快捷键单独判定。自动 / 后台模式下危险上下文不拦截，由模型自行安排动作；手动批准模式下未批准时返回 `COMPUTER_DANGER_APPROVAL_REQUIRED` 与批准键，输入 `/computer` 批准当前 Bot 后重试；宿主也可通过 `isDangerApproved` 回调做逐动作审批。同一动作被拒绝两次后返回 `COMPUTER_DANGER_BLOCKED`，不再重试；硬停止清空计数。`computer_snapshot` 筛选结果为空时保留上一次编号表并只输出无匹配提示，不再追加「显示第 0-0 个」的分页行。
 - 归一化坐标与严格校验：行命令支持 `@` 前缀表示 0..1000 归一化坐标（如 `click @500 300`），工具层按最近一次 `computer_screenshot` 的画面尺寸换算成像素；未截图时拒绝执行。行命令的参数个数、数值范围、方向枚举与按键白名单都严格校验，非法行直接忽略。
 - 边说边执行：开启流式动作时 `AgentRuntime` 让动作在后台串行执行，模型文本事件继续实时输出；工具调用/结果按顺序补发到事件流，用户接管或 generation 变化会丢弃旧轮结果。
 

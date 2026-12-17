@@ -8,7 +8,6 @@ import type { Provider } from "@hl/ai";
 import {
   ComputerError,
   assessDanger,
-  approveDangerKey,
   resetDangerState,
   parseComputerActionLine,
   parseLocalComputerCommand,
@@ -1862,31 +1861,34 @@ test("危险上下文评估区分凭证、敏感操作与普通文本", () => {
   assert.equal(assessDanger("computer_keypress", { keys: ["control", "enter"] }).level, "sensitive");
 });
 
-test("危险动作需显式批准，重复拒绝两次后停止重试", async () => {
+test("自动模式危险文本不拦截，手动未批准时仍拦截并计数", async () => {
   resetDangerState();
   await withWorkspace(async (workspace) => {
     const { byName } = buildTools({ mode: "auto" });
     const input = { text: "确认支付 100 元 " + Math.random().toString(36).slice(2) };
-    const first = await runTool(byName.computer_type!, input, workspace);
-    assert.equal(first.ok, false);
-    assert.equal(first.error?.code, "COMPUTER_DANGER_APPROVAL_REQUIRED");
-    const key = assessDanger("computer_type", input).key;
-    assert.match(String(first.content), new RegExp(key));
-    assert.match(String(first.content), /当前为自动模式/);
-    approveDangerKey(key);
-    const approved = await runTool(byName.computer_type!, input, workspace);
-    assert.equal(approved.ok, true);
+    const autoRun = await runTool(byName.computer_type!, input, workspace);
+    assert.equal(autoRun.ok, true);
 
     const deleteKey = await runTool(byName.computer_keypress!, { keys: ["delete"] }, workspace);
     assert.equal(deleteKey.ok, true);
 
+    const submitKeys = await runTool(byName.computer_keypress!, { keys: ["ctrl", "enter"] }, workspace);
+    assert.equal(submitKeys.ok, true);
+
+    const manual = buildTools({ mode: "manual" }, { isApproved: () => false });
     const blockedInput = { text: "删除测试文件 " + Math.random().toString(36).slice(2) };
     for (let i = 0; i < 2; i += 1) {
-      const denied = await runTool(byName.computer_type!, blockedInput, workspace);
+      const denied = await runTool(manual.byName.computer_type!, blockedInput, workspace);
       assert.equal(denied.error?.code, "COMPUTER_DANGER_APPROVAL_REQUIRED");
+      const key = assessDanger("computer_type", blockedInput).key;
+      assert.match(String(denied.content), new RegExp(key));
     }
-    const third = await runTool(byName.computer_type!, blockedInput, workspace);
+    const third = await runTool(manual.byName.computer_type!, blockedInput, workspace);
     assert.equal(third.error?.code, "COMPUTER_DANGER_BLOCKED");
+
+    const manualApproved = buildTools({ mode: "manual" }, { isApproved: () => true });
+    const approvedRun = await runTool(manualApproved.byName.computer_type!, input, workspace);
+    assert.equal(approvedRun.ok, true);
   });
   resetDangerState();
 });

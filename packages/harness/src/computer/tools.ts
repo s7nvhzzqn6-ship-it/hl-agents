@@ -1098,9 +1098,10 @@ export function createComputerTools(options: ComputerToolsOptions): Tool[] {
               if (denied >= 2) {
                 throw new ComputerError(
                   "COMPUTER_DANGER_BLOCKED",
-                  `同一危险动作已被拒绝两次，停止重试：${assessment.reasons.join("；")}；如确需执行，请用户切换到手动模式并在对话框输入 /computer 批准当前 Bot 后重试，或改用撤销（Ctrl+Z）等普通操作。`,
+                  `同一危险动作已被拒绝两次，停止重试：${assessment.reasons.join("；")}；请在手动批准模式下于对话框输入 /computer 批准当前 Bot 后重试。`,
                 );
               }
+              // 自动 / 后台模式由模型自行安排，不做动作级审批；只有手动批准模式未批准或宿主显式回调拒绝时才拦截
               const approved = options.isDangerApproved
                 ? await options.isDangerApproved({
                     tool: spec.name,
@@ -1108,16 +1109,14 @@ export function createComputerTools(options: ComputerToolsOptions): Tool[] {
                     level: assessment.level,
                     reasons: assessment.reasons,
                   })
-                : cfg.mode === "manual" && options.isApproved();
+                : cfg.mode === "manual"
+                  ? options.isApproved()
+                  : true;
               if (!approved) {
                 dangerDenials.set(assessment.key, denied + 1);
-                const approvalHint =
-                  cfg.mode === "auto"
-                    ? "当前为自动模式，危险上下文不会自动放行：如确需执行，请用户切换到手动模式并在对话框输入 /computer 批准当前 Bot 后重试（同一动作最多重试一次）；若只是误触，可改用撤销（Ctrl+Z）等普通按键或操作（普通按键本身不会触发此校验）。"
-                    : "请用户在手动批准模式下于对话框输入 /computer 批准当前 Bot 后重试（同一动作最多重试一次）。";
                 throw new ComputerError(
                   "COMPUTER_DANGER_APPROVAL_REQUIRED",
-                  `${assessment.level === "critical" ? "高危" : "敏感"}动作需显式批准：${assessment.reasons.join("；")}。批准键 ${assessment.key}；${approvalHint}`,
+                  `${assessment.level === "critical" ? "高危" : "敏感"}动作需显式批准：${assessment.reasons.join("；")}。批准键 ${assessment.key}；请在手动批准模式下于对话框输入 /computer 批准当前 Bot 后重试（同一动作最多重试一次）。`,
                 );
               }
             }

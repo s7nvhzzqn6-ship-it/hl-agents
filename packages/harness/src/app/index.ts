@@ -341,7 +341,7 @@ export function buildSystemPromptSections(options: HarnessOptions): PromptSectio
               ? "当前为引导模式：只读取屏幕与控件并在对话中指导用户逐步操作，不要尝试调用有副作用的 computer_* 工具。"
               : mode === "background"
                 ? "当前为后台注入模式：只用 computer_snapshot 定位元素，再用 computer_invoke / computer_set_value / computer_focus 直接操作目标应用；不要移动指针或抢占前台，坐标点击与坐标输入会被拒绝。"
-                : "当前为自动模式：可直接调用全部 computer_* 工具。",
+                : "当前为自动模式：可直接调用全部 computer_* 工具，危险上下文也不会拦截，由你自行判断并安排操作（误操作可用撤销等普通操作恢复）。",
       remoteLinux
         ? "接管提示条会显示在远端桌面顶部，点击「停止」按钮或调用 computer_stop 可急停（Wayland 不支持通用全局热键）；急停后除 computer_doctor 外的调用都会被拒绝，需用户输入 /computer 恢复。"
         : `接管提示条会显示在屏幕顶部，用户可按 ${stopHotkey} 或点「停止」急停；急停后除 computer_doctor 外的调用都会被拒绝，需用户输入 /computer 恢复。`,
