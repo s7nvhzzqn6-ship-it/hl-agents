@@ -48,6 +48,8 @@ export class ComputerError extends Error {
 export interface RunPsOptions {
   timeoutMs?: number;
   signal?: AbortSignal;
+  /** 本机键鼠拟人化速度倍数（仅 Windows worker 消费；1 = 常速，默认 2） */
+  inputSpeed?: number;
 }
 
 export type PsResult = Record<string, unknown> & { ok: boolean };
@@ -583,6 +585,19 @@ const WIN_WORKER_SETTLE_KINDS = new Set<ComputerAction["kind"]>([
   "listWindows",
   "foreground",
 ]);
+/** 需要把拟人化速度倍数下发给 Windows worker 的键鼠动作 */
+const WIN_WORKER_SPEED_KINDS = new Set<ComputerAction["kind"]>([
+  "click",
+  "type",
+  "keypress",
+  "keyDown",
+  "keyUp",
+  "mouseDown",
+  "mouseUp",
+  "scroll",
+  "drag",
+  "moveMouse",
+]);
 
 interface WinWorkerJob {
   payload: Record<string, unknown>;
@@ -962,7 +977,13 @@ export function createComputerBackend(
           const remaining = INPUT_SETTLE_MS - (Date.now() - lastInputAt);
           if (remaining > 0) await waitWithSignal(remaining, o?.signal);
         }
-        const result = await worker.request(payload, o);
+        const speed =
+          WIN_WORKER_SPEED_KINDS.has(action.kind) &&
+          typeof o?.inputSpeed === "number" &&
+          Number.isFinite(o.inputSpeed)
+            ? { inputSpeed: o.inputSpeed }
+            : {};
+        const result = await worker.request({ ...payload, ...speed }, o);
         if (WIN_WORKER_INPUT_KINDS.has(action.kind)) lastInputAt = Date.now();
         return result;
       }

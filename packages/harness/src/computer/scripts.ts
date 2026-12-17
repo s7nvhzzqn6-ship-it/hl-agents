@@ -159,6 +159,14 @@ const HUMAN_INPUT_CS = String.raw`public class CUI {
 
   public static double Rand(double min, double max) { return min + Rng.NextDouble() * (max - min); }
 
+  // 速度倍数：1 = 常速拟人节奏，2 = 2 倍速（默认），数值越大动作越快；允许 0.5–5、支持 1.1 / 1.2 这类小数。
+  static double ClampSpeed(double speed) {
+    if (double.IsNaN(speed) || speed <= 0) return 1.0;
+    if (speed < 0.5) speed = 0.5;
+    if (speed > 5.0) speed = 5.0;
+    return speed;
+  }
+
   static INPUT K(ushort vk, ushort scan, uint flags) {
     INPUT i = new INPUT(); i.type = 1;
     i.U.ki.wVk = vk; i.U.ki.wScan = scan; i.U.ki.dwFlags = flags; i.U.ki.time = 0; i.U.ki.dwExtraInfo = new IntPtr(Tag);
@@ -203,11 +211,12 @@ const HUMAN_INPUT_CS = String.raw`public class CUI {
   static double EaseInOutCubic(double t) { return t < 0.5 ? 4.0 * t * t * t : 1.0 - Math.Pow(-2.0 * t + 2.0, 3) / 2.0; }
 
   // 拟人轨迹：起止点间三次贝塞尔弧线（垂直方向随机弯曲）+ 缓动 + 末段过冲回拉 + 渐弱随机抖动，步间间隔也带随机。
-  static int CurveMove(int sx, int sy, int tx, int ty, bool human, double minMs, double maxMs, double msPerPx, double maxOvershoot) {
+  static int CurveMove(int sx, int sy, int tx, int ty, bool human, double minMs, double maxMs, double msPerPx, double maxOvershoot, double speed) {
     double dx = tx - sx, dy = ty - sy;
     double dist = Math.Sqrt(dx * dx + dy * dy);
     if (!human || dist < 2.0) { MoveAbs(tx, ty); return 1; }
-    double duration = Math.Min(maxMs, Math.Max(minMs, minMs + dist * msPerPx)) * Rand(0.88, 1.15);
+    double sp = ClampSpeed(speed);
+    double duration = Math.Min(maxMs, Math.Max(minMs, minMs + dist * msPerPx)) * Rand(0.88, 1.15) / sp;
     int steps = (int)(duration / 10.0);
     if (steps < 8) steps = 8;
     if (steps > 90) steps = 90;
@@ -247,14 +256,14 @@ const HUMAN_INPUT_CS = String.raw`public class CUI {
     SendOne(M(0, flag));
   }
 
-  public static int Move(bool human, int x, int y) {
+  public static int Move(bool human, int x, int y, double speed) {
     POINT p; GetCursorPos(out p);
-    return CurveMove(p.X, p.Y, x, y, human, 170.0, 620.0, 0.55, 7.0);
+    return CurveMove(p.X, p.Y, x, y, human, 170.0, 620.0, 0.55, 7.0, speed);
   }
 
-  public static void Click(bool human, int x, int y, string kind) {
+  public static void Click(bool human, int x, int y, string kind, double speed) {
     string k = (kind == null ? "click" : kind).ToLowerInvariant();
-    Move(human, x, y);
+    Move(human, x, y, speed);
     if (!human) {
       if (k == "double_click") {
         MouseButton("left", true); Sleep(15.0); MouseButton("left", false); Sleep(30.0);
@@ -265,71 +274,74 @@ const HUMAN_INPUT_CS = String.raw`public class CUI {
       MouseButton(fastButton, true); Sleep(15.0); MouseButton(fastButton, false);
       return;
     }
-    Sleep(Rand(45.0, 80.0));  // 移到目标后短暂瞄准再按
+    double sp = ClampSpeed(speed);
+    Sleep(Math.Max(8.0, Rand(45.0, 80.0) / sp));  // 移到目标后短暂瞄准再按
     if (k == "right_click" || k == "middle_click") {
       string b = k == "right_click" ? "right" : "middle";
-      MouseButton(b, true); Sleep(Rand(55.0, 88.0)); MouseButton(b, false);
+      MouseButton(b, true); Sleep(Math.Max(10.0, Rand(55.0, 88.0) / sp)); MouseButton(b, false);
     } else if (k == "double_click") {
       for (int i = 0; i < 2; i++) {
-        if (i > 0) Sleep(Rand(95.0, 132.0));
-        MouseButton("left", true); Sleep(Rand(48.0, 76.0)); MouseButton("left", false);
+        if (i > 0) Sleep(Math.Max(15.0, Rand(95.0, 132.0) / sp));
+        MouseButton("left", true); Sleep(Math.Max(10.0, Rand(48.0, 76.0) / sp)); MouseButton("left", false);
       }
     } else {
-      MouseButton("left", true); Sleep(Rand(52.0, 88.0)); MouseButton("left", false);
+      MouseButton("left", true); Sleep(Math.Max(10.0, Rand(52.0, 88.0) / sp)); MouseButton("left", false);
     }
   }
 
-  public static void Scroll(bool human, int x, int y, string dir, int clicks) {
-    Move(human, x, y);
+  public static void Scroll(bool human, int x, int y, string dir, int clicks, double speed) {
+    Move(human, x, y, speed);
     if (clicks <= 0) clicks = 1;
     string d = (dir == null ? "down" : dir).ToLowerInvariant();
     bool horiz = d == "left" || d == "right";
     int sign = (d == "up" || d == "left") ? 1 : -1;
     int total = 120 * clicks;
     if (!human) { SendOne(M(unchecked((uint)(sign * total)), horiz ? MouseHWheelFlag : MouseWheelFlag)); return; }
-    Sleep(Rand(35.0, 70.0));
+    double sp = ClampSpeed(speed);
+    Sleep(Math.Max(8.0, Rand(35.0, 70.0) / sp));
     int chunks = clicks > 8 ? 8 : clicks;
     int sent = 0;
     for (int i = 0; i < chunks; i++) {
       int part = (i == chunks - 1) ? total - sent : total / chunks;
       sent += part;
       SendOne(M(unchecked((uint)(sign * part)), horiz ? MouseHWheelFlag : MouseWheelFlag));
-      if (i < chunks - 1) Sleep(Rand(38.0, 78.0));
+      if (i < chunks - 1) Sleep(Math.Max(6.0, Rand(38.0, 78.0) / sp));
     }
   }
 
-  public static void DragWith(bool human, int sx, int sy, int tx, int ty, ushort[] holdKeys) {
+  public static void DragWith(bool human, int sx, int sy, int tx, int ty, ushort[] holdKeys, double speed) {
+    double sp = ClampSpeed(speed);
     POINT p; GetCursorPos(out p);
-    CurveMove(p.X, p.Y, sx, sy, human, 170.0, 560.0, 0.5, 7.0);
-    if (human) Sleep(Rand(50.0, 95.0));
+    CurveMove(p.X, p.Y, sx, sy, human, 170.0, 560.0, 0.5, 7.0, speed);
+    if (human) Sleep(Math.Max(8.0, Rand(50.0, 95.0) / sp));
     if (holdKeys != null && holdKeys.Length > 0) {
       for (int i = 0; i < holdKeys.Length; i++) {
         SendOne(K(holdKeys[i], 0, 0));
-        if (human && i < holdKeys.Length - 1) Sleep(Rand(18.0, 38.0));
+        if (human && i < holdKeys.Length - 1) Sleep(Math.Max(4.0, Rand(18.0, 38.0) / sp));
       }
-      Sleep(human ? Rand(35.0, 65.0) : 15.0);
+      Sleep(human ? Math.Max(8.0, Rand(35.0, 65.0) / sp) : 15.0);
     }
     MouseButton("left", true);
-    Sleep(human ? Rand(65.0, 110.0) : 20.0);
+    Sleep(human ? Math.Max(10.0, Rand(65.0, 110.0) / sp) : 20.0);
     GetCursorPos(out p);
-    CurveMove(p.X, p.Y, tx, ty, human, 260.0, 880.0, 0.7, 0.0);
-    Sleep(human ? Rand(55.0, 100.0) : 20.0);
+    CurveMove(p.X, p.Y, tx, ty, human, 260.0, 880.0, 0.7, 0.0, speed);
+    Sleep(human ? Math.Max(10.0, Rand(55.0, 100.0) / sp) : 20.0);
     MouseButton("left", false);
     if (holdKeys != null && holdKeys.Length > 0) {
-      if (human) Sleep(Rand(30.0, 60.0));
+      if (human) Sleep(Math.Max(6.0, Rand(30.0, 60.0) / sp));
       for (int i = holdKeys.Length - 1; i >= 0; i--) SendOne(K(holdKeys[i], 0, KeyUpFlag));
     }
   }
 
-  public static void MouseDown(bool human, int x, int y, string button) {
-    Move(human, x, y);
-    if (human) Sleep(Rand(35.0, 70.0));
+  public static void MouseDown(bool human, int x, int y, string button, double speed) {
+    Move(human, x, y, speed);
+    if (human) Sleep(Math.Max(8.0, Rand(35.0, 70.0) / ClampSpeed(speed)));
     MouseButton(button, true);
   }
 
-  public static void MouseUp(bool human, int x, int y, string button) {
-    Move(human, x, y);
-    if (human) Sleep(Rand(25.0, 55.0));
+  public static void MouseUp(bool human, int x, int y, string button, double speed) {
+    Move(human, x, y, speed);
+    if (human) Sleep(Math.Max(6.0, Rand(25.0, 55.0) / ClampSpeed(speed)));
     MouseButton(button, false);
   }
 
@@ -346,10 +358,11 @@ const HUMAN_INPUT_CS = String.raw`public class CUI {
 
   // 逐字输入：按下时长 + 随机字间间隔（未配置 typingIntervalMs 时用 42ms 基准），
   // 标点/换行后额外停顿，长文本累计超过预算后自动转入快速补完（避免一条消息卡很久）。
-  public static int Type(bool human, string text, int intervalMs, bool sendEnter) {
+  public static int Type(bool human, string text, int intervalMs, bool sendEnter, double speed) {
     if (text == null) text = "";
     int count = 0;
-    double baseMs = intervalMs > 0 ? (double)intervalMs : 42.0;
+    double sp = ClampSpeed(speed);
+    double baseMs = (intervalMs > 0 ? (double)intervalMs : 42.0) / sp;
     double budgetMs = 3000.0;
     double spent = 0.0;
     for (int i = 0; i < text.Length; i++) {
@@ -372,7 +385,7 @@ const HUMAN_INPUT_CS = String.raw`public class CUI {
         count++;
         continue;
       }
-      double hold = Rand(14.0, 30.0);
+      double hold = Math.Max(4.0, Rand(14.0, 30.0) / sp);
       if (surrogate) {
         char lo = text[i + 1];
         INPUT[] batch = new INPUT[4];
@@ -384,7 +397,7 @@ const HUMAN_INPUT_CS = String.raw`public class CUI {
         i++;
         Sleep(hold);
         count++;
-        spent += hold + Rand(10.0, 26.0);
+        spent += hold + Math.Max(4.0, Rand(10.0, 26.0) / sp);
         continue;
       }
       SendChar(ch, true);
@@ -392,24 +405,24 @@ const HUMAN_INPUT_CS = String.raw`public class CUI {
       SendChar(ch, false);
       count++;
       double gap = baseMs * Rand(0.68, 1.34) - hold;
-      if (IsPause(ch)) gap += Rand(55.0, 115.0);
-      else if (ch == ' ') gap += Rand(8.0, 22.0);
+      if (IsPause(ch)) gap += Math.Max(10.0, Rand(55.0, 115.0) / sp);
+      else if (ch == ' ') gap += Math.Max(2.0, Rand(8.0, 22.0) / sp);
       if (gap < 0) gap = 0;
       if (spent + hold + gap > budgetMs) gap = Math.Max(0, budgetMs - spent - hold);
       if (gap > 0) Sleep(gap);
       spent += hold + gap;
     }
     if (sendEnter) {
-      if (human) Sleep(Rand(70.0, 120.0));
+      if (human) Sleep(Math.Max(10.0, Rand(70.0, 120.0) / sp));
       SendOne(K(0x0D, 0, 0));
-      Sleep(human ? Rand(45.0, 85.0) : 10.0);
+      Sleep(human ? Math.Max(10.0, Rand(45.0, 85.0) / sp) : 10.0);
       SendOne(K(0x0D, 0, KeyUpFlag));
     }
     return count;
   }
 
   // 组合键：修饰键先按下 → 短停顿 → 主键按下 → 保持 → 主键抬起 → 短停顿 → 修饰键抬起。
-  public static void KeyCombo(bool human, ushort[] keys) {
+  public static void KeyCombo(bool human, ushort[] keys, double speed) {
     if (keys == null || keys.Length == 0) return;
     ushort[] mods = new ushort[keys.Length];
     ushort[] mains = new ushort[keys.Length];
@@ -426,12 +439,13 @@ const HUMAN_INPUT_CS = String.raw`public class CUI {
       for (int i = mc - 1; i >= 0; i--) SendOne(K(mods[i], 0, KeyUpFlag));
       return;
     }
-    for (int i = 0; i < mc; i++) { SendOne(K(mods[i], 0, 0)); if (i < mc - 1) Sleep(Rand(15.0, 35.0)); }
-    if (mc > 0) Sleep(Rand(35.0, 65.0));
-    for (int i = 0; i < nc; i++) { SendOne(K(mains[i], 0, 0)); if (i < nc - 1) Sleep(Rand(20.0, 40.0)); }
-    Sleep(nc > 0 ? Rand(45.0, 80.0) : Rand(20.0, 40.0));
-    for (int i = nc - 1; i >= 0; i--) { SendOne(K(mains[i], 0, KeyUpFlag)); if (i > 0) Sleep(Rand(12.0, 28.0)); }
-    if (mc > 0) Sleep(Rand(22.0, 45.0));
+    double sp = ClampSpeed(speed);
+    for (int i = 0; i < mc; i++) { SendOne(K(mods[i], 0, 0)); if (i < mc - 1) Sleep(Math.Max(4.0, Rand(15.0, 35.0) / sp)); }
+    if (mc > 0) Sleep(Math.Max(8.0, Rand(35.0, 65.0) / sp));
+    for (int i = 0; i < nc; i++) { SendOne(K(mains[i], 0, 0)); if (i < nc - 1) Sleep(Math.Max(5.0, Rand(20.0, 40.0) / sp)); }
+    Sleep(nc > 0 ? Math.Max(12.0, Rand(45.0, 80.0) / sp) : Math.Max(8.0, Rand(20.0, 40.0) / sp));
+    for (int i = nc - 1; i >= 0; i--) { SendOne(K(mains[i], 0, KeyUpFlag)); if (i > 0) Sleep(Math.Max(4.0, Rand(12.0, 28.0) / sp)); }
+    if (mc > 0) Sleep(Math.Max(6.0, Rand(22.0, 45.0) / sp));
     for (int i = mc - 1; i >= 0; i--) SendOne(K(mods[i], 0, KeyUpFlag));
   }
 }`;
@@ -446,7 +460,7 @@ export const INPUT_PS1 = String.raw`# computer-user / input.ps1 — mouse & keyb
 #      "text": string, "sendEnter": bool,
 #      "keys": [names], "holdKeys": [names],
 #      "direction": "up|down|left|right", "clicks": int,
-#      "typingIntervalMs": int, "human": bool }
+#      "typingIntervalMs": int, "human": bool, "inputSpeed": number }
 # Output: stdout JSON { ok, cursor:[x,y], ... } | { ok:false, error }
 param([string]$Json = "")
 $ErrorActionPreference = "Stop"
@@ -523,6 +537,10 @@ function Resolve-Key($name) {
 }
 
 $human = ($cfg.human -eq $true)
+$speed = 2.0
+if ($null -ne $cfg.inputSpeed) { try { $speed = [double]$cfg.inputSpeed } catch { $speed = 2.0 } }
+if ($speed -lt 0.5) { $speed = 0.5 }
+if ($speed -gt 5.0) { $speed = 5.0 }
 switch ($action) {
   "getpos" {
     $c = Get-CursorJson
@@ -531,14 +549,14 @@ switch ($action) {
   }
   "move" {
     $x = [int]$cfg.coordinate[0]; $y = [int]$cfg.coordinate[1]
-    [CUI]::Move($human, $x, $y) | Out-Null
+    [CUI]::Move($human, $x, $y, $speed) | Out-Null
     Write-Output (ConvertTo-Json -Compress @{ ok = $true; cursor = @($x, $y) })
     exit 0
   }
   "click" {
     $x = [int]$cfg.coordinate[0]; $y = [int]$cfg.coordinate[1]
     $a = [string]$cfg.action2; if ([string]::IsNullOrWhiteSpace($a)) { $a = "click" }
-    [CUI]::Click($human, $x, $y, $a)
+    [CUI]::Click($human, $x, $y, $a, $speed)
     Write-Output (ConvertTo-Json -Compress @{ ok = $true; cursor = @($x, $y); action = $a })
     exit 0
   }
@@ -549,7 +567,7 @@ switch ($action) {
     if ($null -ne $cfg.holdKeys -and @($cfg.holdKeys).Count -gt 0) {
       foreach ($hk in @($cfg.holdKeys)) { $r = Resolve-Key $hk; if ($null -ne $r -and $r.ContainsKey("vk")) { $holdVks.Add([UInt16]$r.vk) } }
     }
-    [CUI]::DragWith($human, $sx, $sy, $tx, $ty, $holdVks.ToArray())
+    [CUI]::DragWith($human, $sx, $sy, $tx, $ty, $holdVks.ToArray(), $speed)
     Write-Output (ConvertTo-Json -Compress @{ ok = $true; from = @($sx, $sy); to = @($tx, $ty); cursor = @($tx, $ty) })
     exit 0
   }
@@ -557,14 +575,14 @@ switch ($action) {
     $x = [int]$cfg.coordinate[0]; $y = [int]$cfg.coordinate[1]
     $dir = [string]$cfg.direction; if ([string]::IsNullOrWhiteSpace($dir)) { $dir = "down" }
     $clicks = [int]$cfg.clicks; if ($clicks -le 0) { $clicks = 1 }
-    [CUI]::Scroll($human, $x, $y, $dir, $clicks)
+    [CUI]::Scroll($human, $x, $y, $dir, $clicks, $speed)
     Write-Output (ConvertTo-Json -Compress @{ ok = $true; cursor = @($x, $y); direction = $dir; clicks = $clicks })
     exit 0
   }
   "type" {
     $text = [string]$cfg.text
     $interval = [int]$cfg.typingIntervalMs; if ($interval -lt 0) { $interval = 0 }
-    $count = [CUI]::Type($human, $text, $interval, [bool]$cfg.sendEnter)
+    $count = [CUI]::Type($human, $text, $interval, [bool]$cfg.sendEnter, $speed)
     Write-Output (ConvertTo-Json -Compress @{ ok = $true; chars = $count; sendEnter = [bool]$cfg.sendEnter; cursor = (Get-CursorJson) })
     exit 0
   }
@@ -577,7 +595,7 @@ switch ($action) {
     foreach ($r in $down) { if (-not $r.ContainsKey("vk")) { $allVk = $false } }
     if ($allVk) {
       $vks = @(); foreach ($r in $down) { $vks += [UInt16]$r.vk }
-      [CUI]::KeyCombo($human, [UInt16[]]$vks)
+      [CUI]::KeyCombo($human, [UInt16[]]$vks, $speed)
     } else {
       foreach ($r in $down) { if ($r.ContainsKey("vk")) { [CU]::KeyDown($r.vk) } else { [CU]::CharDown($r.ch) } }
       Start-Sleep -Milliseconds 50
@@ -590,14 +608,14 @@ switch ($action) {
   "mousedown" {
     $x = [int]$cfg.coordinate[0]; $y = [int]$cfg.coordinate[1]
     $button = [string]$cfg.button
-    [CUI]::MouseDown($human, $x, $y, $button)
+    [CUI]::MouseDown($human, $x, $y, $button, $speed)
     Write-Output (ConvertTo-Json -Compress @{ ok = $true; action = "down"; button = $button; cursor = @($x, $y) })
     exit 0
   }
   "mouseup" {
     $x = [int]$cfg.coordinate[0]; $y = [int]$cfg.coordinate[1]
     $button = [string]$cfg.button
-    [CUI]::MouseUp($human, $x, $y, $button)
+    [CUI]::MouseUp($human, $x, $y, $button, $speed)
     Write-Output (ConvertTo-Json -Compress @{ ok = $true; action = "up"; button = $button; cursor = @($x, $y) })
     exit 0
   }
@@ -1051,17 +1069,21 @@ while ($true) {
     $cfg = ([Text.Encoding]::UTF8.GetString([Convert]::FromBase64String($line)) | ConvertFrom-Json)
     $action = [string]$cfg.action
     $human = $true; if ($null -ne $cfg.human) { $human = [bool]$cfg.human }
+    $speed = 2.0
+    if ($null -ne $cfg.inputSpeed) { try { $speed = [double]$cfg.inputSpeed } catch { $speed = 2.0 } }
+    if ($speed -lt 0.5) { $speed = 0.5 }
+    if ($speed -gt 5.0) { $speed = 5.0 }
     switch ($action) {
       'getpos' { $resp = @{ ok = $true; cursor = (Get-CursorJson) } }
       'move' {
         $x = [int]$cfg.coordinate[0]; $y = [int]$cfg.coordinate[1]
-        [CUI]::Move($human, $x, $y) | Out-Null
+        [CUI]::Move($human, $x, $y, $speed) | Out-Null
         $resp = @{ ok = $true; cursor = @($x, $y) }
       }
       'click' {
         $x = [int]$cfg.coordinate[0]; $y = [int]$cfg.coordinate[1]
         $a = [string]$cfg.action2; if ([string]::IsNullOrWhiteSpace($a)) { $a = 'click' }
-        [CUI]::Click($human, $x, $y, $a)
+        [CUI]::Click($human, $x, $y, $a, $speed)
         $resp = @{ ok = $true; cursor = @($x, $y); action = $a }
       }
       'drag' {
@@ -1071,20 +1093,20 @@ while ($true) {
         if ($null -ne $cfg.holdKeys -and @($cfg.holdKeys).Count -gt 0) {
           foreach ($hk in @($cfg.holdKeys)) { $r = Resolve-Key $hk; if ($null -ne $r -and $r.ContainsKey('vk')) { $holdVks.Add([UInt16]$r.vk) } }
         }
-        [CUI]::DragWith($human, $sx, $sy, $tx, $ty, $holdVks.ToArray())
+        [CUI]::DragWith($human, $sx, $sy, $tx, $ty, $holdVks.ToArray(), $speed)
         $resp = @{ ok = $true; from = @($sx, $sy); to = @($tx, $ty); cursor = @($tx, $ty) }
       }
       'scroll' {
         $x = [int]$cfg.coordinate[0]; $y = [int]$cfg.coordinate[1]
         $dir = [string]$cfg.direction; if ([string]::IsNullOrWhiteSpace($dir)) { $dir = 'down' }
         $clicks = [int]$cfg.clicks; if ($clicks -le 0) { $clicks = 1 }
-        [CUI]::Scroll($human, $x, $y, $dir, $clicks)
+        [CUI]::Scroll($human, $x, $y, $dir, $clicks, $speed)
         $resp = @{ ok = $true; cursor = @($x, $y); direction = $dir; clicks = $clicks }
       }
       'type' {
         $text = [string]$cfg.text
         $interval = [int]$cfg.typingIntervalMs; if ($interval -lt 0) { $interval = 0 }
-        $count = [CUI]::Type($human, $text, $interval, [bool]$cfg.sendEnter)
+        $count = [CUI]::Type($human, $text, $interval, [bool]$cfg.sendEnter, $speed)
         $resp = @{ ok = $true; chars = $count; sendEnter = [bool]$cfg.sendEnter; cursor = (Get-CursorJson) }
       }
       'keypress' {
@@ -1096,7 +1118,7 @@ while ($true) {
         foreach ($r in $down) { if (-not $r.ContainsKey('vk')) { $allVk = $false } }
         if ($allVk) {
           $vks = @(); foreach ($r in $down) { $vks += [UInt16]$r.vk }
-          [CUI]::KeyCombo($human, [UInt16[]]$vks)
+          [CUI]::KeyCombo($human, [UInt16[]]$vks, $speed)
         } else {
           foreach ($r in $down) { if ($r.ContainsKey('vk')) { [CUW]::KeyDown($r.vk) } else { [CUW]::CharDown($r.ch) } }
           Start-Sleep -Milliseconds 50
@@ -1108,13 +1130,13 @@ while ($true) {
       'mousedown' {
         $x = [int]$cfg.coordinate[0]; $y = [int]$cfg.coordinate[1]
         $button = [string]$cfg.button
-        [CUI]::MouseDown($human, $x, $y, $button)
+        [CUI]::MouseDown($human, $x, $y, $button, $speed)
         $resp = @{ ok = $true; action = 'down'; button = $button; cursor = @($x, $y) }
       }
       'mouseup' {
         $x = [int]$cfg.coordinate[0]; $y = [int]$cfg.coordinate[1]
         $button = [string]$cfg.button
-        [CUI]::MouseUp($human, $x, $y, $button)
+        [CUI]::MouseUp($human, $x, $y, $button, $speed)
         $resp = @{ ok = $true; action = 'up'; button = $button; cursor = @($x, $y) }
       }
       'keydown' {

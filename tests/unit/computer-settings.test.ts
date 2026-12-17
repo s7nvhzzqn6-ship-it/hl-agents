@@ -17,6 +17,7 @@ test("computer settings: 默认禁用且非法字段回退到默认值", () => {
     approveObserve: 1,
     defaultScale: 99,
     typingIntervalMs: -5,
+    inputSpeed: 99,
     scrollUnits: 0,
     takeoverMinutes: 99999,
     cdpPort: 100000,
@@ -29,6 +30,9 @@ test("computer settings: 默认禁用且非法字段回退到默认值", () => {
   assert.equal(fallback.approveObserve, false);
   assert.equal(fallback.defaultScale, 1);
   assert.equal(fallback.typingIntervalMs, 0);
+  assert.equal(fallback.inputSpeed, 5);
+  assert.equal(normalizeComputerSettings({ inputSpeed: 1.234 }).inputSpeed, 1.23);
+  assert.equal(DEFAULT_COMPUTER_SETTINGS.inputSpeed, 2);
   assert.equal(fallback.scrollUnits, 1);
   assert.equal(fallback.takeoverMinutes, 1440);
   assert.equal(fallback.cdpPort, 65535);
@@ -41,6 +45,7 @@ test("computer settings: 默认禁用且非法字段回退到默认值", () => {
     toolMode: "lite",
     defaultScale: 0.5,
     typingIntervalMs: 30,
+    inputSpeed: 1.2,
     scrollUnits: 4,
     stopHotkey: " Ctrl+Alt+Q ",
     takeoverMinutes: 0,
@@ -53,6 +58,7 @@ test("computer settings: 默认禁用且非法字段回退到默认值", () => {
     aiCanChangeMode: true,
     defaultScale: 0.5,
     typingIntervalMs: 30,
+    inputSpeed: 1.2,
     scrollUnits: 4,
     stopHotkey: "ctrl+alt+q",
     takeoverMinutes: 0,

@@ -961,6 +961,8 @@ export interface ComputerUseSettingsView {
   defaultScale: number;
   /** 逐字输入间隔（毫秒） */
   typingIntervalMs: number;
+  /** 本机键鼠拟人化速度倍数：1 = 常速拟人节奏，越大越快（0.5–5，1.1 / 1.2 可微调），默认 2 */
+  inputSpeed: number;
   /** 每次滚动滚轮格数 */
   scrollUnits: number;
   /** 接管提示条停止热键（仅 Windows 生效），如 ctrl+alt+esc */
@@ -982,6 +984,7 @@ export const DEFAULT_COMPUTER_SETTINGS: ComputerUseSettingsView = {
   aiCanChangeMode: false,
   defaultScale: 1,
   typingIntervalMs: 0,
+  inputSpeed: 2,
   scrollUnits: 1,
   stopHotkey: "ctrl+alt+esc",
   takeoverMinutes: 30,

@@ -122,7 +122,8 @@ Bot 设置 → 基本的「自动弹出远程桌面」（`autoOpenRemoteDesktop`
 | `aiCanChangeMode` | `false` | 是否允许模型用 `computer_set_mode` 改模式（禁用模式下始终拒绝） |
 | `toolMode` | `all` | `all`（21 个）或 `lite`（10 个常用） |
 | `defaultScale` | `1` | 截图默认缩放 0.1–1 |
-| `typingIntervalMs` | `0` | 逐字输入间隔 0–500ms |
+| `typingIntervalMs` | `0` | 逐字输入间隔 0–500ms（仍会乘以 `inputSpeed` 倍数） |
+| `inputSpeed` | `2` | 本机键鼠拟人化速度倍数（0.5–5，支持 1.1 / 1.2 这类小数）；1 = 常速拟人节奏，越大越快，默认 2 倍速 |
 | `scrollUnits` | `1` | 每次滚动的滚轮格数（1–20） |
 | `stopHotkey` | `ctrl+alt+esc` | 提示条停止热键（1–40 字符；仅 Windows 生效） |
 | `takeoverMinutes` | `30` | 提示条自动收起并急停的分钟数；0 = 不自动收起 |
@@ -278,7 +279,7 @@ Bot 设置 → 基本的「自动弹出远程桌面」（`autoOpenRemoteDesktop`
 
 ## 键鼠拟人化与本地 OCR（2026-12-17）
 
-- **Windows 拟人化键鼠**：`worker.ps1` 内置 C# `CUI`（与 macOS `mac-input.swift` 的 `Pace` 对齐，参考开源实现 ghost-cursor / HumanCursor / WindMouse）：鼠标走三次贝塞尔弧线 + easeInOutCubic 缓动 + 末段 3% 过冲回拉 + 渐弱随机抖动，步间隔约 7–13ms 随机，总时长按距离 170–620ms；点击前 45–80ms 瞄准停顿、按压 52–88ms、双击间隔 95–132ms；滚轮按格分 1–8 小步；拖拽（含按住修饰键）走缓动轨迹且不做过冲；打字按 42ms/字基准（`typingIntervalMs>0` 时覆盖）、按下 14–30ms、字间随机 0.68–1.34 倍、标点/换行后额外 55–115ms 停顿、累计 3 秒预算后快速补完剩余字符；组合键按「修饰键按下 → 主键按下 → 保持 → 抬起 → 修饰键抬起」节奏发送。
+- **Windows 拟人化键鼠**：`worker.ps1` 内置 C# `CUI`（与 macOS `mac-input.swift` 的 `Pace` 对齐，参考开源实现 ghost-cursor / HumanCursor / WindMouse）：鼠标走三次贝塞尔弧线 + easeInOutCubic 缓动 + 末段 3% 过冲回拉 + 渐弱随机抖动，步间隔约 7–13ms 随机，总时长按距离 170–620ms；点击前 45–80ms 瞄准停顿、按压 52–88ms、双击间隔 95–132ms；滚轮按格分 1–8 小步；拖拽（含按住修饰键）走缓动轨迹且不做过冲；打字按 42ms/字基准（`typingIntervalMs>0` 时覆盖）、按下 14–30ms、字间随机 0.68–1.34 倍、标点/换行后额外 55–115ms 停顿、累计 3 秒预算后快速补完剩余字符；组合键按「修饰键按下 → 主键按下 → 保持 → 抬起 → 修饰键抬起」节奏发送。以上为 **1 倍速（常速拟人节奏）** 的基准耗时，实际延迟统一除以 `inputSpeed` 倍数（默认 **2 倍速**，即基准耗时减半；支持 0.5–5 与 1.1 / 1.2 这类小数，设置页「电脑操作 → 键鼠拟人化速度倍数」修改），按压等极短动作保留下限（鼠标 10ms、按键 12ms）避免丢事件。
 - **不误判用户接管**：拟人移动全部走 `SendInput` 绝对坐标（`MOUSEEVENTF_MOVE|ABSOLUTE|VIRTUALDESK`，支持多屏 / 负坐标），并带 `dwExtraInfo=0x05C7D1FE` 事件标记；Windows 低层 hook 监听会将其视为 Agent 注入并忽略，不会触发「三连移动即用户接管」。`input.ps1` 默认非拟人（远程桌面面板接管要求低延迟），可传 `"human": true` 开启拟人节奏。
 - **本地 OCR 定位**（可选安装）：`python -m pip install rapidocr-onnxruntime` 后自动生效——模型为 PP-OCRv4 det/rec/cls（合计约 15MB，纯 CPU）；常驻子进程首次加载 + 首次推理预热约 2–8 秒（视文字密度与磁盘缓存），后续 1280 宽截图约 0.4–2.2 秒（文字越密越慢）；空闲 2 分钟自动退出。`computer_locate_text` / `computer_click_text` 的定位顺序变为：前台窗口 UIA 控件表 → 本地 OCR 文本框匹配（去空格小写化，精确匹配优先，其次互相包含且文字更短更贴近者优先）→ 快模型看截图。未安装 Python / `rapidocr_onnxruntime` 时静默跳过并冷却 10 分钟再试，不影响原有路径。环境变量：`HL_OCR_PYTHON` 指定解释器、`HL_OCR_DISABLED=1` 完全关闭。
 - **本地更小 VLM 备选**：若需要按外观/图标语义定位（而非文字），本机 RTX 5070 Laptop（8GB 显存）可跑 Ollama / llama.cpp 暴露 OpenAI 兼容接口，把模型条目设为 `supportsImages: true` 并选作「快模型」（`fastModel`）即可复用现有 `fastVision` 链路；纯文字定位优先用上面的 15MB OCR，成本最低。

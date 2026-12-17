@@ -111,6 +111,7 @@ export function normalizeComputerSettings(
       typeof raw.aiCanChangeMode === "boolean" ? raw.aiCanChangeMode : fallback.aiCanChangeMode,
     defaultScale: numberIn(raw.defaultScale, fallback.defaultScale, 0.1, 1),
     typingIntervalMs: Math.round(numberIn(raw.typingIntervalMs, fallback.typingIntervalMs, 0, 500)),
+    inputSpeed: Math.round(numberIn(raw.inputSpeed, fallback.inputSpeed, 0.5, 5) * 100) / 100,
     scrollUnits: Math.round(numberIn(raw.scrollUnits, fallback.scrollUnits, 1, 20)),
     stopHotkey:
       hotkeyRaw && hotkeyRaw.length <= 40 ? hotkeyRaw : (fallback.stopHotkey || DEFAULT_COMPUTER_SETTINGS.stopHotkey),

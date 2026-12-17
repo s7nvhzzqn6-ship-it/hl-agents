@@ -32,6 +32,7 @@ const COMPUTER_PATCH_FIELDS = new Set([
   "aiCanChangeMode",
   "defaultScale",
   "typingIntervalMs",
+  "inputSpeed",
   "scrollUnits",
   "stopHotkey",
   "takeoverMinutes",
@@ -78,6 +79,7 @@ function validateComputerPatch(raw: Record<string, unknown>): void {
   };
   numberIn("defaultScale", 0.1, 1);
   numberIn("typingIntervalMs", 0, 500, true);
+  numberIn("inputSpeed", 0.5, 5);
   numberIn("scrollUnits", 1, 20, true);
   numberIn("takeoverMinutes", 0, 1440, true);
   numberIn("cdpPort", 0, 65535, true);

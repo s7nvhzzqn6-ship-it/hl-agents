@@ -607,6 +607,11 @@ export function createComputerTools(options: ComputerToolsOptions): Tool[] {
     ...DEFAULT_COMPUTER_SETTINGS,
     ...options.getConfig(),
   });
+  /** 本机键鼠拟人化速度倍数（配置缺失时用默认 2 倍速） */
+  const resolveInputSpeed = (): number => {
+    const value = Number(resolveConfig().inputSpeed);
+    return Number.isFinite(value) ? value : DEFAULT_COMPUTER_SETTINGS.inputSpeed;
+  };
   /** 最近一次截图的画面尺寸，供归一化坐标换算 */
   const lastFrameSize = new Map<string, { width: number; height: number }>();
   /** 远端状态检查很贵（一次 SSH 往返）：按后端实例做短时缓存，急停与接管检测仍走本地监听 */
@@ -1277,7 +1282,7 @@ export function createComputerTools(options: ComputerToolsOptions): Tool[] {
       const res = await executeComputerAction(
         backend,
         { kind: "click", coordinate, action2: action },
-        { signal: ctx.signal },
+        { signal: ctx.signal, inputSpeed: resolveInputSpeed() },
       );
       const verb = action === "right_click" ? "右键点击" : action === "double_click" ? "双击" : "点击";
       return ok(`已${verb} [${coordinate[0]}, ${coordinate[1]}]`, {
@@ -1314,7 +1319,7 @@ export function createComputerTools(options: ComputerToolsOptions): Tool[] {
           sendEnter,
           typingIntervalMs: Math.max(0, Math.round(cfg.typingIntervalMs || 0)),
         },
-        { signal: ctx.signal },
+        { signal: ctx.signal, inputSpeed: resolveInputSpeed() },
       );
       const chars = Number(res.chars ?? 0);
       return ok(`已输入 ${chars} 个字符${sendEnter ? "并按下回车" : ""}`, {
@@ -1346,7 +1351,11 @@ export function createComputerTools(options: ComputerToolsOptions): Tool[] {
       await gate("computer_keypress");
       const keys = Array.isArray(input.keys) ? input.keys.map((key) => String(key)) : [];
       if (keys.length === 0) throw new InputError("keys must be a non-empty array of key names");
-      const res = await executeComputerAction(backend, { kind: "keypress", keys }, { signal: ctx.signal });
+      const res = await executeComputerAction(
+        backend,
+        { kind: "keypress", keys },
+        { signal: ctx.signal, inputSpeed: resolveInputSpeed() },
+      );
       return ok(`已按下组合键：${keys.join("+")}`, {
         meta: { keys: res.keys ?? keys.join("+") },
       });
@@ -1384,7 +1393,7 @@ export function createComputerTools(options: ComputerToolsOptions): Tool[] {
       await executeComputerAction(
         backend,
         { kind: "scroll", coordinate, direction, clicks },
-        { signal: ctx.signal },
+        { signal: ctx.signal, inputSpeed: resolveInputSpeed() },
       );
       return ok(`已在 [${coordinate[0]}, ${coordinate[1]}] 向 ${direction} 滚动 ${clicks} 格`, {
         meta: { coordinate, direction, clicks },
@@ -1417,7 +1426,7 @@ export function createComputerTools(options: ComputerToolsOptions): Tool[] {
       const res = await executeComputerAction(
         backend,
         { kind: "drag", from, to, holdKeys },
-        { signal: ctx.signal },
+        { signal: ctx.signal, inputSpeed: resolveInputSpeed() },
       );
       return ok(
         `已从 [${from[0]}, ${from[1]}] 拖拽到 [${to[0]}, ${to[1]}]${holdKeys.length ? `（按住 ${holdKeys.join("+")}）` : ""}`,
@@ -1443,7 +1452,7 @@ export function createComputerTools(options: ComputerToolsOptions): Tool[] {
       const res = await executeComputerAction(
         backend,
         { kind: "moveMouse", coordinate },
-        { signal: ctx.signal },
+        { signal: ctx.signal, inputSpeed: resolveInputSpeed() },
       );
       return ok(`鼠标已移动到 [${coordinate[0]}, ${coordinate[1]}]`, {
         meta: { moved_to: res.cursor ?? coordinate },
@@ -1748,7 +1757,7 @@ export function createComputerTools(options: ComputerToolsOptions): Tool[] {
       await executeComputerAction(
         backend,
         { kind: "click", coordinate: hit.coordinate, action2: action },
-        { signal: ctx.signal },
+        { signal: ctx.signal, inputSpeed: resolveInputSpeed() },
       );
       const verb = action === "right_click" ? "右键点击" : action === "double_click" ? "双击" : "点击";
       const how =
@@ -2176,7 +2185,10 @@ export function createComputerTools(options: ComputerToolsOptions): Tool[] {
           parsedToAction(entry.parsed, path.join(backend.stateDir, "screenshots", `batch-${Date.now()}-${index}.png`), typingIntervalMs),
         );
         if (actions.every((action) => action !== null)) {
-          const results = await backend.executeBatch(actions as ComputerAction[], { signal: ctx.signal });
+          const results = await backend.executeBatch(actions as ComputerAction[], {
+            signal: ctx.signal,
+            inputSpeed: batchCfg.inputSpeed,
+          });
           const steps: string[] = [];
           let images: ImageInput[] | undefined;
           let failed = false;
@@ -2318,9 +2330,9 @@ export function createComputerTools(options: ComputerToolsOptions): Tool[] {
           const button = key.slice("mouse:".length) || "left";
           const pos = await executeComputerAction(backend, { kind: "cursor" }, { signal });
           const coordinate = (Array.isArray(pos.cursor) ? pos.cursor : [0, 0]) as [number, number];
-          await executeComputerAction(backend, { kind: "mouseUp", coordinate, button }, { signal });
+          await executeComputerAction(backend, { kind: "mouseUp", coordinate, button }, { signal, inputSpeed: resolveInputSpeed() });
         } else {
-          await executeComputerAction(backend, { kind: "keyUp", keys: [key] }, { signal });
+          await executeComputerAction(backend, { kind: "keyUp", keys: [key] }, { signal, inputSpeed: resolveInputSpeed() });
         }
         heldInputs.delete(key);
         released.push(key);
@@ -2349,9 +2361,9 @@ export function createComputerTools(options: ComputerToolsOptions): Tool[] {
         const button = key.slice("mouse:".length) || "left";
         const pos = await executeComputerAction(backend, { kind: "cursor" }, { signal: ctx.signal });
         const coordinate = (Array.isArray(pos.cursor) ? pos.cursor : [0, 0]) as [number, number];
-        await executeComputerAction(backend, { kind: "mouseDown", coordinate, button }, { signal: ctx.signal });
+        await executeComputerAction(backend, { kind: "mouseDown", coordinate, button }, { signal: ctx.signal, inputSpeed: resolveInputSpeed() });
       } else {
-        await executeComputerAction(backend, { kind: "keyDown", keys: [key] }, { signal: ctx.signal });
+        await executeComputerAction(backend, { kind: "keyDown", keys: [key] }, { signal: ctx.signal, inputSpeed: resolveInputSpeed() });
       }
       heldInputs.add(key);
       return ok(`已按住 ${key}`, { meta: { key, held: [...heldInputs] } });
@@ -2376,9 +2388,9 @@ export function createComputerTools(options: ComputerToolsOptions): Tool[] {
         const button = key.slice("mouse:".length) || "left";
         const pos = await executeComputerAction(backend, { kind: "cursor" }, { signal: ctx.signal });
         const coordinate = (Array.isArray(pos.cursor) ? pos.cursor : [0, 0]) as [number, number];
-        await executeComputerAction(backend, { kind: "mouseUp", coordinate, button }, { signal: ctx.signal });
+        await executeComputerAction(backend, { kind: "mouseUp", coordinate, button }, { signal: ctx.signal, inputSpeed: resolveInputSpeed() });
       } else {
-        await executeComputerAction(backend, { kind: "keyUp", keys: [key] }, { signal: ctx.signal });
+        await executeComputerAction(backend, { kind: "keyUp", keys: [key] }, { signal: ctx.signal, inputSpeed: resolveInputSpeed() });
       }
       heldInputs.delete(key);
       return ok(`已松开 ${key}`, { meta: { key, held: [...heldInputs] } });

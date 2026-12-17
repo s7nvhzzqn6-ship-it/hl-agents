@@ -119,6 +119,7 @@ test("host computer api: PATCH /api/settings 校验电脑操作设置并落盘",
           aiCanChangeMode: true,
           stopHotkey: "Ctrl+Alt+Q",
           defaultScale: 0.5,
+          inputSpeed: 1.2,
           approveObserve: true,
         },
       },
@@ -129,6 +130,7 @@ test("host computer api: PATCH /api/settings 校验电脑操作设置并落盘",
     assert.equal(updated.data.computer.aiCanChangeMode, true);
     assert.equal(updated.data.computer.stopHotkey, "ctrl+alt+q");
     assert.equal(updated.data.computer.defaultScale, 0.5);
+    assert.equal(updated.data.computer.inputSpeed, 1.2);
     assert.equal(updated.data.computer.approveObserve, true);
     // 未提交的字段保持原值
     assert.equal(updated.data.computer.typingIntervalMs, 0);
@@ -143,6 +145,9 @@ test("host computer api: PATCH /api/settings 校验电脑操作设置并落盘",
       { computer: { mode: "root" } },
       { computer: { unknown: 1 } },
       { computer: { defaultScale: 2 } },
+      { computer: { inputSpeed: 0.4 } },
+      { computer: { inputSpeed: 5.1 } },
+      { computer: { inputSpeed: "fast" } },
       { computer: { scrollUnits: 1.5 } },
       { computer: { stopHotkey: "" } },
       { computer: "yes" },

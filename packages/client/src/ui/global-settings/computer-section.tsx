@@ -59,6 +59,8 @@ export function ComputerSection({
   const [busy, setBusy] = useState(false);
   const [notice, setNotice] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
+  // 速度倍数允许输入 1.1 / 1.2 这类小数，用字符串草稿避免受控 number 输入框丢小数点
+  const [speedText, setSpeedText] = useState(String(DEFAULT_COMPUTER_SETTINGS.inputSpeed));
 
   const load = useCallback(async () => {
     try {
@@ -66,10 +68,14 @@ export function ComputerSection({
         api.settings(),
         api.computerStatus("main"),
       ]);
-      // 连接旧版远程 host 时响应可能没有 computer 字段：按默认值展示，避免设置卡卡在加载中
-      const computer = settings.computer ?? { ...DEFAULT_COMPUTER_SETTINGS };
+      // 连接旧版远程 host 时响应可能没有 computer 字段或新字段：按默认值补齐后再展示
+      const computer: ComputerUseSettingsView = {
+        ...DEFAULT_COMPUTER_SETTINGS,
+        ...(settings.computer ?? {}),
+      };
       setSaved(computer);
       setDraft(computer);
+      setSpeedText(String(computer.inputSpeed));
       setStatus(nextStatus);
     } catch (caught) {
       setError(caught instanceof Error ? caught.message : String(caught));
@@ -98,8 +104,13 @@ export function ComputerSection({
     setNotice(null);
     try {
       const next = await api.updateSettings({ computer: draft });
-      setSaved(next.computer ?? draft);
-      setDraft(next.computer ?? draft);
+      const merged: ComputerUseSettingsView = {
+        ...DEFAULT_COMPUTER_SETTINGS,
+        ...(next.computer ?? draft),
+      };
+      setSaved(merged);
+      setDraft(merged);
+      setSpeedText(String(merged.inputSpeed));
       await refreshStatus();
       setNotice("电脑操作设置已保存，下一轮对话起生效。");
       onChanged?.();
@@ -157,6 +168,13 @@ export function ComputerSection({
     const parsed = Number(raw);
     if (!Number.isFinite(parsed)) return;
     setDraft((current) => (current ? { ...current, [key]: parsed } : current));
+  };
+
+  const updateSpeed = (raw: string): void => {
+    setSpeedText(raw);
+    const parsed = Number(raw);
+    if (!raw.trim() || !Number.isFinite(parsed)) return;
+    setDraft((current) => (current ? { ...current, inputSpeed: parsed } : current));
   };
 
   const supported = status?.supported ?? true;
@@ -484,6 +502,29 @@ export function ComputerSection({
             />
           </div>
           <div>
+            <label className="mb-1.5 block font-medium" htmlFor="computer-input-speed">
+              键鼠拟人化速度倍数（1–5，默认 2）
+            </label>
+            <input
+              id="computer-input-speed"
+              type="text"
+              inputMode="decimal"
+              value={speedText}
+              disabled={busy}
+              onChange={(event) => updateSpeed(event.target.value)}
+              onBlur={() => {
+                const parsed = Number(speedText);
+                if (!speedText.trim() || !Number.isFinite(parsed)) {
+                  setSpeedText(String(draft.inputSpeed));
+                }
+              }}
+              className={FIELD_CLASS}
+            />
+            <p className="mt-1 text-[12px] text-zinc-500">
+              1 = 常速拟人节奏，数值越大越快；支持 1.1、1.2 这类小数微调。默认 2 倍速，鼠标移动、点击、拖拽、滚动与打字节奏（含逐字输入间隔）都会按该倍数缩放。
+            </p>
+          </div>
+          <div>
             <label className="mb-1.5 block font-medium" htmlFor="computer-scroll-units">
               每次滚动格数
             </label>
@@ -530,7 +571,11 @@ export function ComputerSection({
             <button
               type="button"
               disabled={busy}
-              onClick={() => setDraft(saved ? { ...saved } : draft)}
+              onClick={() => {
+                const restored = saved ? { ...saved } : draft;
+                setDraft(restored);
+                setSpeedText(String(restored.inputSpeed));
+              }}
               className="text-[12px] text-zinc-500 underline-offset-2 hover:underline"
             >
               放弃修改
