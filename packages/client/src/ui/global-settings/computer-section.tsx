@@ -13,6 +13,7 @@ const MODE_LABEL: Record<ComputerUseMode, string> = {
   readonly: "只读",
   "dry-run": "干跑（不落地）",
   guide: "引导（只讲解不动手）",
+  background: "后台注入（不抢前台）",
   manual: "手动批准",
   auto: "自动",
 };

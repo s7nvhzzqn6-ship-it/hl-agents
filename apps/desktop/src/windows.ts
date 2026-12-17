@@ -123,3 +123,44 @@ export function createConnectWindow(
   void win.loadFile(pagePath, { query });
   return win;
 }
+
+/**
+ * 桌面悬浮远程桌面窗：置顶、无边框、可缩放，加载带 ?overlay=desktop 的精简视图。
+ * 关键是 setContentProtection(true)：Windows 下等价于 WDA_EXCLUDEFROMCAPTURE，
+ * 让本机 GDI 抓屏（CopyFromScreen）拍不到这个窗口，避免"画面里套着面板"的递归镜像。
+ * 页面标题栏用 -webkit-app-region: drag 提供拖动，无需自绘鼠标事件。
+ */
+export function createDesktopOverlay(
+  url: string,
+  preloadPath: string,
+  allowedOrigin: string,
+): BrowserWindow {
+  const win = new BrowserWindow({
+    width: 720,
+    height: 480,
+    minWidth: 360,
+    minHeight: 260,
+    show: false,
+    title: "远程桌面 · 悬浮窗",
+    frame: false,
+    transparent: false,
+    backgroundColor: "#09090b",
+    autoHideMenuBar: true,
+    resizable: true,
+    webPreferences: {
+      preload: preloadPath,
+      contextIsolation: true,
+      nodeIntegration: false,
+      sandbox: true,
+      spellcheck: false,
+    },
+  });
+  attachGuards(win, new Set<string>([allowedOrigin]));
+  win.setAlwaysOnTop(true, "floating");
+  win.setVisibleOnAllWorkspaces(true, { visibleOnFullScreen: true });
+  // 关键：本机抓屏拍不到此窗口，消除递归镜像（实测 WDA_EXCLUDEFROMCAPTURE 对 GDI 有效）
+  win.setContentProtection(true);
+  win.once("ready-to-show", () => win.show());
+  void win.loadURL(url);
+  return win;
+}

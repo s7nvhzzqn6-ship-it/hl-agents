@@ -47,6 +47,11 @@ contextBridge.exposeInMainWorld("hlDesktop", {
     close: (): void => ipcRenderer.send("hl:window-close"),
     isMaximized: (): Promise<boolean> => ipcRenderer.invoke("hl:window-is-maximized"),
   },
+  /** 桌面悬浮远程桌面窗（Skydive 风格置顶小窗） */
+  overlay: {
+    toggle: (): void => ipcRenderer.send("hl:overlay-toggle"),
+    close: (): void => ipcRenderer.send("hl:overlay-close"),
+  },
   /** 右侧原生浏览器面板；页面只画工具栏，真实网页由主进程的 WebContentsView 渲染 */
   browser: {
     open: (): Promise<unknown> => ipcRenderer.invoke("hl:browser-open"),

@@ -10,6 +10,7 @@ import {
   Menu,
   dialog,
   desktopCapturer,
+  globalShortcut,
   ipcMain,
   nativeImage,
   nativeTheme,
@@ -32,7 +33,7 @@ import {
 import { startEmbeddedHostProcess, type EmbeddedHostClient } from "./embedded-client.ts";
 import { frpManager, normalizeFrpConfig } from "./frp.ts";
 import { saveSetupConfig } from "./setup.ts";
-import { createAppWindow, createConnectWindow, createSetupWindow } from "./windows.ts";
+import { createAppWindow, createConnectWindow, createDesktopOverlay, createSetupWindow } from "./windows.ts";
 import { extractOpenFilePaths } from "./open-file.ts";
 import { browserController, type BrowserBounds } from "./browser-view.ts";
 
@@ -66,6 +67,7 @@ let embeddedHost: EmbeddedHostClient | null = null;
 let mainWindow: BrowserWindow | null = null;
 let connectWindow: BrowserWindow | null = null;
 let setupWindow: BrowserWindow | null = null;
+let overlayWindow: BrowserWindow | null = null;
 let tray: Tray | null = null;
 let quitting = false;
 let lastInboxId = "";
@@ -137,6 +139,42 @@ async function resolveMode(): Promise<Mode> {
   if ((await readClientConfig()).hostUrl) return "client";
   // 有本地配置就自带 host；首次启动先配置本地模型，或从设置页连接已有 host。
   return hasLocalConfig() ? "embedded" : "setup";
+}
+
+/** 当前可用的 UI 基址：悬浮窗复用与主机相同的页面（同源共享登录 cookie）。 */
+function currentUiBaseUrl(): string | null {
+  if (devUiUrl) return devUiUrl;
+  if (mainWindow && !mainWindow.isDestroyed()) {
+    try {
+      return new URL(mainWindow.webContents.getURL()).origin;
+    } catch {
+      // 忽略异常 URL
+    }
+  }
+  return activeHostUrl || null;
+}
+
+/** 打开/切换桌面悬浮远程桌面窗（Skydive 风格的置顶小窗）。 */
+function toggleDesktopOverlay(): void {
+  const existing = overlayWindow;
+  if (existing && !existing.isDestroyed()) {
+    if (existing.isVisible()) existing.hide();
+    else {
+      existing.show();
+      existing.focus();
+    }
+    return;
+  }
+  const base = currentUiBaseUrl();
+  if (!base) return;
+  const url = new URL(base);
+  url.searchParams.set("overlay", "desktop");
+  url.searchParams.set("botId", "main");
+  const win = createDesktopOverlay(url.toString(), PRELOAD, url.origin);
+  overlayWindow = win;
+  win.on("closed", () => {
+    overlayWindow = null;
+  });
 }
 
 function showMainWindow(): void {
@@ -277,6 +315,7 @@ function refreshTrayMenu(): void {
   tray.setContextMenu(
     Menu.buildFromTemplate([
       { label: "显示主窗口", click: showMainWindow },
+      { label: "悬浮远程桌面 (Ctrl+Shift+D)", click: toggleDesktopOverlay },
       {
         label: "开机自启",
         type: "checkbox",
@@ -667,6 +706,12 @@ async function bootstrap(): Promise<void> {
   else await runEmbedded();
 }
 
+// 桌面悬浮远程桌面窗：主进程创建/关闭，页面只发指令
+ipcMain.on("hl:overlay-toggle", () => toggleDesktopOverlay());
+ipcMain.on("hl:overlay-close", () => {
+  if (overlayWindow && !overlayWindow.isDestroyed()) overlayWindow.hide();
+});
+
 // 产物面板就绪后再推送导入结果，避免首屏加载时丢消息
 ipcMain.on("hl:file-ready", (event) => {
   if (!mainWindow || event.sender.id !== mainWindow.webContents.id) return;
@@ -993,6 +1038,7 @@ if (!app.requestSingleInstanceLock()) {
     if (quitting || !embeddedHost) return;
     event.preventDefault();
     quitting = true;
+    globalShortcut.unregisterAll();
     frpManager.dispose();
     const closing = embeddedHost;
     embeddedHost = null;
@@ -1032,6 +1078,12 @@ if (!app.requestSingleInstanceLock()) {
         .catch(() => callback(null));
     });
     if (process.platform !== "darwin") Menu.setApplicationMenu(null);
+    // 全局快捷键唤起/收起桌面悬浮远程桌面窗（Skydive 风格）
+    try {
+      globalShortcut.register("CommandOrControl+Shift+D", () => toggleDesktopOverlay());
+    } catch {
+      // 快捷键被占用时忽略，仍可从 IPC 入口打开
+    }
     // 未打包启动会使用 Electron 默认 Dock 图标，这里统一指定项目图标（打包时也一致）。
     if (process.platform === "darwin" && app.dock) app.dock.setIcon(APP_ICON_PNG);
     createTray();

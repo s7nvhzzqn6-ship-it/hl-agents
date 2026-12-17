@@ -75,6 +75,11 @@ export interface DesktopBridge {
   notifyFileReady?: () => void;
   /** 右侧原生浏览器面板（仅 Electron 桌面端提供） */
   browser?: BrowserBridge;
+  /** 桌面悬浮远程桌面窗（仅 Electron 桌面端提供） */
+  overlay?: {
+    toggle: () => void;
+    close: () => void;
+  };
   /** 云端映射（frp）：配置走 IPC 存到主进程，用户不接触配置文件 */
   frp?: {
     status: () => Promise<FrpStatus>;
