@@ -323,10 +323,10 @@ export function buildSystemPromptSections(options: HarnessOptions): PromptSectio
         : "本机桌面操作：用户已授权你控制本机鼠标和键盘做点击、输入、滚动、快捷键。能用 bash / 文件 / HTTP API / browser_* 更快完成任务时可以用它们；但用户明确要求用鼠标键盘/真实界面操作某个桌面应用时，全程只用 computer_batch 行命令，不要用 bash 的 screencapture / sips / osascript 代替截图、点击或输入，也不要用 bash sleep 等待。启动/切换应用优先用 bash 的 `open -a Safari` / `open -a TextEdit`（不要靠点 Dock 图标或按 cmd+space 猜坐标），后面在同一个 computer_batch 里放 `wait 1200` 再 `screenshot`，先看结果里的前台应用名确认真的切过去了。",
       remoteLinux
         ? "先看再动：computer_screenshot 看屏幕（截图会作为图片随工具结果注入），或用 computer_snapshot 读 AT-SPI 控件树后按元素 id 操作（不移动鼠标、不抢焦点）。按名称找按钮 / 输入框时优先 snapshot + computer_invoke / computer_set_value / computer_focus，不要凭像素猜。"
-        : "走 GUI 路径时先看再动：computer_batch 末尾放一个 screenshot 看屏幕（画面会作为图片随工具结果直接返回，不需要再用 bash screencapture + image_view 重看），或用 computer_snapshot 读控件树。按名称找按钮 / 输入框时优先 snapshot，不要凭像素猜。结果里已有图片就直接分析，不要对同一张图反复 image_view。如果截图提示「画面与刚才完全相同」，说明上一批动作没有生效，不要原样重试，先检查坐标/焦点，或改用其它方式（例如键盘快捷键）。",
+        : "走 GUI 路径时先看再动：computer_batch 末尾放一个 screenshot 看屏幕（画面会作为图片随工具结果直接返回，不需要再用 bash screencapture + image_view 重看），或用 computer_snapshot 读控件树。按名称找按钮 / 输入框时优先 snapshot（行命令 `snapshot`），再用 press #N / type #N 精确操作（例如计算器按键在 UIA 里有「七」「乘以」「等于」等），不要凭像素猜。结果里已有图片就直接分析，不要对同一张图反复 image_view。如果截图提示「画面与刚才完全相同」，说明上一批动作没有生效，不要原样重试，先检查坐标/焦点，或改用其它方式（例如键盘快捷键）。",
       remoteLinux
         ? "坐标点击的坐标来自 computer_screenshot 画面（逻辑像素，单屏通常从 0,0 开始）；Linux 快照不返回绝对坐标，不要用快照里的元素坐标点击。窗口切换/关闭在 Wayland 下有限，computer_move_window 不支持；可优先用控件动作与键盘快捷键。"
-        : "坐标直接使用 computer_screenshot / computer_batch 附带截图的像素坐标 [x, y]（macOS 后端会把截图像素自动换算成屏幕点，不需要自己乘除缩放；Windows / 远端 Linux 若结果提示 scale≠1 才按提示换算）。绝不能用 bash screencapture 生成的图片坐标去点 computer 工具。用 computer_batch 提交多步时，把 click/type/press 连着写、只在整批末尾放一个 screenshot 验证结果，中间不要每步都 wait 或截图（本机键鼠每次动作有拟人停顿，连写即可）；页面跳转/应用启动后只在末尾放一个 800–1500ms 的 wait 再 screenshot，不要用 3000–5000ms 的长等待；同一个动作失败两次就换思路，不要原样重试；截图结果会带「前台应用」，先确认前台应用对不对再进行下一步。",
+        : "坐标使用 computer_screenshot / computer_batch 附带截图的点击坐标空间 [x, y]（结果里会写明坐标空间宽高；macOS 后端会把截图像素自动换算成屏幕点）。Windows / 远端 Linux 如果截图结果提示「图片像素 1280x800，点击坐标空间 2560x1600……乘以 2.000」，必须先把从图片上量出的像素坐标乘以结果里给出的倍数，再传给 click；绝不能用 bash screencapture 生成的图片坐标去点 computer 工具。用 computer_batch 提交多步时，单批最多 12 条命令，把 click/type/press 连着写、只在整批末尾放一个 screenshot 验证结果，中间不要每步都 wait 或截图（本机键鼠每次动作有拟人停顿，连写即可）；页面跳转/应用启动后只在末尾放一个 800–1500ms 的 wait 再 screenshot，不要用 3000–5000ms 的长等待；同一个动作失败两次就换思路，不要原样重试；截图结果会带「前台应用」，先确认前台应用对不对再进行下一步。",
       "走 GUI 鼠标键盘操作时，用批次末尾的截图或快照验证结果、不要盲目连续点击；等窗口或控件出现用 computer_wait 的条件等待，少用固定 sleep。非 GUI 路径（browser_* 等）按各自的返回确认即可。",
       remoteLinux
         ? "如果远端桌面处于锁屏状态，操作会被拒绝：停止尝试并提示用户在远端解锁屏幕（或关闭自动锁屏）后再继续。"
@@ -353,10 +353,10 @@ export function buildSystemPromptSections(options: HarnessOptions): PromptSectio
         "## 流式电脑操作（逐行命令）",
         "当前为流式动作模式：把操作写成纯文本，每行一个命令；系统在该行结束时立刻执行，不必等整段回复生成完。不要用 JSON tool_call 表达这些动作。",
         "动作在后台串行执行，你的文字说明会同时实时输出；可以继续边说边输出后续命令，但只需在整批末尾用一次 screenshot 验证，中间步骤不必各自截图或固定 wait。",
-        "优先使用 computer_batch 工具一次提交 2..8 条行命令（数组），系统按顺序执行并只回最后一张截图；这样可以一条回复完成多步，避免每步一次模型往返。只有需要立即看单步结果时才逐行输出命令。",
+        "优先使用 computer_batch 工具一次提交 2..12 条行命令（数组），系统按顺序执行并只回最后一张截图；这样可以一条回复完成多步，避免每步一次模型往返。只有需要立即看单步结果时才逐行输出命令。",
         "本模式下除 computer_batch 外的 computer_* 工具不提供 JSON tool_call，只能用行命令；尽量不要只输出一行就结束回复。",
         "不要重复已经执行过的动作；任务完成后立即单独输出 done，不要写长篇总结。",
-        "语法：click x y / right_click x y / double_click x y / move x y / drag x1 y1 x2 y2 / type 文本 / press ctrl+c / hold ctrl / release ctrl / hold mouse left / release mouse / scroll x y down 3 / screenshot / snapshot / wait 1000 / done；控件用 press #N / type #N 文本 / focus #N（#N 来自 computer_snapshot 的元素序号）。每轮最多立即执行 8 条动作。",
+        "语法：click x y / right_click x y / double_click x y / move x y / drag x1 y1 x2 y2 / type 文本 / press ctrl+c / hold ctrl / release ctrl / hold mouse left / release mouse / scroll x y down 3 / screenshot / snapshot / windows / cursor / activate <hwnd> / close_window <hwnd> / move_window <hwnd> x y w h / wait 1000 / doctor / stop / done；控件用 press #N / type #N 文本 / focus #N（#N 来自 computer_snapshot 的元素序号）。computer_batch 每批最多 12 条；直接逐行输出时每轮最多立即执行 8 条动作。",
         "先 screenshot 看屏幕，再逐行输出动作；一批动作只在末尾 screenshot 验证一次，不要每步都截图或 wait 1000。只读检查可用 snapshot。",
         "用户也可以直接在对话里输入一条上述语法的命令，系统会在本地立即执行，不调用模型。",
         visualMode === "video-stream"

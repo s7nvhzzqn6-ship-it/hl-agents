@@ -722,6 +722,31 @@ test("computer: 行式动作解析覆盖点击、输入、组合键与滚动", (
     name: "computer_release",
     input: { key: "mouse:left" },
   });
+  assert.deepEqual(parseComputerActionLine("windows"), {
+    name: "computer_list_windows",
+    input: {},
+  });
+  assert.deepEqual(parseComputerActionLine("cursor"), {
+    name: "computer_get_cursor_position",
+    input: {},
+  });
+  assert.deepEqual(parseComputerActionLine("doctor"), {
+    name: "computer_doctor",
+    input: {},
+  });
+  assert.deepEqual(parseComputerActionLine("activate 12345"), {
+    name: "computer_activate_window",
+    input: { window: 12345 },
+  });
+  assert.deepEqual(parseComputerActionLine("close_window 12345"), {
+    name: "computer_close_window",
+    input: { window: 12345 },
+  });
+  assert.deepEqual(parseComputerActionLine("move_window 12345 10 20 800 600"), {
+    name: "computer_move_window",
+    input: { window: 12345, rect: { x: 10, y: 20, w: 800, h: 600 } },
+  });
+  assert.equal(parseComputerActionLine("close_window abc"), null);
   assert.equal(parseComputerActionLine("done"), null);
   assert.equal(parseComputerActionLine("unknown x"), null);
 });
@@ -783,6 +808,68 @@ test("computer_batch 一次提交多条行命令并只回最后一帧", async ()
     assert.ok(result.images && result.images.length > 0);
     assert.match(String(result.content), /批量执行完成/);
     assert.equal(result.meta?.count, 3);
+  });
+});
+
+test("computer_batch 保留 windows 与 snapshot 的完整多行观测结果", async () => {
+  await withWorkspace(async (workspace) => {
+    const { byName } = buildTools({}, { fake: fakeBackend() });
+    const result = await runTool(
+      byName.computer_batch!,
+      { commands: ["windows", "snapshot"] },
+      workspace,
+    );
+    assert.equal(result.ok, true);
+    const content = String(result.content);
+    // 不能只保留首行：窗口行、控件行和控件 id 都要带给模型
+    assert.match(content, /hwnd=100 \[app\] Demo/);
+    assert.match(content, /\[Button\] OK/);
+    assert.match(content, /id=h=100\|r=Button\|n=OK/);
+  });
+});
+
+test("computer: 默认截图限制最大边长，批量回退带缩放换算与前台应用提示", async () => {
+  await withWorkspace(async (workspace) => {
+    const fake = fakeBackend();
+    const originalRunPs = fake.backend.runPs;
+    fake.backend.runPs = async (script, payload, opts) => {
+      if (script === "capture.ps1") {
+        const outPath = String(payload.outPath ?? "");
+        if (outPath) {
+          await mkdir(path.dirname(outPath), { recursive: true });
+          await writeFile(outPath, PNG_1X1);
+        }
+        return {
+          ok: true,
+          path: outPath,
+          width: 2560,
+          height: 1600,
+          virtual_offset: [0, 0],
+          scale: Number(payload.scale ?? 1),
+        };
+      }
+      return await originalRunPs(script, payload, opts);
+    };
+    const { byName } = buildTools({}, { fake });
+    const batch = await runTool(
+      byName.computer_batch!,
+      { commands: ["screenshot"] },
+      workspace,
+    );
+    assert.equal(batch.ok, true);
+    assert.ok(batch.images && batch.images.length > 0);
+    assert.match(String(batch.content), /前台应用：Demo/);
+    assert.match(String(batch.content), /乘以 2\.000/);
+
+    const shot = await runTool(
+      byName.computer_screenshot!,
+      { path: ".hl/screenshots/big.png" },
+      workspace,
+    );
+    assert.equal(shot.ok, true);
+    // 2560x1600 默认缩到最大边 1280 → scale=0.5
+    assert.equal(shot.meta?.scale, 0.5);
+    assert.match(String(shot.content), /乘以 2\.000/);
   });
 });
 

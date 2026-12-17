@@ -85,7 +85,8 @@ try {
       try { $sg.InterpolationMode = [System.Drawing.Drawing2D.InterpolationMode]::HighQualityBicubic; $sg.DrawImage($dst, 0, 0, $sw, $sh) }
       finally { $sg.Dispose(); if ($ownedDst) { $dst.Dispose() } }
       $dst = $scaled; $ownedDst = $true
-      $vw = $sw; $vh = $sh
+      # 注意：$vw/$vh 保持缩放前的坐标空间尺寸，scale 表示图片 = 坐标空间 × scale；
+      # 工具层用 width×scale 推算图片像素并提示模型换算点击坐标，不能把 width 改成缩放后的值。
     }
   }
   $ext = [System.IO.Path]::GetExtension($outPath).ToLowerInvariant()

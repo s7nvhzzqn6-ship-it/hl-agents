@@ -74,6 +74,8 @@ const LITE_TOOLS = new Set([
 
 /** 内联图片上限：与附件 / image_view 的 8MB 保持一致，留一点余量 */
 const MAX_INLINE_IMAGE_BYTES = 7 * 1024 * 1024;
+/** 默认截图的最大边长：超过会被视觉模型内部缩小，模型按缩小后的像素给坐标就会整体偏移 */
+const MAX_VISION_SCREENSHOT_EDGE = 1280;
 /** 默认截图目录保留最近多少张 */
 const MAX_KEPT_SCREENSHOTS = 30;
 
@@ -126,7 +128,7 @@ const CRITICAL_DANGER =
 const SENSITIVE_DANGER =
   /发送|提交|发布|删除|清空|下单|购买|订单|投递|send|submit|delete|remove|publish|order|confirm/i;
 const CONTROL_KEYS = new Set([
-  "ctrl", "control", "shift", "alt", "option", "cmd", "command", "meta", "enter", "return",
+  "ctrl", "control", "shift", "alt", "option", "win", "super", "cmd", "command", "meta", "enter", "return",
   "tab", "esc", "escape", "space", "backspace", "delete", "home", "end", "up", "down",
   "left", "right", "pageup", "pagedown", "capslock",
 ]);
@@ -363,6 +365,32 @@ export function parseComputerActionLine(
       return rest ? null : { name: "computer_screenshot", input: {} };
     case "snapshot":
       return rest ? null : { name: "computer_snapshot", input: {} };
+    case "windows":
+      return rest ? null : { name: "computer_list_windows", input: {} };
+    case "cursor":
+      return rest ? null : { name: "computer_get_cursor_position", input: {} };
+    case "doctor":
+      return rest ? null : { name: "computer_doctor", input: {} };
+    case "stop":
+      return rest ? null : { name: "computer_stop", input: {} };
+    case "activate":
+    case "close_window": {
+      const hwnd = tokens.length === 1 ? Number(tokens[0]) : Number.NaN;
+      if (!Number.isFinite(hwnd) || hwnd <= 0) return null;
+      return {
+        name: command === "activate" ? "computer_activate_window" : "computer_close_window",
+        input: { window: hwnd },
+      };
+    }
+    case "move_window": {
+      const nums = numbers(5);
+      if (!nums) return null;
+      const [hwnd, x, y, w, h] = nums;
+      return {
+        name: "computer_move_window",
+        input: { window: hwnd, rect: { x, y, w, h } },
+      };
+    }
     case "wait": {
       if (tokens.length !== 1) return null;
       const ms = Number(tokens[0]);
@@ -715,7 +743,7 @@ export function createComputerTools(options: ComputerToolsOptions): Tool[] {
       await gate("computer_screenshot");
       const cfg = resolveConfig();
       const scaleRaw = input.scale === undefined ? cfg.defaultScale : optionalNumber(input, "scale");
-      const scale = Math.min(
+      let scale = Math.min(
         1,
         Math.max(0.1, typeof scaleRaw === "number" && Number.isFinite(scaleRaw) ? scaleRaw : 1),
       );
@@ -806,11 +834,43 @@ export function createComputerTools(options: ComputerToolsOptions): Tool[] {
         }
       }
 
-      const shot = await executeComputerAction(
+      let shot = await executeComputerAction(
         backend,
         { kind: "screenshot", outPath: target.absolute, ...(region ? { region } : {}), scale },
         { signal: ctx.signal },
       );
+      // 视觉模型会把超大截图内部缩小，模型按缩小后的像素报坐标就会整体偏移；
+      // 未显式指定 scale 时把截图最大边长限制在模型不会二次缩放的范围内。
+      // 另外无论是否显式指定，文件超过内联上限时自动降采重拍，保证图片能随结果发给模型。
+      for (let attempt = 0; attempt < 2; attempt += 1) {
+        const logicalW = Number(shot.width ?? 0);
+        const logicalH = Number(shot.height ?? 0);
+        const currentScale = Number(shot.scale ?? scale);
+        let nextScale = currentScale;
+        if (input.scale === undefined && logicalW > 0 && logicalH > 0) {
+          const maxEdge = Math.max(logicalW * currentScale, logicalH * currentScale);
+          if (maxEdge > MAX_VISION_SCREENSHOT_EDGE) {
+            const targetScale =
+              Math.floor((MAX_VISION_SCREENSHOT_EDGE / Math.max(logicalW, logicalH)) * 1000) / 1000;
+            nextScale = Math.min(currentScale, Math.max(0.1, targetScale));
+          }
+        }
+        const currentBytes = (await stat(target.absolute).catch(() => undefined))?.size ?? 0;
+        if (
+          currentBytes > MAX_INLINE_IMAGE_BYTES &&
+          nextScale >= currentScale - 0.001 &&
+          currentScale > 0.15
+        ) {
+          nextScale = Math.max(0.1, Math.floor(currentScale * 0.5 * 1000) / 1000);
+        }
+        if (nextScale >= currentScale - 0.001) break;
+        scale = nextScale;
+        shot = await executeComputerAction(
+          backend,
+          { kind: "screenshot", outPath: target.absolute, ...(region ? { region } : {}), scale },
+          { signal: ctx.signal },
+        );
+      }
       const width = Number(shot.width ?? 0);
       const height = Number(shot.height ?? 0);
       const virtualOffset = Array.isArray(shot.virtual_offset)
@@ -863,7 +923,7 @@ export function createComputerTools(options: ComputerToolsOptions): Tool[] {
       const lines = [
         `截图已保存：${target.display}（坐标空间 ${width}x${height}，scale=${effectiveScale}，virtual_offset=[${virtualOffset.join(", ")}]）`,
         Math.abs(effectiveScale - 1) > 0.001 && width > 0
-          ? `附带的图片像素尺寸是 ${imageWidth}x${imageHeight}，点击坐标空间是 ${width}x${height}；从图片上量出的像素坐标要除以 scale（×${(1 / effectiveScale).toFixed(3)}）再传给 click。`
+          ? `附带的图片像素尺寸是 ${imageWidth}x${imageHeight}，点击坐标空间是 ${width}x${height}；从图片上量出的像素坐标要乘以 ${(1 / effectiveScale).toFixed(3)} 再传给 click。`
           : "图片像素即坐标，直接使用图片上的坐标点击。",
       ];
       if (foreground) lines.push(`前台窗口：hwnd=${foreground.handle} 「${foreground.title}」`);
@@ -871,7 +931,9 @@ export function createComputerTools(options: ComputerToolsOptions): Tool[] {
         lines.push("画面与上一张截图相同（完全一致），未重复发送图片：如果这一批里刚做了点击/输入，很可能没有生效（焦点不对、坐标偏了或输入法拦截），不要原样重试，先确认焦点/坐标或改用其他方式。");
       } else if (images) {
         lines.push(
-          "图片已作为视觉输入随本条结果发送，可直接分析画面；坐标直接使用图片上的像素位置。",
+          Math.abs(effectiveScale - 1) > 0.001 && width > 0
+            ? `图片已作为视觉输入随本条结果发送，可直接分析画面；点击前先把图片上量出的像素坐标换算到 ${width}x${height} 的点击坐标空间（乘以 ${(1 / effectiveScale).toFixed(3)}）。`
+            : "图片已作为视觉输入随本条结果发送，可直接分析画面；坐标直接使用图片上的像素位置。",
         );
       } else if (bytes > MAX_INLINE_IMAGE_BYTES) {
         lines.push(
@@ -902,7 +964,7 @@ export function createComputerTools(options: ComputerToolsOptions): Tool[] {
       "Read the UI Automation tree (or AT-SPI on a remote Linux desktop) of one window (default: the foreground window) and return a bounded indexed control list with a replayable id per control. " +
       "Prefer this over pixel guessing for named buttons or text fields: far fewer tokens than a screenshot and it never moves the pointer. " +
       "Pass an element id to computer_invoke / computer_set_value / computer_focus; ids are re-resolved on every action and fail loudly when the UI changed. " +
-      "Parameters: window (optional hwnd; default foreground), max_depth (default 6, max 10), max_nodes (default 80, max 400).",
+      "Parameters: window (optional hwnd; default foreground), max_depth (default 6, max 10), max_nodes (default 160, max 400).",
     risk: "read",
     readonly: true,
     inputSchema: {
@@ -910,7 +972,7 @@ export function createComputerTools(options: ComputerToolsOptions): Tool[] {
       properties: {
         window: { type: "number", description: "Target window handle (hwnd). Omit for the foreground window." },
         max_depth: { type: "number", description: "Tree depth cap (default 6, max 10)." },
-        max_nodes: { type: "number", description: "Node budget (default 80, max 400)." },
+        max_nodes: { type: "number", description: "Node budget (default 160, max 400)." },
       },
       required: [],
       additionalProperties: false,
@@ -918,7 +980,7 @@ export function createComputerTools(options: ComputerToolsOptions): Tool[] {
     async run(input, ctx) {
       await gate("computer_snapshot");
       const maxDepth = Math.min(10, Math.max(1, Math.round(optionalNumber(input, "max_depth") ?? 6)));
-      const maxNodes = Math.min(400, Math.max(10, Math.round(optionalNumber(input, "max_nodes") ?? 80)));
+      const maxNodes = Math.min(400, Math.max(10, Math.round(optionalNumber(input, "max_nodes") ?? 160)));
       const handle = optionalNumber(input, "window");
       const res = await executeComputerAction(
         backend,
@@ -1618,10 +1680,24 @@ export function createComputerTools(options: ComputerToolsOptions): Tool[] {
   });
 
   /** 把单条动作结果压成简短摘要，避免长截图路径/重复文本累积进消息历史吃 token。 */
+  /** 观测类命令返回多行结果（窗口列表 / 控件树 / 自检），批量摘要必须保留正文而不是只留首行 */
+  const FULL_RESPONSE_COMMANDS = new Set([
+    "windows",
+    "snapshot",
+    "doctor",
+    "computer_list_windows",
+    "computer_snapshot",
+    "computer_doctor",
+  ]);
   const batchStepSummary = (raw: string, ok: boolean, content: string): string => {
     const label = raw.split(/\s+/)[0] || raw;
     if (!ok) return `[${raw}] ${content.slice(0, 120)}`;
     if (label === "screenshot" || label === "computer_screenshot") return `[${raw}] ok`;
+    if (FULL_RESPONSE_COMMANDS.has(label)) {
+      const body = String(content || "").trim();
+      // 控件树（如计算器约 125 个节点）可达 1.5 万字符，上限要留够，否则数字键盘会被截掉
+      return `[${raw}]\n${body.length > 20000 ? `${body.slice(0, 20000)}\n…(已截断)` : body}`;
+    }
     const first = String(content || "ok").split("\n")[0] || "ok";
     return `[${raw}] ${first.slice(0, 80)}`;
   };
@@ -1629,12 +1705,14 @@ export function createComputerTools(options: ComputerToolsOptions): Tool[] {
   const computerBatch = define({
     name: "computer_batch",
     description:
-      "Execute up to 8 computer actions in one call to avoid extra model round trips. " +
-      "Parameter: commands (array of line-command strings, e.g. ['screenshot', 'click 412 88', 'type hello', 'press ctrl+c', 'done']). " +
+      "Execute up to 12 computer actions in one call to avoid extra model round trips. " +
+      "Parameter: commands (array of 1..12 line-command strings, e.g. ['screenshot', 'click 412 88', 'type hello', 'press ctrl+c', 'done']). " +
+      "Commands: click/right_click/double_click x y, move x y, drag x1 y1 x2 y2, type 文本, press ctrl+c, hold/release key, scroll x y down 3, screenshot, snapshot, windows, cursor, activate <hwnd>, close_window <hwnd>, move_window <hwnd> x y w h, wait 1000, doctor, stop. " +
       "Put click/type/press actions back-to-back; do NOT insert 'wait 1000' between them (each input already has a short human-like pause). " +
       "Add a single 'screenshot' only at the END of the batch to verify the result, not after every action. " +
       "The final screenshot is returned as a visual image in this tool result — do NOT re-capture it with bash screencapture and do NOT call image_view on it. " +
-      "Coordinates are pixels of the attached screenshot image (macOS backend maps them to screen points automatically); never use coordinates from bash screencapture images. " +
+      "Click coordinates use the screenshot's click coordinate space reported in the tool result; when the result notes scale≠1 (e.g. the image is 1280x800 but the coordinate space is 2560x1600), multiply the pixel coordinates you measure on the image by the factor shown. " +
+      "For named controls (buttons, fields) prefer snapshot first, then press #N / type #N which never needs pixel math. " +
       "Each command runs through the same mode gate and approval checks.",
     risk: "write",
     inputSchema: {
@@ -1643,9 +1721,9 @@ export function createComputerTools(options: ComputerToolsOptions): Tool[] {
         commands: {
           type: "array",
           minItems: 1,
-          maxItems: 8,
+          maxItems: 12,
           items: { type: "string", maxLength: 2000 },
-          description: "Line commands to execute in order.",
+          description: "Line commands to execute in order (at most 12 per call; split longer sequences into multiple calls).",
         },
       },
       required: ["commands"],
@@ -1654,8 +1732,11 @@ export function createComputerTools(options: ComputerToolsOptions): Tool[] {
     async run(input, ctx) {
       await gate("computer_batch");
       const commands = input.commands;
-      if (!Array.isArray(commands) || commands.length < 1 || commands.length > 8) {
-        throw new InputError("commands must be an array of 1..8 strings");
+      if (!Array.isArray(commands) || commands.length < 1 || commands.length > 12) {
+        const count = Array.isArray(commands) ? commands.length : 0;
+        throw new InputError(
+          `commands must be an array of 1..12 strings（收到 ${count} 条；超过 12 条请拆成多批提交，每批最多 12 条）`,
+        );
       }
       const effective: Array<{ raw: string; parsed: { name: string; input: Record<string, unknown> } }> = [];
       for (const raw of commands) {
@@ -1709,6 +1790,10 @@ export function createComputerTools(options: ComputerToolsOptions): Tool[] {
       const steps: string[] = [];
       let images: ImageInput[] | undefined;
       let failed = false;
+      let frameUnchanged = false;
+      let foregroundTitle = "";
+      let notInlined = false;
+      let shotMeta: { width: number; height: number; scale: number } | undefined;
       for (const entry of effective) {
         const tool = byName.get(entry.parsed.name);
         if (!tool || tool.name === "computer_batch") {
@@ -1720,9 +1805,48 @@ export function createComputerTools(options: ComputerToolsOptions): Tool[] {
         if (!result.ok) failed = true;
         steps.push(batchStepSummary(entry.raw, result.ok, result.ok ? result.content : String(result.error?.message ?? result.content)));
         if (result.images?.length) images = result.images;
+        const meta = result.meta as Record<string, unknown> | undefined;
+        if (meta) {
+          if (
+            typeof meta.width === "number" &&
+            typeof meta.height === "number" &&
+            typeof meta.scale === "number"
+          ) {
+            shotMeta = { width: meta.width, height: meta.height, scale: meta.scale };
+            if (result.ok && meta.inlined === false && meta.unchanged !== true) notInlined = true;
+          }
+          if (meta.unchanged === true) frameUnchanged = true;
+          const win = meta.window as { title?: unknown } | undefined;
+          if (win && typeof win.title === "string" && win.title) foregroundTitle = win.title;
+          if (typeof meta.foreground === "string" && meta.foreground) foregroundTitle = meta.foreground;
+        }
       }
       if (failed) return fail("COMPUTER_FAILED", steps.join("\n"));
-      return ok(`批量执行完成：\n${steps.join("\n")}`, { images, meta: { count: effective.length } });
+      const fgNote = foregroundTitle ? `\n前台应用：${foregroundTitle}` : "";
+      let note = "";
+      if (images) {
+        if (shotMeta && Math.abs(shotMeta.scale - 1) > 0.001) {
+          note =
+            `\n截图已作为视觉输入随本条结果发送（图片像素 ${Math.round(shotMeta.width * shotMeta.scale)}x${Math.round(shotMeta.height * shotMeta.scale)}，点击坐标空间 ${shotMeta.width}x${shotMeta.height}）；` +
+            `点击前先把图片上量出的像素坐标乘以 ${(1 / shotMeta.scale).toFixed(3)} 换算到点击坐标空间。`;
+        } else {
+          note = "\n截图已作为视觉输入随本条结果发送，可直接按图片像素坐标继续操作。";
+        }
+      } else if (frameUnchanged) {
+        note =
+          "\n画面与上一张截图相同（完全一致），未重复发送图片：如果这一批里刚做了点击/输入，很可能没有生效（焦点不对、坐标偏了或输入法拦截），不要原样重试，先确认焦点/坐标或改用其他方式。";
+      } else if (notInlined) {
+        note =
+          "\n截图超过 7MB 内联上限，未作为图片发送；请重新截图（会自动缩小）或减少区域后再看图。";
+      }
+      return ok(`批量执行完成：\n${steps.join("\n")}${fgNote}${note}`, {
+        images,
+        meta: {
+          count: effective.length,
+          ...(foregroundTitle ? { foreground: foregroundTitle } : {}),
+          ...(frameUnchanged ? { unchanged: true } : {}),
+        },
+      });
     },
   });
 

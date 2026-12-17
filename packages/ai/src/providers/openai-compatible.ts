@@ -557,7 +557,16 @@ export abstract class OpenAICompatibleProvider implements Provider {
     } catch (error) {
       if (error instanceof ProviderError) throw error;
       if (controller.signal.aborted) {
-        throw new ProviderError(`${label} request aborted or timed out`, 499, false);
+        // 用户/宿主主动取消本轮（停止按钮、关闭服务）不是模型服务故障，单独归类为 ABORTED；
+        // 只有请求自身超时才按模型服务异常上报。
+        if (request.signal?.aborted) {
+          throw new ProviderError(`${label} 请求已被用户取消`, 499, false, "ABORTED");
+        }
+        throw new ProviderError(
+          `${label} 请求超时（${Math.round(timeoutMs / 1000)}s）`,
+          504,
+          false,
+        );
       }
       throw new ProviderError(
         error instanceof Error ? error.message : `${label} request failed`,
