@@ -61,6 +61,8 @@ export function createAppWindow(
   const origins = new Set<string>([new URL(baseUrl).origin]);
   if (devUrl) origins.add(new URL(devUrl).origin);
   attachGuards(win, origins);
+  // 与悬浮窗一致：主窗口也排除在抓屏之外，避免本机远程桌面画面里套着主窗口形成递归镜像
+  win.setContentProtection(true);
   win.once("ready-to-show", () => {
     // Windows 任务栏图标可能在窗口初始化后才解析，显示前再显式设一次，
     // 避免回退到 electron.exe 的默认图标。
