@@ -28,6 +28,7 @@ import {
   type ComputerBackend,
   type GuardPayload,
 } from "./backend.ts";
+import { getLocalOcr, type LocalOcrRecognizer, type OcrLine } from "./local-ocr.ts";
 
 const COORD_DESCRIPTION =
   "截图图片上的像素坐标 [x, y]：直接按 computer_screenshot / computer_batch 附带截图的像素量取（macOS 后端会自动换算成屏幕逻辑点；Windows / 远端 Linux 若结果标注 scale≠1，按结果提示换算）";
@@ -223,6 +224,8 @@ export interface ComputerToolsOptions {
   screenshotInWorkspace?: boolean;
   /** 快模型（视觉定位）：由宿主注入；缺省时定位工具返回明确错误 */
   fastVision?: { provider: Provider; model: string };
+  /** 本地 OCR 定位（RapidOCR）；缺省使用内置常驻子进程；传 false 可关闭（测试用） */
+  localOcr?: LocalOcrRecognizer | false;
 }
 
 type RunInput = Record<string, unknown>;
@@ -274,6 +277,29 @@ function parseLocatedPoint(raw: string): { x: number; y: number } | null {
     if (Number.isFinite(x) && Number.isFinite(y)) return { x, y };
   }
   return null;
+}
+
+/** 在本地 OCR 识别行里挑出与目标最匹配的一行：精确匹配优先，其次互相包含（更短更贴近优先）。 */
+function matchOcrLine(lines: OcrLine[], target: string): { line: OcrLine; exact: boolean } | null {
+  const norm = (value: string): string => value.toLowerCase().replace(/\s+/g, "");
+  const want = norm(target);
+  if (!want) return null;
+  const items = lines
+    .map((line) => ({ line, text: norm(line.text) }))
+    .filter((item) => item.text.length > 0);
+  const exact = items.filter((item) => item.text === want);
+  const pool =
+    exact.length > 0
+      ? exact
+      : items.filter(
+          (item) =>
+            item.text.includes(want) || (item.text.length >= 2 && want.includes(item.text)),
+        );
+  if (pool.length === 0) return null;
+  const score = (item: { line: OcrLine; text: string }): number =>
+    item.line.score / (exact.length > 0 ? 1 : 1 + item.text.length * 0.05);
+  const best = [...pool].sort((a, b) => score(b) - score(a))[0]!;
+  return { line: best.line, exact: exact.length > 0 };
 }
 
 /**
@@ -1434,7 +1460,7 @@ export function createComputerTools(options: ComputerToolsOptions): Tool[] {
     ctx: ToolContext,
   ): Promise<{
     target: string;
-    source: "uia" | "fast-vision";
+    source: "uia" | "local-ocr" | "fast-vision";
     coordinate: [number, number];
     width?: number;
     height?: number;
@@ -1444,6 +1470,8 @@ export function createComputerTools(options: ComputerToolsOptions): Tool[] {
     imageHeight?: number;
     model?: string;
     elementName?: string;
+    ocrText?: string;
+    ocrScore?: number;
     elapsedMs: number;
   }> => {
     const started = Date.now();
@@ -1496,10 +1524,12 @@ export function createComputerTools(options: ComputerToolsOptions): Tool[] {
       // 无障碍树不可用或超时时继续走快模型视觉定位
     }
     const fast = options.fastVision;
-    if (!fast) {
+    const recognize =
+      options.localOcr === false ? null : (options.localOcr ?? getLocalOcr(backend.stateDir));
+    if (!fast && !recognize) {
       throw new ComputerError(
         "COMPUTER_FAILED",
-        "未在控件树找到该目标，且快模型视觉定位不可用：请改用坐标 click 或 snapshot+press #N",
+        "未在控件树找到该目标，且本地文字识别与快模型视觉定位都不可用：请改用坐标 click 或 snapshot+press #N",
       );
     }
     const cfg = resolveConfig();
@@ -1517,7 +1547,7 @@ export function createComputerTools(options: ComputerToolsOptions): Tool[] {
       const height = Number(shot.height ?? 0);
       let scale = Number(shot.scale ?? baseScale);
       if (!(width > 0 && height > 0) || !(scale > 0)) {
-        throw new ComputerError("COMPUTER_FAILED", "快模型定位截图尺寸无效");
+        throw new ComputerError("COMPUTER_FAILED", "定位截图尺寸无效");
       }
       // 兼容未实现 maxEdge 的后端：第一次拍出来超过视觉上限时按比例补拍一次
       if (Math.max(width * scale, height * scale) > MAX_VISION_SCREENSHOT_EDGE) {
@@ -1534,9 +1564,48 @@ export function createComputerTools(options: ComputerToolsOptions): Tool[] {
           scale = Number(shot.scale ?? cap);
         }
       }
-      const data = await readFile(outPath);
       const imageWidth = Math.max(1, Math.round(width * scale));
       const imageHeight = Math.max(1, Math.round(height * scale));
+      if (recognize) {
+        try {
+          const ocr = await recognize(outPath, { signal: ctx.signal, timeoutMs: 20_000 });
+          if (ocr && ocr.lines.length > 0) {
+            const matched = matchOcrLine(ocr.lines, target);
+            if (matched) {
+              const ocrW = ocr.width > 0 ? ocr.width : imageWidth;
+              const ocrH = ocr.height > 0 ? ocr.height : imageHeight;
+              const cx = (matched.line.box[0] + matched.line.box[2]) / 2;
+              const cy = (matched.line.box[1] + matched.line.box[3]) / 2;
+              const ix = Math.min(imageWidth - 1, Math.max(0, Math.round((cx / ocrW) * imageWidth)));
+              const iy = Math.min(imageHeight - 1, Math.max(0, Math.round((cy / ocrH) * imageHeight)));
+              return {
+                target,
+                source: "local-ocr",
+                coordinate: [Math.round(ix / scale), Math.round(iy / scale)],
+                imageCoordinate: [ix, iy],
+                imageWidth,
+                imageHeight,
+                width,
+                height,
+                scale,
+                model: "local-ocr",
+                ocrText: matched.line.text,
+                ocrScore: matched.line.score,
+                elapsedMs: Date.now() - started,
+              };
+            }
+          }
+        } catch {
+          // 本地 OCR 不可用或超时：继续尝试快模型
+        }
+      }
+      if (!fast) {
+        throw new ComputerError(
+          "COMPUTER_FAILED",
+          "本地文字识别没有找到该目标，且快模型视觉定位不可用：请改用坐标 click 或 snapshot+press #N",
+        );
+      }
+      const data = await readFile(outPath);
       const dataUrl = `data:image/jpeg;base64,${data.toString("base64")}`;
       let text = "";
       for await (const event of fast.provider.complete({
@@ -1593,13 +1662,17 @@ export function createComputerTools(options: ComputerToolsOptions): Tool[] {
   const hitLocationText = (hit: Awaited<ReturnType<typeof locateWithFastModel>>): string =>
     hit.source === "uia"
       ? `无障碍控件「${hit.elementName ?? hit.target}」[${hit.coordinate[0]}, ${hit.coordinate[1]}]（UIA，耗时 ${hit.elapsedMs}ms）`
-      : `图片像素 [${hit.imageCoordinate?.[0]}, ${hit.imageCoordinate?.[1]}]，scale=${hit.scale}，耗时 ${hit.elapsedMs}ms，模型 ${hit.model}`;
+      : hit.source === "local-ocr"
+        ? `图片像素 [${hit.imageCoordinate?.[0]}, ${hit.imageCoordinate?.[1]}]，文字「${hit.ocrText ?? hit.target}」，本地 OCR，scale=${hit.scale}，耗时 ${hit.elapsedMs}ms`
+        : `图片像素 [${hit.imageCoordinate?.[0]}, ${hit.imageCoordinate?.[1]}]，scale=${hit.scale}，耗时 ${hit.elapsedMs}ms，模型 ${hit.model}`;
 
   const hitMeta = (hit: Awaited<ReturnType<typeof locateWithFastModel>>): Record<string, unknown> => ({
     target: hit.target,
     source: hit.source,
     coordinate: hit.coordinate,
     ...(hit.elementName ? { element_name: hit.elementName } : {}),
+    ...(hit.ocrText ? { ocr_text: hit.ocrText } : {}),
+    ...(hit.ocrScore !== undefined ? { ocr_score: hit.ocrScore } : {}),
     ...(hit.imageCoordinate ? { image_coordinate: hit.imageCoordinate } : {}),
     ...(hit.imageWidth !== undefined ? { image_width: hit.imageWidth } : {}),
     ...(hit.imageHeight !== undefined ? { image_height: hit.imageHeight } : {}),
@@ -1614,7 +1687,7 @@ export function createComputerTools(options: ComputerToolsOptions): Tool[] {
     name: "computer_locate_text",
     description:
       "Locate a visible UI target by text/description and return its click coordinate without clicking. " +
-      "Prefers the foreground window's accessibility element table (exact, fast) and falls back to the fast vision model. " +
+      "Prefers the foreground window's accessibility element table (exact, fast), then matches visible text via local OCR, and falls back to the fast vision model. " +
       "Parameters: text (target label or description, e.g. '等号', '保存').",
     risk: "read",
     readonly: true,
@@ -1644,7 +1717,7 @@ export function createComputerTools(options: ComputerToolsOptions): Tool[] {
     name: "computer_click_text",
     description:
       "Locate a visible target by text/description and click it in one step (no pixel math). " +
-      "Prefers the foreground window's accessibility element table (exact, fast) and falls back to the fast vision model. " +
+      "Prefers the foreground window's accessibility element table (exact, fast), then matches visible text via local OCR, and falls back to the fast vision model. " +
       "Use when the target label/text is clear (line command: click_text 等号 / click_text 保存), or for small/uncertain buttons. " +
       "Parameters: text (target label or description), action (click [default] | right_click | double_click).",
     risk: "write",
@@ -1678,7 +1751,12 @@ export function createComputerTools(options: ComputerToolsOptions): Tool[] {
         { signal: ctx.signal },
       );
       const verb = action === "right_click" ? "右键点击" : action === "double_click" ? "双击" : "点击";
-      const how = hit.source === "uia" ? "无障碍控件定位并已" : "快模型定位并已";
+      const how =
+        hit.source === "uia"
+          ? "无障碍控件定位并已"
+          : hit.source === "local-ocr"
+            ? "本地 OCR 定位并已"
+            : "快模型定位并已";
       return ok(
         `${how}${verb}「${target}」：[${hit.coordinate[0]}, ${hit.coordinate[1]}]（${hitLocationText(hit)}）`,
         { meta: { ...hitMeta(hit), action } },

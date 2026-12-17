@@ -176,7 +176,8 @@ Bot 设置 → 基本的「自动弹出远程桌面」（`autoOpenRemoteDesktop`
 - `packages/harness/src/computer/linux-helper.ts`：由 `pnpm helper:sync` 从上面的 `.py` 生成的 TS 包装（多行模板字面量，便于阅读）。**不要手工编辑**，改完 `.py` 重新生成即可；`tests/unit/computer-remote-input.test.ts` 会校验两者一致。
 - `packages/harness/src/computer/state.ts`：本机急停标记、提示条 pid / 锁、锁定与清理。
 - `packages/harness/src/computer/live.ts`：远程桌面按需抓帧与 HTTP 输入事件到 `input.ps1` 协议的映射。
-- `packages/harness/src/computer/scripts.ts`：内联的 `capture.ps1` / `input.ps1` / `observe.ps1` / `guard.ps1`（内联成字符串，桌面端 esbuild 打包与 Web 端直接运行都不需要额外资源文件）。
+- `packages/harness/src/computer/local-ocr.ts`：本地 OCR 定位（RapidOCR / PP-OCRv4 ONNX 常驻 Python 子进程，逐行 JSON 协议，空闲 2 分钟退出、缺失时冷却回退）。
+- `packages/harness/src/computer/scripts.ts`：内联的 `capture.ps1` / `input.ps1` / `observe.ps1` / `guard.ps1`（内联成字符串，桌面端 esbuild 打包与 Web 端直接运行都不需要额外资源文件）；其中 `CUI` 为 Windows 拟人化键鼠注入（内联进 `input.ps1` 与 `worker.ps1` 一起编译）。
 - `packages/host/src/manager/computer-api.ts`：`/computer` 命令、状态、自检、能力探测短缓存、实时流会话与接管 / 输入门禁、`computer_set_mode` 持久化（按 Bot 工作区选本机或远端后端）。
 - `packages/host/src/server.ts`：`/api/computer/live/ws` WebSocket 鉴权、二进制帧推送与输入转发、断线关闭流。
 - `packages/host/src/manager/runtime.ts`：运行时注入电脑操作工具、系统提示词与远端后端。
@@ -187,7 +188,7 @@ Bot 设置 → 基本的「自动弹出远程桌面」（`autoOpenRemoteDesktop`
 
 ## 测试与验证
 
-- `tests/unit/computer-tools.test.ts`：门禁、急停、提示条参数、各工具参数与返回值、截图内联与 `expected_window`、lite 分档、平台不支持（使用假后端，不依赖桌面）。
+- `tests/unit/computer-tools.test.ts`：门禁、急停、提示条参数、各工具参数与返回值、截图内联与 `expected_window`、lite 分档、平台不支持（使用假后端，不依赖桌面）；含本地 OCR 定位匹配 / 坐标换算 / 回退快模型用例。
 - `tests/unit/computer-settings.test.ts`：设置归一化、范围夹紧、旧配置兼容与持久化。
 - `tests/unit/host-computer-api.test.ts`：设置 PATCH 校验、`/api/computer/*` 接口、Bot 可选工具与 `/computer` 批准 / 恢复 / 撤销、WebSocket 实时流（首帧、未接管拒绝输入、非法输入校验）。
 - `tests/unit/computer-remote-input.test.ts`：远端输入服务的契约与行为用例（相对移动事件流精确且无 sleep、定位与按键一次往返、输入服务并发、锁屏刷新移出输入线程、采集占空比降载、helper 源码与生成物同步）。
@@ -234,7 +235,7 @@ Bot 设置 → 基本的「自动弹出远程桌面」（`autoOpenRemoteDesktop`
 - 归一化坐标与严格校验：行命令支持 `@` 前缀表示 0..1000 归一化坐标（如 `click @500 300`），工具层按最近一次 `computer_screenshot` 的画面尺寸换算成像素；未截图时拒绝执行。行命令的参数个数、数值范围、方向枚举与按键白名单都严格校验，非法行直接忽略。
 - 边说边执行：开启流式动作时 `AgentRuntime` 让动作在后台串行执行，模型文本事件继续实时输出；工具调用/结果按顺序补发到事件流，用户接管或 generation 变化会丢弃旧轮结果。
 
-- 三平台接管监听全部接入：Windows 用低层键盘/鼠标 hook；macOS 用 listen-only CGEventTap；Linux 本机与 SSH 远端直接读 `/dev/input/event*` 原始 evdev 事件，每 100ms 重扫设备（适配临时 uinput 设备）。Agent 注入事件按设备名（`hl-computer*`）或 `EVENT_TAG` 识别并忽略；真实用户输入在 Agent 忙时按键/点击/滚轮或 250ms 内三次移动即打断，Esc 两次硬停。远端监听脚本经 SSH 流式通道运行，停止接管时关闭。
+- 三平台接管监听全部接入：Windows 用低层键盘/鼠标 hook（已修正 PowerShell here-string 终止符与 `UIntPtr.ToUInt64()` 标记比较，实机验证拟人化注入事件带标记被忽略、真实无标记者触发接管）；macOS 用 listen-only CGEventTap；Linux 本机与 SSH 远端直接读 `/dev/input/event*` 原始 evdev 事件，每 100ms 重扫设备（适配临时 uinput 设备）。Agent 注入事件按设备名（`hl-computer*`）或 `EVENT_TAG` 识别并忽略；真实用户输入在 Agent 忙时按键/点击/滚轮或 250ms 内三次移动即打断，Esc 两次硬停。远端监听脚本经 SSH 流式通道运行，停止接管时关闭。
 
 ## 后续计划
 
@@ -274,3 +275,10 @@ Bot 设置 → 基本的「自动弹出远程桌面」（`autoOpenRemoteDesktop`
 - 快慢模型分离：全局设置新增 `fastModel`（模型池条目，空则复用当前模型并关闭思考/`reasoningEffort: off`；本机未装本地模型时可复用网关 deepseek-flash，或接入 Ollama/Claude Haiku 等）。用于会话检查点写入，以及 `computer_locate_text` / `computer_click_text`（行命令 `locate 文本` / `click_text 文本`）。
 - `click_text` / `locate_text` 先查前台窗口 UIA 元素表（名称唯一匹配时直接取 rect 中心，精确且约 0.4s）；无匹配再用快模型看截图，快模型返回 0..1000 归一化坐标（比直接报像素坐标误差小很多），换算回点击坐标空间。
 - 用户可直接在对话输入单行或多行（2..12 行，可带结尾 `done`）合法电脑行命令，本地合并为 `computer_batch` 立即执行，不调用模型。
+
+## 键鼠拟人化与本地 OCR（2026-12-17）
+
+- **Windows 拟人化键鼠**：`worker.ps1` 内置 C# `CUI`（与 macOS `mac-input.swift` 的 `Pace` 对齐，参考开源实现 ghost-cursor / HumanCursor / WindMouse）：鼠标走三次贝塞尔弧线 + easeInOutCubic 缓动 + 末段 3% 过冲回拉 + 渐弱随机抖动，步间隔约 7–13ms 随机，总时长按距离 170–620ms；点击前 45–80ms 瞄准停顿、按压 52–88ms、双击间隔 95–132ms；滚轮按格分 1–8 小步；拖拽（含按住修饰键）走缓动轨迹且不做过冲；打字按 42ms/字基准（`typingIntervalMs>0` 时覆盖）、按下 14–30ms、字间随机 0.68–1.34 倍、标点/换行后额外 55–115ms 停顿、累计 3 秒预算后快速补完剩余字符；组合键按「修饰键按下 → 主键按下 → 保持 → 抬起 → 修饰键抬起」节奏发送。
+- **不误判用户接管**：拟人移动全部走 `SendInput` 绝对坐标（`MOUSEEVENTF_MOVE|ABSOLUTE|VIRTUALDESK`，支持多屏 / 负坐标），并带 `dwExtraInfo=0x05C7D1FE` 事件标记；Windows 低层 hook 监听会将其视为 Agent 注入并忽略，不会触发「三连移动即用户接管」。`input.ps1` 默认非拟人（远程桌面面板接管要求低延迟），可传 `"human": true` 开启拟人节奏。
+- **本地 OCR 定位**（可选安装）：`python -m pip install rapidocr-onnxruntime` 后自动生效——模型为 PP-OCRv4 det/rec/cls（合计约 15MB，纯 CPU）；常驻子进程首次加载 + 首次推理预热约 2–8 秒（视文字密度与磁盘缓存），后续 1280 宽截图约 0.4–2.2 秒（文字越密越慢）；空闲 2 分钟自动退出。`computer_locate_text` / `computer_click_text` 的定位顺序变为：前台窗口 UIA 控件表 → 本地 OCR 文本框匹配（去空格小写化，精确匹配优先，其次互相包含且文字更短更贴近者优先）→ 快模型看截图。未安装 Python / `rapidocr_onnxruntime` 时静默跳过并冷却 10 分钟再试，不影响原有路径。环境变量：`HL_OCR_PYTHON` 指定解释器、`HL_OCR_DISABLED=1` 完全关闭。
+- **本地更小 VLM 备选**：若需要按外观/图标语义定位（而非文字），本机 RTX 5070 Laptop（8GB 显存）可跑 Ollama / llama.cpp 暴露 OpenAI 兼容接口，把模型条目设为 `supportsImages: true` 并选作「快模型」（`fastModel`）即可复用现有 `fastVision` 链路；纯文字定位优先用上面的 15MB OCR，成本最低。

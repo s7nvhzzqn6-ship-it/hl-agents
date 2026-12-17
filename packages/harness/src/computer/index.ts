@@ -61,6 +61,15 @@ export {
 } from "./input-monitor.ts";
 export { LINUX_HELPER_PY } from "./linux-helper.ts";
 export {
+  OCR_HELPER_PY,
+  getLocalOcr,
+  resetLocalOcrForTest,
+  type LocalOcrOptions,
+  type LocalOcrRecognizer,
+  type OcrLine,
+  type OcrRecognition,
+} from "./local-ocr.ts";
+export {
   createLinuxLocalBackend,
   createMacLocalBackend,
   parseShotMeta,

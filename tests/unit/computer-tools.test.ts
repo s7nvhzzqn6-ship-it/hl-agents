@@ -215,6 +215,7 @@ function buildTools(
     setMode: options.setMode,
     backend: fake.backend,
     fetchJson: options.fetchJson,
+    ...(options.localOcr !== undefined ? { localOcr: options.localOcr } : { localOcr: false }),
     ...(options.fastVision ? { fastVision: options.fastVision } : {}),
   });
   const byName = Object.fromEntries(tools.map((tool) => [tool.name, tool])) as Record<
@@ -849,6 +850,102 @@ test("快模型视觉定位：locate 换算坐标、click_text 定位后点击",
       coordinate: [3, 4],
       action2: "click",
     });
+  });
+});
+
+test("本地 OCR 定位：匹配文字取框中心、换算点击坐标，未命中回退快模型", async () => {
+  await withWorkspace(async (workspace) => {
+    const fake = fakeBackend();
+    const ocrCalls: string[] = [];
+    const lines = [
+      { text: "=", score: 0.9, box: [0, 0, 4, 4] as [number, number, number, number] },
+      { text: "等号", score: 0.96, box: [8, 10, 28, 14] as [number, number, number, number] },
+      { text: "等号按钮", score: 0.99, box: [0, 0, 50, 25] as [number, number, number, number] },
+    ];
+    const localOcr = async (imagePath: string) => {
+      ocrCalls.push(imagePath);
+      return { width: 50, height: 25, elapsedMs: 7, lines };
+    };
+    const { byName } = buildTools(
+      { defaultScale: 0.5 },
+      { fake, localOcr, fastVision: undefined },
+    );
+
+    // 精确匹配「等号」→ 框中心 (18,12) 图片像素 → /0.5 = 点击坐标 (36,24)
+    const located = await runTool(byName.computer_locate_text!, { text: "等号" }, workspace);
+    assert.equal(located.ok, true);
+    const meta = located.meta as {
+      source: string;
+      coordinate: number[];
+      image_coordinate: number[];
+      ocr_text: string;
+      scale: number;
+      model: string;
+    };
+    assert.equal(meta.source, "local-ocr");
+    assert.deepEqual(meta.coordinate, [36, 24]);
+    assert.deepEqual(meta.image_coordinate, [18, 12]);
+    assert.equal(meta.ocr_text, "等号");
+    assert.equal(meta.model, "local-ocr");
+    assert.match(String(located.content), /本地 OCR/);
+    assert.equal(ocrCalls.length, 1);
+    assert.ok(ocrCalls[0]!.endsWith(".jpg"));
+
+    // click_text 用同一份 OCR 结果定位后点击（坐标 [36,24]）
+    const clicked = await runTool(byName.computer_click_text!, { text: "等号" }, workspace);
+    assert.equal(clicked.ok, true);
+    assert.match(String(clicked.content), /本地 OCR 定位并已点击「等号」/);
+    const clickCall = fake.calls.filter((call) => call.script === "input.ps1").at(-1);
+    assert.deepEqual(clickCall?.payload, {
+      action: "click",
+      coordinate: [36, 24],
+      action2: "click",
+    });
+
+    // 控件树精确命中时优先 UIA，不调用本地 OCR
+    const ocrBefore = ocrCalls.length;
+    const viaUia = await runTool(byName.computer_locate_text!, { text: "OK" }, workspace);
+    assert.equal(viaUia.ok, true);
+    assert.equal((viaUia.meta as { source: string }).source, "uia");
+    assert.equal(ocrCalls.length, ocrBefore);
+
+    // 本地 OCR 未命中且没有快模型时给出明确错误
+    const { byName: noFast } = buildTools(
+      { defaultScale: 0.5 },
+      { fake, localOcr },
+    );
+    const missed = await runTool(noFast.computer_locate_text!, { text: "不存在的按钮" }, workspace);
+    assert.equal(missed.ok, false);
+    assert.match(String(missed.content), /本地文字识别/);
+
+    // 本地 OCR 未命中时回退快模型视觉定位
+    const provider = {
+      id: "fake-fast-vision",
+      async *complete() {
+        yield { type: "text" as const, delta: '{"x":200,"y":160}' };
+        yield { type: "done" as const, stopReason: "end" as const };
+      },
+    } as unknown as Provider;
+    const { byName: withFast } = buildTools(
+      { defaultScale: 0.5 },
+      { fake, localOcr, fastVision: { provider, model: "fast-vision" } },
+    );
+    const fallback = await runTool(withFast.computer_locate_text!, { text: "不存在的按钮" }, workspace);
+    assert.equal(fallback.ok, true);
+    assert.equal((fallback.meta as { source: string }).source, "fast-vision");
+    assert.deepEqual((fallback.meta as { coordinate: number[] }).coordinate, [20, 8]);
+
+    // 本地 OCR 抛错也静默回退到快模型
+    const brokenOcr = async () => {
+      throw new Error("python missing");
+    };
+    const { byName: withBroken } = buildTools(
+      { defaultScale: 0.5 },
+      { fake, localOcr: brokenOcr, fastVision: { provider, model: "fast-vision" } },
+    );
+    const rescued = await runTool(withBroken.computer_locate_text!, { text: "保存" }, workspace);
+    assert.equal(rescued.ok, true);
+    assert.equal((rescued.meta as { source: string }).source, "fast-vision");
   });
 });
 
