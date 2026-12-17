@@ -167,7 +167,7 @@ test("host computer api: PATCH /api/settings 校验电脑操作设置并落盘",
   }
 });
 
-test("host computer api: 启用后 Bot 可选工具出现 computer_*，/computer 批准、恢复急停与撤销", async () => {
+test("host computer api: 启用后 Bot 可选工具只出现 computer_task，/computer 批准、恢复急停与撤销", async () => {
   const { server, dir } = await start();
   try {
     const headers = await authHeaders(server);
@@ -201,9 +201,10 @@ test("host computer api: 启用后 Bot 可选工具出现 computer_*，/computer
     const computerTools = after.data.availableTools.filter((tool) =>
       tool.name.startsWith("computer_"),
     );
-    assert.equal(computerTools.length, 26);
-    assert.ok(computerTools.some((tool) => tool.name === "computer_screenshot"));
-    assert.ok(computerTools.some((tool) => tool.name === "computer_click_text"));
+    assert.equal(computerTools.length, 1);
+    assert.ok(computerTools.some((tool) => tool.name === "computer_task"));
+    assert.equal(computerTools.some((tool) => tool.name === "computer_screenshot"), false);
+    assert.equal(computerTools.some((tool) => tool.name === "computer_click_text"), false);
 
     const command = () =>
       json<ComputerCommandResult>(server.url + "/api/computer/command", headers, {

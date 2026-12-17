@@ -18,6 +18,7 @@ import type {
   ServerEvent,
   SettingsView,
 } from "@hl/protocol";
+import { COMPUTER_TASK_TOOL_NAME } from "@hl/protocol";
 import type { BotRegistry } from "../bots.ts";
 import { isReasoningEffortSetting, MAX_STEPS_LIMIT, normalizeAvatar, normalizeComputerSettings, normalizeModelEntries, normalizeName, normalizeToolList, persistedWorkspaceEnv, resolveWorkspace, type BotSettings, type ModelEntry, type SettingsStore } from "../settings.ts";
 import { adapterFor, ensureGitRepo, isProvider } from "@hl/code-agents";
@@ -537,7 +538,17 @@ export const settingsApi = {
         throw new HttpError(422, "INVALID_INPUT", "enabledTools must be a string array");
       }
       const available = new Set(this.availableToolsFor(botId).map((tool) => tool.name));
-      const next = input.enabledTools.filter((name): name is string => available.has(name));
+      const requested = input.enabledTools as string[];
+      // 兼容旧 Bot 保存的 computer_* 白名单：勾选了任意 computer_* 即等价于开启 computer_task
+      const migratedComputer =
+        available.has(COMPUTER_TASK_TOOL_NAME) &&
+        requested.some((name) => name === COMPUTER_TASK_TOOL_NAME || name.startsWith("computer_"));
+      const next = [
+        ...new Set([
+          ...requested.filter((name) => available.has(name)),
+          ...(migratedComputer ? [COMPUTER_TASK_TOOL_NAME] : []),
+        ]),
+      ];
       const current =
         profile.enabledTools ?? this.availableToolsFor(botId).map((tool) => tool.name);
       toolsChanged =

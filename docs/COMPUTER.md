@@ -1,6 +1,9 @@
-# 电脑操作（computer_*）
+# 电脑操作（computer_task 子代理）
 
 让 Bot 像人一样操作桌面：**看屏幕 → 定位目标 → 点击 / 输入 / 按键 / 滚动 / 拖拽 → 再截图验证**。
+主模型只看到一个 `computer_task` 委派工具；真正的 `computer_*` 工具由独立的电脑操作子代理在隔离上下文中执行，
+只把最终文本结果返回主对话，执行步骤可在「执行详情」里查看，中间截图与交互不会进入主 Bot 历史。
+
 实现吸收了 DeepSeek Harness 插件 `computer-user` 的设计（MIT，见 [THIRD_PARTY.md](THIRD_PARTY.md)），
 不依赖原生模块、不常驻 daemon、不调用外部服务，支持两种操作目标：
 
@@ -11,7 +14,7 @@
 
 ## 启用
 
-默认 **禁用**（不向模型注册任何 `computer_*` 工具，也不占用上下文）。到 **全局设置 → 电脑操作** 选择运行模式并保存，下一轮对话生效。
+默认 **禁用**（不向模型注册 `computer_task`，也不注册任何 `computer_*` 工具或提示词段落，不占用上下文）。到 **全局设置 → 电脑操作** 选择运行模式并保存，下一轮对话生效。
 
 | 模式 | 行为 |
 |---|---|
@@ -25,10 +28,20 @@
 
 工具是否对某个 Bot 生效还受每 Bot 的 **工具开关** 控制（Bot 设置 → 工具 → 电脑操作）：
 
-- `enabledTools` 未被保存过（新 Bot）时，启用电脑操作后默认全部启用；
-- 旧 Bot 如果保存过显式工具白名单，需要到 Bot 设置里勾选 `computer_*`，或在电脑操作设置里保持禁用。
+- `enabledTools` 未被保存过（新 Bot）时，启用电脑操作后默认启用 `computer_task`；
+- 旧 Bot 保存过显式工具白名单时，白名单里只要有 `computer_task` 或任意旧的 `computer_*` 工具名，就视为开启电脑操作；保存设置时会自动归一化为 `computer_task`；
+- 子代理内部可用哪些 `computer_*` 工具由全局 `toolMode`（`all` / `lite`）决定，不再逐个暴露给主模型勾选。
 
-Bot 设置 → 基本的「自动弹出远程桌面」（`autoOpenRemoteDesktop`）开启后，该 Bot 调用 `computer_*` 时前端会在右侧工作区自动打开只读的「远程桌面」标签实时观看画面（不接管键鼠）。
+Bot 设置 → 基本的「自动弹出远程桌面」（`autoOpenRemoteDesktop`）开启后，该 Bot 调用 `computer_task` 时前端会在右侧工作区自动打开只读的「远程桌面」标签实时观看画面（不接管键鼠）。
+
+## 子代理委派与执行详情
+
+- **主模型输入输出**：主模型只看到 `computer_task`（参数 `goal`，写明应用/窗口、操作内容与成功判据）。主系统提示词只保留电脑操作委派说明，原本的截图/控件操作纪律全部移到子代理提示词里。
+- **隔离执行**：每次 `computer_task` 调用都会新建独立的 `AgentRuntime` 与完整的 `computer_*` 工具集，使用专用系统提示词、主 Bot 的模型/备用模型配置以及子代理步数/工具调用下限（至少 12 步 / 24 次，Bot 配置更高时沿用）。视觉模式为 `frames` 时子代理沿用流式行命令（只暴露 `computer_batch` schema，逐行输出命令、最后一行 `done` 结束），提示词会说明流式动作语法与总结要求。
+- **只回传结果**：子代理最终只把文本总结作为 `computer_task` 的 `content` 返回主模型，不携带图片；子代理中间的工具消息、截图、行命令输出都不会进入主 Bot 的 `messages` 历史，也不会影响主对话上下文长度。
+- **执行步骤**：子代理内部的每次 `computer_*` 调用会记录为精简步骤 `{ name, state, summary, preview, errorCode }`，通过 `meta.computerSteps` 返回并写入 `turn.tools[].steps`（随会话持久化）。前端在工具卡片上提示「子代理执行 N 步」，并可在「执行详情」对话框查看步骤列表：工具名、状态、参数摘要、前几行结果预览与错误码。步骤记录上限 80 条，摘要与预览长度也会截断。
+- **失败与中止**：单个动作被门禁拒绝（如 `manual` 未批准返回 `COMPUTER_APPROVAL_REQUIRED` 并提示 `/computer`）时，该步骤标为失败并带上错误码，但子代理仍可继续或总结后正常结束，主模型只看到子代理的最终总结；模型/运行异常返回失败，用户接管或本轮取消导致中止时返回 `COMPUTER_INTERRUPTED` / `COMPUTER_TASK_ABORTED`；全局禁用时直接返回 `COMPUTER_DISABLED`，不会请求模型。
+- **用户本地行命令**：用户直接在对话框输入桌面行命令（如 `click 10 20`）仍由主 runtime 本地执行，不经过模型；这些内部 `computer_*` 工具在主 runtime 中对模型隐藏，只保留执行入口。
 
 ## 使用闭环
 
@@ -56,16 +69,19 @@ Bot 设置 → 基本的「自动弹出远程桌面」（`autoOpenRemoteDesktop`
 - 截图超时自愈（远端 Linux）：`gnome-screenshot` 41 是 GApplication，首次调用会常驻一个 `--gapplication-service` 实例，该实例一旦卡死（实测占 90%+ CPU），后续截图请求全部排队超时，表现为「第一次超时，后面全超时」。helper 的 `computer_screenshot` 与实时流采集在超时或「退出码 0 却没生成文件」时，会用 `pkill -x gnome-screenshot` 精确清理卡死实例（**不用 `-f`**，避免匹配到执行 pkill 的 shell 本身而自杀），再重试一次；仍失败才报错，恢复动作写入 `live.log`。这样 Bot 无需再手动 `pkill` 绕过。
 - 远端诊断：输入服务与实时流的日志写在 `/tmp/hl-computer/input-server.log` 与 `/tmp/hl-computer/live.log`（包含 screencast 启动耗时、失败原因、回退记录、输入延迟采样）。实时流退出/异常断开会结束 `_screencast-worker`（通过 `HL_LIVE_PID` 检查父进程），下次启动也会清理孤儿 worker，避免遗留 PipeWire 流占用 CPU。`computer_doctor` 的自检结果里带 `pointer` 段：输入服务是否存活、光标起点是否已知、屏幕几何，以及最近几条日志；实时流每 50 条输入记一次延迟，便于核对「点了多久才响应」。
 - 自动释放：面板关闭 / 切换 Bot 会释放接管；接管期间每分钟续期一次（续期同样复用能力自检缓存，不再触发远端 SSH 自检），急停或到期后输入立即被拒绝。只读模式下只能看画面，不能接管；已急停或远端锁屏时同样只能查看。
-- 与 Bot 操作的关系：这是**用户直连目标桌面**的通道，不走 Agent 的 21 个工具，也不要求 `/computer` 批准；Bot 与用户同时操作时以实际画面为准，建议接管前先让 Bot 暂停当前 Turn。面板支持全屏显示；`Esc` 在未接管时可退出全屏。
+- 与 Bot 操作的关系：这是**用户直连目标桌面**的通道，不走电脑操作子代理的 `computer_*` 工具，也不要求 `/computer` 批准；Bot 与用户同时操作时以实际画面为准，建议接管前先让 Bot 暂停当前 Turn。面板支持全屏显示；`Esc` 在未接管时可退出全屏。
 
 ## 工具清单
 
-共 23 个；`toolMode=lite` 时仅注册下表标 ★ 的 10 个常用工具。
+主模型可见的电脑操作工具只有 `computer_task`（子代理委派入口）。下表是子代理内部使用的 `computer_*` 工具，共 26 个；`toolMode=lite` 时仅注册下表标 ★ 的常用工具（13 个）。
 
 | 工具 | 作用 | 类型 | lite |
 |---|---|---|---|
 | `computer_screenshot` | 截取虚拟桌面（支持 `region` / `scale` / `expected_window` 围栏），内联图片并返回前台窗口；发给模型的图片最长边默认不超过 1600，结果明确给出实际图片尺寸与点击坐标换算倍数 | 只读 / 观测 | ★ |
 | `computer_snapshot` | 读取指定或前台窗口的 UIA / AT-SPI 控件树（`max_depth` / `max_nodes` 限额；重复控件按 role/name/rect 合并并优先保留带 automationId 的实体节点，不可用标 `[disabled]`；过滤 `System.*` 文件列表属性格；支持 `only` / `offset` / `limit` 分页及 `brief` / `grep` 精简过滤，越界 offset 会明确提示且空结果不清空编号表） | 只读 / 观测 | ★ |
+| `computer_batch` | 一次提交多条键鼠 / 控件动作（单次连接顺序执行，最多 12 条，可在末尾附带截图验证；frames 流式模式下是唯一暴露 schema 的工具） | 副作用 | ★ |
+| `computer_locate_text` | 按文本定位目标坐标（优先控件树，其次本地 OCR，最后快模型视觉回退） | 只读 / 观测 | ★ |
+| `computer_click_text` | 按文本定位并点击（链路同 `computer_locate_text`） | 副作用 | ★ |
 | `computer_list_windows` | 列出可见顶层窗口（句柄、标题、进程、矩形、是否前台、是否最小化 `[已最小化]`） | 只读 / 观测 | |
 | `computer_get_cursor_position` | 读取鼠标坐标（远端 Linux 为最近一次记录的坐标） | 只读 / 观测 | ★ |
 | `computer_wait` | 固定等待或等待窗口 / 控件 / 标题出现 | 只读 | ★ |
@@ -120,7 +136,7 @@ Bot 设置 → 基本的「自动弹出远程桌面」（`autoOpenRemoteDesktop`
 |---|---|---|
 | `mode` | `disabled` | `disabled` / `readonly` / `manual` / `auto` |
 | `aiCanChangeMode` | `false` | 是否允许模型用 `computer_set_mode` 改模式（禁用模式下始终拒绝） |
-| `toolMode` | `all` | `all`（21 个）或 `lite`（10 个常用） |
+| `toolMode` | `all` | `all`（26 个）或 `lite`（13 个常用） |
 | `defaultScale` | `1` | 截图默认缩放 0.1–1 |
 | `typingIntervalMs` | `0` | 逐字输入间隔 0–500ms（仍会乘以 `inputSpeed` 倍数） |
 | `inputSpeed` | `2` | 本机键鼠拟人化速度倍数（0.5–5，支持 1.1 / 1.2 这类小数）；1 = 常速拟人节奏，越大越快，默认 2 倍速 |
@@ -169,7 +185,8 @@ Bot 设置 → 基本的「自动弹出远程桌面」（`autoOpenRemoteDesktop`
 
 ## 实现位置
 
-- `packages/harness/src/computer/tools.ts`：21 个工具定义、模式 / 批准 / 急停门禁、`probeComputer`、工具摘要。
+- `packages/harness/src/computer/tools.ts`：26 个 `computer_*` 工具定义、模式 / 批准 / 急停门禁、`probeComputer`、工具摘要。
+- `packages/harness/src/computer/subagent.ts`：`computer_task` 委派工具与电脑操作子代理（独立 runtime / 工具集 / 系统提示词，只返回最终文本与精简步骤）。
 - `packages/harness/src/computer/backend.ts`：本机 Windows 后端（PowerShell 调用、常驻 `live.ps1` 推流入口、提示条进程与停止、状态目录脚本缓存 UTF-8 BOM）。
 - `packages/harness/src/computer/live-script.ts`：内联 `live.ps1`（常驻 C# 采集线程 + 输入主循环：GDI 截屏、画面变化检测、JPEG 编码、SendInput 键鼠 / Unicode）。
 - `packages/harness/src/computer/live-stream.ts`：二进制帧解码 / 编码、输入事件到行协议映射（含滚轮像素累计）、子进程与 SSH 双工流包装。

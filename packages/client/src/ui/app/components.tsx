@@ -1158,6 +1158,11 @@ function ExecutionStep({ tool, index }: { tool: ToolView; index: number }) {
       ) : running ? (
         <p className="mt-0.5 text-[11.5px] text-zinc-400">正在准备参数…</p>
       ) : null}
+      {tool.steps && tool.steps.length > 0 ? (
+        <p className="mt-0.5 text-[11.5px] text-zinc-500">
+          子代理执行 {tool.steps.length} 步 · 步骤详情见「执行详情」
+        </p>
+      ) : null}
       {resultLine ? (
         <div className="mt-1 flex items-start gap-1.5 text-[11.5px] leading-4 text-zinc-400">
           <span className="shrink-0">↳</span>
@@ -2048,6 +2053,66 @@ export function TurnDetailsDialog({
                         <pre className="thin-scroll max-h-24 overflow-y-auto whitespace-pre-wrap break-words rounded-lg bg-black/[0.03] px-2.5 py-1.5 font-mono text-[12px] leading-5 text-zinc-600">
                           {tool.summary}
                         </pre>
+                      </div>
+                    ) : null}
+                    {tool.steps && tool.steps.length > 0 ? (
+                      <div className="mt-2">
+                        <p className="mb-1 text-[11.5px] text-zinc-400">
+                          子代理执行步骤 · {tool.steps.length}
+                        </p>
+                        <div className="flex flex-col gap-1">
+                          {tool.steps.map((step, index) => (
+                            <div
+                              key={index}
+                              className={
+                                "rounded-lg border px-2 py-1.5 " +
+                                (step.state === "error"
+                                  ? "border-rose-500/20 bg-rose-500/[0.03]"
+                                  : "border-black/[0.06] bg-black/[0.015]")
+                              }
+                            >
+                              <div className="flex flex-wrap items-center gap-1.5 text-[12px]">
+                                <span className="w-4 shrink-0 text-right font-mono text-[11px] text-zinc-400">
+                                  {index + 1}.
+                                </span>
+                                <span className="font-medium text-zinc-800">
+                                  {toolLabel(step.name)}
+                                </span>
+                                <code
+                                  className="min-w-0 truncate font-mono text-[10.5px] text-zinc-400"
+                                  title={step.name}
+                                >
+                                  {step.name}
+                                </code>
+                                <span
+                                  className={
+                                    "rounded-full px-1.5 py-0.5 text-[10.5px] " +
+                                    (step.state === "done"
+                                      ? "bg-emerald-500/10 text-emerald-700"
+                                      : "bg-rose-500/10 text-rose-700")
+                                  }
+                                >
+                                  {toolStateLabel(step.state)}
+                                </span>
+                                {step.errorCode ? (
+                                  <span className="text-[11px] text-rose-600">
+                                    {errorLabel(step.errorCode)}
+                                  </span>
+                                ) : null}
+                              </div>
+                              {step.summary ? (
+                                <pre className="thin-scroll mt-1 max-h-20 overflow-y-auto whitespace-pre-wrap break-words rounded bg-black/[0.03] px-2 py-1 font-mono text-[11.5px] leading-5 text-zinc-600">
+                                  {step.summary}
+                                </pre>
+                              ) : null}
+                              {step.preview ? (
+                                <pre className="thin-scroll mt-1 max-h-24 overflow-y-auto whitespace-pre-wrap break-words rounded bg-black/[0.03] px-2 py-1 font-mono text-[11.5px] leading-5 text-zinc-500">
+                                  {step.preview}
+                                </pre>
+                              ) : null}
+                            </div>
+                          ))}
+                        </div>
                       </div>
                     ) : null}
                     {tool.preview ? (

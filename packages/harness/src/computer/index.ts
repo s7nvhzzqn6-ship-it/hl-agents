@@ -1,4 +1,11 @@
 export {
+  buildComputerSubAgentPrompt,
+  createComputerTaskTool,
+  type ComputerSubAgentPromptOptions,
+  type ComputerTaskStep,
+  type ComputerTaskToolOptions,
+} from "./subagent.ts";
+export {
   createComputerTools,
   parseComputerActionLine,
   parseLocalComputerCommand,

@@ -129,6 +129,15 @@ export interface ToolDataView {
   truncated: boolean;
 }
 
+/** 子代理（如 computer_task）内部执行的单步摘要：只保留输入摘要与输出预览 */
+export interface ToolStepView {
+  name: string;
+  state: "done" | "error";
+  summary?: string;
+  preview?: string;
+  errorCode?: string;
+}
+
 export interface ToolView {
   callId: string;
   name: string;
@@ -141,6 +150,33 @@ export interface ToolView {
   errorCode?: string;
   /** JSON 数组类工具结果（bug 单、清单等），供聊天内结构化列表直接渲染 */
   data?: ToolDataView;
+  /** 子代理内部步骤（computer_task 等）；只做展示，不进入主 Bot 对话历史 */
+  steps?: ToolStepView[];
+}
+
+const TOOL_STEPS_MAX = 80;
+
+/** 从工具 meta 解析子代理步骤快照；结构不合法时返回 undefined */
+export function normalizeToolSteps(value: unknown): ToolStepView[] | undefined {
+  if (!Array.isArray(value)) return undefined;
+  const steps: ToolStepView[] = [];
+  for (const item of value.slice(0, TOOL_STEPS_MAX)) {
+    if (!item || typeof item !== "object") continue;
+    const raw = item as Record<string, unknown>;
+    const name = typeof raw.name === "string" ? raw.name.trim() : "";
+    if (!name) continue;
+    const summary = typeof raw.summary === "string" ? raw.summary.trim().slice(0, 600) : "";
+    const preview = typeof raw.preview === "string" ? raw.preview.trim().slice(0, 800) : "";
+    const errorCode = typeof raw.errorCode === "string" ? raw.errorCode.trim().slice(0, 80) : "";
+    steps.push({
+      name,
+      state: raw.state === "done" ? "done" : "error",
+      ...(summary ? { summary } : {}),
+      ...(preview ? { preview } : {}),
+      ...(errorCode ? { errorCode } : {}),
+    });
+  }
+  return steps.length > 0 ? steps : undefined;
 }
 
 /** 本轮产出的、可直接下载的工作区文件 */
@@ -174,6 +210,9 @@ export type TurnStatus = "running" | "done" | "interrupted" | "failed" | "aborte
 
 /** update_plan 工具名：工具注册、宿主白名单与客户端标签共用 */
 export const PLAN_TOOL_NAME = "update_plan";
+
+/** 电脑操作委派工具名：主模型只看到这一个工具，内部 computer_* 由专用子代理执行 */
+export const COMPUTER_TASK_TOOL_NAME = "computer_task";
 
 /** 计划步数与单步文本上限：工具校验与展示层解析共用，避免两边漂移 */
 export const PLAN_MAX_STEPS = 12;
@@ -281,6 +320,33 @@ export function summarizeToolArgs(name: string, args: string): string {
     }
     const planSummary = summarizePlanArgs(name, args);
     if (planSummary !== undefined) return planSummary;
+    if (name === COMPUTER_TASK_TOOL_NAME && typeof parsed.goal === "string") {
+      return parsed.goal.trim().slice(0, 300);
+    }
+    if (name.startsWith("computer_")) {
+      const flat = (value: unknown, max = 160): string =>
+        String(value).replace(/\s+/g, " ").trim().slice(0, max);
+      if (name === "computer_batch" && Array.isArray(parsed.commands)) {
+        return parsed.commands.map((item) => flat(item, 80)).join(" ; ").slice(0, 400);
+      }
+      if (typeof parsed.command === "string") return flat(parsed.command, 300);
+      if (Array.isArray(parsed.keys)) return parsed.keys.map(String).join("+");
+      if (typeof parsed.text === "string" && parsed.text.trim()) return `“${flat(parsed.text)}”`;
+      if (typeof parsed.value === "string") return `“${flat(parsed.value)}”`;
+      if (Array.isArray(parsed.coordinate)) {
+        return `[${parsed.coordinate.map(String).join(", ")}]`;
+      }
+      if (typeof parsed.target === "string") return flat(parsed.target, 200);
+      if (typeof parsed.handle === "number") return `#${parsed.handle}`;
+      if (typeof parsed.ms === "number") return `等待 ${parsed.ms}ms`;
+      if (typeof parsed.grep === "string") return `grep ${flat(parsed.grep)}`;
+      if (typeof parsed.only === "string") return `only ${flat(parsed.only)}`;
+      if (typeof parsed.direction === "string") return flat(parsed.direction);
+      if (typeof parsed.path === "string") return flat(parsed.path, 200);
+      for (const [key, value] of Object.entries(parsed)) {
+        if (typeof value === "string" && value.trim()) return `${key}: ${flat(value, 120)}`;
+      }
+    }
     if (typeof parsed.title === "string" && typeof parsed.message === "string") {
       return (parsed.title + "：" + parsed.message).trim().slice(0, 300);
     }
@@ -392,6 +458,8 @@ export const ERROR_LABELS: Record<string, string> = {
   COMPUTER_STOPPED: "电脑操作已急停",
   COMPUTER_UNSUPPORTED: "当前平台不支持电脑操作",
   COMPUTER_FAILED: "电脑操作失败",
+  COMPUTER_INTERRUPTED: "电脑操作被用户接管",
+  COMPUTER_TASK_ABORTED: "电脑操作子代理已中止",
 };
 
 /** 把错误码换成中文文案；未知码返回空串，让调用方保留原码便于排查。 */

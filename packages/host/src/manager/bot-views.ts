@@ -2,8 +2,8 @@ import { existsSync } from "node:fs";
 import path from "node:path";
 import type { Tool } from "@hl/agent-core";
 import type { AppConfig, BrowserControl, BrowserRuntime } from "@hl/harness";
-import { computerToolSummaries, runtimeWorkspace } from "@hl/harness";
-import { providerSupportsImages } from "@hl/protocol";
+import { runtimeWorkspace } from "@hl/harness";
+import { COMPUTER_TASK_TOOL_NAME, providerSupportsImages } from "@hl/protocol";
 import type {
   BotDetail,
   BotLastTurn,
@@ -49,7 +49,7 @@ interface Ctx {
   metaHarness: { registry: { list(): Tool[] } };
   browserControl?: BrowserControl;
   browserRuntime?: BrowserRuntime;
-  /** 全局电脑操作设置：非 disabled 时 computer_* 工具才出现在可选工具里 */
+  /** 全局电脑操作设置：非 disabled 时 computer_task 才出现在可选工具里 */
   computerSettings: ComputerUseSettingsView;
   skills: { wslSupported(): boolean };
   remoteRegistry(): import("../remote-registry.ts").RemoteRegistry;
@@ -141,13 +141,15 @@ function availableToolsFor(ctx: Ctx, botId: string): ToolSummary[] {
     { name: "workspace_search", risk: "read", description: "在工作区文件里按关键词定位代码与文档" },
     { name: "image_generate", risk: "write", description: "根据提示词生成图片并保存到工作区" },
     { name: "image_view", risk: "read", description: "查看工作区图片文件，把图片交给模型识别" },
-    // 全局启用电脑操作（mode 非 disabled）时才列出，避免禁用时出现在工具开关里
+    // 全局启用电脑操作（mode 非 disabled）时才列出；主模型只暴露 computer_task 一个委派工具
     ...(ctx.computerSettings.mode !== "disabled"
-      ? computerToolSummaries(ctx.computerSettings.toolMode).map((tool) => ({
-          name: tool.name,
-          risk: tool.risk,
-          description: tool.description,
-        }))
+      ? [
+          {
+            name: COMPUTER_TASK_TOOL_NAME,
+            risk: "write",
+            description: "把桌面电脑操作委派给独立子代理执行，只返回最终结果",
+          },
+        ]
       : []),
     ...(ctx.allowBash
       ? [{ name: "bash", risk: "destructive", description: "在 workspace 内执行命令" }]

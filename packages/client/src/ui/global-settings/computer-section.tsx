@@ -19,13 +19,13 @@ const MODE_LABEL: Record<ComputerUseMode, string> = {
 };
 
 const MODE_HINT: Record<ComputerUseMode, string> = {
-  disabled: "不向模型注册任何 computer_* 工具，聊天中看不到、也调用不了。",
+  disabled: "不向主模型提供 computer_task 委派工具，聊天中看不到、也调用不了。",
   readonly: "只允许截图、控件快照、窗口列表、读光标与等待；点击、输入、窗口操作都会被拒绝。",
   "dry-run": "与只读类似，但会明确回报模型“将执行哪些动作”，不实际注入键鼠；用于演练和验证计划。",
   guide: "只读取屏幕与控件并在对话中指导用户操作，不注入任何键鼠事件。",
   background: "后台注入：通过控件动作直接操作目标应用，不移动系统指针、不抢焦点；坐标点击会被拒绝。",
   manual: "有副作用的操作需要用户在对话框输入 /computer 批准当前 Bot；截图等观测默认可用。",
-  auto: "模型可直接调用全部 computer_* 工具，无需逐会话批准；仍受急停热键与接管提示条保护。",
+  auto: "子代理可直接调用全部 computer_* 工具，无需逐会话批准；仍受急停热键与接管提示条保护。",
 };
 
 const STOP_REASON_LABEL: Record<string, string> = {
@@ -42,7 +42,7 @@ const FIELD_CLASS =
 
 /**
  * 全局设置 → 电脑操作。
- * 控制是否向模型提供 computer_* 工具、运行模式、接管提示条与急停；
+ * 控制是否向模型提供 computer_task 委派工具、运行模式、接管提示条与急停；
  * 本机 Bot 使用 Windows 后端，远端 SSH 工作区的 Bot 使用远端 Linux 桌面后端。
  */
 export function ComputerSection({
@@ -194,7 +194,7 @@ export function ComputerSection({
 
       <section className="rounded-xl bg-white p-4 ring-1 ring-black/[0.06]">
         <div className="mb-1 flex items-center justify-between gap-3">
-          <h3 className="text-[14px] font-semibold text-zinc-900">电脑操作（computer_*）</h3>
+          <h3 className="text-[14px] font-semibold text-zinc-900">电脑操作（computer_task 子代理）</h3>
           <span className="inline-flex items-center gap-1.5 text-[12px] text-zinc-500">
             <span
               className={`inline-block h-2 w-2 rounded-full ${
@@ -211,8 +211,9 @@ export function ComputerSection({
           </span>
         </div>
         <p className="mb-4 leading-relaxed text-zinc-500">
-          让 Agent 看屏幕、点鼠标、敲键盘，并按控件名称操作：21 个{" "}
-          <code className="rounded bg-black/[0.05] px-1">computer_*</code> 工具，截图会直接作为图片交给模型。
+          让 Agent 看屏幕、点鼠标、敲键盘，并按控件名称操作：主模型只看到一个{" "}
+          <code className="rounded bg-black/[0.05] px-1">computer_task</code> 工具，实际桌面动作由独立子代理在隔离上下文中执行{" "}
+          <code className="rounded bg-black/[0.05] px-1">computer_*</code> 工具，只把最终结果返回主对话；子代理的执行步骤可在「执行详情」中查看，中间截图与交互不会进入主 Bot 历史。
           本机 Bot 使用 Windows 自带 PowerShell + GDI + SendInput + UI Automation；工作区设为
           SSH 远端的 Bot 会自动改为操作对应 Linux 主机的桌面（GNOME Wayland / X11，经 SSH 执行
           gnome-screenshot、uinput 与 AT-SPI），不依赖原生模块，也不调用外部服务。
@@ -263,7 +264,7 @@ export function ComputerSection({
             }
             className={FIELD_CLASS}
           >
-            <option value="all">全部 23 个工具</option>
+            <option value="all">全部 26 个工具</option>
             <option value="lite">常用精简（截图、控件树、点击输入滚动、等待、停止等）</option>
           </select>
           <p className="mt-1 text-[12px] text-zinc-500">

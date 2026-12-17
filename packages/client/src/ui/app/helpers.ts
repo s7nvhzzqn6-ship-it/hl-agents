@@ -6,7 +6,7 @@ import type {
   TurnView,
   WorkspaceEnvironment,
 } from "@hl/protocol";
-import { normalizePlan, parseToolData, summarizeToolArgs } from "@hl/protocol";
+import { normalizePlan, normalizeToolSteps, parseToolData, summarizeToolArgs } from "@hl/protocol";
 import type { GrokPhase } from "../bot-avatar.tsx";
 
 /** degraded = SSE 长连不通但 HTTP 会话可用（例如移动网络/第三方浏览器缓冲 SSE） */
@@ -318,6 +318,7 @@ export function applyRun(turn: TurnView, event: RunPayload): TurnView {
   }
   if (event.type === "tool_result") {
     const plan = normalizePlan(event.result.meta?.plan);
+    const steps = normalizeToolSteps(event.result.meta?.computerSteps);
     return {
       ...turn,
       plan: plan ?? turn.plan,
@@ -329,6 +330,7 @@ export function applyRun(turn: TurnView, event: RunPayload): TurnView {
               preview: preview(event.result.content),
               errorCode: event.result.error?.code,
               data: event.result.ok ? parseToolData(event.result.content) : undefined,
+              ...(steps ? { steps } : {}),
             }
           : tool,
       ),

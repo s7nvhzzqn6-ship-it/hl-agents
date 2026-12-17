@@ -62,14 +62,19 @@ export interface HarnessOptions {
   historySearch?: boolean;
   /** 是否注册了 vault_list / vault_propose；启用时注入保管库规则 */
   vaultTools?: boolean;
-  /** 电脑操作模式与停止热键；注册了 computer_* 工具时注入操作纪律 */
+  /** 电脑操作模式与停止热键；启用时注入 computer_task 委派说明 */
   computerUse?: {
     mode: import("@hl/protocol").ComputerUseMode;
     stopHotkey: string;
     /** 操作目标：默认本机；remote-linux 表示通过 SSH 连接的远端 Linux 桌面 */
     target?: "local" | "remote-linux";
-    /** 流式动作：模型逐行输出命令，行结束即执行，首动作不等完整回复 */
+    /**
+     * 主模型流式动作（旧模式）：模型逐行输出命令，行结束即执行。
+     * 委派 computer_task 子代理后主 runtime 不再启用，仅在兼容旧调用时保留。
+     */
     streamActions?: boolean;
+    /** 用户直接在对话里输入桌面行命令时本地直接执行（不调用模型） */
+    localCommands?: boolean;
     /** 视觉输入方式：优先连续视频流，模型不支持时回退离散截图 */
     visualMode?: "video-stream" | "frames" | "text-only";
     /** 用户接管检测；返回 true 时丢弃在途动作并结束本轮 */
@@ -223,9 +228,10 @@ export function createHarness(options: HarnessOptions): Harness {
     streamActionLine: options.computerUse?.streamActions
       ? parseComputerActionLine
       : undefined,
-    localCommand: options.computerUse?.streamActions
-      ? parseLocalComputerCommand
-      : undefined,
+    localCommand:
+      options.computerUse?.streamActions || options.computerUse?.localCommands
+        ? parseLocalComputerCommand
+        : undefined,
     userInterrupt: options.computerUse?.userInterrupt,
     concurrentStreamActions: options.computerUse?.streamActions === true,
     streamDoneLine: options.computerUse?.streamActions ? (line) => line.trim() === "done" : undefined,
@@ -311,59 +317,36 @@ export function buildSystemPromptSections(options: HarnessOptions): PromptSectio
     );
   }
   if (options.computerUse) {
-    const { mode, stopHotkey, target, streamActions, visualMode } = options.computerUse;
+    const { mode, stopHotkey, target, localCommands } = options.computerUse;
     const remoteLinux = target === "remote-linux";
     add(
       "computer",
       remoteLinux
-        ? "## 电脑操作（computer_*，操作远端 Linux 桌面）"
-        : "## 电脑操作（computer_*，操作本机桌面）",
+        ? "## 电脑操作（computer_task，独立子代理操作远端 Linux 桌面）"
+        : "## 电脑操作（computer_task，独立子代理操作本机桌面）",
       remoteLinux
-        ? "目标是你通过 SSH 连接的远端 Linux（GNOME Wayland）桌面，所有截图、键鼠与控件操作都在远端执行；只有桌面 GUI 是唯一可行路径（用户明确要求操作某个桌面应用 / 窗口，或必须看真实界面验证）时使用。能用 bash、文件、HTTP API、browser_* 完成的事优先用那些方式。"
-        : "本机桌面操作：用户已授权你控制本机鼠标和键盘做点击、输入、滚动、快捷键。能用 bash / 文件 / HTTP API / browser_* 更快完成任务时可以用它们；但用户明确要求用鼠标键盘/真实界面操作某个桌面应用时，全程只用 computer_batch 行命令，不要用 bash 的 screencapture / sips / osascript 代替截图、点击或输入，也不要用 bash sleep 等待。启动/切换应用优先用 bash 的 `open -a Safari` / `open -a TextEdit`（不要靠点 Dock 图标或按 cmd+space 猜坐标），后面在同一个 computer_batch 里放 `wait 1200` 再 `screenshot`，先看结果里的前台应用名确认真的切过去了。",
-      remoteLinux
-        ? "先看再动：computer_screenshot 看屏幕（截图会作为图片随工具结果注入），或用 computer_snapshot 读 AT-SPI 控件树后按元素 id 操作（不移动鼠标、不抢焦点）。按名称找按钮 / 输入框时优先 snapshot + computer_invoke / computer_set_value / computer_focus，不要凭像素猜。"
-        : "走 GUI 路径时先判断能否用控件树完成：按名称找按钮 / 输入框优先 snapshot（行命令 `snapshot`，常驻进程已加速），再用 click #N / press #N / type #N / focus #N（对应按控件中心点击 / invoke / set_value / focus，编号来自最近一次 snapshot）精确操作（例如计算器按键在 UIA 里有「七」「乘以」「等于」等），不要凭像素猜，也不要为了找控件先截图。目标文字明确但像素坐标不确定、按钮较小时，可用 `click_text 文本`（如 `click_text 等号`：先查控件树，找不到再用本地 OCR 匹配截图文字，未安装时用快模型看当前截图，定位并点击）或 `locate 文本` 只取坐标。必须看画面时再在 computer_batch 末尾放一个 screenshot（画面会作为图片随工具结果直接返回，不需要再用 bash screencapture + image_view 重看）。结果里已有图片就直接分析，不要对同一张图反复 image_view。如果截图提示「画面与刚才完全相同」，说明上一批动作没有生效，不要原样重试，先检查坐标/焦点，或改用其它方式（例如键盘快捷键）。",
-      remoteLinux
-        ? "坐标点击的坐标来自 computer_screenshot 画面（逻辑像素，单屏通常从 0,0 开始）；Linux 快照不返回绝对坐标，不要用快照里的元素坐标点击。窗口切换/关闭在 Wayland 下有限，computer_move_window 不支持；可优先用控件动作与键盘快捷键。"
-        : "坐标使用 computer_screenshot / computer_batch 附带截图的点击坐标空间 [x, y]：默认截图按原生分辨率返回，图片像素与点击坐标 1:1，不需要换算（macOS 后端会把截图像素自动换算成屏幕逻辑点）。只有显式传 scale 或结果提示坐标空间与图片尺寸不同（如「乘以 2.000」）时，才先把图片上量出的像素坐标乘以结果里给出的倍数再传给 click；绝不能用 bash screencapture 生成的图片坐标去点 computer 工具。只需要留档不需要看图时用 `screenshot --no-context`（图片只保存文件、不进入上下文）；控件树过长或被截断时用 `snapshot --only buttons|inputs|text --offset N --limit N --brief --grep 关键词` 分页或精简筛选（`--brief` 只输出 `#N 名称`）。用 computer_batch 提交多步时，单批最多 12 条命令，把 click/type/press 连着写、只在整批末尾放一个 screenshot 验证结果，中间不要每步都 wait 或截图（本机键鼠每次动作有拟人停顿，连写即可）；页面跳转/应用启动后只在末尾放一个 800–1500ms 的 wait 再 screenshot，不要用 3000–5000ms 的长等待；同一个动作失败两次就换思路，不要原样重试；截图结果会带「前台应用」，先确认前台应用对不对再进行下一步。",
-      "走 GUI 鼠标键盘操作时，用批次末尾的截图或快照验证结果、不要盲目连续点击；等窗口或控件出现用 computer_wait 的条件等待，少用固定 sleep。非 GUI 路径（browser_* 等）按各自的返回确认即可。",
-      remoteLinux
-        ? "如果远端桌面处于锁屏状态，操作会被拒绝：停止尝试并提示用户在远端解锁屏幕（或关闭自动锁屏）后再继续。"
-        : "可在 computer_screenshot 传 expected_window 做前台窗口围栏。",
+        ? "需要查看或操作远端 Linux 桌面（GNOME，经 SSH）时，调用 computer_task 把任务委派给专门的电脑操作子代理；主模型不直接调用 computer_* 工具。只有桌面 GUI 是唯一可行路径（用户明确要求操作某个桌面应用 / 窗口，或必须看真实界面验证）时才使用；能用 bash、文件、HTTP API、browser_* 完成的事优先用那些方式。"
+        : "需要查看或操作本机桌面时，调用 computer_task 把任务委派给专门的电脑操作子代理；主模型不直接调用 computer_* 工具。能用 bash / 文件 / HTTP API / browser_* 更快完成任务时优先用那些；用户明确要求用鼠标键盘/真实界面操作某个桌面应用时，委派子代理完成。",
+      "goal 里写清楚：使用哪个应用/窗口、要做什么、输入内容与成功判据；一次委派一个明确的桌面任务。子代理在独立上下文中截图、定位、点击/输入并验证，只把最终文本结果返回给你；中间交互不会进入当前对话。不要用 bash 的 screencapture / sips / osascript 或模拟键鼠代替子代理的桌面操作。",
+      "子代理返回后据此直接回复用户；需要后续操作时可以再委派下一步。如果结果提示需要用户输入 /computer 批准、已急停或需要切换模式，把原因转告用户，不要原样反复重试。",
+      ...(localCommands
+        ? ["用户也可以直接在对话里输入一行或多行桌面行命令（如 screenshot、click 10 20、snapshot），系统会按本地命令直接执行，不调用模型。"]
+        : []),
       mode === "manual"
-        ? "当前为手动批准模式：有副作用的操作需要用户在对话框输入 /computer 批准当前 Bot；被拒绝时提示用户输入 /computer，不要反复重试。"
+        ? "当前为手动批准模式：有副作用的桌面动作需要用户在对话框输入 /computer 批准当前 Bot；子代理被拒绝时把原因转告用户，不要反复重试。"
         : mode === "readonly"
-          ? "当前为只读模式：只能截图、控件快照、窗口列表、读光标与等待；需要操作时提示用户到「全局设置 → 电脑操作」切换模式。"
+          ? "当前为只读模式：子代理只能截图、控件快照、窗口列表、读光标与等待；需要操作时提示用户到「全局设置 → 电脑操作」切换模式。"
           : mode === "dry-run"
-            ? "当前为干跑模式：键鼠动作不会真正落地，工具会回报将执行的动作；先按此模式验证计划，再让用户切换到手动或自动模式。"
+            ? "当前为干跑模式：键鼠动作不会真正落地，子代理会回报将执行的动作；先按此模式验证计划，再让用户切换到手动或自动模式。"
             : mode === "guide"
-              ? "当前为引导模式：只读取屏幕与控件并在对话中指导用户逐步操作，不要尝试调用有副作用的 computer_* 工具。"
+              ? "当前为引导模式：子代理只读取屏幕与控件并在结果里给出操作指导，不会尝试有副作用的动作。"
               : mode === "background"
-                ? "当前为后台注入模式：只用 computer_snapshot 定位元素，再用 computer_invoke / computer_set_value / computer_focus 直接操作目标应用；不要移动指针或抢占前台，坐标点击与坐标输入会被拒绝。"
-                : "当前为自动模式：可直接调用全部 computer_* 工具，危险上下文也不会拦截，由你自行判断并安排操作（误操作可用撤销等普通操作恢复）。",
+                ? "当前为后台注入模式：子代理只用控件树与控件动作，不移动指针或抢占前台；坐标点击会被拒绝。"
+                : "当前为自动模式：子代理可直接执行全部桌面动作，危险上下文也不会拦截，由子代理自行判断并安排操作（误操作可用撤销等普通操作恢复）。",
       remoteLinux
-        ? "接管提示条会显示在远端桌面顶部，点击「停止」按钮或调用 computer_stop 可急停（Wayland 不支持通用全局热键）；急停后除 computer_doctor 外的调用都会被拒绝，需用户输入 /computer 恢复。"
-        : `接管提示条会显示在屏幕顶部，用户可按 ${stopHotkey} 或点「停止」急停；急停后除 computer_doctor 外的调用都会被拒绝，需用户输入 /computer 恢复。`,
-      "结束或暂时不用时调用 computer_stop 收起提示条（hard=true 会急停并拒绝后续调用，仅在用户要求停止时使用）。",
+        ? "接管提示条会显示在远端桌面顶部，点击「停止」按钮可急停（Wayland 不支持通用全局热键）；急停后需用户输入 /computer 恢复。"
+        : `接管提示条会显示在屏幕顶部，用户可按 ${stopHotkey} 或点「停止」急停；急停后需用户输入 /computer 恢复。`,
     );
-    if (streamActions) {
-      add(
-        "computer-stream",
-        "## 流式电脑操作（逐行命令）",
-        "当前为流式动作模式：把操作写成纯文本，每行一个命令；系统在该行结束时立刻执行，不必等整段回复生成完。不要用 JSON tool_call 表达这些动作。",
-        "动作在后台串行执行，你的文字说明会同时实时输出；可以继续边说边输出后续命令，但只需在整批末尾用一次 screenshot 验证，中间步骤不必各自截图或固定 wait。",
-        "优先使用 computer_batch 工具一次提交 2..12 条行命令（数组），系统按顺序执行并只回最后一张截图；这样可以一条回复完成多步，避免每步一次模型往返。只有需要立即看单步结果时才逐行输出命令。",
-        "本模式下除 computer_batch 外的 computer_* 工具不提供 JSON tool_call，只能用行命令；尽量不要只输出一行就结束回复。",
-        "不要重复已经执行过的动作；任务完成后立即单独输出 done，不要写长篇总结。",
-        "语法：click x y / right_click x y / double_click x y / click #N / right_click #N / double_click #N / click_text 文本 / locate 文本 / move x y / drag x1 y1 x2 y2 / type 文本 / type #N 文本 / press ctrl+c / press #N / focus #N / hold ctrl / release ctrl / hold mouse left / release mouse / scroll x y down 3（最多 20 格，超过自动截到 20）/ screenshot / screenshot --no-context / snapshot [--depth N] [--nodes N] [--only buttons|inputs|text] [--offset N] [--limit N] [--brief] [--grep 关键词] / windows / cursor / activate <hwnd> / close_window <hwnd> / move_window <hwnd> x y w h / wait 1000 / doctor / stop / done；控件规则命令用 #N（#N 来自最近一次 computer_snapshot 的输出编号，编号过期需重新 snapshot）。computer_batch 每批最多 12 条；直接逐行输出时每轮最多立即执行 8 条动作。",
-        "先 screenshot 看屏幕，再逐行输出动作；一批动作只在末尾 screenshot 验证一次，不要每步都截图或 wait 1000。只读检查可用 snapshot。",
-        "用户也可以直接在对话里输入一行或多行上述语法的命令（多行按顺序作为一批本地执行），系统会立即执行，不调用模型。",
-        visualMode === "video-stream"
-          ? "当前模型支持连续视频流，优先按画面变化连续推进；仍以行式命令落地动作。"
-          : "当前模型不支持连续视频流，使用离散截图；尽量裁剪 region 并降低 scale 控制开销。",
-      );
-    }
   }
   if (options.skillMenu?.trim()) {
     add(

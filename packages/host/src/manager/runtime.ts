@@ -4,6 +4,7 @@ import {
   buildSystemPrompt,
   createBrowserRuntime,
   createBrowserUiTools,
+  createComputerTaskTool,
   createComputerTools,
   createRemoteLinuxBackend,
   createLinuxLocalBackend,
@@ -17,6 +18,7 @@ import {
   type AppConfig,
   type BrowserControl,
   type BrowserRuntime,
+  type ComputerToolsOptions,
   type ConnectorExecutor,
   type ConnectorPackageDefinition,
   type HarnessOptions,
@@ -36,7 +38,7 @@ import type {
   HostEvent,
   WorkspaceEnvironment,
 } from "@hl/protocol";
-import { PLAN_TOOL_NAME } from "@hl/protocol";
+import { COMPUTER_TASK_TOOL_NAME, PLAN_TOOL_NAME } from "@hl/protocol";
 import { collectCapabilities, aggregateCapabilities } from "./capabilities.ts";
 import type { ConversationState, RuntimeOptions } from "../manager.ts";
 import { codeAgentEnvForBot } from "./code-agent-api.ts";
@@ -530,24 +532,33 @@ export function createRuntime(ctx: RuntimeCtx, options: RuntimeOptions): AgentRu
           resolveVault: (binding, context) => ctx.resolveVaultForBot(botId, binding, context),
         })
       : [];
-    // 电脑操作默认禁用：只有全局模式不是 disabled 时才向模型提供 computer_* 工具。
+    // 电脑操作默认禁用：只有全局模式不是 disabled 时才向主模型提供 computer_task 委派工具。
+    // 真正的 computer_* 工具只在子代理内部注册；主 runtime 里的 computer_* 全部隐藏，
+    // 仅用于用户直接在对话里输入桌面行命令时本地执行。
     // 是否对某个 Bot 生效仍受每 Bot 的 enabledTools 白名单约束（Bot 设置里可单独勾选）。
     const computerSettings = ctx.computerSettings;
-    const computerTools =
-      computerSettings.mode === "disabled"
-        ? []
-        : createComputerTools({
-            botId,
-            getConfig: () => ctx.computerSettings,
-            isApproved: () => ctx.computerApprovals.has(botId),
-            setMode: (mode) => ctx.computerSetMode(mode),
-            ...(computerBackend ? { backend: computerBackend } : {}),
-            screenshotInWorkspace: workspaceEnv !== "remote",
-            // 快模型视觉定位：远端桌面截图在远端落盘，暂不注入；本机 Windows/macOS/Linux 可用
-            ...(workspaceEnv !== "remote"
-              ? { fastVision: ctx.fastVisionFor(model) }
-              : {}),
-          });
+    const computerEnabled = computerSettings.mode !== "disabled";
+    const computerOptions: ComputerToolsOptions | undefined = computerEnabled
+      ? {
+          botId,
+          getConfig: () => ctx.computerSettings,
+          isApproved: () => ctx.computerApprovals.has(botId),
+          setMode: (mode) => ctx.computerSetMode(mode),
+          ...(computerBackend ? { backend: computerBackend } : {}),
+          screenshotInWorkspace: workspaceEnv !== "remote",
+          // 快模型视觉定位：远端桌面截图在远端落盘，暂不注入；本机 Windows/macOS/Linux 可用
+          ...(workspaceEnv !== "remote"
+            ? { fastVision: ctx.fastVisionFor(model) }
+            : {}),
+        }
+      : undefined;
+    const computerTools = computerOptions ? createComputerTools(computerOptions) : [];
+    // 历史 Bot 保存的显式白名单里可能是旧的 computer_* 工具名，任一命中即视为开启电脑操作
+    const computerTaskAllowed =
+      computerEnabled &&
+      (enabledTools === undefined ||
+        enabledTools.includes(COMPUTER_TASK_TOOL_NAME) ||
+        enabledTools.some((name) => name.startsWith("computer_")));
     const connectorPackages = ctx.connectorPackageDefinitions();
     // 插件工具与提示词（v1 工具级插件）：与 MCP/连接器一样按 Bot 开关过滤。
     const pluginTools = codeOnly ? [] : ctx.pluginToolsFor(botId);
@@ -566,6 +577,8 @@ export function createRuntime(ctx: RuntimeCtx, options: RuntimeOptions): AgentRu
               // 计划工具是复杂任务的执行基础设施，与 workspace_file_link 一样常驻，
               // 避免历史 Bot 保存的显式白名单把它静默挡掉（设置页可开关其余工具）。
               PLAN_TOOL_NAME,
+              ...(computerTaskAllowed ? [COMPUTER_TASK_TOOL_NAME] : []),
+              ...(computerTaskAllowed ? computerTools.map((tool) => tool.name) : []),
               ...mcpTools.map((tool) => tool.name),
               ...codeTools.map((tool) => tool.name),
               ...browserTools.map((tool) => tool.name),
@@ -626,6 +639,40 @@ export function createRuntime(ctx: RuntimeCtx, options: RuntimeOptions): AgentRu
       ].includes(entry.provider),
       videoStream: false,
     });
+    const primaryProvider = ctx.providerFor(entry);
+    const fallback = ctx.fallbackFor(entry.name);
+    const authFallbackProvider = ctx.authFallbackFor(entry);
+    const computerUserInterrupt = computerBackend
+      ? async () =>
+          computerBackend.userInterrupt
+            ? await computerBackend.userInterrupt()
+            : await computerBackend.isStopped()
+      : undefined;
+    // 电脑操作子代理：主 Bot 只拿到一个 computer_task 工具；每次调用在隔离 runtime 里
+    // 自行使用 computer_* 工具，只返回最终文本结果与精简步骤，中间交互不进入 Bot 历史。
+    const computerTaskTool =
+      computerTaskAllowed && computerOptions
+        ? createComputerTaskTool({
+            computer: computerOptions,
+            provider: primaryProvider,
+            model: entry.model,
+            fallbackProvider: fallback?.provider,
+            fallbackModel: fallback?.model,
+            authFallbackProvider,
+            workspace: effectiveWorkspace,
+            // 子代理独立完成桌面任务：步数/工具调用至少给到常用下限，配置更高时沿用 Bot 配置
+            maxSteps: Math.max(maxSteps ?? 0, 12),
+            maxToolCalls: Math.max(maxToolCalls ?? 0, 24),
+            maxContextChars: contextChars,
+            temperature: ctx.config.temperature,
+            maxTokens: ctx.config.maxOutputTokens,
+            reasoningEffort,
+            logger: ctx.logger ? (event) => ctx.logger?.({ ...event, botId }) : undefined,
+            visualMode: computerVisualMode,
+            target: workspaceEnv === "remote" ? "remote-linux" : "local",
+            userInterrupt: computerUserInterrupt,
+          })
+        : undefined;
     const harnessOptions: HarnessOptions = {
       config: {
         ...ctx.config,
@@ -635,10 +682,10 @@ export function createRuntime(ctx: RuntimeCtx, options: RuntimeOptions): AgentRu
         maxToolCalls,
         maxContextChars: contextChars,
       },
-      provider: ctx.providerFor(entry),
-      fallbackProvider: ctx.fallbackFor(entry.name)?.provider,
-      fallbackModel: ctx.fallbackFor(entry.name)?.model,
-      authFallbackProvider: ctx.authFallbackFor(entry),
+      provider: primaryProvider,
+      fallbackProvider: fallback?.provider,
+      fallbackModel: fallback?.model,
+      authFallbackProvider,
       allowBash: ctx.allowBash,
       workspaceEnv,
       wslDistro: wslDistro(),
@@ -671,20 +718,15 @@ export function createRuntime(ctx: RuntimeCtx, options: RuntimeOptions): AgentRu
       uiPrompt,
       vaultResolver: async (binding, context) =>
         await ctx.resolveVaultForBot(botId, binding, context),
-      ...(computerTools.length > 0
+      ...(computerTaskTool
         ? {
             computerUse: {
               mode: computerSettings.mode,
               stopHotkey: computerSettings.stopHotkey,
               target: workspaceEnv === "remote" ? "remote-linux" : "local",
               visualMode: computerVisualMode,
-              streamActions: computerVisualMode === "frames",
-              userInterrupt: computerBackend
-                ? async () =>
-                    (computerBackend.userInterrupt
-                      ? await computerBackend.userInterrupt()
-                      : await computerBackend.isStopped())
-                : undefined,
+              localCommands: true,
+              ...(computerUserInterrupt ? { userInterrupt: computerUserInterrupt } : {}),
             },
           }
         : {}),
@@ -695,11 +737,9 @@ export function createRuntime(ctx: RuntimeCtx, options: RuntimeOptions): AgentRu
         ...(contributions.find((c) => c.id === "mcp")?.tools.extra ?? []),
         ...codeTools,
         ...browserTools,
-        ...computerTools.map((tool) =>
-          computerVisualMode === "frames" && tool.name !== "computer_batch"
-            ? { ...tool, hidden: true }
-            : tool,
-        ),
+        ...(computerTaskTool ? [computerTaskTool] : []),
+        // 内部 computer_* 工具对主模型完全隐藏，只给本地行命令（用户手动输入）保留执行入口
+        ...(computerTaskTool ? computerTools.map((tool) => ({ ...tool, hidden: true })) : []),
         ...(contributions.find((c) => c.id === "plugin")?.tools.extra ?? []),
       ],
       enabledTools: toolWhitelist,
@@ -733,10 +773,13 @@ export function createRuntime(ctx: RuntimeCtx, options: RuntimeOptions): AgentRu
         enabledConnectors,
         codeAgent: codeAgent ?? null,
         codeAgentRevision: ctx.codeAgentRevision,
-        computer:
-          computerTools.length > 0
-            ? { mode: computerSettings.mode, stopHotkey: computerSettings.stopHotkey }
-            : null,
+        computer: computerTaskTool
+          ? {
+              mode: computerSettings.mode,
+              stopHotkey: computerSettings.stopHotkey,
+              target: workspaceEnv === "remote" ? "remote-linux" : "local",
+            }
+          : null,
       }),
     );
     const systemPrompt = ctx.promptCache.get(promptKey, () => buildSystemPrompt(harnessOptions));

@@ -11,7 +11,7 @@ import type {
   TurnView,
   WorkspaceEnvironment,
 } from "@hl/protocol";
-import { normalizePlan, parseToolData, summarizeToolArgs } from "@hl/protocol";
+import { normalizePlan, normalizeToolSteps, parseToolData, summarizeToolArgs } from "@hl/protocol";
 import type { BotRegistry } from "../bots.ts";
 import { HttpError } from "./errors.ts";
 import { BotSettingsStore, type BotSettings } from "../settings.ts";
@@ -386,6 +386,9 @@ export function applyEvent(ctx: ConversationCtx, state: ConversationState, turn:
         // update_plan 写入的计划快照：整体覆盖，界面据此展示分步进度
         const plan = normalizePlan(event.result.meta?.plan);
         if (plan) turn.plan = plan;
+        // 子代理（computer_task）内部步骤：只做展示，不进入主 Bot 消息历史
+        const steps = normalizeToolSteps(event.result.meta?.computerSteps);
+        if (steps) tool.steps = steps;
       }
       // 执行手会返回本轮改动的文件列表；只对委托产生的 Turn 记录，
       // 委托回填时可直接给下载链接，不依赖目标 Bot 是否主动调用 workspace_file_link。

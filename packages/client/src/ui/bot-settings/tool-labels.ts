@@ -1,4 +1,4 @@
-import { errorLabelOf, PLAN_TOOL_NAME } from "@hl/protocol";
+import { COMPUTER_TASK_TOOL_NAME, errorLabelOf, PLAN_TOOL_NAME } from "@hl/protocol";
 
 export const TOOL_LABELS_CLIENT: Record<string, string> = {
   read: "读取文件",
@@ -37,6 +37,7 @@ export const TOOL_LABELS_CLIENT: Record<string, string> = {
   bot_list: "列出 Bot",
   bot_create: "创建 Bot",
   bot_configure: "配置 Bot",
+  [COMPUTER_TASK_TOOL_NAME]: "电脑操作（子代理）",
   computer_screenshot: "截取桌面",
   computer_snapshot: "读取控件树",
   computer_list_windows: "列出窗口",
@@ -95,6 +96,7 @@ export const TOOL_DESCRIPTIONS_CLIENT: Record<string, string> = {
   bot_create: "创建新的 Bot",
   bot_configure: "修改 Bot 的名字、目录或模型",
   bot_delegate: "后台委派给其他 Bot，完成后自动回填结果",
+  [COMPUTER_TASK_TOOL_NAME]: "把桌面 GUI 操作委派给独立子代理，只返回最终结果，执行步骤可在执行详情查看",
   computer_screenshot: "截取多屏桌面并作为图片返回，同时返回前台窗口与坐标原点",
   computer_snapshot: "读取窗口的 UI Automation 控件树（远端 Linux 为 AT-SPI），返回可按 id 操作的控件列表",
   computer_list_windows: "列出可见顶层窗口及其句柄、位置与进程",
