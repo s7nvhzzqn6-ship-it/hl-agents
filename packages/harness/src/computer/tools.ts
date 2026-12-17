@@ -747,6 +747,8 @@ export function createComputerTools(options: ComputerToolsOptions): Tool[] {
         1,
         Math.max(0.1, typeof scaleRaw === "number" && Number.isFinite(scaleRaw) ? scaleRaw : 1),
       );
+      // 未显式指定 scale 时交给后端在抓屏前直接按最大边长缩放，避免先拍全尺寸再重拍一次
+      const maxEdge = input.scale === undefined ? MAX_VISION_SCREENSHOT_EDGE : undefined;
       let region: number[] | undefined;
       if (input.region !== undefined) {
         if (
@@ -836,22 +838,27 @@ export function createComputerTools(options: ComputerToolsOptions): Tool[] {
 
       let shot = await executeComputerAction(
         backend,
-        { kind: "screenshot", outPath: target.absolute, ...(region ? { region } : {}), scale },
+        {
+          kind: "screenshot",
+          outPath: target.absolute,
+          ...(region ? { region } : {}),
+          scale,
+          ...(maxEdge !== undefined ? { maxEdge } : {}),
+        },
         { signal: ctx.signal },
       );
       // 视觉模型会把超大截图内部缩小，模型按缩小后的像素报坐标就会整体偏移；
-      // 未显式指定 scale 时把截图最大边长限制在模型不会二次缩放的范围内。
+      // 后端支持 maxEdge 时会在抓屏前一次缩放到位，这里的复查兼容未实现 maxEdge 的后端。
       // 另外无论是否显式指定，文件超过内联上限时自动降采重拍，保证图片能随结果发给模型。
       for (let attempt = 0; attempt < 2; attempt += 1) {
         const logicalW = Number(shot.width ?? 0);
         const logicalH = Number(shot.height ?? 0);
         const currentScale = Number(shot.scale ?? scale);
         let nextScale = currentScale;
-        if (input.scale === undefined && logicalW > 0 && logicalH > 0) {
-          const maxEdge = Math.max(logicalW * currentScale, logicalH * currentScale);
-          if (maxEdge > MAX_VISION_SCREENSHOT_EDGE) {
-            const targetScale =
-              Math.floor((MAX_VISION_SCREENSHOT_EDGE / Math.max(logicalW, logicalH)) * 1000) / 1000;
+        if (maxEdge !== undefined && logicalW > 0 && logicalH > 0) {
+          const maxPixelEdge = Math.max(logicalW * currentScale, logicalH * currentScale);
+          if (maxPixelEdge > maxEdge) {
+            const targetScale = Math.floor((maxEdge / Math.max(logicalW, logicalH)) * 1000) / 1000;
             nextScale = Math.min(currentScale, Math.max(0.1, targetScale));
           }
         }
@@ -867,7 +874,13 @@ export function createComputerTools(options: ComputerToolsOptions): Tool[] {
         scale = nextScale;
         shot = await executeComputerAction(
           backend,
-          { kind: "screenshot", outPath: target.absolute, ...(region ? { region } : {}), scale },
+          {
+            kind: "screenshot",
+            outPath: target.absolute,
+            ...(region ? { region } : {}),
+            scale,
+            ...(maxEdge !== undefined ? { maxEdge } : {}),
+          },
           { signal: ctx.signal },
         );
       }

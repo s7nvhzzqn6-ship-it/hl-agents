@@ -77,9 +77,20 @@ try {
       $vx += $px0; $vy += $py0
     }
   }
+  if ($null -ne $cfg.maxEdge) {
+    $me = [double]$cfg.maxEdge
+    if ($me -gt 0) {
+      $maxDim = [Math]::Max($vw, $vh)
+      if ($maxDim -gt 0 -and ($maxDim * $scale) -gt $me) {
+        $cap = [Math]::Floor(($me / $maxDim) * 1000) / 1000
+        if ($cap -lt 0.1) { $cap = 0.1 }
+        if ($cap -lt $scale) { $scale = $cap }
+      }
+    }
+  }
   if ($scale -lt 1.0) {
     $sw = [int][Math]::Round($vw * $scale); $sh = [int][Math]::Round($vh * $scale)
-    if ($sw -gt 0 -and $sh -gt 0 -and $sw -ne $vw) {
+    if ($sw -gt 0 -and $sh -gt 0 -and ($sw -ne $vw -or $sh -ne $vh)) {
       $scaled = New-Object System.Drawing.Bitmap($sw, $sh)
       $sg = [System.Drawing.Graphics]::FromImage($scaled)
       try { $sg.InterpolationMode = [System.Drawing.Drawing2D.InterpolationMode]::HighQualityBicubic; $sg.DrawImage($dst, 0, 0, $sw, $sh) }
@@ -330,6 +341,395 @@ switch ($action) {
     exit 0
   }
   default { Fail("unknown action: $action") }
+}
+`;
+
+/**
+ * worker.ps1 — Windows 常驻工作进程：键鼠注入、截图、前台窗口与窗口列表。
+ * 启动时一次性加载程序集并编译 Win32 桥接，之后逐行读取 base64 JSON 请求，
+ * 每个请求输出一行紧凑 JSON。避免每个动作都冷启动 powershell.exe 并重新 Add-Type。
+ * 请求/响应字段与 input.ps1 / capture.ps1 / observe.ps1 保持一致。
+ */
+export const WIN_WORKER_PS1 = String.raw`# worker.ps1 — resident Windows desktop worker (one process for many actions).
+# Input:  one base64(UTF8 JSON) line per request on stdin: { "action": "...", ... }
+# Output: one compact JSON line per request on stdout: { "ok": true, ... } | { "ok": false, "error": "..." }
+$ErrorActionPreference = 'Stop'
+try { [Console]::OutputEncoding = New-Object Text.UTF8Encoding $false; $OutputEncoding = New-Object Text.UTF8Encoding $false } catch { }
+
+try {
+  Add-Type -AssemblyName System.Windows.Forms, System.Drawing -ErrorAction Stop
+  Add-Type -TypeDefinition @'
+using System;
+using System.Runtime.InteropServices;
+using System.Text;
+public class CUW {
+  [StructLayout(LayoutKind.Sequential)] public struct MOUSEINPUT { public int dx; public int dy; public uint mouseData; public uint dwFlags; public uint time; public IntPtr dwExtraInfo; }
+  [StructLayout(LayoutKind.Sequential)] public struct KEYBDINPUT { public ushort wVk; public ushort wScan; public uint dwFlags; public uint time; public IntPtr dwExtraInfo; }
+  [StructLayout(LayoutKind.Sequential)] public struct HARDWAREINPUT { public uint uMsg; public ushort wParamL; public ushort wParamH; }
+  [StructLayout(LayoutKind.Explicit)] public struct INPUTUNION {
+    [FieldOffset(0)] public MOUSEINPUT mi;
+    [FieldOffset(0)] public KEYBDINPUT ki;
+    [FieldOffset(0)] public HARDWAREINPUT hi;
+  }
+  [StructLayout(LayoutKind.Sequential)] public struct INPUT { public uint type; public INPUTUNION U; }
+  [StructLayout(LayoutKind.Sequential)] public struct POINT { public int X; public int Y; }
+  [DllImport("user32.dll", SetLastError=true)] public static extern uint SendInput(uint n, INPUT[] p, int cb);
+  [DllImport("user32.dll")] public static extern bool SetCursorPos(int X, int Y);
+  [DllImport("user32.dll")] public static extern void mouse_event(uint f, uint dx, uint dy, uint d, UIntPtr e);
+  [DllImport("user32.dll")] public static extern bool GetCursorPos(out POINT pt);
+  [DllImport("user32.dll")] public static extern bool SetProcessDPIAware();
+  [DllImport("user32.dll")] public static extern IntPtr GetForegroundWindow();
+  [DllImport("user32.dll", CharSet=CharSet.Unicode)] public static extern int GetWindowText(IntPtr h, StringBuilder s, int n);
+  [DllImport("user32.dll")] public static extern uint GetWindowThreadProcessId(IntPtr h, out uint pid);
+  [DllImport("user32.dll")] public static extern bool SetForegroundWindow(IntPtr h);
+  [DllImport("user32.dll")] public static extern bool MoveWindow(IntPtr h, int x, int y, int w, int t, bool repaint);
+  [DllImport("user32.dll")] public static extern bool PostMessage(IntPtr h, uint msg, IntPtr w, IntPtr l);
+  [DllImport("user32.dll")] public static extern bool IsWindow(IntPtr h);
+  public static INPUT K(ushort vk, ushort scan, uint flags) { INPUT i = new INPUT(); i.type = 1; i.U.ki.wVk = vk; i.U.ki.wScan = scan; i.U.ki.dwFlags = flags; i.U.ki.time = 0; i.U.ki.dwExtraInfo = new IntPtr(0x05C7D1FE); return i; }
+  public static INPUT M(uint mouseData, uint flags) { INPUT i = new INPUT(); i.type = 0; i.U.mi.dx = 0; i.U.mi.dy = 0; i.U.mi.mouseData = mouseData; i.U.mi.dwFlags = flags; i.U.mi.time = 0; i.U.mi.dwExtraInfo = new IntPtr(0x05C7D1FE); return i; }
+  public static void Send(INPUT[] a) { SendInput((uint)a.Length, a, Marshal.SizeOf(typeof(INPUT))); }
+  public static void Wheel(uint signedDelta) { INPUT[] a = new INPUT[1]; a[0] = M(signedDelta, 0x0800); Send(a); }
+  public static void KeyDown(ushort vk) { INPUT[] a = new INPUT[1]; a[0] = K(vk, 0, 0); Send(a); }
+  public static void KeyUp(ushort vk) { INPUT[] a = new INPUT[1]; a[0] = K(vk, 0, 0x0002); Send(a); }
+  public static void CharDown(char c) { INPUT[] a = new INPUT[1]; a[0] = K(0, (ushort)c, 0x0004); Send(a); }
+  public static void CharUp(char c) { INPUT[] a = new INPUT[1]; a[0] = K(0, (ushort)c, 0x0004 | 0x0002); Send(a); }
+}
+'@ -ErrorAction Stop
+  try { [void][CUW]::SetProcessDPIAware() } catch { }
+} catch {
+  $initError = 'worker init failed: ' + $_.Exception.Message
+  [Console]::Out.WriteLine((@{ ok = $false; error = $initError } | ConvertTo-Json -Compress))
+  [Console]::Out.Flush()
+  exit 1
+}
+
+function Fail([string]$msg) { throw $msg }
+function To-U32([int]$v) { if ($v -lt 0) { return [uint32]($v + 4294967296) }; return [uint32]$v }
+
+$script:VK = @{
+  'ctrl'=0x11; 'control'=0x11; 'shift'=0x10; 'alt'=0x12; 'super'=0x5B; 'meta'=0x5B; 'win'=0x5B; 'cmd'=0x5B;
+  'enter'=0x0D; 'return'=0x0D; 'tab'=0x09; 'esc'=0x1B; 'escape'=0x1B; 'space'=0x20; 'backspace'=0x08;
+  'delete'=0x2E; 'del'=0x2E; 'insert'=0x2D; 'home'=0x24; 'end'=0x23; 'pageup'=0x21; 'pagedown'=0x22;
+  'up'=0x26; 'down'=0x28; 'left'=0x25; 'right'=0x27; 'clear'=0x0C;
+  'pause'=0x13; 'prtsc'=0x2C; 'printscreen'=0x2C; 'scrolllock'=0x91; 'numlock'=0x90; 'capslock'=0x14;
+}
+for ($i = 1; $i -le 24; $i++) { $script:VK["f$i"] = 0x6F + $i }
+for ($i = 0; $i -lt 26; $i++) { $k = [string][char](0x61 + $i); $script:VK[$k] = 0x41 + $i }
+for ($i = 0; $i -lt 10; $i++) { $script:VK[[string]$i] = 0x30 + $i }
+
+function Get-CursorJson {
+  $p = New-Object CUW+POINT
+  [CUW]::GetCursorPos([ref]$p) | Out-Null
+  return @($p.X, $p.Y)
+}
+
+function Resolve-Key($name) {
+  $n = ([string]$name).Trim().ToLowerInvariant()
+  if ($script:VK.ContainsKey($n)) { return @{ vk = [UInt16]$script:VK[$n] } }
+  if ($n.Length -eq 1) {
+    $c = $n[0]
+    if ($c -ge 'a' -and $c -le 'z') { return @{ vk = [UInt16](0x41 + ([int]$c - 97)) } }
+    if ($c -ge '0' -and $c -le '9') { return @{ vk = [UInt16](0x30 + ([int]$c - 48)) } }
+    return @{ ch = [char]$c }
+  }
+  return $null
+}
+
+function Get-ForegroundInfo {
+  $h = [CUW]::GetForegroundWindow()
+  $sb = New-Object Text.StringBuilder 512
+  [void][CUW]::GetWindowText($h, $sb, $sb.Capacity)
+  $procId = 0
+  [void][CUW]::GetWindowThreadProcessId($h, [ref]$procId)
+  return @{ handle = [int64]$h; title = $sb.ToString(); pid = [int]$procId }
+}
+
+$script:UiaLoaded = $false
+function Require-Uia {
+  if ($script:UiaLoaded) { return }
+  Add-Type -AssemblyName UIAutomationClient | Out-Null
+  Add-Type -AssemblyName UIAutomationTypes | Out-Null
+  Add-Type -AssemblyName WindowsBase | Out-Null
+  $script:UiaLoaded = $true
+}
+
+function Get-ProcessName($procId) {
+  try { return ([System.Diagnostics.Process]::GetProcessById([int]$procId)).ProcessName } catch { return '' }
+}
+
+function Get-WindowElementRect($el) {
+  try {
+    $r = $el.Current.BoundingRectangle
+    if ($r.IsEmpty) { return $null }
+    return @{ x = [int]$r.X; y = [int]$r.Y; w = [int]$r.Width; h = [int]$r.Height }
+  } catch { return $null }
+}
+
+function Get-WindowList {
+  Require-Uia
+  $root = [System.Windows.Automation.AutomationElement]::RootElement
+  $cond = [System.Windows.Automation.Condition]::TrueCondition
+  $kids = $root.FindAll([System.Windows.Automation.TreeScope]::Children, $cond)
+  $out = @()
+  for ($i = 0; $i -lt $kids.Count; $i++) {
+    $e = $kids.Item($i)
+    if ($e.Current.IsOffscreen) { continue }
+    if ([int64]$e.Current.NativeWindowHandle -eq 0) { continue }
+    $out += @{
+      handle = [int64]$e.Current.NativeWindowHandle
+      title = $e.Current.Name
+      pid = $e.Current.ProcessId
+      process = Get-ProcessName $e.Current.ProcessId
+      rect = Get-WindowElementRect $e
+      focused = $e.Current.HasKeyboardFocus
+    }
+  }
+  return $out
+}
+
+function Invoke-Screenshot($cfg) {
+  $outPath = [string]$cfg.outPath
+  if ([string]::IsNullOrWhiteSpace($outPath)) { Fail('outPath is required') }
+  $dir = [System.IO.Path]::GetDirectoryName($outPath)
+  if (-not [string]::IsNullOrWhiteSpace($dir)) { [System.IO.Directory]::CreateDirectory($dir) | Out-Null }
+
+  $scale = 1.0
+  if ($null -ne $cfg.scale) { $scale = [double]$cfg.scale; if ($scale -le 0 -or $scale -gt 1) { $scale = 1.0 } }
+
+  $vb = [System.Windows.Forms.SystemInformation]::VirtualScreen
+  $vx = [int]$vb.X; $vy = [int]$vb.Y
+  $vw = [int]$vb.Width; $vh = [int]$vb.Height
+
+  $dst = $null
+  try {
+    $dst = New-Object System.Drawing.Bitmap($vw, $vh)
+    $g = [System.Drawing.Graphics]::FromImage($dst)
+    try { $g.CopyFromScreen($vx, $vy, 0, 0, (New-Object System.Drawing.Size($vw, $vh))) }
+    finally { $g.Dispose() }
+
+    if ($null -ne $cfg.region -and @($cfg.region).Count -eq 4) {
+      $rx0 = [double]$cfg.region[0]; $ry0 = [double]$cfg.region[1]
+      $rx1 = [double]$cfg.region[2]; $ry1 = [double]$cfg.region[3]
+      $px0 = [int][Math]::Floor($rx0 * $vw); $py0 = [int][Math]::Floor($ry0 * $vh)
+      $px1 = [int][Math]::Ceiling($rx1 * $vw); $py1 = [int][Math]::Ceiling($ry1 * $vh)
+      if ($px1 -gt $px0 -and $py1 -gt $py0 -and $px0 -ge 0 -and $py0 -ge 0) {
+        $pw = $px1 - $px0; $ph = $py1 - $py0
+        $crop = New-Object System.Drawing.Bitmap($pw, $ph)
+        $cg = [System.Drawing.Graphics]::FromImage($crop)
+        try {
+          $cg.DrawImage($dst, (New-Object System.Drawing.Rectangle(0, 0, $pw, $ph)), (New-Object System.Drawing.Rectangle($px0, $py0, $pw, $ph)), [System.Drawing.GraphicsUnit]::Pixel)
+        } finally { $cg.Dispose() }
+        $dst.Dispose()
+        $dst = $crop
+        $vw = $pw; $vh = $ph
+        $vx += $px0; $vy += $py0
+      }
+    }
+
+    if ($null -ne $cfg.maxEdge) {
+      $me = [double]$cfg.maxEdge
+      if ($me -gt 0) {
+        $maxDim = [Math]::Max($vw, $vh)
+        if ($maxDim -gt 0 -and ($maxDim * $scale) -gt $me) {
+          $cap = [Math]::Floor(($me / $maxDim) * 1000) / 1000
+          if ($cap -lt 0.1) { $cap = 0.1 }
+          if ($cap -lt $scale) { $scale = $cap }
+        }
+      }
+    }
+
+    if ($scale -lt 1.0) {
+      $sw = [int][Math]::Round($vw * $scale); $sh = [int][Math]::Round($vh * $scale)
+      if ($sw -gt 0 -and $sh -gt 0 -and ($sw -ne $vw -or $sh -ne $vh)) {
+        $scaled = New-Object System.Drawing.Bitmap($sw, $sh)
+        $sg = [System.Drawing.Graphics]::FromImage($scaled)
+        try {
+          $sg.InterpolationMode = [System.Drawing.Drawing2D.InterpolationMode]::HighQualityBicubic
+          $sg.DrawImage($dst, 0, 0, $sw, $sh)
+        } finally { $sg.Dispose() }
+        $dst.Dispose()
+        $dst = $scaled
+      }
+    }
+
+    $ext = [System.IO.Path]::GetExtension($outPath).ToLowerInvariant()
+    if ($ext -eq '.jpg' -or $ext -eq '.jpeg') { $dst.Save($outPath, [System.Drawing.Imaging.ImageFormat]::Jpeg) }
+    else { $dst.Save($outPath, [System.Drawing.Imaging.ImageFormat]::Png) }
+  } catch {
+    Fail("screenshot failed: $($_.Exception.Message)")
+  } finally {
+    if ($dst) { $dst.Dispose() }
+  }
+  return @{ ok = $true; path = $outPath; width = $vw; height = $vh; virtual_offset = @($vx, $vy); scale = $scale }
+}
+
+while ($true) {
+  $line = $null
+  try { $line = [Console]::In.ReadLine() } catch { break }
+  if ($null -eq $line) { break }
+  $line = $line.Trim()
+  if (-not $line) { continue }
+  $resp = $null
+  try {
+    $cfg = ([Text.Encoding]::UTF8.GetString([Convert]::FromBase64String($line)) | ConvertFrom-Json)
+    $action = [string]$cfg.action
+    switch ($action) {
+      'getpos' { $resp = @{ ok = $true; cursor = (Get-CursorJson) } }
+      'move' {
+        $x = [int]$cfg.coordinate[0]; $y = [int]$cfg.coordinate[1]
+        [CUW]::SetCursorPos($x, $y) | Out-Null
+        Start-Sleep -Milliseconds 30
+        $resp = @{ ok = $true; cursor = @($x, $y) }
+      }
+      'click' {
+        $x = [int]$cfg.coordinate[0]; $y = [int]$cfg.coordinate[1]
+        $a = [string]$cfg.action2; if ([string]::IsNullOrWhiteSpace($a)) { $a = 'click' }
+        [CUW]::SetCursorPos($x, $y) | Out-Null; Start-Sleep -Milliseconds 30
+        if ($a -eq 'right_click') {
+          [CUW]::mouse_event(0x0008, 0, 0, 0, [UIntPtr]::new(0x05C7D1FE)); Start-Sleep -Milliseconds 40
+          [CUW]::mouse_event(0x0010, 0, 0, 0, [UIntPtr]::new(0x05C7D1FE))
+        } elseif ($a -eq 'middle_click') {
+          [CUW]::mouse_event(0x0020, 0, 0, 0, [UIntPtr]::new(0x05C7D1FE)); Start-Sleep -Milliseconds 40
+          [CUW]::mouse_event(0x0040, 0, 0, 0, [UIntPtr]::new(0x05C7D1FE))
+        } elseif ($a -eq 'double_click') {
+          [CUW]::mouse_event(0x0002, 0, 0, 0, [UIntPtr]::new(0x05C7D1FE)); Start-Sleep -Milliseconds 40
+          [CUW]::mouse_event(0x0004, 0, 0, 0, [UIntPtr]::new(0x05C7D1FE)); Start-Sleep -Milliseconds 40
+          [CUW]::mouse_event(0x0002, 0, 0, 0, [UIntPtr]::new(0x05C7D1FE)); Start-Sleep -Milliseconds 40
+          [CUW]::mouse_event(0x0004, 0, 0, 0, [UIntPtr]::new(0x05C7D1FE))
+        } else {
+          [CUW]::mouse_event(0x0002, 0, 0, 0, [UIntPtr]::new(0x05C7D1FE)); Start-Sleep -Milliseconds 40
+          [CUW]::mouse_event(0x0004, 0, 0, 0, [UIntPtr]::new(0x05C7D1FE))
+        }
+        $resp = @{ ok = $true; cursor = @($x, $y); action = $a }
+      }
+      'drag' {
+        $sx = [int]$cfg.from[0]; $sy = [int]$cfg.from[1]
+        $tx = [int]$cfg.to[0]; $ty = [int]$cfg.to[1]
+        [CUW]::SetCursorPos($sx, $sy) | Out-Null; Start-Sleep -Milliseconds 30
+        if ($null -ne $cfg.holdKeys -and @($cfg.holdKeys).Count -gt 0) {
+          foreach ($hk in @($cfg.holdKeys)) { $r = Resolve-Key $hk; if ($null -ne $r -and $r.ContainsKey('vk')) { [CUW]::KeyDown($r.vk) } }
+          Start-Sleep -Milliseconds 40
+        }
+        [CUW]::mouse_event(0x0002, 0, 0, 0, [UIntPtr]::new(0x05C7D1FE)); Start-Sleep -Milliseconds 50
+        $steps = 12
+        for ($i = 1; $i -le $steps; $i++) {
+          $px = [int]($sx + ($tx - $sx) * $i / $steps); $py = [int]($sy + ($ty - $sy) * $i / $steps)
+          [CUW]::SetCursorPos($px, $py) | Out-Null
+          Start-Sleep -Milliseconds 12
+        }
+        [CUW]::mouse_event(0x0004, 0, 0, 0, [UIntPtr]::new(0x05C7D1FE))
+        if ($null -ne $cfg.holdKeys -and @($cfg.holdKeys).Count -gt 0) {
+          Start-Sleep -Milliseconds 30
+          $rev = @($cfg.holdKeys); [array]::Reverse($rev)
+          foreach ($hk in $rev) { $r = Resolve-Key $hk; if ($null -ne $r -and $r.ContainsKey('vk')) { [CUW]::KeyUp($r.vk) } }
+        }
+        $resp = @{ ok = $true; from = @($sx, $sy); to = @($tx, $ty); cursor = @($tx, $ty) }
+      }
+      'scroll' {
+        $x = [int]$cfg.coordinate[0]; $y = [int]$cfg.coordinate[1]
+        $dir = [string]$cfg.direction; if ([string]::IsNullOrWhiteSpace($dir)) { $dir = 'down' }
+        $clicks = [int]$cfg.clicks; if ($clicks -le 0) { $clicks = 1 }
+        [CUW]::SetCursorPos($x, $y) | Out-Null; Start-Sleep -Milliseconds 20
+        $notches = 120 * $clicks
+        $vy = if ($dir -eq 'down') { -$notches } else { $notches }
+        $hz = if ($dir -eq 'right') { -$notches } else { $notches }
+        if ($dir -eq 'left' -or $dir -eq 'right') { [CUW]::Wheel((To-U32 $hz)) }
+        if ($dir -eq 'up' -or $dir -eq 'down') { [CUW]::Wheel((To-U32 $vy)) }
+        $resp = @{ ok = $true; cursor = @($x, $y); direction = $dir; clicks = $clicks }
+      }
+      'type' {
+        $text = [string]$cfg.text
+        $interval = [int]$cfg.typingIntervalMs; if ($interval -lt 0) { $interval = 0 }
+        $count = 0
+        foreach ($ch in $text.ToCharArray()) {
+          [CUW]::CharDown($ch); Start-Sleep -Milliseconds 8; [CUW]::CharUp($ch)
+          $count++
+          if ($interval -gt 0) { Start-Sleep -Milliseconds $interval }
+        }
+        if ($cfg.sendEnter) { [CUW]::KeyDown(0x0D); Start-Sleep -Milliseconds 20; [CUW]::KeyUp(0x0D) }
+        $resp = @{ ok = $true; chars = $count; sendEnter = [bool]$cfg.sendEnter; cursor = (Get-CursorJson) }
+      }
+      'keypress' {
+        $keys = @($cfg.keys)
+        if ($keys.Count -eq 0) { Fail('keypress requires at least one key') }
+        $down = @()
+        foreach ($k in $keys) { $r = Resolve-Key $k; if ($null -eq $r) { Fail("unknown key: $k") }; $down += ,$r }
+        foreach ($r in $down) { if ($r.ContainsKey('vk')) { [CUW]::KeyDown($r.vk) } else { [CUW]::CharDown($r.ch) } }
+        Start-Sleep -Milliseconds 50
+        $up = @($down); [array]::Reverse($up)
+        foreach ($r in $up) { if ($r.ContainsKey('vk')) { [CUW]::KeyUp($r.vk) } else { [CUW]::CharUp($r.ch) } }
+        $resp = @{ ok = $true; keys = ($keys -join '+'); cursor = (Get-CursorJson) }
+      }
+      'mousedown' {
+        $x = [int]$cfg.coordinate[0]; $y = [int]$cfg.coordinate[1]
+        $button = [string]$cfg.button
+        [CUW]::SetCursorPos($x, $y) | Out-Null; Start-Sleep -Milliseconds 20
+        if ($button -eq 'right') { [CUW]::mouse_event(0x0008, 0, 0, 0, [UIntPtr]::new(0x05C7D1FE)) }
+        elseif ($button -eq 'middle') { [CUW]::mouse_event(0x0020, 0, 0, 0, [UIntPtr]::new(0x05C7D1FE)) }
+        else { [CUW]::mouse_event(0x0002, 0, 0, 0, [UIntPtr]::new(0x05C7D1FE)) }
+        $resp = @{ ok = $true; action = 'down'; button = $button; cursor = @($x, $y) }
+      }
+      'mouseup' {
+        $x = [int]$cfg.coordinate[0]; $y = [int]$cfg.coordinate[1]
+        $button = [string]$cfg.button
+        [CUW]::SetCursorPos($x, $y) | Out-Null; Start-Sleep -Milliseconds 20
+        if ($button -eq 'right') { [CUW]::mouse_event(0x0010, 0, 0, 0, [UIntPtr]::new(0x05C7D1FE)) }
+        elseif ($button -eq 'middle') { [CUW]::mouse_event(0x0040, 0, 0, 0, [UIntPtr]::new(0x05C7D1FE)) }
+        else { [CUW]::mouse_event(0x0004, 0, 0, 0, [UIntPtr]::new(0x05C7D1FE)) }
+        $resp = @{ ok = $true; action = 'up'; button = $button; cursor = @($x, $y) }
+      }
+      'keydown' {
+        $keys = @($cfg.keys)
+        if ($keys.Count -eq 0) { Fail('keydown requires at least one key') }
+        foreach ($k in $keys) {
+          $r = Resolve-Key $k
+          if ($null -eq $r) { Fail("unknown key: $k") }
+          if ($r.ContainsKey('vk')) { [CUW]::KeyDown($r.vk) } else { [CUW]::CharDown($r.ch) }
+        }
+        $resp = @{ ok = $true; action = 'down'; keys = ($keys -join '+') }
+      }
+      'keyup' {
+        $keys = @($cfg.keys)
+        if ($keys.Count -eq 0) { Fail('keyup requires at least one key') }
+        $up = @($keys); [array]::Reverse($up)
+        foreach ($k in $up) {
+          $r = Resolve-Key $k
+          if ($null -eq $r) { Fail("unknown key: $k") }
+          if ($r.ContainsKey('vk')) { [CUW]::KeyUp($r.vk) } else { [CUW]::CharUp($r.ch) }
+        }
+        $resp = @{ ok = $true; action = 'up'; keys = ($keys -join '+') }
+      }
+      'foreground' { $resp = @{ ok = $true; foreground = (Get-ForegroundInfo) } }
+      'windows' { $resp = @{ ok = $true; windows = @(Get-WindowList) } }
+      'window' {
+        $h = [int64]$cfg.handle
+        if (-not [CUW]::IsWindow([IntPtr]$h)) { Fail('window not found: hwnd=' + $h) }
+        $kind = [string]$cfg.kind
+        if ($kind -eq 'activate') {
+          [void][CUW]::SetForegroundWindow([IntPtr]$h)
+          $resp = @{ ok = $true; action = 'activate'; handle = $h }
+        } elseif ($kind -eq 'move') {
+          $r = $cfg.rect
+          [void][CUW]::MoveWindow([IntPtr]$h, [int]$r.x, [int]$r.y, [int]$r.w, [int]$r.h, $true)
+          $resp = @{ ok = $true; action = 'move'; handle = $h; rect = $r }
+        } elseif ($kind -eq 'close') {
+          [void][CUW]::PostMessage([IntPtr]$h, 0x0010, [IntPtr]::Zero, [IntPtr]::Zero)
+          $resp = @{ ok = $true; action = 'close'; handle = $h }
+        } else {
+          $resp = @{ ok = $false; error = ('unknown window kind: ' + $kind) }
+        }
+      }
+      'screenshot' { $resp = Invoke-Screenshot $cfg }
+      default { $resp = @{ ok = $false; error = ('unknown action: ' + $action) } }
+    }
+  } catch {
+    $resp = @{ ok = $false; error = $_.Exception.Message }
+  }
+  if ($null -eq $resp) { $resp = @{ ok = $false; error = 'empty response' } }
+  try {
+    [Console]::Out.WriteLine(($resp | ConvertTo-Json -Depth 12 -Compress))
+    [Console]::Out.Flush()
+  } catch { break }
 }
 `;
 

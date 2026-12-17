@@ -17,7 +17,8 @@ const BASE = process.env.HL_BASE || "http://127.0.0.1:8787";
 const BOT = process.env.HL_BENCH_BOT || "main";
 const OUT = process.env.HL_BENCH_OUT || path.join(os.tmpdir(), "hl-win-cu-bench-results.json");
 const TURN_DEADLINE_MS = Number(process.env.HL_BENCH_TIMEOUT_MS || 180_000);
-const admin = fs.readFileSync(path.join(os.homedir(), ".hl", "web", "admin-token"), "utf8").trim();
+const HL_HOME = process.env.HL_HOME || path.join(os.homedir(), ".hl");
+const admin = fs.readFileSync(path.join(HL_HOME, "web", "admin-token"), "utf8").trim();
 const cookieVal = crypto.createHmac("sha256", admin).update("hl-web").digest("hex");
 const HEADERS = {
   "Content-Type": "application/json",

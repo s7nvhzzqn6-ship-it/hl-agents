@@ -3,7 +3,7 @@ import { createHash } from "node:crypto";
 import { existsSync, mkdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import type { ComputerFrameMeta, ComputerInputEvent, ComputerLiveCodec } from "@hl/protocol";
-import { CAPTURE_PS1, GUARD_PS1, INPUT_PS1, OBSERVE_PS1 } from "./scripts.ts";
+import { CAPTURE_PS1, GUARD_PS1, INPUT_PS1, OBSERVE_PS1, WIN_WORKER_PS1 } from "./scripts.ts";
 import { createWindowsInputMonitor } from "./input-monitor.ts";
 import { LIVE_PS1 } from "./live-script.ts";
 import { createLiveProcessStream } from "./live-stream.ts";
@@ -23,7 +23,7 @@ import {
 export type ComputerScriptName = "capture.ps1" | "input.ps1" | "observe.ps1";
 
 const SCRIPTS: Record<
-  "capture.ps1" | "input.ps1" | "observe.ps1" | "guard.ps1" | "live.ps1",
+  "capture.ps1" | "input.ps1" | "observe.ps1" | "guard.ps1" | "live.ps1" | "worker.ps1",
   string
 > = {
   "capture.ps1": CAPTURE_PS1,
@@ -31,6 +31,7 @@ const SCRIPTS: Record<
   "observe.ps1": OBSERVE_PS1,
   "guard.ps1": GUARD_PS1,
   "live.ps1": LIVE_PS1,
+  "worker.ps1": WIN_WORKER_PS1,
 };
 
 /** 带错误码的电脑操作异常：工具层把它转换成 ToolResult.error.code */
@@ -71,7 +72,7 @@ export function resolveComputerVisualMode(input: {
 /** 平台无关动作描述：工具层只构造动作，由后端决定如何落到具体平台 */
 export type ComputerAction =
   | { kind: "foreground" }
-  | { kind: "screenshot"; outPath: string; region?: number[]; scale: number }
+  | { kind: "screenshot"; outPath: string; region?: number[]; scale: number; maxEdge?: number }
   | { kind: "snapshot"; maxDepth: number; maxNodes: number; handle?: number }
   | { kind: "listWindows" }
   | { kind: "cursor" }
@@ -117,6 +118,7 @@ export function actionToPs(
           outPath: action.outPath,
           ...(action.region ? { region: action.region } : {}),
           scale: action.scale,
+          ...(action.maxEdge !== undefined ? { maxEdge: action.maxEdge } : {}),
         },
       };
     case "snapshot":
@@ -558,11 +560,390 @@ function stopGuardFor(
   return { killed, hard };
 }
 
+/** 输入动作完成后到截图的最短间隔：常驻进程把「点击→截图」压到几毫秒，需留出界面重绘时间避免读到旧帧 */
+const INPUT_SETTLE_MS = 150;
+const WIN_WORKER_IDLE_MS = 300_000;
+const WIN_WORKER_INPUT_KINDS = new Set<ComputerAction["kind"]>([
+  "click",
+  "type",
+  "keypress",
+  "keyDown",
+  "keyUp",
+  "mouseDown",
+  "mouseUp",
+  "scroll",
+  "drag",
+]);
+
+interface WinWorkerJob {
+  payload: Record<string, unknown>;
+  resolve: (value: PsResult) => void;
+  reject: (error: Error) => void;
+  timer?: NodeJS.Timeout;
+  signal?: AbortSignal;
+  onAbort?: () => void;
+  settled: boolean;
+  sent: boolean;
+}
+
+/**
+ * Windows 常驻 PowerShell 工作进程：启动一次、编译一次 Win32 桥接，之后逐条复用。
+ * 之前每个键鼠/截图动作都要独立 spawn powershell.exe（~0.8s 启动）+ Add-Type（~0.2s），
+ * 常驻后单动作降到几十毫秒；空闲超时自动退出，硬停止时整批打断。
+ */
+function createWinWorker(getScriptPath: () => string) {
+  let child: ReturnType<typeof spawn> | undefined;
+  let stdoutBuf = "";
+  let stderrTail = "";
+  let queue: WinWorkerJob[] = [];
+  let inflight: WinWorkerJob | undefined;
+  let idleTimer: NodeJS.Timeout | undefined;
+  let disposed = false;
+
+  const clearIdle = (): void => {
+    if (idleTimer) {
+      clearTimeout(idleTimer);
+      idleTimer = undefined;
+    }
+  };
+  const cleanupJob = (job: WinWorkerJob): void => {
+    if (job.timer) {
+      clearTimeout(job.timer);
+      job.timer = undefined;
+    }
+    if (job.signal && job.onAbort) {
+      job.signal.removeEventListener("abort", job.onAbort);
+      job.onAbort = undefined;
+    }
+  };
+  const settle = (job: WinWorkerJob, error: Error | null, value?: PsResult): void => {
+    if (job.settled) return;
+    job.settled = true;
+    cleanupJob(job);
+    if (error) job.reject(error);
+    else job.resolve(value as PsResult);
+  };
+  const stopProcess = (): void => {
+    clearIdle();
+    const current = child;
+    child = undefined;
+    stdoutBuf = "";
+    if (!current) return;
+    try {
+      current.stdin?.end();
+    } catch {
+      // 进程可能已退出
+    }
+    try {
+      current.kill();
+    } catch {
+      // 进程可能已退出
+    }
+  };
+  const scheduleIdle = (): void => {
+    clearIdle();
+    if (!child || disposed || inflight || queue.length > 0) return;
+    idleTimer = setTimeout(() => {
+      idleTimer = undefined;
+      if (!inflight && queue.length === 0) stopProcess();
+    }, WIN_WORKER_IDLE_MS);
+    idleTimer.unref?.();
+  };
+  const handleResponse = (line: string): void => {
+    let parsed: unknown;
+    try {
+      parsed = JSON.parse(line);
+    } catch {
+      return;
+    }
+    if (!parsed || typeof parsed !== "object" || typeof (parsed as { ok?: unknown }).ok !== "boolean") {
+      return;
+    }
+    const result = parsed as PsResult;
+    const job = inflight;
+    inflight = undefined;
+    if (job) {
+      if (result.ok) settle(job, null, result);
+      else {
+        const detail = typeof result.error === "string" && result.error ? result.error : "未知错误";
+        settle(job, new ComputerError("COMPUTER_FAILED", `电脑操作执行失败：${detail}`));
+      }
+    }
+    pump();
+    scheduleIdle();
+  };
+  const startProcess = (): void => {
+    const scriptPath = getScriptPath();
+    stderrTail = "";
+    stdoutBuf = "";
+    const proc = spawn(
+      "powershell.exe",
+      ["-NoProfile", "-ExecutionPolicy", "Bypass", "-File", scriptPath],
+      { windowsHide: true },
+    );
+    child = proc;
+    proc.stdout?.setEncoding("utf8");
+    proc.stderr?.setEncoding("utf8");
+    // stdio 管道默认保持事件循环活跃；unref 后没有在途请求时宿主/测试进程可正常退出，
+    // 在途请求仍由各自的超时定时器保持存活。stdin 关闭后 worker 读到 EOF 自行退出。
+    const unrefStream = (stream: { unref?: () => void } | null | undefined): void => {
+      try {
+        stream?.unref?.();
+      } catch {
+        // 某些平台/版本没有 unref
+      }
+    };
+    unrefStream(proc.stdin as unknown as { unref?: () => void } | null);
+    unrefStream(proc.stdout as unknown as { unref?: () => void } | null);
+    unrefStream(proc.stderr as unknown as { unref?: () => void } | null);
+    proc.stdin?.on("error", () => undefined);
+    proc.stdout?.on("data", (chunk: string) => {
+      stdoutBuf += chunk;
+      for (;;) {
+        const index = stdoutBuf.indexOf("\n");
+        if (index < 0) break;
+        const line = stdoutBuf.slice(0, index).trim();
+        stdoutBuf = stdoutBuf.slice(index + 1);
+        if (line) handleResponse(line);
+      }
+    });
+    proc.stderr?.on("data", (chunk: string) => {
+      stderrTail = (stderrTail + chunk).slice(-2000);
+    });
+    const die = (message: string): void => {
+      if (child !== proc) return;
+      child = undefined;
+      stdoutBuf = "";
+      const job = inflight;
+      inflight = undefined;
+      if (job) settle(job, new ComputerError("COMPUTER_FAILED", message));
+      pump();
+    };
+    proc.on("error", (error) => die(`无法启动 PowerShell 工作进程：${error.message}`));
+    proc.on("close", (code) => {
+      const detail = stderrTail.trim();
+      die(
+        `PowerShell 工作进程已退出（退出码 ${code ?? "?"}）` +
+          (detail ? `：${detail.slice(0, 300)}` : ""),
+      );
+    });
+    // 不阻止宿主进程退出；stdin 关闭后 worker 读到 EOF 自行结束
+    proc.unref();
+  };
+  function pump(): void {
+    if (disposed || inflight) return;
+    while (queue.length > 0) {
+      const job = queue[0]!;
+      if (job.settled) {
+        queue.shift();
+        continue;
+      }
+      if (!child) {
+        try {
+          startProcess();
+        } catch (error) {
+          queue.shift();
+          settle(
+            job,
+            new ComputerError(
+              "COMPUTER_FAILED",
+              `无法准备 PowerShell 工作进程：${error instanceof Error ? error.message : String(error)}`,
+            ),
+          );
+          continue;
+        }
+      }
+      queue.shift();
+      inflight = job;
+      job.sent = true;
+      const line = Buffer.from(JSON.stringify(job.payload), "utf8").toString("base64") + "\n";
+      try {
+        child!.stdin?.write(line);
+      } catch (error) {
+        inflight = undefined;
+        settle(
+          job,
+          new ComputerError(
+            "COMPUTER_FAILED",
+            `写入工作进程失败：${error instanceof Error ? error.message : String(error)}`,
+          ),
+        );
+        stopProcess();
+        continue;
+      }
+      return;
+    }
+    scheduleIdle();
+  }
+  const request = (payload: Record<string, unknown>, options?: RunPsOptions): Promise<PsResult> =>
+    new Promise<PsResult>((resolve, reject) => {
+      if (disposed) {
+        reject(new ComputerError("COMPUTER_FAILED", "电脑操作工作进程已关闭"));
+        return;
+      }
+      if (options?.signal?.aborted) {
+        reject(new ComputerError("COMPUTER_FAILED", "电脑操作已取消"));
+        return;
+      }
+      const timeoutMs = options?.timeoutMs ?? 25000;
+      const job: WinWorkerJob = {
+        payload,
+        resolve,
+        reject,
+        signal: options?.signal,
+        settled: false,
+        sent: false,
+      };
+      job.timer = setTimeout(() => {
+        if (job.settled) return;
+        const timeoutError = new ComputerError("TIMEOUT", `电脑操作执行超时（${timeoutMs}ms）`);
+        if (inflight === job) {
+          settle(job, timeoutError);
+          inflight = undefined;
+          stopProcess();
+          pump();
+        } else {
+          const index = queue.indexOf(job);
+          if (index >= 0) queue.splice(index, 1);
+          settle(job, timeoutError);
+        }
+      }, timeoutMs);
+      if (options?.signal) {
+        job.onAbort = () => {
+          if (job.settled) return;
+          const cancelError = new ComputerError("COMPUTER_FAILED", "电脑操作已取消");
+          if (inflight === job) {
+            settle(job, cancelError);
+            inflight = undefined;
+            stopProcess();
+            pump();
+          } else {
+            const index = queue.indexOf(job);
+            if (index >= 0) queue.splice(index, 1);
+            settle(job, cancelError);
+          }
+        };
+        options.signal.addEventListener("abort", job.onAbort, { once: true });
+      }
+      queue.push(job);
+      pump();
+    });
+  /** 打断在途与排队动作并杀掉工作进程；后续请求仍会按需重新启动新进程 */
+  const terminate = (reason = "电脑操作已停止"): void => {
+    clearIdle();
+    const error = new ComputerError("COMPUTER_FAILED", reason);
+    const job = inflight;
+    inflight = undefined;
+    if (job) settle(job, error);
+    for (const queued of queue) settle(queued, error);
+    queue = [];
+    stopProcess();
+  };
+  const dispose = (): void => {
+    disposed = true;
+    terminate("电脑操作工作进程已关闭");
+  };
+  return { request, terminate, dispose };
+}
+
 export function createComputerBackend(
   options: { stateDir?: string; platform?: string } = {},
 ): ComputerBackend {
   const stateDir = options.stateDir ?? defaultComputerStateDir();
   const platform = options.platform ?? process.platform;
+  const runPs = runPsFor(platform, stateDir);
+  const worker =
+    platform === "win32" ? createWinWorker(() => scriptPathFor(stateDir, "worker.ps1")) : undefined;
+  let lastInputAt = 0;
+  const waitWithSignal = (ms: number, signal?: AbortSignal): Promise<void> =>
+    new Promise<void>((resolve, reject) => {
+      if (signal?.aborted) {
+        reject(new ComputerError("COMPUTER_FAILED", "电脑操作已取消"));
+        return;
+      }
+      const timer = setTimeout(() => {
+        signal?.removeEventListener("abort", onAbort);
+        resolve();
+      }, ms);
+      const onAbort = (): void => {
+        clearTimeout(timer);
+        reject(new ComputerError("COMPUTER_FAILED", "电脑操作已取消"));
+      };
+      signal?.addEventListener("abort", onAbort, { once: true });
+    });
+  const workerPayload = (action: ComputerAction): Record<string, unknown> | null => {
+    switch (action.kind) {
+      case "foreground":
+        return { action: "foreground" };
+      case "cursor":
+        return { action: "getpos" };
+      case "listWindows":
+        return { action: "windows" };
+      case "screenshot":
+        return {
+          action: "screenshot",
+          outPath: action.outPath,
+          scale: action.scale,
+          ...(action.region ? { region: action.region } : {}),
+          ...(action.maxEdge !== undefined ? { maxEdge: action.maxEdge } : {}),
+        };
+      case "click":
+        return { action: "click", coordinate: action.coordinate, action2: action.action2 };
+      case "type":
+        return {
+          action: "type",
+          text: action.text,
+          sendEnter: action.sendEnter,
+          typingIntervalMs: action.typingIntervalMs,
+        };
+      case "keypress":
+        return { action: "keypress", keys: action.keys };
+      case "keyDown":
+        return { action: "keydown", keys: action.keys };
+      case "keyUp":
+        return { action: "keyup", keys: action.keys };
+      case "mouseDown":
+        return { action: "mousedown", coordinate: action.coordinate, button: action.button };
+      case "mouseUp":
+        return { action: "mouseup", coordinate: action.coordinate, button: action.button };
+      case "scroll":
+        return {
+          action: "scroll",
+          coordinate: action.coordinate,
+          direction: action.direction,
+          clicks: action.clicks,
+        };
+      case "drag":
+        return { action: "drag", from: action.from, to: action.to, holdKeys: action.holdKeys };
+      case "moveMouse":
+        return { action: "move", coordinate: action.coordinate };
+      case "window":
+        return {
+          action: "window",
+          kind: action.op,
+          handle: action.handle,
+          ...(action.rect ? { rect: action.rect } : {}),
+        };
+      default:
+        return null;
+    }
+  };
+  const execute = async (action: ComputerAction, o?: RunPsOptions): Promise<PsResult> => {
+    if (worker) {
+      const payload = workerPayload(action);
+      if (payload) {
+        if (action.kind === "screenshot" && lastInputAt > 0) {
+          const remaining = INPUT_SETTLE_MS - (Date.now() - lastInputAt);
+          if (remaining > 0) await waitWithSignal(remaining, o?.signal);
+        }
+        const result = await worker.request(payload, o);
+        if (WIN_WORKER_INPUT_KINDS.has(action.kind)) lastInputAt = Date.now();
+        return result;
+      }
+    }
+    const translated = actionToPs(action);
+    return await runPs(translated.script, translated.payload, o);
+  };
   const inputMonitor =
     platform === "win32"
       ? createWindowsInputMonitor({
@@ -575,7 +956,8 @@ export function createComputerBackend(
     supported: platform === "win32",
     target: "local",
     stateDir,
-    runPs: runPsFor(platform, stateDir),
+    runPs,
+    execute,
     async openLiveStream(config, handlers) {
       if (platform !== "win32") {
         throw new ComputerError(
@@ -609,7 +991,10 @@ export function createComputerBackend(
       });
     },
     ensureGuard: async (payload) => ensureGuardFor(platform, stateDir, payload),
-    stopGuard: async (opts) => stopGuardFor(stateDir, opts),
+    stopGuard: async (opts) => {
+      if (opts?.hard) worker?.terminate("电脑操作已硬停止");
+      return stopGuardFor(stateDir, opts);
+    },
     guardState: async () => readGuardState(stateDir),
     isStopped: async () => isComputerStopped(stateDir),
     stopReason: async () => readComputerStopReason(stateDir),

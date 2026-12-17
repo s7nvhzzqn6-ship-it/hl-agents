@@ -832,8 +832,10 @@ test("computer: 默认截图限制最大边长，批量回退带缩放换算与�
   await withWorkspace(async (workspace) => {
     const fake = fakeBackend();
     const originalRunPs = fake.backend.runPs;
+    const capturePayloads: Array<Record<string, unknown>> = [];
     fake.backend.runPs = async (script, payload, opts) => {
       if (script === "capture.ps1") {
+        capturePayloads.push(payload);
         const outPath = String(payload.outPath ?? "");
         if (outPath) {
           await mkdir(path.dirname(outPath), { recursive: true });
@@ -860,6 +862,8 @@ test("computer: 默认截图限制最大边长，批量回退带缩放换算与�
     assert.ok(batch.images && batch.images.length > 0);
     assert.match(String(batch.content), /前台应用：Demo/);
     assert.match(String(batch.content), /乘以 2\.000/);
+    // 未显式指定 scale 时必须带上 maxEdge，让支持的后端抓屏前一次缩放到位
+    assert.equal(capturePayloads[0]?.maxEdge, 1280);
 
     const shot = await runTool(
       byName.computer_screenshot!,
@@ -868,6 +872,40 @@ test("computer: 默认截图限制最大边长，批量回退带缩放换算与�
     );
     assert.equal(shot.ok, true);
     // 2560x1600 默认缩到最大边 1280 → scale=0.5
+    assert.equal(shot.meta?.scale, 0.5);
+    assert.match(String(shot.content), /乘以 2\.000/);
+  });
+});
+
+test("computer_screenshot 支持 maxEdge 的后端只抓屏一次", async () => {
+  await withWorkspace(async (workspace) => {
+    const fake = fakeBackend();
+    const originalRunPs = fake.backend.runPs;
+    let captures = 0;
+    let seenMaxEdge: unknown;
+    fake.backend.runPs = async (script, payload, opts) => {
+      if (script === "capture.ps1") {
+        captures += 1;
+        seenMaxEdge = payload.maxEdge;
+        const outPath = String(payload.outPath ?? "");
+        await mkdir(path.dirname(outPath), { recursive: true });
+        await writeFile(outPath, PNG_1X1);
+        const width = 2560;
+        const height = 1600;
+        let scale = Number(payload.scale ?? 1);
+        const maxEdge = Number(payload.maxEdge ?? 0);
+        if (maxEdge > 0 && Math.max(width, height) * scale > maxEdge) {
+          scale = Math.max(0.1, Math.floor((maxEdge / Math.max(width, height)) * 1000) / 1000);
+        }
+        return { ok: true, path: outPath, width, height, virtual_offset: [0, 0], scale };
+      }
+      return await originalRunPs(script, payload, opts);
+    };
+    const { byName } = buildTools({}, { fake });
+    const shot = await runTool(byName.computer_screenshot!, {}, workspace);
+    assert.equal(shot.ok, true);
+    assert.equal(captures, 1);
+    assert.equal(seenMaxEdge, 1280);
     assert.equal(shot.meta?.scale, 0.5);
     assert.match(String(shot.content), /乘以 2\.000/);
   });
