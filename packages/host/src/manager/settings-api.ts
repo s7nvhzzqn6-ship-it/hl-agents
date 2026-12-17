@@ -102,6 +102,7 @@ interface Ctx {
   epoch: string;
   model: string;
   fallbackModel: string;
+  fastModel: string;
   models: ModelEntry[];
   defaults: {
     maxSteps: number;
@@ -160,6 +161,7 @@ export const settingsApi = {
     models?: unknown;
     model?: unknown;
     fallbackModel?: unknown;
+    fastModel?: unknown;
     defaultMaxSteps?: unknown;
     defaultMaxToolCalls?: unknown;
     defaultWorkspace?: unknown;
@@ -170,6 +172,7 @@ export const settingsApi = {
     computer?: unknown;
   }): Promise<SettingsView> {
     let fallbackChanged = false;
+    let fastChanged = false;
     let nextModels = this.models;
     if (input.models !== undefined) {
       if (!Array.isArray(input.models)) {
@@ -289,6 +292,18 @@ export const settingsApi = {
       this.fallbackModel = name;
     }
 
+    if (input.fastModel !== undefined) {
+      if (typeof input.fastModel !== "string" || input.fastModel.length > 80) {
+        throw new HttpError(422, "INVALID_INPUT", "fastModel must be a short string");
+      }
+      const name = input.fastModel.trim();
+      if (name && !nextModels.some((entry) => entry.name === name)) {
+        throw new HttpError(422, "INVALID_INPUT", "fastModel must exist in the model pool");
+      }
+      fastChanged = name !== this.fastModel;
+      this.fastModel = name;
+    }
+
     let computerChanged = false;
     if (input.computer !== undefined) {
       if (!input.computer || typeof input.computer !== "object" || Array.isArray(input.computer)) {
@@ -318,7 +333,7 @@ export const settingsApi = {
       this.metaHarness.runtime.setModel(this.modelEntry(this.model).model);
     }
 
-    if (fallbackChanged) this.rebuildChangedRuntimes();
+    if (fallbackChanged || fastChanged) this.rebuildChangedRuntimes();
     if (computerChanged) {
       this.rebuildChangedRuntimes();
       this.computerResetProbeCache();
@@ -338,6 +353,7 @@ export const settingsApi = {
       models: this.models,
       model: this.model,
       fallbackModel: this.fallbackModel,
+      fastModel: this.fastModel,
       defaultMaxSteps: this.defaults.maxSteps,
       defaultMaxToolCalls: this.defaults.maxToolCalls,
       defaultWorkspace: this.defaults.workspace,

@@ -76,6 +76,7 @@ test("settings api: 全局设置校验、更新并落盘", async () => {
       { uiFontSize: "huge" },
       { uiTheme: "sepia" },
       { fallbackModel: "missing-model" },
+      { fastModel: "missing-model" },
       { model: "not-configured" },
       { models: "fake" },
       { defaultMaxSteps: 0 },
@@ -122,6 +123,7 @@ test("settings api: 全局设置校验、更新并落盘", async () => {
     assert.equal(view.uiFontSize, "lg");
     assert.equal(view.uiTheme, "dark");
     assert.equal(view.fallbackModel, "");
+    assert.equal(view.fastModel, "");
     assert.equal(view.maxSteps, 8);
     assert.equal(view.maxToolCalls, 12);
     assert.equal(view.defaultWorkspace, workspace2);

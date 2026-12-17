@@ -1,7 +1,7 @@
 import { createHash, randomBytes } from "node:crypto";
 import { mkdir, readFile, readdir, rm, stat, writeFile } from "node:fs/promises";
 import path from "node:path";
-import type { ImageInput } from "@hl/ai";
+import type { ImageInput, Provider } from "@hl/ai";
 import type { Tool, ToolContext, ToolResult, ToolRisk } from "@hl/agent-core";
 import {
   DEFAULT_COMPUTER_SETTINGS,
@@ -42,6 +42,7 @@ const READONLY_TOOLS = new Set([
   "computer_doctor",
   "computer_browser",
   "computer_stop",
+  "computer_locate_text",
 ]);
 
 /** 急停后仍可调用的工具：只有自检能告诉用户为什么其他调用都被拒绝 */
@@ -55,6 +56,8 @@ const OBSERVE_TOOLS = new Set([
   "computer_get_cursor_position",
   "computer_browser",
   "computer_doctor",
+  "computer_locate_text",
+  "computer_click_text",
 ]);
 
 /** lite 分档保留的常用工具（其余仍需把 toolMode 设为 all 才注册） */
@@ -70,6 +73,8 @@ const LITE_TOOLS = new Set([
   "computer_get_cursor_position",
   "computer_stop",
   "computer_set_mode",
+  "computer_locate_text",
+  "computer_click_text",
 ]);
 
 /** 内联图片上限：与附件 / image_view 的 8MB 保持一致，留一点余量 */
@@ -185,6 +190,7 @@ export function assessDanger(toolName: string, input: Record<string, unknown>): 
 const BACKGROUND_BLOCKED_TOOLS = new Set([
   "computer_click", "computer_type", "computer_keypress", "computer_scroll",
   "computer_drag", "computer_move_mouse", "computer_hold", "computer_release",
+  "computer_click_text",
 ]);
 const BACKGROUND_CONTROL_TOOLS = new Set([
   "computer_invoke", "computer_set_value", "computer_focus",
@@ -215,6 +221,8 @@ export interface ComputerToolsOptions {
   fetchJson?: (url: string, init?: { signal?: AbortSignal }) => Promise<unknown>;
   /** 默认截图存到工作区 .hl/screenshots；remote 工作区应传 false，存到本机状态目录 */
   screenshotInWorkspace?: boolean;
+  /** 快模型（视觉定位）：由宿主注入；缺省时定位工具返回明确错误 */
+  fastVision?: { provider: Provider; model: string };
 }
 
 type RunInput = Record<string, unknown>;
@@ -236,6 +244,36 @@ function unquote(value: string): string {
     return trimmed.slice(1, -1);
   }
   return trimmed;
+}
+
+/** 解析快模型返回的图片像素坐标（容忍 JSON / 代码围栏 / 数组） */
+function parseLocatedPoint(raw: string): { x: number; y: number } | null {
+  const text = raw.trim();
+  const brace = /\{[\s\S]*\}/.exec(text);
+  if (brace) {
+    try {
+      const obj = JSON.parse(brace[0]) as Record<string, unknown>;
+      const x = Number(obj.x);
+      const y = Number(obj.y);
+      if (Number.isFinite(x) && Number.isFinite(y)) return { x, y };
+    } catch {
+      // 继续用正则兜底
+    }
+  }
+  const pair =
+    /"?x"?\s*[:=]\s*(-?\d+(?:\.\d+)?)[\s,;]+"?y"?\s*[:=]\s*(-?\d+(?:\.\d+)?)/i.exec(text);
+  if (pair) {
+    const x = Number(pair[1]);
+    const y = Number(pair[2]);
+    if (Number.isFinite(x) && Number.isFinite(y)) return { x, y };
+  }
+  const arr = /\[\s*(-?\d+(?:\.\d+)?)\s*,\s*(-?\d+(?:\.\d+)?)\s*\]/.exec(text);
+  if (arr) {
+    const x = Number(arr[1]);
+    const y = Number(arr[2]);
+    if (Number.isFinite(x) && Number.isFinite(y)) return { x, y };
+  }
+  return null;
 }
 
 /**
@@ -309,6 +347,18 @@ export function parseComputerActionLine(
       const coordinate = point();
       return coordinate
         ? { name: "computer_move_mouse", input: { coordinate, ...coordInput(coordinate) } }
+        : null;
+    }
+    case "locate": {
+      const text = unquote(rest);
+      return text && text.length <= 200
+        ? { name: "computer_locate_text", input: { text } }
+        : null;
+    }
+    case "click_text": {
+      const text = unquote(rest);
+      return text && text.length <= 200
+        ? { name: "computer_click_text", input: { text } }
         : null;
     }
     case "type": {
@@ -728,7 +778,7 @@ export function createComputerTools(options: ComputerToolsOptions): Tool[] {
     description:
       "Capture the whole virtual desktop (all monitors) to a PNG inside the workspace and return its path, size, virtual_offset and the foreground window. " +
       "The image is also attached to this tool result as visual input, so you can inspect it directly; use image_view(path) to look again, and computer_snapshot when you need controls instead of pixels. " +
-      "Parameters: path (optional workspace-relative .png/.jpg; default .hl/screenshots/shot-*.png), region (optional [x0,y0,x1,y1] fractions 0..1), scale (optional 0.1..1), expected_window (optional hwnd; refuse when the foreground window changed). " +
+      "Parameters: path (optional workspace-relative .jpg/.png; default .hl/screenshots/shot-*.jpg), region (optional [x0,y0,x1,y1] fractions 0..1), scale (optional 0.1..1), expected_window (optional hwnd; refuse when the foreground window changed). " +
       "Coordinates for other computer_* tools are virtual-screen pixels; add virtual_offset to a monitor-local pixel.",
     risk: "read",
     readonly: true,
@@ -738,7 +788,7 @@ export function createComputerTools(options: ComputerToolsOptions): Tool[] {
         path: {
           type: "string",
           description:
-            "Optional workspace-relative output path ending with .png/.jpg. Defaults to .hl/screenshots/shot-*.png.",
+            "Optional workspace-relative output path ending with .jpg/.png. Defaults to .hl/screenshots/shot-*.jpg (JPEG 90: faster encode and much smaller upload).",
         },
         region: {
           type: "array",
@@ -824,7 +874,7 @@ export function createComputerTools(options: ComputerToolsOptions): Tool[] {
         await mkdir(path.dirname(resolved.absolute), { recursive: true });
         target = { absolute: resolved.absolute, display: resolved.relative };
       } else {
-        const name = `shot-${Date.now()}-${randomBytes(3).toString("hex")}.png`;
+        const name = `shot-${Date.now()}-${randomBytes(3).toString("hex")}.jpg`;
         const saveToStateDir = (): Promise<{ absolute: string; display: string }> =>
           (async () => {
             const dir = path.join(backend.stateDir, "screenshots");
@@ -1372,6 +1422,267 @@ export function createComputerTools(options: ComputerToolsOptions): Tool[] {
       return ok(`鼠标已移动到 [${coordinate[0]}, ${coordinate[1]}]`, {
         meta: { moved_to: res.cursor ?? coordinate },
       });
+    },
+  });
+
+  /**
+   * 目标定位：优先查前台窗口的无障碍元素表（精确、免视觉模型），没有唯一匹配时
+   * 再让快模型看截图；快模型返回 0..1000 归一化坐标（比直接报像素更准），换算到点击坐标空间。
+   */
+  const locateWithFastModel = async (
+    target: string,
+    ctx: ToolContext,
+  ): Promise<{
+    target: string;
+    source: "uia" | "fast-vision";
+    coordinate: [number, number];
+    width?: number;
+    height?: number;
+    scale?: number;
+    imageCoordinate?: [number, number];
+    imageWidth?: number;
+    imageHeight?: number;
+    model?: string;
+    elementName?: string;
+    elapsedMs: number;
+  }> => {
+    const started = Date.now();
+    try {
+      const snap = await executeComputerAction(
+        backend,
+        { kind: "snapshot", maxDepth: 8, maxNodes: 400 },
+        { signal: ctx.signal },
+      );
+      const elements = Array.isArray(snap.elements)
+        ? (snap.elements as Array<Record<string, unknown>>)
+        : [];
+      const norm = (value: unknown): string =>
+        String(value ?? "").trim().toLowerCase().replace(/\s+/g, "");
+      const want = norm(target);
+      const withRect = elements.filter((element) => {
+        const rect = element.rect as
+          | { x?: unknown; y?: unknown; w?: unknown; h?: unknown }
+          | null
+          | undefined;
+        return (
+          rect &&
+          [rect.x, rect.y, rect.w, rect.h].every(
+            (value) => typeof value === "number" && Number.isFinite(value),
+          )
+        );
+      });
+      const exact = withRect.filter((element) => norm(element.name) === want);
+      const fuzzy = withRect.filter((element) => {
+        const name = norm(element.name);
+        return name.length > 0 && (name.includes(want) || want.includes(name));
+      });
+      const chosen =
+        exact.length === 1
+          ? exact[0]
+          : exact.length === 0 && fuzzy.length === 1
+            ? fuzzy[0]
+            : undefined;
+      if (chosen && chosen.rect) {
+        const rect = chosen.rect as { x: number; y: number; w: number; h: number };
+        return {
+          target,
+          source: "uia",
+          coordinate: [Math.round(rect.x + rect.w / 2), Math.round(rect.y + rect.h / 2)],
+          ...(typeof chosen.name === "string" ? { elementName: chosen.name } : {}),
+          elapsedMs: Date.now() - started,
+        };
+      }
+    } catch {
+      // 无障碍树不可用或超时时继续走快模型视觉定位
+    }
+    const fast = options.fastVision;
+    if (!fast) {
+      throw new ComputerError(
+        "COMPUTER_FAILED",
+        "未在控件树找到该目标，且快模型视觉定位不可用：请改用坐标 click 或 snapshot+press #N",
+      );
+    }
+    const cfg = resolveConfig();
+    const dir = path.join(backend.stateDir, "screenshots");
+    await mkdir(dir, { recursive: true });
+    const outPath = path.join(dir, `locate-${Date.now()}-${randomBytes(3).toString("hex")}.jpg`);
+    try {
+      const baseScale = Math.min(1, Math.max(0.1, Number(cfg.defaultScale) || 1));
+      let shot = await executeComputerAction(
+        backend,
+        { kind: "screenshot", outPath, scale: baseScale, maxEdge: MAX_VISION_SCREENSHOT_EDGE },
+        { signal: ctx.signal },
+      );
+      const width = Number(shot.width ?? 0);
+      const height = Number(shot.height ?? 0);
+      let scale = Number(shot.scale ?? baseScale);
+      if (!(width > 0 && height > 0) || !(scale > 0)) {
+        throw new ComputerError("COMPUTER_FAILED", "快模型定位截图尺寸无效");
+      }
+      // 兼容未实现 maxEdge 的后端：第一次拍出来超过视觉上限时按比例补拍一次
+      if (Math.max(width * scale, height * scale) > MAX_VISION_SCREENSHOT_EDGE) {
+        const cap = Math.max(
+          0.1,
+          Math.floor((MAX_VISION_SCREENSHOT_EDGE / Math.max(width, height)) * 1000) / 1000,
+        );
+        if (cap < scale - 0.001) {
+          shot = await executeComputerAction(
+            backend,
+            { kind: "screenshot", outPath, scale: cap, maxEdge: MAX_VISION_SCREENSHOT_EDGE },
+            { signal: ctx.signal },
+          );
+          scale = Number(shot.scale ?? cap);
+        }
+      }
+      const data = await readFile(outPath);
+      const imageWidth = Math.max(1, Math.round(width * scale));
+      const imageHeight = Math.max(1, Math.round(height * scale));
+      const dataUrl = `data:image/jpeg;base64,${data.toString("base64")}`;
+      let text = "";
+      for await (const event of fast.provider.complete({
+        model: fast.model,
+        messages: [
+          {
+            role: "system",
+            content:
+              '你是桌面 UI 目标定位器。坐标使用 0..1000 归一化值（左上角 0,0；右下角 1000,1000），只输出一个 JSON 对象 {"x":number,"y":number}。',
+          },
+          {
+            role: "user",
+            content: `图片分辨率为 ${imageWidth}x${imageHeight} 像素。请定位界面中与「${target}」对应的按钮、链接、输入框或可见文字的中心点，用 0..1000 的相对坐标表示（x 向右、y 向下）。只输出 JSON {"x":number,"y":number}，不要解释。`,
+            images: [{ url: dataUrl, detail: "high" }],
+          },
+        ],
+        tools: [],
+        temperature: 0,
+        maxTokens: 120,
+        reasoningEffort: "off",
+        ...(ctx.signal ? { signal: ctx.signal } : {}),
+      })) {
+        if (event.type === "text") text += event.delta;
+      }
+      const parsed = parseLocatedPoint(text);
+      if (!parsed) {
+        throw new ComputerError(
+          "COMPUTER_FAILED",
+          `快模型未返回有效坐标：${text.trim().slice(0, 160) || "(空响应)"}`,
+        );
+      }
+      const normX = Math.min(1000, Math.max(0, parsed.x));
+      const normY = Math.min(1000, Math.max(0, parsed.y));
+      const ix = Math.min(imageWidth - 1, Math.max(0, Math.round((normX / 1000) * imageWidth)));
+      const iy = Math.min(imageHeight - 1, Math.max(0, Math.round((normY / 1000) * imageHeight)));
+      return {
+        target,
+        source: "fast-vision",
+        coordinate: [Math.round(ix / scale), Math.round(iy / scale)],
+        imageCoordinate: [ix, iy],
+        imageWidth,
+        imageHeight,
+        width,
+        height,
+        scale,
+        model: fast.model,
+        elapsedMs: Date.now() - started,
+      };
+    } finally {
+      await rm(outPath, { force: true }).catch(() => undefined);
+    }
+  };
+
+  const hitLocationText = (hit: Awaited<ReturnType<typeof locateWithFastModel>>): string =>
+    hit.source === "uia"
+      ? `无障碍控件「${hit.elementName ?? hit.target}」[${hit.coordinate[0]}, ${hit.coordinate[1]}]（UIA，耗时 ${hit.elapsedMs}ms）`
+      : `图片像素 [${hit.imageCoordinate?.[0]}, ${hit.imageCoordinate?.[1]}]，scale=${hit.scale}，耗时 ${hit.elapsedMs}ms，模型 ${hit.model}`;
+
+  const hitMeta = (hit: Awaited<ReturnType<typeof locateWithFastModel>>): Record<string, unknown> => ({
+    target: hit.target,
+    source: hit.source,
+    coordinate: hit.coordinate,
+    ...(hit.elementName ? { element_name: hit.elementName } : {}),
+    ...(hit.imageCoordinate ? { image_coordinate: hit.imageCoordinate } : {}),
+    ...(hit.imageWidth !== undefined ? { image_width: hit.imageWidth } : {}),
+    ...(hit.imageHeight !== undefined ? { image_height: hit.imageHeight } : {}),
+    ...(hit.width !== undefined ? { width: hit.width } : {}),
+    ...(hit.height !== undefined ? { height: hit.height } : {}),
+    ...(hit.scale !== undefined ? { scale: hit.scale } : {}),
+    ...(hit.model ? { model: hit.model } : {}),
+    elapsed_ms: hit.elapsedMs,
+  });
+
+  const computerLocateText = define({
+    name: "computer_locate_text",
+    description:
+      "Locate a visible UI target by text/description and return its click coordinate without clicking. " +
+      "Prefers the foreground window's accessibility element table (exact, fast) and falls back to the fast vision model. " +
+      "Parameters: text (target label or description, e.g. '等号', '保存').",
+    risk: "read",
+    readonly: true,
+    inputSchema: {
+      type: "object",
+      properties: {
+        text: { type: "string", description: "Visible target text or control description." },
+      },
+      required: ["text"],
+      additionalProperties: false,
+    },
+    async run(input, ctx) {
+      await gate("computer_locate_text");
+      const target = requiredString(input, "text").trim();
+      if (!target || target.length > 200) {
+        throw new InputError("text must be 1..200 characters");
+      }
+      const hit = await locateWithFastModel(target, ctx);
+      return ok(
+        `定位「${target}」：点击坐标 [${hit.coordinate[0]}, ${hit.coordinate[1]}]（${hitLocationText(hit)}）`,
+        { meta: hitMeta(hit) },
+      );
+    },
+  });
+
+  const computerClickText = define({
+    name: "computer_click_text",
+    description:
+      "Locate a visible target by text/description and click it in one step (no pixel math). " +
+      "Prefers the foreground window's accessibility element table (exact, fast) and falls back to the fast vision model. " +
+      "Use when the target label/text is clear (line command: click_text 等号 / click_text 保存), or for small/uncertain buttons. " +
+      "Parameters: text (target label or description), action (click [default] | right_click | double_click).",
+    risk: "write",
+    inputSchema: {
+      type: "object",
+      properties: {
+        text: { type: "string", description: "Visible target text or control description." },
+        action: {
+          type: "string",
+          enum: ["click", "right_click", "double_click"],
+          description: "Default click.",
+        },
+      },
+      required: ["text"],
+      additionalProperties: false,
+    },
+    async run(input, ctx) {
+      await gate("computer_click_text");
+      const target = requiredString(input, "text").trim();
+      if (!target || target.length > 200) {
+        throw new InputError("text must be 1..200 characters");
+      }
+      const action = input.action === undefined ? "click" : String(input.action);
+      if (!["click", "right_click", "double_click"].includes(action)) {
+        throw new InputError("action must be click, right_click or double_click");
+      }
+      const hit = await locateWithFastModel(target, ctx);
+      await executeComputerAction(
+        backend,
+        { kind: "click", coordinate: hit.coordinate, action2: action },
+        { signal: ctx.signal },
+      );
+      const verb = action === "right_click" ? "右键点击" : action === "double_click" ? "双击" : "点击";
+      const how = hit.source === "uia" ? "无障碍控件定位并已" : "快模型定位并已";
+      return ok(
+        `${how}${verb}「${target}」：[${hit.coordinate[0]}, ${hit.coordinate[1]}]（${hitLocationText(hit)}）`,
+        { meta: { ...hitMeta(hit), action } },
+      );
     },
   });
 
@@ -2011,6 +2322,8 @@ export function createComputerTools(options: ComputerToolsOptions): Tool[] {
     computerScroll,
     computerDrag,
     computerMoveMouse,
+    computerLocateText,
+    computerClickText,
     computerInvoke,
     computerSetValue,
     computerFocus,

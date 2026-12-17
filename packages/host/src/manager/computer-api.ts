@@ -57,6 +57,7 @@ interface Ctx {
   models: ModelEntry[];
   model: string;
   fallbackModel: string;
+  fastModel: string;
   defaults: {
     maxSteps: number;
     maxToolCalls: number;
@@ -629,6 +630,7 @@ export const computerApi = {
       models: this.models,
       model: this.model,
       fallbackModel: this.fallbackModel,
+      fastModel: this.fastModel,
       defaultMaxSteps: this.defaults.maxSteps,
       defaultMaxToolCalls: this.defaults.maxToolCalls,
       defaultWorkspace: this.defaults.workspace,

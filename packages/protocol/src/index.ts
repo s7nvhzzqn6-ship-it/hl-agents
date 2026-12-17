@@ -1200,6 +1200,8 @@ export interface SettingsView {
   hostName: string;
   /** 备用模型名；空字符串表示不启用降级 */
   fallbackModel: string;
+  /** 快模型名（模型池条目）；空字符串表示复用当前模型并关闭思考，用于目标定位/检查点等快判断 */
+  fastModel: string;
   uiFontSize: UiFontSize;
   uiTheme: UiTheme;
   /** 电脑操作设置 */

@@ -102,7 +102,10 @@ try {
   }
   $ext = [System.IO.Path]::GetExtension($outPath).ToLowerInvariant()
   if ($ext -eq ".jpg" -or $ext -eq ".jpeg") {
-    $dst.Save($outPath, [System.Drawing.Imaging.ImageFormat]::Jpeg)
+    $codec = [System.Drawing.Imaging.ImageCodecInfo]::GetImageEncoders() | Where-Object { $_.MimeType -eq "image/jpeg" } | Select-Object -First 1
+    $ep = New-Object System.Drawing.Imaging.EncoderParameters(1)
+    $ep.Param[0] = New-Object System.Drawing.Imaging.EncoderParameter([System.Drawing.Imaging.Encoder]::Quality, [long]90)
+    $dst.Save($outPath, $codec, $ep)
   } else {
     $dst.Save($outPath, [System.Drawing.Imaging.ImageFormat]::Png)
   }
@@ -385,6 +388,16 @@ public class CUW {
   [DllImport("user32.dll")] public static extern bool MoveWindow(IntPtr h, int x, int y, int w, int t, bool repaint);
   [DllImport("user32.dll")] public static extern bool PostMessage(IntPtr h, uint msg, IntPtr w, IntPtr l);
   [DllImport("user32.dll")] public static extern bool IsWindow(IntPtr h);
+  [DllImport("user32.dll")] public static extern IntPtr GetDC(IntPtr h);
+  [DllImport("user32.dll")] public static extern int ReleaseDC(IntPtr h, IntPtr dc);
+  [DllImport("gdi32.dll")] public static extern IntPtr CreateCompatibleDC(IntPtr hdc);
+  [DllImport("gdi32.dll")] public static extern IntPtr CreateCompatibleBitmap(IntPtr hdc, int w, int h);
+  [DllImport("gdi32.dll")] public static extern IntPtr SelectObject(IntPtr hdc, IntPtr obj);
+  [DllImport("gdi32.dll")] public static extern bool DeleteObject(IntPtr obj);
+  [DllImport("gdi32.dll")] public static extern bool DeleteDC(IntPtr hdc);
+  [DllImport("gdi32.dll")] public static extern bool StretchBlt(IntPtr dst, int x, int y, int w, int h, IntPtr src, int sx, int sy, int sw, int sh, uint rop);
+  [DllImport("gdi32.dll")] public static extern int SetStretchBltMode(IntPtr hdc, int mode);
+  [DllImport("gdi32.dll")] public static extern bool SetBrushOrgEx(IntPtr hdc, int x, int y, IntPtr prev);
   public static INPUT K(ushort vk, ushort scan, uint flags) { INPUT i = new INPUT(); i.type = 1; i.U.ki.wVk = vk; i.U.ki.wScan = scan; i.U.ki.dwFlags = flags; i.U.ki.time = 0; i.U.ki.dwExtraInfo = new IntPtr(0x05C7D1FE); return i; }
   public static INPUT M(uint mouseData, uint flags) { INPUT i = new INPUT(); i.type = 0; i.U.mi.dx = 0; i.U.mi.dy = 0; i.U.mi.mouseData = mouseData; i.U.mi.dwFlags = flags; i.U.mi.time = 0; i.U.mi.dwExtraInfo = new IntPtr(0x05C7D1FE); return i; }
   public static void Send(INPUT[] a) { SendInput((uint)a.Length, a, Marshal.SizeOf(typeof(INPUT))); }
@@ -393,6 +406,26 @@ public class CUW {
   public static void KeyUp(ushort vk) { INPUT[] a = new INPUT[1]; a[0] = K(vk, 0, 0x0002); Send(a); }
   public static void CharDown(char c) { INPUT[] a = new INPUT[1]; a[0] = K(0, (ushort)c, 0x0004); Send(a); }
   public static void CharUp(char c) { INPUT[] a = new INPUT[1]; a[0] = K(0, (ushort)c, 0x0004 | 0x0002); Send(a); }
+  public static IntPtr CaptureScaled(int sx, int sy, int sw, int sh, int dw, int dh) {
+    IntPtr screen = GetDC(IntPtr.Zero);
+    if (screen == IntPtr.Zero) return IntPtr.Zero;
+    IntPtr mem = CreateCompatibleDC(screen);
+    IntPtr hbmp = CreateCompatibleBitmap(screen, dw, dh);
+    if (mem == IntPtr.Zero || hbmp == IntPtr.Zero) {
+      if (mem != IntPtr.Zero) DeleteDC(mem);
+      ReleaseDC(IntPtr.Zero, screen);
+      return IntPtr.Zero;
+    }
+    IntPtr old = SelectObject(mem, hbmp);
+    SetStretchBltMode(mem, 4);
+    SetBrushOrgEx(mem, 0, 0, IntPtr.Zero);
+    bool ok = StretchBlt(mem, 0, 0, dw, dh, screen, sx, sy, sw, sh, 0x00CC0020 | 0x40000000);
+    SelectObject(mem, old);
+    DeleteDC(mem);
+    ReleaseDC(IntPtr.Zero, screen);
+    if (!ok) { DeleteObject(hbmp); return IntPtr.Zero; }
+    return hbmp;
+  }
 }
 '@ -ErrorAction Stop
   try { [void][CUW]::SetProcessDPIAware() } catch { }
@@ -608,6 +641,20 @@ function Find-ElementByLocator([string]$locator) {
   return $null
 }
 
+function Save-ImageFile($img, [string]$outPath) {
+  $ext = [System.IO.Path]::GetExtension($outPath).ToLowerInvariant()
+  if ($ext -eq '.jpg' -or $ext -eq '.jpeg') {
+    if ($null -eq $script:JpegCodec) {
+      $script:JpegCodec = [System.Drawing.Imaging.ImageCodecInfo]::GetImageEncoders() | Where-Object { $_.MimeType -eq 'image/jpeg' } | Select-Object -First 1
+      $script:JpegParams = New-Object System.Drawing.Imaging.EncoderParameters(1)
+      $script:JpegParams.Param[0] = New-Object System.Drawing.Imaging.EncoderParameter([System.Drawing.Imaging.Encoder]::Quality, [long]90)
+    }
+    $img.Save($outPath, $script:JpegCodec, $script:JpegParams)
+  } else {
+    $img.Save($outPath, [System.Drawing.Imaging.ImageFormat]::Png)
+  }
+}
+
 function Invoke-Screenshot($cfg) {
   $outPath = [string]$cfg.outPath
   if ([string]::IsNullOrWhiteSpace($outPath)) { Fail('outPath is required') }
@@ -620,62 +667,89 @@ function Invoke-Screenshot($cfg) {
   $vb = [System.Windows.Forms.SystemInformation]::VirtualScreen
   $vx = [int]$vb.X; $vy = [int]$vb.Y
   $vw = [int]$vb.Width; $vh = [int]$vb.Height
+  $hasRegion = ($null -ne $cfg.region -and @($cfg.region).Count -eq 4)
 
   $dst = $null
   try {
-    $dst = New-Object System.Drawing.Bitmap($vw, $vh)
-    $g = [System.Drawing.Graphics]::FromImage($dst)
-    try { $g.CopyFromScreen($vx, $vy, 0, 0, (New-Object System.Drawing.Size($vw, $vh))) }
-    finally { $g.Dispose() }
-
-    if ($null -ne $cfg.region -and @($cfg.region).Count -eq 4) {
-      $rx0 = [double]$cfg.region[0]; $ry0 = [double]$cfg.region[1]
-      $rx1 = [double]$cfg.region[2]; $ry1 = [double]$cfg.region[3]
-      $px0 = [int][Math]::Floor($rx0 * $vw); $py0 = [int][Math]::Floor($ry0 * $vh)
-      $px1 = [int][Math]::Ceiling($rx1 * $vw); $py1 = [int][Math]::Ceiling($ry1 * $vh)
-      if ($px1 -gt $px0 -and $py1 -gt $py0 -and $px0 -ge 0 -and $py0 -ge 0) {
-        $pw = $px1 - $px0; $ph = $py1 - $py0
-        $crop = New-Object System.Drawing.Bitmap($pw, $ph)
-        $cg = [System.Drawing.Graphics]::FromImage($crop)
-        try {
-          $cg.DrawImage($dst, (New-Object System.Drawing.Rectangle(0, 0, $pw, $ph)), (New-Object System.Drawing.Rectangle($px0, $py0, $pw, $ph)), [System.Drawing.GraphicsUnit]::Pixel)
-        } finally { $cg.Dispose() }
-        $dst.Dispose()
-        $dst = $crop
-        $vw = $pw; $vh = $ph
-        $vx += $px0; $vy += $py0
+    # 单屏全屏缩放快路径：一次 StretchBlt 直接抓成目标尺寸，省去全尺寸位图和二次缩放
+    if (-not $hasRegion -and $vx -eq 0 -and $vy -eq 0) {
+      $fastScale = $scale
+      if ($null -ne $cfg.maxEdge) {
+        $me = [double]$cfg.maxEdge
+        if ($me -gt 0) {
+          $maxDim0 = [Math]::Max($vw, $vh)
+          if ($maxDim0 -gt 0 -and ($maxDim0 * $fastScale) -gt $me) {
+            $cap0 = [Math]::Floor(($me / $maxDim0) * 1000) / 1000
+            if ($cap0 -lt 0.1) { $cap0 = 0.1 }
+            if ($cap0 -lt $fastScale) { $fastScale = $cap0 }
+          }
+        }
       }
-    }
-
-    if ($null -ne $cfg.maxEdge) {
-      $me = [double]$cfg.maxEdge
-      if ($me -gt 0) {
-        $maxDim = [Math]::Max($vw, $vh)
-        if ($maxDim -gt 0 -and ($maxDim * $scale) -gt $me) {
-          $cap = [Math]::Floor(($me / $maxDim) * 1000) / 1000
-          if ($cap -lt 0.1) { $cap = 0.1 }
-          if ($cap -lt $scale) { $scale = $cap }
+      if ($fastScale -lt 1.0) {
+        $tw = [int][Math]::Round($vw * $fastScale); $th = [int][Math]::Round($vh * $fastScale)
+        if ($tw -gt 0 -and $th -gt 0 -and ($tw -ne $vw -or $th -ne $vh)) {
+          $hb = [CUW]::CaptureScaled(0, 0, $vw, $vh, $tw, $th)
+          if ($hb -ne [IntPtr]::Zero) {
+            try { $dst = [System.Drawing.Image]::FromHbitmap($hb) } finally { [void][CUW]::DeleteObject($hb) }
+            $scale = $fastScale
+          }
         }
       }
     }
 
-    if ($scale -lt 1.0) {
-      $sw = [int][Math]::Round($vw * $scale); $sh = [int][Math]::Round($vh * $scale)
-      if ($sw -gt 0 -and $sh -gt 0 -and ($sw -ne $vw -or $sh -ne $vh)) {
-        $scaled = New-Object System.Drawing.Bitmap($sw, $sh)
-        $sg = [System.Drawing.Graphics]::FromImage($scaled)
-        try {
-          $sg.InterpolationMode = [System.Drawing.Drawing2D.InterpolationMode]::HighQualityBicubic
-          $sg.DrawImage($dst, 0, 0, $sw, $sh)
-        } finally { $sg.Dispose() }
-        $dst.Dispose()
-        $dst = $scaled
+    if ($null -eq $dst) {
+      $dst = New-Object System.Drawing.Bitmap($vw, $vh)
+      $g = [System.Drawing.Graphics]::FromImage($dst)
+      try { $g.CopyFromScreen($vx, $vy, 0, 0, (New-Object System.Drawing.Size($vw, $vh))) }
+      finally { $g.Dispose() }
+
+      if ($hasRegion) {
+        $rx0 = [double]$cfg.region[0]; $ry0 = [double]$cfg.region[1]
+        $rx1 = [double]$cfg.region[2]; $ry1 = [double]$cfg.region[3]
+        $px0 = [int][Math]::Floor($rx0 * $vw); $py0 = [int][Math]::Floor($ry0 * $vh)
+        $px1 = [int][Math]::Ceiling($rx1 * $vw); $py1 = [int][Math]::Ceiling($ry1 * $vh)
+        if ($px1 -gt $px0 -and $py1 -gt $py0 -and $px0 -ge 0 -and $py0 -ge 0) {
+          $pw = $px1 - $px0; $ph = $py1 - $py0
+          $crop = New-Object System.Drawing.Bitmap($pw, $ph)
+          $cg = [System.Drawing.Graphics]::FromImage($crop)
+          try {
+            $cg.DrawImage($dst, (New-Object System.Drawing.Rectangle(0, 0, $pw, $ph)), (New-Object System.Drawing.Rectangle($px0, $py0, $pw, $ph)), [System.Drawing.GraphicsUnit]::Pixel)
+          } finally { $cg.Dispose() }
+          $dst.Dispose()
+          $dst = $crop
+          $vw = $pw; $vh = $ph
+          $vx += $px0; $vy += $py0
+        }
+      }
+
+      if ($null -ne $cfg.maxEdge) {
+        $me = [double]$cfg.maxEdge
+        if ($me -gt 0) {
+          $maxDim = [Math]::Max($vw, $vh)
+          if ($maxDim -gt 0 -and ($maxDim * $scale) -gt $me) {
+            $cap = [Math]::Floor(($me / $maxDim) * 1000) / 1000
+            if ($cap -lt 0.1) { $cap = 0.1 }
+            if ($cap -lt $scale) { $scale = $cap }
+          }
+        }
+      }
+
+      if ($scale -lt 1.0) {
+        $sw = [int][Math]::Round($vw * $scale); $sh = [int][Math]::Round($vh * $scale)
+        if ($sw -gt 0 -and $sh -gt 0 -and ($sw -ne $vw -or $sh -ne $vh)) {
+          $scaled = New-Object System.Drawing.Bitmap($sw, $sh)
+          $sg = [System.Drawing.Graphics]::FromImage($scaled)
+          try {
+            $sg.InterpolationMode = [System.Drawing.Drawing2D.InterpolationMode]::HighQualityBicubic
+            $sg.DrawImage($dst, 0, 0, $sw, $sh)
+          } finally { $sg.Dispose() }
+          $dst.Dispose()
+          $dst = $scaled
+        }
       }
     }
 
-    $ext = [System.IO.Path]::GetExtension($outPath).ToLowerInvariant()
-    if ($ext -eq '.jpg' -or $ext -eq '.jpeg') { $dst.Save($outPath, [System.Drawing.Imaging.ImageFormat]::Jpeg) }
-    else { $dst.Save($outPath, [System.Drawing.Imaging.ImageFormat]::Png) }
+    Save-ImageFile $dst $outPath
   } catch {
     Fail("screenshot failed: $($_.Exception.Message)")
   } finally {

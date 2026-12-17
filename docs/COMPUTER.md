@@ -32,7 +32,7 @@ Bot 设置 → 基本的「自动弹出远程桌面」（`autoOpenRemoteDesktop`
 
 ## 使用闭环
 
-1. `computer_screenshot`：截取整个虚拟桌面（Windows 多屏；远端 Linux 为当前桌面），保存 PNG（本机 Windows 默认存到工作区 `.hl/screenshots/`，目录内自动写入 `.gitignore`，只保留最近 30 张；远端 SSH 工作区改写本机状态目录 `%TEMP%\hl-computer\remote\<连接id>\screenshots`），**同时把图片作为多模态输入随工具结果发给模型**（超过 7MB 时不内联，提示用 `scale` 缩小）。返回 `virtual_offset` 与前台窗口。远端工作区不支持 `path` 参数，截图只落在本机状态目录。
+1. `computer_screenshot`：截取整个虚拟桌面（Windows 多屏；远端 Linux 为当前桌面），保存 JPEG（默认 `.jpg`，JPEG 质量 90；`path` 也可指定 `.png`。本机 Windows 默认存到工作区 `.hl/screenshots/`，目录内自动写入 `.gitignore`，只保留最近 30 张；远端 SSH 工作区改写本机状态目录 `%TEMP%\hl-computer\remote\<连接id>\screenshots`），**同时把图片作为多模态输入随工具结果发给模型**（超过 7MB 时不内联，提示用 `scale` 缩小）。返回 `virtual_offset` 与前台窗口。远端工作区不支持 `path` 参数，截图只落在本机状态目录。
 2. 需要精确操作控件时用 `computer_snapshot`：Windows 读 UI Automation 控件树，远端 Linux 读 AT-SPI 控件树，每个元素带可重放 id；按名称找按钮 / 输入框优先它，而不是猜像素。
 3. `computer_invoke` / `computer_set_value` / `computer_focus` 按控件 id 操作，不移动鼠标；坐标方式则用 `computer_click` / `computer_type` / `computer_keypress` / `computer_scroll` / `computer_drag` / `computer_move_mouse`。
 4. 操作后重新截图或快照验证；`computer_wait` 支持等待窗口、元素 id、标题子串出现，优先条件等待而非固定 sleep。
@@ -252,7 +252,7 @@ Bot 设置 → 基本的「自动弹出远程桌面」（`autoOpenRemoteDesktop`
 - 仍无法消除：DeepSeek Flash 没有连续视频 token 流，且每次回复都有 TTFT；动态视觉反应仍达不到官方 Skydive 的实时水平。
 ## 端到端优化补充（2026-12-16）
 
-- `computer_batch`：一次 tool_call 提交最多 8 条行命令，逐条走同一门禁与危险检测，只回最后一帧图片，避免每步一次模型往返。行命令模式下除它以外的 `computer_*` 工具不进入模型 schema，提示词要求优先用它批量提交。
+- `computer_batch`：一次 tool_call 提交最多 12 条行命令，逐条走同一门禁与危险检测，只回最后一帧图片，避免每步一次模型往返。行命令模式下除它以外的 `computer_*` 工具不进入模型 schema，提示词要求优先用它批量提交。
 - 截图并行：无 `expected_window` 时前台窗口查询与抓屏并行发起；有围栏时仍先确认再抓屏，并复用已查到的前台结果，省掉一次远端往返。
 - Linux 接管监听用 inotify 监听 `/dev/input` 目录，新 uinput 设备一创建就注册（轮询降为 1 秒兜底），实测非 Agent 设备事件 `tagged:false`、Agent uinput 事件 `tagged:true`，与仲裁器语义一致。
 - XI2 实测结论：Wayland 下 XTEST 事件出现在 Xwayland 的虚拟 XTEST 设备上，而物理键鼠与 Agent 的 uinput 注入都显示为 `xwayland-pointer`，XI2 无法区分后者，接入会把 Agent 自己注入误判为用户。因此真实用户接管仍以 evdev 原始事件为唯一来源；XTEST 看不到不是缺陷——它不是真实用户输入。
@@ -266,3 +266,11 @@ Bot 设置 → 基本的「自动弹出远程桌面」（`autoOpenRemoteDesktop`
 - Python helper 新增 `batch` 子命令：`{"ok":true,"batch":true,"results":[...]}`，一次 exec 顺序执行多条动作。远端 SSH 后端实现 `executeBatch`，`computer_batch` 检测到后一次下发全部动作，图片用内联 base64 直接构造视觉输入。
 - 同任务（截图→ctrl+alt+t→截图→alt+f4→截图→done）端到端实测：批量前 7.4s，批量后 **2.83s**（模型 2 次调用 751ms+388ms，`computer_batch` 单次连接 1.69s）。
 - 关于“为什么不直接截视频流帧”：helper 早已复用 screencast 最新帧，之前的 ~0.5s 不是抓屏而是 SFTP 回传；现已消除。连续视频 token 流进模型仍需支持 Realtime 的供应商，DeepSeek Flash 做不到。
+
+## 速度优化补充（2026-12-17）
+
+- Windows 常驻 PowerShell worker（`worker.ps1`）：程序集与 Win32 桥接只初始化一次，键鼠、截图、窗口、UIA `snapshot` / 控件 `invoke/set_value/focus` / 条件 `wait` 全部走同一进程；空闲 5 分钟自动退出，硬停止/超时/取消可打断。输入到观测之间保留 150ms 让界面刷新。
+- 截图快路径：单屏缩放用一次 `StretchBlt` 直接生成目标尺寸（不再先抓全尺寸再缩），默认输出 JPEG 90（1280×800 约 40–200ms、~0.2MB），大幅减少编码与上传量；`maxEdge=1280` 在抓屏前生效，不再二次重拍。
+- 快慢模型分离：全局设置新增 `fastModel`（模型池条目，空则复用当前模型并关闭思考/`reasoningEffort: off`；本机未装本地模型时可复用网关 deepseek-flash，或接入 Ollama/Claude Haiku 等）。用于会话检查点写入，以及 `computer_locate_text` / `computer_click_text`（行命令 `locate 文本` / `click_text 文本`）。
+- `click_text` / `locate_text` 先查前台窗口 UIA 元素表（名称唯一匹配时直接取 rect 中心，精确且约 0.4s）；无匹配再用快模型看截图，快模型返回 0..1000 归一化坐标（比直接报像素坐标误差小很多），换算回点击坐标空间。
+- 用户可直接在对话输入单行或多行（2..12 行，可带结尾 `done`）合法电脑行命令，本地合并为 `computer_batch` 立即执行，不调用模型。

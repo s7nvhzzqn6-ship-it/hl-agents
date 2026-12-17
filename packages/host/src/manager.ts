@@ -547,6 +547,8 @@ export class BotManager {
   private model: string;
   /** 主模型失败时使用的备用模型名；空表示不降级 */
   private fallbackModel: string;
+  /** 快模型名（模型池条目）；空表示复用当前模型并关闭思考 */
+  private fastModel: string;
   /** 通用默认值（新 Bot 继承） */
   private defaults: {
     maxSteps: number;
@@ -685,6 +687,7 @@ export class BotManager {
     ];
     this.model = options.config.model;
     this.fallbackModel = process.env.HL_FALLBACK_MODEL ?? "";
+    this.fastModel = process.env.HL_FAST_MODEL ?? "";
     this.defaults = {
       maxSteps: options.config.maxSteps,
       maxToolCalls: options.config.maxToolCalls,
@@ -814,6 +817,7 @@ export class BotManager {
     this.models = saved.models;
     this.model = saved.model;
     this.fallbackModel = saved.fallbackModel;
+    this.fastModel = saved.fastModel ?? "";
     await this.refreshFallbackKeys();
     this.remote.load(saved.remoteConnections);
     this.computerSettings = { ...saved.computer };
@@ -1084,6 +1088,28 @@ export class BotManager {
     if (!this.fallbackModel || this.fallbackModel === primaryName) return undefined;
     const entry = this.models.find((model) => model.name === this.fallbackModel);
     if (!entry) return undefined;
+    return { provider: this.providerFor(entry), model: entry.model };
+  }
+
+  /** 快模型解析：显式配置了快模型条目就用它，否则复用主模型（调用时关闭思考） */
+  private fastFor(primaryName?: string): { provider: Provider; model: string } {
+    const entry =
+      (this.fastModel ? this.models.find((model) => model.name === this.fastModel) : undefined) ??
+      this.modelEntry(primaryName ?? this.model);
+    return { provider: this.providerFor(entry), model: entry.model };
+  }
+
+  /** 视觉快模型：显式快模型必须支持图片输入，否则回退到主模型（避免定位工具丢图） */
+  private fastVisionFor(primaryName?: string): { provider: Provider; model: string } {
+    const primaryEntry = this.modelEntry(primaryName ?? this.model);
+    const fastEntry = this.fastModel
+      ? this.models.find((model) => model.name === this.fastModel)
+      : undefined;
+    const fastSupportsImages =
+      fastEntry &&
+      (fastEntry.supportsImages ??
+        providerSupportsImages(fastEntry.provider, fastEntry.model));
+    const entry = fastEntry && fastSupportsImages ? fastEntry : primaryEntry;
     return { provider: this.providerFor(entry), model: entry.model };
   }
 
@@ -3340,14 +3366,15 @@ export class BotManager {
       return;
     }
 
-    const entry = this.modelEntry(state.profile.model);
+    const fast = this.fastFor(state.profile.model);
     try {
       const next = await updateSessionState(
-        this.providerFor(entry),
-        entry.model,
+        fast.provider,
+        fast.model,
         state.sessionState,
         fresh,
         AbortSignal.timeout(60_000),
+        "off",
       );
       state.sessionState = next;
       this.refreshRuntimeContext(state);

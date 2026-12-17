@@ -1636,6 +1636,7 @@ async function routeApi(
             models: body.models,
             model: body.model,
             fallbackModel: body.fallbackModel,
+            fastModel: body.fastModel,
             defaultMaxSteps: body.defaultMaxSteps,
             defaultMaxToolCalls: body.defaultMaxToolCalls,
             defaultWorkspace: body.defaultWorkspace,

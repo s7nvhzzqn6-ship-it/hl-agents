@@ -70,6 +70,8 @@ export interface GlobalSettings {
   remoteConnections?: RemoteConnection[];
   hostName: string;
   fallbackModel: string;
+  /** 快模型名（模型池条目）；空表示复用当前模型并关闭思考 */
+  fastModel: string;
   uiFontSize: UiFontSize;
   uiTheme: UiTheme;
   /** 电脑操作（全局设置 → 电脑操作）；缺省禁用，不向模型注册 computer_* 工具 */
@@ -545,6 +547,7 @@ export class SettingsStore {
       defaultWorkspaceEnv: "windows",
       hostName: "hl",
       fallbackModel: "",
+      fastModel: "",
       uiFontSize: "md",
       uiTheme: "dark",
       computer: { ...DEFAULT_COMPUTER_SETTINGS },
@@ -583,6 +586,8 @@ export class SettingsStore {
         hostName: normalizeName(raw.hostName, "hl"),
         fallbackModel:
           typeof raw.fallbackModel === "string" ? raw.fallbackModel.trim().slice(0, 80) : "",
+        fastModel:
+          typeof raw.fastModel === "string" ? raw.fastModel.trim().slice(0, 80) : "",
         uiFontSize: normalizeFontSize(raw.uiFontSize),
         uiTheme: normalizeTheme(raw.uiTheme),
         computer: normalizeComputerSettings(raw.computer, base.computer),

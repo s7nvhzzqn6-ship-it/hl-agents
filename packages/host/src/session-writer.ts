@@ -1,4 +1,4 @@
-import type { Message, Provider } from "@hl/ai";
+import type { Message, Provider, ReasoningEffort } from "@hl/ai";
 import { normalizeSessionState, type SessionState } from "./session-state.ts";
 import { formatForSummary } from "./compact.ts";
 import { parseJsonObject } from "./json.ts";
@@ -16,6 +16,7 @@ export async function updateSessionState(
   previous: SessionState | null,
   messages: readonly Message[],
   signal?: AbortSignal,
+  reasoningEffort?: ReasoningEffort,
 ): Promise<SessionState> {
   const transcript = formatForSummary(messages);
   if (!transcript.trim()) {
@@ -53,6 +54,7 @@ export async function updateSessionState(
     ],
     tools: [],
     maxTokens: 2_400,
+    ...(reasoningEffort ? { reasoningEffort } : {}),
     signal,
   })) {
     if (event.type === "text") text += event.delta;

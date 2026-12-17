@@ -4,6 +4,7 @@ import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import type { ToolContext, ToolResult } from "@hl/agent-core";
+import type { Provider } from "@hl/ai";
 import {
   ComputerError,
   assessDanger,
@@ -30,6 +31,14 @@ const PNG_1X1 = Buffer.from(
   "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==",
   "base64",
 );
+/** 1x1 JPEG（仅用于断言默认截图走 JPEG 字节与 mime） */
+const JPEG_1X1 = Buffer.from(
+  "/9j/4AAQSkZJRgABAQAAAQABAAD/2wBDAAgGBgcGBQgHBwcJCQgKDBQNDAsLDBkSEw8UHRofHh0aHBwgJC4nICIsIxwcKDcpLDAxNDQ0Hyc5PTgyPC4zNDL/wAALCAABAAEBAREA/8QAFAABAAAAAAAAAAAAAAAAAAAACf/EABQQAQAAAAAAAAAAAAAAAAAAAAD/2gAIAQEAAD8AVN//2Q==",
+  "base64",
+);
+function shotBytesFor(outPath: string): Buffer {
+  return /\.jpe?g$/i.test(outPath) ? JPEG_1X1 : PNG_1X1;
+}
 
 function context(workspace: string, signal = new AbortController().signal): ToolContext {
   return {
@@ -73,7 +82,7 @@ function fakeBackend(options: FakeOptions = {}) {
       const outPath = String(payload.outPath ?? "");
       if (outPath) {
         await mkdir(path.dirname(outPath), { recursive: true });
-        await writeFile(outPath, PNG_1X1);
+        await writeFile(outPath, shotBytesFor(outPath));
       }
       return {
         ok: true,
@@ -206,6 +215,7 @@ function buildTools(
     setMode: options.setMode,
     backend: fake.backend,
     fetchJson: options.fetchJson,
+    ...(options.fastVision ? { fastVision: options.fastVision } : {}),
   });
   const byName = Object.fromEntries(tools.map((tool) => [tool.name, tool])) as Record<
     string,
@@ -343,12 +353,13 @@ test("computer_stop hard 急停与非 hard 收尾", async () => {
 test("computer: toolMode lite 只注册常用工具，摘要与工具单一事实来源", () => {
   const all = buildTools({ toolMode: "all" }).tools.map((tool) => tool.name);
   const lite = buildTools({ toolMode: "lite" }).tools.map((tool) => tool.name);
-  assert.equal(all.length, 24);
+  assert.equal(all.length, 26);
   assert.ok(lite.length > 0 && lite.length < all.length);
   for (const name of lite) assert.ok(all.includes(name));
   assert.ok(lite.includes("computer_screenshot"));
   assert.ok(lite.includes("computer_stop"));
-  assert.equal(computerToolSummaries("all").length, 24);
+  assert.ok(lite.includes("computer_click_text"));
+  assert.equal(computerToolSummaries("all").length, 26);
   assert.equal(computerToolSummaries("lite").length, lite.length);
 });
 
@@ -453,14 +464,14 @@ test("computer_screenshot：保存到工作区、内联图片、坐标参数与 
     );
     assert.equal(shot.ok, true);
     const meta = shot.meta as { path: string; width: number; height: number; scale: number };
-    assert.match(meta.path, /^\.hl\/screenshots\/shot-.*\.png$/);
+    assert.match(meta.path, /^\.hl\/screenshots\/shot-.*\.jpg$/);
     assert.equal(meta.width, 100);
     assert.equal(meta.height, 50);
     assert.equal(meta.scale, 0.5);
     const file = await readFile(path.join(workspace, meta.path));
-    assert.deepEqual(file, PNG_1X1);
+    assert.deepEqual(file, JPEG_1X1);
     assert.equal(shot.images?.length, 1);
-    assert.match(shot.images?.[0]?.url ?? "", /^data:image\/png;base64,/);
+    assert.match(shot.images?.[0]?.url ?? "", /^data:image\/jpeg;base64,/);
     const capture = fake.calls.find((call) => call.script === "capture.ps1");
     assert.deepEqual(capture?.payload.region, [0, 0, 1, 1]);
     assert.equal(capture?.payload.scale, 0.5);
@@ -748,8 +759,97 @@ test("computer: 行式动作解析覆盖点击、输入、组合键与滚动", (
     input: { window: 12345, rect: { x: 10, y: 20, w: 800, h: 600 } },
   });
   assert.equal(parseComputerActionLine("close_window abc"), null);
+  assert.deepEqual(parseComputerActionLine("click_text 等号"), {
+    name: "computer_click_text",
+    input: { text: "等号" },
+  });
+  assert.deepEqual(parseComputerActionLine('locate "保存 按钮"'), {
+    name: "computer_locate_text",
+    input: { text: "保存 按钮" },
+  });
+  assert.equal(parseComputerActionLine("click_text"), null);
   assert.equal(parseComputerActionLine("done"), null);
   assert.equal(parseComputerActionLine("unknown x"), null);
+});
+
+test("快模型视觉定位：locate 换算坐标、click_text 定位后点击", async () => {
+  await withWorkspace(async (workspace) => {
+    const fake = fakeBackend();
+    const requests: Array<Record<string, unknown>> = [];
+    const provider = {
+      id: "fake-fast-vision",
+      async *complete(request: Record<string, unknown>) {
+        requests.push(request);
+        yield { type: "text" as const, delta: '```json\n{"x":200,"y":160}\n```' };
+        yield { type: "done" as const, stopReason: "end" as const };
+      },
+    } as unknown as Provider;
+    const { byName } = buildTools(
+      { defaultScale: 0.5 },
+      { fake, fastVision: { provider, model: "fast-vision" } },
+    );
+
+    const located = await runTool(
+      byName.computer_locate_text!,
+      { text: "等号" },
+      workspace,
+    );
+    assert.equal(located.ok, true);
+    // fake 截图 100x50 scale=0.5 -> 图片 50x25；归一化 [200,160] -> 图片像素 [10,4] -> 点击空间 [20,8]
+    const meta = located.meta as {
+      coordinate: number[];
+      image_coordinate: number[];
+      scale: number;
+      model: string;
+      source: string;
+    };
+    assert.deepEqual(meta.coordinate, [20, 8]);
+    assert.deepEqual(meta.image_coordinate, [10, 4]);
+    assert.equal(meta.scale, 0.5);
+    assert.equal(meta.model, "fast-vision");
+    assert.equal(meta.source, "fast-vision");
+    assert.match(String(located.content), /点击坐标 \[20, 8\]/);
+
+    const request = requests[0] as {
+      reasoningEffort?: string;
+      tools?: unknown[];
+      messages?: Array<{ content?: string; images?: Array<{ url?: string }> }>;
+    };
+    assert.equal(request.reasoningEffort, "off");
+    assert.deepEqual(request.tools, []);
+    assert.match(String(request.messages?.[1]?.content), /等号/);
+    assert.match(String(request.messages?.[1]?.images?.[0]?.url), /^data:image\/jpeg;base64,/);
+
+    const clicked = await runTool(byName.computer_click_text!, { text: "保存" }, workspace);
+    assert.equal(clicked.ok, true);
+    const clickCall = fake.calls.filter((call) => call.script === "input.ps1").at(-1);
+    assert.deepEqual(clickCall?.payload, {
+      action: "click",
+      coordinate: [20, 8],
+      action2: "click",
+    });
+    assert.match(String(clicked.content), /快模型定位并已点击「保存」/);
+
+    // 控件树有唯一同名元素时优先走无障碍定位，不再调用快模型
+    const requestsBefore = requests.length;
+    const viaUia = await runTool(byName.computer_locate_text!, { text: "OK" }, workspace);
+    assert.equal(viaUia.ok, true);
+    const uiaMeta = viaUia.meta as { source: string; coordinate: number[]; element_name: string };
+    assert.equal(uiaMeta.source, "uia");
+    assert.equal(uiaMeta.element_name, "OK");
+    // fake snapshot 的元素 rect={x:1,y:2,w:3,h:4} → 中心 [3, 4]
+    assert.deepEqual(uiaMeta.coordinate, [3, 4]);
+    assert.equal(requests.length, requestsBefore);
+    const viaUiaClick = await runTool(byName.computer_click_text!, { text: "OK" }, workspace);
+    assert.equal(viaUiaClick.ok, true);
+    assert.match(String(viaUiaClick.content), /无障碍控件定位并已点击「OK」/);
+    const uiaClickCall = fake.calls.filter((call) => call.script === "input.ps1").at(-1);
+    assert.deepEqual(uiaClickCall?.payload, {
+      action: "click",
+      coordinate: [3, 4],
+      action2: "click",
+    });
+  });
 });
 
 test("本地即时命令支持多行批量短路（不调用模型）", () => {
@@ -858,7 +958,7 @@ test("computer: 默认截图限制最大边长，批量回退带缩放换算与�
         const outPath = String(payload.outPath ?? "");
         if (outPath) {
           await mkdir(path.dirname(outPath), { recursive: true });
-          await writeFile(outPath, PNG_1X1);
+          await writeFile(outPath, shotBytesFor(outPath));
         }
         return {
           ok: true,
@@ -908,7 +1008,7 @@ test("computer_screenshot 支持 maxEdge 的后端只抓屏一次", async () => 
         seenMaxEdge = payload.maxEdge;
         const outPath = String(payload.outPath ?? "");
         await mkdir(path.dirname(outPath), { recursive: true });
-        await writeFile(outPath, PNG_1X1);
+        await writeFile(outPath, shotBytesFor(outPath));
         const width = 2560;
         const height = 1600;
         let scale = Number(payload.scale ?? 1);

@@ -193,8 +193,9 @@ test("host computer api: 启用后 Bot 可选工具出现 computer_*，/computer
     const computerTools = after.data.availableTools.filter((tool) =>
       tool.name.startsWith("computer_"),
     );
-    assert.equal(computerTools.length, 24);
+    assert.equal(computerTools.length, 26);
     assert.ok(computerTools.some((tool) => tool.name === "computer_screenshot"));
+    assert.ok(computerTools.some((tool) => tool.name === "computer_click_text"));
 
     const command = () =>
       json<ComputerCommandResult>(server.url + "/api/computer/command", headers, {

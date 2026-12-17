@@ -127,6 +127,10 @@ export interface RuntimeCtx {
   config: AppConfig;
   maxContextChars: number;
   fallbackModel: string;
+  /** 快模型条目的名字；空表示复用当前模型并关闭思考 */
+  fastModel: string;
+  /** 快模型 provider/model；视觉定位要求快模型支持图片，否则回退主模型 */
+  fastVisionFor(primaryName?: string): { provider: Provider; model: string };
   codeAgentRevision: number;
   metaHarness: ReturnType<typeof createHarness>;
   states: Map<string, ConversationState>;
@@ -245,6 +249,7 @@ export function runtimeFingerprint(ctx: RuntimeCtx, options: RuntimeOptions): st
         supportsImages: entry.supportsImages,
       },
       fallbackModel: ctx.fallbackModel,
+      fastModel: ctx.fastModel,
       // 电脑操作的开关与分档决定工具注册与提示词走向，变更时需要重建运行时
       computer: ctx.computerSettings,
       // 这些内容不在 RuntimeOptions 里，但会进入 system prompt；纳入指纹避免设置变更时漏重建。
@@ -538,6 +543,10 @@ export function createRuntime(ctx: RuntimeCtx, options: RuntimeOptions): AgentRu
             setMode: (mode) => ctx.computerSetMode(mode),
             ...(computerBackend ? { backend: computerBackend } : {}),
             screenshotInWorkspace: workspaceEnv !== "remote",
+            // 快模型视觉定位：远端桌面截图在远端落盘，暂不注入；本机 Windows/macOS/Linux 可用
+            ...(workspaceEnv !== "remote"
+              ? { fastVision: ctx.fastVisionFor(model) }
+              : {}),
           });
     const connectorPackages = ctx.connectorPackageDefinitions();
     // 插件工具与提示词（v1 工具级插件）：与 MCP/连接器一样按 Bot 开关过滤。

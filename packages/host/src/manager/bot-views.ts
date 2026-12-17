@@ -44,6 +44,7 @@ interface Ctx {
   model: string;
   models: ModelEntry[];
   fallbackModel: string;
+  fastModel: string;
   maxContextChars: number;
   metaHarness: { registry: { list(): Tool[] } };
   browserControl?: BrowserControl;
@@ -378,6 +379,7 @@ export const botViews = {
       remoteConnections: this.remoteRegistry().views(),
       hostName: this.defaults.hostName,
       fallbackModel: this.fallbackModel,
+      fastModel: this.fastModel,
       uiFontSize: this.defaults.uiFontSize,
       uiTheme: this.defaults.uiTheme,
       computer: { ...this.computerSettings },
