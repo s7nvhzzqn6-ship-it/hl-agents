@@ -665,11 +665,12 @@ export function createRuntime(ctx: RuntimeCtx, options: RuntimeOptions): AgentRu
             maxToolCalls: Math.max(maxToolCalls ?? 0, 24),
             maxContextChars: contextChars,
             temperature: ctx.config.temperature,
-            maxTokens: ctx.config.maxOutputTokens,
-            // 电脑操作必须先"想好再点"：需要规划每个形状的坐标/大小/顺序/颜色，
-            // 关掉思考会让子代理退化成"截图→乱点→再截图"的反应式循环，反而更慢更乱。
-            // 沿用主 Bot 的思考配置（auto 时由网关按模型默认），不强制关闭。
-            reasoningEffort,
+            maxTokens: Math.max(ctx.config.maxOutputTokens ?? 0, 4096),
+            // 电脑操作子代理必须关闭思考：公司 DeepSeek 网关默认开启 reasoning，
+            // 面对截图时 reasoning_content 会吃掉全部 token 预算，content（可执行的动作行）
+            // 为空，子代理就卡在"只思考不动作"的转圈里。实测传 reasoningEffort=off
+            // （DeepSeekProvider 发 thinking:{type:"disabled"}）后 content 立即正常输出。
+            reasoningEffort: "off",
             logger: ctx.logger ? (event) => ctx.logger?.({ ...event, botId }) : undefined,
             visualMode: computerVisualMode,
             target: workspaceEnv === "remote" ? "remote-linux" : "local",

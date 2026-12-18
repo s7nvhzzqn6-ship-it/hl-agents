@@ -2179,6 +2179,38 @@ test("computer_screenshot 超上限图片先自缩并报告真实换算倍数", 
   });
 });
 
+
+test("computer_screenshot 同比例缩小（后端报坐标空间但图片字节更小）也报真实换算倍数", async () => {
+  await withWorkspace(async (workspace) => {
+    const fake = fakeBackend();
+    const original = fake.backend.runPs;
+    fake.backend.runPs = async (script, payload, opts) => {
+      if (script === "capture.ps1") {
+        const outPath = String(payload.outPath ?? "");
+        await mkdir(path.dirname(outPath), { recursive: true });
+        // 图片字节是 1600x1000（同比例缩小），但后端仍报 2560x1600 坐标空间、scale=1
+        const header = Buffer.alloc(24);
+        Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]).copy(header);
+        header.writeUInt32BE(13, 8);
+        header.write("IHDR", 12, "ascii");
+        header.writeUInt32BE(1600, 16);
+        header.writeUInt32BE(1000, 20);
+        await writeFile(outPath, header);
+        return { ok: true, path: outPath, width: 2560, height: 1600, virtual_offset: [0, 0], scale: 1 };
+      }
+      return await original(script, payload, opts);
+    };
+    const { byName } = buildTools({}, { fake });
+    const shot = await runTool(byName.computer_screenshot!, {}, workspace);
+    assert.equal(shot.ok, true);
+    // 必须提示换算，否则模型按缩小图读数、系统按大坐标执行，坐标系统性偏移
+    assert.match(String(shot.content), /附带图片 1600x1000/);
+    assert.match(String(shot.content), /乘以 1\.600/);
+    assert.doesNotMatch(String(shot.content), /图片像素即坐标/);
+    assert.equal((shot.meta as { click_scale?: number }).click_scale, 1.6);
+  });
+});
+
 test("type #N 对不支持 ValuePattern 的控件回退为点击后输入", async () => {
   const fake = fakeBackend({
     results: {

@@ -1405,8 +1405,22 @@ export function createComputerTools(options: ComputerToolsOptions): Tool[] {
             Math.abs(parsedSize.width - candidateW) <= Math.max(2, candidateW * 0.05) &&
             Math.abs(parsedSize.height - candidateH) <= Math.max(2, candidateH * 0.05),
         );
+      // 后端可能把坐标空间截图缩小后再交付给模型（例如 2560x1600 → 1600x1000），
+      // 但 shot.width/height 仍报告缩放前的坐标空间。此时实测尺寸与坐标空间"同比例"，
+      // 既不满足 sizeMatches(predicted) 也不满足 sizeMatches(width)，旧逻辑会误判为
+      // "图片即坐标、无需换算"，模型按缩小图的像素读数、系统按大坐标执行，所有点击/拖拽
+      // 系统性偏移，画图画不到画布上。这里补一条"同比例缩小"判定，用实测尺寸算 clickScale。
+      const sameAspect =
+        Boolean(parsedSize) &&
+        width > 0 &&
+        height > 0 &&
+        parsedSize!.width > 0 &&
+        parsedSize!.height > 0 &&
+        Math.abs(parsedSize!.width / parsedSize!.height - width / height) < 0.02;
       const actualSize =
-        sizeMatches(predictedWidth, predictedHeight) || sizeMatches(width, height)
+        sizeMatches(predictedWidth, predictedHeight) ||
+        sizeMatches(width, height) ||
+        sameAspect
           ? parsedSize
           : undefined;
       const imageWidth = actualSize?.width ?? predictedWidth;
