@@ -1657,8 +1657,16 @@ export function createComputerTools(options: ComputerToolsOptions): Tool[] {
         const element = elements[index]!;
         const label = String(element.name || element.autoId || "(未命名)");
         if (brief) {
-          // 精简视图：仅 #N 与名称两列，去掉坐标、禁用/值标记与 locator
-          lines.push(`#${index + 1} ${label}`);
+          // 精简视图：仅 #N 与名称两列，去掉坐标、禁用/值标记与 locator。
+          // 但有些控件的名称很泛、真正的语义在 value 里（如画图形状按钮的 name 都是
+          // 「选择」，形状名在 value=椭圆/矩形…），不补 value 的话模型看到一排相同的
+          // 「选择」根本认不出该点哪个，只能凭坐标猜。名称里没有 value 时补上 [value]。
+          const valueText = String(element.value ?? "").replace(/\s+/g, " ").trim();
+          const briefLabel =
+            valueText && valueText !== label && !label.includes(valueText)
+              ? `${label} [${valueText.slice(0, 48)}]`
+              : label;
+          lines.push(`#${index + 1} ${briefLabel}`);
           continue;
         }
         const rect = element.rect as

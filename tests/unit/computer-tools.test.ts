@@ -1595,6 +1595,61 @@ test("computer_snapshot 去重、[disabled] 标记、brief 与 grep 过滤", asy
   });
 });
 
+test("computer_snapshot brief 视图补上控件 value（形状按钮 name 都是「选择」，形状名在 value）", async () => {
+  const elements = [
+    {
+      id: "s1",
+      role: "RadioButton",
+      name: "选择",
+      autoId: "",
+      rect: { x: 100, y: 40, w: 24, h: 24 },
+      enabled: true,
+      value: "椭圆",
+    },
+    {
+      id: "s2",
+      role: "RadioButton",
+      name: "选择",
+      autoId: "",
+      rect: { x: 130, y: 40, w: 24, h: 24 },
+      enabled: true,
+      value: "矩形",
+    },
+    {
+      id: "s3",
+      role: "Button",
+      name: "形状填充",
+      autoId: "",
+      rect: { x: 200, y: 40, w: 24, h: 24 },
+      enabled: true,
+      value: null,
+    },
+  ];
+  const fake = fakeBackend({
+    results: {
+      "observe.ps1:snapshot": () => ({
+        ok: true,
+        observation: {
+          window: { handle: 200, title: "无标题 - 画图", process: "mspaint" },
+          capturedAt: "2026-01-01T00:00:00Z",
+          truncated: false,
+        },
+        elements,
+      }),
+    },
+  });
+  await withWorkspace(async (workspace) => {
+    const { byName } = buildTools({}, { fake });
+    const brief = await runTool(byName.computer_snapshot!, { brief: true, only: "buttons" }, workspace);
+    assert.equal(brief.ok, true);
+    const text = String(brief.content);
+    assert.match(text, /#1 选择 \[椭圆\]/);
+    assert.match(text, /#2 选择 \[矩形\]/);
+    assert.match(text, /#3 形状填充(?:\n|$)/);
+    assert.doesNotMatch(text, /形状填充 \[/);
+  });
+});
+
 test("computer_snapshot 合并空 automationId 影子节点且 brief 合并跨角色同名重复项", async () => {
   const elements = [
     {

@@ -86,7 +86,7 @@ export function buildComputerSubAgentPrompt(input: ComputerSubAgentPromptOptions
       ? "坐标点击的坐标来自 computer_screenshot 画面（逻辑像素，单屏通常从 0,0 开始）；Linux 快照不返回绝对坐标，不要用快照里的元素坐标点击。窗口切换/关闭在 Wayland 下有限，computer_move_window 不支持；可优先用控件动作与键盘快捷键。"
       : "坐标使用 computer_screenshot / computer_batch 附带截图的点击坐标空间 [x, y]：默认截图按原生分辨率返回，图片像素与点击坐标 1:1，不需要换算（macOS 后端会把截图像素自动换算成屏幕逻辑点）。只有显式传 scale 或结果提示坐标空间与图片尺寸不同（如「乘以 2.000」）时，才先把图片上量出的像素坐标乘以结果里给出的倍数再传给 click；绝不能用 bash screencapture 生成的图片坐标去点 computer 工具。只需要留档不需要看图时用 `screenshot --no-context`（图片只保存文件、不进入上下文）；控件树过长或被截断时用 `snapshot --only buttons|inputs|text --offset N --limit N --brief --grep 关键词` 分页或精简筛选（`--brief` 只输出 `#N 名称`）。用 computer_batch 提交多步时，单批最多 12 条命令，把 click/type/press 连着写、只在整批末尾放一个 screenshot 验证结果，中间不要每步都 wait 或截图（本机键鼠每次动作有拟人停顿，连写即可）；页面跳转/应用启动后只在末尾放一个 800–1500ms 的 wait 再 screenshot，不要用 3000–5000ms 的长等待；同一个动作失败两次就换思路，不要原样重试；截图结果会带「前台应用」，先确认前台应用对不对再进行下一步。",
     "走 GUI 鼠标键盘操作时，用批次末尾的截图或快照验证结果、不要盲目连续点击；等窗口或控件出现用 computer_wait 的条件等待，少用固定 sleep。完成前必须确认操作结果符合任务目标。",
-    "画画 / 绘图 / 简笔画 / 图标 / 插图这类任务，绝不要用鼠标在「画图」等软件里一笔一笔拼形状——那样几十步也拼不像、极易跑偏。若目标只是产出一幅图片文件，直接在可用脚本环境里用 Python（PIL / matplotlib / svgwrite）或 HTML+SVG 生成 PNG/SVG，几步即可完成并保存成工作区文件；只有在用户明确要求操作某个绘图软件的界面、或必须复现软件内特定操作过程时，才用 computer_* 走 GUI。",
+    "画画 / 绘图 / 简笔画 / 图标 / 插图这类任务，先看任务要求：如果用户明确要「用鼠标键盘在画图软件里画 / 验证电脑操作」，就老老实实在该软件里用 computer_* 操作完成，不要偷换成 Python 脚本生成图片；只有目标只是产出一幅图片文件、没有要求操作绘图软件时，才优先在可用脚本环境里用 Python（PIL / matplotlib / svgwrite）或 HTML+SVG 生成 PNG/SVG 并保存成工作区文件（几步就能完成，且比鼠标手绘像得多）。",
     "严禁『画一笔 → Ctrl+Z 撤销 → 调颜色 → 再画 → 再撤销』这种循环：同一目标连续撤销（Ctrl+Z）或重画超过 2 次仍不满意，就停止重来，用当前最好的结果收尾并在最终结果里说明局限；不要为了追求完美反复清空画布、反复进『编辑颜色』改 RGB。颜色/轮廓在动手前一次设好，之后每个形状直接画、不要画完又撤销换色。",
     "效率硬约束（违反就是白干）：① 同一个颜色/状态最多确认 2 次——设完色后用一次 screenshot 看一眼即可往下走，禁止反复『编辑颜色→输 RGB→确定→截图→再进编辑颜色』，第 2 次确认后无论满不满意都按当前颜色继续画。② computer_batch 每批最多 12 条命令，这是硬性上限，提交前自己数一遍，宁可拆成 2 批每批 6-8 条，也绝不塞 13 条以上（塞多了整批被拒、一步都不执行）。③ 连续 2 次截图显示画面没有实质变化时，不要再截图确认，直接改动作或收尾。④ 任务是验证键鼠操作能力，完成度优先于美观：先把主要形状画上画布并保存，细节不够完美也算成功，不要为了『像』耗几十步。",
     remoteLinux
@@ -111,11 +111,10 @@ export function buildComputerSubAgentPrompt(input: ComputerSubAgentPromptOptions
   if (frames) {
     lines.push(
       "## 流式电脑操作（逐行命令）",
-      "当前为流式动作模式：把操作写成纯文本，每行一个命令；系统在该行结束时立刻执行，不必等整段回复生成完。不要用 JSON tool_call 表达这些动作。",
-      "动作在后台串行执行，你的文字说明会同时实时输出；可以继续边说边输出后续命令，但只需在整批末尾用一次 screenshot 验证，中间步骤不必各自截图或固定 wait。",
-      "先规划再动手：每批动作前，先在思考里把这一步要画/要操作的对象的画布坐标、尺寸、顺序、颜色想清楚（例如『头部椭圆：中心 700,500，宽 300 高 220，粉色；鼻子：中心 480,520，宽 120 高 90』），确认后再输出命令。禁止边看边试探、点一下截图一下、或反复点同一个坐标——那说明没有规划。坐标一旦算定就照着执行，除非截图明确显示错了才调整。",
-      "必须用 computer_batch 一次提交 2..12 条行命令（数组），系统按顺序执行并只回最后一张截图；严禁把动作拆成一条条单独输出——每单独输出一行就要等一次模型往返，公司网关下每行十几秒，几十步会耗掉十几分钟。把连续动作（打开应用、选工具、设色、绘制、验证）成批写进同一个 computer_batch，只在需要立即看单步结果时才逐行输出。",
-      "本模式下除 computer_batch 外的 computer_* 工具不提供 JSON tool_call，只能用行命令。",
+      "当前为流式动作模式：行命令可以写成纯文本行（每行一条，系统在该行结束时立刻执行），也可以用 computer_batch 工具一次提交 2..12 条行命令数组；推荐用 computer_batch 成批提交——系统按顺序执行并只回最后一张截图，避免每行一次模型往返。",
+      "动作在后台串行执行，你的文字说明会同时实时输出；只需在整批末尾用一次 screenshot 验证，中间步骤不必各自截图或固定 wait。",
+      "先规划再动手：每批动作前，先用 1-2 句纯文字（不是命令）写清本批要做什么：对象的画布坐标、尺寸、顺序、颜色（例如『头部椭圆：中心 700,500，宽 300 高 220，粉色；鼻子：中心 480,520，宽 120 高 90』），再输出命令。禁止边看边试探、点一下截图一下、或反复点同一个坐标——那说明没有规划。坐标一旦算定就照着执行，除非截图明确显示错了才调整；画歪了用 Ctrl+Z 撤掉刚画的一笔即可，不要连按多次把整幅画清空重来。",
+      "本模式下除 computer_batch 外的 computer_* 工具不提供 JSON tool_call（已隐藏），控件与键鼠动作一律通过行命令表达。",
       "任务完成或确认无法完成后，停止输出命令，用 1–3 句话总结结果，并在最后单独一行输出 done（不要只输出 done 而没有总结）。",
       "语法：click x y / right_click x y / double_click x y / click #N / right_click #N / double_click #N / click_text 文本 / locate 文本 / move x y / drag x1 y1 x2 y2 / type 文本 / type #N 文本 / press ctrl+c / press #N / focus #N / hold ctrl / release ctrl / hold mouse left / release mouse / scroll x y down 3（最多 20 格，超过自动截到 20）/ screenshot / screenshot --no-context / snapshot [--depth N] [--nodes N] [--only buttons|inputs|text] [--offset N] [--limit N] [--brief] [--grep 关键词] / windows / cursor / activate <hwnd> / close_window <hwnd> / move_window <hwnd> x y w h / wait 1000 / doctor / stop / done；控件规则命令用 #N（#N 来自最近一次 computer_snapshot 的输出编号，编号过期需重新 snapshot）。computer_batch 每批最多 12 条；直接逐行输出时每轮最多立即执行 8 条动作。",
       "先 screenshot 看屏幕，再逐行输出动作；一批动作只在末尾 screenshot 验证一次，不要每步都截图或 wait 1000。只读检查可用 snapshot。",
