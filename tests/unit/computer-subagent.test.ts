@@ -82,7 +82,14 @@ class ScriptedProvider implements Provider {
 
   async *complete(request: CompletionRequest): AsyncIterable<ProviderEvent> {
     this.requests.push(
-      JSON.parse(JSON.stringify({ model: request.model, tools: request.tools, messages: request.messages })),
+      JSON.parse(
+        JSON.stringify({
+          model: request.model,
+          tools: request.tools,
+          messages: request.messages,
+          reasoningEffort: request.reasoningEffort,
+        }),
+      ) as CompletionRequest & { reasoningEffort?: string },
     );
     const step = this.steps.shift();
     if (!step) throw new Error("ScriptedProvider: no scripted step left");
@@ -96,6 +103,7 @@ function makeTool(
     config?: Partial<ComputerUseSettingsView>;
     visualMode?: "video-stream" | "frames" | "text-only";
     userInterrupt?: () => boolean | Promise<boolean>;
+    reasoningEffort?: "off" | "low" | "medium" | "high";
   } = {},
 ) {
   const fake = fakeBackend();
@@ -114,6 +122,7 @@ function makeTool(
     visualMode: overrides.visualMode ?? "text-only",
     maxSteps: 6,
     maxToolCalls: 8,
+    ...(overrides.reasoningEffort ? { reasoningEffort: overrides.reasoningEffort } : {}),
     ...(overrides.userInterrupt ? { userInterrupt: overrides.userInterrupt } : {}),
   });
   return { tool, fake, config };
@@ -307,4 +316,18 @@ test("summarizeToolArgs: computer_task 与 computer_* 生成可读摘要", () =>
     1,
   );
   assert.equal(normalizeToolSteps("bad"), undefined);
+});
+
+test("computer_task: 传入的 reasoningEffort 转发给子代理模型请求（用于关闭思考提速）", async () => {
+  const provider = new ScriptedProvider([
+    [{ type: "text", delta: "完成" }, { type: "done", stopReason: "end" }],
+  ]);
+  const { tool } = makeTool(provider, { reasoningEffort: "off" });
+  await tool.run({ goal: "点一下" }, context(os.tmpdir()));
+  assert.equal(provider.requests.length >= 1, true);
+  assert.equal(
+    (provider.requests[0] as { reasoningEffort?: string })?.reasoningEffort,
+    "off",
+    "子代理请求应带 reasoningEffort=off，网关据此关闭思考",
+  );
 });

@@ -666,7 +666,9 @@ export function createRuntime(ctx: RuntimeCtx, options: RuntimeOptions): AgentRu
             maxContextChars: contextChars,
             temperature: ctx.config.temperature,
             maxTokens: ctx.config.maxOutputTokens,
-            reasoningEffort,
+            // 电脑操作是快速键鼠动作，深度思考只会让每步多等十几秒（尤其公司网关）；
+            // 子代理强制关闭思考，主模型保持用户配置不变。
+            reasoningEffort: "off",
             logger: ctx.logger ? (event) => ctx.logger?.({ ...event, botId }) : undefined,
             visualMode: computerVisualMode,
             target: workspaceEnv === "remote" ? "remote-linux" : "local",

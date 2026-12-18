@@ -113,7 +113,7 @@ export function buildComputerSubAgentPrompt(input: ComputerSubAgentPromptOptions
       "## 流式电脑操作（逐行命令）",
       "当前为流式动作模式：把操作写成纯文本，每行一个命令；系统在该行结束时立刻执行，不必等整段回复生成完。不要用 JSON tool_call 表达这些动作。",
       "动作在后台串行执行，你的文字说明会同时实时输出；可以继续边说边输出后续命令，但只需在整批末尾用一次 screenshot 验证，中间步骤不必各自截图或固定 wait。",
-      "优先使用 computer_batch 工具一次提交 2..12 条行命令（数组），系统按顺序执行并只回最后一张截图；这样可以一条回复完成多步，避免每步一次模型往返。只有需要立即看单步结果时才逐行输出命令。",
+      "必须用 computer_batch 一次提交 2..12 条行命令（数组），系统按顺序执行并只回最后一张截图；严禁把动作拆成一条条单独输出——每单独输出一行就要等一次模型往返，公司网关下每行十几秒，几十步会耗掉十几分钟。把连续动作（打开应用、选工具、设色、绘制、验证）成批写进同一个 computer_batch，只在需要立即看单步结果时才逐行输出。",
       "本模式下除 computer_batch 外的 computer_* 工具不提供 JSON tool_call，只能用行命令。",
       "任务完成或确认无法完成后，停止输出命令，用 1–3 句话总结结果，并在最后单独一行输出 done（不要只输出 done 而没有总结）。",
       "语法：click x y / right_click x y / double_click x y / click #N / right_click #N / double_click #N / click_text 文本 / locate 文本 / move x y / drag x1 y1 x2 y2 / type 文本 / type #N 文本 / press ctrl+c / press #N / focus #N / hold ctrl / release ctrl / hold mouse left / release mouse / scroll x y down 3（最多 20 格，超过自动截到 20）/ screenshot / screenshot --no-context / snapshot [--depth N] [--nodes N] [--only buttons|inputs|text] [--offset N] [--limit N] [--brief] [--grep 关键词] / windows / cursor / activate <hwnd> / close_window <hwnd> / move_window <hwnd> x y w h / wait 1000 / doctor / stop / done；控件规则命令用 #N（#N 来自最近一次 computer_snapshot 的输出编号，编号过期需重新 snapshot）。computer_batch 每批最多 12 条；直接逐行输出时每轮最多立即执行 8 条动作。",
