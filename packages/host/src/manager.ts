@@ -262,6 +262,8 @@ export type RuntimeOptions = {
   botId: string;
   workspace: string;
   model: string;
+  /** computer_task 子代理单独使用的模型条目名；缺省沿用 model */
+  computerModel?: string;
   maxSteps: number;
   maxToolCalls: number;
   enabledTools?: string[];

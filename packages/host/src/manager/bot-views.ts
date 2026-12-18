@@ -427,6 +427,7 @@ export const botViews = {
       hostPlatform: process.platform,
       model: state.profile.model,
       models: this.models.map((entry) => entry.name),
+      ...(state.profile.computerModel ? { computerModel: state.profile.computerModel } : {}),
       maxSteps: state.profile.maxSteps,
       maxToolCalls: state.profile.maxToolCalls,
       contextChars: state.profile.contextChars,

@@ -1306,6 +1306,8 @@ export interface BotSettingsView {
   hostPlatform: string;
   model: string;
   models: string[];
+  /** computer_task 子代理单独使用的模型条目名；缺省沿用主模型 */
+  computerModel?: string;
   maxSteps: number;
   maxToolCalls: number;
   /** 自动摘要阈值（字符）；每 Bot 可调 */

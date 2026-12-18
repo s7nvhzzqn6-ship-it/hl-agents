@@ -382,6 +382,7 @@ export const settingsApi = {
       workspace?: unknown;
       workspaceEnv?: unknown;
       model?: unknown;
+      computerModel?: unknown;
       soul?: unknown;
       maxSteps?: unknown;
       maxToolCalls?: unknown;
@@ -465,6 +466,24 @@ export const settingsApi = {
         throw new HttpError(422, "INVALID_INPUT", "model is not in the configured models");
       }
       profile.model = model;
+    }
+
+    if (input.computerModel !== undefined) {
+      if (input.computerModel === null || input.computerModel === "") {
+        delete profile.computerModel;
+      } else if (
+        typeof input.computerModel !== "string" ||
+        !input.computerModel.trim() ||
+        input.computerModel.trim().length > 120
+      ) {
+        throw new HttpError(422, "INVALID_INPUT", "computerModel must be a model name");
+      } else {
+        const computerModel = input.computerModel.trim();
+        if (!this.models.some((entry) => entry.name === computerModel)) {
+          throw new HttpError(422, "INVALID_INPUT", "computerModel is not in the configured models");
+        }
+        profile.computerModel = computerModel;
+      }
     }
 
     let limitsChanged = false;

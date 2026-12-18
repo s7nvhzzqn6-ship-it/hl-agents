@@ -212,6 +212,7 @@ export function runtimeOptionsFor(ctx: RuntimeCtx, state: ConversationState): Ru
       botId: state.record.botId,
       workspace: state.profile.workspace,
       model: state.profile.model,
+      ...(state.profile.computerModel ? { computerModel: state.profile.computerModel } : {}),
       maxSteps: state.profile.maxSteps,
       maxToolCalls: state.profile.maxToolCalls,
       enabledTools: state.profile.enabledTools,
@@ -250,6 +251,24 @@ export function runtimeFingerprint(ctx: RuntimeCtx, options: RuntimeOptions): st
         // 图片输入开关会改变 provider 行为，必须参与指纹，否则设置里打开后不会重建
         supportsImages: entry.supportsImages,
       },
+      ...(options.computerModel && options.computerModel.trim()
+        ? {
+            computerModelEntry: (() => {
+              const computerEntry =
+                options.computerModel !== options.model
+                  ? ctx.modelEntry(options.computerModel)
+                  : entry;
+              return {
+                name: computerEntry.name,
+                provider: computerEntry.provider,
+                model: computerEntry.model,
+                baseUrl: computerEntry.baseUrl,
+                hasApiKey: Boolean(computerEntry.apiKey),
+                supportsImages: computerEntry.supportsImages,
+              };
+            })(),
+          }
+        : {}),
       fallbackModel: ctx.fallbackModel,
       fastModel: ctx.fastModel,
       // 电脑操作的开关与分档决定工具注册与提示词走向，变更时需要重建运行时
@@ -438,6 +457,12 @@ export function createRuntime(ctx: RuntimeCtx, options: RuntimeOptions): AgentRu
       skillRegistry,
     } = options;
     const entry = ctx.modelEntry(model);
+    // 电脑操作子代理可单独指定模型（computerModel）：默认沿用主模型；配置了就解析该条目，
+    // 让子代理用更擅长多步 GUI 操作的模型，而主对话仍保持用户选的模型。
+    const computerEntry =
+      options.computerModel && options.computerModel.trim() && options.computerModel !== model
+        ? ctx.modelEntry(options.computerModel)
+        : entry;
     // WSL 工作目录在宿主侧以 UNC 形式访问，保证文件工具与 bash 指向同一处。
     // remote 环境保留远端绝对路径（文件工具改走 SFTP）。
     const effectiveWorkspace = runtimeWorkspace(workspace, workspaceEnv);
@@ -626,8 +651,8 @@ export function createRuntime(ctx: RuntimeCtx, options: RuntimeOptions): AgentRu
     // 视觉输入按模型能力选择：优先连续视频流，模型不支持时回退离散截图 + 行式流式动作。
     // 当前项目没有供应商提供实时视频 token 流，统一走 frames；未来接入 Realtime 供应商后改这里。
     const computerVisualMode = resolveComputerVisualMode({
-      providerId: entry.provider,
-      model: entry.model,
+      providerId: computerEntry.provider,
+      model: computerEntry.model,
       supportsImages: [
         "deepseek",
         "openai",
@@ -636,10 +661,12 @@ export function createRuntime(ctx: RuntimeCtx, options: RuntimeOptions): AgentRu
         "qwen",
         "kimi",
         "mimo",
-      ].includes(entry.provider),
+      ].includes(computerEntry.provider),
       videoStream: false,
     });
     const primaryProvider = ctx.providerFor(entry);
+    const computerProvider =
+      computerEntry === entry ? primaryProvider : ctx.providerFor(computerEntry);
     const fallback = ctx.fallbackFor(entry.name);
     const authFallbackProvider = ctx.authFallbackFor(entry);
     const computerUserInterrupt = computerBackend
@@ -654,8 +681,8 @@ export function createRuntime(ctx: RuntimeCtx, options: RuntimeOptions): AgentRu
       computerTaskAllowed && computerOptions
         ? createComputerTaskTool({
             computer: computerOptions,
-            provider: primaryProvider,
-            model: entry.model,
+            provider: computerProvider,
+            model: computerEntry.model,
             fallbackProvider: fallback?.provider,
             fallbackModel: fallback?.model,
             authFallbackProvider,

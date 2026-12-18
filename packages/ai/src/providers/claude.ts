@@ -13,4 +13,15 @@ export class ClaudeProvider extends OpenAICompatibleProvider {
   protected override resolveMaxTokens(request: CompletionRequest): number | undefined {
     return request.maxTokens ?? this.config.maxTokens ?? 8192;
   }
+
+  protected override applyProviderExtras(
+    body: Record<string, unknown>,
+    request: CompletionRequest,
+  ): void {
+    // 公司网关上的 Claude 默认开启思考，reasoning_content 会吃光 token 预算导致 content 为空；
+    // 需要关闭思考时显式传 thinking disabled（与 DeepSeek 网关同一约定）。
+    if (request.reasoningEffort === "off") {
+      body.thinking = { type: "disabled" };
+    }
+  }
 }

@@ -138,6 +138,8 @@ export interface BotSettings {
   /** 工作目录运行环境；缺省按 windows 处理 */
   workspaceEnv?: WorkspaceEnvironment;
   model: string;
+  /** computer_task 电脑操作子代理单独使用的模型条目名；缺省沿用主模型 */
+  computerModel?: string;
   /** 单轮最多模型/工具往返次数 */
   maxSteps: number;
   /** 单轮最多工具调用次数 */
@@ -731,6 +733,11 @@ export class BotSettingsStore {
         workspace: await loadWorkspace(parsed.workspace, fallback.workspace, workspaceEnv),
         workspaceEnv,
         model: normalizeModel(parsed.model, fallback.model),
+        ...(typeof parsed.computerModel === "string" && parsed.computerModel.trim()
+          ? { computerModel: parsed.computerModel.trim().slice(0, 120) }
+          : fallback.computerModel
+            ? { computerModel: fallback.computerModel }
+            : {}),
         maxSteps: normalizeLimit(parsed.maxSteps, fallback.maxSteps, 1, MAX_STEPS_LIMIT),
         maxToolCalls: normalizeLimit(
           parsed.maxToolCalls,
