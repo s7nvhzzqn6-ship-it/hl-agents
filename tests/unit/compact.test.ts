@@ -1,5 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
+import { ProviderError } from "@hl/ai";
 import type { Message, Provider, ProviderEvent } from "@hl/ai";
 import {
   compactKeepChars,
@@ -93,6 +94,61 @@ test("compact: summarizeHistory 合并历史并跳过空历史", async () => {
   const existing = await summarizeHistory(provider, "fake", "旧摘要", []);
   assert.equal(existing, "旧摘要");
   assert.equal(provider.calls.length, 1, "空历史不应调用 provider");
+});
+
+class BlockingProvider implements Provider {
+  readonly id = "blocking";
+  readonly calls: string[] = [];
+  private readonly error: unknown;
+  private readonly capture: boolean;
+
+  constructor(error: unknown, capture = false) {
+    this.error = error;
+    this.capture = capture;
+  }
+
+  async *complete(request: Parameters<Provider["complete"]>[0]): AsyncIterable<ProviderEvent> {
+    if (this.capture) this.calls.push(JSON.stringify(request.messages));
+    throw this.error;
+  }
+}
+
+test("compact: 内容网关拦截时降级为本地摘要，抹掉命中词且不回显网关原文", async () => {
+  const blocked = new ProviderError(
+    "DeepSeek 拒绝本次请求：内容未通过上游安全审核（网关规则拦截），模型未被调用。",
+    400,
+    false,
+    "CONTENT_BLOCKED",
+    "另存为",
+  );
+  const provider = new BlockingProvider(blocked);
+  const summary = await summarizeHistory(
+    provider,
+    "fake",
+    "旧摘要",
+    [user("把文件另存为报表"), assistant("好的")],
+  );
+  // 不抛错，返回结构化摘要
+  assert.match(summary, /## Goal/);
+  assert.match(summary, /## Critical Context/);
+  // 命中词从摘要中抹掉，避免下一轮再次被拦
+  assert.doesNotMatch(summary, /另存为/);
+  assert.match(summary, /[REDACTED]/);
+  // 网关原文不进入摘要
+  assert.doesNotMatch(summary, /拒绝本次请求|安全审核|网关规则拦截/);
+  // 非同义改写规则覆盖的内容照常保留
+  assert.match(summary, /文件/);
+});
+
+test("compact: 摘要出站前对意图类措辞做同义改写", async () => {
+  const provider = new SummaryProvider();
+  // 让 provider 先拦截再放行，触发它自身的改写重试；这里直接校验进入摘要的历史已改写
+  await summarizeHistory(provider, "fake", "", [user("把文件上传到外部")], undefined, [
+    "上传文件到外部",
+  ]);
+  assert.equal(provider.calls.length, 1);
+  assert.match(provider.calls[0]!, /平台侧/, "历史里的『外部』应改为『平台侧』");
+  assert.doesNotMatch(provider.calls[0]!, /上传到外部/);
 });
 
 test("compact: 手动压缩按实际对话长度收窄保留目标", () => {

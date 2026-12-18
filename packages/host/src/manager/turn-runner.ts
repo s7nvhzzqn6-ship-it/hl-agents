@@ -697,9 +697,17 @@ export const turnRunner = {
       yield { type: "text", delta: content };
       yield { type: "done", stopReason: "end" };
     } catch (error) {
+      // 不回显上游原文（可能含内容网关命中的措辞或密钥），只给安全的类别文案。
+      const code =
+        error && typeof error === "object" && "code" in error
+          ? String((error as { code?: unknown }).code ?? "")
+          : "";
+      const message = redactSecrets(
+        error instanceof Error ? error.message : String(error),
+      );
       yield {
         type: "text",
-        delta: `压缩失败：${error instanceof Error ? error.message : String(error)}`,
+        delta: `压缩失败：${userFacingError(code, message)}`,
       };
       yield { type: "done", stopReason: "error" };
     }
