@@ -653,7 +653,7 @@ export class AgentRuntime {
         const results: Array<{ call: ToolCall; result: ToolResult }> = new Array(calls.length);
         const pending = new Map<number, Promise<{ call: ToolCall; result: ToolResult }>>();
         calls.forEach((call, position) => {
-          const task = this.executeTool(call, { turnId, runId, signal })
+          const task = this.executeTool(call, { turnId, runId, signal }, true)
             .then((result) => ({ call, result }))
             // 单个调用出现预期外异常时转成失败结果，不能让整批 Promise.race 拒绝并丢失其余结果。
             .catch((error: unknown) => ({
@@ -713,7 +713,7 @@ export class AgentRuntime {
           }
           toolCalls += 1;
 
-          const result = await this.executeTool(call, { turnId, runId, signal });
+          const result = await this.executeTool(call, { turnId, runId, signal }, true);
           this.messages.push({
             role: "tool",
             toolCallId: call.id,
@@ -961,6 +961,7 @@ export class AgentRuntime {
   private async executeTool(
     call: ToolCall,
     ids: { turnId: string; runId: string; signal: AbortSignal },
+    fromModel = false,
   ): Promise<ToolResult> {
     const tool = this.tools.get(call.name);
     if (!tool) {
@@ -968,6 +969,20 @@ export class AgentRuntime {
         ok: false,
         content: `Unknown tool: ${call.name}`,
         error: { code: "NOT_FOUND", message: "unknown tool", retryable: false },
+      };
+    }
+    // hidden 工具不出现在给模型的 schema 里，模型也不该按名字直接调用。
+    // 典型场景：主 Bot 的 computer_* 已收进 computer_task 子代理，若模型凭历史惯性
+    // 喊出 computer_batch 等名字，必须挡回并引导它改用 computer_task，否则子代理被绕过。
+    // 本地行命令 / 流式动作 / 工具嵌套调用走别的入口（fromModel=false），不受影响。
+    if (fromModel && tool.hidden === true) {
+      const delegate = call.name.startsWith("computer_")
+        ? "请改用 computer_task 把桌面任务委派给电脑操作子代理。"
+        : "该工具不供直接调用。";
+      return {
+        ok: false,
+        content: `工具 ${call.name} 不能直接调用。${delegate}`,
+        error: { code: "HIDDEN_TOOL", message: "tool is hidden from the model", retryable: false },
       };
     }
 

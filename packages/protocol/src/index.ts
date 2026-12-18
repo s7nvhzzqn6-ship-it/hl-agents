@@ -431,6 +431,7 @@ export const ERROR_LABELS: Record<string, string> = {
   DELEGATE_FAILED: "委派失败",
   NOTIFY_FAILED: "通知发送失败",
   TOOL_DENIED: "工具调用被拒绝",
+  HIDDEN_TOOL: "该工具不能直接调用",
   UNKNOWN_TOOL: "未知工具",
   NOT_FOUND: "未找到",
   NO_STATE: "会话状态不可用",

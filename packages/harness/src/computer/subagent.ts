@@ -86,6 +86,7 @@ export function buildComputerSubAgentPrompt(input: ComputerSubAgentPromptOptions
       ? "坐标点击的坐标来自 computer_screenshot 画面（逻辑像素，单屏通常从 0,0 开始）；Linux 快照不返回绝对坐标，不要用快照里的元素坐标点击。窗口切换/关闭在 Wayland 下有限，computer_move_window 不支持；可优先用控件动作与键盘快捷键。"
       : "坐标使用 computer_screenshot / computer_batch 附带截图的点击坐标空间 [x, y]：默认截图按原生分辨率返回，图片像素与点击坐标 1:1，不需要换算（macOS 后端会把截图像素自动换算成屏幕逻辑点）。只有显式传 scale 或结果提示坐标空间与图片尺寸不同（如「乘以 2.000」）时，才先把图片上量出的像素坐标乘以结果里给出的倍数再传给 click；绝不能用 bash screencapture 生成的图片坐标去点 computer 工具。只需要留档不需要看图时用 `screenshot --no-context`（图片只保存文件、不进入上下文）；控件树过长或被截断时用 `snapshot --only buttons|inputs|text --offset N --limit N --brief --grep 关键词` 分页或精简筛选（`--brief` 只输出 `#N 名称`）。用 computer_batch 提交多步时，单批最多 12 条命令，把 click/type/press 连着写、只在整批末尾放一个 screenshot 验证结果，中间不要每步都 wait 或截图（本机键鼠每次动作有拟人停顿，连写即可）；页面跳转/应用启动后只在末尾放一个 800–1500ms 的 wait 再 screenshot，不要用 3000–5000ms 的长等待；同一个动作失败两次就换思路，不要原样重试；截图结果会带「前台应用」，先确认前台应用对不对再进行下一步。",
     "走 GUI 鼠标键盘操作时，用批次末尾的截图或快照验证结果、不要盲目连续点击；等窗口或控件出现用 computer_wait 的条件等待，少用固定 sleep。完成前必须确认操作结果符合任务目标。",
+    "画画 / 绘图 / 简笔画 / 图标 / 插图这类任务，绝不要用鼠标在「画图」等软件里一笔一笔拼形状——那样几十步也拼不像、极易跑偏。若目标只是产出一幅图片文件，直接在可用脚本环境里用 Python（PIL / matplotlib / svgwrite）或 HTML+SVG 生成 PNG/SVG，几步即可完成并保存成工作区文件；只有在用户明确要求操作某个绘图软件的界面、或必须复现软件内特定操作过程时，才用 computer_* 走 GUI。",
     remoteLinux
       ? "如果远端桌面处于锁屏状态，操作会被拒绝：停止尝试并在最终结果里提示用户先在远端解锁屏幕（或关闭自动锁屏）后再继续。"
       : "可在 computer_screenshot 传 expected_window 做前台窗口围栏。",

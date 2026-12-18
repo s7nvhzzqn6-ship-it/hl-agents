@@ -414,3 +414,64 @@ test("parallel 工具一次提交的多个独立子调用并发执行并汇总�
     await rm(workspace, { recursive: true, force: true });
   }
 });
+
+
+test("runtime: 模型不能调用 hidden 工具，本地行命令仍可执行同一工具", async () => {
+  const state = { active: 0, maxActive: 0, runs: [] as string[] };
+  const tools = new ToolRegistry();
+  const hidden = trackingTool("computer_batch", state, { delayMs: 0 });
+  hidden.hidden = true;
+  tools.register(hidden);
+
+  // 场景一：模型直接喊出 hidden 工具名，应被挡回，run 不执行
+  const provider = new MultiCallProvider([
+    { id: "h1", name: "computer_batch", arguments: "{}", waitMs: 0 },
+  ]);
+  const runtime = new AgentRuntime({
+    provider,
+    model: "primary",
+    tools,
+    systemPrompt: "test",
+    workspace: os.tmpdir(),
+    maxSteps: 3,
+    maxToolCalls: 10,
+  });
+  const results = [] as Array<{ ok: boolean; content: string; code?: string }>;
+  for await (const event of runtime.run("draw", new AbortController().signal)) {
+    if (event.type === "tool_result") {
+      results.push({
+        ok: event.result.ok,
+        content: event.result.content,
+        code: event.result.error?.code,
+      });
+    }
+  }
+  assert.equal(results.length, 1);
+  assert.equal(results[0]?.ok, false);
+  assert.equal(results[0]?.code, "HIDDEN_TOOL");
+  assert.match(results[0]?.content ?? "", /computer_task/);
+  assert.equal(state.runs.length, 0, "hidden 工具不应被模型调用执行");
+
+  // 场景二：本地行命令解析成同一 hidden 工具，应正常执行
+  const localTools = new ToolRegistry();
+  const localTool = trackingTool("computer_batch", state, { delayMs: 0 });
+  localTool.hidden = true;
+  localTools.register(localTool);
+  const localProvider = new MultiCallProvider([]);
+  const localRuntime = new AgentRuntime({
+    provider: localProvider,
+    model: "primary",
+    tools: localTools,
+    systemPrompt: "test",
+    workspace: os.tmpdir(),
+    maxSteps: 3,
+    maxToolCalls: 10,
+    localCommand: (text) => (text.trim() === "batch" ? { name: "computer_batch" } : null),
+  });
+  let localOk = false;
+  for await (const event of localRuntime.run("batch", new AbortController().signal)) {
+    if (event.type === "tool_result") localOk = event.result.ok;
+  }
+  assert.equal(localOk, true, "本地行命令应能执行 hidden 工具");
+  assert.equal(state.runs.length, 1);
+});
