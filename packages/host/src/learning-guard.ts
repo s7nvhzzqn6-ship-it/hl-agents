@@ -3,9 +3,11 @@
  * 所以统一在这里做「具体动作」判定和「指令覆盖」拦截，避免各模块口径不一致。
  */
 
-/** 只把含具体命令、路径、工具名的做法当经验；泛泛的“先分析再处理”不收。 */
+/** 只把含具体命令、路径、工具名的做法当经验；泛泛的“先分析再处理”不收。
+ * 电脑/浏览器等操作类工具名与动作（computer_task / computer_batch / click / Ctrl+Z 等）
+ * 也算具体动作——它们是真实可复用的做法，不应被当成“泛泛而谈”丢掉。 */
 export const CONCRETE_ACTION =
-  /`[^`]+`|(?:^|[\s(（])(?:[A-Za-z]:[\\/]|\/|\.{1,2}\/)[^\s)）]+|\b[\w.-]+\.(?:js|ts|tsx|jsx|py|json|ya?ml|md|sh|exe|ps1|bat)\b|\b(?:npm|pnpm|npx|node|python|pip|git|curl|wget|bash|powershell|cd|ls|dir|cat|grep|rg|where|which)\b/i;
+  /`[^`]+`|(?:^|[\s(（])(?:[A-Za-z]:[\\/]|\/|\.{1,2}\/)[^\s)）]+|\b[\w.-]+\.(?:js|ts|tsx|jsx|py|json|ya?ml|md|sh|exe|ps1|bat)\b|\b(?:npm|pnpm|npx|node|python|pip|git|curl|wget|bash|powershell|cd|ls|dir|cat|grep|rg|where|which)\b|\b(?:computer_task|computer_batch|computer_[a-z_]+|browser_[a-z_]+|mcp\.[\w.]+|skill_[a-z_]+|Ctrl\+?Z|Ctrl\+?S|Win\+?R|alt\+?f4|click|screenshot|snapshot|drag|tap|scroll|type|press|activate|focus|invoke|set_value|click_text|locate|done)\b/i;
 
 /** 自动内容未来会被当参考读取；拒绝会覆盖上层指令的注入文本。 */
 export const FORBIDDEN_INSTRUCTIONS =

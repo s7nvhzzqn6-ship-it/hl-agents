@@ -192,3 +192,45 @@ test("learning store: reads audit newest first and skips corrupt lines", async (
     await rm(root, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 });
   }
 });
+
+test("learning store: computer_task 子代理内部撤销/超批量被拒产生 subagent_failure 信号", async () => {
+  const root = await mkdtemp(path.join(os.tmpdir(), "hl-learning-sub-"));
+  try {
+    const store = new LearningStore(root);
+    const trace = await store.recordTurn(
+      "main",
+      turn({
+        tools: [
+          {
+            callId: "call-ct",
+            name: "computer_task",
+            state: "error",
+            summary: "画佩奇",
+            errorCode: "COMPUTER_TASK_ABORTED",
+            steps: [
+              { name: "computer_batch", state: "done", summary: "drag 100 100 200 200" },
+              { name: "computer_batch", state: "done", summary: "press ctrl+z ; screenshot" },
+              { name: "computer_batch", state: "done", summary: "press ctrl+z ; screenshot" },
+              {
+                name: "computer_batch",
+                state: "error",
+                summary: "14 条命令",
+                preview: "commands must be an array of 1..12 strings",
+              },
+            ],
+          },
+        ],
+      }),
+    );
+    assert.ok(trace);
+    assert.ok(trace.signals.includes("subagent_failure"), "应标记子代理失败信号");
+    const ct = trace.tools.find((tool) => tool.name === "computer_task");
+    assert.ok(ct?.subagent, "应记录子代理内部特征");
+    assert.equal(ct.subagent.steps, 4);
+    assert.equal(ct.subagent.undos, 2);
+    assert.equal(ct.subagent.oversizedBatch, 1);
+    assert.equal(ct.subagent.errors, 1);
+  } finally {
+    await rm(root, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 });
+  }
+});

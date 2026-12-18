@@ -121,13 +121,25 @@ export function routeDepth(args: {
     trace.toolErrors > 0 ||
     (trace.corrections?.length ?? 0) > 0 ||
     trace.signals.includes("budget_steps") ||
-    trace.signals.includes("budget_tools");
+    trace.signals.includes("budget_tools") ||
+    trace.signals.includes("subagent_failure");
+  // 客观失败必须深复盘：不能让轻度诊断模型一句"无需沉淀"就把失败轮次放过去，
+  // 否则同样的坑会反复踩（Aborted / 工具错误 / 用户纠正 / 预算耗尽都是可复用的教训）。
+  // 只有真正成功且无工具错误的轮次，才允许轻度诊断的判断生效。
+  if (objective) {
+    return {
+      depth: "deep",
+      reason: "存在客观失败，强制深度复盘沉淀教训",
+      route: { from: "light", to: "deep", reason: "客观失败强制升级", at },
+      at,
+    };
+  }
   let depth: "light" | "deep";
   let reason: string;
   if (!light.recommendDeep) {
     depth = "light";
     reason = "轻度诊断判定无需沉淀经验";
-  } else if (!light.evidenceSufficient || (!objective && light.verdict === "good")) {
+  } else if (!light.evidenceSufficient || light.verdict === "good") {
     depth = "light";
     reason = "证据不足或属偶发问题，从深度诊断降级为轻度处理";
   } else {

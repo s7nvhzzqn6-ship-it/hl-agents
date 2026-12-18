@@ -24,7 +24,8 @@ export type LearningSignal =
   | "user_steer"
   | "user_correction"
   | "delegated"
-  | "scheduled";
+  | "scheduled"
+  | "subagent_failure";
 
 export type LearningSource = "user" | "delegated" | "scheduled";
 
@@ -37,6 +38,13 @@ export interface LearningToolTrace {
   summary?: string;
   errorCode?: string;
   preview?: string;
+  /** computer_task 子代理内部的失败特征；只留客观计数，供复盘定位坑 */
+  subagent?: {
+    steps: number;
+    errors: number;
+    undos: number;
+    oversizedBatch: number;
+  };
 }
 
 export type LearningRecallHit = {
@@ -203,7 +211,12 @@ export function correctionsOf(turn: TurnView): string[] {
   return found;
 }
 
-function signalsOf(turn: TurnView, toolErrors: number, corrections: readonly string[]): LearningSignal[] {
+function signalsOf(
+  turn: TurnView,
+  toolErrors: number,
+  corrections: readonly string[],
+  subagentFailed = false,
+): LearningSignal[] {
   const signals: LearningSignal[] = [];
   if (turn.status === "failed") signals.push("failed");
   if (turn.status === "aborted") signals.push("aborted");
@@ -216,6 +229,7 @@ function signalsOf(turn: TurnView, toolErrors: number, corrections: readonly str
   if (corrections.length > 0) signals.push("user_correction");
   if (turn.forwardedBy) signals.push("delegated");
   if (turn.clientTurnId.startsWith("sched-")) signals.push("scheduled");
+  if (subagentFailed) signals.push("subagent_failure");
   return [...new Set(signals)];
 }
 
@@ -266,6 +280,27 @@ export class LearningStore {
     assertSafe(turn.id, "turn id");
     const toolErrors = turn.tools.filter((tool) => tool.state === "error").length;
     const corrections = correctionsOf(turn);
+    // 从 computer_task 的子代理步骤里提炼客观失败特征（撤销/超批量/报错），
+    // 让复盘能看到主对话 2 个工具背后 80 步的踩坑，而不是只看到"一个工具失败"。
+    const subagentOf = (tool: TurnView["tools"][number]): LearningToolTrace["subagent"] => {
+      const steps = tool.steps ?? [];
+      if (steps.length === 0) return undefined;
+      let errors = 0;
+      let undos = 0;
+      let oversizedBatch = 0;
+      for (const step of steps) {
+        if (step.state === "error") errors += 1;
+        const text = (step.summary ?? "") + " " + (step.preview ?? "");
+        if (/ctrl\+?z|撤销/i.test(text)) undos += 1;
+        if (/1\.\.12|超过 12|超限|must be an array|整批不执行/i.test(text)) oversizedBatch += 1;
+      }
+      return { steps: steps.length, errors, undos, oversizedBatch };
+    };
+    const subagentFailed = turn.tools.some((tool) => {
+      if (tool.name !== "computer_task") return false;
+      const info = subagentOf(tool);
+      return Boolean(info && (info.errors > 0 || info.undos >= 2 || info.oversizedBatch > 0));
+    });
     const trace: TurnTrace = {
       version: 1,
       turnId: turn.id,
@@ -281,7 +316,7 @@ export class LearningStore {
       toolErrors,
       steerCount: turn.userMessages?.length ?? 0,
       corrections,
-      signals: signalsOf(turn, toolErrors, corrections),
+      signals: signalsOf(turn, toolErrors, corrections, subagentFailed),
       user: safeClip(turn.user.content, MAX_USER_CHARS),
       assistant: safeClip(turn.assistant?.content, MAX_ASSISTANT_CHARS),
       tools: turn.tools.slice(0, MAX_TOOLS).map((tool) => ({
@@ -292,6 +327,7 @@ export class LearningStore {
         summary: tool.summary ? safeClip(tool.summary, 500) : undefined,
         errorCode: tool.errorCode,
         preview: tool.preview ? safeClip(tool.preview, MAX_TOOL_PREVIEW_CHARS) : undefined,
+        subagent: subagentOf(tool),
       })),
       files: (turn.files ?? []).slice(0, MAX_FILES).map((file) => file.path),
       lessons: (options.lessons ?? []).slice(0, 5).map((hit) => ({ ...hit })),

@@ -4,6 +4,7 @@ import { mkdtemp, rm } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import {
+  CONCRETE_ACTION,
   LearningConfigStore,
   LearningRuleStore,
   SOUL_WRITE_COOLDOWN_TURNS,
@@ -196,4 +197,16 @@ test("学习开关：默认开启，可分别关闭经验沉淀、规则与自�
   } finally {
     await rm(root, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 });
   }
+});
+
+test("learning guard: 电脑操作工具名与键鼠动作算具体经验", () => {
+  for (const text of [
+    "用 computer_task 委派桌面任务，goal 只写目标与判据",
+    "computer_batch 每批最多 12 条命令",
+    "设完颜色后用 screenshot 看一眼即可，不要反复 Ctrl+Z 撤销",
+    "调用 browser_screenshot 截图后按坐标 click",
+  ]) {
+    assert.equal(CONCRETE_ACTION.test(text), true, "应识别为具体动作: " + text);
+  }
+  assert.equal(CONCRETE_ACTION.test("先分析再处理，注意效率"), false, "泛泛而谈不应算经验");
 });

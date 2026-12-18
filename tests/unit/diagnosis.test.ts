@@ -127,7 +127,9 @@ test("parseLightDiagnosis：缺字段落 failed，不猜 good", () => {
 });
 
 test("双向路由：建议深度则升级，证据不足则降级", () => {
-  const baseTrace = trace({ toolErrors: 1, tools: [{ callId: "c1", name: "bash", state: "error" }] });
+  // 用无客观失败的成功轮次测轻度诊断的升/降/停留逻辑；
+  // 客观失败强制深复盘由下面的用例单独覆盖。
+  const baseTrace = trace({ status: "done", toolErrors: 0, tools: [] });
   const screen = screenTrace(baseTrace);
   const mkLight = (overrides: Partial<LightDiagnosis> = {}): LightDiagnosis => ({
     verdict: "bad",
@@ -151,6 +153,29 @@ test("双向路由：建议深度则升级，证据不足则降级", () => {
 
   const stay = routeDepth({ screen, light: mkLight({ recommendDeep: false }), trace: baseTrace });
   assert.equal(stay.depth, "light");
+});
+
+test("客观失败强制深度复盘，不被轻度诊断的『无需沉淀』跳过", () => {
+  const mkLight = (overrides: Partial<LightDiagnosis> = {}): LightDiagnosis => ({
+    verdict: "bad",
+    metrics: [metric("result", "bad")],
+    reason: "无需沉淀",
+    recommendDeep: false,
+    evidenceSufficient: false,
+    usage: { inputTokens: 0, outputTokens: 0 },
+    raw: "",
+    ...overrides,
+  });
+  const cases = [
+    trace({ status: "aborted", toolErrors: 0, tools: [] }),
+    trace({ status: "done", toolErrors: 1, tools: [{ callId: "c1", name: "bash", state: "error" }] }),
+    trace({ status: "done", toolErrors: 0, signals: ["subagent_failure"], tools: [] }),
+  ];
+  for (const t of cases) {
+    const routed = routeDepth({ screen: screenTrace(t), light: mkLight(), trace: t });
+    assert.equal(routed.depth, "deep", "客观失败必须强制深复盘");
+    assert.match(routed.reason, /客观失败/);
+  }
 });
 
 test("深度后置确认：无写入则降级为轻度", () => {

@@ -142,6 +142,9 @@ export function buildLightDigest(trace: TurnTrace, screen: ScreenResult): string
     ...trace.tools.map((tool) =>
       [
         `- ${tool.name} [${tool.state}]${tool.skill ? " skill=" + tool.skill : ""}${tool.errorCode ? " error=" + tool.errorCode : ""}`,
+        tool.subagent
+          ? `  子代理内部：步骤=${tool.subagent.steps} 报错=${tool.subagent.errors} 撤销=${tool.subagent.undos} 超批量被拒=${tool.subagent.oversizedBatch}`
+          : "",
         tool.preview ? "  " + redactSecrets(tool.preview).slice(0, 400) : "",
       ].filter(Boolean).join("\n"),
     ),

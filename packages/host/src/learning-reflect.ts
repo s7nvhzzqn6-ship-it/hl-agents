@@ -99,7 +99,8 @@ export function shouldReflect(trace: TurnTrace): boolean {
     trace.status !== "done" ||
     trace.toolErrors > 0 ||
     trace.signals.includes("budget_steps") ||
-    trace.signals.includes("budget_tools");
+    trace.signals.includes("budget_tools") ||
+    trace.signals.includes("subagent_failure");
   const complex =
     trace.toolCalls >= 4 ||
     trace.steps >= 5 ||
@@ -309,6 +310,13 @@ function evidenceBody(trace: TurnTrace, failed: TurnTrace["tools"]): string {
   if (failed.length > 0) {
     lines.push("- tools: " + failed.map((tool) => tool.callId).join(", "));
   }
+  for (const tool of trace.tools) {
+    if (tool.subagent) {
+      lines.push(
+        `- ${tool.name} 子代理内部：步骤=${tool.subagent.steps} 报错=${tool.subagent.errors} 撤销=${tool.subagent.undos} 超批量被拒=${tool.subagent.oversizedBatch}`,
+      );
+    }
+  }
   return lines.join("\n");
 }
 
@@ -366,7 +374,8 @@ export async function reflectTrace(deps: ReflectDeps, trace: TurnTrace): Promise
     trace.toolErrors > 0 ||
     trace.steerCount > 0 ||
     trace.signals.includes("budget_steps") ||
-    trace.signals.includes("budget_tools");
+    trace.signals.includes("budget_tools") ||
+    trace.signals.includes("subagent_failure");
   if ((trace.corrections ?? []).length > 0) {
     preferences.push(...preferenceDrafts(parsed.preferences));
   }
