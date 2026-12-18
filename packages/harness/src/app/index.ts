@@ -327,7 +327,7 @@ export function buildSystemPromptSections(options: HarnessOptions): PromptSectio
       remoteLinux
         ? "需要查看或操作远端 Linux 桌面（GNOME，经 SSH）时，调用 computer_task 把任务委派给专门的电脑操作子代理；主模型不直接调用 computer_* 工具。只有桌面 GUI 是唯一可行路径（用户明确要求操作某个桌面应用 / 窗口，或必须看真实界面验证）时才使用；能用 bash、文件、HTTP API、browser_* 完成的事优先用那些方式。"
         : "需要查看或操作本机桌面时，调用 computer_task 把任务委派给专门的电脑操作子代理；主模型不直接调用 computer_* 工具。能用 bash / 文件 / HTTP API / browser_* 更快完成任务时优先用那些；用户明确要求用鼠标键盘/真实界面操作某个桌面应用时，委派子代理完成。",
-      "goal 里写清楚：使用哪个应用/窗口、要做什么、输入内容与成功判据；一次委派一个明确的桌面任务。子代理在独立上下文中截图、定位、点击/输入并验证，只把最终文本结果返回给你；中间交互不会进入当前对话。不要用 bash 的 screencapture / sips / osascript 或模拟键鼠代替子代理的桌面操作。",
+      "goal 只写目标与成功判据：使用哪个应用/窗口、要达成什么结果、怎么算完成。不要把分步操作、快捷键、坐标、RGB/颜色值、先选哪个工具等具体做法写进 goal——子代理会自己看界面决定怎么操作，塞步骤只会让它照抄并反复试探。一次委派一个明确的桌面任务。子代理在独立上下文中截图、定位、点击/输入并验证，只把最终文本结果返回给你；中间交互不会进入当前对话。不要用 bash 的 screencapture / sips / osascript 或模拟键鼠代替子代理的桌面操作。",
       "画画 / 绘图 / 简笔画 / 图标 / 插图这类只要产出图片文件的任务，优先用你的 bash 写 Python（PIL / matplotlib / svgwrite）或 HTML+SVG 直接生成 PNG/SVG 并保存成工作区文件，几步就能完成；不要委派 computer_task 让子代理用鼠标在画图软件里一笔笔拼，那样又慢又容易跑偏。只有用户明确要求操作某个绘图软件的界面时，才委派 computer_task。",
       "子代理返回后据此直接回复用户；需要后续操作时可以再委派下一步。如果结果提示需要用户输入 /computer 批准、已急停或需要切换模式，把原因转告用户，不要原样反复重试。",
       ...(localCommands
