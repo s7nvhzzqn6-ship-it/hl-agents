@@ -2,10 +2,12 @@ import type { Provider, ReasoningEffort } from "@hl/ai";
 import type { AgentRuntime, Tool } from "@hl/agent-core";
 import {
   buildSystemPrompt,
+  COMPUTER_SUBAGENT_MAX_STEPS,
   createBrowserRuntime,
   createBrowserUiTools,
   createComputerTaskTool,
   createComputerTools,
+  createWebSearchTool,
   createRemoteLinuxBackend,
   createLinuxLocalBackend,
   createMacLocalBackend,
@@ -591,6 +593,7 @@ export function createRuntime(ctx: RuntimeCtx, options: RuntimeOptions): AgentRu
     // enabledTools 只约束内置/协作工具；MCP 与执行手工具由各自开关单独决定，
     // 这样历史 Bot 保存的显式工具白名单不会把新加的工具挡掉。
     // 挂执行手不移除 read/write/edit/bash：是否派活由提示词引导，不靠代码强制。
+    const collaborationTools = ctx.collaborationToolsFor(botId);
     const toolWhitelist =
       enabledTools === undefined
         ? undefined
@@ -688,7 +691,8 @@ export function createRuntime(ctx: RuntimeCtx, options: RuntimeOptions): AgentRu
             authFallbackProvider,
             workspace: effectiveWorkspace,
             // 子代理独立完成桌面任务：步数/工具调用至少给到常用下限，配置更高时沿用 Bot 配置
-            maxSteps: Math.max(maxSteps ?? 0, 12),
+            // 主 Bot 的步数上限可能很大（999），不能原样给子代理：无进展时靠上限兜底
+            maxSteps: Math.min(Math.max(maxSteps ?? 0, 12), COMPUTER_SUBAGENT_MAX_STEPS),
             maxToolCalls: Math.max(maxToolCalls ?? 0, 24),
             maxContextChars: contextChars,
             temperature: ctx.config.temperature,
@@ -702,6 +706,23 @@ export function createRuntime(ctx: RuntimeCtx, options: RuntimeOptions): AgentRu
             visualMode: computerVisualMode,
             target: workspaceEnv === "remote" ? "remote-linux" : "local",
             userInterrupt: computerUserInterrupt,
+            // 子代理没有检索能力时只能靠截图现场摸索；把主 Bot 的只读知识检索与联网搜索带进去，
+            // 遇到不认识的应用可以让它自己查用法（受主 Bot 工具白名单约束）。
+            researchTools: [
+              ...collaborationTools.filter(
+                (tool) =>
+                  ["knowledge_search", "knowledge_read", "knowledge_list"].includes(tool.name) &&
+                  (toolWhitelist === undefined || toolWhitelist.includes(tool.name)),
+              ),
+              ...(toolWhitelist === undefined || toolWhitelist.includes("web_search")
+                ? [
+                    createWebSearchTool({
+                      baseUrl: process.env.HL_SEARCH_BASE_URL || undefined,
+                      allowPrivateNetwork: process.env.HL_SEARCH_ALLOW_PRIVATE === "1",
+                    }),
+                  ]
+                : []),
+            ],
           })
         : undefined;
     const harnessOptions: HarnessOptions = {
@@ -764,7 +785,7 @@ export function createRuntime(ctx: RuntimeCtx, options: RuntimeOptions): AgentRu
       extraTools: [
         ctx.workspaceFileLinkTool(botId),
         ctx.buildContextTool(botId),
-        ...ctx.collaborationToolsFor(botId),
+        ...collaborationTools,
         ...(contributions.find((c) => c.id === "mcp")?.tools.extra ?? []),
         ...codeTools,
         ...browserTools,

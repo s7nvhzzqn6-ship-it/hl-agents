@@ -1,5 +1,7 @@
 export {
   buildComputerSubAgentPrompt,
+  COMPUTER_SUBAGENT_MAX_STEPS,
+  COMPUTER_SUBAGENT_NO_PROGRESS_BATCHES,
   createComputerTaskTool,
   type ComputerSubAgentPromptOptions,
   type ComputerTaskStep,

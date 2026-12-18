@@ -1,7 +1,7 @@
 # 电脑操作（computer_task 子代理）
 
 让 Bot 像人一样操作桌面：**看屏幕 → 定位目标 → 点击 / 输入 / 按键 / 滚动 / 拖拽 → 再截图验证**。
-主模型只看到一个 `computer_task` 委派工具；真正的 `computer_*` 工具由独立的电脑操作子代理在隔离上下文中执行，
+主模型只看到一个 `computer_task` 委派工具；真正的 `computer_*` 工具由独立的电脑操作子代理在隔离上下文中执行，子代理另带只读的 `knowledge_search` / `knowledge_read` / `knowledge_list` 与 `web_search`（受工具白名单约束），遇到不认识的应用可自己查用法，
 只把最终文本结果返回主对话，执行步骤可在「执行详情」里查看，中间截图与交互不会进入主 Bot 历史。
 
 实现吸收了 DeepSeek Harness 插件 `computer-user` 的设计（MIT，见 [THIRD_PARTY.md](THIRD_PARTY.md)），
@@ -36,7 +36,7 @@ Bot 设置 → 基本的「自动弹出远程桌面」（`autoOpenRemoteDesktop`
 
 ## 子代理委派与执行详情
 
-- **主模型输入输出**：主模型只看到 `computer_task`（参数 `goal`，写明应用/窗口、操作内容与成功判据）。主系统提示词只保留电脑操作委派说明，原本的截图/控件操作纪律全部移到子代理提示词里。
+- **主模型输入输出**：主模型只看到 `computer_task`（参数 `goal` 写明应用/窗口、操作内容与成功判据；可选 `context` 携带从知识库/技能提炼的 3–8 条经验要点）。子代理没有跨委派记忆，也看不到主 Bot 的专属知识/技能，但自带只读的 `knowledge_search` / `web_search`，遇到不认识的应用可自己查用法。主系统提示词只保留电脑操作委派说明，原本的截图/控件操作纪律全部移到子代理提示词里；mspaint 的打开、选工具、设颜色/填充、拖拽、保存另有速查手册内置在子代理提示词中。
 - **隔离执行**：每次 `computer_task` 调用都会新建独立的 `AgentRuntime` 与完整的 `computer_*` 工具集，使用专用系统提示词、主 Bot 的模型/备用模型配置以及子代理步数/工具调用下限（至少 12 步 / 24 次，Bot 配置更高时沿用）。视觉模式为 `frames` 时子代理沿用流式行命令（只暴露 `computer_batch` schema，逐行输出命令、最后一行 `done` 结束），提示词会说明流式动作语法与总结要求。
 - **只回传结果**：子代理最终只把文本总结作为 `computer_task` 的 `content` 返回主模型，不携带图片；子代理中间的工具消息、截图、行命令输出都不会进入主 Bot 的 `messages` 历史，也不会影响主对话上下文长度。
 - **执行步骤**：子代理内部的每次 `computer_*` 调用会记录为精简步骤 `{ name, state, summary, preview, errorCode }`，通过 `meta.computerSteps` 返回并写入 `turn.tools[].steps`（随会话持久化）。前端在工具卡片上提示「子代理执行 N 步」，并可在「执行详情」对话框查看步骤列表：工具名、状态、参数摘要、前几行结果预览与错误码。步骤记录上限 80 条，摘要与预览长度也会截断。
@@ -49,9 +49,9 @@ Bot 设置 → 基本的「自动弹出远程桌面」（`autoOpenRemoteDesktop`
 2. 需要精确操作控件时用 `computer_snapshot`：Windows 读 UI Automation 控件树，远端 Linux 读 AT-SPI 控件树，每个元素带可重放 id；按名称找按钮 / 输入框优先它，而不是猜像素。
 3. `computer_invoke` / `computer_set_value` / `computer_focus` 按控件 id 操作，不移动鼠标；坐标方式则用 `computer_click` / `computer_type` / `computer_keypress` / `computer_scroll` / `computer_drag` / `computer_move_mouse`。
 4. 操作后重新截图或快照验证；`computer_wait` 支持等待窗口、元素 id、标题子串出现，优先条件等待而非固定 sleep。
-5. 结束后调用 `computer_stop` 收起接管提示条（`hard: true` 才会急停并拒绝后续调用）。
+5. 结束后调用 `computer_stop` 收起接管提示条（`hard: true` 才会急停并拒绝后续调用）。接管提示条超时（默认 30 分钟无人按停止键）写入的 `timeout` 急停标记，在下一次电脑操作时自动清除，不需要用户再输 `/computer`；用户按热键、点停止按钮或显式硬停止产生的急停仍然需要 `/computer` 恢复。
 
-坐标约定：Windows 上所有 `coordinate` 都是**相对多屏虚拟屏原点的物理像素**（DPI 感知），`computer_screenshot` 返回的 `virtual_offset` 就是虚拟屏原点，裁剪 `region` 时原点会跟着偏移。远端 Linux 单屏通常从 `(0, 0)` 开始，快照不返回元素坐标（模型应按截图坐标操作）。
+坐标约定：底层 `coordinate` 是**相对多屏虚拟屏原点的物理像素**（DPI 感知），`computer_screenshot` 返回的 `virtual_offset` 就是虚拟屏原点，裁剪 `region` 时原点会跟着偏移。发给模型的图片最长边超过 1600 时会被缩小，此时**模型按最近一张截图的图片像素给坐标**（`click` / `drag` / `move` / `scroll`），工具层自动换算到点击坐标空间（含缩放与 region 偏移），结果里也只回报图片像素坐标；`locate` / `cursor` / `click #N` 的返回位置同样按图片像素给出。没有最近截图时按虚拟屏像素处理。远端 Linux 单屏通常从 `(0, 0)` 开始，快照不返回元素坐标（模型应按截图坐标操作）。
 
 截图在模型开启「支持图片输入」时直接可见；纯文本模型收到的是「图片未发送」的降级提示，仍可依赖 `computer_snapshot` 的控件树完成操作。
 
@@ -77,7 +77,7 @@ Bot 设置 → 基本的「自动弹出远程桌面」（`autoOpenRemoteDesktop`
 
 | 工具 | 作用 | 类型 | lite |
 |---|---|---|---|
-| `computer_screenshot` | 截取虚拟桌面（支持 `region` / `scale` / `expected_window` 围栏），内联图片并返回前台窗口；发给模型的图片最长边默认不超过 1600，结果明确给出实际图片尺寸与点击坐标换算倍数 | 只读 / 观测 | ★ |
+| `computer_screenshot` | 截取虚拟桌面（支持 `region` / `scale` / `expected_window` 围栏），内联图片并返回前台窗口；发给模型的图片最长边默认不超过 1600，结果给出实际图片尺寸，后续指针坐标按图片像素给出、工具层自动换算 | 只读 / 观测 | ★ |
 | `computer_snapshot` | 读取指定或前台窗口的 UIA / AT-SPI 控件树（`max_depth` / `max_nodes` 限额；重复控件按 role/name/rect 合并并优先保留带 automationId 的实体节点，不可用标 `[disabled]`；过滤 `System.*` 文件列表属性格；支持 `only` / `offset` / `limit` 分页及 `brief` / `grep` 精简过滤，越界 offset 会明确提示且空结果不清空编号表） | 只读 / 观测 | ★ |
 | `computer_batch` | 一次提交多条键鼠 / 控件动作（单次连接顺序执行，最多 12 条，可在末尾附带截图验证；frames 流式模式下是唯一暴露 schema 的工具） | 副作用 | ★ |
 | `computer_locate_text` | 按文本定位目标坐标（优先控件树，其次本地 OCR，最后快模型视觉回退） | 只读 / 观测 | ★ |
@@ -244,7 +244,7 @@ Bot 设置 → 基本的「自动弹出远程桌面」（`autoOpenRemoteDesktop`
 
 - `snapshot --brief` 只输出 `#N 名称` 两列（去掉坐标、标记与 locator，并按 name+rect 合并跨角色的同名重复项），`snapshot --grep 关键词` 按 name/role/id/value 大小写不敏感过滤；两者可与 `--only` / `--offset` / `--limit` 组合。文件对话框 Details 视图里 `System.ItemNameDisplay` 等属性格会被过滤掉；`offset` 超过总数时只提示「offset 超出范围」而不颠倒起止；某次筛选 0 匹配时保留上一张有效编号表，避免同批后面的 `#N` 全部失效。
 
-- 截图发给模型前会先自检实际图片尺寸：最长边超过 1600 时先自动按比例重拍，结果按「图片 WxH → 点击坐标 ×倍数」给出换算（如 `1600x1000` → `×1.600`），不再把供应商二次缩放后的尺寸误报为 1:1。
+- 截图发给模型前会先自检实际图片尺寸：最长边超过 1600 时先自动按比例重拍（如 2560x1600 → 1600x1000）。工具层记住这张截图的图片尺寸与点击坐标空间的关系，后续 `click` / `drag` / `move` / `scroll` 直接按图片像素给坐标即可，自动换算；`locate` / `cursor` / `click #N` 的返回位置也统一成图片像素，避免模型在不同坐标系之间来回换算。坐标基准只在当前轮内有效。
 
 - 远端 Linux 截图快路径：helper 在首次 `computer_screenshot` 时启动常驻 `_agent-capture`（Mutter ScreenCast + PipeWire，JPEG，12fps），把最新帧缓存到 `/tmp/hl-computer/shots/agent-latest.jpg`；后续截图直接读缓存并做 region/scale 处理，不再每次启动 `gnome-screenshot`。缓存失效、采集器未启动或 screencast 不可用时自动回退原路径。进程由 `/tmp/hl-computer/agent-capture.pid` 管理。
 - 本地命令 fast path：当全局电脑操作启用且视觉模式为 `frames` 时，用户在对话里直接输入一条行命令（如 `screenshot`、`click 412 88`、`press ctrl+c`），`AgentRuntime` 会在本地执行对应工具，不请求模型；模型输出的逐行命令同样在行结束时立即执行。

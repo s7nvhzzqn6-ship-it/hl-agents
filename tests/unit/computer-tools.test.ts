@@ -317,6 +317,24 @@ test("computer: 急停后除自检与停止外一律拒绝，/computer 恢复语
   });
 });
 
+test("computer: 自动超时急停下一次操作自动恢复，无需用户输 /computer", async () => {
+  await withWorkspace(async (workspace) => {
+    const fake = fakeBackend({ stopped: true, stopReason: "timeout" });
+    const { byName } = buildTools({ mode: "auto" }, { fake });
+
+    // 只读截图先自动清掉超时标记
+    const shot = await runTool(byName.computer_screenshot!, {}, workspace);
+    assert.equal(shot.ok, true);
+    assert.equal(await fake.backend.isStopped(), false);
+
+    // 后续动作照常执行，并重新拉起接管提示条
+    const click = await runTool(byName.computer_click!, { coordinate: [10, 20] }, workspace);
+    assert.equal(click.ok, true);
+    assert.deepEqual(fake.calls.at(-1)?.payload.coordinate, [10, 20]);
+    assert.ok(fake.guards.length > 0);
+  });
+});
+
 test("computer: 停止标记与提示条状态目录", async () => {
   const dir = await mkdtemp(path.join(os.tmpdir(), "hl-computer-state-"));
   try {
@@ -1058,6 +1076,23 @@ test("computer: 画面未变化时截图不再重复附加图片", async () => {
   });
 });
 
+test("computer: 拖动后画面未变化时给出针对性诊断，不再让模型只会 Ctrl+Z", async () => {
+  await withWorkspace(async (workspace) => {
+    const { byName } = buildTools({}, { fake: fakeBackend() });
+    assert.equal((await runTool(byName.computer_batch!, { commands: ["screenshot"] }, workspace)).ok, true);
+    const batch = await runTool(
+      byName.computer_batch!,
+      { commands: ["drag 10 10 20 20", "screenshot"] },
+      workspace,
+    );
+    assert.equal(batch.ok, true);
+    assert.match(String(batch.content), /画面与上一张截图相同/);
+    assert.match(String(batch.content), /先按 Escape 关掉仍打开的下拉菜单/);
+    assert.match(String(batch.content), /形状填充不是『无填充』/);
+    assert.match(String(batch.content), /drag 起终点都在白色画布内/);
+  });
+});
+
 test("computer: DeepSeek 回退离散截图，显式视频流模型优先连续视频", () => {
   assert.equal(
     resolveComputerVisualMode({ providerId: "deepseek", model: "deepseek-flash", supportsImages: true }),
@@ -1164,7 +1199,8 @@ test("computer: 默认截图 1:1 原生分辨率，显式 scale 才换算", asyn
     );
     assert.equal(explicit.ok, true);
     assert.equal(explicit.meta?.scale, 0.5);
-    assert.match(String(explicit.content), /乘以 2\.000/);
+    assert.match(String(explicit.content), /直接按图片上的像素位置给坐标/);
+    assert.match(String(explicit.content), /附带图片 1280x800/);
   });
 });
 
@@ -2192,6 +2228,32 @@ test("computer_batch 快路径支持 type 并把末尾截图作为图片返回",
   });
 });
 
+test("computer_batch 快路径识别同比例缩小截图并记录坐标换算基准", async () => {
+  await withWorkspace(async (workspace) => {
+    const fake = fakeBackend({ platform: "darwin" });
+    const header = Buffer.alloc(24);
+    Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]).copy(header);
+    header.writeUInt32BE(13, 8);
+    header.write("IHDR", 12, "ascii");
+    header.writeUInt32BE(1600, 16);
+    header.writeUInt32BE(1000, 20);
+    const seen: Array<{ kind: string; coordinate?: unknown }> = [];
+    fake.backend.executeBatch = async (actions) =>
+      actions.map((action) => {
+        seen.push(action as { kind: string; coordinate?: unknown });
+        if (action.kind === "screenshot") {
+          return { ok: true, width: 2560, height: 1600, virtual_offset: [0, 0], scale: 1, imageBase64: header.toString("base64"), imageMime: "image/png" };
+        }
+        return { ok: true };
+      });
+    const { byName } = buildTools({}, { fake });
+    assert.equal((await runTool(byName.computer_batch!, { commands: ["screenshot", "wait 10"] }, workspace)).ok, true);
+    const click = await runTool(byName.computer_batch!, { commands: ["click 100 100", "wait 10"] }, workspace);
+    assert.equal(click.ok, true);
+    assert.deepEqual(seen.find((a) => a.kind === "click")?.coordinate, [160, 160]);
+  });
+});
+
 test("computer_screenshot 超上限图片先自缩并报告真实换算倍数", async () => {
   await withWorkspace(async (workspace) => {
     const fake = fakeBackend();
@@ -2228,7 +2290,7 @@ test("computer_screenshot 超上限图片先自缩并报告真实换算倍数", 
     assert.equal(shot.ok, true);
     assert.deepEqual(scales, [1, 0.625]);
     assert.match(String(shot.content), /附带图片 1600x1000/);
-    assert.match(String(shot.content), /乘以 1\.600/);
+    assert.match(String(shot.content), /工具层自动换算/);
     assert.equal((shot.meta as { image_width?: number }).image_width, 1600);
     assert.equal((shot.meta as { click_scale?: number }).click_scale, 1.6);
   });
@@ -2258,9 +2320,9 @@ test("computer_screenshot 同比例缩小（后端报坐标空间但图片字节
     const { byName } = buildTools({}, { fake });
     const shot = await runTool(byName.computer_screenshot!, {}, workspace);
     assert.equal(shot.ok, true);
-    // 必须提示换算，否则模型按缩小图读数、系统按大坐标执行，坐标系统性偏移
+    // 工具层必须记住缩小后的画面，后续按图片像素给坐标的动作自动换算
     assert.match(String(shot.content), /附带图片 1600x1000/);
-    assert.match(String(shot.content), /乘以 1\.600/);
+    assert.match(String(shot.content), /工具层自动换算/);
     assert.doesNotMatch(String(shot.content), /图片像素即坐标/);
     assert.equal((shot.meta as { click_scale?: number }).click_scale, 1.6);
   });
@@ -2416,4 +2478,121 @@ test("本机后端急停标记对所有后端一致", async () => {
   assert.equal(await backend.stopReason(), "hotkey");
   await backend.clearStop();
   assert.equal(await backend.isStopped(), false);
+});
+
+/** 让假后端交回一张 1600x1000 的图片，但报告 2560x1600 的点击坐标空间 */
+function injectScaledShot(fake: ReturnType<typeof fakeBackend>, size: { imageW: number; imageH: number; width: number; height: number; offset?: [number, number] }) {
+  const original = fake.backend.runPs;
+  fake.backend.runPs = async (script, payload, opts) => {
+    if (script === "capture.ps1") {
+      const outPath = String(payload.outPath ?? "");
+      await mkdir(path.dirname(outPath), { recursive: true });
+      const header = Buffer.alloc(24);
+      Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]).copy(header);
+      header.writeUInt32BE(13, 8);
+      header.write("IHDR", 12, "ascii");
+      header.writeUInt32BE(size.imageW, 16);
+      header.writeUInt32BE(size.imageH, 20);
+      await writeFile(outPath, header);
+      return {
+        ok: true,
+        path: outPath,
+        width: size.width,
+        height: size.height,
+        virtual_offset: size.offset ?? [0, 0],
+        scale: 1,
+      };
+    }
+    return await original(script, payload, opts);
+  };
+}
+
+test("缩小截图后 click / drag / move / scroll 直接按图片像素给坐标，工具层自动换算", async () => {
+  await withWorkspace(async (workspace) => {
+    const fake = fakeBackend();
+    injectScaledShot(fake, { imageW: 1600, imageH: 1000, width: 2560, height: 1600 });
+    const { byName } = buildTools({}, { fake });
+    const shot = await runTool(byName.computer_screenshot!, {}, workspace);
+    assert.equal(shot.ok, true);
+
+    const click = await runTool(byName.computer_click!, { coordinate: [456, 78] }, workspace);
+    assert.equal(click.ok, true);
+    assert.deepEqual(fake.calls.at(-1)?.payload.coordinate, [730, 125]);
+    assert.match(String(click.content), /\[456, 78\]（截图图片像素）/);
+
+    const drag = await runTool(
+      byName.computer_drag!,
+      { start_coordinate: [900, 250], end_coordinate: [1200, 450] },
+      workspace,
+    );
+    assert.equal(drag.ok, true);
+    assert.deepEqual(fake.calls.at(-1)?.payload.from, [1440, 400]);
+    assert.deepEqual(fake.calls.at(-1)?.payload.to, [1920, 720]);
+
+    const move = await runTool(byName.computer_move_mouse!, { coordinate: [100, 200] }, workspace);
+    assert.equal(move.ok, true);
+    assert.deepEqual(fake.calls.at(-1)?.payload.coordinate, [160, 320]);
+
+    const scroll = await runTool(byName.computer_scroll!, { coordinate: [10, 20] }, workspace);
+    assert.equal(scroll.ok, true);
+    assert.deepEqual(fake.calls.at(-1)?.payload.coordinate, [16, 32]);
+
+    // 光标回报也用图片像素，模型可以直接拿去 click
+    const cursor = await runTool(byName.computer_get_cursor_position!, {}, workspace);
+    assert.match(String(cursor.content), /\[6, 13\]（截图图片像素）/);
+
+    // 新一轮没有截图时不再套用旧画面的换算
+    const fresh = await byName.computer_click!.run(
+      { coordinate: [456, 78] },
+      { ...context(workspace), turnId: "turn-other" },
+    );
+    assert.equal(fresh.ok, true);
+    assert.deepEqual(fake.calls.at(-1)?.payload.coordinate, [456, 78]);
+  });
+});
+
+test("computer_batch 按批次开始时的截图换算坐标，批次内截图不改变基准", async () => {
+  await withWorkspace(async (workspace) => {
+    const fake = fakeBackend();
+    injectScaledShot(fake, { imageW: 1600, imageH: 1000, width: 2560, height: 1600 });
+    const { byName } = buildTools({}, { fake });
+    // 先有一张发给模型的截图作为坐标基准
+    assert.equal((await runTool(byName.computer_screenshot!, {}, workspace)).ok, true);
+
+    const batch = await runTool(
+      byName.computer_batch!,
+      { commands: ["click 456 78", "drag 900 250 1200 450", "screenshot"] },
+      workspace,
+    );
+    assert.equal(batch.ok, true);
+    assert.doesNotMatch(String(batch.content), /乘以/);
+    const click = fake.calls.find((call) => call.payload.action === "click");
+    const drag = fake.calls.find((call) => call.payload.action === "drag");
+    assert.deepEqual(click?.payload.coordinate, [730, 125]);
+    assert.deepEqual(drag?.payload.from, [1440, 400]);
+    assert.deepEqual(drag?.payload.to, [1920, 720]);
+  });
+});
+
+test("region 裁剪截图按虚拟屏原点与缩放一起换算坐标", async () => {
+  await withWorkspace(async (workspace) => {
+    const fake = fakeBackend();
+    injectScaledShot(fake, {
+      imageW: 400,
+      imageH: 250,
+      width: 800,
+      height: 500,
+      offset: [1600, 1000],
+    });
+    const { byName } = buildTools({}, { fake });
+    const shot = await runTool(
+      byName.computer_screenshot!,
+      { region: [0.625, 0.625, 0.9375, 0.9375] },
+      workspace,
+    );
+    assert.equal(shot.ok, true);
+    const click = await runTool(byName.computer_click!, { coordinate: [100, 50] }, workspace);
+    assert.equal(click.ok, true);
+    assert.deepEqual(fake.calls.at(-1)?.payload.coordinate, [1800, 1100]);
+  });
 });

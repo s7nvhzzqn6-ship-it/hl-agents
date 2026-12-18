@@ -58,6 +58,8 @@ export {
   computerPaths,
   computerToolSummaries,
   buildComputerSubAgentPrompt,
+  COMPUTER_SUBAGENT_MAX_STEPS,
+  COMPUTER_SUBAGENT_NO_PROGRESS_BATCHES,
   createComputerBackend,
   createComputerTaskTool,
   createComputerTools,

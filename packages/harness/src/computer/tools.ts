@@ -31,7 +31,7 @@ import {
 import { getLocalOcr, type LocalOcrRecognizer, type OcrLine } from "./local-ocr.ts";
 
 const COORD_DESCRIPTION =
-  "截图图片上的像素坐标 [x, y]：直接按 computer_screenshot / computer_batch 附带截图的像素量取（macOS 后端会自动换算成屏幕逻辑点；Windows / 远端 Linux 若结果标注 scale≠1，按结果提示换算）";
+  "截图图片上的像素坐标 [x, y]：直接按 computer_screenshot / computer_batch 附带截图的像素量取，工具层会自动换算到屏幕点击坐标（含截图缩放与 region 偏移）；没有最近截图时按虚拟屏像素处理";
 
 /** 观测类工具（只读）；readonly 模式下全部允许 */
 const READONLY_TOOLS = new Set([
@@ -252,6 +252,23 @@ const BACKGROUND_CONTROL_TOOLS = new Set([
 const NORMALIZED_COORD_FIELDS = [
   "coordinate", "from", "to", "start_coordinate", "end_coordinate",
 ];
+/** 坐标取自截图画面的指针类工具：按最近一张截图的图片像素给坐标，工具层换算到点击坐标空间 */
+const FRAME_COORD_TOOLS = new Set([
+  "computer_click", "computer_drag", "computer_move_mouse", "computer_scroll",
+]);
+/** 最近一张发给模型的截图：图片像素与点击坐标空间的对应关系 */
+interface ScreenFrame {
+  turnId: string;
+  /** 截图区域的点击坐标空间尺寸 */
+  width: number;
+  height: number;
+  /** 截图区域左上角在点击坐标空间中的位置（region 裁剪时非零） */
+  offsetX: number;
+  offsetY: number;
+  /** 实际发给模型的图片像素尺寸 */
+  imageWidth: number;
+  imageHeight: number;
+}
 
 
 export interface ComputerToolsOptions {
@@ -922,6 +939,82 @@ export function createComputerTools(options: ComputerToolsOptions): Tool[] {
   /** 最近一次截图的画面尺寸，供归一化坐标换算 */
   const lastFrameSize = new Map<string, { width: number; height: number }>();
   /**
+   * 最近一张发给模型的截图与点击坐标空间的对应关系。
+   * 屏幕长边超过 MAX_DELIVERED_IMAGE_EDGE 时，发给模型的图片会被等比缩小（如 2560x1600 → 1600x1000），
+   * 模型在图上量到的像素不能直接当点击坐标。此前只在结果末尾提示「乘以 1.600」让模型自己换算，
+   * 模型经常忽略，点击整体偏到标题栏。现在由工具层统一换算：模型始终按截图图片像素给坐标。
+   * 只在同一轮内生效，避免新一轮里把来自窗口列表等处的屏幕坐标误当成图片坐标。
+   */
+  let frameMap: ScreenFrame | undefined;
+  /** 批量执行期间固定用批次开始时的截图：整批坐标都按模型实际看到的那张图换算 */
+  let pinnedFrame: ScreenFrame | undefined;
+  let pinningFrame = false;
+  const frameFor = (ctx: ToolContext): ScreenFrame | undefined => {
+    const frame = pinningFrame ? pinnedFrame : frameMap;
+    return frame && frame.turnId === ctx.turnId ? frame : undefined;
+  };
+  const frameIsScaled = (frame: ScreenFrame): boolean =>
+    Math.abs(frame.imageWidth - frame.width) > Math.max(1, frame.width * 0.005) ||
+    Math.abs(frame.imageHeight - frame.height) > Math.max(1, frame.height * 0.005) ||
+    frame.offsetX !== 0 ||
+    frame.offsetY !== 0;
+  const toClickSpace = (frame: ScreenFrame, value: [number, number]): [number, number] => {
+    if (!frameIsScaled(frame)) return value;
+    return [
+      Math.round(frame.offsetX + (value[0] * frame.width) / frame.imageWidth),
+      Math.round(frame.offsetY + (value[1] * frame.height) / frame.imageHeight),
+    ];
+  };
+  const toImageSpace = (frame: ScreenFrame, value: [number, number]): [number, number] => [
+    Math.round(((value[0] - frame.offsetX) * frame.imageWidth) / frame.width),
+    Math.round(((value[1] - frame.offsetY) * frame.imageHeight) / frame.height),
+  ];
+  /**
+   * 返回给模型看的坐标文本：画面经过缩放时写成图片像素（与模型看到的截图一致），
+   * 否则保留点击坐标。这样 locate / cursor / click #N 的结果可以直接拿去 click。
+   */
+  const pointText = (ctx: ToolContext, value: [number, number]): string => {
+    const frame = frameFor(ctx);
+    if (!frame || !frameIsScaled(frame)) return `[${value[0]}, ${value[1]}]`;
+    const image = toImageSpace(frame, value);
+    return `[${image[0]}, ${image[1]}]（截图图片像素）`;
+  };
+  /** 把按截图图片像素给出的坐标字段换算到点击坐标空间 */
+  const applyFrame = <T extends Record<string, unknown>>(name: string, input: T, ctx: ToolContext): T => {
+    if (!FRAME_COORD_TOOLS.has(name) || input.normalized === true) return input;
+    const frame = frameFor(ctx);
+    if (!frame || !frameIsScaled(frame)) return input;
+    const converted: Record<string, unknown> = { ...input };
+    for (const field of NORMALIZED_COORD_FIELDS) {
+      const value = converted[field];
+      if (Array.isArray(value) && value.length === 2 && value.every(Number.isFinite)) {
+        converted[field] = toClickSpace(frame, [Number(value[0]), Number(value[1])]);
+      }
+    }
+    return converted as T;
+  };
+  /** 截图结果确实到了模型眼前时，记为后续坐标换算的基准画面 */
+  const recordFrame = (ctx: ToolContext, meta: Record<string, unknown>): void => {
+    const width = Number(meta.width ?? 0);
+    const height = Number(meta.height ?? 0);
+    const imageWidth = Number(meta.image_width ?? meta.width ?? 0);
+    const imageHeight = Number(meta.image_height ?? meta.height ?? 0);
+    const visible = meta.inlined === true || meta.unchanged === true;
+    if (meta.no_context === true || !visible || !(width > 0 && height > 0 && imageWidth > 0 && imageHeight > 0)) {
+      return;
+    }
+    const offset = Array.isArray(meta.virtual_offset) ? meta.virtual_offset.map(Number) : [0, 0];
+    frameMap = {
+      turnId: ctx.turnId,
+      width,
+      height,
+      offsetX: Number(offset[0] ?? 0),
+      offsetY: Number(offset[1] ?? 0),
+      imageWidth,
+      imageHeight,
+    };
+  };
+  /**
    * computer_snapshot 最近一次输出的元素编号表：#1、#2… → locator / 控件中心坐标。
    * 行命令 click #N / press #N / type #N / focus #N 与对应的工具 target 都消费这个编号，
    * 编号过期时明确报错而不是落到错误控件上。
@@ -1026,7 +1119,15 @@ export function createComputerTools(options: ComputerToolsOptions): Tool[] {
     // 只缓存「未急停」；急停后必须每次都重新读，避免 /computer 清除后仍被旧值拒绝
     if (stopped) stopCache.delete(backend as object);
     if (stopped && !STOP_EXEMPT_TOOLS.has(toolName)) {
-      throw await stoppedError();
+      const reason = await backend.stopReason();
+      // 超时是提示条自动写的急停（无人按停止键），不是用户意图：下一次电脑操作直接恢复，
+      // 免得每次都要用户手输 /computer。热键 / 按钮 / 显式 stop 仍保持急停语义。
+      if (reason === "timeout") {
+        await backend.clearStop();
+        clearGateCaches();
+      } else {
+        throw await stoppedError();
+      }
     }
     if (!readonly) {
       const cachedGuard = guardCache.get(backend as object);
@@ -1090,6 +1191,8 @@ export function createComputerTools(options: ComputerToolsOptions): Tool[] {
           }
           input = converted;
         }
+        // 模型按最近一张截图的图片像素给指针坐标；批量执行时由调用方固定批次开始时的画面
+        input = applyFrame(spec.name, input, ctx);
         if (!spec.readonly && cfg.mode !== "dry-run" && cfg.mode !== "guide" && cfg.mode !== "readonly") {
           const assessment = assessDanger(spec.name, input);
           if (assessment.level !== "none") {
@@ -1131,6 +1234,7 @@ export function createComputerTools(options: ComputerToolsOptions): Tool[] {
           const width = Number(result.meta.width);
           const height = Number(result.meta.height);
           if (width > 0 && height > 0) lastFrameSize.set(options.botId, { width, height });
+          recordFrame(ctx, result.meta as Record<string, unknown>);
         }
         return result;
       } catch (error) {
@@ -1153,7 +1257,7 @@ export function createComputerTools(options: ComputerToolsOptions): Tool[] {
     name: "computer_screenshot",
     description:
       "Capture the whole virtual desktop (all monitors) to a file inside the workspace and return its path, size, virtual_offset and the foreground window. " +
-      "Default resolution is 1:1 with the click coordinate space (image pixels map directly to click coordinates); pass scale to shrink on purpose. " +
+      "Screenshots whose long edge exceeds the delivery limit are scaled down before being sent; give click/drag coordinates directly in the delivered image's pixels — the tools convert them to the click coordinate space automatically. " +
       "The image is also attached to this tool result as visual input, so you can inspect it directly; use image_view(path) to look again, and computer_snapshot when you need controls instead of pixels. " +
       "Parameters: path (optional workspace-relative .jpg/.png; default .hl/screenshots/shot-*.jpg), region (optional [x0,y0,x1,y1] fractions 0..1), scale (optional 0.1..1), no_context (optional bool; save the file for the host but do NOT attach the image to the model context — use when you only need it for records), expected_window (optional hwnd; refuse when the foreground window changed). " +
       "Coordinates for other computer_* tools are virtual-screen pixels; add virtual_offset to a monitor-local pixel.",
@@ -1429,7 +1533,7 @@ export function createComputerTools(options: ComputerToolsOptions): Tool[] {
       const samePixels = imageWidth === width && imageHeight === height;
       const sizeNote = samePixels
         ? `图片像素即坐标（${imageWidth}x${imageHeight}），直接使用图片上的坐标点击。`
-        : `附带图片 ${imageWidth}x${imageHeight}，点击坐标空间 ${width}x${height}；图片上量出的像素坐标要乘以 ${clickScale.toFixed(3)} 再传给 click。`;
+        : `附带图片 ${imageWidth}x${imageHeight}（点击坐标空间 ${width}x${height}）；直接按图片上的像素位置给坐标，click / drag / move / scroll 会自动换算。`;
       const lines = [
         `截图已保存：${target.display}（坐标空间 ${width}x${height}，scale=${effectiveScale}，virtual_offset=[${virtualOffset.join(", ")}]）`,
         sizeNote,
@@ -1445,7 +1549,7 @@ export function createComputerTools(options: ComputerToolsOptions): Tool[] {
         lines.push(
           samePixels
             ? "图片已作为视觉输入随本条结果发送，可直接分析画面；坐标直接使用图片上的像素位置。"
-            : `图片已作为视觉输入随本条结果发送，可直接分析画面；点击前把图片上量出的像素坐标乘以 ${clickScale.toFixed(3)} 换算到 ${width}x${height} 的点击坐标空间。`,
+            : `图片已作为视觉输入随本条结果发送，可直接分析画面；click / drag / move / scroll 直接使用图片上的像素坐标，工具层自动换算到 ${width}x${height} 的点击坐标空间。`,
         );
       } else if (bytes > MAX_INLINE_IMAGE_BYTES) {
         lines.push(
@@ -1812,7 +1916,7 @@ export function createComputerTools(options: ComputerToolsOptions): Tool[] {
       await gate("computer_get_cursor_position");
       const res = await executeComputerAction(backend, { kind: "cursor" }, { signal: ctx.signal });
       const cursor = Array.isArray(res.cursor) ? res.cursor : [0, 0];
-      return ok(`当前鼠标位置：[${cursor[0]}, ${cursor[1]}]（虚拟屏像素）`, {
+      return ok(`当前鼠标位置：${pointText(ctx, [Number(cursor[0] ?? 0), Number(cursor[1] ?? 0)])}`, {
         meta: { x: Number(cursor[0] ?? 0), y: Number(cursor[1] ?? 0) },
       });
     },
@@ -1933,7 +2037,7 @@ export function createComputerTools(options: ComputerToolsOptions): Tool[] {
         : "";
       const change = changeSummaryFromResult(res);
       return ok(
-        `已${verb}${targetNote} [${coordinate[0]}, ${coordinate[1]}]\n${change.text}`,
+        `已${verb}${targetNote} ${pointText(ctx, coordinate)}\n${change.text}`,
         {
           meta: {
             coordinate,
@@ -2421,7 +2525,7 @@ export function createComputerTools(options: ComputerToolsOptions): Tool[] {
       }
       const hit = await locateWithFastModel(target, ctx);
       return ok(
-        `定位「${target}」：点击坐标 [${hit.coordinate[0]}, ${hit.coordinate[1]}]（${hitLocationText(hit)}）`,
+        `定位「${target}」：点击坐标 ${pointText(ctx, hit.coordinate)}（${hitLocationText(hit)}）`,
         { meta: hitMeta(hit) },
       );
     },
@@ -2473,7 +2577,7 @@ export function createComputerTools(options: ComputerToolsOptions): Tool[] {
       );
       const change = changeSummaryFromResult(clickRes);
       return ok(
-        `${how}${verb}「${target}」：[${hit.coordinate[0]}, ${hit.coordinate[1]}]（${hitLocationText(hit)}）\n${change.text}`,
+        `${how}${verb}「${target}」：${pointText(ctx, hit.coordinate)}（${hitLocationText(hit)}）\n${change.text}`,
         { meta: { ...hitMeta(hit), action, change: change.meta } },
       );
     },
@@ -2948,7 +3052,7 @@ export function createComputerTools(options: ComputerToolsOptions): Tool[] {
       "Put click/type/press actions back-to-back; do NOT insert 'wait 1000' between them (each input already has a short human-like pause). " +
       "Add a single 'screenshot' only at the END of the batch to verify the result, not after every action. " +
       "The final screenshot is returned as a visual image in this tool result — do NOT re-capture it with bash screencapture and do NOT call image_view on it. " +
-      "Click coordinates use the screenshot's click coordinate space reported in the tool result (default screenshots are 1:1 with click coordinates; when the result notes scale≠1, multiply pixel coordinates by the factor shown). " +
+      "Click/drag/move/scroll coordinates are pixels on the screenshot image returned by the tool; the tools convert them to the click coordinate space automatically, so never multiply by the scale in the result. " +
       "For named controls (buttons, fields) prefer snapshot first, then click #N / press #N / type #N / focus #N which never needs pixel math. " +
       "In per-command execution the first failed command stops the batch and reports how many completed; no prefix is ever replayed. " +
       "Optional stop conditions: stop_on_text (stop when a control with this text/name appears), stop_on_window_change (stop when the foreground window changes), stop_on_error (default true). " +
@@ -3008,7 +3112,11 @@ export function createComputerTools(options: ComputerToolsOptions): Tool[] {
         const batchCfg = resolveConfig();
         const typingIntervalMs = Math.max(0, Math.round(batchCfg.typingIntervalMs || 0));
         const actions = effective.map((entry, index) =>
-          parsedToAction(entry.parsed, path.join(backend.stateDir, "screenshots", `batch-${Date.now()}-${index}.png`), typingIntervalMs),
+          parsedToAction(
+            { ...entry.parsed, input: applyFrame(entry.parsed.name, entry.parsed.input, ctx) },
+            path.join(backend.stateDir, "screenshots", `batch-${Date.now()}-${index}.png`),
+            typingIntervalMs,
+          ),
         );
         if (actions.every((action) => action !== null)) {
           const results = await backend.executeBatch(actions as ComputerAction[], {
@@ -3022,7 +3130,7 @@ export function createComputerTools(options: ComputerToolsOptions): Tool[] {
           let frameUnchanged = false;
           let foregroundTitle = "";
           let fastShotMeta:
-            | { width: number; height: number; scale: number; imageWidth: number; imageHeight: number }
+            | { width: number; height: number; scale: number; imageWidth: number; imageHeight: number; offsetX: number; offsetY: number }
             | undefined;
           for (let index = 0; index < results.length; index += 1) {
             const result: import("./backend.ts").PsResult = results[index] ?? { ok: false, content: "无结果" };
@@ -3060,13 +3168,28 @@ export function createComputerTools(options: ComputerToolsOptions): Tool[] {
                       Math.abs(size.width - candidateW) <= Math.max(2, candidateW * 0.05) &&
                       Math.abs(size.height - candidateH) <= Math.max(2, candidateH * 0.05),
                   );
-                if (size && (sizeMatches(predictedW, predictedH) || sizeMatches(coordW, coordH))) {
+                // 后端可能报坐标空间而图片字节同比例缩小（2560x1600 → 1600x1000）：
+                // 与独立截图路径一样识别，否则快路径拿不到截图帧、后续坐标不会自动换算。
+                const sameAspect = Boolean(
+                  size &&
+                    coordW > 0 &&
+                    coordH > 0 &&
+                    size.width > 0 &&
+                    size.height > 0 &&
+                    Math.abs(size.width / size.height - coordW / coordH) < 0.02,
+                );
+                if (size && (sizeMatches(predictedW, predictedH) || sizeMatches(coordW, coordH) || sameAspect)) {
+                  const offset = Array.isArray(result.virtual_offset)
+                    ? result.virtual_offset.map(Number)
+                    : [0, 0];
                   fastShotMeta = {
                     width: coordW,
                     height: coordH,
                     scale,
                     imageWidth: size.width,
                     imageHeight: size.height,
+                    offsetX: Number(offset[0] ?? 0),
+                    offsetY: Number(offset[1] ?? 0),
                   };
                 }
               }
@@ -3084,13 +3207,25 @@ export function createComputerTools(options: ComputerToolsOptions): Tool[] {
           if (images) {
             const meta = fastShotMeta;
             if (meta && meta.width > 0 && (meta.imageWidth !== meta.width || meta.imageHeight !== meta.height)) {
-              const clickScale = meta.width / meta.imageWidth;
-              note = `\n截图已作为视觉输入随本条结果发送（图片 ${meta.imageWidth}x${meta.imageHeight} → 点击坐标 ×${clickScale.toFixed(3)}，点击坐标空间 ${meta.width}x${meta.height}）；从图片上量出的坐标乘以该倍数再传给 click。`;
+              note = `\n截图已作为视觉输入随本条结果发送（图片 ${meta.imageWidth}x${meta.imageHeight}、点击坐标空间 ${meta.width}x${meta.height}）；直接用图片像素坐标操作，工具层自动换算。`;
+              if (!frameUnchanged) {
+                recordFrame(ctx, {
+                  width: meta.width,
+                  height: meta.height,
+                  image_width: meta.imageWidth,
+                  image_height: meta.imageHeight,
+                  virtual_offset: [meta.offsetX, meta.offsetY],
+                  inlined: true,
+                });
+              }
             } else {
               note = "\n截图已作为视觉输入随本条结果发送，可直接按图片像素坐标继续操作。";
             }
           } else if (frameUnchanged) {
             note = "\n画面与上一张截图相同（完全一致），未重复发送图片：如果这一批里刚做了点击/输入，很可能没有生效（焦点不对、坐标偏了或输入法拦截），不要原样重试。";
+            if (effective.some((entry) => entry.raw.trim().startsWith("drag "))) {
+              note += "\n拖动后画面没变化：先按 Escape 关掉仍打开的下拉菜单，检查形状填充不是『无填充』，并确认 drag 起终点都在白色画布内；不要直接 Ctrl+Z 重来。";
+            }
           }
           return ok(`批量完成（单次连接）：\n${steps.join("\n")}${fgNote}${note}`, { images, meta: { count: effective.length, batch: true, ...(foregroundTitle ? { foreground: foregroundTitle } : {}), ...(frameUnchanged ? { unchanged: true } : {}) } });
         }
@@ -3166,6 +3301,10 @@ export function createComputerTools(options: ComputerToolsOptions): Tool[] {
         }
         return undefined;
       };
+      // 整批固定用模型实际看到的那张截图：批次中间的截图只用于验证，不改变本批坐标基准
+      pinnedFrame = frameMap;
+      pinningFrame = true;
+      try {
       for (let index = 0; index < effective.length; index += 1) {
         const entry = effective[index]!;
         const tool = byName.get(entry.parsed.name);
@@ -3228,6 +3367,10 @@ export function createComputerTools(options: ComputerToolsOptions): Tool[] {
           }
         }
       }
+      } finally {
+        pinningFrame = false;
+        pinnedFrame = undefined;
+      }
       if (failed) {
         const failedAt =
           failedIndex !== undefined
@@ -3242,11 +3385,10 @@ export function createComputerTools(options: ComputerToolsOptions): Tool[] {
       if (images) {
         const imgW = shotMeta?.imageWidth ?? (shotMeta ? Math.round(shotMeta.width * shotMeta.scale) : 0);
         const imgH = shotMeta?.imageHeight ?? (shotMeta ? Math.round(shotMeta.height * shotMeta.scale) : 0);
-        const clickScale = shotMeta?.clickScale ?? (imgW > 0 && shotMeta ? shotMeta.width / imgW : 1);
         if (shotMeta && imgW > 0 && (imgW !== shotMeta.width || imgH !== shotMeta.height)) {
           note =
-            `\n截图已作为视觉输入随本条结果发送（图片 ${imgW}x${imgH} → 点击坐标 ×${clickScale.toFixed(3)}，点击坐标空间 ${shotMeta.width}x${shotMeta.height}）；` +
-            "从图片上量出的坐标乘以该倍数再传给 click。";
+            `\n截图已作为视觉输入随本条结果发送（图片 ${imgW}x${imgH}、点击坐标空间 ${shotMeta.width}x${shotMeta.height}）；` +
+            "直接用图片像素坐标操作，工具层自动换算。";
         } else {
           note = "\n截图已作为视觉输入随本条结果发送，可直接按图片像素坐标继续操作。";
         }
@@ -3256,6 +3398,9 @@ export function createComputerTools(options: ComputerToolsOptions): Tool[] {
       } else if (frameUnchanged) {
         note =
           "\n画面与上一张截图相同（完全一致），未重复发送图片：如果这一批里刚做了点击/输入，很可能没有生效（焦点不对、坐标偏了或输入法拦截），不要原样重试，先确认焦点/坐标或改用其他方式。";
+        if (effective.some((entry) => entry.raw.trim().startsWith("drag "))) {
+          note += "\n拖动后画面没变化：先按 Escape 关掉仍打开的下拉菜单，检查形状填充不是『无填充』，并确认 drag 起终点都在白色画布内；不要直接 Ctrl+Z 重来。";
+        }
       } else if (notInlined) {
         note =
           "\n截图超过 7MB 内联上限，未作为图片发送；请重新截图（会自动缩小）或减少区域后再看图。";

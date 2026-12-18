@@ -3,8 +3,9 @@ import assert from "node:assert/strict";
 import os from "node:os";
 import path from "node:path";
 import type { CompletionRequest, Provider, ProviderEvent } from "@hl/ai";
-import type { ToolContext } from "@hl/agent-core";
+import type { Tool, ToolContext } from "@hl/agent-core";
 import {
+  buildComputerSubAgentPrompt,
   createComputerTaskTool,
   type ComputerBackend,
   type ComputerTaskStep,
@@ -104,6 +105,9 @@ function makeTool(
     visualMode?: "video-stream" | "frames" | "text-only";
     userInterrupt?: () => boolean | Promise<boolean>;
     reasoningEffort?: "off" | "low" | "medium" | "high";
+    maxSteps?: number;
+    maxToolCalls?: number;
+    researchTools?: Tool[];
   } = {},
 ) {
   const fake = fakeBackend();
@@ -120,10 +124,11 @@ function makeTool(
     model: "test-model",
     workspace: os.tmpdir(),
     visualMode: overrides.visualMode ?? "text-only",
-    maxSteps: 6,
-    maxToolCalls: 8,
+    maxSteps: overrides.maxSteps ?? 6,
+    maxToolCalls: overrides.maxToolCalls ?? 8,
     ...(overrides.reasoningEffort ? { reasoningEffort: overrides.reasoningEffort } : {}),
     ...(overrides.userInterrupt ? { userInterrupt: overrides.userInterrupt } : {}),
+    ...(overrides.researchTools ? { researchTools: overrides.researchTools } : {}),
   });
   return { tool, fake, config };
 }
@@ -260,6 +265,58 @@ test("computer_task: manual 未批准时动作失败记录到步骤，子代理�
   assert.equal(scripted.requests.length, 2);
 });
 
+test("computer_task: context 把主 Bot 的经验要点带进子代理上下文", async () => {
+  const provider = new ScriptedProvider([
+    [{ type: "text", delta: "完成" }, { type: "done", stopReason: "end" }],
+  ]);
+  const { tool } = makeTool(provider);
+  const result = await tool.run(
+    {
+      goal: "在画图里画一个粉色椭圆",
+      context: "画图里无填充+无边框形状不可见；拖前先 Escape 关下拉菜单。",
+    },
+    context(os.tmpdir()),
+  );
+  assert.equal(result.ok, true);
+  const userMessage = String(provider.requests[0]?.messages.at(-1)?.content ?? "");
+  assert.match(userMessage, /在画图里画一个粉色椭圆/);
+  assert.match(userMessage, /主助手提供的背景经验/);
+  assert.match(userMessage, /无填充\+无边框形状不可见/);
+});
+
+test("computer_task: 检索工具注入子代理，frames 模式下也可见", async () => {
+  const researchTool: Tool = {
+    name: "knowledge_search",
+    description: "查知识库",
+    risk: "read",
+    idempotent: true,
+    inputSchema: { type: "object", properties: { query: { type: "string" } } },
+    async run() {
+      return { ok: true, content: "画图：先选纯色填充再拖" };
+    },
+  };
+  const provider = new ScriptedProvider([
+    [{ type: "text", delta: "完成" }, { type: "done", stopReason: "end" }],
+  ]);
+  const { tool } = makeTool(provider, { visualMode: "frames", researchTools: [researchTool] });
+  assert.equal((await tool.run({ goal: "查一下再画" }, context(os.tmpdir()))).ok, true);
+  const names = provider.requests[0].tools.map((item) => item.name);
+  assert.ok(names.includes("knowledge_search"));
+  assert.ok(names.includes("computer_batch"));
+  assert.match(
+    String(provider.requests[0].messages[0]?.content ?? ""),
+    /knowledge_search.*web_search/,
+  );
+});
+
+test("computer_task: 子代理提示词内置 mspaint 速查手册", () => {
+  const prompt = buildComputerSubAgentPrompt({ mode: "auto", stopHotkey: "ctrl+alt+esc", target: "local" });
+  assert.match(prompt, /画图软件（mspaint）速查手册/);
+  assert.match(prompt, /snapshot --brief --only buttons --grep/);
+  assert.match(prompt, /右键色块设颜色 2/);
+  assert.match(prompt, /Ctrl\+S 打开另存为/);
+});
+
 test("computer_task: 禁用模式直接失败且不请求模型", async () => {
   const provider = new ScriptedProvider([]);
   const fake = fakeBackend();
@@ -293,6 +350,96 @@ test("computer_task: 用户接管时中止并返回明确错误", async () => {
   const result = await tool.run({ goal: "点击测试按钮" }, context(os.tmpdir()));
   assert.equal(result.ok, false);
   assert.equal(result.error?.code, "COMPUTER_INTERRUPTED");
+});
+
+test("computer_task: 查资料不算无进展，不会误触发熔断", async () => {
+  const researchTool: Tool = {
+    name: "knowledge_search",
+    description: "查知识库",
+    risk: "read",
+    idempotent: true,
+    inputSchema: { type: "object", properties: { query: { type: "string" } } },
+    async run() {
+      return { ok: true, content: "画图：先选中椭圆再拖" };
+    },
+  };
+  const toolCall = (id: string, name: string, args: Record<string, unknown>) => [
+    { type: "tool_call" as const, call: { id, name, arguments: JSON.stringify(args) } },
+    { type: "done" as const, stopReason: "tool_use" as const },
+  ];
+  const observe = (id: string) => toolCall(id, "computer_batch", { commands: ["screenshot"] });
+  const provider = new ScriptedProvider([
+    toolCall("k1", "knowledge_search", { query: "画图" }),
+    toolCall("k2", "knowledge_search", { query: "椭圆" }),
+    observe("s1"), observe("s2"), observe("s3"), observe("s4"),
+    [{ type: "text", delta: "完成" }, { type: "done", stopReason: "end" }],
+  ]);
+  const { tool } = makeTool(provider, { researchTools: [researchTool], maxSteps: 20, maxToolCalls: 20 });
+  const result = await tool.run({ goal: "画个椭圆" }, context(os.tmpdir()));
+  assert.equal(result.ok, true);
+  assert.equal(result.content, "完成");
+});
+
+test("computer_task: 连续只截图不动作时提前熔断，不耗满主 Bot 的步数", async () => {
+  const observeStep = (id: string) => [
+    {
+      type: "tool_call" as const,
+      call: {
+        id,
+        name: "computer_batch",
+        arguments: JSON.stringify({ commands: ["screenshot"] }),
+      },
+    },
+    { type: "done" as const, stopReason: "tool_use" as const },
+  ];
+  const provider = new ScriptedProvider([
+    observeStep("s1"), observeStep("s2"), observeStep("s3"),
+    observeStep("s4"), observeStep("s5"), observeStep("s6"), observeStep("s7"),
+    [{ type: "text", delta: "完成" }, { type: "done", stopReason: "end" }],
+  ]);
+  const { tool } = makeTool(provider, { maxSteps: 20, maxToolCalls: 20 });
+  const result = await tool.run({ goal: "画一只小猪佩奇" }, context(os.tmpdir()));
+  assert.equal(result.ok, false);
+  assert.equal(result.error?.code, "COMPUTER_NO_PROGRESS");
+  assert.match(String(result.content), /连续 6 批只截图 \/ 快照/);
+  assert.equal((result.meta?.computerSteps as ComputerTaskStep[]).length, 6);
+  assert.ok(provider.requests.length <= 6, "熔断后不应继续请求模型");
+});
+
+test("computer_task: 中途有真实动作时重置观察计数，不误熔断", async () => {
+  const observeStep = (id: string) => [
+    {
+      type: "tool_call" as const,
+      call: {
+        id,
+        name: "computer_batch",
+        arguments: JSON.stringify({ commands: ["screenshot"] }),
+      },
+    },
+    { type: "done" as const, stopReason: "tool_use" as const },
+  ];
+  const actionStep = [
+    {
+      type: "tool_call" as const,
+      call: {
+        id: "a1",
+        name: "computer_batch",
+        arguments: JSON.stringify({ commands: ["click 10 20", "screenshot"] }),
+      },
+    },
+    { type: "done" as const, stopReason: "tool_use" as const },
+  ];
+  const provider = new ScriptedProvider([
+    observeStep("s1"), observeStep("s2"), observeStep("s3"),
+    observeStep("s4"), observeStep("s5"), actionStep,
+    observeStep("s6"), observeStep("s7"), observeStep("s8"),
+    [{ type: "text", delta: "完成" }, { type: "done", stopReason: "end" }],
+  ]);
+  const { tool } = makeTool(provider, { maxSteps: 20, maxToolCalls: 20 });
+  const result = await tool.run({ goal: "点击后再观察" }, context(os.tmpdir()));
+  assert.equal(result.ok, true);
+  assert.equal(result.content, "完成");
+  assert.equal((result.meta?.computerSteps as ComputerTaskStep[]).length, 9);
 });
 
 test("summarizeToolArgs: computer_task 与 computer_* 生成可读摘要", () => {

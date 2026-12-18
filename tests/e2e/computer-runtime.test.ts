@@ -229,11 +229,18 @@ test("computer runtime: 禁用时不注入工具，manual 模式只暴露 comput
     assert.match(manualSystem, /手动批准模式/);
     assert.match(manualSystem, /Ctrl\+Alt\+Esc|ctrl\+alt\+esc/);
 
-    // 子代理请求：独立系统提示词，frames 模式只暴露 computer_batch，上下文里只有委派的 goal
+    // 子代理请求：独立系统提示词，frames 模式只暴露 computer_batch 作桌面动作，
+    // 另带只读检索工具供它自己查用法；上下文里只有委派的 goal
     const subAgentFirst = provider.requests[2];
     assert.ok(subAgentFirst);
     const subAgentTools = subAgentFirst.tools.map((tool) => tool.name);
-    assert.deepEqual(subAgentTools, ["computer_batch"]);
+    assert.deepEqual(subAgentTools, [
+      "computer_batch",
+      "knowledge_list",
+      "knowledge_read",
+      "knowledge_search",
+      "web_search",
+    ]);
     const subAgentSystem = subAgentFirst.messages[0]?.content ?? "";
     assert.match(subAgentSystem, /主助手委派的电脑操作执行子代理/);
     assert.equal(subAgentFirst.messages.at(-1)?.content, "点击屏幕上的按钮");

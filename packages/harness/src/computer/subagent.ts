@@ -51,6 +51,8 @@ export interface ComputerTaskToolOptions {
   userInterrupt?: () => boolean | Promise<boolean>;
   /** 覆盖子代理系统提示词（测试用） */
   systemPrompt?: string;
+  /** 只读检索工具（知识库 / 联网搜索）：子代理遇到不认识的应用时可自行查用法 */
+  researchTools?: Tool[];
 }
 
 export interface ComputerSubAgentPromptOptions {
@@ -83,11 +85,14 @@ export function buildComputerSubAgentPrompt(input: ComputerSubAgentPromptOptions
       ? "先看再动：computer_screenshot 看屏幕（截图会作为图片随工具结果注入），或用 computer_snapshot 读 AT-SPI 控件树后按元素 id 操作（不移动鼠标、不抢焦点）。按名称找按钮 / 输入框时优先 snapshot + computer_invoke / computer_set_value / computer_focus，不要凭像素猜。"
       : "走 GUI 路径时先判断能否用控件树完成：按名称找按钮 / 输入框优先 snapshot（行命令 `snapshot`，常驻进程已加速），再用 click #N / press #N / type #N / focus #N（对应按控件中心点击 / invoke / set_value / focus，编号来自最近一次 snapshot）精确操作（例如计算器按键在 UIA 里有「七」「乘以」「等于」等），不要凭像素猜，也不要为了找控件先截图。目标文字明确但像素坐标不确定、按钮较小时，可用 `click_text 文本`（如 `click_text 等号`：先查控件树，找不到再用本地 OCR 匹配截图文字，未安装时用快模型看当前截图，定位并点击）或 `locate 文本` 只取坐标。必须看画面时再在 computer_batch 末尾放一个 screenshot（画面会作为图片随工具结果直接返回，不需要再用 bash screencapture + image_view 重看）。结果里已有图片就直接分析，不要对同一张图反复 image_view。如果截图提示「画面与刚才完全相同」，说明上一批动作没有生效，不要原样重试，先检查坐标/焦点，或改用其它方式（例如键盘快捷键）。",
     remoteLinux
-      ? "坐标点击的坐标来自 computer_screenshot 画面（逻辑像素，单屏通常从 0,0 开始）；Linux 快照不返回绝对坐标，不要用快照里的元素坐标点击。窗口切换/关闭在 Wayland 下有限，computer_move_window 不支持；可优先用控件动作与键盘快捷键。"
-      : "坐标使用 computer_screenshot / computer_batch 附带截图的点击坐标空间 [x, y]：默认截图按原生分辨率返回，图片像素与点击坐标 1:1，不需要换算（macOS 后端会把截图像素自动换算成屏幕逻辑点）。只有显式传 scale 或结果提示坐标空间与图片尺寸不同（如「乘以 2.000」）时，才先把图片上量出的像素坐标乘以结果里给出的倍数再传给 click；绝不能用 bash screencapture 生成的图片坐标去点 computer 工具。只需要留档不需要看图时用 `screenshot --no-context`（图片只保存文件、不进入上下文）；控件树过长或被截断时用 `snapshot --only buttons|inputs|text --offset N --limit N --brief --grep 关键词` 分页或精简筛选（`--brief` 只输出 `#N 名称`）。用 computer_batch 提交多步时，单批最多 12 条命令，把 click/type/press 连着写、只在整批末尾放一个 screenshot 验证结果，中间不要每步都 wait 或截图（本机键鼠每次动作有拟人停顿，连写即可）；页面跳转/应用启动后只在末尾放一个 800–1500ms 的 wait 再 screenshot，不要用 3000–5000ms 的长等待；同一个动作失败两次就换思路，不要原样重试；截图结果会带「前台应用」，先确认前台应用对不对再进行下一步。",
+      ? "坐标点击直接用 computer_screenshot 画面上量到的图片像素，工具层自动换算；Linux 快照不返回绝对坐标，不要用快照里的元素坐标点击。窗口切换/关闭在 Wayland 下有限，computer_move_window 不支持；可优先用控件动作与键盘快捷键。"
+      : "坐标直接使用 computer_screenshot / computer_batch 附带截图上量到的图片像素 [x, y]：工具层会自动换算到屏幕点击坐标（含截图缩放与 region 偏移），不要再乘任何倍数（macOS 后端也会自动换算成屏幕逻辑点）。绝不能用 bash screencapture 生成的图片坐标去点 computer 工具，工具层只认识本工具最近一次发给你的截图。只需要留档不需要看图时用 `screenshot --no-context`（图片只保存文件、不进入上下文）；控件树过长或被截断时用 `snapshot --only buttons|inputs|text --offset N --limit N --brief --grep 关键词` 分页或精简筛选（`--brief` 只输出 `#N 名称`）。用 computer_batch 提交多步时，单批最多 12 条命令，把 click/type/press 连着写、只在整批末尾放一个 screenshot 验证结果，中间不要每步都 wait 或截图（本机键鼠每次动作有拟人停顿，连写即可）；页面跳转/应用启动后只在末尾放一个 800–1500ms 的 wait 再 screenshot，不要用 3000–5000ms 的长等待；同一个动作失败两次就换思路，不要原样重试；截图结果会带「前台应用」，先确认前台应用对不对再进行下一步。",
     "走 GUI 鼠标键盘操作时，用批次末尾的截图或快照验证结果、不要盲目连续点击；等窗口或控件出现用 computer_wait 的条件等待，少用固定 sleep。完成前必须确认操作结果符合任务目标。",
     "画画 / 绘图 / 简笔画 / 图标 / 插图这类任务，先看任务要求：如果用户明确要「用鼠标键盘在画图软件里画 / 验证电脑操作」，就老老实实在该软件里用 computer_* 操作完成，不要偷换成 Python 脚本生成图片；只有目标只是产出一幅图片文件、没有要求操作绘图软件时，才优先在可用脚本环境里用 Python（PIL / matplotlib / svgwrite）或 HTML+SVG 生成 PNG/SVG 并保存成工作区文件（几步就能完成，且比鼠标手绘像得多）。",
     "严禁『画一笔 → Ctrl+Z 撤销 → 调颜色 → 再画 → 再撤销』这种循环：同一目标连续撤销（Ctrl+Z）或重画超过 2 次仍不满意，就停止重来，用当前最好的结果收尾并在最终结果里说明局限；不要为了追求完美反复清空画布、反复进『编辑颜色』改 RGB。颜色/轮廓在动手前一次设好，之后每个形状直接画、不要画完又撤销换色。",
+    "在画图软件（mspaint）里画形状的三条硬判据：① drag 之前必须先 `press Escape` 关闭所有下拉菜单，并用截图确认菜单已收起（截图里菜单还开着时，drag 只会关菜单，不会画任何东西）；② 形状填充必须是『纯色填充』，若是『无填充』再叠加『无边框』，画出来的形状完全透明、画布看起来还是空白——设完色后用 snapshot 或截图确认，不要把填充设成无填充；③ drag 的起点和终点都必须落在白色画布内（以当前截图实际画布边界为准，别跨到工具栏、调色板或画布外）。拖完截图若画布没有新增颜色，先 Escape 关菜单并检查填充与画布边界，不要直接 Ctrl+Z 重来；连续 2 次 drag 无变化就停止并报告原因。",
+    "画图软件（mspaint）速查手册（目标应用是画图时直接用，别自己一点点试）：① 打开：Win+R 输入 mspaint 回车，再 Win+Up 最大化；② 找工具：`snapshot --brief --only buttons --grep 椭圆|直线|铅笔|填充|橡皮`，用 `click #N` 或 `click_text 工具名`，不要凭像素猜；③ 颜色：左键色块设颜色 1（前景色 / 铅笔），右键色块设颜色 2（形状填充色），用 `snapshot --brief --grep 颜色` 找到「粉色 / 红色 / 黑色」后 `right_click #N`；④ 形状：形状填充下拉选「纯色填充」（绝不能是「无填充」），形状轮廓选「无边框」，设完按 Escape 关菜单；⑤ 绘制：drag 起终点都在白色画布内，批次末尾用 screenshot 验证；⑥ 选区虚线没消失：按 Escape 或点画布空白处；⑦ 保存：Ctrl+S 打开另存为，输入文件名回车，再截图确认。",
+    "遇到不认识的菜单、按钮或软件用法时，如果工具列表里有 `knowledge_search` / `web_search`，先用它们查一次简明操作要点（知识库优先，没有再用联网搜索），拿到要点就回到桌面继续操作：最多查 2 次，不要整篇复制教程，也不要为了确认已经会的操作而搜。检索是只读 tool_call，frames 模式下同样可用；检索不能替代对当前屏幕的观察。",
     "效率硬约束（违反就是白干）：① 同一个颜色/状态最多确认 2 次——设完色后用一次 screenshot 看一眼即可往下走，禁止反复『编辑颜色→输 RGB→确定→截图→再进编辑颜色』，第 2 次确认后无论满不满意都按当前颜色继续画。② computer_batch 每批最多 12 条命令，这是硬性上限，提交前自己数一遍，宁可拆成 2 批每批 6-8 条，也绝不塞 13 条以上（塞多了整批被拒、一步都不执行）。③ 连续 2 次截图显示画面没有实质变化时，不要再截图确认，直接改动作或收尾。④ 任务是验证键鼠操作能力，完成度优先于美观：先把主要形状画上画布并保存，细节不够完美也算成功，不要为了『像』耗几十步。",
     remoteLinux
       ? "如果远端桌面处于锁屏状态，操作会被拒绝：停止尝试并在最终结果里提示用户先在远端解锁屏幕（或关闭自动锁屏）后再继续。"
@@ -139,6 +144,38 @@ export function buildComputerSubAgentPrompt(input: ComputerSubAgentPromptOptions
   return lines.join("\n");
 }
 
+/** 子代理单轮最多执行多少批动作：避免无进展时耗满主 Bot 传进来的 999 步 */
+export const COMPUTER_SUBAGENT_MAX_STEPS = 48;
+/** 连续多少批只观察（截图 / 快照 / 窗口 / 等待）不动作，就判定为无进展并提前终止 */
+export const COMPUTER_SUBAGENT_NO_PROGRESS_BATCHES = 6;
+const MUTATING_TOOL_NAMES = new Set([
+  "computer_click", "computer_drag", "computer_move_mouse", "computer_scroll",
+  "computer_type", "computer_keypress", "computer_hold", "computer_release",
+  "computer_invoke", "computer_set_value", "computer_focus", "computer_click_text",
+]);
+/** 查资料是有效进展：既不算动作也不算“只观察不动作”，避免查两次就触发熔断 */
+const NEUTRAL_TOOL_NAMES = new Set([
+  "knowledge_search", "knowledge_read", "knowledge_list", "web_search",
+]);
+/** 判断一次工具调用是否真正动了界面：computer_batch 需要逐条解析行命令 */
+function toolHasMutatingAction(name: string, args: unknown): boolean {
+  if (MUTATING_TOOL_NAMES.has(name)) return true;
+  if (name !== "computer_batch") return false;
+  let commands: unknown;
+  try {
+    const parsedArgs = typeof args === "string" ? JSON.parse(args) : args;
+    commands = asObject(parsedArgs ?? {}).commands;
+  } catch {
+    return false;
+  }
+  if (!Array.isArray(commands)) return false;
+  return commands.some((command) => {
+    if (typeof command !== "string") return false;
+    const parsed = parseComputerActionLine(command);
+    return Boolean(parsed && MUTATING_TOOL_NAMES.has(parsed.name));
+  });
+}
+
 function cleanSubAgentText(text: string, streaming: boolean): string {
   const trimmed = text.trim();
   if (!trimmed) return "";
@@ -181,7 +218,8 @@ export function createComputerTaskTool(options: ComputerTaskToolOptions): Tool {
     description:
       "把桌面 GUI 操作委派给独立的电脑操作子代理执行：子代理在隔离上下文中自己截图、定位控件、点击/输入/按键并验证结果，" +
       "只把最终文本结果返回给你；中间步骤只显示在执行详情里，不进入当前对话上下文。" +
-      "需要查看或操作本机桌面 / 远端 Linux 桌面时调用本工具，goal 写清楚要操作的应用或窗口、目标、输入内容与成功判据。",
+      "需要查看或操作本机桌面 / 远端 Linux 桌面时调用本工具，goal 写清楚要操作的应用或窗口、目标、输入内容与成功判据。" +
+      "可用 context 传入从知识库 / 技能中提炼的相关经验要点（每个应用 3–8 条），子代理会把它当背景参考；不要把整篇文档或分步坐标塞进来。子代理也带只读检索工具（knowledge_search / web_search），遇到不认识的应用可自己查用法。",
     risk: "write",
     idempotent: false,
     parallelSafe: false,
@@ -193,20 +231,32 @@ export function createComputerTaskTool(options: ComputerTaskToolOptions): Tool {
           description:
             "要完成的桌面任务目标：应用/窗口、要执行的操作与输入内容、完成判据；一次只写一个明确任务。",
         },
+        context: {
+          type: "string",
+          description:
+            "可选：从知识库 / 技能中提炼的相关经验要点，帮助子代理避免重复踩坑（例如『画图里无填充+无边框形状不可见』）。只写要点，不写整篇文档或具体坐标。",
+        },
       },
       required: ["goal"],
       additionalProperties: false,
     },
     async run(raw, ctx): Promise<ToolResult> {
       let goal = "";
+      let context = "";
       try {
         const input = asObject(raw ?? {});
         goal = typeof input.goal === "string" ? input.goal.trim() : "";
+        context = typeof input.context === "string" ? input.context.trim() : "";
       } catch (error) {
         return fail("INVALID_ARGS", error instanceof Error ? error.message : String(error));
       }
       if (!goal) return fail("INVALID_ARGS", "goal must be a non-empty string");
       if (goal.length > 4000) goal = goal.slice(0, 4000);
+      if (context.length > 4000) context = context.slice(0, 4000);
+      // 主助手把知识库/技能里提炼过的经验带进来：子代理没有跨委派记忆
+      const taskGoal = context
+        ? `${goal}\n\n## 主助手提供的背景经验（仅供参考，按实际画面判断）\n${context}`
+        : goal;
 
       const config: ComputerUseSettingsView = {
         ...DEFAULT_COMPUTER_SETTINGS,
@@ -231,6 +281,10 @@ export function createComputerTaskTool(options: ComputerTaskToolOptions): Tool {
       for (const tool of tools) {
         // frames 模式与原先主 runtime 一致：只暴露 computer_batch，其余通过行式流式动作执行
         registry.register(frames && tool.name !== "computer_batch" ? { ...tool, hidden: true } : tool);
+      }
+      // 检索工具始终可见（含 frames 模式）：子代理可以自己查“这个软件怎么用”，不靠主 Bot 喂答案
+      for (const tool of options.researchTools ?? []) {
+        registry.register(tool);
       }
       const systemPrompt =
         options.systemPrompt ??
@@ -279,12 +333,18 @@ export function createComputerTaskTool(options: ComputerTaskToolOptions): Tool {
       const steps: ComputerTaskStep[] = [];
       const pending = new Set<ComputerTaskStep>();
       const byCallId = new Map<string, ComputerTaskStep>();
-      const stream = runtime.run(goal, ctx.signal);
+      const controller = new AbortController();
+      const onParentAbort = () => controller.abort();
+      if (ctx.signal.aborted) controller.abort();
+      else ctx.signal.addEventListener("abort", onParentAbort, { once: true });
+      const stream = runtime.run(taskGoal, controller.signal);
       let currentStepText = "";
       let lastText = "";
       let errorInfo: { code?: string; message: string } | undefined;
       let usage: Usage | undefined;
       let aborted = false;
+      let breakerReason: string | undefined;
+      let observationStreak = 0;
       try {
         for await (const event of stream as AsyncIterable<RunEvent>) {
           if (event.type === "step") {
@@ -302,6 +362,20 @@ export function createComputerTaskTool(options: ComputerTaskToolOptions): Tool {
             steps.push(step);
             pending.add(step);
             byCallId.set(event.call.id, step);
+            if (NEUTRAL_TOOL_NAMES.has(event.call.name)) {
+              // 查资料是进展，不改变观察计数
+            } else if (toolHasMutatingAction(event.call.name, event.call.arguments)) {
+              observationStreak = 0;
+            } else {
+              observationStreak += 1;
+              if (
+                observationStreak >= COMPUTER_SUBAGENT_NO_PROGRESS_BATCHES &&
+                !breakerReason
+              ) {
+                breakerReason = `连续 ${observationStreak} 批只截图 / 快照，没有执行任何操作`;
+                controller.abort();
+              }
+            }
           } else if (event.type === "tool_result") {
             const step = byCallId.get(event.call.id);
             if (step) {
@@ -325,6 +399,7 @@ export function createComputerTaskTool(options: ComputerTaskToolOptions): Tool {
           }
         }
       } finally {
+        ctx.signal.removeEventListener("abort", onParentAbort);
         // 中止时未收到结果的步骤按失败收尾，避免展示成已完成
         for (const step of pending) {
           step.state = "error";
@@ -332,14 +407,19 @@ export function createComputerTaskTool(options: ComputerTaskToolOptions): Tool {
         }
         pending.clear();
       }
-      if (ctx.signal.aborted) aborted = true;
+      if (ctx.signal.aborted || controller.signal.aborted) aborted = true;
 
       const streaming = frames;
       const cleaned = cleanSubAgentText(lastText, streaming);
+      const resultCode = breakerReason
+        ? "COMPUTER_NO_PROGRESS"
+        : errorInfo?.code === "MAX_STEPS"
+          ? "COMPUTER_STEP_LIMIT"
+          : errorInfo?.code;
       const meta = {
         computerSteps: steps,
         ...(usage ? { usage } : {}),
-        ...(errorInfo?.code ? { errorCode: errorInfo.code } : {}),
+        ...(resultCode ? { errorCode: resultCode } : {}),
       };
       options.logger?.({
         event: "computer_task.finish",
@@ -347,11 +427,21 @@ export function createComputerTaskTool(options: ComputerTaskToolOptions): Tool {
         steps: steps.length,
         aborted,
         durationMs: Date.now() - started,
-        ...(errorInfo?.code ? { code: errorInfo.code } : {}),
+        ...(resultCode ? { code: resultCode } : {}),
+        ...(breakerReason ? { reason: breakerReason } : {}),
         ...(usage ? { usage } : {}),
       });
 
       if (aborted) {
+        if (breakerReason) {
+          const message = `电脑操作子代理已提前终止：${breakerReason}。请换用控件树 / 快捷键，或把任务拆成更小的目标后重试。`;
+          return {
+            ok: false,
+            content: message,
+            error: { code: "COMPUTER_NO_PROGRESS", message, retryable: false },
+            meta,
+          };
+        }
         const interrupted = errorInfo?.code === "INTERRUPTED";
         const code = interrupted ? "COMPUTER_INTERRUPTED" : "COMPUTER_TASK_ABORTED";
         const message = interrupted
@@ -365,10 +455,13 @@ export function createComputerTaskTool(options: ComputerTaskToolOptions): Tool {
         };
       }
       if (errorInfo) {
-        const code = errorInfo.code ?? "COMPUTER_FAILED";
-        const content = cleaned
-          ? `${cleaned}\n\n（子代理异常结束：${errorInfo.message}）`
-          : `电脑操作子代理执行失败：${errorInfo.message}`;
+        const code = resultCode ?? "COMPUTER_FAILED";
+        const content =
+          errorInfo.code === "MAX_STEPS"
+            ? `${cleaned ? `${cleaned}\n\n` : ""}电脑操作子代理已达到 ${steps.length} 步上限并停止；请把任务拆成更小的目标后继续。`
+            : cleaned
+              ? `${cleaned}\n\n（子代理异常结束：${errorInfo.message}）`
+              : `电脑操作子代理执行失败：${errorInfo.message}`;
         return {
           ok: false,
           content,
