@@ -318,7 +318,7 @@ test("summarizeToolArgs: computer_task 与 computer_* 生成可读摘要", () =>
   assert.equal(normalizeToolSteps("bad"), undefined);
 });
 
-test("computer_task: 传入的 reasoningEffort 转发给子代理模型请求（用于关闭思考提速）", async () => {
+test("computer_task: 传入的 reasoningEffort 转发给子代理模型请求", async () => {
   const provider = new ScriptedProvider([
     [{ type: "text", delta: "完成" }, { type: "done", stopReason: "end" }],
   ]);

@@ -666,9 +666,10 @@ export function createRuntime(ctx: RuntimeCtx, options: RuntimeOptions): AgentRu
             maxContextChars: contextChars,
             temperature: ctx.config.temperature,
             maxTokens: ctx.config.maxOutputTokens,
-            // 电脑操作是快速键鼠动作，深度思考只会让每步多等十几秒（尤其公司网关）；
-            // 子代理强制关闭思考，主模型保持用户配置不变。
-            reasoningEffort: "off",
+            // 电脑操作必须先"想好再点"：需要规划每个形状的坐标/大小/顺序/颜色，
+            // 关掉思考会让子代理退化成"截图→乱点→再截图"的反应式循环，反而更慢更乱。
+            // 沿用主 Bot 的思考配置（auto 时由网关按模型默认），不强制关闭。
+            reasoningEffort,
             logger: ctx.logger ? (event) => ctx.logger?.({ ...event, botId }) : undefined,
             visualMode: computerVisualMode,
             target: workspaceEnv === "remote" ? "remote-linux" : "local",
