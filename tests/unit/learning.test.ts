@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import { appendFile, mkdtemp, readFile, rm, utimes } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
-import { LearningStore, listTraces } from "@hl/host";
+import { analyzeSubagentSteps, LearningStore, listTraces } from "@hl/host";
 import type { TurnView } from "@hl/protocol";
 
 function turn(overrides: Partial<TurnView> = {}): TurnView {
@@ -230,7 +230,34 @@ test("learning store: computer_task 子代理内部撤销/超批量被拒产生 
     assert.equal(ct.subagent.undos, 2);
     assert.equal(ct.subagent.oversizedBatch, 1);
     assert.equal(ct.subagent.errors, 1);
+    assert.ok(ct.subagent.actions.screenshot >= 2, "应统计 screenshot 动作");
+    assert.ok(ct.subagent.actions.drag >= 1, "应统计 drag 动作");
+    assert.ok(ct.subagent.sequence.length > 0, "应有压缩步骤序列");
   } finally {
     await rm(root, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 });
   }
+});
+
+test("子代理步骤分析：识别反复 snapshot 找工具却从不 drag 的卡点", () => {
+  const steps = [
+    { state: "done", summary: "snapshot --grep 椭圆" },
+    { state: "done", summary: "snapshot --only buttons --limit 80" },
+    { state: "done", summary: "click 620 157 ; screenshot" },
+    ...Array.from({ length: 11 }, () => ({ state: "done", summary: "snapshot --grep 椭圆 ; screenshot" })),
+    { state: "done", summary: "press escape ; snapshot --brief" },
+    { state: "done", summary: "press escape ; click 668 124" },
+  ];
+  const info = analyzeSubagentSteps(steps);
+  assert.ok(info);
+  assert.equal(info.steps, steps.length);
+  assert.ok((info.actions.snapshot ?? 0) >= 13, "应统计出大量 snapshot");
+  assert.equal(info.actions.drag ?? 0, 0, "没有 drag");
+  assert.ok((info.actions.escape ?? 0) >= 2, "应统计 escape");
+  assert.ok(
+    info.patterns.some((p) => p.includes("snapshot") && p.includes("drag")),
+    "应识别『反复 snapshot 却从不 drag』模式",
+  );
+  assert.ok(info.sequence.includes("snapshot×"), "序列应压缩连续重复");
+  assert.ok(info.sequence.length < 200, "序列应足够短给复盘模型读");
+  assert.equal(analyzeSubagentSteps([]), undefined);
 });

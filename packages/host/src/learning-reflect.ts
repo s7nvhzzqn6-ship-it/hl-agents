@@ -287,6 +287,7 @@ const SYSTEM_PROMPT = [
   "8. skillName 只给 runbook，小写英文、数字、连字符，3-40 字符；没有合适名字可省略。",
   "9. preferences 只在「用户纠正原文」里出现明确否定表达时输出；写一条可复用的偏好或禁忌，用自然语言，不要写命令或路径，最多 1 条；没有纠正时输出 []。",
   "10. 技能使用后本轮失败时，优先产出一条 pitfall：标题含技能名，正文用 ## 已知坑 写清坑在哪、怎么绕开，并给出可照做的命令或路径。",
+  "11. 若证据里有子代理的『失败模式 / 动作分布 / 步骤序列』，pitfall 的 ## 现象 与 ## 正确做法 必须直接针对这些客观卡点（例如『反复 snapshot 找工具却从不 drag』就写改用快捷键/直接坐标/换工具，而不是泛泛地说拆段或重试）。禁止套用『把大任务拆成多段』『失败就重试』『分阶段存盘』这类万能模板——它们不是从本次证据里得出的教训。",
 ].join("\n");
 
 function lessonDrafts(value: unknown): LessonDraft[] {
@@ -314,6 +315,9 @@ function evidenceBody(trace: TurnTrace, failed: TurnTrace["tools"]): string {
     if (tool.subagent) {
       lines.push(
         `- ${tool.name} 子代理内部：步骤=${tool.subagent.steps} 报错=${tool.subagent.errors} 撤销=${tool.subagent.undos} 超批量被拒=${tool.subagent.oversizedBatch}`,
+        `  动作分布：${Object.entries(tool.subagent.actions).map(([k, v]) => k + "=" + v).join(" ") || "无"}`,
+        `  步骤序列：${tool.subagent.sequence}`,
+        `  失败模式：${tool.subagent.patterns.join("；") || "无"}`,
       );
     }
   }

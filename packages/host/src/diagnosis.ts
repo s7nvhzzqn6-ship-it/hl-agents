@@ -143,7 +143,12 @@ export function buildLightDigest(trace: TurnTrace, screen: ScreenResult): string
       [
         `- ${tool.name} [${tool.state}]${tool.skill ? " skill=" + tool.skill : ""}${tool.errorCode ? " error=" + tool.errorCode : ""}`,
         tool.subagent
-          ? `  子代理内部：步骤=${tool.subagent.steps} 报错=${tool.subagent.errors} 撤销=${tool.subagent.undos} 超批量被拒=${tool.subagent.oversizedBatch}`
+          ? [
+              `  子代理内部：步骤=${tool.subagent.steps} 报错=${tool.subagent.errors} 撤销=${tool.subagent.undos} 超批量被拒=${tool.subagent.oversizedBatch}`,
+              `  动作分布：${Object.entries(tool.subagent.actions).map(([k, v]) => k + "=" + v).join(" ") || "无"}`,
+              `  步骤序列：${tool.subagent.sequence}`,
+              `  失败模式：${tool.subagent.patterns.join("；") || "无"}`,
+            ].join("\n")
           : "",
         tool.preview ? "  " + redactSecrets(tool.preview).slice(0, 400) : "",
       ].filter(Boolean).join("\n"),

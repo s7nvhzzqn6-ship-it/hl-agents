@@ -44,6 +44,12 @@ export interface LearningToolTrace {
     errors: number;
     undos: number;
     oversizedBatch: number;
+    /** 动作分布：snapshot/screenshot/click/drag/escape/type/press/wait 等 */
+    actions: Record<string, number>;
+    /** 压缩步骤序列（每步主导动作，连续重复合并），让复盘看到"一直在找工具"这类模式 */
+    sequence: string;
+    /** 检测到的失败模式，如"反复 snapshot 找工具但从未 drag" */
+    patterns: string[];
   };
 }
 
@@ -211,6 +217,79 @@ export function correctionsOf(turn: TurnView): string[] {
   return found;
 }
 
+/**
+ * 从 computer_task.steps 里提炼"动作分布 + 压缩序列 + 失败模式"。
+ * 复盘模型只看得到文字摘要，必须把"13 次 snapshot、0 次 drag"这种真正的卡点
+ * 直接摆出来，否则它会套用"任务被中止就拆段"的万能模板，学不到正确教训。
+ */
+export function analyzeSubagentSteps(
+  steps: readonly { state?: string; summary?: string; preview?: string }[],
+): NonNullable<LearningToolTrace["subagent"]> | undefined {
+  if (steps.length === 0) return undefined;
+  const actions: Record<string, number> = {};
+  let errors = 0;
+  let undos = 0;
+  let oversizedBatch = 0;
+  const seq: string[] = [];
+  // 行命令里出现的动作词；顺序即优先级（一条 batch 里可能有多个动作）。
+  const ACTIONS: Array<[RegExp, string]> = [
+    [/\bsnapshot\b/i, "snapshot"],
+    [/\bscreenshot\b/i, "screenshot"],
+    [/\bdrag\b/i, "drag"],
+    [/\bclick\b|click_text/i, "click"],
+    [/\btype\b/i, "type"],
+    [/\bpress\b/i, "press"],
+    [/\bwait\b/i, "wait"],
+    [/\bwindows\b/i, "windows"],
+    [/\bactivate\b/i, "activate"],
+    [/\bdoctor\b/i, "doctor"],
+    [/\bnavigate|\bopen\b/i, "navigate"],
+  ];
+  for (const step of steps) {
+    if (step.state === "error") errors += 1;
+    const text = (step.summary ?? "") + " " + (step.preview ?? "");
+    if (/ctrl\+?z|撤销/i.test(text)) undos += 1;
+    if (/1\.\.12|超过 12|超限|must be an array|整批不执行/i.test(text)) oversizedBatch += 1;
+    // 统计这一步里所有动作词
+    let dominant = "";
+    for (const [re, name] of ACTIONS) {
+      const hits = (text.match(re) ?? []).length;
+      if (hits > 0) {
+        actions[name] = (actions[name] ?? 0) + hits;
+        if (!dominant) dominant = name;
+      }
+    }
+    if (/escape/i.test(text)) actions.escape = (actions.escape ?? 0) + (text.match(/escape/gi) ?? []).length;
+    seq.push(dominant || "other");
+  }
+  // 压缩连续重复：snapshot,snapshot,snapshot -> snapshot×3
+  const parts: string[] = [];
+  for (const item of seq) {
+    const last = parts[parts.length - 1];
+    if (last && last.startsWith(item + "×")) {
+      parts[parts.length - 1] = item + "×" + (Number(last.slice(item.length + 1)) + 1);
+    } else if (last && last === item) {
+      parts[parts.length - 1] = item + "×2";
+    } else {
+      parts.push(item);
+    }
+  }
+  const sequence = parts.slice(0, 40).join("→") + (parts.length > 40 ? "→…" : "");
+  const patterns: string[] = [];
+  const snap = actions.snapshot ?? 0;
+  const drag = actions.drag ?? 0;
+  const click = actions.click ?? 0;
+  const esc = actions.escape ?? 0;
+  if (snap >= 6 && drag === 0) {
+    patterns.push(`反复 snapshot（${snap}次）却从未 drag——卡在"找工具/看界面"没真正动手`);
+  }
+  if (esc >= 3) patterns.push(`连续 escape（${esc}次）——反复打开又关闭菜单/对话框`);
+  if (click >= 10 && drag === 0) patterns.push(`点击 ${click} 次但无拖拽——只点控件没执行绘图动作`);
+  if (undos >= 3) patterns.push(`撤销 ${undos} 次——画了又取消的循环`);
+  if (oversizedBatch > 0) patterns.push(`超批量被拒 ${oversizedBatch} 次——整批命令未执行`);
+  return { steps: steps.length, errors, undos, oversizedBatch, actions, sequence, patterns };
+}
+
 function signalsOf(
   turn: TurnView,
   toolErrors: number,
@@ -280,26 +359,20 @@ export class LearningStore {
     assertSafe(turn.id, "turn id");
     const toolErrors = turn.tools.filter((tool) => tool.state === "error").length;
     const corrections = correctionsOf(turn);
-    // 从 computer_task 的子代理步骤里提炼客观失败特征（撤销/超批量/报错），
-    // 让复盘能看到主对话 2 个工具背后 80 步的踩坑，而不是只看到"一个工具失败"。
-    const subagentOf = (tool: TurnView["tools"][number]): LearningToolTrace["subagent"] => {
-      const steps = tool.steps ?? [];
-      if (steps.length === 0) return undefined;
-      let errors = 0;
-      let undos = 0;
-      let oversizedBatch = 0;
-      for (const step of steps) {
-        if (step.state === "error") errors += 1;
-        const text = (step.summary ?? "") + " " + (step.preview ?? "");
-        if (/ctrl\+?z|撤销/i.test(text)) undos += 1;
-        if (/1\.\.12|超过 12|超限|must be an array|整批不执行/i.test(text)) oversizedBatch += 1;
-      }
-      return { steps: steps.length, errors, undos, oversizedBatch };
-    };
+    // 从 computer_task 的子代理步骤里提炼客观失败特征（含动作分布/序列/失败模式），
+    // 让复盘能看到主对话背后子代理真正的卡点，而不是只看到"一个工具失败"。
+    const subagentOf = (tool: TurnView["tools"][number]): LearningToolTrace["subagent"] =>
+      analyzeSubagentSteps(tool.steps ?? []);
     const subagentFailed = turn.tools.some((tool) => {
       if (tool.name !== "computer_task") return false;
       const info = subagentOf(tool);
-      return Boolean(info && (info.errors > 0 || info.undos >= 2 || info.oversizedBatch > 0));
+      return Boolean(
+        info &&
+          (info.errors > 0 ||
+            info.undos >= 2 ||
+            info.oversizedBatch > 0 ||
+            info.patterns.length > 0),
+      );
     });
     const trace: TurnTrace = {
       version: 1,
