@@ -43,6 +43,13 @@ function buildArgs(namePattern) {
   return args;
 }
 
+// 单次测试运行的硬超时：正常情况下全量约 4–5 分钟，留足余量但仍远小于 CI 的 30 分钟 job 超时。
+// 之前没有该保护，任一测试文件挂起（如常驻子进程未 unref）就会静默卡到 CI 超时取消，
+// 既拿不到失败用例也浪费 30 分钟。超时后打印最后的 TAP 进度，便于定位卡点。
+const TIMEOUT_MS = Number(process.env.HL_TEST_TIMEOUT_MS) > 0
+  ? Number(process.env.HL_TEST_TIMEOUT_MS)
+  : 12 * 60 * 1000;
+
 /** 跑一次测试；输出实时透传，同时收集 TAP 文本用于提取失败用例名 */
 function run(args) {
   return new Promise((resolve) => {
@@ -52,6 +59,31 @@ function run(args) {
     process.once("SIGINT", forwardSignal);
     process.once("SIGTERM", forwardSignal);
     let output = "";
+    let timedOut = false;
+    let settled = false;
+    const cleanup = () => {
+      clearTimeout(timer);
+      process.removeListener("SIGINT", forwardSignal);
+      process.removeListener("SIGTERM", forwardSignal);
+    };
+    const finish = (result) => {
+      if (settled) return;
+      settled = true;
+      cleanup();
+      resolve(result);
+    };
+    const timer = setTimeout(() => {
+      timedOut = true;
+      process.stderr.write(
+        `\n[run-tests] 测试运行超过 ${Math.round(TIMEOUT_MS / 1000)} 秒，判定为挂起并终止。\n` +
+          "[run-tests] 通常是某个测试启动了未 unref / 未 close 的常驻子进程，或存在无超时的等待。\n" +
+          "[run-tests] 下方是最后收到的 TAP 输出，最后一行附近的用例即可能的卡点：\n",
+      );
+      const tail = output.split(/\r?\n/).filter(Boolean).slice(-20).join("\n");
+      if (tail) process.stderr.write(tail + "\n");
+      if (!child.killed) child.kill("SIGKILL");
+    }, TIMEOUT_MS);
+    timer.unref?.();
     const forward = (chunk, stream) => {
       output += chunk.toString();
       stream.write(chunk);
@@ -60,14 +92,10 @@ function run(args) {
     child.stderr.on("data", (chunk) => forward(chunk, process.stderr));
     child.on("error", (error) => {
       process.stderr.write(String(error) + "\n");
-      process.removeListener("SIGINT", forwardSignal);
-      process.removeListener("SIGTERM", forwardSignal);
-      resolve({ code: 1, signal: null, output });
+      finish({ code: 1, signal: null, output, timedOut });
     });
     child.on("exit", (code, signal) => {
-      process.removeListener("SIGINT", forwardSignal);
-      process.removeListener("SIGTERM", forwardSignal);
-      resolve({ code: code ?? 1, signal, output });
+      finish({ code: code ?? 1, signal, output, timedOut });
     });
   });
 }
@@ -97,6 +125,11 @@ function escapeRegExp(text) {
 
 async function main() {
   let result = await run(buildArgs());
+  if (result.timedOut) {
+    // 挂起属于确定性故障，重跑同样会卡住，直接失败退出并保留上面的诊断输出
+    process.exitCode = 1;
+    return;
+  }
   if (result.signal) {
     process.kill(process.pid, result.signal);
     return;
@@ -118,6 +151,10 @@ async function main() {
       "[run-tests] pattern: " + pattern + "\n\n",
   );
   const retry = await run(buildArgs(pattern));
+  if (retry.timedOut) {
+    process.exitCode = 1;
+    return;
+  }
   if (retry.signal) {
     process.kill(process.pid, retry.signal);
     return;

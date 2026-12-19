@@ -42,8 +42,14 @@ for (const file of await collect()) {
   }
   const pkg = JSON.parse(raw);
   if (pkg.version === version) continue;
-  pkg.version = version;
-  await writeFile(file, JSON.stringify(pkg, null, 2) + "\n");
+  // 只替换顶层 version 字段的字符串值，保留原文件的缩进 / 换行 / 数组格式，
+  // 避免 JSON.stringify 重写整个文件制造无关 diff（如把单行数组撑成多行）。
+  const next = raw.replace(/^(\s*"version"\s*:\s*)"[^"]*"/m, `$1"${version}"`);
+  if (next === raw) {
+    console.error("未能定位 version 字段：" + path.relative(ROOT, file));
+    process.exit(1);
+  }
+  await writeFile(file, next);
   changed.push(path.relative(ROOT, file));
 }
 

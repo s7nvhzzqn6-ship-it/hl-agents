@@ -298,6 +298,21 @@ function createPythonJsonMonitor(
       windowsHide: true,
       env: { ...process.env, TAG: String(USER_INPUT_TAG) },
     });
+    // 与 Windows hook 一致：常驻 python 监控子进程不应阻止宿主 / 测试进程退出。
+    // 缺这段时 ubuntu 上每个 createLinuxLocalBackend 都会留下一个 while True 的 python3，
+    // 持有事件循环导致 node --test 永不结束（CI 卡到 30 分钟超时）。
+    const unrefStream = (stream: { unref?: () => void } | null | undefined): void => {
+      try {
+        stream?.unref?.();
+      } catch {
+        // 某些平台 / 版本没有 unref
+      }
+    };
+    unrefStream(child.stdin as unknown as { unref?: () => void } | null);
+    unrefStream(child.stdout as unknown as { unref?: () => void } | null);
+    unrefStream(child.stderr as unknown as { unref?: () => void } | null);
+    child.unref();
+    child.stdin?.on("error", () => undefined);
     child.stdout?.on("data", (chunk) => {
       buffer += String(chunk);
       let index = buffer.indexOf("\n");

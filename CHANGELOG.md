@@ -2,6 +2,10 @@
 
 ## 未发布
 
+### 修复与优化
+
+- 修复 GitHub CI 长期卡住：Linux / macOS 输入监控的 python3 常驻子进程未 unref，导致 ubuntu runner 上测试进程持有事件循环、30 分钟超时被取消（本地 Windows 因 `ctypes.CDLL(None)` 报错使该进程立即退出而未暴露）。补齐 unref 处理，与 Windows hook 保持一致；`scripts/run-tests.mjs` 增加可配置全局超时（默认 12 分钟），挂起时打印最后 TAP 进度并快速失败，不再拖满 CI 配额。
+
 ## 0.0.9 - 2026-12-19
 
 > 本版汇总 0.0.8 以来的电脑操作子代理增强与设置页极简化，统一发布；`v0.0.9` 标签会触发桌面安装包构建。
