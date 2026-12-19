@@ -241,6 +241,9 @@ test("remote manager: 命令超时返回 timedOut 并写出中断信号", async 
       return client;
     }) as unknown as RemoteClientFactory,
   });
+  // exec 的超时定时器是 unref 的；Node 22 下若事件循环无其它句柄会提前结束并取消本用例。
+  // 用一个 ref 定时器保活，等到 exec 的超时逻辑真正跑完。
+  const keepAlive = setInterval(() => undefined, 500);
   try {
     const result = await manager.exec(config({ home: "/home/u" }), "sleep 999", {
       timeoutMs: 30,
@@ -248,6 +251,7 @@ test("remote manager: 命令超时返回 timedOut 并写出中断信号", async 
     assert.equal(result.timedOut, true);
     assert.equal(result.code, null);
   } finally {
+    clearInterval(keepAlive);
     manager.close();
   }
 });

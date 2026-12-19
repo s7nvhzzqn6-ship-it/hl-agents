@@ -2,9 +2,12 @@
 
 ## 未发布
 
+## 0.0.10 - 2026-12-19
+
 ### 修复与优化
 
 - 修复 GitHub CI 长期卡住：Linux / macOS 输入监控的 python3 常驻子进程未 unref，导致 ubuntu runner 上测试进程持有事件循环、30 分钟超时被取消（本地 Windows 因 `ctypes.CDLL(None)` 报错使该进程立即退出而未暴露）。补齐 unref 处理，与 Windows hook 保持一致；`scripts/run-tests.mjs` 增加可配置全局超时（默认 12 分钟），挂起时打印最后 TAP 进度并快速失败，不再拖满 CI 配额。
+- 修复挂起消除后暴露的一批 ubuntu 测试失败：CI 安装 Playwright Chromium；host computer api 平台断言改为平台无关（本机 Windows / Linux / macOS 均受支持，实时流能力由环境决定）；电脑操作 e2e 在无桌面环境接受截图步骤失败；微信网关退避定时器改为可取消、`stop()` 时立即结束，避免 Node 22 下未 ref 定时器导致测试被取消（同时修复关闭网关需等退避的真实缺陷）；remote 超时用例保留事件循环句柄。
 
 ## 0.0.9 - 2026-12-19
 

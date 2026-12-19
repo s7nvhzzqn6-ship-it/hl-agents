@@ -113,6 +113,9 @@ export class ILinkClient {
   private running = false;
   private stopped = false;
   private abort: AbortController | null = null;
+  /** 错误退避定时器；stop() 时清除以便关闭网关无需等待剩余退避时间。 */
+  private delayTimer: ReturnType<typeof setTimeout> | null = null;
+  private delayResolve: (() => void) | null = null;
   private seenMessages = new Set<string>();
   /** 串行化状态落盘：长轮询一批消息可能连改多次游标/令牌，避免并发写同一 tmp 文件。 */
   private saveChain: Promise<void> = Promise.resolve();
@@ -338,8 +341,17 @@ export class ILinkClient {
 
   private async delay(ms: number): Promise<void> {
     await new Promise<void>((resolve) => {
-      const timer = setTimeout(resolve, ms);
+      const finish = (): void => {
+        if (this.delayTimer === timer) {
+          this.delayTimer = null;
+          this.delayResolve = null;
+        }
+        resolve();
+      };
+      const timer = setTimeout(finish, ms);
       timer.unref?.();
+      this.delayTimer = timer;
+      this.delayResolve = finish;
     });
   }
 
@@ -370,6 +382,14 @@ export class ILinkClient {
     this.running = false;
     this.abort?.abort();
     this.abort = null;
+    // 立即结束错误退避等待，避免关闭网关时还要等 2s / 30s 的 unref 定时器
+    // （Node 22 下这类未 ref 的等待还会让测试进程事件循环提前结束）。
+    if (this.delayTimer) {
+      clearTimeout(this.delayTimer);
+      this.delayTimer = null;
+    }
+    this.delayResolve?.();
+    this.delayResolve = null;
   }
 
   // ---------- 发送 ----------

@@ -99,7 +99,8 @@ test("host computer api: 默认禁用、状态与设置视图字段", async () =
     assert.equal(status.data.approved, false);
     assert.equal(status.data.stopped, false);
     assert.equal(status.data.platform, process.platform);
-    assert.equal(status.data.supported, process.platform === "win32");
+    // 本机 bot 在 win32 / linux / darwin 均有对应本地后端，一律受支持
+    assert.equal(status.data.supported, true);
   } finally {
     await server.close();
     await rm(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 });
@@ -273,12 +274,13 @@ test("host computer api: 环境自检接口与平台能力一致", async () => {
     });
     assert.equal(doctor.status, 200);
     assert.equal(doctor.data.platform, process.platform);
-    assert.equal(doctor.data.supported, process.platform === "win32");
+    assert.equal(doctor.data.supported, true);
     if (process.platform === "win32") {
       assert.ok(doctor.data.powershell, "应报告 PowerShell 版本");
       assert.equal(doctor.data.uia, true, "应报告 UI Automation 可用");
     } else {
-      assert.match(doctor.data.error ?? "", /仅支持 Windows/);
+      // Linux / macOS 本机已支持；不再出现「仅支持 Windows」旧文案
+      assert.doesNotMatch(doctor.data.error ?? "", /仅支持 Windows/);
     }
   } finally {
     await server.close();
@@ -315,8 +317,13 @@ test("host computer api: 远程桌面连接前检测环境，不支持时给出�
       assert.equal(live.data.canView, true);
       assert.equal(live.data.canInput, true);
     } else {
-      assert.equal(live.data.supported, false);
-      assert.match(live.data.reason ?? "", /仅支持 Windows/);
+      // 本机 Linux / macOS 已支持；能否看画面取决于采集环境，不再由平台决定
+      assert.equal(live.data.supported, live.data.canView);
+      assert.equal(typeof live.data.canInput, "boolean");
+      if (!live.data.canView) {
+        assert.ok(live.data.reason, "无法查看时应给出明确原因");
+        assert.doesNotMatch(live.data.reason ?? "", /仅支持 Windows/);
+      }
     }
   } finally {
     await server.close();
@@ -461,7 +468,13 @@ test("host computer api: 实时桌面 WebSocket 推送二进制帧并校验接�
 
     if (process.platform !== "win32") {
       await waitFor(() => ready || errors.length > 0, 10_000, "不支持提示");
-      assert.ok(errors.some((message) => /仅支持 Windows/.test(message)));
+      // 非 Windows 本机后端无实时流：应给出明确的环境 / 能力错误，且不含旧文案
+      assert.ok(errors.length > 0, "非 Windows 后端应返回明确错误原因");
+      assert.doesNotMatch(errors.join(" "), /仅支持 Windows/);
+      assert.ok(
+        errors.some((m) => /实时截图不可用|不支持实时截图|暂不提供实时桌面流|不支持实时画面流|禁用模式/.test(m)),
+        `实际错误：${errors.join(" | ")}`,
+      );
       return;
     }
 
