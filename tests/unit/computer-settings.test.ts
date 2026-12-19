@@ -56,9 +56,10 @@ test("computer settings: 默认禁用且非法字段回退到默认值", () => {
     showTakeoverBanner: true,
     cdpPort: 9222,
   });
+  // 极简模式：非禁用一律折叠为 auto，隐藏字段钉死默认值；数值参数照常保留
   assert.deepEqual(custom, {
-    mode: "manual",
-    aiCanChangeMode: true,
+    mode: "auto",
+    aiCanChangeMode: false,
     defaultScale: 0.5,
     typingIntervalMs: 30,
     inputSpeed: 1.2,
@@ -66,11 +67,17 @@ test("computer settings: 默认禁用且非法字段回退到默认值", () => {
     stopHotkey: "ctrl+alt+q",
     takeoverMinutes: 0,
     takeoverMessage: "请勿操作",
-    approveObserve: true,
-    showTakeoverBanner: true,
+    approveObserve: false,
+    showTakeoverBanner: false,
     cdpPort: 9222,
-    toolMode: "lite",
+    toolMode: "all",
   });
+
+  // 关闭开关后保持禁用；所有非禁用档位都折叠为 auto
+  assert.equal(normalizeComputerSettings({ mode: "disabled" }).mode, "disabled");
+  for (const legacy of ["readonly", "dry-run", "guide", "background", "manual", "auto"]) {
+    assert.equal(normalizeComputerSettings({ mode: legacy }).mode, "auto");
+  }
 });
 
 test("computer settings: SettingsStore 持久化并兼容没有 computer 字段的旧配置", async () => {
@@ -93,7 +100,8 @@ test("computer settings: SettingsStore 持久化并兼容没有 computer 字段�
       computer: { ...initial.computer, mode: "manual", stopHotkey: "ctrl+alt+q" },
     });
     const saved = await store.load(fallback);
-    assert.equal(saved.computer.mode, "manual");
+    // 老配置里的 manual 被极简化折叠为 auto；数值参数仍正常持久化
+    assert.equal(saved.computer.mode, "auto");
     assert.equal(saved.computer.stopHotkey, "ctrl+alt+q");
 
     // 旧版本 settings.json 没有 computer 字段：加载后回到默认禁用

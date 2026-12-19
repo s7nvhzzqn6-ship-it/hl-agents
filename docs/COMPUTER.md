@@ -14,23 +14,15 @@
 
 ## 启用
 
-默认 **禁用**（不向模型注册 `computer_task`，也不注册任何 `computer_*` 工具或提示词段落，不占用上下文）。到 **全局设置 → 电脑操作** 选择运行模式并保存，下一轮对话生效。
+默认 **禁用**（不向模型注册 `computer_task`，也不注册任何 `computer_*` 工具或提示词段落，不占用上下文）。到 **全局设置 → 电脑操作** 打开唯一的「启用电脑操作」开关并保存，下一轮对话生效。
 
-| 模式 | 行为 |
-|---|---|
-| `disabled` | 不注册工具，聊天中完全不可见 |
-| `readonly` | 仅允许观测：截图、控件树、窗口列表、读光标、等待、自检、CDP 列表 |
-| `dry-run` | 只回报“将执行哪些动作”，不注入键鼠；用于验证计划 |
-| `guide` | 只读取画面/控件并在对话中指导用户，不执行任何副作用动作 |
-| `background` | 后台注入：用控件动作直接操作目标应用，不移动指针、不抢前台；坐标点击/输入会被拒绝 |
-| `manual`（推荐） | 有副作用的操作需要先在对话输入 `/computer` 批准当前 Bot；观测工具默认可用（可再开启「观测也需要批准」） |
-| `auto` | 模型可直接调用全部工具，无需逐会话批准；仍受急停热键与提示条保护 |
+页面只有一个开关：关闭 = `disabled`（不注册工具，聊天中完全不可见）；开启 = `auto`（子代理直接操作桌面、无需逐次批准，仍受急停热键与提示条保护）。内部仍保留 `ComputerUseMode` 类型兼容旧逻辑，但设置归一化会把任何非禁用模式折叠为 `auto`，`readonly` / `dry-run` / `guide` / `background` / `manual` 不再对外暴露，也不需要 `/computer` 批准。
 
 工具是否对某个 Bot 生效还受每 Bot 的 **工具开关** 控制（Bot 设置 → 工具 → 电脑操作）：
 
 - `enabledTools` 未被保存过（新 Bot）时，启用电脑操作后默认启用 `computer_task`；
 - 旧 Bot 保存过显式工具白名单时，白名单里只要有 `computer_task` 或任意旧的 `computer_*` 工具名，就视为开启电脑操作；保存设置时会自动归一化为 `computer_task`；
-- 子代理内部可用哪些 `computer_*` 工具由全局 `toolMode`（`all` / `lite`）决定，不再逐个暴露给主模型勾选。
+- 子代理内部固定使用全部 `computer_*` 工具；`toolMode` 已钉死为 `all`，不再作为开关暴露。
 
 Bot 设置 → 基本的「自动弹出远程桌面」（`autoOpenRemoteDesktop`）开启后，该 Bot 调用 `computer_task` 时前端会在右侧工作区自动打开只读的「远程桌面」标签实时观看画面（不接管键鼠）。
 
@@ -40,7 +32,7 @@ Bot 设置 → 基本的「自动弹出远程桌面」（`autoOpenRemoteDesktop`
 - **隔离执行**：每次 `computer_task` 调用都会新建独立的 `AgentRuntime` 与完整的 `computer_*` 工具集，使用专用系统提示词、主 Bot 的模型/备用模型配置以及子代理步数/工具调用下限（至少 12 步 / 24 次，Bot 配置更高时沿用）。视觉模式为 `frames` 时子代理沿用流式行命令（只暴露 `computer_batch` schema，逐行输出命令、最后一行 `done` 结束），提示词会说明流式动作语法与总结要求。
 - **只回传结果**：子代理最终只把文本总结作为 `computer_task` 的 `content` 返回主模型，不携带图片；子代理中间的工具消息、截图、行命令输出都不会进入主 Bot 的 `messages` 历史，也不会影响主对话上下文长度。
 - **执行步骤**：子代理内部的每次 `computer_*` 调用会记录为精简步骤 `{ name, state, summary, preview, errorCode }`，通过 `meta.computerSteps` 返回并写入 `turn.tools[].steps`（随会话持久化）。前端在工具卡片上提示「子代理执行 N 步」，并可在「执行详情」对话框查看步骤列表：工具名、状态、参数摘要、前几行结果预览与错误码。步骤记录上限 80 条，摘要与预览长度也会截断。
-- **失败与中止**：单个动作被门禁拒绝（如 `manual` 未批准返回 `COMPUTER_APPROVAL_REQUIRED` 并提示 `/computer`）时，该步骤标为失败并带上错误码，但子代理仍可继续或总结后正常结束，主模型只看到子代理的最终总结；模型/运行异常返回失败，用户接管或本轮取消导致中止时返回 `COMPUTER_INTERRUPTED` / `COMPUTER_TASK_ABORTED`；全局禁用时直接返回 `COMPUTER_DISABLED`，不会请求模型。
+- **失败与中止**：单个动作被门禁拒绝（如急停返回 `COMPUTER_STOPPED`）时，该步骤标为失败并带上错误码，但子代理仍可继续或总结后正常结束，主模型只看到子代理的最终总结；模型/运行异常返回失败，用户接管或本轮取消导致中止时返回 `COMPUTER_INTERRUPTED` / `COMPUTER_TASK_ABORTED`；全局禁用时直接返回 `COMPUTER_DISABLED`，不会请求模型。
 - **用户本地行命令**：用户直接在对话框输入桌面行命令（如 `click 10 20`）仍由主 runtime 本地执行，不经过模型；这些内部 `computer_*` 工具在主 runtime 中对模型隐藏，只保留执行入口。
 
 ## 使用闭环
@@ -73,7 +65,7 @@ Bot 设置 → 基本的「自动弹出远程桌面」（`autoOpenRemoteDesktop`
 
 ## 工具清单
 
-主模型可见的电脑操作工具只有 `computer_task`（子代理委派入口）。下表是子代理内部使用的 `computer_*` 工具，共 26 个；`toolMode=lite` 时仅注册下表标 ★ 的常用工具（13 个）。
+主模型可见的电脑操作工具只有 `computer_task`（子代理委派入口）。下表是子代理内部使用的 `computer_*` 工具，共 26 个，全部注册（`toolMode` 已钉死为 `all`）；标 ★ 的 13 个是常用工具，仅作说明用途。
 
 | 工具 | 作用 | 类型 | lite |
 |---|---|---|---|
@@ -100,7 +92,7 @@ Bot 设置 → 基本的「自动弹出远程桌面」（`autoOpenRemoteDesktop`
 | `computer_close_window` | 发送 `WM_CLOSE` / AT-SPI 关闭动作（应用可能提示保存） | 副作用 | |
 | `computer_doctor` | 自检 PowerShell、UIA 或远端桌面会话 / AT-SPI / uinput、状态目录、急停、模式与前台窗口；急停后仍可调用 | 只读 / 观测 | |
 | `computer_browser` | 经本机 CDP 端口只读列出 Chromium 标签页（设置里填 `cdpPort`；仅本机 Windows） | 只读 / 观测 | |
-| `computer_set_mode` | 模型自行修改运行模式（仅当「允许模型自行修改运行模式」开启） | 副作用 | ★ |
+| `computer_set_mode` | 模型自行修改运行模式（已失效：`aiCanChangeMode` 钉死为 `false`，调用会被拒绝） | 副作用 | ★ |
 | `computer_stop` | 关闭接管提示条；`hard=true` 写入急停标记 | 只读、不受门禁限制 | ★ |
 
 控件 id 形如 `h=<hwnd>|r=<Role>|n=<Name>|i=<nth>|a=<autoId>`（短形式，脚本也接受 `hwnd=|role=|name=|nth=|auto=`）。每次动作都按当前控件树重新解析，界面变了就直接报错，**不会点到挪走后的旧位置**；`autoId` 优先级高于序号。`computer_invoke` 等默认要求目标窗口是前台（`require_foreground: false` 可关闭）。`computer_click` / `computer_type` / `computer_keypress` / `computer_invoke` / `computer_set_value` / `computer_focus` 在执行后追加「变化摘要」，对比操作前后的前台窗口标题与焦点控件（含文本/Value），看不出面板是否关闭或焦点落在哪时直接看摘要；后端未返回前后状态时会明确标注未检测到。焦点文本超过 120 字符时摘要只给首尾片段、追加/删除片段或字符数，不再整篇回传，避免长文档操作时上下文暴涨。`type #N 文本` 解析为 `computer_set_value`，遇到不支持 ValuePattern 的控件会自动回退成「点击控件中心 + 按当前焦点输入」，并在结果里标注回退方式。
@@ -119,45 +111,39 @@ Bot 设置 → 基本的「自动弹出远程桌面」（`autoOpenRemoteDesktop`
 
 ## 接管提示条、急停与 /computer
 
-- **提示条**：默认**不显示**，避免遮挡画面或出现在截图里；守护进程仍注册停止热键、维护超时与急停标记。需要可见提示时开启 `showTakeoverBanner`，Windows 的 WPF 提示条会排除截图捕获（`WDA_EXCLUDEFROMCAPTURE`），文案与热键可改；远端 Linux 上是远端桌面会话内的 tkinter 进程。
+- **提示条**：默认**不显示**，避免遮挡画面或出现在截图里；守护进程仍注册停止热键、维护超时与急停标记。`showTakeoverBanner` 已钉死为 `false`，不再提供「显示提示条」开关；文案与热键仍可在设置里改。远端 Linux 上是远端桌面会话内的 tkinter 进程。
 - **停止热键**：默认 `Ctrl+Alt+Esc`（可在设置中改，如 `ctrl+alt+q`；仅本机 Windows 生效）。点提示条上的「停止」按钮在两端都生效。
 - **超时急停**：提示条到 `takeoverMinutes`（默认 30 分钟，0 表示不自动收起）自动关闭并急停。
 - **急停标记**：热键 / 按钮 / 超时 / 硬停止都会写入 `stop.flag`（本机 Windows 在 `%TEMP%\hl-computer`，远端 Linux 在远端 `/tmp/hl-computer`），之后除 `computer_doctor`、`computer_stop` 外的调用一律返回 `COMPUTER_STOPPED`，错误文案区分原因。
-- **`/computer` 命令**（按 Bot 粒度，输入即发，不进入对话 Turn）：
-  - 手动批准模式下第一次输入：批准当前 Bot（并清除遗留急停），后续轮次持续有效；
-  - 再次输入：撤销批准；
-  - 急停后且仍已批准时输入：**恢复**（清除急停标记，保留批准），不必先撤销再批准。
-  - 设置页也可直接点「清除急停」；批准状态仅存内存，重启 host 后需重新 `/computer`。
-- **`approveObserve`**：开启后，`manual` 模式下截图 / 控件树 / 窗口列表 / 读光标也需要先批准（适合「看一眼屏幕本身也敏感」的场景）。
+- **不再需要 `/computer`**：手动批准模式已移除，启用后无需在对话里输入 `/computer`；恢复急只需点设置页「清除急停」，或在对话里输入 `/computer`（仍保留为清除急停的快捷方式）。
+- **`approveObserve`** 已钉死为 `false`：观测工具无需逐次批准。
 
 ## 设置项（全局设置 → 电脑操作）
 
 | 字段 | 默认 | 说明 |
 |---|---|---|
-| `mode` | `disabled` | `disabled` / `readonly` / `manual` / `auto` |
-| `aiCanChangeMode` | `false` | 是否允许模型用 `computer_set_mode` 改模式（禁用模式下始终拒绝） |
-| `toolMode` | `all` | `all`（26 个）或 `lite`（13 个常用） |
+| `mode` | `disabled` | 对外只有 `disabled`（关闭）/ `auto`（启用）两态；归一化会把任何旧的非禁用模式折叠为 `auto` |
 | `defaultScale` | `1` | 截图默认缩放 0.1–1 |
 | `typingIntervalMs` | `0` | 逐字输入间隔 0–500ms（仍会乘以 `inputSpeed` 倍数） |
 | `inputSpeed` | `2` | 本机键鼠拟人化速度倍数（0.5–5，支持 1.1 / 1.2 这类小数）；1 = 常速拟人节奏，越大越快，默认 2 倍速 |
-| `showTakeoverBanner` | `false` | 是否显示蓝色接管提示条；默认隐藏，不遮挡画面也不进入截图，停止热键/超时急停仍然有效 |
 | `scrollUnits` | `1` | 每次滚动的滚轮格数（1–20） |
 | `stopHotkey` | `ctrl+alt+esc` | 提示条停止热键（1–40 字符；仅 Windows 生效） |
 | `takeoverMinutes` | `30` | 提示条自动收起并急停的分钟数；0 = 不自动收起 |
 | `takeoverMessage` | `HL Agents 正在操控你的电脑` | 提示条标题（≤120 字） |
-| `approveObserve` | `false` | 手动批准模式下观测工具也要批准 |
 | `cdpPort` | `0` | Chromium 调试端口，供 `computer_browser` 使用；0 = 关闭（仅本机 Windows） |
+
+以下字段为**隐藏的内部字段**，不再在设置页展示，归一化时一律钉死为安全默认值（旧配置里的自定义值会被覆盖）：`aiCanChangeMode=false`（模型不能改模式）、`approveObserve=false`（无需逐次批准）、`showTakeoverBanner=false`（提示条默认隐藏）、`toolMode="all"`（子代理使用全部工具）。
 
 设置保存在 `~/.hl/web/settings.json` 的 `computer` 字段；旧配置缺少该字段时按默认值处理。`PATCH /api/settings` 的 `computer` 采用部分更新，未知字段或非法类型 / 范围返回 `422 INVALID_INPUT`。
 
 ## 安全模型
 
 1. **默认禁用**：不启用就不会出现在任何模型的工具列表里。
-2. **模式门禁**：`disabled` 全拒；`readonly` 仅观测；`manual` 要求当前 Bot 已批准（`/computer`）；`auto` 自由调用。
-3. **急停优先**：`stop.flag` 存在时除自检与停止外全部拒绝；新批准会清标记。
+2. **模式门禁**：只有一个启用开关——`disabled` 全拒，`auto` 自由调用；旧的 `readonly` / `manual` 等模式已折叠为 `auto`，不再需要 `/computer` 批准。
+3. **急停优先**：`stop.flag` 存在时除自检与停止外全部拒绝；点「清除急停」恢复。
 4. **不会点到旧位置**：控件 locator 每次重新解析；`computer_screenshot` 的 `expected_window` 校验前台窗口未变化。
 5. **路径边界**：本机截图只写入工作区（或状态目录兜底）并做路径越界检查、拒绝符号链接目标；远端截图只落在宿主状态目录。
-6. **观测可选审批**：`approveObserve` 把批准要求扩展到观测工具。
+6. **隐藏字段固定**：`aiCanChangeMode` / `approveObserve` / `showTakeoverBanner` / `toolMode` 不再可配，归一化时钉死为安全默认值。
 7. **目标隔离**：本机 Bot 只操作宿主 Windows 桌面；只有工作区绑定远端 SSH 连接的 Bot 才经该连接操作远端 Linux 桌面，连接缺失或凭证失效会明确报错而不是回退到宿主桌面。
 8. **提示条是本地进程**：Windows 提示条不依赖宿主 UI；热键通过 `RegisterHotKey` 注册，按钮与热键在独立进程中处理。远端提示条由远端桌面会话内的独立 Python 进程负责。
 
@@ -174,7 +160,7 @@ Bot 设置 → 基本的「自动弹出远程桌面」（`autoOpenRemoteDesktop`
 | 方法与路径 | 说明 |
 |---|---|
 | `GET /api/computer/status?botId=` | 当前模式、目标平台与连接、该 Bot 是否已批准、急停与提示条状态、远端桌面锁屏状态 `sessionLocked` |
-| `POST /api/computer/command` `{ botId }` | `/computer`：批准 / 撤销 / 恢复，返回 `{ approved, resumed, message }` |
+| `POST /api/computer/command` `{ botId }` | `/computer`：兼容入口，现仅用于急停后恢复，返回 `{ approved, resumed, message }` |
 | `POST /api/computer/clear-stop` `{ botId }` | 清除急停标记，返回最新状态 |
 | `POST /api/computer/doctor?botId=`（也支持 `GET`） | 环境自检：本机 Windows 的 PowerShell / UI Automation，或该 Bot 远端 Linux 桌面的会话 / AT-SPI / uinput / 工具可用性 |
 | `GET /api/computer/live?botId=&refresh=1` | 右侧远程桌面连接前能力检测，返回 `supported / canView / canInput / reason`、`videoCodecs`（可用视频编码）等；默认复用 60 秒内自检缓存（轻量探测，跳过 AT-SPI 与前台窗口），`refresh=1` 强制重新探测；WS 重连可直接复用缓存 |

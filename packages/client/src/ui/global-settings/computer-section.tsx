@@ -18,16 +18,6 @@ const MODE_LABEL: Record<ComputerUseMode, string> = {
   auto: "自动",
 };
 
-const MODE_HINT: Record<ComputerUseMode, string> = {
-  disabled: "不向主模型提供 computer_task 委派工具，聊天中看不到、也调用不了。",
-  readonly: "只允许截图、控件快照、窗口列表、读光标与等待；点击、输入、窗口操作都会被拒绝。",
-  "dry-run": "与只读类似，但会明确回报模型“将执行哪些动作”，不实际注入键鼠；用于演练和验证计划。",
-  guide: "只读取屏幕与控件并在对话中指导用户操作，不注入任何键鼠事件。",
-  background: "后台注入：通过控件动作直接操作目标应用，不移动系统指针、不抢焦点；坐标点击会被拒绝。",
-  manual: "有副作用的操作需要用户在对话框输入 /computer 批准当前 Bot；截图等观测默认可用。",
-  auto: "子代理可直接调用全部 computer_* 工具，无需逐会话批准；仍受急停热键与接管提示条保护。",
-};
-
 const STOP_REASON_LABEL: Record<string, string> = {
   timeout: "接管超时自动急停",
   hotkey: "用户按下了停止热键",
@@ -229,48 +219,21 @@ export function ComputerSection({
           </div>
         ) : null}
 
-        <div className="mb-3">
-          <label className="mb-1.5 block font-medium" htmlFor="computer-mode">
-            运行模式
-          </label>
-          <select
-            id="computer-mode"
-            value={draft.mode}
+        <label className="mb-3 flex items-center justify-between gap-3 rounded-lg bg-zinc-50 px-3 py-2.5">
+          <span>
+            <span className="font-medium">启用电脑操作</span>
+            <span className="ml-2 text-[12px] text-zinc-500">
+              开启后子代理按自动模式直接操作桌面，无需逐次批准；关闭后不向模型提供任何电脑工具
+            </span>
+          </span>
+          <input
+            type="checkbox"
+            checked={draft.mode !== "disabled"}
             disabled={busy}
-            onChange={(event) => update("mode", event.target.value as ComputerUseMode)}
-            className={FIELD_CLASS}
-          >
-            <option value="disabled">已禁用（不向模型提供任何电脑工具）</option>
-            <option value="readonly">只读（仅观测：截图 / 控件树 / 窗口列表 / 等待）</option>
-            <option value="dry-run">干跑（只报告将执行的动作，不实际注入键鼠）</option>
-            <option value="guide">引导（只讲解步骤，不操作电脑）</option>
-            <option value="background">后台注入（只做控件操作，不移动指针、不抢焦点）</option>
-            <option value="manual">手动批准（需在对话输入 /computer 批准当前 Bot）</option>
-            <option value="auto">自动（模型可直接调用全部工具）</option>
-          </select>
-          <p className="mt-1 text-[12px] leading-5 text-zinc-500">{MODE_HINT[draft.mode]}</p>
-        </div>
-
-        <div className="mb-3">
-          <label className="mb-1.5 block font-medium" htmlFor="computer-tool-mode">
-            工具分档
-          </label>
-          <select
-            id="computer-tool-mode"
-            value={draft.toolMode}
-            disabled={busy}
-            onChange={(event) =>
-              update("toolMode", event.target.value as ComputerUseSettingsView["toolMode"])
-            }
-            className={FIELD_CLASS}
-          >
-            <option value="all">全部 26 个工具</option>
-            <option value="lite">常用精简（截图、控件树、点击输入滚动、等待、停止等）</option>
-          </select>
-          <p className="mt-1 text-[12px] text-zinc-500">
-            精简档可减少工具定义占用的上下文；需要控件级操作时切回全部。
-          </p>
-        </div>
+            onChange={(event) => update("mode", event.target.checked ? "auto" : "disabled")}
+            className="h-4 w-4 accent-emerald-600"
+          />
+        </label>
 
         <div className="rounded-lg bg-zinc-50 px-3 py-2.5 text-[12px] leading-5 text-zinc-600">
           {status?.target === "remote" ? (
@@ -293,8 +256,7 @@ export function ComputerSection({
               : null}
           </div>
           <div className="mt-1">
-            手动批准模式下在对话框输入 <code className="rounded bg-black/[0.06] px-1">/computer</code>{" "}
-            批准或撤销当前 Bot；急停后输入一次即可恢复。
+            自动模式下无需逐次批准；需要中止时按停止热键或点提示条停止按钮，再点下方「清除急停」恢复。
           </div>
           <div className="mt-2 flex flex-wrap gap-2">
             <button
@@ -386,51 +348,6 @@ export function ComputerSection({
 
       <section className="rounded-xl bg-white p-4 ring-1 ring-black/[0.06]">
         <h3 className="mb-3 text-[14px] font-semibold text-zinc-900">安全与接管</h3>
-        <label className="mb-3 flex items-center justify-between gap-3 rounded-lg bg-zinc-50 px-3 py-2.5">
-          <span>
-            <span className="font-medium">允许模型自行修改运行模式</span>
-            <span className="ml-2 text-[12px] text-zinc-500">
-              开启后 computer_set_mode 可改模式；禁用模式下仍被拒绝
-            </span>
-          </span>
-          <input
-            type="checkbox"
-            checked={draft.aiCanChangeMode}
-            disabled={busy}
-            onChange={(event) => update("aiCanChangeMode", event.target.checked)}
-            className="h-4 w-4 accent-emerald-600"
-          />
-        </label>
-        <label className="mb-3 flex items-center justify-between gap-3 rounded-lg bg-zinc-50 px-3 py-2.5">
-          <span>
-            <span className="font-medium">观测也需要批准</span>
-            <span className="ml-2 text-[12px] text-zinc-500">
-              手动批准模式下，截图、控件树、窗口列表同样需要先 /computer
-            </span>
-          </span>
-          <input
-            type="checkbox"
-            checked={draft.approveObserve}
-            disabled={busy}
-            onChange={(event) => update("approveObserve", event.target.checked)}
-            className="h-4 w-4 accent-emerald-600"
-          />
-        </label>
-        <label className="mb-3 flex items-center justify-between gap-3 rounded-lg bg-zinc-50 px-3 py-2.5">
-          <span>
-            <span className="font-medium">显示接管提示条</span>
-            <span className="ml-2 text-[12px] text-zinc-500">
-              默认关闭：不再遮挡画面、也不会出现在截图里；停止热键与急停仍然有效
-            </span>
-          </span>
-          <input
-            type="checkbox"
-            checked={draft.showTakeoverBanner}
-            disabled={busy}
-            onChange={(event) => update("showTakeoverBanner", event.target.checked)}
-            className="h-4 w-4 accent-emerald-600"
-          />
-        </label>
         <div className="mb-3 grid grid-cols-1 gap-3 sm:grid-cols-2">
           <div>
             <label className="mb-1.5 block font-medium" htmlFor="computer-hotkey">

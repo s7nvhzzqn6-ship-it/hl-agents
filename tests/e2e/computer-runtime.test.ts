@@ -134,43 +134,43 @@ async function waitForTurns(
   throw new Error("turn did not finish");
 }
 
-test("computer runtime: 禁用时不注入工具，manual 模式只暴露 computer_task，子代理未批准动作记录步骤并只回传最终结果，lite 分档生效", async () => {
+test("computer runtime: 禁用时不注入工具，启用后只暴露 computer_task，子代理步骤只回传最终结果", async () => {
   const provider = new RecordingProvider([
     // turn 1（disabled）：直接回答
     [
       { type: "text", delta: "未启用电脑操作" },
       { type: "done", stopReason: "end" },
     ],
-    // turn 2（manual 未批准）：主模型委派 computer_task 给子代理
+    // turn 2（auto）：主模型委派 computer_task 给子代理
     [
       {
         type: "tool_call",
         call: {
           id: "call_task",
           name: "computer_task",
-          arguments: JSON.stringify({ goal: "点击屏幕上的按钮" }),
+          arguments: JSON.stringify({ goal: "查看屏幕上的按钮" }),
         },
       },
       { type: "done", stopReason: "tool_use" },
     ],
-    // 子代理第 1 步（frames 行命令）：点击被门禁拒绝
+    // 子代理第 1 步（frames 行命令）：只读截图
     [
-      { type: "text", delta: "click 10 10\n" },
+      { type: "text", delta: "screenshot\n" },
       { type: "done", stopReason: "end" },
     ],
-    // 子代理第 2 步：看到拒绝结果后给出最终总结
+    // 子代理第 2 步：给出最终总结
     [
-      { type: "text", delta: "需要先在对话框输入 /computer 批准当前 Bot" },
+      { type: "text", delta: "屏幕上能看到目标按钮" },
       { type: "done", stopReason: "end" },
     ],
     // 主模型收到 computer_task 的最终结果后回答
     [
-      { type: "text", delta: "需要先批准" },
+      { type: "text", delta: "已完成查看" },
       { type: "done", stopReason: "end" },
     ],
-    // turn 3（auto + lite）：直接回答
+    // turn 3（旧 manual 配置折叠为 auto）：直接回答
     [
-      { type: "text", delta: "lite 已启用" },
+      { type: "text", delta: "旧模式已折叠为自动" },
       { type: "done", stopReason: "end" },
     ],
   ]);
@@ -201,9 +201,9 @@ test("computer runtime: 禁用时不注入工具，manual 模式只暴露 comput
     const disabledSystem = disabledRequest.messages[0]?.content ?? "";
     assert.doesNotMatch(disabledSystem, /电脑操作（computer_/);
 
-    // 2) 开启 manual：主模型只拿到 computer_task，提示词说明手动批准与子代理委派
+    // 2) 启用（auto）：主模型只拿到 computer_task，提示词说明自动模式与子代理委派
     const enabled = await api(server, cookie, "/api/settings", "PATCH", {
-      computer: { mode: "manual" },
+      computer: { mode: "auto" },
     });
     assert.equal(enabled.status, 200);
     const second = await api(server, cookie, `${botPath}/turns`, "POST", {
@@ -212,22 +212,21 @@ test("computer runtime: 禁用时不注入工具，manual 模式只暴露 comput
     });
     assert.equal(second.status, 202);
     const snapshot = await waitForTurns(server, cookie, botPath, 2);
-    const manualRequest = provider.requests[1];
-    assert.ok(manualRequest);
-    const manualToolNames = manualRequest.tools.map((tool) => tool.name);
-    assert.ok(manualToolNames.includes("computer_task"), "主模型应看到 computer_task");
+    const autoRequest = provider.requests[1];
+    assert.ok(autoRequest);
+    const autoToolNames = autoRequest.tools.map((tool) => tool.name);
+    assert.ok(autoToolNames.includes("computer_task"), "主模型应看到 computer_task");
     assert.equal(
-      manualToolNames.filter((name) => name.startsWith("computer_")).length,
+      autoToolNames.filter((name) => name.startsWith("computer_")).length,
       1,
       "主模型不应直接看到 computer_* 内部工具",
     );
     for (const name of COMPUTER_TOOLS) {
-      assert.equal(manualToolNames.includes(name), false, `主模型不应注册 ${name}`);
+      assert.equal(autoToolNames.includes(name), false, `主模型不应注册 ${name}`);
     }
-    const manualSystem = manualRequest.messages[0]?.content ?? "";
-    assert.match(manualSystem, /电脑操作（computer_task/);
-    assert.match(manualSystem, /手动批准模式/);
-    assert.match(manualSystem, /Ctrl\+Alt\+Esc|ctrl\+alt\+esc/);
+    const autoSystem = autoRequest.messages[0]?.content ?? "";
+    assert.match(autoSystem, /电脑操作（computer_task/);
+    assert.match(autoSystem, /Ctrl\+Alt\+Esc|ctrl\+alt\+esc/);
 
     // 子代理请求：独立系统提示词，frames 模式只暴露 computer_batch 作桌面动作，
     // 另带只读检索工具供它自己查用法；上下文里只有委派的 goal
@@ -243,56 +242,63 @@ test("computer runtime: 禁用时不注入工具，manual 模式只暴露 comput
     ]);
     const subAgentSystem = subAgentFirst.messages[0]?.content ?? "";
     assert.match(subAgentSystem, /主助手委派的电脑操作执行子代理/);
-    assert.equal(subAgentFirst.messages.at(-1)?.content, "点击屏幕上的按钮");
-    // 子代理第二次请求：未批准的点击被门禁拒绝，结果留在子代理上下文里
+    assert.equal(subAgentFirst.messages.at(-1)?.content, "查看屏幕上的按钮");
+    // 子代理第二次请求：截图步骤结果留在子代理上下文里
     const subAgentFollowUp = provider.requests[3];
     assert.ok(subAgentFollowUp);
     assert.ok(
-      subAgentFollowUp.messages.some((message) => String(message.content).includes("/computer")),
-      "子代理内部应看到门禁拒绝与 /computer 提示",
+      subAgentFollowUp.messages.some((message) => String(message.content).includes("截图")),
+      "子代理内部应看到截图步骤的结果",
     );
     // 主模型下一次请求：只收到 computer_task 的最终文本结果，不包含子代理中间消息
     const followUp = provider.requests[4];
     assert.ok(followUp);
     const toolMessages = followUp.messages.filter((message) => message.role === "tool");
     assert.ok(
-      toolMessages.some((message) => String(message.content).includes("/computer")),
-      "未批准的结果应由子代理总结后回传给主模型",
+      toolMessages.some((message) => String(message.content).includes("目标按钮")),
+      "子代理总结应由 computer_task 回传给主模型",
     );
     const turn = snapshot.turns[1];
     assert.equal(turn?.tools[0]?.name, "computer_task");
     assert.equal(turn?.tools[0]?.state, "done");
     const steps = turn?.tools[0]?.steps;
     assert.ok(steps && steps.length === 1, "执行详情应带上子代理步骤");
-    assert.equal(steps[0]?.name, "computer_click");
-    assert.equal(steps[0]?.state, "error");
-    assert.equal(steps[0]?.errorCode, "COMPUTER_APPROVAL_REQUIRED");
-    assert.match(steps[0]?.preview ?? "", /\/computer/);
+    assert.equal(steps[0]?.name, "computer_screenshot");
+    assert.equal(steps[0]?.state, "done");
     assert.equal(
       turn?.tools.some((tool) => tool.name !== "computer_task" && tool.name.startsWith("computer_")),
       false,
       "主对话工具记录里不应出现子代理内部 computer_* 调用",
     );
 
-    // 3) auto + lite：主模型仍只看到 computer_task，提示词切换为自动模式
-    const lite = await api(server, cookie, "/api/settings", "PATCH", {
-      computer: { mode: "auto", toolMode: "lite" },
+    // 3) 旧 manual + lite 配置被归一化折叠：模式变 auto、toolMode 钉死 all，
+    //    主模型仍只看到 computer_task，提示词为自动模式
+    const legacy = await api(server, cookie, "/api/settings", "PATCH", {
+      computer: { mode: "manual", toolMode: "lite" },
     });
-    assert.equal(lite.status, 200);
+    assert.equal(legacy.status, 200);
+    const statusAfter = await api<{ computer: { mode: string; toolMode: string } }>(
+      server,
+      cookie,
+      "/api/settings",
+      "GET",
+    );
+    assert.equal(statusAfter.data.computer.mode, "auto");
+    assert.equal(statusAfter.data.computer.toolMode, "all");
     const third = await api(server, cookie, `${botPath}/turns`, "POST", {
       input: "随便做点",
       clientTurnId: "ct-computer-3",
     });
     assert.equal(third.status, 202);
     await waitForTurns(server, cookie, botPath, 3);
-    const liteRequest = provider.requests[5];
-    assert.ok(liteRequest);
-    const liteToolNames = liteRequest.tools.map((tool) => tool.name);
-    assert.ok(liteToolNames.includes("computer_task"));
-    assert.equal(liteToolNames.includes("computer_screenshot"), false);
-    const liteSystem = liteRequest.messages[0]?.content ?? "";
-    assert.match(liteSystem, /自动模式/);
-    assert.match(liteSystem, /电脑操作（computer_task/);
+    const thirdRequest = provider.requests[5];
+    assert.ok(thirdRequest);
+    const thirdToolNames = thirdRequest.tools.map((tool) => tool.name);
+    assert.ok(thirdToolNames.includes("computer_task"));
+    assert.equal(thirdToolNames.includes("computer_screenshot"), false);
+    const thirdSystem = thirdRequest.messages[0]?.content ?? "";
+    assert.match(thirdSystem, /自动模式/);
+    assert.match(thirdSystem, /电脑操作（computer_task/);
   } finally {
     await server.close();
     await rm(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 });

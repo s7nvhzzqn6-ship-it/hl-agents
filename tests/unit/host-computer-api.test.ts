@@ -126,22 +126,23 @@ test("host computer api: PATCH /api/settings 校验电脑操作设置并落盘",
       },
     });
     assert.equal(updated.status, 200);
-    assert.equal(updated.data.computer.mode, "manual");
-    assert.equal(updated.data.computer.toolMode, "lite");
-    assert.equal(updated.data.computer.aiCanChangeMode, true);
+    // 极简化：旧模式折叠为 auto，隐藏字段钉死默认值；数值参数照常落盘
+    assert.equal(updated.data.computer.mode, "auto");
+    assert.equal(updated.data.computer.toolMode, "all");
+    assert.equal(updated.data.computer.aiCanChangeMode, false);
     assert.equal(updated.data.computer.stopHotkey, "ctrl+alt+q");
     assert.equal(updated.data.computer.defaultScale, 0.5);
     assert.equal(updated.data.computer.inputSpeed, 1.2);
-    assert.equal(updated.data.computer.approveObserve, true);
-    assert.equal(updated.data.computer.showTakeoverBanner, true);
+    assert.equal(updated.data.computer.approveObserve, false);
+    assert.equal(updated.data.computer.showTakeoverBanner, false);
     // 未提交的字段保持原值
     assert.equal(updated.data.computer.typingIntervalMs, 0);
 
     const saved = JSON.parse(
       await readFile(path.join(dir, "data", "settings.json"), "utf8"),
     ) as { computer?: { mode?: string; toolMode?: string } };
-    assert.equal(saved.computer?.mode, "manual");
-    assert.equal(saved.computer?.toolMode, "lite");
+    assert.equal(saved.computer?.mode, "auto");
+    assert.equal(saved.computer?.toolMode, "all");
 
     for (const body of [
       { computer: { mode: "root" } },

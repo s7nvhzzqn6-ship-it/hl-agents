@@ -10,7 +10,6 @@ import {
   type CodeAgentCapabilitySettings,
   type CodeAgentProvider,
   type CodeAgentSettings,
-  type ComputerToolMode,
   type ComputerUseMode,
   type ComputerUseSettingsView,
   type ModelProvider,
@@ -79,7 +78,6 @@ export interface GlobalSettings {
 }
 
 const COMPUTER_MODES: ComputerUseMode[] = ["disabled", "readonly", "dry-run", "guide", "background", "manual", "auto"];
-const COMPUTER_TOOL_MODES: ComputerToolMode[] = ["all", "lite"];
 
 /** 校验并归一化单个电脑操作设置字段；非法值回退到 fallback（供存盘容错与 API 复用） */
 export function normalizeComputerSettings(
@@ -94,21 +92,23 @@ export function normalizeComputerSettings(
     if (typeof input !== "number" || !Number.isFinite(input)) return fall;
     return Math.min(max, Math.max(min, input));
   };
-  const mode =
+  // 极简模式：对外只有「启用 / 禁用」一个开关。任何非禁用模式一律折叠为 auto，
+  // 老配置里的 readonly / dry-run / guide / background / manual 不再暴露，也避免残留中途模式。
+  const rawMode =
     typeof raw.mode === "string" && (COMPUTER_MODES as string[]).includes(raw.mode)
       ? (raw.mode as ComputerUseMode)
       : fallback.mode;
-  const toolMode =
-    typeof raw.toolMode === "string" && (COMPUTER_TOOL_MODES as string[]).includes(raw.toolMode)
-      ? (raw.toolMode as ComputerToolMode)
-      : fallback.toolMode;
+  const mode: ComputerUseMode = rawMode === "disabled" ? "disabled" : "auto";
   const hotkeyRaw = typeof raw.stopHotkey === "string" ? raw.stopHotkey.trim().toLowerCase() : "";
   const messageRaw =
     typeof raw.takeoverMessage === "string" ? raw.takeoverMessage.trim().slice(0, 120) : "";
   return {
     mode,
-    aiCanChangeMode:
-      typeof raw.aiCanChangeMode === "boolean" ? raw.aiCanChangeMode : fallback.aiCanChangeMode,
+    // 隐藏字段一律钉死为安全默认值：模式固定、观测无需逐次批准、提示条默认不遮挡画面。
+    aiCanChangeMode: false,
+    approveObserve: false,
+    showTakeoverBanner: false,
+    toolMode: "all",
     defaultScale: numberIn(raw.defaultScale, fallback.defaultScale, 0.1, 1),
     typingIntervalMs: Math.round(numberIn(raw.typingIntervalMs, fallback.typingIntervalMs, 0, 500)),
     inputSpeed: Math.round(numberIn(raw.inputSpeed, fallback.inputSpeed, 0.5, 5) * 100) / 100,
@@ -117,14 +117,7 @@ export function normalizeComputerSettings(
       hotkeyRaw && hotkeyRaw.length <= 40 ? hotkeyRaw : (fallback.stopHotkey || DEFAULT_COMPUTER_SETTINGS.stopHotkey),
     takeoverMinutes: Math.round(numberIn(raw.takeoverMinutes, fallback.takeoverMinutes, 0, 24 * 60)),
     takeoverMessage: messageRaw || DEFAULT_COMPUTER_SETTINGS.takeoverMessage,
-    approveObserve:
-      typeof raw.approveObserve === "boolean" ? raw.approveObserve : fallback.approveObserve,
-    showTakeoverBanner:
-      typeof raw.showTakeoverBanner === "boolean"
-        ? raw.showTakeoverBanner
-        : fallback.showTakeoverBanner,
     cdpPort: Math.round(numberIn(raw.cdpPort, fallback.cdpPort, 0, 65535)),
-    toolMode,
   };
 }
 
