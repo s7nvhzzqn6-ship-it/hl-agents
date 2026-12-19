@@ -490,6 +490,16 @@ test("web: pending consolidation survives a restart", async () => {
     headers = { "Content-Type": "application/json", Cookie: cookie };
     await conversation(server, headers);
 
+    // 重启后需要一个回合结束事件来调度空闲整合（合并残留 pending）；
+    // 仅 GET /conversation 不会触发 consolidation，其它重启用例也都发一个 turn。
+    const resumed = await fetch(server.url + BOT + "/turns", {
+      method: "POST",
+      headers,
+      body: JSON.stringify({ input: "继续", clientTurnId: "ct-pending-2" }),
+    });
+    assert.equal(resumed.status, 202);
+    await waitForTurns(server, headers, 2);
+
     await waitForFile(factsPath, "fact", (text) => text.includes("做产品"));
     await waitForFile(pendingPath, "queue drained", (text) => text.trim() === "");
   } finally {
