@@ -458,6 +458,8 @@ export class BotManager {
   private readonly turnAdmission: TurnAdmission = createTurnAdmission();
   private metaHarness: ReturnType<typeof createHarness>;
   private readonly hostSubscribers = new Set<(event: HostEvent) => void>();
+  /** M4：远端节点事件去重（nodeId:taskId:index） */
+  private readonly remoteEventSeen = new Set<string>();
   /** 每 Bot 未读 Inbox 计数缓存（botSummaries 同步返回） */
   private readonly inboxUnread = new Map<string, number>();
   /** SOUL/MEMORY 内容缓存（runtime 创建时注入 system prompt） */
@@ -3522,6 +3524,22 @@ export class BotManager {
     broadcastCtx(this as unknown as ConversationCtx, state, make);
   }
 
+  /** M4：把远端节点回投的 RunEvent 折叠进控制面会话并按 (node,seq) 去重 */
+  async applyRemoteResult(botId: string, nodeId: string, taskId: string, events: unknown[]): Promise<number> {
+    const state = await this.ensureState(botId);
+    let applied = 0;
+    for (let i = 0; i < events.length; i++) {
+      const key = nodeId + ":" + taskId + ":" + i;
+      if (this.remoteEventSeen.has(key)) continue;
+      this.remoteEventSeen.add(key);
+      const event = events[i];
+      this.broadcast(state, (seq) => ({ type: "run", turnId: taskId, event: event as import("@hl/agent-core").RunEvent, seq, origin: { nodeId } }));
+      applied++;
+    }
+    if (applied > 0) this.scheduleSave(state);
+    return applied;
+  }
+
   private scheduleSave(state: ConversationState): void {
     scheduleSaveCtx(this as unknown as ConversationCtx, state);
   }
@@ -3617,6 +3635,7 @@ export interface BotManager
   getBotDeployment(botId: string): Promise<string | undefined>;
   updateBotDeployment(botId: string, deployment: { ownerNodeId: string; connectionId?: string }): Promise<void>;
   getBotDeploymentView(botId: string): Promise<{ ownerNodeId?: string; connectionId?: string }>;
+  applyRemoteResult(botId: string, nodeId: string, taskId: string, events: unknown[]): Promise<number>;
   hasRunningTurn(): boolean;
   reloadMcp(action: "created" | "updated" | "removed" | "toggled" | "restarted" | "refreshed", name?: string): Promise<void>;
 }

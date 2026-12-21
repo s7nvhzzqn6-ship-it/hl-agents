@@ -804,7 +804,12 @@ async function handleRequest(
       return;
     }
     ctx.nodeRegistry.submitResult(result);
-    sendJson(res, 200, { ok: true });
+    // M4：把远端 events 折叠进控制面会话并广播给该 bot 的 SSE 订阅者
+    let applied = 0;
+    if (Array.isArray(result.events) && result.events.length > 0) {
+      applied = await ctx.manager.applyRemoteResult(result.botId || "main", instanceId, result.taskId, result.events);
+    }
+    sendJson(res, 200, { ok: true, applied });
     return;
   }
 
@@ -2641,6 +2646,14 @@ if (segments[1] === "bots" && segments[2]) {
       throw new HttpError(503, "NODE_OFFLINE", "bot is deployed to an offline node: " + ownerNodeId);
     }
     const body = await readJson(req);
+    // M4：远端在线节点 → 下发出站任务，由节点执行 turn（本地不执行）
+    if (ownerNodeId && ctx.nodeRegistry.isOnline(ownerNodeId)) {
+      const taskId = "turn-" + botId + "-" + Date.now();
+      const input = typeof body.input === "string" ? body.input : "";
+      ctx.nodeRegistry.enqueueTask(ownerNodeId, { taskId, botId, type: "startTurn", payload: { input, clientTurnId: body.clientTurnId, attachments: body.attachments } });
+      sendJson(res, 202, { turnId: taskId, remote: true, nodeId: ownerNodeId });
+      return true;
+    }
     const input = typeof body.input === "string" ? body.input : "";
     const clientTurnId = typeof body.clientTurnId === "string" ? body.clientTurnId : "";
     const attachments = body.attachments;
