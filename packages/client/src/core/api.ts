@@ -1148,6 +1148,8 @@ export const api = {
         "/dismiss",
       { method: "POST" },
     ),
+  login: (username: string, password: string): Promise<{ user: { id: string; name: string; role: string }; expiresAt: number }> =>
+    request("/api/auth/login", { method: "POST", body: JSON.stringify({ username, password }) }),
   logout: (): Promise<void> => request<void>("/api/auth/logout", { method: "POST" }),
   connectors: (): Promise<{ connectors: ConnectorView[]; localDirs: string[] }> =>
     request<{ connectors: ConnectorView[]; localDirs: string[] }>("/api/connectors"),

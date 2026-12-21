@@ -51,6 +51,7 @@ export function openConversationStream(
       },
     );
     if (!response.ok || !response.body) {
+      if (response.status === 401) window.dispatchEvent(new Event("hl:auth-required"));
       throw new Error("SSE connection failed: " + response.status);
     }
     handlers.onOpen?.();
@@ -107,6 +108,7 @@ export function openHostStream(handlers: HostStreamHandlers): () => void {
       headers: { Accept: "text/event-stream" },
     });
     if (!response.ok || !response.body) {
+      if (response.status === 401) window.dispatchEvent(new Event("hl:auth-required"));
       throw new Error("host SSE connection failed: " + response.status);
     }
     const reader = response.body.getReader();
