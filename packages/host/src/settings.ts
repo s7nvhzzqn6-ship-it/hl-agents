@@ -31,28 +31,7 @@ import {
 } from "@hl/harness";
 
 /** 模型条目：一个可调用的模型（支持多供应商） */
-export interface ModelEntry {
-  /** 唯一名字，Bot 通过它选用模型 */
-  name: string;
-  /** 供应商类型；统一走 OpenAI 兼容的 chat/completions 协议 */
-  provider: ModelProvider;
-  /** 实际模型 ID，如 deepseek-v4-flash / gpt-4.1 */
-  model: string;
-  /** 接口地址，如 https://api.deepseek.com */
-  baseUrl: string;
-  /** 可选；为空时 deepseek 复用全局配置里的 key */
-  apiKey?: string;
-  /** 备用 key 的 vault 引用（vault://<id>）；主 key 鉴权失败(401)时自动切换。明文不落盘 */
-  fallbackApiKeyRef?: string;
-  /**
-   * 是否把图片作为多模态输入发给模型。
-   * 省略时按供应商与模型判断（OpenAI / Claude / Google，以及 DeepSeek 的 flash / vision 模型开启）；
-   * 自建网关或其它支持视觉的模型可在这里显式覆盖。
-   */
-  supportsImages?: boolean;
-  /** 每百万 token 单价（含缓存命中价与可选高峰档）；用于用量页估算费用 */
-  pricing?: UsagePricing;
-}
+
 
 /** 全局配置（左下角设置）：模型条目 + 默认模型 + 通用默认值 */
 export interface GlobalSettings {
@@ -122,58 +101,7 @@ export function normalizeComputerSettings(
 }
 
 /** 每 Bot 配置（右键 Bot 卡片）：名字、工作目录、选用模型、运行限制 */
-export interface BotSettings {
-  schemaVersion: 1;
-  name: string;
-  /** 自定义头像；缺省时前端按 Bot id 生成稳定身份 */
-  avatar?: BotAvatarStyle;
-  workspace: string;
-  /** 工作目录运行环境；缺省按 windows 处理 */
-  workspaceEnv?: WorkspaceEnvironment;
-  model: string;
-  /** computer_task 电脑操作子代理单独使用的模型条目名；缺省沿用主模型 */
-  computerModel?: string;
-  /** 单轮最多模型/工具往返次数 */
-  maxSteps: number;
-  /** 单轮最多工具调用次数 */
-  maxToolCalls: number;
-  /** 上下文预算（字符）：到达 70% 触发自动摘要 */
-  contextChars: number;
-  /** 启用的工具名；undefined 表示全部启用 */
-  enabledTools?: string[];
-  /** 启用的技能名；undefined 表示全部启用，空数组表示全部关闭（Windows 环境） */
-  enabledSkills?: string[];
-  /** 启用的技能名（WSL 环境）；与 Windows 各存一份 */
-  enabledSkillsWsl?: string[];
-  /** 该 Bot 专属 skills 扫描目录（Windows 环境，绝对路径） */
-  skillDirs?: string[];
-  /** 该 Bot 专属 skills 扫描目录（WSL 环境，Linux 绝对路径） */
-  skillDirsWsl?: string[];
-  /** 启用的连接器 id；undefined 表示全部启用，空数组表示全部关闭 */
-  enabledConnectors?: string[];
-  /** 启用的 MCP server 名；undefined 表示全部启用，空数组表示全部关闭 */
-  enabledMcpServers?: string[];
-  /** 启用的 MCP 工具名；undefined 表示所选 server 的全部工具 */
-  enabledMcpTools?: string[];
-  /** auto 使用模型默认；off/low/medium/high 控制思考强度 */
-  reasoningEffort: ReasoningEffortSetting;
-  /** 挂载的编码执行手；缺省表示不挂、自己干 */
-  codeAgent?: CodeAgentSettings;
-  /** 每个执行手各自的能力白名单；按 provider 分开存，切换执行手不丢配置（Windows 环境） */
-  codeAgentCapabilities?: Partial<Record<CodeAgentProvider, CodeAgentCapabilitySettings>>;
-  /** WSL 环境下每个执行手的能力白名单 */
-  codeAgentCapabilitiesWsl?: Partial<Record<CodeAgentProvider, CodeAgentCapabilitySettings>>;
-  /** remote 环境使用的远端连接 id */
-  workspaceConnectionId?: string;
-  /** 启用的技能名（remote 环境） */
-  enabledSkillsRemote?: string[];
-  /** 该 Bot 专属 skills 扫描目录（remote 环境，远端绝对路径） */
-  skillDirsRemote?: string[];
-  /** remote 环境下每个执行手的能力白名单 */
-  codeAgentCapabilitiesRemote?: Partial<Record<CodeAgentProvider, CodeAgentCapabilitySettings>>;
-  /** 调用 computer_* 工具时是否在前端自动弹出远程桌面画面（只读观看，不接管） */
-  autoOpenRemoteDesktop?: boolean;
-}
+
 
 export const MAX_STEPS_LIMIT = 999;
 export const MAX_TOOL_CALLS_LIMIT = 200;
@@ -510,6 +438,8 @@ async function loadWorkspace(
 
 // 已下沉到 @hl/harness，此处重导出保持 host 内部引用兼容。
 import { atomicWriteJson } from "@hl/harness";
+import type { BotSettings, ModelEntry } from "@hl/domain-bots";
+export type { BotSettings, ModelEntry } from "@hl/domain-bots";
 export { atomicWriteJson };
 
 export class SettingsStore {
