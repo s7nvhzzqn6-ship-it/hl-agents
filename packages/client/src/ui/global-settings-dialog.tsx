@@ -25,6 +25,7 @@ import { FrpSection } from "./global-settings/frp-section.tsx";
 import { ComputerSection } from "./global-settings/computer-section.tsx";
 import { GeneralSection } from "./global-settings/general-section.tsx";
 import { RemoteConnectionsSection } from "./global-settings/remote-connections-section.tsx";
+import { t } from "./i18n/index.ts";
 import { UsageSection } from "./global-settings/usage-section.tsx";
 import { LogsSection } from "./global-settings/logs-section.tsx";
 import { WechatSection } from "./global-settings/wechat-section.tsx";
@@ -693,14 +694,14 @@ export function GlobalSettingsDialog({
                 type="search"
                 value={navQuery}
                 onChange={(event) => setNavQuery(event.target.value)}
-                placeholder="搜索设置…"
+                placeholder={t("settings.search")}
                 aria-label="搜索设置分区"
                 className="h-7 min-w-0 flex-1 bg-transparent text-[12px] text-[var(--text-1)] outline-none placeholder:text-[var(--text-3)]"
               />
             </div>
           </div>
           {!hasNavMatch ? (
-            <p className="px-3 py-4 text-center text-[12px] text-[var(--text-3)]">没有匹配的设置项</p>
+            <p className="px-3 py-4 text-center text-[12px] text-[var(--text-3)]">{t("settings.noMatch")}</p>
           ) : null}
           {filteredGroups.map((group, index) => (
             <div key={group.label} className="block">
