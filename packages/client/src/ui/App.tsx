@@ -1355,8 +1355,48 @@ export function App() {
     );
   }
 
-  if (!meta || bots.length === 0) {
+  if (!meta) {
     return <BootScreen />;
+  }
+
+  // 多用户隔离后新账号可能没有任何 bot：显示引导空状态，而不是永远卡在“正在连接”。
+  if (bots.length === 0) {
+    return (
+      <div className="app-shell relative flex min-h-[100dvh] items-center justify-center px-4 py-10 text-zinc-800">
+        <div className="sheet w-full max-w-md p-6 text-center">
+          <div className="mx-auto flex h-12 w-12 items-center justify-center rounded-2xl bg-black/[0.05] text-base font-semibold text-zinc-800">hl</div>
+          <h1 className="mt-4 text-lg font-semibold tracking-tight text-zinc-900">还没有 Bot</h1>
+          <p className="mt-2 text-[13px] leading-6 text-zinc-500">
+            当前账号名下还没有 Bot。创建一个 Bot 后即可开始对话。
+          </p>
+          <button
+            type="button"
+            onClick={() => setCreatingBot(true)}
+            className="mt-5 h-10 w-full rounded-xl bg-zinc-900 text-[13px] font-medium text-white transition hover:bg-zinc-700"
+          >
+            新建 Bot
+          </button>
+          <button
+            type="button"
+            onClick={() => void loadInitial()}
+            className="mt-2 h-9 w-full rounded-xl border border-black/10 text-[12px] text-zinc-600 transition hover:bg-black/[0.04]"
+          >
+            刷新
+          </button>
+          {creatingBot ? (
+            <CreateBotDialog
+              groups={[]}
+              onClose={() => setCreatingBot(false)}
+              onCreated={(created) => {
+                setCreatingBot(false);
+                setActiveBotId(created.id);
+                void api.bots().then(applyBots);
+              }}
+            />
+          ) : null}
+        </div>
+      </div>
+    );
   }
 
   const bot = bots.find((entry) => entry.id === botId) ?? bots[0];

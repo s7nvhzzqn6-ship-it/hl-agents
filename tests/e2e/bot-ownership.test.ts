@@ -63,9 +63,10 @@ test("多用户隔离：每个用户只看自己的 bot，且不能访问别人�
     assert.equal(created.status, 201);
     const memberCookie = await login("member1", "pass1");
 
-    // member 看不到 owner 的 bot
+    // member 首次登录自动获得自己的主 bot（看不到 owner 的 bot）
     const memberBots = await listBots(memberCookie);
-    assert.equal(memberBots.length, 0);
+    assert.equal(memberBots.length, 1);
+    assert.ok(memberBots[0].id.startsWith("main-"));
     // member 访问 owner 的 bot 专属路由 → 403
     const denied = await fetch(base + "/api/bots/" + ownerBotId + "/settings", { headers: { cookie: memberCookie } });
     assert.equal(denied.status, 403);
@@ -73,8 +74,9 @@ test("多用户隔离：每个用户只看自己的 bot，且不能访问别人�
     // member 建自己的 bot
     const memberBotId = await createBot(memberCookie, "MemberBot");
     const after = await listBots(memberCookie);
-    assert.equal(after.length, 1);
-    assert.equal(after[0].id, memberBotId);
+    assert.equal(after.length, 2);
+    assert.ok(after.some((b) => b.id === memberBotId));
+    assert.ok(after.some((b) => b.id.startsWith("main-")));
     assert.ok(!after.some((b) => b.id === ownerBotId));
     // member 可访问自己的 bot; owner 能看到全部
     const allowed = await fetch(base + "/api/bots/" + memberBotId + "/settings", { headers: { cookie: memberCookie } });

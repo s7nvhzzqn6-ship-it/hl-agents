@@ -2072,8 +2072,18 @@ async function routeHandler_bots_48(req: http.IncomingMessage, res: http.ServerR
 if (url.pathname === "/api/bots") {
   if (method === "GET") {
     const principal = ctx.auth.authenticate(req.headers.cookie);
-    const bots = ctx.manager.botSummaries();
-    const visible = await visibleBotIds(ctx, principal, bots);
+    let bots = ctx.manager.botSummaries();
+    let visible = await visibleBotIds(ctx, principal, bots);
+    // 每个登录用户至少拥有一个自己的主 bot：多用户隔离后新账号开箱即用，不卡空状态。
+    // 用 id 兜底重入：并发/重复请求不会重复创建（createBot 冲突时忽略，下次列表即可见）。
+    if (principal?.kind === "user" && principal.userId && visible.size === 0) {
+      try {
+        const mainId = "main-" + principal.userId.replace(/[^a-z0-9]/gi, "").slice(0, 8).toLowerCase();
+        await ctx.manager.createBot({ id: mainId, name: "主 Bot", ownerUserId: principal.userId });
+        bots = ctx.manager.botSummaries();
+        visible = await visibleBotIds(ctx, principal, bots);
+      } catch { /* 已存在或并发创建：忽略，下次列表自然可见 */ }
+    }
     sendJson(res, 200, bots.filter((bot) => visible.has(bot.id)));
     return true;
   }
