@@ -1,6 +1,6 @@
 {
   "version": 1,
-  "generatedAt": "2026-12-21T07:12:56.387Z",
+  "generatedAt": "2026-12-21T07:53:47.912Z",
   "routes": {
     "literals": [
       "/api/auth/change-password",
@@ -12,6 +12,8 @@
       "/api/backup",
       "/api/backup/restore",
       "/api/bots",
+      "/api/bots/:id/checkpoints",
+      "/api/bots/:id/checkpoints/:cpId/restore",
       "/api/bots/:id/history",
       "/api/bots/:id/memory",
       "/api/bots/:id/memory/commits/:hash",
