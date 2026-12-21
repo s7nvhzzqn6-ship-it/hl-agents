@@ -602,6 +602,89 @@ async function handleRequest(
   }
 }
 
+// ===== 数据驱动路由表：新增路由 = 在此登记一条 =====
+interface RouteDefinition {
+  id: string;
+  domain: string;
+  method?: string;
+  path?: string;
+  handler: (req: http.IncomingMessage, res: http.ServerResponse, url: URL, ctx: HandlerContext, segments: string[], method: string) => Promise<boolean>;
+}
+
+const ROUTE_DEFINITIONS: readonly RouteDefinition[] = [
+  { id: "misc_0", domain: "misc", method: "GET", path: "/api/meta", handler: routeHandler_misc_0 },
+  { id: "misc_1", domain: "misc", method: "GET", path: "/api/browser/spaces", handler: routeHandler_misc_1 },
+  { id: "misc_2", domain: "misc", method: "POST", path: "/api/browser/invoke", handler: routeHandler_misc_2 },
+  { id: "misc_3", domain: "misc", method: "GET", path: "/api/search", handler: routeHandler_misc_3 },
+  { id: "misc_4", domain: "misc", method: "GET", path: "/api/host", handler: routeHandler_misc_4 },
+  { id: "misc_5", domain: "misc", handler: routeHandler_misc_5 },
+  { id: "misc_6", domain: "misc", path: "/api/lan", handler: routeHandler_misc_6 },
+  { id: "misc_7", domain: "misc", path: "/api/home", handler: routeHandler_misc_7 },
+  { id: "misc_8", domain: "misc", path: "/api/directories", handler: routeHandler_misc_8 },
+  { id: "misc_9", domain: "misc", path: "/api/relaunch", handler: routeHandler_misc_9 },
+  { id: "misc_10", domain: "misc", path: "/api/events", handler: routeHandler_misc_10 },
+  { id: "misc_11", domain: "misc", path: "/api/inbox", handler: routeHandler_misc_11 },
+  { id: "misc_12", domain: "misc", path: "/api/inbox/read", handler: routeHandler_misc_12 },
+  { id: "misc_13", domain: "misc", path: "/api/remote", handler: routeHandler_misc_13 },
+  { id: "misc_14", domain: "misc", handler: routeHandler_misc_14 },
+  { id: "misc_15", domain: "misc", path: "/api/backup", handler: routeHandler_misc_15 },
+  { id: "misc_16", domain: "misc", path: "/api/backup/restore", handler: routeHandler_misc_16 },
+  { id: "misc_17", domain: "misc", path: "/api/usage", handler: routeHandler_misc_17 },
+  { id: "misc_18", domain: "misc", path: "/api/diagnostics", handler: routeHandler_misc_18 },
+  { id: "wechat_19", domain: "wechat", path: "/api/wechat/status", handler: routeHandler_wechat_19 },
+  { id: "wechat_20", domain: "wechat", path: "/api/wechat/config", handler: routeHandler_wechat_20 },
+  { id: "wechat_21", domain: "wechat", path: "/api/wechat/login", handler: routeHandler_wechat_21 },
+  { id: "wechat_22", domain: "wechat", path: "/api/wechat/login/poll", handler: routeHandler_wechat_22 },
+  { id: "wechat_23", domain: "wechat", path: "/api/wechat/logout", handler: routeHandler_wechat_23 },
+  { id: "computer_24", domain: "computer", path: "/api/computer/status", handler: routeHandler_computer_24 },
+  { id: "computer_25", domain: "computer", path: "/api/computer/command", handler: routeHandler_computer_25 },
+  { id: "computer_26", domain: "computer", path: "/api/computer/clear-stop", handler: routeHandler_computer_26 },
+  { id: "computer_27", domain: "computer", path: "/api/computer/doctor", handler: routeHandler_computer_27 },
+  { id: "computer_28", domain: "computer", path: "/api/computer/live", handler: routeHandler_computer_28 },
+  { id: "computer_29", domain: "computer", path: "/api/computer/frame", handler: routeHandler_computer_29 },
+  { id: "computer_30", domain: "computer", path: "/api/computer/takeover", handler: routeHandler_computer_30 },
+  { id: "computer_31", domain: "computer", path: "/api/computer/input", handler: routeHandler_computer_31 },
+  { id: "connector_32", domain: "connector", handler: routeHandler_connector_32 },
+  { id: "connector_33", domain: "connector", handler: routeHandler_connector_33 },
+  { id: "capability_34", domain: "capability", handler: routeHandler_capability_34 },
+  { id: "capability_35", domain: "capability", handler: routeHandler_capability_35 },
+  { id: "security_36", domain: "security", handler: routeHandler_security_36 },
+  { id: "memory_37", domain: "memory", path: "/api/fact-proposals", handler: routeHandler_memory_37 },
+  { id: "memory_38", domain: "memory", handler: routeHandler_memory_38 },
+  { id: "automation_39", domain: "automation", path: "/api/scheduled-tasks", handler: routeHandler_automation_39 },
+  { id: "automation_40", domain: "automation", path: "/api/scheduled-tasks/preview", handler: routeHandler_automation_40 },
+  { id: "automation_41", domain: "automation", path: "/api/scheduled-tasks/bots", handler: routeHandler_automation_41 },
+  { id: "automation_42", domain: "automation", handler: routeHandler_automation_42 },
+  { id: "automation_43", domain: "automation", path: "/api/workflows", handler: routeHandler_automation_43 },
+  { id: "automation_44", domain: "automation", path: "/api/workflow-runs", handler: routeHandler_automation_44 },
+  { id: "automation_45", domain: "automation", method: "POST", handler: routeHandler_automation_45 },
+  { id: "automation_46", domain: "automation", handler: routeHandler_automation_46 },
+  { id: "bots_47", domain: "bots", path: "/api/bots/archived", handler: routeHandler_bots_47 },
+  { id: "bots_48", domain: "bots", path: "/api/bots", handler: routeHandler_bots_48 },
+  { id: "bots_49", domain: "bots", method: "POST", handler: routeHandler_bots_49 },
+  { id: "bots_50", domain: "bots", handler: routeHandler_bots_50 },
+  { id: "settings_51", domain: "settings", path: "/api/settings/models/test", handler: routeHandler_settings_51 },
+  { id: "settings_52", domain: "settings", path: "/api/remote-connections", handler: routeHandler_settings_52 },
+  { id: "settings_53", domain: "settings", handler: routeHandler_settings_53 },
+  { id: "settings_54", domain: "settings", path: "/api/settings", handler: routeHandler_settings_54 },
+  { id: "codeagent_55", domain: "codeagent", handler: routeHandler_codeagent_55 },
+];
+
+// 冲突检测：id 唯一 + (method,path) 唯一，防止登记重复路由
+(function assertRouteConflicts(): void {
+  const ids = new Set<string>();
+  const paths = new Set<string>();
+  for (const def of ROUTE_DEFINITIONS) {
+    if (ids.has(def.id)) throw new Error("Duplicate route id: " + def.id);
+    ids.add(def.id);
+    if (def.method && def.path) {
+      const key = def.method + " " + def.path;
+      if (paths.has(key)) throw new Error("Duplicate route: " + key);
+      paths.add(key);
+    }
+  }
+})();
+
 async function routeApi(
   req: http.IncomingMessage,
   res: http.ServerResponse,
@@ -610,1705 +693,875 @@ async function routeApi(
 ): Promise<void> {
   const method = req.method ?? "GET";
   const segments = url.pathname.split("/").filter(Boolean);
-
-  if (await routeMiscApi(req, res, url, ctx, segments, method)) return;
-  if (await routeWechatApi(req, res, url, ctx, segments, method)) return;
-  if (await routeComputerApi(req, res, url, ctx, segments, method)) return;
-  if (await routeConnectorApi(req, res, url, ctx, segments, method)) return;
-  if (await routeCapabilityApi(req, res, url, ctx, segments, method)) return;
-  if (await routeSecurityApi(req, res, url, ctx, segments, method)) return;
-  if (await routeMemoryApi(req, res, url, ctx, segments, method)) return;
-  if (await routeAutomationApi(req, res, url, ctx, segments, method)) return;
-  if (await routeBotsApi(req, res, url, ctx, segments, method)) return;
-  if (await routeSettingsApi(req, res, url, ctx, segments, method)) return;
-  if (await routeCodeagentApi(req, res, url, ctx, segments, method)) return;
+  for (const def of ROUTE_DEFINITIONS) {
+    if (await def.handler(req, res, url, ctx, segments, method)) return;
+  }
   throw new HttpError(404, "NOT_FOUND", "not found");
 }
 
-async function routeMiscApi(req: http.IncomingMessage, res: http.ServerResponse, url: URL, ctx: HandlerContext, segments: string[], method: string): Promise<boolean> {
-  if (method === "GET" && url.pathname === "/api/meta") {
-    const meta = ctx.manager.meta();
-    sendJson(res, 200, { ...meta, host: { ...meta.host, version: ctx.version } });
-    return true;
-  }
-  if (method === "GET" && url.pathname === "/api/browser/spaces") {
-    if (!ctx.browserRuntime) throw new HttpError(404, "NOT_FOUND", "browser runtime is not enabled");
-    const botId = url.searchParams.get("botId") || DEFAULT_BOT_ID;
-    sendJson(res, 200, await ctx.browserRuntime.listSpaces({ botId, turnId: `http-${Date.now()}` }));
-    return true;
-  }
-  if (method === "POST" && url.pathname === "/api/browser/invoke") {
-    if (!ctx.browserRuntime) throw new HttpError(404, "NOT_FOUND", "browser runtime is not enabled");
-    const body = await readJson(req, 2_000_000);
-    const browserMethod = String(body.method ?? "");
-    if (!browserMethod) throw new HttpError(400, "INVALID_ARGS", "method is required");
-    const botId = String(body.botId ?? DEFAULT_BOT_ID);
-    const turnId = String(body.turnId ?? `http-${Date.now()}`);
-    const rawArgs = body.args;
-    const args =
-      rawArgs && typeof rawArgs === "object" && !Array.isArray(rawArgs)
-        ? (rawArgs as Record<string, unknown>)
-        : {};
-    const result = await ctx.browserRuntime.invoke(browserMethod, {
-      ...args,
-      caller: { botId, turnId },
-    });
-    sendJson(res, 200, { ok: true, result });
-    return true;
-  }
-  if (method === "GET" && url.pathname === "/api/search") {
-    const query = url.searchParams.get("q") ?? "";
-    const botId = url.searchParams.get("botId") || undefined;
-    const limitRaw = Number(url.searchParams.get("limit") ?? "6");
-    sendJson(
-      res,
-      200,
-      await ctx.manager.searchAll(query, {
-        botId,
-        limit: Number.isFinite(limitRaw) ? limitRaw : 6,
-      }),
+async function routeHandler_misc_0(req: http.IncomingMessage, res: http.ServerResponse, url: URL, ctx: HandlerContext, segments: string[], method: string): Promise<boolean> {
+if (method === "GET" && url.pathname === "/api/meta") {
+  const meta = ctx.manager.meta();
+  sendJson(res, 200, { ...meta, host: { ...meta.host, version: ctx.version } });
+  return true;
+}
+  return false;
+}
+
+async function routeHandler_misc_1(req: http.IncomingMessage, res: http.ServerResponse, url: URL, ctx: HandlerContext, segments: string[], method: string): Promise<boolean> {
+if (method === "GET" && url.pathname === "/api/browser/spaces") {
+  if (!ctx.browserRuntime) throw new HttpError(404, "NOT_FOUND", "browser runtime is not enabled");
+  const botId = url.searchParams.get("botId") || DEFAULT_BOT_ID;
+  sendJson(res, 200, await ctx.browserRuntime.listSpaces({ botId, turnId: `http-${Date.now()}` }));
+  return true;
+}
+  return false;
+}
+
+async function routeHandler_misc_2(req: http.IncomingMessage, res: http.ServerResponse, url: URL, ctx: HandlerContext, segments: string[], method: string): Promise<boolean> {
+if (method === "POST" && url.pathname === "/api/browser/invoke") {
+  if (!ctx.browserRuntime) throw new HttpError(404, "NOT_FOUND", "browser runtime is not enabled");
+  const body = await readJson(req, 2_000_000);
+  const browserMethod = String(body.method ?? "");
+  if (!browserMethod) throw new HttpError(400, "INVALID_ARGS", "method is required");
+  const botId = String(body.botId ?? DEFAULT_BOT_ID);
+  const turnId = String(body.turnId ?? `http-${Date.now()}`);
+  const rawArgs = body.args;
+  const args =
+    rawArgs && typeof rawArgs === "object" && !Array.isArray(rawArgs)
+      ? (rawArgs as Record<string, unknown>)
+      : {};
+  const result = await ctx.browserRuntime.invoke(browserMethod, {
+    ...args,
+    caller: { botId, turnId },
+  });
+  sendJson(res, 200, { ok: true, result });
+  return true;
+}
+  return false;
+}
+
+async function routeHandler_misc_3(req: http.IncomingMessage, res: http.ServerResponse, url: URL, ctx: HandlerContext, segments: string[], method: string): Promise<boolean> {
+if (method === "GET" && url.pathname === "/api/search") {
+  const query = url.searchParams.get("q") ?? "";
+  const botId = url.searchParams.get("botId") || undefined;
+  const limitRaw = Number(url.searchParams.get("limit") ?? "6");
+  sendJson(
+    res,
+    200,
+    await ctx.manager.searchAll(query, {
+      botId,
+      limit: Number.isFinite(limitRaw) ? limitRaw : 6,
+    }),
+  );
+  return true;
+}
+  return false;
+}
+
+async function routeHandler_misc_4(req: http.IncomingMessage, res: http.ServerResponse, url: URL, ctx: HandlerContext, segments: string[], method: string): Promise<boolean> {
+if (method === "GET" && url.pathname === "/api/host") {
+  sendJson(res, 200, {
+    id: "local",
+    name: os.hostname(),
+    version: ctx.version,
+    os: process.platform,
+    publicUrl: ctx.publicUrl,
+  });
+  return true;
+}
+  return false;
+}
+
+async function routeHandler_misc_5(req: http.IncomingMessage, res: http.ServerResponse, url: URL, ctx: HandlerContext, segments: string[], method: string): Promise<boolean> {
+if (url.pathname === "/api/update/check" || url.pathname === "/api/update/download") {
+  if (method !== "POST") throw new HttpError(405, "METHOD_NOT_ALLOWED", "method not allowed");
+  if (!ctx.updater) {
+    throw new HttpError(
+      501,
+      "UNSUPPORTED",
+      "automatic update is only available in the desktop app",
     );
+  }
+  if (url.pathname === "/api/update/check") {
+    sendJson(res, 200, await ctx.updater.check());
     return true;
   }
-  if (method === "GET" && url.pathname === "/api/host") {
-    sendJson(res, 200, {
-      id: "local",
-      name: os.hostname(),
-      version: ctx.version,
-      os: process.platform,
-      publicUrl: ctx.publicUrl,
-    });
+  sendJson(res, 200, await ctx.updater.download());
+  return true;
+}
+  return false;
+}
+
+async function routeHandler_misc_6(req: http.IncomingMessage, res: http.ServerResponse, url: URL, ctx: HandlerContext, segments: string[], method: string): Promise<boolean> {
+if (url.pathname === "/api/lan") {
+  if (method === "GET") {
+    sendJson(res, 200, { supported: Boolean(ctx.lan), enabled: ctx.lan?.enabled ?? false });
     return true;
   }
-  
-  if (url.pathname === "/api/update/check" || url.pathname === "/api/update/download") {
-    if (method !== "POST") throw new HttpError(405, "METHOD_NOT_ALLOWED", "method not allowed");
-    if (!ctx.updater) {
+  if (method === "POST") {
+    if (!ctx.lan) {
       throw new HttpError(
         501,
         "UNSUPPORTED",
-        "automatic update is only available in the desktop app",
+        "lan toggle is only available in the desktop app; start the web host with --lan",
       );
     }
-    if (url.pathname === "/api/update/check") {
-      sendJson(res, 200, await ctx.updater.check());
-      return true;
-    }
-    sendJson(res, 200, await ctx.updater.download());
-    return true;
-  }
-  
-  if (url.pathname === "/api/lan") {
-    if (method === "GET") {
-      sendJson(res, 200, { supported: Boolean(ctx.lan), enabled: ctx.lan?.enabled ?? false });
-      return true;
-    }
-    if (method === "POST") {
-      if (!ctx.lan) {
-        throw new HttpError(
-          501,
-          "UNSUPPORTED",
-          "lan toggle is only available in the desktop app; start the web host with --lan",
-        );
-      }
-      const body = await readJson(req);
-      const enabled = body.enabled === true;
-      await ctx.lan.set(enabled);
-      sendJson(res, 200, {
-        supported: true,
-        enabled,
-        restartRequired: enabled !== ctx.lan.enabled,
-      });
-      return true;
-    }
-    throw new HttpError(405, "METHOD_NOT_ALLOWED", "method not allowed");
-  }
-  
-  if (url.pathname === "/api/home") {
-    if (method === "GET") {
-      sendJson(res, 200, {
-        supported: Boolean(ctx.home),
-        current: ctx.home?.current ?? "",
-        defaultPath: ctx.home?.defaultPath,
-      });
-      return true;
-    }
-    if (method === "POST") {
-      if (!ctx.home) {
-        throw new HttpError(
-          501,
-          "UNSUPPORTED",
-          "home is only configurable in the desktop app; set HL_HOME for the web host",
-        );
-      }
-      const body = await readJson(req);
-      const value = typeof body.path === "string" ? body.path.trim() : "";
-      if (!value) throw new HttpError(400, "INVALID", "path is required");
-      await ctx.home.set(value);
-      sendJson(res, 200, { supported: true, current: value, restartRequired: true });
-      return true;
-    }
-    throw new HttpError(405, "METHOD_NOT_ALLOWED", "method not allowed");
-  }
-  
-  if (url.pathname === "/api/directories") {
-    if (method !== "GET") throw new HttpError(405, "METHOD_NOT_ALLOWED", "method not allowed");
-    const target = url.searchParams.get("path") ?? "";
-    const envParam = url.searchParams.get("env");
-    const env = envParam === "wsl" || envParam === "remote" ? envParam : "windows";
-    const connectionId = url.searchParams.get("connectionId") ?? undefined;
-    const resolveRemote =
-      env === "remote"
-        ? () => ctx.manager.remoteRegistry().resolve(connectionId)
-        : undefined;
-    // 第三个参数仅 remote 用到；DirectoryApi 的方法通过 Object.assign 挂到 manager 上
-    sendJson(res, 200, await ctx.manager.listDirectories(target, env, resolveRemote));
-    return true;
-  }
-  
-  if (url.pathname === "/api/relaunch") {
-    if (method !== "POST") throw new HttpError(405, "METHOD_NOT_ALLOWED", "method not allowed");
-    if (!ctx.lan?.relaunch) {
-      throw new HttpError(501, "UNSUPPORTED", "relaunch is only available in the desktop app");
-    }
-    ctx.lan.relaunch();
-    sendJson(res, 200, { ok: true });
-    return true;
-  }
-  if (url.pathname === "/api/events") {
-    if (method === "GET") {
-      subscribeHostEvents(req, res, ctx.manager);
-      return true;
-    }
-    throw new HttpError(405, "METHOD_NOT_ALLOWED", "method not allowed");
-  }
-  
-  if (url.pathname === "/api/inbox") {
-    if (method === "GET") {
-      sendJson(res, 200, await ctx.manager.inboxView());
-      return true;
-    }
-    throw new HttpError(405, "METHOD_NOT_ALLOWED", "method not allowed");
-  }
-  
-  if (url.pathname === "/api/inbox/read") {
-    if (method === "POST") {
-      const body = await readJson(req);
-      sendJson(
-        res,
-        200,
-        await ctx.manager.markInboxRead(
-          typeof body.id === "string" ? body.id : undefined,
-          typeof body.botId === "string" ? body.botId : undefined,
-        ),
-      );
-      return true;
-    }
-    throw new HttpError(405, "METHOD_NOT_ALLOWED", "method not allowed");
-  }
-  
-  // ---- 微信 iLink（个人微信私聊）通道 ----
-  if (url.pathname === "/api/remote") {
-    if (method !== "GET") throw new HttpError(405, "METHOD_NOT_ALLOWED", "method not allowed");
-    const info = ctx.remote();
-    if (!info.enabled) {
-      sendJson(res, 200, { enabled: false, urls: [], pairingUrls: [], expiresAt: null });
-      return true;
-    }
-    const pairing = ctx.auth.issuePairing();
+    const body = await readJson(req);
+    const enabled = body.enabled === true;
+    await ctx.lan.set(enabled);
     sendJson(res, 200, {
-      enabled: true,
-      urls: info.urls,
-      pairingUrls: info.urls.map((base) => base + "/auth?token=" + pairing.token),
-      expiresAt: pairing.expiresAt,
+      supported: true,
+      enabled,
+      restartRequired: enabled !== ctx.lan.enabled,
     });
     return true;
   }
-  
-  if (segments[1] === "wsl" && segments[2] === "warm" && segments.length === 3) {
-    if (method !== "POST") throw new HttpError(405, "METHOD_NOT_ALLOWED", "method not allowed");
-    ctx.manager.warmWsl();
-    sendJson(res, 200, { ok: true });
-    return true;
-  }
-  
-  if (url.pathname === "/api/backup") {
-    if (method !== "GET") throw new HttpError(405, "METHOD_NOT_ALLOWED", "method not allowed");
-    const bundle = await createBackup(ctx.backupRoots);
-    res.writeHead(200, {
-      "Content-Type": "application/json; charset=utf-8",
-      "Content-Disposition": 'attachment; filename="hl-backup-' + new Date().toISOString().slice(0, 10) + '.json"',
-      "Cache-Control": "no-store",
+  throw new HttpError(405, "METHOD_NOT_ALLOWED", "method not allowed");
+}
+  return false;
+}
+
+async function routeHandler_misc_7(req: http.IncomingMessage, res: http.ServerResponse, url: URL, ctx: HandlerContext, segments: string[], method: string): Promise<boolean> {
+if (url.pathname === "/api/home") {
+  if (method === "GET") {
+    sendJson(res, 200, {
+      supported: Boolean(ctx.home),
+      current: ctx.home?.current ?? "",
+      defaultPath: ctx.home?.defaultPath,
     });
-    res.end(JSON.stringify(bundle));
     return true;
   }
-  
-  if (url.pathname === "/api/backup/restore") {
-    if (method !== "POST") throw new HttpError(405, "METHOD_NOT_ALLOWED", "method not allowed");
-    const body = await readJson(req, 200 * 1024 * 1024);
-    await stageRestore(body, ctx.backupRoots);
-    sendJson(res, 200, { ok: true, restartRequired: true });
+  if (method === "POST") {
+    if (!ctx.home) {
+      throw new HttpError(
+        501,
+        "UNSUPPORTED",
+        "home is only configurable in the desktop app; set HL_HOME for the web host",
+      );
+    }
+    const body = await readJson(req);
+    const value = typeof body.path === "string" ? body.path.trim() : "";
+    if (!value) throw new HttpError(400, "INVALID", "path is required");
+    await ctx.home.set(value);
+    sendJson(res, 200, { supported: true, current: value, restartRequired: true });
     return true;
   }
-  
-  if (url.pathname === "/api/usage") {
-    if (method !== "GET") throw new HttpError(405, "METHOD_NOT_ALLOWED", "method not allowed");
-    const days = Number(url.searchParams.get("days") ?? "30");
-    const botId = url.searchParams.get("botId") ?? "";
+  throw new HttpError(405, "METHOD_NOT_ALLOWED", "method not allowed");
+}
+  return false;
+}
+
+async function routeHandler_misc_8(req: http.IncomingMessage, res: http.ServerResponse, url: URL, ctx: HandlerContext, segments: string[], method: string): Promise<boolean> {
+if (url.pathname === "/api/directories") {
+  if (method !== "GET") throw new HttpError(405, "METHOD_NOT_ALLOWED", "method not allowed");
+  const target = url.searchParams.get("path") ?? "";
+  const envParam = url.searchParams.get("env");
+  const env = envParam === "wsl" || envParam === "remote" ? envParam : "windows";
+  const connectionId = url.searchParams.get("connectionId") ?? undefined;
+  const resolveRemote =
+    env === "remote"
+      ? () => ctx.manager.remoteRegistry().resolve(connectionId)
+      : undefined;
+  // 第三个参数仅 remote 用到；DirectoryApi 的方法通过 Object.assign 挂到 manager 上
+  sendJson(res, 200, await ctx.manager.listDirectories(target, env, resolveRemote));
+  return true;
+}
+  return false;
+}
+
+async function routeHandler_misc_9(req: http.IncomingMessage, res: http.ServerResponse, url: URL, ctx: HandlerContext, segments: string[], method: string): Promise<boolean> {
+if (url.pathname === "/api/relaunch") {
+  if (method !== "POST") throw new HttpError(405, "METHOD_NOT_ALLOWED", "method not allowed");
+  if (!ctx.lan?.relaunch) {
+    throw new HttpError(501, "UNSUPPORTED", "relaunch is only available in the desktop app");
+  }
+  ctx.lan.relaunch();
+  sendJson(res, 200, { ok: true });
+  return true;
+}
+  return false;
+}
+
+async function routeHandler_misc_10(req: http.IncomingMessage, res: http.ServerResponse, url: URL, ctx: HandlerContext, segments: string[], method: string): Promise<boolean> {
+if (url.pathname === "/api/events") {
+  if (method === "GET") {
+    subscribeHostEvents(req, res, ctx.manager);
+    return true;
+  }
+  throw new HttpError(405, "METHOD_NOT_ALLOWED", "method not allowed");
+}
+  return false;
+}
+
+async function routeHandler_misc_11(req: http.IncomingMessage, res: http.ServerResponse, url: URL, ctx: HandlerContext, segments: string[], method: string): Promise<boolean> {
+if (url.pathname === "/api/inbox") {
+  if (method === "GET") {
+    sendJson(res, 200, await ctx.manager.inboxView());
+    return true;
+  }
+  throw new HttpError(405, "METHOD_NOT_ALLOWED", "method not allowed");
+}
+  return false;
+}
+
+async function routeHandler_misc_12(req: http.IncomingMessage, res: http.ServerResponse, url: URL, ctx: HandlerContext, segments: string[], method: string): Promise<boolean> {
+if (url.pathname === "/api/inbox/read") {
+  if (method === "POST") {
+    const body = await readJson(req);
     sendJson(
       res,
       200,
-      await ctx.manager.usageView(Number.isFinite(days) ? days : 30, botId || undefined),
+      await ctx.manager.markInboxRead(
+        typeof body.id === "string" ? body.id : undefined,
+        typeof body.botId === "string" ? body.botId : undefined,
+      ),
     );
     return true;
   }
-  
-  // 本地可观测数据：宿主日志、按轮指标、结构化错误、执行手运行日志
-  if (url.pathname === "/api/diagnostics") {
-    if (method !== "GET") throw new HttpError(405, "METHOD_NOT_ALLOWED", "method not allowed");
-    const source = url.searchParams.get("source") ?? "host";
-    const limitRaw = Number(url.searchParams.get("limit") ?? "50");
-    const limit = Number.isFinite(limitRaw) ? Math.max(1, Math.min(500, Math.floor(limitRaw))) : 50;
-    const minutesRaw = Number(url.searchParams.get("sinceMinutes") ?? "");
-    const since =
-      Number.isFinite(minutesRaw) && minutesRaw > 0
-        ? Date.now() - Math.min(10_080, Math.floor(minutesRaw)) * 60 * 1000
-        : undefined;
-    const botId = url.searchParams.get("botId") || undefined;
-    const event = url.searchParams.get("event") || undefined;
-    const code = url.searchParams.get("code") || undefined;
-    if (source === "turn") {
-      sendJson(res, 200, {
-        turns: await ctx.manager.diagnostics.recentTurns({
-          limit,
-          ...(botId ? { botId } : {}),
-          ...(since !== undefined ? { since } : {}),
-        }),
-      });
-      return true;
-    }
-    if (source === "error") {
-      const days =
-        since !== undefined
-          ? Math.max(1, Math.ceil((Date.now() - since) / (24 * 60 * 60 * 1000)))
-          : 7;
-      sendJson(res, 200, {
-        summary: await ctx.manager.diagnostics.errorSummary({
-          days,
-          ...(botId ? { botId } : {}),
-        }),
-        recent: await ctx.manager.diagnostics.recentErrors({
-          limit,
-          ...(botId ? { botId } : {}),
-          ...(code ? { code } : {}),
-          ...(since !== undefined ? { since } : {}),
-        }),
-      });
-      return true;
-    }
-    if (source === "code") {
-      const runs = await ctx.manager.codeAgentRuns(botId ?? "main");
-      const taskId =
-        url.searchParams.get("taskId") ||
-        runs.sort((a, b) => b.updatedAt - a.updatedAt)[0]?.taskId;
-      sendJson(res, 200, {
-        runs,
-        taskId,
-        log: taskId ? await ctx.manager.codeAgentRunLog(botId ?? "main", taskId) : null,
-      });
-      return true;
-    }
-    if (source === "tool") {
-      sendJson(res, 200, {
-        outputs: await ctx.manager.recentToolOutputs(botId ?? "main", limit),
-      });
-      return true;
-    }
+  throw new HttpError(405, "METHOD_NOT_ALLOWED", "method not allowed");
+}
+  return false;
+}
+
+async function routeHandler_misc_13(req: http.IncomingMessage, res: http.ServerResponse, url: URL, ctx: HandlerContext, segments: string[], method: string): Promise<boolean> {
+if (url.pathname === "/api/remote") {
+  if (method !== "GET") throw new HttpError(405, "METHOD_NOT_ALLOWED", "method not allowed");
+  const info = ctx.remote();
+  if (!info.enabled) {
+    sendJson(res, 200, { enabled: false, urls: [], pairingUrls: [], expiresAt: null });
+    return true;
+  }
+  const pairing = ctx.auth.issuePairing();
+  sendJson(res, 200, {
+    enabled: true,
+    urls: info.urls,
+    pairingUrls: info.urls.map((base) => base + "/auth?token=" + pairing.token),
+    expiresAt: pairing.expiresAt,
+  });
+  return true;
+}
+  return false;
+}
+
+async function routeHandler_misc_14(req: http.IncomingMessage, res: http.ServerResponse, url: URL, ctx: HandlerContext, segments: string[], method: string): Promise<boolean> {
+if (segments[1] === "wsl" && segments[2] === "warm" && segments.length === 3) {
+  if (method !== "POST") throw new HttpError(405, "METHOD_NOT_ALLOWED", "method not allowed");
+  ctx.manager.warmWsl();
+  sendJson(res, 200, { ok: true });
+  return true;
+}
+  return false;
+}
+
+async function routeHandler_misc_15(req: http.IncomingMessage, res: http.ServerResponse, url: URL, ctx: HandlerContext, segments: string[], method: string): Promise<boolean> {
+if (url.pathname === "/api/backup") {
+  if (method !== "GET") throw new HttpError(405, "METHOD_NOT_ALLOWED", "method not allowed");
+  const bundle = await createBackup(ctx.backupRoots);
+  res.writeHead(200, {
+    "Content-Type": "application/json; charset=utf-8",
+    "Content-Disposition": 'attachment; filename="hl-backup-' + new Date().toISOString().slice(0, 10) + '.json"',
+    "Cache-Control": "no-store",
+  });
+  res.end(JSON.stringify(bundle));
+  return true;
+}
+  return false;
+}
+
+async function routeHandler_misc_16(req: http.IncomingMessage, res: http.ServerResponse, url: URL, ctx: HandlerContext, segments: string[], method: string): Promise<boolean> {
+if (url.pathname === "/api/backup/restore") {
+  if (method !== "POST") throw new HttpError(405, "METHOD_NOT_ALLOWED", "method not allowed");
+  const body = await readJson(req, 200 * 1024 * 1024);
+  await stageRestore(body, ctx.backupRoots);
+  sendJson(res, 200, { ok: true, restartRequired: true });
+  return true;
+}
+  return false;
+}
+
+async function routeHandler_misc_17(req: http.IncomingMessage, res: http.ServerResponse, url: URL, ctx: HandlerContext, segments: string[], method: string): Promise<boolean> {
+if (url.pathname === "/api/usage") {
+  if (method !== "GET") throw new HttpError(405, "METHOD_NOT_ALLOWED", "method not allowed");
+  const days = Number(url.searchParams.get("days") ?? "30");
+  const botId = url.searchParams.get("botId") ?? "";
+  sendJson(
+    res,
+    200,
+    await ctx.manager.usageView(Number.isFinite(days) ? days : 30, botId || undefined),
+  );
+  return true;
+}
+  return false;
+}
+
+async function routeHandler_misc_18(req: http.IncomingMessage, res: http.ServerResponse, url: URL, ctx: HandlerContext, segments: string[], method: string): Promise<boolean> {
+if (url.pathname === "/api/diagnostics") {
+  if (method !== "GET") throw new HttpError(405, "METHOD_NOT_ALLOWED", "method not allowed");
+  const source = url.searchParams.get("source") ?? "host";
+  const limitRaw = Number(url.searchParams.get("limit") ?? "50");
+  const limit = Number.isFinite(limitRaw) ? Math.max(1, Math.min(500, Math.floor(limitRaw))) : 50;
+  const minutesRaw = Number(url.searchParams.get("sinceMinutes") ?? "");
+  const since =
+    Number.isFinite(minutesRaw) && minutesRaw > 0
+      ? Date.now() - Math.min(10_080, Math.floor(minutesRaw)) * 60 * 1000
+      : undefined;
+  const botId = url.searchParams.get("botId") || undefined;
+  const event = url.searchParams.get("event") || undefined;
+  const code = url.searchParams.get("code") || undefined;
+  if (source === "turn") {
     sendJson(res, 200, {
-      entries: await ctx.manager.diagnostics.recentLogs({
+      turns: await ctx.manager.diagnostics.recentTurns({
         limit,
         ...(botId ? { botId } : {}),
-        ...(event ? { event } : {}),
         ...(since !== undefined ? { since } : {}),
       }),
     });
     return true;
   }
-  
-  return false;
-}
-
-async function routeWechatApi(req: http.IncomingMessage, res: http.ServerResponse, url: URL, ctx: HandlerContext, segments: string[], method: string): Promise<boolean> {
-  if (url.pathname === "/api/wechat/status") {
-    if (method !== "GET") throw new HttpError(405, "METHOD_NOT_ALLOWED", "method not allowed");
-    sendJson(res, 200, ctx.wechat.view());
-    return true;
-  }
-  if (url.pathname === "/api/wechat/config") {
-    if (method !== "POST") throw new HttpError(405, "METHOD_NOT_ALLOWED", "method not allowed");
-    const body = await readJson(req);
-    const input: { enabled?: boolean; botId?: string; attachments?: boolean; splitReplies?: boolean } =
-      {};
-    if (typeof body.enabled === "boolean") input.enabled = body.enabled;
-    if (typeof body.botId === "string") input.botId = body.botId;
-    if (typeof body.attachments === "boolean") input.attachments = body.attachments;
-    if (typeof body.splitReplies === "boolean") input.splitReplies = body.splitReplies;
-    const result = await ctx.wechat.configure(input);
-    ctx.manager.emitHostEvent({ type: "wechat.changed", action: "configured" });
-    sendJson(res, 200, result);
-    return true;
-  }
-  if (url.pathname === "/api/wechat/login") {
-    if (method !== "POST") throw new HttpError(405, "METHOD_NOT_ALLOWED", "method not allowed");
-    const qr = await ctx.wechat.startLogin();
-    ctx.manager.emitHostEvent({ type: "wechat.changed", action: "login" });
-    sendJson(res, 200, qr);
-    return true;
-  }
-  if (url.pathname === "/api/wechat/login/poll") {
-    if (method !== "POST") throw new HttpError(405, "METHOD_NOT_ALLOWED", "method not allowed");
-    const body = await readJson(req);
-    if (typeof body.qrcode !== "string" || !body.qrcode) {
-      throw new HttpError(422, "INVALID_INPUT", "qrcode is required");
-    }
-    const result = await ctx.wechat.pollLogin(body.qrcode);
-    if (result.status === "confirmed") {
-      ctx.manager.emitHostEvent({ type: "wechat.changed", action: "login" });
-    }
-    sendJson(res, 200, result);
-    return true;
-  }
-  if (url.pathname === "/api/wechat/logout") {
-    if (method !== "POST") throw new HttpError(405, "METHOD_NOT_ALLOWED", "method not allowed");
-    await ctx.wechat.logout();
-    ctx.manager.emitHostEvent({ type: "wechat.changed", action: "logout" });
-    sendJson(res, 200, ctx.wechat.view());
-    return true;
-  }
-  
-  // ---- 电脑操作（computer_* 工具）：状态、/computer 批准、急停与自检 ----
-  return false;
-}
-
-async function routeComputerApi(req: http.IncomingMessage, res: http.ServerResponse, url: URL, ctx: HandlerContext, segments: string[], method: string): Promise<boolean> {
-  if (url.pathname === "/api/computer/status") {
-    if (method !== "GET") throw new HttpError(405, "METHOD_NOT_ALLOWED", "method not allowed");
-    const botId = url.searchParams.get("botId") || DEFAULT_BOT_ID;
-    sendJson(res, 200, await ctx.manager.computerStatusView(botId));
-    return true;
-  }
-  if (url.pathname === "/api/computer/command") {
-    if (method !== "POST") throw new HttpError(405, "METHOD_NOT_ALLOWED", "method not allowed");
-    const body = await readJson(req);
-    const botId = typeof body.botId === "string" && body.botId ? body.botId : DEFAULT_BOT_ID;
-    sendJson(res, 200, await ctx.manager.computerCommand(botId));
-    return true;
-  }
-  if (url.pathname === "/api/computer/clear-stop") {
-    if (method !== "POST") throw new HttpError(405, "METHOD_NOT_ALLOWED", "method not allowed");
-    const body = await readJson(req);
-    const botId = typeof body.botId === "string" && body.botId ? body.botId : DEFAULT_BOT_ID;
-    sendJson(res, 200, await ctx.manager.computerClearStop(botId));
-    return true;
-  }
-  if (url.pathname === "/api/computer/doctor") {
-    if (method !== "POST" && method !== "GET") {
-      throw new HttpError(405, "METHOD_NOT_ALLOWED", "method not allowed");
-    }
-    const doctorBotId = url.searchParams.get("botId") || DEFAULT_BOT_ID;
-    sendJson(res, 200, await ctx.manager.computerDoctor(doctorBotId));
-    return true;
-  }
-  if (url.pathname === "/api/computer/live") {
-    if (method !== "GET") throw new HttpError(405, "METHOD_NOT_ALLOWED", "method not allowed");
-    const liveBotId = url.searchParams.get("botId") || DEFAULT_BOT_ID;
-    const refresh = url.searchParams.get("refresh") === "1";
-    sendJson(res, 200, await ctx.manager.computerLiveCapability(liveBotId, { refresh }));
-    return true;
-  }
-  if (url.pathname === "/api/computer/frame") {
-    if (method !== "GET") throw new HttpError(405, "METHOD_NOT_ALLOWED", "method not allowed");
-    const frameBotId = url.searchParams.get("botId") || DEFAULT_BOT_ID;
-    const scaleRaw = Number(url.searchParams.get("scale") ?? 0.5);
-    const scale = Number.isFinite(scaleRaw) ? Math.min(1, Math.max(0.1, scaleRaw)) : 0.5;
-    const frame = await ctx.manager.computerFrame(frameBotId, scale);
-    res.writeHead(200, {
-      "content-type": frame.meta.mime,
-      "content-length": String(frame.data.length),
-      "cache-control": "no-store, max-age=0",
-      "x-computer-frame-width": String(frame.meta.width),
-      "x-computer-frame-height": String(frame.meta.height),
-      "x-computer-frame-scale": String(frame.meta.scale),
-      "x-computer-frame-offset": frame.meta.virtualOffset.join(","),
-      "x-computer-frame-at": frame.meta.capturedAt,
-    });
-    res.end(frame.data);
-    return true;
-  }
-  if (url.pathname === "/api/computer/takeover") {
-    if (method !== "POST") throw new HttpError(405, "METHOD_NOT_ALLOWED", "method not allowed");
-    const body = await readJson(req);
-    const takeoverBotId = typeof body.botId === "string" && body.botId ? body.botId : DEFAULT_BOT_ID;
-    if (typeof body.active !== "boolean") {
-      throw new HttpError(422, "INVALID_INPUT", "active must be a boolean");
-    }
-    sendJson(res, 200, await ctx.manager.computerTakeover(takeoverBotId, body.active));
-    return true;
-  }
-  if (url.pathname === "/api/computer/input") {
-    if (method !== "POST") throw new HttpError(405, "METHOD_NOT_ALLOWED", "method not allowed");
-    const body = await readJson(req);
-    const inputBotId = typeof body.botId === "string" && body.botId ? body.botId : DEFAULT_BOT_ID;
-    if (!body.event || typeof body.event !== "object" || Array.isArray(body.event)) {
-      throw new HttpError(422, "INVALID_INPUT", "event must be an object");
-    }
-    sendJson(
-      res,
-      200,
-      await ctx.manager.computerInput(inputBotId, body.event as ComputerInputEvent),
-    );
-    return true;
-  }
-  
-  return false;
-}
-
-async function routeConnectorApi(req: http.IncomingMessage, res: http.ServerResponse, url: URL, ctx: HandlerContext, segments: string[], method: string): Promise<boolean> {
-  if (segments[1] === "connectors") {
-    if (!segments[2]) {
-      if (method === "GET") {
-        sendJson(res, 200, {
-          connectors: await ctx.manager.connectorView(true),
-          localDirs: await ctx.manager.connectorLocalDirs(),
-        });
-        return true;
-      }
-      throw new HttpError(405, "METHOD_NOT_ALLOWED", "method not allowed");
-    }
-    if (segments[2] === "install" && segments.length === 3 && method === "POST") {
-      const body = await readJson(req);
-      sendJson(res, 200, await ctx.manager.connectorInstall({
-        url: String(body.url ?? ""),
-        ref: typeof body.ref === "string" ? body.ref : undefined,
-        subdir: typeof body.subdir === "string" ? body.subdir : undefined,
-        confirm: body.confirm === true,
-      }));
-      return true;
-    }
-    if (segments[2] === "local-dirs") {
-      if (segments.length === 3 && method === "POST") {
-        const body = await readJson(req);
-        sendJson(res, 200, { connectors: await ctx.manager.connectorAddLocalDir(String(body.path ?? "")) });
-        return true;
-      }
-      if (segments.length === 4 && method === "DELETE") {
-        sendJson(res, 200, {
-          connectors: await ctx.manager.connectorRemoveLocalDir(decodeURIComponent(segments[3])),
-        });
-        return true;
-      }
-      throw new HttpError(405, "METHOD_NOT_ALLOWED", "method not allowed");
-    }
-    if (segments[2] === "token" && segments.length === 3 && method === "POST") {
-      sendJson(res, 200, { connectors: await ctx.manager.connectorRotateToken() });
-      return true;
-    }
-    if (segments[2] === "check-updates" && segments.length === 3 && method === "POST") {
-      sendJson(res, 200, { updates: await ctx.manager.connectorCheckUpdates() });
-      return true;
-    }
-    const id = decodeURIComponent(segments[2]);
-    if (segments.length === 3) {
-      if (method === "PATCH") {
-        const body = await readJson(req);
-        if (typeof body.enabled === "boolean" && Object.keys(body).every((key) => key === "enabled")) {
-          sendJson(res, 200, { connectors: await ctx.manager.connectorSetEnabled(id, body.enabled) });
-          return true;
-        }
-        if (typeof body.trusted === "boolean") {
-          sendJson(res, 200, { connectors: await ctx.manager.connectorSetTrusted(id, body.trusted) });
-          return true;
-        }
-        throw new HttpError(422, "INVALID_INPUT", "enabled or trusted is required");
-      }
-      if (method === "DELETE") {
-        await ctx.manager.connectorUninstall(id);
-        sendJson(res, 200, { removed: true });
-        return true;
-      }
-    }
-    if (segments.length === 4 && segments[3] === "update" && method === "POST") {
-      const body = await readJson(req);
-      sendJson(res, 200, { connector: await ctx.manager.connectorUpdate(id, body.force === true) });
-      return true;
-    }
-    if (segments.length === 4 && segments[3] === "rollback" && method === "POST") {
-      sendJson(res, 200, { connector: await ctx.manager.connectorRollback(id) });
-      return true;
-    }
-    throw new HttpError(404, "NOT_FOUND", "unknown connector route");
-  }
-  
-  if (segments[1] === "plugins") {
-    if (!segments[2]) {
-      if (method === "GET") {
-        sendJson(res, 200, { plugins: ctx.manager.pluginView() });
-        return true;
-      }
-      if (method === "POST") {
-        const body = await readJson(req);
-        sendJson(res, 201, { plugins: await ctx.manager.pluginInstall(body) });
-        return true;
-      }
-      throw new HttpError(405, "METHOD_NOT_ALLOWED", "method not allowed");
-    }
-    const pluginId = decodeURIComponent(segments[2]);
-    if (segments.length === 3 && method === "DELETE") {
-      sendJson(res, 200, { plugins: await ctx.manager.pluginUninstall(pluginId) });
-      return true;
-    }
-    if (segments.length === 4 && segments[3] === "trust" && method === "PATCH") {
-      const body = await readJson(req);
-      sendJson(res, 200, { plugins: await ctx.manager.pluginSetTrusted(pluginId, body.trusted === true) });
-      return true;
-    }
-    if (segments.length === 4 && segments[3] === "enable" && method === "PATCH") {
-      const body = await readJson(req);
-      sendJson(res, 200, { plugins: await ctx.manager.pluginSetEnabled(pluginId, String(body.botId ?? ""), body.enabled === true) });
-      return true;
-    }
-    throw new HttpError(404, "NOT_FOUND", "unknown plugin route");
-  }
-  
-  return false;
-}
-
-async function routeCapabilityApi(req: http.IncomingMessage, res: http.ServerResponse, url: URL, ctx: HandlerContext, segments: string[], method: string): Promise<boolean> {
-  if (segments[1] === "mcp") {
-    if (!segments[2]) {
-      if (method === "GET") {
-        sendJson(res, 200, { servers: await ctx.manager.mcpView() });
-        return true;
-      }
-      if (method === "POST") {
-        const body = await readJson(req);
-        sendJson(res, 201, { servers: await ctx.manager.mcpCreate(body, body.confirm) });
-        return true;
-      }
-      throw new HttpError(405, "METHOD_NOT_ALLOWED", "method not allowed");
-    }
-    if (segments[2] === "catalog" && segments.length === 3) {
-      if (method !== "GET") throw new HttpError(405, "METHOD_NOT_ALLOWED", "method not allowed");
-      sendJson(res, 200, { presets: await ctx.manager.mcpCatalog() });
-      return true;
-    }
-    if (segments[2] === "import" && segments.length === 3) {
-      if (method === "GET") {
-        sendJson(res, 200, { sources: await ctx.manager.mcpImportPreview() });
-        return true;
-      }
-      if (method === "POST") {
-        const body = await readJson(req);
-        sendJson(res, 200, await ctx.manager.mcpImport(body));
-        return true;
-      }
-      throw new HttpError(405, "METHOD_NOT_ALLOWED", "method not allowed");
-    }
-    if (segments[2] === "demo" && segments.length === 3 && method === "POST") {
-      sendJson(res, 201, { servers: await ctx.manager.mcpDemoCreate() });
-      return true;
-    }
-    if (segments[2] === "test" && segments.length === 3) {
-      if (method !== "POST") throw new HttpError(405, "METHOD_NOT_ALLOWED", "method not allowed");
-      const body = await readJson(req);
-      sendJson(res, 200, await ctx.manager.mcpTest(body));
-      return true;
-    }
-    if (segments[2] === "reload" && segments.length === 3) {
-      if (method !== "POST") throw new HttpError(405, "METHOD_NOT_ALLOWED", "method not allowed");
-      sendJson(res, 200, { servers: await ctx.manager.mcpReloadAll() });
-      return true;
-    }
-    const mcpName = decodeURIComponent(segments[2]);
-    if (segments.length === 3) {
-      if (method === "PATCH") {
-        const body = await readJson(req);
-        const toggleOnly =
-          typeof body.enabled === "boolean" &&
-          Object.keys(body).every((key) => key === "enabled");
-        if (toggleOnly) {
-          sendJson(res, 200, { servers: await ctx.manager.mcpSetEnabled(mcpName, body.enabled) });
-          return true;
-        }
-        sendJson(res, 200, { servers: await ctx.manager.mcpUpdate(mcpName, body, body.confirm) });
-        return true;
-      }
-      if (method === "DELETE") {
-        sendJson(res, 200, { servers: await ctx.manager.mcpRemove(mcpName) });
-        return true;
-      }
-    }
-    if (segments.length === 4 && segments[3] === "restart" && method === "POST") {
-      sendJson(res, 200, { servers: await ctx.manager.mcpRestart(mcpName) });
-      return true;
-    }
-    throw new HttpError(404, "NOT_FOUND", "unknown mcp route");
-  }
-  
-  // 页面就绪后再预热 WSL，避免宿主启动时同步拉起发行版
-  if (segments[1] === "skills") {
-    if (!segments[2]) {
-      if (method !== "GET") throw new HttpError(405, "METHOD_NOT_ALLOWED", "method not allowed");
-      sendJson(res, 200, await ctx.manager.skillsView());
-      return true;
-    }
-    if (segments[2] === "install" && segments.length === 3) {
-      if (method !== "POST") throw new HttpError(405, "METHOD_NOT_ALLOWED", "method not allowed");
-      const body = await readJson(req);
-      sendJson(res, 200, await ctx.manager.skillInstall(body));
-      return true;
-    }
-    if (segments[2] === "refresh" && segments.length === 3) {
-      if (method !== "POST") throw new HttpError(405, "METHOD_NOT_ALLOWED", "method not allowed");
-      sendJson(res, 200, await ctx.manager.skillRefresh());
-      return true;
-    }
-    if (segments[2] === "check-updates" && segments.length === 3) {
-      if (method !== "POST") throw new HttpError(405, "METHOD_NOT_ALLOWED", "method not allowed");
-      sendJson(res, 200, { updates: await ctx.manager.skillCheckUpdates() });
-      return true;
-    }
-    if (segments[2] === "local-dirs") {
-      if (segments.length === 3 && method === "POST") {
-        const body = await readJson(req);
-        sendJson(res, 200, await ctx.manager.skillAddLocalDir(body.path, body.env));
-        return true;
-      }
-      if (segments.length === 4 && method === "DELETE") {
-        const env = url.searchParams.get("env") === "wsl" ? "wsl" : "windows";
-        sendJson(
-          res,
-          200,
-          await ctx.manager.skillRemoveLocalDir(decodeURIComponent(segments[3]), env),
-        );
-        return true;
-      }
-      throw new HttpError(405, "METHOD_NOT_ALLOWED", "method not allowed");
-    }
-  
-    const name = decodeURIComponent(segments[2]);
-    if (segments.length === 3) {
-      if (method === "GET") {
-        // WSL / 远端侧技能只读，env 走 query
-        const envParam = url.searchParams.get("env");
-        const env = envParam === "wsl" || envParam === "remote" ? envParam : "windows";
-        const connectionId = url.searchParams.get("connectionId") ?? undefined;
-        sendJson(res, 200, await ctx.manager.skillDetail(name, env, connectionId));
-        return true;
-      }
-      if (method === "DELETE") {
-        await ctx.manager.skillUninstall(name);
-        sendJson(res, 200, { removed: true });
-        return true;
-      }
-      if (method === "PUT") {
-        const body = await readJson(req);
-        sendJson(res, 200, await ctx.manager.skillWriteContent(name, body.content));
-        return true;
-      }
-    }
-    if (segments.length === 4 && segments[3] === "update" && method === "POST") {
-      const body = await readJson(req);
-      sendJson(res, 200, { skill: await ctx.manager.skillUpdate(name, body.force) });
-      return true;
-    }
-    if (segments.length === 4 && segments[3] === "rollback" && method === "POST") {
-      sendJson(res, 200, { skill: await ctx.manager.skillRollback(name) });
-      return true;
-    }
-    throw new HttpError(404, "NOT_FOUND", "unknown skills route");
-  }
-  
-  return false;
-}
-
-async function routeSecurityApi(req: http.IncomingMessage, res: http.ServerResponse, url: URL, ctx: HandlerContext, segments: string[], method: string): Promise<boolean> {
-  if (segments[1] === "vault") {
-    if (!segments[2]) {
-      if (method === "POST") {
-        const body = await readJson(req);
-        // 兼容旧客户端：{ label, secret } 视作单密钥条目
-        const legacySecret = typeof body.secret === "string" ? body.secret : undefined;
-        sendJson(
-          res,
-          201,
-          await ctx.manager.vaultCreate({
-            kind: body.kind ?? (legacySecret ? "secret" : undefined),
-            title: body.title ?? body.label,
-            fields:
-              body.fields ??
-              (legacySecret
-                ? [{ key: "secret", label: "密钥", value: legacySecret, secret: true }]
-                : undefined),
-            tags: body.tags,
-            ownerBotId: body.ownerBotId,
-            allowedHosts: body.allowedHosts,
-          }),
-        );
-        return true;
-      }
-      if (method === "GET") {
-        sendJson(res, 200, await ctx.manager.vaultList());
-        return true;
-      }
-      throw new HttpError(405, "METHOD_NOT_ALLOWED", "method not allowed");
-    }
-    if (segments[2] === "proposals") {
-      if (segments.length === 3) {
-        if (method !== "GET") throw new HttpError(405, "METHOD_NOT_ALLOWED", "method not allowed");
-        sendJson(res, 200, await ctx.manager.vaultProposals());
-        return true;
-      }
-      if (segments.length === 5 && segments[4] === "accept" && method === "POST") {
-        sendJson(res, 200, {
-          item: await ctx.manager.vaultAcceptProposal(decodeURIComponent(segments[3])),
-        });
-        return true;
-      }
-      if (segments.length === 5 && segments[4] === "reject" && method === "POST") {
-        sendJson(res, 200, {
-          result: await ctx.manager.vaultRejectProposal(decodeURIComponent(segments[3])),
-        });
-        return true;
-      }
-      throw new HttpError(404, "NOT_FOUND", "not found");
-    }
-    if (segments.length === 3) {
-      const id = decodeURIComponent(segments[2]);
-      if (method === "GET") {
-        sendJson(res, 200, await ctx.manager.vaultGet(id));
-        return true;
-      }
-      if (method === "PATCH") {
-        const body = await readJson(req);
-        sendJson(
-          res,
-          200,
-          await ctx.manager.vaultUpdate(id, {
-            kind: body.kind,
-            title: body.title,
-            fields: body.fields,
-            removeFields: body.removeFields,
-            tags: body.tags,
-            ownerBotId: body.ownerBotId,
-            allowedHosts: body.allowedHosts,
-          }),
-        );
-        return true;
-      }
-      if (method === "DELETE") {
-        sendJson(res, 200, await ctx.manager.vaultRemove(id));
-        return true;
-      }
-      throw new HttpError(405, "METHOD_NOT_ALLOWED", "method not allowed");
-    }
-    if (segments.length === 4 && segments[3] === "reveal" && method === "POST") {
-      const body = await readJson(req).catch(() => ({}) as Record<string, unknown>);
-      const keys = Array.isArray(body.keys)
-        ? body.keys.filter((key): key is string => typeof key === "string")
-        : undefined;
-      sendJson(
-        res,
-        200,
-        await ctx.manager.vaultReveal(decodeURIComponent(segments[2]), keys),
-      );
-      return true;
-    }
-    throw new HttpError(404, "NOT_FOUND", "not found");
-  }
-  
-  return false;
-}
-
-async function routeMemoryApi(req: http.IncomingMessage, res: http.ServerResponse, url: URL, ctx: HandlerContext, segments: string[], method: string): Promise<boolean> {
-  if (url.pathname === "/api/fact-proposals") {
-    if (method !== "GET") throw new HttpError(405, "METHOD_NOT_ALLOWED", "method not allowed");
-    const limitRaw = Number(url.searchParams.get("limit") ?? "100");
-    sendJson(
-      res,
-      200,
-      await ctx.manager.factProposalList({
-        status: url.searchParams.get("status") ?? undefined,
-        taskId: url.searchParams.get("taskId") ?? undefined,
-        limit: Number.isFinite(limitRaw) ? limitRaw : 100,
+  if (source === "error") {
+    const days =
+      since !== undefined
+        ? Math.max(1, Math.ceil((Date.now() - since) / (24 * 60 * 60 * 1000)))
+        : 7;
+    sendJson(res, 200, {
+      summary: await ctx.manager.diagnostics.errorSummary({
+        days,
+        ...(botId ? { botId } : {}),
       }),
-    );
+      recent: await ctx.manager.diagnostics.recentErrors({
+        limit,
+        ...(botId ? { botId } : {}),
+        ...(code ? { code } : {}),
+        ...(since !== undefined ? { since } : {}),
+      }),
+    });
     return true;
   }
-  
-  if (segments[1] === "fact-proposals" && segments[2]) {
-    const id = decodeURIComponent(segments[2]);
-    if (segments[3] === "accept" && segments.length === 4) {
-      if (method !== "POST") throw new HttpError(405, "METHOD_NOT_ALLOWED", "method not allowed");
-      const body = await readJson(req);
-      sendJson(
-        res,
-        200,
-        await ctx.manager.acceptFactProposal(id, {
-          replace: body.replace === true,
-          note: typeof body.note === "string" ? body.note : undefined,
-        }),
-      );
-      return true;
-    }
-    if (segments[3] === "reject" && segments.length === 4) {
-      if (method !== "POST") throw new HttpError(405, "METHOD_NOT_ALLOWED", "method not allowed");
-      const body = await readJson(req);
-      sendJson(
-        res,
-        200,
-        await ctx.manager.rejectFactProposal(
-          id,
-          typeof body.note === "string" ? body.note : undefined,
-        ),
-      );
-      return true;
-    }
-    if (method === "GET" && segments.length === 3) {
-      const view = await ctx.manager.factProposalList({ limit: 500 });
-      const found = view.proposals.find((proposal) => proposal.id === id);
-      if (!found) throw new HttpError(404, "FACT_PROPOSAL_NOT_FOUND", "proposal not found");
-      sendJson(res, 200, found);
-      return true;
-    }
+  if (source === "code") {
+    const runs = await ctx.manager.codeAgentRuns(botId ?? "main");
+    const taskId =
+      url.searchParams.get("taskId") ||
+      runs.sort((a, b) => b.updatedAt - a.updatedAt)[0]?.taskId;
+    sendJson(res, 200, {
+      runs,
+      taskId,
+      log: taskId ? await ctx.manager.codeAgentRunLog(botId ?? "main", taskId) : null,
+    });
+    return true;
   }
-  
+  if (source === "tool") {
+    sendJson(res, 200, {
+      outputs: await ctx.manager.recentToolOutputs(botId ?? "main", limit),
+    });
+    return true;
+  }
+  sendJson(res, 200, {
+    entries: await ctx.manager.diagnostics.recentLogs({
+      limit,
+      ...(botId ? { botId } : {}),
+      ...(event ? { event } : {}),
+      ...(since !== undefined ? { since } : {}),
+    }),
+  });
+  return true;
+}
   return false;
 }
 
-async function routeAutomationApi(req: http.IncomingMessage, res: http.ServerResponse, url: URL, ctx: HandlerContext, segments: string[], method: string): Promise<boolean> {
-  if (url.pathname === "/api/scheduled-tasks") {
-    if (method === "GET") {
-      sendJson(res, 200, await ctx.manager.scheduledTasksView(url.searchParams.get("botId") || undefined));
-      return true;
-    }
-    if (method === "POST") {
-      const body = await readJson(req);
-      sendJson(res, 201, await ctx.manager.createScheduledTask(body));
-      return true;
-    }
-    throw new HttpError(405, "METHOD_NOT_ALLOWED", "method not allowed");
-  }
-  
-  if (url.pathname === "/api/scheduled-tasks/preview") {
-    if (method !== "POST") throw new HttpError(405, "METHOD_NOT_ALLOWED", "method not allowed");
-    const schedule = await readJson(req) as Parameters<typeof nextRunAfter>[0];
-    const times: number[] = [];
-    let cursor = Date.now();
-    for (let index = 0; index < 3; index += 1) {
-      const next = nextRunAfter(schedule, cursor);
-      if (next === null || times.includes(next)) break;
-      times.push(next);
-      cursor = next + 1;
-    }
-    sendJson(res, 200, { nextRunAt: times });
-    return true;
-  }
-  
-  if (url.pathname === "/api/scheduled-tasks/bots") {
-    if (method !== "GET") throw new HttpError(405, "METHOD_NOT_ALLOWED", "method not allowed");
-    sendJson(res, 200, await ctx.manager.scheduledTaskBots());
-    return true;
-  }
-  
-  if (segments[1] === "scheduled-tasks" && segments[2]) {
-    const id = decodeURIComponent(segments[2]);
-    if (segments.length === 3) {
-      if (method === "PATCH") {
-        const body = await readJson(req);
-        sendJson(res, 200, await ctx.manager.updateScheduledTask(id, body));
-        return true;
-      }
-      if (method === "DELETE") {
-        await ctx.manager.deleteScheduledTask(id);
-        sendJson(res, 200, { removed: true });
-        return true;
-      }
-    }
-    if (segments.length === 4 && segments[3] === "run" && method === "POST") {
-      sendJson(res, 200, await ctx.manager.runScheduledTaskNow(id));
-      return true;
-    }
-    if (segments.length === 4 && segments[3] === "webhook-token" && method === "POST") {
-      sendJson(res, 200, await ctx.manager.rotateScheduledWebhookToken(id));
-      return true;
-    }
-    throw new HttpError(404, "NOT_FOUND", "unknown scheduled task route");
-  }
-  
-  if (url.pathname === "/api/workflows") {
-    if (method === "GET") {
-      sendJson(res, 200, await ctx.manager.workflowsView(url.searchParams.get("botId") || undefined));
-      return true;
-    }
-    if (method === "POST") {
-      const body = await readJson(req);
-      sendJson(res, 201, await ctx.manager.createWorkflow(body));
-      return true;
-    }
-    throw new HttpError(405, "METHOD_NOT_ALLOWED", "method not allowed");
-  }
-  
-  if (url.pathname === "/api/workflow-runs") {
-    if (method !== "GET") throw new HttpError(405, "METHOD_NOT_ALLOWED", "method not allowed");
-    sendJson(res, 200, { runs: await ctx.manager.workflows.listRuns() });
-    return true;
-  }
-  
-  if (segments[1] === "workflow-runs" && segments[2] && method === "POST" && segments[3] === "retry") {
-    sendJson(res, 200, await ctx.manager.retryWorkflowRun(decodeURIComponent(segments[2])));
-    return true;
-  }
-  
-  if (segments[1] === "workflows" && segments[2]) {
-    const id = decodeURIComponent(segments[2]);
-    if (segments.length === 3) {
-      if (method === "PATCH") {
-        const body = await readJson(req);
-        sendJson(res, 200, await ctx.manager.updateWorkflow(id, body));
-        return true;
-      }
-      if (method === "DELETE") {
-        await ctx.manager.deleteWorkflow(id);
-        sendJson(res, 200, { removed: true });
-        return true;
-      }
-    }
-    if (segments.length === 4 && segments[3] === "run" && method === "POST") {
-      const runId = await ctx.manager.runWorkflow(id);
-      sendJson(res, 200, { runId });
-      return true;
-    }
-    if (segments.length === 4 && segments[3] === "enabled" && method === "POST") {
-      const body = await readJson(req);
-      sendJson(res, 200, await ctx.manager.setWorkflowEnabled(id, body.enabled === true));
-      return true;
-    }
-    throw new HttpError(404, "NOT_FOUND", "unknown workflow route");
-  }
-  
+async function routeHandler_wechat_19(req: http.IncomingMessage, res: http.ServerResponse, url: URL, ctx: HandlerContext, segments: string[], method: string): Promise<boolean> {
+if (url.pathname === "/api/wechat/status") {
+  if (method !== "GET") throw new HttpError(405, "METHOD_NOT_ALLOWED", "method not allowed");
+  sendJson(res, 200, ctx.wechat.view());
+  return true;
+}
   return false;
 }
 
-async function routeBotsApi(req: http.IncomingMessage, res: http.ServerResponse, url: URL, ctx: HandlerContext, segments: string[], method: string): Promise<boolean> {
-  if (url.pathname === "/api/bots/archived") {
-    if (method !== "GET") throw new HttpError(405, "METHOD_NOT_ALLOWED", "method not allowed");
-    sendJson(res, 200, await ctx.manager.archivedBots());
-    return true;
+async function routeHandler_wechat_20(req: http.IncomingMessage, res: http.ServerResponse, url: URL, ctx: HandlerContext, segments: string[], method: string): Promise<boolean> {
+if (url.pathname === "/api/wechat/config") {
+  if (method !== "POST") throw new HttpError(405, "METHOD_NOT_ALLOWED", "method not allowed");
+  const body = await readJson(req);
+  const input: { enabled?: boolean; botId?: string; attachments?: boolean; splitReplies?: boolean } =
+    {};
+  if (typeof body.enabled === "boolean") input.enabled = body.enabled;
+  if (typeof body.botId === "string") input.botId = body.botId;
+  if (typeof body.attachments === "boolean") input.attachments = body.attachments;
+  if (typeof body.splitReplies === "boolean") input.splitReplies = body.splitReplies;
+  const result = await ctx.wechat.configure(input);
+  ctx.manager.emitHostEvent({ type: "wechat.changed", action: "configured" });
+  sendJson(res, 200, result);
+  return true;
+}
+  return false;
+}
+
+async function routeHandler_wechat_21(req: http.IncomingMessage, res: http.ServerResponse, url: URL, ctx: HandlerContext, segments: string[], method: string): Promise<boolean> {
+if (url.pathname === "/api/wechat/login") {
+  if (method !== "POST") throw new HttpError(405, "METHOD_NOT_ALLOWED", "method not allowed");
+  const qr = await ctx.wechat.startLogin();
+  ctx.manager.emitHostEvent({ type: "wechat.changed", action: "login" });
+  sendJson(res, 200, qr);
+  return true;
+}
+  return false;
+}
+
+async function routeHandler_wechat_22(req: http.IncomingMessage, res: http.ServerResponse, url: URL, ctx: HandlerContext, segments: string[], method: string): Promise<boolean> {
+if (url.pathname === "/api/wechat/login/poll") {
+  if (method !== "POST") throw new HttpError(405, "METHOD_NOT_ALLOWED", "method not allowed");
+  const body = await readJson(req);
+  if (typeof body.qrcode !== "string" || !body.qrcode) {
+    throw new HttpError(422, "INVALID_INPUT", "qrcode is required");
   }
-  
-  if (url.pathname === "/api/bots") {
+  const result = await ctx.wechat.pollLogin(body.qrcode);
+  if (result.status === "confirmed") {
+    ctx.manager.emitHostEvent({ type: "wechat.changed", action: "login" });
+  }
+  sendJson(res, 200, result);
+  return true;
+}
+  return false;
+}
+
+async function routeHandler_wechat_23(req: http.IncomingMessage, res: http.ServerResponse, url: URL, ctx: HandlerContext, segments: string[], method: string): Promise<boolean> {
+if (url.pathname === "/api/wechat/logout") {
+  if (method !== "POST") throw new HttpError(405, "METHOD_NOT_ALLOWED", "method not allowed");
+  await ctx.wechat.logout();
+  ctx.manager.emitHostEvent({ type: "wechat.changed", action: "logout" });
+  sendJson(res, 200, ctx.wechat.view());
+  return true;
+}
+  return false;
+}
+
+async function routeHandler_computer_24(req: http.IncomingMessage, res: http.ServerResponse, url: URL, ctx: HandlerContext, segments: string[], method: string): Promise<boolean> {
+if (url.pathname === "/api/computer/status") {
+  if (method !== "GET") throw new HttpError(405, "METHOD_NOT_ALLOWED", "method not allowed");
+  const botId = url.searchParams.get("botId") || DEFAULT_BOT_ID;
+  sendJson(res, 200, await ctx.manager.computerStatusView(botId));
+  return true;
+}
+  return false;
+}
+
+async function routeHandler_computer_25(req: http.IncomingMessage, res: http.ServerResponse, url: URL, ctx: HandlerContext, segments: string[], method: string): Promise<boolean> {
+if (url.pathname === "/api/computer/command") {
+  if (method !== "POST") throw new HttpError(405, "METHOD_NOT_ALLOWED", "method not allowed");
+  const body = await readJson(req);
+  const botId = typeof body.botId === "string" && body.botId ? body.botId : DEFAULT_BOT_ID;
+  sendJson(res, 200, await ctx.manager.computerCommand(botId));
+  return true;
+}
+  return false;
+}
+
+async function routeHandler_computer_26(req: http.IncomingMessage, res: http.ServerResponse, url: URL, ctx: HandlerContext, segments: string[], method: string): Promise<boolean> {
+if (url.pathname === "/api/computer/clear-stop") {
+  if (method !== "POST") throw new HttpError(405, "METHOD_NOT_ALLOWED", "method not allowed");
+  const body = await readJson(req);
+  const botId = typeof body.botId === "string" && body.botId ? body.botId : DEFAULT_BOT_ID;
+  sendJson(res, 200, await ctx.manager.computerClearStop(botId));
+  return true;
+}
+  return false;
+}
+
+async function routeHandler_computer_27(req: http.IncomingMessage, res: http.ServerResponse, url: URL, ctx: HandlerContext, segments: string[], method: string): Promise<boolean> {
+if (url.pathname === "/api/computer/doctor") {
+  if (method !== "POST" && method !== "GET") {
+    throw new HttpError(405, "METHOD_NOT_ALLOWED", "method not allowed");
+  }
+  const doctorBotId = url.searchParams.get("botId") || DEFAULT_BOT_ID;
+  sendJson(res, 200, await ctx.manager.computerDoctor(doctorBotId));
+  return true;
+}
+  return false;
+}
+
+async function routeHandler_computer_28(req: http.IncomingMessage, res: http.ServerResponse, url: URL, ctx: HandlerContext, segments: string[], method: string): Promise<boolean> {
+if (url.pathname === "/api/computer/live") {
+  if (method !== "GET") throw new HttpError(405, "METHOD_NOT_ALLOWED", "method not allowed");
+  const liveBotId = url.searchParams.get("botId") || DEFAULT_BOT_ID;
+  const refresh = url.searchParams.get("refresh") === "1";
+  sendJson(res, 200, await ctx.manager.computerLiveCapability(liveBotId, { refresh }));
+  return true;
+}
+  return false;
+}
+
+async function routeHandler_computer_29(req: http.IncomingMessage, res: http.ServerResponse, url: URL, ctx: HandlerContext, segments: string[], method: string): Promise<boolean> {
+if (url.pathname === "/api/computer/frame") {
+  if (method !== "GET") throw new HttpError(405, "METHOD_NOT_ALLOWED", "method not allowed");
+  const frameBotId = url.searchParams.get("botId") || DEFAULT_BOT_ID;
+  const scaleRaw = Number(url.searchParams.get("scale") ?? 0.5);
+  const scale = Number.isFinite(scaleRaw) ? Math.min(1, Math.max(0.1, scaleRaw)) : 0.5;
+  const frame = await ctx.manager.computerFrame(frameBotId, scale);
+  res.writeHead(200, {
+    "content-type": frame.meta.mime,
+    "content-length": String(frame.data.length),
+    "cache-control": "no-store, max-age=0",
+    "x-computer-frame-width": String(frame.meta.width),
+    "x-computer-frame-height": String(frame.meta.height),
+    "x-computer-frame-scale": String(frame.meta.scale),
+    "x-computer-frame-offset": frame.meta.virtualOffset.join(","),
+    "x-computer-frame-at": frame.meta.capturedAt,
+  });
+  res.end(frame.data);
+  return true;
+}
+  return false;
+}
+
+async function routeHandler_computer_30(req: http.IncomingMessage, res: http.ServerResponse, url: URL, ctx: HandlerContext, segments: string[], method: string): Promise<boolean> {
+if (url.pathname === "/api/computer/takeover") {
+  if (method !== "POST") throw new HttpError(405, "METHOD_NOT_ALLOWED", "method not allowed");
+  const body = await readJson(req);
+  const takeoverBotId = typeof body.botId === "string" && body.botId ? body.botId : DEFAULT_BOT_ID;
+  if (typeof body.active !== "boolean") {
+    throw new HttpError(422, "INVALID_INPUT", "active must be a boolean");
+  }
+  sendJson(res, 200, await ctx.manager.computerTakeover(takeoverBotId, body.active));
+  return true;
+}
+  return false;
+}
+
+async function routeHandler_computer_31(req: http.IncomingMessage, res: http.ServerResponse, url: URL, ctx: HandlerContext, segments: string[], method: string): Promise<boolean> {
+if (url.pathname === "/api/computer/input") {
+  if (method !== "POST") throw new HttpError(405, "METHOD_NOT_ALLOWED", "method not allowed");
+  const body = await readJson(req);
+  const inputBotId = typeof body.botId === "string" && body.botId ? body.botId : DEFAULT_BOT_ID;
+  if (!body.event || typeof body.event !== "object" || Array.isArray(body.event)) {
+    throw new HttpError(422, "INVALID_INPUT", "event must be an object");
+  }
+  sendJson(
+    res,
+    200,
+    await ctx.manager.computerInput(inputBotId, body.event as ComputerInputEvent),
+  );
+  return true;
+}
+  return false;
+}
+
+async function routeHandler_connector_32(req: http.IncomingMessage, res: http.ServerResponse, url: URL, ctx: HandlerContext, segments: string[], method: string): Promise<boolean> {
+if (segments[1] === "connectors") {
+  if (!segments[2]) {
     if (method === "GET") {
-      sendJson(res, 200, ctx.manager.botSummaries());
-      return true;
-    }
-    if (method === "POST") {
-      const body = await readJson(req);
-      sendJson(res, 201, await ctx.manager.createBot(body));
+      sendJson(res, 200, {
+        connectors: await ctx.manager.connectorView(true),
+        localDirs: await ctx.manager.connectorLocalDirs(),
+      });
       return true;
     }
     throw new HttpError(405, "METHOD_NOT_ALLOWED", "method not allowed");
   }
-  
-  if (segments[1] === "approvals" && segments[2] && method === "POST") {
+  if (segments[2] === "install" && segments.length === 3 && method === "POST") {
     const body = await readJson(req);
-    ctx.manager.resolveApproval(decodeURIComponent(segments[2]), body.approved === true);
-    sendJson(res, 200, { ok: true });
+    sendJson(res, 200, await ctx.manager.connectorInstall({
+      url: String(body.url ?? ""),
+      ref: typeof body.ref === "string" ? body.ref : undefined,
+      subdir: typeof body.subdir === "string" ? body.subdir : undefined,
+      confirm: body.confirm === true,
+    }));
     return true;
   }
-  
-  if (segments[1] === "bots" && segments[2]) {
-    const botId = resolveBotId(decodeURIComponent(segments[2]));
-    if (method === "GET" && segments.length === 3) {
-      sendJson(res, 200, ctx.manager.botDetail(botId));
+  if (segments[2] === "local-dirs") {
+    if (segments.length === 3 && method === "POST") {
+      const body = await readJson(req);
+      sendJson(res, 200, { connectors: await ctx.manager.connectorAddLocalDir(String(body.path ?? "")) });
       return true;
     }
-  
-    if (segments.length === 4 && (segments[3] === "archive" || segments[3] === "restore" || segments[3] === "delete")) {
-      if (method !== "POST") throw new HttpError(405, "METHOD_NOT_ALLOWED", "method not allowed");
-      const result =
-        segments[3] === "archive"
-          ? await ctx.manager.archiveBot(botId)
-          : segments[3] === "restore"
-            ? await ctx.manager.restoreBot(botId)
-            : await ctx.manager.deleteBot(botId);
-      sendJson(res, 200, result);
+    if (segments.length === 4 && method === "DELETE") {
+      sendJson(res, 200, {
+        connectors: await ctx.manager.connectorRemoveLocalDir(decodeURIComponent(segments[3])),
+      });
       return true;
     }
-  
-    if (segments[3] === "settings" && segments.length === 4) {
-      if (method === "GET") {
-        sendJson(res, 200, ctx.manager.botSettingsView(botId));
+    throw new HttpError(405, "METHOD_NOT_ALLOWED", "method not allowed");
+  }
+  if (segments[2] === "token" && segments.length === 3 && method === "POST") {
+    sendJson(res, 200, { connectors: await ctx.manager.connectorRotateToken() });
+    return true;
+  }
+  if (segments[2] === "check-updates" && segments.length === 3 && method === "POST") {
+    sendJson(res, 200, { updates: await ctx.manager.connectorCheckUpdates() });
+    return true;
+  }
+  const id = decodeURIComponent(segments[2]);
+  if (segments.length === 3) {
+    if (method === "PATCH") {
+      const body = await readJson(req);
+      if (typeof body.enabled === "boolean" && Object.keys(body).every((key) => key === "enabled")) {
+        sendJson(res, 200, { connectors: await ctx.manager.connectorSetEnabled(id, body.enabled) });
         return true;
       }
-      if (method === "PATCH") {
-        const body = await readJson(req);
-        sendJson(
-          res,
-          200,
-          await ctx.manager.updateBotSettings(botId, {
-            name: body.name,
-            avatar: body.avatar,
-            group: body.group,
-            workspace: body.workspace,
-            workspaceEnv: body.workspaceEnv,
-            workspaceConnectionId: body.workspaceConnectionId,
-            model: body.model,
-            soul: body.soul,
-            maxSteps: body.maxSteps,
-            maxToolCalls: body.maxToolCalls,
-            enabledTools: body.enabledTools,
-            enabledSkills: body.enabledSkills,
-            enabledSkillsWsl: body.enabledSkillsWsl,
-            enabledSkillsRemote: body.enabledSkillsRemote,
-            skillDirs: body.skillDirs,
-            skillDirsWsl: body.skillDirsWsl,
-            skillDirsRemote: body.skillDirsRemote,
-            enabledConnectors: body.enabledConnectors,
-            enabledMcpServers: body.enabledMcpServers,
-            enabledMcpTools: body.enabledMcpTools,
-            contextChars: body.contextChars,
-            reasoningEffort: body.reasoningEffort,
-            codeAgent: body.codeAgent,
-            codeAgentCapabilities: body.codeAgentCapabilities,
-            codeAgentCapabilitiesWsl: body.codeAgentCapabilitiesWsl,
-            codeAgentCapabilitiesRemote: body.codeAgentCapabilitiesRemote,
-            autoOpenRemoteDesktop: body.autoOpenRemoteDesktop,
-          }),
-        );
+      if (typeof body.trusted === "boolean") {
+        sendJson(res, 200, { connectors: await ctx.manager.connectorSetTrusted(id, body.trusted) });
         return true;
       }
-      throw new HttpError(405, "METHOD_NOT_ALLOWED", "method not allowed");
+      throw new HttpError(422, "INVALID_INPUT", "enabled or trusted is required");
     }
-  
-    if (segments[3] === "skills" && segments[4] === "refresh" && segments.length === 5) {
-      if (method !== "POST") throw new HttpError(405, "METHOD_NOT_ALLOWED", "method not allowed");
+    if (method === "DELETE") {
+      await ctx.manager.connectorUninstall(id);
+      sendJson(res, 200, { removed: true });
+      return true;
+    }
+  }
+  if (segments.length === 4 && segments[3] === "update" && method === "POST") {
+    const body = await readJson(req);
+    sendJson(res, 200, { connector: await ctx.manager.connectorUpdate(id, body.force === true) });
+    return true;
+  }
+  if (segments.length === 4 && segments[3] === "rollback" && method === "POST") {
+    sendJson(res, 200, { connector: await ctx.manager.connectorRollback(id) });
+    return true;
+  }
+  throw new HttpError(404, "NOT_FOUND", "unknown connector route");
+}
+  return false;
+}
+
+async function routeHandler_connector_33(req: http.IncomingMessage, res: http.ServerResponse, url: URL, ctx: HandlerContext, segments: string[], method: string): Promise<boolean> {
+if (segments[1] === "plugins") {
+  if (!segments[2]) {
+    if (method === "GET") {
+      sendJson(res, 200, { plugins: ctx.manager.pluginView() });
+      return true;
+    }
+    if (method === "POST") {
+      const body = await readJson(req);
+      sendJson(res, 201, { plugins: await ctx.manager.pluginInstall(body) });
+      return true;
+    }
+    throw new HttpError(405, "METHOD_NOT_ALLOWED", "method not allowed");
+  }
+  const pluginId = decodeURIComponent(segments[2]);
+  if (segments.length === 3 && method === "DELETE") {
+    sendJson(res, 200, { plugins: await ctx.manager.pluginUninstall(pluginId) });
+    return true;
+  }
+  if (segments.length === 4 && segments[3] === "trust" && method === "PATCH") {
+    const body = await readJson(req);
+    sendJson(res, 200, { plugins: await ctx.manager.pluginSetTrusted(pluginId, body.trusted === true) });
+    return true;
+  }
+  if (segments.length === 4 && segments[3] === "enable" && method === "PATCH") {
+    const body = await readJson(req);
+    sendJson(res, 200, { plugins: await ctx.manager.pluginSetEnabled(pluginId, String(body.botId ?? ""), body.enabled === true) });
+    return true;
+  }
+  throw new HttpError(404, "NOT_FOUND", "unknown plugin route");
+}
+  return false;
+}
+
+async function routeHandler_capability_34(req: http.IncomingMessage, res: http.ServerResponse, url: URL, ctx: HandlerContext, segments: string[], method: string): Promise<boolean> {
+if (segments[1] === "mcp") {
+  if (!segments[2]) {
+    if (method === "GET") {
+      sendJson(res, 200, { servers: await ctx.manager.mcpView() });
+      return true;
+    }
+    if (method === "POST") {
+      const body = await readJson(req);
+      sendJson(res, 201, { servers: await ctx.manager.mcpCreate(body, body.confirm) });
+      return true;
+    }
+    throw new HttpError(405, "METHOD_NOT_ALLOWED", "method not allowed");
+  }
+  if (segments[2] === "catalog" && segments.length === 3) {
+    if (method !== "GET") throw new HttpError(405, "METHOD_NOT_ALLOWED", "method not allowed");
+    sendJson(res, 200, { presets: await ctx.manager.mcpCatalog() });
+    return true;
+  }
+  if (segments[2] === "import" && segments.length === 3) {
+    if (method === "GET") {
+      sendJson(res, 200, { sources: await ctx.manager.mcpImportPreview() });
+      return true;
+    }
+    if (method === "POST") {
+      const body = await readJson(req);
+      sendJson(res, 200, await ctx.manager.mcpImport(body));
+      return true;
+    }
+    throw new HttpError(405, "METHOD_NOT_ALLOWED", "method not allowed");
+  }
+  if (segments[2] === "demo" && segments.length === 3 && method === "POST") {
+    sendJson(res, 201, { servers: await ctx.manager.mcpDemoCreate() });
+    return true;
+  }
+  if (segments[2] === "test" && segments.length === 3) {
+    if (method !== "POST") throw new HttpError(405, "METHOD_NOT_ALLOWED", "method not allowed");
+    const body = await readJson(req);
+    sendJson(res, 200, await ctx.manager.mcpTest(body));
+    return true;
+  }
+  if (segments[2] === "reload" && segments.length === 3) {
+    if (method !== "POST") throw new HttpError(405, "METHOD_NOT_ALLOWED", "method not allowed");
+    sendJson(res, 200, { servers: await ctx.manager.mcpReloadAll() });
+    return true;
+  }
+  const mcpName = decodeURIComponent(segments[2]);
+  if (segments.length === 3) {
+    if (method === "PATCH") {
+      const body = await readJson(req);
+      const toggleOnly =
+        typeof body.enabled === "boolean" &&
+        Object.keys(body).every((key) => key === "enabled");
+      if (toggleOnly) {
+        sendJson(res, 200, { servers: await ctx.manager.mcpSetEnabled(mcpName, body.enabled) });
+        return true;
+      }
+      sendJson(res, 200, { servers: await ctx.manager.mcpUpdate(mcpName, body, body.confirm) });
+      return true;
+    }
+    if (method === "DELETE") {
+      sendJson(res, 200, { servers: await ctx.manager.mcpRemove(mcpName) });
+      return true;
+    }
+  }
+  if (segments.length === 4 && segments[3] === "restart" && method === "POST") {
+    sendJson(res, 200, { servers: await ctx.manager.mcpRestart(mcpName) });
+    return true;
+  }
+  throw new HttpError(404, "NOT_FOUND", "unknown mcp route");
+}
+  return false;
+}
+
+async function routeHandler_capability_35(req: http.IncomingMessage, res: http.ServerResponse, url: URL, ctx: HandlerContext, segments: string[], method: string): Promise<boolean> {
+if (segments[1] === "skills") {
+  if (!segments[2]) {
+    if (method !== "GET") throw new HttpError(405, "METHOD_NOT_ALLOWED", "method not allowed");
+    sendJson(res, 200, await ctx.manager.skillsView());
+    return true;
+  }
+  if (segments[2] === "install" && segments.length === 3) {
+    if (method !== "POST") throw new HttpError(405, "METHOD_NOT_ALLOWED", "method not allowed");
+    const body = await readJson(req);
+    sendJson(res, 200, await ctx.manager.skillInstall(body));
+    return true;
+  }
+  if (segments[2] === "refresh" && segments.length === 3) {
+    if (method !== "POST") throw new HttpError(405, "METHOD_NOT_ALLOWED", "method not allowed");
+    sendJson(res, 200, await ctx.manager.skillRefresh());
+    return true;
+  }
+  if (segments[2] === "check-updates" && segments.length === 3) {
+    if (method !== "POST") throw new HttpError(405, "METHOD_NOT_ALLOWED", "method not allowed");
+    sendJson(res, 200, { updates: await ctx.manager.skillCheckUpdates() });
+    return true;
+  }
+  if (segments[2] === "local-dirs") {
+    if (segments.length === 3 && method === "POST") {
+      const body = await readJson(req);
+      sendJson(res, 200, await ctx.manager.skillAddLocalDir(body.path, body.env));
+      return true;
+    }
+    if (segments.length === 4 && method === "DELETE") {
+      const env = url.searchParams.get("env") === "wsl" ? "wsl" : "windows";
+      sendJson(
+        res,
+        200,
+        await ctx.manager.skillRemoveLocalDir(decodeURIComponent(segments[3]), env),
+      );
+      return true;
+    }
+    throw new HttpError(405, "METHOD_NOT_ALLOWED", "method not allowed");
+  }
+
+  const name = decodeURIComponent(segments[2]);
+  if (segments.length === 3) {
+    if (method === "GET") {
+      // WSL / 远端侧技能只读，env 走 query
       const envParam = url.searchParams.get("env");
       const env = envParam === "wsl" || envParam === "remote" ? envParam : "windows";
-      sendJson(res, 200, await ctx.manager.refreshBotSkills(botId, env));
+      const connectionId = url.searchParams.get("connectionId") ?? undefined;
+      sendJson(res, 200, await ctx.manager.skillDetail(name, env, connectionId));
       return true;
     }
-  
-    if (segments[3] === "uploads" && segments.length === 4) {
-      if (method === "POST") {
-        const name = url.searchParams.get("name") ?? "file";
-        const rawMime = req.headers["content-type"];
-        const mime =
-          typeof rawMime === "string" && rawMime
-            ? (rawMime.split(";")[0]?.trim() ?? "application/octet-stream")
-            : "application/octet-stream";
-        const data = await readBody(req, MAX_UPLOAD_BYTES);
-        sendJson(res, 201, await ctx.manager.saveUpload(botId, name, mime, data));
-        return true;
-      }
-      if (method === "GET") {
-        const file = await ctx.manager.readUpload(botId, url.searchParams.get("path") ?? "");
-        res.writeHead(200, {
-          "Content-Type": file.mime,
-          "Cache-Control": "private, max-age=31536000, immutable",
-          "Content-Disposition": "inline",
-        });
-        res.end(file.data);
-        return true;
-      }
-      throw new HttpError(405, "METHOD_NOT_ALLOWED", "method not allowed");
-    }
-  
-    if (segments[3] === "knowledge") {
-      // 专属知识库：与 memory 完全独立的目录、Git 仓库、工具与 API
-      if (segments.length === 4 && method === "GET") {
-        sendJson(res, 200, await ctx.manager.knowledgeView(botId));
-        return true;
-      }
-      if (segments.length === 5 && segments[4] === "search" && method === "POST") {
-        const body = await readJson(req);
-        const results = await ctx.manager.knowledgeSearch(
-          botId,
-          typeof body.query === "string" ? body.query : "",
-          { type: body.type, tags: body.tags, limit: body.limit },
-        );
-        sendJson(res, 200, { results });
-        return true;
-      }
-      if (segments.length === 5 && segments[4] === "export" && method === "GET") {
-        const exported = await ctx.manager.knowledgeExport(botId, {
-          format: url.searchParams.get("format") ?? "md",
-          doc: url.searchParams.get("doc") ?? undefined,
-          scope: url.searchParams.get("scope") ?? "bot",
-        });
-        res.writeHead(200, {
-          "Content-Type": exported.contentType,
-          "Content-Disposition": 'attachment; filename="' + exported.filename + '"',
-          "Cache-Control": "no-store",
-        });
-        res.end(exported.data);
-        return true;
-      }
-      if (segments.length === 5 && segments[4] === "commits" && method === "GET") {
-        sendJson(res, 200, { commits: await ctx.manager.knowledgeCommits(botId) });
-        return true;
-      }
-      if (segments.length === 6 && segments[4] === "commits" && method === "GET") {
-        sendJson(res, 200, {
-          commits: await ctx.manager.knowledgeCommits(botId, decodeURIComponent(segments[5])),
-        });
-        return true;
-      }
-      if (segments.length === 6 && segments[4] === "diff" && method === "GET") {
-        sendJson(res, 200, {
-          hash: decodeURIComponent(segments[5]),
-          diff: await ctx.manager.knowledgeDiff(botId, decodeURIComponent(segments[5])),
-        });
-        return true;
-      }
-      if (segments[4] === "maintenance") {
-        if (segments.length === 5 && method === "GET") {
-          sendJson(res, 200, { suggestions: await ctx.manager.knowledgeMaintenance(botId) });
-          return true;
-        }
-        if (segments.length === 7 && segments[6] === "apply" && method === "POST") {
-          const body = await readJson(req);
-          const action = body.action === "delete" || body.action === "archive" ? body.action : "merge";
-          sendJson(res, 200, {
-            result: await ctx.manager.knowledgeApplySuggestion(
-              botId,
-              decodeURIComponent(segments[5]),
-              action,
-            ),
-          });
-          return true;
-        }
-        throw new HttpError(404, "NOT_FOUND", "not found");
-      }
-      if (segments[4] === "folders") {
-        if (segments.length === 5 && method === "POST") {
-          const body = await readJson(req);
-          sendJson(res, 201, {
-            folder: await ctx.manager.knowledgeCreateFolder(
-              botId,
-              typeof body.id === "string" ? body.id : "",
-            ),
-          });
-          return true;
-        }
-        if (segments.length === 6 && method === "PATCH") {
-          const body = await readJson(req);
-          sendJson(res, 200, {
-            folder: await ctx.manager.knowledgeMoveFolder(
-              botId,
-              decodeURIComponent(segments[5]),
-              typeof body.parent === "string" ? body.parent : "",
-              typeof body.name === "string" ? body.name : undefined,
-            ),
-          });
-          return true;
-        }
-        if (segments.length === 6 && method === "DELETE") {
-          sendJson(res, 200, {
-            deleted: await ctx.manager.knowledgeDeleteFolder(
-              botId,
-              decodeURIComponent(segments[5]),
-            ),
-          });
-          return true;
-        }
-        throw new HttpError(404, "NOT_FOUND", "not found");
-      }
-      if (segments[4] === "docs") {
-        if (segments.length === 5 && method === "POST") {
-          const body = await readJson(req);
-          sendJson(res, 201, await ctx.manager.knowledgeCreate(botId, body));
-          return true;
-        }
-        if (segments.length === 6) {
-          const id = decodeURIComponent(segments[5]);
-          if (method === "GET") {
-            sendJson(res, 200, await ctx.manager.knowledgeRead(botId, id));
-            return true;
-          }
-          if (method === "PATCH") {
-            const body = await readJson(req);
-            sendJson(res, 200, await ctx.manager.knowledgeUpdate(botId, id, body));
-            return true;
-          }
-          if (method === "DELETE") {
-            if (url.searchParams.get("hard") === "1") {
-              sendJson(res, 200, { deleted: await ctx.manager.knowledgeDelete(botId, id) });
-              return true;
-            }
-            sendJson(res, 200, { archived: await ctx.manager.knowledgeArchive(botId, id) });
-            return true;
-          }
-          throw new HttpError(405, "METHOD_NOT_ALLOWED", "method not allowed");
-        }
-        if (segments.length === 7 && segments[6] === "rename" && method === "PATCH") {
-          const body = await readJson(req);
-          sendJson(res, 200, {
-            doc: await ctx.manager.knowledgeRenameDoc(
-              botId,
-              decodeURIComponent(segments[5]),
-              typeof body.title === "string" ? body.title : "",
-            ),
-          });
-          return true;
-        }
-        if (segments.length === 7 && segments[6] === "folder" && method === "PATCH") {
-          const body = await readJson(req);
-          sendJson(res, 200, {
-            doc: await ctx.manager.knowledgeMoveDoc(
-              botId,
-              decodeURIComponent(segments[5]),
-              typeof body.folder === "string" ? body.folder : "",
-            ),
-          });
-          return true;
-        }
-        if (segments.length === 7 && segments[6] === "restore" && method === "POST") {
-          sendJson(res, 200, {
-            restored: await ctx.manager.knowledgeRestore(botId, decodeURIComponent(segments[5])),
-          });
-          return true;
-        }
-        throw new HttpError(404, "NOT_FOUND", "not found");
-      }
-      throw new HttpError(404, "NOT_FOUND", "not found");
-    }
-  
-    if (segments[3] === "proactive") {
-      // 主动建议：收件箱卡片读取、配置、采纳与忽略。
-      if (segments.length === 4 && method === "GET") {
-        sendJson(res, 200, await ctx.manager.proactiveView(botId));
-        return true;
-      }
-      if (segments.length === 5 && segments[4] === "config" && method === "PATCH") {
-        const body = await readJson(req);
-        sendJson(
-          res,
-          200,
-          await ctx.manager.updateProactiveConfig(botId, {
-            enabled: typeof body.enabled === "boolean" ? body.enabled : undefined,
-            intervalMinutes:
-              typeof body.intervalMinutes === "number" ? body.intervalMinutes : undefined,
-            maxPerDay: typeof body.maxPerDay === "number" ? body.maxPerDay : undefined,
-            channels: Array.isArray(body.channels) ? body.channels : undefined,
-            model: typeof body.model === "string" ? body.model : undefined,
-          }),
-        );
-        return true;
-      }
-      if (
-        segments.length === 6 &&
-        (segments[5] === "accept" || segments[5] === "dismiss") &&
-        method === "POST"
-      ) {
-        const id = decodeURIComponent(segments[4] ?? "");
-        sendJson(
-          res,
-          200,
-          segments[5] === "accept"
-            ? await ctx.manager.acceptProactiveSuggestion(botId, id)
-            : await ctx.manager.dismissProactiveSuggestion(botId, id),
-        );
-        return true;
-      }
-      throw new HttpError(404, "NOT_FOUND", "not found");
-    }
-  
-    if (segments[3] === "learning") {
-      // 自学习状态（只读）+ 开关 + SOUL 回滚；对话里不展示学习过程。
-      if (segments.length === 4 && method === "GET") {
-        sendJson(res, 200, await ctx.manager.learningView(botId));
-        return true;
-      }
-      if (segments.length === 5 && segments[4] === "config" && method === "PATCH") {
-        const body = await readJson(req);
-        sendJson(res, 200, await ctx.manager.updateLearningConfig(botId, {
-          knowledge: typeof body.knowledge === "boolean" ? body.knowledge : undefined,
-          rules: typeof body.rules === "boolean" ? body.rules : undefined,
-          autoSkills: typeof body.autoSkills === "boolean" ? body.autoSkills : undefined,
-          callBudget: typeof body.callBudget === "number" ? body.callBudget : undefined,
-          tokenBudget: typeof body.tokenBudget === "number" ? body.tokenBudget : undefined,
-          model: typeof body.model === "string" ? body.model : undefined,
-        }));
-        return true;
-      }
-      if (segments.length === 5 && segments[4] === "soul-rollback" && method === "POST") {
-        sendJson(res, 200, { result: await ctx.manager.rollbackLearnedSoul(botId) });
-        return true;
-      }
-      if (segments.length === 6 && segments[4] === "traces" && method === "GET") {
-        sendJson(res, 200, {
-          trace: await ctx.manager.learningTrace(botId, decodeURIComponent(segments[5]!)),
-        });
-        return true;
-      }
-      if (
-        segments.length === 7 &&
-        segments[4] === "dead-letters" &&
-        segments[6] === "retry" &&
-        method === "POST"
-      ) {
-        sendJson(res, 200, {
-          result: await ctx.manager.retryLearningDeadLetter(botId, decodeURIComponent(segments[5]!)),
-        });
-        return true;
-      }
-      if (segments.length === 6 && segments[4] === "dead-letters" && method === "DELETE") {
-        await ctx.manager.deleteLearningDeadLetter(botId, decodeURIComponent(segments[5]!));
-        sendJson(res, 200, { removed: true });
-        return true;
-      }
-      if (
-        segments.length === 7 &&
-        segments[4] === "rules" &&
-        segments[6] === "retire" &&
-        method === "POST"
-      ) {
-        sendJson(res, 200, {
-          result: await ctx.manager.retireLearningRule(botId, decodeURIComponent(segments[5]!)),
-        });
-        return true;
-      }
-      if (
-        segments.length === 7 &&
-        segments[4] === "preferences" &&
-        segments[6] === "retire" &&
-        method === "POST"
-      ) {
-        sendJson(res, 200, {
-          result: await ctx.manager.retireLearningPreference(
-            botId,
-            decodeURIComponent(segments[5]!),
-          ),
-        });
-        return true;
-      }
-      throw new HttpError(404, "NOT_FOUND", "not found");
-    }
-  
-    if (segments[3] === "memory") {
-      // /api/bots/:id/memory/facts            → 事实列表 + 待整合数量
-      // /api/bots/:id/memory/facts/:id        → PATCH 修改 / DELETE 遗忘
-      // /api/bots/:id/memory/episodes         → 情景时间线
-      // /api/bots/:id/memory                  → MEMORY.md 提交列表
-      // /api/bots/:id/memory/commits/:hash    → 单次 diff
-      if (segments[4] === "content" && segments.length === 5) {
-        if (method === "GET") {
-          sendJson(res, 200, { content: await ctx.manager.memoryContent(botId) });
-          return true;
-        }
-        if (method === "PUT") {
-          const body = await readJson(req);
-          sendJson(
-            res,
-            200,
-            await ctx.manager.writeMemoryContent(
-              botId,
-              typeof body.content === "string" ? body.content : "",
-            ),
-          );
-          return true;
-        }
-        throw new HttpError(405, "METHOD_NOT_ALLOWED", "method not allowed");
-      }
-      if (segments[4] === "facts") {
-        if (segments.length === 5 && method === "GET") {
-          sendJson(res, 200, await ctx.manager.memoryFacts(botId));
-          return true;
-        }
-        if (segments[5] && segments.length === 6) {
-          const factId = decodeURIComponent(segments[5]);
-          if (method === "PATCH") {
-            const body = await readJson(req);
-            sendJson(res, 200, await ctx.manager.updateFact(botId, factId, body.body));
-            return true;
-          }
-          if (method === "DELETE") {
-            sendJson(res, 200, await ctx.manager.forgetFact(botId, factId));
-            return true;
-          }
-          throw new HttpError(405, "METHOD_NOT_ALLOWED", "method not allowed");
-        }
-        throw new HttpError(404, "NOT_FOUND", "not found");
-      }
-      if (segments[4] === "episodes" && segments.length === 5) {
-        if (method !== "GET") throw new HttpError(405, "METHOD_NOT_ALLOWED", "method not allowed");
-        const limit = Number(url.searchParams.get("limit") ?? "50");
-        sendJson(res, 200, await ctx.manager.memoryEpisodes(botId, Number.isFinite(limit) ? limit : 50));
-        return true;
-      }
-      if (method === "GET" && segments[4] === "commits" && segments[5] && segments.length === 6) {
-        sendJson(res, 200, {
-          hash: segments[5],
-          diff: await ctx.manager.memoryShow(botId, decodeURIComponent(segments[5])),
-        });
-        return true;
-      }
-      if (method === "GET" && segments.length === 4) {
-        sendJson(res, 200, { commits: await ctx.manager.memoryLog(botId) });
-        return true;
-      }
-      throw new HttpError(404, "NOT_FOUND", "not found");
-    }
-  
-    if (segments[3] === "history" && method === "GET" && segments.length === 4) {
-      // /api/bots/:id/history → 会话记录（log.jsonl，压缩前的内容也在）
-      const limitRaw = Number(url.searchParams.get("limit") ?? "50");
-      const beforeRaw = Number(url.searchParams.get("before"));
-      const before = Number.isFinite(beforeRaw) && url.searchParams.has("before") ? beforeRaw : undefined;
-      sendJson(
-        res,
-        200,
-        await ctx.manager.conversationHistory(
-          botId,
-          Number.isFinite(limitRaw) ? limitRaw : 50,
-          before,
-        ),
-      );
-      return true;
-    }
-  
-    if (segments[3] === "conversation" && segments[4] === "reset" && method === "POST") {
-      const body = await readJson(req);
-      sendJson(res, 200, await ctx.manager.resetConversation(botId, body.archive !== false));
-      return true;
-    }
-  
-    if (segments[3] === "conversation" && segments[4] === "compact" && method === "POST") {
-      // 输入框 /compact：手动把早期上下文压成摘要
-      sendJson(res, 200, await ctx.manager.compactConversation(botId));
-      return true;
-    }
-  
-    if (segments[3] === "conversation" && method === "GET") {
-      const limit = Number(url.searchParams.get("limit") ?? "50");
-      const before = url.searchParams.get("before") ?? undefined;
-      sendJson(
-        res,
-        200,
-        await ctx.manager.snapshot(botId, Number.isFinite(limit) ? limit : 50, before),
-      );
-      return true;
-    }
-  
-    // 快照不携带 thinking；执行详情打开时才按需读取，避免每轮拉几百 KB 思考过程
-    if (
-      segments[3] === "turns" &&
-      segments[4] &&
-      segments[5] === "thinking" &&
-      segments.length === 6 &&
-      method === "GET"
-    ) {
-      const thinking = await ctx.manager.turnThinking(botId, decodeURIComponent(segments[4]));
-      if (thinking === null) throw new HttpError(404, "TURN_NOT_FOUND", "turn not found");
-      sendJson(res, 200, { thinking });
-      return true;
-    }
-  
-    if (
-      segments[3] === "turns" &&
-      segments[4] &&
-      segments[5] === "replay" &&
-      segments.length === 6 &&
-      method === "POST"
-    ) {
-      const body = await readJson(req);
-      const input = typeof body.input === "string" ? body.input : "";
-      const clientTurnId = typeof body.clientTurnId === "string" ? body.clientTurnId : "";
-      const attachments = body.attachments;
-      if (attachments !== undefined && !Array.isArray(attachments)) {
-        throw new HttpError(422, "INVALID_INPUT", "attachments must be an array");
-      }
-      const result = await ctx.manager.replayTurn(
-        botId,
-        decodeURIComponent(segments[4]),
-        input,
-        clientTurnId,
-        { attachments },
-      );
-      sendJson(res, 202, result);
-      return true;
-    }
-  
-    if (segments[3] === "turns" && method === "POST") {
-      const body = await readJson(req);
-      const input = typeof body.input === "string" ? body.input : "";
-      const clientTurnId = typeof body.clientTurnId === "string" ? body.clientTurnId : "";
-      const attachments = body.attachments;
-      const steerTurnId = typeof body.steerTurnId === "string" ? body.steerTurnId : undefined;
-      const forceNew = body.forceNew === true;
-      if (attachments !== undefined && !Array.isArray(attachments)) {
-        throw new HttpError(422, "INVALID_INPUT", "attachments must be an array");
-      }
-      // @提及其他 Bot：发起方对话留影子 Turn，目标 Bot 执行后回复回填
-      // 带附件时不转发：附件路径只对当前 Bot 的 workspace 有效
-      const mentioned =
-        attachments && attachments.length > 0
-          ? null
-          : steerTurnId || forceNew || ctx.manager.hasSteerableTurn(botId)
-            ? null
-            : await ctx.manager.resolveMention(botId, input);
-      const result = mentioned
-        ? await ctx.manager.forwardTurn(botId, mentioned.id, input, clientTurnId)
-        : await ctx.manager.startTurn(botId, input, clientTurnId, {
-            attachments,
-            steerTurnId,
-            forceNew,
-          });
-      sendJson(res, 202, result);
-      return true;
-    }
-  
-    if (segments[3] === "cancel" && method === "POST") {
-      const body = await readJson(req).catch(() => ({}) as Record<string, unknown>);
-      const targetTurnId = typeof body.turnId === "string" ? body.turnId : undefined;
-      const turnId = await ctx.manager.cancel(botId, targetTurnId);
-      sendJson(res, 200, { turnId });
-      return true;
-    }
-  
-    if (segments[3] === "tools" && segments[4] && method === "GET") {
-      const content = await ctx.manager.toolOutput(botId, decodeURIComponent(segments[4]));
-      if (content === null) throw new HttpError(404, "NOT_FOUND", "tool output not found");
-      res.writeHead(200, {
-        "Content-Type": "text/plain; charset=utf-8",
-        "Cache-Control": "no-store",
-      });
-      res.end(content);
-      return true;
-    }
-  
-    if (segments[3] === "workspace" && segments[4] === "file" && method === "GET") {
-      const file = await ctx.manager.workspaceDownload(botId, url.searchParams.get("path") ?? "");
-      await sendWorkspaceDownload(res, file);
-      return true;
-    }
-  
-    if (segments[3] === "workspace" && segments[4] === "content" && method === "GET") {
-      const file = await ctx.manager.workspaceDownload(botId, url.searchParams.get("path") ?? "");
-      await sendWorkspaceContent(req, res, file);
-      return true;
-    }
-  
-    if (segments[3] === "workspace" && segments[4] === "import" && method === "POST") {
-      const body = await readJson(req, 36 * 1024 * 1024);
-      const name = body.name;
-      const content = body.content;
-      if (typeof name !== "string" || typeof content !== "string") {
-        throw new HttpError(422, "INVALID_INPUT", "name and content are required");
-      }
-      sendJson(res, 200, await ctx.manager.workspaceImport(botId, name, content));
-      return true;
-    }
-  
-    if (segments[3] === "workspace" && segments[4] === "content" && method === "PUT") {
-      const body = await readJson(req);
-      const content = (body as { content?: unknown }).content;
-      if (typeof content !== "string") throw new HttpError(422, "INVALID_INPUT", "content must be a string");
-      const saved = await ctx.manager.workspaceSave(botId, url.searchParams.get("path") ?? "", content);
-      sendJson(res, 200, saved);
-      return true;
-    }
-  
-    if (segments[3] === "workspace" && segments[4] === "extract" && method === "GET") {
-      const file = await ctx.manager.workspaceDownload(botId, url.searchParams.get("path") ?? "");
-      await sendWorkspaceExtractedText(res, file);
-      return true;
-    }
-  
-    // 只移除会话里的产物引用，磁盘文件保留
-    if (segments[3] === "workspace" && segments[4] === "artifact" && method === "DELETE") {
-      const owner = url.searchParams.get("owner") ?? botId;
-      sendJson(res, 200, await ctx.manager.removeArtifact(botId, owner, url.searchParams.get("path") ?? ""));
-      return true;
-    }
-  
-    // 工作面板：真实文件树、Git 状态与单文件 diff（审阅用）
-    if (segments[3] === "workspace" && segments[4] === "info" && method === "GET") {
-      sendJson(res, 200, await ctx.manager.workspaceInfo(botId));
-      return true;
-    }
-    if (segments[3] === "workspace" && segments[4] === "tree" && method === "GET") {
-      sendJson(res, 200, await ctx.manager.workspaceTree(botId, url.searchParams.get("path") ?? ""));
-      return true;
-    }
-    if (segments[3] === "workspace" && segments[4] === "search" && method === "GET") {
-      sendJson(res, 200, await ctx.manager.workspaceSearch(botId, url.searchParams.get("q") ?? ""));
-      return true;
-    }
-    if (segments[3] === "workspace" && segments[4] === "git-status" && method === "GET") {
-      sendJson(res, 200, await ctx.manager.workspaceGitStatus(botId));
-      return true;
-    }
-    if (segments[3] === "workspace" && segments[4] === "git-diff" && method === "GET") {
-      sendJson(res, 200, await ctx.manager.workspaceGitDiff(botId, url.searchParams.get("path") ?? ""));
-      return true;
-    }
-  
-    if (segments[3] === "events" && method === "GET") {
-      await subscribeSse(req, res, botId, url, ctx.manager);
-      return true;
-    }
-  }
-  return false;
-}
-
-async function routeSettingsApi(req: http.IncomingMessage, res: http.ServerResponse, url: URL, ctx: HandlerContext, segments: string[], method: string): Promise<boolean> {
-  if (url.pathname === "/api/settings/models/test") {
-    if (method !== "POST") throw new HttpError(405, "METHOD_NOT_ALLOWED", "method not allowed");
-    const body = await readJson(req);
-    sendJson(res, 200, await ctx.manager.testModel(body));
-    return true;
-  }
-  
-  // 远端连接管理：列表 / 新增或更新 / 删除 / 测试连接
-  if (url.pathname === "/api/remote-connections") {
-    const registry = ctx.manager.remoteRegistry();
-    if (method === "GET") {
-      sendJson(res, 200, { connections: registry.views() });
+    if (method === "DELETE") {
+      await ctx.manager.skillUninstall(name);
+      sendJson(res, 200, { removed: true });
       return true;
     }
     if (method === "PUT") {
       const body = await readJson(req);
-      const saved = await registry.upsert(remoteConnectionFromBody(body));
-      // 只重扫被改动的连接，避免多连接时把技能缓存刷成第一个连接
-      void ctx.manager.refreshRemoteSkills(saved.id).catch(() => undefined);
-      sendJson(res, 200, saved);
+      sendJson(res, 200, await ctx.manager.skillWriteContent(name, body.content));
       return true;
     }
-    throw new HttpError(405, "METHOD_NOT_ALLOWED", "method not allowed");
   }
-  if (url.pathname.startsWith("/api/remote-connections/")) {
-    const id = decodeURIComponent(url.pathname.slice("/api/remote-connections/".length));
-    const registry = ctx.manager.remoteRegistry();
-    if (method === "DELETE") {
-      const removed = await registry.remove(id);
-      if (removed) void ctx.manager.onRemoteConnectionRemoved(id).catch(() => undefined);
-      sendJson(res, 200, { ok: removed });
-      return true;
-    }
-    if (method === "POST" && url.searchParams.get("action") === "test") {
+  if (segments.length === 4 && segments[3] === "update" && method === "POST") {
+    const body = await readJson(req);
+    sendJson(res, 200, { skill: await ctx.manager.skillUpdate(name, body.force) });
+    return true;
+  }
+  if (segments.length === 4 && segments[3] === "rollback" && method === "POST") {
+    sendJson(res, 200, { skill: await ctx.manager.skillRollback(name) });
+    return true;
+  }
+  throw new HttpError(404, "NOT_FOUND", "unknown skills route");
+}
+  return false;
+}
+
+async function routeHandler_security_36(req: http.IncomingMessage, res: http.ServerResponse, url: URL, ctx: HandlerContext, segments: string[], method: string): Promise<boolean> {
+if (segments[1] === "vault") {
+  if (!segments[2]) {
+    if (method === "POST") {
       const body = await readJson(req);
-      sendJson(res, 200, await registry.test({ ...remoteConnectionFromBody(body), id }));
+      // 兼容旧客户端：{ label, secret } 视作单密钥条目
+      const legacySecret = typeof body.secret === "string" ? body.secret : undefined;
+      sendJson(
+        res,
+        201,
+        await ctx.manager.vaultCreate({
+          kind: body.kind ?? (legacySecret ? "secret" : undefined),
+          title: body.title ?? body.label,
+          fields:
+            body.fields ??
+            (legacySecret
+              ? [{ key: "secret", label: "密钥", value: legacySecret, secret: true }]
+              : undefined),
+          tags: body.tags,
+          ownerBotId: body.ownerBotId,
+          allowedHosts: body.allowedHosts,
+        }),
+      );
+      return true;
+    }
+    if (method === "GET") {
+      sendJson(res, 200, await ctx.manager.vaultList());
       return true;
     }
     throw new HttpError(405, "METHOD_NOT_ALLOWED", "method not allowed");
   }
-  
-  if (url.pathname === "/api/settings") {
+  if (segments[2] === "proposals") {
+    if (segments.length === 3) {
+      if (method !== "GET") throw new HttpError(405, "METHOD_NOT_ALLOWED", "method not allowed");
+      sendJson(res, 200, await ctx.manager.vaultProposals());
+      return true;
+    }
+    if (segments.length === 5 && segments[4] === "accept" && method === "POST") {
+      sendJson(res, 200, {
+        item: await ctx.manager.vaultAcceptProposal(decodeURIComponent(segments[3])),
+      });
+      return true;
+    }
+    if (segments.length === 5 && segments[4] === "reject" && method === "POST") {
+      sendJson(res, 200, {
+        result: await ctx.manager.vaultRejectProposal(decodeURIComponent(segments[3])),
+      });
+      return true;
+    }
+    throw new HttpError(404, "NOT_FOUND", "not found");
+  }
+  if (segments.length === 3) {
+    const id = decodeURIComponent(segments[2]);
     if (method === "GET") {
-      sendJson(res, 200, ctx.manager.settingsView());
+      sendJson(res, 200, await ctx.manager.vaultGet(id));
       return true;
     }
     if (method === "PATCH") {
@@ -2316,133 +1569,1091 @@ async function routeSettingsApi(req: http.IncomingMessage, res: http.ServerRespo
       sendJson(
         res,
         200,
-        await ctx.manager.updateSettings({
-            models: body.models,
-            model: body.model,
-            fallbackModel: body.fallbackModel,
-            fastModel: body.fastModel,
-            defaultMaxSteps: body.defaultMaxSteps,
-            defaultMaxToolCalls: body.defaultMaxToolCalls,
-            defaultWorkspace: body.defaultWorkspace,
-            defaultWorkspaceEnv: body.defaultWorkspaceEnv,
-            hostName: body.hostName,
-            uiFontSize: body.uiFontSize,
-            uiTheme: body.uiTheme,
-            computer: body.computer,
-          }),
+        await ctx.manager.vaultUpdate(id, {
+          kind: body.kind,
+          title: body.title,
+          fields: body.fields,
+          removeFields: body.removeFields,
+          tags: body.tags,
+          ownerBotId: body.ownerBotId,
+          allowedHosts: body.allowedHosts,
+        }),
+      );
+      return true;
+    }
+    if (method === "DELETE") {
+      sendJson(res, 200, await ctx.manager.vaultRemove(id));
+      return true;
+    }
+    throw new HttpError(405, "METHOD_NOT_ALLOWED", "method not allowed");
+  }
+  if (segments.length === 4 && segments[3] === "reveal" && method === "POST") {
+    const body = await readJson(req).catch(() => ({}) as Record<string, unknown>);
+    const keys = Array.isArray(body.keys)
+      ? body.keys.filter((key): key is string => typeof key === "string")
+      : undefined;
+    sendJson(
+      res,
+      200,
+      await ctx.manager.vaultReveal(decodeURIComponent(segments[2]), keys),
+    );
+    return true;
+  }
+  throw new HttpError(404, "NOT_FOUND", "not found");
+}
+  return false;
+}
+
+async function routeHandler_memory_37(req: http.IncomingMessage, res: http.ServerResponse, url: URL, ctx: HandlerContext, segments: string[], method: string): Promise<boolean> {
+if (url.pathname === "/api/fact-proposals") {
+  if (method !== "GET") throw new HttpError(405, "METHOD_NOT_ALLOWED", "method not allowed");
+  const limitRaw = Number(url.searchParams.get("limit") ?? "100");
+  sendJson(
+    res,
+    200,
+    await ctx.manager.factProposalList({
+      status: url.searchParams.get("status") ?? undefined,
+      taskId: url.searchParams.get("taskId") ?? undefined,
+      limit: Number.isFinite(limitRaw) ? limitRaw : 100,
+    }),
+  );
+  return true;
+}
+  return false;
+}
+
+async function routeHandler_memory_38(req: http.IncomingMessage, res: http.ServerResponse, url: URL, ctx: HandlerContext, segments: string[], method: string): Promise<boolean> {
+if (segments[1] === "fact-proposals" && segments[2]) {
+  const id = decodeURIComponent(segments[2]);
+  if (segments[3] === "accept" && segments.length === 4) {
+    if (method !== "POST") throw new HttpError(405, "METHOD_NOT_ALLOWED", "method not allowed");
+    const body = await readJson(req);
+    sendJson(
+      res,
+      200,
+      await ctx.manager.acceptFactProposal(id, {
+        replace: body.replace === true,
+        note: typeof body.note === "string" ? body.note : undefined,
+      }),
+    );
+    return true;
+  }
+  if (segments[3] === "reject" && segments.length === 4) {
+    if (method !== "POST") throw new HttpError(405, "METHOD_NOT_ALLOWED", "method not allowed");
+    const body = await readJson(req);
+    sendJson(
+      res,
+      200,
+      await ctx.manager.rejectFactProposal(
+        id,
+        typeof body.note === "string" ? body.note : undefined,
+      ),
+    );
+    return true;
+  }
+  if (method === "GET" && segments.length === 3) {
+    const view = await ctx.manager.factProposalList({ limit: 500 });
+    const found = view.proposals.find((proposal) => proposal.id === id);
+    if (!found) throw new HttpError(404, "FACT_PROPOSAL_NOT_FOUND", "proposal not found");
+    sendJson(res, 200, found);
+    return true;
+  }
+}
+  return false;
+}
+
+async function routeHandler_automation_39(req: http.IncomingMessage, res: http.ServerResponse, url: URL, ctx: HandlerContext, segments: string[], method: string): Promise<boolean> {
+if (url.pathname === "/api/scheduled-tasks") {
+  if (method === "GET") {
+    sendJson(res, 200, await ctx.manager.scheduledTasksView(url.searchParams.get("botId") || undefined));
+    return true;
+  }
+  if (method === "POST") {
+    const body = await readJson(req);
+    sendJson(res, 201, await ctx.manager.createScheduledTask(body));
+    return true;
+  }
+  throw new HttpError(405, "METHOD_NOT_ALLOWED", "method not allowed");
+}
+  return false;
+}
+
+async function routeHandler_automation_40(req: http.IncomingMessage, res: http.ServerResponse, url: URL, ctx: HandlerContext, segments: string[], method: string): Promise<boolean> {
+if (url.pathname === "/api/scheduled-tasks/preview") {
+  if (method !== "POST") throw new HttpError(405, "METHOD_NOT_ALLOWED", "method not allowed");
+  const schedule = await readJson(req) as Parameters<typeof nextRunAfter>[0];
+  const times: number[] = [];
+  let cursor = Date.now();
+  for (let index = 0; index < 3; index += 1) {
+    const next = nextRunAfter(schedule, cursor);
+    if (next === null || times.includes(next)) break;
+    times.push(next);
+    cursor = next + 1;
+  }
+  sendJson(res, 200, { nextRunAt: times });
+  return true;
+}
+  return false;
+}
+
+async function routeHandler_automation_41(req: http.IncomingMessage, res: http.ServerResponse, url: URL, ctx: HandlerContext, segments: string[], method: string): Promise<boolean> {
+if (url.pathname === "/api/scheduled-tasks/bots") {
+  if (method !== "GET") throw new HttpError(405, "METHOD_NOT_ALLOWED", "method not allowed");
+  sendJson(res, 200, await ctx.manager.scheduledTaskBots());
+  return true;
+}
+  return false;
+}
+
+async function routeHandler_automation_42(req: http.IncomingMessage, res: http.ServerResponse, url: URL, ctx: HandlerContext, segments: string[], method: string): Promise<boolean> {
+if (segments[1] === "scheduled-tasks" && segments[2]) {
+  const id = decodeURIComponent(segments[2]);
+  if (segments.length === 3) {
+    if (method === "PATCH") {
+      const body = await readJson(req);
+      sendJson(res, 200, await ctx.manager.updateScheduledTask(id, body));
+      return true;
+    }
+    if (method === "DELETE") {
+      await ctx.manager.deleteScheduledTask(id);
+      sendJson(res, 200, { removed: true });
+      return true;
+    }
+  }
+  if (segments.length === 4 && segments[3] === "run" && method === "POST") {
+    sendJson(res, 200, await ctx.manager.runScheduledTaskNow(id));
+    return true;
+  }
+  if (segments.length === 4 && segments[3] === "webhook-token" && method === "POST") {
+    sendJson(res, 200, await ctx.manager.rotateScheduledWebhookToken(id));
+    return true;
+  }
+  throw new HttpError(404, "NOT_FOUND", "unknown scheduled task route");
+}
+  return false;
+}
+
+async function routeHandler_automation_43(req: http.IncomingMessage, res: http.ServerResponse, url: URL, ctx: HandlerContext, segments: string[], method: string): Promise<boolean> {
+if (url.pathname === "/api/workflows") {
+  if (method === "GET") {
+    sendJson(res, 200, await ctx.manager.workflowsView(url.searchParams.get("botId") || undefined));
+    return true;
+  }
+  if (method === "POST") {
+    const body = await readJson(req);
+    sendJson(res, 201, await ctx.manager.createWorkflow(body));
+    return true;
+  }
+  throw new HttpError(405, "METHOD_NOT_ALLOWED", "method not allowed");
+}
+  return false;
+}
+
+async function routeHandler_automation_44(req: http.IncomingMessage, res: http.ServerResponse, url: URL, ctx: HandlerContext, segments: string[], method: string): Promise<boolean> {
+if (url.pathname === "/api/workflow-runs") {
+  if (method !== "GET") throw new HttpError(405, "METHOD_NOT_ALLOWED", "method not allowed");
+  sendJson(res, 200, { runs: await ctx.manager.workflows.listRuns() });
+  return true;
+}
+  return false;
+}
+
+async function routeHandler_automation_45(req: http.IncomingMessage, res: http.ServerResponse, url: URL, ctx: HandlerContext, segments: string[], method: string): Promise<boolean> {
+if (segments[1] === "workflow-runs" && segments[2] && method === "POST" && segments[3] === "retry") {
+  sendJson(res, 200, await ctx.manager.retryWorkflowRun(decodeURIComponent(segments[2])));
+  return true;
+}
+  return false;
+}
+
+async function routeHandler_automation_46(req: http.IncomingMessage, res: http.ServerResponse, url: URL, ctx: HandlerContext, segments: string[], method: string): Promise<boolean> {
+if (segments[1] === "workflows" && segments[2]) {
+  const id = decodeURIComponent(segments[2]);
+  if (segments.length === 3) {
+    if (method === "PATCH") {
+      const body = await readJson(req);
+      sendJson(res, 200, await ctx.manager.updateWorkflow(id, body));
+      return true;
+    }
+    if (method === "DELETE") {
+      await ctx.manager.deleteWorkflow(id);
+      sendJson(res, 200, { removed: true });
+      return true;
+    }
+  }
+  if (segments.length === 4 && segments[3] === "run" && method === "POST") {
+    const runId = await ctx.manager.runWorkflow(id);
+    sendJson(res, 200, { runId });
+    return true;
+  }
+  if (segments.length === 4 && segments[3] === "enabled" && method === "POST") {
+    const body = await readJson(req);
+    sendJson(res, 200, await ctx.manager.setWorkflowEnabled(id, body.enabled === true));
+    return true;
+  }
+  throw new HttpError(404, "NOT_FOUND", "unknown workflow route");
+}
+  return false;
+}
+
+async function routeHandler_bots_47(req: http.IncomingMessage, res: http.ServerResponse, url: URL, ctx: HandlerContext, segments: string[], method: string): Promise<boolean> {
+if (url.pathname === "/api/bots/archived") {
+  if (method !== "GET") throw new HttpError(405, "METHOD_NOT_ALLOWED", "method not allowed");
+  sendJson(res, 200, await ctx.manager.archivedBots());
+  return true;
+}
+  return false;
+}
+
+async function routeHandler_bots_48(req: http.IncomingMessage, res: http.ServerResponse, url: URL, ctx: HandlerContext, segments: string[], method: string): Promise<boolean> {
+if (url.pathname === "/api/bots") {
+  if (method === "GET") {
+    sendJson(res, 200, ctx.manager.botSummaries());
+    return true;
+  }
+  if (method === "POST") {
+    const body = await readJson(req);
+    sendJson(res, 201, await ctx.manager.createBot(body));
+    return true;
+  }
+  throw new HttpError(405, "METHOD_NOT_ALLOWED", "method not allowed");
+}
+  return false;
+}
+
+async function routeHandler_bots_49(req: http.IncomingMessage, res: http.ServerResponse, url: URL, ctx: HandlerContext, segments: string[], method: string): Promise<boolean> {
+if (segments[1] === "approvals" && segments[2] && method === "POST") {
+  const body = await readJson(req);
+  ctx.manager.resolveApproval(decodeURIComponent(segments[2]), body.approved === true);
+  sendJson(res, 200, { ok: true });
+  return true;
+}
+  return false;
+}
+
+async function routeHandler_bots_50(req: http.IncomingMessage, res: http.ServerResponse, url: URL, ctx: HandlerContext, segments: string[], method: string): Promise<boolean> {
+if (segments[1] === "bots" && segments[2]) {
+  const botId = resolveBotId(decodeURIComponent(segments[2]));
+  if (method === "GET" && segments.length === 3) {
+    sendJson(res, 200, ctx.manager.botDetail(botId));
+    return true;
+  }
+
+  if (segments.length === 4 && (segments[3] === "archive" || segments[3] === "restore" || segments[3] === "delete")) {
+    if (method !== "POST") throw new HttpError(405, "METHOD_NOT_ALLOWED", "method not allowed");
+    const result =
+      segments[3] === "archive"
+        ? await ctx.manager.archiveBot(botId)
+        : segments[3] === "restore"
+          ? await ctx.manager.restoreBot(botId)
+          : await ctx.manager.deleteBot(botId);
+    sendJson(res, 200, result);
+    return true;
+  }
+
+  if (segments[3] === "settings" && segments.length === 4) {
+    if (method === "GET") {
+      sendJson(res, 200, ctx.manager.botSettingsView(botId));
+      return true;
+    }
+    if (method === "PATCH") {
+      const body = await readJson(req);
+      sendJson(
+        res,
+        200,
+        await ctx.manager.updateBotSettings(botId, {
+          name: body.name,
+          avatar: body.avatar,
+          group: body.group,
+          workspace: body.workspace,
+          workspaceEnv: body.workspaceEnv,
+          workspaceConnectionId: body.workspaceConnectionId,
+          model: body.model,
+          soul: body.soul,
+          maxSteps: body.maxSteps,
+          maxToolCalls: body.maxToolCalls,
+          enabledTools: body.enabledTools,
+          enabledSkills: body.enabledSkills,
+          enabledSkillsWsl: body.enabledSkillsWsl,
+          enabledSkillsRemote: body.enabledSkillsRemote,
+          skillDirs: body.skillDirs,
+          skillDirsWsl: body.skillDirsWsl,
+          skillDirsRemote: body.skillDirsRemote,
+          enabledConnectors: body.enabledConnectors,
+          enabledMcpServers: body.enabledMcpServers,
+          enabledMcpTools: body.enabledMcpTools,
+          contextChars: body.contextChars,
+          reasoningEffort: body.reasoningEffort,
+          codeAgent: body.codeAgent,
+          codeAgentCapabilities: body.codeAgentCapabilities,
+          codeAgentCapabilitiesWsl: body.codeAgentCapabilitiesWsl,
+          codeAgentCapabilitiesRemote: body.codeAgentCapabilitiesRemote,
+          autoOpenRemoteDesktop: body.autoOpenRemoteDesktop,
+        }),
       );
       return true;
     }
     throw new HttpError(405, "METHOD_NOT_ALLOWED", "method not allowed");
   }
-  
-  return false;
-}
 
-async function routeCodeagentApi(req: http.IncomingMessage, res: http.ServerResponse, url: URL, ctx: HandlerContext, segments: string[], method: string): Promise<boolean> {
-  if (segments[1] === "code-agents") {
-    if (method === "GET" && segments.length === 2) {
-      const cached = ctx.manager.codeAgentProviderViews();
+  if (segments[3] === "skills" && segments[4] === "refresh" && segments.length === 5) {
+    if (method !== "POST") throw new HttpError(405, "METHOD_NOT_ALLOWED", "method not allowed");
+    const envParam = url.searchParams.get("env");
+    const env = envParam === "wsl" || envParam === "remote" ? envParam : "windows";
+    sendJson(res, 200, await ctx.manager.refreshBotSkills(botId, env));
+    return true;
+  }
+
+  if (segments[3] === "uploads" && segments.length === 4) {
+    if (method === "POST") {
+      const name = url.searchParams.get("name") ?? "file";
+      const rawMime = req.headers["content-type"];
+      const mime =
+        typeof rawMime === "string" && rawMime
+          ? (rawMime.split(";")[0]?.trim() ?? "application/octet-stream")
+          : "application/octet-stream";
+      const data = await readBody(req, MAX_UPLOAD_BYTES);
+      sendJson(res, 201, await ctx.manager.saveUpload(botId, name, mime, data));
+      return true;
+    }
+    if (method === "GET") {
+      const file = await ctx.manager.readUpload(botId, url.searchParams.get("path") ?? "");
+      res.writeHead(200, {
+        "Content-Type": file.mime,
+        "Cache-Control": "private, max-age=31536000, immutable",
+        "Content-Disposition": "inline",
+      });
+      res.end(file.data);
+      return true;
+    }
+    throw new HttpError(405, "METHOD_NOT_ALLOWED", "method not allowed");
+  }
+
+  if (segments[3] === "knowledge") {
+    // 专属知识库：与 memory 完全独立的目录、Git 仓库、工具与 API
+    if (segments.length === 4 && method === "GET") {
+      sendJson(res, 200, await ctx.manager.knowledgeView(botId));
+      return true;
+    }
+    if (segments.length === 5 && segments[4] === "search" && method === "POST") {
+      const body = await readJson(req);
+      const results = await ctx.manager.knowledgeSearch(
+        botId,
+        typeof body.query === "string" ? body.query : "",
+        { type: body.type, tags: body.tags, limit: body.limit },
+      );
+      sendJson(res, 200, { results });
+      return true;
+    }
+    if (segments.length === 5 && segments[4] === "export" && method === "GET") {
+      const exported = await ctx.manager.knowledgeExport(botId, {
+        format: url.searchParams.get("format") ?? "md",
+        doc: url.searchParams.get("doc") ?? undefined,
+        scope: url.searchParams.get("scope") ?? "bot",
+      });
+      res.writeHead(200, {
+        "Content-Type": exported.contentType,
+        "Content-Disposition": 'attachment; filename="' + exported.filename + '"',
+        "Cache-Control": "no-store",
+      });
+      res.end(exported.data);
+      return true;
+    }
+    if (segments.length === 5 && segments[4] === "commits" && method === "GET") {
+      sendJson(res, 200, { commits: await ctx.manager.knowledgeCommits(botId) });
+      return true;
+    }
+    if (segments.length === 6 && segments[4] === "commits" && method === "GET") {
+      sendJson(res, 200, {
+        commits: await ctx.manager.knowledgeCommits(botId, decodeURIComponent(segments[5])),
+      });
+      return true;
+    }
+    if (segments.length === 6 && segments[4] === "diff" && method === "GET") {
+      sendJson(res, 200, {
+        hash: decodeURIComponent(segments[5]),
+        diff: await ctx.manager.knowledgeDiff(botId, decodeURIComponent(segments[5])),
+      });
+      return true;
+    }
+    if (segments[4] === "maintenance") {
+      if (segments.length === 5 && method === "GET") {
+        sendJson(res, 200, { suggestions: await ctx.manager.knowledgeMaintenance(botId) });
+        return true;
+      }
+      if (segments.length === 7 && segments[6] === "apply" && method === "POST") {
+        const body = await readJson(req);
+        const action = body.action === "delete" || body.action === "archive" ? body.action : "merge";
+        sendJson(res, 200, {
+          result: await ctx.manager.knowledgeApplySuggestion(
+            botId,
+            decodeURIComponent(segments[5]),
+            action,
+          ),
+        });
+        return true;
+      }
+      throw new HttpError(404, "NOT_FOUND", "not found");
+    }
+    if (segments[4] === "folders") {
+      if (segments.length === 5 && method === "POST") {
+        const body = await readJson(req);
+        sendJson(res, 201, {
+          folder: await ctx.manager.knowledgeCreateFolder(
+            botId,
+            typeof body.id === "string" ? body.id : "",
+          ),
+        });
+        return true;
+      }
+      if (segments.length === 6 && method === "PATCH") {
+        const body = await readJson(req);
+        sendJson(res, 200, {
+          folder: await ctx.manager.knowledgeMoveFolder(
+            botId,
+            decodeURIComponent(segments[5]),
+            typeof body.parent === "string" ? body.parent : "",
+            typeof body.name === "string" ? body.name : undefined,
+          ),
+        });
+        return true;
+      }
+      if (segments.length === 6 && method === "DELETE") {
+        sendJson(res, 200, {
+          deleted: await ctx.manager.knowledgeDeleteFolder(
+            botId,
+            decodeURIComponent(segments[5]),
+          ),
+        });
+        return true;
+      }
+      throw new HttpError(404, "NOT_FOUND", "not found");
+    }
+    if (segments[4] === "docs") {
+      if (segments.length === 5 && method === "POST") {
+        const body = await readJson(req);
+        sendJson(res, 201, await ctx.manager.knowledgeCreate(botId, body));
+        return true;
+      }
+      if (segments.length === 6) {
+        const id = decodeURIComponent(segments[5]);
+        if (method === "GET") {
+          sendJson(res, 200, await ctx.manager.knowledgeRead(botId, id));
+          return true;
+        }
+        if (method === "PATCH") {
+          const body = await readJson(req);
+          sendJson(res, 200, await ctx.manager.knowledgeUpdate(botId, id, body));
+          return true;
+        }
+        if (method === "DELETE") {
+          if (url.searchParams.get("hard") === "1") {
+            sendJson(res, 200, { deleted: await ctx.manager.knowledgeDelete(botId, id) });
+            return true;
+          }
+          sendJson(res, 200, { archived: await ctx.manager.knowledgeArchive(botId, id) });
+          return true;
+        }
+        throw new HttpError(405, "METHOD_NOT_ALLOWED", "method not allowed");
+      }
+      if (segments.length === 7 && segments[6] === "rename" && method === "PATCH") {
+        const body = await readJson(req);
+        sendJson(res, 200, {
+          doc: await ctx.manager.knowledgeRenameDoc(
+            botId,
+            decodeURIComponent(segments[5]),
+            typeof body.title === "string" ? body.title : "",
+          ),
+        });
+        return true;
+      }
+      if (segments.length === 7 && segments[6] === "folder" && method === "PATCH") {
+        const body = await readJson(req);
+        sendJson(res, 200, {
+          doc: await ctx.manager.knowledgeMoveDoc(
+            botId,
+            decodeURIComponent(segments[5]),
+            typeof body.folder === "string" ? body.folder : "",
+          ),
+        });
+        return true;
+      }
+      if (segments.length === 7 && segments[6] === "restore" && method === "POST") {
+        sendJson(res, 200, {
+          restored: await ctx.manager.knowledgeRestore(botId, decodeURIComponent(segments[5])),
+        });
+        return true;
+      }
+      throw new HttpError(404, "NOT_FOUND", "not found");
+    }
+    throw new HttpError(404, "NOT_FOUND", "not found");
+  }
+
+  if (segments[3] === "proactive") {
+    // 主动建议：收件箱卡片读取、配置、采纳与忽略。
+    if (segments.length === 4 && method === "GET") {
+      sendJson(res, 200, await ctx.manager.proactiveView(botId));
+      return true;
+    }
+    if (segments.length === 5 && segments[4] === "config" && method === "PATCH") {
+      const body = await readJson(req);
       sendJson(
         res,
         200,
-        cached.length > 0 ? ctx.manager.codeAgentProvidersView() : await ctx.manager.refreshCodeAgentViews(),
+        await ctx.manager.updateProactiveConfig(botId, {
+          enabled: typeof body.enabled === "boolean" ? body.enabled : undefined,
+          intervalMinutes:
+            typeof body.intervalMinutes === "number" ? body.intervalMinutes : undefined,
+          maxPerDay: typeof body.maxPerDay === "number" ? body.maxPerDay : undefined,
+          channels: Array.isArray(body.channels) ? body.channels : undefined,
+          model: typeof body.model === "string" ? body.model : undefined,
+        }),
       );
       return true;
     }
-    const envParam = url.searchParams.get("env");
-    const agentEnv = envParam === "wsl" || envParam === "remote" ? envParam : "windows";
-    const agentConnectionId = url.searchParams.get("connectionId") ?? undefined;
-    if (method === "POST" && segments[2] && segments[3] === "refresh" && segments.length === 4) {
-      const provider = decodeURIComponent(segments[2]);
-      sendJson(res, 200, await ctx.manager.refreshCodeAgentProvider(provider, agentEnv, agentConnectionId));
-      return true;
-    }
-    if (method === "POST" && segments[2] && segments[3] === "install" && segments.length === 4) {
-      const provider = decodeURIComponent(segments[2]);
-      const result = await ctx.manager.installCodeAgent(provider, agentEnv, agentConnectionId);
-      sendJson(res, result.ok ? 200 : 500, result);
-      return true;
-    }
-    if (method === "POST" && segments[2] && segments[3] === "update" && segments.length === 4) {
-      const provider = decodeURIComponent(segments[2]);
-      sendJson(res, 200, await ctx.manager.updateCodeAgent(provider, agentEnv, agentConnectionId));
-      return true;
-    }
     if (
-      segments[1] === "code-agents" &&
-      segments[2] === "runs" &&
-      segments[3] &&
-      segments.length === 4
+      segments.length === 6 &&
+      (segments[5] === "accept" || segments[5] === "dismiss") &&
+      method === "POST"
     ) {
-      const botId = resolveBotId(decodeURIComponent(segments[3]));
-      const provider = url.searchParams.get("provider") ?? undefined;
-      sendJson(res, 200, await ctx.manager.codeAgentRuns(botId, provider));
+      const id = decodeURIComponent(segments[4] ?? "");
+      sendJson(
+        res,
+        200,
+        segments[5] === "accept"
+          ? await ctx.manager.acceptProactiveSuggestion(botId, id)
+          : await ctx.manager.dismissProactiveSuggestion(botId, id),
+      );
       return true;
     }
-    if (
-      segments[1] === "code-agents" &&
-      segments[2] === "runs" &&
-      segments[3] &&
-      segments[4] &&
-      segments.length === 5
-    ) {
-      const botId = resolveBotId(decodeURIComponent(segments[3]));
-      const log = await ctx.manager.codeAgentRunLog(botId, decodeURIComponent(segments[4]));
-      if (log === null) throw new HttpError(404, "RUN_NOT_FOUND", "run log not found");
-      res.writeHead(200, { "Content-Type": "text/plain; charset=utf-8" });
-      res.end(log);
+    throw new HttpError(404, "NOT_FOUND", "not found");
+  }
+
+  if (segments[3] === "learning") {
+    // 自学习状态（只读）+ 开关 + SOUL 回滚；对话里不展示学习过程。
+    if (segments.length === 4 && method === "GET") {
+      sendJson(res, 200, await ctx.manager.learningView(botId));
       return true;
     }
-    if (segments[2] === "attach" && segments[3] && segments.length === 4) {
-      const botId = resolveBotId(decodeURIComponent(segments[3]));
-      if (method === "POST") {
-        sendJson(res, 200, await ctx.manager.attachCodeAgent(botId));
-        return true;
-      }
-      if (method === "DELETE") {
-        sendJson(res, 200, await ctx.manager.detachCodeAgent(botId));
-        return true;
-      }
-    }
-    if (segments[2] === "attach" && segments[4] === "send" && method === "POST" && segments.length === 5) {
-      const botId = resolveBotId(decodeURIComponent(segments[3] ?? ""));
+    if (segments.length === 5 && segments[4] === "config" && method === "PATCH") {
       const body = await readJson(req);
-      sendJson(res, 200, await ctx.manager.sendToCodeAgent(botId, String(body.text ?? "")));
+      sendJson(res, 200, await ctx.manager.updateLearningConfig(botId, {
+        knowledge: typeof body.knowledge === "boolean" ? body.knowledge : undefined,
+        rules: typeof body.rules === "boolean" ? body.rules : undefined,
+        autoSkills: typeof body.autoSkills === "boolean" ? body.autoSkills : undefined,
+        callBudget: typeof body.callBudget === "number" ? body.callBudget : undefined,
+        tokenBudget: typeof body.tokenBudget === "number" ? body.tokenBudget : undefined,
+        model: typeof body.model === "string" ? body.model : undefined,
+      }));
       return true;
     }
-    if (segments[2] === "attach" && segments[4] === "cancel" && method === "POST" && segments.length === 5) {
-      const botId = resolveBotId(decodeURIComponent(segments[3] ?? ""));
-      await ctx.manager.cancelCodeAgent(botId);
-      sendJson(res, 200, { ok: true });
+    if (segments.length === 5 && segments[4] === "soul-rollback" && method === "POST") {
+      sendJson(res, 200, { result: await ctx.manager.rollbackLearnedSoul(botId) });
       return true;
     }
-    if (segments[2] && segments[3] === "config" && segments.length === 4) {
-      const provider = decodeURIComponent(segments[2]);
+    if (segments.length === 6 && segments[4] === "traces" && method === "GET") {
+      sendJson(res, 200, {
+        trace: await ctx.manager.learningTrace(botId, decodeURIComponent(segments[5]!)),
+      });
+      return true;
+    }
+    if (
+      segments.length === 7 &&
+      segments[4] === "dead-letters" &&
+      segments[6] === "retry" &&
+      method === "POST"
+    ) {
+      sendJson(res, 200, {
+        result: await ctx.manager.retryLearningDeadLetter(botId, decodeURIComponent(segments[5]!)),
+      });
+      return true;
+    }
+    if (segments.length === 6 && segments[4] === "dead-letters" && method === "DELETE") {
+      await ctx.manager.deleteLearningDeadLetter(botId, decodeURIComponent(segments[5]!));
+      sendJson(res, 200, { removed: true });
+      return true;
+    }
+    if (
+      segments.length === 7 &&
+      segments[4] === "rules" &&
+      segments[6] === "retire" &&
+      method === "POST"
+    ) {
+      sendJson(res, 200, {
+        result: await ctx.manager.retireLearningRule(botId, decodeURIComponent(segments[5]!)),
+      });
+      return true;
+    }
+    if (
+      segments.length === 7 &&
+      segments[4] === "preferences" &&
+      segments[6] === "retire" &&
+      method === "POST"
+    ) {
+      sendJson(res, 200, {
+        result: await ctx.manager.retireLearningPreference(
+          botId,
+          decodeURIComponent(segments[5]!),
+        ),
+      });
+      return true;
+    }
+    throw new HttpError(404, "NOT_FOUND", "not found");
+  }
+
+  if (segments[3] === "memory") {
+    // /api/bots/:id/memory/facts            → 事实列表 + 待整合数量
+    // /api/bots/:id/memory/facts/:id        → PATCH 修改 / DELETE 遗忘
+    // /api/bots/:id/memory/episodes         → 情景时间线
+    // /api/bots/:id/memory                  → MEMORY.md 提交列表
+    // /api/bots/:id/memory/commits/:hash    → 单次 diff
+    if (segments[4] === "content" && segments.length === 5) {
       if (method === "GET") {
-        sendJson(res, 200, await ctx.manager.codeAgentConfigView(provider));
+        sendJson(res, 200, { content: await ctx.manager.memoryContent(botId) });
         return true;
       }
-      if (method === "PATCH") {
+      if (method === "PUT") {
         const body = await readJson(req);
         sendJson(
           res,
           200,
-          await ctx.manager.updateCodeAgentConfig(provider, {
-            ...body,
-            provider: provider as CodeAgentProvider,
-          }),
+          await ctx.manager.writeMemoryContent(
+            botId,
+            typeof body.content === "string" ? body.content : "",
+          ),
         );
         return true;
       }
-      if (method === "DELETE") {
-        sendJson(res, 200, await ctx.manager.resetCodeAgentConfig(provider));
+      throw new HttpError(405, "METHOD_NOT_ALLOWED", "method not allowed");
+    }
+    if (segments[4] === "facts") {
+      if (segments.length === 5 && method === "GET") {
+        sendJson(res, 200, await ctx.manager.memoryFacts(botId));
         return true;
       }
+      if (segments[5] && segments.length === 6) {
+        const factId = decodeURIComponent(segments[5]);
+        if (method === "PATCH") {
+          const body = await readJson(req);
+          sendJson(res, 200, await ctx.manager.updateFact(botId, factId, body.body));
+          return true;
+        }
+        if (method === "DELETE") {
+          sendJson(res, 200, await ctx.manager.forgetFact(botId, factId));
+          return true;
+        }
+        throw new HttpError(405, "METHOD_NOT_ALLOWED", "method not allowed");
+      }
+      throw new HttpError(404, "NOT_FOUND", "not found");
     }
-    throw new HttpError(404, "NOT_FOUND", "code agents route not found");
+    if (segments[4] === "episodes" && segments.length === 5) {
+      if (method !== "GET") throw new HttpError(405, "METHOD_NOT_ALLOWED", "method not allowed");
+      const limit = Number(url.searchParams.get("limit") ?? "50");
+      sendJson(res, 200, await ctx.manager.memoryEpisodes(botId, Number.isFinite(limit) ? limit : 50));
+      return true;
+    }
+    if (method === "GET" && segments[4] === "commits" && segments[5] && segments.length === 6) {
+      sendJson(res, 200, {
+        hash: segments[5],
+        diff: await ctx.manager.memoryShow(botId, decodeURIComponent(segments[5])),
+      });
+      return true;
+    }
+    if (method === "GET" && segments.length === 4) {
+      sendJson(res, 200, { commits: await ctx.manager.memoryLog(botId) });
+      return true;
+    }
+    throw new HttpError(404, "NOT_FOUND", "not found");
   }
-  
+
+  if (segments[3] === "history" && method === "GET" && segments.length === 4) {
+    // /api/bots/:id/history → 会话记录（log.jsonl，压缩前的内容也在）
+    const limitRaw = Number(url.searchParams.get("limit") ?? "50");
+    const beforeRaw = Number(url.searchParams.get("before"));
+    const before = Number.isFinite(beforeRaw) && url.searchParams.has("before") ? beforeRaw : undefined;
+    sendJson(
+      res,
+      200,
+      await ctx.manager.conversationHistory(
+        botId,
+        Number.isFinite(limitRaw) ? limitRaw : 50,
+        before,
+      ),
+    );
+    return true;
+  }
+
+  if (segments[3] === "conversation" && segments[4] === "reset" && method === "POST") {
+    const body = await readJson(req);
+    sendJson(res, 200, await ctx.manager.resetConversation(botId, body.archive !== false));
+    return true;
+  }
+
+  if (segments[3] === "conversation" && segments[4] === "compact" && method === "POST") {
+    // 输入框 /compact：手动把早期上下文压成摘要
+    sendJson(res, 200, await ctx.manager.compactConversation(botId));
+    return true;
+  }
+
+  if (segments[3] === "conversation" && method === "GET") {
+    const limit = Number(url.searchParams.get("limit") ?? "50");
+    const before = url.searchParams.get("before") ?? undefined;
+    sendJson(
+      res,
+      200,
+      await ctx.manager.snapshot(botId, Number.isFinite(limit) ? limit : 50, before),
+    );
+    return true;
+  }
+
+  // 快照不携带 thinking；执行详情打开时才按需读取，避免每轮拉几百 KB 思考过程
+  if (
+    segments[3] === "turns" &&
+    segments[4] &&
+    segments[5] === "thinking" &&
+    segments.length === 6 &&
+    method === "GET"
+  ) {
+    const thinking = await ctx.manager.turnThinking(botId, decodeURIComponent(segments[4]));
+    if (thinking === null) throw new HttpError(404, "TURN_NOT_FOUND", "turn not found");
+    sendJson(res, 200, { thinking });
+    return true;
+  }
+
+  if (
+    segments[3] === "turns" &&
+    segments[4] &&
+    segments[5] === "replay" &&
+    segments.length === 6 &&
+    method === "POST"
+  ) {
+    const body = await readJson(req);
+    const input = typeof body.input === "string" ? body.input : "";
+    const clientTurnId = typeof body.clientTurnId === "string" ? body.clientTurnId : "";
+    const attachments = body.attachments;
+    if (attachments !== undefined && !Array.isArray(attachments)) {
+      throw new HttpError(422, "INVALID_INPUT", "attachments must be an array");
+    }
+    const result = await ctx.manager.replayTurn(
+      botId,
+      decodeURIComponent(segments[4]),
+      input,
+      clientTurnId,
+      { attachments },
+    );
+    sendJson(res, 202, result);
+    return true;
+  }
+
+  if (segments[3] === "turns" && method === "POST") {
+    const body = await readJson(req);
+    const input = typeof body.input === "string" ? body.input : "";
+    const clientTurnId = typeof body.clientTurnId === "string" ? body.clientTurnId : "";
+    const attachments = body.attachments;
+    const steerTurnId = typeof body.steerTurnId === "string" ? body.steerTurnId : undefined;
+    const forceNew = body.forceNew === true;
+    if (attachments !== undefined && !Array.isArray(attachments)) {
+      throw new HttpError(422, "INVALID_INPUT", "attachments must be an array");
+    }
+    // @提及其他 Bot：发起方对话留影子 Turn，目标 Bot 执行后回复回填
+    // 带附件时不转发：附件路径只对当前 Bot 的 workspace 有效
+    const mentioned =
+      attachments && attachments.length > 0
+        ? null
+        : steerTurnId || forceNew || ctx.manager.hasSteerableTurn(botId)
+          ? null
+          : await ctx.manager.resolveMention(botId, input);
+    const result = mentioned
+      ? await ctx.manager.forwardTurn(botId, mentioned.id, input, clientTurnId)
+      : await ctx.manager.startTurn(botId, input, clientTurnId, {
+          attachments,
+          steerTurnId,
+          forceNew,
+        });
+    sendJson(res, 202, result);
+    return true;
+  }
+
+  if (segments[3] === "cancel" && method === "POST") {
+    const body = await readJson(req).catch(() => ({}) as Record<string, unknown>);
+    const targetTurnId = typeof body.turnId === "string" ? body.turnId : undefined;
+    const turnId = await ctx.manager.cancel(botId, targetTurnId);
+    sendJson(res, 200, { turnId });
+    return true;
+  }
+
+  if (segments[3] === "tools" && segments[4] && method === "GET") {
+    const content = await ctx.manager.toolOutput(botId, decodeURIComponent(segments[4]));
+    if (content === null) throw new HttpError(404, "NOT_FOUND", "tool output not found");
+    res.writeHead(200, {
+      "Content-Type": "text/plain; charset=utf-8",
+      "Cache-Control": "no-store",
+    });
+    res.end(content);
+    return true;
+  }
+
+  if (segments[3] === "workspace" && segments[4] === "file" && method === "GET") {
+    const file = await ctx.manager.workspaceDownload(botId, url.searchParams.get("path") ?? "");
+    await sendWorkspaceDownload(res, file);
+    return true;
+  }
+
+  if (segments[3] === "workspace" && segments[4] === "content" && method === "GET") {
+    const file = await ctx.manager.workspaceDownload(botId, url.searchParams.get("path") ?? "");
+    await sendWorkspaceContent(req, res, file);
+    return true;
+  }
+
+  if (segments[3] === "workspace" && segments[4] === "import" && method === "POST") {
+    const body = await readJson(req, 36 * 1024 * 1024);
+    const name = body.name;
+    const content = body.content;
+    if (typeof name !== "string" || typeof content !== "string") {
+      throw new HttpError(422, "INVALID_INPUT", "name and content are required");
+    }
+    sendJson(res, 200, await ctx.manager.workspaceImport(botId, name, content));
+    return true;
+  }
+
+  if (segments[3] === "workspace" && segments[4] === "content" && method === "PUT") {
+    const body = await readJson(req);
+    const content = (body as { content?: unknown }).content;
+    if (typeof content !== "string") throw new HttpError(422, "INVALID_INPUT", "content must be a string");
+    const saved = await ctx.manager.workspaceSave(botId, url.searchParams.get("path") ?? "", content);
+    sendJson(res, 200, saved);
+    return true;
+  }
+
+  if (segments[3] === "workspace" && segments[4] === "extract" && method === "GET") {
+    const file = await ctx.manager.workspaceDownload(botId, url.searchParams.get("path") ?? "");
+    await sendWorkspaceExtractedText(res, file);
+    return true;
+  }
+
+  // 只移除会话里的产物引用，磁盘文件保留
+  if (segments[3] === "workspace" && segments[4] === "artifact" && method === "DELETE") {
+    const owner = url.searchParams.get("owner") ?? botId;
+    sendJson(res, 200, await ctx.manager.removeArtifact(botId, owner, url.searchParams.get("path") ?? ""));
+    return true;
+  }
+
+  // 工作面板：真实文件树、Git 状态与单文件 diff（审阅用）
+  if (segments[3] === "workspace" && segments[4] === "info" && method === "GET") {
+    sendJson(res, 200, await ctx.manager.workspaceInfo(botId));
+    return true;
+  }
+  if (segments[3] === "workspace" && segments[4] === "tree" && method === "GET") {
+    sendJson(res, 200, await ctx.manager.workspaceTree(botId, url.searchParams.get("path") ?? ""));
+    return true;
+  }
+  if (segments[3] === "workspace" && segments[4] === "search" && method === "GET") {
+    sendJson(res, 200, await ctx.manager.workspaceSearch(botId, url.searchParams.get("q") ?? ""));
+    return true;
+  }
+  if (segments[3] === "workspace" && segments[4] === "git-status" && method === "GET") {
+    sendJson(res, 200, await ctx.manager.workspaceGitStatus(botId));
+    return true;
+  }
+  if (segments[3] === "workspace" && segments[4] === "git-diff" && method === "GET") {
+    sendJson(res, 200, await ctx.manager.workspaceGitDiff(botId, url.searchParams.get("path") ?? ""));
+    return true;
+  }
+
+  if (segments[3] === "events" && method === "GET") {
+    await subscribeSse(req, res, botId, url, ctx.manager);
+    return true;
+  }
+}
+  return false;
+}
+
+async function routeHandler_settings_51(req: http.IncomingMessage, res: http.ServerResponse, url: URL, ctx: HandlerContext, segments: string[], method: string): Promise<boolean> {
+if (url.pathname === "/api/settings/models/test") {
+  if (method !== "POST") throw new HttpError(405, "METHOD_NOT_ALLOWED", "method not allowed");
+  const body = await readJson(req);
+  sendJson(res, 200, await ctx.manager.testModel(body));
+  return true;
+}
+  return false;
+}
+
+async function routeHandler_settings_52(req: http.IncomingMessage, res: http.ServerResponse, url: URL, ctx: HandlerContext, segments: string[], method: string): Promise<boolean> {
+if (url.pathname === "/api/remote-connections") {
+  const registry = ctx.manager.remoteRegistry();
+  if (method === "GET") {
+    sendJson(res, 200, { connections: registry.views() });
+    return true;
+  }
+  if (method === "PUT") {
+    const body = await readJson(req);
+    const saved = await registry.upsert(remoteConnectionFromBody(body));
+    // 只重扫被改动的连接，避免多连接时把技能缓存刷成第一个连接
+    void ctx.manager.refreshRemoteSkills(saved.id).catch(() => undefined);
+    sendJson(res, 200, saved);
+    return true;
+  }
+  throw new HttpError(405, "METHOD_NOT_ALLOWED", "method not allowed");
+}
+  return false;
+}
+
+async function routeHandler_settings_53(req: http.IncomingMessage, res: http.ServerResponse, url: URL, ctx: HandlerContext, segments: string[], method: string): Promise<boolean> {
+if (url.pathname.startsWith("/api/remote-connections/")) {
+  const id = decodeURIComponent(url.pathname.slice("/api/remote-connections/".length));
+  const registry = ctx.manager.remoteRegistry();
+  if (method === "DELETE") {
+    const removed = await registry.remove(id);
+    if (removed) void ctx.manager.onRemoteConnectionRemoved(id).catch(() => undefined);
+    sendJson(res, 200, { ok: removed });
+    return true;
+  }
+  if (method === "POST" && url.searchParams.get("action") === "test") {
+    const body = await readJson(req);
+    sendJson(res, 200, await registry.test({ ...remoteConnectionFromBody(body), id }));
+    return true;
+  }
+  throw new HttpError(405, "METHOD_NOT_ALLOWED", "method not allowed");
+}
+  return false;
+}
+
+async function routeHandler_settings_54(req: http.IncomingMessage, res: http.ServerResponse, url: URL, ctx: HandlerContext, segments: string[], method: string): Promise<boolean> {
+if (url.pathname === "/api/settings") {
+  if (method === "GET") {
+    sendJson(res, 200, ctx.manager.settingsView());
+    return true;
+  }
+  if (method === "PATCH") {
+    const body = await readJson(req);
+    sendJson(
+      res,
+      200,
+      await ctx.manager.updateSettings({
+          models: body.models,
+          model: body.model,
+          fallbackModel: body.fallbackModel,
+          fastModel: body.fastModel,
+          defaultMaxSteps: body.defaultMaxSteps,
+          defaultMaxToolCalls: body.defaultMaxToolCalls,
+          defaultWorkspace: body.defaultWorkspace,
+          defaultWorkspaceEnv: body.defaultWorkspaceEnv,
+          hostName: body.hostName,
+          uiFontSize: body.uiFontSize,
+          uiTheme: body.uiTheme,
+          computer: body.computer,
+        }),
+    );
+    return true;
+  }
+  throw new HttpError(405, "METHOD_NOT_ALLOWED", "method not allowed");
+}
+  return false;
+}
+
+async function routeHandler_codeagent_55(req: http.IncomingMessage, res: http.ServerResponse, url: URL, ctx: HandlerContext, segments: string[], method: string): Promise<boolean> {
+if (segments[1] === "code-agents") {
+  if (method === "GET" && segments.length === 2) {
+    const cached = ctx.manager.codeAgentProviderViews();
+    sendJson(
+      res,
+      200,
+      cached.length > 0 ? ctx.manager.codeAgentProvidersView() : await ctx.manager.refreshCodeAgentViews(),
+    );
+    return true;
+  }
+  const envParam = url.searchParams.get("env");
+  const agentEnv = envParam === "wsl" || envParam === "remote" ? envParam : "windows";
+  const agentConnectionId = url.searchParams.get("connectionId") ?? undefined;
+  if (method === "POST" && segments[2] && segments[3] === "refresh" && segments.length === 4) {
+    const provider = decodeURIComponent(segments[2]);
+    sendJson(res, 200, await ctx.manager.refreshCodeAgentProvider(provider, agentEnv, agentConnectionId));
+    return true;
+  }
+  if (method === "POST" && segments[2] && segments[3] === "install" && segments.length === 4) {
+    const provider = decodeURIComponent(segments[2]);
+    const result = await ctx.manager.installCodeAgent(provider, agentEnv, agentConnectionId);
+    sendJson(res, result.ok ? 200 : 500, result);
+    return true;
+  }
+  if (method === "POST" && segments[2] && segments[3] === "update" && segments.length === 4) {
+    const provider = decodeURIComponent(segments[2]);
+    sendJson(res, 200, await ctx.manager.updateCodeAgent(provider, agentEnv, agentConnectionId));
+    return true;
+  }
+  if (
+    segments[1] === "code-agents" &&
+    segments[2] === "runs" &&
+    segments[3] &&
+    segments.length === 4
+  ) {
+    const botId = resolveBotId(decodeURIComponent(segments[3]));
+    const provider = url.searchParams.get("provider") ?? undefined;
+    sendJson(res, 200, await ctx.manager.codeAgentRuns(botId, provider));
+    return true;
+  }
+  if (
+    segments[1] === "code-agents" &&
+    segments[2] === "runs" &&
+    segments[3] &&
+    segments[4] &&
+    segments.length === 5
+  ) {
+    const botId = resolveBotId(decodeURIComponent(segments[3]));
+    const log = await ctx.manager.codeAgentRunLog(botId, decodeURIComponent(segments[4]));
+    if (log === null) throw new HttpError(404, "RUN_NOT_FOUND", "run log not found");
+    res.writeHead(200, { "Content-Type": "text/plain; charset=utf-8" });
+    res.end(log);
+    return true;
+  }
+  if (segments[2] === "attach" && segments[3] && segments.length === 4) {
+    const botId = resolveBotId(decodeURIComponent(segments[3]));
+    if (method === "POST") {
+      sendJson(res, 200, await ctx.manager.attachCodeAgent(botId));
+      return true;
+    }
+    if (method === "DELETE") {
+      sendJson(res, 200, await ctx.manager.detachCodeAgent(botId));
+      return true;
+    }
+  }
+  if (segments[2] === "attach" && segments[4] === "send" && method === "POST" && segments.length === 5) {
+    const botId = resolveBotId(decodeURIComponent(segments[3] ?? ""));
+    const body = await readJson(req);
+    sendJson(res, 200, await ctx.manager.sendToCodeAgent(botId, String(body.text ?? "")));
+    return true;
+  }
+  if (segments[2] === "attach" && segments[4] === "cancel" && method === "POST" && segments.length === 5) {
+    const botId = resolveBotId(decodeURIComponent(segments[3] ?? ""));
+    await ctx.manager.cancelCodeAgent(botId);
+    sendJson(res, 200, { ok: true });
+    return true;
+  }
+  if (segments[2] && segments[3] === "config" && segments.length === 4) {
+    const provider = decodeURIComponent(segments[2]);
+    if (method === "GET") {
+      sendJson(res, 200, await ctx.manager.codeAgentConfigView(provider));
+      return true;
+    }
+    if (method === "PATCH") {
+      const body = await readJson(req);
+      sendJson(
+        res,
+        200,
+        await ctx.manager.updateCodeAgentConfig(provider, {
+          ...body,
+          provider: provider as CodeAgentProvider,
+        }),
+      );
+      return true;
+    }
+    if (method === "DELETE") {
+      sendJson(res, 200, await ctx.manager.resetCodeAgentConfig(provider));
+      return true;
+    }
+  }
+  throw new HttpError(404, "NOT_FOUND", "code agents route not found");
+}
   return false;
 }
 

@@ -1,6 +1,6 @@
 {
   "version": 1,
-  "generatedAt": "2026-12-21T03:34:38.409Z",
+  "generatedAt": "2026-12-21T05:44:07.406Z",
   "routes": {
     "literals": [
       "/api/auth/logout",
@@ -223,7 +223,15 @@
     "/api/diagnostics": {
       "status": 200,
       "shape": {
-        "entries": "array[]"
+        "entries": [
+          "array",
+          {
+            "botId": "string",
+            "event": "string",
+            "processed": "number",
+            "ts": "string"
+          }
+        ]
       }
     },
     "/api/fact-proposals": {
