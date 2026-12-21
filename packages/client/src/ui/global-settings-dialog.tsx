@@ -23,6 +23,7 @@ import { InboxPanel } from "./inbox-panel.tsx";
 import { ResizablePanel } from "./dialog-resize.tsx";
 import { FrpSection } from "./global-settings/frp-section.tsx";
 import { ComputerSection } from "./global-settings/computer-section.tsx";
+import { UsersSection } from "./global-settings/users-section.tsx";
 import { GeneralSection } from "./global-settings/general-section.tsx";
 import { RemoteConnectionsSection } from "./global-settings/remote-connections-section.tsx";
 import { t } from "./i18n/index.ts";
@@ -60,6 +61,7 @@ const NOOP = (): void => undefined;
 
 export type SettingsSection =
   | "general"
+  | "users"
   | "models"
   | "usage"
   | "logs"
@@ -607,6 +609,7 @@ export function GlobalSettingsDialog({
       label: "常规",
       items: [
         { key: "general", label: "通用" },
+        { key: "users", label: "用户管理" },
         { key: "models", label: "模型" },
         { key: "usage", label: "用量" },
         { key: "logs", label: "运行日志" },
@@ -1168,6 +1171,9 @@ export function GlobalSettingsDialog({
               ) : null}
             </div>
           ) : null}
+
+          {/* 用户管理 */}
+          {section === "users" ? <UsersSection /> : null}
 
           {/* 远端主机 (SSH) */}
           {section === "remoteHosts" ? <RemoteConnectionsSection /> : null}

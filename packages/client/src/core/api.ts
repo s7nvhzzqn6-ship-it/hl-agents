@@ -1,4 +1,6 @@
 import type {
+  User,
+  UserRole,
   AttachmentView,
   BotAvatarStyle,
   BotDetail,
@@ -1175,7 +1177,16 @@ export const api = {
     ),
   login: (username: string, password: string): Promise<{ user: { id: string; name: string; role: string }; expiresAt: number }> =>
     request("/api/auth/login", { method: "POST", body: JSON.stringify({ username, password }) }),
-  logout: (): Promise<void> => request<void>("/api/auth/logout", { method: "POST" }),
+  logout: (): Promise<void> => request<void>("/api/auth/logout", { method: "POST" }),  /** 用户管理（owner/admin） */
+  listUsers: (): Promise<{ users: User[] }> => request("/api/auth/users"),
+  createUser: (input: { name: string; password: string; role: UserRole }): Promise<{ user: User }> =>
+    request("/api/auth/users", { method: "POST", body: JSON.stringify(input) }),
+  updateUser: (id: string, input: { role?: UserRole; password?: string }): Promise<{ ok: boolean }> =>
+    request("/api/auth/users/" + encodeURIComponent(id), { method: "PATCH", body: JSON.stringify(input) }),
+  deleteUser: (id: string): Promise<{ ok: boolean }> =>
+    request("/api/auth/users/" + encodeURIComponent(id), { method: "DELETE" }),
+  changePassword: (oldPassword: string, newPassword: string): Promise<{ ok: boolean }> =>
+    request("/api/auth/change-password", { method: "POST", body: JSON.stringify({ oldPassword, newPassword }) }),
   connectors: (): Promise<{ connectors: ConnectorView[]; localDirs: string[] }> =>
     request<{ connectors: ConnectorView[]; localDirs: string[] }>("/api/connectors"),
   connectorInstall: (input: {
