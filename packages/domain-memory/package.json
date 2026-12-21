@@ -11,6 +11,7 @@
     }
   },
   "dependencies": {
+    "@hl/domain-security": "workspace:*",
     "@hl/contracts": "workspace:*"
   }
 }

@@ -3615,45 +3615,37 @@ export interface BotManager
   hasRunningTurn(): boolean;
   reloadMcp(action: "created" | "updated" | "removed" | "toggled" | "restarted" | "refreshed", name?: string): Promise<void>;
 }
-Object.assign(
-  BotManager.prototype,
-  knowledgeApi,
-  vaultApi,
-  skillsApi,
-  mcpApi,
-  botViews,
-  consolidationRunner,
-  inboxApi,
-  proactiveApi,
-  usageApi,
-  approvals,
-  workflowGlue,
-  turnRunner,
-  botAdmin,
-  botLifecycle,
-  turnStart,
-  collaborationTools,
-  diagnosticsTools,
-  contextTools,
-  memoryTools,
-  knowledgeTools,
-  vaultTools,
-  adminTools,
-  automationTools,
-  scheduledApi,
-  workflowApi,
-  connectorApi,
-  codeAgentApi,
-  shellApi,
-  memoryApi,
-  uploadsApi,
-  settingsApi,
-  computerApi,
-  historyApi,
-  directoryApi,
-  workspaceApi,
-  pluginApi,
-);
+/**
+ * 领域门面装配清单：新增领域门面只需在此登记一项。
+ * CI 门禁校验此清单与 manager/ 下的门面文件一一对应。
+ */
+const MANAGER_FACADES = [
+  knowledgeApi, vaultApi, skillsApi, mcpApi, botViews, consolidationRunner,
+  inboxApi, proactiveApi, usageApi, approvals, workflowGlue, turnRunner,
+  botAdmin, botLifecycle, turnStart, collaborationTools, diagnosticsTools,
+  contextTools, memoryTools, knowledgeTools, vaultTools, adminTools,
+  automationTools, scheduledApi, workflowApi, connectorApi, codeAgentApi,
+  shellApi, memoryApi, uploadsApi, settingsApi, computerApi, historyApi,
+  directoryApi, workspaceApi, pluginApi,
+] as const;
+
+/** 显式装配：带方法名冲突检测，避免门面互相覆盖而静默出错 */
+function installFacades(): void {
+  const seen = new Set<string>();
+  for (const facade of MANAGER_FACADES) {
+    for (const name of Object.getOwnPropertyNames(facade)) {
+      if (name === "constructor") continue;
+      if (seen.has(name)) throw new Error("BotManager facade conflict: " + name);
+      seen.add(name);
+      Object.defineProperty(
+        BotManager.prototype,
+        name,
+        Object.getOwnPropertyDescriptor(facade, name)!,
+      );
+    }
+  }
+}
+installFacades();
 
 // MCP 热更新仍需要在配置监听里复用这两个内部动作。
 function mcpCtx(manager: BotManager) {

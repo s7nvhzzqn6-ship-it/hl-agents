@@ -11,6 +11,8 @@
     }
   },
   "dependencies": {
+    "@hl/ai": "workspace:*",
+    "@hl/harness": "workspace:*",
     "@hl/contracts": "workspace:*"
   }
 }

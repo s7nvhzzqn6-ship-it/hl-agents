@@ -8,6 +8,8 @@
     "hl-web": "./bin/hl-web.mjs"
   },
   "dependencies": {
+    "@hl/wechat-ilink": "workspace:*",
+    "@hl/code-agents": "workspace:*",
     "@hl/agent-core": "workspace:*",
     "@hl/ai": "workspace:*",
     "@hl/harness": "workspace:*",

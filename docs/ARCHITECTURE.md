@@ -4,6 +4,8 @@
 
 ## 包与职责
 
+> **结构重构说明（2026-12）**：`@hl/protocol` 已更名为 `@hl/contracts`（纯契约、零运行时依赖）；新增 `@hl/orchestration`（状态机内核接口）、`@hl/fabric`（节点通信契约）、`@hl/capabilities`（能力统一注册）、`@hl/domain-*`（6 个领域数据层包）。领域 store 已迁入对应 domain 包，host 侧保留重导出兼容。`@hl/contracts` 的 identity/envelope/capabilities/deployment/domain 契约为未来「用户登录 + 中心控制面 + 远端 bot 节点」铺路，本次不实现网络/账户。新增功能请用 `node scripts/generate-feature.mjs <domain> <name>`，并用 `pnpm arch:check` 校验结构。
+
 | 路径 | 职责 |
 |---|---|
 | `packages/ai` | Provider 契约、每供应商独立适配器、流式输出与用量 |
