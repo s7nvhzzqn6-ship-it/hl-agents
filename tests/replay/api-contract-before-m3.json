@@ -1,0 +1,428 @@
+{
+  "version": 1,
+  "generatedAt": "2026-12-21T08:19:38.863Z",
+  "routes": {
+    "literals": [
+      "/api/auth/change-password",
+      "/api/auth/login",
+      "/api/auth/logout",
+      "/api/auth/me",
+      "/api/auth/users",
+      "/api/auth/users/:id",
+      "/api/backup",
+      "/api/backup/restore",
+      "/api/bots",
+      "/api/bots/:id/checkpoints",
+      "/api/bots/:id/checkpoints/:cpId/restore",
+      "/api/bots/:id/history",
+      "/api/bots/:id/memory",
+      "/api/bots/:id/memory/commits/:hash",
+      "/api/bots/:id/memory/episodes",
+      "/api/bots/:id/memory/facts",
+      "/api/bots/:id/memory/facts/:id",
+      "/api/bots/archived",
+      "/api/browser/invoke",
+      "/api/browser/spaces",
+      "/api/computer/clear-stop",
+      "/api/computer/command",
+      "/api/computer/doctor",
+      "/api/computer/frame",
+      "/api/computer/input",
+      "/api/computer/live",
+      "/api/computer/live/ws",
+      "/api/computer/status",
+      "/api/computer/takeover",
+      "/api/diagnostics",
+      "/api/directories",
+      "/api/events",
+      "/api/fact-proposals",
+      "/api/health",
+      "/api/home",
+      "/api/host",
+      "/api/inbox",
+      "/api/inbox/read",
+      "/api/lan",
+      "/api/meta",
+      "/api/relaunch",
+      "/api/remote",
+      "/api/remote-connections",
+      "/api/scheduled-tasks",
+      "/api/scheduled-tasks/bots",
+      "/api/scheduled-tasks/preview",
+      "/api/search",
+      "/api/settings",
+      "/api/settings/models/test",
+      "/api/shell/ws",
+      "/api/update/check",
+      "/api/update/download",
+      "/api/usage",
+      "/api/wechat/config",
+      "/api/wechat/login",
+      "/api/wechat/login/poll",
+      "/api/wechat/logout",
+      "/api/wechat/status",
+      "/api/workflow-runs",
+      "/api/workflows"
+    ],
+    "groups": [
+      "approvals",
+      "bots",
+      "code-agents",
+      "connectors",
+      "fact-proposals",
+      "mcp",
+      "plugins",
+      "scheduled-tasks",
+      "skills",
+      "vault",
+      "workflow-runs",
+      "workflows",
+      "wsl"
+    ]
+  },
+  "endpoints": {
+    "/api/health": {
+      "status": 200,
+      "shape": {
+        "ok": "boolean"
+      }
+    },
+    "/api/meta": {
+      "status": 200,
+      "shape": {
+        "apiVersion": "number",
+        "host": {
+          "id": "string",
+          "instanceId": "string",
+          "name": "string",
+          "os": "string",
+          "version": "string"
+        },
+        "maxContextChars": "number",
+        "model": "string",
+        "tools": [
+          "array",
+          {
+            "description": "string",
+            "name": "string",
+            "risk": "string"
+          }
+        ],
+        "uiFontSize": "string",
+        "uiTheme": "string"
+      }
+    },
+    "/api/host": {
+      "status": 200,
+      "shape": {
+        "id": "string",
+        "instanceId": "string",
+        "name": "string",
+        "os": "string",
+        "version": "string"
+      }
+    },
+    "/api/bots": {
+      "status": 200,
+      "shape": [
+        "array",
+        {
+          "alias": "string",
+          "autoOpenRemoteDesktop": "boolean",
+          "id": "string",
+          "lastActiveAt": "string",
+          "name": "string",
+          "phase": "string",
+          "runtime": "string",
+          "status": "string",
+          "unread": "number"
+        }
+      ]
+    },
+    "/api/bots/archived": {
+      "status": 200,
+      "shape": "array[]"
+    },
+    "/api/settings": {
+      "status": 200,
+      "shape": {
+        "computer": {
+          "aiCanChangeMode": "boolean",
+          "approveObserve": "boolean",
+          "cdpPort": "number",
+          "defaultScale": "number",
+          "inputSpeed": "number",
+          "mode": "string",
+          "scrollUnits": "number",
+          "showTakeoverBanner": "boolean",
+          "stopHotkey": "string",
+          "takeoverMessage": "string",
+          "takeoverMinutes": "number",
+          "toolMode": "string",
+          "typingIntervalMs": "number"
+        },
+        "context": "string",
+        "defaultWorkspace": "string",
+        "defaultWorkspaceEnv": "string",
+        "fallbackModel": "string",
+        "fastModel": "string",
+        "hostName": "string",
+        "hostPlatform": "string",
+        "maxSteps": "number",
+        "maxToolCalls": "number",
+        "model": "string",
+        "models": [
+          "array",
+          {
+            "baseUrl": "string",
+            "hasApiKey": "boolean",
+            "model": "string",
+            "name": "string",
+            "provider": "string",
+            "supportsImages": "boolean"
+          }
+        ],
+        "provider": "string",
+        "remoteConnections": "array[]",
+        "remoteSupported": "boolean",
+        "uiFontSize": "string",
+        "uiTheme": "string",
+        "wslSupported": "boolean"
+      }
+    },
+    "/api/inbox": {
+      "status": 200,
+      "shape": {
+        "entries": "array[]",
+        "unread": {},
+        "unreadTotal": "number"
+      }
+    },
+    "/api/usage": {
+      "status": 200,
+      "shape": {
+        "byBot": "array[]",
+        "byModel": "array[]",
+        "daily": [
+          "array",
+          {
+            "cacheReadTokens": "number",
+            "calls": "number",
+            "cost": "null",
+            "date": "string",
+            "inputTokens": "number",
+            "outputTokens": "number",
+            "totalTokens": "number"
+          }
+        ],
+        "days": "number",
+        "since": "number",
+        "totals": {
+          "cacheReadTokens": "number",
+          "calls": "number",
+          "cost": "null",
+          "inputTokens": "number",
+          "outputTokens": "number",
+          "totalTokens": "number"
+        },
+        "unpricedModels": "array[]",
+        "until": "number"
+      }
+    },
+    "/api/diagnostics": {
+      "status": 200,
+      "shape": {
+        "entries": [
+          "array",
+          {
+            "botId": "string",
+            "event": "string",
+            "processed": "number",
+            "ts": "string"
+          }
+        ]
+      }
+    },
+    "/api/fact-proposals": {
+      "status": 200,
+      "shape": {
+        "pendingCount": "number",
+        "proposals": "array[]"
+      }
+    },
+    "/api/remote-connections": {
+      "status": 200,
+      "shape": {
+        "connections": "array[]"
+      }
+    },
+    "/api/scheduled-tasks": {
+      "status": 200,
+      "shape": {
+        "bots": [
+          "array",
+          {
+            "id": "string",
+            "model": "string",
+            "name": "string",
+            "status": "string"
+          }
+        ],
+        "runs": "array[]",
+        "tasks": "array[]"
+      }
+    },
+    "/api/workflows": {
+      "status": 200,
+      "shape": {
+        "bots": [
+          "array",
+          {
+            "id": "string",
+            "model": "string",
+            "name": "string",
+            "status": "string"
+          }
+        ],
+        "runs": "array[]",
+        "workflows": "array[]",
+        "workspace": "string"
+      }
+    },
+    "/api/workflow-runs": {
+      "status": 200,
+      "shape": {
+        "runs": "array[]"
+      }
+    },
+    "/api/skills": {
+      "status": 200,
+      "shape": {
+        "hostPlatform": "string",
+        "remote": {
+          "localDirs": "array[]",
+          "scannedAt": "string",
+          "skills": "array[]",
+          "warnings": "array[]"
+        },
+        "remoteSupported": "boolean",
+        "windows": {
+          "localDirs": "array[]",
+          "scannedAt": "string",
+          "skills": "array[]",
+          "warnings": "array[]"
+        },
+        "wsl": {
+          "localDirs": [
+            "array",
+            "string"
+          ],
+          "scannedAt": "string",
+          "skills": "array[]",
+          "warnings": "array[]"
+        },
+        "wslDistro": "string",
+        "wslSupported": "boolean"
+      }
+    },
+    "/api/mcp": {
+      "status": 200,
+      "shape": {
+        "servers": "array[]"
+      }
+    },
+    "/api/connectors": {
+      "status": 200,
+      "shape": {
+        "connectors": [
+          "array",
+          {
+            "botCount": "number",
+            "bridge": {
+              "platform": "string",
+              "script": "string"
+            },
+            "description": "string",
+            "enabled": "boolean",
+            "id": "string",
+            "kind": "string",
+            "lastError": "string",
+            "name": "string",
+            "origin": "string",
+            "source": {
+              "kind": "string",
+              "url": "string"
+            },
+            "state": "string",
+            "title": "string",
+            "token": "string",
+            "tools": [
+              "array",
+              {
+                "description": "string",
+                "hint": "string",
+                "idempotent": "boolean",
+                "inputSchema": {
+                  "additionalProperties": "boolean",
+                  "properties": {
+                    "message": "deep",
+                    "title": "deep"
+                  },
+                  "required": [
+                    "array",
+                    "deep"
+                  ],
+                  "type": "string"
+                },
+                "name": "string",
+                "risk": "string"
+              }
+            ],
+            "trusted": "boolean",
+            "version": "string"
+          }
+        ],
+        "localDirs": [
+          "array",
+          "string"
+        ]
+      }
+    },
+    "/api/plugins": {
+      "status": 200,
+      "shape": {
+        "plugins": "array[]"
+      }
+    },
+    "/api/vault": {
+      "status": 200,
+      "shape": {
+        "items": "array[]"
+      }
+    },
+    "/api/wechat/status": {
+      "status": 200,
+      "shape": {
+        "attachments": "boolean",
+        "botId": "string",
+        "enabled": "boolean",
+        "splitReplies": "boolean",
+        "status": "string"
+      }
+    },
+    "/api/lan": {
+      "status": 200,
+      "shape": {
+        "enabled": "boolean",
+        "supported": "boolean"
+      }
+    },
+    "/api/home": {
+      "status": 200,
+      "shape": {
+        "current": "string",
+        "supported": "boolean"
+      }
+    }
+  }
+}

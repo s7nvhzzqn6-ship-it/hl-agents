@@ -11,6 +11,7 @@ import { setGuardRewriteRules, type GuardRewriteRules } from "@hl/ai";
 import { createBrowserRuntime, encodeLiveFrameBinary, normalizeLiveConfig } from "@hl/harness";
 import type { AppConfig, BrowserControl, BrowserRuntime } from "@hl/harness";
 import { Auth, type AuthService } from "./auth.ts";
+import { loadOrCreateInstanceId } from "./instance-id.ts";
 import { AccountAuthService } from "./account-auth.ts";
 import { canAccessBot, canReceiveHostEvent } from "./visibility.ts";
 import { UserStore, SessionStore } from "@hl/domain-auth";
@@ -161,6 +162,7 @@ async function applyGuardRewriteConfig(
 export async function startWebServer(options: WebServerOptions): Promise<RunningWebServer> {
   const home = options.config.home ?? path.join(os.homedir(), ".hl");
   const dataDir = options.dataDir ?? path.join(home, "web");
+  const instanceId = await loadOrCreateInstanceId(dataDir);
   const botsDir = options.botsDir ?? path.join(home, "bots");
   const skillsDir = options.skillsDir ?? path.join(home, "skills");
   await applyPendingRestore({ dataDir, botsDir, skillsDir });
@@ -335,6 +337,7 @@ export async function startWebServer(options: WebServerOptions): Promise<Running
   const server = http.createServer((req, res) => {
     void handleRequest(req, res, {
       auth,
+      instanceId,
       manager,
       wechat,
       staticDir,
@@ -463,6 +466,7 @@ async function routeConnectorBridge(
 
 interface HandlerContext {
   auth: AuthService;
+  instanceId: string;
   manager: BotManager;
   wechat: WechatGateway;
   staticDir: string;
@@ -851,7 +855,7 @@ async function routeApi(
 async function routeHandler_misc_0(req: http.IncomingMessage, res: http.ServerResponse, url: URL, ctx: HandlerContext, segments: string[], method: string): Promise<boolean> {
 if (method === "GET" && url.pathname === "/api/meta") {
   const meta = ctx.manager.meta();
-  sendJson(res, 200, { ...meta, host: { ...meta.host, version: ctx.version } });
+  sendJson(res, 200, { ...meta, host: { ...meta.host, version: ctx.version, instanceId: ctx.instanceId } });
   return true;
 }
   return false;
@@ -912,6 +916,7 @@ async function routeHandler_misc_4(req: http.IncomingMessage, res: http.ServerRe
 if (method === "GET" && url.pathname === "/api/host") {
   sendJson(res, 200, {
     id: "local",
+    instanceId: ctx.instanceId,
     name: os.hostname(),
     version: ctx.version,
     os: process.platform,

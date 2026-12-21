@@ -1,6 +1,6 @@
 {
   "version": 1,
-  "generatedAt": "2026-12-21T08:05:41.836Z",
+  "generatedAt": "2026-12-21T08:19:38.863Z",
   "routes": {
     "literals": [
       "/api/auth/change-password",
@@ -93,6 +93,7 @@
         "apiVersion": "number",
         "host": {
           "id": "string",
+          "instanceId": "string",
           "name": "string",
           "os": "string",
           "version": "string"
@@ -115,6 +116,7 @@
       "status": 200,
       "shape": {
         "id": "string",
+        "instanceId": "string",
         "name": "string",
         "os": "string",
         "version": "string"
