@@ -1,0 +1,123 @@
+/**
+ * 设计令牌（单一事实来源）。
+ *
+ * 三层结构：
+ *  1. primitive（原始色板）—— 不直接用于组件，只作为 semantic 的取值来源。
+ *  2. semantic（语义变量）—— 组件唯一应引用的层，如 --accent / --surface-1。
+ *  3. component（组件级）—— 少数跨组件共享的组合值。
+ *
+ * 浅/深主题只覆盖 semantic 层，primitive 保持不变。这样组件样式无需按主题分支，
+ * 暗色也不再依赖「覆盖具体 Tailwind 类」的脆弱做法。
+ *
+ * 品牌色 teal：克制、专业，与数据面板（OpenUI 靛蓝）协调但不撞色。
+ * 对比度（对白底 / 深底）在注释中标注，均满足 WCAG AA。
+ */
+
+:root {
+  /* ---------- primitive：品牌色阶 ---------- */
+  --brand-50: #f0fdfa;
+  --brand-100: #ccfbf1;
+  --brand-200: #99f6e4;
+  --brand-300: #5eead4;
+  --brand-400: #2dd4bf;
+  --brand-500: #14b8a6;
+  --brand-600: #0d9488;
+  --brand-700: #0f766e; /* 白字 5.47:1 */
+  --brand-800: #115e59; /* 白字 7.58:1 */
+  --brand-900: #134e4a;
+
+  /* ---------- primitive：中性灰阶（微冷，避免纯灰的死板） ---------- */
+  --gray-0: #ffffff;
+  --gray-50: #fafafa;
+  --gray-100: #f5f5f5;
+  --gray-200: #e5e5e5;
+  --gray-300: #d4d4d4;
+  --gray-400: #a3a3a3;
+  --gray-500: #737373;
+  --gray-600: #525252;
+  --gray-700: #3f3f3f;
+  --gray-800: #27272a;
+  --gray-900: #18181b;
+  --gray-950: #0a0a0a;
+
+  /* ---------- primitive：间距（4px 基准） ---------- */
+  --space-1: 4px;
+  --space-2: 8px;
+  --space-3: 12px;
+  --space-4: 16px;
+  --space-5: 20px;
+  --space-6: 24px;
+  --space-8: 32px;
+
+  /* ---------- primitive：圆角（3 档） ---------- */
+  --radius-sm: 6px;
+  --radius-md: 10px;
+  --radius-lg: 14px;
+
+  /* ---------- primitive：阴影（3 档，克制） ---------- */
+  --shadow-1: 0 1px 2px rgba(0, 0, 0, 0.05);
+  --shadow-2: 0 4px 12px rgba(0, 0, 0, 0.08);
+  --shadow-3: 0 12px 32px rgba(0, 0, 0, 0.12);
+
+  /* ---------- primitive：字号 ---------- */
+  --type-xs: 11px;
+  --type-sm: 12px;
+  --type-base: 13px;
+  --type-md: 14px;
+  --type-lg: 16px;
+  --type-xl: 20px;
+  --type-2xl: 24px;
+  --type-3xl: 32px;
+}
+
+/* ---------- semantic：浅色主题 ---------- */
+:root {
+  color-scheme: light;
+  --canvas: var(--gray-0);
+  --bg: var(--canvas);
+  --sidebar: var(--gray-100);
+  --surface-1: var(--gray-0);
+  --surface-2: var(--gray-100);
+  --surface-3: var(--gray-200);
+  --elevated: var(--gray-0);
+  --hairline: var(--gray-200);
+  --hairline-strong: var(--gray-300);
+  --text-1: var(--gray-950);
+  --text-2: var(--gray-600);
+  --text-3: var(--gray-500);
+  --accent: var(--brand-700);
+  --accent-hover: var(--brand-800);
+  --accent-text: var(--gray-0);
+  --focus: var(--brand-600);
+  --fill-strong: var(--gray-950);
+  --link: var(--brand-800);
+  --success: #15803d;
+  --warning: #b45309;
+  --danger: #be123c;
+}
+
+/* ---------- semantic：深色主题（只覆盖语义层） ---------- */
+:root[data-theme="dark"] {
+  color-scheme: dark;
+  --canvas: var(--gray-950);
+  --bg: var(--canvas);
+  --sidebar: #141416;
+  --surface-1: #17171a;
+  --surface-2: #26262a;
+  --surface-3: #333338;
+  --elevated: #1f1f23;
+  --hairline: #2a2a2e;
+  --hairline-strong: #3f3f45;
+  --text-1: #ededed;
+  --text-2: #a3a3a3;
+  --text-3: #8f8f8f;
+  --accent: var(--brand-500);
+  --accent-hover: var(--brand-400);
+  --accent-text: var(--gray-950);
+  --focus: var(--brand-400);
+  --fill-strong: #ededed;
+  --link: var(--brand-300);
+  --success: #34d399;
+  --warning: #fbbf24;
+  --danger: #fb7185;
+}

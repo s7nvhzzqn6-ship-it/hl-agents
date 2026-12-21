@@ -217,3 +217,5 @@ export type {
 } from "./tools/index.ts";
 export { createFileLogger, createStderrLogger, logDirectory } from "./state/index.ts";
 export type { Logger } from "./state/index.ts";
+export { CheckpointStore } from "./checkpoint/index.ts";
+export type { CheckpointStoreOptions } from "./checkpoint/index.ts";

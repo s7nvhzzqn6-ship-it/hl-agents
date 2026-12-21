@@ -47,7 +47,7 @@ const ProgressBar = defineComponent({
         </div>
         <div className="h-2 overflow-hidden rounded-full bg-black/[0.06]">
           <div
-            className="h-full rounded-full bg-gradient-to-r from-[#ff8a4c] to-[#ff5a1f]"
+            className="h-full rounded-full bg-gradient-to-r from-[var(--brand-400)] to-[var(--brand-600)]"
             style={{ width: `${value}%` }}
           />
         </div>
@@ -66,7 +66,7 @@ const Insight = defineComponent({
   }),
   component: ({ props }) => (
     <div className="flex gap-2.5 rounded-lg bg-black/[0.025] px-3 py-2">
-      <span className="mt-1.5 h-1.5 w-1.5 shrink-0 rounded-full bg-[#ff6b35]" />
+      <span className="mt-1.5 h-1.5 w-1.5 shrink-0 rounded-full bg-[var(--brand-500)]" />
       <p className="min-w-0 text-[12.5px] leading-5 text-zinc-700">
         <span className="font-medium text-zinc-900">{props.label}：</span>
         {props.text}
@@ -89,7 +89,7 @@ const Showcase = defineComponent({
   component: ({ props, renderNode }) => (
     <section className="my-3 overflow-hidden rounded-2xl border border-black/[0.08] bg-[#fafafa] shadow-[0_2px_10px_rgba(0,0,0,0.04)]">
       <header className="border-b border-black/[0.06] bg-white px-4 py-3.5">
-        <div className="text-[11px] font-medium uppercase tracking-[0.14em] text-[#c2410c]">
+        <div className="text-[11px] font-medium uppercase tracking-[0.14em] text-[var(--accent)]">
           {props.eyebrow}
         </div>
         <h3 className="mt-1 text-[17px] font-semibold tracking-tight text-zinc-900">
@@ -153,7 +153,7 @@ const DataTable = defineComponent({
       <section className="my-3 overflow-hidden rounded-2xl border border-black/[0.07] bg-gradient-to-b from-white to-[#fbfbfc] shadow-[0_14px_36px_-24px_rgba(0,0,0,0.45)] dark:border-white/[0.08] dark:from-zinc-900 dark:to-zinc-950">
         <header className="flex items-center justify-between gap-3 border-b border-black/[0.06] bg-white/80 px-4 py-2.5 backdrop-blur dark:border-white/[0.08] dark:bg-zinc-900/80">
           <div className="flex min-w-0 items-center gap-2">
-            <span className="flex h-6 w-6 shrink-0 items-center justify-center rounded-md bg-[#fff1e8] text-[#e2601b] dark:bg-[#e2601b]/15 dark:text-[#ff9a6b]">
+            <span className="flex h-6 w-6 shrink-0 items-center justify-center rounded-md bg-[var(--brand-50)] text-[var(--brand-700)] dark:bg-[var(--brand-500)]/15 dark:text-[var(--brand-300)]">
               <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8">
                 <rect x="3" y="4" width="18" height="16" rx="2" />
                 <path d="M3 10h18M9 10v10" />

@@ -20,7 +20,7 @@ import type {
 } from "@hl/contracts";
 import { COMPUTER_TASK_TOOL_NAME } from "@hl/contracts";
 import type { BotRegistry } from "./bots.ts";
-import { isReasoningEffortSetting, MAX_STEPS_LIMIT, normalizeAvatar, normalizeComputerSettings, normalizeModelEntries, normalizeName, normalizeToolList, persistedWorkspaceEnv, resolveWorkspace, type BotSettings, type ModelEntry, type SettingsStore } from "./settings.ts";
+import { isReasoningEffortSetting, MAX_STEPS_LIMIT, normalizeAvatar, normalizeComputerSettings, normalizeUi, normalizeModelEntries, normalizeName, normalizeToolList, persistedWorkspaceEnv, resolveWorkspace, type BotSettings, type ModelEntry, type SettingsStore } from "./settings.ts";
 import { adapterFor, ensureGitRepo, isProvider } from "@hl/code-agents";
 import { SkillLibraryError, type SkillLibrary } from "./skills.ts";
 import { HttpError } from "@hl/contracts";
@@ -404,6 +404,7 @@ export const settingsApi = {
       codeAgentCapabilitiesWsl?: unknown;
       codeAgentCapabilitiesRemote?: unknown;
       autoOpenRemoteDesktop?: unknown;
+      ui?: unknown;
     },
   ): Promise<BotSettingsView> {
     const state = await this.ensureState(botId);
@@ -446,6 +447,18 @@ export const settingsApi = {
           throw new HttpError(422, "INVALID_INPUT", "avatar must be a supported shape and color");
         }
         profile.avatar = avatar;
+      }
+    }
+
+    if (input.ui !== undefined) {
+      if (input.ui === null) {
+        delete profile.ui;
+      } else {
+        const ui = normalizeUi(input.ui);
+        if (!ui) {
+          throw new HttpError(422, "INVALID_INPUT", "ui descriptor is invalid");
+        }
+        profile.ui = ui;
       }
     }
 

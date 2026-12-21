@@ -25,6 +25,7 @@ import { FrpSection } from "./global-settings/frp-section.tsx";
 import { ComputerSection } from "./global-settings/computer-section.tsx";
 import { GeneralSection } from "./global-settings/general-section.tsx";
 import { RemoteConnectionsSection } from "./global-settings/remote-connections-section.tsx";
+import { t } from "./i18n/index.ts";
 import { UsageSection } from "./global-settings/usage-section.tsx";
 import { LogsSection } from "./global-settings/logs-section.tsx";
 import { WechatSection } from "./global-settings/wechat-section.tsx";
@@ -34,6 +35,7 @@ import {
   ChevronDownIcon,
   LogOutIcon,
   PlusIcon,
+  SearchIcon,
   SparkleIcon,
   TrashIcon,
   WrenchIcon,
@@ -108,6 +110,8 @@ export function GlobalSettingsDialog({
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [section, setSection] = useState<SettingsSection>(initialSection);
+  /** 分区搜索：按标签过滤左侧导航，命中后可直接跳转（Grok Build 风格设置搜索） */
+  const [navQuery, setNavQuery] = useState("");
   /** 打开过的分区常驻挂载：切回来时保留滚动位置、已加载数据与页内状态 */
   const [visitedSections, setVisitedSections] = useState<ReadonlySet<SettingsSection>>(
     () => new Set<SettingsSection>([initialSection]),
@@ -632,6 +636,17 @@ export function GlobalSettingsDialog({
     },
   ];
 
+  const query = navQuery.trim().toLowerCase();
+  const filteredGroups = query
+    ? navGroups
+        .map((group) => ({
+          ...group,
+          items: group.items.filter((item) => item.label.toLowerCase().includes(query)),
+        }))
+        .filter((group) => group.items.length > 0)
+    : navGroups;
+  const hasNavMatch = filteredGroups.some((group) => group.items.length > 0);
+
   /** 悬停/聚焦先把分区 chunk 取回来，点开时不再闪空白 */
   const navPreload: Record<string, PageKey | undefined> = {
     vault: "vault",
@@ -672,7 +687,23 @@ export function GlobalSettingsDialog({
     >
       <div className="settings-body flex min-h-0 flex-1 flex-row">
         <nav className="settings-nav thin-scroll" aria-label="设置分区">
-          {navGroups.map((group, index) => (
+          <div className="px-2 pb-1.5 pt-1">
+            <div className="flex items-center gap-1.5 rounded-[var(--radius-sm)] border border-[var(--hairline)] bg-[var(--surface-2)] px-2">
+              <SearchIcon size={13} className="shrink-0 text-[var(--text-3)]" />
+              <input
+                type="search"
+                value={navQuery}
+                onChange={(event) => setNavQuery(event.target.value)}
+                placeholder={t("settings.search")}
+                aria-label="搜索设置分区"
+                className="h-7 min-w-0 flex-1 bg-transparent text-[12px] text-[var(--text-1)] outline-none placeholder:text-[var(--text-3)]"
+              />
+            </div>
+          </div>
+          {!hasNavMatch ? (
+            <p className="px-3 py-4 text-center text-[12px] text-[var(--text-3)]">{t("settings.noMatch")}</p>
+          ) : null}
+          {filteredGroups.map((group, index) => (
             <div key={group.label} className="block">
               {index > 0 ? <div className="settings-nav-divider" aria-hidden="true" /> : null}
               <div className="settings-nav-group">{group.label}</div>

@@ -815,6 +815,7 @@ const ROUTE_DEFINITIONS: readonly RouteDefinition[] = [
   { id: "settings_53", domain: "settings", handler: routeHandler_settings_53 },
   { id: "settings_54", domain: "settings", path: "/api/settings", handler: routeHandler_settings_54 },
   { id: "codeagent_55", domain: "codeagent", handler: routeHandler_codeagent_55 },
+  { id: "checkpoint_56", domain: "checkpoint", handler: routeHandler_checkpoint_56 },
 ];
 
 // 冲突检测：id 唯一 + (method,path) 唯一，防止登记重复路由
@@ -2036,6 +2037,7 @@ if (segments[1] === "bots" && segments[2]) {
           codeAgentCapabilitiesWsl: body.codeAgentCapabilitiesWsl,
           codeAgentCapabilitiesRemote: body.codeAgentCapabilitiesRemote,
           autoOpenRemoteDesktop: body.autoOpenRemoteDesktop,
+          ui: body.ui,
         }),
       );
       return true;
@@ -2801,6 +2803,32 @@ if (segments[1] === "code-agents") {
   }
   throw new HttpError(404, "NOT_FOUND", "code agents route not found");
 }
+  return false;
+}
+
+/** 检查点路由：GET/POST /api/bots/:id/checkpoints、POST /api/bots/:id/checkpoints/:cpId/restore */
+async function routeHandler_checkpoint_56(req: http.IncomingMessage, res: http.ServerResponse, url: URL, ctx: HandlerContext, segments: string[], method: string): Promise<boolean> {
+  if (segments[1] === "bots" && segments[2] && segments[3] === "checkpoints") {
+    const botId = resolveBotId(decodeURIComponent(segments[2]));
+    if (segments.length === 4) {
+      if (method === "GET") {
+        sendJson(res, 200, { botId, checkpoints: await ctx.manager.listCheckpoints(botId) });
+        return true;
+      }
+      if (method === "POST") {
+        const body = await readJson(req);
+        const turnIndex = typeof body.turnIndex === "number" ? body.turnIndex : 0;
+        const source = body.source === "manual" ? "manual" : "turn";
+        sendJson(res, 200, await ctx.manager.createCheckpoint(botId, turnIndex, source));
+        return true;
+      }
+    }
+    if (segments.length === 6 && segments[5] === "restore" && method === "POST") {
+      const cpId = decodeURIComponent(segments[4]);
+      sendJson(res, 200, await ctx.manager.restoreCheckpoint(botId, cpId));
+      return true;
+    }
+  }
   return false;
 }
 
