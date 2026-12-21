@@ -10,7 +10,7 @@ import type { Provider } from "@hl/ai";
 import { setGuardRewriteRules, type GuardRewriteRules } from "@hl/ai";
 import { createBrowserRuntime, encodeLiveFrameBinary, normalizeLiveConfig } from "@hl/harness";
 import type { AppConfig, BrowserControl, BrowserRuntime } from "@hl/harness";
-import { Auth } from "./auth.ts";
+import { Auth, type AuthService } from "./auth.ts";
 import { BotRegistry, DEFAULT_BOT_ID } from "./bots.ts";
 import { createHeadlessBrowserControl } from "./browser-runtime-headless.ts";
 import { MemoryStore } from "./memory.ts";
@@ -446,7 +446,7 @@ async function routeConnectorBridge(
 }
 
 interface HandlerContext {
-  auth: Auth;
+  auth: AuthService;
   manager: BotManager;
   wechat: WechatGateway;
   staticDir: string;
@@ -2676,7 +2676,7 @@ async function handleShellUpgrade(
   socket: import("node:stream").Duplex,
   head: Buffer,
   wss: WebSocketServer,
-  auth: Auth,
+  auth: AuthService,
   manager: BotManager,
 ): Promise<void> {
   let url: URL;
@@ -2728,7 +2728,7 @@ async function handleComputerLiveUpgrade(
   socket: import("node:stream").Duplex,
   head: Buffer,
   wss: WebSocketServer,
-  auth: Auth,
+  auth: AuthService,
   manager: BotManager,
 ): Promise<void> {
   let url: URL;

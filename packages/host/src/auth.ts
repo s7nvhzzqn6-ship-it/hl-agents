@@ -1,9 +1,32 @@
 import { createHmac, randomBytes, timingSafeEqual } from "node:crypto";
 import { mkdir, readFile, writeFile } from "node:fs/promises";
 import path from "node:path";
+import type { Principal } from "@hl/contracts";
 
 const COOKIE_NAME = "hl_web";
 const COOKIE_MAX_AGE = 30 * 24 * 60 * 60;
+
+/**
+ * 统一认证服务契约：收敛 HTTP/SSE/WS upgrade 的鉴权调用。
+ * 当前 Auth 实现为单用户 token 模式（anonymous owner）；
+ * 后续 AccountAuthService 实现用户名密码 + Session + 角色，行为对上层不变。
+ */
+export interface AuthService {
+  init(): Promise<void>;
+  addAllowedHost(host: string): void;
+  issuePairing(): { token: string; expiresAt: number };
+  bootstrapUrl(port: number): string;
+  verifyBootstrap(code: string | null): boolean;
+  cookieHeader(): string;
+  logoutCookie(): string;
+  isAuthorized(cookieHeader: string | undefined): boolean;
+  hostAllowed(hostHeader: string | undefined): boolean;
+  originAllowed(origin: string | undefined): boolean;
+  /** 解析认证主体；未认证返回 null */
+  authenticate(cookieHeader: string | undefined): Principal | null;
+  /** 角色授权；action 形如 "user:manage" / "node:manage" / "vault:write" */
+  authorize(principal: Principal | null, action: string): boolean;
+}
 
 export interface AuthOptions {
   dataDir: string;
@@ -13,7 +36,7 @@ export interface AuthOptions {
   extraHosts?: string[];
 }
 
-export class Auth {
+export class Auth implements AuthService {
   private readonly dataDir: string;
   private readonly publicUrl?: string;
   private readonly secure: boolean;
@@ -160,6 +183,17 @@ export class Auth {
     } catch {
       return false;
     }
+  }
+
+  /** 当前单用户模式：通过 cookie 校验即为匿名 owner */
+  authenticate(cookieHeader: string | undefined): Principal | null {
+    if (!this.isAuthorized(cookieHeader)) return null;
+    return { kind: "anonymous", userId: "owner" };
+  }
+
+  /** 当前单用户模式：已认证即放行（无角色概念，M1-3 后由 AccountAuthService 实现角色） */
+  authorize(principal: Principal | null, _action: string): boolean {
+    return principal !== null;
   }
 }
 
