@@ -19,6 +19,7 @@
     "@hl/domain-bots": "workspace:*",
     "@hl/domain-intelligence": "workspace:*",
     "@hl/capabilities": "workspace:*",
+    "@hl/orchestration": "workspace:*",
     "@hl/domain-security": "workspace:*",
     "@hl/contracts": "workspace:*",
     "@openuidev/lang-core": "^1.3.0",
