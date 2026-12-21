@@ -11,6 +11,8 @@ import { setGuardRewriteRules, type GuardRewriteRules } from "@hl/ai";
 import { createBrowserRuntime, encodeLiveFrameBinary, normalizeLiveConfig } from "@hl/harness";
 import type { AppConfig, BrowserControl, BrowserRuntime } from "@hl/harness";
 import { Auth, type AuthService } from "./auth.ts";
+import { loadOrCreateInstanceId } from "./instance-id.ts";
+import { NodeRegistry } from "./node-registry.ts";
 import { AccountAuthService } from "./account-auth.ts";
 import { canAccessBot, canReceiveHostEvent } from "./visibility.ts";
 import { UserStore, SessionStore } from "@hl/domain-auth";
@@ -161,6 +163,7 @@ async function applyGuardRewriteConfig(
 export async function startWebServer(options: WebServerOptions): Promise<RunningWebServer> {
   const home = options.config.home ?? path.join(os.homedir(), ".hl");
   const dataDir = options.dataDir ?? path.join(home, "web");
+  const instanceId = await loadOrCreateInstanceId(dataDir);
   const botsDir = options.botsDir ?? path.join(home, "bots");
   const skillsDir = options.skillsDir ?? path.join(home, "skills");
   await applyPendingRestore({ dataDir, botsDir, skillsDir });
@@ -192,6 +195,8 @@ export async function startWebServer(options: WebServerOptions): Promise<Running
   if (userStore.hasOwner()) tokenAuth.disableBootstrapCode();
   const auth = new AccountAuthService({ token: tokenAuth, users: userStore, sessions: sessionStore });
   await auth.init();
+  const nodeRegistry = new NodeRegistry(dataDir);
+  await nodeRegistry.load();
   // 云端映射地址加入 Host 白名单（配好后运行时可再更新）
   let remoteBaseUrl = options.remoteBaseUrl?.trim().replace(/\/$/, "") ?? "";
   if (remoteBaseUrl) {
@@ -335,6 +340,8 @@ export async function startWebServer(options: WebServerOptions): Promise<Running
   const server = http.createServer((req, res) => {
     void handleRequest(req, res, {
       auth,
+      instanceId,
+      nodeRegistry,
       manager,
       wechat,
       staticDir,
@@ -463,6 +470,8 @@ async function routeConnectorBridge(
 
 interface HandlerContext {
   auth: AuthService;
+  instanceId: string;
+  nodeRegistry: NodeRegistry;
   manager: BotManager;
   wechat: WechatGateway;
   staticDir: string;
@@ -731,6 +740,83 @@ async function handleRequest(
     return;
   }
 
+  // ---- 节点通信端点（M3：节点凭证认证，不走浏览器 cookie）----
+  if (pathname === "/api/nodes/hello" && req.method === "POST") {
+    const body = await readJson(req);
+    const hello = {
+      instanceId: String(body.instanceId ?? ""),
+      role: body.role === "control-plane" ? "control-plane" : "bot-node",
+      capabilities: body.capabilities ?? { version: 1, capabilities: [] },
+      credential: typeof body.credential === "string" ? body.credential : undefined,
+    };
+    if (!ctx.nodeRegistry.hello(hello as import("@hl/fabric").NodeHello)) {
+      sendError(res, new HttpError(401, "UNAUTHENTICATED", "invalid node credential"));
+      return;
+    }
+    sendJson(res, 200, { ok: true, instanceId: hello.instanceId });
+    return;
+  }
+
+  const nodePoll = pathname.match(/^\/api\/nodes\/([a-z0-9-]+)\/poll$/i);
+  if (nodePoll && req.method === "POST") {
+    const instanceId = nodePoll[1];
+    const body = await readJson(req);
+    if (!ctx.nodeRegistry.verifyToken(instanceId, typeof body.credential === "string" ? body.credential : undefined)) {
+      sendError(res, new HttpError(401, "UNAUTHENTICATED", "invalid node credential"));
+      return;
+    }
+    const after = Number(body.after ?? 0);
+    const result = ctx.nodeRegistry.pollTasks(instanceId, Number.isFinite(after) ? after : 0);
+    sendJson(res, 200, result);
+    return;
+  }
+
+  const nodeResult = pathname.match(/^\/api\/nodes\/([a-z0-9-]+)\/result$/i);
+  if (nodeResult && req.method === "POST") {
+    const instanceId = nodeResult[1];
+    const body = await readJson(req);
+    if (!ctx.nodeRegistry.verifyToken(instanceId, typeof body.credential === "string" ? body.credential : undefined)) {
+      sendError(res, new HttpError(401, "UNAUTHENTICATED", "invalid node credential"));
+      return;
+    }
+    const result = body.result as import("@hl/fabric").NodeResult;
+    if (!result || typeof result.taskId !== "string") {
+      sendError(res, new HttpError(400, "INVALID_ARGS", "result.taskId required"));
+      return;
+    }
+    ctx.nodeRegistry.submitResult(result);
+    sendJson(res, 200, { ok: true });
+    return;
+  }
+
+  // 节点管理（需 owner/admin）
+  if (pathname === "/api/nodes" && req.method === "GET") {
+    const principal = ctx.auth.authenticate(req.headers.cookie);
+    if (!ctx.auth.authorize(principal, "node:manage")) {
+      sendError(res, new HttpError(principal ? 403 : 401, principal ? "FORBIDDEN" : "UNAUTHENTICATED", "forbidden"));
+      return;
+    }
+    sendJson(res, 200, { nodes: ctx.nodeRegistry.listNodes() });
+    return;
+  }
+
+  const nodeToken = pathname.match(/^\/api\/nodes\/([a-z0-9-]+)\/token$/i);
+  if (nodeToken && (req.method === "POST" || req.method === "DELETE")) {
+    const principal = ctx.auth.authenticate(req.headers.cookie);
+    if (!ctx.auth.authorize(principal, "node:manage")) {
+      sendError(res, new HttpError(principal ? 403 : 401, principal ? "FORBIDDEN" : "UNAUTHENTICATED", "forbidden"));
+      return;
+    }
+    const instanceId = nodeToken[1];
+    if (req.method === "POST") {
+      const token = await ctx.nodeRegistry.issueToken(instanceId);
+      sendJson(res, 200, { instanceId, token });
+    } else {
+      const ok = await ctx.nodeRegistry.revokeToken(instanceId);
+      sendJson(res, ok ? 200 : 404, { ok });
+    }
+    return;
+  }
   if (!ctx.auth.isAuthorized(req.headers.cookie)) {
     sendError(res, new HttpError(401, "AUTH_REQUIRED", "authentication required"));
     return;
@@ -851,7 +937,7 @@ async function routeApi(
 async function routeHandler_misc_0(req: http.IncomingMessage, res: http.ServerResponse, url: URL, ctx: HandlerContext, segments: string[], method: string): Promise<boolean> {
 if (method === "GET" && url.pathname === "/api/meta") {
   const meta = ctx.manager.meta();
-  sendJson(res, 200, { ...meta, host: { ...meta.host, version: ctx.version } });
+  sendJson(res, 200, { ...meta, host: { ...meta.host, version: ctx.version, instanceId: ctx.instanceId } });
   return true;
 }
   return false;
@@ -912,6 +998,7 @@ async function routeHandler_misc_4(req: http.IncomingMessage, res: http.ServerRe
 if (method === "GET" && url.pathname === "/api/host") {
   sendJson(res, 200, {
     id: "local",
+    instanceId: ctx.instanceId,
     name: os.hostname(),
     version: ctx.version,
     os: process.platform,
@@ -2498,6 +2585,11 @@ if (segments[1] === "bots" && segments[2]) {
   }
 
   if (segments[3] === "turns" && method === "POST") {
+    // M3：远端部署的 bot 由节点执行；节点离线时明确失败，不静默排队
+    const ownerNodeId = await ctx.manager.getBotDeployment(botId);
+    if (ownerNodeId && !ctx.nodeRegistry.isOnline(ownerNodeId)) {
+      throw new HttpError(503, "NODE_OFFLINE", "bot is deployed to an offline node: " + ownerNodeId);
+    }
     const body = await readJson(req);
     const input = typeof body.input === "string" ? body.input : "";
     const clientTurnId = typeof body.clientTurnId === "string" ? body.clientTurnId : "";

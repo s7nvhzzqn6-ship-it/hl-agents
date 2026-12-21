@@ -1,6 +1,6 @@
 {
   "version": 1,
-  "generatedAt": "2026-12-21T08:05:41.836Z",
+  "generatedAt": "2026-12-21T08:25:02.926Z",
   "routes": {
     "literals": [
       "/api/auth/change-password",
@@ -43,6 +43,8 @@
       "/api/inbox/read",
       "/api/lan",
       "/api/meta",
+      "/api/nodes",
+      "/api/nodes/hello",
       "/api/relaunch",
       "/api/remote",
       "/api/remote-connections",
@@ -93,6 +95,7 @@
         "apiVersion": "number",
         "host": {
           "id": "string",
+          "instanceId": "string",
           "name": "string",
           "os": "string",
           "version": "string"
@@ -115,6 +118,7 @@
       "status": 200,
       "shape": {
         "id": "string",
+        "instanceId": "string",
         "name": "string",
         "os": "string",
         "version": "string"

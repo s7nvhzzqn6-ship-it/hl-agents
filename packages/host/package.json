@@ -27,7 +27,8 @@
     "croner": "^11.0.1",
     "node-pty": "1.1.0",
     "playwright": "^1.65.1",
-    "ws": "^8.23.2"
+    "ws": "^8.23.2",
+    "@hl/fabric": "workspace:*"
   },
   "exports": {
     ".": {

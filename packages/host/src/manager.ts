@@ -3003,6 +3003,12 @@ export class BotManager {
     return def?.ownerUserId ?? "__owner__";
   }
 
+  /** M3：返回 bot 的部署归属（远端节点 id），缺省本机 */
+  async getBotDeployment(botId: string): Promise<string | undefined> {
+    const def = await this.registry.get(botId);
+    return def?.deployment?.ownerNodeId;
+  }
+
   async subscribe(
     botId: string,
     after: number | undefined,
@@ -3592,6 +3598,7 @@ export interface BotManager
     PluginApi {
   /** M2：bot 归属用户（缺省归 owner） */
   getBotOwner(botId: string): Promise<string | undefined>;
+  getBotDeployment(botId: string): Promise<string | undefined>;
   hasRunningTurn(): boolean;
   reloadMcp(action: "created" | "updated" | "removed" | "toggled" | "restarted" | "refreshed", name?: string): Promise<void>;
 }
