@@ -3045,12 +3045,21 @@ if (segments[1] === "bots" && segments[2]) {
   }
 
   if (segments[3] === "turns" && method === "POST") {
-    // 远端部署的 bot 由节点执行；节点离线时明确失败，不静默排队
-    const ownerNodeId = await ctx.manager.getBotDeployment(botId);
-    if (ownerNodeId && !await probeNodeOnline(ctx.nodeRegistry, ownerNodeId)) {
-      throw new HttpError(503, "NODE_OFFLINE", "bot is deployed to an offline node: " + ownerNodeId);
-    }
     const body = await readJson(req);
+    const ownerNodeId = await ctx.manager.getBotDeployment(botId);
+    // 远端部署的 bot 由节点执行；节点离线时不静默排队，落盘为失败 turn 在对话里显示
+    if (ownerNodeId && !await probeNodeOnline(ctx.nodeRegistry, ownerNodeId)) {
+      const taskId = "turn-" + botId + "-" + Date.now();
+      const clientTurnId = typeof body.clientTurnId === "string" ? body.clientTurnId : "";
+      const input = typeof body.input === "string" ? body.input : "";
+      await ctx.manager.recordRemoteTurn({
+        botId, turnId: taskId, clientTurnId, nodeId: ownerNodeId,
+        userInput: input, output: "远端节点离线，消息未送达，请稍后重试。", ok: false,
+        errorCode: "NODE_OFFLINE",
+      });
+      sendJson(res, 202, { turnId: taskId, remote: true, nodeId: ownerNodeId, failed: true });
+      return true;
+    }
     const deployment = ownerNodeId ? ctx.nodeRegistry.getDeployment(ownerNodeId) : null;
     // 新版 HTTP worker：直接调用 服务器IP:端口/invoke，把输出作为事件回投到会话
     if (ownerNodeId && deployment?.endpoint) {
@@ -3065,7 +3074,7 @@ if (segments[1] === "bots" && segments[2]) {
             input,
             provider: ctx.manager.modelConfigForDeploy(deployment.modelName),
           }),
-          signal: AbortSignal.timeout(30_000),
+          signal: AbortSignal.timeout(Number(process.env.HL_REMOTE_INVOKE_TIMEOUT_MS) || 30_000),
         });
         const invoked = await response.json() as {
           ok?: boolean; text?: string; error?: string;
@@ -3090,7 +3099,20 @@ if (segments[1] === "bots" && segments[2]) {
         await ctx.manager.applyRemoteResult(botId, ownerNodeId, taskId, events);
         sendJson(res, 202, { turnId: taskId, remote: true, nodeId: ownerNodeId, endpoint: deployment.endpoint });
       } catch (caught) {
-        throw new HttpError(502, "REMOTE_INVOKE_FAILED", caught instanceof Error ? caught.message : String(caught));
+        // 远端超时/不可达：作为一条失败 turn 落盘，对话里保留用户消息并显示错误，不弹窗吞消息
+        const clientTurnId = typeof body.clientTurnId === "string" ? body.clientTurnId : "";
+        const isTimeout = caught instanceof Error && (caught.name === "TimeoutError" || caught.name === "AbortError");
+        const detail = caught instanceof Error ? caught.message : String(caught);
+        const timeoutSec = Math.round((Number(process.env.HL_REMOTE_INVOKE_TIMEOUT_MS) || 30_000) / 1000);
+        const message = isTimeout
+          ? `远端调用超时（${timeoutSec} 秒未响应），请稍后重试。`
+          : "远端调用失败：" + detail;
+        await ctx.manager.recordRemoteTurn({
+          botId, turnId: taskId, clientTurnId, nodeId: ownerNodeId,
+          userInput: input, output: message, ok: false,
+          errorCode: isTimeout ? "REMOTE_INVOKE_TIMEOUT" : "REMOTE_INVOKE_FAILED",
+        });
+        sendJson(res, 202, { turnId: taskId, remote: true, nodeId: ownerNodeId, endpoint: deployment.endpoint, failed: true });
       }
       return true;
     }

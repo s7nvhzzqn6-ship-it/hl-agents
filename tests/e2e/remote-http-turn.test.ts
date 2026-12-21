@@ -190,3 +190,73 @@ test("远端 Bot 改模型：即时同步到实例并用于 /invoke", async () =
     await rm(dir, { recursive: true, force: true });
   }
 });
+
+/** 远端超时：消息落盘为失败 turn 并显示超时信息，不吞消息、不返回 502 */
+test("远端超时：对话里保留消息并显示超时，返回 202 failed", async () => {
+  const dir = await mkdtemp(path.join(os.tmpdir(), "hl-remote-timeout-"));
+  const prevUser = process.env.HL_ADMIN_USER;
+  const prevPass = process.env.HL_ADMIN_PASSWORD;
+  const prevTimeout = process.env.HL_REMOTE_INVOKE_TIMEOUT_MS;
+  process.env.HL_ADMIN_USER = "root";
+  process.env.HL_ADMIN_PASSWORD = "rootpass";
+  process.env.HL_REMOTE_INVOKE_TIMEOUT_MS = "150";
+  let server: RunningWebServer | undefined;
+  let worker: http.Server | undefined;
+  try {
+    worker = http.createServer(async (req, res) => {
+      const url = new URL(req.url ?? "/", "http://localhost");
+      if (url.pathname === "/health") {
+        res.writeHead(200, { "content-type": "application/json" });
+        res.end(JSON.stringify({ ok: true, instanceId: "node-http" }));
+        return;
+      }
+      if (url.pathname === "/invoke" && req.method === "POST") {
+        // 故意不响应，触发控制面超时
+        return;
+      }
+      res.writeHead(404); res.end();
+    });
+    await new Promise<void>((resolve) => worker!.listen(0, "127.0.0.1", resolve));
+    const addr = worker.address() as { port: number };
+    server = await start(dir, "http://127.0.0.1:" + addr.port);
+    const base = server.url.replace(/\/$/, "");
+    const login = await fetch(base + "/api/auth/login", {
+      method: "POST", headers: { "content-type": "application/json" },
+      body: JSON.stringify({ username: "root", password: "rootpass" }),
+    });
+    const cookie = login.headers.get("set-cookie")?.split(";")[0] ?? "";
+    const headers = { cookie, "content-type": "application/json" };
+    const bot = await (await fetch(base + "/api/bots", {
+      method: "POST", headers, body: JSON.stringify({ name: "TimeoutBot" }),
+    })).json() as { id: string };
+    const dep = await fetch(base + "/api/bots/" + bot.id + "/deploy", {
+      method: "POST", headers,
+      body: JSON.stringify({ connectionId: "conn-1", instanceId: "node-http", port: addr.port }),
+    });
+    assert.equal(dep.status, 200);
+
+    const turn = await fetch(base + "/api/bots/" + bot.id + "/turns", {
+      method: "POST", headers,
+      body: JSON.stringify({ input: "这条消息不能丢", clientTurnId: "ct-timeout-1" }),
+    });
+    assert.equal(turn.status, 202, "超时仍返回 202，由对话展示失败");
+    const data = await turn.json() as { failed?: boolean; turnId: string };
+    assert.equal(data.failed, true);
+
+    const conv = await (await fetch(base + "/api/bots/" + bot.id + "/conversation?limit=20", { headers: { cookie } })).json() as {
+      turns: Array<{ id: string; status: string; user: { content: string }; assistant?: { content: string } }>;
+    };
+    const saved = conv.turns.find((t) => t.id === data.turnId);
+    assert.ok(saved, "超时的 turn 必须落盘");
+    assert.equal(saved!.user.content, "这条消息不能丢", "用户消息不能丢");
+    assert.equal(saved!.status, "failed");
+    assert.ok(saved!.assistant?.content.includes("超时"), "助手消息应显示超时信息");
+  } finally {
+    if (prevUser === undefined) delete process.env.HL_ADMIN_USER; else process.env.HL_ADMIN_USER = prevUser;
+    if (prevPass === undefined) delete process.env.HL_ADMIN_PASSWORD; else process.env.HL_ADMIN_PASSWORD = prevPass;
+    if (prevTimeout === undefined) delete process.env.HL_REMOTE_INVOKE_TIMEOUT_MS; else process.env.HL_REMOTE_INVOKE_TIMEOUT_MS = prevTimeout;
+    if (worker) await new Promise<void>((resolve) => worker!.close(() => resolve()));
+    await server?.close();
+    await rm(dir, { recursive: true, force: true });
+  }
+});

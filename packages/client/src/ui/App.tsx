@@ -930,6 +930,15 @@ export function App() {
         setSending(false);
         return;
       }
+      if (result.failed) {
+        // 远端超时/调用失败：后端已把消息和错误落盘为失败 turn，对话里直接显示，
+        // 这里只清掉本地乐观块并刷新，不弹窗、不把输入框塞回原文（消息已在对话里）。
+        pendingRef.current = null;
+        removePendingTurn(pending.clientTurnId);
+        setSending(false);
+        void refreshSnapshot();
+        return;
+      }
       // 兜底：若 2.5s 内没收到任何 Turn 事件（SSE 掉线），主动重新拉快照
       window.setTimeout(() => {
         if (pendingRef.current?.clientTurnId === pending.clientTurnId) {

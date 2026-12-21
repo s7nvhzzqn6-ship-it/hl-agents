@@ -79,6 +79,8 @@ export interface StartTurnResult {
   queued?: boolean;
   /** 消息里 @ 了其他 Bot 时，实际接收消息的 Bot id */
   deliveredTo?: string;
+  /** 远端调用失败/超时：已作为失败 turn 落盘，前端据此清理 pending 块而不弹窗 */
+  failed?: boolean;
 }
 
 /** host 级事件（/api/events，W2a）：多标签页同步，不传 transcript */
