@@ -45,6 +45,7 @@ import { useHostSession } from "./app/use-host-session.ts";
 import { useModelContext } from "./app/use-model-context.ts";
 import { useSidebar } from "./app/use-sidebar.ts";
 import { WindowControls } from "./app/window-controls.tsx";
+import { useRoute, navigate, type RouteView } from "./app/router.tsx";
 
 // 页面挂载后常驻：切换只切显隐，避免每次点开都重新挂载、重新拉数据。
 const KnowledgePage = memo(lazy(() =>
@@ -349,6 +350,19 @@ export function App() {
   const lastHistoryLoadAtRef = useRef(0);
   /** 打开页面/弹窗的序号：切换目标后，旧的 chunk 预取结果不再落地 */
   const navSeqRef = useRef(0);
+
+  // ---- 路由：hash 镜像「能力页」，支持深链分享与浏览器前进/后退 ----
+  // 只同步 page 维度；弹窗与右侧面板维持既有 state 行为，避免路由状态机过度膨胀。
+  const routePage = useRoute().page;
+  useEffect(() => {
+    const p =
+      routePage && Object.prototype.hasOwnProperty.call(pageChunks, routePage)
+        ? (routePage as PageKey)
+        : null;
+    setActivePage(p);
+    if (p) setVisitedPages((current) => (current.has(p) ? current : new Set(current).add(p)));
+  }, [routePage]);
+
   const botId = bots.some((entry) => entry.id === activeBotId)
     ? activeBotId
     : (bots[0]?.id ?? "main");
@@ -1019,6 +1033,7 @@ export function App() {
   function closePages(): void {
     navSeqRef.current += 1;
     setActivePage(null);
+    navigate({ page: null, dialog: null, panel: null });
   }
 
   const allArtifacts = useMemo(
@@ -1049,12 +1064,15 @@ export function App() {
     );
     setActiveArtifactKey(key);
     setArtifactListView(false);
+    // 右侧只有一个 slot：开产物前先收起工作区与浏览器，避免两块面板并排挤压对话。
+    closeWorkspacePanel();
     closeBrowserPanel();
     setArtifactWindowOpen(true);
   }
 
   function openAllArtifacts(): void {
     setArtifactListView(true);
+    closeWorkspacePanel();
     closeBrowserPanel();
     setArtifactWindowOpen(true);
   }
@@ -1164,6 +1182,8 @@ export function App() {
     if (seq !== navSeqRef.current) return;
     setVisitedPages((current) => (current.has(page) ? current : new Set(current).add(page)));
     setActivePage(page);
+    // 写入 hash：[page] 深链；前进/后退由 route effect 反向同步 state。
+    navigate({ page, dialog: null, panel: null });
     setMoreOpen(false);
     setSettingsOpen(false);
     setBotSettingsId(null);
@@ -1172,7 +1192,10 @@ export function App() {
   const reservedSidebarWidth = sidebar.rail ? 60 : sidebar.sidebarWidth;
 
   /** 常驻页面的回调保持稳定，避免父级无关状态变化把整页重新渲染 */
-  const closeActivePage = useCallback(() => setActivePage(null), []);
+  const closeActivePage = useCallback(() => {
+    setActivePage(null);
+    navigate({ page: null, dialog: null, panel: null });
+  }, []);
   const openWorkflowsFromPage = useCallback(() => {
     void openPage("workflows");
   }, []);
