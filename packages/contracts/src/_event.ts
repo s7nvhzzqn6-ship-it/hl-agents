@@ -1,0 +1,219 @@
+import type { RunEvent } from "@hl/agent-core";
+import type { Usage } from "@hl/ai";
+
+/** 从 index.ts 拆出的event 契约（纯类型/运行时值按域分组）。 */
+
+import type { UiFontSize, UiTheme } from "./_workspace.ts";
+import type { ConversationMeta } from "./_common.ts";
+import type { AttachmentView, MessageView, PlanView, TurnStatus, TurnView } from "./_conversation.ts";
+
+export interface WebMeta {
+  apiVersion: number;
+  uiFontSize?: UiFontSize;
+  uiTheme?: UiTheme;
+  model: string;
+  /** 自动摘要阈值（字符数），输入框的模型面板里展示 */
+  maxContextChars?: number;
+  host: {
+    id: string;
+    name: string;
+    version: string;
+    os: string;
+    publicUrl?: string;
+  };
+  tools: Array<{ name: string; risk: string; description?: string }>;
+}
+
+export type ServerEvent =
+  | {
+      type: "conversation";
+      conversation: ConversationMeta;
+      activeTurn: TurnView | null;
+      activeTurns?: TurnView[];
+      lastSeq: number;
+      epoch: string;
+    }
+  | {
+      type: "turn.start";
+      turnId: string;
+      clientTurnId: string;
+      userContent: string;
+      userAttachments?: AttachmentView[];
+      /** 已接收但尚未开始执行；界面显示独立的排队任务块 */
+      queued?: boolean;
+      /** 静默 Turn；客户端跳过，不创建对话任务块 */
+      silent?: boolean;
+      /** @ 委托产生的影子 Turn；值为目标 Bot id，客户端不应把它当成来源会话的 activeTurn */
+      forwardedTo?: string;
+      ts: number;
+      seq: number;
+    }
+  | { type: "run"; turnId: string; event: RunEvent; seq: number }
+  | {
+      type: "turn.end";
+      turnId: string;
+      status: TurnStatus;
+      /** 轮次结束时收尾后的计划快照；旧客户端忽略 */
+      plan?: PlanView;
+      usage?: Usage;
+      cost?: number | null;
+      errorCode?: string;
+      seq: number;
+    }
+  | {
+      type: "steer";
+      turnId: string;
+      message: MessageView;
+      seq: number;
+    }
+  /** 编辑/重新生成：该 Turn 及其之后的 Turn 已从当前上下文移除 */
+  | { type: "turn.replaced"; turnId: string; seq: number };
+
+export interface StartTurnResult {
+  turnId: string;
+  reused?: boolean;
+  /** 消息已插入正在运行的 Turn，不新建 Turn */
+  steered?: boolean;
+  /** 已接收但排队等待前一轮结束；界面显示独立任务块 */
+  queued?: boolean;
+  /** 消息里 @ 了其他 Bot 时，实际接收消息的 Bot id */
+  deliveredTo?: string;
+}
+
+/** host 级事件（/api/events，W2a）：多标签页同步，不传 transcript */
+export type HostEvent =
+  | {
+      type: "bot.changed";
+      id: string;
+      action:
+        | "created"
+        | "updated"
+        | "turn.started"
+        | "turn.ended"
+        | "phase"
+        | "conversation.reset";
+    }
+  | { type: "inbox.changed"; id: string; action: "appended" | "read" }
+  | {
+      type: "proactive.changed";
+      id: string;
+      action: "created" | "accepted" | "dismissed" | "config";
+    }
+  | {
+      type: "proactive.notification";
+      botId: string;
+      title: string;
+      message: string;
+      createdAt: number;
+    }
+  | { type: "work.changed"; id: string; action: string }
+  | {
+      type: "code_agent.update";
+      botId: string;
+      taskId: string;
+      update: Record<string, unknown>;
+    }
+  | {
+      type: "code_agent.install";
+      provider: string;
+      phase: string;
+      message?: string;
+      version?: string;
+    }
+  | {
+      type: "code_agent.attach_event";
+      botId: string;
+      sessionId: string;
+      event: Record<string, unknown>;
+    }
+  | {
+      type: "proposal.changed";
+      id: string;
+      action: "created" | "accepted" | "rejected";
+    }
+  | {
+      type: "vault.changed";
+      id?: string;
+      action: "created" | "updated" | "deleted" | "proposed" | "accepted" | "rejected";
+    }
+  | {
+      type: "skill.changed";
+      id?: string;
+      action: "installed" | "updated" | "removed" | "toggled" | "refreshed";
+    }
+  | {
+      type: "mcp.changed";
+      id?: string;
+      action: "created" | "updated" | "removed" | "toggled" | "restarted" | "refreshed";
+    }
+  | {
+      type: "connector.changed";
+      id?: string;
+      action: "enabled" | "disabled" | "token" | "status";
+    }
+  | { type: "wechat.changed"; action: "status" | "configured" | "login" | "logout" }
+  | { type: "plugin.changed"; id?: string; action: "installed" | "removed" | "updated" | "refreshed" }
+  | {
+      type: "connector.notify";
+      id: string;
+      title: string;
+      message: string;
+      createdAt: string;
+    }
+  | {
+      type: "scheduled.changed";
+      id?: string;
+      action:
+        | "created"
+        | "updated"
+        | "deleted"
+        | "toggled"
+        | "triggered"
+        | "run.started"
+        | "run.finished";
+    }
+  | {
+      type: "workflow.changed";
+      id?: string;
+      runId?: string;
+      action:
+        | "created"
+        | "updated"
+        | "deleted"
+        | "toggled"
+        | "run.started"
+        | "run.finished"
+        | "approval.requested"
+        | "step.started";
+    }
+  | {
+      type: "approval.requested";
+      id: string;
+      botId: string;
+      tool: string;
+      risk: string;
+      input: string;
+      createdAt: number;
+      source?: "tool" | "workflow";
+      title?: string;
+      workflowRunId?: string;
+      stepId?: string;
+      context?: string;
+    }
+  | { type: "approval.resolved"; id: string; approved: boolean };
+
+/** 远程访问信息（配对二维码/链接） */
+export interface ApiErrorBody {
+  error: {
+    code: string;
+    message: string;
+    retryable?: boolean;
+  };
+}
+
+export interface AuthBootstrap {
+  code: string;
+  expiresAt: number;
+}
+
+/** 记忆键空间；不约束文件系统 */

@@ -139,36 +139,36 @@ import { KnowledgeStore } from "./knowledge.ts";
 import { CredentialVault, hostAllowed } from "./vault.ts";
 import { SkillLibrary } from "./skills.ts";
 import { McpServerStore } from "./mcp-servers.ts";
-import { HttpError } from "./manager/errors.ts";
-import { knowledgeApi, type KnowledgeApi } from "./manager/knowledge-api.ts";
-import { vaultApi, type VaultApi } from "./manager/vault-api.ts";
-import { skillsApi, type SkillsApi } from "./manager/skills-api.ts";
-import { mcpApi, hasRunningTurn as mcpHasRunningTurn, reloadMcp as mcpReload, type McpApi } from "./manager/mcp-api.ts";
-import { CapabilityChangeCoordinator } from "./manager/capability-changes.ts";
+import { HttpError } from "./manager/index.ts";
+import { knowledgeApi, type KnowledgeApi } from "./manager/index.ts";
+import { vaultApi, type VaultApi } from "./manager/index.ts";
+import { skillsApi, type SkillsApi } from "./manager/index.ts";
+import { mcpApi, hasRunningTurn as mcpHasRunningTurn, reloadMcp as mcpReload, type McpApi } from "./manager/index.ts";
+import { CapabilityChangeCoordinator } from "./manager/index.ts";
 import { PluginRegistry } from "./plugin-registry.ts";
-import { pluginApi, type PluginApi } from "./manager/plugin-api.ts";
-import { collaborationTools, type CollaborationTools } from "./manager/tools/collaboration-tools.ts";
-import { diagnosticsTools, type DiagnosticsTools } from "./manager/tools/diagnostics-tools.ts";
-import { contextTools, type ContextTools } from "./manager/tools/context-tools.ts";
+import { pluginApi, type PluginApi } from "./manager/index.ts";
+import { collaborationTools, type CollaborationTools } from "./manager/index.ts";
+import { diagnosticsTools, type DiagnosticsTools } from "./manager/index.ts";
+import { contextTools, type ContextTools } from "./manager/index.ts";
 import type { ContextPlan } from "./context-plan.ts";
-import { memoryTools, type MemoryTools } from "./manager/tools/memory-tools.ts";
-import { knowledgeTools, type KnowledgeTools } from "./manager/tools/knowledge-tools.ts";
-import { vaultTools, type VaultTools } from "./manager/tools/vault-tools.ts";
-import { adminTools, type AdminTools } from "./manager/tools/admin-tools.ts";
-import { automationTools, type AutomationTools } from "./manager/tools/automation-tools.ts";
-import { scheduledApi, type ScheduledApi } from "./manager/scheduled-api.ts";
-import { workflowApi, type WorkflowApi } from "./manager/workflow-api.ts";
-import { connectorApi, type ConnectorApi } from "./manager/connector-api.ts";
-import { codeAgentApi, type CodeAgentApi } from "./manager/code-agent-api.ts";
-import { shellApi, type ShellApi } from "./manager/shell-api.ts";
-import { memoryApi, type MemoryApi } from "./manager/memory-api.ts";
-import { uploadsApi, type UploadsApi } from "./manager/uploads.ts";
-import { settingsApi, type SettingsApi } from "./manager/settings-api.ts";
-import { computerApi, type ComputerApi } from "./manager/computer-api.ts";
-import { historyApi, type HistoryApi } from "./manager/history-api.ts";
-import { directoryApi, type DirectoryApi } from "./manager/directory-api.ts";
-import { workspaceApi, type WorkspaceApi } from "./manager/workspace-api.ts";
-import { createTurnAdmission, type TurnAdmission } from "./manager/turn-admission.ts";
+import { memoryTools, type MemoryTools } from "./manager/index.ts";
+import { knowledgeTools, type KnowledgeTools } from "./manager/index.ts";
+import { vaultTools, type VaultTools } from "./manager/index.ts";
+import { adminTools, type AdminTools } from "./manager/index.ts";
+import { automationTools, type AutomationTools } from "./manager/index.ts";
+import { scheduledApi, type ScheduledApi } from "./manager/index.ts";
+import { workflowApi, type WorkflowApi } from "./manager/index.ts";
+import { connectorApi, type ConnectorApi } from "./manager/index.ts";
+import { codeAgentApi, type CodeAgentApi } from "./manager/index.ts";
+import { shellApi, type ShellApi } from "./manager/index.ts";
+import { memoryApi, type MemoryApi } from "./manager/index.ts";
+import { uploadsApi, type UploadsApi } from "./manager/index.ts";
+import { settingsApi, type SettingsApi } from "./manager/index.ts";
+import { computerApi, type ComputerApi } from "./manager/index.ts";
+import { historyApi, type HistoryApi } from "./manager/index.ts";
+import { directoryApi, type DirectoryApi } from "./manager/index.ts";
+import { workspaceApi, type WorkspaceApi } from "./manager/index.ts";
+import { createTurnAdmission, type TurnAdmission } from "./manager/index.ts";
 import {
   botsAffectedByConnector as botsAffectedByConnectorCtx,
   botsAffectedByMcp as botsAffectedByMcpCtx,
@@ -183,24 +183,24 @@ import {
   runtimeFingerprint as runtimeFingerprintCtx,
   runtimeOptionsFor as runtimeOptionsForCtx,
   type RuntimeCtx,
-} from "./manager/runtime.ts";
-import { BotContextReloader, type BotContextReloadCtx } from "./manager/context-reload.ts";
-import { botViews, type BotViews } from "./manager/bot-views.ts";
+} from "./manager/index.ts";
+import { BotContextReloader, type BotContextReloadCtx } from "./manager/index.ts";
+import { botViews, type BotViews } from "./manager/index.ts";
 import {
   consolidationRunner,
   type ConsolidationRunner,
-} from "./manager/consolidation-runner.ts";
-import { inboxApi, type InboxApi } from "./manager/inbox.ts";
-import { proactiveApi, type ProactiveApi } from "./manager/proactive-api.ts";
-import { usageApi, type UsageApi } from "./manager/usage-api.ts";
-import { approvals, type Approvals } from "./manager/approvals.ts";
-import { workflowGlue, type WorkflowGlue } from "./manager/workflow-glue.ts";
-import { turnRunner, type TurnRunner } from "./manager/turn-runner.ts";
-import { botAdmin, type BotAdmin } from "./manager/bot-admin.ts";
-import { botLifecycle, type BotLifecycle } from "./manager/bot-lifecycle.ts";
-import { turnStart, type TurnStart } from "./manager/turn-start.ts";
-import type { prepareAttachmentContent } from "./manager/attachment-content.ts";
-import { workspaceFileUrl } from "./manager/conversation-state.ts";
+} from "./manager/index.ts";
+import { inboxApi, type InboxApi } from "./manager/index.ts";
+import { proactiveApi, type ProactiveApi } from "./manager/index.ts";
+import { usageApi, type UsageApi } from "./manager/index.ts";
+import { approvals, type Approvals } from "./manager/index.ts";
+import { workflowGlue, type WorkflowGlue } from "./manager/index.ts";
+import { turnRunner, type TurnRunner } from "./manager/index.ts";
+import { botAdmin, type BotAdmin } from "./manager/index.ts";
+import { botLifecycle, type BotLifecycle } from "./manager/index.ts";
+import { turnStart, type TurnStart } from "./manager/index.ts";
+import type { prepareAttachmentContent } from "./manager/index.ts";
+import { workspaceFileUrl } from "./manager/index.ts";
 import {
   broadcast as broadcastCtx,
   ensureState as ensureStateCtx,
@@ -211,14 +211,14 @@ import {
   snapshot as snapshotCtx,
   subscribe as subscribeCtx,
   type ConversationCtx,
-} from "./manager/conversation-state.ts";
+} from "./manager/index.ts";
 import {
   createDelegationBackfill,
   type BackfillCtx,
   type DelegationBackfill,
   type DelegationBackfillBook,
-} from "./manager/delegation-backfill.ts";
-export { MAX_UPLOAD_BYTES } from "./manager/uploads.ts";
+} from "./manager/index.ts";
+export { MAX_UPLOAD_BYTES } from "./manager/index.ts";
 
 
 const RETRIEVAL_TTL_MS = 5 * 60 * 1000;
@@ -281,7 +281,7 @@ export type RuntimeOptions = {
   skillRegistry?: SkillRegistry;
 };
 
-export { HttpError } from "./manager/errors.ts";
+export { HttpError } from "./manager/index.ts";
 
 interface ManagerOptions {
   config: AppConfig;
