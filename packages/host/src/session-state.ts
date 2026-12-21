@@ -1,3 +1,5 @@
+import type { Commitment, Correction, SessionState } from "@hl/domain-bots";
+export type { Commitment, Correction, SessionState } from "@hl/domain-bots";
 import { randomUUID } from "node:crypto";
 import { mkdir, readFile, rename, writeFile } from "node:fs/promises";
 import path from "node:path";
@@ -6,26 +8,7 @@ import path from "node:path";
  * 当前逻辑会话的结构化状态（长期记忆方案的「会话状态」层）。
  * Writer 在线单写；主助手只读；跨物理窗口重建时注入。
  */
-export type Commitment = { text: string; due?: string };
 
-export interface Correction {
-  /** 可选的事实 key；明确纠正时带上，供后续按键撤销 */
-  key?: string;
-  oldText: string;
-  newText: string;
-}
-
-export interface SessionState {
-  currentTopic: string;
-  openCommitments: Commitment[];
-  constraints: string[];
-  decisions: string[];
-  pendingQuestions: string[];
-  corrections: Correction[];
-  nextAction: string;
-  updatedAt: string;
-  schemaVersion: number;
-}
 
 export const SESSION_STATE_SCHEMA_VERSION = 1;
 const MAX_TOPIC_CHARS = 600;

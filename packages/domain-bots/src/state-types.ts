@@ -1,0 +1,200 @@
+/**
+ * 会话运行时共享类型层（从 host/src/manager.ts、settings.ts、store.ts、session-state.ts 下沉）。
+ *
+ * 目的：消除 manager.ts 巨型文件对 14 个子模块的反向 type 依赖环。
+ * 全部为纯类型 / 结构化接口，零运行时依赖；domain 包可安全依赖本文件。
+ * 运行时类（BotSettingsStore/SessionStateStore）以结构化接口声明，host 实现满足之。
+ */
+import type { Message, ReasoningEffort, Usage } from "@hl/ai";
+import type { AgentRuntime } from "@hl/agent-core";
+import type { ImageInput } from "@hl/ai";
+import type {
+  AttachmentView,
+  BotAvatarStyle,
+  BotStatus,
+  CodeAgentCapabilitySettings,
+  CodeAgentProvider,
+  CodeAgentSettings,
+  ComputerUseSettingsView,
+  ConversationStatus,
+  HostEvent,
+  MessageView,
+  ModelProvider,
+  ReasoningEffortSetting,
+  ServerEvent,
+  TurnView,
+  UsagePricing,
+  WorkspaceEnvironment,
+} from "@hl/contracts";
+import type { AppConfig, SkillRegistry } from "@hl/harness";
+import type { FactRecord, ContextPlan } from "@hl/domain-memory";
+import type { LearningPhase, LearningRecallHit } from "@hl/domain-intelligence";
+
+/** 模型条目：一个可调用的模型（支持多供应商） */
+export interface ModelEntry {
+  name: string;
+  provider: ModelProvider;
+  model: string;
+  baseUrl: string;
+  apiKey?: string;
+  fallbackApiKeyRef?: string;
+  supportsImages?: boolean;
+  pricing?: UsagePricing;
+}
+
+/** 每 Bot 配置（右键 Bot 卡片）：名字、工作目录、选用模型、运行限制 */
+export interface BotSettings {
+  schemaVersion: 1;
+  name: string;
+  avatar?: BotAvatarStyle;
+  workspace: string;
+  workspaceEnv?: WorkspaceEnvironment;
+  model: string;
+  computerModel?: string;
+  maxSteps: number;
+  maxToolCalls: number;
+  contextChars: number;
+  enabledTools?: string[];
+  enabledSkills?: string[];
+  enabledSkillsWsl?: string[];
+  skillDirs?: string[];
+  skillDirsWsl?: string[];
+  enabledConnectors?: string[];
+  enabledMcpServers?: string[];
+  enabledMcpTools?: string[];
+  reasoningEffort: ReasoningEffortSetting;
+  codeAgent?: CodeAgentSettings;
+  codeAgentCapabilities?: Partial<Record<CodeAgentProvider, CodeAgentCapabilitySettings>>;
+  codeAgentCapabilitiesWsl?: Partial<Record<CodeAgentProvider, CodeAgentCapabilitySettings>>;
+  workspaceConnectionId?: string;
+  enabledSkillsRemote?: string[];
+  skillDirsRemote?: string[];
+  codeAgentCapabilitiesRemote?: Partial<Record<CodeAgentProvider, CodeAgentCapabilitySettings>>;
+  autoOpenRemoteDesktop?: boolean;
+}
+
+/** BotSettingsStore 的结构化契约（host 的 BotSettingsStore 类满足此接口） */
+export interface BotSettingsStoreLike {
+  load(fallback: BotSettings): Promise<BotSettings>;
+  save(settings: BotSettings): Promise<void>;
+  loadEnabledConnectors(): Promise<string[] | undefined>;
+}
+
+/** 会话记录（conversation.json 的结构） */
+export interface ConversationRecord {
+  schemaVersion: 1;
+  botId: string;
+  createdAt: string;
+  updatedAt: string;
+  status: ConversationStatus;
+  usage: Usage;
+  summary?: string;
+  checkpoint?: { covered: number; fired: number[] };
+  contextTurnSeq?: number;
+  lastCompactTurn?: number;
+  messages: Message[];
+  turns: TurnView[];
+  clientTurns: Record<
+    string,
+    { turnId: string; status: TurnView["status"]; retryable?: boolean }
+  >;
+}
+
+export type Commitment = { text: string; due?: string };
+
+export interface Correction {
+  key?: string;
+  oldText: string;
+  newText: string;
+}
+
+/** 当前逻辑会话的结构化状态 */
+export interface SessionState {
+  currentTopic: string;
+  openCommitments: Commitment[];
+  constraints: string[];
+  decisions: string[];
+  pendingQuestions: string[];
+  corrections: Correction[];
+  nextAction: string;
+  updatedAt: string;
+  schemaVersion: number;
+}
+
+/** SessionStateStore 的结构化契约（host 的 SessionStateStore 类满足此接口） */
+export interface SessionStateStoreLike {
+  filePath(botId: string): string;
+  read(botId: string): Promise<SessionState | null>;
+  write(botId: string, state: SessionState): Promise<void>;
+}
+
+/** 已预处理的附件内容 */
+export interface PreparedAttachmentContent {
+  text: string;
+  images: ImageInput[];
+}
+
+/** 创建 Bot runtime 所需的全部输入 */
+export type RuntimeOptions = {
+  botId: string;
+  workspace: string;
+  model: string;
+  computerModel?: string;
+  maxSteps: number;
+  maxToolCalls: number;
+  enabledTools?: string[];
+  reasoningEffort?: ReasoningEffort;
+  contextChars?: number;
+  enabledSkills?: string[];
+  enabledMcpServers?: string[];
+  enabledMcpTools?: string[];
+  enabledConnectors?: string[];
+  codeAgent?: CodeAgentSettings;
+  codeAgentCapabilities?: Partial<Record<CodeAgentProvider, CodeAgentCapabilitySettings>>;
+  workspaceEnv?: WorkspaceEnvironment;
+  workspaceConnectionId?: string;
+  skillRegistry?: SkillRegistry;
+};
+
+/** 排队等待执行的新任务 */
+export interface QueuedTurn {
+  turn: TurnView;
+  clientTurnId: string;
+  text: string;
+  attachments: AttachmentView[];
+  attachmentContent: PreparedAttachmentContent;
+}
+
+/** 单个 Bot 的会话可变状态（编排层核心结构） */
+export interface ConversationState {
+  record: ConversationRecord;
+  group?: string;
+  status: BotStatus;
+  profile: BotSettings;
+  botSettings: BotSettingsStoreLike;
+  runtime: AgentRuntime;
+  activeController: AbortController | null;
+  activeTurnId: string | null;
+  activeRun: Promise<void> | null;
+  seq: number;
+  ring: ServerEvent[];
+  subscribers: Set<(event: ServerEvent) => void>;
+  saveTimer: NodeJS.Timeout | null;
+  saveChain: Promise<void>;
+  sessionState: SessionState | null;
+  facts: FactRecord[];
+  consolidationTimer: NodeJS.Timeout | null;
+  consolidation: Promise<void> | null;
+  consolidationController: AbortController | null;
+  consolidationPending: boolean;
+  learningPhases: Map<string, LearningPhase>;
+  pendingSteer: MessageView[];
+  steerTurns: Map<string, string>;
+  queuedTurns: QueuedTurn[];
+  queuedLaunching: boolean;
+  recallByTurn: Map<string, LearningRecallHit[]>;
+  rulesByTurn: Map<string, string[]>;
+  preferencesByTurn: Map<string, string[]>;
+  contextPlan?: ContextPlan;
+  outerContextPlan?: ContextPlan;
+}

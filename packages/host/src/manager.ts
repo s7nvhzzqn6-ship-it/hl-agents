@@ -120,6 +120,11 @@ import {
   SettingsStore,
   type BotSettings,
 } from "./settings.ts";
+import type {
+  ConversationState,
+  QueuedTurn,
+  RuntimeOptions,
+} from "@hl/domain-bots";
 import type { ModelEntry } from "./settings.ts";
 import {
   ConversationStore,
@@ -258,28 +263,8 @@ type ConnectorToolPackage = {
 };
 
 /** 创建 Bot runtime 所需的全部输入；集中成对象，避免长参数列表和调用点错位 */
-export type RuntimeOptions = {
-  botId: string;
-  workspace: string;
-  model: string;
-  /** computer_task 子代理单独使用的模型条目名；缺省沿用 model */
-  computerModel?: string;
-  maxSteps: number;
-  maxToolCalls: number;
-  enabledTools?: string[];
-  reasoningEffort?: ReasoningEffort;
-  contextChars?: number;
-  enabledSkills?: string[];
-  enabledMcpServers?: string[];
-  enabledMcpTools?: string[];
-  enabledConnectors?: string[];
-  codeAgent?: CodeAgentSettings;
-  codeAgentCapabilities?: Partial<Record<CodeAgentProvider, CodeAgentCapabilitySettings>>;
-  workspaceEnv?: WorkspaceEnvironment;
-  /** remote 环境使用的远端连接 id */
-  workspaceConnectionId?: string;
-  skillRegistry?: SkillRegistry;
-};
+// RuntimeOptions 已下沉到 @hl/domain-bots，此处重导出保持本地引用兼容。
+export type { RuntimeOptions } from "@hl/domain-bots";
 
 export { HttpError } from "./manager/index.ts";
 
@@ -335,59 +320,9 @@ interface ManagerOptions {
   logger?: (event: Record<string, unknown>) => void;
 }
 
-export interface ConversationState {
-  record: ConversationRecord;
-  /** 侧栏展示分组；空表示未分组 */
-  group?: string;
-  /** 生命周期状态；retired Bot 不会驻留在 states 中 */
-  status: BotStatus;
-  profile: BotSettings;
-  botSettings: BotSettingsStore;
-  runtime: AgentRuntime;
-  activeController: AbortController | null;
-  activeTurnId: string | null;
-  activeRun: Promise<void> | null;
-  seq: number;
-  ring: ServerEvent[];
-  subscribers: Set<(event: ServerEvent) => void>;
-  saveTimer: NodeJS.Timeout | null;
-  saveChain: Promise<void>;
-  sessionState: SessionState | null;
-  facts: FactRecord[];
-  consolidationTimer: NodeJS.Timeout | null;
-  consolidation: Promise<void> | null;
-  consolidationController: AbortController | null;
-  consolidationPending: boolean;
-  /** turnId → 复盘状态；主动思考必须等这张表清空 */
-  learningPhases: Map<string, LearningPhase>;
-  /** 当前 Turn 已接受、尚未被 runtime 拉取的插话 */
-  pendingSteer: MessageView[];
-  /** 插话 clientTurnId → 目标 Turn id，防止重试重复插入 */
-  steerTurns: Map<string, string>;
-  /** 同一 Bot 已接收但等待前面 Turn 结束的新任务；每个都有独立结果块 */
-  queuedTurns: QueuedTurn[];
-  /** 正在把队首任务交给 runtime，避免重复启动 */
-  queuedLaunching: boolean;
-  /** Turn id → 本轮开始前主动召回的经验；Turn 结束时写进轨迹并清理 */
-  recallByTurn: Map<string, LearningRecallHit[]>;
-  /** Turn id → 本轮注入的试用规则；用于效果统计 */
-  rulesByTurn: Map<string, string[]>;
-  /** Turn id → 本轮注入的偏好/禁忌；用于效果统计 */
-  preferencesByTurn: Map<string, string[]>;
-  /** 模型在上一轮写下的上下文管理决策；下一轮 turn-start 消费后清空 */
-  contextPlan?: ContextPlan;
-  /** 外环主动审核写下的上下文决策；与主环分开存放避免互相覆盖，消费时合并 */
-  outerContextPlan?: ContextPlan;
-}
+// ConversationState/QueuedTurn 已下沉到 @hl/domain-bots，此处重导出保持兼容。
+export type { ConversationState, QueuedTurn } from "@hl/domain-bots";
 
-/** 排队等待执行的新任务。attachments 已上传完毕，attachmentContent 已预处理。 */
-export interface QueuedTurn {
-  turn: TurnView;
-  clientTurnId: string;
-  text: string;
-  attachments: AttachmentView[];
-  attachmentContent: Awaited<ReturnType<typeof prepareAttachmentContent>>;
-}
 
 export class BotManager {
   /** 事件触发使用的工作区根；同时供 scheduledApi 的 Ctx 读取 */

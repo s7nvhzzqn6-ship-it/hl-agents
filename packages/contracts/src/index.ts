@@ -4,6 +4,7 @@ export * from "./identity.ts";
 export * from "./envelope.ts";
 export * from "./capabilities.ts";
 export * from "./deployment.ts";
+export * from "./errors.ts";
 export * from "./domain.ts";
 export * from "./_automation.ts";
 export * from "./_bot.ts";

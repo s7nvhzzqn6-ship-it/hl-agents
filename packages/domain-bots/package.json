@@ -11,6 +11,11 @@
     }
   },
   "dependencies": {
-    "@hl/contracts": "workspace:*"
+    "@hl/contracts": "workspace:*",
+    "@hl/ai": "workspace:*",
+    "@hl/agent-core": "workspace:*",
+    "@hl/harness": "workspace:*",
+    "@hl/domain-memory": "workspace:*",
+    "@hl/domain-intelligence": "workspace:*"
   }
 }
