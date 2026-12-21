@@ -19,18 +19,52 @@ export interface Session {
   expiresAt: number;
 }
 
+/** 持久化用户记录（落盘 users.json，密码不明文） */
+export interface UserRecord extends User {
+  passwordHash: string;
+  salt: string;
+  createdAt: number;
+  /** 登录失败计数与锁定截止（登录限流） */
+  failedAttempts?: number;
+  lockedUntil?: number;
+}
+
+/** 持久化会话记录（落盘 sessions.json） */
+export interface SessionRecord extends Session {
+  createdAt: number;
+  /** 会话 cookie 值（随机 token，服务端持有） */
+  token: string;
+}
+
 /** 认证主体：当前 token 认证下为匿名 owner，登录后映射为具体 User */
 export interface Principal {
   kind: "anonymous" | "user" | "node";
   userId?: string;
   nodeId?: string;
+  role?: UserRole;
+}
+
+/** 登录请求与响应 */
+export interface LoginRequest {
+  username: string;
+  password: string;
+}
+
+export interface LoginResponse {
+  user: User;
+  expiresAt: number;
 }
 
 /** 认证模式：token 为当前实现，account 为后续登录 */
 export type AuthMode = "token" | "account";
 
 /** 认证相关稳定错误码（供后续登录页统一处理） */
-export type AuthErrorCode = "UNAUTHENTICATED" | "FORBIDDEN" | "INVALID_CREDENTIALS";
+export type AuthErrorCode =
+  | "UNAUTHENTICATED"
+  | "FORBIDDEN"
+  | "INVALID_CREDENTIALS"
+  | "ACCOUNT_LOCKED"
+  | "NODE_OFFLINE";
 
 /** 基座实例身份（本次新增，/api/host 的 id 仍保留 "local" 不变） */
 export interface InstanceIdentity {

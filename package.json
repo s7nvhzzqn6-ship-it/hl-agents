@@ -46,6 +46,7 @@
     "@hl/domain-intelligence": "workspace:*",
     "@hl/domain-automation": "workspace:*",
     "@hl/domain-security": "workspace:*",
+    "@hl/domain-auth": "workspace:*",
     "@hl/domain-observability": "workspace:*",
     "@hl/capabilities": "workspace:*",
     "@hl/orchestration": "workspace:*",

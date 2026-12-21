@@ -23,6 +23,9 @@ importers:
       '@hl/contracts':
         specifier: workspace:*
         version: link:packages/contracts
+      '@hl/domain-auth':
+        specifier: workspace:*
+        version: link:packages/domain-auth
       '@hl/domain-automation':
         specifier: workspace:*
         version: link:packages/domain-automation
@@ -242,6 +245,15 @@ importers:
         specifier: workspace:*
         version: link:../ai
 
+  packages/domain-auth:
+    dependencies:
+      '@hl/contracts':
+        specifier: workspace:*
+        version: link:../contracts
+      '@hl/harness':
+        specifier: workspace:*
+        version: link:../harness
+
   packages/domain-automation:
     dependencies:
       '@hl/agent-core':
@@ -427,6 +439,9 @@ importers:
       '@hl/contracts':
         specifier: workspace:*
         version: link:../contracts
+      '@hl/domain-auth':
+        specifier: workspace:*
+        version: link:../domain-auth
       '@hl/domain-automation':
         specifier: workspace:*
         version: link:../domain-automation
