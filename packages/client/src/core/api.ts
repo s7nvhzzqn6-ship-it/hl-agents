@@ -662,6 +662,11 @@ export const api = {
     }),
   botSettings: (botId: string): Promise<BotSettingsView> =>
     request<BotSettingsView>(botPath(botId) + "/settings"),
+  /** M4：远端部署状态与触发下发 */
+  botDeployment: (botId: string): Promise<{ botId: string; deployment: { ownerNodeId?: string; connectionId?: string }; nodeOnline: boolean }> =>
+    request(botPath(botId) + "/deployment"),
+  deployBot: (botId: string, input: { connectionId: string; instanceId?: string }): Promise<{ ok: boolean; started: boolean; error?: string }> =>
+    request(botPath(botId) + "/deploy", { method: "POST", body: JSON.stringify(input) }),
   /** 检查点：会话级工作区快照与恢复 */
   listCheckpoints: (botId: string): Promise<CheckpointListView> =>
     request<CheckpointListView>(botPath(botId) + "/checkpoints"),

@@ -9,10 +9,12 @@ import { fileURLToPath } from "node:url";
 import type { Provider } from "@hl/ai";
 import { setGuardRewriteRules, type GuardRewriteRules } from "@hl/ai";
 import { createBrowserRuntime, encodeLiveFrameBinary, normalizeLiveConfig } from "@hl/harness";
+import { remoteFsFromResolver } from "@hl/harness";
 import type { AppConfig, BrowserControl, BrowserRuntime } from "@hl/harness";
 import { Auth, type AuthService } from "./auth.ts";
 import { loadOrCreateInstanceId } from "./instance-id.ts";
 import { NodeRegistry } from "./node-registry.ts";
+import { NodeDeployer } from "./node-deployer.ts";
 import { AccountAuthService } from "./account-auth.ts";
 import { canAccessBot, canReceiveHostEvent } from "./visibility.ts";
 import { UserStore, SessionStore } from "@hl/domain-auth";
@@ -89,6 +91,8 @@ export interface WebServerOptions {
     set: (path: string) => Promise<void>;
   };
   dataDir?: string;
+  /** 测试可注入：SSH 部署器（缺省用真实 harness 依赖创建） */
+  nodeDeployer?: NodeDeployer;
   // Bot 注册表目录（~/.hl/bots）；测试可覆盖
   botsDir?: string;
   // 技能库目录（~/.hl/skills）；测试可覆盖
@@ -197,6 +201,19 @@ export async function startWebServer(options: WebServerOptions): Promise<Running
   await auth.init();
   const nodeRegistry = new NodeRegistry(dataDir);
   await nodeRegistry.load();
+  const nodeDeployer = options.nodeDeployer ?? new NodeDeployer({
+    resolve: (id) => manager.remoteRegistry().resolve(id),
+    exec: async (config, command, cwd) => {
+      const { getRemoteConnections } = await import("@hl/harness");
+      const r = await getRemoteConnections().exec(config, command, cwd ? { cwd } : {});
+      return { code: r.code, stdout: r.stdout, stderr: r.stderr };
+    },
+    fs: (config) => remoteFsFromResolver(async () => config),
+    home: async (config) => {
+      const { getRemoteConnections } = await import("@hl/harness");
+      return await getRemoteConnections().home(config);
+    },
+  });
   // 云端映射地址加入 Host 白名单（配好后运行时可再更新）
   let remoteBaseUrl = options.remoteBaseUrl?.trim().replace(/\/$/, "") ?? "";
   if (remoteBaseUrl) {
@@ -342,6 +359,7 @@ export async function startWebServer(options: WebServerOptions): Promise<Running
       auth,
       instanceId,
       nodeRegistry,
+      nodeDeployer,
       manager,
       wechat,
       staticDir,
@@ -472,6 +490,7 @@ interface HandlerContext {
   auth: AuthService;
   instanceId: string;
   nodeRegistry: NodeRegistry;
+  nodeDeployer: NodeDeployer;
   manager: BotManager;
   wechat: WechatGateway;
   staticDir: string;
@@ -785,7 +804,12 @@ async function handleRequest(
       return;
     }
     ctx.nodeRegistry.submitResult(result);
-    sendJson(res, 200, { ok: true });
+    // M4：把远端 events 折叠进控制面会话并广播给该 bot 的 SSE 订阅者
+    let applied = 0;
+    if (Array.isArray(result.events) && result.events.length > 0) {
+      applied = await ctx.manager.applyRemoteResult(result.botId || "main", instanceId, result.taskId, result.events);
+    }
+    sendJson(res, 200, { ok: true, applied });
     return;
   }
 
@@ -2072,6 +2096,37 @@ if (segments[1] === "approvals" && segments[2] && method === "POST") {
 async function routeHandler_bots_50(req: http.IncomingMessage, res: http.ServerResponse, url: URL, ctx: HandlerContext, segments: string[], method: string): Promise<boolean> {
 if (segments[1] === "bots" && segments[2]) {
   const botId = resolveBotId(decodeURIComponent(segments[2]));
+
+  // M4：SSH 部署通道
+  if (segments[3] === "deployment" && method === "GET" && segments.length === 4) {
+    const principal = ctx.auth.authenticate(req.headers.cookie);
+    if (!ctx.auth.authorize(principal, "node:manage")) throw new HttpError(principal ? 403 : 401, principal ? "FORBIDDEN" : "UNAUTHENTICATED", "forbidden");
+    const deployment = await ctx.manager.getBotDeploymentView(botId);
+    const ownerNodeId = deployment.ownerNodeId;
+    sendJson(res, 200, {
+      botId,
+      deployment,
+      nodeOnline: ownerNodeId ? ctx.nodeRegistry.isOnline(ownerNodeId) : false,
+    });
+    return true;
+  }
+
+  if (segments[3] === "deploy" && method === "POST" && segments.length === 4) {
+    const principal = ctx.auth.authenticate(req.headers.cookie);
+    if (!ctx.auth.authorize(principal, "node:manage")) throw new HttpError(principal ? 403 : 401, principal ? "FORBIDDEN" : "UNAUTHENTICATED", "forbidden");
+    const body = await readJson(req);
+    const connectionId = typeof body.connectionId === "string" ? body.connectionId : "";
+    const instanceId = typeof body.instanceId === "string" && body.instanceId.trim() ? body.instanceId.trim() : "node-" + botId;
+    if (!connectionId) throw new HttpError(400, "INVALID_ARGS", "connectionId required");
+    const credential = await ctx.nodeRegistry.issueToken(instanceId);
+    const controlUrl = ctx.publicUrl ?? "http://127.0.0.1";
+    const result = await ctx.nodeDeployer.deploy({ botId, connectionId, instanceId, controlUrl, credential });
+    if (result.ok) {
+      await ctx.manager.updateBotDeployment(botId, { ownerNodeId: instanceId, connectionId });
+    }
+    sendJson(res, result.ok ? 200 : 502, result);
+    return true;
+  }
   if (method === "GET" && segments.length === 3) {
     sendJson(res, 200, ctx.manager.botDetail(botId));
     return true;
@@ -2591,6 +2646,14 @@ if (segments[1] === "bots" && segments[2]) {
       throw new HttpError(503, "NODE_OFFLINE", "bot is deployed to an offline node: " + ownerNodeId);
     }
     const body = await readJson(req);
+    // M4：远端在线节点 → 下发出站任务，由节点执行 turn（本地不执行）
+    if (ownerNodeId && ctx.nodeRegistry.isOnline(ownerNodeId)) {
+      const taskId = "turn-" + botId + "-" + Date.now();
+      const input = typeof body.input === "string" ? body.input : "";
+      ctx.nodeRegistry.enqueueTask(ownerNodeId, { taskId, botId, type: "startTurn", payload: { input, clientTurnId: body.clientTurnId, attachments: body.attachments } });
+      sendJson(res, 202, { turnId: taskId, remote: true, nodeId: ownerNodeId });
+      return true;
+    }
     const input = typeof body.input === "string" ? body.input : "";
     const clientTurnId = typeof body.clientTurnId === "string" ? body.clientTurnId : "";
     const attachments = body.attachments;

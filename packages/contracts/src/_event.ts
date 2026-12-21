@@ -1,4 +1,5 @@
 import type { RunEvent } from "@hl/agent-core";
+import type { EventOrigin } from "./envelope.ts";
 import type { Usage } from "@hl/ai";
 
 /** 从 index.ts 拆出的event 契约（纯类型/运行时值按域分组）。 */
@@ -48,7 +49,7 @@ export type ServerEvent =
       ts: number;
       seq: number;
     }
-  | { type: "run"; turnId: string; event: RunEvent; seq: number }
+  | { type: "run"; turnId: string; event: RunEvent; seq: number; origin?: EventOrigin }
   | {
       type: "turn.end";
       turnId: string;
