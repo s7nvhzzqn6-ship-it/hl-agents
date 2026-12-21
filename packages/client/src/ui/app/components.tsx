@@ -336,7 +336,6 @@ export function CreateBotDialog({
   const [canManageNodes, setCanManageNodes] = useState(false);
   const [connections, setConnections] = useState<RemoteConnectionView[]>([]);
   const [connectionId, setConnectionId] = useState("");
-  const [remoteBotConnectionOverride, setRemoteBotConnectionOverride] = useState("");
   const [instances, setInstances] = useState<Array<{ instanceId: string; online: boolean; connectionId?: string; remoteHost?: string }>>([]);
   const [instanceId, setInstanceId] = useState("");
   const [tokenOpen, setTokenOpen] = useState(false);
@@ -414,8 +413,7 @@ export function CreateBotDialog({
       ? "远端 Bot：目录在所选实例所在的远程主机上，可点浏览选择；本机只安排任务，由远端 Bot 处理。"
       : workspaceEnvHint(dirMode, platform || undefined);
   const selectedInstance = instances.find((item) => item.instanceId === instanceId);
-  const remoteBotConnectionId = remoteBotConnectionOverride
-    || selectedInstance?.connectionId
+  const remoteBotConnectionId = selectedInstance?.connectionId
     || connections.find((conn) => conn.host === selectedInstance?.remoteHost)?.id
     || "";
 
@@ -732,23 +730,6 @@ export function CreateBotDialog({
                     ))
                   )}
                 </select>
-                <select
-                  value={remoteBotConnectionId}
-                  onChange={(event) => setRemoteBotConnectionOverride(event.target.value)}
-                  aria-label="目录所在服务器"
-                  className="mt-2 h-10 w-full rounded-xl border border-black/[0.06] bg-white px-3 text-[12px] text-zinc-800 focus:border-black/[0.16] focus:outline-none"
-                >
-                  {connections.length === 0 ? (
-                    <option value="">请先在全局设置添加远端主机</option>
-                  ) : (
-                    connections.map((conn) => (
-                      <option key={conn.id} value={conn.id}>
-                        {conn.name} · {conn.user}@{conn.host}:{conn.port}
-                      </option>
-                    ))
-                  )}
-                </select>
-                <p className="mt-1 text-[11px] leading-4 text-zinc-500">目录与远端 Bot 在同一台服务器；已按实例自动匹配，可手动改选。</p>
                 <div className="mt-2 rounded-xl bg-black/[0.03] px-3 py-2 text-left">
                   {issuedToken ? (
                     <div className="space-y-1">
