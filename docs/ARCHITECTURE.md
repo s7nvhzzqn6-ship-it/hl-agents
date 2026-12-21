@@ -11,7 +11,7 @@
 | `packages/ai` | Provider 契约、每供应商独立适配器、流式输出与用量 |
 | `packages/agent-core` | Agent 循环、工具与事件类型 |
 | `packages/harness` | 共享 Agent 运行时、配置解析、内置工具（`read/write/edit/bash`、`http_request`、`browser`、`web_search`、`workspace_search`、`image_generate` / `image_view`、`parallel`、`update_plan`）、远程工作区 SSH/SFTP 抽象、MCP / Skills / Connectors 客户端与电脑操作后端（`src/computer/`：本机 Windows PowerShell 脚本、远端 SSH Linux Python helper、21 个 `computer_*` 工具与门禁） |
-| `packages/protocol` | host 与 client 共享的 Bot、Memory、Schedule、Workflow、Computer 等类型与工具数据解析 |
+| `packages/contracts` | host 与 client 共享的 Bot、Memory、Schedule、Workflow、Computer 等类型与工具数据解析（原 `protocol`） |
 | `packages/wechat-ilink` | 微信 iLink Bot API 协议层：扫码登录、长轮询、发送、媒体加解密，零宿主依赖 |
 | `packages/host` | HTTP/SSE 服务、BotManager、记忆 / 知识库 / 自学习 / 主动思考、MCP、Skills、Connectors、定时任务、工作流、个人微信网关、用量与诊断存储；`src/manager/` 存放按领域拆出的 API 门面层 |
 | `packages/code-agents` | pi / CodeBuddy 执行手适配、`code_task` 等工具、执行手配置与会话日志存储 |

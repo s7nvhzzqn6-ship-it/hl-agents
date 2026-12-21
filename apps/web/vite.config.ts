@@ -19,7 +19,7 @@ export default defineConfig({
       },
       {
         find: "@hl/contracts",
-        replacement: fileURLToPath(new URL("../../packages/protocol/src", import.meta.url)),
+        replacement: fileURLToPath(new URL("../../packages/contracts/src", import.meta.url)),
       },
     ],
   },

@@ -25,4 +25,4 @@
 - [MEMORY_EVAL.md](MEMORY_EVAL.md) — C1–C8 记忆评测快照
 - [THIRD_PARTY.md](THIRD_PARTY.md) — 第三方组件与许可
 
-文档以当前代码为准；接口细节以 `packages/host/src/server.ts` 和共享协议 `packages/protocol` 为准。
+文档以当前代码为准；接口细节以 `packages/host/src/server.ts` 和共享契约 `packages/contracts` 为准。
