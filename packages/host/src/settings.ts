@@ -508,12 +508,9 @@ async function loadWorkspace(
   }
 }
 
-export async function atomicWriteJson(file: string, data: unknown): Promise<void> {
-  await mkdir(path.dirname(file), { recursive: true, mode: 0o700 });
-  const temp = file + "." + process.pid + "." + randomUUID() + ".tmp";
-  await writeFile(temp, JSON.stringify(data, null, 2), { mode: 0o600 });
-  await rename(temp, file);
-}
+// 已下沉到 @hl/harness，此处重导出保持 host 内部引用兼容。
+import { atomicWriteJson } from "@hl/harness";
+export { atomicWriteJson };
 
 export class SettingsStore {
   private readonly file: string;
