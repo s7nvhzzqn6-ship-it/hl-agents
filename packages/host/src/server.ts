@@ -2079,7 +2079,7 @@ if (url.pathname === "/api/bots") {
     if (principal?.kind === "user" && principal.userId && visible.size === 0) {
       try {
         const mainId = "main-" + principal.userId.replace(/[^a-z0-9]/gi, "").slice(0, 8).toLowerCase();
-        await ctx.manager.createBot({ id: mainId, name: "hl", ownerUserId: principal.userId });
+        await ctx.manager.createBot({ id: mainId, name: "hl", alias: "main", ownerUserId: principal.userId });
         bots = ctx.manager.botSummaries();
         visible = await visibleBotIds(ctx, principal, bots);
       } catch { /* 已存在或并发创建：忽略，下次列表自然可见 */ }
