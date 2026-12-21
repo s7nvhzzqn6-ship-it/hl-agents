@@ -64,4 +64,3 @@ export * from "./secrets.ts";
 export * from "./bots.ts";
 export { WechatGateway, splitReplyIntoMessages } from "./wechat-gateway.ts";
 export type { WechatManager, WechatSettings } from "./wechat-gateway.ts";
-export * from "@hl/contracts";

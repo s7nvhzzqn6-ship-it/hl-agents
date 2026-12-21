@@ -11,6 +11,16 @@
     }
   },
   "dependencies": {
-    "@hl/contracts": "workspace:*"
+    "@hl/contracts": "workspace:*",
+    "@hl/ai": "workspace:*",
+    "@hl/agent-core": "workspace:*",
+    "@hl/harness": "workspace:*",
+    "@hl/orchestration": "workspace:*",
+    "@hl/code-agents": "workspace:*",
+    "@hl/domain-bots": "workspace:*",
+    "@hl/domain-memory": "workspace:*",
+    "@hl/domain-intelligence": "workspace:*",
+    "@hl/domain-security": "workspace:*",
+    "@hl/domain-observability": "workspace:*"
   }
 }

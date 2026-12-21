@@ -3568,8 +3568,11 @@ const MANAGER_FACADES = [
 function installFacades(): void {
   const seen = new Set<string>();
   for (const facade of MANAGER_FACADES) {
-    for (const name of Object.getOwnPropertyNames(facade)) {
-      if (name === "constructor") continue;
+    const methodNames = Object.getOwnPropertyNames(facade).filter((n) => n !== "constructor");
+    if (!facade || methodNames.length === 0) {
+      throw new Error("BotManager facade is empty (circular import or missing export): " + (facade as object)?.constructor?.name);
+    }
+    for (const name of methodNames) {
       if (seen.has(name)) throw new Error("BotManager facade conflict: " + name);
       seen.add(name);
       Object.defineProperty(

@@ -11,4 +11,12 @@ export * from "./context-plan.ts";
 export * from "./workspace-changes.ts";
 export * from "./fact-proposals.ts";
 
+export * from "./consolidation-runner.ts";
+export * from "./consolidation.ts";
+export * from "./context-tools.ts";
+export * from "./fact-extractor.ts";
+export * from "./knowledge-api.ts";
+export * from "./knowledge-tools.ts";
+export * from "./memory-api.ts";
+export * from "./memory-tools.ts";
 export const memoryDomain: DomainModule = { id: "memory", execution: "control" };
