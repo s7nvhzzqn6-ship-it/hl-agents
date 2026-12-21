@@ -105,3 +105,88 @@ test("远端 HTTP worker：turn 输出写入会话记录", async () => {
     await rm(dir, { recursive: true, force: true });
   }
 });
+
+/** 设置页/聊天区改模型后，远端实例记录的模型同步更新，/invoke 按新模型调用 */
+test("远端 Bot 改模型：即时同步到实例并用于 /invoke", async () => {
+  const dir = await mkdtemp(path.join(os.tmpdir(), "hl-remote-model-"));
+  const prevUser = process.env.HL_ADMIN_USER;
+  const prevPass = process.env.HL_ADMIN_PASSWORD;
+  process.env.HL_ADMIN_USER = "root";
+  process.env.HL_ADMIN_PASSWORD = "rootpass";
+  let server: RunningWebServer | undefined;
+  let worker: http.Server | undefined;
+  const seenModels: string[] = [];
+  try {
+    worker = http.createServer(async (req, res) => {
+      const url = new URL(req.url ?? "/", "http://localhost");
+      if (url.pathname === "/health") {
+        res.writeHead(200, { "content-type": "application/json" });
+        res.end(JSON.stringify({ ok: true, instanceId: "node-http" }));
+        return;
+      }
+      if (url.pathname === "/invoke" && req.method === "POST") {
+        let raw = "";
+        for await (const chunk of req) raw += chunk;
+        const input = JSON.parse(raw || "{}") as { provider?: { model?: string } };
+        seenModels.push(input.provider?.model ?? "");
+        res.writeHead(200, { "content-type": "application/json" });
+        res.end(JSON.stringify({ ok: true, text: "ok", events: [{ type: "text", delta: "ok" }] }));
+        return;
+      }
+      res.writeHead(404); res.end();
+    });
+    await new Promise<void>((resolve) => worker!.listen(0, "127.0.0.1", resolve));
+    const addr = worker.address() as { port: number };
+    server = await start(dir, "http://127.0.0.1:" + addr.port);
+    const base = server.url.replace(/\/$/, "");
+    const login = await fetch(base + "/api/auth/login", {
+      method: "POST", headers: { "content-type": "application/json" },
+      body: JSON.stringify({ username: "root", password: "rootpass" }),
+    });
+    const cookie = login.headers.get("set-cookie")?.split(";")[0] ?? "";
+    const headers = { cookie, "content-type": "application/json" };
+
+    // 模型池加第二个模型
+    const settings = await (await fetch(base + "/api/settings", { headers: { cookie } })).json() as { models: Array<Record<string, unknown>> };
+    const patchSettings = await fetch(base + "/api/settings", {
+      method: "PATCH", headers,
+      body: JSON.stringify({ models: [...settings.models, { name: "fake-2", provider: "deepseek", model: "fake-2", baseUrl: "http://fake2" }] }),
+    });
+    assert.equal(patchSettings.status, 200);
+
+    // 建 bot 并部署到远端实例
+    const bot = await (await fetch(base + "/api/bots", {
+      method: "POST", headers, body: JSON.stringify({ name: "RemoteModelBot" }),
+    })).json() as { id: string };
+    const dep = await fetch(base + "/api/bots/" + bot.id + "/deploy", {
+      method: "POST", headers,
+      body: JSON.stringify({ connectionId: "conn-1", instanceId: "node-http", port: addr.port, modelName: "fake" }),
+    });
+    assert.equal(dep.status, 200);
+
+    // 改模型
+    const patched = await fetch(base + "/api/bots/" + bot.id + "/settings", {
+      method: "PATCH", headers, body: JSON.stringify({ model: "fake-2" }),
+    });
+    assert.equal(patched.status, 200);
+
+    // 发消息：worker 应收到新模型 fake-2
+    const turn = await fetch(base + "/api/bots/" + bot.id + "/turns", {
+      method: "POST", headers, body: JSON.stringify({ input: "hello", clientTurnId: "ct-model-1" }),
+    });
+    assert.equal(turn.status, 202);
+    assert.deepEqual(seenModels, ["fake-2"]);
+
+    // 实例记录里的模型也已写回
+    const nodes = await (await fetch(base + "/api/nodes", { headers: { cookie } })).json() as {
+      instances: Array<{ instanceId: string; modelName?: string }>;
+    };
+    assert.equal(nodes.instances.find((i) => i.instanceId === "node-http")?.modelName, "fake-2");
+  } finally {
+    if (prevUser === undefined) delete process.env.HL_ADMIN_USER; else process.env.HL_ADMIN_USER = prevUser;
+    if (prevPass === undefined) delete process.env.HL_ADMIN_PASSWORD; else process.env.HL_ADMIN_PASSWORD = prevPass;
+    if (worker) await new Promise<void>((resolve) => worker!.close(() => resolve()));
+    await server?.close();
+    await rm(dir, { recursive: true, force: true });
+  }
+});

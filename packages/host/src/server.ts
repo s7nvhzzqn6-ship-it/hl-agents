@@ -2552,40 +2552,44 @@ if (segments[1] === "bots" && segments[2]) {
     }
     if (method === "PATCH") {
       const body = await readJson(req);
-      sendJson(
-        res,
-        200,
-        await ctx.manager.updateBotSettings(botId, {
-          name: body.name,
-          avatar: body.avatar,
-          group: body.group,
-          workspace: body.workspace,
-          workspaceEnv: body.workspaceEnv,
-          workspaceConnectionId: body.workspaceConnectionId,
-          model: body.model,
-          soul: body.soul,
-          maxSteps: body.maxSteps,
-          maxToolCalls: body.maxToolCalls,
-          enabledTools: body.enabledTools,
-          enabledSkills: body.enabledSkills,
-          enabledSkillsWsl: body.enabledSkillsWsl,
-          enabledSkillsRemote: body.enabledSkillsRemote,
-          skillDirs: body.skillDirs,
-          skillDirsWsl: body.skillDirsWsl,
-          skillDirsRemote: body.skillDirsRemote,
-          enabledConnectors: body.enabledConnectors,
-          enabledMcpServers: body.enabledMcpServers,
-          enabledMcpTools: body.enabledMcpTools,
-          contextChars: body.contextChars,
-          reasoningEffort: body.reasoningEffort,
-          codeAgent: body.codeAgent,
-          codeAgentCapabilities: body.codeAgentCapabilities,
-          codeAgentCapabilitiesWsl: body.codeAgentCapabilitiesWsl,
-          codeAgentCapabilitiesRemote: body.codeAgentCapabilitiesRemote,
-          autoOpenRemoteDesktop: body.autoOpenRemoteDesktop,
-          ui: body.ui,
-        }),
-      );
+      const previousModel = (await ctx.manager.botSettingsView(botId)).model;
+      const view = await ctx.manager.updateBotSettings(botId, {
+        name: body.name,
+        avatar: body.avatar,
+        group: body.group,
+        workspace: body.workspace,
+        workspaceEnv: body.workspaceEnv,
+        workspaceConnectionId: body.workspaceConnectionId,
+        model: body.model,
+        soul: body.soul,
+        maxSteps: body.maxSteps,
+        maxToolCalls: body.maxToolCalls,
+        enabledTools: body.enabledTools,
+        enabledSkills: body.enabledSkills,
+        enabledSkillsWsl: body.enabledSkillsWsl,
+        enabledSkillsRemote: body.enabledSkillsRemote,
+        skillDirs: body.skillDirs,
+        skillDirsWsl: body.skillDirsWsl,
+        skillDirsRemote: body.skillDirsRemote,
+        enabledConnectors: body.enabledConnectors,
+        enabledMcpServers: body.enabledMcpServers,
+        enabledMcpTools: body.enabledMcpTools,
+        contextChars: body.contextChars,
+        reasoningEffort: body.reasoningEffort,
+        codeAgent: body.codeAgent,
+        codeAgentCapabilities: body.codeAgentCapabilities,
+        codeAgentCapabilitiesWsl: body.codeAgentCapabilitiesWsl,
+        codeAgentCapabilitiesRemote: body.codeAgentCapabilitiesRemote,
+        autoOpenRemoteDesktop: body.autoOpenRemoteDesktop,
+        ui: body.ui,
+      });
+      // 远端 Bot 实际用的是实例上记录的模型（/invoke 按它解析配置）；
+      // 设置页/聊天区改模型后同步写回实例，避免"选了却不生效"，也无需重新部署。
+      if (typeof body.model === "string" && body.model !== previousModel) {
+        const ownerNodeId = await ctx.manager.getBotDeployment(botId);
+        if (ownerNodeId) await ctx.nodeRegistry.setModelName(ownerNodeId, view.model);
+      }
+      sendJson(res, 200, view);
       return true;
     }
     throw new HttpError(405, "METHOD_NOT_ALLOWED", "method not allowed");

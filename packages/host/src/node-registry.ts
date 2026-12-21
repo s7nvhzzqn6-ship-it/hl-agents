@@ -110,6 +110,14 @@ export class NodeRegistry {
     await this.persist();
   }
 
+  /** 远端实例的模型随 Bot 设置/Bot 设置页改动即时同步，供 /invoke 按新模型解析配置 */
+  async setModelName(instanceId: string, modelName: string): Promise<void> {
+    const record = this.tokens.get(instanceId);
+    if (!record || record.revokedAt) return;
+    record.modelName = modelName;
+    await this.persist();
+  }
+
   /** 部署前快照旧记录；失败时 restore 恢复，避免误撤原可用实例 */
   snapshot(instanceId: string): NodeTokenRecord | undefined {
     const record = this.tokens.get(instanceId);
