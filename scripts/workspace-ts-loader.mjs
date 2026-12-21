@@ -14,6 +14,7 @@ const paths = {
   "@hl/domain-intelligence": "domain-intelligence/src/index.ts",
   "@hl/domain-automation": "domain-automation/src/index.ts",
   "@hl/domain-security": "domain-security/src/index.ts",
+  "@hl/domain-auth": "domain-auth/src/index.ts",
   "@hl/domain-observability": "domain-observability/src/index.ts",
   "@hl/capabilities": "capabilities/src/index.ts",
   "@hl/orchestration": "orchestration/src/index.ts",
