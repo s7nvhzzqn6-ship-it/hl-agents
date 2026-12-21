@@ -62,8 +62,9 @@ export function Sidebar({
     rail,
   } = sidebar;
 
-  const mainBotEntry = bots.find((entry) => entry.id === "main") ?? null;
-  const otherBots = bots.filter((entry) => entry.id !== "main");
+  const isPrimary = (entry: (typeof bots)[number]): boolean => entry.primary === true || entry.id === "main";
+  const mainBotEntry = bots.find(isPrimary) ?? null;
+  const otherBots = bots.filter((entry) => !isPrimary(entry));
   const mainPhase = mainBotEntry ? displayPhaseOf(mainBotEntry) : "idle";
   const mainPresence = mainBotEntry ? botPresence(mainBotEntry, connection) : "offline";
   const search = botSearch.trim().toLowerCase();

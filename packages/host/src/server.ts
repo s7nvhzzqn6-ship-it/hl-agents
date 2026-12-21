@@ -2079,12 +2079,16 @@ if (url.pathname === "/api/bots") {
     if (principal?.kind === "user" && principal.userId && visible.size === 0) {
       try {
         const mainId = "main-" + principal.userId.replace(/[^a-z0-9]/gi, "").slice(0, 8).toLowerCase();
-        await ctx.manager.createBot({ id: mainId, name: "主 Bot", ownerUserId: principal.userId });
+        await ctx.manager.createBot({ id: mainId, name: "hl", ownerUserId: principal.userId });
         bots = ctx.manager.botSummaries();
         visible = await visibleBotIds(ctx, principal, bots);
       } catch { /* 已存在或并发创建：忽略，下次列表自然可见 */ }
     }
-    sendJson(res, 200, bots.filter((bot) => visible.has(bot.id)));
+    const result = bots.filter((bot) => visible.has(bot.id)).map((bot) => ({
+      ...bot,
+      primary: bot.id === "main" || (principal?.kind === "user" && !!principal.userId && bot.id === "main-" + principal.userId.replace(/[^a-z0-9]/gi, "").slice(0, 8).toLowerCase()),
+    }));
+    sendJson(res, 200, result);
     return true;
   }
   if (method === "POST") {

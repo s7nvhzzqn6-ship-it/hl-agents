@@ -67,6 +67,7 @@ test("多用户隔离：每个用户只看自己的 bot，且不能访问别人�
     const memberBots = await listBots(memberCookie);
     assert.equal(memberBots.length, 1);
     assert.ok(memberBots[0].id.startsWith("main-"));
+    assert.equal((memberBots[0] as { primary?: boolean }).primary, true);
     // member 访问 owner 的 bot 专属路由 → 403
     const denied = await fetch(base + "/api/bots/" + ownerBotId + "/settings", { headers: { cookie: memberCookie } });
     assert.equal(denied.status, 403);

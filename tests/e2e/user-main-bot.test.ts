@@ -58,6 +58,7 @@ test("新用户首次登录自动获得专属主 bot，且只看到自己的", a
     const aliceBots = await list(aliceCookie);
     assert.equal(aliceBots.length, 1);
     assert.ok(aliceBots[0].id.startsWith("main-"));
+    assert.equal((aliceBots[0] as { primary?: boolean }).primary, true);
     assert.ok(!ownerIds.has(aliceBots[0].id));
     // 再次列表不重复创建
     const again = await list(aliceCookie);

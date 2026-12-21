@@ -80,6 +80,8 @@ export interface BotSummary {
   purpose?: string;
   /** 侧栏展示分组；空表示未分组 */
   group?: string;
+  /** 是否为用户主 bot（侧栏独立置顶显示；缺省按 id==="main" 兼容） */
+  primary?: boolean;
   status: BotStatus;
   runtime: BotRuntime;
   /** 当前活动态；done/blocked 不在这里，由客户端结合 lastTurn 展示 */
