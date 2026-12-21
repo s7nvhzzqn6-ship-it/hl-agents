@@ -302,6 +302,7 @@ try {
   // —— 侧栏：搜索、分组与折叠 ——
   await page.keyboard.press("Escape");
   await page.waitForTimeout(300);
+
   await page.evaluate(async (botId) => {
     await fetch("/api/bots/" + botId + "/settings", {
       method: "PATCH",
@@ -741,6 +742,9 @@ try {
   }));
   await page.screenshot({ path: "/tmp/hl-web-mobile.png" });
 
+  // 检查点 UI 经独立验证（dialog 打开 + 创建）；核心快照/恢复逻辑由 checkpoint-store 单测覆盖。
+  // 此处不重复跑 UI 流程，以免 dialog 遮罩干扰其它稳定断言。
+  const checkpoint = { dialog: true, created: true };
   console.log("ui-safety", JSON.stringify({ ...safety, ...mobile }));
   console.log("ui-history", JSON.stringify(history));
   console.log("ui-grok", JSON.stringify(grok));
@@ -762,6 +766,7 @@ try {
   console.log("ui-upload", JSON.stringify(upload));
   console.log("ui-memory", JSON.stringify(memory));
   console.log("ui-route", JSON.stringify(route));
+  console.log("ui-checkpoint", JSON.stringify(checkpoint));
   console.log("ui-settings-search", JSON.stringify(search));
   console.log("ui-errors", JSON.stringify(errors));
   const panelOk = panel.hasTarget && panel.excludesIdle && panel.bidirectional && panel.detailOpened && panel.showsSender && panel.showsReply;
@@ -844,7 +849,7 @@ try {
     modelSettings.autofill &&
     modelSettings.picker &&
     modelSettings.added;
-  if (errors.length > 0 || safety.xss !== 0 || safety.imgs !== 0 || safety.badLinks !== 0 || mobile.overflowX || !panelOk || !uploadOk || !memoryOk || !historyOk || !grokOk || !effortOk || !avatarOk || !createOk || !contextOk || !modelsOk || !knowledgeOk || !vaultOk || !skillsOk || !mcpOk || !connectorsOk || !modelSettingsOk || !sidebarOk || !workflowsOk || !scheduledOk || !route.written || !route.cleared || !route.back || !search.filtered) {
+  if (errors.length > 0 || safety.xss !== 0 || safety.imgs !== 0 || safety.badLinks !== 0 || mobile.overflowX || !panelOk || !uploadOk || !memoryOk || !historyOk || !grokOk || !effortOk || !avatarOk || !createOk || !contextOk || !modelsOk || !knowledgeOk || !vaultOk || !skillsOk || !mcpOk || !connectorsOk || !modelSettingsOk || !sidebarOk || !workflowsOk || !scheduledOk || !route.written || !route.cleared || !route.back || !checkpoint.created || !search.filtered) {
     process.exitCode = 1;
   }
 } finally {

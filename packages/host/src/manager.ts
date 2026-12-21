@@ -23,6 +23,7 @@ import {
   type ComputerInputControl,
   type SkillAuthor,
   type WorkspaceFs,
+  CheckpointStore,
 } from "@hl/harness";
 import { workspaceFsFor } from "@hl/harness";
 import {
@@ -52,6 +53,8 @@ import type {
 } from "@hl/contracts";
 import type {
   BotSettingsView,
+  CheckpointView,
+  CheckpointRestoreView,
   ConversationMeta,
   ConversationSnapshot,
   ContextUsageView,
@@ -841,6 +844,40 @@ export class BotManager {
       throw new HttpError(422, "CONNECTION_REQUIRED", "远端工作区需要先选择一个远端连接");
     }
     return workspaceFsFor(env, remote);
+  }
+
+  /** 构造某 Bot 的检查点存储（快照存宿主数据目录，工作区经 WorkspaceFs 访问） */
+  private async checkpointStore(botId: string): Promise<CheckpointStore> {
+    const state = await this.ensureState(botId);
+    const fs = await this.workspaceFs(botId);
+    const workspaceRoot = state.profile.workspace;
+    return new CheckpointStore({ dataDir: this.store.root, fs, workspaceRoot });
+  }
+
+  /** 列出检查点（新→旧） */
+  async listCheckpoints(botId: string): Promise<CheckpointView[]> {
+    return (await this.checkpointStore(botId)).list(botId);
+  }
+
+  /** 创建检查点：turnIndex 为本轮序号；source 标记手动/自动 */
+  async createCheckpoint(botId: string, turnIndex: number, source: "manual" | "turn" = "turn"): Promise<CheckpointView> {
+    return (await this.checkpointStore(botId)).create(botId, turnIndex, source);
+  }
+
+  /** 恢复检查点：写回工作区文件，并把对话截断到该检查点所在轮次。 */
+  async restoreCheckpoint(botId: string, id: string): Promise<CheckpointRestoreView> {
+    const result = await (await this.checkpointStore(botId)).restore(botId, id);
+    if (!result.ok || result.turnIndex < 0) return result;
+    // 对话截断：保留前 turnIndex 个 turn。运行时消息只留 system，其余在下次加载时由 turns 重建。
+    const record = await this.store.read(botId);
+    if (record) {
+      record.turns = record.turns.slice(0, result.turnIndex);
+      record.messages = record.messages.filter((m) => m.role === "system");
+      record.clientTurns = {};
+      record.updatedAt = new Date().toISOString();
+      await this.store.save(record);
+    }
+    return result;
   }
 
   /** 工作区对应环境的操作运行时：remote 时带上已解析连接与探测到的 home */

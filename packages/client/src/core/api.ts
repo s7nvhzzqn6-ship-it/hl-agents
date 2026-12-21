@@ -5,6 +5,9 @@ import type {
   BotOptionView,
   BotSettingsView,
   BotSummary,
+  CheckpointListView,
+  CheckpointView,
+  CheckpointRestoreView,
   WechatQrStart,
   WechatStatusView,
   CodeAgentConfigView,
@@ -658,6 +661,21 @@ export const api = {
     }),
   botSettings: (botId: string): Promise<BotSettingsView> =>
     request<BotSettingsView>(botPath(botId) + "/settings"),
+  /** 检查点：会话级工作区快照与恢复 */
+  listCheckpoints: (botId: string): Promise<CheckpointListView> =>
+    request<CheckpointListView>(botPath(botId) + "/checkpoints"),
+  createCheckpoint: (
+    botId: string,
+    input: { turnIndex: number; source?: "manual" | "turn" },
+  ): Promise<CheckpointView> =>
+    request<CheckpointView>(botPath(botId) + "/checkpoints", {
+      method: "POST",
+      body: JSON.stringify(input),
+    }),
+  restoreCheckpoint: (botId: string, id: string): Promise<CheckpointRestoreView> =>
+    request<CheckpointRestoreView>(botPath(botId) + "/checkpoints/" + encodeURIComponent(id) + "/restore", {
+      method: "POST",
+    }),
   updateBotSettings: (
     botId: string,
     input: {

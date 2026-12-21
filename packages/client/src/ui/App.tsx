@@ -46,6 +46,9 @@ import { useModelContext } from "./app/use-model-context.ts";
 import { useSidebar } from "./app/use-sidebar.ts";
 import { WindowControls } from "./app/window-controls.tsx";
 import { useRoute, navigate, type RouteView } from "./app/router.tsx";
+const CheckpointDialog = lazy(() =>
+  import("./checkpoint-dialog.tsx").then((module) => ({ default: module.CheckpointDialog })),
+);
 
 // 页面挂载后常驻：切换只切显隐，避免每次点开都重新挂载、重新拉数据。
 const KnowledgePage = memo(lazy(() =>
@@ -316,6 +319,7 @@ export function App() {
   }, []);
   // 历史对话与全局搜索
   const [historyOpen, setHistoryOpen] = useState(false);
+  const [checkpointOpen, setCheckpointOpen] = useState(false);
   const [historyFocusId, setHistoryFocusId] = useState<string | null>(null);
   const [searchOpen, setSearchOpen] = useState(false);
   const [helpOpen, setHelpOpen] = useState(false);
@@ -1632,6 +1636,16 @@ export function App() {
                   <button
                     type="button"
                     role="menuitem"
+                    data-testid="open-checkpoints"
+                    onClick={() => { setMoreOpen(false); setCheckpointOpen(true); }}
+                    className="flex w-full items-center gap-2 px-3 py-2 text-left text-[12px] text-zinc-700 transition hover:bg-black/[0.05]"
+                  >
+                    <ClockIcon size={14} className="text-zinc-400" />
+                    检查点
+                  </button>
+                  <button
+                    type="button"
+                    role="menuitem"
                     onClick={() => void openPage("memory")}
                     {...warmPage("memory")}
                     className="flex w-full items-center gap-2 px-3 py-2 text-left text-[12px] text-zinc-700 transition hover:bg-black/[0.05]"
@@ -2062,6 +2076,18 @@ export function App() {
           setHistoryFocusId(null);
         }}
       />
+      <Suspense fallback={null}>
+        {checkpointOpen ? (
+          <CheckpointDialog
+            botId={botId}
+            onClose={() => setCheckpointOpen(false)}
+            onRestored={() => {
+              setCheckpointOpen(false);
+              void refreshSnapshot();
+            }}
+          />
+        ) : null}
+      </Suspense>
       <SearchDialog
         open={searchOpen}
         activeBotId={botId}

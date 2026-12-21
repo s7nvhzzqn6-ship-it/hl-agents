@@ -11,6 +11,7 @@ export * from "./_bot.ts";
 export * from "./_capability.ts";
 export * from "./_common.ts";
 export * from "./_computer.ts";
+export * from "./_checkpoint.ts";
 export * from "./_connector.ts";
 export * from "./_conversation.ts";
 export * from "./_event.ts";
