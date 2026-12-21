@@ -14,6 +14,9 @@ importers:
       '@hl/ai':
         specifier: workspace:*
         version: link:packages/ai
+      '@hl/capabilities':
+        specifier: workspace:*
+        version: link:packages/capabilities
       '@hl/code-agents':
         specifier: workspace:*
         version: link:packages/code-agents
@@ -127,6 +130,18 @@ importers:
 
   packages/ai: {}
 
+  packages/capabilities:
+    dependencies:
+      '@hl/agent-core':
+        specifier: workspace:*
+        version: link:../agent-core
+      '@hl/contracts':
+        specifier: workspace:*
+        version: link:../contracts
+      '@hl/harness':
+        specifier: workspace:*
+        version: link:../harness
+
   packages/client:
     dependencies:
       '@hl/contracts':
@@ -234,6 +249,9 @@ importers:
       '@hl/ai':
         specifier: workspace:*
         version: link:../ai
+      '@hl/capabilities':
+        specifier: workspace:*
+        version: link:../capabilities
       '@hl/contracts':
         specifier: workspace:*
         version: link:../contracts
