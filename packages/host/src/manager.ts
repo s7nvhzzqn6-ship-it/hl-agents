@@ -3009,6 +3009,22 @@ export class BotManager {
     return def?.deployment?.ownerNodeId;
   }
 
+  /** M4：更新 bot 的部署归属（SSH 下发成功后写入） */
+  async updateBotDeployment(botId: string, deployment: { ownerNodeId: string; connectionId?: string }): Promise<void> {
+    const def = await this.registry.get(botId);
+    await this.registry.upsert({
+      id: botId,
+      name: def?.name ?? botId,
+      deployment: { ...(def?.deployment ?? {}), ownerNodeId: deployment.ownerNodeId, connectionId: deployment.connectionId ?? def?.deployment?.connectionId },
+    });
+  }
+
+  /** M4：返回 bot 完整部署声明 */
+  async getBotDeploymentView(botId: string): Promise<{ ownerNodeId?: string; connectionId?: string }> {
+    const def = await this.registry.get(botId);
+    return def?.deployment ?? {};
+  }
+
   async subscribe(
     botId: string,
     after: number | undefined,
@@ -3599,6 +3615,8 @@ export interface BotManager
   /** M2：bot 归属用户（缺省归 owner） */
   getBotOwner(botId: string): Promise<string | undefined>;
   getBotDeployment(botId: string): Promise<string | undefined>;
+  updateBotDeployment(botId: string, deployment: { ownerNodeId: string; connectionId?: string }): Promise<void>;
+  getBotDeploymentView(botId: string): Promise<{ ownerNodeId?: string; connectionId?: string }>;
   hasRunningTurn(): boolean;
   reloadMcp(action: "created" | "updated" | "removed" | "toggled" | "restarted" | "refreshed", name?: string): Promise<void>;
 }
