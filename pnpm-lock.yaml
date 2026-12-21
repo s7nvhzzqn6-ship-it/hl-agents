@@ -460,6 +460,9 @@ importers:
       '@hl/domain-security':
         specifier: workspace:*
         version: link:../domain-security
+      '@hl/fabric':
+        specifier: workspace:*
+        version: link:../fabric
       '@hl/harness':
         specifier: workspace:*
         version: link:../harness
