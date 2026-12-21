@@ -1,0 +1,948 @@
+import { randomUUID } from "node:crypto";
+import type { ContentBlockDetail, ImageInput, Message } from "@hl/ai";
+import type { AgentRuntime, RunEvent } from "@hl/agent-core";
+import type {
+  ConversationMeta,
+  HostEvent,
+  ServerEvent,
+  StartTurnResult,
+  TurnChangeView,
+  TurnView,
+} from "@hl/contracts";
+import { errorLabelOf, finalizePlan } from "@hl/contracts";
+import { redactKeyword, redactSecrets } from "@hl/harness";
+import { messagesChars } from "./compact.ts";
+import type { RetrievalCache } from "@hl/domain-memory";
+import type { ConversationState } from "@hl/domain-bots";
+import type { LearningStore, TurnTrace } from "@hl/domain-intelligence";
+import type { ConversationStore } from "./store.ts";
+import { costOf, type UsagePricing, type UsageStore } from "@hl/domain-observability";
+import type { DiagnosticsStore } from "@hl/domain-observability";
+import { classifyErrorCode } from "@hl/domain-observability";
+import type { WorkspaceChangeEntry } from "@hl/domain-memory";
+import {
+  applyEvent as applyEventCtx,
+  type ConversationCtx,
+} from "./conversation-state.ts";
+
+/** 整条输入为 /compact 或 /压缩 时，作为命令 Turn 执行，不调用模型。 */
+export function isCompactCommand(input: string): boolean {
+  return /^\/(compact|压缩)$/.test(input.trim());
+}
+
+/** 整条输入为 OpenUI 演示命令时，直接流式吐出工具 JSON 数组，用于展示数据列表渲染效果。 */
+export function isOpenUIDemoCommand(input: string): boolean {
+  return /^\/(openui|openui-demo|ui-demo|界面演示)$/i.test(input.trim());
+}
+
+const OPENUI_DEMO_BUGS = JSON.stringify([
+  {
+    id: "BUG-1421",
+    title: "登录页偶发 500",
+    status: "待修复",
+    priority: "高",
+    assignee: "张三",
+    createdAt: "2026-12-11",
+  },
+  {
+    id: "BUG-1418",
+    title: "导出报表缺少最后一页",
+    status: "处理中",
+    priority: "中",
+    assignee: "李娜",
+    createdAt: "2026-12-10",
+  },
+  {
+    id: "BUG-1409",
+    title: "移动端筛选器无法折叠",
+    status: "已修复",
+    priority: "低",
+    assignee: "王强",
+    createdAt: "2026-12-08",
+  },
+]);
+
+const OPENUI_DEMO_TEXT = [
+  "已把工具返回的 bug 单渲染成 OpenUI 数据列表。",
+  "每一行都来自工具结果里的 JSON 对象，不是 Markdown 表格，也不是截图。",
+].join("\n");
+
+/** Turn 执行需要的 BotManager 能力；不含准入和 startTurn 入口。 */
+interface Ctx {
+  states: Map<string, ConversationState>;
+  store: ConversationStore;
+  learning: LearningStore;
+  usage: UsageStore;
+  diagnostics: DiagnosticsStore;
+  retrievalCache: RetrievalCache;
+  runtimePromptMeta: WeakMap<
+    AgentRuntime,
+    { system: string; tools: string; systemChars: number }
+  >;
+  runtimeToolChars: WeakMap<AgentRuntime, number>;
+  epoch: string;
+  logger?: (event: Record<string, unknown>) => void;
+  ensureState(botId: string): Promise<ConversationState>;
+  startTurn(
+    botId: string,
+    input: string,
+    clientTurnId: string,
+    options?: { background?: boolean; resumeQueuedTurnId?: string },
+  ): Promise<StartTurnResult>;
+  saveNow(state: ConversationState): Promise<void>;
+  broadcast(state: ConversationState, make: (seq: number) => ServerEvent): void;
+  metaOf(state: ConversationState): ConversationMeta;
+  pricingOfModel(name: string): UsagePricing | undefined;
+  activeTurnOf(state: ConversationState): TurnView | null;
+  activeTurnsOf(state: ConversationState): TurnView[];
+  releaseTurnSlot(turnId: string): void;
+  flushPendingRuntime(state: ConversationState): void;
+  maybeCompact(
+    state: ConversationState,
+    force?: boolean,
+    mustKeep?: readonly string[],
+  ): Promise<{ before: number; after: number; summaryChars: number } | null>;
+  compactCommandEvents(
+    state: ConversationState,
+    input: string,
+  ): AsyncGenerator<RunEvent>;
+  openuiDemoEvents(
+    state: ConversationState,
+    input: string,
+  ): AsyncGenerator<RunEvent>;
+  scheduleConsolidation(state: ConversationState): void;
+  enqueueConsolidation(state: ConversationState, turn: TurnView): Promise<void>;
+  completeDelegationBackfill(turn: TurnView): Promise<void>;
+  /** 失败时列出工作区当前改动路径，供用户核对残留产物 */
+  residualFilesOf(botId: string): Promise<string[]>;
+  /** 本轮开始前的工作区快照；非 Git 工作区返回 null */
+  workspaceChangeBaseline(botId: string): Promise<WorkspaceChangeEntry[] | null>;
+  /** 与基线对比，生成本轮改动摘要 */
+  workspaceChangesSince(
+    botId: string,
+    baseline: WorkspaceChangeEntry[] | null,
+  ): Promise<TurnChangeView | undefined>;
+  contextUsageOf(state: ConversationState): {
+    used: number;
+    limit: number;
+    ratio: number;
+    breakdown: { system: number; tools: number; messages: number };
+  };
+  afterTurnMemory(state: ConversationState, turn: TurnView): Promise<void>;
+  enqueueReflect(state: ConversationState, trace: TurnTrace): Promise<void>;
+  broadcastHost(event: HostEvent): void;
+}
+
+/**
+ * 把错误变成对话正文里的一句人话。所有错误码都换成中文标签，裸英文码不再直接显示；
+ * 上游原文（尤其 provider 的整段 JSON、网关路径）不进正文，只由 failureContextNote
+ * 写进历史、由事件日志保留，排查信息不丢。
+ */
+export function userFacingError(
+  code: string,
+  message: string,
+  options: { blockedCategory?: string } = {},
+): string {
+  const label = errorLabelOf(code) || "执行失败";
+  if (code === "PROVIDER_ERROR") {
+    return `${label}：模型服务暂时无法响应，请重试；若反复出现，请检查模型配置或稍后再试。`;
+  }
+  // 内容审核不重复上游原文（可能带命中词），只给出安全的类别提示
+  if (code === "CONTENT_BLOCKED") {
+    const category = options.blockedCategory?.trim();
+    return category ? `${label}（命中类别：${category}）` : label;
+  }
+  // 具体原因由上游给出时附上
+  const detail = message.trim();
+  return !detail ? label : `${label}：${detail}`;
+}
+
+/** 本轮改动摘要：文件清单 + 行数，最多列 20 个，避免把上下文塞满 */
+export function turnChangesLine(changes: TurnChangeView | undefined): string {
+  if (!changes) {
+    return "本轮的工作区改动可能仍然存在；继续前先用 git status / ls 核对，不要假设这些文件是其他人创建的。";
+  }
+  if (changes.files.length === 0) {
+    return "已核对工作区：本轮没有留下文件改动。";
+  }
+  const shown = changes.files.slice(0, 20).map((file) => {
+    const mark = file.status === "added" ? "+" : file.status === "deleted" ? "-" : "~";
+    const delta = file.added || file.removed ? ` (+${file.added}/-${file.removed})` : "";
+    return `  ${mark} ${file.path}${delta}`;
+  });
+  const hidden = changes.files.length - shown.length;
+  const more = hidden > 0 || changes.truncated ? `\n  …另有 ${Math.max(hidden, 0)} 个文件` : "";
+  return (
+    `本轮工作区改动（${changes.files.length} 个文件，+${changes.added}/-${changes.removed}）：\n` +
+    shown.join("\n") +
+    more
+  );
+}
+
+/** 按轮落盘指标：增量 token 与上下文构成分开记录，便于定位缓存命中变化。 */
+async function writeTurnMetric(
+  ctx: Ctx,
+  state: ConversationState,
+  turn: TurnView,
+  extra: {
+    model?: string;
+    httpStatus?: number;
+    steps?: number;
+    meta?: { system: string; tools: string };
+    messages?: readonly Message[];
+  } = {},
+): Promise<void> {
+  const usage = turn.usage;
+  const meta = extra.meta ?? ctx.runtimePromptMeta.get(state.runtime);
+  const runtimeMessages = extra.messages ?? state.runtime.getMessages();
+  const context = ctx.contextUsageOf(state);
+  const inputTokens = usage?.inputTokens ?? 0;
+  const cacheReadTokens = usage?.cacheReadTokens ?? 0;
+  await ctx.diagnostics.recordTurn({
+    at: turn.endedAt ?? Date.now(),
+    botId: turn.botId,
+    turnId: turn.id,
+    model: extra.model ?? state.profile.model,
+    status: turn.status,
+    durationMs: Math.max(0, (turn.endedAt ?? Date.now()) - turn.startedAt),
+    inputTokens,
+    outputTokens: usage?.outputTokens ?? 0,
+    cacheReadTokens,
+    promptCacheMissTokens: usage?.promptCacheMissTokens ?? 0,
+    cacheHitRatio: inputTokens > 0 ? cacheReadTokens / inputTokens : 0,
+    context: {
+      system: context.breakdown.system,
+      tools: context.breakdown.tools,
+      messages: context.breakdown.messages,
+      used: context.used,
+      limit: context.limit,
+    },
+    messages: runtimeMessages.length,
+    historyChars: messagesChars(runtimeMessages.slice(1)),
+    toolCalls: turn.tools.length,
+    ...(turn.tools.length > 0
+      ? { toolSequence: turn.tools.map((tool) => tool.name).slice(0, 80) }
+      : {}),
+    ...(turn.steps !== undefined ? { steps: turn.steps } : {}),
+    ...(turn.errorCode ? { errorCode: turn.errorCode } : {}),
+    ...(extra.httpStatus !== undefined ? { httpStatus: extra.httpStatus } : {}),
+    ...(turn.changes
+      ? {
+          changes: {
+            files: turn.changes.files.length,
+            added: turn.changes.added,
+            removed: turn.changes.removed,
+          },
+        }
+      : {}),
+    ...(meta ? { systemFingerprint: meta.system, toolsFingerprint: meta.tools } : {}),
+  });
+}
+
+/** 失败轮次的工具摘要：只保留次数和最后一步，避免把 33 条记录全量塞回上下文 */
+function residualChangesLine(files: string[]): string {
+  if (files.length === 0) return "已自动核对工作区：本轮未留下文件改动。";
+  const shown = files.slice(0, 40).map((file) => `  ${file}`);
+  const more = files.length > shown.length ? `\n  …另有 ${files.length - shown.length} 个文件` : "";
+  return (
+    `已自动核对工作区，本轮留下的文件改动（${files.length}）：\n${shown.join("\n")}${more}\n` +
+    "这些文件是本轮残留，不要当成别人创建的；继续前请确认是否保留或回滚。"
+  );
+}
+
+function failureContextNote(
+  turn: TurnView,
+  code: string,
+  message: string,
+  aborted: boolean,
+  changes?: TurnChangeView,
+  residualFiles: string[] = [],
+): string {
+  const counts = new Map<string, number>();
+  for (const tool of turn.tools) {
+    counts.set(tool.name, (counts.get(tool.name) ?? 0) + 1);
+  }
+  const toolLine = [...counts.entries()]
+    .sort((a, b) => b[1] - a[1])
+    .map(([name, count]) => `${name}×${count}`)
+    .join("、");
+  const last = turn.tools[turn.tools.length - 1];
+  const lines = [
+    `[上一轮未完成] ${aborted ? "已中止" : "失败"}：${code}（${message}）`,
+    toolLine ? `已执行工具：${toolLine}` : "",
+    last ? `最后一步：${last.name} ${(last.summary ?? "").slice(0, 200)}` : "",
+    changes ? turnChangesLine(changes) : residualChangesLine(residualFiles),
+  ];
+  return lines.filter(Boolean).join("\n");
+}
+
+/** 内容审核命中的类别（规则名/原因），不包含命中的关键词本身 */
+export function blockedCategoryLabel(detail?: ContentBlockDetail, keyword?: string): string | undefined {
+  if (!detail) return undefined;
+  const guardrail = detail.guardrail?.trim();
+  if (guardrail) return guardrail.slice(0, 80);
+  const reason = detail.reason?.trim();
+  if (reason && (!keyword || !reason.includes(keyword))) return reason.slice(0, 80);
+  if (detail.mode?.trim()) return `规则触发(${detail.mode.trim()})`;
+  return undefined;
+}
+
+/** 被内容拦截轮次已执行的操作清单，换措辞继续时不必重复核对 */
+export function completedOpsLine(turn: TurnView): string {
+  const counts = new Map<string, number>();
+  for (const tool of turn.tools) counts.set(tool.name, (counts.get(tool.name) ?? 0) + 1);
+  const summary = [...counts.entries()]
+    .sort((a, b) => b[1] - a[1])
+    .map(([name, count]) => `${name}×${count}`)
+    .join("、");
+  const last = turn.tools[turn.tools.length - 1];
+  const lines = [
+    summary ? `被拦轮次已完成的操作：${summary}` : "被拦轮次已完成的操作：无（拦截发生在工具执行前）",
+    last ? `最后一步：${last.name} ${(last.summary ?? "").slice(0, 200)}` : "",
+  ];
+  return lines.filter(Boolean).join("\n");
+}
+
+function applyEvent(
+  ctx: Ctx,
+  state: ConversationState,
+  turn: TurnView,
+  event: RunEvent,
+): void {
+  applyEventCtx(ctx as unknown as ConversationCtx, state, turn, event);
+}
+
+async function appendTurnEnd(
+  ctx: Ctx,
+  state: ConversationState,
+  turn: TurnView,
+): Promise<void> {
+  await ctx.store
+    .appendLog(state.record.botId, { type: "turn.end", at: Date.now(), turn })
+    .catch((error) => {
+      ctx.logger?.({
+        event: "web.log.error",
+        botId: state.record.botId,
+        error: error instanceof Error ? error.message : String(error),
+      });
+    });
+}
+
+/** 轨迹落盘后入队复盘；召回命中随轨迹一起保存，供后续效果回收。 */
+function recordLearning(ctx: Ctx, state: ConversationState, turn: TurnView): void {
+  const lessons = state.recallByTurn.get(turn.id) ?? [];
+  const rules = state.rulesByTurn.get(turn.id) ?? [];
+  const preferences = state.preferencesByTurn.get(turn.id) ?? [];
+  state.recallByTurn.delete(turn.id);
+  state.rulesByTurn.delete(turn.id);
+  state.preferencesByTurn.delete(turn.id);
+  state.learningPhases.set(turn.id, "writing");
+  void (async () => {
+    try {
+      const trace = await ctx.learning.recordTurn(state.record.botId, turn, {
+        lessons,
+        rules,
+        preferences,
+      });
+      if (!trace) {
+        state.learningPhases.delete(turn.id);
+        return;
+      }
+      await ctx.enqueueReflect(state, trace);
+      state.learningPhases.set(turn.id, "queued");
+    } catch (error) {
+      // 状态机不能卡死：落盘或入队失败时移除该轮，允许后续主动思考继续。
+      state.learningPhases.delete(turn.id);
+      ctx.logger?.({
+        event: "web.learning.trace_error",
+        botId: state.record.botId,
+        turnId: turn.id,
+        error: error instanceof Error ? error.message : String(error),
+      });
+    }
+  })();
+}
+
+async function resumeLeftoverSteer(
+  ctx: Ctx,
+  state: ConversationState,
+  turn: TurnView,
+): Promise<void> {
+  for (const [clientTurnId, turnId] of state.steerTurns) {
+    if (turnId === turn.id) state.steerTurns.delete(clientTurnId);
+  }
+  if (state.pendingSteer.length === 0) return;
+  const leftovers = state.pendingSteer.splice(0);
+  const ids = new Set(leftovers.map((message) => message.id));
+  if (turn.userMessages) {
+    turn.userMessages = turn.userMessages.filter((message) => !ids.has(message.id));
+    if (turn.userMessages.length === 0) delete turn.userMessages;
+  }
+  state.record.updatedAt = new Date().toISOString();
+  await ctx.saveNow(state);
+  ctx.broadcast(state, (seq) => ({
+    type: "conversation",
+    conversation: ctx.metaOf(state),
+    activeTurn: null,
+    activeTurns: ctx.activeTurnsOf(state),
+    lastSeq: state.seq,
+    epoch: ctx.epoch,
+    seq,
+  }));
+  const text = leftovers
+    .map((message) => message.content.trim())
+    .filter(Boolean)
+    .join("\n\n");
+  if (!text) return;
+  setTimeout(() => {
+    void ctx
+      .startTurn(state.record.botId, text, "steer-" + randomUUID(), {
+        background: true,
+      })
+      .catch((error) => {
+        ctx.logger?.({
+          event: "web.steer.resume.error",
+          botId: state.record.botId,
+          error: error instanceof Error ? error.message : String(error),
+        });
+      });
+  }, 0);
+}
+
+/** 当前执行轮结束后，按顺序把排队任务交给 runtime；同一 Bot 始终只有一个 run 在跑。 */
+async function launchNextQueued(ctx: Ctx, state: ConversationState): Promise<void> {
+  // 队首启动失败时移除它并继续尝试下一个，避免整个队列卡死
+  for (;;) {
+    if (state.queuedLaunching) return;
+    if (
+      state.record.turns.some(
+        (turn) => turn.status === "running" && !turn.forwardedTo && !turn.queued,
+      )
+    ) {
+      return;
+    }
+    const next = state.queuedTurns[0];
+    if (!next) return;
+    state.queuedLaunching = true;
+    let failed = false;
+    try {
+      await ctx.startTurn(state.record.botId, next.text, next.clientTurnId, {
+        resumeQueuedTurnId: next.turn.id,
+      });
+    } catch (error) {
+      failed = true;
+      const index = state.queuedTurns.findIndex((entry) => entry.turn.id === next.turn.id);
+      if (index >= 0) {
+        state.queuedTurns.splice(index, 1);
+        const turn = next.turn;
+        turn.status = "failed";
+        turn.endedAt = Date.now();
+        turn.errorCode = "START_FAILED";
+        delete turn.queued;
+        if (turn.assistant) turn.assistant.deliveryStatus = "failed";
+        state.record.clientTurns[turn.clientTurnId] = {
+          turnId: turn.id,
+          status: "failed",
+          retryable: true,
+        };
+        state.record.status = state.queuedTurns.length > 0 ? "running" : "idle";
+        state.record.updatedAt = new Date().toISOString();
+        await ctx.saveNow(state);
+        ctx.broadcast(state, (seq) => ({
+          type: "turn.end",
+          turnId: turn.id,
+          status: "failed",
+          errorCode: "START_FAILED",
+          seq,
+        }));
+      }
+      ctx.logger?.({
+        event: "web.queued.start.error",
+        botId: state.record.botId,
+        error: error instanceof Error ? error.message : String(error),
+      });
+      // 队首已被消费（启动阶段抛错导致状态不一致），交给 onTurnEnd 或下一轮事件兜底
+      if (index < 0) return;
+    } finally {
+      state.queuedLaunching = false;
+    }
+    if (!failed) return;
+  }
+}
+
+async function failTurn(
+  ctx: Ctx,
+  state: ConversationState,
+  turn: TurnView,
+  baseMessages: Message[],
+  code: string,
+  message: string,
+  retryable: boolean,
+  aborted: boolean,
+  blockedKeyword?: string,
+  blockedDetail?: ContentBlockDetail,
+  baseline: WorkspaceChangeEntry[] | null = null,
+  httpStatus?: number,
+): Promise<void> {
+  // 统一归类：供应商 401/403、429 等状态即使没有自带 code，也落成稳定错误码再计数。
+  if (code === "PROVIDER_ERROR" && httpStatus !== undefined) {
+    code = classifyErrorCode(httpStatus);
+  }
+  // Provider 错误原文可能包含密钥特征或审核命中词，脱敏后再写入会话，
+  // 避免下一轮把同一段内容发回去，形成 400 自循环。
+  const safeMessage = redactSecrets(message);
+  turn.status = aborted ? "aborted" : "failed";
+  turn.endedAt = Date.now();
+  turn.errorCode = code;
+  turn.retryable = retryable;
+  // 失败也要给出本轮具体改了哪些文件，而不是只留一句泛泛的提醒。
+  const changes = await ctx
+    .workspaceChangesSince(turn.botId, baseline)
+    .catch(() => undefined);
+  if (changes) turn.changes = changes;
+  if (turn.assistant) turn.assistant.deliveryStatus = "failed";
+  // 失败/中止不再把整轮抹掉：保留用户原话和一条失败摘要，让下一轮知道
+  // 上一轮尝试过什么、工作区里可能留下了哪些产物。否则 Bot 会重复探索，
+  // 甚至把上一轮自己写的文件当成别人创建的。
+  const partial = turn.assistant?.content?.trim() ?? "";
+  // 失败/中止后主动核对工作区残留改动，用户不必自己 ls / git status。
+  // 这是只读 git 查询，失败就当没有改动，绝不让核对逻辑影响失败处理主流程。
+  const residualFiles = await ctx.residualFilesOf(turn.botId).catch(() => []);
+  // 内容审核拦截时，命中的关键词必须从历史里抹掉：失败轮会保留原话，
+  // 下一轮整包重发会再次触发同一个 400，用户不改写就永久卡死。
+  const scrub =
+    code === "CONTENT_BLOCKED" && blockedKeyword
+      ? (text: string) => redactKeyword(text, blockedKeyword)
+      : (text: string) => text;
+  const note = scrub(failureContextNote(turn, code, safeMessage, aborted, changes, residualFiles));
+  const rawUserText = turn.user.content.trim()
+    ? turn.user.content
+    : turn.user.attachments?.length
+      ? "（本轮输入为附件：" + turn.user.attachments.map((item) => item.name).join("、") + "）"
+      : "（空输入）";
+  // 拿不到命中词时无法精确替换，只能把原话整体换成安全说明，同样避免自循环
+  const userText =
+    code === "CONTENT_BLOCKED"
+      ? blockedKeyword
+        ? scrub(rawUserText)
+        : "（本轮输入未通过上游内容审核，原文已从历史中移除；如需继续，请换一种表述重新输入。）"
+      : rawUserText;
+  const keptBase =
+    code === "CONTENT_BLOCKED" && blockedKeyword
+      ? baseMessages.map((item) => ({ ...item, content: scrub(item.content) }))
+      : baseMessages;
+  const keptMessages: Message[] = [
+    ...keptBase,
+    { role: "user", content: userText },
+    { role: "assistant", content: partial ? `${scrub(partial)}\n\n${note}` : note },
+  ];
+  // 没有收尾总结时也给界面一个可读说明，避免只显示“（无回复）”和错误码。
+  // 上游原始错误不进对话正文，只留在日志和上面的历史摘要里供排查。
+  if (!partial && turn.assistant) {
+    const shown = userFacingError(
+      code,
+      safeMessage,
+      code === "CONTENT_BLOCKED"
+        ? { blockedCategory: blockedCategoryLabel(blockedDetail, blockedKeyword) }
+        : {},
+    );
+    const base =
+      code === "CONTENT_BLOCKED"
+        ? `本轮未完成：${shown}\n\n${completedOpsLine(turn)}\n\n${
+            blockedKeyword
+              ? "命中的词已从会话历史中清除，下一轮不会再发送，直接换其他措辞继续即可。"
+              : "已移除本轮原话；若后续仍被拦截，请新开一个会话。"
+          }`
+        : `本轮未完成：${shown}`;
+    // 内容拦截场景下残留文件本来就不该出现，避免把敏感路径显示给用户
+    turn.assistant.content =
+      code === "CONTENT_BLOCKED"
+        ? base
+        : `${base}\n\n${changes ? turnChangesLine(changes) : residualChangesLine(residualFiles)}`;
+  }
+  state.record.messages = keptMessages;
+  state.runtime.restoreMessages(keptMessages);
+  state.record.status = state.queuedTurns.length > 0 ? "running" : aborted ? "interrupted" : "failed";
+  state.record.updatedAt = new Date().toISOString();
+  state.record.clientTurns[turn.clientTurnId] = {
+    turnId: turn.id,
+    status: turn.status,
+    retryable,
+  };
+  state.activeTurnId = null;
+  ctx.releaseTurnSlot(turn.id);
+  // keptMessages 已经写回当前实例；挂起的重建要基于这份消息，而不是失败前的半截上下文。
+  ctx.flushPendingRuntime(state);
+  await ctx.saveNow(state);
+  if (code === "CONTENT_BLOCKED" && blockedKeyword) {
+    await ctx.store.redactLogKeyword(turn.botId, blockedKeyword).catch(() => undefined);
+  }
+  await appendTurnEnd(ctx, state, turn);
+  await writeTurnMetric(ctx, state, turn, {
+    ...(httpStatus !== undefined ? { httpStatus } : {}),
+  }).catch(() => undefined);
+  if (!aborted) {
+    void ctx.diagnostics.recordError({
+      at: turn.endedAt ?? Date.now(),
+      botId: turn.botId,
+      turnId: turn.id,
+      code,
+      ...(httpStatus !== undefined ? { httpStatus } : {}),
+      retryable,
+      message: safeMessage.slice(0, 500),
+    });
+  }
+  recordLearning(ctx, state, turn);
+  if (aborted) {
+    void ctx.learning
+      .feedback(state.record.botId, { turnId: turn.id, type: "aborted", code })
+      .catch(() => undefined);
+  }
+  await ctx.completeDelegationBackfill(turn);
+  ctx.broadcastHost({
+    type: "bot.changed",
+    id: turn.botId,
+    action: "turn.ended",
+  });
+  ctx.broadcast(state, (seq) => ({
+    type: "turn.end",
+    turnId: turn.id,
+    status: turn.status,
+    errorCode: code,
+    seq,
+  }));
+  if (!aborted) {
+    // 拦截详情只写宿主日志，便于排查到底哪个词/规则触发；不进会话，也不回传模型
+    ctx.logger?.({
+      event: "web.turn.error",
+      botId: state.record.botId,
+      turnId: turn.id,
+      code,
+      message,
+      ...(blockedKeyword ? { blockedKeyword } : {}),
+      ...(blockedDetail?.guardrail ? { blockedGuardrail: blockedDetail.guardrail } : {}),
+      ...(blockedDetail?.mode ? { blockedGuardrailMode: blockedDetail.mode } : {}),
+      ...(blockedDetail?.reason ? { blockedReason: blockedDetail.reason } : {}),
+    });
+  }
+}
+
+export const turnRunner = {
+  /** 把异步事件写入目标 Bot 会话；忙时走 steer 队列，空闲时只记入上下文。 */
+  async deliverAsyncNote(
+    this: Ctx,
+    botId: string,
+    content: string,
+    triggerPrompt: string,
+    logContext: Record<string, unknown> = {},
+  ): Promise<void> {
+    const state =
+      this.states.get(botId) ?? (await this.ensureState(botId).catch(() => null));
+    if (!state) return;
+    const eventContent = "[ASYNC_EVENT]\n" + content;
+    if (state.activeTurnId) {
+      // 目标正在和用户对话：写入 runtime 与落库，但不新开 Turn、不阻塞沟通。
+      state.runtime.appendContextMessage({ role: "user", content: eventContent });
+      state.record.messages.push({ role: "user", content: eventContent });
+      state.record.updatedAt = new Date().toISOString();
+      await this.saveNow(state);
+      this.broadcast(state, (seq) => ({
+        type: "conversation",
+        conversation: this.metaOf(state),
+        activeTurn: this.activeTurnOf(state),
+        activeTurns: this.activeTurnsOf(state),
+        lastSeq: seq,
+        seq,
+        epoch: this.epoch,
+      }));
+      return;
+    }
+    state.runtime.appendContextMessage({ role: "user", content: eventContent });
+    state.record.messages.push({ role: "user", content: eventContent });
+    state.record.updatedAt = new Date().toISOString();
+    await this.saveNow(state);
+    this.broadcast(state, (seq) => ({
+      type: "conversation",
+      conversation: this.metaOf(state),
+      activeTurn: null,
+      activeTurns: this.activeTurnsOf(state),
+      lastSeq: seq,
+      seq,
+      epoch: this.epoch,
+    }));
+    // 不自动开启新的主 Bot Turn：结果只作为事件进入会话，等下一次用户对话时转告，
+    // 避免打扰用户当前沟通。triggerPrompt/logContext 保留给未来可配置的主动转告策略。
+    void triggerPrompt;
+    void logContext;
+  },
+
+  /** /compact 命令 Turn：不调用模型，把压缩结果作为 Bot 回复发回对话。 */
+  async *compactCommandEvents(
+    this: Ctx,
+    state: ConversationState,
+    input: string,
+  ): AsyncGenerator<RunEvent> {
+    const text = input.trim();
+    const userMessage: Message = { role: "user", content: text };
+    state.runtime.appendContextMessage(userMessage);
+    state.record.messages.push(userMessage);
+    try {
+      const result = await this.maybeCompact(state, true);
+      const saved = result && result.before > 0
+        ? Math.round((1 - result.after / result.before) * 100)
+        : 0;
+      const content = result
+        ? `上下文已压缩：${(result.before / 1000).toFixed(0)}k → ${(result.after / 1000).toFixed(0)}k 字符，释放 ${saved}%。`
+        : "当前上下文太短，无需压缩。";
+      yield { type: "text", delta: content };
+      yield { type: "done", stopReason: "end" };
+    } catch (error) {
+      // 不回显上游原文（可能含内容网关命中的措辞或密钥），只给安全的类别文案。
+      const code =
+        error && typeof error === "object" && "code" in error
+          ? String((error as { code?: unknown }).code ?? "")
+          : "";
+      const message = redactSecrets(
+        error instanceof Error ? error.message : String(error),
+      );
+      yield {
+        type: "text",
+        delta: `压缩失败：${userFacingError(code, message)}`,
+      };
+      yield { type: "done", stopReason: "error" };
+    }
+  },
+
+  /** OpenUI 演示 Turn：吐出工具返回的 JSON 数组，验证到前端数据列表组件的完整链路。 */
+  async *openuiDemoEvents(
+    this: Ctx,
+    state: ConversationState,
+    input: string,
+  ): AsyncGenerator<RunEvent> {
+    const text = input.trim();
+    state.runtime.appendContextMessage({ role: "user", content: text });
+    state.record.messages.push({ role: "user", content: text });
+    const call = { id: "openui-demo-" + randomUUID(), name: "bug_list", arguments: "{}" };
+    yield { type: "tool_call", call };
+    yield { type: "tool_result", call, result: { ok: true, content: OPENUI_DEMO_BUGS } };
+    let offset = 0;
+    while (offset < OPENUI_DEMO_TEXT.length) {
+      const size = 32;
+      yield { type: "text", delta: OPENUI_DEMO_TEXT.slice(offset, offset + size) };
+      offset += size;
+      await new Promise((resolve) => setTimeout(resolve, 12));
+    }
+    yield { type: "done", stopReason: "end" };
+  },
+
+  async runTurn(
+    this: Ctx,
+    state: ConversationState,
+    turn: TurnView,
+    input: string,
+    baseMessages: Message[],
+    controller: AbortController,
+    images: ImageInput[] = [],
+  ): Promise<void> {
+    // 基线与本轮并行采集：git status 不应拖慢模型首包，也不该让并发的定时任务误判 BOT_BUSY。
+    // 真实模型的首轮往返远慢于本地 git 查询，通常能在任何写文件工具之前拿到基线。
+    const workspaceBaselinePromise = this.workspaceChangeBaseline(turn.botId).catch(() => null);
+    let terminal = false;
+    try {
+      const events = isCompactCommand(input)
+        ? this.compactCommandEvents(state, input)
+        : isOpenUIDemoCommand(input)
+          ? this.openuiDemoEvents(state, input)
+          : state.runtime.run(input, controller.signal, images);
+      for await (const event of events) {
+        if (event.type === "tool_result" && event.result.content) {
+          await this.store
+            .writeToolOutput(turn.botId, event.call.id, event.result.content)
+            .catch(() => undefined);
+        }
+        applyEvent(this, state, turn, event);
+        if (event.type === "done") {
+          terminal = true;
+          const usage = event.usage;
+          if (turn.assistant) turn.assistant.deliveryStatus = "delivered";
+          if (usage) {
+            state.record.usage.inputTokens += usage.inputTokens;
+            state.record.usage.outputTokens += usage.outputTokens;
+            if (usage.cacheReadTokens !== undefined) {
+              state.record.usage.cacheReadTokens =
+                (state.record.usage.cacheReadTokens ?? 0) + usage.cacheReadTokens;
+            }
+            if (usage.promptCacheMissTokens !== undefined) {
+              state.record.usage.promptCacheMissTokens =
+                (state.record.usage.promptCacheMissTokens ?? 0) + usage.promptCacheMissTokens;
+            }
+            await this.usage
+              .record({
+                at: Date.now(),
+                botId: turn.botId,
+                model: state.profile.model,
+                source: "turn",
+                inputTokens: usage.inputTokens,
+                outputTokens: usage.outputTokens,
+                cacheReadTokens: usage.cacheReadTokens ?? 0,
+                ...(usage.promptCacheMissTokens !== undefined
+                  ? { promptCacheMissTokens: usage.promptCacheMissTokens }
+                  : {}),
+              })
+              .catch(() => undefined);
+          }
+          const meta = this.runtimePromptMeta.get(state.runtime);
+          const runtimeMessages = state.runtime.getMessages();
+          this.logger?.({
+            event: "web.request.context",
+            botId: state.record.botId,
+            turnId: turn.id,
+            systemChars: meta?.systemChars ?? 0,
+            dynamicChars: state.runtime.contextOverheadChars(),
+            toolsChars: this.runtimeToolChars.get(state.runtime) ?? 0,
+            historyChars: messagesChars(runtimeMessages.slice(1)),
+            messages: runtimeMessages.length,
+            systemFingerprint: meta?.system ?? "",
+            toolsFingerprint: meta?.tools ?? "",
+            cacheReadTokens: usage?.cacheReadTokens ?? 0,
+            promptCacheMissTokens: usage?.promptCacheMissTokens ?? 0,
+            cacheHitRatio:
+              usage && usage.cacheReadTokens !== undefined && usage.inputTokens > 0
+                ? usage.cacheReadTokens / usage.inputTokens
+                : 0,
+          });
+          const finishedPlan = finalizePlan(turn.plan);
+          if (finishedPlan) turn.plan = finishedPlan;
+          state.record.messages = state.runtime.snapshotMessages();
+          this.retrievalCache.invalidate();
+          // 在线只落待整合队列；提升事实与情景写入交给空闲 Worker
+          await this.enqueueConsolidation(state, turn);
+          turn.status = "done";
+          turn.endedAt = Date.now();
+          turn.usage = usage;
+          turn.cost = usage
+            ? costOf({
+                inputTokens: usage.inputTokens,
+                outputTokens: usage.outputTokens,
+                cacheReadTokens: usage.cacheReadTokens,
+                promptCacheMissTokens: usage.promptCacheMissTokens,
+                at: turn.endedAt,
+                pricing: this.pricingOfModel(state.profile.model),
+              })
+            : undefined;
+          state.record.status = state.queuedTurns.length > 0 ? "running" : "idle";
+          state.record.updatedAt = new Date().toISOString();
+          state.record.clientTurns[turn.clientTurnId] = { turnId: turn.id, status: "done" };
+          state.activeTurnId = null;
+          this.releaseTurnSlot(turn.id);
+          // 先按跑完的实例换上挂起的 runtime，再落盘；观察者在这次让出之后就能看到新实例。
+          this.flushPendingRuntime(state);
+          // 完成态和 runtime 重建都已同步生效，之后再做 git 差分：
+          // 既不会让快照看到中间态，也不会在被调度器判定为「仍在运行」。
+          const workspaceBaseline = await workspaceBaselinePromise;
+          const changes = await this.workspaceChangesSince(turn.botId, workspaceBaseline).catch(
+            () => undefined,
+          );
+          if (changes) turn.changes = changes;
+          await this.saveNow(state);
+          this.scheduleConsolidation(state);
+          await appendTurnEnd(this, state, turn);
+          await writeTurnMetric(this, state, turn, {
+            meta,
+            messages: runtimeMessages,
+          }).catch(() => undefined);
+          recordLearning(this, state, turn);
+          await this.completeDelegationBackfill(turn);
+          // Bot 可能在本 Turn 中更新了记忆文件
+          await this.afterTurnMemory(state, turn);
+          this.broadcastHost({
+            type: "bot.changed",
+            id: turn.botId,
+            action: "turn.ended",
+          });
+          this.broadcast(state, (seq) => ({
+            type: "turn.end",
+            turnId: turn.id,
+            status: "done",
+            plan: turn.plan,
+            usage,
+            cost: turn.cost,
+            seq,
+          }));
+          return;
+        }
+        if (event.type === "error") {
+          terminal = true;
+          await failTurn(
+            this,
+            state,
+            turn,
+            baseMessages,
+            event.code ?? "PROVIDER_ERROR",
+            event.message,
+            event.retryable ?? false,
+            controller.signal.aborted,
+            event.blockedKeyword,
+            event.blockedDetail,
+            await workspaceBaselinePromise,
+            event.httpStatus,
+          );
+          return;
+        }
+      }
+      if (!terminal) {
+        await failTurn(
+          this,
+          state,
+          turn,
+          baseMessages,
+          "INTERNAL",
+          "turn ended without a terminal event",
+          false,
+          controller.signal.aborted,
+          undefined,
+          undefined,
+          await workspaceBaselinePromise,
+        );
+      }
+    } catch (error) {
+      await failTurn(
+        this,
+        state,
+        turn,
+        baseMessages,
+        controller.signal.aborted ? "ABORTED" : "INTERNAL",
+        error instanceof Error ? error.message : String(error),
+        false,
+        controller.signal.aborted,
+        undefined,
+        undefined,
+        await workspaceBaselinePromise,
+      );
+    } finally {
+      if (state.activeTurnId === turn.id) state.activeTurnId = null;
+      this.releaseTurnSlot(turn.id);
+      state.activeController = null;
+      state.activeRun = null;
+      // 成功/失败路径已经刷过一次；这里兜住中途抛错、挂起重建还没应用的情况。
+      // 插话续跑必须看到换过的 runtime，否则新 Turn 仍绑在旧配置上。
+      this.flushPendingRuntime(state);
+      await resumeLeftoverSteer(this, state, turn);
+      await launchNextQueued(this, state);
+    }
+  },
+
+  async appendTurnEnd(
+    this: Ctx,
+    state: ConversationState,
+    turn: TurnView,
+  ): Promise<void> {
+    await appendTurnEnd(this, state, turn);
+  },
+};
+
+export type TurnRunner = {
+  [K in keyof typeof turnRunner]: (
+    ...args: Parameters<(typeof turnRunner)[K]>
+  ) => ReturnType<(typeof turnRunner)[K]>;
+};
