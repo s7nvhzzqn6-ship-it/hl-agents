@@ -1,6 +1,8 @@
 import { createRoot } from "react-dom/client";
 import { App, DesktopOverlay } from "@hl/client/ui";
 import "@xterm/xterm/css/xterm.css";
+// 设计令牌（primitive → semantic）先于组件样式加载；主题只覆盖 semantic 层。
+import "../../../packages/client/src/ui/design/tokens.css";
 import "./styles.css";
 
 const root = document.getElementById("root");

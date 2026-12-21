@@ -1,5 +1,6 @@
 import type { BotSummary } from "@hl/contracts";
 import { BotAvatar } from "../bot-avatar.tsx";
+import { BrandMark } from "../brand.tsx";
 import {
   ChevronDownIcon,
   PanelLeftCloseIcon,
@@ -116,9 +117,7 @@ export function Sidebar({
         <div className="titlebar desktop-drag flex shrink-0 items-center gap-2 px-3">
           {!rail ? (
             <div className="flex min-w-0 flex-1 items-center gap-2">
-              <span className="flex h-5 w-5 shrink-0 items-center justify-center rounded-md border border-black/[0.08] bg-black/[0.04] text-[10px] font-semibold text-zinc-700">
-                hl
-              </span>
+              <BrandMark size={20} />
               <span className="sidebar-label min-w-0 truncate">HL Agents</span>
             </div>
           ) : null}

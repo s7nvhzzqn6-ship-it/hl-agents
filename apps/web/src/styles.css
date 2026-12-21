@@ -9,28 +9,8 @@
 
 @source "../../../packages/client/src";
 
-:root {
-  color-scheme: light;
-  /* 单色灰阶：页面、表面、文字与分隔线全部走中性色；品牌橙只做选中/焦点/链接。 */
-  --canvas: #ffffff;
-  --bg: var(--canvas);
-  --sidebar: #f5f5f5;
-  --surface-1: #ffffff;
-  --surface-2: #f4f4f5;
-  --surface-3: #e5e5e5;
-  --elevated: #ffffff;
-  --hairline: #e5e5e5;
-  --hairline-strong: #d4d4d4;
-  --text-1: #0a0a0a; /* 19.8:1 on canvas */
-  --text-2: #525252; /* 7.8:1 */
-  --text-3: #666666; /* 5.7:1 on white, 4.6:1 最浅灰底 */
-  --accent: #c2410c; /* 白字 5.2:1 */
-  --accent-hover: #9a3412; /* 白字 7.3:1 */
-  --accent-text: #ffffff;
-  --focus: #c2410c;
-  --fill-strong: #0a0a0a;
-  --link: #9a3412;
-}
+/* 语义 token 定义在 packages/client/src/ui/design/tokens.css（由 main.tsx 先行加载）。
+   本文件只保留组件样式与「暗色下覆盖具体 Tailwind 类」的兼容层。 */
 
 html,
 body,
@@ -407,7 +387,7 @@ details summary::-webkit-details-marker {
 }
 
 .markdown a:hover {
-  color: #1d4ed8;
+  color: var(--link);
 }
 
 .markdown table {
@@ -741,28 +721,8 @@ html {
   50% { opacity: 0; }
 }
 
-/* 深色：背景压暗，前景提亮，浮层比窗口更亮一层。强调色保持同一填充，白字对比不掉到 4.5 以下。 */
-:root[data-theme="dark"] {
-  color-scheme: dark;
-  --canvas: #0a0a0a;
-  --bg: var(--canvas);
-  --sidebar: #141414;
-  --surface-1: #171717;
-  --surface-2: #262626;
-  --surface-3: #333333;
-  --elevated: #1f1f1f;
-  --hairline: #262626;
-  --hairline-strong: #3f3f3f;
-  --text-1: #ededed; /* 16.9:1 on canvas */
-  --text-2: #a3a3a3; /* 7.9:1 */
-  --text-3: #8f8f8f; /* 6.1:1 */
-  --accent: #c2410c;
-  --accent-hover: #9a3412;
-  --accent-text: #ffffff;
-  --focus: #fb923c;
-  --fill-strong: #ededed;
-  --link: #fdba74;
-}
+/* 深色语义 token 已移至 design/tokens.css 的 :root[data-theme="dark"]。
+   下面保留的是「暗色下覆盖具体 Tailwind 类」的兼容层，逐步迁移到语义 token。 */
 
 :root[data-theme="dark"] .bg-white { background-color: var(--surface-1); }
 :root[data-theme="dark"] .bg-white\/95 { background-color: rgba(23, 23, 26, 0.95); }
@@ -1457,8 +1417,8 @@ button:active:not(:disabled),
   --hl-muted: #6b6660;
   --hl-line: #e9e5df;
   --hl-line-strong: #d3cdc5;
-  --hl-accent: #1d4ed8;
-  --hl-accent-soft: #eff4ff;
+  --hl-accent: var(--accent);
+  --hl-accent-soft: color-mix(in srgb, var(--accent) 8%, transparent);
   --hl-ok: #15803d;
   --hl-warn: #b45309;
   --hl-bad: #b91c1c;
@@ -1576,8 +1536,8 @@ button:active:not(:disabled),
   --hl-muted: #a8a49e;
   --hl-line: #2e3239;
   --hl-line-strong: #414750;
-  --hl-accent: #8ab0ff;
-  --hl-accent-soft: rgba(138, 176, 255, 0.1);
+  --hl-accent: var(--accent);
+  --hl-accent-soft: color-mix(in srgb, var(--accent) 14%, transparent);
   --hl-ok: #4ade80;
   --hl-warn: #fbbf24;
   --hl-bad: #f87171;

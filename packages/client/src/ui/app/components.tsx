@@ -19,6 +19,7 @@ import { api, ApiError } from "../../core/index.ts";
 import { ResizablePanel } from "../dialog-resize.tsx";
 import { AvatarPicker } from "../avatar-picker.tsx";
 import { BotAvatar, type GrokPhase } from "../bot-avatar.tsx";
+import { BrandMark } from "../brand.tsx";
 import {
   ArrowUpIcon,
   CheckIcon,
@@ -1124,7 +1125,7 @@ function ExecutionStep({ tool, index }: { tool: ToolView; index: number }) {
           className={
             "w-4 shrink-0 text-center font-mono " +
             (running
-              ? "exec-running-dot text-[#c2410c]"
+              ? "exec-running-dot text-[var(--accent)]"
               : tool.state === "error"
                 ? "text-rose-600"
                 : "text-emerald-600")
@@ -1504,7 +1505,7 @@ function TurnBlockView({
                 (failed
                   ? "bg-rose-500/10 text-rose-600"
                   : streaming
-                    ? "bg-[#ff6b35]/10 text-[#c2410c]"
+                    ? "bg-[var(--accent)]/10 text-[var(--accent)]"
                     : "bg-black/[0.05] text-zinc-600")
               }
             >
@@ -2504,8 +2505,8 @@ export function BootScreen() {
   return (
     <div className="app-shell flex h-[100dvh] items-center justify-center text-zinc-600">
       <div className="flex flex-col items-center gap-4">
-        <div className="flex h-12 w-12 animate-pulse items-center justify-center rounded-2xl bg-black/[0.04] text-xs font-semibold text-zinc-700">
-          hl
+        <div className="animate-pulse">
+          <BrandMark size={48} />
         </div>
         <p className="text-[12px] text-zinc-500">正在连接 hl host…</p>
       </div>
