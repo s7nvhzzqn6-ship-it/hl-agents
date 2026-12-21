@@ -187,6 +187,8 @@ export async function startWebServer(options: WebServerOptions): Promise<Running
   if (!userStore.hasOwner() && envUser && envPass) {
     try { await userStore.createUser(envUser, envPass, "owner"); } catch { /* 已存在则忽略 */ }
   }
+  // 已有真实 owner 时，启动引导码永久失效（配对码仍可用于已登录用户加设备）
+  if (userStore.hasOwner()) tokenAuth.disableBootstrapCode();
   const auth = new AccountAuthService({ token: tokenAuth, users: userStore, sessions: sessionStore });
   await auth.init();
   // 云端映射地址加入 Host 白名单（配好后运行时可再更新）
@@ -586,14 +588,75 @@ async function handleRequest(
     return;
   }
 
-  if (pathname === "/api/auth/users" && req.method === "GET") {
+  if (pathname === "/api/auth/users") {
     const principal = accountAuth.principal(req.headers.cookie);
     if (!accountAuth.authorize(principal, "user:manage")) {
       sendError(res, new HttpError(principal ? 403 : 401, principal ? "FORBIDDEN" : "UNAUTHENTICATED", "forbidden"));
       return;
     }
-    sendJson(res, 200, { users: accountAuth.users.list() });
-    return;
+    if (req.method === "GET") {
+      sendJson(res, 200, { users: accountAuth.users.list() });
+      return;
+    }
+    if (req.method === "POST") {
+      const body = await readJson(req);
+      const name = String(body.name ?? "").trim();
+      const password = String(body.password ?? "");
+      const role = String(body.role ?? "viewer") as import("@hl/contracts").UserRole;
+      if (!name || !password || !["owner", "admin", "member", "viewer"].includes(role)) {
+        sendError(res, new HttpError(400, "INVALID_ARGS", "name/password/role required"));
+        return;
+      }
+      try {
+        const user = await accountAuth.users.createUser(name, password, role);
+        sendJson(res, 201, { user });
+      } catch (e) {
+        sendError(res, new HttpError(409, "USER_EXISTS", e instanceof Error ? e.message : "user exists"));
+      }
+      return;
+    }
+    // PATCH/DELETE 针对具体用户：/api/auth/users/:id
+  }
+
+  const userMatch = pathname.match(/^\/api\/auth\/users\/([a-z0-9-]+)$/i);
+  if (userMatch) {
+    const principal = accountAuth.principal(req.headers.cookie);
+    if (!accountAuth.authorize(principal, "user:manage")) {
+      sendError(res, new HttpError(principal ? 403 : 401, principal ? "FORBIDDEN" : "UNAUTHENTICATED", "forbidden"));
+      return;
+    }
+    const userId = userMatch[1];
+    if (req.method === "PATCH") {
+      const body = await readJson(req);
+      if (typeof body.role === "string") {
+        // 禁止降级最后一个 owner
+        const target = accountAuth.users.list().find((u) => u.id === userId);
+        const owners = accountAuth.users.list().filter((u) => u.role === "owner");
+        if (target?.role === "owner" && body.role !== "owner" && owners.length <= 1) {
+          sendError(res, new HttpError(409, "LAST_OWNER", "cannot demote the last owner"));
+          return;
+        }
+        if (!await accountAuth.users.setRole(userId, body.role as import("@hl/contracts").UserRole)) {
+          sendError(res, new HttpError(400, "INVALID_ARGS", "invalid role"));
+          return;
+        }
+      }
+      if (typeof body.password === "string") {
+        await accountAuth.users.resetPassword(userId, body.password);
+        await accountAuth.sessions.revokeAllForUser(userId);
+      }
+      sendJson(res, 200, { ok: true });
+      return;
+    }
+    if (req.method === "DELETE") {
+      if (!await accountAuth.users.deleteUser(userId)) {
+        sendError(res, new HttpError(409, "CANNOT_DELETE", "user not found or is owner"));
+        return;
+      }
+      await accountAuth.sessions.revokeAllForUser(userId);
+      sendJson(res, 200, { ok: true });
+      return;
+    }
   }
 
   if (pathname === "/api/auth/logout") {

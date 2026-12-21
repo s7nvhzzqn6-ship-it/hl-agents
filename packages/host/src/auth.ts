@@ -117,6 +117,11 @@ export class Auth implements AuthService {
     return `${base}/auth?token=${this.code}`;
   }
 
+  /** 首次 owner 确权后永久禁用启动引导码（配对码不受影响，仍可用于加设备） */
+  disableBootstrapCode(): void {
+    this.codeUsed = true;
+  }
+
   verifyBootstrap(code: string | null): boolean {
     if (!code) return false;
     // 扫码配对码：独立、可并存、一次性
