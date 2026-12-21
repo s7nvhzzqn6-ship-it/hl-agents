@@ -9,12 +9,15 @@ test("canAccessBot: anonymous 全放行，未认证拒绝", () => {
   assert.equal(canAccessBot("u1", { kind: "node" }), true);
 });
 
-test("canAccessBot: user 按 ownerUserId 与角色", () => {
+test("canAccessBot: user 严格按 ownerUserId 隔离", () => {
   assert.equal(canAccessBot("u1", { kind: "user", userId: "u1", role: "member" }), true);
   assert.equal(canAccessBot("u2", { kind: "user", userId: "u1", role: "member" }), false);
+  // 旧 bot 无 ownerUserId：归 owner 角色（历史数据）
   assert.equal(canAccessBot(undefined, { kind: "user", userId: "u1", role: "owner" }), true);
   assert.equal(canAccessBot(undefined, { kind: "user", userId: "u1", role: "viewer" }), false);
-  assert.equal(canAccessBot("u2", { kind: "user", userId: "admin1", role: "admin" }), true);
+  // owner/admin 也不能看到其他用户名下的 bot
+  assert.equal(canAccessBot("u2", { kind: "user", userId: "admin1", role: "admin" }), false);
+  assert.equal(canAccessBot("u2", { kind: "user", userId: "owner1", role: "owner" }), false);
 });
 
 test("canReceiveHostEvent: viewer/member 收不到管理类事件", () => {

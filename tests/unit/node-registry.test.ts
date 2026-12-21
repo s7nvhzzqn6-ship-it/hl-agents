@@ -24,8 +24,22 @@ test("NodeRegistry: 签发凭证、握手、校验、撤销", async () => {
     assert.equal(reg.hello(hello("node-2", "no-token")), false);
     assert.equal(reg.isOnline("node-1"), true);
     assert.equal(reg.listNodes().length, 1);
+    await reg.setDeployment("node-1", {
+      endpoint: "http://1.2.3.4:18789",
+      port: 18789,
+      remoteHost: "1.2.3.4",
+      remoteHome: "/home/u/.hl/node",
+      invokeCredential: token,
+    });
+    assert.equal(reg.hasActiveToken("node-1"), true);
+    assert.equal(reg.getDeployment("node-1").endpoint, "http://1.2.3.4:18789");
+    assert.equal(reg.getDeployment("node-1").invokeCredential, token);
+    assert.equal(reg.listInstances().find((i) => i.instanceId === "node-1")?.endpoint, "http://1.2.3.4:18789");
     await reg.revokeToken("node-1");
     assert.equal(reg.verifyToken("node-1", token), false);
+    assert.equal(reg.hasActiveToken("node-1"), false);
+    // 撤销后不再保留远端地址与明文凭证
+    assert.deepEqual(reg.getDeployment("node-1"), {});
   } finally { await rm(dir, { recursive: true, force: true }); }
 });
 

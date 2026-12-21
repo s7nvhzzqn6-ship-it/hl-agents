@@ -1,6 +1,7 @@
 /**
  * 多用户可见性判定（M2）：把 Principal 映射到可访问的 bot / 可接收的 HostEvent。
- * 设计：anonymous（M1 单用户兼容）全放行；user 按 ownerUserId + 角色；node 按部署归属（M4）。
+ * 设计：anonymous（M1 单用户兼容）全放行；user 严格按 ownerUserId 隔离（每个用户只看自己的 bot）；
+ * 缺省 ownerUserId 的旧 bot 归 owner 角色的历史数据；node 按部署归属（M4）。
  */
 import type { HostEvent, Principal, UserRole } from "@hl/contracts";
 
@@ -12,12 +13,11 @@ export function canAccessBot(
   if (!principal) return false;
   if (principal.kind === "anonymous") return true; // M1 单用户兼容
   if (principal.kind === "node") return true; // M4 按部署归属细化，先放行
-  // 缺省 ownerUserId 的旧 bot 归 owner 所有
-  const owner = ownerUserId ?? "__owner__";
-  if (principal.userId === owner) return true;
-  // admin 及以上可访问全部
-  const role = principal.role ?? "viewer";
-  return role === "owner" || role === "admin";
+  if (!principal.userId) return false;
+  // 缺省 ownerUserId 的旧 bot 属于 owner 角色的历史数据（单用户时期遗留）
+  if (!ownerUserId || ownerUserId === "__owner__") return principal.role === "owner";
+  // 每个用户只能访问自己名下的 bot；owner/admin 也不例外
+  return principal.userId === ownerUserId;
 }
 
 /** 过滤该 principal 不应收到的 HostEvent（viewer 不收管理类事件） */

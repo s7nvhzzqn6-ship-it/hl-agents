@@ -22,34 +22,44 @@ function deps(overrides: Partial<NodeDeployerDeps> = {}, writes: Array<{ path: s
   };
 }
 
-test("SSH 部署：下发凭证/实例身份/启动脚本并启动 worker", async () => {
+test("SSH 部署：下发凭证/实例身份/HTTP worker 并启动", async () => {
   const writes: Array<{ path: string; data: string; mode?: number }> = [];
   const execs: string[] = [];
   const d = deps({ exec: async (_c, cmd) => { execs.push(cmd); return { code: 0, stdout: "ok", stderr: "" }; } }, writes);
   const deployer = new NodeDeployer(d);
-  const result = await deployer.deploy({ botId: "b1", connectionId: "c1", instanceId: "node-1", controlUrl: "https://ctl", credential: "secret-token" });
+  const result = await deployer.deploy({ botId: "b1", connectionId: "c1", instanceId: "node-1", port: 18789, credential: "secret-token" });
   assert.equal(result.ok, true);
   assert.equal(result.started, true);
   assert.equal(result.remoteHome, "/home/root/.hl/node");
+  assert.equal(result.remoteHost, "1.2.3.4");
+  assert.equal(result.endpoint, "http://1.2.3.4:18789");
   const cred = writes.find((w) => w.path.endsWith("node-credential"));
   assert.equal(cred?.data, "secret-token");
   assert.equal(cred?.mode, 0o600);
+  const worker = writes.find((w) => w.path.endsWith("node-worker.mjs"));
+  assert.ok(worker?.data.includes("/health"));
+  assert.ok(worker?.data.includes("/invoke"));
+  assert.ok(worker?.data.includes("server.listen(port"));
+  assert.equal(worker?.mode, 0o600);
   const launch = writes.find((w) => w.path.endsWith("launch.sh"));
-  assert.ok(launch?.data.includes("HL_CONTROL_URL"));
+  assert.ok(launch?.data.includes("HL_NODE_PORT=18789"));
+  assert.ok(launch?.data.includes("node-worker.mjs"));
+  assert.ok(launch?.data.includes("OLD_PID"));
+  assert.ok(!launch?.data.includes("HL_CONTROL_URL"));
   assert.ok(execs.some((e) => e.includes("node --version")));
   assert.ok(execs.some((e) => e.includes("launch.sh")));
 });
 
 test("SSH 部署：连接不存在时失败", async () => {
   const d = deps({ resolve: async () => undefined });
-  const result = await new NodeDeployer(d).deploy({ botId: "b1", connectionId: "missing", instanceId: "n", controlUrl: "x", credential: "t" });
+  const result = await new NodeDeployer(d).deploy({ botId: "b1", connectionId: "missing", instanceId: "n", port: 18789, credential: "t" });
   assert.equal(result.ok, false);
   assert.equal(result.error, "connection not found");
 });
 
 test("SSH 部署：远端缺 Node 运行时时失败", async () => {
   const d = deps({ exec: async (_c, cmd) => cmd === "node --version" ? { code: 127, stdout: "", stderr: "not found" } : { code: 0, stdout: "", stderr: "" } });
-  const result = await new NodeDeployer(d).deploy({ botId: "b1", connectionId: "c1", instanceId: "n", controlUrl: "x", credential: "t" });
+  const result = await new NodeDeployer(d).deploy({ botId: "b1", connectionId: "c1", instanceId: "n", port: 18789, credential: "t" });
   assert.equal(result.ok, false);
   assert.ok(result.error?.includes("node runtime missing"));
   assert.equal(result.started, false);

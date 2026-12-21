@@ -79,12 +79,14 @@ test("多用户隔离：每个用户只看自己的 bot，且不能访问别人�
     assert.ok(after.some((b) => b.id === memberBotId));
     assert.ok(after.some((b) => b.id.startsWith("main-")));
     assert.ok(!after.some((b) => b.id === ownerBotId));
-    // member 可访问自己的 bot; owner 能看到全部
+    // member 可访问自己的 bot；owner 不能看到/访问 member 的 bot，只能看到自己的
     const allowed = await fetch(base + "/api/bots/" + memberBotId + "/settings", { headers: { cookie: memberCookie } });
     assert.notEqual(allowed.status, 403);
     const ownerBots = await listBots(ownerCookie);
     assert.ok(ownerBots.some((b) => b.id === ownerBotId));
-    assert.ok(ownerBots.some((b) => b.id === memberBotId));
+    assert.ok(!ownerBots.some((b) => b.id === memberBotId));
+    const ownerDenied = await fetch(base + "/api/bots/" + memberBotId + "/settings", { headers: { cookie: ownerCookie } });
+    assert.equal(ownerDenied.status, 403);
   } finally {
     if (prevUser === undefined) delete process.env.HL_ADMIN_USER; else process.env.HL_ADMIN_USER = prevUser;
     if (prevPass === undefined) delete process.env.HL_ADMIN_PASSWORD; else process.env.HL_ADMIN_PASSWORD = prevPass;

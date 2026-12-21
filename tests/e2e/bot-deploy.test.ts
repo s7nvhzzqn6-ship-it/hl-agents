@@ -176,3 +176,112 @@ test("绑定已有远端 Bot 实例：实例列表 → 绑定 → 撤回 → 权
     await rm(dir, { recursive: true, force: true });
   }
 });
+
+test("新增远端实例 API：选 SSH 主机部署 → 实例登记 → 失败清理与权限", async () => {
+  const dir = await mkdtemp(path.join(os.tmpdir(), "hl-node-deploy-"));
+  const prevUser = process.env.HL_ADMIN_USER;
+  const prevPass = process.env.HL_ADMIN_PASSWORD;
+  process.env.HL_ADMIN_USER = "root";
+  process.env.HL_ADMIN_PASSWORD = "rootpass";
+  let server: RunningWebServer | undefined;
+  try {
+    const calls: Array<{ connectionId: string; instanceId: string; port: number; credential: string }> = [];
+    let fail = false;
+    const fakeDeployer = {
+      deploy: async (t: { connectionId: string; instanceId: string; port: number; credential: string }) => {
+        calls.push(t);
+        return {
+          ok: !fail,
+          botId: "",
+          instanceId: t.instanceId,
+          remoteHome: "/home/root/.hl/node",
+          remoteHost: "1.2.3.4",
+          endpoint: "http://1.2.3.4:" + t.port,
+          started: !fail,
+          ...(fail ? { error: "deploy failed" } : {}),
+        };
+      },
+    } as unknown as NodeDeployer;
+    server = await start(dir, fakeDeployer);
+    const base = server.url.replace(/\/$/, "");
+    const login = async (username: string, password: string) => {
+      const res = await fetch(base + "/api/auth/login", {
+        method: "POST", headers: { "content-type": "application/json" },
+        body: JSON.stringify({ username, password }),
+      });
+      assert.equal(res.status, 200);
+      return res.headers.get("set-cookie")?.split(";")[0] ?? "";
+    };
+    const cookie = await login("root", "rootpass");
+
+    const dep = await fetch(base + "/api/nodes/deploy", {
+      method: "POST", headers: { cookie, "content-type": "application/json" },
+      body: JSON.stringify({ connectionId: "conn-1", instanceId: "node-new", port: 18789 }),
+    });
+    assert.equal(dep.status, 200);
+    const depResult = await dep.json() as { ok: boolean; started: boolean; remoteHome: string; endpoint: string };
+    assert.equal(depResult.ok, true);
+    assert.equal(depResult.started, true);
+    assert.equal(depResult.endpoint, "http://1.2.3.4:18789");
+    assert.equal(calls.length, 1);
+    assert.equal(calls[0].connectionId, "conn-1");
+    assert.equal(calls[0].port, 18789);
+    assert.ok(calls[0].credential);
+
+    const list = await fetch(base + "/api/nodes", { headers: { cookie } });
+    const listData = await list.json() as { instances: Array<{ instanceId: string; endpoint?: string; online: boolean }> };
+    const nodeNew = listData.instances.find((i) => i.instanceId === "node-new");
+    assert.ok(nodeNew);
+    assert.equal(nodeNew!.endpoint, "http://1.2.3.4:18789");
+
+    // 已存在的实例拒绝重复部署，避免覆盖现有凭证
+    const duplicate = await fetch(base + "/api/nodes/deploy", {
+      method: "POST", headers: { cookie, "content-type": "application/json" },
+      body: JSON.stringify({ connectionId: "conn-1", instanceId: "node-new", port: 18789 }),
+    });
+    assert.equal(duplicate.status, 409);
+
+    const badId = await fetch(base + "/api/nodes/deploy", {
+      method: "POST", headers: { cookie, "content-type": "application/json" },
+      body: JSON.stringify({ connectionId: "conn-1", instanceId: "Bad_ID", port: 18789 }),
+    });
+    assert.equal(badId.status, 422);
+
+    const badPort = await fetch(base + "/api/nodes/deploy", {
+      method: "POST", headers: { cookie, "content-type": "application/json" },
+      body: JSON.stringify({ connectionId: "conn-1", instanceId: "node-bad-port", port: 70000 }),
+    });
+    assert.equal(badPort.status, 422);
+
+    // 部署失败不留已登记实例
+    fail = true;
+    const failed = await fetch(base + "/api/nodes/deploy", {
+      method: "POST", headers: { cookie, "content-type": "application/json" },
+      body: JSON.stringify({ connectionId: "conn-1", instanceId: "node-failed", port: 18789 }),
+    });
+    assert.equal(failed.status, 502);
+    const failedBody = await failed.json() as { error?: { code?: string; message?: string } };
+    assert.equal(failedBody.error?.code, "DEPLOY_FAILED");
+    assert.equal(failedBody.error?.message, "deploy failed");
+    const list2 = await fetch(base + "/api/nodes", { headers: { cookie } });
+    const list2Data = await list2.json() as { instances: Array<{ instanceId: string }> };
+    assert.ok(!list2Data.instances.some((i) => i.instanceId === "node-failed"));
+
+    const createMember = await fetch(base + "/api/auth/users", {
+      method: "POST", headers: { cookie, "content-type": "application/json" },
+      body: JSON.stringify({ name: "member2", password: "mp", role: "member" }),
+    });
+    assert.equal(createMember.status, 201);
+    const memberCookie = await login("member2", "mp");
+    const memberDeploy = await fetch(base + "/api/nodes/deploy", {
+      method: "POST", headers: { cookie: memberCookie, "content-type": "application/json" },
+      body: JSON.stringify({ connectionId: "conn-1", instanceId: "node-member" }),
+    });
+    assert.equal(memberDeploy.status, 403);
+  } finally {
+    if (prevUser === undefined) delete process.env.HL_ADMIN_USER; else process.env.HL_ADMIN_USER = prevUser;
+    if (prevPass === undefined) delete process.env.HL_ADMIN_PASSWORD; else process.env.HL_ADMIN_PASSWORD = prevPass;
+    await server?.close();
+    await rm(dir, { recursive: true, force: true });
+  }
+});

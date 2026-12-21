@@ -776,12 +776,27 @@ export const api = {
   /** 远端 SSH 连接管理 */
   remoteConnections: (): Promise<{ connections: RemoteConnectionView[] }> =>
     request<{ connections: RemoteConnectionView[] }>("/api/remote-connections"),
-  /** 已接入远端 Bot 实例（owner/admin） */
-  nodes: (): Promise<{ nodes: Array<{ instanceId: string; online: boolean; capabilities: { version: number; capabilities: string[] }; lastSeen: number }>; instances: Array<{ instanceId: string; online: boolean }> }> =>
-    request("/api/nodes"),
+  /** 新增远端 Bot 实例：选 SSH 主机下发 worker 并注册（owner/admin） */
+  deployNode: (input: { connectionId: string; instanceId: string; port?: number }): Promise<{
+    ok: boolean;
+    instanceId: string;
+    remoteHome: string;
+    remoteHost: string;
+    endpoint: string;
+    started: boolean;
+    error?: string;
+  }> => request("/api/nodes/deploy", { method: "POST", body: JSON.stringify(input) }),
+  /** 已接入远端 Bot 实例（owner/admin）；endpoint 为 服务器IP:端口 形式的访问地址 */
+  nodes: (): Promise<{
+    nodes: Array<{ instanceId: string; online: boolean; capabilities: { version: number; capabilities: string[] }; lastSeen: number }>;
+    instances: Array<{ instanceId: string; online: boolean; endpoint?: string; port?: number; remoteHost?: string }>;
+  }> => request("/api/nodes"),
   /** 为远端 Bot 实例签发接入凭证（owner/admin；明文仅返回一次） */
   issueNodeToken: (instanceId: string): Promise<{ instanceId: string; token: string }> =>
     request("/api/nodes/" + encodeURIComponent(instanceId) + "/token", { method: "POST" }),
+  /** 撤销远端 Bot 实例的接入凭证（owner/admin） */
+  revokeNodeToken: (instanceId: string): Promise<{ ok: boolean }> =>
+    request("/api/nodes/" + encodeURIComponent(instanceId) + "/token", { method: "DELETE" }),
   saveRemoteConnection: (connection: RemoteConnection): Promise<RemoteConnection> =>
     request<RemoteConnection>("/api/remote-connections", {
       method: "PUT",

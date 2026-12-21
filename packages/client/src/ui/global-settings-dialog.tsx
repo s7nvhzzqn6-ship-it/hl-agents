@@ -26,6 +26,7 @@ import { ComputerSection } from "./global-settings/computer-section.tsx";
 import { UsersSection } from "./global-settings/users-section.tsx";
 import { GeneralSection } from "./global-settings/general-section.tsx";
 import { RemoteConnectionsSection } from "./global-settings/remote-connections-section.tsx";
+import { RemoteBotInstancesSection } from "./global-settings/remote-bot-instances-section.tsx";
 import { t } from "./i18n/index.ts";
 import { UsageSection } from "./global-settings/usage-section.tsx";
 import { LogsSection } from "./global-settings/logs-section.tsx";
@@ -76,6 +77,7 @@ export type SettingsSection =
   | "archived"
   | "remote"
   | "remoteHosts"
+  | "remoteBots"
   | "about";
 
 const RESOURCE_SECTIONS = new Set<SettingsSection>(["vault", "skills", "mcp", "connectors", "inbox"]);
@@ -633,6 +635,7 @@ export function GlobalSettingsDialog({
       label: "本机",
       items: [
         { key: "remoteHosts", label: "远端主机 (SSH)" },
+        { key: "remoteBots", label: "远端 Bot 实例" },
         { key: "remote", label: "远程连接" },
         { key: "about", label: "关于" },
       ],
@@ -1177,6 +1180,9 @@ export function GlobalSettingsDialog({
 
           {/* 远端主机 (SSH) */}
           {section === "remoteHosts" ? <RemoteConnectionsSection /> : null}
+
+          {/* 远端 Bot 实例 */}
+          {section === "remoteBots" ? <RemoteBotInstancesSection /> : null}
 
           {/* 远程连接 */}
           {section === "remote" ? (

@@ -3003,7 +3003,7 @@ export class BotManager {
   /** M2：返回 bot 的归属用户（缺省归 owner），供 SSE 可见性判定 */
   async getBotOwner(botId: string): Promise<string | undefined> {
     const def = await this.registry.get(botId);
-    return def?.ownerUserId ?? "__owner__";
+    return def?.ownerUserId;
   }
 
   /** M3：返回 bot 的部署归属（远端节点 id），缺省本机 */

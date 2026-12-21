@@ -1,6 +1,7 @@
 /**
  * 控制面节点注册与凭证管理（M3）。
  * - 节点凭证：控制面只存 SHA-256 哈希，明文仅在部署时经 SSH 写入节点；
+ * - 部署信息：下发 HTTP worker 后额外保存 endpoint 与调用用凭证（供 /health 探活与 /invoke Bearer 认证）；
  * - 注册状态：NodeHello 握手后登记能力/在线状态/心跳；
  * - 任务队列：poll 拉取待下发任务，result 回投结果。
  */
@@ -15,6 +16,13 @@ interface NodeTokenRecord {
   tokenHash: string;
   createdAt: number;
   revokedAt?: number;
+  /** 部署到远端后记录的访问信息，供列表展示与在线探测 */
+  endpoint?: string;
+  port?: number;
+  remoteHost?: string;
+  remoteHome?: string;
+  /** 调用远端 /invoke 用的凭证明文（部署时生成，非握手凭证的替代） */
+  invokeCredential?: string;
 }
 
 interface RegisteredNode {
@@ -75,11 +83,24 @@ export class NodeRegistry {
     return a.length === b.length && timingSafeEqual(a, b);
   }
 
-  /** 撤销节点凭证 */
+  /** 部署成功后登记远端访问信息 */
+  async setDeployment(instanceId: string, info: { endpoint: string; port: number; remoteHost: string; remoteHome: string; invokeCredential: string }): Promise<void> {
+    const record = this.tokens.get(instanceId);
+    if (!record) return;
+    Object.assign(record, info);
+    await this.persist();
+  }
+
+  /** 撤销节点凭证：同时清掉远端部署信息与调用凭证，避免已撤销实例继续被路由或调用 */
   async revokeToken(instanceId: string): Promise<boolean> {
     const record = this.tokens.get(instanceId);
     if (!record || record.revokedAt) return false;
     record.revokedAt = Date.now();
+    delete record.endpoint;
+    delete record.port;
+    delete record.remoteHost;
+    delete record.remoteHome;
+    delete record.invokeCredential;
     await this.persist();
     return true;
   }
@@ -116,12 +137,40 @@ export class NodeRegistry {
     return Boolean((token && !token.revokedAt) || this.nodes.has(instanceId));
   }
 
+  /** 是否存在未撤销的节点凭证 */
+  hasActiveToken(instanceId: string): boolean {
+    const record = this.tokens.get(instanceId);
+    return Boolean(record && !record.revokedAt);
+  }
+
+  /** 部署信息（供列表展示访问地址与在线探测） */
+  getDeployment(instanceId: string): { endpoint?: string; port?: number; remoteHost?: string; remoteHome?: string; invokeCredential?: string } {
+    const record = this.tokens.get(instanceId);
+    if (!record || record.revokedAt) return {};
+    return {
+      ...(record.endpoint ? { endpoint: record.endpoint } : {}),
+      ...(record.port ? { port: record.port } : {}),
+      ...(record.remoteHost ? { remoteHost: record.remoteHost } : {}),
+      ...(record.remoteHome ? { remoteHome: record.remoteHome } : {}),
+      ...(record.invokeCredential ? { invokeCredential: record.invokeCredential } : {}),
+    };
+  }
+
   /** 已接入实例列表：未撤销凭证与已注册节点合并，供绑定远端 Bot 选择 */
-  listInstances(): Array<{ instanceId: string; online: boolean }> {
+  listInstances(): Array<{ instanceId: string; online: boolean; endpoint?: string; port?: number; remoteHost?: string }> {
     const ids = new Set<string>();
     for (const [id, token] of this.tokens) if (!token.revokedAt) ids.add(id);
     for (const id of this.nodes.keys()) ids.add(id);
-    return [...ids].sort().map((instanceId) => ({ instanceId, online: this.isOnline(instanceId) }));
+    return [...ids].sort().map((instanceId) => {
+      const deployment = this.getDeployment(instanceId);
+      return {
+        instanceId,
+        online: this.isOnline(instanceId),
+        ...(deployment.endpoint ? { endpoint: deployment.endpoint } : {}),
+        ...(deployment.port ? { port: deployment.port } : {}),
+        ...(deployment.remoteHost ? { remoteHost: deployment.remoteHost } : {}),
+      };
+    });
   }
 
   listNodes(): Array<{ instanceId: string; online: boolean; capabilities: NodeHello["capabilities"]; lastSeen: number }> {
