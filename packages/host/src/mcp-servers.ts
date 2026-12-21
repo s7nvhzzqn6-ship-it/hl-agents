@@ -2,7 +2,7 @@ import { readdir, readFile, stat } from "node:fs/promises";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import type { McpServerConfig, McpServerStatus, McpToolInfo } from "@hl/harness";
-import type { McpServerSource, McpServerView, McpToolView } from "@hl/protocol";
+import type { McpServerSource, McpServerView, McpToolView } from "@hl/contracts";
 import { atomicWriteJson } from "./settings.ts";
 
 /** 仓库自带的示例 MCP server；页面「添加示例」一键创建 */

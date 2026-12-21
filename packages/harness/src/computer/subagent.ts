@@ -8,7 +8,7 @@ import {
   type ComputerToolMode,
   type ComputerUseMode,
   type ComputerUseSettingsView,
-} from "@hl/protocol";
+} from "@hl/contracts";
 import { asObject, fail } from "../tools/input.ts";
 import type { ComputerVisualMode } from "./backend.ts";
 import {

@@ -31,7 +31,7 @@ import type {
   HostEvent,
   ServerEvent,
   UpdateStatusView,
-} from "@hl/protocol";
+} from "@hl/contracts";
 import { SettingsStore } from "./settings.ts";
 import { ConversationStore, HostLock, InboxStore } from "./store.ts";
 import { SessionStateStore } from "./session-state.ts";
@@ -2640,14 +2640,14 @@ async function runShellSocket(
   cols: number,
   rows: number,
 ): Promise<void> {
-  const send = (message: import("@hl/protocol").ShellServerMessage): void => {
+  const send = (message: import("@hl/contracts").ShellServerMessage): void => {
     if (ws.readyState === ws.OPEN) ws.send(JSON.stringify(message));
   };
   // attachShell 先注册订阅者：这之后到 opened 发出前的实时输出先缓存，
   // 避免 data 抢在 opened 之前到达导致前端还没建好会话就被写入。
-  const pending: import("@hl/protocol").ShellServerMessage[] = [];
+  const pending: import("@hl/contracts").ShellServerMessage[] = [];
   let opened = false;
-  const subscriber = (message: import("@hl/protocol").ShellServerMessage): void => {
+  const subscriber = (message: import("@hl/contracts").ShellServerMessage): void => {
     if (!opened) {
       pending.push(message);
       return;
@@ -2680,9 +2680,9 @@ async function runShellSocket(
   // 每个 bot 的重建在会话层串行，多订阅者同时点 restart 只会重建一次。
   let restarting = false;
   ws.on("message", (raw) => {
-    let message: import("@hl/protocol").ShellClientMessage;
+    let message: import("@hl/contracts").ShellClientMessage;
     try {
-      message = JSON.parse(raw.toString()) as import("@hl/protocol").ShellClientMessage;
+      message = JSON.parse(raw.toString()) as import("@hl/contracts").ShellClientMessage;
     } catch {
       return;
     }
@@ -2709,7 +2709,7 @@ async function runShellSocket(
 }
 
 /** 从请求体构造远端连接；注册表 sanitize 会进一步校验 */
-function remoteConnectionFromBody(body: Record<string, unknown>): import("@hl/protocol").RemoteConnection {
+function remoteConnectionFromBody(body: Record<string, unknown>): import("@hl/contracts").RemoteConnection {
   const str = (key: string): string => (typeof body[key] === "string" ? (body[key] as string) : "");
   const auth = str("auth");
   const port = typeof body.port === "number" ? body.port : Number(body.port);

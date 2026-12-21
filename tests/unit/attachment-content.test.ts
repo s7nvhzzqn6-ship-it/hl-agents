@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import type { AttachmentView } from "@hl/protocol";
+import type { AttachmentView } from "@hl/contracts";
 import {
   extractWorkspaceText,
   prepareAttachmentContent,

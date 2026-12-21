@@ -1,4 +1,4 @@
-import type { BotSettingsView } from "@hl/protocol";
+import type { BotSettingsView } from "@hl/contracts";
 import { Toggle } from "../dialog-shell.tsx";
 import { toolDescription, toolLabel } from "./tool-labels.ts";
 

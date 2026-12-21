@@ -8,8 +8,8 @@ import type {
   StartTurnResult,
   TurnChangeView,
   TurnView,
-} from "@hl/protocol";
-import { errorLabelOf, finalizePlan } from "@hl/protocol";
+} from "@hl/contracts";
+import { errorLabelOf, finalizePlan } from "@hl/contracts";
 import { redactKeyword, redactSecrets } from "@hl/harness";
 import { messagesChars } from "../compact.ts";
 import type { RetrievalCache } from "../context-cache.ts";

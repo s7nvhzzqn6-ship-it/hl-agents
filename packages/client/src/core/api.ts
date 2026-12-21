@@ -83,7 +83,7 @@ import type {
   WorkflowsView,
   VaultProposalView,
   WebMeta,
-} from "@hl/protocol";
+} from "@hl/contracts";
 
 /** 插件视图（工具级插件，v1）；与 host plugin-api 的 PluginView 对齐 */
 export interface PluginView {

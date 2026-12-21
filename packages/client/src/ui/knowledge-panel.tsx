@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type DragEvent, type KeyboardEvent as ReactKeyboardEvent, type MouseEvent as ReactMouseEvent, type ReactNode } from "react";
-import type { KnowledgeCommitView, KnowledgeConfidence, KnowledgeDocView, KnowledgeSearchResultView, KnowledgeSuggestionView, KnowledgeFolderView, KnowledgeStatus, KnowledgeType, KnowledgeView as KnowledgeSnapshot } from "@hl/protocol";
+import type { KnowledgeCommitView, KnowledgeConfidence, KnowledgeDocView, KnowledgeSearchResultView, KnowledgeSuggestionView, KnowledgeFolderView, KnowledgeStatus, KnowledgeType, KnowledgeView as KnowledgeSnapshot } from "@hl/contracts";
 import { readViewCache, writeViewCache } from "./app/view-cache.ts";
 import { api } from "../core/index.ts";
 import { ChevronDownIcon, FileTextIcon, FolderIcon, LockIcon, PlusIcon, SearchIcon, SparkleIcon, XIcon } from "./icons.tsx";

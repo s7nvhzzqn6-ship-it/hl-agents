@@ -1,6 +1,6 @@
 import { Suspense, lazy, memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
-import type { BotSummary, ConversationSnapshot, SearchHit, TurnView, WebMeta, WorkspaceInfoView } from "@hl/protocol";
-import { type BotAvatarStyle } from "@hl/protocol";
+import type { BotSummary, ConversationSnapshot, SearchHit, TurnView, WebMeta, WorkspaceInfoView } from "@hl/contracts";
+import { type BotAvatarStyle } from "@hl/contracts";
 import { api, ApiError, openConversationStream } from "../core/index.ts";
 import { BotAvatar } from "./bot-avatar.tsx";
 import { desktopBridge } from "./desktop-bridge.ts";

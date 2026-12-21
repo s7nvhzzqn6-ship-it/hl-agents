@@ -1,4 +1,4 @@
-import type { CodeAgentPermission } from "@hl/protocol";
+import type { CodeAgentPermission } from "@hl/contracts";
 import type { CodeAgentAdapter } from "../adapters.ts";
 import { binaryPath } from "../install.ts";
 import { createWorkspaceFs } from "./fs.ts";

@@ -15,7 +15,7 @@ import type {
   ComputerStatusView,
   ComputerTakeoverStatus,
   SettingsView,
-} from "@hl/protocol";
+} from "@hl/contracts";
 import { FakeProvider } from "../fixtures/fake-provider.ts";
 
 function config(workspace: string) {

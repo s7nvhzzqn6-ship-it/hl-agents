@@ -19,7 +19,7 @@ import {
 import type { ProviderEvent } from "@hl/ai";
 import { loadConfig } from "@hl/harness";
 import { normalizeModelEntries } from "@hl/host";
-import { providerSupportsImages, type ModelProvider } from "@hl/protocol";
+import { providerSupportsImages, type ModelProvider } from "@hl/contracts";
 
 const STREAM = [
   'data: {"choices":[{"delta":{"content":"ok"},"finish_reason":null}]}\n\n',

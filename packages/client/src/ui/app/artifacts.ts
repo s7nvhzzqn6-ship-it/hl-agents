@@ -1,4 +1,4 @@
-import type { ConversationSnapshot, TurnFileView, TurnView } from "@hl/protocol";
+import type { ConversationSnapshot, TurnFileView, TurnView } from "@hl/contracts";
 import { inlineMediaKindOfPath } from "./artifact-kinds.ts";
 
 /** 产物引用：在 TurnFileView 上补上所属 Bot / Turn，供浮窗打开预览与下载 */

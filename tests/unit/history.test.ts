@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import { mkdtemp, readFile, readdir, rm } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
-import type { TurnView } from "@hl/protocol";
+import type { TurnView } from "@hl/contracts";
 import {
   ConversationStore,
   trimConversationTurns,

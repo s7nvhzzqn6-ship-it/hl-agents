@@ -1,4 +1,4 @@
-import type { UsageView } from "@hl/protocol";
+import type { UsageView } from "@hl/contracts";
 import { DEFAULT_BOT_ID, type BotRegistry } from "../bots.ts";
 import type { ModelEntry } from "../settings.ts";
 import type { UsagePricing, UsageStore } from "../usage.ts";

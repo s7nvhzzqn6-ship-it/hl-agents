@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
-import { DEFAULT_COMPUTER_SETTINGS } from "@hl/protocol";
+import { DEFAULT_COMPUTER_SETTINGS } from "@hl/contracts";
 import { normalizeComputerSettings, SettingsStore } from "../../packages/host/src/settings.ts";
 
 test("computer settings: 默认禁用且非法字段回退到默认值", () => {

@@ -8,7 +8,7 @@ import { parse as parseYaml, stringify as stringifyYaml } from "yaml";
 import { createProvider } from "@hl/ai";
 import { createFileLogger, ensureWorkspace, loadConfig, type BrowserControl } from "@hl/harness";
 import { startWebServer, type RunningWebServer, type WebServerOptions } from "@hl/host";
-import { providerSupportsImages } from "@hl/protocol";
+import { providerSupportsImages } from "@hl/contracts";
 
 const PACKAGE_DIR = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const REPO_ROOT = path.resolve(PACKAGE_DIR, "../..");

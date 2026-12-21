@@ -6,7 +6,7 @@ import type {
   WorkspaceGitStatusView,
   WorkspaceSearchEntryView,
   WorkspaceTreeView,
-} from "@hl/protocol";
+} from "@hl/contracts";
 import { artifactKey, type ArtifactRef } from "./app/artifacts.ts";
 import { artifactKind, artifactKindLabel } from "./app/artifact-kinds.ts";
 import { artifactRenderers, prefetchArtifactText } from "./app/artifact-renderers.tsx";

@@ -1,6 +1,6 @@
 import { stat, readFile } from "node:fs/promises";
 import path from "node:path";
-import type { HostEvent, McpCatalogEntry, McpImportResultView, McpImportSourceView, McpServerView, McpTestResultView } from "@hl/protocol";
+import type { HostEvent, McpCatalogEntry, McpImportResultView, McpImportSourceView, McpServerView, McpTestResultView } from "@hl/contracts";
 import type { McpServerConfig } from "@hl/harness";
 import { McpManager } from "@hl/harness";
 import {

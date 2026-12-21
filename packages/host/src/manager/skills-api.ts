@@ -8,7 +8,7 @@ import type {
   SkillUpdateView,
   SkillView,
   WorkspaceEnvironment,
-} from "@hl/protocol";
+} from "@hl/contracts";
 import { SkillLibrary, SkillLibraryError } from "../skills.ts";
 import { wslDistro } from "@hl/harness";
 import { HttpError } from "./errors.ts";

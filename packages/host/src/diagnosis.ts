@@ -8,7 +8,7 @@ import type {
   DiagnosisVerification,
   DiagnosisView,
   DiagnosisVerdict,
-} from "@hl/protocol";
+} from "@hl/contracts";
 import type { TurnTrace } from "./learning.ts";
 import { atomicWriteJson } from "./settings.ts";
 

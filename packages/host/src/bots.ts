@@ -1,6 +1,6 @@
 import { mkdir, readFile, readdir, rm, writeFile } from "node:fs/promises";
 import path from "node:path";
-import type { BotStatus } from "@hl/protocol";
+import type { BotStatus } from "@hl/contracts";
 
 export interface BotDefinition {
   schemaVersion: 1;

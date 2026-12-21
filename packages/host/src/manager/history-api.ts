@@ -6,7 +6,7 @@ import type {
   ScheduledTasksView,
   SearchHit,
   SearchView,
-} from "@hl/protocol";
+} from "@hl/contracts";
 import type { KnowledgeStore } from "../knowledge.ts";
 import type { ConversationStore } from "../store.ts";
 

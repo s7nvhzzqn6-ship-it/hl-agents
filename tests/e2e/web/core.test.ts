@@ -6,7 +6,7 @@ import path from "node:path";
 import type { CompletionRequest, Provider, ProviderEvent } from "@hl/ai";
 import { FactStore, startWebServer } from "@hl/host";
 import type { RunningWebServer } from "@hl/host";
-import type { ConversationSnapshot, ServerEvent } from "@hl/protocol";
+import type { ConversationSnapshot, ServerEvent } from "@hl/contracts";
 import { FakeProvider } from "../../fixtures/fake-provider.ts";
 import {
   BOT,

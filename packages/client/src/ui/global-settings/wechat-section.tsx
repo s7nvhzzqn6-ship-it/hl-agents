@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import QRCode from "qrcode";
-import type { BotSummary, WechatStatusView } from "@hl/protocol";
+import type { BotSummary, WechatStatusView } from "@hl/contracts";
 import { api } from "../../core/index.ts";
 
 type StatusTone = "idle" | "ok" | "warn" | "busy";

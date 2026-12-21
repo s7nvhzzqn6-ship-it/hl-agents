@@ -10,7 +10,7 @@ import {
   normalizePlan,
   summarizePlanArgs,
   summarizeToolArgs,
-} from "@hl/protocol";
+} from "@hl/contracts";
 
 const ctx = {} as ToolContext;
 

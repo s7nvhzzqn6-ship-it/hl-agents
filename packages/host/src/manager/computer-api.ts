@@ -27,7 +27,7 @@ import type {
   ComputerUseMode,
   ComputerUseSettingsView,
   WorkspaceEnvironment,
-} from "@hl/protocol";
+} from "@hl/contracts";
 import { DEFAULT_BOT_ID } from "../bots.ts";
 import type { ConversationState } from "../manager.ts";
 import type { ModelEntry, SettingsStore } from "../settings.ts";

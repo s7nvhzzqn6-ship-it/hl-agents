@@ -1,5 +1,5 @@
 import type { Dispatch, SetStateAction } from "react";
-import type { VaultKind } from "@hl/protocol";
+import type { VaultKind } from "@hl/contracts";
 import { ChevronDownIcon, PlusIcon, TrashIcon } from "../icons.tsx";
 import { KINDS, KIND_META, type FieldDraft } from "./meta.ts";
 

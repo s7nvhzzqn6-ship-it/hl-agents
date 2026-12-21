@@ -1,4 +1,4 @@
-import type { HostEvent, ServerEvent } from "@hl/protocol";
+import type { HostEvent, ServerEvent } from "@hl/contracts";
 
 const HOST_EVENT_TYPES: ReadonlySet<HostEvent["type"]> = new Set([
   "bot.changed",

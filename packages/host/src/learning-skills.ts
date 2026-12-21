@@ -2,7 +2,7 @@ import { createHash } from "node:crypto";
 import { readFile } from "node:fs/promises";
 import path from "node:path";
 import type { SkillAuthor } from "@hl/harness";
-import type { KnowledgeDocView } from "@hl/protocol";
+import type { KnowledgeDocView } from "@hl/contracts";
 import type { LearningDocStat, LearningStore, TurnTrace } from "./learning.ts";
 import { hasInstructionOverride } from "./learning-guard.ts";
 import { canAutoUpgrade, type SkillOutcome } from "./learning-skill-outcomes.ts";

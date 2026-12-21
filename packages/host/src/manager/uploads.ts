@@ -1,7 +1,7 @@
 import { randomUUID } from "node:crypto";
 import { mkdir, readFile, realpath, stat, writeFile } from "node:fs/promises";
 import path from "node:path";
-import type { AttachmentView } from "@hl/protocol";
+import type { AttachmentView } from "@hl/contracts";
 import { HttpError } from "./errors.ts";
 
 export const MAX_UPLOAD_BYTES = 50 * 1024 * 1024;

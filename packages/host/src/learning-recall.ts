@@ -1,4 +1,4 @@
-import type { KnowledgeDocView, KnowledgeSearchResultView } from "@hl/protocol";
+import type { KnowledgeDocView, KnowledgeSearchResultView } from "@hl/contracts";
 import type { LearningRecallHit } from "./learning.ts";
 
 const MIN_QUERY_CHARS = 4;

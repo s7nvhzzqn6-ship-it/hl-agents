@@ -2,7 +2,7 @@ import { createRequire } from "node:module";
 import { createProvider } from "@hl/ai";
 import { ConfigError, createFileLogger, createStderrLogger, ensureWorkspace, loadConfig } from "@hl/harness";
 import type { Logger } from "@hl/harness";
-import { providerSupportsImages } from "@hl/protocol";
+import { providerSupportsImages } from "@hl/contracts";
 import { startWebServer } from "./server.ts";
 
 const require = createRequire(import.meta.url);

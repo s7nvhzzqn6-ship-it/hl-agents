@@ -4,7 +4,7 @@ import { appendFile, mkdtemp, readFile, rm, utimes } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { analyzeSubagentSteps, LearningStore, listTraces } from "@hl/host";
-import type { TurnView } from "@hl/protocol";
+import type { TurnView } from "@hl/contracts";
 
 function turn(overrides: Partial<TurnView> = {}): TurnView {
   const now = Date.now();

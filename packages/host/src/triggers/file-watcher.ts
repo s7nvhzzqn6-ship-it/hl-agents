@@ -1,6 +1,6 @@
 import { watch, type FSWatcher } from "node:fs";
 import path from "node:path";
-import type { TaskTrigger } from "@hl/protocol";
+import type { TaskTrigger } from "@hl/contracts";
 import type { ScheduledTaskRecord } from "../scheduled-tasks.ts";
 
 const IGNORED = new Set([".git", "node_modules", "dist", "build", "tmp", ".hl"]);

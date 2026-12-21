@@ -7,8 +7,8 @@ import type {
   UsageDayView,
   UsagePricing,
   UsageView,
-} from "@hl/protocol";
-export type { UsagePricing } from "@hl/protocol";
+} from "@hl/contracts";
+export type { UsagePricing } from "@hl/contracts";
 
 /** 用量来源：前台回合、复盘、主动思考 */
 export type UsageSource = "turn" | "reflect" | "proactive";

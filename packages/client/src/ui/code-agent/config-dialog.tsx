@@ -4,7 +4,7 @@ import type {
   CodeAgentProviderConfig,
   CodeAgentProviderView,
   CodeAgentStatus,
-} from "@hl/protocol";
+} from "@hl/contracts";
 import { api } from "../../core/index.ts";
 import { EyeIcon, EyeOffIcon, KeyIcon } from "../icons.tsx";
 import { DialogShell, Toggle } from "../dialog-shell.tsx";

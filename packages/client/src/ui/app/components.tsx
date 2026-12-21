@@ -14,7 +14,7 @@ import { createPortal } from "react-dom";
 import ReactMarkdown, { type Components } from "react-markdown";
 import remarkGfm from "remark-gfm";
 import type {
-  BotAvatarColor, BotAvatarShape, BotAvatarStyle, BotSummary, PlanView, ToolDataView, ToolView, TurnView, } from "@hl/protocol";
+  BotAvatarColor, BotAvatarShape, BotAvatarStyle, BotSummary, PlanView, ToolDataView, ToolView, TurnView, } from "@hl/contracts";
 import { api, ApiError } from "../../core/index.ts";
 import { ResizablePanel } from "../dialog-resize.tsx";
 import { AvatarPicker } from "../avatar-picker.tsx";

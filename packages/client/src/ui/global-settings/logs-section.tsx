@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useState } from "react";
 import type { ReactNode } from "react";
-import type { ErrorSummaryView, ErrorStatView, TurnMetricView } from "@hl/protocol";
+import type { ErrorSummaryView, ErrorStatView, TurnMetricView } from "@hl/contracts";
 import { api } from "../../core/index.ts";
 
 type Source = "host" | "turn" | "error" | "code" | "tool";

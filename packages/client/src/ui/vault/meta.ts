@@ -1,4 +1,4 @@
-import type { VaultKind } from "@hl/protocol";
+import type { VaultKind } from "@hl/contracts";
 
 export const KINDS: VaultKind[] = ["login", "contact", "note", "secret"];
 

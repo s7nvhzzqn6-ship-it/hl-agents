@@ -1,5 +1,5 @@
 import type { Provider } from "@hl/ai";
-import type { DiagnosisMetricView, DiagnosisRouteView, DiagnosisVerdict } from "@hl/protocol";
+import type { DiagnosisMetricView, DiagnosisRouteView, DiagnosisVerdict } from "@hl/contracts";
 import { tryParseJsonObject } from "./json.ts";
 import type { TurnTrace } from "./learning.ts";
 import { buildLightDigest, deriveVerdict, type ScreenResult } from "./diagnosis.ts";

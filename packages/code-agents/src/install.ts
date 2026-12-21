@@ -3,7 +3,7 @@ import { readFile } from "node:fs/promises";
 import { homedir } from "node:os";
 import path from "node:path";
 import { shellQuote, wslLinuxToUnc } from "@hl/harness";
-import type { CodeAgentProvider, CodeAgentProviderView, CodeAgentStatus } from "@hl/protocol";
+import type { CodeAgentProvider, CodeAgentProviderView, CodeAgentStatus } from "@hl/contracts";
 import { listAdapters, type CodeAgentAdapter } from "./adapters.ts";
 import {
   agentRuntimeEnv,

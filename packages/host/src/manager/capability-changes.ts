@@ -1,4 +1,4 @@
-import type { HostEvent, WorkspaceEnvironment } from "@hl/protocol";
+import type { HostEvent, WorkspaceEnvironment } from "@hl/contracts";
 import {
   botsAffectedByConnector as byConnector,
   botsAffectedByMcp as byMcp,

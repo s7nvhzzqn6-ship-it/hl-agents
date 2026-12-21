@@ -1,4 +1,4 @@
-import type { ContextUsageView, BotSummary, TurnView, WebMeta } from "@hl/protocol";
+import type { ContextUsageView, BotSummary, TurnView, WebMeta } from "@hl/contracts";
 import { BotAvatar } from "../bot-avatar.tsx";
 import { ArrowUpIcon, MicIcon, PlusIcon, ScreenshotIcon, StopIcon } from "../icons.tsx";
 import { AttachmentChip } from "./components.tsx";

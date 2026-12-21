@@ -1,7 +1,7 @@
 import { appendFile, mkdir, readFile, readdir, rm, stat } from "node:fs/promises";
 import path from "node:path";
 import { redactSecrets } from "@hl/harness";
-import type { TurnView } from "@hl/protocol";
+import type { TurnView } from "@hl/contracts";
 import { negativeFeedbackOf } from "./learning-guard.ts";
 import { atomicWriteJson } from "./settings.ts";
 

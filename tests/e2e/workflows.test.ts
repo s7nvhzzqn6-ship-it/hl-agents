@@ -6,7 +6,7 @@ import path from "node:path";
 import type { CompletionRequest, Provider, ProviderEvent } from "@hl/ai";
 import { startWebServer } from "@hl/host";
 import type { RunningWebServer } from "@hl/host";
-import type { WorkflowRunView, WorkflowsView } from "@hl/protocol";
+import type { WorkflowRunView, WorkflowsView } from "@hl/contracts";
 
 function config(workspace: string) {
   return {

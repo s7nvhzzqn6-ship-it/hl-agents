@@ -5,7 +5,7 @@ import type {
   RemoteConnection,
   RemoteConnectionView,
   VaultItemView,
-} from "@hl/protocol";
+} from "@hl/contracts";
 
 function emptyForm(): RemoteConnection {
   return {

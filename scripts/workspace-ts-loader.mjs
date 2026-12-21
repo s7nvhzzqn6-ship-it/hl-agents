@@ -8,7 +8,7 @@ const paths = {
   "@hl/harness": "harness/src/index.ts",
   "@hl/code-agents": "code-agents/src/index.ts",
   "@hl/host": "host/src/index.ts",
-  "@hl/protocol": "protocol/src/index.ts",
+  "@hl/contracts": "contracts/src/index.ts",
   "@hl/client": "client/src/index.ts",
   "@hl/client/core": "client/src/core/index.ts",
   "@hl/client/ui": "client/src/ui/index.ts",

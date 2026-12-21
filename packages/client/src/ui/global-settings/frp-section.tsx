@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useState } from "react";
-import type { FrpConfig, FrpStatus } from "@hl/protocol";
+import type { FrpConfig, FrpStatus } from "@hl/contracts";
 import { desktopBridge } from "../desktop-bridge.ts";
 
 /**

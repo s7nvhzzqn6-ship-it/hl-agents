@@ -1,5 +1,5 @@
 /** 桌面壳注入到页面的 bridge；浏览器中不存在 */
-import type { BrowserSpaceView, FrpConfig, FrpStatus } from "@hl/protocol";
+import type { BrowserSpaceView, FrpConfig, FrpStatus } from "@hl/contracts";
 
 export interface BrowserBounds {
   x: number;

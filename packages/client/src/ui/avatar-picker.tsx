@@ -3,7 +3,7 @@ import {
   BOT_AVATAR_SHAPES,
   type BotAvatarColor,
   type BotAvatarShape,
-} from "@hl/protocol";
+} from "@hl/contracts";
 import { BotAvatar } from "./bot-avatar.tsx";
 
 /** 头像选择器：创建弹窗与 Bot 设置共用 */

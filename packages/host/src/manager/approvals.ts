@@ -1,5 +1,5 @@
 import { randomUUID } from "node:crypto";
-import type { HostEvent } from "@hl/protocol";
+import type { HostEvent } from "@hl/contracts";
 import { HttpError } from "./errors.ts";
 
 type PendingToolApproval = {

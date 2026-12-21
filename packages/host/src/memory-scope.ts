@@ -1,4 +1,4 @@
-import type { MemoryScope } from "@hl/protocol";
+import type { MemoryScope } from "@hl/contracts";
 import type { FactRecord } from "./facts.ts";
 import type { EpisodeRecord } from "./episodes.ts";
 

@@ -4,10 +4,10 @@ import {
   PLAN_MAX_STEP_CHARS,
   PLAN_TOOL_NAME,
   type PlanStepStatus,
-} from "@hl/protocol";
+} from "@hl/contracts";
 import { asObject, fail, InputError } from "./input.ts";
 
-export type { PlanStepStatus } from "@hl/protocol";
+export type { PlanStepStatus } from "@hl/contracts";
 
 export interface PlanStep {
   text: string;

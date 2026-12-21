@@ -8,7 +8,7 @@ import type {
   ComputerLiveServerMessage,
   ComputerMouseButton,
   ComputerVideoCodec,
-} from "@hl/protocol";
+} from "@hl/contracts";
 import { api } from "../core/index.ts";
 import { FullscreenExitIcon, FullscreenIcon, MonitorIcon } from "./icons.tsx";
 

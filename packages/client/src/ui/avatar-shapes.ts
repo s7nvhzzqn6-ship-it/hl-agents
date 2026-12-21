@@ -6,7 +6,7 @@
  * 路径坐标系与引擎一致（中心 114.2705，半径约 100），眼睛仍由引擎裁剪进身体。
  */
 
-import type { BotAvatarShape } from "@hl/protocol";
+import type { BotAvatarShape } from "@hl/contracts";
 import type { GrokShape } from "./grokbot/data.js";
 
 export type AvatarShape = GrokShape & { path: string };

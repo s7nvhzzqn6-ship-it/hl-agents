@@ -12,7 +12,7 @@ import type {
   ConnectorToolView,
   ConnectorUpdateView,
   ConnectorView,
-} from "@hl/protocol";
+} from "@hl/contracts";
 import { atomicWriteJson, expandHome } from "./settings.ts";
 
 const run = promisify(execFile);

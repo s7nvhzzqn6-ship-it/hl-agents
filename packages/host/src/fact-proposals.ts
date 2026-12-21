@@ -4,7 +4,7 @@ import path from "node:path";
 import type {
   FactProposalStatus,
   FactProposalView,
-} from "@hl/protocol";
+} from "@hl/contracts";
 import { isValidFactKey } from "./facts.ts";
 import { assertNoSecret } from "./secrets.ts";
 

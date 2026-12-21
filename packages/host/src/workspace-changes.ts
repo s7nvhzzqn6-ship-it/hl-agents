@@ -1,4 +1,4 @@
-import type { TurnChangeFileView, TurnChangeView } from "@hl/protocol";
+import type { TurnChangeFileView, TurnChangeView } from "@hl/contracts";
 
 /** 工作区在某一时刻的改动快照；来自 git status --porcelain + numstat */
 export interface WorkspaceChangeEntry {

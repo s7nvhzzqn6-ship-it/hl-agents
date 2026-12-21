@@ -7,7 +7,7 @@ import type {
   WorkflowRunView,
   WorkflowStep,
   WorkflowsView,
-} from "@hl/protocol";
+} from "@hl/contracts";
 
 interface Persisted {
   schemaVersion: number;

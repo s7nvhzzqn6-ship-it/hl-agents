@@ -1,7 +1,7 @@
 import { randomUUID } from "node:crypto";
 import { appendFile, mkdir, readFile, rename, writeFile } from "node:fs/promises";
 import path from "node:path";
-import type { ProactiveChannelView } from "@hl/protocol";
+import type { ProactiveChannelView } from "@hl/contracts";
 import { atomicWriteJson } from "./settings.ts";
 
 const SAFE_ID = /^[A-Za-z0-9._:-]+$/;

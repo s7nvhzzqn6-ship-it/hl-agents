@@ -5,7 +5,7 @@ import os from "node:os";
 import path from "node:path";
 import { startWebServer } from "@hl/host";
 import type { RunningWebServer } from "@hl/host";
-import type { BotSettingsView, SettingsView } from "@hl/protocol";
+import type { BotSettingsView, SettingsView } from "@hl/contracts";
 import { FakeProvider } from "../fixtures/fake-provider.ts";
 
 interface Harness {

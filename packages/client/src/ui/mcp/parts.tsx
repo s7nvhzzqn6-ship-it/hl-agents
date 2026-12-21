@@ -1,4 +1,4 @@
-import type { McpToolView } from "@hl/protocol";
+import type { McpToolView } from "@hl/contracts";
 import { WrenchIcon } from "../icons.tsx";
 
 export function Switch({

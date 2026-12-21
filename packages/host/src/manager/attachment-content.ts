@@ -1,7 +1,7 @@
 import path from "node:path";
 import { inflateRawSync, inflateSync } from "node:zlib";
 import type { ImageInput } from "@hl/ai";
-import type { AttachmentView } from "@hl/protocol";
+import type { AttachmentView } from "@hl/contracts";
 
 /** 图片转 data URL 的单个上限；更大只保留路径，避免请求体暴涨 */
 const MAX_IMAGE_BYTES = 8 * 1024 * 1024;

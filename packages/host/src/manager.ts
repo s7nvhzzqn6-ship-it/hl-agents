@@ -49,7 +49,7 @@ import type {
   CodeAgentProviderView,
   CodeAgentSettings,
   WorkspaceEnvironment,
-} from "@hl/protocol";
+} from "@hl/contracts";
 import type {
   BotSettingsView,
   ConversationMeta,
@@ -67,8 +67,8 @@ import type {
   StartTurnResult,
   TurnFileView,
   TurnView,
-} from "@hl/protocol";
-import { providerSupportsImages, DEFAULT_COMPUTER_SETTINGS, type BotStatus, type ComputerUseSettingsView } from "@hl/protocol";
+} from "@hl/contracts";
+import { providerSupportsImages, DEFAULT_COMPUTER_SETTINGS, type BotStatus, type ComputerUseSettingsView } from "@hl/contracts";
 import {
   compactKeepChars,
   messageChars,
@@ -412,7 +412,7 @@ export class BotManager {
   /** 远程桌面能力探测的短缓存：`botId|target|connectionId` -> 最近一次自检结果 */
   readonly computerProbeCache = new Map<
     string,
-    { at: number; doctor: import("@hl/protocol").ComputerDoctorView }
+    { at: number; doctor: import("@hl/contracts").ComputerDoctorView }
   >();
   /** 远端 SSH 连接注册表（凭证以 vault:// 引用落盘） */
   private readonly remote: RemoteRegistry;

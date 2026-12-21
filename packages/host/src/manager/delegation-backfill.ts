@@ -3,7 +3,7 @@ import { appendFile } from "node:fs/promises";
 import path from "node:path";
 import type { Message } from "@hl/ai";
 import type { AgentRuntime } from "@hl/agent-core";
-import type { ConversationMeta, HostEvent, ServerEvent, TurnFileView, TurnView } from "@hl/protocol";
+import type { ConversationMeta, HostEvent, ServerEvent, TurnFileView, TurnView } from "@hl/contracts";
 import type { ConversationRecord, InboxEntry } from "../store.ts";
 
 /** @ 提及与 bot_delegate 共用的回填记录：目标 Turn 结束后统一写回来源对话 */

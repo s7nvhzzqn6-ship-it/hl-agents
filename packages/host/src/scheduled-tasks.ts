@@ -9,7 +9,7 @@ import type {
   ScheduleRepeat,
   TaskTrigger,
   NotificationChannel,
-} from "@hl/protocol";
+} from "@hl/contracts";
 
 export interface ScheduledTaskRecord extends ScheduledTaskView {
   runs: ScheduledTaskRunView[];

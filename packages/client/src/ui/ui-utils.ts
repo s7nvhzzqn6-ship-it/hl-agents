@@ -2,7 +2,7 @@ import {
   MODEL_PROVIDER_PRESETS,
   type ModelProvider,
   type ReasoningEffortSetting,
-} from "@hl/protocol";
+} from "@hl/contracts";
 
 export function providerPreset(id: ModelProvider) {
   return MODEL_PROVIDER_PRESETS.find((preset) => preset.id === id) ?? MODEL_PROVIDER_PRESETS[0]!;

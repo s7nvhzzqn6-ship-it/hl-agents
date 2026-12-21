@@ -39,8 +39,8 @@ import type {
   ComputerUseSettingsView,
   HostEvent,
   WorkspaceEnvironment,
-} from "@hl/protocol";
-import { COMPUTER_TASK_TOOL_NAME, PLAN_TOOL_NAME } from "@hl/protocol";
+} from "@hl/contracts";
+import { COMPUTER_TASK_TOOL_NAME, PLAN_TOOL_NAME } from "@hl/contracts";
 import { collectCapabilities, aggregateCapabilities } from "./capabilities.ts";
 import type { ConversationState, RuntimeOptions } from "../manager.ts";
 import { codeAgentEnvForBot } from "./code-agent-api.ts";

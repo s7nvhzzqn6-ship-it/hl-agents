@@ -8,7 +8,7 @@ import type {
   InboxView,
   ServerEvent,
   TurnView,
-} from "@hl/protocol";
+} from "@hl/contracts";
 import { DEFAULT_BOT_ID } from "../bots.ts";
 import type { ConversationState } from "../manager.ts";
 import { isLegacyInboxReply } from "../store.ts";

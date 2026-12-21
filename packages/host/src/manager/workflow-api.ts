@@ -12,7 +12,7 @@ import type {
   WorkflowStep,
   WorkflowStepRecord,
   WorkflowsView,
-} from "@hl/protocol";
+} from "@hl/contracts";
 import { HttpError } from "./errors.ts";
 import { WorkflowError, WorkflowStore, workflowOwnerId } from "../workflows.ts";
 import { evaluateWorkflowExpression } from "../workflow-expression.ts";

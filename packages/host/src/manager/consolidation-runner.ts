@@ -1,6 +1,6 @@
 import type { Provider } from "@hl/ai";
 import type { SkillAuthor } from "@hl/harness";
-import type { HostEvent, TurnView } from "@hl/protocol";
+import type { HostEvent, TurnView } from "@hl/contracts";
 import { DEFAULT_BOT_ID, type BotRegistry } from "../bots.ts";
 import type { ConnectorCallInput } from "../connector-library.ts";
 import type { ConsolidationItem, ConsolidationStore } from "../consolidation.ts";
@@ -18,7 +18,7 @@ import {
   type SkillOutcomeStore,
 } from "../learning-skill-outcomes.ts";
 import { applyRecallOutcome, reflectTrace, shouldReflect } from "../learning-reflect.ts";
-import type { DiagnosisRouteView } from "@hl/protocol";
+import type { DiagnosisRouteView } from "@hl/contracts";
 import { makeDiagnosis, screenTrace, type DiagnosisWrite } from "../diagnosis.ts";
 import { finalizeDepth, lightDiagnosis, routeDepth } from "../diagnosis-engine.ts";
 import type { DiagnosisStore } from "../diagnosis.ts";

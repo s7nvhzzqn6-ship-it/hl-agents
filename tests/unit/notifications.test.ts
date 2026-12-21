@@ -2,7 +2,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { NotificationDispatcher, renderNotificationTemplate } from "@hl/host";
 import type { ConnectorCallInput } from "@hl/host";
-import type { NotificationEvent } from "@hl/protocol";
+import type { NotificationEvent } from "@hl/contracts";
 
 const EVENT: NotificationEvent = {
   kind: "run.finished",

@@ -39,7 +39,7 @@
     "playwright": "^1.65.1",
     "typescript": "^7.0.2",
     "@hl/host": "workspace:*",
-    "@hl/protocol": "workspace:*",
+    "@hl/contracts": "workspace:*",
     "@hl/wechat-ilink": "workspace:*"
   }
 }

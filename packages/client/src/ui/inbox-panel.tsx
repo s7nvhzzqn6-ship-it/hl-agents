@@ -6,7 +6,7 @@ import type {
   ProactiveChannelView,
   ProactiveConfigView,
   ProactiveSuggestionView,
-} from "@hl/protocol";
+} from "@hl/contracts";
 import { api } from "../core/index.ts";
 import { DialogShell } from "./dialog-shell.tsx";
 import { CheckIcon, InboxIcon } from "./icons.tsx";

@@ -1,5 +1,5 @@
 import type { Provider } from "@hl/ai";
-import type { KnowledgeSearchResultView } from "@hl/protocol";
+import type { KnowledgeSearchResultView } from "@hl/contracts";
 import { redactSecrets } from "@hl/harness";
 import type { KnowledgeStore } from "./knowledge.ts";
 import { CONCRETE_ACTION, hasInstructionOverride } from "./learning-guard.ts";

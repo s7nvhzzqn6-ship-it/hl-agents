@@ -1,4 +1,4 @@
-import type { CodeAgentProvider } from "@hl/protocol";
+import type { CodeAgentProvider } from "@hl/contracts";
 
 /**
  * 一家编码执行手的启动描述。

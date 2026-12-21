@@ -8,7 +8,7 @@ import type {
   ScheduledTasksView,
   UpdateStatusView,
   WorkflowsView,
-} from "@hl/protocol";
+} from "@hl/contracts";
 
 /**
  * 主进程侧的 utilityProcess 客户端。

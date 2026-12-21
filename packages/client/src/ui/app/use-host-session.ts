@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from "react";
-import type { BotSummary, ConversationSnapshot, ServerEvent, TurnView, WebMeta } from "@hl/protocol";
+import type { BotSummary, ConversationSnapshot, ServerEvent, TurnView, WebMeta } from "@hl/contracts";
 import { api, ApiError, openConversationStream } from "../../core/index.ts";
 import { applyRun, isMobileClient, type PendingSend } from "./helpers.ts";
 

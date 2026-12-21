@@ -1,6 +1,6 @@
 import { watch, type FSWatcher } from "node:fs";
 import path from "node:path";
-import type { HostEvent } from "@hl/protocol";
+import type { HostEvent } from "@hl/contracts";
 import type { BotRegistry } from "../bots.ts";
 import type { RetrievalCache } from "../context-cache.ts";
 import { stripFactProjection } from "../facts.ts";

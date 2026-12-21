@@ -8,8 +8,8 @@ import type {
   SettingsView,
   UpdateStatusView,
   WebMeta,
-} from "@hl/protocol";
-import { MODEL_PROVIDER_PRESETS, providerSupportsImages, type ModelProvider } from "@hl/protocol";
+} from "@hl/contracts";
+import { MODEL_PROVIDER_PRESETS, providerSupportsImages, type ModelProvider } from "@hl/contracts";
 import { api } from "../core/index.ts";
 import { preloadPage, type PageKey } from "./app/chunk-preload.ts";
 import {
@@ -468,7 +468,7 @@ export function GlobalSettingsDialog({
       }
       return value;
     };
-    let pricing: import("@hl/protocol").UsagePricing | undefined;
+    let pricing: import("@hl/contracts").UsagePricing | undefined;
     try {
       if (inputPrice && outputPrice) {
         pricing = {

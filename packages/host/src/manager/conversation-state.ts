@@ -10,8 +10,8 @@ import type {
   TurnFileView,
   TurnView,
   WorkspaceEnvironment,
-} from "@hl/protocol";
-import { normalizePlan, normalizeToolSteps, parseToolData, summarizeToolArgs } from "@hl/protocol";
+} from "@hl/contracts";
+import { normalizePlan, normalizeToolSteps, parseToolData, summarizeToolArgs } from "@hl/contracts";
 import type { BotRegistry } from "../bots.ts";
 import { HttpError } from "./errors.ts";
 import { BotSettingsStore, type BotSettings } from "../settings.ts";

@@ -20,7 +20,7 @@ import {
   type UsagePriceTier,
   type UiTheme,
   type WorkspaceEnvironment,
-} from "@hl/protocol";
+} from "@hl/contracts";
 import {
   isWslUncPath,
   wslDirectoryExistsAsync,
@@ -370,8 +370,8 @@ export function expandHome(value: string): string {
 }
 
 /** 归一化落盘的远端连接：只保留结构合法的条目，凭证引用原样保留 */
-function normalizeRemoteConnections(value: unknown[]): import("@hl/protocol").RemoteConnection[] {
-  const out: import("@hl/protocol").RemoteConnection[] = [];
+function normalizeRemoteConnections(value: unknown[]): import("@hl/contracts").RemoteConnection[] {
+  const out: import("@hl/contracts").RemoteConnection[] = [];
   for (const item of value) {
     if (!item || typeof item !== "object") continue;
     const c = item as Record<string, unknown>;

@@ -1,5 +1,5 @@
 import type { RunningWebServer } from "@hl/host";
-import type { HostEvent, UpdateStatusView } from "@hl/protocol";
+import type { HostEvent, UpdateStatusView } from "@hl/contracts";
 import type { PsResult } from "@hl/harness";
 import { startEmbeddedHost } from "./host.ts";
 

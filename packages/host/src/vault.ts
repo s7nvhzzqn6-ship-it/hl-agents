@@ -6,7 +6,7 @@ import type {
   VaultItemView,
   VaultKind,
   VaultProposalView,
-} from "@hl/protocol";
+} from "@hl/contracts";
 import { assertNoSecret } from "./secrets.ts";
 
 const SAFE_ID = /^cred-[A-Za-z0-9-]+$/;

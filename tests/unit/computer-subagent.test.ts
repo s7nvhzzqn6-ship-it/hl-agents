@@ -16,7 +16,7 @@ import {
   normalizeToolSteps,
   summarizeToolArgs,
   type ComputerUseSettingsView,
-} from "@hl/protocol";
+} from "@hl/contracts";
 
 function context(workspace: string, signal = new AbortController().signal): ToolContext {
   return {

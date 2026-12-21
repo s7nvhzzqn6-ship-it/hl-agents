@@ -64,7 +64,7 @@ export interface HarnessOptions {
   vaultTools?: boolean;
   /** 电脑操作模式与停止热键；启用时注入 computer_task 委派说明 */
   computerUse?: {
-    mode: import("@hl/protocol").ComputerUseMode;
+    mode: import("@hl/contracts").ComputerUseMode;
     stopHotkey: string;
     /** 操作目标：默认本机；remote-linux 表示通过 SSH 连接的远端 Linux 桌面 */
     target?: "local" | "remote-linux";

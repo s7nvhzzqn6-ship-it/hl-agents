@@ -7,7 +7,7 @@ import type {
   DiagnosisMetricView,
   DiagnosisRouteView,
   DiagnosisView,
-} from "@hl/protocol";
+} from "@hl/contracts";
 import {
   DiagnosisStore,
   deriveReason,

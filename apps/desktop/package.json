@@ -19,7 +19,7 @@
     "@hl/ai": "workspace:*",
     "@hl/harness": "workspace:*",
     "@hl/host": "workspace:*",
-    "@hl/protocol": "workspace:*",
+    "@hl/contracts": "workspace:*",
     "electron": "^45.5.0",
     "electron-builder": "^26.18.0",
     "electron-updater": "^6.8.11",

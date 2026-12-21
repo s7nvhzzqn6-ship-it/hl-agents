@@ -14,7 +14,7 @@ import type {
   KnowledgeSummaryView,
   KnowledgeType,
   KnowledgeView,
-} from "@hl/protocol";
+} from "@hl/contracts";
 import { localGitConfig, transientGitError } from "./local-git.ts";
 import { assertNoSecret, containsSecret, SecretDetectedError } from "./secrets.ts";
 

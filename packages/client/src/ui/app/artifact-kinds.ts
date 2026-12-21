@@ -1,4 +1,4 @@
-import type { TurnFileView } from "@hl/protocol";
+import type { TurnFileView } from "@hl/contracts";
 
 /** 产物类型：决定预览窗口的渲染方式和可用操作 */
 export type ArtifactKind = "image" | "html" | "text" | "pdf" | "docx" | "xlsx" | "pcap" | "video" | "other";

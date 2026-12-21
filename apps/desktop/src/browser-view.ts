@@ -21,7 +21,7 @@ import type {
   BrowserSpaceStatus,
   BrowserSpaceView,
   BrowserStorageState,
-} from "@hl/protocol";
+} from "@hl/contracts";
 
 export interface BrowserBounds {
   x: number;

@@ -1,4 +1,4 @@
-import type { McpTestResultView } from "@hl/protocol";
+import type { McpTestResultView } from "@hl/contracts";
 import { PlusIcon } from "../icons.tsx";
 
 /** 快速添加：只暴露名称 + 命令/URL，复杂配置走完整抽屉 */

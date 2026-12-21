@@ -7,7 +7,7 @@ import type {
   WorkflowRunView,
   WorkflowStep,
   WorkflowsView,
-} from "@hl/protocol";
+} from "@hl/contracts";
 import { api } from "../core/index.ts";
 import { ResizablePanel } from "./dialog-resize.tsx";
 import { readViewCache, writeViewCache } from "./app/view-cache.ts";

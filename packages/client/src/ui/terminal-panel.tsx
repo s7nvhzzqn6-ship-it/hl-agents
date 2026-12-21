@@ -2,7 +2,7 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import { Terminal } from "@xterm/xterm";
 import { FitAddon } from "@xterm/addon-fit";
 import { WebLinksAddon } from "@xterm/addon-web-links";
-import type { ShellServerMessage, ShellSessionView } from "@hl/protocol";
+import type { ShellServerMessage, ShellSessionView } from "@hl/contracts";
 
 /**
  * 工作区交互式终端面板。
