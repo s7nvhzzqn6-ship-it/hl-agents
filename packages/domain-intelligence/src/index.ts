@@ -17,4 +17,8 @@ export * from "./json.ts";
 
 export * from "./learning-relevance.ts";
 
+export * from "./notification-preferences.ts";
+export * from "./proactive-api.ts";
+export * from "./proactive-engine.ts";
+export * from "./proactive.ts";
 export const intelligenceDomain: DomainModule = { id: "intelligence", execution: "control" };
