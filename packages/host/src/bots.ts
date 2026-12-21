@@ -1,6 +1,6 @@
 import { mkdir, readFile, readdir, rm, writeFile } from "node:fs/promises";
 import path from "node:path";
-import type { BotStatus } from "@hl/contracts";
+import type { BotDeployment, BotStatus } from "@hl/contracts";
 
 export interface BotDefinition {
   schemaVersion: 1;
@@ -10,6 +10,8 @@ export interface BotDefinition {
   purpose?: string;
   /** 侧栏展示分组；空表示未分组 */
   group?: string;
+  /** 部署归属（为后续远端部署预留；缺省表示本机，旧数据兼容） */
+  deployment?: BotDeployment;
   status: "active" | "paused" | "retired";
 }
 
@@ -42,6 +44,16 @@ function assertSafeId(id: string): void {
   }
 }
 
+function normalizeDeployment(value: unknown): BotDeployment | undefined {
+  if (!value || typeof value !== "object") return undefined;
+  const raw = value as Partial<BotDeployment>;
+  const out: BotDeployment = {};
+  if (typeof raw.ownerNodeId === "string" && raw.ownerNodeId.trim()) out.ownerNodeId = raw.ownerNodeId.trim();
+  if (raw.env === "windows" || raw.env === "wsl" || raw.env === "remote") out.env = raw.env;
+  if (typeof raw.connectionId === "string" && raw.connectionId.trim()) out.connectionId = raw.connectionId.trim();
+  return Object.keys(out).length ? out : undefined;
+}
+
 function normalizeGroup(value: unknown): string | undefined {
   if (typeof value !== "string") return undefined;
   const group = value.trim().slice(0, MAX_GROUP);
@@ -64,6 +76,7 @@ function normalizeDefinition(raw: unknown, id: string): BotDefinition | null {
         ? bot.purpose.trim().slice(0, MAX_PURPOSE)
         : undefined,
     group: normalizeGroup(bot.group),
+    deployment: normalizeDeployment(bot.deployment),
     status,
   };
 }
