@@ -23,6 +23,24 @@ importers:
       '@hl/contracts':
         specifier: workspace:*
         version: link:packages/contracts
+      '@hl/domain-automation':
+        specifier: workspace:*
+        version: link:packages/domain-automation
+      '@hl/domain-bots':
+        specifier: workspace:*
+        version: link:packages/domain-bots
+      '@hl/domain-intelligence':
+        specifier: workspace:*
+        version: link:packages/domain-intelligence
+      '@hl/domain-memory':
+        specifier: workspace:*
+        version: link:packages/domain-memory
+      '@hl/domain-observability':
+        specifier: workspace:*
+        version: link:packages/domain-observability
+      '@hl/domain-security':
+        specifier: workspace:*
+        version: link:packages/domain-security
       '@hl/fabric':
         specifier: workspace:*
         version: link:packages/fabric
@@ -217,6 +235,42 @@ importers:
 
   packages/contracts: {}
 
+  packages/domain-automation:
+    dependencies:
+      '@hl/contracts':
+        specifier: workspace:*
+        version: link:../contracts
+
+  packages/domain-bots:
+    dependencies:
+      '@hl/contracts':
+        specifier: workspace:*
+        version: link:../contracts
+
+  packages/domain-intelligence:
+    dependencies:
+      '@hl/contracts':
+        specifier: workspace:*
+        version: link:../contracts
+
+  packages/domain-memory:
+    dependencies:
+      '@hl/contracts':
+        specifier: workspace:*
+        version: link:../contracts
+
+  packages/domain-observability:
+    dependencies:
+      '@hl/contracts':
+        specifier: workspace:*
+        version: link:../contracts
+
+  packages/domain-security:
+    dependencies:
+      '@hl/contracts':
+        specifier: workspace:*
+        version: link:../contracts
+
   packages/fabric: {}
 
   packages/harness:
@@ -255,6 +309,18 @@ importers:
       '@hl/contracts':
         specifier: workspace:*
         version: link:../contracts
+      '@hl/domain-automation':
+        specifier: workspace:*
+        version: link:../domain-automation
+      '@hl/domain-memory':
+        specifier: workspace:*
+        version: link:../domain-memory
+      '@hl/domain-observability':
+        specifier: workspace:*
+        version: link:../domain-observability
+      '@hl/domain-security':
+        specifier: workspace:*
+        version: link:../domain-security
       '@hl/harness':
         specifier: workspace:*
         version: link:../harness

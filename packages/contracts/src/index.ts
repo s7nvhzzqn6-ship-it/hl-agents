@@ -2839,3 +2839,4 @@ export * from "./identity.ts";
 export * from "./envelope.ts";
 export * from "./capabilities.ts";
 export * from "./deployment.ts";
+export * from "./domain.ts";
