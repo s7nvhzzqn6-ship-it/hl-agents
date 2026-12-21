@@ -5,7 +5,7 @@ import net from "node:net";
 import os from "node:os";
 import path from "node:path";
 import { createRequire } from "node:module";
-import { fileURLToPath } from "node:url";
+import { fileURLToPath, pathToFileURL } from "node:url";
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const DESKTOP_DIR = path.join(ROOT, "apps/desktop");
@@ -300,7 +300,8 @@ async function removeDir(dir) {
 }
 
 async function startHost(home, cwd) {
-  const child = spawn(process.execPath, [path.join(ROOT, "packages/host/bin/hl-web.mjs"), "--no-bash", "--port", "0"], {
+  const loader = pathToFileURL(path.join(ROOT, "scripts/workspace-ts-loader.mjs")).href;
+  const child = spawn(process.execPath, ["--import", loader, path.join(ROOT, "packages/host/bin/hl-web.mjs"), "--no-bash", "--port", "0"], {
     cwd,
     env: homeEnv(home, { DEEPSEEK_API_KEY: "smoke-no-call" }),
     stdio: ["ignore", "pipe", "pipe"],

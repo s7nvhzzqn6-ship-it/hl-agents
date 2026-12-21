@@ -62,29 +62,52 @@ function killProcessTree(pid) {
   spawnSync("taskkill", ["/pid", String(pid), "/T", "/F"], { stdio: "ignore", windowsHide: true });
 }
 
-// 启动前 5173 可能已被别的进程占着（例如单独跑了 pnpm web:ui）：这时本项目的 Vite 起不来，
-// 关停时绝不能按端口把它误杀，所以先把占用者记下来。
-const preexistingListener = VITE_VIA_SHELL ? listenerPidOnPort(UI_PORT) : null;
+// 重启时 5173 常被上次残留的 Vite 占住。先识别它是否就是本项目的 Vite：
+// 是则直接复用；否则杀掉占位进程，避免新 Vite 因 --strictPort 启动失败。
+async function isProjectVite() {
+  try {
+    const res = await fetch(VITE_URL, { signal: AbortSignal.timeout(2_000) });
+    const html = await res.text();
+    return html.includes("/@vite/client");
+  } catch {
+    return false;
+  }
+}
 
-const vite = spawn(
-  VITE_VIA_SHELL ? [PNPM, ...VITE_ARGS].join(" ") : PNPM,
-  VITE_VIA_SHELL ? [] : VITE_ARGS,
-  {
-    cwd: REPO_ROOT,
-    stdio: "inherit",
-    env: process.env,
-    detached: !VITE_VIA_SHELL,
-    shell: VITE_VIA_SHELL,
-  },
-);
+const existingListener = VITE_VIA_SHELL ? listenerPidOnPort(UI_PORT) : null;
+let reusableVite = false;
+if (existingListener && (await isProjectVite())) {
+  log("复用已有 Vite：" + VITE_URL);
+  reusableVite = true;
+} else if (existingListener) {
+  log("清理 5173 端口上的残留进程：" + existingListener);
+  killProcessTree(existingListener);
+  for (let i = 0; i < 20 && listenerPidOnPort(UI_PORT); i += 1) {
+    await new Promise((resolve) => setTimeout(resolve, 200));
+  }
+}
+
+const vite = reusableVite
+  ? null
+  : spawn(
+      VITE_VIA_SHELL ? [PNPM, ...VITE_ARGS].join(" ") : PNPM,
+      VITE_VIA_SHELL ? [] : VITE_ARGS,
+      {
+        cwd: REPO_ROOT,
+        stdio: "inherit",
+        env: process.env,
+        detached: !VITE_VIA_SHELL,
+        shell: VITE_VIA_SHELL,
+      },
+    );
 
 let exiting = false;
 function stopVite() {
-  if (!vite.pid) return;
+  if (!vite?.pid) return;
   if (process.platform === "win32") {
     killProcessTree(vite.pid);
-    // 启动前端口是空的，现在还在监听的进程一定出自本次启动，才允许按端口兜底
-    if (!preexistingListener) {
+    // 复用的 Vite 不属于本次启动，不能按端口误杀
+    if (!reusableVite) {
       const listener = listenerPidOnPort(UI_PORT);
       if (listener && listener !== vite.pid) killProcessTree(listener);
     }
@@ -107,7 +130,7 @@ function shutdown(code) {
 
 process.on("SIGINT", () => shutdown(0));
 process.on("SIGTERM", () => shutdown(0));
-vite.on("exit", (code) => {
+vite?.on("exit", (code) => {
   if (!exiting) {
     log("Vite 退出（" + code + "），同时停止桌面壳");
     shutdown(code ?? 0);

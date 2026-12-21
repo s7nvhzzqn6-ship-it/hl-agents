@@ -8,10 +8,11 @@
     "node": ">=22"
   },
   "scripts": {
-    "web": "node packages/host/bin/hl-web.mjs",
+    "web": "node --import ./scripts/workspace-ts-loader.mjs packages/host/bin/hl-web.mjs",
     "web:ui": "pnpm --dir apps/web dev",
     "web:build": "pnpm --dir apps/web build",
     "web:smoke": "node --import ./scripts/workspace-ts-loader.mjs scripts/ui-smoke.mjs",
+    "bootstrap": "node scripts/setup-workspace.mjs",
     "check": "tsc --noEmit",
     "check:web": "tsc --noEmit -p packages/client/tsconfig.json && tsc --noEmit -p apps/web/tsconfig.json",
     "eval:memory": "node --import ./scripts/workspace-ts-loader.mjs scripts/memory-eval.mjs",
@@ -20,7 +21,7 @@
     "demo:mcp": "node examples/mcp-demo-server.mjs --selftest",
     "test": "node ./scripts/run-tests.mjs",
     "test:serial": "node ./scripts/run-tests.mjs --serial",
-    "web:lan": "node packages/host/bin/hl-web.mjs --lan",
+    "web:lan": "node --import ./scripts/workspace-ts-loader.mjs packages/host/bin/hl-web.mjs --lan",
     "desktop": "pnpm --dir apps/desktop dev",
     "desktop:build": "pnpm --dir apps/desktop build",
     "desktop:start": "pnpm --dir apps/desktop start",

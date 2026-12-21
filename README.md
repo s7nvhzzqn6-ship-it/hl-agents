@@ -37,12 +37,14 @@
 ## 快速开始
 
 ```bash
-pnpm install
+pnpm bootstrap
 mkdir -p .hl
 cp config.example.yaml .hl/config.yaml
 # 编辑 .hl/config.yaml，填入 api_key 或使用 api_key_env
 export DEEPSEEK_API_KEY=sk-...
 ```
+
+`pnpm bootstrap` 是唯一安装入口：先执行 pnpm 安装，再自动处理 Windows 上 pnpm workspace junction 无法被 Node 读取的问题。不要直接用 `pnpm install`，否则桌面端会因为 `@hl/*` 解析失败而启动不起来。
 
 启动 Web 或桌面端：
 
@@ -102,6 +104,7 @@ curl -b cookies.txt -H 'content-type: application/json' \
 
 | 命令 | 作用 |
 |---|---|
+| `pnpm bootstrap` | 安装依赖并修复工作区链接（Windows 必用） |
 | `pnpm web` | 启动 host + Web UI |
 | `pnpm web:ui` | 单独启动 Vite 前端（另开终端） |
 | `pnpm web:lan` | 监听局域网，供手机扫码连接 |
