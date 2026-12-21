@@ -1,9 +1,13 @@
 {
   "version": 1,
-  "generatedAt": "2026-12-21T07:06:36.539Z",
+  "generatedAt": "2026-12-21T07:11:32.844Z",
   "routes": {
     "literals": [
+      "/api/auth/change-password",
+      "/api/auth/login",
       "/api/auth/logout",
+      "/api/auth/me",
+      "/api/auth/users",
       "/api/backup",
       "/api/backup/restore",
       "/api/bots",

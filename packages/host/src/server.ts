@@ -11,6 +11,8 @@ import { setGuardRewriteRules, type GuardRewriteRules } from "@hl/ai";
 import { createBrowserRuntime, encodeLiveFrameBinary, normalizeLiveConfig } from "@hl/harness";
 import type { AppConfig, BrowserControl, BrowserRuntime } from "@hl/harness";
 import { Auth, type AuthService } from "./auth.ts";
+import { AccountAuthService } from "./account-auth.ts";
+import { UserStore, SessionStore } from "@hl/domain-auth";
 import { BotRegistry, DEFAULT_BOT_ID } from "./bots.ts";
 import { createHeadlessBrowserControl } from "./browser-runtime-headless.ts";
 import { MemoryStore } from "./memory.ts";
@@ -169,12 +171,23 @@ export async function startWebServer(options: WebServerOptions): Promise<Running
     : host === "0.0.0.0" || host === "::"
       ? lanAddresses()
       : [host];
-  const auth = new Auth({
+  const tokenAuth = new Auth({
     dataDir,
     publicUrl: options.publicUrl,
     secure: options.publicUrl?.startsWith("https://") ?? false,
     extraHosts: lanIps,
   });
+  await tokenAuth.init();
+  const userStore = new UserStore(dataDir);
+  const sessionStore = new SessionStore(dataDir);
+  // 首次 owner 初始化：优先环境变量；否则保留 bootstrap 引导码由本机设置
+  const envUser = process.env.HL_ADMIN_USER?.trim();
+  const envPass = process.env.HL_ADMIN_PASSWORD;
+  await userStore.load();
+  if (!userStore.hasOwner() && envUser && envPass) {
+    try { await userStore.createUser(envUser, envPass, "owner"); } catch { /* 已存在则忽略 */ }
+  }
+  const auth = new AccountAuthService({ token: tokenAuth, users: userStore, sessions: sessionStore });
   await auth.init();
   // 云端映射地址加入 Host 白名单（配好后运行时可再更新）
   let remoteBaseUrl = options.remoteBaseUrl?.trim().replace(/\/$/, "") ?? "";
@@ -513,11 +526,82 @@ async function handleRequest(
     return;
   }
 
+  // ---- 账户认证 API（在统一认证闸门之前放行）----
+  const accountAuth = ctx.auth as AccountAuthService;
+  if (pathname === "/api/auth/login") {
+    if (req.method !== "POST") {
+      sendError(res, new HttpError(405, "METHOD_NOT_ALLOWED", "method not allowed"));
+      return;
+    }
+    const body = await readJson(req);
+    const username = String(body.username ?? "");
+    const password = String(body.password ?? "");
+    if (!username || !password) {
+      sendError(res, new HttpError(400, "INVALID_CREDENTIALS", "username and password required"));
+      return;
+    }
+    const result = await accountAuth.login(username, password);
+    if ("reason" in result) {
+      const code = result.reason === "LOCKED" ? "ACCOUNT_LOCKED" : "INVALID_CREDENTIALS";
+      sendError(res, new HttpError(401, code, code === "ACCOUNT_LOCKED" ? "account temporarily locked" : "invalid credentials"));
+      return;
+    }
+    res.writeHead(200, {
+      "Content-Type": "application/json; charset=utf-8",
+      "Set-Cookie": result.cookie,
+      "Cache-Control": "no-store",
+    });
+    res.end(JSON.stringify({ user: result.user, expiresAt: result.expiresAt }));
+    return;
+  }
+
+  if (pathname === "/api/auth/me") {
+    const principal = accountAuth.principal(req.headers.cookie);
+    if (!principal) {
+      sendError(res, new HttpError(401, "UNAUTHENTICATED", "authentication required"));
+      return;
+    }
+    sendJson(res, 200, { principal });
+    return;
+  }
+
+  if (pathname === "/api/auth/change-password") {
+    if (req.method !== "POST") {
+      sendError(res, new HttpError(405, "METHOD_NOT_ALLOWED", "method not allowed"));
+      return;
+    }
+    const principal = accountAuth.principal(req.headers.cookie);
+    if (!principal?.userId) {
+      sendError(res, new HttpError(401, "UNAUTHENTICATED", "authentication required"));
+      return;
+    }
+    const body = await readJson(req);
+    const ok = await accountAuth.users.changePassword(principal.userId, String(body.oldPassword ?? ""), String(body.newPassword ?? ""));
+    if (!ok) {
+      sendError(res, new HttpError(400, "INVALID_CREDENTIALS", "old password mismatch"));
+      return;
+    }
+    await accountAuth.sessions.revokeAllForUser(principal.userId);
+    sendJson(res, 200, { ok: true });
+    return;
+  }
+
+  if (pathname === "/api/auth/users" && req.method === "GET") {
+    const principal = accountAuth.principal(req.headers.cookie);
+    if (!accountAuth.authorize(principal, "user:manage")) {
+      sendError(res, new HttpError(principal ? 403 : 401, principal ? "FORBIDDEN" : "UNAUTHENTICATED", "forbidden"));
+      return;
+    }
+    sendJson(res, 200, { users: accountAuth.users.list() });
+    return;
+  }
+
   if (pathname === "/api/auth/logout") {
     if (req.method !== "POST") {
       sendError(res, new HttpError(405, "METHOD_NOT_ALLOWED", "method not allowed"));
       return;
     }
+    await accountAuth.logout(req.headers.cookie);
     res.writeHead(204, { "Set-Cookie": ctx.auth.logoutCookie(), "Cache-Control": "no-store" });
     res.end();
     return;
