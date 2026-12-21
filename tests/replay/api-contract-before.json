@@ -1,6 +1,6 @@
 {
   "version": 1,
-  "generatedAt": "2026-12-21T08:22:18.725Z",
+  "generatedAt": "2026-12-21T08:25:02.926Z",
   "routes": {
     "literals": [
       "/api/auth/change-password",

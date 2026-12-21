@@ -2585,6 +2585,11 @@ if (segments[1] === "bots" && segments[2]) {
   }
 
   if (segments[3] === "turns" && method === "POST") {
+    // M3：远端部署的 bot 由节点执行；节点离线时明确失败，不静默排队
+    const ownerNodeId = await ctx.manager.getBotDeployment(botId);
+    if (ownerNodeId && !ctx.nodeRegistry.isOnline(ownerNodeId)) {
+      throw new HttpError(503, "NODE_OFFLINE", "bot is deployed to an offline node: " + ownerNodeId);
+    }
     const body = await readJson(req);
     const input = typeof body.input === "string" ? body.input : "";
     const clientTurnId = typeof body.clientTurnId === "string" ? body.clientTurnId : "";
