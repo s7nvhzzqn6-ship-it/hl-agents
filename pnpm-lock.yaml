@@ -286,15 +286,27 @@ importers:
       '@hl/ai':
         specifier: workspace:*
         version: link:../ai
+      '@hl/code-agents':
+        specifier: workspace:*
+        version: link:../code-agents
       '@hl/contracts':
         specifier: workspace:*
         version: link:../contracts
+      '@hl/domain-automation':
+        specifier: workspace:*
+        version: link:../domain-automation
       '@hl/domain-intelligence':
         specifier: workspace:*
         version: link:../domain-intelligence
       '@hl/domain-memory':
         specifier: workspace:*
         version: link:../domain-memory
+      '@hl/domain-observability':
+        specifier: workspace:*
+        version: link:../domain-observability
+      '@hl/domain-security':
+        specifier: workspace:*
+        version: link:../domain-security
       '@hl/harness':
         specifier: workspace:*
         version: link:../harness
@@ -307,36 +319,69 @@ importers:
       '@hl/contracts':
         specifier: workspace:*
         version: link:../contracts
+      '@hl/domain-bots':
+        specifier: workspace:*
+        version: link:../domain-bots
       '@hl/domain-memory':
         specifier: workspace:*
         version: link:../domain-memory
+      '@hl/domain-observability':
+        specifier: workspace:*
+        version: link:../domain-observability
       '@hl/harness':
         specifier: workspace:*
         version: link:../harness
 
   packages/domain-memory:
     dependencies:
-      '@hl/contracts':
+      '@hl/agent-core':
         specifier: workspace:*
-        version: link:../contracts
-      '@hl/domain-security':
-        specifier: workspace:*
-        version: link:../domain-security
-
-  packages/domain-observability:
-    dependencies:
+        version: link:../agent-core
       '@hl/ai':
         specifier: workspace:*
         version: link:../ai
       '@hl/contracts':
         specifier: workspace:*
         version: link:../contracts
+      '@hl/domain-bots':
+        specifier: workspace:*
+        version: link:../domain-bots
+      '@hl/domain-intelligence':
+        specifier: workspace:*
+        version: link:../domain-intelligence
+      '@hl/domain-observability':
+        specifier: workspace:*
+        version: link:../domain-observability
+      '@hl/domain-security':
+        specifier: workspace:*
+        version: link:../domain-security
+      '@hl/harness':
+        specifier: workspace:*
+        version: link:../harness
+
+  packages/domain-observability:
+    dependencies:
+      '@hl/agent-core':
+        specifier: workspace:*
+        version: link:../agent-core
+      '@hl/ai':
+        specifier: workspace:*
+        version: link:../ai
+      '@hl/contracts':
+        specifier: workspace:*
+        version: link:../contracts
+      '@hl/domain-bots':
+        specifier: workspace:*
+        version: link:../domain-bots
       '@hl/harness':
         specifier: workspace:*
         version: link:../harness
 
   packages/domain-security:
     dependencies:
+      '@hl/agent-core':
+        specifier: workspace:*
+        version: link:../agent-core
       '@hl/contracts':
         specifier: workspace:*
         version: link:../contracts

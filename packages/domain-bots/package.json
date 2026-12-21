@@ -16,6 +16,10 @@
     "@hl/agent-core": "workspace:*",
     "@hl/harness": "workspace:*",
     "@hl/domain-memory": "workspace:*",
-    "@hl/domain-intelligence": "workspace:*"
+    "@hl/domain-intelligence": "workspace:*",
+    "@hl/domain-automation": "workspace:*",
+    "@hl/code-agents": "workspace:*",
+    "@hl/domain-security": "workspace:*",
+    "@hl/domain-observability": "workspace:*"
   }
 }
