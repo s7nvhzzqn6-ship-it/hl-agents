@@ -5,6 +5,7 @@ import type {
   BotOptionView,
   BotSettingsView,
   BotSummary,
+  BotUiDescriptor,
   CheckpointListView,
   CheckpointView,
   CheckpointRestoreView,
@@ -706,6 +707,7 @@ export const api = {
       codeAgentCapabilitiesWsl?: BotSettingsView["codeAgentCapabilitiesWsl"];
       codeAgentCapabilitiesRemote?: BotSettingsView["codeAgentCapabilitiesRemote"];
       autoOpenRemoteDesktop?: boolean;
+      ui?: BotUiDescriptor | null;
     },
   ): Promise<BotSettingsView> =>
     request<BotSettingsView>(botPath(botId) + "/settings", {

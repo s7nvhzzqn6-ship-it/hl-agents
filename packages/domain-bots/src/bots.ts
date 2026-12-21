@@ -1,6 +1,6 @@
 import { mkdir, readFile, readdir, rm, writeFile } from "node:fs/promises";
 import path from "node:path";
-import type { BotDeployment, BotStatus } from "@hl/contracts";
+import type { BotDeployment, BotStatus, BotUiDescriptor } from "@hl/contracts";
 
 export interface BotDefinition {
   schemaVersion: 1;
@@ -12,6 +12,8 @@ export interface BotDefinition {
   group?: string;
   /** 部署归属（为后续远端部署预留；缺省表示本机，旧数据兼容） */
   deployment?: BotDeployment;
+  /** UI 描述符（身份/配置形态）；缺省按 general Bot 处理 */
+  ui?: BotUiDescriptor;
   status: "active" | "paused" | "retired";
 }
 
@@ -54,6 +56,20 @@ function normalizeDeployment(value: unknown): BotDeployment | undefined {
   return Object.keys(out).length ? out : undefined;
 }
 
+function normalizeUi(value: unknown): BotUiDescriptor | undefined {
+  if (!value || typeof value !== "object") return undefined;
+  const raw = value as Partial<BotUiDescriptor>;
+  const out: BotUiDescriptor = {};
+  if (typeof raw.kind === "string" && raw.kind.trim()) out.kind = raw.kind.trim().slice(0, 32);
+  if (typeof raw.icon === "string" && raw.icon.trim()) out.icon = raw.icon.trim().slice(0, 32);
+  if (typeof raw.color === "string" && /^#[0-9a-fA-F]{6}$/.test(raw.color)) out.color = raw.color;
+  if (Array.isArray(raw.settingsTabs)) {
+    const tabs = raw.settingsTabs.filter((t): t is string => typeof t === "string").slice(0, 16);
+    if (tabs.length) out.settingsTabs = tabs;
+  }
+  return Object.keys(out).length ? out : undefined;
+}
+
 function normalizeGroup(value: unknown): string | undefined {
   if (typeof value !== "string") return undefined;
   const group = value.trim().slice(0, MAX_GROUP);
@@ -77,6 +93,7 @@ function normalizeDefinition(raw: unknown, id: string): BotDefinition | null {
         : undefined,
     group: normalizeGroup(bot.group),
     deployment: normalizeDeployment(bot.deployment),
+    ui: normalizeUi(bot.ui),
     status,
   };
 }
@@ -193,6 +210,8 @@ export class BotRegistry {
     purpose?: string;
     group?: string;
     status?: BotStatus;
+    deployment?: BotDeployment;
+    ui?: BotUiDescriptor;
   }): Promise<BotDefinition> {
     assertSafeId(input.id);
     const existing = await this.get(input.id);
@@ -207,6 +226,8 @@ export class BotRegistry {
       alias: input.alias?.slice(0, 64) ?? existing?.alias,
       purpose,
       group: normalizeGroup(input.group ?? existing?.group),
+      deployment: input.deployment ?? existing?.deployment,
+      ui: input.ui ?? existing?.ui,
       status: input.status ?? existing?.status ?? "active",
     };
     await mkdir(path.dirname(this.botFile(input.id)), { recursive: true, mode: 0o700 });

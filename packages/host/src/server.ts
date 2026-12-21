@@ -2037,6 +2037,7 @@ if (segments[1] === "bots" && segments[2]) {
           codeAgentCapabilitiesWsl: body.codeAgentCapabilitiesWsl,
           codeAgentCapabilitiesRemote: body.codeAgentCapabilitiesRemote,
           autoOpenRemoteDesktop: body.autoOpenRemoteDesktop,
+          ui: body.ui,
         }),
       );
       return true;

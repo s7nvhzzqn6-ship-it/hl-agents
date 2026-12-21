@@ -1,8 +1,9 @@
 import { useCallback, useEffect, useState } from "react";
-import type { BotSettingsView, CodeAgentProvider, CodeAgentProviderView, CodeAgentProvidersView, CodeAgentSettings, LearningConfigView, LearningTraceDetailView, LearningView } from "@hl/contracts";
+import type { BotUiDescriptor, BotSettingsView, CodeAgentProvider, CodeAgentProviderView, CodeAgentProvidersView, CodeAgentSettings, LearningConfigView, LearningTraceDetailView, LearningView } from "@hl/contracts";
 import { type BotAvatarColor, type BotAvatarShape, type BotAvatarStyle } from "@hl/contracts";
 import { api } from "../core/index.ts";
 import { preloadPage } from "./app/chunk-preload.ts";
+import { visibleSettingsTabs } from "./app/bot-settings-registry.ts";
 import {
   workspaceEnvHint,
   workspaceEnvOptions,
@@ -59,6 +60,7 @@ export function BotSettingsDialog({
   const [avatarShape, setAvatarShape] = useState<BotAvatarShape>(
     () => defaultAvatar(botId).shape,
   );
+  const [uiColor, setUiColor] = useState<string>("");
   const [avatarColor, setAvatarColor] = useState<BotAvatarColor>(
     () => defaultAvatar(botId).color,
   );
@@ -72,6 +74,14 @@ export function BotSettingsDialog({
   const [error, setError] = useState<string | null>(null);
   const [confirmArchive, setConfirmArchive] = useState(false);
   const [tab, setTab] = useState<BotSettingsTab>(initialTab);
+  // 若 Bot 的 ui.settingsTabs 裁剪掉了当前 Tab，自动落到第一个可见 Tab。
+  useEffect(() => {
+    if (!view) return;
+    const visible = visibleSettingsTabs(view.ui);
+    if (visible.length && !visible.some((t) => t.key === tab)) {
+      setTab(visible[0]!.key as BotSettingsTab);
+    }
+  }, [view, tab]);
   const [loadError, setLoadError] = useState<string | null>(null);
   const [toolQuery, setToolQuery] = useState("");
   const [stepsDraft, setStepsDraft] = useState("16");
@@ -121,6 +131,7 @@ export function BotSettingsDialog({
         const fallback = defaultAvatar(botId);
         setAvatarShape(loaded.avatar?.shape ?? fallback.shape);
         setAvatarColor(loaded.avatar?.color ?? fallback.color);
+        setUiColor(loaded.ui?.color ?? "");
         setAvatarOpen(false);
         setGroup(loaded.group ?? "");
         setWorkspace(loaded.workspace);
@@ -332,6 +343,7 @@ export function BotSettingsDialog({
     codeAgentCapabilitiesWsl?: BotSettingsView["codeAgentCapabilitiesWsl"];
     codeAgentCapabilitiesRemote?: BotSettingsView["codeAgentCapabilitiesRemote"];
     autoOpenRemoteDesktop?: boolean;
+    ui?: BotUiDescriptor | null;
   }): Promise<void> {
     if (saving) return;
     setSaving(true);
@@ -646,16 +658,7 @@ export function BotSettingsDialog({
       title="Bot 配置"
       subtitle="这个名字 Bot 的专属设置"
       onClose={onClose}
-      tabs={[
-        { key: "general", label: "基本" },
-        { key: "tools", label: "工具" },
-        { key: "skills", label: "Skills" },
-        { key: "mcp", label: "MCP" },
-        { key: "connectors", label: "连接器" },
-        { key: "codeAgent", label: "编码助手" },
-        { key: "soul", label: "人格" },
-        { key: "learning", label: "自学习" },
-      ]}
+      tabs={visibleSettingsTabs(view?.ui).map((t) => ({ key: t.key, label: t.label }))}
       activeTab={tab}
       onTab={(key) => setTab(key as typeof tab)}
     >
@@ -748,6 +751,31 @@ export function BotSettingsDialog({
                 </div>
               </div>
             ) : null}
+            {/* 身份色：自定义 Bot 的头像身份色，覆盖按 id 哈希的默认色 */}
+            <div className="mt-3 border-t border-black/[0.06] pt-3">
+              <div className="text-[12px] text-zinc-600">身份色（自定义会覆盖默认头像色）</div>
+              <div className="mt-1.5 flex flex-wrap items-center gap-2">
+                {["#14b8a6", "#3b82f6", "#8b5cf6", "#f59e0b", "#ec4899", "#ef4444"].map((c) => (
+                  <button
+                    key={c}
+                    type="button"
+                    aria-label={`身份色 ${c}`}
+                    onClick={() => { setUiColor(c); void patch({ ui: { ...(view?.ui ?? {}), color: c } }); }}
+                    className={`h-6 w-6 rounded-full ring-2 transition ${uiColor === c ? "ring-zinc-900" : "ring-transparent hover:ring-zinc-300"}`}
+                    style={{ background: c }}
+                  />
+                ))}
+                {uiColor ? (
+                  <button
+                    type="button"
+                    onClick={() => { setUiColor(""); void patch({ ui: null }); }}
+                    className="h-6 rounded px-2 text-[11px] text-zinc-500 hover:bg-black/[0.04]"
+                  >
+                    恢复默认
+                  </button>
+                ) : null}
+              </div>
+            </div>
           </section>
 
           <section className="rounded-2xl bg-black/[0.04] p-4">

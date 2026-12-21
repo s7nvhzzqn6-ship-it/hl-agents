@@ -2248,6 +2248,7 @@ export function OtherBotRow({
             name={item.name}
             seed={item.id}
             avatar={item.avatar}
+            colorOverride={item.ui?.color}
             phase={phase}
             size={36}
             animated
@@ -2291,6 +2292,7 @@ export function OtherBotRow({
               name={item.name}
               seed={item.id}
               avatar={item.avatar}
+              colorOverride={item.ui?.color}
               phase={phase}
               size={32}
               animated

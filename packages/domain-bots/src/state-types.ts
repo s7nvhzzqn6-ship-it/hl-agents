@@ -11,6 +11,7 @@ import type { ImageInput } from "@hl/ai";
 import type {
   AttachmentView,
   BotAvatarStyle,
+  BotUiDescriptor,
   BotStatus,
   CodeAgentCapabilitySettings,
   CodeAgentProvider,
@@ -71,6 +72,8 @@ export interface BotSettings {
   skillDirsRemote?: string[];
   codeAgentCapabilitiesRemote?: Partial<Record<CodeAgentProvider, CodeAgentCapabilitySettings>>;
   autoOpenRemoteDesktop?: boolean;
+  /** UI 描述符：身份色/图标/配置 Tab 形态（商用级 Bot 差异化） */
+  ui?: BotUiDescriptor;
 }
 
 /** BotSettingsStore 的结构化契约（host 的 BotSettingsStore 类满足此接口） */

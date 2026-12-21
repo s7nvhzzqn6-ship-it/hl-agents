@@ -105,6 +105,7 @@ export function BotAvatar({
   animated = false,
   muted,
   className = "",
+  colorOverride,
 }: {
   name: string;
   /** 稳定身份（Bot id）；不传时退回 name。 */
@@ -118,6 +119,8 @@ export function BotAvatar({
   /** 默认只在动态空闲态稍微褪色，消息列表里的静态头像保持身份色。 */
   muted?: boolean;
   className?: string;
+  /** 自定义身份色（hex），覆盖枚举色与 id 哈希色；用于 Bot ui.color。 */
+  colorOverride?: string;
 }) {
   const hostRef = useRef<HTMLSpanElement | null>(null);
   const instanceRef = useRef<ReturnType<typeof createBot> | null>(null);
@@ -132,9 +135,11 @@ export function BotAvatar({
     AVATAR_SHAPES[fallback.shape] ??
     AVATAR_SHAPES.blob;
   const ink =
-    avatar?.color && (BOT_AVATAR_COLORS as readonly string[]).includes(avatar.color)
-      ? avatar.color
-      : fallback.ink;
+    colorOverride && /^#[0-9a-fA-F]{6}$/.test(colorOverride)
+      ? colorOverride
+      : avatar?.color && (BOT_AVATAR_COLORS as readonly string[]).includes(avatar.color)
+        ? avatar.color
+        : fallback.ink;
   const motion = PHASE_MOTION[resolvedPhase];
   const dimmed = muted ?? (animated && resolvedPhase === "idle");
 

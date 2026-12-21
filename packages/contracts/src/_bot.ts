@@ -9,6 +9,36 @@ import type { WorkspaceEnvironment } from "./_workspace.ts";
 import type { ReasoningEffortSetting } from "./_settings.ts";
 import type { CodeAgentCapabilitySettings, CodeAgentProvider, CodeAgentProviderView, CodeAgentSettings, SkillSummaryView } from "./_capability.ts";
 import type { ConnectorView } from "./_connector.ts";
+import type { BotDeployment } from "./deployment.ts";
+
+/**
+ * Bot 类型：决定配置 Tab 集合与界面形态。缺省（旧 Bot）按 general 处理，显示全部能力，
+ * 保证向后兼容。自定义 Bot 可用 custom 并配合 settingsTabs 精确裁剪。
+ */
+export type BotKind = "general" | "custom" | "code-agent" | (string & {});
+
+/** Bot 的 UI 描述符：身份（图标/颜色）+ 配置形态。全部可选，旧 Bot 走默认。 */
+export interface BotUiDescriptor {
+  kind?: BotKind;
+  /** 自定义图标名（对应前端图标集 key）；缺省按头像渲染 */
+  icon?: string;
+  /** 自定义身份色（hex），覆盖按 id 哈希的默认头像色 */
+  color?: string;
+  /** 允许出现的配置 Tab key；缺省显示全部 */
+  settingsTabs?: string[];
+}
+
+/**
+ * Bot 的电脑 视图：把现有 Computer Use 内核（本机/SSH 远端）与远端部署状态
+ * 统一暴露给前端。前端据此呈现电脑运行位置与状态，屏蔽 backendForBot 细节。
+ */
+export interface BotComputerView {
+  runningOn: "local" | "remote" | "node";
+  locationName?: string;
+  env: WorkspaceEnvironment;
+  desktop: boolean;
+  mode: string;
+}
 
 export type DeliveryStatus =
   | "streaming"
@@ -62,6 +92,10 @@ export interface BotSummary {
   lastActiveAt: string;
   /** 调用 computer_* 时是否自动弹出远程桌面画面（只读观看） */
   autoOpenRemoteDesktop?: boolean;
+  /** UI 描述符（身份/配置形态）；缺省按 general Bot 处理 */
+  ui?: BotUiDescriptor;
+  /** 部署归属（远端节点预留）；缺省表示本机 */
+  deployment?: BotDeployment;
 }
 
 export interface BotDetail extends BotSummary {
@@ -70,6 +104,8 @@ export interface BotDetail extends BotSummary {
   configPath?: string | null;
   trust: "owner" | "trusted" | "known" | "external";
   tools: Array<{ name: string; risk: string; description?: string }>;
+  /** 「它的电脑」状态（本机/SSH 远端/预留节点） */
+  computer?: BotComputerView;
 }
 
 export interface BotSettingsView {
@@ -79,6 +115,8 @@ export interface BotSettingsView {
   status: BotStatus;
   /** 自定义头像；缺省时前端按 Bot id 生成 */
   avatar?: BotAvatarStyle;
+  /** UI 描述符（身份色/图标/配置 Tab 形态） */
+  ui?: BotUiDescriptor;
   /** 侧栏展示分组；空表示未分组 */
   group?: string;
   /** 现有分组，供选择或补全 */
@@ -170,4 +208,3 @@ export interface BotOptionView {
   status: "active" | "paused" | "retired";
   model: string;
 }
-

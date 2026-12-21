@@ -248,6 +248,7 @@ export const botViews = {
           : undefined,
         lastActiveAt: state.record.updatedAt,
         autoOpenRemoteDesktop: state.profile.autoOpenRemoteDesktop ?? false,
+        ...(state.profile.ui ? { ui: state.profile.ui } : {}),
       });
     }
     summaries.sort((a, b) =>
@@ -328,6 +329,13 @@ export const botViews = {
         risk: tool.risk,
         description: tool.description,
       })),
+      ...(state.profile.ui ? { ui: state.profile.ui } : {}),
+      computer: {
+        runningOn: state.profile.workspaceEnv === "remote" ? "remote" : "local",
+        env: state.profile.workspaceEnv ?? "windows",
+        desktop: true,
+        mode: "auto",
+      },
     };
   },
 
@@ -417,6 +425,7 @@ export const botViews = {
       name: state.profile.name,
       status: state.status,
       ...(state.profile.avatar ? { avatar: state.profile.avatar } : {}),
+      ...(state.profile.ui ? { ui: state.profile.ui } : {}),
       group: state.group,
       groups,
       workspace: state.profile.workspace,

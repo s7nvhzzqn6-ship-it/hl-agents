@@ -7,6 +7,7 @@ import {
   BOT_AVATAR_SHAPES,
   DEFAULT_COMPUTER_SETTINGS,
   type BotAvatarStyle,
+  type BotUiDescriptor,
   type CodeAgentCapabilitySettings,
   type CodeAgentProvider,
   type CodeAgentSettings,
@@ -224,6 +225,20 @@ export function normalizeContextChars(value: unknown, fallback: number): number 
 
 const AVATAR_SHAPES = new Set<string>(BOT_AVATAR_SHAPES);
 const AVATAR_COLORS = new Set<string>(BOT_AVATAR_COLORS);
+
+export function normalizeUi(value: unknown): BotUiDescriptor | undefined {
+  if (!value || typeof value !== "object") return undefined;
+  const raw = value as Partial<BotUiDescriptor>;
+  const out: BotUiDescriptor = {};
+  if (typeof raw.kind === "string" && raw.kind.trim()) out.kind = raw.kind.trim().slice(0, 32);
+  if (typeof raw.icon === "string" && raw.icon.trim()) out.icon = raw.icon.trim().slice(0, 32);
+  if (typeof raw.color === "string" && /^#[0-9a-fA-F]{6}$/.test(raw.color)) out.color = raw.color;
+  if (Array.isArray(raw.settingsTabs)) {
+    const tabs = raw.settingsTabs.filter((t): t is string => typeof t === "string").slice(0, 16);
+    if (tabs.length) out.settingsTabs = tabs;
+  }
+  return Object.keys(out).length ? out : undefined;
+}
 
 export function normalizeAvatar(value: unknown): BotAvatarStyle | undefined {
   if (!value || typeof value !== "object") return undefined;
@@ -701,6 +716,7 @@ export class BotSettingsStore {
           typeof parsed.autoOpenRemoteDesktop === "boolean"
             ? parsed.autoOpenRemoteDesktop
             : (fallback.autoOpenRemoteDesktop ?? false),
+        ui: normalizeUi(parsed.ui) ?? fallback.ui,
       };
     } catch {
       return { ...fallback, schemaVersion: 1 };
