@@ -1961,7 +1961,9 @@ if (url.pathname === "/api/bots") {
   }
   if (method === "POST") {
     const body = await readJson(req);
-    sendJson(res, 201, await ctx.manager.createBot(body));
+    const caller = ctx.auth.authenticate(req.headers.cookie);
+    const createInput = { ...body, ownerUserId: caller?.kind === "user" ? caller.userId : undefined };
+    sendJson(res, 201, await ctx.manager.createBot(createInput));
     return true;
   }
   throw new HttpError(405, "METHOD_NOT_ALLOWED", "method not allowed");

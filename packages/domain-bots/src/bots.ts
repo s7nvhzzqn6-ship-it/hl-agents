@@ -196,6 +196,7 @@ export class BotRegistry {
     purpose?: string;
     group?: string;
     status?: BotStatus;
+    ownerUserId?: string;
   }): Promise<BotDefinition> {
     assertSafeId(input.id);
     const existing = await this.get(input.id);
@@ -210,6 +211,7 @@ export class BotRegistry {
       alias: input.alias?.slice(0, 64) ?? existing?.alias,
       purpose,
       group: normalizeGroup(input.group ?? existing?.group),
+      ownerUserId: input.ownerUserId ?? existing?.ownerUserId,
       status: input.status ?? existing?.status ?? "active",
     };
     await mkdir(path.dirname(this.botFile(input.id)), { recursive: true, mode: 0o700 });

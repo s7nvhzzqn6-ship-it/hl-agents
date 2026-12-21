@@ -19,7 +19,7 @@ test("canAccessBot: user 按 ownerUserId 与角色", () => {
 
 test("canReceiveHostEvent: viewer/member 收不到管理类事件", () => {
   const userEvent: HostEvent = { type: "bot.changed", id: "b1", action: "updated" };
-  const adminEvent: HostEvent = { type: "user.changed", action: "created" } as HostEvent;
+  const adminEvent = { type: "user.changed", action: "created" } as unknown as HostEvent;
   const viewer: Principal = { kind: "user", userId: "v1", role: "viewer" };
   const owner: Principal = { kind: "user", userId: "o1", role: "owner" };
   assert.equal(canReceiveHostEvent(viewer, userEvent), true);
