@@ -47,6 +47,7 @@ export const botAdmin = {
       avatar?: unknown;
       id?: unknown;
       group?: unknown;
+      ownerUserId?: unknown;
     },
   ): Promise<BotSummary> {
     const name = typeof input.name === "string" ? input.name.trim() : "";
@@ -99,6 +100,7 @@ export const botAdmin = {
           ? input.purpose.trim()
           : undefined,
       group,
+      ownerUserId: typeof input.ownerUserId === "string" && input.ownerUserId.trim() ? input.ownerUserId.trim() : undefined,
     });
     const state = await this.ensureState(bot.id);
     const avatar = normalizeAvatar(input.avatar);

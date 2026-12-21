@@ -234,6 +234,12 @@ export function App() {
   }, [showWorkspaceDesktop]);
 
   useEffect(() => {
+    const onAuthRequired = () => setAuthRequired(true);
+    window.addEventListener("hl:auth-required", onAuthRequired);
+    return () => window.removeEventListener("hl:auth-required", onAuthRequired);
+  }, []);
+
+  useEffect(() => {
     const active = workspaceTabs.find((tab) => tab.id === activeWorkspaceTabId);
     if (active?.kind === "browser") setBrowserOpen(false);
   }, [activeWorkspaceTabId, workspaceTabs]);

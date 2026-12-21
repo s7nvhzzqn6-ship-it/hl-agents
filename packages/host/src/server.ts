@@ -12,6 +12,7 @@ import { createBrowserRuntime, encodeLiveFrameBinary, normalizeLiveConfig } from
 import type { AppConfig, BrowserControl, BrowserRuntime } from "@hl/harness";
 import { Auth, type AuthService } from "./auth.ts";
 import { AccountAuthService } from "./account-auth.ts";
+import { canAccessBot, canReceiveHostEvent } from "./visibility.ts";
 import { UserStore, SessionStore } from "@hl/domain-auth";
 import { BotRegistry, DEFAULT_BOT_ID } from "./bots.ts";
 import { createHeadlessBrowserControl } from "./browser-runtime-headless.ts";
@@ -1034,7 +1035,7 @@ if (url.pathname === "/api/relaunch") {
 async function routeHandler_misc_10(req: http.IncomingMessage, res: http.ServerResponse, url: URL, ctx: HandlerContext, segments: string[], method: string): Promise<boolean> {
 if (url.pathname === "/api/events") {
   if (method === "GET") {
-    subscribeHostEvents(req, res, ctx.manager);
+    subscribeHostEvents(req, res, ctx.manager, ctx.auth);
     return true;
   }
   throw new HttpError(405, "METHOD_NOT_ALLOWED", "method not allowed");
@@ -1961,7 +1962,9 @@ if (url.pathname === "/api/bots") {
   }
   if (method === "POST") {
     const body = await readJson(req);
-    sendJson(res, 201, await ctx.manager.createBot(body));
+    const caller = ctx.auth.authenticate(req.headers.cookie);
+    const createInput = { ...body, ownerUserId: caller?.kind === "user" ? caller.userId : undefined };
+    sendJson(res, 201, await ctx.manager.createBot(createInput));
     return true;
   }
   throw new HttpError(405, "METHOD_NOT_ALLOWED", "method not allowed");
@@ -2610,7 +2613,7 @@ if (segments[1] === "bots" && segments[2]) {
   }
 
   if (segments[3] === "events" && method === "GET") {
-    await subscribeSse(req, res, botId, url, ctx.manager);
+    await subscribeSse(req, res, botId, url, ctx.manager, ctx.auth);
     return true;
   }
 }
@@ -3176,6 +3179,7 @@ async function subscribeSse(
   botId: string,
   url: URL,
   manager: BotManager,
+  auth: AuthService,
 ): Promise<void> {
   const afterRaw = url.searchParams.get("after");
   const after = afterRaw === null ? undefined : Number(afterRaw);
@@ -3194,6 +3198,13 @@ async function subscribeSse(
     res.write("event: " + event.type + "\ndata: " + JSON.stringify(event) + "\n\n");
   };
 
+  // M2：校验 principal 对该 bot 的可见性（写 SSE 头之前）
+  const principal = auth.authenticate(req.headers.cookie);
+  const botOwner = await manager.getBotOwner(botId);
+  if (!canAccessBot(botOwner, principal)) {
+    sendError(res, new HttpError(principal ? 403 : 401, principal ? "FORBIDDEN" : "UNAUTHENTICATED", "bot not visible"));
+    return;
+  }
   // 先确认 session 存在再写 SSE 头，避免 404 时已经发出 200
   const unsubscribe = await manager.subscribe(botId, after, write);
   const unsubscribeHost = includeHost ? manager.subscribeHostEvents(write) : null;
@@ -3231,10 +3242,13 @@ function subscribeHostEvents(
   req: http.IncomingMessage,
   res: http.ServerResponse,
   manager: BotManager,
+  auth: AuthService,
 ): void {
+  const principal = auth.authenticate(req.headers.cookie);
   const pending: HostEvent[] = [];
   let ready = false;
   const write = (event: HostEvent): void => {
+    if (!canReceiveHostEvent(principal, event)) return; // M2：按角色过滤
     if (!ready) {
       pending.push(event);
       return;

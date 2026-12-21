@@ -14,6 +14,8 @@ export interface BotDefinition {
   deployment?: BotDeployment;
   /** UI 描述符（身份/配置形态）；缺省按 general Bot 处理 */
   ui?: BotUiDescriptor;
+  /** 归属用户（多用户隔离；缺省归 owner，旧数据兼容） */
+  ownerUserId?: string;
   status: "active" | "paused" | "retired";
 }
 
@@ -94,6 +96,7 @@ function normalizeDefinition(raw: unknown, id: string): BotDefinition | null {
     group: normalizeGroup(bot.group),
     deployment: normalizeDeployment(bot.deployment),
     ui: normalizeUi(bot.ui),
+    ownerUserId: typeof bot.ownerUserId === "string" && bot.ownerUserId.trim() ? bot.ownerUserId.trim() : undefined,
     status,
   };
 }
@@ -212,6 +215,7 @@ export class BotRegistry {
     status?: BotStatus;
     deployment?: BotDeployment;
     ui?: BotUiDescriptor;
+    ownerUserId?: string;
   }): Promise<BotDefinition> {
     assertSafeId(input.id);
     const existing = await this.get(input.id);
@@ -228,6 +232,7 @@ export class BotRegistry {
       group: normalizeGroup(input.group ?? existing?.group),
       deployment: input.deployment ?? existing?.deployment,
       ui: input.ui ?? existing?.ui,
+      ownerUserId: input.ownerUserId ?? existing?.ownerUserId,
       status: input.status ?? existing?.status ?? "active",
     };
     await mkdir(path.dirname(this.botFile(input.id)), { recursive: true, mode: 0o700 });

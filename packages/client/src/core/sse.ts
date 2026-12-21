@@ -1,3 +1,6 @@
+// SSE 在浏览器运行；用轻量全局访问避免在无 DOM 的 root tsconfig 下引用 window 类型。
+const browserGlobal = globalThis as unknown as { window?: { dispatchEvent: (e: unknown) => void }; Event?: new (type: string) => unknown };
+
 import type { HostEvent, ServerEvent } from "@hl/contracts";
 
 const HOST_EVENT_TYPES: ReadonlySet<HostEvent["type"]> = new Set([
@@ -51,6 +54,9 @@ export function openConversationStream(
       },
     );
     if (!response.ok || !response.body) {
+      if (response.status === 401 && browserGlobal.window && browserGlobal.Event) {
+        browserGlobal.window.dispatchEvent(new browserGlobal.Event("hl:auth-required"));
+      }
       throw new Error("SSE connection failed: " + response.status);
     }
     handlers.onOpen?.();
@@ -107,6 +113,9 @@ export function openHostStream(handlers: HostStreamHandlers): () => void {
       headers: { Accept: "text/event-stream" },
     });
     if (!response.ok || !response.body) {
+      if (response.status === 401 && browserGlobal.window && browserGlobal.Event) {
+        browserGlobal.window.dispatchEvent(new browserGlobal.Event("hl:auth-required"));
+      }
       throw new Error("host SSE connection failed: " + response.status);
     }
     const reader = response.body.getReader();

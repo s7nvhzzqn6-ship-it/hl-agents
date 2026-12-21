@@ -2997,6 +2997,12 @@ export class BotManager {
     return turn.id;
   }
 
+  /** M2：返回 bot 的归属用户（缺省归 owner），供 SSE 可见性判定 */
+  async getBotOwner(botId: string): Promise<string | undefined> {
+    const def = await this.registry.get(botId);
+    return def?.ownerUserId ?? "__owner__";
+  }
+
   async subscribe(
     botId: string,
     after: number | undefined,
@@ -3584,6 +3590,8 @@ export interface BotManager
     DirectoryApi,
     WorkspaceApi,
     PluginApi {
+  /** M2：bot 归属用户（缺省归 owner） */
+  getBotOwner(botId: string): Promise<string | undefined>;
   hasRunningTurn(): boolean;
   reloadMcp(action: "created" | "updated" | "removed" | "toggled" | "restarted" | "refreshed", name?: string): Promise<void>;
 }

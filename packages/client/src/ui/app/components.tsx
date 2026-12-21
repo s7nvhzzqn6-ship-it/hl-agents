@@ -2460,49 +2460,66 @@ export function EmptyState({
 }
 
 export function AuthRequired({ onRetry }: { onRetry: () => void }) {
+  const [username, setUsername] = useState("");
+  const [password, setPassword] = useState("");
+  const [error, setError] = useState("");
+  const [busy, setBusy] = useState(false);
+  const [showBootstrap, setShowBootstrap] = useState(false);
+
+  const submit = async (event: React.FormEvent) => {
+    event.preventDefault();
+    if (!username.trim() || !password) return;
+    setBusy(true);
+    setError("");
+    try {
+      await api.login(username.trim(), password);
+      onRetry();
+    } catch (e) {
+      const code = e instanceof ApiError ? e.code : "";
+      setError(code === "ACCOUNT_LOCKED" ? "账户已临时锁定，请稍后重试" : "用户名或密码错误");
+    } finally {
+      setBusy(false);
+    }
+  };
+
   return (
     <div className="app-shell relative flex min-h-[100dvh] items-center justify-center px-4 py-10 text-zinc-800">
       <div className="w-full max-w-md">
-        <div className="mx-auto flex h-14 w-14 items-center justify-center rounded-2xl bg-black/[0.05] text-base font-semibold text-zinc-800">
-          hl
-        </div>
+        <div className="mx-auto flex h-14 w-14 items-center justify-center rounded-2xl bg-black/[0.05] text-base font-semibold text-zinc-800">hl</div>
         <div className="sheet mt-7 p-6">
-          <div className="text-[12px] font-medium text-zinc-500">
-            hl web
+          <div className="text-[12px] font-medium text-zinc-500">hl web</div>
+          <h1 className="mt-2 text-xl font-semibold tracking-tight text-zinc-900">登录后继续</h1>
+          <p className="mt-2.5 text-[13px] leading-6 text-zinc-500">请输入用户名和密码。hl-web 可以执行本机命令，访问受限。</p>
+          <form onSubmit={submit} className="mt-5 space-y-3">
+            <label className="block">
+              <span className="text-[12px] text-zinc-500">用户名</span>
+              <input type="text" value={username} onChange={(e) => setUsername(e.target.value)} autoComplete="username" className="mt-1 w-full rounded-xl border border-black/10 bg-white px-3 py-2 text-[13px] outline-none focus:border-black/30" />
+            </label>
+            <label className="block">
+              <span className="text-[12px] text-zinc-500">密码</span>
+              <input type="password" value={password} onChange={(e) => setPassword(e.target.value)} autoComplete="current-password" className="mt-1 w-full rounded-xl border border-black/10 bg-white px-3 py-2 text-[13px] outline-none focus:border-black/30" />
+            </label>
+            {error && <p className="text-[12px] text-red-600">{error}</p>}
+            <button type="submit" disabled={busy || !username.trim() || !password} className="w-full rounded-xl bg-zinc-900 py-2.5 text-[13px] font-medium text-white transition hover:bg-zinc-700 disabled:opacity-50">
+              {busy ? "登录中…" : "登录"}
+            </button>
+          </form>
+          <div className="mt-5 border-t border-black/5 pt-4">
+            <button type="button" onClick={() => setShowBootstrap((v) => !v)} className="text-[12px] text-zinc-500 underline underline-offset-2">
+              首次设置 / 使用 bootstrap 链接
+            </button>
+            {showBootstrap && (
+              <div className="mt-3 space-y-2 text-[12px] leading-5 text-zinc-500">
+                <p>在运行 hl-web 的终端复制 bootstrap URL，在浏览器打开一次完成首次确权。</p>
+                <button type="button" onClick={onRetry} className="w-full rounded-xl border border-black/10 py-2 text-[13px] text-zinc-700">我已打开，重试</button>
+              </div>
+            )}
           </div>
-          <h1 className="mt-2 text-xl font-semibold tracking-tight text-zinc-900">
-            需要先完成本机认证
-          </h1>
-          <p className="mt-2.5 text-[13px] leading-6 text-zinc-500">
-            hl-web 可以执行本机命令，所以默认不开放匿名访问。用终端里打印的 bootstrap
-            URL 打开一次即可。
-          </p>
-          <ol className="mt-5 space-y-2.5 text-[12px] leading-5 text-zinc-500">
-            <li className="flex gap-2.5">
-              <span className="step-badge">1</span>
-              在运行 <span className="font-mono text-zinc-700">hl-web</span> 的终端复制完整 URL
-            </li>
-            <li className="flex gap-2.5">
-              <span className="step-badge">2</span>
-              在浏览器打开一次，服务端会写入 HttpOnly cookie
-            </li>
-          </ol>
-          <button
-            type="button"
-            onClick={onRetry}
-            className="mt-6 w-full rounded-xl bg-zinc-900 py-2.5 text-[13px] font-medium text-white transition hover:bg-zinc-700"
-          >
-            我已打开，重试
-          </button>
-          <p className="mt-3 text-center text-[12px] text-zinc-500">
-            token 只能用一次，10 分钟内有效
-          </p>
         </div>
       </div>
     </div>
   );
 }
-
 export function BootScreen() {
   return (
     <div className="app-shell flex h-[100dvh] items-center justify-center text-zinc-600">
