@@ -2069,7 +2069,7 @@ export function App() {
           onLogout={() => void logout()}
           onChanged={() => void refreshAfterSettings()}
           proactiveVersion={proactiveVersion}
-          proactiveBotId={bots.find((bot) => bot.alias === "main")?.id ?? "main"}
+          proactiveBotId={bots.find((bot) => bot.primary === true || bot.id === "main")?.id ?? "main"}
           onOpenInboxTurn={(entryBotId, turnId) => {
             // 回复正文在 log.jsonl 里（conversation.json 只留最近几轮），
             // 所以打开历史对话框并定位到该 turn，而不是跳到可能为空的对话页。
