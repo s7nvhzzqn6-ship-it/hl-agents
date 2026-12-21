@@ -1,4 +1,4 @@
-import type { HomeInfo, SettingsView } from "@hl/protocol";
+import type { HomeInfo, SettingsView } from "@hl/contracts";
 import type { api } from "../../core/index.ts";
 import {
   nativeEnvLabel,

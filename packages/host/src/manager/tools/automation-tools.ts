@@ -1,5 +1,5 @@
 import type { Tool, ToolResult } from "@hl/agent-core";
-import type { ScheduledTaskView, WorkflowDefinition } from "@hl/protocol";
+import type { ScheduledTaskView, WorkflowDefinition } from "@hl/contracts";
 
 interface Ctx {
   scheduledTasksView(botId?: string): Promise<{ tasks: ScheduledTaskView[] }>;

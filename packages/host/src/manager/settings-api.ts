@@ -17,8 +17,8 @@ import type {
   HostEvent,
   ServerEvent,
   SettingsView,
-} from "@hl/protocol";
-import { COMPUTER_TASK_TOOL_NAME } from "@hl/protocol";
+} from "@hl/contracts";
+import { COMPUTER_TASK_TOOL_NAME } from "@hl/contracts";
 import type { BotRegistry } from "../bots.ts";
 import { isReasoningEffortSetting, MAX_STEPS_LIMIT, normalizeAvatar, normalizeComputerSettings, normalizeModelEntries, normalizeName, normalizeToolList, persistedWorkspaceEnv, resolveWorkspace, type BotSettings, type ModelEntry, type SettingsStore } from "../settings.ts";
 import { adapterFor, ensureGitRepo, isProvider } from "@hl/code-agents";
@@ -112,7 +112,7 @@ interface Ctx {
     maxSteps: number;
     maxToolCalls: number;
     workspace: string;
-    workspaceEnv: import("@hl/protocol").WorkspaceEnvironment;
+    workspaceEnv: import("@hl/contracts").WorkspaceEnvironment;
     hostName: string;
     uiFontSize: "sm" | "md" | "lg";
     uiTheme: "light" | "dark" | "system";
@@ -131,14 +131,14 @@ interface Ctx {
   ensureState(botId: string): Promise<ConversationState>;
   modelEntry(name: string): ModelEntry;
   reasoningEffortFor(settings: BotSettings): ReasoningEffort | undefined;
-  enabledSkillsFor(profile: BotSettings, env?: import("@hl/protocol").WorkspaceEnvironment, botId?: string): string[];
+  enabledSkillsFor(profile: BotSettings, env?: import("@hl/contracts").WorkspaceEnvironment, botId?: string): string[];
   prepareBotSkillRegistry(
     profile: BotSettings,
-    env: import("@hl/protocol").WorkspaceEnvironment,
+    env: import("@hl/contracts").WorkspaceEnvironment,
   ): Promise<SkillRegistry>;
   codeAgentCapabilitiesFor(
     profile: BotSettings,
-    env: import("@hl/protocol").WorkspaceEnvironment,
+    env: import("@hl/contracts").WorkspaceEnvironment,
   ): Partial<Record<CodeAgentProvider, CodeAgentCapabilitySettings>> | undefined;
   enabledMcpServersFor(profile: BotSettings): string[];
   enabledMcpToolsFor(profile: BotSettings): string[];

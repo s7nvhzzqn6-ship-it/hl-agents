@@ -5,7 +5,7 @@ import type {
   SkillLibraryView,
   SkillSummaryView,
   SkillView,
-} from "@hl/protocol";
+} from "@hl/contracts";
 import { api, ApiError } from "../core/index.ts";
 import { useSheetResize } from "./dialog-resize.tsx";
 import { workspaceEnvOptions, workspaceEnvShortLabel, workspacePathPlaceholder } from "./app/helpers.ts";

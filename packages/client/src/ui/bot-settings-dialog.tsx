@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useState } from "react";
-import type { BotSettingsView, CodeAgentProvider, CodeAgentProviderView, CodeAgentProvidersView, CodeAgentSettings, LearningConfigView, LearningTraceDetailView, LearningView } from "@hl/protocol";
-import { type BotAvatarColor, type BotAvatarShape, type BotAvatarStyle } from "@hl/protocol";
+import type { BotSettingsView, CodeAgentProvider, CodeAgentProviderView, CodeAgentProvidersView, CodeAgentSettings, LearningConfigView, LearningTraceDetailView, LearningView } from "@hl/contracts";
+import { type BotAvatarColor, type BotAvatarShape, type BotAvatarStyle } from "@hl/contracts";
 import { api } from "../core/index.ts";
 import { preloadPage } from "./app/chunk-preload.ts";
 import {
@@ -84,7 +84,7 @@ export function BotSettingsDialog({
     wslSupported: false,
     remoteSupported: true,
   });
-  const [connections, setConnections] = useState<import("@hl/protocol").RemoteConnectionView[]>([]);
+  const [connections, setConnections] = useState<import("@hl/contracts").RemoteConnectionView[]>([]);
   const [skillEnv, setSkillEnv] = useState<"windows" | "wsl" | "remote">("windows");
   const [skillDirDraft, setSkillDirDraft] = useState("");
   const [refreshingSkills, setRefreshingSkills] = useState(false);

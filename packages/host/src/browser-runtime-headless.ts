@@ -12,7 +12,7 @@ import {
   type BrowserVerificationInfo,
   type BrowserVerificationProbe,
 } from "@hl/harness";
-import type { BrowserSpaceStatus, BrowserSpaceView } from "@hl/protocol";
+import type { BrowserSpaceStatus, BrowserSpaceView } from "@hl/contracts";
 
 const DEFAULT_SPACE_ID = "s-default";
 const ACTIONABLE_SELECTOR =

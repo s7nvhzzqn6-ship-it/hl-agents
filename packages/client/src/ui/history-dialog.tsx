@@ -3,7 +3,7 @@ import type {
   BotAvatarStyle,
   ConversationHistoryEntry,
   ConversationHistoryView,
-} from "@hl/protocol";
+} from "@hl/contracts";
 import { api } from "../core/index.ts";
 import { DialogShell } from "./dialog-shell.tsx";
 import { TurnBlock } from "./app/components.tsx";

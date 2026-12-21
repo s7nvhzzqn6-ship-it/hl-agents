@@ -1,6 +1,6 @@
 import type { Tool } from "@hl/agent-core";
 import type { DiagnosticsStore } from "../../diagnostics.ts";
-import type { CodeAgentProvider } from "@hl/protocol";
+import type { CodeAgentProvider } from "@hl/contracts";
 
 interface Ctx {
   diagnostics: DiagnosticsStore;

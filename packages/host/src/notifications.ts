@@ -3,7 +3,7 @@ import type {
   NotificationChannel,
   NotificationDeliveryView,
   NotificationEvent,
-} from "@hl/protocol";
+} from "@hl/contracts";
 
 const MAX_TITLE = 120;
 const MAX_MESSAGE = 2_000;

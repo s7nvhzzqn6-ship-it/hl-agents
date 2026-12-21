@@ -5,7 +5,7 @@ import type {
   LearningConfigView,
   LearningTraceDetailView,
   LearningView,
-} from "@hl/protocol";
+} from "@hl/contracts";
 import { Toggle } from "../dialog-shell.tsx";
 import { errorLabel } from "./tool-labels.ts";
 

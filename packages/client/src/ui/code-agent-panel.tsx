@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from "react";
-import type { CodeAgentProviderView } from "@hl/protocol";
+import type { CodeAgentProviderView } from "@hl/contracts";
 import { api, openHostStream } from "../core/index.ts";
 import { ResizablePanel } from "./dialog-resize.tsx";
 import { XIcon } from "./icons.tsx";

@@ -12,7 +12,8 @@ import type {
   WorkflowStep,
   WorkflowStepRecord,
   WorkflowsView,
-} from "@hl/protocol";
+} from "@hl/contracts";
+import { isLegalWorkflowTransition } from "@hl/orchestration";
 import { HttpError } from "./errors.ts";
 import { WorkflowError, WorkflowStore, workflowOwnerId } from "../workflows.ts";
 import { evaluateWorkflowExpression } from "../workflow-expression.ts";
@@ -231,6 +232,10 @@ export const workflowApi = {
     try {
       let run = await this.workflows.getRun(runId);
       if (!run || (run.status !== "running" && run.status !== "waiting_approval")) return run;
+      // 状态机校验：入口状态必须是可继续运行的状态（铺路，仅校验不阻断）
+      if (!isLegalWorkflowTransition(run.status, "RECOVERED") && run.status !== "running") {
+        this.logger?.({ event: "workflow.fsm.illegal_entry", runId, status: run.status });
+      }
       // 重启后从等待审批恢复：沿用原审批 id，重新注册待决 Promise。
       if (run.status === "waiting_approval" && run.pendingApprovalId) {
         run = (await this.workflows.patchRun(runId, { status: "running" }))!;

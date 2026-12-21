@@ -1,5 +1,5 @@
 import { Client, type ConnectConfig, type SFTPWrapper } from "ssh2";
-import type { RemoteAuthMethod } from "@hl/protocol";
+import type { RemoteAuthMethod } from "@hl/contracts";
 import type { RemoteExecStream, RemoteShellStream } from "./types.ts";
 
 /**

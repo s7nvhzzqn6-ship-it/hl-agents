@@ -25,7 +25,7 @@ import type {
   SkillUpdateView,
   SkillVersionView,
   SkillView,
-} from "@hl/protocol";
+} from "@hl/contracts";
 import { atomicWriteJson, expandHome, normalizeSkillDirEntry } from "./settings.ts";
 
 const run = promisify(execFile);

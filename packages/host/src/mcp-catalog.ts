@@ -1,4 +1,4 @@
-import type { McpCatalogEntry, McpCatalogField } from "@hl/protocol";
+import type { McpCatalogEntry, McpCatalogField } from "@hl/contracts";
 
 /**
  * 内置预设：常见的官方 MCP server。

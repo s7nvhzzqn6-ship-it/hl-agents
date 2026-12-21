@@ -42,7 +42,7 @@ export type {
   BrowserSpaceStatus,
   BrowserSpaceView,
   BrowserStorageState,
-} from "@hl/protocol";
+} from "@hl/contracts";
 export { createParallelTool, PARALLEL_TOOL_NAME } from "./parallel.ts";
 export { createWebSearchTool } from "./web-search.ts";
 export { createWorkspaceSearchTool } from "./workspace-search.ts";

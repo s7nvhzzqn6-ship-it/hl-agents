@@ -5,8 +5,8 @@ import type {
   ServerEvent,
   TurnView,
   WorkspaceEnvironment,
-} from "@hl/protocol";
-import { normalizePlan, normalizeToolSteps, parseToolData, summarizeToolArgs } from "@hl/protocol";
+} from "@hl/contracts";
+import { normalizePlan, normalizeToolSteps, parseToolData, summarizeToolArgs } from "@hl/contracts";
 import type { GrokPhase } from "../bot-avatar.tsx";
 
 /** degraded = SSE 长连不通但 HTTP 会话可用（例如移动网络/第三方浏览器缓冲 SSE） */

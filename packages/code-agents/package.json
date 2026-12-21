@@ -13,6 +13,6 @@
   "dependencies": {
     "@hl/agent-core": "workspace:*",
     "@hl/harness": "workspace:*",
-    "@hl/protocol": "workspace:*"
+    "@hl/contracts": "workspace:*"
   }
 }

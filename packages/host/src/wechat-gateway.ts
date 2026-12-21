@@ -9,7 +9,7 @@ import {
   type QrStart,
   type WeixinMessage,
 } from "@hl/wechat-ilink";
-import type { ServerEvent, WechatStateStatus, WechatStatusView } from "@hl/protocol";
+import type { ServerEvent, WechatStateStatus, WechatStatusView } from "@hl/contracts";
 import type { BotManager } from "./manager.ts";
 import { atomicWriteJson } from "./settings.ts";
 

@@ -1,5 +1,5 @@
-import type { ContextUsageView, TurnView, WebMeta } from "@hl/protocol";
-import { type ModelProvider } from "@hl/protocol";
+import type { ContextUsageView, TurnView, WebMeta } from "@hl/contracts";
+import { type ModelProvider } from "@hl/contracts";
 import { ResizablePanel } from "../dialog-resize.tsx";
 import {
   CheckIcon,

@@ -1,7 +1,7 @@
 import { mkdir, open, readFile, readdir, rename, stat, unlink } from "node:fs/promises";
 import path from "node:path";
 import { atomicWrite } from "@hl/harness";
-import type { CodeAgentProvider } from "@hl/protocol";
+import type { CodeAgentProvider } from "@hl/contracts";
 
 /** 单个 run 日志达到上限就轮转，避免反复整份读写导致 O(n²) 写放大 */
 const MAX_RUN_LOG_BYTES = 5 * 1024 * 1024;

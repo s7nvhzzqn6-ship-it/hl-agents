@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from "react";
-import type { ConnectorView } from "@hl/protocol";
+import type { ConnectorView } from "@hl/contracts";
 import { api } from "../core/index.ts";
 import { readViewCache, writeViewCache } from "./app/view-cache.ts";
 import { CheckIcon, PlusIcon, TrashIcon, XIcon } from "./icons.tsx";

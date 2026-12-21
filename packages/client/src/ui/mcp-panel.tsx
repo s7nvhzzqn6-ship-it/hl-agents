@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
-import type { McpCatalogEntry, McpImportSourceView, McpServerView, McpTestResultView } from "@hl/protocol";
+import type { McpCatalogEntry, McpImportSourceView, McpServerView, McpTestResultView } from "@hl/contracts";
 import { api } from "../core/index.ts";
 import { useSheetResize } from "./dialog-resize.tsx";
 import { readViewCache, writeViewCache } from "./app/view-cache.ts";

@@ -3,7 +3,7 @@ import path from "node:path";
 import type { Tool } from "@hl/agent-core";
 import type { AppConfig, BrowserControl, BrowserRuntime } from "@hl/harness";
 import { runtimeWorkspace } from "@hl/harness";
-import { COMPUTER_TASK_TOOL_NAME, providerSupportsImages } from "@hl/protocol";
+import { COMPUTER_TASK_TOOL_NAME, providerSupportsImages } from "@hl/contracts";
 import type {
   BotDetail,
   BotLastTurn,
@@ -18,7 +18,7 @@ import type {
   TurnView,
   WebMeta,
   WorkspaceEnvironment,
-} from "@hl/protocol";
+} from "@hl/contracts";
 import { DEFAULT_BOT_ID } from "../bots.ts";
 import type { ConversationState } from "../manager.ts";
 import { availableWorkspaceEnv, type BotSettings, type ModelEntry } from "../settings.ts";

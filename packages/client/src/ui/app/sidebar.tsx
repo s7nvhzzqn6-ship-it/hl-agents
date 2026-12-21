@@ -1,4 +1,4 @@
-import type { BotSummary } from "@hl/protocol";
+import type { BotSummary } from "@hl/contracts";
 import { BotAvatar } from "../bot-avatar.tsx";
 import {
   ChevronDownIcon,

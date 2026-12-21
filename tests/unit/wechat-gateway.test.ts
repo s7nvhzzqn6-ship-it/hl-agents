@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
-import type { ServerEvent } from "@hl/protocol";
+import type { ServerEvent } from "@hl/contracts";
 import { WechatGateway, splitReplyIntoMessages, type WechatManager } from "@hl/host";
 
 function makeManager() {

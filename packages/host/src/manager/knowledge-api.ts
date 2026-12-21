@@ -1,4 +1,4 @@
-import type { KnowledgeView } from "@hl/protocol";
+import type { KnowledgeView } from "@hl/contracts";
 import { BotRegistry } from "../bots.ts";
 import { KnowledgeError, KnowledgeStore } from "../knowledge.ts";
 import { SecretDetectedError } from "../secrets.ts";

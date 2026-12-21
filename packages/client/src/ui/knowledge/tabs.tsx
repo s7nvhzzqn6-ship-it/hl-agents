@@ -1,4 +1,4 @@
-import type { KnowledgeSuggestionView } from "@hl/protocol";
+import type { KnowledgeSuggestionView } from "@hl/contracts";
 import { INDEX_INJECT_LIMIT, SUGGESTION_META } from "./shared.tsx";
 
 export function KnowledgeIndexTab({

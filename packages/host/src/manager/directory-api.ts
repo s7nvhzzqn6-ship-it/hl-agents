@@ -12,7 +12,7 @@ import {
   type ResolvedRemoteConnection,
   type WorkspaceEnvironment,
 } from "@hl/harness";
-import type { DirectoryEntryView, DirectoryListingView } from "@hl/protocol";
+import type { DirectoryEntryView, DirectoryListingView } from "@hl/contracts";
 import { HttpError } from "./errors.ts";
 
 const MAX_ENTRIES = 500;

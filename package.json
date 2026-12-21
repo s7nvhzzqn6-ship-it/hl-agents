@@ -14,6 +14,7 @@
     "web:smoke": "node --import ./scripts/workspace-ts-loader.mjs scripts/ui-smoke.mjs",
     "bootstrap": "node scripts/setup-workspace.mjs",
     "check": "tsc --noEmit",
+    "arch:check": "node scripts/check-architecture.mjs",
     "check:web": "tsc --noEmit -p packages/client/tsconfig.json && tsc --noEmit -p apps/web/tsconfig.json",
     "eval:memory": "node --import ./scripts/workspace-ts-loader.mjs scripts/memory-eval.mjs",
     "eval:self-improve": "node --import ./scripts/workspace-ts-loader.mjs scripts/eval-self-improve.ts",
@@ -39,7 +40,16 @@
     "playwright": "^1.65.1",
     "typescript": "^7.0.2",
     "@hl/host": "workspace:*",
-    "@hl/protocol": "workspace:*",
+    "@hl/contracts": "workspace:*",
+    "@hl/domain-bots": "workspace:*",
+    "@hl/domain-memory": "workspace:*",
+    "@hl/domain-intelligence": "workspace:*",
+    "@hl/domain-automation": "workspace:*",
+    "@hl/domain-security": "workspace:*",
+    "@hl/domain-observability": "workspace:*",
+    "@hl/capabilities": "workspace:*",
+    "@hl/orchestration": "workspace:*",
+    "@hl/fabric": "workspace:*",
     "@hl/wechat-ilink": "workspace:*"
   }
 }

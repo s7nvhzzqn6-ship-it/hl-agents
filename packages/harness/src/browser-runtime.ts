@@ -14,10 +14,10 @@ import type {
   BrowserSpaceCreateInput,
   BrowserSpaceView,
   BrowserStorageState,
-} from "@hl/protocol";
+} from "@hl/contracts";
 import type { BrowserControl } from "./tools/browser-ui.ts";
 
-export type { BrowserRuntime } from "@hl/protocol";
+export type { BrowserRuntime } from "@hl/contracts";
 
 /** 保留底层 control，便于现有 browser_* 工具在 Phase B 零行为变更地继续工作。 */
 export interface BrowserRuntimeAdapter extends BrowserRuntime {

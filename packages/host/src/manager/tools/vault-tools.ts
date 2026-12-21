@@ -1,4 +1,4 @@
-import type { VaultProposalView } from "@hl/protocol";
+import type { VaultProposalView } from "@hl/contracts";
 import type { Tool, ToolResult } from "@hl/agent-core";
 import type { CredentialVault } from "../../vault.ts";
 import { HttpError } from "../errors.ts";

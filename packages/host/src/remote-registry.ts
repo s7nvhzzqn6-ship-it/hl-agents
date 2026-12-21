@@ -2,7 +2,7 @@ import type {
   RemoteConnection,
   RemoteConnectionTestResult,
   RemoteConnectionView,
-} from "@hl/protocol";
+} from "@hl/contracts";
 import {
   getRemoteConnections,
   type ResolvedRemoteConnection,

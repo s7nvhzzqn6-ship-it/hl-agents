@@ -1,4 +1,4 @@
-import type { McpServerView } from "@hl/protocol";
+import type { McpServerView } from "@hl/contracts";
 
 export const STATE_META: Record<string, { label: string; dot: string; chip: string }> = {
   connected: { label: "已连接", dot: "bg-emerald-400", chip: "bg-emerald-500/10 text-emerald-700" },

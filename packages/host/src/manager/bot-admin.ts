@@ -1,5 +1,5 @@
 import { createHash } from "node:crypto";
-import type { BotSummary, HostEvent } from "@hl/protocol";
+import type { BotSummary, HostEvent } from "@hl/contracts";
 import type { BotRegistry } from "../bots.ts";
 import type { ConversationState } from "../manager.ts";
 import { normalizeAvatar } from "../settings.ts";

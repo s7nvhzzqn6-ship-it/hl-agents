@@ -1,7 +1,7 @@
 import { randomUUID } from "node:crypto";
 import { mkdir, readFile, rm } from "node:fs/promises";
 import path from "node:path";
-import type { ComputerFrameMeta, ComputerInputEvent } from "@hl/protocol";
+import type { ComputerFrameMeta, ComputerInputEvent } from "@hl/contracts";
 import { InputError } from "../tools/input.ts";
 import { getComputerBackend, type ComputerBackend, type ComputerScriptName } from "./backend.ts";
 

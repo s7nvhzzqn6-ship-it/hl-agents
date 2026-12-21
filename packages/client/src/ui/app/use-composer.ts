@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from "react";
-import type { BotSummary, TurnView } from "@hl/protocol";
+import type { BotSummary, TurnView } from "@hl/contracts";
 import { api, ApiError } from "../../core/index.ts";
 import {
   INPUT_HISTORY_LIMIT,

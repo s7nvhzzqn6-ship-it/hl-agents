@@ -1,5 +1,5 @@
 import type { Provider, ProviderEvent, Usage } from "@hl/ai";
-import type { HostEvent } from "@hl/protocol";
+import type { HostEvent } from "@hl/contracts";
 import type { UsageStore } from "./usage.ts";
 import type { ConnectorCallInput } from "./connector-library.ts";
 import { hasInstructionOverride, clipText } from "./learning-guard.ts";

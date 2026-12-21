@@ -1,5 +1,5 @@
 import { spawn } from "node:child_process";
-import type { ComputerFrameMeta, ComputerInputEvent } from "@hl/protocol";
+import type { ComputerFrameMeta, ComputerInputEvent } from "@hl/contracts";
 import { InputError } from "../tools/input.ts";
 import type {
   ComputerLiveConfig,

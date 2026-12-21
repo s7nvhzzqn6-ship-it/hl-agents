@@ -13,8 +13,8 @@ import {
   type RemoteLinuxTransport,
 } from "@hl/harness";
 import type { ExecResult } from "@hl/harness";
-import type { ComputerUseSettingsView } from "@hl/protocol";
-import { DEFAULT_COMPUTER_SETTINGS } from "@hl/protocol";
+import type { ComputerUseSettingsView } from "@hl/contracts";
+import { DEFAULT_COMPUTER_SETTINGS } from "@hl/contracts";
 
 const PNG_1X1 = Buffer.from(
   "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==",

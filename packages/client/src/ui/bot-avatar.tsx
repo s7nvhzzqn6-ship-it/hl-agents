@@ -6,7 +6,7 @@
  */
 
 import { useEffect, useRef } from "react";
-import { BOT_AVATAR_COLORS, type BotAvatarStyle } from "@hl/protocol";
+import { BOT_AVATAR_COLORS, type BotAvatarStyle } from "@hl/contracts";
 import { AVATAR_SHAPES } from "./avatar-shapes.ts";
 import { TB_EXPRESSIONS } from "./grokbot/data.js";
 import { createBot, runBot, setBotInk, setBotState } from "./grokbot/engine.js";

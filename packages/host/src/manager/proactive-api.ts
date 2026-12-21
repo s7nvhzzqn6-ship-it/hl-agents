@@ -4,7 +4,7 @@ import type {
   ProactiveConfigView,
   ProactiveSuggestionView,
   ProactiveView,
-} from "@hl/protocol";
+} from "@hl/contracts";
 import type { InboxStore } from "../store.ts";
 import type { ProactiveConfig, ProactiveStore } from "../proactive.ts";
 import type { ConversationState } from "../manager.ts";

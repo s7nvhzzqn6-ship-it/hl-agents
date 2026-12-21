@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from "react";
-import type { SearchHit } from "@hl/protocol";
+import type { SearchHit } from "@hl/contracts";
 import { api } from "../core/index.ts";
 import { ResizablePanel } from "./dialog-resize.tsx";
 import {

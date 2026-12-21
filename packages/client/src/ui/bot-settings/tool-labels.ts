@@ -1,4 +1,4 @@
-import { COMPUTER_TASK_TOOL_NAME, errorLabelOf, PLAN_TOOL_NAME } from "@hl/protocol";
+import { COMPUTER_TASK_TOOL_NAME, errorLabelOf, PLAN_TOOL_NAME } from "@hl/contracts";
 
 export const TOOL_LABELS_CLIENT: Record<string, string> = {
   read: "读取文件",
@@ -144,7 +144,7 @@ export function toolStateLabel(state: string): string {
 
 /**
  * 错误码换成中文文案；未收录的码降级为「执行失败（原码）」，既不显示裸英文码，
- * 也保留原码便于反馈与排查。宿主与前端共用 @hl/protocol 的同一份映射。
+ * 也保留原码便于反馈与排查。宿主与前端共用 @hl/contracts 的同一份映射。
  */
 export function errorLabel(code: string): string {
   return errorLabelOf(code) || `执行失败（${code}）`;

@@ -22,7 +22,7 @@ import {
 } from "electron";
 import { autoUpdater } from "electron-updater";
 import type { NsisUpdater } from "electron-updater";
-import type { HostEvent } from "@hl/protocol";
+import type { HostEvent } from "@hl/contracts";
 import {
   connectToHost,
   ensureSession,

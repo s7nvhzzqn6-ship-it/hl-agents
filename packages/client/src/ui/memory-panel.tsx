@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useState } from "react";
 import ReactMarkdown from "react-markdown";
 import remarkGfm from "remark-gfm";
-import type { EpisodeView, FactView } from "@hl/protocol";
+import type { EpisodeView, FactView } from "@hl/contracts";
 import { api, type MemoryCommit } from "../core/index.ts";
 import { readViewCache, writeViewCache } from "./app/view-cache.ts";
 import {

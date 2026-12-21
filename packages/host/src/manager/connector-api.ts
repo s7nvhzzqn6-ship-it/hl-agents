@@ -1,4 +1,4 @@
-import type { ConnectorUpdateView, ConnectorView, WorkspaceEnvironment } from "@hl/protocol";
+import type { ConnectorUpdateView, ConnectorView, WorkspaceEnvironment } from "@hl/contracts";
 import type { ConnectorLibrary } from "../connector-library.ts";
 import { BotSettingsStore } from "../settings.ts";
 import type { BotRegistry } from "../bots.ts";

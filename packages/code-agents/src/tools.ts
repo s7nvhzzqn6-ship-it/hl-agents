@@ -1,6 +1,6 @@
 import { randomUUID } from "node:crypto";
 import type { Tool, ToolContext, ToolResult } from "@hl/agent-core";
-import type { CodeAgentSettings } from "@hl/protocol";
+import type { CodeAgentSettings } from "@hl/contracts";
 import { adapterFor } from "./adapters.ts";
 import { AuthRequiredError, CodeAgentClient, type CodeAgentClientOptions } from "./acp/client.ts";
 import { allowAllPolicy, readOnlyPolicy, type ApprovalPolicy } from "./acp/permission.ts";

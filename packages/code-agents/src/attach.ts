@@ -1,5 +1,5 @@
 import { randomUUID } from "node:crypto";
-import type { CodeAgentProvider } from "@hl/protocol";
+import type { CodeAgentProvider } from "@hl/contracts";
 import { adapterFor } from "./adapters.ts";
 import { AuthRequiredError } from "./acp/client.ts";
 import { createWorkspaceFs } from "./acp/fs.ts";

@@ -1,4 +1,4 @@
-import type { BotSettingsView, BotSummary } from "@hl/protocol";
+import type { BotSettingsView, BotSummary } from "@hl/contracts";
 import type { Tool, ToolResult } from "@hl/agent-core";
 import type { BotCapabilityRow } from "../bot-views.ts";
 

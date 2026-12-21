@@ -5,7 +5,7 @@ import net from "node:net";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { app } from "electron";
-import type { FrpConfig, FrpStatus } from "@hl/protocol";
+import type { FrpConfig, FrpStatus } from "@hl/contracts";
 
 /**
  * 云端映射（frp）客户端管理。

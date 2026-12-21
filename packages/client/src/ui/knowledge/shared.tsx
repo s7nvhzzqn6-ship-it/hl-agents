@@ -4,7 +4,7 @@ import type {
   KnowledgeStatus,
   KnowledgeSuggestionView,
   KnowledgeType,
-} from "@hl/protocol";
+} from "@hl/contracts";
 
 export const TYPES: KnowledgeType[] = ["pitfall", "runbook", "concept", "tool", "project"];
 

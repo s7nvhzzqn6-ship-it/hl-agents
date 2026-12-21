@@ -8,7 +8,7 @@ import type {
   ServerEvent,
   StartTurnResult,
   TurnView,
-} from "@hl/protocol";
+} from "@hl/contracts";
 import type { BotDefinition, BotRegistry } from "../bots.ts";
 import type { ConversationState } from "../manager.ts";
 import type { LearningStore, LearningRecallHit } from "../learning.ts";

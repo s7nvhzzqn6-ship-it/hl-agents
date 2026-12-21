@@ -1,4 +1,4 @@
-import type { HostEvent, VaultItemView, VaultKind, VaultProposalView } from "@hl/protocol";
+import type { HostEvent, VaultItemView, VaultKind, VaultProposalView } from "@hl/contracts";
 import { CredentialVault, type VaultFieldInput } from "../vault.ts";
 import { HttpError } from "./errors.ts";
 

@@ -20,7 +20,7 @@ import {
   type UsagePriceTier,
   type UiTheme,
   type WorkspaceEnvironment,
-} from "@hl/protocol";
+} from "@hl/contracts";
 import {
   isWslUncPath,
   wslDirectoryExistsAsync,
@@ -370,8 +370,8 @@ export function expandHome(value: string): string {
 }
 
 /** 归一化落盘的远端连接：只保留结构合法的条目，凭证引用原样保留 */
-function normalizeRemoteConnections(value: unknown[]): import("@hl/protocol").RemoteConnection[] {
-  const out: import("@hl/protocol").RemoteConnection[] = [];
+function normalizeRemoteConnections(value: unknown[]): import("@hl/contracts").RemoteConnection[] {
+  const out: import("@hl/contracts").RemoteConnection[] = [];
   for (const item of value) {
     if (!item || typeof item !== "object") continue;
     const c = item as Record<string, unknown>;
@@ -508,12 +508,9 @@ async function loadWorkspace(
   }
 }
 
-export async function atomicWriteJson(file: string, data: unknown): Promise<void> {
-  await mkdir(path.dirname(file), { recursive: true, mode: 0o700 });
-  const temp = file + "." + process.pid + "." + randomUUID() + ".tmp";
-  await writeFile(temp, JSON.stringify(data, null, 2), { mode: 0o600 });
-  await rename(temp, file);
-}
+// 已下沉到 @hl/harness，此处重导出保持 host 内部引用兼容。
+import { atomicWriteJson } from "@hl/harness";
+export { atomicWriteJson };
 
 export class SettingsStore {
   private readonly file: string;

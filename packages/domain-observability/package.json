@@ -1,5 +1,5 @@
 {
-  "name": "@hl/protocol",
+  "name": "@hl/domain-observability",
   "version": "0.0.10",
   "private": true,
   "type": "module",
@@ -9,5 +9,10 @@
       "types": "./src/index.ts",
       "import": "./src/index.ts"
     }
+  },
+  "dependencies": {
+    "@hl/ai": "workspace:*",
+    "@hl/harness": "workspace:*",
+    "@hl/contracts": "workspace:*"
   }
 }

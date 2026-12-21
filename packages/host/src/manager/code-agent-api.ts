@@ -26,14 +26,14 @@ import {
 import { runtimeWorkspace, wslDistro } from "@hl/harness";
 import type { AppConfig, SkillRegistry } from "@hl/harness";
 import type { AgentRuntimeEnv } from "@hl/code-agents";
-import type { WorkspaceEnvironment } from "@hl/protocol";
+import type { WorkspaceEnvironment } from "@hl/contracts";
 import type {
   CodeAgentConfigView,
   CodeAgentProvider,
   CodeAgentProviderConfig,
   CodeAgentProviderView,
   CodeAgentProvidersView,
-} from "@hl/protocol";
+} from "@hl/contracts";
 import type { BotSettings, ModelEntry } from "../settings.ts";
 import type { ConversationStore } from "../store.ts";
 import type { CredentialVault } from "../vault.ts";
@@ -88,8 +88,8 @@ interface Ctx {
   codeAgentCapabilitiesFor(
     profile: BotSettings,
     env: WorkspaceEnvironment,
-  ): Partial<Record<import("@hl/protocol").CodeAgentProvider, import("@hl/protocol").CodeAgentCapabilitySettings>> | undefined;
-  broadcastHost(event: import("@hl/protocol").HostEvent): void;
+  ): Partial<Record<import("@hl/contracts").CodeAgentProvider, import("@hl/contracts").CodeAgentCapabilitySettings>> | undefined;
+  broadcastHost(event: import("@hl/contracts").HostEvent): void;
   remoteRegistry(): import("../remote-registry.ts").RemoteRegistry;
   refreshCodeAgentViews(): Promise<CodeAgentProvidersView>;
   codeAgentProvidersView(): CodeAgentProvidersView;
@@ -103,9 +103,9 @@ interface Ctx {
   codeAgentConfigView(provider: string): Promise<CodeAgentConfigView>;
   codeAgentLaunch(
     botId: string,
-    settings: import("@hl/protocol").CodeAgentSettings,
+    settings: import("@hl/contracts").CodeAgentSettings,
     capabilities?: Partial<
-      Record<import("@hl/protocol").CodeAgentProvider, import("@hl/protocol").CodeAgentCapabilitySettings>
+      Record<import("@hl/contracts").CodeAgentProvider, import("@hl/contracts").CodeAgentCapabilitySettings>
     >,
     workspaceEnv?: WorkspaceEnvironment,
     skillRegistry?: SkillRegistry,

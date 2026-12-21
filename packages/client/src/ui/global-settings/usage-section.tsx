@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
-import type { UsageBreakdownView, UsageDayView, UsageView } from "@hl/protocol";
+import type { UsageBreakdownView, UsageDayView, UsageView } from "@hl/contracts";
 import { api } from "../../core/index.ts";
 
 const RANGES = [7, 30, 90];

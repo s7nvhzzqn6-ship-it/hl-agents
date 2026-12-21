@@ -50,6 +50,7 @@ export {
 export type { VaultInjectInput, ResolvedVault } from "./tools/index.ts";
 export { fail, InputError, PathFailure, assertAllowedUrl } from "./tools/index.ts";
 export { atomicWrite, resolveWorkspacePath } from "./tools/index.ts";
+export { atomicWriteJson } from "./storage/index.ts";
 export {
   ComputerError,
   captureComputerFrame,

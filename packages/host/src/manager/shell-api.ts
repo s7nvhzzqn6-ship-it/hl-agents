@@ -9,7 +9,7 @@ import {
   wslUncToLinux,
   type RemoteShellStream,
 } from "@hl/harness";
-import type { ShellServerMessage, ShellSessionView, WorkspaceEnvironment } from "@hl/protocol";
+import type { ShellServerMessage, ShellSessionView, WorkspaceEnvironment } from "@hl/contracts";
 import type { BotSettings } from "../settings.ts";
 import type { RemoteRegistry } from "../remote-registry.ts";
 import { HttpError } from "./errors.ts";

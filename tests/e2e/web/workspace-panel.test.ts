@@ -11,7 +11,7 @@ import type {
   WorkspaceInfoView,
   WorkspaceSearchResultView,
   WorkspaceTreeView,
-} from "@hl/protocol";
+} from "@hl/contracts";
 import { FakeProvider } from "../../fixtures/fake-provider.ts";
 import { authCookie, BOT, start } from "../../fixtures/web-harness.ts";
 

@@ -1,5 +1,5 @@
 import type { Tool, ToolContext, ToolResult } from "@hl/agent-core";
-import { normalizeBrowserUrl, type BrowserSpaceView } from "@hl/protocol";
+import { normalizeBrowserUrl, type BrowserSpaceView } from "@hl/contracts";
 import type { VaultResolver } from "./bash.ts";
 import {
   asObject,

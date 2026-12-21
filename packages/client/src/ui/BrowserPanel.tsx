@@ -1,4 +1,4 @@
-import { normalizeBrowserUrl, type BrowserSpaceView } from "@hl/protocol";
+import { normalizeBrowserUrl, type BrowserSpaceView } from "@hl/contracts";
 import { useCallback, useEffect, useRef, useState } from "react";
 import type { BrowserBridge, BrowserBounds, BrowserState } from "./desktop-bridge.ts";
 

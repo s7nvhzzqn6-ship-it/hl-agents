@@ -2,7 +2,7 @@ import { spawn } from "node:child_process";
 import { createHash } from "node:crypto";
 import { existsSync, mkdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import type { ComputerFrameMeta, ComputerInputEvent, ComputerLiveCodec } from "@hl/protocol";
+import type { ComputerFrameMeta, ComputerInputEvent, ComputerLiveCodec } from "@hl/contracts";
 import { CAPTURE_PS1, GUARD_PS1, INPUT_PS1, OBSERVE_PS1, WIN_WORKER_PS1 } from "./scripts.ts";
 import { createWindowsInputMonitor } from "./input-monitor.ts";
 import { LIVE_PS1 } from "./live-script.ts";

@@ -9,7 +9,7 @@ import {
   type ComputerToolMode,
   type ComputerUseMode,
   type ComputerUseSettingsView,
-} from "@hl/protocol";
+} from "@hl/contracts";
 import {
   asObject,
   fail,

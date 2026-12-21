@@ -5,7 +5,7 @@ import {
   type ComputerStatusView,
   type ComputerUseMode,
   type ComputerUseSettingsView,
-} from "@hl/protocol";
+} from "@hl/contracts";
 import { api } from "../../core/index.ts";
 
 const MODE_LABEL: Record<ComputerUseMode, string> = {

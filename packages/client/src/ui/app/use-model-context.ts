@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from "react";
-import type { ReasoningEffortSetting } from "@hl/protocol";
+import type { ReasoningEffortSetting } from "@hl/contracts";
 import { api } from "../../core/index.ts";
 import { popupPosition } from "./helpers.ts";
 

@@ -1,4 +1,4 @@
-import type { BotStatus } from "@hl/protocol";
+import type { BotStatus } from "@hl/contracts";
 import type { BotRegistry } from "../bots.ts";
 import type { WorkflowStore } from "../workflows.ts";
 import type { ConversationState } from "../manager.ts";

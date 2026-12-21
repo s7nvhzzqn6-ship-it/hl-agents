@@ -9,7 +9,7 @@ import type {
   KnowledgeFolderView,
   KnowledgeStatus,
   KnowledgeType,
-} from "@hl/protocol";
+} from "@hl/contracts";
 import { api } from "../../core/index.ts";
 import { ChevronDownIcon, FileTextIcon, LockIcon, XIcon } from "../icons.tsx";
 import {

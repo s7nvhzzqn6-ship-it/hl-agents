@@ -7,7 +7,7 @@ import type {
   ScheduledTasksView,
   ScheduledTaskView,
   StartTurnResult,
-} from "@hl/protocol";
+} from "@hl/contracts";
 import {
   hashWebhookToken,
   nextRunAfter,

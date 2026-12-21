@@ -10,7 +10,7 @@ import type { CompletionRequest, Provider, ProviderEvent } from "@hl/ai";
 import { listProviderViews } from "@hl/code-agents";
 import { startWebServer } from "@hl/host";
 import type { RunningWebServer } from "@hl/host";
-import type { BotSettingsView, CodeAgentProviderView } from "@hl/protocol";
+import type { BotSettingsView, CodeAgentProviderView } from "@hl/contracts";
 
 const exec = promisify(execFile);
 

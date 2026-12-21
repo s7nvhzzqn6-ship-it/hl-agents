@@ -4,7 +4,7 @@ import type {
   NotificationDeliveryView,
   ScheduledTaskRunView,
   StartTurnResult,
-} from "@hl/protocol";
+} from "@hl/contracts";
 import type { ConnectorCallInput, ConnectorLibrary } from "../connector-library.ts";
 import { NotificationDispatcher } from "../notifications.ts";
 import type { ScheduledTaskRecord, ScheduledTaskStore } from "../scheduled-tasks.ts";

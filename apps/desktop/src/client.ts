@@ -1,7 +1,7 @@
 import { mkdir, readFile, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { app, session } from "electron";
-import type { FrpConfig } from "@hl/protocol";
+import type { FrpConfig } from "@hl/contracts";
 
 export interface ClientConfig {
   hostUrl?: string;

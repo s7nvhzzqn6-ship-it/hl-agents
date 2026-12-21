@@ -1,6 +1,6 @@
 import { readFile } from "node:fs/promises";
 import path from "node:path";
-import type { FactProposalStatus, FactProposalView, HostEvent } from "@hl/protocol";
+import type { FactProposalStatus, FactProposalView, HostEvent } from "@hl/contracts";
 import type { BotRegistry } from "../bots.ts";
 import type { ConsolidationStore } from "../consolidation.ts";
 import type { RetrievalCache } from "../context-cache.ts";

@@ -1,6 +1,6 @@
 import { lazy, Suspense } from "react";
 import type { Library } from "@openuidev/react-lang";
-import type { ToolDataView } from "@hl/protocol";
+import type { ToolDataView } from "@hl/contracts";
 
 /**
  * 聊天里只有出现 ```openui 代码块或工具数据列表时才真正下载 OpenUI 渲染器。

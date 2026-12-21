@@ -3,7 +3,7 @@ import type {
   CodeAgentConfigView,
   CodeAgentProvider,
   CodeAgentProviderConfig,
-} from "@hl/protocol";
+} from "@hl/contracts";
 import { atomicWrite } from "@hl/harness";
 import { adapterFor } from "./adapters.ts";
 

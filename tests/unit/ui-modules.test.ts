@@ -16,7 +16,7 @@ import { botIdFromArtifactUrl, cleanAssistantMarkdown, collectArtifacts, resolve
 import { artifactKind, artifactKindLabel } from "../../packages/client/src/ui/app/artifact-kinds.ts";
 import { normalizeModelDraft, PROACTIVE_MODEL_MAX_LENGTH } from "../../packages/client/src/ui/proactive-model.ts";
 import { extractOpenFilePaths } from "../../apps/desktop/src/open-file.ts";
-import { parseToolData } from "@hl/protocol";
+import { parseToolData } from "@hl/contracts";
 import { errorLabel } from "../../packages/client/src/ui/bot-settings/tool-labels.ts";
 import {
   blockedCategoryLabel,

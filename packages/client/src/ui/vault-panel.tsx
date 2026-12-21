@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
-import type { VaultFieldView, VaultItemView, VaultKind, VaultProposalView } from "@hl/protocol";
+import type { VaultFieldView, VaultItemView, VaultKind, VaultProposalView } from "@hl/contracts";
 import { api } from "../core/index.ts";
 import { VaultEntryForm } from "./vault/entry-form.tsx";
 import { KINDS, KIND_FIELDS, KIND_META, type FieldDraft } from "./vault/meta.ts";

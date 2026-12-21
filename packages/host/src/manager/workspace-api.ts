@@ -13,7 +13,7 @@ import type {
   WorkspaceInfoView,
   WorkspaceTreeView,
   WorkspaceSearchResultView,
-} from "@hl/protocol";
+} from "@hl/contracts";
 import { diffWorkspaceChanges, type WorkspaceChangeEntry } from "../workspace-changes.ts";
 import { HttpError } from "./errors.ts";
 

@@ -2,7 +2,7 @@ import "@openuidev/react-ui/index.css";
 import { useContext, useState } from "react";
 import { createLibrary, defineComponent, Renderer, type Library } from "@openuidev/react-lang";
 import { openuiChatLibrary } from "@openuidev/react-ui/genui-lib";
-import type { ToolDataView } from "@hl/protocol";
+import type { ToolDataView } from "@hl/contracts";
 import { z } from "zod/v4";
 import { OpenUIStreamingContext } from "./openui-markdown.ts";
 
