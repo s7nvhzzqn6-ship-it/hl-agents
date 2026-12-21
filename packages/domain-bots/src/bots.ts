@@ -55,6 +55,7 @@ function normalizeDeployment(value: unknown): BotDeployment | undefined {
   if (typeof raw.ownerNodeId === "string" && raw.ownerNodeId.trim()) out.ownerNodeId = raw.ownerNodeId.trim();
   if (raw.env === "windows" || raw.env === "wsl" || raw.env === "remote") out.env = raw.env;
   if (typeof raw.connectionId === "string" && raw.connectionId.trim()) out.connectionId = raw.connectionId.trim();
+  if (typeof raw.workspace === "string" && raw.workspace.trim()) out.workspace = raw.workspace.trim();
   return Object.keys(out).length ? out : undefined;
 }
 
@@ -230,7 +231,7 @@ export class BotRegistry {
       alias: input.alias?.slice(0, 64) ?? existing?.alias,
       purpose,
       group: normalizeGroup(input.group ?? existing?.group),
-      deployment: input.deployment ?? existing?.deployment,
+      deployment: normalizeDeployment(input.deployment ?? existing?.deployment),
       ui: input.ui ?? existing?.ui,
       ownerUserId: input.ownerUserId ?? existing?.ownerUserId,
       status: input.status ?? existing?.status ?? "active",

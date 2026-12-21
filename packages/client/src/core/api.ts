@@ -665,10 +665,16 @@ export const api = {
   botSettings: (botId: string): Promise<BotSettingsView> =>
     request<BotSettingsView>(botPath(botId) + "/settings"),
   /** M4：远端部署状态与触发下发 */
-  botDeployment: (botId: string): Promise<{ botId: string; deployment: { ownerNodeId?: string; connectionId?: string }; nodeOnline: boolean }> =>
+  botDeployment: (botId: string): Promise<{ botId: string; deployment: { ownerNodeId?: string; connectionId?: string; workspace?: string }; nodeOnline: boolean }> =>
     request(botPath(botId) + "/deployment"),
   deployBot: (botId: string, input: { connectionId: string; instanceId?: string }): Promise<{ ok: boolean; started: boolean; error?: string }> =>
     request(botPath(botId) + "/deploy", { method: "POST", body: JSON.stringify(input) }),
+  /** 绑定已有远端 Bot 实例（只登记归属与远端目录，不下发启动代码） */
+  bindBotDeployment: (botId: string, input: { instanceId: string; workspace: string }): Promise<{ ok: boolean; deployment: { ownerNodeId?: string; connectionId?: string; workspace?: string } }> =>
+    request(botPath(botId) + "/deployment", { method: "POST", body: JSON.stringify(input) }),
+  /** 撤回远端部署，回到本机执行 */
+  undeployBot: (botId: string): Promise<{ ok: boolean; deployment: { ownerNodeId?: string; connectionId?: string; workspace?: string } }> =>
+    request(botPath(botId) + "/undeploy", { method: "POST" }),
   /** 检查点：会话级工作区快照与恢复 */
   listCheckpoints: (botId: string): Promise<CheckpointListView> =>
     request<CheckpointListView>(botPath(botId) + "/checkpoints"),
@@ -770,6 +776,12 @@ export const api = {
   /** 远端 SSH 连接管理 */
   remoteConnections: (): Promise<{ connections: RemoteConnectionView[] }> =>
     request<{ connections: RemoteConnectionView[] }>("/api/remote-connections"),
+  /** 已接入远端 Bot 实例（owner/admin） */
+  nodes: (): Promise<{ nodes: Array<{ instanceId: string; online: boolean; capabilities: { version: number; capabilities: string[] }; lastSeen: number }>; instances: Array<{ instanceId: string; online: boolean }> }> =>
+    request("/api/nodes"),
+  /** 为远端 Bot 实例签发接入凭证（owner/admin；明文仅返回一次） */
+  issueNodeToken: (instanceId: string): Promise<{ instanceId: string; token: string }> =>
+    request("/api/nodes/" + encodeURIComponent(instanceId) + "/token", { method: "POST" }),
   saveRemoteConnection: (connection: RemoteConnection): Promise<RemoteConnection> =>
     request<RemoteConnection>("/api/remote-connections", {
       method: "PUT",
@@ -1177,6 +1189,8 @@ export const api = {
     ),
   login: (username: string, password: string): Promise<{ user: { id: string; name: string; role: string }; expiresAt: number }> =>
     request("/api/auth/login", { method: "POST", body: JSON.stringify({ username, password }) }),
+  me: (): Promise<{ principal: { userId?: string; role?: string } | null }> =>
+    request<{ principal: { userId?: string; role?: string } | null }>("/api/auth/me"),
   logout: (): Promise<void> => request<void>("/api/auth/logout", { method: "POST" }),  /** 用户管理（owner/admin） */
   listUsers: (): Promise<{ users: User[] }> => request("/api/auth/users"),
   createUser: (input: { name: string; password: string; role: UserRole }): Promise<{ user: User }> =>

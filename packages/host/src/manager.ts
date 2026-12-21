@@ -45,6 +45,7 @@ import { atomicWrite, type AppConfig, type HarnessOptions, type McpServerConfig,
 import { RemoteRegistry } from "./remote-registry.ts";
 import type {
   AttachmentView,
+  BotDeployment,
   CodeAgentCapabilitySettings,
   CodeAgentProvider,
   CodeAgentProviderView,
@@ -3011,18 +3012,36 @@ export class BotManager {
     return def?.deployment?.ownerNodeId;
   }
 
-  /** M4：更新 bot 的部署归属（SSH 下发成功后写入） */
-  async updateBotDeployment(botId: string, deployment: { ownerNodeId: string; connectionId?: string }): Promise<void> {
+  /** M4：更新 bot 的部署归属（绑定已有远端实例 / SSH 下发成功后写入） */
+  async updateBotDeployment(botId: string, deployment: { ownerNodeId: string; connectionId?: string | null; workspace?: string }): Promise<void> {
     const def = await this.registry.get(botId);
+    const next: BotDeployment = {
+      ...(def?.deployment ?? {}),
+      ownerNodeId: deployment.ownerNodeId,
+    };
+    if (deployment.connectionId === null) delete next.connectionId;
+    else if (deployment.connectionId !== undefined) next.connectionId = deployment.connectionId;
+    if (deployment.workspace !== undefined) next.workspace = deployment.workspace;
     await this.registry.upsert({
       id: botId,
       name: def?.name ?? botId,
-      deployment: { ...(def?.deployment ?? {}), ownerNodeId: deployment.ownerNodeId, connectionId: deployment.connectionId ?? def?.deployment?.connectionId },
+      deployment: next,
+    });
+  }
+
+  /** 撤回远端部署：清除部署归属，回到本机执行 */
+  async clearBotDeployment(botId: string): Promise<void> {
+    const def = await this.registry.get(botId);
+    if (!def) throw new Error("bot not found: " + botId);
+    await this.registry.upsert({
+      id: botId,
+      name: def.name,
+      deployment: {},
     });
   }
 
   /** M4：返回 bot 完整部署声明 */
-  async getBotDeploymentView(botId: string): Promise<{ ownerNodeId?: string; connectionId?: string }> {
+  async getBotDeploymentView(botId: string): Promise<{ ownerNodeId?: string; connectionId?: string; workspace?: string }> {
     const def = await this.registry.get(botId);
     return def?.deployment ?? {};
   }
@@ -3633,8 +3652,9 @@ export interface BotManager
   /** M2：bot 归属用户（缺省归 owner） */
   getBotOwner(botId: string): Promise<string | undefined>;
   getBotDeployment(botId: string): Promise<string | undefined>;
-  updateBotDeployment(botId: string, deployment: { ownerNodeId: string; connectionId?: string }): Promise<void>;
-  getBotDeploymentView(botId: string): Promise<{ ownerNodeId?: string; connectionId?: string }>;
+  updateBotDeployment(botId: string, deployment: { ownerNodeId: string; connectionId?: string | null; workspace?: string }): Promise<void>;
+  clearBotDeployment(botId: string): Promise<void>;
+  getBotDeploymentView(botId: string): Promise<{ ownerNodeId?: string; connectionId?: string; workspace?: string }>;
   applyRemoteResult(botId: string, nodeId: string, taskId: string, events: unknown[]): Promise<number>;
   hasRunningTurn(): boolean;
   reloadMcp(action: "created" | "updated" | "removed" | "toggled" | "restarted" | "refreshed", name?: string): Promise<void>;

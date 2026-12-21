@@ -11,4 +11,6 @@ export interface BotDeployment {
   env?: WorkspaceEnvironment;
   /** 远端工作区连接 id（复用现有 workspaceConnectionId 语义） */
   connectionId?: string;
+  /** 远端 Bot 上的目录（POSIX 绝对路径）；仅 ownerNodeId 存在时有效 */
+  workspace?: string;
 }

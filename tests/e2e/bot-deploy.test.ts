@@ -77,3 +77,102 @@ test("SSH 部署 API：deploy 下发 → deployment 状态反映归属", async (
     await rm(dir, { recursive: true, force: true });
   }
 });
+
+test("绑定已有远端 Bot 实例：实例列表 → 绑定 → 撤回 → 权限", async () => {
+  const dir = await mkdtemp(path.join(os.tmpdir(), "hl-deploy-bind-"));
+  const prevUser = process.env.HL_ADMIN_USER;
+  const prevPass = process.env.HL_ADMIN_PASSWORD;
+  process.env.HL_ADMIN_USER = "root";
+  process.env.HL_ADMIN_PASSWORD = "rootpass";
+  let server: RunningWebServer | undefined;
+  try {
+    const fakeDeployer = { deploy: async () => { throw new Error("should not deploy via SSH"); } } as unknown as NodeDeployer;
+    server = await start(dir, fakeDeployer);
+    const base = server.url.replace(/\/$/, "");
+    const login = async (username: string, password: string) => {
+      const res = await fetch(base + "/api/auth/login", {
+        method: "POST", headers: { "content-type": "application/json" },
+        body: JSON.stringify({ username, password }),
+      });
+      assert.equal(res.status, 200);
+      return res.headers.get("set-cookie")?.split(";")[0] ?? "";
+    };
+    const cookie = await login("root", "rootpass");
+    // 建 bot
+    const cr = await fetch(base + "/api/bots", {
+      method: "POST", headers: { cookie, "content-type": "application/json" },
+      body: JSON.stringify({ name: "RemoteBot" }),
+    });
+    assert.equal(cr.status, 201);
+    const bot = await cr.json() as { id: string };
+    // 签发节点凭证 + hello 上线
+    const tok = await fetch(base + "/api/nodes/node-remote/token", { method: "POST", headers: { cookie } });
+    assert.equal(tok.status, 200);
+    const { token } = await tok.json() as { token: string };
+    const hello = await fetch(base + "/api/nodes/hello", {
+      method: "POST", headers: { "content-type": "application/json" },
+      body: JSON.stringify({ instanceId: "node-remote", role: "bot-node", capabilities: { version: 1, capabilities: [] }, credential: token }),
+    });
+    assert.equal(hello.status, 200);
+    // 实例列表包含已接入实例
+    const nodesRes = await fetch(base + "/api/nodes", { headers: { cookie } });
+    assert.equal(nodesRes.status, 200);
+    const nodesBody = await nodesRes.json() as { instances: Array<{ instanceId: string; online: boolean }> };
+    assert.ok(nodesBody.instances.some((n) => n.instanceId === "node-remote" && n.online));
+    // 绑定已有实例（不需要 SSH 下发）
+    const bind = await fetch(base + "/api/bots/" + bot.id + "/deployment", {
+      method: "POST", headers: { cookie, "content-type": "application/json" },
+      body: JSON.stringify({ instanceId: "node-remote", workspace: "/home/root/proj" }),
+    });
+    assert.equal(bind.status, 200);
+    const bindBody = await bind.json() as { ok: boolean; deployment: { ownerNodeId?: string; workspace?: string } };
+    assert.equal(bindBody.ok, true);
+    assert.equal(bindBody.deployment.ownerNodeId, "node-remote");
+    assert.equal(bindBody.deployment.workspace, "/home/root/proj");
+    const status = await fetch(base + "/api/bots/" + bot.id + "/deployment", { headers: { cookie } });
+    const view = await status.json() as { deployment: { ownerNodeId?: string; workspace?: string }; nodeOnline: boolean };
+    assert.equal(view.deployment.ownerNodeId, "node-remote");
+    assert.equal(view.deployment.workspace, "/home/root/proj");
+    assert.equal(view.nodeOnline, true);
+    // 未知节点 → 404；非绝对路径 → 422
+    const unknown = await fetch(base + "/api/bots/" + bot.id + "/deployment", {
+      method: "POST", headers: { cookie, "content-type": "application/json" },
+      body: JSON.stringify({ instanceId: "node-unknown", workspace: "/home/root/proj" }),
+    });
+    assert.equal(unknown.status, 404);
+    const badPath = await fetch(base + "/api/bots/" + bot.id + "/deployment", {
+      method: "POST", headers: { cookie, "content-type": "application/json" },
+      body: JSON.stringify({ instanceId: "node-remote", workspace: "relative/path" }),
+    });
+    assert.equal(badPath.status, 422);
+    // 撤回部署
+    const undeploy = await fetch(base + "/api/bots/" + bot.id + "/undeploy", { method: "POST", headers: { cookie } });
+    assert.equal(undeploy.status, 200);
+    const after = await fetch(base + "/api/bots/" + bot.id + "/deployment", { headers: { cookie } });
+    const afterView = await after.json() as { deployment: { ownerNodeId?: string; workspace?: string }; nodeOnline: boolean };
+    assert.equal(afterView.deployment.ownerNodeId, undefined);
+    assert.equal(afterView.deployment.workspace, undefined);
+    assert.equal(afterView.nodeOnline, false);
+    // 普通 member 无 node:manage 权限
+    const createMember = await fetch(base + "/api/auth/users", {
+      method: "POST", headers: { cookie, "content-type": "application/json" },
+      body: JSON.stringify({ name: "member1", password: "mp", role: "member" }),
+    });
+    assert.equal(createMember.status, 201);
+    const memberCookie = await login("member1", "mp");
+    const memberNodes = await fetch(base + "/api/nodes", { headers: { cookie: memberCookie } });
+    assert.equal(memberNodes.status, 403);
+    const memberBind = await fetch(base + "/api/bots/" + bot.id + "/deployment", {
+      method: "POST", headers: { cookie: memberCookie, "content-type": "application/json" },
+      body: JSON.stringify({ instanceId: "node-remote", workspace: "/home/root/proj" }),
+    });
+    assert.equal(memberBind.status, 403);
+    const memberUndeploy = await fetch(base + "/api/bots/" + bot.id + "/undeploy", { method: "POST", headers: { cookie: memberCookie } });
+    assert.equal(memberUndeploy.status, 403);
+  } finally {
+    if (prevUser === undefined) delete process.env.HL_ADMIN_USER; else process.env.HL_ADMIN_USER = prevUser;
+    if (prevPass === undefined) delete process.env.HL_ADMIN_PASSWORD; else process.env.HL_ADMIN_PASSWORD = prevPass;
+    await server?.close();
+    await rm(dir, { recursive: true, force: true });
+  }
+});

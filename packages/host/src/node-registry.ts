@@ -110,6 +110,20 @@ export class NodeRegistry {
     return Boolean(node && node.online && Date.now() - node.lastSeen < HEARTBEAT_TIMEOUT_MS);
   }
 
+  /** 是否已知实例（未撤销凭证或已注册节点） */
+  hasInstance(instanceId: string): boolean {
+    const token = this.tokens.get(instanceId);
+    return Boolean((token && !token.revokedAt) || this.nodes.has(instanceId));
+  }
+
+  /** 已接入实例列表：未撤销凭证与已注册节点合并，供绑定远端 Bot 选择 */
+  listInstances(): Array<{ instanceId: string; online: boolean }> {
+    const ids = new Set<string>();
+    for (const [id, token] of this.tokens) if (!token.revokedAt) ids.add(id);
+    for (const id of this.nodes.keys()) ids.add(id);
+    return [...ids].sort().map((instanceId) => ({ instanceId, online: this.isOnline(instanceId) }));
+  }
+
   listNodes(): Array<{ instanceId: string; online: boolean; capabilities: NodeHello["capabilities"]; lastSeen: number }> {
     return [...this.nodes.values()].map((n) => ({
       instanceId: n.instanceId,

@@ -1,4 +1,3 @@
-import { BotDeploySection } from "./bot-deploy-section";
 import { useCallback, useEffect, useState } from "react";
 import type { BotUiDescriptor, BotSettingsView, CodeAgentProvider, CodeAgentProviderView, CodeAgentProvidersView, CodeAgentSettings, LearningConfigView, LearningTraceDetailView, LearningView } from "@hl/contracts";
 import { type BotAvatarColor, type BotAvatarShape, type BotAvatarStyle } from "@hl/contracts";
@@ -31,6 +30,9 @@ export type BotSettingsTab =
   | "codeAgent"
   | "soul"
   | "learning";
+
+/** 目录地址模式：本地 / WSL / 远端目录(SSH) / 远端 Bot */
+type DirMode = "windows" | "wsl" | "remote" | "remoteBot";
 
 function mcpServerOf(toolName: string): string {
   const rest = toolName.startsWith("mcp.") ? toolName.slice(4) : toolName;
@@ -117,9 +119,23 @@ export function BotSettingsDialog({
     view?.remoteSupported,
   );
   const [connectionId, setConnectionId] = useState<string>("");
+  const [dirMode, setDirMode] = useState<DirMode>("windows");
+  const [deploymentView, setDeploymentView] = useState<{
+    deployment: { ownerNodeId?: string; connectionId?: string; workspace?: string };
+    nodeOnline: boolean;
+  } | null>(null);
+  const [instances, setInstances] = useState<Array<{ instanceId: string; online: boolean }>>([]);
+  const [remoteBotInstanceId, setRemoteBotInstanceId] = useState("");
+  const [remoteBotWorkspace, setRemoteBotWorkspace] = useState("");
+  const [canManageNodes, setCanManageNodes] = useState(false);
+  const [tokenOpen, setTokenOpen] = useState(false);
+  const [tokenInstance, setTokenInstance] = useState("");
+  const [tokenBusy, setTokenBusy] = useState(false);
+  const [issuedToken, setIssuedToken] = useState<{ instanceId: string; token: string } | null>(null);
 
   /** 当前工作区环境选中的远端连接 id */
   const activeConnectionId = connectionId || view?.workspaceConnectionId || connections[0]?.id || "";
+  const pickerEnv: "windows" | "wsl" | "remote" = dirMode === "remoteBot" ? "remote" : dirMode;
 
   const loadSettings = useCallback(() => {
     setLoadError(null);
@@ -137,9 +153,18 @@ export function BotSettingsDialog({
         setGroup(loaded.group ?? "");
         setWorkspace(loaded.workspace);
         setWorkspaceEnv(loaded.workspaceEnv ?? "windows");
+        setDirMode(loaded.workspaceEnv ?? "windows");
         setConnectionId(loaded.workspaceConnectionId ?? "");
         setSoul(loaded.soul);
         void api.remoteConnections().then((r) => setConnections(r.connections)).catch(() => undefined);
+        void api.botDeployment(botId).then((result) => {
+          setDeploymentView(result);
+          if (result.deployment.ownerNodeId) {
+            setDirMode("remoteBot");
+            setRemoteBotInstanceId(result.deployment.ownerNodeId);
+            setRemoteBotWorkspace(result.deployment.workspace ?? "");
+          }
+        }).catch(() => undefined);
       })
       .catch((caught) => {
         setLoadError(caught instanceof Error ? caught.message : String(caught));
@@ -149,6 +174,27 @@ export function BotSettingsDialog({
   useEffect(() => {
     loadSettings();
   }, [loadSettings]);
+
+  useEffect(() => {
+    let alive = true;
+    void api.me().then((result) => {
+      if (!alive) return;
+      const role = result.principal?.role;
+      setCanManageNodes(role === "owner" || role === "admin");
+    }).catch(() => undefined);
+    return () => { alive = false; };
+  }, []);
+
+  useEffect(() => {
+    if (dirMode !== "remoteBot") return;
+    let alive = true;
+    void api.nodes().then((result) => {
+      if (!alive) return;
+      setInstances(result.instances);
+      setRemoteBotInstanceId((prev) => prev || result.instances[0]?.instanceId || "");
+    }).catch(() => undefined);
+    return () => { alive = false; };
+  }, [dirMode]);
 
   const loadLearning = useCallback(() => {
     setLearningLoading(true);
@@ -390,13 +436,97 @@ export function BotSettingsDialog({
     }
   }
 
-  /** 工作区保存统一走这里：按钮和 Enter 共用，避免绕过远端连接校验 */
+  /** 刷新远端 Bot 部署归属与在线状态 */
+  function refreshDeployment(): Promise<void> {
+    return api.botDeployment(botId).then((result) => {
+      setDeploymentView(result);
+    }).catch(() => undefined);
+  }
+
+  /** 切换目录地址模式：本地/WSL/远端目录互切时清空路径草稿，与原有行为一致 */
+  function switchDirMode(next: DirMode): void {
+    if (dirMode === next) return;
+    setDirMode(next);
+    if (next !== "remoteBot") setWorkspaceEnv(next);
+    setWorkspace("");
+    if (next === "remoteBot") setRemoteBotWorkspace("");
+  }
+
+  async function issueNodeToken(): Promise<void> {
+    const id = tokenInstance.trim();
+    if (!id || tokenBusy) return;
+    setTokenBusy(true);
+    setError(null);
+    try {
+      const result = await api.issueNodeToken(id);
+      setIssuedToken(result);
+      setTokenOpen(false);
+      const list = await api.nodes();
+      setInstances(list.instances);
+      setRemoteBotInstanceId(id);
+    } catch (caught) {
+      setError(caught instanceof Error ? caught.message : String(caught));
+    } finally {
+      setTokenBusy(false);
+    }
+  }
+
+  /** 撤回远端 Bot，恢复原本机目录配置 */
+  async function backToLocal(): Promise<void> {
+    if (saving) return;
+    setSaving(true);
+    setError(null);
+    try {
+      await api.undeployBot(botId);
+      await refreshDeployment();
+      const env = view?.workspaceEnv ?? "windows";
+      setDirMode(env);
+      setWorkspaceEnv(env);
+      setWorkspace(view?.workspace ?? "");
+      setRemoteBotWorkspace("");
+      onSaved();
+    } catch (caught) {
+      setError(caught instanceof Error ? caught.message : String(caught));
+    } finally {
+      setSaving(false);
+    }
+  }
+
+  /** 目录地址保存统一走这里：按钮和 Enter 共用，按目录模式分支校验 */
   async function saveWorkspace(): Promise<void> {
+    if (saving) return;
+    if (dirMode === "remoteBot") {
+      const ws = remoteBotWorkspace.trim();
+      if (!ws) {
+        setError("请填写远端 Bot 目录地址");
+        return;
+      }
+      if (!ws.startsWith("/")) {
+        setError("远端 Bot 目录必须是绝对路径，例如 /home/you/project");
+        return;
+      }
+      if (!remoteBotInstanceId) {
+        setError("请选择已接入的远端 Bot 实例");
+        return;
+      }
+      setSaving(true);
+      setError(null);
+      try {
+        await api.bindBotDeployment(botId, { instanceId: remoteBotInstanceId, workspace: ws });
+        await refreshDeployment();
+        onSaved();
+      } catch (caught) {
+        setError(caught instanceof Error ? caught.message : String(caught));
+      } finally {
+        setSaving(false);
+      }
+      return;
+    }
     if (!workspace.trim()) {
       setError("请填写工作目录");
       return;
     }
-    if (workspaceEnv === "remote") {
+    if (dirMode === "remote") {
       if (!activeConnectionId) {
         setError("请先选择远端连接；若还没有，到「全局设置 → 远端主机 (SSH)」添加");
         return;
@@ -404,9 +534,18 @@ export function BotSettingsDialog({
     }
     await patch({
       workspace,
-      workspaceEnv,
-      ...(workspaceEnv === "remote" ? { workspaceConnectionId: activeConnectionId } : {}),
+      workspaceEnv: dirMode,
+      ...(dirMode === "remote" ? { workspaceConnectionId: activeConnectionId } : {}),
     });
+    // 之前绑定过远端 Bot：切回本机目录后撤回部署，避免归属残留
+    if (deploymentView?.deployment.ownerNodeId) {
+      try {
+        await api.undeployBot(botId);
+        await refreshDeployment();
+      } catch (caught) {
+        setError(caught instanceof Error ? caught.message : String(caught));
+      }
+    }
   }
 
   async function changeLifecycle(action: "archive" | "restore"): Promise<void> {
@@ -925,27 +1064,20 @@ export function BotSettingsDialog({
             </div>
           </section>
 
-          <BotDeploySection botId={botId} connections={connections} />
-
           <section className="rounded-2xl bg-black/[0.04] p-4">
             <div className="text-[11.5px] font-medium text-zinc-500">
               工作区
             </div>
             <div className="mt-2">
-              {envOptions.length > 1 ? (
+              {envOptions.length > 1 || canManageNodes ? (
                 <div className="flex gap-1 rounded-xl bg-black/[0.05] p-1">
                   {envOptions.map(({ env, label }) => {
-                    const active = workspaceEnv === env;
+                    const active = dirMode === env;
                     return (
                       <button
                         key={env}
                         type="button"
-                        onClick={() => {
-                          if (active) return;
-                          setWorkspaceEnv(env);
-                          // 不同环境的路径格式不同，切换后要求重新填写
-                          setWorkspace("");
-                        }}
+                        onClick={() => switchDirMode(env)}
                         className={`h-7 flex-1 rounded-lg text-[12px] transition ${
                           active
                             ? "bg-white font-medium text-zinc-900 shadow-sm"
@@ -956,6 +1088,19 @@ export function BotSettingsDialog({
                       </button>
                     );
                   })}
+                  {canManageNodes ? (
+                    <button
+                      type="button"
+                      onClick={() => switchDirMode("remoteBot")}
+                      className={`h-7 flex-1 rounded-lg text-[12px] transition ${
+                        dirMode === "remoteBot"
+                          ? "bg-white font-medium text-zinc-900 shadow-sm"
+                          : "text-zinc-500 hover:text-zinc-800"
+                      }`}
+                    >
+                      远端 Bot
+                    </button>
+                  ) : null}
                 </div>
               ) : (
                 <div className="text-[12px] text-zinc-500">
@@ -963,7 +1108,7 @@ export function BotSettingsDialog({
                 </div>
               )}
             </div>
-            {workspaceEnv === "remote" ? (
+            {dirMode === "remote" ? (
               <div className="mt-2">
                 <label className="text-[12px] text-zinc-500" htmlFor="bot-remote-connection">
                   远端连接
@@ -992,6 +1137,82 @@ export function BotSettingsDialog({
                 </p>
               </div>
             ) : null}
+            {dirMode === "remoteBot" ? (
+              <div className="mt-2">
+                <label className="text-[12px] text-zinc-500" htmlFor="bot-remote-bot-instance">
+                  远端 Bot 实例
+                </label>
+                <select
+                  id="bot-remote-bot-instance"
+                  value={remoteBotInstanceId}
+                  onChange={(event) => setRemoteBotInstanceId(event.target.value)}
+                  className="mt-1 h-9 w-full rounded-lg border border-black/[0.08] bg-white px-2 text-[12px] text-zinc-900"
+                >
+                  {instances.length === 0 ? (
+                    <option value="">暂无已接入的远端 Bot 实例</option>
+                  ) : (
+                    instances.map((instance) => (
+                      <option key={instance.instanceId} value={instance.instanceId}>
+                        {instance.instanceId} · {instance.online ? "在线" : "离线"}
+                      </option>
+                    ))
+                  )}
+                </select>
+                {deploymentView?.deployment.ownerNodeId ? (
+                  <div className="mt-2 flex items-center gap-2 text-[12px] text-zinc-600">
+                    <span className="font-mono">{deploymentView.deployment.ownerNodeId}</span>
+                    <span className={deploymentView.nodeOnline ? "text-emerald-600" : "text-amber-600"}>
+                      {deploymentView.nodeOnline ? "在线" : "离线"}
+                    </span>
+                  </div>
+                ) : null}
+                <div className="mt-2 rounded-xl bg-black/[0.03] px-3 py-2">
+                  {issuedToken ? (
+                    <div className="space-y-1">
+                      <div className="text-[11.5px] font-medium text-zinc-600">
+                        接入凭证（仅显示一次）
+                      </div>
+                      <div className="break-all font-mono text-[11px] text-zinc-800">
+                        HL_NODE_INSTANCE_ID={issuedToken.instanceId}
+                      </div>
+                      <div className="break-all font-mono text-[11px] text-zinc-800">
+                        HL_NODE_CREDENTIAL={issuedToken.token}
+                      </div>
+                      <div className="text-[11px] leading-4 text-zinc-500">
+                        在远端实例配置以上环境变量并启动后，会自动出现在实例列表里。
+                      </div>
+                    </div>
+                  ) : tokenOpen ? (
+                    <div className="flex gap-2">
+                      <input
+                        value={tokenInstance}
+                        onChange={(event) => setTokenInstance(event.target.value)}
+                        placeholder="远端实例 ID，如 node-mybot"
+                        aria-label="远端实例 ID"
+                        spellCheck={false}
+                        className="h-8 min-w-0 flex-1 rounded-lg border border-black/[0.06] bg-white px-2 font-mono text-[12px] text-zinc-800 focus:border-black/[0.16] focus:outline-none"
+                      />
+                      <button
+                        type="button"
+                        disabled={tokenBusy || !tokenInstance.trim()}
+                        onClick={() => void issueNodeToken()}
+                        className="h-8 shrink-0 rounded-lg bg-zinc-900 px-3 text-[12px] font-medium text-white transition hover:bg-zinc-700 disabled:opacity-40"
+                      >
+                        {tokenBusy ? "生成中…" : "生成"}
+                      </button>
+                    </div>
+                  ) : (
+                    <button
+                      type="button"
+                      onClick={() => setTokenOpen(true)}
+                      className="text-[11.5px] text-zinc-600 underline decoration-black/20 underline-offset-2 transition hover:text-zinc-900"
+                    >
+                      还没有远端 Bot？生成接入凭证
+                    </button>
+                  )}
+                </div>
+              </div>
+            ) : null}
             <div className="mt-2 flex gap-2">
               <div className="relative min-w-0 flex-1">
                 <FolderIcon
@@ -1001,8 +1222,11 @@ export function BotSettingsDialog({
                 <input
                   id="bot-workspace-input"
                   aria-label="工作目录"
-                  value={workspace}
-                  onChange={(event) => setWorkspace(event.target.value)}
+                  value={dirMode === "remoteBot" ? remoteBotWorkspace : workspace}
+                  onChange={(event) => {
+                    if (dirMode === "remoteBot") setRemoteBotWorkspace(event.target.value);
+                    else setWorkspace(event.target.value);
+                  }}
                   onKeyDown={(event) => {
                     if (event.key === "Enter") {
                       event.preventDefault();
@@ -1010,40 +1234,63 @@ export function BotSettingsDialog({
                     }
                   }}
                   spellCheck={false}
-                  placeholder={workspacePathPlaceholder(workspaceEnv, view?.hostPlatform)}
+                  placeholder={
+                    dirMode === "remoteBot"
+                      ? "/home/you/project"
+                      : workspacePathPlaceholder(workspaceEnv, view?.hostPlatform)
+                  }
                   className="h-9 w-full min-w-0 rounded-lg border border-black/[0.08] bg-white pl-9 pr-3 font-mono text-[12px] text-zinc-900 placeholder:text-zinc-400 focus:border-black/[0.18] focus:outline-none"
                 />
               </div>
-              <button
-                type="button"
-                disabled={workspaceEnv === "remote" && !activeConnectionId}
-                title={workspaceEnv === "remote" && !activeConnectionId ? "请先选择远端连接" : undefined}
-                onClick={() => {
-                  void pickDirectory(
-                    workspaceEnv,
-                    workspace,
-                    view?.hostPlatform,
-                    activeConnectionId,
-                  ).then((picked) => {
-                    if (picked) setWorkspace(picked);
-                  });
-                }}
-                className="h-9 shrink-0 rounded-lg border border-black/10 px-3 text-[12px] text-zinc-700 transition hover:bg-black/[0.05] disabled:cursor-not-allowed disabled:opacity-40"
-              >
-                浏览
-              </button>
+              {dirMode !== "remoteBot" ? (
+                <button
+                  type="button"
+                  disabled={dirMode === "remote" && !activeConnectionId}
+                  title={dirMode === "remote" && !activeConnectionId ? "请先选择远端连接" : undefined}
+                  onClick={() => {
+                    void pickDirectory(
+                      pickerEnv,
+                      workspace,
+                      view?.hostPlatform,
+                      dirMode === "remote" ? activeConnectionId : undefined,
+                    ).then((picked) => {
+                      if (picked) setWorkspace(picked);
+                    });
+                  }}
+                  className="h-9 shrink-0 rounded-lg border border-black/10 px-3 text-[12px] text-zinc-700 transition hover:bg-black/[0.05] disabled:cursor-not-allowed disabled:opacity-40"
+                >
+                  浏览
+                </button>
+              ) : null}
               <button
                 type="button"
                 onClick={() => void saveWorkspace()}
-                disabled={saving || !workspace.trim() || (workspaceEnv === "remote" && !activeConnectionId)}
+                disabled={
+                  saving ||
+                  (dirMode === "remoteBot"
+                    ? !remoteBotWorkspace.trim() || !remoteBotInstanceId
+                    : !workspace.trim() || (dirMode === "remote" && !activeConnectionId))
+                }
                 className="h-9 shrink-0 rounded-lg border border-black/10 px-3 text-[12px] text-zinc-700 transition hover:bg-black/[0.05] disabled:cursor-not-allowed disabled:opacity-40"
               >
                 保存
               </button>
+              {dirMode === "remoteBot" && deploymentView?.deployment.ownerNodeId ? (
+                <button
+                  type="button"
+                  onClick={() => void backToLocal()}
+                  disabled={saving}
+                  className="h-9 shrink-0 rounded-lg border border-black/10 px-3 text-[12px] text-zinc-700 transition hover:bg-black/[0.05] disabled:cursor-not-allowed disabled:opacity-40"
+                >
+                  撤回
+                </button>
+              ) : null}
             </div>
             <p className="mt-2 text-[12px] leading-4 text-zinc-500">
-              {workspaceEnvHint(workspaceEnv, view?.hostPlatform)}
-              多个 Bot 可指向同一目录，运行中不可切换。
+              {dirMode === "remoteBot"
+                ? "远端 Bot：本机只安排任务，由远端 Bot 处理并返回结果（执行链路完善中）。撤回后恢复原本机目录配置。"
+                : workspaceEnvHint(workspaceEnv, view?.hostPlatform)}
+              {dirMode !== "remoteBot" ? "多个 Bot 可指向同一目录，运行中不可切换。" : ""}
             </p>
             {pickerDialog}
           </section>

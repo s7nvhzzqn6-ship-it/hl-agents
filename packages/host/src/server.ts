@@ -820,7 +820,7 @@ async function handleRequest(
       sendError(res, new HttpError(principal ? 403 : 401, principal ? "FORBIDDEN" : "UNAUTHENTICATED", "forbidden"));
       return;
     }
-    sendJson(res, 200, { nodes: ctx.nodeRegistry.listNodes() });
+    sendJson(res, 200, { nodes: ctx.nodeRegistry.listNodes(), instances: ctx.nodeRegistry.listInstances() });
     return;
   }
 
@@ -2059,7 +2059,10 @@ if (segments[1] === "workflows" && segments[2]) {
 async function routeHandler_bots_47(req: http.IncomingMessage, res: http.ServerResponse, url: URL, ctx: HandlerContext, segments: string[], method: string): Promise<boolean> {
 if (url.pathname === "/api/bots/archived") {
   if (method !== "GET") throw new HttpError(405, "METHOD_NOT_ALLOWED", "method not allowed");
-  sendJson(res, 200, await ctx.manager.archivedBots());
+  const principal = ctx.auth.authenticate(req.headers.cookie);
+  const archived = await ctx.manager.archivedBots();
+  const visible = await visibleBotIds(ctx, principal, archived);
+  sendJson(res, 200, archived.filter((bot) => visible.has(bot.id)));
   return true;
 }
   return false;
@@ -2068,7 +2071,10 @@ if (url.pathname === "/api/bots/archived") {
 async function routeHandler_bots_48(req: http.IncomingMessage, res: http.ServerResponse, url: URL, ctx: HandlerContext, segments: string[], method: string): Promise<boolean> {
 if (url.pathname === "/api/bots") {
   if (method === "GET") {
-    sendJson(res, 200, ctx.manager.botSummaries());
+    const principal = ctx.auth.authenticate(req.headers.cookie);
+    const bots = ctx.manager.botSummaries();
+    const visible = await visibleBotIds(ctx, principal, bots);
+    sendJson(res, 200, bots.filter((bot) => visible.has(bot.id)));
     return true;
   }
   if (method === "POST") {
@@ -2096,6 +2102,10 @@ if (segments[1] === "approvals" && segments[2] && method === "POST") {
 async function routeHandler_bots_50(req: http.IncomingMessage, res: http.ServerResponse, url: URL, ctx: HandlerContext, segments: string[], method: string): Promise<boolean> {
 if (segments[1] === "bots" && segments[2]) {
   const botId = resolveBotId(decodeURIComponent(segments[2]));
+  const callerPrincipal = ctx.auth.authenticate(req.headers.cookie);
+  if (!canAccessBot(await ctx.manager.getBotOwner(botId), callerPrincipal)) {
+    throw new HttpError(callerPrincipal ? 403 : 401, callerPrincipal ? "FORBIDDEN" : "UNAUTHENTICATED", "bot not visible");
+  }
 
   // M4：SSH 部署通道
   if (segments[3] === "deployment" && method === "GET" && segments.length === 4) {
@@ -2108,6 +2118,36 @@ if (segments[1] === "bots" && segments[2]) {
       deployment,
       nodeOnline: ownerNodeId ? ctx.nodeRegistry.isOnline(ownerNodeId) : false,
     });
+    return true;
+  }
+
+  // 绑定已有远端 Bot 实例：只登记归属与远端目录，不下发/启动远端代码
+  if (segments[3] === "deployment" && method === "POST" && segments.length === 4) {
+    const principal = ctx.auth.authenticate(req.headers.cookie);
+    if (!ctx.auth.authorize(principal, "node:manage")) throw new HttpError(principal ? 403 : 401, principal ? "FORBIDDEN" : "UNAUTHENTICATED", "forbidden");
+    ctx.manager.botDetail(botId);
+    const body = await readJson(req);
+    const instanceId = typeof body.instanceId === "string" ? body.instanceId.trim() : "";
+    const workspace = typeof body.workspace === "string" ? body.workspace.trim() : "";
+    if (!instanceId) throw new HttpError(422, "INVALID_INPUT", "instanceId required");
+    if (!workspace || !workspace.startsWith("/")) {
+      throw new HttpError(422, "INVALID_INPUT", "workspace must be an absolute POSIX path");
+    }
+    if (!ctx.nodeRegistry.hasInstance(instanceId)) {
+      throw new HttpError(404, "NODE_NOT_FOUND", "remote bot instance not found: " + instanceId);
+    }
+    await ctx.manager.updateBotDeployment(botId, { ownerNodeId: instanceId, workspace, connectionId: null });
+    sendJson(res, 200, { ok: true, deployment: await ctx.manager.getBotDeploymentView(botId) });
+    return true;
+  }
+
+  // 撤回远端部署：清除归属，回到本机执行
+  if (segments[3] === "undeploy" && method === "POST" && segments.length === 4) {
+    const principal = ctx.auth.authenticate(req.headers.cookie);
+    if (!ctx.auth.authorize(principal, "node:manage")) throw new HttpError(principal ? 403 : 401, principal ? "FORBIDDEN" : "UNAUTHENTICATED", "forbidden");
+    ctx.manager.botDetail(botId);
+    await ctx.manager.clearBotDeployment(botId);
+    sendJson(res, 200, { ok: true, deployment: await ctx.manager.getBotDeploymentView(botId) });
     return true;
   }
 
@@ -2895,6 +2935,7 @@ if (segments[1] === "code-agents") {
     segments.length === 4
   ) {
     const botId = resolveBotId(decodeURIComponent(segments[3]));
+    await assertBotVisible(ctx, req, botId);
     const provider = url.searchParams.get("provider") ?? undefined;
     sendJson(res, 200, await ctx.manager.codeAgentRuns(botId, provider));
     return true;
@@ -2907,6 +2948,7 @@ if (segments[1] === "code-agents") {
     segments.length === 5
   ) {
     const botId = resolveBotId(decodeURIComponent(segments[3]));
+    await assertBotVisible(ctx, req, botId);
     const log = await ctx.manager.codeAgentRunLog(botId, decodeURIComponent(segments[4]));
     if (log === null) throw new HttpError(404, "RUN_NOT_FOUND", "run log not found");
     res.writeHead(200, { "Content-Type": "text/plain; charset=utf-8" });
@@ -2915,6 +2957,7 @@ if (segments[1] === "code-agents") {
   }
   if (segments[2] === "attach" && segments[3] && segments.length === 4) {
     const botId = resolveBotId(decodeURIComponent(segments[3]));
+    await assertBotVisible(ctx, req, botId);
     if (method === "POST") {
       sendJson(res, 200, await ctx.manager.attachCodeAgent(botId));
       return true;
@@ -2926,12 +2969,14 @@ if (segments[1] === "code-agents") {
   }
   if (segments[2] === "attach" && segments[4] === "send" && method === "POST" && segments.length === 5) {
     const botId = resolveBotId(decodeURIComponent(segments[3] ?? ""));
+    await assertBotVisible(ctx, req, botId);
     const body = await readJson(req);
     sendJson(res, 200, await ctx.manager.sendToCodeAgent(botId, String(body.text ?? "")));
     return true;
   }
   if (segments[2] === "attach" && segments[4] === "cancel" && method === "POST" && segments.length === 5) {
     const botId = resolveBotId(decodeURIComponent(segments[3] ?? ""));
+    await assertBotVisible(ctx, req, botId);
     await ctx.manager.cancelCodeAgent(botId);
     sendJson(res, 200, { ok: true });
     return true;
@@ -2968,6 +3013,7 @@ if (segments[1] === "code-agents") {
 async function routeHandler_checkpoint_56(req: http.IncomingMessage, res: http.ServerResponse, url: URL, ctx: HandlerContext, segments: string[], method: string): Promise<boolean> {
   if (segments[1] === "bots" && segments[2] && segments[3] === "checkpoints") {
     const botId = resolveBotId(decodeURIComponent(segments[2]));
+    await assertBotVisible(ctx, req, botId);
     if (segments.length === 4) {
       if (method === "GET") {
         sendJson(res, 200, { botId, checkpoints: await ctx.manager.listCheckpoints(botId) });
@@ -2991,6 +3037,21 @@ async function routeHandler_checkpoint_56(req: http.IncomingMessage, res: http.S
 }
 
 
+/** 断言当前 principal 可访问该 bot；不可见直接抛 403/401 */
+async function assertBotVisible(ctx: HandlerContext, req: http.IncomingMessage, botId: string): Promise<void> {
+  const principal = ctx.auth.authenticate(req.headers.cookie);
+  if (!canAccessBot(await ctx.manager.getBotOwner(botId), principal)) {
+    throw new HttpError(principal ? 403 : 401, principal ? "FORBIDDEN" : "UNAUTHENTICATED", "bot not visible");
+  }
+}
+/** 过滤当前 principal 可见的 bot（多用户隔离：用户只看自己的 bot，owner/admin 看全部） */
+async function visibleBotIds(ctx: HandlerContext, principal: import("@hl/contracts").Principal | null, bots: Array<{ id: string }>): Promise<Set<string>> {
+  const ids = new Set<string>();
+  for (const bot of bots) {
+    if (canAccessBot(await ctx.manager.getBotOwner(bot.id), principal)) ids.add(bot.id);
+  }
+  return ids;
+}
 function resolveBotId(raw: string): string {
   const botId = decodeURIComponent(raw);
   if (!/^[A-Za-z0-9._:-]+$/.test(botId) || botId === "." || botId === "..") {
