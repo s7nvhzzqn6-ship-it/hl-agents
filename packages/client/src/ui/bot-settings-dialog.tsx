@@ -1,3 +1,4 @@
+import { BotDeploySection } from "./bot-deploy-section";
 import { useCallback, useEffect, useState } from "react";
 import type { BotUiDescriptor, BotSettingsView, CodeAgentProvider, CodeAgentProviderView, CodeAgentProvidersView, CodeAgentSettings, LearningConfigView, LearningTraceDetailView, LearningView } from "@hl/contracts";
 import { type BotAvatarColor, type BotAvatarShape, type BotAvatarStyle } from "@hl/contracts";
@@ -923,6 +924,8 @@ export function BotSettingsDialog({
               <span>上下文自动摘要</span>
             </div>
           </section>
+
+          <BotDeploySection botId={botId} connections={connections} />
 
           <section className="rounded-2xl bg-black/[0.04] p-4">
             <div className="text-[11.5px] font-medium text-zinc-500">
