@@ -20,12 +20,18 @@ importers:
       '@hl/contracts':
         specifier: workspace:*
         version: link:packages/contracts
+      '@hl/fabric':
+        specifier: workspace:*
+        version: link:packages/fabric
       '@hl/harness':
         specifier: workspace:*
         version: link:packages/harness
       '@hl/host':
         specifier: workspace:*
         version: link:packages/host
+      '@hl/orchestration':
+        specifier: workspace:*
+        version: link:packages/orchestration
       '@hl/wechat-ilink':
         specifier: workspace:*
         version: link:packages/wechat-ilink
@@ -196,6 +202,8 @@ importers:
 
   packages/contracts: {}
 
+  packages/fabric: {}
+
   packages/harness:
     dependencies:
       '@hl/agent-core':
@@ -251,6 +259,8 @@ importers:
       '@types/ws':
         specifier: ^8.18.2
         version: 8.18.2
+
+  packages/orchestration: {}
 
   packages/wechat-ilink: {}
 

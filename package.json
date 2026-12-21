@@ -40,6 +40,8 @@
     "typescript": "^7.0.2",
     "@hl/host": "workspace:*",
     "@hl/contracts": "workspace:*",
+    "@hl/orchestration": "workspace:*",
+    "@hl/fabric": "workspace:*",
     "@hl/wechat-ilink": "workspace:*"
   }
 }

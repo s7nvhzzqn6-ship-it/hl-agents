@@ -18,6 +18,8 @@
       "@hl/code-agents": ["./packages/code-agents/src/index.ts"],
       "@hl/host": ["./packages/host/src/index.ts"],
       "@hl/contracts": ["./packages/contracts/src/index.ts"],
+      "@hl/orchestration": ["./packages/orchestration/src/index.ts"],
+      "@hl/fabric": ["./packages/fabric/src/index.ts"],
       "@hl/client": ["./packages/client/src/index.ts"],
       "@hl/client/core": ["./packages/client/src/core/index.ts"],
       "@hl/client/ui": ["./packages/client/src/ui/index.ts"],
