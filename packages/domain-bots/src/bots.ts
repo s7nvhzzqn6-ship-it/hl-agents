@@ -12,6 +12,8 @@ export interface BotDefinition {
   group?: string;
   /** 部署归属（为后续远端部署预留；缺省表示本机，旧数据兼容） */
   deployment?: BotDeployment;
+  /** 归属用户（多用户隔离；缺省归 owner，旧数据兼容） */
+  ownerUserId?: string;
   status: "active" | "paused" | "retired";
 }
 
@@ -77,6 +79,7 @@ function normalizeDefinition(raw: unknown, id: string): BotDefinition | null {
         : undefined,
     group: normalizeGroup(bot.group),
     deployment: normalizeDeployment(bot.deployment),
+    ownerUserId: typeof bot.ownerUserId === "string" && bot.ownerUserId.trim() ? bot.ownerUserId.trim() : undefined,
     status,
   };
 }
