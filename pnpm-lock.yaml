@@ -478,6 +478,9 @@ importers:
       croner:
         specifier: ^11.0.1
         version: 11.0.1
+      fflate:
+        specifier: ^0.8.2
+        version: 0.8.4
       node-pty:
         specifier: 1.1.0
         version: 1.1.0
@@ -2539,6 +2542,9 @@ packages:
     peerDependenciesMeta:
       picomatch:
         optional: true
+
+  fflate@0.8.4:
+    resolution: {integrity: sha512-31zLjOeUJqsPvFbeH42HtJbWsD1yuoqmx8qkBr34rC7FbWbN8R8wdFydoXLcT2zM+LjOdXZxUQ6e7lcub5vuoQ==}
 
   filelist@1.0.6:
     resolution: {integrity: sha512-5giy2PkLYY1cP39p17Ech+2xlpTRL9HLspOfEgm0L6CwBXBTgsK5ou0JtzYuepxkaQ/tvhCFIJ5uXo0OrM2DxA==}
@@ -5909,6 +5915,8 @@ snapshots:
   fdir@6.5.0(picomatch@4.0.7):
     optionalDependencies:
       picomatch: 4.0.7
+
+  fflate@0.8.4: {}
 
   filelist@1.0.6:
     dependencies:

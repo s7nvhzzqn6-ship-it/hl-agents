@@ -74,6 +74,9 @@ export interface BotSettings {
   autoOpenRemoteDesktop?: boolean;
   /** UI 描述符：身份色/图标/配置 Tab 形态（商用级 Bot 差异化） */
   ui?: BotUiDescriptor;
+  /** 创建时套用的 Bot 模板来源（仅展示用） */
+  botTemplateId?: string;
+  botTemplateName?: string;
 }
 
 /** BotSettingsStore 的结构化契约（host 的 BotSettingsStore 类满足此接口） */

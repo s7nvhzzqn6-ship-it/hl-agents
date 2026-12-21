@@ -314,7 +314,8 @@ function isSourceKind(value: unknown): value is SkillSourceView["kind"] {
     value === "archive" ||
     value === "file" ||
     value === "local" ||
-    value === "authored"
+    value === "authored" ||
+    value === "imported"
   );
 }
 
@@ -1360,6 +1361,59 @@ export class SkillLibrary {
     const dirs = this.wslLocalDirs();
     const distro = wslDistro();
     return dirs.map((dir) => ({ dir: wslLinuxToUnc(dir, distro), origin: "local" as const }));
+  }
+
+  /**
+   * 从模板包暂存目录导入一个技能（不执行任何脚本）。
+   * 写入 installed/<name>，manifest 记录来源 imported（不参与远端更新检测）。
+   */
+  async importDirectory(input: {
+    name: string;
+    stagedDir: string;
+    description?: string;
+    triggers?: string[];
+    userInvocable?: boolean;
+    overwrite?: boolean;
+  }): Promise<{ name: string; skipped?: string }> {
+    const name = input.name.trim();
+    if (!/^[a-z0-9][a-z0-9._-]{0,63}$/i.test(name)) return { name, skipped: "invalid skill name" };
+    const raw = await readFile(path.join(input.stagedDir, "SKILL.md"), "utf8").catch(() => null);
+    if (!raw) return { name, skipped: "missing SKILL.md" };
+    const parsed = parseSkillMarkdown(raw);
+    if (!parsed) return { name, skipped: "invalid SKILL.md" };
+    const manifest = await this.loadManifest();
+    const target = path.join(this.installedRoot(), name);
+    if (manifest.skills.some((record) => record.name === name) || await pathExists(target)) {
+      if (!input.overwrite) return { name, skipped: "already exists" };
+      await this.snapshot(manifest, manifest.skills.find((record) => record.name === name) ?? {
+        name, description: "", triggers: [], userInvocable: true,
+        source: { kind: "imported", url: "template://imported/" + name },
+        version: {}, installedAt: new Date().toISOString(), updatedAt: new Date().toISOString(), userEdited: false,
+      });
+      await rm(target, { recursive: true, force: true });
+    }
+    const tmp = path.join(this.installedRoot(), ".tmp-" + name + "-" + randomUUID().slice(0, 8));
+    await cp(input.stagedDir, tmp, { recursive: true });
+    await sanitizeTree(tmp);
+    await rename(tmp, target);
+    const now = new Date().toISOString();
+    const record: ManagedSkillRecord = {
+      name,
+      description: input.description ?? parsed.meta.description ?? "",
+      triggers: input.triggers ?? parsed.meta.triggers ?? [],
+      userInvocable: input.userInvocable ?? parsed.meta.userInvocable ?? true,
+      source: { kind: "imported", url: "template://imported/" + name },
+      version: { contentHash: hashContent(raw) },
+      installedAt: now,
+      updatedAt: now,
+      userEdited: false,
+    };
+    const index = manifest.skills.findIndex((entry) => entry.name === name);
+    if (index >= 0) manifest.skills[index] = record;
+    else manifest.skills.push(record);
+    await this.saveManifest();
+    await this.refreshWindowsRegistries();
+    return { name };
   }
 
   private async loadManifest(): Promise<SkillManifest> {

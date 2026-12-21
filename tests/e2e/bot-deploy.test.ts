@@ -229,17 +229,27 @@ test("新增远端实例 API：选 SSH 主机部署 → 实例登记 → 失败�
     assert.ok(calls[0].credential);
 
     const list = await fetch(base + "/api/nodes", { headers: { cookie } });
-    const listData = await list.json() as { instances: Array<{ instanceId: string; endpoint?: string; online: boolean }> };
+    const listData = await list.json() as { instances: Array<{ instanceId: string; endpoint?: string; online: boolean; connectionId?: string }> };
     const nodeNew = listData.instances.find((i) => i.instanceId === "node-new");
     assert.ok(nodeNew);
     assert.equal(nodeNew!.endpoint, "http://1.2.3.4:18789");
+    assert.equal(nodeNew!.connectionId, "conn-1");
 
-    // 已存在的实例拒绝重复部署，避免覆盖现有凭证
-    const duplicate = await fetch(base + "/api/nodes/deploy", {
-      method: "POST", headers: { cookie, "content-type": "application/json" },
-      body: JSON.stringify({ connectionId: "conn-1", instanceId: "node-new", port: 18789 }),
+    // 同实例重新部署：用于覆盖模板，成功且记录新模板
+    const customTpl = await fetch(base + "/api/remote-bot-templates", {
+      method: "PUT", headers: { cookie, "content-type": "application/json" },
+      body: JSON.stringify({ name: "仅工具", capabilities: ["tools"] }),
     });
-    assert.equal(duplicate.status, 409);
+    assert.equal(customTpl.status, 200);
+    const customTplData = await customTpl.json() as { template: { id: string } };
+    const redeploy = await fetch(base + "/api/nodes/deploy", {
+      method: "POST", headers: { cookie, "content-type": "application/json" },
+      body: JSON.stringify({ connectionId: "conn-1", instanceId: "node-new", port: 18789, templateId: customTplData.template.id }),
+    });
+    assert.equal(redeploy.status, 200);
+    const listAfterRedeploy = await fetch(base + "/api/nodes", { headers: { cookie } });
+    const afterData = await listAfterRedeploy.json() as { instances: Array<{ instanceId: string; deployTemplateName?: string }> };
+    assert.equal(afterData.instances.find((i) => i.instanceId === "node-new")?.deployTemplateName, "仅工具");
 
     const badId = await fetch(base + "/api/nodes/deploy", {
       method: "POST", headers: { cookie, "content-type": "application/json" },

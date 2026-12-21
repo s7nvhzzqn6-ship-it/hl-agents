@@ -13,4 +13,8 @@ export interface BotDeployment {
   connectionId?: string;
   /** 远端 Bot 上的目录（POSIX 绝对路径）；仅 ownerNodeId 存在时有效 */
   workspace?: string;
+  /** 部署时所用远端能力模板的快照（与 Bot 模板区分） */
+  deployTemplateId?: string;
+  deployTemplateName?: string;
+  deployTemplateCapabilities?: string[];
 }

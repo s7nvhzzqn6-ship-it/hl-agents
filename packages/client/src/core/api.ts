@@ -8,6 +8,11 @@ import type {
   BotSettingsView,
   BotSummary,
   BotUiDescriptor,
+  BotTemplate,
+  RemoteBotTemplate,
+  RemoteBotCapability,
+  TemplateImportPreview,
+  TemplateImportResult,
   CheckpointListView,
   CheckpointView,
   CheckpointRestoreView,
@@ -239,7 +244,8 @@ export const api = {
     purpose?: string;
     group?: string;
     avatar?: BotAvatarStyle;
-  }): Promise<BotSummary> =>
+    templateId?: string;
+  }): Promise<BotSummary & { templateWarnings?: string[] }> =>
     request<BotSummary>("/api/bots", {
       method: "POST",
       body: JSON.stringify(input),
@@ -777,7 +783,7 @@ export const api = {
   remoteConnections: (): Promise<{ connections: RemoteConnectionView[] }> =>
     request<{ connections: RemoteConnectionView[] }>("/api/remote-connections"),
   /** 新增远端 Bot 实例：选 SSH 主机下发 worker 并注册（owner/admin） */
-  deployNode: (input: { connectionId: string; instanceId: string; port?: number }): Promise<{
+  deployNode: (input: { connectionId: string; instanceId: string; port?: number; templateId?: string; modelName?: string }): Promise<{
     ok: boolean;
     instanceId: string;
     remoteHome: string;
@@ -789,7 +795,10 @@ export const api = {
   /** 已接入远端 Bot 实例（owner/admin）；endpoint 为 服务器IP:端口 形式的访问地址 */
   nodes: (): Promise<{
     nodes: Array<{ instanceId: string; online: boolean; capabilities: { version: number; capabilities: string[] }; lastSeen: number }>;
-    instances: Array<{ instanceId: string; online: boolean; endpoint?: string; port?: number; remoteHost?: string }>;
+    instances: Array<{
+      instanceId: string; online: boolean; endpoint?: string; port?: number; remoteHost?: string;
+      deployTemplateId?: string; deployTemplateName?: string; connectionId?: string; modelName?: string;
+    }>;
   }> => request("/api/nodes"),
   /** 为远端 Bot 实例签发接入凭证（owner/admin；明文仅返回一次） */
   issueNodeToken: (instanceId: string): Promise<{ instanceId: string; token: string }> =>
@@ -797,6 +806,41 @@ export const api = {
   /** 撤销远端 Bot 实例的接入凭证（owner/admin） */
   revokeNodeToken: (instanceId: string): Promise<{ ok: boolean }> =>
     request("/api/nodes/" + encodeURIComponent(instanceId) + "/token", { method: "DELETE" }),
+
+  /** Bot 模板（按 ownerUserId 隔离） */
+  botTemplates: (): Promise<{ templates: BotTemplate[] }> => request("/api/bot-templates"),
+  saveBotTemplate: (botId: string, input: { name: string; description?: string }): Promise<{ template: BotTemplate }> =>
+    request("/api/bots/" + encodeURIComponent(botId) + "/save-template", { method: "POST", body: JSON.stringify(input) }),
+  renameBotTemplate: (id: string, input: { name: string; description?: string }): Promise<{ template: BotTemplate }> =>
+    request("/api/bot-templates/" + encodeURIComponent(id), { method: "PATCH", body: JSON.stringify(input) }),
+  deleteBotTemplate: (id: string): Promise<{ ok: boolean }> =>
+    request("/api/bot-templates/" + encodeURIComponent(id), { method: "DELETE" }),
+  /** 远端部署模板（owner/admin） */
+  remoteBotTemplates: (): Promise<{ templates: RemoteBotTemplate[] }> => request("/api/remote-bot-templates"),
+  saveRemoteBotTemplate: (input: { id?: string; name: string; description?: string; capabilities: RemoteBotCapability[] }): Promise<{ template: RemoteBotTemplate }> =>
+    request("/api/remote-bot-templates", { method: "PUT", body: JSON.stringify(input) }),
+  deleteRemoteBotTemplate: (id: string): Promise<{ ok: boolean }> =>
+    request("/api/remote-bot-templates/" + encodeURIComponent(id), { method: "DELETE" }),
+  /** 模板包导入导出 */
+  exportBotTemplate: async (id: string, opts: { resources?: boolean; secrets?: boolean } = {}): Promise<Blob> => {
+    const query = new URLSearchParams();
+    if (opts.resources === false) query.set("resources", "0");
+    if (opts.secrets) query.set("secrets", "1");
+    const response = await fetch("/api/bot-templates/" + encodeURIComponent(id) + "/export" + (query.toString() ? "?" + query : ""), { credentials: "same-origin" });
+    if (!response.ok) throw await responseError(response);
+    return await response.blob();
+  },
+  exportRemoteBotTemplate: async (id: string, opts: { secrets?: boolean } = {}): Promise<Blob> => {
+    const query = new URLSearchParams();
+    if (opts.secrets) query.set("secrets", "1");
+    const response = await fetch("/api/remote-bot-templates/" + encodeURIComponent(id) + "/export" + (query.toString() ? "?" + query : ""), { credentials: "same-origin" });
+    if (!response.ok) throw await responseError(response);
+    return await response.blob();
+  },
+  previewTemplateImport: (bytes: ArrayBuffer): Promise<TemplateImportPreview> =>
+    request("/api/templates/import/preview", { method: "POST", headers: { "content-type": "application/zip" }, body: bytes }),
+  importTemplate: (bytes: ArrayBuffer, conflict: "skip" | "overwrite"): Promise<TemplateImportResult> =>
+    request("/api/templates/import?conflict=" + conflict, { method: "POST", headers: { "content-type": "application/zip" }, body: bytes }),
   saveRemoteConnection: (connection: RemoteConnection): Promise<RemoteConnection> =>
     request<RemoteConnection>("/api/remote-connections", {
       method: "PUT",

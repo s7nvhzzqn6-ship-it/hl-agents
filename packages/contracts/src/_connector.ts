@@ -5,7 +5,7 @@ import type { Usage } from "@hl/ai";
 
 export type ConnectorKind = "windows-notify" | "stdio";
 export type ConnectorState = "connected" | "disconnected" | "error" | "disabled";
-export type ConnectorSourceKind = "github" | "git" | "archive" | "file" | "local";
+export type ConnectorSourceKind = "github" | "git" | "archive" | "file" | "local" | "imported";
 
 export interface ConnectorSourceView {
   kind: ConnectorSourceKind;

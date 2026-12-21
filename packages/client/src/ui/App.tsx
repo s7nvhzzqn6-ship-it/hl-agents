@@ -981,8 +981,14 @@ export function App() {
         setError(caught.message);
         return;
       }
+      // 远端节点离线/调用失败等：清掉 pending 临时块并恢复输入，避免消息"消失"
+      pendingRef.current = null;
+      removePendingTurn(pending.clientTurnId);
       setSending(false);
-      setError("发送失败，可点击重试（会复用同一个 clientTurnId）");
+      composer.setInput(pending.input);
+      composer.restoreAttachments(pending);
+      setError(caught instanceof Error ? caught.message : "发送失败，可点击重试（会复用同一个 clientTurnId）");
+      void refreshSnapshot();
     }
   }
 

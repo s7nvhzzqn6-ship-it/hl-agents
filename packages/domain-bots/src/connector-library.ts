@@ -384,7 +384,7 @@ function normalizeManifest(raw: unknown, base: ConnectorManifest): ConnectorMani
         origin: item.origin === "local" ? "local" : "managed",
         package: pkg,
         source: {
-          kind: ["github", "git", "archive", "file", "local"].includes(String(source.kind))
+          kind: ["github", "git", "archive", "file", "local", "imported"].includes(String(source.kind))
             ? (source.kind as ConnectorSourceKind)
             : "local",
           url: typeof source.url === "string" ? source.url : "",
@@ -1117,6 +1117,48 @@ export class ConnectorLibrary {
       await this.saveManifest();
       return { connectors: installed, warnings, skipped };
     });
+  }
+
+  /** 从模板包暂存目录导入连接器：默认停用且未信任，来源 imported 不参与远端更新 */
+  async importPackage(input: { stagedDir: string; overwrite?: boolean }): Promise<{ id: string; skipped?: string }> {
+    const file = path.join(input.stagedDir, "connector.json");
+    let pkg: ConnectorPackage | null = null;
+    try {
+      pkg = parseConnectorPackage(JSON.parse(await readFile(file, "utf8")));
+    } catch { /* ignore */ }
+    if (!pkg) return { id: "?", skipped: "invalid connector.json" };
+    const manifest = await this.loadManifest();
+    const target = path.join(this.installedRoot(), pkg.id);
+    if (manifest.connectors.some((entry) => entry.id === pkg!.id) || await pathExists(target)) {
+      if (!input.overwrite) return { id: pkg.id, skipped: "already exists" };
+      await rm(target, { recursive: true, force: true });
+      manifest.connectors = manifest.connectors.filter((entry) => entry.id !== pkg!.id);
+    }
+    const tmp = path.join(this.installedRoot(), ".tmp-" + pkg.id + "-" + randomUUID().slice(0, 8));
+    try {
+      await cp(input.stagedDir, tmp, { recursive: true });
+      await sanitizeTree(tmp);
+      await rename(tmp, target);
+    } catch (caught) {
+      await rm(tmp, { recursive: true, force: true }).catch(() => undefined);
+      return { id: pkg.id, skipped: caught instanceof Error ? caught.message : String(caught) };
+    }
+    const now = this.now().toISOString();
+    manifest.connectors.push({
+      id: pkg.id,
+      origin: "managed",
+      package: pkg,
+      source: { kind: "imported", url: "template://imported/" + pkg.id },
+      contentHash: await hashTree(target),
+      installedAt: now,
+      updatedAt: now,
+      enabled: false,
+      trusted: false,
+      userEdited: false,
+    });
+    await this.saveManifest();
+    this.onChange?.(pkg.id, "installed");
+    return { id: pkg.id };
   }
 
   async addLocalDir(input: string): Promise<ConnectorView[]> {

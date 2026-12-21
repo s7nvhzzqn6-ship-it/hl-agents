@@ -124,7 +124,7 @@ export function BotSettingsDialog({
     deployment: { ownerNodeId?: string; connectionId?: string; workspace?: string };
     nodeOnline: boolean;
   } | null>(null);
-  const [instances, setInstances] = useState<Array<{ instanceId: string; online: boolean }>>([]);
+  const [instances, setInstances] = useState<Array<{ instanceId: string; online: boolean; connectionId?: string }>>([]);
   const [remoteBotInstanceId, setRemoteBotInstanceId] = useState("");
   const [remoteBotWorkspace, setRemoteBotWorkspace] = useState("");
   const [canManageNodes, setCanManageNodes] = useState(false);
@@ -132,10 +132,30 @@ export function BotSettingsDialog({
   const [tokenInstance, setTokenInstance] = useState("");
   const [tokenBusy, setTokenBusy] = useState(false);
   const [issuedToken, setIssuedToken] = useState<{ instanceId: string; token: string } | null>(null);
+  const [templateOpen, setTemplateOpen] = useState(false);
+  const [templateName, setTemplateName] = useState("");
+  const [templateDesc, setTemplateDesc] = useState("");
+  const [templateBusy, setTemplateBusy] = useState(false);
+
+  async function saveAsTemplate(): Promise<void> {
+    const name = templateName.trim();
+    if (!name || templateBusy) return;
+    setTemplateBusy(true);
+    setError(null);
+    try {
+      await api.saveBotTemplate(botId, { name, description: templateDesc.trim() || undefined });
+      setTemplateOpen(false);
+      setTemplateName("");
+      setTemplateDesc("");
+    } catch (caught) {
+      setError(caught instanceof Error ? caught.message : String(caught));
+    } finally { setTemplateBusy(false); }
+  }
 
   /** 当前工作区环境选中的远端连接 id */
   const activeConnectionId = connectionId || view?.workspaceConnectionId || connections[0]?.id || "";
   const pickerEnv: "windows" | "wsl" | "remote" = dirMode === "remoteBot" ? "remote" : dirMode;
+  const remoteBotConnectionId = instances.find((item) => item.instanceId === remoteBotInstanceId)?.connectionId ?? "";
 
   const loadSettings = useCallback(() => {
     setLoadError(null);
@@ -1242,26 +1262,28 @@ export function BotSettingsDialog({
                   className="h-9 w-full min-w-0 rounded-lg border border-black/[0.08] bg-white pl-9 pr-3 font-mono text-[12px] text-zinc-900 placeholder:text-zinc-400 focus:border-black/[0.18] focus:outline-none"
                 />
               </div>
-              {dirMode !== "remoteBot" ? (
-                <button
-                  type="button"
-                  disabled={dirMode === "remote" && !activeConnectionId}
-                  title={dirMode === "remote" && !activeConnectionId ? "请先选择远端连接" : undefined}
-                  onClick={() => {
-                    void pickDirectory(
-                      pickerEnv,
-                      workspace,
-                      view?.hostPlatform,
-                      dirMode === "remote" ? activeConnectionId : undefined,
-                    ).then((picked) => {
-                      if (picked) setWorkspace(picked);
-                    });
-                  }}
-                  className="h-9 shrink-0 rounded-lg border border-black/10 px-3 text-[12px] text-zinc-700 transition hover:bg-black/[0.05] disabled:cursor-not-allowed disabled:opacity-40"
-                >
-                  浏览
-                </button>
-              ) : null}
+              <button
+                type="button"
+                disabled={dirMode === "remote" ? !activeConnectionId : dirMode === "remoteBot" ? (!remoteBotInstanceId || !remoteBotConnectionId) : false}
+                title={dirMode === "remote" && !activeConnectionId ? "请先选择远端连接" : dirMode === "remoteBot" && !remoteBotConnectionId ? "该远端实例未记录 SSH 连接，请手动填写目录" : undefined}
+                onClick={() => {
+                  const connId = dirMode === "remote" ? activeConnectionId : dirMode === "remoteBot" ? remoteBotConnectionId : undefined;
+                  void pickDirectory(
+                    pickerEnv,
+                    dirMode === "remoteBot" ? remoteBotWorkspace : workspace,
+                    view?.hostPlatform,
+                    connId,
+                  ).then((picked) => {
+                    if (picked) {
+                      if (dirMode === "remoteBot") setRemoteBotWorkspace(picked);
+                      else setWorkspace(picked);
+                    }
+                  });
+                }}
+                className="h-9 shrink-0 rounded-lg border border-black/10 px-3 text-[12px] text-zinc-700 transition hover:bg-black/[0.05] disabled:cursor-not-allowed disabled:opacity-40"
+              >
+                浏览
+              </button>
               <button
                 type="button"
                 onClick={() => void saveWorkspace()}
@@ -1274,6 +1296,13 @@ export function BotSettingsDialog({
                 className="h-9 shrink-0 rounded-lg border border-black/10 px-3 text-[12px] text-zinc-700 transition hover:bg-black/[0.05] disabled:cursor-not-allowed disabled:opacity-40"
               >
                 保存
+              </button>
+              <button
+                type="button"
+                onClick={() => setTemplateOpen((v) => !v)}
+                className="h-9 shrink-0 rounded-lg border border-black/10 px-3 text-[12px] text-zinc-700 transition hover:bg-black/[0.05]"
+              >
+                {templateOpen ? "收起" : "另存为模板"}
               </button>
               {dirMode === "remoteBot" && deploymentView?.deployment.ownerNodeId ? (
                 <button
@@ -1293,6 +1322,28 @@ export function BotSettingsDialog({
               {dirMode !== "remoteBot" ? "多个 Bot 可指向同一目录，运行中不可切换。" : ""}
             </p>
             {pickerDialog}
+            {templateOpen ? (
+              <div className="mt-3 rounded-xl border border-black/[0.08] bg-white p-3">
+                <div className="text-[12px] font-medium text-zinc-700">另存为 Bot 模板</div>
+                <p className="mt-1 text-[11px] leading-4 text-zinc-500">保存当前模型、工具、Skills、MCP、连接器、人格等配置；不包含名字、头像和工作目录。</p>
+                <input
+                  value={templateName}
+                  onChange={(event) => setTemplateName(event.target.value)}
+                  placeholder="模板名称"
+                  className="mt-2 h-9 w-full rounded-lg border border-black/[0.08] px-2 text-[12px]"
+                />
+                <input
+                  value={templateDesc}
+                  onChange={(event) => setTemplateDesc(event.target.value)}
+                  placeholder="说明（可选）"
+                  className="mt-2 h-9 w-full rounded-lg border border-black/[0.08] px-2 text-[12px]"
+                />
+                <div className="mt-2 flex gap-2">
+                  <button type="button" onClick={() => void saveAsTemplate()} disabled={!templateName.trim() || templateBusy} className="h-8 rounded-lg bg-zinc-900 px-3 text-[12px] text-white disabled:opacity-40">{templateBusy ? "保存中…" : "保存模板"}</button>
+                  <button type="button" onClick={() => setTemplateOpen(false)} className="h-8 rounded-lg border border-black/10 px-3 text-[12px] text-zinc-700">取消</button>
+                </div>
+              </div>
+            ) : null}
           </section>
 
           <section className="rounded-2xl bg-black/[0.04] p-4">

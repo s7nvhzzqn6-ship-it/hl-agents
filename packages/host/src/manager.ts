@@ -980,6 +980,17 @@ export class BotManager {
     }
   }
 
+  /** 按模型名解析完整配置，供远端实例按界面选择调用（不做任何地址回退） */
+  modelConfigForDeploy(name?: string): { provider: string; model: string; baseUrl: string; apiKey: string } {
+    const entry = this.modelEntry(name ?? this.model);
+    return {
+      provider: entry.provider,
+      model: entry.model,
+      baseUrl: entry.baseUrl,
+      apiKey: entry.apiKey ?? (entry.provider === "deepseek" ? this.config.apiKey : ""),
+    };
+  }
+
   private modelEntry(name: string): ModelEntry {
     return (
       this.models.find((entry) => entry.name === name) ??
@@ -3013,7 +3024,14 @@ export class BotManager {
   }
 
   /** M4：更新 bot 的部署归属（绑定已有远端实例 / SSH 下发成功后写入） */
-  async updateBotDeployment(botId: string, deployment: { ownerNodeId: string; connectionId?: string | null; workspace?: string }): Promise<void> {
+  async updateBotDeployment(botId: string, deployment: {
+    ownerNodeId: string;
+    connectionId?: string | null;
+    workspace?: string;
+    deployTemplateId?: string;
+    deployTemplateName?: string;
+    deployTemplateCapabilities?: string[];
+  }): Promise<void> {
     const def = await this.registry.get(botId);
     const next: BotDeployment = {
       ...(def?.deployment ?? {}),
@@ -3022,6 +3040,9 @@ export class BotManager {
     if (deployment.connectionId === null) delete next.connectionId;
     else if (deployment.connectionId !== undefined) next.connectionId = deployment.connectionId;
     if (deployment.workspace !== undefined) next.workspace = deployment.workspace;
+    if (deployment.deployTemplateId !== undefined) next.deployTemplateId = deployment.deployTemplateId;
+    if (deployment.deployTemplateName !== undefined) next.deployTemplateName = deployment.deployTemplateName;
+    if (deployment.deployTemplateCapabilities !== undefined) next.deployTemplateCapabilities = deployment.deployTemplateCapabilities;
     await this.registry.upsert({
       id: botId,
       name: def?.name ?? botId,
@@ -3041,7 +3062,7 @@ export class BotManager {
   }
 
   /** M4：返回 bot 完整部署声明 */
-  async getBotDeploymentView(botId: string): Promise<{ ownerNodeId?: string; connectionId?: string; workspace?: string }> {
+  async getBotDeploymentView(botId: string): Promise<BotDeployment> {
     const def = await this.registry.get(botId);
     return def?.deployment ?? {};
   }
@@ -3559,6 +3580,68 @@ export class BotManager {
     return applied;
   }
 
+  /** 远端 HTTP worker 的 turn 落盘：建 turn、写用户/助手消息、广播并保存 */
+  async recordRemoteTurn(input: {
+    botId: string;
+    turnId: string;
+    clientTurnId: string;
+    nodeId: string;
+    userInput: string;
+    output: string;
+    ok: boolean;
+    errorCode?: string;
+  }): Promise<void> {
+    const state = await this.ensureState(input.botId);
+    const now = Date.now();
+    const userMessage = {
+      id: "msg-" + randomUUID(),
+      role: "user" as const,
+      content: input.userInput,
+      createdAt: now,
+    };
+    const assistantMessage = {
+      id: "msg-" + randomUUID(),
+      role: "assistant" as const,
+      content: input.ok ? input.output : (input.output || "远端执行失败"),
+      ...(input.ok ? { deliveryStatus: "delivered" as const } : {}),
+      createdAt: now,
+    };
+    const turn = {
+      id: input.turnId,
+      botId: input.botId,
+      clientTurnId: input.clientTurnId,
+      status: input.ok ? ("done" as const) : ("failed" as const),
+      startedAt: now,
+      endedAt: now,
+      ...(input.errorCode ? { errorCode: input.errorCode } : {}),
+      ...(input.ok ? {} : { retryable: true }),
+      user: userMessage,
+      assistant: assistantMessage,
+      tools: [],
+    };
+    state.record.turns.push(turn as never);
+    state.record.messages.push(userMessage);
+    state.record.messages.push(assistantMessage);
+    state.record.status = "idle";
+    state.record.updatedAt = new Date(now).toISOString();
+    state.record.clientTurns[input.clientTurnId] = {
+      turnId: input.turnId,
+      status: input.ok ? "done" : "failed",
+      retryable: !input.ok,
+    };
+    state.activeTurnId = null;
+    await this.saveNow(state);
+    this.broadcast(state, (seq) => ({
+      type: "conversation",
+      conversation: this.metaOf(state),
+      activeTurn: this.activeTurnOf(state),
+      activeTurns: this.activeTurnsOf(state),
+      lastSeq: state.seq,
+      epoch: this.epoch,
+      seq,
+    }));
+  }
+
   private scheduleSave(state: ConversationState): void {
     scheduleSaveCtx(this as unknown as ConversationCtx, state);
   }
@@ -3652,10 +3735,22 @@ export interface BotManager
   /** M2：bot 归属用户（缺省归 owner） */
   getBotOwner(botId: string): Promise<string | undefined>;
   getBotDeployment(botId: string): Promise<string | undefined>;
-  updateBotDeployment(botId: string, deployment: { ownerNodeId: string; connectionId?: string | null; workspace?: string }): Promise<void>;
+  updateBotDeployment(botId: string, deployment: {
+    ownerNodeId: string;
+    connectionId?: string | null;
+    workspace?: string;
+    deployTemplateId?: string;
+    deployTemplateName?: string;
+    deployTemplateCapabilities?: string[];
+  }): Promise<void>;
   clearBotDeployment(botId: string): Promise<void>;
-  getBotDeploymentView(botId: string): Promise<{ ownerNodeId?: string; connectionId?: string; workspace?: string }>;
+  getBotDeploymentView(botId: string): Promise<BotDeployment>;
+  modelConfigForDeploy(name?: string): { provider: string; model: string; baseUrl: string; apiKey: string };
   applyRemoteResult(botId: string, nodeId: string, taskId: string, events: unknown[]): Promise<number>;
+  recordRemoteTurn(input: {
+    botId: string; turnId: string; clientTurnId: string; nodeId: string;
+    userInput: string; output: string; ok: boolean; errorCode?: string;
+  }): Promise<void>;
   hasRunningTurn(): boolean;
   reloadMcp(action: "created" | "updated" | "removed" | "toggled" | "restarted" | "refreshed", name?: string): Promise<void>;
 }
@@ -3708,3 +3803,4 @@ BotManager.prototype.reloadMcp = async function reloadMcp(
 ) {
   await mcpReload(mcpCtx(this), action, name);
 };
+

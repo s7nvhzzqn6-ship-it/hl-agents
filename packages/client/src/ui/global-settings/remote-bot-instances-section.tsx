@@ -4,11 +4,11 @@
  * 管理操作需 owner/admin；后端会再次校验 node:manage 权限。
  */
 import { useCallback, useEffect, useState } from "react";
-import type { RemoteConnectionView } from "@hl/contracts";
+import type { RemoteConnectionView, RemoteBotTemplate } from "@hl/contracts";
 import { api, ApiError } from "../../core/index.ts";
 import { CheckIcon, CopyIcon, TrashIcon } from "../icons.tsx";
 
-type NodeInstance = { instanceId: string; online: boolean; endpoint?: string; port?: number; remoteHost?: string };
+type NodeInstance = { instanceId: string; online: boolean; endpoint?: string; port?: number; remoteHost?: string; connectionId?: string; modelName?: string; deployTemplateId?: string; deployTemplateName?: string };
 type DeployResult = {
   ok: boolean;
   instanceId: string;
@@ -53,6 +53,10 @@ export function RemoteBotInstancesSection() {
   const [connectionId, setConnectionId] = useState("");
   const [instanceId, setInstanceId] = useState("");
   const [port, setPort] = useState(DEFAULT_PORT);
+  const [deployTemplates, setDeployTemplates] = useState<RemoteBotTemplate[]>([]);
+  const [deployTemplateId, setDeployTemplateId] = useState("full");
+  const [modelName, setModelName] = useState("");
+  const [models, setModels] = useState<string[]>([]);
   const [deployed, setDeployed] = useState<DeployResult | null>(null);
   const [issued, setIssued] = useState<{ instanceId: string; token: string } | null>(null);
   const [confirmRevoke, setConfirmRevoke] = useState<string | null>(null);
@@ -71,9 +75,14 @@ export function RemoteBotInstancesSection() {
         setConnections([]);
         return;
       }
-      const [result, connResult] = await Promise.all([api.nodes(), api.remoteConnections()]);
+      const [result, connResult, tplResult, settings] = await Promise.all([
+        api.nodes(), api.remoteConnections(), api.remoteBotTemplates().catch(() => ({ templates: [] as RemoteBotTemplate[] })), api.settings(),
+      ]);
       setInstances(result.instances);
       setConnections(connResult.connections);
+      setDeployTemplates(tplResult.templates);
+      setModels(settings.models.map((m) => m.name));
+      setModelName((prev) => prev || settings.model || "");
       setConnectionId((prev) => prev || connResult.connections[0]?.id || "");
     } catch (e) {
       setAllowed(false);
@@ -106,7 +115,7 @@ export function RemoteBotInstancesSection() {
     setNotice(null);
     setDeployed(null);
     try {
-      const result = await api.deployNode({ connectionId, instanceId: id, port: parsedPort });
+      const result = await api.deployNode({ connectionId, instanceId: id, port: parsedPort, templateId: deployTemplateId, modelName });
       setDeployed(result);
       setNotice(`已部署「${id}」，可通过 ${result.endpoint} 调用`);
       setInstanceId("");
@@ -236,6 +245,36 @@ export function RemoteBotInstancesSection() {
                 <p className="mt-1.5 text-[11px] leading-4 text-zinc-500">
                   worker 在远端监听该端口；请确保服务器防火墙放行，且只让可信网络访问。
                 </p>
+
+                <label className="mt-3 block text-[12px] font-medium text-zinc-600" htmlFor="remote-bot-template">
+                  部署模板
+                </label>
+                <select
+                  id="remote-bot-template"
+                  value={deployTemplateId}
+                  onChange={(event) => setDeployTemplateId(event.target.value)}
+                  className={"mt-1 " + selectCls}
+                >
+                  {deployTemplates.length === 0 ? <option value="full">全功能（默认）</option> : deployTemplates.map((t) => (
+                    <option key={t.id} value={t.id}>{t.name}{t.capabilities.length ? " · " + t.capabilities.join("/") : ""}</option>
+                  ))}
+                </select>
+                <p className="mt-1.5 text-[11px] leading-4 text-zinc-500">当前仅「工具」开关即时生效，其余能力随 worker 下发声明，待远端运行时完善后生效。</p>
+
+                <label className="mt-3 block text-[12px] font-medium text-zinc-600" htmlFor="remote-bot-model">
+                  使用模型
+                </label>
+                <select
+                  id="remote-bot-model"
+                  value={modelName}
+                  onChange={(event) => setModelName(event.target.value)}
+                  className={"mt-1 " + selectCls}
+                >
+                  {models.length === 0 ? <option value="">加载中…</option> : models.map((name) => (
+                    <option key={name} value={name}>{name}</option>
+                  ))}
+                </select>
+                <p className="mt-1.5 text-[11px] leading-4 text-zinc-500">远端实例使用此处选择的模型；部署后改模型需重新部署生效。内网地址（如 10.x）远端机器通常无法访问。</p>
               </>
             ) : null}
 
@@ -335,6 +374,8 @@ export function RemoteBotInstancesSection() {
                     <span className={"shrink-0 rounded-full px-1.5 py-0.5 text-[10px] " + (instance.online ? "bg-emerald-50 text-emerald-700" : "bg-zinc-100 text-zinc-500")}>
                       {instance.online ? "在线" : "离线"}
                     </span>
+                    {instance.deployTemplateName ? <span className="shrink-0 rounded-full bg-black/[0.05] px-1.5 py-0.5 text-[10px] text-zinc-600">模板 {instance.deployTemplateName}</span> : null}
+                    {instance.modelName ? <span className="shrink-0 rounded-full bg-black/[0.05] px-1.5 py-0.5 text-[10px] text-zinc-600">模型 {instance.modelName}</span> : null}
                   </div>
                   {instance.endpoint ? (
                     <div className="mt-1 flex items-center gap-2">

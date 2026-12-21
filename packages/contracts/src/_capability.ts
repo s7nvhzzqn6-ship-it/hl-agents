@@ -93,7 +93,7 @@ export interface CodeAgentProviderView {
 }
 
 export type SkillOrigin = "managed" | "local" | "builtin";
-export type SkillSourceKind = "github" | "git" | "archive" | "file" | "local" | "authored";
+export type SkillSourceKind = "github" | "git" | "archive" | "file" | "local" | "authored" | "imported";
 
 export interface SkillSourceView {
   kind: SkillSourceKind;

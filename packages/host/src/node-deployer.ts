@@ -4,6 +4,14 @@
  * 部署形态：远端 HTTP 服务监听指定端口，控制面/调用方通过 服务器IP:端口 直接访问。
  */
 import type { ResolvedRemoteConnection, WorkspaceFs } from "@hl/harness";
+import { REMOTE_AGENT_WORKER_CODE } from "./remote-agent-worker-bundle.ts";
+
+/** 部署模板快照：worker 写入 template.json，/health 声明，/invoke 按 tools 门禁 */
+export interface DeployTemplateSnapshot {
+  id: string;
+  name: string;
+  capabilities: string[];
+}
 
 export interface DeployTarget {
   botId: string;
@@ -12,6 +20,11 @@ export interface DeployTarget {
   /** 远端 worker 监听端口 */
   port: number;
   credential: string;
+  template?: DeployTemplateSnapshot;
+  /** 远端 Agent 的会话参数（模型配置不写盘，每次 /invoke 由控制面传入） */
+  agentConfig?: {
+    workspace: string; systemPrompt?: string; maxSteps?: number; maxToolCalls?: number;
+  };
 }
 
 export interface DeployResult {
@@ -46,6 +59,7 @@ export const DEFAULT_NODE_PORT = 18789;
 const NODE_WORKER_SCRIPT = [
   "import http from \"node:http\";",
   "import { exec } from \"node:child_process\";",
+  "import { readFileSync } from \"node:fs\";",
   "const instanceId = process.env.HL_NODE_INSTANCE_ID || \"\";",
   "const credential = process.env.HL_NODE_CREDENTIAL || \"\";",
   "const port = Number(process.env.HL_NODE_PORT || 18789);",
@@ -53,7 +67,10 @@ const NODE_WORKER_SCRIPT = [
   "  console.error(\"missing HL_NODE_INSTANCE_ID or HL_NODE_CREDENTIAL\");",
   "  process.exit(1);",
   "}",
-  "const caps = { version: 1, capabilities: [] };",
+  "let template = null;",
+  "try { template = JSON.parse(readFileSync(new URL(\"./template.json\", import.meta.url), \"utf8\")); } catch { template = null; }",
+  "const caps = { version: 1, capabilities: Array.isArray(template && template.capabilities) ? template.capabilities : [] };",
+  "const toolsEnabled = caps.capabilities.includes(\"tools\");",
   "const base = process.cwd();",
   "function json(res, status, body) {",
   "  res.writeHead(status, { \"content-type\": \"application/json; charset=utf-8\" });",
@@ -62,10 +79,11 @@ const NODE_WORKER_SCRIPT = [
   "const server = http.createServer((req, res) => {",
   "  const path = (req.url || \"\").split(\"?\")[0];",
   "  if (path === \"/health\" && req.method === \"GET\") {",
-  "    json(res, 200, { ok: true, instanceId, capabilities: caps });",
+  "    json(res, 200, { ok: true, instanceId, template: template ? { id: template.id, name: template.name, capabilities: caps.capabilities } : null, capabilities: caps });",
   "    return;",
   "  }",
   "  if (path === \"/invoke\" && req.method === \"POST\") {",
+  "    if (!toolsEnabled) { json(res, 403, { ok: false, error: \"CAPABILITY_DISABLED\", message: \"当前部署模板未启用工具能力\" }); return; }",
   "    const url = new URL(req.url || \"/\", \"http://localhost\");",
   "    const token = (req.headers.authorization || \"\").replace(/^Bearer /i, \"\") || url.searchParams.get(\"token\") || \"\";",
   "    if (token !== credential) {",
@@ -110,7 +128,26 @@ export class NodeDeployer {
       await fs.mkdir(base, { recursive: true, mode: 0o700 });
       await fs.writeFile(base + "/node-credential", target.credential, { mode: 0o600 });
       await fs.writeFile(base + "/instance-id", target.instanceId, { mode: 0o600 });
-      await fs.writeFile(base + "/node-worker.mjs", NODE_WORKER_SCRIPT, { mode: 0o600 });
+      const useAgent = Boolean(target.agentConfig);
+      if (useAgent) {
+        await fs.writeFile(base + "/agent-worker.mjs", REMOTE_AGENT_WORKER_CODE, { mode: 0o600 });
+        await fs.writeFile(base + "/config.json", JSON.stringify({
+          instanceId: target.instanceId,
+          credential: target.credential,
+          port: target.port,
+          workspace: target.agentConfig!.workspace,
+          ...(target.agentConfig!.systemPrompt ? { systemPrompt: target.agentConfig!.systemPrompt } : {}),
+          ...(target.agentConfig!.maxSteps ? { maxSteps: target.agentConfig!.maxSteps } : {}),
+          ...(target.agentConfig!.maxToolCalls ? { maxToolCalls: target.agentConfig!.maxToolCalls } : {}),
+        }), { mode: 0o600 });
+      } else {
+        await fs.writeFile(base + "/node-worker.mjs", NODE_WORKER_SCRIPT, { mode: 0o600 });
+      }
+      await fs.writeFile(base + "/template.json", JSON.stringify({
+        id: target.template?.id ?? "full",
+        name: target.template?.name ?? "全功能",
+        capabilities: target.template?.capabilities ?? ["tools", "skills", "mcp", "connectors", "codeAgent", "computer", "remoteHost", "learning"],
+      }), { mode: 0o600 });
       await fs.writeFile(base + "/launch.sh", this.launchScript(base, target), { mode: 0o700 });
       const probe = await this.deps.exec(config, "node --version");
       if (probe.code !== 0) {
@@ -142,7 +179,8 @@ export class NodeDeployer {
       "    sleep 0.2",
       "  done",
       "fi",
-      "nohup node \"$BASE/node-worker.mjs\" > \"$BASE/worker.log\" 2>&1 &",
+      "WORKER=" + JSON.stringify(target.agentConfig ? "agent-worker.mjs" : "node-worker.mjs"),
+      "nohup node \"$BASE/$WORKER\" > \"$BASE/worker.log\" 2>&1 &",
       "echo $! > \"$BASE/worker.pid\"",
       "sleep 1",
       "if ! kill -0 \"$(cat worker.pid)\" 2>/dev/null; then echo 'worker failed to start' >&2; cat \"$BASE/worker.log\" >&2; exit 1; fi",

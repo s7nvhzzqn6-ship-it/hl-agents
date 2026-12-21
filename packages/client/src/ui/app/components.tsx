@@ -14,7 +14,7 @@ import { createPortal } from "react-dom";
 import ReactMarkdown, { type Components } from "react-markdown";
 import remarkGfm from "remark-gfm";
 import type {
-  BotAvatarColor, BotAvatarShape, BotAvatarStyle, BotSummary, PlanView, RemoteConnectionView, ToolDataView, ToolView, TurnView, } from "@hl/contracts";
+  BotAvatarColor, BotAvatarShape, BotAvatarStyle, BotSummary, BotTemplate, PlanView, RemoteConnectionView, ToolDataView, ToolView, TurnView, } from "@hl/contracts";
 import { api, ApiError } from "../../core/index.ts";
 import { ResizablePanel } from "../dialog-resize.tsx";
 import { AvatarPicker } from "../avatar-picker.tsx";
@@ -320,6 +320,8 @@ export function CreateBotDialog({
   groups: string[];
 }) {
   const [name, setName] = useState("");
+  const [templates, setTemplates] = useState<BotTemplate[]>([]);
+  const [templateId, setTemplateId] = useState("");
   const [group, setGroup] = useState("");
   const [groupOpen, setGroupOpen] = useState(false);
   const [shape, setShape] = useState<BotAvatarShape>("blob");
@@ -334,14 +336,15 @@ export function CreateBotDialog({
   const [canManageNodes, setCanManageNodes] = useState(false);
   const [connections, setConnections] = useState<RemoteConnectionView[]>([]);
   const [connectionId, setConnectionId] = useState("");
-  const [instances, setInstances] = useState<Array<{ instanceId: string; online: boolean }>>([]);
+  const [remoteBotConnectionOverride, setRemoteBotConnectionOverride] = useState("");
+  const [instances, setInstances] = useState<Array<{ instanceId: string; online: boolean; connectionId?: string; remoteHost?: string }>>([]);
   const [instanceId, setInstanceId] = useState("");
   const [tokenOpen, setTokenOpen] = useState(false);
   const [tokenInstance, setTokenInstance] = useState("");
   const [tokenBusy, setTokenBusy] = useState(false);
   const [issuedToken, setIssuedToken] = useState<{ instanceId: string; token: string } | null>(null);
   const [retryable, setRetryable] = useState(false);
-  const createdRef = useRef<BotSummary | null>(null);
+  const createdRef = useRef<(BotSummary & { templateWarnings?: string[] }) | null>(null);
   const { pickDirectory, pickerDialog } = useDirectoryPicker();
 
   useEffect(() => {
@@ -365,11 +368,15 @@ export function CreateBotDialog({
       const role = result.principal?.role;
       setCanManageNodes(role === "owner" || role === "admin");
     }).catch(() => undefined);
+    void api.botTemplates().then((result) => {
+      if (!alive) return;
+      setTemplates(result.templates);
+    }).catch(() => undefined);
     return () => { alive = false; };
   }, []);
 
   useEffect(() => {
-    if (dirMode !== "remote") return;
+    if (dirMode !== "remote" && dirMode !== "remoteBot") return;
     let alive = true;
     void api.remoteConnections().then((result) => {
       if (!alive) return;
@@ -404,8 +411,13 @@ export function CreateBotDialog({
       : workspacePathPlaceholder(dirMode, platform || undefined);
   const dirHint =
     dirMode === "remoteBot"
-      ? "远端 Bot：本机只安排任务，由远端 Bot 处理并返回结果（执行链路完善中）。"
+      ? "远端 Bot：目录在所选实例所在的远程主机上，可点浏览选择；本机只安排任务，由远端 Bot 处理。"
       : workspaceEnvHint(dirMode, platform || undefined);
+  const selectedInstance = instances.find((item) => item.instanceId === instanceId);
+  const remoteBotConnectionId = remoteBotConnectionOverride
+    || selectedInstance?.connectionId
+    || connections.find((conn) => conn.host === selectedInstance?.remoteHost)?.id
+    || "";
 
   async function issueToken(): Promise<void> {
     const id = tokenInstance.trim();
@@ -458,9 +470,11 @@ export function CreateBotDialog({
           name: trimmed,
           ...(trimmedGroup ? { group: trimmedGroup } : {}),
           avatar: { shape, color },
+          ...(templateId ? { templateId } : {}),
         });
         createdRef.current = created;
         setRetryable(true);
+        if (created.templateWarnings?.length) setError(created.templateWarnings.join("；"));
       }
       if (dirMode === "remoteBot") {
         await api.bindBotDeployment(created.id, { instanceId, workspace: ws });
@@ -545,6 +559,23 @@ export function CreateBotDialog({
             spellCheck={false}
             className="mt-5 h-12 w-full rounded-2xl border border-black/[0.06] bg-white px-4 text-center text-[15px] text-zinc-900 shadow-sm placeholder:text-zinc-400 focus:border-black/[0.16] focus:outline-none"
           />
+
+          {templates.length > 0 ? (
+            <div className="mt-3 w-full">
+              <select
+                value={templateId}
+                onChange={(event) => setTemplateId(event.target.value)}
+                aria-label="Bot 模板"
+                className="h-10 w-full rounded-xl border border-black/[0.06] bg-white px-3 text-[12px] text-zinc-800 focus:border-black/[0.16] focus:outline-none"
+              >
+                <option value="">不使用模板（空白 Bot）</option>
+                {templates.map((t) => (
+                  <option key={t.id} value={t.id}>{t.name}{t.description ? " · " + t.description : ""}</option>
+                ))}
+              </select>
+              <p className="mt-1 text-center text-[11px] text-zinc-500">选模板后自动套用模型、工具、Skills、MCP、连接器与人格配置</p>
+            </div>
+          ) : null}
 
           <div className="mt-3 w-full">
             <div className="relative">
@@ -701,6 +732,23 @@ export function CreateBotDialog({
                     ))
                   )}
                 </select>
+                <select
+                  value={remoteBotConnectionId}
+                  onChange={(event) => setRemoteBotConnectionOverride(event.target.value)}
+                  aria-label="目录所在服务器"
+                  className="mt-2 h-10 w-full rounded-xl border border-black/[0.06] bg-white px-3 text-[12px] text-zinc-800 focus:border-black/[0.16] focus:outline-none"
+                >
+                  {connections.length === 0 ? (
+                    <option value="">请先在全局设置添加远端主机</option>
+                  ) : (
+                    connections.map((conn) => (
+                      <option key={conn.id} value={conn.id}>
+                        {conn.name} · {conn.user}@{conn.host}:{conn.port}
+                      </option>
+                    ))
+                  )}
+                </select>
+                <p className="mt-1 text-[11px] leading-4 text-zinc-500">目录与远端 Bot 在同一台服务器；已按实例自动匹配，可手动改选。</p>
                 <div className="mt-2 rounded-xl bg-black/[0.03] px-3 py-2 text-left">
                   {issuedToken ? (
                     <div className="space-y-1">
@@ -763,26 +811,25 @@ export function CreateBotDialog({
                   className="h-10 w-full min-w-0 rounded-xl border border-black/[0.06] bg-white pl-9 pr-3 font-mono text-[12px] text-zinc-800 placeholder:text-zinc-400 focus:border-black/[0.16] focus:outline-none"
                 />
               </div>
-              {dirMode !== "remoteBot" ? (
-                <button
-                  type="button"
-                  disabled={dirMode === "remote" && !connectionId}
-                  title={dirMode === "remote" && !connectionId ? "请先选择远端连接" : undefined}
-                  onClick={() => {
-                    void pickDirectory(
-                      pickerEnv,
-                      workspace,
-                      platform || undefined,
-                      dirMode === "remote" ? connectionId : undefined,
-                    ).then((picked) => {
-                      if (picked) setWorkspace(picked);
-                    });
-                  }}
-                  className="h-10 shrink-0 rounded-xl border border-black/10 px-3 text-[12px] text-zinc-700 transition hover:bg-black/[0.05] disabled:cursor-not-allowed disabled:opacity-40"
-                >
-                  浏览
-                </button>
-              ) : null}
+              <button
+                type="button"
+                disabled={dirMode === "remote" ? !connectionId : dirMode === "remoteBot" ? (!instanceId || !remoteBotConnectionId) : false}
+                title={dirMode === "remote" && !connectionId ? "请先选择远端连接" : dirMode === "remoteBot" && !remoteBotConnectionId ? "该远端实例未记录 SSH 连接，请手动填写目录" : undefined}
+                onClick={() => {
+                  const connId = dirMode === "remote" ? connectionId : dirMode === "remoteBot" ? remoteBotConnectionId : undefined;
+                  void pickDirectory(
+                    pickerEnv,
+                    workspace,
+                    platform || undefined,
+                    connId,
+                  ).then((picked) => {
+                    if (picked) setWorkspace(picked);
+                  });
+                }}
+                className="h-10 shrink-0 rounded-xl border border-black/10 px-3 text-[12px] text-zinc-700 transition hover:bg-black/[0.05] disabled:cursor-not-allowed disabled:opacity-40"
+              >
+                浏览
+              </button>
             </div>
             <p className="mt-1.5 text-left text-[11.5px] leading-4 text-zinc-500">{dirHint}</p>
             {pickerDialog}

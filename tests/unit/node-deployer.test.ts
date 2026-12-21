@@ -1,6 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { NodeDeployer, type NodeDeployerDeps } from "../../packages/host/src/node-deployer.ts";
+import { REMOTE_AGENT_WORKER_CODE } from "../../packages/host/src/remote-agent-worker-bundle.ts";
 import type { WorkspaceFs } from "@hl/harness";
 
 function fakeFs(writes: Array<{ path: string; data: string; mode?: number }>) {
@@ -48,6 +49,30 @@ test("SSH 部署：下发凭证/实例身份/HTTP worker 并启动", async () =>
   assert.ok(!launch?.data.includes("HL_CONTROL_URL"));
   assert.ok(execs.some((e) => e.includes("node --version")));
   assert.ok(execs.some((e) => e.includes("launch.sh")));
+});
+
+test("远端 Agent worker：内联产物包含模型对话与工具", () => {
+  assert.ok(REMOTE_AGENT_WORKER_CODE.includes("AgentRuntime"));
+  assert.ok(REMOTE_AGENT_WORKER_CODE.includes("createProvider"));
+  assert.ok(REMOTE_AGENT_WORKER_CODE.includes("/invoke"));
+  assert.ok(REMOTE_AGENT_WORKER_CODE.includes("bash"));
+  assert.ok(REMOTE_AGENT_WORKER_CODE.length > 10_000);
+});
+
+test("SSH 部署：Agent 模式写入 agent-worker.mjs 与 config.json", async () => {
+  const writes: Array<{ path: string; data: string; mode?: number }> = [];
+  const d = deps({}, writes);
+  const result = await new NodeDeployer(d).deploy({
+    botId: "b1", connectionId: "c1", instanceId: "node-agent", port: 18789, credential: "t",
+    agentConfig: { workspace: "" },
+  });
+  assert.equal(result.ok, true);
+  const agent = writes.find((w) => w.path.endsWith("agent-worker.mjs"));
+  assert.ok(agent?.data.includes("AgentRuntime"));
+  const cfg = writes.find((w) => w.path.endsWith("config.json"));
+  assert.ok(cfg?.data.includes("instanceId"));
+  assert.ok(!cfg?.data.includes("apiKey"), "模型配置不应写盘");
+  assert.equal(cfg?.mode, 0o600);
 });
 
 test("SSH 部署：连接不存在时失败", async () => {

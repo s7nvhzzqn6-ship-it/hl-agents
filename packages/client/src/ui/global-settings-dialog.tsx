@@ -27,6 +27,7 @@ import { UsersSection } from "./global-settings/users-section.tsx";
 import { GeneralSection } from "./global-settings/general-section.tsx";
 import { RemoteConnectionsSection } from "./global-settings/remote-connections-section.tsx";
 import { RemoteBotInstancesSection } from "./global-settings/remote-bot-instances-section.tsx";
+import { TemplatesSection } from "./global-settings/templates-section.tsx";
 import { t } from "./i18n/index.ts";
 import { UsageSection } from "./global-settings/usage-section.tsx";
 import { LogsSection } from "./global-settings/logs-section.tsx";
@@ -75,6 +76,7 @@ export type SettingsSection =
   | "wechat"
   | "inbox"
   | "archived"
+  | "templates"
   | "remote"
   | "remoteHosts"
   | "remoteBots"
@@ -629,6 +631,7 @@ export function GlobalSettingsDialog({
         { key: "wechat", label: "个人微信" },
         { key: "inbox", label: "收件箱" },
         { key: "archived", label: "已归档 Bot" },
+        { key: "templates", label: "模板" },
       ],
     },
     {
@@ -1174,6 +1177,9 @@ export function GlobalSettingsDialog({
               ) : null}
             </div>
           ) : null}
+
+          {/* 模板 */}
+          {section === "templates" ? <TemplatesSection /> : null}
 
           {/* 用户管理 */}
           {section === "users" ? <UsersSection /> : null}

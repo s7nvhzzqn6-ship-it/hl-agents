@@ -23,6 +23,14 @@ interface NodeTokenRecord {
   remoteHome?: string;
   /** 调用远端 /invoke 用的凭证明文（部署时生成，非握手凭证的替代） */
   invokeCredential?: string;
+  /** 部署时使用的 SSH 连接 id；用于在同一台服务器浏览远端目录 */
+  connectionId?: string;
+  /** 远端实例在界面选择的模型名 */
+  modelName?: string;
+  /** 部署模板快照 */
+  deployTemplateId?: string;
+  deployTemplateName?: string;
+  deployTemplateCapabilities?: string[];
 }
 
 interface RegisteredNode {
@@ -84,10 +92,33 @@ export class NodeRegistry {
   }
 
   /** 部署成功后登记远端访问信息 */
-  async setDeployment(instanceId: string, info: { endpoint: string; port: number; remoteHost: string; remoteHome: string; invokeCredential: string }): Promise<void> {
+  async setDeployment(instanceId: string, info: {
+    endpoint: string;
+    port: number;
+    remoteHost: string;
+    remoteHome: string;
+    invokeCredential: string;
+    connectionId?: string;
+    modelName?: string;
+    deployTemplateId?: string;
+    deployTemplateName?: string;
+    deployTemplateCapabilities?: string[];
+  }): Promise<void> {
     const record = this.tokens.get(instanceId);
     if (!record) return;
     Object.assign(record, info);
+    await this.persist();
+  }
+
+  /** 部署前快照旧记录；失败时 restore 恢复，避免误撤原可用实例 */
+  snapshot(instanceId: string): NodeTokenRecord | undefined {
+    const record = this.tokens.get(instanceId);
+    return record ? { ...record, ...(record.deployTemplateCapabilities ? { deployTemplateCapabilities: [...record.deployTemplateCapabilities] } : {}) } : undefined;
+  }
+
+  async restore(snapshot: NodeTokenRecord | undefined): Promise<void> {
+    if (!snapshot) return;
+    this.tokens.set(snapshot.instanceId, { ...snapshot });
     await this.persist();
   }
 
@@ -101,6 +132,11 @@ export class NodeRegistry {
     delete record.remoteHost;
     delete record.remoteHome;
     delete record.invokeCredential;
+    delete record.connectionId;
+    delete record.modelName;
+    delete record.deployTemplateId;
+    delete record.deployTemplateName;
+    delete record.deployTemplateCapabilities;
     await this.persist();
     return true;
   }
@@ -144,7 +180,11 @@ export class NodeRegistry {
   }
 
   /** 部署信息（供列表展示访问地址与在线探测） */
-  getDeployment(instanceId: string): { endpoint?: string; port?: number; remoteHost?: string; remoteHome?: string; invokeCredential?: string } {
+  getDeployment(instanceId: string): {
+    endpoint?: string; port?: number; remoteHost?: string; remoteHome?: string; invokeCredential?: string;
+    connectionId?: string; modelName?: string;
+    deployTemplateId?: string; deployTemplateName?: string; deployTemplateCapabilities?: string[];
+  } {
     const record = this.tokens.get(instanceId);
     if (!record || record.revokedAt) return {};
     return {
@@ -153,11 +193,16 @@ export class NodeRegistry {
       ...(record.remoteHost ? { remoteHost: record.remoteHost } : {}),
       ...(record.remoteHome ? { remoteHome: record.remoteHome } : {}),
       ...(record.invokeCredential ? { invokeCredential: record.invokeCredential } : {}),
+      ...(record.connectionId ? { connectionId: record.connectionId } : {}),
+      ...(record.modelName ? { modelName: record.modelName } : {}),
+      ...(record.deployTemplateId ? { deployTemplateId: record.deployTemplateId } : {}),
+      ...(record.deployTemplateName ? { deployTemplateName: record.deployTemplateName } : {}),
+      ...(record.deployTemplateCapabilities ? { deployTemplateCapabilities: [...record.deployTemplateCapabilities] } : {}),
     };
   }
 
   /** 已接入实例列表：未撤销凭证与已注册节点合并，供绑定远端 Bot 选择 */
-  listInstances(): Array<{ instanceId: string; online: boolean; endpoint?: string; port?: number; remoteHost?: string }> {
+  listInstances(): Array<{ instanceId: string; online: boolean; endpoint?: string; port?: number; remoteHost?: string; connectionId?: string; modelName?: string; deployTemplateId?: string; deployTemplateName?: string }> {
     const ids = new Set<string>();
     for (const [id, token] of this.tokens) if (!token.revokedAt) ids.add(id);
     for (const id of this.nodes.keys()) ids.add(id);
@@ -169,6 +214,10 @@ export class NodeRegistry {
         ...(deployment.endpoint ? { endpoint: deployment.endpoint } : {}),
         ...(deployment.port ? { port: deployment.port } : {}),
         ...(deployment.remoteHost ? { remoteHost: deployment.remoteHost } : {}),
+        ...(deployment.connectionId ? { connectionId: deployment.connectionId } : {}),
+        ...(deployment.modelName ? { modelName: deployment.modelName } : {}),
+        ...(deployment.deployTemplateId ? { deployTemplateId: deployment.deployTemplateId } : {}),
+        ...(deployment.deployTemplateName ? { deployTemplateName: deployment.deployTemplateName } : {}),
       };
     });
   }
