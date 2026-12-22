@@ -1948,9 +1948,10 @@ function TurnBlockView({
               highlight
               streaming={streaming}
             />
-          ) : streaming && !turn.tools.some((tool) => tool.state === "running") ? (
-            // 工具执行期间状态由下方执行轨迹统一展示，避免两处提示同时跳动
-            <div className="flex items-center gap-2 py-1 text-[13px] text-zinc-500">
+          ) : streaming ? (
+            // 工具调用/结果切换时保持这一行常驻，避免「正在思考」反复出现/消失导致界面抖动；
+            // 执行细节由下方执行轨迹展示。
+            <div className="flex min-h-[28px] items-center gap-2 py-1 text-[13px] text-zinc-500">
               <span className="typing-dots">
                 <i />
                 <i />
