@@ -371,6 +371,41 @@ test("候选预检：与来源轨迹不相关的规则/偏好会被拒绝，相�
   }
 });
 
+test("偏好冲突去重：同义表述合并证据，相反偏好自动淘汰旧条目", async () => {
+  const root = await mkdtemp(path.join(os.tmpdir(), "hl-prefer-dedupe-"));
+  try {
+    const store = new LearningPreferenceStore(root);
+    const first = await store.upsert(
+      "main",
+      [{ kind: "prefer", text: "展示搜索结果表格" }],
+      "turn-1",
+    );
+    assert.equal(first.created.length, 1);
+    const duplicate = await store.upsert(
+      "main",
+      [{ kind: "prefer", text: "请展示搜索结果表格" }],
+      "turn-2",
+    );
+    assert.equal(duplicate.created.length, 0);
+    assert.equal(duplicate.reinforced.length, 1);
+    assert.equal(duplicate.reinforced[0]?.evidence, 2);
+    const flipped = await store.upsert(
+      "main",
+      [{ kind: "avoid", text: "不要展示搜索结果表格" }],
+      "turn-3",
+    );
+    assert.equal(flipped.created.length, 1);
+    const items = await store.list("main");
+    assert.equal(items.find((item) => item.id === first.created[0]!.id)?.status, "retired");
+    assert.equal(items.length, 2);
+    const injected = await store.injectionFor("main", "展示搜索结果表格");
+    assert.match(injected.text, /不要展示搜索结果表格/);
+    assert.doesNotMatch(injected.text, /偏好\] 展示搜索结果表格/);
+  } finally {
+    await rm(root, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 });
+  }
+});
+
 test("技能加载后失败必须复盘，即使工具调用数很少", () => {
   const trace: TurnTrace = {
     ...traceWithCorrection([]),

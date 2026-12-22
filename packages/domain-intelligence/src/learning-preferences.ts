@@ -57,6 +57,19 @@ const RETIRE_FAILURES = 3;
 export const PREFERENCE_STALE_RETIRE_DAYS = 45;
 const MAX_RETIRED_TOMBSTONES = MAX_PREFERENCES;
 
+export function preferenceCoreText(text: string): string {
+  let next = normalizeRuleText(text);
+  const prefix =
+    /^(?:以后|下次)?(?:请不要|请勿|不要再|不用再|不需要|不要|不用|别|禁止|避免|不能|无需|勿|请)/;
+  // 连续剥离前缀（如「以后不要」已在前面去掉，这里处理叠加的否定前缀）
+  for (let i = 0; i < 3; i += 1) {
+    const stripped = next.replace(prefix, "");
+    if (stripped === next) break;
+    next = stripped;
+  }
+  return next;
+}
+
 function emptyFile(now: Date): LearningPreferencesFile {
   return { version: 1, items: [], updatedAt: now.toISOString() };
 }
@@ -178,6 +191,32 @@ export class LearningPreferenceStore {
           existing.sourceTurns = [...new Set([...existing.sourceTurns, turnId])].slice(-MAX_SOURCE_TURNS);
           reinforced.push(existing);
           continue;
+        }
+        // 语义核心相同（仅否定词/措辞变体）：
+        // - 同 kind → 视为同一条偏好，累计证据而不是新增重复项；
+        // - 相反 kind → 用户改变主意，自动淘汰旧偏好后再写入新偏好。
+        const core = preferenceCoreText(text);
+        const sameCore = file.items.find(
+          (item) =>
+            item.status !== "retired" &&
+            preferenceCoreText(item.text) === core &&
+            preferenceCoreText(item.text).length > 0,
+        );
+        if (sameCore) {
+          if (sameCore.kind === draft.kind) {
+            if (sameCore.lastTurnId === turnId) {
+              rejected.push({ text, reason: "duplicate turn" });
+              continue;
+            }
+            sameCore.evidence += 1;
+            sameCore.lastAt = at;
+            sameCore.lastTurnId = turnId;
+            sameCore.sourceTurns = [...new Set([...sameCore.sourceTurns, turnId])].slice(-MAX_SOURCE_TURNS);
+            reinforced.push(sameCore);
+            continue;
+          }
+          sameCore.status = "retired";
+          sameCore.lastAt = at;
         }
         const liveCount = file.items.filter((item) => item.status !== "retired").length;
         if (liveCount >= MAX_PREFERENCES) {
