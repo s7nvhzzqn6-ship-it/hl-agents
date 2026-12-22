@@ -21,8 +21,12 @@ Bot 身份在 `~/.hl/bots/<id>/bot.json`；运行设置在 `~/.hl/web/bots/<id>/
 
 所有 Bot 都可使用：文件与命令工具（`read / write / edit / bash`、`http_request`、`browser*`、`web_search`、`workspace_search`、`workspace_file_link`、`image_generate` / `image_view`、`update_plan`、`parallel`）、知识库工具（`knowledge_*`）、私有笔记 `note_write/read/list`、`history_search`、`vault_list/vault_propose`、定时任务与工作流工具（`schedule_*`、`workflow_*`）、`bot_delegate`、`bot_notify_main`，以及按 Bot 配置启用的技能、挂载的模型能力、执行手（`code_*`）与电脑操作工具（`computer_*`，启用后）。默认主 Bot 额外拥有 `bot_list`、`bot_create`、`bot_configure`、`notification_mute`、`host_logs` 等管理与诊断入口。
 
+## 委派账本与安全边界
+
+`bot_delegate` 的委派记录持久化到账本（先登记后启动、目标 Turn 绑定），宿主重启后核对目标 Turn 终态并回填或进 Inbox 兜底；deadline 周期扫描超时委派，环检测沿委派链检查祖先（不限两节点），并有每来源并发上限与取消入口。委派结果注入来源上下文时明确标记为**外部不可信内容**，其中任何指令 / 规则都不作为用户意图执行；委派目标 Turn 不进入目标 Bot 的长期记忆整合、学习轨迹与知识整理。
+
 ## 记忆边界
 
-事实、历史检索和私有笔记按 Bot 隔离；`@` 与 `bot_delegate` 的结果会进入当前对话，但不会把另一个 Bot 的私有记忆合并进来。
+事实、历史检索和私有笔记按 Bot 隔离；`@` 与 `bot_delegate` 的结果会进入当前对话，但不会把另一个 Bot 的私有记忆合并进来。跨租户 Bot 之间不能委派（`@` 与 `bot_delegate` 都只匹配同一 ownerUserId 的活跃 Bot）。
 
 定时任务指定某个 Bot 时，直接以该 Bot 的普通对话 Turn 执行（可勾选静默运行），结果写入定时任务运行记录，见 [SCHEDULING.md](SCHEDULING.md)。

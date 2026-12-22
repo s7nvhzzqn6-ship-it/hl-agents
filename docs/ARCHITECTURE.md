@@ -82,7 +82,9 @@ Bot 身份与长期数据默认在 `~/.hl/bots/<id>`：
 ## 边界与限制
 
 - Provider 统一走 OpenAI 兼容 chat/completions；内置实现覆盖 DeepSeek、OpenAI、千问、Kimi、MiMo、Claude、Gemini 与 Ollama，差异只在默认端点、key 环境变量与思考参数。
-- 没有多用户 / 多租户、外部日历托管、SQLite、daemon、RPC 或时间轮执行器。
+- 多用户共享同一 host，靠会话认证与按 ownerUserId 的可见性策略严格隔离（路由、搜索、收件箱、SSE、委派、节点均按租户过滤）；不引入 SQLite / Redis / 外部消息队列，任务 / 委派 / 节点状态用 JSON 原子写 + 进程内调度。
+- 远端 Bot 部署采用「控制面 + 节点 agent + 每 Bot 独立子进程」：AgentRuntime 与模型调用留在控制面，节点子进程只做受控工具执行与工作区 FS RPC；单节点按租户归属、可托管同租户多个 Bot。协议与安全模型见 [REMOTE_NODES.md](REMOTE_NODES.md)。
+- 任务中心从会话状态派生统一 TaskView，经 `task.changed` 增量推送；委派有持久化账本（先登记后启动、重启恢复、deadline 扫描、祖先链环检测），委派结果标记为不可信外部内容且不进入目标 Bot 长期记忆。
 - 工具路径限制在 workspace；外部内容（网页、MCP 返回、文件）默认不可信。
 - 模型条目可配 `fallbackApiKeyRef`（保管库备用 Key），主 Key 返回 401 时自动切换重试；内容网关拦截时按 `guard-rewrite.json` 规则同义改写后重试一次。
 - 电脑操作（`computer_*`）默认禁用（不注册工具）；本机后端仅支持 Windows，工作区为 SSH 远端的 Bot 自动改走远端 Linux 后端（GNOME Wayland / X11、`gnome-screenshot`、uinput、AT-SPI）。模式与门禁在 `packages/harness/src/computer/tools.ts`，`/computer` 批准按 Bot 存内存（重启需重新批准），急停热键与提示条由独立进程负责（Windows PowerShell/WPF；远端桌面会话内 tkinter）；详见 [COMPUTER.md](COMPUTER.md)。

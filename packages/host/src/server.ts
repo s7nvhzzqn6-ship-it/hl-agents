@@ -621,7 +621,17 @@ async function handleRequest(
   const method = req.method ?? "GET";
 
   if (pathname === "/api/health") {
-    sendJson(res, 200, { ok: true });
+    const snapshot = ctx.manager.healthSnapshot();
+    const nodes = ctx.nodeRegistry.listInstances();
+    sendJson(res, 200, {
+      ok: true,
+      version: ctx.version,
+      bots: snapshot.bots,
+      runningTurns: snapshot.runningTurns,
+      queuedTurns: snapshot.queuedTurns,
+      sseSubscribers: snapshot.sseSubscribers,
+      nodes: nodes.length,
+    });
     return;
   }
 

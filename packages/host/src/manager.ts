@@ -3661,6 +3661,22 @@ export class BotManager {
     };
   }
 
+  /** 可观测性快照：SSE 订阅数、运行/排队任务数、Bot 数（阶段 5）。 */
+  healthSnapshot(): { sseSubscribers: number; bots: number; runningTurns: number; queuedTurns: number } {
+    let runningTurns = 0;
+    let queuedTurns = 0;
+    for (const state of this.states.values()) {
+      runningTurns += state.record.turns.filter((t) => t.status === "running" && !t.queued).length;
+      queuedTurns += state.queuedTurns.length;
+    }
+    return {
+      sseSubscribers: this.hostSubscribers.size,
+      bots: this.states.size,
+      runningTurns,
+      queuedTurns,
+    };
+  }
+
   /** 供 host 层（如微信网关 API）对外广播 host 级事件。 */
   emitHostEvent(event: HostEvent): void {
     this.broadcastHost(event);

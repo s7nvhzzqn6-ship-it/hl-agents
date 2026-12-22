@@ -101,6 +101,10 @@ Bot 身份在 `~/.hl/bots/<id>/bot.json`；运行设置在 `~/.hl/web/bots/<id>/
 | Connectors | `~/.hl/web/connectors/`（含 `installed/`、`local/`、`.snapshots/` 与 `manifest.json`） | [CONNECTORS.md](CONNECTORS.md) |
 | Vault（保管库） | `~/.hl/web/vault/` | [LONG_TERM_MEMORY.md](LONG_TERM_MEMORY.md) |
 | 定时任务 / 工作流 | `~/.hl/web/scheduled-tasks.json`、`~/.hl/web/workflows.json` | [SCHEDULING.md](SCHEDULING.md) |
+| 远端节点 | `~/.hl/web/node-tokens.json`（调用凭证为 AES-256-GCM 密文，明文不落盘）、`~/.hl/web/node-credentials.key`（32 字节密钥，权限 0600）、`~/.hl/web/remote-bot-templates.json` / `remote-bot-template-versions.json`（模板版本历史） | [REMOTE_NODES.md](REMOTE_NODES.md) |
+| 委派账本 | `~/.hl/web/delegations.json`（委派记录与终态，供重启恢复） | [MULTI_AGENT.md](MULTI_AGENT.md) |
+
+节点上的工作区与子进程数据在远端 `~/.hl/nodes/<nodeId>/`，不受控制面备份覆盖；备份导出不含节点 / 子凭证，恢复后节点不存在的 Bot 标记「待重新部署」。
 
 ## 5. 常用环境变量
 

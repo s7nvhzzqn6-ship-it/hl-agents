@@ -12,7 +12,9 @@
 ## 当前能力
 
 - TypeScript / Node.js 22+；统一走 OpenAI 兼容 chat/completions，内置支持 DeepSeek、OpenAI、千问、Kimi、MiMo、Claude、Gemini 与 Ollama，模型可在「全局设置 → 模型」添加条目；全局设置可指定备用模型，模型条目可配保管库备用 Key（主 Key 返回 401 时自动切换重试）；上游内容审核拦截时按规则同义改写并重试一次。
-- Web / 桌面端：HttpOnly cookie 认证、SSE 流式输出、附件上传与输入框截图、多 Bot 管理与侧栏分组、记忆 / 知识库面板、右侧工作区多标签（审阅 / 浏览器 / 文件管理器 / 终端 / 远程桌面）与产物预览、运行日志与收件箱。
+- Web / 桌面端：HttpOnly cookie 认证、SSE 流式输出、附件上传与输入框截图、多 Bot 管理与侧栏分组、记忆 / 知识库面板、右侧工作区多标签（审阅 / 浏览器 / 文件管理器 / 终端 / 远程桌面 / 任务）与产物预览、运行日志与收件箱。
+- 统一任务中心：右侧工作区「任务」标签汇总所有 Bot 的运行中 / 排队 / 等待审批 / 最近失败任务，支持取消、重试、跳转对应 Bot；侧栏每个 Bot 显示运行任务标题与排队数。运行态由回合状态机派生经 `task.changed` 增量推送，API 见 `GET /api/tasks/active` 等。
+- 远端节点部署（可回滚）：可把 Bot 部署到 SSH 远端节点，单个节点以独立子进程托管多个 Bot（目录 / 端口 / 凭证 / 日志隔离），AgentRuntime 留在控制面、节点只做受控工具执行与工作区 FS RPC，模型密钥不下发。支持模板版本化、节点编辑 / 配额 / 维护模式 / drain、凭证零停机轮换、agent 升级回滚；节点按租户归属，禁止跨租户共享。协议与安全模型详见 [docs/REMOTE_NODES.md](docs/REMOTE_NODES.md)。
 - 多 Bot 协作：所有 Bot 均可直接对话，通过 `@` 提及或 `bot_delegate` 后台委派协作。
 - 记忆分层：`MEMORY.md` 手写笔记、结构化事实、情景时间线与会话状态；明确要求记住的内容由后台整合写入事实（事实提案接口仅保留查看与审核历史提案）；知识库与记忆独立。
 - 扩展能力：MCP、Skills、Connectors 可在界面安装与配置，并按 Bot 选择启用；敏感信息通过 `vault://` 引用注入（保管库页管理条目、域名 allowlist 与待确认提案）。内置工具含 `read / write / edit / bash`、`http_request`、`web_search`（联网搜索）、`workspace_search`（工作区全文检索）、`workspace_file_link`（文件下载链接）、`image_generate` / `image_view`（图片生成与查看）、`parallel`（并发子调用）与 `update_plan`（步骤清单）等；默认主 Bot 另有 `bot_list`、`bot_create`、`bot_configure`、`notification_mute` 与 `host_logs`。桌面端 / 无头运行时另有共享浏览器工具组。
