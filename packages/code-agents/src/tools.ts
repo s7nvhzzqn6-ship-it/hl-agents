@@ -207,6 +207,7 @@ export function createCodeAgentTools(options: CodeAgentToolsOptions): Tool[] {
       const acceptance = text(record.acceptance);
       if (!goal) return failResult("INVALID_INPUT", "goal 不能为空");
       if (!acceptance) return failResult("INVALID_INPUT", "acceptance 不能为空");
+      if (ctx.signal?.aborted) return failResult("ABORTED", "任务已取消", false);
 
       if (isWorkspaceAttached(workspace)) {
         return failResult(
@@ -320,8 +321,39 @@ export function createCodeAgentTools(options: CodeAgentToolsOptions): Tool[] {
           now,
           lastActivity: () => lastActivityAt,
           busy: () => activeToolCalls.size > 0,
+          signal: ctx.signal,
         });
         const durationMs = outcome.kind === "ok" ? now() - started : outcome.elapsedMs;
+
+        if (outcome.kind === "aborted") {
+          task.status = "failed";
+          // 停止按钮 / 取消回合：立刻通知 ACP 取消并关闭执行手进程，不能继续在后台烧 token。
+          const abortedClient = client;
+          void abortedClient.cancel().catch(() => undefined);
+          abortedClient.close();
+          client = undefined;
+          task.client = undefined;
+          activeByWorkspace.delete(workspace);
+          const partial = await collectChanges(workspace, before, runtime).catch(() => null);
+          task.files = partial?.files ?? [];
+          task.stat = partial?.stat ?? "";
+          await store
+            .appendRunLog(botId, taskId, `${logLines.join("\n")}\n[aborted] cancelled\n`, settings.provider)
+            .catch(() => undefined);
+          return failResult(
+            "ABORTED",
+            `任务 ${taskId} 已被停止。`,
+            false,
+            {
+              taskId,
+              provider: settings.provider,
+              cancelled: true,
+              durationMs,
+              filesChanged: task.files,
+              diffStat: task.stat,
+            },
+          );
+        }
 
         if (outcome.kind === "timeout") {
           task.status = "timedOut";
@@ -603,7 +635,8 @@ export function createCodeAgentTools(options: CodeAgentToolsOptions): Tool[] {
 
 type PromptOutcome =
   | { kind: "ok"; result: Awaited<ReturnType<CodeAgentClientLike["prompt"]>> }
-  | { kind: "timeout"; reason: "idle" | "total"; idleMs: number; elapsedMs: number };
+  | { kind: "timeout"; reason: "idle" | "total"; idleMs: number; elapsedMs: number }
+  | { kind: "aborted"; elapsedMs: number };
 
 /**
  * 同时看两个指标：
@@ -620,18 +653,32 @@ function waitForPrompt(
     now: () => number;
     lastActivity: () => number;
     busy: () => boolean;
+    signal?: AbortSignal;
   },
 ): Promise<PromptOutcome> {
   return new Promise((resolve, reject) => {
     const started = options.now();
     let settled = false;
     let timer: NodeJS.Timeout | null = null;
+    const cleanup = (): void => {
+      if (timer) clearInterval(timer);
+      timer = null;
+      options.signal?.removeEventListener("abort", onAbort);
+    };
     const finish = (outcome: PromptOutcome): void => {
       if (settled) return;
       settled = true;
-      if (timer) clearInterval(timer);
+      cleanup();
       resolve(outcome);
     };
+    const onAbort = (): void => {
+      finish({ kind: "aborted", elapsedMs: Math.max(0, options.now() - started) });
+    };
+    if (options.signal?.aborted) {
+      finish({ kind: "aborted", elapsedMs: 0 });
+      return;
+    }
+    options.signal?.addEventListener("abort", onAbort, { once: true });
     const shortest = Math.max(20, Math.min(options.totalMs, options.idleMs));
     const pollMs = Math.max(20, Math.min(500, Math.floor(shortest / 4)));
     timer = setInterval(() => {
@@ -651,7 +698,7 @@ function waitForPrompt(
       (error) => {
         if (settled) return;
         settled = true;
-        if (timer) clearInterval(timer);
+        cleanup();
         reject(error);
       },
     );

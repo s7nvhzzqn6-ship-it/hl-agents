@@ -162,6 +162,62 @@ test("code agents: code_task 成功时返回摘要与改动文件", async () => 
   }
 });
 
+test("code agents: 回合中止（ctx.signal abort）立即取消 code_task 并关闭执行手", async () => {
+  const workspace = await makeRepo();
+  const dataRoot = await mkdtemp(path.join(os.tmpdir(), "hl-code-store-"));
+  resetCodeAgentLocks();
+  try {
+    const store = new CodeAgentSessionStore(dataRoot);
+    let promptStarted: () => void = () => undefined;
+    const started = new Promise<void>((resolve) => {
+      promptStarted = resolve;
+    });
+    let cancelCalled = 0;
+    let closeCalled = 0;
+    const tools = createCodeAgentTools({
+      botId: "dev",
+      workspace,
+      settings: { provider: "pi", permission: "workspace-write" },
+      store,
+      onCreateClient: async () => ({
+        session: { sessionId: "session-1" },
+        prompt: async () => {
+          promptStarted();
+          // 模拟执行手挂住：不 settle，直到被 abort 或超时
+          return await new Promise<{ stopReason: string; text: string }>(() => undefined);
+        },
+        cancel: async () => {
+          cancelCalled += 1;
+        },
+        close: () => {
+          closeCalled += 1;
+        },
+      }),
+    });
+    const controller = new AbortController();
+    const ctx: ToolContext = { ...context(workspace), signal: controller.signal };
+    const running = toolNamed(tools, "code_task").run(
+      { goal: "长任务", acceptance: "需要停止" },
+      ctx,
+    );
+    await started;
+    const abortStarted = Date.now();
+    controller.abort();
+    const result = await running;
+    assert.ok(Date.now() - abortStarted < 3000, "abort 后应立即结束 code_task");
+    assert.equal(result.ok, false);
+    assert.equal(result.error?.code, "ABORTED");
+    assert.equal(result.meta?.cancelled, true);
+    assert.ok(cancelCalled >= 1, "应通知执行手 cancel");
+    assert.ok(closeCalled >= 1, "应关闭执行手进程");
+    assert.equal(activeTaskFor(workspace), undefined, "应释放 workspace 锁");
+  } finally {
+    resetCodeAgentLocks();
+    await rm(workspace, { recursive: true, force: true });
+    await rm(dataRoot, { recursive: true, force: true });
+  }
+});
+
 test("code agents: 空返回（无总结无改动）判为失败", async () => {
   const workspace = await makeRepo();
   const dataRoot = await mkdtemp(path.join(os.tmpdir(), "hl-code-store-"));
