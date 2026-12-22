@@ -12,6 +12,7 @@ import {
   canAutoUpgrade,
   extractVerificationFromTools,
   followUpCorrectionOf,
+  matchCorrectionFixtures,
   negativeFeedbackOf,
   reflectTrace,
   replayCandidateText,
@@ -195,6 +196,10 @@ test("紧邻纠正追问走 recordCorrection：无否定词也写入纠正指令
     assert.equal(updated?.signals.includes("user_correction"), true);
     assert.equal(shouldReflect(updated!), true);
     assert.equal(taskOutcomeOf(updated!), "failure");
+    const fixtures = await learning.listCorrectionFixtures("main");
+    assert.equal(fixtures[0]?.id, "turn-follow");
+    assert.equal(fixtures[0]?.query, "搜一下相关文档");
+    assert.match(fixtures[0]?.correction ?? "", /以后不要展示搜索结果表格/);
   } finally {
     await rm(root, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 });
   }
@@ -332,6 +337,35 @@ test("候选预检：与来源轨迹不相关的规则/偏好会被拒绝，相�
     assert.equal(badRule.created.length, 0);
     assert.match(badRule.rejected[0]?.reason ?? "", /replay:/);
     assert.ok(traceGroundingText(traceWithCorrection(["不对"])).includes("整理邮件"));
+
+    // 没有当前 sourceText 时，按自动积累的纠正回放样本做 grounded 校验
+    const fixtures = [
+      {
+        id: "turn-follow",
+        turnId: "turn-follow",
+        query: "搜一下相关文档",
+        correction: "以后不要展示搜索结果表格，你自己知道就行",
+        createdAt: "2026-12-22T00:00:00.000Z",
+        updatedAt: "2026-12-22T00:00:00.000Z",
+      },
+    ];
+    assert.equal(matchCorrectionFixtures("不要展示搜索结果表格", fixtures).length, 1);
+    const fixtureStore = new LearningPreferenceStore(path.join(root, "fixture-bot"));
+    const noMatch = await fixtureStore.upsert(
+      "main",
+      [{ kind: "prefer", text: "写代码前先泡茶再开工" }],
+      "turn-x",
+      { fixtures },
+    );
+    assert.equal(noMatch.created.length, 0);
+    assert.match(noMatch.rejected[0]?.reason ?? "", /no matching correction fixture/);
+    const matched = await fixtureStore.upsert(
+      "main",
+      [{ kind: "avoid", text: "不要展示搜索结果表格" }],
+      "turn-y",
+      { fixtures },
+    );
+    assert.equal(matched.created.length, 1);
   } finally {
     await rm(root, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 });
   }

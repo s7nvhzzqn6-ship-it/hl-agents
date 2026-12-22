@@ -590,9 +590,10 @@ async function applyReflectItemInner(
       });
     }
     const sourceText = traceGroundingText(trace);
+    const fixtures = await ctx.learning.listCorrectionFixtures(botId, 20).catch(() => []);
     if (config.rules && (result?.rules.length ?? 0) > 0) {
       const upsert = await ctx.learningRules
-        .upsert(botId, result!.rules, turnId, { sourceText })
+        .upsert(botId, result!.rules, turnId, { sourceText, fixtures })
         .catch(() => null);
       if (upsert) {
         for (const rejected of upsert.rejected) {
@@ -619,7 +620,7 @@ async function applyReflectItemInner(
     }
     if (config.rules && (result?.preferences.length ?? 0) > 0) {
       const upsert = await ctx.learningPreferences
-        .upsert(botId, result!.preferences, turnId, { sourceText })
+        .upsert(botId, result!.preferences, turnId, { sourceText, fixtures })
         .catch(() => null);
       if (upsert) {
         for (const rejected of upsert.rejected) {

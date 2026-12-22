@@ -3,7 +3,8 @@ import { readFile } from "node:fs/promises";
 import path from "node:path";
 import { hasInstructionOverride, normalizeRuleText } from "./learning-guard.ts";
 import { learningRelevance, learningTokens } from "./learning-relevance.ts";
-import { replayCandidateText } from "./learning-eval.ts";
+import { matchCorrectionFixtures, replayCandidateText } from "./learning-eval.ts";
+import type { CorrectionFixture } from "./learning.ts";
 import { atomicWriteJson } from "@hl/harness";
 
 /**
@@ -138,7 +139,7 @@ export class LearningPreferenceStore {
     botId: string,
     drafts: readonly PreferenceDraft[],
     turnId: string,
-    context?: { sourceText?: string },
+    context?: { sourceText?: string; fixtures?: readonly CorrectionFixture[] },
   ): Promise<PreferenceUpsertResult> {
     return await this.serial(botId, async () => {
       const file = await this.read(botId);
@@ -187,6 +188,11 @@ export class LearningPreferenceStore {
           const replay = replayCandidateText(text, context.sourceText);
           if (!replay.ok) {
             rejected.push({ text, reason: "replay: " + (replay.reason ?? "rejected") });
+            continue;
+          }
+        } else if (context?.fixtures?.length) {
+          if (matchCorrectionFixtures(text, context.fixtures).length === 0) {
+            rejected.push({ text, reason: "replay: no matching correction fixture" });
             continue;
           }
         }

@@ -174,6 +174,24 @@ export interface LearningStoreOptions {
   retentionDays?: number;
 }
 
+/** 自动沉淀的纠正回放样本：原任务请求 + 用户纠正指令，用于候选规则/偏好的 grounded 回放。 */
+export interface CorrectionFixture {
+  id: string;
+  turnId: string;
+  query: string;
+  correction: string;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface CorrectionFixturesFile {
+  version: 1;
+  fixtures: CorrectionFixture[];
+  updatedAt: string;
+}
+
+const MAX_FIXTURES = 40;
+
 const SAFE_ID = /^[A-Za-z0-9._:-]+$/;
 const MAX_USER_CHARS = 8_000;
 const MAX_ASSISTANT_CHARS = 16_000;
@@ -364,6 +382,78 @@ export class LearningStore {
     return path.join(this.learningDir(botId), "feedback.jsonl");
   }
 
+  fixturesPath(botId: string): string {
+    return path.join(this.learningDir(botId), "fixtures.json");
+  }
+
+  /** 自动积累的纠正回放样本（最近在前）；旧数据迁移时为空，新纠正会持续写入。 */
+  async listCorrectionFixtures(botId: string, limit = 20): Promise<CorrectionFixture[]> {
+    const file = await this.readFixtures(botId);
+    return file.fixtures.slice(0, Math.max(0, Math.floor(limit)));
+  }
+
+  private async readFixtures(botId: string): Promise<CorrectionFixturesFile> {
+    try {
+      const raw = JSON.parse(await readFile(this.fixturesPath(botId), "utf8")) as Partial<CorrectionFixturesFile>;
+      if (raw && raw.version === 1 && Array.isArray(raw.fixtures)) {
+        const fixtures: CorrectionFixture[] = [];
+        for (const item of raw.fixtures) {
+          if (!item || typeof item !== "object") continue;
+          const f = item as Partial<CorrectionFixture>;
+          if (typeof f.id !== "string" || typeof f.turnId !== "string") continue;
+          if (typeof f.query !== "string" || typeof f.correction !== "string") continue;
+          fixtures.push({
+            id: f.id,
+            turnId: f.turnId,
+            query: f.query,
+            correction: f.correction,
+            createdAt: typeof f.createdAt === "string" ? f.createdAt : new Date().toISOString(),
+            updatedAt: typeof f.updatedAt === "string" ? f.updatedAt : new Date().toISOString(),
+          });
+        }
+        return {
+          version: 1,
+          fixtures: fixtures.sort((a, b) => b.updatedAt.localeCompare(a.updatedAt)),
+          updatedAt: typeof raw.updatedAt === "string" ? raw.updatedAt : new Date().toISOString(),
+        };
+      }
+    } catch {
+      // 首次或损坏：从空集合开始
+    }
+    return { version: 1, fixtures: [], updatedAt: this.now().toISOString() };
+  }
+
+  private async updateFixture(botId: string, trace: TurnTrace): Promise<void> {
+    const correction = (trace.correctionInstructions ?? trace.corrections ?? [])
+      .filter(Boolean)
+      .join("\n")
+      .trim();
+    if (!correction) return;
+    const at = this.now().toISOString();
+    const file = await this.readFixtures(botId);
+    const query = trace.user.replace(/\s+/g, " ").trim().slice(0, 1_000);
+    const existing = file.fixtures.find((item) => item.id === trace.turnId);
+    if (existing) {
+      existing.query = query;
+      existing.correction = correction.slice(0, 1_200);
+      existing.updatedAt = at;
+    } else {
+      file.fixtures.push({
+        id: trace.turnId,
+        turnId: trace.turnId,
+        query,
+        correction: correction.slice(0, 1_200),
+        createdAt: at,
+        updatedAt: at,
+      });
+    }
+    file.fixtures = file.fixtures
+      .sort((a, b) => b.updatedAt.localeCompare(a.updatedAt))
+      .slice(0, MAX_FIXTURES);
+    file.updatedAt = at;
+    await atomicWriteJson(this.fixturesPath(botId), file);
+  }
+
   /** 记录一轮已结束的 Turn；内部 Turn、影子 Turn 和排队占位不产生轨迹。 */
   async recordTurn(
     botId: string,
@@ -437,6 +527,9 @@ export class LearningStore {
       preferences: (options.preferences ?? []).slice(0, 5),
     };
     await atomicWriteJson(this.tracePath(botId, turn.id), trace);
+    if (correctionInstructions.length > 0) {
+      await this.serial(botId, () => this.updateFixture(botId, trace)).catch(() => undefined);
+    }
     // 剪枝由整合 Worker 统一触发，因为它知道哪些轨迹还在复盘队列里。
     return trace;
   }
@@ -539,6 +632,7 @@ export class LearningStore {
     if (!changed) return trace;
     if (!trace.signals.includes("user_correction")) trace.signals.push("user_correction");
     await atomicWriteJson(this.tracePath(botId, turnId), trace);
+    await this.updateFixture(botId, trace).catch(() => undefined);
     return trace;
   }
 

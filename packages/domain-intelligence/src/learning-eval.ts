@@ -1,4 +1,5 @@
 import type { TurnTrace } from "./learning.ts";
+import type { CorrectionFixture } from "./learning.ts";
 import { hasInstructionOverride } from "./learning-guard.ts";
 import { learningRelevance, learningTokens } from "./learning-relevance.ts";
 
@@ -43,6 +44,23 @@ export function replayCandidateText(candidate: string, sourceText: string): Repl
     return { ok: false, score, reason: "not grounded in source trace" };
   }
   return { ok: true, score };
+}
+
+/** 按历史纠正回放样本匹配候选；返回相似度足够的 fixture id（从高到低）。 */
+export function matchCorrectionFixtures(
+  candidate: string,
+  fixtures: readonly CorrectionFixture[],
+): Array<{ id: string; score: number }> {
+  const text = candidate.trim();
+  if (!text) return [];
+  const out: Array<{ id: string; score: number }> = [];
+  for (const fixture of fixtures) {
+    const tokens = learningTokens(fixture.query + "\n" + fixture.correction);
+    if (tokens.size === 0) continue;
+    const score = learningRelevance(text, "", tokens);
+    if (score >= MIN_REPLAY_SCORE) out.push({ id: fixture.id, score });
+  }
+  return out.sort((left, right) => right.score - left.score).slice(0, 5);
 }
 
 /** 规则候选：trigger 命中权重更高，action 做正文补分。 */
