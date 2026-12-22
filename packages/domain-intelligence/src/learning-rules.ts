@@ -7,6 +7,7 @@ import {
 } from "./learning.ts";
 import { CONCRETE_ACTION, clipText, hasInstructionOverride, normalizeRuleText } from "./learning-guard.ts";
 import { learningRelevance, learningTokens } from "./learning-relevance.ts";
+import { replayRuleCandidate } from "./learning-eval.ts";
 import { atomicWriteJson } from "@hl/harness";
 
 /**
@@ -196,6 +197,7 @@ export class LearningRuleStore {
     botId: string,
     drafts: readonly RuleDraft[],
     turnId: string,
+    context?: { sourceText?: string },
   ): Promise<RuleUpsertResult> {
     return await this.serial(botId, async () => {
       const file = await this.read(botId);
@@ -245,6 +247,13 @@ export class LearningRuleStore {
         if (file.rules.length >= MAX_RULES) {
           rejected.push({ trigger, reason: "rule store limit reached" });
           continue;
+        }
+        if (context?.sourceText) {
+          const replay = replayRuleCandidate(trigger, action, context.sourceText);
+          if (!replay.ok) {
+            rejected.push({ trigger, reason: "replay: " + (replay.reason ?? "rejected") });
+            continue;
+          }
         }
         const rule: LearningRule = {
           id: "rule-" + randomUUID().slice(0, 8),

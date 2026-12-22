@@ -1,0 +1,66 @@
+import type { TurnTrace } from "./learning.ts";
+import { hasInstructionOverride } from "./learning-guard.ts";
+import { learningRelevance, learningTokens } from "./learning-relevance.ts";
+
+/**
+ * 轻量候选预检：在规则/偏好进入注入集合前，用来源轨迹做一次确定性「回放」——
+ * 候选文本至少要和来源轨迹（用户请求、纠正指令、工具摘要/错误）有词面重叠，
+ * 否则视为模型凭空发挥，拒绝落库。它不是模型效果评测，只是低成本的 grounded 校验。
+ */
+export interface ReplayCheckResult {
+  ok: boolean;
+  score: number;
+  reason?: string;
+}
+
+const MIN_REPLAY_SCORE = 2;
+const MAX_GROUNDING_CHARS = 20_000;
+
+export function traceGroundingText(trace: TurnTrace): string {
+  const parts: string[] = [trace.user];
+  if (trace.assistant) parts.push(trace.assistant);
+  if (trace.corrections?.length) parts.push(trace.corrections.join("\n"));
+  if (trace.correctionInstructions?.length) parts.push(trace.correctionInstructions.join("\n"));
+  for (const tool of trace.tools.slice(0, 30)) {
+    if (tool.summary) parts.push(tool.summary);
+    if (tool.preview) parts.push(tool.preview);
+  }
+  return parts.join("\n").slice(0, MAX_GROUNDING_CHARS);
+}
+
+/** 候选规则/偏好的 grounded 回放校验；不传 sourceText 时保持兼容（视为通过）。 */
+export function replayCandidateText(candidate: string, sourceText: string): ReplayCheckResult {
+  const candidateText = candidate.trim();
+  if (!candidateText) return { ok: false, score: 0, reason: "empty candidate" };
+  if (hasInstructionOverride(candidateText)) {
+    return { ok: false, score: 0, reason: "instruction-override text" };
+  }
+  if (!sourceText.trim()) return { ok: true, score: 0 };
+  const queryTokens = learningTokens(sourceText);
+  if (queryTokens.size === 0) return { ok: true, score: 0 };
+  const score = learningRelevance(candidateText, "", queryTokens);
+  if (score < MIN_REPLAY_SCORE) {
+    return { ok: false, score, reason: "not grounded in source trace" };
+  }
+  return { ok: true, score };
+}
+
+/** 规则候选：trigger 命中权重更高，action 做正文补分。 */
+export function replayRuleCandidate(
+  trigger: string,
+  action: string,
+  sourceText: string,
+): ReplayCheckResult {
+  const combined = trigger + " " + action;
+  if (hasInstructionOverride(combined)) {
+    return { ok: false, score: 0, reason: "instruction-override text" };
+  }
+  if (!sourceText.trim()) return { ok: true, score: 0 };
+  const queryTokens = learningTokens(sourceText);
+  if (queryTokens.size === 0) return { ok: true, score: 0 };
+  const score = learningRelevance(trigger, action, queryTokens);
+  if (score < MIN_REPLAY_SCORE) {
+    return { ok: false, score, reason: "not grounded in source trace" };
+  }
+  return { ok: true, score };
+}

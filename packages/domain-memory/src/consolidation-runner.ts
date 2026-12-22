@@ -17,7 +17,7 @@ import {
   type SkillOutcome,
   type SkillOutcomeStore,
 } from "@hl/domain-intelligence";
-import { applyRecallOutcome, reflectTrace, shouldReflect, taskOutcomeOf } from "@hl/domain-intelligence";
+import { applyRecallOutcome, reflectTrace, shouldReflect, taskOutcomeOf, traceGroundingText } from "@hl/domain-intelligence";
 import type { DiagnosisRouteView } from "@hl/contracts";
 import { makeDiagnosis, screenTrace, type DiagnosisWrite } from "@hl/domain-intelligence";
 import { finalizeDepth, lightDiagnosis, routeDepth } from "@hl/domain-intelligence";
@@ -556,9 +556,21 @@ async function applyReflectItemInner(
         reason: skipped.reason,
       });
     }
+    const sourceText = traceGroundingText(trace);
     if (config.rules && (result?.rules.length ?? 0) > 0) {
-      const upsert = await ctx.learningRules.upsert(botId, result!.rules, turnId).catch(() => null);
+      const upsert = await ctx.learningRules
+        .upsert(botId, result!.rules, turnId, { sourceText })
+        .catch(() => null);
       if (upsert) {
+        for (const rejected of upsert.rejected) {
+          ctx.logger?.({
+            event: "web.learning.preflight_rejected",
+            botId,
+            turnId,
+            kind: "rule",
+            reason: rejected.reason,
+          });
+        }
         for (const rule of [...upsert.created, ...upsert.reinforced]) {
           writes.push({ kind: "rule", id: rule.id });
           await auditLearning({
@@ -574,9 +586,18 @@ async function applyReflectItemInner(
     }
     if (config.rules && (result?.preferences.length ?? 0) > 0) {
       const upsert = await ctx.learningPreferences
-        .upsert(botId, result!.preferences, turnId)
+        .upsert(botId, result!.preferences, turnId, { sourceText })
         .catch(() => null);
       if (upsert) {
+        for (const rejected of upsert.rejected) {
+          ctx.logger?.({
+            event: "web.learning.preflight_rejected",
+            botId,
+            turnId,
+            kind: "preference",
+            reason: rejected.reason,
+          });
+        }
         for (const preference of [...upsert.created, ...upsert.reinforced]) {
           writes.push({ kind: "preference", id: preference.id });
           await auditLearning({
