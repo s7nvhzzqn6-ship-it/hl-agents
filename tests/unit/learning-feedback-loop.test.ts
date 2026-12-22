@@ -9,6 +9,7 @@ import {
   LearningStore,
   SkillOutcomeStore,
   canAutoUpgrade,
+  followUpCorrectionOf,
   negativeFeedbackOf,
   reflectTrace,
   shouldReflect,
@@ -147,6 +148,48 @@ test("重跑改写即使没有否定词也保存完整纠正指令，并允许�
     );
     assert.equal(outcome.preferences.length, 1);
     assert.equal(outcome.preferences[0]?.kind, "prefer");
+  } finally {
+    await rm(root, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 });
+  }
+});
+
+test("识别紧邻上一轮的纠正性追问，普通任务指令不误判", () => {
+  assert.ok(followUpCorrectionOf("不对，先确认一下接口返回"), "应识别纠正性追问");
+  assert.ok(followUpCorrectionOf("以后不要展示搜索结果表格"));
+  assert.equal(followUpCorrectionOf("不要删除原文件，先备份"), "");
+  assert.equal(followUpCorrectionOf("继续处理剩下的任务"), "");
+  assert.equal(followUpCorrectionOf("这次先不做了"), "");
+});
+
+test("紧邻纠正追问走 recordCorrection：无否定词也写入纠正指令并标 user_correction", async () => {
+  const root = await mkdtemp(path.join(os.tmpdir(), "hl-feedback-followup-"));
+  try {
+    const learning = new LearningStore(root);
+    const turn = {
+      id: "turn-follow",
+      botId: "main",
+      status: "done",
+      source: "user",
+      clientTurnId: "client-follow",
+      startedAt: Date.now() - 1_000,
+      endedAt: Date.now(),
+      user: { id: "m1", role: "user", content: "搜一下相关文档", createdAt: Date.now() },
+      assistant: { id: "m2", role: "assistant", content: "（表格）", createdAt: Date.now() },
+      tools: [],
+      files: [],
+      lessons: [],
+    } as unknown as Parameters<LearningStore["recordTurn"]>[1];
+    await learning.recordTurn("main", turn);
+    const updated = await learning.recordCorrection(
+      "main",
+      "turn-follow",
+      "以后不要展示搜索结果表格，你自己知道就行",
+    );
+    assert.ok(updated);
+    assert.deepEqual(updated?.correctionInstructions, ["以后不要展示搜索结果表格，你自己知道就行"]);
+    assert.equal(updated?.signals.includes("user_correction"), true);
+    assert.equal(shouldReflect(updated!), true);
+    assert.equal(taskOutcomeOf(updated!), "failure");
   } finally {
     await rm(root, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 });
   }

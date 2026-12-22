@@ -11,6 +11,7 @@ import type {
 } from "@hl/contracts";
 import type { BotDefinition, BotRegistry } from "./bots.ts";
 import type { ConversationState } from "@hl/domain-bots";
+import { followUpCorrectionOf } from "@hl/domain-intelligence";
 import type { LearningStore, LearningRecallHit, TurnTrace } from "@hl/domain-intelligence";
 import type { LearningPreferenceStore } from "@hl/domain-intelligence";
 import type { ConversationStore } from "./store.ts";
@@ -675,6 +676,44 @@ export const turnStart = {
     let turn: TurnView | null = null;
     try {
       this.preemptConsolidation(state);
+      // 用户没点“重跑”，而是直接在下一句里纠正/提出长期偏好（如“以后不要展示表格”）。
+      // 把这条纠正挂到紧邻的上一轮轨迹上并重新复盘，避免纠正只停留在当前对话里。
+      if (
+        !resumeEntry &&
+        !options.steerTurnId &&
+        !options.internal &&
+        !options.background &&
+        !options.silent &&
+        !options.forwardedBy &&
+        !options.kind
+      ) {
+        const previousTurn = state.record.turns[state.record.turns.length - 1];
+        if (
+          previousTurn &&
+          previousTurn.status === "done" &&
+          !previousTurn.internal &&
+          !previousTurn.queued &&
+          !previousTurn.forwardedTo &&
+          !previousTurn.forwardedBy &&
+          !previousTurn.clientTurnId.startsWith("sched-") &&
+          followUpCorrectionOf(text)
+        ) {
+          const correctedTrace = await this.learning
+            .recordCorrection(botId, previousTurn.id, text)
+            .catch(() => null);
+          if (correctedTrace) {
+            void this.enqueueReflect?.(state, correctedTrace).catch(() => undefined);
+            void this.applyImplicitVerification(botId, previousTurn.id, text).catch(
+              () => undefined,
+            );
+            this.logger?.({
+              event: "web.learning.followup_correction",
+              botId,
+              turnId: previousTurn.id,
+            });
+          }
+        }
+      }
       // 消费上一轮模型顺带写下的上下文决策：keep 进摘要器、compact 作为压缩信号，
       // focus/need 稍后并入本轮动态上下文。消费后清空，避免跨轮重复注入。
       // 主环 context_manage 优先；外环主动审核写入独立槽位，合并时补空字段。

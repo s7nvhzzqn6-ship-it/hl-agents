@@ -150,7 +150,7 @@ export interface LearningBudget {
   tokenLimit: number;
 }
 
-export type LearningFeedbackType = "replayed" | "aborted";
+export type LearningFeedbackType = "replayed" | "aborted" | "corrected";
 
 export interface LearningFeedback {
   at: string;
@@ -464,6 +464,39 @@ export class LearningStore {
           input.text,
         );
       }
+    });
+    return updated;
+  }
+
+  /** 紧邻上一轮的纠正性追问（未点重跑）：把完整纠正指令挂到上一轮轨迹并返回更新后的轨迹。 */
+  async recordCorrection(
+    botId: string,
+    turnId: string,
+    text: string,
+  ): Promise<TurnTrace | null> {
+    assertSafe(botId, "bot id");
+    assertSafe(turnId, "turn id");
+    const safe = safeClip(text.replace(/\s+/g, " ").trim(), 600);
+    if (!safe) return null;
+    let updated: TurnTrace | null = null;
+    await this.serial(botId, async () => {
+      await mkdir(this.learningDir(botId), { recursive: true, mode: 0o700 });
+      const record: LearningFeedback = {
+        at: this.now().toISOString(),
+        botId,
+        turnId,
+        type: "corrected",
+        text: safe,
+      };
+      await appendFile(this.feedbackPath(botId), JSON.stringify(record) + "\n", {
+        mode: 0o600,
+      });
+      updated = await this.appendCorrection(
+        botId,
+        turnId,
+        negativeFeedbackOf(text) || undefined,
+        text,
+      );
     });
     return updated;
   }
